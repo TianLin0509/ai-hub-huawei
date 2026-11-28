@@ -838,6 +838,40 @@ test('S-09：执行中 serve 进程退出：本轮记结果不明、不自动重
   await until(() => serve.promptCount === 2, '新一句发出');
 });
 
+// 审查 P1-3：「已重新接上」只在真接上之后才说；点了「已核对，继续」旧提示随之收起。
+test('P1-3：serve 退出后重连成功才提示「已重新接上」，点「已核对」后这条提示被收起', async t => {
+  const { serve, session } = await setup(t);
+  const shown = [], cleared = [];
+  session.on('action-error', message => shown.push({ message, connected: session.runtime.connection === 'connected' }));
+  session.on('action-error-cleared', message => cleared.push(message));
+  serve.onPrompt = () => { serve.busy(); serve.reply('答到一半'); };
+  const turn = session.send('长任务').catch(() => {});
+  await until(() => serve.promptCount === 1, '已提交');
+  serve.emit('exit', new Error('CodeAgent serve 已退出'));
+  await until(() => session.runtime.connection === 'connected' && !session.active, '已重连', 5000);
+  await turn;
+  const reconnected = shown.filter(item => /已重新接上/.test(item.message));
+  assert.equal(reconnected.length, 1);
+  assert.equal(reconnected[0].connected, true, '说「已重新接上」时确实已经连上');
+  session.reviewUnknownSubmission(session.runtime.submission.id, session.runtime.epoch);
+  assert.ok(cleared.includes(reconnected[0].message), '点「已核对，继续」后提示收起');
+});
+
+test('P1-3：serve 退出后重连失败：不说「已重新接上」，改回终端', async t => {
+  const { serve, session } = await setup(t);
+  const shown = [], fallbacks = [];
+  session.on('action-error', message => shown.push(message));
+  session.on('serve-fallback', info => fallbacks.push(info));
+  serve.onPrompt = () => { serve.busy(); serve.reply('答到一半'); };
+  const turn = session.send('长任务').catch(() => {});
+  await until(() => serve.promptCount === 1, '已提交');
+  session.reconnect = async () => { throw new Error('新 serve 起不来'); };
+  serve.emit('exit', new Error('CodeAgent serve 已退出'));
+  await until(() => fallbacks.length === 1, '改回终端', 5000);
+  await turn;
+  assert.ok(!shown.some(message => /已重新接上/.test(message)), JSON.stringify(shown));
+});
+
 test('S-09：结果不明且已重新连上：出现「已核对，继续」，点它发 review-submission；执行中不出现', async () => {
   const { createCodexNativeControls } = require('../renderer/codex-native-controls');
   class Element {

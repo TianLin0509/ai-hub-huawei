@@ -10,7 +10,7 @@ const { connectFirstPage } = require('./helpers/cdp-client');
 delete process.env.ELECTRON_RUN_AS_NODE;
 const argv = process.argv.slice(2);
 const arg = name => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : null; };
-const exe = arg('--exe'), skipAi = argv.includes('--skip-ai'), aiOnly = argv.includes('--ai-only'), makeOnly = argv.includes('--make-only');   // --make-only：只跑 F15 一句话三版
+const exe = arg('--exe'), skipAi = argv.includes('--skip-ai'), aiOnly = argv.includes('--ai-only'), makeOnly = argv.includes('--make-only'), mapOnly = argv.includes('--map-only');   // --map-only：只跑 F14（库地图等分类建好再点选，--map-wait-min 定最长等几分钟）   // --make-only：只跑 F15 一句话三版
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ppt-flows-real-'));
 const out = arg('--out') || path.join(root, 'out'), cac = path.join(root, 'cac-home', '.cac'), dataDir = path.join(root, 'data');
 const j = JSON.stringify, sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -106,7 +106,7 @@ async function main() {
   log('Doctor', report.doctorStatus);
 
   // ---- F13 找页 ----
-  if (!aiOnly && !makeOnly) {
+  if (!aiOnly && !makeOnly && !mapOnly) {
   const kws = [['SRS 测量 PMI 精度', 'mixed-cn-en'], ['AI for RRM 调度增益', 'ai-rrm'], ['MU-MIMO 配对', 'mumimo'], ['zqxjv乱码不存在的词9x7', 'no-result']];
   for (const [q, l] of kws) await keyword(q, l);
   const k = report.metrics.keyword;
@@ -119,7 +119,7 @@ async function main() {
   await keyword('「」<>&;%$#@!'.repeat(3) + 'x'.repeat(300), 'special-long');
   check('F13 特殊字符+超长输入不报错', !/错误|异常|Error/i.test(report.metrics.keyword.at(-1).notice), report.metrics.keyword.at(-1));
   }
-  if (!skipAi && !makeOnly) {
+  if (!skipAi && !makeOnly && !mapOnly) {
     // 用关键词已确认在库里有命中的主题（「SRS 测量 PMI 精度」30 页、「AI for RRM 调度增益」6 页）
     const aiQueries = (arg('--ai-queries') || '介绍 SRS 测量和 PMI 精度的那页|AI for RRM 调度增益的结果页').split('|');
     report.metrics.aiSearch = [];
@@ -174,14 +174,54 @@ async function main() {
   // ---- F14 库地图 ----
   await click('[data-ppt-tab="map"]');
   await sleep(6000);
+  // 全新用户：库地图打开后自动开始分类（大库要一阵子）。--map-wait-min 给了就等到出节点为止，每分钟记一次页面上的进度
+  const mapWait = Number(arg('--map-wait-min') || 0) * 60000, mapT0 = Date.now(); report.metrics.mapWait = [];
+  while (mapWait && Date.now() - mapT0 < mapWait) {
+    const n = await c.eval(`document.querySelectorAll('[data-pptg="node"]').length`).catch(() => 0);
+    const p = await c.eval(`(document.querySelector('.pptg-acts')?.innerText || '') + ' | ' + (document.querySelector('[data-pptg-guide]')?.innerText || '') + ' | ' + (document.querySelector('[data-pptg-status], .pptg-status, .pptg-top')?.innerText || '').slice(0, 200)`).catch(() => '');
+    if (!report.metrics.mapWait.length || Date.now() - report.metrics.mapWait[report.metrics.mapWait.length - 1].at >= 60000 || n) { report.metrics.mapWait.push({ at: Date.now(), s: Math.round((Date.now() - mapT0) / 1000), nodes: n, text: p.replace(/\s+/g, ' ').slice(0, 300) }); log('库地图等待', report.metrics.mapWait[report.metrics.mapWait.length - 1]); }
+    if (n) break; await sleep(10000);
+  }
   report.metrics.map = await c.eval(`({ nodes: document.querySelectorAll('[data-pptg="node"]').length, groups: document.querySelectorAll('[data-pptg="group"]').length, build: !!document.querySelector('[data-pptg="build-index"]'), text: (document.querySelector('.pptg-main, [data-ppt-map]')?.innerText || document.body.innerText).slice(0, 300) })`).catch(e => ({ error: String(e) }));
   await shot('f14-map').catch(() => {});
   check('F14 库地图打开有内容或给出建图入口', report.metrics.map.nodes > 0 || report.metrics.map.groups > 0 || report.metrics.map.build, report.metrics.map);
+  // F14 点选节点能定位：点 2 个不同节点（第一个主题、一个靠后的节点），核对它被选中、面包屑写到它、右侧列出它的页
+  if (report.metrics.map.nodes > 0) {
+    const ids = await c.eval(`[...document.querySelectorAll('[data-pptg="node"]')].map(n => n.dataset.id)`).catch(() => []);
+    const picks = [...new Set([ids[0], ids[Math.min(ids.length - 1, 3)]].filter(Boolean))];
+    report.metrics.mapPick = [];
+    for (const id of picks) {
+      const t = Date.now();
+      await click(`[data-pptg="node"][data-id=${JSON.stringify(id)}] .pptg-name`);
+      await sleep(4000);
+      const r = await c.eval(`(() => { const id = ${JSON.stringify(id)}; const n = document.querySelector('[data-pptg="node"][data-id="' + CSS.escape(id) + '"]');
+        const label = n?.querySelector('.pptg-name')?.innerText || ''; const crumb = document.querySelector('.pptg-crumb')?.innerText || '';
+        return { id, label, selected: n?.getAttribute('aria-selected') === 'true', crumb: crumb.slice(0, 120), crumbHasLabel: !!label && crumb.includes(label), items: document.querySelectorAll('[data-pptg="pick"]').length }; })()`).catch(e => ({ id, error: String(e) }));
+      r.ms = Date.now() - t; report.metrics.mapPick.push(r);
+      await shot('f14-map-pick-' + report.metrics.mapPick.length).catch(() => {});
+    }
+    const okN = report.metrics.mapPick.filter(r => r.selected && r.crumbHasLabel && r.items > 0).length;
+    check(`F14 库地图点选节点能定位（${report.metrics.mapPick.length} 次里 ${okN} 次）`, okN === report.metrics.mapPick.length && okN >= 2, report.metrics.mapPick);
+    if (mapWait) {
+      const first = report.metrics.mapWait.find(w => w.nodes > 0);
+      check('F14 全新用户打开大库 60 秒内出现可点的节点', !!first && first.s <= 60, first || report.metrics.mapWait.slice(-1));
+      // 分类还在后台跑、模型修正会挪节点：选中一个节点后盯 3 分钟，每 2 秒看一次选中的节点还在不在、右侧页列表有没有被清空
+      const watch = { samples: 0, lost: 0, emptyList: 0, moved: 0, labels: new Set() };
+      for (const end = Date.now() + 180000; Date.now() < end;) {
+        const r = await c.eval(`(() => { const n = document.querySelector('[data-pptg="node"][aria-selected="true"]'); return { sel: !!n, label: n?.querySelector('.pptg-name')?.innerText || '', items: document.querySelectorAll('[data-pptg="pick"]').length, nodes: document.querySelectorAll('[data-pptg="node"]').length }; })()`).catch(() => ({}));
+        watch.samples++; if (!r.sel) watch.lost++; if (!r.items) watch.emptyList++; if (r.label) watch.labels.add(r.label);
+        await sleep(2000);
+      }
+      watch.labels = [...watch.labels].slice(0, 10); report.metrics.mapWatch = watch;
+      await shot('f14-map-watch').catch(() => {});
+      check(`F14 分类边建边显示时不丢选中的节点、页列表不被清空（${watch.samples} 次采样里丢选中 ${watch.lost} 次、列表空 ${watch.emptyList} 次）`, watch.lost === 0 && watch.emptyList === 0, watch);
+    }
+  }
 
   }
 
   // ---- F15 做页：一句话三版 ----
-  if (!skipAi) {
+  if (!skipAi && !mapOnly) {
     await click('[data-ppt-tab="make"]');
     await until(`!!document.querySelector('[data-pptk-brief]')`, '做页', 30000);
     await typeInto('[data-pptk-brief]', '上行 SRS 测量用于下行预编码，三项措施逐级叠加后小区吞吐提升 18%，边缘用户提升 32%');

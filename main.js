@@ -2352,7 +2352,7 @@ function updateSessionTranscriptBinding(hubSessionId, fields = {}) {
   // 子进程会继承 CLAUDE_HUB_SESSION_ID，它的 Stop hook 会把本卡片重绑到子进程的
   // transcript 上；子进程目录一旦被清理，卡片视图就 ENOENT 打不开。
   // hook 上报的 cwd 与会话 cwd 不一致时一律不重绑（卡片仍可用 ccSessionId 回退查找）。
-  // 短名与长名写法（C:\Users\X0012~1 与 C:\Users\x00123456）是同一目录，不算嵌套 CLI。
+  // 短名与长名写法（C:\Users\ABCDEF~1 与 C:\Users\abcdefghij）是同一目录，不算嵌套 CLI。
   if (fields.cwd && current.cwd && normalizeWorkspaceKey(fields.cwd) !== normalizeWorkspaceKey(current.cwd)
       && !sameWorkDir(fields.cwd, current.cwd)) {
     console.warn('[hook] ignored transcript rebind from a nested CLI:',

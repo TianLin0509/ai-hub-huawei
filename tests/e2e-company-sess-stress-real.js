@@ -417,6 +417,40 @@ async function caseFocusProbe() {
   report.passed = true;
 }
 
+// 2026-11-29 审查 P1 复测：真终端输入框首行空、第二行留着旧草稿（先按 Ctrl+J 换行再打字），再从卡片发新消息。
+// 新消息不能和旧草稿拼在一起发出去：要么 Hub 拦下并提示「终端输入框有未发送内容」，要么先把旧草稿取回/清掉再单独发。
+async function caseDraft() {
+  await bootHub('draft');
+  const { sid } = await createSession('codeagent');
+  check('PTY 就绪', await waitPtyReady(sid));
+  await sleep(30000); // 等启动选模型做完
+  const type = data => c.eval(`require('electron').ipcRenderer.send('terminal-input', { sessionId: ${j(sid)}, data: ${j(data)} })`);
+  const old = 'OLDDRAFT' + Date.now().toString(36).slice(-4), fresh = 'NEWMSG' + Date.now().toString(36).slice(-4);
+  await type('\n'); await sleep(600);
+  for (const ch of `${old} 旧草稿还没发`) { await type(ch); await sleep(40); }
+  await sleep(1500);
+  const tail = (await screenText(sid)).split('\n').filter(line => /[│┃]/.test(line)).slice(-8).join('\n');
+  const rowTwo = new RegExp(`[│┃]\\s*>\\s*[│┃]?\\s*\\n[^\\n]*${old}`).test(tail);
+  log('终端输入框', { rowTwo, tail: tail.slice(-600) });
+  check('真终端输入框首行空、第二行是旧草稿（场景已摆好）', tail.includes(old), { rowTwo });
+  await sendText(sid, `${fresh} 请只回复 好的`);
+  const answered = await waitOverlay(sid, /好的[\s\S]*好的/, 120000);
+  const overlay = await overlayText();
+  const screen = await screenText(sid);
+  const alerts = await c.eval(`[...document.querySelectorAll('[role=alert], .toast, .error, .hub-sticky-notice, .codeagent-input-residual, [data-input-residual]')].filter(e => e.getBoundingClientRect().width > 0).map(e => e.innerText.trim()).slice(0, 6)`).catch(() => []);
+  // 拼在一起发出去的特征：用户发出的那条消息本身（卡片里「发送内容」气泡的正文、终端里带新标记的那一行）里两段标记都在。
+  // 不扫整个卡片区：那里可能显示被收起的旧草稿（取回 / 历史提示），不算拼接（s2draft1 误报）。
+  const bubbles = [...overlay.matchAll(/\n用户\n[\s\S]*?\n更多\n([\s\S]*?)(?=\n(?:CodeAgent|用户|[A-Za-z][\w.-]*-\d|GLM|deepseek)\b|$)/g)].map(m => m[1]);
+  // screenText 是带控制符的原始缓冲（整屏可能就是一行），不能按行判；只取卡片文字里新标记前后的一小段（同一条气泡）。
+  const sentLines = [...overlay.matchAll(new RegExp(fresh, 'g'))].map(m => overlay.slice(Math.max(0, m.index - 120), m.index + fresh.length + 20));
+  const merged = bubbles.some(text => text.includes(old) && text.includes(fresh)) || sentLines.some(text => text.includes(old));
+  report.draft = { old, fresh, alerts, bubbles: bubbles.map(text => text.slice(0, 200)), sentLines: sentLines.map(line => line.replace(/\s{3,}/g, '  ').slice(0, 200)),
+    oldStillOnScreen: screen.includes(old), overlayHasOld: overlay.includes(old), overlayTail: overlay.slice(-800), screenTail: screen.slice(-800) };
+  check('新消息没有和旧草稿拼在一起发出去', !merged && sentLines.length > 0, { sentLines: report.draft.sentLines, oldStillOnScreen: report.draft.oldStillOnScreen, alerts });
+  check('结果明确：新消息单独答上，或界面提示终端里有未发送内容', answered || alerts.some(text => /未发送|草稿|未能清空|输入框/.test(text)), { answered, alerts });
+  await shot('draft-after');
+}
+
 // F06 主动组队：启动中心「群聊」拉 3 个默认成员（公司默认 CodeAgent）→ 一句话 → 3 个成员各自回答。
 async function caseGroup() {
   await bootHub('group');
@@ -691,6 +725,8 @@ async function caseAskHub() {
     ['昨天聊过的会话关掉了，怎么找回来接着聊？', /(恢复|历史)/],
     ['怎么一句话让 AI 组个队分工干活？', /(组队|团队|成员)/],
     ['用着有问题，怎么给 Hub 提反馈？', /反馈/],
+    // 宣传片 V16 17:30 镜头里问的就是这句（片中答：还不能按常去楼层排，引导一键反馈）。
+    ['会议室能按我常去的楼层排前面吗？', /(反馈|不能|暂不|还没有|楼层)/],
   ];
   report.asks = [];
   for (const [i, [q, expect]] of questions.entries()) {
@@ -711,6 +747,9 @@ async function caseAskHub() {
     check(`问问 Hub 第 ${i + 1} 问：${q}`, expect.test(answer), { ms: Date.now() - t, answer: answer.replace(/\s+/g, ' ').slice(0, 240) });
     await shot('askhub-' + (i + 1));
   }
+  // 宣传片 V16 的「问问 Hub」面板里同一问答出现了 3 遍：核对真机上每问只出一条问答、问题不重复。
+  const qs = await c.eval(`[...document.querySelectorAll('.help-ask-panel .ask-qa')].map(e => (e.querySelector('.ask-q')?.innerText || e.innerText.split('\\n')[0] || '').trim().slice(0, 60))`).catch(() => []);
+  check('问问 Hub 每问只出一条问答（不重复）', qs.length === questions.length && new Set(qs).size === qs.length, { count: qs.length, expected: questions.length, qs });
 }
 
 // F02/F03/F04：一个窗口里起多种框架的会话（--kinds codeagent,codeagent-lite,claude,opencode,deepseek），各问一句，再来回切换核对内容不串。
@@ -773,6 +812,7 @@ async function main() {
   else if (caseName === 'edge') await caseEdge();
   else if (caseName === 'update') await caseUpdate();
   else if (caseName === 'firstopen') await caseFirstOpen();
+  else if (caseName === 'draft') await caseDraft();
   else throw Error('未知用例 ' + caseName);
 }
 

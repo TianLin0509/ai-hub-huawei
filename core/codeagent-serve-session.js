@@ -110,6 +110,12 @@ class CodeAgentServeSession extends AcpSession {
     try { return super.finish(active, status, error, nativeResult); }
     finally { this.clearTurnNotices(); }
   }
+  // 用户点了「已核对，继续」：断线、结果不明的旧提示一并收起，不再挂到下一轮答完（审查 P1-3）。
+  reviewUnknownSubmission(...args) {
+    const result = super.reviewUnknownSubmission(...args);
+    this.clearTurnNotices();
+    return result;
+  }
   notice(message) {
     if (this.active) this.turnNotices.add(message);
     this.emit('action-error', message);
@@ -191,12 +197,17 @@ class CodeAgentServeSession extends AcpSession {
             this.notice('CodeAgent 连接已断开，当前轮次结果不明，请核对原生会话。');
             return;
           }
-          if (this.active) {
-            this.notice('CodeAgent 后台服务退出了，这一轮结果不明（没有自动重发）；已重新接上，请核对后再继续。');
-            clearTimeout(this.active.timer); clearTimeout(this.active.cancelTimer);
-          }
+          const hadActive = !!this.active;
+          if (hadActive) { clearTimeout(this.active.timer); clearTimeout(this.active.cancelTimer); }
+          // 「已重新接上」只在真接上之后说（审查 P1-3：以前先说再连，连不上回退终端时前后矛盾）；连不上由 fallBack 说明改回终端。
           try { await this.reconnect(); trace('reconnected'); }
-          catch (recoverError) { fallBack(recoverError.message); }
+          catch (recoverError) { fallBack(recoverError.message); return; }
+          if (hadActive) {
+            // reconnect 已把 active 清空，notice() 不会再记进本轮提示：这里显式记下，用户点「已核对，继续」时一并收起。
+            const message = 'CodeAgent 后台服务退出了，这一轮结果不明（没有自动重发）；已重新接上，请核对后再继续。';
+            this.turnNotices.add(message);
+            this.emit('action-error', message);
+          }
           return;
         }
         trace(`resubscribe try=${this.failures.length}`);

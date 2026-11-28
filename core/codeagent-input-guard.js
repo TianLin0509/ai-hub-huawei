@@ -26,13 +26,17 @@ function inputSnapshot(lines) {
   if (at < 0) return { state: 'unknown', text: '' };
   const first = lines[at].replace(/^\s*(?:[│┃]\s*)?[─\s]*[❯›>]\s?/, '').replace(/\s*[│┃]\s*$/, '').trim();
   const state = require('./pty-prompt-submit').codeAgentInputState(lines, '');
-  if (state === 'empty' || !first || /^(?:Anything I can assist you with\?|补充指令（Enter 排队|Try ")/.test(first)) return { state: 'empty', text: '' };
-  const body = [first];
+  if (state === 'empty') return { state: 'empty', text: '' };
+  // 整个输入区都要看（2026-11-29 审查 P1）：首行「> 」空着、下面几行还有草稿，不能判成空。框里的空行照常保留。
+  const placeholder = /^(?:Anything I can assist you with\?|补充指令（Enter 排队|Try ")/;
+  const body = [placeholder.test(first) ? '' : first];
   for (const line of lines.slice(at + 1)) {
-    if (!/^\s*[│┃]/.test(line) || /Cycle shift\+tab|^[\s│┃─━└┘┌┐]+$/i.test(line)) break;
+    if (!/^\s*[│┃]/.test(line) || require('./pty-prompt-submit').codeAgentBoxEnd(line)) break;
     body.push(line.replace(/^\s*[│┃]\s?/, '').replace(/\s*[│┃]\s*$/, '').trimEnd());
   }
-  return { state: 'nonempty', text: body.join('\n').trim() };
+  const text = body.join('\n').trim();
+  if (!text) return { state: 'empty', text: '' };
+  return { state: 'nonempty', text };
 }
 
 function recoveryText(snapshot, previous) {

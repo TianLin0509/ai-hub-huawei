@@ -9,6 +9,8 @@ const path = require('node:path');
 const M = require('./ppt-map');
 
 const GROUP_PAGES = 200;
+// F14（2026-11-29 第二轮核对，负责人定）：大库全新用户第一批要快出节点——第一批只攒 40 页，之后照常 200 页一批
+const FIRST_GROUP_PAGES = 40;
 const UNSORTED = '未归类';
 const DIMS = ['topic', 'deckType', 'pageType'];
 const PAGE_TYPE_KEYS = new Set([...M.DEFAULT_TAXONOMY.pageTypes.map(c => c.label), M.OTHER, M.PENDING, M.COVER]);
@@ -127,6 +129,10 @@ class PptMap {
     // r28g2：完成记录要和 map.json 里的结果对得上才算数（两份文件写盘中途断了、或上次只读到部分页时会对不上），对不上的重做
     for (const item of items) if (this.store.data.files[item.path] && !this.complete(item)) delete this.store.data.files[item.path];
     const plan = M.planFiles(items, this.store, M.DEFAULT_TAXONOMY, { ruleOnly });
+    // 优先处理最近改过的稿（目录给的修改时间，没有就用索引时间）：用户最常找的是最近的材料
+    const ts = v => (typeof v === 'number' ? v : Date.parse(v || '') || 0);
+    const recency = it => ts(it.modified_at ?? it.mtime ?? it.indexed_at);
+    plan.toRead.sort((a, b) => recency(b) - recency(a));
     // 库里已删掉的文件：从结果和完成记录里去掉（读目录有来源出错时不删，免得误删）
     if (!errors.length) {
       const live = new Set(items.map(i => i.path));
@@ -147,7 +153,8 @@ class PptMap {
     for (let i = 0; i < plan.toRead.length && !signal.aborted;) {
       const group = [];
       let pages = 0;
-      while (i < plan.toRead.length && (pages < GROUP_PAGES || !group.length) && !signal.aborted) {
+      const limit = this.job.filesDone ? GROUP_PAGES : FIRST_GROUP_PAGES;
+      while (i < plan.toRead.length && (pages < limit || !group.length) && !signal.aborted) {
         const item = plan.toRead[i++];
         this.job.current = item.name;
         try { const read = await M.readFilePages(this.lib, item, { signal }); group.push({ item, missing: read.missing || [], pages: read.map(p => ({ ...p, fileId: item.file_id, sourceId: item.sourceId })) }); pages += read.length; }
@@ -155,6 +162,11 @@ class PptMap {
       }
       if (!group.length) continue;
       const all = group.flatMap(g => g.pages);
+      // 先只用规则分好、立刻显示（不写完成记录，标 preview：中途取消下次照样重做），模型在后面这一步修正后覆盖
+      if (!ruleOnly) {
+        const preview = await M.buildMap({ pages: all, store: new M.LabelStore(null), runModel: null, ruleOnly: true, signal });
+        this.merge(group, preview, { preview: true }); this.save(); this.changed();
+      }
       const result = await M.buildMap({ pages: all, store: this.store, runModel: ruleOnly ? null : runModel, ruleOnly, signal, maxModelPages: Math.max(0, budget),
         onProgress: ({ done }) => { this.job.batchPagesDone = done; } });
       budget -= result.stats.modelUniquePages;
@@ -170,6 +182,7 @@ class PptMap {
       if (batchErrors.length) { this.job.modelFailedBatches += batchErrors.length; this.job.modelError = batchErrors[batchErrors.length - 1]; }
       this.merge(group, result);
       this.job.filesDone += group.length; this.job.pagesDone += all.length;
+      this.map.updatedAt = this.now();   // 每批落盘就更新时间：界面据此重画树，模型修正后的分类马上替换规则预览
       // 先写结果 map.json、再写完成记录 labels.json：中途断了只会多重做，不会有「记了完成却没结果」
       this.save(); this.store.save();
     }
@@ -177,13 +190,13 @@ class PptMap {
     this.map.updatedAt = this.now();
     this.save();
   }
-  merge(group, result) {
+  merge(group, result, { preview = false } = {}) {
     const byId = new Map(result.pages.map(p => [p.id, p]));
     const decks = new Map(result.decks.map(d => [d.path, d]));
     for (const { item, pages } of group) {
       const deck = decks.get(item.path) || { deckType: M.OTHER, topics: [], primaryTopic: '' };
       this.map.files[item.path] = { path: item.path, name: item.name, sourceId: item.sourceId, fileId: item.file_id, pageCount: item.page_count, indexedAt: item.indexed_at ?? null,
-        deckType: deck.deckType, topics: deck.topics, primaryTopic: deck.primaryTopic || '',
+        deckType: deck.deckType, topics: deck.topics, primaryTopic: deck.primaryTopic || '', ...(preview ? { preview: true } : {}),
         pages: pages.map(p => { const r = byId.get(p.id) || {}; return { id: p.id, page: p.page, title: r.title || '', pageType: r.pageType || M.OTHER, topics: r.topics || [], by: r.by || 'rule',
           ...(r.uncertain ? { uncertain: true } : {}), ...(r.needsHuman ? { needsHuman: true } : {}), ...(r.retry ? { retry: true } : {}), ...(r.thumbnail ? { thumbnail: r.thumbnail } : {}), ...(r.sourceState ? { sourceState: r.sourceState } : {}) }; }) };
     }
@@ -193,7 +206,7 @@ class PptMap {
   // 这份稿在 map.json 里的结果是否完整、且对应当前索引版本（页数、索引时间都对得上，每页都有结果）
   complete(item) {
     const f = this.map.files?.[item.path];
-    return !!f && f.pageCount === item.page_count && (f.indexedAt ?? null) === (item.indexed_at ?? null) && (f.pages || []).length === item.page_count;
+    return !!f && !f.preview && f.pageCount === item.page_count && (f.indexedAt ?? null) === (item.indexed_at ?? null) && (f.pages || []).length === item.page_count;
   }
 
   // ---- 树：主题 → 材料类型 → 文件；或 页面类型 → 文件。名字按用户改名显示，拖动过的文件按用户放的位置。
@@ -252,6 +265,13 @@ class PptMap {
       if (place.topic !== key && !(key === '' && !this.options().topic.some(o => o.key === place.topic))) continue;
       if (subKind === 'd' ? place.deckType !== sub : !deckOk(f)) continue;
       take(f, p => p.pageType !== M.COVER);
+    }
+    // 汇总节点下的稿只有封面、目录页（「未归类」里常见）：列出这些页，不让树上写着 N 页、点进去却是空的（第二轮核对）
+    if (!list.length && kind === 't') for (const f of files) {
+      const place = this.placeOf(f);
+      if (place.topic !== key && !(key === '' && !this.options().topic.some(o => o.key === place.topic))) continue;
+      if (subKind === 'd' ? place.deckType !== sub : !deckOk(f)) continue;
+      take(f, () => true);
     }
     const start = Math.max(0, Number(offset) || 0), size = Math.min(200, Math.max(1, Number(limit) || 24));
     return { ok: true, total: list.length, offset: start, items: list.slice(start, start + size) };

@@ -268,16 +268,42 @@ function hasPasteMarkerInLines(lines) {
 const CODEAGENT_INPUT_ROW = /^\s*[│┃]\s*>\s?/;
 const CODEAGENT_PLACEHOLDER = /^(?:Anything I can assist you with\?|补充指令（Enter 排队)/;
 const squashSpace = text => String(text || '').replace(/\s+/g, ' ').trim();
+// 输入框整块：从「│ >」那一行往下，直到底栏（Bypass (Cycle shift+tab) | 模型）或框线为止的每一行正文。
+// 不能只看首行（2026-11-29 审查 P1）：首行「> 」空着、第二行还有没发出去的草稿时，只看首行会判成「空」，
+// 新消息就和旧草稿拼在一起发出去。
+// 框里的空行（「│      │」）不算结束：多行草稿中间可以有空行。
+// 边界只认两种整行：① 整行都是框线（下框「╰────╯」、分隔线），② 对齐的底栏「│ 模式名 (Cycle shift+tab) | 模型 …│」。
+// 正文里出现框线字符（如「项目结构：└── src/index.js」）或「Cycle shift+tab」这几个字，不算结束（2026-11-29 复核 P1）。
+const CODEAGENT_BORDER_ROW = /^\s*[╰╯╭╮└┘┌┐├┤┬┴┼]?[─━]{3,}[─━\s]*[╰╯╭╮└┘┌┐├┤┬┴┼]?\s*$/;
+const CODEAGENT_FOOTER_ROW = /^\s*[│┃]\s*[^\s|│┃][^|│┃]{0,40}\(Cycle shift\+tab\)\s*\|/i;
+function codeAgentBoxEnd(line) {
+  const raw = String(line || '');
+  return CODEAGENT_BORDER_ROW.test(raw) || CODEAGENT_FOOTER_ROW.test(raw);
+}
+function codeAgentInputRows(lines, at) {
+  const rows = [String(lines[at]).replace(CODEAGENT_INPUT_ROW, '').replace(/\s*[│┃]\s*$/, '')];
+  for (const line of lines.slice(at + 1)) {
+    const raw = String(line || '');
+    if (!/^\s*[│┃]/.test(raw) || codeAgentBoxEnd(raw)) break;
+    rows.push(raw.replace(/^\s*[│┃]\s?/, '').replace(/\s*[│┃]\s*$/, ''));
+  }
+  return rows.map(row => row.trimEnd());
+}
 function codeAgentInputState(lines, prompt) {
   if (!Array.isArray(lines)) return 'unknown';
   const at = lines.findLastIndex(line => CODEAGENT_INPUT_ROW.test(String(line || '')));
   if (at < 0) return 'unknown';
-  const text = String(lines[at]).replace(CODEAGENT_INPUT_ROW, '').replace(/\s*[│┃]\s*$/, '').replace(/(?:…|\.\.\.)\s*$/, '').trim();
-  if (!text || CODEAGENT_PLACEHOLDER.test(text)) return 'empty';
+  const rows = codeAgentInputRows(lines, at);
+  const first = rows[0].replace(/(?:…|\.\.\.)\s*$/, '').trim();
+  const rest = rows.slice(1).map(row => row.trim()).filter(Boolean);
+  if ((!first || CODEAGENT_PLACEHOLDER.test(first)) && !rest.length) return 'empty';
+  const text = [CODEAGENT_PLACEHOLDER.test(first) ? '' : first, ...rest].filter(Boolean).join(' ').replace(/(?:…|\.\.\.)\s*$/, '').trim();
   if (PASTE_MARKER_REGEX.test(text)) return 'pending';
   const want = squashSpace(prompt);
   const shown = squashSpace(text);
-  return want && shown && want.includes(shown) ? 'pending' : 'other';
+  // 多行时各行拼接处的空格是折行产生的（中文折行处原文没有空格）：去掉全部空白再比一次。
+  const bare = value => value.replace(/\s+/g, '');
+  return want && shown && (want.includes(shown) || bare(want).includes(bare(shown))) ? 'pending' : 'other';
 }
 
 function hasPromptInInputLine(lines, prompt) {
@@ -319,6 +345,7 @@ module.exports = {
   hasPasteMarkerInLines,
   hasPromptInInputLine,
   codeAgentInputState,
+  codeAgentBoxEnd,
   pasteStillInInputBox,
   computeSettleMs,
   writeBracketedPaste,

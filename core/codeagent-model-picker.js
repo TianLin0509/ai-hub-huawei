@@ -479,9 +479,12 @@ function noteUserInput(sid, data, at = Date.now()) {
   if (!rest) return;
   // 排查用样本：控制序列按转义写出，可见文字只记长度（不记内容）。
   const sample = rest.charCodeAt(0) === 27 ? JSON.stringify(rest.slice(0, 16)) : `text(${rest.length})`;
-  userInputAt.set(String(sid), { at, sample });
+  const prev = userInputAt.get(String(sid));
+  userInputAt.set(String(sid), { at, sample, seq: (prev?.seq || 0) + 1 });
 }
 function userInputSince(sid, since) { const hit = userInputAt.get(String(sid)); return hit && hit.at >= since ? hit : null; }
+// 用户按键序号：同一毫秒内的按键时间戳比较不出先后，序号变了就一定有新按键。
+function userInputSeq(sid) { return userInputAt.get(String(sid))?.seq || 0; }
 // 会话身份：同一个会话号、同一个终端进程。重拉或关闭后不再替它按键。
 // 会话执行快照：原地重拉不换会话对象、只把 modelSubmissionEpoch 加一并往同一个 pty 写重拉命令，
 // 所以要同时核对 epoch、pty、关闭/休眠状态（session-model-pin 的同一口径），再加会话对象与终端进程号兜底。
@@ -842,6 +845,7 @@ async function pickModel({ manager, sid, kind, modelId, provider = '', providerL
   };
   // retry：Hub 自己重开菜单时保留输入行里的草稿（有字就不发、不清），不能像首次那样先清输入行。
   async function openMenu({ retry = false } = {}) {
+    if (tookOver()) { attempted = false; return { ...(await fail('你已在终端里操作，Hub 不再替你选模型')), tookOver: true }; }
     let sent = await sendToPty(sid, '/model', kind, { codeagentModelPick: true, ...(retry ? { preserveInput: true } : {}) });
     // 补全只接受了命令文本时可补回车，菜单已开则绝不补。
     if (sent && sent.sendStatus === 'stuck') {
@@ -849,7 +853,7 @@ async function pickModel({ manager, sid, kind, modelId, provider = '', providerL
       const promptLine = lines[lines.findLastIndex(line => /^[\s─]*[❯›>]\s*/.test(line))] || '';
       if (modelDialogVisible(lines) || await waitFor(screen, modelDialogVisible, 1500).then(r => r.value)) sent = { ...sent, sendStatus: 'ok' };
       else if (/^[\s─]*[❯›>]\s*\/model\s*$/.test(promptLine)) {
-        manager.writeToSession(sid, '\r');
+        keys.writeToSession(sid, '\r');
         if ((await waitFor(screen, modelDialogVisible, screenTimeoutMs)).value) sent = { ...sent, sendStatus: 'ok' };
       }
     }
@@ -938,9 +942,9 @@ async function pickModel({ manager, sid, kind, modelId, provider = '', providerL
       if (target < 0) return { ...(await fail(`多个分组都有 ${modelId}，无法确认账号默认分组，请在模型列表中重新选择带分组的项`)), requiresGroupSelection: true };
       route.provider = picker.rows[target].group;
     }
-    const searchOffscreen = () => findOffscreenTarget({ picker, screen, manager, sid, label, route, relaxUnique,
+    const searchOffscreen = () => findOffscreenTarget({ picker, screen, manager: keys, sid, label, route, relaxUnique,
         reopenMenu: async () => {
-          if (!(await closeModelMenu({ readLines: () => screen.lines(), write: key => manager.writeToSession(sid, key) })).ok) return { value: null };
+          if (!(await closeModelMenu({ readLines: () => screen.lines(), write: key => keys.writeToSession(sid, key) })).ok) return { value: null };
           if (await openMenu()) return { value: null };
           return waitFor(screen, lines => searchEmpty(lines) && parsePicker(lines, { allowNoCursor: true }), screenTimeoutMs);
         },
@@ -995,7 +999,7 @@ async function pickModel({ manager, sid, kind, modelId, provider = '', providerL
       return { ...(await fail(`模型菜单里没有 ${modelId}（菜单里有：${options.join('、')}）`)), ...(sameName ? { menuMiss: true } : {}), ...(nameFallback ? { nameFallback } : {}) };
     }
     if (picker.cursor < 0) {
-      manager.writeToSession(sid, '\x1b[B');
+      keys.writeToSession(sid, '\x1b[B');
       const focused = await waitForPickerChange(screen, pickerSignature(picker), MODEL_SEARCH_WAIT_MS);
       if (!focused.value) return fail('无法确认模型列表的选中项，没有选择模型');
       picker = focused.value; target = findTarget(picker, label, route);
@@ -1006,7 +1010,7 @@ async function pickModel({ manager, sid, kind, modelId, provider = '', providerL
     if (tookOver()) return { ...(await fail('你已在终端里操作，Hub 不再替你选模型')), tookOver: true };
     const steps = target - picker.cursor;
     for (let i = 0; i < Math.abs(steps); i += 1) {
-      manager.writeToSession(sid, steps > 0 ? '\x1b[B' : '\x1b[A');
+      keys.writeToSession(sid, steps > 0 ? '\x1b[B' : '\x1b[A');
       await sleep(150);
     }
     await sleep(300);
@@ -1030,8 +1034,8 @@ async function pickModel({ manager, sid, kind, modelId, provider = '', providerL
     const mark = typeof manager.getSessionOutputMark === 'function' ? manager.getSessionOutputMark(sid) : null;
     // 重试那一轮在按回车前再核一次会话执行：中途被原地重拉（epoch 变了）或关掉，就不往新一轮里按键。
     if (tookOver()) return { ...(await fail('你已在终端里操作，或会话在选模型期间被重拉/关闭，没有选择模型')), tookOver: true };
-    manager.writeToSession(sid, mode === 'session' ? picker.sessionKey : '\r');
-    const echo = mark == null ? null : await waitForEcho(manager, sid, mark, screenTimeoutMs, screen);
+    keys.writeToSession(sid, mode === 'session' ? picker.sessionKey : '\r');
+    const echo = mark == null ? null : await waitForEcho(keys, sid, mark, screenTimeoutMs, screen);
     // CLI 可能在回显之后才把默认模型写进配置：看住一段时间，被改就改回，最后核对（按 s 只改本会话时也看，防菜单行为变化）。
     let restored = [];
     if (restoreSnapshot.length) {
@@ -1061,7 +1065,19 @@ async function pickModel({ manager, sid, kind, modelId, provider = '', providerL
   const modelBefore = statusModel(await screen.lines().catch(() => []));
   let handsOff = false;
   // 每次实际按键前、以及收尾时都核一次：用户在终端里按过键，或会话被重拉/关闭，Hub 就不再写任何键。
-  const tookOver = () => !!userInputSince(sid, startedAt) || (!!execution && !sameExecution(execution, manager, sid));
+  const seqAtStart = userInputSeq(sid);
+  const tookOver = () => userInputSeq(sid) !== seqAtStart || !!userInputSince(sid, startedAt) || (!!execution && !sameExecution(execution, manager, sid));
+  // 所有替用户写终端的键都走这里：每写一个键前复核执行轮次和用户按键序号（含收尾的关菜单、Esc、退格），
+  // 用户一开始打字或会话被重拉，立刻停手，一个键都不再写（2026-11-29 审查 P1：收尾只在入口查一次，用户新草稿被 12 个退格删掉）。
+  const guardedWrite = (id, data) => {
+    if (tookOver()) throw Object.assign(new Error('你已在终端里操作，或会话在选模型期间被重拉/关闭，Hub 不再替你按键'), { tookOver: true, notSent: true });
+    return manager.writeToSession(id, data);
+  };
+  const keys = new Proxy(manager, { get(target, prop) {
+    if (prop === 'writeToSession') return guardedWrite;
+    const value = target[prop];
+    return typeof value === 'function' ? value.bind(target) : value;
+  } });
   async function retryDecision() {
     if (!sameExecution(execution, manager, sid)) return { retry: false, why: 'session-changed' };
     const lines = await screen.lines().catch(() => []);
@@ -1096,7 +1112,7 @@ async function pickModel({ manager, sid, kind, modelId, provider = '', providerL
     }
   } catch (error) {
     if (error?.notSent) attempted = false;
-    result = await fail(error && error.message ? error.message : String(error));
+    result = { ...(await fail(error && error.message ? error.message : String(error))), ...(error?.tookOver ? { tookOver: true } : {}) };
   } finally {
     // 发过 /model 即须负责退出，不能等“解析成功”后才承担清理责任。
     try {
@@ -1105,11 +1121,11 @@ async function pickModel({ manager, sid, kind, modelId, provider = '', providerL
         const lines = await screen.lines().catch(() => []);
         result = { ...result, inputReady: promptInputReady(lines), inputUsable: promptInputReady(lines) };
       } else if (!result?.loginRequired) {
-        const closed = attempted ? await closeModelMenu({ readLines: () => screen.lines(), write: key => manager.writeToSession(sid, key) }) : null;
+        const closed = attempted ? await closeModelMenu({ readLines: () => screen.lines(), write: key => keys.writeToSession(sid, key) }) : null;
         let ready = closed?.ok ? { value: true } : await waitForInput(screen);
         // Esc 只关掉补全列表时，「/model」还留在输入行里（2026-10-20 发布闸门实录）：没有菜单时退格清掉，再确认一次。
         if (!ready.value && attempted && !modelDialogVisible(await screen.lines())) {
-          for (let i = 0; i < 12; i += 1) { manager.writeToSession(sid, '\x7f'); await sleep(30); }
+          for (let i = 0; i < 12; i += 1) { keys.writeToSession(sid, '\x7f'); await sleep(30); }
           ready = await waitForInput(screen);
         }
         // inputUsable：认不出普通输入框（旧版 CodeAgent 画面不同，见 screenHasContent），但菜单已关、输入行没留着「/model」。
@@ -1118,7 +1134,13 @@ async function pickModel({ manager, sid, kind, modelId, provider = '', providerL
         if (!ready.value) result = { ...result, ok: false, message: `${result?.message || '模型操作尚未完成'}；尚未确认恢复普通输入框` };
       }
     } catch (error) {
-      result = { ...result, ok: false, inputReady: false,
+      if (error?.tookOver) {
+        // 收尾途中用户开始打字（或会话被重拉）：已停手，后面的键一个都没写；如实报告输入框现状。
+        log({ event: 'pick-cleanup-stopped', why: 'took-over' });
+        const lines = await screen.lines().catch(() => []);
+        result = { ...result, ok: false, tookOver: true, inputReady: promptInputReady(lines), inputUsable: promptInputReady(lines),
+          message: `${result?.message || '模型操作未完成'}；你已在终端里操作，Hub 没有再替你关菜单或删字` };
+      } else result = { ...result, ok: false, inputReady: false,
         message: `${result?.message || '模型操作失败'}；退出菜单失败：${error && error.message ? error.message : String(error)}` };
     } finally {
       screen.dispose();

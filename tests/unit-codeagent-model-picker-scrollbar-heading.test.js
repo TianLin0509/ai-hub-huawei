@@ -217,3 +217,26 @@ test('Shift+F3 (ESC[1;2R) counts as a key, a real cursor report does not', async
   assert.match(log, /why=user-active/);
   assert.deepEqual(sc.writes, []);
 });
+
+// 四审（2026-11-29 Codex P1）：收尾时只在入口查一次「用户接手」。用户在收尾刚开始（Hub 写完第一个 Esc 后）开始打字，
+// 之后的关菜单、等输入框、12 次退格都不能再写，否则新草稿被删掉。每个键写之前都要复核。
+test('user starts typing right after cleanup began: no further Esc or backspace after the first key', async t => {
+  let api, typedAt = -1;
+  const writes = [];
+  const screen = { lines: async () => {
+    if (typedAt < 0 && writes.length > 0) { api.noteUserInput('s1', '新'); typedAt = writes.length; }
+    return ['', ' │ > /model                                                          │', statusLine('DeepSeek-V4.1-Flash-1017')];
+  }, dispose() {} };
+  api = pickerVm(screen);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'picker-cleanup-typing-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const result = await api.pickModel({ manager: { getSession: () => ({ pid: 1 }), writeToSession: (_sid, key) => writes.push(key) },
+    sendToPty: async () => ({ ok: false, sendStatus: 'stuck', message: '模型命令尚未确认' }),
+    sid: 's1', kind: 'codeagent', modelId: 'GLM-5.2-WX-Auto', dataDir: dir });
+  assert.equal(result.ok, false);
+  assert.ok(typedAt >= 1, 'cleanup did start writing (the first Esc) before the user typed');
+  assert.deepEqual(writes.slice(typedAt), [], 'nothing written after the user started typing');
+  assert.ok(!writes.includes('\x7f'), 'no backspace erased the new draft');
+  assert.match(fs.readFileSync(path.join(dir, 'logs', 'codeagent-model.log'), 'utf8'), /pick-cleanup-stopped/);
+});
+

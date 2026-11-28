@@ -124,11 +124,16 @@ function resolveCodeAgentPin(opts, { dataDir, configDir, command, pool = null, f
     // 2026-11-28 黄区真机：默认模型下线时公司助理卡在「新建会话需要换个模型」确认框，没人点就一直不回。
     const autoSession = opts.source === 'auto' || require('./auto-dispatch-rules').AUTO_PURPOSES.includes(opts.purpose);
     const userChose = !!(opts.fixedModel || opts.codeagentUserModel || requested || opts.modelPinSource === 'user');
-    const autoPick = autoSession && !userChose && !failureReason && !opts.modelConfirmationRequired
-      ? (models.isSafeModelId(next) ? next : list.find(id => models.isSafeModelId(id) && id.toLowerCase() !== String(fixedModel).toLowerCase()) || '') : '';
+    // 用户在设置里选了「原模型不可用时：停下来问我」（stop-and-ask）：后台会话也照办，不自动换（审查 P1-5）。
+    const sameFamilyPick = models.isSafeModelId(next) ? next : '';
+    const autoPick = autoSession && !userChose && !failureReason && !opts.modelConfirmationRequired && policy !== 'stop-and-ask'
+      ? (sameFamilyPick || list.find(id => models.isSafeModelId(id) && id.toLowerCase() !== String(fixedModel).toLowerCase()) || '') : '';
     if (autoPick) {
+      // 同家族没有可替代的、只能换到别的家族：没人守着也照常跑（不卡死后台会话），但在原因里写明「已跨家族换成 X」，功能页照实提示。
+      const crossFamily = !sameFamilyPick && (!family || models.modelFamily(autoPick) !== family);
       return { ...modelPinFields(opts), fixedModel: autoPick, modelPinSource: 'auto-switch',
-        modelChange: { from: fixedModel, to: autoPick, reason, at: Date.now(), auto: true }, modelChanged: true, settingsSupported };
+        modelChange: { from: fixedModel, to: autoPick, reason: crossFamily ? `${reason}；同家族没有可替代的模型，已跨家族换成 ${autoPick}` : reason,
+          at: Date.now(), auto: true, ...(crossFamily ? { crossFamily: true } : {}) }, modelChanged: true, settingsSupported };
     }
     if (policy === 'stop-and-ask' || opts.modelConfirmationRequired) throw Object.assign(unavailableError(fixedModel, reason, list, next || match(defaultModel) || list[0]),
       { canChooseAlternative: settingsSupported && failureCode !== 'SETTINGS_WRITE_FAILED' });

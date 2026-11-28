@@ -966,3 +966,28 @@ test('manual sessions and models the user chose still stop and ask', t => {
   assert.throws(() => f.launch('auto-user-chose', { purpose: 'company-assistant', codeagentUserModel: 'deepseek-v4.1-flash-1017' }),
     error => error.code === 'SESSION_MODEL_UNAVAILABLE');
 });
+
+// 审查 P1-5（2026-11-29）：后台自动会话也遵守「原模型不可用时：停下来问我」；跨家族自动替换要在原因里写明。
+test('P1-5: an automatic session obeys stop-and-ask instead of switching by itself', t => {
+  const f = fixture(t, { ids: [NEXT], policy: 'stop-and-ask' });
+  f.write(path.join(f.configDir, 'settings.json'), { model: OLD });
+  assert.throws(() => f.launch('auto-stop', { source: 'auto' }), error => error.code === 'SESSION_MODEL_UNAVAILABLE');
+});
+
+test('P1-5: default policy, automatic session, only another family left: switches and says so', t => {
+  const f = fixture(t, { ids: ['MiniMax-M2.7'] });
+  f.write(path.join(f.configDir, 'settings.json'), { model: OLD });
+  const launch = f.launch('auto-cross', { source: 'auto' });
+  assert.equal(launch.fixedModel, 'MiniMax-M2.7');
+  assert.equal(launch.modelChange.crossFamily, true);
+  assert.match(launch.modelChange.reason, /已跨家族换成 MiniMax-M2\.7/);
+});
+
+test('P1-5: default policy, automatic session, same family available: switches without the cross-family note', t => {
+  const f = fixture(t, { ids: [NEXT] });
+  f.write(path.join(f.configDir, 'settings.json'), { model: OLD });
+  const launch = f.launch('auto-same', { source: 'auto' });
+  assert.equal(launch.fixedModel, NEXT);
+  assert.ok(!launch.modelChange.crossFamily);
+  assert.doesNotMatch(launch.modelChange.reason, /跨家族/);
+});

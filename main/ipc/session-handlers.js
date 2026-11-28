@@ -199,6 +199,8 @@ function registerSessionIpc(ipcMain, deps) {
       kind = 'powershell';
       opts = {};
     }
+    // 后台自动开的会话带上来源，选模型时按「无人值守」处理（core/session-model-pin.js），不只靠 AUTO_PURPOSES 名单兜底（审查 P1-5）。
+    if (source === 'auto' && !opts.source) opts.source = 'auto';
     require('../../core/company-ai-policy').assertKind(kind || 'powershell');
     if (require('../../core/company-ai-policy').companyOnly() && require('../../core/chatgpt-web-models').isChatgptWebModel(opts.model)) throw new Error('公司版只使用 CodeAgent');
     if (kind === 'chatgpt') {

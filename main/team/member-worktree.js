@@ -16,7 +16,7 @@ function git(args, cwd, timeout = 120000) {
   return new Promise((resolve, reject) => execFile('git', args, { cwd, env, windowsHide: true, timeout, maxBuffer: 1024 * 1024 },
     (error, stdout, stderr) => error ? reject(Error(String(stderr || error.message).trim().split('\n').slice(-2).join(' '))) : resolve(String(stdout).trim())));
 }
-// 按真实路径比：Windows 短文件名（如 L00807~1）、目录链接和 git 返回的长路径要认成同一个（公司真机验收发现）。
+// 按真实路径比：Windows 短文件名（如 ABCDEF~1）、目录链接和 git 返回的长路径要认成同一个（公司真机验收发现）。
 const real = p => { try { return fs.realpathSync.native(p); } catch { return path.resolve(p); } };
 const same = (a, b) => real(a).toLowerCase() === real(b).toLowerCase();
 const day = t => { const d = new Date(t); return `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`; };

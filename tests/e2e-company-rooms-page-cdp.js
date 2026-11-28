@@ -10,6 +10,8 @@ const { stageRuntime } = require('../core/company-assistant/room-component/build
 const REPO = path.resolve(__dirname, '..'), ROOT = path.resolve(process.env.ROOM_UI_ENTRY || REPO);
 const OUT = path.resolve(process.env.ROOM_UI_OUT || path.join(REPO, 'artifacts', '20261102-room-ui-codex1'));
 const SOURCE = process.env.MSZ_SOURCE;
+// 被测树里签发的会议室组件版本（151 是 2.1.8），不写死
+const SIGNED = JSON.parse(fs.readFileSync(path.join(ROOT, 'core/company-assistant/room-component/control.json'), 'utf8')).version;
 const port = () => new Promise(r => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
 const until = async (fn, label, ms = 90000) => { const end = Date.now() + ms; while (Date.now() < end) { if (await fn()) return; await sleep(300); } throw Error('timeout: ' + label); };
 (async () => {
@@ -19,7 +21,7 @@ const until = async (fn, label, ms = 90000) => { const end = Date.now() + ms; wh
   const result = { root, checks: [], shots: [], realEngine: true, localMockOnly: true }, errors = [];
   let mock, hub, c, windowCheck;
   try {
-    mock = spawn(path.join(SOURCE, '.venv/Scripts/python.exe'), [path.join(__dirname, 'fixtures/company-room-mock.py'), home, SOURCE], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, PYTHONIOENCODING: 'utf-8' } });
+    mock = spawn(process.env.MSZ_PYTHON || path.join(SOURCE, '.venv/Scripts/python.exe'), [path.join(__dirname, 'fixtures/company-room-mock.py'), home, SOURCE], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, PYTHONIOENCODING: 'utf-8' } });
     mock.stderr.on('data', x => errors.push(String(x)));
     await until(() => fs.existsSync(path.join(home, 'mock-ready.json')), 'mock startup');
     const info = JSON.parse(fs.readFileSync(path.join(home, 'mock-ready.json')));
@@ -51,11 +53,11 @@ const until = async (fn, label, ms = 90000) => { const end = Date.now() + ms; wh
     const status = () => JSON.parse(fs.readFileSync(path.join(home, 'hub-control/status.json')));
     await wait("!!document.getElementById('btn-company-rooms')", 'room navigation', 60000);
     await click('#btn-rules'); await click('#btn-company-rooms');
-    await wait(`${q('[data-cr-slot="version"]')}?.textContent === '2.1.8'`, 'signed new adapter', 150000);
+    await wait(`${q('[data-cr-slot="version"]')}?.textContent === ${JSON.stringify(SIGNED)}`, 'signed new adapter', 150000);
     await wait("document.getElementById('btn-company-rooms').getAttribute('aria-current') === 'page'", 'room nav current');
     assert.equal(await c.eval("(() => { const p=document.getElementById('rules-panel'); return !p || p.hidden || getComputedStyle(p).display === 'none'; })()"), true);
     assert.equal(await c.eval(`${q('[data-cr-slot="login"]')}.textContent`), '未检查');
-    assert.deepEqual(await bookings(), []); result.checks.push('rules -> independent room tab, signed 2.1.8 ready, no booking on open, login unknown is not valid');
+    assert.deepEqual(await bookings(), []); result.checks.push('rules -> independent room tab, signed ' + SIGNED + ' ready, no booking on open, login unknown is not valid');
     await shot('01-overview');
     await click('[data-cr-tab="settings"]');
     await fill('[data-cr-field="抢订设置.最大重试次数"]', '7'); await click('[data-cr-op="save"]');
@@ -93,6 +95,9 @@ const until = async (fn, label, ms = 90000) => { const end = Date.now() + ms; wh
     await shot('04-settings');
     result.checks.push('advanced settings persist; runtime headless and Hub lifecycle settings remain intact');
     await click('[data-cr-tab="overview"]'); await click('[data-cr-op="test"]');
+    // 151 起：认不出园区、也没确认过抢订节奏时，开抢前在旁边就地确认两项，点「保存并继续」接着做刚才那一步（模拟站点认不出园区，会走到这里）
+    await sleep(800);
+    if (await c.eval(`!!(${q('[data-cr-op="sched-save"]')}?.offsetParent)`)) { await click('[data-cr-op="sched-save"]'); result.checks.push('first test fill: rhythm confirm appears in place, save-and-continue resumes the test fill'); }
     await until(() => fs.existsSync(path.join(home, 'booking_history.json')) && JSON.parse(fs.readFileSync(path.join(home, 'booking_history.json'))).some(r => r.状态 === '测试'), 'real test fill', 90000);
     await until(() => !status().running, 'test completed'); assert.deepEqual(await bookings(), []);
     result.checks.push('UI test-fill runs original browser engine and writes test history, zero submitted bookings');
@@ -121,7 +126,12 @@ const until = async (fn, label, ms = 90000) => { const end = Date.now() + ms; wh
     await c.eval('escapeToHome()'); assert.equal(await c.eval(`${q('#company-rooms-page')}.hidden`), true);
     result.checks.push('room / assistant / recording meeting / home navigation closes old page without overlapping');
     result.ok = true;
-  } catch (e) { result.ok = false; result.error = e.stack; process.exitCode = 1; }
+  } catch (e) {
+    result.ok = false; result.error = e.stack; process.exitCode = 1;
+    // 失败现场：截一张图、记下会议室页当时的文字和输入框，方便分清是脚本跟不上界面还是产品问题
+    try { fs.writeFileSync(path.join(OUT, '20261102-room-fail-codex1.png'), Buffer.from((await c.send('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
+      result.failDom = await c.eval(`(() => { const h = document.querySelector('[data-cr-tab]')?.closest('section, div[class*=cr]') || document.body; return { tab: document.querySelector('[data-cr-tab][aria-selected=true], [data-cr-tab].on')?.dataset.crTab || '', fields: [...document.querySelectorAll('[data-cr-field], [data-cr-room-name], [data-cr-new-room]')].map(x => (x.dataset.crField || x.dataset.crRoomName || 'new') + (x.disabled ? ':disabled' : '')).slice(0, 30), text: h.innerText.slice(0, 800) }; })()`); } catch (x) { result.failDomError = String(x); }
+  }
   finally {
     clearTimeout(windowCheck);
     try {

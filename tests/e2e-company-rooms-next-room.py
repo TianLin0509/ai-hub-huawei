@@ -79,12 +79,13 @@ try:
             assert '首选被抢，换到' in booked['note'], booked
             assert len(receipts) == 1 and receipts[0]['room'] == cfg['优先会议室'][1], receipts
             assert state['pageLoads'] == 2, state
-            assert [a['room'] for a in state['attempts']] == [cfg['优先会议室'][0]] * 2 + [cfg['优先会议室'][1]], state
+            # 组件 2.1.4 起「被占即换」：首选被占后不再原地重试，直接重载页面换第二间（离开放不足 40 秒时不预备候选，走重载换房）
+            assert [a['room'] for a in state['attempts']] == cfg['优先会议室'][:2], state
             retry_seconds = (state['attempts'][-1]['at'] - state['attempts'][-2]['at']) / 1000
             result['retrySeconds'] = retry_seconds
             assert retry_seconds < 15, retry_seconds
-            result['checks'] += ['首选连续被抢后第二间成功，只有一条成功回执',
-                                 '同带 # URL 确实重新请求两次，延迟表单加载后仍能填表',
+            result['checks'] += ['首选被抢后不原地重试、直接换第二间成功，只有一条成功回执',
+                                 '离开放不足 40 秒不预备候选，同带 # URL 重新请求一次换房，延迟表单加载后仍能填表',
                                  '换房不再等待固定 8 秒，重选到提交小于 15 秒']
         result['ok'] = True
 except Exception as exc:

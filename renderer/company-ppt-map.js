@@ -221,8 +221,24 @@ function createPptMap({ root, ipcRenderer, notice, openPage, doctorState = () =>
 
   // ---- 加载与轮询
   async function loadState() { state = await call('ppt-map-state'); drawStatus(); drawGuide(); return state; }
+  // 选中节点下的一份稿（文件节点就是它自己）：模型修正后主题节点可能改名或挪位，靠它找回用户选的那一处
+  function anchorFile(id) {
+    const n = findNode(id); if (!n) return '';
+    if (n.kind === 'file') return n.path || '';
+    const walk = x => x.kind === 'file' ? x.path : (x.children || []).reduce((a, c) => a || walk(c), '');
+    return walk(n) || '';
+  }
   async function loadTree() {
+    const anchor = selected ? anchorFile(selected) : '';
     tree = await call('ppt-map-tree', { group });
+    // F14（2026-11-29 负责人验收）：分类边建边显示，模型修正后节点可以挪，但不丢用户选中的节点——
+    // 原节点不在了就选它那份稿现在所在的同一层节点（主题选主题、材料类型选材料类型），并翻到它所在的那一页树
+    if (selected && !findNode(selected) && anchor) {
+      const fileId = 'f:' + anchor, trail = parentsOf(fileId) || [];
+      const was = selected.startsWith('t:') ? 0 : trail.length - 1;
+      const next = selected.startsWith('f:') ? (findNode(fileId) ? fileId : '') : (trail[Math.max(0, Math.min(was, trail.length - 1))]?.id || '');
+      if (next) { selected = next; for (const p of parentsOf(next) || []) expanded.add(p.id); expanded.add(next); treePage = Math.max(0, Math.floor(rows().findIndex(r => r.n.id === next) / treeSize())); }
+    }
     const deck = $('[data-pptg-deck]'), html = '<option value="">全部材料类型</option>' + (tree.options?.deckType || []).map(o => `<option value="${esc(o.key)}">${esc(o.label)}</option>`).join('');
     if (deck.dataset.options !== html) { deck.innerHTML = html; deck.dataset.options = html; deck.value = deckFilter; }
     if (!selected || !findNode(selected)) {

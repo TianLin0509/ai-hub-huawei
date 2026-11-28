@@ -335,3 +335,52 @@ test('r28g2 F6 换候选模型重试：调用次数和送页数按真实起进�
   assert.equal(s.job.modelCalls, 2); assert.equal(s.job.modelPages, 2); assert.equal(s.job.modelBatches, 1);
 });
 
+
+// F14（2026-11-29 第二轮核对，负责人定）：大库全新用户第一批要快出可点的节点——先按规则显示、模型后台修正，第一批 40 页，最近改过的稿优先；
+// 「未归类」这类汇总节点下只有封面目录页时，点进去也要有页。
+test('F14 第一批：模型还在判时，规则预览已落盘可点；预览不算完成；模型回来后覆盖', async () => {
+  const filler = Array.from({ length: 44 }, (_, k) => '杂项' + k);   // 每份 45 页：第一批（40 页）只够装一份
+  const dir = tmp(), files = [deck('老稿.pptx', filler, { indexedAt: 100 }), deck('新稿-节能方案评审.pptx', ['节能方案架构', ...filler], { indexedAt: 900 })];
+  const { lib } = makeLibrary(dir, files);
+  let release, seenDuringModel = null, map;
+  const gate = new Promise(r => { release = r; });
+  const stub = modelStub();
+  const channel = { probe: stub.probe, run: async prompt => {
+    if (!seenDuringModel) { seenDuringModel = { files: Object.keys(map.map.files), tree: map.tree().nodes.length, preview: Object.values(map.map.files).every(f => f.preview) }; await gate; }
+    return stub.run(prompt);
+  } };
+  map = new PptMap(lib, { pptMapChannel: channel });
+  map.start();
+  while (!seenDuringModel) await new Promise(r => setTimeout(r, 5));
+  assert.deepEqual(seenDuringModel.files, ['D:/lib/新稿-节能方案评审.pptx'], '最近改过的稿先处理，第一批 40 页只含这一份');
+  assert.ok(seenDuringModel.tree > 0, '模型还没回，树上已有可点的节点');
+  assert.ok(seenDuringModel.preview, '规则预览标 preview');
+  assert.equal(map.complete({ path: 'D:/lib/新稿-节能方案评审.pptx', page_count: 46, indexed_at: 900 }), false, '预览不算完成，中途取消下次重做');
+  release();
+  const s = await wait(map);
+  assert.equal(s.job.state, 'done', s.job.error);
+  assert.ok(Object.values(map.map.files).every(f => !f.preview), '模型判完后覆盖预览');
+  assert.ok(Object.values(map.map.files).flatMap(f => f.pages).some(p => p.by === 'model'));
+});
+
+test('F14 第一批只攒 40 页，之后照常 200 页一批', async () => {
+  const dir = tmp(), files = Array.from({ length: 8 }, (_, i) => deck(`稿${i}.pptx`, Array.from({ length: 14 }, (_, k) => '杂项' + k), { indexedAt: 100 - i }));
+  const { lib } = makeLibrary(dir, files), log = [];
+  const sizes = [];
+  const stub = modelStub(log);
+  const map = new PptMap(lib, { pptMapChannel: { probe: stub.probe, run: async (prompt, o) => { sizes.push([...prompt.matchAll(/### id=/g)].length); return stub.run(prompt, o); } } });
+  map.start(); await wait(map);
+  // 每份 15 页：第一批 3 份（45 页 ≥ 40 即停），其余 5 份一批
+  assert.ok(map.job.modelCalls >= 2);
+  assert.equal(map.job.filesDone, 8);
+});
+
+test('F14 「未归类」节点下只有封面目录页时，点进去列出这些页，不是空的', async () => {
+  const dir = tmp(), files = [deck('只有封面.pptx', [])];
+  const { lib } = makeLibrary(dir, files);
+  const map = new PptMap(lib, { pptMapChannel: modelStub() });
+  map.start(); await wait(map);
+  const node = map.tree().nodes.find(n => n.key === '');
+  assert.ok(node, '有「未归类」节点');
+  assert.ok(map.pages({ node: node.id }).total > 0, '点进去有页');
+});

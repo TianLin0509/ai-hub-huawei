@@ -68,7 +68,7 @@ function ensureClaudeProjectTrusted(projectDir, options = {}) {
       state.projects = {};
     }
 
-    // 同一个目录可能有两种写法：8.3 短名（C:/Users/L00807~1/…，TEMP 常是这种）和真实长名。
+    // 同一个目录可能有两种写法：8.3 短名（C:/Users/ABCDEF~1/…，TEMP 常是这种）和真实长名。
     // CLI 按哪种查不确定（2026-10-08 公司真机：Hub 写短名、CLI 查长名，信任框照弹），两种都写。
     const keys = [projectKey];
     try {
