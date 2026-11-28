@@ -451,6 +451,53 @@ async function caseDraft() {
   await shot('draft-after');
 }
 
+// 2026-11-29 E2 观察复现：原生 PTY 会话里用接口换模型（与界面下拉同一个 IPC），再问一句，按 CodeAgent 会话记录核对实际模型。
+// 重点抓「菜单选错行」（要 GLM-5.2-WX-Auto 却换成 Qwen3.6-27B-CodeAgent-VL）；菜单日志 codeagent-model.log 整段留进产物。
+function lastTranscriptModel(since) {
+  const files = [];
+  const walk = dir => { for (const e of (() => { try { return fs.readdirSync(dir, { withFileTypes: true }); } catch { return []; } })()) {
+    const p = path.join(dir, e.name); if (e.isDirectory()) walk(p); else if (e.name.endsWith('.jsonl')) files.push(p); } };
+  walk(path.join(cac, 'projects'));
+  const fresh = files.map(f => ({ f, m: fs.statSync(f).mtimeMs })).filter(x => x.m >= since).sort((a, b) => b.m - a.m);
+  for (const { f } of fresh) {
+    const lines = fs.readFileSync(f, 'utf8').trim().split('\n').reverse();
+    for (const line of lines) { try { const row = JSON.parse(line); const m = row?.message?.model; if (row.type === 'assistant' && m) return m; } catch {} }
+  }
+  return '';
+}
+async function caseSwitch() {
+  await bootHub('switch');
+  const { sid } = await createSession('codeagent');
+  check('PTY 就绪', await waitPtyReady(sid));
+  await sleep(30000); // 等启动选模型做完
+  const targets = String(arg('--targets', 'GLM-5.2-WX-Auto,deepseek-v4.1-flash-1017')).split(',').filter(Boolean);
+  const n = Number(arg('--n', '10'));
+  report.switches = [];
+  let ok = 0;
+  for (let i = 0; i < n; i++) {
+    const to = targets[i % targets.length];
+    const t = Date.now();
+    const result = await c.eval(`require('electron').ipcRenderer.invoke('codeagent:switch-model', { sessionId: ${j(sid)}, modelId: ${j(to)} })`).catch(error => ({ ok: false, message: String(error.message || error) }));
+    const switchMs = Date.now() - t;
+    const mark = 'SW' + i + Date.now().toString(36).slice(-3);
+    const asked = Date.now();
+    await sendText(sid, `${mark} 请只回复 好的`, { keepView: true });
+    const answered = await waitOverlay(sid, new RegExp(`${mark}[\\s\\S]*好的`), 120000);
+    await sleep(4000);
+    const actual = lastTranscriptModel(asked - 2000);
+    const info = await c.eval(`(() => { const s = sessions.get(${j(sid)}); return s && { current: s.currentModel?.id || '', actual: s.codeagentActualModel || '' }; })()`).catch(() => null);
+    const modelOk = !!actual && actual.toLowerCase() === to.toLowerCase();
+    const row = { i: i + 1, to, ok: !!result?.ok, mode: result?.mode || '', confirmed: !!result?.confirmed, message: String(result?.message || '').slice(0, 160), switchMs, answered, actual, info, modelOk };
+    report.switches.push(row);
+    log('换模型 ' + (i + 1), row);
+    if (result?.ok && modelOk) ok += 1;
+    else if (result?.ok && !modelOk) await shot('switch-wrong-' + (i + 1));
+  }
+  check(`接口报成功的换模型，实际模型都对（${n} 次里 ${ok} 次接口成功且实际对）`, report.switches.every(r => !r.ok || r.modelOk), { wrong: report.switches.filter(r => r.ok && !r.modelOk) });
+  try { fs.copyFileSync(path.join(dataDir, 'logs', 'codeagent-model.log'), path.join(out, 'codeagent-model.log')); } catch {}
+  try { fs.copyFileSync(path.join(dataDir, 'logs', 'codeagent-usage-menu.log'), path.join(out, 'codeagent-usage-menu.log')); } catch {}
+}
+
 // F06 主动组队：启动中心「群聊」拉 3 个默认成员（公司默认 CodeAgent）→ 一句话 → 3 个成员各自回答。
 async function caseGroup() {
   await bootHub('group');
@@ -813,6 +860,7 @@ async function main() {
   else if (caseName === 'update') await caseUpdate();
   else if (caseName === 'firstopen') await caseFirstOpen();
   else if (caseName === 'draft') await caseDraft();
+  else if (caseName === 'switch') await caseSwitch();
   else throw Error('未知用例 ' + caseName);
 }
 

@@ -125,8 +125,8 @@ async function main() {
     let lastStage = '';
     for (const end = Date.now() + 12 * 60000; Date.now() < end;) {
       const full = await ipc('meeting-status', { id }).catch(() => ({})); m = full.meeting || m;
-      const st = full.understandingStage || {}, key = `${st.stage}|${m.job?.state || ''}|${m.agent?.state || ''}`;
-      if (key !== lastStage) { lastStage = key; (report.metrics.stages ||= []).push({ seg: i + 1, s: Math.round((Date.now() - t) / 1000), stage: st.stage, text: String(st.text || '').slice(0, 160), job: m.job?.state || '', agent: m.agent?.state || '', engine: m.engineLabel || '', mapPhase: argv.includes('--with-map') ? ((await ipc('ppt-map-state', {}).catch(() => ({}))).job?.phase || '') : '' }); log('要点阶段', report.metrics.stages.at(-1)); }
+      const st = full.understandingStage || {}, key = `${st.stage}|${m.job?.state || ''}|${m.agent?.state || ''}|${full.recommendedEngine || ''}|${(full.engines || []).length}`;
+      if (key !== lastStage) { lastStage = key; (report.metrics.stages ||= []).push({ seg: i + 1, s: Math.round((Date.now() - t) / 1000), stage: st.stage, text: String(st.text || '').slice(0, 160), job: m.job?.state || '', agent: m.agent?.state || '', engine: m.engineLabel || '', engines: (full.engines || []).map(e => e.id).slice(0, 6), recommended: full.recommendedEngine || '', current: full.engineCurrent || '', src: full.engineSource || '', note: full.engineNote || '', mapPhase: argv.includes('--with-map') ? ((await ipc('ppt-map-state', {}).catch(() => ({}))).job?.phase || '') : '' }); log('要点阶段', report.metrics.stages.at(-1)); }
       if ((m.revision || 0) > before && m.cursor >= (m.events || []).length - 1) break; if (m.error) break; await sleep(3000);
     }
     const p = pick(m); versions.push({ seg: i + 1, sec: Math.round((Date.now() - t) / 1000), ...p }); log(`第 ${i + 1} 版要点`, versions[versions.length - 1]);

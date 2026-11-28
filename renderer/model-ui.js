@@ -779,9 +779,13 @@ function createModelUiController({
         delete session._modelSwitchPending;
         delete current._modelSwitchPending;
         updateActiveModelChip();
-        renderModelPicker(menu, badgeEl, sessionId, { text: result.mode === 'settings-only'
-          ? '已改这个会话的设置，下一条回答起生效（回答后核对实际模型）'
-          : `✓ 已在 CodeAgent 里换成 ${result.model.displayName}，下一条回答起生效（回答后会核对实际模型）`, state: 'success' });
+        // settings-only：菜单里没选上、只改了这个会话的设置文件，还不能算「已切换」（2026-11-29 黄区 A/B：接口报成功、回答仍是原模型）。
+        // 按「三层轻提示」（11-29 定）：不弹要手动关的提示；下拉里一句话说明后照常收起，之后由模型标签「（待核对）」
+        // 和状态行「已改设置，下一条回答时核对实际模型」承接，原因在状态行的悬停说明里；下一条回答核对后自动复原。
+        const settingsOnly = result.mode === 'settings-only';
+        renderModelPicker(menu, badgeEl, sessionId, settingsOnly
+          ? { text: '已改设置，下一条回答时核对实际模型', state: 'pending' }
+          : { text: `✓ 已在 CodeAgent 里换成 ${result.model.displayName}，下一条回答起生效（回答后会核对实际模型）`, state: 'success' });
         await sleep(900);
         if (openModelPicker && openModelPicker.el === menu) closeModelPicker();
         return { ok: true, model: current.currentModel };

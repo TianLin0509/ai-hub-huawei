@@ -110,6 +110,7 @@ const UNMARKED_GRACE_MS = 8000;
 // A failed chat turn keeps watching its session this long; a late answer for it is put back on the page.
 const LATE_ANSWER_MS = 30 * 60000;
 const STOPPED_TEXT = '已停止这一问';
+const { friendlyChatError, friendlyChatItem } = require('./chat-error-text');
 // 关掉助理时停下的那一问（R66）：说清楚是关助理停的，开启后可重问。
 const PAUSED_TEXT = '助理已关闭，这一问停下了；开启助理后可点「重问」';
 const receiptMark = token => `[助理回执:${token}]`;
@@ -341,8 +342,9 @@ class CompanyAssistant {
   }
   state() { return { sent: {}, sentTimes: [], done: {}, notices: [], commitments: [], ...this.read('state.json', {}) }; }
   saveState(patch) { const s = { ...this.state(), ...patch }; this.write('state.json', s); return s; }
-  chat() { return this.read('chat.json', []); }
-  saveChat(list) { this.write('chat.json', list.slice(-200)); }
+  // 读写都把「Hub 关闭打断」的 Electron 内部报错换成人话（chat-error-text.js），旧记录读出时也改过来。
+  chat() { const list = this.read('chat.json', []); return Array.isArray(list) ? list.map(friendlyChatItem) : list; }
+  saveChat(list) { this.write('chat.json', list.slice(-200).map(friendlyChatItem)); }
   snapshot(day = D.dayKey(this.now())) { return this.read(`raw-${day}.json`, null); }
   brief(day = D.dayKey(this.now())) { return this.read(`brief-${day}.json`, null); }
   changed() { this.blackboard?.notify(); try { this.deps.onChanged?.(); } catch { /* 界面没开 */ } }
@@ -2340,6 +2342,7 @@ class CompanyAssistant {
   }
   failJob(job, message, { stopped = false } = {}) {
     if (stopped) job.stopped = true;
+    message = friendlyChatError(message);
     // 问题已经送进会话、不是用户自己停的：会话还在就接着等它的迟到回答（collectLateAnswers）。
     // 进程已退、模型接口报错收场的不等（CLI 已停下不会再答，R66 审查 P2-2，负责人定），免得空占会话 30 分钟。
     if (!stopped && job.type === 'chat' && job.chatId && job.sentAt && job.token && job.sessionId && !job.teamOwner && job.toolset !== 'ppt'

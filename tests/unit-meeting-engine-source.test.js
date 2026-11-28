@@ -57,3 +57,35 @@ test('本场手选已不可用：明确报错，不悄悄换成全局或自动',
   assert.equal(st.engineError, '所选的会议 AI 已不可用（终端没装或模型已下线），请在「更多」里重新选择');
   await assert.rejects(c.ensureLane(m.id, 'job'), /所选的会议 AI 已不可用/); assert.equal(created.length, 0);
 });
+
+// 2026-11-29 公司真机 mt3/mt4：自动档的推荐随输入抖动（账号模型清单后台才写好、CodeAgent 启动时回写 settings.json 默认模型），
+// 理解会话在 deepseek 和「账号默认模型」之间来回换，每换一次多一次冷启动。自动档一场会只定一次：已在用的还可选就不换。
+test('自动档一场会只定一次：清单暂时变空、推荐变了也不换会话；在用的确实下线了才换', async t => {
+  let models = [GLM, DS], preferred = `codeagent|${DS.id}`;
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'meeting-engine-pin-')), created = [], sessions = new Map();
+  const deps = { dataDir: root, powerSaveBlocker: false, meetingModels: () => models, meetingTerminals: () => ({ codeagent: true }), meetingDefaultEngine: () => preferred,
+    meetingAsr: { status: () => ({ ready: false }), close() {} }, getSession: id => sessions.get(id),
+    createSession: async (kind, opts) => { created.push({ kind, ...opts }); sessions.set(opts.id, opts); }, closeSession: async id => sessions.delete(id) };
+  const c = new MeetingCompanion({ dir: root, workspace: root, changed() {}, sessionBusy: () => false, deps: { dataDir: root } }, deps);
+  c.tools = { start: async () => {}, bind() {}, close() {} };
+  t.after(() => { c.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  t.mock.method(choice, 'resolve', () => ({ choice: null, selected: null, warning: '' }));
+  const m = c.create({ audio: [] }); clearInterval(c.timer); c.timer = 1;
+  await c.ensureLane(m.id, 'job');
+  assert.equal(created.length, 1); assert.equal(created[0].model, DS.id);
+  assert.equal(c.load(m.id).autoEngine.key, `codeagent|${DS.id}`);
+  // 清单暂时读不到、账号默认也判不出（推荐会退成「账号默认模型」）：仍用 DS，不新开会话
+  models = []; preferred = '';
+  assert.equal(c.status(m.id).engineCurrent, `CodeAgent · ${DS.label}`);
+  await c.ensureLane(m.id, 'job');
+  assert.equal(created.length, 1, '没有因为推荐抖动换会话');
+  // 推荐换成 GLM、但 DS 还在清单里：仍用 DS
+  models = [GLM, DS]; preferred = `codeagent|${GLM.id}`;
+  await c.ensureLane(m.id, 'job');
+  assert.equal(created.length, 1);
+  // DS 真的不在清单里了：换成新推荐
+  models = [GLM];
+  await c.ensureLane(m.id, 'job');
+  assert.equal(created.length, 2); assert.equal(created[1].model, GLM.id);
+  assert.equal(c.load(m.id).autoEngine.key, `codeagent|${GLM.id}`);
+});

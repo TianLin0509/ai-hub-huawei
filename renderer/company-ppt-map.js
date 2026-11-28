@@ -258,7 +258,8 @@ function createPptMap({ root, ipcRenderer, notice, openPage, doctorState = () =>
     try {
       const s = await loadState();
       // 首次进入：有索引、还没生成过、也没在跑 → 自动开始（建完索引回来也一样）
-      if (!s.needsIndex && !s.built && s.job.state === 'idle' && !autoStarted) { autoStarted = true; notice(''); await call('ppt-map-start'); await loadState(); }
+      // 还有没等到模型补判的预览（会议让路时 Hub 重启等，s.resume）也自动续做；用户自己取消的后端不报 resume
+      if (!s.needsIndex && (!s.built || s.resume) && s.job.state === 'idle' && !autoStarted) { autoStarted = true; notice(''); await call('ppt-map-start'); await loadState(); }
       // 分类每判完一组就落盘：文件数、更新时间或任务状态变了才重画树（改名输入中不打断）
       const seen = `${s.files}|${s.pages}|${s.updatedAt}|${s.job.state}`;
       if (seen !== lastSeen && mode === 'map' && !renaming && !s.needsIndex) { lastSeen = seen; await loadTree(); }

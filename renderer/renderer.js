@@ -6055,16 +6055,19 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
     const webRoute = require('../core/chatgpt-web-models').chatgptWebRoute(session?.currentModel?.id);
     modelChip.hidden = !rail.model.visible;
     const actualStatus = require('../core/session-actual-model').actualModelStatus(session);
+    // 换模型只改了设置文件时，原因放悬停说明（ⓘ），状态行只写一句（2026-11-29 三层轻提示）。
+    const actualHint = require('../core/session-actual-model').actualModelHint(session);
     actualModelLabel.hidden = !actualStatus;
-    if (actualModelLabel.dataset.rawLabel !== actualStatus) {
-      actualModelLabel.dataset.rawLabel = actualStatus;
-      actualModelLabel.textContent = actualStatus;
-      actualModelLabel.title = actualStatus;
+    if (actualModelLabel.dataset.rawLabel !== actualStatus + actualHint) {
+      actualModelLabel.dataset.rawLabel = actualStatus + actualHint;
+      actualModelLabel.textContent = actualHint ? `${actualStatus} ⓘ` : actualStatus;
+      actualModelLabel.title = actualHint ? `${actualStatus}\n原因：${actualHint}` : actualStatus;
     }
     if (rail.model.visible) {
       const label = rail.model.pending
         ? `${rail.model.label} → ${rail.model.pending}`
-        : webRoute ? webRoute.label.replace('ChatGPT ·', 'ChatGPT Web ·') : rail.model.label;
+        : webRoute ? webRoute.label.replace('ChatGPT ·', 'ChatGPT Web ·')
+          : session?.modelSwitchUnverified ? `${rail.model.label}（待核对）` : rail.model.label;
       if (modelChipLabel.textContent !== label) modelChipLabel.textContent = label;
       modelChip.classList.toggle('switching', !!rail.model.pending);
       modelChip.title = webRoute

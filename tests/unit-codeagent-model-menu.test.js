@@ -1509,7 +1509,7 @@ test('explicit non-Auto switches compare once, normalize case, and supersede the
   assert.equal(models.observeModel(session, 'DeepSeek-V4.1'), null, 'Auto still permits its own concrete model');
 });
 
-test('the real model observation path emits a mismatch notice and switch-mismatch log without retrying a switch', async () => {
+test('the real model observation path records a mismatch for the status line and a switch-mismatch log without retrying a switch', async () => {
   const file = path.join(__dirname, '..', 'main.js'), source = fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
   const start = source.indexOf('async function observeCodeAgentModel('), end = source.indexOf('\n}\n', start) + 2;
   const session = { id: 'observe-switch', kind: 'codeagent', currentModel: { id: SCROLL_TARGET } }, events = [], logs = [], writer = {};
@@ -1523,18 +1523,62 @@ test('the real model observation path emits a mismatch notice and switch-mismatc
   });
   vm.runInContext(source.slice(start, end), context);
   await context.observeCodeAgentModel(session.id, { modelId: 'DeepSeek-V4.1' });
-  assert.equal(events.find(event => event.name === 'session-notice').value.message, '模型切换没有生效，实际仍是 DeepSeek-V4.1');
+  // 三层轻提示：不弹浮动提示，写进会话字段由状态行显示。
+  assert.equal(events.find(event => event.name === 'session-notice'), undefined);
+  assert.equal(session.modelSwitchMismatch.actual, 'DeepSeek-V4.1');
+  assert.equal(require('../core/session-actual-model').actualModelStatus(session), '模型切换没有生效，实际仍是 DeepSeek-V4.1');
   assert.equal(logs.find(row => row.event === 'switch-mismatch').actual, 'DeepSeek-V4.1');
 });
 
-test('settings-only gets a distinct model-picker success message', () => {
-  const source = fs.readFileSync(path.join(__dirname, '..', 'renderer/model-ui.js'), 'utf8').replace(/\r\n/g, '\n');
-  const start = source.indexOf("renderModelPicker(menu, badgeEl, sessionId, { text: result.mode === 'settings-only'");
-  const end = source.indexOf('await sleep(900)', start), states = [];
-  const context = vm.createContext({ result: { mode: 'settings-only' }, menu: {}, badgeEl: {}, sessionId: 'test',
-    renderModelPicker: (_menu, _badge, _sid, state) => states.push(state) });
+// 审查 P1（2026-11-29）：「待核对」只能由切换之后的回答撤掉；stop-hook 读到的还是切换前那一轮时不能提前抹掉。
+for (const [label, offset, cleared] of [['an answer from before the switch', -5000, false], ['an answer after the switch', 5000, true]]) test(`settings-only "pending check" is cleared only by ${label}`, async () => {
+  const file = path.join(__dirname, '..', 'main.js'), source = fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
+  const start = source.indexOf('async function observeCodeAgentModel('), end = source.indexOf('\n}\n', start) + 2;
+  const switchedAt = Date.now();
+  const session = { id: 'observe-unverified-' + offset, kind: 'codeagent', currentModel: { id: SCROLL_TARGET },
+    modelSwitchUnverified: { model: SCROLL_TARGET, reason: '菜单里没有', at: switchedAt } }, writer = {};
+  const context = vm.createContext({ console, codeAgentModelObservations: new WeakMap(), getHubDataDir: () => 'synthetic',
+    sessionManager: { sessions: new Map([[session.id, writer]]), getSession: () => session,
+      updateSessionMeta: (_sid, patch) => Object.assign(session, patch) }, sessionStore: { markDirty() {} }, sendToRenderer() {},
+    require: name => { if (name === './core/session-actual-model') return { ...require('../core/session-actual-model'), readActualModel: async () => ({ model: SCROLL_TARGET, ts: switchedAt + offset }) }; assert.equal(name, './core/codeagent-models'); return { ...models,
+      appendModelLog() {}, recordObserved: () => false }; },
+  });
   vm.runInContext(source.slice(start, end), context);
-  assert.equal(states[0].text, '已改这个会话的设置，下一条回答起生效（回答后核对实际模型）');
+  await context.observeCodeAgentModel(session.id, { modelId: SCROLL_TARGET });
+  assert.equal(!session.modelSwitchUnverified, cleared);
+});
+
+// 2026-11-29：settings-only（菜单没选上、只改了设置文件）不能显示成「已切换」，也不能弹要手动关的提示（「三层轻提示」，11-29 定）：
+// 下拉里一句话后照常收起；之后由模型标签「（待核对）」和状态行承接，原因在悬停说明里。
+test('settings-only: one neutral line in the picker, then it closes as usual (no sticky warning)', async () => {
+  const source = fs.readFileSync(path.join(__dirname, '..', 'renderer/model-ui.js'), 'utf8').replace(/\r\n/g, '\n');
+  const start = source.indexOf("const settingsOnly = result.mode === 'settings-only';");
+  const end = source.indexOf("return { ok: true, model: current.currentModel };", start);
+  const run = async result => {
+    const states = []; let closed = 0;
+    const context = vm.createContext({ result, menu: {}, badgeEl: {}, sessionId: 'test', openModelPicker: { el: {} }, sleep: async () => {},
+      closeModelPicker: () => { closed += 1; }, renderModelPicker: (_menu, _badge, _sid, state) => states.push(state) });
+    context.openModelPicker.el = context.menu;
+    await vm.runInContext(`(async () => {${source.slice(start, end)}})()`, context);
+    return { state: states[0], closed };
+  };
+  const only = await run({ mode: 'settings-only', message: 'CodeAgent 模型菜单里没有 GLM-5.3-CodeAgent-Auto', model: { displayName: 'GLM-5.3' } });
+  assert.equal(only.state.text, '已改设置，下一条回答时核对实际模型');
+  assert.doesNotMatch(only.state.text, /✓|已在 CodeAgent 里换成/);
+  assert.equal(only.closed, 1);
+  const real = await run({ mode: 'default', model: { displayName: 'GLM-5.2' } });
+  assert.equal(real.state.state, 'success');
+  assert.equal(real.closed, 1);
+});
+
+test('status line: unverified switch says when it will be checked, reason goes to the hover hint; mismatch is stated plainly', () => {
+  const actual = require('../core/session-actual-model');
+  const unverified = { modelSwitchUnverified: { model: 'GLM-5.3-CodeAgent-Auto', reason: 'CodeAgent 模型菜单里没有 GLM-5.3-CodeAgent-Auto' } };
+  assert.equal(actual.actualModelStatus(unverified), '已改设置，下一条回答时核对实际模型');
+  assert.match(actual.actualModelHint(unverified), /菜单里没有 GLM-5\.3/);
+  assert.equal(actual.actualModelStatus({ modelSwitchMismatch: { requested: 'GLM-5.3-CodeAgent-Auto', actual: 'deepseek-v4.1-flash-1017' } }), '模型切换没有生效，实际仍是 deepseek-v4.1-flash-1017');
+  assert.equal(actual.actualModelStatus({}), '');
+  assert.equal(actual.actualModelHint({}), '');
 });
 
 test('serve is enabled without an unlock record and can still be explicitly disabled', t => {

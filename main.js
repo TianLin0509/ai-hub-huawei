@@ -1014,7 +1014,22 @@ async function observeCodeAgentModel(hubSessionId, ev, transcriptPath, source = 
         ...(observed?.backendSwitch ? { backendSwitch: observed.backendSwitch.resolved ? 'menu' : 'display-only' } : {}),
       });
     }
-    if (!observed) return;
+    // 只改了设置文件的换模型（settings-only）：这一轮回答出来就算核对过了，撤掉「待核对」；对不上时记下，状态行照实写（不弹浮动提示）。
+    const verifyFields = {};
+    // 只认切换之后的回答：stop-hook 读到的可能还是切换前那一轮（审查 P1），时间戳缺失或不晚于切换时刻都不算核对过。
+    const answeredAfterSwitch = Number.isFinite(modelAt) && Number.isFinite(Number(session.modelSwitchUnverified?.at))
+      && modelAt > Number(session.modelSwitchUnverified.at);
+    if (session.modelSwitchUnverified && modelId && answeredAfterSwitch) verifyFields.modelSwitchUnverified = null;
+    if (observed?.mismatch) verifyFields.modelSwitchMismatch = { requested: observed.mismatch.requested, actual: observed.mismatch.actual, at: Date.now() };
+    else if (session.modelSwitchMismatch && modelId && Number.isFinite(modelAt) && modelAt > Number(session.modelSwitchMismatch.at || 0)) verifyFields.modelSwitchMismatch = null;
+    if (!observed) {
+      if (Object.keys(verifyFields).length) {
+        const cleared = sessionManager.updateSessionMeta(hubSessionId, verifyFields);
+        if (cleared) { sessionStore.markDirty(hubSessionId, cleared); sendToRenderer('session-updated', { session: cleared }); }
+      }
+      return;
+    }
+    Object.assign(observed.fields, verifyFields);
     if (observed.fields.fixedModel && writer.codeagentSettingsActive) {
       // Only a transcript-confirmed, catalog-resolved launch id may replace
       // the session's --settings pin. Unknown backend spellings stay display-only.
@@ -1039,7 +1054,7 @@ async function observeCodeAgentModel(hubSessionId, ev, transcriptPath, source = 
     if (observed.mismatch) {
       codeAgentModels.appendModelLog(getHubDataDir(), { event: 'switch-mismatch', session: String(hubSessionId).slice(0, 8),
         requested: observed.mismatch.requested, actual: observed.mismatch.actual });
-      sendToRenderer('session-notice', { sessionId: hubSessionId, message: codeAgentModels.mismatchNotice(observed.mismatch), level: 'warning' });
+      // 「三层轻提示」（11-29 定）：不弹浮动提示，写在模型标签旁的状态行（session.modelSwitchMismatch，见 core/session-actual-model.js）。
     }
     if (codeAgentModels.recordObserved(getHubDataDir(), modelId)) {
       sendToRenderer('codeagent-models-changed', { options: require('./core/codeagent-config').localModelOptions(getHubDataDir()) });

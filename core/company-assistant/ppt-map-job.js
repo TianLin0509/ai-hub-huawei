@@ -11,6 +11,7 @@ const M = require('./ppt-map');
 const GROUP_PAGES = 200;
 // F14（2026-11-29 第二轮核对，负责人定）：大库全新用户第一批要快出节点——第一批只攒 40 页，之后照常 200 页一批
 const FIRST_GROUP_PAGES = 40;
+const YIELD_POLL_MS = 5000;   // 会议进行中库地图让路时，隔多久看一次会议结束没有
 const UNSORTED = '未归类';
 const DIMS = ['topic', 'deckType', 'pageType'];
 const PAGE_TYPE_KEYS = new Set([...M.DEFAULT_TAXONOMY.pageTypes.map(c => c.label), M.OTHER, M.PENDING, M.COVER]);
@@ -61,8 +62,12 @@ class PptMap {
     const count = pred => files.reduce((n, f) => n + (f.pages || []).filter(pred).length, 0);
     const lib = this.lib.status();
     const needsIndex = !this.lib.sources().length;
+    // 还有只放了规则预览、没等到模型补判的稿（会议让路时 Hub 重启、中途崩溃等）：预览标记在 map.json 里落了盘，
+    // 界面据 resume 自动续做（Codex 审 c00419bdb P1）；用户自己点了「取消」的不自动续，等他再点「更新库地图」。
+    const previews = files.filter(f => f.preview).length;
+    const idle = !['running', 'canceling'].includes(this.job.state);
     return { ok: true, job: { ...this.job, ...(this.job.state === 'running' || this.job.state === 'canceling' ? { elapsedMs: this.now() - this.job.startedAt } : {}) },
-      built: !!this.map.updatedAt, updatedAt: this.map.updatedAt || null, files: files.length, pages,
+      built: !!this.map.updatedAt, updatedAt: this.map.updatedAt || null, files: files.length, pages, previews, resume: idle && previews > 0 && !this.map.canceledAt,
       counts: { model: count(p => p.by === 'model'), rule: count(p => p.by === 'rule'), user: count(p => p.by === 'user'), uncertain: count(p => p.uncertain), needsHuman: count(p => p.needsHuman) },
       channel: this.channelInfo, needsIndex, index: { roots: lib.roots || [], indexing: lib.indexing?.state === 'indexing', message: lib.indexing?.message || '' },
       review: this.review ? { total: this.review.items.length, done: Object.keys(this.review.verdicts || {}).length } : null };
@@ -82,6 +87,7 @@ class PptMap {
       this.reindex();
     }
     if (!this.lib.sources().length) throw new Error('还没有 PPT 文字索引：先在这里点「先建索引」，建好后库地图会自动更新');
+    if (this.map.canceledAt) { delete this.map.canceledAt; this.save(); }
     this.abort = new AbortController();
     this.job = { state: 'running', phase: '读取素材目录', startedAt: this.now(), filesTotal: 0, filesTodo: 0, filesDone: 0, pagesDone: 0, modelCalls: 0, modelPages: 0, modelFailedBatches: 0, modelError: '', ruleOnly: false, reason: '', errors: [] };
     this.changed();
@@ -93,7 +99,9 @@ class PptMap {
   }
   cancel() {
     if (!this.running || !this.abort) return this.state();
-    this.abort.abort(); this.job = { ...this.job, state: 'canceling', phase: '正在停下（当前这一步做完就停）' }; this.changed();
+    this.abort.abort(); this.job = { ...this.job, state: 'canceling', phase: '正在停下（当前这一步做完就停）' };
+    this.map.canceledAt = this.now(); this.save();   // 用户主动取消：落盘，重启后不当成「待续做」自动拉起
+    this.changed();
     return this.state();
   }
   async catalog(signal = null) {
@@ -143,12 +151,40 @@ class PptMap {
     Object.assign(this.job, { filesTotal: items.length, filesTodo: plan.toRead.length, filesUnchanged: plan.unchanged.length, phase: plan.toRead.length ? '读页并分类' : '没有新增或改动的文件' });
     this.changed();
     let budget = Number(this.lib.config().mapMaxModelPages) || 2000;
+    const meetingLive = () => { try { return (this.lib.a?.meetings?.live?.size || 0) > 0; } catch { return false; } };
     const runModel = async (prompt, opts) => {
+      // 批次进行到一半时开了会：下一次调模型前先等会议结束（会议优先，#491），最多只有在途的那一次和会议重叠
+      while (meetingLive() && !signal.aborted) { this.job.phase = '会议进行中，库地图先让路（会后接着用模型修正）'; this.changed(); await new Promise(r => setTimeout(r, this.deps.yieldPollMs || YIELD_POLL_MS)); }
+      this.job.phase = '读页并分类';
       try { return await this.channel().run(prompt, opts); }
       catch (error) {
         if (error.channelDown && !ruleOnly) { ruleOnly = true; this.job.ruleOnly = true; this.job.reason = error.message; this.channelInfo = { ...this.channelInfo, available: false, reason: error.message }; }
         throw error;
       }
+    };
+    const deferred = [];
+    const modelPass = async (group, all, late) => {
+        const result = await M.buildMap({ pages: all, store: this.store, runModel: ruleOnly ? null : runModel, ruleOnly, signal, maxModelPages: Math.max(0, budget),
+          onProgress: ({ done }) => { this.job.batchPagesDone = done; } });
+        budget -= result.stats.modelUniquePages;
+        this.job.modelCalls += result.stats.modelCalls; this.job.modelPages += result.stats.modelPages; this.job.modelBatches = (this.job.modelBatches || 0) + result.stats.modelBatches;
+        // 有页没读到的稿：读到的页照常显示，但不记完成，没读到的页码记进待重试，下次更新再读
+        for (const g of group) if (g.missing.length) {
+          delete this.store.data.files[g.item.path];
+          this.store.data.pending[g.item.path] = { fileKey: M.fileKey(g.item), pages: g.missing };
+          this.job.errors.push(`${g.item.name}：有 ${g.missing.length} 页没读到（第 ${g.missing.slice(0, 5).map(m => m.page).join('、')}${g.missing.length > 5 ? ' 等' : ''} 页），下次更新再试`);
+        }
+        // 单批失败（如超时）：这些页先按规则放着、下次更新自动重送；状态行要说出来，不能只显示「用模型 N 次」
+        const batchErrors = result.stats.modelErrors;
+        if (batchErrors.length) { this.job.modelFailedBatches += batchErrors.length; this.job.modelError = batchErrors[batchErrors.length - 1]; }
+        this.merge(group, result);
+        if (!late) { this.job.filesDone += group.length; this.job.pagesDone += all.length; }
+        this.map.updatedAt = this.now();   // 每批落盘就更新时间：界面据此重画树，模型修正后的分类马上替换规则预览
+        // 先写结果 map.json、再写完成记录 labels.json：中途断了只会多重做，不会有「记了完成却没结果」
+        this.save(); this.store.save();
+    };
+    const drainDeferred = async () => {
+      while (deferred.length && !signal.aborted && !meetingLive()) { const d = deferred.shift(); this.job.deferred = deferred.length; this.job.phase = '读页并分类'; await modelPass(d.group, d.all, true); }
     };
     for (let i = 0; i < plan.toRead.length && !signal.aborted;) {
       const group = [];
@@ -167,24 +203,16 @@ class PptMap {
         const preview = await M.buildMap({ pages: all, store: new M.LabelStore(null), runModel: null, ruleOnly: true, signal });
         this.merge(group, preview, { preview: true }); this.save(); this.changed();
       }
-      const result = await M.buildMap({ pages: all, store: this.store, runModel: ruleOnly ? null : runModel, ruleOnly, signal, maxModelPages: Math.max(0, budget),
-        onProgress: ({ done }) => { this.job.batchPagesDone = done; } });
-      budget -= result.stats.modelUniquePages;
-      this.job.modelCalls += result.stats.modelCalls; this.job.modelPages += result.stats.modelPages; this.job.modelBatches = (this.job.modelBatches || 0) + result.stats.modelBatches;
-      // 有页没读到的稿：读到的页照常显示，但不记完成，没读到的页码记进待重试，下次更新再读
-      for (const g of group) if (g.missing.length) {
-        delete this.store.data.files[g.item.path];
-        this.store.data.pending[g.item.path] = { fileKey: M.fileKey(g.item), pages: g.missing };
-        this.job.errors.push(`${g.item.name}：有 ${g.missing.length} 页没读到（第 ${g.missing.slice(0, 5).map(m => m.page).join('、')}${g.missing.length > 5 ? ' 等' : ''} 页），下次更新再试`);
-      }
-      // 单批失败（如超时）：这些页先按规则放着、下次更新自动重送；状态行要说出来，不能只显示「用模型 N 次」
-      const batchErrors = result.stats.modelErrors;
-      if (batchErrors.length) { this.job.modelFailedBatches += batchErrors.length; this.job.modelError = batchErrors[batchErrors.length - 1]; }
-      this.merge(group, result);
-      this.job.filesDone += group.length; this.job.pagesDone += all.length;
-      this.map.updatedAt = this.now();   // 每批落盘就更新时间：界面据此重画树，模型修正后的分类马上替换规则预览
-      // 先写结果 map.json、再写完成记录 labels.json：中途断了只会多重做，不会有「记了完成却没结果」
-      this.save(); this.store.save();
+      // 会议优先（2026-11-29 第二轮核对 #491：库地图分类和开会同时进行时，会议要点 12 分钟不出、或第一版直接报错）：
+      // 有会议正在采集时库地图让路——这一批只放规则预览、不调 CodeAgent，记进 deferred；会议结束后再用模型补判。
+      if (!ruleOnly && meetingLive()) { deferred.push({ group, all }); this.job.filesDone += group.length; this.job.pagesDone += all.length; this.job.deferred = deferred.length; this.map.updatedAt = this.now(); this.save(); continue; }
+      await drainDeferred();
+      await modelPass(group, all, false);
+    }
+    // 会议期间只放了规则预览的那些批：等会议结束再用模型补判（任务一直显示在跑，状态行写清在等会议）
+    while (deferred.length && !signal.aborted) {
+      if (meetingLive()) { this.job.phase = `会议进行中，库地图先让路（${deferred.length} 批等会后用模型修正）`; this.changed(); await new Promise(r => setTimeout(r, this.deps.yieldPollMs || YIELD_POLL_MS)); continue; }
+      await drainDeferred();
     }
     this.job.current = '';
     this.map.updatedAt = this.now();

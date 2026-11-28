@@ -1877,7 +1877,9 @@ function registerSessionIpc(ipcMain, deps) {
       models.appendModelLog(require('../../core/data-dir').getHubDataDir(), { event: 'switch-settings-only',
         session: sessionId.slice(0, 8), model: modelId, reason: message });
       const updated = sessionManager.updateSessionMeta(sessionId, { currentModel: { id: modelId, displayName: models.modelLabel(modelId) },
-        codeagentRequestedModel: undefined, codeagentModelPick: false, codeagentUserModel: modelId, fixedModel: modelId, modelConfirmationRequired: false, modelUnavailableReason: '', modelPinSource: 'user', modelChange: null, codeagentPickMiss: null });
+        codeagentRequestedModel: undefined, codeagentModelPick: false, codeagentUserModel: modelId, fixedModel: modelId, modelConfirmationRequired: false, modelUnavailableReason: '', modelPinSource: 'user', modelChange: null, codeagentPickMiss: null,
+        // 只改了设置文件、菜单没确认：模型标签标「待核对」，状态行写「已改设置，下一条回答时核对实际模型」，原因放悬停说明；下一条回答核对后自动复原。
+        modelSwitchUnverified: { model: modelId, reason: message, at: Date.now() }, modelSwitchMismatch: null });
       if (session.codeagentPickMiss) sendToRenderer('avatar:changed', {});
       if (updated) sendToRenderer('session-updated', { session: updated });
       return { ...failure, ok: true, mode: 'settings-only', confirmed: false, message };
@@ -1913,7 +1915,8 @@ function registerSessionIpc(ipcMain, deps) {
       try { require('../../core/codeagent-model-replacements').recordReplacement(require('../../core/data-dir').getHubDataDir(), pausedFrom, chosen); }
       catch (error) { console.warn('[codeagent] 记住替代模型失败：' + error.message); }
     }
-    sessionManager.updateSessionMeta(sessionId, { codeagentModelProvider: provider, codeagentModelProviderLabel: providerLabel, codeagentModelMenuLabel: menuLabel });
+    sessionManager.updateSessionMeta(sessionId, { codeagentModelProvider: provider, codeagentModelProviderLabel: providerLabel, codeagentModelMenuLabel: menuLabel,
+      ...(result.mode === 'settings-only' ? {} : { modelSwitchUnverified: null, modelSwitchMismatch: null }) });
     const selectedSession = sessionManager.getSession(sessionId);
     if (!selectedSession) return { ok: false, error: 'session-closed', message: '会话已关闭，本次选择未保存' };
     require('../../core/session-store').saveSessionFile(sessionId, selectedSession);

@@ -45,9 +45,19 @@ function actualModelFields(session, id, target = id) {
 }
 
 function actualModelStatus(session) {
+  // CodeAgent 换模型的核对状态（2026-11-29）：没生效时照实写；只改了设置文件时提示下一条回答时核对。都在状态行，不弹条、不用手动关。
+  const mismatch = session?.modelSwitchMismatch;
+  if (mismatch && models.isSafeModelId(mismatch.actual)) return `模型切换没有生效，实际仍是 ${mismatch.actual}`;
+  if (session?.modelSwitchUnverified) return '已改设置，下一条回答时核对实际模型';
   const actual = session?.actualModel;
   if (!models.isSafeModelId(actual?.id)) return '';
   return actual.terminalSwitch ? `实际在用：${actual.id} · 终端里已切到 ${actual.id}` : `实际在用：${actual.id}`;
 }
 
-module.exports = { transcriptKind, readActualModel, actualModelFields, actualModelStatus };
+// 状态行的悬停说明（ⓘ）：换模型没在菜单里确认的原因。
+function actualModelHint(session) {
+  const reason = session?.modelSwitchUnverified?.reason;
+  return typeof reason === 'string' ? reason.slice(0, 300) : '';
+}
+
+module.exports = { transcriptKind, readActualModel, actualModelFields, actualModelStatus, actualModelHint };

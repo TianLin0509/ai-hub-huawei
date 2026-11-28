@@ -992,5 +992,8 @@
   "原因不明": "Unknown reason",
   "会话已关闭，这条提醒已撤掉": "The session is closed; reminder removed",
   "收进归档的会话不在上面的列表里，统一到这里查看": "Archived sessions are not in the list above; find them here",
-  "把这个目录里当前没在跑的会话休眠以释放内存（记录仍留在列表里）": "Hibernate the idle sessions in this folder to free memory (they stay in the list)"
+  "把这个目录里当前没在跑的会话休眠以释放内存（记录仍留在列表里）": "Hibernate the idle sessions in this folder to free memory (they stay in the list)",
+  "已改设置，下一条回答时核对实际模型": "Settings changed; the actual model will be checked on the next reply",
+  "{0} 原因：{1}": "{0} Reason: {1}",
+  "{0}（待核对）": "{0} (to be verified)"
 }

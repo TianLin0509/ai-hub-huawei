@@ -791,6 +791,14 @@ class MeetingCompanion {
     const note = global.warning ? `设置里选的会议 AI ${global.warning}` : '';
     if (!terminals) { const model = selectedModel(m, this.deps); return { harness: 'codeagent', model, key: model, label: 'CodeAgent', source: 'auto', note }; }
     const e = engine.choose({ ...m, engine: '', fastModel: '' }, terminals, speed, this.deps.meetingDefaultEngine?.() || '');
+    // 自动档一场会只定一次（2026-11-29 公司真机 mt3/mt4：理解会话在 deepseek 和「账号默认模型」之间来回换，每换一次多一次 CodeAgent 冷启动）：
+    // 推荐结果随这些输入抖动——新数据目录里账号模型清单要等后台探测写完才有，CodeAgent 启动时还会把 settings.json 的默认模型改写回去。
+    // 已经在用的自动引擎只要还在可选清单里、或者清单这会儿只剩「账号默认模型」兜底（还没读到菜单），就继续用它，不为输入抖动换会话。
+    const pin = m.autoEngine;
+    if (pin && pin.key && pin.key !== e.id) {
+      const list = engine.engines(terminals);
+      if (list.some(x => x.id === pin.key) || list.every(x => !x.model)) return { harness: pin.harness, model: pin.model, key: pin.key, label: pin.label, source: 'auto', note };
+    }
     return { harness: e.harness, model: e.model, key: e.id, label: e.label, source: 'auto', note };
   }
   // status 用：这场会议此刻会用哪个引擎、来自哪一级；本场手选不可用时带报错文案。
@@ -963,6 +971,7 @@ class MeetingCompanion {
       }
     }
     m = this.load(id); m[lane.model] = model; m[lane.protocol] = 2; if (slot === 'job') { m.engineLabel = picked.label; m.engineSource = picked.source; }
+    if (slot === 'job' && picked.source === 'auto' && m.autoEngine?.key !== picked.key) m.autoEngine = { key: picked.key, harness: picked.harness, model: picked.model, label: picked.label };
     if (m[lane.agent]?.state === 'error') m[lane.prime] = true;
     this.save(m);
     return this.a.sessionBusy(sid) ? null : m;

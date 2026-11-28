@@ -274,20 +274,21 @@ function looksAlreadyRunning(probeState) {
     || (probeState.lastRingRuntime && probeState.lastRingRuntime.state === RUNTIME_RUNNING);
 }
 
-async function waitForAgentWorkStart(observer, sessionManager, sid, kind, timeoutMs, probeState, livePtyObserver) {
+// observerOnly：只认 CLI 回报的开工（提交 hook 等），画面探测照常跑（供后面判断输入框），但不拿它当送达证据。
+async function waitForAgentWorkStart(observer, sessionManager, sid, kind, timeoutMs, probeState, livePtyObserver, { observerOnly = false } = {}) {
   const deadline = Date.now() + Math.max(0, Number(timeoutMs) || 0);
   while (Date.now() < deadline) {
     if (observer && (observer.started || observer.resolved)) return observer.acknowledgement;
     const pty = (livePtyObserver && await livePtyObserver.probe(probeState))
       || probeStrongPtyWorkStart(sessionManager, sid, kind, probeState);
-    if (pty && !observer?.clientSubmissionId) return pty;
+    if (pty && !observer?.clientSubmissionId && !observerOnly) return pty;
     await new Promise(resolve => setTimeout(resolve, Math.min(100, Math.max(1, deadline - Date.now()))));
   }
   if (observer && (observer.started || observer.resolved)) return observer.acknowledgement;
   const pty = (livePtyObserver && await livePtyObserver.probe(probeState))
     || probeStrongPtyWorkStart(sessionManager, sid, kind, probeState);
   if (observer && (observer.started || observer.resolved)) return observer.acknowledgement;
-  return observer?.clientSubmissionId ? null : pty;
+  return observer?.clientSubmissionId || observerOnly ? null : pty;
 }
 
 // Codex 的「任务进行中，命令被禁用」提示。TUI 重绘会把旧提示再画一遍，所以不看输出流，
@@ -900,6 +901,10 @@ async function sendToPtyImpl(sid, prompt, kind, options = {}) {
   //   只对刚启动一分钟内的会话生效：早已在跑的会话，输入框就摆在用户面前，不能再让人干等。
   const createdAt = Number(sessionManager.getSession?.(sid)?.createdAt) || 0;
   const freshlySpawned = createdAt > 0 && Date.now() - createdAt < 60000;
+  // 等了 20 秒没认出就绪、照发的首句：只认 CLI 亲口回报的开工（提交 hook / 会话记录），不认「屏幕在跑 + 输入框空」这类间接证据。
+  // 2026-11-29 黄区 A/B（151，10 次里 1 次、冒烟 1 次里 1 次）：CLI 还在启动，粘贴被吞，输入框空着、启动画面在动，
+  // 被当成已送达，首句没进 CodeAgent 的记录，240 秒没回答。没确认就按「没发出」退回输入框并提示，不能静默丢掉。
+  let firstPromptUnready = false;
   if (!requireReady && freshlySpawned && !sessionManager.getGroupChatReady(sid)
       && (isClaudeFamily(kind) || isCodexCliKind(kind) || isAntigravityKind(kind)) && _deps.cliReadyDetector) {
     if (await waitCliReady(sid, kind, Number(_deps.firstPromptReadyMs) || 20000)) sessionManager.setGroupChatReady(sid, true);
@@ -912,6 +917,7 @@ async function sendToPtyImpl(sid, prompt, kind, options = {}) {
           { notSent: true, code: 'cli-choice-pending' });
       }
       console.warn(`[group-chat] ${kind}(${sid.slice(0, 8)}) first prompt: CLI ready markers not seen in 20s; sending anyway`);
+      firstPromptUnready = true;
     }
   }
 
@@ -1184,14 +1190,16 @@ async function sendToPtyImpl(sid, prompt, kind, options = {}) {
       //   稳定落在 4708-4847ms。窗口若取 4000ms，这条"有条件"的补 Enter 就变成每次必发，
       //   3 次试验里还多打出过一个 Codex turn。取 9s 留约 2 倍余量：宁可晚 5 秒报 stuck，
       //   也不要在 agent 已经开工后再补一次回车。
-      const firstAckMs = Math.max(20, Number(_deps && (_deps.agentTurnStartAckMs || _deps.codexTurnStartAckMs) || 9000));
+      // 照发的首句（CLI 可能还在启动）多等一会儿开工回报，免得 CLI 只是慢、却被判成没发出、用户再发一遍。
+      const firstAckMs = Math.max(20, Number(_deps && (_deps.agentTurnStartAckMs || _deps.codexTurnStartAckMs) || 9000))
+        * (firstPromptUnready ? 2 : 1);
       const recoveryAckMs = Math.max(20, Number(_deps && (_deps.agentTurnStartRecoveryMs || _deps.codexTurnStartRecoveryMs) || 6000));
       const configuredRetryMax = Number(_deps && _deps.agentTurnStartRetryMax);
       const retryMax = Number.isFinite(configuredRetryMax)
         ? Math.max(0, Math.min(2, configuredRetryMax))
         : 1;
       probeState = { baselineLength: beforeBufferLength, liveCandidate: null, ringCandidate: null };
-      acknowledgement = await awaitCodeAgentSubmission(waitForAgentWorkStart(turnStart, sessionManager, sid, kind, firstAckMs, probeState, livePtyObserver), options);
+      acknowledgement = await awaitCodeAgentSubmission(waitForAgentWorkStart(turnStart, sessionManager, sid, kind, firstAckMs, probeState, livePtyObserver, { observerOnly: firstPromptUnready }), options);
       let recoveryAttempts = 0;
       // PTY activity alone is not proof of submission: Codex redraws the input
       // box while a `[Pasted Content …]` block is still waiting for Enter. A
@@ -1235,7 +1243,7 @@ async function sendToPtyImpl(sid, prompt, kind, options = {}) {
           }
           runningExtends += 1;
           console.warn(`[group-chat] ${kind} work-start unconfirmed for ${sid.slice(0, 8)} but the screen already reads running; extending the wait ${runningExtends}/${maxRunningExtends} instead of pressing Enter`);
-          acknowledgement = await awaitCodeAgentSubmission(waitForAgentWorkStart(turnStart, sessionManager, sid, kind, recoveryAckMs, probeState, livePtyObserver), options);
+          acknowledgement = await awaitCodeAgentSubmission(waitForAgentWorkStart(turnStart, sessionManager, sid, kind, recoveryAckMs, probeState, livePtyObserver, { observerOnly: firstPromptUnready }), options);
           continue;
         }
         attempt += 1;
@@ -1244,7 +1252,7 @@ async function sendToPtyImpl(sid, prompt, kind, options = {}) {
         console.warn(`[group-chat] ${kind} prompt has no agent work-start acknowledgement for ${sid.slice(0, 8)}${pasteStillPending ? ' and pending text is still sitting in the input box' : ''}; sending late Enter recovery ${attempt}/${retryMax}`);
         assertCodeAgentSubmission(options);
         sessionManager.writeToSession(sid, '\r');
-        acknowledgement = await awaitCodeAgentSubmission(waitForAgentWorkStart(turnStart, sessionManager, sid, kind, recoveryAckMs, probeState, livePtyObserver), options);
+        acknowledgement = await awaitCodeAgentSubmission(waitForAgentWorkStart(turnStart, sessionManager, sid, kind, recoveryAckMs, probeState, livePtyObserver, { observerOnly: firstPromptUnready }), options);
       }
       // 「屏幕跑过 + 输入框是空的」本身就是提交成功的证据（2026-09-03）。
       //   实测现场：新建 Codex 会话的**第一轮**，rollout 还没绑定所以 task_started 迟到，
@@ -1254,7 +1262,7 @@ async function sendToPtyImpl(sid, prompt, kind, options = {}) {
       //   照报不误的话，用户会在一次完全正常的发送上看到「⚠ 消息可能没提交」。
       //   注意这只在**从未按过补发回车**的路径上成立；真正卡住的那条路输入框里有折叠标记，
       //   走的是上面补回车的分支，拿不到确认仍然如实报 stuck。
-      if (!acknowledgement && observedRunningWithClearInput && !options.submissionReceipt) {
+      if (!acknowledgement && observedRunningWithClearInput && !options.submissionReceipt && !firstPromptUnready) {
         console.warn(`[group-chat] ${kind} prompt has no lifecycle acknowledgement for ${sid.slice(0, 8)}, but the screen ran with a clear input box; treating it as submitted`);
         acknowledgement = { source: 'pty-running-input-clear', observedAt: Date.now(), turnId: null };
       }
@@ -1262,7 +1270,7 @@ async function sendToPtyImpl(sid, prompt, kind, options = {}) {
       //   回执要求 CLI 回报的原文逐字相同，回报迟到或改写过（AI 还在答、新消息排队，长粘贴包装）
       //   就一直拿不到。只要原文已离开输入框、屏幕在跑，就记作「已送达、未逐字确认」：不报卡住、
       //   不补回车；之后逐字回报到达仍会把回执升级为已确认。原文还在输入框才是没提交的正向证据。
-      if (!acknowledgement && !cliExitedDuringAck && options.submissionReceipt) {
+      if (!acknowledgement && !cliExitedDuringAck && options.submissionReceipt && !firstPromptUnready) {
         if (livePtyObserver) await livePtyObserver.probe(probeState);
         // CodeAgent 的输入框能认出来（见 pty-prompt-submit 的 codeAgentInputState）：要看到框里确实空了才算送达，
         //   认不出框时宁可报「可能没提交」让用户补发，也不悄悄记成已送达（2026-10-28 同事反馈卡在输入框里）。
@@ -1280,6 +1288,13 @@ async function sendToPtyImpl(sid, prompt, kind, options = {}) {
         await logStartupBlock(sid, 'cli-exited-during-ack', exitBuffer);
         return { ok: false, sendStatus: 'cli-exited', error: 'cli-exited', enterAttempts, acknowledgementSource: null,
           message: 'CLI 已退出到命令行，消息可能没有被接收，未补回车', ...(terminalTail.length ? { terminalTail } : {}) };
+      }
+      // 没就绪照发、CLI 也没回报开工：正文已经写进终端、回车也按过了，不能断言「没发出」（hook 可能只是迟到，
+      // 断言没发出会摘掉回执，用户照提示再发，CLI 就收到两条——复核 P1）。按「结果待确认」报：保留回执等迟到的确认，
+      // 由已有的「可能没提交」提示让用户先核对终端再决定是否补发。
+      if (!acknowledgement && firstPromptUnready) {
+        console.warn(`[group-chat] ${kind}(${sid.slice(0, 8)}) first prompt sent before the CLI was ready and not acknowledged yet; reporting unconfirmed`);
+        await logStartupBlock(sid, 'first-prompt-unconfirmed', sessionManager.getSessionBuffer(sid) || '');
       }
       if (!acknowledgement) {
         console.warn(`[group-chat] ${kind} prompt submission not acknowledged for ${sid.slice(0, 8)} after late Enter recovery`);

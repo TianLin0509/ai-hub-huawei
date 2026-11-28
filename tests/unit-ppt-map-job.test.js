@@ -384,3 +384,71 @@ test('F14 「未归类」节点下只有封面目录页时，点进去列出这�
   assert.ok(node, '有「未归类」节点');
   assert.ok(map.pages({ node: node.id }).total > 0, '点进去有页');
 });
+
+// #491（2026-11-29 公司真机）：同一个 Hub 里库地图后台分类时开会，会议要点 12 分钟不出或第一版报错。会议优先：有会议在采集时库地图不调 CodeAgent，
+// 只放规则预览（节点照样能点），会议结束后再用模型补判。
+test('#491 会议进行中库地图让路：不调模型、规则预览照样出节点；会议结束后补判，最后没有预览残留', async () => {
+  const dir = tmp(), files = [deck('20261101-节能方案评审.pptx', ['节能方案架构', '杂项一']), deck('调度例会周报W45.pptx', ['调度进展与计划', '杂项二'])];
+  const { lib } = makeLibrary(dir, files), log = [];
+  const live = new Set(['m1']); lib.a.meetings = { live };
+  const map = new PptMap(lib, { pptMapChannel: modelStub(log), yieldPollMs: 10 });
+  map.start();
+  for (let k = 0; k < 200 && !(map.job.deferred > 0 || /会议进行中/.test(map.job.phase || '')); k++) await new Promise(r => setTimeout(r, 10));
+  assert.equal(log.length, 0, '会议进行中不调模型');
+  assert.ok(map.tree().nodes.length > 0, '规则预览已出可点的节点');
+  assert.ok(map.running, '任务还在等会议结束');
+  live.clear();   // 会议结束
+  const s = await wait(map);
+  assert.equal(s.job.state, 'done', s.job.error);
+  assert.ok(log.length >= 1, '会后用模型补判');
+  assert.ok(Object.values(map.map.files).every(f => !f.preview), '补判后没有预览残留');
+});
+
+test('#491 分类进行到一半开了会：下一次调模型前等会议结束', async () => {
+  const dir = tmp(), filler = Array.from({ length: 44 }, (_, k) => '杂项' + k);
+  const files = [deck('A.pptx', filler, { indexedAt: 9 }), deck('B.pptx', filler, { indexedAt: 8 })];
+  const { lib } = makeLibrary(dir, files);
+  const live = new Set(); lib.a.meetings = { live };
+  const stub = modelStub(); let calls = 0, callsWhileLive = 0;
+  const map = new PptMap(lib, { yieldPollMs: 10, pptMapChannel: { probe: stub.probe, run: async (p, o) => { calls++; if (live.size) callsWhileLive++; if (calls === 1) live.add('m1'); return stub.run(p, o); } } });
+  map.start();
+  for (let k = 0; k < 300 && !/会议进行中/.test(map.job.phase || ''); k++) await new Promise(r => setTimeout(r, 10));
+  assert.match(map.job.phase, /会议进行中/);
+  const before = calls;
+  await new Promise(r => setTimeout(r, 80));
+  assert.equal(calls, before, '会议期间不再调模型');
+  live.clear();
+  const s = await wait(map);
+  assert.equal(s.job.state, 'done', s.job.error);
+  assert.equal(callsWhileLive, 0, '只有开会前在途的那一次');
+});
+
+// Codex 审 c00419bdb P1：会议让路期间 Hub 重启，待补判的批次只在内存里 → 重启后 built=true、job=idle，界面不自动续做，预览被当成建好的地图。
+test('#491 让路期间 Hub 重启：预览落盘、resume=true，再启动后用模型补判；用户主动取消的不报 resume', async () => {
+  const dir = tmp(), files = [deck('20261101-节能方案评审.pptx', ['节能方案架构', '杂项一']), deck('调度例会周报W45.pptx', ['调度进展与计划', '杂项二']), deck('第三份.pptx', ['杂项三'])];
+  const { lib } = makeLibrary(dir, files), log = [];
+  const live = new Set(['m1']); lib.a.meetings = { live };
+  const map = new PptMap(lib, { pptMapChannel: modelStub(log), yieldPollMs: 10 });
+  map.start();
+  for (let k = 0; k < 300 && !/会议进行中/.test(map.job.phase || ''); k++) await new Promise(r => setTimeout(r, 10));
+  assert.equal(log.length, 0);
+  // 模拟 Hub 重启：旧对象丢掉（不等它跑完），从同一个数据目录新建
+  map.abort.abort(); delete map.map.canceledAt;   // 不是用户取消：重启时进程直接没了，canceledAt 不会落盘
+  const fresh = new PptMap(lib, { pptMapChannel: modelStub(log), yieldPollMs: 10 });
+  const s0 = fresh.state();
+  assert.ok(s0.previews >= 1, '预览标记落了盘');
+  assert.equal(s0.resume, true, '界面据此自动续做');
+  live.clear();
+  fresh.start(); const s1 = await wait(fresh);
+  assert.equal(s1.job.state, 'done', s1.job.error);
+  assert.ok(log.length >= 1, '续做时用模型补判');
+  assert.equal(s1.previews, 0); assert.equal(s1.resume, false);
+  // 用户主动取消：留着预览也不自动续
+  live.add('m2');
+  const again = new PptMap(lib, { pptMapChannel: modelStub(), yieldPollMs: 10 });
+  again.start({ force: true });
+  for (let k = 0; k < 300 && !/会议进行中/.test(again.job.phase || ''); k++) await new Promise(r => setTimeout(r, 10));
+  again.cancel(); live.clear(); await wait(again);
+  const after = new PptMap(lib, { pptMapChannel: modelStub() }).state();
+  assert.ok(after.previews >= 1); assert.equal(after.resume, false, '用户取消的不自动续');
+});
