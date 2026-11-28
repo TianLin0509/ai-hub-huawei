@@ -36,12 +36,9 @@
 :root body #hub-system-footer #sidebar-strip .strip-resource b { font-size:11px; }
 :root body #hub-system-footer #sidebar-strip .strip-resource-high b { color:var(--status-warning); }
 :root body #hub-system-footer #sidebar-strip .strip-resource-critical b { color:var(--status-danger); }
-:root body #hub-system-footer #sidebar-strip .strip-mini-track { display:none; }
 :root body #hub-system-footer #sidebar-strip .strip-network {
   display:flex; order:2; flex:1 0 auto; gap:12px; height:auto; min-width:max-content;
 }
-:root body #hub-system-footer #sidebar-strip .strip-route-foreign { flex:0 0 auto; overflow:visible; }
-:root body #hub-system-footer #sidebar-strip .strip-location { overflow:visible; }
 :root body #hub-system-footer :is(#rail-usage,#rail-codeagent-quota) { display:flex; order:1; flex:0 0 auto; width:auto; padding:0 12px; border-inline:1px solid var(--border-subtle); }
 #hub-system-footer :is(#rail-usage,#rail-codeagent-quota) .sidebar-quota { display:flex; align-items:center; gap:14px; container-type:normal; }
 #hub-system-footer :is(#rail-usage,#rail-codeagent-quota) .sidebar-quota::before { content:'余量'; color:var(--fg-muted); font-size:10px; }

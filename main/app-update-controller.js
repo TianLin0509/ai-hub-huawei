@@ -10,6 +10,8 @@ const { checkManifests, downloadWithFallback } = require('../core/app-update/dow
 const { stageIncremental, stagingPaths, launchHelper, takeLastResult, canWriteDir } = require('../core/app-update/apply');
 const { verifyLocalFiles } = require('../core/app-update/payload');
 const launchGuard = require('../core/app-update/launch-guard');
+const manualPackage = require('../core/app-update/manual-package');
+const { createManualPackageWatcher } = require('../core/app-update/manual-package-watch');
 
 const STARTUP_CHECK_DELAY_MS = 20000;
 const PERIODIC_CHECK_MS = 6 * 60 * 60 * 1000;
@@ -23,7 +25,14 @@ const STALE_UPGRADE_MS = 10 * 60 * 1000;
 const openxSource = require('../core/app-update/openx-source');
 const catalogLib = require('../core/app-update/version-catalog');
 const { createOpenxDownloadRecorder } = require('./openx-download-recorder');
-const { createOpenxLoginLister, loginListEnabled } = require('./openx-login-list');
+const { createOpenxLoginLister, createOpenxAuthJson, loginListEnabled } = require('./openx-login-list');
+
+function mergeManualMeta(raw, fullPackageMeta, statePkg) {
+  const defined = m => (m ? Object.fromEntries(Object.entries(m).filter(([, v]) => v != null && v !== '')) : {});
+  const sameVer = raw && raw.version && fullPackageMeta && openxSource.normVersion(raw.version) === openxSource.normVersion(fullPackageMeta.version);
+  if (sameVer) return { ...defined(raw), ...defined(fullPackageMeta) };
+  return (raw && raw.version ? raw : null) || fullPackageMeta || (statePkg ? { ...statePkg } : null);
+}
 
 function resolveFetch(fetchImpl) {
   if (typeof fetchImpl === 'function') return fetchImpl;
@@ -77,7 +86,7 @@ function createAppUpdateController({ app, config, dataDir, currentVersion, sendT
   openxRecorder = null,
   // R63：索引和匿名列表都查不到版本时，借本人 Edge 登录查列表（main/openx-login-list.js）。测试可注入函数；null 表示关掉；
   // 不传时只在 Hub 程序里默认开（纯 Node 单测不拉起 Edge）。
-  openxLoginLister }) {
+  openxLoginLister, manualPackageDirectories, manualPackageRuntime }) {
   const productName = () => { try { return (config && config.productName) || (isPackaged && app && typeof app.getName === 'function' && app.getName()) || 'AI Hub'; } catch (_) { return 'AI Hub'; } };
   // R29/R35（2026-11-24 用户定）：程序更新只走公司内源，版本清单只从内源读（签名清单，fetchManifest）；
   // 只有测试（纯 Node 单测、AI_HUB_UPDATE_SOURCES 注入本机服务）才用 sources。
@@ -105,11 +114,11 @@ function createAppUpdateController({ app, config, dataDir, currentVersion, sendT
   const quietEnabled = () => { if (!quietDelivery) return false; try { return !fs.existsSync(quietOffFile()); } catch (_) { return true; } };
   // 从公司内源读签名的 latest.json（core/app-update/openx-source.js fetchManifest）；测试源已读到时不走这里。
   // 内源清单要验签、版本不低于当前，总共最多 8 秒（budgetMs 可再收紧，如环境体检只给剩余时间）。
-  const withInternalManifest = async (results, signal, budgetMs) => {
+  const withInternalManifest = async (results, signal, budgetMs, allowLogin = true) => {
     if (results.some(r => r.ok) || (signal && signal.aborted)) return results;
     try {
       const r = await openxSource.fetchManifest({ fetchImpl: resolveFetch(fetchImpl), validate: validateManifest, signal, env, currentVersion,
-        publicKey: manifestPublicKey, ...(budgetMs != null ? { timeoutMs: budgetMs } : {}) });
+        publicKey: manifestPublicKey, allowLogin, ...(budgetMs != null ? { timeoutMs: budgetMs } : {}) });
       if (!r.ok) logger.warn?.('[app-update] 内源版本清单未采用：' + r.reason);
       return [...results, r];
     }
@@ -180,6 +189,8 @@ function createAppUpdateController({ app, config, dataDir, currentVersion, sendT
   openxSource.setLoginLister(!only() || openxLoginLister === null ? null
     : typeof openxLoginLister === 'function' ? openxLoginLister
       : loginListEnabled(env) ? createOpenxLoginLister({ env, logger }) : null);
+  openxSource.setAuthJson(!only() || openxLoginLister === null ? null
+    : typeof openxLoginLister === 'function' || loginListEnabled(env) ? createOpenxAuthJson({ fetchImpl: resolveFetch(fetchImpl) }) : null);
   state.openxRecordFeature = !!recorder.isActive();
   state.openxRecordEnabled = !!recorder.isEnabled();
   state.openxRecord = null;
@@ -202,6 +213,54 @@ function createAppUpdateController({ app, config, dataDir, currentVersion, sendT
   // 界面看到的 = 控制器状态 + 等待重启的状态（读不到就当没在等）。
   const view = () => { let wait = null; try { wait = restartWait() || null; } catch (_) {} return { ...state, restartWait: wait }; };
   const emit = patch => { state = { ...state, ...(patch && 'phase' in patch ? { pending: false, errorKind: null } : {}), ...patch }; if (needsFullPackage(state)) lookupFullPackage(); try { sendToRenderer('app-update:state', view()); } catch (_) {} return state; };
+  // 清单的产品名来自发行标记，可能与 Electron 内部 app.getName() 不同。
+  const manualContext = () => ({ version: currentVersion, product: config?.productName || require('../core/distribution').productName || productName(),
+    runtime: manualPackageRuntime || currentRuntime({ resourcesPath: env.AI_HUB_UPDATE_RESOURCES || resourcesPath }) });
+  const manualWatcher = createManualPackageWatcher({ app, env, context: manualContext, directories: manualPackageDirectories,
+    publicKey: manifestPublicKey, logger,
+    onCandidate: candidate => emit({ manualPackage: candidate ? { version: candidate.version, kind: candidate.kind, signatureValid: true } : null, manualError: null }) });
+  const scanManualPackages = () => manualWatcher.scan();
+  const watchManualPackages = () => manualWatcher.start();
+  const onManualFocus = () => { void scanManualPackages(); };
+  app?.on?.('browser-window-focus', onManualFocus);
+  let manualPreparing = null;
+  async function prepareManualPackage() {
+    if (manualPreparing) return manualPreparing;
+    if (['downloading', 'ready', 'applying'].includes(state.phase)) return state;
+    manualPreparing = (async () => {
+      // 已在查询的请求先收尾，避免覆盖用户接下来的暂存状态。
+      if (checking) await checking;
+      if (['downloading', 'ready', 'applying'].includes(state.phase)) return state;
+      const candidate = manualWatcher.getCandidate();
+      if (!candidate) return emit({ manualError: '没有找到可用的手动更新包，请重新下载' });
+      if (!state.canApply) return emit({ manualError: '开发运行的 Hub 不能自动替换程序文件，请用安装版' });
+      const dest = path.join(stagingPaths(dataDir).downloads, 'manual-' + require('node:crypto').randomUUID() + '.gz');
+      emit({ phase: 'downloading', manualPreparing: true, quiet: false, manualError: null,
+        latest: { version: candidate.version, notes: [] } });
+      try {
+        const info = await manualPackage.copyPayload(candidate.path, dest, { publicKey: manifestPublicKey });
+        const accepted = manualPackage.eligibility(info, manualContext());
+        if (!accepted.ok) throw new Error(accepted.reason);
+        if (accepted.kind !== 'incremental') throw new Error('这一版要装完整安装包');
+        staged = stageIncremental({ dataDir, payloadFile: dest, resourcesDir: env.AI_HUB_UPDATE_RESOURCES || resourcesPath,
+          version: info.version, from: currentVersion, exe: process.execPath, args: process.argv.slice(1),
+          simulateFailure: env.AI_HUB_UPDATE_SIMULATE_FAILURE || null, elevateMode: env.AI_HUB_UPDATE_ELEVATE_MODE || null,
+          progressUi: env.AI_HUB_UPDATE_PROGRESS_UI !== '0', productName: productName(),
+          launchWaitSeconds: env.CLAUDE_HUB_E2E_WINDOW_MODE === 'hidden' ? 0 : 15 });
+        manifest = info.manifest;
+        plan = { kind: 'incremental', variant: 'complete', asset: manifest.incremental };
+        return emit({ phase: 'ready', manualPreparing: false, manualPackage: null, manualInstalled: true,
+          quiet: false, quietPending: false, error: null, openxRecord: null, readySource: '手动更新包（签名已核对）', needsAdmin: !!staged.needsAdmin,
+          latest: { version: info.version, notes: manifest.notes, publishedAt: manifest.publishedAt, notify: true },
+          plan: { kind: 'incremental', variant: 'complete', bytes: manifest.incremental.bytes, file: manifest.incremental.file, reason: '手动更新包（签名已核对）' } });
+      } catch (error) {
+        logger.warn?.('[app-update] 手动更新包未安装：' + error.message);
+        await manualWatcher.scan();
+        return emit({ phase: 'idle', manualPreparing: false, manualError: error.message });
+      } finally { await fs.promises.rm(dest, { force: true }); }
+    })().finally(() => { manualPreparing = null; });
+    return manualPreparing;
+  }
   // r27（2026-11-24，WeLink 2 人：老版本找不到更新途径）：检查或下载失败、上次升级没成时（读到了版本清单、只是要完整包的，原有按钮已能下），
   // 在后台从内源找最近一个比当前新的完整安装包（不依赖版本清单，openx-source.js findLatestFull），找到就放进 state.fullPackage，
   // 更新窗和失败提示据此给「下载完整安装包」按钮。没找到不报错，1 分钟内不重找。
@@ -211,7 +270,7 @@ function createAppUpdateController({ app, config, dataDir, currentVersion, sendT
   function lookupFullPackage() {
     if (fullLookup || Date.now() - fullTriedAt < 60 * 1000) return;
     fullTriedAt = Date.now();
-    fullLookup = openxSource.findLatestFull({ fetchImpl: resolveFetch(fetchImpl), portable: isPortable(), currentVersion, env })
+    fullLookup = openxSource.findLatestFull({ fetchImpl: resolveFetch(fetchImpl), portable: isPortable(), currentVersion, env, login: false })
       .then(r => {
         if (r && r.ok) {
           fullPackageMeta = {
@@ -264,10 +323,12 @@ function createAppUpdateController({ app, config, dataDir, currentVersion, sendT
       const checkAbort = myAbort;
       // 直接读内源上的签名清单；用户点「检查更新」要真的再连一次内源（R63：手动检查时借 Edge 登录那一步也真的再试）。
       if (only()) openxSource.clearDown({ relogin: !silent });
+      // 用户手动检查：凭证的 5 分钟冷却也作废，真的再取一次（任务书 A2）。
+      if (only() && !silent) { try { require('./openx-credential').sharedCredential().resetCooldown(); } catch (_) {} }
       let results = only() ? [] : await checkManifests({ sources, fetchImpl: fetchFn, validate: validateManifest, signal: checkAbort.signal });
       if (checkAbort.signal.aborted) return quit();
       // R44：用户手动检查给内源 20 秒；后台检查仍按 8 秒。
-      results = await withInternalManifest(results, checkAbort.signal, silent ? undefined : openxSource.MANUAL_MANIFEST_BUDGET_MS);
+      results = await withInternalManifest(results, checkAbort.signal, silent ? undefined : openxSource.MANUAL_MANIFEST_BUDGET_MS, !silent);
       if (checkAbort.signal.aborted) return quit();
       const checks = results.map(r => ({ id: r.id, name: r.name, ok: r.ok, version: r.ok ? r.manifest.version : null, reason: r.reason || null }));
       const best = results.filter(r => r.ok).sort((a, b) => compareVersions(b.manifest.version, a.manifest.version))[0];
@@ -453,7 +514,7 @@ function createAppUpdateController({ app, config, dataDir, currentVersion, sendT
     return emit({ openxRecordEnabled: !!enabled });
   }
   function recordManualDownload(raw = {}) {
-    const meta = (raw && raw.version ? raw : null) || fullPackageMeta || (state.fullPackage ? { ...state.fullPackage } : null);
+    const meta = mergeManualMeta(raw, fullPackageMeta, state.fullPackage);
     if (!meta || !meta.version || !recorder.isEnabled()) return Promise.resolve({ status: 'skipped' });
     return recorder.record({ ...meta, kind: 'manual-full' });
   }
@@ -727,6 +788,7 @@ function createAppUpdateController({ app, config, dataDir, currentVersion, sendT
     return emit({ phase: 'idle', internalSource: initialInternalSource(), checks: [], attempts: [], latest: null, plan: null, error: null });
   }
   function startBackgroundChecks() {
+    void scanManualPackages();
     if (recorder.isEnabled()) void recorder.resumePending();
     if (!sources.length && !only()) return;
     timer = setTimeout(function tick() {
@@ -792,8 +854,8 @@ function createAppUpdateController({ app, config, dataDir, currentVersion, sendT
       return entry && entry.incremental ? spec(version, entry.incremental.file) : null;
     });
   }
-  return { check, probeSources, listVersions, rollbackTo, returnToLatest, restoreBackup, pinCurrent, download, cancel, apply, applyCancelled, applyOnQuit, setQuietEnabled, setOpenxRecordEnabled, recordManualDownload, openxRecordDiagnostics, openxRecorder: recorder, getState: () => state, view, startBackgroundChecks, useConfig, dismissLastResult, lastResult: () => lastResult,
-    dispose: () => { clearTimeout(timer); clearTimeout(recheckTimer); clearInterval(applyWatch); if (abort) abort.abort(); if (checkAbort) checkAbort.abort(); recorder.dispose?.(); } };
+  return { scanManualPackages, watchManualPackages, prepareManualPackage, check, probeSources, listVersions, rollbackTo, returnToLatest, restoreBackup, pinCurrent, download, cancel, apply, applyCancelled, applyOnQuit, setQuietEnabled, setOpenxRecordEnabled, recordManualDownload, openxRecordDiagnostics, openxRecorder: recorder, getState: () => state, view, startBackgroundChecks, useConfig, dismissLastResult, lastResult: () => lastResult,
+    dispose: () => { manualWatcher.dispose(); app?.removeListener?.('browser-window-focus', onManualFocus); clearTimeout(timer); clearTimeout(recheckTimer); clearInterval(applyWatch); if (abort) abort.abort(); if (checkAbort) checkAbort.abort(); recorder.dispose?.(); } };
 }
 
 // { mode:'auto' } 有在途问题时回 needsConfirm；'wait' 答完再重启；'now' 立即重启（在途的记下、重启后接着做）；'cancel' 取消等待。
@@ -802,6 +864,8 @@ function registerAppUpdateIpc(ipcMain, controller, { gate = null } = {}) {
   ipcMain.handle('app-update:check', () => controller.check({ silent: false }));
   ipcMain.handle('app-update:download', () => controller.download());
   ipcMain.handle('app-update:cancel', () => controller.cancel());
+  ipcMain.handle('app-update:watch-manual', () => controller.watchManualPackages().then(() => controller.view()));
+  ipcMain.handle('app-update:prepare-manual', () => controller.prepareManualPackage());
   ipcMain.handle('app-update:apply', (_e, opts) => {
     const mode = opts && ['auto', 'wait', 'now', 'cancel'].includes(opts.mode) ? opts.mode : 'auto';
     const viaGate = gate && typeof gate.apply === 'function' ? gate.apply({ mode }) : null;
@@ -821,4 +885,4 @@ function registerAppUpdateIpc(ipcMain, controller, { gate = null } = {}) {
   ipcMain.handle('app-update:openx-record-diagnostics', () => controller.openxRecordDiagnostics());
 }
 
-module.exports = { createAppUpdateController, registerAppUpdateIpc, resolveSources, appOpenxOptions, portableZipName };
+module.exports = { createAppUpdateController, registerAppUpdateIpc, resolveSources, appOpenxOptions, portableZipName, mergeManualMeta };

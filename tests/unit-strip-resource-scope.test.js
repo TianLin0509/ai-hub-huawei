@@ -71,5 +71,5 @@ resourceUsage = { cpuPct: 47, cpuSource: 'processor-utility', cpuWindowMs: 5000,
 renderer.renderSidebarStrip();
 assert.match(stripEl.innerHTML, /title="CPU 47%\n整机 CPU，与任务管理器同口径（处理器利用率，含睿频折算） · 最近 5 秒均值（任务管理器是每秒瞬时值）"/);
 assert.match(stripEl.innerHTML, /已用 44\.8 GB \/ 共 64\.0 GB/);
-assert.match(stripEl.innerHTML, /CPU<b>47%<\/b>/);
+assert.match(stripEl.innerHTML, /<span class="strip-label">CPU<\/span><b>47%<\/b>/);   // 底栏 B 版：迷你环 + 标签 + 读数
 console.log('unit-strip-resource-scope OK');

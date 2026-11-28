@@ -12,6 +12,15 @@ module.exports = {
   // R55（2026-11-27）：版本索引发布的 id。内源的版本列表接口改为要求登录后，客户端用 by_id（匿名可读）读这个发布的描述来代替列表，
   // 格式见 openx-source.js parseIndex，由发版流水线每次发布后更新。0 = 还没建，列表要求登录时如实提示、不兜底。
   indexReleaseId: 12787,   // 2026-11-28 在内源建好的 hub-index 发布
+  // 2026-11-29（任务书 A · L1）：内源 Pages 静态站上的全量版本索引 hub-index.json（匿名可读、no-cache，发版流水线每次发布后生成），
+  // 形如 https://openx.huawei.com/gitbook/project/7938/<仓库名>/_book/hub-index.json。检查更新、组件、回退、找完整包、收件机地址都先读它，
+  // 读不到再走 indexReleaseId 等老路。2026-11-29 01:07 开通并实测匿名 200（application/json、no-cache）。环境变量 AI_HUB_OPENX_PAGES_URL 可覆盖（写 0 关掉），测试用。
+  pagesIndexUrl: 'https://openx.huawei.com/gitbook/project/7938/AI-Hub-Huawei_hub-pages/_book/hub-index.json',
+  // 其他内源项目各自的 Pages 索引：{ <项目号>: "<地址>" }（openx-source.js pagesUrlFor 按项目号取）。
+  pagesIndexUrlByProject: {
+    // 2026-11-29 开通，匿名 200（13 个版本）。
+    8214: 'https://openx.huawei.com/gitbook/project/8214/PPT-Doctor_hub-pages/_book/hub-index.json',
+  },
   // 社区只读黑板发布 id（community-board），建好后填此或由 feedback-receiver.json 下发。
   boardReleaseId: 12887,
   // 附件只接受这个站点同域名及其子域名的 https 地址。

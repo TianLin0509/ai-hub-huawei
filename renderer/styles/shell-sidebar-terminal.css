@@ -1737,47 +1737,12 @@
   white-space: nowrap; overflow: hidden;
   user-select: none;
 }
-.strip-route-row {
-  display: grid; grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center; gap: 7px; min-width: 0;
-  min-height: 18px; padding: 1px 4px; border-radius: var(--radius-xs);
-  border: 1px solid transparent;
-}
-.strip-route-main { display: flex; align-items: center; gap: 5px; min-width: 0; }
-.strip-route-label {
-  flex: none; min-width: 24px; font-size: 9.5px; letter-spacing: .04em;
-  color: var(--text-secondary); font-weight: 800;
-}
-.strip-route-value { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text-secondary); }
-.strip-route-value i { color: var(--text-muted); font-style: normal; }
-.strip-route-foreign .strip-route-value { color: var(--mark-teal); }
-.strip-route-domestic .strip-route-value { color: var(--mark-blue); }
 .strip-compact-metric { flex: none; color: var(--text-muted); font-size: 9px; }
 .strip-compact-metric b { color: var(--text-secondary); font-weight: 700; }
 .sidebar-strip .strip-active b { color: var(--mark-blue); }
 .sidebar-strip .strip-resource-high,
 .sidebar-strip .strip-resource-high b { color: var(--accent-orange); }
-.strip-route-badge {
-  flex: none; padding: 0 4px; border-radius: var(--radius-xs);
-  font-size: 8.5px; font-weight: 800;
-}
-.strip-route-warning {
-  color: var(--mark-amber-soft); border-color: rgba(240,173,78,.45); background: rgba(var(--rgb-warning), .10);
-}
-.strip-route-warning .strip-route-badge { color: var(--mark-yellow); background: rgba(var(--rgb-warning), .22); }
-.strip-route-critical {
-  color: var(--mark-red); border-color: rgba(var(--rgb-danger), .62); background: rgba(var(--rgb-danger), .13);
-  animation: strip-route-alert-pulse 1.6s ease-in-out infinite;
-}
-.strip-route-critical .strip-route-value { color: var(--mark-red); }
-.strip-route-critical .strip-route-badge { color: var(--turn-body-fg); background: rgba(var(--rgb-danger), .26); }
-.strip-route-row[data-egress-ack="true"] { cursor: pointer; }
-.strip-route-row[data-egress-ack="true"]:hover { border-color: rgba(240,173,78,.75); background: rgba(var(--rgb-warning), .17); }
-.strip-route-row.acknowledging { opacity: .62; pointer-events: none; }
-@keyframes strip-route-alert-pulse {
-  0%, 100% { box-shadow: 0 0 0 rgba(var(--rgb-danger), 0); }
-  50% { box-shadow: 0 0 7px rgba(var(--rgb-danger), .38); }
-}
+
 
 /* --- 浮动输入栏：ctx chip + 中断钮 --- */
 .fi-ctx {

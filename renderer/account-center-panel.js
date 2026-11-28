@@ -379,6 +379,8 @@ function createAccountCenterPanel({ document, ipcRenderer, escapeHtml: esc, conf
     closeOtherPanels(); configModal.close();
     epoch++; clearTimeout(timer); previousFocus = document.activeElement;
     page.hidden = false; document.body.classList.add('accounts-open');
+    // 「连接你的 AI」（社区版，2026-11-27 从主页挪来）：放在账号列表上方。
+    document.defaultView?.__hubSetupDock?.attach?.(page, body);
     document.getElementById('btn-rail-accounts')?.setAttribute('aria-expanded', 'true');
     view = 'list'; error = ''; notice = ''; render(); void refreshVps(); void refreshMail(); void accountRisk.refresh(ipcRenderer); await refresh();
     void refreshToolAccounts();
@@ -503,6 +505,8 @@ function createAccountCenterPanel({ document, ipcRenderer, escapeHtml: esc, conf
   ipcRenderer.on('session-created',(_event,{session})=>{if(session.kind!=='powershell'){returnToLaunch=false;authTarget='';}});
   window.addEventListener('launch-center:session-opened',event=>{if(!event.detail?.preserveDraft){returnToLaunch=false;authTarget='';}});
   window.addEventListener('resize', position);
+  // 主页「还没连上 AI」提示行的「去账号页处理」。
+  if (document.defaultView) document.defaultView.__hubAccountsOpenSetup = () => open();
   return { open, close, refresh };
 }
 module.exports = { createAccountCenterPanel };

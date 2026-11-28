@@ -286,16 +286,6 @@ const clipboardController = createClipboardController({ document, window, clipbo
 clipboardController.init();
 require('./clipboard-routing').routeClipboardWrites({ clipboard, navigator,
   copyText: (text, options) => clipboardController.copyText(text, options) });
-require('./touch-tools').initTouchTools({ document, window, ipcRenderer,
-  copyText: (text, options) => clipboardController.copyText(text, options),
-  expandText: pasteChips.expandPasteMarkers,
-  getTerminal: target => [...terminalCache.values()].find(entry => entry.container?.contains(target))?.terminal,
-  pasteTerminal: terminal => {
-    const entry = [...terminalCache.entries()].find(([, value]) => value.terminal === terminal);
-    if (!entry) throw new Error('原终端已关闭，请重新选择输入位置');
-    return handlePasteForSession(entry[0]);
-  },
-});
 // xterms are created lazily, then live for exactly as long as their live Hub
 // sessions. Switching sessions must not dispose a still-running CLI: doing so
 // turns ordinary navigation into a snapshot-replay path and can lose the
@@ -1101,6 +1091,8 @@ const lowOverheadStore = lowOverheadUi.createLowOverheadStore({
 });
 const lowOverheadTerminalTuner = lowOverheadUi.createTerminalTuner();
 window.__hubLowOverhead = lowOverheadStore;   // 启动中心（workspace-controller.js，L2）读它决定 CodeAgent 新会话默认走卡片
+// 会话侧栏 A 版只在公司版外壳里开（非公司版、单测仍是原侧栏）。
+const sidebarV3On = require('../core/distribution').target === 'company';
 // 手动归档（2026-11-28）：默认不自动归档；侧栏底部「一键归档」按时长和准则归。
 const sidebarArchiveController = require('./sidebar-archive').createSidebarArchiveController({
   document, ipcRenderer, storage: localStorage, onChange: () => scheduleSessionListRender(),
@@ -1141,6 +1133,7 @@ const sessionListRenderer = createSessionListRenderer({
   pctClass: (pct) => pctClass(pct),
   getResourceUsage: () => systemResourceUsage,
   getProxyInfo: () => hubProxyInfo,
+  getNetPassView: () => window.__hubFooterNetPass?.view?.() || null,
   selectSession: (id, opts) => selectSession(id, opts),
   selectMeeting: (id, opts) => selectMeeting(id, opts),
   openContextMenu: (id, x, y) => openContextMenu(id, x, y),
@@ -1149,8 +1142,23 @@ const sessionListRenderer = createSessionListRenderer({
   // The sidebar DOM was just rebuilt; painting the composer here read layout
   // sidebar render. In the next frame that layout is shared with the paint.
   afterRender: () => { scheduleFloatingBarState(); },
+  // 会话侧栏 A 版（公司版，renderer/sidebar-v3.js）：等你处理块、置顶在上、目录分组、底部固定归档。
+  layoutV3: sidebarV3On,
+  getArchiveHost: () => document.getElementById('sidebar-archive-host'),
+  onSidebarSummary: summary => window.__hubSidebarV3?.setSessionCount(summary.sessions),
 });
 const renderSessionListNow = sessionListRenderer.renderSessionList;
+if (sidebarV3On) {
+  try {
+    window.__hubSidebarV3 = require('./sidebar-v3.js').installSidebarV3({
+      document, window, ipcRenderer, storage: localStorage,
+      assistantEnabled: require('../core/company-assistant/gate').companyAssistantEnabled(),
+      getResidentAssistant: () => sessionListRenderer.residentAssistant(),
+      selectSession: id => selectSession(id, { forceScrollBottom: true }),
+      relativeTime: at => require('./sidebar-relative-time').sidebarRelativeTime(at),
+    });
+  } catch (error) { console.warn('[sidebar-v3] 会话侧栏 A 版未启动：', error.message); }
+}
 const renderSidebarStrip = sessionListRenderer.renderSidebarStrip;
 const sidebarInsights = require('./sidebar-insights').createSidebarInsights({
   document, storage: localStorage,
@@ -1215,9 +1223,25 @@ try { const helpAsk = require('./help-ask-ui.js').attachHelpAsk({ document, ipcR
     window.__hubFeedback?.addGroupEntry?.();
   }
 }
+// 底栏会话胶囊与新版提示的点击（2026-11-27 底栏 B 版）。胶囊各段随刷新就地改、网络区偶尔整段重写，所以在稳定的 #sidebar-strip 上委托：
+// 「等你 / 未读」复用侧栏「待你看」的跳转（同 Ctrl+J）；「会话 / 运行」打开「在跑一览」；新版提示打开更新窗口。
+document.getElementById('sidebar-strip')?.addEventListener('click', event => {
+  // 状态点显示「需要放行」时，点它直接全局放行（不开 VPN 流量面板）。
+  if (event.target.closest?.('.strip-net-status[data-net-pass]')) { void window.__hubFooterNetPass?.run?.(); return; }
+  const seg = event.target.closest?.('[data-ses]');
+  if (seg) {
+    const kind = seg.dataset.ses;
+    if (kind === 'waiting' || kind === 'unread') window.__hubAttentionJump?.jumpTo?.(kind);
+    else document.getElementById('btn-running-overview')?.click();
+    return;
+  }
+  if (event.target.closest?.('.strip-update')) window.__appUpdate?.openFromFooter?.();
+});
+document.addEventListener('hub:app-update-state', () => renderSidebarStrip());
 // 桌宠「硬盘快满」卡片点开这里（2026-11-09）。
 window.__hubOpenDiskRelease = () => diskReleasePanel?.open();
-require('./vpn-traffic-panel').attachVpnTrafficPanel({
+// 入口：底栏网络状态点、「⋯」弹层里的「VPN 流量」一行（window.__hubVpnTraffic.open）。
+window.__hubVpnTraffic = require('./vpn-traffic-panel').attachVpnTrafficPanel({
   document, escapeHtml,
   request: range => ipcRenderer.invoke('get-vpn-traffic-report', { range }),
   getAlert: () => hubProxyInfo?.egress?.alert || null,
@@ -1359,23 +1383,9 @@ ipcRenderer.on('desktop-notification:open-session', (_event, payload = {}) => {
   void selectSession(sessionId, { forceScrollBottom: true });
 });
 
-let networkTransferPending = false;
-async function refreshNetworkTransferUsage() {
-  if (networkTransferPending) return;
-  networkTransferPending = true;
-  try {
-    const network = await ipcRenderer.invoke('get-network-transfer-usage');
-    systemResourceUsage = { ...systemResourceUsage, network };
-  } catch {
-    systemResourceUsage = { ...systemResourceUsage, network: { status: 'unavailable' } };
-  } finally {
-    networkTransferPending = false;
-    renderSidebarStrip();
-  }
-}
+// 底栏只显示 CPU / 内存 / 硬盘（2026-11-27 底栏 B 版）：不再问网速（常驻读网卡的 PowerShell 不再拉起），主进程也不再采 GPU。
 async function refreshSystemResourceUsage(force = false) {
   if (document.hidden && force !== true) return;
-  void refreshNetworkTransferUsage();
   try {
     const next = await ipcRenderer.invoke('get-system-resource-usage', { force: force === true, extended: false });
     if (!next || (!Number.isFinite(next.cpuPct) && !Number.isFinite(next.memoryPct))) return;
@@ -1389,6 +1399,8 @@ async function refreshSystemResourceUsage(force = false) {
 // 可以频繁读 IPC 而不会频繁请求地理服务。
 async function refreshHubProxyInfo(options = {}) {
   if (document.hidden && options.force !== true) return;
+  // 放行状态（成员版）跟着这次出口检查一起刷新，不另起定时器。
+  void window.__hubFooterNetPass?.refresh?.();
   try {
     const [configResult, egressResult, notificationHealthResult, delayResult] = await Promise.allSettled([
       ipcRenderer.invoke('get-hub-config-raw'),
@@ -2192,7 +2204,9 @@ function syncServeTerminal() {
 }
 
 function syncBackstageButton(visible = !currentAppToolbarView() && !!activeSessionId) {
-  sessionImmersive?.sync(!!getReadingSurface());
+  { const surface = getReadingSurface();
+    // 全屏只给会话用：主页和其他整页面板不显示这个按钮。
+    sessionImmersive?.sync(!!getFocusedSessionId() && (surface === terminalPanelEl || !!surface?.classList.contains('split-secondary'))); }
   if (!backstageButton) return;
   const mode = sessionSplit?.isSecondaryFocused() ? sessionSplit.secondary().mode() : currentView;
   backstageButton.hidden = !visible;
@@ -8720,9 +8734,23 @@ ipcRenderer.on('codeagent-input-cleared', (_event, { sessionId, text }) => {
 // 欢迎页只提供创建入口；项目数据按需由现有创建面板加载。
 homeWorkbench = createHomeWorkbench({
   document,
+  ipcRenderer,
   onCreate: intent => launchCenter.open(intent),
+  getSessions: () => sessions,
+  getMeetings: () => meetings,
+  selectSession: id => selectSession(id, { forceScrollBottom: true }),
+  selectMeeting: id => { void selectMeeting(id); },
+  // 「全部会话 ›」：展开左侧会话列表（折叠着时）并回到顶上。
+  showAllSessions: () => {
+    if (appContainerEl.classList.contains('sidebar-collapsed')) toggleSidebar();
+    document.getElementById('session-list')?.scrollTo?.({ top: 0 });
+  },
 });
 homeWorkbench.render();
+// 主页「还没连上 AI」提示行与新用户的连接状态行（大卡已挪到账号页「连接与安装」）。
+// 主页背景（成对随主题、主题菜单「主页背景」面板）。
+try { require('./home-background.js').mount({ document, window }); } catch (error) { console.warn('[home-bg] mount failed:', error && error.message); }
+try { require('./home-connect-hint.js').mount({ document, ipcRenderer, window }); } catch (error) { console.warn('[home-connect] mount failed:', error && error.message); }
 // 记忆页由左侧第六个功能按钮打开，当前上下文跟随当前聚焦的 session。
 const memoryPanel = createMemoryPanel({
   document,
@@ -11694,7 +11722,7 @@ sessionImmersive = require('./session-immersive').createSessionImmersiveControll
   getSurface: getReadingSurface,
   getSessionId: getReadingIdentity,
   refit: () => { refitActiveTerminalFromPreview(); sessionSplit.secondary()?.resize(); },
-  onError: message => showToast(`沉浸模式切换失败：${message}`, 'error'),
+  onError: message => showToast(`全屏切换失败：${message}`, 'error'),
 });
 (async () => {
   traceRendererStartup('init ipc start');
@@ -11900,7 +11928,8 @@ sessionImmersive = require('./session-immersive').createSessionImmersiveControll
   refreshSystemResourceUsage();
   // L6：状态条资源与出口信息的周期刷新；正常模式就是原来的 5 秒 / 15 秒，低开销模式放慢 4 倍。
   const resourceTicker = lowOverheadUi.createAdaptiveInterval(refreshSystemResourceUsage, 5000, () => lowOverheadStore.get());
-  const proxyTicker = lowOverheadUi.createAdaptiveInterval(refreshHubProxyInfo, 15000, () => lowOverheadStore.get());
+  // 出口检查只为底栏网络状态点的「出口异常」提醒服务（不再显示路由行和延时），60 秒一次足够（2026-11-27 底栏 B 版）。
+  const proxyTicker = lowOverheadUi.createAdaptiveInterval(refreshHubProxyInfo, 60000, () => lowOverheadStore.get());
   resourceTicker.start();
   refreshHubProxyInfo();
   proxyTicker.start();

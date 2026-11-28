@@ -1,4 +1,6 @@
 'use strict';
+// 2026-11-29：本文件测 Pages 之后的老路（by_id 索引 / 列表 / 请求顺序），关掉 Pages 主路；Pages 本身见 unit-20261129-openx-pages-token.test.js。
+if (process.env.AI_HUB_OPENX_PAGES_URL == null) process.env.AI_HUB_OPENX_PAGES_URL = '0';
 // R55（2026-11-27）：同事在 v5.6.130 点「检查更新」看到「连不上公司内源」。公司电脑实测：内源版本列表接口（by_project_id）
 // 匿名请求回 HTTP 200 + {code:"401",message:"未认证的请求"}（所有项目都这样），单个版本详情（by_id）和附件下载匿名照常。
 // 修法：401/403 单独当「内源要求登录」说清（不说连不上、不催查网络）；配置了版本索引时，用 by_id 读索引代替列表，查更新和下载照常。
@@ -272,12 +274,14 @@ function render(state) {
   return new Promise(resolve => setImmediate(() => { context.window.__appUpdate.open(); resolve(dialog.innerHTML); }));
 }
 
-test('更新窗 auth：黄色说明一次、不红、不给「重试」，给「打开内源项目页」', async () => {
+test('更新窗 auth：黄色只留原因，手动下载只保留一个「去内源下载」主入口', async () => {
   const error = '查不到新版本：' + openx.userReason('内源要求登录（接口返回 401 未认证的请求）', { file: '版本清单' });
   const html = await render({ phase: 'error', errorKind: 'auth', error, current: '5.6.130', checks: [], attempts: [] });
   assert.match(html, /au-msg warn" data-au-auth/);
   assert.equal(html.split('要求登录').length - 1, 1);
-  assert.match(html, /data-au="project-page">打开内源项目页/);
+  assert.match(html, /class="au-btn primary" data-au="manual-page">去内源下载/);
+  assert.equal((html.match(/data-au="manual-page"/g) || []).length, 1);
+  assert.doesNotMatch(html, /data-au="project-page"|Edge|手动下载安装|一键反馈/);
   assert.doesNotMatch(html, /au-msg bad|data-au="retry"|连不上/);
 });
 

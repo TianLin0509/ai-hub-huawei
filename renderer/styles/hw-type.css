@@ -26,9 +26,8 @@
   .mcm-project-library-empty,
   .launch-center-shortcuts
 ) { font-size: var(--hw-fs-12); }
-/* 启动中心快捷键说明、底栏网速箭头：原取说明档/状态色/品牌色，浅色主题下不够读，公司外壳统一用次要文字色 */
-:root[data-hw-shell] .launch-center-shortcuts,
-:root[data-hw-shell] #sidebar-strip :is(.strip-download, .strip-upload) .strip-transfer-label { color: var(--hw-text-2); font-size: var(--hw-fs-12); }
+/* 启动中心快捷键说明：原取说明档色，浅色主题下不够读，公司外壳统一用次要文字色（底栏网速箭头 2026-11-27 随底栏 B 版去掉） */
+:root[data-hw-shell] .launch-center-shortcuts { color: var(--hw-text-2); font-size: var(--hw-fs-12); }
 /* 昨日之我（5.5.15）：默认只搜「我的提问 + 最近 7 天」，范围说明和「扩大」按钮是用户唯一的提示，
    */
 :root[data-hw-shell] .session-search-result-summary,

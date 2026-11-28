@@ -57,7 +57,8 @@ function createLaunchCenterController({
 
   function initializeTrigger() {
     const label = triggerEl && triggerEl.querySelector('.btn-label');
-    if (label) label.textContent = '启动';
+    // 会话侧栏 A 版（renderer/sidebar-v3.js）里叫「新建会话」，行为不变。
+    if (label) label.textContent = triggerEl.ownerDocument?.documentElement?.dataset?.sidebarV3 ? '新建会话' : '启动';
     if (triggerEl) {
       triggerEl.title = '打开启动中心 (Ctrl+N)';
       triggerEl.setAttribute('aria-haspopup', 'dialog');

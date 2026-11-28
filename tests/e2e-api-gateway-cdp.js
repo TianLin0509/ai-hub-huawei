@@ -152,6 +152,12 @@ async function main() {
       catch (error) { if (Date.now() > end) throw error; await sleep(1000); }
     }
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    // 2026-11-27 主页工作台：「连接你的 AI」大卡挪到账号页「连接与安装」页签，先打开它再操作。
+    const openSetup = async () => {
+      await cdp.eval('window.__e2eSetupAsked = 0');
+      await until('(()=>{const s=document.getElementById("community-setup");if(s&&s.getClientRects().length>0)return true;const t=Date.now();if(typeof window.__hubAccountsOpenSetup==="function"&&t-(window.__e2eSetupAsked||0)>2000){window.__e2eSetupAsked=t;window.__hubAccountsOpenSetup();}return false})()', 'accounts setup tab', 40000);
+    };
+    await openSetup();
     await until('!!document.querySelector("#api-gateway-start") && document.querySelector("#api-gateway-start").innerHTML.length > 0', 'welcome gateway block', 40000);
 
     // 1. 首页：用 API key 开始（本机没有 CodeAgent 时直接是表单；有 CodeAgent 时是一行入口，点开）。

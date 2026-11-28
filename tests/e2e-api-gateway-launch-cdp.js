@@ -103,12 +103,23 @@ async function main() {
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
     await until('!!document.getElementById("btn-new")', 'main page', 40000);
     // 首页的「用 API key 开始」也因检测到 key 变成醒目推荐卡。
+    // 2026-11-27 主页工作台：「连接你的 AI」大卡挪到账号页「连接与安装」页签，先打开它再操作。
+    const openSetup = async () => {
+      await cdp.eval('window.__e2eSetupAsked = 0');
+      await until('(()=>{const s=document.getElementById("community-setup");if(s&&s.getClientRects().length>0)return true;const t=Date.now();if(typeof window.__hubAccountsOpenSetup==="function"&&t-(window.__e2eSetupAsked||0)>2000){window.__e2eSetupAsked=t;window.__hubAccountsOpenSetup();}return false})()', 'accounts setup tab', 40000);
+    };
+    await openSetup();
     await until('document.querySelector("#api-gateway-start .api-gw-hit")?.innerText.includes("Continue")', 'welcome detected hit', 40000);
     check('首页：检测到在 Continue 里用过的 key，推荐卡显示「用这个 key」', await cdp.eval('!!document.querySelector("#api-gateway-start .api-gw-card.rec") && !document.body.innerText.includes(' + JSON.stringify(DETECT_KEY) + ')'));
     await shot('01-welcome-detected');
 
     // 不在首页配，直接去启动中心。
-    await click('#btn-new');
+    // 连接大卡在账号页：先回主页，用主页「新建会话」开启动中心（和左侧「启动」同一个入口）。
+    // 去过账号页再回主页时，左侧「启动」按钮被主页盖住点不到——基线就有，已报负责人。
+    await click('#btn-home');
+    await until('!!document.getElementById("codeagent-accounts-page")?.hidden !== false && document.getElementById("home-create-session")?.getBoundingClientRect().width > 0', 'back home', 10000);
+    await sleep(500);
+    await click('#home-create-session');
     await until('getComputedStyle(document.getElementById("new-session-menu")).display !== "none"', 'launch center', 20000);
     await until(`document.querySelector('.new-session-option[data-kind="claude"]')?.dataset.installed === '1'`, 'claude detected', 30000);
     // 没装 CodeAgent：启动中心默认就选 Claude Code，不用自己切工具。

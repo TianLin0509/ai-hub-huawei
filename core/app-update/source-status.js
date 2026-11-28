@@ -63,7 +63,7 @@ async function check(spec = {}, { fetchImpl, env = process.env, timeoutMs, now =
   if (openxSource.reachability({ now }) === 'down') { const d = openxSource.diagnostics({ now }).down; return view(d && d.auth ? 'auth' : 'down', { env, reason: d && d.reason ? d.reason : openxSource.lastReason() }); }
   let hit = 0, down = false, auth = false, reason = '';
   for (const item of items) {
-    const found = await openxSource.find({ file: item.file, version: item.version, release: item.release, strict: !!spec.strict, fetchImpl, env, timeoutMs, now });
+    const found = await openxSource.find({ file: item.file, version: item.version, release: item.release, strict: !!spec.strict, fetchImpl, env, timeoutMs, now, login: false });
     if (found) { hit += 1; continue; }
     reason = openxSource.lastReason();
     if (/要求登录/.test(reason)) { auth = true; break; }

@@ -95,16 +95,19 @@ function inspectSetup({ root = path.resolve(__dirname, '..'), env = process.env,
     ...(packaged ? {} : { node22: Number(String(version).split('.')[0]) >= 22 }),
   };
   const advisories = [];
+  const advisoryDetails = [];
   if (providers.find(p => p.id === 'claude')?.installed && platform === 'win32' && !findGitBash(env)) {
     advisories.push('没找到 Git for Windows（Git Bash）：Claude Code 会改用 PowerShell 执行命令（官方预览功能），建议安装 Git for Windows。');
   }
   const policy = knownPolicy !== undefined ? knownPolicy : probePolicy ? probePowerShellPolicy(env) : null;
   if (policy && !policy.ok) {
-    advisories.push('这台电脑的 PowerShell 策略会拦截 Hub 的状态回报脚本（' + [policy.languageMode, policy.machine, policy.user].filter(Boolean).join(' / ')
-      + '），会话能运行但卡片可能一直不显示完成。请联系管理员放行，或在 INSTALL.md 查看说明。');
+    // 人话在前；策略名和 INSTALL.md 这类字眼只进 advisoryDetails（界面上收在「详情」里）。策略值读不到时不再出现空括号。
+    advisories.push('这台电脑的 PowerShell 策略会拦下 Hub 用来判断「会话做完了」的小脚本：会话照常能跑，但卡片可能一直不显示完成。请联系管理员放行。');
+    const policyText = [policy.languageMode, policy.machine, policy.user].filter(Boolean).join(' / ');
+    advisoryDetails.push(`被拦的是 Hub 的状态回报脚本（hooks 目录下的 PowerShell 脚本）${policyText ? `；当前策略：${policyText}` : ''}。放行办法见安装包里的 INSTALL.md。`);
   }
   return { schemaVersion: 2, edition: 'community', runtime: packaged ? 'bundled' : 'source', hookRunner: 'powershell',
-    requirements, ready: Object.values(requirements).every(Boolean), providers, advisories, powershellPolicy: policy,
+    requirements, ready: Object.values(requirements).every(Boolean), providers, advisories, advisoryDetails, powershellPolicy: policy,
     next: providers.some(p => p.installed) ? 'Open Accounts, check login, then create a session.' : 'Install one provider with scripts/install-provider.ps1, then sign in.',
     note: 'Command discovery is not proof of login or model access. No credentials are read by this diagnostic.' };
 }

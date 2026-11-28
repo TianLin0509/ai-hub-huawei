@@ -122,12 +122,12 @@ function createCommunityClient({
       diskLoaded = true; saveDisk();
     }
   }
-  async function tryBlackboard(my, boardReleaseId) {
+  async function tryBlackboard(my, boardReleaseId, opts = {}) {
     if (typeof readBlackboard !== 'function' || !stillWanted(my)) return null;
     const ctl = new AbortController();
     controllers.add(ctl);
     try {
-      const r = await readBlackboard({ boardReleaseId, signal: ctl.signal });
+      const r = await readBlackboard({ boardReleaseId, signal: ctl.signal, ...opts });
       if (!r || !r.ok || !r.board || ctl.signal.aborted || !stillWanted(my)) return null;
       remember(r.board, { at: Number(r.board.at) > 0 ? Number(r.board.at) : now(), readOnly: true });
       return r.board;
@@ -234,12 +234,13 @@ function createCommunityClient({
     if (cachedOnly) return cached ? fromCache() : empty('offline');
     if (!force && cached && now() - cached.at < BOARD_TTL_MS) return fromCache();
     const my = epoch;
+    const boardOpts = { acquire: force || !cached, interactive: force };
     const { urls, boardReleaseId, openxReachable } = await addressInfo();
     // 等地址期间关了开关或收到刹车：不发榜单请求（复审 P2）。
     if (!stillWanted(my)) return isEnabled() ? empty('paused') : empty('disabled');
     if (!urls.length) {
       if (openxReachable) {
-        const bb = await tryBlackboard(my, boardReleaseId);
+        const bb = await tryBlackboard(my, boardReleaseId, boardOpts);
         if (!stillWanted(my)) return isEnabled() ? empty(paused ? 'paused' : 'offline') : empty('disabled');
         if (bb) {
           summary('ok');
@@ -253,7 +254,7 @@ function createCommunityClient({
     if (r.ok && r.json.pause === true) { brake(); return empty('paused'); }
     if (my !== epoch) return isEnabled() ? empty(paused ? 'paused' : 'offline') : empty('disabled');
     if (r.ok && r.json.boards) { remember(r.json, { readOnly: false }); summary('ok'); return fromCache(); }
-    const bb = r.isolated ? await tryBlackboard(my, boardReleaseId) : null;
+    const bb = r.isolated ? await tryBlackboard(my, boardReleaseId, boardOpts) : null;
     if (!stillWanted(my)) return isEnabled() ? empty(paused ? 'paused' : 'offline') : empty('disabled');
     if (bb) {
       summary('ok');

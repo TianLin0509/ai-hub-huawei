@@ -66,12 +66,33 @@ function buildPublishScript({ boardReleaseId, projectId, description }) {
   })()`;
 }
 
+function defaultNetFetch() {
+  try { const e = require('electron'); if (e && e.net && typeof e.net.fetch === 'function') return (...a) => e.net.fetch(...a); } catch (_) {}
+  return globalThis.fetch;
+}
+async function runScriptWithToken(script, { token, origin, fetchImpl, timeoutMs = EDGE_TIMEOUT_MS }) {
+  const vm = require('vm');
+  const store = { getItem: k => (k === 'token' ? token : null) };
+  const ctx = {
+    localStorage: store, sessionStorage: { getItem: () => null }, AbortSignal,
+    fetch: (p, init = {}) => {
+      const url = new URL(String(p), origin);
+      if (url.origin !== origin) return Promise.reject(new Error('只允许发往内源站点'));
+      return fetchImpl(url.href, { ...init, redirect: 'error', cache: 'no-store' });
+    },
+  };
+  return Promise.race([vm.runInNewContext(script, ctx, { timeout: 1000 }),
+    new Promise((_, reject) => { const t = setTimeout(() => reject(new Error('发布脚本超时')), timeoutMs); t.unref?.(); })]);
+}
+
 function createBoardPublisher({
   host,
   receiverAddress = null,
   openx = openxConfig,
-  runInEdge = capture.runInEdge,
+  runInEdge = null,
   findEdgeFn = findEdge,
+  credential = undefined,
+  fetchImpl = null,
   now = Date.now,
   timers = { setTimeout, clearTimeout },
   logger = console,
@@ -82,6 +103,9 @@ function createBoardPublisher({
   env = process.env,
 } = {}) {
   let timer = null, running = false, stopped = false, inFlight = null, epoch = 0;
+  const edgeRun = runInEdge || capture.runInEdge;
+  // 注入了 runInEdge 的测试仍走原来的无头 Edge 页面脚本。
+  const cred = credential !== undefined ? credential : (runInEdge ? null : require('./openx-credential').sharedCredential());
   const controllers = new Set();
   let lastSig = '', lastSuccessAt = 0;
   let lastStatus = { ok: false, at: 0, reason: '未运行', boardReleaseId: 0 };
@@ -126,7 +150,7 @@ function createBoardPublisher({
       if (!force && sig && sig === lastSig && now() - lastSuccessAt < unchangedMaxMs) {
         return { ok: true, skipped: true, reason: '榜单无变化' };
       }
-      if (findEdgeFn && !findEdgeFn(env)) {
+      if (!cred && findEdgeFn && !findEdgeFn(env)) {
         lastStatus = { ok: false, at: now(), reason: '本机未找到 Edge', boardReleaseId };
         return { ok: false, reason: lastStatus.reason };
       }
@@ -135,10 +159,24 @@ function createBoardPublisher({
       try { readyHost = new URL(pageUrl).host.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); } catch { readyHost = ''; }
       if (!readyHost) return { ok: false, reason: '内源页面地址无效' };
       if (!activeOk(my, ctl)) return { ok: false, skipped: true, reason: '发布已取消或暂停' };
-      const res = await runInEdge({
+      const script = buildPublishScript({ boardReleaseId, projectId: openx.projectId, description });
+      const res = cred ? await (async () => {
+        let origin = '';
+        try { origin = new URL(pageUrl).origin; } catch { return { ok: false, error: '内源页面地址无效' }; }
+        let token = await cred.getToken({ reason: 'board-publish' });
+        if (!token) return { ok: false, error: `没拿到内源登录口令（${(cred.failure().reason || '').slice(0, 80)}）` };
+        const go = () => runScriptWithToken(script, { token, origin, fetchImpl: fetchImpl || defaultNetFetch(), timeoutMs });
+        let v = await go();
+        if (v && v.needsLogin) {
+          token = await cred.getToken({ reason: 'board-publish', force: true, exclude: token });
+          if (!token) return { ok: false, error: '内源登录口令被拒，重取也没拿到' };
+          v = await go();
+        }
+        return v && !v.needsLogin ? { ok: true, value: v } : { ok: false, error: '内源要求登录' };
+      })().catch(e => ({ ok: false, error: e && e.message ? e.message : String(e) })) : await edgeRun({
         url: pageUrl,
         readyUrl: new RegExp('^https://' + readyHost + '/', 'i'),
-        script: buildPublishScript({ boardReleaseId, projectId: openx.projectId, description }),
+        script,
         accept: v => !!v && !v.needsLogin,
         signal: ctl.signal,
         timeoutMs,

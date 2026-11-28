@@ -9,8 +9,8 @@ function createSessionImmersiveController({ document, ipcRenderer, getSurface, g
   const exitButton = document.createElement('button');
   exitButton.type = 'button';
   exitButton.className = 'session-immersive-exit';
-  exitButton.textContent = '退出沉浸 · Esc';
-  exitButton.setAttribute('aria-label', '退出沉浸模式');
+  exitButton.textContent = '退出全屏 · Esc';
+  exitButton.setAttribute('aria-label', '退出全屏');
   zone.append(exitButton);
   function clear() {
     const previous = surface;

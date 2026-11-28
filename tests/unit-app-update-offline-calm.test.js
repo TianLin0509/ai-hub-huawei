@@ -1,4 +1,6 @@
 'use strict';
+// 2026-11-29：本文件测 Pages 之后的老路（by_id 索引 / 列表 / 请求顺序），关掉 Pages 主路；Pages 本身见 unit-20261129-openx-pages-token.test.js。
+if (process.env.AI_HUB_OPENX_PAGES_URL == null) process.env.AI_HUB_OPENX_PAGES_URL = '0';
 // R44（2026-11-25）：「软件更新」连不上内源时不再满屏红字——不在公司网络快判、灰色说明；内源慢给 20 秒、超时一句话 + 旁边「重试」；
 // 原因只说一次；后台自动检查失败不打扰，30 分钟后静默再查。
 const test = require('node:test');

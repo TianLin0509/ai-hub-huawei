@@ -61,7 +61,7 @@ function createCommunityService({ dataDir, edition, version, profileController, 
   const emit = summary => { try { sendToRenderer('community:summary', summary); } catch { /* 窗口没开 */ } };
   const readViaLogin = require('./openx-login-board').createOpenxBoardReader({ logger });
   const defaultBlackboard = typeof fetchImpl === 'function'
-    ? ({ boardReleaseId, signal } = {}) => require('../core/community/openx-board').readBlackboard({ releaseId: boardReleaseId, fetchImpl, readViaLogin, signal })
+    ? ({ boardReleaseId, signal, acquire, interactive } = {}) => require('../core/community/openx-board').readBlackboard({ releaseId: boardReleaseId, fetchImpl, readViaLogin, signal, acquire, interactive })
     : null;
   const client = createCommunityClient({ receiverAddress: edition ? receiverAddress : null, buildPayload: payload, isEnabled, host, fetchImpl, logger, now,
     readBlackboard: clientOptions.readBlackboard !== undefined ? clientOptions.readBlackboard : defaultBlackboard,

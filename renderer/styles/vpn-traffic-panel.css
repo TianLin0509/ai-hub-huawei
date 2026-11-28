@@ -68,4 +68,4 @@
 .vpn-traffic-panel > .vpn-traffic-empty { padding: 18px 16px; }
 .vpn-traffic-notes { padding-top: 10px; border-top: 1px solid var(--border-subtle); color: var(--fg-muted); font-size: 11px; line-height: 1.55; }
 .vpn-traffic-notes p { margin: 0 0 3px; }
-#sidebar-strip .strip-route-foreign { cursor: pointer; }
+#sidebar-strip .strip-net-status { cursor: pointer; }

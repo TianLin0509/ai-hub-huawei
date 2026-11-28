@@ -99,6 +99,8 @@ function installSessionFirstNavigation(doc = globalThis.document) {
   require('./rail-groups').installRailGroups(doc);
   doc.addEventListener('hub:rail-group-closed', scheduleClose);
   require('./navigation-order').installNavigationOrder(doc);
+  // 排序装好后再归拢 Beta 入口：它只调相对位置，长按排序照常可用。
+  require('./rail-beta-group').installRailBetaGroup(doc);
 }
 
 module.exports = { installSessionFirstNavigation };

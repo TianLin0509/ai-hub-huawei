@@ -23,24 +23,6 @@
 #config-main-view [data-hint-level="info"][hidden] { display: none; }
 #cfg-team-auto-approve-field .field-hint-icon { display: inline-flex; }
 
-/* ── 主页：首次使用（「连接你的 AI」在页面上）时收紧，「保存并继续」留在首屏 ── */
-#terminal-panel .home-welcome:has(#community-setup:not([hidden])) .home-welcome-head { padding-top: 14px; padding-bottom: 6px; }
-#terminal-panel .home-welcome:has(#community-setup:not([hidden])) .home-welcome-body { padding-top: 6px; padding-bottom: 14px; }
-#terminal-panel .home-welcome:has(#community-setup:not([hidden])) .ec-hint { margin-bottom: 10px; }
-#terminal-panel .home-welcome:has(#community-setup:not([hidden])) .home-welcome-eyebrow { margin-bottom: 8px; }
-#terminal-panel .home-welcome:has(#community-setup:not([hidden])) #home-welcome-title { margin-bottom: 14px; font-size: 24px; }
-/* 两张入口卡改成横排：图标在左，标题与说明在右，箭头靠右居中。 */
-#terminal-panel .home-welcome:has(#community-setup:not([hidden])) .home-welcome-portal { min-height: 0; display: grid; grid-template-columns: 38px minmax(0, 1fr); column-gap: 14px; align-items: center; padding: 14px 44px 14px 18px; }
-#terminal-panel .home-welcome:has(#community-setup:not([hidden])) .home-welcome-portal .home-welcome-icon { grid-row: 1 / span 2; margin: 0; }
-#terminal-panel .home-welcome:has(#community-setup:not([hidden])) .home-welcome-portal strong { grid-column: 2; margin-top: 0; }
-#terminal-panel .home-welcome:has(#community-setup:not([hidden])) .home-welcome-portal .home-welcome-description { grid-column: 2; margin-top: 1px; padding-right: 0; }
-#terminal-panel .home-welcome:has(#community-setup:not([hidden])) .home-welcome-arrow { top: 50%; bottom: auto; right: 18px; transform: translateY(-50%); }
-#terminal-panel .home-welcome:has(#community-setup:not([hidden])) #community-setup { margin-top: 12px; padding: 14px 20px; }
-#terminal-panel .home-welcome:has(#community-setup:not([hidden])) #community-setup h2 { margin-bottom: 4px; }
-#terminal-panel .home-welcome:has(#community-setup:not([hidden])) #community-setup p { margin: 4px 0; }
-#terminal-panel .home-welcome:has(#community-setup:not([hidden])) #community-providers { margin: 8px 0; }
-#terminal-panel .home-welcome:has(#community-setup:not([hidden])) .community-setup-actions { margin: 8px 0 4px; }
-#terminal-panel .home-welcome:has(#community-setup:not([hidden])) #community-thanks { margin: 4px 0 0; }
 
 /* ── 会议室：右侧「守护」栏收紧行距，首屏放下全部按钮与「下一次」 ── */
 .cr-side .cr-side-h { padding-top: 14px; }

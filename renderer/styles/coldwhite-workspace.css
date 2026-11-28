@@ -88,8 +88,6 @@
 :root body #hub-system-footer #sidebar-strip { height:100%; min-height:0; padding:0 16px; border:0; flex-direction:row; align-items:center; gap:24px; }
 #hub-system-footer #sidebar-strip .strip-resources { flex:0 0 300px; height:100%; gap:16px; }
 #hub-system-footer #sidebar-strip .strip-network { flex:1; height:100%; border:0; gap:16px; }
-#hub-system-footer #sidebar-strip .strip-route-foreign { flex:0 1 auto; }
-#hub-system-footer #sidebar-strip .strip-transfer { margin-left:auto; }
 #hub-workspace, body.writing-open #writing-panel, body.accounts-open #account-page, .assistant-page {
   inset:var(--hw-top,58px) 0 var(--hub-footer-height) var(--hub-rail-slot)!important;
   background:var(--surface-canvas); color:var(--fg-default);

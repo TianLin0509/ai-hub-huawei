@@ -110,7 +110,7 @@
 :root[data-hw-shell] body #terminal-panel .home-welcome-brand { font-size: var(--hw-fs-16); }
 :root[data-hw-shell] body #terminal-panel .home-welcome-brand > span { font-size: var(--hw-fs-22); }
 :root[data-hw-shell] body #terminal-panel .home-welcome-eyebrow { font-size: var(--hw-fs-12); }
-:root[data-hw-shell] body #terminal-panel #home-welcome-title { font-size: var(--hw-fs-28); }
+:root[data-hw-shell] body #terminal-panel #home-welcome-title { font-size: 14px; }
 :root[data-hw-shell] body #terminal-panel .home-welcome-portal strong { font-size: var(--hw-fs-16); }
 :root[data-hw-shell] body #terminal-panel .home-welcome-portal .home-welcome-description,
 :root[data-hw-shell] body #terminal-panel .home-welcome-description { font-size: var(--hw-fs-13); }

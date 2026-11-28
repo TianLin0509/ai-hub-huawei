@@ -322,31 +322,42 @@ test('loginListEnabled：只在 Electron 里默认开，0 关、1 开', () => {
 });
 
 test('createOpenxLoginLister：没有 Edge / 不是公司版不开；需要登录给短句；成功只回裁剪后的结果', async () => {
+  const tokenCache = require('../main/openx-token-cache');
+  const { createOpenxCredential } = require('../main/openx-credential');
+  const tok = ['eyJhbGciOiJIUzI1NiJ9', Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 })).toString('base64url'), 's'].join('.');
   let runs = 0;
-  const run = value => async opts => { runs += 1; run.last = opts; return value; };
-  const mk = (runInEdge, extra = {}) => loginList.createOpenxLoginLister({ env: ENV, logger: { info() {} }, runInEdge, findEdgeFn: () => 'edge.exe', ...extra });
+  const run = value => { const fn = async opts => { runs += 1; fn.last = opts; return typeof value === 'function' ? value(opts) : value; }; return fn; };
+  const listFetch = async (url, init = {}) => (init.headers && init.headers.Authorization === 'Bearer ' + tok
+    ? (/by_project_id/.test(url) ? json({ code: '0', data: { records: [{ id: 1, version: 'v5.6.141', releaseTime: '', extra: 'drop' }], total: 1, name: 'x' } }) : json({ code: '0', data: { binaryPackages: [] } }))
+    : UNAUTH());
+  const mk = (runInEdge, { env = ENV, findEdgeFn = () => 'edge.exe' } = {}) => {
+    tokenCache.clear();
+    const credential = createOpenxCredential({ env, logger: {}, runInEdge, findEdgeFn, enabled: () => env.AI_HUB_OPENX === '1' });
+    return loginList.createOpenxLoginLister({ env, logger: { info() {} }, credential, fetchImpl: listFetch });
+  };
 
-  const noEdge = await loginList.createOpenxLoginLister({ env: ENV, runInEdge: run({}), findEdgeFn: () => '' })({});
+  const noEdge = await mk(run({}), { findEdgeFn: () => '' })({});
   assert.deepEqual([noEdge.ok, noEdge.permanent], [false, true]);
-  const off = await loginList.createOpenxLoginLister({ env: { AI_HUB_OPENX: '0' }, runInEdge: run({}), findEdgeFn: () => 'edge.exe' })({});
+  const off = await mk(run({}), { env: { AI_HUB_OPENX: '0' } })({});
   assert.equal(off.ok, false);
   assert.equal(runs, 0);
 
   const need = await mk(run({ ok: false, needsLogin: true, error: '需要登录（停在 login）' }))({ projectId: 7 });
-  assert.equal(need.reason, 'Edge 里还没登录内源');
+  assert.match(need.reason, /没登录上内源/);
   const notYet = await mk(run({ ok: false, error: '页面还没登录好' }))({});
-  assert.match(notYet.reason, /还没登录内源/);
+  assert.match(notYet.reason, /还没登录好/);
 
-  const ok = await mk(run({ ok: true, value: { ok: true, records: [{ id: 1, version: 'v5.6.141' }], details: [], name: 'x' } }))({ projectId: 7, timeoutMs: 15000 });
+  const edge = run({ ok: true, value: { token: tok } });
+  const ok = await mk(edge)({ projectId: 7 });
   assert.equal(ok.ok, true);
-  assert.equal(ok.records.length, 1);
-  // 打开的是内源下载页，readyUrl 只认内源自己的域名；整体有超时信号
-  assert.equal(new URL(run.last.url).host, new URL(CONFIG.fileSite).host);
-  assert.ok(run.last.readyUrl.test(CONFIG.fileSite));
-  assert.ok(!run.last.readyUrl.test('https://evil.example/'));
-  assert.ok(run.last.signal && typeof run.last.signal.aborted === 'boolean');
-  assert.ok(run.last.timeoutMs <= 15000);
-  assert.ok(run.last.accept({ ok: true }) && !run.last.accept({ needsLogin: true }));
+  assert.deepEqual(Object.keys(ok.records[0]).sort(), ['id', 'releaseTime', 'version']);
+  assert.equal(new URL(edge.last.url).host, new URL(CONFIG.fileSite).host);
+  assert.ok(edge.last.readyUrl.test(CONFIG.fileSite));
+  assert.ok(!edge.last.readyUrl.test('https://evil.example/'));
+  assert.ok(edge.last.signal && typeof edge.last.signal.aborted === 'boolean');
+  assert.ok(edge.last.accept({ token: 'x' }) && !edge.last.accept({ needsLogin: true }));
+  assert.doesNotMatch(JSON.stringify(ok), /eyJ/);
+  tokenCache.clear();
 });
 
 // 页面脚本：在 vm 里配假 localStorage / fetch / document 跑。
@@ -380,7 +391,8 @@ test('页面脚本：带 Bearer 口令调同源列表、翻页、取程序版本
   assert.ok(seen.some(s => /currentPage=2/.test(s.url)));                       // 3 条、每页 2 条 → 翻到第 2 页
   assert.equal(value.details.length, 2);                                        // 只取程序版本（v5.6.x）的详情
   assert.deepEqual(Object.keys(value.details[0].binaryPackages[0]).sort(), ['id', 'originalFileName', 'tag', 'url', 'urlSource']);
-  assert.doesNotMatch(JSON.stringify(value), /SECRET-TOKEN/);
+  assert.equal(value.token, 'SECRET-TOKEN-123');
+  assert.doesNotMatch(JSON.stringify({ ...value, token: undefined }), /SECRET-TOKEN/);
 });
 test('页面脚本：没有口令或接口仍未认证 → needsLogin（外面过一会儿再跑一次）', async () => {
   assert.equal((await runScript({ token: '' })).value.needsLogin, true);

@@ -1,0 +1,73 @@
+/* 浮岛分区（公司版外壳，2026-11-29 选定）。放在 one-screen.css 之前、其余样式表之后加载，压过 hw-mid / footer-b / one-screen 里同权重的外壳规则。
+   只引用 hw-tokens.css 的变量，不写颜色值、不写 [data-theme] 分支。
+   画布压暗一档（--hw-canvas），左图标栏、会话侧栏、主区、底栏各是一块独立圆角白面板，之间留 8px 缝；
+   边界靠「底色层级 + 间距 + 1px 细描边」给出，不到处加框。侧栏内部用细线切成「新建 / 列表 / 归档」三段（见 sidebar-v3.css）。
+   底栏也成独立一条：离窗口底边 8px，所以给它留的高度 = 34px 条高 + 8px 缝。 */
+:root[data-hw-shell] { --hub-footer-height: 42px; --fd-r: 12px; }
+:root[data-hw-shell] body, :root[data-hw-shell] body #app-container, :root[data-hw-shell] body #app-body,
+:root[data-hw-shell] body #app-toolbar { background: var(--hw-canvas) !important; }
+:root[data-hw-shell] body #app-body #scene-rail,
+:root[data-hw-shell] body .app-container.rail-pinned #app-body #scene-rail,
+:root[data-hw-shell] body #app-body #scene-rail:is(:hover,:has(:focus-visible)) {
+  background: var(--hw-surface) !important; border-radius: var(--fd-r); box-shadow: 0 0 0 1px var(--hw-line) !important;
+}
+:root[data-hw-shell] body #app-body #session-sidebar { background: var(--hw-surface); border-radius: var(--fd-r); box-shadow: 0 0 0 1px var(--hw-line); overflow: hidden; margin: 8px 0 8px; }
+:root[data-hw-shell] body #app-body > .session-workspace { padding: 8px 8px 8px 8px; }
+:root[data-hw-shell] body #app-body .session-workspace .terminal-panel { margin: 0; border-radius: var(--fd-r); box-shadow: 0 0 0 1px var(--hw-line); }
+:root[data-hw-shell] body #hub-system-footer { left: 8px; right: 8px; bottom: 8px; height: 34px; border-radius: 10px; background: var(--hw-surface) !important; box-shadow: 0 0 0 1px var(--hw-line) !important; }
+/* 窄图标栏（默认 64px）原先上 2px、下 4px、带投影；改成和其余面板同一套：上下各 8px 缝、1px 细描边 */
+:root[data-hw-shell][data-hw-rail="narrow"]:not([data-display-mode="phone"]) body #app-body #scene-rail,
+:root[data-hw-shell][data-hw-rail="narrow"]:not([data-display-mode="phone"]) body .app-container.rail-pinned #app-body #scene-rail,
+:root[data-hw-shell][data-hw-rail="narrow"]:not([data-display-mode="phone"]) body #app-body #scene-rail:is(:hover,:has(:focus-visible)) { top: 8px; bottom: 8px; box-shadow: 0 0 0 1px var(--hw-line) !important; border-radius: var(--fd-r); }
+
+/* ---------- 会话侧栏内部（侧栏 A 版）：细线切成「新建 / 列表 / 归档」三段；等你处理淡琥珀底；目录块在白面板上改为细描边 ---------- */
+:root[data-sidebar-v3] body #session-sidebar .sidebar-header { padding: 8px; box-shadow: inset 0 -1px 0 var(--hw-line); }
+:root[data-sidebar-v3] body #session-sidebar #btn-global-search.sidebar-search-icon { background: var(--hw-surface-3); box-shadow: none; }
+:root[data-sidebar-v3] body #session-sidebar .sidebar-seg { margin: 8px 8px 6px; }
+/* 等你处理（2026-11-29 改色）：大片桃色底太跳，改成很浅的冷灰底 + 细描边，左侧一条 3px 琥珀竖条点题；琥珀只留在竖条、圆点和「等你处理 N」上 */
+:root[data-sidebar-v3] body #session-sidebar #session-list .sidebar-need { position: relative; overflow: hidden; padding-left: 9px; background: var(--hw-surface-2); box-shadow: inset 0 0 0 1px var(--hw-line); }
+:root[data-sidebar-v3] body #session-sidebar #session-list .sidebar-need:not(.is-empty)::before { content: ""; position: absolute; left: 0; top: 8px; bottom: 8px; width: 3px; border-radius: 0 2px 2px 0; background: var(--sv3-wait); }
+:root[data-sidebar-v3] body #session-sidebar #session-list .sidebar-need .session-item .sl-time { color: var(--hw-text-3); }
+:root[data-sidebar-v3] body #session-sidebar #session-list .sidebar-need.is-empty { padding: 0 0 2px; margin-bottom: 6px; background: transparent; box-shadow: none; }
+:root[data-sidebar-v3] body #session-sidebar #session-list .sidebar-folder,
+:root[data-sidebar-v3] body #session-sidebar .sidebar-web-group { background: transparent; box-shadow: inset 0 0 0 1px var(--hw-line); }
+:root[data-sidebar-v3] body #session-sidebar #session-list .sidebar-folder.drop-target { background: color-mix(in srgb, var(--hw-brand) 13%, transparent); box-shadow: inset 0 0 0 1px var(--hw-brand); }
+:root[data-sidebar-v3] body #session-sidebar .sidebar-v3-foot { padding: 4px 8px; background: color-mix(in srgb, var(--hw-surface-3) 45%, var(--hw-surface)); box-shadow: inset 0 1px 0 var(--hw-line); }
+/* 宽导航（设置里开「导航显示文字」）同样上下各留 8px 缝 */
+:root[data-hw-shell][data-hw-rail="wide"] body #app-body #scene-rail,
+:root[data-hw-shell][data-hw-rail="wide"] body .app-container.rail-pinned #app-body #scene-rail,
+:root[data-hw-shell][data-hw-rail="wide"] body #app-body #scene-rail:is(:hover,:has(:focus-visible)) { top: 8px; bottom: 8px; border-radius: var(--fd-r); }
+/* 矮窗（≤800px 高，如 1024×768）：左图标栏 17 个入口放不下多出的缝，缝收到 4px、入口再矮 2px，保证一屏放全不滚动 */
+@media (max-height: 800px) {
+  :root[data-hw-shell] { --hub-footer-height: 38px; }
+  :root[data-hw-shell] body #hub-system-footer { bottom: 4px; }
+  :root[data-hw-shell] body #app-body > .session-workspace { padding-top: 4px; padding-bottom: 4px; }
+  :root[data-hw-shell] body #app-body #session-sidebar { margin: 4px 0; }
+  :root[data-hw-shell][data-hw-rail]:not([data-display-mode="phone"]) body #app-body #scene-rail,
+  :root[data-hw-shell][data-hw-rail]:not([data-display-mode="phone"]) body .app-container.rail-pinned #app-body #scene-rail,
+  :root[data-hw-shell][data-hw-rail]:not([data-display-mode="phone"]) body #app-body #scene-rail:is(:hover,:has(:focus-visible)) { top: 4px; bottom: 4px; }
+  :root[data-hw-shell][data-hw-rail="narrow"] body #app-body #scene-rail :is(.rail-navigation > .btn-shell-nav, .rail-group-trigger, .rail-utilities #btn-theme, .rail-utilities #btn-options) { height: 36px; min-height: 36px; }
+}
+
+/* ---------- 左栏 Beta 组（2026-11-29 按 mock 收齐）：一整圈圆角淡蓝框，「Beta」小签骑在框顶线上；
+   框改用真边框画（原内阴影在相邻按钮交界处会透出一道道横线）；员工助手、分身换上各自的人形图标（原来落到默认的对话气泡） ---------- */
+:root[data-hw-shell] body #app-body #scene-rail .rail-beta-label {
+  position: relative; z-index: 1; align-self: center; width: max-content; margin: 8px auto -7px; padding: 0 5px; border: 0; border-radius: 6px;
+  background: var(--hw-surface); box-shadow: inset 0 0 0 1px var(--rail-beta-line); font-size: 9px; line-height: 13px;
+}
+:root[data-hw-shell] body #app-body #scene-rail .rail-navigation > .btn-shell-nav.rail-beta-member,
+:root[data-hw-shell] body #app-body #scene-rail .rail-navigation > .btn-shell-nav.rail-beta-member.rail-beta-last {
+  margin-left: 4px; margin-right: 4px; box-shadow: none; border: solid var(--rail-beta-line); border-width: 0 1px; border-radius: 0;
+}
+:root[data-hw-shell] body #app-body #scene-rail .rail-navigation > .btn-shell-nav.rail-beta-member.rail-beta-first { border-top-width: 1px; border-radius: 10px 10px 0 0; padding-top: 6px; }
+:root[data-hw-shell] body #app-body #scene-rail .rail-navigation > .btn-shell-nav.rail-beta-member.rail-beta-last { border-bottom-width: 1px; border-radius: 0 0 10px 10px; }
+:root[data-hw-shell] body #app-body #scene-rail .rail-navigation > .btn-shell-nav.rail-beta-member.rail-beta-first.rail-beta-last { border-radius: 10px; }
+:root[data-hw-shell] body #app-body #scene-rail #btn-weclaw { --ico: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22%3E%3Ccircle cx=%2212%22 cy=%227.5%22 r=%224%22/%3E%3Cpath d=%22M4 20.5c.8-4.3 3.9-6.5 8-6.5s7.2 2.2 8 6.5z%22/%3E%3C/svg%3E"); }
+:root[data-hw-shell] body #app-body #scene-rail #btn-avatar { --ico: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22%3E%3Ccircle cx=%229%22 cy=%228%22 r=%223.4%22/%3E%3Cpath d=%22M2.5 20c.6-3.8 3-5.8 6.5-5.8s5.9 2 6.5 5.8z%22/%3E%3Ccircle cx=%2216.5%22 cy=%229%22 r=%222.7%22 opacity=%22.6%22/%3E%3Cpath d=%22M16.6 13.4c2.8 0 4.6 1.7 5 4.8h-4.9c-.3-1.9-1-3.5-2.3-4.6.7-.1 1.4-.2 2.2-.2z%22 opacity=%22.6%22/%3E%3C/svg%3E"); }
+/* 900px 这一档（≤940px 高）：左栏入口全开（成员版 + 4 个 Beta）时 8px 缝会挤掉底部入口，缝收到 4px、入口 40px */
+@media (max-height: 940px) and (min-height: 801px) {
+  :root[data-hw-shell][data-hw-rail="narrow"]:not([data-display-mode="phone"]) body #app-body #scene-rail,
+  :root[data-hw-shell][data-hw-rail="narrow"]:not([data-display-mode="phone"]) body .app-container.rail-pinned #app-body #scene-rail,
+  :root[data-hw-shell][data-hw-rail="narrow"]:not([data-display-mode="phone"]) body #app-body #scene-rail:is(:hover,:has(:focus-visible)) { top: 8px; bottom: 8px; padding-top: 2px; padding-bottom: 2px; }
+  :root[data-hw-shell][data-hw-rail="narrow"] body #app-body #scene-rail :is(.rail-navigation > .btn-shell-nav, .rail-group-trigger, .rail-utilities #btn-theme, .rail-utilities #btn-options) { height: 40px; min-height: 40px; }
+}

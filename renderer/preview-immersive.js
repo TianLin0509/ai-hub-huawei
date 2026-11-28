@@ -30,7 +30,7 @@ function createPreviewImmersiveController({ document, ipcRenderer, onError, onEx
       if (!result?.ok) throw new Error(result?.error || '窗口未能切换全屏');
       apply(value);
     } catch (error) {
-      if (request === revision) onError?.(`沉浸模式切换失败：${error.message}`);
+      if (request === revision) onError?.(`全屏切换失败：${error.message}`);
     } finally {
       if (request === revision) {
         pending = false;

@@ -108,13 +108,21 @@ test('CodeAgent 变化后的同步提示有黄色提醒时也不自动收起', a
   assert.equal(f.timers.length, 0);
 });
 
-test('主页复用已保存的结果，完成和待处理两种文案均不触发检查', async () => {
-  for (const status of ['ok', 'off', 'warn', 'bad', 'hold']) {
+// 2026-11-27 主页工作台：主页只在体检真有没完成的项时出一行；准备完成、没有准备结果都不上主页。
+test('主页复用已保存的结果：只有待处理才出一行，且不触发检查', async () => {
+  for (const status of ['ok', 'off']) {
+    const f = page('env-check.js', () => { throw new Error('不应自动请求检查'); }, {
+      editionVersion: '1.0.0', prepState: { at: 1, rows: { tool: { id: 'tool', status } }, problems: [] },
+    });
+    assert.equal(f.document.getElementById('env-check-hint'), null, status + ' 不在主页出提示');
+    assert.equal(f.calls.length, 0);
+  }
+  for (const status of ['warn', 'bad', 'hold']) {
     const f = page('env-check.js', () => { throw new Error('不应自动请求检查'); }, {
       editionVersion: '1.0.0', prepState: { at: 1, rows: { tool: { id: 'tool', status } }, problems: [] },
     });
     const hint = f.document.getElementById('env-check-hint');
-    assert.match(hint.innerHTML, ['ok', 'off'].includes(status) ? /准备完成，可以点/ : /还有 1 项准备未完成/);
+    assert.match(hint.innerHTML, /体检发现 1 项准备未完成/);
     assert.doesNotMatch(hint.innerHTML, /第一次使用|可以先体检一下/);
     assert.equal(f.calls.length, 0);
     let opened = 0;
@@ -127,10 +135,10 @@ test('主页复用已保存的结果，完成和待处理两种文案均不触�
 test('首次准备结束后主页提示及时改用结果，保存的结果能直接打开且不重查', async () => {
   const distribution = { editionVersion: '1.0.0' };
   const f = page('env-check.js', () => ({}), distribution);
-  assert.match(f.document.getElementById('env-check-hint').innerHTML, /第一次使用/);
+  assert.equal(f.document.getElementById('env-check-hint'), null, '还没有准备结果时主页不出「先体检一下」');
   distribution.prepState = { at: 1, rows: { login: { id: 'login', status: 'warn', detail: '稍后处理', fixes: [{ label: '重新检查', act: 'recheck' }] } } };
   f.events['first-run:event']({}, { type: 'done' });
-  assert.match(f.document.getElementById('env-check-hint').innerHTML, /还有 1 项/);
+  assert.match(f.document.getElementById('env-check-hint').innerHTML, /体检发现 1 项/);
   const saved = page('first-run-prep.js', () => ({ mode: 'none' }), distribution);
   await settled();
   const before = saved.calls.length;

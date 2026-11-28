@@ -33,6 +33,8 @@
    "renderer/sidebar-insights.js",
    "renderer/sidebar-project-filter.js",
    "renderer/sidebar-relative-time.js",
+   "renderer/footer-net-pass.js",
+   "renderer/footer-session-counts.js",
    "renderer/status-footer-layout.js",
    "renderer/sticky-notice.js",
    "renderer/toolbar-more.js",

@@ -140,7 +140,7 @@ test('其他模块经登记的实例问开关；没登记时一律当开着（�
   assert.equal(backgroundOn('quotaRefresh'), true);
 });
 
-test('底栏读数关掉：网速不起读网卡进程，只回 IP；显卡读数跳过 nvidia-smi', async t => {
+test('底栏读数关掉：网速不起读网卡进程，只回 IP；底栏资源读数从不采显卡（不跑 nvidia-smi）', async t => {
   const f = createOptionalFeatures({ dataDir: tmp(t), logger: {} });
   registerActive(f);
   t.after(() => registerActive(null));
@@ -157,17 +157,18 @@ test('底栏读数关掉：网速不起读网卡进程，只回 IP；显卡读�
   const net = handlers.get('get-network-transfer-usage');
   const sys = handlers.get('get-system-resource-usage');
   assert.equal((await net()).status, 'ok');
-  assert.equal((await sys(null, { extended: false })).gpu.usagePct, 5);
+  // 2026-11-27 底栏 B 版：底栏只显示 CPU / 内存 / 硬盘，开关开着也不采显卡。
+  assert.equal((await sys(null, { extended: false })).gpu, undefined);
   f.set('liveMeter', false);
   const off = await net();
   assert.equal(off.status, 'off');
   assert.ok(Array.isArray(off.ips));
   assert.equal(disposed, 1, '关掉后停掉常驻的读网卡进程');
   const usage = await sys(null, { extended: false });
-  assert.deepEqual(usage.gpu, { off: true });
+  assert.equal(usage.gpu, undefined);
   assert.equal(usage.disk.usedPct, 10, '硬盘读数照旧');
   assert.equal(networkCalls, 1);
-  assert.equal(gpuCalls, 1);
+  assert.equal(gpuCalls, 0, '底栏从不跑 nvidia-smi');
 });
 
 test('进程归类：已知进程号优先；Edge、读网卡脚本、桌宠脚本按身份认；子孙跟着父进程；CPU 按整机换算', () => {

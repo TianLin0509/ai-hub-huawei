@@ -1,7 +1,7 @@
 // 纯函数：按最新 AI 回答时间年龄分桶。pinned 永远进 recent（置顶不折叠）。
 //   recent: <24h（保持现状 UI 置顶）· mid: 24-72h · old: ≥72h
 const { isGroupChatMemberRunning } = require('../core/groupchat-running-state.js');
-const { stripNetworkPlan } = require('./sidebar-strip-diff.js');
+const { footerSessionCounts, sessionCapsuleHtml } = require('./footer-session-counts.js');
 // 负责人组队的侧栏标签与批准弹窗（renderer/team-ui.js）随侧栏一起加载：只在真实界面里加载，单测的无 DOM 环境跳过。
 if (typeof window !== 'undefined' && typeof document !== 'undefined' && !window.__teamUi) {
   try { require('./team-ui.js'); } catch (error) { console.warn('[team-ui] 未加载：', error && error.message); }
@@ -39,12 +39,6 @@ const helpAskUi = require('./help-ask-ui.js');
 // 底栏「用户群」入口（r46）：2026-11-28 起统一包（内源只在公司内网分发）也带上，宣传片片尾的一键进群靠它
 const welinkUserGroups = require('./welink-user-groups.js');
 const { sessionDisplayTitle } = require('../core/session-title-guards.js');
-// 右下角「国内正常 / 异常」只关 Kimi / DeepSeek 这类直连的国内 AI；发行版里一个都没有（公司纯净版只有 CodeAgent）就不显示
-// （2026-10-13 用户要求删掉）。
-const DOMESTIC_ROUTE_KINDS = ['kimi', 'deepseek', 'deepseek-acp', 'deepseek-claude'];
-function showDomesticRoute(kindAllowed = require('../core/distribution').kindAllowed) {
-  return DOMESTIC_ROUTE_KINDS.some(kind => kindAllowed(kind));
-}
 const {createSessionProjectionCache,createSidebarClassifier,compareSidebarPlacement,sortBySidebarPlacement,sidebarItemClassification,isPinnedToBottom,sidebarItemHasUnread,isSidebarMemberWorking,partitionSidebarSessions,_meetingRuntimeAggregate,buildSidebarView}=require('../core/session-sidebar-state');
 const {sidebarRelativeTime}=require('./sidebar-relative-time');
 const {createSessionViewPublisher}=require('../core/hub-assistant/session-state');
@@ -222,6 +216,10 @@ function createSessionListRenderer(options = {}) {
     if (SESSION_FAMILY_KEYS.includes(model)) modelFilter = model;
     showWireless = storage.getItem('hubSidebarShowWireless') === 'true';
   } catch (error) { console.warn('[sidebar] preferences could not be read:', error.message); }
+  // 会话侧栏 A 版（2026-11-28，renderer/sidebar-v3.js）：去掉「置顶 / 今天 / 3 天 / 网页」页签，固定按原「3 天」窗口显示，
+  // 置顶排最上、网页会话在列表下方单独分组；更早的照旧进「全部目录归档」。旧偏好不读也不改。
+  const layoutV3 = options.layoutV3 === true;
+  if (layoutV3) { recentDays = 3; pinnedOnly = false; webOnly = false; }
   function savePreference(key, value) {
     try { storage.setItem(key, value); }
     catch (error) { console.warn('[sidebar] preference could not be saved:', error.message); }
@@ -257,6 +255,7 @@ function createSessionListRenderer(options = {}) {
   });
   const sideFilterPasses = item => sideMode ? isSideSession(item) === sideOnly : (showWireless || !isWirelessSession(item));
   for (const button of rangeControls) button.addEventListener('click', () => {
+    if (layoutV3) return;
     webOnly = button.dataset.sessionDays === 'web';
     pinnedOnly = button.dataset.sessionDays === 'pinned';
     if (!pinnedOnly && !webOnly) recentDays = Number(button.dataset.sessionDays) === 3 ? 3 : 1;
@@ -310,7 +309,7 @@ function createSessionListRenderer(options = {}) {
           })) return previous.result;
     }
     const parts = partitionSidebarSessions(items, { now, classify, sessionMap, activeSessionId: getActiveSessionId(), activeMeetingId: getActiveMeetingId() });
-    const result = buildSidebarView(parts, { now, days, pinnedOnly, excludePinned: !pinnedOnly, sessionMap,
+    const result = buildSidebarView(parts, { now, days, pinnedOnly, excludePinned: !pinnedOnly && !layoutV3, sessionMap,
       hasUnread: classify ? item => classify(item).unread : sidebarItemHasUnread,
       isArchived: sidebarArchive ? (item, state, unread) => archivedNow(item, { state, unread }, now) : null });
     if (inputs) previousSidebarView = { inputs, days, pinnedOnly, archiveRevision: archiveRevision(), result };
@@ -367,6 +366,7 @@ function createSessionListRenderer(options = {}) {
   const pctClass = options.pctClass;
   const getResourceUsage = typeof options.getResourceUsage === 'function' ? options.getResourceUsage : () => null;
   const getProxyInfo = typeof options.getProxyInfo === 'function' ? options.getProxyInfo : () => null;
+  const getNetPassView = typeof options.getNetPassView === 'function' ? options.getNetPassView : () => null;
   const selectSession = options.selectSession;
   const selectMeeting = options.selectMeeting;
   const openContextMenu = options.openContextMenu;
@@ -507,57 +507,41 @@ function _sessionWarningText(session) {
     }
   }
 
+  // 底栏 B 版（2026-11-27）：左边 CPU / 内存 / 硬盘迷你环，中间会话胶囊，右边新版提示、网络状态点、问问 Hub、用户群。
+  // 路由行、网速、IP、国内线路、GPU 不再显示；出口与节点详情收进网络状态点的悬停说明，点它打开 VPN 流量面板。
+  const RING_C = 2 * Math.PI * 6;
+  const ringDash = value => `${(RING_C * Math.max(0, Math.min(100, value == null ? 0 : value)) / 100).toFixed(2)} ${RING_C.toFixed(2)}`;
+  const ringSvg = value => `<svg class="strip-ring" viewBox="0 0 15 15" aria-hidden="true"><circle class="strip-ring-track" cx="7.5" cy="7.5" r="6"/><circle class="strip-ring-value" cx="7.5" cy="7.5" r="6" stroke-dasharray="${ringDash(value)}" transform="rotate(-90 7.5 7.5)"/></svg>`;
+  // 会话数：0.5 秒内只算一次（输出刷屏时会话列表渲染很密），并补算一次尾巴，不起常驻定时器。
+  let sessionCounts = null, sessionCountsAt = 0, sessionCountsTrailing = null;
+  function currentSessionCounts(sessionMap) {
+    const now = Date.now();
+    if (sessionCounts && now - sessionCountsAt < 500) {
+      if (!sessionCountsTrailing) sessionCountsTrailing = setTimeout(() => { sessionCountsTrailing = null; sessionCountsAt = 0; renderSidebarStrip(); }, 600);
+      return sessionCounts;
+    }
+    try { sessionCounts = footerSessionCounts({ sessions: sessionMap, meetings: getMeetings(), now }); } catch { sessionCounts = sessionCounts || { total: 0, running: 0, waiting: 0, unread: 0 }; }
+    sessionCountsAt = now;
+    return sessionCounts;
+  }
+
   function renderSidebarStrip(sessionMap = getSessions()) {
     const stripEl = doc.getElementById('sidebar-strip');
     if (!stripEl) return;
 
     const usage = getResourceUsage() || {};
     const cpuPct = Number.isFinite(usage.cpuPct) ? Math.round(usage.cpuPct) : null;
-    const gpuPct = Number.isFinite(usage.gpu?.usagePct) ? Math.round(usage.gpu.usagePct) : null;
     const memoryPct = Number.isFinite(usage.memoryPct) ? Math.round(usage.memoryPct) : null;
     const diskPct = Number.isFinite(usage.disk?.usagePct) ? Math.round(usage.disk.usagePct) : null;
     const diskRoot = usage.disk?.root || '本机磁盘';
     const metricClass = value => value != null && value >= 90 ? ' strip-resource-high strip-resource-critical'
       : value != null && value >= 85 ? ' strip-resource-high' : '';
-    const proxy = typeof getProxyInfo === 'function' ? getProxyInfo() : null;
-    const egress = proxy && proxy.egress;
-    // Hub 没配代理、但 Windows 系统设置里有代理时（公司办公代理），出口探测走系统代理，这里按「代理」显示；
-    // xGate（公司安全终端 SPES5）开着时标「xGate」。xGate 的节点配置是加密的，国家以实测出口为准。
-    const systemProxy = egress && egress.proxySource === 'system' ? egress.proxyEndpoint : '';
-    const proxyShort = _shortProxy(proxy && proxy.proxy) || _shortProxy(systemProxy);
-    const xgate = !!(egress && egress.tunnel && egress.tunnel.xgate);
-    const vpnNic = egress && egress.tunnel && egress.tunnel.vpn;
-    const routeLabel = vpnNic ? 'VPN' : xgate ? 'xGate' : systemProxy ? '代理' : proxyShort ? 'VPN' : '直连';
-    const foreign = egress && egress.foreign;
-    const domestic = egress && egress.domestic;
-    // 读不出代理地址（自动配置脚本）但 xGate 开着时，主进程照样按系统代理探了出口：探到了就显示它（公司直连本来就出不去）。
-    const displayRoute = proxyShort || (xgate && foreign && foreign.ok) ? foreign : domestic;
-    const alert = egress && egress.alert;
-    const clashDelay = proxy?.clashDelay?.status === 'ok' ? proxy.clashDelay : null;
+    const levelText = value => value == null ? '' : value >= 90 ? ' · 告急（≥90%）' : value >= 85 ? ' · 偏高（≥85%）' : '';
 
-    const ackAttr = alert && alert.acknowledgeable ? ' data-egress-ack="true"' : '';
-    const foreignTitle = [
-      vpnNic ? `VPN 已连上：${vpnNic.name}（${vpnNic.address}）` : '',
-      xgate ? 'xGate（公司安全终端 SPES5）正在运行；它选的节点读不到，下面是实测出口' : '',
-      systemProxy ? '公网经 Windows 系统代理' : proxyShort ? 'Claude / Codex 订阅、Gemini：经 VPN 代理' : '未配置 VPN，显示直连出口',
-      systemProxy ? `系统代理：${proxyShort}` : proxyShort ? `本地代理：${proxyShort}` : '本地代理：未配置',
-      displayRoute && displayRoute.ok ? `出口地区：${displayRoute.locationLabel || '未知地区'}` : `状态：${displayRoute && displayRoute.error || '检测中'}`,
-      proxy?.clashDelay?.status === 'timeout' ? `Clash 节点测速超时：${proxy.clashDelay.nodeName}（5 秒内没有响应）` : '',
-      clashDelay ? `Clash 节点健康检查：${clashDelay.nodeName} · ${clashDelay.delayMs} ms（${new Date(clashDelay.measuredAt).toLocaleString('zh-CN')}）；这是探测请求延时，不能代表下载速度或 AI 网页加载耗时` : '',
-      alert ? `${alert.title || '节点异常'}：${alert.message || ''}` : '',
-      alert && alert.acknowledgeable ? '点击打开流量详情，在里面确认当前节点' : '点击查看 VPN 流量：哪个程序、哪个网站用得最多',
-    ].filter(Boolean).join('\n');
-    const domesticTitle = [
-      'Kimi / DeepSeek：清空 HTTP(S)_PROXY 后直连',
-      domestic && domestic.ok ? `出口地区：${domestic.locationLabel || '未知地区'}` : `状态：${domestic && domestic.error || '检测中'}`,
-    ].join('\n');
-
-    const routeClass = (route, warning) => !egress ? 'pending' : warning || !route?.ok ? 'warning' : 'ok';
-    // 悬停写明口径（2026-11-28）：两项都是整机读数，CPU 与任务管理器同一计数器。
+    // 悬停写明口径（2026-11-28 主干）：两项都是整机读数，CPU 与任务管理器同一计数器。
     const gb = bytes => Number.isFinite(bytes) ? `${(bytes / 1024 ** 3).toFixed(1)} GB` : '';
-    const scopeNote = label => {
-      if (label === 'CPU') {
-        // 任务管理器的口径随 Windows 版本变，主进程按本机版本选好后用 cpuSource 告诉这里。
+    const scopeNote = kind => {
+      if (kind === 'cpu') {
         const secs = Number.isFinite(usage.cpuWindowMs) ? `最近 ${Math.round(usage.cpuWindowMs / 1000)} 秒均值（任务管理器是每秒瞬时值）` : '';
         const basis = usage.cpuSource === 'processor-utility' ? '整机 CPU，与任务管理器同口径（处理器利用率，含睿频折算）'
           : usage.cpuSource === 'processor-time-taskmgr' ? '整机 CPU，与任务管理器同口径（忙碌时间占比）'
@@ -568,12 +552,8 @@ function _sessionWarningText(session) {
         ? `已用 ${gb(usage.memoryTotalBytes - usage.memoryAvailableBytes)} / 共 ${gb(usage.memoryTotalBytes)}` : '';
       return ['整机物理内存，与任务管理器同口径（已用 = 总量 − 可用，可用含缓存）', used].filter(Boolean).join(' · ');
     };
-    const metric = (label, value) => `<span class="strip-resource${metricClass(value)}" tabindex="0" data-resource-kind="${label === 'CPU' ? 'cpu' : 'memory'}" aria-label="${label} ${value == null ? '检测中' : value + '%'}，悬停查看占用 Top 3" title="${escapeHtml(`${label} ${value == null ? '检测中' : value + '%'}\n${scopeNote(label)}`)}">${label}<b>${value == null ? '—' : value + '%'}</b><span class="strip-mini-track"><i style="width:${value == null ? 0 : Math.max(0, Math.min(100, value))}%"></i></span></span>`;
-    // 低开销模式（2026-11-23）：「底栏网速与显卡读数」关着时显示「关」，点一下打开设置「资源与后台」（renderer/background-features.js 接点击）。
-    const meterOffTitle = '低开销模式：网速和显卡读数没开（省一个常驻的 PowerShell 和定时的 nvidia-smi）。点一下到「设置 → 资源与后台」打开';
-    const gpuOff = !!usage.gpu?.off;
-    const gpuTitle = gpuOff ? meterOffTitle : gpuPct == null ? 'GPU 占用率暂不可用' : `${usage.gpu.name || 'GPU'} · 占用 ${gpuPct}% · 每 10 秒采样`;
-    const gpuMetric = `<span class="strip-resource strip-gpu${gpuOff ? ' strip-meter-off' : metricClass(gpuPct)}" tabindex="0"${gpuOff ? ' data-open-resources="liveMeter"' : ''} title="${escapeHtml(gpuTitle)}" aria-label="${escapeHtml(gpuTitle)}">GPU<b>${gpuOff ? '关' : gpuPct == null ? '—' : gpuPct + '%'}</b></span>`;
+    const metric = (label, kind, value) => `<span class="strip-resource${metricClass(value)}" tabindex="0" data-resource-kind="${kind}" aria-label="${label} ${value == null ? '检测中' : value + '%'}，悬停查看占用 Top 3" title="${escapeHtml(`${label} ${value == null ? '检测中' : value + '%'}${levelText(value)}\n${scopeNote(kind)}`)}">${ringSvg(value)}<span class="strip-label">${label}</span><b>${value == null ? '—' : value + '%'}</b></span>`;
+    // C、D 盘同时显示（2026-11-28 主干）：只有一个盘读得到时照旧显示「硬盘」，多个盘时按盘符显示「C盘」「D盘」。
     const diskVolumes = Array.isArray(usage.disk?.volumes) && usage.disk.volumes.length ? usage.disk.volumes
       : [{ root: diskRoot, usagePct: diskPct, totalBytes: usage.disk?.totalBytes }];
     const diskMetric = diskVolumes.map(volume => {
@@ -582,105 +562,117 @@ function _sessionWarningText(session) {
       const letter = /^[a-z]:/i.test(root) ? root[0].toUpperCase() : '';
       const label = diskVolumes.length > 1 && letter ? `${letter}盘` : '硬盘';
       const state = pct == null ? '检测中' : pct + '%';
-      return `<span class="strip-resource strip-disk${metricClass(pct)}" role="button" tabindex="0" aria-haspopup="dialog" data-disk-root="${escapeHtml(root)}" title="${escapeHtml(`${root} 已用 ${state}${Number.isFinite(volume.totalBytes) ? ` · 总容量 ${(volume.totalBytes / 1024 ** 3).toFixed(0)} GB` : ''} · 点击释放硬盘空间`)}" aria-label="${escapeHtml(`${root} 已用 ${state}，点击打开硬盘释放`)}">${label}<b>${pct == null ? '—' : pct + '%'}</b><span class="strip-mini-track"><i style="width:${pct == null ? 0 : Math.max(0, Math.min(100, pct))}%"></i></span></span>`;
+      const title = `${root} 已用 ${state}${Number.isFinite(volume.totalBytes) ? ` · 总容量 ${(volume.totalBytes / 1024 ** 3).toFixed(0)} GB` : ''}${levelText(pct)} · 点击释放硬盘空间`;
+      return `<span class="strip-resource strip-disk${metricClass(pct)}" data-resource-kind="disk" data-disk-root="${escapeHtml(root)}" role="button" tabindex="0" aria-haspopup="dialog" title="${escapeHtml(title)}" aria-label="${escapeHtml(`${root} 已用 ${state}，点击打开硬盘释放`)}">${ringSvg(pct)}<span class="strip-label">${label}</span><b>${pct == null ? '—' : pct + '%'}</b></span>`;
     }).join('');
-    const network = usage.network;
-    const rate = value => {
-      if (network?.status !== 'ok' || !Number.isFinite(value)) return '—';
-      if (value >= 1024 ** 3) return `${(value / 1024 ** 3).toFixed(1)}<small>G</small>`;
-      if (value >= 1024 ** 2) return `${(value / 1024 ** 2).toFixed(1)}<small>M</small>`;
-      return `${Math.round(value / 1024)}<small>K</small>`;
-    };
-    const networkTitle = network?.status === 'ok'
-      ? `本机物理网卡合计：${(network.adapters || []).join('、')}\n下行 ${(network.downloadBps / 1024).toFixed(1)} KB/s · 上行 ${(network.uploadBps / 1024).toFixed(1)} KB/s\n最近 ${(network.windowMs / 1000).toFixed(1)} 秒均值；含所有应用，非 VPN 专属流量；K/M/G 表示 KB/s、MB/s、GB/s，按 1024 换算`
-      : network?.status === 'unavailable' ? '网速暂不可用' : network?.status === 'disconnected' ? '没有已连接的物理网卡' : '网速采样中';
-    // 本机 IP（2026-10-17）：网速右边显示首选的一个（公司电脑通常是 10 段），悬停列出所有网卡的地址。
-    const ips = Array.isArray(network?.ips) ? network.ips : [];
-    const ipTitle = ips.length ? '本机 IP：\n' + ips.map(x => `${x.name}：${x.address}`).join('\n') : '';
-    const ipChip = ips.length ? `<span class="strip-ip" title="${escapeHtml(ipTitle)}" aria-label="${escapeHtml('本机 IP ' + ips[0].address)}">${escapeHtml(ips[0].address)}</span>` : '';
-    const transfer = network?.status === 'off'
-      ? `<span class="strip-transfer"><span class="strip-meter-off" role="button" tabindex="0" data-open-resources="liveMeter" title="${escapeHtml(meterOffTitle)}" aria-label="${escapeHtml(meterOffTitle)}">网速 关</span>${ipChip}</span>`
-      : `<span class="strip-transfer" title="${escapeHtml(networkTitle)}" aria-label="${escapeHtml(networkTitle)}"><span class="strip-download"><span class="strip-transfer-label">↓</span><b>${rate(network?.downloadBps)}</b></span><span class="strip-upload"><span class="strip-transfer-label">↑</span><b>${rate(network?.uploadBps)}</b></span>${ipChip}</span>`;
-    const location = displayRoute?.ok
-      ? [displayRoute.countryZh || displayRoute.country || '国家未知', displayRoute.cityZh || displayRoute.city || '城市未知'].join(' ')
-      : '出口未知';
-    const domesticLabel = !egress ? '国内检测中' : domestic?.ok ? '国内正常' : '国内异常';
-    const networkInner =
-      `${helpAskUi.helpAskButtonHtml()}${welinkUserGroups ? welinkUserGroups.userGroupsButtonHtml() : ''}<button type="button" class="strip-route-row strip-route-foreign strip-proxy" title="${escapeHtml(foreignTitle)}"${ackAttr}><span class="strip-route-dot ${routeClass(displayRoute, proxyShort ? alert : null)}"></span><span>${routeLabel}</span><span class="strip-location">${escapeHtml(location)}</span>${clashDelay ? `<span class="strip-delay" data-state="known">${clashDelay.delayMs}<small>ms</small></span>` : proxy?.clashDelay?.status === 'timeout' ? '<span class="strip-delay" data-state="timeout">节点超时</span>' : ''}</button>` +
-      transfer + (showDomesticRoute() ? `<span class="strip-route-row strip-route-domestic" title="${escapeHtml(domesticTitle)}"><span class="strip-route-dot ${routeClass(domestic)}"></span>${domesticLabel}</span>` : '');
     let lowBadge = '';
     try { lowBadge = require('./low-overhead-ui').stripBadgeHtml(getLowOverhead()); } catch { lowBadge = ''; }
-    const markup =
-      '<div class="strip-resources" title="点击 CPU / 内存查看进程，点击硬盘释放空间">' + metric('CPU', cpuPct) + gpuMetric + metric('内存', memoryPct) + lowBadge + diskMetric + '</div>' +
-      `<div class="strip-network">${networkInner}</div>`;
-    if (stripEl._resourceMarkup === markup) return;
-    stripEl._resourceMarkup = markup;
-    // Keep focused/hovered resource anchors alive during the telemetry heartbeat.
-    if (stripEl.querySelector('[data-resource-kind]')) {
+    const resourcesHtml = '<div class="strip-resources" title="悬停 CPU / 内存看占用 Top 3，点击硬盘释放空间">' + metric('CPU', 'cpu', cpuPct) + metric('内存', 'memory', memoryPct) + lowBadge + diskMetric + '</div>';
+
+    const sessionsHtml = sessionCapsuleHtml(currentSessionCounts(sessionMap), escapeHtml);
+
+    // 网络状态点：平时绿点「网络正常」，出口异常（egress.alert）变红并写原因。出口、节点、延时这些细节只放悬停说明。
+    const proxy = typeof getProxyInfo === 'function' ? getProxyInfo() : null;
+    const egress = proxy && proxy.egress;
+    const systemProxy = egress && egress.proxySource === 'system' ? egress.proxyEndpoint : '';
+    const proxyShort = _shortProxy(proxy && proxy.proxy) || _shortProxy(systemProxy);
+    const xgate = !!(egress && egress.tunnel && egress.tunnel.xgate);
+    const vpnNic = egress && egress.tunnel && egress.tunnel.vpn;
+    const foreign = egress && egress.foreign;
+    const displayRoute = proxyShort || (xgate && foreign && foreign.ok) ? foreign : egress && egress.domestic;
+    // 和原路由行同一判断：没配代理（公司里多数人只用 CodeAgent）时「VPN 未配置」这类提醒不算异常，只看实际出口通不通。
+    const alert = proxyShort && egress && egress.alert ? egress.alert : null;
+    const routeBad = !!(egress && displayRoute && displayRoute.ok === false);
+    const clashDelay = proxy?.clashDelay?.status === 'ok' ? proxy.clashDelay : null;
+    const netState = !egress ? 'pending' : alert ? (alert.severity === 'warning' ? 'warn' : 'alert') : routeBad ? 'alert' : 'ok';
+    const netLabel = netState === 'pending' ? '网络检测中' : alert ? (alert.title || '出口异常') : routeBad ? '网络异常' : '网络正常';
+    const routePlace = displayRoute && displayRoute.ok
+      ? (displayRoute.locationLabel || [displayRoute.countryZh || displayRoute.country, displayRoute.cityZh || displayRoute.city].filter(Boolean).join(' ') || '未知')
+      : '';
+    const netTitle = [
+      alert ? `${alert.title || '出口异常'}：${alert.message || ''}` : routeBad ? `网络异常：${displayRoute.error || '出口检测失败'}` : netState === 'ok' ? '网络正常' : '正在检测出口',
+      vpnNic ? `VPN 已连上：${vpnNic.name}（${vpnNic.address}）` : xgate ? 'xGate（公司安全终端）正在运行' : systemProxy ? `经 Windows 系统代理：${proxyShort}` : proxyShort ? `经本地代理：${proxyShort}` : '未配置代理，直连',
+      routePlace ? `出口地区：${routePlace}` : displayRoute && displayRoute.error ? `出口：${displayRoute.error}` : '',
+      clashDelay ? `节点 ${clashDelay.nodeName} · 探测延时 ${clashDelay.delayMs} ms` : proxy?.clashDelay?.status === 'timeout' ? `节点 ${proxy.clashDelay.nodeName} 测速超时` : '',
+      alert && alert.acknowledgeable ? '点击打开流量详情，在里面确认当前节点' : '点击查看 VPN 流量：哪个程序、哪个网站用得最多',
+    ].filter(Boolean).join('\n');
+    const ackAttr = alert && alert.acknowledgeable ? ' data-egress-ack="true"' : '';
+    let netPass = null;
+    try { netPass = getNetPassView(); } catch { netPass = null; }
+    const netButton = netPass
+      ? `<button type="button" class="strip-net-status" data-state="alert" data-net-pass="${netPass.state}" title="${escapeHtml(netPass.title)}" aria-label="${escapeHtml(netPass.text)}"${netPass.state === 'running' ? ' disabled' : ''}><span class="strip-net-dot" aria-hidden="true"></span><span class="strip-net-label">${escapeHtml(netPass.text)}</span></button>`
+      : `<button type="button" class="strip-net-status" data-state="${netState}" aria-haspopup="dialog" aria-expanded="false" title="${escapeHtml(netTitle)}" aria-label="${escapeHtml(netLabel + '，点击查看 VPN 流量')}"${ackAttr}><span class="strip-net-dot" aria-hidden="true"></span><span class="strip-net-label">${escapeHtml(netLabel)}</span></button>`;
+
+    // 新版提示：只在有新版可下载、正在下载或已就绪时出现（跟随 app-update.js 的提醒规则），点击打开更新窗口。
+    let update = null;
+    try { update = typeof window !== 'undefined' && window.__appUpdate?.notice ? window.__appUpdate.notice() : null; } catch { update = null; }
+    const updateWord = update && update.phase === 'ready' ? '重启生效' : update && update.phase === 'downloading' ? '下载中' : '可更新';
+    const updateButton = update && update.version
+      ? `<button type="button" class="strip-update" data-phase="${escapeHtml(update.phase)}" title="${escapeHtml(`新版本 v${update.version} ${updateWord}，点击查看并更新`)}" aria-label="${escapeHtml(`新版本 v${update.version} ${updateWord}`)}"><span class="strip-update-dot" aria-hidden="true"></span><span class="strip-update-text">新版 ${escapeHtml(update.version)}</span><span class="strip-update-word">${updateWord}</span></button>`
+      : '';
+    const networkInner = `${updateButton}${netButton}<span class="strip-sep strip-sep-tools" aria-hidden="true"></span>${helpAskUi.helpAskButtonHtml()}${welinkUserGroups ? welinkUserGroups.userGroupsButtonHtml() : ''}`;
+    const networkHtml = `<div class="strip-network">${networkInner}</div>`;
+
+    const parts = { resources: resourcesHtml, sessions: sessionsHtml, network: networkInner };
+    const prev = stripEl._stripParts;
+    const plans = stripEl._stripPlans = stripEl._stripPlans || { skip: 0, patch: 0, all: 0 };
+    if (prev && prev.resources === parts.resources && prev.sessions === parts.sessions && prev.network === parts.network) { plans.skip++; return; }
+    // 已有的节点就地改：鼠标正停在 CPU / 内存上看 Top 3、或键盘焦点在胶囊上时，不被 5 秒心跳重建打断。
+    const resourcesEl = stripEl.querySelector('.strip-resources');
+    const sessionsEl = stripEl.querySelector('.strip-sessions');
+    const networkEl = stripEl.querySelector('.strip-network');
+    if (!prev || !resourcesEl || !sessionsEl || !networkEl) {
+      stripEl.innerHTML = resourcesHtml + '<span class="strip-sep strip-sep-main" aria-hidden="true"></span>' + sessionsHtml + networkHtml;
+      plans.all++;
+    } else {
       const template = doc.createElement('template');
-      template.innerHTML = markup;
-      for (const kind of ['cpu', 'memory']) {
-        const current = stripEl.querySelector(`[data-resource-kind="${kind}"]`);
-        const next = template.content.querySelector(`[data-resource-kind="${kind}"]`);
-        current.className = next.className;
-        current.title = next.title;
-        current.setAttribute('aria-label', next.getAttribute('aria-label'));
-        current.querySelector('b').textContent = next.querySelector('b').textContent;
-        current.querySelector('i').style.width = next.querySelector('i').style.width;
-      }
-      const currentGpu = stripEl.querySelector('.strip-gpu');
-      const nextGpu = template.content.querySelector('.strip-gpu');
-      if (currentGpu && nextGpu) {
-        currentGpu.className = nextGpu.className;
-        currentGpu.title = nextGpu.title;
-        if (nextGpu.dataset.openResources) currentGpu.dataset.openResources = nextGpu.dataset.openResources; else delete currentGpu.dataset.openResources;
-        currentGpu.setAttribute('aria-label', nextGpu.getAttribute('aria-label'));
-        currentGpu.querySelector('b').textContent = nextGpu.querySelector('b').textContent;
-      }
-      // 「省」徽章随低开销模式开关出现或消失（只在状态变了时动 DOM）。
-      const currentBadge = stripEl.querySelector('.strip-low-overhead');
-      if (!!currentBadge !== !!lowBadge) {
-        if (currentBadge) currentBadge.remove();
-        else {
-          const memoryEl = stripEl.querySelector('[data-resource-kind="memory"]');
-          const badgeTpl = doc.createElement('template');
-          badgeTpl.innerHTML = lowBadge;
-          if (memoryEl && badgeTpl.content.firstElementChild) memoryEl.after(badgeTpl.content.firstElementChild);
+      if (prev.resources !== parts.resources) {
+        template.innerHTML = resourcesHtml;
+        // 盘的个数变了（比如 D 盘刚插上或读不到）就整段换；个数不变只改读数，不重建节点（焦点、悬停不丢）。
+        const nextResources = template.content.querySelector('.strip-resources');
+        const sameDisks = resourcesEl.querySelectorAll('[data-resource-kind="disk"]').length === template.content.querySelectorAll('[data-resource-kind="disk"]').length;
+        if (!sameDisks && nextResources) resourcesEl.innerHTML = nextResources.innerHTML;
+        const pairs = sameDisks ? ['cpu', 'memory'].map(kind => [resourcesEl.querySelector(`[data-resource-kind="${kind}"]`), template.content.querySelector(`[data-resource-kind="${kind}"]`)])
+          .concat([...resourcesEl.querySelectorAll('[data-resource-kind="disk"]')].map((node, index) => [node, template.content.querySelectorAll('[data-resource-kind="disk"]')[index]])) : [];
+        for (const [current, next] of pairs) {
+          if (!current || !next) continue;
+          if (next.dataset.diskRoot) current.dataset.diskRoot = next.dataset.diskRoot;
+          const label = next.querySelector('.strip-label');
+          if (label && current.querySelector('.strip-label')) current.querySelector('.strip-label').textContent = label.textContent;
+          current.className = next.className;
+          current.title = next.title;
+          current.setAttribute('aria-label', next.getAttribute('aria-label'));
+          current.querySelector('b').textContent = next.querySelector('b').textContent;
+          current.querySelector('.strip-ring-value')?.setAttribute('stroke-dasharray', next.querySelector('.strip-ring-value').getAttribute('stroke-dasharray'));
+        }
+        // 「省」徽章随低开销模式开关出现或消失（只在状态变了时动 DOM）。
+        const currentBadge = resourcesEl.querySelector('.strip-low-overhead');
+        if (!!currentBadge !== !!lowBadge) {
+          if (currentBadge) currentBadge.remove();
+          else {
+            const memoryEl = resourcesEl.querySelector('[data-resource-kind="memory"]');
+            const badge = template.content.querySelector('.strip-low-overhead');
+            if (memoryEl && badge) memoryEl.after(badge);
+          }
         }
       }
-      // 盘的个数变了（比如 D 盘刚插上或读不到）就整段换；个数不变只改读数，不重建节点（焦点、悬停不丢）。
-      const currentDisks = [...stripEl.querySelectorAll('.strip-disk')];
-      const nextDisks = [...template.content.querySelectorAll('.strip-disk')];
-      if (currentDisks.length && currentDisks.length !== nextDisks.length) {
-        currentDisks.slice(1).forEach(node => node.remove());
-        currentDisks[0].outerHTML = nextDisks.map(node => node.outerHTML).join('');
-      } else currentDisks.forEach((currentDisk, index) => {
-        const nextDisk = nextDisks[index];
-        currentDisk.className = nextDisk.className;
-        currentDisk.title = nextDisk.title;
-        currentDisk.setAttribute('aria-label', nextDisk.getAttribute('aria-label'));
-        if (nextDisk.dataset.diskRoot) currentDisk.dataset.diskRoot = nextDisk.dataset.diskRoot;
-        if (currentDisk.firstChild?.nodeType === 3) currentDisk.firstChild.textContent = nextDisk.firstChild.textContent;
-        currentDisk.querySelector('b').textContent = nextDisk.querySelector('b').textContent;
-        currentDisk.querySelector('i').style.width = nextDisk.querySelector('i').style.width;
-      });
-      // 网络区（2026-11-23 开销优化）：5 秒心跳里常常只有 CPU 或网速变了。网络区整段没变就不动；
-      // 只有网速那一小段变了就只换它，按钮（求助、用户群、VPN 行）不重建（见 sidebar-strip-diff.js）。
-      const netEl = stripEl.querySelector('.strip-network');
-      const plan = stripNetworkPlan(stripEl._networkParts, { inner: networkInner, transfer });
-      const curTransfer = plan === 'transfer' ? netEl?.querySelector('.strip-transfer') : null;
-      if (plan === 'transfer' && curTransfer) {
-        const t = doc.createElement('template');
-        t.innerHTML = transfer;
-        curTransfer.replaceWith(t.content.firstElementChild);
-      } else if (plan !== 'skip' && netEl) netEl.innerHTML = networkInner;
-      stripEl._stripPlans = stripEl._stripPlans || { skip: 0, transfer: 0, all: 0 };
-      stripEl._stripPlans[plan === 'transfer' && !curTransfer ? 'all' : plan]++;
-    } else stripEl.innerHTML = markup;
-    stripEl._networkParts = { inner: networkInner, transfer };
+      if (prev.sessions !== parts.sessions) {
+        template.innerHTML = sessionsHtml;
+        for (const next of template.content.querySelectorAll('[data-ses]')) {
+          const current = sessionsEl.querySelector(`[data-ses="${next.dataset.ses}"]`);
+          if (!current) continue;
+          current.className = next.className;
+          current.title = next.title;
+          current.setAttribute('aria-label', next.getAttribute('aria-label'));
+          current.querySelector('b').textContent = next.querySelector('b').textContent;
+        }
+      }
+      if (prev.network !== parts.network) networkEl.innerHTML = networkInner;
+      plans.patch++;
+    }
+    stripEl._stripParts = parts;
     stripEl.title = '';
     stripEl.style.display = 'flex';
-    // 点击 VPN 行打开流量详情（renderer/vpn-traffic-panel.js），节点变化的确认在弹层里完成。
   }
 
   // Session rows are rebuilt wholesale whenever status/recency changes. With
@@ -981,7 +973,8 @@ sessionListEl.addEventListener('keydown', event => {
       showWireless = true;
       savePreference('hubSidebarShowWireless', 'true'); syncWirelessControl();
     }
-    if (pinnedOnly !== !!item.pinned) {
+    // 侧栏 A 版没有「置顶」页签，切进只看置顶就回不来了，所以 A 版不切
+    if (!layoutV3 && pinnedOnly !== !!item.pinned) {
       pinnedOnly = !!item.pinned;
       savePreference('hubSidebarRange',pinnedOnly ? 'pinned' : String(recentDays)); syncRangeControls();
     }
@@ -1161,7 +1154,9 @@ sessionListEl.addEventListener('keydown', event => {
     });
     presentation = { sections, context, rows };
     presentationUnchanged = previous && previous.sections === sections && previous.context === context && rows.length === previous.rows.length
-        && rows.every((row, i) => row === previous.rows[i]) && previous.html === sessionListEl.innerHTML;
+        && rows.every((row, i) => row === previous.rows[i]) && previous.html === sessionListEl.innerHTML
+        // A 版的归档入口画在列表外；还没画上（侧栏外框装得比第一次渲染晚）就走完整渲染。
+        && (!layoutV3 || !!options.getArchiveHost?.()?.firstChild);
   } catch { /* Custom metadata/badges keep the full renderer path. */ }
   if (presentationUnchanged) {
     renderSidebarStrip(sessionMap);
@@ -1371,6 +1366,15 @@ sessionListEl.addEventListener('keydown', event => {
       if (titleEl) titleEl.insertAdjacentHTML('afterbegin', teamTag); // 放标题前：长标题被省略号截断时标签仍看得见
     }
     if (child) div.className += ' child';
+    // A 版：运行中的行右侧写「运行 N 分钟」（从这一轮开始算），其余照旧是最近活动时间。
+    if (layoutV3 && showRunning && !child && !s._isMeeting) {
+      const t = div.querySelector?.('.sl-time'), start = Number(runtimeTruth.startedAt || s.runStartedAt) || 0;
+      if (t && start) { const rel = sidebarRelativeTime(start); t.textContent = /^\d/.test(rel) ? '运行 ' + rel : '运行中'; }
+    }
+    if (layoutV3 && s.pinned && !child) {
+      div.className += ' is-pinned';
+      div.innerHTML = div.innerHTML.replace(/(<span class="sl-title"[^>]*>)/, '$1<span class="sl-pin" title="已置顶" aria-label="已置顶"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2.5h4M7 2.5v4L4.5 9h7L9 6.5v-4M8 9v4.5"/></svg></span>');
+    }
     if (detailsEnabled) {
       div.className += ' has-details';
       div.innerHTML = '<div class="sl-line1">' + div.innerHTML + '</div>'
@@ -1407,6 +1411,122 @@ sessionListEl.addEventListener('keydown', event => {
     target.appendChild(h);
     if (!collapsed) for (const item of items) appendItem(item, false, target);
   }
+  // 会话侧栏 A 版的列表：等你处理块 → 后台任务 → 置顶 → 目录分组（组内不再分「异常 / 活跃 / 今天」小节）→ 全部已读；
+  // 「全部目录归档」画在侧栏底部固定位置（renderer/sidebar-v3.js 的 #sidebar-archive-host）。
+  function appendV3Body() {
+    const lanes = require('./home-workbench').buildHomeSnapshot({ sessions: sessionMap, meetings: getMeetings(), now: renderNow, lanesOnly: true }).lanes;
+    const waitIds = new Set(lanes.waiting.map(item => item.id));
+    const runningCount = lanes.running.length;
+    const listed = [...sections.failed, ...sections.active, ...sections.today];
+    const waiting = listed.filter(item => waitIds.has(item.id));
+    const need = doc.createElement('div');
+    need.className = 'sidebar-need' + (waiting.length ? '' : ' is-empty');
+    need.dataset.sidebarRenderKey = 'need'; need.dataset.sidebarRenderTree = 'true';
+    const run = '<button type="button" class="sidebar-need-run" data-need-action="running" title="在跑一览：在等你、卡住嫌疑、运行中、刚完成的会话">'
+      + (runningCount ? '<i class="sidebar-need-dot run"></i>' : '') + '运行中 ' + runningCount + ' ›</button>';
+    const cap = doc.createElement('div'); cap.className = 'sidebar-need-cap'; cap.dataset.sidebarRenderKey = 'need-cap';
+    cap.innerHTML = waiting.length ? '<i class="sidebar-need-dot wait"></i><b>' + `等你处理 ${waiting.length}` + '</b>' + run : '<span>没有等你处理的事</span>' + run;
+    need.appendChild(cap);
+    const NEED_ROWS = 4;
+    for (const item of waiting.slice(0, NEED_ROWS)) appendItem(item, false, need);
+    if (waiting.length > NEED_ROWS) {
+      const more = doc.createElement('button'); more.type = 'button'; more.className = 'sidebar-need-more'; more.dataset.needAction = 'running';
+      more.dataset.sidebarRenderKey = 'need-more'; more.textContent = `还有 ${waiting.length - NEED_ROWS} 个 · Ctrl+J 逐个跳`; need.appendChild(more);
+    }
+    need.addEventListener('click', event => {
+      if (!event.target?.closest?.('[data-need-action="running"]')) return;
+      event.preventDefault(); event.stopPropagation();
+      doc.getElementById?.('btn-running-overview')?.click();
+    });
+    renderTarget.appendChild(need);
+    if (background.items.length) appendSecHeader(background.running.length ? `后台任务 · ${background.running.length} 个运行中` : '后台任务', background.items, 'sec-background');
+    // 等你处理的会话只在上面的块里出现一次；没在跑的置顶会话排在目录上方，带图钉。
+    const pinnedRows = sections.today.filter(item => item.pinned && !waitIds.has(item.id));
+    for (const item of pinnedRows) appendItem(item);
+    const pinnedIds = new Set(pinnedRows.map(item => item.id));
+    const rest = listed.filter(item => !waitIds.has(item.id) && !pinnedIds.has(item.id));
+    if (!sidebarFolders) for (const item of rest) appendItem(item);
+    else {
+      noticeRestoredFromDeletedFolder();
+      const DETAILS_LABEL = '详细信息', DETAILS_TIP = '详细信息：会话行下显示模型、上下文与用量（再点收起）';
+      const NEW_FOLDER_LABEL = '新建目录', NEW_FOLDER_TIP = '新建目录；也可以把会话拖到这里，建好后直接放进去';
+      const FOLDER_SLEEP = '休眠', FOLDER_SLEEP_TIP = '把这个目录里当前没在跑的会话休眠以释放内存（记录仍留在列表里）';
+      const controls = doc.createElement('div'); controls.className = 'sidebar-folder-tools'; controls.dataset.sidebarRenderKey = 'folder-tools';
+      controls.innerHTML = '<span>目录</span><span class="sidebar-folder-tools-r">'
+        + '<button type="button" class="sidebar-icon-btn" data-sidebar-control="details" aria-pressed="' + detailsEnabled + '" aria-label="' + DETAILS_LABEL + '" title="' + DETAILS_TIP + '"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4h10M3 8h10M3 12h6"/></svg></button>'
+        + '<button type="button" class="sidebar-icon-btn" data-folder-create aria-label="' + NEW_FOLDER_LABEL + '" title="' + NEW_FOLDER_TIP + '"' + (sidebarFolders.error() ? ' disabled' : '') + '><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.5h4l1.2 1.3H14V12.5H2zM8 7.5v3M6.5 9h3"/></svg></button></span>';
+      controls.addEventListener('click', event => {
+        if (event.target?.closest?.('[data-folder-create]') && !sidebarFolders.error()) void sidebarFolders.showCreate();
+        else if (event.target?.closest?.('[data-sidebar-control="details"]')) detailsButton?.click();
+      });
+      renderTarget.appendChild(controls);
+      if (sidebarFolders.error()) {
+        const warning = doc.createElement('div'); warning.className = 'sidebar-folder-error'; warning.dataset.sidebarRenderKey = 'folder-error';
+        warning.innerHTML = '<span role="alert">' + escapeHtml(sidebarFolders.error()) + '</span><button type="button">重新读取</button>';
+        warning.addEventListener('click', event => { if (event.target?.closest?.('button')) void sidebarFolders.refresh(); }); renderTarget.appendChild(warning);
+      }
+      for (const folder of sidebarFolders.folders()) {
+        const key = folder.id || 'unclassified', collapsed = sidebarFolders.isCollapsed(folder.id);
+        const items = rest.filter(item => sidebarFolders.folderOf(item) === folder.id);
+        // 未分类空着就不占一行；自己建的目录空着也留着，好往里拖会话。
+        if (!folder.id && !items.length) continue;
+        const hasToday = sections.today.some(item => sidebarFolders.folderOf(item) === folder.id && !item.pinned);
+        const wrapper = doc.createElement('div'); wrapper.className = 'sidebar-folder'; wrapper.dataset.sidebarFolder = key;
+        wrapper.dataset.sidebarRenderKey = 'folder:' + key; wrapper.dataset.sidebarRenderTree = 'true'; renderTarget.appendChild(wrapper);
+        const header = doc.createElement('div'); header.className = 'sidebar-folder-header'; header.dataset.sidebarRenderKey = 'folder-header:' + key;
+        header.innerHTML = '<button type="button" class="sidebar-folder-toggle" data-folder-action="toggle" data-sidebar-control="folder:' + escapeHtml(key) + '" aria-expanded="' + !collapsed + '" title="' + escapeHtml(folder.name) + '"><svg class="sidebar-folder-chev" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg><span class="sidebar-folder-name">' + escapeHtml(folder.name) + '</span><span class="sidebar-folder-count">' + items.length + '</span></button>'
+          + (hasToday ? '<button type="button" class="sidebar-folder-action" data-folder-action="archive" title="' + FOLDER_SLEEP_TIP + '" aria-label="' + escapeHtml(`休眠目录 ${folder.name} 里的会话`) + '">' + FOLDER_SLEEP + '</button>' : '')
+          + (folder.id ? '<button type="button" class="sidebar-folder-action" data-folder-action="rename" title="重命名目录" aria-label="重命名目录 ' + escapeHtml(folder.name) + '">改名</button><button type="button" class="sidebar-folder-action" data-folder-action="remove" title="删除目录，里面的条目回未分类" aria-label="删除目录 ' + escapeHtml(folder.name) + '">删除</button>' : '');
+        header.addEventListener('click', event => {
+          const action = event.target?.closest?.('[data-folder-action]')?.dataset.folderAction;
+          if (!action) return; event.preventDefault(); event.stopPropagation();
+          if (action === 'toggle') sidebarFolders.toggle(folder.id);
+          else if (action === 'archive') void archiveToday(folder.id);
+          else if (action === 'rename') void sidebarFolders.showRename(folder.id);
+          else if (action === 'remove') sidebarFolders.showRemove(folder.id, archivedFolderKeys()).catch(error => {
+            if (options.notify) options.notify(error.message); else require('./ui-feedback').showHubAlert(error.message, { document: doc });
+          });
+        });
+        wrapper.appendChild(header);
+        if (!collapsed && items.length) {
+          const body = doc.createElement('div'); body.className = 'sidebar-folder-body'; body.dataset.sidebarRenderKey = 'folder-body:' + key; body.dataset.sidebarRenderTree = 'true'; wrapper.appendChild(body);
+          for (const item of items) appendItem(item, false, body);
+        }
+      }
+    }
+    if (!listed.length && !background.items.length) {
+      const empty = doc.createElement('div'); empty.className = 'sidebar-v3-empty'; empty.dataset.sidebarRenderKey = 'v3-empty';
+      empty.textContent = '还没有会话。点上面的「＋ 新建会话」开始，会话会按目录归在这里。'; renderTarget.appendChild(empty);
+    }
+    if (markAllSessionsRead && visible.some(item => classify(item).unread)) {
+      const read = doc.createElement('button'); read.type = 'button'; read.className = 'sidebar-mark-read';
+      read.textContent = '全部已读'; read.addEventListener('click', markAllSessionsRead); renderTarget.appendChild(read);
+      read.dataset.sidebarRenderKey = 'mark-all-read';
+    }
+    const host = typeof options.getArchiveHost === 'function' ? options.getArchiveHost() : null;
+    if (host) {
+      let archive = host.querySelector?.('.session-archive-entry');
+      if (!archive) {
+        archive = doc.createElement('button'); archive.type = 'button'; archive.className = 'session-archive-entry';
+        archive.addEventListener('click', () => openSearch({ scope: 'dormant' }));
+        host.appendChild(archive);
+      }
+      const html = '<svg class="sidebar-archive-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16v4H4zM5 10v9h14v-9M10 14h4"/></svg><span>' + (sidebarArchive ? '查看归档' : '全部目录归档') + '</span><i class="sidebar-tip" title="' + (sidebarArchive ? '收进归档的会话不在上面的列表里，统一到这里查看' : '较早的会话不在上面的列表里，统一到这里查看') + '">i</i><span class="archive-count">' + sections.archiveCount + '</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>';
+      if (archive.innerHTML !== html) archive.innerHTML = html;
+      // 手动归档（主干 2026-11-28）：底部入口旁放「一键归档」，按时长和准则归，先预览再确认
+      let quick = host.querySelector?.('.session-archive-quick');
+      if (sidebarArchive && !quick) {
+        quick = doc.createElement('button'); quick.type = 'button'; quick.className = 'session-archive-quick';
+        quick.title = '按「多久没动」和准则把会话收进归档，先看预览再确认';
+        quick.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16v3H4z"/><path d="M5.5 10v8.5h13V10"/><path d="M10 13.5h4"/></svg><span>一键归档</span>';
+        quick.addEventListener('click', () => { void openArchiveDialog(); });
+        host.appendChild(quick);
+      } else if (!sidebarArchive && quick) quick.remove();
+    }
+    options.onSidebarSummary?.({ sessions: listed.length, waiting: waiting.length, running: runningCount });
+  }
+  if (layoutV3) appendV3Body();
+  else {
   // 「助理」一栏：常驻最上面，不受筛选影响；会话还没打开时放一行「点击打开」。
   if (assistantOn) {
     const h = doc.createElement('div');
@@ -1497,6 +1617,7 @@ sessionListEl.addEventListener('keydown', event => {
     row.append(archive, quick);
     renderTarget.appendChild(row);
   } else renderTarget.appendChild(archive);
+  }
 
   if (fragment) {
     if (typeof sessionListEl.replaceChildren === 'function') reconcileSidebarDom(sessionListEl,fragment);
@@ -1586,6 +1707,7 @@ sessionListEl.addEventListener('mousedown', (e) => {
     revealSearchItem,
     revealCreatedItem,
     renderSidebarStrip,
+    residentAssistant: () => residentAssistant(),
     openArchiveDialog,
     getRenderStats: () => ({ ...renderStats }),
     // 「会话详情」打开时每行显示累计用量与上下文，触发端据此判断用量变化算不算可见（renderer/surface-change-gate.js）。
@@ -1597,7 +1719,6 @@ module.exports = {
   isWirelessSession,
   isSideSession,
   createSessionListRenderer,
-  showDomesticRoute,
   compareLatestActivityDesc,
   compareSidebarPlacement,
   isPinnedToBottom,

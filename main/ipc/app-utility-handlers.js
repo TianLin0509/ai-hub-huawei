@@ -277,14 +277,11 @@ function registerAppUtilityIpc(ipcMain, deps) {
 
   ipcMain.handle('get-system-resource-usage', async (_event, options = {}) => {
     const coreUsage = sampleSystemResourceUsage();
-    // Reuse the bounded GPU (10 s) and disk (60 s) caches for the compact footer.
+    // 底栏（compact）只要 CPU / 内存 / 硬盘（2026-11-27 底栏 B 版）：不再采 GPU，不跑 nvidia-smi；硬盘复用 60 秒缓存。
     if (options.extended === false) {
-      const meter = liveMeterOn();
-      const [gpu, disk] = await Promise.allSettled([
-        meter ? systemTelemetry.sampleGpu?.() : null, systemTelemetry.sampleDisk?.(),
-      ]);
-      return { ...coreUsage, gpu: !meter ? { off: true } : gpu.status === 'fulfilled' ? gpu.value || null : null,
-        disk: disk.status === 'fulfilled' ? disk.value || null : null };
+      let disk = null;
+      try { disk = await systemTelemetry.sampleDisk?.() || null; } catch { disk = null; }
+      return { ...coreUsage, disk };
     }
     try {
       const extended = await systemTelemetry.sample({ force: options && options.force === true });

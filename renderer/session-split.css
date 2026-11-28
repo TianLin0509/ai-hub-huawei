@@ -34,3 +34,10 @@
 .split-load-older { display:block; margin:8px auto; padding:5px 12px; background:var(--bg-secondary); border:1px solid var(--border); color:var(--text-secondary); cursor:pointer; border-radius:6px; }
 .session-workspace.is-split .session-welcome { max-width:100%; }
 .session-workspace.is-split .session-welcome-actions { grid-template-columns:repeat(auto-fit,minmax(min(100%,140px),1fr)); }
+/* 会话全屏按钮：紧挨单屏/二分屏按钮右侧，外观与它们一致；只在有会话界面时显示。 */
+.session-fullscreen-button { display:grid; place-items:center; width:29px; height:28px; margin-left:2px; padding:4px; border:1px solid transparent; border-radius:5px; background:transparent; color:var(--text-secondary); cursor:pointer; -webkit-app-region:no-drag; }
+.session-fullscreen-button[hidden] { display:none; }
+.session-fullscreen-button svg { width:18px; height:18px; }
+.session-fullscreen-button:hover { color:var(--text-primary); background:var(--bg-tertiary); }
+.session-fullscreen-button[aria-pressed=true] { color:var(--accent-blue); }
+.session-fullscreen-button:focus-visible { outline:2px solid var(--accent-blue); outline-offset:-2px; }

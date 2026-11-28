@@ -71,9 +71,16 @@ function leadMapFrom(teamUi, sessionMap, meetings) {
 }
 
 // 下一个要看的：当前打开的这个不算（已经在看了）。
-function nextTarget(queue, activeId) {
-  const row = queue.find(item => item.session.id !== activeId);
-  return row ? row.session : null;
+// full 是含当前会话的完整队列：从当前会话的下一位开始循环找，连续跳能依次走遍所有待看项（2026-11-29：
+// 原来每次从头找，看过的会话仍在等输入时，6 个里只会在头两个之间来回跳）。
+function nextTarget(queue, activeId, full = null, accept = () => true) {
+  const list = full && full.length ? full : queue;
+  const at = list.findIndex(item => item.session.id === activeId);
+  for (let step = 1; step <= list.length; step += 1) {
+    const item = list[(Math.max(at, -1) + step) % list.length];
+    if (item.session.id !== activeId && accept(item)) return item.session;
+  }
+  return null;
 }
 
 function summary(queue) {
@@ -95,13 +102,13 @@ function mount({ document: doc, getSessions, getActiveSessionId, selectSession, 
   button.className = 'attention-jump';
   button.hidden = true;
   bar.append(button);
-  let queue = [];
+  let queue = [], full = [];
   function refresh() {
     const activeId = getActiveSessionId();
     let leads = null;
     try { leads = typeof getLeadMap === 'function' ? getLeadMap() : null; } catch { leads = null; }
-    queue = attentionQueue([...getSessions().values()], { leadOf: leads ? id => leads.get(id) || null : null })
-      .filter(row => row.session.id !== activeId);
+    full = attentionQueue([...getSessions().values()], { leadOf: leads ? id => leads.get(id) || null : null });
+    queue = full.filter(row => row.session.id !== activeId);
     const text = queue.length ? `待你看 ${queue.length}` : '';
     if (button.textContent !== text) button.textContent = text;
     button.hidden = !queue.length;
@@ -110,7 +117,16 @@ function mount({ document: doc, getSessions, getActiveSessionId, selectSession, 
   }
   function jump() {
     refresh();
-    const target = nextTarget(queue, getActiveSessionId());
+    const target = nextTarget(queue, getActiveSessionId(), full);
+    if (target) selectSession(target.id);
+    return !!target;
+  }
+  // 底栏会话胶囊：「等你」只跳要你回复的，「未读」只跳有新结果的；那一类没有了就按原顺序跳下一个。
+  function jumpTo(kind) {
+    refresh();
+    const activeId = getActiveSessionId();
+    const wantInput = kind === 'waiting';
+    const target = nextTarget(queue, activeId, full, item => !!item.needsInput === wantInput) || nextTarget(queue, activeId, full);
     if (target) selectSession(target.id);
     return !!target;
   }
@@ -120,7 +136,7 @@ function mount({ document: doc, getSessions, getActiveSessionId, selectSession, 
   }, true);
   setInterval(refresh, intervalMs).unref?.();
   refresh();
-  return { refresh, jump };
+  return { refresh, jump, jumpTo };
 }
 
 module.exports = { attentionQueue, leadMapFrom, nextTarget, summary, mount };

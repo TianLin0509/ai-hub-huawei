@@ -3,11 +3,19 @@
 // 背景：内源「版本列表」接口（by_project_id）11-27 起匿名回「未认证的请求」，客户端改读版本索引（by_id 匿名可读）；
 // 索引也读不到（by_id 被收紧、索引过期）时，这里复用公司页面取数那套无头 Edge（main/company-edge-capture.js runInEdge：
 // 以 Authorization: Bearer 头发出；只带 cookie 不行）调同源的版本列表接口，并顺带取最近几个程序版本的详情（附件列表）。
-// 什么时候调用由 core/app-update/openx-source.js 决定（listViaLogin：索引和匿名列表都不行时，同一轮只开一次）。
+// buildLoginListScript 留作同一套接口用法的参照（单测仍覆盖）。
+// 什么时候调用由 core/app-update/openx-source.js 决定（listViaLogin：Pages 索引、版本索引和匿名列表都不行时，同一轮只开一次）。
 const openxSource = require('../core/app-update/openx-source');
 const openxConfig = require('../core/app-update/openx-config');
-const capture = require('./company-edge-capture');
-const { findEdge } = require('./edge-headless');
+const tokenCache = require('./openx-token-cache');
+
+function defaultFetch() {
+  try {
+    const electron = require('electron');
+    if (electron && electron.net && typeof electron.net.fetch === 'function') return (...args) => electron.net.fetch(...args);
+  } catch (_) {}
+  return globalThis.fetch;
+}
 
 const PAGE_SIZE = 100;
 const MAX_PAGES = 3;
@@ -75,51 +83,80 @@ function buildLoginListScript({ apiPath, projectId, pageSize = PAGE_SIZE, maxPag
       return { id: x.id, version: d.version != null ? String(d.version) : x.version,
         binaryPackages: pkgs.filter(Boolean).map(p => ({ id: p.id, originalFileName: String(p.originalFileName || ''), url: String(p.url || ''), tag: String(p.tag || ''), urlSource: p.urlSource })) };
     }, () => null)))).filter(Boolean);
-    return { ok: true, records, total, name: typeof data.name === 'string' ? data.name : '', details, partial };
+    return { ok: true, records, total, name: typeof data.name === 'string' ? data.name : '', details, partial, token };
   })()`;
 }
 
-// 给用户看的失败原因（短句，会接在「借 Edge 登录也没查到：」后面）。permanent：重试也没用，同一进程里到下次手动检查前不再开 Edge。
-function reasonOf(r) {
-  const e = String((r && r.error) || '');
-  if (/没有找到 Edge/.test(e)) return { reason: '本机没有找到 Edge 浏览器', permanent: true };
-  if (r && r.needsLogin) return { reason: 'Edge 里还没登录内源' };
-  if (/还没登录好/.test(e)) return { reason: 'Edge 里还没登录内源，或登录已过期' };
-  if (/已取消/.test(e)) return { reason: '已超时取消' };
-  return { reason: e ? e.slice(0, 80) : '没查到' };
+async function listWithToken({ fetchImpl, apiUrl, projectId, want = [], detailIds = [], timeoutMs = 8000, pageSize = PAGE_SIZE, maxPages = MAX_PAGES, detailCount = DETAIL_COUNT }) {
+  const norm = v => String(v || '').trim().replace(/^v/i, '').toLowerCase();
+  const wants = (Array.isArray(want) ? want : []).map(norm).filter(Boolean).slice(0, MAX_WANTED);
+  const ids = (Array.isArray(detailIds) ? detailIds : []).map(String).filter(Boolean).slice(0, MAX_WANTED);
+  const get = url => tokenCache.getJsonWithToken(fetchImpl, url, { timeoutMs });
+  const listUrl = n => `${apiUrl}by_project_id?projectId=${Number(projectId) || 0}&currentPage=${n}&pageSize=${pageSize}`;
+  const first = await get(listUrl(1));
+  if (!first.ok) return first;
+  if (!Array.isArray(first.data.records)) return { ok: false, reason: '登录后的版本列表格式不对' };
+  const total = Number(first.data.total) || 0;
+  const pages = Math.min(maxPages, total ? Math.ceil(total / pageSize) : 1);
+  let partial = false, unauth = false;
+  const rest = await Promise.all(Array.from({ length: Math.max(0, pages - 1) }, (_, i) => get(listUrl(i + 2))
+    .then(r => (r.ok && Array.isArray(r.data.records) ? r.data.records : (r.unauth || r.noToken ? (unauth = true) : (partial = true), [])))));
+  if (unauth) return { ok: false, unauth: true };
+  const trim = x => ({ id: x.id, version: String(x.version == null ? '' : x.version), releaseTime: String(x.releaseTime || '') });
+  const records = [first.data.records, ...rest].flat().filter(x => x && x.id != null).map(trim);
+  const apps = records.filter(x => /^v?\d+\.\d+\.\d+(?:\s|$)/i.test(x.version.trim())).slice(0, detailCount);
+  const wanted = records.filter(x => !apps.includes(x) && (ids.includes(String(x.id)) || wants.some(w => norm(x.version) === w || norm(x.version).startsWith(w + ' '))));
+  // 指定 id 但不在取到的几页里的，也直接按 id 取。
+  const extraIds = ids.filter(id => !records.some(x => String(x.id) === id)).map(id => ({ id, version: '' }));
+  const pick = apps.concat(wanted.slice(0, MAX_WANTED), extraIds);
+  const details = (await Promise.all(pick.map(x => get(`${apiUrl}by_id?id=${encodeURIComponent(x.id)}`).then(r => {
+    if (r.unauth || r.noToken) unauth = true;
+    if (!r.ok) return null;
+    const pkgs = Array.isArray(r.data.binaryPackages) ? r.data.binaryPackages : [];
+    return { id: x.id, version: r.data.version != null ? String(r.data.version) : x.version,
+      binaryPackages: pkgs.filter(Boolean).map(p => ({ id: p.id, originalFileName: String(p.originalFileName || ''), url: String(p.url || ''), tag: String(p.tag || ''), urlSource: p.urlSource })) };
+  })))).filter(Boolean);
+  if (unauth) return { ok: false, unauth: true };
+  return { ok: true, records, total, name: typeof first.data.name === 'string' ? first.data.name : '', details, partial };
 }
 
-function escapeRe(s) { return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+function createOpenxAuthJson({ fetchImpl = defaultFetch() } = {}) {
+  const fn = async (url, { signal = null, timeoutMs = 8000 } = {}) => {
+    const r = await tokenCache.getJsonWithToken(fetchImpl, url, { signal, timeoutMs });
+    return r.ok ? r.data : null;
+  };
+  fn.hasToken = () => tokenCache.has();
+  return fn;
+}
 
-// 返回注入给 openx-source.setLoginLister 的函数：({ projectId, timeoutMs }) → { ok, records, details, name } 或 { ok:false, reason, permanent }。
-function createOpenxLoginLister({ env = process.env, logger = console, runInEdge = capture.runInEdge, findEdgeFn = findEdge,
-  pageUrl = () => openxSource.downloadPageUrl(), apiUrl = openxConfig.api } = {}) {
-  return async ({ projectId = openxSource.PROJECT_ID, timeoutMs = openxSource.LOGIN_BUDGET_MS, want = [], detailIds = [] } = {}) => {
+
+// 返回注入给 openx-source.setLoginLister 的函数：({ projectId, want, detailIds, tokenOnly }) → { ok, records, details, name } 或 { ok:false, reason, permanent }。
+function createOpenxLoginLister({ env = process.env, logger = console, credential = null, apiUrl = openxConfig.api, fetchImpl = defaultFetch() } = {}) {
+  const cred = () => credential || require('./openx-credential').sharedCredential();
+  return async ({ projectId = openxSource.PROJECT_ID, want = [], detailIds = [], tokenOnly = false } = {}) => {
     if (!openxSource.active(env)) return { ok: false, reason: '不是公司版，不借 Edge 登录', permanent: true };
-    if (!findEdgeFn(env)) return { ok: false, reason: '本机没有找到 Edge 浏览器', permanent: true };
-    const url = String(pageUrl() || '');
-    let host = '', apiPath = '';
-    try { host = new URL(url).host; apiPath = new URL(apiUrl).pathname; } catch (_) {}
-    if (!host || !apiPath) return { ok: false, reason: '没有内源页面地址', permanent: true };
-    const budget = Math.max(1000, Number(env.AI_HUB_OPENX_LOGIN_MS) || Number(timeoutMs) || openxSource.LOGIN_BUDGET_MS);
-    // 整体（含起 Edge）不超过 budget；页面里的等待比整体少 2 秒，给起停留余量。
-    const signal = AbortSignal.timeout(budget);
+    const c = cred();
     const startedAt = Date.now();
-    let r;
-    try {
-      r = await runInEdge({ url, readyUrl: new RegExp('^https://' + escapeRe(host) + '/', 'i'), script: buildLoginListScript({ apiPath, projectId, want, detailIds }),
-        accept: v => !!v && !v.needsLogin, signal, timeoutMs: Math.max(1000, budget - 2000), loginGraceMs: Math.max(1000, budget - 3000),
-        tag: 'hub-edge-openx-list', logger, env });
-    } catch (error) { r = { ok: false, error: error && error.message ? error.message : String(error) }; }
-    const tookMs = Date.now() - startedAt;
-    const v = r && r.ok ? r.value : null;
-    if (v && v.ok) {
-      logger.info?.(`[app-update] 借 Edge 登录查到内源版本 ${Array.isArray(v.records) ? v.records.length : 0} 个（${tookMs} ms）`);
-      return { ok: true, records: v.records, details: v.details, name: v.name, partial: !!v.partial, tookMs };
+    let token = tokenOnly ? c.peek() : await c.getToken({ reason: 'list' });
+    if (!token) {
+      if (tokenOnly) return { ok: false, reason: '没有可用的登录口令' };
+      const f = c.failure();
+      return { ok: false, reason: f.reason || 'Edge 里还没登录内源', permanent: !!f.permanent, tookMs: Date.now() - startedAt };
     }
-    const why = v ? { reason: `登录后版本列表接口没给结果（${String(v.reason || '').slice(0, 40)}）` } : reasonOf(r);
-    logger.info?.(`[app-update] 借 Edge 登录查内源版本没成：${why.reason}（${tookMs} ms）`);
-    return { ok: false, ...why, tookMs };
+    const run = () => listWithToken({ fetchImpl, apiUrl, projectId, want, detailIds }).catch(error => ({ ok: false, reason: String((error && error.message) || error) }));
+    let t = await run();
+    if (t.unauth && !tokenOnly) {
+      token = await c.getToken({ reason: 'list', force: true, exclude: token });
+      if (token) t = await run();
+    }
+    const tookMs = Date.now() - startedAt;
+    if (t.ok && t.records.length) {
+      logger.info?.(`[app-update] 带登录口令查到内源版本 ${t.records.length} 个（${tookMs} ms）`);
+      return { ok: true, records: t.records, details: t.details, name: t.name, partial: !!t.partial, tookMs, via: 'token' };
+    }
+    if (t.ok) return { ok: false, reason: '登录后的版本列表是空的', tookMs };
+    if (t.unauth || t.noToken) return { ok: false, reason: 'Edge 里还没登录内源，或登录已过期', tookMs };
+    return { ok: false, reason: `带登录口令查内源没成（${String(t.reason || '').slice(0, 60)}）`, tookMs };
   };
 }
 
@@ -132,4 +169,4 @@ function loginListEnabled(env = process.env, versions = process.versions) {
   return !!(versions && versions.electron);
 }
 
-module.exports = { createOpenxLoginLister, buildLoginListScript, loginListEnabled, PAGE_SIZE, DETAIL_COUNT };
+module.exports = { createOpenxLoginLister, createOpenxAuthJson, listWithToken, buildLoginListScript, loginListEnabled, PAGE_SIZE, DETAIL_COUNT };

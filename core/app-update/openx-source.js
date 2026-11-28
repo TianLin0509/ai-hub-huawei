@@ -59,7 +59,127 @@ let state = freshState();
 function freshState() {
   return { unreachableUntil: 0, list: null, listAt: 0, listing: null, head: null, headTotal: 0, headAt: 0, heading: null, okAt: 0, listPartialReason: '',
     projectName: '', details: new Map(), bad: new Set(), lastReason: '', indexMode: false, indexId: indexOverrideFromEnv() ?? INDEX_RELEASE_ID, localVersion: '',
-    loginMode: false, loginTry: null, loginInfo: null, loginWants: new Set(), detailTries: new Map() };
+    loginMode: false, loginTry: null, loginInfo: null, loginWants: new Set(), detailTries: new Map(),
+    pages: null, pagesLoading: null, pagesUrlOverride: undefined };
+}
+
+// 内源 Pages 主路（2026-11-29，任务书 A · L1）：内源 11-28 起 /openxApi/* 匿名一律回 {"code":401}，但内源的 Pages 静态站
+// （<内源站点 fileSite>/gitbook/project/<项目号>/<仓库名>/_book/<文件>）匿名 200、no-cache、JSON 原样返回。
+// 发版流水线每次发布后在那里生成一份全量索引 hub-index.json：
+//   {"schema":1,"projectId":7938,"releases":[{"id","version","time","description","binaryPackages":[{id,originalFileName,url,tag}]}]}
+// releases 与 by_id 的 data 同形、按时间倒序、覆盖项目里全部发布（程序版、各组件、feedback-receiver 等）。
+// 读到了就把它当「版本列表 + 全部详情」灌进现有的列表 / 详情缓存，后面的查清单、找附件、回退、找完整包逻辑不用改；
+// 读不到 / 格式不对 → 降到原来的 by_id 版本索引 → 匿名列表 → 借 Edge 登录（R63）。
+// 不单独签名：真实性靠现有的 latest.json.sig 验签与 sha256（内容不对装不上）。
+// 匿名、不跟随跳转、5 秒超时；成功的结果按列表缓存时长（10 分钟）复用，失败的 1 分钟内不重读（同一轮只读一次）。
+const PAGES_TIMEOUT_MS = 5000;
+const PAGES_FAIL_REUSE_MS = 60 * 1000;
+const PAGES_MAX_BYTES = 8 * 1024 * 1024;
+// Pages 索引地址：配置里 pagesIndexUrl（本项目）/ pagesIndexUrlByProject[项目号]（PPT Doctor 等）。只认内源站点域名下的 https 地址。
+// AI_HUB_OPENX_PAGES_URL 覆盖（测试与排查用，可指向本机假内源）；写 0 关掉 Pages 主路。
+function pagesUrlFor(projectId = PROJECT_ID, env = process.env, config = CONFIG) {
+  if (state.pagesUrlOverride !== undefined) return state.pagesUrlOverride || '';
+  const raw = String(env.AI_HUB_OPENX_PAGES_URL == null ? '' : env.AI_HUB_OPENX_PAGES_URL).trim();
+  if (raw === '0') return '';
+  if (raw) { try { const u = new URL(raw); return /^https?:$/.test(u.protocol) ? u.href : ''; } catch (_) { return ''; } }
+  if (!config) return '';
+  const byProject = config.pagesIndexUrlByProject && typeof config.pagesIndexUrlByProject === 'object' ? config.pagesIndexUrlByProject : {};
+  const pick = Number(projectId) === Number(config.projectId) ? config.pagesIndexUrl : byProject[String(projectId)];
+  return pick ? safeUrl(pick) : '';
+}
+// 把 hub-index.json 解析成 { records:[{id,version,releaseTime}], details: Map<String(id), binaryPackages> }。不认的条目跳过，一条都没有算格式不对。
+function parsePagesIndex(body, projectId = PROJECT_ID) {
+  if (!body || typeof body !== 'object' || Number(body.schema) !== 1 || !Array.isArray(body.releases)) throw new Error('内源 Pages 索引格式不对');
+  if (body.projectId != null && projectId && Number(body.projectId) !== Number(projectId)) throw new Error(`内源 Pages 索引不是本项目的（项目 ${String(body.projectId).slice(0, 12)}）`);
+  const records = [], details = new Map();
+  for (const r of body.releases) {
+    if (!r || r.id == null || !/^\d{1,12}$/.test(String(r.id)) || typeof r.version !== 'string' || !r.version.trim()) continue;
+    const key = String(r.id);
+    if (details.has(key)) continue;
+    records.push({ id: Number(r.id), version: r.version.trim(), releaseTime: String(r.time || r.releaseTime || '') });
+    details.set(key, (Array.isArray(r.binaryPackages) ? r.binaryPackages : []).filter(x => x && typeof x.originalFileName === 'string')
+      .map(x => ({ id: x.id, originalFileName: x.originalFileName, url: String(x.url || ''), tag: String(x.tag || ''), ...(x.urlSource != null ? { urlSource: x.urlSource } : {}) })));
+  }
+  if (!records.length) throw new Error('内源 Pages 索引是空的');
+  return { records, details };
+}
+async function loadPages({ fetchImpl, projectId = PROJECT_ID, url = '', timeoutMs = PAGES_TIMEOUT_MS, env = process.env, now = Date.now } = {}) {
+  const target = url || pagesUrlFor(projectId, env);
+  if (!target) throw new Error('没有配置内源 Pages 索引');
+  if (typeof fetchImpl !== 'function') throw new Error('没有网络');
+  const p = state.pages;
+  if (p && p.url === target) {
+    if (p.ok && now() - p.at <= LIST_TTL_MS) return p.value;
+    if (!p.ok && now() - p.at <= PAGES_FAIL_REUSE_MS) throw p.error;
+  }
+  if (state.pagesLoading && state.pagesLoading.url === target) return state.pagesLoading.promise;
+  // 共用的这次读取不跟随任何一个调用方的取消（最多 5 秒），免得一个调用方取消连累同一轮的其他人。
+  const promise = (async () => {
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), Math.max(1, Math.min(Number(timeoutMs) || PAGES_TIMEOUT_MS, PAGES_TIMEOUT_MS)));
+    try {
+      const res = await fetchImpl(target, { signal: ac.signal, cache: 'no-store', redirect: 'error' });
+      if (res && res.status >= 300 && res.status < 400) throw new Error(`内源 Pages 要求跳转（HTTP ${res.status}），不跟随`);
+      if (!res || !res.ok) throw new Error(`内源 Pages 索引返回 HTTP ${res && res.status}`);
+      const text = String(await res.text());
+      if (text.length > PAGES_MAX_BYTES) throw new Error('内源 Pages 索引过大');
+      if (/^\s*</.test(text)) throw new Error('内源 Pages 索引返回的是网页（可能被公司网关拦成确认页，或地址不对）');
+      let body;
+      try { body = JSON.parse(text.replace(/^\uFEFF/, '').trim()); } catch (_) { throw new Error('内源 Pages 索引不是合法 JSON'); }
+      return parsePagesIndex(body, projectId);
+    } catch (error) {
+      if (ac.signal.aborted && !(error && /Pages/.test(String(error.message)))) throw new Error(`内源 Pages 索引 ${PAGES_TIMEOUT_MS / 1000} 秒内没读到（超时）`);
+      throw error;
+    } finally { clearTimeout(timer); }
+  })().then(value => { state.pages = { url: target, ok: true, at: now(), value }; return value; },
+    error => { state.pages = { url: target, ok: false, at: now(), error }; throw error; })
+    .finally(() => { if (state.pagesLoading && state.pagesLoading.promise === promise) state.pagesLoading = null; });
+  state.pagesLoading = { url: target, promise };
+  return promise;
+}
+// Pages 索引里这一版的附件（读到过才有）。
+function pagesPackages(id) {
+  const p = state.pages;
+  return p && p.ok ? p.value.details.get(String(id)) : undefined;
+}
+// Pages 读到了：当作全量列表（之后不再翻页），全部详情灌进详情缓存。
+function usePages(pg) {
+  state.indexMode = true; state.loginMode = false; state.pagesMode = true;
+  if (!state.projectName) state.projectName = projectSlugFromConfig();
+  for (const rec of pg.records) state.details.set(rec.id, pg.details.get(String(rec.id)) || []);
+  return { records: pg.records, total: pg.records.length, index: true, pages: true };
+}
+
+let authJson = null;
+function setAuthJson(fn) { authJson = typeof fn === 'function' ? fn : null; }
+const hasToken = () => !!(authJson && typeof authJson.hasToken === 'function' && authJson.hasToken());
+async function detailOf(rec, { fetchImpl, api, signal = null, timeoutMs, projectId = PROJECT_ID, now = Date.now, login = true, onLogin = null }) {
+  const have = state.details.get(rec.id);
+  if (have) return have;
+  const fromPages = pagesPackages(rec.id);
+  if (fromPages) { state.details.set(rec.id, fromPages); return fromPages; }
+  const url = `${api}by_id?id=${encodeURIComponent(rec.id)}`;
+  let data;
+  try { data = await getJson(fetchImpl, url, signal, timeoutMs); }
+  catch (error) {
+    if (!isAuthError(error) || (signal && signal.aborted)) throw error;
+    data = await detailWithToken(url, { signal, timeoutMs, projectId, now, login, onLogin });
+    if (!data) throw error;
+  }
+  const packages = packagesOf(data, rec);
+  state.details.set(rec.id, packages);
+  return packages;
+}
+async function detailWithToken(url, { signal = null, timeoutMs, projectId = PROJECT_ID, now = Date.now, login = true, onLogin = null } = {}) {
+  if (!authJson) return null;
+  const fn = authJson;
+  const once = () => Promise.resolve().then(() => fn(url, { signal, timeoutMs: Math.max(Number(timeoutMs) || 0, REACH_TIMEOUT_MS) })).catch(() => null);
+  const data = await once();
+  if (data || !login || !(loginLister || state.loginTry) || (signal && signal.aborted)) return data;
+  if (typeof fn.hasToken === 'function' && fn.hasToken()) return null;
+  const r = await listViaLogin({ projectId, onLogin, now });
+  if (!r.ok || (signal && signal.aborted)) return null;
+  return once();
 }
 
 // R63（2026-11-28）：第三条路——版本索引读不到（或过期）、匿名列表又要求登录时，借本人 Edge 的登录查一次版本列表。
@@ -67,17 +187,21 @@ function freshState() {
 // 平时不开 Edge；同一轮检查只开一次（loginTry 共用一个结果）：查到了的 10 分钟（LIST_TTL_MS）、没查到的 LOGIN_REUSE_MS 内复用，
 // 用户手动「检查更新」时（clearDown({ relogin:true })）作废已结束的那次、真的再试；本机没有 Edge 这类重试也没用的失败，一直复用到下次手动检查。
 const LOGIN_REUSE_MS = 2 * 60 * 1000;
-const LOGIN_BUDGET_MS = 15000;
+// 2026-11-29（任务书 A · L2）：15 秒 → 45 秒。公司真机无头 Edge 冷启动出调试端口最长 36 秒、单点登录跳转 10–25 秒，15 秒常被截断。
+// 冷却（没查到的 2 分钟内复用）只对后台自动检查生效：用户手动「检查更新」时 clearDown({ relogin:true }) 作废、真的再试。
+const LOGIN_BUDGET_MS = 45000;
 const LOGIN_TAIL_MS = 5000;
 let loginLister = null;
 function setLoginLister(fn) { loginLister = typeof fn === 'function' ? fn : null; }
 function listViaLogin({ projectId, onLogin, now = Date.now }) {
   const t = state.loginTry;
   // 审查 P2：查到了的按列表缓存时长（10 分钟）复用，查到新版后过几分钟再点下载不用再开一次；没查到的 2 分钟。
-  const reusable = !!t && (!t.settled || t.permanent || now() - t.at <= (t.ok ? LIST_TTL_MS : LOGIN_REUSE_MS));
+  const tokenGone = !!t && t.settled && t.ok && t.hadToken && !hasToken();
+  const reusable = !!t && !tokenGone && (!t.settled || t.permanent || now() - t.at <= (t.ok ? LIST_TTL_MS : LOGIN_REUSE_MS));
   if (!reusable && !loginLister) return Promise.resolve({ ok: false, reason: '没有可用的 Edge 登录查询' });
   // 要等登录这一步（新开或在途）时告诉调用方加预算；已有结果直接复用，不加。
-  if (!(reusable && t.settled) && typeof onLogin === 'function') { try { onLogin(LOGIN_BUDGET_MS); } catch (_) {} }
+  // 2026-11-29：借登录最多两趟（先复制 Edge 登录态，没登上再用全新空白配置），预算按两趟给。
+  if (!(reusable && t.settled) && typeof onLogin === 'function') { try { onLogin(LOGIN_BUDGET_MS * 2); } catch (_) {} }
   if (reusable) return t.promise;
   const lister = loginLister;
   const startedAt = now();
@@ -89,12 +213,17 @@ function listViaLogin({ projectId, onLogin, now = Date.now }) {
     .then(() => lister({ projectId, timeoutMs: LOGIN_BUDGET_MS, want }))
     .then(normalizeLoginResult, error => ({ ok: false, reason: errText(error) || '借 Edge 登录查询出错' }))
     .then(r => {
-      entry.settled = true; entry.at = now(); entry.ok = !!r.ok; entry.permanent = !r.ok && !!r.permanent;
+      entry.settled = true; entry.at = now(); entry.ok = !!r.ok; entry.permanent = !r.ok && !!r.permanent; entry.hadToken = hasToken();
       state.loginInfo = { ok: r.ok, at: new Date(now()).toISOString(), tookMs: now() - startedAt, records: r.ok ? r.records.length : 0, reason: r.ok ? '' : r.reason };
       return r;
     });
   state.loginTry = entry;
   return entry.promise;
+}
+function listViaToken({ projectId }) {
+  if (!loginLister || !hasToken()) return Promise.resolve({ ok: false, reason: '没有登录口令' });
+  return Promise.resolve().then(() => loginLister({ projectId, timeoutMs: LOGIN_BUDGET_MS, want: [...state.loginWants].slice(0, 8), tokenOnly: true }))
+    .then(normalizeLoginResult, error => ({ ok: false, reason: errText(error) || '带口令查询出错' }));
 }
 function normalizeLoginResult(r) {
   if (!r || !r.ok) return { ok: false, reason: String((r && r.reason) || '没查到').slice(0, 120), permanent: !!(r && r.permanent) };
@@ -106,7 +235,7 @@ function normalizeLoginResult(r) {
 }
 // 登录查到的列表当全量用（一次取够，像版本索引一样之后不再翻页）；顺带取回的版本详情放进详情缓存，by_id 也被收紧时照样能找附件。
 function useLoginList(r) {
-  state.loginMode = true; state.indexMode = false;
+  state.loginMode = true; state.indexMode = false; state.pagesMode = false;
   if (r.name) state.projectName = r.name; else if (!state.projectName) state.projectName = projectSlugFromConfig();
   for (const d of r.details) {
     const rec = r.records.find(x => String(x.id) === String(d.id));
@@ -239,7 +368,14 @@ function parseIndex(text) {
   return out;
 }
 async function loadIndex({ fetchImpl, api, timeoutMs, signal = null, indexId = INDEX_RELEASE_ID }) {
-  const data = await getJson(fetchImpl, `${api}by_id?id=${encodeURIComponent(indexId)}`, signal, timeoutMs);
+  const url = `${api}by_id?id=${encodeURIComponent(indexId)}`;
+  let data;
+  try { data = await getJson(fetchImpl, url, signal, timeoutMs); }
+  catch (error) {
+    if (!isAuthError(error) || (signal && signal.aborted)) throw error;
+    data = await detailWithToken(url, { signal, timeoutMs, login: false });
+    if (!data) throw error;
+  }
   const records = parseIndex(data.description);
   if (!records.length) throw new Error('内源版本索引是空的或格式不对');
   return records;
@@ -263,7 +399,7 @@ function safeUrl(u) {
 // 在 openx 上按文件名找附件。找到返回 { url, releaseId, releaseVersion }，否则返回 null（原因记在 lastReason）。
 // timeoutMs 不传时：列表 8 秒（LIST_TIMEOUT_MS）、单个详情 3 秒；传了（单测、排查）就都按传的来。
 async function find({ file, version, release, strict = false, fetchImpl, signal, api = DEFAULT_API, projectId = PROJECT_ID,
-  timeoutMs: givenTimeoutMs, env = process.env, now = Date.now } = {}) {
+  timeoutMs: givenTimeoutMs, env = process.env, now = Date.now, login = true } = {}) {
   const timeoutMs = givenTimeoutMs || REACH_TIMEOUT_MS;
   const listTimeoutMs = givenTimeoutMs || LIST_TIMEOUT_MS;
   const miss = reason => { state.lastReason = reason; return null; };
@@ -281,7 +417,7 @@ async function find({ file, version, release, strict = false, fetchImpl, signal,
   const want = normVersion(release || version);
   if (want) state.loginWants.add(want);   // 要借 Edge 登录查列表时，在同一个会话里顺带取这一版的详情
   let records;
-  try { records = await loadHead({ fetchImpl, api, projectId, timeoutMs: listTimeoutMs, now }); } catch (error) { return unreachable(error); }
+  try { records = await loadHead({ fetchImpl, api, projectId, timeoutMs: listTimeoutMs, now, noLogin: !login }); } catch (error) { return unreachable(error); }
 
   // 版本名对得上的先查，其余按发布时间从新到旧；最多再查 MAX_DETAIL_QUERIES 个没缓存过的版本。
   // release（r24）：组件在内源上的专属版本名（如 room-runtime-2.1.0，见 releaseName），优先于组件自身的版本号；
@@ -309,19 +445,17 @@ async function find({ file, version, release, strict = false, fetchImpl, signal,
   let queries = 0;
   const deadline = now() + timeoutMs * 2;   // 逐个查版本详情的总预算（约 6 秒），不让找不到的文件拖太久
   for (const rec of ordered) {
-    let packages = state.details.get(rec.id);
+    let packages = state.details.get(rec.id) || pagesPackages(rec.id);
     if (!packages) {
       if (queries >= MAX_DETAIL_QUERIES || now() > deadline) break;
       queries += 1;
       try {
-        const data = await getJson(fetchImpl, `${api}by_id?id=${encodeURIComponent(rec.id)}`, signal, timeoutMs);
-        packages = packagesOf(data, rec);
-        state.details.set(rec.id, packages);
+        packages = await detailOf(rec, { fetchImpl, api, signal, timeoutMs, projectId, now, login });
       } catch (error) {
         // 列表能取到说明内源是通的：单个版本详情超时或出错只放弃这一次查找，不把整个内源标成连不上（r44 审查）。
         if (signal && signal.aborted) return miss('已取消');
         // P0：by_id 要求登录时借 Edge 登录取这一版的详情（组件首装与更新；程序版本的详情 R63 已在列表那一趟取过）。
-        if (isAuthError(error) && loginLister) packages = await detailViaLogin({ projectId, rec, now }).catch(() => null);
+        if (login && isAuthError(error) && loginLister) packages = await detailViaLogin({ projectId, rec, now }).catch(() => null);
         if (!packages) {
           const tail = isAuthError(error) && loginLister ? '；借 Edge 登录也没取到这一版的详情' : '';
           return miss(`内源版本详情没取到：${error && error.message ? error.message : error}${tail}`);
@@ -385,14 +519,56 @@ function indexLooksStale(records) {
 function projectSlugFromConfig() {
   try { return decodeURIComponent(new URL(CONFIG.projectPage).pathname.split('/').filter(Boolean)[0] || ''); } catch (_) { return ''; }
 }
-async function listPage({ fetchImpl, api, projectId, page, timeoutMs, signal = null, indexId = state.indexId, onLogin = null, now = Date.now }) {
+// 一组版本里最高的程序版本号（没有返回 ''）。
+function topAppVersion(records) {
+  const { compareVersions } = require('./manifest');
+  return (records || []).map(appVersionOf).filter(Boolean).sort((a, b) => compareVersions(b, a))[0] || '';
+}
+async function listPage(args) {
+  const { fetchImpl, projectId, page, timeoutMs, signal = null, now = Date.now } = args;
   if ((state.indexMode || state.loginMode) && page > 1) return { records: [], total: 0 };
+  // L1：先读 Pages 全量索引。不在公司网络（离线类错误）、外部取消照原样报；其余（没开 Pages、404、坏 JSON、releases 为空、没有程序版本）
+  // 降到下面的老路（by_id 版本索引 → 匿名列表 → 借 Edge 登录），不报错。
+  if (page === 1 && pagesUrlFor(projectId)) {
+    let pg = null;
+    try { pg = await loadPages({ fetchImpl, projectId, timeoutMs, now }); }
+    catch (error) {
+      if ((signal && signal.aborted) || isOfflineError(error)) throw error;
+      state.pagesNote = errText(error);
+    }
+    if (pg && !pg.records.some(appVersionOf)) state.pagesNote = '内源 Pages 索引里没有程序版本';
+    else if (pg && !indexLooksStale(pg.records)) return usePages(pg);
+    else if (pg) {
+      // 有程序版本、但没有比本机新的（本机已是最新的常态，或流水线还没把新版写进 Pages）：顺带试一次老路，只用匿名接口、不开 Edge；
+      // 老路查到比 Pages 更新的程序版本就用老路，否则（含老路要求登录、出错）以 Pages 为准——Pages 带着全部附件。
+      state.pagesNote = '内源 Pages 索引里没有比本机新的程序版本，往下试了老路';
+      const { compareVersions } = require('./manifest');
+      const newer = recs => { const a = topAppVersion(recs), b = topAppVersion(pg.records); return !!a && compareVersions(a, b) > 0; };
+      try {
+        const r = await listPageLegacy({ ...args, noLogin: true });
+        if (newer(r.records)) return r;
+      } catch (error) { if (signal && signal.aborted) throw error; }
+      if (signal && signal.aborted) throw new Error('已取消');
+      const t = await listViaToken({ projectId });
+      if (t.ok && newer(t.records)) return useLoginList(t);
+      // 三方评审 P1（Claude P1-1 / Codex P1-1）：用户手动查更新（wantNewest，且允许登录）时继续借登录查一次，查到更新的程序版本才用；
+      // 后台静默检查、组件下载等不为「Pages 是否陈旧」开 Edge。
+      if (args.wantNewest && !args.noLogin && !(signal && signal.aborted) && (loginLister || state.loginTry)) {
+        const r = await listViaLogin({ projectId, onLogin: args.onLogin, now });
+        if (r.ok && newer(r.records)) return useLoginList(r);
+      }
+      return usePages(pg);
+    }
+  }
+  return listPageLegacy(args);
+}
+async function listPageLegacy({ fetchImpl, api, projectId, page, timeoutMs, signal = null, indexId = state.indexId, onLogin = null, now = Date.now, noLogin = false }) {
   let indexError = null;
   if (page === 1 && indexId) {
     try {
       const records = await loadIndex({ fetchImpl, api, timeoutMs, signal, indexId });
       const useIndex = () => {
-        state.indexMode = true;
+        state.indexMode = true; state.pagesMode = false;
         if (!state.projectName) state.projectName = projectSlugFromConfig();
         return { records, total: records.length, index: true };
       };
@@ -401,7 +577,7 @@ async function listPage({ fetchImpl, api, projectId, page, timeoutMs, signal = n
       catch (error) {
         // R63：索引里一个程序版本都没有（明显不对）、列表又要求登录 → 借 Edge 登录查一次；没查到就以索引为准。
         // 审查 P1：索引里有程序版本、只是不比本机新（本机已是最新版的常态）时不开 Edge，直接以索引为准。
-        if (isAuthError(error) && !records.some(appVersionOf) && !(signal && signal.aborted) && (loginLister || state.loginTry)) {
+        if (!noLogin && isAuthError(error) && !records.some(appVersionOf) && !(signal && signal.aborted) && (loginLister || state.loginTry)) {
           const r = await listViaLogin({ projectId, onLogin, now });
           if (r.ok) return useLoginList(r);
         }
@@ -417,7 +593,7 @@ async function listPage({ fetchImpl, api, projectId, page, timeoutMs, signal = n
   catch (error) {
     const base = indexError && isAuthError(error) && !isAuthError(indexError) ? authError('401', `未认证的请求；版本索引也没读到：${errText(indexError)}`) : error;
     // R63：索引读不到、匿名列表要求登录 → 第三步借 Edge 登录查列表（没注入时，如纯 Node 单测与脚本，照旧报原因）。
-    if (page === 1 && isAuthError(error) && !(signal && signal.aborted) && (loginLister || state.loginTry)) {
+    if (!noLogin && page === 1 && isAuthError(error) && !(signal && signal.aborted) && (loginLister || state.loginTry)) {
       const r = await listViaLogin({ projectId, onLogin, now });
       if (r.ok) return useLoginList(r);
       throw loginFailedError(base, r.reason);
@@ -427,7 +603,7 @@ async function listPage({ fetchImpl, api, projectId, page, timeoutMs, signal = n
 }
 async function listOnly({ fetchImpl, api, projectId, page, timeoutMs, signal }) {
   const data = await getJson(fetchImpl, `${api}by_project_id?projectId=${projectId}&currentPage=${page}&pageSize=${LIST_PAGE_SIZE}`, signal, timeoutMs);
-  if (page === 1) { state.indexMode = false; state.loginMode = false; }
+  if (page === 1) { state.indexMode = false; state.loginMode = false; state.pagesMode = false; }
   if (!Array.isArray(data.records)) throw new Error('openx 版本列表格式不对');
   if (typeof data.name === 'string' && data.name.trim()) state.projectName = data.name.trim();
   return { records: data.records.filter(r => r && r.id != null), total: Number(data.total) || 0 };
@@ -439,26 +615,48 @@ function keepHead(page, now) {
   return state.head;
 }
 // 第 1 页（最近 20 个版本）：同一时刻只发一次请求，成功后 10 分钟内复用；完整列表还新鲜时直接用完整列表。
-async function loadHead({ fetchImpl, api, projectId, timeoutMs, now }) {
+// noLogin（任务书 A2「按需取」）：预热、只读探测、取下载页地址这类不是用户真要用的读取，不为它开 Edge。
+// 要登录的调用方碰上在途的 noLogin 读取、而它因「要求登录」失败时，自己再读一次（允许登录）。
+async function loadHead({ fetchImpl, api, projectId, timeoutMs, now, noLogin = false }) {
   if (state.list && now() - state.listAt <= LIST_TTL_MS) return state.list;
   if (state.head && now() - state.headAt <= LIST_TTL_MS) return state.head;
-  if (!state.heading) {
-    state.heading = listPage({ fetchImpl, api, projectId, page: 1, timeoutMs, now }).then(p => keepHead(p, now))
-      .finally(() => { state.heading = null; });
+  const start = quiet => {
+    const promise = listPage({ fetchImpl, api, projectId, page: 1, timeoutMs, now, noLogin: quiet }).then(p => keepHead(p, now))
+      .finally(() => { if (state.heading && state.heading.promise === promise) state.heading = null; });
+    state.heading = { promise, noLogin: quiet };
+    return promise;
+  };
+  if (!state.heading) return start(noLogin);
+  const inflight = state.heading;
+  if (noLogin || !inflight.noLogin) return inflight.promise;
+  try { return await inflight.promise; }
+  catch (error) {
+    if (!isAuthError(error)) throw error;
+    return state.heading && !state.heading.noLogin ? state.heading.promise : start(false);
   }
-  return state.heading;
 }
 // 第 1 页之后可能还有：有总数按总数判断；接口没给总数时，第 1 页满一页就当可能还有。
 const moreAfterHead = head => (state.headTotal ? state.headTotal > head.length : head.length >= LIST_PAGE_SIZE);
 // 完整版本列表：第 1 页拿到总数后，其余各页小并发一起取（R44）；同一时刻只发一次，取齐后 10 分钟内复用（预热、下载、回退共用）。
 // 接口没给总数（data.total）时逐页往后翻，直到某页不满 LIST_PAGE_SIZE 条。
 // 某几页没取到（R44 审查 P1-2）：这一次照样返回已取到的部分，原因记在 state.listPartialReason 给调用方判断；不写进共享缓存，下次重取。
-async function loadList({ fetchImpl, api, projectId, timeoutMs, now }) {
+// 评审 Claude P2-4：在途去重区分是否允许登录——要登录的调用方碰上在途的 noLogin 读取、且它因「要求登录」失败时，自己再读一次。
+async function loadList({ fetchImpl, api, projectId, timeoutMs, now, noLogin = false }) {
   if (state.list && now() - state.listAt <= LIST_TTL_MS) return state.list;
-  if (!state.listing) {
-    state.listing = (async () => {
+  const inflight = state.listing;
+  if (inflight && (noLogin || !inflight.noLogin)) return inflight.promise;
+  if (inflight) {
+    try { return await inflight.promise; }
+    catch (error) {
+      if (!isAuthError(error)) throw error;
+      if (state.list && now() - state.listAt <= LIST_TTL_MS) return state.list;
+      if (state.listing && !state.listing.noLogin) return state.listing.promise;
+    }
+  }
+  {
+    const promise = (async () => {
       const first = state.head && now() - state.headAt <= LIST_TTL_MS ? state.head
-        : keepHead(await listPage({ fetchImpl, api, projectId, page: 1, timeoutMs, now }), now);
+        : keepHead(await listPage({ fetchImpl, api, projectId, page: 1, timeoutMs, now, noLogin }), now);
       const got = new Map();
       let partial = '';
       if (state.indexMode || state.loginMode) { /* 版本索引、借 Edge 登录查到的列表一次就是全量（R55 / R63），不再翻页 */ }
@@ -488,9 +686,10 @@ async function loadList({ fetchImpl, api, projectId, timeoutMs, now }) {
       state.okAt = now();
       if (!partial) { state.list = all; state.listAt = now(); }
       return all;
-    })().finally(() => { state.listing = null; });
+    })().finally(() => { if (state.listing && state.listing.promise === promise) state.listing = null; });
+    state.listing = { promise, noLogin };
+    return promise;
   }
-  return state.listing;
 }
 
 // r60：记住「为什么连不上」（第一次失败的真实原因与时间），之后 5 分钟内跳过时也照实说，不再只写「稍后再试」。
@@ -528,7 +727,10 @@ function downText() {
 // 排错信息（给界面「复制排错信息」用）：状态、最近一次失败原因和时间。不含地址与凭据。
 function diagnostics({ now = Date.now } = {}) {
   return { reachability: reachability({ now }), down: state.down || null,
-    listAgeSec: state.okAt ? Math.round((now() - state.okAt) / 1000) : null, lastReason: state.lastReason || '', login: state.loginInfo || null };
+    listAgeSec: state.okAt ? Math.round((now() - state.okAt) / 1000) : null, lastReason: state.lastReason || '', login: state.loginInfo || null,
+    pages: { configured: !!pagesUrlFor(), used: !!state.pagesMode, ok: !!(state.pages && state.pages.ok), releases: state.pages && state.pages.ok ? state.pages.value.records.length : 0,
+      ageSec: state.pages ? Math.round((now() - state.pages.at) / 1000) : null, reason: state.pages && !state.pages.ok ? errText(state.pages.error) : (state.pagesNote || '') },
+    token: !!(authJson && typeof authJson.hasToken === 'function' && authJson.hasToken()) };
 }
 // 用户点「重测」：清掉「5 分钟内不再试」和「这个文件上次校验没过」的标记，马上真的去连一次。
 // 2026-11-25：用户手动「检查更新」时同时作废版本列表缓存（原先要等 10 分钟，补传清单后仍查不到新版）。
@@ -536,6 +738,8 @@ function diagnostics({ now = Date.now } = {}) {
 function clearDown({ relogin = false } = {}) {
   state.unreachableUntil = 0; state.bad.clear(); state.listAt = 0; state.headAt = 0; state.okAt = 0;
   if (relogin && state.loginTry && state.loginTry.settled) state.loginTry = null;
+  // Pages 索引：失败的标记总是清掉（马上重读）；读到的结果只在用户手动检查时作废（下载前的 clearDown 不必重读一遍全量索引）。
+  if (state.pages && (relogin || !state.pages.ok)) state.pages = null;
   if (relogin) for (const [k, t] of state.detailTries) if (t.settled) state.detailTries.delete(k);
 }
 
@@ -549,7 +753,7 @@ function reachability({ now = Date.now } = {}) {
 // 预热：查版本清单时顺手在后台探测内源（不等结果、不报错），真正下载时状态已知，公司外不用再等。
 function prewarm({ fetchImpl, api = DEFAULT_API, projectId = PROJECT_ID, timeoutMs = LIST_TIMEOUT_MS, env = process.env, now = Date.now } = {}) {
   if (!enabled(env) || !api || !projectId || typeof fetchImpl !== 'function' || reachability({ now }) !== 'unknown') return null;
-  return loadHead({ fetchImpl, api, projectId, timeoutMs, now }).catch(error => {
+  return loadHead({ fetchImpl, api, projectId, timeoutMs, now, noLogin: true }).catch(error => {
     markDown(error, now);
     state.lastReason = failText(error);
     return null;
@@ -593,7 +797,7 @@ async function probe({ version, file, release, strict = false, fetchImpl, env = 
   let timer;
   const pending = (async () => {
     let list;
-    try { list = await loadHead({ fetchImpl, api, projectId, timeoutMs: budget, now }); }
+    try { list = await loadHead({ fetchImpl, api, projectId, timeoutMs: budget, now, noLogin: true }); }
     catch (error) {
       markDown(error, now);
       state.lastReason = failText(error);
@@ -618,12 +822,7 @@ async function probe({ version, file, release, strict = false, fetchImpl, env = 
     if (!file) return { ...row, status: 'ok', ok: true, version: candidates[0].appVersion };
     for (const rec of candidates.slice(0, MAX_DETAIL_QUERIES)) {
       if (now() >= deadline) break;
-      let packages = state.details.get(rec.id);
-      if (!packages) {
-        const data = await getJson(fetchImpl, `${api}by_id?id=${encodeURIComponent(rec.id)}`, null, Math.max(1, deadline - now()));
-        packages = packagesOf(data, rec);
-        state.details.set(rec.id, packages);
-      }
+      const packages = await detailOf(rec, { fetchImpl, api, signal: null, timeoutMs: Math.max(1, deadline - now()), projectId, now, login: false });
       const names = (Array.isArray(file) ? file : [file]).map(f => String(f).toLowerCase());
       if (packages.some(p => p && names.includes(String(p.originalFileName || '').toLowerCase()) && safeUrl(p.url))) {
         return { ...row, status: 'ok', ok: true, version: rec.appVersion };
@@ -652,7 +851,7 @@ const OFFLINE_TEXT = '现在不在公司网络，查不了更新。连上公司�
 const OFFLINE_PROXY_TEXT = '现在不在公司网络（或本机代理没放行公司内网），查不了更新。连上公司内网或 VPN 后 Hub 会自动再查，不用操作';
 const slowText = sec => `公司内源响应太慢，${sec} 秒内没查完版本信息（内源可能正忙），稍后点旁边的「重试」再查一次`;
 async function fetchManifest({ fetchImpl, validate, signal, currentVersion, publicKey, api = DEFAULT_API, projectId = PROJECT_ID, env = process.env,
-  timeoutMs = MANIFEST_BUDGET_MS, now = Date.now } = {}) {
+  timeoutMs = MANIFEST_BUDGET_MS, now = Date.now, allowLogin = true } = {}) {
   const startedAt = now();
   const result = (ok, extra) => ({ id: 'openx-manifest', name: '公司内源 · 版本清单', ok, ms: now() - startedAt, ...extra });
   if (!enabled(env)) return result(false, { reason: '内源已关闭' });
@@ -694,7 +893,7 @@ async function fetchManifest({ fetchImpl, validate, signal, currentVersion, publ
       // 10 分钟内的完整列表或第 1 页缓存能用就用；否则只取第 1 页。
       if (state.list && now() - state.listAt <= LIST_TTL_MS) list = state.list;
       else if (state.head && now() - state.headAt <= LIST_TTL_MS) list = state.head;
-      else list = keepHead(await listPage({ fetchImpl, api, projectId, page: 1, timeoutMs: left() + 1000, signal: ac.signal, onLogin: extend, now }), now);
+      else list = keepHead(await listPage({ fetchImpl, api, projectId, page: 1, timeoutMs: left() + 1000, signal: ac.signal, onLogin: extend, now, noLogin: !allowLogin, wantNewest: allowLogin }), now);
     }
     catch (error) {
       // 外部取消（用户点取消、体检到点）不算连不上，不标 down（R44 审查 P1-3）。
@@ -712,12 +911,7 @@ async function fetchManifest({ fetchImpl, validate, signal, currentVersion, publ
     // 2026-11-25：某几版的清单漏传时（104–107 实际发生过）往前多看几版，最多 6 个程序版本；详情有缓存，耗时仍受 8 秒总预算约束。
     for (const rec of releases.slice(0, 6)) {
       if (ac.signal.aborted) break;
-      let packages = state.details.get(rec.id);
-      if (!packages) {
-        const data = await getJson(fetchImpl, `${api}by_id?id=${encodeURIComponent(rec.id)}`, ac.signal, left());
-        packages = packagesOf(data, rec);
-        state.details.set(rec.id, packages);
-      }
+      const packages = await detailOf(rec, { fetchImpl, api, signal: ac.signal, timeoutMs: left(), projectId, now, onLogin: extend, login: allowLogin });
       const pick = name => packages.find(p => p && String(p.originalFileName || '').toLowerCase() === name && safeUrl(p.url));
       const hit = pick(MANIFEST_FILE);
       if (!hit) continue;
@@ -768,10 +962,11 @@ async function listAppReleases({ fetchImpl, validate, publicKey, signal, env = p
   if (!enabled(env)) return fail('内源已关闭');
   if (!api || !projectId || typeof fetchImpl !== 'function' || typeof validate !== 'function') return fail('未配置内源');
   const { compareVersions } = require('./manifest');
-  const deadline = now() + Math.max(1, Number(timeoutMs) || RELEASES_BUDGET_MS);
+  const budgetMs = Math.max(1, Number(timeoutMs) || RELEASES_BUDGET_MS);
+  let deadline = now() + budgetMs;
   const left = () => Math.max(1, Math.min(REACH_TIMEOUT_MS * 2, deadline - now()));
   let list;
-  try { list = await loadList({ fetchImpl, api, projectId, timeoutMs: Math.min(LIST_TIMEOUT_MS, Math.max(1, deadline - now())), now }); }
+  try { list = await loadList({ fetchImpl, api, projectId, timeoutMs: LIST_TIMEOUT_MS, now }); deadline = now() + budgetMs; }
   catch (error) {
     if (signal && signal.aborted) return fail('已取消');
     markDown(error, now); state.lastReason = failText(error);
@@ -799,12 +994,7 @@ async function listAppReleases({ fetchImpl, validate, publicKey, signal, env = p
   const one = async rec => {
     const cacheKey = `${rec.id}:${rec.appVersion}`;
     if (verifiedReleases.has(cacheKey)) return verifiedReleases.get(cacheKey);
-    let packages = state.details.get(rec.id);
-    if (!packages) {
-      const data = await getJson(fetchImpl, `${api}by_id?id=${encodeURIComponent(rec.id)}`, signal, left());
-      packages = packagesOf(data, rec);
-      state.details.set(rec.id, packages);
-    }
+    const packages = await detailOf(rec, { fetchImpl, api, signal, timeoutMs: left(), projectId, now });
     const pick = name => packages.find(p => p && String(p.originalFileName || '').toLowerCase() === String(name).toLowerCase() && safeUrl(p.url));
     const hit = pick(MANIFEST_FILE);
     if (!hit) return { skip: '没有附带版本清单' };
@@ -864,7 +1054,7 @@ async function listAppReleases({ fetchImpl, validate, publicKey, signal, env = p
 const FULL_PACKAGE_RE = /^.+-Setup-(\d+\.\d+\.\d+)\.exe$/i;
 const PORTABLE_PACKAGE_RE = /^.+-(\d+\.\d+\.\d+)-win-x64\.zip$/i;
 async function findLatestFull({ fetchImpl, portable = false, currentVersion = '', env = process.env, api = DEFAULT_API, projectId = PROJECT_ID,
-  timeoutMs: givenTimeoutMs, now = Date.now } = {}) {
+  timeoutMs: givenTimeoutMs, now = Date.now, login = true } = {}) {
   const timeoutMs = givenTimeoutMs || REACH_TIMEOUT_MS;
   const miss = reason => ({ ok: false, reason });
   if (!enabled(env)) return miss('内源已关闭');
@@ -872,7 +1062,7 @@ async function findLatestFull({ fetchImpl, portable = false, currentVersion = ''
   if (reachability({ now }) === 'down') return miss(downText());
   const { compareVersions } = require('./manifest');
   let list;
-  try { list = await loadList({ fetchImpl, api, projectId, timeoutMs: givenTimeoutMs || LIST_TIMEOUT_MS, now }); }
+  try { list = await loadList({ fetchImpl, api, projectId, timeoutMs: givenTimeoutMs || LIST_TIMEOUT_MS, now, noLogin: !login }); }
   catch (error) { markDown(error, now); state.lastReason = failText(error); return miss(failText(error)); }
   const deadline = now() + timeoutMs * 2;   // 逐个查详情的预算从列表取到之后算起（R44）
   const cur = normVersion(currentVersion);
@@ -883,14 +1073,12 @@ async function findLatestFull({ fetchImpl, portable = false, currentVersion = ''
   const pattern = portable ? PORTABLE_PACKAGE_RE : FULL_PACKAGE_RE;
   let queries = 0;
   for (const rec of releases) {
-    let packages = state.details.get(rec.id);
+    let packages = state.details.get(rec.id) || pagesPackages(rec.id);
     if (!packages) {
       if (queries >= MAX_DETAIL_QUERIES || now() > deadline) break;
       queries += 1;
       try {
-        const data = await getJson(fetchImpl, `${api}by_id?id=${encodeURIComponent(rec.id)}`, null, Math.max(1, Math.min(timeoutMs, deadline - now())));
-        packages = packagesOf(data, rec);
-        state.details.set(rec.id, packages);
+        packages = await detailOf(rec, { fetchImpl, api, signal: null, timeoutMs: Math.max(1, Math.min(timeoutMs, deadline - now())), projectId, now, login });
       } catch (error) { return miss(`内源版本详情没取到：${error && error.message ? error.message : error}`); }
     }
     for (const p of packages) {
@@ -925,16 +1113,18 @@ async function resolveDownloadPageUrl({ fetchImpl, api = DEFAULT_API, projectId 
   const existing = downloadPageUrl(state.projectName);
   if (existing) return existing;
   if (!enabled(env) || !api || !projectId || typeof fetchImpl !== 'function') return '';
-  try { await loadHead({ fetchImpl, api, projectId, timeoutMs, now }); } catch (_) { return ''; }
+  try { await loadHead({ fetchImpl, api, projectId, timeoutMs, now, noLogin: true }); } catch (_) { return ''; }
   return downloadPageUrl(state.projectName);
 }
 
-function _reset({ indexId, localVersion } = {}) {
+function _reset({ indexId, localVersion, pagesUrl } = {}) {
   state = freshState();
   loginLister = null;
+  authJson = null;
+  if (pagesUrl !== undefined) state.pagesUrlOverride = pagesUrl || '';
   if (indexId !== undefined) state.indexId = Number(indexId) || 0;
   if (localVersion !== undefined) state.localVersion = normVersion(localVersion);
   verifiedReleases.clear();
 }
 
-module.exports = { isTimeoutError, setLoginLister, LOGIN_BUDGET_MS, LOGIN_REUSE_MS, isAuthError, parseIndex, INDEX_MARK, INDEX_RELEASE_ID, indexIdFromEnv, indexOverrideFromEnv, loadIndex, setLocalVersion, AUTH_TEXT, active, userReason, NETWORK_HINT, findLatestFull, listAppReleases, RELEASES_MAX, fetchManifest, MANIFEST_BUDGET_MS, MANUAL_MANIFEST_BUDGET_MS, OFFLINE_TEXT, OFFLINE_PROXY_TEXT, slowText, isOfflineError, isProxyError, diagnostics, clearDown, EDITION_ON, releaseName, memberReleaseName, isMemberRelease, find, headSize, prewarm, probe, reachability, safeUrl, markBad, lastReason, enabled, normVersion, projectName, downloadPageUrl, resolveDownloadPageUrl, _reset, DEFAULT_API, PROJECT_ID, REACH_TIMEOUT_MS, UNKNOWN_BUDGET_MS, LIST_TIMEOUT_MS, LIST_PAGE_SIZE };
+module.exports = { detailOf, setAuthJson, loadPages, parsePagesIndex, pagesUrlFor, PAGES_TIMEOUT_MS, isTimeoutError, setLoginLister, LOGIN_BUDGET_MS, LOGIN_REUSE_MS, isAuthError, parseIndex, INDEX_MARK, INDEX_RELEASE_ID, indexIdFromEnv, indexOverrideFromEnv, loadIndex, setLocalVersion, AUTH_TEXT, active, userReason, NETWORK_HINT, findLatestFull, listAppReleases, RELEASES_MAX, fetchManifest, MANIFEST_BUDGET_MS, MANUAL_MANIFEST_BUDGET_MS, OFFLINE_TEXT, OFFLINE_PROXY_TEXT, slowText, isOfflineError, isProxyError, diagnostics, clearDown, EDITION_ON, releaseName, memberReleaseName, isMemberRelease, find, headSize, prewarm, probe, reachability, safeUrl, markBad, lastReason, enabled, normVersion, projectName, downloadPageUrl, resolveDownloadPageUrl, _reset, DEFAULT_API, PROJECT_ID, REACH_TIMEOUT_MS, UNKNOWN_BUDGET_MS, LIST_TIMEOUT_MS, LIST_PAGE_SIZE };

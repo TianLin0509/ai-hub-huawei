@@ -848,6 +848,7 @@
   "未知原因": "Unknown reason",
   "。维护人会根据附带的说明排查。": ". The maintainer will troubleshoot with the attached summary.",
   "发完了，去入群": "Sent it, join the group",
+  "体检发现 {0} 项准备未完成，点此查看；其他已就绪功能可以先用。": "Health check found {0} setup items unfinished. Click to view; features that are ready can be used now.",
   "打开内源项目页": "Open the internal mirror project page",
   "公司内源的版本查询接口现在要求登录，Hub 暂时自动查不到{0}（内源返回「未认证的请求」，不是网络问题，重试也没用）。可以先在浏览器里打开内源项目页手动下载安装；请点「一键反馈」告诉维护人": "The internal mirror's version lookup now requires sign-in, so Hub cannot find {0} automatically for now (the mirror replied \"unauthenticated request\"; this is not a network problem and retrying will not help). You can open the internal mirror project page in your browser and download it manually; please use \"One-click feedback\" to tell the maintainer",
   "这个包": "this package",
@@ -855,5 +856,13 @@
   "内源 · 需登录": "Mirror · sign-in required",
   "在浏览器里打开内源项目页，手动下载安装包": "Open the internal mirror project page in your browser and download the installer manually",
   "点「一键反馈」告诉维护人": "Use \"One-click feedback\" to tell the maintainer",
-  "可回退的旧版本": "older versions to roll back to"
+  "可回退的旧版本": "older versions to roll back to",
+  "已认出 v{0} 更新包（签名已核对）": "Update package v{0} detected (signature verified)",
+  "这一版要装完整安装包": "This version requires the full installer",
+  "安装并重启": "Install and restart",
+  "公司内源的版本查询要求登录，Hub 暂时查不到新版本。": "Version lookup on the internal mirror requires sign-in. Hub cannot check for a new version right now.",
+  "去内源下载": "Download from the internal mirror",
+  "自动更新暂时不通。点「去内源下载」，在浏览器里选择「手动更新包：自动更新不通时下载，Hub 自动认出并安装」那一项，下载完 Hub 会自己认出来。": "Automatic updates are unavailable. Select Download from the internal mirror, then choose the Manual update package: download if automatic updates fail, Hub will detect and install it entry in your browser. Hub will detect it when the download finishes.",
+  "手动更新包（签名已核对）": "Manual update package (signature verified)",
+  "没有找到可用的手动更新包，请重新下载": "No valid manual update package found. Please download it again."
 }

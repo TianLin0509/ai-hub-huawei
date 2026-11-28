@@ -57,7 +57,8 @@ function looksLikeLogin(st, onTarget) { return !!(st && (st.hasPassword || (st.h
 async function getJson(url) { const r = await fetch(url, { signal: AbortSignal.timeout(3000) }); return r.json(); }
 
 /* 返回 { ok, value, needsLogin, error, finalHost, tookMs, via:'edge' } */
-async function runInEdge({ url, readyUrl, script, accept = null, signal = null, timeoutMs = 120000, loginGraceMs = LOGIN_GRACE_MS, pollMs = 700, tag = 'hub-edge', logger = console, env = process.env } = {}) {
+// copyLoginState=false：用全新空白配置（不复制本机 Edge 的任何文件），靠 Windows 域单点登录自动登上（2026-11-29 内源借登录的第二趟）。
+async function runInEdge({ url, readyUrl, script, accept = null, signal = null, timeoutMs = 120000, loginGraceMs = LOGIN_GRACE_MS, pollMs = 700, tag = 'hub-edge', logger = console, env = process.env, copyLoginState = true } = {}) {
   const started = Date.now();
   const result = { ok: false, via: 'edge', value: null, needsLogin: false, error: '', finalHost: '', netError: '', tookMs: 0, loginCopy: null };
   if (!findEdge(env)) { result.error = '本机没有找到 Edge'; return result; }
@@ -65,7 +66,7 @@ async function runInEdge({ url, readyUrl, script, accept = null, signal = null, 
   try {
     if (signal?.aborted) throw new Error('已取消');
     // 起 Edge 最多等 45 秒（默认 20 秒）：公司真机上全新资料第一次冷启动，调试端口 36 秒才出来（2026-11-24 探针）。
-    edge = await launchHeadlessEdge({ startWaitMs: START_WAIT_MS, purpose: tag === 'hub-w3' ? '门户待办取数' : '内网页面取数', tag, env, logger, signal, maxLifeMs: timeoutMs + 60000, prepare: tmp => { result.loginCopy = copyLogin(tmp, env); } });
+    edge = await launchHeadlessEdge({ startWaitMs: START_WAIT_MS, purpose: tag === 'hub-w3' ? '门户待办取数' : '内网页面取数', tag, env, logger, signal, maxLifeMs: timeoutMs + 60000, prepare: tmp => { result.loginCopy = copyLoginState ? copyLogin(tmp, env) : { profile: '', copied: 0, cookies: false, blank: true }; } });
     running.add(edge);
     deadline = Date.now() + timeoutMs; // 排队等名额的时间不算进取数期限（审查 #4）
     let page = null;

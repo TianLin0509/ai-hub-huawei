@@ -1,0 +1,141 @@
+'use strict';
+// 会话侧栏 A 版（layoutV3，renderer/session-list-renderer.js + renderer/sidebar-v3.js，2026-11-28）：
+// 等你处理块的分组与空态、置顶排最前、目录不重复列等你的会话、归档画到侧栏底部；助理页的数据整理与切换。
+// 假 DOM 与目录控制器沿用 tests/unit-sidebar-folders-ui.test.js 的写法。
+const test = require('node:test'), assert = require('node:assert/strict');
+const { createSessionListRenderer } = require('../renderer/session-list-renderer');
+const { assistantTodos, recentQuestions, readTab, TAB_KEY } = require('../renderer/sidebar-v3');
+function el(tagName = 'div') {
+  const listeners = new Map();
+  const node = { tagName: tagName.toUpperCase(), children: [], dataset: {}, style: { setProperty() {} }, className: '', attributes: [],
+    classList: { add() {}, remove() {}, toggle() {} }, setAttribute(key, value) { this[key] = String(value); },
+    scrollIntoView() { this.scrolled = true; }, querySelectorAll(selector) { const all = []; const visit = node => { for (const child of node.children) { if (child.className.split(' ').includes(selector.slice(1))) all.push(child); visit(child); } }; visit(this); return all; },
+    addEventListener(key, fn) { listeners.set(key, fn); }, emit: (key, event) => listeners.get(key)?.(event),
+    appendChild(child) { node.children.push(child); return child; },
+    get innerHTML() { return this.html || ''; }, set innerHTML(value) { this.html = value; this.children = []; },
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 200, height: 30 }),
+  }; node.classList = { add(name) { if (!node.className.split(' ').includes(name)) node.className += ' ' + name; }, remove(name) { node.className = node.className.split(' ').filter(c => c !== name).join(' '); }, toggle() {} }; return node;
+}
+function find(node, predicate) { if (predicate(node)) return node; for (const child of node.children) { const hit = find(child, predicate); if (hit) return hit; } return null; }
+function html(node) { return [node.innerHTML, node.textContent || '', ...node.children.map(html)].join('\n'); }
+function row(root, id) { return find(root, node => (node.dataset.sessionId || node.dataset.meetingId) === id); }
+function setup({ state, sessions, meetings = {}, storage = new Map(), fail = false, extraOptions = {} }) {
+  const { createSidebarFoldersController } = require('../renderer/sidebar-folders');
+  const listeners = new Map(), root = el(), document = { createElement: el, getElementById: () => null, addEventListener() {}, head: el() };
+  let renderer;
+  const ipcRenderer = { on: (name, fn) => listeners.set(name, fn), invoke: async (channel, args) => {
+    if (fail) return { ok: false, error: '目录数据损坏，原文件保留' };
+    if (channel.endsWith(':assign')) {
+      if (args.folderId === null) delete state.assignments[args.key]; else state.assignments[args.key] = args.folderId;
+    }
+    return { ok: true, state: JSON.parse(JSON.stringify(state)) };
+  } };
+  const folders = createSidebarFoldersController({ document, ipcRenderer, storage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) }, onChange: () => renderer?.renderSessionList() });
+  renderer = createSessionListRenderer({ document, localStorage: { getItem: key => storage.get(key) || '[]', setItem: (key, value) => storage.set(key, value) },
+    sessionListEl: root, sidebarFolders: folders, getSessions: () => sessions, getMeetings: () => meetings, getActiveSessionId: () => null, getActiveMeetingId: () => null,
+    isAiKind: () => true, modelShort: () => '', modelClass: () => 'codeagent', escapeHtml: s => String(s ?? '').replaceAll('<', '&lt;').replaceAll('>', '&gt;'),
+    formatTime: () => '刚刚', pctClass: () => '', sessionBurnRate: () => null, selectSession() {}, selectMeeting() {}, openContextMenu() {}, ...extraOptions,
+  });
+  return { ...renderer, root, folders, document, listeners, storage };
+}
+
+const NOW = Date.now(), MIN = 60000;
+const base = (id, extra = {}) => ({ id, kind: 'codeagent', title: id, status: 'idle', createdAt: NOW - 3600000, lastMessageTime: NOW - 5 * MIN, ...extra });
+const waiting = (id, ago, extra = {}) => base(id, { status: 'running', lastMessageTime: NOW - ago * MIN, runtimeTruth: { state: 'waiting', confidence: 'authoritative', source: 'hook', observedAt: NOW - ago * MIN }, ...extra });
+const running = (id, extra = {}) => base(id, { status: 'running', lastMessageTime: NOW - MIN, runtimeTruth: { state: 'running', confidence: 'authoritative', source: 'hook', startedAt: NOW - 30 * MIN, observedAt: NOW - MIN }, ...extra });
+const state = () => ({ version: 1, folders: [{ id: 'f-sr', name: 'chan-sim' }, { id: 'f-l2', name: 'l2-sched' }], assignments: { 'session:w1': 'f-sr', 'session:r1': 'f-sr', 'session:p1': 'f-sr', 'session:d1': 'f-l2' } });
+function v3(sessions, extra = {}) {
+  const host = el(), summaries = [];
+  const h = setup({ state: state(), sessions, extraOptions: { layoutV3: true, getArchiveHost: () => host, onSidebarSummary: s => summaries.push(s), ...extra } });
+  return { ...h, host, summaries };
+}
+const keys = root => root.children.map(n => n.dataset.sidebarRenderKey || n.className);
+const rowsIn = node => { const out = []; (function walk(n) { if (n.dataset.sessionId) out.push(n.dataset.sessionId); n.children.forEach(walk); })(node); return out; };
+
+test('等你处理块：只放等你拍板的会话，排在最上；这些会话不在目录里重复出现；右上角给运行中个数', async () => {
+  const sessions = new Map([['w1', waiting('w1', 3)], ['w2', waiting('w2', 12)], ['r1', running('r1')], ['r2', running('r2')], ['d1', base('d1', { unreadCount: 1 })]]);
+  const h = v3(sessions); await h.folders.refresh();
+  assert.equal(keys(h.root)[0], 'need');
+  const need = find(h.root, n => n.dataset.sidebarRenderKey === 'need');
+  assert.deepEqual(rowsIn(need).sort(), ['w1', 'w2']);
+  assert.match(html(need), /等你处理 2/);
+  assert.match(html(need), /运行中 2/);
+  assert.equal(rowsIn(h.root).filter(id => id === 'w1').length, 1, '等你的会话只出现一次');
+  assert.deepEqual(h.summaries.at(-1), { sessions: 5, waiting: 2, running: 2 });
+});
+
+test('等你处理块空态：缩成一行「没有等你处理的事 · 运行中 N ›」，不留空白卡片', async () => {
+  const h = v3(new Map([['r1', running('r1')], ['d1', base('d1')]])); await h.folders.refresh();
+  const need = find(h.root, n => n.dataset.sidebarRenderKey === 'need');
+  assert.match(need.className, /is-empty/);
+  assert.match(html(need), /没有等你处理的事/);
+  assert.match(html(need), /运行中 1/);
+  assert.deepEqual(rowsIn(need), []);
+});
+
+test('等你超过 4 个：块里列 4 个，其余给「还有 N 个」', async () => {
+  const sessions = new Map(['a', 'b', 'c', 'd', 'e', 'f'].map((id, i) => [id, waiting(id, i + 1)]));
+  const h = v3(sessions); await h.folders.refresh();
+  const need = find(h.root, n => n.dataset.sidebarRenderKey === 'need');
+  assert.equal(rowsIn(need).length, 4);
+  assert.match(html(need), /还有 2 个/);
+});
+
+test('置顶会话排在目录上方并带图钉；没有时间页签，较早的会话进底部归档', async () => {
+  const sessions = new Map([['p1', base('p1', { pinned: true, lastMessageTime: NOW - 40 * 3600000 })], ['r1', running('r1')], ['d1', base('d1')],
+    ['old', base('old', { createdAt: NOW - 7 * 86400000, lastMessageTime: NOW - 6 * 86400000 })]]);
+  const h = v3(sessions); await h.folders.refresh();
+  const k = keys(h.root);
+  assert.equal(k[0], 'need'); assert.equal(k[1], 'session:p1', k.join(' | '));
+  assert.match(row(h.root, 'p1').className, /is-pinned/);
+  assert.match(row(h.root, 'p1').html, /sl-pin/);
+  assert.ok(k.indexOf('folder-tools') > 1, '目录标题在置顶之后');
+  assert.equal(row(h.root, 'old'), null, '6 天前的会话不在列表里');
+  assert.match(html(h.host), /全部目录归档/);
+  assert.match(html(h.host), /archive-count">1</);
+  assert.equal(find(h.root, n => n.dataset.sidebarRenderKey === 'archive'), null, '归档不再画在列表里');
+  assert.equal(find(h.root, n => /resident-placeholder/.test(n.className)), null, '会话列表里不再有「公司助理」一行');
+});
+
+test('旧的「置顶 / 网页」页签偏好不再生效：A 版一律显示全部（置顶在上），不会只剩置顶或网页', async () => {
+  const storage = new Map([['hubSidebarRange', 'pinned']]);
+  const sessions = new Map([['p1', base('p1', { pinned: true })], ['d1', base('d1')]]);
+  const h = setup({ state: state(), sessions, storage, extraOptions: { layoutV3: true, getArchiveHost: () => el() } }); await h.folders.refresh();
+  assert.ok(row(h.root, 'p1')); assert.ok(row(h.root, 'd1'));
+});
+
+test('目录标题行：新建目录与详细信息是两个小图标按钮；空的「未分类」不占行；不再写「较早记录请到下方」', async () => {
+  const sessions = new Map([['w1', waiting('w1', 3)], ['r1', running('r1')]]);
+  const h = v3(sessions); await h.folders.refresh();
+  const tools = find(h.root, n => n.dataset.sidebarRenderKey === 'folder-tools');
+  assert.match(tools.html, /data-folder-create/); assert.match(tools.html, /data-sidebar-control="details"/);
+  assert.doesNotMatch(tools.html, /＋ 新建目录/);
+  assert.equal(find(h.root, n => n.dataset.sidebarFolder === 'unclassified'), null);
+  assert.ok(find(h.root, n => n.dataset.sidebarFolder === 'f-sr'));
+  assert.doesNotMatch(html(h.root), /较早记录请到下方/);
+});
+
+test('原版侧栏（不开 layoutV3）不受影响：仍有列表内归档、没有等你块', async () => {
+  const h = setup({ state: state(), sessions: new Map([['d1', base('d1')]]) }); await h.folders.refresh();
+  assert.ok(find(h.root, n => n.dataset.sidebarRenderKey === 'archive'));
+  assert.equal(find(h.root, n => n.dataset.sidebarRenderKey === 'need'), null);
+});
+
+test('助理页数据：待办取「等你回复」「答应别人的事」，最近提问按时间倒序，取不到时为空', () => {
+  const status = { brief: { sections: [
+    { key: 'meetings', items: [{ text: '周会' }] },
+    { key: 'awaiting', items: [{ text: '确认考勤异常', due: '今天截止' }, { text: '' }] },
+    { key: 'commitments', items: [{ text: '差旅报销审批', waited: '周五' }] },
+  ] }, chat: [{ q: '年假怎么折算', askedAt: 3 }, { q: 'VPN 申请', askedAt: 9 }, { q: ' ', askedAt: 10 }] };
+  assert.deepEqual(assistantTodos(status), { total: 2, items: [{ text: '确认考勤异常', meta: '今天截止', key: 'awaiting' }, { text: '差旅报销审批', meta: '周五', key: 'commitments' }] });
+  assert.deepEqual(recentQuestions(status).map(q => q.q), ['VPN 申请', '年假怎么折算']);
+  assert.deepEqual(assistantTodos(null), { total: 0, items: [] });
+  assert.deepEqual(recentQuestions({}), []);
+});
+
+test('会话 / 助理切换记在本机，默认会话页', () => {
+  assert.equal(readTab(null), 'session');
+  assert.equal(readTab({ getItem: () => 'assistant' }), 'assistant');
+  assert.equal(readTab({ getItem: () => 'weird' }), 'session');
+  assert.equal(TAB_KEY, 'hubSidebarTab.v3');
+});

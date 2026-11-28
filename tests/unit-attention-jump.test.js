@@ -94,3 +94,16 @@ test('leadMapFrom：按组队界面算出成员→负责人，没有组队界面
   assert.deepEqual([...leadMapFrom(teamUi, sessions, {})], [['m1', 'lead']]);
   assert.equal(leadMapFrom(undefined, sessions, {}).size, 0);
 });
+
+test('连续跳转按当前位置循环：6 个都在等输入时依次走遍，不在头两个之间来回（2026-11-29）', () => {
+  const full = [1, 2, 3, 4, 5, 6].map(n => ({ session: { id: 'w' + n }, needsInput: true }));
+  let active = 'none';
+  const seen = [];
+  for (let i = 0; i < 6; i += 1) {
+    const queue = full.filter(row => row.session.id !== active);
+    active = nextTarget(queue, active, full, row => row.needsInput).id;
+    seen.push(active);
+  }
+  assert.deepEqual(seen, ['w1', 'w2', 'w3', 'w4', 'w5', 'w6']);
+  assert.equal(nextTarget(full.filter(r => r.session.id !== 'w6'), 'w6', full).id, 'w1');
+});

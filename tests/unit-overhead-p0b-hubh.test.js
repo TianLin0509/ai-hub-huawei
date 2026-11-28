@@ -398,17 +398,14 @@ test('Gemini 急补 #1/#2：DSH 跨 bound 重置 seenFloor、Pi/DSH 全量回读
 });
 
 // ---------- 5. 状态条、隐藏终端保护 ----------
-test('状态条网络区：一字未变不动，只有网速变了只换网速，别的变了才整段重写', () => {
-  const { stripNetworkPlan } = require('../renderer/sidebar-strip-diff');
-  const T1 = '<span class="strip-transfer">1K</span>', T2 = '<span class="strip-transfer">2K</span>';
-  const parts = (head, tr) => ({ inner: head + tr, transfer: tr });
-  assert.equal(stripNetworkPlan(null, parts('<button>VPN</button>', T1)), 'all');
-  assert.equal(stripNetworkPlan(parts('<button>VPN</button>', T1), parts('<button>VPN</button>', T1)), 'skip');
-  assert.equal(stripNetworkPlan(parts('<button>VPN</button>', T1), parts('<button>VPN</button>', T2)), 'transfer');
-  assert.equal(stripNetworkPlan(parts('<button>VPN 日本</button>', T1), parts('<button>VPN 美国</button>', T2)), 'all');
+test('状态条按块增量更新：三块都没变就不动，资源与会话数就地改，网络区只在变了时重写', () => {
+  // 2026-11-27 底栏 B 版：网速不再显示，网络区（新版提示、网络状态点、按钮）只在出口或新版状态变了才重写。
   const src = read('renderer/session-list-renderer.js');
-  assert.match(src, /stripNetworkPlan\(stripEl\._networkParts, \{ inner: networkInner, transfer \}\)/);
-  assert.doesNotMatch(src, /stripEl\.querySelector\('\.strip-network'\)\.innerHTML = template/, '不再每次整段重写网络区');
+  assert.match(src, /prev\.resources === parts\.resources && prev\.sessions === parts\.sessions && prev\.network === parts\.network\) \{ plans\.skip\+\+; return; \}/);
+  assert.match(src, /if \(prev\.network !== parts\.network\) networkEl\.innerHTML = networkInner;/);
+  assert.match(src, /current\.querySelector\('\.strip-ring-value'\)\?\.setAttribute\('stroke-dasharray'/, '迷你环就地改弧长，不重建节点');
+  assert.doesNotMatch(src, /get-network-transfer-usage|strip-transfer|strip-gpu/);
+  assert.doesNotMatch(read('renderer/renderer.js'), /get-network-transfer-usage/, '底栏不再问网速');
 });
 
 test('隐藏终端保护：装上、退回（带原因）、跳过与补画都有计数，第一次退回警告一次', () => {

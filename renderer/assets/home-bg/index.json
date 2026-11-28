@@ -1,0 +1,12 @@
+{
+  "default": "ai-p4",
+  "items": [
+    { "id": "ai-p1", "name": "Claude · 持剑", "group": "ai", "light": "ai-p1-light.jpg", "dark": "ai-p1-dark.jpg", "position": "76% 40%" },
+    { "id": "ai-p2", "name": "Claude · 指尖", "group": "ai", "light": "ai-p2-light.jpg", "dark": "ai-p2-dark.jpg", "position": "76% 35%" },
+    { "id": "ai-p3", "name": "Codex · 执弓", "group": "ai", "light": "ai-p3-light.jpg", "dark": "ai-p3-dark.jpg", "position": "76% 35%" },
+    { "id": "ai-p4", "name": "DeepSeek · 回眸耳机", "group": "ai", "light": "ai-p4-light.jpg", "dark": "ai-p4-dark.jpg", "position": "78% 35%" },
+    { "id": "ai-p5", "name": "Codex · 回眸耳机", "group": "ai", "light": "ai-p5-light.jpg", "dark": "ai-p5-dark.jpg", "position": "78% 35%" },
+    { "id": "cn-1", "name": "淡墨山水", "group": "cn", "light": "cn-1-light.jpg", "dark": "cn-1-dark.jpg", "position": "70% 60%" },
+    { "id": "cn-2", "name": "月下持剑 · 淡墨", "group": "cn", "light": "cn-2-light.jpg", "dark": "cn-2-dark.jpg", "position": "80% 40%" }
+  ]
+}

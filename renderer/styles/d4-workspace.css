@@ -205,9 +205,7 @@
 :root[data-theme='dark']:not([data-hw-shell]) .sidebar-insights { background: linear-gradient(180deg, #0d1d2f, #0b1a2b); border-top-color: #374b60; }
 :root[data-theme='dark']:not([data-hw-shell]) .sidebar-account-usage { padding-inline: 13px; }
 :root[data-theme='dark']:not([data-hw-shell]) .sidebar-quota-provider { color: #cbd8e6; }
-:root[data-theme='dark']:not([data-hw-shell]) .sidebar-quota-track,
-:root[data-theme='dark']:not([data-hw-shell]) #sidebar-strip .strip-mini-track { background: #34485c; }
-:root[data-theme='dark']:not([data-hw-shell]) #sidebar-strip .strip-mini-track i { background: #e2bc83; }
+:root[data-theme='dark']:not([data-hw-shell]) .sidebar-quota-track { background: #34485c; }
 
 :root[data-theme='dark']:not([data-hw-shell]) .terminal-panel { background: #081420; }
 :root[data-theme='dark'] .terminal-container { background: #081420; }
@@ -266,17 +264,7 @@
 :root[data-theme='dark']:not([data-hw-shell]) .composer-rail .floating-input-send { background: linear-gradient(180deg, #f2ddc3, #dcb991); color: #192434; border: 1px solid #efd3aa; box-shadow: inset 0 1px #fff8, 0 3px 8px #0003; }
 :root[data-theme='dark']:not([data-hw-shell]) .composer-rail .floating-input-stop.visible { border-color: #b69063; color: #f2c58d; background: #493727; }
 
-:root[data-theme='dark']:not([data-hw-shell]) .home-workbench { --welcome-accent: #e3be85; }
-:root[data-theme='dark']:not([data-hw-shell]) .home-welcome {
-  background: radial-gradient(ellipse at 80% 40%, rgba(227, 190, 133, .045), transparent 62%);
-}
-:root[data-theme='dark']:not([data-hw-shell]) .home-welcome-brand > span { color: #e3be85; }
-:root[data-theme='dark']:not([data-hw-shell]) .home-welcome-portal {
-  border-color: #314861;
-  background: linear-gradient(125deg, #132438, #102238);
-}
-:root[data-theme='dark']:not([data-hw-shell]) .home-welcome-portal.secondary { background: #102033; }
-:root[data-theme='dark']:not([data-hw-shell]) .home-welcome-icon { background: #23313e; }
+/* 主页工作台（2026-11-27）只用主题变量，深色主题不再单独上渐变与入口卡配色。 */
 
 @media (max-height: 620px) {
   :root[data-theme='dark']:not([data-hw-shell]) .rail-logo { height: 31px; margin-bottom: 0; }

@@ -1,0 +1,94 @@
+/* 底栏 B 版（2026-11-27）：CPU / 内存 / 硬盘迷你环 + 会话胶囊 + 新版提示 / 网络状态点 / 问问 Hub / 用户群。
+   颜色只用主题变量（6 套主题自动适配）；数字等宽。密度三档由 status-footer-layout.js 写 data-density：
+   full 完整；compact 按钮只留图标、胶囊去字、新版提示只留点；minimal 去环只留数字，问问 Hub / 用户群收进「⋯」。 */
+:root body #hub-system-footer { gap:14px; padding:0 10px 0 14px; }
+:root body #hub-system-footer #sidebar-strip .strip-resources { display:flex; flex:0 0 auto; align-items:center; gap:12px; order:0; }
+:root body #hub-system-footer #sidebar-strip .strip-resource {
+  display:inline-flex; align-items:center; gap:5px; height:24px; padding:0 2px; border-radius:5px;
+  color:var(--fg-muted); font-size:11px; line-height:16px; cursor:default;
+}
+:root body #hub-system-footer #sidebar-strip .strip-resource.strip-disk { cursor:pointer; }
+:root body #hub-system-footer #sidebar-strip .strip-resource:hover { background:var(--surface-hover); }
+:root body #hub-system-footer #sidebar-strip .strip-resource:focus-visible { outline:2px solid var(--brand); outline-offset:1px; }
+:root body #hub-system-footer #sidebar-strip .strip-label { color:var(--fg-muted); font-size:11px; }
+:root body #hub-system-footer #sidebar-strip :is(.strip-resource, .strip-sessions) b {
+  color:var(--fg-default); font:600 12px/16px "Cascadia Mono", Consolas, var(--font-mono, monospace);
+  font-variant-numeric:tabular-nums; letter-spacing:-.2px;
+}
+:root body #hub-system-footer #sidebar-strip .strip-resource-high b { color:var(--status-warning); }
+:root body #hub-system-footer #sidebar-strip .strip-resource-critical b { color:var(--status-danger); }
+:root body #hub-system-footer #sidebar-strip .strip-ring { flex:none; width:15px; height:15px; }
+:root body #hub-system-footer #sidebar-strip .strip-ring circle { fill:none; stroke-width:2.4; }
+:root body #hub-system-footer #sidebar-strip .strip-ring-track { stroke:var(--border-mid, var(--border-subtle)); opacity:.7; }
+:root body #hub-system-footer #sidebar-strip .strip-ring-value { stroke:var(--status-info, var(--fg-muted)); stroke-linecap:round; transition:stroke-dasharray .4s ease; }
+:root body #hub-system-footer #sidebar-strip .strip-resource-high .strip-ring-value { stroke:var(--status-warning); }
+:root body #hub-system-footer #sidebar-strip .strip-resource-critical .strip-ring-value { stroke:var(--status-danger); }
+
+:root body #hub-system-footer #sidebar-strip .strip-sep { flex:none; width:1px; height:14px; background:var(--border-subtle); order:0; }
+
+/* 会话胶囊 */
+:root body #hub-system-footer #sidebar-strip .strip-sessions {
+  display:inline-flex; flex:none; align-items:stretch; order:0; height:22px; box-sizing:border-box;
+  border:1px solid var(--border-subtle); border-radius:6px; overflow:hidden;
+}
+:root body #hub-system-footer #sidebar-strip .strip-ses-seg {
+  display:inline-flex; align-items:center; gap:5px; height:100%; padding:0 8px; margin:0; border:0; border-radius:0;
+  background:transparent; color:var(--fg-default); font:11px/1 var(--font-sans, inherit); cursor:pointer; white-space:nowrap;
+}
+:root body #hub-system-footer #sidebar-strip .strip-ses-seg + .strip-ses-seg { border-left:1px solid var(--border-subtle); }
+:root body #hub-system-footer #sidebar-strip .strip-ses-seg:hover { background:var(--surface-hover); }
+:root body #hub-system-footer #sidebar-strip .strip-ses-seg:focus-visible { outline:2px solid var(--brand); outline-offset:-2px; }
+:root body #hub-system-footer #sidebar-strip .strip-ses-seg[data-ses='total'] { background:var(--surface-sunken, var(--surface-hover)); color:var(--fg-muted); }
+:root body #hub-system-footer #sidebar-strip .strip-ses-seg[data-ses='total'] b { color:var(--fg-muted); }
+:root body #hub-system-footer #sidebar-strip .strip-ses-seg[data-ses='waiting']:not(.strip-ses-zero) b,
+:root body #hub-system-footer #sidebar-strip .strip-ses-seg[data-ses='waiting']:not(.strip-ses-zero) .strip-ses-label { color:var(--status-warning); }
+:root body #hub-system-footer #sidebar-strip .strip-ses-label { color:var(--fg-muted); font-size:11px; }
+:root body #hub-system-footer #sidebar-strip .strip-ses-zero > * { opacity:.45; }
+:root body #hub-system-footer #sidebar-strip .strip-ses-dot { flex:none; width:6px; height:6px; border-radius:50%; }
+:root body #hub-system-footer #sidebar-strip .strip-ses-dot-running { background:var(--status-info, var(--fg-muted)); }
+:root body #hub-system-footer #sidebar-strip .strip-ses-dot-waiting { background:var(--status-warning); }
+:root body #hub-system-footer #sidebar-strip .strip-ses-dot-unread { background:transparent; box-shadow:inset 0 0 0 1.4px var(--fg-muted); }
+
+/* 右侧：新版提示、网络状态点、问问 Hub、用户群 */
+:root body #hub-system-footer #sidebar-strip .strip-network {
+  display:flex; align-items:center; gap:12px; order:2; flex:0 0 auto; min-width:0; margin-left:auto; height:auto; border:0;
+}
+:root body #hub-system-footer #sidebar-strip .strip-update {
+  display:inline-flex; align-items:center; gap:5px; flex:none; height:20px; padding:0 8px; border:0; border-radius:10px;
+  background:transparent; box-shadow:inset 0 0 0 1px var(--brand-text, var(--brand)); color:var(--brand-text, var(--brand));
+  font:11px/1 var(--font-sans, inherit); cursor:pointer; white-space:nowrap;
+}
+:root body #hub-system-footer #sidebar-strip .strip-update:hover { background:var(--brand-tint); }
+:root body #hub-system-footer #sidebar-strip .strip-update-dot { width:6px; height:6px; border-radius:50%; background:currentColor; }
+:root body #hub-system-footer #sidebar-strip .strip-net-status {
+  display:inline-flex; align-items:center; gap:5px; flex:none; height:22px; padding:0 4px; border:0; border-radius:5px;
+  background:transparent; color:var(--fg-muted); font:11px/1 var(--font-sans, inherit); cursor:pointer; white-space:nowrap;
+}
+:root body #hub-system-footer #sidebar-strip .strip-net-status:hover { background:var(--surface-hover); }
+:root body #hub-system-footer #sidebar-strip .strip-net-dot { width:6px; height:6px; border-radius:50%; background:var(--status-success); }
+:root body #hub-system-footer #sidebar-strip .strip-net-status[data-state='pending'] .strip-net-dot { background:var(--fg-faint, var(--fg-muted)); }
+:root body #hub-system-footer #sidebar-strip .strip-net-status[data-state='alert'] { color:var(--status-danger); }
+:root body #hub-system-footer #sidebar-strip .strip-net-status[data-state='warn'] .strip-net-dot { background:var(--status-warning); }
+:root body #hub-system-footer #sidebar-strip .strip-net-status[data-state='alert'] .strip-net-dot { background:var(--status-danger); }
+:root body #hub-system-footer #sidebar-strip :is(.strip-help-ask, .strip-user-groups) {
+  display:inline-flex; align-items:center; gap:4px; flex:none; height:22px; margin:0; padding:0 6px; border:0; border-radius:5px;
+  background:transparent; color:var(--fg-muted); font:12px/1 var(--font-sans, inherit);
+}
+:root body #hub-system-footer #sidebar-strip :is(.strip-help-ask, .strip-user-groups):hover,
+:root body #hub-system-footer #sidebar-strip :is(.strip-help-ask, .strip-user-groups)[aria-expanded='true'] { background:var(--surface-hover); color:var(--fg-default); }
+:root body #hub-system-footer #sidebar-strip :is(.strip-help-ask, .strip-user-groups) svg { width:13px; height:13px; }
+:root body #hub-system-footer #sidebar-strip :is(.strip-help-ask-label, .strip-user-groups-label) { display:inline; }
+:root body #hub-system-footer #footer-status-details { color:var(--fg-muted); font-size:15px; letter-spacing:1px; }
+
+/* 紧凑档（与 mock 一致）：问问 Hub / 用户群只留图标，网络状态只留点（异常时仍写原因），新版提示去掉「可更新」等字 */
+:root body #hub-system-footer:not([data-density='full']) { gap:10px; padding-inline:8px 6px; }
+:root body #hub-system-footer:not([data-density='full']) #sidebar-strip :is(.strip-resources, .strip-network) { gap:9px; }
+:root body #hub-system-footer:not([data-density='full']) #sidebar-strip :is(.strip-help-ask-label, .strip-user-groups-label, .strip-update-word, .strip-net-label) { display:none; }
+:root body #hub-system-footer:not([data-density='full']) #sidebar-strip .strip-net-status:is([data-state='alert'],[data-state='warn']) .strip-net-label { display:inline; }
+:root body #hub-system-footer #sidebar-strip .strip-net-status:disabled { opacity:.7; cursor:default; }
+:root body #hub-system-footer:not([data-density='full']) #sidebar-strip .strip-ses-seg { padding:0 7px; }
+
+/* 最小档：去环只留数字，胶囊去字，新版提示、问问 Hub、用户群收进「⋯」 */
+:root body #hub-system-footer[data-density='minimal'] #sidebar-strip :is(.strip-ring, .strip-ses-label, .strip-help-ask, .strip-user-groups, .strip-sep-tools, .strip-update) { display:none; }
+:root body #hub-system-footer[data-density='minimal'] #sidebar-strip .strip-resources { gap:8px; }
+:root body #hub-system-footer[data-density='minimal'] #sidebar-strip .strip-ses-seg { padding:0 6px; }

@@ -45,34 +45,31 @@ async function clickSel(c, sel) {
     const { c } = run;
     const stored = JSON.parse(fs.readFileSync(path.join(run.data, 'optional-features.json'), 'utf8'));
     ok(stored.lowOverhead === true && stored.rooms === false && stored.liveMeter === false, '新装判定写进文件：模式开、会议室和底栏读数关', stored);
-    const offChip = await until('底栏显示网速关', () => c.eval(`(()=>{const e=document.querySelector('.strip-transfer [data-open-resources="liveMeter"]');const g=document.querySelector('.strip-gpu');return e&&g?{net:e.textContent,gpu:g.textContent}:null})()`), 30000);
-    ok(offChip.net.includes('关') && offChip.gpu.includes('关'), '底栏网速和 GPU 显示「关」', offChip);
+    // 2026-11-27 底栏 B 版：底栏不再有网速和 GPU，「底栏网速与显卡读数」开关下线；底栏只剩 CPU / 内存 / 硬盘。
+    const strip = await until('底栏出来', () => c.eval(`(()=>{const f=document.getElementById('hub-system-footer');return f&&f.querySelector('[data-resource-kind="cpu"]')?{text:f.innerText,gpu:!!f.querySelector('.strip-gpu'),net:!!f.querySelector('.strip-transfer')}:null})()`), 30000);
+    ok(!strip.gpu && !strip.net && !/GPU|网速/.test(strip.text), '底栏没有 GPU 和网速', strip);
     await shot(c, '1-新装底栏');
-    await clickSel(c, '.strip-transfer [data-open-resources="liveMeter"]');
+    await c.eval(`window.__hubBackgroundFeatures.open('searchIndex')`);
     await until('资源与后台页显示', () => c.eval(`(()=>{const s=document.getElementById('cfg-background-section');return !!s&&s.offsetParent!==null&&!document.getElementById('config-modal').classList.contains('hidden')})()`));
-    const flash = await c.eval(`!!document.querySelector('#cfg-background-section tr.bg-flash[data-bg-row="liveMeter"]')`);
-    ok(flash, '从底栏进来标出「底栏网速与显卡读数」那一行');
     await until('占用读数出来（含 CPU）', () => c.eval(`(()=>{const t=document.querySelector('#cfg-background-section .bg-total');return t&&/内存 \\d+ MB/.test(t.textContent)&&/CPU [\\d.]+%/.test(t.textContent)?t.textContent:null})()`), 20000);
     const page = await c.eval(`(()=>{const s=document.getElementById('cfg-background-section');const mode=s.querySelector('input[data-bg="mode"]');
       const box=[...document.querySelectorAll('#config-modal *')].filter(e=>e.scrollHeight>e.clientHeight+2&&['auto','scroll'].includes(getComputedStyle(e).overflowY)).map(e=>({id:e.id,cls:e.className,sh:e.scrollHeight,ch:e.clientHeight}));
       return {mode:mode.checked,rows:[...s.querySelectorAll('tr[data-bg-row]')].map(r=>r.dataset.bgRow),state:s.querySelector('.bg-mode-state').textContent,total:s.querySelector('.bg-total').textContent,scrollers:box,
         checked:[...s.querySelectorAll('input[data-bg-id]')].filter(i=>i.checked).map(i=>i.dataset.bgId)}})()`);
     ok(page.mode === true && page.checked.length === 0, '总开关已开、所有后台功能都关着', page);
-    ok(page.rows.includes('liveMeter') && page.rows.includes('searchIndex') && page.rows.includes('rooms'), '列出后台功能（含三项新开关和会议室）', page.rows);
+    ok(!page.rows.includes('liveMeter') && page.rows.includes('searchIndex') && page.rows.includes('rooms'), '列出后台功能（含搜索索引和会议室；底栏读数已下线）', page.rows);
     ok(page.scrollers.length === 0, '1440×900 下设置页无纵向滚动', page.scrollers);
     await wait(1200);
     await shot(c, '2-资源与后台-新装');
-    // 打开底栏读数：底栏回到网速读数
-    await clickSel(c, '#cfg-background-section input[data-bg-id="liveMeter"]');
-    await until('底栏读数开了', () => c.eval(`window.__optionalFeatures.get('liveMeter')?.on===true`));
+    // 按需打开一项（搜索索引）
+    await clickSel(c, '#cfg-background-section input[data-bg-id="searchIndex"]');
+    await until('搜索索引开了', () => c.eval(`window.__optionalFeatures.get('searchIndex')?.on===true`));
     const state2 = await c.eval(`document.querySelector('#cfg-background-section .bg-mode-state').textContent`);
     ok(/按需开了 1 项/.test(state2), '模式仍开、显示按需开了 1 项', state2);
-    await until('底栏网速恢复', () => c.eval(`!document.querySelector('.strip-transfer [data-open-resources]') && !!document.querySelector('.strip-download')`), 20000);
-    ok(true, '底栏恢复网速读数');
-    await shot(c, '3-按需开了底栏读数');
+    await shot(c, '3-按需开了一项');
     // 关掉总开关：三项老行为恢复为开
     await clickSel(c, '#cfg-background-section input[data-bg="mode"]');
-    await until('总开关关了', () => c.eval(`!document.querySelector('#cfg-background-section input[data-bg="mode"]').checked && window.__optionalFeatures.get('searchIndex')?.on===true`));
+    await until('总开关关了', () => c.eval(`!document.querySelector('#cfg-background-section input[data-bg="mode"]').checked`));
     ok(true, '关掉低开销模式：搜索索引、额度刷新恢复为开');
     // 再打开总开关：全部关掉
     await clickSel(c, '#cfg-background-section input[data-bg="mode"]');

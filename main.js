@@ -3215,8 +3215,8 @@ function optionalFeatureList() {
   if (companyW3Service) out.push({ id: 'w3', ...CATALOG.w3, on: optionalFeatures.get('w3'), navHidden: optionalFeatures.navHidden('w3') });
   if (companyAssistantService?.rooms) out.push({ id: 'rooms', ...CATALOG.rooms, on: optionalFeatures.get('rooms'), navHidden: optionalFeatures.navHidden('rooms') });
   if (hubPetController && require('./core/distribution').featureEnabled('hubPet')) out.push({ id: 'pet', ...CATALOG.pet, on: !!hubPetController.getSettings().enabled });
-  // 低开销模式新纳入开关的三项（2026-11-23）：底栏读数、搜索索引所有版本都有；额度刷新只在有 CodeAgent 的版本出现。
-  out.push({ id: 'liveMeter', ...CATALOG.liveMeter, on: optionalFeatures.get('liveMeter') });
+  // 低开销模式新纳入开关的项（2026-11-23）：搜索索引所有版本都有；额度刷新只在有 CodeAgent 的版本出现。
+  // 「底栏网速与显卡读数」（liveMeter）2026-11-27 下线：底栏不再显示网速和 GPU，开关没有对象了，不再列出。
   out.push({ id: 'searchIndex', ...CATALOG.searchIndex, on: optionalFeatures.get('searchIndex') });
   if (require('./core/distribution').kindAllowed('codeagent')) out.push({ id: 'quotaRefresh', ...CATALOG.quotaRefresh, on: optionalFeatures.get('quotaRefresh') });
   // 社区统计不在可选功能里列出（2026-11-24）：开关在设置 › 高级 › 隐私 的「纯离线模式」，走 community:set-enabled。

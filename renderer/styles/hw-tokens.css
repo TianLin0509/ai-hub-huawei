@@ -7,6 +7,7 @@
 
   /* 颜色：底与面 */
   --hw-bg: #F1F3F5;            /* 应用底色（鸿蒙浅灰） */
+  --hw-canvas: #E6EAF0;        /* 浮岛分区的画布：比 --hw-bg 再压暗一档，衬出各块白色面板（2026-11-29） */
   --hw-surface: #FFFFFF;       /* 一级面板 / 卡片 */
   --hw-surface-2: #F7F8FA;     /* 卡片内的次级块 */
   --hw-surface-3: #EDEFF2;     /* 输入框底、分段控件槽 */
@@ -111,6 +112,7 @@
 :root[data-theme='hub'],
 :root[data-theme='claude'],
 :root[data-theme='slate'] {
+  --hw-canvas: color-mix(in srgb, var(--surface-raised) 92%, var(--fg-strong));
   --hw-bg: var(--surface-raised);
   --hw-surface: var(--surface-card);
   --hw-surface-2: var(--surface-canvas);
@@ -140,6 +142,7 @@
 :root[data-theme='dark'],
 :root[data-theme='frost'] {
   --hw-bg: var(--surface-canvas);
+  --hw-canvas: color-mix(in srgb, var(--surface-canvas) 62%, #000);
   --hw-surface: var(--surface-raised);
   --hw-surface-2: var(--surface-overlay);
   --hw-surface-3: color-mix(in srgb, var(--fg-strong) 7%, var(--surface-raised));

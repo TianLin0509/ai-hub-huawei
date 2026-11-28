@@ -94,7 +94,7 @@ function parseBoardDescription(description) {
   return { ok: true, board: { ...snap, ok: true, state: 'ok', isHost: false, me: null } };
 }
 
-async function readBlackboard({ releaseId, config = openxConfig, fetchImpl, readViaLogin = null, signal = null, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+async function readBlackboard({ releaseId, config = openxConfig, fetchImpl, readViaLogin = null, signal = null, timeoutMs = DEFAULT_TIMEOUT_MS, acquire = false, interactive = false } = {}) {
   const id = cleanBoardReleaseId(releaseId) || cleanBoardReleaseId(config && config.boardReleaseId);
   if (!id) return { ok: false, error: '未配置黑板发布编号' };
   if (!config || !config.api || typeof fetchImpl !== 'function') return { ok: false, error: '缺少内源配置' };
@@ -133,7 +133,7 @@ async function readBlackboard({ releaseId, config = openxConfig, fetchImpl, read
     if (signal) signal.removeEventListener('abort', onAbort);
   }
   if (needLogin && typeof readViaLogin === 'function' && !(signal && signal.aborted)) {
-    const loginRes = await readViaLogin({ releaseId: id, signal });
+    const loginRes = await readViaLogin({ releaseId: id, signal, acquire, interactive });
     if (!loginRes || !loginRes.ok) return { ok: false, error: (loginRes && loginRes.error) || '内源要求登录' };
     return parseBoardDescription(loginRes.description);
   }

@@ -91,12 +91,12 @@ async function main() {
   async function checkHome(prefix) {
     await click('#btn-home');
     await until('document.getElementById("home-create-session")?.getBoundingClientRect().width > 0', 'home visible');
-    // 「用 API key 开始」卡是异步画出来的：等它出现（最多 15 秒），没出现就只测滚动。
-    await until('[...document.querySelectorAll("#community-setup button")].some(x=>/保存并继续/.test(x.textContent))', 'api key card', 15000).catch(() => {});
+    // 主页工作台（2026-11-27）：「用 API key 开始」大卡挪到账号页，主页只剩「还没连上 AI」提示行里的「保存并继续」。
+    await until('[...document.querySelectorAll("#home-connect-hint button")].some(x=>/保存并继续/.test(x.textContent))', 'api key card', 15000).catch(() => {});
     await sleep(600);
     await shot(prefix + '01-home');
     await noScroll(prefix + 'home', '#empty-state');
-    const save = await cdp.eval(`(()=>{const b=[...document.querySelectorAll('#community-setup button')].find(x=>/保存并继续/.test(x.textContent));if(!b)return 'none';const r=b.getBoundingClientRect();return r.bottom<=innerHeight&&r.top>=0?'in':'out '+Math.round(r.top);})()`);
+    const save = await cdp.eval(`(()=>{const b=[...document.querySelectorAll('#home-connect-hint button')].find(x=>/保存并继续/.test(x.textContent));if(!b)return 'none';const r=b.getBoundingClientRect();return r.bottom<=innerHeight&&r.top>=0?'in':'out '+Math.round(r.top);})()`);
     report.measures[prefix + 'homeSaveButton'] = save;
     if (save !== 'none') assert.equal(save, 'in', '主页「保存并继续」在首屏内');
     report.checks.push(`${prefix || '浅色 '}主页：不滚动，「保存并继续」${save === 'in' ? '在首屏' : '本环境未出现'}`);

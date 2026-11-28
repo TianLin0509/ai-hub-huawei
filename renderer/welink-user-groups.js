@@ -92,7 +92,9 @@ function attachWelinkUserGroups({ document: doc, clipboard, groups = WELINK_USER
 
   function position() {
     if (panel.hidden) return;
-    const rect = (button() || strip).getBoundingClientRect();
+    // 最窄底栏把「用户群」收进「⋯」时按钮是隐藏的（量出来全是 0），改按「⋯」或整条底栏定位
+    let rect = (button() || strip).getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) rect = (doc.getElementById('footer-status-details') || strip).getBoundingClientRect();
     const width = doc.documentElement.clientWidth;
     panel.style.left = `${Math.max(8, Math.min(rect.left, width - panel.offsetWidth - 8))}px`;
     panel.style.bottom = `${Math.max(8, doc.documentElement.clientHeight - rect.top + 6)}px`;

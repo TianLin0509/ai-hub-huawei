@@ -1,4 +1,6 @@
 'use strict';
+// 2026-11-29：本文件测 Pages 之后的老路（by_id 索引 / 列表 / 请求顺序），关掉 Pages 主路；Pages 本身见 unit-20261129-openx-pages-token.test.js。
+if (process.env.AI_HUB_OPENX_PAGES_URL == null) process.env.AI_HUB_OPENX_PAGES_URL = '0';
 // r54：识别组件过旧时，开工前拦下、原地一键更新、更新后自动续跑；装配时才报过旧也走同一条路。
 const test = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs'), path = require('node:path'), os = require('node:os'), crypto = require('node:crypto');

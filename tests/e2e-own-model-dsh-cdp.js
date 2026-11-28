@@ -126,6 +126,12 @@ async function main() {
       catch (error) { if (Date.now() > end) throw error; await sleep(1000); }
     }
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    // 2026-11-27 主页工作台：「连接你的 AI」大卡挪到账号页「连接与安装」页签，先打开它再操作。
+    const openSetup = async () => {
+      await cdp.eval('window.__e2eSetupAsked = 0');
+      await until('(()=>{const s=document.getElementById("community-setup");if(s&&s.getClientRects().length>0)return true;const t=Date.now();if(typeof window.__hubAccountsOpenSetup==="function"&&t-(window.__e2eSetupAsked||0)>2000){window.__e2eSetupAsked=t;window.__hubAccountsOpenSetup();}return false})()', 'accounts setup tab', 40000);
+    };
+    await openSetup();
     await until('!!document.querySelector("#api-gateway-start") && document.querySelector("#api-gateway-start").innerHTML.length > 0', 'welcome gateway block', 40000);
 
     // 1. 首页：用 API key 开始（本机没有 CodeAgent 时直接是表单；有 CodeAgent 时是一行入口，点开）。
@@ -162,7 +168,12 @@ async function main() {
     check('三种会话都切到 API 网关', ['claude', 'codex'].every(k => saved.providers?.[k]?.backend === 'proxy' && saved.providers[k].upstream === 'gateway') && saved.acp?.companyApi?.upstream === 'gateway');
 
     // 2. 新建 DSH 会话：启动中心选 DSH，默认选中网关模型卡。
-    await click('#btn-new');
+    // 连接大卡在账号页：先回主页，用主页「新建会话」开启动中心（和左侧「启动」同一个入口）。
+    // 去过账号页再回主页时，左侧「启动」按钮被主页盖住点不到——基线就有，已报负责人。
+    await click('#btn-home');
+    await until('!!document.getElementById("codeagent-accounts-page")?.hidden !== false && document.getElementById("home-create-session")?.getBoundingClientRect().width > 0', 'back home', 10000);
+    await sleep(500);
+    await click('#home-create-session');
     await until('getComputedStyle(document.getElementById("new-session-menu")).display !== "none"', 'launch center', 20000);
     await until(`document.querySelector('.new-session-option[data-kind="deepseek"]')?.dataset.installed === '1'`, 'dsh detected', 30000);
     await click('.new-session-option[data-kind="deepseek"]');
@@ -212,7 +223,12 @@ async function main() {
       const saved = JSON.parse(fs.readFileSync(path.join(data, 'config.json'), 'utf8'));
       check('DSH 自有接口落盘：地址、模型', saved.acp?.companyApi?.baseURL === gw.origin + '/v1' && saved.acp.companyApi.model === 'qwen3.8-27b');
       await click('#company-api-dialog .company-api-close');
-      await click('#btn-new');
+      // 连接大卡在账号页：先回主页，用主页「新建会话」开启动中心（和左侧「启动」同一个入口）。
+    // 去过账号页再回主页时，左侧「启动」按钮被主页盖住点不到——基线就有，已报负责人。
+    await click('#btn-home');
+    await until('!!document.getElementById("codeagent-accounts-page")?.hidden !== false && document.getElementById("home-create-session")?.getBoundingClientRect().width > 0', 'back home', 10000);
+    await sleep(500);
+    await click('#home-create-session');
       await until('getComputedStyle(document.getElementById("new-session-menu")).display !== "none"', 'launch center 2', 20000);
       await click('.new-session-option[data-kind="deepseek"]');
       await until('document.querySelector("#new-session-model-cards .session-model-card[aria-checked=true]")?.dataset.source === "own"', 'own card preselected', 20000);

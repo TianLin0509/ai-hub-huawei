@@ -51,19 +51,39 @@ function loginBoardEnabled(env = process.env, versions = process.versions) {
 function createOpenxBoardReader({
   env = process.env,
   logger = console,
-  runInEdge = capture.runInEdge,
+  runInEdge = null,
   findEdgeFn = findEdge,
   pageUrl = () => openxSource.downloadPageUrl(),
   apiUrl = openxConfig.api,
   now = Date.now,
+  // 注入了 runInEdge 的测试仍走原来的页面脚本。
+  credential = undefined,
+  fetchImpl = null,
 } = {}) {
   let cooldownUntil = 0;
   let inFlight = null;
+  const edgeRun = runInEdge || capture.runInEdge;
+  const cred = credential !== undefined ? credential : (runInEdge ? null : require('./openx-credential').sharedCredential());
+  const fetchFn = () => fetchImpl || (() => { try { const e = require('electron'); if (e && e.net && typeof e.net.fetch === 'function') return (...a) => e.net.fetch(...a); } catch (_) {} return globalThis.fetch; })();
 
-  return async ({ releaseId, signal = null } = {}) => {
+  async function readWithCredential(releaseId, { acquire = false, interactive = false } = {}) {
+    const r = await cred.fetchJson(fetchFn(), `${apiUrl}by_id?id=${encodeURIComponent(releaseId)}`, { reason: 'board', acquire, interactive });
+    if (!r.ok) return { ok: false, noToken: !!r.noToken, error: r.noToken ? '还没有内源登录口令（别处用到内源时会顺带拿到）' : (r.unauth ? '内源登录口令被拒' : String(r.reason || '读黑板失败')) };
+    if (String((r.data && r.data.version) || '').trim() !== BOARD_RELEASE_NAME) return { ok: false, error: 'version-mismatch' };
+    return { ok: true, description: String(r.data.description || '') };
+  }
+
+  return async ({ releaseId, signal = null, acquire = false, interactive = false } = {}) => {
     if (!loginBoardEnabled(env)) return { ok: false, error: '未启用 Edge 读取黑板' };
     if (signal && signal.aborted) return { ok: false, error: '已取消' };
-    if (now() < cooldownUntil) return { ok: false, error: 'Edge 读取黑板冷却中' };
+    if (now() < cooldownUntil && !interactive) return { ok: false, error: 'Edge 读取黑板冷却中' };
+    if (cred) {
+      if (inFlight) return inFlight;
+      if (!releaseId) return { ok: false, error: '缺少内源黑板配置' };
+      inFlight = readWithCredential(releaseId, { acquire, interactive }).then(res => { if (!res.ok && !res.noToken && !(signal && signal.aborted)) cooldownUntil = now() + FAIL_COOLDOWN_MS; return res; },
+        e => ({ ok: false, error: e && e.message ? e.message : String(e) })).finally(() => { inFlight = null; });
+      return inFlight;
+    }
     if (!findEdgeFn(env)) { cooldownUntil = now() + FAIL_COOLDOWN_MS; return { ok: false, error: '本机没有找到 Edge' }; }
     const url = String(pageUrl() || '');
     let host = '', apiPath = '';
@@ -74,7 +94,7 @@ function createOpenxBoardReader({
     const escaped = host.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     inFlight = (async () => {
       try {
-        const res = await runInEdge({
+        const res = await edgeRun({
           url,
           readyUrl: new RegExp('^https://' + escaped + '/', 'i'),
           script: buildBoardReadScript({ apiPath, releaseId }),

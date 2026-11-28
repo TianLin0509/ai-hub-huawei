@@ -1,7 +1,5 @@
-/* Community first-run panel: same width and surfaces as the two home cards above it. */
+/* 「连接你的 AI」面板：平时停在主页的隐藏停放区，打开「账号」页时挪到账号页里显示（2026-11-27）。 */
 #community-setup { width:100%; box-sizing:border-box; margin:16px 0 0; padding:18px 22px; border:1px solid var(--border-subtle, #d9e0e8); border-radius:8px; text-align:left; color:var(--fg-strong, #1d1d1f); background:var(--surface-raised, #fff); }
-.home-welcome-body { padding-top:20px; padding-bottom:28px; }
-.home-welcome-portal { min-height:150px; }
 .sidebar-quota-provider[data-provider="tokenPlan"] { display:none; }
 #community-setup h2 { font-size:18px; margin:0 0 8px; }
 #community-setup p { font-size:13px; line-height:1.65; margin:8px 0; }

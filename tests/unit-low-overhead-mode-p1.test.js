@@ -385,7 +385,8 @@ test('L6：后台刷新正常不变、开启放慢 4 倍；state.json 节流按�
   assert.ok(Math.abs(out.again - out.fast) < 100, '切到更长间隔不推后');
   const js = read('renderer/renderer.js');
   assert.match(js, /createAdaptiveInterval\(refreshSystemResourceUsage, 5000/);
-  assert.match(js, /createAdaptiveInterval\(refreshHubProxyInfo, 15000/);
+  // 2026-11-27 底栏 B 版：出口检查只为网络状态点的异常提醒服务，基准 60 秒。
+  assert.match(js, /createAdaptiveInterval\(refreshHubProxyInfo, 60000/);
 });
 
 // ---------- 界面：徽章、内存面板、资源与后台 ----------
@@ -396,7 +397,7 @@ test('状态条「省」徽章：只在开启时出现；点击与回车/空格�
   assert.match(badge, /class="strip-low-overhead" role="button" tabindex="0"/);
   assert.match(badge, />省</);
   const js = read('renderer/session-list-renderer.js');
-  assert.match(js, /metric\('内存', memoryPct\) \+ lowBadge \+ diskMetric/);
+  assert.match(js, /metric\('内存', 'memory', memoryPct\) \+ lowBadge \+ diskMetric/);
   assert.match(js, /if \(!!currentBadge !== !!lowBadge\)/);
   const panel = read('renderer/memory-release-panel.js');
   assert.match(panel, /strip\.addEventListener\('keydown', event => \{\s*if \(event\.key !== 'Enter' && event\.key !== ' '\) return;\s*if \(!event\.target\.closest\?\.\('\.strip-low-overhead'\)\) return;/);

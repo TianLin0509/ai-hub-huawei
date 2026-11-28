@@ -111,11 +111,25 @@ function createReceiverAddress({ dataDir, fetchImpl, config = openxConfig(), now
     const norm = v => String(v || '').trim().toLowerCase();
     const isHit = r => r && r.id != null && (norm(r.version) === RELEASE || norm(r.version).startsWith(RELEASE + ' '));
     let hits = [];
+    // 2026-11-29（任务书 A · L1）：先读内源 Pages 全量索引（匿名、和检查更新共用同一份缓存）：里面带着每版的附件，不用再调 by_id。
+    // 读到了就以它为准；没开 Pages、读不到、格式不对就走下面的老路；不在公司网络（离线类错误）直接按连不上处理。
+    const ox = require('./app-update/openx-source');
+    let pagesDetails = null;
+    const pagesUrl = ox.pagesUrlFor(config.projectId, process.env, config);
+    if (pagesUrl) {
+      try {
+        const pg = await ox.loadPages({ fetchImpl, url: pagesUrl, projectId: config.projectId, timeoutMs });
+        hits = pg.records.filter(isHit);
+        pagesDetails = pg.details;
+      } catch (e) {
+        if (ox.isOfflineError(e)) return fallback(false, `内源连不上：${e && e.message ? e.message : e}`);
+      }
+    }
     // R55（索引优先）：配了版本索引就先读索引（by_id 匿名可读、一次全量）；索引读不到或里面没有收件地址版本，再翻列表。
     const envIndex = require('./app-update/openx-source').indexOverrideFromEnv();   // 写 0 = 显式关掉索引
     const indexId = envIndex ?? (Number(config.indexReleaseId) || 0);
     let indexError = '';
-    if (indexId) {
+    if (indexId && !pagesDetails) {
       try { hits = (await require('./app-update/openx-source').loadIndex({ fetchImpl, api: config.api, timeoutMs: Math.max(timeoutMs, listTimeoutMs), indexId })).filter(isHit); }
       catch (e) {
         // 审查 P1-3 ②：离线或超时就按连不上处理，不再向同一个站点翻列表（免得等两遍）。
@@ -127,7 +141,7 @@ function createReceiverAddress({ dataDir, fetchImpl, config = openxConfig(), now
       }
     }
     // 索引读到了就以它为准（全量，发版流水线每次发布后更新），里面没有收件地址版本也不再翻列表。
-    for (let page = 1; page <= MAX_PAGES && !hits.length && !(indexId && !indexError); page++) {
+    for (let page = 1; page <= MAX_PAGES && !pagesDetails && !hits.length && !(indexId && !indexError); page++) {
       let records;
       try {
         const list = await getJson(fetchImpl, `${config.api}by_project_id?projectId=${config.projectId}&currentPage=${page}&pageSize=${PAGE_SIZE}`,
@@ -152,10 +166,9 @@ function createReceiverAddress({ dataDir, fetchImpl, config = openxConfig(), now
     hits = hits.sort((a, b) => (Date.parse(b.releaseTime || '') || 0) - (Date.parse(a.releaseTime || '') || 0)).slice(0, 3);
     for (const rec of hits) {
       try {
-        const detail = await getJson(fetchImpl, `${config.api}by_id?id=${encodeURIComponent(rec.id)}`, timeoutMs);
-        // 审查 P2-4：by_id 回的版本名不是收件地址版本（索引 id 填错）就跳过。
-        if (detail && detail.data && detail.data.version != null && !isHit({ id: rec.id, version: detail.data.version })) continue;
-        const pkgs = detail && detail.data && Array.isArray(detail.data.binaryPackages) ? detail.data.binaryPackages : [];
+        // detailOf 里 by_id 回的版本名和收件地址版本对不上（索引 id 填错）时给空附件，等同原来的跳过（审查 P2-4）。
+        const pkgs = pagesDetails ? (pagesDetails.get(String(rec.id)) || [])
+          : await ox.detailOf({ id: rec.id, version: rec.version }, { fetchImpl, api: config.api, timeoutMs, projectId: config.projectId, login: false });
         const pkg = pkgs.find(p => p && String(p.originalFileName || '').toLowerCase() === FILE && safeFileUrl(p.url, config.fileSite));
         if (!pkg) continue;
         const parsed = await getJson(fetchImpl, safeFileUrl(pkg.url, config.fileSite), timeoutMs);

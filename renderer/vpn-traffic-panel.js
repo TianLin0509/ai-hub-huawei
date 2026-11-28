@@ -121,10 +121,15 @@ function attachVpnTrafficPanel({ document: doc, request, escapeHtml, acknowledge
   doc.body.appendChild(panel);
   let anchor = null; let range = 'today'; let timer = null; let epoch = 0;
 
+  // 锚点看不见（窄窗把它收起、宽度为 0）时改用底栏「⋯」按钮定位，面板不会跑到左上角 (0,0)。
+  const visibleAnchor = el => {
+    if (el && el.isConnected && el.getBoundingClientRect().width > 0) return el;
+    return doc.getElementById('footer-status-details') || el;
+  };
   const position = () => {
     if (!anchor || panel.hidden) return;
-    if (!anchor.isConnected) anchor = strip.querySelector('.strip-route-foreign') || anchor;
-    const rect = anchor.getBoundingClientRect();
+    if (!anchor.isConnected) anchor = strip.querySelector('.strip-net-status') || anchor;
+    const rect = visibleAnchor(anchor).getBoundingClientRect();
     const width = panel.offsetWidth;
     const left = Math.max(8, Math.min(rect.left, doc.documentElement.clientWidth - width - 8));
     panel.style.left = `${left}px`;
@@ -169,7 +174,8 @@ function attachVpnTrafficPanel({ document: doc, request, escapeHtml, acknowledge
 
   // 状态条每次心跳会重建 .strip-network 的内容，所以在稳定的 strip 上委托点击。
   strip.addEventListener('click', event => {
-    const target = event.target.closest?.('.strip-route-foreign');
+    // 状态点显示「需要放行」时点它是放行（renderer.js 接），不开面板。
+    const target = event.target.closest?.('.strip-net-status:not([data-net-pass])');
     if (!target) return;
     event.preventDefault();
     if (!panel.hidden) close(); else open(target);
@@ -193,13 +199,13 @@ function attachVpnTrafficPanel({ document: doc, request, escapeHtml, acknowledge
 
   doc.addEventListener('pointerdown', event => {
     if (panel.hidden) return;
-    if (panel.contains(event.target) || event.target.closest?.('.strip-route-foreign')) return;
+    if (panel.contains(event.target) || event.target.closest?.('.strip-net-status')) return;
     close();
   }, true);
   doc.addEventListener('keydown', event => { if (event.key === 'Escape' && !panel.hidden) close(); });
   doc.defaultView.addEventListener('resize', position);
 
-  return { open: () => { const t = strip.querySelector('.strip-route-foreign'); if (t) open(t); }, close };
+  return { open: () => { const t = strip.querySelector('.strip-net-status') || doc.getElementById('footer-status-details'); if (t) open(t); }, close };
 }
 
 module.exports = { attachVpnTrafficPanel, renderPanelBody, formatBytes, appLabel };

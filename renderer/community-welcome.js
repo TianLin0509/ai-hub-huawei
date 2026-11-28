@@ -13,9 +13,11 @@
       const controls = document.getElementById('controls-layer');
       if (controls) controls.before(link); else document.head.append(link);
     }
-    // Sits under the two "new session / new group" cards on the home page.
-    // tests/unit-community-export.test.js checks this anchor exists in the exported page.
-    const host = document.querySelector('.home-welcome-body');
+    // 2026-11-27 主页工作台：这块不再摆在主页上。平时停在主页的隐藏停放区（#home-setup-park），
+    // 打开「账号」页时由账号页挪进去显示（window.__hubSetupDock）；没有账号页的发行版就留在主页。
+    // tests/unit-community-export.test.js checks the .home-welcome-body anchor exists in the exported page.
+    const park = document.getElementById('home-setup-park');
+    const host = park || document.querySelector('.home-welcome-body');
     if (!host || document.getElementById('community-setup')) return;
     const section = document.createElement('section');
     section.id = 'community-setup';
@@ -27,14 +29,25 @@
       + '<div id="community-providers" role="status">正在检查安装情况…</div>'
       + '<div class="community-setup-actions"><button id="community-accounts" type="button">登录 / 检查账号</button>'
       + '<button id="community-refresh" type="button">重新检测</button>'
-      + '<button id="community-guide" type="button">安装说明</button>'
-      // 「问问 Hub」的文字入口（2026-11-19 负责人：新同事从首页也能发现；点击由 renderer/help-ask-ui.js 统一接管 [data-help-ask]）
-      + '<a href="#" id="community-help-ask" class="community-help-ask" data-help-ask title="照使用说明书回答功能在哪、设置怎么改">有问题？问问 Hub</a></div>'
-      + '<p id="community-advisory" class="community-setup-note" hidden></p>'
-      + (require('../core/distribution').target === 'company'
-        ? '<p id="community-thanks" class="community-setup-note">🎉 5.6 正式版 · 感谢各位先锋测试官的共创：你们提的每一条反馈，都变成了今天的开箱即用。</p>'
-        : '');
+      + '<button id="community-guide" type="button">安装说明</button></div>'
+      // 「问问 Hub」底栏常驻，这里不再重复；5.6 致谢挪到「更新日志」（renderer/whats-new.js）。
+      + '<div id="community-advisory" class="community-setup-note" hidden></div>';
     host.append(section);
+    // 公司版的账号页（CodeAgent 号池）总在；其余发行版看 accounts 开关（和 edition-trim.js 一致）。
+    const accountsPage = require('../core/distribution').featureEnabled('accounts') || require('../core/distribution').target === 'company';
+    if (park && !accountsPage) park.hidden = false;
+    // 账号页每次重画前先 park()，画完 attach(容器, 插在谁前面)：挪动的是同一个节点，按钮、输入中的内容都保留。
+    window.__hubSetupDock = {
+      attach(container, before = null) {
+        if (!container) return false;
+        if (before && before.parentNode === container) { if (section.nextSibling !== before || section.parentNode !== container) container.insertBefore(section, before); }
+        else if (section.parentNode !== container) container.append(section);
+        return true;
+      },
+      park() { if (park && section.parentNode !== park) park.append(section); },
+      element: section,
+    };
+    if (typeof window.dispatchEvent === 'function' && typeof Event === 'function') window.dispatchEvent(new Event('hub-setup-dock-ready'));
     section.querySelector('#community-accounts').onclick = () => document.getElementById('btn-rail-accounts')?.click();
     // 没有账号页的发行版（公司纯净版）不显示这个按钮。
     if (!require('../core/distribution').featureEnabled('accounts')) section.querySelector('#community-accounts').remove();
@@ -80,7 +93,18 @@
           target.append(item);
         }
         const notes = Array.isArray(result.advisories) ? result.advisories : [];
+        const details = Array.isArray(result.advisoryDetails) ? result.advisoryDetails : [];
         advisory.textContent = notes.join(' ');
+        if (notes.length && details.length) {
+          // 脚本名、策略值、INSTALL.md 这类字眼收进「详情」，正文只讲人话。
+          const more = document.createElement('details');
+          const summary = document.createElement('summary');
+          summary.textContent = '详情';
+          const body = document.createElement('p');
+          body.textContent = details.join(' ');
+          more.append(summary, body);
+          advisory.append(' ', more);
+        }
         advisory.hidden = !notes.length;
       } catch (error) { target.textContent = '检测失败：' + error.message; }
       finally { button.disabled = false; }

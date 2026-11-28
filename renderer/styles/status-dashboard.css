@@ -66,28 +66,8 @@
 :root body #hub-system-footer #sidebar-strip .strip-network {
   align-items:center; justify-content:flex-start; gap:12px; border:0;
 }
-:root body #hub-system-footer #sidebar-strip .strip-route-row {
-  gap:4px; height:24px; border-radius:5px; font-size:11px;
-}
-:root body #hub-system-footer #sidebar-strip .strip-route-foreign {
-  padding:0 3px; min-height:24px;
-}
-:root body #hub-system-footer #sidebar-strip .strip-route-foreign:hover {
-  background:var(--surface-hover);
-}
-:root body #hub-system-footer #sidebar-strip .strip-route-dot {
-  flex-basis:6px; height:6px;
-}
-:root body #hub-system-footer #sidebar-strip .strip-delay {
-  margin-left:2px; padding:0; color:var(--fg-muted); font-size:11px; font-weight:500;
-}
-:root body #hub-system-footer #sidebar-strip .strip-delay[data-state='timeout'] { color:var(--status-warning); }
-:root body #hub-system-footer #sidebar-strip .strip-delay small { margin-left:1px; font-size:9px; }
 #hub-system-footer :is(#rail-usage,#rail-codeagent-quota) .sidebar-quota-metric[hidden] { display:none; }
 #hub-system-footer :is(#rail-usage,#rail-codeagent-quota) .sidebar-quota-period:empty { display:none; }
-:root body #hub-system-footer #sidebar-strip .strip-transfer {
-  margin-left:auto; gap:8px; font-size:11px;
-}
 @media(max-width:1100px) {
   :root body #hub-system-footer { gap:8px; padding-inline:8px; }
   :root body #hub-system-footer :is(#rail-usage,#rail-codeagent-quota) { padding-inline:8px; }
@@ -125,9 +105,6 @@
 #hub-system-footer :is(#rail-usage,#rail-codeagent-quota) .rail-usage-button { display:none; }
 #hub-system-footer :is(#rail-usage,#rail-codeagent-quota) .sidebar-quota-claude { padding-right:0; border-bottom:0; }
 :root body #hub-system-footer:not([data-density='full']) #sidebar-strip :is(.strip-resources,.strip-network) { gap:6px; }
-:root body #hub-system-footer:not([data-density='full']) #sidebar-strip :is(.strip-transfer,.strip-route-domestic) { display:none; }
-:root body #hub-system-footer[data-density='minimal'] #sidebar-strip :is(.strip-location,.strip-gpu,.strip-disk:not(.strip-resource-high)) { display:none; }
-:root body #hub-system-footer #sidebar-strip .strip-delay { flex:none; white-space:nowrap; }
 #footer-status-popover { position:fixed; z-index:2200; bottom:42px; right:8px; width:400px; max-width:calc(100vw - 16px); max-height:calc(100vh - 100px); box-sizing:border-box; overflow-y:auto; border:1px solid var(--border-mid); border-radius:10px; padding:14px; background:var(--surface-overlay); color:var(--fg-default); box-shadow:0 8px 26px rgba(20,35,55,.12); font:12px/1.7 var(--font-sans); }
 #footer-status-popover[hidden] { display:none; }
 #footer-status-popover > strong { display:block; margin-bottom:8px; }

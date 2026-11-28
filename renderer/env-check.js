@@ -444,27 +444,26 @@
     let seen = '';
     try { seen = localStorage.getItem(HINT_KEY) || ''; } catch { seen = ''; }
     if (!current || (!refresh && seen === current)) return;
-    // 首页新同事引导在时不再出这条（体检入口在引导第一步里，renderer/first-steps.js）。
-    if (window.__firstSteps?.active?.()) return;
+    // 主页工作台（2026-11-27）：只有准备结果里真有没完成的项才在主页出一行；「第一次使用 / 刚升级完：可以先体检一下」
+    // 和「准备完成」不再上主页，体检入口在设置菜单「功能体检与组件中心」和账号页「连接与安装」里。
     const existing = document.getElementById('env-check-hint');
+    if (!pending) { existing?.remove(); return; }
     if (existing && !refresh) return;
     existing?.remove();
-    const host = document.querySelector('.home-welcome-body');
+    const host = document.getElementById('home-notices') || document.querySelector('.home-welcome-body');
     if (!host) return;
     injectStyle();
     try { localStorage.setItem(HINT_KEY, current); } catch { /* 存不下就只这一次 */ }
     const hint = document.createElement('div');
     hint.className = 'ec-hint'; hint.id = 'env-check-hint'; hint.setAttribute('role', 'note');
-    const text = pending === null ? `${seen ? '刚升级完' : '第一次使用'}：可以先体检一下，看看要用的工具都装好没有。`
-      : pending ? `还有 ${pending} 项准备未完成，点此查看；其他已就绪功能可以先用。`
-        : '准备完成，可以点『新建普通会话』开始；以后遇到问题，可到设置里做功能体检。';
+    const text = `体检发现 ${pending} 项准备未完成，点此查看；其他已就绪功能可以先用。`;
     hint.innerHTML = `<span class="ec-hint-text">${text}</span>`
-      + `<button type="button" class="ec-hint-go" data-ec-hint="go">${pending !== null ? '查看准备结果' : '点此体检'} ›</button><button type="button" class="ec-hint-close" data-ec-hint="close" aria-label="关闭提示" title="关闭">×</button>`;
+      + `<button type="button" class="ec-hint-go" data-ec-hint="go">查看准备结果 ›</button><button type="button" class="ec-hint-close" data-ec-hint="close" aria-label="关闭提示" title="关闭">×</button>`;
     hint.addEventListener('click', event => {
       const act = event.target.closest('[data-ec-hint]')?.dataset.ecHint;
       if (!act) return;
       hint.remove();
-      if (act === 'go' && !(pending !== null && window.__firstRunPrep?.openSaved?.())) void open();
+      if (act === 'go' && !window.__firstRunPrep?.openSaved?.()) void open();
     });
     host.prepend(hint);
   }

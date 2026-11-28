@@ -105,6 +105,12 @@
   const esc = s => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   const mb = n => n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round((n || 0) / 1024))} KB`;
   const eta = s => s == null ? '' : s >= 60 ? `剩余约 ${Math.ceil(s / 60)} 分钟` : `剩余约 ${Math.max(1, s)} 秒`;
+  function manualPackageVisible(s) {
+    if (!s?.manualPackage || ['downloading', 'ready', 'applying'].includes(s.phase)) return false;
+    if (s.phase !== 'available') return true;
+    try { return s.manualPackage.kind === 'incremental' && require('../core/app-update/manifest').compareVersions(s.manualPackage.version, s.latest?.version) > 0; }
+    catch (_) { return false; }
+  }
 
   // 手动下载完整包（O④ / r27）：在浏览器里打开公司内源上的安装包。版本清单读不到时用主进程在内源上找到的最近完整安装包（state.fullPackage）。
   function manualDownload() {
@@ -119,6 +125,10 @@
       const u = new URL(String(cfg.projectPage || '')), site = new URL(String(cfg.fileSite || '')).hostname;
       return u.protocol === 'https:' && (u.hostname === site || u.hostname.endsWith('.' + site)) ? u.href : '';
     } catch { return ''; }
+  }
+  function manualPackagePageUrl() {
+    const page = projectPageUrl();
+    return page ? page.replace(/\/$/, '') + '/download' : '';
   }
   // 主进程只放白名单域名内的 https 地址；这里再确认一次是 https。
   function fullPackageUrl() { const u = String(state?.fullPackage?.url || ''); return u.toLowerCase().startsWith('https://') ? u : ''; }
@@ -209,9 +219,11 @@
       return;
     }
     const s = state, latest = s.latest, plan = s.plan;
+    const showManual = manualPackageVisible(s);
+    const shownLatest = showManual ? s.manualPackage : latest;
     const versions = `<div class="au-versions"><div class="au-ver"><small>当前版本</small><b>v${esc(s.current)}</b></div>`
-      + (latest && plan && plan.kind !== 'none' ? `<span class="au-arrow">→</span><div class="au-ver"><small>新版本</small><b>v${esc(latest.version)}</b></div>`
-        + `<div class="au-plan"><b>${plan.kind === 'incremental' ? '程序更新（不含运行库）' : '完整安装包'} · ${mb(plan.bytes)}</b>${esc(plan.reason)}</div>` : '')
+      + (shownLatest && (showManual || (plan && plan.kind !== 'none')) ? `<span class="au-arrow">→</span><div class="au-ver"><small>新版本</small><b>v${esc(shownLatest.version)}</b></div>`
+        + (!showManual ? `<div class="au-plan"><b>${plan.kind === 'incremental' ? '程序更新（不含运行库）' : '完整安装包'} · ${mb(plan.bytes)}</b>${esc(plan.reason)}</div>` : '') : '')
       + '</div>';
     let body = versions, foot = '';
     const quietBox = s.quietFeature ? `<label class="au-quiet"><input type="checkbox" data-au="quiet"${s.quietEnabled === false ? '' : ' checked'}> 自动更新：小版本在后台下好；下好的更新在关闭 Hub 时换上，下次打开生效，不打断工作</label>` : '';
@@ -261,11 +273,9 @@
       foot = '<button class="au-btn" data-au="close">好的</button>';
     } else if (s.phase === 'error' && s.errorKind === 'auth') {
       // R55（2026-11-27）：内源连得上，但版本查询接口要求登录——不是网络问题、重试也没用，不标红；
-      // 给「打开内源项目页」（浏览器里已登录 W3 就能手动下载），Hub 会定时再查，接口恢复或读到版本索引后自动好。
-      const manualU = manualDownload();
-      body += `<div class="au-msg warn" data-au-auth>${esc(s.error)}</div>${fullPackageLine()}`;
-      foot = `${manualU ? `<button class="au-btn" data-au="manual">${esc(manualU.label)}</button>` : ''}<button class="au-btn" data-au="close">关闭</button>`
-        + (projectPageUrl() ? '<button class="au-btn primary" data-au="project-page">打开内源项目页</button>' : '');
+      // 操作统一放到下面手动包说明对应的底栏按钮，原因区不再列登录或下载步骤。
+      body += '<div class="au-msg warn" data-au-auth>公司内源的版本查询要求登录，Hub 暂时查不到新版本。</div>';
+      foot = '<button class="au-btn" data-au="close">关闭</button>';
     } else if (s.phase === 'error' && s.errorKind === 'slow') {
       // R44：在公司网络但内源太慢——一句话说明，「重试」就放在这句话旁边；底部不再重复一个高亮的「重试」。
       const manualS = manualDownload();
@@ -288,6 +298,25 @@
       body += '<div class="au-msg info">点「检查更新」查询最新版本。</div>';
       foot = '<button class="au-btn" data-au="close">关闭</button><button class="au-btn primary" data-au="retry">检查更新</button>';
     }
+    if (!['downloading', 'ready', 'applying'].includes(s.phase)) {
+      if (showManual) {
+        const m = s.manualPackage;
+        body = versions + `<div class="au-msg ok" data-au-manual-package>已认出 v${esc(m.version)} 更新包（签名已核对）</div>`;
+        if (m.kind === 'full') {
+          body += '<div class="au-msg info">这一版要装完整安装包</div>';
+          foot = '<button class="au-btn" data-au="close">稍后</button><button class="au-btn primary" data-au="manual-page">去内源下载</button>';
+        } else foot = '<button class="au-btn" data-au="close">稍后</button><button class="au-btn primary" data-au="manual-install">安装并重启</button>';
+      } else if (s.phase === 'error' || s.pending || s.silentFailure) {
+        body += '<div class="au-msg info" data-au-manual-help>自动更新暂时不通。点「去内源下载」，在浏览器里选择「手动更新包：自动更新不通时下载，Hub 自动认出并安装」那一项，下载完 Hub 会自己认出来。</div>';
+        if (s.phase === 'error' && s.errorKind === 'auth') {
+          foot = '<button class="au-btn" data-au="close">关闭</button><button class="au-btn primary" data-au="manual-page">去内源下载</button>';
+        } else {
+          // 普通错误继续用原来的重试/完整包操作；手动下载只作为说明旁的备选入口。
+          body += '<button class="au-btn" data-au="manual-page">去内源下载</button>';
+        }
+      }
+    }
+    if (s.manualError) body += `<div class="au-msg bad" data-au-manual-error>${esc(s.manualError)}</div>`;
     if (manualError) body += `<div class="au-msg bad" data-au-manual-error>${esc(manualError)}</div>`;
     dialog.innerHTML = `<div class="au-head"><img src="../claude-wx.ico" alt=""><div class="au-title"><strong>软件更新</strong><span>${esc(subtitle)}</span></div>`
       + '<button class="au-close" data-au="close" aria-label="关闭">×</button></div>'
@@ -308,9 +337,20 @@
   }
 
   async function onClick(event) {
-    const action = event.target.closest('[data-au]')?.dataset.au;
+    let action = event.target.closest('[data-au]')?.dataset.au;
     if (!action) return;
     try {
+      if (action === 'manual-page') {
+        const url = manualPackagePageUrl();
+        if (url) { await ipcRenderer.invoke('app-update:watch-manual'); await shell.openExternal(url); }
+        return;
+      }
+      if (action === 'manual-install') {
+        const next = await ipcRenderer.invoke('app-update:prepare-manual');
+        if (next?.phase) update(next);
+        if (next?.phase !== 'ready') return;
+        action = 'apply';
+      }
       if (action === 'quiet') { await ipcRenderer.invoke('app-update:set-quiet', event.target.checked); return; }
       if (action === 'openx-record') { await ipcRenderer.invoke('app-update:set-openx-record', event.target.checked); return; }
       if (action === 'notes-more' || action === 'notes-less') { notesOpenFor = action === 'notes-more' ? String(state?.latest?.version || '') : ''; render(); return; }
@@ -519,10 +559,17 @@
 
   // 点了「立即重启」但 Hub 没退出、这次没升级（r43）：把更新窗口重新打开，说清原因，「立即重启」还在，不用重新下载。
   let cancelSeen = '';
+  let manualPrompted = '';
   const update = next => {
     state = next; render(); renderPill(); renderBadge(); renderUnread(); renderReadyLine(); maybePromptOnce();
+    // 底栏新版提示（session-list-renderer.js 的 renderSidebarStrip）跟着重画。
+    try { document.dispatchEvent(new CustomEvent('hub:app-update-state')); } catch {}
     const c = state && state.phase === 'ready' && state.applyCancelled;
     if (c && c.at !== cancelSeen) { cancelSeen = c.at; openDialog(); }
+    const manualVersion = state?.manualPackage?.version;
+    if (manualVersion && manualVersion !== manualPrompted && manualPackageVisible(state)) {
+      manualPrompted = manualVersion; openDialog();
+    }
   };
   ipcRenderer.on('app-update:state', (_e, next) => update(next));
   let refreshTimer = null;
@@ -573,5 +620,9 @@
     document.body.appendChild(el);
     setTimeout(() => el.remove(), 30000);
   }
-  window.__appUpdate = { open: openDialog, state: () => state };
+  // notice：底栏新版提示用，和红点同一套提醒规则（静默送达的小版本不提示，已就绪照常提示）。
+  const notice = () => { const version = noticeVersion(); return version ? { version, phase: state.phase } : null; };
+  // 底栏点新版提示：算看过（清红点），打开更新窗口。
+  const openFromFooter = () => { const v = pendingVersion(); if (v) { writeKey(SEEN_KEY, v); renderUnread(); } openDialog(); };
+  window.__appUpdate = { open: openDialog, openFromFooter, state: () => state, notice };
 })();

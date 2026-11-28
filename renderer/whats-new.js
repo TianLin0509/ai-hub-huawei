@@ -69,6 +69,13 @@
       + `<ul>${entry.notes.map(note => `<li>${esc(note)}</li>`).join('')}</ul></section>`;
   }
 
+  // 5.6 正式版致谢（2026-11-27 从主页挪到这里）：只在公司版的更新日志顶上留一行。
+  function thanksHtml() {
+    return distribution.target === 'company'
+      ? '<p class="wn-thanks" id="whats-new-thanks">🎉 5.6 正式版 · 感谢各位先锋测试官的共创：你们提的每一条反馈，都变成了今天的开箱即用。</p>'
+      : '';
+  }
+
   function openDialog() {
     injectStyle();
     const isNew = new Set(unread.map(e => e.version));
@@ -85,7 +92,7 @@
     dialog.innerHTML = '<div class="au-head"><div class="au-title"><strong>更新日志</strong>'
       + `<span>当前 v${esc(current)}${isNew.size ? ` · 这次升级带来 ${isNew.size} 个版本的改动` : ''}</span></div>`
       + '<button type="button" class="au-close" data-wn="close" aria-label="关闭">×</button></div>'
-      + `<div class="au-body wn-body">${body}</div>`
+      + `<div class="au-body wn-body">${thanksHtml()}${body}</div>`
       + '<div class="au-foot"><button type="button" class="au-btn primary" data-wn="close">知道了</button></div>';
     if (!dialog.open) dialog.showModal();
   }
@@ -114,7 +121,7 @@
 
   function showBanner() {
     if (banner || !unread.length) return;
-    const host = document.querySelector('.home-welcome-body');
+    const host = document.getElementById('home-notices') || document.querySelector('.home-welcome-body');
     if (!host) return;
     injectStyle();
     banner = document.createElement('button');

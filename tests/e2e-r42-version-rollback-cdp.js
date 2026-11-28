@@ -1,4 +1,6 @@
 'use strict';
+// 2026-11-29：本测试用本机假内源走 by_id 老路，关掉 Pages 主路。
+if (process.env.AI_HUB_OPENX_PAGES_URL == null) process.env.AI_HUB_OPENX_PAGES_URL = '0';
 // R42「版本与回退」隔离截图自查：后台隐藏窗口起隔离 Hub，1440 宽下打开设置菜单 →「🕘 版本与回退」，
 // 跑在模拟内源（tests/helpers/openx-release-mock.js）上算出，再注入界面的 app-update:list-versions；不下载、不碰外网。
 //   node tests/e2e-r42-version-rollback-cdp.js <截图目录>

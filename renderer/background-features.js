@@ -3,7 +3,7 @@
 // 开关状态来自主进程 optional-features:list（renderer/optional-features.js 的 window.__optionalFeatures 缓存），
 // 模式总开关走 low-overhead:set；占用走 resource-usage:snapshot，只在本页显示着时每 20 秒取一次，离开就停。
 // 说明文字（用途、开销）收进每行名称旁的 ⓘ，不常驻占版面。
-// 另管两处入口：底栏「网速 关 / GPU 关」点一下到这页；老用户升级后右下角提示一次「可以开启低开销模式」。
+// 另管一处入口：老用户升级后右下角提示一次「可以开启低开销模式」（底栏不再有网速、GPU 读数，原「网速 关 / GPU 关」入口随之去掉）。
 
 const CSS = /* i18n-ignore：样式表 */ `
 #cfg-background-section .bg-head { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 14px; padding: 8px 14px; border: 1px solid var(--border-subtle, #e4e6ec); border-radius: 10px; background: var(--surface, #fff); }
@@ -186,17 +186,6 @@ function mountBackgroundFeatures({ document, window, ipcRenderer, openConfigModa
     render();
     if (flashId) window.setTimeout(() => { flashId = ''; render(); }, 1600);
   }
-
-  // 底栏「网速 关 / GPU 关」：点一下（或回车）到本页并标出那一行。
-  const fromStrip = event => {
-    const el = event.target.closest?.('[data-open-resources]');
-    if (!el) return;
-    if (event.type === 'keydown' && event.key !== 'Enter' && event.key !== ' ') return;
-    event.preventDefault(); event.stopPropagation();
-    void open(el.dataset.openResources);
-  };
-  document.addEventListener('click', fromStrip, true);
-  document.addEventListener('keydown', fromStrip, true);
 
   // 老用户升级后提示一次（不改任何开关）：「去看看」打开本页，两个按钮都算看过、不再提示。
   async function maybeHint() {

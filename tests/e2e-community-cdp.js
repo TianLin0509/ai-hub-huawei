@@ -78,6 +78,11 @@ async function main() {
     hub = await launchIsolatedHub({ dataDir: data, port: await freePort(), label: 'community', extraEnv: env,
       ...(packaged ? { executablePath: customExecutable || path.resolve('dist/win-unpacked/AI Hub Community.exe') } : {}) });
     cdp = await connectFirstPage(hub);
+    // 2026-11-27 主页工作台：「连接你的 AI」大卡挪到账号页「连接与安装」页签，先打开它再操作。
+    const openSetup = async () => {
+      await cdp.eval('window.__e2eSetupAsked = 0');
+      await until('(()=>{const s=document.getElementById("community-setup");if(s&&s.getClientRects().length>0)return true;const t=Date.now();if(typeof window.__hubAccountsOpenSetup==="function"&&t-(window.__e2eSetupAsked||0)>2000){window.__e2eSetupAsked=t;window.__hubAccountsOpenSetup();}return false})()', 'accounts setup tab', 40000);
+    };
     const marker = JSON.parse(fs.readFileSync(path.resolve('community-edition.json'), 'utf8'));
     // 只保留部分 AI 的发行版（公司纯净版只留 CodeAgent）：首页只检测这些，会话流程改走下面的裁剪检查。
     const kinds = Array.isArray(marker.kinds) && marker.kinds.length ? marker.kinds : null;
@@ -94,7 +99,9 @@ async function main() {
     assert.equal(await cdp.eval('document.querySelectorAll("#btn-research,#btn-study,#study-panel,[data-action=sync-chatgpt],[data-action=sync-company],[data-kind=chatgpt]").length'), 0);
     assert.equal(await cdp.eval('document.querySelectorAll(".community-provider[data-installed=\\"1\\"]").length'), 0);
     report.checks.push(`Clean machine: ${providerCount} providers reported as not installed; no private entry points on the page`);
+    await openSetup();
     await shot('01-first-run');
+    await click('#btn-home');
 
     const settingsPath = path.join(home, '.claude', 'settings.json');
     await until(`(()=>{try{return require('fs').readFileSync(${JSON.stringify(settingsPath)},'utf8').includes('session-hub-hook.ps1');}catch{return false;}})()`, 'hooks deployed to the fake home');
@@ -168,8 +175,10 @@ async function main() {
     fs.mkdirSync(fakeBin, { recursive: true });
     fs.copyFileSync(path.resolve('tests/fixtures/fake-claude.ps1'), path.join(fakeBin, 'fake-claude.ps1'));
     fs.writeFileSync(path.join(fakeBin, 'claude.cmd'), '@echo off\r\npowershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%~dp0fake-claude.ps1" %*\r\n');
+    await openSetup();
     await click('#community-refresh');
     await until('document.querySelector(\'.community-provider[data-provider="claude"]\')?.dataset.installed === "1"', 'Claude detected');
+    await click('#btn-home');
 
     await click('#home-create-session');
     await until('document.querySelector("#new-session-submit")?.getBoundingClientRect().width > 0', 'new session form again');

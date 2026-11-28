@@ -262,10 +262,43 @@
 :root[data-hw-shell] body #app-toolbar .touch-tools { background: var(--hw-surface); border-radius: var(--hw-r-pill); box-shadow: var(--hw-e1); padding: 2px 4px; }
 :root[data-hw-shell] body #app-toolbar .touch-tools button { border-radius: var(--hw-r-pill); color: var(--hw-text-2); }
 :root[data-hw-shell] body #app-toolbar .touch-tools button:hover { background: var(--hw-surface-2); color: var(--hw-text-1); }
-:root[data-hw-shell] body #app-toolbar #btn-session-immersive { border: 0; border-radius: var(--hw-r-pill); background: transparent; color: var(--hw-text-2); font-size: var(--hw-fs-13); }
+:root[data-hw-shell] body #app-toolbar #btn-session-immersive { border: 0; background: transparent; color: var(--hw-text-2); }
 :root[data-hw-shell] body #app-toolbar #btn-session-immersive:hover { background: var(--hw-surface); color: var(--hw-text-1); }
 :root[data-hw-shell] body #app-toolbar .terminal-crumb { color: var(--hw-text-1); font-family: var(--hw-font); }
 
 /* ---------- 状态栏：说明字号、三级灰字，数字用数字字体 ---------- */
 :root[data-hw-shell] body #hub-system-footer { background: var(--hw-bg) !important; border-top: 0 !important; box-shadow: none !important; color: var(--hw-text-3); font: var(--hw-fs-12)/18px var(--hw-font); }
 :root[data-hw-shell] body #hub-system-footer :is(b, strong, .strip-value, .strip-ip) { color: var(--hw-text-2); font-family: var(--hw-font-num); }
+
+/* 左栏 Beta 入口归拢（2026-11-28，renderer/rail-beta-group.js）：带 Beta 的入口连成一组，
+   外面一圈淡蓝框、框顶一个「Beta」，入口自己的 Beta 角标隐藏。用内阴影画框，不改按钮尺寸。 */
+#scene-rail { --rail-beta-line: color-mix(in srgb, var(--hw-brand, var(--accent-blue)) 50%, transparent); }
+#scene-rail .rail-beta-label { margin: 6px 4px 0; padding: 1px 0 0; border: 1px solid var(--rail-beta-line); border-bottom: 0; border-radius: 8px 8px 0 0;
+  color: var(--hw-brand, var(--accent-blue)); font: 600 9px/13px "Segoe UI", sans-serif; letter-spacing: .3px; text-align: center; user-select: none; }
+:root body #app-body #scene-rail .rail-navigation > .btn-shell-nav.rail-beta-member { margin-left: 4px; margin-right: 4px; width: auto;
+  box-shadow: inset 1px 0 0 var(--rail-beta-line), inset -1px 0 0 var(--rail-beta-line); border-radius: 0; }
+:root body #app-body #scene-rail .rail-navigation > .btn-shell-nav.rail-beta-member.rail-beta-last {
+  box-shadow: inset 1px 0 0 var(--rail-beta-line), inset -1px 0 0 var(--rail-beta-line), inset 0 -1px 0 var(--rail-beta-line); border-radius: 0 0 8px 8px; padding-bottom: 3px; }
+:root body #app-body #scene-rail .rail-beta-member > .rail-beta { display: none; }
+#scene-rail.rail-editing .rail-beta-label { display: none; }
+
+/* 标题栏极简（2026-11-28 产品负责人）：只留居中的「logo + 产品名 + 版本号」。
+   - 「内测先锋版」标签平时不显示，查到新版本时才以「有新版本 vX」出现（点它打开更新窗），PID 不显示；
+   - 功能导航开关去掉：左栏自带图钉收起、贴左边缘悬停可唤出；会话栏展开按钮只在会话栏折叠时出现（Ctrl+B 照旧）；
+   - 主页等整页视图不显示面包屑和「⋯」（那里没有会话可操作）；会话视图照旧显示会话名与「⋯」（导出、缩放、显示预设）。 */
+.hub-brand-logo { display: none; }
+:root[data-hw-shell] body #hub-identity .hub-brand-logo { display: block; width: 20px; height: 20px; border-radius: 4px; flex: none; }
+:root[data-hw-shell] body #app-toolbar { position: relative; }
+:root[data-hw-shell] body #app-toolbar #hub-identity { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); flex: none; gap: 8px; margin: 0; }
+:root[data-hw-shell] body #hub-edition-badge:not(.has-update),
+:root[data-hw-shell] body #hub-pid,
+:root[data-hw-shell] body #app-toolbar #btn-toggle-navigation,
+:root[data-hw-shell] body #app-container:not(.sidebar-collapsed) #app-toolbar #btn-expand-sidebar,
+:root[data-hw-shell] body #app-toolbar #toolbar-crumb[data-mode="view"],
+:root[data-hw-shell] body #app-toolbar:has(#toolbar-crumb[data-mode="view"]) #toolbar-more-wrap { display: none !important; }
+:root[data-hw-shell] body #app-toolbar #toolbar-crumb:not([data-mode="view"]) { max-width: calc(50% - 160px); overflow: hidden; }
+/* 标题居中后不再占流式空间：会话动作区靠右排；窗口太窄放不下时会话视图里先让出居中标题。 */
+:root[data-hw-shell] body #app-toolbar #toolbar-actions { margin-left: auto; }
+@media (max-width: 1279px) {
+  :root[data-hw-shell] body #app-toolbar:has(#toolbar-crumb:not([data-mode="view"])) #hub-identity { display: none; }
+}

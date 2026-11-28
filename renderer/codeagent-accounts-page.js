@@ -27,7 +27,11 @@ function createCodeagentAccountsPage({ document, window = document.defaultView, 
     next.innerHTML = renderAccounts(pool, { ...state, installed: setup.current?.installed,
       tokenFor: account => require('./codeagent-quota-panel-view').tokenMetric({ usage: globalThis.codeagentQuotaBar?.usageFor?.(account.id), defaultModel: account.defaultModel }) });
     const main = page.querySelector('.caa-main'), content = next.content.querySelector('.caa-main');
+    // 「连接与安装」页签（2026-11-27 从主页挪来）：重画前先把那块停回主页的停放区，画完再挪回来，节点和输入都不丢。
+    const dock = window.__hubSetupDock;
+    dock?.park?.();
     if (state.view === 'token') content.innerHTML = tokenViewHtml();
+    if (state.view === 'setup') content.innerHTML = setupViewHtml();
     if (main) {
       const scroll = main.scrollTop;
       main.innerHTML = content.innerHTML;
@@ -59,10 +63,14 @@ function createCodeagentAccountsPage({ document, window = document.defaultView, 
     // 号池内网共享卡片（renderer/lan-pool-settings.js）：主机看同事用量，同事看共享号额度。
     if (state.view === 'accounts') window.__lanPoolMountAccount?.(page.querySelector('.caa-page'));
     page.querySelector('.caa-page-head')?.insertAdjacentHTML('afterend', viewTabsHtml());
+    if (state.view === 'setup') dock?.attach?.(page.querySelector('[data-ca-setup-slot]'));
+  }
+  function setupViewHtml() {
+    return '<div class="caa-page"><header class="caa-page-head"><div><h1 class="caa-page-title">账号</h1><p class="caa-page-sub">看这台电脑装了哪些 AI 工具、接入部门 API key；新同事的三步上手也在这里。</p></div></header><div class="caa-setup-slot" data-ca-setup-slot></div></div>';
   }
   function viewTabsHtml() {
     const tab = (view, label) => `<button type="button" role="tab" data-ca="view" data-view="${view}" aria-selected="${state.view === view}">${label}</button>`;
-    return `<div class="caa-view-tabs" role="tablist" aria-label="账号页内容">${tab('accounts', '账号')}${tab('token', 'Token 开销')}</div>`;
+    return `<div class="caa-view-tabs" role="tablist" aria-label="账号页内容">${tab('accounts', '账号')}${tab('token', 'Token 开销')}${window.__hubSetupDock ? tab('setup', '连接与安装') : ''}</div>`;
   }
   function accountName(provider, id) {
     if (provider !== 'codeagent') return id === 'default' ? '默认账号' : id;
@@ -150,7 +158,7 @@ function createCodeagentAccountsPage({ document, window = document.defaultView, 
   async function act(action, element) {
     const id = element?.dataset?.id;
     if (action === 'view') {
-      state.view = element.dataset.view === 'token' ? 'token' : 'accounts'; state.menu = ''; render();
+      state.view = ['token', 'setup'].includes(element.dataset.view) ? element.dataset.view : 'accounts'; state.menu = ''; render();
       if (state.view === 'token') await loadTokens();
       return;
     }
@@ -254,6 +262,8 @@ function createCodeagentAccountsPage({ document, window = document.defaultView, 
   function close() {
     if (!page) return;
     page.hidden = true; state.drawer = false; state.menu = ''; clearTimeout(timer); ++revision;
+    // 「连接与安装」是临时去处：关掉后下次从左侧「账号」进来仍先看账号列表。
+    if (state.view === 'setup') state.view = 'accounts';
     clearTimeout(locateTimer); locateId = ''; locateUntil = 0;
     state.loading = false; document.body.classList.remove('codeagent-accounts-page-open'); document.getElementById('btn-rail-accounts')?.classList.remove('active'); document.getElementById('btn-rail-accounts')?.setAttribute('aria-expanded', 'false'); window.removeEventListener('resize', place);
   }
@@ -267,6 +277,10 @@ function createCodeagentAccountsPage({ document, window = document.defaultView, 
   document.addEventListener('click', onNav); ipcRenderer.on('codeagent-pool:changed', changed); ipcRenderer.on('token-usage-changed', tokensChanged);
   document.getElementById('btn-rail-accounts')?.setAttribute('aria-controls', 'codeagent-accounts-page');
   window.__codeagentAccountsOpen = open; window.__codeagentAccountsHide = close;
+  // 主页「还没连上 AI」提示行的「去账号页处理」：直接打开「连接与安装」页签。
+  window.__hubAccountsOpenSetup = () => { state.view = 'setup'; return open(); };
+  // 大卡（community-welcome.js）比账号页晚建好时，建好后补画一次，别停在空页签上。
+  window.addEventListener('hub-setup-dock-ready', () => { if (state.view === 'setup') render(); });
   return { open, close, isOpen: () => !!page && !page.hidden, refresh, destroy() {
     disposed = true; close(); unsubscribeSetup(); installRun?.stop(); installRun = null; state.queue = []; ipcRenderer.removeListener('codeagent-pool:changed', changed); ipcRenderer.removeListener('token-usage-changed', tokensChanged);
     document.removeEventListener('click', onNav); page?.remove();

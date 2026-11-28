@@ -53,11 +53,13 @@ test('optional-feature gate, badge and dialog state take the theme accent in the
   assert.match(src('optional-features.js'), /:root\[data-hw-shell\] \.optional-features-dialog \.of-state\.on \{ color: var\(--hw-brand\)/);
 });
 
-test('launch-center submit, shortcut legend and status-strip arrows follow the theme in the company shell', () => {
+test('launch-center submit and shortcut legend follow the theme in the company shell', () => {
   const css = f => fs.readFileSync(path.join(__dirname, '..', 'renderer', 'styles', f), 'utf8');
   assert.match(css('hw-mid.css'), /:root\[data-hw-shell\] body #new-session-submit \{[^}]*background: var\(--hw-brand\);[^}]*color: var\(--hw-text-on\)/);
   const type = css('hw-type.css');
-  assert.match(type, /:root\[data-hw-shell\] \.launch-center-shortcuts,\s*:root\[data-hw-shell\] #sidebar-strip :is\(\.strip-download, \.strip-upload\) \.strip-transfer-label \{ color: var\(--hw-text-2\); font-size: var\(--hw-fs-12\); \}/);
+  assert.match(type, /:root\[data-hw-shell\] \.launch-center-shortcuts \{ color: var\(--hw-text-2\); font-size: var\(--hw-fs-12\); \}/);
+  // 底栏不再显示网速（2026-11-27 底栏 B 版），网速箭头的样式随之去掉。
+  assert.doesNotMatch(type, /strip-transfer-label/);
 });
 
 test('the meeting stage frame stays dark in the dark themes instead of borrowing the near-white text colour', () => {

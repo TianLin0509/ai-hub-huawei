@@ -106,6 +106,7 @@
   <link rel="stylesheet" href="styles/welink-native.css">
   <link rel="stylesheet" href="styles/account-quota-panel.css">
   <link rel="stylesheet" href="styles/hw-shell.css">
+  <link rel="stylesheet" href="styles/sidebar-v3.css">
   <link rel="stylesheet" href="styles/hw-mid.css">
   <link rel="stylesheet" href="styles/launch-model-cards.css">
   <link rel="stylesheet" href="styles/hw-type.css">
@@ -115,6 +116,9 @@
   <link rel="stylesheet" href="styles/hub-error-card.css">
   <link rel="stylesheet" href="styles/home-recent.css">
   <link rel="stylesheet" href="styles/controls.css" id="controls-layer">
+  <!-- 底栏 B 版（迷你环 + 会话胶囊）：压住前面各表里的旧底栏样式；one-screen.css 仍须是最后一张。 -->
+  <link rel="stylesheet" href="styles/footer-b.css">
+  <link rel="stylesheet" href="styles/hw-float.css">
   <link rel="stylesheet" href="styles/one-screen.css">
   <!-- 英文界面专用排版（2026-11-20，shell 组）：只在 html[lang="en"] 下生效，中文界面不受影响。 -->
   <style id="i18n-en-shell">
@@ -142,14 +146,7 @@
       <div class="terminal-crumb" id="toolbar-crumb"></div>
       <div class="hub-identity" id="hub-identity" aria-label="AI Hub 运行实例">
         <button type="button" class="hub-new-instance" id="btn-new-hub" title="新建 AI Hub 实例" aria-label="新建 AI Hub 实例"><img src="../claude-wx.ico" alt="AI Hub" /></button>
-        <strong>AI Hub</strong><span id="coldwhite-preview-label" hidden>冷白预览 0.1</span><span id="hub-version"></span><span class="hub-pid" id="hub-pid"></span>
-      </div>
-      <!-- 触屏常用工具（2026-10-24 重做）：三个图标一次点击直接生效，结果用按钮下方的短气泡提示。 -->
-      <div id="touch-tools" class="touch-tools" role="group" aria-label="常用工具">
-        <button type="button" data-touch-action="screenshot" title="全屏截图，复制到剪贴板" aria-label="全屏截图"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2"/><circle cx="12" cy="12" r="3"/></svg></button>
-        <button type="button" data-touch-action="copy" title="复制选中内容" aria-label="复制选中内容"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg></button>
-        <button type="button" data-touch-action="paste" title="粘贴到刚才的输入位置，不自动发送" aria-label="粘贴"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4h6v3H9z"/><path d="M15 5h2a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h2"/><path d="M9 13h6M9 17h4"/></svg></button>
-        <span class="touch-tools-toast" role="status" aria-live="polite" hidden></span>
+        <img class="hub-brand-logo" src="../claude-wx.ico" alt="" aria-hidden="true" /><strong>AI Hub</strong><span id="coldwhite-preview-label" hidden>冷白预览 0.1</span><span id="hub-version"></span><span class="hub-pid" id="hub-pid"></span>
       </div>
       <div class="terminal-header-actions" id="toolbar-actions"></div>
       <div class="header-overflow-wrap" id="toolbar-more-wrap">
@@ -173,11 +170,11 @@
           <button type="button" role="menuitemradio" aria-checked="false" data-backstage-layout="split"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M12 4v16M6 9h3m-3 3h3m6-3 3 3-3 3"/></svg><span><strong>左右并排</strong><small>左边卡片，右边同一会话的后台</small></span><span class="backstage-menu-check" aria-hidden="true">✓</span></button>
         </div>
       </div>
-      <button type="button" class="backstage-toggle" id="btn-session-immersive" aria-pressed="false" title="沉浸阅读：当前主界面铺满屏幕，Esc 退出">沉浸</button>
       <div class="session-layout-buttons" id="session-layout-buttons" role="group" aria-label="会话布局" hidden>
         <button type="button" class="session-layout-button" data-session-layout="single" title="单屏 · 保留当前聚焦会话" aria-label="切换单屏" aria-pressed="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/></svg></button>
         <button type="button" class="session-layout-button" data-session-layout="two" title="左右二分屏" aria-label="切换左右二分屏" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/></svg></button>
       </div>
+      <button type="button" class="session-fullscreen-button" id="btn-session-immersive" aria-pressed="false" title="全屏：当前会话铺满屏幕，Esc 退出" aria-label="全屏" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M8 3H3v5M16 3h5v5M8 21H3v-5M16 21h5v-5"/></svg></button>
       <!-- 右端给 Windows 自己画的最小化 / 最大化 / 关闭留位。宽度优先用
            env(titlebar-area-*)，取不到时回落到 138px 常量。 -->
       <div class="toolbar-window-controls" id="toolbar-window-controls" aria-hidden="true"></div>
@@ -229,6 +226,7 @@
           <div class="options-theme-note">默认冷白工作室；CLI 终端随冷白主题适配浅色。手动选择会保存。</div>
           <button type="button" id="options-appearance">AI 头像与图标 →</button>
           <button type="button" id="options-boot-splash">开场动画 →</button>
+          <button type="button" id="options-home-bg">主页背景 →</button>
         </div>
       </div>
       <div class="options-wrapper">
@@ -416,32 +414,33 @@
     <div class="terminal-panel home-active" id="terminal-panel">
       <div class="empty-state home-workbench" id="empty-state">
         <main class="home-welcome" aria-labelledby="home-welcome-title">
+          <!-- 主页 v3（2026-11-28）：背景图 + 一行问候 + 两张大入口卡；背景见 renderer/home-background.js。 -->
+          <div class="home-bg-layer" aria-hidden="true"></div>
           <header class="home-welcome-head">
-            <div class="home-welcome-brand"><span aria-hidden="true">✳</span> AI Hub</div>
             <div class="home-welcome-tools">
-              <span class="home-welcome-greeting">欢迎回来</span>
               <div class="home-notification-slot" id="home-notification-slot" aria-label="飞书完成通知开关"></div>
             </div>
           </header>
           <div class="home-welcome-body">
-            <div class="home-welcome-intro">
-              <p class="home-welcome-eyebrow">NEW WORK / 01</p>
-              <h1 id="home-welcome-title">选择协作方式</h1>
-            </div>
+            <p class="home-greet" id="home-welcome-title">你好</p>
             <div class="home-welcome-portals" aria-label="创建会话">
-              <button class="home-welcome-portal" id="home-create-session" type="button" data-home-create="session">
-                <span class="home-welcome-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-5 4v-4H3V6a2 2 0 0 1 2-2Z"/><path d="M8 9h8M8 13h5"/></svg></span>
-                <svg class="home-welcome-arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 18 6M8 6h10v10"/></svg>
-                <strong>新建普通会话</strong><span class="home-welcome-description">一个 AI 专注完成任务；活多时让它自己组队招人。</span>
+              <button class="home-entry primary" id="home-create-session" type="button" data-home-create="session" title="打开启动中心 (Ctrl+N)">
+                <span class="home-entry-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 5h14a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H10l-4 3v-3H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Z"/></svg></span>
+                <span class="home-entry-text"><strong>新建会话</strong><span>交给 AI 一件事，它在后台干</span></span>
               </button>
-              <button class="home-welcome-portal secondary" id="home-create-group" type="button" data-home-create="group">
-                <span class="home-welcome-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="2" y="3" width="14" height="12" rx="3"/><path d="M7 15v4l5-4M19 8h1a2 2 0 0 1 2 2v9h-3v3l-5-3h-3M6 8h6"/></svg></span>
-                <svg class="home-welcome-arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 18 6M8 6h10v10"/></svg>
-                <strong>新建 AI 群聊</strong><span class="home-welcome-description">自己挑几个 AI，同场讨论、对比看法。</span>
+              <button class="home-entry" id="home-create-group" type="button" data-home-create="group">
+                <span class="home-entry-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 5h10a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H8l-3 2.5V13H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Z"/><path d="M15 9h4a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-1v2.5L15 17h-4a1 1 0 0 1-1-1v-1"/></svg></span>
+                <span class="home-entry-text"><strong>新建 AI 群聊</strong><span>几个 AI 一起讨论、互相审</span></span>
               </button>
               <p id="home-welcome-error" class="home-welcome-error" role="alert" hidden></p>
             </div>
+            <!-- 没连上 AI 时一行淡字，点开就地粘 key（renderer/home-connect-hint.js）。 -->
+            <div class="home-connect" id="home-connect"></div>
           </div>
+          <!-- 体检、新版本这类提示不再上主页；保留挂点，入口在设置与更新提示里。 -->
+          <div class="home-notices" id="home-notices" hidden></div>
+          <!-- 「连接你的 AI」（community-welcome.js）平时停在这里不显示，打开「账号」页时挪进去。 -->
+          <div id="home-setup-park" hidden></div>
         </main>
       </div>
       <!-- Spec 1 v0.9.0: 消息层(卡片视图) -->
@@ -515,13 +514,13 @@
            两种模式预览统一在右侧。挪之前群聊模式预览跑在左边，与普通 session 不一致。 -->
     <div class="preview-splitter" id="preview-splitter" style="display:none" role="separator" aria-label="调整预览分栏" aria-orientation="vertical" aria-valuemin="10" aria-valuemax="90" aria-valuenow="50" aria-valuetext="左侧 50%，预览 50%" tabindex="0"></div>
     <div class="preview-panel" id="preview-panel" style="display:none">
-      <div class="preview-immersive-exit-zone"><button id="preview-immersive-exit" type="button" aria-label="退出沉浸模式" title="退出沉浸模式 (Esc)" hidden>退出沉浸 · Esc</button></div>
+      <div class="preview-immersive-exit-zone"><button id="preview-immersive-exit" type="button" aria-label="退出全屏" title="退出全屏 (Esc)" hidden>退出全屏 · Esc</button></div>
       <div class="preview-tabs-row">
         <div class="preview-tabs" id="preview-tabs" role="tablist" aria-label="预览文件" aria-orientation="horizontal"></div>
         <div class="preview-layout-switch" role="group" aria-label="预览布局">
           <button class="preview-layout-option" id="preview-layout-split" type="button" title="半窗预览 (Split)：同时显示会话与文件" aria-label="半窗预览，同时显示会话与文件" aria-pressed="false"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/></svg><span>半窗</span></button>
-          <button class="preview-layout-option active" id="preview-layout-full" type="button" title="全屏预览 (Full)：预览占满工作区" aria-label="全屏预览，预览占满工作区" aria-pressed="true"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M8 3H3v5M16 3h5v5M8 21H3v-5M16 21h5v-5"/></svg><span>全屏</span></button>
-          <button class="preview-layout-option" id="preview-layout-immersive" type="button" title="沉浸预览：占满电脑屏幕，Esc 退出" aria-label="沉浸预览，占满电脑屏幕" aria-pressed="false"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M8 3v5H3m13-5v5h5M8 21v-5H3m13 5v-5h5"/></svg><span>沉浸</span></button>
+          <button class="preview-layout-option active" id="preview-layout-full" type="button" title="全窗预览：预览占满工作区" aria-label="全窗预览，预览占满工作区" aria-pressed="true"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/></svg><span>全窗</span></button>
+          <button class="preview-layout-option" id="preview-layout-immersive" type="button" title="全屏预览：占满电脑屏幕，Esc 退出" aria-label="全屏预览，占满电脑屏幕" aria-pressed="false"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M8 3H3v5M16 3h5v5M8 21H3v-5M16 21h5v-5"/></svg><span>全屏</span></button>
         </div>
         <button class="preview-tab-tool" id="preview-outline-toggle" type="button" title="文档大纲 / 行号跳转 (Ctrl+Shift+O)" aria-label="打开文档大纲或行号跳转" aria-controls="preview-outline" aria-expanded="false" disabled><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/></svg></button>
         <button class="preview-new-tab" id="preview-new-tab" type="button" title="输入路径或搜索文件 (Ctrl+O)" aria-label="打开新的预览">＋</button>

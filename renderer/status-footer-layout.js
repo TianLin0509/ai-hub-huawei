@@ -40,11 +40,27 @@ function installStatusFooterLayout(doc = globalThis.document) {
       button.dataset.level = levels.includes('danger') ? 'danger' : levels.includes('warn') ? 'warn' : 'normal';
       button.addEventListener('click', () => node.click()); popover.append(button);
     }
-    for (const node of footer.querySelectorAll('.strip-route-foreign,.strip-route-domestic,.strip-transfer')) {
-      const line = doc.createElement(node.tagName === 'BUTTON' ? 'button' : 'p');
-      line.textContent = node.textContent; line.title = node.title;
-      if (line.tagName === 'BUTTON') { line.type = 'button'; line.addEventListener('click', () => node.click()); }
+    // 会话胶囊、网络状态在窄窗下只剩数字或圆点，这里给全称；「VPN 流量」入口常驻在这里（2026-11-27 底栏 B 版）。
+    const ses = footer.querySelector('.strip-sessions [data-ses="total"]');
+    if (ses) { const line = doc.createElement('p'); line.textContent = ses.title.split('\n').slice(0, 2).join(' · '); popover.append(line); }
+    const net = footer.querySelector('.strip-net-status');
+    if (net) {
+      const line = doc.createElement('p'); line.textContent = net.title.split('\n').slice(0, 3).join(' · ');
+      if (net.dataset.state === 'alert') line.dataset.level = 'danger';
       popover.append(line);
+    }
+    const vpn = doc.createElement('button'); vpn.type = 'button'; vpn.dataset.footerAction = 'vpn';
+    vpn.textContent = 'VPN 流量'; vpn.title = '哪个程序、哪个网站用得最多';
+    vpn.addEventListener('click', () => { setOpen(false); win.__hubVpnTraffic?.open?.(); });
+    popover.append(vpn);
+    // 最小档把新版提示、「问问 Hub」「用户群」收进这里。
+    if (footer.dataset.density === 'minimal') {
+      for (const node of footer.querySelectorAll('.strip-network :is(.strip-update,.strip-help-ask,.strip-user-groups)')) {
+        const button = doc.createElement('button'); button.type = 'button';
+        button.textContent = node.classList.contains('strip-update') ? node.getAttribute('aria-label') : node.textContent.trim();
+        button.addEventListener('click', () => { setOpen(false); node.click(); });
+        popover.append(button);
+      }
     }
     if (activeProvider) [...popover.querySelectorAll('[data-refresh-provider]')].find(node => node.dataset.refreshProvider === activeProvider && node.dataset.refreshProfile === activeProfile)?.focus({ preventScroll:true });
   };
@@ -64,11 +80,14 @@ function installStatusFooterLayout(doc = globalThis.document) {
     scheduled = false;
     const quota = footer.querySelector('#rail-usage');
     if (quota) { quota.tabIndex = 0; quota.setAttribute('aria-label', '各账号余量与刷新时间；空间不足时可横向滑动'); }
-    // Keep every account and both windows. Only secondary hardware/route text folds.
-    for (const mode of ['full','compact','minimal']) {
+    // Keep every account and both windows. Only secondary labels fold: full → compact（按钮只留图标、胶囊去字）→ minimal（去环、问问 Hub / 用户群收进「⋯」）。
+    // 起始档按底栏宽度定（≥1180 完整、900–1179 紧凑、<900 最小），再实测放不下就继续降档。
+    const width = footer.getBoundingClientRect().width;
+    const modes = ['full','compact','minimal'].slice(width && width < 900 ? 2 : width && width < 1180 ? 1 : 0);
+    for (const mode of modes) {
       footer.dataset.density = mode;
       const right = footer.getBoundingClientRect().right - 4;
-      if ((!quota || quota.scrollWidth <= quota.clientWidth + 1) && [...footer.querySelectorAll('.strip-resource,.strip-route-row,.strip-transfer,#footer-status-details')]
+      if ((!quota || quota.scrollWidth <= quota.clientWidth + 1) && [...footer.querySelectorAll('.strip-resource,.strip-sessions,.strip-network > *,#footer-status-details')]
         .every(el => !el.getBoundingClientRect().width || el.getBoundingClientRect().right <= right + .5)) break;
     }
     refreshDetails();
