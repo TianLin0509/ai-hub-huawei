@@ -18,9 +18,9 @@
 const fs = require('node:fs');
 const http = require('node:http');
 
-function parse(argv) {
+function parse(argv, extraFlags = []) {
   const out = { _: [] };
-  const flags = new Set(['wake', 'no-wake', 'interrupt', 'deliver', 'off']);
+  const flags = new Set(['wake', 'no-wake', 'interrupt', 'deliver', 'off', ...extraFlags]);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (!a.startsWith('--')) { out._.push(a); continue; }
@@ -60,7 +60,8 @@ function buildRequest(argv) {
   }
 }
 
-function post(body, env = process.env) {
+// hub 命令（scripts/hub.js）共用：同一套会话身份，换路径与等待时长。
+function post(body, env = process.env, { path: apiPath = '/api/team', timeoutMs = 30000 } = {}) {
   // DSH 成员的终端会去掉名字带 TOKEN 的变量，Hub 另给了别名 CLAUDE_HUB_HOOK_AUTH / CLAUDE_HUB_TEAM_AUTH（core/acp-profiles.js）。
   const token = env.CLAUDE_HUB_TOKEN || env.CLAUDE_HUB_HOOK_AUTH, teamToken = env.CLAUDE_HUB_TEAM_TOKEN || env.CLAUDE_HUB_TEAM_AUTH;
   const port = Number(env.CLAUDE_HUB_PORT), sessionId = env.CLAUDE_HUB_SESSION_ID;
@@ -72,7 +73,7 @@ function post(body, env = process.env) {
     '若旧会话只缺 CLAUDE_HUB_TEAM_TOKEN，请重开该会话以注入身份。不要复制、打印或手工补写其他会话的令牌，无需重启整个 Hub。'));
   const data = Buffer.from(JSON.stringify({ ...body, token, sessionId, teamToken }), 'utf8');
   return new Promise((resolve, reject) => {
-    const req = http.request({ host: '127.0.0.1', port, path: '/api/team', method: 'POST',
+    const req = http.request({ host: '127.0.0.1', port, path: apiPath, method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Content-Length': data.length } }, res => {
       const chunks = [];
       res.on('data', c => chunks.push(c));
@@ -85,10 +86,10 @@ function post(body, env = process.env) {
       });
     });
     const deadline = setTimeout(() => {
-      const error = Error('Hub 没在 30 秒内回应，结果未知：先用 status 核对，别直接重发');
+      const error = Error(apiPath === '/api/team' ? 'Hub 没在 30 秒内回应，结果未知：先用 status 核对，别直接重发' : `Hub 没在 ${Math.round(timeoutMs / 1000)} 秒内回应，结果未知：用同一个 --key 重试不会重复执行`);
       reject(error);
       req.destroy(error);
-    }, 30000);
+    }, timeoutMs);
     req.on('error', error => { clearTimeout(deadline); reject(Error('连不上 Hub：' + error.message)); });
     req.end(data);
   });

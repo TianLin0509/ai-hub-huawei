@@ -2533,7 +2533,7 @@
       const onCreated = (_event, payload) => { if (payload && payload.createRequestId === createRequestId) createdEvents.push(payload); };
       ipcRenderer.on('session-created', onCreated);
       let session, followup = null;
-      try { session = await createSession(selectedKind, { workspace, opts: { ...tuningOpts(), createRequestId } }); }
+      try { session = await createSession(selectedKind, { workspace, opts: { ...tuningOpts(), ...(window.LaunchLeadPicker?.memberCreateOpts?.(leadChoice) || {}), createRequestId } }); }
       catch (error) {
         session = createOutcome.matchCreatedSession(createdEvents, createRequestId);
         if (!session) throw error;

@@ -7,16 +7,34 @@
   const { ipcRenderer } = require('electron');
   const GROUPS = [
     ['waiting', '在等你回复', '停在确认、答完等你，或进展卡在等你拍板'],
+    ['resume', '续跑', 'Hub 退出时没做完，或活着却疑似停住；点「续跑」才发「继续」，Hub 不会自己发'],
     ['suspect', '卡住嫌疑', '运行异常、自报卡住、很久没输出，或进展卡与状态矛盾'],
     ['running', '运行中', '这一刻在跑'],
     ['done', '刚完成', '最近 3 小时答完'],
   ];
   const ROW_H = 94;
-  let overlay = null, data = null, pages = {}, lastFocus = null;
+  let overlay = null, data = null, pages = {}, lastFocus = null, notice = '';
+  const resuming = new Set();
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const hhmm = ms => { const d = new Date(ms); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
 
+  // 续跑行：里面要放「续跑 / 忽略」两个按钮，外层不能再是按钮，改用 div，点标题跳会话。
+  function resumeRowHtml(r) {
+    const rs = r.resume || {};
+    const busy = resuming.has(rs.key);
+    const hint = rs.claimedBy ? `已由${rs.claimedLabel || '另一条通道'}处理` : rs.action === 'login' ? '停在登录失效上，先重新登录' : rs.action === 'quota' ? '停在额度用尽上，等额度恢复或换号' : '';
+    return `<div class="ro-row ro-row-resume" data-resume-row="${esc(rs.key)}">
+      <button type="button" class="ro-head ro-jump" data-session-id="${esc(r.id)}" title="${esc(rs.reason || '跳到这个会话')}"><strong>${esc(r.title)}</strong>${r.team ? `<span class="ro-team ro-team-${esc(r.team.role)}">${esc(r.team.text)}</span>` : ''}</button>
+      <div class="ro-meta"><span>${esc(r.kind || 'AI')}</span><span>${esc(r.state)}</span><span>${esc(r.silent === '没有输出记录' ? r.silent : r.silent + '有输出')}</span></div>
+      <div class="ro-line${hint ? ' ro-none' : ''}" title="${esc(hint || r.line)}">${esc(hint || r.line)}</div>
+      <div class="ro-resume-actions">
+        <button type="button" class="ro-btn ro-btn-primary" data-resume-key="${esc(rs.key)}" ${busy || rs.claimedBy || hint ? 'disabled' : ''}>${busy ? '正在续…' : '续跑'}</button>
+        <button type="button" class="ro-btn" data-dismiss-key="${esc(rs.key)}" ${busy ? 'disabled' : ''}>忽略</button>
+      </div></div>`;
+  }
+
   function rowHtml(r) {
+    if (r.group === 'resume') return resumeRowHtml(r);
     const team = r.team ? `<span class="ro-team ro-team-${esc(r.team.role)}">${esc(r.team.text)}</span>` : '';
     const silent = r.silent === '没有输出记录' ? r.silent : r.silent + '有输出';
     const third = r.decision
@@ -47,10 +65,13 @@
     // 每列放几行按窗口能给的最大高度算（弹窗最高 760 或窗口 88%，减去标题栏、列头和底栏），弹窗高度再随内容收缩。
     const room = Math.min(760, window.innerHeight * 0.88) - 56 - 38 - 44 - 10;
     const cap = Math.max(1, Math.floor(room / ROW_H));
-    body.innerHTML = GROUPS.map(g => columnHtml(g, cap)).join('');
+    // 「续跑」列只在有候选时出现（平时四列不变）。
+    const groups = GROUPS.filter(([k]) => k !== 'resume' || (data.counts && data.counts.resume));
+    body.style.gridTemplateColumns = `repeat(${groups.length}, minmax(0, 1fr))`;
+    body.innerHTML = groups.map(g => columnHtml(g, cap)).join('');
     const c = data.counts || {};
     overlay.querySelector('.ro-sub').textContent = `更新于 ${hhmm(data.at || Date.now())} · 按会话状态和进展卡生成，不经过模型`;
-    overlay.querySelector('.ro-foot-text').textContent = `其余 ${c.rest || 0} 个会话（空闲更久、休眠、群聊成员、内部会话）没列出 · 点一行跳到该会话 · ⚠ 是程序发现的矛盾`;
+    overlay.querySelector('.ro-foot-text').textContent = (notice ? notice + ' · ' : '') + `其余 ${c.rest || 0} 个会话（空闲更久、休眠、群聊成员、内部会话）没列出 · 点一行跳到该会话 · ⚠ 是程序发现的矛盾`;
   }
 
   async function load() {
@@ -62,6 +83,18 @@
       if (!overlay) return;
       overlay.querySelector('.ro-body').innerHTML = `<div class="ro-error">在跑一览没取到：${esc(e.message || e)}。<button type="button" data-action="refresh">重试</button></div>`;
     }
+  }
+
+  // 续跑 / 忽略交给 renderer.js 的 window.__hubResume（认领 → 唤醒 → 经提交闭环发出 → 收尾），这里只管按钮状态和结果一句话。
+  async function act(key, kind) {
+    const api = window.__hubResume;
+    if (!api || resuming.has(key)) return;
+    resuming.add(key); render();
+    let res = null;
+    try { res = kind === 'run' ? await api.run(key) : await api.dismiss(key); } catch (e) { res = { ok: false, message: e && e.message }; }
+    resuming.delete(key);
+    notice = res && res.message ? res.message : kind === 'run' ? (res && res.ok ? '已发出「继续」' : '没续上') : '';
+    await load();
   }
 
   function close() {
@@ -76,7 +109,7 @@
 
   function open() {
     if (overlay) { void load(); return; }
-    lastFocus = document.activeElement; pages = {};
+    lastFocus = document.activeElement; pages = {}; notice = '';
     overlay = document.createElement('div');
     overlay.className = 'ro-overlay';
     overlay.innerHTML = `<div class="ro-dialog" role="dialog" aria-modal="true" aria-labelledby="ro-title">
@@ -90,6 +123,8 @@
       const btn = e.target.closest('button'); if (!btn) return;
       if (btn.dataset.action === 'close') return close();
       if (btn.dataset.action === 'refresh') return void load();
+      if (btn.dataset.resumeKey) return void act(btn.dataset.resumeKey, 'run');
+      if (btn.dataset.dismissKey) return void act(btn.dataset.dismissKey, 'dismiss');
       if (btn.dataset.page) { const [k, d] = btn.dataset.page.split(':'); pages[k] = (pages[k] || 0) + Number(d); return render(); }
       const id = btn.dataset.sessionId;
       if (id) { close(); if (typeof selectSession === 'function') void Promise.resolve(selectSession(id, { forceScrollBottom: true })).catch(() => {}); }
@@ -107,5 +142,7 @@
     if (btn && !btn.dataset.bound) { btn.dataset.bound = '1'; btn.addEventListener('click', open); }
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
-  window.__runningOverview = { open, close };
+  // 候选清单变了（别处续上、自动撤卡）时，开着的弹窗跟着刷新。
+  try { ipcRenderer.on('resume:changed', () => { if (overlay && !resuming.size) void load(); }); } catch {}
+  window.__runningOverview = { open, close, isOpen: () => !!overlay };
 })();

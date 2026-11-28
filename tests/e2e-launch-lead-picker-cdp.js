@@ -41,9 +41,10 @@ async function main() {
       const lead=sessions.get(${j(LEAD)});Object.assign(lead,{kind:'codeagent',title:'接口迁移负责人'});
       sessions.set('plain-0001',{id:'plain-0001',kind:'codeagent',title:'普通会话',status:'idle',createdAt:Date.now(),lastMessageTime:Date.now()});
       window.__isLeadOrig=__teamUi.isLead;__teamUi.isLead=id=>id===${j(LEAD)};
-      window.__leadOptions=[{sid:${j(LEAD)},title:'接口迁移负责人',members:2,lastActive:Date.now()}];window.__attachCalls=[];window.__renames=[];
+      window.__leadOptions=[{sid:${j(LEAD)},title:'接口迁移负责人',members:2,lastActive:Date.now()}];window.__attachCalls=[];window.__renames=[];window.__memberKinds=[{kind:'codeagent',label:'CodeAgent'}];
       const orig=ipcRenderer.invoke.bind(ipcRenderer);window.__invokeOrig=orig;
       ipcRenderer.invoke=(ch,a)=>ch==='team:lead-options'?Promise.resolve({ok:true,result:window.__leadOptions})
+        :ch==='team:member-kinds'?Promise.resolve({ok:true,result:window.__memberKinds})
         :ch==='team:attach-member'?(window.__attachCalls.push(a),Promise.resolve({ok:true,result:{memberId:'m3'}}))
         :ch==='rename-session'?(window.__renames.push(a),Promise.resolve({ok:true})):orig(ch,a);
       renderSessionList();return true})()`);
@@ -96,6 +97,33 @@ async function main() {
     ok('普通打开启动中心回到「无（独立会话）」，任务输入收起', p.value === '' && !p.task && !p.hidden);
     k = await kinds();
     ok('没选负责人时所有 AI 选项恢复可点、说明收起：' + j(k.disabled), k.disabled.length === 0 && !k.note);
+    // 4) 成员后端跟随 R58b：主进程说 Claude Code 也能当成员时，Claude Code 可点、Codex 仍置灰，说明里列出可用后端。
+    await c.eval(`window.__memberKinds=[{kind:'codeagent',label:'CodeAgent'},{kind:'claude',label:'Claude Code'}];LaunchCenter.close(); LaunchCenter.open('session')`);
+    await until(`document.getElementById('new-session-lead')?.value===''`);
+    await c.eval(`(()=>{const sel=document.getElementById('new-session-lead');sel.value=${j(LEAD)};sel.dispatchEvent(new Event('change'));return true})()`); await sleep(200);
+    k = await kinds();
+    const note = await c.eval(`(()=>{const n=document.getElementById('new-session-lead-note');return n.textContent+' | '+n.title})()`);
+    ok('R58b 放开后：Claude Code 可点、Codex 置灰，说明写「组队成员可用 2 种 AI」、悬停列出全名单：' + j({ k, note }),
+      k.enabled.includes('claude') && k.disabled.includes('codex') && /^组队成员可用 2 种 AI \| .*CodeAgent、Claude Code/.test(note));
+    await mouse('#new-session-menu .new-session-option[data-kind="claude"]');
+    ok('可以切到 Claude Code，负责人仍选中', (await kinds()).selected === 'claude' && (await c.eval(`document.getElementById('new-session-lead').value`)) === LEAD);
+    await shot('03-放开Claude成员.png');
+    ok('选了负责人时建会话带成员参数（hubTeamMember、memberGuard），没选时不带',
+      await c.eval(`JSON.stringify(LaunchLeadPicker.memberCreateOpts(LaunchLeadPicker.selection()))==='{"hubTeamMember":true,"memberGuard":true}'&&JSON.stringify(LaunchLeadPicker.memberCreateOpts(null))==='{}'`));
+    // 4b) 审查 m11 阻断 1：右键「创建子会话…」入口先按旧名单（只 CodeAgent）同步锁上，名单晚到 300 ms 才放开 Claude/DSH——到了以后要解锁、剩下的换新提示。
+    await c.eval(`window.__memberKinds=[{kind:'codeagent',label:'CodeAgent'}];LaunchCenter.close(); LaunchCenter.open('session')`); await sleep(400);
+    await c.eval(`(()=>{window.__memberKinds=[{kind:'codeagent',label:'CodeAgent'},{kind:'claude',label:'Claude Code'},{kind:'deepseek-acp',label:'DSH'}];
+      const inv=ipcRenderer.invoke;window.__invokeSlow=inv;ipcRenderer.invoke=(ch,a)=>ch==='team:member-kinds'?new Promise(r=>setTimeout(()=>r(inv(ch,a)),300)):inv(ch,a);
+      LaunchCenter.close(); LaunchCenter.openSubSession(${j(LEAD)});return true})()`);
+    await sleep(80);
+    const early = await kinds();
+    await sleep(700);
+    k = await kinds();
+    const late = await c.eval(`(()=>{const b=document.querySelector('#new-session-menu .new-session-option[data-kind="codex"]');return{codexTitle:b.title,note:document.getElementById('new-session-lead-note').textContent}})()`);
+    ok('右键入口：名单晚到前 Claude 先置灰，到了以后 Claude Code 解锁、Codex 仍置灰且提示换成新名单：' + j({ early: early.disabled, k, late }),
+      early.disabled.includes('claude') && k.enabled.includes('claude') && !k.disabled.includes('claude') && k.disabled.includes('codex')
+      && /CodeAgent、Claude Code、DSH/.test(late.codexTitle) && late.note === '组队成员可用 3 种 AI');
+    await c.eval(`ipcRenderer.invoke=window.__invokeSlow;window.__memberKinds=[{kind:'codeagent',label:'CodeAgent'}]`);
     await c.eval(`window.__leadOptions=[];LaunchCenter.close(); LaunchCenter.open('session')`); await sleep(400);
     p = await picker();
     ok('一个负责人都没有时「负责人」整块不显示', p.hidden);

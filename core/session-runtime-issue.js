@@ -5,9 +5,12 @@ const { hasStreamDisconnectIssue } = require('./stream-disconnect');
 // Attention is a projection, not another runtime state writer. In particular a
 // disconnected native runtime remains unknown until the provider reconciles it.
 function sessionRuntimeIssue(session, truth = getSessionRuntimeTruth(session)) {
-  if (!session || session.status === 'dormant' || truth.state === 'dormant') return null;
+  if (!session) return null;
+  // HUB-H 重启后所有会话都是休眠态；休眠会话只认「上轮未完成」这一种提示。
+  if (session.status === 'dormant' || truth.state === 'dormant') return unfinishedTurnPending(session, truth) ? unfinishedIssue(session) : null;
   if (truth.state === 'failed') return { label:'运行异常', message:truth.evidence || truth.reason || session.lastError || '本轮执行失败' };
   if (hasStreamDisconnectIssue(session)) return { label:'连接异常', message:session.connectionIssue.message || '连接已中断' };
+  if (unfinishedTurnPending(session, truth)) return unfinishedIssue(session);
   const native = session.nativeRuntime;
   if (native?.connection === 'disconnected' && native.state !== 'interrupted' && !session._resumePending) {
     return { label:'连接异常', message:native.reason || '连接已断开，状态待核对' };
@@ -22,4 +25,19 @@ function sessionRuntimeIssue(session, truth = getSessionRuntimeTruth(session)) {
   }
   return null;
 }
-module.exports = { sessionRuntimeIssue };
+// 之后只要出现了新一轮（开工或收工时间晚于记录最后一次写入），或用户已点开看过，就撤掉。
+const UNFINISHED_LABEL = '上轮未完成';
+function unfinishedIssue(session) {
+  return { label: UNFINISHED_LABEL, message: session.unfinishedTurn.message || '上一轮没跑完 CLI 就退出了' };
+}
+function unfinishedTurnPending(session, truth) {
+  const mark = session && session.unfinishedTurn;
+  if (!mark || mark.acknowledged) return false;
+  if (session._resumePending) return false;
+  if (truth && (truth.state === 'running' || truth.state === 'starting' || truth.state === 'waiting')) return false;
+  const lastAt = Number(mark.lastAt) || 0;
+  if ((Number(session.runStartedAt) || 0) > lastAt) return false;
+  if ((Number(session.lastCompletedAt) || 0) > lastAt) return false;
+  return true;
+}
+module.exports = { sessionRuntimeIssue, unfinishedTurnPending, UNFINISHED_LABEL };

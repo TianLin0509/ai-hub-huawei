@@ -168,7 +168,7 @@ test('提示：一次性一行轻提示，约 10 秒自动消失，按会话编�
 test('界面接线：新建弹窗带请求标识，附属步骤失败走一次性提示而非常驻提示块', () => {
   const src = fs.readFileSync(path.join(__dirname, '../renderer/workspace-controller.js'), 'utf8');
   assert.match(src, /createOutcome\.matchCreatedSession\(createdEvents, createRequestId\)/);
-  assert.match(src, /opts: \{ \.\.\.tuningOpts\(\), createRequestId \}/);
+  assert.match(src, /opts: \{ \.\.\.tuningOpts\(\),.* createRequestId \}/); // 中间可带负责人建成员的选项（LaunchLeadPicker.memberCreateOpts）
   assert.match(src, /ipcRenderer\.emit\('session-create-followup'/);
   assert.doesNotMatch(src, /setError\(`创建失败：/);
   const renderer = fs.readFileSync(path.join(__dirname, '../renderer/renderer.js'), 'utf8');

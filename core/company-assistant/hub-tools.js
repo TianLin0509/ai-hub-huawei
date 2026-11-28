@@ -7,13 +7,12 @@ const path = require('node:path');
 const { AssistantBridge } = require('../hub-assistant/bridge');
 const { isCodeAgentKind } = require('../ai-kinds');
 
-const SPECIAL = new Set(['company-assistant', 'company-forum', 'hub-assistant', 'hub-photo-assistant']);
+// 特殊会话名单与状态口径和 hub 命令共用一份（core/hub-session-directory.js，2026-11-28 抽出，行为不变）。
+const directory = require('../hub-session-directory');
+const { SPECIAL, short } = directory;
 const KEYS = { enter: '\r', esc: '\x1b', up: '\x1b[A', down: '\x1b[B', tab: '\t', space: ' ', y: 'y', n: 'n',
   1: '1', 2: '2', 3: '3', 4: '4', 5: '5', 6: '6', 7: '7', 8: '8', 9: '9' };
-const LABELS = { stuck: '卡住了，在等你确认或选择', running: '运行中', reply: '答完了，在等你回复', idle: '空闲', closed: '没打开（发话时自动恢复）' };
 const TEXT_MAX = 20000;
-const short = (s, n) => { s = String(s ?? '').replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n) + '…' : s; };
-const baseKind = k => String(k || '').replace(/-resume$/, '');
 const ordinaryCodeAgent = s => !!s && isCodeAgentKind(s.kind) && !s.purpose && !s.meetingId && !s.autonomous
   && !['closed', 'dormant', 'suspending'].includes(s.status);
 
@@ -47,21 +46,11 @@ class HubTools {
   }
 
   // ---- 会话状态（Hub 侧栏同一套事实：CLI hook 上报的运行与等待） ----
-  row(s, open) {
-    const id = s.id || s.hubId;
-    const busy = open && (!!this.deps.isAgentTurnActive?.(id) || s.status === 'running');
-    const needs = open && (s.needsUserInput === true || s.attentionState === 'needs-input');
-    const state = !open ? 'closed' : needs && busy ? 'stuck' : busy ? 'running' : needs ? 'reply' : 'idle';
-    return { id, title: String(s.title || s.name || '未命名会话').slice(0, 100), kind: baseKind(s.kind), cwd: s.cwd || '', open, state, label: LABELS[state],
-      waitingText: state === 'stuck' ? short(s.waitingText || '', 300) : '', lastActiveAt: Number(s.lastOutputAt) || Number(s.updatedAt) || Number(s.createdAt) || null };
-  }
-  manageable(s) { return !!s && !!(s.id || s.hubId) && !SPECIAL.has(s.purpose) && !s.meetingId && !this.a.toolsetFor?.(s.id || s.hubId) && (s.id || s.hubId) !== this.a.state().sessionId; }
+  row(s, open) { return directory.rowOf(s, open, { isAgentTurnActive: this.deps.isAgentTurnActive }); }
+  manageable(s) { return directory.manageableBase(s) && !this.a.toolsetFor?.(s.id || s.hubId) && (s.id || s.hubId) !== this.a.state().sessionId; }
   rows({ closed = 20 } = {}) {
-    const live = (this.deps.getAllSessions?.() || []).filter(s => this.manageable(s)).map(s => this.row(s, true));
-    const seen = new Set(live.map(r => r.id));
-    const old = (this.deps.listKnownSessions?.() || []).filter(s => this.manageable(s) && !seen.has(s.id || s.hubId)).map(s => this.row(s, false))
-      .sort((x, y) => (y.lastActiveAt || 0) - (x.lastActiveAt || 0)).slice(0, closed);
-    return [...live, ...old];
+    return directory.listRows({ getAllSessions: this.deps.getAllSessions, listKnownSessions: this.deps.listKnownSessions,
+      isAgentTurnActive: this.deps.isAgentTurnActive, manageable: s => this.manageable(s), closed });
   }
   find(id) {
     const r = this.rows({ closed: 200 }).find(x => x.id === String(id || ''));

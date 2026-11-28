@@ -57,6 +57,18 @@ function createTeamService(deps) {
   // 成员后端（R58b）：CodeAgent 走号池；其他后端按启动中心配好的线路启动，不点名账号。负责人仍只能是 CodeAgent。
   // Member kinds: CodeAgent uses the pool; other backends start on the launch-center route. The lead stays CodeAgent.
   const allowedKinds = ['codeagent', ...TeamBackends.TEAM_MEMBER_KINDS];
+  // 成员后端判定（R58b）：招人计划和用户手动加成员共用这一份。CodeAgent 总可用；其他后端要在 backends 清单里（过了公司策略）且已就绪。
+  // One backend check shared by propose and manual attach. Returns null when the kind may be a member.
+  function memberBackendIssue(kind, backendOf) {
+    if (!allowedKinds.includes(kind)) return { code: 'kind' };
+    if (kind === 'codeagent') return null;
+    const backend = backendOf(kind);
+    if (!backend) return { code: 'missing' };
+    if (!backend.ready) return { code: 'not-ready', reason: backend.unavailableReason || '没有就绪' };
+    return null;
+  }
+  const freshBackendOf = () => { let list = null; return kind => (list || (list = safeBackends())).find(b => b.kind === kind); };
+  function safeBackends() { try { return listBackends() || []; } catch (error) { logger.warn?.('[team] 读取其他后端失败', error.message); return []; } }
   const approver = '用户';
   const {
     getHubDataDir, sessionManager, sendToRenderer = () => {}, logger = console, now = () => Date.now(),
@@ -296,8 +308,9 @@ function createTeamService(deps) {
         // 非 CodeAgent：按启动中心配好的线路启动，不点名账号；模型从这条线路的模型表选。
         const label = TeamBackends.LABELS[kind] || kind, backend = backendOf(kind);
         if (String(raw?.account || '').trim()) throw Error(`第 ${i + 1} 人的 ${label} 不点名账号：它按启动中心配好的线路启动；把 account 删掉再提交`);
-        if (!backend) throw Error(`第 ${i + 1} 人的 ${label} 在这台电脑上不可用；先跑 accounts 看 backends，或改用 CodeAgent`);
-        if (!backend.ready) throw Error(`第 ${i + 1} 人的 ${label} 还不能用：${backend.unavailableReason || '没有就绪'}；先跑 accounts 看 backends，或改用 CodeAgent`);
+        const issue = memberBackendIssue(kind, backendOf);
+        if (issue?.code === 'missing') throw Error(`第 ${i + 1} 人的 ${label} 在这台电脑上不可用；先跑 accounts 看 backends，或改用 CodeAgent`);
+        if (issue) throw Error(`第 ${i + 1} 人的 ${label} 还不能用：${issue.reason}；先跑 accounts 看 backends，或改用 CodeAgent`);
         model = String(raw?.model || '').trim();
         if (model && !require('../../core/codeagent-models').isSafeModelId(model)) throw Error(`第 ${i+1} 人的模型名称无效`);
         if (model) {
@@ -560,7 +573,7 @@ function createTeamService(deps) {
       '',
       ...MemberWorktree.kickoffLines(member.worktree),
       ...(plan.race ? TeamRace.kickoffLines({ worktreeReady: !!member.worktree?.path }) : []),
-      ...guardGuidance(spec.access),
+      ...guardGuidance(spec.access, spec.kind),
       ...teamRules(),
     ].join('\n');
   }
@@ -584,9 +597,27 @@ function createTeamService(deps) {
   // ---- 用户手动加成员（来源 22dff5bd、deda1cae）----
   // 启动中心选了负责人（或侧栏右键负责人「创建子会话…」）建的会话，直接挂到该负责人名下：不走招人计划，
   // 不占个人账号同时干活的名额、不计入每队人数（是用户自己开的会话）。通知负责人；给成员发组队说明，有任务就一并带上。
-  // 公司组队只用 CodeAgent：负责人和成员都要是 CodeAgent 会话。
-  const isCodeAgent = s => /^codeagent(?:-resume)?$/.test(String(s?.kind || ''));
+  // 负责人只能是 CodeAgent；成员后端跟随 R58b 放开，用招人计划同一份判定（memberBackendIssue）。
+  const baseKindOf = s => TeamBackends.resolveKind(String(s?.kind || '').replace(/-resume$/, ''));
+  const isCodeAgent = s => baseKindOf(s) === 'codeagent';
+  // 启动中心「负责人」下拉旁用：哪些后端建的会话能挂到负责人名下。Kinds the launch center may attach.
+  function memberKinds() {
+    const backendOf = freshBackendOf();
+    return allowedKinds.filter(kind => !memberBackendIssue(kind, backendOf)).map(kind => ({ kind, label: TeamBackends.LABELS[kind] || kind }));
+  }
+  // 启动中心选了负责人时，会话按成员参数建（hubTeamMember、memberGuard，见 renderer/launch-center-lead-picker.js）；
+  // 挂不上就把成员标记撤掉，免得它以后恢复时仍当自己是成员（不带组队指路）。已是别队成员的不动。
   function attachMember(args = {}) {
+    try { return attachMemberNow(args); }
+    catch (error) {
+      const sid = String(args.sessionId || '');
+      if (safeSid(sid) && !teamOfMember(sid) && sessionManager.getSession(sid)?.hubTeamMember) {
+        try { sessionManager.updateSessionMeta?.(sid, { hubTeamMember: false }); } catch (e) { logger.warn?.('[team] 撤成员标记失败', sid, e.message); }
+      }
+      throw error;
+    }
+  }
+  function attachMemberNow(args = {}) {
     if (frozen) throw Error('Hub 正在关闭');
     const leadSid = String(args.leadSid || ''), sid = String(args.sessionId || '');
     const lead = safeSid(leadSid) && sessionManager.getSession(leadSid);
@@ -594,7 +625,12 @@ function createTeamService(deps) {
     if (!lead) throw Error('负责人会话已不在 Hub 里');
     if (!session) throw Error('子会话不存在');
     if (leadSid === sid) throw Error('不能把负责人加成自己的成员');
-    if (!isCodeAgent(lead) || !isCodeAgent(session)) throw Error('组队只支持 CodeAgent 会话：负责人和新会话都要是 CodeAgent');
+    if (!isCodeAgent(lead)) throw Error('负责人只能是 CodeAgent 会话');
+    const kind = baseKindOf(session);
+    const issue = memberBackendIssue(kind, freshBackendOf());
+    const label = TeamBackends.LABELS[kind] || kind;
+    if (issue?.code === 'kind') throw Error(`组队成员只支持 ${memberKinds().map(k => k.label).join('、')} 会话，${label} 不能加入`);
+    if (issue) throw Error(`${label} 在这台电脑上${issue.reason ? '还不能用：' + issue.reason : '不可用'}；改用 CodeAgent，或先在启动中心配好`);
     if (teamOfMember(sid)) throw Error('这个会话已经是某个团队的成员');
     if (teamOfLead(sid)) throw Error('这个会话本身是负责人，不能再当成员');
     if (teamOfMember(leadSid)) throw Error('所选会话是别人团队的成员，不能当负责人');
@@ -606,8 +642,8 @@ function createTeamService(deps) {
       teams.set(leadSid, team);
     }
     const nextId = Math.max(0, ...(team.members || []).map(m => Number(String(m.memberId).slice(1)) || 0)) + 1;
-    const member = { memberId: 'm' + nextId, sid, role: `${approver}手动加入`, kind: 'codeagent', title, status: 'active', joinedAt: now(), manual: true,
-      account: session.codeagentPoolAccount || '' };
+    const member = { memberId: 'm' + nextId, sid, role: `${approver}手动加入`, kind, title, status: 'active', joinedAt: now(), manual: true,
+      account: kind === 'codeagent' ? session.codeagentPoolAccount || '' : '' };
     team.members.push(member);
     save(team);
     // 和招来的成员一样标成团队成员：休眠后恢复时系统提示不再带「组队指路」（core/team-guide.js），它不会再去招人。
@@ -632,7 +668,7 @@ function createTeamService(deps) {
     const activity = sid => { const s = sessionManager.getSession(sid); return Math.max(lastOutputAt(sid) || 0, Number(s?.lastMessageTime) || 0, Number(s?.createdAt) || 0); };
     const activeMembers = sid => (teams.get(sid)?.members || []).filter(m => m.status === 'active').length;
     // 休眠的负责人不列（挂上去也要先叫醒它）；右键菜单同样不给休眠负责人「创建子会话…」。
-    return [...teams.keys()].filter(sid => sessionManager.getSession(sid) && sessionManager.getSession(sid).status !== 'dormant' && !teamOfMember(sid))
+    return [...teams.keys()].filter(sid => sessionManager.getSession(sid) && sessionManager.getSession(sid).status !== 'dormant' && !teamOfMember(sid) && isCodeAgent(sessionManager.getSession(sid)))
       .map(sid => ({ sid, title: String(sessionManager.getSession(sid)?.title || sid.slice(0, 8)), lastActive: activity(sid), members: activeMembers(sid) }))
       .sort((a, b) => b.lastActive - a.lastActive);
   }
@@ -1315,7 +1351,7 @@ function createTeamService(deps) {
     const target = team && memberById(team, String(memberId || ''));
     return target && target.memberId !== LEAD ? enqueue(team, 'hub', target.memberId, String(text || ''), { wake: true }) : null;
   }
-  return { start, stop, invoke, decide, accounts, listTeams, attachMember, leadOptions, teamOfLead, teamOfMember, setMemberGuard, notifyLead, notifyMember, flush: lead => { const t = teamOfLead(lead); return t ? flush(t) : null; },
+  return { start, stop, invoke, decide, accounts, listTeams, attachMember, leadOptions, memberKinds, teamOfLead, teamOfMember, setMemberGuard, notifyLead, notifyMember, flush: lead => { const t = teamOfLead(lead); return t ? flush(t) : null; },
     freeze: () => { frozen = true; }, unfreeze: () => { frozen = false; }, watch: () => { lastWatch = 0; watch(); } };
 }
 

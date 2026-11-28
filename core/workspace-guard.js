@@ -110,7 +110,8 @@ function settingsOverlay(kind, opts, { cwd, addDirs, configDir, env, sessionId }
 let memberPredicate = null;
 function setMemberPredicate(fn) { memberPredicate = typeof fn === 'function' ? fn : null; }
 function isMember(opts, sessionId) {
-  if (opts && opts.memberGuard === true) return true;
+  // 组队建成员时 opts 带 hubTeamMember（成员不带组队指路的标记）也算：两边改动谁先合入，新成员首次启动都挂得上守卫。
+  if (opts && (opts.memberGuard === true || opts.hubTeamMember === true)) return true;
   const id = sessionId || (opts && opts.id);
   if (!memberPredicate || !id) return false;
   try { return !!memberPredicate(String(id)); } catch { return false; }

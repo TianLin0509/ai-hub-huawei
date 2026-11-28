@@ -3,6 +3,7 @@
 // 侧栏「在跑一览」按钮和公司助理的 running_overview 工具用同一份数据。
 // 分组（每个会话只进一组，按先后顺序判定）：
 //   在等你回复：会话停在确认/选择或答完等你，或进展卡里有还没回复的「等你拍板」；
+//   续跑：一键续跑候选清单里的会话（Hub 退出时没做完、或疑似停住；core/resume-candidates.js），休眠的也列，点了才续；
 //   卡住嫌疑：运行异常、进展卡自报「卡住」、在跑但很久没输出，或命中下面两条矛盾提示；
 //   运行中：这一刻在跑；
 //   刚完成：没在跑，最近 3 小时内有输出；
@@ -23,6 +24,7 @@ const CARD_FRESH_MS = DAY;
 const WAIT_KEEP_MS = DAY;             // 等你回复超过一天、会话也没动静的，归到「其余」，不占行            // ⚠A 只看一天内还更新过的卡，旧卡不翻旧账
 const GROUPS = [
   ['waiting', '在等你回复'],
+  ['resume', '续跑'],
   ['suspect', '卡住嫌疑'],
   ['running', '运行中'],
   ['done', '刚完成'],
@@ -74,13 +76,21 @@ function warningsOf({ busy, card, outAt, now }) {
  * teams：组队服务 listTeams()；facts(s) 返回 { busy, needsInput, needsLabel, failed, completed, completedAt, outputAt, listed, kind }，
  * 由调用方按 Hub 现有判断给出。「刚完成」必须有完成证据（completed），只有近期活动不算。
  */
-function buildRunningOverview({ sessions = [], cards = [], teams = [], now = Date.now(), facts = () => ({}) } = {}) {
+function resumeOf(c) {
+  return { key: c.key, source: c.source, action: c.action || '', claimedBy: c.claimedBy || null, claimedLabel: c.claimedLabel || '',
+    reason: one(c.reason || '', 80) };
+}
+function buildRunningOverview({ sessions = [], cards = [], teams = [], resume = [], now = Date.now(), facts = () => ({}) } = {}) {
   const cardOf = new Map((cards || []).map(c => [c.sessionId, c]));
+  const resumeById = new Map();
+  for (const c of resume || []) if (c && c.sessionId && !resumeById.has(c.sessionId)) resumeById.set(c.sessionId, c);
   const rows = [], rest = { total: 0 };
   for (const s of sessions || []) {
     if (!s || !s.id) continue;
     const f = facts(s) || {};
-    if (f.listed === false) { rest.total++; continue; }
+    const rc = !f.internal ? resumeById.get(s.id) || null : null;
+    // 续跑候选里的会话多半已休眠（Hub 重开后都是休眠态），休眠也照列；群聊成员、内部会话不列。
+    if (f.listed === false && !rc) { rest.total++; continue; }
     const card = cardOf.get(s.id) || null;
     const outAt = lastOutputAt(s, f);
     const busy = !!f.busy;
@@ -88,7 +98,9 @@ function buildRunningOverview({ sessions = [], cards = [], teams = [], now = Dat
     const cardStuck = card && card.plain && card.plain.status === '卡住';
     let group = null, state;
     const fresh = busy || (outAt && now - outAt <= WAIT_KEEP_MS);
-    if (f.needsInput && fresh) { group = 'waiting'; state = f.needsLabel || (busy ? '停在确认或选择上' : '答完了，在等你'); }
+    if (f.needsInput && fresh && f.listed !== false) { group = 'waiting'; state = f.needsLabel || (busy ? '停在确认或选择上' : '答完了，在等你'); }
+    // 续跑排在卡住嫌疑前面：同一会话只进一组，进了续跑就不再算卡住嫌疑。
+    else if (rc) { group = 'resume'; state = rc.source === 'hub' ? 'Hub 退出时没做完' : '疑似停住'; }
     else if (pendingDecision(card) && (fresh || now - (card.mtimeMs || 0) <= WAIT_KEEP_MS)) { group = 'waiting'; state = '进展卡在等你拍板'; }
     else if (f.failed) { group = 'suspect'; state = '运行异常'; }
     else if (cardStuck) { group = 'suspect'; state = '进展卡自报卡住'; }
@@ -100,10 +112,24 @@ function buildRunningOverview({ sessions = [], cards = [], teams = [], now = Dat
     const decision = group === 'waiting' && pendingDecision(card) ? card.plain.decision : null;
     rows.push({
       id: s.id, title: one(s.title || s.name || '未命名会话', 40), kind: f.kind || String(s.kind || ''), group, state,
-      outAt: outAt || null, silent: ago(outAt, now), line: one(cardLine(card), 60),
+      outAt: outAt || (group === 'resume' ? Number(rc.since) || null : null),
+      silent: ago(outAt || (group === 'resume' ? Number(rc.since) || 0 : 0), now),
+      line: group === 'resume' ? one(`停在：${rc.step || rc.label || '一轮中间'}`, 60) : one(cardLine(card), 60),
+      resume: group === 'resume' ? resumeOf(rc) : null,
       decision: decision ? { question: one(decision.question, 50), recommendation: one(decision.recommendation, 30) } : null,
       team: teamTag(s.id, teams), warnings,
     });
+  }
+  // 主进程会话表里只有开着终端的会话；Hub 重开后恢复的休眠会话只在界面那边。断了的候选卡里自带标题和种类，直接成行。
+  const seen = new Set((sessions || []).map(s => s && s.id));
+  for (const c of resumeById.values()) {
+    if (seen.has(c.sessionId)) continue;
+    let kind = String(c.kind || '');
+    try { kind = require('./ai-kinds').getKindLabel(kind.replace(/-resume$/, '')) || kind; } catch {}
+    const at = Number(c.since) || 0;
+    rows.push({ id: c.sessionId, title: one(c.title || '未命名会话', 40), kind, group: 'resume',
+      state: c.source === 'hub' ? 'Hub 退出时没做完' : '疑似停住', outAt: at || null, silent: ago(at, now),
+      line: one(`停在：${c.step || c.label || '一轮中间'}`, 60), resume: resumeOf(c), decision: null, team: teamTag(c.sessionId, teams), warnings: [] });
   }
   const order = Object.fromEntries(GROUPS.map(([k], i) => [k, i]));
   rows.sort((a, b) => order[a.group] - order[b.group] || (b.outAt || 0) - (a.outAt || 0));
@@ -115,14 +141,14 @@ function buildRunningOverview({ sessions = [], cards = [], teams = [], now = Dat
 function rowText(r) {
   const parts = [r.title, r.kind, r.state, r.silent === '没有输出记录' ? r.silent : r.silent + '有输出'];
   if (r.decision) parts.push('拍板：' + r.decision.question + (r.decision.recommendation ? '（推荐 ' + r.decision.recommendation + '）' : ''));
-  else if (r.line) parts.push('卡：' + r.line);
+  else if (r.line) parts.push((r.resume ? '' : '卡：') + r.line);
   if (r.team) parts.push(r.team.text);
   return '- ' + parts.filter(Boolean).join('｜') + (r.warnings.length ? ' ⚠ ' + r.warnings.join('；') : '');
 }
 
 function renderText({ rows, counts, now }) {
   const stamp = new Date(now + 8 * HOUR).toISOString().slice(5, 16).replace('T', ' ');
-  const head = `【在跑一览 · ${stamp}】` + GROUPS.map(([k, name]) => `${name} ${counts[k]}`).join(' · ') + ` · 其余 ${counts.rest}`;
+  const head = `【在跑一览 · ${stamp}】` + GROUPS.filter(([k]) => k !== 'resume' || counts[k]).map(([k, name]) => `${name} ${counts[k]}`).join(' · ') + ` · 其余 ${counts.rest}`;
   const tail = `其余 ${counts.rest} 个会话（空闲更久、休眠、群聊成员、内部会话）没列出。⚠ 是程序发现的矛盾，照带不解释。`;
   // 先按优先级尽量放行，放不下的从低优先级组折叠。
   const keep = new Map(GROUPS.map(([k]) => [k, []]));
@@ -146,15 +172,15 @@ function renderText({ rows, counts, now }) {
 }
 
 // ---- 主进程侧取数：只读 Hub 已有的会话信息、进展卡快照和组队表 ----
-function createRunningOverview({ getSessions, getCards = () => [], getTeams = () => [], isAgentTurnActive = () => false,
+function createRunningOverview({ getSessions, getCards = () => [], getTeams = () => [], getResume = () => [], isAgentTurnActive = () => false,
   isReportedRunning = null, getLastOutputAt = () => 0, exclude = () => false, now = () => Date.now() } = {}) {
   const truth = require('./session-runtime-truth');
   const attention = require('./session-attention-state');
   const { getKindLabel } = require('./ai-kinds');
   function facts(s, extraExclude) {
     // 带 purpose 的是助理、论坛摘要这类内部会话；meetingId 是群聊成员：都只计数。
-    const listed = !s.purpose && !s.meetingId && !exclude(s) && !(extraExclude && extraExclude(s))
-      && !['closed', 'dormant', 'suspending'].includes(s.status);
+    const internal = !!(s.purpose || s.meetingId || exclude(s) || (extraExclude && extraExclude(s)) || s.status === 'closed');
+    const listed = !internal && !['dormant', 'suspending'].includes(s.status);
     let state = 'unknown';
     try { state = truth.getSessionRuntimeTruth(s).state; } catch {}
     const reported = typeof isReportedRunning === 'function' ? isReportedRunning(s) : null;
@@ -174,14 +200,15 @@ function createRunningOverview({ getSessions, getCards = () => [], getTeams = ()
     let outputAt = 0;
     try { outputAt = Number(getLastOutputAt(s.id)) || 0; } catch {}
     const kind = getKindLabel(String(s.kind || '').replace(/-resume$/, ''));
-    return { listed, busy, needsInput, needsLabel: approval ? '在等你批准或确认' : '', failed, completed, completedAt, outputAt, kind };
+    return { listed, internal, busy, needsInput, needsLabel: approval ? '在等你批准或确认' : '', failed, completed, completedAt, outputAt, kind };
   }
   // exclude：调用方再排除一批（公司助理排除它自己那些问答会话）。
   function get({ exclude: extraExclude = null } = {}) {
-    let cards = [], teams = [];
+    let cards = [], teams = [], resume = [];
     try { cards = getCards() || []; } catch {}
     try { teams = getTeams() || []; } catch {}
-    return buildRunningOverview({ sessions: getSessions() || [], cards, teams, now: now(), facts: s => facts(s, extraExclude) });
+    try { resume = getResume() || []; } catch {}
+    return buildRunningOverview({ sessions: getSessions() || [], cards, teams, resume, now: now(), facts: s => facts(s, extraExclude) });
   }
   return { get, facts };
 }

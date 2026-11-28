@@ -36,7 +36,7 @@ test('快照分组：等你回复 > 卡住嫌疑 > 运行中 > 刚完成，其�
   assert.equal(group('b'), 'running');
   assert.equal(group('d'), 'done');
   assert.equal(group('e'), undefined);
-  assert.deepEqual(v.counts, { waiting: 2, suspect: 1, running: 1, done: 1, rest: 2 });
+  assert.deepEqual(v.counts, { waiting: 2, resume: 0, suspect: 1, running: 1, done: 1, rest: 2 });
   assert.equal(v.rows.find(r => r.id === 'b').team.text, '负责人');
   assert.equal(v.rows.find(r => r.id === 'c').team.text, '成员 m1');
   assert.match(v.text, /【在等你回复（2）】/);

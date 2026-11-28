@@ -1,0 +1,335 @@
+'use strict';
+// 任意 CodeAgent 会话都能列会话、建会话（点名号池账号和该号自带模型）、给别的会话发话（对方忙就排队）、读进展、等回复。
+// 发话一律走 session:send-prompt 的提交闭环（deps.sendPrompt）。本模块只加：调用方身份与发送方标记、防繁殖护栏、
+// 忙时排队、「等回复」、操作键幂等。会话目录与特殊会话名单和公司助理的会话工具共用 core/hub-session-directory.js。
+// 不开放：关会话、换号、改设置、按键、停止。
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const directory = require('../hub-session-directory');
+const { isAiKind } = require('../ai-kinds');
+const { isBackgroundPurpose } = require('../session-background-purpose');
+
+const DEFAULTS = Object.freeze({ maxDepth: 2, createsPerHour: 8 });
+const HOUR = 3600 * 1000;
+const QUEUE_TTL_MS = 24 * HOUR;
+const WATCH_TTL_MS = 24 * HOUR;
+const OP_TTL_MS = 24 * HOUR;
+const TICK_MS = 5000;
+const MAX_TRIES = 3;
+const REPLY_HEAD = 800;
+const TEXT_MAX = 20000;
+const PERSONAL = 'personal';
+
+const short8 = id => String(id || '').slice(0, 8);
+const oneLine = (t, n = 60) => String(t || '').replace(/\s+/g, ' ').trim().slice(0, n);
+
+function senderTag(caller) {
+  return `【来自会话 ${oneLine(caller?.title || '未命名会话', 40)}（${short8(caller?.id)}）】`;
+}
+function tagMessage(caller, message) {
+  return `${senderTag(caller)}这条消息由另一个 Hub 会话经 hub 命令发来，不是用户本人。回复对方用 hub session send --to ${short8(caller?.id)} --message "…"。\n\n${message}`;
+}
+// 送达失败：没进去、明确失败（排队中、未确认、卡在确认上都算已交给会话）。
+function notDelivered(receipt) { return !receipt || receipt.notSent || (receipt.ok === false && !receipt.unconfirmed && receipt.sendStatus !== 'stuck'); }
+
+function createHubCliService({ dataDir, deps = {}, getConfig = () => ({}), now = Date.now, tickMs = TICK_MS, logger = console,
+  setTimer = (fn, ms) => { const t = setInterval(fn, ms); t.unref?.(); return t; }, clearTimer = t => clearInterval(t) } = {}) {
+  const file = path.join(dataDir, 'hub-cli', 'state.json');
+  let state = null, timer = null, ticking = false;
+  const sending = new Set(); // 正在投递的发件编号（只在内存）
+  const pendingOps = new Map(); // 操作键 → 进行中的 Promise：同一键并发重试只执行一次
+
+  function load() {
+    if (state) return state;
+    try { state = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { state = {}; }
+    state.lineage ||= {}; state.creates ||= {}; state.outbox ||= []; state.watches ||= []; state.ops ||= {};
+    return state;
+  }
+  function save() {
+    try {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      const tmp = `${file}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(state, null, 2), 'utf8');
+      fs.renameSync(tmp, file);
+    } catch (error) { logger.warn?.('[hub-cli] 状态落盘失败', error.message); }
+  }
+  function limits() {
+    const cfg = (() => { try { return getConfig()?.hubCli || {}; } catch { return {}; } })();
+    const n = (v, d, lo, hi) => Number.isInteger(v) && v >= lo && v <= hi ? v : d;
+    return { maxDepth: n(cfg.maxDepth, DEFAULTS.maxDepth, 1, 5), createsPerHour: n(cfg.createsPerHour, DEFAULTS.createsPerHour, 1, 60) };
+  }
+
+  // ---- 身份 ----
+  function caller(sid) {
+    const s = deps.getSession?.(sid);
+    if (!s) throw Error('调用者不是本 Hub 打开的会话（缺 CLAUDE_HUB_SESSION_ID）');
+    if (!directory.isCodeAgentKind(s.kind)) throw Error('hub 命令只对 CodeAgent 会话开放');
+    if (directory.SPECIAL.has(s.purpose) || s.meetingId) throw Error('助理、论坛、群聊成员这类会话不能使用 hub 命令');
+    // 无人值守的后台会话（接外部消息代答的数字分身、后台 AI 任务等）不能调用：外部消息里的引导语会借它读走、操控别的会话（审查 m11 阻断 1）。
+    if (unattended(s)) throw Error('无人值守的后台会话（数字分身、后台任务等）不能使用 hub 命令');
+    return { id: directory.idOf(s) || sid, title: s.title || s.name || '未命名会话', cwd: s.cwd || '' };
+  }
+  // 休眠态的侧栏登记不带 autonomous，按用途和「不在侧栏显示」一起认。
+  const unattended = s => s.autonomous === true || isBackgroundPurpose(s.purpose) || s.hiddenFromSidebar === true;
+  // 只收 AI 会话：PowerShell 等终端会把消息当命令敲进去；无人值守的后台会话不列、不读、不收。
+  const manageable = s => directory.manageableBase(s) && !unattended(s) && isAiKind(directory.baseKind(s.kind));
+  function rows(closed = 200) {
+    return directory.listRows({ getAllSessions: deps.getAllSessions, listKnownSessions: deps.listKnownSessions,
+      isAgentTurnActive: deps.isAgentTurnActive, manageable, closed });
+  }
+  function resolveTarget(ref, me) {
+    const key = String(ref || '').trim();
+    if (!key) throw Error('--to / --id 要写会话编号、编号前 8 位或唯一标题');
+    const all = rows();
+    let hits = all.filter(r => r.id === key);
+    if (!hits.length && /^[\w-]{4,}$/.test(key)) hits = all.filter(r => r.id.startsWith(key));
+    if (!hits.length) hits = all.filter(r => r.title === key);
+    if (hits.length > 1) throw Error(`「${key}」对应多个会话，请写完整编号：${hits.slice(0, 5).map(r => `${short8(r.id)} ${r.title}`).join('；')}`);
+    if (!hits.length) throw Error(`找不到会话「${key}」，或它是助理、论坛、群聊成员这类不收消息的会话。先用 hub sessions 查编号`);
+    if (me && hits[0].id === me) throw Error('不能发给自己');
+    return hits[0];
+  }
+
+  // ---- 防繁殖 ----
+  function depthOf(sid) {
+    const rec = load().lineage[sid];
+    if (rec && Number.isInteger(rec.depth)) return rec.depth;
+    return deps.teamOfMember?.(sid) ? 1 : 0;
+  }
+  function recentCreates(sid) { const t = now(); return (load().creates[sid] || []).filter(x => t - x < HOUR); }
+  function reserve(sid) {
+    const { maxDepth, createsPerHour } = limits();
+    const depth = depthOf(sid);
+    if (depth >= maxDepth) throw Error(`防繁殖护栏：经 hub 建出的会话最多到第 ${maxDepth} 层，你这个会话已在第 ${depth} 层，不能再建；需要人手请交给上一层的会话或用户`);
+    const recent = recentCreates(sid);
+    if (recent.length >= createsPerHour) {
+      const wait = Math.ceil((HOUR - (now() - Math.min(...recent))) / 60000);
+      throw Error(`防繁殖护栏：每个会话每小时最多建 ${createsPerHour} 个，约 ${wait} 分钟后再建`);
+    }
+    const at = now();
+    load().creates[sid] = [...recent, at];
+    save();
+    return { depth, at };
+  }
+  // 只退这一次的名额（同一毫秒两次预留时不多退）。
+  function release(sid, at) {
+    const s = load(), list = s.creates[sid] || [], i = list.indexOf(at);
+    if (i >= 0) list.splice(i, 1);
+    save();
+  }
+
+  // ---- 幂等：操作键按调用方与动作隔离，别的会话碰巧用了同一个键不会拿到它的结果 ----
+  async function once(rawKey, fn, sid = '', action = '') {
+    const key = rawKey ? `${sid}:${action}:${rawKey}` : '';
+    const s = load();
+    if (key && s.ops[key]) return { ...s.ops[key].result, repeated: true };
+    if (key && pendingOps.has(key)) return pendingOps.get(key);
+    const run = (async () => {
+      const result = await fn();
+      if (key) { load().ops[key] = { at: now(), result }; save(); }
+      return result;
+    })();
+    if (key) pendingOps.set(key, run);
+    try { return await run; } finally { if (key) pendingOps.delete(key); }
+  }
+
+  // ---- 查询 ----
+  function sessions({ query = '', status = '', all = false } = {}, me) {
+    const q = String(query || '').trim().toLowerCase();
+    const list = rows(all ? 200 : 20).filter(r => r.id !== me)
+      .filter(r => !q || r.title.toLowerCase().includes(q) || r.cwd.toLowerCase().includes(q) || r.id.startsWith(q))
+      .filter(r => !status || (status === 'waiting' ? ['reply', 'stuck'].includes(r.state) : r.state === status))
+      .map(r => {
+        const s = deps.getSession?.(r.id) || deps.getSessionMetadata?.(r.id) || {};
+        const team = deps.teamOfLead?.(r.id) ? '负责人' : deps.teamOfMember?.(r.id) ? `成员 ${deps.teamOfMember(r.id).member.memberId}` : '';
+        return { id: r.id, short: short8(r.id), title: r.title, kind: r.kind, model: s.currentModel?.id || s.fixedModel || s.model || '',
+          state: r.state, label: r.label, cwd: r.cwd, ...(team ? { team } : {}), ...(load().lineage[r.id] ? { createdBy: short8(load().lineage[r.id].parent) } : {}),
+          lastActiveAt: r.lastActiveAt ? new Date(r.lastActiveAt).toISOString() : null };
+      });
+    return { sessions: list, note: 'state：running 运行中 / stuck 卡在确认 / reply 答完等回复 / idle 空闲 / closed 没打开（发话时自动恢复）。' };
+  }
+  function accounts() {
+    const list = deps.listAccounts?.() || { rows: [] };
+    return { recommendedId: list.recommendedId || '', rows: (list.rows || []).map(r => ({ id: r.id, label: r.label, usable: !!r.usable,
+      models: r.models || [], defaultModel: r.defaultModel || '', ...(r.unavailableReason ? { unavailableReason: r.unavailableReason } : {}) })),
+      note: '新建会话 --account 写这里的 id（个人账号写 personal），--model 只能从该账号的 models 里选；不写用推荐账号与账号默认模型。' };
+  }
+  function pickAccount(args) {
+    const list = deps.listAccounts?.() || { rows: [] };
+    const id = String(args.account || list.recommendedId || '').trim();
+    if (!id) throw Error('没有可用的 CodeAgent 账号：先在左栏「账号」登录个人账号或往号池加号');
+    const row = (list.rows || []).find(r => r.id === id);
+    if (!row) throw Error(`账号「${id}」不在号池里；用 hub accounts 查可用账号`);
+    if (!row.usable) throw Error(`账号「${id}」现在不可用：${row.unavailableReason || '状态异常'}`);
+    const model = String(args.model || '').trim();
+    if (model && !(row.models || []).includes(model)) throw Error(`账号「${id}」没有模型「${model}」；可选：${(row.models || []).join('、') || '（清单未读到，不写 --model 用账号默认模型）'}`);
+    return { row, model };
+  }
+
+  // ---- 建会话 ----
+  async function sessionNew(sid, args) {
+    const me = caller(sid);
+    const task = String(args.task || '').trim();
+    if (!task || task.length > TEXT_MAX) throw Error(`任务为空或超过 ${TEXT_MAX} 字`);
+    return once(args.operationKey, async () => {
+      const cwd = String(args.cwd || '').trim() || me.cwd || undefined;
+      if (cwd && !(deps.isDirectory || (p => { try { return fs.statSync(p).isDirectory(); } catch { return false; } }))(cwd)) throw Error('工作目录不存在：' + cwd);
+      const { row, model } = pickAccount(args);
+      const { depth, at } = reserve(sid);
+      const title = oneLine(args.title, 60) || oneLine(task, 30) || '经 hub 新建的会话';
+      const opts = { cwd, title, workspaceLabel: title, openInBackground: true, modelCreationContext: `hub 命令 / 来自 ${me.title}`,
+        ...(row.id === PERSONAL ? { codeagentAccount: 'personal' } : { codeagentAccount: 'pool', codeagentPoolPick: row.id }),
+        ...(model ? { model, codeagentModelPick: true } : {}) };
+      let created;
+      try { created = await deps.createSession('codeagent', opts); }
+      catch (error) { release(sid, at); throw error; }
+      if (!created?.id) { release(sid, at); throw Error('Hub 没返回新会话'); }
+      const s = load();
+      s.lineage[created.id] = { parent: sid, depth: depth + 1, at: now() };
+      save();
+      const receipt = await deps.sendPrompt(created.id, tagMessage(me, task), crypto.randomUUID()).catch(error => ({ ok: false, error: error.message }));
+      if (args.watch) addWatch(sid, created.id, { fresh: true });
+      const actualModel = created.fixedModel || created.currentModel?.id || model || row.defaultModel || '';
+      const base = { ok: true, sessionId: created.id, short: short8(created.id), title, account: row.id, model: actualModel, cwd: created.cwd || cwd || null, depth: depth + 1 };
+      if (notDelivered(receipt)) return { ...base, taskDelivered: false, note: `会话已建好，但任务没送达（${receipt?.message || receipt?.error || '原因不明'}）；用 hub session send --to ${short8(created.id)} 补发` };
+      return { ...base, taskDelivered: true, watched: !!args.watch, note: args.watch ? '已建好并交代任务；它下一次回复后 Hub 会把摘要发回给你。' : '已建好并交代任务。' };
+    }, sid, 'session-new');
+  }
+
+  // ---- 发话 ----
+  function busy(row) { return row.state === 'running' || row.state === 'stuck' || !!deps.isAgentTurnActive?.(row.id); }
+  async function deliverNow(row, text) {
+    if (!row.open || !deps.getSession?.(row.id)) {
+      if (!deps.resumeSession) throw Error('这个会话没打开，也没法自动恢复');
+      await deps.resumeSession(row.id);
+      if (!deps.getSession?.(row.id)) throw Error('这个会话没能恢复');
+    }
+    const receipt = await deps.sendPrompt(row.id, text, crypto.randomUUID());
+    if (notDelivered(receipt)) throw Error(receipt?.message || receipt?.error || '没有发进这个会话');
+    return receipt;
+  }
+  async function sessionSend(sid, args) {
+    const me = caller(sid);
+    const message = String(args.message || '').trim();
+    if (!message || message.length > TEXT_MAX) throw Error(`消息为空或超过 ${TEXT_MAX} 字`);
+    const target = resolveTarget(args.to, sid);
+    return once(args.operationKey, async () => {
+      const text = tagMessage(me, message);
+      // 先记下对方当前最后一条回答；送进去或排上队之后才开始盯，送不进就不留 24 小时的空盯（审查建议 2）。
+      const baseline = args.watch ? deps.lastFinal?.(target.id)?.id || null : null;
+      if (target.open && busy(target)) {
+        enqueue({ from: sid, fromTitle: me.title, to: target.id, toTitle: target.title, text });
+        if (args.watch) addWatch(sid, target.id, { baseline });
+        return { ok: true, status: 'queued', to: target.id, title: target.title, note: '对方正忙：已排队，它这一轮结束后送达，不打断它（24 小时内有效）。' };
+      }
+      await deliverNow(target, text);
+      if (args.watch) addWatch(sid, target.id, { baseline });
+      return { ok: true, status: 'sent', to: target.id, title: target.title, ...(args.watch ? { watched: true } : {}) };
+    }, sid, 'session-send');
+  }
+  function enqueue(item) {
+    const s = load();
+    s.outbox.push({ id: crypto.randomUUID(), at: now(), tries: 0, state: 'queued', ...item });
+    save(); arm();
+  }
+
+  // ---- 读进展 ----
+  function sessionRead(args, me) {
+    const target = resolveTarget(args.id, null);
+    if (target.id === me) throw Error('读自己的进展不需要 hub 命令');
+    const n = Math.max(1, Math.min(5, Number(args.tail) || 1));
+    const finals = (deps.readFinals?.(target.id) || []).slice(-n).map(f => {
+      const text = String(f?.text || '');
+      return { at: f?.timestamp || f?.ts || null, text: text.length > 4000 ? '…' + text.slice(-4000) : text };
+    });
+    const card = (deps.getCards?.() || []).find(c => c.sessionId === target.id);
+    return { id: target.id, title: target.title, state: target.state, label: target.label, cwd: target.cwd,
+      card: card ? { path: card.cardPath, goal: card.goal || null, done: card.done ?? null, total: card.total ?? null, plain: card.plain || null, stale: !!card.stale } : null,
+      replies: finals, note: card ? '' : '这个会话没有在维护进展卡，只给最近回复。' };
+  }
+
+  // ---- 等回复 ----
+  function addWatch(callerSid, targetId, { fresh = false, baseline } = {}) {
+    const s = load();
+    s.watches = s.watches.filter(w => !(w.caller === callerSid && w.target === targetId));
+    s.watches.push({ caller: callerSid, target: targetId, baseline: fresh ? null : baseline !== undefined ? baseline : deps.lastFinal?.(targetId)?.id || null, at: now() });
+    save(); arm();
+  }
+  function pollWatches() {
+    const s = load();
+    let changed = false;
+    for (const w of [...s.watches]) {
+      if (now() - w.at > WATCH_TTL_MS) { s.watches.splice(s.watches.indexOf(w), 1); changed = true; continue; }
+      if (deps.isAgentTurnActive?.(w.target)) continue;
+      const last = deps.lastFinal?.(w.target);
+      if (!last?.id || last.id === w.baseline) continue;
+      const title = (deps.getSession?.(w.target) || deps.getSessionMetadata?.(w.target) || {}).title || short8(w.target);
+      const text = String(last.text || '');
+      s.outbox.push({ id: crypto.randomUUID(), at: now(), tries: 0, state: 'queued', from: 'hub', to: w.caller,
+        text: `【hub 回报】你盯着的会话「${oneLine(title, 40)}」（${short8(w.target)}）回复了${text.length > REPLY_HEAD ? '（前 ' + REPLY_HEAD + ' 字，全文用 hub session read --id ' + short8(w.target) + '）' : ''}：\n\n${text.slice(0, REPLY_HEAD)}` });
+      s.watches.splice(s.watches.indexOf(w), 1);
+      changed = true;
+    }
+    if (changed) save();
+  }
+
+  // ---- 巡检：排队消息空闲即送、过期与失败告知发送方 ----
+  function notifySender(item, why) {
+    if (!item.from || item.from === 'hub') return;
+    load().outbox.push({ id: crypto.randomUUID(), at: now(), tries: 0, state: 'queued', from: 'hub', to: item.from,
+      text: `【hub 回报】你发给「${oneLine(item.toTitle || short8(item.to), 40)}」（${short8(item.to)}）的消息没有送达：${why}。需要的话重新 hub session send。` });
+  }
+  async function tick() {
+    if (ticking) return;
+    ticking = true;
+    try {
+      pollWatches();
+      const s = load();
+      for (const item of s.outbox.filter(x => x.state === 'queued')) {
+        if (sending.has(item.id)) continue;
+        if (now() - item.at > QUEUE_TTL_MS) { item.state = 'expired'; notifySender(item, '排队超过 24 小时对方一直在忙'); continue; }
+        let row;
+        try { row = resolveTarget(item.to, null); } catch (error) { item.state = 'failed'; item.error = error.message; notifySender(item, '对方会话已不在或不收消息'); continue; }
+        if (row.open && busy(row)) continue;
+        sending.add(item.id);
+        try { await deliverNow(row, item.text); item.state = 'sent'; item.sentAt = now(); }
+        catch (error) {
+          item.tries += 1; item.error = error.message;
+          if (item.tries >= MAX_TRIES) { item.state = 'failed'; notifySender(item, error.message); }
+        } finally { sending.delete(item.id); }
+      }
+      trim();
+      save();
+      if (!active()) disarm();
+    } catch (error) { logger.warn?.('[hub-cli] 巡检失败', error.message); }
+    finally { ticking = false; }
+  }
+  function trim() {
+    const s = load(), t = now();
+    s.outbox = s.outbox.filter(x => x.state === 'queued' || t - (x.sentAt || x.at) < HOUR).slice(-500);
+    for (const [k, v] of Object.entries(s.ops)) if (t - v.at > OP_TTL_MS) delete s.ops[k];
+    for (const [k, v] of Object.entries(s.creates)) { const left = v.filter(x => t - x < HOUR); if (left.length) s.creates[k] = left; else delete s.creates[k]; }
+  }
+  function active() { const s = load(); return s.outbox.some(x => x.state === 'queued') || s.watches.length > 0; }
+  function arm() { if (!timer && tickMs > 0) timer = setTimer(() => { void tick(); }, tickMs); }
+  function disarm() { if (timer) { clearTimer(timer); timer = null; } }
+
+  async function invoke(sid, action, args = {}) {
+    switch (action) {
+      case 'sessions': caller(sid); return sessions(args, sid);
+      case 'accounts': caller(sid); return accounts();
+      case 'models': caller(sid); return accounts();
+      case 'session-new': return sessionNew(sid, args);
+      case 'session-send': return sessionSend(sid, args);
+      case 'session-read': caller(sid); return sessionRead(args, sid);
+      default: throw Error('未知动作；可用：sessions / accounts / models / session-new / session-send / session-read');
+    }
+  }
+  function start() { if (active()) arm(); }
+  function stop() { disarm(); }
+
+  return { invoke, start, stop, tick, _state: () => load() };
+}
+
+module.exports = { createHubCliService, tagMessage, senderTag, DEFAULTS };

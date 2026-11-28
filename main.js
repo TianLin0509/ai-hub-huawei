@@ -1204,6 +1204,16 @@ require('./core/cli-exit-watch').createCliExitWatch({
     petTurnFailed(sessionId, failedAt, 'CLI 已退出到系统终端，本轮没有完成。');
   },
 }).start();
+// CLI 退回终端但 PTY 还在的会话算有进程，由上面的 cli-exit-watch 提示，这里不重复判。
+ipcMain.handle('session:scan-unfinished-turns', (_event, payload = {}) => require('./core/unfinished-turn.js').scanUnfinishedTurns(payload.items, {
+  isLive: id => { const entry = sessionManager.sessions.get(id); return !!(entry && entry.pty && !entry.confirmedExit); },
+  metaOf: id => sessionManager.getSession(id) || null,
+}));
+let statusAudit = null;
+ipcMain.handle('session:status-audit', (_event, payload = {}) => {
+  if (!statusAudit) statusAudit = require('./core/status-audit.js').createStatusAudit({ dataDir: getHubDataDir() });
+  return statusAudit.scan(payload.items);
+});
 // CodeAgent 在终端里报了会话级错误（如部门模型管控 SessionRequestError），原生记录里没有：结束这一轮并把原文显示出来（core/codeagent-screen-error.js）。
 async function recoverCodeAgentModelRevocation({ sessionId, modelRevoked, message }) {
   const session = sessionManager.getSession(sessionId);
@@ -2585,6 +2595,8 @@ try {
     getSessions: () => sessionManager.getAllSessions(),
     getCards: () => progressCards?.snapshot() || [],
     getTeams: () => global.__teamService?.listTeams?.() || [],
+    // 一键续跑候选（2-2）：进「续跑」组，不再算卡住嫌疑。resumeCandidates 在后面才建好，取数时再读。
+    getResume: () => resumeCandidates?.service?.list() || [],
     isAgentTurnActive: id => sessionManager.isAgentTurnActive(id),
     isReportedRunning: progressCards?.isRunning ? s => progressCards.isRunning(s) : null,
     // 会话条目上实时记的终端输出时间（getAllSessions 的信息里没有它）。
@@ -3813,6 +3825,50 @@ if (require('./core/distribution').featureEnabled('leadTeam')) try {
   require('./main/ipc/team-handlers').registerTeamIpc(ipcMain, () => global.__teamService);
   global.__teamService.start();
 } catch (error) { console.error('[team] service unavailable:', error.message); }
+// 一键续跑候选（2-2）：Hub 退出时没做完的、活着却停住的会话，只提醒、点了才续（main/resume-candidates-service.js）。
+let resumeCandidates = null;
+try {
+  resumeCandidates = require('./main/resume-candidates-service').createResumeCandidatesService({
+    ipcMain, dataDir: getHubDataDir(), sessionManager, sendToRenderer,
+    lowOverhead: () => optionalFeatures.lowOverhead() === true,
+    teamRole: id => global.__teamService?.teamOfLead?.(id) ? 'lead' : global.__teamService?.teamOfMember?.(id) ? 'member' : null,
+  });
+  resumeCandidates.start();
+} catch (error) { console.error('[resume] service unavailable:', error.message); }
+// 命令装在 <数据目录>/team/hub.cmd，会话环境变量 CLAUDE_HUB_CLI 指向它；走 /api/hub，与组队同一套会话身份。
+try {
+  const hubCliFinals = new (require('./core/hub-assistant/live-history').LiveHistory)();
+  const hubCliMeta = id => sessionManager.getSession(id) || (() => {
+    if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,160}$/.test(id)) return null;
+    const saved = require('./core/session-store').loadSessionFile(id, { strict: true });
+    return saved ? { ...saved, id: saved.hubId || id } : null;
+  })();
+  const hubCliReadFinals = id => { const meta = hubCliMeta(id); try { return meta ? require('./core/feature-agent-finals').read(meta, sessionManager, hubCliFinals) || [] : []; } catch { return []; } };
+  global.__hubCli = require('./core/hub-cli/service').createHubCliService({ dataDir: getHubDataDir(), getConfig: getHubConfig, logger: console, deps: {
+    getSession: id => sessionManager.getSession(id),
+    getSessionMetadata: hubCliMeta,
+    getAllSessions: () => sessionManager.getAllSessions(),
+    listKnownSessions: () => lastPersistedSessions.map(meta => ({ ...meta, id: meta.hubId || meta.id })),
+    isAgentTurnActive: id => sessionManager.isAgentTurnActive(id),
+    createSession: (kind, opts) => sessionOperations.createSession({ kind, opts }),
+    sendPrompt: (sessionId, text, clientSubmissionId) => promptOperations.submitPrompt(null, { sessionId, text, clientSubmissionId, waitForCliReady: true, preserveInput: true }),
+    resumeSession: async id => { const meta = require('./core/session-store').loadSessionFile(id, { strict: true }); return meta ? resumeSession({ ...meta, hubId: id }) : null; },
+    readFinals: hubCliReadFinals,
+    lastFinal: id => { const list = hubCliReadFinals(id); return list.length ? list[list.length - 1] : null; },
+    listAccounts: () => require('./main/team/codeagent-accounts').listTeamAccounts({ dataDir: getHubDataDir(), sessionManager }),
+    teamOfMember: id => global.__teamService?.teamOfMember?.(id) || null,
+    teamOfLead: id => global.__teamService?.teamOfLead?.(id) || null,
+    getCards: () => progressCards?.snapshot() || [],
+  } });
+  const hubCliCommand = path.join(getHubDataDir(), 'team', process.platform === 'win32' ? 'hub.cmd' : 'hub.sh');
+  require('./main/team/command-shim').writeTeamCommand(hubCliCommand, {
+    nodeExecutable: process.versions.electron ? process.execPath : 'node', runAsNode: !!process.versions.electron,
+    script: path.join(__dirname, 'scripts', 'hub.js'),
+  });
+  sessionManager.hubCliCommand = hubCliCommand;
+  global.__hubCli.start();
+  app.once('will-quit', () => { try { global.__hubCli?.stop?.(); } catch {} });
+} catch (error) { console.error('[hub-cli] service unavailable:', error.message); }
 // 原生 Claude 额度看门狗。同样依赖 sendToPty 的 _deps，所以排在这之后。
 claudeQuotaResume.start();
 claudeAccountSwitch.start();
@@ -4415,6 +4471,8 @@ const hookServer = http.createServer((req, res) => {
   const isHook = req.method === 'POST' && req.url.startsWith('/api/hook/');
   const isStatus = req.method === 'POST' && req.url === '/api/status';
   const isTeam = req.method === 'POST' && req.url === '/api/team';
+  // hub 命令（core/hub-cli，2026-11-28 移植）：与组队同一套会话身份。
+  const isHubCli = req.method === 'POST' && req.url === '/api/hub';
   const isNativeOwnership = req.method === 'POST' && req.url === '/api/native-ownership';
   const isResearchAccount = false;
   // 2026-05-16 maintainer：防卡死 — 外部 HTTP 救援入口，tools/hub-escape.ps1 调
@@ -4425,7 +4483,7 @@ const hookServer = http.createServer((req, res) => {
   const isInstanceFocus = req.method === 'POST' && req.url === '/api/instance-focus';
   const isResearchFetch = false;
   // plan 2026-05-05 阶段 0: 群聊记忆 MCP 回调（loopback）。
-  if (!isTeam && !isHook && !isStatus && !isResearchFetch && !isEscapeHome && !isNativeOwnership && !isResearchAccount && !isWebAsk && !isInstanceFocus) {
+  if (!isTeam && !isHubCli && !isHook && !isStatus && !isResearchFetch && !isEscapeHome && !isNativeOwnership && !isResearchAccount && !isWebAsk && !isInstanceFocus) {
     res.writeHead(404); res.end('{}'); return;
   }
 
@@ -4448,7 +4506,8 @@ const hookServer = http.createServer((req, res) => {
       return;
     }
     // 网页提问的问题最长 12 万字，单独放宽到 1MB。
-    if (body.length + c.length > (isWebAsk ? 1024 * 1024 : 16384)) { tooBig = true; return; }
+    // 组队消息与 hub 命令的任务正文最长 2 万字，放宽到 256KB。
+    if (body.length + c.length > (isWebAsk ? 1024 * 1024 : (isTeam || isHubCli) ? 256 * 1024 : 16384)) { tooBig = true; return; }
     body += c;
   });
   req.on('end', async () => {
@@ -4463,6 +4522,11 @@ const hookServer = http.createServer((req, res) => {
       if (!parsed) { res.writeHead(200); res.end('{}'); return; }
     } else {
       try { parsed = JSON.parse(body || '{}'); } catch { parsed = {}; }
+    }
+    if (isHubCli) {
+      const response = await require('./main/team/route').handleTeamRequest({ parsed, hookToken: HOOK_TOKEN, teamTokenFor, service: global.__hubCli, unavailable: 'hub 命令服务没有启动' });
+      res.writeHead(response.statusCode); res.end(JSON.stringify(response.body));
+      return;
     }
     if (isTeam) {
       const response = await require('./main/team/route').handleTeamRequest({ parsed, hookToken: HOOK_TOKEN, teamTokenFor, service: global.__teamService });
@@ -6452,6 +6516,7 @@ function beginGracefulHubShutdown(reason, { beforeQuit } = {}) {
 }
 
 app.on('before-quit', (event) => {
+  try { resumeCandidates?.beforeQuit(); } catch { /* 只影响下次能否认出断了的会话 */ }
   trayController?.markQuitting();
   if (shutdownDrainState === 'drained' || shutdownDrainState === 'finalizing') {
     shutdownDrainState = 'finalizing';

@@ -1643,6 +1643,7 @@ class SessionManager extends EventEmitter {
   hookPort = null;
   hookToken = null;
   teamTokenFor = null;
+  hubCliCommand = null;
 
   // DSH 组队成员的身份（R58b）：DSH 启动时会清掉继承来的 Hub 变量（core/acp-profiles.js），组队成员要跑 hub-team 交回执，
   // 只给它单独补回这几项；数据目录一并给，成员按说明书找 hub-team 命令时不会落到别的目录。
@@ -1665,6 +1666,8 @@ class SessionManager extends EventEmitter {
     // DSH 成员用的令牌别名（core/acp-profiles.js）只由 DSH 启动时按需给，其他会话不继承父进程留下的。
     delete sessionEnv.CLAUDE_HUB_HOOK_AUTH;
     delete sessionEnv.CLAUDE_HUB_TEAM_AUTH;
+    // hub 命令（core/hub-cli，scripts/hub.js）的固定入口，main.js 写好后注入。
+    if (this.hubCliCommand) sessionEnv.CLAUDE_HUB_CLI = this.hubCliCommand; else delete sessionEnv.CLAUDE_HUB_CLI;
   }
 
   constructor() {
@@ -4066,6 +4069,18 @@ try {
   // 两边各写一份迟早会漂移，那样预演就失去意义了。
   //
   // 返回 { ok:false, error, message } 表示不休眠；{ ok:true, ... } 表示可以。
+  _pendingBackgroundTasks(info) {
+    if (!info || !isClaudeFamily(info.kind)) return 0;
+    try {
+      const file = require('./unfinished-turn').locateTranscript(info);
+      if (!file) return 0;
+      const st = require('./background-tasks-pending').readPendingBackground(file);
+      // 6 小时按最近一条未完成后台命令的启动时刻算（审查建议：完成通知万一没对上，后续聊天不再给它续命）。
+      const startedAt = st.pendingAt || st.lastAt;
+      return st.pending > 0 && startedAt && Date.now() - startedAt < 6 * 3600 * 1000 ? st.pending : 0;
+    } catch { return 0; }
+  }
+
   _evaluateSuspendEligibility(sessionId, options = {}) {
     const session = this.sessions.get(sessionId);
     if (!session) {
@@ -4141,6 +4156,13 @@ try {
         // 还差多久够钟。界面上把「为什么没休眠」说清楚，全靠这个数。
         remainingMs: minIdleMs - idleMs,
       };
+    }
+
+    // 自动休眠（闲置、内存紧张、低开销上限）不收还挂着后台命令的会话：回合结束后后台编译、测试、合入还在跑，
+    // 放在最后：读记录尾部比前面几关都贵，只对真要收的会话读。
+    if (minIdleMs > 0 || options.reason === 'idle-timeout') {
+      const bg = this._pendingBackgroundTasks(session.info);
+      if (bg > 0) return { ok: false, error: 'background-task', message: `还有 ${bg} 个后台命令没跑完，已跳过自动休眠` };
     }
 
     return { ok: true, session, now, lastActivityAt, idleMs, remainingMs: 0 };

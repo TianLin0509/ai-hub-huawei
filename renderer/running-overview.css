@@ -70,3 +70,17 @@
 .ov-strip-dot.hot { background: var(--brand); }
 .ov-strip.hot { border-color: var(--brand); }
 .ov-strip[hidden] { display: none; }
+
+/* 续跑组（2-2 一键续跑）：行里带「续跑 / 忽略」按钮，外层是 div；只在有候选时多出这一列。 */
+.ro-col-resume > header i { background: var(--brand); }
+.ro-row-resume { cursor: default; }
+.ro-row-resume .ro-jump { width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.ro-row-resume .ro-jump:hover strong { color: var(--accent-blue); }
+.ro-resume-actions { display: flex; gap: 6px; margin-top: 5px; }
+.ro-resume-actions .ro-btn { padding: 2px 10px; line-height: 16px; }
+.ro-btn-primary { color: var(--brand-text, var(--brand)); border-color: var(--brand); }
+.ro-btn:disabled { opacity: .45; cursor: default; }
+.ov-strip-resume b { color: var(--brand-text, var(--brand)); }
+/* 侧栏「疑似停住」小标：活着却停在一轮中间，点开一览里点「续跑」。 */
+.rs-stall-badge { display: inline-block; flex: 0 0 auto; margin-right: 4px; padding: 0 4px; border-radius: 3px; font-size: 10.5px; line-height: 15px;
+  color: var(--accent-orange); border: 1px solid currentColor; vertical-align: 1px; }

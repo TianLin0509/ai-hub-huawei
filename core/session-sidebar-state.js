@@ -68,6 +68,11 @@ function createSessionProjectionCache() {
   };
 }
 
+// 休眠会话也会挂「上轮未完成」（core/unfinished-turn.js）：标记出现、换了一轮或被看过，分组都要跟着变。
+const unfinishedKey = session => {
+  const mark = session.unfinishedTurn;
+  return mark ? `${Number(mark.lastAt) || 0}:${mark.acknowledged ? 1 : 0}` : '';
+};
 function createSidebarClassifier() {
   const cached = createSessionProjectionCache();
   const dormant = new WeakMap();
@@ -84,11 +89,12 @@ function createSidebarClassifier() {
       if (previous && previous.resume === session._resumePending && previous.backend === session.runtimeBackend
           && previous.agent === session.agentRuntime && previous.kind === session.kind && previous.native === !!session.nativeRuntime
           && previous.attention === session.attentionState && previous.input === session.needsUserInput && previous.reply === session.replyReady
-          && previous.waiting === session.isWaiting && previous.reason === session.waitingReason && previous.unread === session.unreadCount) return previous.result;
+          && previous.waiting === session.isWaiting && previous.reason === session.waitingReason && previous.unread === session.unreadCount
+          && previous.unfinished === unfinishedKey(session)) return previous.result;
       const result = sidebarItemClassification(session, { now, sessionMap, groupMemberIds });
       dormant.set(session, { resume: session._resumePending, backend: session.runtimeBackend, agent: session.agentRuntime, kind: session.kind,
         native: !!session.nativeRuntime, attention: session.attentionState, input: session.needsUserInput, reply: session.replyReady,
-        waiting: session.isWaiting, reason: session.waitingReason, unread: session.unreadCount, result });
+        waiting: session.isWaiting, reason: session.waitingReason, unread: session.unreadCount, unfinished: unfinishedKey(session), result });
       return result;
     }
     const expiry = Number(session.runtimeTruth?.expiresAt) || 0;

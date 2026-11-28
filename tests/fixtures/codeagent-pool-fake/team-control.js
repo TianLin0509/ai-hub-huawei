@@ -2,7 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
-const { spawnSync } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 
 // 按 --settings 文件里的 PreToolUse 登记跑 hook：matcher 匹配工具名的逐条执行，载荷走 stdin；任何一条退出码 2 即拒绝。
 function runPreToolUse(payload) {
@@ -34,18 +34,27 @@ module.exports = ({ sessionId, transcript, cwd, fireHook, prompt, menu }) => {
     if (!fs.existsSync(file)) return;
     const req = JSON.parse(fs.readFileSync(file, 'utf8'));
     fs.unlinkSync(file);
+    const out = path.join(dir, `${sid}.${req.id}.response`);
+    const respond = body => { fs.writeFileSync(out + '.tmp', JSON.stringify(body)); fs.renameSync(out + '.tmp', out); };
     // { hook: <PreToolUse 载荷> }：像真 CLI 一样跑 --settings 里登记的同步 PreToolUse hook（成员守卫端到端用）。
     if (req.hook) {
-      const out = path.join(dir, `${sid}.${req.id}.response`);
-      fs.writeFileSync(out + '.tmp', JSON.stringify(runPreToolUse(req.hook)));
-      fs.renameSync(out + '.tmp', out);
+      respond(runPreToolUse(req.hook));
+      return;
+    }
+    // script: 'hub' 跑 hub 命令（scripts/hub.js）。建会话最长等 3 分钟，像真 CLI 跑工具一样异步执行，
+    // 期间这个假 CLI 照常响应 Hub 的输入（同步等会把它冻住，Hub 发来的 Esc、消息都进不来）。
+    if (req.script === 'hub') {
+      const child = spawn(process.execPath, [path.resolve(__dirname, '../../../scripts/hub.js'), ...req.args], { env: process.env, windowsHide: true });
+      const so = [], se = [];
+      child.stdout.on('data', c => so.push(c)); child.stderr.on('data', c => se.push(c));
+      const timer = setTimeout(() => child.kill(), 200000);
+      child.on('close', code => { clearTimeout(timer); respond({ code, out: Buffer.concat(so).toString('utf8'), err: Buffer.concat(se).toString('utf8') }); });
+      child.on('error', error => { clearTimeout(timer); respond({ code: -1, out: '', err: '', error: error.message }); });
       return;
     }
     const r = spawnSync(process.execPath, [path.resolve(__dirname, '../../../scripts/hub-team.js'), ...req.args],
       { env: process.env, encoding: 'utf8', timeout: 25000, windowsHide: true });
-    const out = path.join(dir, `${sid}.${req.id}.response`);
-    fs.writeFileSync(out + '.tmp', JSON.stringify({ code: r.status, out: r.stdout, err: r.stderr, error: r.error?.message }));
-    fs.renameSync(out + '.tmp', out);
+    respond({ code: r.status, out: r.stdout, err: r.stderr, error: r.error?.message });
   }, 150);
 
   const stopFixture = process.env.CODEAGENT_TEAM_STOP_FIXTURE === '1';

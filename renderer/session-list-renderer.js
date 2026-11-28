@@ -32,7 +32,7 @@ const { compareLatestActivityDesc, latestActivityTime } = require('../core/sessi
 const {
   sessionHasCompletedUnread,
 } = require('../core/session-attention-state.js');
-const { sessionRuntimeIssue } = require('../core/session-runtime-issue.js');
+const { sessionRuntimeIssue, UNFINISHED_LABEL } = require('../core/session-runtime-issue.js');
 const { KIND_LABELS, ALL_AI_KINDS } = require('../core/ai-kinds.js');
 // 底栏「问问 Hub」答疑入口（2026-11-19，两版都有）：在「用户群」左边
 const helpAskUi = require('./help-ask-ui.js');
@@ -1356,11 +1356,14 @@ sessionListEl.addEventListener('keydown', event => {
     const bridge = bridgeBadge(s.id);
     // 进展卡状态点 / 待拍板标签（2026-10-27，renderer/progress-view.js）：没有进展卡的会话不显示。悬停标题能看到白话现状。
     const progress = typeof window !== 'undefined' && typeof window.__progressBadgeFor === 'function' ? window.__progressBadgeFor(s.id) : null;
+    // 一键续跑（2-2）：活着却停在一轮中间的会话标「疑似停住」，点开在跑一览里点「续跑」才发（Hub 退出时断了的那类已有「上轮未完成」，不重复标）。
+    const stallHtml = s.resumeCandidate && s.resumeCandidate.source === 'stall' && !isDormant
+      ? `<span class="rs-stall-badge" title="${escapeHtml(`${s.resumeCandidate.reason || '疑似停住'}。打开「在跑一览」点「续跑」才会发「继续」`)}">疑似停住</span>` : '';
     const welinkHtml = s.welinkLinked === true && !isDormant ? '<span class="wl-linked-badge" title="已连上 WeLink 个人助手：手机可以直接找它，不会被闲置休眠">WeLink</span>' : '';
     const bridgeHtml = bridge && bridge.role === 'restart' ? `<span class="bt-badge" data-state="${escapeHtml(bridge.state)}" data-role="${escapeHtml(bridge.role || '')}" title="${escapeHtml(bridge.sub)}">${escapeHtml(bridge.chip)}</span>` : '';
-    div.innerHTML = _sessionKindHtml(s.kind, modelTxt, isDormant && !isResumePending && !issue ? 'dorm' : dotCls, dormantStateTip || runtimeTruthSummary(runtimeTruth), require('../core/codeagent-models').iconModelId(s), '', logoAccount, logoOverride)
+    div.innerHTML = _sessionKindHtml(s.kind, modelTxt, isDormant && !isResumePending && !issue ? 'dorm' : dotCls, (issue?.label === UNFINISHED_LABEL ? `${issue.label}：${issue.message}` : dormantStateTip || runtimeTruthSummary(runtimeTruth)), require('../core/codeagent-models').iconModelId(s), '', logoAccount, logoOverride)
       // 悬停标题显示全名（2026-10-24 用户：会话栏宽度有限，长名字被省略号截断）。
-      + '<span class="sl-title" title="' + escapeHtml(displayTitle + (route ? '\n' + route.text : '') + (progress ? '\n' + progress.tip : '')) + '">' + _warningHtml(anyWarning) + (progress ? progress.html : '') + bridgeHtml + welinkHtml + escapeHtml(displayTitle) + '</span>'
+      + '<span class="sl-title" title="' + escapeHtml(displayTitle + (route ? '\n' + route.text : '') + (progress ? '\n' + progress.tip : '')) + '">' + _warningHtml(anyWarning) + (progress ? progress.html : '') + bridgeHtml + stallHtml + welinkHtml + escapeHtml(displayTitle) + '</span>'
       + timeHtml(s, showUnread ? Math.max(1, unreadCount) : 0);
     const teamTag = typeof window !== 'undefined' ? window.__teamUi?.rowTagHtml(s.id, sessionMap, getMeetings()) : '';
     if (teamTag) {

@@ -450,7 +450,7 @@ async function runKnownAction(act, button, { doc, win, ipcRenderer, closeOverlay
       if (r && r.ok === false && r.error === 'native-session-id-missing') throw new Error('这个会话的 CLI 一启动就退出了，还没有对话记录，不能原地重启；请新建会话再发（原文在输入框）');
       if (r && r.ok === false) throw new Error(r.message || r.error || '重启没有成功');
       say('已重启，等就绪后重发…');
-      const sent = await ipcRenderer.invoke('session:send-prompt', { sessionId, text, clientSubmissionId: require('node:crypto').randomUUID(), waitForCliReady: true });
+      const sent = await ipcRenderer.invoke('session:send-prompt', { sessionId, text, clientSubmissionId: require('node:crypto').randomUUID(), waitForCliReady: true, resumeLease: 'user-resend' });
       if (!sent || (sent.ok === false && !sent.unconfirmed)) throw new Error(`已重启，但重发没成功：${sent?.message || sent?.error || '原因不明'}。原文还在输入框，可以直接再发`);
       try { win?.__hubClearFloatingDraftIf?.(sessionId, text); } catch { /* 清不掉只是输入框里多留一份原文 */ }
       setTimeout(() => button.closest?.('#hub-err-toast')?.remove(), 1500);

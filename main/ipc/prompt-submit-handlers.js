@@ -469,9 +469,17 @@ function registerPromptSubmitIpc(ipcMain, deps) {
   // 新同事首次引导第 3 步「发第一句话」（core/first-steps.js）：任何一句真正提交成功后记一次；之后整个进程不再碰文件。
   ipcMain.handle('session:send-prompt', async (event, request) => {
     const session = sessionManager.getSession(request?.sessionId);
+    // 续跑类发送（错误提示「重启并重发」等，2-2 统一认领）：带 resumeLease 的先取会话短租约，
+    const claims = request?.resumeLease ? require('../../core/auto-resume/claims') : null;
+    let lease = null;
+    if (claims) {
+      lease = claims.claimSession(require('../../core/data-dir').getHubDataDir(), request.sessionId, String(request.resumeLease), { note: 'send-prompt' });
+      if (!lease.ok) return { ok: false, notSent: true, code: 'RESUME_LEASE_HELD', message: `${claims.ownerLabel(lease.by)}正在给这个会话发消息，这条没发；稍后再试` };
+    }
     const result = require('../../core/ai-kinds').isCodeAgentKind(session?.kind)
       ? await submitCodeAgentPrompt(event, request)
       : await submitPrompt(event, { ...request, waitForModelConfirmation: false });
+    if (lease?.ok && result?.notSent) claims.releaseSession(require('../../core/data-dir').getHubDataDir(), request.sessionId, lease.token);
     if (result?.ok) {
       try { if (require('../../core/first-steps').notePromptSent(require('../../core/data-dir').getHubDataDir())) event?.sender?.send?.('first-steps:changed', {}); }
       catch { /* 只影响首页引导的打勾 */ }

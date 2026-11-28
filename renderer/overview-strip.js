@@ -11,8 +11,8 @@ const REFRESH_MS = 60 * 1000;
 
 function stripHtml(s, collapsed) {
   const c = (s && s.counts) || {};
-  const waiting = c.waiting || 0, suspect = c.suspect || 0, running = c.running || 0;
-  const attention = waiting + suspect;
+  const waiting = c.waiting || 0, resume = c.resume || 0, suspect = c.suspect || 0, running = c.running || 0;
+  const attention = waiting + resume + suspect;
   const tip = `在跑一览 · 在跑 ${running} 个`;
   if (collapsed && attention) {
     const dot = attention ? `<i class="ov-strip-dot${waiting ? ' hot' : ''}">${attention > 99 ? '99+' : attention}</i>` : '';
@@ -23,6 +23,7 @@ function stripHtml(s, collapsed) {
     ? `<button type="button" class="ov-strip-seg ov-strip-${key}" data-strip-open="1" title="${tip}">${label}<b>${n}</b></button>` : '';
   // 只画有数字的段（工具栏寸土寸金：1440 宽时每多 50px，会话标题就多被挤掉几个字）。
   const segs = seg('waiting', '等你', waiting, `${tip} · 等你：停在确认、答完等你，或进展卡在等你拍板`)
+    + seg('resume', '续跑', resume, `${tip} · 续跑：Hub 退出时没做完，或疑似停住；点开一览，点「续跑」才发`)
     + seg('suspect', '卡住', suspect, `${tip} · 卡住：运行异常、自报卡住、很久没输出，或进展卡与状态矛盾`);
   if (!segs) return '';
   return segs
@@ -78,6 +79,8 @@ function mountOverviewStripUi(win = typeof window !== 'undefined' ? window : nul
     openOverview: () => win.__runningOverview?.open(),
   });
   win.__overviewStrip = ui;
+  // 一键续跑候选变了（新出卡、续上、忽略）立即刷新数字，不等 60 秒。
+  try { ipcRenderer.on('resume:changed', () => { void ui?.load(); }); } catch {}
   return ui;
 }
 

@@ -157,6 +157,16 @@ test('one hook script: work-folder refusal first, then the Hub member verdict; H
   });
 });
 
+test('overlay: a member created with only hubTeamMember (no memberGuard) still gets the guard on first launch', () => {
+  const cwd = path.join(os.tmpdir(), 'mg-ws');
+  const entry = wg.settingsOverlay('codeagent', { hubTeamMember: true }, { cwd, env: {} }).hooks.PreToolUse[0];
+  assert.strictEqual(entry.matcher, wg.MEMBER_MATCHER);
+  assert.match(entry.hooks[0].command, / member$/);
+  assert.ok(wg.isMember({ hubTeamMember: true }));
+  assert.ok(!wg.isMember({ hubTeamMember: false }));
+  assert.strictEqual(wg.settingsOverlay('codeagent', { hubTeamMember: 'yes' }, { cwd, env: {} }), null, 'only the boolean flag counts');
+});
+
 test('overlay: members get one combined entry with the command tools; roster decides on resume; others get nothing', () => {
   const cwd = path.join(os.tmpdir(), 'mg-ws');
   assert.strictEqual(wg.settingsOverlay('codeagent', {}, { cwd, sessionId: 'x' }), null);
@@ -211,6 +221,23 @@ test('kickoff guidance names the five refused actions in company wording; read-o
   assert.match(text, /部门 API key/);
   assert.doesNotMatch(text, /只读成员|DeepSeek|\u7530\u54e5/);
   assert.match(guardGuidance('read').join('\n'), /你是只读成员/);
+});
+
+test('kickoff guidance per backend: CodeAgent/Claude are told Hub refuses; Codex/DSH are told nothing stops them but themselves', () => {
+  const { guardGuidance } = require('../main/team/member-guidance');
+  for (const kind of ['codeagent', 'claude', 'claude-resume']) {
+    const text = guardGuidance('read', kind).join('\n');
+    assert.match(text, /Hub 会直接拦下并报告负责人/, kind);
+    assert.match(text, /Hub 拒绝写文件/, kind);
+  }
+  for (const kind of ['codex', 'deepseek-acp']) {
+    const text = guardGuidance('read', kind).join('\n');
+    assert.doesNotMatch(text, /Hub 会直接拦下|Hub 拒绝写文件/, kind);
+    assert.match(text, /Hub 不会替你拦/, kind);
+    assert.match(text, /send --to lead/, kind);
+    assert.match(text, /部门 API key/, kind);
+    assert.match(text, /你是只读成员/, kind);
+  }
 });
 
 test('team service: plans take access read/write, members start with memberGuard, kickoff carries the boundary, pass routes to the guard', async t => {

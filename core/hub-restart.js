@@ -161,9 +161,19 @@ class HubRestart {
     return this.snapshot();
   }
   async continueRow(row) {
+    const claims = require('./auto-resume/claims');
+    const interruption = 'hub-' + this.plan.ownerPid;
+    let lease = null;
     try {
       const outcome = await this.prepareContinuation(row);
       if (outcome?.completed) { row.status='completed'; row.message='原任务已完成，无需续作'; this.save(); return; }
+      const claim = claims.claimResume(this.directory, row.id, interruption, 'hub-restart');
+      if (!claim.ok && claim.by !== 'hub-restart') { row.status='completed'; row.message=`已由${claims.ownerLabel(claim.by)}续上，未重复续作`; this.save(); return; }
+      lease = claims.claimSession(this.directory, row.id, 'hub-restart', { note: interruption });
+      if (!lease.ok) {
+        claims.releaseClaim(this.directory, row.id, interruption, 'hub-restart');
+        throw new Error(`${claims.ownerLabel(lease.by)}正在给这个会话发消息，未自动续作；可稍后在会话里发「继续」`);
+      }
       row.status='dispatching';row.continuationAttempted=true; this.save();
       const result = await this.sendContinuation(row, CONTINUE_PROMPT, 'restart:' + this.plan.token + ':' + row.id);
       // PTY Claude / Codex 的语义确认来自 hook（UserPromptSubmit）或 rollout 的 task_started；
@@ -171,6 +181,7 @@ class HubRestart {
       const accepted = ['accepted','submitted','running','completed'].includes(result?.sendStatus)
         || (['ok','auto_recovered'].includes(result?.sendStatus) && ['codex-app-server','claude-stream-json','acp','kimi_wire_turn_prompt','gemini_user_message','antigravity_hook','antigravity_user_message','user_message','item_completed_user_message',
           'claude-user-prompt-submit','codex-user-prompt-submit','task_started'].includes(result.acknowledgementSource));
+      if (!result?.ok && result?.notSent && lease?.token) { claims.releaseSession(this.directory, row.id, lease.token); claims.releaseClaim(this.directory, row.id, interruption, 'hub-restart'); }
       if (!result?.ok || !accepted) throw new Error(result?.message || result?.error || '续作未得到原生提交确认，未自动重发');
       row.status='continued'; row.message='已确认提交续作';
     } catch (error) { row.status=row.status === 'dispatching' ? 'uncertain' : 'error'; row.message=error.message; }

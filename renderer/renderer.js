@@ -1306,7 +1306,7 @@ let typingEndedAt = 0;
 const endTyping = () => { lastTypingAt = 0; typingEndedAt = Date.now(); };
 for (const type of ['keydown', 'compositionupdate', 'input']) {
   document.addEventListener(type, (event) => {
-    if (type === 'keydown' && event.key === 'Enter' && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey && !event.isComposing) { endTyping(); return; }
+    if (type === 'keydown' && event.key === 'Enter' && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey && !event.isComposing && event.keyCode !== 229) { endTyping(); return; }
     if (type === 'input' && Date.now() - typingEndedAt < 200) return;
     lastTypingAt = Date.now();
   }, { capture: true, passive: true });
@@ -6713,6 +6713,165 @@ function sweepStaleRunning() {
   if (dirty) scheduleSessionListRender();
 }
 setInterval(sweepStaleRunning, 60 * 1000);
+
+// 原生记录停在一轮中间。以前它们和普通空闲、休眠长得一样。主进程只读记录尾部判断，这里只挂标记，
+// 侧栏经 sessionRuntimeIssue 显示；不续跑、不重发。
+// 用户点开看过记在本机（按「这一轮从哪条记录开的头」），会话对象被唤醒替换或 Hub 再重启都不会重新亮起。
+const UNFINISHED_TURN_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+const UNFINISHED_TURN_ACK_KEY = 'hub.unfinishedTurnAck.v1';
+const unfinishedTurnAckKey = mark => String(Number(mark && (mark.openedAt || mark.lastAt)) || 0);
+function readUnfinishedTurnAcks() {
+  try { const v = JSON.parse(localStorage.getItem(UNFINISHED_TURN_ACK_KEY) || '{}'); return v && typeof v === 'object' ? v : {}; } catch { return {}; }
+}
+function rememberUnfinishedTurnAck(sessionId, mark) {
+  try {
+    const acks = readUnfinishedTurnAcks();
+    acks[sessionId] = unfinishedTurnAckKey(mark);
+    const ids = Object.keys(acks);
+    for (const id of ids.slice(0, Math.max(0, ids.length - 400))) delete acks[id];
+    localStorage.setItem(UNFINISHED_TURN_ACK_KEY, JSON.stringify(acks));
+  } catch { /* 存不下只影响重启后是否重亮 */ }
+}
+let _unfinishedTurnScanRunning = false;
+async function scanUnfinishedTurns() {
+  if (_unfinishedTurnScanRunning) return;
+  _unfinishedTurnScanRunning = true;
+  try {
+    const now = Date.now();
+    const { familyOf } = require('../core/unfinished-turn.js');
+    // 已归档的会话不拽回「异常」分组（审查阻断）：归档记录先读到，读不到时 isArchived 一律为否，与侧栏同口径。
+    if (!sidebarArchiveController.loaded()) await sidebarArchiveController.refresh();
+    const archived = s => sidebarArchiveController.isArchived(s, { state: s.status === 'dormant' ? 'dorm' : 'idle', unread: false, now,
+      folder: sidebarFoldersController?.folderOf ? sidebarFoldersController.folderOf(s) : null });
+    const items = [];
+    let dirty = false;
+    for (const s of sessions.values()) {
+      if (!s || s.hiddenFromSidebar || s.meetingId || !familyOf(s.kind)) continue;
+      if (archived(s)) { if (s.unfinishedTurn) { delete s.unfinishedTurn; dirty = true; } continue; }
+      if (!s.transcriptPath && !(isCodeAgentKind(s.kind) && s.ccSessionId)) continue;
+      if (isNativeAgent(s)) continue;
+      const activeAt = Math.max(Number(s.updatedAt) || 0, Number(s.lastMessageTime) || 0, Number(s.lastCompletedAt) || 0);
+      if (now - activeAt > UNFINISHED_TURN_WINDOW_MS) continue;
+      items.push({ id: s.id, kind: s.kind, transcriptPath: s.transcriptPath || '', ccSessionId: s.ccSessionId || '', cwd: s.cwd || '',
+        codeagentConfigDir: s.codeagentConfigDir || '', codeagentPoolAccount: s.codeagentPoolAccount || '' });
+    }
+    if (!items.length) { if (dirty) scheduleSessionListRender(); return; }
+    const results = await ipcRenderer.invoke('session:scan-unfinished-turns', { items });
+    const acks = readUnfinishedTurnAcks();
+    for (const [id, result] of Object.entries(results || {})) {
+      const s = sessions.get(id);
+      if (!s || !result) continue;
+      if (result.state === 'unfinished') {
+        if (s.unfinishedTurn && s.unfinishedTurn.lastAt === result.lastAt) continue;
+        const mark = { lastAt: result.lastAt, openedAt: result.openedAt || 0, reason: result.reason, message: result.message, acknowledged: false };
+        mark.acknowledged = acks[id] === unfinishedTurnAckKey(mark);
+        s.unfinishedTurn = mark;
+        dirty = true;
+      } else if (result.state === 'finished' && s.unfinishedTurn) {
+        delete s.unfinishedTurn;
+        dirty = true;
+      }
+    }
+    if (dirty) scheduleSessionListRender();
+  } catch (error) {
+    console.warn('[unfinished-turn] scan failed:', error && error.message);
+  } finally {
+    _unfinishedTurnScanRunning = false;
+  }
+}
+setTimeout(scanUnfinishedTurns, 20 * 1000);
+setInterval(scanUnfinishedTurns, 5 * 60 * 1000);
+// 一键续跑（2-2）：候选清单在主进程（main/resume-candidates-service.js，只提醒、点了才续）。这里管三件事：
+// 把候选挂到会话对象上（侧栏「疑似停住」小标；挂在会话对象上，侧栏重绘签名自然带上它）；
+// 点「续跑」：认领 → 休眠的先唤醒 → 经 session:send-prompt 提交闭环发续跑语 → 按结果收尾；
+// 续跑或忽略都把同一会话 1-1 的「上轮未完成」一起确认掉（同一件事只提醒一种）。
+let _resumeCards = [];
+const _resumeAutoDismissed = new Set();
+function applyResumeCandidates(cards) {
+  if (Array.isArray(cards)) _resumeCards = cards;
+  const byId = new Map();
+  for (const c of _resumeCards) if (c && c.sessionId && !byId.has(c.sessionId)) byId.set(c.sessionId, { key: c.key, source: c.source, label: c.label || '', reason: c.reason || '' });
+  let dirty = false;
+  for (const s of sessions.values()) {
+    const next = byId.get(s.id) || null;
+    // 已归档的会话不再提醒续跑（与 1-1 同口径：不把归档的拽回来），悄悄忽略掉这条。
+    if (next && !_resumeAutoDismissed.has(next.key) && sidebarArchiveController.loaded() && sidebarArchiveController.isArchived(s, { state: s.status === 'dormant' ? 'dorm' : 'idle', unread: false, now: Date.now(),
+      folder: sidebarFoldersController?.folderOf ? sidebarFoldersController.folderOf(s) : null })) {
+      _resumeAutoDismissed.add(next.key);
+      void ipcRenderer.invoke('resume:dismiss', { key: next.key }).catch(() => {});
+      continue;
+    }
+    if (JSON.stringify(s.resumeCandidate || null) === JSON.stringify(next)) continue;
+    if (next) s.resumeCandidate = next; else delete s.resumeCandidate;
+    dirty = true;
+  }
+  if (dirty) scheduleSessionListRender();
+}
+function acknowledgeUnfinishedFor(sessionId) {
+  const s = sessions.get(sessionId);
+  if (!s || !s.unfinishedTurn || s.unfinishedTurn.acknowledged) return;
+  s.unfinishedTurn.acknowledged = true;
+  rememberUnfinishedTurnAck(s.id, s.unfinishedTurn);
+  scheduleSessionListRender();
+}
+async function runResumeCandidate(key) {
+  // 会话已从侧栏删掉：续不了，直接撤掉这条提醒（审查建议）。
+  if (sessions.size && !sessions.has(String(key).split('|')[0])) {
+    await ipcRenderer.invoke('resume:dismiss', { key }).catch(() => {});
+    return { ok: false, message: '会话已关闭，这条提醒已撤掉' };
+  }
+  const prep = await ipcRenderer.invoke('resume:prepare', { key });
+  if (!prep || !prep.ok) {
+    if (prep && prep.code === 'resolved') acknowledgeUnfinishedFor(String(key).split('|')[0]);
+    return { ok: false, message: (prep && prep.message) || '续跑准备失败' };
+  }
+  const sessionId = prep.sessionId;
+  let sent;
+  try {
+    const s = sessions.get(sessionId);
+    if (s && s.status === 'dormant') await resumeDormantSession(sessionId);
+    sent = await ipcRenderer.invoke('session:send-prompt', { sessionId, text: prep.text, clientSubmissionId: prep.clientSubmissionId, waitForCliReady: true });
+  } catch (error) {
+    sent = { ok: false, notSent: true, message: error && error.message };
+  }
+  const notSent = !sent || (sent.ok === false && sent.notSent === true);
+  const why = (sent && sent.message) || ({ 'no-session': '会话的终端没在运行', 'bad-request': '请求不完整' })[sent && sent.error] || (sent && sent.error) || '原因不明';
+  const failText = `没发出去：${why}，可以再点一次`;
+  await ipcRenderer.invoke('resume:settle', { key, token: prep.token,
+    result: { ok: !!(sent && sent.ok !== false), notSent, message: notSent ? failText : '' } }).catch(() => {});
+  if (notSent) return { ok: false, message: failText };
+  acknowledgeUnfinishedFor(sessionId);
+  return { ok: true, message: sent.unconfirmed ? '已发出「继续」，送达待确认' : '已发出「继续」' };
+}
+async function dismissResumeCandidate(key) {
+  const r = await ipcRenderer.invoke('resume:dismiss', { key });
+  if (r && r.ok) acknowledgeUnfinishedFor(String(key).split('|')[0]);
+  return { ok: !!(r && r.ok), message: r && r.ok ? '已忽略这条提醒' : (r && r.message) || '' };
+}
+window.__hubResume = { run: runResumeCandidate, dismiss: dismissResumeCandidate, list: () => _resumeCards.slice() };
+ipcRenderer.on('resume:changed', (_e, payload) => applyResumeCandidates(payload && payload.cards));
+// 主进程 20 秒后才读上一个 Hub 的清单，这里稍晚取一次；之后每分钟按缓存重挂（会话被唤醒时对象会换新）。
+setTimeout(() => { ipcRenderer.invoke('resume:list').then(r => applyResumeCandidates(r && r.cards)).catch(() => {}); }, 25 * 1000);
+setInterval(() => applyResumeCandidates(), 60 * 1000);
+// 只记数与样本（core/status-audit.js），不改任何状态；低开销模式下不做。看数字：node scripts/status-audit-report.js
+async function auditSessionStatus() {
+  try {
+    if (lowOverheadStore.isEnabled()) return;
+    const { familyOf } = require('../core/unfinished-turn.js');
+    const items = [];
+    for (const s of sessions.values()) {
+      if (!s || s.status === 'dormant' || !familyOf(s.kind) || isNativeAgent(s)) continue;
+      if (!s.transcriptPath && !(isCodeAgentKind(s.kind) && s.ccSessionId)) continue;
+      const truth = getSessionRuntimeTruth(s);
+      items.push({ id: s.id, kind: s.kind, title: s.title, transcriptPath: s.transcriptPath || '', ccSessionId: s.ccSessionId || '', cwd: s.cwd || '',
+        codeagentConfigDir: s.codeagentConfigDir || '', codeagentPoolAccount: s.codeagentPoolAccount || '', shown: truth.state, source: truth.source });
+    }
+    if (items.length) await ipcRenderer.invoke('session:status-audit', { items });
+  } catch (error) {
+    console.warn('[status-audit] scan failed:', error && error.message);
+  }
+}
+setInterval(auditSessionStatus, 60 * 1000);
 // Even fully idle sessions age across minute/day and dormant-window boundaries.
 setInterval(scheduleSessionListRender, 60 * 1000);
 function flashPromptLine(terminal, lineNumber) {
@@ -7658,6 +7817,11 @@ function acknowledgeSessionFailureState(sessionOrId, options = {}) {
   const session = typeof sessionOrId === 'string' ? sessions.get(sessionOrId) : sessionOrId;
   if (!session) return false;
   let changed = clearSessionConnectionIssue(session, { render: false });
+  if (session.unfinishedTurn && !session.unfinishedTurn.acknowledged) {
+    session.unfinishedTurn.acknowledged = true;
+    rememberUnfinishedTurnAck(session.id, session.unfinishedTurn);
+    changed = true;
+  }
   if (getSessionRuntimeTruth(session).state === RUNTIME_FAILED) {
     const applied = observeSessionRuntime(session, {
       state: RUNTIME_IDLE,

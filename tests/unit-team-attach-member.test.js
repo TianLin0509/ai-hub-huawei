@@ -1,11 +1,11 @@
 'use strict';
 // 用户手动加成员（来源 22dff5bd、deda1cae）：启动中心选了负责人 / 右键负责人「创建子会话…」建的会话，直接挂到负责人名下：
-// 通知负责人、给成员发组队说明；不占个人账号同时干活的名额、不计入每队人数；组队只支持 CodeAgent。
+// 通知负责人、给成员发组队说明；不占个人账号同时干活的名额、不计入每队人数；负责人只能是 CodeAgent，成员后端跟随 R58b 用招人计划同一份判定。
 const test = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
 const { createTeamService } = require('../main/team/service');
 
-function harness(t) {
+function harness(t, extra = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-team-attach-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const sessions = new Map(), sent = [];
@@ -19,6 +19,7 @@ function harness(t) {
     commandPath: () => path.join(dir, 'hub-team.cmd'),
     createSession: async request => add(`member-${sessions.size}xxx`, { kind: request.kind }),
     submitPrompt: async (sid, text) => { sent.push({ sid, text }); return { ok: true }; },
+    ...extra,
   });
   t.after(() => { service.freeze(); service.stop(); });
   const settle = async () => { for (let i = 0; i < 6; i++) { await new Promise(r => setImmediate(r)); for (const l of [...sessions.keys()]) await service.flush(l); } };
@@ -91,4 +92,43 @@ test('lead options list existing leads by recent activity and skip closed ones',
   h.sessions.get('lead-0002').status = 'idle';
   h.sessions.delete('lead-0002');
   assert.deepEqual(h.service.leadOptions().map(o => o.sid), ['lead-0001']);
+});
+
+test('member backends follow R58b: ready Claude/DSH sessions may join, not-ready or unlisted ones may not, the lead stays CodeAgent', async t => {
+  const backends = [
+    { kind: 'claude', label: 'Claude Code', ready: true, models: [] },
+    { kind: 'deepseek-acp', label: 'DSH', ready: true, models: [] },
+    { kind: 'codex', label: 'Codex', ready: false, unavailableReason: '本机没找到 Codex', models: [] },
+  ];
+  const h = harness(t, { listBackends: () => backends });
+  h.add('lead-0001'); h.add('cc-0001', { kind: 'claude-resume' }); h.add('dsh-0001', { kind: 'deepseek-acp' });
+  h.add('cx-0001', { kind: 'codex' }); h.add('cc-lead', { kind: 'claude' }); h.add('shell-0001', { kind: 'powershell' });
+  assert.deepEqual(h.service.memberKinds().map(k => k.kind), ['codeagent', 'claude', 'deepseek-acp']);
+  const r = h.service.attachMember({ leadSid: 'lead-0001', sessionId: 'cc-0001' });
+  assert.equal(r.team.members[0].kind, 'claude');
+  assert.equal(h.service.teamOfLead('lead-0001').members[0].account, '', '非 CodeAgent 成员不记号池账号');
+  h.service.attachMember({ leadSid: 'lead-0001', sessionId: 'dsh-0001' });
+  assert.throws(() => h.service.attachMember({ leadSid: 'lead-0001', sessionId: 'cx-0001' }), /Codex 在这台电脑上还不能用：本机没找到 Codex/);
+  assert.throws(() => h.service.attachMember({ leadSid: 'lead-0001', sessionId: 'shell-0001' }), /只支持 CodeAgent、Claude Code、DSH 会话/);
+  assert.throws(() => h.service.attachMember({ leadSid: 'cc-lead', sessionId: 'cx-0001' }), /负责人只能是 CodeAgent/);
+  assert.equal(h.sessions.get('cc-0001').hubTeamMember, true);
+});
+
+test('backend list failing only narrows attach to CodeAgent', async t => {
+  const h = harness(t, { listBackends: () => { throw Error('locator down'); }, logger: { warn() {}, info() {}, error() {} } });
+  h.add('lead-0001'); h.add('cc-0001', { kind: 'claude' });
+  assert.deepEqual(h.service.memberKinds().map(k => k.kind), ['codeagent']);
+  assert.throws(() => h.service.attachMember({ leadSid: 'lead-0001', sessionId: 'cc-0001' }), /Claude Code 在这台电脑上不可用/);
+});
+
+test('attach failing takes back the member flag the launch center set; an existing member keeps it; leads must be CodeAgent sessions', async t => {
+  const h = harness(t, { listBackends: () => [{ kind: 'codex', label: 'Codex', ready: false, unavailableReason: '没装', models: [] }] });
+  h.add('lead-0001'); h.add('cx-0001', { kind: 'codex', hubTeamMember: true }); h.add('ok-0001', { hubTeamMember: true });
+  assert.throws(() => h.service.attachMember({ leadSid: 'lead-0001', sessionId: 'cx-0001' }), /还不能用/);
+  assert.equal(h.sessions.get('cx-0001').hubTeamMember, false, '挂不上就撤掉成员标记');
+  h.service.attachMember({ leadSid: 'lead-0001', sessionId: 'ok-0001' });
+  assert.throws(() => h.service.attachMember({ leadSid: 'lead-0001', sessionId: 'ok-0001' }), /已经是某个团队的成员/);
+  assert.equal(h.sessions.get('ok-0001').hubTeamMember, true, '已是成员的不动');
+  h.sessions.get('lead-0001').kind = 'claude';
+  assert.deepEqual(h.service.leadOptions(), [], '负责人不是 CodeAgent 会话就不列');
 });
