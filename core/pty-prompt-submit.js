@@ -120,16 +120,54 @@ function splitInlinePastes(text, maxChars = INLINE_PASTE_MAX_CHARS, maxNewlines 
   return pieces;
 }
 
+// 2026-11-29 黄区：CodeAgent 收到「内容全是空白」的一次粘贴（只有换行或空格）时，会当成用户在粘贴图片，
+//   去读系统剪贴板；剪贴板里正好有截图，就在输入里插「[Image #N]」，连图一起提交，大图被模型拒收，整条消息丢了。
+//   实测（公司真机，剪贴板放 2600×2600 图）：只含换行 / 只含空格的粘贴、Ctrl+V、Alt+V 都会读；有文字的粘贴、
+//   整段一次粘贴、逐字输入都不读。按一个换行一段拆时，空行恰好拆成只含换行的段，所以带空行的多行消息必中。
+//   这里把空白段并进相邻有文字的段（先接到上一段末尾，放不下再放到下一段开头），每段换行仍不超过 CLI 不折叠的上限 2；
+//   放不下（连续 3 个以上空行）就返回 null，调用方改用整段一次粘贴（同样不读剪贴板）。
+const INLINE_PASTE_MERGED_MAX_NEWLINES = 2;
+const newlineCount = s => (s.match(/\n/g) || []).length;
+function mergeBlankPieces(pieces, maxNewlines = INLINE_PASTE_MERGED_MAX_NEWLINES, maxChars = INLINE_PASTE_MAX_CHARS) {
+  const out = [];
+  let pending = '';
+  const fits = s => newlineCount(s) <= maxNewlines && s.length <= maxChars;
+  for (const piece of pieces) {
+    if (!/\S/.test(piece)) {
+      const last = out[out.length - 1];
+      if (!pending && last !== undefined && fits(last + piece)) out[out.length - 1] = last + piece;
+      else pending += piece;
+      continue;
+    }
+    const merged = pending + piece;
+    if (pending && !fits(merged)) return null;
+    out.push(merged);
+    pending = '';
+  }
+  if (pending) {
+    const last = out[out.length - 1];
+    if (last === undefined || !fits(last + pending)) return null;
+    out[out.length - 1] = last + pending;
+  }
+  return out;
+}
+
 // 把 prompt 包进 bracketed paste 并分块写入。
 //   分块的意义不是"更快"，而是让 socket 队列在最后一片写完时几乎是空的 ——
 //   这样调用方随后发的 \r 才可能独立成一个 stdin chunk，而不是被并进 BP_END 那块。
 //   options.inlinePieces：拆成多段小粘贴（Claude 用，见 splitInlinePastes），每段一次写入。
 // 返回实际写出的分片数（1 表示走了不分块的快路径）。
+// 整条只有空白（换行、空格）的消息不写进终端：CodeAgent 会把全空白粘贴当成贴图、去读剪贴板（见 mergeBlankPieces 上方说明），
+// 而且这样的消息本身也没有内容。抛出 notSent，调用方按「没发出」退回。
 async function writeBracketedPaste(sessionManager, sid, text, options = {}) {
+  const raw = String(text == null ? '' : text);
+  if (raw.length && !/\S/.test(raw)) {
+    throw Object.assign(new Error('这条消息只有空白，没有发送'), { notSent: true, code: 'blank-prompt' });
+  }
   const gapMs = Number.isFinite(options.gapMs) ? options.gapMs : CHUNK_GAP_MS;
   if (options.inlinePieces && String(text == null ? '' : text).length <= INLINE_PASTE_MAX_TOTAL_CHARS) {
-    const pieces = splitInlinePastes(text);
-    if (pieces.length > 1 && pieces.length <= INLINE_PASTE_MAX_PIECES) {
+    const pieces = mergeBlankPieces(splitInlinePastes(text));
+    if (pieces && pieces.length > 1 && pieces.length <= INLINE_PASTE_MAX_PIECES) {
       for (let i = 0; i < pieces.length; i += 1) {
         sessionManager.writeToSession(sid, BP_START + pieces[i] + BP_END);
         if (i < pieces.length - 1) await sleep(gapMs);
@@ -353,6 +391,7 @@ module.exports = {
   echoNeedle,
   snapshotPasteMarker,
   splitInlinePastes,
+  mergeBlankPieces,
   INLINE_PASTE_MAX_PIECES,
   INLINE_PASTE_MAX_TOTAL_CHARS,
   _private: { splitChunks, safeSliceEnd, extractMarker, echoComparable },

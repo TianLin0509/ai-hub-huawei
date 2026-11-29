@@ -17,6 +17,10 @@ function fixture(t) {
 }
 
 test('public test plan installs in the export and gives tests a fresh 1800 second budget', () => {
+  // 发版时可能带着 AI_HUB_PUBLIC_TEST_SECONDS 放宽外层时长；这条只核对默认值，先去掉它，结束时还原。
+  const saved = process.env.AI_HUB_PUBLIC_TEST_SECONDS;
+  delete process.env.AI_HUB_PUBLIC_TEST_SECONDS;
+  try {
   const phases = phasePlans('export');
   assert.deepEqual(phases.map(x => [x.name, x.seconds, x.npm, x.cwd]), [
     ['install', 600, ['ci', '--prefer-offline', '--no-audit', '--no-fund'], 'export'],
@@ -30,6 +34,7 @@ test('public test plan installs in the export and gives tests a fresh 1800 secon
   assert.throws(() => readArgs(['--anything']), /Unknown/);
   assert.equal(readArgs(['--tree', 'export']).tree, path.resolve('export'));
   assert.equal(readArgs(['--tree', 'export', '--require-ledger']).requireLedger, true);
+  } finally { if (saved === undefined) delete process.env.AI_HUB_PUBLIC_TEST_SECONDS; else process.env.AI_HUB_PUBLIC_TEST_SECONDS = saved; }
 });
 
 test('dependency install failure, timeout, and spawn failure stop before tests', t => {
@@ -108,3 +113,13 @@ test('required ledger absence fails before installation; optional absence keeps 
   assert.equal(calls, 2); assert.equal(result.ok, true);
 });
 
+
+test('AI_HUB_PUBLIC_TEST_SECONDS can only lengthen the public test budget', () => {
+  const saved = process.env.AI_HUB_PUBLIC_TEST_SECONDS;
+  try {
+    process.env.AI_HUB_PUBLIC_TEST_SECONDS = '3600';
+    assert.equal(phasePlans('export').find(p => p.name === 'test').seconds, 3600);
+    process.env.AI_HUB_PUBLIC_TEST_SECONDS = '60';
+    assert.equal(phasePlans('export').find(p => p.name === 'test').seconds, 1800);
+  } finally { if (saved === undefined) delete process.env.AI_HUB_PUBLIC_TEST_SECONDS; else process.env.AI_HUB_PUBLIC_TEST_SECONDS = saved; }
+});

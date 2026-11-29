@@ -82,7 +82,8 @@ function viewModel(data, board = 'level') {
     line,
     isolated: !!d.isolated, boardReadOnly, updated: clock(d.at),
     nick: (d.me && d.me.nick) || '', nickThumb: me ? me.thumb : '',
-    stats: { online: num(d.online), activeNow: num(d.activeNow), today: num(d.today), week: num(d.week), todayDelta: delta(d.todayDelta), weekDelta: delta(d.weekDelta) },
+    stats: { online: num(d.online), activeNow: num(d.activeNow), today: num(d.today), week: num(d.week), todayDelta: delta(d.todayDelta), weekDelta: delta(d.weekDelta),
+      zones: zoneParts(d.zones, 'online'), zonesToday: zoneParts(d.zones, 'today') },
     podium: list.slice(0, 3).map(deco), rows: list.slice(3).map(deco), meRow,
     me, ranks: BOARDS.map(b => ({ id: b.id, name: b.name, rank: meRanks[b.id] || null })),
     beat: total && meRanks.level ? total - meRanks.level : null,
@@ -122,12 +123,21 @@ function headHtml(vm) {
   return `<div class="cmy-head"><div>${title}<div class="cmy-meta">${meta}<span class="cmy-line" data-slot="line">${esc(vm.line)}</span></div></div>${nick}</div>`;
 }
 
+// 分区人数（2026-11-29）：黄区、绿区总显示；蓝区、其他（旧版本与识别不出的）有人才显示。收件机还没升级、没有分区数据时返回空。
+const ZONE_LABELS = [['yellow', '黄区'], ['green', '绿区'], ['blue', '蓝区'], ['other', '其他']];
+function zoneParts(zones, key) {
+  if (!zones || typeof zones !== 'object') return [];
+  return ZONE_LABELS.map(([id, name]) => ({ id, name, n: Number(zones[id] && zones[id][key]) || 0 }))
+    .filter(z => z.id === 'yellow' || z.id === 'green' || z.n > 0);
+}
+const zoneLine = parts => parts.map(z => `<span class="cmy-zone" data-zone="${z.id}">${z.name} <b>${z.n}</b></span>`).join(' · ');
+
 function statsHtml(vm) {
   const s = vm.stats;
   return `<div class="cmy-stats">
-    <div class="cmy-stat"><div class="cmy-k"><i></i>当前在线</div><div class="cmy-v">${s.online}</div><div class="cmy-d">近 1 小时打开过 Hub</div></div>
+    <div class="cmy-stat"><div class="cmy-k"><i></i>当前在线</div><div class="cmy-v">${s.online}</div><div class="cmy-d">${s.zones.length ? zoneLine(s.zones) : '近 1 小时打开过 Hub'}</div></div>
     <div class="cmy-stat"><div class="cmy-k">正在用</div><div class="cmy-v">${s.activeNow}</div><div class="cmy-d">近 1 小时亲自发过消息</div></div>
-    <div class="cmy-stat"><div class="cmy-k">今日</div><div class="cmy-v">${s.today}</div><div class="cmy-d">${s.todayDelta ? `<span>比上周同日</span> <b>${s.todayDelta}</b>` : ''}</div></div>
+    <div class="cmy-stat"><div class="cmy-k">今日</div><div class="cmy-v">${s.today}</div><div class="cmy-d">${s.zonesToday.length ? zoneLine(s.zonesToday) : s.todayDelta ? `<span>比上周同日</span> <b>${s.todayDelta}</b>` : ''}</div></div>
     <div class="cmy-stat"><div class="cmy-k">本周</div><div class="cmy-v">${s.week}</div><div class="cmy-d">${s.weekDelta ? `<span>比上周</span> <b>${s.weekDelta}</b>` : ''}</div></div></div>`;
 }
 

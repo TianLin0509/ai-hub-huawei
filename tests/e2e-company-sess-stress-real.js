@@ -46,6 +46,50 @@ const screenText = async sid => String(await ipc('debug:get-session-buffer', sid
   .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '').replace(/\x1b\[[0-9;?]*[ -\/]*[@-~]/g, '');
 const overlayText = () => c.eval(`(document.querySelector('#msg-overlay')?.innerText || '')`).catch(() => '');
 
+// ---------- --clip-image：剪贴板里放一张大图再发（2026-11-29 群聊消息被 CodeAgent 连同剪贴板截图提交、模型拒收） ----------
+// 公司这台是用户正在使用的桌面：每轮发送前用 tests/helpers/clipboard-guard.ps1 把用户剪贴板逐格式备份到磁盘，放一张大图；
+// 发完几秒（CodeAgent 读剪贴板只发生在粘贴那一刻）立刻还原并逐格式核对。只在剪贴板仍是测试的图（或被清空）时才还原，
+// 期间用户自己复制了别的就不覆盖。图仿照从浏览器复制的截图：2800×2800、PNG + 位图两种格式、块状随机像素（PNG 约几 MB）。
+const CLIP_MARK = 'Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing; ';
+const CLIP_GUARD = path.join(__dirname, 'helpers', 'clipboard-guard.ps1');
+const clipPs = (script, args = []) => execFileSync('powershell.exe', ['-STA', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+  ...(args.length ? ['-File', script, ...args] : ['-Command', script])], { windowsHide: true, encoding: 'utf8', timeout: 90000 }).trim();
+let clipDir = '', clipRound = 0;
+report.clipRounds = [];
+function clipSetImage() {
+  clipRestore(); // 上一轮若还没还原，先还原
+  clipRound += 1;
+  clipDir = path.join(root, 'clip-backup-' + clipRound);
+  const r = clipPs(CLIP_GUARD, ['backup', clipDir]);
+  if (!/^BACKED-UP/.test(r)) throw Error('剪贴板无法原样备份，不用 --clip-image：' + r);
+  clipPs(CLIP_MARK + '$w = 2800; $s = 350; $small = New-Object System.Drawing.Bitmap $s, $s, ([System.Drawing.Imaging.PixelFormat]::Format24bppRgb); '
+    + '$d = $small.LockBits((New-Object System.Drawing.Rectangle 0, 0, $s, $s), [System.Drawing.Imaging.ImageLockMode]::WriteOnly, $small.PixelFormat); '
+    + '$n = $d.Stride * $s; $buf = New-Object byte[] $n; (New-Object System.Random 7).NextBytes($buf); [System.Runtime.InteropServices.Marshal]::Copy($buf, 0, $d.Scan0, $n); $small.UnlockBits($d); '
+    + '$b = New-Object System.Drawing.Bitmap $w, $w, ([System.Drawing.Imaging.PixelFormat]::Format24bppRgb); $g = [System.Drawing.Graphics]::FromImage($b); '
+    + '$g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::NearestNeighbor; $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::Half; $g.DrawImage($small, 0, 0, $w, $w); $g.Dispose(); '
+    + 'for ($x = 0; $x -lt 8; $x++) { $b.SetPixel($x, 0, [System.Drawing.Color]::FromArgb(255, 17, 34, 51)) }; '
+    + '$ms = New-Object System.IO.MemoryStream; $b.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png); $o = New-Object System.Windows.Forms.DataObject; '
+    + '$o.SetData("PNG", $false, $ms); $o.SetData([System.Windows.Forms.DataFormats]::Bitmap, $true, $b); [System.Windows.Forms.Clipboard]::SetDataObject($o, $true, 10, 100); "SET png=" + $ms.Length');
+  report.clipRounds.push({ round: clipRound, backup: r, setAt: new Date().toISOString() });
+}
+const clipIsOurs = () => { try { return clipPs(CLIP_MARK + '$i = [System.Windows.Forms.Clipboard]::GetImage(); if ($i -and $i.Width -eq 2800 -and $i.Height -eq 2800 -and $i.GetPixel(3, 0).B -eq 51 -and $i.GetPixel(3, 0).R -eq 17) { "OURS" } else { "OTHER" }') === 'OURS'; } catch { return null; } };
+function clipRestore() {
+  if (!clipDir) return;
+  const row = report.clipRounds[report.clipRounds.length - 1] || {};
+  try {
+    const empty = clipPs(CLIP_MARK + '$d = [System.Windows.Forms.Clipboard]::GetDataObject(); if (-not $d -or -not @($d.GetFormats($false)).Count) { "EMPTY" } else { "HAS" }') === 'EMPTY';
+    if (empty || clipIsOurs()) { row.restore = clipPs(CLIP_GUARD, ['restore', clipDir]); row.verify = clipPs(CLIP_GUARD, ['verify', clipDir]); }
+    else row.restore = 'SKIPPED 剪贴板已不是测试放的图（用户期间复制了别的），不覆盖';
+  } catch (e) { row.restore = 'ERROR ' + String(e.message || e).slice(0, 200); }
+  row.restoredAt = new Date().toISOString();
+  // 备份里是用户剪贴板的原样内容：还原核对完就删，不留在磁盘上。
+  if (/^VERIFIED/.test(row.verify || '')) { try { fs.rmSync(clipDir, { recursive: true, force: true }); } catch {} }
+  report.clipRestore = row.restore; report.clipVerify = row.verify;
+  clipDir = '';
+}
+// 发送后看终端里有没有图片占位符（CodeAgent 读了剪贴板图片就会在输入里插「[Image #N]」）。
+const imagePlaceholders = async sid => (String(await screenText(sid).catch(() => '')).match(/\[Image\s*#?\d+\]/gi) || []).length;
+
 function prepare() {
   for (const d of [out, cac, dataDir, work]) fs.mkdirSync(d, { recursive: true });
   const real = path.join(os.homedir(), '.cac');
@@ -524,6 +568,19 @@ async function caseAssistFirst() {
 }
 // 2026-11-29 E2 S6：输入框发多行，用户的 1 个空行到 CodeAgent 变成 2 个（PTY 与 Lite 都是 10/10）。
 // 同样用 CDP insertText 输入（等同粘贴），按 CodeAgent 会话记录里收到的提示词逐字比对空行数。
+// 带 mark 的那条用户消息（及紧挨在它前面的 3 行）里有几个图片内容块：剪贴板图片被带进消息时就在这里。
+function transcriptImageParts(mark) {
+  let total = 0;
+  const walk = dir => { for (const e of (() => { try { return fs.readdirSync(dir, { withFileTypes: true }); } catch { return []; } })()) {
+    const p = path.join(dir, e.name); if (e.isDirectory()) walk(p); else if (e.name.endsWith('.jsonl')) {
+      const lines = fs.readFileSync(p, 'utf8').split('\n');
+      lines.forEach((line, i) => { if (!line.includes(mark)) return;
+        for (const l of lines.slice(Math.max(0, i - 3), i + 1)) { try { const r = JSON.parse(l); if (r.type !== 'user' || !Array.isArray(r.message?.content)) continue;
+          total += r.message.content.filter(x => x && x.type === 'image').length; } catch {} } });
+    } } };
+  walk(path.join(cac, 'projects'));
+  return total;
+}
 function transcriptUserText(mark) {
   const files = [];
   const walk = dir => { for (const e of (() => { try { return fs.readdirSync(dir, { withFileTypes: true }); } catch { return []; } })()) {
@@ -603,14 +660,26 @@ async function caseRoundTrip() {
     await c.send('Input.insertText', { text: '续写 请只回复 好的' });
     await sleep(300);
     const composed = await c.eval(`readContenteditablePlainText(document.querySelector(${j(box(a))}))`).catch(e => 'ERR ' + e.message);
+    const clip = flag('--clip-image');
+    if (clip) { clipSetImage(); report.clipElectronFormats = await c.eval(`require('electron').clipboard.availableFormats()`).catch(e => 'ERR ' + e.message); }
     await c.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' });
     await c.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+    let clipStill = null;
+    if (clip) { await sleep(6000); clipStill = clipIsOurs(); clipRestore(); } // 发完立刻还原（CodeAgent 只在粘贴那一刻读剪贴板）
     const want = pasted + '续写 请只回复 好的';
     let got = '';
     for (let w = 0; w < 40 && !got; w++) { await sleep(3000); got = transcriptUserText(mark); }
     const body = got.slice(got.indexOf(mark));
-    const row = { i: i + 1, caretAtEnd, readOk: before === pasted, restoredOk: restored === pasted, composedOk: composed === want, sentOk: body.startsWith(want),
+    const clipInfo = clip ? { images: await imagePlaceholders(a), transcriptImages: transcriptImageParts(mark), clipboardStillImage: clipStill } : undefined;
+    const row = { i: i + 1, caretAtEnd, ...(clipInfo ? { clip: clipInfo } : {}), readOk: before === pasted, restoredOk: restored === pasted, composedOk: composed === want, sentOk: body.startsWith(want),
       before: JSON.stringify(before), restored: JSON.stringify(restored), composed: JSON.stringify(composed), got: JSON.stringify(body.slice(0, 120)), html };
+    if (!row.sentOk) {
+      // 没收到时留下用户看到的东西：卡片视图末尾、输入框状态行、终端末尾。
+      row.failUi = { overlay: String(await overlayText()).replace(/\s+/g, ' ').slice(-300),
+        status: String(await c.eval(`(document.querySelector(${j(`.floating-input-bar[data-session-id="${a}"]`)})?.innerText || '').replace(/\\s+/g, ' ').slice(-300)`).catch(() => '?')),
+        screen: String(await screenText(a)).replace(/\s+/g, ' ').slice(-400) };
+      await shot('roundtrip-notsent-' + (i + 1));
+    }
     report.roundTrip.push(row); log('往返 ' + (i + 1), row);
     await waitOverlay(a, new RegExp(`${mark}[\\s\\S]*好的`), 120000).catch(() => false);
   }
@@ -703,7 +772,10 @@ async function caseGroupMultiline() {
     await c.send('Input.insertText', { text: '请只回复 好的' });
     await sleep(300);
     const composed = await c.eval(`document.getElementById('mr-input-box').textContent`).catch(() => '');
+    if (flag('--clip-image')) { clipSetImage(); report.clipElectronFormats = await c.eval(`require('electron').clipboard.availableFormats()`).catch(e => 'ERR ' + e.message); }
     await click('#mr-send-btn');
+    let clipStill = null;
+    if (flag('--clip-image')) { await sleep(6000); clipStill = clipIsOurs(); clipRestore(); } // 发完立刻还原
     const got = new Map();
     for (let end = Date.now() + 180000; Date.now() < end && got.size < sids.length; ) {
       await sleep(4000);
@@ -716,11 +788,28 @@ async function caseGroupMultiline() {
     }
     const texts = [...got.values()];
     const segment = body.trimEnd();
-    const row = { i: i + 1, menuShown: !!menu, menuItems: (menu || []).slice(0, 5), picked, composedHasMention: !!picked && composed.includes(picked),
+    const row = { i: i + 1, ...(flag('--clip-image') ? { clip: { images: (await Promise.all(sids.map(imagePlaceholders))), transcriptImages: transcriptImageParts(mark), clipboardStillImage: clipStill } } : {}), menuShown: !!menu, menuItems: (menu || []).slice(0, 5), picked, composedHasMention: !!picked && composed.includes(picked),
       receivers: texts.length, exact: texts.length > 0 && texts.every(s => s.includes(segment)), mentionInText: !!picked && texts.length > 0 && texts.every(s => s.includes(picked)),
       // 选 @ 时整框按原文写回（_renderComposerRaw），之后接着打字：读 → 写回 → 续写的完整往返，整句逐字比对。
       roundTrip: !!picked && texts.length > 0 && texts.every(s => s.includes(body + picked + ' 请只回复 好的')),
       sample: JSON.stringify((texts[0] || '').slice((texts[0] || '').indexOf(mark), (texts[0] || '').indexOf(mark) + 140)) };
+    if (!texts.length) {
+      // 没人收到时留下现场：发送后输入框还剩什么、群聊房间末尾、各成员终端末尾。
+      row.diag = {
+        composed: JSON.stringify(composed.slice(0, 120)),
+        inputAfter: JSON.stringify(String(await c.eval(`document.getElementById('mr-input-box').textContent`).catch(() => '?')).slice(0, 120)),
+        room: String(await c.eval(`(document.getElementById('mr-header')?.parentElement?.innerText || '').replace(/\\s+/g, ' ').slice(-600)`).catch(() => '?')),
+        softAlert: String(await c.eval(`[document.getElementById('mr-gc-soft-alert-banner'), document.getElementById('mr-input-soft-alert'), document.getElementById('mr-delivery-details')].map(e => e ? e.innerText.replace(/\\s+/g, ' ').slice(0, 200) : '').join(' | ')`).catch(() => '?')),
+        members: await Promise.all(sids.map(async sid => String(await screenText(sid).catch(() => '?')).replace(/\s+/g, ' ').slice(-600))),
+        // 成员会话记录里实际收到的用户消息：每条记下内容块类型和文字开头（看是不是被当成图片发了）。
+        userRows: (() => { const rows = []; const walk = d => { for (const e of (() => { try { return fs.readdirSync(d, { withFileTypes: true }); } catch { return []; } })()) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); else if (e.name.endsWith('.jsonl')) {
+          for (const line of fs.readFileSync(p, 'utf8').split('\n')) { try { const r = JSON.parse(line); if (r.type !== 'user') continue; const ct = r.message?.content;
+            const parts = typeof ct === 'string' ? [{ type: 'text', text: ct }] : Array.isArray(ct) ? ct : [];
+            rows.push({ f: e.name.slice(0, 8), types: parts.map(x => x?.type + (x?.source?.media_type ? ':' + x.source.media_type : '')).join(','), head: JSON.stringify(parts.map(x => x?.text || x?.content || '').join('|').slice(0, 160)) }); } catch {} } } } }; walk(path.join(cac, 'projects')); return rows.slice(-8); })(),
+      };
+      console.log('GMDIAG ' + JSON.stringify(row.diag));
+      await shot('groupml-nobody-' + (i + 1));
+    }
     report.groupMl.push(row); log('群聊多行 ' + (i + 1), row);
   }
   const rows = report.groupMl;
@@ -1090,6 +1179,7 @@ async function main() {
 // 自测注入：E2E_INJECT_QUIT_FAIL=1 让退出失败，E2E_INJECT_CAC_CHANGE=1 模拟账号目录被改（--case selftest 不起 Hub，只跑收尾）。
 const quitHub = process.env.E2E_INJECT_QUIT_FAIL === '1' ? async () => { throw Error('注入的退出失败'); } : async h => (h.selftest ? { ok: true, selftest: true } : gracefulQuit(h));
 async function finalize() {
+  clipRestore();
   try { if (c && hub && hub.pid) await shot('99-final'); } catch {}
   if (process.env.E2E_INJECT_CAC_CHANGE === '1') report.realCacSettingsHash = 'injected-change';
   report.realCacUnchanged = hash(path.join(os.homedir(), '.cac', 'settings.json')) === report.realCacSettingsHash
@@ -1101,6 +1191,12 @@ async function finalize() {
   const mineReal = [...(report.realCacEvents || []).flatMap(e => e.users || []), ...Object.values(report.mineCodeagent || {})].filter(u => u.mine && u.flag === 'real');
   check('本隔离 Hub 没有用真实 ~/.cac 的 CodeAgent 进程', !mineReal.length, mineReal.length ? mineReal : undefined);
   try { if (hub && hub.log) fs.writeFileSync(path.join(out, 'hub-main.log'), hub.log().join(String.fromCharCode(10))); } catch {}
+  if (flag('--clip-image')) {
+    const rows = [...(report.roundTrip || []), ...(report.groupMl || [])].filter(r => r.clip);
+    const guard = (() => { try { return hub.log().filter(l => /clipboard image/i.test(l)).slice(-6); } catch { return []; } })();
+    check(`剪贴板里有大图时发送：终端里没有混进图片（${rows.length} 次里 ${rows.filter(r => [].concat(r.clip.images).every(n => !n) && !r.clip.transcriptImages).length} 次）`,
+      rows.length > 0 && rows.every(r => [].concat(r.clip.images).every(n => !n) && !r.clip.transcriptImages), { rows: rows.map(r => ({ i: r.i, ...r.clip })), guardLog: guard, electronFormats: report.clipElectronFormats, clipRounds: (report.clipRounds || []).map(r => ({ round: r.round, restore: r.restore, verify: r.verify })) });
+  }
   if (hub) {
     try { report.teardown = await quitHub(hub); }
     catch (error) { report.teardownError = String(error.message || error); check('隔离 Hub 正常退出', false, report.teardownError); }

@@ -48,7 +48,8 @@ function phasePlans(tree, source = SOURCE) {
   const watchdog = path.join(source, 'tests', 'helpers', 'test-budget.py');
   return [
     { name: 'install', seconds: 600, npm: ['ci', '--prefer-offline', '--no-audit', '--no-fund'] },
-    { name: 'test', seconds: 1800, npm: ['test'] }, // 2026-11-08：机器满载时 900 秒误超时
+    // 2026-11-08：机器满载时 900 秒误超时；2026-11-29：满载时 1800 秒也会误超时（4854 条全过、没跑完），可用 AI_HUB_PUBLIC_TEST_SECONDS 放宽。
+    { name: 'test', seconds: Math.max(1800, Number(process.env.AI_HUB_PUBLIC_TEST_SECONDS) || 0), npm: ['test'] },
   ].map(phase => ({ ...phase, command: 'python', args: [watchdog, '--timeout-seconds', String(phase.seconds),
     '--label', `public-${phase.name}`, '--', 'npm.cmd', ...phase.npm], cwd: tree }));
 }
@@ -70,7 +71,7 @@ function executePhases({ tree, logDir }, { spawn = spawnSync, log = console.log 
     log(`[public-tests] ${phase.name}: budget ${phase.seconds}s; cwd=${tree}`);
     try {
       run = spawn(phase.command, phase.args, { cwd: tree, windowsHide: true,
-        stdio: ['ignore', out, err], env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } });
+        stdio: ['ignore', out, err], env: (({ AI_HUB_PUBLIC_TEST_SECONDS: _omit, ...rest }) => ({ ...rest, ELECTRON_RUN_AS_NODE: '1' }))(process.env) });
     } catch (error) {
       run = { status: null, error };
     } finally {

@@ -21,6 +21,10 @@ module.exports = {
     // 2026-11-29 开通，匿名 200（13 个版本）。
     8214: 'https://openx.huawei.com/gitbook/project/8214/PPT-Doctor_hub-pages/_book/hub-index.json',
   },
+  // 2026-11-29：社区黑板（在线人数、分区人数、排行榜）同时写到 Pages 的 community-board.json（匿名可读，黄区、绿区都通），
+  // 客户端先读它，读不到或太旧再走下面的 boardReleaseId（要登录）。写入由收件机经 codehub-cli 提交到 hub-pages 分支。
+  boardPagesUrl: 'https://openx.huawei.com/gitbook/project/7938/AI-Hub-Huawei_hub-pages/_book/community-board.json',
+  pagesRepo: { id: 2052251, branch: 'hub-pages', file: 'community-board.json' },
   // 社区只读黑板发布 id（community-board），建好后填此或由 feedback-receiver.json 下发。
   boardReleaseId: 12887,
   // 附件只接受这个站点同域名及其子域名的 https 地址。

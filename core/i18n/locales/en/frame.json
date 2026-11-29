@@ -996,5 +996,8 @@
   "已改设置，下一条回答时核对实际模型": "Settings changed; the actual model will be checked on the next reply",
   "{0} 原因：{1}": "{0} Reason: {1}",
   "{0}（待核对）": "{0} (to be verified)",
-  "这一轮已运行": "Running this turn for"
+  "这一轮已运行": "Running this turn for",
+  "黄区": "Yellow zone",
+  "绿区": "Green zone",
+  "蓝区": "Blue zone"
 }

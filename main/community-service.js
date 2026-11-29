@@ -45,12 +45,25 @@ function createCommunityService({ dataDir, edition, version, profileController, 
   let iid = '';
   const diag = createDiagCounter(path.join(dataDir, 'community', 'diag-counts.json'), now);
   const installId = () => iid || (iid = ensureInstallId(dataDir));
+  // 所在区域（2026-11-29）：先用「自有 API → 公司模型」里手动选的区域，再用 CodeAgent 自己缓存的区域（.cac.json），都没有就不带。
+  // 只是 yellow / green / blue 三个词之一，不带任何别的身份信息。
+  const { ZONES } = require('../core/community/schema');
+  let zoneGuess = '', zoneTriedAt = -Infinity;
+  const ZONE_RETRY_MS = 30 * 60 * 1000;
+  const zoneNow = () => {
+    try { const z = require('../core/company-model-proxy').chosenZone(dataDir).zone; if (ZONES.includes(z)) return z; } catch { /* 用识别结果 */ }
+    if (!zoneGuess && now() - zoneTriedAt >= ZONE_RETRY_MS) {
+      zoneTriedAt = now();
+      try { zoneGuess = require('../core/community/zone').detectZoneSync(); } catch { zoneGuess = ''; }
+    }
+    return zoneGuess;
+  };
   const pc = () => (typeof profileController === 'function' ? profileController() : profileController);
   const payload = () => {
     const c = pc();
     if (!c) return null;
     return buildPayload({ iid: installId(), edition, version, state: c.profile.state, petRole: c.petRole(), dayTokens: c.dayTokens(),
-      lastActiveAt: c.lastUsedAt(), now: new Date(now()), diag: diag.current() });
+      lastActiveAt: c.lastUsedAt(), now: new Date(now()), diag: diag.current(), zone: zoneNow() });
   };
   // 收件机本机：暂停收集时自己的心跳也不记，但不把自己刹住（本机照样能看榜）。
   const host = {

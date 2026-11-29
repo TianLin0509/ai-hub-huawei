@@ -5,6 +5,8 @@
 const MAX_LEVEL = 60;
 const NICK_MAX = 12;
 const EDITIONS = ['public', 'member'];
+// 所在网络区域（2026-11-29）：只是黄区 / 绿区 / 蓝区三个固定词之一，识别不出就不带（汇总时算「其他」）。
+const ZONES = Object.freeze(['yellow', 'green', 'blue']);
 const LIMITS = Object.freeze({ lv: [1, MAX_LEVEL], ach: [0, 500], wxp: [0, 1e6], wtok: [0, 1e10], streak: [0, 3660], days7: [0, 7], act: [0, 1] });
 const ID_RE = /^[0-9a-f]{32}$/;
 const PET_RE = /^[a-z][a-z0-9-]{0,23}$/;
@@ -65,6 +67,7 @@ function sanitizePulse(body) {
     nick: cleanNick(body.nick),
     pet: PET_RE.test(str(body.pet)) ? str(body.pet) : '',
   };
+  if (ZONES.includes(str(body.zone))) out.zone = str(body.zone);
   for (const [k, range] of Object.entries(LIMITS)) out[k] = clampInt(body[k], range);
   out.wtok = Math.round(out.wtok / 1000) * 1000;
   const dg = cleanDiag(body.dg);
@@ -72,4 +75,4 @@ function sanitizePulse(body) {
   return out;
 }
 
-module.exports = { MAX_LEVEL, NICK_MAX, LIMITS, EDITIONS, MAX_BODY_BYTES, ID_RE, PET_RE, VER_RE, DG_MAX_KEYS, cleanNick, cleanDiag, sanitizePulse, clampInt };
+module.exports = { MAX_LEVEL, NICK_MAX, LIMITS, EDITIONS, ZONES, MAX_BODY_BYTES, ID_RE, PET_RE, VER_RE, DG_MAX_KEYS, cleanNick, cleanDiag, sanitizePulse, clampInt };

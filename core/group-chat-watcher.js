@@ -1054,14 +1054,9 @@ async function sendToPtyImpl(sid, prompt, kind, options = {}) {
     //   随后那个 \r 被追加进同一条队列，很可能与 BP_END 落进 CLI 的同一个 stdin chunk
     //   被当粘贴尾巴吃掉。分片写让队列在最后一片写完时接近空，\r 才可能独立成块。
     const baselineMarker = snapshotPasteMarker(sessionManager, sid);
-    // CodeAgent 收到粘贴会自己读剪贴板，有图片就连同看图结果一起进上下文、回执也对不上：紧挨着粘贴清掉图片，
-    // 只此一次、不放回，同一次复制里的文字留着（core/codeagent-clipboard-guard.js，2026-10-16 用户定）。
-    if (isCodeAgentKind(kind) && !usedCodexEditorInput) {
-      let clipboard = _deps && _deps.clipboard;
-      if (!clipboard) { try { clipboard = require('electron').clipboard; } catch { clipboard = null; } }
-      const dropped = require('./codeagent-clipboard-guard').dropImage(clipboard);
-      if (dropped.cleared) console.log(`[group-chat] codeagent(${sid.slice(0, 8)}) cleared a clipboard image before paste${dropped.keptText ? ' (text kept)' : ''}`);
-    }
+    // 剪贴板不碰（2026-11-29）：CodeAgent 只在收到「内容全是空白」的粘贴时才去读剪贴板图片，
+    // writeBracketedPaste 已保证每段都带文字（pty-prompt-submit.js mergeBlankPieces）。原来投递前「清掉剪贴板图片、不放回」
+    // 的保护（codeagent-clipboard-guard.js）认不出图、又会吞掉用户的截图，已撤。
     assertCodeAgentSubmission(options);
     const ticket = options.codeagentSubmission;
     let pasteOpen = false, pasteTail = '';

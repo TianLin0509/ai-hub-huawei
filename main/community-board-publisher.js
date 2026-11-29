@@ -4,7 +4,7 @@
 const openxConfig = require('../core/app-update/openx-config');
 const capture = require('./company-edge-capture');
 const { findEdge } = require('./edge-headless');
-const { BOARD_RELEASE_NAME, cleanBoardReleaseId, boardSignature, serializeBoard } = require('../core/community/openx-board');
+const { BOARD_RELEASE_NAME, cleanBoardReleaseId, boardSignature, serializeBoard, serializeBoardJson } = require('../core/community/openx-board');
 
 const FIRST_DELAY_MS = 3 * 60 * 1000;
 const PERIOD_MS = 60 * 60 * 1000;
@@ -120,8 +120,12 @@ function createBoardPublisher({
   unchangedMaxMs = UNCHANGED_MAX_MS,
   timeoutMs = EDGE_TIMEOUT_MS,
   env = process.env,
+  pagesWriter = undefined,
 } = {}) {
   let timer = null, running = false, stopped = false, inFlight = null, epoch = 0;
+  // 2026-11-29：同一份黑板再写一份到 Pages（匿名可读）。注入了 runInEdge 的测试默认不写，避免真的调 codehub-cli。
+  const pages = pagesWriter !== undefined ? pagesWriter : (runInEdge ? null : require('./community-board-pages').createPagesBoardWriter({ openx, env, logger }));
+  let lastPages = { ok: false, at: 0, reason: '未运行' };
   const edgeRun = runInEdge || capture.runInEdge;
   // 注入了 runInEdge 的测试仍走原来的无头 Edge 页面脚本。
   const cred = credential !== undefined ? credential : (runInEdge ? null : require('./openx-credential').sharedCredential());
@@ -168,8 +172,16 @@ function createBoardPublisher({
         lastStatus = { ok: false, at: now(), reason: '榜单为空或序列化失败', boardReleaseId };
         return { ok: false, skipped: true, reason: lastStatus.reason };
       }
-      if (!force && sig && sig === lastSig && now() - lastSuccessAt < unchangedMaxMs) {
+      if (!force && sig && sig === lastSig && now() - lastSuccessAt < unchangedMaxMs && (!pages || lastPages.ok)) {
         return { ok: true, skipped: true, reason: '榜单无变化' };
+      }
+      // Pages 与内源发布各走各的：Pages 写失败不影响下面写发布描述，反过来也一样。
+      if (pages && typeof pages.write === 'function') {
+        const json = serializeBoardJson(board);
+        const pr = await pages.write(json, { signal: ctl.signal }).catch(e => ({ ok: false, reason: e && e.message ? e.message : String(e) }));
+        lastPages = { ok: !!(pr && pr.ok), at: now(), reason: pr && pr.ok ? `已写到 Pages（${pr.commit}）` : (pr && pr.reason) || 'Pages 写入失败' };
+        if (pr && pr.ok) logger.info?.(`[community-board] ${lastPages.reason}`);
+        if (!activeOk(my, ctl, pauseMark)) return { ok: false, skipped: true, reason: '发布已取消或暂停' };
       }
       if (!cred && findEdgeFn && !findEdgeFn(env)) {
         lastStatus = { ok: false, at: now(), reason: '本机未找到 Edge', boardReleaseId };
@@ -291,7 +303,7 @@ function createBoardPublisher({
     abortActive();
   }
 
-  return { start, stop, abortActive, publishOnce, publishPause, publishResume, status: () => ({ ...lastStatus }), _inFlight: () => inFlight };
+  return { start, stop, abortActive, publishOnce, publishPause, publishResume, status: () => ({ ...lastStatus, pages: { ...lastPages } }), _inFlight: () => inFlight };
 }
 
 module.exports = { createBoardPublisher, buildPublishScript, FIRST_DELAY_MS, PERIOD_MS, UNCHANGED_MAX_MS };
