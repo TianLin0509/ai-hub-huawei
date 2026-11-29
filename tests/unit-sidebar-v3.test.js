@@ -110,9 +110,42 @@ test('目录标题行：新建目录与详细信息是两个小图标按钮；�
   const tools = find(h.root, n => n.dataset.sidebarRenderKey === 'folder-tools');
   assert.match(tools.html, /data-folder-create/); assert.match(tools.html, /data-sidebar-control="details"/);
   assert.doesNotMatch(tools.html, /＋ 新建目录/);
-  assert.equal(find(h.root, n => n.dataset.sidebarFolder === 'unclassified'), null);
+  assert.equal(find(h.root, n => n.dataset.sidebarFolder === 'unclassified'), null); // 未分类没有会话时不占位
   assert.ok(find(h.root, n => n.dataset.sidebarFolder === 'f-sr'));
   assert.doesNotMatch(html(h.root), /较早记录请到下方/);
+});
+
+test('未分类不写名字：会话直接列在目录最上面（仍是拖放目标）；目录超过 6 个只列最近 6 个，点「展开更多」再全列', async () => {
+  const sessions = new Map([['u1', base('u1')]]);
+  const st = state();
+  for (let i = 0; i < 8; i++) { sessions.set('s' + i, base('s' + i, { lastMessageTime: NOW - (10 + i) * MIN })); st.assignments['session:s' + i] = 'f-sr'; }
+  const h = setup({ state: st, sessions, extraOptions: { layoutV3: true, getArchiveHost: () => el() } }); await h.folders.refresh();
+  const un = find(h.root, n => n.dataset.sidebarFolder === 'unclassified');
+  assert.ok(un, '未分类仍有一块，可作为拖放目标');
+  assert.equal(find(un, n => /sidebar-folder-header/.test(n.className)), null, '未分类不画标题行');
+  assert.deepEqual(rowsIn(un), ['u1']);
+  const sr = find(h.root, n => n.dataset.sidebarFolder === 'f-sr');
+  assert.deepEqual(rowsIn(sr), ['s0', 's1', 's2', 's3', 's4', 's5']);
+  const more = find(sr, n => n.className === 'sidebar-folder-more');
+  assert.match(more.textContent, /展开更多 · 还有 2 个/);
+  more.emit('click', { preventDefault() {}, stopPropagation() {} });
+  const after = find(h.root, n => n.dataset.sidebarFolder === 'f-sr');
+  assert.equal(rowsIn(after).length, 8);
+  assert.equal(find(after, n => n.className === 'sidebar-folder-more').textContent, '收起');
+});
+
+test('后台任务归到助理页：助理页开着时包进 .sidebar-bg-section（会话页由样式藏起）；助理页没开时照旧在会话页', async () => {
+  const sessions = new Map([['b1', running('b1', { purpose: 'company-ai' })], ['n1', base('n1')]]);
+  const summaries = [];
+  const on = setup({ state: state(), sessions, extraOptions: { layoutV3: true, getArchiveHost: () => el(), backgroundInAssistant: () => true, onBackgroundSummary: s => summaries.push(s) } });
+  await on.folders.refresh();
+  const section = find(on.root, n => n.className === 'sidebar-bg-section');
+  assert.ok(section); assert.deepEqual(rowsIn(section), ['b1']);
+  assert.equal(summaries.at(-1).running, 1); assert.equal(summaries.at(-1).inAssistant, true);
+  const off = setup({ state: state(), sessions, extraOptions: { layoutV3: true, getArchiveHost: () => el() } });
+  await off.folders.refresh();
+  assert.equal(find(off.root, n => n.className === 'sidebar-bg-section'), null);
+  assert.ok(row(off.root, 'b1'), '助理页没开时后台任务仍在会话页');
 });
 
 test('原版侧栏（不开 layoutV3）不受影响：仍有列表内归档、没有等你块', async () => {

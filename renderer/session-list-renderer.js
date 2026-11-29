@@ -195,6 +195,7 @@ function createSessionListRenderer(options = {}) {
   let previousPresentation = null;
   const sectionKeys = ['sec-failed', 'sec-active', 'sec-today'];
   let backgroundOverride = null;
+  const expandedFolders = new Set(); // 点过「展开更多」的目录（只记在本次运行里）
   let backgroundState = { anyRunning: false, open: false };
   let collapsedSections = new Set();
   let recentDays = 1;
@@ -599,7 +600,8 @@ function _sessionWarningText(session) {
     const ackAttr = alert && alert.acknowledgeable ? ' data-egress-ack="true"' : '';
     let netPass = null;
     try { netPass = getNetPassView(); } catch { netPass = null; }
-    const netButton = netPass
+    // 公司版（2026-11-29）：底栏不再常驻网络状态点（「网络正常」「VPN 出口仍在中国大陆」这类提示都不显示），只在需要一键放行时出现。
+    const netButton = isCompanyEdition() && !netPass ? '' : netPass
       ? `<button type="button" class="strip-net-status" data-state="alert" data-net-pass="${netPass.state}" title="${escapeHtml(netPass.title)}" aria-label="${escapeHtml(netPass.text)}"${netPass.state === 'running' ? ' disabled' : ''}><span class="strip-net-dot" aria-hidden="true"></span><span class="strip-net-label">${escapeHtml(netPass.text)}</span></button>`
       : `<button type="button" class="strip-net-status" data-state="${netState}" aria-haspopup="dialog" aria-expanded="false" title="${escapeHtml(netTitle)}" aria-label="${escapeHtml(netLabel + '，点击查看 VPN 流量')}"${ackAttr}><span class="strip-net-dot" aria-hidden="true"></span><span class="strip-net-label">${escapeHtml(netLabel)}</span></button>`;
 
@@ -959,6 +961,8 @@ sessionListEl.addEventListener('keydown', event => {
     const item = collectSidebarItems().find(entry => entry.id === (teamLead || id));
     if (!item) return;
     if (backgroundTasks.isBackgroundPurpose(item.purpose)) {
+      // A 版后台任务在「助理」页：先切过去，否则定位到的行是藏着的
+      if (layoutV3) options.onRevealTab?.('assistant');
       // Refresh the running phase before opening a finished search result.
       renderSessionList();
       backgroundOverride = { anyRunning: backgroundState.anyRunning, expanded: true };
@@ -966,6 +970,11 @@ sessionListEl.addEventListener('keydown', event => {
       return;
     }
     sidebarFolders?.reveal(item);
+    if (layoutV3) {
+      options.onRevealTab?.('session');
+      // 目录默认只列 6 个：搜到的会话排在后面时把这个目录展开
+      try { expandedFolders.add(sidebarFolders?.folderOf(item) || 'unclassified'); } catch { /* 没有目录功能时不用展开 */ }
+    }
     if (sideMode && isSideSession(item) !== sideOnly) {
       // 只为这次定位切过去，不存：否则刷新后自己的会话整片消失（2026-10-17 审核）。
       sideOnly = isSideSession(item); syncWirelessControl();
@@ -1139,7 +1148,7 @@ sessionListEl.addEventListener('keydown', event => {
       for (const id of ids) if (sessionMap.has(id)) sources.add(sessionMap.get(id));
     }
     const context = JSON.stringify([getActiveSessionId(), getActiveMeetingId(), detailsEnabled, modelFilter,
-      [...collapsedSections], [...collapsedDetailsMeetings], [..._expandedMeetings], assistantOn, backgroundOpen, sidebarFolders?.signature()]);
+      [...collapsedSections], [...collapsedDetailsMeetings], [..._expandedMeetings], assistantOn, backgroundOpen, sidebarFolders?.signature(), [...expandedFolders]]);
     const rows = [...sources].map(item => {
       const at = latestActivityTime(item);
       const external = JSON.stringify([formatTime?.(at), sidebarRelativeTime(at),
@@ -1366,10 +1375,10 @@ sessionListEl.addEventListener('keydown', event => {
       if (titleEl) titleEl.insertAdjacentHTML('afterbegin', teamTag); // 放标题前：长标题被省略号截断时标签仍看得见
     }
     if (child) div.className += ' child';
-    // A 版：运行中的行右侧写「运行 N 分钟」（从这一轮开始算），其余照旧是最近活动时间。
+    // A 版：运行中的行右侧写这一轮跑了多久（如 42m，用运行色区分；2026-11-29 去掉「运行」二字，把宽度让给会话名），其余照旧是最近活动时间。
     if (layoutV3 && showRunning && !child && !s._isMeeting) {
       const t = div.querySelector?.('.sl-time'), start = Number(runtimeTruth.startedAt || s.runStartedAt) || 0;
-      if (t && start) { const rel = sidebarRelativeTime(start); t.textContent = /^\d/.test(rel) ? '运行 ' + rel : '运行中'; }
+      if (t && start) { const rel = sidebarRelativeTime(start); t.textContent = rel; t.title = '这一轮已运行 ' + rel; }
     }
     if (layoutV3 && s.pinned && !child) {
       div.className += ' is-pinned';
@@ -1413,6 +1422,31 @@ sessionListEl.addEventListener('keydown', event => {
   }
   // 会话侧栏 A 版的列表：等你处理块 → 后台任务 → 置顶 → 目录分组（组内不再分「异常 / 活跃 / 今天」小节）→ 全部已读；
   // 「全部目录归档」画在侧栏底部固定位置（renderer/sidebar-v3.js 的 #sidebar-archive-host）。
+  // 每个目录默认只列最近 FOLDER_ROWS 个会话，下面一行「展开更多」；当前打开的会话排在后面时也照样列出来。
+  function appendFolderRows(key, items, body) {
+    const FOLDER_ROWS = 6;
+    const open = expandedFolders.has(key);
+    const activeId = getActiveSessionId(), activeMeetingId = getActiveMeetingId();
+    const teamUi = typeof window !== 'undefined' ? window.__teamUi : null;
+    // 当前打开的会话、群聊，或当前会话所在的群聊 / 团队，排在 6 个之后也照样列出来
+    const isCurrent = item => item.id === activeId || item.id === activeMeetingId
+      || (item._isMeeting && (item._meeting?.subSessions || []).includes(activeId))
+      || (!item._isMeeting && !!teamUi && (teamUi.membersOf(item.id, sessionMap, getMeetings()) || []).includes(activeId));
+    const shown = open || items.length <= FOLDER_ROWS ? items
+      : items.filter((item, index) => index < FOLDER_ROWS || isCurrent(item));
+    for (const item of shown) appendItem(item, false, body);
+    if (items.length <= FOLDER_ROWS) return;
+    const more = doc.createElement('button'); more.type = 'button'; more.className = 'sidebar-folder-more';
+    more.dataset.sidebarRenderKey = 'folder-more:' + key; more.dataset.sidebarControl = 'folder-more:' + key;
+    more.setAttribute('aria-expanded', String(open));
+    more.textContent = open ? '收起' : `展开更多 · 还有 ${items.length - shown.length} 个`;
+    more.addEventListener('click', event => {
+      event.preventDefault(); event.stopPropagation();
+      if (expandedFolders.has(key)) expandedFolders.delete(key); else expandedFolders.add(key);
+      renderSessionList();
+    });
+    body.appendChild(more);
+  }
   function appendV3Body() {
     const lanes = require('./home-workbench').buildHomeSnapshot({ sessions: sessionMap, meetings: getMeetings(), now: renderNow, lanesOnly: true }).lanes;
     const waitIds = new Set(lanes.waiting.map(item => item.id));
@@ -1439,7 +1473,17 @@ sessionListEl.addEventListener('keydown', event => {
       doc.getElementById?.('btn-running-overview')?.click();
     });
     renderTarget.appendChild(need);
-    if (background.items.length) appendSecHeader(background.running.length ? `后台任务 · ${background.running.length} 个运行中` : '后台任务', background.items, 'sec-background');
+    // 后台任务归到「助理」页（2026-11-29）：会话页只留人在用的会话。行仍画在会话列表里（点开、右键、样式都沿用），
+    // 外面包一层 .sidebar-bg-section，由 sidebar-v3.css 按页签切换显示；助理页没开时照旧显示在会话页。
+    const bgLabel = background.running.length ? `后台任务 · ${background.running.length} 个运行中` : '后台任务';
+    const bgInAssistant = typeof options.backgroundInAssistant === 'function' && options.backgroundInAssistant();
+    if (background.items.length && bgInAssistant) {
+      const bg = doc.createElement('div'); bg.className = 'sidebar-bg-section';
+      bg.dataset.sidebarRenderKey = 'bg-section'; bg.dataset.sidebarRenderTree = 'true';
+      renderTarget.appendChild(bg);
+      appendSecHeader(bgLabel, background.items, 'sec-background', null, null, bg);
+    } else if (background.items.length) appendSecHeader(bgLabel, background.items, 'sec-background');
+    options.onBackgroundSummary?.({ total: background.items.length, running: background.running.length, inAssistant: !!bgInAssistant });
     // 等你处理的会话只在上面的块里出现一次；没在跑的置顶会话排在目录上方，带图钉。
     const pinnedRows = sections.today.filter(item => item.pinned && !waitIds.has(item.id));
     for (const item of pinnedRows) appendItem(item);
@@ -1471,8 +1515,14 @@ sessionListEl.addEventListener('keydown', event => {
         // 未分类空着就不占一行；自己建的目录空着也留着，好往里拖会话。
         if (!folder.id && !items.length) continue;
         const hasToday = sections.today.some(item => sidebarFolders.folderOf(item) === folder.id && !item.pinned);
-        const wrapper = doc.createElement('div'); wrapper.className = 'sidebar-folder'; wrapper.dataset.sidebarFolder = key;
+        const wrapper = doc.createElement('div'); wrapper.className = 'sidebar-folder' + (folder.id ? '' : ' is-unclassified'); wrapper.dataset.sidebarFolder = key;
         wrapper.dataset.sidebarRenderKey = 'folder:' + key; wrapper.dataset.sidebarRenderTree = 'true'; renderTarget.appendChild(wrapper);
+        // 未分类不写名字、不占标题行（2026-11-29）：会话直接列在目录最上面，整块仍可作为拖放目标（拖回未分类）。
+        if (!folder.id) {
+          const body = doc.createElement('div'); body.className = 'sidebar-folder-body'; body.dataset.sidebarRenderKey = 'folder-body:' + key; body.dataset.sidebarRenderTree = 'true'; wrapper.appendChild(body);
+          appendFolderRows(key, items, body);
+          continue;
+        }
         const header = doc.createElement('div'); header.className = 'sidebar-folder-header'; header.dataset.sidebarRenderKey = 'folder-header:' + key;
         header.innerHTML = '<button type="button" class="sidebar-folder-toggle" data-folder-action="toggle" data-sidebar-control="folder:' + escapeHtml(key) + '" aria-expanded="' + !collapsed + '" title="' + escapeHtml(folder.name) + '"><svg class="sidebar-folder-chev" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg><span class="sidebar-folder-name">' + escapeHtml(folder.name) + '</span><span class="sidebar-folder-count">' + items.length + '</span></button>'
           + (hasToday ? '<button type="button" class="sidebar-folder-action" data-folder-action="archive" title="' + FOLDER_SLEEP_TIP + '" aria-label="' + escapeHtml(`休眠目录 ${folder.name} 里的会话`) + '">' + FOLDER_SLEEP + '</button>' : '')
@@ -1490,7 +1540,7 @@ sessionListEl.addEventListener('keydown', event => {
         wrapper.appendChild(header);
         if (!collapsed && items.length) {
           const body = doc.createElement('div'); body.className = 'sidebar-folder-body'; body.dataset.sidebarRenderKey = 'folder-body:' + key; body.dataset.sidebarRenderTree = 'true'; wrapper.appendChild(body);
-          for (const item of items) appendItem(item, false, body);
+          appendFolderRows(key, items, body);
         }
       }
     }

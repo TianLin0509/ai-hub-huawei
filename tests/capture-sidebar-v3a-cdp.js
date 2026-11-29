@@ -86,7 +86,7 @@ async function main() {
     const toggleSel = fsel('chan-sim') + ' .sidebar-folder-toggle';
     check('目录名 600 字重、13px', (await css(toggleSel, 'font-weight')) === '600' && (await css(toggleSel, 'font-size')) === '13px');
     const pad = await css(fsel('chan-sim') + ' .sidebar-folder-body .session-item', 'padding-left');
-    check('块内会话缩进 20px', pad === '20px', pad);
+    check('块内会话靠左（左内边距 4px，把宽度让给会话名）', pad === '4px', pad);
     check('块间距 8px', (await css(fsel('chan-sim'), 'margin-bottom')) === '8px');
     const foldedH = await c.eval(`document.querySelector(${q(fsel('外场测试'))}).getBoundingClientRect().height`);
     check('折叠目录只剩标题行', !(await c.eval(`!!document.querySelector(${q(fsel('外场测试') + ' .sidebar-folder-body')})`)) && foldedH < 40, `h=${foldedH}`);

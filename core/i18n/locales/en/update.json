@@ -862,7 +862,7 @@
   "安装并重启": "Install and restart",
   "公司内源的版本查询要求登录，Hub 暂时查不到新版本。": "Version lookup on the internal mirror requires sign-in. Hub cannot check for a new version right now.",
   "去内源下载": "Download from the internal mirror",
-  "自动更新暂时不通。点「去内源下载」，在浏览器里选择「手动更新包：自动更新不通时下载，Hub 自动认出并安装」那一项，下载完 Hub 会自己认出来。": "Automatic updates are unavailable. Select Download from the internal mirror, then choose the Manual update package: download if automatic updates fail, Hub will detect and install it entry in your browser. Hub will detect it when the download finishes.",
+  "自动更新暂时不通。点「去内源下载」，在打开的下载页点「手动更新包」，不用登录，下载完 Hub 会自己认出来。": "Automatic updates are unavailable. Click Download from the internal mirror, then click the manual update package on the download page (no sign-in needed). Hub picks it up automatically once downloaded.",
   "手动更新包（签名已核对）": "Manual update package (signature verified)",
   "没有找到可用的手动更新包，请重新下载": "No valid manual update package found. Please download it again."
 }

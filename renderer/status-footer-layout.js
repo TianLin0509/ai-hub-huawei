@@ -6,6 +6,20 @@ function installStatusFooterLayout(doc = globalThis.document) {
   if (!footer || footer.dataset.fitInstalled) return;
   footer.dataset.fitInstalled = 'true';
   const win = doc.defaultView;
+  // 公司版（2026-11-29）不要最右边的「⋯」：读数都在底栏上，悬停各项看详情；窄窗只降档不收进弹层。
+  const company = (() => { try { return require('../core/distribution').target === 'company'; } catch { return false; } })();
+  if (company) {
+    let pending = false;
+    const fit = () => {
+      pending = false;
+      const width = footer.getBoundingClientRect().width;
+      footer.dataset.density = width && width < 900 ? 'minimal' : width && width < 1180 ? 'compact' : 'full';
+    };
+    const later = () => { if (!pending) { pending = true; win.requestAnimationFrame(fit); } };
+    new win.ResizeObserver(later).observe(footer);
+    later();
+    return;
+  }
   const more = doc.createElement('button');
   more.type = 'button'; more.id = 'footer-status-details'; more.textContent = '⋯';
   more.setAttribute('aria-label', '查看全部硬件、余量和网络状态');

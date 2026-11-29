@@ -126,7 +126,13 @@
       return u.protocol === 'https:' && (u.hostname === site || u.hostname.endsWith('.' + site)) ? u.href : '';
     } catch { return ''; }
   }
+  // 2026-11-29：「去内源下载」打开 Pages 上的免登录下载页（内源下载页的按钮现在点了回 401）；没配时回落项目下载页。
   function manualPackagePageUrl() {
+    try {
+      const cfg = require('../core/app-update/openx-config');
+      const u = new URL(String(cfg.downloadPage || '')), site = new URL(String(cfg.fileSite || '')).hostname;
+      if (u.protocol === 'https:' && (u.hostname === site || u.hostname.endsWith('.' + site))) return u.href;
+    } catch { /* 回落项目下载页 */ }
     const page = projectPageUrl();
     return page ? page.replace(/\/$/, '') + '/download' : '';
   }
@@ -145,6 +151,9 @@
     const viaOpenx = await ipcRenderer.invoke('download-source:open', { point: 'app-installer' }).catch(() => null);
     if (viaOpenx && viaOpenx.ok) return true;
     if (fullPackageUrl()) { shell.openExternal(fullPackageUrl()); return true; }
+    // 2026-11-29：找不到具体安装包时也打开免登录下载页（上面列着最近的完整安装包），同时说明原因。
+    const page = manualPackagePageUrl();
+    if (page) shell.openExternal(page);
     manualError = '公司内源上暂时找不到完整安装包' + (viaOpenx && viaOpenx.reason ? `（${viaOpenx.reason}）` : '') + '。请确认电脑连着公司网络（公司内网或 VPN）后重试';
     openDialog();
     return false;
@@ -307,7 +316,7 @@
           foot = '<button class="au-btn" data-au="close">稍后</button><button class="au-btn primary" data-au="manual-page">去内源下载</button>';
         } else foot = '<button class="au-btn" data-au="close">稍后</button><button class="au-btn primary" data-au="manual-install">安装并重启</button>';
       } else if (s.phase === 'error' || s.pending || s.silentFailure) {
-        body += '<div class="au-msg info" data-au-manual-help>自动更新暂时不通。点「去内源下载」，在浏览器里选择「手动更新包：自动更新不通时下载，Hub 自动认出并安装」那一项，下载完 Hub 会自己认出来。</div>';
+        body += '<div class="au-msg info" data-au-manual-help>自动更新暂时不通。点「去内源下载」，在打开的下载页点「手动更新包」，不用登录，下载完 Hub 会自己认出来。</div>';
         if (s.phase === 'error' && s.errorKind === 'auth') {
           foot = '<button class="au-btn" data-au="close">关闭</button><button class="au-btn primary" data-au="manual-page">去内源下载</button>';
         } else {

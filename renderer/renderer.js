@@ -1148,6 +1148,9 @@ const sessionListRenderer = createSessionListRenderer({
   layoutV3: sidebarV3On,
   getArchiveHost: () => document.getElementById('sidebar-archive-host'),
   onSidebarSummary: summary => window.__hubSidebarV3?.setSessionCount(summary.sessions),
+  backgroundInAssistant: () => !!window.__hubSidebarV3?.backgroundInAssistant?.(),
+  onRevealTab: tab => { const v3 = window.__hubSidebarV3; if (v3 && v3.tab() !== tab && (tab === 'session' || v3.backgroundInAssistant())) v3.setTab(tab); },
+  onBackgroundSummary: summary => window.__hubSidebarV3?.setBackgroundSummary?.(summary),
 });
 const renderSessionListNow = sessionListRenderer.renderSessionList;
 if (sidebarV3On) {
@@ -2552,8 +2555,25 @@ function syncTitleBarOverlayColors() {
       }
       return '';
     };
+    // 公司版：窗口三个按钮的底色取标题栏实际画出来的颜色（浮岛灰画布），不再是白色面板色，三个按钮和标题栏连成一片
+    const toolbar = document.documentElement.dataset.hwShell ? document.getElementById('app-toolbar') : null;
+    const hex = css => {
+      const m = /^rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)(?:[,\s/]+([\d.]+))?/.exec(String(css || ''));
+      let rgb = m && !(m[4] !== undefined && Number(m[4]) < 1) ? [m[1], m[2], m[3]] : null;
+      // 深色主题的画布是 color-mix 算出来的，计算值写成 color(srgb …)：画到 1 像素画布上再读回 RGB
+      if (!rgb && css && !/^rgba\(.*,\s*0\)$/.test(css)) {
+        try {
+          const ctx = document.createElement('canvas').getContext('2d');
+          ctx.fillStyle = css; ctx.fillRect(0, 0, 1, 1);
+          const d = ctx.getImageData(0, 0, 1, 1).data;
+          if (d[3] === 255) rgb = [d[0], d[1], d[2]];
+        } catch { rgb = null; }
+      }
+      return rgb ? '#' + rgb.map(v => Number(v).toString(16).padStart(2, '0')).join('') : '';
+    };
+    const painted = toolbar ? getComputedStyle(toolbar) : null;
     ipcRenderer.send('hub:titlebar-overlay', {
-      color: pick('--surface-raised', '--bg-secondary'),
+      color: hex(painted?.backgroundColor) || pick('--surface-raised', '--bg-secondary'),
       symbolColor: pick('--fg-muted', '--text-secondary'),
     });
   } catch (error) {
@@ -2579,7 +2599,10 @@ if (process && process.env && process.env.CLAUDE_HUB_NATIVE_TITLEBAR === '1') {
 ipcRenderer.on('hub:window-state', (_event, state) => {
   const maximized = !!(state && state.maximized);
   appContainerEl.classList.toggle('window-maximized', maximized);
-  document.getElementById('hub-version').textContent = state?.version ? 'v' + state.version : '';
+  const versionEl = document.getElementById('hub-version');
+  versionEl.textContent = state?.version ? 'v' + state.version : '';
+  // 公司版标题栏（2026-11-29 方案 B）显示成「● 5.6.157」：样式用 data-ver 画，文字本身保留 v 前缀（升级验收按它判断版本）
+  versionEl.dataset.ver = state?.version || '';
   document.getElementById('hub-pid').textContent = Number.isInteger(state?.pid) ? 'PID: ' + state.pid : '';
 });
 ipcRenderer.on('codex-focus-session', (_event, payload = {}) => {
@@ -2606,6 +2629,20 @@ if (typeof navigator !== 'undefined' && navigator.windowControlsOverlay
 }
 syncWindowControlsWidth();
 syncTitleBarOverlayColors();
+// 公司版：标题栏左侧的品牌区和下面「左栏 + 会话栏」一样宽，面包屑正好从主区左边缘开始（方案 B）
+if (document.documentElement.dataset.hwShell && typeof ResizeObserver === 'function') {
+  const toolbar = document.getElementById('app-toolbar');
+  const syncMainLeft = () => {
+    const side = document.getElementById('session-sidebar'), rail = document.getElementById('scene-rail');
+    const sideRect = side && side.offsetParent ? side.getBoundingClientRect() : null;
+    const edge = sideRect && sideRect.width ? sideRect.right : rail ? rail.getBoundingClientRect().right : 0;
+    const left = Math.max(0, Math.round(edge + 8 - (toolbar?.getBoundingClientRect().left || 0)));
+    if (toolbar && left) toolbar.style.setProperty('--hw-main-left', left + 'px');
+  };
+  const ro = new ResizeObserver(syncMainLeft);
+  for (const id of ['session-sidebar', 'scene-rail']) { const el = document.getElementById(id); if (el) ro.observe(el); }
+  setTimeout(() => { syncMainLeft(); syncTitleBarOverlayColors(); }, 1500);
+}
 scheduleAppToolbarRefresh();
 
 function showTerminal(sessionId, opts = { focus: true }) {

@@ -995,5 +995,6 @@
   "把这个目录里当前没在跑的会话休眠以释放内存（记录仍留在列表里）": "Hibernate the idle sessions in this folder to free memory (they stay in the list)",
   "已改设置，下一条回答时核对实际模型": "Settings changed; the actual model will be checked on the next reply",
   "{0} 原因：{1}": "{0} Reason: {1}",
-  "{0}（待核对）": "{0} (to be verified)"
+  "{0}（待核对）": "{0} (to be verified)",
+  "这一轮已运行": "Running this turn for"
 }

@@ -98,7 +98,9 @@ async function main() {
     check('等你块右上角「运行中 3 ›」', /运行中 3/.test(await c.eval(`document.querySelector('.sidebar-need-run')?.textContent || ''`)));
     check('置顶会话排在目录上方并带图钉', layout[1] === 'session:fx-p1' && await c.eval(`!!document.querySelector('[data-session-id="fx-p1"] .sl-pin')`), layout.slice(0, 3).join(' | '));
     const folderNames = await c.eval(`[...document.querySelectorAll('#session-list .sidebar-folder-name')].map(e => e.textContent)`);
-    check('按目录分组（3 个目录）', folderNames.length === 3, folderNames.join(','));
+    // 2026-11-29：未分类不写名字，会话直接列在目录最上面
+    const unnamed = await c.eval(`!!document.querySelector('#session-list .sidebar-folder.is-unclassified') && !document.querySelector('#session-list .sidebar-folder.is-unclassified .sidebar-folder-header')`);
+    check('按目录分组（2 个具名目录 + 不写名字的未分类）', folderNames.length === 2 && unnamed, folderNames.join(','));
     check('等你的会话不在目录里重复出现', await c.eval(`document.querySelectorAll('#session-list [data-session-id="fx-w1"]').length === 1`));
     // 主干手动归档（2026-11-28）：默认不自动归档，较早的会话仍留在列表；底部是「查看归档」+「一键归档」
     check('底部归档入口：查看归档 + 一键归档', await c.eval(`(() => { const h = document.getElementById('sidebar-archive-host'); return !!h && /查看归档/.test(h.querySelector('.session-archive-entry')?.textContent || '') && !!h.querySelector('.session-archive-quick'); })()`));

@@ -2,7 +2,9 @@
 const fs = require('node:fs');
 const API_VERSION = 1;
 // 给用户的手动下载入口：公司内源上的项目页。安装包只从内源下（R29/R35），客户端不再读外网清单。
-const DOWNLOAD_URL = require('../app-update/openx-config').projectPage;
+// 2026-11-29：指向 PPT Doctor 的免登录下载页（内源下载页按钮现在点了回 401）。
+const OPENX = require('../app-update/openx-config');
+const DOWNLOAD_URL = (OPENX.downloadPageByProject && OPENX.downloadPageByProject[8214]) || OPENX.projectPage;
 // 在线清单地址：默认没有（只用程序自带的清单快照 + 内源附件）；单测可注入。
 const MIRROR_MANIFEST_URLS = Object.freeze([]);
 const READ_ONLY = new Set(['status', 'catalog', 'search', 'read', 'report']);

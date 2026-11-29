@@ -71,3 +71,34 @@
   :root[data-hw-shell][data-hw-rail="narrow"]:not([data-display-mode="phone"]) body #app-body #scene-rail:is(:hover,:has(:focus-visible)) { top: 8px; bottom: 8px; padding-top: 2px; padding-bottom: 2px; }
   :root[data-hw-shell][data-hw-rail="narrow"] body #app-body #scene-rail :is(.rail-navigation > .btn-shell-nav, .rail-group-trigger, .rail-utilities #btn-theme, .rail-utilities #btn-options) { height: 40px; min-height: 40px; }
 }
+/* 底栏资源读数（2026-11-29）：去掉迷你环，只留「标签 + 数字」，项与项之间一根细竖线；数字用正文字体的等宽数字 */
+:root[data-hw-shell] body #hub-system-footer #sidebar-strip .strip-ring { display: none; }
+:root[data-hw-shell] body #hub-system-footer #sidebar-strip .strip-resources { gap: 0; }
+:root[data-hw-shell] body #hub-system-footer #sidebar-strip .strip-resource { gap: 4px; height: 24px; padding: 0 9px; border-radius: 6px; }
+:root[data-hw-shell] body #hub-system-footer #sidebar-strip .strip-resource + .strip-resource { box-shadow: -1px 0 0 0 var(--hw-line); border-radius: 0 6px 6px 0; }
+:root[data-hw-shell] body #hub-system-footer #sidebar-strip .strip-resource:first-child { padding-left: 6px; }
+:root[data-hw-shell] body #hub-system-footer #sidebar-strip .strip-label { font: 400 12px/16px var(--hw-font); color: var(--hw-text-3); }
+:root[data-hw-shell] body #hub-system-footer #sidebar-strip .strip-resource b { font: 600 12px/16px var(--hw-font); font-variant-numeric: tabular-nums; letter-spacing: 0; color: var(--hw-text-1); }
+/* 公司版没有「⋯」：最小档也保留新版提示、问问 Hub、用户群（只剩图标） */
+:root[data-hw-shell] body #hub-system-footer[data-density='minimal'] #sidebar-strip :is(.strip-help-ask, .strip-user-groups, .strip-update) { display: inline-flex; }
+:root[data-hw-shell] body #hub-system-footer #sidebar-strip .strip-resource-high b { color: var(--hw-amber, var(--status-warning)); }
+:root[data-hw-shell] body #hub-system-footer #sidebar-strip .strip-resource-critical b { color: var(--hw-red, var(--status-danger)); }
+/* 标题栏方案 B（2026-11-29 产品负责人选定，去掉右侧的连接、额度、头像）：
+   左边品牌「logo + 名字 + ● 版本号」，宽度与下面「左栏 + 会话栏」一致（--hw-main-left 由 renderer.js 量）；
+   面包屑从主区左边缘开始，主页等整页视图也写视图名；窗口三个按钮底色取标题栏画布色（renderer.js syncTitleBarOverlayColors） */
+:root[data-hw-shell] body #app-container #app-toolbar #hub-identity { position: static; transform: none; order: -1; flex: none; box-sizing: border-box; width: var(--hw-main-left, 296px); min-width: max-content; justify-content: flex-start; gap: 8px; padding-left: 16px; padding-right: 16px; margin: 0 0 0 -10px; display: flex; align-items: center; }
+:root[data-hw-shell] body #app-container #app-toolbar #hub-identity strong { font-size: 14px; font-weight: 700; }
+:root[data-hw-shell] body #app-container #app-toolbar #hub-version { display: inline-flex; align-items: center; gap: 4px; color: var(--hw-text-3); font: 0/18px var(--hw-font-num); }
+:root[data-hw-shell] body #app-container #app-toolbar #hub-version::after { content: attr(data-ver); font: 12px/18px var(--hw-font-num); font-variant-numeric: tabular-nums; }
+:root[data-hw-shell] body #app-container #app-toolbar #hub-version:is(:empty, [data-ver=""]) { display: none; }
+:root[data-hw-shell] body #app-container #app-toolbar #hub-version::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--hw-green); flex: none; }
+:root[data-hw-shell] body #app-container #app-toolbar #toolbar-crumb[data-mode="view"] { display: flex !important; color: var(--hw-text-1); font-weight: 600; }
+:root[data-hw-shell] body #app-container #app-toolbar #toolbar-crumb { max-width: none; flex: 0 1 auto; min-width: 0; }
+@media (max-width: 1279px) {
+  :root[data-hw-shell] body #app-container #app-toolbar:has(#toolbar-crumb:not([data-mode="view"])) #hub-identity { display: flex; }
+}
+:root[data-hw-shell] body #app-container #app-toolbar #toolbar-crumb .terminal-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 窄窗（<1280）：面包屑只留会话名，目录名让位给右侧会话动作 */
+@media (max-width: 1279px) {
+  :root[data-hw-shell] body #app-container #app-toolbar #toolbar-crumb :is(.crumb-workspace, .crumb-sep, .crumb-agent) { display: none; }
+}

@@ -75,7 +75,7 @@ function installSidebarV3({ document: doc = globalThis.document, window: win = d
   seg.className = 'sidebar-seg'; seg.setAttribute('role', 'tablist'); seg.setAttribute('aria-label', '会话与助理');
   seg.hidden = !assistantEnabled;
   seg.innerHTML = `<button type="button" role="tab" data-side-tab="session">会话<span class="sidebar-seg-n" data-slot="session-count"></span></button>`
-    + `<button type="button" role="tab" data-side-tab="assistant" title="公司助理">助理<i class="sidebar-seg-dot" data-slot="assistant-dot" hidden></i></button>`;
+    + `<button type="button" role="tab" data-side-tab="assistant" title="公司助理">助理<i class="sidebar-seg-dot" data-slot="assistant-dot" hidden></i><i class="sidebar-need-dot run sidebar-seg-run" data-slot="assistant-run" hidden></i></button>`;
   const panel = doc.createElement('div');
   panel.className = 'sidebar-assistant'; panel.id = 'sidebar-assistant'; panel.setAttribute('role', 'tabpanel');
   const headerEl = doc.querySelector('#session-sidebar .sidebar-header');
@@ -92,8 +92,9 @@ function installSidebarV3({ document: doc = globalThis.document, window: win = d
     webGroup.innerHTML = `<button type="button" class="sidebar-web-head" aria-expanded="true">${ICON.chev}<span>网页会话</span><span class="sidebar-web-n"></span></button>`;
     list.after(webGroup);
     webGroup.append(webList);
-    let collapsed = false;
-    try { collapsed = storage?.getItem(WEB_COLLAPSED_KEY) === 'true'; } catch {}
+    // 默认折叠（2026-11-29）：网页会话用得少，收在最下面；用户展开过就记住
+    let collapsed = true;
+    try { collapsed = storage?.getItem(WEB_COLLAPSED_KEY) !== 'false'; } catch {}
     const head = webGroup.querySelector('.sidebar-web-head');
     const applyCollapsed = () => { webGroup.classList.toggle('collapsed', collapsed); head.setAttribute('aria-expanded', String(!collapsed)); };
     head.addEventListener('click', () => { collapsed = !collapsed; try { storage?.setItem(WEB_COLLAPSED_KEY, String(collapsed)); } catch {} applyCollapsed(); });
@@ -191,6 +192,13 @@ function installSidebarV3({ document: doc = globalThis.document, window: win = d
   return {
     archiveHost: doc.getElementById('sidebar-archive-host'),
     setSessionCount(n) { const el = seg.querySelector('[data-slot="session-count"]'); const t = n ? String(n) : ''; if (el && el.textContent !== t) el.textContent = t; },
+    // 后台任务归到助理页：助理页没开时不归，会话列表照旧把它画在会话页
+    backgroundInAssistant: () => assistantEnabled,
+    setBackgroundSummary({ running = 0, total = 0 } = {}) {
+      sidebar.dataset.bgCount = String(total);
+      const el = seg.querySelector('[data-slot="assistant-run"]');
+      if (el) { el.hidden = !running; el.title = running ? `后台任务 ${running} 个运行中` : ''; }
+    },
     setTab, tab: () => tab, refreshAssistant: () => { if (tab === 'assistant') renderAssistant(); },
   };
 }
