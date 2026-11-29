@@ -1,8 +1,11 @@
 """Local CPU transcription for meetings (SenseVoice via sherpa-onnx); stdout is a JSON-lines protocol.
 
 Request:  {"id": 1, "file": "x.wav", "voiceprint": true}
-Response: {"id": 1, "segments": [{"start": 0.0, "end": 2.1, "text": "...", "voice": [..192 floats..]}]}
+Response: {"id": 1, "lang": "<|en|>", "segments": [{"start": 0.0, "end": 2.1, "text": "...", "lang": "<|en|>", "voice": [..192 floats..]}]}
 Sentences are cut at sentence punctuation or long pauses, so each line in the transcript is one utterance.
+Caption request (live subtitles, short clip): {"id": 2, "file": "y.wav", "caption": true}
+Response: {"id": 2, "text": "...", "lang": "<|en|>"}  (whole clip as one text, no sentence split, no voiceprint)
+"lang" is the recognizer's language tag; "" when the recognizer gives none.
 """
 import json
 import os
@@ -77,31 +80,49 @@ def voiceprint(samples, start, end):
     return [round(float(v), 4) for v in vec / norm] if norm > 0 else None
 
 
-def transcribe(request):
-    samples = read(request["file"])
-    total = len(samples) / 16000
-    if total < 0.2 or float(np.sqrt(np.mean(samples ** 2))) < 1e-4:
-        return []
+def decode(samples):
+    """Recognizer result for the whole clip, or None for a clip that is too short or silent."""
+    if len(samples) / 16000 < 0.2 or float(np.sqrt(np.mean(samples ** 2))) < 1e-4:
+        return None
     stream = recognizer.create_stream()
     stream.accept_waveform(16000, samples)
     recognizer.decode_stream(stream)
-    result = stream.result
+    return stream.result
+
+
+def lang_of(result):
+    return str(getattr(result, "lang", "") or "") if result is not None else ""
+
+
+def caption(request):
+    result = decode(read(request["file"]))
+    text = clean(result.text) if result is not None else ""
+    return {"text": text, "lang": lang_of(result) if text else ""}
+
+
+def transcribe(request):
+    samples = read(request["file"])
+    total = len(samples) / 16000
+    result = decode(samples)
+    if result is None:
+        return [], ""
+    lang = lang_of(result)
     tokens, stamps = list(result.tokens), list(result.timestamps)
     if not tokens or len(tokens) != len(stamps):
         text = clean(result.text)
-        return [{"start": 0.0, "end": total, "text": text}] if text else []
+        return ([{"start": 0.0, "end": total, "text": text, "lang": lang}] if text else []), lang
     segments = []
     for start, end, text in sentences(tokens, stamps, total):
         text = clean(text)
         if not text:
             continue
-        item = {"start": round(start, 2), "end": round(end, 2), "text": text}
+        item = {"start": round(start, 2), "end": round(end, 2), "text": text, "lang": lang}
         if request.get("voiceprint"):
             vec = voiceprint(samples, start, end)
             if vec:
                 item["voice"] = vec
         segments.append(item)
-    return segments
+    return segments, lang
 
 
 print(json.dumps({"event": "ready", "engine": "sensevoice", "voiceprint": extractor is not None}), flush=True)
@@ -109,6 +130,11 @@ for line in sys.stdin:
     request = {}
     try:
         request = json.loads(line)
-        print(json.dumps({"id": request["id"], "segments": transcribe(request)}, ensure_ascii=False), flush=True)
+        if request.get("caption"):
+            reply = {"id": request["id"], **caption(request)}
+        else:
+            segments, lang = transcribe(request)
+            reply = {"id": request["id"], "segments": segments, "lang": lang}
+        print(json.dumps(reply, ensure_ascii=False), flush=True)
     except Exception as exc:  # report per request; the worker keeps serving
         print(json.dumps({"id": request.get("id"), "error": str(exc)}, ensure_ascii=False), flush=True)

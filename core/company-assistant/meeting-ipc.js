@@ -1,13 +1,19 @@
 'use strict';
 function createMeetingHandlers(service) {
   const m = service.meetings;
+  // 实时字幕服务（core/company-assistant/meeting-caption.js）：第一次用到才加载。
+  const caption = () => (m.caption ||= new (require('./meeting-caption').MeetingCaption)(m));
   return {
     'meeting-status': r => { m.start(); return m.status(r.id, r.since || null); }, // since：页面手里那一版，对得上只回增量
     // 采集类请求记下发起页面：页面崩溃、关闭或整页重新载入时，这场会议收成「已中断」，重开会议页能接着录或查看（R51）。
     'meeting-start': async (r, event) => { const meeting = m.create(r); m.bindOwner(meeting.id, event?.sender); return { ok: true, meeting, diskWarning: await m.recording.diskWarning() }; },
     'meeting-rename': r => ({ ok: true, meeting: m.rename(r.id, r.title) }),
     'meeting-capture': (r, event) => { const result = m.capture(r.id, r); if (event?.sender && m.owners?.get(r.id) !== event.sender.id) m.bindOwner(r.id, event.sender); return result; },
-    'meeting-control': (r, event) => { const result = m.control(r.id, r.op, r.value); if (r.op === 'continue') m.bindOwner(r.id, event?.sender); return result; },
+    'meeting-control': (r, event) => { const result = m.control(r.id, r.op, r.value); if (r.op === 'continue') m.bindOwner(r.id, event?.sender); if (r.op === 'stop' || r.op === 'pause') m.caption?.off(String(r.id || '')); /* 暂停、结束都收字幕 */ return result; },
+    // 实时字幕：开关（{ meetingId, enabled } → { ok, reason? }）与会议页切好的短句（{ meetingId, track, at, end, data }）。
+    // 结果经 meeting-caption:line / meeting-caption:status 推给所有窗口。
+    'meeting-caption:set': r => caption().set(r),
+    'meeting-caption:audio': r => caption().audio(r),
     'meeting-question-log': r => require('./meeting-questions').log(m, r),
     'meeting-search': r => require('./meeting-search').searchMeetings(m, r),
     'meeting-asset': r => ({ ok: true, ...m.asset(r.id, r.seq) }),

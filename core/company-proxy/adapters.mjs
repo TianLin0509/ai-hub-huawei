@@ -179,12 +179,21 @@ function chatText(content){
   if(!Array.isArray(content))return '';
   return content.map(p=>p?.type==='text'&&typeof p.text==='string'?p.text:placeholder(p?.type||'unknown')).join('\n');
 }
-export function createDshAdapter({defaultModel,resolve=null,maxTokensCap=32768,onRequest=()=>{}}){
+// chat_template_kwargs（关思考开关，如 {enable_thinking:false}）只在网关会话放行（2026-11-29 会议实时字幕要关思考）：网关透传给 vLLM，
+// 黄区实测 qwen3.8-27b、deepseek-v4.1-flash 关掉后单句 0.5–1.2 秒；公司上游不认这个字段（l1-provider 未核实字段一律 422），公司会话照旧剥掉。
+// 只留布尔、数字、短字符串这类开关值，不转发嵌套对象。
+function templateKwargs(value){
+  if(!object(value))return undefined;
+  const out={};for(const [k,v] of Object.entries(value))if(/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(k)&&(typeof v==='boolean'||Number.isFinite(v)||(typeof v==='string'&&v.length<=64)))out[k]=v;
+  return Object.keys(out).length?out:undefined;
+}
+export function createDshAdapter({defaultModel,resolve=null,maxTokensCap=32768,onRequest=()=>{},keepTemplateKwargs=()=>false}){
   return {
     convertRequest(body){
       body.model=resolve?resolve(body.model):resolveModel(body.model,defaultModel);
       const clean={};for(const k of CHAT_FIELDS)if(body[k]!==undefined)clean[k]=body[k];
       clean.stream=true;
+      const kwargs=keepTemplateKwargs()?templateKwargs(body.chat_template_kwargs):undefined;if(kwargs)clean.chat_template_kwargs=kwargs;
       if(typeof clean.max_tokens!=='number'&&Number.isSafeInteger(body.max_completion_tokens))clean.max_tokens=body.max_completion_tokens;
       const maxTokens=capTokens(clean.max_tokens,maxTokensCap);if(maxTokens)clean.max_tokens=maxTokens;else delete clean.max_tokens;
       const thinkingOn=(object(body.thinking)&&body.thinking.type!=='disabled')||(typeof body.reasoning_effort==='string'&&!object(body.thinking));

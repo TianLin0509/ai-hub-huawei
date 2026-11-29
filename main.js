@@ -1854,6 +1854,24 @@ function createWindow() {
       logger: console,
     });
   }
+  if (!meetingCaptionOverlay) {
+    meetingCaptionOverlay = require('./main/meeting-caption-overlay.js').createCaptionOverlay({
+      BrowserWindow, screen, ipcMain, dataDir: getHubDataDir(),
+      htmlPath: path.join(__dirname, 'renderer', 'meeting-caption', 'caption.html'),
+      preloadPath: path.join(__dirname, 'renderer', 'meeting-caption', 'caption-preload.js'),
+      keepHidden: keepIsolatedE2EWindowHidden(), logger: console,
+    });
+    // 字幕服务的 line/status 事件走 sendToRenderer，悬浮窗才收得到（只发主窗口一次，不重复）。
+    require('./core/company-assistant/meeting-caption').setBroadcast(sendToRenderer);
+    // 隔离测试专用：注入假字幕事件、读悬浮窗状态、模拟拖动。生产实例不注册。
+    if (keepIsolatedE2EWindowHidden()) {
+      ipcMain.handle('meeting-caption-e2e', (_event, req = {}) => {
+        if (req.op === 'emit') { sendToRenderer(String(req.channel || ''), req.data); return true; }
+        if (req.op === 'move') { meetingCaptionOverlay.moveTo(req.x, req.y); return true; }
+        return meetingCaptionOverlay.state();
+      });
+    }
+  }
   if (!hubPetController) {
     try {
       const petDistribution = require('./core/distribution');
@@ -2096,13 +2114,19 @@ function createWindow() {
     void beginGracefulHubShutdown('window-close-requested');
   });
   sessionModelCreationConfirmation.attachRenderer(mainWindow.webContents);
-  mainWindow.on('closed', () => { mainWindow = null; });
+  mainWindow.on('closed', () => { mainWindow = null; meetingCaptionOverlay?.dispose(); });
 }
 
 var devWorkbench;
 var meetingMemberTitleSync;
+var meetingCaptionOverlay = null;
 function sendToRenderer(channel, data) {
   if (meetingMemberTitleSync) data = meetingMemberTitleSync.onEvent(channel, data);
+  // 会议实时字幕：同一份事件也交给置顶字幕条（main/meeting-caption-overlay.js），发事件的一方不用知道有几个窗口。
+  if (meetingCaptionOverlay && typeof channel === 'string' && channel.startsWith('meeting-caption:')) {
+    try { meetingCaptionOverlay.onEvent(channel, data); }
+    catch (error) { console.warn('[meeting-caption] overlay event failed:', error && error.message); }
+  }
   if (devWorkbench) {
     try { devWorkbench.handleEvent(channel, data); }
     catch (error) { console.warn('[dev-workbench] event failed:', error.message); }
@@ -2940,7 +2964,9 @@ const companyProxyService = new (require('./main/company-proxy-service').Company
     || require('./core/assistant-gateway-route').inUse(getHubDataDir())
     || require('./core/feature-agent-choice').harnessInUse(getHubDataDir())
     // 员工助手接了 HUB-H 公司模型（core/weclaw-link.js）：代理要常驻，员工助手随时会来调。
-    || (getHubConfig().companyCli === true && require('./core/weclaw-link').readState(getHubDataDir()).enabled),
+    || (getHubConfig().companyCli === true && require('./core/weclaw-link').readState(getHubDataDir()).enabled)
+    // 会议实时字幕开着：翻译每句都经本机反代，开着期间不停反代（字幕开时已按来源拉起，见 meeting-caption.js set）。
+    || require('./core/company-assistant/meeting-caption').activeCount() > 0,
   // 换号、退回个人号、反代起不来：用会话提示条讲给用户听（renderer.js 的 session-notice）。
   // 换号/退回个人号是常驻提示条，用户手动关（只在每类第一次时弹，见 company-proxy-service）。
   // 自动处理好的只进日志，个人账号登录读不出来显式标 blocking（分类见 company-proxy-service 的 noticeKindFor）。
@@ -3472,11 +3498,11 @@ try {
           const p = raw.providers?.[kind] || {};
           if (p.backend !== 'api') return null;
           const profile = p.selected_api_profile && (p.api_profiles || []).find(x => x.id === p.selected_api_profile);
-          if (profile) return [{ id: profile.model || '', label: `自有 API · ${profile.label || profile.id} · ${profile.model || '默认模型'}` }];
-          return p.base_url ? [{ id: p.model || '', label: `自有接口 · ${p.model || '接口默认模型'}` }] : null;
+          if (profile) return [{ id: profile.model || '', via: 'api', label: `自有 API · ${profile.label || profile.id} · ${profile.model || '默认模型'}` }];
+          return p.base_url ? [{ id: p.model || '', via: 'own', label: `自有接口 · ${p.model || '接口默认模型'}` }] : null;
         };
         const viaConfig = (kind, backend, upstream) => cfg.companyCli === true ? (backend === 'proxy' ? (upstream === 'gateway'
-          ? proxy.gatewayModelIds(getHubDataDir()).map(id => ({ id, label: `部门 API key · ${id}` })) : proxy.MODELS.map(m => ({ id: m.id, label: m.label }))) : ownList(kind)) : [{ id: '', label: '' }];
+          ? proxy.gatewayModelIds(getHubDataDir()).map(id => ({ id, via: 'gateway', label: `部门 API key · ${id}` })) : proxy.MODELS.map(m => ({ id: m.id, via: 'company', label: m.label }))) : ownList(kind)) : [{ id: '', via: 'local', label: '' }];
         const has = id => { try { return !!setup.findCommand(id); } catch { return false; } };
         return { codeagent: has('codeagent'), claude: has('claude') ? viaConfig('claude', cfg.claudeBackend, cfg.claudeUpstream) : null, codex: has('codex') ? viaConfig('codex', cfg.codexBackend, cfg.codexUpstream) : null };
       },

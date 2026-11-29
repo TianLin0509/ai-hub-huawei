@@ -22,7 +22,9 @@ function engines(available = {}) {
   for (const harness of Object.keys(LABEL)) {
     for (const m of available[harness] || []) {
       const fam = family(m.id);
-      out.push({ id: `${harness}|${m.id}`, harness, model: m.id, family: fam, label: `${LABEL[harness]} · ${m.id ? (m.label || m.id) : FAMILY_LABEL.native}` });
+      // via：这个模型实际走的线路（gateway 部门 API key / company 公司模型 / own 自有接口 / api 自有 API / local 本机订阅），
+      // 由 meetingTerminals 标注（main.js）；CodeAgent 一律是公司模型。实时字幕按它跟随会议助理的线路（meeting-caption.js）。
+      out.push({ id: `${harness}|${m.id}`, harness, model: m.id, family: fam, via: harness === 'codeagent' ? 'company' : (m.via || ''), label: `${LABEL[harness]} · ${m.id ? (m.label || m.id) : FAMILY_LABEL.native}` });
     }
   }
   return out;
@@ -50,7 +52,7 @@ function choose(m, available, speed = m.speed || 'normal', preferred = '') {
     if (!hit) throw new Error('所选的会议 AI 已不可用（终端没装或模型已下线），请在「更多」里重新选择');
     return hit;
   }
-  if (speed === 'fast' && m.fastModel) return { id: `codeagent|${m.fastModel}`, harness: 'codeagent', model: m.fastModel, family: family(m.fastModel), label: `${LABEL.codeagent} · ${m.fastModel}` };
-  return recommended(available, speed, preferred) || { id: 'codeagent|', harness: 'codeagent', model: '', family: 'native', label: LABEL.codeagent };
+  if (speed === 'fast' && m.fastModel) return { id: `codeagent|${m.fastModel}`, harness: 'codeagent', via: 'company', model: m.fastModel, family: family(m.fastModel), label: `${LABEL.codeagent} · ${m.fastModel}` };
+  return recommended(available, speed, preferred) || { id: 'codeagent|', harness: 'codeagent', via: 'company', model: '', family: 'native', label: LABEL.codeagent };
 }
 module.exports = { LABEL, PRIORITY, family, engines, rank, recommended, choose, accountDefault };

@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'">
+<title>AI Hub 实时字幕</title>
+<link rel="stylesheet" href="caption.css">
+</head>
+<body data-size="normal">
+  <div class="bar" id="bar">
+    <div class="lines" id="lines" aria-live="polite"><p class="hint" id="hint">字幕已开启，等英文发言…</p></div>
+    <div class="tools">
+      <i class="dot" id="dot" hidden></i>
+      <button type="button" id="size" title="切换字号">A<sup>+</sup></button>
+    </div>
+  </div>
+  <script src="caption-view.js"></script>
+  <script src="caption.js"></script>
+</body>
+</html>

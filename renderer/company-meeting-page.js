@@ -10,6 +10,7 @@ const { tickWait } = require('./wait-progress');
 const understandingView = require('./company-meeting-understanding');
 const replay = require('./company-meeting-replay');
 const { createStatusPuller } = require('./company-meeting-delta');
+const { createCaptionToggle } = require('./company-meeting-caption');
 // 会议页轮询（2026-11-25 后台开销）：显示时每 2.5 秒按版本增量拉（只回新增和改过的部分）；会议页隐藏时一律不拉，切回立即全量补齐；
 // 低开销模式下显示时放慢到 5 秒。录音、录屏、转写、理解、问答都在主进程和采集模块里跑，不靠这条轮询。
 const POLL_MS = 2500, POLL_LOW_OVERHEAD_MS = 5000;
@@ -18,6 +19,7 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const time = ms => `${String(Math.floor((ms || 0) / 60000)).padStart(2, '0')}:${String(Math.floor((ms || 0) / 1000) % 60).padStart(2, '0')}`;
   let root, id = null, capture, state, poll, sourceList = [], playback = null, playRequest = 0;
+  let captionToggle = null;
   let busy = false, refreshing = false, evidenceRequest = 0, thumbsObserver, meterTimer, activeSeq = null, refreshAgain = false, lastPollAt = 0;
   const puller = createStatusPuller({ call, hidden: () => !root || root.hidden }); // 隐藏不拉、切回全量的规则都在这里
   const EXCLUSIVE_ACTS = new Set(['start', 'start-without-asr', 'continue', 'pause', 'stop', 'new', 'delete-meeting', 'delete-video', 'cancel-record-only', 'retry-save']);
@@ -438,6 +440,7 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
       if (cannotResume) pauseButton.disabled = true;
       pauseButton.title = cannotResume ? '这场不能再继续录了，请结束会议' : '';
       root.querySelector('[data-act="pause"]').classList.toggle('is-paused', !!capture?.paused);
+      captionToggle?.render();
       for (const name of ['mark','snap']) root.querySelector(`[data-act="${name}"]`).disabled = !capture?.running || capture.paused;
       for (const name of ['understand','ask','export','retry-asr']) root.querySelector(`[data-act="${name}"]`).disabled = !m;
       root.querySelector('[data-act="start"]').disabled = !!capture?.running || !el('record-only-confirm').hidden;
@@ -737,6 +740,13 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
       el('timeline').addEventListener('scroll', updateFollowButton, { passive: true });
       el('chat-list').addEventListener('scroll', () => { chatFollow = nearBottom(el('chat-list')); }, { passive: true });
       if (ipcRenderer && !pushBound) { pushBound = true; ipcRenderer.on('company-assistant:meeting-question', onQuestionPush); }
+      if (ipcRenderer && !captionToggle) {
+        // 字幕开关走采集对象：开成功后采集开始切短句送识别；ok:false 原样交回开关显示原因（不经 call，call 会把 ok:false 变成异常丢掉原因）。
+        const raw = (channel, payload) => ipcRenderer.invoke('company-assistant:' + channel, payload);
+        captionToggle = createCaptionToggle({ root, ipc: ipcRenderer, getMeetingId: () => id, isRecording: () => !!capture?.running && !capture.paused && !capture.ending,
+          setCaption: (meetingId, enabled) => capture ? capture.toggleCaption(raw, meetingId, enabled) : raw('meeting-caption:set', { meetingId, enabled }),
+          onOff: () => capture?.setCaption(null) });
+      }
       root.querySelector('[data-m="history"]').addEventListener('change', e => selectMeeting(e.target.value));
       void call('meeting-glossary', {}).then(r => { if (document.activeElement !== el('glossary')) el('glossary').value = r.text || ''; }).catch(() => {});
       el('glossary').addEventListener('change', e => { void call('meeting-glossary-save', { text: e.target.value }).then(r => message(`专业词库已保存：${r.terms.length} 个词${r.fixes.length ? `，${r.fixes.length} 条替换（对之后的转写生效）` : ''}`)).catch(err => message(err.message)); });
@@ -876,6 +886,6 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
     if(request!==playRequest||meetingId!==id)return;playback=r;video.currentTime=r.offsetMs/1000;root.querySelector('[data-m="play-time"]').textContent=time(at);if(autoplay)await video.play();
   }
   window.addEventListener('beforeunload', e => { if (capture?.running || capture?.queue.length || capture?.saving || capture?.recorder?.queue.length || capture?.recorder?.saving) { e.preventDefault(); e.returnValue = false; } });
-  return { open, close: () => { if (root) { if (!root.hidden) rememberScroll(); root.hidden = true; el('player').pause(); el('evidence').querySelector('audio')?.pause(); } }, dispose: () => { modelSync.dispose(); clearInterval(poll); clearInterval(chatTimer); if (pushBound) ipcRenderer?.removeListener('company-assistant:meeting-question', onQuestionPush); clearInterval(meterTimer); thumbsObserver?.disconnect(); void capture?.dispose().catch(e => message(e.message)); }, currentMeeting: () => state?.meeting || null, currentState: () => state || null };
+  return { open, close: () => { if (root) { if (!root.hidden) rememberScroll(); root.hidden = true; el('player').pause(); el('evidence').querySelector('audio')?.pause(); } }, dispose: () => { captionToggle?.dispose(); modelSync.dispose(); clearInterval(poll); clearInterval(chatTimer); if (pushBound) ipcRenderer?.removeListener('company-assistant:meeting-question', onQuestionPush); clearInterval(meterTimer); thumbsObserver?.disconnect(); void capture?.dispose().catch(e => message(e.message)); }, currentMeeting: () => state?.meeting || null, currentState: () => state || null };
 }
 module.exports = { createCompanyMeetingPage };

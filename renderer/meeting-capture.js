@@ -1,5 +1,6 @@
 'use strict';
 const { MeetingRecorder } = require('./meeting-recorder');
+const { CaptionSplitter } = require('./meeting-caption-splitter');
 function wav(samples, rate) {
   const b = Buffer.alloc(44 + samples.length * 2); b.write('RIFF'); b.writeUInt32LE(b.length - 8, 4); b.write('WAVEfmt ', 8); b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22); b.writeUInt32LE(rate, 24); b.writeUInt32LE(rate * 2, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34); b.write('data', 36); b.writeUInt32LE(samples.length * 2, 40);
   for (let i = 0; i < samples.length; i++) b.writeInt16LE(Math.round(Math.max(-1, Math.min(1, samples[i])) * 32767), 44 + i * 2);
@@ -71,9 +72,34 @@ class MeetingCapture {
       if (n.at === null) n.at = this.elapsed();
       n.samples.push(copy); n.length += copy.length; let peak = 0; for (const v of copy) peak = Math.max(peak, Math.abs(v)); this.levels[track] = peak;
       if (cutHere(n, copy, ctx.sampleRate)) this.flush(n);
+      // 实时字幕旁路：只在字幕开着时切短句，和上面的转写切段互不影响。
+      if (this.captionSend) this.captionFeed(n, copy, ctx.sampleRate);
     };
     src.connect(proc); proc.connect(mute); mute.connect(ctx.destination);
     stream.getAudioTracks().forEach(t => { t.onended = () => { this.disconnected = true; void this.pause((track === 'mic' ? '麦克风' : '系统声音') + '断开').catch(e => this.status(e.message)); this.status('声音来源已断开，已暂停采集，请结束并重新选择设备'); }; });
+  }
+  // 实时字幕（2026-11-29）：send({ track, at, end, data }) 收 16 kHz 单声道 WAV 的 base64；传 null 关掉。
+  // 关掉时手里正在说的那句交出去（够长的话），不再切新的。
+  setCaption(send) {
+    if (!send) { const prev = this.captionSend; this.captionSend = null; for (const n of this.nodes) { if (n.caption && prev) { n.caption.onClip = clip => this.captionClip(n, clip, prev); n.caption.flush(); } n.caption = null; } return; }
+    this.captionSend = send;
+  }
+  // 会议页开关用（m2 接这一个方法即可）：call 是页面的 company-assistant IPC 调用。
+  // 开：主进程先确认能开（录制中、识别装好、会议 AI 有可用翻译路线），能开才开始切短句；不能开把 { ok:false, reason } 原样交回页面显示。
+  // 关：先停切句，再告诉主进程，主进程收掉在途翻译、推 status off。
+  async toggleCaption(call, meetingId, enabled) {
+    if (!enabled) { this.setCaption(null); return call('meeting-caption:set', { meetingId, enabled: false }); }
+    const r = await call('meeting-caption:set', { meetingId, enabled: true });
+    if (r?.ok) this.setCaption(clip => call('meeting-caption:audio', { meetingId, ...clip }));
+    return r;
+  }
+  captionFeed(n, copy, rate) {
+    if (!n.caption) n.caption = new CaptionSplitter({ rate, onClip: clip => this.captionClip(n, clip, this.captionSend) });
+    n.caption.push(copy, this.elapsed() - copy.length / rate * 1000);
+  }
+  captionClip(n, clip, send) {
+    if (!send) return;
+    try { void Promise.resolve(send({ track: n.track, at: clip.at, end: clip.end, forced: clip.forced, data: wav(clip.samples, clip.rate) })).catch(() => {}); } catch (_) { /* 字幕失败不影响录制 */ }
   }
   elapsed() { return (this.offsetMs || 0) + Math.max(0, Math.round(this.w.performance.now() - this.started)); }
   // 界面时钟：暂停期间停在暂停那一刻。elapsed() 是墙上时钟，录像时间轴靠它记录暂停缺口，不能改。
@@ -146,7 +172,7 @@ class MeetingCapture {
     }
   }
   async dispose() {
-    clearInterval(this.timer); this.paused = true; this.released = true;
+    clearInterval(this.timer); this.paused = true; this.released = true; this.captionSend = null;
     let error;
     try { await this.recorder?.close(); } catch (e) { error = e; }
     finally {

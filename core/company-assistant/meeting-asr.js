@@ -40,7 +40,7 @@ const minutes = sec => sec == null ? '' : sec < 90 ? `约 ${Math.max(1, Math.rou
 class MeetingAsr {
   constructor(root, { pack = PACK, sources = SOURCES, fetchImpl, spawnImpl = spawn, worker = WORKER, threads = 2 } = {}) {
     Object.assign(this, { root, pack, sources, fetchImpl, spawnImpl, worker, threads });
-    this.phase = ''; this.progress = null; this.error = ''; this.blocked = false; this.child = null; this.pending = new Map(); this.seq = 0;
+    this.phase = ''; this.progress = null; this.error = ''; this.blocked = false; this.child = null; this.pending = new Map(); this.queue = []; this.seq = 0;
   }
   get home() { return path.join(this.root, 'sv', this.pack.version); }
   get readyFile() { return path.join(this.home, 'ready.json'); }
@@ -157,25 +157,48 @@ class MeetingAsr {
       p = this.spawnImpl(this.legacyPython, ['-u', script, path.join(this.root, 'model')], { windowsHide: true, env: { ...process.env, PYTHONUTF8: '1', OMP_NUM_THREADS: '2' }, stdio: ['pipe', 'pipe', 'pipe'] });
     }
     this.child = p; this.childEngine = engine;
-    const rejectAll = e => { if (this.child === p) this.child = null; for (const q of this.pending.values()) { clearTimeout(q.timer); q.reject(e); } this.pending.clear(); };
+    // 换引擎时旧进程晚一步退出：只收拾它自己的请求，不碰新进程上正在跑的那条。
+    const rejectAll = e => { if (this.child && this.child !== p) return; this.child = null; for (const q of this.pending.values()) { clearTimeout(q.timer); q.reject(e); } this.pending.clear(); this.pump(); };
     p.on('error', rejectAll); p.on('exit', () => rejectAll(new Error('本地识别进程已停止，音频保留，可重试')));
     p.stderr.on('data', b => { this.workerLog = ((this.workerLog || '') + b.toString()).slice(-2000); });
     readline.createInterface({ input: p.stdout }).on('line', line => {
       let r; try { r = JSON.parse(line); } catch { return; }
       const q = this.pending.get(r.id); if (!q) return;
-      this.pending.delete(r.id); clearTimeout(q.timer); r.error ? q.reject(new Error(r.error)) : q.resolve(r.segments);
+      this.pending.delete(r.id); clearTimeout(q.timer);
+      if (r.error) q.reject(new Error(r.error));
+      // 字幕请求回整段文字和语种；旧引擎（Whisper）不认 caption 字段，照常回分句，这里拼成一段、语种留空。
+      else if (q.caption) q.resolve(typeof r.text === 'string' ? { text: r.text, lang: r.lang || '' } : { text: (r.segments || []).map(x => x.text).join(' ').trim(), lang: r.lang || '' });
+      else q.resolve(r.segments);
+      this.pump();
     });
   }
-  // 新包装好后，正在跑的旧引擎进程在下一段时换掉。
-  transcribe(file, { voiceprint = false } = {}) {
-    if (this.child && this.childEngine !== this.engine()) { this.child.kill(); this.child = null; }
-    this.ensureWorker();
+  // 识别进程一次只处理一条（同一进程按顺序读 stdin）。请求先进队列、进程空了再发下一条，
+  // 实时字幕的短句（caption）插到会议转写段前面：转写段 8–20 秒、晚几秒无所谓，字幕要在说完 2 秒左右出来。
+  // 字幕句在队列里等太久（captionWaitMs）就丢掉，免得积压后显示很久以前的话；转写段从不丢。
+  transcribe(file, { voiceprint = false, caption = false, captionWaitMs = 8000 } = {}) {
     return new Promise((resolve, reject) => {
-      const id = ++this.seq, timer = setTimeout(() => { this.child?.kill(); }, 10 * 60000);
-      this.pending.set(id, { resolve, reject, timer });
-      this.child.stdin.write(JSON.stringify({ id, file, voiceprint }) + '\n');
+      const job = { file, voiceprint, caption, resolve, reject, at: Date.now() };
+      if (caption) {
+        // 字幕句按到达顺序排在所有转写段前面。
+        const firstNormal = this.queue.findIndex(j => !j.caption);
+        this.queue.splice(firstNormal < 0 ? this.queue.length : firstNormal, 0, job);
+        job.stale = setTimeout(() => { const k = this.queue.indexOf(job); if (k >= 0) { this.queue.splice(k, 1); reject(Object.assign(new Error('识别排队太久，这句字幕跳过'), { code: 'CAPTION_STALE' })); } }, captionWaitMs);
+      } else this.queue.push(job);
+      this.pump();
     });
   }
-  close() { this.closed = true; this.abort?.abort(); if (this.child) this.child.kill(); this.child = null; if (this.installChild) this.installChild.kill(); }
+  pump() {
+    if (this.pending.size || !this.queue.length) return;
+    const job = this.queue.shift(); clearTimeout(job.stale);
+    try {
+      // 新包装好后，正在跑的旧引擎进程在下一段时换掉。
+      if (this.child && this.childEngine !== this.engine()) { this.child.kill(); this.child = null; }
+      this.ensureWorker();
+    } catch (e) { job.reject(e); this.pump(); return; }
+    const id = ++this.seq, timer = setTimeout(() => { this.child?.kill(); }, job.caption ? 60000 : 10 * 60000);
+    this.pending.set(id, { resolve: job.resolve, reject: job.reject, timer, caption: job.caption });
+    this.child.stdin.write(JSON.stringify(job.caption ? { id, file: job.file, caption: true } : { id, file: job.file, voiceprint: job.voiceprint }) + '\n');
+  }
+  close() { this.closed = true; for (const j of this.queue.splice(0)) { clearTimeout(j.stale); j.reject(new Error('Hub 已关闭')); } this.abort?.abort(); if (this.child) this.child.kill(); this.child = null; if (this.installChild) this.installChild.kill(); }
 }
 module.exports = { MeetingAsr, SOURCES, PACK, renameDirPatiently };

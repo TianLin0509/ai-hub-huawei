@@ -463,6 +463,7 @@ class MeetingCompanion {
   markInterrupted(m, reason) {
     const savedMs = this.savedPoint(m), mmss = `${String(Math.floor(savedMs / 60000)).padStart(2, '0')}:${String(Math.floor(savedMs / 1000) % 60).padStart(2, '0')}`;
     m.state = 'interrupted';
+    this.caption?.off(String(m.id || '')); // 实时字幕跟着收掉，字幕条不留在屏幕上
     m.interruption = { at: this.now(), reason, savedMs };
     m.error = `录制意外中断（${reason}），已保存到 ${mmss}；已录的内容都在，可以接着转写与整理。`;
   }
@@ -516,7 +517,7 @@ class MeetingCompanion {
     // 先同步录像：没同步成功的记进这场会议，随后一起刷盘，下次启动恢复时再试并提示。
     for (const f of this.recording.syncAllNow()) { try { const m = this.load(f.id); (m.recording ||= {}).syncError = { at: Date.now(), error: f.error }; this.save(m); } catch { /* 会议读不了就只留日志 */ } }
     this.flush({ force: true }); clearTimeout(this.notifyTimer); this.notifyTimer = null;
-    this.keepAwake(false); clearInterval(this.timer); this.timer = null; this.asr.close(); this.tools.close(); this.frames.close();
+    this.keepAwake(false); clearInterval(this.timer); this.timer = null; this.caption?.close(); this.asr.close(); this.tools.close(); this.frames.close();
   }
   // 内存紧张/闲置休眠不能收走还在用的会议会话（2026-11-24 m4 走查）：录制或暂停中、或理解/问答有在途作业的会议，
   // 保护它的理解会话、问答会话和问答正在读历史的来源会话；会议结束且没有在途作业后不再保护。只看待处理清单，不扫全部会议。
@@ -790,7 +791,7 @@ class MeetingCompanion {
   engineFor(m) {
     const speed = m.speed || 'normal', terminals = this.deps?.meetingTerminals ? this.terminals() : null;
     if (m.engine || (speed === 'fast' && m.fastModel)) {
-      if (terminals) { const e = engine.choose(m, terminals, speed, ''); return { harness: e.harness, model: e.model, key: e.id, label: e.label, source: 'meeting' }; }
+      if (terminals) { const e = engine.choose(m, terminals, speed, ''); return { harness: e.harness, model: e.model, key: e.id, label: e.label, via: e.via, source: 'meeting' }; }
       if (!m.engine) { const model = selectedModel(m, this.deps); return { harness: 'codeagent', model, key: model, label: `CodeAgent · ${model}`, source: 'meeting' }; }
     }
     const choice = require('../feature-agent-choice'), global = choice.resolve(this.a.deps?.dataDir, 'meeting'), selected = global.selected;
@@ -804,9 +805,9 @@ class MeetingCompanion {
     const pin = m.autoEngine;
     if (pin && pin.key && pin.key !== e.id) {
       const list = engine.engines(terminals);
-      if (list.some(x => x.id === pin.key) || list.every(x => !x.model)) return { harness: pin.harness, model: pin.model, key: pin.key, label: pin.label, source: 'auto', note };
+      if (list.some(x => x.id === pin.key) || list.every(x => !x.model)) return { harness: pin.harness, model: pin.model, key: pin.key, label: pin.label, via: list.find(x => x.id === pin.key)?.via || (pin.harness === 'codeagent' ? 'company' : ''), source: 'auto', note };
     }
-    return { harness: e.harness, model: e.model, key: e.id, label: e.label, source: 'auto', note };
+    return { harness: e.harness, model: e.model, key: e.id, label: e.label, via: e.via, source: 'auto', note };
   }
   // status 用：这场会议此刻会用哪个引擎、来自哪一级；本场手选不可用时带报错文案。
   engineInfo(m) {

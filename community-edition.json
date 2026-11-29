@@ -39,9 +39,9 @@
     "sources": []
   },
   "releaseNotes": [
-    "多行消息投递不再触发 CodeAgent 读剪贴板截图；撤掉会吞掉剪贴板截图的旧保护；整条空白消息不发送"
+    "会议页新增「实时字幕（英→中）」：录制中英文发言约 3–4 秒后在置顶字幕条上显示中文；翻译跟随会议 AI 的路线（部门 API 网关或公司模型），声音不出本机"
   ],
-  "version": "5.6.162",
+  "version": "5.6.163",
   "upstreamVersion": "1.6.738",
   "upstreamCommit": "1762c396eee7fbfddee828a786db8ed2fba76004",
   "upstreamDirty": false

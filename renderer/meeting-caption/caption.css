@@ -1,0 +1,21 @@
+html,body{margin:0;height:100%;background:transparent;overflow:hidden;font-family:"Microsoft YaHei","PingFang SC",sans-serif;user-select:none}
+.bar{position:absolute;inset:6px;display:flex;align-items:flex-end;gap:10px;padding:10px 14px 10px 18px;border-radius:12px;background:rgba(18,20,26,.74);-webkit-app-region:drag;cursor:move;box-sizing:border-box} /* theme-ok 字幕条恒深色，浮在任意桌面上 */
+.lines{flex:1;min-width:0;display:flex;flex-direction:column;justify-content:flex-end;gap:6px}
+.hint{margin:0;color:rgba(255,255,255,.5);font-size:13px} /* theme-ok 字幕条恒深色，浮在任意桌面上 */
+.cue{transition:opacity .4s ease,transform .4s ease}
+.cue.old{opacity:.45}
+.cue.leaving{opacity:0;transform:translateY(-6px)}
+.cue p{margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.en{color:rgba(225,228,235,.72);font-size:13px;line-height:18px} /* theme-ok 字幕条恒深色，浮在任意桌面上 */
+.zh{color:#fff;font-size:21px;line-height:30px;font-weight:500;text-shadow:0 1px 2px rgba(0,0,0,.6)} /* theme-ok 字幕条恒深色，浮在任意桌面上 */
+.zh.pending{color:rgba(255,255,255,.28)} /* theme-ok 字幕条恒深色，浮在任意桌面上 */
+.zh.skip{color:rgba(255,255,255,.3)} /* theme-ok 字幕条恒深色，浮在任意桌面上 */
+body[data-size=large] .en{font-size:16px;line-height:22px}
+body[data-size=large] .zh{font-size:28px;line-height:40px}
+body[data-size=large] .hint{font-size:15px}
+.tools{display:flex;flex-direction:column;align-items:center;justify-content:space-between;align-self:stretch;gap:6px}
+.dot{width:8px;height:8px;border-radius:50%;background:#f5a524;-webkit-app-region:no-drag;cursor:default} /* theme-ok 字幕条恒深色，浮在任意桌面上 */
+.dot[data-state=error]{background:#ef4444} /* theme-ok 字幕条恒深色，浮在任意桌面上 */
+#size{-webkit-app-region:no-drag;margin-top:auto;width:28px;height:24px;padding:0;border:0;border-radius:6px;background:rgba(255,255,255,.1);color:rgba(255,255,255,.75);font:600 12px "Microsoft YaHei",sans-serif;cursor:pointer} /* theme-ok 字幕条恒深色，浮在任意桌面上 */
+#size:hover{background:rgba(255,255,255,.2);color:#fff} /* theme-ok 字幕条恒深色，浮在任意桌面上 */
+#size sup{font-size:9px}

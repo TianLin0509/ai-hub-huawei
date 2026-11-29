@@ -498,7 +498,9 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
         try {
           // 「网关排队中」只跟用户真正在等的回答：Claude Code 不带工具的请求是后台小请求（起标题、判断话题），它们排队不提示，
           // 否则回答已经出来了标题栏还显示排队（11-19 黄区实测）。
-          const track = !(kind === 'claude' && !(Array.isArray(body.tools) && body.tools.length));
+          // 会议实时字幕（会话标识 meeting-caption）同理：每句一次短请求，不进排队提示，也不补「想太久」那句——补了会被当成译文显示，
+          // 字幕要的是失败后换备选快模型（core/company-assistant/meeting-caption.js）。
+          const track = !(kind === 'claude' && !(Array.isArray(body.tools) && body.tools.length)) && sessionTag !== 'meeting-caption';
           const response = await gatewayProvider.complete(body, { signal, sessionTag, track });
           const firstMs = Date.now() - started;
           if (response.ok) { stats.ok++; stats.gateway.ok++; stats.gateway.lastFirstMs = firstMs; } else { stats.failed++; stats.gateway.failed++; stats.lastError = `gateway HTTP ${response.status}`; }
@@ -551,7 +553,7 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
   // ---------- HTTP ----------
   const common = { maxTokensCap: opts.maxTokensCap, defaultModel: modelCatalog.defaultModel(catalog.models).id,
     resolve: name => als.getStore()?.gateway && gatewayConfig ? gatewayModel(gatewayConfig, name) : resolveCompanyModel(name) };
-  const claude = createClaudeAdapter(common), codex = createCodexAdapter(common), dsh = createDshAdapter(common);
+  const claude = createClaudeAdapter(common), codex = createCodexAdapter(common), dsh = createDshAdapter({ ...common, keepTemplateKwargs: () => !!(als.getStore()?.gateway && gatewayConfig) });
   // Claude 会话 + 网关目录声明支持 anthropic 的模型：请求体只改模型名和输出上限，原样直通网关 /v1/messages，回包也原样交回。
   const claudeRoute = adapter => ({
     convertRequest(body) {
