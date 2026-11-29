@@ -221,13 +221,17 @@ class PptImgtext {
   }
   // 用户不想再等 CodeAgent 看图修正（公司模型网关慢时可达十几分钟）：停掉这一问，任务转成可重试 / 可用 OCR 初稿装配的「未完成」，
   // 也允许直接换一张图。识别或装配进行中时 Doctor 调用不能中途打断，只能等这一步（几十秒）结束。
-  async stopAgent(jobId) {
+  // fallback：页面点「不等了，先用 OCR 初稿装配」时由 retry 调用——停的这几秒界面显示「装配中」，不闪一张「已停止」的错误卡（5.6.156 黄区实测：
+  // 停止要核实后台会话真停了，最多约 3 秒，这段时间任务停在 error 态，页面和脚本都把它当成失败）。
+  async stopAgent(jobId, { fallback = false } = {}) {
     const job = this.job(jobId);
     if (job.state !== 'waiting_agent') throw new Error(job.state === 'seeding' || job.state === 'building' ? '这一步由 PPT Doctor 处理，几十秒内结束，请稍等' : '这次转字没有在等 CodeAgent');
     const chatId = job.chatId;
     // 先撤销这一轮的提交资格（迟到的 build 一律不采用），再去停后台那一问，最后核实它真的停了才报「已停止」。
     job.agentRound = null;
-    job.state = 'error'; job.code = 'AGENT_STOPPING'; job.error = '正在停止 CodeAgent 看图修正…'; this.a.changed();
+    if (fallback) { job.state = 'building'; job.code = 'AGENT_STOPPING'; job.error = ''; job.step = '正在停下 CodeAgent，马上用 OCR 初稿装配'; }
+    else { job.state = 'error'; job.code = 'AGENT_STOPPING'; job.error = '正在停止 CodeAgent 看图修正…'; }
+    this.a.changed();
     let problem = '';
     if (!chatId || typeof this.a.stopChat !== 'function') problem = '这个版本不能停止助理会话';
     else {
@@ -245,6 +249,8 @@ class PptImgtext {
       job.code = 'AGENT_STOP_FAILED'; job.agentStopUnconfirmed = problem;
       job.error = `没能确认 CodeAgent 已停下（${problem}）；它之后交来的结果不会被采用。可以先用 OCR 初稿装配，或到后台「PPT 素材助理」会话里手动停止`;
     } else { job.agentStopUnconfirmed = ''; job.code = 'AGENT_STOPPED'; job.error = '已停止 CodeAgent 看图修正；可以先用 OCR 初稿装配，或重新让 CodeAgent 修正'; }
+    // fallback：交回 retry 接着装配（不广播中间的 error 态，装配一开始会广播 building）
+    if (fallback) { job.state = 'error'; return this.snapshot(jobId); }
     this.a.changed();
     return this.snapshot(jobId);
   }
@@ -253,7 +259,7 @@ class PptImgtext {
   async retry(jobId, fallback = false) {
     const job = this.job(jobId);
     // 等 CodeAgent 时点「不等了，先用 OCR 初稿装配」：先停掉这一问，再按 OCR 初稿装配。
-    if (fallback && job.state === 'waiting_agent') await this.stopAgent(jobId);
+    if (fallback && job.state === 'waiting_agent') await this.stopAgent(jobId, { fallback: true });
     if (job.state !== 'error' || job.building) throw new Error('请等本轮转字结束后再重试');
     job.needsOutputCheck = false;
     if (!fallback) return this.ask(jobId);

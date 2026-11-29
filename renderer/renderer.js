@@ -485,9 +485,11 @@ function trackPtyPromptInput(sessionId, data) {
 }
 
 // 原始内容：粘贴块在这里是 id 标记（见 composer-paste-chips.js）。
+// 不用 innerText：粘贴多行后每个空行被存成空段落，innerText 多算一个换行，1 个空行到 CLI 变成 2 个
+// （2026-11-29 黄区 E2 S6，PTY 与 Lite 都是 10/10）。按 DOM 取，用户打几个空行就发几个（renderer/contenteditable-text.js）。
 function readContenteditableRawText(el) {
   if (!el) return '';
-  return typeof el.innerText === 'string' ? el.innerText : (el.textContent || '');
+  return require('./contenteditable-text').contenteditableText(el);
 }
 
 // 输入框里「用户真正要发的文字」：粘贴块展开成原文。发送、草稿、历史都读这个。

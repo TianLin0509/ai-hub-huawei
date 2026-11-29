@@ -717,7 +717,10 @@ async function findOffscreenTarget({ picker, screen, manager, sid, label, route 
     seen.add(identity);
     const before = pickerSignature(picker);
     manager.writeToSession(sid, '\x1b[B'); steps++;
-    const next = await waitForPickerChange(screen, before, MODEL_SEARCH_WAIT_MS);
+    let next = await waitForPickerChange(screen, before, MODEL_SEARCH_WAIT_MS);
+    // 菜单标了总数、还没走完那么多行时，画面没变不等于到底：冷启动 CLI 重画慢，再等一拍（不补按键）再下结论。
+    // 2026-11-29 黄区 156：菜单只画出 2 行（共 3 个），按一次下键 1.5 秒没变就判「菜单里没有」，其实目标在第 3 行。
+    if (!next.value && picker.total && seen.size < picker.total) next = await waitForPickerChange(screen, before, MODEL_SEARCH_WAIT_MS * 2);
     if (!next.value) break;
     picker = next.value;
   }

@@ -17,7 +17,7 @@ function attachPromptPolish({ input, rail, before, ipcRenderer, getTarget, isAct
   const status = doc.createElement('span'); status.className = 'prompt-polish-status'; status.setAttribute('role', 'status'); status.hidden = true;
   tools.append(status, undo, button); rail.insertBefore(tools, before);
   let request = null, previous = null, disposed = false, revision = 0, timer;
-  const read = () => pasteChips.expandPasteMarkers(input.innerText || '');
+  const read = () => pasteChips.expandPasteMarkers(require('./contenteditable-text').contenteditableText(input));
   const targetId = () => getTarget()?.id;
   const active = id => !disposed && !!id && targetId() === id && input.isConnected && input.isContentEditable && isActive(id);
   const setStatus = message => { clearTimeout(timer); status.textContent = message; status.hidden = !message; status.title = message; };

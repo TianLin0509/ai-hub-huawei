@@ -573,16 +573,20 @@ function codeAgentExpectedModel(opts, { pool = null, configDir = '', single = fa
 //   --settings <文件> 只对本进程生效、一个文件都不写，优先级压过上面所有配置（含 --setting-sources user），并发不串，
 //   交互界面实测钉得住（别处配置改成 DeepSeek 后下一问仍是 GLM）。内联 JSON 不认，必须是文件；带不带 BOM 都行。
 // 模型名换成这个号经 serve 读到的写法（不分大小写匹配；DeepSeek-V4.1-Flash-1017 这种显示名会报「模型不存在」）；
-function codeagentLaunchModel(model, { pool = null, dataDir } = {}) {
-  if (!model) return '';
+// 账号模型清单是不是 serve 读到的（只有这种才敢用 --settings 指定模型）；读不到、serve 关着都算「清单未知」。
+function codeagentServeModels({ pool = null, dataDir } = {}) {
   try {
-    if (!require('./codeagent-serve').serveEnabled(dataDir)) return '';
+    if (!require('./codeagent-serve').serveEnabled(dataDir)) return null;
     const known = pool && pool.account
       ? { models: pool.account.models || [], source: pool.account.modelsSource }
       : require('./codeagent-model-probe').readProbed(require('./codeagent-pool').personalModelsFile(dataDir)) || {};
-    if (known.source !== 'serve') return '';
-    return (known.models || []).find(m => String(m).toLowerCase() === String(model).toLowerCase()) || '';
-  } catch { return ''; }
+    return known.source === 'serve' ? (known.models || []) : null;
+  } catch { return null; }
+}
+function codeagentLaunchModel(model, { pool = null, dataDir } = {}) {
+  if (!model) return '';
+  const models = codeagentServeModels({ pool, dataDir });
+  return models ? models.find(m => String(m).toLowerCase() === String(model).toLowerCase()) || '' : '';
 }
 // 每个会话一份只写模型的启动设置；恢复前按最后实际回答更新，避免撤销终端选择。
 const LAUNCH_SETTINGS_DIR = 'codeagent-launch';
@@ -783,9 +787,34 @@ function buildCodeAgentPtyLaunch(id, kind, opts, cwd, env, config, auth = null, 
   // 要固定的模型就是 CodeAgent 这次启动本来就会用的（配置目录 settings.json 记着的默认）、又没指定线路：不用再开 /model 菜单选同一个。
   // 2026-11-28 黄区 f09d：新会话日志先记「CLI 记着 GLM-5.2-WX-Auto，不开菜单」，随后仍为同一个模型开菜单，撞上启动公告被判未就绪，首句没发出。
   let cliStartsWithIt = false;
-  // 只限模型是从账号默认推出来的（用户、组队都没明确指定）：明确指定的照旧开菜单核实一次。
+  // 模型从账号默认推出来的（用户、组队都没明确指定）可以跳过；明确指定的（助理、用户选的）只在清单未知、没法用 --settings 时跳过，
+  // 交给回答后的实际模型核对（main.js observeCodeAgentModel）。2026-11-29 黄区 156：全新数据目录 serve 没按时就绪，
+  // PPT 素材助理指定 DeepSeek-V4.1-Flash-1017（CLI 默认 deepseek-v4.1-flash-1017，只差大小写）仍开菜单，冷启动菜单只画出 2 行、
+  // 回车后输入框没稳定，两次都失败，首问没发出。清单已知时照旧（--settings 指定，或不在清单里照开菜单）。
   const pinnedFromDefault = !opts.fixedModel && !opts.codeagentUserModel && !opts.codeagentModelPick && !require('./codeagent-launch-model').explicitModel(opts);
-  try { const current = require('./codeagent-pool').readSettingsModel(config.configDir); cliStartsWithIt = pinnedFromDefault && !!requestedModel && !opts.codeagentModelProvider && !!current && current.toLowerCase() === String(requestedModel).toLowerCase(); } catch { cliStartsWithIt = false; }
+  const listUnknown = !settingsModel && !codeagentServeModels({ pool, dataDir: hubDataDir });
+  const same = value => !!value && value.toLowerCase() === String(requestedModel).toLowerCase();
+  // 明确指定的例外要核「有效配置」（审查 P1）：没有 --settings 时，工作目录 .cac/settings(.local).json 的 model 会盖过账号默认
+  // 账号与项目各层写了 model 的，都得是这个模型才跳过。--setting-sources user 也不能当作「不读项目配置」：
+  // 2026-11-29 黄区 157 真机，PPT 助理带 --setting-sources user 启动，工作区 .cac/settings.local.json 写 GLM-5.2-WX-Auto，
+  // 实际仍由 GLM-5.2-WX 作答（CLI 还往该文件补写了 provider）。所以一律核工作目录两份。
+  const effectiveIsIt = () => {
+    const files = [path.join(config.configDir, 'settings.json'), path.join(config.configDir, 'settings.local.json'),
+      ...(!cwd ? [] : [path.join(cwd, '.cac', 'settings.json'), path.join(cwd, '.cac', 'settings.local.json')])];
+    // 读不准就不跳：文件在但读不出、不是 JSON、model 不是字符串，都按「可能另有模型」照开菜单。
+    const UNSURE = Symbol('unsure');
+    const values = files.map(file => {
+      if (!fs.existsSync(file)) return '';
+      try { const v = JSON.parse(fs.readFileSync(file, 'utf8').trim() || '{}'); if (!v || typeof v !== 'object' || Array.isArray(v)) return UNSURE; if (v.model === undefined) return ''; return typeof v.model === 'string' ? v.model.trim() || UNSURE : UNSURE; }
+      catch { return UNSURE; }
+    }).filter(Boolean);
+    return values.length > 0 && values.every(value => value !== UNSURE && same(value));
+  };
+  try {
+    const current = require('./codeagent-pool').readSettingsModel(config.configDir);
+    const base = !!requestedModel && !opts.codeagentModelProvider && same(current);
+    cliStartsWithIt = base && (pinnedFromDefault || (listUnknown && effectiveIsIt()));
+  } catch { cliStartsWithIt = false; }
   return { cmd, sessionId, ...pin, requiresMenu: !!requestedModel && !(settingsFile && launchArgs.includes('--settings')) && !cliStartsWithIt,
     ...(cliStartsWithIt && !(settingsFile && launchArgs.includes('--settings')) ? { menuSkippedSameAsCli: true } : {}),
     ...(resumeHistoryMissing ? { resumeHistoryMissing: true } : {}), ...(resumeWithoutIdentity ? { resumeWithoutIdentity: true } : {}), ...(marketMcpNotice ? { marketMcpNotice } : {}), model: requestedModel,
@@ -3566,6 +3595,10 @@ class SessionManager extends EventEmitter {
       // CodeAgent 交互模式不认 --model（2026-10-13 公司真机），明确选了模型就在它的 /model 菜单里再选一次。
       // 同步发出：监听方马上登记闸门，渲染进程随后发来的第一条消息会等它做完。
       if (codeagentLaunch) require('./codeagent-model-picker').resetFailure(id);
+      if (codeagentLaunch && codeagentLaunch.menuSkippedSameAsCli && !codeagentPickFirst) {
+        try { require('./codeagent-models').appendModelLog(getHubDataDir(), { event: 'pick-skipped', session: String(id).slice(0, 8), account: codeagentPool ? '号池' : '个人',
+          model: codeagentLaunch.model, reason: 'same-as-cli', note: '要的模型就是 CodeAgent 这次启动会用的默认模型（不分大小写），不开模型菜单，回答后核对实际模型' }); } catch { /* 只是日志 */ }
+      }
       if (codeagentLaunch && codeagentLaunch.settingsModel) {
         try { require('./codeagent-models').appendModelLog(getHubDataDir(), { event: 'pick-skipped', session: String(id).slice(0, 8), account: codeagentPool ? '号池' : '个人',
           model: codeagentLaunch.settingsModel, reason: 'cli-settings', note: '启动参数 --settings 已指定模型（只对这个会话生效、不写配置文件），不开模型菜单' }); } catch { /* 只是日志 */ }

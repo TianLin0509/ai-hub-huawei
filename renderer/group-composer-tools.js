@@ -57,7 +57,7 @@ function mountGroupComposerTools({ toolbar, input, getMeeting, referenceSession,
       getTargetId: () => getMeeting()?.id, onOtherTarget, atEnd: true });
     try {
       const items = await prepareFilePaths(ipcRenderer, paths);
-      const current = input.innerText || '';
+      const current = require('./contenteditable-text').contenteditableText(input);
       const prefix = current.trim() ? (current.endsWith('\n') ? '\n' : '\n\n') : '';
       if (insert(items, { chips: true, prefix })) onDraft(meeting.id);
     } catch (error) { onError?.(error); }

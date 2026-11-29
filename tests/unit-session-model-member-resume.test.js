@@ -75,7 +75,8 @@ test('team member can restart, suspend, and resume through the sidebar IPC', asy
   const seed = (dir, accountId) => {
     fs.writeFileSync(path.join(dir, '.credentials.json'), JSON.stringify({ idaasOAuth: {
       accountId, xAuthToken: 'fixture-only', expiresAt: Date.now() + 3600000 } }));
-    fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ model: MODEL }));
+    // CLI 默认用别的模型：明确指定的 MODEL 才会走 /model 菜单（与 CLI 默认相同且清单未知时不开菜单，见 unit-codeagent-menu-skip-same-default）。
+    fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ model: 'deepseek-v4.1-flash-1017' }));
     fs.writeFileSync(path.join(dir, '.cac.json'), '{}');
     require('../core/codeagent-model-probe').writeProbed(path.join(dir, 'hub-models.json'), {
       models: [MODEL], defaultModel: MODEL, source: 'test-fixture' });

@@ -32,6 +32,13 @@ const QUESTION_READY_WAIT_MS = 3 * 60000; // 问一下遇到「理解会话未�
 const RETRY_BACKOFF_MS = [30000, 120000, 300000];
 const MAX_STUCK_OLD = 2; // 最多留几个关不掉、还活着的旧理解会话；到上限暂停轮换
 const RECEIPT_IDLE_MS = 15000; // 会话空闲这么久还没回执，就在界面标「等回执」，不再盲等 12 分钟
+// 回执容错（2026-11-29 157 黄区实测 mt2/mt7：4 场里 2 场「模型回了话但没带回执标记」，各干等 12 分钟要点不更新）：
+// 规则（m5 审核 #588 后按负责人取向重写：简单可证、不靠启发式，不自动重放）：
+// ① 只收本轮的回复：回复的完成时间必须晚于本轮发送时刻（没有时间的不收），回复里带着别的轮次回执的一律不收；
+// ② 内容按现有纪要解析器核验：解析得出编号条目，或明确写「本轮无更新」才收；预热只收「已就绪」；
+// ③ 空闲满 RECEIPT_GIVEUP_MS 仍没有可收的回复：这一轮作废，状态行如实写「这段要点没更新」，不再干等 12 分钟，也不替它重发。
+const RECEIPT_GRACE_MS = 20000;
+const RECEIPT_GIVEUP_MS = 3 * 60000;
 // 轮换下来的旧理解会话关不掉时不挡路，记进 m.pendingClose 后台按退避再关；第一次立刻关，关满 CLOSE_BACKOFF_MS.length 次仍不行就停手、写清原因。
 const CLOSE_BACKOFF_MS = [0, 30000, 120000, 300000, 600000, 600000];
 const RETRY_KINDS = { start: '启动失败', close: '关闭旧会话失败', gateway: '网关报错', timeout: '模型无回执超时', other: '理解出错' };
@@ -877,6 +884,7 @@ class MeetingCompanion {
   retryAllowed(m) { return ACTIVE.has(m.state) || (!!(m.finalRequested || m.job?.final) && this.now() - (m.endedAt || 0) < 6 * 3600000); }
   autoRetry(m) {
     if (m.job?.state !== 'error' || (!m.understandingRetry && !this.retryAllowed(m))) return false; // 不该重试的历史会议不写盘
+    if (m.job?.noAutoRetry) return false; // 执行状态未知的那一轮不自动重放（m5 审核 #588 ③），等用户点「重新整理」
     const r = m.understandingRetry ||= { count: 0, inFlight: true }, now = this.now();
     if (r.inFlight) {
       const kind = retryKind(m.job, m.error), allowed = this.retryAllowed(m);
@@ -1016,6 +1024,8 @@ class MeetingCompanion {
       await this.send(m.id, job, prompt, slot);
     } catch (e) { this.fail(id, e, slot); }
   }
+  // sentAt 是本轮任务创建时刻（和 baseline 同一刻取），早于真正 sendPrompt——中间可能等终端就绪最多 5 分钟。
+  // 缺回执容错拿它当本轮下界：只会把这段等待里完成的回复也算进来，不会漏掉本轮；token 不一致的照旧不收
   newJob(m, kind, slot, extra = {}) {
     const sid = m[this.lane(slot).sid];
     return { kind, sessionId: sid, token: randomUUID(), state: 'sending', baseline: this.a.lastFinal(sid)?.id || null, apiErrorBaseline: apiErrorId(this, sid), sentAt: this.now(), ...extra };
@@ -1045,8 +1055,10 @@ class MeetingCompanion {
     const latest = this.load(id), lane = this.lane(slot), job = latest[slot]; latest[lane.error] = e.message;
     const q = latest.answers.find(q => q.id === job?.questionId) || (slot === 'questionJob' ? latest.answers.find(q => q.state === 'queued') : null); if (q) { q.state = 'error'; q.error = e.message; }
     if (q && slot === 'questionJob') questions.phase(this, latest, q, e.cancelled ? 'cancelled' : 'error', e.message, { at: this.now(), durationMs: this.now() - (q.retriedAt || q.queuedAt || job?.sentAt || this.now()), ...errorInfo(e) });
-    if (!job || job.kind === 'prime') { latest[lane.agent] = { state: 'error', at: this.now(), error: e.message }; latest[lane.prime] = false; latest[slot] = { kind: 'start', state: 'error', ...(q ? { questionId: q.id } : {}) }; }
-    else latest[slot] = { ...job, state: 'error' };
+    // noAutoRetry（执行状态未知、不自动重放）跟着错误走，预热失败换成 start 占位时也不能丢
+    const keep = e.noAutoRetry ? { noAutoRetry: true } : {};
+    if (!job || job.kind === 'prime') { latest[lane.agent] = { state: 'error', at: this.now(), error: e.message }; latest[lane.prime] = false; latest[slot] = { kind: 'start', state: 'error', ...keep, ...(q ? { questionId: q.id } : {}) }; }
+    else latest[slot] = { ...job, state: 'error', ...keep };
     this.save(latest);
   }
   async prime(m, slot = 'job') {
@@ -1190,7 +1202,30 @@ class MeetingCompanion {
       if (this.now() - job.sentAt > 24 * 60000) { m[lane.error] = `${lane.title}仍在处理，已等待超过 24 分钟；采集继续，可打开会话检查。`; this.save(m); }
       return;
     }
-    if (answer?.id && answer.id !== job.baseline && answer.text?.includes(job.token)) {
+    const fresh = !!(answer?.id && answer.id !== job.baseline);
+    const idleMs = Number.isFinite(job.idleSince) ? this.now() - job.idleSince : 0;
+    let accepted = marked;
+    if (!marked && slot === 'job' && idleMs >= RECEIPT_GRACE_MS) {
+      const body = String(answer?.text || '').trim();
+      // ① 本轮边界：完成时间晚于本轮发送；带别的轮次回执的不收
+      const afterSend = fresh && Number.isFinite(answer?.timestamp) && answer.timestamp >= job.sentAt;
+      const foreign = [...body.matchAll(/会议回执\s*[:：]\s*([0-9a-f-]{8,})/gi)].some(x => x[1] !== job.token);
+      // ② 按纪要解析器核验（157 实测 mt9 的缺回执回复：「- [T1] …」编号条目加「本轮小结」，能解析出条目）
+      const valid = job.kind === 'prime' ? /已就绪/.test(body) : minutes.parse(body).size > 0 || /^本轮无更新/m.test(body);
+      if (!job.receiptDiag) { job.receiptDiag = { at: this.now(), fresh, afterSend, foreign, valid, answerId: answer?.id || null, head: body.slice(0, 200), tail: body.slice(-120) }; m.receiptMissing = (m.receiptMissing || 0) + 1; this.save(m); }
+      // 本轮回复：发送之后完成、且不带别的轮次回执。只有它能证明这一轮已经执行完
+      const ours = afterSend && !foreign;
+      if (ours && valid) accepted = true;
+      else if (idleMs >= RECEIPT_GIVEUP_MS) {
+        // ③ 不重放：这一轮作废，状态行说清楚；下一次整理（自动档到点或用户点「重新整理」）照常从这段内容接着来
+        // 没有本轮回复（执行状态未知，含只收到他轮迟到回执）：不自动重试，等用户点「重新整理」；本轮回了话只是格式不对（已执行完）才交给原有的有限次自动重试
+        const e = new Error(ours ? `这段要点没更新：${lane.title}回了话但没按约定格式写，已等 ${Math.round(idleMs / 60000)} 分钟；稍后会自动再整理一次`
+          : `这段要点没更新：${lane.title}已空闲 ${Math.round(idleMs / 60000)} 分钟，没收到这一轮的回复；可点「重新整理」再试`);
+        if (!ours) e.noAutoRetry = true;
+        this.fail(m.id, e, slot); return;
+      }
+    }
+    if (accepted) {
       const text = answer.text.replace(new RegExp(`\\[?\\s*会议回执\\s*[:：]\\s*${job.token}\\s*\\]?`, 'g'), '').trim();
       if (!text) { this.fail(m.id, new Error(`${lane.title}返回了空回复；采集继续，可重试。`), slot); return; }
       m[lane.chars] = (m[lane.chars] || 0) + text.length;

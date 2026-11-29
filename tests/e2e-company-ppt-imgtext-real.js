@@ -101,7 +101,7 @@ async function convertOne(file, label, opts = {}) {
     run.seconds = Math.round((Date.now() - run.startedAt) / 1000); run.final = 'refused'; log(`${label} 被拒`, run.refused); save();
     return run;
   }
-  let last = '', jobId = '', waitingSince = 0, acted = false;
+  let last = '', jobId = '', waitingSince = 0, acted = false, errorSince = 0;
   const end = Date.now() + (opts.waitMin || waitMin) * 60000;
   while (Date.now() < end) {
     const s = await convState().catch(() => ({ state: '', text: '' }));
@@ -117,6 +117,9 @@ async function convertOne(file, label, opts = {}) {
     }
     const key = s.state || s.text.slice(0, 40);
     if (key && key !== last) { last = key; run.states.push({ s: Math.round((Date.now() - run.startedAt) / 1000), state: s.state, text: s.text.slice(0, 160) }); log(`${label} → ${key}`); await shot(`${label}-${run.states.length}-${s.state || 'x'}`).catch(() => {}); }
+    // 点「不等了」后，5.6.156 及之前停 CodeAgent 的那几秒会先短暂报 error（f694222b2 修），随后照常装配：error 持续 15 秒以上才算结束，并记下闪过的次数
+    if (s.state === 'error' && acted && opts.onWaiting !== 'stop') { errorSince ||= Date.now(); if (Date.now() - errorSince < 15000) { await sleep(1000); continue; } }
+    else if (errorSince && s.state !== 'error') { run.errorFlashes = (run.errorFlashes || 0) + 1; errorSince = 0; }
     if (['done', 'error', 'needs_component'].includes(s.state)) break;
     await sleep(1000);
   }

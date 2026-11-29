@@ -1,4 +1,6 @@
 {
+  "模型切换没有生效，实际仍是 {0}": "The model switch did not take effect; still using {0}",
+  "已改设置，下一条回答时核对实际模型": "Settings changed; the actual model will be checked on the next reply",
   "图片 {0}": "Image {0}",
   "图片路径无法解析": "Cannot resolve image path",
   "图片引用无法解析": "Cannot resolve image reference",

@@ -453,17 +453,118 @@ async function caseDraft() {
 
 // 2026-11-29 E2 观察复现：原生 PTY 会话里用接口换模型（与界面下拉同一个 IPC），再问一句，按 CodeAgent 会话记录核对实际模型。
 // 重点抓「菜单选错行」（要 GLM-5.2-WX-Auto 却换成 Qwen3.6-27B-CodeAgent-VL）；菜单日志 codeagent-model.log 整段留进产物。
-function lastTranscriptModel(since) {
+// 2026-11-29 156 实测修正：以前取「最新改动的 jsonl 里最后一条 assistant」，会读到别的记录文件或上一轮的回答（10 次里 7 次错判，
+// Hub 自己的 stop-hook 核对 10 次都对）。现在只认含本轮标记的那条用户消息之后的第一条 assistant。
+function lastTranscriptModel(since, mark) {
   const files = [];
   const walk = dir => { for (const e of (() => { try { return fs.readdirSync(dir, { withFileTypes: true }); } catch { return []; } })()) {
     const p = path.join(dir, e.name); if (e.isDirectory()) walk(p); else if (e.name.endsWith('.jsonl')) files.push(p); } };
   walk(path.join(cac, 'projects'));
   const fresh = files.map(f => ({ f, m: fs.statSync(f).mtimeMs })).filter(x => x.m >= since).sort((a, b) => b.m - a.m);
   for (const { f } of fresh) {
-    const lines = fs.readFileSync(f, 'utf8').trim().split('\n').reverse();
-    for (const line of lines) { try { const row = JSON.parse(line); const m = row?.message?.model; if (row.type === 'assistant' && m) return m; } catch {} }
+    const lines = fs.readFileSync(f, 'utf8').trim().split('\n');
+    const at = lines.findIndex(line => line.includes(mark) && /"type"\s*:\s*"user"/.test(line));
+    if (at < 0) continue;
+    for (const line of lines.slice(at + 1)) { try { const row = JSON.parse(line); const m = row?.message?.model; if (row.type === 'assistant' && m) return m; } catch {} }
   }
   return '';
+}
+// 分档名（GLM-5.2-WX）算菜单里的 -Auto（与 core/codeagent-personal-model.js 同一规则）。
+function sameSwitchModel(actual, to) {
+  const a = String(actual || '').toLowerCase(), t = String(to || '').toLowerCase();
+  return !!a && (a === t || a + '-auto' === t);
+}
+// 2026-11-29 m2 在 156 上碰到一次：全新数据目录里 PPT 素材助理第一次发问，开 /model 菜单失败两次，首问没发出。
+// 修复后（明确指定且清单未知、等于 CLI 默认就不开菜单）按用户路径复测：PPT 页提问（company-assistant:ppt-ask），
+// 记 codeagent-model.log 里有没有 pick-skipped reason=same-as-cli、首问是否答上、回答后的实际模型。
+// --override 1：PPT 工作区 .cac/settings.local.json 先写另一个模型，应照开菜单（不出现 same-as-cli）。
+async function caseAssistFirst() {
+  const override = flag('--override') || arg('--override') === '1';
+  const pptWork = path.join(root, 'pptwork');
+  fs.mkdirSync(pptWork, { recursive: true });
+  let cliDefault = '';
+  try { cliDefault = JSON.parse(fs.readFileSync(path.join(cac, 'settings.json'), 'utf8').trim()).model || ''; } catch {}
+  const other = /glm/i.test(cliDefault) ? 'deepseek-v4.1-flash-1017' : 'GLM-5.2-WX-Auto';
+  if (override) {
+    fs.mkdirSync(path.join(pptWork, 'ppt-workspace', '.cac'), { recursive: true });
+    fs.writeFileSync(path.join(pptWork, 'ppt-workspace', '.cac', 'settings.local.json'), j({ model: other }));
+  }
+  report.assist = { cliDefault, override, overrideModel: override ? other : '' };
+  await bootHub('assist');
+  const ipcA = (action, data) => c.eval(`require('electron').ipcRenderer.invoke(${j('company-assistant:' + action)}, ${j(data)})`);
+  const setDir = await ipcA('ppt-set-work-dir', { path: pptWork }).catch(error => ({ ok: false, error: String(error.message || error) }));
+  check('PPT 工作目录指到本次测试目录', setDir && setDir.ok !== false, { pptWork, error: setDir?.error });
+  const mark = 'AF' + Date.now().toString(36).slice(-4);
+  const t = Date.now();
+  const asked = await ipcA('ppt-ask', { question: `${mark} 这是连通测试，请只回复：好的` }).catch(error => ({ ok: false, error: String(error.message || error) }));
+  const chatId = asked?.item?.id;
+  check('PPT 页提问已排队', !!chatId, asked);
+  let chat = null;
+  for (let end = Date.now() + 240000; chatId && Date.now() < end; ) {
+    const st = await ipcA('ppt-page-state', { chatId }).catch(() => null);
+    chat = st?.chat || chat;
+    if (chat && ['done', 'error'].includes(chat.state)) break;
+    await sleep(3000);
+  }
+  const ms = Date.now() - t;
+  await sleep(6000); // 等 stop-hook 核对实际模型写进日志
+  let modelLog = '';
+  try { modelLog = fs.readFileSync(path.join(dataDir, 'logs', 'codeagent-model.log'), 'utf8'); fs.writeFileSync(path.join(out, 'codeagent-model.log'), modelLog); } catch {}
+  const rows = modelLog.split('\n').filter(line => / purpose=company-assistant| session=/.test(line));
+  const launch = modelLog.split('\n').find(line => /event=launch .*purpose=company-assistant/.test(line)) || '';
+  const sameAsCli = /event=pick-skipped .*reason=same-as-cli/.test(modelLog);
+  const pickFailed = (modelLog.match(/event=pick-menu-failed/g) || []).length;
+  const observed = (modelLog.split('\n').filter(line => /event=observe /.test(line)).pop() || '').replace(/^.*?event=observe /, '');
+  report.assist = { ...report.assist, chatState: chat?.state || '', answer: String(chat?.a || chat?.error || '').slice(0, 120), ms, launch: launch.replace(/^\S+ /, ''), sameAsCli, pickFailed, observed, logLines: rows.length };
+  log('助理首问', report.assist);
+  check('首问发出并答上（state=done）', chat?.state === 'done', { state: chat?.state, ms, answer: report.assist.answer });
+  if (override) check('目录局部写了别的模型：照开菜单（不出现 same-as-cli）', !sameAsCli, { overrideModel: other, launch: report.assist.launch });
+  else check('出现 pick-skipped reason=same-as-cli，没开模型菜单', sameAsCli && pickFailed === 0, { launch: report.assist.launch, pickFailed });
+  await shot('assist-after');
+}
+// 2026-11-29 E2 S6：输入框发多行，用户的 1 个空行到 CodeAgent 变成 2 个（PTY 与 Lite 都是 10/10）。
+// 同样用 CDP insertText 输入（等同粘贴），按 CodeAgent 会话记录里收到的提示词逐字比对空行数。
+function transcriptUserText(mark) {
+  const files = [];
+  const walk = dir => { for (const e of (() => { try { return fs.readdirSync(dir, { withFileTypes: true }); } catch { return []; } })()) {
+    const p = path.join(dir, e.name); if (e.isDirectory()) walk(p); else if (e.name.endsWith('.jsonl')) files.push(p); } };
+  walk(path.join(cac, 'projects'));
+  for (const f of files) for (const line of fs.readFileSync(f, 'utf8').split('\n')) {
+    if (!line.includes(mark)) continue;
+    try {
+      const row = JSON.parse(line); if (row.type !== 'user') continue;
+      const content = row.message?.content;
+      const text = typeof content === 'string' ? content : Array.isArray(content) ? content.map(x => x?.text || '').join('') : '';
+      if (text.includes(mark)) return text;
+    } catch {}
+  }
+  return '';
+}
+async function caseMultiline() {
+  await bootHub('multiline');
+  const n = Number(arg('--n', '3'));
+  report.multiline = [];
+  for (const kind of String(arg('--kinds', 'codeagent,codeagent-lite')).split(',').filter(Boolean)) {
+    const { sid } = await createSession(kind);
+    check(`${kind} 就绪`, await waitPtyReady(sid).catch(() => false) || kind !== 'codeagent');
+    for (let i = 0; i < n; i++) {
+      const mark = 'ML' + i + Date.now().toString(36).slice(-3);
+      const sent = `${mark} 第一段\n\n第二段（上面 1 个空行）\n\n\n第三段（上面 2 个空行） 请只回复 好的`;
+      await sendText(sid, sent, { keepView: true });
+      const answered = await waitOverlay(sid, new RegExp(`${mark}[\\s\\S]*好的`), 120000);
+      let got = '';
+      for (let w = 0; w < 15 && !got; w++) { await sleep(2000); got = transcriptUserText(mark); }
+      const body = got.slice(got.indexOf(mark));
+      const exact = body.startsWith(sent);
+      const row = { kind, i: i + 1, answered, exact, got: JSON.stringify(body.slice(0, 120)) };
+      report.multiline.push(row); log('多行 ' + kind + ' ' + (i + 1), row);
+    }
+  }
+  const rows = report.multiline;
+  for (const kind of [...new Set(rows.map(r => r.kind))]) {
+    const mine = rows.filter(r => r.kind === kind);
+    check(`${kind} 多行空行数与输入一致（${mine.length} 次里 ${mine.filter(r => r.exact).length} 次）`, mine.every(r => r.exact), mine.filter(r => !r.exact));
+  }
 }
 async function caseSwitch() {
   await bootHub('switch');
@@ -483,10 +584,11 @@ async function caseSwitch() {
     const asked = Date.now();
     await sendText(sid, `${mark} 请只回复 好的`, { keepView: true });
     const answered = await waitOverlay(sid, new RegExp(`${mark}[\\s\\S]*好的`), 120000);
-    await sleep(4000);
-    const actual = lastTranscriptModel(asked - 2000);
+    // 157 实测：画面已出回答时会话记录里那条 assistant 可能还没写完（10 次里 4 次读到空），最多等 30 秒。
+    let actual = '';
+    for (let w = 0; w < 15 && !actual; w++) { await sleep(2000); actual = lastTranscriptModel(asked - 2000, mark); }
     const info = await c.eval(`(() => { const s = sessions.get(${j(sid)}); return s && { current: s.currentModel?.id || '', actual: s.codeagentActualModel || '' }; })()`).catch(() => null);
-    const modelOk = !!actual && actual.toLowerCase() === to.toLowerCase();
+    const modelOk = sameSwitchModel(actual, to);
     const row = { i: i + 1, to, ok: !!result?.ok, mode: result?.mode || '', confirmed: !!result?.confirmed, message: String(result?.message || '').slice(0, 160), switchMs, answered, actual, info, modelOk };
     report.switches.push(row);
     log('换模型 ' + (i + 1), row);
@@ -501,6 +603,79 @@ async function caseSwitch() {
 // F06 主动组队：启动中心「群聊」拉 3 个默认成员（公司默认 CodeAgent）→ 一句话 → 3 个成员各自回答。
 async function caseGroup() {
   await bootHub('group');
+  const sids = await createGroup3();
+  let t = Date.now();
+  await click('#mr-input-box');
+  await c.send('Input.insertText', { text: '请每位成员只回复 9 乘以 9 的结果数字，不要任何其它内容' });
+  await sleep(300);
+  await click('#mr-send-btn');
+  const answered = new Set(); const endA = Date.now() + 300000;
+  while (Date.now() < endA && answered.size < sids.length) {
+    for (const sid of sids) if (!answered.has(sid) && /(^|\D)81(\D|$)/.test(await screenText(sid))) { answered.add(sid); log('成员回答', { sid: sid.slice(0, 8), ms: Date.now() - t }); }
+    await sleep(3000);
+  }
+  report.groupRoomText = (await c.eval(`(document.querySelector('#meeting-room, .meeting-room, #mr-messages')?.innerText || '').replace(/\s+/g, ' ').slice(-1200)`).catch(() => ''));
+  check('一问多答：3 名成员都回答', answered.size === sids.length && sids.length >= 3, { answered: answered.size, kinds: report.groupKinds, ms: Date.now() - t });
+  await shot('group-2-answers');
+}
+
+// 2026-11-29 S6 群聊：Hub 内部群聊（隔离实例里的 AI 会话房间，不碰 WeLink）粘贴多行（1+2 空行）后输入 @ 选成员，
+// 按成员的 CodeAgent 会话记录核对收到的原文（空行数）和 @ 是否生效（菜单弹出、选中的成员名写进了消息）。
+async function caseGroupMultiline() {
+  await bootHub('groupml');
+  const sids = await createGroup3();
+  const n = Number(arg('--n', '2'));
+  report.groupMl = [];
+  for (let i = 0; i < n; i++) {
+    const mark = 'GM' + i + Date.now().toString(36).slice(-3);
+    const body = `${mark} 第一段\n\n第二段（上面 1 个空行）\n\n\n第三段（上面 2 个空行）\n`;
+    await click('#mr-input-box');
+    await c.eval(`(() => { const b = document.getElementById('mr-input-box'); b.focus(); document.execCommand('selectAll'); document.execCommand('delete'); return 1; })()`);
+    await c.send('Input.insertText', { text: body });
+    await sleep(300);
+    await c.send('Input.insertText', { text: '@' });
+    let menu = null;
+    for (let w = 0; w < 10 && !menu; w++) {
+      await sleep(400);
+      menu = await c.eval(`(() => { const m = document.getElementById('mr-gc-mention-menu'); const items = m ? [...m.querySelectorAll('.mr-gc-mention-item')] : [];
+        return m && m.getBoundingClientRect().width > 0 && items.length ? items.map(x => x.querySelector('.mr-gc-mention-value')?.textContent || '') : null; })()`).catch(() => null);
+    }
+    let picked = '';
+    if (menu) {
+      // 选一位具体成员（菜单第一项通常是 @all）；--mention-all 时选第一项。
+      const index = flag('--mention-all') ? 0 : Math.max(0, menu.findIndex(v => !/^@all$/i.test(v)));
+      picked = menu[index];
+      await click(`#mr-gc-mention-menu .mr-gc-mention-item[data-mention-index="${index}"]`);
+      await sleep(400);
+    }
+    await c.send('Input.insertText', { text: '请只回复 好的' });
+    await sleep(300);
+    const composed = await c.eval(`document.getElementById('mr-input-box').textContent`).catch(() => '');
+    await click('#mr-send-btn');
+    const got = new Map();
+    for (let end = Date.now() + 180000; Date.now() < end && got.size < sids.length; ) {
+      await sleep(4000);
+      for (const f of (() => { const out = []; const walk = d => { for (const e of (() => { try { return fs.readdirSync(d, { withFileTypes: true }); } catch { return []; } })()) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); else if (e.name.endsWith('.jsonl')) out.push(p); } }; walk(path.join(cac, 'projects')); return out; })()) {
+        if (got.has(f)) continue;
+        const text = (() => { for (const line of fs.readFileSync(f, 'utf8').split('\n')) { if (!line.includes(mark)) continue; try { const row = JSON.parse(line); if (row.type !== 'user') continue; const ct = row.message?.content; const s = typeof ct === 'string' ? ct : Array.isArray(ct) ? ct.map(x => x?.text || '').join('') : ''; if (s.includes(mark)) return s; } catch {} } return ''; })();
+        if (text) got.set(f, text);
+      }
+      if (got.size && Date.now() > end - 120000) break; // 至少一人收到后再等 60 秒收齐
+    }
+    const texts = [...got.values()];
+    const segment = body.trimEnd();
+    const row = { i: i + 1, menuShown: !!menu, menuItems: (menu || []).slice(0, 5), picked, composedHasMention: !!picked && composed.includes(picked),
+      receivers: texts.length, exact: texts.length > 0 && texts.every(s => s.includes(segment)), mentionInText: !!picked && texts.length > 0 && texts.every(s => s.includes(picked)),
+      sample: JSON.stringify((texts[0] || '').slice((texts[0] || '').indexOf(mark), (texts[0] || '').indexOf(mark) + 140)) };
+    report.groupMl.push(row); log('群聊多行 ' + (i + 1), row);
+  }
+  const rows = report.groupMl;
+  check(`群聊粘贴多行：成员收到的空行数与输入一致（${rows.length} 轮里 ${rows.filter(r => r.exact).length} 轮）`, rows.every(r => r.exact), rows.filter(r => !r.exact));
+  check(`粘贴多行后输入 @ 弹出成员菜单并写进消息（${rows.length} 轮里 ${rows.filter(r => r.menuShown && r.mentionInText).length} 轮）`, rows.every(r => r.menuShown && r.mentionInText), rows.map(r => ({ i: r.i, menuShown: r.menuShown, picked: r.picked, composedHasMention: r.composedHasMention, mentionInText: r.mentionInText })));
+  await shot('groupml-after');
+}
+
+async function createGroup3() {
   await click('#btn-new');
   await until('getComputedStyle(document.getElementById("new-session-menu")).display !== "none"', '启动中心', 30000);
   await click('[data-launch-intent="group"]');
@@ -539,19 +714,7 @@ async function caseGroup() {
   report.groupKinds = kinds;
   for (const sid of sids) await waitPtyReady(sid, 180000);
   await sleep(5000);
-  t = Date.now();
-  await click('#mr-input-box');
-  await c.send('Input.insertText', { text: '请每位成员只回复 9 乘以 9 的结果数字，不要任何其它内容' });
-  await sleep(300);
-  await click('#mr-send-btn');
-  const answered = new Set(); const endA = Date.now() + 300000;
-  while (Date.now() < endA && answered.size < sids.length) {
-    for (const sid of sids) if (!answered.has(sid) && /(^|\D)81(\D|$)/.test(await screenText(sid))) { answered.add(sid); log('成员回答', { sid: sid.slice(0, 8), ms: Date.now() - t }); }
-    await sleep(3000);
-  }
-  report.groupRoomText = (await c.eval(`(document.querySelector('#meeting-room, .meeting-room, #mr-messages')?.innerText || '').replace(/\s+/g, ' ').slice(-1200)`).catch(() => ''));
-  check('一问多答：3 名成员都回答', answered.size === sids.length && sids.length >= 3, { answered: answered.size, kinds, ms: Date.now() - t });
-  await shot('group-2-answers');
+  return sids;
 }
 
 // F03/F04：启动中心里公司电脑上能选的框架（含 DSH 是否可用）；F20-1：问问 Hub 真问一句。
@@ -861,6 +1024,9 @@ async function main() {
   else if (caseName === 'firstopen') await caseFirstOpen();
   else if (caseName === 'draft') await caseDraft();
   else if (caseName === 'switch') await caseSwitch();
+  else if (caseName === 'assist') await caseAssistFirst();
+  else if (caseName === 'multiline') await caseMultiline();
+  else if (caseName === 'groupml') await caseGroupMultiline();
   else throw Error('未知用例 ' + caseName);
 }
 

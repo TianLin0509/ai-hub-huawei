@@ -102,8 +102,16 @@ async function main() {
   const id = st.meeting?.id; if (!id) throw Error('会议没建起来：' + j(st).slice(0, 200));
   log('会议已建', id);
   // 回到会议页看这场会（宣传片镜头是会议页上的要点与提问卡，界面文字逐条对照）
-  await click('#btn-company-meeting').catch(e => log('点会议入口出错', String(e))); await sleep(4000); await shot('f08-live-0').catch(() => {});
-  const ui = async label => { const text = await c.eval(`document.body.innerText.slice(0, 3000)`).catch(() => ''); (report.metrics.ui ||= []).push({ label, text }); return text; };
+  await click('#btn-company-meeting').catch(e => log('点会议入口出错', String(e))); await sleep(4000);
+  // 会议是驱动经 IPC 建的，页面不会自己切过去（真实用户在页面点开始，页面本来就在这场）：在「历史会议」下拉里选中它，等同用户点开这场
+  let picked = false;
+  for (let i = 0; i < 10 && !picked; i++) {
+    picked = await c.eval(`(() => { const s = document.querySelector('[data-m="history"]'); if (!s || ![...s.options].some(o => o.value === ${j(id)})) return false; s.value = ${j(id)}; s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`).catch(() => false);
+    if (!picked) await sleep(1000);
+  }
+  log('会议页选中这场', picked); await sleep(2000); await shot('f08-live-0').catch(() => {});
+  // 只取会议页自己的文字（整页 innerText 前 3000 字会被侧栏和首页占满，看不到会议内容）
+  const ui = async label => { const text = await c.eval(`(document.querySelector('section.company-meeting') || document.body).innerText.slice(0, 6000)`).catch(() => ''); (report.metrics.ui ||= []).push({ label, text }); return text; };
 
   // 关键页：页面里用 canvas 画两张 PPT 页，转 jpeg 经 meeting-capture 送进去（截图只留在本机证据目录）
   const slide = (title, line) => c.eval(`(() => { const cv = document.createElement('canvas'); cv.width = 1280; cv.height = 720; const g = cv.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, 1280, 720);
@@ -152,6 +160,11 @@ async function main() {
   const okQ = QUESTIONS.filter(([q, re]) => ans.some(a => a.q === q && a.state === 'done' && re.test(a.answer))).length;
   check(`F08 会中提问卡出答案且答对（${QUESTIONS.length} 题里 ${okQ} 题）`, okQ === QUESTIONS.length, report.metrics.answers);
   await sleep(2000); report.metrics.pageText = await ui('答完'); check('F08 会议页上看得到要点和提问卡答案', /外场测试/.test(report.metrics.pageText) && /周三/.test(report.metrics.pageText), report.metrics.pageText.slice(0, 600));
+  // 回执排查（#570）：会议里记下的缺回执证据、重发次数；整场会议目录（prompt input-*.txt、理解结果）复制到证据目录，临时目录清掉后还在
+  const fin = await status(id);
+  report.metrics.receipt = { missing: fin.receiptMissing || 0, resent: fin.receiptResent || 0, diag: fin.job?.receiptDiag || null, engine: fin.engineLabel || '' };
+  log('回执', report.metrics.receipt);
+  try { const src = path.join(dataDir, 'company-assistant', 'workspace', 'meetings', id); if (fs.existsSync(src)) fs.cpSync(src, path.join(out, 'meeting-dir'), { recursive: true, filter: f => !/\.(wav|jpg|mp4|webm)$/i.test(f) }); } catch (e) { log('复制会议目录出错', String(e)); }
   await ipc('meeting-control', { id, op: 'stop' }).catch(() => {});
   await sleep(3000);
 }

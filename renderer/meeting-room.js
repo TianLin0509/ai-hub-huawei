@@ -15,6 +15,8 @@ if (typeof document !== 'undefined') (function () {
   const { speedControl } = require('../core/session-speed.js');
   const { isSlotParticipatingThisTurn } = require('../core/meeting-room.js');
   const { extractVisibleCardText } = require('./visible-card-text.js');
+  // 群聊输入框取文字统一走它，不用 innerText（粘贴多行后空行会翻倍，见 renderer/contenteditable-text.js）。
+  const { contenteditableText: _composerText } = require('./contenteditable-text.js');
   const { unclaimedPendingUserMessages } = require('../core/groupchat-pending-claim.js');
   const { formatBeijingClock } = require('../core/beijing-time.js');
   const { buildSessionStatusSummary } = require('../core/session-status-summary.js');
@@ -1292,7 +1294,7 @@ if (typeof document !== 'undefined') (function () {
     if (!meeting || !meeting.id) return;
     const prompt = _buildDutyHatPrompt(meeting);
     const input = document.getElementById('mr-input-box');
-    const currentText = input ? (input.innerText || '') : '';
+    const currentText = input ? _composerText(input) : '';
     const nextText = _replaceDutyHatPromptInText(currentText, prompt);
     _setMeetingInputText(meeting.id, nextText);
   }
@@ -1971,7 +1973,7 @@ if (typeof document !== 'undefined') (function () {
   function _appendPromptTemplate(meeting, text) {
     if (!meeting || !meeting.id) return;
     const input = document.getElementById('mr-input-box');
-    const cur = input ? (input.innerText || input.textContent || '').trim() : '';
+    const cur = input ? _composerText(input).trim() : '';
     _setMeetingInputText(meeting.id, cur ? `${cur}\n\n${text}` : text);
   }
 
@@ -3390,7 +3392,7 @@ if (typeof document !== 'undefined') (function () {
         const fullLabel = (labelEl?.textContent || f2Kind || '').trim();
         const cleanLabel = fullLabel.replace(/^[^A-Za-z0-9_一-鿿]+/, '');
         const shortLabel = cleanLabel.split(/[·\s]/)[0] || f2Kind || '';
-        const cur = input.innerText || '';
+        const cur = _composerText(input);
         _renderComposerRaw(input, (cur && !cur.endsWith(' ') ? cur + ' ' : cur) + `@${shortLabel} `);
         input.focus();
         if (typeof _placeCaretAtEnd === 'function') _placeCaretAtEnd(input);
@@ -4081,7 +4083,7 @@ if (typeof document !== 'undefined') (function () {
       const latestMeeting = meetingData[meeting.id] || meeting;
       _clearDutyHatAssignments(latestMeeting);
       const input = document.getElementById('mr-input-box');
-      const currentText = input ? (input.innerText || '') : '';
+      const currentText = input ? _composerText(input) : '';
       const nextText = _replaceDutyHatPromptInText(currentText, '');
       _setMeetingInputText(latestMeeting.id, nextText);
       refreshGroupChatPanel(latestMeeting);
@@ -4107,7 +4109,7 @@ if (typeof document !== 'undefined') (function () {
     if (obCard) {
       const q = obCard.getAttribute('data-ob-q');
       const input = document.getElementById('mr-input-box');
-      if (input && q && !(input.innerText || '').trim()) {
+      if (input && q && !_composerText(input).trim()) {
         input.textContent = q; input.focus(); _placeCaretAtEnd(input);
       }
       return;
@@ -5132,7 +5134,7 @@ if (typeof document !== 'undefined') (function () {
   const _inputDraftWriteTimers = {};
 
   // 群聊输入框的长文本粘贴块（与会话输入框同一套，见 composer-paste-chips.js）。
-  // 「原始文本」= 输入框 innerText，粘贴块在里面是内部标记；写回输入框一律走 _renderComposerRaw
+  // 「原始文本」= 输入框按 DOM 取的文字（_composerText），粘贴块在里面是内部标记；写回输入框一律走 _renderComposerRaw
   // 把标记还原成块 —— 直接赋 textContent 会把块变成一串可见的 id。发送和交给外部的文字才展开。
   // 持久化草稿存展开后的原文（标记跨重启无意义）；内存里另记原始文本，切回群聊时按原样还原块。
   const _pasteChips = require('./composer-paste-chips.js');
@@ -5380,7 +5382,7 @@ if (typeof document !== 'undefined') (function () {
           appendText: appendToContenteditable, droppedFilePath,
           ipcRenderer, onOtherTarget: _savePreparedAttachmentsToDraft,
           onError: error => window.__hubToast?.('添加附件失败：' + error.message),
-          onDraft: id => _setInputDraft(id, inputBox.innerText || ''),
+          onDraft: id => _setInputDraft(id, _composerText(inputBox)),
           onHistory: button => _togglePromptHistoryMenu(button, meetingData[activeMeetingId]),
           onExpand: () => _openLongInputEditor(meetingData[activeMeetingId]),
         });
@@ -5442,7 +5444,7 @@ if (typeof document !== 'undefined') (function () {
   // 原始文本：粘贴块是内部标记，用于改写后再经 _renderComposerRaw 写回（保住块）。
   function _getInputRawText() {
     const input = document.getElementById('mr-input-box');
-    return input ? (input.innerText || input.textContent || '') : '';
+    return input ? _composerText(input) : '';
   }
   // 展开后的原文：字数统计、放大编辑这类面向「内容本身」的地方用它。
   function _getInputText() {
@@ -5531,8 +5533,8 @@ if (typeof document !== 'undefined') (function () {
     row.querySelector('[data-file-prep]')?.addEventListener('click', () => {
       const box = document.getElementById('mr-input-box');
       if (!box || activeMeetingId !== current.id) return;
-      _renderComposerRaw(box, DevFile.appendProjectPrep(box.innerText));
-      _setInputDraft(current.id, box.innerText);
+      _renderComposerRaw(box, DevFile.appendProjectPrep(_composerText(box)));
+      _setInputDraft(current.id, _composerText(box));
       box.dispatchEvent(new Event('input', { bubbles: true }));
       box.focus();
       const range = document.createRange(); range.selectNodeContents(box); range.collapse(false);
@@ -5572,8 +5574,8 @@ if (typeof document !== 'undefined') (function () {
         const fresh = await _setMeetingParticipants(meetingData[current.id] || current, [preset.slot]);
         const box = document.getElementById('mr-input-box');
         if (!box || activeMeetingId !== current.id) return;
-        _renderComposerRaw(box, DevFile.appendKickoff(box.innerText, preset.prompt));
-        _setInputDraft(current.id, box.innerText);
+        _renderComposerRaw(box, DevFile.appendKickoff(_composerText(box), preset.prompt));
+        _setInputDraft(current.id, _composerText(box));
         box.dispatchEvent(new Event('input', { bubbles: true }));
         renderToolbar(fresh);
         box.focus();
@@ -6121,7 +6123,7 @@ if (typeof document !== 'undefined') (function () {
     const restoredText = String(text || '').trim();
     if (!restoredText) return { restored: false, mergedWithDraft: false };
     const inp = meetingId === activeMeetingId ? document.getElementById('mr-input-box') : null;
-    const liveDraft = inp ? String(inp.innerText || '').trim() : '';
+    const liveDraft = inp ? _composerText(inp).trim() : '';
     const storedDraft = String(_inputDraftByMeeting[meetingId] || '').trim();
     const existingDraft = liveDraft || storedDraft;
     const mergedWithDraft = !!existingDraft && !existingDraft.includes(restoredText);
@@ -6137,7 +6139,7 @@ if (typeof document !== 'undefined') (function () {
     if (!activeMeetingId) return;
     const inp = document.getElementById('mr-input-box');
     if (!inp) return;
-    const text = inp.innerText || '';
+    const text = _composerText(inp);
     _setInputDraft(activeMeetingId, text);
     _updateInputPreflight(meetingData[activeMeetingId]);
   }
@@ -7091,13 +7093,13 @@ if (typeof document !== 'undefined') (function () {
 
   function _getTextCaretOffset(el) {
     const sel = window.getSelection();
-    if (!sel || sel.rangeCount === 0) return el.innerText.length;
+    if (!sel || sel.rangeCount === 0) return _composerText(el).length;
     const range = sel.getRangeAt(0);
-    if (!el.contains(range.endContainer)) return el.innerText.length;
+    if (!el.contains(range.endContainer)) return _composerText(el).length;
     const pre = range.cloneRange();
     pre.selectNodeContents(el);
     pre.setEnd(range.endContainer, range.endOffset);
-    return pre.toString().length;
+    return _composerText(pre.cloneContents()).length;
   }
 
   function _placeCaretAtTextOffset(el, offset) {
@@ -7120,7 +7122,7 @@ if (typeof document !== 'undefined') (function () {
   }
 
   function _getGcMentionMatch(inputBox) {
-    const text = inputBox.innerText || '';
+    const text = _composerText(inputBox);
     const caret = _getTextCaretOffset(inputBox);
     const beforeCaret = text.slice(0, caret);
     const at = beforeCaret.lastIndexOf('@');

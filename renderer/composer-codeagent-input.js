@@ -8,7 +8,7 @@ function codeAgentCanStop(session, state) {
 
 function restoreRecoveredPrompt(input, recovery, { document, window, session, onChange }) {
   const skills = require('./composer-codeagent-skills');
-  const draft = String(input.innerText ?? input.textContent ?? '');
+  const draft = require('./contenteditable-text').contenteditableText(input);
   const existing = skills.selectedSkill(input);
   const append = !!draft.trim() || !!existing;
   const skill = append ? existing : recovery.skill;

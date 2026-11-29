@@ -405,7 +405,10 @@ test('等CodeAgent看图修正时可以停止或直接用OCR初稿装配，停�
   assert.equal(job.state, 'waiting_agent'); assert.ok(job.askedAt, '记下开始等的时刻，页面显示已等时长');
   assert.doesNotMatch(job.step, /1–3分钟/);
   // 不等了：停掉这一问，并用 OCR 初稿装配出可编辑 PPT
+  // 5.6.156 黄区实测：停的那几秒任务停在 error 态并广播，页面闪一张「已停止」错误卡、脚本误判失败。不等了的全过程，页面每次看到的都不能是 error。
+  const seen = []; a.changed = () => seen.push(service.job(job.id).state);
   const built = await service.retry(job.id, true);
+  assert.ok(seen.length > 0 && !seen.includes('error'), `不等了的过程中页面看到的状态：${seen.join(',')}`);
   assert.deepEqual(stopped, ['chat-1']);
   assert.equal(built.state, 'done'); assert.equal(built.result.mode, 'image_fallback'); assert.equal(built.code, '', '装配成功后不再带停止码');
   assert.equal(calls.filter(c => c.op === 'imgtext-build').length, 1);
