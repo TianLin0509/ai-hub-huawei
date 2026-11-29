@@ -39,9 +39,9 @@
     "sources": []
   },
   "releaseNotes": [
-    "草稿切走切回不多空行、续写不丢换行；PPT Doctor 报错改人话并就地重试，诊断日志与一键反馈不带文件路径"
+    "社区：隔离网络借内源登录刷新收件配置、登录引导文案与自动刷新提速；新增隔离网络匿名心跳上行与收件机增量拉取基座（未配置默认关闭）"
   ],
-  "version": "5.6.159",
+  "version": "5.6.160",
   "upstreamVersion": "1.6.738",
   "upstreamCommit": "1762c396eee7fbfddee828a786db8ed2fba76004",
   "upstreamDirty": false

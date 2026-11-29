@@ -90,5 +90,7 @@
   "本机所在网络连不到社区": "This network can't reach the community",
   "本机网络与社区收件机所在的办公网隔离（例如绿区），连不过去；其他功能不受影响，每小时自动再试。": "This network is isolated from the office network that hosts the community receiver (e.g. the green zone). Other features are unaffected; will retry every hour.",
   "已从公司内源同步全员榜单（只读，当前所在网络暂无法上报你的统计）": "Synced company-wide leaderboards from OpenX (read-only; this network cannot report your stats yet)",
-  "当前所在网络暂无法上报个人数据（只读模式）": "Cannot report personal stats from this network (read-only mode)"
+  "当前所在网络暂无法上报个人数据（只读模式）": "Cannot report personal stats from this network (read-only mode)",
+  "已从公司内源同步全员榜单，你的匿名统计将定时汇总": "Synced company-wide leaderboards from OpenX; your anonymous stats will be aggregated periodically",
+  "已连上公司内源但暂未读到榜单，请先在 Edge 登录公司内源后刷新": "Connected to OpenX but couldn't read the leaderboard yet. Sign in to OpenX in Edge, then refresh"
 }

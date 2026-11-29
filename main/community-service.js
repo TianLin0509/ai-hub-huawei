@@ -63,8 +63,13 @@ function createCommunityService({ dataDir, edition, version, profileController, 
   const defaultBlackboard = typeof fetchImpl === 'function'
     ? ({ boardReleaseId, signal, acquire, interactive } = {}) => require('../core/community/openx-board').readBlackboard({ releaseId: boardReleaseId, fetchImpl, readViaLogin, signal, acquire, interactive })
     : null;
+  // 第二阶段：绿区心跳上行器（只有内源下发了机器人地址、且连不到收件机时才会真的发；节流状态存 community/webhook-uplink.json）。
+  const webhookUplink = edition && typeof fetchImpl === 'function'
+    ? require('../core/community/webhook-uplink').createWebhookUplink({ stateFile: path.join(dataDir, 'community', 'webhook-uplink.json'), fetchImpl, now, isAllowed: () => !!isEnabled(), logger })
+    : null;
   const client = createCommunityClient({ receiverAddress: edition ? receiverAddress : null, buildPayload: payload, isEnabled, host, fetchImpl, logger, now,
     readBlackboard: clientOptions.readBlackboard !== undefined ? clientOptions.readBlackboard : defaultBlackboard,
+    webhookUplink: clientOptions.webhookUplink !== undefined ? clientOptions.webhookUplink : webhookUplink,
     cacheFile: path.join(dataDir, 'community', 'board-cache.json'), onSummary: emit, ...clientOptions });
 
   // 收件机收到别人的心跳：在线数可能变了，最多每分钟推一次（1000 台每小时各一次也只是每分钟一条）。
@@ -115,7 +120,8 @@ function createCommunityService({ dataDir, edition, version, profileController, 
     'set-host-paused': (req = {}) => {
       const h = getHost(); if (!h || !h.isHost()) return { ok: false, error: '本机不是收件机' };
       const s = h.store.setPaused(req.paused === true);
-      if (s.paused) try { onHostPaused(true); } catch { /* 停止黑板发布出错不阻断暂停 */ }
+      // 暂停：停黑板发布与群消息拉取并经黑板下发远程刹车；恢复：重新发布正常黑板（2026-11-29 起两个方向都通知）。
+      try { onHostPaused(!!s.paused); } catch { /* 黑板发布出错不阻断暂停 / 恢复 */ }
       return { ...settings(), paused: s.paused };
     },
   };
@@ -125,7 +131,7 @@ function createCommunityService({ dataDir, edition, version, profileController, 
     }
   }
   function start() { if (edition && isEnabled()) client.start(); }
-  return { start, stop: () => { client.stop(); if (hostTimer) { timers.clearTimeout(hostTimer); hostTimer = null; } }, registerIpc, handlers, client, payload, installId, settings, notifyHost };
+  return { start, stop: () => { client.stop(); if (hostTimer) { timers.clearTimeout(hostTimer); hostTimer = null; } }, registerIpc, handlers, client, payload, installId, settings, notifyHost, webhookUplink };
 }
 
 module.exports = { createCommunityService };

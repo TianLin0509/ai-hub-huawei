@@ -5425,7 +5425,9 @@ require('./main/ipc/boot-splash-handlers').registerBootSplashIpc(ipcMain, { data
       // 「重新取地址」对三处同时生效，修一处三处都好。
       let feedbackReceiverAddressRef = null;
       const sharedFeedbackReceiverAddress = () => feedbackReceiverAddressRef || (feedbackReceiverAddressRef = require('./core/feedback-receiver-address')
-        .createReceiverAddress({ dataDir: getHubDataDir(), fetchImpl: (...args) => require('electron').net.fetch(...args) }));
+        .createReceiverAddress({ dataDir: getHubDataDir(), fetchImpl: (...args) => require('electron').net.fetch(...args),
+          // 2026-11-29：匿名读内源被要求登录（绿区实测全 401）时，后台借一次内源登录读收件配置（带冷却，黄区不触发）。
+          readViaLogin: (() => { try { return require('./main/openx-login-board').createOpenxReceiverReader(); } catch (_) { return null; } })() }));
       // 一键反馈（2026-10-29）：设置菜单「一键反馈」→ 脱敏诊断包，发不出就存到「下载」。
       // r42（2026-11-18）：经公司内网发给维护人电脑上的收件机。
       // 内网发不到进待发队列，后台每 10 分钟补发。
@@ -5493,7 +5495,7 @@ require('./main/ipc/boot-splash-handlers').registerBootSplashIpc(ipcMain, { data
           fetchImpl: (...args) => require('electron').net.fetch(...args),
           isEnabled: () => optionalFeatures.get('community'),
           setEnabledFlag: on => applyOptionalFeature('community', on).then(() => broadcastOptionalFeatures()),
-          getHost: () => communityHostRef, onHostPaused: paused => { if (paused) communityBoardAbort(); }, sendToRenderer,
+          getHost: () => communityHostRef, onHostPaused: paused => communityBoardAbort(!!paused), sendToRenderer,
           // AI_HUB_COMMUNITY_PULSE_MS 只供隔离 E2E 缩短首次与之后的间隔；正式实例忽略。
           clientOptions: isIsolatedHub() && Number(process.env.AI_HUB_COMMUNITY_PULSE_MS) > 0
             ? { firstDelayMs: Number(process.env.AI_HUB_COMMUNITY_PULSE_MS), periodMs: Number(process.env.AI_HUB_COMMUNITY_PULSE_MS) } : {} });

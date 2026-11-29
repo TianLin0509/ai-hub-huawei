@@ -270,6 +270,27 @@ function groupMessages(text) {
       at: Number.isFinite(at) ? at : null, text: String(content || '') };
   }).filter(m => m.n !== null).sort((a, b) => (a.n < b.n ? -1 : a.n > b.n ? 1 : 0));
 }
+// 群历史消息回复的业务校验（2026-11-29 复审 Codex R06）：只读，收件机的群消息拉取器与公司实测脚本共用这一份。
+// 必须是 JSON 对象；顶层及常见嵌套层（data / result / data.data）里的 code、resultCode 只要出现就必须是 0 或 200。
+// 返回 { ok: true, data } 或 { ok: false, error, code }（code 是回复里的业务码，没有就是空串）。
+const HISTORY_OK_CODES = ['0', '200'];
+function checkHistoryResponse(stdout) {
+  const data = parseJsonBig(stdout);
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return { ok: false, error: '回复不是 JSON 对象', code: '' };
+  const layers = [data, data.data, data.result, data.data && data.data.data];
+  for (const o of layers) {
+    if (!o || typeof o !== 'object' || Array.isArray(o)) continue;
+    for (const k of ['code', 'resultCode']) {
+      if (o[k] == null || o[k] === '') continue;
+      const c = String(o[k]);
+      if (!HISTORY_OK_CODES.includes(c)) {
+        const msg = String(o.message ?? o.msg ?? o.resultMsg ?? '').slice(0, 80);
+        return { ok: false, error: `业务错误 ${c.slice(0, 24)}${msg ? '：' + msg : ''}`, code: c.slice(0, 24) };
+      }
+    }
+  }
+  return { ok: true, data };
+}
 // 群成员（im query-group-member）：只取账号和显示名，给「手机」设置页核对群里是不是只剩自己和小微助手。
 function groupMembers(text) {
   const data = parseJson(text);
@@ -476,5 +497,5 @@ function friendlyError(error) {
   return String(e.message || '');
 }
 
-module.exports = { READ_ONLY, SETUP, checkArgs, isCliFile, resolveCli, findCliDeep, npmPrefixes, cliUnder, run, parseJson, parseJsonBig, groupMessages, groupMembers, loginState, calendarNeedsSetup,
+module.exports = { READ_ONLY, SETUP, checkArgs, isCliFile, resolveCli, findCliDeep, npmPrefixes, cliUnder, run, parseJson, parseJsonBig, groupMessages, checkHistoryResponse, groupMembers, loginState, calendarNeedsSetup,
   dropNoise, qrFromLoginOutput, qrMatrixFromBlocks, qrBlocksFromMatrix, qrSvgDataUri, loginOutputGarbled, loginUrlFromOutput, loginProgress, loginNeedsScan, loginDiagnosis, LOGIN_CAUSES, scrubLine, friendlyError, SPAWN_RETRY, AUTH_FAILURE };

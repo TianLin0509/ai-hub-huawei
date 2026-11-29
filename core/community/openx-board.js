@@ -54,6 +54,8 @@ function sanitizeBoardSnapshot(board) {
     versions,
     boards,
     minK: num(board.minK, 5) || 5,
+    // 2026-11-29：收件机「暂停收集」时经黑板下发远程刹车（只在为 true 时写入，旧客户端忽略）。
+    ...(board.pause === true ? { pause: true } : {}),
   };
 }
 

@@ -121,4 +121,101 @@ function createOpenxBoardReader({
   };
 }
 
-module.exports = { createOpenxBoardReader, buildBoardReadScript, loginBoardEnabled, BUDGET_MS, FAIL_COOLDOWN_MS };
+// 借内源登录读收件配置 feedback-receiver.json（2026-11-29，第一阶段真机联调带回）：绿区匿名读内源全回 401，收件地址、黑板编号与
+// 返回 { ok, json }，json 是解析后的对象，由 core/feedback-receiver-address.js 照常清洗；失败 10 分钟冷却，并发调用共用一次。
+const RECEIVER_RELEASE = 'feedback-receiver';
+const RECEIVER_FILE = 'feedback-receiver.json';
+const RECEIVER_MAX_PAGES = 5;
+const RECEIVER_MAX_BYTES = 64 * 1024;
+
+function createOpenxReceiverReader({
+  env = process.env,
+  logger = console,
+  apiUrl = openxConfig.api,
+  projectId = openxConfig.projectId,
+  fileSite = openxConfig.fileSite,
+  now = Date.now,
+  credential = undefined,
+  fetchImpl = null,
+  timeoutMs = 8000,
+} = {}) {
+  let cooldownUntil = 0, inFlight = null;
+  const cred = credential !== undefined ? credential : require('./openx-credential').sharedCredential();
+  const fetchFn = () => fetchImpl || (() => { try { const e = require('electron'); if (e && e.net && typeof e.net.fetch === 'function') return (...a) => e.net.fetch(...a); } catch (_) {} return globalThis.fetch; })();
+  let siteHost = '', siteOrigin = '';
+  try { const s = new URL(fileSite); siteHost = s.hostname.toLowerCase(); siteOrigin = s.origin; } catch (_) {}
+  // 匿名下载：https、内源站点同域或子域、不带账号与锚点。
+  const safeFile = u => { try { const x = new URL(String(u || '')); return x.protocol === 'https:' && siteHost && !x.username && !x.password && !x.hash && (x.hostname === siteHost || x.hostname.endsWith('.' + siteHost)) ? x.href : ''; } catch (_) { return ''; } };
+  const safeAuthFile = u => { try { const x = new URL(String(u || '')); return siteOrigin && x.origin === siteOrigin && x.protocol === 'https:' && !x.username && !x.password && !x.hash ? x.href : ''; } catch (_) { return ''; } };
+  const isHit = r => { const v = String((r && r.version) || '').trim().toLowerCase(); return r && r.id != null && (v === RECEIVER_RELEASE || v.startsWith(RECEIVER_RELEASE + ' ')); };
+
+  async function getFile(url, token, signal) {
+    const ac = new AbortController();
+    const onAbort = () => ac.abort();
+    if (signal) { if (signal.aborted) ac.abort(); else signal.addEventListener('abort', onAbort, { once: true }); }
+    const t = setTimeout(() => ac.abort(), timeoutMs);
+    try {
+      const res = await fetchFn()(url, { headers: token ? { Authorization: 'Bearer ' + token } : {}, signal: ac.signal, cache: 'no-store', redirect: 'error' });
+      let text;
+      try { text = await require('../core/community/read-limited').readLimitedText(res, RECEIVER_MAX_BYTES); }
+      catch (e) { return { ok: false, reason: e && e.code === 'BODY_TOO_LARGE' ? '附件过大' : '附件读不出' }; }
+      let j = null; try { j = JSON.parse(text.trim()); } catch (_) {}
+      if (res.status === 401 || res.status === 403 || (j && /^(401|403)$/.test(String(j.code)))) return { unauth: true };
+      if (!res.ok || !j || typeof j !== 'object' || Array.isArray(j)) return { ok: false, reason: `附件读不出（HTTP ${res.status}）` };
+      return { ok: true, json: j };
+    } catch (e) { return { ok: false, reason: ac.signal.aborted ? '附件超时没响应' : String((e && e.message) || e).slice(0, 80) }; }
+    finally { clearTimeout(t); if (signal) signal.removeEventListener('abort', onAbort); }
+  }
+
+  async function run({ interactive, signal }) {
+    const fetch = fetchFn();
+    const opt = { reason: 'receiver', acquire: true, interactive, signal };
+    let hits = [];
+    for (let page = 1; page <= RECEIVER_MAX_PAGES && !hits.length; page++) {
+      const r = await cred.fetchJson(fetch, `${apiUrl}by_project_id?projectId=${projectId}&currentPage=${page}&pageSize=100`, opt);
+      if (!r.ok) { if (page === 1) return { ok: false, noToken: !!r.noToken, error: r.noToken ? '还没有内源登录口令' : String(r.reason || (r.unauth ? '内源登录口令被拒' : '读版本列表失败')) }; break; }
+      const records = Array.isArray(r.data && r.data.records) ? r.data.records : [];
+      hits = records.filter(isHit);
+      if (records.length < 100) break;
+    }
+    if (!hits.length) return { ok: false, error: '内源上没有收件地址版本' };
+    hits.sort((a, b) => (Date.parse(b.releaseTime || '') || 0) - (Date.parse(a.releaseTime || '') || 0));
+    for (const rec of hits.slice(0, 3)) {
+      if (signal && signal.aborted) return { ok: false, error: '已取消' };
+      const d = await cred.fetchJson(fetch, `${apiUrl}by_id?id=${encodeURIComponent(rec.id)}`, opt);
+      if (!d.ok) continue;
+      const pkg = (Array.isArray(d.data && d.data.binaryPackages) ? d.data.binaryPackages : [])
+        .find(p => p && String(p.originalFileName || '').toLowerCase() === RECEIVER_FILE && safeFile(p.url));
+      if (!pkg) continue;
+      const url = safeFile(pkg.url);
+      let got = await getFile(url, '', signal);
+      if (got.unauth) {
+        const authUrl = safeAuthFile(url);
+        if (!authUrl) got = { ok: false, reason: '附件要求登录，但地址不在内源站点同源下，不带口令' };
+        else {
+          const token = await cred.getToken({ reason: 'receiver', interactive });
+          got = token ? await getFile(authUrl, token, signal) : { ok: false, noToken: true, reason: '附件要求登录、没有口令' };
+        }
+      }
+      if (got.ok) return { ok: true, json: got.json };
+      if (got.noToken) return { ok: false, noToken: true, error: got.reason };
+    }
+    return { ok: false, error: '读不到收件配置附件' };
+  }
+
+  return async ({ interactive = false, signal = null } = {}) => {
+    if (!loginBoardEnabled(env)) return { ok: false, error: '未启用借登录读取内源' };
+    if (!cred || typeof cred.fetchJson !== 'function') return { ok: false, error: '没有内源凭证' };
+    if (!apiUrl || !projectId) return { ok: false, error: '缺少内源配置' };
+    if (signal && signal.aborted) return { ok: false, error: '已取消' };
+    if (now() < cooldownUntil && !interactive) return { ok: false, error: '借登录读收件配置冷却中' };
+    if (inFlight) return inFlight;
+    inFlight = run({ interactive, signal }).then(res => {
+      if (!res.ok && !(signal && signal.aborted)) { cooldownUntil = now() + FAIL_COOLDOWN_MS; logger.info?.('[receiver-login] 借登录没读到收件配置：', res.error); }
+      return res;
+    }, e => { cooldownUntil = now() + FAIL_COOLDOWN_MS; return { ok: false, error: e && e.message ? e.message : String(e) }; }).finally(() => { inFlight = null; });
+    return inFlight;
+  };
+}
+
+module.exports = { createOpenxBoardReader, createOpenxReceiverReader, buildBoardReadScript, loginBoardEnabled, BUDGET_MS, FAIL_COOLDOWN_MS };

@@ -18,6 +18,9 @@ const BOARD_TTL_MS = 10 * 60 * 1000;
 // 磁盘上的旧榜单超过 2 小时就标 stale（在线数可能已经不准）。
 const STALE_MS = 2 * 60 * 60 * 1000;
 const MAX_REPLY_BYTES = 64 * 1024;
+// 2026-11-29 真机联调：本次运行里刚判定过「连不到收件机、黑板读到了」，10 分钟内社区页刷新直接读黑板，不再白等收件机 3 秒；
+// 每小时的心跳照样先试收件机（换回办公网就自动恢复直连）。
+const ISOLATED_SKIP_MS = 10 * 60 * 1000;
 
 const STATE_TEXT = {
   outside: '仅在公司内网可用',
@@ -27,6 +30,10 @@ const STATE_TEXT = {
   // 2026-11-28 绿区实测：收件机在黄区，绿区电脑任何端口都连不过去（ping、445、18767 全不通，机器名也解析不了）。
   isolated: '本机所在网络连不到社区收件机（与办公网隔离，例如绿区），社区数据暂不可用，其他功能不受影响',
   boardReadOnly: '已从公司内源同步全员榜单（只读，当前所在网络暂无法上报你的统计）',
+  // 第二阶段：下发了心跳机器人、且本机已经成功上报过一次。
+  boardUplink: '已从公司内源同步全员榜单，你的匿名统计将定时汇总',
+  // 前序审查 P2：没有收件地址、内源连得上、黑板也没读到（多半是没登录内源），不再误报成「仅在公司内网可用」。
+  openxNoBoard: '已连上公司内源但暂未读到榜单，请先在 Edge 登录公司内源后刷新',
 };
 
 function createCommunityClient({
@@ -41,6 +48,9 @@ function createCommunityClient({
   onSummary = () => {},
   // 只给隔离测试实例用：首次心跳与之后的间隔改成固定毫秒数（正式运行不传）。
   firstDelayMs = 0, periodMs = 0,
+  // 可选（第二阶段）：绿区心跳上行器（core/community/webhook-uplink.js）。连不到收件机、内源通畅且下发了机器人地址时才用。
+  webhookUplink = null,
+  isolatedSkipMs = ISOLATED_SKIP_MS,
 } = {}) {
   let timer = null, running = false, paused = false, inFlight = null;
   // 关开关、收到刹车时 +1：在途的心跳醒来发现代数变了就不再发（审查 P2：地址解析期间关开关仍会发一次）。
@@ -49,6 +59,10 @@ function createCommunityClient({
   let cached = null;          // { at, board } 最近一次拿到的榜单
   let diskLoaded = false;
   let last = { state: '', note: '', at: 0 };
+  let isolatedAt = 0;          // 本次运行里最近一次「连不到收件机、但黑板读到了」的时刻
+  let hooksKnown = false;      // 最近一次取地址时是否下发了心跳机器人
+  const uplinked = () => !!(webhookUplink && hooksKnown && typeof webhookUplink.hasSent === 'function' && webhookUplink.hasSent());
+  const readOnlyNote = () => (uplinked() ? STATE_TEXT.boardUplink : STATE_TEXT.boardReadOnly);
 
   function loadDisk() {
     if (diskLoaded || !cacheFile) return;
@@ -77,12 +91,15 @@ function createCommunityClient({
   async function addressInfo() {
     try {
       const a = receiverAddress ? await receiverAddress.resolve() : null;
+      const pulseWebhooks = a && Array.isArray(a.pulseWebhooks) ? a.pulseWebhooks : [];
+      hooksKnown = pulseWebhooks.length > 0;
       return {
         urls: a && Array.isArray(a.urls) ? a.urls : [],
         boardReleaseId: Number(a && a.boardReleaseId) || 0,
         openxReachable: !!(a && a.openxReachable),
+        pulseWebhooks,
       };
-    } catch { return { urls: [], boardReleaseId: 0, openxReachable: false }; }
+    } catch { return { urls: [], boardReleaseId: 0, openxReachable: false, pulseWebhooks: [] }; }
   }
 
   async function request(url, init) {
@@ -129,14 +146,22 @@ function createCommunityClient({
     try {
       const r = await readBlackboard({ boardReleaseId, signal: ctl.signal, ...opts });
       if (!r || !r.ok || !r.board || ctl.signal.aborted || !stillWanted(my)) return null;
+      // 收件机「暂停收集」时黑板带 pause:true（2026-11-29）：与心跳回复里的 pause 一样当远程刹车——本次运行内停发、中止在途上行。
+      if (r.board.pause === true) { brake(); return null; }
       remember(r.board, { at: Number(r.board.at) > 0 ? Number(r.board.at) : now(), readOnly: true });
       return r.board;
     } catch { return null; }
     finally { controllers.delete(ctl); }
   }
   // 远程刹车：心跳回复和榜单回复里的 pause:true 一样处理——本次运行内停发、清掉定时器并中止在途请求（审查 P1/P2）。
+  // 绿区心跳上行：只在判定隔离、内源通畅、下发了机器人时尝试；节流、退避都在上行器里，这里只管开关与刹车。不抛错。
+  async function uplink(my, payload, hooks) {
+    if (!webhookUplink || !hooks.length || !stillWanted(my)) return null;
+    try { return await webhookUplink.maybeSend(payload, hooks); } catch (e) { return { sent: false, reason: (e && e.message) || 'error' }; }
+  }
   function brake() {
     paused = true; epoch++;
+    try { webhookUplink?.abort(); } catch { /* 上行器没准备好 */ }
     if (timer) { timers.clearTimeout(timer); timer = null; }
     for (const ctl of controllers) ctl.abort();
     setLast('paused');
@@ -158,17 +183,22 @@ function createCommunityClient({
       setLast('ok');
       return { sent: true, state: 'ok', local: true };
     }
-    const { urls, boardReleaseId, openxReachable } = await addressInfo();
+    const { urls, boardReleaseId, openxReachable, pulseWebhooks } = await addressInfo();
     // 等地址期间用户关了开关或收到了刹车：不发。
     if (!stillWanted(my)) return { sent: false, state: isEnabled() ? 'paused' : 'disabled' };
     if (!urls.length) {
       if (openxReachable) {
         const bb = await tryBlackboard(my, boardReleaseId);
+        const up = await uplink(my, payload, pulseWebhooks);
         if (!stillWanted(my)) return { sent: false, state: isEnabled() ? 'paused' : 'disabled' };
+        const upInfo = up ? { uplink: up } : {};
         if (bb) {
-          setLast('ok', STATE_TEXT.boardReadOnly);
-          return { sent: false, state: 'ok', isolated: true, boardReadOnly: true };
+          setLast('ok', readOnlyNote());
+          return { sent: false, state: 'ok', isolated: true, boardReadOnly: true, ...upInfo };
         }
+        // 内源连得上就不是「公司外」：有旧榜单说隔离、没有就给登录引导（审查 P2-4）。
+        setLast('offline', cached ? STATE_TEXT.isolated : STATE_TEXT.openxNoBoard);
+        return { sent: false, state: 'offline', isolated: true, ...(cached ? {} : { openxNoBoard: true }), ...upInfo };
       }
       setLast('outside');
       return { sent: false, state: 'outside' };
@@ -177,14 +207,19 @@ function createCommunityClient({
     if (!stillWanted(my)) return { sent: false, state: isEnabled() ? 'paused' : 'disabled' };
     if (!r.ok) {
       const bb = r.isolated ? await tryBlackboard(my, boardReleaseId) : null;
+      // 连不到收件机（隔离）且内源通畅：经群机器人上报匿名心跳（不到节流窗口直接跳过）。
+      const up = r.isolated && openxReachable ? await uplink(my, payload, pulseWebhooks) : null;
       if (!stillWanted(my)) return { sent: false, state: isEnabled() ? 'paused' : 'disabled' };
+      const upInfo = up ? { uplink: up } : {};
       if (bb) {
-        setLast('ok', STATE_TEXT.boardReadOnly);
-        return { sent: false, state: 'ok', isolated: true, boardReadOnly: true };
+        isolatedAt = now();
+        setLast('ok', readOnlyNote());
+        return { sent: false, state: 'ok', isolated: true, boardReadOnly: true, ...upInfo };
       }
       setLast('offline', r.isolated ? STATE_TEXT.isolated : r.error);
-      return { sent: false, state: 'offline', ...(r.isolated ? { isolated: true } : {}) };
+      return { sent: false, state: 'offline', ...(r.isolated ? { isolated: true } : {}), ...upInfo };
     }
+    isolatedAt = 0;
     if (r.json.pause === true) { brake(); return { sent: true, state: 'paused' }; }
     remember(r.json.board, { readOnly: false });
     setLast('ok');
@@ -212,6 +247,7 @@ function createCommunityClient({
     running = false; epoch++;
     if (timer) { timers.clearTimeout(timer); timer = null; }
     for (const ctl of controllers) ctl.abort();
+    try { webhookUplink?.abort(); } catch { /* 上行器没准备好 */ }
   }
   // 用户关开关：立即停发并中止在途请求；重新打开后首次心跳仍随机等 2–6 分钟。
   function setEnabled(on) { if (on) { start(); summary(paused ? 'paused' : cached ? 'ok' : (last.state || 'offline')); } else { stop(); setLast('disabled'); } }
@@ -221,7 +257,7 @@ function createCommunityClient({
   const fromCache = extra => ({
     ...cached.board, state: 'ok', isHost: false, at: cached.at,
     ...(now() - cached.at > STALE_MS ? { stale: true } : {}),
-    ...(cached.readOnly ? { isolated: true, boardReadOnly: true, note: STATE_TEXT.boardReadOnly } : {}),
+    ...(cached.readOnly ? { isolated: true, boardReadOnly: true, note: readOnlyNote(), ...(uplinked() ? { uplinked: true } : {}) } : {}),
     ...extra,
   });
 
@@ -238,27 +274,39 @@ function createCommunityClient({
     const { urls, boardReleaseId, openxReachable } = await addressInfo();
     // 等地址期间关了开关或收到刹车：不发榜单请求（复审 P2）。
     if (!stillWanted(my)) return isEnabled() ? empty('paused') : empty('disabled');
+    const readOnlyView = () => fromCache({ isolated: true, boardReadOnly: true, note: readOnlyNote() });
     if (!urls.length) {
       if (openxReachable) {
         const bb = await tryBlackboard(my, boardReleaseId, boardOpts);
         if (!stillWanted(my)) return isEnabled() ? empty(paused ? 'paused' : 'offline') : empty('disabled');
         if (bb) {
           summary('ok');
-          return fromCache({ isolated: true, boardReadOnly: true, note: STATE_TEXT.boardReadOnly });
+          return readOnlyView();
         }
         if (cached) return fromCache({ stale: true, isolated: true, note: STATE_TEXT.isolated });
+        return { ...empty('offline'), openxNoBoard: true, note: STATE_TEXT.openxNoBoard };
       }
       return empty('outside');
+    }
+    // 10 分钟内刚判定过隔离且黑板读得到：先直接读黑板，读到就不再试收件机；读不到再照常试（网络可能变了）。
+    // 只对自动刷新生效：用户手动点「刷新」（force）照样先试一次收件机，切回办公网能立刻恢复直连（审查 P2-5）。
+    let triedBoard = false;
+    if (!force && isolatedAt && now() - isolatedAt < isolatedSkipMs && typeof readBlackboard === 'function') {
+      triedBoard = true;
+      const bb = await tryBlackboard(my, boardReleaseId, boardOpts);
+      if (!stillWanted(my)) return isEnabled() ? empty(paused ? 'paused' : 'offline') : empty('disabled');
+      if (bb) { summary('ok'); return readOnlyView(); }
     }
     const r = await requestAny(urls, BOARD_PATH + (iid ? `?iid=${encodeURIComponent(iid)}` : ''), { method: 'GET' }, my);
     if (r.ok && r.json.pause === true) { brake(); return empty('paused'); }
     if (my !== epoch) return isEnabled() ? empty(paused ? 'paused' : 'offline') : empty('disabled');
-    if (r.ok && r.json.boards) { remember(r.json, { readOnly: false }); summary('ok'); return fromCache(); }
-    const bb = r.isolated ? await tryBlackboard(my, boardReleaseId, boardOpts) : null;
+    if (r.ok && r.json.boards) { isolatedAt = 0; remember(r.json, { readOnly: false }); summary('ok'); return fromCache(); }
+    const bb = r.isolated && !triedBoard ? await tryBlackboard(my, boardReleaseId, boardOpts) : null;
     if (!stillWanted(my)) return isEnabled() ? empty(paused ? 'paused' : 'offline') : empty('disabled');
     if (bb) {
+      isolatedAt = now();
       summary('ok');
-      return fromCache({ isolated: true, boardReadOnly: true, note: STATE_TEXT.boardReadOnly });
+      return readOnlyView();
     }
     // 取不到：有旧榜单就给旧的并在灰字里说明，没有就给 offline。
     if (r.isolated) return cached ? fromCache({ stale: true, isolated: true, note: STATE_TEXT.isolated }) : { ...empty('offline'), isolated: true, note: STATE_TEXT.isolated };
@@ -279,4 +327,4 @@ function createCommunityClient({
   return { start, stop, pulse, getBoard, getOnline, setEnabled, status: () => ({ ...last, paused, running }), _inFlight: () => inFlight };
 }
 
-module.exports = { createCommunityClient, PULSE_PATH, BOARD_PATH, REQUEST_TIMEOUT_MS, PERIOD_MS, JITTER_MS, FIRST_MIN_MS, FIRST_SPAN_MS, BOARD_TTL_MS, STALE_MS, STATE_TEXT };
+module.exports = { createCommunityClient, PULSE_PATH, BOARD_PATH, REQUEST_TIMEOUT_MS, PERIOD_MS, JITTER_MS, FIRST_MIN_MS, FIRST_SPAN_MS, BOARD_TTL_MS, STALE_MS, ISOLATED_SKIP_MS, STATE_TEXT };

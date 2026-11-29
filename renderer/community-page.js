@@ -31,6 +31,8 @@ const LINE = {
   error: '暂时取不到社区数据，稍后再看',
   isolated: '本机网络连不到社区收件机，显示的是上次取到的数据，每小时自动再试',
   boardReadOnly: '已从公司内源同步全员榜单（只读，当前所在网络暂无法上报你的统计）',
+  boardUplink: '已从公司内源同步全员榜单，你的匿名统计将定时汇总',
+  openxNoBoard: '已连上公司内源但暂未读到榜单，请先在 Edge 登录公司内源后刷新',
 };
 
 // 心跳里的桌宠是短名（shiba），图片按完整编号存（07-shiba）。
@@ -74,7 +76,7 @@ function viewModel(data, board = 'level') {
   const boardReadOnly = !!d.boardReadOnly;
   const line = d.stale
     ? ((d.isolated ? LINE.isolated : (d.note || LINE[state])) || '')
-    : (boardReadOnly ? LINE.boardReadOnly : d.isolated ? (showData ? LINE.isolated : '') : LINE[state]) || '';
+    : (boardReadOnly ? (d.uplinked ? LINE.boardUplink : LINE.boardReadOnly) : d.openxNoBoard ? LINE.openxNoBoard : d.isolated ? (showData ? LINE.isolated : '') : LINE[state]) || '';
   return {
     state, showData, isHost: !!d.isHost, hasBoards, board: cur.id, hint: cur.hint, total, minK: Number(d.minK) || 5,
     line,

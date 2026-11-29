@@ -20,6 +20,13 @@ const MAX_URLS = 4;
 // 版本列表按发布时间倒序分页；每版 Hub 都会新增 2 个以上版本，收件地址那一版迟早掉出第一页。最多翻 5 页（500 个版本）。
 const PAGE_SIZE = 100;
 const MAX_PAGES = 5;
+// 2026-11-29（第一阶段真机联调）：绿区匿名读内源全部回 401，收件配置永远刷新不了。这时借本人内源登录读一次（readViaLogin，主进程注入）：
+// 只在内源连得上、但匿名被要求登录时才用；本地缓存 12 小时内刷新过就不借；借过一次（不论成败）1 小时内不再借——不频繁开 Edge。
+// 借登录在后台进行、不等它：这一轮照旧用缓存，读到后更新缓存与记忆，下一轮就用上新配置（不拖慢心跳与社区页；黄区匿名能读，根本不触发）。
+const LOGIN_FRESH_MS = 12 * 60 * 60 * 1000;
+const LOGIN_COOLDOWN_MS = 60 * 60 * 1000;
+const LOGIN_NO_TOKEN_MAX_MS = 24 * 60 * 60 * 1000;
+const AUTH_REASON_RE = /要求登录|未登录|登陆|HTTP 40[13]|\b40[13]\b/;
 
 function openxConfig() { try { return require('./app-update/openx-config'); } catch { return null; } }
 
@@ -50,15 +57,25 @@ function cleanBoardReleaseId(value) {
   const n = Number(value);
   return Number.isSafeInteger(n) && n > 0 && n <= 1e9 ? n : 0;
 }
+// 绿区心跳上行用的群机器人地址（第二阶段）：严格白名单，见 community/pulse-envelope.js；没配置就是 []，上行整段不动。
+function cleanPulseWebhooks(list) { try { return require('./community/pulse-envelope').cleanPulseWebhooks(list); } catch { return []; } }
+// 收件配置 feedback-receiver.json 的内容 → 清洗后的结果；没有可用收件地址返回 null。
+function parseReceiverJson(parsed, defaultBoardId = 0) {
+  const urls = cleanUrls(parsed && parsed.urls);
+  if (!urls.length) return null;
+  return { urls, boardReleaseId: cleanBoardReleaseId(parsed && parsed.boardReleaseId) || defaultBoardId, pulseWebhooks: cleanPulseWebhooks(parsed && parsed.pulseWebhooks) };
+}
 
 function readCache(dataDir) {
   try {
     const raw = JSON.parse(fs.readFileSync(cacheFile(dataDir), 'utf8'));
-    return { urls: cleanUrls(raw.urls), boardReleaseId: cleanBoardReleaseId(raw.boardReleaseId), at: Number(raw.at) || 0 };
-  } catch { return { urls: [], boardReleaseId: 0, at: 0 }; }
+    return { urls: cleanUrls(raw.urls), boardReleaseId: cleanBoardReleaseId(raw.boardReleaseId), pulseWebhooks: cleanPulseWebhooks(raw.pulseWebhooks), at: Number(raw.at) || 0 };
+  } catch { return { urls: [], boardReleaseId: 0, pulseWebhooks: [], at: 0 }; }
 }
-function writeCache(dataDir, urls, at, boardReleaseId = 0) {
-  try { writeFileAtomic(fs, cacheFile(dataDir), JSON.stringify({ urls, ...(boardReleaseId ? { boardReleaseId } : {}), at }) + '\n'); } catch { /* 存不下就下次再查 */ }
+function writeCache(dataDir, urls, at, boardReleaseId = 0, pulseWebhooks = []) {
+  try {
+    writeFileAtomic(fs, cacheFile(dataDir), JSON.stringify({ urls, ...(boardReleaseId ? { boardReleaseId } : {}), ...(pulseWebhooks.length ? { pulseWebhooks } : {}), at }) + '\n');
+  } catch { /* 存不下就下次再查 */ }
 }
 
 // 失败要说得出是哪一种：超时、被代理拦成网页、HTTP 错误、网络错误（带错误码），设置页和反馈窗口直接显示。
@@ -73,14 +90,26 @@ async function getJson(fetchImpl, url, timeoutMs, maxBytes = 64 * 1024) {
       const code = e && e.cause && (e.cause.code || e.cause.message);
       throw new Error(`网络错误 ${code || (e && e.message) || ''}`.trim());
     }
+    // 2026-11-29（审查 Codex F10 + R55 回归）：
+    // - HTTP 401（除代理风险提示页外，不论 JSON/HTML/空正文）与 HTTP 403（非 HTML 正文）都标成结构化的「要求登录」（openxReachable=true）；
+    // - HTTP 403 返回 HTML（如公司外/代理拦截页 HIS Proxy Notification）仍按 HTTP 403 处理（openxReachable=false），避免外网误判成「在内网要登录」。
     if (res && (res.status === 401 || res.status === 403)) {
-      let t = ''; try { t = String(await res.text()); } catch {}
-      throw new Error(/^\s*[{\[]/.test(t) ? `内源要求登录（HTTP ${res.status}）` : `HTTP ${res.status}`);
+      let t = '';
+      try { t = await require('./community/read-limited').readLimitedText(res, 4096); } catch {}
+      const isHtml = /^\s*</.test(t);
+      const isProxyBlock = /Proxy\s+Notification|接受风险并访问/i.test(t);
+      if ((res.status === 401 && !isProxyBlock) || (res.status === 403 && !isHtml)) {
+        throw Object.assign(new Error(`内源要求登录（HTTP ${res.status}）`), { authRequired: true });
+      }
+      throw new Error(`HTTP ${res.status}`);
     }
     if (!res || !res.ok) throw new Error(`HTTP ${res && res.status}`);
     let text;
-    try { text = String(await res.text()); } catch (e) { throw new Error(ac.signal.aborted ? `${timeoutMs / 1000} 秒内没收完内容` : `读内容出错 ${e && e.message}`); }
-    if (text.length > maxBytes) throw new Error('内容过大');
+    try { text = await require('./community/read-limited').readLimitedText(res, maxBytes); }
+    catch (e) {
+      if (e && e.code === 'BODY_TOO_LARGE') throw new Error('内容过大');
+      throw new Error(ac.signal.aborted ? `${timeoutMs / 1000} 秒内没收完内容` : `读内容出错 ${e && e.message}`);
+    }
     if (/^\s*</.test(text)) throw new Error('收到的是网页而不是数据（可能被公司代理拦截）');
     return JSON.parse(text.trim());
   } finally { clearTimeout(timer); }
@@ -93,19 +122,24 @@ function safeFileUrl(u, site) {
   } catch { return ''; }
 }
 
-// 返回 { urls, from: 'openx' | 'cache' | 'none', openxReachable, reason }。
-function createReceiverAddress({ dataDir, fetchImpl, config = openxConfig(), now = Date.now, timeoutMs = TIMEOUT_MS, listTimeoutMs = LIST_TIMEOUT_MS } = {}) {
-  let memo = null, pending = null;
+// 返回 { urls, boardReleaseId, pulseWebhooks, from: 'openx' | 'cache' | 'none', openxReachable, reason }（借登录读到的另带 via: 'login'）。
+// readViaLogin（可选，主进程注入 main/openx-login-board.js createOpenxReceiverReader）：() => { ok, json } —— 借内源登录读回的
+// feedback-receiver.json（解析后的对象），这里照样清洗；它自己另有冷却与并发互斥。
+function createReceiverAddress({ dataDir, fetchImpl, config = openxConfig(), now = Date.now, timeoutMs = TIMEOUT_MS, listTimeoutMs = LIST_TIMEOUT_MS,
+  readViaLogin = null, loginFreshMs = LOGIN_FRESH_MS, loginCooldownMs = LOGIN_COOLDOWN_MS } = {}) {
+  let memo = null, pending = null, loginPending = null, loginNextAt = 0, noTokenStreak = 0;
 
   async function lookup() {
     const cache = readCache(dataDir);
     const defaultBoardId = cleanBoardReleaseId(config && config.boardReleaseId);
-    const fallback = (openxReachable, reason) => ({
+    const fallback = (openxReachable, reason, authRequired = false) => ({
       urls: cache.urls,
       boardReleaseId: cache.boardReleaseId || defaultBoardId,
+      pulseWebhooks: cache.pulseWebhooks,
       from: cache.urls.length ? 'cache' : 'none',
       openxReachable,
       reason,
+      ...(authRequired ? { authRequired: true } : {}),
     });
     if (!config || !config.api || !config.projectId || typeof fetchImpl !== 'function') return fallback(false, '没有内源配置');
     const norm = v => String(v || '').trim().toLowerCase();
@@ -148,8 +182,8 @@ function createReceiverAddress({ dataDir, fetchImpl, config = openxConfig(), now
           Math.max(timeoutMs, listTimeoutMs), 512 * 1024);
         // R55（2026-11-27）：列表接口要求登录（code 401/403）——如实说要求登录（附上索引为什么没读到）；索引读到了只是没有收件地址版本就不再翻页。
         if (list && /^(401|403)$/.test(String(list.code)) && page === 1) {
-          if (!indexId) throw new Error(`内源要求登录（接口返回 ${list.code}），也没有配置版本索引`);
-          if (indexError) throw new Error(`内源要求登录（接口返回 ${list.code}），版本索引也没读到：${indexError}`);
+          if (!indexId) throw Object.assign(new Error(`内源要求登录（接口返回 ${list.code}），也没有配置版本索引`), { authRequired: true });
+          if (indexError) throw Object.assign(new Error(`内源要求登录（接口返回 ${list.code}），版本索引也没读到：${indexError}`), { authRequired: true });
           break;   // 索引读到了但里面没有收件地址版本：按「还没有发布收件地址」处理
         }
         if (!list || String(list.code) !== '0' || !list.data || !Array.isArray(list.data.records)) throw new Error('版本列表格式不对');
@@ -157,7 +191,7 @@ function createReceiverAddress({ dataDir, fetchImpl, config = openxConfig(), now
       } catch (e) {
         // 第一页都取不到才算内源连不上；翻页中途出错按「没找到」处理。
         // 要求登录（R55）说明内源是连得上的（人在公司内），只是列表要登录。
-        if (page === 1) return /要求登录/.test(String(e && e.message)) ? fallback(true, e.message) : fallback(false, `内源连不上：${e.message}`);
+        if (page === 1) return e && e.authRequired ? fallback(true, e.message, true) : fallback(false, `内源连不上：${e.message}`);
         break;
       }
       hits = records.filter(isHit);
@@ -171,25 +205,48 @@ function createReceiverAddress({ dataDir, fetchImpl, config = openxConfig(), now
           : await ox.detailOf({ id: rec.id, version: rec.version }, { fetchImpl, api: config.api, timeoutMs, projectId: config.projectId, login: false });
         const pkg = pkgs.find(p => p && String(p.originalFileName || '').toLowerCase() === FILE && safeFileUrl(p.url, config.fileSite));
         if (!pkg) continue;
-        const parsed = await getJson(fetchImpl, safeFileUrl(pkg.url, config.fileSite), timeoutMs);
-        const urls = cleanUrls(parsed && parsed.urls);
-        const boardReleaseId = cleanBoardReleaseId(parsed && parsed.boardReleaseId) || defaultBoardId;
-        if (!urls.length) continue;
-        writeCache(dataDir, urls, now(), boardReleaseId);
-        return { urls, boardReleaseId, from: 'openx', openxReachable: true, reason: '' };
-      } catch (e) { return fallback(true, `读收件地址失败：${e.message}`); }
+        const got = parseReceiverJson(await getJson(fetchImpl, safeFileUrl(pkg.url, config.fileSite), timeoutMs), defaultBoardId);
+        if (!got) continue;
+        writeCache(dataDir, got.urls, now(), got.boardReleaseId, got.pulseWebhooks);
+        return { ...got, from: 'openx', openxReachable: true, reason: '' };
+      } catch (e) { return fallback(true, `读收件地址失败：${e.message}`, !!(e && (e.authRequired || require('./app-update/openx-source').isAuthError(e)))); }
     }
     return fallback(true, '内源上还没有发布收件地址');
+  }
+
+  // 匿名读被要求登录时，后台借一次登录（规则见文件头 LOGIN_* 的说明）。返回这次借登录的 promise（单测等它），不需要时返回 null。
+  function maybeLoginRefresh(value) {
+    if (typeof readViaLogin !== 'function' || loginPending || !value || value.from === 'openx' || !value.openxReachable) return null;
+    if (!value.authRequired && !AUTH_REASON_RE.test(String(value.reason || ''))) return null;
+    const t = now();
+    if (t < loginNextAt) return null;
+    const cache = readCache(dataDir);
+    if (cache.urls.length && cache.at && t - cache.at < loginFreshMs) return null;
+    loginNextAt = t + loginCooldownMs;
+    const defaultBoardId = cleanBoardReleaseId(config && config.boardReleaseId);
+    loginPending = Promise.resolve().then(() => readViaLogin({})).then(r => {
+      const got = r && r.ok ? parseReceiverJson(r.json, defaultBoardId) : null;
+      if (!got) {
+        if (r && r.noToken) { noTokenStreak += 1; loginNextAt = t + Math.min(LOGIN_NO_TOKEN_MAX_MS, loginCooldownMs * 2 ** Math.min(10, noTokenStreak - 1)); }
+        return { ok: false, reason: (r && r.error) || '借登录没读到收件配置' };
+      }
+      noTokenStreak = 0;
+      writeCache(dataDir, got.urls, now(), got.boardReleaseId, got.pulseWebhooks);
+      memo = { at: now(), value: { ...got, from: 'openx', via: 'login', openxReachable: true, reason: '' } };
+      return { ok: true };
+    }).catch(e => ({ ok: false, reason: e && e.message ? e.message : String(e) })).finally(() => { loginPending = null; });
+    return loginPending;
   }
 
   // 10 分钟内复用结果；同一时刻只查一次。force 用于补发前重新取地址。
   async function resolve({ force = false } = {}) {
     if (!force && memo && now() - memo.at < MEMO_MS) return memo.value;
-    if (!pending) pending = lookup().then(value => { memo = { at: now(), value }; return value; }).finally(() => { pending = null; });
+    if (!pending) pending = lookup().then(value => { memo = { at: now(), value }; maybeLoginRefresh(value); return value; }).finally(() => { pending = null; });
     return pending;
   }
 
-  return { resolve, readCache: () => readCache(dataDir) };
+  return { resolve, readCache: () => readCache(dataDir), _loginPending: () => loginPending };
 }
 
-module.exports = { TIMEOUT_MS, LIST_TIMEOUT_MS, PAGE_SIZE, MAX_PAGES, createReceiverAddress, cleanUrl, cleanUrls, allowedHost, readCache, cacheFile, RELEASE, FILE };
+module.exports = { TIMEOUT_MS, LIST_TIMEOUT_MS, PAGE_SIZE, MAX_PAGES, LOGIN_FRESH_MS, LOGIN_COOLDOWN_MS, createReceiverAddress, cleanUrl, cleanUrls,
+  cleanPulseWebhooks, parseReceiverJson, allowedHost, companyDomain, readCache, cacheFile, RELEASE, FILE };
