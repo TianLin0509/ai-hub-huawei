@@ -9,8 +9,14 @@ function createCommunityCrewMain({ dataDir, isEnabled, communityService, sendToR
   const profile = () => {
     let pet = '01-cat', petName = '';
     try { const p = JSON.parse(fs.readFileSync(path.join(dataDir, 'hub-pet.json'), 'utf8')); pet = String(p.role || pet); petName = String(p.petName || ''); } catch { /* 没设过桌宠 */ }
+    // 2026-11-30 RSI：团队是熟人之间用的，名字先用「个人」页的称呼或自动认出的真名（WeLink 中文名 → Git → 系统用户名），
+    // 排行榜的匿名昵称（如「团子·A3F9」）同事认不出、也没法「问问张三」，只在前两者都没有时才用。排行榜本身仍匿名。
     let nick = '';
-    try { const c = typeof communityService === 'function' ? communityService() : communityService; nick = (c && c.settings().nick) || ''; } catch { /* 社区未就绪 */ }
+    try {
+      const p = JSON.parse(fs.readFileSync(path.join(dataDir, 'profile', 'profile.json'), 'utf8'));
+      nick = String((p && (p.nickname || (p.identity && p.identity.name))) || '').trim().slice(0, 24);
+    } catch { /* 个人页还没建档 */ }
+    if (!nick) try { const c = typeof communityService === 'function' ? communityService() : communityService; nick = (c && c.settings().nick) || ''; } catch { /* 社区未就绪 */ }
     return { nick, pet, petName };
   };
   // 回信与草稿：用「设置 › 功能模型」里为本功能选的后端；没选过时用 CodeAgent（有就用），都没有就不调模型（来信只等本人回）。
@@ -36,7 +42,7 @@ function createCommunityCrewMain({ dataDir, isEnabled, communityService, sendToR
     selfStyle: () => selfDistill()?.forTarget?.('community') || null,
     selfGuard: async text => { const s = selfDistill(); return s ? s.guard(text, { where: 'crew-answer' }) : { ok: false, hit: 'unavailable' }; },
     emit: (type, data) => { try { sendToRenderer('community-crew:' + type, data); } catch { /* 窗口没开 */ } },
-    notify: n => { try { publishNotice({ id: n.id, kind: 'crew', title: n.title, text: n.text || '' }); } catch { /* 桌宠没开 */ } },
+    notify: n => { try { publishNotice({ id: n.id, kind: 'crew', title: n.title, text: n.text || '', sessionId: 'community-crew' }); } catch { /* 桌宠没开 */ } },
   });
   function registerIpc(ipcMain) {
     for (const [name, fn] of Object.entries(svc.handlers)) {

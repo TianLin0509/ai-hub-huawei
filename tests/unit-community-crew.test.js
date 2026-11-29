@@ -85,7 +85,7 @@ test('两台电脑：邀请入队、互相发现、广播、提问回信、分�
   assert.match(inv.message, /\\\\10\.1\.1\.1\\S_甲/);
   assert.match(inv.message, /[A-Z0-9]{4}-[A-Z0-9]{4}/);
   // 邀请码错了进不来
-  await assert.rejects(B.h.join({ text: inv.message.replace(/[A-Z0-9]{4}-[A-Z0-9]{4}/, 'ZZZZ-ZZZZ') }), /没找到这个邀请/);
+  await assert.rejects(B.h.join({ text: inv.message.replace(/[A-Z0-9]{4}-[A-Z0-9]{4}/, 'ZZZZ-ZZZZ') }), /连上了对方电脑，但没找到这个邀请/);
   B.advance(17000);
   const j = await B.h.join({ text: inv.message });
   assert.equal(j.name, '调度小组');
@@ -911,4 +911,26 @@ test('版本：成员页能看到自己和对方的 AI HUB 版本号', async () 
   assert.equal(ms.find(m => m.me).ver, ver);
   assert.equal(ms.find(m => !m.me).ver, ver);
   void B;
+});
+
+test('可达性（RSI 1130）：我读得到他、他读不到我时标 cant-read；他名单里没有我时标 unknown-me；恢复后提示消失', async () => {
+  const { A, B, crew, bCrew } = await pair();
+  const bId = B.svc._state().me.id, reach = () => A.svc.snapshot().crews[0].members.find(m => m.id === bId).reach;
+  await A.svc.pollOnce();
+  assert.equal(reach(), '', '没发过消息时不提示');
+  const aIp = '10.2.1.1';
+  await A.h.say({ crewId: crew.id, text: '今晚挂仿真' });
+  // 模拟 A 的防火墙挡住：B 读 A 的信箱一律失败（A 读 B 照常）。
+  const orig = B.shareTools.peerBoxDir;
+  B.shareTools.peerBoxDir = (ip, share) => (ip === aIp ? path.join(os.tmpdir(), 'no-such-host-blocked') : orig(ip, share));
+  await B.svc.pollOnce(); await B.svc.publishAll();
+  // 甲每分钟轮询一次（对方一直在线），4 分钟后仍没读到才报。
+  for (let k = 0; k < 4; k++) { A.advance(60000); B.advance(60000); await B.svc.publishAll(); await A.svc.pollOnce(); if (k < 2) assert.equal(reach(), '', '3 分钟宽限内不报'); }
+  assert.equal(reach(), 'cant-read', '发出 3 分钟后对方回执仍没到，提示他读不到我');
+  B.shareTools.peerBoxDir = orig;
+  B.advance(10 * 60000); // 跳过失败退避
+  await B.svc.pollOnce(); await B.svc.publishAll(); await A.svc.pollOnce();
+  assert.equal(reach(), '', '对方读到后提示消失');
+  bCrew.members.splice(0); await B.svc.publishAll(); await A.svc.pollOnce();
+  assert.equal(reach(), 'unknown-me', '对方名单里没有我（已认识超过 2 分钟）');
 });

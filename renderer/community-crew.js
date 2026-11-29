@@ -21,16 +21,36 @@ function deliveryPill(i) {
   if (!d || !d.total) return '';
   if (i.type === 'ask' && !i.answer) {
     const st = Object.hasOwn(STEP, d.step) ? STEP[d.step] : null;
-    return st ? `<span class="cc-pill ${st[0]}">${st[1]}</span>` : '<span class="cc-pill in">已发出，对方还没收到</span>';
+    return st ? `<span class="cc-pill ${st[0]}">${st[1]}</span>` : '<span class="cc-pill in" title="消息放在你自己电脑的信箱里，由对方来取：他读到之前请保持开机">已发出，尚无回执</span>';
   }
   if (i.type === 'ask') return '';
-  return d.read >= d.total ? `<span class="cc-pill done">${d.total > 1 ? '全部已收到' : '对方已收到'}</span>` : d.read ? `<span class="cc-pill in">已收到 ${d.read}/${d.total}</span>` : '<span class="cc-pill in">已发出，对方还没收到</span>';
+  return d.read >= d.total ? `<span class="cc-pill done">${d.total > 1 ? '全部已收到' : '对方已收到'}</span>` : d.read ? `<span class="cc-pill in">已收到 ${d.read}/${d.total}</span>` : '<span class="cc-pill in" title="消息放在你自己电脑的信箱里，由对方来取：他读到之前请保持开机">已发出，尚无回执</span>';
 }
 // 版本号：对比两段数字；对方比我旧时提示（回执、起草状态等新功能要对方也更新才看得到）。
 const verCmp = (a, b) => { const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number); for (let k = 0; k < Math.max(x.length, y.length); k++) { const d = (x[k] || 0) - (y[k] || 0); if (d) return d; } return 0; };
+// 2026-11-30 RSI：版本不一致时就地给出下一步——对方旧：一键在团队公告里提醒他更新（旧版也读得到公告）；对方新：我去检查更新。
+const nudgeBtn = m => ` <button class="cc-btn ghost" data-cc="nudge" data-id="${esc(m.id)}">提醒他更新</button>`;
 function verTag(m, mine) {
-  if (m.ver) return ` · <span data-i18n-skip>AI HUB v${esc(m.ver)}</span>${!m.me && mine && verCmp(m.ver, mine) < 0 ? ' <span class="cc-pill in">比你旧</span>' : ''}`;
-  return !m.me && m.seenAt ? ' · <span class="cc-pill in">旧版，看不到版本号</span>' : '';
+  if (m.me) return m.ver ? ` · <span data-i18n-skip>AI HUB v${esc(m.ver)}</span>` : '';
+  if (m.ver) {
+    const d = mine ? verCmp(m.ver, mine) : 0;
+    return ` · <span data-i18n-skip>AI HUB v${esc(m.ver)}</span>${d < 0 ? ' <span class="cc-pill in">比你旧</span>' + nudgeBtn(m)
+      : d > 0 ? ' <span class="cc-pill wait">比你新</span> <button class="cc-btn ghost" data-cc="selfupdate">我去更新</button>' : ''}`;
+  }
+  return m.seenAt ? ' · <span class="cc-pill in">旧版，看不到版本号</span>' + nudgeBtn(m) : '';
+}
+// 提醒更新的公告正文：带本机版本和免登录下载页（内源下载页的按钮要登录才下得了）。
+// 我读得到他、他读不到我时就地说清楚，并给一键下一步（2026-11-30 RSI）。
+function reachTip(m) {
+  if (m.me || !m.reach) return '';
+  if (m.reach === 'unknown-me') return '<div class="cc-err">他那边的名单里还没有你，你发的消息他看不到。请他打开社区页等半分钟；还不行就请他在「成员」里重新生成邀请发给你，你再加入一次。</div>';
+  return '<div class="cc-err">你几分钟前发的消息他一直没收到：多半是你这台电脑的防火墙挡住了文件共享（445），他读不到你的信箱。'
+    + ' <button class="cc-btn" data-cc="firewall">一键放行（需管理员确认）</button></div>';
+}
+function nudgeText(m, mine) {
+  let page = '';
+  try { page = require('../core/app-update/openx-config').downloadPage || ''; } catch { /* 公开版没有内源配置 */ }
+  return `@${m.nick} 你的 AI HUB 版本较旧（${m.ver ? 'v' + m.ver : '5.6.148 之前'}），团队里的回执、版本号等新功能你那边看不到。请点 AI HUB 的「检查更新」${page ? '；更新不了就打开 ' + page + ' 下载最新完整安装包' : ''}。${mine ? '（我这边是 v' + mine + '）' : ''}`;
 }
 const ago = (at, now = Date.now()) => { const s = Math.max(0, Math.round((now - at) / 1000)); if (s < 60) return `${s} 秒前`; if (s < 3600) return `${Math.round(s / 60)} 分钟前`; return `${Math.round(s / 3600)} 小时前`; };
 
@@ -241,7 +261,7 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {} }) {
     if (tab === 'mem') {
       B.innerHTML = `<div class="cc-sec" style="margin-top:0">成员与 IP</div>` + c.members.map(m => `<div class="cc-row"><div class="ic in"><img src="${esc(petSrc(m.pet).src)}" alt=""></div>
           <div class="grow"><div><b data-i18n-skip>${esc(m.nick)}</b>${m.me ? ' <span class="cc-pill done">我</span>' : ''}</div>
-          <div class="sm"><i class="cc-dot ${m.me ? m.status : m.online ? m.status : 'off'}"></i>${m.me ? ST[m.status] || '在线' : m.online ? ST[m.status] || '在线' : '不在线'}${!m.me && m.seenAt ? ` · <span>最近联系</span> <span>${ago(m.seenAt)}</span>` : ''}${verTag(m, (meM() || {}).ver)}${m.agent && m.agent.state === 'drafting' ? ' · <span class="cc-pill wait">agent 正在给你起草回信</span>' : m.agent && m.agent.state === 'busy' ? ' · <span class="cc-pill wait">agent 正在处理来信</span>' : ''}${m.error ? ` · <span class="cc-err">${esc(m.error)}</span>` : ''}</div>
+          <div class="sm"><i class="cc-dot ${m.me ? m.status : m.online ? m.status : 'off'}"></i>${m.me ? ST[m.status] || '在线' : m.online ? ST[m.status] || '在线' : '不在线'}${!m.me && m.seenAt ? ` · <span>最近联系</span> <span>${ago(m.seenAt)}</span>` : ''}${verTag(m, (meM() || {}).ver)}${m.agent && m.agent.state === 'drafting' ? ' · <span class="cc-pill wait">agent 正在给你起草回信</span>' : m.agent && m.agent.state === 'busy' ? ' · <span class="cc-pill wait">agent 正在处理来信</span>' : ''}${m.error ? ` · <span class="cc-err">${esc(m.error)}</span>` : ''}${reachTip(m)}</div>
           <div class="sm" data-i18n-skip>\\\\${esc(m.ip)}\\${esc(m.share)}</div></div>
           ${m.me ? `<select class="cc-in" data-cc-ip="me" style="width:118px">${[...new Set([snap.me.ip, ...(snap.me.ipCandidates || [])].filter(Boolean))].map(ip => `<option${ip === snap.me.ip ? ' selected' : ''}>${esc(ip)}</option>`).join('')}</select>`
             : `<input class="cc-in" data-cc-ip="${esc(m.id)}" value="${esc(m.ip)}" style="width:108px;font-family:Consolas,monospace"><button class="cc-btn" data-cc="test" data-id="${esc(m.id)}">测</button>`}</div>`).join('') +
@@ -422,6 +442,24 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {} }) {
     if (act === 'copy') { try { require('electron').clipboard.writeText(b.dataset.text || ''); toast('已复制'); } catch { toast('复制失败'); } return; }
     if (act === 'revoke') { const r = await invoke('share-revoke', { crewId: c.id, id: b.dataset.id }); toast(r && r.ok ? '已撤回，对方那边立刻取不到了' : (r && r.error) || '没撤回'); reload(); return; }
     if (act === 'fetch') { b.disabled = true; b.textContent = '取回中…'; const r = await invoke('share-fetch', { crewId: c.id, id: b.dataset.id }); toast(r && r.ok ? '已取回' : (r && r.error) || '没取回'); reload(); return; }
+    if (act === 'firewall') {
+      b.disabled = true; b.textContent = '请在 Windows 弹窗里确认…';
+      const r = await invoke('open-firewall');
+      b.disabled = false; b.textContent = '一键放行（需管理员确认）';
+      toast(r && r.ok !== false ? '已放行，对方下一轮（约半分钟）就能读到你' : (r && r.error) || '没放行成功'); reload(); return;
+    }
+    if (act === 'nudge') {
+      const m = member(b.dataset.id); if (!m) return;
+      const key = 'cc-nudge:' + c.id + ':' + m.id, last = Number(localStorage.getItem(key)) || 0;
+      if (Date.now() - last < 12 * 3600000) return toast('12 小时内已经提醒过他了');
+      b.disabled = true;
+      const r = await invoke('say', { crewId: c.id, text: nudgeText(m, (meM() || {}).ver) });
+      b.disabled = false;
+      if (!r || r.ok === false) return toast((r && r.error) || '没发出去');
+      localStorage.setItem(key, String(Date.now()));
+      toast('已在团队公告里提醒他更新，他打开社区就能看到'); reload(); return;
+    }
+    if (act === 'selfupdate') { try { window.__appUpdate?.open?.(); await ipcRenderer.invoke('app-update:check'); } catch { toast('没能打开检查更新'); } return; }
     if (act === 'openpath') { const r = await invoke('open-path', { path: b.dataset.path }); if (r && r.ok === false) toast(r.error); return; }
     if (act === 'test') { b.disabled = true; const r = await invoke('test-member', { crewId: c.id, memberId: b.dataset.id }); b.disabled = false; toast(r && r.ok ? `✓ 连通 · ${r.ms} ms` : `✗ ${(r && r.error) || '连不上'}`); reload(); return; }
     if (act === 'invite') {

@@ -82,14 +82,38 @@ function defaultNewPath() {
   return `C:\\${NEW_SHARE_NAME}`;
 }
 
+// 2026-11-30 RSI：共享建好了、同事仍读不到，最常见是本机防火墙没放行「文件和打印机共享」（445）。
+// 按规则组的资源编号开（不依赖系统语言），再确保 Server 服务在跑；公司策略不许改时静默跳过，不让建共享失败。
+// 只开 SMB-In（445）这一条，且只开「域」和只含「专用」的，不对公共网络（连外面 Wi-Fi 时）开放；规则名 FPS-SMB-In-TCP 不随系统语言变。
+const FW_RULES = "Get-NetFirewallRule -Group '@FirewallAPI.dll,-28502' -Direction Inbound | Where-Object { $pf = [string]$_.Profile; $_.Name -like 'FPS-SMB-In*' -and ($pf -match 'Domain' -or $pf -eq 'Private') -and $pf -notmatch 'Public' }";
+const FIREWALL_PS = `try { ${FW_RULES} | Enable-NetFirewallRule -ErrorAction Stop | Out-Null } catch {}; try { Set-Service LanmanServer -StartupType Automatic -ErrorAction Stop; Start-Service LanmanServer -ErrorAction Stop } catch {}`;
+// 单独放行：不吞错误，放行后再查一遍规则确实开了、Server 服务在跑，否则退出码非 0。
+const FIREWALL_STRICT_PS = `$ErrorActionPreference='Stop'; try { ${FW_RULES} | Enable-NetFirewallRule; Set-Service LanmanServer -StartupType Automatic; Start-Service LanmanServer } catch { exit 3 }; `
+  + `$on = @(${FW_RULES} | Where-Object { [string]$_.Enabled -eq 'True' }); if (-not $on.Count) { exit 2 }; if ((Get-Service LanmanServer).Status -ne 'Running') { exit 4 }; exit 0`;
+// 只放行防火墙（已有共享、同事读不到时用）：同样经一次管理员确认。
+async function openFirewall({ timeoutMs = 120000, spawnImpl } = {}) {
+  const encoded = Buffer.from(FIREWALL_STRICT_PS, 'utf16le').toString('base64');
+  const outer = `$r = Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList '-NoProfile','-NonInteractive','-EncodedCommand','${encoded}'; $r.ExitCode`;
+  let code;
+  try { code = await powershell(outer, { timeoutMs, spawnImpl }); }
+  catch (e) {
+    if (/cancel|取消|拒绝|denied/i.test(e.message)) throw new Error('没有完成管理员确认，防火墙没有改');
+    throw e;
+  }
+  if (String(code).trim() !== '0') throw new Error('没能放行（可能没有管理员权限，或公司策略不允许改防火墙）：请找 IT 开通本机「文件和打印机共享」（TCP 445）入站');
+  return { ok: true };
+}
+
 // 一键新建：外层 PowerShell 隐藏运行，里面用 RunAs 拉起一个要管理员确认的 PowerShell 完成建目录、授权、建共享。
 async function createShare({ dir = defaultNewPath(), name = NEW_SHARE_NAME, timeoutMs = 120000, spawnImpl } = {}) {
   const q = s => "'" + String(s).replace(/'/g, "''") + "'";
+  // 建目录、授权、建共享任一步失败都要报非 0；防火墙放行是尽力而为，放在 try 之后，不冲掉前面的结果（审查 1130）。
   const inner = [
-    `$p=${q(dir)}; New-Item -ItemType Directory -Force -Path $p | Out-Null`,
+    `$ErrorActionPreference='Stop'; try { $p=${q(dir)}; New-Item -ItemType Directory -Force -Path $p | Out-Null`,
     `$readers=([System.Security.Principal.SecurityIdentifier]'${READER_SID}').Translate([System.Security.Principal.NTAccount]).Value`,
-    `icacls $p /grant '*${READER_SID}:(OI)(CI)RX' | Out-Null`,
-    `if (-not (Get-SmbShare -Name ${q(name)} -ErrorAction SilentlyContinue)) { New-SmbShare -Name ${q(name)} -Path $p -ReadAccess $readers | Out-Null }`,
+    `icacls $p /grant '*${READER_SID}:(OI)(CI)RX' | Out-Null; if ($LASTEXITCODE -ne 0) { exit 5 }`,
+    `if (-not (Get-SmbShare -Name ${q(name)} -ErrorAction SilentlyContinue)) { New-SmbShare -Name ${q(name)} -Path $p -ReadAccess $readers | Out-Null } } catch { exit 1 }`,
+    `$ErrorActionPreference='Continue'; ${FIREWALL_PS}; exit 0`,
   ].join('; ');
   const encoded = Buffer.from(inner, 'utf16le').toString('base64');
   const outer = `$r = Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList '-NoProfile','-NonInteractive','-EncodedCommand','${encoded}'; $r.ExitCode`;
@@ -140,4 +164,4 @@ async function inboundSmbPeers(opts = {}) {
 const boxDir = share => path.join(share.path, BOX_DIR);
 const peerBoxDir = (ip, shareName) => `\\\\${ip}\\${shareName}\\${BOX_DIR}`;
 
-module.exports = { READER_SID, shareAccess, shareScope, BOX_DIR, NEW_SHARE_NAME, powershell, listShares, usable, pickShare, createShare, defaultNewPath, boxDir, peerBoxDir, probeSmb, inboundSmbPeers, parseInboundSmb };
+module.exports = { openFirewall, READER_SID, shareAccess, shareScope, BOX_DIR, NEW_SHARE_NAME, powershell, listShares, usable, pickShare, createShare, defaultNewPath, boxDir, peerBoxDir, probeSmb, inboundSmbPeers, parseInboundSmb };

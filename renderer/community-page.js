@@ -246,7 +246,9 @@ function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels =
       const getCrew = () => {
         const s = crew.snapshot();
         const m = s && s.crews[0] ? s.crews[0].members.find(x => x.me) : null;
-        return { me: s ? s.me : null, nick: (m && m.nick) || '', pet: (myPet && myPet.role) || (m && m.pet) || '' };
+        // 广场是匿名的：团队里用的是真名（2026-11-30），这里不传，广场只用排行榜昵称或「我」（审查 1130）。
+        void m;
+        return { me: s ? s.me : null, nick: '', pet: (myPet && myPet.role) || (m && m.pet) || '' };
       };
       square = createSquare({ host: shell, ipcRenderer, toast, getBoard: () => data, getCrew, reloadCrew: () => crew.load(),
         goCrew: mode => { setSub('crew', mode); } });
@@ -389,6 +391,8 @@ function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels =
   document.addEventListener('click', e => { if (page && !page.hidden && e.target.closest('#scene-rail button:not(#btn-community):not(#btn-theme):not(#btn-options)')) close(); });
   // 主进程每次心跳回包后推一份摘要；启动时只读缓存（cachedOnly），不发网络请求。
   ipcRenderer.on?.('community:summary', (_e, s) => paintSummary(s));
+  // 点团队来信的桌面小卡：打开社区并切到「我的团队」（2026-11-30 RSI）。
+  ipcRenderer.on?.('desktop-notification:open-session', (_e, p) => { if (p && p.sessionId === 'community-crew') { sub = 'crew'; void open(); } });
   void Promise.resolve().then(() => invoke('get-board', { cachedOnly: true })).then(r => { if (r && r.state) paintSummary({ state: r.state, online: r.online, at: r.at }); }).catch(() => {});
   return { open, close, isOpen: () => !!page && !page.hidden, _summary: () => summary };
 }
