@@ -10,6 +10,10 @@ else {
   const result = { ok: mode !== 'failed', apiVersion: mode === 'old' ? 0 : 1, doctorVersion: '9.9.fixture', requestId: mode === 'wrong-id' ? 'other' : request.requestId, action,
     available: true, indexed_pages: 2, file_status_counts: [{ status: 'ok', files: 1 }], documents: [], warnings: [], scope: { index_id: 'fixture' }, ocr: { installed: true } };
   if (mode === 'failed') { result.code = 'OCR_UNAVAILABLE'; result.error = { code: result.code, message: '请安装 OCR 组件' }; process.exitCode = 3; }
+  // Doctor v2.0.7 hub_cli.py 原样：SQLite 12 秒读预算用完 → sqlite3.OperationalError("interrupted") → INDEX_READ_FAILED、退出码 3
+  if (mode === 'sqlite-interrupted') { result.ok = false; result.code = 'INDEX_READ_FAILED'; result.error = { code: result.code, message: 'interrupted' }; result.retryable = true; result.elapsedMs = 12004; process.exitCode = 3; }
+  // 任意失败原文（复审 #622：英文异常里带路径和文稿名）
+  if (mode === 'raw-error') { result.ok = false; result.code = request.rawCode; result.error = { code: request.rawCode, message: request.rawMessage }; process.exitCode = 3; }
   if (mode === 'search-plan' && action === 'search') {
     const queries = request.plan?.queries;
     const termCount = query => {

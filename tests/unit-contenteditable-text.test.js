@@ -60,7 +60,23 @@ test('block-only content: <div>a</div><div>b</div>', () => {
 test('empty and null inputs', () => {
   assert.equal(contenteditableText(null), '');
   assert.equal(contenteditableText(box()), '');
-  assert.equal(contenteditableText(box(br())), '\n');
+  // 空输入框里 Chromium 留的那个 <br> 只是占位。
+  assert.equal(contenteditableText(box(br())), '');
+});
+
+// 复审 P2-①：最后一个空段落里的占位 <br> 不算换行（草稿、展开编辑、恢复拼接都会读到）。
+test('trailing empty paragraph counts as one line end, not two', () => {
+  assert.equal(contenteditableText(box(t('a'), el('DIV', br()))), 'a\n');
+  assert.equal(contenteditableText(box(el('DIV', t('a')), el('DIV', br()))), 'a\n');
+  assert.equal(contenteditableText(box(el('DIV', t('a'), br()))), 'a', '块里文字后面的占位 <br>');
+  assert.equal(contenteditableText(box(t('a'), br(), br())), 'a\n', '行尾 Shift+Enter 后 Chromium 补的占位 <br>');
+});
+
+// 复审 P2-②：块结束后接着的行内文字另起一行。
+test('inline text right after a block starts a new line', () => {
+  assert.equal(contenteditableText(box(el('DIV', t('a')), t('b'))), 'a\nb');
+  assert.equal(contenteditableText(box(el('DIV', t('a')), el('SPAN', t('b')))), 'a\nb');
+  assert.equal(contenteditableText(box(el('DIV', el('DIV', t('a'))), t('b'))), 'a\nb', '嵌套块');
 });
 
 test('session composer reads through the new serializer, not innerText', () => {
@@ -102,4 +118,48 @@ test('group composer and composer helpers no longer read the input box via inner
   for (const name of ['group-composer-tools.js', 'composer-codeagent-input.js', 'prompt-polish.js']) {
     assert.doesNotMatch(read(name), /input\.innerText/, name);
   }
+});
+
+// 复审 P1（d548f9d7c）：读去掉了尾部占位，写回时得补回，否则「a\n」恢复后续写成「ab\n」。
+// 这里用最小 DOM 模拟写回，逐个核对「写回 → 读」不丢不多；续写那半段在真实 Chromium 里核过（Electron 隐藏窗口探针）。
+function fakeDocument() {
+  const append = (parent, child) => {
+    child.nextSibling = null;
+    if (!parent.firstChild) parent.firstChild = child; else { let n = parent.firstChild; while (n.nextSibling) n = n.nextSibling; n.nextSibling = child; }
+    return child;
+  };
+  const mk = tag => ({ nodeType: 1, tagName: tag, firstChild: null, dataset: {}, appendChild(child) { return append(this, child); },
+    set textContent(v) { this.firstChild = null; if (v) append(this, { nodeType: 3, nodeValue: String(v) }); } });
+  return { createTextNode: v => ({ nodeType: 3, nodeValue: String(v) }), createElement: mk, mk };
+}
+test('write back then read returns the same text, including trailing blank lines', () => {
+  const chips = require('../renderer/composer-paste-chips');
+  const doc = fakeDocument();
+  for (const v of ['a\n', 'a\n\n', 'a\n\nb', 'a', '\n', 'a\n\n\nretry', '第一段\n\n第二段\n']) {
+    const input = doc.mk('DIV');
+    chips.renderRawComposerText(input, v, { document: doc });
+    assert.equal(contenteditableText(input), v, JSON.stringify(v));
+    const last = (() => { let n = input.firstChild, l = null; while (n) { l = n; n = n.nextSibling; } return l; })();
+    assert.equal(!!last && String(last.tagName).toUpperCase() === 'BR', v.endsWith('\n'), '以换行结尾才补占位 <br>：' + JSON.stringify(v));
+  }
+});
+
+// 复审 P2（d548f9d7c）：@ 前缀在整框上按同一规则算光标，不把截下来的片段末尾 <br> 当占位。
+test('caret index for @ lookup is computed on the whole box', () => {
+  const { contenteditableTextAt } = require('../renderer/contenteditable-text');
+  const botText = t('@bot'), tail = t('tail');
+  const inner = el('DIV', botText, br(), tail);
+  const root = box(t('a'), el('DIV', br()), inner);
+  const query = (container, offset) => {
+    const r = contenteditableTextAt(root, container, offset);
+    const before = r.text.slice(0, r.caret), at = before.lastIndexOf('@');
+    const q = at < 0 ? null : before.slice(at + 1);
+    return q === null || /\s/.test(q) ? null : q;
+  };
+  assert.equal(contenteditableTextAt(root, tail, 0).text, 'a\n\n@bot\ntail');
+  assert.equal(query(tail, 0), null, '光标在 tail 前不能匹配上一行的 @bot');
+  assert.equal(query(botText, 2), 'b');
+  assert.equal(query(botText, 4), 'bot');
+  assert.equal(query(tail, 4), null);
+  assert.equal(contenteditableTextAt(root, root, 3).caret, 'a\n\n@bot\ntail'.length, '光标在整框末尾');
 });

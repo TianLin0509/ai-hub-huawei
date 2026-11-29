@@ -16,7 +16,7 @@ if (typeof document !== 'undefined') (function () {
   const { isSlotParticipatingThisTurn } = require('../core/meeting-room.js');
   const { extractVisibleCardText } = require('./visible-card-text.js');
   // 群聊输入框取文字统一走它，不用 innerText（粘贴多行后空行会翻倍，见 renderer/contenteditable-text.js）。
-  const { contenteditableText: _composerText } = require('./contenteditable-text.js');
+  const { contenteditableText: _composerText, contenteditableTextAt: _composerTextAt } = require('./contenteditable-text.js');
   const { unclaimedPendingUserMessages } = require('../core/groupchat-pending-claim.js');
   const { formatBeijingClock } = require('../core/beijing-time.js');
   const { buildSessionStatusSummary } = require('../core/session-status-summary.js');
@@ -7096,10 +7096,8 @@ if (typeof document !== 'undefined') (function () {
     if (!sel || sel.rangeCount === 0) return _composerText(el).length;
     const range = sel.getRangeAt(0);
     if (!el.contains(range.endContainer)) return _composerText(el).length;
-    const pre = range.cloneRange();
-    pre.selectNodeContents(el);
-    pre.setEnd(range.endContainer, range.endOffset);
-    return _composerText(pre.cloneContents()).length;
+    // 在整框上按同一套规则算光标下标，不对截下来的片段另算（片段末尾的 <br> 会被误当成占位，复审 P2）。
+    return _composerTextAt(el, range.endContainer, range.endOffset).caret;
   }
 
   function _placeCaretAtTextOffset(el, offset) {

@@ -169,6 +169,23 @@ test('旧 Doctor 在页头提示版本与升级，详细说明收起；升级后
   assert.deepEqual(calls, ['map-show']);
 });
 
+test('Doctor 状态读取失败（#619）：状态行里就地给「重试」，显示人话不显示英文原文；未安装时仍是安装按钮', () => {
+  const { context, nodes } = pptContext();
+  Object.assign(context, { ipcRenderer: {} }); context.sourceView.fill = async () => {};
+  context.renderStatus({ state: 'error', available: false, code: 'INDEX_READ_FAILED', error: 'PPT Doctor 状态读取被中断：索引较大或磁盘较忙，没在限定时间内读完，请重试', detail: 'INDEX_READ_FAILED：interrupted' });
+  const status = nodes.get('[data-ppt-status]');
+  assert.match(status.innerHTML, /<strong>PPT Doctor 状态读取被中断/);
+  assert.match(status.innerHTML, /data-ppt="refresh">重试</);
+  assert.doesNotMatch(status.innerHTML, /<strong>interrupted/);
+  // 错误卡与一键反馈只拿脱敏文字（#622）：界面上的提示可以带本机路径，交出去的标题和详情不带
+  const seen = []; context.window.HubErrorCard = { knownHtml: a => (seen.push(a), ''), assistHtml: a => (seen.push(a), '') };
+  context.renderStatus({ state: 'error', available: false, code: 'IO_ERROR', error: '无法读取 D:\\机密\\董事会.pptx', errorSafe: '无法读取 <路径>', detail: 'IO_ERROR：[Errno 13] Permission denied: <路径>' });
+  assert.equal(seen.length, 2);
+  for (const a of seen) { assert.equal(a.title, '无法读取 <路径>'); assert.equal(a.details, 'IO_ERROR：[Errno 13] Permission denied: <路径>'); }
+  context.renderStatus({ state: 'missing', available: false, error: '请安装 PPT Doctor 后使用' });
+  assert.doesNotMatch(status.innerHTML, /data-ppt="refresh">重试</); assert.match(status.innerHTML, /data-ppt="doctor-install"/);
+});
+
 function chatContext(row, { noEngine = false } = {}) {
   const context = { data: { chat: [row] }, noEngine: () => noEngine, NEEDS_SETUP_HTML: '<b data-needs-setup>需要先配置</b>', backstage: require('../renderer/backstage-jump'), visibleChat: list => list, labelFor: () => () => '', dayOf: () => '', when: () => '', esc, body: esc, tagSources: text => text,
     USER_AVATAR_SRC: '', ASSISTANT_AVATAR_SRC: '', secondsText: () => '', waitPhase: assistantChatPhase, window: { HubErrorCard: { knownHtml: args => `<aside>${esc(args.area)}:${esc(args.details)}</aside>` } } };

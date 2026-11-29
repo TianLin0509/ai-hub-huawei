@@ -39,9 +39,9 @@
     "sources": []
   },
   "releaseNotes": [
-    "首问不白开选模型菜单；粘贴多行空行不翻倍、群聊粘贴后能 @；会议要点缺回执也按时更新、不再干等；点「不等了」不闪错误"
+    "草稿切走切回不多空行、续写不丢换行；PPT Doctor 报错改人话并就地重试，诊断日志与一键反馈不带文件路径"
   ],
-  "version": "5.6.158",
+  "version": "5.6.159",
   "upstreamVersion": "1.6.738",
   "upstreamCommit": "1762c396eee7fbfddee828a786db8ed2fba76004",
   "upstreamDirty": false

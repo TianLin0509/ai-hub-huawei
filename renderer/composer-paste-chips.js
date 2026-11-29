@@ -200,6 +200,9 @@ function renderRawComposerText(inputEl, raw, { document }) {
     last = match.index + match[0].length;
   }
   if (last < value.length) inputEl.appendChild(document.createTextNode(value.slice(last)));
+  // 以换行结尾：补一个占位 <br>，最后那一空行才可编辑、光标落得进去（pre-wrap 里结尾的 \n 不成行）。
+  // 读取时这个占位不算换行（renderer/contenteditable-text.js），读 → 写回 → 续写不丢不多（2026-11-29 复审 P1）。
+  if (value.endsWith('\n')) inputEl.appendChild(document.createElement('br'));
 }
 
 // 预览浮层全局只有一个，状态也只能有一份：绑在某个输入框闭包里的话，那个输入框销毁后，

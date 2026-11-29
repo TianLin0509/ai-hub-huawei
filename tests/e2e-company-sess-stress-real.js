@@ -566,6 +566,58 @@ async function caseMultiline() {
     check(`${kind} 多行空行数与输入一致（${mine.length} 次里 ${mine.filter(r => r.exact).length} 次）`, mine.every(r => r.exact), mine.filter(r => !r.exact));
   }
 }
+// 2026-11-29 复审 P1（d548f9d7c）：会话输入框「读 → 写回 → 续写」往返。粘贴以换行结尾的多行 → 切到另一个会话再切回来
+// （输入栏重建，草稿经 renderComposerValue 写回）→ Ctrl+End 到末尾接着打字 → 发送，按会话记录逐字比对整句。
+async function caseRoundTrip() {
+  await bootHub('roundtrip');
+  const n = Number(arg('--n', '2'));
+  const kind = arg('--kind', 'codeagent');
+  const { sid: a } = await createSession(kind);
+  check('A 就绪', await waitPtyReady(a).catch(() => false) || kind !== 'codeagent');
+  const { sid: b } = await createSession(kind);
+  report.roundTrip = [];
+  const box = sid => `.floating-input-bar[data-session-id="${sid}"] .floating-input-box`;
+  for (let i = 0; i < n; i++) {
+    const mark = 'RT' + i + Date.now().toString(36).slice(-3);
+    const pasted = `${mark} 第一段\n\n第二段（上面 1 个空行）\n`;
+    await c.eval(`selectSession(${j(a)})`); await sleep(800);
+    await until(`!!document.querySelector(${j(box(a))})`, '输入框', 30000);
+    await click(box(a));
+    await c.eval(`(() => { const e = document.querySelector(${j(box(a))}); e.focus(); document.execCommand('selectAll'); document.execCommand('delete'); return 1; })()`);
+    await c.send('Input.insertText', { text: pasted });
+    await sleep(800);
+    const before = await c.eval(`readContenteditablePlainText(document.querySelector(${j(box(a))}))`).catch(e => 'ERR ' + e.message);
+    await c.eval(`selectSession(${j(b)})`); await sleep(1500);
+    await c.eval(`selectSession(${j(a)})`); await sleep(1500);
+    await until(`!!document.querySelector(${j(box(a))})`, '输入框', 30000);
+    const restored = await c.eval(`readContenteditablePlainText(document.querySelector(${j(box(a))}))`).catch(e => 'ERR ' + e.message);
+    const html = await c.eval(`document.querySelector(${j(box(a))}).innerHTML.slice(0, 200)`).catch(() => '');
+    // 用户在输入框最后一行之后点一下，光标落到末尾（后台窗口里 Ctrl+End 的按键事件不移光标，带 commands 也不行）。
+    const endPoint = await c.eval(`(() => { const e = document.querySelector(${j(box(a))}); e.scrollIntoView({ block: 'center' }); const r = e.getBoundingClientRect(); return { x: r.right - 6, y: r.bottom - 4 }; })()`);
+    await c.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...endPoint });
+    await c.send('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', clickCount: 1, ...endPoint });
+    await c.send('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', clickCount: 1, ...endPoint });
+    await sleep(200);
+    // 光标之后还有没有非空白文字（有就说明没落到末尾，续写会插到中间）。
+    const caretAtEnd = await c.eval(`(() => { const e = document.querySelector(${j(box(a))}); const s = getSelection(); if (!s.rangeCount) return null; const r = document.createRange(); r.selectNodeContents(e); r.setStart(s.getRangeAt(0).endContainer, s.getRangeAt(0).endOffset); return r.toString().trim() === ''; })()`).catch(() => null);
+    await c.send('Input.insertText', { text: '续写 请只回复 好的' });
+    await sleep(300);
+    const composed = await c.eval(`readContenteditablePlainText(document.querySelector(${j(box(a))}))`).catch(e => 'ERR ' + e.message);
+    await c.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' });
+    await c.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+    const want = pasted + '续写 请只回复 好的';
+    let got = '';
+    for (let w = 0; w < 40 && !got; w++) { await sleep(3000); got = transcriptUserText(mark); }
+    const body = got.slice(got.indexOf(mark));
+    const row = { i: i + 1, caretAtEnd, readOk: before === pasted, restoredOk: restored === pasted, composedOk: composed === want, sentOk: body.startsWith(want),
+      before: JSON.stringify(before), restored: JSON.stringify(restored), composed: JSON.stringify(composed), got: JSON.stringify(body.slice(0, 120)), html };
+    report.roundTrip.push(row); log('往返 ' + (i + 1), row);
+    await waitOverlay(a, new RegExp(`${mark}[\\s\\S]*好的`), 120000).catch(() => false);
+  }
+  const rows = report.roundTrip;
+  check(`会话输入框读→写回→续写：CodeAgent 收到的整句与输入逐字一致（${rows.length} 次里 ${rows.filter(r => r.sentOk).length} 次）`, rows.every(r => r.sentOk), rows.filter(r => !r.sentOk));
+  check(`切回会话后写回的草稿与原文一致（${rows.length} 次里 ${rows.filter(r => r.restoredOk).length} 次）`, rows.every(r => r.restoredOk), rows.filter(r => !r.restoredOk).map(r => ({ i: r.i, restored: r.restored, html: r.html })));
+}
 async function caseSwitch() {
   await bootHub('switch');
   const { sid } = await createSession('codeagent');
@@ -666,11 +718,14 @@ async function caseGroupMultiline() {
     const segment = body.trimEnd();
     const row = { i: i + 1, menuShown: !!menu, menuItems: (menu || []).slice(0, 5), picked, composedHasMention: !!picked && composed.includes(picked),
       receivers: texts.length, exact: texts.length > 0 && texts.every(s => s.includes(segment)), mentionInText: !!picked && texts.length > 0 && texts.every(s => s.includes(picked)),
+      // 选 @ 时整框按原文写回（_renderComposerRaw），之后接着打字：读 → 写回 → 续写的完整往返，整句逐字比对。
+      roundTrip: !!picked && texts.length > 0 && texts.every(s => s.includes(body + picked + ' 请只回复 好的')),
       sample: JSON.stringify((texts[0] || '').slice((texts[0] || '').indexOf(mark), (texts[0] || '').indexOf(mark) + 140)) };
     report.groupMl.push(row); log('群聊多行 ' + (i + 1), row);
   }
   const rows = report.groupMl;
   check(`群聊粘贴多行：成员收到的空行数与输入一致（${rows.length} 轮里 ${rows.filter(r => r.exact).length} 轮）`, rows.every(r => r.exact), rows.filter(r => !r.exact));
+  check(`群聊读→写回（选 @ 重绘）→续写：成员收到的整句与输入逐字一致（${rows.length} 轮里 ${rows.filter(r => r.roundTrip).length} 轮）`, rows.every(r => r.roundTrip), rows.filter(r => !r.roundTrip).map(r => ({ i: r.i, sample: r.sample })));
   check(`粘贴多行后输入 @ 弹出成员菜单并写进消息（${rows.length} 轮里 ${rows.filter(r => r.menuShown && r.mentionInText).length} 轮）`, rows.every(r => r.menuShown && r.mentionInText), rows.map(r => ({ i: r.i, menuShown: r.menuShown, picked: r.picked, composedHasMention: r.composedHasMention, mentionInText: r.mentionInText })));
   await shot('groupml-after');
 }
@@ -1027,6 +1082,7 @@ async function main() {
   else if (caseName === 'assist') await caseAssistFirst();
   else if (caseName === 'multiline') await caseMultiline();
   else if (caseName === 'groupml') await caseGroupMultiline();
+  else if (caseName === 'roundtrip') await caseRoundTrip();
   else throw Error('未知用例 ' + caseName);
 }
 

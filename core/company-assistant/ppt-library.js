@@ -5,6 +5,7 @@ const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { parallelQueries, queriesFor } = require('./ppt-search');
 const { PptDoctor } = require('./ppt-doctor');
+const { codeText, diagnosticOf, diagnosticText } = require('./ppt-doctor-protocol');
 
 const OPS = new Set(['status', 'catalog', 'search', 'read', 'report']);
 const FILES = ['readonly.py', 'index.py', ...['__init__', 'library', 'text', 'selection', 'report', 'assessment', 'view', 'terminal'].map(n => `pptutor_core/${n}.py`)];
@@ -317,8 +318,10 @@ class PptLibrary {
         const result = await this.execute('status');
         this.current = { ...doctor, available: true, files: result.indexed_files, pages: result.indexed_pages, sources: result.sources,
           warnings: result.warnings, error: result.errors.map(e => `${e.source}：${e.message}`).join('；'), checkedAt: this.a.now() };
+        // 错误卡与「一键反馈」不带素材来源（是文件夹路径）和 Doctor 原文，只写有几个来源出错
+        if (result.errors.length) Object.assign(this.current, { errorSafe: `有 ${result.errors.length} 个素材来源读取出错`, detail: `PPT_SOURCE_ERRORS · ${result.errors.length} 个素材来源：有 ${result.errors.length} 个素材来源读取出错` });
         return this.status();
-      }).catch(error => { this.current = { available: false, files: 0, pages: 0, code: error.code, error: error.message, checkedAt: this.a.now() }; this.documents = new Map(); return this.status(); })
+      }).catch(error => { this.current = { available: false, files: 0, pages: 0, code: error.code, error: error.message, detail: diagnosticText(error.diagnostic || diagnosticOf(error.code, ''), { exitCode: error.exitCode }), errorSafe: codeText((error.diagnostic || {}).code || error.code, (error.diagnostic || {}).reason), checkedAt: this.a.now() }; this.documents = new Map(); return this.status(); })
         .finally(() => { this.reading = null; this.a.changed(); });
       return this.reading;
     }

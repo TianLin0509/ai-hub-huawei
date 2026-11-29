@@ -4,7 +4,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawn, execFile } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
-const { API_VERSION, DOWNLOAD_URL, READ_ONLY, failure, readJson, matchEnvelope, validateResult } = require('./ppt-doctor-protocol');
+const { API_VERSION, DOWNLOAD_URL, READ_ONLY, failure, readJson, matchEnvelope, validateResult, codeText, diagnosticOf, diagnosticText } = require('./ppt-doctor-protocol');
+const STATUS_LOG_MAX = 1024 * 1024;
 // 第一版带 --hub 联动入口的 PPT Doctor（2026-11-02 起，v2.0.7 是首个发布版）。
 const MIN_HUB_DOCTOR = '2.0.7';
 // 这些失败说明「回执本身不对」（协议不通、没启动、没回结果）；其余失败都是信封对上之后的业务失败。
@@ -59,10 +60,34 @@ class PptDoctor {
   async status({ force = false } = {}) {
     if (!force && this.cached && Date.now() - this.cached.checkedAt < 60000) return this.cached;
     if (this.checking) return this.checking;
-    this.checking = this.call('status', { ...(this.config().db ? { db: this.config().db } : {}), includePaths: true }).then(result => (this.cached = { ...result, installed: true, state: result.available === false ? 'empty' : 'ready', checkedAt: Date.now() }))
-      .catch(error => (this.cached = { ok: false, available: false, installed: error.code === 'DOCTOR_UPGRADE_REQUIRED', state: error.code === 'DOCTOR_NOT_FOUND' ? 'missing' : error.code === 'DOCTOR_UPGRADE_REQUIRED' ? 'upgrade' : 'error', code: error.code || 'DOCTOR_ERROR', error: error.message, installedVersion: error.installedVersion || '', incomplete: !!error.incomplete, downloadUrl: error.downloadUrl || DOWNLOAD_URL, checkedAt: Date.now() }))
+    const started = Date.now();
+    this.checking = this.call('status', { ...(this.config().db ? { db: this.config().db } : {}), includePaths: true }).then(result => {
+      this.logStatus({ ok: true, ms: Date.now() - started, doctorMs: result.elapsedMs, doctorVersion: result.doctorVersion, available: result.available !== false });
+      return (this.cached = { ...result, installed: true, state: result.available === false ? 'empty' : 'ready', checkedAt: Date.now() });
+    })
+      .catch(error => {
+        const diag = error.diagnostic || diagnosticOf(error.code, '');
+        this.logStatus({ ok: false, ms: Date.now() - started, ...diag, doctorMs: error.doctorElapsedMs, exitCode: error.exitCode, retryable: error.retryable, hint: codeText(diag.code, diag.reason) });
+        return (this.cached = { ok: false, available: false, installed: error.code === 'DOCTOR_UPGRADE_REQUIRED', state: error.code === 'DOCTOR_NOT_FOUND' ? 'missing' : error.code === 'DOCTOR_UPGRADE_REQUIRED' ? 'upgrade' : 'error', code: error.code || 'DOCTOR_ERROR', error: error.message,
+          detail: diagnosticText(diag, { exitCode: error.exitCode }), errorSafe: codeText(diag.code, diag.reason), installedVersion: error.installedVersion || '', incomplete: !!error.incomplete, downloadUrl: error.downloadUrl || DOWNLOAD_URL, checkedAt: Date.now() });
+      })
       .finally(() => { this.checking = null; });
     return this.checking;
+  }
+  // 状态读取诊断（#619：158 黄区首开 PPT 页 2 次里 1 次报「interrupted」）：每次状态调用记一行
+  // 成败、白名单诊断字段（错误码、异常类名、errno/WinError、索引读取类别、Doctor 版本）、Hub 的中文提示、Hub 侧与 Doctor 侧耗时；不记 Doctor 原文、路径和文稿内容。写完会超过 1 MiB 就不再追加。
+  logStatus(entry) {
+    try {
+      const dataDir = this.deps.dataDir || this.a.deps?.dataDir; if (!dataDir) return;
+      const logs = path.join(dataDir, 'logs'), file = path.join(logs, 'company-assistant-ppt-doctor-status.log');
+      fs.mkdirSync(logs, { recursive: true });
+      const row = { at: new Date().toISOString(), ...entry };
+      for (const k of Object.keys(row)) if (row[k] === undefined) delete row[k];
+      const line = JSON.stringify(row) + '\n';
+      let size = 0; try { size = fs.statSync(file).size; } catch { /* 还没有这个文件 */ }
+      if (size + Buffer.byteLength(line, 'utf8') > STATUS_LOG_MAX) return; // 写完不超过 1 MiB 才写（#622 P2）
+      fs.appendFileSync(file, line, 'utf8');
+    } catch { /* 诊断写入失败不影响状态读取 */ }
   }
   async call(action, request = {}, options = {}) {
     if (!ACTIONS.has(action)) throw failure('DOCTOR_ACTION', '不支持的 PPT Doctor 操作');
