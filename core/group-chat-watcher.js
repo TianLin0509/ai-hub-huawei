@@ -448,13 +448,61 @@ async function waitCliReady(sid, kind, maxMs = 60000) {
   }
   const start = Date.now();
   const readyKind=isCodexCliKind(kind) ? 'codex' : isCodeAgentKind(kind) ? 'codeagent' : isClaudeFamily(kind) ? 'claude' : String(kind).replace(/-resume$/,'');
-  while (Date.now() - start < maxMs) {
-    const buf = sessionManager.getSessionBuffer(sid) || '';
-    // Time the CLI has already been silent counts toward the stable window.
-    if (cliReadyDetector.isReady(sid, readyKind, buf, { lastOutputAt: sessionManager.getGroupChatLastActivity?.(sid) || 0 })) return true;
-    await new Promise(r => setTimeout(r, 100));
-  }
-  return false;
+  // CodeAgent 兜底：按字节流认不出时看终端画面本身（2026-11-30 黄区群聊成员一直 cli-not-ready）。
+  // CodeAgent 顶部公告（11-30 起是长文、逐字重画）一直在滚，字节流的「画面稳定」等不到，滚久了还会把输入框挤出 1 MB 终端记录；
+  // 画面镜像是完整的终端状态。3 秒后打开一次、复用到结束，按 codeAgentScreenIdle 的条件连续 1.5 秒成立才算就绪。
+  const screenReady = readyKind === 'codeagent' ? createCodeAgentScreenReady(sessionManager, sid, cliReadyDetector) : null;
+  try {
+    while (Date.now() - start < maxMs) {
+      const buf = sessionManager.getSessionBuffer(sid) || '';
+      // Time the CLI has already been silent counts toward the stable window.
+      if (cliReadyDetector.isReady(sid, readyKind, buf, { lastOutputAt: sessionManager.getGroupChatLastActivity?.(sid) || 0 })) return true;
+      if (screenReady && Date.now() - start >= CODEAGENT_SCREEN_READY_AFTER_MS && await screenReady.check()) {
+        cliReadyDetector.markReady?.(sid);
+        return true;
+      }
+      await new Promise(r => setTimeout(r, screenReady && Date.now() - start >= CODEAGENT_SCREEN_READY_AFTER_MS ? 250 : 100));
+    }
+    return false;
+  } finally { screenReady?.dispose(); }
+}
+
+const CODEAGENT_SCREEN_READY_AFTER_MS = 3000;
+const CODEAGENT_SCREEN_QUIET_MS = 1500;
+// 画面上是「空闲、可以打字」的普通输入框：屏幕判为空闲（不在回答）、空输入框占位可见、没有选择框 / 权限框 / Rewind 菜单 /
+// Bypass 警告、没有登录等阻断提示。
+function codeAgentScreenIdle(lines, cliReadyDetector) {
+  const picker = require('./codeagent-model-picker');
+  if (require('./terminal-runtime-state').classifyTerminalRuntime('codeagent', lines).state !== 'idle') return false;
+  if (!picker.promptInputReady(lines)) return false;
+  if (require('./choice-menu-screen').detectChoiceMenu(lines) || lines.some(line => /^\s*(?:[│┃]\s*)?Rewind to message\b/i.test(line))) return false;
+  if (require('./claude-trust-dialog').detectBypassWarningInLines(lines)) return false;
+  const text = lines.join('\n');
+  const blockers = (cliReadyDetector.BLOCKERS || require('./group-chat-cli-ready-detector').BLOCKERS)?.codeagent || [];
+  return !blockers.some(re => re.test(text));
+}
+function createCodeAgentScreenReady(sessionManager, sid, cliReadyDetector) {
+  const picker = require('./codeagent-model-picker');
+  let opening = null, screen = null, failed = false, disposed = false, previous = null, since = 0;
+  return {
+    async check() {
+      if (failed || disposed) return false;
+      try {
+        if (!screen) {
+          opening ||= picker.openSessionScreen(sessionManager, sid);
+          screen = await opening;
+          if (disposed) { screen.dispose(); return false; }
+        }
+        const lines = await screen.lines();
+        if (!codeAgentScreenIdle(lines, cliReadyDetector)) { previous = null; return false; }
+        // 公告行在滚，不算画面在变（与模型菜单 waitQuiet 同一口径）。
+        const text = require('./group-chat-cli-ready-detector').withoutAnnouncement(lines).join('\n');
+        if (text !== previous) { previous = text; since = Date.now(); return false; }
+        return Date.now() - since >= CODEAGENT_SCREEN_QUIET_MS;
+      } catch { failed = true; return false; }
+    },
+    dispose() { disposed = true; try { screen?.dispose(); } catch { /* 读屏结束 */ } },
+  };
 }
 
 // ---------------------------------------------------------------------------

@@ -39,9 +39,9 @@
     "sources": []
   },
   "releaseNotes": [
-    "修复公司新版公告让 CodeAgent 会话一直判为未就绪、消息发不出"
+    "修复：群聊里 CodeAgent 成员闲置几分钟后收不到消息、一直「未就绪」（顶部公告长时间滚动导致），现在按终端画面认出空闲输入框即可接收"
   ],
-  "version": "5.6.169",
+  "version": "5.6.170",
   "upstreamVersion": "1.6.738",
   "upstreamCommit": "1762c396eee7fbfddee828a786db8ed2fba76004",
   "upstreamDirty": false
