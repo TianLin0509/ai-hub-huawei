@@ -147,6 +147,7 @@ class WelinkBot {
     this.mac = inject.mac != null ? () => inject.mac : macAddress;
     // 扫码轮询和断线重连是用户点了才有的，不受「后台定时取数」开关影响；只有单测用 manual 手动推进。
     this.manual = !!inject.manual;
+    this.silentGroups = !!inject.silentGroups;
     this.ws = null; this.hb = null; this.retry = null; this.backoff = 5000; this.stopped = true;
     this.phase = 'idle'; this.reg = null; this.regTimer = null; this.gen = 0; this.lastRx = 0;
     this.onChat = null; // PhoneChannel 挂上来：收到私聊文字时调用
@@ -388,7 +389,7 @@ class WelinkBot {
     if (r.action === 'create_session') { this.send1({ type: 'session_created', toolSessionId: route.tsid, ...(route.wsid ? { welinkSessionId: route.wsid } : {}) }); return; }
     if (r.action === 'query_slash_commands') { this.send1({ type: 'slash_commands_result', toolSessionId: route.tsid, commands: [] }); return; }
     if (r.action !== 'chat') return;
-    if (r.kind === 'group') { this.reply(r.entry, '在群里我先不接话，请直接私聊我。'); return; }
+    if (r.kind === 'group') { if (!this.silentGroups) this.reply(r.entry, '在群里我先不接话，请直接私聊我。'); return; }
     // 文件、图片等非文字消息：网关下行帧里文件字段的格式还没拿到实测样本，先只记字段名（不记内容）用来补协议，并回一行提示。
     const nonText = !r.text.trim();
     if (nonText) this.log('non-text-chat', { keys: payloadShape(m) });

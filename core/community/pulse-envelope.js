@@ -9,6 +9,8 @@ const PULSE_TAG = '#community-pulse v1';
 const MAX_MESSAGE_BYTES = MAX_BODY_BYTES;
 const MAX_WEBHOOKS = 15;
 const WEBHOOK_PATH = '/api/werobot/v1/webhook/send';
+const RELAY_PATH = '/community/pulse';
+const MAX_PULSES_PER_MESSAGE = 60;
 
 const bytes = s => Buffer.byteLength(String(s), 'utf8');
 
@@ -32,6 +34,17 @@ function decodePulseMessage(text) {
   try { raw = JSON.parse(s.slice(nl + 1).trim()); } catch { return null; }
   if (!raw || typeof raw !== 'object' || Array.isArray(raw) || raw.v !== 1) return null;
   return sanitizePulse(raw);
+}
+
+// 一条群消息里可能是中继合并的多份心跳（每份「标记行 + JSON 行」，份与份之间空行隔开）→ 心跳数组；不是本协议返回 []。
+function decodePulseMessages(text) {
+  if (typeof text !== 'string' || !text || bytes(text) > 64 * 1024) return [];
+  const out = [];
+  for (const piece of text.split(PULSE_TAG).slice(1, MAX_PULSES_PER_MESSAGE + 1)) {
+    const p = decodePulseMessage(PULSE_TAG + piece.replace(/\s+$/, ''));
+    if (p) out.push(p);
+  }
+  return out;
 }
 
 // 按安装编号的哈希固定选一个机器人：同一台电脑总打同一个，不同电脑大致均匀分到各个机器人（单个机器人有每分钟条数上限）。
@@ -63,9 +76,28 @@ function cleanWebhookUrl(value, { allowedHost } = {}) {
   if (!token || token.length > 256 || /\s/.test(token)) return '';
   return u.href;
 }
+// 中继地址：内网 http、主机名落在内源站点同一主域下、显式端口 1024–65535、路径精确、带非空 token；其余返回 ''。
+function defaultRelayDomain() {
+  try {
+    const cfg = require('../app-update/openx-config');
+    const domain = new URL(cfg.fileSite).hostname.toLowerCase().split('.').slice(-2).join('.');
+    return /^[a-z0-9-]{2,30}\.[a-z]{2,10}$/.test(domain) ? domain : '';
+  } catch { return ''; }
+}
+function cleanRelayUrl(value, { allowedDomain } = {}) {
+  const dom = String(allowedDomain === undefined ? defaultRelayDomain() : allowedDomain || '').toLowerCase();
+  if (!dom || typeof value !== 'string' || value.length > 512) return '';
+  let u; try { u = new URL(value.trim()); } catch { return ''; }
+  const port = Number(u.port);
+  if (u.protocol !== 'http:' || !u.hostname.toLowerCase().endsWith('.' + dom) || !(port >= 1024 && port <= 65535) || u.username || u.password || u.hash) return '';
+  if (u.pathname !== RELAY_PATH) return '';
+  const token = u.searchParams.get('token');
+  if (!token || token.length > 256 || /\s/.test(token)) return '';
+  return u.href;
+}
 function cleanPulseWebhooks(list, opts = {}) {
   if (!Array.isArray(list)) return [];
-  return [...new Set(list.map(v => cleanWebhookUrl(v, opts)).filter(Boolean))].slice(0, MAX_WEBHOOKS);
+  return [...new Set(list.map(v => cleanWebhookUrl(v, opts) || cleanRelayUrl(v, opts)).filter(Boolean))].slice(0, MAX_WEBHOOKS);
 }
 
 // 机器人请求体（字段名按公司回执里的官方格式；uuid 按官方文档用 32 位无连字符十六进制）。心跳不合格返回 null。
@@ -75,5 +107,5 @@ function buildWebhookBody(pulse, { now = Date.now, uuid = () => crypto.randomByt
   return { messageType: 'text', content: { text }, timeStamp: now(), uuid: String(uuid()) };
 }
 
-module.exports = { PULSE_TAG, MAX_MESSAGE_BYTES, MAX_WEBHOOKS, WEBHOOK_PATH, encodePulseMessage, decodePulseMessage, pickWebhook,
-  defaultWebhookHost, cleanWebhookUrl, cleanPulseWebhooks, buildWebhookBody };
+module.exports = { PULSE_TAG, MAX_MESSAGE_BYTES, MAX_WEBHOOKS, WEBHOOK_PATH, RELAY_PATH, encodePulseMessage, decodePulseMessage, decodePulseMessages, pickWebhook,
+  defaultWebhookHost, cleanWebhookUrl, defaultRelayDomain, cleanRelayUrl, cleanPulseWebhooks, buildWebhookBody };
