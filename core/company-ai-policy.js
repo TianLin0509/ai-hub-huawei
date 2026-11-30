@@ -8,6 +8,16 @@ function assertExternalAiAllowed() {
 function assertKind(kind) {
   if (!distribution.kindAllowed(kind)) throw new Error('当前发行版不支持此会话类型，请选择启动中心提供的工具。');
 }
+// 功能里的单次模型调用（蒸馏自己等）：公司版本来就只用 CodeAgent，CodeAgent（含 Lite）放行，其余后端照旧拦。
+// 2026-11-30：蒸馏自己曾不分后端直接调 assertExternalAiAllowed，公司版连 CodeAgent 也被拦，点一次秒回 model-failed。
+function featureKindAllowed(kind, company) {
+  // company 只认布尔（测试注入）；别的值（例如被 .filter 当下标传进来）一律按本机发行版判断。
+  if (typeof company !== 'boolean') company = companyOnly();
+  return !company || String(kind || '').replace(/-(?:resume|lite)$/, '') === 'codeagent';
+}
+function assertFeatureKindAllowed(kind, company) {
+  if (!featureKindAllowed(kind, company)) throw new Error('公司版 AI 任务只使用 CodeAgent；语音只使用本地识别，不调用外部 AI 服务。');
+}
 // Single-session CLI availability does not widen company automation or group membership.
 function taskKindAllowed(kind) {
   return distribution.kindAllowed(kind)
@@ -28,4 +38,4 @@ function assertGroupKind(kind) {
   assertKind(kind);
   if (!groupKindAllowed(kind)) throw new Error('公司版群聊成员可选 CodeAgent、Claude Code、Codex、DSH。');
 }
-module.exports = { companyOnly, assertExternalAiAllowed, assertKind, taskKindAllowed, assertTaskKind, COMPANY_GROUP_KINDS, groupKindAllowed, assertGroupKind };
+module.exports = { companyOnly, assertExternalAiAllowed, featureKindAllowed, assertFeatureKindAllowed, assertKind, taskKindAllowed, assertTaskKind, COMPANY_GROUP_KINDS, groupKindAllowed, assertGroupKind };

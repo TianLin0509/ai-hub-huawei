@@ -21,7 +21,7 @@ const listeners = new Set();
 function onChanged(fn) { if (typeof fn === 'function') listeners.add(fn); return () => listeners.delete(fn); }
 
 function createSelfDistillService({ dataDir, getAssistant = () => null, sendToRenderer = () => {}, runModel = null, resolveBackend = null,
-  findCommand = null, now = Date.now, logger = console } = {}) {
+  findCommand = null, runFeature = null, companyOnly, now = Date.now, logger = console } = {}) {
   const store = SD.createStore({ dataDir, now });
   let running = false, epoch = 0;
   let corpus = null, building = null; // corpus：{ owner, at, index, names }，只在内存
@@ -73,8 +73,9 @@ function createSelfDistillService({ dataDir, getAssistant = () => null, sendToRe
   }
   async function callModel(b, prompt) {
     if (runModel) return runModel(prompt, b);
-    require('../core/company-ai-policy').assertExternalAiAllowed();
-    return require('../core/feature-agent-run').run(b.run, prompt, { dataDir, timeoutMs: 300000, crew: true });
+    // 公司版只放行 CodeAgent（原来不分后端一律拦，黄区点「蒸馏自己」秒回 model-failed）。companyOnly 只给测试注入。
+    require('../core/company-ai-policy').assertFeatureKindAllowed(b.run?.kind, companyOnly);
+    return (runFeature || require('../core/feature-agent-run').run)(b.run, prompt, { dataDir, timeoutMs: 300000, crew: true });
   }
 
   // ---- 取材 ----
@@ -142,7 +143,9 @@ function createSelfDistillService({ dataDir, getAssistant = () => null, sendToRe
       // 写回前重读最新画像再合并：蒸馏期间本人做的锁定、勾选和开关都保留。
       const saved = store.write(o, SD.mergePrevious(r.fresh, store.read(o)));
       corpus = { owner: o, at: now(), index: r.corpus, names: got.names };
-      store.audit(o, { op: 'distill', source: got.kind, msgs: r.counts.msgs, kept: r.counts.kept, dropped: r.counts.dropped, backend: saved.backend.kind, note: r.noteCode || '', tone: saved.speak.tone.length, examples: saved.speak.examples.length });
+      // 模型失败时把脱敏后的一行原因（≤120 字）写进诊断日志和审计，界面仍只显示 note 那句人话。
+      if (r.detail) logger.warn?.(`[self-distill] ${r.noteCode}（${b.label || b.kind}）：${r.detail}`);
+      store.audit(o, { op: 'distill', source: got.kind, msgs: r.counts.msgs, kept: r.counts.kept, dropped: r.counts.dropped, backend: saved.backend.kind, note: r.noteCode || '', ...(r.detail ? { reason: r.detail, tried: b.kind } : {}), tone: saved.speak.tone.length, examples: saved.speak.examples.length });
       changed('distill');
       emit({ step: 'done', text: saved.note ? `画像已更新。${saved.note}` : `画像已更新：${saved.speak.tone.length} 条口吻、${saved.speak.examples.length} 句仿写例句`, n: r.counts.kept, total: r.counts.msgs });
     } catch (e) {

@@ -39,9 +39,9 @@
     "sources": []
   },
   "releaseNotes": [
-    "修复：群聊里 CodeAgent 成员闲置几分钟后收不到消息、一直「未就绪」（顶部公告长时间滚动导致），现在按终端画面认出空闲输入框即可接收"
+    "修复：公司版「蒸馏自己」点了就秒回「模型调用没成功」（公司版策略误拦了 CodeAgent）；失败时悬停可看到原因类别"
   ],
-  "version": "5.6.170",
+  "version": "5.6.171",
   "upstreamVersion": "1.6.738",
   "upstreamCommit": "1762c396eee7fbfddee828a786db8ed2fba76004",
   "upstreamDirty": false

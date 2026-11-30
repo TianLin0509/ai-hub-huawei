@@ -55,6 +55,22 @@ const NOTES = {
   blocked: n => `模型写的句子里有 ${n} 句和原话太像或带人名、代号、联系方式等，已删掉`,
 };
 const noteOf = (code, n) => (code && NOTES[code] ? NOTES[code](n) : '');
+// 按报错的固定前缀与标记归类；认不出的只记「其他错误」和错误类型名。
+const FAIL_REASONS = [
+  [e => /只使用 CodeAgent|不支持此会话类型/.test(e.message), '公司版策略拦下了所选后端'],
+  [e => /当前不可用|未找到|ENOENT/.test(e.message) || e.code === 'ENOENT', '没找到所选模型的命令行程序'],
+  [e => /不能关闭工具|不支持团队来信的精简隔离|不支持单次指定供应商|模型来源不可用/.test(e.message), '当前 CodeAgent 版本不支持所需参数'],
+  [e => e.timedOut || /超时/.test(e.message), '模型回答超时'],
+  [e => e.aborted || /已取消/.test(e.message), '已取消'],
+  [e => e.channelDown || /调不通/.test(e.message), 'CodeAgent 通道调不通'],
+  [e => /未能回答|模型返回错误/.test(e.message), '模型进程报错或没有回答'],
+];
+function failDetail(e) {
+  const err = e && typeof e === 'object' ? { ...e, message: String(e.message || '') } : { message: String(e || '') };
+  for (const [hit, reason] of FAIL_REASONS) { try { if (hit(err)) return reason; } catch { /* 归不了类就往下 */ } }
+  const type = e && e.name && /^[A-Za-z]{1,30}$/.test(e.name) ? e.name : '';
+  return type && type !== 'Error' ? `其他错误（${type}）` : '其他错误';
+}
 
 // 把新算的画像和已有画像合并：locked 条目原样保留，tags 的勾选和 apply 开关沿用已有的。
 // 服务在写回前用「最新」画像再合一次（蒸馏期间本人保存、改开关不会被冲掉）。
@@ -86,7 +102,7 @@ async function distill({ rows, names = [], source = {}, previous = null, statsOn
   onStep({ step: 'stats', text: '统计消息长短、口头禅、作息和回复快慢' });
   const st = computeStats(prep.rows);
   const guardOpts = { corpus: buildCorpusIndex(prep.originals), names };
-  let tone = [], examples = [], code = '', codeN = 0, used = { kind: 'stats-only', model: '' };
+  let tone = [], examples = [], code = '', codeN = 0, detail = '', used = { kind: 'stats-only', model: '' };
   if (prep.kept < MIN_MSGS) { code = 'few-msgs'; codeN = prep.kept; }
   else if (statsOnly) code = 'stats-only';
   else if (noBackend || !runModel) code = 'no-backend';
@@ -102,7 +118,7 @@ async function distill({ rows, names = [], source = {}, previous = null, statsOn
         tone = a.kept; examples = b.kept; used = { kind: backend.kind, model: backend.model || '' };
         if (a.blocked.length + b.blocked.length) { code = 'blocked'; codeN = a.blocked.length + b.blocked.length; }
       }
-    } catch (e) { code = e && e.timedOut ? 'model-timeout' : 'model-failed'; }
+    } catch (e) { code = e && e.timedOut ? 'model-timeout' : 'model-failed'; detail = failDetail(e); }
   }
   // 统计出的口头禅也过一遍闸（短句一般不会命中原话 12 字，主要拦人名、代号和联系方式）。
   const catchphrases = st.catchphrases.filter(c => !hasName(c.text, names) && !hasCode(c.text));
@@ -115,10 +131,10 @@ async function distill({ rows, names = [], source = {}, previous = null, statsOn
     habits: { ...st.habits },
     tags: st.tags,
     apply: emptyApply(),
-    note, noteCode: code,
+    note, noteCode: code, noteDetail: detail,
   };
   const portrait = mergePrevious(fresh, previous);
-  return { portrait, fresh, note, noteCode: code, corpus: guardOpts.corpus, counts: { msgs: prep.msgs, kept: prep.kept, dropped: prep.dropped, tone: portrait.speak.tone.length, examples: portrait.speak.examples.length } };
+  return { portrait, fresh, note, noteCode: code, detail, corpus: guardOpts.corpus, counts: { msgs: prep.msgs, kept: prep.kept, dropped: prep.dropped, tone: portrait.speak.tone.length, examples: portrait.speak.examples.length } };
 }
 
 // 界面保存：patch 是局部对象，数组整段替换（{ speak:{ catchphrases?, tone?, examples? }, habits:{ topics? }, tags? }）。
@@ -206,5 +222,5 @@ function forTarget({ dataDir, owner, target, store } = {}) {
 
 module.exports = {
   scrub, computeStats, buildPrompt, parseModelOutput, verbatimGuard, buildCorpusIndex, createStore, forTarget, shape,
-  prepare, distill, mergePrevious, noteOf, mergeLocked, applyPatch, commitRisk, h16, TARGETS, MIN_MSGS, emptyApply,
+  prepare, distill, mergePrevious, noteOf, failDetail, mergeLocked, applyPatch, commitRisk, h16, TARGETS, MIN_MSGS, emptyApply,
 };

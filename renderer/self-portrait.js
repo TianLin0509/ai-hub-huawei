@@ -218,7 +218,7 @@ function createSelfPortrait({ ipcRenderer, rerender = () => {}, flash = () => {}
     if (!st.loaded) return '<div class="avx-empty"><p class="avx-m">正在读取画像…</p></div>';
     const p = st.portrait, s = st.status || {};
     const err = st.error ? `<div class="avx-bn r slim">${esc(st.error)}</div>` : '';
-    const head = `<div class="avx-dh">${back ? '<button class="avx-btn s" data-av="self-back">‹ 返回分身</button>' : ''}<h2>我的画像</h2>${p ? sourceChip(p) : ''}${s.backendLabel ? `<span class="avx-ch b" title="蒸馏用的模型">${esc(s.backendLabel)}</span>` : ''}${p && p.note ? `<span class="avx-ch w sd-note" title="${esc(p.note)}">${esc(p.note)}</span>` : ''}
+    const head = `<div class="avx-dh">${back ? '<button class="avx-btn s" data-av="self-back">‹ 返回分身</button>' : ''}<h2>我的画像</h2>${p ? sourceChip(p) : ''}${s.backendLabel ? `<span class="avx-ch b" title="蒸馏用的模型">${esc(s.backendLabel)}</span>` : ''}${p && p.note ? `<span class="avx-ch w sd-note" title="${esc(p.noteDetail ? `${p.note}\n详情：${p.noteDetail}` : p.note)}">${esc(p.note)}</span>` : ''}
       <div class="avx-right">${p && s.archiveReady === false ? `<span class="avx-m">${FIRST_HINT}</span>` : ''}${p ? `<button class="avx-btn s" data-av="sd-run" ${st.running || s.reason ? 'disabled' : ''}>重新蒸馏</button><button class="avx-btn s d" data-av="sd-delete" ${st.running ? 'disabled' : ''}>全部删除</button>` : ''}</div></div>`;
     if (!p) return `<section class="avx-detail" data-self-portrait>${head}${err}<div class="avx-body">${emptyView()}</div></section>`;
     return `<section class="avx-detail" data-self-portrait>${head}${err}${reasonBox() || backendPick()}${progressBar()}<div class="avx-body"><div class="sd-grid">${speakCol(p)}${habitsCol(p)}${applyCol(p)}</div></div></section>`;
