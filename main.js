@@ -5446,6 +5446,17 @@ require('./main/ipc/boot-splash-handlers').registerBootSplashIpc(ipcMain, { data
             dataDir: getHubDataDir() }).catch(() => {});
         } catch (_) { /* 补记失败不影响启动 */ }
       }, 3 * 60 * 1000).unref?.();
+      // 历史下载量补记（2026-12-01）：当前版本之前紧挨着的 10 个版本里没记上的各补一次，每台只做一轮、后台无感（main/openx-history-backfill.js）。
+      try { appUpdate.noteOpenxThanks?.(require('./main/openx-history-backfill').thanksCount(getHubDataDir())); } catch (_) { /* 致谢可有可无 */ }
+      setTimeout(() => {
+        try {
+          if (!appUpdate.openxRecorder) return;
+          const hb = require('./main/openx-history-backfill');
+          void hb.backfillHistory({ version: app.getVersion(), recorder: appUpdate.openxRecorder,
+            openxSource: require('./core/app-update/openx-source'), fetchImpl: (...args) => require('electron').net.fetch(...args),
+            dataDir: getHubDataDir() }).catch(() => {}).finally(() => { try { appUpdate.noteOpenxThanks?.(hb.thanksCount(getHubDataDir())); } catch (_) {} });
+        } catch (_) { /* 补记失败不影响启动 */ }
+      }, 6 * 60 * 1000).unref?.();
       // CLI 一键安装（2026-11-07）：组件从公司内源下载。
       try {
         const { createCliInstaller } = require('./core/cli-tools/installer');
@@ -5490,6 +5501,23 @@ require('./main/ipc/boot-splash-handlers').registerBootSplashIpc(ipcMain, { data
                 const err = await shell.openPath(hit.path);
                 return err ? { ok: false, via: hit.via, reason: err } : { ok: true, via: hit.via };
               } };
+          })() : null,
+          // 公司版默认一键反馈直通内源 CodeHub Issue（2026-12-01）：失败自动/一键回退维护人 WeLink 或浏览器新建页。
+          openxIssue: feedbackEdition ? (() => {
+            const { createOpenxIssueSubmitter } = require('./main/openx-issue-submitter');
+            const openxConfig = require('./core/app-update/openx-config');
+            const writeClipboard = require('./core/verified-clipboard.js').createVerifiedClipboardWriter({ clipboard: require('electron').clipboard });
+            const submitter = createOpenxIssueSubmitter({ logger: console });
+            return {
+              ...submitter,
+              issuesUrl: openxConfig.codehubIssue?.issuesUrl || '',
+              writeClipboard,
+              openExternal: async url => {
+                if (!/^https:\/\//i.test(String(url || ''))) return { ok: false, reason: '只允许打开安全的网页地址' };
+                await shell.openExternal(url);
+                return { ok: true };
+              },
+            };
           })() : null,
           logsDir: path.join(getHubDataDir(), 'logs'),
           // 隔离实例（E2E）存到自己的数据目录，不写进真实的「下载」文件夹。

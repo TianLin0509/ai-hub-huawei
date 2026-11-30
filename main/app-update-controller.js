@@ -519,6 +519,8 @@ function createAppUpdateController({ app, config, dataDir, currentVersion, sendT
     return recorder.record({ ...meta, kind: 'manual-full' });
   }
   function openxRecordDiagnostics() { return recorder.diagnostics(); }
+  // 历史下载量补记的致谢（main/openx-history-backfill.js）：补回了几次，检查更新界面感谢一句。
+  function noteOpenxThanks(n) { const k = Math.max(0, Math.floor(Number(n) || 0)); if (k !== (state.openxThanks || 0)) emit({ openxThanks: k }); }
 
   async function download(_afterRecheck = false) {
     if (!manifest || !plan || plan.kind === 'none') throw new Error('还没有可下载的新版本，请先检查更新');
@@ -854,7 +856,7 @@ function createAppUpdateController({ app, config, dataDir, currentVersion, sendT
       return entry && entry.incremental ? spec(version, entry.incremental.file) : null;
     });
   }
-  return { scanManualPackages, watchManualPackages, prepareManualPackage, check, probeSources, listVersions, rollbackTo, returnToLatest, restoreBackup, pinCurrent, download, cancel, apply, applyCancelled, applyOnQuit, setQuietEnabled, setOpenxRecordEnabled, recordManualDownload, openxRecordDiagnostics, openxRecorder: recorder, getState: () => state, view, startBackgroundChecks, useConfig, dismissLastResult, lastResult: () => lastResult,
+  return { scanManualPackages, watchManualPackages, prepareManualPackage, check, probeSources, listVersions, rollbackTo, returnToLatest, restoreBackup, pinCurrent, download, cancel, apply, applyCancelled, applyOnQuit, setQuietEnabled, setOpenxRecordEnabled, recordManualDownload, openxRecordDiagnostics, noteOpenxThanks, openxRecorder: recorder, getState: () => state, view, startBackgroundChecks, useConfig, dismissLastResult, lastResult: () => lastResult,
     dispose: () => { manualWatcher.dispose(); app?.removeListener?.('browser-window-focus', onManualFocus); clearTimeout(timer); clearTimeout(recheckTimer); clearInterval(applyWatch); if (abort) abort.abort(); if (checkAbort) checkAbort.abort(); recorder.dispose?.(); } };
 }
 

@@ -1305,6 +1305,7 @@ function createOpenxDownloadRecorder({
       active: isFeatureActive(),
       enabled: isEnabled(),
       recordedCount: Object.keys(store.recorded || {}).length,
+      recordedVersions: Object.values(store.recorded || {}).map(r => r && r.version).filter(Boolean),
       pendingCount: (store.pendingQueue || []).length,
       pending: store.pending ? { version: store.pending.version || store.pending.releaseVersion, attempts: store.pending.attempts || 0, queuedAt: store.pending.queuedAt || 0 } : null,
       stats: { ...store.stats },

@@ -5,11 +5,14 @@
 //   公开版：与成员版相同，走公司内网收件机；只有调用方显式给了 endpoint（旧单测）才直接提交到该地址。
 // 收件地址从内源的固定小发布读（core/feedback-receiver-address.js）。内网发不到就进本地「待发队列」（hub-feedback-outbox/），
 // 后台每 10 分钟补发、最多 30 天；同时照旧存一份到「下载」，界面给「复制内容」，用户可以贴到 WeLink 发给维护人。
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { feedbackScenes } = require('../core/hub-feedback');
 // 2026-11-26 精简：发出去、存下来的都是同一份精简 Markdown（core/hub-feedback-slim.js），不再附日志原文。
 const { slimFeedback } = require('../core/hub-feedback-slim');
+// 2026-12-01：直通内源 CodeHub Issue 的简洁自然语言排版与公开级脱敏模块。
+const { buildPublicIssue, publicLeakCheck } = require('../core/hub-feedback-issue');
 // 出问题时的会话类型（kind）和页面（view）由界面随请求带来，据此优先带相关日志。
 const scenesOf = ({ kind = '', view = '', description = '' } = {}) => feedbackScenes({ kind, view, description });
 const { looksLikeWebPage } = require('../core/app-update/downloader');
@@ -34,7 +37,7 @@ const newSubmitId = () => require('node:crypto').randomBytes(16).toString('hex')
 
 function createHubFeedbackService({ endpoint, info, logsDir, fetchImpl, downloadsDir, now = () => Date.now(), logger = console,
   onProgress = () => {},
-  edition = null, receiverAddress = null, intranetFetch = null, outboxDir = null, welink = null, collectMcpDiagnostics = null }) {
+  edition = null, receiverAddress = null, intranetFetch = null, outboxDir = null, welink = null, openxIssue = null, collectMcpDiagnostics = null }) {
   // welink（2026-11-21）：{ to, hasCli(), run(args, opts), parseJson, openDesktop(), writeClipboard(text) }。
   // 给了就在公司内（成员版恒是；公开版连得上内源时）改走 WeLink：一键发送 / 复制并打开 WeLink，内网收件机入口隐藏。
   // edition：'member' 只走内网；'public' 按内源是否连得上分流；不给（主仓库与旧单测）= 只走阿里云，与以前一样。
@@ -286,6 +289,8 @@ function createHubFeedbackService({ endpoint, info, logsDir, fetchImpl, download
     const list = items.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)).map(x => ({
       key: x.key, createdAt: x.createdAt || null, summary: x.summary || '', via: x.via || '', status: x.status || 'queued',
       receiptId: x.receiptId || '', deliveredAt: x.deliveredAt || null,
+      issueIid: Number(x.issueIid) || null,
+      issueUrl: /^https:\/\//i.test(String(x.issueUrl || '')) ? String(x.issueUrl) : '',
       reason: x.status === 'queued' ? (queueReason[x.submitId] || x.reason || '') : (x.reason || ''),
       fixedIn: x.receiptId ? fixedInFor(x.receiptId, history) : '' }));
     const size = Math.max(1, Math.min(30, Math.floor(Number(pageSize)) || 8));
@@ -482,7 +487,7 @@ function createHubFeedbackService({ endpoint, info, logsDir, fetchImpl, download
   // WeLink 消息与本地兜底文件是同一份精简 Markdown；只有没发出去时才存到「下载」，发成功不再留文件。
   const compactFor = (description, contact, ctx = {}) => slim(description, contact, ctx).text;
   // 一键发送：用本机 welink-cli 以用户自己的身份私聊维护人；长的切成两段。发不出去时界面引导改用「复制并打开 WeLink」。
-  async function sendWelink({ description = '', contact = '', kind = '', view = '', wantGroup = false } = {}) {
+  async function sendWelink({ description = '', contact = '', kind = '', view = '', wantGroup = false, _receiptLabel = '', _skipHistoryOnFail = false } = {}) {
     if (!String(description).trim()) return { ok: false, reason: '请先写一句遇到了什么问题' };
     await mcpRead;
     if (!welink) return { ok: false, reason: '这个版本没有开 WeLink 反馈' };
@@ -494,15 +499,16 @@ function createHubFeedbackService({ endpoint, info, logsDir, fetchImpl, download
     const saveOnce = () => (saved === undefined ? (saved = saveLocal(text)) : saved);
     const hkey = 'w:' + now().toString(36) + Math.random().toString(36).slice(2, 6);
     const hbase = { summary: firstLine(description), via: 'welink' };
+    const recordFail = reason => { if (!_skipHistoryOnFail) recordHistory(hkey, { ...hbase, status: 'failed', reason }); };
     let hasCli = false;
     try { hasCli = !!welink.hasCli(); } catch { /* 当没装 */ }
     if (!hasCli) {
-      recordHistory(hkey, { ...hbase, status: 'failed', reason: '本机没装 welink-cli' });
-      return { ok: false, noCli: true, reason: '本机没装 welink-cli，没法自动发送', text, savedTo: saveOnce() };
+      recordFail('本机没装 welink-cli');
+      return { ok: false, noCli: true, reason: '本机没装 welink-cli，没法自动发送', text, savedTo: _skipHistoryOnFail ? null : saveOnce() };
     }
     const selfSend = () => {
-      recordHistory(hkey, { ...hbase, status: 'failed', reason: W.SELF_SEND_REASON });
-      return { ok: false, selfSend: true, reason: W.SELF_SEND_REASON, text, savedTo: saveOnce() };
+      recordFail(W.SELF_SEND_REASON);
+      return { ok: false, selfSend: true, reason: W.SELF_SEND_REASON, text, savedTo: _skipHistoryOnFail ? null : saveOnce() };
     };
     // R32 换过工号：WeLink 桌面端是新账号、welink-cli 还登着旧账号时，发出去会被网关拒成「proxy failed」。
     // 先比一次两边的账号（只读两个本机小文件），对不上就直说原因，并给「重新登录」和复制兜底，不去白发。
@@ -510,9 +516,9 @@ function createHubFeedbackService({ endpoint, info, logsDir, fetchImpl, download
     try { accounts = welink.accounts ? welink.accounts() : null; } catch { accounts = null; }
     if (accounts && accounts.mismatch) {
       const m = accounts.mismatch;
-      recordHistory(hkey, { ...hbase, status: 'failed', reason: m.text });
+      recordFail(m.text);
       logEvent({ via: 'welink', error: 'account-mismatch' });
-      return { ok: false, accountMismatch: { client: m.client, cli: m.cli }, reason: `${m.text}，这条反馈发不出去（WeLink 会拒收）`, text, savedTo: saveOnce() };
+      return { ok: false, accountMismatch: { client: m.client, cli: m.cli }, reason: `${m.text}，这条反馈发不出去（WeLink 会拒收）`, text, savedTo: _skipHistoryOnFail ? null : saveOnce() };
     }
     // 是不是维护人自己：以 WeLink 桌面端当前账号为准，每次现读（换号后不沿用旧结论）；读不到才问 CLI 的登录状态。
     // 问 CLI 时总预算 3 秒且查到一次就记住：CLI 排队或限流时不能把普通用户的发送拖慢（Codex 审：最坏可多等 90 秒）。
@@ -542,19 +548,19 @@ function createHubFeedbackService({ endpoint, info, logsDir, fetchImpl, download
         const nice = W.friendlySendError(reason);
         if (nice.selfSend) return selfSend();
         if (nice.clientDown) {
-          recordHistory(hkey, { ...hbase, status: 'failed', reason: 'WeLink 客户端没打开或没登录' });
-          return { ok: false, clientDown: true, reason: (i ? `前 ${i} 段已发出；` : '') + nice.reason, text, savedTo: saveOnce() };
+          recordFail('WeLink 客户端没打开或没登录');
+          return { ok: false, clientDown: true, reason: (i ? `前 ${i} 段已发出；` : '') + nice.reason, text, savedTo: _skipHistoryOnFail ? null : saveOnce() };
         }
         if (nice.gateway) {
-          recordHistory(hkey, { ...hbase, status: 'failed', reason: 'WeLink 拒收（proxy failed）' });
-          return { ok: false, gateway: true, reason: (i ? `前 ${i} 段已发出；` : '') + nice.reason, text, savedTo: saveOnce() };
+          recordFail('WeLink 拒收（proxy failed）');
+          return { ok: false, gateway: true, reason: (i ? `前 ${i} 段已发出；` : '') + nice.reason, text, savedTo: _skipHistoryOnFail ? null : saveOnce() };
         }
-        recordHistory(hkey, { ...hbase, status: 'failed', reason });
-        return { ok: false, reason: (i ? `前 ${i} 段已发出，第 ${i + 1} 段没发出去：` : '') + reason, text, savedTo: saveOnce() };
+        recordFail(reason);
+        return { ok: false, reason: (i ? `前 ${i} 段已发出，第 ${i + 1} 段没发出去：` : '') + reason, text, savedTo: _skipHistoryOnFail ? null : saveOnce() };
       }
     }
-    logEvent({ via: 'welink', sent: parts.length });
-    recordHistory(hkey, { ...hbase, status: 'delivered', receiptId: 'WeLink', deliveredAt: now(), reason: '' });
+    logEvent({ via: 'welink', sent: parts.length, ...( _receiptLabel ? { fallback: true } : {}) });
+    recordHistory(hkey, { ...hbase, status: 'delivered', receiptId: _receiptLabel || 'WeLink', deliveredAt: now(), reason: '' });
     return { ok: true, via: 'welink', parts: parts.length, to: welink.to };
   }
   // 复制并打开 WeLink：精简版写进剪贴板，再把 WeLink 桌面客户端打开（已开着就是切到前台）。用户自己搜维护人账号、粘贴发送。
@@ -574,7 +580,297 @@ function createHubFeedbackService({ endpoint, info, logsDir, fetchImpl, download
     return { ok: copied, copied, opened: !!opened.ok, openReason: opened.reason || '', to: welink.to, text, ...(copied ? {} : { savedTo: saveLocal(text) }) };
   }
 
-  return { preview, send, saveContact, route, flushOutbox, startRetry, stopRetry, outboxItems, diagnose, status, retryNow, mine, fixedInFor, welinkState, sendWelink, copyOpenWelink };
+  // ---- 内源 CodeHub Issue（2026-12-01；经审查加固：整次投递去重区分私聊详情 + uncertain 10 分钟保护 + 公开风险硬拦截 + 快照主机校验） ----
+  const ISSUE_DEDUPE_MS = 30 * 1000;
+  const ISSUE_UNCERTAIN_HOLD_MS = 10 * 60 * 1000;
+  const issueDeliveries = new Map(); // deliveryKey -> { at, promise, result }
+  const uncertainIssues = new Map(); // publicFingerprint -> { at, result }
+  function pruneIssueDeliveries() {
+    const t = now();
+    for (const [k, v] of issueDeliveries.entries()) {
+      if (!v.promise && t - v.at > ISSUE_DEDUPE_MS) issueDeliveries.delete(k);
+    }
+    for (const [k, v] of uncertainIssues.entries()) {
+      if (t - v.at > ISSUE_UNCERTAIN_HOLD_MS) uncertainIssues.delete(k);
+    }
+  }
+  function issueDeliveryKey(issue, opts = {}) {
+    return crypto.createHash('sha256').update([
+      issue.fingerprint || '',
+      String(opts.description || ''),
+      String(opts.welinkDescription || ''),
+      String(opts.contact || ''),
+      String(opts.clientSubmissionId || ''),
+    ].join('\0')).digest('hex').slice(0, 20);
+  }
+  function isAllowedSnapshotUrl(rawUrl) {
+    if (!rawUrl) return false;
+    try {
+      const target = new URL(rawUrl);
+      if (target.protocol !== 'https:') return false;
+      const cfg = openxIssue && typeof openxIssue.getConfig === 'function' ? openxIssue.getConfig() : null;
+      const base = (cfg && cfg.origin) || (openxIssue && typeof openxIssue.buildNewIssueUrl === 'function' ? openxIssue.buildNewIssueUrl() : '');
+      if (!base) return false;
+      return target.origin === new URL(base).origin;
+    } catch { return false; }
+  }
+
+  function buildIssue({ title = '', description = '', category = '', includeErrors = false, kind = '', view = '' } = {}) {
+    return buildPublicIssue({
+      info: bundleInfo(),
+      title,
+      description,
+      category,
+      includeErrors: !!includeErrors,
+      logsDir,
+      dataDir: path.dirname(logsDir),
+      scenes: scenesOf({ kind, view, description }),
+      ctx: { kind, view },
+      now: now(),
+    });
+  }
+
+  async function issueState({ force = false } = {}) {
+    if (!openxIssue) {
+      return { ok: true, enabled: false, reachable: false, hasEdge: false, canDirectSubmit: false, reason: '当前版本未启用内源 Issue 反馈' };
+    }
+    try {
+      const st = await openxIssue.state({ force: !!force });
+      return { ok: true, ...st };
+    } catch (error) {
+      return { ok: true, enabled: true, reachable: false, hasEdge: false, canDirectSubmit: false, reason: (error && error.message) || '内源状态检测失败' };
+    }
+  }
+
+  function previewIssue({ title = '', description = '', category = '', includeErrors = false, kind = '', view = '' } = {}) {
+    const built = buildIssue({ title, description, category, includeErrors, kind, view });
+    return { ok: true, ...built };
+  }
+
+  async function writeIssueClipboard(text) {
+    const writer = (openxIssue && openxIssue.writeClipboard) || (welink && welink.writeClipboard);
+    if (!writer) return false;
+    try { const r = await writer(text); return !!(r && r.ok); } catch { return false; }
+  }
+
+  async function submitIssueOnce(issue, { description = '', kind = '', view = '', wantGroup = false, autoFallbackWelink = true, contact = '', welinkDescription = '', forceRetryAfterUncertain = false }) {
+    const issueClipboardText = `${issue.title}\n\n${issue.body}`;
+    let r;
+    try {
+      r = await openxIssue.submit({ title: issue.title, description: issue.body, labels: issue.labels, fingerprint: issue.fingerprint, forceRetryAfterUncertain: !!forceRetryAfterUncertain });
+    } catch (error) {
+      r = { ok: false, code: 'submit-error', reason: (error && error.message) || '内源提交出错' };
+    }
+    if (r && r.ok && r.iid) {
+      logEvent({ via: 'openx-issue', iid: r.iid, category: issue.category, includeErrors: issue.includeErrors, deduplicated: !!r.deduplicated });
+      recordHistory('i:' + r.iid, {
+        summary: issue.title,
+        via: 'openx-issue',
+        status: 'delivered',
+        receiptId: '#' + r.iid,
+        issueIid: r.iid,
+        issueUrl: r.webUrl || '',
+        deliveredAt: now(),
+        reason: '',
+      });
+      return {
+        ok: true,
+        via: 'openx-issue',
+        iid: r.iid,
+        webUrl: r.webUrl || '',
+        title: issue.title,
+        category: issue.category,
+        chars: issue.chars,
+        deduplicated: !!r.deduplicated,
+      };
+    }
+
+    const failReason = (r && r.reason) || '没能提交到公司内源 Issue';
+    const failCode = (r && r.code) || 'api-error';
+    const uncertain = !!(r && r.uncertain);
+    const fallbackNewIssueUrl = (r && r.fallbackNewIssueUrl) || (openxIssue.buildNewIssueUrl ? openxIssue.buildNewIssueUrl({ title: issue.title }) : '');
+    const issuesUrl = (openxIssue.issuesUrl || (openxIssue.config && openxIssue.config.issuesUrl)) || '';
+    logEvent({ via: 'openx-issue', error: failReason, code: failCode, uncertain });
+
+    // 自动兜底（回退 WeLink）：仅在内源确定未提交（非 uncertain）且本机 welink-cli 可用时尝试自动私聊维护人，避免反馈丢失。
+    let welinkFallback = null;
+    if (autoFallbackWelink !== false && !uncertain && welink) {
+      let hasCli = false;
+      try { hasCli = !!welink.hasCli(); } catch { hasCli = false; }
+      if (hasCli) {
+        const wDesc = String(welinkDescription || '').trim() || description;
+        const wContact = String(contact || '').trim() || defaultContact();
+        try {
+          welinkFallback = await sendWelink({
+            description: wDesc,
+            contact: wContact,
+            kind,
+            view,
+            wantGroup,
+            _receiptLabel: 'WeLink（内源回退）',
+            _skipHistoryOnFail: true,
+          });
+        } catch (error) {
+          welinkFallback = { ok: false, reason: (error && error.message) || 'WeLink 回退发送出错' };
+        }
+        if (welinkFallback && welinkFallback.ok) {
+          logEvent({ via: 'welink-fallback', from: 'openx-issue', issueCode: failCode, parts: welinkFallback.parts });
+          return {
+            ok: true,
+            via: 'welink-fallback',
+            fallbackFrom: 'openx-issue',
+            issueCode: failCode,
+            issueReason: failReason,
+            fallbackNewIssueUrl,
+            issuesUrl,
+            to: welinkFallback.to,
+            parts: welinkFallback.parts,
+            title: issue.title,
+            text: issueClipboardText,
+          };
+        }
+      }
+    }
+
+    const savedTo = saveLocal(issueClipboardText);
+    const hkey = 'if:' + now().toString(36) + Math.random().toString(36).slice(2, 6);
+    recordHistory(hkey, { summary: issue.title, via: 'openx-issue', status: 'failed', reason: failReason });
+    return {
+      ok: false,
+      via: 'openx-issue',
+      code: failCode,
+      uncertain,
+      needsLogin: !!(r && r.needsLogin),
+      reason: failReason,
+      fallbackNewIssueUrl,
+      issuesUrl,
+      title: issue.title,
+      text: issueClipboardText,
+      savedTo,
+      ...(welinkFallback ? { welinkFallback } : {}),
+    };
+  }
+
+  async function submitIssue(opts = {}) {
+    const { title = '', description = '', category = '', includeErrors = false, kind = '', view = '' } = opts;
+    if (!String(description).trim()) return { ok: false, reason: '请先写一句遇到了什么问题' };
+    if (!openxIssue) return { ok: false, code: 'disabled', reason: '这个版本没有开启内源 Issue 提交' };
+    const issue = buildIssue({ title, description, category, includeErrors, kind, view });
+
+    // 审查 P1-3 加固：公开级自查发现仍有敏感词/风险片段时硬拦截，绝不公开发布，引导用户修改或改发维护人 WeLink（不公开）。
+    if (Array.isArray(issue.risks) && issue.risks.length) {
+      const riskText = issue.risks.join('、');
+      logEvent({ via: 'openx-issue', blocked: 'public-risk', risks: issue.risks });
+      return {
+        ok: false,
+        via: 'openx-issue',
+        code: 'public-risk',
+        risks: issue.risks,
+        reason: `内容包含不适合公开发布的信息（${riskText}），已阻止公开发布。请修改后再试，或直接改发维护人 WeLink（不公开）`,
+      };
+    }
+
+    // 审查 Codex/Claude P1 加固：
+    //   1) uncertain 保护按公开正文指纹保留 10 分钟，避免用户误重点击产生重复 Issue（只有显式 forceRetryAfterUncertain=true 才放行）；
+    //   2) 普通并发合并与 30 秒成功去重按完整投递键（含私聊原文/联系方式），不吞掉公开正文相同但私聊详情不同的反馈。
+    pruneIssueDeliveries();
+    const forceRetry = !!opts.forceRetryAfterUncertain;
+    if (issue.fingerprint && !forceRetry) {
+      const held = uncertainIssues.get(issue.fingerprint);
+      if (held && now() - held.at <= ISSUE_UNCERTAIN_HOLD_MS) {
+        return { ...held.result, deduplicated: true, heldAfterUncertain: true };
+      }
+    }
+    const key = issueDeliveryKey(issue, opts);
+    const hit = key ? issueDeliveries.get(key) : null;
+    if (hit) {
+      if (hit.promise) return hit.promise;
+      if (hit.result && hit.result.ok && now() - hit.at <= ISSUE_DEDUPE_MS) {
+        return { ...hit.result, deduplicated: true };
+      }
+    }
+    const entry = { at: now(), promise: null, result: null };
+    const p = submitIssueOnce(issue, opts).then(res => {
+      entry.promise = null;
+      entry.result = res;
+      entry.at = now();
+      if (res && res.uncertain && issue.fingerprint) {
+        uncertainIssues.set(issue.fingerprint, { at: now(), result: res });
+      } else if (res && res.ok && issue.fingerprint) {
+        uncertainIssues.delete(issue.fingerprint);
+      }
+      if (!res.ok && key) issueDeliveries.delete(key);
+      return res;
+    }, err => {
+      entry.promise = null;
+      if (key) issueDeliveries.delete(key);
+      throw err;
+    });
+    entry.promise = p;
+    if (key) issueDeliveries.set(key, entry);
+    return p;
+  }
+
+  // 方案 B 兜底：复制简洁公开 Issue 文本并打开内源新建 Issue 网页；也支持直接用已清空表单的快照文本（回退 WeLink 后补提用）。
+  async function copyOpenIssue({ title = '', description = '', category = '', includeErrors = false, kind = '', view = '',
+    snapshotText = '', snapshotTitle = '', snapshotUrl = '' } = {}) {
+    if (!openxIssue) return { ok: false, reason: '这个版本没有开启内源 Issue 反馈' };
+    let text = String(snapshotText || '');
+    let issueTitle = String(snapshotTitle || '').trim();
+    let url = isAllowedSnapshotUrl(String(snapshotUrl || '').trim()) ? String(snapshotUrl || '').trim() : '';
+    if (!text.trim()) {
+      if (!String(description).trim()) return { ok: false, reason: '请先写一句遇到了什么问题' };
+      const issue = buildIssue({ title, description, category, includeErrors, kind, view });
+      if (Array.isArray(issue.risks) && issue.risks.length) {
+        return { ok: false, code: 'public-risk', risks: issue.risks, reason: `内容包含不适合公开发布的信息（${issue.risks.join('、')}），请修改后再试，或改发维护人 WeLink` };
+      }
+      issueTitle = issue.title;
+      text = `${issue.title}\n\n${issue.body}`;
+    } else {
+      const snapRisks = publicLeakCheck(`${issueTitle}\n${text}`);
+      if (snapRisks.length) {
+        return { ok: false, code: 'public-risk', risks: snapRisks, reason: `快照内容包含不适合公开发布的信息（${snapRisks.join('、')}），请修改后再试` };
+      }
+    }
+    if (!url) url = openxIssue.buildNewIssueUrl ? openxIssue.buildNewIssueUrl({ title: issueTitle }) : '';
+    const copied = await writeIssueClipboard(text);
+    let opened = { ok: false, reason: '' };
+    if (url && typeof openxIssue.openExternal === 'function') {
+      try {
+        const res = await openxIssue.openExternal(url);
+        opened = typeof res === 'object' && res ? { ok: !!res.ok, reason: res.reason || '' } : { ok: res !== false, reason: '' };
+      } catch (error) {
+        opened = { ok: false, reason: (error && error.message) || '打不开浏览器' };
+      }
+    } else if (!url) {
+      opened = { ok: false, reason: '缺少内源新建 Issue 页面地址' };
+    }
+    logEvent({ via: 'openx-issue-copy', copied, opened: !!opened.ok, openError: opened.ok ? null : (opened.reason || null) });
+    recordHistory('ic:' + now().toString(36) + Math.random().toString(36).slice(2, 6), {
+      summary: issueTitle || firstLine(text),
+      via: 'openx-issue',
+      status: copied ? 'delivered' : 'failed',
+      receiptId: copied ? '已复制，待本人在内源网页提交' : '',
+      issueUrl: url,
+      reason: copied ? '' : '复制失败',
+    });
+    return {
+      ok: copied,
+      copied,
+      opened: !!opened.ok,
+      openReason: opened.reason || '',
+      url,
+      title: issueTitle || firstLine(text),
+      text,
+      ...(copied ? {} : { savedTo: saveLocal(text) }),
+    };
+  }
+
+  return {
+    preview, send, saveContact, route, flushOutbox, startRetry, stopRetry, outboxItems, diagnose, status, retryNow, mine, fixedInFor,
+    welinkState, sendWelink, copyOpenWelink,
+    issueState, previewIssue, submitIssue, copyOpenIssue,
+  };
 }
 
 function registerHubFeedbackIpc(ipcMain, service) {
@@ -586,6 +882,10 @@ function registerHubFeedbackIpc(ipcMain, service) {
   ipcMain.handle('hub-feedback:welink-state', async () => { try { return await service.welinkState(); } catch (e) { return { ok: false, enabled: false, error: e.message }; } });
   ipcMain.handle('hub-feedback:welink-send', async (_e, payload) => { try { return await service.sendWelink(payload || {}); } catch (e) { return { ok: false, reason: e.message }; } });
   ipcMain.handle('hub-feedback:welink-copy-open', async (_e, payload) => { try { return await service.copyOpenWelink(payload || {}); } catch (e) { return { ok: false, reason: e.message }; } });
+  ipcMain.handle('hub-feedback:issue-state', async (_e, payload) => { try { return await service.issueState(payload || {}); } catch (e) { return { ok: false, enabled: false, reachable: false, error: e.message }; } });
+  ipcMain.handle('hub-feedback:issue-preview', (_e, payload) => { try { return service.previewIssue(payload || {}); } catch (e) { return { ok: false, reason: e.message }; } });
+  ipcMain.handle('hub-feedback:issue-submit', async (_e, payload) => { try { return await service.submitIssue(payload || {}); } catch (e) { return { ok: false, reason: e.message }; } });
+  ipcMain.handle('hub-feedback:issue-copy-open', async (_e, payload) => { try { return await service.copyOpenIssue(payload || {}); } catch (e) { return { ok: false, reason: e.message }; } });
   ipcMain.handle('hub-feedback:save-contact', (_e, payload) => service.saveContact(payload || {}));
   ipcMain.handle('hub-feedback:send', (e, payload) => service.send({ ...(payload || {}), onProgress: p => { try { e.sender.send('hub-feedback:progress', p); } catch {} } }));
 }

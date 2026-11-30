@@ -326,6 +326,8 @@
       }
     }
     if (s.manualError) body += `<div class="au-msg bad" data-au-manual-error>${esc(s.manualError)}</div>`;
+    // 2026-12-01：历史下载量补记完成后致谢（补回了几次，14 天内显示）。
+    if (Number(s.openxThanks) > 0) body += `<div class="au-msg ok" data-au-thanks>感谢你支持 AI HUB！这次升级在后台帮我们在内源补回了 ${Number(s.openxThanks)} 次之前没记上的下载量。</div>`;
     if (manualError) body += `<div class="au-msg bad" data-au-manual-error>${esc(manualError)}</div>`;
     dialog.innerHTML = `<div class="au-head"><img src="../claude-wx.ico" alt=""><div class="au-title"><strong>软件更新</strong><span>${esc(subtitle)}</span></div>`
       + '<button class="au-close" data-au="close" aria-label="关闭">×</button></div>'

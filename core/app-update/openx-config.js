@@ -4,6 +4,32 @@
 // 成员版（2026-11-18 用户改定）：组件（转写、DSH 等 CLI、PPT Doctor、桌宠、外观、会议室组件）也先走内源，之后按原顺序走阿里云高速等外网源；
 // 2026-11-19 起只发统一包（专用扩展代码加密在包内，core/sealed-modules.js）：成员版与公开版都只认内源上的统一包版本，不再有 member-v<版本>。
 // R29/R35（2026-11-24 用户定）：程序更新与所有组件下载只走内源，没有开关、不再落回外网源（openx-source.js active）。
+const FILE_SITE = 'https://openx.huawei.com/';
+const PROJECT_PAGE = 'https://openx.huawei.com/AI-Hub-Huawei';
+
+function deriveCodehubIssue(fileSite = FILE_SITE, projectPage = PROJECT_PAGE, projectId = 2052251) {
+  let origin = '';
+  let slug = '';
+  try {
+    const domain = new URL(fileSite).hostname.toLowerCase().split('.').slice(-2).join('.');
+    if (/^[a-z0-9-]{2,30}\.[a-z]{2,10}$/.test(domain)) origin = `https://open.codehub.${domain}`;
+  } catch { origin = ''; }
+  try {
+    slug = new URL(projectPage).pathname.replace(/^\/+|\/+$/g, '');
+  } catch { slug = ''; }
+  const repoPath = slug ? `/innersource/${slug}_G/${slug}` : '';
+  const repoUrl = origin && repoPath ? `${origin}${repoPath}` : '';
+  return {
+    projectId: Number(projectId) || 0,
+    origin,
+    repoPath,
+    repoUrl,
+    issuesUrl: repoUrl ? `${repoUrl}/issues` : '',
+    newIssueUrl: repoUrl ? `${repoUrl}/issues/new` : '',
+    apiPath: projectId ? `/api/v4/projects/${Number(projectId)}/issues` : '',
+  };
+}
+
 module.exports = {
   // 2026-11-19 统一包：成员版（迁移版）也只认内源上的统一包，两版取同一份。
   enabledInEdition: true,
@@ -25,12 +51,15 @@ module.exports = {
   // 客户端先读它，读不到或太旧再走下面的 boardReleaseId（要登录）。写入由收件机经 codehub-cli 提交到 hub-pages 分支。
   boardPagesUrl: 'https://openx.huawei.com/gitbook/project/7938/AI-Hub-Huawei_hub-pages/_book/community-board.json',
   pagesRepo: { id: 2052251, branch: 'hub-pages', file: 'community-board.json' },
+  // 2026-12-01：一键反馈直通内源 CodeHub 仓库 Issue（主机与路径由已有内源地址动态推导，避免硬编码额外域名）。
+  codehubIssue: deriveCodehubIssue(FILE_SITE, PROJECT_PAGE, 2052251),
+  deriveCodehubIssue,
   // 社区只读黑板发布 id（community-board），建好后填此或由 feedback-receiver.json 下发。
   boardReleaseId: 12887,
   // 附件只接受这个站点同域名及其子域名的 https 地址。
-  fileSite: 'https://openx.huawei.com/',
+  fileSite: FILE_SITE,
   // 内源上本产品的项目页（项目名、下载量记录用）。
-  projectPage: 'https://openx.huawei.com/AI-Hub-Huawei',
+  projectPage: PROJECT_PAGE,
   // 2026-11-29：给用户的手动下载入口改为 Pages 上的免登录下载页（发版流水线每次重写，只列附件直链）。
   // 内源下载页的按钮打开的是 /openxApi/.../download1 接口地址，浏览器不带登录令牌，任何人点都回「登陆状态过期或未登陆」。
   downloadPage: 'https://openx.huawei.com/gitbook/project/7938/AI-Hub-Huawei_hub-pages/_book/',

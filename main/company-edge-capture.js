@@ -58,9 +58,9 @@ async function getJson(url) { const r = await fetch(url, { signal: AbortSignal.t
 
 /* 返回 { ok, value, needsLogin, error, finalHost, tookMs, via:'edge' } */
 // copyLoginState=false：用全新空白配置（不复制本机 Edge 的任何文件），靠 Windows 域单点登录自动登上（2026-11-29 内源借登录的第二趟）。
-async function runInEdge({ url, readyUrl, script, accept = null, signal = null, timeoutMs = 120000, loginGraceMs = LOGIN_GRACE_MS, pollMs = 700, tag = 'hub-edge', logger = console, env = process.env, copyLoginState = true } = {}) {
+async function runInEdge({ url, readyUrl, script, accept = null, signal = null, timeoutMs = 120000, loginGraceMs = LOGIN_GRACE_MS, pollMs = 700, tag = 'hub-edge', logger = console, env = process.env, copyLoginState = true, stopOnEvalFailure = false } = {}) {
   const started = Date.now();
-  const result = { ok: false, via: 'edge', value: null, needsLogin: false, error: '', finalHost: '', netError: '', tookMs: 0, loginCopy: null };
+  const result = { ok: false, via: 'edge', value: null, needsLogin: false, error: '', finalHost: '', netError: '', tookMs: 0, loginCopy: null, evalInterrupted: false };
   if (!findEdge(env)) { result.error = '本机没有找到 Edge'; return result; }
   let edge = null, ws = null, deadline = started + timeoutMs, onAbort = null;
   try {
@@ -145,18 +145,19 @@ async function runInEdge({ url, readyUrl, script, accept = null, signal = null, 
         send('Runtime.evaluate', { expression: script, returnByValue: true, awaitPromise: true }),
         delay(Math.max(5000, deadline - Date.now())).then(() => ({ timeout: true })),
       ]);
-      if (signal?.aborted) { lastError = '已取消'; break; }
-      if (r.timeout) { lastError = '页面里的查询超时'; break; }
-      if (r.closed) { lastError = '和无头 Edge 的连接断了'; break; }
-      if (r.result?.exceptionDetails) { lastError = '页面里的查询出错：' + String(r.result.exceptionDetails.exception?.description || r.result.exceptionDetails.text || '').slice(0, 160); continue; }
+      if (signal?.aborted) { result.evalInterrupted = true; lastError = '已取消'; break; }
+      if (r.timeout) { result.evalInterrupted = true; lastError = '页面里的查询超时'; break; }
+      if (r.closed) { result.evalInterrupted = true; lastError = '和无头 Edge 的连接断了'; break; }
+      if (r.result?.exceptionDetails) { result.evalInterrupted = true; lastError = '页面里的查询出错：' + String(r.result.exceptionDetails.exception?.description || r.result.exceptionDetails.text || '').slice(0, 160); if (stopOnEvalFailure) break; continue; }
       const value = r.result?.result?.value ?? null;
-      if (value == null) { lastError = '页面里的查询没有返回内容'; continue; }
+      if (value == null) { result.evalInterrupted = true; lastError = '页面里的查询没有返回内容'; if (stopOnEvalFailure) break; continue; }
       if (typeof accept === 'function' && !accept(value)) { lastError = '页面还没登录好'; continue; }
       result.value = value; result.ok = true;
     }
     if (!result.ok) {
-      result.needsLogin = !!loginSince;
-      result.error = loginSince ? `需要登录（停在 ${st.host || '登录页'}）` : (lastError || `页面没有打开（停在 ${st.host || '空白页'}）`);
+      const keepEvalErr = stopOnEvalFailure && result.evalInterrupted && !!lastError;
+      result.needsLogin = keepEvalErr ? false : !!loginSince;
+      result.error = (!keepEvalErr && loginSince) ? `需要登录（停在 ${st.host || '登录页'}）` : (lastError || `页面没有打开（停在 ${st.host || '空白页'}）`);
     }
   } catch (e) {
     result.error = /^spawn /.test(String(e.message)) ? `无头 Edge 启动失败（${e.code || e.message}）` : e.message;
