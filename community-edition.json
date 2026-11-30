@@ -39,9 +39,9 @@
     "sources": []
   },
   "releaseNotes": [
-    "下载量：升级用户在后台无感补记之前没记上的版本（最多 10 个），检查更新界面致谢"
+    "一键反馈默认直通公司内源项目 Issue，支持自然语言精简排版与按需折叠脱敏报错；内源暂不可用或提交失败时自动/一键回退维护人 WeLink，并在「我的反馈」支持一键查看 Issue"
   ],
-  "version": "5.6.176",
+  "version": "5.6.177",
   "upstreamVersion": "1.6.738",
   "upstreamCommit": "1762c396eee7fbfddee828a786db8ed2fba76004",
   "upstreamDirty": false
