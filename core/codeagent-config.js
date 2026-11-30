@@ -70,8 +70,12 @@ function resolveCodeAgentConfig(env = process.env, provider = hubProviderConfig(
   const selectedCommand = discoveredFor(discovered, onPath, env);
   const command = envCommand && explicitUsable ? envCommand
     : selectedCommand || explicitCommand || onPath;
-  const configDirEnv = configDirEnvName(env, provider);
   if (/[\r\n"`$;&|<>]/.test(command)) throw new Error('CodeAgent 命令包含不允许的字符');
+  return { command, ...resolveCodeAgentConfigDir(env, provider, { decision }), stateFile: STATE_FILE };
+}
+// 只要配置目录、不要启动命令时用它（2026-11-30）：目录与 PATH 无关，不扫 PATH；会议页每 2.5 秒读一次账号默认模型就走这里。
+function resolveCodeAgentConfigDir(env = process.env, provider = hubProviderConfig(), { decision = inheritedDecision } = {}) {
+  const configDirEnv = configDirEnvName(env, provider);
   const home = env.USERPROFILE || env.HOME || os.homedir();
   const explicit = cleanString(env.AI_HUB_CODEAGENT_CONFIG_DIR) || cleanString(provider.configDir);
   let configDir = explicit ? path.resolve(explicit) : '';
@@ -79,7 +83,7 @@ function resolveCodeAgentConfig(env = process.env, provider = hubProviderConfig(
     const adopted = adoptedInheritedDir(env, provider, decision);
     configDir = adopted || path.resolve(path.join(home, '.cac'));
   }
-  return { command, configDirEnv, configDir, stateFile: STATE_FILE };
+  return { configDirEnv, configDir };
 }
 
 // 缓存的判定只认当时那一份继承值（变量名与值都要一样）：不读注册表、不碰磁盘，纯字符串比较。
@@ -341,6 +345,7 @@ function codeagentInstallDir(env = process.env, options) {
 }
 
 module.exports = {
+  resolveCodeAgentConfigDir,
   DEFAULT_COMMAND,
   DEFAULT_CONFIG_ENV,
   STATE_FILE,

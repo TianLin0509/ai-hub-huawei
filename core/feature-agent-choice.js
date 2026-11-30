@@ -238,7 +238,13 @@ function autoSelected(dataDir, f, options = {}) {
   if (pick) return pick.source === 'gateway' ? { kind: GATEWAY, model: pick.model } : pick;
   return backends.find(b => b.kind === GATEWAY)?.available ? { kind: GATEWAY, model: '' } : null;
 }
+// 后端配置版本（2026-11-30）：会议等高频读者把后端清单（catalog）缓存起来，看到版本变了就立即重列。
+// 改「功能使用的 Agent」（set / setFromUi / applyPreset）、改部门 API key / 自有 API / 公司模型（main/ipc/config-handlers.js）时自增。
+let backendsVersion = 0;
+function bumpBackends() { backendsVersion += 1; return backendsVersion; }
+function backendsVersionNow() { return backendsVersion; }
 function set(dataDir, id, choice, options) {
+  bumpBackends();
   const f = feature(id);
   if (choice) {
     if (!kindAllowed(f, choice.kind) || (choice.model && !require('./model-id').isSafeModelId(choice.model))) throw new Error('请选择可用的后端和模型');
@@ -492,6 +498,7 @@ function applyPreset(dataDir, preset, options = {}) {
     } else if (current?.kind === LITE) { plan.push([f.id, current, null]); changed.push(f.id); }
   }
   const done = [];
+  bumpBackends();
   try {
     for (const [id, previous, next] of plan) { routes.setFeaturePreference(dataDir, id, next); done.push([id, previous]); }
   } catch (error) {
@@ -524,4 +531,5 @@ async function customCodeAgentModel(dataDir, id, model, { run = require('./featu
   return { ok: true, model: choice.model, firstMs: now() - started, already: !!listed };
 }
 module.exports = { FEATURES, LABELS, GATEWAY, STATS_ONLY, HARNESS, HARNESS_SOURCES, SESSION_KINDS: SESSION, PRESETS, catalog, resolve, set, setFromUi, choiceFromUi, session, stale, state,
-  assertSessionKind, applyPreset, inheritsAssistantChoice, setRuntime, ensureProxy, harnessInUse, harnessDefault, featureOptions, workKind, customCodeAgentModel };
+  assertSessionKind, applyPreset, inheritsAssistantChoice, setRuntime, ensureProxy, harnessInUse, harnessDefault, featureOptions, workKind, customCodeAgentModel,
+  bumpBackends, backendsVersion: backendsVersionNow };

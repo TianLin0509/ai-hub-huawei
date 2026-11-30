@@ -175,7 +175,7 @@ class MeetingCaption {
     let heard;
     try {
       fs.writeFileSync(file, Buffer.from(String(data || ''), 'base64'));
-      heard = await this.companion.asr.transcribe(file, { caption: true });
+      heard = await this.companion.asr.transcribe(file, { caption: true, ...(m.lowOverhead ? { threads: 1 } : {}) });
     } catch (e) {
       this.log(`caption asr ${e.code || 'ERROR'}`);
       if (e.code === 'CAPTION_STALE' && this.live.has(id)) { this.live.get(id).busy = true; this.status('busy', '识别忙，跳过了一句'); }

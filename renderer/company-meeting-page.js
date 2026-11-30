@@ -1,5 +1,6 @@
 'use strict';
 const { MeetingCapture } = require('./meeting-capture');
+const lowOverheadChoice = require('./meeting-low-overhead');
 const { meetingTemplate } = require('./company-meeting-template');
 const { flowEntries, flowStamp, entryVersion, meetingNavigation } = require('./company-meeting-flow');
 const { meetingAsrState } = require('./company-meeting-asr-state');
@@ -103,11 +104,18 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
   const el = name => root.querySelector(`[data-m="${name}"]`);
   const recordingInterrupted = () => !!capture?.running && !!(capture.ending || capture.released || capture.recorder?.full?.recorder.state === 'inactive');
   function updateLiveStatus() {
-    const status = recordingInterrupted() ? '已中断' : capture?.paused ? '已暂停' : '实时';
+    const status = recordingInterrupted() ? '已中断' : capture?.paused ? '已暂停' : capture?.lowOverhead ? '实时 · 低开销，每 2 秒刷新' : '实时';
     const stage = root.querySelector('.meeting-stage');
     stage.dataset.liveStatus = status;
-    el('live').setAttribute('aria-label', '共享画面 · ' + status);
+    el('live').setAttribute('aria-label', '共享画面 · ' + status); el('live-still').setAttribute('aria-label', '共享画面 · ' + status);
     if (stage.dataset.view === 'live') el('viewer-label').textContent = '共享画面 · ' + status;
+  }
+  // 采集画面接到页面：正常档播实时视频；低开销档改为每 2 秒画一张静态画面（meeting-capture.js drawStill），省 GPU 和渲染。
+  async function attachPreview(c) {
+    const stage = root.querySelector('.meeting-stage');
+    // 先清空画布：上一场低开销会议留下的最后一帧不在新会议的第一张画上来之前闪出来。
+    if (c?.lowOverhead) { el('live').srcObject = null; const still = el('live-still'); still.width = 0; still.height = 0; c.stillCanvas = still; stage.dataset.still = 'true'; c.drawStill(); return; }
+    delete stage.dataset.still; el('live').srcObject = c.video.srcObject; await el('live').play();
   }
   function view(mode, label) {
     root.querySelector('.meeting-viewer > .meeting-ppt-results')?.remove();
@@ -451,7 +459,7 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
       root.querySelector('[data-act="pause"] span').textContent = capture?.paused ? '继续' : '暂停';
       root.querySelector('[data-act="retry-save"]').hidden = !(capture?.saveError || capture?.recorder?.error || capture?.recorder?.lifecycleError || capture?.recorder?.queue.length || capture?.queue.length);
       el('history').disabled = busy || !!capture?.running;
-      for (const name of ['source','title','system','mic']) el(name).disabled = !!capture?.running;
+      for (const name of ['source','title','system','mic','low-overhead']) el(name).disabled = !!capture?.running;
       root.querySelectorAll('[data-crop]').forEach(input => { input.disabled = !!capture?.running; });
       const rec = m?.recording, replayable = canReplayFull(rec) || !!rec?.segments.some(replay.playable);
       for (const op of ['open-full','save-video']) root.querySelector(`[data-act="${op}"]`).disabled = !canReplayFull(rec);
@@ -549,13 +557,13 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
     const tracks = Array.isArray(m.audio) ? m.audio : [], audio = { system: tracks.includes('system'), mic: tracks.includes('mic') };
     const meetingId = li.id;
     // 先打开共享窗口和声音，再把会议改回「采集中」：设备打不开时这一场仍是「已中断」，什么都不动。
-    const next = new MeetingCapture({ document, window, save: x => call('meeting-capture', { id: meetingId, ...x }), status: message, segment: true });
+    const next = new MeetingCapture({ document, window, save: x => call('meeting-capture', { id: meetingId, ...x }), status: message, segment: true, lowOverhead: m.lowOverhead === true });
     await next.open(selected, audio);
     let resumeAt;
     try { const r = await call('meeting-control', { id: meetingId, op: 'continue' }); resumeAt = r?.meeting?.resumeAt ?? r?.meeting?.capturedMs ?? 0; }
     catch (e) { try { await next.dispose(); } catch (_) { /* 设备关不上不掩盖原因 */ } throw e; }
     next.offsetMs = resumeAt;
-    id = meetingId; resetPlayer(); capture = next; capture.start(crop); el('live').srcObject = capture.video.srcObject; await el('live').play(); view('live'); el('setup').open = false;
+    id = meetingId; resetPlayer(); capture = next; capture.start(crop); await attachPreview(capture); view('live'); el('setup').open = false;
     message(next.warning || `已接着录，从 ${time(resumeAt)} 往后记；之前的截图、原话、纪要和录像都保留。`);
   }
   async function action(op) {
@@ -576,11 +584,12 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
       const crop = {}; for (const k of ['x', 'y', 'w', 'h']) crop[k] = Number(root.querySelector(`[data-crop="${k}"]`).value) / 100;
       if (Object.values(crop).some(v => !Number.isFinite(v)) || crop.x < 0 || crop.y < 0 || crop.w <= 0 || crop.h <= 0 || crop.x + crop.w > 1 || crop.y + crop.h > 1) throw new Error('截图区域应在画面范围内');
       const audio = { system: root.querySelector('[data-m="system"]').checked, mic: root.querySelector('[data-m="mic"]').checked };
+      const lowOverhead = el('low-overhead').checked; lowOverheadChoice.saveChoice(window.localStorage, lowOverhead, globalLowOverhead());
       let captureId;
-      const next = new MeetingCapture({ document, window, save: r => call('meeting-capture', { id: captureId, ...r }), status: message });
+      const next = new MeetingCapture({ document, window, save: r => call('meeting-capture', { id: captureId, ...r }), status: message, lowOverhead });
       await next.open(selected, audio);
       root.querySelector('[data-m="mic"]').checked = audio.mic;
-      try { const r = await call('meeting-start', { title: root.querySelector('[data-m="title"]').value, sourceName: sourceList.find(s => s.id === selected)?.name, audio: Object.keys(audio).filter(k => audio[k]) }); id = captureId = r.meeting.id; resetPlayer(); capture = next; capture.start(crop); el('live').srcObject = capture.video.srcObject; await el('live').play(); view('live'); el('setup').open = false; message([next.warning, r.diskWarning].filter(Boolean).join('；') || '已开始连续录屏。原始画面和声音本地留底，CodeAgent 默认只读取提炼图文；截图区域不裁掉原始录像。'); }
+      try { const r = await call('meeting-start', { title: root.querySelector('[data-m="title"]').value, sourceName: sourceList.find(s => s.id === selected)?.name, audio: Object.keys(audio).filter(k => audio[k]), ...(lowOverhead ? { lowOverhead: true } : {}) }); id = captureId = r.meeting.id; resetPlayer(); capture = next; capture.start(crop); await attachPreview(capture); view('live'); el('setup').open = false; message([next.warning, r.diskWarning].filter(Boolean).join('；') || (lowOverhead ? '已开始低开销录制（画面 720p、每秒 5 帧）。声音和转写照常；' : '已开始连续录屏。') + '原始画面和声音本地留底，CodeAgent 默认只读取提炼图文；截图区域不裁掉原始录像。'); }
       catch (e) {
         let cleanupError;
         try { await next.dispose(); } catch (error) { cleanupError = error; }
@@ -608,7 +617,7 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
         if (confirmed?.meeting?.id !== id || confirmed.meeting.state !== 'ended') throw error;
       }
       capture.running = false;
-      el('live').srcObject = null; const latest = state.meeting?.events.filter(e => e.kind === 'slide').at(-1); if (latest) await showEvidence(latest.seq); else view('empty'); message('采集已结束，剩余转写和会后复核继续处理。');
+      el('live').srcObject = null; capture.stillCanvas = null; delete root.querySelector('.meeting-stage').dataset.still; const latest = state.meeting?.events.filter(e => e.kind === 'slide').at(-1); if (latest) await showEvidence(latest.seq); else view('empty'); message('采集已结束，剩余转写和会后复核继续处理。');
     }
     else if (op === 'snap') await capture.frame(true);
     else if (op === 'mark') { if (capture.paused) throw new Error('请先继续采集'); capture.enqueue({ kind: 'mark', at: capture.elapsed(), text: root.querySelector('[data-m="note"]').value || '重点' }); root.querySelector('[data-m="note"]').value = ''; await capture.frame(true); }
@@ -677,6 +686,7 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
       + `<div class="hw-facts"><div><b>${minutes}<span> 分钟</span></b><small>会议时长</small></div><div><b>${slides}</b><small>张画面</small></div><div><b>${(m.events || []).filter(e => e.kind === 'mark').length}</b><small>条重点</small></div><div><b>${m.answers?.length || 0}</b><small>条问答</small></div></div>`;
     if (box.dataset.html !== html) { box.innerHTML = html; box.dataset.html = html; }
   }
+  const globalLowOverhead = () => window.__hubLowOverhead?.isEnabled?.() === true;
   async function open(parent) {
     if (!root) {
       root = document.createElement('section'); root.className = 'company-meeting'; root.dataset.phase = 'idle'; root.innerHTML = meetingTemplate();
@@ -740,6 +750,10 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
         const frame=e.target.closest('[data-play-at]');if(frame)void playAt(Number(frame.dataset.playAt),true).catch(e=>message(e.message));
       });
       root.querySelector('[data-m="source"]').addEventListener('change', e => { pickedSource = e.target.value; preview(); }); // 人手选过的窗口，刷新列表时不被推荐项覆盖
+      // 「低开销」录制开关：打开页面时按上次选择和全局低开销模式定默认值；全局模式切换时没在录就跟着改（meeting-low-overhead.js）。
+      const applyLowOverhead = () => { if (!capture?.running) el('low-overhead').checked = lowOverheadChoice.initialLowOverhead(lowOverheadChoice.readChoice(window.localStorage), globalLowOverhead()); };
+      applyLowOverhead(); window.__hubLowOverhead?.onChange?.(applyLowOverhead);
+      el('low-overhead').addEventListener('change', e => lowOverheadChoice.saveChoice(window.localStorage, e.target.checked, globalLowOverhead()));
       root.addEventListener('keydown', e => { if (e.key === 'Escape' && el('more').open) { el('more').open = false; el('more').querySelector('summary').focus({ preventScroll: true }); } });
       el('timeline').addEventListener('scroll', updateFollowButton, { passive: true });
       el('chat-list').addEventListener('scroll', () => { chatFollow = nearBottom(el('chat-list')); }, { passive: true });

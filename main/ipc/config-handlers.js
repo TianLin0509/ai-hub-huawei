@@ -492,11 +492,14 @@ function registerConfigIpc(ipcMain, deps) {
 
   const companyApi = require('../../core/company-api-config');
   if (companyApi.isCompany()) {
+    // 后端配置变了（部门 API key、自有 API、公司模型、共享模型）：先让后端清单的缓存失效（会议 status 等据此立即重列，
+    // core/feature-agent-choice.js bumpBackends），再通知界面刷新。
+    const backendsChanged = payload => { require('../../core/feature-agent-choice').bumpBackends(); sendToRenderer('company-api:changed', payload); };
     const proxyStatus = () => deps.lanPoolService?.clientProxyStatus() || companyProxyService?.status() || null;
     if (deps.lanPoolService) require('./lan-pool-handlers').registerLanPoolIpc(ipcMain, {
       service: deps.lanPoolService, readConfig: readConfigJsonForUpdate, saveConfig,
       clearConfig: clearSessionManagerConfigCache, proxyService: companyProxyService,
-      changed: () => sendToRenderer('company-api:changed', {}),
+      changed: () => backendsChanged({}),
     });
     ipcMain.handle('company-api:get', () => {
       const raw = readConfigJsonForUpdate();
@@ -521,7 +524,7 @@ function registerConfigIpc(ipcMain, deps) {
     ipcMain.handle('company-proxy:refresh-models', async () => {
       if (deps.lanPoolService?.client()?.enabled) return { ok: false, error: '共享模型的清单由主机那台电脑管理' };
       if (!companyProxyService) return { ok: false, error: '反代服务不可用' };
-      try { const r = await companyProxyService.refreshModels(); return { ok: r?.ok !== false, error: r?.error, catalog: r?.modelCatalog || null, changed: !!r?.changed }; }
+      try { const r = await companyProxyService.refreshModels(); if (r?.ok !== false) require('../../core/feature-agent-choice').bumpBackends(); return { ok: r?.ok !== false, error: r?.error, catalog: r?.modelCatalog || null, changed: !!r?.changed }; }
       catch (error) { return { ok: false, error: error.message }; }
     });
     ipcMain.handle('company-proxy:set-zone', async (_event, request = {}) => {
@@ -536,7 +539,7 @@ function registerConfigIpc(ipcMain, deps) {
         const next = companyApi.withSettings(readConfigJsonForUpdate(), request);
         saveConfig(next);
         clearSessionManagerConfigCache();
-        sendToRenderer('company-api:changed', { kind: request.kind });
+        backendsChanged({ kind: request.kind });
         // 选了或取消了「公司模型」：反代随之启动或停下（不等它就绪，状态在弹窗里刷新）。
         if (companyProxyService) void companyProxyService.syncWithConfig();
         return { ok: true, providers: companyApi.settings(next), proxy: proxyStatus() };
@@ -567,7 +570,7 @@ function registerConfigIpc(ipcMain, deps) {
         raw = companyApi.withSettings(raw, { kind, backend: 'gateway', model });
         switched.push(kind);
       }
-      if (switched.length) { saveConfig(raw); clearSessionManagerConfigCache(); sendToRenderer('company-api:changed', { kinds: switched }); }
+      if (switched.length) { saveConfig(raw); clearSessionManagerConfigCache(); backendsChanged({ kinds: switched }); }
       return switched;
     };
     ipcMain.handle('api-gateway:get', () => ({ ok: true, ...gatewayPayload() }));
@@ -589,7 +592,7 @@ function registerConfigIpc(ipcMain, deps) {
           const { health, choices, catalog, ...rest } = r;
           return { ...rest, ...gatewayPayload() };
         } catch (error) { return { ok: false, error: error.message, ...gatewayPayload() }; }
-        finally { healthRun = null; sendToRenderer('api-gateway:health-done', {}); }
+        finally { healthRun = null; require('../../core/feature-agent-choice').bumpBackends(); sendToRenderer('api-gateway:health-done', {}); }
       })();
       return healthRun;
     };
@@ -602,7 +605,7 @@ function registerConfigIpc(ipcMain, deps) {
         if (companyProxyService) await companyProxyService.applyGatewayChange().catch(() => {});
         if (apiKey) void startHealthcheck();
         // 网关模型表变了，启动中心等处要跟着刷新（审查 P2：useFor 为空时 routeKindsToGateway 不会广播）。
-        if (!switched.length) sendToRenderer('company-api:changed', {});
+        if (!switched.length) backendsChanged({});
         return { ok: true, switched, healthRunning: !!healthRun, ...gatewayPayload() };
       } catch (error) { return { ok: false, error: error.message, ...gatewayPayload() }; }
     };
@@ -616,7 +619,7 @@ function registerConfigIpc(ipcMain, deps) {
       try {
         gateway.setModel(gatewayDir(), String(request.model || ''));
         if (companyProxyService) await companyProxyService.applyGatewayChange().catch(() => {});
-        sendToRenderer('company-api:changed', {});
+        backendsChanged({});
         return { ok: true, ...gatewayPayload() };
       } catch (error) { return { ok: false, error: error.message, ...gatewayPayload() }; }
     });
@@ -627,7 +630,7 @@ function registerConfigIpc(ipcMain, deps) {
         const r = await gateway.addCustomModel(gatewayDir(), request.model, { safeStorage: safe() });
         if (!r.ok) return { ok: false, code: r.code, error: r.message, actions: r.actions || [], ...gatewayPayload() };
         if (companyProxyService) await companyProxyService.applyGatewayChange().catch(() => {});
-        sendToRenderer('company-api:changed', {});
+        backendsChanged({});
         return { ok: true, model: r.model, already: !!r.already, firstMs: r.firstMs || null, ...gatewayPayload() };
       } catch (error) { return { ok: false, error: error.message, ...gatewayPayload() }; }
     });
@@ -651,6 +654,7 @@ function registerConfigIpc(ipcMain, deps) {
       try {
         const before = gateway.nativeMessages(gatewayDir()).join(',');
         const r = await gateway.refreshCatalog(gatewayDir());
+        if (r.ok) require('../../core/feature-agent-choice').bumpBackends();
         // 目录新声明了 anthropic 接口的模型（直通名单变了）：热更新给反代，不等下次重启。
         if (r.ok && companyProxyService && gateway.read(gatewayDir()).keySet && gateway.nativeMessages(gatewayDir()).join(',') !== before) await companyProxyService.applyGatewayChange().catch(() => {});
         return { ok: r.ok, stale: r.stale, code: r.code, ...gatewayPayload() };
@@ -669,7 +673,7 @@ function registerConfigIpc(ipcMain, deps) {
     ipcMain.handle('api-gateway:clear', async () => {
       gateway.clear(gatewayDir());
       if (companyProxyService) await companyProxyService.applyGatewayChange().catch(() => {});
-      sendToRenderer('company-api:changed', {});
+      backendsChanged({});
       return { ok: true, ...gatewayPayload() };
     });
   }

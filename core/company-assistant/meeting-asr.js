@@ -141,22 +141,22 @@ class MeetingAsr {
     });
   }
   // 脚本在 app.asar 里，Python 读不到，先拷进组件目录。
-  spawnWorker(home = this.home) {
+  spawnWorker(home = this.home, threads = this.threads) {
     const script = path.join(home, 'worker.py'); fs.writeFileSync(script, fs.readFileSync(this.worker));
     return this.spawnImpl(path.join(home, 'python', 'python.exe'), ['-u', '-I', script, path.join(home, 'model')],
-      { windowsHide: true, env: { ...process.env, PYTHONUTF8: '1', MEETING_ASR_THREADS: String(this.threads), OMP_NUM_THREADS: String(this.threads) }, stdio: ['pipe', 'pipe', 'pipe'] });
+      { windowsHide: true, env: { ...process.env, PYTHONUTF8: '1', MEETING_ASR_THREADS: String(threads), OMP_NUM_THREADS: String(threads) }, stdio: ['pipe', 'pipe', 'pipe'] });
   }
-  ensureWorker() {
+  ensureWorker(threads = this.threads) {
     if (this.child) return;
     const engine = this.engine();
     if (!engine) throw new Error('本地语音组件尚未准备好；音频已保存，安装后可补转写');
     let p;
-    if (engine === 'sensevoice') p = this.spawnWorker();
+    if (engine === 'sensevoice') p = this.spawnWorker(this.home, threads);
     else {
       const script = path.join(this.root, 'worker.py'); fs.copyFileSync(LEGACY_WORKER, script);
       p = this.spawnImpl(this.legacyPython, ['-u', script, path.join(this.root, 'model')], { windowsHide: true, env: { ...process.env, PYTHONUTF8: '1', OMP_NUM_THREADS: '2' }, stdio: ['pipe', 'pipe', 'pipe'] });
     }
-    this.child = p; this.childEngine = engine;
+    this.child = p; this.childEngine = engine; this.childThreads = engine === 'sensevoice' ? threads : this.threads;
     // 换引擎时旧进程晚一步退出：只收拾它自己的请求，不碰新进程上正在跑的那条。
     const rejectAll = e => { if (this.child && this.child !== p) return; this.child = null; for (const q of this.pending.values()) { clearTimeout(q.timer); q.reject(e); } this.pending.clear(); this.pump(); };
     p.on('error', rejectAll); p.on('exit', () => rejectAll(new Error('本地识别进程已停止，音频保留，可重试')));
@@ -175,9 +175,11 @@ class MeetingAsr {
   // 识别进程一次只处理一条（同一进程按顺序读 stdin）。请求先进队列、进程空了再发下一条，
   // 实时字幕的短句（caption）插到会议转写段前面：转写段 8–20 秒、晚几秒无所谓，字幕要在说完 2 秒左右出来。
   // 字幕句在队列里等太久（captionWaitMs）就丢掉，免得积压后显示很久以前的话；转写段从不丢。
-  transcribe(file, { voiceprint = false, caption = false, captionWaitMs = 8000 } = {}) {
+  // threads：识别线程数，低开销录制档的会议传 1（2026-11-30 实测 8–20 秒的段 1 线程耗时仍只有段长的 1/8～1/10，
+  // 每秒音频少花约 30% CPU、同一时刻只占 1 个核）；不传用默认 2。和正在跑的进程不同时，下一条开跑前换进程（约 2 秒载入）。
+  transcribe(file, { voiceprint = false, caption = false, captionWaitMs = 8000, threads } = {}) {
     return new Promise((resolve, reject) => {
-      const job = { file, voiceprint, caption, resolve, reject, at: Date.now() };
+      const job = { file, voiceprint, caption, threads: Number.isFinite(Number(threads)) && Number(threads) >= 1 ? Math.min(16, Math.round(Number(threads))) : this.threads, resolve, reject, at: Date.now() };
       if (caption) {
         // 字幕句按到达顺序排在所有转写段前面。
         const firstNormal = this.queue.findIndex(j => !j.caption);
@@ -193,7 +195,9 @@ class MeetingAsr {
     try {
       // 新包装好后，正在跑的旧引擎进程在下一段时换掉。
       if (this.child && this.childEngine !== this.engine()) { this.child.kill(); this.child = null; }
-      this.ensureWorker();
+      // 线程数不同（低开销档和正常档的会议交替）：旧引擎不认线程设置，不为它换进程。
+      else if (this.child && this.childEngine === 'sensevoice' && this.childThreads !== job.threads) { this.child.kill(); this.child = null; }
+      this.ensureWorker(job.threads);
     } catch (e) { job.reject(e); this.pump(); return; }
     const id = ++this.seq, timer = setTimeout(() => { this.child?.kill(); }, job.caption ? 60000 : 10 * 60000);
     this.pending.set(id, { resolve: job.resolve, reject: job.reject, timer, caption: job.caption });

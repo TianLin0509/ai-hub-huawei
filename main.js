@@ -3483,8 +3483,9 @@ try {
       // CodeAgent 的原生记录是 Claude 格式，按 Claude 读最终回答；会议伴侣也可能开在 Codex 上（2026-11-08），按 Codex 读。
       readFinals: meta => require('./core/feature-agent-finals').read(meta, sessionManager, live),
       // 自动档跟随个人账号明确保存且仍在清单内的默认模型；未配置时沿用会议评测排序。
+      // 会议页每 2.5 秒问一次：只取 CodeAgent 配置目录（不扫 PATH 找命令），账号默认模型每次读。
       meetingDefaultEngine: () => {
-        const personalDir = require('./core/codeagent-config').resolveCodeAgentConfig(process.env).configDir;
+        const personalDir = require('./core/codeagent-config').resolveCodeAgentConfigDir(process.env).configDir;
         return require('./core/company-assistant/meeting-engine').accountDefault({ dataDir: getHubDataDir(), personalDir });
       },
       // 会议伴侣能用的终端和模型（core/company-assistant/meeting-engine.js）：装了才列；公司版的 Claude Code / Codex 要设成「公司模型」才算接上。

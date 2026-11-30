@@ -16,6 +16,15 @@ function changed(a, b) { if (!a || !b) return true; let pixels = 0; for (let i =
 // 采集上限 1920×1080（2026-11-30 实测）：4K 屏原样采集时整套 Hub 录制占 1.2 个核、多 830 MB 内存，H.264 编码走的是软件编码；
 // 加上限后同一台机器同一屏降到 0.5 个核、多 400 MB。只给上限不给下限：按比例缩小、不放大、不加黑边，1080p 及以下的屏和窗口不变。
 const CAPTURE_MAX = Object.freeze({ maxWidth: 1920, maxHeight: 1080 });
+// 录制档位（2026-11-30）：开始前选，录制中不换，续录沿用原档。
+// low「低开销」：画面 720p 上限、每秒 5 帧、录像码率 0.8 Mbps，精选画面每 2 秒比一次（正常档每秒一次）；声音和转写不受影响。
+// 低开销档的页面预览不播实时视频，改成每 2 秒画一张静态画面（drawStill）：同轮对比实时预览要多占 GPU 和渲染进程 15～20 个点。
+// frameEvery：每几秒（心跳几次）比一次画面、刷一次静态预览，心跳本身仍每秒一次。
+const CAPTURE_PROFILES = Object.freeze({
+  normal: Object.freeze({ ...CAPTURE_MAX, maxFrameRate: 15, videoBitsPerSecond: 2500000, frameEvery: 1 }),
+  low: Object.freeze({ maxWidth: 1280, maxHeight: 720, maxFrameRate: 5, videoBitsPerSecond: 800000, frameEvery: 2 }),
+});
+const captureProfile = lowOverhead => lowOverhead ? CAPTURE_PROFILES.low : CAPTURE_PROFILES.normal;
 const CUT_MIN_S = 8, CUT_MAX_S = 20;
 function cutHere(n, buffer, rate) {
   let sum = 0; for (const v of buffer) sum += v * v;
@@ -26,7 +35,7 @@ function cutHere(n, buffer, rate) {
 }
 class MeetingCapture {
   // offsetMs / segment：「继续录制」中断的会议时，时间轴从已保存的那一刻往后接，画面存成续录片段（R51）。
-  constructor({ document, window, save, status, waitMs = 10000, offsetMs = 0, segment = false }) { this.d = document; this.w = window; this.save = save; this.status = status; this.waitMs = waitMs; this.offsetMs = Math.max(0, Math.round(offsetMs) || 0); this.segment = !!segment; this.streams = []; this.nodes = []; this.queue = []; this.levels = {}; }
+  constructor({ document, window, save, status, waitMs = 10000, offsetMs = 0, segment = false, lowOverhead = false }) { this.lowOverhead = !!lowOverhead; this.profile = captureProfile(this.lowOverhead); this.d = document; this.w = window; this.save = save; this.status = status; this.waitMs = waitMs; this.offsetMs = Math.max(0, Math.round(offsetMs) || 0); this.segment = !!segment; this.streams = []; this.nodes = []; this.queue = []; this.levels = {}; }
   async wait(promise, message, progressAt) {
     let timer;
     const startedAt = performance.now();
@@ -42,7 +51,7 @@ class MeetingCapture {
   }
   async open(sourceId, audio) {
     try {
-      const stream = await this.w.navigator.mediaDevices.getUserMedia({ audio: audio.system ? { mandatory: { chromeMediaSource: 'desktop' } } : false, video: { mandatory: { chromeMediaSource: 'desktop', chromeMediaSourceId: sourceId, maxFrameRate: 15, ...CAPTURE_MAX } } });
+      const stream = await this.w.navigator.mediaDevices.getUserMedia({ audio: audio.system ? { mandatory: { chromeMediaSource: 'desktop' } } : false, video: { mandatory: { chromeMediaSource: 'desktop', chromeMediaSourceId: sourceId, maxFrameRate: this.profile.maxFrameRate, maxWidth: this.profile.maxWidth, maxHeight: this.profile.maxHeight } } });
       this.streams.push(stream);
       if (audio.system && !stream.getAudioTracks().length) throw new Error('未获取系统声音，请换为整个屏幕或关闭系统声音后重试');
       this.video = this.d.createElement('video'); this.video.muted = true; this.video.srcObject = stream; await this.video.play();
@@ -58,7 +67,7 @@ class MeetingCapture {
         }
         if (mic) { this.streams.push(mic); this.audio(mic, 'mic'); }
       }
-      this.recorder = new MeetingRecorder({ window: this.w, streams: this.streams, elapsed: () => this.elapsed(), save: this.save, waitMs: this.waitMs, segment: this.segment, onError: message => { void this.pause('录屏保存异常').catch(() => {}); this.status('录像出错：' + message + '。已录的内容都在，请先点「重试保存」。'); } });
+      this.recorder = new MeetingRecorder({ window: this.w, streams: this.streams, elapsed: () => this.elapsed(), save: this.save, waitMs: this.waitMs, segment: this.segment, videoBitsPerSecond: this.profile.videoBitsPerSecond, onError: message => { void this.pause('录屏保存异常').catch(() => {}); this.status('录像出错：' + message + '。已录的内容都在，请先点「重试保存」。'); } });
       await this.recorder.open();
     } catch (e) {
       const message = { NotAllowedError: '采集权限被拒绝，请在系统隐私设置中允许访问后重试', NotFoundError: '未找到共享设备，请刷新并重新选择窗口或屏幕', NotReadableError: '共享设备被占用或无法读取，请关闭占用程序后重试' }[e.name];
@@ -107,7 +116,7 @@ class MeetingCapture {
   elapsed() { return (this.offsetMs || 0) + Math.max(0, Math.round(this.w.performance.now() - this.started)); }
   // 界面时钟：暂停期间停在暂停那一刻。elapsed() 是墙上时钟，录像时间轴靠它记录暂停缺口，不能改。
   displayMs() { return this.paused && this.gapAt != null ? this.gapAt : this.elapsed(); }
-  start(crop) { this.crop = crop; this.started = this.w.performance.now(); this.running = true; this.paused = false; this.recorder?.start(); this.timer = setInterval(() => { if (!this.paused) { void this.frame().catch(e => this.status(e.message)); this.enqueue({ kind: 'heartbeat', at: this.elapsed() }); } }, 1000); void this.frame(true).catch(e => this.status(e.message)); }
+  start(crop) { this.crop = crop; this.started = this.w.performance.now(); this.running = true; this.paused = false; this.recorder?.start(); let tick = 0; this.timer = setInterval(() => { if (!this.paused) { if (++tick % this.profile.frameEvery === 0) { void this.frame().catch(e => this.status(e.message)); this.drawStill(); } this.enqueue({ kind: 'heartbeat', at: this.elapsed() }); } }, 1000); void this.frame(true).catch(e => this.status(e.message)); }
   enqueue(item) { this.queue.push(item); if (this.queue.length > 30) { this.suspendForError('材料保存积压'); this.status('保存积压，已暂停采集；点击重试保存后继续。尚未写入的片段保留在内存中。'); } void this.drain(); }
   suspendForError(reason) { if (this.paused) return; this.paused = true; this.openGap(reason); this.pausing = this.recorder?.pause(); void this.pausing?.catch(() => {}); }
   openGap(reason) { if(this.gapAt==null){this.gapAt=this.elapsed();this.gapReason=reason;this.enqueue({kind:'recording-gap-open',at:this.gapAt,reason});} }
@@ -146,6 +155,15 @@ class MeetingCapture {
       const canvas = this.d.createElement('canvas'); canvas.width = Math.round(width); canvas.height = Math.round(height); canvas.getContext('2d').drawImage(v, x, y, width, height, 0, 0, width, height);
       this.enqueue({ kind: 'slide', at: this.elapsed(), data: canvas.toDataURL('image/jpeg', 0.9).split(',')[1], forced: force, minor: !force && minorChange(sig, this.saved) }); this.saved = sig;
     } finally { this.drawing = false; }
+  }
+  // 静态预览：把当前画面缩到不超过 960×540 画进页面给的 canvas（stillCanvas）；没给就什么都不做。
+  drawStill() {
+    const canvas = this.stillCanvas, v = this.video; if (!canvas || !v?.videoWidth) return;
+    try {
+      const k = Math.min(1, 960 / v.videoWidth, 540 / v.videoHeight), w = Math.round(v.videoWidth * k), h = Math.round(v.videoHeight * k);
+      if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+      canvas.getContext('2d').drawImage(v, 0, 0, w, h);
+    } catch (_) { /* 预览画不上不影响录制 */ }
   }
   async flushAll() { for (const n of this.nodes) this.flush(n); await this.wait(this.drain(), '会议内容还没存完，已录的都在。请稍后点「重试保存」，先别关 Hub。', () => this.lastSavedAt); if (this.queue.length) throw new Error('还有材料未保存，请重试保存'); }
   async pause(reason = '用户暂停') {
@@ -209,4 +227,4 @@ class MeetingCapture {
     if (error) throw error;
   }
 }
-module.exports = { MeetingCapture, wav, distance, changed, minorChange, cutHere, CAPTURE_MAX };
+module.exports = { MeetingCapture, wav, distance, changed, minorChange, cutHere, CAPTURE_MAX, CAPTURE_PROFILES, captureProfile };

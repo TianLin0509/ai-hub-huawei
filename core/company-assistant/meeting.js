@@ -633,7 +633,8 @@ class MeetingCompanion {
     }).filter(Boolean).sort((a, b) => b.startedAt - a.startedAt);
   }
   summary(m) { return { id: m.id, title: m.title, startedAt: m.startedAt, state: m.state, pages: m.events.filter(e => e.kind === 'slide').length, videoBytes: m.recording?.bytes || 0 }; }
-  create({ title, sourceName, audio = [], speed = 'normal' } = {}) {
+  // lowOverhead：会议页「低开销」录制档（2026-11-30）。记在会议上：续录沿用，这场的识别用 1 个线程。
+  create({ title, sourceName, audio = [], speed = 'normal', lowOverhead = false } = {}) {
     this.start();
     if (this.list().some(m => ACTIVE.has(m.state))) throw new Error('已有会议在采集，请先结束它');
     const m = { id: randomUUID(), title: String(title || '未命名会议').slice(0, 160), sourceName: String(sourceName || '').slice(0, 250), audio, startedAt: this.now(), state: 'recording', capturedMs: 0, transcribedMs: 0, understoodMs: 0, cursor: 0, revision: 0, events: [], answers: [], summary: '', error: '', autoUnderstand: true,
@@ -641,7 +642,7 @@ class MeetingCompanion {
       // 开会就建好这场会议专属的 CodeAgent 会话并预热（2026-10-25 用户）：读好技能与工具，第一轮理解不用再等启动。
       sessionId: randomUUID(), agent: { state: 'starting', at: this.now() }, primeRequested: true,
       questionSessionId: null, questionAgent: { state: 'none' }, questionPrimeRequested: false,
-      understandingProtocol: 2, questionProtocol: 2, minutesProtocol: 2 };
+      understandingProtocol: 2, questionProtocol: 2, minutesProtocol: 2, ...(lowOverhead === true ? { lowOverhead: true } : {}) };
     this.save(m, { flush: true });
     if (this.mem.get(m.id)?.dirty) { // 第一次写盘就失败（目录写不进）：不留一场只在内存里的会议
       const error = this.mem.get(m.id).error; this.mem.delete(m.id); this.unindex(m.id);
@@ -795,6 +796,22 @@ class MeetingCompanion {
     const value = { codeagent: t.codeagent ? (models.length ? models : [{ id: '', label: '' }]) : null, claude: t.claude || null, codex: t.codex || null };
     this.termCache = { at: fresh ? this.termCache.at : this.now(), preferred, modelKey, terminals: t, value }; return value;
   }
+  // 设置里「功能使用的 Agent」的会议项（2026-11-30 实测）：判可用要先列各后端装没装、有哪些模型（按 PATH 找命令、读各家模型目录），
+  // 一次约 0.2 秒主进程 CPU；会议页每 2.5 秒取一次 status，录制时主进程 24% 里有 7～10 个点花在这里。
+  // 后端清单缓存起来，按「后端配置版本」失效：在设置里改会议 AI、存或清部门 API key、改自有 API / 公司模型都会让版本变（feature-agent-choice
+  // bumpBackends），下一次就重列，改完立即生效；所选内容照常每次读。配置之外的变化（在别处装好或登录了某个命令行）最多 30 秒跟上。
+  globalChoice() {
+    const dataDir = this.a?.deps?.dataDir, choice = require('../feature-agent-choice'), now = () => (typeof this.now === 'function' ? this.now() : Date.now());
+    const version = typeof choice.backendsVersion === 'function' ? choice.backendsVersion() : 0;
+    const load = () => { let backends = null; try { backends = choice.catalog(dataDir); } catch { backends = null; } this.backendsCache = { at: now(), version, backends }; };
+    const c = this.backendsCache;
+    if (!c || c.version !== version || now() - c.at > 30000) load();
+    const resolve = () => choice.resolve(dataDir, 'meeting', this.backendsCache.backends ? { backends: this.backendsCache.backends } : {});
+    let r = resolve();
+    // 有保存的选择却判成不可用：可能是刚在别处装好/登录了命令行（不经设置页，版本不变）——重列一次再定（5 秒内不重复列，真不可用时不回到每次都列）。
+    if (r && !r.selected && r.choice && now() - this.backendsCache.at > 5000) { load(); r = resolve(); }
+    return r;
+  }
   // 这场会议理解会话用的终端和模型。key 变了就换会话（shouldRotate）。
   // 优先级（2026-11-24 lead 定）：本场手选（会议页「更多 › 会议 AI」或快速档模型）> 全局默认（设置页「功能使用的 Agent」的会议项）> 自动推荐。
   // source 告诉界面用的是哪一级：'meeting' | 'global' | 'auto'；note 是全局默认不可用、退回自动时的说明。
@@ -805,7 +822,7 @@ class MeetingCompanion {
       if (terminals) { const e = engine.choose(m, terminals, speed, ''); return { harness: e.harness, model: e.model, key: e.id, label: e.label, via: e.via, source: 'meeting' }; }
       if (!m.engine) { const model = selectedModel(m, this.deps); return { harness: 'codeagent', model, key: model, label: `CodeAgent · ${model}`, source: 'meeting' }; }
     }
-    const choice = require('../feature-agent-choice'), global = choice.resolve(this.a.deps?.dataDir, 'meeting'), selected = global.selected;
+    const choice = require('../feature-agent-choice'), global = MeetingCompanion.prototype.globalChoice.call(this), selected = global.selected;
     if (selected) return { harness: selected.kind, model: selected.model, key: JSON.stringify(selected), label: selected.kind === 'codeagent-lite' ? 'CodeAgent-Lite' : choice.LABELS[selected.kind], choice: selected, source: 'global' };
     const note = global.warning ? `设置里选的会议 AI ${global.warning}` : '';
     if (!terminals) { const model = selectedModel(m, this.deps); return { harness: 'codeagent', model, key: model, label: 'CodeAgent', source: 'auto', note }; }
@@ -834,7 +851,7 @@ class MeetingCompanion {
       const m = this.load(id), e = m.events.find(e => e.kind === 'audio' && e.asr === 'pending'); if (!e) continue;
       this.asrBusy = true;
       try {
-        const segments = await this.asr.transcribe(path.join(this.dir(id), e.file), { voiceprint: true });
+        const segments = await this.asr.transcribe(path.join(this.dir(id), e.file), { voiceprint: true, ...(m.lowOverhead ? { threads: 1 } : {}) });
         const latest = this.load(id), source = latest.events.find(x => x.seq === e.seq);
         for (const s of segments) {
           if (!s.text?.trim()) continue;

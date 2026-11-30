@@ -4,8 +4,9 @@
 const MIMES = ['video/mp4;codecs=avc1.42E01F,mp4a.40.2', 'video/webm;codecs=vp8,opus', 'video/webm;codecs=vp8', 'video/webm'];
 class MeetingRecorder {
   // segment：「继续录制」时新录的画面存成这一场的续录片段（整场录像只有一份，已录到中断那一刻）。
-  constructor({ window, streams, elapsed, save, onError, waitMs = 10000, segment = false }) {
-    Object.assign(this, { w: window, streams, elapsed, save, onError, waitMs, segment }); this.active = new Set(); this.mimes = []; this.queue = []; this.pending = Promise.resolve(); this.error = ''; this.running = false;
+  // videoBitsPerSecond：录像码率，低开销档 0.8 Mbps（meeting-capture.js 的 CAPTURE_PROFILES）。
+  constructor({ window, streams, elapsed, save, onError, waitMs = 10000, segment = false, videoBitsPerSecond = 2500000 }) {
+    Object.assign(this, { w: window, streams, elapsed, save, onError, waitMs, segment, videoBitsPerSecond }); this.active = new Set(); this.mimes = []; this.queue = []; this.pending = Promise.resolve(); this.error = ''; this.running = false;
   }
   async wait(promise, message, progressAt) {
     let timer;
@@ -53,7 +54,7 @@ class MeetingRecorder {
   // MP4 only reaches disk at key frames. Without a short interval a still slide stays in memory until stop,
   // so a crash would lose it; 2 s keeps the possible loss near 2 s (measured on a still window).
   part() {
-    const recorder = new this.w.MediaRecorder(this.stream, { mimeType: this.mime, videoBitsPerSecond: 2500000, audioBitsPerSecond: 96000, videoKeyFrameIntervalDuration: 2000 });
+    const recorder = new this.w.MediaRecorder(this.stream, { mimeType: this.mime, videoBitsPerSecond: this.videoBitsPerSecond, audioBitsPerSecond: 96000, videoKeyFrameIntervalDuration: 2000 });
     const key = this.w.crypto.randomUUID(), at = this.elapsed(), mime = this.mime; let offset = 0, finish, announced = false;
     const settings = this.stream.getVideoTracks()[0].getSettings();
     const whole = !this.segment;
