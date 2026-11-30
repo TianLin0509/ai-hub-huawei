@@ -64,41 +64,120 @@ function withoutAnnouncement(lines) {
   return (Array.isArray(lines) ? lines : String(lines || '').split(/\r?\n/)).filter(line => !CODEAGENT_ANNOUNCEMENT.test(line));
 }
 // 原始 PTY 字节流里去掉「公告横幅那一行」的重画（只剔这一行，其余输出照常参与稳定判断）。
-// 横幅行号：找公告字样（含滚动残片里常见的 📢 / 预告同步）前面最近一次光标定位 ESC[行;列H（同一行内、400 字以内）。
+// 横幅行号：找公告字样（含滚动残片里常见的 📢 / 预告同步）前面最近一次光标定位 ESC[行;列H（同一行内、400 字以内），取最后一次命中的行。
 // 认不出行号就原样返回——宁可照旧判未就绪，也不放过横幅之外的真实输出（Codex 审查 P1：只比输入框附近会漏掉之后的 MCP 连接输出）。
 const ANNOUNCEMENT_PIECE = /★\s*公告|Close\(Alt\+X\)|📢|预告同步/g;
+const ANNOUNCEMENT_PIECE_ONE = new RegExp(ANNOUNCEMENT_PIECE.source); // 非全局版：只判有无，不带 lastIndex 状态
+const hasAnnouncementPiece = text => ANNOUNCEMENT_PIECE_ONE.test(text);
 function bannerRow(raw) {
-  const rows = new Map();
-  for (const hit of raw.matchAll(ANNOUNCEMENT_PIECE)) {
+  let row = null;
+  // 新建正则：全局正则的 lastIndex 会被 matchAll 继承，曾让首个命中被跳过（Antigravity 审查阻断 1）。
+  for (const hit of raw.matchAll(new RegExp(ANNOUNCEMENT_PIECE.source, 'g'))) {
     const before = raw.slice(Math.max(0, hit.index - 400), hit.index);
-    const moves = [...before.matchAll(/\x1b\[(\d+)(?:;\d+)?[Hf]/g)];
+    const moves = [...before.matchAll(/\x1b\[(\d*)(?:;\d*)?[Hf]/g)];
     const last = moves.at(-1);
     if (!last || /\n/.test(before.slice(last.index))) continue;
-    rows.set(last[1], (rows.get(last[1]) || 0) + 1);
+    row = last[1] || '1';
   }
-  let best = null, n = 0;
-  for (const [row, count] of rows) if (count > n) { best = row; n = count; }
-  return best;
+  return row;
 }
 // 一段写入去掉颜色 / 清行后的可见文字，空白压成一个空格。
-const visibleText = segment => segment.replace(/\x1b\[[0-9;:]*[A-Za-z]/g, '').replace(/\s+/g, ' ').trim();
+const visibleText = segment => segment.replace(/\x1b\[\d*C/g, ' ').replace(/\x1b\[[0-9;:]*[A-Za-z]/g, '').replace(/\s+/g, ' ').trim();
+// 终端里占两格的字（中日韩、全角标点、emoji），按列还原横幅那一行时用。
+const WIDE_CHAR = /[\u1100-\u115F\u2E80-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFF60\uFFE0-\uFFE6]/;
+const charWidth = ch => (WIDE_CHAR.test(ch) || ch.codePointAt(0) >= 0x1F300 ? 2 : 1);
+// 整屏清掉或切换屏幕：之后横幅那一行从空白重新算。
+const SCREEN_RESET = /\x1b\[[23]J|\x1b\[\?(?:1049|1047|47)[hl]|\x1bc/;
+// 两帧横幅是否是同一段文字滚动了几格：后一帧里取几段 8 个字，有一段在前一帧里出现过就算。
+function scrolledFrom(next, prev) {
+  if (!next || !prev || next.length < 12) return false;
+  const chars = [...next];
+  for (const at of [2, Math.floor(chars.length / 2) - 4, chars.length - 10]) {
+    const chunk = chars.slice(Math.max(0, at), Math.max(0, at) + 8).join('');
+    if (chunk.trim().length >= 6 && prev.includes(chunk)) return true;
+  }
+  return false;
+}
+// 2026-11-30 黄区、绿区实录（两区同时，黄区 10:53 首例，之后 60 秒就绪检查全部超时）：公告换成长文
+// 「📢📢 预告同步：CodeAgent 桌面版以任务为中心构建……敬请期待~」后改成逐字重画——每个字前面各有一次
+// 光标定位（ESC[1;62H面 ESC[1;64H持 …），每秒约 6 帧、1 万多字符；「★ 公告」「Close(Alt+X)」只在启动时画一次，
+// 几秒后就出了最近 5 万字符。原来只在最近 5 万字符里找公告标记、只认能整段对上公告原文的写入，两头都落空，
+// 画面永远「不稳定」，60 秒判 cli-not-ready，新开的 CodeAgent 会话一条都发不出去。
+// 现在：在整段缓冲里找公告和横幅行号；按列把横幅那一行逐帧还原成整行文字，带公告标记的帧、以及由它滚动
+// 出来的后续帧算横幅帧。只在横幅帧里剔除：单独定位写的一个字、对得上此前横幅帧文字的写入、从滚动区右边缘新露出来的半截词。
+// 同一行被真实输出复用（清行、清屏后写 Connecting MCP、逐字状态）时，那一帧既无公告标记、也接不上前一帧，照常保留。
 function stripAnnouncementWrites(raw) {
   raw = String(raw || '');
-  if (!CODEAGENT_ANNOUNCEMENT.test(raw.slice(-50000))) return raw;
-  const row = bannerRow(raw.slice(-50000));
+  if (!hasAnnouncementPiece(raw)) return raw;
+  const row = bannerRow(raw);
   if (!row) return raw;
-  // 横幅那一行上的每一段写入（定位到该行之后、直到下一个非颜色 / 非清行的控制序列为止）。
-  const write = new RegExp(`\\x1b\\[${row}(?:;\\d+)?[Hf](?:[^\\x1b\\n]|\\x1b\\[[0-9;:]*[mK])*`, 'g');
-  // 已见的公告原文：带公告标记的那些写入的可见文字。滚动会把首尾接起来，所以再拼一遍比对。
-  const known = [...raw.matchAll(write)].map(m => visibleText(m[0])).filter(text => { ANNOUNCEMENT_PIECE.lastIndex = 0; return ANNOUNCEMENT_PIECE.test(text); });
-  const isBanner = text => {
-    if (!text) return true; // 纯空白（清格子），不算真实输出
-    ANNOUNCEMENT_PIECE.lastIndex = 0;
-    if (ANNOUNCEMENT_PIECE.test(text)) return true;
-    return known.some(k => (k + ' ' + k).includes(text));
+  // 横幅那一行上的每一段写入（定位到该行之后、直到下一个非颜色 / 非清行 / 非右移的控制序列为止）；第 1 行也认省略行号的 ESC[H、ESC[;列H。
+  const rowPart = row === '1' ? '1?' : row;
+  const write = new RegExp(`\\x1b\\[${rowPart}(?:;(\\d*))?[Hf]((?:[^\\x1b\\n]|\\x1b\\[[0-9;:]*[mKC])*)`, 'g');
+  const writes = [...raw.matchAll(write)];
+  // 首尾紧挨着的一串写入算一帧（逐字重画的一帧就是几十段紧挨着的单字写入）。
+  const frames = [];
+  for (const m of writes) {
+    const last = frames.at(-1);
+    if (last && last.end === m.index) { last.items.push(m); last.end = m.index + m[0].length; }
+    else frames.push({ start: m.index, items: [m], end: m.index + m[0].length });
+  }
+  const cells = [];
+  const rowText = () => visibleText(Array.from({ length: cells.length }, (_, i) => cells[i] ?? ' ').join(''));
+  // 把一段写入落到格子里，返回写到的最右一列（之后一格）。
+  const apply = m => {
+    let col = Number(m[1]) || 1;
+    for (const token of m[2].match(/\x1b\[[0-9;:]*[mKC]|[^\x1b]/gu) || []) {
+      if (token[0] === '\x1b') {
+        const mode = token.slice(2, -1);
+        if (token.endsWith('C')) { col += Number(mode) || 1; continue; }
+        if (!token.endsWith('K')) continue;
+        if (mode === '2') cells.length = 0;
+        else if (mode === '1') for (let i = 1; i <= col; i++) cells[i] = ' ';
+        else cells.length = Math.min(cells.length, col);
+        continue;
+      }
+      if (token === '\r') continue;
+      cells[col] = token;
+      if (charWidth(token) === 2) { cells[col + 1] = ''; col += 2; } else col += 1;
+    }
+    return col;
   };
-  // 只剔除能对上公告原文的写入；同一行后来被真实输出复用（例如公告关掉后写 Connecting MCP）的照常保留（审查第二轮）。
-  return raw.replace(write, segment => (isBanner(visibleText(segment)) ? '' : segment));
+  const drop = new Set();
+  let corpus = '';            // 此前横幅帧的整行文字（各拼两遍，滚动会把首尾接起来）
+  let prevBanner = '';
+  let prevEnd = 0;
+  for (const frame of frames) {
+    if (SCREEN_RESET.test(raw.slice(prevEnd, frame.start))) { cells.length = 0; prevBanner = ''; }
+    prevEnd = frame.end;
+    const ends = frame.items.map(apply);
+    const edge = Math.max(...ends); // 这一帧写到的最右列：滚动正文从这里一格一格露出来
+    const text = rowText();
+    const isBannerFrame = hasAnnouncementPiece(text) || scrolledFrom(text, prevBanner);
+    frame.items.forEach((m, i) => {
+      const seen = visibleText(m[2]);
+      if (!seen) { drop.add(m.index); return; }
+      if (!isBannerFrame) return;
+      const glyphs = [...seen];
+      // 右边缘新露出一格：去掉最后一个字后，前面那截在此前横幅里见过（逐格露出的「C」「Co」「Cod」…）。
+      const revealed = ends[i] >= edge - 1 && glyphs.length > 1 && (corpus.includes(glyphs.slice(0, -1).join('')) || (glyphs.length > 3 && corpus.includes(glyphs.slice(0, -2).join(''))));
+      if (glyphs.length === 1 || hasAnnouncementPiece(seen) || corpus.includes(seen) || revealed) drop.add(m.index);
+    });
+    if (isBannerFrame) {
+      prevBanner = text;
+      if (!corpus.includes(text)) corpus += '\n' + text + ' ' + text;
+      if (corpus.length > 200000) corpus = corpus.slice(-100000);
+    }
+  }
+  if (!drop.size) return raw;
+  // 只剔除判成公告的写入；同一行后来被真实输出复用（例如公告关掉后写 Connecting MCP）的照常保留（审查第二轮）。
+  let out = '', at = 0;
+  for (const m of writes) {
+    if (!drop.has(m.index)) continue;
+    out += raw.slice(at, m.index);
+    at = m.index + m[0].length;
+  }
+  return out + raw.slice(at);
 }
 
 const BLOCKERS = {
@@ -161,6 +240,18 @@ const _STRONG_MARKER_KINDS = new Set(['gemini']);
 
 const _stableState = new Map(); // sid → { lastBufLen, lastChangeTs }
 const _onceTrue = new Set();    // sid → 一旦 true 永久锁
+// CodeAgent 有公告时签名要按列还原横幅行，1 MB 缓冲一次约 30–70ms；等就绪时每 100ms 问一次，签名最多每 300ms 重算一次，
+// 其间沿用上次结果。沿用的结果只用来判「还在变」；要判「已稳定」之前一定用当下的缓冲重算一次确认（见 isReady）。
+const SIGNATURE_MIN_GAP_MS = 300;
+const _signatureCache = new Map(); // sid → { at, signature }
+function codeAgentSignature(sessionId, raw, { fresh = false } = {}) {
+  const cached = _signatureCache.get(sessionId);
+  const age = cached ? Date.now() - cached.at : -1;
+  if (!fresh && cached && age >= 0 && age < SIGNATURE_MIN_GAP_MS) return { signature: cached.signature, cached: true };
+  const signature = terminalText(stripAnnouncementWrites(raw)).slice(-240).replace(/\s+/g, ' ');
+  _signatureCache.set(sessionId, { at: Date.now(), signature });
+  return { signature, cached: false };
+}
 
 // isReady(sessionId, kind, buf) → boolean
 //   非群聊可参与 kind（powershell 等）：默认 ready
@@ -190,6 +281,7 @@ function isReady(sessionId, kind, buf, options = {}) {
   const staleableIsLive = staleableAt >= 0 && !(markerAt > staleableAt);
   if (absoluteAt >= 0 || staleableIsLive) {
     _stableState.delete(sessionId);
+    _signatureCache.delete(sessionId);
     return false;
   }
   const markerHit = markerAt >= 0;
@@ -204,7 +296,10 @@ function isReady(sessionId, kind, buf, options = {}) {
   // 稳定 = 画面末尾的文字不再变化。TUI 空闲时也会重画同一屏（光标闪烁、同步刷新），
   // 字节长度一直在涨，用长度判稳定对 Claude / Codex 永远不成立。
   // CodeAgent 显示着公告横幅时，尾部是横幅那一行的滚动重画：签名前只剔掉这一行的重画，其余输出（MCP 连接等）照常算变化。
-  const signature = (kind === 'codeagent' ? terminalText(stripAnnouncementWrites(raw)) : buf).slice(-240).replace(/\s+/g, ' ');
+  // 没有公告的缓冲（包括 CodeAgent 关了公告）照旧直接取末尾文字，不走缓存。
+  const viaCache = kind === 'codeagent' && hasAnnouncementPiece(raw);
+  const sig = viaCache ? codeAgentSignature(sessionId, raw) : { signature: buf.slice(-240).replace(/\s+/g, ' '), cached: false };
+  let signature = sig.signature;
   // 2026-10-09：稳定窗口原来从「第一次来问」才开始计时，CLI 早已安静几秒也要再干等
   //   1.5s（新会话第一条消息实测点发送后 1541ms 才开始写）。调用方给出 PTY 最后一次
   //   输出的时刻：那之后没有任何字节进来，画面必然没变，这段时间同样算稳定。
@@ -214,6 +309,10 @@ function isReady(sessionId, kind, buf, options = {}) {
     _stableState.set(sessionId, { signature, lastChangeTs: Date.now() });
     if (quietFor >= STABLE_MS) { _onceTrue.add(sessionId); return true; }
     return false;
+  }
+  // 要判「已稳定」时，沿用的签名可能晚了最多 300ms：用当下的缓冲重算一次，仍一致才放行（Antigravity 复审阻断）。
+  if (signature === st.signature && sig.cached && Math.max(Date.now() - st.lastChangeTs, quietFor) >= STABLE_MS) {
+    signature = codeAgentSignature(sessionId, raw, { fresh: true }).signature;
   }
   if (signature === st.signature) {
     const ready = Math.max(Date.now() - st.lastChangeTs, quietFor) >= STABLE_MS;
@@ -265,6 +364,7 @@ function _lastIncludesIndex(buf, needles) {
 function markReady(sessionId) {
   if (sessionId) {
     _stableState.delete(sessionId);
+    _signatureCache.delete(sessionId);
     _onceTrue.add(sessionId);
   }
 }
@@ -273,6 +373,7 @@ function markReady(sessionId) {
 function cleanup(sessionId) {
   _stableState.delete(sessionId);
   _onceTrue.delete(sessionId);
+  _signatureCache.delete(sessionId);
 }
 
 module.exports = {

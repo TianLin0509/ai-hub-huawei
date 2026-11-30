@@ -39,12 +39,9 @@
     "sources": []
   },
   "releaseNotes": [
-    "会议：选共享窗口时默认选中云会议（CloudMeeting）窗口并标推荐",
-    "会议：4K 屏录屏按 1080p 采集，录制时 CPU 约减半、内存少约 450 MB",
-    "会议：发言人按声音高低标男女（发言人男1/女1），可点名字改",
-    "会议：纪要请求遇终端输入残留自动重试，失败显示中文原因"
+    "修复公司新版公告让 CodeAgent 会话一直判为未就绪、消息发不出"
   ],
-  "version": "5.6.168",
+  "version": "5.6.169",
   "upstreamVersion": "1.6.738",
   "upstreamCommit": "1762c396eee7fbfddee828a786db8ed2fba76004",
   "upstreamDirty": false
