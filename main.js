@@ -5436,6 +5436,15 @@ require('./main/ipc/boot-splash-handlers').registerBootSplashIpc(ipcMain, { data
           void appUpdate.openxRecorder.record({ ...evt, kind: 'component' }).catch(() => {});
         }
       });
+      // 首次安装补记（2026-11-30）：从免登录下载页「直链」下载安装的这一版，启动 3 分钟后在后台查一次、补记一次（main/openx-first-install.js）。
+      setTimeout(() => {
+        try {
+          if (!appUpdate.openxRecorder) return;
+          void require('./main/openx-first-install').checkFirstInstall({ version: app.getVersion(), recorder: appUpdate.openxRecorder,
+            openxSource: require('./core/app-update/openx-source'), fetchImpl: (...args) => require('electron').net.fetch(...args),
+            dataDir: getHubDataDir() }).catch(() => {});
+        } catch (_) { /* 补记失败不影响启动 */ }
+      }, 3 * 60 * 1000).unref?.();
       // CLI 一键安装（2026-11-07）：组件从公司内源下载。
       try {
         const { createCliInstaller } = require('./core/cli-tools/installer');

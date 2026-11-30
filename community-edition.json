@@ -39,9 +39,9 @@
     "sources": []
   },
   "releaseNotes": [
-    "社区·我的团队：团队里显示真名；同事读不到你时就地提示并可一键放行防火墙；队友版本旧时一键提醒更新；加入失败讲清原因；团队来信小卡直达团队页；多人、断电、双机等场景修复"
+    "从免登录下载页直链下载安装的新版本，首次启动时补记一次内源下载量（计数链接和 Hub 自己下载的不重复记）"
   ],
-  "version": "5.6.164",
+  "version": "5.6.165",
   "upstreamVersion": "1.6.738",
   "upstreamCommit": "1762c396eee7fbfddee828a786db8ed2fba76004",
   "upstreamDirty": false
