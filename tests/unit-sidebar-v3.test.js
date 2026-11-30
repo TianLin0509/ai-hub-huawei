@@ -172,3 +172,4 @@ test('会话 / 助理切换记在本机，默认会话页', () => {
   assert.equal(readTab({ getItem: () => 'weird' }), 'session');
   assert.equal(TAB_KEY, 'hubSidebarTab.v3');
 });
+

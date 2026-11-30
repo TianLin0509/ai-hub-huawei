@@ -39,10 +39,9 @@
     "sources": []
   },
   "releaseNotes": [
-    "会议：新增「录制画面 · 低开销」开关（720p、每秒 5 帧、预览改静态图、识别单线程），录会 CPU 约降四成；全局低开销模式开着时默认勾上",
-    "会议：状态刷新不再每 2.5 秒扫一遍程序路径，正常录制也更省；改会议 AI 相关设置即时生效"
+    "侧栏会话列表显示细节修正"
   ],
-  "version": "5.6.172",
+  "version": "5.6.173",
   "upstreamVersion": "1.6.738",
   "upstreamCommit": "1762c396eee7fbfddee828a786db8ed2fba76004",
   "upstreamDirty": false

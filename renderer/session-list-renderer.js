@@ -254,7 +254,9 @@ function createSessionListRenderer(options = {}) {
     }
     syncWirelessControl(); renderSessionList();
   });
-  const sideFilterPasses = item => sideMode ? isSideSession(item) === sideOnly : (showWireless || !isWirelessSession(item));
+  // 侧栏 A 版收起了页签行，「专项」开关跟着看不见：再按「只看普通 / 只看专项」二选一，专项会话就永远不在列表里
+  // （2026-11-30 同事反馈「专项会话找不到了」，v5.6.155 起）。A 版不分开，专项会话和普通会话列在一起（名字带「专项 · / Q21 · 家「…」」）。
+  const sideFilterPasses = item => sideMode ? (layoutV3 || isSideSession(item) === sideOnly) : (showWireless || !isWirelessSession(item));
   for (const button of rangeControls) button.addEventListener('click', () => {
     if (layoutV3) return;
     webOnly = button.dataset.sessionDays === 'web';
@@ -1449,9 +1451,11 @@ sessionListEl.addEventListener('keydown', event => {
   }
   function appendV3Body() {
     const lanes = require('./home-workbench').buildHomeSnapshot({ sessions: sessionMap, meetings: getMeetings(), now: renderNow, lanesOnly: true }).lanes;
-    const waitIds = new Set(lanes.waiting.map(item => item.id));
-    const runningCount = lanes.running.length;
     const listed = [...sections.failed, ...sections.active, ...sections.today];
+    // 它们照常列在下面的会话里。
+    const sideIds = new Set(listed.filter(isSideSession).map(item => item.id));
+    const waitIds = new Set(lanes.waiting.map(item => item.id).filter(id => !sideIds.has(id)));
+    const runningCount = lanes.running.length;
     const waiting = listed.filter(item => waitIds.has(item.id));
     const need = doc.createElement('div');
     need.className = 'sidebar-need' + (waiting.length ? '' : ' is-empty');
