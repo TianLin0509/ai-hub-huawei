@@ -9,8 +9,12 @@ const { backstageHtml, fallbackLog, logText, isMissingHandler } = require('./com
 const { tickWait } = require('./wait-progress');
 const understandingView = require('./company-meeting-understanding');
 const replay = require('./company-meeting-replay');
+const meetingSpeakers = require('../core/company-assistant/meeting-speakers');
+// 男女是按声音高低（基频）推测的，名字旁悬停说明（core/company-assistant/meeting-speakers.js）。
+const GUESS_HINT = '按声音高低推测，可能不准，可点名字改';
 const { createStatusPuller } = require('./company-meeting-delta');
 const { createCaptionToggle } = require('./company-meeting-caption');
+const { rankSources, initialSource } = require('./meeting-source-pick');
 // 会议页轮询（2026-11-25 后台开销）：显示时每 2.5 秒按版本增量拉（只回新增和改过的部分）；会议页隐藏时一律不拉，切回立即全量补齐；
 // 低开销模式下显示时放慢到 5 秒。录音、录屏、转写、理解、问答都在主进程和采集模块里跑，不靠这条轮询。
 const POLL_MS = 2500, POLL_LOW_OVERHEAD_MS = 5000;
@@ -18,7 +22,7 @@ const backstageJump = require('./backstage-jump');
 function createCompanyMeetingPage({ document, window, call, markdown, openSession, openBackstage }) {
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const time = ms => `${String(Math.floor((ms || 0) / 60000)).padStart(2, '0')}:${String(Math.floor((ms || 0) / 1000) % 60).padStart(2, '0')}`;
-  let root, id = null, capture, state, poll, sourceList = [], playback = null, playRequest = 0;
+  let root, id = null, capture, state, poll, sourceList = [], pickedSource = '', playback = null, playRequest = 0;
   let captionToggle = null;
   let busy = false, refreshing = false, evidenceRequest = 0, thumbsObserver, meterTimer, activeSeq = null, refreshAgain = false, lastPollAt = 0;
   const puller = createStatusPuller({ call, hidden: () => !root || root.hidden }); // 隐藏不拉、切回全量的规则都在这里
@@ -148,7 +152,7 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
       if (row.dataset.version !== version) {
         const label = entry.at === null ? '未记录' : time(entry.at), e = entry.event;
         const content = e.kind === 'slide' ? `<div class="meeting-frame-item"><button class="meeting-frame" data-event="${e.seq}" aria-label="查看 ${time(e.at)} 的截图"><img data-thumb="${e.seq}" alt="会议截图"></button><div><strong>共享画面${e.revisit ? ' · 再次展示' : ''}</strong><p>${e.forced ? '手动截图' : '自动精选'}</p><button class="ca-link" data-find-ppt="${e.seq}">找原稿</button></div></div>`
-          : `<button class="meeting-event ${e.kind === 'mark' ? 'is-mark' : ''}${e.seq === activeSeq ? ' is-active' : ''}" data-event="${e.seq}"><b>${e.kind === 'mark' ? '★ 重点' : esc(speakerName(e))}</b><span>${esc(e.text)}</span></button>`;
+          : `<button class="meeting-event ${e.kind === 'mark' ? 'is-mark' : ''}${e.seq === activeSeq ? ' is-active' : ''}" data-event="${e.seq}"><b${e.kind !== 'mark' && speakerGuessed(speakerOf(e)) ? ` title="${GUESS_HINT}"` : ''}>${e.kind === 'mark' ? '★ 重点' : esc(speakerName(e))}</b><span>${esc(e.text)}</span></button>`;
         row.innerHTML = `<time>${label}</time><div class="meeting-flow-content">${content}</div>`;
         citations(row); row.dataset.version = version;
       }
@@ -557,7 +561,7 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
   async function action(op) {
     if (op === 'live') { evidenceRequest++; view('live'); return; }
     if (op === 'new') { if (capture?.running) throw new Error('请先点「结束会议」，没存完的内容会留在这一场里。'); selectMeeting(''); el('title').value = ''; el('title').focus({ preventScroll: true }); return; }
-    if (op === 'sources') { const r = await call('meeting-sources'); sourceList = r.sources; root.querySelector('[data-m="source"]').innerHTML = sourceList.map(s => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join(''); renderSourceGrid(); preview(); return; }
+    if (op === 'sources') { const r = await call('meeting-sources'), select = root.querySelector('[data-m="source"]'); sourceList = rankSources(r.sources); select.innerHTML = sourceList.map(s => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join(''); select.value = initialSource(sourceList, pickedSource); renderSourceGrid(); preview(); return; }
     if (op === 'install') { await call('meeting-asr-install'); await refresh(); return; }
     if (op === 'cancel-record-only') { el('record-only-confirm').hidden = true; const start = root.querySelector('[data-act="start"]'); start.disabled = false; start.focus({ preventScroll: true }); return; }
     if (op === 'start' || op === 'start-without-asr') {
@@ -642,7 +646,7 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
   }
   // 共享窗口缩略图网格：只是原下拉框的另一种选法，选中后同步下拉框（2026-11-04 定稿 C）。
   function renderSourceGrid() {
-    el('source-grid').innerHTML = sourceList.map(s => `<button type="button" class="meeting-source" role="radio" data-source-id="${esc(s.id)}" title="${esc(s.name)}">${s.thumbnail ? `<img src="${esc(s.thumbnail)}" alt="">` : '<img alt="">'}<span>${esc(s.name)}</span></button>`).join('');
+    el('source-grid').innerHTML = sourceList.map(s => `<button type="button" class="meeting-source" role="radio" data-source-id="${esc(s.id)}" title="${esc(s.name)}">${s.thumbnail ? `<img src="${esc(s.thumbnail)}" alt="">` : '<img alt="">'}<span>${s.recommended ? '<em class="meeting-source-tag">推荐</em>' : ''}${esc(s.name)}</span></button>`).join('');
   }
   // 「会议理解」tab 顶部：卡在哪、为什么、能点什么；会议 AI 用的是谁、来自哪里。
   function renderUnderstandingHealth(m) {
@@ -735,7 +739,7 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
         const sourceTile = e.target.closest('[data-source-id]'); if (sourceTile && !capture?.running) { const select = el('source'); select.value = sourceTile.dataset.sourceId; select.dispatchEvent(new window.Event('change', { bubbles: true })); }
         const frame=e.target.closest('[data-play-at]');if(frame)void playAt(Number(frame.dataset.playAt),true).catch(e=>message(e.message));
       });
-      root.querySelector('[data-m="source"]').addEventListener('change', preview);
+      root.querySelector('[data-m="source"]').addEventListener('change', e => { pickedSource = e.target.value; preview(); }); // 人手选过的窗口，刷新列表时不被推荐项覆盖
       root.addEventListener('keydown', e => { if (e.key === 'Escape' && el('more').open) { el('more').open = false; el('more').querySelector('summary').focus({ preventScroll: true }); } });
       el('timeline').addEventListener('scroll', updateFollowButton, { passive: true });
       el('chat-list').addEventListener('scroll', () => { chatFollow = nearBottom(el('chat-list')); }, { passive: true });
@@ -841,15 +845,17 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
   }
   // 回放优先走整场录像；只有 5.5.0 之前的老会议才退回分段。
   // 发言人：按声音自动区分，名字在「更多」里改（core/company-assistant/meeting-speakers.js）。
-  function speakerName(e){const s=(state?.meeting?.speakers?.list||[]).find(x=>x.id===e.speaker);return s?(s.name||`发言人${s.id}`):e.track==='mic'?'麦克风':'系统声音';}
+  function speakerOf(e){return (state?.meeting?.speakers?.list||[]).find(x=>x.id===e.speaker);}
+  function speakerName(e){const s=speakerOf(e);return s?meetingSpeakers.display(s):e.track==='mic'?'麦克风':'系统声音';}
+  function speakerGuessed(s){return !!s&&!s.name&&!!s.gender;}
   // 会后复核给的「词库建议」：词库里已有的不再提示；点一下追加进词库并保存。
   function pendingHints(m){const have=el('glossary').value;return (m?.glossaryHints||[]).filter(h=>!have.split(/\r?\n/).some(l=>l.replace(/\s/g,'')===h.replace(/\s/g,'')));}
   function renderGlossaryHints(m){const hints=pendingHints(m),box=el('glossary-hints');box.hidden=!hints.length;el('glossary-hint-text').textContent=hints.length?`本场常听错：${hints.join('、')}`:'';if(hints.length&&box.dataset.shown!==m.id){box.dataset.shown=m.id;message(`本场发现 ${hints.length} 个常听错的专业词，可在「更多 › 专业词库」一键加入`);}}
   function addGlossaryHints(){const hints=pendingHints(state?.meeting);if(!hints.length)return;const box=el('glossary');box.value=(box.value.replace(/\s+$/,'')+'\n'+hints.join('\n')).replace(/^\n/,'')+'\n';void call('meeting-glossary-save',{text:box.value}).then(r=>{message(`已加入词库，之后的转写会自动改对（共 ${r.fixes.length} 条替换）`);renderGlossaryHints(state?.meeting);}).catch(err=>message(err.message));}
   function renderSpeakers(m){
-    const box=el('speakers'),list=m?.speakers?.list||[],key=(m?.id||'')+':'+list.map(s=>`${s.id}/${s.name}/${s.n}`).join(',');
+    const box=el('speakers'),list=m?.speakers?.list||[],key=(m?.id||'')+':'+list.map(s=>`${s.id}/${s.name}/${s.n}/${meetingSpeakers.autoLabel(s)}`).join(',');
     if(box.dataset.key===key||box.contains(document.activeElement))return; box.dataset.key=key; box.hidden=!list.length;
-    box.innerHTML=list.length?`<p>发言人（按声音自动区分；改名后时间流和纪要都用新名字，同一人被分成两位时改成同一个名字）</p>`+list.map(s=>`<label>${esc(s.track==='mic'?'麦克风':'系统声音')} · ${s.n} 句<input data-speaker="${s.id}" maxlength="40" value="${esc(s.name)}" placeholder="发言人${s.id}"></label>`).join(''):'';
+    box.innerHTML=list.length?`<p>发言人（按声音自动区分；改名后时间流和纪要都用新名字，同一人被分成两位时改成同一个名字）</p>`+list.map(s=>`<label><span>${esc(s.track==='mic'?'麦克风':'系统声音')} · ${s.n} 句${speakerGuessed(s)?` <i class="meeting-speaker-hint" title="${GUESS_HINT}">ⓘ</i>`:''}</span><input data-speaker="${s.id}" maxlength="40" value="${esc(s.name)}" placeholder="${esc(meetingSpeakers.autoLabel(s))}"${speakerGuessed(s)?` title="${GUESS_HINT}"`:''}></label>`).join(''):'';
   }
   const ipcRenderer = (() => { try { return require('electron').ipcRenderer; } catch { return null; } })();
   const modelSync = require('./company-meeting-models').createMeetingModelSync({ ipcRenderer,

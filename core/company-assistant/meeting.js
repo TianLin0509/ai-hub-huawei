@@ -42,6 +42,17 @@ const RECEIPT_GIVEUP_MS = 3 * 60000;
 // 轮换下来的旧理解会话关不掉时不挡路，记进 m.pendingClose 后台按退避再关；第一次立刻关，关满 CLOSE_BACKOFF_MS.length 次仍不行就停手、写清原因。
 const CLOSE_BACKOFF_MS = [0, 30000, 120000, 300000, 600000, 600000];
 const RETRY_KINDS = { start: '启动失败', close: '关闭旧会话失败', gateway: '网关报错', timeout: '模型无回执超时', other: '理解出错' };
+// 发送失败的英文错误码换成一句人话（2026-11-30：界面曾原样显示「codeagent-input-residual」）。
+const INPUT_RESIDUAL_RETRIES = 3;
+const SEND_ERROR_TEXT = {
+  'cli-not-ready': 'CodeAgent 还没启动好，稍后点重试',
+  'codeagent-input-residual': 'CodeAgent 输入框里的内容自动清了 3 次还在，本轮没发出去；点「重新整理」再试，或打开会议的 CodeAgent 会话看一下输入框',
+  'codeagent-menu-open': 'CodeAgent 终端里有没关的菜单，本轮没发出去；打开会议的 CodeAgent 会话处理后点「重新整理」',
+  'cli-choice-pending': 'CodeAgent 终端里有待选择的提示，本轮没发出去；打开会议的 CodeAgent 会话处理后点「重新整理」',
+  'cli-busy-rejected': 'CodeAgent 还在处理上一轮，本轮没发出去；稍后点「重新整理」',
+};
+const friendlySendError = text => String(text || '').replace(/\b(?:cli-not-ready|codeagent-input-residual|codeagent-menu-open|cli-choice-pending|cli-busy-rejected)\b/g, code => SEND_ERROR_TEXT[code]);
+const inputResidual = receipt => receipt?.notSent && (receipt.error === 'codeagent-input-residual' || receipt.code === 'codeagent-input-residual');
 function retryKind(job, text) {
   const s = String(text || '');
   if (/尚未关闭|没能关闭|仍在运行|关不掉/.test(s)) return 'close';
@@ -827,7 +838,7 @@ class MeetingCompanion {
         const latest = this.load(id), source = latest.events.find(x => x.seq === e.seq);
         for (const s of segments) {
           if (!s.text?.trim()) continue;
-          const at = e.at + Math.round(s.start * 1000), speaker = speakers.assign(latest, e.track, s.voice, at);
+          const at = e.at + Math.round(s.start * 1000), speaker = speakers.assign(latest, e.track, s.voice, at, { f0: s.f0, seconds: s.end - s.start });
           const text = this.glossary.apply(s.text);
           this.event(latest, 'transcript', { at, end: Math.min(e.end, e.at + Math.round(s.end * 1000)), track: e.track, audioSeq: e.seq, text, ...(text !== s.text ? { heard: s.text } : {}), ...(speaker ? { speaker } : {}) });
         }
@@ -1035,11 +1046,17 @@ class MeetingCompanion {
     const lane = this.lane(slot), latest = this.load(id);
     if (latest[slot]?.token !== job.token) return;
     latest[slot].inputChars = (job.inputChars || 0) + prompt.length; latest[lane.chars] = (latest[lane.chars] || 0) + latest[slot].inputChars; this.save(latest);
-    let receipt;
+    let receipt, residualTries = 0;
     const since = this.now();
     for (;;) {
       if (this.closed || this.load(id)[slot]?.token !== job.token) return;
       receipt = await this.deps.sendPrompt(job.sessionId, prompt, randomUUID());
+      // 会议会话由 Hub 自管、没人在里面打字：输入框有残留就隔几秒再发一次（每次发送前都会自动清空），不把错误抛给用户。
+      if (inputResidual(receipt) && residualTries < INPUT_RESIDUAL_RETRIES) {
+        residualTries += 1;
+        await new Promise(resolve => setTimeout(resolve, this.deps.inputResidualRetryMs ?? 3000));
+        continue;
+      }
       // 只重发明确没送出的请求；未确认的提交仍交给原有收集流程。
       if (!receipt?.notSent || receipt.error !== 'cli-not-ready') break;
       { const cur = this.load(id); if (cur[slot]?.token === job.token && !cur[slot].cliWaitSince) { cur[slot].cliWaitSince = since; this.save(cur); } } // 界面显示「等终端就绪」
@@ -1047,11 +1064,11 @@ class MeetingCompanion {
       await new Promise(resolve => setTimeout(resolve, this.deps.notReadyRetryMs ?? 15000));
     }
     const after = this.load(id); if (after[slot]?.token !== job.token) return;
-    if (!receipt || receipt.notSent || (receipt.ok === false && !receipt.unconfirmed && receipt.sendStatus !== 'stuck')) throw new Error(receipt?.error || '会议请求没有送达 CodeAgent');
+    if (!receipt || receipt.notSent || (receipt.ok === false && !receipt.unconfirmed && receipt.sendStatus !== 'stuck')) throw new Error(friendlySendError(receipt?.error || receipt?.code) || '会议请求没有送达 CodeAgent');
     after[slot].state = receipt.unconfirmed || receipt.sendStatus === 'stuck' ? 'unconfirmed' : 'running'; delete after[slot].cliWaitSince; this.save(after);
   }
   fail(id, e, slot = 'job') {
-    if (/cli-not-ready/.test(e.message)) e = new Error(e.message.replace(/cli-not-ready/g, 'CodeAgent 还没启动好，稍后点重试'));
+    { const text = friendlySendError(e.message); if (text !== e.message) e = Object.assign(new Error(text), e.noAutoRetry ? { noAutoRetry: true } : {}); }
     if (!id) { this.lastError = e.message; return; }
     const latest = this.load(id), lane = this.lane(slot), job = latest[slot]; latest[lane.error] = e.message;
     const q = latest.answers.find(q => q.id === job?.questionId) || (slot === 'questionJob' ? latest.answers.find(q => q.state === 'queued') : null); if (q) { q.state = 'error'; q.error = e.message; }
@@ -1171,7 +1188,7 @@ class MeetingCompanion {
       if (!question || result.questionId !== question.id) throw new Error('会议回答与问题编号不一致，未写入');
       for (const field of questions.FIELDS) if (result[field] !== undefined) question[field] = result[field];
       if (result.status === 'error') {
-        if (result.a) question.answer = result.a;
+        if (result.a) question.answer = speakers.canonical(latest, result.a);
         question.at = this.now(); question.durationMs = this.now() - (question.retriedAt || question.queuedAt || job.sentAt);
         question.truncated = !!result.truncated;
         questions.phase(this, latest, question, result.cancelled ? 'cancelled' : 'error', result.error || '会议提问未完成，可重试', { error: result.error || '会议提问未完成，可重试', ...errorInfo({ ...result, message: result.error }) });
@@ -1180,7 +1197,7 @@ class MeetingCompanion {
       }
       if (result.status === 'done') {
         if (!String(result.a || '').trim()) throw new Error('会议问答返回了空回复，可重试');
-        Object.assign(question, { state: 'done', phase: 'done', answer: result.a, truncated: !!result.truncated, at: this.now(), durationMs: this.now() - (question.retriedAt || question.queuedAt || job.sentAt) });
+        Object.assign(question, { state: 'done', phase: 'done', answer: speakers.canonical(latest, result.a), truncated: !!result.truncated, at: this.now(), durationMs: this.now() - (question.retriedAt || question.queuedAt || job.sentAt) });
         delete question.error; latest.questionJob = null; latest.questionError = ''; this.save(latest);
         service.acknowledgeMeetingResult?.(request); return;
       }
@@ -1234,7 +1251,7 @@ class MeetingCompanion {
       if (job.kind === 'prime') { m[lane.agent] = { state: 'ready', at: this.now() }; this.save(m); return; }
       m[lane.turns] = (m[lane.turns] || 0) + 1;
       if (job.kind === 'question') {
-        const q = m.answers.find(q => q.id === job.questionId); if (q) { q.state = 'done'; q.answer = text; q.at = this.now(); q.durationMs = this.now() - job.sentAt; }
+        const q = m.answers.find(q => q.id === job.questionId); if (q) { q.state = 'done'; q.answer = speakers.canonical(m, text); q.at = this.now(); q.durationMs = this.now() - job.sentAt; }
         this.save(m); return;
       }
       if (m.minutesProtocol === 2) {
@@ -1243,11 +1260,11 @@ class MeetingCompanion {
         const hints = parseHints(text);
         if (hints.length) m.glossaryHints = this.glossary.newHints(hints).slice(0, 12);
         const merged = minutes.apply(m.summary, text);
-        m.summary = merged.summary; m.lastChange = merged.changed ? merged.note : (merged.note || '本轮无更新');
+        m.summary = speakers.canonical(m, merged.summary); m.lastChange = merged.changed ? merged.note : (merged.note || '本轮无更新');
       } else if (m.summary && m.summary.length > 400 && text.length < m.summary.length * 0.3 && !job.final) {
         // 老会议仍是整份重写：一句「本轮无新增」不能顶掉整份理解。
         m.lastChange = text.slice(0, 200);
-      } else m.summary = text;
+      } else m.summary = speakers.canonical(m, text);
       m.cursor = job.to; m.revision++; m.understoodMs = Math.max(m.understoodMs, ...m.events.filter(e => e.seq <= job.to && e.kind !== 'audio').map(e => e.end || e.at), 0);
       if (m.audio.length) {
         m.understoodMs = Math.min(m.understoodMs, m.transcribedMs);

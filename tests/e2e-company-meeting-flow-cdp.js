@@ -67,7 +67,7 @@ function installFixture() {
   navigator.mediaDevices.getUserMedia = async () => { window.m3Fixture.captureRequests++; return canvas.captureStream(5); };
   const make = id => ({ id, title: id === 'fixture-live' ? '界面验收夹具 · 算法评审' : '历史会议夹具', sourceName: '合成共享画面', startedAt: Date.now() - 120000, state: 'recording', capturedMs: 120000, transcribedMs: 110000, understoodMs: 100000, cursor: 8, revision: 1, speed: 'normal', autoUnderstand: true, autoIntervalMin: 3, audio: [], sessionId: 'understanding-fixture', questionSessionId: 'question-fixture', agent: { state: 'ready' }, questionAgent: { state: 'ready' },
     summary: '## 议题\n- [T1] 算法取舍 [事件 2]\n- [T2] 补测与分工 [事件 5]\n## 决定\n- [D1] 算法 A 暂不采用，继续对照方案 B。 [事件 2]\n## 待确认\n- [Q1] 不同信道种子的稳定性还需要验证。 [事件 5]\n## 行动项\n- [A1] 王工｜补测方案 B｜周三 [事件 5]', minutesProtocol: 2, glossaryHints: ['欧拉=OLLA', 'CQ=CQI'],
-    speakers: { next: 3, list: [{ id: 1, track: 'system', name: '', n: 2, centroid: [] }, { id: 2, track: 'system', name: '王工', n: 1, centroid: [] }] },
+    speakers: { next: 3, list: [{ id: 1, track: 'system', name: '', n: 2, centroid: [], gender: 'm', genderNo: 1 }, { id: 2, track: 'system', name: '王工', n: 1, centroid: [], gender: 'm', genderNo: 2 }] },
     events: [{seq:1,kind:'slide',at:1000},{seq:2,kind:'transcript',at:4000,track:'system',speaker:1,text:'算法 A 暂不采用，先比较方案 B。'},{seq:3,kind:'transcript',at:8000,track:'mic',text:'下一步用相同信道种子对照。'},{seq:4,kind:'slide',at:13000},{seq:5,kind:'mark',at:17000,text:'王工补测方案 B，周三给出结果。'},{seq:6,kind:'transcript',at:22000,track:'system',speaker:2,text:'检查重传率、时延和吞吐。'}],
     answers: [], recording: { bytes:0, savedThrough:0, segments:[], gaps:[], full:null } });
   const fixture = window.m3Fixture = { meetings: {}, calls: [], current: null, image, parts: new Map(), failPpt: false, failSave: false, asr: { ready: false }, captureRequests: 0 };
@@ -278,6 +278,9 @@ function installFixture() {
     await click('[data-act=export]');await until('m3Fixture.calls.filter(x=>x.channel==="company-assistant:meeting-export").length===1','live export');
     result.checks.push('prewarm stays static; only real minutes work animates the minutes lane; separate questions do not animate minutes; errors stop animation; live export retained');
     await click('[data-m=more] > summary');await shot('03-more');
+    // 男女标注：未改名的按声音推测为「发言人男1」并带悬停说明；用户改过名的（王工）用用户名、不带说明。
+    assert.ok(await c.eval(`(()=>{const b=[...document.querySelectorAll('.meeting-event b')].find(x=>x.textContent==='发言人男1');return !!b&&/按声音高低推测/.test(b.title)&&![...document.querySelectorAll('.meeting-event b')].some(x=>x.textContent==='王工'&&x.title);})()`),'gender label and hint in timeline');
+    assert.ok(await c.eval(`(()=>{const box=document.querySelector('[data-m=speakers]'),hints=box.querySelectorAll('.meeting-speaker-hint');return !box.hidden&&hints.length===1&&box.querySelector('input[data-speaker="1"]').placeholder==='发言人男1'&&/可点名字改/.test(hints[0].title);})()`),'gender hint in speaker panel');
     for(const [name,value] of [['interval','5'],['fast-model','fixture-fast']])await c.eval(`(()=>{const e=document.querySelector('[data-m=${name}]');e.value=${JSON.stringify(value)};e.dispatchEvent(new Event('change',{bubbles:true}));})()`);
     assert.ok(await c.eval('m3Fixture.current.autoIntervalMin===5 && m3Fixture.current.fastModel==="fixture-fast"'));
     await click('[data-act-local=toggle-transcript]');assert.ok(await c.eval(`document.querySelector('.company-meeting').dataset.hideTranscripts==='true'`));
@@ -290,7 +293,7 @@ function installFixture() {
     assert.ok(await c.eval('m3Fixture.current.job.kind==="understand" && m3Fixture.current.questionJob.kind==="question"'));
     await c.eval(`m3Fixture.current.answers[0].state='error';m3Fixture.current.answers[0].error='回答失败夹具';m3Fixture.current.questionJob.state='error';`);
     await until('!!document.querySelector("[data-retry-question]")','retry');await click('[data-retry-question]');await until('document.querySelector("[data-answer]").textContent.includes("王工")','retried answer');
-    result.checks.push('More controls, Escape, transcript visibility, three speeds, parallel question UI and retry');
+    result.checks.push('More controls, speaker gender label and hint, Escape, transcript visibility, three speeds, parallel question UI and retry');
     await c.eval(`(()=>{m3Fixture.current.events.push(...Array.from({length:45},(_,n)=>({seq:200+n,kind:'transcript',at:30000+n*1000,track:'system',text:'回看位置验收 '+n})));m3Fixture.current.job=null;})()`);
     await until('document.querySelectorAll(".meeting-flow-event").length>45','long stream');
     await c.eval(`document.querySelector('[data-m=timeline]').scrollTop=100;window.m3Anchor=document.querySelector('[data-flow-key="event-200"]');window.m3AnchorTop=m3Anchor.getBoundingClientRect().top;`);

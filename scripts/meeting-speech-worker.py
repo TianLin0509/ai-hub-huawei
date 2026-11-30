@@ -1,13 +1,15 @@
 """Local CPU transcription for meetings (SenseVoice via sherpa-onnx); stdout is a JSON-lines protocol.
 
 Request:  {"id": 1, "file": "x.wav", "voiceprint": true}
-Response: {"id": 1, "lang": "<|en|>", "segments": [{"start": 0.0, "end": 2.1, "text": "...", "lang": "<|en|>", "voice": [..192 floats..]}]}
+Response: {"id": 1, "lang": "<|en|>", "segments": [{"start": 0.0, "end": 2.1, "text": "...", "lang": "<|en|>", "voice": [..192 floats..], "f0": 118.5}]}
+"f0" (with voiceprint requests) is the utterance's median pitch in Hz, null when there is too little voiced sound.
 Sentences are cut at sentence punctuation or long pauses, so each line in the transcript is one utterance.
 Caption request (live subtitles, short clip): {"id": 2, "file": "y.wav", "caption": true}
 Response: {"id": 2, "text": "...", "lang": "<|en|>"}  (whole clip as one text, no sentence split, no voiceprint)
 "lang" is the recognizer's language tag; "" when the recognizer gives none.
 """
 import json
+import math
 import os
 import sys
 import wave
@@ -80,6 +82,69 @@ def voiceprint(samples, start, end):
     return [round(float(v), 4) for v in vec / norm] if norm > 0 else None
 
 
+def pitch(samples, start, end):
+    """Median F0 in Hz over voiced frames of one utterance (YIN, threshold 0.2, on 8 kHz, 40 ms frames, 20 ms hop); None when it can't tell.
+
+    Used to guess a speaker's gender from voice height (typical adult male ~85-155 Hz, female ~165-255 Hz).
+    """
+    clip = samples[int(start * 16000):int(end * 16000)]
+    if len(clip) < 0.3 * 16000:
+        return None
+    # Low-pass at 1 kHz and resample to 8 kHz in one FFT: formants above 1 kHz make YIN miss voiced frames
+    # (on TTS meeting audio this keeps ~30% more frames and brings medians within ~4 Hz of librosa pYIN).
+    # Length cut to a multiple of 2048 (drops < 0.13 s) so the FFT size has only small factors and stays fast.
+    size = len(clip) // 2048 * 2048
+    x = np.fft.irfft(np.fft.rfft(clip[:size])[:size // 16], size // 2) * 0.5
+    win, hop, lo, hi = 320, 160, 20, 134  # lags 20..134 samples = 400..60 Hz
+    count = 1 + (len(x) - win) // hop
+    if count < 3:
+        return None
+    # Long utterances: at most 250 evenly spread frames keep the cost per line under ~10 ms; the median barely moves.
+    starts = hop * np.arange(count)[::max(1, -(-count // 250))]
+    frames = x[np.arange(win)[None, :] + starts[:, None]]
+    frames -= frames.mean(axis=1, keepdims=True)
+    energy = (frames ** 2).mean(axis=1)
+    frames = frames[energy > max(1e-7, 0.05 * float(np.percentile(energy, 95)))]
+    if len(frames) < 3:
+        return None
+    spec = np.fft.rfft(frames, 512)  # 512 >= win + hi + 1, so lags up to hi don't wrap around
+    corr = np.fft.irfft(spec * np.conj(spec), 512)[:, :hi + 2]
+    cum = np.cumsum(frames ** 2, axis=1)
+    taus = np.arange(hi + 2)
+    head = cum[:, win - 1 - taus]  # sum of x[j]^2 for j < win - tau
+    tail = cum[:, -1:] - np.concatenate([np.zeros((len(frames), 1)), cum[:, :hi + 1]], axis=1)  # j >= tau
+    diff = np.maximum(head + tail - 2 * corr, 0)[:, 1:]  # tau = 1..hi+1
+    norm = diff * np.arange(1, hi + 2) / np.maximum(np.cumsum(diff, axis=1), 1e-12)
+    band = norm[:, lo - 1:hi]  # tau = lo..hi
+    below = band < 0.2
+    voiced = below.any(axis=1)
+    if voiced.sum() < 3:
+        return None
+    band, below = band[voiced], below[voiced]
+    idx = np.arange(band.shape[1])[None, :]
+    first = below.argmax(axis=1)[:, None]
+    after = ~below & (idx > first)
+    stop = np.where(after.any(axis=1), after.argmax(axis=1), band.shape[1])[:, None]
+    best = np.where((idx >= first) & (idx < stop), band, np.inf).argmin(axis=1)
+    # Parabolic refinement around the dip: lag resolution at 8 kHz is ~3 Hz near 220 Hz otherwise.
+    rows = np.arange(len(best))
+    left, right = band[rows, np.maximum(best - 1, 0)], band[rows, np.minimum(best + 1, band.shape[1] - 1)]
+    mid = band[rows, best]
+    bend = left + right - 2 * mid
+    shift = np.where((best > 0) & (best < band.shape[1] - 1) & (bend > 0), (left - right) / (2 * np.where(bend > 0, bend, 1)), 0)
+    f0 = 8000.0 / (best + lo + shift)
+    return round(float(np.median(f0)), 1)
+
+
+def safe_pitch(samples, start, end):
+    """Pitch is only a hint for labelling speakers: any failure or non-finite value gives None, never loses the transcript."""
+    try:
+        value = pitch(samples, start, end)
+    except Exception:
+        return None
+    return value if value is not None and math.isfinite(value) else None
+
+
 def decode(samples):
     """Recognizer result for the whole clip, or None for a clip that is too short or silent."""
     if len(samples) / 16000 < 0.2 or float(np.sqrt(np.mean(samples ** 2))) < 1e-4:
@@ -121,6 +186,7 @@ def transcribe(request):
             vec = voiceprint(samples, start, end)
             if vec:
                 item["voice"] = vec
+            item["f0"] = safe_pitch(samples, start, end)
         segments.append(item)
     return segments, lang
 

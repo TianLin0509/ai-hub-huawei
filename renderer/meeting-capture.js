@@ -13,6 +13,9 @@ function changed(a, b) { if (!a || !b) return true; let pixels = 0; for (let i =
 // 语音分段：在说话停顿处切（2026-11-07）。原来固定 15 秒硬切会把一个词切成两半，两边都识别错；
 // 合成会议音频上，噪声条件下错字率 18% → 9%。8 秒后遇到安静的 256 毫秒就切，最长 20 秒（识别模型一次最好不超过 30 秒）。
 // 「安静」相对本路的底噪判断：底噪取最近的最小音量，慢慢回升，适应开着空调或风扇的会议室。
+// 采集上限 1920×1080（2026-11-30 实测）：4K 屏原样采集时整套 Hub 录制占 1.2 个核、多 830 MB 内存，H.264 编码走的是软件编码；
+// 加上限后同一台机器同一屏降到 0.5 个核、多 400 MB。只给上限不给下限：按比例缩小、不放大、不加黑边，1080p 及以下的屏和窗口不变。
+const CAPTURE_MAX = Object.freeze({ maxWidth: 1920, maxHeight: 1080 });
 const CUT_MIN_S = 8, CUT_MAX_S = 20;
 function cutHere(n, buffer, rate) {
   let sum = 0; for (const v of buffer) sum += v * v;
@@ -39,7 +42,7 @@ class MeetingCapture {
   }
   async open(sourceId, audio) {
     try {
-      const stream = await this.w.navigator.mediaDevices.getUserMedia({ audio: audio.system ? { mandatory: { chromeMediaSource: 'desktop' } } : false, video: { mandatory: { chromeMediaSource: 'desktop', chromeMediaSourceId: sourceId, maxFrameRate: 15 } } });
+      const stream = await this.w.navigator.mediaDevices.getUserMedia({ audio: audio.system ? { mandatory: { chromeMediaSource: 'desktop' } } : false, video: { mandatory: { chromeMediaSource: 'desktop', chromeMediaSourceId: sourceId, maxFrameRate: 15, ...CAPTURE_MAX } } });
       this.streams.push(stream);
       if (audio.system && !stream.getAudioTracks().length) throw new Error('未获取系统声音，请换为整个屏幕或关闭系统声音后重试');
       this.video = this.d.createElement('video'); this.video.muted = true; this.video.srcObject = stream; await this.video.play();
@@ -206,4 +209,4 @@ class MeetingCapture {
     if (error) throw error;
   }
 }
-module.exports = { MeetingCapture, wav, distance, changed, minorChange, cutHere };
+module.exports = { MeetingCapture, wav, distance, changed, minorChange, cutHere, CAPTURE_MAX };
