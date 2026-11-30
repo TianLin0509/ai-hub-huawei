@@ -525,7 +525,7 @@ test('借登录查列表：口令统一向凭证要，带 Bearer 在主进程查
   tokenCache.clear();
 });
 
-test('按需：启动补记和后台静默检查都不开 Edge；拿不到口令的待补记留在队列、不算失败次数', async () => {
+test('按需：「别处拿到口令」触发的补记和后台静默检查都不开 Edge；拿不到口令的待补记留在队列、不算失败次数', async () => {
   tokenCache.clear();
   const edge = fakeEdge({ copyOk: true });
   const c = mkCred(edge);
@@ -535,7 +535,7 @@ test('按需：启动补记和后台静默检查都不开 Edge；拿不到口令
     fs.writeFileSync(path.join(dir, 'app-update', 'openx-download-record.json'), JSON.stringify({ version: 1, recorded: {},
       pendingQueue: [{ version: '5.6.151', releaseVersion: 'v5.6.151', releaseId: 1, packageId: 2, pageUrl: SITE.origin + '/x/download', queuedAt: Date.now(), attempts: 0 }] }));
     const recorder = createOpenxDownloadRecorder({ dataDir: dir, env: ENV, logger: {}, credential: c, tokenFetchImpl: async () => UNAUTH() });
-    const r = await recorder.resumePending({ delayMs: 0 });
+    const r = await recorder.resumePending({ delayMs: 0, acquire: false });
     assert.equal(r.status, 'failed');
     assert.equal(recorder.statusFor('5.6.151').status, 'pending');
     assert.equal(recorder.diagnostics().pending.attempts, 0);
@@ -575,7 +575,9 @@ test('PPT Doctor 下载：Pages 拿地址 → 匿名下载 → 后台记账（�
     const edge = fakeEdge({ copyOk: false, blankOk: false });
     const c = mkCred(edge);
     const recorded = [];
+    let sessions = 0;
     const recorder = createOpenxDownloadRecorder({ dataDir: dir, env: ENV, logger: {}, credential: c,
+      runSession: async () => { sessions += 1; return { ok: false, transient: true, reason: '需要登录（停在 login）' }; },
       tokenFetchImpl: async (url, init) => {
         recorded.push({ url: String(url), auth: init.headers.Authorization });
         return /is_login_w3/.test(url) ? json({ code: '0', data: true }) : new Response(null, { status: 302 });
@@ -583,7 +585,7 @@ test('PPT Doctor 下载：Pages 拿地址 → 匿名下载 → 后台记账（�
     const item = { ...events[0], kind: 'component' };
     const first = await recorder.record(item);
     assert.equal(first.status, 'failed');
-    assert.equal(edge.runs.length, 2);                                                       // 按需取了一次（复制 + 空白），没拿到
+    assert.equal(sessions, 1);                                                               // 当次在 Edge 下载页记，没登上
     assert.equal(recorder.statusFor(item).status, 'pending');
     await mkCred(fakeEdge({ copyOk: true })).getToken();
     const later = await recorder.resumePending({ delayMs: 0 });
@@ -711,7 +713,7 @@ test('评审 #5：启动补记里没有附件 id 的待补记项，没有口令�
   assert.equal(mergeManualMeta({ version: '5.6.149', file: 'x' }, full, null).packageId, undefined);   // 版本不同不乱并
 });
 
-test('评审 #6：带口令记账没发出去就失败（登录确认页）→ 第 2 次起退回 Edge 一次；已发出去的失败不退回 Edge（防重复记）', async () => {
+test('评审 #6（11-30 改）：内存口令没发出去就失败（登录确认页）→ 当次就走 Edge 下载页记；已发出去的失败不退回 Edge（防重复记）', async () => {
   for (const kind of ['login-check', 'sent']) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-rec-fb-'));
     const counter = { d1: 0 };
@@ -726,11 +728,13 @@ test('评审 #6：带口令记账没发出去就失败（登录确认页）→ �
         },
         runSession: async () => { edge += 1; return { ok: true, method: 'api-download1' }; } });
       const item = { version: '5.6.151', releaseId: 12892, packageId: 34813, pageUrl: SITE.origin + '/x/download' };
-      assert.equal((await recorder.record(item)).status, 'failed');
-      assert.equal(edge, 0);                               // 第 1 次不退回 Edge
-      await recorder.resumePending({ delayMs: 0 });
-      if (kind === 'login-check') { assert.equal(edge, 1); assert.equal(counter.d1, 0); assert.equal(recorder.statusFor('5.6.151').status, 'recorded'); }
-      else assert.equal(edge, 0);
+      const first = await recorder.record(item);
+      if (kind === 'login-check') { assert.equal(first.status, 'recorded'); assert.equal(edge, 1); assert.equal(counter.d1, 0); }
+      else {
+        assert.equal(first.status, 'failed');
+        await recorder.resumePending({ delayMs: 0 });
+        assert.equal(edge, 0);
+      }
       recorder.dispose();
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   }
@@ -742,14 +746,15 @@ test('评审 #7：补记队列在真正开始时才取快照（用最新的尝�
   try {
     const recorder = createOpenxDownloadRecorder({ dataDir: dir, env: ENV, logger: {}, getToken: () => 'TKN', clearToken: () => {},
       credential: mkCred(fakeEdge({ copyOk: true })),
-      tokenFetchImpl: async url => (/is_login_w3/.test(url) ? json({ code: '0', data: true }) : (counter.d1 += 1, new Response('err', { status: 500 }))) });
+      tokenFetchImpl: async url => (/is_login_w3/.test(url) ? json({ code: '0', data: true }) : (counter.d1 += 1, new Response('err', { status: 500 }))),
+      runSession: async () => { throw new Error('不该开 Edge'); } });
     const item = { version: '5.6.151', releaseId: 12892, packageId: 34813, pageUrl: SITE.origin + '/x/download' };
     const p1 = recorder.record(item);
     const p2 = recorder.resumePending({ delayMs: 0 });   // 在第一次记账还没结束时排进来
     await p1; await p2;
-    // 第一次失败后 attempts=1；补记读到最新的 1，再失败到 2 就出队。旧做法用快照里的 0 重跑，会留在队里。
+    // 第一次失败后 attempts=1；补记读到最新的 1，再失败到 2（11-30 起上限 3 次，仍留队）。旧做法用快照里的 0 重跑，会停在 1。
     assert.equal(counter.d1, 2);
-    assert.equal(recorder.statusFor('5.6.151'), null);
+    assert.equal(recorder.diagnostics().pending.attempts, 2);
     recorder.dispose();
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

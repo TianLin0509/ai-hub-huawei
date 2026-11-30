@@ -22,10 +22,13 @@ const tokenCache = require('./openx-token-cache');
 const RECORD_FILE = 'openx-download-record.json';
 const OFF_FLAG_FILE = 'openx-record-off.flag';
 const MAX_RECORDED_VERSIONS = 200;
-const MAX_PENDING_ATTEMPTS = 2;
-const MAX_PENDING_QUEUE = 5;
-const PENDING_MAX_AGE_MS = 24 * 60 * 60 * 1000;
-const DEFAULT_RESUME_DELAY_MS = 45000;
+const MAX_PENDING_ATTEMPTS = 3;
+// 2026-11-30：每个真实下载过的版本各记一次——队列放宽到 12 个版本、30 天；在 Edge 里没记上计一次，最多 3 次（两次之间至少隔 6 小时）。
+const MAX_PENDING_QUEUE = 12;
+const PENDING_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+// 启动补记：启动 3 分钟后在无头 Edge 的内源下载页里逐条补记；有一条没记上就停，其余下次启动再补。
+const DEFAULT_RESUME_DELAY_MS = 3 * 60 * 1000;
+const EDGE_RETRY_AFTER_MS = 6 * 60 * 60 * 1000;
 const DEFAULT_TIMEOUT_MS = 90000;
 const DEFAULT_LOGIN_GRACE_MS = 45000;
 const START_WAIT_MS = 45000;
@@ -62,6 +65,8 @@ function emptyStore() {
     recorded: {},
     pending: null,
     pendingQueue: [],
+    // 上一次在 Edge 下载页记账没成的时间：6 小时内的启动补记不再开 Edge（评审 Anti 建议 #2：跨重启退避）。
+    edgeFailAt: 0,
     stats: {
       attempted: 0,
       succeeded: 0,
@@ -90,6 +95,7 @@ function loadStore(file) {
       recorded: raw.recorded && typeof raw.recorded === 'object' ? { ...raw.recorded } : {},
       pending: pq[0] || null,
       pendingQueue: pq,
+      edgeFailAt: Number(raw.edgeFailAt) || 0,
       stats: { ...base.stats, ...(raw.stats && typeof raw.stats === 'object' ? raw.stats : {}) },
     };
   } catch (_) {
@@ -257,9 +263,9 @@ function buildApiRecordScript(target = {}) {
             apiReq: 'POST /openxApi/report/project_version_download/log1',
           });
         }
-        return { ok: false, reason: 'api-log1-failed-' + (r ? r.status : 0) };
+        return { ok: false, sent: true, reason: 'api-log1-failed-' + (r ? r.status : 0) };
       } catch (e) {
-        return { ok: false, reason: 'api-log1-err' };
+        return { ok: false, sent: true, reason: 'api-log1-err' };
       }
     }
     const ac = new AbortController();
@@ -292,16 +298,16 @@ function buildApiRecordScript(target = {}) {
             return done({ ok: true, method: 'api-download1', ...info });
           }
           if (body && /^(401|403)$/.test(String(body.code))) return { ok: false, needsLogin: true, reason: 'api-download1-unauth' };
-          return { ok: false, reason: 'api-download1-code-' + (body ? body.code : 'invalid') };
+          return { ok: false, sent: true, reason: 'api-download1-code-' + (body ? body.code : 'invalid') };
         }
         ac.abort();
-        return { ok: false, reason: 'api-download1-html' };
+        return { ok: false, sent: true, reason: 'api-download1-html' };
       }
       ac.abort();
       if (r.status === 401 || r.status === 403) return { ok: false, needsLogin: true, reason: 'api-download1-http-' + r.status };
-      return { ok: false, reason: 'api-download1-http-' + r.status };
+      return { ok: false, sent: true, reason: 'api-download1-http-' + r.status };
     } catch (e) {
-      return { ok: false, reason: 'api-download1-err' };
+      return { ok: false, sent: true, reason: 'api-download1-err' };
     }
   })()`;
 }
@@ -738,6 +744,12 @@ async function defaultRunSession(target, {
             tookMs: Date.now() - started,
           };
         }
+        // 评审 Anti r2 必须改：记账请求已在页面里发出去、结果却不明（5xx、超时、页面脚本没回）时，可能其实已记上——
+        // 不再在同一会话里点下载按钮重记，也不再补记（宁可少记一次，不重复记）。
+        if (!apiRes || (apiRes.sent && !apiRes.ok)) {
+          return { ok: false, transient: false, sent: true, reason: '记账请求已发出但结果不明（' + String((apiRes && apiRes.reason) || '页面没回结果').slice(0, 40) + '），不再重记',
+            apiPaths: [...observedApi].slice(0, 12), apiRequests: [...observedReq].slice(0, 12), loginCopy, tookMs: Date.now() - started };
+        }
         if (apiRes && apiRes.needsLogin) {
           apiTried = false;
           anonSince = anonSince || Date.now();
@@ -985,6 +997,7 @@ function createOpenxDownloadRecorder({
   let resumeTimer = null;
   let activeAbort = null;
   let disposed = false;
+  let draining = false;
 
   const isFeatureActive = () => {
     if (env.AI_HUB_OPENX_RECORD === '0') return false;
@@ -1083,6 +1096,7 @@ function createOpenxDownloadRecorder({
     };
   }
 
+  // acquire：是否允许开无头 Edge 记账。新的下载要；启动补记（启动 3 分钟后）也要——
   async function executeRecord(item, { fromPending = false, acquire = !fromPending } = {}) {
     const key = recordKeyOf(item);
     const label = item.releaseVersion || item.version || key;
@@ -1125,30 +1139,36 @@ function createOpenxDownloadRecorder({
     activeAbort = new AbortController();
     const signal = activeAbort.signal;
     let res;
+    // 所以记账改为在无头 Edge 的内源下载页里调接口（defaultRunSession → buildApiRecordScript，11-28 前成功的就是这条路）。
+    let ranEdge = false;
     const hasIds = item.releaseId != null && item.packageId != null;
     const tokenFetch = tokenFetchImpl || fetchImpl || defaultFetch();
     const startedAt = now();
-    let token = hasIds ? String((typeof getToken === 'function' && getToken()) || '') : '';
-    if (!token && hasIds && cred && acquire) token = String((await cred.getToken({ reason: 'record' }).catch(() => null)) || '');
+    const token = hasIds ? String((typeof getToken === 'function' && getToken()) || '') : '';
     let tokenFail = null;
-    for (let round = 0; token && typeof tokenFetch === 'function' && round < 2 && !res; round += 1) {
+    if (token && typeof tokenFetch === 'function') {
       const t = await recordWithToken(item, { fetchImpl: tokenFetch, token, signal }).catch(error => ({ ok: false, sent: true, reason: String((error && error.message) || error) }));
-      if (t.ok) { res = { ok: true, method: t.method, apiPaths: [t.apiPath], apiRequests: [t.apiReq], tookMs: now() - startedAt }; break; }
-      tokenFail = t;
-      if (!t.unauth) break;
-      try { tokenCache.reject(token); clearToken(); } catch (_) {}
-      token = cred && acquire ? String((await cred.getToken({ reason: 'record', force: true, exclude: token }).catch(() => null)) || '') : '';
+      if (t.ok) res = { ok: true, method: t.method, apiPaths: [t.apiPath], apiRequests: [t.apiReq], tookMs: now() - startedAt };
+      else {
+        tokenFail = t;
+        if (t.unauth) { try { tokenCache.reject(token); clearToken(); } catch (_) {} }
+      }
     }
-    // 已发出去的失败可能其实已记上，不退回 Edge（防重复记）。
-    const edgeOnce = !!(tokenFail && !tokenFail.unauth && !tokenFail.sent && attempts >= 1);
-    if (!res && cred && !edgeOnce && (hasIds || !acquire)) {
-      res = { ok: false, transient: true, noToken: !token, tookMs: now() - startedAt,
-        reason: token ? '带登录口令记下载量没成，稍后补记'
-          : !hasIds ? '缺少附件编号，等下次真正下载时再记' : `暂时拿不到内源登录口令（${(cred.failure().reason || '还没登录').slice(0, 80)}），等下次拿到口令时补记` };
+    // 评审 Claude P2-3：记账请求已经发出去的失败可能其实已记上，这次不退回 Edge（防重复记），下次再补。
+    const sentAmbiguous = !!(tokenFail && !tokenFail.unauth && tokenFail.sent);
+    if (!res && cred) {
+      if (sentAmbiguous) res = { ok: false, transient: true, tookMs: now() - startedAt, reason: '带登录口令记下载量没成，稍后补记' };
+      else if (!acquire) res = { ok: false, transient: true, noToken: true, tookMs: now() - startedAt, reason: '等下次启动后补记' };
+      // 评审 Claude P2-6 / Codex P2-4：没有附件 id 的待补记不在下载页上点（会真的下大文件），等下次真正下载时再记。
+      // 评审 Anti 建议 #3：计一次失败次数，3 次后出队，不占坑 30 天。
+      else if (!hasIds && fromPending) res = { ok: false, transient: true, tookMs: now() - startedAt, reason: '缺少附件编号，等下次真正下载时再记' };
     }
     try {
       // 没有附件 id（只能在下载页上点）或测试注入的会话：走无头 Edge 下载页会话；上一次没记上时这次用全新空白配置。
-      if (!res) res = await sessionRunner({ ...item, pageUrl }, { env, logger, signal, timeoutMs, loginGraceMs, blankProfile: attempts >= 1 });
+      if (!res) {
+        ranEdge = true;
+        res = await sessionRunner({ ...item, pageUrl }, { env, logger, signal, timeoutMs, loginGraceMs, blankProfile: attempts >= 1 });
+      }
     } catch (error) {
       res = { ok: false, transient: true, reason: error && error.message ? error.message : String(error) };
     } finally {
@@ -1180,6 +1200,7 @@ function createOpenxDownloadRecorder({
         apiRequests: Array.isArray(res.apiRequests) ? res.apiRequests.slice(0, 12) : [],
       };
       removePending(key);
+      if (ranEdge) store.edgeFailAt = 0;
       store.stats.succeeded += 1;
       store.stats.lastStatus = 'recorded';
       store.stats.lastReason = '';
@@ -1200,9 +1221,10 @@ function createOpenxDownloadRecorder({
     } else {
       removePending(key);
     }
+    if (ranEdge) store.edgeFailAt = now();
     persist();
     logger.warn?.(`[openx-record] 后台计入内源下载未完成（不影响本次更新）${label}：${reason}`);
-    const out = { version: item.version, key, status: 'failed', reason };
+    const out = { version: item.version, key, status: 'failed', reason, ranEdge };
     notify(out);
     return out;
   }
@@ -1229,7 +1251,8 @@ function createOpenxDownloadRecorder({
   }
 
   // 启动补记：若上次更新或组件下载后立即退出导致后台记录中断，延迟一段时间逐条补记。
-  function resumePending({ delayMs = resumeDelayMs } = {}) {
+  function resumePending({ delayMs = resumeDelayMs, acquire: wantEdge = true } = {}) {
+    const acquire = !!wantEdge && !(store.edgeFailAt && now() - store.edgeFailAt < EDGE_RETRY_AFTER_MS);
     clearTimeout(resumeTimer);
     resumeTimer = null;
     if (disposed || !isEnabled()) return null;
@@ -1253,15 +1276,20 @@ function createOpenxDownloadRecorder({
         if (disposed || !isEnabled() || !store.pendingQueue.length) { resolve(null); return; }
         // 评审 Anti P2-3：队列快照在真正开始补记时（排到队了）再取，每条用队列里最新的那份（attempts 等），免得用旧快照重跑。
         const drain = async () => {
+          draining = true;
+          try {
           let last = null;
           const keys = (store.pendingQueue || []).map(recordKeyOf);
           for (const k of keys) {
             if (disposed || !isEnabled()) break;
             const cur = (store.pendingQueue || []).find(x => recordKeyOf(x) === k);
             if (!cur) continue;
-            last = await executeRecord({ ...cur }, { fromPending: true });
+            last = await executeRecord({ ...cur }, { fromPending: true, acquire });
+            // 启动补记一条没记上（多半是 Edge 没登上内源）：这一轮停下，其余的下次启动再补，免得连开十几次 Edge。
+            if (acquire && last && last.ranEdge && last.status === 'failed') break;
           }
           return last;
+          } finally { draining = false; }
         };
         const q = queue.then(drain, drain);
         queue = q.catch(() => {});
@@ -1284,7 +1312,7 @@ function createOpenxDownloadRecorder({
   }
 
   const unsubToken = cred && typeof cred.onToken === 'function'
-    ? cred.onToken(() => { if (!disposed && isEnabled() && (store.pendingQueue || []).length) void resumePending({ delayMs: 0 }); }) : null;
+    ? cred.onToken(() => { if (!disposed && !draining && isEnabled() && (store.pendingQueue || []).length) void resumePending({ delayMs: 0, acquire: false }); }) : null;
 
   function dispose() {
     disposed = true;
