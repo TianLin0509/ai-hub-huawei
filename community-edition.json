@@ -41,7 +41,7 @@
   "releaseNotes": [
     "社区统计：绿区心跳经 WeLink 助手中继送达，绿区同事可计入社区统计"
   ],
-  "version": "5.6.174",
+  "version": "5.6.175",
   "upstreamVersion": "1.6.738",
   "upstreamCommit": "1762c396eee7fbfddee828a786db8ed2fba76004",
   "upstreamDirty": false
