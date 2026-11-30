@@ -310,7 +310,7 @@ function createHubAssist({ invoke, createSession, selectSession = () => {}, clos
 // ---- 错误轻提示：停留更久，带「详情」可展开成错误卡 ----
 // resendText / terminalTail（2026-11-20）：「CLI 已退出、消息未发送」时，提示旁多一个「重启会话并重发」，下面列终端最后几行（退出原因，已脱敏）。
 // resendUncertain：等确认时 CLI 才退出，这条可能已被 CLI 收下——主按钮改回「重启会话」，重发降为次按钮并写明先核对，免得发两遍（Codex 复审）。
-function showErrorToast(doc, message, { area = 'toast', ms = 8000, sessionId = '', resendText = '', terminalTail = [], resendUncertain = false } = {}) {
+function showErrorToast(doc, message, { area = 'toast', ms = 8000, sessionId = '', resendText = '', terminalTail = [], resendUncertain = false, forceSend: forceSendWanted = false } = {}) {
   const text = String(message || '').trim();
   if (!text) return null;
   let el = doc.getElementById('hub-err-toast');
@@ -330,13 +330,16 @@ function showErrorToast(doc, message, { area = 'toast', ms = 8000, sessionId = '
   const tail = (Array.isArray(terminalTail) ? terminalTail : []).map(line => String(line || '').slice(0, 160)).filter(Boolean).slice(-5);
   const resend = !!(resendText && fix && fix.act === 'known:session-restart');
   if (resend) el._hubResendText = String(resendText);
+  // 「终端输入框未能清空」（2026-11-30 热修）：除了「去后台」，再给一个「仍然发送」——用户看过终端、确认框里没东西或不在乎残留时一步照发。
+  const forceSend = !!(forceSendWanted && sessionId && issue?.id === 'terminal-input-residual');
   const quick = resend && resendUncertain
     ? `<button type="button" class="hub-err-toast-btn primary" data-hub-err-act="${esc(fix.act)}">重启会话</button>`
       + '<button type="button" class="hub-err-toast-btn" data-hub-err-act="known:session-restart-resend">确认没收到，重启并重发</button>'
     : resend
     ? '<button type="button" class="hub-err-toast-btn primary" data-hub-err-act="known:session-restart-resend">重启会话并重发</button>'
       + `<button type="button" class="hub-err-toast-btn" data-hub-err-act="${esc(fix.act)}">只重启</button>`
-    : fix ? `<button type="button" class="hub-err-toast-btn primary" data-hub-err-act="${esc(fix.act)}">${esc(fix.label)}</button>` : '';
+    : fix ? `<button type="button" class="hub-err-toast-btn primary" data-hub-err-act="${esc(fix.act)}">${esc(fix.label)}</button>`
+      + (forceSend ? '<button type="button" class="hub-err-toast-btn" data-hub-err-act="known:codeagent-force-send" title="终端框里若真有残留，会和这条一起发出">仍然发送</button>' : '') : '';
   const caution = resend && resendUncertain ? '<div class="hub-err-toast-note">这条可能已被 CLI 收下：先看对话里有没有它，没有再点「确认没收到，重启并重发」，否则会发两遍。</div>' : '';
   // 详情和一键反馈带上终端尾部，事后定位退出原因不用再找日志。
   const detailsText = tail.length ? `${text}\n终端最后几行：\n${tail.join('\n')}` : text;
@@ -354,7 +357,7 @@ function showErrorToast(doc, message, { area = 'toast', ms = 8000, sessionId = '
     + (tail.length ? `<details class="hub-err-toast-tail"><summary>终端最后几行（退出原因）</summary><pre>${esc(tail.join('\n'))}</pre></details>` : '');
   if (tail.length || resend) ms = Math.max(ms, 20000);
   let timer = null;
-  const arm = () => { clearTimeout(timer); timer = setTimeout(() => { if (!el.classList.contains('expanded') && !el.classList.contains('pinned')) el.remove(); }, ms); };
+  const arm = () => { clearTimeout(timer); timer = setTimeout(() => { if (!el.classList.contains('expanded') && !el.classList.contains('pinned')) el.remove(); }, forceSend ? Math.max(ms, 20000) : ms); };
   el.addEventListener('mouseenter', () => clearTimeout(timer));
   el.addEventListener('mouseleave', arm);
   // 一键动作要跑一会儿（安装约 1 分钟），进度写在按钮上：按下就不再自动消失。
@@ -455,6 +458,17 @@ async function runKnownAction(act, button, { doc, win, ipcRenderer, closeOverlay
       try { win?.__hubClearFloatingDraftIf?.(sessionId, text); } catch { /* 清不掉只是输入框里多留一份原文 */ }
       setTimeout(() => button.closest?.('#hub-err-toast')?.remove(), 1500);
       return done(sent.unconfirmed ? '已重发，送达待确认' : '已重启并重发', 5000);
+    }
+    // 仍然发送（2026-11-30 热修）：这个会话 15 秒内的发送不再因「输入框未能清空」拦下，再把原文发一次。
+    if (act === 'known:codeagent-force-send') {
+      const sessionId = errorSessionId(button);
+      if (!sessionId || typeof win?.__hubForceSendFloating !== 'function') return done('原文在输入框里，请手动再发', 5000);
+      say('正在发送…');
+      const allowed = await ipcRenderer.invoke('codeagent:input-force-once', { sessionId });
+      if (!allowed || allowed.ok === false) throw new Error(allowed?.message || '没能放行这次发送');
+      if (!win.__hubForceSendFloating(sessionId)) return done('原文在输入框里，请手动再发', 5000);
+      setTimeout(() => button.closest?.('#hub-err-toast')?.remove(), 600);
+      return done('已发送', 3000);
     }
     // 去后台（2026-11-21）：终端输入框里留着字、消息发不出去时，切到报错所属会话的后台终端（renderer.js __hubOpenBackstage）。
     if (act === 'known:open-backstage') {

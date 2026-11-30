@@ -864,5 +864,9 @@
   "去内源下载": "Download from the internal mirror",
   "自动更新暂时不通。点「去内源下载」，在打开的下载页点「手动更新包」，不用登录，下载完 Hub 会自己认出来。": "Automatic updates are unavailable. Click Download from the internal mirror, then click the manual update package on the download page (no sign-in needed). Hub picks it up automatically once downloaded.",
   "手动更新包（签名已核对）": "Manual update package (signature verified)",
-  "没有找到可用的手动更新包，请重新下载": "No valid manual update package found. Please download it again."
+  "没有找到可用的手动更新包，请重新下载": "No valid manual update package found. Please download it again.",
+  "终端框里若真有残留，会和这条一起发出": "If the terminal box really has leftover text, it will be sent together with this message",
+  "仍然发送": "Send anyway",
+  "没能放行这次发送": "Could not allow this send",
+  "原文在输入框里，请手动再发": "The text is in the input box; please send it again"
 }

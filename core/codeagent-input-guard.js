@@ -10,6 +10,7 @@ const CODEAGENT_MENU_CLOSE_WAIT_MS = 1000;
 // 选了「Yes, I accept」后 CLI 要再过一会儿才画出输入框。
 const CODEAGENT_BYPASS_ACCEPT_WAIT_MS = 5000;
 const CODEAGENT_INPUT_RESIDUAL = 'codeagent-input-residual';
+const CODEAGENT_CLEAR_CONFIRM_MS = 2000;
 const controllers = new WeakMap();
 
 function choiceMenuOpen(lines) {
@@ -24,15 +25,21 @@ function inputSnapshot(lines) {
   if (!picker.promptInputAvailable(lines)) return { state: 'unknown', text: '' };
   const at = lines.findLastIndex(line => /^\s*(?:[│┃]\s*)?[─\s]*[❯›>]/.test(line));
   if (at < 0) return { state: 'unknown', text: '' };
-  const first = lines[at].replace(/^\s*(?:[│┃]\s*)?[─\s]*[❯›>]\s?/, '').replace(/\s*[│┃]\s*$/, '').trim();
-  const state = require('./pty-prompt-submit').codeAgentInputState(lines, '');
+  const submit = require('./pty-prompt-submit');
+  // 每行只取左右框线之间（框右边的会话信息栏不是草稿，2026-11-30 热修，见 pty-prompt-submit codeAgentBoxRowText）。
+  const right = submit.codeAgentBoxRight(lines, at);
+  const boxed = /^\s*[│┃]/.test(lines[at]);
+  const prompt = /^\s*[─\s]*[❯›>]\s?/;
+  const first = (boxed ? submit.codeAgentBoxRowText(lines[at], right).replace(prompt, '')
+    : lines[at].replace(prompt, '').replace(/\s*[│┃]\s*$/, '')).trim();
+  const state = submit.codeAgentInputState(lines, '');
   if (state === 'empty') return { state: 'empty', text: '' };
   // 整个输入区都要看（2026-11-29 审查 P1）：首行「> 」空着、下面几行还有草稿，不能判成空。框里的空行照常保留。
   const placeholder = /^(?:Anything I can assist you with\?|补充指令（Enter 排队|Try ")/;
   const body = [placeholder.test(first) ? '' : first];
   for (const line of lines.slice(at + 1)) {
-    if (!/^\s*[│┃]/.test(line) || require('./pty-prompt-submit').codeAgentBoxEnd(line)) break;
-    body.push(line.replace(/^\s*[│┃]\s?/, '').replace(/\s*[│┃]\s*$/, '').trimEnd());
+    if (!/^\s*[│┃]/.test(line) || submit.codeAgentBoxEnd(line)) break;
+    body.push(submit.codeAgentBoxRowText(line, right).replace(/^\s/, '').trimEnd());
   }
   const text = body.join('\n').trim();
   if (!text) return { state: 'empty', text: '' };
@@ -67,6 +74,9 @@ function createCodeAgentInputGuard(manager, {
   },
 } = {}) {
   const previous = new Map(), blocked = new Map(), stopping = new Set();
+  // 「仍然发送」（2026-11-30 热修）：用户在「终端输入框未能清空」提示上点了它，这个会话 15 秒内的下一次发送不再因残留拦下。
+  const forced = new Map();
+  const forceActive = sid => { const until = forced.get(sid); if (until && until.session === sessionKey(sid) && now() < until.at) return true; forced.delete(sid); return false; };
   // SessionManager.getSession returns a fresh public copy on every call. The
   // internal entry identifies a live PTY across those copies and changes on restart.
   const sessionKey = sid => {
@@ -142,7 +152,8 @@ function createCodeAgentInputGuard(manager, {
     if (snapshot.state === 'empty') { blocked.delete(sid); return { ok: true }; }
     if (!saved || token !== saved.token || saved.session !== sessionKey(sid) || snapshot.state !== 'nonempty' || snapshot.text !== saved.text) return { ...describe(sid, snapshot), ok: false, message: '终端输入已变化或无法确认，请重新取回' };
     manager.writeToSession(sid, '\x15');
-    const deadline = now() + 800;
+    // 高负载时 CLI 重画慢，800ms 偏紧（2026-11-30 热修放宽到 2s）。
+    const deadline = now() + CODEAGENT_CLEAR_CONFIRM_MS;
     do {
       await sleep(CODEAGENT_INPUT_POLL_MS);
       const after = await read(sid, CODEAGENT_INPUT_READ_WAIT_MS, false, 'clear-confirm');
@@ -178,6 +189,12 @@ function createCodeAgentInputGuard(manager, {
       }
       const result = describe(sid, snapshot);
       if (!result.input) return result;
+      // 用户点了「仍然发送」：不按 Ctrl+U、不等清空，直接放行。一次发送要过两三道检查，15 秒窗口内都放行，到期自动失效。
+      if (forceActive(sid)) {
+        blocked.delete(sid);
+        diagnose('input-residual-forced', { reason: 'user-force-send', stage: 'check', sendBlocked: false });
+        return { ok: true, forced: true };
+      }
       const cleared = await clear(sid, result.input.token);
       if (!cleared.ok) return { ok: false, notSent: true, code: CODEAGENT_INPUT_RESIDUAL, error: CODEAGENT_INPUT_RESIDUAL,
         message: '终端输入框未能清空，请到终端确认后再发送' };
@@ -188,6 +205,10 @@ function createCodeAgentInputGuard(manager, {
       return { ok: true };
     },
     clear,
+    allowOnce(sid) {
+      session(sid);
+      for (const id of forced.keys()) if (!manager.getSession(id)) forced.delete(id);
+      forced.set(sid, { at: now() + 15000, session: sessionKey(sid) }); return { ok: true }; },
     remember(sid, text, skill) {
       for (const id of previous.keys()) if (!manager.getSession(id)) { previous.delete(id); blocked.delete(id); }
       previous.set(sid, { session: sessionKey(sid), text: String(text), skill: skill ? { name: skill.name, installedAt: skill.installedAt } : null });

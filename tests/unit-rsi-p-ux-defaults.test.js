@@ -136,9 +136,11 @@ test('点「去后台」：切到报错所属会话的后台终端；认不出�
 
 test('渲染层：输入框没清空的几处提示都按报错显示并带会话 id；__hubOpenBackstage 切到后台', () => {
   const renderer = read('renderer/renderer.js');
-  const hits = renderer.match(/showToast\('终端输入框未能清空，请到终端确认后再发送', '([a-z]+)'(, \{ sessionId \})?\)/g) || [];
+  // 2026-11-30 热修：发送被拦那处额外带 forceSend（提示旁多一个「仍然发送」）。
+  const hits = renderer.match(/showToast\('终端输入框未能清空，请到终端确认后再发送', '([a-z]+)'(, \{ sessionId(?:, forceSend: true)? \})?\)/g) || [];
   assert.equal(hits.length, 3);
-  for (const h of hits) assert.match(h, /'error', \{ sessionId \}\)$/);
+  for (const h of hits) assert.match(h, /'error', \{ sessionId(?:, forceSend: true)? \}\)$/);
+  assert.equal(hits.filter(h => h.includes('forceSend')).length, 1);
   assert.match(renderer, /window\.__hubOpenBackstage = async sessionId => \{[\s\S]{0,600}applyViewMode\('pty'\)/);
   assert.match(renderer, /createCodeAgentInputRecovery\(\{\s*notify: showToast, sessionId,/);
   const notices = [];

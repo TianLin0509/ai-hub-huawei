@@ -530,6 +530,11 @@ function registerPromptSubmitIpc(ipcMain, deps) {
       catch { return { ok: false, message: '无法操作 CodeAgent 终端输入，请到终端确认' }; }
     });
   }
+  // 「仍然发送」（2026-11-30 热修）：提示「终端输入框未能清空」时用户选择照发，这个会话 15 秒内的发送不再因残留拦下。
+  ipcMain.handle('codeagent:input-force-once', (_event, request = {}) => {
+    try { return require('../../core/codeagent-input-guard').codeAgentInputGuard(sessionManager).allowOnce(request.sessionId); }
+    catch { return { ok: false, message: '当前会话不是可用的 CodeAgent 终端会话' }; }
+  });
 
   // PTY Claude 的推理档：经同一提交闭环发 /effort，以 transcript 确认后才落到会话元数据。
   ipcMain.handle('claude-pty:set-effort', async (_event, request = {}) => {

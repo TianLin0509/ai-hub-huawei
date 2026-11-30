@@ -318,12 +318,50 @@ function codeAgentBoxEnd(line) {
   const raw = String(line || '');
   return CODEAGENT_BORDER_ROW.test(raw) || CODEAGENT_FOOTER_ROW.test(raw);
 }
+// 终端够宽时 opentui 在输入框右边画会话信息栏（SESSION / VERSION / Update detected …），和输入框共用同一屏行：
+//   「 │ > Anything I can assist you with? …   │     SESSION 9126c82a-…」
+//   「 │                                        │     VERSION 1.2615.02.01」
+// 右框线后面还有字，只去掉行尾竖线就会把信息栏当成框里的草稿：空框被判成「有残留」，Ctrl+U 清不掉，
+// 消息一直发不出（2026-11-30 v5.6.164 多位同事反馈「终端输入框未能清空」，11-29 起看整个输入区后才暴露）。
+// 每行只取左右框线之间，按屏幕显示列裁（中文占两列，不能用字符串下标，复核 P1）：右框线所在列按上框「╭───╮」
+// 或下框「╰───╯」里角的位置认（框线行只有单宽字符，下标就是列）。上下框都不在屏幕上时退回旧做法：只去掉行尾竖线。
+function codeAgentBoxRight(lines, at) {
+  for (let i = at - 1; i >= Math.max(0, at - 2); i -= 1) {
+    const m = /╭[─━]+╮/.exec(String(lines[i] || ''));
+    if (m) return m.index + m[0].length - 1;
+  }
+  for (let i = at + 1; i < Math.min(lines.length, at + 40); i += 1) {
+    const m = /╰[─━]+╯/.exec(String(lines[i] || ''));
+    if (m) return m.index + m[0].length - 1;
+  }
+  return -1;
+}
+// 列宽用终端自带的 Unicode 宽度表（与 codeagent-commands-probe 同一份）；万一加载失败，按东亚宽字符占两列粗算，不让判空整个报错。
+function boxColumns(raw, width) {
+  try { return require('./codeagent-commands-probe').mainColumn(raw, width); }
+  catch {
+    let columns = 0, result = '';
+    for (const char of raw) {
+      const size = /[ᄀ-ᅟ⺀-꓏가-힣豈-﫿︰-﹏＀-｠￠-￦]|[\u{1F300}-\u{1FAFF}\u{20000}-\u{3FFFD}]/u.test(char) ? 2 : 1;
+      if (columns + size > width) break;
+      columns += size; result += char;
+    }
+    return result;
+  }
+}
+function codeAgentBoxRowText(line, right = -1) {
+  const raw = String(line || '');
+  const inner = right > 0 ? boxColumns(raw, right) : raw.replace(/\s*[│┃]\s*$/, '');
+  const left = inner.search(/[│┃]/);
+  return left < 0 ? inner : inner.slice(left + 1);
+}
 function codeAgentInputRows(lines, at) {
-  const rows = [String(lines[at]).replace(CODEAGENT_INPUT_ROW, '').replace(/\s*[│┃]\s*$/, '')];
+  const right = codeAgentBoxRight(lines, at);
+  const rows = [codeAgentBoxRowText(lines[at], right).replace(/^\s*>\s?/, '')];
   for (const line of lines.slice(at + 1)) {
     const raw = String(line || '');
     if (!/^\s*[│┃]/.test(raw) || codeAgentBoxEnd(raw)) break;
-    rows.push(raw.replace(/^\s*[│┃]\s?/, '').replace(/\s*[│┃]\s*$/, ''));
+    rows.push(codeAgentBoxRowText(raw, right).replace(/^\s/, ''));
   }
   return rows.map(row => row.trimEnd());
 }
@@ -384,6 +422,9 @@ module.exports = {
   hasPromptInInputLine,
   codeAgentInputState,
   codeAgentBoxEnd,
+  codeAgentBoxRight,
+  codeAgentBoxRowText,
+  codeAgentInputRows,
   pasteStillInInputBox,
   computeSettleMs,
   writeBracketedPaste,

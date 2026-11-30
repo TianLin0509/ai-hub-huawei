@@ -39,9 +39,9 @@
     "sources": []
   },
   "releaseNotes": [
-    "从免登录下载页直链下载安装的新版本，首次启动时补记一次内源下载量（计数链接和 Hub 自己下载的不重复记）"
+    "修复：CodeAgent 会话终端开得较宽时，消息发不出、一直提示「终端输入框未能清空」（输入框其实是空的）；确有残留时提示旁新增「仍然发送」"
   ],
-  "version": "5.6.165",
+  "version": "5.6.166",
   "upstreamVersion": "1.6.738",
   "upstreamCommit": "1762c396eee7fbfddee828a786db8ed2fba76004",
   "upstreamDirty": false

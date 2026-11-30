@@ -5283,6 +5283,14 @@ window.__hubClearFloatingDraftIf = (sessionId, text) => {
   replaceContenteditableText(box, ''); floatingInputDrafts.delete(sessionId); saveFloatingInputDraft(sessionId, box);
   return true;
 };
+// 「仍然发送」（2026-11-30 热修，renderer/hub-error-card.js）：原文和技能已放回这个会话的输入框，点它的发送按钮走正常发送流程
+// （临时卡、回执、卡住提示都照常）。
+window.__hubForceSendFloating = sessionId => {
+  const btn = document.querySelector(`.floating-input-bar[data-session-id="${CSS.escape(String(sessionId || ''))}"] .floating-input-send`);
+  if (!btn || btn.disabled) return false;
+  btn.click();
+  return true;
+};
 // 重启没成功、会话停在休眠：还停在它上面的话，把「正在唤醒」换成失败说明（再点左栏会话可重试），不留一直转圈的占位。
 function restartInPlaceFailed(sessionId, message) {
   const session = sessions.get(sessionId);
@@ -6347,7 +6355,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
         if (delivery) delivery.dismissed = true;
         if (!wasRunning && session.runtimeTruth === optimisticRuntimeTruth && session.runtimeTruth?.state === RUNTIME_STARTING) session.runtimeTruth = previousRuntimeTruth;
         require('./composer-codeagent-input').restoreRecoveredPrompt(inputBox, { text, skill: submittedSkill }, { document, window, session, onChange: () => saveFloatingInputDraft(sessionId, inputBox) });
-        showToast('终端输入框未能清空，请到终端确认后再发送', 'error', { sessionId });
+        showToast('终端输入框未能清空，请到终端确认后再发送', 'error', { sessionId, forceSend: true });
         clearFloatingInputStuck(bar);
         return;
       }
@@ -9345,7 +9353,7 @@ function showToast(message, level, options = {}) {
   if (message === '已停止') return require('./composer-codeagent-input').showStopToast(document, message);
   // options.sessionId：这条报错属于哪个会话，提示上的「重启会话」「换模型」只作用在它上面（不猜当前会话）。
   if (level === 'error') {
-    const extra = { ...(options.sessionId ? { sessionId: options.sessionId } : {}), ...(options.resendText ? { resendText: options.resendText } : {}), ...(options.resendUncertain ? { resendUncertain: true } : {}),
+    const extra = { ...(options.sessionId ? { sessionId: options.sessionId } : {}), ...(options.resendText ? { resendText: options.resendText } : {}), ...(options.resendUncertain ? { resendUncertain: true } : {}), ...(options.forceSend ? { forceSend: true } : {}),
       ...(Array.isArray(options.terminalTail) && options.terminalTail.length ? { terminalTail: options.terminalTail } : {}) };
     return require('./hub-error-card').showErrorToast(document, String(message || ''), Object.keys(extra).length ? extra : undefined);
   }
