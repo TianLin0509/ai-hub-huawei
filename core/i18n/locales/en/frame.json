@@ -999,5 +999,10 @@
   "这一轮已运行": "Running this turn for",
   "黄区": "Yellow zone",
   "绿区": "Green zone",
-  "蓝区": "Blue zone"
+  "蓝区": "Blue zone",
+  "会话栏": "session list",
+  "号池额度栏": "account pool quota panel",
+  "账号看板": "account panel",
+  "调整{0}宽度": "Resize {0}",
+  "拖动调整{0}宽度 · 双击恢复默认": "Drag to resize {0} · double-click to reset"
 }

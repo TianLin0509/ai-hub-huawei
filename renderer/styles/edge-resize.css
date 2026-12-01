@@ -1,0 +1,17 @@
+/* 面板边界拖拽（2026-12-01）：renderer/edge-resize.js。
+   拖拽条本身零宽，不占布局；::before 是 6px 的可点区域（会话栏一侧偏向主区，少压住会话栏滚动条），
+   z-index 70：要高过会话卡片视图的消息浮层(50)和输入栏(60)，否则边界外侧那几像素抓不到。
+   ::after 是悬停稍停后浮出的 2px 蓝线，拖动时立即显示。 */
+.hub-edge-sash { position: relative; flex: 0 0 0; width: 0; min-width: 0; align-self: stretch; z-index: 70; outline: none; -webkit-app-region: no-drag; }
+.hub-edge-sash[hidden] { display: none !important; }
+.hub-edge-sash::before { content: ''; position: absolute; top: 0; bottom: 0; left: calc(var(--sash-offset, 0px) - 2px); width: 6px; cursor: col-resize; }
+.hub-edge-sash::after { content: ''; position: absolute; top: 0; bottom: 0; left: calc(var(--sash-offset, 0px) - 1px); width: 2px; background: var(--brand, #3478f6); opacity: 0; pointer-events: none; transition: opacity 120ms ease 0ms; }
+.hub-edge-sash:hover::after { opacity: 1; transition-delay: 300ms; }
+.hub-edge-sash.is-dragging::after,
+.hub-edge-sash:focus-visible::after { opacity: 1; transition-delay: 0ms; }
+
+/* 拖动中：全局保持左右拉动指针、不选中文字；面板宽度不走过渡动画，跟手；预览页 iframe / webview 不抢鼠标。 */
+:root.hub-edge-resizing, :root.hub-edge-resizing * { cursor: col-resize !important; user-select: none !important; }
+:root.hub-edge-resizing #session-sidebar,
+:root.hub-edge-resizing .account-quota-panel { transition: none !important; }
+:root.hub-edge-resizing :is(iframe, webview) { pointer-events: none !important; }

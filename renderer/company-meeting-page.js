@@ -654,8 +654,9 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
     root.querySelectorAll('[data-source-id]').forEach(b => { const on = b.dataset.sourceId === s?.id; b.classList.toggle('is-on', on); b.setAttribute('aria-checked', String(on)); });
   }
   // 共享窗口缩略图网格：只是原下拉框的另一种选法，选中后同步下拉框（2026-11-04 定稿 C）。
+  const hasThumb = t => typeof t === 'string' && t.length > 0 && (!t.startsWith('data:') || (t.includes(',') && t.length > t.indexOf(',') + 8));
   function renderSourceGrid() {
-    el('source-grid').innerHTML = sourceList.map(s => `<button type="button" class="meeting-source" role="radio" data-source-id="${esc(s.id)}" title="${esc(s.name)}">${s.thumbnail ? `<img src="${esc(s.thumbnail)}" alt="">` : '<img alt="">'}<span>${s.recommended ? '<em class="meeting-source-tag">推荐</em>' : ''}${esc(s.name)}</span></button>`).join('');
+    el('source-grid').innerHTML = sourceList.map(s => `<button type="button" class="meeting-source" role="radio" data-source-id="${esc(s.id)}" title="${esc(s.name)}">${hasThumb(s.thumbnail) ? `<img src="${esc(s.thumbnail)}" alt="">` : '<span class="meeting-source-ph" aria-hidden="true"></span>'}<span>${s.recommended ? '<em class="meeting-source-tag">推荐</em>' : ''}${esc(s.name)}</span></button>`).join('');
   }
   // 「会议理解」tab 顶部：卡在哪、为什么、能点什么；会议 AI 用的是谁、来自哪里。
   function renderUnderstandingHealth(m) {

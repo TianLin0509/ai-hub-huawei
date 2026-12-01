@@ -63,8 +63,8 @@
 .session-model-card[data-source="gateway-setup"] { border-style: dashed; }
 .session-model-card[data-state="suggest"] { border-color: #2f6bff; border-style: dashed; background: #f5f8ff; }
 .smc-source[data-source="gateway-setup"], .smc-source[data-source="gateway"] { background: #eef4ff; color: #2f6bff; }
-.gw-inline { margin-top: 8px; padding: 12px 14px; border: 1px solid #c9d8fb; border-radius: 10px; background: #fbfcff; font-size: 13px; }
-.gw-inline-head { display: flex; flex-direction: column; gap: 2px; margin-bottom: 8px; }
+.gw-inline { margin-top: 6px; padding: 10px 12px; border: 1px solid #c9d8fb; border-radius: 10px; background: #fbfcff; font-size: 13px; }
+.gw-inline-head { display: flex; flex-direction: column; gap: 2px; margin-bottom: 6px; }
 .gw-inline-head span { color: var(--fg-muted, #5d6474); font-size: 12.5px; }
 .gw-inline-hit { display: flex; align-items: center; gap: 10px; padding: 8px 10px; margin-bottom: 6px; border-radius: 8px; background: #eef4ff; color: #1e3a8a; }
 .gw-inline-hit span { flex: 1; }
@@ -74,16 +74,16 @@
 .gw-inline-form input { height: 32px; padding: 0 10px; border: 1px solid #dfe5ef; border-radius: 8px; font: inherit; font-size: 13px; background: #fff; color: inherit; }
 .gw-inline-form input[readonly] { background: #f6f8fb; color: #4a5160; }
 .gw-inline button { height: 32px; padding: 0 14px; border-radius: 8px; border: 1px solid #d5dce8; background: #fff; font: inherit; cursor: pointer; white-space: nowrap; }
-.gw-inline button.primary { background: #2f6bff; border-color: #2f6bff; color: #fff; font-weight: 600; }
+.gw-inline button.primary { background: var(--brand); border-color: var(--brand); color: var(--brand-ink); font-weight: 600; }
 .gw-inline button[disabled] { opacity: .55; cursor: default; }
-.gw-inline .gw-inline-link { height: auto; padding: 0 2px; border: 0; background: none; color: #2f6bff; font-size: 12px; }
+.gw-inline .gw-inline-link { height: auto; padding: 0 2px; border: 0; background: none; color: var(--brand); font-size: 12px; }
 .gw-inline-msg { margin: 8px 0 0; font-size: 12.5px; color: var(--fg-muted, #5d6474); min-height: 1em; }
 .gw-inline-msg[data-state="error"] { color: #b42318; }
 .gw-inline-lab { display: flex; align-items: center; gap: 6px; min-height: 18px; }
 
 /* 2026-11-20：「刷新模型列表」——模型很少变，打开 Hub 取一次，CodeAgent 出了新模型时手动点。 */
 .session-model-cards-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.smc-refresh { padding: 0; border: 0; background: none; font-size: 11px; line-height: 16px; color: var(--hw-blue, #3478f6); cursor: pointer; }
+.smc-refresh { padding: 0; border: 0; background: none; font-size: 11px; line-height: 16px; color: var(--brand); cursor: pointer; }
 .smc-refresh:hover:not(:disabled) { text-decoration: underline; }
 .smc-refresh:disabled { color: var(--hw-text-2, var(--fg-muted)); cursor: default; }
 .smc-refresh-msg { font-size: 11px; line-height: 16px; color: var(--hw-text-2, var(--fg-muted)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

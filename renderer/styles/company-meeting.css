@@ -191,7 +191,7 @@
 .meeting-source{display:flex;flex-direction:column;gap:6px;padding:8px;border:1.5px solid transparent;border-radius:var(--hw-r-item);background:var(--hw-surface-2);text-align:left;min-width:0;transition:background var(--hw-t-fast),border-color var(--hw-t-fast)}
 .meeting-source:hover{background:var(--hw-surface-3)}
 .meeting-source.is-on{border-color:var(--hw-brand);background:var(--hw-surface)}
-.meeting-source img{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:var(--hw-r-xs);background:var(--hw-surface-3)}
+.meeting-source img,.meeting-source-ph{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:var(--hw-r-xs);background:var(--hw-surface-3)}
 .meeting-source span{font-size:var(--hw-fs-12);color:var(--hw-text-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .meeting-source.is-on span{color:var(--hw-brand)}
 .meeting-source-tag{display:inline-block;margin-right:4px;padding:0 4px;border-radius:var(--hw-r-xs);background:var(--hw-brand);color:var(--hw-text-on);font-style:normal;font-size:var(--hw-fs-12);line-height:16px}

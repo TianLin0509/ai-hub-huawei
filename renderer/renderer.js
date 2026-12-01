@@ -1028,6 +1028,23 @@ displayPresets = require('./display-presets').createDisplayPresets({
 });
 displayPresets.init();
 
+// 会话栏右边界可拖（2026-12-01）：宽度和「显示参数 → 会话栏宽」是同一个值，按电脑 / 手机分别记住；双击恢复默认。
+function refitOpenTerminals() {
+  for (const [sid,c] of terminalCache) if (c.opened) scheduleFitAndResizeTerminal(sid,c,{force:true});
+}
+{
+  const sidebarEl = document.getElementById('session-sidebar');
+  require('./edge-resize').attachEdgeResizer({
+    document, window, panel: sidebarEl, edge: 'right', label: '会话栏',
+    min: 152, max: () => Math.max(152, Math.min(560, window.innerWidth - 640)),
+    getWidth: () => sidebarEl.getBoundingClientRect().width,
+    preview: (w) => document.documentElement.style.setProperty('--display-session-width', `${w}px`),
+    commit: (w) => { displayPresets.record('sessionWidth', w); refitOpenTerminals(); },
+    // 恢复默认：电脑模式交回主题的响应式默认宽，手机模式回到手机预设的宽度。
+    reset: () => { displayPresets.record('sessionWidth', displayPresets.mode === 'phone' ? require('./display-presets').PHONE.sessionWidth : null); refitOpenTerminals(); },
+  });
+}
+
 // --- Global Memo Panel ---
 const memoPanel = createMemoPanel({
   baseDir: __dirname,
@@ -8757,6 +8774,24 @@ const renderAccountUsage = accountUsageController.render;
       lookupLocations: ips => ipcRenderer.invoke('ip-location:get', ips),
     });
     claudeQuotaPanel.render();
+    // 右侧额度看板左边界可拖（2026-12-01）：宽度记在本机，双击恢复默认；收起成细栏、窄屏浮层时不能拖。
+    const QUOTA_WIDTH_KEY = 'hub.accountQuotaPanel.width';
+    const setQuotaWidth = (w) => {
+      if (w == null) panelRoot.style.removeProperty('--cq-panel-width');
+      else panelRoot.style.setProperty('--cq-panel-width', `${w}px`);
+    };
+    const QUOTA_MIN_WIDTH = codeagentQuotaPlacement ? 256 : 200;
+    const savedQuotaWidth = Number(window.localStorage.getItem(QUOTA_WIDTH_KEY));
+    if (savedQuotaWidth >= QUOTA_MIN_WIDTH && savedQuotaWidth <= 520) setQuotaWidth(Math.round(savedQuotaWidth));
+    require('./edge-resize').attachEdgeResizer({
+      document, window, panel: panelRoot, edge: 'left', label: codeagentQuotaPlacement ? '号池额度栏' : '账号看板',
+      min: QUOTA_MIN_WIDTH, max: () => Math.max(QUOTA_MIN_WIDTH, Math.min(520, window.innerWidth - 760)),
+      enabled: () => !panelRoot.classList.contains('is-collapsed') && !panelRoot.classList.contains('is-overlay'),
+      getWidth: () => panelRoot.getBoundingClientRect().width,
+      preview: setQuotaWidth,
+      commit: (w) => { window.localStorage.setItem(QUOTA_WIDTH_KEY, String(w)); refitOpenTerminals(); },
+      reset: () => { window.localStorage.removeItem(QUOTA_WIDTH_KEY); setQuotaWidth(null); refitOpenTerminals(); },
+    });
   }
 }
 // CodeAgent 额度条：每轮回答结束读屏幕 Stats 面板的 Credit（applyCodeAgentScreenContext），每个账号一行。

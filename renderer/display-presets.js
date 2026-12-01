@@ -1,7 +1,7 @@
 'use strict';
 
 const STORAGE_KEY = 'hub.displayPresets.v1';
-const LIMITS = Object.freeze({fontSize:[10,28],terminalFontSize:[10,28],zoomLevel:[-3,5],railWidth:[36,112],sessionWidth:[152,320],uiFontSize:[11,16],inputHeight:[40,120]});
+const LIMITS = Object.freeze({fontSize:[10,28],terminalFontSize:[10,28],zoomLevel:[-3,5],railWidth:[36,112],sessionWidth:[152,560],uiFontSize:[11,16],inputHeight:[40,120]});
 const PHONE = Object.freeze({fontSize:18,terminalFontSize:14,zoomLevel:0,railWidth:44,sessionWidth:200,uiFontSize:13,inputHeight:52});
 const FIELDS = {fontSize:'卡片正文字号',terminalFontSize:'CLI 终端字号',zoomLevel:'整体缩放',railWidth:'导航栏宽',sessionWidth:'会话栏宽',uiFontSize:'界面字号',inputHeight:'输入框高度'};
 

@@ -50,7 +50,7 @@
  "离开": "Away",
  "在广场里，我的桌宠知道 / 不知道": "On the plaza, my pet knows / doesn't know",
  "不是叮嘱它「别说」，而是根本不交给它。想聊工作、互相分享文件，就把人拉进「我的团队」。": "It isn't told to keep quiet; it simply never gets this data. To talk work or share files, invite people to your crew.",
- "榜上共 {0} 人，广场最多画 15 只，在线的优先；在线＝75 分钟内打开过 AI HUB": "{0} people on the boards; the plaza shows up to 15, online first. Online = AI HUB opened in the last 75 minutes",
+ "榜上共 {0} 人，广场最多画 15 只，在线的优先；在线＝75 分钟内打开过 AI HUB（绿区按 4 小时）": "{0} people on the boards; the plaza shows up to 15, online first. Online = AI HUB opened in the last 75 minutes (4 hours for the green zone)",
  "广场小剧场（本机随机演示，不是真实聊天）": "Plaza skits (random local demo, not real chats)",
  "状态已更新": "Status updated",
  "签名已更新": "Signature updated",

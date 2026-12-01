@@ -52,12 +52,25 @@
 /* ---------- 左栏 Beta 组（2026-11-29 按 mock 收齐）：一整圈圆角淡蓝框，「Beta」小签骑在框顶线上；
    框改用真边框画（原内阴影在相邻按钮交界处会透出一道道横线）；员工助手、分身换上各自的人形图标（原来落到默认的对话气泡） ---------- */
 :root[data-hw-shell] body #app-body #scene-rail .rail-beta-label {
-  position: relative; z-index: 1; align-self: center; width: max-content; margin: 8px auto -7px; padding: 0 5px; border: 0; border-radius: 6px;
+  position: relative; z-index: 1; align-self: center; width: max-content; margin: 5px auto -6px; padding: 0 5px; border: 0; border-radius: 6px;
   background: var(--hw-surface); box-shadow: inset 0 0 0 1px var(--rail-beta-line); font-size: 9px; line-height: 13px;
 }
 :root[data-hw-shell] body #app-body #scene-rail .rail-navigation > .btn-shell-nav.rail-beta-member,
 :root[data-hw-shell] body #app-body #scene-rail .rail-navigation > .btn-shell-nav.rail-beta-member.rail-beta-last {
   margin-left: 4px; margin-right: 4px; box-shadow: none; border: solid var(--rail-beta-line); border-width: 0 1px; border-radius: 0;
+}
+:root[data-hw-shell][data-hw-rail="narrow"] body #app-body #scene-rail .rail-navigation > .btn-shell-nav.rail-beta-member,
+:root[data-hw-shell][data-hw-rail="narrow"] body #app-body #scene-rail .rail-navigation > .btn-shell-nav.rail-beta-member.rail-beta-last {
+  margin-left: 2px; margin-right: 2px; width: calc(100% - 4px); box-sizing: border-box;
+}
+:root[data-hw-shell][data-hw-rail="narrow"] body #app-body #scene-rail .rail-navigation > .btn-shell-nav.rail-beta-member > .btn-label {
+  width: 100%; max-width: 100%; box-sizing: border-box; padding: 0 1px;
+}
+:root[data-hw-shell][data-hw-rail="narrow"] body #app-body #scene-rail #btn-weclaw.rail-beta-member > .btn-label {
+  font-size: 9px; letter-spacing: -0.2px;
+}
+:root[data-hw-shell][data-hw-rail="narrow"] body #app-body #scene-rail #btn-welink-blackboard.rail-beta-member > .btn-label {
+  font-size: 10px;
 }
 :root[data-hw-shell] body #app-body #scene-rail .rail-navigation > .btn-shell-nav.rail-beta-member.rail-beta-first { border-top-width: 1px; border-radius: 10px 10px 0 0; padding-top: 6px; }
 :root[data-hw-shell] body #app-body #scene-rail .rail-navigation > .btn-shell-nav.rail-beta-member.rail-beta-last { border-bottom-width: 1px; border-radius: 0 0 10px 10px; }

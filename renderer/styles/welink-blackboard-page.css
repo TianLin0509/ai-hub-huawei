@@ -6,7 +6,7 @@
 #btn-welink-blackboard{position:relative}
 /* 窄图标栏里「WeLink」比两个汉字略宽：字号收一点，不出省略号 */
 :root[data-hw-shell][data-hw-rail="narrow"] body #app-body #scene-rail #btn-welink-blackboard > .btn-label{font-size:11px;letter-spacing:-.3px;text-overflow:clip}
-#btn-welink-blackboard .wbb-dot{position:absolute;left:6px;top:4px;width:7px;height:7px;border-radius:50%;background:var(--hw-amber);box-shadow:0 0 0 2px var(--hw-surface)}
+#btn-welink-blackboard .wbb-dot{position:absolute;right:5px;top:3px;width:7px;height:7px;border-radius:50%;background:var(--hw-amber);box-shadow:0 0 0 2px var(--hw-surface)}
 #btn-welink-blackboard .wbb-dot.err{background:var(--hw-red)}
 #btn-welink-blackboard .wbb-dot[hidden]{display:none}
 

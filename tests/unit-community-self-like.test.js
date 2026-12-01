@@ -108,3 +108,16 @@ test('画像改了（self-distill:changed）立刻重读：关掉应用后名牌
   h.sq.hide();
   assert.equal((h.on['self-distill:changed'] || []).length, 0);
 });
+
+test('广场默认昵称「我」不重复拼成「我 我」', async () => {
+  global.document = fakeDocument();
+  global.requestAnimationFrame = fn => fn();
+  const host = document.createElement('div');
+  const ipcRenderer = { on() {}, removeListener() {}, invoke: async () => null };
+  const sq = require('../renderer/community-square').createSquare({ host, ipcRenderer, getBoard: () => ({ boards: {} }), getCrew: () => ({ me: { status: 'on', sig: '' } }), toast() {}, goCrew() {} });
+  sq.show();
+  await Promise.resolve();
+  const me = sq.el.querySelector('[data-slot="scene"]').children.find(c => c.classList.contains('me'));
+  assert.equal(me.querySelector('small').textContent, '');
+  sq.hide();
+});

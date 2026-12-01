@@ -71,22 +71,23 @@ function escapeText(value) {
 function panelHtml(index, { tab, selected, random }) {
   const esc = escapeText;
   const thumb = it => `<button type="button" class="hbg-thumb${it.id === selected ? ' on' : ''}" data-hbg-pick="${esc(it.id)}" aria-pressed="${it.id === selected}" title="${esc(it.name)}">`
-    + `<span style="background-image:url('${ASSET_DIR}${esc(it.light)}')"></span><span style="background-image:url('${ASSET_DIR}${esc(it.dark)}')"></span></button>`;
+    + `<span style="background-image:url('${ASSET_DIR}${esc(it.light)}')"></span><span style="background-image:url('${ASSET_DIR}${esc(it.dark)}')"></span><em class="hbg-thumb-name">${esc(it.name)}</em></button>`;
   const list = group => index.items.filter(it => it.group === group);
   let body;
   if (tab === 'solid') {
     body = '<div class="hbg-sec"><b>纯色</b>最省资源，颜色跟着主题走</div><div class="hbg-solids">'
-      + SOLIDS.map(s => `<button type="button" class="hbg-solid${s.id === selected ? ' on' : ''}" data-hbg-pick="${s.id}" aria-pressed="${s.id === selected}" title="${esc(s.name)}" style="background:${s.color}"></button>`).join('') + '</div>';
+      + SOLIDS.map(s => `<button type="button" class="hbg-solid${s.id === selected ? ' on' : ''}" data-hbg-pick="${s.id}" aria-pressed="${s.id === selected}" title="${esc(s.name)}"><i class="hbg-swatch" style="background:${s.color}" aria-hidden="true"></i><span>${esc(s.name)}</span></button>`).join('') + '</div>';
   } else {
     const items = list(tab);
     body = `<div class="hbg-sec"><b>${tab === 'cn' ? '中国风' : 'AI 角色'}</b>成对背景：浅色主题用白天版，深色主题用夜景版</div>`
-      + `<div class="hbg-thumbs">${items.map(thumb).join('')}</div>`
+      + `<div class="hbg-thumbs${tab === 'cn' ? ' is-cn' : ''}">${items.map(thumb).join('')}</div>`
       + '<p class="hbg-note">每张左半浅色版、右半深色版，切换主题时自动换成对应那一张</p>';
   }
-  return '<div class="hbg-head"><h3>主题 · 背景</h3><button type="button" class="hbg-close" data-hbg="close" aria-label="关闭">✕</button></div>'
+  return '<div class="hbg-head"><h3>主题 · 背景</h3>'
+    + `<label class="hbg-random"><span>每次启动随机</span><input type="checkbox" role="switch" data-hbg="random"${random ? ' checked' : ''}><i aria-hidden="true"></i></label>`
+    + '<button type="button" class="hbg-close" data-hbg="close" aria-label="关闭">✕</button></div>'
     + '<p class="hbg-sub">主页背景，只影响主页这一块；浅色、深色主题都可用</p>'
     + `<div class="hbg-tabs" role="tablist">${TABS.map(t => `<button type="button" role="tab" data-hbg-tab="${t.id}" aria-selected="${t.id === tab}">${esc(t.label)}</button>`).join('')}</div>`
-    + `<label class="hbg-random"><span>每次启动随机</span><input type="checkbox" role="switch" data-hbg="random"${random ? ' checked' : ''}><i aria-hidden="true"></i></label>`
     + body;
 }
 

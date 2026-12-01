@@ -106,7 +106,8 @@ function createSquare({ host, ipcRenderer, getBoard, getCrew, toast, goCrew, rel
     return best;
   }
   // 性格标签只在本机画在自己桌宠名下（你在画像里勾的那个），不进心跳、不进榜单。
-  const label = p => ({ id: p.id, me: p.me, pet: p.pet, name: p.nick, tag: p.me ? (selfPlan && selfPlan.tag ? '我 · ' + selfPlan.tag : '我') : (p.lv ? 'Lv.' + num(p.lv) : ''), line: '', status: p.status || 'on' });
+  const selfTag = p => (p.nick === '我' ? (selfPlan && selfPlan.tag ? selfPlan.tag : '') : (selfPlan && selfPlan.tag ? '我 · ' + selfPlan.tag : '我'));
+  const label = p => ({ id: p.id, me: p.me, pet: p.pet, name: p.nick, tag: p.me ? selfTag(p) : (p.lv ? 'Lv.' + num(p.lv) : ''), line: '', status: p.status || 'on' });
   function refresh() {
     list = people(getBoard(), getCrew());
     const prev = new Set(scene.pets.keys());
@@ -117,7 +118,7 @@ function createSquare({ host, ipcRenderer, getBoard, getCrew, toast, goCrew, rel
     root.querySelector('[data-slot="count"]').innerHTML = hc.known
       ? `<span>广场里</span> <b data-i18n-skip>${hc.shown}</b> <span>只桌宠</span> · <i class="cc-dot on"></i><b data-i18n-skip>${hc.online}</b> <span>只在线</span>`
       : `<span>广场里</span> <b data-i18n-skip>${hc.shown}</b> <span>只桌宠</span>`;
-    root.querySelector('[data-slot="count"]').title = `榜上共 ${hc.listed} 人，广场最多画 15 只，在线的优先；在线＝75 分钟内打开过 AI HUB`;
+    root.querySelector('[data-slot="count"]').title = `榜上共 ${hc.listed} 人，广场最多画 15 只，在线的优先；在线＝75 分钟内打开过 AI HUB（绿区按 4 小时）`;
     paint();
   }
   function log(html, pet) { feed.push({ at: Date.now(), html, pet }); if (feed.length > 30) feed.shift(); if (!sel) paint(); }

@@ -60,7 +60,7 @@
 .new-session-menu {
   width: min(1040px, 94vw);
   max-width: min(1040px, 94vw);
-  max-height: min(92vh, 840px);
+  max-height: min(94vh, 860px);
   border-color: var(--border-mid) !important;
   border-radius: var(--radius-xl) !important;
   background: var(--surface-sunken) !important;
@@ -71,9 +71,9 @@
 }
 
 .new-session-menu .session-create-head {
-  min-height: 68px;
+  min-height: 52px;
   flex: 0 0 auto;
-  padding: 15px 19px;
+  padding: 9px 19px;
   border-color: var(--border-mid);
 }
 .new-session-menu .session-create-head strong { font-size: 18px; letter-spacing: -.025em; }
@@ -90,7 +90,7 @@
   min-height: 0;
   flex: 1 1 auto;
   display: grid;
-  grid-template-columns: 178px minmax(0, 1fr);
+  grid-template-columns: 230px minmax(0, 1fr);
 }
 .launch-center-intents {
   min-height: 0;

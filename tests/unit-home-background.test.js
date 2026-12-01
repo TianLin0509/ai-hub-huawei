@@ -68,6 +68,18 @@ test('面板：三个页签，缩略图左半浅色右半深色，纯色 4 块�
   const solid = bg.panelHtml(index, { tab: 'solid', selected: 'solid-3', random: false });
   assert.equal((solid.match(/class="hbg-solid[ "]/g) || []).length, 4);
   assert.match(solid, /data-hbg-pick="solid-3" aria-pressed="true"/);
+  assert.match(ai, /<em class="hbg-thumb-name">DeepSeek · 回眸耳机<\/em>/, '图片卡片直接显示名称');
+  assert.match(solid, /<span>卡片白<\/span>/, '纯色色卡直接显示名称，深浅主题下都不必盲选');
+});
+
+test('主题菜单入口统一样式：主页背景与头像/开场动画走同一规则，不回退成裸按钮', () => {
+  const css = fs.readFileSync(path.join(__dirname, '../renderer/styles/home-workbench.css'), 'utf8');
+  const html = fs.readFileSync(path.join(__dirname, '../renderer/index.html'), 'utf8');
+  assert.match(css, /#theme-menu\s*>\s*button\s*\{/, '所有 #theme-menu 直系入口按钮共用统一样式');
+  assert.match(css, /#theme-menu\s*>\s*button:hover\s*\{/, '入口按钮具备悬停反馈');
+  for (const id of ['options-appearance', 'options-boot-splash', 'options-home-bg']) {
+    assert.match(html, new RegExp(`id="${id}"`), `主题菜单包含 ${id}`);
+  }
 });
 
 test('挂载：按当前主题设好背景变量；面板里换一张立即生效并存下；主题一换跟着换', () => {
