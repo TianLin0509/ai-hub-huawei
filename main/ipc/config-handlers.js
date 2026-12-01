@@ -146,6 +146,7 @@ function toEditableConfig(config) {
 function workFileRootForm(config = {}) {
   return { workFileRoot: config.workFileRoot || '', workFileRootActive: require('../../core/work-file-root').current(),
     workFileRootInvalid: require('../../core/work-file-root').configuredRootError(),
+    workFileRootState: require('../../core/work-file-root').stateForChild(),
     workFileOriginalDirs: originalWorkDirectories(config) };
 }
 function originalWorkDirectories(config = {}) {

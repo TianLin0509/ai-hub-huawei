@@ -342,6 +342,8 @@ function claudeNativeAddDirs(requested) {
   const seen = new Set(dirs.map(dir => path.resolve(dir).toLowerCase()));
   for (const dir of [transcriptDir, briefDir]) {
     try { fs.mkdirSync(dir, { recursive: true }); } catch {}
+    // 聊天记录目录在工作文件根目录（如 D 盘）而盘不在时不加：--add-dir 指向不存在的目录会让 Claude 启动报错（审查 P1）。
+    if (!fs.existsSync(dir)) continue;
     if (!seen.has(path.resolve(dir).toLowerCase())) { dirs.push(dir); seen.add(path.resolve(dir).toLowerCase()); }
   }
   return dirs;

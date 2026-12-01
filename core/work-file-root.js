@@ -53,5 +53,17 @@ function validate(value, { fsModule = fs, protectedDirs = [], home, requireExist
   }
 }
 function current() { return active; }
+// 搜索子进程等 Hub 自己 fork 的子进程要认得同一个根目录（审查 P1：子进程里没配置，产物识别与敏感过滤失效）。
+// 只经显式传给子进程的环境变量带过去，不放进全局环境，免得会话里跑的测试被用户自己的根目录影响。
+const STATE_ENV = 'AI_HUB_WORK_FILE_ROOT_STATE';
+function stateForChild() { return JSON.stringify({ active, history }); }
+function adoptFromEnv(env = process.env) {
+  try {
+    const s = JSON.parse(env[STATE_ENV] || '');
+    if (s && typeof s.active === 'string') { configure(s.active && path.isAbsolute(s.active) ? s.active : '', Array.isArray(s.history) ? s.history : []); return true; }
+  } catch {}
+  return false;
+}
 function configuredRootError() { return startupError; }
-module.exports = { configure, configureAtStartup, directory, previousDirectories, validate, current, configuredRootError, MIN_FREE_BYTES };
+module.exports = { configure, configureAtStartup, directory, previousDirectories, validate, current, configuredRootError, MIN_FREE_BYTES,
+  STATE_ENV, stateForChild, adoptFromEnv };

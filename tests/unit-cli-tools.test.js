@@ -803,3 +803,57 @@ test('启动 DSH 的报错写明找过哪些位置', () => {
   assert.match(localNode.SEARCHED_HINT, /CodeAgent/);
 });
 }
+
+test('install: with a work files root on another disk, a real install lands in <root>/tools and is found there; an older copy in the data dir stays put', async t => {
+  const workRoots = require('../core/work-file-root');
+  t.after(() => workRoots.configure());
+  const base = tempDir(t);
+  const data = path.join(base, 'data'), root = path.join(base, 'D');
+  fs.mkdirSync(data, { recursive: true }); fs.mkdirSync(root, { recursive: true });
+  workRoots.configure(root);
+  const env = { CLAUDE_HUB_DATA_DIR: data, PATH: '' };
+  const srv = await server(t, {});
+  const pkg = await tgz(t, [{ name: 'package/claude.exe', data: Buffer.alloc(2048, 5) }]);
+  const c = component('claude', '2.2.0', pkg, { install: { strip: 'package', bin: 'claude.exe', pathDirs: ['.'], versionArgs: ['--version'] } });
+  publish(srv, signed([c]), { [c.files[0].url]: pkg });
+  const { installer } = makeInstaller(srv, null, { extra: { env } });
+  const result = await installer.install('claude');
+  assert.equal(result.tools.claude.phase, 'done', result.tools.claude.error);
+  const exe = path.join(root, 'tools', 'claude', '2.2.0', 'claude.exe');
+  assert.equal(fs.statSync(exe).size, 2048);
+  assert.equal(fs.existsSync(path.join(data, 'tools', 'claude')), false, 'nothing new written to the data dir');
+  assert.equal(registry.managedBin('claude', env), exe);
+});
+
+test('install: upgrading into <root>/tools never deletes the old copy elsewhere (in-use detection is unreliable for DSH/Git Bash); the newer one is picked', async t => {
+  const workRoots = require('../core/work-file-root');
+  t.after(() => workRoots.configure());
+  const base = tempDir(t);
+  const data = path.join(base, 'data'), root = path.join(base, 'D');
+  fs.mkdirSync(root, { recursive: true });
+  const oldTools = path.join(data, 'tools'), oldDir = path.join(oldTools, 'claude', '1.0.0');
+  fs.mkdirSync(oldDir, { recursive: true });
+  fs.writeFileSync(path.join(oldDir, 'claude.exe'), 'old');
+  registry.writeInstalled(oldTools, { tools: { claude: { version: '1.0.0', dir: 'claude/1.0.0', bin: 'claude.exe', installedAt: '2026-11-01T00:00:00.000Z' } } });
+  workRoots.configure(root);
+  const env = { CLAUDE_HUB_DATA_DIR: data, PATH: '' };
+  const srv = await server(t, {});
+  const pkg = await tgz(t, [{ name: 'package/claude.exe', data: Buffer.alloc(1024, 7) }]);
+  const c = component('claude', '1.1.0', pkg, { install: { strip: 'package', bin: 'claude.exe', pathDirs: ['.'], versionArgs: ['--version'] } });
+  publish(srv, signed([c]), { [c.files[0].url]: pkg });
+  const { installer } = makeInstaller(srv, null, { extra: { env, processLines: async () => [] } });
+  const result = await installer.install('claude');
+  assert.equal(result.tools.claude.phase, 'done', result.tools.claude.error);
+  assert.equal(registry.managedBin('claude', env), path.join(root, 'tools', 'claude', '1.1.0', 'claude.exe'));
+  assert.equal(fs.readFileSync(path.join(oldDir, 'claude.exe'), 'utf8'), 'old', 'old copy untouched');
+  assert.equal(registry.readInstalled(oldTools).tools.claude.version, '1.0.0');
+});
+
+test('registry: readInstalled hands out copies, so a failed write cannot leave a mutated cache behind', t => {
+  const dir = tempDir(t);
+  registry.writeInstalled(dir, { tools: { git: { version: '1', dir: 'git/1' } } });
+  const a = registry.readInstalled(dir);
+  delete a.tools.git;
+  assert.equal(registry.readInstalled(dir).tools.git.version, '1');
+  assert.equal(registry.readInstalled(dir.toUpperCase()).tools.git.version, '1', 'same folder in other letter case');
+});

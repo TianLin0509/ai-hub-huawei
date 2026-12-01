@@ -2,7 +2,7 @@
 // CLI 一键安装（2026-11-07 用户：没装 Claude Code / Codex / DSH 的同事，点一下就装好，不用去官网）。
 //
 // 流程：读组件目录（签名校验）→ 从公司内源下载（核对字节数和 sha256）
-// → 直接解压到 <数据目录>/tools/<组件>/<版本>/ → 核对主程序、试跑一次 --version → 写「装好了」标记 → 写 installed.json。
+// → 直接解压到 <tools 根>/<组件>/<版本>/（默认 <数据目录>/tools；设了工作文件根目录且盘在时为 <根>/tools，见 registry.toolsRoot）→ 核对主程序、试跑一次 --version → 写「装好了」标记 → 写 installed.json。
 // 不再「先解压到临时目录、再整体改名」（r31：公司电脑上安全软件扫描新 exe 时整个目录改不了名，一键安装卡在 EPERM）。
 // installed.json 才是「装好了」的判据（标记文件 .aihub-ready.json 是旁证）：没写进去的目录都是半成品，下次安装时清掉。
 // 任何一步失败都只删这次的目录，已经装好的上一版原样保留；新版装好后上一版留着，再下一次安装时才清掉更早的。
@@ -327,6 +327,8 @@ function createCliInstaller({ sources = [], fetchImpl, env = process.env, key, o
           if (lines && !referencedBy(lines, dir)) await removeQuietly(dir);
         }
       }
+      // 别处（设根目录前的数据目录、以前的根）同组件的旧版不自动删：运行中的 DSH 终端、会话环境里的 Git Bash
+      // 用着它们却不一定出现在进程命令行里，判不准在不在用（Antigravity 审查 P1-1）。查找时按安装时间取最新的那份。
       return record;
     } finally {
       await removeQuietly(staging);
@@ -438,24 +440,26 @@ function createCliInstaller({ sources = [], fetchImpl, env = process.env, key, o
       const cancelled = error.cancelled || signal.aborted;
       // pi（r39）：组件目录里还没有 pi 或下载失败时，按用户自己的 npm 配置装进 Hub 自管目录（不改全局 npm）。
       if (id === 'pi' && !cancelled && !/签名|校验不一致|校验没通过|文件大小不对/.test(error.message)) {
-        const targetRoot = path.join(root(), 'pi', 'user-npm');
+        // 根目录只取一次：装的途中 D 盘掉线，登记仍写在装到的那一处（审查发现：多次取根会跨盘登记失败）。
+        const piBase = root();
+        const targetRoot = path.join(piBase, 'pi', 'user-npm');
         try {
           // 后备也要先有够版本的 Node（r39 审查：以前只看文件和版本号就报装好，Node 不够或入口跑不起来也算成功）。
           const node = await ensurePiNode(signal, patch => set(id, { ...patch, fallbackReason: error.message }));
           const result = await require('./npm-fallback').installPiWithUserNpm({ env, signal, run: npmRun, targetRoot, node,
             probe: (file, args) => retryBusy(() => run(file, args, { env }), { ...busyRetry, signal }),
             onProgress: patch => set(id, { ...patch, fallbackReason: error.message, step: null }) });
-          const installed = registry.readInstalled(root());
-          installed.tools.pi = { version: result.version, dir: path.relative(root(), targetRoot), installedAt: Date.now() };
-          registry.writeInstalled(root(), installed);
+          const installed = registry.readInstalled(piBase);
+          installed.tools.pi = { version: result.version, dir: path.relative(piBase, targetRoot).split(path.sep).join('/'), installedAt: Date.now() };
+          registry.writeInstalled(piBase, installed);
           set(id, { phase: 'done', error: null, blocked: null, version: result.version, source: result.source, finishedAt: Date.now() });
         } catch (npmError) {
           const stopped = signal.aborted || npmError.name === 'AbortError';
           // 试运行没过：以前登记过的同一目录已被覆盖成跑不起来的文件，撤掉登记，体检如实显示没装好。
           try {
-            const installed = registry.readInstalled(root());
-            if (installed.tools.pi && path.resolve(root(), installed.tools.pi.dir) === path.resolve(targetRoot)) {
-              delete installed.tools.pi; registry.writeInstalled(root(), installed);
+            const installed = registry.readInstalled(piBase);
+            if (installed.tools.pi && path.resolve(piBase, installed.tools.pi.dir) === path.resolve(targetRoot)) {
+              delete installed.tools.pi; registry.writeInstalled(piBase, installed);
             }
           } catch (_) {}
           set(id, { phase: stopped ? 'cancelled' : 'error', error: stopped ? null

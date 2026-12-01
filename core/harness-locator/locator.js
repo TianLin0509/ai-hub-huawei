@@ -486,6 +486,8 @@ class HarnessLocator {
     if (cached && cached.chosen && isFile(this.fs, cached.chosen.path)) {
       const k = keyOf(cached.chosen.path, plat, this.fs);
       const i = candidates.findIndex(c => keyOf(c.path, plat, this.fs) === k);
+      // Hub 装的那份已换到别处（新版装到工作文件根目录）：旧路径文件还在也不再顶到最前（审查 P1-3）。
+      if (i < 0 && cached.chosen.source === 'hub-managed') return candidates;
       const hit = i >= 0 ? candidates.splice(i, 1)[0] : { path: cached.chosen.path, source: cached.chosen.source, sourceLabel: cached.chosen.sourceLabel, form: resolveFile(cached.chosen.path, { fs: this.fs, platform: plat }) };
       candidates.unshift({ ...hit, verdict: cached.verdict, result: cached });
     }
@@ -608,6 +610,11 @@ class HarnessLocator {
       const r = this.cache.get(s.id);
       if (!r || !this.enabled(s.id)) continue;
       if (r.chosen && !isFile(this.fs, r.chosen.path)) { jobs.push(this.refresh(s.id, 'poll')); continue; }
+      // 选中的是 Hub 装的、而 Hub 装的那份已换了位置（如顺带补装的 node 装到了新根）：重查（审查 P1-3）。
+      if (r.chosen && r.chosen.source === 'hub-managed') {
+        const hub = this.discover(s, this.ctx(s)).candidates.find(c => c.source === 'hub-managed');
+        if (hub && keyOf(hub.path, this.platform, this.fs) !== keyOf(r.chosen.path, this.platform, this.fs)) { jobs.push(this.refresh(s.id, 'poll')); continue; }
+      }
       if (!r.chosen) {
         const { candidates } = this.discover(s, this.ctx(s));
         if (candidates.length) jobs.push(this.refresh(s.id, 'poll'));

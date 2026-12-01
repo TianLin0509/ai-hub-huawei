@@ -69,6 +69,9 @@ const scenes = require('./core/group-chat-scenes.js');
 const groupchat = require('./core/group-chat-orchestrator.js');
 const cliReadyDetector = require('./core/group-chat-cli-ready-detector.js');
 const { getConfig: getHubConfig } = require('./core/hub-config.js');
+// 「Hub 工作文件根目录」要在任何模块按它算路径之前定好：下面的搜索索引、聊天记录 md、粘贴图片目录
+// 都在模块加载期就取路径（core/data-dir.js），晚定会让同一进程前后用两个位置。
+require('./core/work-file-root').configureAtStartup(getHubConfig().workFileRoot, getHubConfig().workFileRootHistory);
 const {
   createFixtureProbe: createNetworkEgressFixtureProbe,
   createNetworkEgressMonitor,
@@ -199,17 +202,20 @@ const searchFirstBuild = require('./core/session-search-first-build.js');
 const searchFirstBuildIdleSec = isIsolatedHub() && String(process.env.HUB_SESSION_SEARCH_FIRST_BUILD_IDLE_SEC ?? '').trim() === ''
   ? 0 : searchFirstBuild.idleSecondsSetting();
 const searchEventLog = require('./core/window-keep-rendering.js').createWindowEventLog(path.join(getHubDataDir(), 'logs', 'window-events.log'), { logger: {} });
+// 索引目录跟随「Hub 工作文件根目录」；首建标记按 <base>/cache/ 存放，base 取索引目录的上一级。
+const searchCacheDir = require('./core/data-dir.js').getHubSearchCacheDir();
+const searchCacheBase = path.dirname(searchCacheDir);
 const sessionSearchService = new SessionSearchService({
   getIdleSeconds: () => require('electron').powerMonitor.getSystemIdleTime(),
   // 只在会自动预热的 Hub 上生效（隔离测试 Hub 本来就不预热）。
-  holdBackground: searchFirstBuildIdleSec > 0 && !searchFirstBuild.firstBuildDone(getHubDataDir()),
+  holdBackground: searchFirstBuildIdleSec > 0 && !searchFirstBuild.firstBuildDone(searchCacheBase),
   onStatusChange: status => {
     searchEventLog('search-index', searchFirstBuild.statusLogDetail(status));
-    if (!status.ready || searchFirstBuild.firstBuildDone(getHubDataDir())) return;
-    searchFirstBuild.markFirstBuildDone(getHubDataDir(), searchFirstBuild.statusLogDetail(status));
+    if (!status.ready || searchFirstBuild.firstBuildDone(searchCacheBase)) return;
+    searchFirstBuild.markFirstBuildDone(searchCacheBase, searchFirstBuild.statusLogDetail(status));
     sessionSearchService.releaseBackground();
   },
-  cachePath: path.join(getHubDataDir(), 'cache', 'session-search-v2.json'),
+  cachePath: path.join(searchCacheDir, 'session-search-v2.json'),
   claudeRoots: sessionSearchRoots('HUB_SESSION_SEARCH_CLAUDE_ROOTS', claudeProjectRoots()),
   // 公司 CodeAgent 的记录目录：该目录下的记录在「昨日之我」里标为 CodeAgent，恢复时用 CodeAgent。
   codeagentRoots: [codeAgentProjectsRoot()].filter(Boolean),
@@ -650,7 +656,6 @@ sessionManager.on('codex-lifecycle', event => {
   transcriptTap.emit(ev.type, ev);
 });
 const meetingManager = new MeetingRoomManager();
-require('./core/work-file-root').configureAtStartup(getHubConfig().workFileRoot, getHubConfig().workFileRootHistory);
 // Hub 设置里的「新建会话默认工作目录」先于工作区服务生效（环境变量 AI_HUB_WORKSPACE_ROOT 仍优先）。
 // 启动时重新校验：目录不存在、是盘根/主目录/Hub 目录就当没设，设置页显示原因。
 try { require('./main/ipc/config-handlers.js').startupDefaultWorkspaceRoot(getHubConfig().defaultWorkspaceRoot); }
@@ -3080,7 +3085,8 @@ if (require('./core/distribution').featureEnabled('assistant')) try {
     dataDir: getHubDataDir(),
     historyDatabasePath: (() => {
       const file = process.env.CLAUDE_HUB_ASSISTANT_HISTORY_DB;
-      if (!file || process.env.CLAUDE_HUB_E2E !== '1') return undefined;
+      // 正常运行：读「昨日之我」索引的实际位置（设了工作文件根目录时在根目录 cache 下，见 core/data-dir.js）。
+      if (!file || process.env.CLAUDE_HUB_E2E !== '1') return path.join(searchCacheDir, 'session-search-v3.sqlite');
       const base = path.resolve(getHubDataDir()), target = path.resolve(file);
       if (!process.env.CLAUDE_HUB_DATA_DIR || base === path.resolve(require('node:os').homedir(), '.ai-hub-community')) throw new Error('助理验收必须使用独立数据目录');
       const relative = path.relative(base, target);
@@ -4367,7 +4373,7 @@ const hubRestart = require('./main/ipc/hub-restart-handlers').registerHubRestart
     sessions:lastPersistedSessions,meetings:meetingManager.getAllMeetings(),immersiveByMeeting:_immersiveByMeeting}),
 });
 
-const imageDir = path.join(getHubDataDir(), 'images');
+const imageDir = require('./core/data-dir.js').getHubImageDir();
 registerAppUtilityIpc(ipcMain, {
   clipboard,
   crypto,

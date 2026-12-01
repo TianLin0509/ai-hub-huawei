@@ -149,6 +149,8 @@ function trustedFileRoots({ dataDir, env = process.env, home = os.homedir(), wor
     'workspaces', 'group-workspaces', 'assistant-workspace', 'ppt-workspace',
     'meeting-room', 'forum-workspace', 'analysis-workspaces', 'help-workspace',
     'phone-inbox', 'photo-assistant', 'artifacts',
+    // 2026-12-01 起粘贴图片、聊天记录 md 也随根目录走；原位置在数据目录里，本来就受信。
+    'images', 'transcripts',
   ];
   return dedupe([
     dataDir,

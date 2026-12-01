@@ -19,7 +19,9 @@ const REL_BARE_RE = /(?<![^\\/:*?"<>|\r\n\s])[^\\/:*?"<>|\r\n\s]+\.[A-Za-z0-9]{1
 const URL_RE = /\bhttps?:\/\/[\w\-.~]+(?::\d+)?(?:[\/?#][^\s<>"'`\\]*)?/g;
 const FILE_URL_RE = /\bfile:\/\/[^\s<>"'`]+/gi;
 const PREVIEW_PATH_RE = /\.(?:html?|md|markdown|png|jpe?g|gif|webp|bmp|svg|pdf|csv|tsv|json|jsonl|js|ts|jsx|tsx|mjs|cjs|py|go|rs|java|c|cpp|h|hpp|cs|txt|log|ya?ml|toml|ini|cfg|conf|sh|bat|ps1|xml|sql|r|rb|php|swift|kt|lua|zig|asm|css|scss|less)$/i;
-const HUB_IMG_PATH_RE = /(?:[A-Za-z]:)?[\\/][^\s]*[\\/]\.ai-hub-community[\\/]images[\\/][^\s]+?\.(?:png|jpe?g|gif|webp|bmp)/gi;
+// 粘贴图片原在数据目录 images 下；设了工作文件根目录后在 <根>/images 下，文件名固定为「14 位时间-6 位十六进制.png」。
+// 新位置只认「盘符开头的本地路径」，网址里的 /images/… 不碰（审查 P1：曾会吞掉默认用户消息里的图片网址）。
+const HUB_IMG_PATH_RE = /(?:[A-Za-z]:)?[\\/][^\s]*[\\/]\.ai-hub-community[\\/]images[\\/][^\s]+?\.(?:png|jpe?g|gif|webp|bmp)|(?<![\w:/\\])[A-Za-z]:[\\/](?:[^\s\\/:]+[\\/])*?images[\\/]\d{14}-[0-9a-f]{6}\.png/gi;
 // 文件名里允许空格和中文，Windows 路径的匹配是贪心的：「…设计-claude1.html（v1.1，开着…」会把「v1.1」里的 .1
 // 当成扩展名，链接吞掉后面的文字、点开打不开（2026-10-16 用户截图）。匹配串中间出现常见扩展名、后面还跟着别的字时，
 // 收口规则：整串在磁盘上存在就保留；否则从长到短找第一个存在的「到某个常见扩展名为止」；都不存在时，

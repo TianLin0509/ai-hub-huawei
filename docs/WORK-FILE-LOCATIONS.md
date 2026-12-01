@@ -21,7 +21,28 @@
 | 跨项目产物、循环报告 | `AI_HUB_ARTIFACTS_ROOT` 或 `H/AI-Artifacts` | 未单独指定环境变量时为 `R/artifacts` | `core/storage-roots.js`、`core/loop-report-file.js` |
 | 桌面整理的归档批次与撤销记录 | 产物根下 `Desktop-Archive/<批次>` | `R/artifacts/Desktop-Archive/<批次>` | `core/desktop-organizer.js` |
 | 「问问 Hub」的隔离工作区 | `D/help-ask/cwd` | `R/help-workspace` | `core/help-ask/engine.js` |
+| 「昨日之我」会话搜索索引与首建标记（可重建） | `D/cache` | `R/cache`（新位置第一次建索引仍等电脑空闲） | `core/data-dir.js` `getHubSearchCacheDir`、`main.js` |
+| 每个会话的聊天记录 md（由索引派生，可重建；Claude 以 `--add-dir` 读取） | `D/transcripts` | `R/transcripts` | `core/data-dir.js` `getHubTranscriptDir` |
+| 输入框粘贴的图片（只影响新粘贴的） | `D/images` | `R/images`（旧图片留原处，旧消息里的路径照常可开） | `core/data-dir.js` `getHubImageDir`、`main/ipc/app-utility-handlers.js` |
+| Hub 一键安装的命令行工具（只影响新装的） | `D/tools` | `R/tools`；该盘不在、或 `R/tools` 超过 60 字符且比原位置长（DSH 路径要留在 260 字符内）时仍装到 `D/tools`；几处都有时用最近装的那份；别处旧版不自动删除（运行中的 DSH 终端、会话里的 Git Bash 可能正用着，判不准）；`R` 在网络共享上时不放 CLI；DSH 分装拼接目录（只含目录链接）固定留在 `D/tools/dsh` | `core/cli-tools/registry.js` `toolsRoot`/`toolsRoots` |
 分析临时会话工作区：原为 `D/assistant-runtime/<任务键>`，配置后新会话使用 `R/analysis-workspaces/<任务键>`；入口为 `core/company-assistant/service.js`。
+
+## 不随根目录移动的数据及原因（2026-12-01 审查）
+
+移动前逐项查过「外部程序是否记着这个路径」，记着的一律不动：
+
+| 数据 | 原因 |
+|---|---|
+| `D/config.json`、`D/gpu-disabled.json`、`D/control/` | 启动时要先读它们才知道根目录在哪；救援脚本与其他 Hub 实例按固定位置找 `control/` |
+| `D/app-update/`（下载、暂存、`plan.json`）、`D/backups/` | 更新助手在 Hub 退出后按 `plan.json` 里的绝对路径换文件；回退还原在读配置之前执行 |
+| 已装在 `D/tools/` 的 CLI 与 PPT Doctor、`A/meeting-speech` | 已安装的程序不搬：PPT Doctor 路径记在助理设置里，DSH/ACP 有指向 `tools` 的目录链接（新装的 CLI 见上表 `R/tools`） |
+| `A/tools/welink-cli` | 安装时把目录写进了用户 PATH（注册表），CodeAgent 的 welink skill 靠它找程序；助理数据目录可单独设置 |
+| `D/claude-account-runtimes`、`D/codeagent-pool`、`D/codex-account-runtime` 等 CLI 配置目录 | 各 CLI 的 `settings.json`/`hooks.json` 里写着 Hook 脚本的绝对路径，`state.json` 按这些路径恢复会话 |
+| `D/account-browsers`、`D/hub-chrome` 等浏览器 profile | 登录状态所在；进程按 `--user-data-dir` 认领，换位置等于重新登录 |
+| `D/team/`、`D/statusline-cache.json` | 外部脚本与 CodeAgent skill 按默认数据目录找它们 |
+| `H/.claude`、`H/.codex`、`H/.cac`、`H/.gemini`、`C:\Program Files\CodeAgentCLI` | 第三方 CLI 自己的固定位置 |
+| Electron 自身目录 `%APPDATA%\<应用名>` | 内含网页登录会话与本地存储；体积通常只有几 MB |
+
 
 ## 明确指定的位置与已有内容
 
@@ -35,7 +56,7 @@
 
 | 类别 | 目录 |
 |---|---|
-| 聊天粘贴图片、会话导出索引 | `D/images`、`D/transcripts`（文件路径被已有消息引用） |
+| 已有的粘贴图片、聊天记录与搜索索引 | 配置 R 之前写在 `D/images`、`D/transcripts`、`D/cache` 的内容留在原处（文件路径被已有消息引用），不搬迁 |
 | 群聊任务约定、文件工作流与恢复控制文件 | `D/task-docs`、`D/meetings`、`D/orchestration` |
 | 数字分身记忆和学习数据 | `D/avatar/<账号哈希>/agents/<分身 ID>/work` |
 | 助理长期档案与本地原始数据 | `A/archive`、`A/*.json`、`A/*.jsonl`；论坛 `D/company-forum/*.json` |

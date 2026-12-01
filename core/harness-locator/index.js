@@ -23,11 +23,22 @@ async function installTool(request) {
 // 一键安装器的进度：某个 CLI 装完（phase 变成 done）就立即重查它。
 const INSTALL_IDS = new Set(['claude', 'codex', 'dsh', 'pi', 'node']);
 const lastPhase = new Map();
+const lastDir = new Map();
 function noteInstallState(state) {
+  const refreshed = new Set();
   for (const [id, t] of Object.entries((state && state.tools) || {})) {
     const phase = t && t.phase;
-    if (phase === 'done' && lastPhase.get(id) !== 'done' && INSTALL_IDS.has(id) && instance) void instance.refresh(id, 'install').catch(() => {});
+    if (phase === 'done' && lastPhase.get(id) !== 'done' && INSTALL_IDS.has(id) && instance) { refreshed.add(id); void instance.refresh(id, 'install').catch(() => {}); }
     lastPhase.set(id, phase);
+  }
+  // 顺带补装的组件（如装 DSH 时补的 node）phase 不变，只看装好的目录变没变（审查 P1-3）。
+  // 第一次收到进度时先给每个组件记基线（没装记空），之后「没有 → 有」和「换目录」都会触发重查。
+  const installed = (state && state.installed) || {};
+  const first = !lastDir.size;
+  for (const id of INSTALL_IDS) {
+    const dir = (installed[id] && installed[id].dir) || '';
+    if (!first && lastDir.get(id) !== dir && dir && instance && !refreshed.has(id)) void instance.refresh(id, 'install').catch(() => {});
+    lastDir.set(id, dir);
   }
 }
 

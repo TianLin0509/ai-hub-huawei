@@ -1,5 +1,7 @@
 'use strict';
 
+// 主进程把「Hub 工作文件根目录」经环境变量带过来，产物识别与敏感路径过滤和主进程一致。
+require('./work-file-root').adoptFromEnv();
 const { SessionSearchEngine } = require('./session-search-engine.js');
 
 let engine = null;

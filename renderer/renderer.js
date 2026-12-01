@@ -76,6 +76,8 @@ ipcRenderer.invoke('get-hub-config-raw')
   .then(config => {
     applyHubCardDisplaySettings(config ?? {});
     require('./card-prefix-fork').setEnabled(config?.codeagentPrefixBranch !== false);
+    // 界面进程也认得「Hub 工作文件根目录」：卡片上的产物识别、聊天记录不当产物，与主进程一致（审查 P1）。
+    if (config?.workFileRootState) require('../core/work-file-root').adoptFromEnv({ [require('../core/work-file-root').STATE_ENV]: config.workFileRootState });
   })
   .catch(() => {});
 // ── Bug 修复（2026-06-21 maintainer）：marked 默认透传裸 HTML，AI/用户消息正文里的字面

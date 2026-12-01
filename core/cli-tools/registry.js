@@ -11,11 +11,45 @@ const os = require('os');
 const IDS = ['claude', 'codex', 'dsh', 'node', 'git', 'pi', 'opencode', 'hermes'];
 const DSH_RUNTIME_FILES = ['@deepseek-ai/dsh/lib/bin.js', '@deepseek-harness-tui/dsh-tui/package.json'];
 
-function toolsRoot(env = process.env) {
+function defaultToolsRoot(env = process.env) {
   // 测试用 AI_HUB_CLI_TOOLS_DIR 指到临时目录；否则跟随 Hub 数据目录（隔离测试的 CLAUDE_HUB_DATA_DIR 也认）。
   if (env.AI_HUB_CLI_TOOLS_DIR) return path.resolve(env.AI_HUB_CLI_TOOLS_DIR);
   const dataDir = (env.CLAUDE_HUB_DATA_DIR && String(env.CLAUDE_HUB_DATA_DIR).trim()) || require('../data-dir').getHubDataDir();
   return path.join(dataDir, 'tools');
+}
+
+// 设了「Hub 工作文件根目录」（如 D 盘）时，新装的 CLI 放 <根>/tools（2026-12-01，给 C 盘减负）。
+// 每次用前现查根目录还在不在：启动后盘被拔掉、网络盘断开，就当没设，新装的回到数据目录，不装到一半出错。
+// AI_HUB_CLI_TOOLS_DIR（测试）指定时只用它。
+function workToolsRoot(env = process.env) {
+  if (env.AI_HUB_CLI_TOOLS_DIR) return null;
+  try {
+    const wf = require('../work-file-root');
+    const root = wf.current();
+    // 网络共享（\\server\share）不放 CLI：断网时同步查文件会卡住主进程，目录链接也不能指向网络路径（审查 P2）。
+    if (!root || /^[\\/]{2}/.test(root) || !fs.statSync(root).isDirectory()) return null;
+    return wf.directory('tools', null);
+  } catch { return null; }
+}
+
+// 新装往哪装。DSH 的 node_modules 最深 170 多个字符，整体要留在 Windows 260 字符以内（见 installer.js）：
+// 根目录路径比原位置还长、且超过 60 个字符时，新装的仍放原位置，免得选了很深的目录后 DSH 装不上。
+const MAX_TOOLS_ROOT_CHARS = 60;
+function toolsRoot(env = process.env) {
+  const preferred = workToolsRoot(env), fallback = defaultToolsRoot(env);
+  if (preferred && preferred.length <= Math.max(fallback.length, MAX_TOOLS_ROOT_CHARS)) return preferred;
+  return fallback;
+}
+
+// 找已装的按这个顺序：当前根目录 → 数据目录（设根目录前装的）→ 以前用过的根目录。
+// 每处各有自己的 installed.json（记相对路径），哪处的盘不在就跳过，先找到能用的那份为准。
+function toolsRoots(env = process.env) {
+  if (env.AI_HUB_CLI_TOOLS_DIR) return [path.resolve(env.AI_HUB_CLI_TOOLS_DIR)];
+  let history = [];
+  try { history = require('../work-file-root').previousDirectories('tools', null); } catch { history = []; }
+  const seen = new Set();
+  return [workToolsRoot(env), defaultToolsRoot(env), ...history.filter(p => !/^[\\/]{2}/.test(p))].filter(Boolean).map(p => path.resolve(p))
+    .filter(p => { const k = p.toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; });
 }
 function installedFile(root) { return path.join(root, 'installed.json'); }
 
@@ -24,12 +58,16 @@ function inside(root, rel) {
   return full.startsWith(path.resolve(root) + path.sep) ? full : null;
 }
 
-// installed.json 按 (大小, 修改时间) 记住：检测会被频繁调用，不必每次都解析。
-let memo = null;
+// installed.json 按 (大小, 修改时间) 记住：检测会被频繁调用，不必每次都解析。设了工作文件根目录后会查好几处，每处各记一份。
+const memo = new Map();
+const memoKey = root => (process.platform === 'win32' ? path.resolve(root).toLowerCase() : path.resolve(root));
+// 返回副本：调用方改了再写回，写失败时缓存不能跟着被改脏（Antigravity 审查 P1-2）。
+const copyOf = value => ({ schema: 1, tools: { ...value.tools } });
 function readInstalled(root) {
   let st;
   try { st = fs.statSync(installedFile(root)); } catch { return { schema: 1, tools: {} }; }
-  if (memo && memo.root === root && memo.size === st.size && memo.mtimeMs === st.mtimeMs) return memo.value;
+  const hit = memo.get(memoKey(root));
+  if (hit && hit.size === st.size && hit.mtimeMs === st.mtimeMs) return copyOf(hit.value);
   let value = { schema: 1, tools: {} };
   try {
     const raw = JSON.parse(fs.readFileSync(installedFile(root), 'utf8').replace(/^﻿/, ''));
@@ -40,8 +78,8 @@ function readInstalled(root) {
       }
     }
   } catch (_) { /* 记录坏了就当没装过；重新安装会覆盖它 */ }
-  memo = { root, size: st.size, mtimeMs: st.mtimeMs, value };
-  return value;
+  memo.set(memoKey(root), { size: st.size, mtimeMs: st.mtimeMs, value });
+  return copyOf(value);
 }
 
 function writeInstalled(root, value) {
@@ -50,14 +88,24 @@ function writeInstalled(root, value) {
   const temp = `${file}.${process.pid}.${Date.now()}.tmp`;
   fs.writeFileSync(temp, JSON.stringify({ schema: 1, tools: value.tools || {} }, null, 2), 'utf8');
   try { fs.renameSync(temp, file); } finally { try { fs.rmSync(temp, { force: true }); } catch (_) {} }
-  memo = null;
+  memo.delete(memoKey(root));
 }
 
 const isFile = file => { try { return fs.statSync(file).isFile(); } catch { return false; } };
 
 // 一个 Hub 装的组件：目录、主程序、要加进 PATH 的目录。目录或主程序不在了就当没装。
+// 几处都装着同一组件时取最近装的那份（盘掉线期间装到数据目录、盘回来后不被根目录里的旧版盖住）；
+// 时间一样或没记时间时按查找顺序，当前根目录优先。
 function managed(id, env = process.env) {
-  const root = toolsRoot(env);
+  let best = null;
+  for (const root of toolsRoots(env)) {
+    const hit = managedIn(root, id);
+    if (hit && (!best || stamp(hit.installedAt) > stamp(best.installedAt))) best = hit;
+  }
+  return best;
+}
+function stamp(value) { const t = typeof value === 'number' ? value : Date.parse(value || ''); return Number.isFinite(t) ? t : 0; }
+function managedIn(root, id) {
   const t = readInstalled(root).tools[id];
   if (!t) return null;
   const dir = inside(root, t.dir);
@@ -133,5 +181,5 @@ function applySessionPath(sessionEnv, { platform = process.platform } = {}) {
   return added;
 }
 
-module.exports = { IDS, DSH_RUNTIME_FILES, toolsRoot, readInstalled, writeInstalled, managed, managedBin, managedDshRoot,
+module.exports = { IDS, DSH_RUNTIME_FILES, toolsRoot, toolsRoots, defaultToolsRoot, readInstalled, writeInstalled, managed, managedBin, managedDshRoot,
   managedSearchDirs, applySessionPath, prependPath, userClaude };

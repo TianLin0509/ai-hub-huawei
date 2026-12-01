@@ -50,7 +50,8 @@ const freePort = () => new Promise(resolve => { const s = net.createServer(); s.
     await until('typeof openConfigModal === "function"'); await c.eval('openConfigModal()');
     await click('#cfg-tab-advanced');
     await until('document.querySelector("#cfg-work-file-root").getBoundingClientRect().width > 0');
-    assert.ok(await c.eval('document.querySelector("#cfg-work-file-root-field").innerText.includes("已有内容留在原处，可手动移动")'));
+    // 长说明收在标签旁的 ⓘ 悬停里（renderer/config-settings-tabs.js），原文仍在隐藏的说明段里。
+    assert.ok(await c.eval('document.querySelector("#cfg-work-file-root-field p.config-reading-note:not([role=status])").textContent.includes("已有内容留在原处，可手动移动")'));
     assert.ok(await c.eval('document.querySelector("#cfg-work-file-original").options.length >= 7'));
     await shot('settings-default-1440');
     await fill('relative-folder'); await click('#config-save');

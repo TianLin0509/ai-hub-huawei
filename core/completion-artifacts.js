@@ -26,8 +26,19 @@ function isInsideCodeFence(text, index) {
   return (prefix.match(/```/g) || []).length % 2 === 1;
 }
 
+// 粘贴图片设了「Hub 工作文件根目录」后放在 <根>/images（core/data-dir.js getHubImageDir），
+// 跟原来的 .ai-hub-community\images 一样算 Hub 自己的产物位置；换过的旧根也认。
+function isHubImagePath(filePath) {
+  const raw = String(filePath || '');
+  if (!raw || !path.isAbsolute(raw)) return false;
+  let dirs = [];
+  try { dirs = require('./work-file-root').previousDirectories('images', require('./work-file-root').directory('images', null)); } catch { return false; }
+  const target = path.resolve(raw).toLowerCase();
+  return dirs.some(dir => target.startsWith(path.resolve(dir).toLowerCase() + path.sep));
+}
+
 function hasDeliverySignal(text, candidate, filePath) {
-  if (TRUSTED_OUTPUT_RE.test(String(filePath || ''))) return true;
+  if (TRUSTED_OUTPUT_RE.test(String(filePath || '')) || isHubImagePath(filePath)) return true;
   const normalized = String(text || '');
   const candidateStart = Math.max(0, Number(candidate.start) || 0);
   const before = normalized.slice(Math.max(0, candidateStart - 96), candidateStart);
@@ -42,12 +53,25 @@ function canonicalPath(filePath) {
   }
 }
 
+function insideRelocatedData(filePath) {
+  if (!filePath || !path.isAbsolute(filePath)) return false;
+  let dirs = [];
+  try {
+    const wf = require('./work-file-root');
+    dirs = ['transcripts', 'cache'].flatMap(name => wf.previousDirectories(name, wf.directory(name, null)));
+  } catch { return false; }
+  const target = path.resolve(filePath).toLowerCase();
+  return dirs.some(dir => target.startsWith(path.resolve(dir).toLowerCase() + path.sep));
+}
+
 function isSensitiveArtifactPath(filePath) {
   const normalized = String(filePath || '').replace(/\//g, '\\');
   const lower = normalized.toLowerCase();
   const segments = lower.split(/\\+/).filter(Boolean);
   if (segments.some(segment => SENSITIVE_SEGMENTS.has(segment))) return true;
   if (lower.includes('\\.ai-hub-community\\') && !lower.includes('\\.ai-hub-community\\images\\')) return true;
+  // 设了工作文件根目录后，聊天记录 md 与搜索索引在 <根>/transcripts、<根>/cache，同样不当产物外发（审查 P1）。
+  if (insideRelocatedData(normalized)) return true;
   return SENSITIVE_BASENAME_RE.test(path.basename(normalized));
 }
 

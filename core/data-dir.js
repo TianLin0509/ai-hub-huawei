@@ -22,8 +22,22 @@ function isIsolatedHub() {
 
 // 每个会话一份只含对话的聊天记录 md（会话搜索索引派生，见 core/session-transcript-md.js）。
 // 「引用会话」把这里的文件路径发给别的会话读，所以 Claude 原生会话要把它加进 --add-dir。
+// 设了「Hub 工作文件根目录」时，下面三类新数据改放到根目录下（2026-12-01，降 C 盘占用）。
+// 只选 Hub 独有、外部程序不记路径的：搜索索引与聊天记录 md 都能由各 CLI 原始记录重建；
+// 粘贴图片只影响新粘贴的，旧图片留在原处，已有消息里的旧路径照样能打开。
+// 根目录在 main.js 一开头就按设置定好（work-file-root.configureAtStartup），启动后不再变。
 function getHubTranscriptDir() {
-  return path.join(getHubDataDir(), 'transcripts');
+  return require('./work-file-root').directory('transcripts', path.join(getHubDataDir(), 'transcripts'));
+}
+
+// 「昨日之我」会话搜索索引。首建标记（session-search-first-build）跟索引放在同一个 cache 目录，
+// 换到新根目录后第一次重建仍按「等电脑空闲再建」处理。
+function getHubSearchCacheDir() {
+  return require('./work-file-root').directory('cache', path.join(getHubDataDir(), 'cache'));
+}
+
+function getHubImageDir() {
+  return require('./work-file-root').directory('images', path.join(getHubDataDir(), 'images'));
 }
 
 function getMeetingWorkspaceDir(meetingId) {
@@ -33,6 +47,8 @@ function getMeetingWorkspaceDir(meetingId) {
 module.exports = {
   getHubDataDir,
   getHubTranscriptDir,
+  getHubSearchCacheDir,
+  getHubImageDir,
   isIsolatedHub,
   getMeetingWorkspaceDir,
 };

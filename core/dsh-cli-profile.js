@@ -320,7 +320,8 @@ function pairedModules(runtime, env = process.env) {
   const pairKey = hash(JSON.stringify([linkKey(coreRoot), version(path.join(coreRoot, 'node_modules', '@deepseek-ai', 'dsh', 'package.json')),
     linkKey(tuiRoot), tuiPackage, version(path.join(tuiRoot, 'node_modules', ...tuiPackage.split('/'), 'package.json'))]), 12);
   const plan = pairedPlan(coreRoot, tuiRoot);
-  const parent = path.join(require('./cli-tools/registry').toolsRoot(env), 'dsh');
+  // 只放目录链接、几乎不占空间：固定留在数据目录，不跟工作文件根目录走（移动盘 exFAT、网络盘建不了 junction，审查 P2）。
+  const parent = path.join(require('./cli-tools/registry').defaultToolsRoot(env), 'dsh');
   const base = path.join(parent, `paired-${pairKey}`);
   const modules = path.join(base, 'node_modules');
   if (!pairedValid(modules, plan)) {

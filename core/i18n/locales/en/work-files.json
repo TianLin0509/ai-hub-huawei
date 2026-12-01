@@ -1,7 +1,7 @@
 {
   "Hub 工作文件根目录": "Hub work files root",
-  "（留空 = 保持原位置）": "(empty = keep current locations)",
-  "保存后重启 Hub，对新建工作目录生效；已有内容留在原处，可手动移动。单独指定的会话和会议室目录仍按原设置。": "Save and restart Hub to use this location for new work folders. Existing content stays where it is and can be moved manually. Explicit session and meeting room paths keep their own settings.",
+  "（可选 D 盘，给 C 盘减负；留空 = 保持原位置）": "(you can pick drive D: to save space on C:; empty = keep current locations)",
+  "保存后重启 Hub 生效：新建的工作目录、会话搜索索引、聊天记录、新粘贴的图片和之后一键安装的命令行工具都放到这里；已有内容留在原处，可手动移动，已装的命令行工具照常可用。这个盘不在时自动回到原位置。各 AI 工具的账号目录不随之移动。单独指定的会话和会议室目录仍按原设置。": "Save and restart Hub to apply: new work folders, the session search index, chat records, newly pasted images and command-line tools installed from now on are stored here. Existing content stays where it is and can be moved manually; tools already installed keep working. If this drive is unavailable, Hub falls back to the original locations. Each AI tool's account folders do not move. Explicit session and meeting room paths keep their own settings.",
   "原目录": "Original folder",
   "打开原目录": "Open original folder",
   "已保存，重启 Hub 后使用新位置。": "Saved. Restart Hub to use the new location.",

@@ -162,17 +162,32 @@ class SessionSearchService {
     this._idleTimer.unref?.();
   }
 
+  // 索引放在工作文件根目录（如 D 盘）时，盘可能在运行中被拔掉：写索引前先确认目录还能建（审查 P1）。
+  // 不能就不起子进程、不往常驻子进程发写请求，后台同步也不再每 10 秒重试；插回后下一次搜索或新事件自动恢复。
+  _indexDirError() {
+    const indexDir = this._childData.databasePath ? path.dirname(this._childData.databasePath) : null;
+    if (!indexDir) return null;
+    try { fs.mkdirSync(indexDir, { recursive: true }); return null; }
+    catch (error) {
+      return Object.assign(new Error(`历史索引所在目录暂时不可用（${indexDir}，${error.code || error.message}），所在磁盘插回后会自动恢复`),
+        { code: 'INDEX_DIR_UNAVAILABLE' });
+    }
+  }
+
   _ensureChild() {
     if (this._closed) throw new Error('Session search service is closed');
     if (this._child) return this._child;
     if (this._closingChild) throw new Error('历史索引进程尚未确认退出，请稍后重试');
+    const unavailable = this._indexDirError();
+    if (unavailable) throw unavailable;
     this._childBusy = false;
     this._setStatus({ ...this._status, phase: 'discovering', refreshing: true, lastError: null });
     this._stderrTail = [];
     const child = this._fork(this._childPath, [], {
       // Do not set cwd to __dirname: in packaged builds it points inside
       // app.asar, which is not a real Windows working directory.
-      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', NODE_NO_WARNINGS: '1' },
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', NODE_NO_WARNINGS: '1',
+        [require('./work-file-root').STATE_ENV]: require('./work-file-root').stateForChild() },
       execArgv: [`--max-old-space-size=${this._childMemoryLimitMb}`],
       windowsHide: true,
       serialization: 'advanced',
@@ -272,6 +287,10 @@ class SessionSearchService {
 
   _request(type, payload = {}) {
     if (this._idleStopping) return this._idleStopping.then(() => this._request(type, payload));
+    if (type === 'refresh' || type === 'compact') {
+      const unavailable = this._indexDirError();
+      if (unavailable) return Promise.reject(unavailable);
+    }
     this._lastRequestAt = Date.now();
     if (this._requestHook) { try { this._requestHook(); } catch { /* 不影响请求 */ } }
     clearTimeout(this._idleTimer);
@@ -346,6 +365,7 @@ class SessionSearchService {
     try {
       if(typeof queued==='function') snapshot=queued();
       const status=await this.refresh(snapshot,{immediate:true});
+      this._indexDirWarned=false;
       retry=status?.phase==='waiting_writer';
       if (!retry && status?.ready && !status?.lastError && !status?.staleSources && signature) {
         this._syncedSourceSignature = signature;
@@ -359,9 +379,12 @@ class SessionSearchService {
         }
       }
     } catch(error) {
-      retry=true;
+      // 索引目录所在盘不在：不回填队列、不刷日志（只记一次），等新事件或用户搜索时再试。
+      const dirGone=error&&error.code==='INDEX_DIR_UNAVAILABLE';
+      retry=!dirGone;
       this._setStatus({...this._status,phase:this._status.ready?'ready_with_errors':'error',refreshing:false,lastError:error.message});
-      console.warn('[session-search] background sync failed:',error.message);
+      if(!dirGone||!this._indexDirWarned) console.warn('[session-search] background sync failed:',error.message);
+      this._indexDirWarned=dirGone;
     } finally {
       this._maintenanceBusy=false;
       if(retry && !this._queuedSnapshot) this._queuedSnapshot=queued;
