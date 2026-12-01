@@ -1,13 +1,10 @@
 'use strict';
-// 社区·我的团队（2026-11-28，按确认过的「社区桌宠 demo v0.2」实现）：黄区局域网里，成员按 IP 互相组队。
 //
-// 怎么通信：每人在自己「共享给同事」的文件夹下放一个信箱目录（lan-share.js），只往自己的信箱里写；
-// 别人的 Hub 每隔几秒去读你的信箱，读到写给自己的信件就处理。谁也不往别人电脑里写东西，也不开监听端口。
-//   <信箱>/crews/<团队>/<成员>/card.bin   名片：昵称、桌宠、状态、在忙什么、我知道的成员名单（加密）
-//   <信箱>/crews/<团队>/<成员>/feed.bin   最近的信件：广播、提问、回答、分享（加密）
-//   <信箱>/crews/<团队>/<成员>/blobs/<分享>/<n>.bin   分享出来的文件（逐个加密）
-//   <信箱>/invites/<邀请号>.bin           邀请包（用邀请码派生的钥匙加密，内含团队钥匙）
-// 团队内容全部用团队钥匙加密（seal.js），共享文件夹里别的同事看得到文件，看不到内容。
+// 怎么通信：每人在自己私有数据目录（mailbox/）下保存自己的加密信箱，通过本机高位 HTTP 端口（默认 18768）对外提供只读拉取与轻量通知（lan-http.js）；
+// 旧版 SMB 共享模式仅在显式注入 shareTools 时启用（兼容历史测试与隔离替身）。
+//   crews/<团队>/<成员>/card.bin   名片：昵称、桌宠、状态、在忙什么、我知道的成员名单（加密）
+//   crews/<团队>/<成员>/feed.bin   最近的信件：广播、提问、回答、分享（加密）
+//   crews/<团队>/<成员>/blobs/<分享>/<n>.bin   分享出来的文件（逐个加密，流式传输）
 //
 // 来信规则（程序判，不由模型判）：查口径 / 问进度 → 有「可外答资料」时由模型按资料作答并寄出，没有就起草等本人确认；
 // 请评审 / 委托跑活 → 起草等本人确认；问人的评价 → 直接拒绝、不调模型。每个成员每天自动作答有上限，超了转起草。
@@ -19,6 +16,8 @@ const os = require('node:os');
 const crypto = require('node:crypto');
 const seal = require('./seal');
 const lanShare = require('./lan-share');
+const lanHttp = require('./lan-http');
+const intranet = require('../intranet-address');
 
 const POLL_MS = 8000;
 const CARD_MS = 30000;
@@ -137,24 +136,32 @@ async function walkDir(root, { maxFiles = SHARE_MAX_FILES, maxBytes = SHARE_MAX_
 
 function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({}), runModel = null, notify = () => {},
   emit = () => {}, now = Date.now, timers = { setInterval, clearInterval, setTimeout, clearTimeout },
-  shareTools = lanShare, probeSmb = null, ipCandidates = myIpCandidates, logger = console,
+  shareTools = undefined, probeSmb = null, ipCandidates = myIpCandidates, logger = console,
   // 蒸馏自己（2026-11-28）：selfStyle() 返回本人画像的社区口吻（本人没打开「应用到社区」时为 null）；selfGuard(text) 是发出前的出口拦截。
-  selfStyle = () => null, selfGuard = null } = {}) {
+  selfStyle = () => null, selfGuard = null,
+  transport = undefined, httpHost = '0.0.0.0', httpPort = lanHttp.DEFAULT_PORT,
+  legacyShareTools = lanShare, portFirewall = lanHttp.openPortFirewall } = {}) {
   const quietEmit = (type, data) => { if (type !== 'event') emit(type, data); };
   const quietNotify = () => {};
+  const useHttp = transport ? transport === 'http' : !shareTools;
+  const smb = shareTools || lanShare;
 
   const root = path.join(dataDir, 'community', 'crew');
   const stateFile = path.join(root, 'state.json');
+  const privateMailbox = path.join(root, 'mailbox');
   let state = null, pollTimer = null, cardTimer = null, polling = false, started = false;
   const logs = new Map();
   const unsavedMail = new Set();
-  const peerMeta = new Map(); // `${crew}:${member}` → { cardMtime, feedMtime, ok, at, err }
+  const peerMeta = new Map(); // `${crew}:${member}` → { card, feed, ok, at, err }
   const peerRequests = new Map();
   const publishQueues = new Map(), fetches = new Map(), seen = new Map();
+  const activeHttpReqs = new Set();
+  const helloPolls = new Map();
   let fetchQueue = Promise.resolve();
   let askQueue = Promise.resolve();
   let agentNow = null; // 接待 agent 正在处理哪封来信（写进名片，对方能看到「正在起草」）
   const transfers = new Map(); // 分享打包 / 取回进度
+  let httpStartPromise = null;
 
   function validId(id) {
     if (idOk(id)) return true;
@@ -186,8 +193,8 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
     const actual = Promise.resolve().then(async () => {
       requireEnabled();
       // 本地路径是隔离测试替身；显式注入探测器时仍执行，便于覆盖断网场景。
-      if (probeSmb || shareTools.peerBoxDir(ip, '').startsWith('\\\\')) {
-        if (!await (probeSmb || shareTools.probeSmb || lanShare.probeSmb)(ip)) throw new Error('SMB 445 端口不通，连不上对方');
+      if (probeSmb || smb.peerBoxDir(ip, '').startsWith('\\\\')) {
+        if (!await (probeSmb || smb.probeSmb || lanShare.probeSmb)(ip)) throw new Error('SMB 445 端口不通，连不上对方');
       }
       requireEnabled();
       return task();
@@ -271,12 +278,242 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
   const meId = () => load().me.id;
   const myIp = () => load().me.ipOverride || ipCandidates()[0] || '';
   const prof = () => { try { return profile() || {}; } catch { return {}; } };
-  const box = () => (load().share ? shareTools.boxDir(load().share) : '');
+  const box = () => (useHttp ? privateMailbox : (load().share ? smb.boxDir(load().share) : ''));
   const myDir = crewId => guarded(box(), path.join(box(), 'crews', checkId(crewId), checkId(meId())));
   const peerDir = (crewId, m) => {
-    const base = shareTools.peerBoxDir(m.ip, m.share);
+    const base = smb.peerBoxDir(m.ip, m.share);
     return guarded(base, path.join(base, 'crews', checkId(crewId), checkId(m.id)));
   };
+  const peerPort = m => (lanHttp.portOk(m && m.port) ? Number(m.port) : lanHttp.DEFAULT_PORT);
+  const peerKey = (crewId, ip, port) => (useHttp ? `${crewId || ''}:${ip}:${port}` : ip);
+  const LEFT_TOKEN_TTL_MS = 30 * 86400000;
+  function pruneLeftTokens(s) {
+    if (!s || !s.leftTokens || typeof s.leftTokens !== 'object') return;
+    const cut = now() - LEFT_TOKEN_TTL_MS;
+    const kept = Object.entries(s.leftTokens)
+      .map(([k, v]) => [k, typeof v === 'string' && v ? { token: v, at: now() } : v])
+      .filter(([, v]) => v && typeof v === 'object' && v.token && (!v.at || v.at >= cut))
+      .slice(-200);
+    s.leftTokens = Object.fromEntries(kept);
+  }
+  function leftTokenOf(crewId) {
+    const raw = load().leftTokens && load().leftTokens[crewId];
+    if (!raw) return '';
+    if (typeof raw === 'string') return raw;
+    if (typeof raw === 'object' && raw.token && (!raw.at || now() - Number(raw.at) < LEFT_TOKEN_TTL_MS)) return raw.token;
+    return '';
+  }
+  const httpServer = useHttp ? lanHttp.createCrewHttpServer({
+    mailboxRoot: privateMailbox,
+    isEnabled,
+    host: httpHost,
+    port: httpPort,
+    preferredPort: () => (load().me && load().me.lastPort) || 0,
+    now,
+    logger,
+    authLookup: crewId => {
+      const c = crewOf(crewId);
+      if (c) return { token: seal.crewAuthToken(c.key), dir: myDir(crewId) };
+      const leftTok = leftTokenOf(crewId);
+      if (leftTok) return { token: leftTok, dir: myDir(crewId) };
+      return null;
+    },
+    inviteLookup: inviteId => {
+      for (const c of load().crews) {
+        const hit = (c.invites || []).find(v => v && v.inviteId === inviteId && v.authToken && liveInvite(v));
+        if (hit) return { token: hit.authToken, file: path.join(privateMailbox, 'invites', inviteId + '.bin') };
+      }
+      return null;
+    },
+    onHello: req => handleHello(req),
+  }) : null;
+  const myPort = () => (httpServer ? (httpServer.status().port || (lanHttp.portOk(httpPort) ? Number(httpPort) : 0)) : 0);
+  async function ensureHttpListening() {
+    if (!httpServer) return { listening: false, port: 0, ephemeral: false, error: '' };
+    if (!isEnabled()) throw new Error('已开启纯离线模式');
+    if (httpServer.status().listening) return httpServer.status();
+    const runStart = () => {
+      const p = httpServer.start().finally(() => { if (httpStartPromise === p) httpStartPromise = null; });
+      httpStartPromise = p;
+      return p;
+    };
+    let st = await (httpStartPromise || runStart());
+    // 若刚才等的是切离线前被作废的旧启动过程，且此刻已重新允许联网，再重拉一次。
+    if (!st.listening && isEnabled()) {
+      if (httpStartPromise) httpStartPromise = null;
+      st = await runStart();
+    }
+    if (!isEnabled()) {
+      await httpServer.stop();
+      throw new Error('已开启纯离线模式');
+    }
+    if (!st.listening) throw new Error('团队端口启动失败：' + (st.error || '端口不可用'));
+    if (!st.ephemeral && st.port && load().me.lastPort !== st.port) {
+      load().me.lastPort = st.port;
+      save();
+    }
+    return st;
+  }
+  async function migrateLocalBlobs() {
+    if (!useHttp || !isEnabled()) return;
+    const s = load();
+    if (!s.share || !s.share.path) return;
+    const oldBox = smb.boxDir(s.share);
+    for (const crew of s.crews) {
+      if (!enabled() || !validId(crew.id)) break;
+      for (const item of log(crew.id).items) {
+        if (item.type !== 'share' || item.from !== meId() || item.revoked || !item.share || !validId(item.share.id)) continue;
+        if (item.share.exp && item.share.exp < now()) continue;
+        const srcDir = path.join(oldBox, 'crews', crew.id, meId(), 'blobs', item.share.id);
+        const dstDir = path.join(myDir(crew.id), 'blobs', item.share.id);
+        if (!insideRoot(oldBox, srcDir) || !insideRoot(privateMailbox, dstDir)) continue;
+        if (fs.existsSync(dstDir) || !fs.existsSync(srcDir)) continue;
+        try {
+          const files = (await fsp.readdir(srcDir)).filter(n => /^\d{1,4}\.bin$/.test(n));
+          if (!files.length) continue;
+          await fsp.mkdir(dstDir, { recursive: true });
+          for (const f of files) {
+            if (!enabled()) break;
+            await fsp.copyFile(path.join(srcDir, f), path.join(dstDir, f));
+          }
+        } catch { /* 旧目录不可读或已清理，不影响主流程 */ }
+      }
+    }
+  }
+  function announceAllCrews() {
+    if (!useHttp || !isEnabled()) return;
+    for (const c of load().crews) pokePeers(c);
+  }
+  async function bootHttp() {
+    const st = await ensureHttpListening();
+    if (!enabled()) return st;
+    await migrateLocalBlobs().catch(() => {});
+    await publishAll();
+    if (enabled()) announceAllCrews();
+    emit('update', {});
+    return st;
+  }
+  async function httpGuarded(crewId, ip, port, task, { bypassBackoff = false } = {}) {
+    const k = peerKey(crewId, ip, port);
+    const meta = peerRequests.get(k) || { failures: 0, nextAt: 0, pending: false };
+    peerRequests.set(k, meta);
+    if (!bypassBackoff && (meta.pending || now() < meta.nextAt)) {
+      throw Object.assign(new Error('对端请求在途或退避中'), { code: 'CREW_BUSY' });
+    }
+    meta.pending = true;
+    try {
+      requireEnabled();
+      const res = await task();
+      peerSucceeded(k);
+      return res;
+    } catch (e) {
+      if (e && e.code === 'ENOENT') peerSucceeded(k);
+      else if (!(e && e.code === 'ABORT_ERR')) {
+        meta.failures++;
+        meta.nextAt = now() + Math.min(8000 * 2 ** Math.min(meta.failures, 6), 300000);
+      }
+      throw e;
+    } finally {
+      meta.pending = false;
+    }
+  }
+  async function httpReadIfChanged(crewId, ip, port, reqPath, token, previous) {
+    return httpGuarded(crewId, ip, port, async () => {
+      const r = await lanHttp.httpRequest({ ip, port, reqPath, method: 'GET', token, etag: previous || '', timeoutMs: PEER_TIMEOUT_MS * 2, activeSet: activeHttpReqs });
+      if (r.status === 304) return null;
+      if (r.status === 404) throw Object.assign(new Error('对方还没开启该团队'), { code: 'ENOENT' });
+      if (r.status === 403 || r.status === 401) throw Object.assign(new Error('对端拒绝访问（口令不匹配）'), { code: 'EACCES' });
+      if (r.status !== 200) throw Object.assign(new Error(`对端返回 HTTP ${r.status}`), { code: 'CREW_HTTP_' + r.status });
+      return { mt: r.etag || String(now()), buf: r.buf };
+    });
+  }
+  function pokePeers(crew, targetId = '*', extraPayload = {}) {
+    if (!useHttp || !isEnabled() || !crew) return;
+    const port = myPort();
+    const ip = myIp();
+    if (!ipOk(ip) || !lanHttp.portOk(port)) return;
+    const p = prof();
+    const body = seal.sealJson(crew.key, {
+      v: 1, id: meId(), ip, port, nick: clip(p.nick || '我', 24), pet: clip(p.pet || '01-cat', 40),
+      joinedAt: Number(crew.createdAt) || 0, at: now(), ...extraPayload,
+    });
+    const token = seal.crewAuthToken(crew.key);
+    const targets = targetId === '*' ? crew.members : crew.members.filter(m => m.id === targetId);
+    for (const m of targets) {
+      if (!m || !validId(m.id) || m.id === meId() || !ipOk(m.ip)) continue;
+      lanHttp.httpRequest({
+        ip: m.ip, port: peerPort(m), reqPath: `/crew/v1/crews/${crew.id}/hello`,
+        method: 'POST', token, body, timeoutMs: 2500, activeSet: activeHttpReqs,
+      }).catch(() => { /* 通知尽力而为，常规轮询兜底 */ });
+    }
+  }
+  async function handleHello({ crewId, buf, remoteIp }) {
+    const crew = crewOf(crewId);
+    if (!crew || !enabled()) return { ok: false, error: 'no-crew' };
+    let h;
+    try { h = seal.openJson(crew.key, buf); } catch { return { ok: false, error: 'bad-seal' }; }
+    if (!h || !validId(h.id) || h.id === meId() || !lanHttp.portOk(h.port)) return { ok: false, error: 'bad-hello' };
+    const srcIp = intranet.acceptableIPv4(remoteIp) ? remoteIp : '';
+    if (!srcIp) return { ok: false, error: 'bad-ip' };
+    const claimedIp = intranet.acceptableIPv4(h.ip) ? h.ip : '';
+    const port = Number(h.port);
+    if (crew.left && crew.left[h.id] >= (Number(h.joinedAt) || 0)) return { ok: true };
+    peerSucceeded(peerKey(crew.id, srcIp, port));
+    const existing = crew.members.find(m => m.id === h.id);
+    if (existing) {
+      if (existing.ip !== srcIp || peerPort(existing) !== port) {
+        existing.candidateIp = srcIp;
+        existing.candidatePort = port;
+      }
+      if (h.left) {
+        const meta = peerMeta.get(crew.id + ':' + existing.id);
+        if (meta) delete meta.card;
+      }
+      peerSucceeded(peerKey(crew.id, existing.ip, peerPort(existing)));
+      const hk = crew.id + ':' + existing.id;
+      if (!helloPolls.has(hk)) {
+        const p = Promise.resolve().then(async () => {
+          if (!enabled() || crewOf(crew.id) !== crew) return;
+          const changed = await pollMember(crew, existing).catch(() => false);
+          if (changed || unsavedMail.has(crew.id)) {
+            if (unsavedMail.has(crew.id)) saveLog(crew.id);
+            save();
+            await publishCard(crew).catch(() => {});
+            emit('update', { crewId: crew.id });
+          }
+        }).finally(() => helloPolls.delete(hk));
+        helloPolls.set(hk, p);
+      }
+      return { ok: true };
+    }
+    if (h.left) return { ok: true };
+    const hk = crew.id + ':new:' + h.id;
+    if (!helloPolls.has(hk)) {
+      const p = Promise.resolve().then(async () => {
+        if (!enabled() || crewOf(crew.id) !== crew) return;
+        const probe = { id: h.id, nick: clip(h.nick, 24) || '新成员', pet: clip(h.pet, 40), ip: srcIp, port, share: '', joinedAt: Number(h.joinedAt) || now() };
+        // 先只验证名片与退出状态，确认允许入队后再拉取信件（feed），避免未入队前触发来信或模型处理。
+        const cardOk = await pollMember(crew, probe, false, { cardOnly: true }).catch(() => false);
+        if (!cardOk || !peerMeta.get(crew.id + ':' + h.id)?.ok) return;
+        if (crew.left && crew.left[h.id] >= (Number(probe.joinedAt) || 0)) return;
+        if (crew.members.some(m => m.id === h.id)) return;
+        if (crew.left) delete crew.left[h.id];
+        if (claimedIp && claimedIp !== srcIp) probe.candidateIp = claimedIp;
+        crew.members.push(probe);
+        const liveInv = (crew.invites || []).slice().reverse().find(v => liveInvite(v));
+        if (liveInv) liveInv.joined = [...new Set([...(Array.isArray(liveInv.joined) ? liveInv.joined : []), h.id])];
+        await pollMember(crew, probe, false).catch(() => false);
+        if (unsavedMail.has(crew.id)) saveLog(crew.id);
+        save();
+        await publishCard(crew).catch(() => {});
+        // 通知其他在线老成员拉取更新后的名单，无需等下一轮定时轮询。
+        for (const m of crew.members) if (m.id !== h.id) pokePeers(crew, m.id);
+        emit('update', { crewId: crew.id });
+      }).finally(() => helloPolls.delete(hk));
+      helloPolls.set(hk, p);
+    }
+    return { ok: true };
+  }
 
   async function writeAtomic(file, buf, base = box()) {
     requireEnabled();
@@ -327,35 +564,70 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
     return { id: s.id, name: safeName(s.name), size: s.size, count: files.length, use: clip(s.use, 400), exp: Number(s.exp) || 0, files };
   }
 
-  // ---------- 共享文件夹 ----------
+  // ---------- 共享文件夹（旧版 SMB 模式；HTTP 模式只做旧版 AIHubCommunity 共享只读检测与一键移除） ----------
   async function detectShare({ preferred } = {}) {
+    if (useHttp) {
+      const st = await ensureHttpListening();
+      return { ok: true, transport: 'http', port: st.port };
+    }
     const s = load();
     let shares = [];
-    try { shares = await shareTools.listShares(); } catch (e) { return { ok: false, error: '查不到本机共享：' + e.message }; }
-    const pick = shareTools.pickShare(shares, preferred || (s.share && s.share.name));
+    try { shares = await smb.listShares(); } catch (e) { return { ok: false, error: '查不到本机共享：' + e.message }; }
+    const pick = smb.pickShare(shares, preferred || (s.share && s.share.name));
     if (!pick) return { ok: false, needCreate: true, shares: shares.map(x => x.name), error: shares.length ? '本机的共享都写不进去' : '本机还没有共享给同事的文件夹' };
     s.share = { name: pick.name, path: pick.path }; save();
     await publishAll().catch(() => {});
     return { ok: true, share: s.share, shares: shares.map(x => x.name) };
   }
   async function createShare() {
-    const made = await shareTools.createShare();
+    if (useHttp) {
+      const st = await ensureHttpListening();
+      return { ok: true, transport: 'http', port: st.port };
+    }
+    const made = await smb.createShare();
     return detectShare({ preferred: made.name });
   }
   // 团队信箱所在共享现在给了谁（R66-5）：只读查一次、缓存 10 分钟，查到后通知界面重画；查不到就不显示，不影响收发。
   let scopeCache = null, scopeLoading = false;
   function shareScopeNow() {
+    if (useHttp) return null;
     const share = load().share;
-    if (!share || !shareTools.shareAccess) return null;
+    if (!share || !smb.shareAccess) return null;
     const fresh = scopeCache && scopeCache.name === share.name && now() - scopeCache.at < 10 * 60000;
     if (!fresh && !scopeLoading) {
       scopeLoading = true;
-      Promise.resolve().then(() => shareTools.shareAccess(share.name))
-        .then(entries => { scopeCache = { name: share.name, at: now(), scope: shareTools.shareScope(entries) }; emit('update', {}); })
+      Promise.resolve().then(() => smb.shareAccess(share.name))
+        .then(entries => { scopeCache = { name: share.name, at: now(), scope: smb.shareScope(entries) }; emit('update', {}); })
         .catch(e => { scopeCache = { name: share.name, at: now(), scope: null }; logger.warn?.('[crew] 查共享权限失败：', e.message); })
         .finally(() => { scopeLoading = false; });
     }
     return scopeCache && scopeCache.name === share.name ? scopeCache.scope : null;
+  }
+  // HTTP 模式下只读检查本机是否还遗留旧版建的 AIHubCommunity Windows 共享（缓存 10 分钟），方便用户一键移除。
+  let legacyCache = null, legacyLoading = false;
+  function legacyShareNow() {
+    if (!useHttp || !legacyShareTools || !legacyShareTools.detectLegacyShare) return null;
+    const fresh = legacyCache && now() - legacyCache.at < 10 * 60000;
+    if (!fresh && !legacyLoading) {
+      legacyLoading = true;
+      Promise.resolve().then(() => legacyShareTools.detectLegacyShare())
+        .then(info => { legacyCache = { at: now(), info: info && info.exists ? info : { exists: false } }; emit('update', {}); })
+        .catch(() => { legacyCache = { at: now(), info: { exists: false } }; })
+        .finally(() => { legacyLoading = false; });
+    }
+    return legacyCache ? legacyCache.info : null;
+  }
+  let removeLegacyRun = null;
+  function removeLegacyShare() {
+    if (!legacyShareTools || !legacyShareTools.removeLegacyShare) return Promise.resolve({ ok: false, error: '这个版本不支持' });
+    if (!removeLegacyRun) {
+      removeLegacyRun = Promise.resolve().then(() => legacyShareTools.removeLegacyShare()).then(r => {
+        legacyCache = { at: now(), info: { exists: false } };
+        emit('update', {});
+        return r;
+      }).finally(() => { removeLegacyRun = null; });
+    }
+    return removeLegacyRun;
   }
 
   // ---------- 发布：名片与信件 ----------
@@ -363,13 +635,15 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
     const s = load(), p = prof();
     return {
       v: 1, id: s.me.id, nick: clip(p.nick || '我', 24), pet: clip(p.pet || '01-cat', 40), petName: clip(p.petName || '', 24),
-      ip: myIp(), share: s.share ? s.share.name : '', status: STATUS.includes(s.me.status) ? s.me.status : 'on',
+      ip: myIp(), ...(useHttp ? { port: myPort() } : {}), share: useHttp ? '' : (s.share ? s.share.name : ''),
+      status: STATUS.includes(s.me.status) ? s.me.status : 'on',
       doing: clip(s.me.doing, 80), sig: clip(s.me.sig, 80), at: now(), crewName: clip(crew.name, 40), joinedAt: Number(crew.createdAt) || 0,
       // 谁退出了、何时：读不到退出者本人名片的成员（他退出后关机了）也能从别人这里知道。
       rx: receipts(crew), agent: agentNow && agentNow.crew === crew.id ? { state: 'drafting', for: agentNow.for, ask: agentNow.ask, at: agentNow.at } : { state: 'idle' },
       ver: APP_VERSION,
       gone: Object.fromEntries(Object.entries(crew.left || {}).filter(([id]) => idOk(id)).slice(-200)),
-      roster: crew.members.filter(m => validId(m.id) && ipOk(m.ip) && shareOk(m.share)).map(m => ({ id: m.id, nick: clip(m.nick, 24), ip: m.ip, share: m.share, joinedAt: Number(m.joinedAt) || 0 })),
+      roster: crew.members.filter(m => validId(m.id) && ipOk(m.ip) && (useHttp ? lanHttp.portOk(peerPort(m)) : shareOk(m.share)))
+        .map(m => ({ id: m.id, nick: clip(m.nick, 24), ip: m.ip, ...(useHttp ? { port: peerPort(m) } : {}), share: useHttp ? '' : m.share, joinedAt: Number(m.joinedAt) || 0 })),
     };
   }
   // 回执：对每位成员，记我收到他最新一封信的时间，以及他问我的问题各处理到哪一步（只往自己名片里写，对方来读）。
@@ -434,20 +708,24 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
     unsavedMail.add(crewId);
     return true;
   }
-  async function pollMember(crew, m, allowFallback = true) {
+  async function pollMember(crew, m, allowFallback = true, { cardOnly = false } = {}) {
     if (!validId(crew.id) || !validId(m.id) || !enabled()) return false;
     const key = crew.id + ':' + m.id;
     const meta = peerMeta.get(key) || {};
     peerMeta.set(key, meta);
     let changed = false, connected = false;
+    const mp = peerPort(m);
+    const authToken = useHttp ? seal.crewAuthToken(crew.key) : '';
     try {
-      const dir = peerDir(crew.id, m);
-      const card = await readIfChanged(m.ip, path.join(dir, 'card.bin'), meta.card);
+      const dir = useHttp ? '' : peerDir(crew.id, m);
+      const card = useHttp
+        ? await httpReadIfChanged(crew.id, m.ip, mp, `/crew/v1/crews/${crew.id}/card`, authToken, meta.card)
+        : await readIfChanged(m.ip, path.join(dir, 'card.bin'), meta.card);
       connected = true;
       if (card) {
         const c = seal.openJson(crew.key, card.buf);
         if (!c || c.id !== m.id) throw new Error('对方名片身份不匹配');
-        if (c.left) { markLeft(crew, m.id, Number(c.joinedAt) || Number(m.joinedAt) || 1); peerSucceeded(m.ip); return true; }
+        if (c.left) { markLeft(crew, m.id, Number(c.joinedAt) || Number(m.joinedAt) || 1); peerSucceeded(peerKey(crew.id, m.ip, mp)); return true; }
         if (c && validId(c.id) && c.id === m.id) {
           // 在线按本机收到新名片的时间算，不用对方电脑的时钟；名片里的时间戳没变（重启后重读旧名片）不算新到。
           // 这次连续在线从何时起：对方刚开机或刚恢复，给他一轮时间读我的信箱，再判「读不到我」（审查 1130）。
@@ -465,14 +743,24 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
             doing: clip(c.doing, 80), sig: clip(c.sig, 80), cardAt: Number(c.at) || 0 });
           // 刚读通的地址优先；名片只提供以后断连时可探测的候选地址。
           if (ipOk(c.ip) && c.ip !== m.ip) m.candidateIp = c.ip;
-          if (shareOk(c.share)) m.share = c.share;
+          if (useHttp && lanHttp.portOk(c.port)) {
+            if (Number(c.port) !== mp) m.candidatePort = Number(c.port);
+            else m.port = Number(c.port);
+          }
+          if (!useHttp && shareOk(c.share)) m.share = c.share;
           for (const r of Array.isArray(c.roster) ? c.roster : []) {
-            if (!r || !validId(r.id) || r.id === meId() || !ipOk(r.ip) || !shareOk(r.share)) continue;
+            if (!r || !validId(r.id) || r.id === meId() || !ipOk(r.ip)) continue;
+            if (!useHttp && !shareOk(r.share)) continue;
+            const rp = lanHttp.portOk(r.port) ? Number(r.port) : lanHttp.DEFAULT_PORT;
             if (crew.left && crew.left[r.id] >= (Number(r.joinedAt) || 0)) continue; // 退出后别人名单里的旧记录不再拉回来
             const known = crew.members.find(x => x.id === r.id);
-            if (known) { if (r.ip !== known.ip) known.candidateIp = r.ip; continue; }
+            if (known) {
+              if (r.ip !== known.ip) known.candidateIp = r.ip;
+              if (useHttp && rp !== peerPort(known)) known.candidatePort = rp;
+              continue;
+            }
             if (crew.left) delete crew.left[r.id];
-            crew.members.push({ id: r.id, nick: clip(r.nick, 24), ip: r.ip, share: r.share, pet: '', joinedAt: Number(r.joinedAt) || 0 });
+            crew.members.push({ id: r.id, nick: clip(r.nick, 24), ip: r.ip, ...(useHttp ? { port: rp, share: '' } : { share: r.share }), pet: '', joinedAt: Number(r.joinedAt) || 0 });
           }
           for (const [id, at] of Object.entries(c.gone && typeof c.gone === 'object' ? c.gone : {})) {
             const t = Number(at) || 0, x = idOk(id) && id !== meId() && crew.members.find(y => y.id === id);
@@ -486,29 +774,38 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
           changed = true;
         }
       }
-      const feed = await readIfChanged(m.ip, path.join(dir, 'feed.bin'), meta.feed);
-      if (feed) {
-        const f = seal.openJson(crew.key, feed.buf);
-        for (const it of (f && Array.isArray(f.items) ? f.items : [])) await receive(crew, m, it);
-        meta.feed = feed.mt;
-        changed = true;
+      if (!cardOnly) {
+        const feed = useHttp
+          ? await httpReadIfChanged(crew.id, m.ip, mp, `/crew/v1/crews/${crew.id}/feed`, authToken, meta.feed)
+          : await readIfChanged(m.ip, path.join(dir, 'feed.bin'), meta.feed);
+        if (feed) {
+          const f = seal.openJson(crew.key, feed.buf);
+          for (const it of (f && Array.isArray(f.items) ? f.items : [])) await receive(crew, m, it);
+          meta.feed = feed.mt;
+          changed = true;
+        }
       }
       meta.ok = true; meta.at = now(); meta.err = '';
-      peerSucceeded(m.ip);
+      peerSucceeded(peerKey(crew.id, m.ip, mp));
       m.lastSeenAt = now();
     } catch (e) {
       if (e && e.code === 'CREW_BUSY') return false; // 只是排不上队，保留上次的在线状态
       meta.ok = false;
-      if (/^(EACCES|EPERM)$/.test(e.code)) meta.err = '共享拒绝读取，请对方检查共享和文件夹的读取权限';
-      else if (/ENOENT/.test(e.code || e.message)) meta.err = '对方还没开启团队信箱';
-      else if (/超时|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|UNKNOWN|EBUSY|BAD_NETPATH|ENOTFOUND/i.test(String(e.code) + e.message)) meta.err = '连不上（对方可能关机或不在内网）';
+      if (/^(EACCES|EPERM)$/.test(e.code)) meta.err = useHttp ? '对端拒绝访问（团队口令不匹配）' : '共享拒绝读取，请对方检查共享和文件夹的读取权限';
+      else if (/ENOENT/.test(e.code || e.message)) meta.err = useHttp ? '对方尚未加入该团队或已离开' : '对方还没开启团队信箱';
+      else if (useHttp && /ECONNREFUSED/.test(String(e.code) + e.message)) meta.err = '连不上对方端口（对方未开 AI HUB、端口变了或仍在旧版）';
+      else if (/超时|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|UNKNOWN|EBUSY|BAD_NETPATH|ENOTFOUND|ECONNRESET/i.test(String(e.code) + e.message)) meta.err = useHttp ? '连不上（对方可能关机、不在同一内网或防火墙挡住了端口）' : '连不上（对方可能关机或不在内网）';
       else meta.err = '读不了：' + e.message;
-      if (!connected && allowFallback && !m.manualIp && !m.ipOverride && ipOk(m.candidateIp) && m.candidateIp !== m.ip) {
-        const candidate = { ...m, ip: m.candidateIp };
+      const candIp = ipOk(m.candidateIp) ? m.candidateIp : m.ip;
+      const candPort = useHttp && lanHttp.portOk(m.candidatePort) ? Number(m.candidatePort) : mp;
+      const hasCand = candIp !== m.ip || (useHttp && candPort !== mp);
+      const allowCand = (!m.manualIp && !m.ipOverride) || (useHttp && candIp === m.ip && candPort !== mp);
+      if (!connected && allowFallback && allowCand && hasCand) {
+        const candidate = { ...m, ip: candIp, ...(useHttp ? { port: candPort } : {}) };
         // 换地址后重新读名片和信件，确认是同一位成员，才保存新地址。
         delete meta.card; delete meta.feed;
         await pollMember(crew, candidate, false);
-        if (meta.ok) { Object.assign(m, candidate); changed = true; }
+        if (meta.ok) { Object.assign(m, candidate); delete m.candidateIp; delete m.candidatePort; changed = true; }
       }
     }
     return changed;
@@ -615,20 +912,41 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
     if (typeof selfGuard !== 'function') return false;
     try { const r = await selfGuard(text); return !!(r && r.ok); } catch { return false; }
   }
+  // 模型失败原因只落固定分类（不落报错原文、路径或密钥）：仅存本机日志给界面提示，不进发给队友的 feed。
+  // 优先认结构化 code / timedOut；「所选模型未能回答：…」后面带命令行 stderr，一律按 failed 算，避免被 stderr 内容误判成 policy/missing。
+  function modelErrorKind(e) {
+    if (e && e.code === 'CREW_POLICY') return 'policy';
+    if (e && e.timedOut) return 'timeout';
+    if (e && (e.code === 'CREW_MISSING' || e.code === 'ENOENT')) return 'missing';
+    const msg = String((e && e.message) || e || '').trim();
+    if (/^所选模型未能回答/.test(msg)) return 'failed';
+    if (/^公司版\s*AI\s*任务只使用\s*CodeAgent/.test(msg)) return 'policy';
+    if (/^(?:所选模型回答超时|超时)/.test(msg)) return 'timeout';
+    if (/^(?:所选后端当前不可用|所选模型来源不可用|当前\s*CodeAgent\s*不支持|团队来信只支持|所选后端不能关闭工具)/.test(msg)) return 'missing';
+    return 'failed';
+  }
   // 本人打开「应用到社区」时：带口吻作答 → 过闸；不合格就不带口吻再问一次（原来的通用回答）→ 也要过闸；还不合格就返回空，转本人确认。
   // 没打开时与原来完全一样（不检查、不加标识）。
-  async function styledAnswer(owner, nick, q, mat) {
+  async function styledAnswer(owner, nick, q, mat, item) {
     const style = styleNow();
-    if (!style) return askModel(answerPrompt(owner, nick, q, mat));
-    const text = await askModel(answerPrompt(owner, nick, q, mat, style));
+    if (!style) return askModel(answerPrompt(owner, nick, q, mat), item);
+    const text = await askModel(answerPrompt(owner, nick, q, mat, style), item);
     if (text && await passes(text)) return LABEL + text;
-    const plain = await askModel(answerPrompt(owner, nick, q, mat));
+    if (item && item.modelErr) return '';
+    const plain = await askModel(answerPrompt(owner, nick, q, mat), item);
     if (plain && await passes(plain)) return LABEL + plain;
     return '';
   }
-  async function askModel(prompt) {
+  async function askModel(prompt, item = null) {
     if (!enabled() || typeof runModel !== 'function') return '';
-    try { const text = await runModel(prompt); return enabled() ? clip(String(text || '').trim(), 2000) : ''; } catch (e) { logger.warn?.('[crew] 模型没回答：', e.message); return ''; }
+    if (item) delete item.modelErr;
+    try { const text = await runModel(prompt); return enabled() ? clip(String(text || '').trim(), 2000) : ''; }
+    catch (e) {
+      const kind = modelErrorKind(e);
+      if (item) item.modelErr = kind;
+      logger.warn?.('[crew] 模型没回答：', kind);
+      return '';
+    }
   }
   async function handleAsk(crew, from, item, ev = emit, nt = notify) {
     const s = load(), nick = from.nick || '同事', owner = prof().nick || '我';
@@ -649,9 +967,12 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
     if (rule === 'auto') {
       s.counts.byMember[from.id] = used + 1; save();
       item.status = 'answering';
-      const text = await styledAnswer(owner, nick, item.text, mat);
+      const text = await styledAnswer(owner, nick, item.text, mat, item);
       if (!enabled()) return;
       if (text) { await reply(crew, item, text, 'auto'); ev('event', { crewId: crew.id, kind: 'ask', from: from.id, text: item.text, status: 'auto' }); return; }
+      if (item.modelErr === 'policy' || item.modelErr === 'missing') {
+        if (s.counts.day === today(now())) { s.counts.byMember[from.id] = Math.max(0, (s.counts.byMember[from.id] || 0) - 1); save(); }
+      }
     }
     item.status = 'wait';
     item.draft = '';
@@ -660,16 +981,21 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
     nt({ id: 'crew-ask-' + item.id, title: `${nick}的 agent 来信，等你确认`, text: `${INTENT_LABEL[intent]}：${item.text.slice(0, 160)}` });
     if (rule === 'auto') return; // 自动回答失败就转人工，本次不重复调用模型。
     const style = styleNow();
-    const draft = await askModel(draftPrompt(owner, nick, intent, item.text, style));
-    if (enabled() && draft && item.status === 'wait') { item.draft = draft; if (style) item.draftStyled = true; else delete item.draftStyled; saveLog(crew.id); emit('update', { crewId: crew.id }); }
+    const draft = await askModel(draftPrompt(owner, nick, intent, item.text, style), item);
+    if (enabled() && item.status === 'wait') {
+      if (draft) { item.draft = draft; if (style) item.draftStyled = true; else delete item.draftStyled; delete item.modelErr; saveLog(crew.id); emit('update', { crewId: crew.id }); }
+      else if (item.modelErr) { saveLog(crew.id); emit('update', { crewId: crew.id }); }
+    }
   }
   async function reply(crew, askItem, text, status, { silent } = {}) {
     if (!enabled()) return;
     askItem.status = status === 'auto' ? 'auto' : status === 'rejected' ? 'rejected' : 'sent';
+    delete askItem.modelErr;
     askItem.reply = { text: clip(text, 4000), at: now() };
     addItem(crew.id, { id: rid(8), at: now(), from: meId(), to: askItem.from, type: 'answer', text: clip(text, 4000), ref: askItem.id, status });
     saveLog(crew.id);
     await publishFeed(crew).catch(() => {});
+    pokePeers(crew, askItem.from);
     if (!silent) emit('update', { crewId: crew.id });
   }
 
@@ -678,20 +1004,26 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
     if (polling || !isEnabled() || !box()) return;
     polling = true;
     try {
+      // 自愈：若允许联网但端口尚未监听（如曾短暂占用或快速开关），定时轮询自动重拉并通知队友。
+      if (useHttp && httpServer && !httpServer.status().listening) {
+        await bootHttp().catch(() => {});
+      }
       const s = load();
       for (const crew of s.crews) {
         if (!enabled() || !validId(crew.id)) break;
-        const sig = () => crew.members.map(m => m.id + '@' + m.ip + '\\' + m.share).join(',');
+        const sig = () => crew.members.map(m => m.id + '@' + m.ip + (useHttp ? ':' + peerPort(m) : '\\' + m.share)).join(',');
         const mailBefore = log(crew.id).items.length, lastBefore = log(crew.id).items.at(-1);
         const before = sig();
-        const peers = crew.members.filter(m => validId(m.id) && m.id !== meId() && ipOk(m.ip) && shareOk(m.share));
+        const peers = crew.members.filter(m => validId(m.id) && m.id !== meId() && ipOk(m.ip) && (useHttp ? lanHttp.portOk(peerPort(m)) : shareOk(m.share)));
         // 最多 4 路并发轮询（与全局 UNC 名额一致），人多时排队而不是被挤掉。
         const queue = peers.slice(), results = [];
         await Promise.all(Array.from({ length: Math.min(4, queue.length) }, async () => {
           while (queue.length && enabled()) results.push(await pollMember(crew, queue.shift()).catch(() => false));
         }));
-        await findPendingJoiners(crew).catch(() => {});
-        await discoverInbound(crew).catch(e => logger.warn?.('[crew] 入站发现失败：', e.message));
+        if (!useHttp) {
+          await findPendingJoiners(crew).catch(() => {});
+          await discoverInbound(crew).catch(e => logger.warn?.('[crew] 入站发现失败：', e.message));
+        }
         await sweepInvites(crew);
         const moved = sig() !== before;
         const gotMail = unsavedMail.has(crew.id) || log(crew.id).items.length !== mailBefore || log(crew.id).items.at(-1) !== lastBefore;
@@ -734,7 +1066,7 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
   // 读对方共享里本团队目录下的成员，名片解得开、身份对得上才加；返回新加的人数，读不到返回 -1。
   async function adoptFrom(crew, ip, sh, invite) {
     if (!shareOk(sh) || !ipOk(ip)) return -1;
-    const base = shareTools.peerBoxDir(ip, sh);
+    const base = smb.peerBoxDir(ip, sh);
     const dir = path.join(base, 'crews', checkId(crew.id));
     let names;
     try { names = await uncRequest(ip, () => fsp.readdir(dir)); } catch { return -1; }
@@ -770,20 +1102,20 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
   async function discoverInbound(crew) {
     // 只在发过邀请的两周内找（邀请 7 天有效，再留 7 天给晚开机的人）；每 30 秒最多一次。
     const recent = (crew.invites || []).some(v => v.at > now() - 2 * INVITE_MS) || (crew.lastInviteAt || 0) > now() - 2 * INVITE_MS;
-    if (!recent || !enabled() || !shareTools.inboundSmbPeers) return;
+    if (!recent || !enabled() || !smb.inboundSmbPeers) return;
     if (now() - (lastInboundAt.get(crew.id) ?? -Infinity) < 30000) return;
     lastInboundAt.set(crew.id, now());
     const known = new Set([myIp(), ...ipCandidates(), ...crew.members.map(m => m.ip)]);
     // 没找到的地址按次数退避：第一次 30 秒后再试（刚入队的人信箱可能还没写好），之后翻倍，最长 10 分钟；没试过的优先。
     const miss = ip => inboundMiss.get(crew.id + ':' + ip) || { at: -Infinity, n: 0 };
     const due = ip => now() - miss(ip).at >= Math.min(30000 * 2 ** Math.max(0, miss(ip).n - 1), 600000);
-    const ips = (await shareTools.inboundSmbPeers()).filter(ip => ipOk(ip) && !known.has(ip) && due(ip))
+    const ips = (await smb.inboundSmbPeers()).filter(ip => ipOk(ip) && !known.has(ip) && due(ip))
       .sort((a, b) => miss(a).at - miss(b).at).slice(0, 6);
     let any = false;
     for (const ip of ips) {
       if (!enabled()) break;
       let found = false;
-      const probe = probeSmb || (shareTools.peerBoxDir(ip, '').startsWith('\\\\') && (shareTools.probeSmb || lanShare.probeSmb));
+      const probe = probeSmb || (smb.peerBoxDir(ip, '').startsWith('\\\\') && (smb.probeSmb || lanShare.probeSmb));
       if (!probe || await probe(ip)) {
         for (const sh of await remoteShares(ip)) { if (await adoptFrom(crew, ip, sh, null) > 0) { found = true; break; } }
       }
@@ -794,7 +1126,7 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
   async function remoteShares(ip) {
     if (!ipOk(ip)) return [];
     try {
-      const raw = await shareTools.powershell(`net view \\\\${ip} 2>$null | Out-String`, { timeoutMs: 15000 });
+      const raw = await smb.powershell(`net view \\\\${ip} 2>$null | Out-String`, { timeoutMs: 15000 });
       const names = [...new Set(String(raw).split(/\r?\n/).map(l => l.match(/^(\S.*?)\s{2,}(Disk|磁盘)/i)).filter(Boolean).map(m => m[1].trim()).filter(shareOk))];
       return names.sort((a, b) => (b === lanShare.NEW_SHARE_NAME) - (a === lanShare.NEW_SHARE_NAME));
     } catch { return []; }
@@ -803,13 +1135,39 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
   function start() {
     if (started) return;
     started = true;
-    load();
+    const s = load();
+    pruneLeftTokens(s);
+    if (useHttp && isEnabled()) {
+      bootHttp().catch(() => {});
+    }
     pollTimer = timers.setInterval(() => { pollOnce().catch(e => logger.warn?.('[crew] 轮询失败：', e.message)); }, POLL_MS);
     cardTimer = timers.setInterval(() => { if (isEnabled()) load().crews.forEach(c => publishCard(c).catch(() => {})); }, CARD_MS);
     pollTimer?.unref?.(); cardTimer?.unref?.();
     timers.setTimeout(() => { publishAll().catch(() => {}); pollOnce().catch(() => {}); }, 1500);
   }
-  function stop() { started = false; if (pollTimer) timers.clearInterval(pollTimer); if (cardTimer) timers.clearInterval(cardTimer); pollTimer = cardTimer = null; }
+  function stop() {
+    started = false;
+    if (pollTimer) timers.clearInterval(pollTimer);
+    if (cardTimer) timers.clearInterval(cardTimer);
+    pollTimer = cardTimer = null;
+    httpStartPromise = null;
+    for (const r of activeHttpReqs) { try { r.destroy(); } catch { /* 已关闭 */ } }
+    activeHttpReqs.clear();
+    if (httpServer) return httpServer.stop();
+  }
+  function setEnabled(on) {
+    if (!useHttp) return Promise.resolve();
+    if (!on) {
+      httpStartPromise = null;
+      for (const r of activeHttpReqs) { try { r.destroy(); } catch { /* 已关闭 */ } }
+      activeHttpReqs.clear();
+      return httpServer ? httpServer.stop().then(() => emit('update', {})) : Promise.resolve();
+    }
+    return bootHttp().catch(() => {});
+  }
+  function ready() {
+    return useHttp ? ensureHttpListening() : Promise.resolve({ listening: false, port: 0, ephemeral: false, error: '' });
+  }
 
   // ---------- 团队与邀请 ----------
   function newCrew({ name } = {}) {
@@ -817,87 +1175,163 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
     if (!n) throw new Error('给团队起个名字');
     const crew = { id: rid(8), name: n, key: seal.newKey(), createdAt: now(), members: [], invites: [] };
     load().crews.push(crew); save();
-    publishAll().catch(() => {});
+    if (useHttp && isEnabled()) ensureHttpListening().then(() => publishAll()).catch(() => {});
+    else publishAll().catch(() => {});
     return crew;
   }
   async function invite({ crewId, forName, ip }) {
     const crew = crewOf(crewId); if (!crew) throw new Error('没有这个团队');
-    if (!box()) throw new Error('还没有可用的共享文件夹');
+    if (useHttp) {
+      await ensureHttpListening();
+      if (!ipOk(myIp())) throw new Error('没读到本机内网 IP，请在「成员」页选一个本机 IP');
+    } else if (!box()) {
+      throw new Error('还没有可用的共享文件夹');
+    }
     if (ip && !ipOk(ip)) throw new Error('IP 格式不对');
     const code = seal.newInviteCode(), iv = seal.inviteId(code);
+    const authToken = useHttp ? seal.inviteAuthToken(code) : '';
     const p = prof();
-    const pack = { v: 1, crewId: crew.id, name: crew.name, key: crew.key, from: { id: meId(), nick: clip(p.nick || '', 24), ip: myIp(), share: load().share.name, pet: p.pet || '', joinedAt: Number(crew.createdAt) || 0 },
-      roster: crew.members.filter(m => validId(m.id) && ipOk(m.ip) && shareOk(m.share)).map(m => ({ id: m.id, nick: m.nick, ip: m.ip, share: m.share, joinedAt: Number(m.joinedAt) || 0 })), exp: now() + 7 * 86400000 };
+    const pack = {
+      v: useHttp ? 2 : 1,
+      crewId: crew.id,
+      name: crew.name,
+      key: crew.key,
+      from: {
+        id: meId(), nick: clip(p.nick || '', 24), ip: myIp(),
+        ...(useHttp ? { port: myPort(), share: '' } : { share: load().share.name }),
+        pet: p.pet || '', joinedAt: Number(crew.createdAt) || 0,
+      },
+      roster: crew.members
+        .filter(m => validId(m.id) && ipOk(m.ip) && (useHttp ? lanHttp.portOk(peerPort(m)) : shareOk(m.share)))
+        .map(m => ({ id: m.id, nick: m.nick, ip: m.ip, ...(useHttp ? { port: peerPort(m), share: '' } : { share: m.share }), joinedAt: Number(m.joinedAt) || 0 })),
+      exp: now() + 7 * 86400000,
+    };
     await writeAtomic(path.join(box(), 'invites', iv + '.bin'), seal.sealJson(seal.inviteKey(code), pack));
     await sweepInvites(crew);
-    crew.invites.push({ inviteId: iv, forName: clip(forName, 24), ip: ip || '', at: now(), joined: [] });
+    crew.invites.push({ inviteId: iv, ...(authToken ? { authToken } : {}), forName: clip(forName, 24), ip: ip || '', at: now(), joined: [] });
     crew.lastInviteAt = now();
     save();
-    const unc = '\\\\' + myIp() + '\\' + load().share.name;
+    const address = useHttp ? `http://${myIp()}:${myPort()}` : ('\\\\' + myIp() + '\\' + load().share.name);
     const pretty = seal.prettyCode(code);
-    const message = `邀请你加入 AI HUB-H 社区的团队「${crew.name}」：打开 社区 › 我的团队 › 加入团队，把这段话整段粘贴进去即可。\n地址 ${unc}  邀请码 ${pretty}（7 天内有效）`;
-    return { code: pretty, message, address: unc };
+    const message = `邀请你加入 AI HUB-H 社区的团队「${crew.name}」：打开 社区 › 我的团队 › 加入团队，把这段话整段粘贴进去即可。\n地址 ${address}  邀请码 ${pretty}（7 天内有效）`;
+    return { code: pretty, message, address };
   }
   function parseInvite(text) {
     const t = String(text || '');
-    const m = t.match(/\\\\(\d{1,3}(?:\.\d{1,3}){3})\\([^\s\\]+)/);
+    const httpM = t.match(/https?:\/\/(\d{1,3}(?:\.\d{1,3}){3}):(\d{2,5})\b/i);
+    const smbM = t.match(/\\\\(\d{1,3}(?:\.\d{1,3}){3})\\([^\s\\]+)/);
+    const hostPortM = !httpM && !smbM ? t.match(/\b(\d{1,3}(?:\.\d{1,3}){3}):(\d{2,5})\b/) : null;
     const ipOnly = t.match(/\b(\d{1,3}(?:\.\d{1,3}){3})\b/);
     const alphabet = seal.CODE_ALPHABET;
     const token = `[${alphabet}]{4}(?:-?[${alphabet}]{4}){1,2}`;
     const labelled = t.match(new RegExp(`邀请码[\\s：:]*(${token})(?![A-Z0-9-])`, 'i'));
     // 无标签时只接受「地址 + 码」；不从团队名或其他说明文字里猜码。
-    const plain = t.replace(/\\\\[^\s]+/g, '').replace(/\b\d{1,3}(?:\.\d{1,3}){3}\b/g, '').trim();
+    const plain = t
+      .replace(/https?:\/\/\d{1,3}(?:\.\d{1,3}){3}(?::\d{2,5})?\/?/gi, '')
+      .replace(/\\\\[^\s]+/g, '')
+      .replace(/\b\d{1,3}(?:\.\d{1,3}){3}(?::\d{2,5})?\b/g, '')
+      .trim();
     const fallback = /邀请码/.test(t) ? null : plain.match(new RegExp(`^(${token})$`, 'i'));
     const code = labelled?.[1] || fallback?.[1] || '';
-    const share = m ? m[2] : '';
+    const share = smbM ? smbM[2] : '';
     if (share && !shareOk(share)) { logger.warn?.('[crew] 丢弃无效邀请地址'); throw new Error('共享名不对'); }
-    return { ip: m ? m[1] : ipOnly ? ipOnly[1] : '', share, code: seal.normCode(code) };
+    const rawPort = httpM ? Number(httpM[2]) : hostPortM ? Number(hostPortM[2]) : 0;
+    if (rawPort && !lanHttp.portOk(rawPort)) throw new Error('端口号无效');
+    const format = httpM || hostPortM ? 'http' : smbM ? 'smb' : 'ip';
+    const ip = httpM ? httpM[1] : smbM ? smbM[1] : hostPortM ? hostPortM[1] : ipOnly ? ipOnly[1] : '';
+    return { format, ip, port: rawPort, share, code: seal.normCode(code) };
   }
   async function join({ text }) {
     const s = load();
-    if (!box()) throw new Error('还没有可用的共享文件夹');
+    if (useHttp) await ensureHttpListening();
+    else if (!box()) throw new Error('还没有可用的共享文件夹');
     const inv = parseInvite(text);
     if (!ipOk(inv.ip) || ![8, 12].includes(inv.code.length)) throw new Error('没认出地址和邀请码，请把对方发来的整段话粘贴进来');
     const inviteId = checkId(seal.inviteId(inv.code));
-    // 用户亲手点「加入」：清掉对这台电脑的失败退避，别让上一次失败把这次也挡掉（2026-11-30 RSI）。
-    peerSucceeded(inv.ip);
-    const shares = inv.share ? [inv.share] : await remoteShares(inv.ip);
-    if (!shares.length) throw new Error(`连不到对方电脑 ${inv.ip}：确认对方开着机、IP 没变（让对方在「成员」页看自己的 IP）；对方电脑也可能没开文件共享或防火墙挡了 445`);
-    let pack = null, usedShare = '';
-    const why = new Set();
-    for (const sh of shares) {
-      if (!shareOk(sh)) continue;
-      let buf = null;
+    let pack = null, usedShare = '', usedPort = 0;
+    if (useHttp) {
+      if (inv.format === 'smb') throw new Error('这是旧版共享文件夹邀请，请让对方更新 AI HUB 到新版后，在「成员」页重新生成邀请');
+      if (!intranet.acceptableIPv4(inv.ip)) throw new Error('只能加入公司内网同事的团队（非内网 IP 已拒绝）');
+      usedPort = inv.port || lanHttp.DEFAULT_PORT;
+      peerSucceeded(peerKey('', inv.ip, usedPort));
+      let res;
       try {
-        buf = await uncRequest(inv.ip, () => fsp.readFile(path.join(shareTools.peerBoxDir(inv.ip, sh), 'invites', inviteId + '.bin')), PEER_TIMEOUT_MS * 2);
-      } catch (e) { why.add(e && e.code === 'CREW_BUSY' ? 'busy' : e && /^(EACCES|EPERM)$/.test(e.code) ? 'perm' : e && /^(ENOENT|ENOTDIR)$/.test(e.code) ? 'missing' : 'net'); continue; }
-      try { pack = seal.openJson(seal.inviteKey(inv.code), buf); usedShare = sh; break; } catch { why.add('code'); }
-    }
-    if (!pack) {
-      if (why.has('code')) throw new Error('邀请码对不上：请把对方发来的整段话原样粘贴（别漏字），或请对方重新生成一次');
-      if (why.has('missing')) throw new Error('连上了对方电脑，但没找到这个邀请：邀请码可能抄错了（请把整段话原样粘贴），或邀请已过期、被撤掉（请对方在「成员」页重新生成）');
-      if (why.has('busy') && !why.has('net')) throw new Error('后台正在连这台电脑，请过十几秒再点一次「加入」');
-      if (why.has('perm')) throw new Error('对方的共享文件夹没给你读权限：请对方在他的「规则」页看「谁能打开」，或点「一键新建共享」');
-      throw new Error(`连不到对方电脑 ${inv.ip} 的共享（445 不通或超时）：确认对方开着机、IP 没变；对方电脑的防火墙可能挡了文件共享`);
+        res = await lanHttp.httpRequest({
+          ip: inv.ip, port: usedPort, reqPath: `/crew/v1/invites/${inviteId}`,
+          method: 'GET', token: seal.inviteAuthToken(inv.code),
+          timeoutMs: PEER_TIMEOUT_MS * 2, activeSet: activeHttpReqs,
+        });
+      } catch (e) {
+        if (e && e.code === 'ECONNREFUSED') throw new Error(`连不到对方端口 ${inv.ip}:${usedPort}：确认对方开着 AI HUB 且版本一致；若对方换了端口请重新生成邀请`);
+        throw new Error(`连不到对方电脑 ${inv.ip}:${usedPort}（超时或被防火墙挡住）：确认对方开着机、在同一内网；请对方在「成员」或「规则」页点「一键放行端口」`);
+      }
+      if (res.status === 429) throw new Error('对方正在限流，请等一分钟再试');
+      if (res.status === 403 || res.status === 401 || res.status === 404) {
+        throw new Error('邀请码对不上，或邀请已过期/被撤回：请把对方发来的整段话原样粘贴，或请对方在「成员」页重新生成');
+      }
+      if (res.status !== 200) throw new Error(`连不上对方端口（HTTP ${res.status}），请稍后再试`);
+      try { pack = seal.openJson(seal.inviteKey(inv.code), res.buf); }
+      catch { throw new Error('邀请码对不上：请把对方发来的整段话原样粘贴（别漏字），或请对方重新生成一次'); }
+    } else {
+      // 用户亲手点「加入」：清掉对这台电脑的失败退避，别让上一次失败把这次也挡掉（2026-11-30 RSI）。
+      peerSucceeded(inv.ip);
+      const shares = inv.share ? [inv.share] : await remoteShares(inv.ip);
+      if (!shares.length) throw new Error(`连不到对方电脑 ${inv.ip}：确认对方开着机、IP 没变（让对方在「成员」页看自己的 IP）；对方电脑也可能没开文件共享或防火墙挡了 445`);
+      const why = new Set();
+      for (const sh of shares) {
+        if (!shareOk(sh)) continue;
+        let buf = null;
+        try {
+          buf = await uncRequest(inv.ip, () => fsp.readFile(path.join(smb.peerBoxDir(inv.ip, sh), 'invites', inviteId + '.bin')), PEER_TIMEOUT_MS * 2);
+        } catch (e) { why.add(e && e.code === 'CREW_BUSY' ? 'busy' : e && /^(EACCES|EPERM)$/.test(e.code) ? 'perm' : e && /^(ENOENT|ENOTDIR)$/.test(e.code) ? 'missing' : 'net'); continue; }
+        try { pack = seal.openJson(seal.inviteKey(inv.code), buf); usedShare = sh; break; } catch { why.add('code'); }
+      }
+      if (!pack) {
+        if (why.has('code')) throw new Error('邀请码对不上：请把对方发来的整段话原样粘贴（别漏字），或请对方重新生成一次');
+        if (why.has('missing')) throw new Error('连上了对方电脑，但没找到这个邀请：邀请码可能抄错了（请把整段话原样粘贴），或邀请已过期、被撤掉（请对方在「成员」页重新生成）');
+        if (why.has('busy') && !why.has('net')) throw new Error('后台正在连这台电脑，请过十几秒再点一次「加入」');
+        if (why.has('perm')) throw new Error('对方的共享文件夹没给你读权限：请对方在他的「规则」页看「谁能打开」，或点「一键新建共享」');
+        throw new Error(`连不到对方电脑 ${inv.ip} 的共享（445 不通或超时）：确认对方开着机、IP 没变；对方电脑的防火墙可能挡了文件共享`);
+      }
     }
     if (!validId(pack.crewId) || !pack.from || !validId(pack.from.id)) throw new Error('邀请标识无效');
-    peerSucceeded(inv.ip);
+    peerSucceeded(peerKey(pack.crewId, inv.ip, usedPort));
     if (pack.exp && pack.exp < now()) throw new Error('邀请已过期，请对方重新生成');
+    if (s.leftTokens && s.leftTokens[pack.crewId]) delete s.leftTokens[pack.crewId];
     let crew = crewOf(pack.crewId);
     const alreadyJoined = !!crew;
     if (!crew) {
       const lastLeft = Number((s.leftCrews || {})[pack.crewId]) || 0;
       crew = { id: pack.crewId, name: clip(pack.name, 30), key: pack.key, createdAt: Math.max(now(), lastLeft + 1), members: [], invites: [] }; s.crews.push(crew);
     }
-    const add = r => { if (r && validId(r.id) && r.id !== meId() && !crew.members.some(m => m.id === r.id) && ipOk(r.ip) && shareOk(r.share)) crew.members.push({ id: r.id, nick: clip(r.nick, 24), ip: r.ip, share: r.share, pet: clip(r.pet, 40), joinedAt: Number(r.joinedAt) || 0 }); };
-    add({ ...pack.from, ip: inv.ip, share: pack.from.share || usedShare });
-    (Array.isArray(pack.roster) ? pack.roster : []).forEach(add);
+    const add = (r, isFrom = false) => {
+      if (!r || !validId(r.id) || r.id === meId() || !ipOk(r.ip)) return;
+      if (useHttp) {
+        const rp = lanHttp.portOk(r.port) ? Number(r.port) : (isFrom ? usedPort : lanHttp.DEFAULT_PORT);
+        const old = crew.members.find(m => m.id === r.id);
+        if (old) {
+          if (isFrom) {
+            old.ip = r.ip; old.port = rp; delete old.candidateIp; delete old.candidatePort;
+            peerMeta.delete(crew.id + ':' + old.id);
+          }
+          return;
+        }
+        crew.members.push({ id: r.id, nick: clip(r.nick, 24), ip: r.ip, port: rp, share: '', pet: clip(r.pet, 40), joinedAt: Number(r.joinedAt) || 0 });
+        return;
+      }
+      if (!crew.members.some(m => m.id === r.id) && shareOk(r.share)) {
+        crew.members.push({ id: r.id, nick: clip(r.nick, 24), ip: r.ip, share: r.share, pet: clip(r.pet, 40), joinedAt: Number(r.joinedAt) || 0 });
+      }
+    };
+    add({ ...pack.from, ip: inv.ip, ...(useHttp ? { port: lanHttp.portOk(pack.from.port) ? Number(pack.from.port) : usedPort } : { share: pack.from.share || usedShare }) }, true);
+    (Array.isArray(pack.roster) ? pack.roster : []).forEach(r => add(r, false));
     save();
     await publishAll();
     if (!alreadyJoined) {
       addItem(crew.id, { id: rid(8), at: now(), from: meId(), to: '*', type: 'say', text: '我加入团队啦！' });
       saveLog(crew.id); await publishFeed(crew).catch(() => {});
     }
+    pokePeers(crew);
     pollOnce().catch(() => {});
     return crew;
   }
@@ -911,6 +1345,10 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
     const s = load(), crewId = crew.id;
     const leftAt = Math.max(now(), Number(crew.createdAt) || 0);
     s.leftCrews = { ...(s.leftCrews || {}), [crewId]: leftAt };
+    if (useHttp) {
+      s.leftTokens = { ...(s.leftTokens || {}), [crewId]: { token: seal.crewAuthToken(crew.key), at: now() } };
+      pruneLeftTokens(s);
+    }
     s.crews = s.crews.filter(c => c.id !== crewId); save(); // 先去掉，排队中的发布看到团队已不在就不再写
     // 留一张「已退出」名片，别人下次读到就把我从名单里移走；信件和分享删掉。
     if (box() && isEnabled()) {
@@ -919,6 +1357,7 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
       await fsp.rm(guarded(box(), path.join(dir, 'blobs')), { recursive: true, force: true }).catch(() => {});
       await fsp.rm(guarded(box(), path.join(dir, 'feed.bin')), { force: true }).catch(() => {});
       await writeAtomic(path.join(dir, 'card.bin'), seal.sealJson(crew.key, { v: 1, id: meId(), left: true, at: 0, joinedAt: leftAt })).catch(() => {});
+      pokePeers(crew, '*', { left: true, joinedAt: leftAt });
     }
     logs.delete(crewId); seen.delete(crewId); unsavedMail.delete(crewId);
     for (const file of [logFile(crewId), path.join(root, `seen-${crewId}.json`)]) {
@@ -926,14 +1365,30 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
     }
     return { ok: true };
   }
-  function setMember({ crewId, memberId, ip, share }) {
+  function setMember({ crewId, memberId, ip, share, port }) {
     checkId(memberId);
     const crew = crewOf(crewId); const m = crew && crew.members.find(x => x.id === memberId);
     if (!m) throw new Error('没有这个成员');
-    if (ip != null) { if (!ipOk(ip)) throw new Error('IP 格式不对'); m.ip = ip; m.manualIp = true; }
+    const oldKey = peerKey(crewId, m.ip, peerPort(m));
+    let nextIp = ip, nextPort = port;
+    if (typeof nextIp === 'string' && nextIp.includes(':')) {
+      const parts = nextIp.trim().split(':');
+      if (parts.length !== 2 || !lanHttp.portOk(parts[1])) throw new Error('地址格式不对（应为 IP 或 IP:端口）');
+      nextIp = parts[0]; nextPort = Number(parts[1]);
+    }
+    if (nextIp != null) {
+      if (!ipOk(nextIp)) throw new Error('IP 格式不对');
+      if (useHttp && !intranet.acceptableIPv4(nextIp)) throw new Error('只能填写公司内网 IP');
+      m.ip = nextIp; m.manualIp = true;
+    }
+    if (nextPort != null) {
+      if (!lanHttp.portOk(nextPort)) throw new Error('端口号无效');
+      m.port = Number(nextPort);
+    }
     if (share != null) { if (!shareOk(share)) throw new Error('共享名不对'); m.share = share; }
     peerMeta.delete(crewId + ':' + memberId);
-    peerRequests.delete(m.ip);
+    peerRequests.delete(oldKey);
+    peerRequests.delete(peerKey(crewId, m.ip, peerPort(m)));
     save(); pollOnce().catch(() => {});
     return { ok: true };
   }
@@ -943,7 +1398,7 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
     if (!m) throw new Error('没有这个成员');
     const t0 = now();
     peerMeta.delete(crewId + ':' + memberId);
-    peerRequests.delete(m.ip);
+    peerRequests.delete(peerKey(crewId, m.ip, peerPort(m)));
     await pollMember(crew, m);
     const meta = peerMeta.get(crewId + ':' + memberId) || {};
     save();
@@ -956,9 +1411,13 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
     if (patch.status != null && STATUS.includes(patch.status)) me.status = patch.status;
     if (patch.doing != null) me.doing = clip(patch.doing, 80);
     if (patch.sig != null) me.sig = clip(patch.sig, 80);
-    if (patch.ipOverride != null) { if (patch.ipOverride && !ipOk(patch.ipOverride)) throw new Error('IP 格式不对'); me.ipOverride = patch.ipOverride; }
+    if (patch.ipOverride != null) {
+      if (patch.ipOverride && !ipOk(patch.ipOverride)) throw new Error('IP 格式不对');
+      if (useHttp && patch.ipOverride && !intranet.acceptableIPv4(patch.ipOverride)) throw new Error('只能选择公司内网 IP');
+      me.ipOverride = patch.ipOverride;
+    }
     save();
-    load().crews.forEach(c => publishCard(c).catch(() => {}));
+    load().crews.forEach(c => publishCard(c).then(() => pokePeers(c)).catch(() => {}));
     return { ok: true };
   }
   function setSettings(patch = {}) {
@@ -978,6 +1437,7 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
     const t = clip(String(text || '').trim(), 300); if (!t) throw new Error('说点什么吧');
     addItem(crew.id, { id: rid(8), at: now(), from: meId(), to: '*', type: 'say', text: t });
     saveLog(crew.id); await publishFeed(crew);
+    pokePeers(crew, '*');
     return { ok: true };
   }
   async function ask({ crewId, to, text, intent }) {
@@ -986,13 +1446,14 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
     const t = clip(String(text || '').trim(), 1000); if (!t) throw new Error('要问什么？');
     const item = { id: rid(8), at: now(), from: meId(), to, type: 'ask', text: t, intent: INTENTS.includes(intent) ? intent : classify(t), status: 'sent' };
     addItem(crew.id, item); saveLog(crew.id); await publishFeed(crew);
+    pokePeers(crew, to);
     return { ok: true, id: item.id };
   }
   async function answerDraft({ crewId, id, text, action }) {
     const crew = crewOf(crewId); if (!crew) throw new Error('没有这个团队');
     const item = log(crewId).items.find(i => i.id === id && i.type === 'ask' && i.from !== meId());
     if (!item) throw new Error('这封来信不见了');
-    if (action === 'ignore') { item.status = 'ignored'; saveLog(crewId); publishCard(crewOf(crewId)).catch(() => {}); return { ok: true }; }
+    if (action === 'ignore') { item.status = 'ignored'; delete item.modelErr; saveLog(crewId); publishCard(crewOf(crewId)).then(() => pokePeers(crew, item.from)).catch(() => {}); return { ok: true }; }
     const t = clip(String(text || item.draft || '').trim(), 4000); if (!t) throw new Error('回信是空的');
     // 用本人口吻代写、本人没改就直接发的草稿：发出前同样过出口检查，不合格不发，请本人改一下（本人改过的就是本人的话，照发）。
     if (item.draftStyled && t === clip(String(item.draft || '').trim(), 4000) && !(await passes(t))) {
@@ -1014,7 +1475,8 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
   async function shareSend({ crewId, dir, to = '*', use = '', days = 7 }) {
     requireEnabled();
     const crew = crewOf(crewId); if (!crew) throw new Error('没有这个团队');
-    if (!box()) throw new Error('还没有可用的共享文件夹');
+    if (useHttp) await ensureHttpListening();
+    else if (!box()) throw new Error('还没有可用的共享文件夹');
     if (to !== '*' && !crew.members.some(m => m.id === to)) throw new Error('要分享给谁？');
     const d = String(dir || '').trim();
     const st = await fsp.stat(d);
@@ -1042,6 +1504,7 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
     const item = { id: rid(8), at: now(), from: meId(), to, type: 'share', text: '',
       share: { id, name, size: total, count: list.length, use: clip(use, 400), exp, files: list.map((f, n) => ({ rel: f.rel, size: f.size, n })) } };
     addItem(crew.id, item); saveLog(crew.id); await publishFeed(crew);
+    pokePeers(crew, to);
     return { ok: true, id: item.id, share: item.share };
   }
   async function shareRevoke({ crewId, id }) {
@@ -1053,6 +1516,7 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
     await fsp.rm(guarded(box(), path.join(myDir(crew.id), 'blobs', checkId(item.share.id))), { recursive: true, force: true }).catch(() => {});
     addItem(crew.id, { id: rid(8), at: now(), from: meId(), to: item.to || '*', type: 'unshare', ref: item.share.id });
     saveLog(crewId); await publishFeed(crew);
+    pokePeers(crew, item.to || '*');
     return { ok: true };
   }
   async function sweepShares() {
@@ -1101,9 +1565,11 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
     if (item.revoked) throw new Error('对方已撤回这个分享');
     if (dirSize(receivedRoot()) + item.share.size > RECEIVED_CAP_BYTES) throw new Error('收到的文件已超过 10 GB，请先清理 社区 › 我的团队 › 分享 里不要的');
     const m = crew.members.find(x => x.id === item.from); if (!m) throw new Error('分享人不在团队里了');
+    const mp = peerPort(m);
+    const authToken = useHttp ? seal.crewAuthToken(crew.key) : '';
     const stamp = new Date(item.at); const pad = n => String(n).padStart(2, '0');
     const dest = guarded(receivedRoot(), path.join(receivedRoot(), `${stamp.getFullYear()}${pad(stamp.getMonth() + 1)}${pad(stamp.getDate())}-${sharing.name}-${sharing.id}`));
-    const src = path.join(peerDir(crew.id, m), 'blobs', checkId(sharing.id));
+    const src = useHttp ? '' : path.join(peerDir(crew.id, m), 'blobs', checkId(sharing.id));
     item.local = { state: 'fetching', path: dest };
     let done = 0;
     try {
@@ -1116,12 +1582,19 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
         requireEnabled();
         const maxBytes = Math.max(0, Math.min((automatic ? AUTO_FETCH_BYTES : SHARE_MAX_BYTES) - done, RECEIVED_CAP_BYTES - dirSize(receivedRoot())));
         // 文件流在真正结束前保留取回锁及空间队列，不因等待超时放出第二个写入者。
-        done += await uncRequest(m.ip, () => seal.openFile(crew.key, path.join(src, `${f.n}.bin`), out, { maxBytes }), null);
+        if (useHttp) {
+          done += await lanHttp.fetchEncryptedBlob({
+            ip: m.ip, port: mp, crewId: crew.id, shareId: sharing.id, index: f.n,
+            token: authToken, key: crew.key, dst: out, maxBytes, activeSet: activeHttpReqs,
+          });
+        } else {
+          done += await uncRequest(m.ip, () => seal.openFile(crew.key, path.join(src, `${f.n}.bin`), out, { maxBytes }), null);
+        }
         requireEnabled();
         emit('progress', { id: item.share.id, done, total: item.share.size, name: item.share.name });
       }
       item.local = { state: 'done', path: dest, at: now() };
-      peerSucceeded(m.ip);
+      peerSucceeded(peerKey(crewId, m.ip, mp));
     } catch (e) {
       item.local = { state: 'error', path: dest, error: /ENOENT/.test(e.code || '') ? '对方已撤回或文件已过期' : e.message };
       saveLog(crewId); emit('update', { crewId });
@@ -1135,7 +1608,7 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
   // 对方在线、且「在忙」是 5 分钟内写的才算数（对方起草到一半关机或切离线，不会一直挂着「正在起草」）。
   const agentFresh = (m, meta) => !!(m.agent && m.agent.state !== 'idle' && meta.ok && m.cardSeenAt && now() - m.cardSeenAt < ONLINE_MS
     && (!m.agent.at || Math.max(0, m.cardAt - m.agent.at) + (now() - m.cardSeenAt) < 5 * 60000));
-  // 2026-11-30 RSI：我能读到对方，不等于对方能读到我（防火墙挡 445、共享权限不对、他的名单里没有我）。
+  // 2026-11-30 RSI：我能读到对方，不等于对方能读到我（防火墙挡端口、共享权限不对、他的名单里没有我）。
   // 用对方名片里的回执反推：'unknown-me' 他的名单里还没有我；'cant-read' 我 3 分钟前（3 天内）发的消息他一直没读到。
   const REACH_GRACE_MS = 3 * 60000;
   function reachOf(crewId, m, meta) {
@@ -1151,11 +1624,11 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
     const s = load(), p = prof();
     const crews = s.crews.map(c => {
       const l = log(c.id);
-      const members = [{ id: s.me.id, me: true, ver: APP_VERSION, nick: p.nick || '我', pet: p.pet || '01-cat', petName: p.petName || '', ip: myIp(), share: s.share ? s.share.name : '',
+      const members = [{ id: s.me.id, me: true, ver: APP_VERSION, nick: p.nick || '我', pet: p.pet || '01-cat', petName: p.petName || '', ip: myIp(), ...(useHttp ? { port: myPort() } : {}), share: useHttp ? '' : (s.share ? s.share.name : ''),
         status: s.me.status, doing: s.me.doing, sig: s.me.sig, online: true }]
         .concat(c.members.map(m => {
           const meta = peerMeta.get(c.id + ':' + m.id) || {};
-          return { id: m.id, nick: m.nick, pet: m.pet, petName: m.petName || '', ip: m.ip, share: m.share, manualIp: !!m.manualIp, status: m.status || 'on',
+          return { id: m.id, nick: m.nick, pet: m.pet, petName: m.petName || '', ip: m.ip, ...(useHttp ? { port: peerPort(m) } : {}), share: useHttp ? '' : m.share, manualIp: !!m.manualIp, status: m.status || 'on',
             doing: m.doing || '', sig: m.sig || '', ver: m.ver || '', seenAt: m.cardSeenAt || 0,
             agent: !agentFresh(m, meta) ? { state: 'idle' } : m.agent.state === 'drafting' ? { state: 'drafting', ask: m.agent.ask } : { state: 'busy' }, online: !!(meta.ok && m.cardSeenAt && now() - m.cardSeenAt < ONLINE_MS), lastSeenAt: m.lastSeenAt || 0, error: meta.ok === false ? meta.err : '', reach: reachOf(c.id, m, meta) };
         }));
@@ -1174,7 +1647,10 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
       const items = l.items.slice(-200).map(i => ({ ...i, mine: i.from === s.me.id, delivery: delivery(i) }));
       return { id: c.id, name: c.name, members, items, invites: (c.invites || []).filter(v => v.at > now() - 7 * 86400000).map(v => ({ forName: v.forName, ip: v.ip, at: v.at, joined: (Array.isArray(v.joined) ? v.joined : v.joinedId ? [v.joinedId] : []).length })) };
     });
-    return { ok: true, enabled: !!isEnabled(), share: s.share, shareScope: shareScopeNow(), me: { ...s.me, ip: myIp(), ipCandidates: ipCandidates() }, rules: s.rules, limits: s.limits,
+    return { ok: true, enabled: !!isEnabled(), transport: useHttp ? 'http' : 'smb',
+      endpoint: httpServer ? { ip: myIp(), ...httpServer.status() } : null,
+      legacyShare: legacyShareNow(),
+      share: s.share, shareScope: shareScopeNow(), me: { ...s.me, ip: myIp(), ...(useHttp ? { port: myPort() } : {}), ipCandidates: ipCandidates() }, rules: s.rules, limits: s.limits,
       answerDir: s.answerDir, crews, transfers: [...transfers.entries()].map(([id, t]) => ({ id, ...t })), receivedRoot: receivedRoot() };
   }
 
@@ -1183,10 +1659,16 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
     snapshot: () => snapshot(),
     'detect-share': req => detectShare(req),
     'create-share': () => createShare(),
+    'remove-legacy-share': () => removeLegacyShare(),
     'open-firewall': () => {
       // 等 UAC 期间界面重画会让按钮重新可点：在途时直接复用同一次，不叠弹多个管理员确认（审查 1130）。
-      if (!shareTools.openFirewall) return { ok: false, error: '这个版本不支持' };
-      if (!firewallRun) firewallRun = Promise.resolve().then(() => shareTools.openFirewall()).finally(() => { firewallRun = null; });
+      if (useHttp) {
+        if (!portFirewall) return { ok: false, error: '这个版本不支持' };
+        if (!firewallRun) firewallRun = Promise.resolve().then(() => ensureHttpListening()).then(st => portFirewall(st.port)).finally(() => { firewallRun = null; });
+        return firewallRun;
+      }
+      if (!smb.openFirewall) return { ok: false, error: '这个版本不支持' };
+      if (!firewallRun) firewallRun = Promise.resolve().then(() => smb.openFirewall()).finally(() => { firewallRun = null; });
       return firewallRun;
     },
     'new-crew': req => ({ ok: true, crew: { id: newCrew(req).id } }),
@@ -1207,7 +1689,7 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
     parse: req => ({ ok: true, ...parseCommand(req.text, (crewOf(req.crewId) || { members: [] }).members) }),
     'poll-now': () => pollOnce().then(() => ({ ok: true })),
   };
-  return { start, stop, handlers, snapshot, pollOnce, publishAll, _state: () => load() };
+  return { start, stop, setEnabled, ready, handlers, snapshot, pollOnce, publishAll, _state: () => load() };
 }
 
 module.exports = { createCrewService, classify, parseCommand, strictest, insideRoot, INTENT_LABEL, DEFAULT_RULES };

@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createCrewService } = require('../core/community-crew/service');
 
-function createCommunityCrewMain({ dataDir, isEnabled, communityService, sendToRenderer = () => {}, publishNotice = () => {}, logger = console, selfDistill = () => null } = {}) {
+function createCommunityCrewMain({ dataDir, isEnabled, communityService, sendToRenderer = () => {}, publishNotice = () => {}, logger = console, selfDistill = () => null, transport, shareTools, httpHost, httpPort, ipCandidates } = {}) {
   const profile = () => {
     let pet = '01-cat', petName = '';
     try { const p = JSON.parse(fs.readFileSync(path.join(dataDir, 'hub-pet.json'), 'utf8')); pet = String(p.role || pet); petName = String(p.petName || ''); } catch { /* 没设过桌宠 */ }
@@ -20,20 +20,32 @@ function createCommunityCrewMain({ dataDir, isEnabled, communityService, sendToR
     return { nick, pet, petName };
   };
   // 回信与草稿：用「设置 › 功能模型」里为本功能选的后端；没选过时用 CodeAgent（有就用），都没有就不调模型（来信只等本人回）。
+  // 公司版按后端放行 CodeAgent（2026-12-01 修复：原 assertExternalAiAllowed 在公司版无条件抛错，把 CodeAgent 也一并拦死）。
   const runModel = async prompt => {
-    require('../core/company-ai-policy').assertExternalAiAllowed();
     const choice = require('../core/feature-agent-choice');
     let selected = null;
     try { selected = choice.resolve(dataDir, 'crew').selected; } catch { selected = null; }
     if (selected && !['codeagent', 'claude'].includes(selected.kind)) selected = null;
     if (!selected && require('../core/community-setup').findCommand('codeagent')) selected = { kind: 'codeagent', model: '' };
     if (!selected) return '';
+    try { require('../core/company-ai-policy').assertFeatureKindAllowed(selected.kind); }
+    catch (e) { if (e && typeof e === 'object' && !e.code) e.code = 'CREW_POLICY'; throw e; }
     return require('../core/feature-agent-run').run(selected, prompt, { dataDir, timeoutMs: 90000, crew: true });
   };
-  // 隔离测试实例：可用本地文件夹假装局域网（见 core/community-crew/fake-net.js），也可关掉模型调用。
+  // 隔离测试实例：可用本地文件夹假装局域网（见 core/community-crew/fake-net.js），也可指定 HTTP 测试端口或关掉模型调用。
   const extra = {};
+  if (transport !== undefined) extra.transport = transport;
+  if (shareTools !== undefined) extra.shareTools = shareTools;
+  if (httpHost !== undefined) extra.httpHost = httpHost;
+  if (httpPort !== undefined) extra.httpPort = httpPort;
+  if (ipCandidates !== undefined) extra.ipCandidates = ipCandidates;
   if (require('../core/data-dir').isIsolatedHub()) {
     if (process.env.AI_HUB_CREW_FAKE_NET) { const f = require('../core/community-crew/fake-net').fakeNet(process.env.AI_HUB_CREW_FAKE_NET); extra.shareTools = f.shareTools; extra.ipCandidates = () => [f.ip]; }
+    if (process.env.AI_HUB_CREW_PORT != null && process.env.AI_HUB_CREW_PORT !== '') {
+      const p = Number(process.env.AI_HUB_CREW_PORT);
+      if (Number.isInteger(p) && p >= 0 && p <= 65535) extra.httpPort = p;
+    }
+    if (process.env.AI_HUB_CREW_HTTP_HOST) extra.httpHost = String(process.env.AI_HUB_CREW_HTTP_HOST).trim();
     if (process.env.AI_HUB_CREW_NO_MODEL === '1') extra.runModel = null;
   }
   const svc = createCrewService({

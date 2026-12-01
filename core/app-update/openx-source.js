@@ -396,6 +396,47 @@ function safeUrl(u) {
   } catch (_) { return ''; }
 }
 
+function matchPackage(rec, packages, key, projectId) {
+  const projName = Number(projectId) === Number(PROJECT_ID) ? (state.projectName || '') : '';
+  const hit = packages.find(p => p && String(p.originalFileName || '').toLowerCase() === key && safeUrl(p.url));
+  if (hit) {
+    return {
+      url: safeUrl(hit.url),
+      projectId,
+      releaseId: rec.id,
+      releaseVersion: String(rec.version || ''),
+      packageId: hit.id != null ? hit.id : null,
+      packageTag: String(hit.tag || ''),
+      urlSource: hit.urlSource != null ? hit.urlSource : null,
+      projectName: projName,
+    };
+  }
+  // 分片（r24）：内源单个附件有大小上限（600 MB 的 PPT Doctor 被拒），大文件按 <文件名>.000、.001… 放在同一个版本里。
+  const parts = [];
+  let firstPart = null;
+  for (let i = 0; i < 100; i++) {
+    const name = `${key}.${String(i).padStart(3, '0')}`;
+    const p = packages.find(x => x && String(x.originalFileName || '').toLowerCase() === name && safeUrl(x.url));
+    if (!p) break;
+    if (!firstPart) firstPart = p;
+    parts.push(safeUrl(p.url));
+  }
+  if (parts.length) {
+    return {
+      url: parts[0],
+      urls: parts,
+      projectId,
+      releaseId: rec.id,
+      releaseVersion: String(rec.version || ''),
+      packageId: firstPart && firstPart.id != null ? firstPart.id : null,
+      packageTag: String((firstPart && firstPart.tag) || ''),
+      urlSource: firstPart && firstPart.urlSource != null ? firstPart.urlSource : null,
+      projectName: projName,
+    };
+  }
+  return null;
+}
+
 // 在 openx 上按文件名找附件。找到返回 { url, releaseId, releaseVersion }，否则返回 null（原因记在 lastReason）。
 // timeoutMs 不传时：列表 8 秒（LIST_TIMEOUT_MS）、单个详情 3 秒；传了（单测、排查）就都按传的来。
 async function find({ file, version, release, strict = false, fetchImpl, signal, api = DEFAULT_API, projectId = PROJECT_ID,
@@ -415,15 +456,47 @@ async function find({ file, version, release, strict = false, fetchImpl, signal,
     return miss(failText(error));
   };
   const want = normVersion(release || version);
+  const same = r => { const n = normVersion(r.version); return n === want || n.startsWith(want + ' '); };
+  const time = r => Date.parse(r.releaseTime || '') || 0;
+  const pagesEnv = env && env.AI_HUB_OPENX_PAGES_URL !== undefined ? env : process.env;
+  // 2026-12-01：按具体版本名找组件或发布附件时，若 Pages 全量索引已包含该版本及目标附件，直接命中返回：
+  // 1. 不因本机已是最新程序版本（indexLooksStale）而多余探测匿名 401 的老接口；
+  // 2. 兼容不含纯数字程序版本号的其他内源项目（如 8214）；
+  // 3. 若 Pages 里尚未包含目标版本（如刚发的新版还没同步到 Pages），仍落回下方老路继续查。
+  if (want && pagesUrlFor(projectId, pagesEnv) && !(state.list && now() - state.listAt <= LIST_TTL_MS && Number(projectId) === Number(PROJECT_ID))) {
+    if (signal && signal.aborted) return miss('已取消');
+    let pg = null;
+    try { pg = await loadPages({ fetchImpl, projectId, timeoutMs: listTimeoutMs, env: pagesEnv, now }); }
+    catch (error) {
+      if ((signal && signal.aborted) || isOfflineError(error)) return unreachable(error);
+      state.pagesNote = errText(error);
+    }
+    if (signal && signal.aborted) return miss('已取消');
+    if (pg) {
+      const matched = pg.records.filter(r => same(r) && (strict || !isMemberRelease(r.version)))
+        .sort((a, b) => time(b) - time(a));
+      for (const rec of matched) {
+        const packages = pg.details.get(String(rec.id)) || [];
+        const found = matchPackage(rec, packages, key, projectId);
+        if (found) {
+          if (Number(projectId) === Number(PROJECT_ID)) {
+            state.pagesMode = true;
+            state.okAt = now();
+            if (!state.projectName) state.projectName = projectSlugFromConfig();
+            found.projectName = state.projectName || '';
+          }
+          return found;
+        }
+      }
+    }
+  }
   if (want) state.loginWants.add(want);   // 要借 Edge 登录查列表时，在同一个会话里顺带取这一版的详情
   let records;
-  try { records = await loadHead({ fetchImpl, api, projectId, timeoutMs: listTimeoutMs, now, noLogin: !login }); } catch (error) { return unreachable(error); }
+  try { records = await loadHead({ fetchImpl, api, projectId, timeoutMs: listTimeoutMs, now, noLogin: !login, wantRelease: want, strict }); } catch (error) { return unreachable(error); }
 
   // 版本名对得上的先查，其余按发布时间从新到旧；最多再查 MAX_DETAIL_QUERIES 个没缓存过的版本。
   // release（r24）：组件在内源上的专属版本名（如 room-runtime-2.1.0，见 releaseName），优先于组件自身的版本号；
   // 「<版本名> 后缀」（如 r21 的「v5.6.34 更新包」、日后重发）也算对得上。
-  const same = r => { const n = normVersion(r.version); return n === want || n.startsWith(want + ' '); };
-  const time = r => Date.parse(r.releaseTime || '') || 0;
   // 成员版程序包（r56，2026-11-19）：内源上以 member-v<版本> 单独成版（文件名与公开版相同、内容不同），
   // strict 时只查这一个版本，不往别的版本里找；不带 strict 的查找（公开版程序包、各组件）永远跳过 member-* 版本。
   // R44：先只看第 1 页（最近 20 个版本）；里面没有版本名对得上的（组件的老版本等），再取完整列表。
@@ -462,42 +535,8 @@ async function find({ file, version, release, strict = false, fetchImpl, signal,
         }
       }
     }
-    const hit = packages.find(p => p && String(p.originalFileName || '').toLowerCase() === key && safeUrl(p.url));
-    if (hit) {
-      return {
-        url: safeUrl(hit.url),
-        projectId,
-        releaseId: rec.id,
-        releaseVersion: String(rec.version || ''),
-        packageId: hit.id != null ? hit.id : null,
-        packageTag: String(hit.tag || ''),
-        urlSource: hit.urlSource != null ? hit.urlSource : null,
-        projectName: state.projectName || '',
-      };
-    }
-    // 分片（r24）：内源单个附件有大小上限（600 MB 的 PPT Doctor 被拒），大文件按 <文件名>.000、.001… 放在同一个版本里。
-    const parts = [];
-    let firstPart = null;
-    for (let i = 0; i < 100; i++) {
-      const name = `${key}.${String(i).padStart(3, '0')}`;
-      const p = packages.find(x => x && String(x.originalFileName || '').toLowerCase() === name && safeUrl(x.url));
-      if (!p) break;
-      if (!firstPart) firstPart = p;
-      parts.push(safeUrl(p.url));
-    }
-    if (parts.length) {
-      return {
-        url: parts[0],
-        urls: parts,
-        projectId,
-        releaseId: rec.id,
-        releaseVersion: String(rec.version || ''),
-        packageId: firstPart && firstPart.id != null ? firstPart.id : null,
-        packageTag: String((firstPart && firstPart.tag) || ''),
-        urlSource: firstPart && firstPart.urlSource != null ? firstPart.urlSource : null,
-        projectName: state.projectName || '',
-      };
-    }
+    const found = matchPackage(rec, packages, key, projectId);
+    if (found) return found;
   }
   return miss('内源上没有这个文件');
 }
@@ -543,7 +582,14 @@ async function listPage(args) {
       // 老路查到比 Pages 更新的程序版本就用老路，否则（含老路要求登录、出错）以 Pages 为准——Pages 带着全部附件。
       state.pagesNote = '内源 Pages 索引里没有比本机新的程序版本，往下试了老路';
       const { compareVersions } = require('./manifest');
-      const newer = recs => { const a = topAppVersion(recs), b = topAppVersion(pg.records); return !!a && compareVersions(a, b) > 0; };
+      const hasWant = recs => !!args.wantRelease && (recs || []).some(r => {
+        const n = normVersion(r && r.version);
+        return (n === args.wantRelease || n.startsWith(args.wantRelease + ' ')) && (args.strict || !isMemberRelease(r.version));
+      });
+      const newer = recs => {
+        const a = topAppVersion(recs), b = topAppVersion(pg.records);
+        return (!!a && compareVersions(a, b) > 0) || (hasWant(recs) && !hasWant(pg.records));
+      };
       try {
         const r = await listPageLegacy({ ...args, noLogin: true });
         if (newer(r.records)) return r;
@@ -617,11 +663,11 @@ function keepHead(page, now) {
 // 第 1 页（最近 20 个版本）：同一时刻只发一次请求，成功后 10 分钟内复用；完整列表还新鲜时直接用完整列表。
 // noLogin（任务书 A2「按需取」）：预热、只读探测、取下载页地址这类不是用户真要用的读取，不为它开 Edge。
 // 要登录的调用方碰上在途的 noLogin 读取、而它因「要求登录」失败时，自己再读一次（允许登录）。
-async function loadHead({ fetchImpl, api, projectId, timeoutMs, now, noLogin = false }) {
+async function loadHead({ fetchImpl, api, projectId, timeoutMs, now, noLogin = false, wantRelease = '', strict = false }) {
   if (state.list && now() - state.listAt <= LIST_TTL_MS) return state.list;
   if (state.head && now() - state.headAt <= LIST_TTL_MS) return state.head;
   const start = quiet => {
-    const promise = listPage({ fetchImpl, api, projectId, page: 1, timeoutMs, now, noLogin: quiet }).then(p => keepHead(p, now))
+    const promise = listPage({ fetchImpl, api, projectId, page: 1, timeoutMs, now, noLogin: quiet, wantRelease, strict }).then(p => keepHead(p, now))
       .finally(() => { if (state.heading && state.heading.promise === promise) state.heading = null; });
     state.heading = { promise, noLogin: quiet };
     return promise;

@@ -80,9 +80,23 @@ function createCommunityService({ dataDir, edition, version, profileController, 
   const webhookUplink = edition && typeof fetchImpl === 'function'
     ? require('../core/community/webhook-uplink').createWebhookUplink({ stateFile: path.join(dataDir, 'community', 'webhook-uplink.json'), fetchImpl, now, isAllowed: () => !!isEnabled(), logger })
     : null;
+  // 2026-12-01：绿区云文档心跳上行器（下发了 pulseCloudDoc 时优先使用；24h 内存 JWT 缓存，状态只存时间戳与退避到 clouddocs-uplink.json）。
+  const cloudDocsTransport = edition
+    ? require('./community-clouddocs-transport').createCloudDocsTransport({ now, logger })
+    : null;
+  const cloudDocUplink = edition && cloudDocsTransport
+    ? require('../core/community/clouddocs-uplink').createCloudDocsUplink({
+      stateFile: path.join(dataDir, 'community', 'clouddocs-uplink.json'),
+      sendPulse: (p, doc, opts) => cloudDocsTransport.writePulse(p, doc, opts),
+      now,
+      isAllowed: () => !!isEnabled(),
+      logger,
+    })
+    : null;
   const client = createCommunityClient({ receiverAddress: edition ? receiverAddress : null, buildPayload: payload, isEnabled, host, fetchImpl, logger, now,
     readBlackboard: clientOptions.readBlackboard !== undefined ? clientOptions.readBlackboard : defaultBlackboard,
     webhookUplink: clientOptions.webhookUplink !== undefined ? clientOptions.webhookUplink : webhookUplink,
+    cloudDocUplink: clientOptions.cloudDocUplink !== undefined ? clientOptions.cloudDocUplink : cloudDocUplink,
     cacheFile: path.join(dataDir, 'community', 'board-cache.json'), onSummary: emit, ...clientOptions });
 
   // 收件机收到别人的心跳：在线数可能变了，最多每分钟推一次（1000 台每小时各一次也只是每分钟一条）。
@@ -144,7 +158,7 @@ function createCommunityService({ dataDir, edition, version, profileController, 
     }
   }
   function start() { if (edition && isEnabled()) client.start(); }
-  return { start, stop: () => { client.stop(); if (hostTimer) { timers.clearTimeout(hostTimer); hostTimer = null; } }, registerIpc, handlers, client, payload, installId, settings, notifyHost, webhookUplink };
+  return { start, stop: () => { client.stop(); if (hostTimer) { timers.clearTimeout(hostTimer); hostTimer = null; } }, registerIpc, handlers, client, payload, installId, settings, notifyHost, webhookUplink, cloudDocUplink, cloudDocsTransport };
 }
 
 module.exports = { createCommunityService };

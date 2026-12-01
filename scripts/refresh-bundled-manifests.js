@@ -79,7 +79,7 @@ async function doctorManifest(root) {
     try {
       const { files, ...rest } = JSON.parse(await getText(url));
       fullArchive(rest, url);
-      return { file: DOCTOR_FILE, content: JSON.stringify(rest, null, 2) + '\n', label: `PPT Doctor 清单 ${rest.version}（完整包 ${rest.full && rest.full.version}）` };
+      return { file: DOCTOR_FILE, content: JSON.stringify(rest, null, 2) + '\n', label: `PPT Doctor 清单 ${rest.version}（完整包 ${rest.full && rest.full.version}）`, rank: doctorRank };
     } catch (error) { errors.push(error.message); }
   }
   throw new Error(`PPT Doctor 清单读不到（${errors.join('；')}）`);
@@ -94,7 +94,7 @@ async function materialsManifest(root) {
     try {
       const raw = JSON.parse(await getText(new URL('component.json', base).href));
       if (!validTeamManifest(raw)) throw new Error('清单格式不对');
-      return { file: MATERIALS_FILE, content: JSON.stringify(raw, null, 1) + NL, label: `团队素材包清单 ${raw.version}` };
+      return { file: MATERIALS_FILE, content: JSON.stringify(raw, null, 1) + NL, label: `团队素材包清单 ${raw.version}`, rank: versionRank };
     } catch (error) { errors.push(error.message); }
   }
   throw new Error(`团队素材包清单读不到（${errors.join('；')}）`);
@@ -123,7 +123,7 @@ async function componentCatalog(root, { mod, file, label, rel }) {
 }
 const appearanceCatalog = root => componentCatalog(root, { mod: 'core/appearance-packs', file: APPEARANCE_FILE, label: '外观包目录', rel: 'hub-update/appearance/catalog.json' });
 const petCatalog = root => componentCatalog(root, { mod: 'core/hub-pet/role-packs', file: PET_FILE, label: '桌宠形象目录', rel: 'hub-update/hub-pet/catalog.json' });
-const bootSplashCatalog = root => componentCatalog(root, { mod: 'core/boot-splash', file: BOOT_SPLASH_FILE, label: '开场动画目录' });
+const bootSplashCatalog = root => componentCatalog(root, { mod: 'core/boot-splash', file: BOOT_SPLASH_FILE, label: '开场动画目录', rel: 'hub-update/boot-splash/catalog-v3.json' });
 
 async function ocrManifest(root) {
   const { validManifest } = require(path.join(root, 'core/company-assistant/ppt-ocr-component'));
@@ -134,10 +134,29 @@ async function ocrManifest(root) {
     try {
       const text = lf(await getText(new URL('component.json', base).href));
       const m = validManifest(JSON.parse(text));
-      return { file: OCR_FILE, content: text, label: `PPT 识别组件清单 ${m.version}` };
+      return { file: OCR_FILE, content: text, label: `PPT 识别组件清单 ${m.version}`, rank: versionRank };
     } catch (error) { errors.push(error.message); }
   }
   throw new Error(`PPT 识别组件清单读不到（${errors.join('；')}）`);
+}
+
+// 2026-12-01：PPT Doctor 及其组件（素材包、识别组件）自 11-25 起只发内源，镜像上的清单不再跟版本（停在 PPT Doctor 2.1.19 /
+// 完整基线 2.0.7、素材包 1.1.0），而仓库里的快照已按内源上真实存在的版本手动推进。发版时照镜像刷新会把快照改回旧版、
+// 一键安装又装出旧基线，所以这几份快照只升不降：镜像读到的比现有快照旧就保留现有快照、记一条警告。
+// rank(清单) 返回要比较的版本列表，逐项比较：PPT Doctor 先比完整基线、再比清单版本。
+const versionRank = m => [m && m.version];
+const doctorRank = m => [m && m.full && m.full.version, m && m.version];
+function olderThan(root, rank, next, old) {
+  const { compareVersions } = require(path.join(root, 'core/app-update/manifest'));
+  let prev;
+  try { prev = JSON.parse(old); } catch (_) { return false; }
+  const a = rank(next), b = rank(prev);
+  for (let i = 0; i < a.length; i++) {
+    if (!a[i] || !b[i]) return false;
+    const c = compareVersions(String(a[i]), String(b[i]));
+    if (c) return c < 0;
+  }
+  return false;
 }
 
 // 返回内容有变化的快照 [{ file, content, label }]；读不到的写进 warnings，不抛错。
@@ -149,7 +168,12 @@ async function fetchBundledManifests(root = ROOT) {
       if (!item) continue;
       let old = '';
       try { old = fs.readFileSync(path.join(root, item.file), 'utf8').replace(/\r\n/g, '\n'); } catch (_) {}
-      if (old !== item.content) changed.push(item);
+      if (old === item.content) continue;
+      if (item.rank && old && olderThan(root, item.rank, JSON.parse(item.content), old)) {
+        warnings.push(`镜像上的${item.label}比程序里的快照旧，不回退`);
+        continue;
+      }
+      changed.push(item);
     } catch (error) { warnings.push(error.message); }
   }
   return { changed, warnings };

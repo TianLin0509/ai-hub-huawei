@@ -3214,7 +3214,7 @@ console.log(`[low-overhead] 判定=${optionalFeatures.installKind()} 低开销�
 // 关窗口最小化到托盘（2026-11-12）：开关也放「可选功能」，默认关。
 var trayController = null;
 // 社区统计（2026-11-24，main/community-service.js）：发送端与收件机本机的存储，下面建好后填进来。
-var communityServiceRef = null, communityHostRef = null, communityBoardAbort = () => {};
+var communityServiceRef = null, communityHostRef = null, communityCrewRef = null, communityBoardAbort = () => {};
 // 界面语言（2026-11-20）：默认中文，设置里选 English 才切英文；对话框/菜单/托盘/通知统一按词典翻译（main/i18n-main.js）。
 try {
   require('./main/i18n-main').installMainI18n({
@@ -3336,9 +3336,10 @@ async function applyOptionalFeature(id, on) {
     } else if (id === 'multiOpen') {
       optionalFeatures.set('multiOpen', on);
     } else if (id === 'community' && communityServiceRef) {
-      // 关掉立即停发；打开后首次心跳仍随机等 2–6 分钟。
+      // 关掉立即停发并关闭团队直连端口；打开后首次心跳仍随机等 2–6 分钟。
       optionalFeatures.set('community', on);
       communityServiceRef.client.setEnabled(on);
+      void communityCrewRef?.setEnabled?.(on);
     } else throw new Error('这个版本没有这项功能');
 }
 ipcMain.handle('optional-features:set', async (_event, request = {}) => {
@@ -5463,6 +5464,19 @@ require('./main/ipc/boot-splash-handlers').registerBootSplashIpc(ipcMain, { data
             dataDir: getHubDataDir() }).catch(() => {}).finally(() => { try { appUpdate.noteOpenxThanks?.(hb.thanksCount(getHubDataDir())); } catch (_) {} });
         } catch (_) { /* 补记失败不影响启动 */ }
       }, 6 * 60 * 1000).unref?.();
+      // 历史组件下载量补记（2026-12-01）：本机由 Hub 装好、留有落盘凭据的组件，在内源上没记过的各补一次；每台只做一轮，
+      // 启动 8 分钟后跑（和上面 6 分钟的程序版本补记错开），AI_HUB_OPENX_COMPONENT_BACKFILL=0 关闭（main/openx-component-backfill.js）。
+      const componentBackfillTimer = setTimeout(() => {
+        try {
+          if (!appUpdate.openxRecorder) return;
+          const cb = require('./main/openx-component-backfill');
+          void cb.backfillComponents({ recorder: appUpdate.openxRecorder, openxSource: require('./core/app-update/openx-source'),
+            fetchImpl: (...args) => require('electron').net.fetch(...args), dataDir: getHubDataDir(),
+            scan: cb.defaultScan({ dataDir: getHubDataDir(), assistant: companyAssistantService }) }).catch(() => {});
+        } catch (_) { /* 补记失败不影响启动 */ }
+      }, 8 * 60 * 1000);
+      componentBackfillTimer.unref?.();
+      app.once('will-quit', () => clearTimeout(componentBackfillTimer));
       // CLI 一键安装（2026-11-07）：组件从公司内源下载。
       try {
         const { createCliInstaller } = require('./core/cli-tools/installer');
@@ -5574,7 +5588,6 @@ require('./main/ipc/boot-splash-handlers').registerBootSplashIpc(ipcMain, { data
         app.whenReady().then(() => communityServiceRef.start()).catch(() => {});
         app.on('will-quit', () => communityServiceRef?.stop());
       } catch (e) { console.warn('[community] 初始化失败：', e && e.message); }
-      // 社区·我的团队（2026-11-28）：黄区局域网里按 IP 组队，成员之间的 agent 来信、广播与文件分享（信箱在各自的共享文件夹里，内容团队钥匙加密）。
       if (distribution.target === 'company') try {
         const { createCommunityCrewMain } = require('./main/community-crew-service');
         const crew = createCommunityCrewMain({ dataDir: getHubDataDir(), isEnabled: () => optionalFeatures.get('community'),
@@ -5584,6 +5597,7 @@ require('./main/ipc/boot-splash-handlers').registerBootSplashIpc(ipcMain, { data
             // 没开公司助理时没人订阅通知总线，团队来信自己弹桌面小卡，点开去「我的团队」（2026-11-30 RSI）。
             if (!require('./core/company-assistant/gate').companyAssistantEnabled()) try { void desktopNotificationController?.show({ sessionId: 'community-crew', title: notice.title, body: notice.text, kind: 'assistant', noticeKind: 'crew' }); } catch { /* 小卡没准备好 */ }
           } });
+        communityCrewRef = crew;
         crew.registerIpc(ipcMain);
         app.whenReady().then(() => crew.start()).catch(() => {});
         app.on('will-quit', () => crew.stop());

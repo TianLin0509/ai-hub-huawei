@@ -127,6 +127,44 @@ function bundledCatalog(validate) {
   } catch (_) { return null; }
 }
 
+// 2026-12-01：内源 Pages 上的组件目录（发版流水线放上去的同一份签名原文）。正式地址只认内源域名的 https；
+// AI_HUB_OPENX_CLI_CATALOG_URL 覆盖（测试与排查，可指向本机假服务），写 0 关掉。没有配置返回空串。
+const PAGES_CATALOG_TIMEOUT_MS = 4000;
+const PAGES_CATALOG_MAX_BYTES = 2 * 1024 * 1024;
+const PAGES_CATALOG_COOLDOWN_MS = 2 * 60 * 1000;
+function cliCatalogUrl(env = process.env) {
+  const raw = String(env.AI_HUB_OPENX_CLI_CATALOG_URL == null ? '' : env.AI_HUB_OPENX_CLI_CATALOG_URL).trim();
+  if (raw === '0') return '';
+  if (raw) { try { const u = new URL(raw); return /^https?:$/.test(u.protocol) ? u.href : ''; } catch (_) { return ''; } }
+  let config = null;
+  try { config = require('../app-update/openx-config'); } catch (_) { return ''; }
+  return config && config.cliCatalogPagesUrl ? require('../app-update/openx-source').safeUrl(config.cliCatalogPagesUrl) : '';
+}
+// 匿名读 Pages 上的组件目录并验签。任何问题（超时、非 200、跳转、网页确认页、过大、不是 JSON、验签不过）都抛错，由调用方回落到自带快照。
+async function fetchPagesCatalog(url, { fetchImpl, validate, signal = null, timeoutMs = PAGES_CATALOG_TIMEOUT_MS } = {}) {
+  if (typeof fetchImpl !== 'function') throw new Error('没有网络');
+  const ac = new AbortController();
+  const onAbort = () => ac.abort();
+  if (signal) { if (signal.aborted) ac.abort(); else signal.addEventListener('abort', onAbort, { once: true }); }
+  const timer = setTimeout(() => ac.abort(), timeoutMs);
+  try {
+    const res = await fetchImpl(url, { signal: ac.signal, cache: 'no-store', redirect: 'error' });
+    if (!res || !res.ok) throw new Error(`Pages 组件目录返回 HTTP ${res && res.status}`);
+    const len = Number(res.headers && typeof res.headers.get === 'function' ? res.headers.get('content-length') : 0);
+    if (len > PAGES_CATALOG_MAX_BYTES) throw new Error('Pages 组件目录过大');
+    const text = String(await res.text());
+    if (Buffer.byteLength(text) > PAGES_CATALOG_MAX_BYTES) throw new Error('Pages 组件目录过大');
+    if (/^\s*</.test(text)) throw new Error('Pages 组件目录返回的是网页');
+    return validate(JSON.parse(text.replace(/^\uFEFF/, '').trim()));
+  } catch (error) {
+    if (ac.signal.aborted && !(signal && signal.aborted)) throw new Error(`Pages 组件目录 ${timeoutMs / 1000} 秒内没读到`);
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    if (signal) signal.removeEventListener('abort', onAbort);
+  }
+}
+
 // 快照里的 DSH 条目（只读版本号给手动安装命令用，不拿它下载，所以不验签）。
 function bundledDsh() {
   try { return bundledCatalog(raw => raw).components.find(c => c.id === 'dsh') || null; } catch (_) { return null; }
@@ -139,9 +177,9 @@ function attemptsText(attempts) {
 function createCliInstaller({ sources = [], fetchImpl, env = process.env, key, onState = () => {},
   run = runVersion, nodeUsable = null,
   idleTimeoutMs, connectTimeoutMs, logger = console, npmRun, getDshEntry = () => ({}), busyRetry = {},
-  processLines = runningCommandLines } = {}) {
+  processLines = runningCommandLines, bundled = bundledCatalog } = {}) {
   const root = () => registry.toolsRoot(env);
-  let catalog = null, catalogAt = 0, catalogFrom = [];
+  let catalog = null, catalogAt = 0, catalogFrom = [], pagesCatalogRetryAt = 0;
   let busy = null, abort = null;
   const tools = {};
   for (const id of registry.IDS) tools[id] = { phase: 'idle' };
@@ -156,7 +194,10 @@ function createCliInstaller({ sources = [], fetchImpl, env = process.env, key, o
       try { const hit = gitBash.locateGitBash(env); git = hit ? { bash: hit.bash, source: hit.source } : null; } catch (_) {}
       if (!git && installed.claude) advice = { claude: GIT_ADVICE };
     }
-    return { available: sources.length > 0, busy, tools: JSON.parse(JSON.stringify(tools)), installed, advice, git,
+    // 内源生效时组件只从内源下，不靠给定的源：有没有配外网源都算可以一键安装。
+    let openxOn = false;
+    try { openxOn = require('../app-update/openx-source').active(env); } catch (_) {}
+    return { available: sources.length > 0 || openxOn, busy, tools: JSON.parse(JSON.stringify(tools)), installed, advice, git,
       catalog: catalog ? catalog.components.map(c => ({ id: c.id, name: c.name, version: c.version, license: c.license,
         bytes: c.files.reduce((n, f) => n + f.bytes, 0) })) : null };
   }
@@ -193,10 +234,26 @@ function createCliInstaller({ sources = [], fetchImpl, env = process.env, key, o
     const validate = raw => catalogLib.validateCatalog(raw, key === undefined ? {} : { key });
     // R29/R35：内源生效时只用随程序发布的签名目录快照（发版时刷新、同一把公钥验签），不去外网读目录；文件只从内源下。
     // 内源不生效（纯 Node 单测、测试注入 AI_HUB_UPDATE_SOURCES）时读给定源上的目录。
+    // 2026-12-01：同时匿名读一次内源 Pages 上的组件目录（同一把公钥验签），比自带快照新才用它；读不到、验签不过、不比快照新都静默用快照。
+    // Pages 失败后 2 分钟内不再去读，直接用快照（不拖慢、不阻断安装）。
     if (require('../app-update/openx-source').active(env)) {
-      const snap = bundledCatalog(validate);
-      if (!snap) throw new Error('程序自带的组件目录缺失或校验没通过，请更新 Hub 后再试');
-      catalog = snap; catalogAt = Date.now(); catalogFrom = sources; return catalog;
+      const snap = bundled(validate);
+      let chosen = snap;
+      const url = cliCatalogUrl(env);
+      if (url && Date.now() >= pagesCatalogRetryAt) {
+        try {
+          const remote = await fetchPagesCatalog(url, { fetchImpl: resolveFetch(fetchImpl), validate, signal });
+          const when = c => Date.parse(c && c.publishedAt) || 0;
+          if (!snap || when(remote) > when(snap)) chosen = remote;
+          pagesCatalogRetryAt = 0;
+        } catch (error) {
+          if (signal && signal.aborted) throw new Error('已取消');
+          pagesCatalogRetryAt = Date.now() + PAGES_CATALOG_COOLDOWN_MS;
+          try { logger.info?.('[cli-tools] 内源 Pages 组件目录没用上，用程序自带的：' + (error && error.message)); } catch (_) {}
+        }
+      }
+      if (!chosen) throw new Error('程序自带的组件目录缺失或校验没通过，请更新 Hub 后再试');
+      catalog = chosen; catalogAt = Date.now(); catalogFrom = sources; return catalog;
     }
     if (!sources.length) throw new Error('这个版本没有配置组件下载源，暂不能一键安装');
     const fetchFn = resolveFetch(fetchImpl);
@@ -487,4 +544,4 @@ function createCliInstaller({ sources = [], fetchImpl, env = process.env, key, o
   return { snapshot, install, refreshGit, cancel: () => { abort?.abort(); return snapshot(); }, loadCatalog };
 }
 
-module.exports = { createCliInstaller, runVersion, pathNodeUsable, retryBusy, ownedName, runningCommandLines, NAMES, fmtBytes, READY_MARK };
+module.exports = { createCliInstaller, runVersion, pathNodeUsable, retryBusy, ownedName, runningCommandLines, NAMES, fmtBytes, READY_MARK, cliCatalogUrl, fetchPagesCatalog };

@@ -313,7 +313,10 @@ test('命令行组件：只走内源时直接用自带的签名目录，一次�
   const cat = await withEnv(ENV, () => inst.loadCatalog());
   assert.ok(cat.components.some(c => c.id === 'codex'));
   assert.equal(inst.snapshot().catalogNote || '', '', '不再写「在线下载源读不到」');
-  assert.deepEqual(net.urls, []);
+  // 2026-12-01：内源 Pages 上的签名目录（同在内源域名）会读一次，读不到就用自带快照；外网目录一次都不读。
+  const openxHost = new URL(require('../core/app-update/openx-config').fileSite).hostname;
+  assert.deepEqual(net.urls.filter(u => new URL(u).hostname !== openxHost), []);
+  assert.ok(net.urls.length <= 1);
 });
 
 test('PPT Doctor：只用自带清单；内源连不上时报「检查公司网络」，不去外网量大小、不从外网下', async () => {

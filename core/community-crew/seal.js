@@ -92,5 +92,11 @@ const prettyCode = code => { const c = normCode(code); return [8, 12].includes(c
 // 文件名与钥匙使用不同标签做昂贵派生，避免文件名提供廉价的离线校验。
 const inviteId = code => crypto.scryptSync(normCode(code), 'hub-crew-invite-id', 16).toString('hex');
 const inviteKey = code => crypto.scryptSync(normCode(code), 'hub-crew-invite-key', 32).toString('base64url');
+const inviteAuthToken = code => crypto.scryptSync(normCode(code), 'hub-crew-invite-auth', 32).toString('base64url');
+const crewAuthToken = key => crypto.createHmac('sha256', keyBuf(key)).update('hub-crew-http-auth-v1').digest('base64url');
+function safeEqual(a, b) {
+  const x = Buffer.from(String(a || ''), 'utf8'), y = Buffer.from(String(b || ''), 'utf8');
+  return x.length > 0 && x.length === y.length && crypto.timingSafeEqual(x, y);
+}
 
-module.exports = { newKey, seal, open, sealJson, openJson, sealFile, openFile, newInviteCode, normCode, prettyCode, inviteId, inviteKey, CODE_ALPHABET };
+module.exports = { newKey, seal, open, sealJson, openJson, sealFile, openFile, newInviteCode, normCode, prettyCode, inviteId, inviteKey, inviteAuthToken, crewAuthToken, safeEqual, CODE_ALPHABET };

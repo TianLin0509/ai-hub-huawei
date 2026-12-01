@@ -164,4 +164,33 @@ async function inboundSmbPeers(opts = {}) {
 const boxDir = share => path.join(share.path, BOX_DIR);
 const peerBoxDir = (ip, shareName) => `\\\\${ip}\\${shareName}\\${BOX_DIR}`;
 
-module.exports = { openFirewall, READER_SID, shareAccess, shareScope, BOX_DIR, NEW_SHARE_NAME, powershell, listShares, usable, pickShare, createShare, defaultNewPath, boxDir, peerBoxDir, probeSmb, inboundSmbPeers, parseInboundSmb };
+// 只读检测旧版创建过的 AIHubCommunity Windows 共享（绝不碰用户自己建的其他共享）。
+async function detectLegacyShare(opts = {}) {
+  if (process.platform !== 'win32' && !opts.spawnImpl) return { exists: false };
+  try {
+    const raw = await powershell(`$s = Get-SmbShare -Name '${NEW_SHARE_NAME}' -ErrorAction SilentlyContinue; if ($s) { [pscustomobject]@{ name = [string]$s.Name; path = [string]$s.Path } | ConvertTo-Json -Compress }`, opts);
+    if (!raw) return { exists: false };
+    const info = JSON.parse(raw);
+    if (!info || info.name !== NEW_SHARE_NAME) return { exists: false };
+    let scope = null;
+    try { scope = shareScope(await shareAccess(NEW_SHARE_NAME, opts)); } catch { scope = null; }
+    return { exists: true, name: info.name, path: String(info.path || ''), scope };
+  } catch { return { exists: false }; }
+}
+
+// 一键移除旧版创建的 AIHubCommunity Windows 共享（只删共享映射，不删硬盘上的文件夹与文件，需一次管理员确认）。
+async function removeLegacyShare({ timeoutMs = 120000, spawnImpl } = {}) {
+  const inner = `$ErrorActionPreference='Stop'; try { if (Get-SmbShare -Name '${NEW_SHARE_NAME}' -ErrorAction SilentlyContinue) { Remove-SmbShare -Name '${NEW_SHARE_NAME}' -Force }; if (Get-SmbShare -Name '${NEW_SHARE_NAME}' -ErrorAction SilentlyContinue) { exit 2 }; exit 0 } catch { exit 3 }`;
+  const encoded = Buffer.from(inner, 'utf16le').toString('base64');
+  const outer = `$r = Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList '-NoProfile','-NonInteractive','-EncodedCommand','${encoded}'; $r.ExitCode`;
+  let code;
+  try { code = await powershell(outer, { timeoutMs, spawnImpl }); }
+  catch (e) {
+    if (/cancel|取消|拒绝|denied/i.test(e.message)) throw new Error('没有完成管理员确认，旧共享没有移除');
+    throw e;
+  }
+  if (String(code).trim() !== '0') throw new Error('没能移除旧共享（可能没有管理员权限），可在资源管理器或「计算机管理 → 共享」里手动停止共享 AIHubCommunity');
+  return { ok: true };
+}
+
+module.exports = { openFirewall, READER_SID, shareAccess, shareScope, detectLegacyShare, removeLegacyShare, BOX_DIR, NEW_SHARE_NAME, powershell, listShares, usable, pickShare, createShare, defaultNewPath, boxDir, peerBoxDir, probeSmb, inboundSmbPeers, parseInboundSmb };

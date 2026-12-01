@@ -1,15 +1,15 @@
 {
-  "version": "2.1.19",
-  "notes": "PPT Doctor v2.1.19 full",
+  "version": "2.1.23",
+  "notes": "PPT Doctor v2.1.23 full",
   "edition": "full",
   "entry": "PPT-Doctor.exe",
   "build": {
-    "commit": "55bed1eb7eca35ca7d244b5dda52974148c5575f",
-    "built_at": "2026-11-25T13:02:08+0000"
+    "commit": "9384b4cbb46434205fe649613563d5902344efc3",
+    "built_at": "2026-11-28T15:27:28+0000"
   },
   "full": {
-    "version": "2.0.7",
-    "path": "PPT-Doctor-v2.0.7.zip",
-    "sha256": "5f4f59c82adb42650f24ed7739d086ce0119189ec5c8544609a2a14777118fd4"
+    "version": "2.1.23",
+    "path": "PPT-Doctor-v2.1.23.zip",
+    "sha256": "51eef70d819f5305bfe46963319bb8bcb9f4fcd9513b80df77b9e2b8c04c05b6"
   }
 }

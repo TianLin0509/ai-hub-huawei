@@ -13,6 +13,14 @@ const size = n => { n = Number(n) || 0; return n >= 1024 ** 3 ? (n / 1024 ** 3).
 const clock = at => { const d = new Date(at); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
 const daysLeft = (exp, now = Date.now()) => Math.max(0, Math.ceil((exp - now) / 86400000));
 
+const MODEL_ERR = {
+  policy: '当前所选后端被公司版策略拦下，请在设置 › 功能使用的 Agent 中改用 CodeAgent：',
+  timeout: '模型回答超时，暂时没有草稿，请直接回复：',
+  missing: '未找到可用的模型命令行，暂时没有草稿，请直接回复：',
+  failed: '模型调用未成功，暂时没有草稿，请直接回复：',
+};
+const draftNote = it => (it.draft ? '接待 agent 起草了一份，改好再寄出：' : (it.modelErr && Object.hasOwn(MODEL_ERR, it.modelErr) ? MODEL_ERR[it.modelErr] : '还没有草稿（没有可用模型时只能你来写）：'));
+
 // 我发出的提问：对方那边处理到哪一步（来自对方名片里的回执）。
 const STEP = { drafting: ['wait', '对方的 agent 正在起草'], queued: ['wait', '对方排队处理中'], answering: ['wait', '对方的 agent 正在作答'], wait: ['wait', '对方已收到，等对方确认回信'],
   recv: ['in', '对方已收到'], rejected: ['no', '对方按规则不回答'], ignored: ['done', '对方选择不回'], expired: ['done', '已过期'], auto: ['auto', '对方已自动答，回信在路上'], sent: ['auto', '对方已回，回信在路上'] };
@@ -41,9 +49,13 @@ function verTag(m, mine) {
 }
 // 提醒更新的公告正文：带本机版本和免登录下载页（内源下载页的按钮要登录才下得了）。
 // 我读得到他、他读不到我时就地说清楚，并给一键下一步（2026-11-30 RSI）。
-function reachTip(m) {
+function reachTip(m, http = false) {
   if (m.me || !m.reach) return '';
   if (m.reach === 'unknown-me') return '<div class="cc-err">他那边的名单里还没有你，你发的消息他看不到。请他打开社区页等半分钟；还不行就请他在「成员」里重新生成邀请发给你，你再加入一次。</div>';
+  if (http) {
+    return '<div class="cc-err">你几分钟前发的消息他一直没收到：多半是你这台电脑的防火墙挡住了团队端口，他连不上你的信箱。'
+      + ' <button class="cc-btn" data-cc="firewall">一键放行端口（需管理员确认）</button></div>';
+  }
   return '<div class="cc-err">你几分钟前发的消息他一直没收到：多半是你这台电脑的防火墙挡住了文件共享（445），他读不到你的信箱。'
     + ' <button class="cc-btn" data-cc="firewall">一键放行（需管理员确认）</button></div>';
 }
@@ -89,6 +101,7 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {} }) {
   const sceneEl = $('scene');
   const scene = createScene(sceneEl, { depth: [55, 92], minS: 1.0, maxS: 1.22, onPick: o => pickPet(o) });
   let snap = null, cur = '', tab = 'feed', openMail = '', setupMode = '', inviteOut = null, flowBusy = false, visible = false, busyConfirm = false, shareErr = '', triedDetect = false;
+  const isHttp = () => !!(snap && snap.transport === 'http');
   const crew = () => (snap && snap.crews.find(c => c.id === cur)) || (snap && snap.crews[0]) || null;
   const meM = () => { const c = crew(); return c ? c.members.find(m => m.me) : null; };
   const member = id => { const c = crew(); return c ? c.members.find(m => m.id === id) : null; };
@@ -152,7 +165,7 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {} }) {
   function paintSetup() {
     const el = $('setup');
     let mode = setupMode;
-    if (!mode && snap && !snap.share) mode = 'share';
+    if (!mode && snap && !isHttp() && !snap.share) mode = 'share';
     if (!mode && snap && !snap.crews.length) mode = 'start';
     if (!mode && !snap) mode = 'loading';
     el.hidden = !mode;
@@ -168,12 +181,14 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {} }) {
       return;
     }
     const canClose = snap && snap.crews.length;
+    const joinPlaceholder = isHttp() ? '把同事发来的整段邀请（含地址 http://IP:端口 和邀请码）粘贴到这里' : '把同事发来的整段邀请（含 \\\\IP\\共享名 和邀请码）粘贴到这里';
     el.innerHTML = `<div class="box" style="width:560px"><h3>${mode === 'join' ? '加入团队' : mode === 'new' ? '建一个团队' : '组建你的第一个团队'}</h3>
       <p>团队里的桌宠可以聊进展、互相分享文件，同事的 agent 也能来问你的 agent。所有交流双方完全可见。</p>
       <div class="two">
         ${mode !== 'join' ? `<div><b>建一个团队</b><input class="cc-in" data-slot="newname" maxlength="30" placeholder="团队名，例如 调度算法小组" style="width:100%"><div class="cc-ops"><button class="cc-btn pri" data-cc="create">建立</button></div></div>` : ''}
-        ${mode !== 'new' ? `<div${mode === 'join' ? ' style="grid-column:1/-1"' : ''}><b>加入同事的团队</b><textarea class="cc-in" data-slot="joinText" placeholder="把同事发来的整段邀请（含 \\\\IP\\共享名 和邀请码）粘贴到这里"></textarea><div class="cc-ops"><button class="cc-btn pri" data-cc="dojoin">加入</button></div></div>` : ''}
+        ${mode !== 'new' ? `<div${mode === 'join' ? ' style="grid-column:1/-1"' : ''}><b>加入同事的团队</b><textarea class="cc-in" data-slot="joinText" placeholder="${joinPlaceholder}"></textarea><div class="cc-ops"><button class="cc-btn pri" data-cc="dojoin">加入</button></div></div>` : ''}
       </div>
+      ${legacyShareBox(snap)}
       <div class="cc-ops" style="justify-content:space-between"><span class="cc-err" data-slot="setuperr"></span>${canClose ? '<button class="cc-btn ghost" data-cc="closesetup">取消</button>' : ''}</div></div>`;
   }
   async function detect(force) {
@@ -223,7 +238,7 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {} }) {
             <div class="ln${it.mine ? ' mine' : ''}"><span class="s"><span data-i18n-skip>${esc(nickOf(it.from))}</span> <span>的 agent</span> · ${clock(it.at)} · ${INTENT[it.intent] || ''}</span><span class="tx" data-i18n-skip>${esc(it.text)}</span></div>
             ${ans ? `<div class="ln${it.mine ? '' : ' mine'}"><span class="s"><span data-i18n-skip>${esc(it.mine ? nickOf(it.to) : nickOf(meId))}</span> <span>的接待 agent</span> · ${clock(ans.at)}</span><span class="tx" data-i18n-skip>${esc(ans.text)}</span></div>` : ''}
           </div>
-          ${!it.mine && (it.status === 'wait' || it.status === 'answering') ? `<div class="cc-draft"><div class="cc-note">${it.draft ? '接待 agent 起草了一份，改好再寄出：' : '还没有草稿（没有可用模型时只能你来写）：'}</div>
+          ${!it.mine && (it.status === 'wait' || it.status === 'answering') ? `<div class="cc-draft"><div class="cc-note">${draftNote(it)}</div>
             <textarea class="cc-in" data-slot="draft" data-i18n-skip>${esc(it.draft || '')}</textarea>
             <div class="cc-ops"><button class="cc-btn pri" data-cc="sendreply" data-id="${esc(it.id)}">寄出</button><button class="cc-btn" data-cc="ignore" data-id="${esc(it.id)}">忽略</button></div></div>` : ''}
           ${it.mine && ans ? `<div class="cc-ops"><button class="cc-btn" data-cc="copy" data-text="${esc(ans.text)}">复制回信</button></div>` : ''}
@@ -254,36 +269,61 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {} }) {
           ${i.local && i.local.state === 'error' ? `<div class="cc-err">${esc(i.local.error)}</div>` : ''}</div>${act}</div>`;
       };
       const tr = (snap.transfers || []).map(t => `<div class="cc-row"><div class="ic">⏳</div><div class="grow"><b data-i18n-skip>${esc(t.name)}</b><div class="cc-prog"><i style="width:${Math.round(t.done / Math.max(1, t.total) * 100)}%"></i></div></div></div>`).join('');
+      const shareNote = isHttp()
+        ? '分享是复制一份快照、加密存在你本机团队信箱，只有团队成员凭口令能取回并解开；到期自动删除。收到的文件放在本机：'
+        : '分享是复制一份快照、加密放进你的共享文件夹，只有团队成员能解开；到期自动删除。收到的文件放在本机：';
       B.innerHTML = `${tr}<div class="cc-sec" style="margin-top:0">分享</div>${sh.map(row).join('') || '<p class="cc-note">还没有分享。对桌宠说「把 D:\\某个文件夹 分享给某某，用法是 …」。</p>'}
-        <p class="cc-note" style="margin-top:10px">分享是复制一份快照、加密放进你的共享文件夹，只有团队成员能解开；到期自动删除。收到的文件放在本机：<span data-i18n-skip>${esc(snap.receivedRoot || '')}</span></p>`;
+        <p class="cc-note" style="margin-top:10px">${shareNote}<span data-i18n-skip>${esc(snap.receivedRoot || '')}</span></p>`;
       return;
     }
     if (tab === 'mem') {
+      const httpMode = isHttp();
+      const addrOf = m => httpMode ? `http://${esc(m.ip)}${m.port ? ':' + esc(m.port) : ''}` : `\\\\${esc(m.ip)}\\${esc(m.share)}`;
+      const peerVal = m => httpMode && m.port && Number(m.port) !== 18768 ? `${m.ip}:${m.port}` : m.ip;
+      const invTip = httpMode
+        ? '同事加入后会立刻出现在这里；如果对方连不上你的端口，可到「规则」页点「一键放行端口」。'
+        : '同事加入后约半分钟出现在这里；久等不到时填上对方 IP 再生成一次邀请。';
       B.innerHTML = `<div class="cc-sec" style="margin-top:0">成员与 IP</div>` + c.members.map(m => `<div class="cc-row"><div class="ic in"><img src="${esc(petSrc(m.pet).src)}" alt=""></div>
           <div class="grow"><div><b data-i18n-skip>${esc(m.nick)}</b>${m.me ? ' <span class="cc-pill done">我</span>' : ''}</div>
-          <div class="sm"><i class="cc-dot ${m.me ? m.status : m.online ? m.status : 'off'}"></i>${m.me ? ST[m.status] || '在线' : m.online ? ST[m.status] || '在线' : '不在线'}${!m.me && m.seenAt ? ` · <span>最近联系</span> <span>${ago(m.seenAt)}</span>` : ''}${verTag(m, (meM() || {}).ver)}${m.agent && m.agent.state === 'drafting' ? ' · <span class="cc-pill wait">agent 正在给你起草回信</span>' : m.agent && m.agent.state === 'busy' ? ' · <span class="cc-pill wait">agent 正在处理来信</span>' : ''}${m.error ? ` · <span class="cc-err">${esc(m.error)}</span>` : ''}${reachTip(m)}</div>
-          <div class="sm" data-i18n-skip>\\\\${esc(m.ip)}\\${esc(m.share)}</div></div>
+          <div class="sm"><i class="cc-dot ${m.me ? m.status : m.online ? m.status : 'off'}"></i>${m.me ? ST[m.status] || '在线' : m.online ? ST[m.status] || '在线' : '不在线'}${!m.me && m.seenAt ? ` · <span>最近联系</span> <span>${ago(m.seenAt)}</span>` : ''}${verTag(m, (meM() || {}).ver)}${m.agent && m.agent.state === 'drafting' ? ' · <span class="cc-pill wait">agent 正在给你起草回信</span>' : m.agent && m.agent.state === 'busy' ? ' · <span class="cc-pill wait">agent 正在处理来信</span>' : ''}${m.error ? ` · <span class="cc-err">${esc(m.error)}</span>` : ''}${reachTip(m, httpMode)}</div>
+          <div class="sm" data-i18n-skip>${addrOf(m)}</div></div>
           ${m.me ? `<select class="cc-in" data-cc-ip="me" style="width:118px">${[...new Set([snap.me.ip, ...(snap.me.ipCandidates || [])].filter(Boolean))].map(ip => `<option${ip === snap.me.ip ? ' selected' : ''}>${esc(ip)}</option>`).join('')}</select>`
-            : `<input class="cc-in" data-cc-ip="${esc(m.id)}" value="${esc(m.ip)}" style="width:108px;font-family:Consolas,monospace"><button class="cc-btn" data-cc="test" data-id="${esc(m.id)}">测</button>`}</div>`).join('') +
+            : `<input class="cc-in" data-cc-ip="${esc(m.id)}" value="${esc(peerVal(m))}" style="width:120px;font-family:Consolas,monospace"><button class="cc-btn" data-cc="test" data-id="${esc(m.id)}">测</button>`}</div>`).join('') +
         `<div class="cc-sec">邀请同事</div>
-        <div style="display:flex;gap:6px"><input class="cc-in" data-slot="invname" placeholder="名字" maxlength="24" style="width:90px"><input class="cc-in" data-slot="invip" placeholder="对方 IP（建议填）" style="flex:1;font-family:Consolas,monospace"><button class="cc-btn pri" data-cc="invite">生成邀请</button></div>
+        <div style="display:flex;gap:6px"><input class="cc-in" data-slot="invname" placeholder="名字" maxlength="24" style="width:90px"><input class="cc-in" data-slot="invip" placeholder="${httpMode ? '对方 IP（可不填）' : '对方 IP（建议填）'}" style="flex:1;font-family:Consolas,monospace"><button class="cc-btn pri" data-cc="invite">生成邀请</button></div>
         ${inviteOut ? `<div class="cc-recv"><div class="cc-note">把这段话用 WeLink 发给对方（7 天内有效）：</div><div data-i18n-skip style="white-space:pre-wrap">${esc(inviteOut.message)}</div><div class="cc-ops"><button class="cc-btn" data-cc="copy" data-text="${esc(inviteOut.message)}">复制</button></div></div>` : ''}
-        ${c.invites.length ? `<div class="cc-note" style="margin-top:6px"><span>有效邀请（7 天内可多人用）：</span>${c.invites.map(v => `<span data-i18n-skip>${esc(v.forName || v.ip || '同事')}</span>${v.joined ? `<span>（已加入 ${v.joined} 人）</span>` : ''}`).join('、')}</div><div class="cc-note">同事加入后约半分钟出现在这里；久等不到时填上对方 IP 再生成一次邀请。</div>` : ''}
+        ${c.invites.length ? `<div class="cc-note" style="margin-top:6px"><span>有效邀请（7 天内可多人用）：</span>${c.invites.map(v => `<span data-i18n-skip>${esc(v.forName || v.ip || '同事')}</span>${v.joined ? `<span>（已加入 ${v.joined} 人）</span>` : ''}`).join('、')}</div><div class="cc-note">${invTip}</div>` : ''}
+        ${legacyShareBox(snap)}
         <div class="cc-ops" style="margin-top:16px"><button class="cc-btn ghost" data-cc="leave">离开这个团队</button></div>
         <p class="cc-note">IP 直接改就生效，改完会自动去敲一下门确认连通。</p>`;
       return;
     }
     if (tab === 'set') {
       const r = snap.rules || {};
+      const ep = snap.endpoint || {};
+      const epAddr = ep.listening ? `http://${ep.ip || snap.me.ip || '?'}:${ep.port}` : '';
+      const epWarn = ep.listening && ep.ephemeral ? '<div class="sm cc-err">当前使用临时随机端口（默认端口段均被占用），重启后端口可能变化；若防火墙拦截需重新放行。</div>' : '';
+      const boxSection = isHttp()
+        ? `<div class="cc-sec">团队通信</div>
+        <div class="cc-row"><div class="grow"><div><span>本机直连地址</span> ${epAddr ? `<b data-i18n-skip>${esc(epAddr)}</b>` : `<span class="cc-err" data-i18n-skip>${esc(ep.error || '端口未启动')}</span>`}</div><div class="sm">不开 Windows 共享文件夹，只允许公司内网凭团队口令访问，内容全程加密。</div>${epWarn}</div><button class="cc-btn" data-cc="firewall">一键放行端口（需管理员确认）</button></div>
+        ${legacyShareBox(snap)}`
+        : `<div class="cc-sec">团队信箱</div>
+        <div class="cc-row"><div class="grow"><div><span>共享文件夹</span> <b data-i18n-skip>${esc(snap.share ? snap.share.name : '未设置')}</b></div><div class="sm" data-i18n-skip>${esc(snap.share ? snap.share.path : '')}</div>${shareScopeLine(snap)}</div><button class="cc-btn" data-cc="redetect">重新检测</button></div>`;
       B.innerHTML = `<div class="cc-sec" style="margin-top:0">来信怎么处理（程序按这张表判，不由模型判）</div>` +
         ['ask', 'progress', 'review', 'task', 'person'].map(k => `<div class="cc-row"><span class="grow">${INTENT[k]}</span><select class="cc-in" data-rule="${k}">${(k === 'person' ? ['draft', 'reject'] : ['auto', 'draft', 'reject']).map(v => `<option value="${v}"${r[k] === v ? ' selected' : ''}>${RULE[v]}</option>`).join('')}</select></div>`).join('') +
         `<div class="cc-row"><span class="grow">每个成员每天最多自动作答</span><input class="cc-in" type="number" min="0" max="200" data-cc-limit value="${esc(snap.limits.perMemberDay)}" style="width:64px"> <span>次</span></div>
         <div class="cc-sec">可外答资料</div>
         <div class="cc-row"><div class="grow"><div class="sm" data-i18n-skip>${esc(snap.answerDir || '（未设置：所有来信都先起草，等你确认）')}</div></div><button class="cc-btn" data-cc="pickdir">选择文件夹</button>${snap.answerDir ? '<button class="cc-btn ghost" data-cc="cleardir">清除</button>' : ''}</div>
         <p class="cc-note">放进去的 .md / .txt 是「可以直接告诉同事」的口径和说明。自动作答只读这些，不读你的会话、文件和聊天。</p>
-        <div class="cc-sec">团队信箱</div>
-        <div class="cc-row"><div class="grow"><div><span>共享文件夹</span> <b data-i18n-skip>${esc(snap.share ? snap.share.name : '未设置')}</b></div><div class="sm" data-i18n-skip>${esc(snap.share ? snap.share.path : '')}</div>${shareScopeLine(snap)}</div><button class="cc-btn" data-cc="redetect">重新检测</button></div>`;
+        ${boxSection}`;
     }
+  }
+
+  // 旧版遗留共享提醒（2026-12-01）：检测到旧版创建的 AIHubCommunity 共享时给出一步移除，避免安全基线告警。
+  function legacyShareBox(snap) {
+    const leg = snap && snap.transport === 'http' && snap.legacyShare && snap.legacyShare.exists ? snap.legacyShare : null;
+    if (!leg) return '';
+    return `<div class="cc-row" style="margin-top:8px"><div class="grow"><div class="cc-err">检测到旧版创建的共享文件夹 AIHubCommunity</div><div class="sm">新版已改用加密直连端口，不再使用 Windows 共享；建议移除旧共享以消除安全提醒（只取消共享，不删硬盘文件）。</div></div><button class="cc-btn" data-cc="rmlegacy">一键移除旧共享（需管理员确认）</button></div>`;
   }
 
   // 团队信箱所在共享给了谁（R66-5）：所有人能打开时标出来并说明怎么收窄；内容本来就加密，看得到的只是文件名和大小。
@@ -373,7 +413,7 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {} }) {
     el.innerHTML = `<h4><img src="${esc(petSrc((meM() || {}).pet, 'happy').src)}" alt=""><span>要帮你分享这个文件夹，对吗？</span></h4>
       <div class="cc-kv"><span class="k">文件夹</span><span><code data-i18n-skip>${esc(pv.dir)}</code> · <span>${pv.count} 个文件 · ${size(pv.size)}</span>${pv.skipped ? ` · <span>跳过 ${pv.skipped} 项（.git、node_modules 等）</span>` : ''}</span>
         <span class="k">给谁</span><span><select class="cc-in" data-slot="cfto">${others.map(m => `<option value="${esc(m.id)}"${m.id === to ? ' selected' : ''} data-i18n-skip>${esc(m.nick)}</option>`).join('')}<option value="*"${!to ? ' selected' : ''}>团队所有人</option></select> <span class="cc-note">只有团队成员能解开</span></span>
-        <span class="k">方式</span><span>复制一份快照到你的共享文件夹，加密、只读</span>
+        <span class="k">方式</span><span>${isHttp() ? '复制一份快照到本机团队信箱，加密、只读' : '复制一份快照到你的共享文件夹，加密、只读'}</span>
         <span class="k">有效期</span><span><select class="cc-in" data-slot="cfdays"><option value="7">7 天</option><option value="1">1 天</option><option value="30">30 天</option></select> <span>到期自动删除</span></span>
         <span class="k">用法</span><span><input class="cc-in" data-slot="cfuse" value="${esc(use || '')}" placeholder="例如 python run.py --cfg 六小区" style="width:100%"></span></div>
       <div class="cc-prog" data-slot="cfprog" hidden><i></i></div>
@@ -435,6 +475,13 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {} }) {
     if (act === 'dojoin') { b.disabled = true; b.textContent = '正在连接对方…'; const r = await invoke('join', { text: root.querySelector('[data-slot="joinText"]').value }); b.disabled = false; b.textContent = '加入'; if (!r || r.ok === false) return err((r && r.error) || '没加入成功'); cur = r.crewId; setupMode = ''; toast(`已加入「${r.name}」`); await load(true); return; }
     if (act === 'cfno') { closeConfirm(); scene.say(scene.get((meM() || {}).id), '好的，不分享啦', 1800); return; }
     if (act === 'cfok') return confirmShare();
+    if (act === 'rmlegacy') {
+      b.disabled = true; b.textContent = '请在 Windows 弹窗里确认…';
+      const r = await invoke('remove-legacy-share');
+      b.disabled = false; b.textContent = '一键移除旧共享（需管理员确认）';
+      toast(r && r.ok !== false ? '旧共享 AIHubCommunity 已移除（文件夹内容未删）' : (r && r.error) || '没能移除旧共享');
+      await load(true); return;
+    }
     if (!c) return;
     if (act === 'mailback') { openMail = ''; paintBody(); return; }
     if (act === 'sendreply') { const draft = root.querySelector('[data-slot="draft"]'), t = draft.value; const r = await invoke('answer-draft', { crewId: c.id, id: b.dataset.id, text: t }); if (!r || r.ok === false) return toast((r && r.error) || '没寄出'); draft.value = draft.defaultValue = ''; toast('已寄出'); reload(); return; }
@@ -443,9 +490,10 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {} }) {
     if (act === 'revoke') { const r = await invoke('share-revoke', { crewId: c.id, id: b.dataset.id }); toast(r && r.ok ? '已撤回，对方那边立刻取不到了' : (r && r.error) || '没撤回'); reload(); return; }
     if (act === 'fetch') { b.disabled = true; b.textContent = '取回中…'; const r = await invoke('share-fetch', { crewId: c.id, id: b.dataset.id }); toast(r && r.ok ? '已取回' : (r && r.error) || '没取回'); reload(); return; }
     if (act === 'firewall') {
+      const label = isHttp() ? '一键放行端口（需管理员确认）' : '一键放行（需管理员确认）';
       b.disabled = true; b.textContent = '请在 Windows 弹窗里确认…';
       const r = await invoke('open-firewall');
-      b.disabled = false; b.textContent = '一键放行（需管理员确认）';
+      b.disabled = false; b.textContent = label;
       toast(r && r.ok !== false ? '已放行，对方下一轮（约半分钟）就能读到你' : (r && r.error) || '没放行成功'); reload(); return;
     }
     if (act === 'nudge') {
@@ -499,4 +547,4 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {} }) {
   };
 }
 
-module.exports = { createCrew, statusPill, size };
+module.exports = { createCrew, statusPill, draftNote, size };

@@ -50,6 +50,8 @@ function createCommunityClient({
   firstDelayMs = 0, periodMs = 0,
   // 可选（第二阶段）：绿区心跳上行器（core/community/webhook-uplink.js）。连不到收件机、内源通畅且下发了机器人地址时才用。
   webhookUplink = null,
+  // 可选（2026-12-01）：绿区云文档心跳上行器（core/community/clouddocs-uplink.js）。下发了 pulseCloudDoc 时优先使用。
+  cloudDocUplink = null,
   isolatedSkipMs = ISOLATED_SKIP_MS,
 } = {}) {
   let timer = null, running = false, paused = false, inFlight = null;
@@ -61,7 +63,9 @@ function createCommunityClient({
   let last = { state: '', note: '', at: 0 };
   let isolatedAt = 0;          // 本次运行里最近一次「连不到收件机、但黑板读到了」的时刻
   let hooksKnown = false;      // 最近一次取地址时是否下发了心跳机器人
-  const uplinked = () => !!(webhookUplink && hooksKnown && typeof webhookUplink.hasSent === 'function' && webhookUplink.hasSent());
+  let cloudDocKnown = false;   // 最近一次取地址时是否下发了云文档心跳表
+  const uplinked = () => !!((cloudDocUplink && cloudDocKnown && typeof cloudDocUplink.hasSent === 'function' && cloudDocUplink.hasSent())
+    || (webhookUplink && hooksKnown && typeof webhookUplink.hasSent === 'function' && webhookUplink.hasSent()));
   const readOnlyNote = () => (uplinked() ? STATE_TEXT.boardUplink : STATE_TEXT.boardReadOnly);
 
   function loadDisk() {
@@ -92,14 +96,17 @@ function createCommunityClient({
     try {
       const a = receiverAddress ? await receiverAddress.resolve() : null;
       const pulseWebhooks = a && Array.isArray(a.pulseWebhooks) ? a.pulseWebhooks : [];
+      const pulseCloudDoc = a && a.pulseCloudDoc && typeof a.pulseCloudDoc === 'object' ? a.pulseCloudDoc : null;
       hooksKnown = pulseWebhooks.length > 0;
+      cloudDocKnown = !!pulseCloudDoc;
       return {
         urls: a && Array.isArray(a.urls) ? a.urls : [],
         boardReleaseId: Number(a && a.boardReleaseId) || 0,
         openxReachable: !!(a && a.openxReachable),
         pulseWebhooks,
+        pulseCloudDoc,
       };
-    } catch { return { urls: [], boardReleaseId: 0, openxReachable: false, pulseWebhooks: [] }; }
+    } catch { return { urls: [], boardReleaseId: 0, openxReachable: false, pulseWebhooks: [], pulseCloudDoc: null }; }
   }
 
   async function request(url, init) {
@@ -154,13 +161,30 @@ function createCommunityClient({
     finally { controllers.delete(ctl); }
   }
   // 远程刹车：心跳回复和榜单回复里的 pause:true 一样处理——本次运行内停发、清掉定时器并中止在途请求（审查 P1/P2）。
-  // 绿区心跳上行：只在判定隔离、内源通畅、下发了机器人时尝试；节流、退避都在上行器里，这里只管开关与刹车。不抛错。
-  async function uplink(my, payload, hooks) {
-    if (!webhookUplink || !hooks.length || !stillWanted(my)) return null;
-    try { return await webhookUplink.maybeSend(payload, hooks); } catch (e) { return { sent: false, reason: (e && e.message) || 'error' }; }
+  // 绿区心跳上行：只在判定隔离、内源通畅时尝试；优先走云文档表格上行，
+  // 若云文档从未成功且连续失败 >=3 次或本机无 Edge，自动回退兼容群机器人；节流与退避在上行器内。不抛错。
+  async function uplink(my, payload, { pulseCloudDoc = null, pulseWebhooks = [] } = {}) {
+    if (!stillWanted(my)) return null;
+    if (cloudDocUplink && pulseCloudDoc) {
+      let res = null;
+      try { res = await cloudDocUplink.maybeSend(payload, pulseCloudDoc); } catch (e) { res = { sent: false, reason: (e && e.message) || 'error' }; }
+      const st = typeof cloudDocUplink.status === 'function' ? cloudDocUplink.status() : null;
+      const cdSent = typeof cloudDocUplink.hasSent === 'function' && cloudDocUplink.hasSent();
+      const canFallback = !cdSent && webhookUplink && pulseWebhooks.length > 0 && stillWanted(my)
+        && st && (st.fails >= 3 || st.reason === 'no-edge');
+      if (canFallback) {
+        try { return await webhookUplink.maybeSend(payload, pulseWebhooks); } catch (e) { return { sent: false, reason: (e && e.message) || 'error' }; }
+      }
+      return res;
+    }
+    if (webhookUplink && pulseWebhooks.length) {
+      try { return await webhookUplink.maybeSend(payload, pulseWebhooks); } catch (e) { return { sent: false, reason: (e && e.message) || 'error' }; }
+    }
+    return null;
   }
   function brake() {
     paused = true; epoch++;
+    try { cloudDocUplink?.abort(); } catch { /* 上行器没准备好 */ }
     try { webhookUplink?.abort(); } catch { /* 上行器没准备好 */ }
     if (timer) { timers.clearTimeout(timer); timer = null; }
     for (const ctl of controllers) ctl.abort();
@@ -183,13 +207,13 @@ function createCommunityClient({
       setLast('ok');
       return { sent: true, state: 'ok', local: true };
     }
-    const { urls, boardReleaseId, openxReachable, pulseWebhooks } = await addressInfo();
+    const { urls, boardReleaseId, openxReachable, pulseWebhooks, pulseCloudDoc } = await addressInfo();
     // 等地址期间用户关了开关或收到了刹车：不发。
     if (!stillWanted(my)) return { sent: false, state: isEnabled() ? 'paused' : 'disabled' };
     if (!urls.length) {
       if (openxReachable) {
         const bb = await tryBlackboard(my, boardReleaseId);
-        const up = await uplink(my, payload, pulseWebhooks);
+        const up = await uplink(my, payload, { pulseCloudDoc, pulseWebhooks });
         if (!stillWanted(my)) return { sent: false, state: isEnabled() ? 'paused' : 'disabled' };
         const upInfo = up ? { uplink: up } : {};
         if (bb) {
@@ -207,8 +231,8 @@ function createCommunityClient({
     if (!stillWanted(my)) return { sent: false, state: isEnabled() ? 'paused' : 'disabled' };
     if (!r.ok) {
       const bb = r.isolated ? await tryBlackboard(my, boardReleaseId) : null;
-      // 连不到收件机（隔离）且内源通畅：经群机器人上报匿名心跳（不到节流窗口直接跳过）。
-      const up = r.isolated && openxReachable ? await uplink(my, payload, pulseWebhooks) : null;
+      // 连不到收件机（隔离）且内源通畅：经云文档或群机器人上报匿名心跳（不到节流窗口直接跳过）。
+      const up = r.isolated && openxReachable ? await uplink(my, payload, { pulseCloudDoc, pulseWebhooks }) : null;
       if (!stillWanted(my)) return { sent: false, state: isEnabled() ? 'paused' : 'disabled' };
       const upInfo = up ? { uplink: up } : {};
       if (bb) {
@@ -247,6 +271,7 @@ function createCommunityClient({
     running = false; epoch++;
     if (timer) { timers.clearTimeout(timer); timer = null; }
     for (const ctl of controllers) ctl.abort();
+    try { cloudDocUplink?.abort(); } catch { /* 上行器没准备好 */ }
     try { webhookUplink?.abort(); } catch { /* 上行器没准备好 */ }
   }
   // 用户关开关：立即停发并中止在途请求；重新打开后首次心跳仍随机等 2–6 分钟。

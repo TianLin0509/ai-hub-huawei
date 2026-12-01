@@ -59,22 +59,43 @@ function cleanBoardReleaseId(value) {
 }
 // 绿区心跳上行用的群机器人地址（第二阶段）：严格白名单，见 community/pulse-envelope.js；没配置就是 []，上行整段不动。
 function cleanPulseWebhooks(list) { try { return require('./community/pulse-envelope').cleanPulseWebhooks(list); } catch { return []; } }
+// 绿区心跳上行用的云文档表格配置（2026-12-01）：严格白名单主机与标识，见 community/pulse-envelope.js；没配置就是 null。
+function cleanPulseCloudDoc(raw) { try { return require('./community/pulse-envelope').cleanPulseCloudDoc(raw); } catch { return null; } }
 // 收件配置 feedback-receiver.json 的内容 → 清洗后的结果；没有可用收件地址返回 null。
 function parseReceiverJson(parsed, defaultBoardId = 0) {
   const urls = cleanUrls(parsed && parsed.urls);
   if (!urls.length) return null;
-  return { urls, boardReleaseId: cleanBoardReleaseId(parsed && parsed.boardReleaseId) || defaultBoardId, pulseWebhooks: cleanPulseWebhooks(parsed && parsed.pulseWebhooks) };
+  const pulseCloudDoc = cleanPulseCloudDoc(parsed && parsed.pulseCloudDoc);
+  return {
+    urls,
+    boardReleaseId: cleanBoardReleaseId(parsed && parsed.boardReleaseId) || defaultBoardId,
+    pulseWebhooks: cleanPulseWebhooks(parsed && parsed.pulseWebhooks),
+    ...(pulseCloudDoc ? { pulseCloudDoc } : {}),
+  };
 }
 
 function readCache(dataDir) {
   try {
     const raw = JSON.parse(fs.readFileSync(cacheFile(dataDir), 'utf8'));
-    return { urls: cleanUrls(raw.urls), boardReleaseId: cleanBoardReleaseId(raw.boardReleaseId), pulseWebhooks: cleanPulseWebhooks(raw.pulseWebhooks), at: Number(raw.at) || 0 };
+    const pulseCloudDoc = cleanPulseCloudDoc(raw.pulseCloudDoc);
+    return {
+      urls: cleanUrls(raw.urls),
+      boardReleaseId: cleanBoardReleaseId(raw.boardReleaseId),
+      pulseWebhooks: cleanPulseWebhooks(raw.pulseWebhooks),
+      ...(pulseCloudDoc ? { pulseCloudDoc } : {}),
+      at: Number(raw.at) || 0,
+    };
   } catch { return { urls: [], boardReleaseId: 0, pulseWebhooks: [], at: 0 }; }
 }
-function writeCache(dataDir, urls, at, boardReleaseId = 0, pulseWebhooks = []) {
+function writeCache(dataDir, urls, at, boardReleaseId = 0, pulseWebhooks = [], pulseCloudDoc = null) {
   try {
-    writeFileAtomic(fs, cacheFile(dataDir), JSON.stringify({ urls, ...(boardReleaseId ? { boardReleaseId } : {}), ...(pulseWebhooks.length ? { pulseWebhooks } : {}), at }) + '\n');
+    writeFileAtomic(fs, cacheFile(dataDir), JSON.stringify({
+      urls,
+      ...(boardReleaseId ? { boardReleaseId } : {}),
+      ...(pulseWebhooks.length ? { pulseWebhooks } : {}),
+      ...(pulseCloudDoc ? { pulseCloudDoc } : {}),
+      at,
+    }) + '\n');
   } catch { /* 存不下就下次再查 */ }
 }
 
@@ -136,6 +157,7 @@ function createReceiverAddress({ dataDir, fetchImpl, config = openxConfig(), now
       urls: cache.urls,
       boardReleaseId: cache.boardReleaseId || defaultBoardId,
       pulseWebhooks: cache.pulseWebhooks,
+      ...(cache.pulseCloudDoc ? { pulseCloudDoc: cache.pulseCloudDoc } : {}),
       from: cache.urls.length ? 'cache' : 'none',
       openxReachable,
       reason,
@@ -207,7 +229,7 @@ function createReceiverAddress({ dataDir, fetchImpl, config = openxConfig(), now
         if (!pkg) continue;
         const got = parseReceiverJson(await getJson(fetchImpl, safeFileUrl(pkg.url, config.fileSite), timeoutMs), defaultBoardId);
         if (!got) continue;
-        writeCache(dataDir, got.urls, now(), got.boardReleaseId, got.pulseWebhooks);
+        writeCache(dataDir, got.urls, now(), got.boardReleaseId, got.pulseWebhooks, got.pulseCloudDoc);
         return { ...got, from: 'openx', openxReachable: true, reason: '' };
       } catch (e) { return fallback(true, `读收件地址失败：${e.message}`, !!(e && (e.authRequired || require('./app-update/openx-source').isAuthError(e)))); }
     }
@@ -231,7 +253,7 @@ function createReceiverAddress({ dataDir, fetchImpl, config = openxConfig(), now
         return { ok: false, reason: (r && r.error) || '借登录没读到收件配置' };
       }
       noTokenStreak = 0;
-      writeCache(dataDir, got.urls, now(), got.boardReleaseId, got.pulseWebhooks);
+      writeCache(dataDir, got.urls, now(), got.boardReleaseId, got.pulseWebhooks, got.pulseCloudDoc);
       memo = { at: now(), value: { ...got, from: 'openx', via: 'login', openxReachable: true, reason: '' } };
       return { ok: true };
     }).catch(e => ({ ok: false, reason: e && e.message ? e.message : String(e) })).finally(() => { loginPending = null; });
@@ -249,4 +271,4 @@ function createReceiverAddress({ dataDir, fetchImpl, config = openxConfig(), now
 }
 
 module.exports = { TIMEOUT_MS, LIST_TIMEOUT_MS, PAGE_SIZE, MAX_PAGES, LOGIN_FRESH_MS, LOGIN_COOLDOWN_MS, createReceiverAddress, cleanUrl, cleanUrls,
-  cleanPulseWebhooks, parseReceiverJson, allowedHost, companyDomain, readCache, cacheFile, RELEASE, FILE };
+  cleanPulseWebhooks, cleanPulseCloudDoc, parseReceiverJson, allowedHost, companyDomain, readCache, cacheFile, RELEASE, FILE };

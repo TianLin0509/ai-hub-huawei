@@ -42,6 +42,10 @@ module.exports = {
   // 形如 https://openx.huawei.com/gitbook/project/7938/<仓库名>/_book/hub-index.json。检查更新、组件、回退、找完整包、收件机地址都先读它，
   // 读不到再走 indexReleaseId 等老路。2026-11-29 01:07 开通并实测匿名 200（application/json、no-cache）。环境变量 AI_HUB_OPENX_PAGES_URL 可覆盖（写 0 关掉），测试用。
   pagesIndexUrl: 'https://openx.huawei.com/gitbook/project/7938/AI-Hub-Huawei_hub-pages/_book/hub-index.json',
+  // 2026-12-01：命令行工具组件目录（与镜像上同一份带签名的 components.json 原文）也随发版流水线放到 Pages，
+  // 组件目录更新不必等 Hub 整包发版。客户端匿名读它、用同一把公钥验签，比程序自带快照新才采用；读不到或验签不过就用自带快照。
+  // 环境变量 AI_HUB_OPENX_CLI_CATALOG_URL 可覆盖（写 0 关掉），正式配置只认内源域名的 https 地址（core/cli-tools/installer.js cliCatalogUrl）。
+  cliCatalogPagesUrl: 'https://openx.huawei.com/gitbook/project/7938/AI-Hub-Huawei_hub-pages/_book/cli-components.json',
   // 其他内源项目各自的 Pages 索引：{ <项目号>: "<地址>" }（openx-source.js pagesUrlFor 按项目号取）。
   pagesIndexUrlByProject: {
     // 2026-11-29 开通，匿名 200（13 个版本）。

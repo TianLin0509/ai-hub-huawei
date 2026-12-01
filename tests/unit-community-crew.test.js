@@ -404,13 +404,13 @@ test('主进程拦截遗留 Codex 和 DSH 选择：有 CodeAgent 时回退，没
   const tools = require('../core/community-crew/lan-share');
   t.mock.method(tools, 'boxDir', B.shareTools.boxDir);
   t.mock.method(tools, 'peerBoxDir', B.shareTools.peerBoxDir);
-  t.mock.method(require('../core/company-ai-policy'), 'assertExternalAiAllowed', () => {});
+  // 不 mock company-ai-policy：真实走公司版策略（放行 CodeAgent，拦非 CodeAgent），防止再次漏检 assertExternalAiAllowed 一刀切。
   let backend = 'codex';
   t.mock.method(require('../core/feature-agent-choice'), 'resolve', () => ({ selected: { kind: backend, model: 'old' } }));
   let installed = true; const calls = [];
   t.mock.method(require('../core/community-setup'), 'findCommand', kind => installed && kind === 'codeagent' ? 'fake-codeagent' : '');
   t.mock.method(require('../core/feature-agent-run'), 'run', async (selected, _prompt, options) => { assert.equal(options.crew, true); calls.push(selected); return '资料中的答案'; });
-  const main = require('../main/community-crew-service').createCommunityCrewMain({ dataDir: B.dataDir, isEnabled: () => true, logger: { warn() {} } });
+  const main = require('../main/community-crew-service').createCommunityCrewMain({ dataDir: B.dataDir, isEnabled: () => true, transport: 'smb', logger: { warn() {} } });
   feed(A, crew, [message(A, 'ask', { text: '第一问' })]); await main.pollOnce();
   await until(() => main.snapshot().crews[0].items.find(i => i.text === '第一问')?.status === 'auto');
   assert.deepEqual(calls.map(c => c.kind), ['codeagent']);
@@ -933,4 +933,102 @@ test('可达性（RSI 1130）：我读得到他、他读不到我时标 cant-rea
   assert.equal(reach(), '', '对方读到后提示消失');
   bCrew.members.splice(0); await B.svc.publishAll(); await A.svc.pollOnce();
   assert.equal(reach(), 'unknown-me', '对方名单里没有我（已认识超过 2 分钟）');
+});
+
+test('根因回归（2026-12-01）：公司版不绕过策略时 CodeAgent 能自动答也能起草；选 Claude 被策略拦且不白扣每日额度、界面有固定分类提示', async t => {
+  const policy = require('../core/company-ai-policy');
+  assert.equal(policy.companyOnly(), true, '本仓库社区发行标应为 company');
+  const { A, B, crew } = await pair();
+  await B.h['set-settings']({ answerDir: '' });
+  const tools = require('../core/community-crew/lan-share');
+  t.mock.method(tools, 'boxDir', B.shareTools.boxDir);
+  t.mock.method(tools, 'peerBoxDir', B.shareTools.peerBoxDir);
+  let resolved = null;
+  t.mock.method(require('../core/feature-agent-choice'), 'resolve', () => ({ selected: resolved }));
+  t.mock.method(require('../core/community-setup'), 'findCommand', kind => (kind === 'codeagent' ? 'fake-codeagent' : ''));
+  const calls = [], warns = [];
+  t.mock.method(require('../core/feature-agent-run'), 'run', async (selected, prompt, opts) => {
+    calls.push({ selected, prompt, opts });
+    return prompt.includes('起草一封回信草稿') ? '草稿：明天上午同步给你。' : '现网采用 20/40/80 ms（出处：口径.md）。';
+  });
+  const main = require('../main/community-crew-service').createCommunityCrewMain({
+    dataDir: B.dataDir, isEnabled: () => true, transport: 'smb', logger: { warn: (...a) => warns.push(a.join(' ')) },
+  });
+
+  // 1) 未配置可外答资料 + 默认 CodeAgent：能生成 AI 草稿，不再被 assertExternalAiAllowed 拦死。
+  feed(A, crew, [message(A, 'ask', { text: '明天的排期怎么定？' })]);
+  await main.pollOnce();
+  await until(() => main.snapshot().crews[0].items.find(i => i.text === '明天的排期怎么定？')?.draft);
+  const draftItem = main.snapshot().crews[0].items.find(i => i.text === '明天的排期怎么定？');
+  assert.equal(draftItem.status, 'wait');
+  assert.equal(draftItem.draft, '草稿：明天上午同步给你。');
+  assert.equal(draftItem.modelErr, undefined);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].selected.kind, 'codeagent');
+
+  // 2) 配好可外答资料 + 默认 CodeAgent：能自动作答并寄出回信。
+  const material = tmp('company-policy-material');
+  fs.writeFileSync(path.join(material, '口径.md'), '现网采用 20/40/80 ms');
+  await main.handlers['set-settings']({ answerDir: material });
+  feed(A, crew, [message(A, 'ask', { text: '现网参数是多少？' })]);
+  await main.pollOnce();
+  await until(() => main.snapshot().crews[0].items.find(i => i.text === '现网参数是多少？')?.status === 'auto');
+  const autoItem = main.snapshot().crews[0].items.find(i => i.text === '现网参数是多少？');
+  assert.match(autoItem.reply.text, /20\/40\/80/);
+  assert.equal(autoItem.modelErr, undefined);
+  assert.equal(calls.length, 2);
+  const countAfterAuto = main._state().counts.byMember[A.svc._state().me.id];
+  assert.equal(countAfterAuto, 1);
+
+  resolved = { kind: 'claude', source: 'gateway', model: 'glm-5.3' };
+  feed(A, crew, [message(A, 'ask', { text: '策略拦住的问题' })]);
+  await main.pollOnce();
+  await until(() => main.snapshot().crews[0].items.find(i => i.text === '策略拦住的问题')?.status === 'wait');
+  const blocked = main.snapshot().crews[0].items.find(i => i.text === '策略拦住的问题');
+  assert.equal(calls.length, 2, '被策略拦下时不该调 feature-agent-run');
+  assert.equal(blocked.draft, '');
+  assert.equal(blocked.modelErr, 'policy');
+  assert.equal(main._state().counts.byMember[A.svc._state().me.id], countAfterAuto, '策略拦下未启动模型，不白扣当日自动答次数');
+  assert.ok(warns.some(w => w.includes('policy')), '日志应记录固定分类 policy');
+  assert.ok(warns.every(w => !w.includes('语音只使用本地识别')), '日志只落固定分类，不落原文');
+  const published = seal.openJson(crew.key, fs.readFileSync(path.join(mailbox(B, crew.id), 'feed.bin')));
+  assert.ok(published.items.every(i => i.modelErr === undefined), '本机失败分类绝不发进对端共享的 feed');
+
+  // 4) 渲染层提示文案：固定分类映射人话，避免误导成「没有可用模型」。
+  const { draftNote } = require('../renderer/community-crew');
+  assert.match(draftNote(blocked), /公司版策略拦下.*CodeAgent/);
+  assert.match(draftNote({ draft: '', modelErr: 'timeout' }), /超时/);
+  assert.match(draftNote({ draft: '', modelErr: 'missing' }), /模型命令行/);
+  assert.match(draftNote({ draft: '', modelErr: 'failed' }), /未成功/);
+  assert.match(draftNote({ draft: '' }), /没有可用模型/);
+  assert.match(draftNote({ draft: '有草稿', modelErr: 'failed' }), /起草了一份/);
+});
+
+test('模型失败分类与蒸馏防重跑：超时/缺失/普通失败落固定分类，口吻开启且模型报错时不白跑第二次', async () => {
+  const style = { toneText: '先给判断', examples: ['行'] };
+  for (const [err, wantErr, expectCount] of [
+    [Object.assign(new Error('所选模型回答超时'), { timedOut: true }), 'timeout', 1],
+    [new Error('所选后端当前不可用，请恢复默认'), 'missing', 0],
+    [new Error('API 500 secret_token=sk-123456'), 'failed', 1],
+    [new Error('所选模型未能回答：只使用 CodeAgent / 不可用 / timed out'), 'failed', 1],
+  ]) {
+    let calls = 0;
+    const { A, B, crew } = await pair({
+      runModel: async () => { calls++; throw err; },
+      selfStyle: () => style,
+      selfGuard: async () => ({ ok: true }),
+    });
+    const mat = tmp('err-kind-mat');
+    fs.writeFileSync(path.join(mat, 'a.md'), '资料正文');
+    await B.h['set-settings']({ answerDir: mat });
+    feed(A, crew, [message(A, 'ask', { text: '查一下口径' })]);
+    await B.svc.pollOnce();
+    await until(() => B.svc.snapshot().crews[0].items.find(i => i.text === '查一下口径')?.status === 'wait');
+    const it = B.svc.snapshot().crews[0].items.find(i => i.text === '查一下口径');
+    assert.equal(it.modelErr, wantErr);
+    assert.equal(calls, 1, '模型调用本身出错时不再重跑无口吻版本');
+    assert.equal(B.svc._state().counts.byMember[A.svc._state().me.id] || 0, expectCount);
+    const saved = fs.readFileSync(path.join(B.dataDir, 'community', 'crew', `log-${crew.id}.json`), 'utf8');
+    assert.ok(!saved.includes('sk-123456'), '报错原文与敏感词绝不落盘');
+  }
 });

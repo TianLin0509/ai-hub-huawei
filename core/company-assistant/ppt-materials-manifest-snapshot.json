@@ -1,15 +1,15 @@
 {
- "version": "1.1.0",
+ "version": "1.2.0",
  "kind": "materials",
- "items": 438,
+ "items": 434,
  "categories": {
-  "箭头与流程": 91,
+  "箭头与流程": 90,
   "示意组合": 43,
   "编号·标签·胶囊": 41,
   "栏头与标题条": 38,
   "容器与卡片": 37,
-  "图标与小图": 35,
-  "团队母题·复刻": 23,
+  "图标与小图": 32,
+  "团队母题": 23,
   "光带·托板·展台": 23,
   "组合件·流程与步骤": 23,
   "组合件·图示与标注": 22,
@@ -24,13 +24,21 @@
  },
  "files": {
   "team-materials.pptx": {
-   "hash": "e95dee481d1876985d6528f004c787c0d208b0576023fc9f7121e15508407737",
-   "size": 1610915
+   "hash": "8392de1e0a1aeef70c247f7d57435acc6f5da9e5171a236d7cddad46a92acc1b",
+   "size": 1445345
+  },
+  "index.json": {
+   "hash": "47812c81c325a4f9d4b1a7d8e61316ca02f3cf6bced7ec7747343151b555db82",
+   "size": 79845
+  },
+  "thumbs.zip": {
+   "hash": "7d10cb451b111453e37c11b4c3c2935fe9b20deffa2aff6bb8f76d7e7a375007",
+   "size": 2451214
   }
  },
  "archive": {
   "name": "component.zip",
-  "hash": "4498ba52d656d6876a01ec00f257057c0853c767a56500e34e2116a249a7c488",
-  "size": 1165271
+  "hash": "3df69eb8a105c776dd0797ce4113141f087efb0e061be4b46db6daf6850fff03",
+  "size": 3051131
  }
 }

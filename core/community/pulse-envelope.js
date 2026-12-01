@@ -100,6 +100,30 @@ function cleanPulseWebhooks(list, opts = {}) {
   return [...new Set(list.map(v => cleanWebhookUrl(v, opts) || cleanRelayUrl(v, opts)).filter(Boolean))].slice(0, MAX_WEBHOOKS);
 }
 
+// 2026-12-01：云文档心跳表主机同样由内源站点的主域动态推导，源码里不写公司域名；单测可显式传 allowedHost。
+const CLOUDDOC_ID_RE = /^[0-9a-f-]{16,64}$/i;
+const CLOUDDOC_CODE_RE = /^[A-Za-z0-9_-]{4,32}$/;
+const CLOUDDOC_APPID_RE = /^[0-9A-Za-z_-]{8,64}$/;
+function defaultCloudDocsHost() {
+  const dom = defaultRelayDomain();
+  return dom ? `clouddocs.${dom}` : '';
+}
+function cleanPulseCloudDoc(raw, { allowedHost } = {}) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const hostExpected = String(allowedHost === undefined ? defaultCloudDocsHost() : allowedHost || '').toLowerCase();
+  if (!hostExpected) return null;
+  const docId = typeof raw.docId === 'string' ? raw.docId.trim() : '';
+  const sheetId = typeof raw.sheetId === 'string' ? raw.sheetId.trim() : '';
+  if (!CLOUDDOC_ID_RE.test(docId) || !CLOUDDOC_ID_RE.test(sheetId)) return null;
+  const host = typeof raw.host === 'string' && raw.host.trim() ? raw.host.trim().toLowerCase() : hostExpected;
+  if (host !== hostExpected) return null;
+  const code = typeof raw.code === 'string' ? raw.code.trim() : '';
+  if (code && !CLOUDDOC_CODE_RE.test(code)) return null;
+  const appId = typeof raw.appId === 'string' ? raw.appId.trim() : '';
+  if (appId && !CLOUDDOC_APPID_RE.test(appId)) return null;
+  return { docId, sheetId, host, ...(code ? { code } : {}), ...(appId ? { appId } : {}) };
+}
+
 // 机器人请求体（字段名按公司回执里的官方格式；uuid 按官方文档用 32 位无连字符十六进制）。心跳不合格返回 null。
 function buildWebhookBody(pulse, { now = Date.now, uuid = () => crypto.randomBytes(16).toString('hex') } = {}) {
   const text = encodePulseMessage(pulse);
@@ -108,4 +132,4 @@ function buildWebhookBody(pulse, { now = Date.now, uuid = () => crypto.randomByt
 }
 
 module.exports = { PULSE_TAG, MAX_MESSAGE_BYTES, MAX_WEBHOOKS, WEBHOOK_PATH, RELAY_PATH, encodePulseMessage, decodePulseMessage, decodePulseMessages, pickWebhook,
-  defaultWebhookHost, cleanWebhookUrl, defaultRelayDomain, cleanRelayUrl, cleanPulseWebhooks, buildWebhookBody };
+  defaultWebhookHost, cleanWebhookUrl, defaultRelayDomain, cleanRelayUrl, cleanPulseWebhooks, defaultCloudDocsHost, cleanPulseCloudDoc, buildWebhookBody };
