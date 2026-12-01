@@ -925,5 +925,17 @@
   "去网页提交内源 Issue": "Submit inner-source Issue on web",
   "待核实，勿重复提交": "Check first, do not resubmit",
   "已确认未创建，再试一次": "Confirmed not created, try again",
-  "感谢你支持 AI HUB！这次升级在后台帮我们在内源补回了 {0} 次之前没记上的下载量。": "Thank you for supporting AI HUB! This update silently backfilled {0} earlier unrecorded download(s) on the inner-source community."
+  "感谢你支持 AI HUB！这次升级在后台帮我们在内源补回了 {0} 次之前没记上的下载量。": "Thank you for supporting AI HUB! This update silently backfilled {0} earlier unrecorded download(s) on the inner-source community.",
+  "正在切换登录态重试…": "Switching sign-in mode and retrying…",
+  "正在打开内源通道…": "Opening inner-source channel…",
+  "正在切换登录方式重试内源 Issue…": "Switching sign-in method to retry inner-source Issue…",
+  "正在借本机 Edge 登录态打开公司内源（失败时将自动改发维护人 WeLink）…": "Opening company inner-source via local Edge sign-in (will fall back to maintainer WeLink on failure)…",
+  "正在借本机 Edge 登录态打开公司内源…": "Opening company inner-source via local Edge sign-in…",
+  "正在核对内源登录…": "Checking inner-source sign-in…",
+  "正在核对切换后的内源登录状态…": "Checking inner-source sign-in status after switching…",
+  "正在核对本机内源登录状态…": "Checking local inner-source sign-in status…",
+  "正在创建内源 Issue…": "Creating inner-source Issue…",
+  "登录态已确认，正在向公司内源创建 Issue…": "Sign-in confirmed; creating inner-source Issue…",
+  "正在改发 WeLink…": "Falling back to WeLink…",
+  "内源暂不可用，正在自动改发维护人 WeLink…": "Inner-source unavailable; automatically sending to maintainer via WeLink…"
 }

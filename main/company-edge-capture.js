@@ -56,15 +56,22 @@ function looksLikeLogin(st, onTarget) { return !!(st && (st.hasPassword || (st.h
 
 async function getJson(url) { const r = await fetch(url, { signal: AbortSignal.timeout(3000) }); return r.json(); }
 
-/* 返回 { ok, value, needsLogin, error, finalHost, tookMs, via:'edge' } */
+/* 返回 { ok, value, needsLogin, error, finalHost, tookMs, via:'edge', evalInterrupted, writePhaseTracked, writePhaseEntered, readPhaseRetries } */
 // copyLoginState=false：用全新空白配置（不复制本机 Edge 的任何文件），靠 Windows 域单点登录自动登上（2026-11-29 内源借登录的第二趟）。
-async function runInEdge({ url, readyUrl, script, accept = null, signal = null, timeoutMs = 120000, loginGraceMs = LOGIN_GRACE_MS, pollMs = 700, tag = 'hub-edge', logger = console, env = process.env, copyLoginState = true, stopOnEvalFailure = false } = {}) {
+// writeScript（两阶段主进程控写）：当传入 writeScript 时，script 只做只读登录检查（绝不发 POST）；
+// 只有 accept(value) 确认已登录且剩余预算 >= minWriteWindowMs 后，才由主进程先置 writePhaseEntered=true 再下发 writeScript。
+// 从而在物理上杜绝「只读阶段中断误锁 uncertain」以及「绑定缺失/竞态导致漏判重复 POST」。
+// allowInteractive：为 true 时页面 readyState 到达 interactive 即可先做只读探测（跳过重型静态资源等待，缩短首检等待）。
+async function runInEdge({ url, readyUrl, script, writeScript = '', minWriteWindowMs = 0, accept = null, signal = null, timeoutMs = 120000, loginGraceMs = LOGIN_GRACE_MS, pollMs = 700, firstPollMs = null, tag = 'hub-edge', logger = console, env = process.env, copyLoginState = true, stopOnEvalFailure = false, allowInteractive = false, onStage = null } = {}) {
   const started = Date.now();
-  const result = { ok: false, via: 'edge', value: null, needsLogin: false, error: '', finalHost: '', netError: '', tookMs: 0, loginCopy: null, evalInterrupted: false };
+  const twoPhase = typeof writeScript === 'string' && writeScript.length > 0;
+  const result = { ok: false, via: 'edge', value: null, needsLogin: false, error: '', finalHost: '', netError: '', tookMs: 0, loginCopy: null, evalInterrupted: false, writePhaseTracked: twoPhase, writePhaseEntered: false, readPhaseRetries: 0 };
+  const emitStage = (stage, detail = null) => { if (typeof onStage === 'function') { try { onStage(stage, detail); } catch { /* 进度通知失败不影响主流程 */ } } };
   if (!findEdge(env)) { result.error = '本机没有找到 Edge'; return result; }
   let edge = null, ws = null, deadline = started + timeoutMs, onAbort = null;
   try {
     if (signal?.aborted) throw new Error('已取消');
+    emitStage('launching-edge');
     // 起 Edge 最多等 45 秒（默认 20 秒）：公司真机上全新资料第一次冷启动，调试端口 36 秒才出来（2026-11-24 探针）。
     edge = await launchHeadlessEdge({ startWaitMs: START_WAIT_MS, purpose: tag === 'hub-w3' ? '门户待办取数' : '内网页面取数', tag, env, logger, signal, maxLifeMs: timeoutMs + 60000, prepare: tmp => { result.loginCopy = copyLoginState ? copyLogin(tmp, env) : { profile: '', copied: 0, cookies: false, blank: true }; } });
     running.add(edge);
@@ -110,12 +117,16 @@ async function runInEdge({ url, readyUrl, script, accept = null, signal = null, 
     };
     await send('Page.enable');
     if (signal?.aborted) throw new Error('已取消');
+    emitStage('navigating');
     const nav = await send('Page.navigate', { url });
     result.netError = netCode(nav?.result?.errorText);
     // accept(value) 返回假表示页面还没准备好（比如单点登录还没跳完），过一会儿在同一页再执行一次。
-    let st = {}, loginSince = 0, lastError = '', errorSince = 0, renav = 0;
+    let st = {}, loginSince = 0, lastError = '', errorSince = 0, renav = 0, firstTick = true, readPhaseErrors = 0, evalStageSent = false;
+    const MAX_READ_PHASE_RETRIES = 2;
     while (Date.now() < deadline && !result.ok) {
-      await delay(pollMs);
+      const waitStep = firstTick && firstPollMs != null ? Math.max(50, Number(firstPollMs) || 0) : pollMs;
+      firstTick = false;
+      await delay(waitStep);
       if (signal?.aborted) { lastError = '已取消'; break; }
       if (closed || edge.closed) { lastError = '和无头 Edge 的连接断了'; break; }
       st = (await send('Runtime.evaluate', { expression: PAGE_STATE, returnByValue: true }))?.result?.result?.value || {};
@@ -139,8 +150,10 @@ async function runInEdge({ url, readyUrl, script, accept = null, signal = null, 
         continue;
       }
       loginSince = 0;
-      if (!onTarget || st.ready !== 'complete') continue;
+      const readyOk = allowInteractive ? (st.ready === 'interactive' || st.ready === 'complete') : st.ready === 'complete';
+      if (!onTarget || !readyOk) continue;
       if (signal?.aborted || closed || edge.closed) { lastError = signal?.aborted ? '已取消' : '和无头 Edge 的连接断了'; break; }
+      if (!evalStageSent) { evalStageSent = true; emitStage('checking-login'); }
       const r = await Promise.race([
         send('Runtime.evaluate', { expression: script, returnByValue: true, awaitPromise: true }),
         delay(Math.max(5000, deadline - Date.now())).then(() => ({ timeout: true })),
@@ -148,14 +161,73 @@ async function runInEdge({ url, readyUrl, script, accept = null, signal = null, 
       if (signal?.aborted) { result.evalInterrupted = true; lastError = '已取消'; break; }
       if (r.timeout) { result.evalInterrupted = true; lastError = '页面里的查询超时'; break; }
       if (r.closed) { result.evalInterrupted = true; lastError = '和无头 Edge 的连接断了'; break; }
-      if (r.result?.exceptionDetails) { result.evalInterrupted = true; lastError = '页面里的查询出错：' + String(r.result.exceptionDetails.exception?.description || r.result.exceptionDetails.text || '').slice(0, 160); if (stopOnEvalFailure) break; continue; }
+      if (r.result?.exceptionDetails) {
+        const desc = String(r.result.exceptionDetails.exception?.description || r.result.exceptionDetails.text || '').slice(0, 160);
+        // 两阶段模式下 script 严格只读（零 POST）：若只读阶段因 SSO 跳转销毁上下文，允许有限重试，绝不误锁 uncertain。
+        if (twoPhase && readPhaseErrors < MAX_READ_PHASE_RETRIES) {
+          readPhaseErrors += 1;
+          result.readPhaseRetries = readPhaseErrors;
+          lastError = '页面里的查询出错：' + desc;
+          continue;
+        }
+        result.evalInterrupted = true;
+        lastError = '页面里的查询出错：' + desc;
+        if (stopOnEvalFailure) break;
+        continue;
+      }
       const value = r.result?.result?.value ?? null;
-      if (value == null) { result.evalInterrupted = true; lastError = '页面里的查询没有返回内容'; if (stopOnEvalFailure) break; continue; }
+      if (value == null) {
+        if (twoPhase && readPhaseErrors < MAX_READ_PHASE_RETRIES) {
+          readPhaseErrors += 1;
+          result.readPhaseRetries = readPhaseErrors;
+          lastError = '页面里的查询没有返回内容';
+          continue;
+        }
+        result.evalInterrupted = true;
+        lastError = '页面里的查询没有返回内容';
+        if (stopOnEvalFailure) break;
+        continue;
+      }
       if (typeof accept === 'function' && !accept(value)) { lastError = '页面还没登录好'; continue; }
-      result.value = value; result.ok = true;
+      if (!twoPhase) { result.value = value; result.ok = true; break; }
+
+      // 两阶段模式：只读登录检查已通过；由主进程核对剩余写窗口并先标记 writePhaseEntered=true，再下发同源写脚本。
+      if (minWriteWindowMs > 0 && (deadline - Date.now()) < minWriteWindowMs) {
+        result.value = { stage: 'done', ok: false, code: 'timeout', uncertain: false, reason: '等待内源登录耗时较长，未发出提交请求' };
+        result.ok = true;
+        break;
+      }
+      if (signal?.aborted || closed || edge.closed) {
+        lastError = signal?.aborted ? '已取消' : '和无头 Edge 的连接断了';
+        break;
+      }
+      result.writePhaseEntered = true;
+      emitStage('writing');
+      const wr = await Promise.race([
+        send('Runtime.evaluate', { expression: writeScript, returnByValue: true, awaitPromise: true }),
+        delay(Math.max(5000, deadline - Date.now())).then(() => ({ timeout: true })),
+      ]);
+      if (signal?.aborted) { result.evalInterrupted = true; lastError = '已取消'; break; }
+      if (wr.timeout) { result.evalInterrupted = true; lastError = '页面里的查询超时'; break; }
+      if (wr.closed) { result.evalInterrupted = true; lastError = '和无头 Edge 的连接断了'; break; }
+      if (wr.result?.exceptionDetails) {
+        const desc = String(wr.result.exceptionDetails.exception?.description || wr.result.exceptionDetails.text || '').slice(0, 160);
+        result.evalInterrupted = true;
+        lastError = '页面里的查询出错：' + desc;
+        break;
+      }
+      const wval = wr.result?.result?.value ?? null;
+      if (wval == null) {
+        result.evalInterrupted = true;
+        lastError = '页面里的查询没有返回内容';
+        break;
+      }
+      result.value = wval;
+      result.ok = true;
+      break;
     }
     if (!result.ok) {
-      const keepEvalErr = stopOnEvalFailure && result.evalInterrupted && !!lastError;
+      const keepEvalErr = stopOnEvalFailure && (result.evalInterrupted || result.writePhaseEntered) && !!lastError;
       result.needsLogin = keepEvalErr ? false : !!loginSince;
       result.error = (!keepEvalErr && loginSince) ? `需要登录（停在 ${st.host || '登录页'}）` : (lastError || `页面没有打开（停在 ${st.host || '空白页'}）`);
     }

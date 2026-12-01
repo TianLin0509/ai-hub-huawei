@@ -10,9 +10,11 @@ const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
 
+const http = require('node:http');
+const crypto = require('node:crypto');
 const openxConfig = require('../core/app-update/openx-config');
 const issueCore = require('../core/hub-feedback-issue');
-const { createOpenxIssueSubmitter, buildCreateIssueScript, buildNewIssueUrl } = require('../main/openx-issue-submitter');
+const { createOpenxIssueSubmitter, buildLoginCheckScript, buildPostIssueScript, buildCreateIssueScript, buildNewIssueUrl } = require('../main/openx-issue-submitter');
 const { createHubFeedbackService, registerHubFeedbackIpc } = require('../main/hub-feedback-service');
 const W = require('../core/company-assistant/welink');
 
@@ -521,10 +523,483 @@ test('复审 P1 回归：公开正文相同但私聊报错详情不同时不被�
   assert.equal(f1.calls.ext[0], 'https://codehub.example.invalid/g/r/issues/new');
 });
 
-test('IPC 注册包含全部 4 个内源 Issue 通道', () => {
-  const names = [];
-  registerHubFeedbackIpc({ handle: n => names.push(n) }, {});
-  for (const ch of ['hub-feedback:issue-state', 'hub-feedback:issue-preview', 'hub-feedback:issue-submit', 'hub-feedback:issue-copy-open']) {
-    assert.ok(names.includes(ch), ch);
+test('IPC 注册包含全部 5 个内源 Issue 通道，且 issue-submit 转发实时阶段进度', async () => {
+  const handlers = new Map();
+  const sent = [];
+  const svcStub = {
+    issueStats: () => ({ ok: true, counts: { issueOk: 2 }, medianTookMs: 4200 }),
+    submitIssue: async opts => {
+      opts.onProgress?.({ stage: 'checking-login', pass: 'copy', passIndex: 1 });
+      opts.onProgress?.({ stage: 'writing', pass: 'copy', passIndex: 1 });
+      return { ok: true, via: 'openx-issue', iid: 7 };
+    },
+  };
+  registerHubFeedbackIpc({ handle: (n, fn) => handlers.set(n, fn) }, svcStub);
+  for (const ch of ['hub-feedback:issue-state', 'hub-feedback:issue-preview', 'hub-feedback:issue-submit', 'hub-feedback:issue-copy-open', 'hub-feedback:issue-stats']) {
+    assert.ok(handlers.has(ch), ch);
   }
+  const st = handlers.get('hub-feedback:issue-stats')();
+  assert.equal(st.ok, true);
+  assert.equal(st.counts.issueOk, 2);
+  const sub = await handlers.get('hub-feedback:issue-submit')({ sender: { send: (ch, p) => sent.push({ ch, p }) } }, { description: '进度测试' });
+  assert.equal(sub.ok, true);
+  assert.deepEqual(sent.map(x => [x.ch, x.p.stage]), [
+    ['hub-feedback:issue-progress', 'checking-login'],
+    ['hub-feedback:issue-progress', 'writing'],
+  ]);
+});
+
+test('两阶段脚本物理隔离：读脚本绝不发 POST；写脚本锁定绝对同源 URL、禁自动重定向、校验 origin 与剩余预算', async () => {
+  const events = [];
+  const fetchCalls = [];
+  let userStatus = 401;
+  let postMode = 'ok';
+  let curOrigin = 'https://codehub.example.invalid';
+  const makeEnv = () => {
+    const store = new Map();
+    return {
+      window: {},
+      location: { origin: curOrigin, href: curOrigin + '/g/r' },
+      sessionStorage: { getItem: k => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)) },
+      document: { readyState: 'interactive', cookie: 'x_login_csrf_token=tok1', querySelector: () => null, querySelectorAll: () => [] },
+      fetch: async (url, init = {}) => {
+        fetchCalls.push({ url, mode: init.mode, redirect: init.redirect, method: init.method || 'GET' });
+        if (String(url).endsWith('/api/v4/user')) {
+          events.push('user:' + userStatus);
+          return userStatus === 200
+            ? { status: 200, ok: true, json: async () => ({ id: 7, username: 'u' }) }
+            : { status: userStatus, ok: false, json: async () => ({}) };
+        }
+        if (init.method === 'POST') {
+          events.push('post:' + postMode);
+          if (postMode === 'redirect') {
+            return { status: 0, type: 'opaqueredirect', ok: false, text: async () => '' };
+          }
+          return { status: 201, ok: true, text: async () => JSON.stringify({ iid: 55, web_url: 'https://example.invalid/issues/55' }) };
+        }
+        return { status: 404, ok: false, text: async () => '' };
+      },
+      AbortSignal: { timeout: () => undefined },
+      Date, Array, Number, String, JSON, decodeURIComponent,
+    };
+  };
+
+  // 1) 读脚本不含 POST 调用且锁定绝对 URL + same-origin + redirect:manual
+  const readScript = buildLoginCheckScript({ expectedOrigin: 'https://codehub.example.invalid' });
+  assert.doesNotMatch(readScript, /['"]POST['"]/, '阶段 1 只读脚本物理上不含任何 POST');
+  const r1 = await vm.runInNewContext(readScript, makeEnv());
+  assert.equal(r1.stage, 'needs-login');
+  assert.deepEqual(events, ['user:401']);
+  assert.equal(fetchCalls[0].url, 'https://codehub.example.invalid/api/v4/user');
+  assert.equal(fetchCalls[0].mode, 'same-origin');
+  assert.equal(fetchCalls[0].redirect, 'manual');
+
+  events.length = 0;
+  userStatus = 200;
+  const r1b = await vm.runInNewContext(readScript, makeEnv());
+  assert.equal(r1b.stage, 'ready');
+  assert.deepEqual(events, ['user:200']);
+
+  // 2) 写脚本遇到页面刚跳到登录域（origin 不匹配）：零 POST 返回 needs-login（uncertain=false）
+  events.length = 0;
+  curOrigin = 'https://login.example.invalid';
+  const wOrigin = buildPostIssueScript({ projectId: 2052251, title: 'T', description: 'B', guardKey: 'wo1', expectedOrigin: 'https://codehub.example.invalid', deadlineAt: Date.now() + 60000 });
+  const rOrigin = await vm.runInNewContext(wOrigin, makeEnv());
+  assert.equal(rOrigin.code, 'needs-login');
+  assert.equal(rOrigin.uncertain, false);
+  assert.deepEqual(events, [], 'origin 不匹配时绝不发 POST');
+
+  // 3) 写脚本遇到剩余预算不足 MIN_POST_WINDOW_MS（14s）：零 POST 返回 timeout（uncertain=false）
+  curOrigin = 'https://codehub.example.invalid';
+  const wBudget = buildPostIssueScript({ projectId: 2052251, title: 'T', description: 'B', guardKey: 'wb2', expectedOrigin: 'https://codehub.example.invalid', deadlineAt: Date.now() + 12000 });
+  const rBudget = await vm.runInNewContext(wBudget, makeEnv());
+  assert.equal(rBudget.code, 'timeout');
+  assert.equal(rBudget.uncertain, false);
+  assert.deepEqual(events, []);
+
+  // 4) POST 收到 opaqueredirect（如 307/308）：禁止自动跟随且立即判 uncertain（不重试）
+  postMode = 'redirect';
+  fetchCalls.length = 0;
+  const wRedir = buildPostIssueScript({ projectId: 2052251, title: 'T', description: 'B', labels: ['Bug'], guardKey: 'wr1', expectedOrigin: 'https://codehub.example.invalid', deadlineAt: Date.now() + 60000 });
+  const rRedir = await vm.runInNewContext(wRedir, makeEnv());
+  assert.equal(rRedir.ok, false);
+  assert.equal(rRedir.uncertain, true);
+  assert.equal(fetchCalls.length, 1);
+  assert.equal(fetchCalls[0].url, 'https://codehub.example.invalid/api/v4/projects/2052251/issues');
+  assert.equal(fetchCalls[0].mode, 'same-origin');
+  assert.equal(fetchCalls[0].redirect, 'manual');
+
+  // 5) origin 正确且预算充足：正常发 POST 成功
+  events.length = 0;
+  postMode = 'ok';
+  const wOk = buildPostIssueScript({ projectId: 2052251, title: 'T', description: 'B', guardKey: 'wb3', expectedOrigin: 'https://codehub.example.invalid', deadlineAt: Date.now() + 60000 });
+  const rOk = await vm.runInNewContext(wOk, makeEnv());
+  assert.equal(rOk.ok, true);
+  assert.equal(rOk.iid, 55);
+  assert.deepEqual(events, ['post:ok']);
+});
+
+// 纯 Node 回环假 CDP 服务器（零第三方依赖），用于真协议级验证 company-edge-capture.js 两阶段主进程控写。
+function startFakeCdpServer(t, onCdpMessage) {
+  const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
+  const sendWsText = (socket, obj) => {
+    const payload = Buffer.from(JSON.stringify(obj), 'utf8');
+    let header;
+    if (payload.length < 126) {
+      header = Buffer.from([0x81, payload.length]);
+    } else if (payload.length < 65536) {
+      header = Buffer.alloc(4);
+      header[0] = 0x81; header[1] = 126; header.writeUInt16BE(payload.length, 2);
+    } else {
+      header = Buffer.alloc(10);
+      header[0] = 0x81; header[1] = 127; header.writeBigUInt64BE(BigInt(payload.length), 2);
+    }
+    try { socket.write(Buffer.concat([header, payload])); } catch {}
+  };
+  const sockets = new Set();
+  const server = http.createServer((req, res) => {
+    if (req.url === '/json/list') {
+      const port = server.address().port;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify([{ type: 'page', webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/page/1` }]));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  server.on('upgrade', (req, socket) => {
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+    const key = req.headers['sec-websocket-key'];
+    const accept = crypto.createHash('sha1').update(key + WS_GUID).digest('base64');
+    socket.write(
+      'HTTP/1.1 101 Switching Protocols\r\n'
+      + 'Upgrade: websocket\r\n'
+      + 'Connection: Upgrade\r\n'
+      + `Sec-WebSocket-Accept: ${accept}\r\n\r\n`,
+    );
+    let buf = Buffer.alloc(0);
+    socket.on('data', chunk => {
+      buf = Buffer.concat([buf, chunk]);
+      while (buf.length >= 2) {
+        const opcode = buf[0] & 0x0f;
+        const masked = !!(buf[1] & 0x80);
+        let len = buf[1] & 0x7f;
+        let offset = 2;
+        if (len === 126) { if (buf.length < 4) return; len = buf.readUInt16BE(2); offset = 4; }
+        else if (len === 127) { if (buf.length < 10) return; len = Number(buf.readBigUInt64BE(2)); offset = 10; }
+        const maskLen = masked ? 4 : 0;
+        if (buf.length < offset + maskLen + len) return;
+        const mask = masked ? buf.subarray(offset, offset + 4) : null;
+        const data = Buffer.from(buf.subarray(offset + maskLen, offset + maskLen + len));
+        buf = buf.subarray(offset + maskLen + len);
+        if (masked) { for (let i = 0; i < data.length; i += 1) data[i] ^= mask[i & 3]; }
+        if (opcode === 0x8) { try { socket.end(); } catch {} return; }
+        if (opcode === 0x1) {
+          let msg;
+          try { msg = JSON.parse(data.toString('utf8')); } catch { continue; }
+          onCdpMessage(msg, obj => sendWsText(socket, obj), socket);
+        }
+      }
+    });
+  });
+  return new Promise(resolve => {
+    server.listen(0, '127.0.0.1', () => {
+      t.after(() => {
+        for (const s of sockets) { try { s.destroy(); } catch {} }
+        server.close();
+      });
+      resolve(server.address().port);
+    });
+  });
+}
+
+function loadCaptureWithFakeEdge(t, port) {
+  const edgePath = require.resolve('../main/edge-headless');
+  const capturePath = require.resolve('../main/company-edge-capture');
+  const origEdge = require.cache[edgePath];
+  const origCapture = require.cache[capturePath];
+  require.cache[edgePath] = {
+    id: edgePath,
+    filename: edgePath,
+    loaded: true,
+    exports: {
+      findEdge: () => 'C:\\Edge\\msedge.exe',
+      launchHeadlessEdge: async ({ prepare } = {}) => {
+        if (typeof prepare === 'function') prepare(os.tmpdir());
+        return { port, closed: false, close: async () => {}, closeSync: () => {} };
+      },
+    },
+  };
+  delete require.cache[capturePath];
+  const freshCapture = require('../main/company-edge-capture');
+  t.after(() => {
+    if (origEdge) require.cache[edgePath] = origEdge; else delete require.cache[edgePath];
+    if (origCapture) require.cache[capturePath] = origCapture; else delete require.cache[capturePath];
+  });
+  return freshCapture;
+}
+
+test('真 CDP 协议级验证（两阶段主进程控写）：只读阶段任何中断均不误锁；写阶段一旦下发任何中断/断连 100% 锁 uncertain', async t => {
+  let mode = 'read-recover';
+  let readEvalCount = 0;
+  let writeEvalCount = 0;
+  const port = await startFakeCdpServer(t, (msg, send, socket) => {
+    if (msg.method === 'Page.enable' || msg.method === 'Page.navigate') {
+      return send({ id: msg.id, result: {} });
+    }
+    if (msg.method === 'Runtime.evaluate') {
+      const expr = String(msg.params?.expression || '');
+      if (expr.includes('chromewebdata')) {
+        return send({ id: msg.id, result: { result: { value: { host: 'codehub.example.invalid', href: 'https://codehub.example.invalid/g/r', ready: 'interactive', hasPassword: false, hasQr: false, errorPage: false } } } });
+      }
+      const isWrite = expr.includes('POST') || expr.includes('__write__');
+      if (!isWrite) {
+        readEvalCount += 1;
+        if (mode === 'read-recover') {
+          if (readEvalCount === 1) return send({ id: msg.id, result: { exceptionDetails: { text: 'Execution context was destroyed' } } });
+          return send({ id: msg.id, result: { result: { value: { stage: 'ready', ok: true } } } });
+        }
+        if (mode === 'read-exhaust') {
+          return send({ id: msg.id, result: { exceptionDetails: { text: 'Execution context was destroyed' } } });
+        }
+        if (mode === 'read-ws-drop') {
+          socket.destroy();
+          return;
+        }
+        // write-interrupt / write-ws-drop: 阶段 1 只读登录确认通过，进入阶段 2 写脚本
+        return send({ id: msg.id, result: { result: { value: { stage: 'ready', ok: true } } } });
+      }
+      // 阶段 2 写脚本（物理上只在主进程置 writePhaseEntered=true 后才下发）
+      writeEvalCount += 1;
+      if (mode === 'read-recover') {
+        return send({ id: msg.id, result: { result: { value: { stage: 'done', ok: true, iid: 301, webUrl: 'https://codehub.example.invalid/g/r/issues/301' } } } });
+      }
+      if (mode === 'write-interrupt') {
+        return send({ id: msg.id, result: { exceptionDetails: { text: 'Execution context was destroyed during POST' } } });
+      }
+      if (mode === 'write-ws-drop') {
+        socket.destroy();
+        return;
+      }
+    }
+  });
+
+  const cap = loadCaptureWithFakeEdge(t, port);
+  const cfg = { projectId: 2052251, origin: 'https://codehub.example.invalid', repoUrl: 'https://codehub.example.invalid/g/r', issuesUrl: 'https://codehub.example.invalid/g/r/issues', newIssueUrl: 'https://codehub.example.invalid/g/r/issues/new' };
+
+  // A) 只读阶段遭遇页面跳转销毁上下文：同一次 Edge 内重试一次并成功进入写阶段
+  mode = 'read-recover'; readEvalCount = 0; writeEvalCount = 0;
+  const stages = [];
+  const rA = await cap.runInEdge({
+    url: cfg.repoUrl,
+    readyUrl: /^https:\/\/codehub\.example\.invalid\//i,
+    script: '/* read */',
+    writeScript: '/* __write__ */',
+    minWriteWindowMs: 1000,
+    accept: v => v && v.stage === 'ready',
+    pollMs: 30,
+    firstPollMs: 20,
+    allowInteractive: true,
+    stopOnEvalFailure: true,
+    onStage: s => stages.push(s),
+    timeoutMs: 5000,
+  });
+  assert.equal(rA.ok, true);
+  assert.equal(rA.value.iid, 301);
+  assert.equal(rA.writePhaseTracked, true);
+  assert.equal(rA.writePhaseEntered, true);
+  assert.equal(rA.readPhaseRetries, 1);
+  assert.equal(readEvalCount, 2);
+  assert.equal(writeEvalCount, 1);
+  assert.ok(stages.includes('checking-login') && stages.includes('writing'));
+
+  // B) 只读阶段上下文销毁耗尽重试（从未下发写脚本）：writePhaseTracked=true & writePhaseEntered=false -> 不误锁 uncertain，允许跑第二趟
+  mode = 'read-exhaust'; readEvalCount = 0; writeEvalCount = 0;
+  const subB = createOpenxIssueSubmitter({
+    env: { AI_HUB_OPENX_ISSUE: '1' },
+    config: cfg,
+    findEdgeFn: () => 'C:\\Edge\\msedge.exe',
+    copyPageMs: 4000,
+    blankPageMs: 4000,
+    totalBudgetMs: 20000,
+    runInEdge: opts => cap.runInEdge({ ...opts, pollMs: 20, firstPollMs: 20, timeoutMs: 3000, minWriteWindowMs: 500 }),
+  });
+  const rB = await subB.submit({ title: 'T', description: 'B', fingerprint: 'fp-read-exhaust' });
+  assert.equal(rB.ok, false);
+  assert.equal(!!rB.uncertain, false, '只读阶段未下发写脚本绝不能误判 uncertain');
+  assert.equal(readEvalCount, 6);
+  assert.equal(writeEvalCount, 0, '全程零写脚本下发');
+
+  // C) 只读阶段 WS 突然断连（从未下发写脚本）：物理上零 POST，不误锁 uncertain，允许换趟/回退 WeLink
+  mode = 'read-ws-drop'; readEvalCount = 0; writeEvalCount = 0;
+  const subC0 = createOpenxIssueSubmitter({
+    env: { AI_HUB_OPENX_ISSUE: '1' },
+    config: cfg,
+    findEdgeFn: () => 'C:\\Edge\\msedge.exe',
+    copyPageMs: 4000,
+    blankPageMs: 4000,
+    totalBudgetMs: 20000,
+    runInEdge: opts => cap.runInEdge({ ...opts, pollMs: 20, firstPollMs: 20, timeoutMs: 3000, minWriteWindowMs: 500 }),
+  });
+  const rC0 = await subC0.submit({ title: 'T', description: 'B', fingerprint: 'fp-read-ws-drop' });
+  assert.equal(rC0.ok, false);
+  assert.equal(!!rC0.uncertain, false);
+  assert.equal(writeEvalCount, 0);
+
+  // D) 主进程已下发写脚本后页面上下文销毁（审查 Codex P0 回归）：无需任何页面绑定，100% 判 uncertain、绝不跑第二趟（只发 1 次写脚本）
+  mode = 'write-interrupt'; readEvalCount = 0; writeEvalCount = 0;
+  const subD = createOpenxIssueSubmitter({
+    env: { AI_HUB_OPENX_ISSUE: '1' },
+    config: cfg,
+    findEdgeFn: () => 'C:\\Edge\\msedge.exe',
+    copyPageMs: 4000,
+    blankPageMs: 4000,
+    totalBudgetMs: 20000,
+    runInEdge: opts => cap.runInEdge({ ...opts, pollMs: 20, firstPollMs: 20, timeoutMs: 3000, minWriteWindowMs: 500 }),
+  });
+  const rD = await subD.submit({ title: 'T', description: 'B', fingerprint: 'fp-write-int' });
+  assert.equal(rD.ok, false);
+  assert.equal(rD.uncertain, true);
+  assert.equal(rD.writePhaseEntered, true);
+  assert.equal(writeEvalCount, 1, '写阶段中断绝不重试、绝不跑第二趟');
+
+  // E) 写脚本执行中途 WS 断连：100% fail-closed 判 uncertain、绝不跑第二趟
+  mode = 'write-ws-drop'; readEvalCount = 0; writeEvalCount = 0;
+  const subE = createOpenxIssueSubmitter({
+    env: { AI_HUB_OPENX_ISSUE: '1' },
+    config: cfg,
+    findEdgeFn: () => 'C:\\Edge\\msedge.exe',
+    copyPageMs: 4000,
+    blankPageMs: 4000,
+    totalBudgetMs: 20000,
+    runInEdge: opts => cap.runInEdge({ ...opts, pollMs: 20, firstPollMs: 20, timeoutMs: 3000, minWriteWindowMs: 500 }),
+  });
+  const rE = await subE.submit({ title: 'T', description: 'B', fingerprint: 'fp-write-ws-drop' });
+  assert.equal(rE.ok, false);
+  assert.equal(rE.uncertain, true);
+  assert.equal(rE.writePhaseEntered, true);
+  assert.equal(writeEvalCount, 1);
+});
+
+test('自适应登录顺序与 Edge 路径缓存：空白单点登录成功后下一次优先走空白登录，免去重复探测耗时', async () => {
+  let clock = 10000;
+  let findCalls = 0;
+  const passHistory = [];
+  const cfg = { projectId: 2052251, origin: 'https://codehub.example.invalid', repoUrl: 'https://codehub.example.invalid/g/r', issuesUrl: 'https://codehub.example.invalid/g/r/issues', newIssueUrl: 'https://codehub.example.invalid/g/r/issues/new' };
+  const sub = createOpenxIssueSubmitter({
+    env: { AI_HUB_OPENX_ISSUE: '1' },
+    config: cfg,
+    now: () => clock,
+    fetchImpl: async () => ({ status: 401, headers: { get: () => 'application/json' } }),
+    findEdgeFn: () => { findCalls += 1; return 'C:\\Edge\\msedge.exe'; },
+    runInEdge: async ({ copyLoginState, onStage }) => {
+      passHistory.push(copyLoginState);
+      onStage?.('checking-login');
+      if (copyLoginState) return { ok: false, evalInterrupted: false, writePhaseTracked: true, writePhaseEntered: false, needsLogin: true, error: '需要登录' };
+      onStage?.('writing');
+      return { ok: true, value: { stage: 'done', ok: true, iid: 90 + passHistory.length, webUrl: 'https://codehub.example.invalid/g/r/issues/99' } };
+    },
+  });
+
+  await sub.state();
+  const progress1 = [];
+  const r1 = await sub.submit({ title: '第一次', description: 'B1', fingerprint: 'fp-adp-1', onProgress: p => progress1.push(p) });
+  assert.equal(r1.ok, true);
+  assert.equal(r1.via, 'edge-blank');
+  assert.deepEqual(passHistory, [true, false]);
+  assert.equal(progress1.some(p => p.passIndex === 2 && p.stage === 'writing'), true);
+
+  // 10 秒内第二次提交：直接先试空白单点登录（1 趟命中），且 findEdge 命中 60 秒缓存
+  clock += 10000;
+  const r2 = await sub.submit({ title: '第二次', description: 'B2', fingerprint: 'fp-adp-2' });
+  assert.equal(r2.ok, true);
+  assert.equal(r2.via, 'edge-blank');
+  assert.deepEqual(passHistory, [true, false, false], '记住空白登录优先后，第二次 1 趟直达');
+  assert.equal(findCalls, 1, '60 秒内 findEdge 只扫描一次');
+});
+
+test('本机隐私安全统计 feedback-stats.json：严格枚举白名单（Codex P1）、并发共享不重计且双方均收进度（Codex P2）、零用户文本落盘', async t => {
+  const outcomes = [
+    { ok: true, iid: 101, webUrl: 'https://codehub.example.invalid/g/r/issues/101', via: 'edge-copy', tookMs: 4200, readPhaseRetries: 1 },
+    { ok: false, code: 'forbidden', reason: '无权提单', tookMs: 3100 },
+    { ok: false, code: 'uncertain', uncertain: true, writePhaseTracked: true, writePhaseEntered: true, reason: '写阶段断连', tookMs: 8500 },
+    { ok: false, code: 'https://evil.internal/secret', reason: '任意异常码测试', tookMs: 1200 },
+  ];
+  let idx = 0;
+  const f = makeServiceFixture(t, {
+    issueSubmit: async ({ onProgress }) => {
+      onProgress?.({ stage: 'checking-login', pass: 'copy', passIndex: 1 });
+      return outcomes[idx++];
+    },
+    welinkCli: true,
+  });
+
+  const secretText = '机密客户项目XYZ_PRIVATE_TOKEN_999';
+  const r1 = await f.svc.submitIssue({ description: '导出按钮响应慢 ' + secretText, category: 'bug' });
+  assert.equal(r1.ok, true);
+
+  const rBlocked = await f.svc.submitIssue({ description: ['\u6210\u5458\u7248', '异常 ' + secretText].join(''), category: 'bug' });
+  assert.equal(rBlocked.code, 'public-risk');
+
+  const fbStages = [];
+  const r2 = await f.svc.submitIssue({ description: '自动回退统计测试 ' + secretText, category: 'feature', onProgress: p => fbStages.push(p.stage) });
+  assert.equal(r2.ok, true);
+  assert.equal(r2.via, 'welink-fallback');
+  assert.deepEqual(fbStages, ['checking-login', 'fallback-welink']);
+
+  const r3 = await f.svc.submitIssue({ description: '写阶段中断统计测试 ' + secretText, category: 'bug' });
+  assert.equal(r3.uncertain, true);
+
+  // Codex P1 回归：异常短 URL 作为 code 传入时，白名单强制归为 'other'，绝不写入统计文件
+  const rBadCode = await f.svc.submitIssue({ description: '非法错误码白名单测试', category: 'bug', autoFallbackWelink: false });
+  assert.equal(rBadCode.ok, false);
+  assert.equal(f.svc.issueStats().lastOutcome.code, 'other');
+
+  const rCopy = await f.svc.copyOpenIssue({ description: '网页兜底统计测试 ' + secretText, category: 'question' });
+  assert.equal(rCopy.ok, true);
+
+  const st = f.svc.issueStats();
+  assert.equal(st.ok, true);
+  assert.equal(st.counts.issueOk, 1);
+  assert.equal(st.counts.issueOkCopy, 1);
+  assert.equal(st.counts.issueReadPhaseRecovered, 1);
+  assert.equal(st.counts.scrubBlocked, 1);
+  assert.equal(st.counts.issueForbidden, 1);
+  assert.equal(st.counts.welinkFallbackOk, 1);
+  assert.equal(st.counts.issueUncertain, 1);
+  assert.equal(st.counts.issueWritePhaseInterrupted, 1);
+  assert.equal(st.counts.issueOtherFail, 1);
+  assert.equal(st.counts.copyOpenIssue, 1);
+  assert.equal(st.medianTookMs, 4200);
+  assert.equal(f.svc.status().issueStats.counts.issueOk, 1);
+
+  const rawFile = fs.readFileSync(path.join(f.root, 'feedback-stats.json'), 'utf8');
+  assert.doesNotMatch(rawFile, /XYZ_PRIVATE_TOKEN_999|导出按钮|机密客户|codehub\.example\.invalid|evil\.internal/, '统计文件严禁写入任何用户输入、标题、URL 或非白名单错误码');
+
+  // Codex P2 回归：不同私聊 contact 并发提交同一公开内容，共用 1 次内源 submit，双方都收到进度，且 issueOk 只记 1 次
+  const cfg = { projectId: 2052251, origin: 'https://codehub.example.invalid', repoUrl: 'https://codehub.example.invalid/g/r', issuesUrl: 'https://codehub.example.invalid/g/r/issues', newIssueUrl: 'https://codehub.example.invalid/g/r/issues/new' };
+  const realSub = createOpenxIssueSubmitter({
+    env: { AI_HUB_OPENX_ISSUE: '1' },
+    config: cfg,
+    findEdgeFn: () => 'C:\\Edge\\msedge.exe',
+    runInEdge: async ({ onStage }) => {
+      await new Promise(r => setTimeout(r, 25));
+      onStage?.('writing');
+      return { ok: true, value: { stage: 'done', ok: true, iid: 777, webUrl: 'https://codehub.example.invalid/g/r/issues/777' } };
+    },
+  });
+  const fConc = makeServiceFixture(t, { issueSubmit: opts => realSub.submit(opts), welinkCli: true });
+  const pA = [], pB = [];
+  const [c1, c2] = await Promise.all([
+    fConc.svc.submitIssue({ description: '并发同文不同联系方式测试', contact: 'userA', onProgress: p => pA.push(p.stage) }),
+    fConc.svc.submitIssue({ description: '并发同文不同联系方式测试', contact: 'userB', onProgress: p => pB.push(p.stage) }),
+  ]);
+  assert.equal(c1.ok, true);
+  assert.equal(c2.ok, true);
+  assert.equal(c1.iid, 777);
+  assert.equal(c2.iid, 777);
+  assert.equal(c2.deduplicated, true);
+  assert.ok(pA.includes('writing') && pB.includes('writing'), '并发共享提交时后续调用者也应收到实时进度');
+  assert.equal(fConc.svc.issueStats().counts.issueOk, 1, '共享同一内源提交只记 1 次 issueOk');
 });

@@ -518,9 +518,36 @@
       const diag = await diagnosis();
       if (diag) input.welinkDescription = require('./harness-view').appendDiagnosis(input.description, diag);
     }
+    const onIssueProgress = (_ev, p) => {
+      if (!sending || !p || !p.stage) return;
+      const isRetryPass = Number(p.passIndex) > 1;
+      if (p.stage === 'launching-edge' || p.stage === 'navigating') {
+        issueBusy(true, isRetryPass ? '正在切换登录态重试…' : '正在打开内源通道…');
+        message('info', isRetryPass
+          ? '正在切换登录方式重试内源 Issue…'
+          : (canAutoWelink
+            ? '正在借本机 Edge 登录态打开公司内源（失败时将自动改发维护人 WeLink）…'
+            : '正在借本机 Edge 登录态打开公司内源…'));
+      } else if (p.stage === 'checking-login') {
+        issueBusy(true, '正在核对内源登录…');
+        message('info', isRetryPass ? '正在核对切换后的内源登录状态…' : '正在核对本机内源登录状态…');
+      } else if (p.stage === 'writing') {
+        issueBusy(true, '正在创建内源 Issue…');
+        message('info', '登录态已确认，正在向公司内源创建 Issue…');
+      } else if (p.stage === 'fallback-welink') {
+        issueBusy(true, '正在改发 WeLink…');
+        message('info', '内源暂不可用，正在自动改发维护人 WeLink…');
+      }
+    };
+    if (typeof ipcRenderer.on === 'function') ipcRenderer.on('hub-feedback:issue-progress', onIssueProgress);
     let r;
-    try { r = await ipcRenderer.invoke('hub-feedback:issue-submit', { ...input, autoFallbackWelink: true, forceRetryAfterUncertain: !!forceRetryAfterUncertain }); }
-    catch (error) { r = { ok: false, reason: error.message }; }
+    try {
+      r = await ipcRenderer.invoke('hub-feedback:issue-submit', { ...input, autoFallbackWelink: true, forceRetryAfterUncertain: !!forceRetryAfterUncertain });
+    } catch (error) {
+      r = { ok: false, reason: error.message };
+    } finally {
+      if (typeof ipcRenderer.removeListener === 'function') ipcRenderer.removeListener('hub-feedback:issue-progress', onIssueProgress);
+    }
     if (r && r.uncertain) {
       uncertainLocked = true;
       issueBusy(false, '待核实，勿重复提交');

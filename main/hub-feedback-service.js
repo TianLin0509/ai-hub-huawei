@@ -384,7 +384,7 @@ function createHubFeedbackService({ endpoint, info, logsDir, fetchImpl, download
     }
     const reason = (lastDiag && !lastDiag.ok && lastDiag.reason) || (lastDelivery && !lastDelivery.ok && lastDelivery.reason) || lastError;
     return { ok: true, pending: items.length, oldestQueuedAt: oldest || null, lastTryAt: lastTryAt || null, reason: items.length ? reason : '',
-      address: lastAddress, delivery: lastDelivery, diag: lastDiag, flush: lastFlush,
+      address: lastAddress, delivery: lastDelivery, diag: lastDiag, flush: lastFlush, issueStats: issueStats(),
       retryEveryMin: Math.round(OUTBOX_RETRY_MS / 60000), maxAgeDays: Math.round(OUTBOX_MAX_AGE_MS / 86400000) };
   }
 
@@ -653,16 +653,128 @@ function createHubFeedbackService({ endpoint, info, logsDir, fetchImpl, download
     try { const r = await writer(text); return !!(r && r.ok); } catch { return false; }
   }
 
-  async function submitIssueOnce(issue, { description = '', kind = '', view = '', wantGroup = false, autoFallbackWelink = true, contact = '', welinkDescription = '', forceRetryAfterUncertain = false }) {
+  // 本机隐私安全统计（2026-12-01）：只记纯计数、中位耗时与严格白名单枚举结果，绝不存标题/正文/路径/账号/URL。
+  const statsFile = path.join(dataDir, 'feedback-stats.json');
+  const STATS_RECENT_MAX = 20;
+  const ALLOWED_STAT_VIAS = new Set(['openx-issue', 'welink-fallback', 'openx-issue-copy']);
+  const ALLOWED_STAT_CODES = new Set([
+    'ok', 'edge-copy', 'edge-blank', 'mock', 'forbidden', 'needs-login', 'uncertain',
+    'timeout', 'network', 'no-edge', 'bad-config', 'bad-input', 'api-error', 'edge-error',
+    'submit-error', 'disabled', 'public-risk', 'copied-opened', 'copied-only', 'other',
+  ]);
+  const sanitizeStatVia = v => (ALLOWED_STAT_VIAS.has(String(v || '')) ? String(v) : 'openx-issue');
+  const sanitizeStatCode = c => (ALLOWED_STAT_CODES.has(String(c || '')) ? String(c) : 'other');
+  const EMPTY_STAT_COUNTS = {
+    issueOk: 0,
+    issueOkCopy: 0,
+    issueOkBlank: 0,
+    issueForbidden: 0,
+    issueNeedsLogin: 0,
+    issueUncertain: 0,
+    issueWritePhaseInterrupted: 0,
+    issueReadPhaseRecovered: 0,
+    issueOtherFail: 0,
+    scrubBlocked: 0,
+    welinkFallbackOk: 0,
+    welinkFallbackFail: 0,
+    copyOpenIssue: 0,
+  };
+  function readIssueStatsRaw() {
+    try {
+      const raw = JSON.parse(fs.readFileSync(statsFile, 'utf8'));
+      const counts = { ...EMPTY_STAT_COUNTS };
+      if (raw && raw.counts && typeof raw.counts === 'object') {
+        for (const k of Object.keys(EMPTY_STAT_COUNTS)) {
+          const n = Number(raw.counts[k]);
+          if (Number.isFinite(n) && n >= 0) counts[k] = Math.floor(n);
+        }
+      }
+      const recentTookMs = Array.isArray(raw && raw.recentTookMs)
+        ? raw.recentTookMs.map(Number).filter(n => Number.isFinite(n) && n >= 0 && n <= 600000).slice(-STATS_RECENT_MAX)
+        : [];
+      const last = raw && raw.lastOutcome && typeof raw.lastOutcome === 'object'
+        ? {
+          at: Number(raw.lastOutcome.at) || null,
+          via: sanitizeStatVia(raw.lastOutcome.via),
+          code: sanitizeStatCode(raw.lastOutcome.code),
+          tookMs: raw.lastOutcome.tookMs != null && Number.isFinite(Number(raw.lastOutcome.tookMs))
+            ? Math.max(0, Math.round(Number(raw.lastOutcome.tookMs)))
+            : null,
+        }
+        : null;
+      return { version: 1, updatedAt: Number(raw && raw.updatedAt) || null, counts, recentTookMs, lastOutcome: last };
+    } catch {
+      return { version: 1, updatedAt: null, counts: { ...EMPTY_STAT_COUNTS }, recentTookMs: [], lastOutcome: null };
+    }
+  }
+  function medianOf(nums) {
+    if (!Array.isArray(nums) || !nums.length) return null;
+    const sorted = [...nums].sort((a, b) => a - b);
+    const mid = Math.floor(sorted.length / 2);
+    return sorted.length % 2 ? sorted[mid] : Math.round((sorted[mid - 1] + sorted[mid]) / 2);
+  }
+  function issueStats() {
+    const raw = readIssueStatsRaw();
+    return { ok: true, ...raw, medianTookMs: medianOf(raw.recentTookMs) };
+  }
+  function recordIssueStat({ increments = {}, tookMs = null, outcome = null } = {}) {
+    try {
+      const st = readIssueStatsRaw();
+      for (const [k, delta] of Object.entries(increments || {})) {
+        if (Object.prototype.hasOwnProperty.call(st.counts, k)) {
+          const n = Number(delta);
+          if (Number.isFinite(n) && n > 0) st.counts[k] += Math.floor(n);
+        }
+      }
+      if (tookMs != null && Number.isFinite(Number(tookMs)) && Number(tookMs) >= 0) {
+        st.recentTookMs.push(Math.round(Number(tookMs)));
+        if (st.recentTookMs.length > STATS_RECENT_MAX) st.recentTookMs = st.recentTookMs.slice(-STATS_RECENT_MAX);
+      }
+      if (outcome && typeof outcome === 'object') {
+        st.lastOutcome = {
+          at: now(),
+          via: sanitizeStatVia(outcome.via),
+          code: sanitizeStatCode(outcome.code),
+          tookMs: outcome.tookMs != null && Number.isFinite(Number(outcome.tookMs))
+            ? Math.max(0, Math.round(Number(outcome.tookMs)))
+            : null,
+        };
+      }
+      st.updatedAt = now();
+      fs.mkdirSync(dataDir, { recursive: true });
+      writeFileAtomic(fs, statsFile, JSON.stringify(st, null, 2) + '\n');
+    } catch (error) {
+      logger.warn?.('[hub-feedback] 记录本机反馈统计失败：', error.message);
+    }
+  }
+
+  async function submitIssueOnce(issue, { description = '', kind = '', view = '', wantGroup = false, autoFallbackWelink = true, contact = '', welinkDescription = '', forceRetryAfterUncertain = false, onProgress: onIssueProgress = null }) {
     const issueClipboardText = `${issue.title}\n\n${issue.body}`;
+    const emitIssueProgress = payload => {
+      if (typeof onIssueProgress === 'function') {
+        try { onIssueProgress(payload); } catch { /* 进度回传不影响提交 */ }
+      }
+    };
     let r;
     try {
-      r = await openxIssue.submit({ title: issue.title, description: issue.body, labels: issue.labels, fingerprint: issue.fingerprint, forceRetryAfterUncertain: !!forceRetryAfterUncertain });
+      r = await openxIssue.submit({ title: issue.title, description: issue.body, labels: issue.labels, fingerprint: issue.fingerprint, forceRetryAfterUncertain: !!forceRetryAfterUncertain, onProgress: emitIssueProgress });
     } catch (error) {
       r = { ok: false, code: 'submit-error', reason: (error && error.message) || '内源提交出错' };
     }
     if (r && r.ok && r.iid) {
-      logEvent({ via: 'openx-issue', iid: r.iid, category: issue.category, includeErrors: issue.includeErrors, deduplicated: !!r.deduplicated });
+      logEvent({ via: 'openx-issue', iid: r.iid, category: issue.category, includeErrors: issue.includeErrors, deduplicated: !!r.deduplicated, tookMs: r.tookMs ?? null, readPhaseRetries: r.readPhaseRetries || 0 });
+      if (!r.deduplicated) {
+        recordIssueStat({
+          increments: {
+            issueOk: 1,
+            ...(r.via === 'edge-copy' ? { issueOkCopy: 1 } : {}),
+            ...(r.via === 'edge-blank' ? { issueOkBlank: 1 } : {}),
+            ...(Number(r.readPhaseRetries) > 0 ? { issueReadPhaseRecovered: 1 } : {}),
+          },
+          tookMs: r.tookMs,
+          outcome: { via: 'openx-issue', code: r.via || 'ok', tookMs: r.tookMs },
+        });
+      }
       recordHistory('i:' + r.iid, {
         summary: issue.title,
         via: 'openx-issue',
@@ -690,7 +802,19 @@ function createHubFeedbackService({ endpoint, info, logsDir, fetchImpl, download
     const uncertain = !!(r && r.uncertain);
     const fallbackNewIssueUrl = (r && r.fallbackNewIssueUrl) || (openxIssue.buildNewIssueUrl ? openxIssue.buildNewIssueUrl({ title: issue.title }) : '');
     const issuesUrl = (openxIssue.issuesUrl || (openxIssue.config && openxIssue.config.issuesUrl)) || '';
-    logEvent({ via: 'openx-issue', error: failReason, code: failCode, uncertain });
+    logEvent({ via: 'openx-issue', error: failReason, code: failCode, uncertain, writePhaseTracked: !!(r && r.writePhaseTracked), writePhaseEntered: !!(r && r.writePhaseEntered), tookMs: r?.tookMs ?? null });
+
+    const failIncrements = {};
+    if (!(r && (r.deduplicated || r.heldAfterUncertain))) {
+      if (failCode === 'forbidden') failIncrements.issueForbidden = 1;
+      else if (failCode === 'needs-login') failIncrements.issueNeedsLogin = 1;
+      else if (uncertain) {
+        failIncrements.issueUncertain = 1;
+        if (r && r.writePhaseEntered) failIncrements.issueWritePhaseInterrupted = 1;
+      } else {
+        failIncrements.issueOtherFail = 1;
+      }
+    }
 
     // 自动兜底（回退 WeLink）：仅在内源确定未提交（非 uncertain）且本机 welink-cli 可用时尝试自动私聊维护人，避免反馈丢失。
     let welinkFallback = null;
@@ -698,6 +822,7 @@ function createHubFeedbackService({ endpoint, info, logsDir, fetchImpl, download
       let hasCli = false;
       try { hasCli = !!welink.hasCli(); } catch { hasCli = false; }
       if (hasCli) {
+        emitIssueProgress({ stage: 'fallback-welink' });
         const wDesc = String(welinkDescription || '').trim() || description;
         const wContact = String(contact || '').trim() || defaultContact();
         try {
@@ -714,6 +839,8 @@ function createHubFeedbackService({ endpoint, info, logsDir, fetchImpl, download
           welinkFallback = { ok: false, reason: (error && error.message) || 'WeLink 回退发送出错' };
         }
         if (welinkFallback && welinkFallback.ok) {
+          failIncrements.welinkFallbackOk = 1;
+          recordIssueStat({ increments: failIncrements, outcome: { via: 'welink-fallback', code: failCode, tookMs: r?.tookMs } });
           logEvent({ via: 'welink-fallback', from: 'openx-issue', issueCode: failCode, parts: welinkFallback.parts });
           return {
             ok: true,
@@ -729,9 +856,13 @@ function createHubFeedbackService({ endpoint, info, logsDir, fetchImpl, download
             text: issueClipboardText,
           };
         }
+        failIncrements.welinkFallbackFail = 1;
       }
     }
 
+    if (Object.keys(failIncrements).length) {
+      recordIssueStat({ increments: failIncrements, outcome: { via: 'openx-issue', code: failCode, tookMs: r?.tookMs } });
+    }
     const savedTo = saveLocal(issueClipboardText);
     const hkey = 'if:' + now().toString(36) + Math.random().toString(36).slice(2, 6);
     recordHistory(hkey, { summary: issue.title, via: 'openx-issue', status: 'failed', reason: failReason });
@@ -760,6 +891,7 @@ function createHubFeedbackService({ endpoint, info, logsDir, fetchImpl, download
     // 审查 P1-3 加固：公开级自查发现仍有敏感词/风险片段时硬拦截，绝不公开发布，引导用户修改或改发维护人 WeLink（不公开）。
     if (Array.isArray(issue.risks) && issue.risks.length) {
       const riskText = issue.risks.join('、');
+      recordIssueStat({ increments: { scrubBlocked: 1 }, outcome: { via: 'openx-issue', code: 'public-risk', tookMs: 0 } });
       logEvent({ via: 'openx-issue', blocked: 'public-risk', risks: issue.risks });
       return {
         ok: false,
@@ -784,14 +916,25 @@ function createHubFeedbackService({ endpoint, info, logsDir, fetchImpl, download
     const key = issueDeliveryKey(issue, opts);
     const hit = key ? issueDeliveries.get(key) : null;
     if (hit) {
-      if (hit.promise) return hit.promise;
+      if (hit.promise) {
+        if (typeof opts.onProgress === 'function' && hit.listeners) hit.listeners.add(opts.onProgress);
+        return hit.promise.then(res => ({ ...res, deduplicated: true }));
+      }
       if (hit.result && hit.result.ok && now() - hit.at <= ISSUE_DEDUPE_MS) {
         return { ...hit.result, deduplicated: true };
       }
     }
-    const entry = { at: now(), promise: null, result: null };
-    const p = submitIssueOnce(issue, opts).then(res => {
+    const listeners = new Set();
+    if (typeof opts.onProgress === 'function') listeners.add(opts.onProgress);
+    const fanoutProgress = p => {
+      for (const fn of listeners) {
+        try { fn(p); } catch { /* 进度回传不影响提交 */ }
+      }
+    };
+    const entry = { at: now(), promise: null, result: null, listeners };
+    const p = submitIssueOnce(issue, { ...opts, onProgress: fanoutProgress }).then(res => {
       entry.promise = null;
+      entry.listeners.clear();
       entry.result = res;
       entry.at = now();
       if (res && res.uncertain && issue.fingerprint) {
@@ -803,6 +946,7 @@ function createHubFeedbackService({ endpoint, info, logsDir, fetchImpl, download
       return res;
     }, err => {
       entry.promise = null;
+      entry.listeners.clear();
       if (key) issueDeliveries.delete(key);
       throw err;
     });
@@ -822,6 +966,7 @@ function createHubFeedbackService({ endpoint, info, logsDir, fetchImpl, download
       if (!String(description).trim()) return { ok: false, reason: '请先写一句遇到了什么问题' };
       const issue = buildIssue({ title, description, category, includeErrors, kind, view });
       if (Array.isArray(issue.risks) && issue.risks.length) {
+        recordIssueStat({ increments: { scrubBlocked: 1 }, outcome: { via: 'openx-issue-copy', code: 'public-risk', tookMs: 0 } });
         return { ok: false, code: 'public-risk', risks: issue.risks, reason: `内容包含不适合公开发布的信息（${issue.risks.join('、')}），请修改后再试，或改发维护人 WeLink` };
       }
       issueTitle = issue.title;
@@ -829,6 +974,7 @@ function createHubFeedbackService({ endpoint, info, logsDir, fetchImpl, download
     } else {
       const snapRisks = publicLeakCheck(`${issueTitle}\n${text}`);
       if (snapRisks.length) {
+        recordIssueStat({ increments: { scrubBlocked: 1 }, outcome: { via: 'openx-issue-copy', code: 'public-risk', tookMs: 0 } });
         return { ok: false, code: 'public-risk', risks: snapRisks, reason: `快照内容包含不适合公开发布的信息（${snapRisks.join('、')}），请修改后再试` };
       }
     }
@@ -844,6 +990,9 @@ function createHubFeedbackService({ endpoint, info, logsDir, fetchImpl, download
       }
     } else if (!url) {
       opened = { ok: false, reason: '缺少内源新建 Issue 页面地址' };
+    }
+    if (copied) {
+      recordIssueStat({ increments: { copyOpenIssue: 1 }, outcome: { via: 'openx-issue-copy', code: opened.ok ? 'copied-opened' : 'copied-only', tookMs: 0 } });
     }
     logEvent({ via: 'openx-issue-copy', copied, opened: !!opened.ok, openError: opened.ok ? null : (opened.reason || null) });
     recordHistory('ic:' + now().toString(36) + Math.random().toString(36).slice(2, 6), {
@@ -869,7 +1018,7 @@ function createHubFeedbackService({ endpoint, info, logsDir, fetchImpl, download
   return {
     preview, send, saveContact, route, flushOutbox, startRetry, stopRetry, outboxItems, diagnose, status, retryNow, mine, fixedInFor,
     welinkState, sendWelink, copyOpenWelink,
-    issueState, previewIssue, submitIssue, copyOpenIssue,
+    issueState, previewIssue, submitIssue, copyOpenIssue, issueStats,
   };
 }
 
@@ -884,8 +1033,9 @@ function registerHubFeedbackIpc(ipcMain, service) {
   ipcMain.handle('hub-feedback:welink-copy-open', async (_e, payload) => { try { return await service.copyOpenWelink(payload || {}); } catch (e) { return { ok: false, reason: e.message }; } });
   ipcMain.handle('hub-feedback:issue-state', async (_e, payload) => { try { return await service.issueState(payload || {}); } catch (e) { return { ok: false, enabled: false, reachable: false, error: e.message }; } });
   ipcMain.handle('hub-feedback:issue-preview', (_e, payload) => { try { return service.previewIssue(payload || {}); } catch (e) { return { ok: false, reason: e.message }; } });
-  ipcMain.handle('hub-feedback:issue-submit', async (_e, payload) => { try { return await service.submitIssue(payload || {}); } catch (e) { return { ok: false, reason: e.message }; } });
+  ipcMain.handle('hub-feedback:issue-submit', async (e, payload) => { try { return await service.submitIssue({ ...(payload || {}), onProgress: p => { try { e.sender.send('hub-feedback:issue-progress', p); } catch {} } }); } catch (err) { return { ok: false, reason: err.message }; } });
   ipcMain.handle('hub-feedback:issue-copy-open', async (_e, payload) => { try { return await service.copyOpenIssue(payload || {}); } catch (e) { return { ok: false, reason: e.message }; } });
+  ipcMain.handle('hub-feedback:issue-stats', () => { try { return service.issueStats(); } catch (e) { return { ok: false, error: e.message }; } });
   ipcMain.handle('hub-feedback:save-contact', (_e, payload) => service.saveContact(payload || {}));
   ipcMain.handle('hub-feedback:send', (e, payload) => service.send({ ...(payload || {}), onProgress: p => { try { e.sender.send('hub-feedback:progress', p); } catch {} } }));
 }

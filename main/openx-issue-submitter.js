@@ -23,10 +23,13 @@ const PROBE_FAIL_CACHE_MS = 15 * 1000;
 const COPY_PAGE_MS = 38000;
 const BLANK_PAGE_MS = 48000;
 const TOTAL_BUDGET_MS = 75000;
-const MIN_POST_WINDOW_MS = 10000;
+const MIN_POST_WINDOW_MS = 14000;
 const CLICK_LOGIN_AFTER_MS = 4000;
 const DEDUPE_TTL_MS = 30 * 1000;
 const UNCERTAIN_HOLD_MS = 10 * 60 * 1000;
+const EDGE_POLL_MS = 350;
+const EDGE_FIRST_POLL_MS = 200;
+const EDGE_FIND_CACHE_MS = 60 * 1000;
 const HOPELESS_RE = /没有找到 Edge|错误页|启动失败|没有启动/;
 // 以下错误均发生在已进入目标页并开始执行页面脚本之后，无法排除 POST 已发出：一律按 uncertain 处理，停跑第二趟、禁自动回退。
 const UNCERTAIN_EDGE_RE = /页面里的查询超时|页面里的查询没有返回内容|页面里的查询出错|和无头 Edge 的连接断了|已取消/;
@@ -63,20 +66,70 @@ function buildNewIssueUrl(cfg = openxConfig.codehubIssue) {
   return String((cfg && cfg.newIssueUrl) || '').trim();
 }
 
-// 页面内提交脚本：
-//   - 登录未完成时只做只读查询并返回 { stage: 'needs-login' }；
-//   - 确认已登录后，用 sessionStorage + window 双守卫（防同源页面跳转后重跑）再发 POST；
-//   - 若发 POST 前距离本趟预算截止不足 MIN_POST_WINDOW_MS，不发 POST 直接返回可安全重试/回退的超时；
-//   - 若带 labels 返回确定未创建的 400/403/422，自动去掉 labels 重试一次；
-//   - 网络异常（status=0）或网关 502/503/504 无法排除后端已创建，一律标 uncertain: true。
-function buildCreateIssueScript({
+// 阶段 1 只读脚本（零 POST）：仅确认页面仍在目标内源 origin 且 GET /api/v4/user 返回有效用户；未登录时按需触发登录按钮。
+function buildLoginCheckScript({ expectedOrigin = '', clickLoginAfterMs = CLICK_LOGIN_AFTER_MS } = {}) {
+  const cfg = JSON.stringify({ expectedOrigin: String(expectedOrigin || '').trim(), clickLoginAfterMs });
+  return `(async () => {
+    const cfg = ${cfg};
+    if (cfg.expectedOrigin && typeof location !== 'undefined' && location && location.origin && location.origin !== cfg.expectedOrigin) {
+      return { stage: 'needs-login', ok: false };
+    }
+    const getCsrf = () => {
+      try {
+        const m = document.cookie.match(/(?:^|;\\s*)x_login_csrf_token=([^;]+)/);
+        if (m && m[1]) return decodeURIComponent(m[1]);
+      } catch (_) {}
+      try {
+        const meta = document.querySelector('meta[name="csrf-token"]');
+        if (meta && meta.getAttribute('content')) return String(meta.getAttribute('content'));
+      } catch (_) {}
+      return '';
+    };
+    const tryClickLogin = () => {
+      if (document.readyState && document.readyState !== 'complete') return;
+      window.__hubIssueSeenAt = window.__hubIssueSeenAt || Date.now();
+      if (!window.__hubIssueLoginClicked && Date.now() - window.__hubIssueSeenAt >= cfg.clickLoginAfterMs) {
+        window.__hubIssueLoginClicked = true;
+        for (const el of Array.from(document.querySelectorAll('a, button, span'))) {
+          const r = el.getBoundingClientRect();
+          if (!r || r.width < 16 || r.height < 12 || r.top > 120) continue;
+          const text = String(el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim();
+          if (text === '登录' || text === '立即登录' || /^sign in$/i.test(text)) {
+            try { el.click(); } catch (_) {}
+            break;
+          }
+        }
+      }
+    };
+    const csrf = getCsrf();
+    const readHeaders = { Accept: 'application/json' };
+    if (csrf) readHeaders['X-CSRF-Token'] = csrf;
+    const userUrl = (cfg.expectedOrigin || '') + '/api/v4/user';
+    try {
+      const uRes = await fetch(userUrl, { credentials: 'include', mode: 'same-origin', redirect: 'manual', headers: readHeaders, cache: 'no-store', signal: AbortSignal.timeout(5000) });
+      if (uRes.status === 200 && uRes.type !== 'opaqueredirect') {
+        const uJson = await uRes.json().catch(() => null);
+        if (uJson && (uJson.id || uJson.username)) return { stage: 'ready', ok: true };
+      }
+    } catch (_) {}
+    tryClickLogin();
+    return { stage: 'needs-login', ok: false };
+  })()`;
+}
+
+// 阶段 2 写脚本（仅在主进程确认阶段 1 已登录并置 writePhaseEntered=true 后下发）：
+//   - 写前先复核 location.origin === expectedOrigin 与剩余时间窗，若页面刚跳走或窗口不足则零 POST 干净退出；
+//   - 用 sessionStorage + window 双守卫防止同源页面跳转后重跑 POST；
+//   - 带 labels 返回确定未创建的 400/403/422 时去 labels 重试一次；
+//   - status=0 / 5xx / 2xx 缺 iid 均返回 uncertain: true。
+function buildPostIssueScript({
   projectId,
   title,
   description,
   labels = [],
   guardKey = '',
+  expectedOrigin = '',
   deadlineAt = 0,
-  clickLoginAfterMs = CLICK_LOGIN_AFTER_MS,
   apiTimeoutMs = 12000,
 } = {}) {
   const cleanLabels = (Array.isArray(labels) ? labels : []).map(x => String(x || '').trim()).filter(Boolean).slice(0, 6);
@@ -87,9 +140,9 @@ function buildCreateIssueScript({
     description: String(description || ''),
     labels: cleanLabels,
     storageKey,
+    expectedOrigin: String(expectedOrigin || '').trim(),
     deadlineAt: Number(deadlineAt) || 0,
     minPostWindowMs: MIN_POST_WINDOW_MS,
-    clickLoginAfterMs,
     apiTimeoutMs,
   });
   return `(async () => {
@@ -116,6 +169,13 @@ function buildCreateIssueScript({
       return { stage: 'done', ok: false, code: 'uncertain', uncertain: true, reason: '提交已发出但结果未确认' };
     }
 
+    if (cfg.expectedOrigin && typeof location !== 'undefined' && location && location.origin && location.origin !== cfg.expectedOrigin) {
+      return { stage: 'done', ok: false, code: 'needs-login', needsLogin: true, uncertain: false, reason: '页面已跳转离开内源，未发出提交请求' };
+    }
+    if (cfg.deadlineAt && (cfg.deadlineAt - Date.now()) < cfg.minPostWindowMs) {
+      return { stage: 'done', ok: false, code: 'timeout', uncertain: false, reason: '等待内源登录耗时较长，未发出提交请求' };
+    }
+
     const getCsrf = () => {
       try {
         const m = document.cookie.match(/(?:^|;\\s*)x_login_csrf_token=([^;]+)/);
@@ -128,47 +188,6 @@ function buildCreateIssueScript({
       return '';
     };
 
-    const tryClickLogin = () => {
-      window.__hubIssueSeenAt = window.__hubIssueSeenAt || Date.now();
-      if (!window.__hubIssueLoginClicked && Date.now() - window.__hubIssueSeenAt >= cfg.clickLoginAfterMs) {
-        window.__hubIssueLoginClicked = true;
-        for (const el of Array.from(document.querySelectorAll('a, button, span'))) {
-          const r = el.getBoundingClientRect();
-          if (!r || r.width < 16 || r.height < 12 || r.top > 120) continue;
-          const text = String(el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim();
-          if (text === '登录' || text === '立即登录' || /^sign in$/i.test(text)) {
-            try { el.click(); } catch (_) {}
-            break;
-          }
-        }
-      }
-    };
-
-    const csrf = getCsrf();
-    const readHeaders = { Accept: 'application/json' };
-    if (csrf) readHeaders['X-CSRF-Token'] = csrf;
-
-    // 1. 只读确认是否已完成单点登录（未登录绝不发写请求）。
-    let loggedIn = false;
-    try {
-      const uRes = await fetch('/api/v4/user', { credentials: 'include', headers: readHeaders, cache: 'no-store', signal: AbortSignal.timeout(5000) });
-      if (uRes.status === 200) {
-        const uJson = await uRes.json().catch(() => null);
-        if (uJson && (uJson.id || uJson.username)) loggedIn = true;
-      }
-    } catch (_) {}
-
-    if (!loggedIn) {
-      tryClickLogin();
-      return { stage: 'needs-login', ok: false };
-    }
-
-    // 2. 写前核对剩余预算：若已快到本趟截止，不发高风险半截 POST，确定未建单，允许安全回退。
-    if (cfg.deadlineAt && (cfg.deadlineAt - Date.now()) < cfg.minPostWindowMs) {
-      return { stage: 'done', ok: false, code: 'timeout', uncertain: false, reason: '等待内源登录耗时较长，未发出提交请求' };
-    }
-
-    // 3. 已确认登录且窗口充足：同时写入 window 与 sessionStorage 守卫后再发 POST。
     window.__hubIssueSubmitStarted = true;
     writeGuard('started');
     const finish = res => {
@@ -180,18 +199,23 @@ function buildCreateIssueScript({
     const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
     const postCsrf = getCsrf();
     if (postCsrf) headers['X-CSRF-Token'] = postCsrf;
-    const url = '/api/v4/projects/' + cfg.projectId + '/issues';
+    const url = (cfg.expectedOrigin || '') + '/api/v4/projects/' + cfg.projectId + '/issues';
 
     const postOnce = async payload => {
       try {
         const r = await fetch(url, {
           method: 'POST',
           credentials: 'include',
+          mode: 'same-origin',
+          redirect: 'manual',
           headers,
           body: JSON.stringify(payload),
           cache: 'no-store',
           signal: AbortSignal.timeout(cfg.apiTimeoutMs),
         });
+        if (r.type === 'opaqueredirect' || (r.status >= 300 && r.status < 400)) {
+          return { status: r.status || 302, ok: false, redirected: true, json: null, text: '' };
+        }
         const text = await r.text();
         let json = null;
         try { json = JSON.parse(text); } catch (_) {}
@@ -205,11 +229,20 @@ function buildCreateIssueScript({
     if (cfg.labels.length) firstBody.labels = cfg.labels.join(',');
     let res = await postOnce(firstBody);
 
-    // 仅在确定未建单的 400/403/422 且带 labels 时，自动去掉 labels 干净重试一次。
-    if (!res.ok && cfg.labels.length && (res.status === 400 || res.status === 403 || res.status === 422)) {
+    if (!res.ok && !res.redirected && cfg.labels.length && (res.status === 400 || res.status === 403 || res.status === 422)) {
       if (!cfg.deadlineAt || (cfg.deadlineAt - Date.now()) >= 5000) {
         res = await postOnce({ title: cfg.title, description: cfg.description });
       }
+    }
+
+    if (res.redirected) {
+      return finish({
+        ok: false,
+        code: 'uncertain',
+        uncertain: true,
+        status: res.status || 302,
+        reason: '内源接口发生重定向（HTTP ' + (res.status || 302) + '），已禁止自动跟随，无法确认是否已创建',
+      });
     }
 
     if (res.ok && res.json && (res.json.iid != null || res.json.id != null)) {
@@ -249,6 +282,27 @@ function buildCreateIssueScript({
   })()`;
 }
 
+// 兼容单脚本封装（保留给旧单测直接调用）：顺序执行只读登录检查 + 写脚本。
+function buildCreateIssueScript({
+  projectId,
+  title,
+  description,
+  labels = [],
+  guardKey = '',
+  expectedOrigin = '',
+  deadlineAt = 0,
+  clickLoginAfterMs = CLICK_LOGIN_AFTER_MS,
+  apiTimeoutMs = 12000,
+} = {}) {
+  const readPart = buildLoginCheckScript({ expectedOrigin, clickLoginAfterMs });
+  const writePart = buildPostIssueScript({ projectId, title, description, labels, guardKey, expectedOrigin, deadlineAt, apiTimeoutMs });
+  return `(async () => {
+    const check = await (${readPart});
+    if (!check || check.stage !== 'ready') return check || { stage: 'needs-login', ok: false };
+    return await (${writePart});
+  })()`;
+}
+
 function createOpenxIssueSubmitter({
   env = process.env,
   versions = process.versions,
@@ -263,6 +317,8 @@ function createOpenxIssueSubmitter({
   totalBudgetMs = TOTAL_BUDGET_MS,
 } = {}) {
   let probeCache = null; // { at, ok, reason }
+  let edgeCache = null; // { at, ok }
+  let preferredCopyLoginState = true;
   const recentSubmits = new Map(); // fingerprint -> { at, promise, result }
 
   function pruneRecent() {
@@ -273,9 +329,13 @@ function createOpenxIssueSubmitter({
     }
   }
 
-  function hasEdge() {
+  function hasEdge({ force = false } = {}) {
     if (mockBaseUrl(env)) return env.AI_HUB_OPENX_ISSUE_MOCK_NO_EDGE !== '1';
-    try { return !!findEdgeFn(env); } catch { return false; }
+    if (!force && edgeCache && now() - edgeCache.at < EDGE_FIND_CACHE_MS) return edgeCache.ok;
+    let ok = false;
+    try { ok = !!findEdgeFn(env); } catch { ok = false; }
+    edgeCache = { at: now(), ok };
+    return ok;
   }
 
   function enabled() {
@@ -347,9 +407,14 @@ function createOpenxIssueSubmitter({
     };
   }
 
-  async function submitOnce({ title, description, labels = [], fingerprint = '' }) {
+  async function submitOnce({ title, description, labels = [], fingerprint = '', onProgress = null }) {
     const started = now();
     const fallbackNewIssueUrl = buildNewIssueUrl(config);
+    const emitProgress = (stage, extra = null) => {
+      if (typeof onProgress === 'function') {
+        try { onProgress({ stage, ...(extra || {}) }); } catch { /* 进度回调异常不影响提交 */ }
+      }
+    };
     if (!enabled()) {
       return { ok: false, code: 'disabled', reason: '当前环境未启用内源 Issue 提交', fallbackNewIssueUrl, tookMs: 0 };
     }
@@ -359,6 +424,7 @@ function createOpenxIssueSubmitter({
     const mock = mockBaseUrl(env);
     if (mock) {
       try {
+        emitProgress('writing');
         const res = await fetchImpl(`${mock}/issues`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -393,18 +459,24 @@ function createOpenxIssueSubmitter({
     const readyUrl = new RegExp('^https://' + escapeRe(host) + '/', 'i');
     const reasons = [];
     let lastCode = 'needs-login';
+    let totalReadPhaseRetries = 0;
+    const passOrder = preferredCopyLoginState ? [true, false] : [false, true];
 
-    for (const copyLoginState of [true, false]) {
+    for (let passIdx = 0; passIdx < passOrder.length; passIdx += 1) {
+      const copyLoginState = passOrder[passIdx];
+      const hasNextPass = passIdx < passOrder.length - 1;
       const remaining = totalBudgetMs - (now() - started);
       if (remaining < MIN_POST_WINDOW_MS + 4000) break;
       const pageMs = Math.min(copyLoginState ? copyPageMs : blankPageMs, remaining);
       const passDeadline = now() + pageMs;
-      const script = buildCreateIssueScript({
+      const readScript = buildLoginCheckScript({ expectedOrigin: config.origin });
+      const writeScript = buildPostIssueScript({
         projectId: config.projectId,
         title,
         description,
         labels,
         guardKey: `${fingerprint || 'x'}_${copyLoginState ? 'c' : 'b'}_${started}`,
+        expectedOrigin: config.origin,
         deadlineAt: passDeadline,
       });
       let r;
@@ -412,11 +484,17 @@ function createOpenxIssueSubmitter({
         r = await runInEdge({
           url: config.repoUrl,
           readyUrl,
-          script,
-          accept: v => !!(v && v.stage === 'done'),
+          script: readScript,
+          writeScript,
+          minWriteWindowMs: MIN_POST_WINDOW_MS,
+          accept: v => !!(v && v.stage === 'ready'),
           signal: AbortSignal.timeout(Math.max(4000, remaining)),
           timeoutMs: pageMs,
           loginGraceMs: Math.min(copyLoginState ? 15000 : 25000, Math.max(2000, pageMs - MIN_POST_WINDOW_MS - 2000)),
+          pollMs: EDGE_POLL_MS,
+          firstPollMs: EDGE_FIRST_POLL_MS,
+          allowInteractive: true,
+          onStage: stage => emitProgress(stage, { pass: copyLoginState ? 'copy' : 'blank', passIndex: passIdx + 1 }),
           tag: 'hub-edge-openx-issue',
           logger,
           env,
@@ -426,18 +504,20 @@ function createOpenxIssueSubmitter({
       } catch (error) {
         r = { ok: false, error: String((error && error.message) || error) };
       }
+      if (r && Number(r.readPhaseRetries) > 0) totalReadPhaseRetries += Number(r.readPhaseRetries);
 
       const val = r && r.ok && r.value ? r.value : null;
       if (val && val.stage === 'done') {
         const tookMs = now() - started;
         if (val.ok && val.iid) {
+          preferredCopyLoginState = copyLoginState;
           const webUrl = val.webUrl || `${config.issuesUrl}/${val.iid}`;
           logger.info?.(`[openx-issue] 已提交内源 Issue #${val.iid}（${copyLoginState ? '复制 Edge 登录态' : '空白域单点登录'}，${tookMs} ms）`);
-          return { ok: true, iid: val.iid, webUrl, via: copyLoginState ? 'edge-copy' : 'edge-blank', tookMs };
+          return { ok: true, iid: val.iid, webUrl, via: copyLoginState ? 'edge-copy' : 'edge-blank', tookMs, readPhaseRetries: totalReadPhaseRetries };
         }
-        // 已进入提交阶段：若是 401 且是第一趟复制配置（明确未建单），继续试第二趟空白配置；否则立即返回，绝不重跑第二趟。
-        if (val.code === 'needs-login' && copyLoginState && !val.uncertain) {
-          reasons.push('复制登录态：' + (val.reason || '内源登录态已过期'));
+        // 已进入提交阶段：若是 401 且还有下一趟登录方式（明确未建单），继续试另一种登录方式；否则立即返回，绝不重跑第二趟。
+        if (val.code === 'needs-login' && hasNextPass && !val.uncertain) {
+          reasons.push(`${copyLoginState ? '复制登录态' : '空白登录'}：` + (val.reason || '内源登录态已过期'));
           lastCode = 'needs-login';
           continue;
         }
@@ -451,26 +531,31 @@ function createOpenxIssueSubmitter({
           reason: val.reason || '内源接口提交失败',
           fallbackNewIssueUrl,
           tookMs,
+          readPhaseRetries: totalReadPhaseRetries,
         };
       }
 
       const errText = String((r && r.error) || '打开内源页面超时');
-      // 审查 P0/P1 加固：
-      //   - 仅当目标页脚本执行发生非干净中断（evalInterrupted === true，如 POST 途中查询超时/断连/跳走异常/无返回/取消），才无法排除已写入，判 uncertain；
-      //   - 若仅是只读 /user 返回 401/未登录（脚本干净返回 waiting-login，evalInterrupted === false），明确未发 POST，安全允许第二趟空白登录或自动回退 WeLink；
-      //   - 若外部测试桩未提供 evalInterrupted（undefined），按 UNCERTAIN_EDGE_RE 兜底判定。
-      const isEvalUncertain = (r && r.evalInterrupted === true) || ((r == null || r.evalInterrupted === undefined) && UNCERTAIN_EDGE_RE.test(errText));
+      // 精确写阶段打点（Runtime.addBinding）：
+      //       * writePhaseEntered === true：确实已进入 POST 写阶段才中断，100% 判 uncertain（停第二趟、停自动回退）；
+      //       * writePhaseEntered === false：中断发生在只读 /user 或登录跳转期间，确定零 POST 发出，安全允许第二趟与自动回退 WeLink；
+      const writeTracked = !!(r && r.writePhaseTracked === true);
+      const writeEntered = !!(r && r.writePhaseEntered === true);
+      const isEvalUncertain = writeEntered || (!writeTracked && ((r && r.evalInterrupted === true) || ((r == null || r.evalInterrupted === undefined) && UNCERTAIN_EDGE_RE.test(errText))));
       if (isEvalUncertain) {
         const tookMs = now() - started;
         const reason = `提交过程发生中断（${errText.slice(0, 60)}），无法确认内源是否已创建`;
-        logger.warn?.(`[openx-issue] 提交结果不明，已停止重试与自动回退（${tookMs} ms）：${errText}`);
+        logger.warn?.(`[openx-issue] 提交结果不明，已停止重试与自动回退（${tookMs} ms，writeTracked=${writeTracked}，writeEntered=${writeEntered}）：${errText}`);
         return {
           ok: false,
           code: 'uncertain',
           uncertain: true,
+          writePhaseTracked: writeTracked,
+          writePhaseEntered: writeEntered,
           reason,
           fallbackNewIssueUrl,
           tookMs,
+          readPhaseRetries: totalReadPhaseRetries,
         };
       }
       if ((r && r.needsLogin) || /页面还没登录好/.test(errText)) {
@@ -499,17 +584,22 @@ function createOpenxIssueSubmitter({
       reason,
       fallbackNewIssueUrl,
       tookMs,
+      readPhaseRetries: totalReadPhaseRetries,
     };
   }
 
   // 带防连点去重与 uncertain 10 分钟保护窗口的提交入口。
-  async function submit({ title, description, labels = [], fingerprint = '', forceRetryAfterUncertain = false } = {}) {
+  // 并发共享同一在途提交时，后续调用者也挂载 onProgress 并收到 deduplicated: true，避免外层统计重复计数或丢失进度。
+  async function submit({ title, description, labels = [], fingerprint = '', forceRetryAfterUncertain = false, onProgress = null } = {}) {
     pruneRecent();
     const key = String(fingerprint || '').trim();
     if (key) {
       const hit = recentSubmits.get(key);
       if (hit) {
-        if (hit.promise) return hit.promise;
+        if (hit.promise) {
+          if (typeof onProgress === 'function' && hit.listeners) hit.listeners.add(onProgress);
+          return hit.promise.then(res => ({ ...res, deduplicated: true }));
+        }
         if (hit.result && hit.result.ok && now() - hit.at <= DEDUPE_TTL_MS) {
           return { ...hit.result, deduplicated: true };
         }
@@ -518,15 +608,24 @@ function createOpenxIssueSubmitter({
         }
       }
     }
-    const entry = { at: now(), promise: null, result: null };
-    const p = submitOnce({ title, description, labels, fingerprint: key }).then(res => {
+    const listeners = new Set();
+    if (typeof onProgress === 'function') listeners.add(onProgress);
+    const fanoutProgress = p => {
+      for (const fn of listeners) {
+        try { fn(p); } catch { /* 进度回调异常不影响提交 */ }
+      }
+    };
+    const entry = { at: now(), promise: null, result: null, listeners };
+    const p = submitOnce({ title, description, labels, fingerprint: key, onProgress: fanoutProgress }).then(res => {
       entry.promise = null;
+      entry.listeners.clear();
       entry.result = res;
       entry.at = now();
       if (!res.ok && !res.uncertain && key) recentSubmits.delete(key);
       return res;
     }, err => {
       entry.promise = null;
+      entry.listeners.clear();
       if (key) recentSubmits.delete(key);
       throw err;
     });
@@ -541,12 +640,14 @@ function createOpenxIssueSubmitter({
     submit,
     getConfig: () => config,
     buildNewIssueUrl: () => buildNewIssueUrl(config),
-    _resetCache: () => { probeCache = null; recentSubmits.clear(); },
+    _resetCache: () => { probeCache = null; edgeCache = null; preferredCopyLoginState = true; recentSubmits.clear(); },
   };
 }
 
 module.exports = {
   createOpenxIssueSubmitter,
+  buildLoginCheckScript,
+  buildPostIssueScript,
   buildCreateIssueScript,
   buildNewIssueUrl,
   issueSubmitEnabled,
