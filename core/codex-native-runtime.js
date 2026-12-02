@@ -64,6 +64,8 @@ function acceptNativeSnapshot(local, incoming) {
   const next = incoming && incoming.nativeRuntime;
   const old = local && local.nativeRuntime;
   if (!next || !local || incoming.id !== local.id) return false;
+  // 写入方在真实终端的结构化会话（agentRuntime='pty'）不是原生快照：不回填任何后端（以前会被兜底写成 codex-app-server）。
+  if (incoming.agentRuntime === 'pty') return false;
   if (old && (next.epoch < old.epoch
       || (next.epoch === old.epoch && next.revision < old.revision))) return false;
   local.runtimeBackend = incoming.runtimeBackend || BACKEND;

@@ -728,6 +728,73 @@
   {
    "id": "f048",
    "kind": "config-section",
+   "name": "实验：结构化主通道",
+   "where": "设置 → ⚙️ 设置",
+   "desc": "保存后对之后新建的会话生效",
+   "steps": [
+    {
+     "click": "#options-settings",
+     "unless": "#config-modal:not(.hidden) #config-main-view:not(.hidden)"
+    },
+    {
+     "highlight": {
+      "selector": ".config-section-label",
+      "text": "实验：结构化主通道"
+     }
+    }
+   ]
+  },
+  {
+   "id": "f049",
+   "kind": "config",
+   "name": "Claude Code",
+   "where": "设置 → ⚙️ 设置 → 实验：结构化主通道",
+   "desc": "",
+   "steps": [
+    {
+     "click": "#options-settings",
+     "unless": "#config-modal:not(.hidden) #config-main-view:not(.hidden)"
+    },
+    {
+     "highlight": "#cfg-structured-primary-claude"
+    }
+   ]
+  },
+  {
+   "id": "f050",
+   "kind": "config",
+   "name": "CodeAgent",
+   "where": "设置 → ⚙️ 设置 → 实验：结构化主通道",
+   "desc": "",
+   "steps": [
+    {
+     "click": "#options-settings",
+     "unless": "#config-modal:not(.hidden) #config-main-view:not(.hidden)"
+    },
+    {
+     "highlight": "#cfg-structured-primary-codeagent"
+    }
+   ]
+  },
+  {
+   "id": "f051",
+   "kind": "config",
+   "name": "DSH",
+   "where": "设置 → ⚙️ 设置 → 实验：结构化主通道",
+   "desc": "",
+   "steps": [
+    {
+     "click": "#options-settings",
+     "unless": "#config-modal:not(.hidden) #config-main-view:not(.hidden)"
+    },
+    {
+     "highlight": "#cfg-structured-primary-dsh"
+    }
+   ]
+  },
+  {
+   "id": "f052",
+   "kind": "config-section",
    "name": "负责人组队",
    "where": "设置 → ⚙️ 设置",
    "desc": "保存后对新提交的招人计划生效",
@@ -745,7 +812,7 @@
    ]
   },
   {
-   "id": "f049",
+   "id": "f053",
    "kind": "config",
    "name": "负责人组队自动批准",
    "where": "设置 → ⚙️ 设置 → 负责人组队",
@@ -761,7 +828,7 @@
    ]
   },
   {
-   "id": "f050",
+   "id": "f054",
    "kind": "config-section",
    "name": "隐私",
    "where": "设置 → ⚙️ 设置",
@@ -780,7 +847,7 @@
    ]
   },
   {
-   "id": "f051",
+   "id": "f055",
    "kind": "config",
    "name": "纯离线模式：不向社区同步状态",
    "where": "设置 → ⚙️ 设置 → 隐私",
@@ -796,7 +863,7 @@
    ]
   },
   {
-   "id": "f052",
+   "id": "f056",
    "kind": "optional",
    "name": "助理",
    "where": "设置 → 🧩 可选功能",
@@ -814,7 +881,7 @@
    ]
   },
   {
-   "id": "f053",
+   "id": "f057",
    "kind": "optional",
    "name": "帖子",
    "where": "设置 → 🧩 可选功能",
@@ -832,7 +899,7 @@
    ]
   },
   {
-   "id": "f054",
+   "id": "f058",
    "kind": "optional",
    "name": "考勤",
    "where": "设置 → 🧩 可选功能",
@@ -850,7 +917,7 @@
    ]
   },
   {
-   "id": "f055",
+   "id": "f059",
    "kind": "optional",
    "name": "门户待办",
    "where": "设置 → 🧩 可选功能",
@@ -868,7 +935,7 @@
    ]
   },
   {
-   "id": "f056",
+   "id": "f060",
    "kind": "optional",
    "name": "会议室",
    "where": "设置 → 🧩 可选功能",
@@ -886,7 +953,7 @@
    ]
   },
   {
-   "id": "f057",
+   "id": "f061",
    "kind": "optional",
    "name": "关窗口时最小化到托盘",
    "where": "设置 → 🧩 可选功能",
@@ -904,7 +971,7 @@
    ]
   },
   {
-   "id": "f058",
+   "id": "f062",
    "kind": "optional",
    "name": "再打开 Hub 时提示切过去",
    "where": "设置 → 🧩 可选功能",
@@ -922,7 +989,7 @@
    ]
   },
   {
-   "id": "f059",
+   "id": "f063",
    "kind": "optional",
    "name": "桌宠",
    "where": "设置 → 🧩 可选功能",
@@ -940,7 +1007,7 @@
    ]
   },
   {
-   "id": "f060",
+   "id": "f064",
    "kind": "optional",
    "name": "底栏网速与显卡读数",
    "where": "设置 → 🧩 可选功能",
@@ -958,7 +1025,7 @@
    ]
   },
   {
-   "id": "f061",
+   "id": "f065",
    "kind": "optional",
    "name": "后台会话搜索索引",
    "where": "设置 → 🧩 可选功能",
@@ -976,7 +1043,7 @@
    ]
   },
   {
-   "id": "f062",
+   "id": "f066",
    "kind": "optional",
    "name": "CodeAgent 多账号额度自动刷新",
    "where": "设置 → 🧩 可选功能",
@@ -994,7 +1061,7 @@
    ]
   },
   {
-   "id": "f063",
+   "id": "f067",
    "kind": "config-section",
    "name": "低开销模式 / 资源与后台",
    "where": "设置 → ⚙️ 设置 → 资源与后台",
@@ -1010,7 +1077,7 @@
    ]
   },
   {
-   "id": "f064",
+   "id": "f068",
    "kind": "page-setting",
    "name": "公司域名",
    "where": "考勤 → 设置",
@@ -1041,7 +1108,7 @@
    ]
   },
   {
-   "id": "f065",
+   "id": "f069",
    "kind": "page-setting",
    "name": "核心工作时间",
    "where": "考勤 → 设置",
@@ -1072,7 +1139,7 @@
    ]
   },
   {
-   "id": "f066",
+   "id": "f070",
    "kind": "page-setting",
    "name": "考勤页",
    "where": "考勤 → 设置",
@@ -1103,7 +1170,7 @@
    ]
   },
   {
-   "id": "f067",
+   "id": "f071",
    "kind": "page-setting",
    "name": "每天自动读取一次",
    "where": "考勤 → 设置",

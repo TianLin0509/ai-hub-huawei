@@ -549,8 +549,26 @@ function serveFallbackRetryOptions(options = {}, sid = '') {
   delete next.serveFallbackOuterRetry;
   return next;
 }
+// 控制器投递时带 CHANNEL_ROUTED 回到这里，走下面原有的闭环发送。不受管的会话（开关全关时全部会话）一步不改。
+const CHANNEL_ROUTED = Symbol.for('ai-hub.channel-routed');
 function sendToPty(sid, prompt, kind, options = {}) {
   const manager = _deps.sessionManager;
+  if (!options[CHANNEL_ROUTED]) {
+    const refused = manager?.channelSendRefusal?.(sid);
+    if (refused) return Promise.resolve(refused);
+  }
+  if (!options[CHANNEL_ROUTED] && manager?.isChannelManaged?.(sid)) {
+    const source = ['user', 'group', 'auto'].includes(options.channelSource) ? options.channelSource : 'group';
+    // 破坏性 / 换线程斜杠命令在进控制器、待发箱之前拦下；按来源写说明（群聊 / 自动投递的回执写给发送方）。
+    // literal:true（用户确认按原文发送）只豁免「没有这个命令 / 需要在终端里做」的判定（随选项进控制器与待发箱）；
+    // 破坏性命令照拦（CLI 只认首个词，按原文送进去照样会被执行）。
+    if (typeof prompt === 'string') {
+      const blocked = require('./slash-command-route').blockedForSession(manager.getSession?.(sid), prompt, { source });
+      if (blocked) return Promise.resolve({ ok: false, notSent: true, blocked: true, sendStatus: 'rejected', error: 'slash-blocked', message: blocked });
+    }
+    return manager.getChannelController().submit(sid, prompt, source, options,
+      (text, opts) => sendToPty(sid, text, kind, { ...opts, [CHANNEL_ROUTED]: true }));
+  }
   if (!options.serveFallbackRetried && manager?.serveFallbackPending?.(sid)) {
     return manager.waitServeFallback(sid).then(() => sendToPty(sid, prompt, manager.getSession?.(sid)?.kind || kind, serveFallbackRetryOptions(options, sid)));
   }
@@ -904,7 +922,8 @@ async function sendToPtyImpl(sid, prompt, kind, options = {}) {
   if (nativeClaude) {
     // Slash commands are a command channel, not a prompt: the driver reports the
     // engine's own output so the composer can show the result.
-    if (String(prompt).trimStart().startsWith('/') && !(options.attachments || []).length) {
+    const literal = options.literal === true && !!sessionManager.isChannelManaged?.(sid);
+    if (String(prompt).trimStart().startsWith('/') && !(options.attachments || []).length && !literal) {
       return nativeClaude.slash(prompt, options);
     }
     const { claudeNativeReceipt } = require('./claude-native-binding');

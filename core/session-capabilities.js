@@ -182,9 +182,11 @@ function buildSessionResumeMeta(session, overrides = {}) {
     ...(session.codeagentLiteFeature === true ? { codeagentLiteFeature: true } : {}),
     ...(session.featureAgent ? { featureAgent: session.featureAgent, featureAgentChoice: session.featureAgentChoice || '' } : {}),
     ...(session.cardRunMode === 'card' ? { cardRunMode: 'card', cardTerminal: session.cardTerminal === true, ...(session.cardScope ? { cardScope: session.cardScope } : {}) } : {}),
-    ...(session.runtimeBackend === 'claude-stream-json' ? {
+    ...(session.runtimeBackend === 'claude-stream-json' || session.channelPrimary === 'structured' ? {
       nativeConfig: session.nativeConfig || null,
     } : {}),
+    ...require('./channel/persist-fields').persistChannelFields(session),
+    ...(session.channelPrimary === 'structured' && session.cardScope ? { cardScope: session.cardScope } : {}),
     transcriptPath: session.transcriptPath || null,
     meetingId: session.meetingId || null,
     completionNotificationEnabled: session.completionNotificationEnabled === true,

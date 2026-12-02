@@ -415,7 +415,11 @@ function registerSessionIpc(ipcMain, deps) {
     sessionManager.writeToSession(sessionId, data);
   });
 
+  const structuredPrimary = sessionId => require('../../core/channel/backing').isStructuredPrimary(sessionManager.getSession?.(sessionId) || sessionManager.sessions?.get?.(sessionId)?.info);
+  const STRUCTURED_REFUSED = { ok: false, structured: true, message: '这个会话走结构化主通道，请用「⋯ 打开真实终端」' };
+
   ipcMain.handle('codeagent-serve:terminal', async (_event, { sessionId, action, cols, rows } = {}) => {
+    if (structuredPrimary(sessionId)) return STRUCTURED_REFUSED;
     const driver = sessionManager.getNativeSession?.(sessionId);
     if (!driver?.attachTerminal) return { ok: false, message: '这个会话没有可接的后台终端（只有 CodeAgent-Lite 与卡片会话支持）' };
     try {
@@ -444,10 +448,12 @@ function registerSessionIpc(ipcMain, deps) {
     ...(Number(process.env.AI_HUB_CARD_TERMINAL_KEEP_MS) > 0 ? { keepMs: Number(process.env.AI_HUB_CARD_TERMINAL_KEEP_MS) } : {}),
   });
   ipcMain.handle('card-relay:terminal', async (_event, { sessionId, action } = {}) => {
+    if (structuredPrimary(sessionId)) return STRUCTURED_REFUSED;
     try { return action === 'attach' ? await cardRelay.attach(sessionId) : cardRelay.detach(sessionId); }
     catch (error) { return { ok: false, message: error.message }; }
   });
   sessionManager.on?.('card-run-fallback', ({ sessionId, reason }) => {
+    if (structuredPrimary(sessionId)) return;
     console.warn('[card-relay] 改回 PTY：', sessionId, reason);
     cardRelay.forget(sessionId);
     sessionManager.updateSessionMeta(sessionId, { cardRunMode: 'pty', cardTerminal: false });
@@ -466,6 +472,7 @@ function registerSessionIpc(ipcMain, deps) {
   const serveFallbackNoticeKey = 'codeagent-serve-fallback';
   sessionManager.on?.('codeagent-serve-fallback', (event = {}) => {
     const { sessionId, reason } = event;
+    if (structuredPrimary(sessionId)) return; // 同上：不改写结构化会话的元数据、不改道 PTY
     console.warn('[codeagent-serve] 改回 PTY：', sessionId, event.phase || 'runtime', reason);
     const launchOpts = sessionManager.getServeLaunchOptions?.(sessionId) || null;
     const explicit = launchOpts?.explicitCodeagentLite === true;
@@ -2051,6 +2058,15 @@ function registerSessionIpc(ipcMain, deps) {
   // options.relaunch：ACP 会话不原地重连，而是休眠后按原会话重新启动，让启动参数重新计算
   //   （Token Plan 额度用完时改走 DeepSeek API 靠这个，见 main/token-plan-fallback-controller.js）。
   function restartSession(sessionId, overrides = null, options = {}) {
+    // 控制器据此不把这次退出当成意外。不受管的会话（开关全关时全部会话）原样走下面。
+    if (!sessionManager.isChannelManaged?.(sessionId)) return restartSessionInner(sessionId, overrides, options);
+    const gate = sessionManager.beginChannelRestart(sessionId, options.reason || 'restart') || { ok: true };
+    if (!gate.ok) return { ok: false, error: gate.error || 'channel-busy', message: gate.message };
+    const release = () => sessionManager.endChannelRestart(sessionId, gate.token);
+    const finish = value => { if (value && typeof value.then === 'function') return value.finally(release); release(); return value; };
+    try { return finish(restartSessionInner(sessionId, overrides, options)); } catch (error) { release(); throw error; }
+  }
+  function restartSessionInner(sessionId, overrides = null, options = {}) {
     if (ensureLaunchAuth && options.reason !== 'account-switch') {
       const old=sessionManager.getSession(sessionId);
       if (old) return ensureLaunchAuth(old.kind,{...old,...overrides,model:sessionModelId(old)})
@@ -2065,8 +2081,9 @@ function registerSessionIpc(ipcMain, deps) {
       return { ok: false, error: 'session-not-found', message: '会话不存在或已经休眠' };
     }
     const nativeCodex = sessionManager.getNativeSession?.(sessionId) || sessionManager.getNativeCodex?.(sessionId);
+    const channelCold = !!sessionManager.isChannelManaged?.(sessionId) && (options.reason === 'account-switch' || !!overrides);
     // PTY 跑的 Codex 与 Claude 一样按原生会话 id 恢复；只有 App Server 会话在这里重连。
-    if (overrides && (old.runtimeBackend === 'codex-app-server' || old.runtimeBackend === 'claude-stream-json' || (nativeCodex && !nativeCodex.isCliProvider) || sessionManager.getNativeClaude?.(sessionId))) {
+    if (!channelCold && overrides && (old.runtimeBackend === 'codex-app-server' || old.runtimeBackend === 'claude-stream-json' || (nativeCodex && !nativeCodex.isCliProvider) || sessionManager.getNativeClaude?.(sessionId))) {
       return { ok: false, error: 'restart-overrides-unsupported', message: '原生后端会话不支持按新模型重启' };
     }
     const relaunchAcp = options.relaunch === true && old.runtimeBackend === 'acp';
@@ -2079,7 +2096,7 @@ function registerSessionIpc(ipcMain, deps) {
     if (old.purpose === 'xresearch-research') {
       return { ok: false, error: 'protected-session', message: '扩展投研任务不能从这里重启' };
     }
-    const native = options.cardSwitch ? null : sessionManager.getNativeClaude?.(sessionId);
+    const native = options.cardSwitch || channelCold ? null : sessionManager.getNativeClaude?.(sessionId);
     if (native) {
       return native.reconnect({ stopActive: true }).then(() => sessionManager.getSession(sessionId))
         .catch(error => ({ ok: false, error: 'native-reconnect-failed', message: error.message }));

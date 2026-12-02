@@ -570,5 +570,11 @@
   "无新进展": "No new progress",
   "来自：{0}": "From: {0}",
   "点击收起这一组": "Click to collapse this group",
-  "点击展开这 {0} 条原文": "Click to expand these {0} messages"
+  "点击展开这 {0} 条原文": "Click to expand these {0} messages",
+  "MCP 服务": "MCP server",
+  "需要你登录验证": " needs you to sign in",
+  "需要你填写信息": " needs some information from you",
+  "我已完成": "Done",
+  "不登录": "Skip sign-in",
+  "提交": "Submit"
 }

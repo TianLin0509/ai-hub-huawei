@@ -102,7 +102,7 @@ function _buildSessionPayload(hubId, data, existing = loadSessionFile(hubId)) {
     pinned: !!data.pinned,
     bottomed: !!data.bottomed && !data.pinned,
     ccSessionId: data.ccSessionId || null,
-    ...(data.runtimeBackend === 'claude-stream-json' ? {
+    ...(data.runtimeBackend === 'claude-stream-json' || data.channelPrimary === 'structured' ? {
       nativeConfig: data.nativeConfig || null,
     } : {}),
     transcriptPath: data.transcriptPath || null,
@@ -115,6 +115,7 @@ function _buildSessionPayload(hubId, data, existing = loadSessionFile(hubId)) {
     // 重启后仍要知道这是 PTY 会话：isCodexSession 只看后端与快照，缺了这个标记，
     // 残留的原生字段就会让休眠记录被当成原生会话。
     agentRuntime: data.agentRuntime === 'pty' ? 'pty' : null,
+    ...require('./channel/persist-fields').persistChannelFields(data),
     codexApprovalPolicy: data.codexApprovalPolicy || null,
     codexSandbox: data.codexSandbox || null,
     codexSessionsRoot: data.codexSessionsRoot || null,
@@ -159,9 +160,10 @@ function _buildSessionPayload(hubId, data, existing = loadSessionFile(hubId)) {
     // 号池会话用的是号池里哪个号（core/codeagent-pool.js）；恢复时回到同一个号的配置目录。
     codeagentPoolAccount: typeof data.codeagentPoolAccount === 'string' ? data.codeagentPoolAccount : null,
     codeagentConfigDir: typeof data.codeagentConfigDir === 'string' ? data.codeagentConfigDir : null,
-    ...(data.codeagentRunMode === 'serve' ? { codeagentRunMode: 'serve', ...(data.codeagentLiteFeature === true ? { codeagentLiteFeature: true } : {}) } : {}),
+    ...(data.codeagentRunMode === 'serve' && data.channelPrimary !== 'structured' ? { codeagentRunMode: 'serve', ...(data.codeagentLiteFeature === true ? { codeagentLiteFeature: true } : {}) } : {}),
     // 卡片试点：Hub 重启后回到卡片方式，不记「当时开着终端」。
-    ...(data.cardRunMode === 'card' ? { cardRunMode: 'card', ...(typeof data.cardScope === 'string' && /^[a-f0-9]{24}$/.test(data.cardScope) ? { cardScope: data.cardScope } : {}) } : {}),
+    ...(data.cardRunMode === 'card' && data.channelPrimary !== 'structured' ? { cardRunMode: 'card', ...(typeof data.cardScope === 'string' && /^[a-f0-9]{24}$/.test(data.cardScope) ? { cardScope: data.cardScope } : {}) } : {}),
+    ...(data.channelPrimary === 'structured' && typeof data.cardScope === 'string' && /^[a-f0-9]{24}$/.test(data.cardScope) ? { cardScope: data.cardScope } : {}),
     codeagentPoolLabel: typeof data.codeagentPoolLabel === 'string' ? data.codeagentPoolLabel : null,
     // 公司版：这个会话的模型走哪条线路（proxy 公司模型 / api 自有接口 / local CLI 默认），卡片和标题栏显示。
     companyRoute: ['proxy', 'api', 'local'].includes(data.companyRoute) ? data.companyRoute : null,

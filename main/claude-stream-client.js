@@ -1,7 +1,7 @@
 'use strict';
 
 const { EventEmitter } = require('events');
-const { spawn } = require('child_process');
+const { spawn, execFile } = require('child_process');
 const { randomUUID, createHash } = require('crypto');
 const { TextDecoder } = require('util');
 const { NATIVE_CONFIRMATION_MS } = require('../core/native-confirmation-policy');
@@ -9,9 +9,42 @@ const { NATIVE_CONFIRMATION_MS } = require('../core/native-confirmation-policy')
 // Wire contract: anthropics/claude-agent-sdk-python, _internal/query.py.
 // This is the CLI's bidirectional SDK transport, never a terminal/key writer.
 const PROTOCOL_FLAGS = new Set(['-p', '--print', '--input-format', '--output-format',
-  '--permission-prompt-tool', '--replay-user-messages', '--include-partial-messages']);
+  '--permission-prompt-tool', '--replay-user-messages', '--include-partial-messages',
+  '--forward-subagent-text', '--include-hook-events']);
+// 子 Agent 正文与 Hook 起止事件（2026-11-30 CLI 2.1.322 实测：子 Agent 的 assistant 帧带 parent_tool_use_id；
+// Hook 是 system hook_started / hook_response）。旧版 CLI 不认识会直接报 unknown option 起不来，
+// 所以只加 --help 里列出的那几个；探测结果按「可执行文件 + 前置参数」缓存，本进程内只问一次（约 0.8 秒）。
+// npm 版 Claude 的启动形态是 node + cli.js（commandArgs 非空），同样要探测：探测命令是 [executable, ...commandArgs, '--help']。
+const OPTIONAL_FLAGS = Object.freeze(['--forward-subagent-text', '--include-hook-events']);
+// 探测失败（超时、无输出）记 5 分钟：这段时间内的新会话直接不加可选参数，不用每次都多等 15 秒；过期后再问。
+const FAILED_PROBE_TTL_MS = 5 * 60 * 1000;
+const flagSupport = new Map();   // 可执行文件 + 前置参数 → { promise, expiresAt }
+function supportedOptionalFlags(executable, env, runner = execFile, now = Date.now(), commandArgs = []) {
+  const prefix = Array.isArray(commandArgs) ? commandArgs.map(String) : [];
+  const key = JSON.stringify([String(executable), ...prefix]);
+  const cached = flagSupport.get(key);
+  if (cached && cached.expiresAt <= now) flagSupport.delete(key);
+  if (!flagSupport.has(key)) {
+    const entry = { expiresAt: Infinity, promise: null };
+    const failed = () => { entry.expiresAt = now + FAILED_PROBE_TTL_MS; };
+    flagSupport.set(key, entry);
+    entry.promise = new Promise(resolve => {
+      try {
+        // 探测进程不需要输入：立刻关掉 stdin，读 stdin 的假 CLI（单测夹具）才不会一直挂到超时。
+        const child = runner(executable, [...prefix, '--help'], { windowsHide: true, timeout: 15000, env, maxBuffer: 4 * 1024 * 1024 }, (error, stdout = '') => {
+          const help = String(stdout || '');
+          // 探测失败：这一次不加可选参数保证能起来，失败结果只记 5 分钟。
+          if (error) failed();
+          resolve(OPTIONAL_FLAGS.filter(flag => new RegExp('(^|\\s)' + flag + '(\\s|$)', 'm').test(help)));
+        });
+        try { child?.stdin?.end(); } catch {}
+      } catch { failed(); resolve([]); }
+    });
+  }
+  return flagSupport.get(key).promise;
+}
 
-function streamArgs(launchArgs = []) {
+function streamArgs(launchArgs = [], optionalFlags = []) {
   if (!Array.isArray(launchArgs) || launchArgs.some(arg => typeof arg !== 'string')) {
     throw new TypeError('Claude launchArgs must be an array of strings');
   }
@@ -22,7 +55,31 @@ function streamArgs(launchArgs = []) {
   }
   return ['--print', '--input-format', 'stream-json', '--output-format', 'stream-json',
     '--verbose', '--replay-user-messages', '--include-partial-messages',
+    ...optionalFlags.filter(flag => OPTIONAL_FLAGS.includes(flag)),
     '--permission-prompt-tool', 'stdio', ...launchArgs];
+}
+
+// 权限档必须显式写在命令行上：引擎不带 --permission-mode 启动时按账号设置起在 auto，
+// 写文件不再询问（2.1.296 真机 2/2）。launchArgs 已带就以它为准；没带时用调用方给的 permissionMode 补上；
+// requirePermissionMode 为真（结构化启动）而两处都没有，就拒绝启动，不让引擎自己挑档。
+function withPermissionMode(launchArgs = [], options = {}) {
+  // 类型不对的交给 streamArgs 按原合同报错。
+  if (!Array.isArray(launchArgs) || launchArgs.some(arg => typeof arg !== 'string')) return launchArgs;
+  const args = [...launchArgs];
+  const at = args.findIndex(arg => arg === '--permission-mode' || arg.startsWith('--permission-mode='));
+  const given = at < 0 ? '' : (args[at].includes('=') ? args[at].split('=').slice(1).join('=') : args[at + 1] || '');
+  const mode = given || (typeof options.permissionMode === 'string' ? options.permissionMode : '');
+  // 只校验这里补上的档；launchArgs 自带的档由构造它的一方负责，原样透传（不让旧会话因白名单滞后起不来）。
+  if (!given && mode) {
+    if (!require('../core/claude-native-launch').CLAUDE_NATIVE_PERMISSION_MODES.has(mode)) {
+      throw protocolError('Unsupported Claude permission mode: ' + mode, 'CLAUDE_PERMISSION_MODE');
+    }
+    args.push('--permission-mode', mode);
+  }
+  if (!mode && options.requirePermissionMode === true) {
+    throw protocolError('Claude structured launch requires an explicit permission mode', 'CLAUDE_PERMISSION_MODE');
+  }
+  return args;
 }
 
 function protocolError(message, code = 'CLAUDE_PROTOCOL_ERROR') {
@@ -56,13 +113,29 @@ class ClaudeStreamClient extends EventEmitter {
 
   async _start() {
     if (this.closed) throw protocolError('Claude transport is closed', 'CLAUDE_CLOSED');
-    const args = [...(this.options.commandArgs || []), ...streamArgs(this.options.launchArgs)];
     // An explicit environment is complete. Re-merging process.env here would
     // restore credentials/callbacks deliberately removed by an isolated caller.
     const env = { ...(this.options.env || process.env) };
     // Nested interactive-session guards must not bind a child to its parent.
     delete env.CLAUDECODE;
     const executable = this.options.executable || (process.platform === 'win32' ? 'claude.exe' : 'claude');
+    // 可选参数与权限档补齐只对结构化会话生效（options.structured === true）：开关全关时旧卡片试点与其他调用方
+    // 的启动参数、启动时序与改动前逐字节相同（不探测、不加可选参数、不改 launchArgs）。
+    // 结构化启动时 commandArgs 非空不等于测试夹具：npm 版 Claude 就是 node + cli.js，必须探测，否则不认识的
+    // 可选参数会让它起不来。只有显式给出 optionalFlags，或显式声明 skipOptionalFlagProbe（测试夹具）才跳过探测。
+    const structured = this.options.structured === true;
+    let optionalFlags = Array.isArray(this.options.optionalFlags) ? this.options.optionalFlags : [];
+    let launchArgs = this.options.launchArgs || [];
+    if (structured) {
+      if (!Array.isArray(this.options.optionalFlags)) {
+        optionalFlags = this.options.skipOptionalFlagProbe === true ? OPTIONAL_FLAGS
+          : await supportedOptionalFlags(executable, env, execFile, Date.now(), this.options.commandArgs || []);
+        if (this.closed) throw protocolError('Claude transport is closed', 'CLAUDE_CLOSED');
+      }
+      launchArgs = withPermissionMode(launchArgs, { ...this.options, requirePermissionMode: true });
+    }
+    this.optionalFlags = optionalFlags;
+    const args = [...(this.options.commandArgs || []), ...streamArgs(launchArgs, optionalFlags)];
     this.proc = spawn(executable, args, { cwd: this.options.cwd, env,
       windowsHide: true, shell: false, stdio: ['pipe', 'pipe', 'pipe'] });
     this.proc.on('error', error => this.fail(protocolError('Claude process: ' + error.message, 'CLAUDE_PROCESS_ERROR')));
@@ -319,4 +392,5 @@ class ClaudeStreamClient extends EventEmitter {
   }
 }
 
-module.exports = { ClaudeStreamClient, streamArgs, protocolError };
+module.exports = { ClaudeStreamClient, streamArgs, withPermissionMode, protocolError, OPTIONAL_FLAGS, supportedOptionalFlags,
+  _resetFlagSupport: () => flagSupport.clear() };

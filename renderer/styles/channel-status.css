@@ -1,0 +1,87 @@
+/*
+   只对 channelPrimary=structured 的会话出现；纯终端、Lite、卡片接力会话的界面不变。
+   不新增浮层横幅：① 状态行文字 ② 后台按钮小圆点 ③ 对话流里的决策卡。 */
+
+/* ① 状态行：90 秒无输出、交接失败、等你确认时整行琥珀色；交接中用品牌色。 */
+.composer[data-channel-tone='warn'] .composer-status-text { color: var(--status-warning); }
+.composer[data-channel-tone='warn'] .composer-status-dot { background: var(--status-warning); box-shadow: none; }
+.composer[data-channel-tone='busy'] .composer-status-text { color: var(--brand-text, var(--brand)); }
+.composer-status-action[data-action-kind='channel-open-backstage'] { margin-left: 0; color: var(--status-warning); }
+.composer-status-action[data-action-kind='channel-open-backstage']::before { content: '· '; color: var(--fg-muted); }
+.composer-status-action[data-action-kind='channel-open-backstage']:hover { text-decoration: underline; text-underline-offset: 2px; }
+
+/* ② 后台按钮小圆点：有新输出或已进入后台即消失。 */
+.backstage-toggle.has-channel-dot { position: relative; }
+.backstage-toggle.has-channel-dot::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--status-warning, #d08a1e);
+  box-shadow: 0 0 0 2px var(--surface-card);
+}
+
+/* ③ 对话流里的决策卡：跟在最后一张卡片下面，处理后变灰并留一行记录。 */
+.channel-decisions { display: flex; flex-direction: column; gap: 8px; margin: 4px 0 12px 52px; max-width: 760px; }
+.channel-decision {
+  border: 1px solid rgba(var(--rgb-brand, 52, 120, 246), .28);
+  background: rgba(var(--rgb-brand, 52, 120, 246), .05);
+  border-radius: 8px;
+  padding: 10px 14px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--fg-default);
+}
+.channel-decision-title { font-weight: 700; margin-bottom: 3px; color: var(--fg-strong, inherit); }
+.channel-decision-desc { color: var(--fg-muted); font-size: 12.5px; }
+.channel-decision-actions { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+.channel-decision-actions button {
+  border: 1px solid var(--border-mid);
+  background: var(--surface-card);
+  color: var(--fg-default);
+  border-radius: 6px;
+  padding: 4px 12px;
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.channel-decision-actions button.primary { background: var(--brand); border-color: var(--brand); color: var(--brand-ink); }
+.channel-decision-actions button:disabled { opacity: .55; cursor: default; }
+.channel-decision-done { margin-top: 6px; color: var(--fg-muted); font-size: 12.5px; }
+.channel-decision.done { opacity: .62; }
+:root[data-hw-shell] .channel-decision { border-color: var(--hw-line, var(--border-mid)); background: var(--hw-brand-soft, rgba(52, 120, 246, .05)); border-radius: var(--hw-chat-card-r, 8px); }
+:root[data-hw-shell] .channel-decision-actions button.primary { background: var(--hw-brand, var(--brand)); border-color: var(--hw-brand, var(--brand)); }
+
+/* 排队气泡上的「撤回」「打断并发送」：与气泡旁的小标签同一视觉层级，轻量文字按钮 */
+.channel-queued-action {
+  flex: none; margin-left: 6px; padding: 0 6px; font-size: 11px; line-height: 15px;
+  border: 1px solid var(--border-color, rgba(127, 127, 127, .3)); border-radius: 999px;
+  background: transparent; color: var(--text-secondary, #5f6b7a); cursor: pointer;
+}
+.channel-queued-action:hover:not(:disabled) { color: var(--brand, #3478f6); border-color: var(--brand, #3478f6); }
+.channel-queued-action:disabled { opacity: .5; cursor: default; }
+.channel-queued-action.channel-queued-now { color: var(--brand, #3478f6); }
+
+/* 后台记录视图：结构化会话不给「原终端」页签；真实终端开着时顶部一行状态。 */
+.codex-backstage .cb-channel-label { font-size: 12px; color: var(--fg-default, #cbd5db); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.codex-backstage .cb-channel-label[hidden], .codex-backstage .cb-tabs button[hidden] { display: none; }
+
+/* 结构化会话「后台」旁的下拉换成「⋯」：显示方式 + 打开 / 收起真实终端。纯终端会话保持原来的下拉箭头。 */
+.backstage-more-dots { display: none; font-size: 15px; line-height: 1; letter-spacing: 0; }
+#backstage-control[data-real-terminal='1'] #btn-backstage-menu > svg { display: none; }
+#backstage-control[data-real-terminal='1'] #btn-backstage-menu .backstage-more-dots { display: inline; }
+.backstage-menu [data-backstage-action] small { white-space: normal; }
+/* toolbar.css 给菜单按钮写了 display:flex，会盖住 hidden：真实终端条目没给时必须真的藏起来。 */
+.backstage-menu button[data-backstage-action][hidden] { display: none; }
+.backstage-menu-info { margin-left: 5px; font-weight: 400; font-size: 12px; color: var(--fg-muted); cursor: help; }
+.backstage-menu-info[hidden] { display: none; }
+
+.config-structured-primary { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px; margin-bottom: 13px; }
+.config-structured-kinds { display: flex; gap: 14px; flex: 0 0 auto; white-space: nowrap; }
+.config-structured-kinds label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; font-size: 12.5px; }
+.config-structured-kinds input { width: auto; margin: 0; accent-color: var(--brand); }
+.config-structured-kinds label.is-unavailable { opacity: .55; cursor: not-allowed; }
+.config-structured-kinds .config-structured-note { font-size: 11px; color: var(--fg-muted); }

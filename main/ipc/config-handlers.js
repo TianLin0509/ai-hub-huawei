@@ -23,6 +23,34 @@ const {
   serializeOperationsConfig,
 } = require('../../core/operations-config.js');
 
+// 哪几家可勾由 core/channel/registry.js 的 STRUCTURED_AVAILABLE 决定（没放开的设置页置灰「验收中」）。
+function structuredPrimaryForm(config) {
+  const registry = require('../../core/channel/registry');
+  let raw = config?.structuredPrimaryByKind;
+  if (raw === undefined) { try { raw = readConfigJsonForUpdate()?.runtime?.structuredPrimaryByKind; } catch { raw = null; } }
+  const switches = registry.normalizeStructuredSwitches(raw);
+  return {
+    structuredPrimaryByKind: switches,
+    structuredPrimaryAvailable: { ...registry.STRUCTURED_AVAILABLE },
+    structuredLaunchReady: structuredLaunchReady(registry, switches, config),
+  };
+}
+// 新建会话的准入（路由、冷却等）通过。开关关着的家不加载适配器（全关零影响）。
+function structuredLaunchReady(registry, switches, config) {
+  const ready = {};
+  for (const [family, kind] of [['claude', 'claude'], ['codeagent', 'codeagent'], ['dsh', 'deepseek-acp']]) {
+    let ok = false;
+    if (switches[family] === true && registry.STRUCTURED_AVAILABLE[family] === true) {
+      try {
+        const adapter = registry.adapterFor(kind);
+        ok = !!adapter && !adapter.noop && registry.structuredEligibility(kind, {}, { switches, config: config || {} }).ok;
+      } catch { ok = false; }
+    }
+    ready[family] = ok;
+  }
+  return ready;
+}
+
 function maskSecret(secret) {
   const value = String(secret || '');
   return value ? `***${value.slice(-4)}` : '';
@@ -75,6 +103,7 @@ function toMaskedConfig(config) {
     launchDefaults: config.launchDefaults || {},
     codeagentRunMode: config.codeagentRunMode || 'pty',
     cardRunModes: config.cardRunModes || {},
+    ...structuredPrimaryForm(config),
     notificationEnabled: notifications.enabled,
     notificationIncludePreview: notifications.includePreview,
     notificationNotifyGroupChats: notifications.notifyGroupChats,
@@ -137,6 +166,7 @@ function toEditableConfig(config) {
     aliyunBearerToken: operations.aliyunMonitor.bearerToken,
     operationsRestoreRoot: operations.restoreRoot,
     teamAutoApproveLeads: config.team?.autoApproveLeads !== false,
+    ...structuredPrimaryForm(config),
     ...workspaceRootForm(config),
     ...workFileRootForm(config),
   };
@@ -403,6 +433,16 @@ function buildConfigJsonUpdate(existing, newConfig) {
         base.root = String(newConfig.workFileRoot || '').trim();
         base.history = [...new Set([...(Array.isArray(base.history) ? base.history : []), old].filter(r => typeof r === 'string' && r && r !== base.root))];
         return base;
+      })(),
+    } : {}),
+    // 只盖这次提交的几家（设置页只提交可勾的），其余保留原值；非 true 一律 false。
+    ...(H('structuredPrimaryByKind') ? {
+      runtime: (() => {
+        const registry = require('../../core/channel/registry');
+        const base = existing.runtime && typeof existing.runtime === 'object' && !Array.isArray(existing.runtime) ? existing.runtime : {};
+        const submitted = newConfig.structuredPrimaryByKind && typeof newConfig.structuredPrimaryByKind === 'object' ? newConfig.structuredPrimaryByKind : {};
+        const picked = Object.fromEntries(registry.FAMILIES.filter(f => Object.prototype.hasOwnProperty.call(submitted, f)).map(f => [f, submitted[f] === true]));
+        return { ...base, structuredPrimaryByKind: { ...registry.normalizeStructuredSwitches(base.structuredPrimaryByKind), ...picked } };
       })(),
     } : {}),
     ...(H('teamAutoApproveLeads') ? {
@@ -897,6 +937,17 @@ function registerConfigIpc(ipcMain, deps) {
     }
   });
 
+  ipcMain.handle('session:set-structured-primary', (_e, payload = {}) => {
+    try {
+      const hubConfig = require('../../core/hub-config');
+      saveConfig(hubConfig.withStructuredPrimaryInJson(readConfigJsonForUpdate(), payload.family, payload.enabled === true));
+      clearSessionManagerConfigCache();
+      return { ok: true, structuredPrimaryByKind: hubConfig.getConfig().structuredPrimaryByKind };
+    } catch (error) {
+      return { ok: false, error: error && error.message ? error.message : String(error) };
+    }
+  });
+
   ipcMain.handle('session:set-codeagent-run-mode', (_e, payload = {}) => {
     try {
       const runMode = require('../../core/codeagent-run-mode');
@@ -1013,4 +1064,5 @@ module.exports = {
   registerConfigIpc,
   toEditableConfig,
   toMaskedConfig,
+  structuredPrimaryForm,
 };

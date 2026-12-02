@@ -120,6 +120,8 @@
   <!-- 底栏 B 版（迷你环 + 会话胶囊）：压住前面各表里的旧底栏样式；one-screen.css 仍须是最后一张。 -->
   <link rel="stylesheet" href="styles/footer-b.css">
   <link rel="stylesheet" href="styles/hw-float.css">
+  <link rel="stylesheet" href="styles/channel-status.css">
+  <link rel="stylesheet" href="styles/structured-live.css">
   <link rel="stylesheet" href="styles/one-screen.css">
   <!-- 英文界面专用排版（2026-11-20，shell 组）：只在 html[lang="en"] 下生效，中文界面不受影响。 -->
   <style id="i18n-en-shell">
@@ -164,11 +166,13 @@
       <aside id="display-preset-settings" hidden aria-label="显示参数"><strong>电脑显示参数</strong><div class="display-preset-fields"></div><p>两套参数分别保存；切换不改变会话和草稿。</p></aside>
       <div class="backstage-control" id="backstage-control" hidden>
         <button type="button" class="backstage-toggle" id="btn-backstage" aria-pressed="false" title="查看后台输出" hidden><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="3.5" width="15" height="13" rx="2"/><path d="m6 7 3 3-3 3m5 0h3"/></svg><span>后台</span></button>
-        <button type="button" id="btn-backstage-menu" aria-label="后台显示方式" aria-haspopup="menu" aria-expanded="false" aria-controls="backstage-menu"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button>
+        <button type="button" id="btn-backstage-menu" aria-label="后台显示方式" aria-haspopup="menu" aria-expanded="false" aria-controls="backstage-menu"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg><span class="backstage-more-dots" aria-hidden="true">⋯</span></button>
         <div id="backstage-menu" class="backstage-menu" role="menu" aria-label="后台显示方式" hidden>
           <div class="backstage-menu-heading">后台显示方式</div>
           <button type="button" role="menuitemradio" aria-checked="true" data-backstage-layout="single"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m9 9-3 3 3 3m6-6 3 3-3 3"/></svg><span><strong>卡片 / 后台切换</strong><small>一次看一个，点击后台来回切换</small></span><span class="backstage-menu-check" aria-hidden="true">✓</span></button>
           <button type="button" role="menuitemradio" aria-checked="false" data-backstage-layout="split"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M12 4v16M6 9h3m-3 3h3m6-3 3 3-3 3"/></svg><span><strong>左右并排</strong><small>左边卡片，右边同一会话的后台</small></span><span class="backstage-menu-check" aria-hidden="true">✓</span></button>
+          <button type="button" role="menuitem" data-backstage-action="force-pty" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m7 10 3 2-3 2m5 0h5"/></svg><span><strong>打开真实终端</strong><small>回合进行中会等本轮结束</small></span></button>
+          <button type="button" role="menuitem" data-backstage-action="terminal-alt" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m7 10 3 2-3 2m5 0h5"/></svg><span><strong>立即打开真实终端</strong><small>会打断正在进行的这一轮</small></span></button>
         </div>
       </div>
       <div class="session-layout-buttons" id="session-layout-buttons" role="group" aria-label="会话布局" hidden>
@@ -1061,6 +1065,18 @@
               <option value="bottom">底部状态栏</option>
             </select>
             <p class="config-reading-note">有两个及以上账号时才显示，选择后立即生效。</p>
+          </div>
+          <div class="config-section-label">
+            <span>实验：结构化主通道</span>
+            <span>保存后对之后新建的会话生效</span>
+          </div>
+          <div class="config-structured-primary" id="cfg-structured-primary-field">
+            <span class="config-structured-kinds" role="group" aria-label="实验：结构化主通道">
+              <label for="cfg-structured-primary-claude"><input type="checkbox" id="cfg-structured-primary-claude" data-structured-kind="claude">Claude Code<span class="config-structured-note"></span></label>
+              <label for="cfg-structured-primary-codeagent"><input type="checkbox" id="cfg-structured-primary-codeagent" data-structured-kind="codeagent">CodeAgent<span class="config-structured-note"></span></label>
+              <label for="cfg-structured-primary-dsh"><input type="checkbox" id="cfg-structured-primary-dsh" data-structured-kind="dsh">DSH<span class="config-structured-note"></span></label>
+            </span>
+            <small class="config-structured-hint">默认关；只影响之后新建的会话；出问题自动回终端；CodeAgent 在真实终端里发的话按终端自身的权限档（完全放开）；DSH 结构化会话降版到旧版 HUB-H 后可能无法续接。</small>
           </div>
           <div class="config-section-label">
             <span>负责人组队</span>

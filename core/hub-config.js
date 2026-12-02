@@ -208,6 +208,8 @@ function getConfig() {
     agentRuntime: getConfigValue('agentRuntime', 'CLAUDE_HUB_AGENT_RUNTIME', 'runtime.agent', 'pty'),
     codeagentRunMode: require('./codeagent-run-mode').normalizeRunMode(rawConfig.runtime?.codeagentRunMode),
     cardRunModes: require('./card-run-mode').cardModesFrom(rawConfig.runtime?.cardRunModes),
+    // 不读旧的全局 runtime.structuredPrimary 布尔，也不读环境变量（只影响之后新建的会话）。
+    structuredPrimaryByKind: require('./channel/registry').normalizeStructuredSwitches(rawConfig.runtime?.structuredPrimaryByKind),
     // Only an explicit false turns the watchdog off; an absent or malformed
     // value keeps CLI-parity behaviour rather than silently disabling it.
     claudeQuotaAutoResume: String(getConfigValue('claudeQuotaAutoResume', 'HUB_CLAUDE_QUOTA_AUTO_RESUME',
@@ -280,8 +282,23 @@ function checkMissingConfig() {
   return missing;
 }
 
+function structuredPrimaryFor(config, kind) {
+  return require('./channel/registry').structuredEnabledFor(kind, config?.structuredPrimaryByKind);
+}
+
+/** 写回某家开关（只接受布尔；其余家保持原值）。返回新的 runtime 段。 */
+function withStructuredPrimaryInJson(raw, family, enabled) {
+  const registry = require('./channel/registry');
+  if (!registry.FAMILIES.includes(family)) throw new Error('未知的结构化家族：' + family);
+  const runtime = raw && typeof raw.runtime === 'object' && !Array.isArray(raw.runtime) ? raw.runtime : {};
+  const current = registry.normalizeStructuredSwitches(runtime.structuredPrimaryByKind);
+  return { ...raw, runtime: { ...runtime, structuredPrimaryByKind: { ...current, [family]: enabled === true } } };
+}
+
 module.exports = {
   normalizeCodexSubscriptionProfiles,
+  structuredPrimaryFor,
+  withStructuredPrimaryInJson,
   getConfig,
   clearConfigCache,
   saveConfig,

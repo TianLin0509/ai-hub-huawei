@@ -4,7 +4,11 @@ const path = require('path');
 const { randomUUID } = require('crypto');
 
 const EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
-const PERMISSIONS = new Set(['default', 'acceptEdits', 'plan', 'bypassPermissions']);
+// Claude Code 2.1.322 `--permission-mode` 的取值：acceptEdits / auto / bypassPermissions / manual / dontAsk / plan；
+// default 不在 --help 列表里，但 CLI 仍接受（2026-11-30 实测 `claude -p --permission-mode default` 过参数校验，bogus 被拒），旧会话记录里有它。
+// 引擎按账号 settings 的 defaultMode 起在 auto 时会回报 current_permission_mode=auto，Hub 记下后休眠唤醒、重启恢复
+// 原样带回；白名单缺 auto 会让这些会话再也起不来（2026-11-30 真机：「Unsupported Claude permission mode」）。
+const PERMISSIONS = new Set(['default', 'acceptEdits', 'plan', 'bypassPermissions', 'auto', 'dontAsk', 'manual']);
 function literal(value, label) {
   if (typeof value !== 'string' || !value || value.includes('\0')) throw new Error('Invalid Claude ' + label);
   return value;
@@ -100,4 +104,4 @@ function claudeNativeResumeConfig(options) {
   return result;
 }
 
-module.exports = { buildClaudeNativeArgs, prepareClaudeSettingsOverlay, mergeClaudeSettingsFile, claudeNativeResumeConfig };
+module.exports = { buildClaudeNativeArgs, prepareClaudeSettingsOverlay, mergeClaudeSettingsFile, claudeNativeResumeConfig, CLAUDE_NATIVE_PERMISSION_MODES: PERMISSIONS };

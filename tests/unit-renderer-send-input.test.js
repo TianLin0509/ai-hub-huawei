@@ -466,3 +466,60 @@ test('临时气泡卡查不到轮次时用卡上原文兜底，且不再静默 r
   assert.ok(CARD.includes('cardEl.dataset.optimisticText = text'));
 });
 }
+
+test('结构化主通道：send-prompt 带 viewOrigin（取实际窗格）；真实终端开着时临时卡也带回执号；其他会话不带', async () => {
+  const run = async ({ structured = true, isCard = true } = {}) => {
+    const f = sendFixture({ kind: 'claude', text: '普通消息' });
+    if (structured) f.session.channelPrimary = 'structured';
+    f.context.pane.isCard = () => isCard;
+    f.context.channelUi = { handleSubmitResult: () => false, markQueued() {}, statusFor: () => ({ channel: 'structured' }) };
+    f.sendInput();
+    await new Promise(setImmediate);
+    return f;
+  };
+  const card = await run();
+  assert.equal(card.calls.ipc.find(c => c.channel === 'session:send-prompt').payload.viewOrigin, 'card');
+  assert.ok(card.calls.cards[0].receipt.clientSubmissionId, '真实终端开着（agentRuntime=pty）时临时卡也带回执号');
+  const terminal = await run({ isCard: false });
+  assert.equal(terminal.calls.ipc.find(c => c.channel === 'session:send-prompt').payload.viewOrigin, 'terminal');
+  const plain = await run({ structured: false });
+  assert.equal(Object.hasOwn(plain.calls.ipc.find(c => c.channel === 'session:send-prompt').payload, 'viewOrigin'), false);
+  assert.equal(plain.calls.cards[0].receipt.clientSubmissionId, undefined, '非结构化 Claude 终端会话的回执策略不变');
+});
+
+test('结构化主通道的斜杠分流：只在写入方是结构化时分流；没有的命令再按 Enter 原文照发（带 literal，不夹零宽字符）；需要终端时放回原文', async () => {
+  const run = async (text, { channel = 'structured', result = { ok: true }, bypass = null } = {}) => {
+    const f = sendFixture({ kind: 'claude', text, result });
+    f.session.channelPrimary = 'structured';
+    f.session.nativeRuntime = { capabilities: { commands: ['compact', 'usage', 'model'] } };
+    const marked = [];
+    f.context.channelUi = { statusFor: () => ({ channel }), store: { markNeedsTerminal: (id, cmd) => marked.push(cmd) },
+      handleSubmitResult: (id, r) => !!r?.needsTerminal, markQueued() {} };
+    f.context.runStructuredSlash = route => f.calls.views.push('slash:' + route.action);
+    if (bypass) f.inputBox._slashBypassText = bypass;
+    f.sendInput();
+    await new Promise(setImmediate);
+    return { f, marked, sent: f.calls.ipc.find(c => c.channel === 'session:send-prompt')?.payload };
+  };
+  // 写入方是结构化：/status 要真实终端，插「需要终端」卡、不发、原文留着
+  const term = await run('/status');
+  assert.deepEqual(term.marked, ['/status']);
+  assert.equal(term.sent, undefined);
+  assert.equal(term.f.inputBox.text, '/status');
+  // 真实终端开着：不分流，照常交给终端
+  const pty = await run('/status', { channel: 'pty' });
+  assert.equal(pty.marked.length, 0);
+  assert.equal(pty.sent.text, '/status');
+  // 没有的命令：第一次在卡片里说明；原文没动再按 Enter 原样发、带 literal
+  const unknown = await run('/tmp 满了怎么办');
+  assert.ok(unknown.f.calls.views.includes('slash:unknown'));
+  assert.equal(unknown.sent, undefined);
+  const again = await run('/tmp 满了怎么办', { bypass: '/tmp 满了怎么办' });
+  assert.equal(again.sent.text, '/tmp 满了怎么办');
+  assert.equal(again.sent.literal, true);
+  assert.doesNotMatch(again.sent.text, /\u200B/);
+  // 别名发给引擎（/cost → /usage），主进程说要终端时放回用户打的原文
+  const alias = await run('/cost', { result: { ok: false, needsTerminal: true, command: '/usage' } });
+  assert.equal(alias.sent.text, '/usage');
+  assert.equal(alias.f.inputBox.text, '/cost');
+});

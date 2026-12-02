@@ -39,4 +39,35 @@ function isPtyAgentSession(session) {
   return !!session && session.agentRuntime === PTY && !session.runtimeBackend;
 }
 
-module.exports = { PTY, NATIVE, AGENT_KINDS, agentRuntimeMode, usesNativeAgentRuntime, usesPtyAgentRuntime, isPtyAgentSession };
+// ── 结构化后端统一判断（2026-11-29）───────────────────────────
+// 结构化后端：Claude stream-json、Codex app-server、ACP（千问 / 智谱 / DeepSeek 等 provider）、Antigravity agy acp。
+// Antigravity 用独立的 'agy-acp'，不走千问 / 智谱的 acp 专用分支（思考档表、图片校验、/quota）。
+// 凡是「是不是结构化会话」「是不是 ACP 一族」的判断都经这里，不在各处写死后端名。
+const CLAUDE_STREAM = 'claude-stream-json';
+const CODEX_APP_SERVER = 'codex-app-server';
+const ACP = 'acp';
+const AGY_ACP = 'agy-acp';
+const STRUCTURED_BACKENDS = new Set([CLAUDE_STREAM, CODEX_APP_SERVER, ACP, AGY_ACP]);
+const backendOf = x => (typeof x === 'string' ? x : x?.runtimeBackend ?? x?.info?.runtimeBackend ?? null);
+/** 会话（或后端名）的结构化后端；不是结构化返回 null。 */
+function structuredBackendOf(x) { const b = backendOf(x); return STRUCTURED_BACKENDS.has(b) ? b : null; }
+/** 三家 + provider 的结构化后端（含 Claude stream-json）。 */
+function isStructuredBackend(x) { return !!structuredBackendOf(x); }
+/** 事件流型结构化后端（Codex app-server 与 ACP 一族）：共用 nativeRuntime 快照、reconnect、idle 等接口。 */
+function isEventStreamBackend(x) { const b = backendOf(x); return b === CODEX_APP_SERVER || b === ACP || b === AGY_ACP; }
+/** ACP 一族（千问 / 智谱 / DeepSeek provider 与 Antigravity agy acp）。 */
+function isAcpFamily(x) { const b = backendOf(x); return b === ACP || b === AGY_ACP; }
+/** 只属于千问 / 智谱 / DeepSeek provider 的 ACP 分支（思考档表、图片校验、/quota、Token Plan）。 */
+function isQwenLikeAcp(x) { return backendOf(x) === ACP; }
+function isAgyAcp(x) { return backendOf(x) === AGY_ACP; }
+
+// 交接到一半时后端字段暂时为空也算），三者共用同一份草稿。
+function draftPersistable(session) {
+  if (!session) return false;
+  return [CLAUDE_STREAM, CODEX_APP_SERVER, ACP].includes(session.runtimeBackend) || isPtyAgentSession(session)
+    || session.channelPrimary === 'structured';
+}
+
+module.exports = { PTY, NATIVE, AGENT_KINDS, agentRuntimeMode, usesNativeAgentRuntime, usesPtyAgentRuntime, isPtyAgentSession,
+  STRUCTURED_BACKENDS, CLAUDE_STREAM, CODEX_APP_SERVER, ACP, AGY_ACP,
+  structuredBackendOf, isStructuredBackend, isEventStreamBackend, isAcpFamily, isQwenLikeAcp, isAgyAcp, draftPersistable };

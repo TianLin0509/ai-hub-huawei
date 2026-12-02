@@ -23,7 +23,8 @@ const BIRTH_TTL_MS = 3000;
 const births = new Map();
 function probeStartedAt(pid) {
   if(process.platform==='win32') {
-    const script=`$ErrorActionPreference='Stop'; try { $p=Get-Process -Id ${pid}; [DateTimeOffset]::new($p.StartTime.ToUniversalTime()).ToUnixTimeMilliseconds() } catch { exit 2 }`;
+    // 系统服务的启动时间可能拒绝访问，CIM 仍可能提供同一个 PID 的创建时间。
+    const script=`$ErrorActionPreference='Stop'; try { $p=Get-Process -Id ${pid}; [DateTimeOffset]::new($p.StartTime.ToUniversalTime()).ToUnixTimeMilliseconds() } catch { try { $c=Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}'; if(-not $c){ exit 2 }; [DateTimeOffset]::new($c.CreationDate.ToUniversalTime()).ToUnixTimeMilliseconds() } catch { exit 2 } }`;
     return Number(execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',script],{encoding:'utf8',windowsHide:true,timeout:5000}).trim());
   }
   return Date.parse(execFileSync('ps',['-p',String(pid),'-o','lstart='],{windowsHide:true,encoding:'utf8',timeout:5000}).trim());
@@ -58,4 +59,21 @@ function matches(pid, observedAt, readStartedAt=startedAt) {
   if(!Number.isFinite(birth) || birth<=0)throw Error('无法核对会话占用进程的启动时间');
   return birth<=observedAt;
 }
-module.exports={alive,startedAt,matches};
+// 取不到（进程已退出、无权限）回 null；调用方按「身份未确认」处理，不按 PID 结束。
+function startedAtAsync(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return Promise.resolve(null);
+  if (pid === process.pid) return Promise.resolve(Date.now() - process.uptime()*1000);
+  const {execFile} = require('child_process');
+  return new Promise(resolve => {
+    const done = (error, out) => {
+      if (error) return resolve(null);
+      const birth = process.platform==='win32' ? Number(String(out).trim()) : Date.parse(String(out).trim());
+      resolve(Number.isFinite(birth) && birth > 0 ? Math.round(birth) : null);
+    };
+    if(process.platform==='win32') {
+      const script=`$ErrorActionPreference='Stop'; try { $p=Get-Process -Id ${pid}; [DateTimeOffset]::new($p.StartTime.ToUniversalTime()).ToUnixTimeMilliseconds() } catch { try { $c=Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}'; if(-not $c){ exit 2 }; [DateTimeOffset]::new($c.CreationDate.ToUniversalTime()).ToUnixTimeMilliseconds() } catch { exit 2 } }`;
+      execFile('powershell.exe',['-NoProfile','-NonInteractive','-Command',script],{encoding:'utf8',windowsHide:true,timeout:8000},done);
+    } else execFile('ps',['-p',String(pid),'-o','lstart='],{encoding:'utf8',windowsHide:true,timeout:5000},done);
+  });
+}
+module.exports={alive,startedAt,startedAtAsync,matches};

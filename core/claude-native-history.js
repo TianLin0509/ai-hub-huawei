@@ -47,4 +47,24 @@ function renameNativeClaudeHistory(sessionId, title, options) {
   } finally { fs.closeSync(fd); }
 }
 
-module.exports = { findNativeClaudeHistory, processExists, renameNativeClaudeHistory };
+// 分叉（换号 --fork-session）后的卡片显示用历史：新 id 的记录第一轮才写出，那一轮进行中可能还没写全；
+// 这时用分叉来源的记录（本轮实时内容由内存记录补），否则卡片会被清空或只剩新的一轮。
+// 回合不在进行中就一律用新记录（分叉文件比来源小也是它的真实历史，审查 P2）。来源路径找到才缓存。
+function displayHistoryFile(own, options = {}, sessionId = null, holder = null, { turnActive = false } = {}) {
+  const sourceId = options && options.fork ? options.resumeSessionId : null;
+  if (!sourceId || sourceId === sessionId) return own || null;
+  // 分叉记录一旦在回合外确认过（第一轮写完），之后一直用它（Codex 审查 P1：不再每轮按大小来回切）。
+  if (own && holder && holder._forkHistoryConfirmed === own) return own;
+  if (own && !turnActive) { if (holder) holder._forkHistoryConfirmed = own; return own; }
+  let source = holder && holder._forkSourceHistory;
+  if (!source || !fs.existsSync(source)) {
+    try { source = findNativeClaudeHistory(sourceId, { cwd: options.cwd, env: options.env || process.env }); } catch { source = null; }
+    if (holder && source) holder._forkSourceHistory = source;
+  }
+  if (!own) return source || null;
+  if (!source) return own;
+  try { if (fs.statSync(own).size < fs.statSync(source).size) return source; } catch {}
+  return own;
+}
+
+module.exports = { findNativeClaudeHistory, processExists, renameNativeClaudeHistory, displayHistoryFile };

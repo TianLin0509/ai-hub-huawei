@@ -108,6 +108,8 @@ function createResumeSessionHandler(deps) {
       }
     }
     delete meta.launchOverrides;
+    if (runtimeOptions.channelSwap === true && typeof launchOverrides?.channelResumeId === 'string' && launchOverrides.channelResumeId
+        && /^claude(?:-resume)?$/.test(String(meta.kind || ''))) meta.ccSessionId = launchOverrides.channelResumeId;
     // 网关标记不从磁盘或渲染层继承，只按磁盘记录重新推出（和登录检查用的是同一份记录规则）。
     delete meta.apiGatewayRoute;
     const gatewayResume = gatewayResumeAuthority(saved, hubDataDir);
@@ -457,6 +459,14 @@ function createResumeSessionHandler(deps) {
       ...(meta.featureAgent ? { featureAgent: meta.featureAgent, featureAgentChoice: meta.featureAgentChoice || '' } : {}),
       ...(meta.researchSessionId ? { researchSessionId: meta.researchSessionId } : {}),
       ...(meta.hiddenFromSidebar ? { hiddenFromSidebar: true } : {}),
+      ...(meta.channelPrimary === 'structured' ? { channelPrimary: 'structured', channel: meta.channel || null, channelManual: meta.channelManual === true,
+        ...(Number.isSafeInteger(meta.channelFence) ? { channelFence: meta.channelFence } : {}),
+        ...(Number.isSafeInteger(meta.channelEpoch) ? { channelEpoch: meta.channelEpoch } : {}),
+        ...(meta.channelHandoff ? { channelHandoff: meta.channelHandoff } : {}),
+        ...(meta.nativeConfig ? { nativeConfig: meta.nativeConfig } : {}) } : {}),
+      ...(runtimeOptions.channelSwap === true && ['structured', 'pty'].includes(meta.channelRuntime) ? { channelRuntime: meta.channelRuntime } : {}),
+      ...(runtimeOptions.channelSwap === true && meta.sameIdFallback !== undefined ? { sameIdFallback: meta.sameIdFallback } : {}),
+      ...(runtimeOptions.channelSwap === true && meta.channelHandoffId ? { channelHandoffId: meta.channelHandoffId } : {}),
       ...resumeOpts,
       // 部门 API key 的功能会话：权威字段最后写，none 档 MCP 与网关标记不被任何恢复配置盖掉。
       ...(gatewayResume || {}),
@@ -467,9 +477,13 @@ function createResumeSessionHandler(deps) {
     // authoritative SessionManager copy so that freshly repaired SID/path/root
     // metadata is not overwritten by the stale createSession return value.
     const session = sessionManager.getSession(createdSession.id) || createdSession;
-    sendToRenderer('session-created', { session });
+    // 改发 session-updated 合并字段，另发 channel-session-swapped 供界面刷新运行方式。
+    if (runtimeOptions.channelSwap === true) {
+      sendToRenderer('session-updated', { session });
+      sendToRenderer('channel-session-swapped', { session });
+    } else sendToRenderer('session-created', { session });
 
-    const needsLevel3 = !freshUnboundAgentLeague && (
+    const needsLevel3 = runtimeOptions.channelSwap !== true && !freshUnboundAgentLeague && (
       (isCodexRuntime && !effectiveCodexSid) ||
       (isGemini && !meta.geminiChatId)
     );
@@ -531,7 +545,7 @@ function createResumeSessionHandler(deps) {
     }
     // 普通重复唤醒仍复用原任务；显式重试只能创建新的唤醒请求。
     if (pendingResumes.has(id)) return pendingResumes.get(id);
-    const live = liveSession(id);
+    const live = runtimeOptions.channelSwap === true ? null : liveSession(id);
     if (live) {
       sendToRenderer('session-created', { session: live });
       return Promise.resolve(live);

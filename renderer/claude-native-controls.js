@@ -92,7 +92,13 @@ function createClaudeNativeControls({ sessionId, ipcRenderer, onHistory, onResto
       else if (error.textContent === displayedActionError) error.textContent = '';
       displayedActionError = actionError;
     }
-    const activeRequests = runtime.cancellation?.status === 'pending' ? [] : runtime.requests || [];
+    // 结构化会话：工具审批已在对应回答卡片里显示时，这里不再重复一份；卡片不在界面上（切到别的视图、该轮卡片没挂出来）时
+    // 仍在这里兜底，不会让请求没人看见。其他会话（卡片接力试点等）卡片里没有批准框，照旧全部在这里。
+    const structured = session.channelPrimary === 'structured';
+    const shownInCard = request => structured && request.method === 'claude/requestApproval' && !!element.ownerDocument
+      ?.querySelector?.(`.turn-card[data-session-id="${CSS.escape(String(sessionId))}"] .turn-perm[data-request-id="${CSS.escape(String(request.id))}"]`)
+      ?.getClientRects?.().length;
+    const activeRequests = (runtime.cancellation?.status === 'pending' ? [] : runtime.requests || []).filter(request => !shownInCard(request));
     const next = JSON.stringify([runtime.epoch, viewer, activeRequests.map(item => [item.id,item.submissionId])]);
     if (next === signature) { refreshVisibility(); return; }
     signature = next;
@@ -103,6 +109,11 @@ function createClaudeNativeControls({ sessionId, ipcRenderer, onHistory, onResto
       const box = document.createElement('form'); box.dataset.requestId = request.id;
       box.className = 'codex-native-request';
       box.dataset.epoch = String(runtime.epoch);
+      if (request.method === 'claude/elicitation') {
+        // MCP 填表 / 登录（只在结构化会话出现，Claude 原生层已门控）：与 ACP 会话同一套表单（renderer/elicitation-form.js）。
+        buildElicitationBox(box, request);
+        forms.set(key, box); children.push(box); continue;
+      }
       const title = document.createElement('strong');
       title.textContent = request.method === 'claude/requestUserInput' ? 'Claude 需要你回答' : `工具审批：${request.params.toolName}`;
       box.append(title);
@@ -176,7 +187,50 @@ function createClaudeNativeControls({ sessionId, ipcRenderer, onHistory, onResto
     if (focused && requests.contains(focused) && document.activeElement !== focused) focused.focus();
     refreshVisibility();
   }
-  return { element, update };
+  function buildElicitationBox(box, request) {
+    const el = (tag, text, className) => {
+      const node = document.createElement(tag);
+      if (text != null) node.textContent = text;
+      if (className) node.className = className;
+      return node;
+    };
+    const actions = el('div', null, 'codex-native-actions');
+    const addButton = (label, type, onClick) => {
+      const b = el('button', label); b.type = type; b.disabled = viewer;
+      if (onClick) b.addEventListener('click', () => onClick(b));
+      actions.append(b); return b;
+    };
+    const p = request.params || {};
+    const server = p.serverName ? `「${p.serverName}」` : 'MCP 服务';
+    box.dataset.elicitation = p.mode === 'url' ? 'url' : 'form';
+    box.append(el('strong', server + (p.mode === 'url' ? '需要你登录验证' : '需要你填写信息')));
+    if (p.title && p.title !== p.serverName) box.append(el('p', p.title));
+    if (p.message) box.append(el('p', p.message));
+    if (p.mode === 'url') {
+      if (p.url) box.append(el('p', p.url, 'codex-native-field'));
+      if (p.url && /^https?:\/\//i.test(p.url)) addButton('打开验证页面', 'button', () => { try { require('electron').shell.openExternal(p.url); } catch (failure) { error.textContent = failure.message; refreshVisibility(); } });
+      addButton('我已完成', 'button', b => act(request, { action: 'accept' }, b));
+      addButton('不登录', 'button', b => act(request, { action: 'decline' }, b));
+    } else {
+      const schema = p.requestedSchema || { type: 'object', properties: {} };
+      const shared = require('./elicitation-form');
+      const fields = shared.buildElicitationFields({ form: box, node: el, schema, order: p.propertyOrder, disabled: viewer });
+      for (const field of fields) if (field.input.parentNode?.style) field.input.parentNode.style.display = 'block';
+      const submit = addButton('提交', 'submit');
+      box.addEventListener('submit', event => {
+        event.preventDefault();
+        if (!box.reportValidity()) return;
+        try { act(request, shared.readElicitationAnswer(fields, schema), submit); }
+        catch (failure) { error.textContent = failure.message; refreshVisibility(); }
+      });
+      addButton('跳过', 'button', b => act(request, { action: 'decline' }, b));
+      addButton('取消', 'button', b => act(request, { action: 'cancel' }, b));
+    }
+    box.append(actions);
+  }
+  // 卡片里的批准框挂出或撤下后重新核对一次，避免两处同时显示或两处都不显示（结构化会话的卡片挂载后由渲染端调用）。
+  function recheck() { if (currentSession && element.isConnected) { signature = ''; update(currentSession); } }
+  return { element, update, recheck };
 }
 
 module.exports = { createClaudeNativeControls };

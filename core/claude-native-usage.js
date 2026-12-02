@@ -34,4 +34,35 @@ function claudeAccountUsageFromControl(response, now = Date.now()) {
     ...(typeof response.subscription_type === 'string' ? { subscriptionType: response.subscription_type } : {}) };
 }
 
-module.exports = { claudeAccountUsageFromControl };
+// The engine also volunteers the account quota on its stream as a
+// `rate_limit_event` (measured on Claude Code 2.1.322): the same response
+// headers the status line reads, so it costs no extra request. Utilization is
+// a fraction here (0.26 = 26%) and resetsAt is in Unix seconds. The engine only
+// sends it when the figures move, so it supplements, not replaces, get_usage.
+function eventWindow(entry) {
+  if (!entry || typeof entry !== 'object') return null;
+  const raw = entry.utilization;
+  if (raw === null || raw === undefined || typeof raw === 'boolean' || String(raw).trim() === '') return null;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value < 0) return null;
+  // 实测是 0–1 小数；引擎若改报百分数（>1），按百分数读，免得 26% 被放大成 100%。
+  const pct = value > 1 ? value : value * 100;
+  const resetsAt = Number(entry.resetsAt);
+  return { pct: Math.min(100, Math.round(pct * 100) / 100),
+    resetsAt: Number.isFinite(resetsAt) && resetsAt > 0 ? resetsAt * 1000 : 0 };
+}
+
+function claudeAccountUsageFromRateLimitEvent(info, now = Date.now()) {
+  if (!info || typeof info !== 'object') return null;
+  const windows = info.unifiedWindows && typeof info.unifiedWindows === 'object' ? info.unifiedWindows : null;
+  // Older engines carry only the one window that is binding right now.
+  const single = !windows && ['five_hour', 'seven_day'].includes(info.rateLimitType)
+    ? { [info.rateLimitType]: { utilization: info.utilization, resetsAt: info.resetsAt } } : {};
+  const source = windows || single;
+  const usage5h = eventWindow(source.five_hour);
+  const usage7d = eventWindow(source.seven_day);
+  if (!usage5h && !usage7d) return null;
+  return { usage5h, usage7d, observedAt: now };
+}
+
+module.exports = { claudeAccountUsageFromControl, claudeAccountUsageFromRateLimitEvent };

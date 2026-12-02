@@ -334,6 +334,8 @@
     .codeagentRunModeFor(codeagentRunMode, window.__hubLowOverhead?.get?.(), { explicit: codeagentRunModeExplicit });
   // Claude Code、DSH 的卡片试点：只给经本机反代的公司模型和 API 网关线路。
   let cardRunModes = {};
+  let structuredSwitches = {};
+  let structuredLaunchReady = {};
   const cardRunEligible = (kind = selectedKind) => ['claude', 'deepseek-acp'].includes(kind) && companyApiKind(kind)
     && (companyPick[kind] ? ['company', 'gateway'].includes(companyPick[kind].source) : companyApiBackend[kind] === 'proxy');
   // CodeAgent 只有本次明确选了具体模型才打开原生 /model 菜单；
@@ -355,6 +357,9 @@
       hubLaunchDefaults = readLaunchDefaults(config);
       codeagentRunMode = config?.codeagentRunMode === 'serve' ? 'serve' : 'pty';
       cardRunModes = config?.cardRunModes || {};
+      structuredSwitches = config?.structuredPrimaryByKind && typeof config.structuredPrimaryByKind === 'object' ? config.structuredPrimaryByKind : {};
+      // 主进程按「已放开 + 适配器已接入 + 新建准入」算好的每家结论；没有这个字段（旧主进程）就当都不会走结构化。
+      structuredLaunchReady = config?.structuredLaunchReady && typeof config.structuredLaunchReady === 'object' ? config.structuredLaunchReady : {};
       if ((!accountSaving || refreshAccount) && revision===configReadRevision) {
         codexAccounts=(config.codexSubscriptionProfiles || []).map(p=>({...p,email:config.codexProfileIdentities?.[p.id] || ''}));
         codexAccountId=config.codexSubscriptionProfile || '';
@@ -1456,11 +1461,31 @@
   // 一行放得下（1024 宽也不折行）；完整说明放在悬停提示里。
   const LITE_NOTE = '轻量共享模式：与 CodeAgent 共用账号与权限，多会话共用一个后台进程，省内存。';
   const LITE_NOTE_FULL = '轻量共享模式：与 CodeAgent 共用同一账号与权限，多会话共用一个后台进程，大幅省内存；点「后台」可按需打开终端，暂不支持思考强度。';
+  const STRUCTURED_RUN_NOTE = '运行方式：结构化主通道（实验）';
+  function structuredRunNoteFull(kind) {
+    const name = { claude: 'Claude Code', codeagent: 'CodeAgent', 'deepseek-acp': 'DSH' }[kind] || '这一家';
+    return `设置「高级」里开了实验 · 结构化主通道：之后新建的 ${name} 单独会话平时看卡片，点「后台」只切到工作记录，`
+      + '真实终端从「后台」旁的「⋯」打开；出问题自动回终端。组队、群聊等仍用终端。';
+  }
   function paintRunMode() {
     const field = document.getElementById('new-session-run-mode-field');
     const select = document.getElementById('new-session-run-mode');
     const note = document.getElementById('new-session-run-mode-note');
     if (!field || !select) return;
+    const structuredFamily = { claude: 'claude', codeagent: 'codeagent', 'deepseek-acp': 'dsh' }[selectedKind];
+    if (structuredFamily && structuredSwitches[structuredFamily] === true && structuredLaunchReady[structuredFamily] === true
+        && !(selectedKind === 'codeagent' && codeagentLite)) {
+      // 只读一行：不给下拉，说明原位显示（下拉隐藏后标签看不见，说明不进 ⓘ），完整说明放悬停。
+      field.hidden = true;
+      if (note) {
+        note.hidden = false;
+        fieldHint.setFieldHint(note, STRUCTURED_RUN_NOTE, { level: 'status', label: fieldHint.fieldLabel(field) });
+        note.title = structuredRunNoteFull(selectedKind);
+        note.dataset.structuredRun = '1';
+      }
+      return;
+    }
+    if (note && note.dataset.structuredRun) delete note.dataset.structuredRun;
     const cardKind = cardRunEligible();
     if (selectedKind === 'codeagent' && codeagentLite) {
       // Lite 本身就是轻量共享方式：不给运行方式下拉，只留一句说明。

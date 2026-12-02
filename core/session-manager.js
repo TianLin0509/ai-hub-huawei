@@ -325,6 +325,13 @@ function shouldUseClaudeFastSettings(cv, opts = {}) {
 // 只接受白名单值，避免非法 IPC 字符串被拼进 PowerShell 命令行。
 const CLAUDE_PERMISSION_MODES = new Set(['bypassPermissions', 'acceptEdits', 'plan', 'default']);
 
+// 其余会话仍按启动中心开放的四档校验（不认的落回缺省）。
+function claudeSessionPermission(opts = {}) {
+  const structured = opts.channelStructured === true || opts.channelPrimary === 'structured';
+  if (structured && require('./claude-native-launch').CLAUDE_NATIVE_PERMISSION_MODES.has(opts.permissionMode)) return opts.permissionMode;
+  return require('./permission-modes').normalize('claude', opts.permissionMode);
+}
+
 function claudePermissionModeArg(opts = {}) {
   const requested = opts.permissionMode || (opts.autonomous === true ? 'bypassPermissions' : '');
   return CLAUDE_PERMISSION_MODES.has(requested) ? ` --permission-mode ${requested}` : '';
@@ -367,6 +374,19 @@ function createNativeClaudeDriver(id, kind, opts, cwd, env, legacy) {
       && !opts.resumeCCSessionId && !opts.forkCCSessionId) {
     throw new Error('请选择要恢复的 Claude 历史会话；原生连接需要明确的会话 ID');
   }
+  // 权限档以终端会话记录里用户最后一次选定的为准（不论旧档；既带回改动，也不会比终端更宽）；终端没有记录时沿用旧档；
+  if (opts.channelRuntime === 'structured' && opts.resumeCCSessionId && !opts.forkCCSessionId && !legacy) {
+    try {
+      const file = require('./claude-native-history').findNativeClaudeHistory(opts.resumeCCSessionId, { cwd, env });
+      if (file) {
+        const tail = require('./claude-native-tail');
+        const seen = tail.latestRuntime(tail.readTail(file, 256 * 1024));
+        const terminalMode = require('./claude-native-launch').CLAUDE_NATIVE_PERMISSION_MODES.has(seen.permissionMode) ? seen.permissionMode : null;
+        opts = { ...opts, model: tail.resumeModel(opts.model, seen.model),
+          ...(terminalMode ? { permissionMode: terminalMode } : {}) };
+      }
+    } catch (error) { console.warn('[channel] 读取终端里的模型与权限失败，按会话设置启动：' + error.message); }
+  }
   const cv = getConfigValues();
   const hubDataDir = getHubDataDir();
   const mcp = buildClaudeMeetingMcpArgs({ cwd, hubDataDir, mcpConfigFile: opts.mcpConfigFile,
@@ -384,13 +404,15 @@ function createNativeClaudeDriver(id, kind, opts, cwd, env, legacy) {
     overrides: { ...shared, ...(guard ? { hooks: require('./workspace-guard').mergeHooks(shared.hooks, guard.hooks) } : {}),fastMode: !legacy && shouldUseClaudeFastSettings(cv, opts),
       ...(opts.claudeSharedNetworkEnv ? { env: opts.claudeSharedNetworkEnv } : {}),
       ...(connection.env ? { env: { ...(opts.claudeSharedNetworkEnv || {}), ...connection.env } } : {}),
+      ...(opts.channelStructured === true && opts.claudeNetworkEnv
+        ? { env: { ...opts.claudeNetworkEnv, ...(connection.env || {}) } } : {}),
       ...(opts.claudeOutputStyle ? { outputStyle: String(opts.claudeOutputStyle) } : {}),
       ...(['hub-assistant','hub-photo-assistant'].includes(opts.purpose) && opts.autonomous === true ? {skipDangerousModePermissionPrompt:true} : {}) },
   });
   const launchArgs = buildClaudeNativeArgs({ model: legacy ? normalizeLegacyDeepSeekClaudeModel(opts.model) : opts.model,
     effort: legacy || process.env.CLAUDE_HUB_NO_EFFORT_MAX === '1' ? null
       : require('./cli-capabilities').claudeEffort(opts.effort || 'max'),
-    permissionMode: (opts.autonomous === true ? null : require('./permission-modes').normalize('claude', opts.permissionMode)) || 'bypassPermissions',
+    permissionMode: (opts.autonomous === true ? null : claudeSessionPermission(opts)) || 'bypassPermissions',
     appendSystemPromptFile: opts.appendSystemPromptFile, systemPromptFile: opts.systemPromptFile,
     disableSlashCommands: opts.disableSlashCommands === true, noChrome: opts.claudeNoChrome === true, tools: opts.claudeTools, settingsFile,
     addDirs: claudeNativeAddDirs(opts.addDirs), settingSources: opts.settingSources,
@@ -399,7 +421,8 @@ function createNativeClaudeDriver(id, kind, opts, cwd, env, legacy) {
   const fixture = process.env.CLAUDE_HUB_CLAUDE_STREAM_FIXTURE;
   if (fixture && !process.env.CLAUDE_HUB_DATA_DIR) throw new Error('Claude protocol fixtures require isolated Hub data');
   const cardMode = require('./card-run-mode');
-  const cardLaunch = !fixture && cardMode.usesCardDriver(kind, opts, getConfig()) ? cardMode.claudeCardLaunch(env) : null;
+  const structuredChannel = opts.channelStructured === true;
+  const cardLaunch = !fixture && (structuredChannel || cardMode.usesCardDriver(kind, opts, getConfig())) ? cardMode.claudeCardLaunch(env) : null;
   // A seat that never started has a Hub-assigned session ID but no conversation
   // behind it. Resuming that ID would fail ("no conversation found"), so it is
   // relaunched under the same identity instead -- provided the engine really
@@ -422,6 +445,8 @@ function createNativeClaudeDriver(id, kind, opts, cwd, env, legacy) {
     restoredActivities: journal.listActivities(), persistActivity: data => journal.saveActivity(data),
     persistSubmission: data => journal.saveSubmission(data), persistLifecycle: event => journal.saveLifecycle(event),
     ...(cardLaunch || {}),
+    ...(structuredChannel ? { structured: true, sameIdFallback: true,
+      permissionMode: (opts.autonomous === true ? null : claudeSessionPermission(opts)) || 'bypassPermissions' } : {}),
     ...(fixture ? { executable: process.execPath,
       commandArgs: [fixture, '--fixture=' + (process.env.CLAUDE_HUB_CLAUDE_FIXTURE_MODE || 'normal')],
       env: { ...env, ELECTRON_RUN_AS_NODE: '1' } } : {}),
@@ -490,7 +515,7 @@ function buildClaudePtyLaunch(id, kind, opts, cwd, env, cv) {
     effort: process.env.CLAUDE_HUB_NO_EFFORT_MAX === '1' ? null
       : require('./cli-capabilities').claudeEffort(CLAUDE_EFFORT_LEVELS.has(opts.effort) ? opts.effort : 'max'),
     // 不认的值（如 Claude 不开放的 auto）落回缺省 bypass，不让建会话直接失败。
-    permissionMode: require('./permission-modes').normalize('claude', opts.permissionMode) || 'bypassPermissions',
+    permissionMode: claudeSessionPermission(opts) || 'bypassPermissions',
     appendSystemPromptFile: opts.appendSystemPromptFile, systemPromptFile: opts.systemPromptFile,
     disableSlashCommands: opts.disableSlashCommands === true, noChrome: opts.claudeNoChrome === true, tools: opts.claudeTools, settingsFile,
     addDirs: claudeNativeAddDirs(opts.addDirs), settingSources: opts.settingSources,
@@ -499,7 +524,11 @@ function buildClaudePtyLaunch(id, kind, opts, cwd, env, cv) {
   const isUuid = value => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(value || ''));
   let sessionId = null;
   let identity;
-  if (opts.forkCCSessionId) {
+  if (opts.channelHandoffId !== undefined) {
+    if (!isUuid(opts.channelHandoffId)) throw new Error('通道交接需要明确的 Claude 会话 ID');
+    sessionId = opts.channelHandoffId;
+    identity = findNativeClaudeHistory(sessionId, { cwd, env }) ? ['--resume', sessionId] : ['--session-id', sessionId];
+  } else if (opts.forkCCSessionId) {
     sessionId = require('crypto').randomUUID();
     // PTY Claude 启动前就预分配了 id，「一轮都没聊过」的源会话也带着 ccSessionId。没有可分支的
     // 对话时 `--resume <源> --fork-session` 报 No conversation found 并退回 shell（2026-09-26 实测），
@@ -1750,6 +1779,7 @@ class SessionManager extends EventEmitter {
     this._claimNativeOpenIdentity(id, info.kind, {...info,
       codexSid:info.codexSid === lease.forkSource ? null : info.codexSid,
       resumeCCSessionId:info.ccSessionId === lease.forkSource ? null : info.ccSessionId}, lease.env);
+    if (info.channelPrimary === 'structured' && !(Number.isInteger(entry.pty?.pid) && entry.pty.pid > 0)) this.openOwners.clearPid?.(lease);
     this.openOwners.bindPid(lease, entry.pty?.pid);
   }
 
@@ -1768,6 +1798,7 @@ class SessionManager extends EventEmitter {
   }
 
   reserveSessionOpen(id) {
+    if (this.sessions.get(id)?.channelDetached) return this.openLeases?.get(id)?.nonce;
     if (this.sessions.has(id)) throw new Error('该会话已在本 Hub 打开，请返回原会话');
     const owners = this._openOwners();
     const lease = owners?.claim(id);
@@ -1785,9 +1816,10 @@ class SessionManager extends EventEmitter {
     // 群聊成员没有人盯着终端：权限模式只给用户自己开的会话，群聊（含从普通会话分支到群聊）一律走缺省旁路。
     if (opts && opts.meetingId && opts.permissionMode) { opts = { ...opts }; delete opts.permissionMode; }
     const id = opts.id || uuid();
+    const swapping = !!this.sessions?.get(id)?.channelDetached;
     if (opts._openLeaseNonce) {
-      if (this.sessions.has(id) || this.openLeases?.get(id)?.nonce!==opts._openLeaseNonce) throw new Error('会话打开预约已失效');
-    } else this.reserveSessionOpen(id);
+      if ((this.sessions.has(id) && !swapping) || this.openLeases?.get(id)?.nonce!==opts._openLeaseNonce) throw new Error('会话打开预约已失效');
+    } else if (!swapping) this.reserveSessionOpen(id);
     const lease = this.openLeases?.get(id);
     const launch = () => {
       // Resume reservations may be cancelled while the asynchronous probe runs.
@@ -1801,7 +1833,11 @@ class SessionManager extends EventEmitter {
         return session;
       }
       catch (error) {
-        if (!this.sessions.has(id)) this._releaseOpenSession(id);
+        const current = this.sessions.get(id);
+        if (!current) this._releaseOpenSession(id);
+        // 交接中目标起不来：保留卡片与租约，由控制器回滚（重新拉起来源）。
+        else if (current.channelDetached) { /* 留给控制器回滚 */ }
+        else if (swapping) { current.channelSwitch = { at: Date.now() }; try { this._terminatePty(current); } catch { /* 已在退出 */ } }
         else this.closeSession(id);
         throw error;
       }
@@ -2039,10 +2075,16 @@ class SessionManager extends EventEmitter {
     else if (this.memoryService?.hubRules?.isSystemPromptFile(opts.appendSystemPromptFile)) opts = { ...opts, appendSystemPromptFile: undefined };
     const id = opts.id || uuid();
     const freshLaunch = require('./session-history-state').isFreshLaunch(kind, opts);
+    // 下面一切照原逻辑。结构化会话不带旧试点标记（卡片接力 / Lite），免得旧处理器接手它的「后台」与回退。
+    const channelPlan = this._channelPlan(kind, opts, freshLaunch);
+    if (channelPlan.primary) {
+      opts = { ...opts, channelPrimary: channelPlan.primary, cardRunMode: 'pty', codeagentRunMode: 'pty' };
+      delete opts.cardTerminal; delete opts.lowOverheadServe;
+    }
     // CodeAgent ACP 试点（core/codeagent-run-mode.js）：只有明确选了才走 serve；选择历史的恢复入口仍走 PTY。
     // 账号目录与号池在决定走不走 serve 之前就定下来：冷却账本按最终生效的账号目录读写（号池号 A 坏了只拦 A）。
     // 重复会话先拦：号池选号会登记占用计数，失败的重复创建不能白记一笔。
-    if (isCodeAgentKind(kind) && this.sessions.has(id)) throw new Error('该 Hub 会话仍然存在，请返回原会话；不能重复接管');
+    if (isCodeAgentKind(kind) && this.sessions.has(id) && !this.sessions.get(id).channelDetached) throw new Error('该 Hub 会话仍然存在，请返回原会话；不能重复接管');
     const launchAccount = this._resolveCodeAgentLaunchAccount(kind, opts, { id, freshLaunch });
     opts = launchAccount.opts;
     let codeagentConfig = launchAccount.codeagentConfig;
@@ -2079,7 +2121,9 @@ class SessionManager extends EventEmitter {
     // 公司 Code Agent：Claude 形态的 CLI，只有 PTY 运行方式（没有原生后端）。
     const isCodeAgent = isCodeAgentKind(kind);
     // Claude / Codex 默认跑 PTY 里的真实 CLI；原生后端只在回退开关打开时使用。
-    const nativeAgentRuntime = require('./agent-runtime-mode').usesNativeAgentRuntime(kind) || (isClaude && usesCardDriver);
+    const structuredClaude = isClaude && channelPlan.runtime === 'structured';
+    const nativeAgentRuntime = channelPlan.primary ? structuredClaude
+      : require('./agent-runtime-mode').usesNativeAgentRuntime(kind) || (isClaude && usesCardDriver);
     const isNativeCodex = isCodex && nativeAgentRuntime;
     const isPtyAgent = isProviderCli || (isCodeAgent && !isCodeAgentServe) || isDeepSeekClaude || ((isClaude || isCodex) && !nativeAgentRuntime) || (isDeepSeek && !isDeepSeekLegacy);
     const webRoute = isCodex && !getLaunchValues().COMPANY_CLI && require('./chatgpt-web-models').chatgptWebRoute(opts.model);
@@ -2108,7 +2152,7 @@ class SessionManager extends EventEmitter {
       if(!nativeConfig.COMPANY_CLI && !webRoute && nativeConfig.CODEX_BACKEND==='api' && !nativeConfig.CODEX_API_KEY) throw new Error('Codex API 账号未配置密钥，未切换到订阅账号');
       if(!nativeConfig.COMPANY_CLI && !webRoute && opts.codexProfile && resolveCodexSubscriptionProfile(nativeConfig,opts.codexProfile).id!==opts.codexProfile) throw new Error('Codex 账号配置不存在，未切换到默认账号');
     }
-    if ((isCodex || isClaude || isCodeAgent || isDeepSeekLegacy || isDeepSeekClaude) && this.sessions.has(id)) throw new Error('该 Hub 会话仍然存在，请返回原会话；不能重复接管');
+    if ((isCodex || isClaude || isCodeAgent || isDeepSeekLegacy || isDeepSeekClaude) && this.sessions.has(id) && !this.sessions.get(id).channelDetached) throw new Error('该 Hub 会话仍然存在，请返回原会话；不能重复接管');
     if (isCodex && opts.codexSid && opts.useResume) {
       for (const live of this.sessions.values()) {
         if (live.info?.codexSid === opts.codexSid && live.info.status !== 'dormant') {
@@ -2432,7 +2476,7 @@ class SessionManager extends EventEmitter {
       // （2026-10-28：新装用户的第一个会话在准备独立运行目录时就报「Claude 登录或配置文件无法读取」，建不出来）。专用账号、自动换号照旧。
       const defaultNeverLoggedIn = profileTools.firstLoginExempt(opts, getConfig());
       const managedAccount = !defaultNeverLoggedIn && (opts.claudeAutoSwitch === true || opts.claudeAccountSwitchable === true || !!opts.claudeRuntimeHome);
-      if (managedAccount && require('./agent-runtime-mode').agentRuntimeMode() !== 'pty') {
+      if (managedAccount && !channelPlan.primary && require('./agent-runtime-mode').agentRuntimeMode() !== 'pty') {
         throw new Error('Claude 自动换号会话需要原生 PTY 模式，未切换后端');
       }
       claudeProfile = profileTools.profileForSession(managedAccount && opts.claudeRuntimeHome
@@ -2468,7 +2512,7 @@ class SessionManager extends EventEmitter {
       sessionEnv.CLAUDE_HUB_CLAUDE_SCOPE = require('./claude-subscription-profiles').usageScope(getConfig(),claudeProfile.id);
       require('./claude-subscription-profiles').applyNetworkEnv(sessionEnv,getConfig());
       let claudeNetworkEnv = require('./claude-account-network').environment(claudeProfile);
-      if (claudeNetworkEnv && require('./agent-runtime-mode').agentRuntimeMode() !== 'pty') {
+      if (claudeNetworkEnv && !channelPlan.primary && require('./agent-runtime-mode').agentRuntimeMode() !== 'pty') {
         throw new Error('绑定专用出口的 Claude 账号需要原生 PTY 模式，已停止启动');
       }
       if (claudeNetworkEnv) {
@@ -2893,7 +2937,8 @@ class SessionManager extends EventEmitter {
           }} : {}),
         hubDataDir:getHubDataDir(),hubPid:process.pid,hubVersion:require('../package.json').version,
         lazyStart:opts.lazyStart === true, resumeId:opts.useResume ? opts.codexSid : null, forkId:opts.codexForkSid})
-      : isNativeClaude ? createNativeClaudeDriver(id, kind, opts, spawnCwd, sessionEnv, isDeepSeekLegacy)
+      : isNativeClaude ? createNativeClaudeDriver(id, kind, structuredClaude ? { ...opts, channelStructured: true,
+        ...(opts.channelRuntime === 'structured' ? { nativeRuntime: this._channelRestoredRuntime(id, opts.nativeRuntime) } : {}) } : opts, spawnCwd, sessionEnv, isDeepSeekLegacy)
       : require('./pty-host').spawnPty(pty, windowsPowerShellPath(), shellArgs, {
       name: 'xterm-256color',
       cols: 120,
@@ -2910,6 +2955,10 @@ class SessionManager extends EventEmitter {
       conptyInheritCursor: (isCodexRuntime || isKimi || isCodeAgent) ? false : !opts.noInheritCursor,
     });
     } catch (error) { codexEditorInput?.dispose(); antigravityForkCleanup?.(); throw error; }
+    if (structuredClaude && opts.channelRuntime === 'structured' && opts.autonomous !== true
+        && ptyProcess?.options?.permissionMode && ptyProcess.options.permissionMode !== opts.permissionMode) {
+      opts = { ...opts, permissionMode: ptyProcess.options.permissionMode };
+    }
     if (!isAcp && !isNativeCodex && !isNativeClaude) require('./pty-process-owner').recordPtySpawn(ptyProcess, owner => {
       // Synchronous spawn can precede sessions.set; deferred ConPTY connection
       // can follow it. Bind only this PTY generation once the PID is known.
@@ -3006,6 +3055,8 @@ class SessionManager extends EventEmitter {
       ...(opts.fixedModel || currentModel?.id ? { fixedModel: opts.fixedModel || currentModel.id, modelPinSource: opts.modelPinSource || 'created' } : {}),
       kind,
       freshLaunch,
+      ...(channelPlan.primary ? { channelPrimary: channelPlan.primary, channel: channelPlan.runtime, channelReason: channelPlan.reason || null,
+        ...(channelPlan.fence ? { channelFence: channelPlan.fence } : {}) } : {}),
       ...(isNativeClaude ? { runtimeBackend: 'claude-stream-json', nativeRuntime: ptyProcess.runtime,
         ccSessionId: ptyProcess.sessionId,
         nativeConfig: require('./claude-native-launch').claudeNativeResumeConfig({ ...opts,
@@ -3115,6 +3166,9 @@ class SessionManager extends EventEmitter {
       // 启动中心选的权限模式（core/permission-modes.js）：落盘后恢复、重启、分支、原地重拉都沿用，不悄悄变回完全放开。
       ...(opts.autonomous !== true && require('./permission-modes').normalize(kind, opts.permissionMode)
         ? { permissionMode: opts.permissionMode } : {}),
+      // 结构化 Claude：终端里选的、启动中心不开放的档（auto / dontAsk / manual）也落盘，下次恢复照用。
+      ...(opts.autonomous !== true && String(kind).replace(/-resume$/, '') === 'claude' && claudeSessionPermission(opts)
+        ? { permissionMode: opts.permissionMode } : {}),
       // 「只允许改工作目录内的文件」（core/workspace-guard.js）：落盘后恢复、重启、原地重拉都沿用。
       ...(opts.workspaceGuard === true && require('./workspace-guard').supports(kind) ? { workspaceGuard: true } : {}),
       // 记录经过 runtime 白名单归一化的 effort，让 resume / fork / relaunch
@@ -3190,6 +3244,12 @@ class SessionManager extends EventEmitter {
       // The terminal ring remains available as an explicit degraded fallback.
       console.warn('[terminal-snapshot] init failed, using terminal ring fallback:', error && error.message);
     }
+    // 只对结构化会话；开关全关时不多一个监听。
+    if (channelPlan.primary === 'structured' && !isNativeClaude && ptyProcess && typeof ptyProcess.onData === 'function') {
+      try { require('./channel/screen').trackPty(ptyProcess, { cols: 120, rows: 30 }); } catch (error) { console.warn('[channel] trackPty failed:', id, error.message); }
+      if (claudePtyLaunch?.sessionId) ptyProcess.channelLaunchSessionId = claudePtyLaunch.sessionId;
+    }
+    const replacedForChannel = this.sessions.get(id)?.channelDetached ? this.sessions.get(id) : null;
     this.sessions.set(id, {
       info,
       ...(isCodeAgentServe ? { serveLaunchOpts } : {}),
@@ -3213,7 +3273,7 @@ class SessionManager extends EventEmitter {
       // Claude 群聊的 research / 通信 MCP 在 CLI 原地 relaunch 时也要继续存在。
       claudeMcpConfigFile: typeof opts.mcpConfigFile === 'string' ? opts.mcpConfigFile : null,
       pendingTimers,
-      ringBuffer: '',
+      ringBuffer: replacedForChannel ? (replacedForChannel.ringBuffer || '') : '',
       terminalSnapshot,
       // Codex's inline TUI uses partial-region scrolls that xterm.js drops
       // instead of committing to scrollback. Transform once at the shared PTY
@@ -3270,7 +3330,9 @@ class SessionManager extends EventEmitter {
       onError: error => console.warn('[pty-output] terminal adapter failed:', error.message),
     });
 
+    const channelDaFallback = channelPlan.primary === 'structured' && !isNativeClaude && !isNativeCodex && !isAcp;
     ptyProcess.onData((data) => {
+      if (channelDaFallback) { try { require('./channel/da-fallback').onPtyOutput(ptyProcess, data); } catch (error) { console.warn('[channel] da-fallback failed:', id, error.message); } }
       const entry = this.sessions.get(id);
       if (isNativeClaude || isNativeCodex) {
         // Display only, the same backstage contract Codex native sessions get.
@@ -3795,6 +3857,7 @@ class SessionManager extends EventEmitter {
       }
     }
 
+    if (channelPlan.primary === 'structured') this._registerChannel(id, kind, info, ptyProcess, channelPlan, { opts, cwd: spawnCwd, env: sessionEnv });
     // 会话进程已经拉起，补记进程号这一步遇到登记库忙不能推翻整次创建（否则外层的忙时重试会再建一个）：
     // 记一行日志，打开预约本身已在创建开头登记成功。
     try { this._refreshOpenIdentity(id); }
@@ -3816,6 +3879,8 @@ class SessionManager extends EventEmitter {
       }
       return false;
     }
+    if (entry.channelSwitch && !entry.closeRequestedAt) { this._detachForChannel(sessionId, entry, exitInfo); return false; }
+    if (entry.attachedPty) this._endAttachedPty(sessionId, entry); // 主进程已退，挂接终端失去服务端
     entry.confirmedExit = exitInfo || {};
     if (this.openLeases?.has(sessionId) && !entry.openReleaseReady) {
       return require('./session-store').flushSessionForRelease(sessionId, entry.info).catch((error) => {
@@ -3846,6 +3911,7 @@ class SessionManager extends EventEmitter {
     if (entry.terminalSnapshot) entry.terminalSnapshot.dispose();
     this._releaseOpenSession(sessionId);
     this.sessions.delete(sessionId);
+    this._channelForget(sessionId, entry);
     // App shutdown is process cleanup, not a user request to delete or suspend
     // a logical session. Preserve meeting membership and persisted cards; the
     // final shutdown flush writes the same logical state that existed before
@@ -4057,6 +4123,7 @@ try {
       if (session.terminalSnapshot) session.terminalSnapshot.dispose();
       this._releaseOpenSession(sessionId, session.info);
       this.sessions.delete(sessionId);
+      this._channelForget(sessionId, session);
       this.onSessionClosed(sessionId, null, { noPty: true, requested: true });
       return;
     }
@@ -4319,6 +4386,7 @@ try {
         };
         if (session.terminalSnapshot) session.terminalSnapshot.dispose();
         this.sessions.delete(sessionId);
+        this._channelForget(sessionId, session);
         this.onSessionSuspended(sessionId, session.info.meetingId || null, dormantInfo, { noPty: true });
       } else {
         this._terminateWithTreeSweep(sessionId, session, { mode: 'suspend', arranged: !!options.treeSweepArranged });
@@ -4569,6 +4637,28 @@ try {
   writeToSession(sessionId, data) {
     if (this._ecoWake) { try { this._ecoWake(sessionId); } catch { /* 唤醒失败不影响输入 */ } }
     const s = this.sessions.get(sessionId);
+    if (s?.info?.channelPrimary === 'structured' && !this._channelController?.has(sessionId)) {
+      this.emit('channel-input-dropped', { sessionId, reason: s.channelRegisterError?.message || '结构化通道还没就绪' });
+      return false;
+    }
+    if (this._channelController?.has(sessionId)) {
+      // 主进程已代答过的 DA1 / 光标位置查询，renderer 迟到的同类应答剔掉（core/channel/da-fallback.js）。
+      if (s?.pty?.hubDa) {
+        const f = require('./channel/da-fallback').filterReply(s.pty, data);
+        data = f.data;
+        if (!data) return true;
+      }
+      // 原始按键也校验写权；交接进行中直接丢弃并提示（不当成 prompt 排队）。
+      const gate = this._channelController.inputGate(sessionId, s?.attachedPty ? 'pty' : null);
+      if (!gate.ok) {
+        console.warn(`[channel] input dropped ${String(sessionId).slice(0, 8)}: ${gate.reason} (${String(data).length} chars)`);
+        this.emit('channel-input-dropped', { sessionId, reason: gate.reason });
+        return false;
+      }
+      if (s?.channelDetached) return false;
+      // 挂接的终端（热挂接）期间按键写给它，不写结构化进程。
+      if (s?.attachedPty) { s.lastInputAt = Date.now(); s.attachedPty.write(data); return; }
+    }
     if (s?.info.runtimeBackend === 'claude-stream-json') {
       if (data === '\u0003') {
         s.pty.interrupt().catch(error => s.pty.emit('action-error', error.message));
@@ -4705,7 +4795,7 @@ try {
 
   getSession(sessionId) {
     const s = this.sessions.get(sessionId);
-    if (s) return { ...s.info };
+    if (s) return require('./session-channel-wiring').channelMetaView({ ...s.info });
     // CodeAgent-Lite 正在原地改建为终端会话：旧对象已退出、新会话还没建好的空窗里，对外仍是同一个会话。
     const transit = this._serveFallbackTransit?.get(sessionId);
     return transit ? { ...transit.info } : undefined;
@@ -5000,6 +5090,18 @@ try {
   }
 
   relaunchCli(sessionId, options = {}) {
+    if (!this._channelController?.has(sessionId)) return this._relaunchCliInner(sessionId, options);
+    const begun = this.beginChannelRestart(sessionId, 'relaunch');
+    if (!begun.ok) return false;
+    let result;
+    try { result = this._relaunchCliInner(sessionId, options); }
+    catch (error) { this.endChannelRestart(sessionId, begun.token); throw error; }
+    if (result && typeof result.then === 'function') return Promise.resolve(result).finally(() => this.endChannelRestart(sessionId, begun.token));
+    this.endChannelRestart(sessionId, begun.token);
+    return result;
+  }
+
+  _relaunchCliInner(sessionId, options = {}) {
     const s = this.sessions.get(sessionId);
     const apiLaunch = s?.info?.cliApiProfileId ? require('./cli-api-profiles').prepareLaunch(s.info.kind, s.info, {
       raw: {}, dataDir: getHubDataDir(), values: getConfigValues(),
@@ -5291,6 +5393,7 @@ try {
 
   // Returns the public shape used by renderer IPC and 'session-updated' events.
   _toPublic(info) {
+    info = require('./session-channel-wiring').channelMetaView(info);
     return {
       ...require('./session-model-pin').modelPinFields(info),
       // 千问 / GLM 走终端时没有 runtimeBackend，卡片提示（如 Token Plan 改道说明）也要随更新送到界面。
@@ -5409,6 +5512,9 @@ try {
       ...(info.researchSessionId ? { researchSessionId: info.researchSessionId } : {}),
       ...(info.hiddenFromSidebar ? { hiddenFromSidebar: true } : {}),
       completionNotificationEnabled: info.completionNotificationEnabled === true,
+      ...(info.channelPrimary === 'structured' ? { channelPrimary: 'structured', channel: info.channel || 'structured', channelFence: info.channelFence || null,
+        channelManual: info.channelManual === true, channelEpoch: Number.isSafeInteger(info.channelEpoch) ? info.channelEpoch : 0,
+        channelReason: info.channelReason || null, channelState: this._channelController?.getState?.(info.id) || null } : {}),
     };
   }
 
@@ -5740,6 +5846,8 @@ async function readTranscriptTail(kind, sourcePath, n = 10, opts = {}) {
     return null;
   }
 }
+
+require('./session-channel-wiring').install(SessionManager);
 
 module.exports = {
   SessionManager,

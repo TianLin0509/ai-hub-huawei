@@ -119,14 +119,22 @@ function createTurnCardRenderer(options = {}) {
       if(!turn.clientSubmissionId&&assistantContext?.clientSubmissionId)turn={...turn,clientSubmissionId:assistantContext.clientSubmissionId};
       const feedback = require('../core/native-feedback');
       const receiptAuthoritative = feedback.hasNativeReceipt(turn);
+      // 结构化会话：主进程已对这条消息结算（renderer 记在 session.channelDelivered）时按结算画；CodeAgent / DSH 只有这一种回执。
+      const structuredSettled = session?.channelPrimary === 'structured' && turn.clientSubmissionId
+        ? session.channelDelivered?.[turn.clientSubmissionId] || null : null;
       // 手机 App 直接发来的话：按 Hub 记下的原文与时间认领，卡片头上标「手机」。
       const phoneOrigin = require('../core/phone-prompt-origin').matchesPhonePrompt({ ...turn, assistantContext },
         require('../core/phone-prompt-origin').promptsFor(sessionId));
       return { ...turn, simpleChat: true, stopped: require('./card-edit-resend').isStoppedUserTurn(turn, win.localStorage, sessionId),
         attachmentCwd: session?.cwd || opts.cwd || turn.attachmentCwd,
         assistantContext, ...(phoneOrigin ? { phoneOrigin: true } : {}), ...(assistantMarks ? { assistantSourceMarks: true } : {}),
-        receiptAuthoritative, promptReceipt: feedback.promptReceipt(session, turn.clientSubmissionId,
-          {authoritative: receiptAuthoritative, deliveryStatus: turn.deliveryStatus}) };
+        receiptAuthoritative, promptReceipt: structuredSettled
+          ? feedback.promptReceipt(session, turn.clientSubmissionId, { authoritative: receiptAuthoritative, deliveryStatus: turn.deliveryStatus,
+            local: { status: structuredSettled } }) || feedback.settledReceipt(structuredSettled)
+          : feedback.promptReceipt(session, turn.clientSubmissionId,
+          {authoritative: receiptAuthoritative, deliveryStatus: turn.deliveryStatus}),
+        // 结构化会话：回执是时间旁的小标（正常 ✓，悬停看原回执）；其他会话照旧整行显示在气泡下面。
+        ...(session?.channelPrimary === 'structured' ? { receiptCompact: true } : {}) };
     }
     if (!turn || turn.role !== 'assistant') return turn;
     if (assistantMarks) turn = stripAssistantReceipts(turn);
@@ -147,8 +155,11 @@ function createTurnCardRenderer(options = {}) {
     const shownKind = assistantKindFor(session, presentationTurn);
     // Claude 格式记录被改写成 deepseek 头像的回合，实际是 Claude Code 在答（旧 DeepSeek 会话），标识按它来（复审补点）
     const agentKind = presentationTurn.kind === 'claude' && shownKind !== presentationTurn.kind ? 'deepseek-legacy' : undefined;
+    // 结构化会话的卡片实况（进行中的实况条 / Claude 卡内批准 / 改动文件 / 结束后的用量行），见 renderer/turn-live-status.js。
+    const liveCard = session?.channelPrimary === 'structured' ? require('./turn-live-status').liveCardModel(presentationTurn, session) : null;
     return { ...presentationTurn, kind: shownKind, ...(agentKind ? { agentKind } : {}), simpleChat: true, presentation,
-      assistantIdentity: session?.purpose === 'hub-assistant', ...(assistantMarks ? { assistantSourceMarks: true } : {}) };
+      assistantIdentity: session?.purpose === 'hub-assistant', ...(assistantMarks ? { assistantSourceMarks: true } : {}),
+      ...(liveCard ? { liveCard } : {}) };
   }
 
   // 2026-10-12：DeepSeek 跑在 Claude Code 上时记录是 Claude 格式，解析出的回答身份是 claude；
@@ -711,7 +722,9 @@ function renderTurnCardContent(turn, context = {}) {
   const bodyHtml = `<div class="turn-body${isProgress && !emptyNative ? ' conversation-progress-row' : ''}${turn.text || emptyNative ? '' : ' turn-body-empty'}">${foldedBody}</div>
       ${attachments}
       ${assistantContext}
-      ${isUser && turn.promptReceipt ? `<div class="turn-prompt-receipt" role="status">${escapeHtml(turn.promptReceipt)}</div>` : ''}`;
+      ${isUser && turn.promptReceipt && !turn.receiptCompact ? `<div class="turn-prompt-receipt" role="status">${escapeHtml(turn.promptReceipt)}</div>` : ''}`;
+  const receiptBadge = isUser && turn.promptReceipt && turn.receiptCompact ? require('../core/native-feedback').receiptBadge(turn.promptReceipt) : null;
+  const receiptHtml = receiptBadge ? `<span class="turn-prompt-receipt is-compact" role="status" data-tone="${escapeHtml(receiptBadge.tone)}" title="${escapeHtml(receiptBadge.title)}" aria-label="${escapeHtml(receiptBadge.title)}">${escapeHtml(receiptBadge.mark)}</span>` : '';
   const primaryHtml = !isUser && !isProgress && turn.phase !== 'activity'
     ? `<div class="turn-primary${glanceHtml ? ' has-glance' : ''}"><div class="turn-primary-copy">${bodyHtml}</div>${glanceHtml}</div>`
     : bodyHtml;
@@ -735,6 +748,15 @@ function renderTurnCardContent(turn, context = {}) {
       </details>`;
   }
 
+  // 结构化会话的卡片实况：非结构化会话 turn.liveCard 不存在，下面几段都是空串，卡片逐字节不变。
+  const live = isUser ? null : turn.liveCard || null;
+  const liveView = live ? require('./turn-live-status') : null;
+  const stripHtml = live ? liveView.renderLiveStrip(live, escapeHtml,
+      (turn.toolCalls || []).length ? `<div class="tc-cluster-list" data-turn="${escapeHtml(turn.id || '')}">${turn.toolCalls.map(_renderToolRow).join('')}</div>` : '') : '';
+  const permHtml = live ? liveView.renderPermBoxes(live, escapeHtml, { renderMarkdown: renderMarkdownPreservingLocalPaths }) : '';
+  const filesHtml = live ? liveView.renderFileChips(live, escapeHtml) : '';
+  const footHtml = live ? liveView.renderFootMeta(live, escapeHtml) : '';
+  const doneChip = live ? liveView.renderDoneChip(live, escapeHtml) : '';
   const progressMessages = turn.chatProcessMessages || [];
   const progressHtml = isSimple && progressMessages.length
     ? sourceTags(require('./conversation-message-view').renderMessageSequence(progressMessages,
@@ -753,7 +775,7 @@ function renderTurnCardContent(turn, context = {}) {
         ${!isUser && turn.phase ? `<span class="conversation-phase">${turn.phase === 'final_answer' ? '结果' : turn.phase === 'commentary' ? '进展' : turn.phase === 'activity' ? '活动记录' : '消息'}</span>` : ''}
         ${!isUser && !isSimple ? require('./conversation-header-activity').renderHeaderActivity('', '', true) : ''}
         ${turn.inherited ? '<span class="turn-branch-chip" title="分支前的对话，继承自父会话">分支前</span>' : ''}${nativeChip}${isUser && turn.steer ? '<span class="turn-branch-chip turn-steer-chip" title="这条消息是在执行中插话，DSH 在当前步骤结束后收到">插话</span>' : ''}${isUser && turn.phoneOrigin ? '<span class="turn-branch-chip turn-phone-chip" title="这句话是从手机 App 发给会话的">手机</span>' : ''}
-        <span class="turn-meta">${escapeHtml(ts)}</span>
+        <span class="turn-meta">${escapeHtml(ts)}</span>${doneChip}${receiptHtml}
         ${isUser ? `<button class="ta-btn turn-compose-btn" data-action="prompt-composition" title="查看这条消息发出去的组成：系统提示、规则、记忆和你输入的正文">发送内容${turn.hubAttached?.length ? `<span class="turn-compose-count"> +${turn.hubAttached.length}</span>` : ''}</button>` : ''}
         ${!isUser ? renderTurnSpeed(turn) : ''}
         ${isSimple && isUser ? _renderMetaPills(turn, true) : ''}
@@ -762,7 +784,7 @@ function renderTurnCardContent(turn, context = {}) {
           ${isProgress && !isSimple ? '<button class="conversation-response-copy" data-action="conversation-response-copy" title="复制本轮当前已收到的完整回复">复制本轮</button>' : renderCardActions(turn, context)}
         </div>
       </div>
-      ${isSimple ? `${progressHtml ? `<div class="chat-progress-timeline" aria-label="本轮进展">${progressHtml}</div>` : ''}<div class="chat-message-bubble">${primaryHtml}${deliveryHtml}</div>` : `${thinkingHtml}${primaryHtml}${deliveryHtml}${toolHtml}${_renderMetaPills(turn)}`}${stoppedEditAction(turn)}
+      ${isSimple ? `${stripHtml}${progressHtml ? `<div class="chat-progress-timeline" aria-label="本轮进展">${progressHtml}</div>` : ''}${permHtml}${filesHtml}<div class="chat-message-bubble${live?.streaming ? ' is-streaming' : ''}">${primaryHtml}${deliveryHtml}</div>${footHtml}` : `${thinkingHtml}${primaryHtml}${deliveryHtml}${toolHtml}${_renderMetaPills(turn)}`}${stoppedEditAction(turn)}
     </div>
   </div>`;
   // 2026-06-28 maintainer · 深空灰气泡皮肤：气泡背景挂在 .turn-body 上，故把工具簇与 meta-pills
@@ -1231,6 +1253,9 @@ function turnRenderSignature(turn) {
     promptReceipt: turn.promptReceipt || '',
     phoneOrigin: turn.phoneOrigin === true,
     chatProcessMessages: turn.chatProcessMessages || null,
+    // 结构化会话才有（其他会话两项都为空，签名与原来一致）。
+    ...(turn.liveCard ? { liveCard: require('./turn-live-status').liveCardSignature(turn.liveCard) } : {}),
+    ...(turn.receiptCompact ? { receiptCompact: true } : {}),
   });
   let hash = 2166136261;
   for (let i = 0; i < raw.length; i++) {
@@ -1305,7 +1330,7 @@ function mountSessionTurnCard(sessionId, turn, opts = {}) {
       // 负载不参与正文签名；相同回答也要更新这个独立节点。
       scheduleModelLoads();
       refreshCardActions();
-      publishTurnPresentation(sessionId, turnForRender2);
+      publishTurnPresentation(sessionId, turnForRender2); afterLiveCardMount(sessionId, turnForRender2);
       if (typeof updateStreamingIndicator === 'function') updateStreamingIndicator(sessionId);
       return existing;
     }
@@ -1325,7 +1350,7 @@ function mountSessionTurnCard(sessionId, turn, opts = {}) {
     refreshCardActions();
     _turnRenderSigs.set(turn.id, nextSig);
     scheduleModelLoads();
-    publishTurnPresentation(sessionId, turnForRender2);
+    publishTurnPresentation(sessionId, turnForRender2); afterLiveCardMount(sessionId, turnForRender2);
     if (patchedCard.classList?.contains?.('bridge-msg')) bridgeThreads.schedule(container);
     return patchedCard;
   }
@@ -1382,7 +1407,7 @@ function mountSessionTurnCard(sessionId, turn, opts = {}) {
   refreshCardActions();
   _turnRenderSigs.set(turn.id, turnRenderSignature(turnForRender));
   scheduleModelLoads();
-  publishTurnPresentation(sessionId, turnForRender);
+  publishTurnPresentation(sessionId, turnForRender); afterLiveCardMount(sessionId, turnForRender);
 
   // 9. autoScroll — 2026-05-06 maintainer scroll-respect-user:仅当用户原本在底部时才滚
   //   (向上翻历史时不打断,避免被新 turn 拍回底部)
@@ -1489,6 +1514,68 @@ listen('click', (e) => {
 
 
 
+  // === 结构化会话卡片实况：Claude 卡内批准、实况计时 ===
+  // 批准按钮读点击当下会话里的同一条请求再回应，走和输入框旁面板相同的 claude-native:respond。
+  const livePermIpc = options.ipcRenderer || bridgeIpc;
+  listen('click', (e) => {
+    const button = e.target.closest?.('.turn-perm [data-action^="perm-"]');
+    if (!button) return;
+    e.preventDefault(); e.stopPropagation();
+    const box = button.closest('.turn-perm');
+    const card = box.closest('.turn-card');
+    const session = getSessionContext(card?.dataset.sessionId);
+    const error = box.querySelector('.turn-perm-error');
+    const action = button.dataset.action.replace(/^perm-/, '');
+    box.querySelectorAll('button').forEach(b => { b.disabled = true; });
+    box.dataset.pending = action;
+    if (error) error.textContent = '';
+    const note = box.querySelector('.turn-perm-note')?.value || '';
+    require('./turn-live-status').respondClaudePermission(livePermIpc, session, box.dataset.requestId, action, action === 'deny' ? note : '')
+      .catch(failure => {
+        delete box.dataset.pending;
+        box.querySelectorAll('button').forEach(b => { b.disabled = false; });
+        if (error) error.textContent = failure.message;
+      });
+  });
+  // 卡内拒绝理由里回车 = 带着理由拒绝；批准只能点按钮。
+  listen('keydown', (e) => {
+    const field = e.target.closest?.('.turn-perm input.turn-perm-note');
+    if (!field || e.key !== 'Enter' || e.isComposing || e.shiftKey) return;
+    e.preventDefault(); e.stopPropagation();
+    field.closest('.turn-perm')?.querySelector('[data-action="perm-deny"]:not(:disabled)')?.click();
+  });
+  // 拒绝理由 / 计划修改意见：边打边记，卡片重画批准框后原样填回。
+  listen('input', (e) => {
+    const field = e.target.closest?.('.turn-perm .turn-perm-note');
+    if (!field) return;
+    require('./turn-live-status').setPermNote(field.closest('.turn-perm').dataset.requestId, field.value);
+  });
+  // 实况条的计时每秒原地走，不为它重画整张卡。
+  let liveTicker = null;
+  function ensureLiveTicker() {
+    if (liveTicker || typeof win.setInterval !== 'function') return;
+    liveTicker = win.setInterval(() => {
+      const timers = root.querySelectorAll ? root.querySelectorAll('.turn-live-timer[data-live-since]') : [];
+      if (!timers.length) { win.clearInterval(liveTicker); liveTicker = null; return; }
+      const now = Date.now();
+      for (const timer of timers) {
+        const text = require('./turn-live-status').fmtElapsed(now - Number(timer.dataset.liveSince));
+        if (timer.textContent !== text) timer.textContent = text;
+      }
+    }, 1000);
+  }
+  // 卡片里的批准框出现 / 消失后通知输入框旁的 Claude 原生面板：同一条请求只留一处（卡片里有就不在面板重复）。
+  const livePermSigs = new Map();
+  function afterLiveCardMount(sessionId, turn) {
+    const live = turn?.liveCard;
+    if (!live) return;
+    if (live.live) ensureLiveTicker();
+    const sig = (live.requests || []).map(r => r.id).join(',');
+    if ((livePermSigs.get(sessionId) || '') === sig) return;
+    livePermSigs.set(sessionId, sig);
+    try { options.onCardPermChanged?.(sessionId, (live.requests || []).map(r => String(r.id))); } catch {}
+  }
+
   function setCodeFoldThreshold(value) {
     if (typeof value === 'number' && !Number.isNaN(value)) _codeFoldThreshold = value;
   }
@@ -1522,6 +1609,8 @@ listen('click', (e) => {
     renderToolCluster,
     confirmCardResend,
     renderTurnCard,
+    // 单测用：按会话把回合投影成卡片要画的样子（tests/unit-turn-card-structured-snapshot.test.js 钉住非结构化会话逐字节不变）。
+    prepareTurnForRender,
     refreshCardActions,
     rerenderTurn,
     postProcessCardCodeBlocks,

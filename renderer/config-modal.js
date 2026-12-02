@@ -465,6 +465,7 @@ function createConfigModalController({
       setOperationsForm(cfg);
       setWorkspaceRootForm(cfg);
       if (configEl('cfg-team-auto-approve')) configEl('cfg-team-auto-approve').checked = cfg.teamAutoApproveLeads !== false;
+      require('./config-structured-primary').paintStructuredPrimaryForm(document, cfg);
       updateClaudeBackendControls();
       updateConfigSummaries();
       configEl('config-save').disabled=false;
@@ -627,6 +628,7 @@ function createConfigModalController({
         feishuTarget: notificationForm.feishuTarget,
         ...operationsForm,
         ...(configEl('cfg-team-auto-approve') ? { teamAutoApproveLeads: !!configEl('cfg-team-auto-approve').checked } : {}),
+        ...(() => { const picked = require('./config-structured-primary').readStructuredPrimaryForm(document); return picked ? { structuredPrimaryByKind: picked } : {}; })(),
       };
       if (newConfig.feishuTarget && !/^(?:oc|ou)_[A-Za-z0-9_-]{6,256}$/.test(newConfig.feishuTarget)) {
         document.defaultView?.__hubSettingsTabs?.reveal(configEl('cfg-feishu-target'));

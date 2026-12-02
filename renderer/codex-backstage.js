@@ -27,7 +27,11 @@ function createCodexBackstage({ document:doc, ipcRenderer, sessionId, getSession
   size.value='14';
   const exportButton = button('导出原始记录',()=>exportOriginal(),'cb-export');
   const compatibility = make('span','cb-compat');compatibility.hidden=true;
-  toolbar.append(heading,tabs,appearance,size,compatibility,exportButton);
+  // 真实终端开着（pty / pty-attached）时切到终端画面，顶部一行写状态；收起后回到原来的记录视图。
+  const channelLabel = make('span','cb-channel-label');channelLabel.hidden=true;channelLabel.setAttribute('role','status');
+  let channelSession=false,channelForcedLegacy=false,channelPriorMode='readable';
+  const channelMessage=text=>String(text||'后台记录读取失败').replace(/[；;]\s*可切换[“"]?原终端[”"]?.*$/,'')+'；可以在「后台」旁的「⋯」里选「打开真实终端」看真实终端。';
+  toolbar.append(heading,channelLabel,tabs,appearance,size,compatibility,exportButton);
   const area = make('div','cb-area');
   const viewport = make('div','cb-viewport'); viewport.tabIndex=0;viewport.setAttribute('aria-label','后台记录，可上下滚动');
   const older = button('加载较早记录',()=>loadOlder(),'cb-older'); older.hidden=true;
@@ -139,7 +143,7 @@ function createCodexBackstage({ document:doc, ipcRenderer, sessionId, getSession
     try{
       const page=await request(mode==='raw'?{mode:'raw',...(rawLast&&!reset?{after:rawLast}:{})}:{...(revision!=null&&!reset?{since:revision}:{}),limit:40});
       if(dead||requestedEpoch!==modeEpoch||!visible||doc.hidden){dirty=true;pendingReset ||= reset;return;}
-      if(page.unsupported){unsupported=true;exportButton.disabled=true;compatibility.hidden=false;compatibility.textContent='后台待升级';compatibility.title=page.message;error(page.message);changeView('legacy');return;}
+      if(page.unsupported){unsupported=true;exportButton.disabled=true;compatibility.hidden=false;compatibility.textContent='后台待升级';compatibility.title=page.message;error(channelSession?channelMessage(page.message):page.message);if(!channelSession)changeView('legacy');return;}
       if(unsupported){unsupported=false;exportButton.disabled=exporting;compatibility.hidden=true;toolbar.title='';}
       if(page.compatibility){compatibility.hidden=false;compatibility.textContent='历史兼容视图';compatibility.title=page.capture;}
       else compatibility.hidden=true;
@@ -147,7 +151,7 @@ function createCodexBackstage({ document:doc, ipcRenderer, sessionId, getSession
       // Only catch up a bounded page when an event or user action found more
       // changes. There is no interval polling when the source is idle.
       if(page.more&&incremental&&!needsLatest)dirty=true;
-    }catch(err){if(!dead)error(err.message+'；可切换“原终端”查看兼容输出。');}
+    }catch(err){if(!dead)error(channelSession?channelMessage(err.message):err.message+'；可切换“原终端”查看兼容输出。');}
     finally{busy=false;if(dirty)schedule();}
   }
   function schedule(){dirty=true;if(dead||timer||!visible||!root.isConnected||mode==='legacy'||doc.hidden)return;timer=setTimeout(()=>{timer=null;void refresh();},80);}
@@ -193,6 +197,18 @@ function createCodexBackstage({ document:doc, ipcRenderer, sessionId, getSession
     setVisible(value,{force=false}={}){visible=!!value;root.hidden=!visible;updateStatus();if(!visible){clearTimeout(timer);timer=null;return;}viewport.scrollTop=scrollTop;if(force)followLatest();if(dirty||revision==null)schedule();},
     notify(event){if(event?.error)error(event.error);schedule();updateStatus();},
     updateStatus,
+    setChannel(ch={}){
+      const pty=ch.channel==='pty'||ch.channel==='pty-attached';
+      channelSession=!!ch.channel;
+      root.dataset.channel=ch.channel?(pty?'pty':'structured'):'';
+      legacy.hidden=channelSession;
+      channelLabel.hidden=!pty;
+      const label=pty?String(ch.text||'真实终端已打开'):'';
+      if(pty&&channelLabel.textContent!==label)channelLabel.textContent=label;
+      if(pty&&mode!=='legacy'){channelPriorMode=mode;channelForcedLegacy=true;changeView('legacy');}
+      else if(!pty&&channelForcedLegacy&&ch.channel==='structured'&&!ch.busy){channelForcedLegacy=false;changeView(channelPriorMode);}
+      else if(channelSession&&!pty&&mode==='legacy'&&!channelForcedLegacy)changeView('readable');
+    },
     stats(){return{readCount,paintCount,entries:nodes.size,mode,visible,followBottom,revision};},
     dispose(){dead=true;visible=false;clearTimeout(timer);clearTimeout(statusTimer);cancelAnimationFrame(resizeFrame);ro.disconnect();doc.removeEventListener('visibilitychange',visibility);detailDialog?.close();root.remove();host?.classList.remove('codex-backstage-enabled','codex-backstage-legacy','cb-native-engaged');},
   };

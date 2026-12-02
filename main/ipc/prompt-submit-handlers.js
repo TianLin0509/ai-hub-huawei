@@ -59,6 +59,25 @@ function registerPromptSubmitIpc(ipcMain, deps) {
     logger = console,
   } = deps;
 
+  //   prepareNative：发送前的原生恢复（断线重连 + 核对）交给控制器串行做，不和交接 / 兜底并发；
+  //   handleGated：claude-native:* 的审批、配置、重连都校验写权，交接进行中或写权在终端时拒绝，不碰旧句柄。
+  const channelManaged = sessionId => !!sessionManager.isChannelManaged?.(sessionId);
+  const prepareNative = (sessionId, native) => {
+    const prepare = () => native.prepareForNewPrompt?.();
+    const controller = channelManaged(sessionId) ? sessionManager.getChannelController() : null;
+    return typeof controller?.prepareStructuredSend === 'function' ? controller.prepareStructuredSend(sessionId, prepare) : prepare();
+  };
+  const channelGate = sessionId => {
+    if (!channelManaged(sessionId)) return { ok: true };
+    try { return sessionManager.getChannelController().inputGate(sessionId, 'structured') || { ok: true }; }
+    catch { return { ok: true }; }
+  };
+  const handleGated = (name, handler) => ipcMain.handle(name, (event, request = {}) => {
+    const gate = channelGate(request?.sessionId);
+    if (!gate.ok) return { ok: false, error: gate.reason, channelBlocked: true };
+    return handler(event, request);
+  });
+
   const onInputCleared = payload => sendToRenderer('codeagent-input-cleared', payload);
   sessionManager.on?.('codeagent-input-cleared', onInputCleared);
   let nativeDraftStore;
@@ -67,8 +86,7 @@ function registerPromptSubmitIpc(ipcMain, deps) {
       const session = sessionManager.getSession(request.sessionId);
       // 草稿按 Hub 会话 id 持久化：原生会话与 PTY 的 Claude/Codex 会话共用同一份，
       // 原生时代存下的草稿在改走 PTY 后照样读得回来。
-      if (!['claude-stream-json', 'codex-app-server', 'acp'].includes(session?.runtimeBackend)
-          && !require('../../core/agent-runtime-mode').isPtyAgentSession(session)) {
+      if (!require('../../core/agent-runtime-mode').draftPersistable(session)) {
         return { ok: false, error: '当前会话不支持草稿持久化', code: session ? null : 'session-offline' };
       }
       try {
@@ -82,7 +100,7 @@ function registerPromptSubmitIpc(ipcMain, deps) {
     });
   }
 
-  ipcMain.handle('claude-native:set-model', async (_event, request = {}) => {
+  handleGated('claude-native:set-model', async (_event, request = {}) => {
     const native = sessionManager.getNativeClaude?.(request.sessionId);
     if (!native || !require('../../core/model-options').isClaudeModelSelection(request.modelId)) {
       return { ok: false, error: '无法为当前 Claude 会话选择该模型' };
@@ -98,7 +116,7 @@ function registerPromptSubmitIpc(ipcMain, deps) {
   });
 
   // The thinking chip: the engine confirms the level, then Hub metadata follows.
-  ipcMain.handle('claude-native:set-effort', async (_event, request = {}) => {
+  handleGated('claude-native:set-effort', async (_event, request = {}) => {
     const native = sessionManager.getNativeClaude?.(request.sessionId);
     if (!native) return { ok: false, error: 'Claude 原生连接不存在' };
     try {
@@ -112,7 +130,7 @@ function registerPromptSubmitIpc(ipcMain, deps) {
 
   // Plan-mode banner: the same "切回默认模式" Codex offers, over Claude's own
   // permission-mode control frame.
-  ipcMain.handle('claude-native:set-permission-mode', async (_event, request = {}) => {
+  handleGated('claude-native:set-permission-mode', async (_event, request = {}) => {
     const native = sessionManager.getNativeClaude?.(request.sessionId);
     if (!native) return { ok: false, error: 'Claude 原生连接不存在' };
     try { return { ok: true, result: await native.setPermissionMode(request.mode) }; }
@@ -120,7 +138,7 @@ function registerPromptSubmitIpc(ipcMain, deps) {
   });
 
   for (const action of ['respond', 'interrupt']) {
-    ipcMain.handle('claude-native:' + action, async (_event, request = {}) => {
+    handleGated('claude-native:' + action, async (_event, request = {}) => {
       const native = sessionManager.getNativeClaude?.(request.sessionId);
       if (!native) return { ok: false, error: 'Claude 原生连接不存在' };
       try {
@@ -133,11 +151,15 @@ function registerPromptSubmitIpc(ipcMain, deps) {
   }
 
   for (const action of ['reconnect', 'inspect-recovery', 'reconcile', 'reconcile-history']) {
-    ipcMain.handle('claude-native:' + action, async (_event, request = {}) => {
+    handleGated('claude-native:' + action, async (_event, request = {}) => {
       const native = sessionManager.getNativeClaude?.(request.sessionId);
       if (!native) return { ok: false, error: 'Claude 原生连接不存在' };
       try {
-        if (action === 'reconnect') await native.reconnect();
+        if (action === 'reconnect' && channelManaged(request.sessionId)) {
+          const gate = sessionManager.beginChannelRestart(request.sessionId, 'reconnect') || { ok: true };
+          if (!gate.ok) return { ok: false, error: gate.message, channelBusy: true };
+          try { await native.reconnect(); } finally { sessionManager.endChannelRestart(request.sessionId, gate.token); }
+        } else if (action === 'reconnect') await native.reconnect();
         if (action === 'reconcile') await native.reconcile(request.identity || {});
         // 输入框上那个「核对上次任务」按钮：和连上后的自动核对同一条路，
         // 只读原生历史、只登记不重发。群聊席位的人工关卡就靠这一条解开。
@@ -208,6 +230,46 @@ function registerPromptSubmitIpc(ipcMain, deps) {
   // sessionManager 没有 close/exit 事件（只 emit output / session-updated /
   //   agent-turn-started / managed-launch），所以不挂监听，改成每次发送时顺手扫一遍：
   //   getSession 返回 null 的就是已经没了的会话。会话数是几十量级，代价可忽略。
+  // 直接进待发箱，断线后的恢复只由控制器做。不受管的会话返回 null，走原路径。
+  function channelHold(id, native) {
+    if (!channelManaged(id)) return null;
+    const controller = sessionManager.getChannelController();
+    const state = controller.getState(id);
+    if (!state) return null;
+    const disconnected = ['disconnected', 'closed', 'failed'].includes(native?.runtime?.connection);
+    if (controller.isBusy(id) || state.phase !== 'active' || (state.channel === 'structured' && disconnected)) return controller;
+    if (state.channel === 'pty-attached' && controller.attachedTurnActive?.(id)) return controller;
+    return null;
+  }
+  // 交接失败（phase=failed）时没有任何恢复会来发它：明确拒收，不假排队。排队保留附件。
+  // 进待发箱的完整选项：附件、发送视图（卡片 / 真实终端）随条目保存，补发时原样带上。
+  function queueOptions(request, clientSubmissionId) {
+    return { clientSubmissionId,
+      ...(Array.isArray(request.attachments) && request.attachments.length ? { attachments: request.attachments } : {}),
+      ...(['card', 'terminal'].includes(request.viewOrigin) ? { viewOrigin: request.viewOrigin } : {}),
+      ...(request.literal === true ? { literal: true } : {}) };
+  }
+  // 交接失败、写权代号落盘失败：没有任何恢复会来发它，明确拒收，不假排队。
+  function holdRefusal(state) {
+    if (state?.phase === 'failed') {
+      return { ok: false, notSent: true, error: 'channel-failed', message: '通道交接失败，这条没有发出；请点「强制用终端打开」后再发' };
+    }
+    if (state?.phase === 'fencePersistFailed' || state?.fencePersistFailed === true) {
+      return { ok: false, notSent: true, error: 'fence-persist-failed', message: state?.reason || '写权记录保存失败，这条没有发出；请检查磁盘后重试' };
+    }
+    return null;
+  }
+  function holdSubmit(held, sessionId, text, request, clientSubmissionId) {
+    const state = held.getState(sessionId);
+    const refused = holdRefusal(state);
+    if (refused) return refused;
+    const source = request.channelSource || 'auto';
+    const opts = queueOptions(request, clientSubmissionId);
+    if (state?.channel === 'pty-attached' && state?.phase === 'active' && typeof held.queueWhileAttachedTurn === 'function') {
+      return held.queueWhileAttachedTurn(sessionId, text, source, opts);
+    }
+    return held.queueForRecovery(sessionId, text, source, opts, '通道正在恢复');
+  }
   function pruneClosedSessions() {
     for (const sid of lastPromptBySid.keys()) {
       if (!sessionManager.getSession(sid)) {
@@ -230,6 +292,12 @@ function registerPromptSubmitIpc(ipcMain, deps) {
   // 让梦境索引的回执按新终端会话登记（不重贴第二份）；不带索引的由 sendToPty 内部重试。
   async function sendWithMemory(request, sessionId, text, kind, options) {
     const memory = sessionManager.memoryService;
+    // viewOrigin 告诉控制器这句是从卡片还是从真实终端视图发的（在哪发走哪）。不受管的会话不加任何字段。
+    if (channelManaged(sessionId)) {
+      const channelSource = ['user', 'group', 'auto'].includes(request.channelSource) ? request.channelSource : 'auto';
+      const viewOrigin = ['card', 'terminal'].includes(request.viewOrigin) ? request.viewOrigin : null;
+      options = { ...options, channelSource, ...(viewOrigin ? { viewOrigin } : {}), ...(request.literal === true ? { literal: true } : {}) };
+    }
     if (request.memoryIndex !== true || !memory) return groupChatWatcher.sendToPty(sessionId, text, kind, options);
     const once = opts => memory.withIndex(sessionId, text, kind, opts, body => groupChatWatcher.sendToPty(sessionId, body, kind, opts));
     try { return await once({ ...options, serveFallbackOuterRetry: true }); }
@@ -251,6 +319,8 @@ function registerPromptSubmitIpc(ipcMain, deps) {
     let text = typeof request.text === 'string' ? request.text : '';
     if (!sessionId || !text) return { ok: false, notSent: true, error: 'bad-request' };
     await awaitServeFallback(sessionId);
+    const refused = sessionManager.channelSendRefusal?.(sessionId);
+    if (refused) return refused;
     const kind = resolveKind(sessionId);
     if (!kind) return { ok: false, notSent: true, error: 'no-session' };
     const originalPrompt = text;
@@ -272,11 +342,22 @@ function registerPromptSubmitIpc(ipcMain, deps) {
     if (sessionManager.getNativeClaude?.(sessionId)) {
       return enqueue(sessionId, async () => {
         const native = sessionManager.getNativeClaude(sessionId);
+        const held = channelHold(sessionId, native);
+        if (held) return holdSubmit(held, sessionId, text, request, request.clientSubmissionId);
         try {
-          await native.prepareForNewPrompt?.();
+          await prepareNative(sessionId, native);
           if (sessionManager.getNativeClaude(sessionId) !== native) throw new Error('会话已变化，未发送');
         }
-        catch (error) { return {ok:false,notSent:true,error:'native-recovery-failed',message:error.message}; }
+        catch (error) {
+          const controller = channelManaged(sessionId) ? sessionManager.getChannelController() : null;
+          const refusedNow = controller ? holdRefusal(controller.getState(sessionId)) : null;
+          if (refusedNow) return refusedNow;
+          const queued = controller
+            ? controller.queueForRecovery(sessionId, text, request.channelSource || 'auto',
+              queueOptions(request, request.clientSubmissionId), error.message) : null;
+          if (queued) return queued;
+          return {ok:false,notSent:true,error:'native-recovery-failed',message:error.message};
+        }
         try {
           return await sendWithMemory(request, sessionId, text, kind, {
             clientSubmissionId: request.clientSubmissionId, attachments: request.attachments,
@@ -422,6 +503,7 @@ function registerPromptSubmitIpc(ipcMain, deps) {
       catch (error) { logger.warn?.('[prompt-submit] early title failed:', error && error.message); }
     }
     await awaitServeFallback(request.sessionId);
+    if (event && channelManaged(request.sessionId)) request = { ...request, channelSource: 'user' };
     const session = sessionManager.getSession(request.sessionId);
     if (require('../../core/ai-kinds').isCodeAgentKind(session?.kind) && session.codeagentRunMode !== 'serve') {
       const input = await groupChatWatcher.codeAgentInputAction(request.sessionId, 'check', { preserveInput: request.preserveInput === true, allowUnready: request.waitForCliReady === true });
@@ -431,7 +513,9 @@ function registerPromptSubmitIpc(ipcMain, deps) {
       || sessionManager.getNativeSession?.(request.sessionId) || sessionManager.getNativeCodex?.(request.sessionId)
       || sessionManager.getNativeClaude?.(request.sessionId));
     const aiSession = native || (session && isPasteSensitive(session.transcriptKind || session.kind));
-    if (!aiSession || typeof request.text !== 'string' || !request.text.trimStart().startsWith('/')) {
+    // literal:true（受管会话，用户确认按原文发送）：以 / 开头也按普通消息走，不进命令记录。
+    const literalSend = request.literal === true && channelManaged(request.sessionId);
+    if (!aiSession || typeof request.text !== 'string' || !request.text.trimStart().startsWith('/') || literalSend) {
       if (!['hub-assistant','hub-photo-assistant'].includes(session?.purpose)) return sendPrompt(event, request);
       // Reserve before any async context work. A second submit must not replace
       // the first request's tool authority while its PTY receipt is pending.

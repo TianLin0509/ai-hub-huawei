@@ -217,7 +217,22 @@ function catalogFor(session, { homeDir = os.homedir(), dataDir = '', env = proce
     for (const c of r.markdown(path.join(agentDir, 'prompts'), 0)) add('other', c, '/' + c.name, '提示词模板');
     sourceNote = 'pi 目录与项目 .pi';
   }
+  if (session.channelPrimary === 'structured') markStructuredRoutes(session, items);
   return { ok: true, family: fam, label, sourceNote, items, warnings: [...new Set(r.warnings)].slice(0, 20) };
+}
+
+// 结构化会话：「终端」标签与发送时的分流一致（core/slash-command-route.js）——要真实终端的标「终端」，
+// 在卡片里能办或交给引擎的不标；会让 Hub 记录对不上的命令在说明前写明不在这里执行。只改内置命令这一组。
+function markStructuredRoutes(session, items) {
+  const { routeSlash } = require('./slash-command-route');
+  const engineCommands = session.nativeRuntime?.capabilities?.commands || [];
+  for (const item of items) {
+    if (item.group !== 'command') continue;
+    const route = routeSlash({ kind: session.kind, text: item.insert, engineCommands });
+    if (!route) continue;
+    if (route.action === 'terminal') item.terminal = true; else delete item.terminal;
+    if (route.action === 'blocked') { item.blocked = true; item.description = '不在这里执行 · ' + item.description; }
+  }
 }
 
 module.exports = { catalogFor, family, CLAUDE_COMMANDS, CODEX_NATIVE_COMMANDS, CODEX_TUI_COMMANDS, DSH_TUI_COMMANDS, DSH_HUB_COMMANDS, PI_COMMANDS };

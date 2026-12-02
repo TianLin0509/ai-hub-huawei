@@ -72,6 +72,8 @@ function createCardHistoryViews({document, getTurns, setTurns, clearSignatures,
     },
     suspend,
     drop(id) { entries.delete(id); if (active?.id === id) active = null; },
+    // 拿到会话记录后重建全部卡片。
+    invalidate(id) { entries.delete(id); if (active?.id === id) active.hydrated = false; },
     stats() { return {cached: entries.size, activeId: active?.id, hydrated: !!active?.hydrated}; },
   };
 }

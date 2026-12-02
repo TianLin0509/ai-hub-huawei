@@ -29,7 +29,11 @@ function nativeContentAge(session, now = Date.now()) {
   return seconds < 2 ? '刚收到更新' : seconds < 30 ? `${age}前收到更新` : `${age}没有新输出，等待后续结果`;
 }
 
+const SETTLED_RECEIPTS = { confirmed: '引擎已收到', unconfirmed: '提交结果未确认', failed: '提交失败', 'not-sent': '没发出 · 原文已放回输入框' };
+function settledReceipt(status) { return SETTLED_RECEIPTS[status] || ''; }
+
 function promptReceipt(session, id, { authoritative = false, local, deliveryStatus } = {}) {
+  if (local?.status === 'not-sent' && id) return settledReceipt('not-sent');
   if (!supported(session) || !id) return '';
   const r = session.nativeRuntime || {}, s = r.submission || {};
   const same = (s.id || s.clientSubmissionId || s.submissionId) === id;
@@ -44,6 +48,27 @@ function promptReceipt(session, id, { authoritative = false, local, deliveryStat
   return 'Hub 已接收 · 正在提交';
 }
 
+// U1（11-30 定，底线 4）：回执不再整行写在气泡下面。正常送达只在时间旁画一个小 ✓，
+// 悬停看原回执；排队、未确认、失败等异常仍在同一位置给一个短小标。
+const RECEIPT_BADGES = [
+  ['引擎已收到 · 执行结果未确认', '结果未确认', 'warn'],
+  ['引擎已收到', '✓', 'ok'],
+  ['提交内容未确认', '内容未确认', 'warn'],
+  ['提交结果未确认', '未确认', 'warn'],
+  ['提交失败', '提交失败', 'error'],
+  ['已排队 · 等待发送', '已排队', 'pending'],
+  ['发送前已取消', '已取消', 'muted'],
+  ['提交已中断', '已中断', 'warn'],
+  ['Hub 已接收 · 正在提交', '提交中', 'pending'],
+  ['没发出 · 原文已放回输入框', '没发出', 'error'],
+];
+function receiptBadge(text) {
+  const full = String(text || '').trim();
+  if (!full) return null;
+  const hit = RECEIPT_BADGES.find(([match]) => match === full);
+  return { mark: hit ? hit[1] : full, tone: hit ? hit[2] : 'muted', title: full };
+}
+
 const hasNativeReceipt = turn => turn?.source === 'codex-app-server'
   || turn?.source === 'claude-stream-json' && turn.receiptAccepted === true;
-module.exports = { supported, recordNativeContent, nativeContentAge, promptReceipt, hasNativeReceipt };
+module.exports = { supported, recordNativeContent, nativeContentAge, promptReceipt, receiptBadge, hasNativeReceipt, settledReceipt };

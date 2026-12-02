@@ -892,6 +892,12 @@ sessionManager.on('session-updated', session => {
     sendToRenderer('session-updated', { session });
     return;
   }
+  // 否则上面几条都不匹配，界面一直停在结构化的样子。只有结构化会话带 channelPrimary。
+  if (session.channelPrimary && session.runtimeBackend !== 'claude-stream-json') {
+    sessionStore.markDirty(session.id, sessionManager.getSession(session.id));
+    sendToRenderer('session-updated', { session });
+    return;
+  }
   if (session.runtimeBackend !== 'claude-stream-json') return;
   sessionUsageService.bind(session);
   if(!isSessionViewer(session))sessionStore.markDirty(session.id, sessionManager.getSession(session.id));
@@ -3058,6 +3064,18 @@ const sessionOperations = registerSessionIpc(ipcMain, {
   workspaceService,
 });
 
+// 开关全关时控制器里没有会话，这两项注册只是挂上，不会被调用。
+sessionManager.setChannelRelauncher((meta, channel, opts = {}) => {
+  const overrides = require('./core/session-channel-host').channelLaunchOverrides(channel, opts);
+  return resumeSession({ ...meta, launchOverrides: overrides }, { skipLaunchAuth: true, channelSwap: true });
+});
+require('./main/ipc/channel-handlers.js').registerChannelIpc(ipcMain, {
+  getController: () => (sessionManager.hasChannelController() ? sessionManager.getChannelController() : null),
+  onController: cb => sessionManager.on('channel-controller-created', cb),
+  sendToRenderer,
+});
+sessionManager.on('channel-input-dropped', payload => sendToRenderer('channel-input-dropped', payload));
+
 // 普通会话输入框的闭环发送。必须排在 registerSessionIpc 之后：它复用
 //   group-chat-watcher 的 sendToPty，而那份 _deps 由群聊 dispatcher 的 init 注入。
 let assistantService = null;
@@ -3389,7 +3407,8 @@ lowOverheadController = require('./main/low-overhead-controller.js').createLowOv
     getWelinkLinkedIds: () => welinkLinkDetector.linkedIds(),
   }),
   // 组队负责人与成员由组队流程自己休眠和唤醒，软上限不碰。
-  isExemptSession: sessionId => !!(global.__teamService?.teamOfMember?.(sessionId) || global.__teamService?.teamOfLead?.(sessionId)),
+  isExemptSession: sessionId => !!(global.__teamService?.teamOfMember?.(sessionId) || global.__teamService?.teamOfLead?.(sessionId))
+    || sessionManager.channelHoldsSession?.(sessionId) === true,
   onSoftCapSuspend: ({ requested, keepAlive }) => {
     const names = requested.filter(r => !HUB_PET_ASSISTANT_PURPOSES.has(r.purpose)).map(r => `「${r.title || '未命名会话'}」`).join('、');
     if (names) sendToRenderer('session-notice', { level: 'info', message: `低开销模式：只保活最近 ${keepAlive} 个会话，已休眠 ${names}，点会话即可恢复、记录都在。` });

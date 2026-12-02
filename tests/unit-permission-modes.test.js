@@ -163,10 +163,11 @@ test('回归守护：组队成员、群聊、后台助理建会话都不带 perm
     assert.doesNotMatch(read(file), /permissionMode/, file);
   }
   const sm = read('core/session-manager.js');
-  assert.match(sm, /normalize\('claude', opts\.permissionMode\) \|\| 'bypassPermissions'/, 'Claude PTY 缺省 bypass');
+  assert.match(sm, /return opts\.permissionMode;\s+return require\('\.\/permission-modes'\)\.normalize\('claude', opts\.permissionMode\);/, '普通会话四档归一');
+  assert.match(sm, /permissionMode: claudeSessionPermission\(opts\) \|\| 'bypassPermissions'/, 'Claude PTY 缺省 bypass');
   // Codex 审查 2026-11-20：原生 Claude 也要归一（auto 不让建会话失败，autonomous 强制旁路）；群聊成员（含分支到群聊）去掉权限模式；
   // CodeAgent 原地重拉遇到旧版也要提示。
-  assert.match(sm, /\(opts\.autonomous === true \? null : require\('\.\/permission-modes'\)\.normalize\('claude', opts\.permissionMode\)\) \|\| 'bypassPermissions'/);
+  assert.match(sm, /\(opts\.autonomous === true \? null : claudeSessionPermission\(opts\)\) \|\| 'bypassPermissions'/);
   assert.match(sm, /if \(opts && opts\.meetingId && opts\.permissionMode\) \{ opts = \{ \.\.\.opts \}; delete opts\.permissionMode; \}/);
   assert.equal((sm.match(/codeAgentPermissionDroppedMessage\(/g) || []).length, 3, '定义 + 新建 + 重拉各一处');
   assert.match(sm, /normalize\('codeagent', opts\.permissionMode\) \|\| 'bypassPermissions'/, 'CodeAgent 缺省 bypass');

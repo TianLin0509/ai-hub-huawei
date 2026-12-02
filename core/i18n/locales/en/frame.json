@@ -1004,5 +1004,18 @@
   "号池额度栏": "account pool quota panel",
   "账号看板": "account panel",
   "调整{0}宽度": "Resize {0}",
-  "拖动调整{0}宽度 · 双击恢复默认": "Drag to resize {0} · double-click to reset"
+  "拖动调整{0}宽度 · 双击恢复默认": "Drag to resize {0} · double-click to reset",
+  "已撤回，这句没有发出；按 ↑ 可找回原文": "Withdrawn; this message was not sent. Press ↑ to get the text back",
+  "这一轮答完后打开真实终端；不想等可在「⋯」里选「立即打开真实终端」或取消": "The real terminal opens after this turn finishes; to skip the wait, choose \"Open real terminal now\" or cancel in the \"⋯\" menu",
+  "看后台的原始输出": "View the raw console output",
+  "看后台": "View console",
+  "中断当前这一轮": "Interrupt the current turn",
+  "当前模型没有可选的思考档。": "The current model has no thinking levels to choose from.",
+  "当前权限档：{0}。切换请输入 /permissions 加档位，可选：{1}。": "Current permission mode: {0}. To switch, type /permissions followed by a mode: {1}.",
+  "权限档已切换：": "Permission mode switched: ",
+  "没切换成功：": "Switch failed: ",
+  "命令没办成：": "Command failed: ",
+  "正在切换通道，这几下按键没有送进终端，稍后再试": "Switching channels; those keystrokes did not reach the terminal. Try again shortly",
+  "此刻由卡片在写，这几下按键没有送进终端，稍后再试": "The card is writing right now; those keystrokes did not reach the terminal. Try again shortly",
+  "这条没有发出": "This message was not sent"
 }

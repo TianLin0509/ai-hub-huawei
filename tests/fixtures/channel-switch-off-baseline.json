@@ -1,0 +1,500 @@
+[
+ {
+  "kind": "powershell",
+  "opts": [],
+  "spawns": [
+   {
+    "mode": "pty",
+    "file": "<POWERSHELL>",
+    "args": [],
+    "cwd": "<TMP>\\work",
+    "envKeys": [
+     "CLAUDE_CODE_GIT_BASH_PATH",
+     "CLAUDE_HUB_DATA_DIR",
+     "CLAUDE_HUB_HOME_DIR",
+     "HOME",
+     "PATH",
+     "TERM",
+     "USERPROFILE"
+    ],
+    "env": {
+     "CLAUDE_HUB_DATA_DIR": "<TMP>\\data",
+     "CLAUDE_HUB_HOME_DIR": "<TMP>\\home",
+     "HOME": "<TMP>\\home",
+     "PATH": "<BASE>;C:\\Windows\\System32\\WindowsPowerShell\\v1.0",
+     "USERPROFILE": "<TMP>\\home",
+     "CLAUDE_CODE_GIT_BASH_PATH": "<GITBASH>",
+     "TERM": "xterm-256color"
+    },
+    "onData": 1,
+    "writes": [
+     "\"Set-PSReadLineOption -PredictionViewStyle ListView 2>$null; clear\\r\\n\""
+    ]
+   }
+  ],
+  "error": null,
+  "channelFields": [],
+  "controllerCreated": false
+ },
+ {
+  "kind": "claude",
+  "opts": [],
+  "spawns": [
+   {
+    "mode": "pty",
+    "file": "<POWERSHELL>",
+    "args": [
+     "-NoProfile",
+     "-NoLogo"
+    ],
+    "cwd": "<TMP>\\work",
+    "envKeys": [
+     "CLAUDE_CODE_GIT_BASH_PATH",
+     "CLAUDE_HUB_DATA_DIR",
+     "CLAUDE_HUB_HOME_DIR",
+     "CLAUDE_HUB_SESSION_ID",
+     "CLAUDE_HUB_SOFT_COMPACT",
+     "COLORTERM",
+     "FORCE_COLOR",
+     "HOME",
+     "PATH",
+     "TERM",
+     "USERPROFILE"
+    ],
+    "env": {
+     "CLAUDE_HUB_DATA_DIR": "<TMP>\\data",
+     "CLAUDE_HUB_HOME_DIR": "<TMP>\\home",
+     "HOME": "<TMP>\\home",
+     "PATH": "<BASE>;C:\\Windows\\System32\\WindowsPowerShell\\v1.0",
+     "USERPROFILE": "<TMP>\\home",
+     "CLAUDE_CODE_GIT_BASH_PATH": "<GITBASH>",
+     "TERM": "xterm-256color",
+     "COLORTERM": "truecolor",
+     "FORCE_COLOR": "3",
+     "CLAUDE_HUB_SESSION_ID": "case-2",
+     "CLAUDE_HUB_SOFT_COMPACT": "1"
+    },
+    "onData": 3,
+    "writes": [
+     "\" claude --session-id <UUID> --effort max --permission-mode bypassPermissions --settings <TMP>\\\\data\\\\native-agent-settings\\\\case-2-<UUID>.json --mcp-config <TMP>\\\\data\\\\mcp-profiles\\\\claude-mcp-full-none.json --add-dir <TMP>\\\\data\\\\transcripts --add-dir <TMP>\\\\data\\\\orchestration\\\\project-briefs\\r\\n\""
+    ]
+   }
+  ],
+  "error": null,
+  "channelFields": [],
+  "controllerCreated": false
+ },
+ {
+  "kind": "claude",
+  "opts": [
+   "resumeCCSessionId=<UUID>"
+  ],
+  "spawns": [
+   {
+    "mode": "pty",
+    "file": "<POWERSHELL>",
+    "args": [
+     "-NoProfile",
+     "-NoLogo"
+    ],
+    "cwd": "<TMP>\\work",
+    "envKeys": [
+     "CLAUDE_CODE_GIT_BASH_PATH",
+     "CLAUDE_HUB_DATA_DIR",
+     "CLAUDE_HUB_HOME_DIR",
+     "CLAUDE_HUB_SESSION_ID",
+     "CLAUDE_HUB_SOFT_COMPACT",
+     "COLORTERM",
+     "FORCE_COLOR",
+     "HOME",
+     "PATH",
+     "TERM",
+     "USERPROFILE"
+    ],
+    "env": {
+     "CLAUDE_HUB_DATA_DIR": "<TMP>\\data",
+     "CLAUDE_HUB_HOME_DIR": "<TMP>\\home",
+     "HOME": "<TMP>\\home",
+     "PATH": "<BASE>;C:\\Windows\\System32\\WindowsPowerShell\\v1.0",
+     "USERPROFILE": "<TMP>\\home",
+     "CLAUDE_CODE_GIT_BASH_PATH": "<GITBASH>",
+     "TERM": "xterm-256color",
+     "COLORTERM": "truecolor",
+     "FORCE_COLOR": "3",
+     "CLAUDE_HUB_SESSION_ID": "case-3",
+     "CLAUDE_HUB_SOFT_COMPACT": "1"
+    },
+    "onData": 3,
+    "writes": [
+     "\" claude --session-id <UUID> --effort max --permission-mode bypassPermissions --settings <TMP>\\\\data\\\\native-agent-settings\\\\case-3-<UUID>.json --mcp-config <TMP>\\\\data\\\\mcp-profiles\\\\claude-mcp-full-none.json --add-dir <TMP>\\\\data\\\\transcripts --add-dir <TMP>\\\\data\\\\orchestration\\\\project-briefs\\r\\n\""
+    ]
+   }
+  ],
+  "error": null,
+  "channelFields": [],
+  "controllerCreated": false
+ },
+ {
+  "kind": "claude-resume",
+  "opts": [
+   "resumeCCSessionId=<UUID>"
+  ],
+  "spawns": [
+   {
+    "mode": "pty",
+    "file": "<POWERSHELL>",
+    "args": [
+     "-NoProfile",
+     "-NoLogo"
+    ],
+    "cwd": "<TMP>\\work",
+    "envKeys": [
+     "CLAUDE_CODE_GIT_BASH_PATH",
+     "CLAUDE_HUB_DATA_DIR",
+     "CLAUDE_HUB_HOME_DIR",
+     "CLAUDE_HUB_SESSION_ID",
+     "CLAUDE_HUB_SOFT_COMPACT",
+     "COLORTERM",
+     "FORCE_COLOR",
+     "HOME",
+     "PATH",
+     "TERM",
+     "USERPROFILE"
+    ],
+    "env": {
+     "CLAUDE_HUB_DATA_DIR": "<TMP>\\data",
+     "CLAUDE_HUB_HOME_DIR": "<TMP>\\home",
+     "HOME": "<TMP>\\home",
+     "PATH": "<BASE>;C:\\Windows\\System32\\WindowsPowerShell\\v1.0",
+     "USERPROFILE": "<TMP>\\home",
+     "CLAUDE_CODE_GIT_BASH_PATH": "<GITBASH>",
+     "TERM": "xterm-256color",
+     "COLORTERM": "truecolor",
+     "FORCE_COLOR": "3",
+     "CLAUDE_HUB_SESSION_ID": "case-4",
+     "CLAUDE_HUB_SOFT_COMPACT": "1"
+    },
+    "onData": 3,
+    "writes": [
+     "\" claude --resume <UUID> --effort max --permission-mode bypassPermissions --settings <TMP>\\\\data\\\\native-agent-settings\\\\case-4-<UUID>.json --mcp-config <TMP>\\\\data\\\\mcp-profiles\\\\claude-mcp-full-none.json --add-dir <TMP>\\\\data\\\\transcripts --add-dir <TMP>\\\\data\\\\orchestration\\\\project-briefs\\r\\n\""
+    ]
+   }
+  ],
+  "error": null,
+  "channelFields": [],
+  "controllerCreated": false
+ },
+ {
+  "kind": "claude",
+  "opts": [
+   "effort=high",
+   "model=claude-opus-4-8",
+   "permissionMode=acceptEdits"
+  ],
+  "spawns": [
+   {
+    "mode": "pty",
+    "file": "<POWERSHELL>",
+    "args": [
+     "-NoProfile",
+     "-NoLogo"
+    ],
+    "cwd": "<TMP>\\work",
+    "envKeys": [
+     "ANTHROPIC_MODEL",
+     "CLAUDE_CODE_GIT_BASH_PATH",
+     "CLAUDE_HUB_DATA_DIR",
+     "CLAUDE_HUB_HOME_DIR",
+     "CLAUDE_HUB_SESSION_ID",
+     "CLAUDE_HUB_SOFT_COMPACT",
+     "COLORTERM",
+     "FORCE_COLOR",
+     "HOME",
+     "PATH",
+     "TERM",
+     "USERPROFILE"
+    ],
+    "env": {
+     "CLAUDE_HUB_DATA_DIR": "<TMP>\\data",
+     "CLAUDE_HUB_HOME_DIR": "<TMP>\\home",
+     "HOME": "<TMP>\\home",
+     "PATH": "<BASE>;C:\\Windows\\System32\\WindowsPowerShell\\v1.0",
+     "USERPROFILE": "<TMP>\\home",
+     "CLAUDE_CODE_GIT_BASH_PATH": "<GITBASH>",
+     "TERM": "xterm-256color",
+     "COLORTERM": "truecolor",
+     "FORCE_COLOR": "3",
+     "ANTHROPIC_MODEL": "claude-opus-4-8",
+     "CLAUDE_HUB_SESSION_ID": "case-5",
+     "CLAUDE_HUB_SOFT_COMPACT": "1"
+    },
+    "onData": 3,
+    "writes": [
+     "\" claude --session-id <UUID> --model claude-opus-4-8 --effort high --permission-mode acceptEdits --settings <TMP>\\\\data\\\\native-agent-settings\\\\case-5-<UUID>.json --mcp-config <TMP>\\\\data\\\\mcp-profiles\\\\claude-mcp-full-none.json --add-dir <TMP>\\\\data\\\\transcripts --add-dir <TMP>\\\\data\\\\orchestration\\\\project-briefs\\r\\n\""
+    ]
+   }
+  ],
+  "error": null,
+  "channelFields": [],
+  "controllerCreated": false
+ },
+ {
+  "kind": "claude",
+  "opts": [
+   "cardRunMode=card",
+   "resumeCCSessionId=<UUID>"
+  ],
+  "spawns": [
+   {
+    "mode": "pty",
+    "file": "<POWERSHELL>",
+    "args": [
+     "-NoProfile",
+     "-NoLogo"
+    ],
+    "cwd": "<TMP>\\work",
+    "envKeys": [
+     "CLAUDE_CODE_GIT_BASH_PATH",
+     "CLAUDE_HUB_DATA_DIR",
+     "CLAUDE_HUB_HOME_DIR",
+     "CLAUDE_HUB_SESSION_ID",
+     "CLAUDE_HUB_SOFT_COMPACT",
+     "COLORTERM",
+     "FORCE_COLOR",
+     "HOME",
+     "PATH",
+     "TERM",
+     "USERPROFILE"
+    ],
+    "env": {
+     "CLAUDE_HUB_DATA_DIR": "<TMP>\\data",
+     "CLAUDE_HUB_HOME_DIR": "<TMP>\\home",
+     "HOME": "<TMP>\\home",
+     "PATH": "<BASE>;C:\\Windows\\System32\\WindowsPowerShell\\v1.0",
+     "USERPROFILE": "<TMP>\\home",
+     "CLAUDE_CODE_GIT_BASH_PATH": "<GITBASH>",
+     "TERM": "xterm-256color",
+     "COLORTERM": "truecolor",
+     "FORCE_COLOR": "3",
+     "CLAUDE_HUB_SESSION_ID": "case-6",
+     "CLAUDE_HUB_SOFT_COMPACT": "1"
+    },
+    "onData": 3,
+    "writes": [
+     "\" claude --session-id <UUID> --effort max --permission-mode bypassPermissions --settings <TMP>\\\\data\\\\native-agent-settings\\\\case-6-<UUID>.json --mcp-config <TMP>\\\\data\\\\mcp-profiles\\\\claude-mcp-full-none.json --add-dir <TMP>\\\\data\\\\transcripts --add-dir <TMP>\\\\data\\\\orchestration\\\\project-briefs\\r\\n\""
+    ]
+   }
+  ],
+  "error": null,
+  "channelFields": [],
+  "controllerCreated": false
+ },
+ {
+  "kind": "codex",
+  "opts": [],
+  "spawns": [
+   {
+    "mode": "pty",
+    "file": "<POWERSHELL>",
+    "args": [
+     "-NoProfile",
+     "-NoLogo"
+    ],
+    "cwd": "<TMP>\\work",
+    "envKeys": [
+     "CLAUDE_CODE_GIT_BASH_PATH",
+     "CLAUDE_HUB_DATA_DIR",
+     "CLAUDE_HUB_HOME_DIR",
+     "CLAUDE_HUB_SESSION_ID",
+     "COLORTERM",
+     "FORCE_COLOR",
+     "HOME",
+     "HUB_CODEX_EDITOR_DIR",
+     "HUB_CODEX_EDITOR_NODE",
+     "HUB_CODEX_EDITOR_SCRIPT",
+     "PATH",
+     "TERM",
+     "USERPROFILE",
+     "VISUAL"
+    ],
+    "env": {
+     "CLAUDE_HUB_DATA_DIR": "<TMP>\\data",
+     "CLAUDE_HUB_HOME_DIR": "<TMP>\\home",
+     "HOME": "<TMP>\\home",
+     "PATH": "<USERHOME>\\AppData\\Roaming\\npm;<BASE>;C:\\Windows\\System32\\WindowsPowerShell\\v1.0",
+     "USERPROFILE": "<TMP>\\home",
+     "CLAUDE_CODE_GIT_BASH_PATH": "<GITBASH>",
+     "TERM": "xterm-256color",
+     "COLORTERM": "truecolor",
+     "FORCE_COLOR": "3",
+     "CLAUDE_HUB_SESSION_ID": "case-7",
+     "VISUAL": "\"<TMP>\\data\\codex-editor-input\\session-<RND>\\editor.cmd\"",
+     "HUB_CODEX_EDITOR_NODE": "<NODE>",
+     "HUB_CODEX_EDITOR_SCRIPT": "<REPO>\\core\\codex-editor-helper.js",
+     "HUB_CODEX_EDITOR_DIR": "<TMP>\\data\\codex-editor-input\\session-<RND>"
+    },
+    "onData": 2,
+    "writes": [
+     "\" codex --dangerously-bypass-approvals-and-sandbox -c 'model_reasoning_effort=\\\"max\\\"' -c 'approval_policy=\\\"never\\\"' -c 'sandbox_mode=\\\"danger-full-access\\\"' -c 'windows.sandbox=\\\"unelevated\\\"' -c 'notice.hide_full_access_warning=true' -c 'notice.hide_rate_limit_model_nudge=true' -c 'check_for_update_on_startup=false' -c \\\"tui.status_line=['model-with-reasoning', 'context-remaining', 'current-dir']\\\" -c 'features.fast_mode=true' -c 'service_tier=\\\"fast\\\"' -c features.hooks=true -c tui.theme=ai-hub-coldwhite-v1\\r\\n\""
+    ]
+   }
+  ],
+  "error": null,
+  "channelFields": [],
+  "controllerCreated": false
+ },
+ {
+  "kind": "codeagent",
+  "opts": [],
+  "spawns": [
+   {
+    "mode": "pty",
+    "file": "<POWERSHELL>",
+    "args": [
+     "-NoProfile",
+     "-NoLogo"
+    ],
+    "cwd": "<TMP>\\work",
+    "envKeys": [
+     "CLAUDE_CODE_GIT_BASH_PATH",
+     "CLAUDE_HUB_DATA_DIR",
+     "CLAUDE_HUB_HOME_DIR",
+     "CLAUDE_HUB_SESSION_ID",
+     "CODEAGENT3_CONFIG_DIR",
+     "COLORTERM",
+     "FORCE_COLOR",
+     "HOME",
+     "OPENTUI_NOTIFICATIONS",
+     "PATH",
+     "TERM",
+     "USERPROFILE",
+     "WT_SESSION"
+    ],
+    "env": {
+     "CLAUDE_HUB_DATA_DIR": "<TMP>\\data",
+     "CLAUDE_HUB_HOME_DIR": "<TMP>\\home",
+     "HOME": "<TMP>\\home",
+     "PATH": "<BASE>;C:\\Windows\\System32\\WindowsPowerShell\\v1.0",
+     "USERPROFILE": "<TMP>\\home",
+     "CLAUDE_CODE_GIT_BASH_PATH": "<GITBASH>",
+     "TERM": "xterm-256color",
+     "COLORTERM": "truecolor",
+     "FORCE_COLOR": "3",
+     "CODEAGENT3_CONFIG_DIR": "<TMP>\\home\\.cac",
+     "CLAUDE_HUB_SESSION_ID": "case-8",
+     "WT_SESSION": "ai-hub",
+     "OPENTUI_NOTIFICATIONS": "0"
+    },
+    "onData": 4,
+    "writes": [
+     "\" codeagent --disable-update --skip-safe-check --permission-mode bypassPermissions --mcp-config <TMP>\\\\data\\\\mcp-profiles\\\\claude-mcp-full-none.json --add-dir <TMP>\\\\data\\\\transcripts --add-dir <TMP>\\\\data\\\\orchestration\\\\project-briefs\\r\\n\""
+    ]
+   }
+  ],
+  "error": null,
+  "channelFields": [],
+  "controllerCreated": false
+ },
+ {
+  "kind": "codeagent",
+  "opts": [
+   "codeagentRunMode=serve"
+  ],
+  "spawns": [
+   {
+    "mode": "serve-host",
+    "file": "codeagent",
+    "args": [],
+    "cwd": "<TMP>\\home\\.cac",
+    "envKeys": [
+     "CLAUDE_CODE_GIT_BASH_PATH",
+     "CLAUDE_HUB_DATA_DIR",
+     "CLAUDE_HUB_HOME_DIR",
+     "CLAUDE_HUB_SESSION_ID",
+     "CODEAGENT3_CONFIG_DIR",
+     "HOME",
+     "OPENTUI_NOTIFICATIONS",
+     "PATH",
+     "TERM",
+     "USERPROFILE",
+     "WT_SESSION"
+    ],
+    "env": {
+     "CLAUDE_HUB_DATA_DIR": "<TMP>\\data",
+     "CLAUDE_HUB_HOME_DIR": "<TMP>\\home",
+     "HOME": "<TMP>\\home",
+     "PATH": "<BASE>;C:\\Windows\\System32\\WindowsPowerShell\\v1.0",
+     "USERPROFILE": "<TMP>\\home",
+     "CLAUDE_CODE_GIT_BASH_PATH": "<GITBASH>",
+     "TERM": "xterm-256color",
+     "CODEAGENT3_CONFIG_DIR": "<TMP>\\home\\.cac",
+     "CLAUDE_HUB_SESSION_ID": "case-9",
+     "WT_SESSION": "ai-hub",
+     "OPENTUI_NOTIFICATIONS": "0"
+    },
+    "onData": 0,
+    "writes": []
+   }
+  ],
+  "error": "serve host stubbed",
+  "controllerCreated": false
+ },
+ {
+  "kind": "deepseek",
+  "opts": [],
+  "spawns": [
+   {
+    "mode": "pty",
+    "file": "<POWERSHELL>",
+    "args": [
+     "-NoProfile",
+     "-NoLogo"
+    ],
+    "cwd": "<TMP>\\work",
+    "envKeys": [
+     "CLAUDE_CODE_GIT_BASH_PATH",
+     "CLAUDE_HUB_DATA_DIR",
+     "CLAUDE_HUB_HOME_DIR",
+     "CLAUDE_HUB_SESSION_ID",
+     "CODEX_HOME",
+     "COLORTERM",
+     "DEEPSEEK_API_KEY",
+     "FORCE_COLOR",
+     "HOME",
+     "HUB_CODEX_EDITOR_DIR",
+     "HUB_CODEX_EDITOR_NODE",
+     "HUB_CODEX_EDITOR_SCRIPT",
+     "PATH",
+     "TERM",
+     "USERPROFILE",
+     "VISUAL"
+    ],
+    "env": {
+     "CLAUDE_HUB_DATA_DIR": "<TMP>\\data",
+     "CLAUDE_HUB_HOME_DIR": "<TMP>\\home",
+     "HOME": "<TMP>\\home",
+     "PATH": "<USERHOME>\\AppData\\Roaming\\npm;<BASE>;C:\\Windows\\System32\\WindowsPowerShell\\v1.0",
+     "USERPROFILE": "<TMP>\\home",
+     "CLAUDE_CODE_GIT_BASH_PATH": "<GITBASH>",
+     "TERM": "xterm-256color",
+     "COLORTERM": "truecolor",
+     "FORCE_COLOR": "3",
+     "DEEPSEEK_API_KEY": "",
+     "CODEX_HOME": "<TMP>\\data\\deepseek-codex-profile",
+     "CLAUDE_HUB_SESSION_ID": "case-10",
+     "VISUAL": "\"<TMP>\\data\\codex-editor-input\\session-<RND>\\editor.cmd\"",
+     "HUB_CODEX_EDITOR_NODE": "<NODE>",
+     "HUB_CODEX_EDITOR_SCRIPT": "<REPO>\\core\\codex-editor-helper.js",
+     "HUB_CODEX_EDITOR_DIR": "<TMP>\\data\\codex-editor-input\\session-<RND>"
+    },
+    "onData": 2,
+    "writes": [
+     "\" codex --dangerously-bypass-approvals-and-sandbox --model 'deepseek-flash' -c 'model_reasoning_effort=\\\"max\\\"' -c 'approval_policy=\\\"never\\\"' -c 'sandbox_mode=\\\"danger-full-access\\\"' -c 'windows.sandbox=\\\"unelevated\\\"' -c 'notice.hide_full_access_warning=true' -c 'notice.hide_rate_limit_model_nudge=true' -c 'check_for_update_on_startup=false' -c \\\"tui.status_line=['model-with-reasoning', 'context-remaining', 'current-dir']\\\" -c features.hooks=true -c tui.theme=ai-hub-coldwhite-v1\\r\\n\""
+    ]
+   }
+  ],
+  "error": null,
+  "channelFields": [],
+  "controllerCreated": false
+ }
+]

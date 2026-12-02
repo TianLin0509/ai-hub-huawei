@@ -25,7 +25,7 @@ const RULES = [
   ['pet', '#cfg-hub-pet, #cfg-notify-mode-section'],
   ['notify', '.config-notification-title, #config-notification-card'],
   ['server', '.config-operations-title, .config-operations-card'],
-  ['advanced', '#cfg-team-auto-approve-field, #cfg-work-file-root-field, #cfg-community-offline-field'],
+  ['advanced', '#cfg-team-auto-approve-field, #cfg-work-file-root-field, #cfg-community-offline-field, #cfg-structured-primary-field'],
   ['display', '#cfg-boot-splash-field, .config-reading-title, #cfg-card-font-size, #cfg-composer-enter-field, #cfg-workspace-root-field, #cfg-codeagent-quota-placement-field'],
   ['general', '.company-api-settings-entry, .config-language-field, #cfg-model-unavailable-policy, #cfg-proxy, #btn-config-accounts, .config-hint'],
 ];
@@ -58,6 +58,9 @@ function createSettingsTabs({ document, window }) {
   const teamField = document.getElementById('cfg-team-auto-approve-field');
   const teamNote = teamField?.querySelector('small');
   if (teamNote) setFieldHint(teamNote, teamNote.textContent, { label: teamField.querySelector('strong') });
+  const structuredField = document.getElementById('cfg-structured-primary-field');
+  const structuredNote = structuredField?.querySelector('.config-structured-hint');
+  if (structuredNote) setFieldHint(structuredNote, structuredNote.textContent, { label: structuredField.previousElementSibling?.querySelector('span') || null });
   // 外观页新增启动动画入口后仍保持一屏：静态说明收进 ⓘ，工作目录等动态状态照常就地显示。
   const readingGrid = document.getElementById('cfg-card-font-size')?.closest('.config-reading-grid');
   const readingNote = readingGrid?.nextElementSibling;

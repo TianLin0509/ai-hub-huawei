@@ -40,7 +40,10 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
     }
   };
   // CodeAgent-Lite 的工具授权（2026-11-24 一键反馈 v5.6.99：深色大框太显眼）：一行小字 + 几个小按钮，详情放悬停提示。
-  const quietPermission = (session, request) => session?.codeagentRunMode === 'serve' && request.method === 'session/request_permission'
+  // 结构化 CodeAgent 会话的工具授权（共享服务 permission.asked，适配器映射成 session/request_permission）同样用这一行小字。
+  const quietPermission = (session, request) => (session?.codeagentRunMode === 'serve'
+      || (session?.channelPrimary === 'structured' && /^codeagent/.test(String(session?.kind || ''))))
+    && request.method === 'session/request_permission'
     && !request.params?.toolCall?._meta?.qwenInteractionKind && (request.params?.options || []).length > 0;
   function renderQuietPermission(request, epoch) {
     const form = node('form', null, 'codex-native-request native-quiet-request');

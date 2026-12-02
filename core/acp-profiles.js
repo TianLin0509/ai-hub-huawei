@@ -254,6 +254,11 @@ function buildAcpOptions(kind, opts, config, dataDir, baseEnv = process.env) {
       })) });
     } else if (opts.dshCardAcp) {
       Object.assign(env, { DSH_PERMISSION_MODE: dshPerm.sandbox });
+      // 只有显式传了 dshStreamTap 才加，旧卡片试点的宿主不变。
+      if (typeof opts.dshStreamTap === 'string' && opts.dshStreamTap) {
+        env.AI_HUB_DSH_STREAM_LOG = opts.dshStreamTap;
+        routePatches.push({ insert: [{ id: 'hub-acp-stream-tap', name: dshRuntimeFile('dsh-acp-stream-tap.mjs') }] });
+      }
     } else if (entry.bridgePath) {
       if (!path.isAbsolute(entry.bridgePath) || !fs.existsSync(path.join(entry.bridgePath, 'package.json'))) throw new Error('DeepSeek ACP 扩展包路径无效');
       const scope = path.join(env.DSH_HOME, 'profiles/acp/node_modules/@openma');

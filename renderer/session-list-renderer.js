@@ -1160,7 +1160,8 @@ sessionListEl.addEventListener('keydown', event => {
         item.currentModel ? modelShort(item.currentModel) : null, unreadMemberIds.has(item.id),
         item._isMeeting ? null : require('./company-route-view').routeInfo(item)?.title || null,
         item._isMeeting ? null : sessionDisplayTitle(item, KIND_LABELS, getMeetings()[item.meetingId]),
-        item._isMeeting || typeof window === 'undefined' ? null : window.__teamUi?.signature(item.id, sessionMap, getMeetings()) || null]);
+        item._isMeeting || typeof window === 'undefined' ? null : window.__teamUi?.signature(item.id, sessionMap, getMeetings()) || null,
+        item._isMeeting || typeof options.channelSidebar !== 'function' ? null : options.channelSidebar(item)]);
       return cachePresentation(item, input => { Object.assign({}, input); return {}; }, external);
     });
     presentation = { sections, context, rows };
@@ -1307,10 +1308,11 @@ sessionListEl.addEventListener('keydown', event => {
     div.dataset.runtimeConfidence = runtimeTruth.confidence || '';
     const isDormant = runtimeTruth.state === RUNTIME_DORMANT;
     const isResumePending = s._resumePending === true;
-    const issue = sessionRuntimeIssue(s, runtimeTruth);
+    const channelNote = typeof options.channelSidebar === 'function' ? options.channelSidebar(s) : null;
+    const issue = sessionRuntimeIssue(s, runtimeTruth) || (channelNote?.tone === 'error' ? { label: channelNote.label, message: channelNote.message } : null);
     const isDisconnected = issue?.label === '连接异常';
     const dormantCls = isDormant ? ' dormant' : '';
-    const showWaiting = runtimeTruth.state === RUNTIME_WAITING;
+    const showWaiting = runtimeTruth.state === RUNTIME_WAITING || channelNote?.tone === 'wait';
     const unreadCount = Math.max(0, Number(s.unreadCount) || 0);
     const showUnread = sessionHasCompletedUnread(s) || unreadMemberIds.has(s.id);
     // 已确认异常和待核对断连优先，不能被未读或选中状态掩盖。
@@ -1326,7 +1328,7 @@ sessionListEl.addEventListener('keydown', event => {
       + (isDisconnected ? ' disconnected' : '');
     const ctxPct = typeof s.contextPct === 'number' ? s.contextPct : null;
     const modelTxt = s.currentModel ? modelShort(s.currentModel) : '';
-    const anyWarning = _sessionWarningText(s);
+    const anyWarning = [_sessionWarningText(s), channelNote ? `${channelNote.label}：${channelNote.message}` : ''].filter(Boolean).join('；');
     const dormantStateTip = isResumePending
       ? '正在唤醒原生 CLI 与历史上下文'
       : isDormant

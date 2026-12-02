@@ -4,6 +4,7 @@
 // 再多就开下一个进程、用下一个 Key，账号负载不会全压在一个号上。
 const { EventEmitter } = require('node:events');
 const { AcpClient } = require('../main/acp-client');
+const { withDshSessionOp } = require('./dsh-session-ops');
 
 const CAPACITY = 4;
 const IDLE_CLOSE_MS = 60_000;
@@ -11,12 +12,15 @@ const CLOSE_TIMEOUT_MS = 8_000;
 const START_TIMEOUT_MS = 150_000;
 
 // 一个会话看到的连接：接口和 AcpClient 一样，消息按 sessionId 分流，关闭时只释放自己的会话。
+// 释放失败保持原绑定；旧的卡片接力（strict=false）逐字节保持原样。
 class HostedAcpClient extends EventEmitter {
-  constructor(host) {
+  constructor(host, { strict = false } = {}) {
     super();
     this.host = host;
     this.sessionId = null;
     this.closed = false;
+    this.strict = strict === true;
+    this.bindGeneration = 0;
   }
   get proc() { return this.host.client?.proc || null; }
   get incoming() { return this.host.client?.incoming || new Set(); }
@@ -26,6 +30,7 @@ class HostedAcpClient extends EventEmitter {
   }
   bind(sessionId) {
     this.sessionId = sessionId;
+    this.bindGeneration += 1;
     this.host.bind(sessionId, this);
   }
   request(method, params, timeoutMs) {
@@ -34,6 +39,13 @@ class HostedAcpClient extends EventEmitter {
     if (!client) return Promise.reject(Object.assign(new Error('DSH 共享进程未就绪'), { notSent: true }));
     if (method === 'session/new') {
       return client.request(method, params, timeoutMs).then(result => { this.bind(result.sessionId); return result; });
+    }
+    if (this.strict && (method === 'session/resume' || method === 'session/load')) {
+      // 同一会话的释放还没落定（含超时后结果未知）时不重新绑定，立即拒绝，由控制器决定等还是回滚。
+      return withDshSessionOp(params.sessionId, 'load', () => {
+        this.bind(params.sessionId);
+        return client.request(method, params, timeoutMs);
+      });
     }
     if (method === 'session/resume' || method === 'session/load') {
       this.bind(params.sessionId);
@@ -52,10 +64,27 @@ class HostedAcpClient extends EventEmitter {
   }
   // 释放这个会话的写入锁，之后真实终端才能接管。
   release() {
+    if (this.strict) return this.releaseStrict();
     if (this.released) return this.released;
     const sessionId = this.sessionId;
     this.released = sessionId ? this.host.closeSession(sessionId, this) : Promise.resolve();
     return this.released;
+  }
+  // 严格释放：按绑定代号区分，同一代号只合并在途或已成功的那次；失败不记住，下一次交接重新发 close。
+  releaseStrict(options) {
+    const sessionId = this.sessionId;
+    if (!sessionId) return Promise.resolve({ closed: true, noSession: true });
+    const generation = this.bindGeneration;
+    if (this.strictRelease?.generation === generation) return this.strictRelease.promise;
+    const promise = this.host.closeSessionStrict(sessionId, this, options).then(result => {
+      if (this.strictRelease?.promise === promise) this.released = promise;
+      return result;
+    }, error => {
+      if (this.strictRelease?.promise === promise) this.strictRelease = null;
+      throw error;
+    });
+    this.strictRelease = { generation, promise };
+    return promise;
   }
   disconnected(error) {
     if (this.closed) return;
@@ -85,7 +114,11 @@ class DshCardHost extends EventEmitter {
     this.stopped = false;
   }
   get pid() { return this.client?.proc?.pid || null; }
-  setLaunch(launch) { this.launch ||= launch; }
+  setLaunch(launch) {
+    this.launch ||= launch;
+    // 结构化宿主才带增量帧旁路（core/dsh-acp-stream-tap.mjs）；旧卡片试点的启动参数里没有这个变量。
+    this.streamLog ||= this.launch?.env?.AI_HUB_DSH_STREAM_LOG || null;
+  }
   retain() {
     this.refs += 1;
     clearTimeout(this.idleTimer);
@@ -106,6 +139,7 @@ class DshCardHost extends EventEmitter {
     const timeoutMs = Number(process.env.AI_HUB_DSH_START_TIMEOUT_MS) > 0 ? Number(process.env.AI_HUB_DSH_START_TIMEOUT_MS) : START_TIMEOUT_MS;
     const client = (this.createClient || (options => new AcpClient(options)))({ ...this.launch, timeoutMs, capabilities: { elicitation: { form: {} } } });
     this.client = client;
+    if (this.streamLog) this.startStreamTap(client);
     client.on('notification', message => this.route(client, 'notification', message));
     client.on('request', message => this.route(client, 'request', message));
     client.on('diagnostic', text => { for (const member of new Set(this.members.values())) member.emit('diagnostic', text); });
@@ -115,6 +149,22 @@ class DshCardHost extends EventEmitter {
       throw error;
     });
     return this.ready;
+  }
+  // 每个宿主进程一份增量帧文件，启动时清空，按会话 id 分给各卡片；读不到不影响整段消息。
+  startStreamTap(client) {
+    this.streamTail?.close();
+    this.streamTail = null;
+    try {
+      require('node:fs').mkdirSync(require('node:path').dirname(this.streamLog), { recursive: true });
+      require('node:fs').writeFileSync(this.streamLog, '');
+    } catch (error) { console.warn('[dsh-card] 实况旁路不可用：', error?.message || error); return; }
+    const { JsonlTail } = require('./jsonl-tail');
+    const tail = new JsonlTail(this.streamLog, row => {
+      if (client !== this.client || row?.type !== 'stream') return;
+      this.members.get(row.sessionId)?.emit('stream', row);
+    });
+    this.streamTail = tail;
+    tail.start().catch(() => {});
   }
   route(client, event, message) {
     if (client !== this.client) return;
@@ -137,6 +187,56 @@ class DshCardHost extends EventEmitter {
     for (const message of queue || []) member.emit('notification', message);
   }
   settled(sessionId) { return this.closing.get(sessionId) || Promise.resolve(); }
+  // - 发 close 前不从路由表解绑：close 失败时会话仍在宿主里，通知和权限请求照常送到原卡片，不会被回 Unknown session；
+  // - 只有 close 成功才解绑；失败 reject（DSH_CLOSE_FAILED）并通知该会话；
+  // - 超时 reject（DSH_CLOSE_TIMEOUT，resultUnknown），但请求本身还在飞：会话级登记保留到迟到的回复落定，
+  //   期间同一会话的接回 / 打开终端一律拒绝（不回滚重绑），迟到成功再解绑；
+  // - 同一会话并发的 close 合并成一次。
+  closeSessionStrict(sessionId, member, { timeoutMs = CLOSE_TIMEOUT_MS } = {}) {
+    return withDshSessionOp(sessionId, 'close', op => {
+      const client = this.client;
+      // 宿主进程已不在：会话没有加载在任何地方，写入锁随进程释放。
+      if (!client || client.closed) {
+        if (this.members.get(sessionId) === member) this.members.delete(sessionId);
+        return { closed: true, hostGone: true };
+      }
+      const startedAt = Date.now();
+      const request = Promise.resolve().then(() => client.request('session/close', { sessionId }, 0));
+      const settle = request.then(result => {
+        if (this.members.get(sessionId) === member) this.members.delete(sessionId);
+        return { closed: true, ms: Date.now() - startedAt, result };
+      }, error => {
+        // 宿主在 close 途中退出：会话随进程释放，算成功。
+        if (client.closed || this.client !== client) {
+          if (this.members.get(sessionId) === member) this.members.delete(sessionId);
+          return { closed: true, hostGone: true, ms: Date.now() - startedAt };
+        }
+        throw Object.assign(new Error('DSH 释放会话失败：' + (error?.message || error)), { code: 'DSH_CLOSE_FAILED', cause: error });
+      });
+      const notifyFailure = error => { try { member?.emit?.('close-failed', { sessionId, error }); } catch {} };
+      let timedOut = false;
+      const raced = new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          timedOut = true;
+          op.markUnknown();
+          op.holdUntil(settle);
+          // 迟到的回复仍按正常路径解绑或保持绑定；这里只记一笔。
+          settle.then(() => console.warn('[dsh-card] 释放会话的确认迟到，已按成功处理'), late => notifyFailure(late));
+          reject(Object.assign(new Error(`DSH 释放会话 ${Math.round(timeoutMs / 1000)} 秒未确认，结果未知`), { code: 'DSH_CLOSE_TIMEOUT', resultUnknown: true }));
+        }, timeoutMs);
+        timer.unref?.();
+        settle.then(value => { clearTimeout(timer); if (!timedOut) resolve(value); },
+          error => { clearTimeout(timer); if (!timedOut) { notifyFailure(error); reject(error); } });
+      });
+      // 释放结果未知期间再来的 close 合并到在飞的那次请求，并重新计时。
+      op.setJoinable(() => (timedOut ? Promise.race([settle, new Promise((_, reject) => {
+        const t = setTimeout(() => reject(Object.assign(new Error('DSH 释放会话仍未确认，结果未知'), { code: 'DSH_CLOSE_TIMEOUT', resultUnknown: true })), timeoutMs);
+        t.unref?.();
+        settle.finally(() => clearTimeout(t)).catch(() => {});
+      })]) : raced));
+      return raced;
+    }, { join: true });
+  }
   closeSession(sessionId, member) {
     if (this.members.get(sessionId) === member) this.members.delete(sessionId);
     const client = this.client;
@@ -151,6 +251,8 @@ class DshCardHost extends EventEmitter {
   }
   lost(client, error) {
     if (client !== this.client) return;
+    this.streamTail?.close();
+    this.streamTail = null;
     this.client = null;
     this.ready = null;
     this.closing.clear();
@@ -165,6 +267,8 @@ class DshCardHost extends EventEmitter {
     clearTimeout(this.idleTimer);
     this.onStopped?.(this);
     const client = this.client;
+    this.streamTail?.close();
+    this.streamTail = null;
     this.client = null;
     this.ready = null;
     client?.close();
@@ -193,6 +297,12 @@ function acquireDshCardHost(scope, { tagFor, capacity = CAPACITY, createClient, 
   return host;
 }
 
+const structuredHostScope = scope => 'structured:' + scope;
+
+function livePids() {
+  return [...pools.values()].flat().filter(host => !host.stopped).map(host => Number(host.pid)).filter(pid => pid > 0);
+}
+
 function shutdownDshCardHosts() {
   const hosts = [...pools.values()].flat();
   for (const host of hosts) host.stop();
@@ -200,4 +310,4 @@ function shutdownDshCardHosts() {
   return hosts.length;
 }
 
-module.exports = { DshCardHost, HostedAcpClient, acquireDshCardHost, shutdownDshCardHosts, CAPACITY, IDLE_CLOSE_MS };
+module.exports = { DshCardHost, HostedAcpClient, acquireDshCardHost, shutdownDshCardHosts, structuredHostScope, livePids, CAPACITY, IDLE_CLOSE_MS };

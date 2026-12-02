@@ -3,7 +3,7 @@ const { EventEmitter } = require('events');
 const { randomUUID, createHash } = require('crypto');
 const { ClaudeStreamClient, protocolError } = require('../main/claude-stream-client');
 const { resolveHandshakeBudget } = require('./claude-handshake-timeout.js');
-const { CONTINUATION_ORIGINS, claudeTranscriptTurns, tailClaudeRecords } = require('./claude-native-transcript');
+const { CONTINUATION_ORIGINS, claudeTranscriptTurns, tailClaudeRecords, hubSystemFrame } = require('./claude-native-transcript');
 const { findNativeClaudeHistory, processExists, renameNativeClaudeHistory } = require('./claude-native-history');
 const ownership = require('./native-session-ownership');
 const { ClaudeNativeActivities } = require('./claude-native-activities');
@@ -14,6 +14,8 @@ const { noteSessionStart } = require('./claude-model-discovery');
 const BACKEND = 'claude-stream-json';
 const TERMINAL = new Set(['completed', 'failed', 'interrupted']);
 const DELEGATED = new Set(['local_agent', 'local_workflow']);
+// 点停止后，拒绝待批请求、停后台任务、撤回插话这些附带动作总共最多等 3 秒。
+const STOP_BUDGET_MS = 3000;
 const TASK_TERMINAL = new Set(['completed', 'failed', 'stopped', 'killed', 'cancelled']);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // Measured against Claude Code 2.1.269: `/effort banana` answers "Valid options
@@ -40,6 +42,18 @@ function stable(value) {
   if (Array.isArray(value)) return value.map(stable);
   if (value && typeof value === 'object') return Object.fromEntries(Object.keys(value).sort().map(key => [key, stable(value[key])]));
   return value;
+}
+const sameRule = (a, b) => JSON.stringify(stable({ ...a, destination: null })) === JSON.stringify(stable({ ...b, destination: null }));
+function allowedPermissionUpdates(request, updates) {
+  if (!Array.isArray(updates)) throw protocolError('权限规则格式无效', 'CLAUDE_PERMISSION_INVALID');
+  const suggestions = Array.isArray(request.params?.suggestions) ? request.params.suggestions : [];
+  const planEdits = request.params?.toolName === 'ExitPlanMode' ? [{ type: 'setMode', mode: 'acceptEdits' }] : [];
+  return updates.map(update => {
+    if (!update || typeof update !== 'object' || ![...suggestions, ...planEdits].some(allowed => sameRule(allowed, update))) {
+      throw protocolError('这条权限规则不是 Claude 为本次请求建议的，未采用', 'CLAUDE_PERMISSION_INVALID');
+    }
+    return { ...update, destination: 'session' };
+  });
 }
 function digest(content) { return createHash('sha256').update(JSON.stringify(stable(canonicalContent(content)))).digest('hex'); }
 function textOf(content) {
@@ -74,6 +88,9 @@ class ClaudeNativeSession extends EventEmitter {
       && options.restoredRuntime.state !== 'idle';
     this.records = new Map();
     for (const saved of options.restoredRecords || []) {
+      // /clear 换绑 id 后，旧 id 下已结束的提交仍留在本会话的提交日志里；它们属于旧对话，跳过即可。
+      // 没结束的旧提交仍按原规则拒绝，避免把另一段对话的悬空提交认到新对话上。
+      if (saved.providerSessionId !== this.sessionId && TERMINAL.has(saved.status || saved.sendStatus)) continue;
       if (saved.providerSessionId !== this.sessionId) throw new Error('Stored submission belongs to a different Claude session');
       if (digest(saved.content) !== saved.promptFingerprint) throw new Error('Stored Claude submission content is corrupted');
       const savedStatus = saved.status || saved.sendStatus;
@@ -99,6 +116,8 @@ class ClaudeNativeSession extends EventEmitter {
     }
     this.queue = [];
     this.active = null;
+    // 已写进引擎、还没被读到的插话（见 steer()）。
+    this.steering = [];
     this.seen = new Set();
     this.tasks = new Map();
     this.activities = new ClaudeNativeActivities(options);
@@ -171,7 +190,11 @@ class ClaudeNativeSession extends EventEmitter {
     const echoed = /<command-name>\s*([^<]+?)\s*<\/command-name>/.exec(textOf(message.message.content));
     if (!echoed) return false;
     const normalize = value => String(value).trim().replace(/^\//, '').toLowerCase();
-    return normalize(echoed[1]) === normalize(record.commandName);
+    // 别名命令：引擎回显的是正式名（2026-11-30 真机：/cost 回显 /usage）。不认别名会判「回显正文不同」断开连接，
+    // 后面排队的命令全卡在待核对。只认已知别名，别的命令名不同仍按不符处理。
+    const ALIASES = { cost: 'usage' };
+    const sent = normalize(record.commandName);
+    return normalize(echoed[1]) === (ALIASES[sent] || sent) || normalize(echoed[1]) === sent;
   }
 
   update(patch) {
@@ -207,7 +230,8 @@ class ClaudeNativeSession extends EventEmitter {
     this.runtime = { ...this.runtime, ...patch, recoveryReady: this.recoveryReady,
       backgroundTasks, backgroundActivities,
       revision: this.runtime.revision + 1, observedAt: Date.now(),
-      queued: this.queue.map(record => ({ submissionId: record.submissionId, userMessageId: record.userMessageId })) };
+      queued: this.queue.map(record => ({ submissionId: record.submissionId, userMessageId: record.userMessageId })),
+      steering: (this.steering || []).map(record => ({ submissionId: record.submissionId, userMessageId: record.userMessageId, steerOf: record.steerOf })) };
     this.emit('state', this.runtime);
   }
 
@@ -250,7 +274,7 @@ class ClaudeNativeSession extends EventEmitter {
       throw protocolError('旧 Claude 写入进程仍存活，请先在原 Hub 结束该会话再恢复', 'CLAUDE_WRITER_ACTIVE');
     }
     const launchArgs = [...(this.options.launchArgs || [])];
-    if (this.options.ownership) {
+    if (this.options.ownership === true) {
       let proof;
       try { proof = await ownership.assertNoOtherHubOwner(this.options, this.sessionId); }
       catch (error) { if (error.nativeDraft) this.emit('migration-draft', error.nativeDraft); throw error; }
@@ -260,7 +284,12 @@ class ClaudeNativeSession extends EventEmitter {
       if (this.closed) throw protocolError('Claude startup was cancelled before ownership', 'CLAUDE_CLOSED');
       this.lease = ownership.claimThread(this.options, this.sessionId, null);
     }
-    if (this.options.resumeSessionId) {
+    // 终端接管回到卡片时按同一个 id 恢复；那段对话若一轮都没聊过（磁盘上还没有记录），
+    // --resume 会报 No conversation found，改用 --session-id 原样沿用这个 id。
+    if (this.options.resumeSessionId && !this.options.fork && this.options.sameIdFallback === true
+        && !findNativeClaudeHistory(this.options.resumeSessionId, this.options)) {
+      launchArgs.push('--session-id', this.options.resumeSessionId);
+    } else if (this.options.resumeSessionId) {
       launchArgs.push('--resume', this.options.resumeSessionId);
       if (this.options.fork) launchArgs.push('--fork-session', '--session-id', this.sessionId);
     } else launchArgs.push('--session-id', this.sessionId);
@@ -319,7 +348,10 @@ class ClaudeNativeSession extends EventEmitter {
       // Bind the exact spawned child before awaiting the protocol handshake.
       starting.catch(() => undefined);
       if (this.lease && this.pid) ownership.bindServerPid(this.lease, this.pid);
+      const boundEarly = !!this.pid;
       await starting;
+      // 结构化启动先做能力探测再 spawn，上面同步取 pid 时子进程还没起：握手完成后补绑一次。
+      if (!boundEarly && this.lease && this.pid && this.client === client) ownership.bindServerPid(this.lease, this.pid);
       if (this.options.resumeSessionId) {
         const elapsedMs = Math.round(performance.now() - handshakeStarted);
         this.backstage.note('Claude 连接完成', `initialize 已确认，耗时 ${elapsedMs} ms；历史 ${handshake.bytes} bytes`);
@@ -353,8 +385,19 @@ class ClaudeNativeSession extends EventEmitter {
     // 普通会话用的是和「核对上次任务」按钮完全相同的语义（2026-09-24 用户决定：
     // 不要再弹这个提示）。此刻 start() 已确认旧 writer 退出、新进程刚起，旧提交
     // 不可能还在跑；按钮能做的也只是登记「不重发、不追认成功」，让人去点毫无增益。
-    if (this.unreconciled && !this.options.meetingId && this.options.autonomous !== true) {
-      try { await this.reconcileFromHistory({ source: 'hub' }); }
+    // 无人值守会话（autonomous，非群聊）没人会来点核对：会话记录尾部没有悬空的工具（上一步不是做到一半）时，
+    // 同样自动核对放行（只登记「不重发、不追认成功」）；有悬空工具才停下等人确认。
+    let autonomousClear = false;
+    // 只对结构化会话启用；其余无人值守会话（如联赛席位）保持原样：停下等人确认。
+    if (this.options.structured === true && this.unreconciled && !this.options.meetingId && this.options.autonomous === true) {
+      try {
+        const tail = require('./claude-native-tail').readClaudeTranscriptTail(this.historyPath());
+        autonomousClear = !tail.danglingTool;
+        if (tail.danglingTool) this.update({ reason: `上一步结果不明：${tail.danglingTool.name} 可能执行了一半；不会自动重发` });
+      } catch (error) { this.emit('action-error', '无人值守会话核对上一步失败：' + error.message); }
+    }
+    if (this.unreconciled && !this.options.meetingId && (this.options.autonomous !== true || autonomousClear)) {
+      try { await this.reconcileFromHistory({ source: autonomousClear ? 'hub-autonomous' : 'hub' }); }
       // 失败就让它看得见：状态留在「待核对」，界面上的核对按钮仍然可用。
       catch (error) { this.emit('action-error', '上次任务自动核对未完成：' + error.message); }
     }
@@ -409,13 +452,142 @@ class ClaudeNativeSession extends EventEmitter {
       this.cancelBeforeSend(record);
       return record.ack;
     }
+    if (this.canSteer(record, options)) return this.steer(record);
     const busy = !!this.active || this.activities.live().length > 0 || this.queue[0] !== record;
     this.pump().catch(error => this.disconnect(error));
     return busy ? this.receipt(record) : record.ack;
   }
 
+  // 回合中途插话（2.1.322 实测）：回合在跑时再写一条 user 帧，CLI 会在当前工具结束后把它并进这一轮，
+  // 回显带 isReplay、整轮只出一个 result，回答会照顾到插话内容 —— 与终端里边跑边打字一致。
+  // 只对用户在界面亲手发的普通消息这样做；自动续跑、组队派话、斜杠命令仍排到下一轮。
+  canSteer(record, options = {}) {
+    const host = this.active;
+    return options.channelSource === 'user' && options.steer !== false && !record.commandName
+      && !record.shouldWrite && !record.beforeWrite && !!host && host.accepted && !TERMINAL.has(host.status)
+      && this.queue[0] === record && !this.cancellation && !this.unreconciled && !this.reconnectPending
+      && !this.reconnecting && !this.closed && !this.client?.failure && this.runtime.connection === 'connected';
+  }
+
+  steer(record) {
+    const host = this.active;
+    this.queue = this.queue.filter(item => item !== record);
+    record.status = 'submitting'; record.submittedAt = Date.now(); record.writeStarted = true;
+    record.steerOf = host.userMessageId;
+    this.steering.push(record);
+    this.update({});
+    this.client.write({ type: 'user', uuid: record.userMessageId, session_id: this.sessionId,
+      parent_tool_use_id: null, message: { role: 'user', content: record.content }, origin: { kind: 'human' } })
+      .catch(error => this.disconnect(error));
+    this.backstage.note('插话', 'Claude 在当前步骤结束后读到这条消息，并入本轮回答');
+    return { ...this.receipt(record), sendStatus: 'steered', steer: true };
+  }
+
+  // 停止时撤回还没被引擎读到的插话（cancel_async_message，2.1.322 协议），与 interrupt 并行、总时限 3 秒。三种结果：
+  //   引擎明确答「已撤回」→ 没发出：卡片标「插话未发出」、从待发箱拿掉，退回输入框可重发；
+  //   引擎答撤不回（已读到）→ 它属于被停的这一轮，随本轮中断结束（settleStoppedSteer）；
+  //   3 秒没答复 → 结果不明，标「插话待核对」：不从待发箱删、不提示重发、不提成新一轮；之后回显到了照样对上（见 message() 的 lateSteer）。
+  // 三种都不由 Hub 提成新一轮。
+  async withdrawSteering(client, budgetMs = STOP_BUDGET_MS) {
+    const pending = [...this.steering];
+    if (!pending.length) return;
+    this.withdrawingSteer = true;
+    const timeout = new Promise(resolve => { const t = setTimeout(() => resolve('timeout'), budgetMs); t.unref?.(); });
+    try {
+      await Promise.all(pending.map(async record => {
+        let result;
+        try { result = await Promise.race([client.control({ subtype: 'cancel_async_message', message_uuid: record.userMessageId }), timeout]); }
+        catch (error) { this.emit('diagnostic', { type: 'steer-withdraw-failed', message: error.message }); result = 'timeout'; }
+        if (!this.steering.includes(record)) return;
+        if (result === 'timeout') { this.markSteerUnverified(record); return; }
+        if (result?.cancelled !== true) { record.readByEngine = true; return; } // 引擎已读到：属于本轮
+        this.steering = this.steering.filter(item => item !== record);
+        clearTimeout(record.timer);
+        this.lifecycle('submission-cancelled', record, { status: 'interrupted', accepted: false, steerOf: record.steerOf, withdrawn: true }, () => {
+          record.status = 'interrupted';
+          this.update({});
+        });
+        record.reject(Object.assign(protocolError('已停止：这条插话没有发出，可在卡片上重发', 'CLAUDE_STEER_WITHDRAWN'), { notSent: true }));
+        this.backstage.note('插话', '已停止本轮，这条插话已撤回、没有发出，可重发');
+      }));
+    } finally {
+      this.withdrawingSteer = false;
+      this.pump().catch(error => this.disconnect(error));
+    }
+  }
+
+  // 插话的回显：本轮还在跑 → 这条并入本轮（卡片上作为本轮的补充消息显示，不单开一轮）；
+  // 本轮已先结束 → pump() 已把它提升成下一轮的正式提交，走普通回显确认。
+  steerEcho(record, message) {
+    if (!this.echoMatches(message, record)) {
+      this.disconnect(protocolError('Claude 回显正文与本次提交不同', 'CLAUDE_CONTENT_MISMATCH'));
+      record.status = 'content-mismatch';
+      this.update({ submission: this.receipt(record) });
+      return;
+    }
+    const host = this.active;
+    this.steering = this.steering.filter(item => item !== record);
+    const at = Date.now();
+    record.accepted = true; record.status = 'completed'; record.acceptedAt = at; record.completedAt = at; record.receiptSource = 'echo';
+    this.lifecycle('submission-accepted', record, { status: 'completed', accepted: true, acceptedAt: at, completedAt: at,
+      steerOf: record.steerOf }, () => this.update({}));
+    record.resolve(this.receipt(record));
+    this.emit('item', { message, userMessageId: host?.userMessageId || record.userMessageId });
+  }
+
+  // 撤回没答复：结果不明，记「待核对」。不发 withdrawn（待发箱条目留着，按会话记录对账），不带 notSent（界面不提示重发），
+  // 不留在插话列表（pump 不会提升它）；回显晚到时 message() 按 lateSteer 对上。
+  markSteerUnverified(record) {
+    this.steering = this.steering.filter(item => item !== record);
+    clearTimeout(record.timer);
+    (this.lateSteer ||= new Map()).set(record.userMessageId, record);
+    // 走 lifecycle 落盘：重启后这条仍是「待核对」，不会被当成已发或未发。
+    this.lifecycle('submission-unverified', record, { status: 'unknown', accepted: false, steerOf: record.steerOf, unverified: true }, () => {
+      record.status = 'unknown';
+      this.update({});
+    });
+    record.reject(protocolError('已停止：这条插话是否送达待核对，不会自动重发', 'CLAUDE_SUBMISSION_UNKNOWN'));
+    this.backstage.note('插话', '已停止本轮；这条插话引擎没答复撤回结果，记为待核对，不自动重发');
+  }
+
+  // 停止那一刻排着的插话，本轮结束后的收尾：引擎已读到的随本轮中断结束（算已送达，不再单开一轮）；
+  // 其余（理论上撤回已全部有结论）按待核对处理。都不提成新一轮。
+  settleStoppedSteer(record) {
+    this.steering = this.steering.filter(item => item !== record);
+    clearTimeout(record.timer);
+    if (record.readByEngine) {
+      const at = Date.now();
+      record.accepted = true; record.status = 'interrupted'; record.acceptedAt = at; record.completedAt = at; record.receiptSource = 'withdraw-refused';
+      this.lifecycle('submission-accepted', record, { status: 'interrupted', accepted: true, acceptedAt: at, completedAt: at, steerOf: record.steerOf },
+        () => this.update({}));
+      record.resolve(this.receipt(record));
+      this.backstage.note('插话', '已停止本轮；这条插话引擎已读到，随本轮一起结束，不再单独跑');
+      return;
+    }
+    this.markSteerUnverified(record);
+  }
+
   async pump() {
-    if (this.active || this.activities.live().length || this.closed || this.unreconciled || this.reconnectPending || this.client.failure || !this.queue[0]?.durable) return;
+    if (!this.active && this.steering.some(record => record.stopped)) {
+      if (this.withdrawingSteer) return; // 撤回答复还没回来：先不动，答复或 3 秒到点后再收尾
+      for (const record of this.steering.filter(item => item.stopped)) this.settleStoppedSteer(record);
+    }
+    // 只有「本轮自然先结束、没点停止」时才把排着的插话按下一轮接上（引擎本来就会这么跑）；停止中 / 停止后一律不提升。
+    if (!this.active && this.steering.length && !this.cancellation && !this.closed && !this.unreconciled && !this.client?.failure) {
+      // 本轮在插话被读到之前就结束了：CLI 会把它当成下一轮来跑。按正式提交等它的回显，不再写一遍。
+      const record = this.steering.shift();
+      record.steerOf = null;
+      // 后面还排着的插话改挂到新的这一轮：CLI 若把几条排着的输入并成一轮，它们的回显会在这一轮里到达。
+      for (const rest of this.steering) rest.steerOf = record.userMessageId;
+      this.active = record;
+      this.update({ state: 'starting', reason: '正在提交给 Claude', turnId: record.userMessageId, apiRetry: null,
+        userMessageId: record.userMessageId, submission: this.receipt(record), requests: [], startedAt: 0, completedAt: 0 });
+      record.timer = setTimeout(() => {
+        this.receiptDeadline(record).catch(error => this.disconnect(error));
+      }, this.options.submissionTimeoutMs || NATIVE_CONFIRMATION_MS);
+      return;
+    }
+    if (this.active || this.steering.length || this.activities.live().length || this.closed || this.unreconciled || this.reconnectPending || this.client.failure || !this.queue[0]?.durable) return;
     const record = this.queue.shift();
     this.active = record;
     record.status = 'submitting';
@@ -523,9 +695,14 @@ class ClaudeNativeSession extends EventEmitter {
   disconnect(error) {
     if (this.closed) return;
     if (this.cancellation) { clearTimeout(this.cancellation.timer); this.cancellation = null; }
+    this.lateSteer?.clear(); // 旧连接上的待核对插话不再等这条流的回显，交给重连后的核对
     this.print('\n[连接中断] ' + (error && error.message || '') + '\n');
     this.unreconciled = true;
     const record = this.active;
+    for (const steered of this.steering.splice(0)) {
+      if (!TERMINAL.has(steered.status)) steered.status = 'unknown';
+      steered.reject(error);
+    }
     this.lateAckRecovery = error.code === 'CLAUDE_SUBMISSION_TIMEOUT' && record
       ? {record,client:this.client,epoch:this.runtime.epoch} : null;
     if (record) {
@@ -546,8 +723,18 @@ class ClaudeNativeSession extends EventEmitter {
 
   message(message) {
     if (this.closed) return;
+    // /clear 会让引擎换一个新会话 id 继续跑（实测 2.1.322：先发 conversation_reset，之后的帧都带新 id；
+    // reset 帧里的 new_conversation_id 与之后帧的 session_id 不一定相同，以之后帧为准）。
+    // 不跟着换 id，后续输出全被当成外来会话丢掉，卡片变哑；兜底接管也会 resume 回旧对话。
+    if (message.type === 'conversation_reset') {
+      this.resetPending = { from: this.sessionId, hint: message.new_conversation_id || null,
+        trigger: message.trigger || 'clear', at: Date.now() };
+      this.emit('diagnostic', { type: 'conversation-reset', from: this.sessionId, hint: this.resetPending.hint });
+      return;
+    }
     if (message.session_id && message.session_id !== this.sessionId) {
-      this.emit('diagnostic', { type: 'foreign-session', sessionId: message.session_id }); return;
+      if (this.resetPending && UUID.test(message.session_id)) this.rebindSessionId(message.session_id, this.resetPending.trigger);
+      else { this.emit('diagnostic', { type: 'foreign-session', sessionId: message.session_id }); return; }
     }
     if (message.type === 'result' && message.uuid && this.completedResultIds.has(message.uuid)) return;
     const identity = message.uuid && message.type + ':' + message.uuid;
@@ -556,6 +743,8 @@ class ClaudeNativeSession extends EventEmitter {
       this.seen.add(identity);
       if (this.seen.size > 4096) this.seen.delete(this.seen.values().next().value);
     }
+    // Account-level quota, not part of any turn: hand it to the account panel.
+    if (message.type === 'rate_limit_event') { this.emit('rate-limit', message.rate_limit_info || null); return; }
     const record = this.active;
     let outputOwner = this.activities.owner(message, record);
     const isToolResult = message.type === 'user' && Array.isArray(message.message?.content)
@@ -602,6 +791,45 @@ class ClaudeNativeSession extends EventEmitter {
         this.emit('item', { message, userMessageId: activity.userMessageId });
         return;
       }
+      // 插话按 uuid 认：有在跑的一轮就并进这一轮（steerOf 跟着改成当前轮，避免挂在已结束的旧轮上对不上号）。
+      const steered = this.steering.find(item => item.userMessageId === message.uuid);
+      if (steered && record && !TERMINAL.has(record.status)) { steered.steerOf = record.userMessageId; this.steerEcho(steered, message); return; }
+      if (steered && !record && this.echoMatches(message, steered)) {
+        // 没有在跑的一轮（如停止后撤回还没答复时）引擎就读到了这条插话：它就是下一轮，按正式提交接上。
+        this.steering = this.steering.filter(item => item !== steered);
+        steered.steerOf = null; steered.status = 'submitting';
+        for (const rest of this.steering) rest.steerOf = steered.userMessageId;
+        this.active = steered;
+        this.update({ state: 'starting', turnId: steered.userMessageId, userMessageId: steered.userMessageId, submission: this.receipt(steered),
+          requests: [], startedAt: 0, completedAt: 0 });
+        this.acceptSubmission(steered, 'echo');
+        return;
+      }
+      const late = this.lateSteer?.get(message.uuid);
+      if (late && this.echoMatches(message, late)) {
+        // 停止时记为待核对的插话，回显晚到 = 引擎确实收到了：对上它，输出不丢。
+        this.lateSteer.delete(message.uuid);
+        late.cancelled = false;
+        late.ack = new Promise((resolve, reject) => { late.resolve = resolve; late.reject = reject; }); late.ack.catch(() => undefined);
+        if (record && !TERMINAL.has(record.status)) {
+          // 这时另一轮在跑：按 uuid 精确对上这条插话本身（结清待核对与待发箱），仍挂在它原来那一轮上，不挂到正在跑的这一轮。
+          const at = Date.now();
+          late.accepted = true; late.status = 'completed'; late.acceptedAt = at; late.completedAt = at; late.receiptSource = 'echo';
+          this.lifecycle('submission-accepted', late, { status: 'completed', accepted: true, acceptedAt: at, completedAt: at,
+            steerOf: late.steerOf }, () => this.update({}));
+          late.resolve(this.receipt(late));
+          this.emit('item', { message, userMessageId: late.steerOf || late.userMessageId });
+          this.backstage.note('插话', '停止时待核对的插话引擎已收到，已对上');
+          return;
+        }
+        late.steerOf = null; late.status = 'submitting';
+        this.active = late;
+        this.update({ state: 'starting', turnId: late.userMessageId, userMessageId: late.userMessageId, submission: this.receipt(late),
+          requests: [], startedAt: 0, completedAt: 0 });
+        this.acceptSubmission(late, 'echo');
+        this.backstage.note('插话', '停止时待核对的插话引擎已收到，按引擎开的这一轮接上');
+        return;
+      }
       if (!record || message.uuid !== record.userMessageId) {
         this.emit('diagnostic', { type: 'unmatched-user', userMessageId: message.uuid }); return;
       }
@@ -628,16 +856,37 @@ class ClaudeNativeSession extends EventEmitter {
           status: Number(message.error_status) || null, error: message.error || null,
           delayMs: Number(message.retry_delay_ms) || 0, at: Date.now(), userMessageId: record.userMessageId } });
       }
+      // 引擎自己改了权限模式（2.1.322 实测：批准 ExitPlanMode 后发 status 帧 permissionMode=default）：
+      // 跟着改，否则卡片旁「计划模式」横幅一直挂着、下一轮还以为在计划模式。
+      if (message.subtype === 'status' && typeof message.permissionMode === 'string' && message.permissionMode
+          && message.permissionMode !== this.runtime.permissionMode) {
+        this.update({ permissionMode: message.permissionMode });
+      }
       if (message.subtype === 'init') {
         this.update({ actualModel: message.model, capabilities: {
           tools: message.tools || [], commands: message.slash_commands || [], mcpServers: message.mcp_servers || [],
           skills: message.skills || [], plugins: message.plugins || [],
+          // 「启动加载」浮层：子 Agent 类型、模型、权限模式、输出风格（init 帧原样，拿不到就空）。
+          agents: Array.isArray(message.agents) ? message.agents.map(String) : [],
+          model: typeof message.model === 'string' ? message.model : '',
+          permissionMode: typeof message.permissionMode === 'string' ? message.permissionMode : '',
+          outputStyle: typeof message.output_style === 'string' ? message.output_style : '',
           cliVersion: message.claude_code_version || '',
           epoch: this.runtime.epoch, sessionId: this.sessionId, observedAt: Date.now() } });
         // init 帧是本地 CLI 版本唯一可靠的来源，模型下拉靠它判断哪些新模型被
         // 版本挡住；顺带在缓存过期时后台刷新官方模型目录，这样「开一个新会话」
         // 就足以发现当天发布的新模型。内部不抛、不等网络。
         noteSessionStart(message.claude_code_version);
+      }
+      // 自动 / 手动压缩记在这一轮上（卡片插一行「已自动压缩：180k → 40k」，压缩后 token 取下一次模型调用的输入）。
+      if (message.subtype === 'compact_boundary') {
+        const owner = record || outputOwner;
+        if (owner) {
+          if (!Array.isArray(owner.compactions)) owner.compactions = [];
+          const meta = message.compact_metadata || {};
+          owner.compactions.push({ trigger: typeof meta.trigger === 'string' ? meta.trigger : null,
+            preTokens: Number.isFinite(Number(meta.pre_tokens)) ? Number(meta.pre_tokens) : null, at: Date.now() });
+        }
       }
       if (message.subtype === 'task_started' && message.task_id) {
         const owner = this.activities.toolOwners.get(message.tool_use_id) || outputOwner;
@@ -647,6 +896,7 @@ class ClaudeNativeSession extends EventEmitter {
           || (message.subtype === 'task_updated' && TASK_TERMINAL.has(message.patch?.status))) {
         this.tasks.delete(message.task_id);
       }
+      this.captureSystemFrame(message, outputOwner);
       this.update({});
       this.emit('item', { message, userMessageId: record?.userMessageId || null });
       return;
@@ -709,6 +959,42 @@ class ClaudeNativeSession extends EventEmitter {
     } else this.emit('diagnostic', { type: 'unsupported-event', messageType: message.type });
   }
 
+  // Hook 起止与子 Agent 任务进度进本轮记录，卡片和其他 Hub 窗口都从记录里读。
+  // 任务帧按发起它的工具调用归属；task_updated 不带工具编号，按 task_started 记下的归属找。
+  captureSystemFrame(message, outputOwner) {
+    if (this.unreconciled) return;
+    const frame = hubSystemFrame(message);
+    if (!frame) return;
+    if (!this.taskRecords) this.taskRecords = new Map();
+    if (!this.hookRecords) this.hookRecords = new Map();
+    let owner = outputOwner;
+    // Hook 结果帧可能在回合结束后才到：按开始时记下的归属找回那一轮，保证「运行中」能被结果覆盖。
+    if (frame.subtype === 'hub_hook') {
+      owner = this.hookRecords.get(frame.hookId) || outputOwner;
+      if (message.subtype === 'hook_response') this.hookRecords.delete(frame.hookId);
+      else if (owner) {
+        this.hookRecords.set(frame.hookId, owner);
+        if (this.hookRecords.size > 256) this.hookRecords.delete(this.hookRecords.keys().next().value);
+      }
+    }
+    if (frame.subtype === 'hub_task') {
+      owner = this.activities.toolOwners.get(message.tool_use_id) || this.taskRecords.get(frame.taskId) || outputOwner;
+      if (message.subtype === 'task_notification') this.taskRecords.delete(frame.taskId);
+      else if (owner) {
+        this.taskRecords.set(frame.taskId, owner);
+        if (this.taskRecords.size > 256) this.taskRecords.delete(this.taskRecords.keys().next().value);
+      }
+    }
+    if (!owner) return;
+    this.activities.capture(owner, frame);
+    // 回合已结束的后台子 Agent 会持续发 task_progress：只更新内存，不逐帧写盘；
+    // 开始、状态变化和完成通知照常落盘，完成帧合并了之前的进度字段。
+    if (message.subtype === 'task_progress') return;
+    const stored = owner.messages?.get(frame.uuid);
+    // 回合结束后才开始的 Hook：「运行中」不落盘，等结果帧（拦截 / 出错 / 有输出 / 覆盖先前的运行中）再写一次。
+    if (stored && !(stored.subtype === 'hub_hook' && stored.status === 'running')) this.persistLateOutput(owner, stored);
+  }
+
   finish(record, message) {
     clearTimeout(record.timer);
     const interrupted = ['aborted_streaming', 'aborted_tools'].includes(message.terminal_reason);
@@ -754,11 +1040,26 @@ class ClaudeNativeSession extends EventEmitter {
 
   request(message) {
     if (this.cancellation) {
-      this.client.respond(message.request_id, {behavior:'deny',message:'该轮正在停止，旧请求已取消'})
+      this.client.respond(message.request_id, this.options.structured === true && message.request?.subtype === 'elicitation' ? { action: 'cancel' }
+        : {behavior:'deny',message:'该轮正在停止，旧请求已取消'})
         .catch(error=>this.disconnect(error));
       return;
     }
     const r = message.request;
+    // 只有结构化会话的界面会作答表单；其余会话（含旧卡片试点）保持原样：直接回错「尚未支持」。
+    if (r.subtype === 'elicitation' && this.options.structured === true) {
+      // MCP 服务要用户填表或去浏览器登录（2.1.322 实测经 control_request 下发，回 {action, content}）。
+      // 与工具审批同一条请求列表：卡片旁表单作答，状态行显示「等你回答」。
+      const owner = this.activities.current || this.active;
+      const request = { id: message.request_id, submissionId: owner?.submissionId || null,
+        activityId: owner?.nativeActivity ? owner.userMessageId : null, epoch: this.runtime.epoch,
+        method: 'claude/elicitation', params: { serverName: r.mcp_server_name || '', message: r.message || '',
+          mode: r.mode === 'url' ? 'url' : 'form', url: r.url || '', elicitationId: r.elicitation_id || null,
+          requestedSchema: r.requested_schema || null, propertyOrder: Array.isArray(r.property_order) ? r.property_order : null,
+          title: r.title || r.display_name || '', description: r.description || '' }, raw: r };
+      this.update({ state: 'waiting', requests: [...this.runtime.requests, request], reason: null });
+      return;
+    }
     if (r.subtype !== 'can_use_tool') {
       const reason = 'Hub 尚未支持 Claude 控制请求：' + r.subtype;
       this.emit('action-error', reason);
@@ -781,20 +1082,47 @@ class ClaudeNativeSession extends EventEmitter {
     if (identity && (identity.epoch !== request.epoch || identity.submissionId !== request.submissionId)) {
       throw protocolError('Claude request belongs to a different turn or connection', 'CLAUDE_STALE_REQUEST');
     }
-    if (!decision || !['allow', 'deny'].includes(decision.behavior)) throw new Error('Explicit allow/deny decision required');
-    const response = decision.behavior === 'deny' ? { behavior: 'deny', message: decision.message || '用户拒绝' }
-      : { behavior: 'allow', updatedInput: decision.updatedInput || request.raw.input };
-    if (decision.updatedPermissions) response.updatedPermissions = decision.updatedPermissions;
+    let response, stale;
+    if (request.method === 'claude/elicitation') {
+      // 表单按 MCP 给的字段表校验后原样交回；登录（url）类只有「已完成 / 不登录」，没有字段。
+      response = request.params.mode === 'url' && decision?.action === 'accept' ? { action: 'accept' }
+        : require('./acp-elicitation').validateElicitation(decision, request.params.requestedSchema || { type: 'object', properties: {} });
+      stale = { action: 'cancel' };
+    } else {
+      if (!decision || !['allow', 'deny'].includes(decision.behavior)) throw new Error('Explicit allow/deny decision required');
+      response = decision.behavior === 'deny' ? { behavior: 'deny', message: decision.message || '用户拒绝' }
+        : { behavior: 'allow', updatedInput: decision.updatedInput || request.raw.input };
+      // 规则只随「允许」交回，且只能是 Claude 随这条请求给的建议规则（或计划审批的「自动改文件」），落点一律本会话：
+      // 渲染层或其他 IPC 调用方都不能借此提权或往项目 / 用户设置里写永久规则。
+      if (decision.behavior === 'allow' && decision.updatedPermissions) response.updatedPermissions = allowedPermissionUpdates(request, decision.updatedPermissions);
+      stale = {behavior:'deny',message:'原操作已失效，未继续执行'};
+    }
     let revoked = false;
     await this.client.respond(requestId, response, null, value => {
       revoked = !!this.cancellation || this.closed || request.epoch !== this.runtime.epoch
         || this.runtime.connection !== 'connected' || !this.runtime.requests.includes(request);
-      return revoked ? {behavior:'deny',message:'原操作已失效，未继续执行'} : value;
+      return revoked ? stale : value;
     });
     if (revoked) throw protocolError('该轮操作已失效，未继续执行', 'CLAUDE_STALE_REQUEST');
     const requests = this.runtime.requests.filter(r => r.id !== requestId);
+    // 表单 / 登录请求不是工具审批，不进批准记录。
+    if (request.method === 'claude/elicitation') {
+      const stillOwns = request.epoch === this.runtime.epoch && request.submissionId === (this.active?.submissionId || null);
+      this.update({ requests, ...(stillOwns ? { state: this.unreconciled ? 'unknown'
+        : requests.length ? 'waiting' : this.active?.accepted ? 'running' : this.runtime.state } : {}) });
+      return;
+    }
+    // 「批准记录」：本会话批过 / 拒过的权限（最近 40 条，只留工具、参数摘要、范围与规则，不留原始参数）。
+    const toolName = String(request.params?.toolName || request.raw?.tool_name || '工具');
+    const rules = Array.isArray(response.updatedPermissions) ? response.updatedPermissions.map(rule => ({ type: String(rule?.type || ''),
+      behavior: String(rule?.behavior || ''), destination: String(rule?.destination || ''),
+      rules: (Array.isArray(rule?.rules) ? rule.rules : []).map(r => ({ toolName: String(r?.toolName || ''), ruleContent: r?.ruleContent == null ? '' : String(r.ruleContent).slice(0, 200) })),
+      mode: rule?.mode ? String(rule.mode) : '' })) : [];
+    const approval = { id: String(requestId), tool: toolName, detail: require('./channel/tool-activity').toolDetail(toolName, request.raw?.input || {}),
+      decision: response.behavior, scope: rules.length ? 'session' : 'once', rules, at: Date.now() };
+    const approvals = [...(Array.isArray(this.runtime.approvals) ? this.runtime.approvals : []), approval].slice(-40);
     const stillOwnsTurn = request.epoch === this.runtime.epoch && request.submissionId === (this.active?.submissionId || null);
-    this.update({ requests, ...(stillOwnsTurn ? { state: this.unreconciled ? 'unknown'
+    this.update({ requests, approvals, ...(stillOwnsTurn ? { state: this.unreconciled ? 'unknown'
       : requests.length ? 'waiting' : this.active?.accepted ? 'running' : this.runtime.state } : {}) });
   }
 
@@ -825,7 +1153,7 @@ class ClaudeNativeSession extends EventEmitter {
     if (!this.active && !this.runtime.requests.length && !this.activities.live().length && !this.tasks.size) {
       return { interrupted: false, reason: 'idle' };
     }
-    const client=this.client, epoch=this.runtime.epoch, requestedAt=Date.now();
+    const client=this.client, epoch=this.runtime.epoch, requestedAt=Date.now(), structured=this.options.structured === true;
     const cancellation={epoch,requestedAt,deadlineAt:requestedAt+(this.options.cancelTimeoutMs || NATIVE_CONFIRMATION_MS),
       hadWork:!!(this.active || this.activities.pending().length || this.tasks.size)};
     this.cancellation=cancellation;
@@ -834,6 +1162,7 @@ class ClaudeNativeSession extends EventEmitter {
       requestedAt,deadlineAt:cancellation.deadlineAt}});
     const failCancellation = error => {
       if (this.cancellation !== cancellation || this.client !== client || this.runtime.epoch !== epoch) return;
+      if (structured && cancellation.unresolved) return; // 并行动作与外层 catch 可能各报一次：只记一次
       // Elapsed time cannot prove that the writer stopped. Keep consuming the
       // same stream so its terminal receipt can still settle this cancellation.
       // 但从这一刻起它不再是「正在停止」，而是「停止结果待核对」：写入闸门照旧
@@ -845,13 +1174,36 @@ class ClaudeNativeSession extends EventEmitter {
     };
     cancellation.timer=setTimeout(()=>failCancellation(protocolError('Claude 停止未在期限内确认，结果待核对；不会自动重发','CLAUDE_CANCEL_TIMEOUT')),
       Math.max(1,cancellation.deadlineAt-Date.now()));
+    if (!structured) {
+      // 非结构化会话（含旧卡片试点）：写出顺序与改动前一致——逐个拒绝待批请求、逐个 stop_task、最后 interrupt。
+      try {
+        for (const record of this.steering) record.stopped = true;
+        for (const request of requests) if(client.requests?.has(request.id))
+          await client.respond(request.id,{behavior:'deny',message:'用户已停止本轮'});
+        for (const task of this.tasks.values()) await client.control({ subtype: 'stop_task', task_id: task.id });
+        await client.control({ subtype: 'interrupt' });
+        await this.withdrawSteering(client, STOP_BUDGET_MS);
+      } catch (error) { failCancellation(error); throw error; }
+      return { requested: true };
+    }
     try {
-      // Replies already in writeQueue recheck the cancellation at their actual
-      // write; remaining requests are denied without exposing stale buttons.
-      for (const request of requests) if(client.requests?.has(request.id))
-        await client.respond(request.id,{behavior:'deny',message:'用户已停止本轮'});
-      for (const task of this.tasks.values()) await client.control({ subtype: 'stop_task', task_id: task.id });
-      await client.control({ subtype: 'interrupt' });
+      // 停止第一个写出（写队列按调用顺序）：interrupt 不排在拒绝待批请求、stop_task、撤回插话后面。
+      const interrupting = client.control({ subtype: 'interrupt' });
+      // 停止那一刻排着的插话一律不再提成新一轮（见 pump / settleStoppedSteer）。
+      for (const record of this.steering) record.stopped = true;
+      // 其余并行：待批请求拒绝 / 表单取消（写入时再核对一次停止状态）、后台任务 stop_task、撤回还没被读到的插话。
+      const others = [
+        ...requests.filter(request => client.requests?.has(request.id)).map(request => client.respond(request.id,
+          request.method === 'claude/elicitation' ? { action: 'cancel' } : {behavior:'deny',message:'用户已停止本轮'})),
+        ...[...this.tasks.values()].map(task => client.control({ subtype: 'stop_task', task_id: task.id })),
+        this.withdrawSteering(client, STOP_BUDGET_MS),
+      ];
+      const all = Promise.all([interrupting, ...others]);
+      all.catch(failCancellation); // 3 秒后才失败的照样记为「停止结果待核对」
+      // 总共最多等 3 秒；停止是否生效只认引擎的 terminal_reason，超时由 cancellation.timer 兜底。
+      let budget;
+      try { await Promise.race([all, new Promise(resolve => { budget = setTimeout(resolve, STOP_BUDGET_MS); budget.unref?.(); })]); }
+      finally { clearTimeout(budget); }
     } catch (error) { failCancellation(error); throw error; }
     return { requested: true }; // Only the terminal_reason confirms interruption.
   }
@@ -1019,7 +1371,9 @@ class ClaudeNativeSession extends EventEmitter {
   async readAccountUsage() {
     if (this.closed || this.runtime.connection !== 'connected' || !this.client) return null;
     const client = this.client;
-    const response = await client.control({ subtype: 'get_usage' });
+    // skip_behaviors (structured sessions only; others keep the original payload): only the plan limits
+    // are wanted; without it the engine rescans every transcript of the last seven days on each call.
+    const response = await client.control(this.options.structured === true ? { subtype: 'get_usage', skip_behaviors: true } : { subtype: 'get_usage' });
     if (this.client !== client || this.closed) return null;
     return require('./claude-native-usage').claudeAccountUsageFromControl(response);
   }
@@ -1035,6 +1389,13 @@ class ClaudeNativeSession extends EventEmitter {
   }
 
   historyPath() { return findNativeClaudeHistory(this.sessionId, this.options); }
+  // 卡片显示用的历史（2026-11-30 换号卡顿）：见 claude-native-history.displayHistoryFile。只用于显示，historyPath 语义不变。
+  displayHistoryPath() {
+    let own = null;
+    try { own = this.historyPath(); } catch { own = null; }
+    const turnActive = ['starting', 'running', 'waiting'].includes(this.runtime?.state);
+    return require('./claude-native-history').displayHistoryFile(own, this.options, this.sessionId, this, { turnActive });
+  }
 
   async refreshContext() {
     const client = this.client;
@@ -1046,6 +1407,8 @@ class ClaudeNativeSession extends EventEmitter {
       if (![usage.totalTokens, usage.maxTokens, usage.percentage].every(Number.isFinite)
           || usage.totalTokens < 0 || usage.maxTokens <= 0) throw new Error('Claude 返回的上下文用量无效');
       this.emit('usage', usage);
+      // 「上下文构成」浮层：分类明细 + 距自动压缩余量（精简后随 nativeRuntime 到界面）。
+      try { this.update({ contextBreakdown: require('./claude-turn-details').compactContextUsage(usage) }); } catch {}
       return usage;
     } catch (error) {
       if (this.closed || this.client !== client || this.runtime.epoch !== epoch || this.runtime.userMessageId !== userMessageId) return;
@@ -1104,7 +1467,9 @@ class ClaudeNativeSession extends EventEmitter {
         }
       }
       this.activities.recoverTasks(this.tasks.values(), this.runtime.epoch);
-      this.queue = []; this.active = null; this.seen.clear(); this.tasks.clear();
+      // 已写进旧引擎、没等到回显的插话：上面按 records 统一记为待核对并 reject（它们都在 records 里），这里只清引用；
+      for (const steered of this.steering) if (!TERMINAL.has(steered.status) && steered.status !== 'unknown') { steered.status = 'unknown'; steered.reject(protocolError('Claude 已重连；插话须核对，不会自动重发', 'CLAUDE_SUBMISSION_UNKNOWN')); }
+      this.queue = []; this.active = null; this.steering = []; this.seen.clear(); this.tasks.clear();
       this.activities.reset();
       this.activities.settleUnknown();
       this.runtime = initialRuntime(this.sessionId, this.runtime);
@@ -1228,9 +1593,30 @@ class ClaudeNativeSession extends EventEmitter {
     return this.receipt(record);
   }
 
+  // conversation_reset 之后换绑到引擎的新会话 id：重连、兜底 resume 都用新 id；写权登记跟着换。
+  // 旧 id 的历史仍在磁盘上，换绑只影响之后的写入。
+  rebindSessionId(next, trigger = 'clear') {
+    const from = this.sessionId;
+    if (!UUID.test(next) || next === from) return;
+    this.sessionId = next;
+    this.resetPending = null;
+    this.options = { ...this.options, resumeSessionId: next, fork: false };
+    if (this.lease) {
+      const old = this.lease;
+      try {
+        this.lease = ownership.claimThread(this.options, next, this.pid);
+        ownership.releaseThread(old);
+      } catch (error) { this.emit('action-error', '新会话 id 写权登记失败：' + error.message); }
+    }
+    this.update({ providerSessionId: next });
+    this.backstage.note('会话已换新', `/${trigger} 后引擎换到新会话 ${next}（原 ${from}）`);
+    this.emit('session-id-changed', { from, to: next, trigger });
+  }
+
   close() {
     if (this.closePromise) return this.closePromise;
     if (this.cancellation) { clearTimeout(this.cancellation.timer); this.cancellation=null; }
+    this.lateSteer?.clear();
     this.closed = true;
     this.closePromise = Promise.resolve().then(async () => {
       for (const record of this.records.values()) {

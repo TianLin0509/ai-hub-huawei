@@ -113,6 +113,12 @@ class SessionOpenOwnership {
       lease.serverPid=pid;
     }
   }
+  // 打开租约本身（Hub 进程号）不变，同一 Hub 内照旧占着这个会话。
+  clearPid(lease) {
+    if (!lease || lease.serverPid == null) return;
+    this.db.prepare('UPDATE open_owners SET server_pid=NULL, observed_at=? WHERE nonce=?').run(Date.now(), lease.nonce);
+    lease.serverPid = null;
+  }
   editClosed(sessionId, edit) {
     return this.editSessions([sessionId], edit);
   }

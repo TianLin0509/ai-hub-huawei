@@ -17,6 +17,7 @@ const RESUME_META_FIELDS = [
   'featureAgentChoice',
   'cardRunMode',
   'cardScope',
+  ...require('../../core/channel/persist-fields').CHANNEL_FIELDS,
   'acpProfileId',
   'acpCapabilities',
   'runtimeBackend',
@@ -94,6 +95,7 @@ const RESUME_META_FIELDS = [
   // 同一条历史断连；真正的新失败由 transcript occurrenceId 重新升起。
   '_connectionIssueAck',
 ];
+const { CHANNEL_FIELDS } = require('../../core/channel/persist-fields');
 const PTY_CLEARED_FIELDS = new Set(['runtimeBackend', 'nativeRuntime', 'nativeConfig']);
 
 function withoutVolatileTimestamps(entity) {
@@ -139,8 +141,15 @@ function mergeResumeMetaFields(list, previousSessions) {
     // PTY 会话故意把原生后端与快照置空（isCodexSession 靠它们区分）。原生时代的
     // 会话在 PTY 里恢复后若继承旧值，落盘记录会仍是原生后端，重启后被当成原生会话。
     const ptyOwned = newSession.agentRuntime === 'pty';
+    // 界面自动保存带来的 false / 空值不覆盖（主进程另有权威覆盖）。
+    const structured = newSession.channelPrimary === 'structured' || oldSession.channelPrimary === 'structured';
+    if (structured) {
+      for (const field of CHANNEL_FIELDS) {
+        if ((newSession[field] == null || newSession[field] === false) && oldSession[field] != null) newSession[field] = oldSession[field];
+      }
+    }
     for (const field of RESUME_META_FIELDS) {
-      if (ptyOwned && PTY_CLEARED_FIELDS.has(field)) continue;
+      if (ptyOwned && PTY_CLEARED_FIELDS.has(field) && !(structured && field === 'nativeConfig')) continue;
       if (field === 'userRenamed' && oldSession.userRenamed === true) {
         newSession.userRenamed = true;
         continue;
@@ -373,6 +382,12 @@ function handlePersistSessions(list, meetingList, deps, { deferStateSave = false
     if (authoritative?.codeagentForkSourceSessionId) session.codeagentForkSourceSessionId = authoritative.codeagentForkSourceSessionId;
     if (authoritative?.codeagentPrefixFork) session.codeagentPrefixFork = authoritative.codeagentPrefixFork;
     if (authoritative?.codeagentRouteModel) session.codeagentRouteModel = authoritative.codeagentRouteModel;
+    // 终端接管中（runtimeBackend 为空）也保留 nativeConfig 与 DSH 会话目录。普通会话不走这里。
+    if (authoritative?.channelPrimary === 'structured') {
+      for (const key of require('../../core/channel/persist-fields').CHANNEL_FIELDS) session[key] = authoritative[key] ?? null;
+      if (authoritative.nativeConfig) session.nativeConfig = authoritative.nativeConfig;
+      if (authoritative.cardScope) session.cardScope = authoritative.cardScope;
+    }
     // 运行方式、Lite 标记与功能选型以主进程为准（渲染层漏带时 Hub 重启后会被当成 PTY 会话或选型已变）。
     if (authoritative?.codeagentRunMode === 'serve') session.codeagentRunMode = 'serve';
     if (authoritative?.codeagentLiteFeature === true) session.codeagentLiteFeature = true;

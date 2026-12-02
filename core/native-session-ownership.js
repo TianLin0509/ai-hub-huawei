@@ -24,7 +24,11 @@ function claimThread(options,threadId,serverPid){
   try{
     db.exec('BEGIN IMMEDIATE');
     const previous=db.prepare('SELECT owners.*, owner_birth.observed_at FROM owners LEFT JOIN owner_birth ON owners.thread=owner_birth.thread AND owners.nonce=owner_birth.nonce WHERE owners.thread=?').get(threadId);
-    if(previous && (require('./owned-process').matches(previous.hub_pid,previous.observed_at)||require('./owned-process').matches(previous.server_pid,previous.observed_at)))throw new Error('该原生会话仍由另一个进程持有，请在原会话结束后恢复');
+    // 就允许覆盖——停掉的结构化进程有时来不及释放锁（崩溃、uncertain 收尾）。别的 Hub 的记录照旧要两者都死。
+    const owned=require('./owned-process');
+    const serverDead=previous && Number.isInteger(previous.server_pid) && previous.server_pid>0 && !owned.matches(previous.server_pid,previous.observed_at);
+    const ownStale=options.structured===true && previous && previous.hub_pid===process.pid && serverDead; // 只对结构化会话放宽
+    if(previous && !ownStale && (owned.matches(previous.hub_pid,previous.observed_at)||owned.matches(previous.server_pid,previous.observed_at)))throw new Error('该原生会话仍由另一个进程持有，请在原会话结束后恢复');
     db.prepare('INSERT OR REPLACE INTO owners VALUES (?,?,?,?,?)').run(threadId,process.pid,serverPid || null,options.id || null,nonce);
     db.prepare('INSERT OR REPLACE INTO owner_birth VALUES (?,?,?)').run(threadId,nonce,Date.now());
     db.exec('COMMIT');return {file,threadId,nonce};

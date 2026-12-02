@@ -27,6 +27,7 @@ function sharedRuntime(entry) {
 function protectedPids(manager, rootPid) {
   let serve = [];
   try { serve = require('./codeagent-serve-host').livePids(); } catch { serve = []; }
+  try { serve = [...serve, ...require('./dsh-card-host').livePids()]; } catch { /* 宿主模块不可用时只少这一类保护 */ }
   return [process.pid, ...(manager?.listLivePtyPids?.() || []).filter(pid => pid !== rootPid), ...serve];
 }
 
