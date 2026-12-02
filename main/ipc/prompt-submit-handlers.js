@@ -137,6 +137,19 @@ function registerPromptSubmitIpc(ipcMain, deps) {
     catch (error) { return { ok: false, error: error.message }; }
   });
 
+  handleGated('claude-native:steer-action', async (_event, request = {}) => {
+    if (!channelManaged(request.sessionId)) return { ok: false, error: '这个会话不支持' };
+    const native = sessionManager.getNativeClaude?.(request.sessionId);
+    if (!native || typeof native.withdrawSteer !== 'function') return { ok: false, error: 'Claude 原生连接不存在' };
+    const id = String(request.clientSubmissionId || '');
+    if (!id) return { ok: false, error: '缺少这句话的回执号' };
+    try {
+      if (request.action === 'withdraw') return await native.withdrawSteer(id);
+      if (request.action === 'send-now') return await native.steerSendNow(id);
+      return { ok: false, error: '未知操作：' + request.action };
+    } catch (error) { return { ok: false, error: error.message }; }
+  });
+
   for (const action of ['respond', 'interrupt']) {
     handleGated('claude-native:' + action, async (_event, request = {}) => {
       const native = sessionManager.getNativeClaude?.(request.sessionId);

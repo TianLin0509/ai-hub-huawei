@@ -256,3 +256,15 @@ test('窄复审：session-model-creation 真把 blocking 带到 session-notice',
   const { g } = gate();
   assert.equal(g.decide(notice[1]).show, true);
 });
+
+test('结构化 Claude 连不上模型服务（无状态码重试）第 2 次起状态行写明；限流重试与非结构化会话不变（真机 F06）', () => {
+  const { deriveSessionRuntimeStatus } = require('../renderer/session-runtime-status');
+  const { buildComposerStatusModel } = require('../core/session-status-summary');
+  const make = (extra, retry) => ({ id: 's', kind: 'claude', runtimeBackend: 'claude-stream-json', status: 'running', ...extra,
+    nativeRuntime: { state: 'running', connection: 'connected', startedAt: Date.now() - 65000, userMessageId: 'u', apiRetry: { userMessageId: 'u', maxRetries: 10, ...retry } } });
+  const text = s => buildComposerStatusModel(s, { runtime: deriveSessionRuntimeStatus(s, {}) }).text;
+  assert.match(text(make({ channelPrimary: 'structured' }, { status: null, attempt: 6 })), /连不上模型服务 · 自动重试 6\/10 · 已等/);
+  assert.doesNotMatch(text(make({ channelPrimary: 'structured' }, { status: null, attempt: 1 })), /连不上/, '第一次重试不打扰');
+  assert.doesNotMatch(text(make({ channelPrimary: 'structured' }, { status: 529, attempt: 6 })), /连不上|重试/);
+  assert.doesNotMatch(text(make({}, { status: null, attempt: 6 })), /连不上|重试/, '非结构化会话不变');
+});

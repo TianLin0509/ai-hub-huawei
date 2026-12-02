@@ -68,6 +68,11 @@ function bindClaudeNativeSession(manager, id, driver) {
     }
     manager.emit('native-agent-lifecycle', { ...event, sessionId: id });
   });
+  // 「打断并发送」把撤回的插话换新 uuid 改成正式提交：待发箱里这条的 uuid 跟着换，重连对账按新 uuid 找（窄审 P1）。
+  driver.on('submission-requeued', event => {
+    if (!event?.clientSubmissionId || !manager.isChannelManaged?.(id)) return;
+    try { manager.getChannelController?.()?.noteSubmitted?.(id, event.clientSubmissionId, { userMessageId: event.userMessageId }); } catch {}
+  });
   driver.on('session-id-changed', event => {
     const entry = current();
     if (!entry) return;

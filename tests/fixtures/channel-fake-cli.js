@@ -12,6 +12,8 @@ const out = obj => process.stdout.write(JSON.stringify(obj) + '\n');
 let toolSeq = 0;
 readline.createInterface({ input: process.stdin }).on('line', line => {
   let msg; try { msg = JSON.parse(line); } catch { return; }
+  // 探针核对前的心跳：能马上回就说明这个进程活着、在读 stdin（区分「环境卡死」与「话真没送到」）。
+  if (msg.type === 'ping') { out({ type: 'pong', id: msg.id }); return; }
   if (msg.type !== 'prompt') return;
   setTimeout(() => {
     append({ type: 'user', text: msg.text, fence: msg.fence });

@@ -576,5 +576,7 @@
   "需要你填写信息": " needs some information from you",
   "我已完成": "Done",
   "不登录": "Skip sign-in",
-  "提交": "Submit"
+  "提交": "Submit",
+  "把上一句原样再发一次": "Send the previous message again as-is",
+  "这一轮没有完成 ·": "This turn did not finish ·"
 }

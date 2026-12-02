@@ -366,6 +366,16 @@ function compatibleClaudeMcpArgs(plan) {
   return config + (config && plan.profile !== 'full' ? supportedClaudeFragment('--strict-mcp-config', ' --strict-mcp-config') : '');
 }
 
+// 「/model 名字」核对用的线路字段：会话信息优先（建会话时才算出 companyRoute），启动参数兜底。
+function claudeRouteFields(opts = {}, info = null) {
+  const pick = source => source ? { companyRoute: source.companyRoute, companyUpstream: source.companyUpstream,
+    cliApiProfileId: source.cliApiProfileId, cliApiRevision: source.cliApiRevision,
+    claudeConfigDir: source.claudeConfigDir, claudeRuntimeHome: source.claudeRuntimeHome } : {};
+  const merged = { ...pick(opts) };
+  for (const [key, value] of Object.entries(pick(info))) if (value !== undefined && value !== null && value !== '') merged[key] = value;
+  return merged;
+}
+
 function createNativeClaudeDriver(id, kind, opts, cwd, env, legacy) {
   const { ClaudeNativeSession } = require('./claude-native-session');
   const { NativeAgentJournal } = require('./native-agent-journal');
@@ -446,6 +456,9 @@ function createNativeClaudeDriver(id, kind, opts, cwd, env, legacy) {
     persistSubmission: data => journal.saveSubmission(data), persistLifecycle: event => journal.saveLifecycle(event),
     ...(cardLaunch || {}),
     ...(structuredChannel ? { structured: true, sameIdFallback: true,
+      // 自动投递的「/model 名字」按本线路目录核对（公司模型 / 网关 / 本机 CLI / API 账号 / 自有接口；订阅线路返回 null，用引擎自己的模型表）。
+      // 线路（companyRoute、companyUpstream）在建会话时才写进会话信息、不在启动参数里：核对时现取会话信息（窄审 r3）。
+      modelCatalog: () => require('./claude-route-models').routeModelIds(kind, claudeRouteFields(opts, opts.routeInfo?.())),
       permissionMode: (opts.autonomous === true ? null : claudeSessionPermission(opts)) || 'bypassPermissions' } : {}),
     ...(fixture ? { executable: process.execPath,
       commandArgs: [fixture, '--fixture=' + (process.env.CLAUDE_HUB_CLAUDE_FIXTURE_MODE || 'normal')],
@@ -2965,6 +2978,7 @@ class SessionManager extends EventEmitter {
         hubDataDir:getHubDataDir(),hubPid:process.pid,hubVersion:require('../package.json').version,
         lazyStart:opts.lazyStart === true, resumeId:opts.useResume ? opts.codexSid : null, forkId:opts.codexForkSid})
       : isNativeClaude ? createNativeClaudeDriver(id, kind, structuredClaude ? { ...opts, channelStructured: true,
+        routeInfo: () => this.sessions.get(id)?.info || null,
         ...(opts.channelRuntime === 'structured' ? { nativeRuntime: this._channelRestoredRuntime(id, opts.nativeRuntime) } : {}) } : opts, spawnCwd, sessionEnv, isDeepSeekLegacy)
       : require('./pty-host').spawnPty(pty, windowsPowerShellPath(), shellArgs, {
       name: 'xterm-256color',
@@ -4676,7 +4690,7 @@ try {
         if (!data) return true;
       }
       // 原始按键也校验写权；交接进行中直接丢弃并提示（不当成 prompt 排队）。
-      const gate = this._channelController.inputGate(sessionId, s?.attachedPty ? 'pty' : null);
+      const gate = this._channelController.inputGate(sessionId, s?.attachedPty ? 'pty' : null, data);
       if (!gate.ok) {
         console.warn(`[channel] input dropped ${String(sessionId).slice(0, 8)}: ${gate.reason} (${String(data).length} chars)`);
         this.emit('channel-input-dropped', { sessionId, reason: gate.reason });

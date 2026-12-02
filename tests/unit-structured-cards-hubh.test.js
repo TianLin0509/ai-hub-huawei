@@ -166,3 +166,21 @@ test('结构化会话的送达回执只认主进程结算（channel-submission-s
   assert.doesNotMatch(src, /structuredDeliveryOf/, '不再按「后面已有回答」自画 ✓');
   assert.match(src, /if \(!\['codex-app-server', 'claude-stream-json'\]\.includes\(session\?\.runtimeBackend\) && session\?\.channelPrimary !== 'structured'\) return;/);
 });
+
+test('结构化会话失败的回合在卡片里直接给「重发」；非结构化会话的失败卡不变（真机 F06）', () => {
+  const failed = { ...done, nativeOutcome: 'failed', text: 'API Error: Connection error.' };
+  const html = (session) => {
+    const realNow = Date.now; Date.now = () => T0 + 30000;
+    try {
+      const r = makeRenderer([session]);
+      const prepared = r.prepareTurnForRender(session.id, JSON.parse(JSON.stringify(failed)), { session });
+      const out = r.renderTurnCard(prepared, { sessionId: session.id });
+      r.dispose();
+      return out;
+    } finally { Date.now = realNow; }
+  };
+  const structured = { id: 'st-f', kind: 'claude', channelPrimary: 'structured', runtimeBackend: 'claude-stream-json', cwd: 'D:/w', nativeRuntime: runtime('u-0') };
+  assert.match(html(structured), /data-action="retry-failed"[^>]*>重发</);
+  const plain = { id: 'pl-f', kind: 'claude', runtimeBackend: 'claude-stream-json', cwd: 'D:/w', nativeRuntime: runtime('u-0') };
+  assert.doesNotMatch(html(plain), /retry-failed/);
+});

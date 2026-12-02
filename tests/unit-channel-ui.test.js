@@ -284,6 +284,54 @@ test('HUB-H 排队气泡：终端这一轮在跑 = 撤回 + 打断并发送；Co
   assert.equal(b.querySelector('.channel-queued-action'), null);
 });
 
+test('窄审 A15：撤回 / 打断并发送按主进程真实结果写气泡，撤不回不承诺「随后发出」', async () => {
+  const replies = [];
+  const { ui } = setup({ invoke: async () => replies.shift() || { ok: true } });
+  const bubble = () => { const c = card('q'); const head = new Node('div'); head.className = 'turn-head'; c.append(head); return c; };
+  const a = bubble();
+  ui.markSteered('s1', a, { clientSubmissionId: 'x1' });
+  replies.push({ ok: false, outcome: 'read', error: 'Claude 已经读到这句' });
+  a.querySelectorAll('.channel-queued-action')[1].click();
+  await flush();
+  assert.match(a.querySelector('.channel-queued-chip').textContent, /已读到/);
+  assert.doesNotMatch(a.querySelector('.channel-queued-chip').textContent, /随后|接着/);
+  assert.equal(a.querySelector('.channel-queued-action'), null);
+  const b = bubble();
+  ui.markSteered('s1', b, { clientSubmissionId: 'x2' });
+  replies.push({ ok: false, outcome: 'read', error: 'Claude 已经读到这句' });
+  b.querySelectorAll('.channel-queued-action')[0].click();
+  await flush();
+  assert.match(b.querySelector('.channel-queued-chip').textContent, /已读到/, '撤回被拒');
+  const c = bubble();
+  ui.markSteered('s1', c, { clientSubmissionId: 'x3' });
+  replies.push({ ok: true, outcome: 'requeued' });
+  c.querySelectorAll('.channel-queued-action')[1].click();
+  await flush();
+  assert.match(c.querySelector('.channel-queued-chip').textContent, /下一句发出/);
+});
+
+test('A15 回合中卡片发话（插话）：气泡写「排队中」带撤回 / 打断并发送，待发箱清空也不去掉', async () => {
+  const { ui, calls, emit } = setup({ invoke: async (_n, p) => (p?.action === 'send-now' ? { ok: true, outcome: 'requeued' } : { ok: true }) });
+  const bubble = () => { const c = card('q'); const head = new Node('div'); head.className = 'turn-head'; c.append(head); return c; };
+  const a = bubble();
+  assert.equal(ui.markSteered('s1', a, { clientSubmissionId: 'cs1', text: '第二句' }), true);
+  assert.match(a.querySelector('.channel-queued-chip').textContent, /^排队中/);
+  assert.deepEqual(a.querySelectorAll('.channel-queued-action').map(b => b.textContent), ['撤回', '打断并发送']);
+  emit({ sessionId: 's1', channel: 'structured', outboxPending: 0 });
+  assert.ok(a.querySelector('.channel-queued-chip'), '不在待发箱里，状态变化不去掉');
+  a.querySelectorAll('.channel-queued-action')[1].click();
+  await flush();
+  assert.deepEqual(calls.at(-1), ['claude-native:steer-action', { sessionId: 's1', clientSubmissionId: 'cs1', action: 'send-now' }]);
+  assert.match(a.querySelector('.channel-queued-chip').textContent, /打断/);
+  assert.equal(a.querySelector('.channel-queued-action'), null);
+  const b = bubble();
+  ui.markSteered('s1', b, { clientSubmissionId: 'cs2', text: '第三句' });
+  b.querySelectorAll('.channel-queued-action')[0].click();
+  await flush();
+  assert.deepEqual(calls.at(-1), ['claude-native:steer-action', { sessionId: 's1', clientSubmissionId: 'cs2', action: 'withdraw' }]);
+  assert.equal(ui.markSteered('s1', bubble(), {}), false, '没有回执号不画');
+});
+
 test('HUB-H 需要终端卡：按钮写「打开真实终端」，说明原文已放回输入框', () => {
   const { ui, overlay } = setup();
   ui.handleSubmitResult('s1', { ok: false, needsTerminal: true, command: '/login' }, '/login');

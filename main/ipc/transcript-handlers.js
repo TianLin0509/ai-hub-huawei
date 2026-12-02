@@ -215,7 +215,8 @@ async function parseProviderTranscript(args = {}, deps) {
       if (!opts?.nativeLive) {
         const file = native.historyPath();
         if (file) {
-          const parsed = await runTranscriptParser(deps, 'claude', file, { ...native.historyExclusions(), ...parseOpts }, parseClaudeTranscriptToTurns);
+          const ownTurnOnly = session?.channelPrimary === 'structured' ? { messageIdsOwnTurnOnly: true } : {};
+          const parsed = await runTranscriptParser(deps, 'claude', file, { ...native.historyExclusions(), ...ownTurnOnly, ...parseOpts }, parseClaudeTranscriptToTurns);
           history = parsed.turns || [];
         }
       }

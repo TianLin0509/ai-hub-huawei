@@ -1017,5 +1017,9 @@
   "命令没办成：": "Command failed: ",
   "正在切换通道，这几下按键没有送进终端，稍后再试": "Switching channels; those keystrokes did not reach the terminal. Try again shortly",
   "此刻由卡片在写，这几下按键没有送进终端，稍后再试": "The card is writing right now; those keystrokes did not reach the terminal. Try again shortly",
-  "这条没有发出": "This message was not sent"
+  "这条没有发出": "This message was not sent",
+  "模型「{0}」这个号暂时用不了": "Model \"{0}\" is not available on this account right now",
+  "模型「{0}」不在本会话的模型清单里": "Model \"{0}\" is not in this session's model list",
+  "。可在打开的选择框里选；确定要用这个名字，再按一次 Enter 仍要切换": ". Pick one in the opened picker, or press Enter again to switch to this name anyway",
+  "Claude 还在回答上一句：这句已排队，它做完当前这一步就接上；可撤回或打断并发送": "Claude is still answering: this message is queued and will follow once the current step finishes. You can withdraw it, or interrupt and send now"
 }

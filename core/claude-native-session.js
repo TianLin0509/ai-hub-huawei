@@ -13,6 +13,7 @@ const { noteSessionStart } = require('./claude-model-discovery');
 
 const BACKEND = 'claude-stream-json';
 const TERMINAL = new Set(['completed', 'failed', 'interrupted']);
+const CLAUDE_MODEL_ALIASES = new Set(['default', 'best', 'opus', 'sonnet', 'haiku', 'opusplan', 'opus[1m]', 'sonnet[1m]']);
 const DELEGATED = new Set(['local_agent', 'local_workflow']);
 // 点停止后，拒绝待批请求、停后台任务、撤回插话这些附带动作总共最多等 3 秒。
 const STOP_BUDGET_MS = 3000;
@@ -170,14 +171,18 @@ class ClaudeNativeSession extends EventEmitter {
 
   historyExclusions() {
     const excludeEntryIds = []; const excludeMessageIds = [];
+    // 消息号只在认得出属于这条记录的那一轮里用来去重，跨轮同号不排。
+    const excludeGroups = [];
     for (const record of [...this.records.values(), ...this.activities.records.values()]) {
       excludeEntryIds.push(record.userMessageId);
+      const group = { entryIds: record.userMessageId ? [record.userMessageId] : [], messageIds: [] };
       for (const frame of [...(record.messages?.values() || []), ...(record.streams?.values() || [])]) {
-        if (frame.uuid) excludeEntryIds.push(frame.uuid);
-        if (frame.message?.id) excludeMessageIds.push(frame.message.id);
+        if (frame.uuid) { excludeEntryIds.push(frame.uuid); group.entryIds.push(frame.uuid); }
+        if (frame.message?.id) { excludeMessageIds.push(frame.message.id); group.messageIds.push(frame.message.id); }
       }
+      excludeGroups.push(group);
     }
-    return { excludeEntryIds, excludeMessageIds };
+    return { excludeEntryIds, excludeMessageIds, excludeGroups };
   }
 
   // The echo proves the engine received exactly this submission. A slash command
@@ -516,6 +521,108 @@ class ClaudeNativeSession extends EventEmitter {
     }
   }
 
+  // 引擎在当前步骤结束后（纯文字回答则在本轮结束后）才读到。读到之前可以撤回（cancel_async_message）；
+  // 「打断并发送」= 停本轮，这条撤回后排到队首、作为下一轮发出。返回 { ok, outcome } 给界面说明结果。
+  findSteer(submissionId) {
+    return this.steering.find(item => item.submissionId === submissionId) || null;
+  }
+
+  async withdrawSteer(submissionId) {
+    const queued = this.queue.find(item => item.submissionId === submissionId && !item.writeStarted);
+    if (queued) {
+      this.queue = this.queue.filter(item => item !== queued);
+      // withdrawn：待发箱据此拿掉这条（不然留在「已发」，交接时可能补发，窄审 P1）。
+      this.cancelBeforeSend(queued, { withdrawn: true });
+      queued.ack.catch(() => undefined);
+      return { ok: true, outcome: 'withdrawn' };
+    }
+    const record = this.findSteer(submissionId);
+    if (!record) return { ok: false, outcome: 'gone', error: '这句已经发给 Claude 处理，撤不回了' };
+    if (!this.client || this.closed) return { ok: false, outcome: 'offline', error: 'Claude 连接不在，撤回结果无法确认' };
+    let result;
+    const timeout = new Promise(resolve => { const t = setTimeout(() => resolve('timeout'), STOP_BUDGET_MS); t.unref?.(); });
+    this.steerWithdrawals = (this.steerWithdrawals || 0) + 1;
+    try { result = await Promise.race([this.client.control({ subtype: 'cancel_async_message', message_uuid: record.userMessageId }), timeout]); }
+    catch (error) { result = { error }; }
+    finally { this.steerWithdrawals -= 1; queueMicrotask(() => this.pump().catch(error => this.disconnect(error))); }
+    if (result?.error) return { ok: false, outcome: 'failed', error: '撤回没有完成：' + result.error.message };
+    if (!this.steering.includes(record)) return { ok: false, outcome: 'gone', error: '这句已经发给 Claude 处理，撤不回了' };
+    if (result === 'timeout') return { ok: false, outcome: 'timeout', error: 'Claude 没有答复撤回结果，这句可能已被读到' };
+    if (result?.cancelled !== true) { record.readByEngine = true; return { ok: false, outcome: 'read', error: 'Claude 已经读到这句，撤不回了' }; }
+    this.steering = this.steering.filter(item => item !== record);
+    clearTimeout(record.timer);
+    this.lifecycle('submission-cancelled', record, { status: 'interrupted', accepted: false, steerOf: record.steerOf, withdrawn: true }, () => {
+      record.status = 'interrupted';
+      this.update({});
+    });
+    record.reject(Object.assign(protocolError('已撤回，未发送', 'CLAUDE_STEER_WITHDRAWN'), { notSent: true }));
+    this.backstage.note('插话', '这条排队的话已撤回、没有发出');
+    return { ok: true, outcome: 'withdrawn' };
+  }
+
+  // 「打断并发送」：先撤回（cancel_async_message）还没被读到的插话，撤回成功的按原先后顺序排到队首；
+  // 只有这一句真的撤回了才打断本轮，它随后作为下一轮发出。引擎已读到这句（会在本轮里一起回答）或撤回没答复时，
+  // 不打断、如实返回（窄审：不承诺「随后发出」；同会话其他插话不被停止一并撤掉，也不颠倒顺序）。
+  async steerSendNow(submissionId) {
+    const record = this.findSteer(submissionId);
+    if (!record) {
+      const queued = this.queue.find(item => item.submissionId === submissionId && !item.writeStarted);
+      if (!queued) return this.active?.submissionId === submissionId
+        ? { ok: true, outcome: 'sent' } : { ok: false, outcome: 'gone', error: '找不到这句，可能已经回答完了' };
+      if (this.active?.writeStarted && !TERMINAL.has(this.active.status)) await this.interrupt();
+      return { ok: true, outcome: 'requeued' };
+    }
+    if (!this.client || this.closed) return { ok: false, outcome: 'offline', error: 'Claude 连接不在，没有打断' };
+    const client = this.client;
+    // 只打断点击时这句所属的那一轮（窄审 r3）：等撤回答复期间旧轮结束、下一句已开跑时，不能把那一句误停掉。
+    const clickedTurn = this.active && !TERMINAL.has(this.active.status) ? this.active : null;
+    const pending = [...this.steering];
+    const timeout = new Promise(resolve => { const t = setTimeout(() => resolve('timeout'), STOP_BUDGET_MS); t.unref?.(); });
+    this.steerWithdrawals = (this.steerWithdrawals || 0) + 1;
+    let results;
+    try {
+      results = await Promise.all(pending.map(item => Promise.race([
+        client.control({ subtype: 'cancel_async_message', message_uuid: item.userMessageId }).catch(error => ({ error })), timeout])));
+    } finally {
+      this.steerWithdrawals -= 1;
+      // 先把撤下的排好（下面同步完成），再在微任务里补一次 pump：撤回期间本轮已结束时由它接着发。
+      queueMicrotask(() => this.pump().catch(error => this.disconnect(error)));
+    }
+    const cancelled = [];
+    pending.forEach((item, index) => {
+      if (!this.steering.includes(item)) return;
+      const result = results[index];
+      if (result?.cancelled === true) cancelled.push(item);
+      else if (result !== 'timeout' && !result?.error) item.readByEngine = true;
+    });
+    if (cancelled.length) {
+      this.steering = this.steering.filter(item => !cancelled.includes(item));
+      this.requeueSteers(cancelled);
+    }
+    if (!cancelled.includes(record)) {
+      if (record.readByEngine) return { ok: false, outcome: 'read', error: 'Claude 已经读到这句，会在这一轮里一起回答，没有打断' };
+      if (!this.steering.includes(record)) return { ok: true, outcome: 'sent' };
+      return { ok: false, outcome: 'timeout', error: 'Claude 没有答复撤回结果，这句可能已被读到，没有打断' };
+    }
+    if (clickedTurn && this.active === clickedTurn && clickedTurn.writeStarted && !TERMINAL.has(clickedTurn.status)) await this.interrupt();
+    return { ok: true, outcome: 'requeued' };
+  }
+
+  // 撤回成功的插话改成正式提交，按原先后顺序排到队首。引擎已按旧 uuid 撤下它们，换新 uuid 再写，
+  // 并通知宿主把待发箱里这条的 uuid 同步过去（重连对账按 uuid 找会话记录）。
+  requeueSteers(records) {
+    for (const record of records) {
+      clearTimeout(record.timer);
+      const previous = record.userMessageId;
+      record.userMessageId = randomUUID();
+      record.status = 'queued'; record.steerOf = null; record.writeStarted = false; record.submittedAt = 0; record.stopped = false;
+      this.emit('submission-requeued', { clientSubmissionId: record.submissionId, userMessageId: record.userMessageId, previous });
+    }
+    this.queue = [...records, ...this.queue.filter(item => !records.includes(item))];
+    this.update({});
+    this.backstage.note('插话', `已撤回 ${records.length} 条排队的话，按原顺序作为下一轮发出`);
+  }
+
   // 插话的回显：本轮还在跑 → 这条并入本轮（卡片上作为本轮的补充消息显示，不单开一轮）；
   // 本轮已先结束 → pump() 已把它提升成下一轮的正式提交，走普通回显确认。
   steerEcho(record, message) {
@@ -573,6 +680,9 @@ class ClaudeNativeSession extends EventEmitter {
       for (const record of this.steering.filter(item => item.stopped)) this.settleStoppedSteer(record);
     }
     // 只有「本轮自然先结束、没点停止」时才把排着的插话按下一轮接上（引擎本来就会这么跑）；停止中 / 停止后一律不提升。
+    // 排队气泡上的撤回 / 打断并发送正在等引擎答复（窄审 r2）：这时本轮结束也先不提升——被撤下的那条引擎不会再跑，
+    // 提升了就会误报已发、也不重写。答复回来后由那边的 finally 再 pump 一次。
+    if (!this.active && this.steering.length && this.steerWithdrawals > 0) return;
     if (!this.active && this.steering.length && !this.cancellation && !this.closed && !this.unreconciled && !this.client?.failure) {
       // 本轮在插话被读到之前就结束了：CLI 会把它当成下一轮来跑。按正式提交等它的回显，不再写一遍。
       const record = this.steering.shift();
@@ -682,8 +792,8 @@ class ClaudeNativeSession extends EventEmitter {
     record.resolve(this.receipt(record));
   }
 
-  cancelBeforeSend(record) {
-    this.lifecycle('submission-cancelled', record, { status: 'interrupted', accepted: false }, () => {
+  cancelBeforeSend(record, extra = {}) {
+    this.lifecycle('submission-cancelled', record, { status: 'interrupted', accepted: false, ...extra }, () => {
       this.queue = this.queue.filter(item => item !== record);
       if (this.active === record) this.active = null;
       record.status = 'interrupted';
@@ -1275,6 +1385,16 @@ class ClaudeNativeSession extends EventEmitter {
       const applied = await this.setPermissionMode(mode);
       return done('工作方式：' + (applied.permissionMode === 'plan' ? '计划（只讨论不改文件）' : '默认') + '。');
     }
+    // 不带参数的 /model 在这里没有选择框（引擎的选择框是终端界面），也不交给引擎；卡片里由 Hub 的模型选择框处理。
+    if (command === '/model' && this.options.structured === true) {
+      const route = require('./slash-command-route');
+      if (!value || route.invalidModelArg(value)) {
+        throw Object.assign(protocolError(value ? `「${value}」不是模型名，没有切换模型` : '不带参数的 /model 请在卡片里用模型选择框', 'CLAUDE_MODEL_INVALID'), { notSent: true });
+      }
+      if (!this.modelChoiceAllowed(value, options)) {
+        throw Object.assign(protocolError(`「${value}」不在这个会话可选的模型里，没有切换模型；请用户在卡片的模型选择框里选`, 'CLAUDE_MODEL_INVALID'), { notSent: true });
+      }
+    }
     if (command === '/model' && value) {
       await this.setModel(value);
       return done('模型已切换：' + value);
@@ -1302,6 +1422,26 @@ class ClaudeNativeSession extends EventEmitter {
       throw new Error('命令未完成：' + record.status);
     }
     return done(record.commandOutput || record.finalText || '命令已执行。');
+  }
+
+  // 非用户亲手输入（组队、群聊、自动投递）的「/model 名字」按这个会话的模型目录核对（窄审 P2）：
+  // 用户本人在卡片里输入的已由界面核对并二次确认，这里放行。公司版线路（反代 / 网关 / 本机 CLI / API 账号 / 自有接口）
+  // 只认本线路目录里的名字和 Claude 别名，目录读不到也不放行任意名字；订阅线路用引擎 initialize 报的模型表，
+  // 引擎表拿不到才放行，完整 id（claude-…）引擎表里常不列，按名字形状放行。
+  modelChoiceAllowed(value, options = {}) {
+    if (options.channelSource === 'user') return true;
+    const wanted = String(value || '').trim().toLowerCase();
+    const names = list => (Array.isArray(list) ? list : []).map(item => typeof item === 'string' ? item
+      : item?.value || item?.id || item?.model || '').filter(name => typeof name === 'string' && name).map(name => name.toLowerCase());
+    // 本线路目录：null = 订阅线路（往下按引擎模型表）；数组 = 公司版线路（反代 / 网关 / 本机 CLI / API 账号 / 自有接口），
+    // 只认目录里有的和 Claude 别名（别名由反代按线路映射，窄审 r2 N2）；目录读不到（空数组）时只认别名，不再放行任意名字。
+    let raw = null;
+    try { raw = typeof this.options.modelCatalog === 'function' ? this.options.modelCatalog() : null; } catch { raw = []; }
+    if (Array.isArray(raw)) return CLAUDE_MODEL_ALIASES.has(wanted) || names(raw).includes(wanted);
+    const engine = names(this.client?.initialization?.models);
+    if (!engine.length) return true;
+    if (engine.includes(wanted) || CLAUDE_MODEL_ALIASES.has(wanted)) return true;
+    return /^claude-[a-z0-9.-]+(?:\[1m\])?$/.test(wanted);
   }
 
   // Thinking effort. The engine owns this as its own command, and answers an

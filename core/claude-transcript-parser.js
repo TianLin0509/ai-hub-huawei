@@ -327,9 +327,39 @@ function parseClaudeTranscriptEntries(entries, opts = {}) {
   const excludeEntryIds = new Set(opts.excludeEntryIds || []);
   const excludeMessageIds = new Set(opts.excludeMessageIds || []);
 
-  for (const entry of withQueuedHumanInputs(extracted.entries)) {
+  // 而且只用那条记录自己的消息号（opts.excludeGroups，按记录分组）。一轮 = 一条真人用户行到下一条之间；
+  // 这一轮里任一条（用户行或任一帧）按 uuid 命中某条记录，就归那条记录——引擎改写过用户行的轮（斜杠命令外壳、
+  // 压缩摘要）也认得出。认不出归属的轮（例如在真实终端里聊的那一轮）一律保留回答：上游消息号不保证唯一
+  // （经反代时沿用上游 id），否则会「问句在、回答被当重复吞掉」，或实况只有问句时落盘回答与上一轮同号被吞。
+  // 文件尾部截断、第一条用户行之前认不出归属的帧：沿用原来的全局口径。其他会话不传这个选项，行为不变。
+  const list = [...withQueuedHumanInputs(extracted.entries)];
+  // 轮的分界：真人一侧的用户行（含引擎改写过的斜杠命令外壳、压缩摘要），不含工具结果与引擎的元信息行。
+  // 回合中途被引擎吸收的排队插话（isQueuedSupplement）属于当前这一轮，不另起一轮：它可能缺 source_uuid、对不上记录，
+  // 若当作分界，这一轮后半段的流式帧就认不出归属而显示两遍。
+  const isTurnStart = entry => !!entry && entry.type === 'user' && !isToolResultEntry(entry) && entry.isMeta !== true
+    && entry.isQueuedSupplement !== true;
+  const turnOwner = [];
+  if (opts.messageIdsOwnTurnOnly) {
+    const groups = (opts.excludeGroups || []).map(g => ({ entryIds: new Set(g.entryIds || []), messageIds: new Set(g.messageIds || []) }));
+    let start = 0, seenUser = false;
+    const close = end => {
+      // 一轮里可能有多条记录（正常提问 + 吸收进来的插话），命中的记录的消息号合在一起用。
+      let owned = null;
+      for (let i = start; i < end; i++) {
+        for (const g of groups) if (list[i] && g.entryIds.has(list[i].uuid)) { owned ||= new Set(); for (const id of g.messageIds) owned.add(id); }
+      }
+      const ids = owned || (seenUser ? null : excludeMessageIds);
+      for (let i = start; i < end; i++) turnOwner[i] = ids;
+    };
+    for (let i = 0; i < list.length; i++) if (isTurnStart(list[i])) { close(i); start = i; seenUser = true; }
+    close(list.length);
+  }
+  for (let index = 0; index < list.length; index++) {
+    const entry = list[index];
     if (!entry || typeof entry !== 'object') continue;
-    if (excludeEntryIds.has(entry.uuid) || excludeMessageIds.has(entry.message?.id)) {
+    const byEntry = excludeEntryIds.has(entry.uuid);
+    const ownIds = opts.messageIdsOwnTurnOnly ? turnOwner[index] : excludeMessageIds;
+    if (byEntry || (!!ownIds && ownIds.has(entry.message?.id))) {
       // Keep the conversational boundary even when the live projection already
       // renders this input. Later provider entries may not have reached Hub's
       // journal before a disconnect; they must remain readable.

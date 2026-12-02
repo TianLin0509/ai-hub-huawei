@@ -49,6 +49,19 @@ function insertInto(text, trigger, insert) {
   if (trigger === '、') return insert + ' ';
   return text.replace(/^\/\S*\s?/, insert + ' ');
 }
+// 结构化会话（只对 channelPrimary==='structured'）：输入框里已经是完整命令（如「/model」「/clear」，后面没有别的字），
+// Enter 直接发出、交给斜杠分流，不再「插入」成「/model 」等下一句——那样下一句会被拼成「/model /effort」当模型名发出（真机 A16、A11）。
+// 清单还没读回来时也直接发：卡片的斜杠分流自己认得命令、认不得会说明，不会把半截命令当话发给模型。
+// Tab 仍是补全；只打了半截（「/mod」）且清单里有完整命令时 Enter 照旧补全。
+function enterSendsTyped(text, choices, session, { listPending = false } = {}) {
+  if (session?.channelPrimary !== 'structured') return false;
+  const typed = String(text || '').trim().toLowerCase();
+  if (!/^\/\S+$/.test(typed)) return false;
+  if (listPending) return true;
+  const hit = (choices || []).find(item => String(item?.insert || '').toLowerCase() === typed);
+  // 必须带参数的命令（说明写成「<路径>」「<名称>」，如 /add-dir、/rename）：回车仍是插入，留给用户补参数，不无参直发。
+  return !!hit && !/^\s*</.test(String(hit.argumentHint || ''));
+}
 function readRecent(storage, fam) {
   try { const rows = JSON.parse(storage?.getItem(RECENT_KEY + fam) || '[]'); return Array.isArray(rows) ? rows.filter(v => typeof v === 'string').slice(0, RECENT_LIMIT) : []; }
   catch { return []; }
@@ -197,6 +210,7 @@ function mountSlashPicker({ document, window, input, anchor, sessionId, getSessi
       list.querySelector('[aria-selected=true]')?.scrollIntoView?.({ block: 'nearest' });
     } else if ((event.key === 'Enter' && plain && !event.shiftKey) || (event.key === 'Tab' && plain && !event.shiftKey)) {
       // 清单还没读回来时先吞掉这次按键（等几十毫秒），免得把半截命令发出去；读完仍没有匹配，Enter 原样发送。
+      if (event.key === 'Enter' && enterSendsTyped(readText(), choices, getSession(), { listPending: !choices.length && loading && !catalog })) { close(); return false; }
       if (!choices.length && loading && !catalog) { /* wait for the list */ }
       else if (!choices.length) { close(); if (event.key === 'Enter') return false; }
       else choose(choices[index]);
@@ -229,4 +243,4 @@ function mountSlashPicker({ document, window, input, anchor, sessionId, getSessi
   };
 }
 
-module.exports = { mountSlashPicker, slashQuery, rankItems, insertInto, score, readRecent, recordRecent, RENDER_LIMIT };
+module.exports = { mountSlashPicker, slashQuery, rankItems, insertInto, score, readRecent, recordRecent, enterSendsTyped, RENDER_LIMIT };

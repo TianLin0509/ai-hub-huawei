@@ -314,4 +314,38 @@ async function descendantsOf(known, options = {}) {
   return records(out);
 }
 
-module.exports = { killTree, alive, snapshot, killFromSnapshot, descendantsOf, collect };
+/**
+ * 一个进程此刻的直接子进程 [{pid, birth, name, cmd}]（出生时间读不到的、早于父进程出生的不算——PID 复用的旧进程不归它）。
+ * 用作真实终端里「shell 下面还有没有 CLI」的进程凭据（F04）；name / cmd 用来认出是不是 CLI 本身（读不到为 null）。
+ * Windows 只查这个父进程的子进程（按 ParentProcessId 过滤，比列整机进程表快）；测试可传 listChildren / listProcesses。
+ */
+async function childrenOf(pid, options = {}) {
+  pid = Number(pid);
+  if (!validPid(pid)) return [];
+  let rows = [], parentBirth = null;
+  if (options.listChildren) {
+    const out = await options.listChildren(pid);
+    rows = Array.isArray(out) ? out : (out?.rows || []);
+    parentBirth = Array.isArray(out) ? null : (out?.parentBirth ?? null);
+  } else if ((options.platform || process.platform) === 'win32' && !options.listProcesses) {
+    const out = await psJson(`
+$p=Get-CimInstance Win32_Process -Filter "ProcessId=${pid}" -Property CreationDate
+$pb=$null;if($p -and $p.CreationDate){$pb=([DateTimeOffset]$p.CreationDate).ToUnixTimeMilliseconds()}
+$out=[Collections.ArrayList]::new()
+foreach($r in @(Get-CimInstance Win32_Process -Filter "ParentProcessId=${pid}" -Property ProcessId,Name,CommandLine,CreationDate)){$b=$null;if($r.CreationDate){$b=([DateTimeOffset]$r.CreationDate).ToUnixTimeMilliseconds()};[void]$out.Add(@{pid=[int]$r.ProcessId;birth=$b;name=[string]$r.Name;cmd=[string]$r.CommandLine})}
+ConvertTo-Json -InputObject @{parentBirth=$pb;rows=@($out.ToArray())} -Compress -Depth 4`, options);
+    rows = Array.isArray(out?.rows) ? out.rows : (out?.rows ? [out.rows] : []);
+    parentBirth = out?.parentBirth ?? null;
+  } else {
+    const all = await listAll(options);
+    rows = (all.rows || []).filter(row => Number(row.ppid) === pid);
+    const parent = (all.rows || []).find(row => Number(row.pid) === pid);
+    parentBirth = parent ? parent.birth : null;
+  }
+  const pb = Number(parentBirth);
+  const ok = new Set(records(rows.filter(row => !(Number.isSafeInteger(pb) && pb > 0 && Number(row.birth) < pb))).map(row => row.pid));
+  return rows.filter(row => ok.has(Number(row.pid)))
+    .map(row => ({ pid: Number(row.pid), birth: Number(row.birth), name: row.name ? String(row.name) : null, cmd: row.cmd ? String(row.cmd) : null }));
+}
+
+module.exports = { killTree, alive, snapshot, killFromSnapshot, descendantsOf, collect, childrenOf };

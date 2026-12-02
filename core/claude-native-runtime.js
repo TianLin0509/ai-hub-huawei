@@ -21,6 +21,15 @@ function claudeApiRetrySummary(snapshot) {
   const count = retry.maxRetries ? `${retry.attempt}/${retry.maxRetries}` : `${retry.attempt}`;
   return `Claude ${cause}${code}，引擎自动重试第 ${count} 次`;
 }
+// 第 2 次重试起把原因写进状态行。引擎要退避重试 10 次、约 3 分钟才报错，只写「正在工作」会被当成卡住（真机 F06）。
+// 限流、过载这类有状态码的重试仍只放悬停（多半自己就好了）；非结构化会话返回空、行为不变。
+function structuredConnectionRetryLine(session) {
+  const snapshot = session?.nativeRuntime;
+  const retry = snapshot?.apiRetry;
+  if (session?.channelPrimary !== 'structured' || !retry || retry.status || !(Number(retry.attempt) >= 2)) return '';
+  if (!claudeApiRetrySummary(snapshot)) return '';
+  return `连不上模型服务 · 自动重试 ${retry.maxRetries ? `${retry.attempt}/${retry.maxRetries}` : retry.attempt}`;
+}
 function claudeRuntimeTruth(session) {
   const snapshot = session.nativeRuntime || {};
   const state = session.status === 'dormant' ? 'dormant'
@@ -40,4 +49,4 @@ function claudeRuntimeTruth(session) {
   };
 }
 
-module.exports = { isNativeClaude, claudeRuntimeTruth, claudeRequestSummary, claudeApiRetrySummary };
+module.exports = { structuredConnectionRetryLine, isNativeClaude, claudeRuntimeTruth, claudeRequestSummary, claudeApiRetrySummary };

@@ -22,10 +22,31 @@ const run = (args, concurrency) => spawnSync(process.execPath, [
 ], { cwd: root, stdio: 'inherit', windowsHide: true, env: TEST_ENV });
 const readFailed = () => { try { return JSON.parse(fs.readFileSync(failedOut, 'utf8')); } catch { return null; } };
 
-let result = run([...extra, ...files], 4);
-if (result.error) console.error(result.error.message);
-let code = Number.isInteger(result.status) ? result.status : 1;
-const failed = code !== 0 ? readFailed() : [];
+// 2026-12-03：测试文件数到 790 个时，整串文件名约 3.2 万字符，超过 Windows 单条命令行上限（32767），子进程直接 ENAMETOOLONG 起不来。
+// 超过约 2.4 万字符就分批跑（每批仍 4 并发），各批失败文件合并后再走下面的逐个重跑。
+const MAX_ARGS_CHARS = 24000;
+const batches = [];
+for (const f of [...extra.filter(a => !a.startsWith('--')), ...files]) {
+  const last = batches[batches.length - 1];
+  if (!last || last.len + f.length + 1 > MAX_ARGS_CHARS) batches.push({ list: [f], len: f.length });
+  else { last.list.push(f); last.len += f.length + 1; }
+}
+const extraOpts = extra.filter(a => a.startsWith('--'));
+let code = 0;
+let failed = [];
+for (const [i, b] of batches.entries()) {
+  if (batches.length > 1) console.log(`\n[run-unit-tests] 第 ${i + 1}/${batches.length} 批：${b.list.length} 个测试文件`);
+  try { fs.unlinkSync(failedOut); } catch {}
+  const result = run([...extraOpts, ...b.list], 4);
+  if (result.error) console.error(result.error.message);
+  const c = Number.isInteger(result.status) ? result.status : 1;
+  if (c !== 0) {
+    code = c;
+    const f = readFailed();
+    if (Array.isArray(f) && failed) failed.push(...f);
+    else failed = null;   // 某批没留下失败清单（如进程没起来）：不走逐个重跑，按失败算
+  }
+}
 if (code !== 0 && Array.isArray(failed) && failed.length > 0 && failed.length <= 5) {
   const opts = extra.filter(a => a.startsWith('--'));
   console.log(`\n[run-unit-tests] 首轮 ${failed.length} 个测试文件有失败，逐个单独重跑一次：`);

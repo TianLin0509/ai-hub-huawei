@@ -65,6 +65,14 @@ const DEFER_POLL_MS = 500;
 // （热挂接：结束 TUI 客户端）。只切视图永远不收终端、不打断回合。
 const TERMINAL_KEEP_MS = 3 * 60 * 1000;
 const TERMINAL_KEEP_CHECK_MS = 10 * 1000;
+// F04：真实终端里的 CLI 被杀 / 崩溃 / /exit 后 PowerShell 还活着、PTY 不退出。按这个间隔看屏幕是否回到 shell 提示符，
+// 连续两次命中且其间没有新输出才算退出（约 3 秒内发现）。
+const TERMINAL_EXIT_CHECK_MS = 1500;
+const TERMINAL_EXITED_REASON = '真实终端已退出，点此回到卡片';
+// C08/C07：终端里按下回车到 CLI hook 报「在跑」之间有空档（hook 脚本起进程要几百毫秒，忙机更久）。
+// 这段时间也算终端回合在跑；看到 hook 报在跑后以它为准，一直没报（空回车、/help 之类不起回合）最多等这么久。
+const TERMINAL_SUBMIT_GRACE_MS = 5000;
+const TERMINAL_SUBMIT_MAX_MS = 30000;
 const PRELUDE_TRIES = 3;
 const PRELUDE_GAP_MS = 500;
 const PRELUDE_POLL_MS = 250;
@@ -124,13 +132,14 @@ class ChannelController extends EventEmitter {
     // 固定时限（停来源、强制出口、放行一句话等）；构造参数 limits 只用于测试缩短。
     this.limits = { stopMs: STOP_TIMEOUT_MS, forceStopMs: FORCE_STOP_MS, forceStartMs: FORCE_START_MS,
       settleAfterTimeoutMs: STOP_SETTLE_AFTER_TIMEOUT_MS, deliverMs: DELIVER_TIMEOUT_MS, probeMs: PROBE_TIMEOUT_MS,
-      rollbackStartMs: ROLLBACK_START_MS, typingHoldMs: TYPING_HOLD_MS, ...(limits || {}) };
+      rollbackStartMs: ROLLBACK_START_MS, typingHoldMs: TYPING_HOLD_MS, terminalSubmitGraceMs: TERMINAL_SUBMIT_GRACE_MS, terminalSubmitMaxMs: TERMINAL_SUBMIT_MAX_MS, ...(limits || {}) };
     // 进程树快照与按快照结束（core/channel/process-tree，B3）；测试可替换。
     const tree = require('./process-tree');
     this.snapshotTree = processTree?.snapshot || tree.snapshot;
     this.killFromSnapshot = processTree?.killFromSnapshot || tree.killFromSnapshot;
     this.terminalKeepMs = TERMINAL_KEEP_MS;
     this.terminalKeepCheckMs = TERMINAL_KEEP_CHECK_MS;
+    this.terminalExitCheckMs = TERMINAL_EXIT_CHECK_MS;
     this.outboxDir = path.join(dataDir, 'channel-outbox');
     this.diagFile = path.join(dataDir, 'diagnostics', 'channel-handoff.jsonl');
     this.states = new Map();
@@ -344,6 +353,7 @@ class ChannelController extends EventEmitter {
     this._clearDeferred(st, 'closed');
     this._stopAttachedRelease(st);
     this._stopTerminalKeep(st);
+    this._stopExitWatch(st);
     this._clearReturnUnsettled(st, 'gone');
     this.lease.release(st.key, st.fence);
     for (const e of st.outbox.list().filter(x => x.state === 'pending')) this._settled(st, e, 'dropped', { ok: false, error: 'session-closed' });
@@ -467,6 +477,8 @@ class ChannelController extends EventEmitter {
       approvalPending: st.channel === 'pty-attached' && this._approvalPending(st),
       // W-B：Claude 真实终端里在等你确认（权限 / 选择）——卡片排队提示「终端在等你确认」。
       terminalNeedsInput: this._terminalNeedsInput(st),
+      // F04：真实终端里的 CLI 已退出（屏幕回到 shell 提示符），没能自动回到卡片——状态行提示「点此回到卡片」。
+      terminalExited: !!st.terminalExited && st.channel === 'pty',
       // 合同：交接完成时带过去的模型与思考档；toolRunning 为宿主报告的「工具正在跑」。
       carried: st.carried || null,
       toolRunning: (() => { try { return !!this.host.isToolRunning?.(sessionId); } catch { return false; } })(),
@@ -509,6 +521,11 @@ class ChannelController extends EventEmitter {
     }
     // 评审 N1：挂接期间写入只经 TUI——卡片 / 群聊 / 终端视图来的话一律先进待发箱，终端空闲且输入框为空时由适配器 typeIntoTerminal 打进去。
     // 结构化提交（host.deliver）在挂接期间一次都不调用；serve 上始终只有 TUI 一个提交者。
+    // F04：要往真实终端写之前先查一次进程凭据（CLI 刚被杀、轮询还没轮到时），已退出就按下面的规则扣下或先回卡片，不写进空 shell。
+    if (st.channel === 'pty' && st.phase === 'active' && options?.viewOrigin !== 'terminal' && typeof this.host.probeTerminalCli === 'function') {
+      const fresh = !!st.terminalExited || this._terminalCliExited(st);
+      try { await withTimeout(Promise.resolve(this._checkTerminalExit(st, { fresh }) || st.exitProbe), this.limits.probeMs, '终端进程核对超时'); } catch {}
+    }
     if (this._terminalWrites(st) && st.phase === 'active') return this._submitViaTerminal(st, text, source, options);
     // W-B「在哪发走哪」。真实终端开着（冷接，终端是写入方）时，
     // 卡片视图里亲手发的话：终端没有回合在跑 → 先自动交回结构化（约 1 秒）再发；终端回合在跑 → 排队，
@@ -692,6 +709,8 @@ class ChannelController extends EventEmitter {
     if (st.unknownTool && source !== 'user') return 'unknown-tool';
     // 收回终端时结构化侧那一轮在时限内没收尾：结果不明，等它收尾（或用户点「打断并立即发送」）再放行。
     if (st.returnUnsettled) return 'return-unsettled';
+    // F04：真实终端里的 CLI 已退出——不往没有 CLI 的空 shell 里写（终端视图里亲手敲的照旧送进 shell）；回到卡片后发出。
+    if (st.channel === 'pty' && options?.viewOrigin !== 'terminal' && this._terminalUnusable(st)) return 'terminal-exited';
     // W-B：卡片里发、正在等终端这一轮结束的话，终端还是写入方时不放行（交回结构化后才发）。
     if (options?.viewOrigin === 'card' && source === 'user' && this._cardHandback(st)) return 'terminal-turn';
     // W-B：热挂接时结构化与终端同时活着，两边谁的回合在跑，另一边发来的话就排到这一轮结束。
@@ -701,8 +720,128 @@ class ChannelController extends EventEmitter {
   }
 
   // 自动兜底开的终端（结构化坏了才转过去），卡片发的话直接送进终端。
+  // 自动兜底开的终端里 CLI 已经退出（F04）：卡片发话等于要回卡片，同样先交回结构化再发，不送进空 shell。
   _cardHandback(st) {
-    return st.channel === 'pty' && st.channelPrimary === 'structured' && !st.auto;
+    return st.channel === 'pty' && st.channelPrimary === 'structured' && (!st.auto || this._terminalGone(st));
+  }
+
+  // 终端里没有可用的 CLI：进程凭据说已退出，或退出后提示过、还没确认 CLI 重新起来并就绪（窄审 r2 N1）。
+  // 「退出后提示过」这一条在两种情况下作废：进程凭据看到 CLI 已重新起来（cliBack，等就绪中），
+  // 或退出之后又有新的 hook 回合（用户在 shell 里重新拉起并发了话）——这时 CLI 活着，卡片发话不能再当「回卡片」把它收掉（窄审 r2 Codex）。
+  _terminalGone(st) {
+    if (st.channel !== 'pty') return false;
+    if (this._terminalCliExited(st)) return true;
+    if (!st.terminalExited || st.cliBack) return false;
+    if (this._turnSeq(st) > (st.exitSeq ?? Infinity)) {
+      st.cliBack = { seq: this._turnSeq(st) };
+      queueMicrotask(() => this._checkTerminalExit(st, { fresh: true }));
+      return false;
+    }
+    return true;
+  }
+
+  // 终端里暂时不能写：CLI 已退出，或重新拉起后还没确认就绪。扣话用它；「卡片发话 = 回卡片」只看 _terminalGone（CLI 真的不在）。
+  _terminalUnusable(st) {
+    return st.channel === 'pty' && (!!st.terminalExited || this._terminalCliExited(st));
+  }
+
+  _turnSeq(st) {
+    try { return typeof this.host.turnStartSeq === 'function' ? Number(this.host.turnStartSeq(st.sessionId)) || 0 : 0; } catch { return 0; }
+  }
+
+  _terminalCliExited(st) {
+    if (st.channel !== 'pty' || st.channelPrimary !== 'structured' || st.phase !== 'active' || st.forcing || st.restarting) return false;
+    try { return !!this.host.terminalCliExited?.(st.sessionId); } catch { return false; }
+  }
+
+  _syncExitWatch(st) {
+    const want = this.states.get(st.sessionId) === st && st.channel === 'pty' && st.channelPrimary === 'structured'
+      && typeof this.host.probeTerminalCli === 'function';
+    if (!want) { this._stopExitWatch(st); return; }
+    if (st.exitWatchTimer) return;
+    st.exitWatchTimer = setInterval(() => this._checkTerminalExit(st), this.terminalExitCheckMs);
+    st.exitWatchTimer.unref?.();
+  }
+
+  _stopExitWatch(st) {
+    if (st.exitWatchTimer) { clearInterval(st.exitWatchTimer); st.exitWatchTimer = null; }
+    if (st.terminalExited) { st.terminalExited = false; if (st.reason === TERMINAL_EXITED_REASON) st.reason = null; }
+    st.cliBack = null;
+  }
+
+  // 一次只查一个（列进程可能要一两秒）；只认进程凭据（宿主 probeTerminalCli），屏幕上的 shell 提示符不触发交回。
+  // fresh：要据此动手前现查一次（不限频）；正在查时排在它后面再查。
+  _checkTerminalExit(st, { fresh = false } = {}) {
+    if (this.states.get(st.sessionId) !== st || st.channel !== 'pty') return this._stopExitWatch(st);
+    if (st.phase !== 'active' || st.forcing || st.restarting) return;
+    if (st.exitProbe) return fresh ? st.exitProbe.then(() => this._checkTerminalExit(st, { fresh })) : undefined;
+    if (!fresh && this.isBusy(st.sessionId)) return;
+    st.exitProbe = Promise.resolve().then(() => this.host.probeTerminalCli(st.sessionId, { match: st.adapter.cliProcessPattern || null, fresh }))
+      .then(r => this._afterExitProbe(st, r || {}))
+      .catch(error => this._diag(st, 'terminal-exit-probe-failed', { error: error.message }))
+      .finally(() => { st.exitProbe = null; });
+    return st.exitProbe;
+  }
+
+  _afterExitProbe(st, r) {
+    if (this.states.get(st.sessionId) !== st || st.channel !== 'pty' || st.phase !== 'active') return;
+    if (r.exited) {
+      if (!st.terminalExited) this.onTerminalExit(st.sessionId, { pid: r.pid || null }).catch(error => this._diag(st, 'terminal-exit-failed', { error: error.message }));
+      return;
+    }
+    // 用户在 shell 里重新拉起了 CLI（进程名 / 命令行认得出是 CLI 本身）：等它就绪再撤提示、放行扣着的话（Claude 窄审 P2-3、r2 N1）。
+    if (st.terminalExited && !r.unknown) { st.cliBack ||= { pid: r.pid || null }; this._cliBackWhenReady(st, r.pid || null); }
+  }
+
+  // 重新拉起的 CLI 就绪（适配器 ready：输入框出来）后才放行；不替用户按任何键（preludeManaged）。没就绪就继续扣着，下次轮询再试。
+  _cliBackWhenReady(st, pid) {
+    if (st.cliBackWait) return st.cliBackWait;
+    const ctx = this._ctx(st);
+    ctx.preludeManaged = true;
+    const limit = Number(st.adapter.ptyReadyTimeoutMs) || 60000;
+    st.cliBackWait = withTimeout(Promise.resolve().then(() => st.adapter.ready?.(ctx, 'pty')), limit, 'CLI 重新拉起后没有就绪')
+      .then(() => {
+        if (this.states.get(st.sessionId) !== st || st.channel !== 'pty' || st.phase !== 'active' || !st.terminalExited) return;
+        if (this._terminalCliExited(st)) return; // 刚起来又退了
+        st.terminalExited = false; st.cliBack = null;
+        if (st.reason === TERMINAL_EXITED_REASON) st.reason = null;
+        this._diag(st, 'terminal-cli-back', { pid });
+        this._emit(st);
+        if (st.outbox.waitingCount() > 0) this._serial(st.sessionId, () => this._flush(st, { sourceExited: false })).catch(() => {});
+      })
+      .catch(error => this._diag(st, 'terminal-cli-back-not-ready', { pid, error: error.message }))
+      .finally(() => { st.cliBackWait = null; if (st.terminalExited) st.cliBack = null; }); // 没就绪：下次轮询重新核对进程
+    return st.cliBackWait;
+  }
+
+  /**
+   * F04：真实终端里的 CLI 退出了（被杀、崩溃、/exit），PowerShell 还在。先清掉「正在工作」残留，
+   * 用户手动开的终端 → 直接交回结构化；自动兜底开的终端（按兜底策略钉在终端）→ 不自动切，状态行提示「点此回到卡片」，
+   * 卡片发话视为要回卡片（先交回再发）。两种情况下卡片 / 组队的话都不写进空 shell。
+   */
+  onTerminalExit(sessionId, { reason = '真实终端里的 CLI 已退出', pid = null } = {}) {
+    return this._serial(sessionId, async () => {
+      const st = this.states.get(sessionId);
+      if (!st || !this._terminalCliExited(st)) return { ok: false, ignored: true };
+      // 动手前现查一次进程（不限频）：凭据之后几秒内又拉起了 CLI，就不按退出处理。
+      try {
+        const again = await withTimeout(Promise.resolve(this.host.probeTerminalCli?.(sessionId, { match: st.adapter.cliProcessPattern || null, fresh: true })), this.limits.probeMs, '终端进程核对超时');
+        if (again && !again.exited) return { ok: false, ignored: true, alive: true };
+      } catch {}
+      if (!this._terminalCliExited(st)) return { ok: false, ignored: true };
+      this._diag(st, 'terminal-exit', { reason, pid, auto: !!st.auto, pending: st.outbox.waitingCount() });
+      try { this.host.noteTerminalExit?.(sessionId); } catch {}
+      if (st.deferred?.to === 'pty') this._clearDeferred(st, 'terminal-exited');
+      if (!st.auto) {
+        const r = await this._takeover(sessionId, 'structured', { reason: null, auto: false });
+        if (r?.ok) return { ...r, terminalExited: true };
+        if (st.channel !== 'pty') return r;
+      }
+      st.terminalExited = true; st.cliBack = null; st.exitSeq = this._turnSeq(st);
+      st.reason = TERMINAL_EXITED_REASON;
+      this._emit(st);
+      return { ok: false, terminalExited: true, channel: st.channel };
+    });
   }
 
   _slashBlocked(st, text) {
@@ -729,9 +868,43 @@ class ChannelController extends EventEmitter {
   }
 
   // 终端（PTY 写入方）这一轮是否还在跑；在途提交没落定也算在跑。
+  // C08/C07：终端里刚回车提交、hook 还没报在跑的空档也算在跑（见 _terminalSubmitPending）。
   _terminalTurnActive(st) {
     if (st.inflightSends > 0) return true;
-    try { return !!this.host.isTurnActive?.(st.sessionId); } catch { return false; }
+    let active = false;
+    try { active = !!this.host.isTurnActive?.(st.sessionId); } catch { active = false; }
+    return this._terminalSubmitPending(st, active) || active;
+  }
+
+  // 终端里的回车提交还没被 hook 认领：按序号认领——每次回车记下「要等到第几轮开始」（need），
+  // CLI hook 报的回合开始序号（turnStartSeq）到了 need 才算这次回车被接住；上一轮的在跑 / 结束不算它的。
+  // 等待上限只在终端空闲时计时（前一轮还在跑时回车排在 Claude 里，不计时）；到点若终端还在持续输出就顺延，最长 terminalSubmitMaxMs。
+  // 没有序号的宿主退回旧口径（见过在跑即认领）。CLI 已退出时不算。
+  _terminalSubmitPending(st, active) {
+    const subs = st.terminalSubmits;
+    if (!subs || !subs.length) return false;
+    if (st.channel !== 'pty' || this._terminalCliExited(st)) { st.terminalSubmits = null; return false; }
+    const now = this.now();
+    let seq = null;
+    try { seq = typeof this.host.turnStartSeq === 'function' ? Number(this.host.turnStartSeq(st.sessionId)) : null; } catch { seq = null; }
+    let mark = null;
+    try { mark = typeof this.host.outputMark === 'function' ? Number(this.host.outputMark(st.sessionId)) : null; } catch { mark = null; }
+    if (Number.isFinite(mark) && mark !== st.submitOutMark) { st.submitOutMark = mark; st.submitOutAt = now; }
+    // 空闲计时只给排在最前、还没被认领的那次回车，且从「亲眼看到终端空闲」那一刻起算（窄审 r2 Codex：
+    // 旧轮静默跑了很久、期间没被采样到，刚 Stop 就收起时不能拿回车时刻算超时）；后面排着的等它前面的被认领或超时后再计。
+    const left = [];
+    for (const sub of subs) {
+      if (Number.isFinite(seq) && seq !== null && sub.need != null) { if (seq >= sub.need) continue; }
+      else if (active) { sub.seenActive = true; continue; }
+      else if (sub.seenActive) continue;
+      if (active || left.length) { sub.waitFrom = null; left.push(sub); continue; }
+      if (sub.waitFrom == null) sub.waitFrom = now;
+      const quietFrom = Math.max(sub.waitFrom, st.submitOutAt || 0);
+      if (now - quietFrom >= this.limits.terminalSubmitGraceMs || now - sub.waitFrom >= this.limits.terminalSubmitMaxMs) continue;
+      left.push(sub);
+    }
+    st.terminalSubmits = left.length ? left : null;
+    return left.length > 0;
   }
 
   // 热挂接：结构化侧或终端任一边有回合在跑（适配器 remoteTurnActive 须把「回车后还没转忙」的窗口算作忙）。
@@ -779,6 +952,7 @@ class ChannelController extends EventEmitter {
       : why === 'unknown-tool' ? '等你确认上一步，确认后再发出'
       : why === 'attached-terminal' ? '正在送进终端'
       : why === 'return-unsettled' ? '排队中 · 终端那一轮收尾后发送'
+      : why === 'terminal-exited' ? '真实终端已退出 · 回到卡片后发送'
         : '正在交接，消息会在交接完成后发出';
     return { ok: true, queued: true, sendStatus: 'queued', outboxId: entry.id, holdReason: why, message };
   }
@@ -848,6 +1022,16 @@ class ChannelController extends EventEmitter {
     if (!e) return false;
     st.outbox.markConfirmed(e.id);
     this._emit(st);
+    return true;
+  }
+
+  /** 会话把某次已写出的提交换了 uuid 重新排队（插话「打断并发送」）：同步到待发箱条目，重连对账按新 uuid。 */
+  noteSubmitted(sessionId, clientSubmissionId, fields = {}) {
+    const st = this.states.get(sessionId);
+    if (!st || !clientSubmissionId || !fields.userMessageId) return false;
+    const e = st.outbox.list().find(x => x.clientSubmissionId === clientSubmissionId && x.state === 'sent');
+    if (!e) return false;
+    st.outbox.note(e.id, { userMessageId: fields.userMessageId });
     return true;
   }
 
@@ -935,6 +1119,7 @@ class ChannelController extends EventEmitter {
       return !!st.adapter.terminalWritesWhenAttached && (st.typing || this._attachedTurnActive(st));
     }
     if (to === 'pty' && st.adapter.hotAttach && st.channel === 'structured' && !cold) return false;
+    if (st.channel === 'pty') return this._terminalTurnActive(st);
     if (st.inflightSends > 0) return true;
     try { return !!this.host.isTurnActive?.(st.sessionId); } catch { return false; }
   }
@@ -965,6 +1150,7 @@ class ChannelController extends EventEmitter {
     if (!d || this.states.get(st.sessionId) !== st) return this._clearDeferred(st, 'gone');
     let active = true;
     try { active = !!this.host.isTurnActive?.(st.sessionId); } catch { active = false; }
+    if (st.channel === 'pty' && this._terminalSubmitPending(st, active)) active = true; // 终端刚回车、hook 还没报在跑
     if (st.inflightSends > 0 && st.channel !== 'pty-attached') active = true; // 在途提交没落定前不交接
     // 挂接中的延后交回：审批确认了、且终端那一轮也结束了才交回。
     if (st.channel === 'pty-attached') {
@@ -1002,6 +1188,11 @@ class ChannelController extends EventEmitter {
     if (this.states.get(st.sessionId) !== st || st.channel !== 'pty') return false;
     // 只在健康的真实终端里改送——交接中 / 失败 / 重启中 / 正在强制打开时不动（等它落定后由冲刷处理）。
     if (st.phase !== 'active' || st.restarting || st.forcing) return false;
+    // F04：终端里的 CLI 已退出——不改送进空 shell，留在待发箱，提示点此回到卡片（回卡片后发出）。
+    if (this._terminalUnusable(st)) {
+      if (!st.terminalExited || st.reason !== TERMINAL_EXITED_REASON) { if (!st.terminalExited) st.exitSeq = this._turnSeq(st); st.terminalExited = true; st.reason = TERMINAL_EXITED_REASON; this._emit(st); }
+      return false;
+    }
     const ids = this._cardQueued(st).map(e => e.id);
     if (!ids.length) return false;
     for (const id of ids) { st.outbox.note(id, { payload: { viewOrigin: 'terminal' } }); (st.cardDeferTried ||= new Set()).add(id); }
@@ -2382,7 +2573,7 @@ class ChannelController extends EventEmitter {
    * 交接进行中一律丢弃并提示（不把按键串当成 prompt 排队）；写权不在 channel 时拒绝。
    * @returns {{ok:boolean, reason?:string}}
    */
-  inputGate(sessionId, channel = null) {
+  inputGate(sessionId, channel = null, data = null) {
     const st = this.states.get(sessionId);
     if (!st) return { ok: true };
     if ((st.channel === 'pty' || st.channel === 'pty-attached') && channel !== 'structured' && channel !== 'pty-attached') st.lastTerminalInputAt = this.now();
@@ -2398,7 +2589,34 @@ class ChannelController extends EventEmitter {
       return { ok: false, reason: '写权已经交给另一个通道，这次操作没有发出' };
     }
     if (!this.lease.check(st.key, this._leaseChannel(st), st.fence)) return { ok: false, reason: '写权已经交给另一个通道，这次操作没有发出' };
+    // C08/C07：放行之后才记——真实终端（冷接）里按了回车（粘贴块里的换行不算）就记一次提交，直到 hook 按序号接上。
+    if (st.channel === 'pty' && channel == null && st.phase === 'active' && typeof data === 'string' && data && this._keysSubmit(st, data)) this._noteTerminalSubmit(st);
     return { ok: true };
+  }
+
+  // 按键里有没有「提交」的回车：跨按键记住是否在括号粘贴里（开始、结束标记可能分在两次写入），粘贴里的换行不算。
+  _keysSubmit(st, data) {
+    let paste = !!st.terminalPasting, submitted = false;
+    for (let i = 0; i < data.length; i++) {
+      if (data.startsWith('\x1b[200~', i)) { paste = true; i += 5; continue; }
+      if (data.startsWith('\x1b[201~', i)) { paste = false; i += 5; continue; }
+      if (!paste && (data[i] === '\r' || data[i] === '\n')) submitted = true;
+    }
+    st.terminalPasting = paste;
+    return submitted;
+  }
+
+  // 序号：接在还没认领的上一次回车之后（连按两次回车要等两轮开始）；宿主没有序号时为 null（退回旧口径）。
+  _noteTerminalSubmit(st) {
+    let base = null;
+    try { base = typeof this.host.turnStartSeq === 'function' ? Number(this.host.turnStartSeq(st.sessionId)) : null; } catch { base = null; }
+    const prev = st.terminalSubmits?.[st.terminalSubmits.length - 1];
+    const need = Number.isFinite(base) ? Math.max(base, prev?.need ?? base) + 1 : null;
+    const now = this.now();
+    let active = false;
+    try { active = !!this.host.isTurnActive?.(st.sessionId); } catch { active = false; }
+    // 回车时终端还有回合在跑（这句排在 Claude 里）：空闲计时等看到空闲再开始。
+    (st.terminalSubmits ||= []).push({ at: now, waitFrom: active || prev ? null : now, need, seenActive: false });
   }
 
   // 交接后实际生效的模型与思考档（读会话 info：交接时由适配器 / 建会话写回）。
@@ -2446,6 +2664,7 @@ class ChannelController extends EventEmitter {
   }
 
   _emit(st) {
+    this._syncExitWatch(st);
     const payload = this.getState(st.sessionId) || { sessionId: st.sessionId, channel: st.channel, phase: st.phase };
     try { this.emit('channel-state', payload); } catch (error) { this.logger.warn?.('[channel] state listener failed:', error.message); }
   }

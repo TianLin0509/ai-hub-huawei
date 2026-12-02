@@ -213,12 +213,71 @@ function createChannelHost(manager) {
     activeTool: sessionId => require('./channel/tool-activity').activeTools(manager, sessionId)[0] || null,
     // Claude 结构化「正在提交给 Claude」（state=starting，首个输出前）也算本轮在跑——
     // 此时点「后台」要登记延后，不能直接冷接把刚提交的这一轮打断。
-    isTurnActive: sessionId => !!manager.isAgentTurnActive?.(sessionId)
+    // 走终端时 CLI 已退回宿主 shell（被杀 / 崩溃 / /exit）：hook 记下的「在跑」是残留，不算回合在跑。
+    isTurnActive: sessionId => !host.terminalCliExited(sessionId) && (!!manager.isAgentTurnActive?.(sessionId)
       || ['running', 'waiting'].includes(session(sessionId)?.info?.nativeRuntime?.state)
       // 提交中只在结构化在线时认（走终端时 nativeRuntime 是停下前的旧快照，别让它一直挂成在跑）。
       || (!!session(sessionId)?.info?.runtimeBackend && ['starting', 'submitting'].includes(session(sessionId)?.info?.nativeRuntime?.state))
       // 走终端时以 CLI hook 报的会话状态为准（终端里跑 ping 等长命令时 status=running）：漏判会让卡片发话直接抢切。
-      || (!session(sessionId)?.info?.runtimeBackend && session(sessionId)?.info?.status === 'running'),
+      || (!session(sessionId)?.info?.runtimeBackend && session(sessionId)?.info?.status === 'running')),
+    // 真实终端（冷接，终端是写入方）里的 CLI 已退出（PowerShell 还活着，PTY 没关）——只认进程凭据：
+    // probeTerminalCli 记下过 shell 下面的 CLI 进程，它已退出、且 shell 下面没有新的子进程。屏幕上的 shell 提示符不算凭据。
+    // 只看走终端的会话；挂接终端、结构化在线时恒为 false。
+    terminalCliExited(sessionId) {
+      const s = session(sessionId);
+      if (!s?.pty || s.pty.closed || s.attachedPty || s.info?.runtimeBackend) return false;
+      const rec = s.terminalCli;
+      if (!(rec && rec.handle === s.pty && rec.gone)) return false;
+      // 退出凭据之后又有新的 hook 回合（用户在 shell 里重新拉起并发了话）：旧凭据立即作废（窄审 r2 Codex）。
+      if (host.turnStartSeq(sessionId) > (rec.gone.seq ?? Infinity)) { rec.gone = null; rec.listedAt = 0; return false; }
+      return true;
+    },
+    /**
+     * 查一次真实终端里的 CLI 进程（控制器走终端期间轮询）：记下 shell（PTY 根进程）的子进程；记下的都已退出时
+     * 再列一次子进程（限频），没有新的才记为「已退出」并带上退出的 PID；有新的（用户在 shell 里重新拉起）就换成新的。
+     * 列进程失败、从没见过 CLI 进程时一律按「不知道」，不算退出。
+     * match（适配器的 cliProcessPattern，按进程名 + 命令行认）：只把认得出是 CLI 本身的子进程当 CLI——
+     * 用户在 shell 里跑 ping、git 之类不算「CLI 回来了」（窄审 r2 N1）；没给时任何子进程都算（旧口径）。
+     * @returns {Promise<{exited:boolean, pid?:number, unknown?:boolean}>}
+     */
+    async probeTerminalCli(sessionId, { tree = require('./channel/process-tree'), now = Date.now, listGapMs = 3000, match = null, fresh = false } = {}) {
+      const s = session(sessionId);
+      if (!s?.pty || s.pty.closed || s.attachedPty || s.info?.runtimeBackend) { if (s) s.terminalCli = null; return { exited: false, unknown: true }; }
+      const shellPid = Number(s.pty.pid);
+      if (!(shellPid > 0)) return { exited: false, unknown: true };
+      let rec = s.terminalCli;
+      if (!rec || rec.handle !== s.pty) rec = s.terminalCli = { handle: s.pty, pids: [], gone: null, listedAt: 0 };
+      const live = rec.pids.filter(p => tree.alive(p.pid));
+      if (live.length) { rec.pids = live; rec.gone = null; return { exited: false, pid: live[0].pid }; }
+      // fresh：要据此动手（交回、扣话）前不限频，现查一次——退出后几秒内重新拉起的 CLI 不能被旧凭据压掉。
+      if (fresh || now() - rec.listedAt >= listGapMs) {
+        rec.listedAt = now();
+        let children;
+        try { children = await tree.childrenOf(shellPid); } catch { return rec.gone ? { exited: true, pid: rec.gone.pid } : { exited: false, unknown: true }; }
+        if (s.terminalCli !== rec) return { exited: false, unknown: true };
+        const isCli = row => !(match instanceof RegExp) || match.test(String(row.name || '')) || match.test(String(row.cmd || ''));
+        const cli = children.filter(isCli);
+        if (cli.length) { rec.pids = cli.map(({ pid, birth }) => ({ pid, birth })); rec.gone = null; return { exited: false, pid: cli[0].pid, cli: true }; }
+        // 退出凭据绑定到具体进程（pid + 出生时间）与当时的 hook 回合序号。
+        if (rec.pids.length) { rec.gone = { pid: rec.pids[0].pid, birth: rec.pids[0].birth, at: now(), seq: host.turnStartSeq(sessionId) }; rec.pids = []; }
+      }
+      if (rec.gone && !host.terminalCliExited(sessionId)) return { exited: false, unknown: true };
+      return rec.gone ? { exited: true, pid: rec.gone.pid } : { exited: false, unknown: true };
+    },
+    // 终端输出计数（C08：回车后的等待上限到点时终端仍在输出就顺延）。
+    outputMark: sessionId => { try { return Number(manager.getSessionOutputMark?.(sessionId)) || 0; } catch { return 0; } },
+    // CLI hook（UserPromptSubmit）报的回合开始序号，每起一轮加 1（C08：终端里每次回车按序号认领）。
+    turnStartSeq: sessionId => { try { return Number(manager.getAgentTurnStartSeq?.(sessionId)) || 0; } catch { return 0; } },
+    // 真实终端里的 CLI 退出：清掉 hook 留下的「正在工作」（被杀时不会再有 Stop hook），状态行如实变化。
+    noteTerminalExit(sessionId) {
+      const s = session(sessionId);
+      if (!s?.info) return false;
+      const changed = s.agentTurnActive === true || s.info.status === 'running';
+      s.agentTurnActive = false;
+      if (s.info.status === 'running') s.info.status = 'idle';
+      if (changed) { try { manager.emit('session-updated', manager._toPublic(s.info)); } catch {} }
+      return changed;
+    },
     // 破坏性 / 换线程斜杠命令（/logout /exit /resume 等）判定：core/slash-command-route.js blockedForSession。
     // 控制器只对受管会话调用；source 缺省按用户亲手输入写说明。
     // 「按原文发送」（literal）不豁免这里：CLI 只认首个词，/logout 按原文送进去照样会被执行。

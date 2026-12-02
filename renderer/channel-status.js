@@ -77,6 +77,8 @@ function normalizeEvent(event) {
     serverQueued: Object.prototype.hasOwnProperty.call(event, 'serverQueued') ? Math.max(0, Number(event.serverQueued) || 0) : null,
     // Claude 真实终端里在等你确认（权限 / 选择）。
     terminalNeedsInput: event.terminalNeedsInput === true,
+    // F04：真实终端里的 CLI 已退出（PowerShell 还在），状态行给「回到卡片」。
+    terminalExited: event.terminalExited === true,
     // Codex 挂接中终端里有待确认的审批，交回按 K2 延后到审批确认、该回合结束后。
     approvalPending: event.approvalPending === true || event.deferReason === 'terminal-approval'
       || event.terminalApprovalPending === true,
@@ -224,7 +226,10 @@ function deriveChannelStatus(session, state, { now = Date.now(), runtime = null 
     const eta = measuredHandoffEta(session, state);
     const why = state.reason ? ` · ${shortReason(state.reason)}` : '';
     result.title = [state.stepDetail, state.reason].filter(Boolean).join('\n');
-    result.text = `正在交接${step}${eta}${why}`;
+    // C19：交接中排着的话也写出条数（交接完成后发出），不只写「正在交接」。
+    const waiting = (Number(state.outboxPending) || 0) + (Number(state.heldElsewhere) || 0);
+    const queued = waiting > 0 ? ` · 待发 ${waiting} 条` : '';
+    result.text = `正在交接${step}${eta}${queued}${why}`;
     result.tone = 'busy';
     result.busy = true;
     result.override = true;
@@ -276,6 +281,15 @@ function deriveChannelStatus(session, state, { now = Date.now(), runtime = null 
       if (fallback) result.title = `已转到终端继续 · 原因：${fallback}`;
       else if (note) result.title = `${head} · ${state.reason}`;
     }
+    if (state && state.terminalExited && !result.busy) {
+      // 终端里已经没有 Claude 了：不再写「正在工作」，给一个回到卡片的按钮；卡片里发话也会先回到卡片再发。
+      result.text = '真实终端已退出 · 点此回到卡片';
+      result.title = '真实终端里的 Claude 已经退出，卡片里发的话不会送进空的命令行；点此回到卡片，排队的话随后发出';
+      result.tone = 'warn';
+      result.override = true;
+      result.working = false;
+      result.terminalExited = true;
+    }
     // 在哪发走哪。卡片里发：终端空闲先回到卡片再发（约 1 秒）；这一轮在跑时排到本轮结束。
     if (result.working) result.composerHint = PENDING_HINT;
     // 收起真实终端只在「⋯」菜单里（离开终端 3 分钟也会自动收起），状态行不常驻这个按钮。
@@ -317,6 +331,7 @@ function deriveChannelStatus(session, state, { now = Date.now(), runtime = null 
     const waiting = state ? state.outboxPending + (state.heldElsewhere || 0) : 0;
     // 状态行只留一项要紧的：排队条数；什么时候发送见气泡上的「排队中」和悬停说明。
     if (attached && waiting > 0) result.text += ` · 排队 ${waiting} 条`;
+    else if (result.terminalExited) { if (waiting > 0) result.text += ` · 待发 ${waiting} 条`; }
     else if (!attached && state && state.outboxPending > (state.cardQueued || 0)) result.text += ' · 正在送出排队的话';
     return withCarried(result, state, now);
   }
@@ -333,7 +348,10 @@ function deriveChannelStatus(session, state, { now = Date.now(), runtime = null 
   if (working) {
     // 结构化事件里有正在跑的工具时写出工具名（PTY 时代只能从屏幕猜）。
     const tool = state && state.activeTool && state.activeTool.name;
-    line = tool ? `正在执行 ${String(tool).slice(0, 40)}` : '正在工作';
+    // 连不上模型服务（引擎在退避重试）：这一项比「正在工作」更要紧，写原因（真机 F06）。
+    let retryLine = '';
+    try { retryLine = require('../core/claude-native-runtime').structuredConnectionRetryLine(session); } catch { retryLine = ''; }
+    line = retryLine || (tool ? `正在执行 ${String(tool).slice(0, 40)}` : '正在工作');
     const outAt = lastOutputAt(session, state);
     // 设计修订 2 第 11 条：有工具正在运行（长命令、长测试）时不算「没有输出」。
     if (outAt > 0 && now >= outAt && now - outAt >= STALE_OUTPUT_MS && !toolRunning(session, state)) {
@@ -396,6 +414,7 @@ function composeStatusText(ch, baseText, { inBackstage = false } = {}) {
 function channelStatusAction(ch, { inBackstage = false } = {}) {
   if (!ch || !ch.channel) return null;
   if (ch.deferred) return { kind: 'channel-takeover-now', label: ch.takeoverLabel, to: ch.takeoverTo };
+  if (ch.terminalExited) return { kind: 'channel-takeover-now', label: '回到卡片', to: 'structured' };
   if (ch.stale && ch.staleText && !inBackstage) return { kind: 'channel-open-backstage', label: ch.staleText };
   // 真实终端开着时状态行不再给「交回」按钮（视图随便切，3 分钟不看自动收起；要立刻收起在「⋯」里）。
   return null;

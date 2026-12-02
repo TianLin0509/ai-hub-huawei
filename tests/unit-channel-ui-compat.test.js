@@ -283,3 +283,27 @@ test('打开真实终端的动画收尾：发起时的「结构化 · 空闲」�
   set('s6', 'pty-attached', 'active');
   assert.equal(views[5].left, 1);
 });
+
+test('打开真实终端动画：交接中重复点击（第二次 busy）不撤第一次的动画；会话关闭清登记', () => {
+  const { createTerminalWarmup, createChannelWarmupGate } = require('../renderer/terminal-warmup.js');
+  const timers = fakeTimers();
+  const views = [];
+  const mount = () => { const v = { left: 0, removed: 0, slow() {}, tick() {}, leave() { this.left += 1; }, remove() { this.removed += 1; } }; views.push(v); return v; };
+  const warm = createTerminalWarmup({ document: {}, window: {}, mount, timers });
+  const states = new Map();
+  const gate = createChannelWarmupGate({ warmup: warm, getState: id => states.get(id) });
+  gate.begin('s1', { elapsed: { expectSec: 6 } });
+  states.set('s1', { channel: 'structured', phase: 'handing-off' }); gate.sync('s1');
+  timers.advance(500);
+  gate.begin('s1', { elapsed: { expectSec: 6 } });
+  gate.settle('s1', { ok: false, error: 'busy' });
+  assert.equal(warm.activeSession(), 's1', '重复点击不撤动画');
+  assert.equal(views[0].removed, 0);
+  states.set('s1', { channel: 'pty', phase: 'active' }); gate.sync('s1');
+  assert.equal(views[0].left, 1, '第一次交接完成照常淡出');
+  gate.begin('s2', { elapsed: { expectSec: 6 } });
+  timers.advance(500);
+  gate.drop('s2');
+  assert.equal(gate.has('s2'), false);
+  assert.equal(views[1].removed, 1);
+});

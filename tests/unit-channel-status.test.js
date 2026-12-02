@@ -532,3 +532,13 @@ test('写权没能落盘（fencePersistFailed）：保留这个阶段，状态�
   const src = require('fs').readFileSync(require('path').join(__dirname, '../renderer/renderer.js'), 'utf8').replace(/\r\n/g, '\n');
   assert.match(src, /function channelTerminalWritable\(sessionId\) \{\n[^}]*if \(st && \(st\.phase === 'handing-off' \|\| st\.phase === 'fencePersistFailed'\)\) return false;/);
 });
+
+test('结构化 Claude 连不上模型服务（无状态码重试第 2 次起）：状态行写原因代替「正在工作」；限流重试仍写正在工作（真机 F06）', () => {
+  const make = retry => ({ channelPrimary: 'structured', nativeFeedback: { receivedAt: NOW - 3000 },
+    nativeRuntime: { state: 'running', userMessageId: 'u', apiRetry: { userMessageId: 'u', maxRetries: 10, ...retry } } });
+  assert.equal(deriveChannelStatus(make({ status: null, attempt: 4 }), null, { now: NOW, runtime: working('00:40') }).text, '连不上模型服务 · 自动重试 4/10');
+  assert.equal(deriveChannelStatus(make({ status: null, attempt: 1 }), null, { now: NOW, runtime: working('00:01') }).text, '正在工作');
+  assert.equal(deriveChannelStatus(make({ status: 529, attempt: 4 }), null, { now: NOW, runtime: working('00:40') }).text, '正在工作');
+  const old = { ...make({ status: null, attempt: 4 }) }; delete old.channelPrimary;
+  assert.equal(deriveChannelStatus(old, null, { now: NOW, runtime: working('00:40') }).text, '', '非结构化不变');
+});

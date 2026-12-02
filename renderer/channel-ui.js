@@ -150,6 +150,68 @@ function createChannelUi({ document: doc, ipcRenderer, getSession = () => null, 
     return true;
   }
 
+  // 引擎在当前步骤结束后（纯文字回答则本轮结束后）才读到。气泡写明「排队中」，带「撤回」「打断并发送」（真机 A15：此前静默）。
+  // 不进 queuedCards：它不在待发箱里，待发箱清空时不该被去掉；引擎读到后正式记录到达，临时气泡由权威记录替换。
+  function markSteered(sessionId, card, { clientSubmissionId = '', text = '' } = {}) {
+    if (!card || !sessionId || !clientSubmissionId) return false;
+    if (card.querySelector && card.querySelector('.channel-queued-chip')) return true;
+    const head = card.querySelector ? card.querySelector('.turn-head') : null;
+    const chip = doc.createElement('span');
+    chip.className = 'turn-branch-chip channel-queued-chip';
+    chip.textContent = '排队中 · 这一步结束后接上';
+    chip.title = 'Claude 正在回答上一句；这句在它做完当前这一步后读到（纯文字回答则这一轮结束后作为下一句发出），不会重复发。读到之前可以撤回，或打断这一轮立即发送';
+    if (chip.dataset) { chip.dataset.steered = 'true'; chip.dataset.baseText = chip.textContent; }
+    (head || card).appendChild(chip);
+    const payload = action => ({ sessionId, clientSubmissionId, action });
+    const act = (label, cls, fn) => {
+      const b = doc.createElement('button');
+      b.type = 'button';
+      b.className = `channel-queued-action ${cls}`;
+      b.textContent = label;
+      b.addEventListener('click', async event => {
+        event.stopPropagation?.();
+        b.disabled = true;
+        try { await fn(); } finally { if (b.isConnected !== false) b.disabled = false; }
+      });
+      (head || card).appendChild(b);
+      return b;
+    };
+    // 按主进程回的真实结果写气泡（窄审：撤不回 / 没打断时不承诺「随后发出」）。
+    const settle = (text, keepActions = false) => {
+      chip.textContent = text;
+      if (keepActions) return;
+      for (let i = 0; i < 4 && card.querySelector; i++) { const el = card.querySelector('.channel-queued-action'); if (!el) break; el.remove(); }
+    };
+    const OUTCOME = {
+      read: 'Claude 已读到这句 · 在这一轮里一起回答',
+      timeout: '撤回没有答复 · 这句可能已被读到',
+      sent: '已发出',
+      requeued: '正在打断这一轮 · 这句接着作为下一句发出',
+    };
+    const steerAction = async action => {
+      try { return await ipcRenderer.invoke('claude-native:steer-action', payload(action)); }
+      catch (error) { return { ok: false, outcome: 'failed', error: String(error && error.message || error) }; }
+    };
+    act('撤回', 'channel-queued-withdraw', async () => {
+      const r = await steerAction('withdraw');
+      if (r && r.ok !== false) {
+        clearQueuedMarks(card);
+        if (typeof onWithdrawn === 'function') onWithdrawn(sessionId, card, { text });
+        else if (card.remove) card.remove();
+        return;
+      }
+      if (OUTCOME[r?.outcome]) { settle(OUTCOME[r.outcome]); return; }
+      showToast(`撤回没有完成：${r?.error || '未确认'}`, 'error');
+    });
+    act('打断并发送', 'channel-queued-now', async () => {
+      const r = await steerAction('send-now');
+      if (OUTCOME[r?.outcome]) { settle(OUTCOME[r.outcome]); return; }
+      showToast(`打断并发送没有完成：${r?.error || '未确认'}`, 'error');
+    });
+    card.dataset.channelQueued = 'true';
+    return true;
+  }
+
   function releaseQueued(sessionId) {
     const cards = queuedCards.get(sessionId);
     if (!cards || !cards.size) return;
@@ -332,6 +394,7 @@ function createChannelUi({ document: doc, ipcRenderer, getSession = () => null, 
     resolveOutbox,
     handleSubmitResult,
     markQueued,
+    markSteered,
     refreshState,
     paintDecisions,
     getSession,

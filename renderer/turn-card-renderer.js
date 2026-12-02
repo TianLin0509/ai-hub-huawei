@@ -614,6 +614,13 @@ function renderCardActions(turn, context = {}) {
     + '<div class="card-actions-popover">' + multi + secondary + fork + '</div></details>';
 }
 
+// 只对 channelPrimary==='structured' 的会话；其他会话的失败卡不变（仍在「更多」里有重新生成）。
+function failedRetryAction(turn, context = {}) {
+  if (turn.role === 'user' || turn.nativeOutcome !== 'failed' || ['activity', 'commentary'].includes(turn.phase)) return '';
+  if (getSessionContext(context.sessionId)?.channelPrimary !== 'structured') return '';
+  return '<div class="turn-stopped-action turn-failed-retry">这一轮没有完成 · <button type="button" class="ta-btn" data-action="retry-failed" title="把上一句原样再发一次">重发</button></div>';
+}
+
 function stoppedEditAction(turn) {
   return turn.role === 'user' && require('./card-edit-resend').isStoppedUserTurn(turn)
     ? '<div class="turn-stopped-action">已停止 · <button type="button" class="ta-btn" data-action="edit-resend">编辑重发</button></div>' : '';
@@ -792,7 +799,7 @@ function renderTurnCardContent(turn, context = {}) {
           ${isProgress && !isSimple ? '<button class="conversation-response-copy" data-action="conversation-response-copy" title="复制本轮当前已收到的完整回复">复制本轮</button>' : renderCardActions(turn, context)}
         </div>
       </div>
-      ${isSimple ? `${stripHtml}${progressHtml ? `<div class="chat-progress-timeline" aria-label="本轮进展">${progressHtml}</div>` : ''}${permHtml}${filesHtml}<div class="chat-message-bubble${live?.streaming ? ' is-streaming' : ''}">${primaryHtml}${deliveryHtml}</div>${footHtml}` : `${thinkingHtml}${primaryHtml}${deliveryHtml}${toolHtml}${_renderMetaPills(turn)}`}${stoppedEditAction(turn)}
+      ${isSimple ? `${stripHtml}${progressHtml ? `<div class="chat-progress-timeline" aria-label="本轮进展">${progressHtml}</div>` : ''}${permHtml}${filesHtml}<div class="chat-message-bubble${live?.streaming ? ' is-streaming' : ''}">${primaryHtml}${deliveryHtml}</div>${footHtml}` : `${thinkingHtml}${primaryHtml}${deliveryHtml}${toolHtml}${_renderMetaPills(turn)}`}${stoppedEditAction(turn)}${failedRetryAction(turn, context)}
     </div>
   </div>`;
   // 2026-06-28 maintainer · 深空灰气泡皮肤：气泡背景挂在 .turn-body 上，故把工具簇与 meta-pills

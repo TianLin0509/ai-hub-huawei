@@ -4473,7 +4473,7 @@ document.addEventListener('click', async (e) => {
     return;
   }
 
-  if (action === 'resend' || action === 'regen') {
+  if (action === 'resend' || action === 'regen' || action === 'retry-failed') {
     // Resend = same user prompt; regen = find prior user prompt then resend
     let promptText = null;
     if (action === 'resend') {
@@ -4497,6 +4497,7 @@ document.addEventListener('click', async (e) => {
     // sid 必须取自这张卡片（getCardSessionId），不能用全局 activeSessionId ——
     // 否则在 A 会话的卡片上点重发，消息会打进当时恰好激活的 B 会话。
     const sid = getCardSessionId(card);
+    if (action === 'retry-failed') { if (!sid || !sessions.has(sid)) return; }
     if (action === 'regen') {
       if (['commentary', 'activity'].includes(turn.phase)) return;
       const target = sessions.get(sid);
@@ -5872,7 +5873,11 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
       }
       if (route.action === 'help') { show(slash.helpText({ kind: session?.kind, engineCommands: session?.nativeRuntime?.capabilities?.commands || [] })); return; }
       if (route.action === 'unknown') { show(slash.unknownText(route, route.family === 'codeagent' ? 'CodeAgent' : 'Claude')); return; }
-      if (route.action === 'blocked') { show(slash.blockedText(route)); return; }
+      if (route.action === 'blocked') {
+        show(slash.blockedText(route));
+        if (route.badModel) await modelUi.showModelPicker(modelChip, sessionId);
+        return;
+      }
     } catch (error) { show('命令没办成：' + error.message, true); }
   }
   bar.dataset.sessionId = sessionId;
@@ -6615,6 +6620,22 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
       ? require('../core/slash-command-route').routeSlash({ kind: structuredSession.kind, text: userText,
         engineCommands: structuredSession.nativeRuntime?.capabilities?.commands || [] })
       : null;
+    // 「/model 模型名」：写入前核对模型名在本会话可选清单里（真机 A16），不在清单里就不发，打开选择框让用户选。
+    // 清单外的名字不直接拦：第一次 Enter 说明并打开选择框，原文留着；同一句再按一次 Enter 就仍要切换（二次确认，窄审 P1）。
+    // 以「/」开头等不像模型名的参数由 routeSlash 与主进程硬拦，不走这里。
+    const modelConfirmed = inputBox._modelConfirmText != null && inputBox._modelConfirmText === userText;
+    inputBox._modelConfirmText = null;
+    if (!modelConfirmed && structuredSlash?.action === 'engine' && structuredSlash.family === 'claude' && structuredSlash.name === 'model' && structuredSlash.args) {
+      const check = modelUi.checkModelChoice(sessionId, structuredSlash.args);
+      // 按显示名命中（如「Opus 5」）：发给引擎的是这一项的 id，不是显示名（窄审 P1）。
+      if (check.ok && check.option?.id && String(check.option.id) !== structuredSlash.args) structuredSlash.send = '/model ' + check.option.id;
+      if (!check.ok) {
+        inputBox._modelConfirmText = userText;
+        Object.assign(structuredSlash, { action: 'blocked', badModel: true, confirmable: true,
+          reason: (check.reason === 'unavailable' ? `模型「${structuredSlash.args}」这个号暂时用不了`
+            : `模型「${structuredSlash.args}」不在本会话的模型清单里`) + '。可在打开的选择框里选；确定要用这个名字，再按一次 Enter 仍要切换' });
+      }
+    }
     if (structuredSlash && structuredSlash.action !== 'engine') {
       // 办完的（选择框、清单、改权限档）清输入框、进历史；没执行的（没有、被拦、要终端）原文留着。
       const done = ['picker', 'help', 'set-mode'].includes(structuredSlash.action);
@@ -6785,6 +6806,18 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
       }
       if (result?.notSent) discardUnsentOptimisticCard();
       if (session?.channelPrimary === 'structured' && result?.ok && result.queued && optimisticCard) channelUi.markQueued(sessionId, optimisticCard, result);
+      // 结构化 Claude 回合中卡片发话（插话）：气泡标「排队中」带撤回 / 打断并发送（真机 A15）。只认 Claude（DSH 的插话另有说法）；
+      // 放在回执比对之前：连发几句时后一句会替换「当前这次发送」，前一句也要标上。
+      if (result?.ok !== false && result?.sendStatus === 'steered' && session?.channelPrimary === 'structured' && optimisticCard
+        && require('../core/slash-command-route').familyOfSession(session) === 'claude'
+        && channelUi.markSteered(sessionId, optimisticCard, { clientSubmissionId, text })) {
+        if (result.receipt) updateFloatingPromptReceipt(result.receipt);
+        if (floatingPromptDeliveries.get(sessionId) === delivery) {
+          showToast('Claude 还在回答上一句：这句已排队，它做完当前这一步就接上；可撤回或打断并发送', 'info', { sessionId });
+          inputBox.focus();
+        }
+        return;
+      }
       if (nativeCommand) {
         if (feedbackSequence !== commandFeedbackSequence) return;
         const failed = !result?.ok || result.sendStatus === 'stuck';
@@ -11512,6 +11545,7 @@ ipcRenderer.on('session-closed', (_e, { sessionId, exitInfo, requested }) => {
   sessionSplit?.closed(sessionId);
   cardHistoryViews.drop(sessionId);
   floatingPromptDeliveries.delete(sessionId);
+  if (_channelWarmupGate) _channelWarmupGate.drop(sessionId);
   const closing = sessions.get(sessionId);
   // 只管普通会话：群聊成员会话的生命周期由会议室自己管，把它们一并留下
   // 会改变群聊的行为，而那是本卡完全无关的地盘。

@@ -324,15 +324,46 @@ function createModelUiController({
     return hint ? `<span class="codeagent-model-usage" data-level="${hint.level}" title="${escapeHtml(`读自 CodeAgent /model 菜单 · ${usageMenu.formatAge(Date.now() - (model.at ?? entry.modelsAt ?? entry.at))}`)}">${escapeHtml(hint.text)}</span>` : '';
   }
 
-  function renderModelPicker(menu, badgeEl, sessionId, message = null) {
-    if (!menu || menu._removed) return;
-    const session = sessions.get(sessionId);
+  // 这个会话的模型下拉里列的那份清单（选择框与「/model 模型名」的核对共用）。
+  function sessionModelOptions(session) {
     const kind = session && session.kind ? session.kind : '';
     // CodeAgent：用打开菜单时取回的这个会话所在号的清单（showModelPicker → codeagent:session-models），取不到才用共用列表。
     const ownList = session && Array.isArray(session._codeagentModelOptions) ? session._codeagentModelOptions : null;
     // 公司版自有 API 的清单每项带 route（R49）：会话只能在它实际走的线路里换模型，网关会话只列网关模型，自有接口会话只列它的模型。
-    const options = (session?.companyRoute === 'local' || session?.cliApiProfileId) && Array.isArray(session._localCliModelOptions) ? session._localCliModelOptions
+    return (session?.companyRoute === 'local' || session?.cliApiProfileId) && Array.isArray(session._localCliModelOptions) ? session._localCliModelOptions
       : ownList || require('./launch-model-cards').optionsForSession(getModelOptions(require('../core/chatgpt-web-models').isChatgptWebModel(session?.currentModel?.id) ? 'chatgpt' : kind), session);
+  }
+
+  // 结构化会话里「/model 模型名」写入前的核对（真机 A16）：只认下拉清单里可选的模型（按 id 或显示名，不分大小写）
+  // 和 Claude Code 自己的别名。这个会话的目录还没真正读到（没打开过模型下拉，只有通用兜底清单）时一律放行（unknown）：
+  // 公司反代、自有 API 的自定义名、完整 id、带 [1m] 的全名都不在通用清单里（窄审 P1）。清单外的名字由调用方做「仍要切换」二次确认。
+  // 目录按线路区分：订阅、公司反代（companyRoute=local）、自有 API 账号（cliApiProfileId）、不同 Claude 账号各有各的清单。
+  // 只有这条线路自己的目录读到过，才按它核对；换了线路或只拿到通用兜底表都算没读到（窄审 P1）。
+  const catalogRouteKey = session => [String(session?.kind || '').replace(/-resume$/, ''), session?.companyRoute || '',
+    session?.cliApiProfileId || '', session?.claudeProfile || '', session?.claudeConfigDir || ''].join('|');
+  const CLAUDE_MODEL_ALIASES = new Set(['default', 'best', 'opus', 'sonnet', 'haiku', 'opusplan', 'opus[1m]', 'sonnet[1m]']);
+  function checkModelChoice(sessionId, value) {
+    const wanted = String(value || '').trim().toLowerCase();
+    if (!wanted) return { ok: false, reason: 'empty' };
+    if (CLAUDE_MODEL_ALIASES.has(wanted)) return { ok: true, alias: true };
+    const session = sessions.get(sessionId);
+    if (!session?._modelCatalogLoadedAt || session._modelCatalogRoute !== catalogRouteKey(session)) return { ok: true, unknown: true };
+    const ownRoute = session.companyRoute === 'local' || !!session.cliApiProfileId;
+    if (ownRoute && !(Array.isArray(session._localCliModelOptions) && session._localCliModelOptions.length)) return { ok: true, unknown: true };
+    let options = [];
+    try { options = sessionModelOptions(session) || []; } catch { options = []; }
+    if (!options.length) return { ok: true, unknown: true };
+    const hit = options.find(opt => String(opt.id || '').toLowerCase() === wanted || String(opt.label || '').toLowerCase() === wanted);
+    if (!hit) return { ok: false, reason: 'not-listed' };
+    if (hit.unavailable || hit.disabled) return { ok: false, reason: 'unavailable', option: hit };
+    return { ok: true, option: hit };
+  }
+
+  function renderModelPicker(menu, badgeEl, sessionId, message = null) {
+    if (!menu || menu._removed) return;
+    const session = sessions.get(sessionId);
+    const kind = session && session.kind ? session.kind : '';
+    const options = sessionModelOptions(session);
     const automaticCodeAgent = !!(session && session._codeagentAutomatic && !session.modelConfirmationRequired && !session._codeagentModelRecovery);
     const strategy = automaticCodeAgent ? null : modelSwitchStrategy(kind);
     const currentId = session && session.currentModel ? (session.currentModel.id || '') : '';
@@ -545,6 +576,8 @@ function createModelUiController({
         session._localCliModelOptions = catalog.models || [];
         if (!catalog.ok) throw new Error(catalog.error || '本机模型目录读取失败');
       } else catalog = await refreshModelCatalog(web ? 'chatgpt' : session && session.kind, session);
+      // 这个会话的目录已真正读到（不是兜底）：之后「/model 模型名」才按它核对。
+      if (session && !(catalog && catalog.refreshError)) { session._modelCatalogLoadedAt = Date.now(); session._modelCatalogRoute = catalogRouteKey(session); }
       if (openModelPicker && openModelPicker.el === menu) {
         renderModelPicker(menu, badgeEl, sessionId, catalog && catalog.refreshError ? {
           text: `实时目录刷新失败，已使用本地兜底：${catalog.refreshError}`,
@@ -1164,6 +1197,7 @@ function createModelUiController({
     showModelPicker,
     switchEffort,
     switchModel,
+    checkModelChoice,
   };
 }
 

@@ -150,17 +150,25 @@ function createChannelWarmupGate({ warmup, getState }) {
     if (state.phase === 'failed' || state.channel !== 'structured' || entry.sawHandoff || entry.settled) conclude(sessionId, state);
   };
   return {
-    begin(sessionId, opts) { pending.set(sessionId, { sawHandoff: false, settled: false }); warmup.begin(sessionId, opts); },
+    begin(sessionId, opts) {
+      // 同一会话的打开还在进行（重复点击）：沿用原登记，不把已见过的「交接中」清掉。
+      if (!pending.has(sessionId)) pending.set(sessionId, { sawHandoff: false, settled: false });
+      warmup.begin(sessionId, opts);
+    },
     sync,
     // 交接请求已返回：ok=false 或延后 → 立即撤掉；否则按当前状态收尾（仍在交接中就继续等状态事件）。
     settle(sessionId, result) {
       const entry = pending.get(sessionId);
       if (!entry) return;
+      // busy = 同一个打开请求已在进行（重复点击）：动画属于正在跑的那一次，不撤。
+      if (result?.ok === false && result?.error === 'busy') return;
       if (result?.ok === false || result?.deferred) { pending.delete(sessionId); warmup.cancel(sessionId); return; }
       entry.settled = true;
       sync(sessionId);
     },
     has: sessionId => pending.has(sessionId),
+    // 会话关闭：清掉登记并撤掉动画。
+    drop(sessionId) { if (pending.delete(sessionId)) warmup.cancel(sessionId); },
   };
 }
 

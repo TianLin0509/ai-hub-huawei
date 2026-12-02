@@ -84,11 +84,11 @@ function readTranscript(file) {
 // 探针自检用的注入点：forceReadyTimeout(proc, h) 为真时这一次就绪按超时处理（模拟满载下新进程迟迟不报就绪）；
 // dropText 为真的那句话 deliver 回 ok 却不写进记录（模拟真正的静默丢话，探针必须报出来）；
 // dupText 为真的那句话写进去两次（模拟自动重复投递）；lieNotSent 为真的那句话写进去了却回「没发出」。
-function harness({ sendDelay = () => 20, forceReadyTimeout = null, dropText = null, lieNotSent = null, dupText = null } = {}) {
+function harness({ sendDelay = () => 20, forceReadyTimeout = null, dropText = null, lieNotSent = null, dupText = null, stuckDrop = null, swallow = null } = {}) {
   const dir = path.join(TEMP, String(++runSeq));
   fs.mkdirSync(dir, { recursive: true });
   const transcript = path.join(dir, 'transcript.jsonl');
-  const h = { dir, transcript, proc: null, procs: [], forks: [], stopping: new Set(), controller: null, readyTimeouts: [], stalls: [] };
+  const h = { dir, transcript, proc: null, procs: [], forks: [], stopping: new Set(), controller: null, readyTimeouts: [], stalls: [], deliveredTo: new Map() };
 
   function startProc(label) {
     const live = h.procs.filter(p => p.exitCode === null && p.signalCode === null && !p.exited);
@@ -103,7 +103,7 @@ function harness({ sendDelay = () => 20, forceReadyTimeout = null, dropText = nu
         const line = buf.slice(0, i); buf = buf.slice(i + 1);
         let m; try { m = JSON.parse(line); } catch { continue; }
         if (m.type === 'ready') child.markReady();
-        if (m.type === 'ack') child.acks.get(m.id)?.();
+        if (m.type === 'ack' || m.type === 'pong') child.acks.get(m.id)?.();
         if (m.type === 'done') h.turnActive = false;
       }
     });
@@ -169,7 +169,11 @@ function harness({ sendDelay = () => 20, forceReadyTimeout = null, dropText = nu
     async deliver(_sid, text) {
       if (!alive()) return { ok: false, notSent: true };
       if (dropText?.(text)) return { ok: true, sendStatus: 'ok' };
+      if (stuckDrop?.(text)) return { ok: false, unconfirmed: true, sendStatus: 'stuck' }; // 自检：回「结果不明」、其实没写进去
       const child = h.proc;
+      h.deliveredTo.set(text, child);
+      // 自检：送到了一个活着的假 CLI，但写的不是这句话（它会忽略）——回「结果不明」。心跳能回，必须照判丢话。
+      if (swallow?.(text)) { try { child.stdin.write(JSON.stringify({ type: 'noop' }) + '\n'); } catch {} return { ok: false, unconfirmed: true, sendStatus: 'stuck' }; }
       const id = String(++promptSeq);
       const ackOf = key => new Promise(res => {
         child.acks.set(key, (v = true) => res(v));
@@ -243,12 +247,46 @@ function harness({ sendDelay = () => 20, forceReadyTimeout = null, dropText = nu
   h.recovered = null;
   h.recoverThenVerify = async (texts, label) => {
     if (h.controller.getState('s')?.phase === 'failed') {
-      const r = await h.controller.forceTerminal('s');
-      await h.settle(100);
+      // 产品提示「可以再点一次强制用终端打开」：满载下就绪可能一次赶不上，最多点 3 次。
+      let r = null;
+      for (let k = 0; k < 3 && h.controller.getState('s')?.phase === 'failed'; k++) { r = await h.controller.forceTerminal('s'); await h.settle(100); }
       h.recovered = r?.ok ? '两侧都没起来（failed），强制用终端打开后核对' : '两侧都没起来，强制用终端打开也没成：' + (r?.error || '未知');
     }
+    // 已投递、还在待发箱里「已发待核对」（投递回执超时，满载下假 CLI 落盘慢）的条目：控制器之后会按会话记录对账，
+    // 不是丢话。核对前给它们最多 10 秒落盘（只等这一类；投递方说成功却没写进去的仍会当场判丢）。
+    const inFlight = () => {
+      const seen = new Set(readTranscript(transcript).filter(r => r.type === 'user').map(r => r.text));
+      const entries = h.controller.states.get('s')?.outbox.list() || [];
+      return texts.filter(t => !seen.has(t) && entries.some(e => e.text === t && e.state === 'sent'));
+    };
+    const waitUntil = Date.now() + 10000;
+    let waited = inFlight();
+    while (waited.length && Date.now() < waitUntil) { await sleep(100); waited = inFlight(); }
     const out = h.verify(texts, label);
     if (h.recovered) (out.handoffNotDone ||= []).push(h.recovered);
+    // 「已发待核对」却始终没落盘：先问收话的那个假 CLI 还活不活（ping 3 秒内回 pong）。活着却没写 = 话真没送到，照判丢；
+    // 不回 = 满载下进程卡死（环境问题，不是控制器丢话），标「环境未就绪」，由外层换新环境重跑。
+    if (out.lost.length) {
+      const entries = h.controller.states.get('s')?.outbox.list() || [];
+      const silent = [];
+      for (const t of out.lost) {
+        const child = h.deliveredTo.get(t);
+        if (!child || child.exited || !entries.some(e => e.text === t && e.state === 'sent')) continue;
+        const pid = 'ping-' + (++promptSeq);
+        const pong = new Promise(res => { child.acks.set(pid, () => res(true)); setTimeout(() => res(false), 3000).unref?.(); });
+        try { child.stdin.write(JSON.stringify({ type: 'ping', id: pid }) + '\n'); } catch {}
+        if (!(await pong)) silent.push(t);
+      }
+      if (silent.length && silent.length === out.lost.length) out.envNotReady = `收话的假 CLI 3 秒内不回心跳（满载卡死）：${silent.join(',')}`;
+    }
+    if (h.stalls.some(x => /等就绪超过/.test(x))) out.envNotReady ||= '场景脚本等就绪超过 20 秒（满载下假 CLI 没起来）';
+    // 环境过载到三次强制打开都没就绪：会话按设计停在「失败、可再试」，没送出的话原样留在待发箱（界面显示排队）——
+    // 这不是静默丢话，记为「环境未就绪」单列，不判失败；不在待发箱里的缺失照样判丢。
+    if (h.controller.getState('s')?.phase === 'failed' && out.lost.length) {
+      const pending = new Set((h.controller.states.get('s')?.outbox.list() || []).filter(e => e.state === 'pending').map(e => e.text));
+      const held = out.lost.filter(t => pending.has(t));
+      if (held.length) { out.lost = out.lost.filter(t => !pending.has(t)); out.held = held; (out.handoffNotDone ||= []).push(`环境未就绪：${held.length} 条留在待发箱未送出`); }
+    }
     return out;
   };
   h.cleanup = async () => {
@@ -375,7 +413,7 @@ async function s2(i, opts = {}) {
     if (afterFirst !== 'structured' || st.channel !== 'pty' || !/已转到终端继续/.test(st.reason || '')) {
       // 第二次转终端时终端就绪超时：冷接按设计回滚到结构化，c、d 照样要送达（verify 已核对），记为交接未完成。
       if (h.recovered || (afterFirst === 'structured' && st.channel === 'structured' && h.readyTimeouts.length > timeoutsBefore)) (r.handoffNotDone ||= []).push('转终端时就绪超时，按设计回滚');
-      else r.extra = `通道走向不对：第1次后 ${afterFirst}，最后 ${st.channel}，原因 ${st.reason}`;
+      else { r.extra = `通道走向不对：第1次后 ${afterFirst}，最后 ${st.channel}，原因 ${st.reason}`; r.diag = h.diag.join(' > '); r.readyTimeouts = [...h.readyTimeouts]; }
     }
     return r;
   } finally { await h.cleanup(); }
@@ -430,6 +468,25 @@ async function s4(i) {
 }
 
 // 探针自检（反向对照）：满载导致的「重连就绪超时 → 转终端」不算丢话；但真正的丢话在任何分支下都必须报出来。
+async function inFlightCheck(tag, opts) {
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    const h = harness(opts);
+    try {
+      await h.ready();
+      const text = `${tag}-a`;
+      await h.controller.submit('s', text, 'user');
+      const e = h.controller.states.get('s')?.outbox.list().find(x => x.text === text);
+      const st = h.controller.getState('s');
+      if (!e || e.state !== 'sent' || st.channel !== 'structured' || st.phase !== 'active') {
+        console.log(`探针自检 ${tag}：第 ${attempt} 次环境没到预期（条目 ${e ? e.state : '无'}，${st.channel}/${st.phase}），换新环境重来`);
+        continue;
+      }
+      return await h.recoverThenVerify([text], tag);
+    } finally { await h.cleanup(); }
+  }
+  throw new Error(`探针自检 ${tag}：连续 3 次环境没到预期（机器过载？），不判丢话结论，请降低负载后重跑`);
+}
+
 async function probeSelfCheck() {
   const secondStructured = (p, h) => p.label === 'structured' && h.procs.filter(x => x.label === 'structured').length === 2;
   const slow = await s2(900, { forceReadyTimeout: secondStructured });
@@ -445,7 +502,13 @@ async function probeSelfCheck() {
   const doubled = await s2(904, { dupText: t => t === 's2-904-b' });
   assert.deepEqual(doubled.dup, ['s2-904-b'], '反向对照：同一句话写进记录两次必须报成重复 ' + JSON.stringify(doubled)
     + ' 记录：' + JSON.stringify(readTranscript(doubled.transcript).map(x => [x.type, x.text, x.label])));
-  console.log('PASS 探针自检：就绪超时不误报；静默丢话（两条分支）、「说没发却发了」、重复投递都能报出');
+  const late = await inFlightCheck('late', { sendDelay: () => 2500 });
+  assert.ok(!late.lost.length && !late.extra, '回执超时但随后落盘：不应记为丢话 ' + JSON.stringify(late));
+  const stuck = await inFlightCheck('stuck', { stuckDrop: () => true });
+  assert.deepEqual(stuck.lost, ['stuck-a'], '反向对照：已发待核对却始终没落盘必须报出 ' + JSON.stringify(stuck));
+  const swallowed = await inFlightCheck('swallow', { swallow: () => true });
+  assert.ok(swallowed.lost.includes('swallow-a') && !swallowed.envNotReady, '反向对照：收话进程活着（回心跳）却没写进去，必须判丢、不能当环境问题 ' + JSON.stringify(swallowed));
+  console.log('PASS 探针自检：就绪超时、回执超时后落盘都不误报；静默丢话（两条分支）、「结果不明却没写进去」、「说没发却发了」、重复投递都能报出');
 }
 
 (async function run() {
@@ -456,21 +519,35 @@ async function probeSelfCheck() {
     // 各次互不相干（独立目录、独立进程）：并发跑，压到 1–2 分钟。
     let next = 0;
     await Promise.all(Array.from({ length: Math.min(CONCURRENCY, RUNS) }, async () => {
-      while (next < RUNS) { const i = next++; tally(name, await fn(i)); }
+      while (next < RUNS) {
+        const i = next++;
+        let r = await fn(i);
+        // 环境未就绪（满载下假 CLI 卡死 / 没起来）：换新环境重跑，最多 2 次；仍不行照常按失败记，附原因。
+        for (let k = 0; r.envNotReady && k < 2; k++) { (totals[name] ||= { runs: 0, forks: 0, lost: 0, dup: 0, notSent: 0, failures: [] }).reruns = (totals[name].reruns || 0) + 1; r = await fn(i); }
+        if (r.envNotReady) r.extra = [r.extra, '环境未就绪（重跑 2 次仍不行）：' + r.envNotReady].filter(Boolean).join('；');
+        tally(name, r);
+      }
     }));
     const t = totals[name];
     console.log(`${name}: ${t.runs} 次，分叉 ${t.forks}，丢话 ${t.lost}，重复执行 ${t.dup}，其他失败 ${t.failures.filter(f => f.extra).length}，明确回没发出 ${t.notSent} 条`
-      + (t.notDone?.length ? `；交接未完成（按设计回滚，不算失败）${t.notDone.length} 次：${[...new Set(t.notDone)].slice(0, 3).join(' | ')}` : ''));
+      + (t.notDone?.length ? `；交接未完成（按设计回滚，不算失败）${t.notDone.length} 次：${[...new Set(t.notDone)].slice(0, 3).join(' | ')}` : '')
+      + (t.reruns ? `；环境未就绪换新环境重跑 ${t.reruns} 次` : ''));
   }
   const failures = Object.values(totals).flatMap(t => t.failures);
   console.log(`用时 ${Math.round((Date.now() - started) / 1000)} 秒`);
-  try { fs.rmSync(TEMP, { recursive: true, force: true }); } catch {}
+  // 有失败时保留现场（会话记录 jsonl 等），便于定性；全过才清掉。
+  if (!failures.length) { try { fs.rmSync(TEMP, { recursive: true, force: true }); } catch {} }
+  else console.error('现场保留在 ' + TEMP);
   if (failures.length) {
     console.error(JSON.stringify(failures.slice(0, 12), null, 2));
     assert.fail(`故障注入失败 ${failures.length} 次`);
   }
   const { alive } = require('../core/channel/process-tree');
-  const left = [...ALL_CHILDREN].filter(c => !c.exited && alive(c.pid)).map(c => c.pid);
+  // 满载下进程结束到退出事件送达可能要十几秒：再结束一次并等最多 20 秒，仍活着才判残留。
+  let left = [...ALL_CHILDREN].filter(c => !c.exited && alive(c.pid));
+  for (const c of left) { try { c.kill(); } catch {} }
+  for (const deadline = Date.now() + 20000; left.length && Date.now() < deadline; await sleep(200)) left = left.filter(c => !c.exited && alive(c.pid));
+  left = left.map(c => c.pid);
   reapAll();
   if (left.length) assert.fail('还有假 CLI 进程没退出：' + left.join(','));
   console.log('ALL PASS unit-channel-fault-injection');

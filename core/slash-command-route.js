@@ -78,6 +78,16 @@ const BLOCKED_BY_FAMILY = {
   codeagent: ['logout', 'exit', 'quit', 'resume', 'new', 'fork', 'clear'],
 };
 const CLEAR_BLOCKED = '会清空并换到一条新对话，Hub 的会话记录会对不上。要重新开始请用「＋启动」新建会话';
+// Claude 的 /clear 只认不带参数的写法（真机 A10/A11：「/clear xx」照样清空换 id，后面的字被吞掉；
+// 输入框补全把「/clear 」和下一句拼在一起时，下一句就这样丢了）。带参数一律拦下，原文留在输入框。
+const CLEAR_ARGS_BLOCKED = '后面带了别的字。清空对话只认单独一行「/clear」；带上的字不会发给模型，对话却会被清空换新';
+// 模型名只能是一个词、不以「/」开头（真机 A16：「/model /effort」把 /effort 当模型名写进去，下一句改由别的模型回答）。
+function invalidModelArg(args) {
+  const value = String(args || '').trim();
+  if (!value) return false;
+  return value.startsWith('/') || /\s/.test(value) || !/^[A-Za-z0-9]/.test(value);
+}
+const MODEL_ARG_BLOCKED = value => `后面的「${value}」不是模型名。不带参数发 /model 会打开模型选择框；要直接切换，请写 /model 加模型名`;
 
 function parse(text) {
   const trimmed = String(text || '').trim();
@@ -156,6 +166,8 @@ function routeSlash({ kind, text, engineCommands = [], engineKnown = engineComma
   const blockedSet = BLOCKED_BY_FAMILY[family] || [];
   if (blockedSet.includes(name)) return { ...base, action: 'blocked', reason: name === 'clear' ? CLEAR_BLOCKED : BLOCKED[name] };
   // /help：Claude 引擎在结构化下不回显它，CodeAgent 的 /help 是终端界面里的面板，都由 Hub 列；Codex、Antigravity 各自的 /help 已由 Hub 原生接好。
+  if (family === 'claude' && name === 'clear' && args) return { ...base, action: 'blocked', clearArgs: true, reason: CLEAR_ARGS_BLOCKED };
+  if (family === 'claude' && name === 'model' && invalidModelArg(args)) return { ...base, action: 'blocked', badModel: true, reason: MODEL_ARG_BLOCKED(args) };
   if (name === 'help' && !args && (family === 'claude' || family === 'codeagent')) return { ...base, action: 'help' };
   if (name === 'model' && !args) return { ...base, action: 'picker', picker: 'model' };
   if (name === 'effort' && !args && family !== 'agy') return { ...base, action: 'picker', picker: 'effort' };
@@ -197,10 +209,12 @@ function unknownText(route, kindLabel = 'Claude') {
 }
 
 function blockedText(route) {
+  if (route.confirmable) return `/${route.name} 还没执行：${route.reason}。`;
+  if (route.clearArgs || route.badModel) return `/${route.name} 没有执行：${route.reason}。原文留在输入框里，改好再发。`;
   return `/${route.name} 没有执行：它${route.reason}。原文留在输入框里，不需要可以删掉。`;
 }
 
-module.exports = { routeSlash, availableCommands, helpText, unknownText, blockedText, BLOCKED_BY_FAMILY, parse, familyOf, CLAUDE_MODES };
+module.exports = { routeSlash, availableCommands, helpText, unknownText, blockedText, BLOCKED_BY_FAMILY, parse, familyOf, CLAUDE_MODES, invalidModelArg };
 
 // 主进程统一拦截：破坏性 / 换线程命令在提交入口、送控制器和进待发箱之前判定，
 // 按首行判：「/logout」下面再跟一行字也照拦。返回给用户看的说明，不拦时返回 null。
@@ -232,7 +246,9 @@ function blockedForSession(session, text, { source = 'user' } = {}) {
   const firstLine = text.trimStart().split(/\r?\n/)[0];
   const route = routeSlash({ kind: family, text: firstLine, engineKnown: false });
   if (route?.action !== 'blocked') return null;
+  if ((route.clearArgs || route.badModel) && session.channelPrimary !== 'structured') return null;
   if (source === 'user') return blockedText(route);
+  if (route.clearArgs || route.badModel) return `/${route.name} 没有发给这个会话：${route.reason}。这条来自${source === 'group' ? '群聊' : '自动投递'}，已丢弃、不会重发；确实需要的话请用户本人操作。`;
   return `/${route.name} 没有发给这个会话：它${route.reason}。这条来自${source === 'group' ? '群聊' : '自动投递'}，已丢弃、不会重发；确实需要的话请用户本人操作。`;
 }
 module.exports.familyOfSession = familyOfSession;

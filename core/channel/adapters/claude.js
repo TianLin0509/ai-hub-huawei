@@ -104,6 +104,8 @@ function within(promise, ms, onTimeout) {
 const adapter = {
   kind: 'claude',
   hotAttach: false,
+  // 真实终端里认 CLI 进程（F04：退出 / 重新拉起的进程凭据）：claude.exe，或命令行里带 claude 的 node / cmd 外壳。
+  cliProcessPattern: /claude/i,
   sharedHost: false,
   terminalWritesWhenAttached: false,
   // 去终端：60 秒无任何输出才算没起来（ready 内判），硬上限 90 秒；与控制器缺省一致，显式声明便于对照合同。
