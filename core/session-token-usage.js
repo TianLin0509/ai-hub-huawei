@@ -22,6 +22,8 @@ class ClaudeUsageLedger {
     this.messages = new Map();
     this.sums = { total: 0, input: 0, output: 0, cached: 0, cacheWrite: 0, reasoning: 0 };
     this.partial = false;
+    this.lastContextKey = null;
+    this.lastContext = null;
   }
 
   accept(record) {
@@ -46,8 +48,15 @@ class ClaudeUsageLedger {
     this.sums.cached += next.cached - old.cached;
     this.sums.cacheWrite += next.cacheWrite - old.cacheWrite;
     this.sums.total = this.sums.input + this.sums.output;
+    const seen = this.messages.has(key);
     this.messages.set(key, next);
-    return { ...this.sums, source: 'claude-transcript', observedAt: Date.now(), partial: this.partial };
+    // 上下文占用（Issue #45）：最新一次请求送进模型的输入量（新输入 + 缓存读 + 缓存写，与 Claude 状态栏同口径，不含输出）。
+    // 只认新出现或仍是最新的那条回复，历史回放的旧回复不能把它拉回过去。
+    if (!seen || this.lastContextKey === key) {
+      this.lastContextKey = key;
+      this.lastContext = next.fresh + next.cached + next.cacheWrite;
+    }
+    return { ...this.sums, context: this.lastContext, source: 'claude-transcript', observedAt: Date.now(), partial: this.partial };
   }
 }
 

@@ -578,5 +578,14 @@
   "不登录": "Skip sign-in",
   "提交": "Submit",
   "把上一句原样再发一次": "Send the previous message again as-is",
-  "这一轮没有完成 ·": "This turn did not finish ·"
+  "这一轮没有完成 ·": "This turn did not finish ·",
+  "会话目录「详细信息」里显示 token 累计用量（关掉只留模型和上下文）": "Show cumulative token usage in the session list details (off keeps only model and context)",
+  "左侧会话目录打开「详细信息」后，每行显示模型、上下文占用和 token 累计用量；关掉后只留模型和上下文，目录更清爽。勾选后立即生效。": "With Details on in the session list, each row shows model, context usage and cumulative tokens; turn this off to keep only model and context for a cleaner list. Takes effect immediately.",
+  "详细信息：会话行下显示模型、上下文与用量（再点收起；用量可在设置「外观与输入」里隐藏）": "Details: show model, context and usage under each session (click again to hide; usage can be hidden in Settings > Appearance & input)",
+  "这条模型线路回报的 token 用量为 0，算不出上下文占用": "This model route reports zero token usage, so context usage cannot be calculated",
+  "这条模型线路没有回报输入 token，算不出上下文占用": "This model route does not report input tokens, so context usage cannot be calculated",
+  "还没读到上下文占用：Claude 状态栏没有上报（电脑上没找到 Node.js，或已有自己的状态栏，Hub 不覆盖），会话记录里也还没有带用量的回复；收到一次回复后会自动显示": "Context usage not available yet: the Claude status line is not reporting (Node.js not found, or you already have your own status line, which Hub leaves alone) and the transcript has no reply with usage yet; it appears after the next reply",
+  "这个会话还没有上报上下文占用；收到一次回复后会自动显示": "This session has not reported context usage yet; it appears after the next reply",
+  "按会话记录里最近一次回复估算（窗口 {0}）": "Estimated from the latest reply in the transcript (window {0})",
+  "上下文已用 {0}%{1}": "Context used {0}%{1}"
 }

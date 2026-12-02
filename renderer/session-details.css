@@ -32,3 +32,4 @@
 .session-model-filter select { max-width: 65px; }
 #btn-session-details { gap: 4px; padding-inline: 4px; }
 .session-project-filter-note { padding: 3px 8px; color: var(--accent-orange); font-size: 11px; }
+.sl-detail-context.unknown { cursor: help; }

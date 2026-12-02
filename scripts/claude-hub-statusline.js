@@ -73,12 +73,17 @@ function main() {
   // avoids us re-doing the math incorrectly.
   const cw = data.context_window || {};
   const cu = cw.current_usage || {};
-  const ctxPct = typeof cw.used_percentage === 'number'
-    ? Math.round(cw.used_percentage)
-    : null;
   const ctxUsed = (cu.input_tokens || 0) + (cu.cache_read_input_tokens || 0) +
                   (cu.cache_creation_input_tokens || 0) + (cu.output_tokens || 0);
   const ctxMax = cw.context_window_size || 0;
+  // Older Claude Code builds (and some proxied setups) send current_usage and
+  // context_window_size but no used_percentage; derive it the same way Claude
+  // Code does (input side only) instead of reporting nothing (Issue #45).
+  const ctxInput = (cu.input_tokens || 0) + (cu.cache_read_input_tokens || 0) +
+                   (cu.cache_creation_input_tokens || 0);
+  const ctxPct = typeof cw.used_percentage === 'number'
+    ? Math.round(cw.used_percentage)
+    : (ctxMax > 0 && ctxInput > 0 ? Math.min(100, Math.round(ctxInput / ctxMax * 100)) : null);
 
   // resets_at is Unix seconds — convert to ms if it looks like seconds
   const toMs = (t) => (typeof t === 'number' && t < 1e12) ? t * 1000 : t;

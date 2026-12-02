@@ -339,6 +339,26 @@ function createSessionListRenderer(options = {}) {
   });
   let detailsEnabled = false;
   try { detailsEnabled = storage.getItem('hubSessionDetails') === 'true'; } catch {}
+  // 「详细信息」里的 token 累计用量可单独关掉（Issue #51：目录太乱、想隐藏 token 统计）。默认照旧显示；
+  // 开关在设置「外观与输入」，勾选即时生效，存本机（与「详细信息」开关同一处）。
+  let detailsUsage = true;
+  try { detailsUsage = storage.getItem('hubSessionDetailsUsage') !== 'false'; } catch {}
+  const setDetailsUsage = visible => {
+    if (detailsUsage === !!visible) return;
+    detailsUsage = !!visible;
+    try { storage.setItem('hubSessionDetailsUsage', String(detailsUsage)); }
+    catch (error) { console.warn('[sidebar] usage preference could not be saved:', error.message); }
+    renderSessionList();
+  };
+  const bindDetailsUsageBox = () => {
+    const box = doc.getElementById?.('cfg-session-details-usage');
+    if (!box || box.dataset.hubBound) return;
+    box.dataset.hubBound = '1';
+    box.checked = detailsUsage;
+    box.addEventListener('change', () => setDetailsUsage(box.checked));
+  };
+  if (doc.readyState === 'loading' && typeof doc.addEventListener === 'function') doc.addEventListener('DOMContentLoaded', bindDetailsUsageBox, { once: true });
+  else bindDetailsUsageBox();
   const collapsedDetailsMeetings = new Set();
   let hoveredMeetingId = null;
   let hoverPoint = null;
@@ -1149,7 +1169,7 @@ sessionListEl.addEventListener('keydown', event => {
         : typeof window !== 'undefined' ? window.__teamUi?.membersOf(item.id, sessionMap, getMeetings()) || [] : [];
       for (const id of ids) if (sessionMap.has(id)) sources.add(sessionMap.get(id));
     }
-    const context = JSON.stringify([getActiveSessionId(), getActiveMeetingId(), detailsEnabled, modelFilter,
+    const context = JSON.stringify([getActiveSessionId(), getActiveMeetingId(), detailsEnabled, detailsUsage, modelFilter,
       [...collapsedSections], [...collapsedDetailsMeetings], [..._expandedMeetings], assistantOn, backgroundOpen, sidebarFolders?.signature(), [...expandedFolders]]);
     const rows = [...sources].map(item => {
       const at = latestActivityTime(item);
@@ -1391,7 +1411,7 @@ sessionListEl.addEventListener('keydown', event => {
     if (detailsEnabled) {
       div.className += ' has-details';
       div.innerHTML = '<div class="sl-line1">' + div.innerHTML + '</div>'
-        + detailsHtml(s, { escapeHtml, modelShort })
+        + detailsHtml(s, { escapeHtml, modelShort, showUsage: detailsUsage })
         + (bridge ? `<div class="bt-badge-sub" data-state="${escapeHtml(bridge.state)}">⇄ ${escapeHtml(bridge.sub)}${bridge.pin ? ' · ' + escapeHtml(bridge.pin) : ''}</div>` : '');
       detailSessionIds.add(s.id);
     }
@@ -1498,7 +1518,7 @@ sessionListEl.addEventListener('keydown', event => {
     if (!sidebarFolders) for (const item of rest) appendItem(item);
     else {
       noticeRestoredFromDeletedFolder();
-      const DETAILS_LABEL = '详细信息', DETAILS_TIP = '详细信息：会话行下显示模型、上下文与用量（再点收起）';
+      const DETAILS_LABEL = '详细信息', DETAILS_TIP = '详细信息：会话行下显示模型、上下文与用量（再点收起；用量可在设置「外观与输入」里隐藏）';
       const NEW_FOLDER_LABEL = '新建目录', NEW_FOLDER_TIP = '新建目录；也可以把会话拖到这里，建好后直接放进去';
       const FOLDER_SLEEP = '休眠', FOLDER_SLEEP_TIP = '把这个目录里当前没在跑的会话休眠以释放内存（记录仍留在列表里）';
       const controls = doc.createElement('div'); controls.className = 'sidebar-folder-tools'; controls.dataset.sidebarRenderKey = 'folder-tools';
@@ -1768,6 +1788,8 @@ sessionListEl.addEventListener('mousedown', (e) => {
     getRenderStats: () => ({ ...renderStats }),
     // 「会话详情」打开时每行显示累计用量与上下文，触发端据此判断用量变化算不算可见（renderer/surface-change-gate.js）。
     isDetailsEnabled: () => detailsEnabled,
+    isDetailsUsageVisible: () => detailsUsage,
+    setDetailsUsageVisible: setDetailsUsage,
   };
 }
 

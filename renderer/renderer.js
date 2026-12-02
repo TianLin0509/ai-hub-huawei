@@ -9417,7 +9417,16 @@ ipcRenderer.on('session-usage-updated', (_e, { sessionId, usage }) => {
   const changed = details && !sameSurface(surfaceSignature({ sessionUsage: session.sessionUsage }, { details }),
     surfaceSignature({ sessionUsage: usage }, { details }));
   session.sessionUsage = usage;
-  if (changed) scheduleSessionListRender();
+  // Claude 状态栏没上报时，用会话记录里最近一次回复的输入量补上上下文占用（Issue #45，core/claude-context-fallback.js）。
+  const fallback = require('../core/claude-context-fallback');
+  const ctx = fallback.shouldApplyTranscript(session) ? fallback.transcriptContext(session, usage) : null;
+  let ctxChanged = false;
+  if (ctx && (session.contextPct !== ctx.contextPct || session.contextSource !== 'transcript')) {
+    Object.assign(session, { contextPct: ctx.contextPct, contextUsed: ctx.contextUsed, contextSource: 'transcript' });
+    ctxChanged = true;
+    if (sessionId === activeSessionId) updateActiveMetricsRow();
+  }
+  if (changed || (ctxChanged && details)) scheduleSessionListRender();
 });
 
 ipcRenderer.on('status-event', (_e, payload) => {
@@ -9428,8 +9437,11 @@ ipcRenderer.on('status-event', (_e, payload) => {
     const beforePersist = persistSignature(session);
     const beforeTelemetry = telemetrySignature(session);
     let persistModel = false;
-    if (Object.prototype.hasOwnProperty.call(payload, 'contextPct')) session.contextPct = payload.contextPct;
-    if (Object.prototype.hasOwnProperty.call(payload, 'contextUsed')) session.contextUsed = payload.contextUsed;
+    // 状态栏报了数就以它为准；报空时不抹掉会话记录补上的占用（Issue #45）。
+    const keepTranscriptCtx = typeof payload.contextPct !== 'number' && session.contextSource === 'transcript';
+    if (typeof payload.contextPct === 'number') session.contextSource = 'statusline';
+    if (Object.prototype.hasOwnProperty.call(payload, 'contextPct') && !keepTranscriptCtx) session.contextPct = payload.contextPct;
+    if (Object.prototype.hasOwnProperty.call(payload, 'contextUsed') && !keepTranscriptCtx) session.contextUsed = payload.contextUsed;
     if (Object.prototype.hasOwnProperty.call(payload, 'contextMax')) session.contextMax = payload.contextMax;
     if (Object.prototype.hasOwnProperty.call(payload, 'contextEffectiveMax')) {
       session.contextEffectiveMax = payload.contextEffectiveMax;
@@ -9537,7 +9549,8 @@ function renderMetricsRow(el, session) {
   if (Number.isFinite(rawPct)) {
     const pct = Math.max(0, Math.min(100, Math.round(rawPct)));
     parts.push(`ctx ${pct}%`);
-    titleParts.push(`上下文已用 ${pct}%`);
+    const note = require('../core/claude-context-fallback').contextSourceNote(session);
+    titleParts.push(`上下文已用 ${pct}%${note ? `（${note}）` : ''}`);
   }
   const tokens = formatTokenCount(session.contextUsed);
   if (tokens) {

@@ -33,14 +33,20 @@ function usageText(session) {
   ].filter(Boolean).join('\n');
 }
 
-function detailsHtml(session, { escapeHtml, modelShort }) {
+// showUsage：会话目录「详细信息」里是否显示 token 累计用量（Issue #51，设置里可关，默认显示）。
+function detailsHtml(session, { escapeHtml, modelShort, showUsage = true }) {
   const usage = session.sessionUsage;
   const model = modelEffort(session, modelShort);
-  const ctx = Number.isFinite(session.contextPct) ? `${Math.round(session.contextPct)}%` : '—';
+  const fallback = require('../core/claude-context-fallback');
+  const known = Number.isFinite(session.contextPct);
+  // 读不到占用时写「未知」并在悬停里说原因（Issue #45），不再只给一个没解释的「—」。
+  const ctx = known ? `${Math.round(session.contextPct)}%` : '未知';
+  const note = known ? fallback.contextSourceNote(session) : '';
+  const ctxTip = known ? `上下文占用 ${ctx}${note ? `（${note}）` : ''}` : fallback.contextUnknownReason(session);
   return '<div class="sl-details">'
-    + `<span class="sl-usage" data-usage-id="${escapeHtml(session.id)}" title="${escapeHtml(usageText(session))}">累计 ${compactCount(usage?.total)}/${compactCount(usage?.output)}${usage?.stale || usage?.partial ? ' *' : ''}</span>`
+    + (showUsage ? `<span class="sl-usage" data-usage-id="${escapeHtml(session.id)}" title="${escapeHtml(usageText(session))}">累计 ${compactCount(usage?.total)}/${compactCount(usage?.output)}${usage?.stale || usage?.partial ? ' *' : ''}</span>` : '')
     + `<span class="sl-detail-model" title="${escapeHtml(model)}">${escapeHtml(model)}</span>`
-    + `<span class="sl-detail-context" title="上下文占用 ${ctx}">上下文 ${ctx}</span></div>`;
+    + `<span class="sl-detail-context${known ? '' : ' unknown'}" title="${escapeHtml(ctxTip)}">上下文 ${ctx}</span></div>`;
 }
 
 module.exports = { compactCount, modelEffort, usageText, detailsHtml };
