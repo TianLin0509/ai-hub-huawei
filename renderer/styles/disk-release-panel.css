@@ -65,3 +65,5 @@
 .dr-usage-child { display: flex; justify-content: space-between; gap: 12px; margin: 7px 0; }
 .dr-usage-child span { overflow-wrap: anywhere; }
 .dr-usage-child b { flex: none; }
+/* 没有可勾选项时底部的一句说明（Issue #15）：替代「已勾选 0 项」和灰按钮。 */
+.dr-footer.dr-footer-none { box-sizing: border-box; min-height: 56px; color: var(--fg-default); line-height: 1.55; }

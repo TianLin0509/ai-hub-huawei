@@ -94,10 +94,10 @@ function registerAvatarIpc(ipcMain, getService, { dialog = null, getWindow = () 
     relogin: (s, r) => s.recheckLogin({ retryTick: r?.retryTick === true, avatarId: id(r), itemId: item(r) }),
     recheck: (s, r) => s.recheckLogin({ retryTick: r?.retryTick === true, avatarId: id(r), itemId: item(r) }),
     session: (s, r) => s.sessionOf(id(r)),
-    // 分身会话的启动目录（R64）：选一个公司代码仓库，或恢复默认（r.reset）。
+    // 分身会话的启动目录（R64；Issue #33 起任何存在的文件夹都能选）：选目录，或恢复默认（r.reset）。
     'work-cwd': async (s, r) => {
       if (r?.reset) return s.setWorkCwd('');
-      const got = await dialog.showOpenDialog(getWindow(), { title: '选一个公司代码仓库目录（你在主页用 CodeAgent 打开过的就行）', properties: ['openDirectory'] });
+      const got = await dialog.showOpenDialog(getWindow(), { title: '选分身的启动目录（用外部模型时选公司代码仓库，你在主页用 CodeAgent 打开过的就行）', properties: ['openDirectory'] });
       if (got.canceled || !got.filePaths?.[0]) return { ...s.status(), canceled: true };
       return s.setWorkCwd(got.filePaths[0]);
     },

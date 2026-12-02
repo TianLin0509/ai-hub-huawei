@@ -1,6 +1,6 @@
 'use strict';
 const { AsyncLocalStorage } = require('node:async_hooks');
-const { AUTH_FAILURE } = require('./welink');
+const { authFailed } = require('./welink');
 
 const WELINK_INTERVAL_MS = 3000;
 const WELINK_COOLDOWN_MS = 30000;
@@ -116,7 +116,7 @@ class WelinkGate {
         if (auth) this.blackboard?.setAuthBusy(job.caller, job.args);
         try {
           const result = await job.execute();
-          const status = rateLimited(result) ? 'rate_limited' : AUTH_FAILURE.test(String(result?.stdout || '') + '\n' + String(result?.stderr || '')) ? 'auth_error' : Number(result?.code || 0) ? 'error' : 'ok';
+          const status = rateLimited(result) ? 'rate_limited' : authFailed(String(result?.stdout || '') + '\n' + String(result?.stderr || '')) ? 'auth_error' : Number(result?.code || 0) ? 'error' : 'ok';
           if (!skipStats) this.blackboard?.record({ caller: job.caller, args: job.args, durationMs: this.now() - started, status });
           if (auth && job.args[1] === 'logout' && status === 'ok') this.blackboard?.setAuth({ state: 'signed_out' });
           return { result };

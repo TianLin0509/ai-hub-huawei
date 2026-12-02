@@ -2,6 +2,7 @@
 // 只通过会议服务的公开接口读取；不依赖目录、会话或模型。
 const { performance } = require('node:perf_hooks');
 const minutes = require('./meeting-minutes');
+const D = require('./data');
 const nextTurn = () => new Promise(resolve => setImmediate(resolve));
 const TYPES = { title: ['标题', 5], summary: ['纪要', 4], mark: ['重点', 3], question: ['问答', 2], transcript: ['原话', 1] };
 const ID = /^[a-f0-9-]{36}$/;
@@ -29,13 +30,14 @@ function dateBound(value, end = false) {
   if (typeof value !== 'string') throw new Error('时间范围须为日期、ISO 时间或毫秒时间戳');
   let text = value.trim();
   if (/^\d{4}-\d{2}-\d{2}$/.test(text)) {
-    const stamp = Date.parse(text + 'T00:00:00+08:00');
-    if (!Number.isFinite(stamp) || new Date(stamp + 8 * 3600000).toISOString().slice(0, 10) !== text) throw new Error('日期无效');
-    return stamp + (end ? 86400000 - 1 : 0);
+    const check = Date.parse(text + 'T00:00:00Z');
+    if (!Number.isFinite(check) || new Date(check).toISOString().slice(0, 10) !== text) throw new Error('日期无效');
+    // 日期按本机时区的整天算（Issue #29），夏令时那天也取到下一个午夜。
+    return end ? D.zonedAt(D.shiftDate(text, 1)) - 1 : D.zonedAt(text);
   }
   if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})?$/.test(text)) throw new Error('时间范围格式无效');
   dateBound(text.slice(0, 10)); // Date.parse会把2月30日滚到3月，须先校验日历日期。
-  if (!/(Z|[+-]\d{2}:\d{2})$/i.test(text)) text += '+08:00';
+  if (!/(Z|[+-]\d{2}:\d{2})$/i.test(text)) { const at = D.zonedAt(text.slice(0, 10), text.slice(11).padEnd(8, ':00')); if (!Number.isFinite(at)) throw new Error('时间范围无效'); return at; }
   const stamp = Date.parse(text); if (!Number.isFinite(stamp)) throw new Error('时间范围无效');
   return stamp;
 }

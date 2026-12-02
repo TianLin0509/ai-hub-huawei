@@ -189,6 +189,7 @@
   const waitItems = items => (items && items.length ? `<ul class="au-wait-list">${items.slice(0, 8).map(x => `<li>${x.kind === 'bridge'
     ? `后台问题 ${esc(x.thread || '')}${x.round != null ? ` 第 ${esc(x.round)} 轮` : ''}` : `本机会话${x.title ? '「' + esc(x.title) + '」' : ''}`}</li>`).join('')}${items.length > 8 ? `<li>另有 ${items.length - 8} 个</li>` : ''}</ul>` : '');
   function waitBlock(w) {
+    if (w.noDeadline) return `<div class="au-msg warn" data-au-wait>${esc(w.text)}。全部答完后自动重启，不设截止时间；不想等可以点「立即重启」或「不重启了」。</div>${waitItems(w.items)}`;
     return `<div class="au-msg warn" data-au-wait>${esc(w.text)}。期间新问题先排队，答完立即重启；到点还没答完的先记下、重启后自动接着做。</div>${waitItems(w.items)}`;
   }
   // 发布说明默认只列前几条，其余折叠成一行「还有 N 条更新 · 展开」（2026-11-21）；展开状态按版本记，换了版本重新折叠。
@@ -214,10 +215,17 @@
       if (w) {
         body0 = versions0 + waitBlock(w);
         foot0 = `<button class="au-btn" data-au="close">关闭</button>${w.local ? '<button class="au-btn" data-au="wait-cancel">不重启了</button>' : ''}`
-          + `<button class="au-btn primary" data-au="apply-now">立即重启${w.count ? `（打断 ${w.count} 个问题）` : ''}</button>`;
+          + `<button class="au-btn primary" data-au="apply-now">立即重启${w.count ? `（打断 ${w.count} 个${w.noDeadline ? '会话' : '问题'}）` : ''}</button>`;
+      } else if (c.local) {
+        // 本机关口（Issue #24）：有会话正在回答，推荐等答完再重启。
+        body0 = versions0 + `<div class="au-msg warn" data-au-confirm>${esc(c.text)}，现在重启会把回答打断在半路（重启后侧栏会提示「续跑」）。</div>${waitItems(c.items)}`
+          + '<div class="au-msg info">「等答完再重启」：这些会话全部答完后自动重启，不设截止时间，等待期间随时可以取消。</div>';
+        foot0 = '<button class="au-btn" data-au="close">取消</button>'
+          + `<button class="au-btn" data-au="apply-now">仍然立即重启（打断 ${c.count} 个会话）</button>`
+          + '<button class="au-btn primary" data-au="apply-wait">等答完再重启（推荐）</button>';
       } else {
         body0 = versions0 + `<div class="au-msg warn" data-au-confirm>还有 ${esc(c.text)}在答。现在重启会打断这 ${c.count} 个问题（重启后自动恢复会话接着做）。</div>${waitItems(c.items)}`
-          + `<div class="au-msg info">「答完再重启」：最多等 ${c.graceMinutes} 分钟（预计最晚 ${hhmm(c.deadline)}），期间新问题先排队${c.queued ? `（现有 ${c.queued} 个排队的重启后接着发）` : ''}，答完立即重启。</div>`;
+          + `<div class="au-msg info">「答完再重启」：${c.noDeadline ? '本机会话答完才重启，不设截止时间' : `最多等 ${c.graceMinutes} 分钟（预计最晚 ${hhmm(c.deadline)}）`}，期间新问题先排队${c.queued ? `（现有 ${c.queued} 个排队的重启后接着发）` : ''}，答完立即重启。</div>`;
         foot0 = `<button class="au-btn" data-au="close">稍后</button><button class="au-btn" data-au="apply-now">立即重启（打断 ${c.count} 个问题）</button>`
           + '<button class="au-btn primary" data-au="apply-wait">答完再重启</button>';
       }
@@ -495,7 +503,7 @@
       const anchor = document.getElementById('hub-version');
       if (anchor) anchor.after(pill); else document.getElementById('hub-identity')?.appendChild(pill);
     }
-    pill.textContent = wait ? (wait.count ? `等 ${wait.count} 个${wait.bridgeCount === wait.count ? '问题' : '任务'}答完再重启 · 最晚 ${hhmm(wait.deadline)}` : '马上重启')
+    pill.textContent = wait ? (wait.noDeadline ? (wait.count ? `等 ${wait.count} 个会话答完再重启` : '马上重启') : wait.count ? `等 ${wait.count} 个${wait.bridgeCount === wait.count ? '问题' : '任务'}答完再重启 · 最晚 ${hhmm(wait.deadline)}` : '马上重启')
       : state.phase === 'ready' ? `v${state.latest.version} 已就绪，重启生效` : state.phase === 'downloading' ? `正在下载 v${state.latest.version}` : `有新版本 v${state.latest.version}`;
     pill.title = '点击查看更新';
   }

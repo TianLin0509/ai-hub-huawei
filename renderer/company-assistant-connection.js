@@ -22,7 +22,9 @@ function connectionState(data = {}) {
   // R32 换过工号：命令行的账号和 WeLink 桌面端对不上。先清掉旧登录再扫码（login-clean），不能只扫码——旧令牌会被原样续上。
   if (auth.state === 'account-mismatch') return { kind: 'login', title: (auth.renewCause?.title || 'WeLink 命令行登着的账号和电脑上的 WeLink 不一致') + '，点这里重新登录', detail: auth.renewCause?.text || '先清掉命令行里旧账号的登录，再用手机 WeLink 扫码。', action: 'login-clean', label: '重新登录' };
   if (auth.state === 'signed-out') return { kind: 'login', title: '已退出 WeLink 登录', detail: '你在设置里退出了登录，助理暂停读取 WeLink。需要时扫码重新登录。', action: 'login', label: '扫码登录' };
-  if (auth.state === 'needs-scan' || login?.reason === 'expired') return { kind: 'login', title: auth.state === 'needs-scan' ? '自动续期没成功，点这里扫码登录' : '登录 WeLink 后继续', detail: auth.renewCause?.text || '登录已失效或尚未登录，请用 WeLink 扫码确认。', action: 'login', label: '扫码登录' };
+  // Issue #21：同事「明明登着 WeLink」却看到这张卡——这里说的是 Hub 读 WeLink 用的连接工具（welink-cli）自己的登录，
+  // 和电脑上 WeLink 桌面端登没登是两回事，写清楚；另给「重新检查」，刚在别处登录过的一键复核，不必扫码。
+  if (auth.state === 'needs-scan' || login?.reason === 'expired') return { kind: 'login', title: auth.state === 'needs-scan' ? '自动续期没成功，点这里扫码登录' : '登录 WeLink 后继续', detail: auth.renewCause?.text || 'Hub 读 WeLink 用的连接工具（welink-cli）的登录已失效或尚未登录，和电脑上 WeLink 桌面端是否登着是两回事。用手机 WeLink 扫一次码即可；刚登录过的点「重新检查」。', action: 'login', label: '扫码登录', alt: 'refresh', altLabel: '重新检查' };
   // 认不出登录状态时也给扫码入口（2026-11-06）：以前只有「重新检查」，CLI 一改措辞就没法登录。
   return { kind: 'unknown', alt: 'login', altLabel: '扫码登录', title: 'WeLink 连接尚未确认', detail: auth.error || login?.error || '工具已找到，还需要确认登录状态。若检查失败，请核对公司网络和工具是否可运行。', action: 'refresh', label: '重新检查并取数' };
 }

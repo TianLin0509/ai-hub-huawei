@@ -111,8 +111,8 @@ const meetingTypeLabel = type => type === '2' ? '已结束' : '待参加';
 
 function meetingArgs(now, page = 1, size = MEETING_PAGE_MAX, range = null, type = '1') {
   type = meetingType(type);
-  const begin = range?.start ?? Date.parse(D.dayKey(now) + 'T00:00:00+08:00');
-  const end = (range?.end ?? begin + 86400000) - 1;
+  const begin = range?.start ?? D.zonedAt(D.dayKey(now));
+  const end = (range?.end ?? D.zonedAt(D.shiftDate(D.dayKey(now), 1))) - 1;
   return ['meeting', 'query-list', '--page', String(page), '--size', String(meetingPageSize(size)), '--meeting-start-time', String(begin), '--meeting-end-time', String(end), '--type', type, '--meeting-sort', 'asc'];
 }
 
@@ -213,9 +213,11 @@ async function collectMeetingAgenda(runJson, now, options = {}) {
 }
 
 async function collectCalendar(runJson, range, { diagnose = async () => {} } = {}) {
-  // calendar list 使用日期边界，至少覆盖到下一天；最终按精确窗口过滤。
-  const start = D.dayKey(range.start), endDay = D.dayKey(range.end);
-  const end = Date.parse(endDay + 'T00:00:00+08:00') < range.end ? D.dayKey(range.end + 86400000) : endDay;
+  // calendar list 使用无时区的日期边界，至少覆盖到下一天；最终按精确窗口过滤。
+  // 本机不在东八区时，服务端按北京还是 UTC 解释这两个日期都没核实过：两头各多拉一天（时差最多 ±14 小时），再由 eventInRange 精确裁掉。
+  const startDay = D.dayKey(range.start), endDay = D.dayKey(range.end);
+  let start = startDay, end = D.zonedAt(endDay) < range.end ? D.shiftDate(endDay, 1) : endDay;
+  if (!D.IN_SHANGHAI) { start = D.shiftDate(start, -1); end = D.shiftDate(end, 1); }
   let raw;
   try { raw = await runJson('日程', ['calendar', 'list', '--start', start, '--end', end, '--max', String(CALENDAR_MAX)]); }
   catch (error) {

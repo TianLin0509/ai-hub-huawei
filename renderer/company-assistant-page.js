@@ -59,19 +59,32 @@ function todayStatus(d = {}, clock = at => String(at)) {
   if (b && b.by !== 'none' && !sections.length) empty = updating ? '数据正在更新，暂显示上次完成的简报；里面没有待处理事项。' : d.errors?.length ? '本次数据尚未取全，已取到的内容里没有待处理事项。' : '已查询的范围内没有需要你处理的会议、消息和邮件。';
   return { up, empty, organizing: !!b?.organizing };
 }
-// 「今天」栏里会议行只显示时刻：去掉后端完整写法里的日期（今天的会都是今天）和「（上海 UTC+08:00）」时区说明。
+// 「今天」栏里会议行只显示时刻：去掉后端完整写法里的日期（今天的会都是今天）和「（上海 UTC+08:00）」「（本机时区 UTC+01:00）」时区说明。
 // 首次生成要先把今天的 WeLink 会议、消息读一遍，实测要好几分钟（11-28 真机约 6.5 分钟）；等待时就地说清楚。
 const BRIEF_FIRST_WAIT = '正在整理今天的摘要：首次整理要读 WeLink，约几分钟。可以先做别的，好了会自动显示。';
 // 今天还没有简报时「今天」栏的内容：正在生成就给等待说明，否则给「现在生成」按钮。
 const noBriefHtml = ({ running = false } = {}) => running
   ? `<p class="ca-today-empty" data-slot="brief-wait">${BRIEF_FIRST_WAIT}</p>`
   : '<p class="ca-today-empty">今天的摘要还没生成。</p><button type="button" class="ca-btn small primary" data-ca="brief-now">现在生成</button>';
-const shortMeetingText = text => String(text || '').replace(/\d{4}-\d{2}-\d{2}\s*（周.）\s*/g, '').replace(/\s*（上海 UTC\+08:00）/g, '').replace(/\s{2,}/g, ' ').trim();
-// 时间一律按上海时间显示（和后端 D.dayKey / D.clock 一致），不跟电脑本地时区走。
-const SHANGHAI = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+const shortMeetingText = text => String(text || '').replace(/\d{4}-\d{2}-\d{2}\s*（周.）\s*/g, '').replace(/\s*（(?:上海|本机时区) UTC[+-]\d{2}:\d{2}）/g, '').replace(/\s{2,}/g, ' ').trim();
+// 时间按电脑当前时区显示（Issue #29：出差到东一区就显示东一区时间；和后端 D.dayKey / D.clock 同一时区）。
+const SHANGHAI = new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 const shanghaiParts = at => Object.fromEntries(SHANGHAI.formatToParts(new Date(at)).map(p => [p.type, p.value]));
 const shanghaiClock = at => { if (!at) return '—'; const p = shanghaiParts(at); return `${p.hour}:${p.minute}`; };
 const shanghaiDay = at => { const p = shanghaiParts(at); return `${p.year}-${p.month}-${p.day}`; };
+// 「今天」栏会议行的时刻（Issue #29）：按本机时区现算；起止不在今天的标「昨日 / 次日 / 月-日」，免得跨午夜的会只剩一个孤立起点；
+// 全天事件标「全天」，源时区和本机不同、换算后不再是本机整天的，括号里给出本机起止。
+function meetingWhen(i, day) {
+  if (!Number.isFinite(i.start)) return i.allDay ? '全天' : i.when;
+  const dayAt = at => { const d = shanghaiDay(at); return Math.round((Date.parse(d + 'T00:00:00Z') - Date.parse(day + 'T00:00:00Z')) / 86400000); };
+  const label = at => { const off = dayAt(at), t = shanghaiClock(at); if (!off) return t; if (off === -1) return '昨日 ' + t; if (off === 1) return '次日 ' + t; const [, m, d] = shanghaiDay(at).split('-').map(Number); return `${m}-${d} ${t}`; };
+  const hasEnd = Number.isFinite(i.end) && i.end > i.start;
+  const sameDayEnd = hasEnd && shanghaiDay(i.end) === shanghaiDay(i.start);
+  const range = label(i.start) + (hasEnd ? '–' + (sameDayEnd ? shanghaiClock(i.end) : label(i.end)) : '');
+  if (!i.allDay) return range;
+  const wholeLocalDay = shanghaiClock(i.start) === '00:00' && (!hasEnd || shanghaiClock(i.end) === '00:00');
+  return wholeLocalDay ? '全天' : `全天（${range}）`;
+}
 // '2026-11-05' → '11月5日 周四'（按日期本身算星期，与时区无关）。
 function dayTitle(day) {
   const [y, m, d] = String(day || '').split('-').map(Number);
@@ -362,11 +375,13 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     // 等我回复用了 AI 的「事 → 建议」写法时，已等多久放在小字里（2026-11-07）。
     const sub = [label ? esc(label) : '', i.waited ? esc(i.waited) : '', state === 'past' ? '已结束' : ''].filter(Boolean).join(' · ');
     // 会议行：后端给了紧凑字段（when / subject / location）就排成「时间加粗 + 主题」一行、地点小字一行；没有就退回整段 text（去掉日期与时区）。
-    const compact = key === 'meetings' && i.subject && i.when;
+    // 有绝对时间就按电脑当前时区现算时刻（Issue #29），不用生成简报时写死的文字。
+    const whenText = meetingWhen(i, day || dayOf(Date.now()));
+    const compact = key === 'meetings' && i.subject && whenText;
     const text = key === 'meetings' ? shortMeetingText(i.text) : i.text;
     const subLine = [compact && i.location ? esc(i.location) : '', sub].filter(Boolean).join(' · ');
     return `<div class="ca-ti${state === 'past' ? ' past' : ''}" data-key="${esc(key)}">
-      <button type="button" class="ca-ti-main" data-ca="source:${esc(i.source)}" data-source-day="${esc(day)}" title="查看出处">${compact ? `<b class="ca-ti-when">${esc(i.when)}</b>${esc(i.subject)}` : esc(text)}${tags ? `<span class="ca-ti-tags">${tags}</span>` : ''}${subLine ? `<small>${subLine}</small>` : ''}${i.preparation ? `<small class="ca-ti-prep">会前准备：${esc(i.preparation)}</small>` : ''}</button>
+      <button type="button" class="ca-ti-main" data-ca="source:${esc(i.source)}" data-source-day="${esc(day)}" title="查看出处">${compact ? `<b class="ca-ti-when">${esc(whenText)}</b>${esc(i.subject)}` : esc(text)}${tags ? `<span class="ca-ti-tags">${tags}</span>` : ''}${subLine ? `<small>${subLine}</small>` : ''}${i.preparation ? `<small class="ca-ti-prep">会前准备：${esc(i.preparation)}</small>` : ''}</button>
       <span class="ca-ti-acts"><button type="button" data-ca="ask-about:${esc(i.source)}" title="把这件事填进输入框问助理">问助理</button>${state === 'past' ? '' : `<button type="button" data-ca="done:${esc(i.source)}" title="点了以后不再出现在今天里">处理了</button>`}</span></div>`;
   }
   // 待回复 AI 复核（2026-11-16）：工作日 9/13/19 点由助理 CodeAgent 判断「等你回复」里哪些真的要回
@@ -488,6 +503,12 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     const bsSlot = page.querySelector('[data-slot="backstage"]'), bsId = data.session?.id || '', bsSetup = noEngine();
     if (bsSlot && bsSlot.dataset.sid !== bsId + (bsSetup ? '|setup' : '')) { bsSlot.dataset.sid = bsId + (bsSetup ? '|setup' : ''); bsSlot.innerHTML = backstage.backstageButtonHtml({ sessionId: bsId, from: 'assistant', needsSetup: bsSetup }); }
     const panel = page.querySelector('[data-slot="panel"]');
+    // 「汇总忽略」页签还是空状态（没取过数据），这次数据里有了最近会话：就地重画出勾选列表，保留已填的关键字（Issue #2 返工）。
+    if (panel && !panel.hidden && panel.dataset.kind === 'settings' && panel.dataset.tab === 'ignore' && !panel.querySelector('[data-slot="ignore-list"]') && ignoreCandidates().length) {
+      const words = panel.querySelector('[data-f="ignoreKeywords"]')?.value;
+      openSettings('ignore');
+      const box = panel.querySelector('[data-f="ignoreKeywords"]'); if (box && words != null) box.value = words;
+    }
     if (!panel.dataset.kind || panel.dataset.kind === 'login') { const html = loginPanel(); panel.innerHTML = html; panel.hidden = !html; panel.dataset.kind = html ? 'login' : ''; }
     const querySlot = panel.querySelector('[data-slot="query-rows"]');
     if (querySlot) querySlot.innerHTML = querySnapshotRows(data);
@@ -749,7 +770,7 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     } catch (error) { if (msg) msg.textContent = '没成功：' + error.message; } finally { if (button) button.disabled = false; }
   }
 
-  const TABS = [['brief', '简报与提醒'], ['model', '模型与供应商'], ['welink', 'WeLink 与邮箱'], ['phone', '手机'], ['pet', '桌宠']];
+  const TABS = [['brief', '简报与提醒'], ['ignore', '汇总忽略'], ['model', '模型与供应商'], ['welink', 'WeLink 与邮箱'], ['phone', '手机'], ['pet', '桌宠']];
   let phoneTimer = null, phoneData = null;
 
   // 「手机」页（2026-10-18）：在手机 WeLink 的专用群里和助理对话。群由用户自己在手机上建，这里只选群、开关和看往来。
@@ -947,6 +968,83 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
       <fieldset><legend>我的名字（用来认群里 @我）</legend><input type="text" data-f="myName" value="${esc(s.myName)}" placeholder="WeLink 里的显示名"><button type="button" class="ca-btn small" data-x="name">保存</button></fieldset><p class="ca-note">WeLink 数据只留在本机。</p>`;
   }
 
+  // 汇总时忽略的群和联系人（Issue #2）：从最近会话勾选，或按名称关键字；默认空。
+  function ignoreSummary(s) {
+    const n = (s.ignoreConversations || []).length, k = (s.ignoreKeywords || []).length;
+    // 纯文本：放进 HTML 时由调用处 esc，放进 textContent 时直接用（关键字带 & < > 不会显示成转义符）。
+    return n || k ? `汇总时忽略：${n ? n + ' 个群或联系人' : ''}${n && k ? '，' : ''}${k ? '名称含「' + (s.ignoreKeywords || []).join('、') + '」的会话' : ''}。` : '汇总时忽略：无（默认全部会话都看）。';
+  }
+  const IGNORE_PAGE = 24;
+  let ignoreDraft = null;
+  function ignoreCandidates() {
+    const s = data.settings, phoneGroup = s.phone?.groupId || '';
+    const list = (data.conversations || []).filter(c => c && c.id && c.id !== phoneGroup).map(c => ({ id: String(c.id), name: c.name || c.id, group: !!c.group }));
+    const known = new Set(list.map(c => c.id));
+    // 已忽略但不在最近会话里的，也列出来，方便取消。
+    for (const c of s.ignoreConversations || []) if (!known.has(String(c.id))) list.push({ id: String(c.id), name: c.name || c.id, group: !!c.group });
+    return list;
+  }
+  function ignoreTab() {
+    const s = data.settings;
+    ignoreDraft = { checked: new Map((s.ignoreConversations || []).map(c => [String(c.id), c])), page: 0, query: '', kind: 'all' };
+    const hasConv = ignoreCandidates().length > 0;
+    return `<fieldset class="col"><legend>汇总时忽略的群和联系人</legend>
+        <p class="ca-note">勾上的群和私聊不再取消息：简报、定时汇总、等你回复提醒和提问时都不看它们。默认一个都不忽略。</p>
+        ${hasConv ? `<div class="ca-row"><input type="text" data-f="ignore-search" placeholder="按名称筛选" style="width:200px">
+          <select data-f="ignore-kind" aria-label="会话类型"><option value="all">群和私聊</option><option value="group">只看群</option><option value="p2p">只看私聊</option></select>
+          <span class="ca-note" data-slot="ignore-count"></span></div>
+        <div class="ca-ignore-grid" data-slot="ignore-list"></div>
+        <div class="ca-row" data-slot="ignore-pager"></div>`
+        : `<p class="ca-note">还没有最近会话可选：先在「WeLink 与邮箱」扫码登录、取一次数据，回到这里就会列出最近的群和私聊；也可以先用下面的名称关键字。</p>${data.cliFound ? '<div class="ca-row"><button type="button" class="ca-btn small" data-ca="refresh">刷新数据</button></div>' : ''}`}</fieldset>
+      <fieldset class="col"><legend>按名称关键字忽略</legend>
+        <label>名称包含这些词的群或私聊也忽略（逗号分隔，不分大小写）<input type="text" data-f="ignoreKeywords" value="${esc((s.ignoreKeywords || []).join('，'))}" placeholder="如：通知，值班，闲聊" style="width:280px"></label></fieldset>
+      <div class="ca-row end"><span class="ca-note" data-slot="ignore-msg" role="status"></span><button type="button" class="ca-btn primary" data-x="ignore-save">保存</button></div>`;
+  }
+  function drawIgnoreList(panel) {
+    const host = panel.querySelector('[data-slot="ignore-list"]');
+    if (!host || !ignoreDraft) return;
+    const q = ignoreDraft.query.trim().toLowerCase();
+    const rows = ignoreCandidates().filter(c => (ignoreDraft.kind === 'all' || (ignoreDraft.kind === 'group') === c.group) && (!q || String(c.name).toLowerCase().includes(q)));
+    const pages = Math.max(1, Math.ceil(rows.length / IGNORE_PAGE));
+    ignoreDraft.page = Math.min(ignoreDraft.page, pages - 1);
+    const shown = rows.slice(ignoreDraft.page * IGNORE_PAGE, (ignoreDraft.page + 1) * IGNORE_PAGE);
+    host.innerHTML = shown.length ? shown.map(c => `<label title="${esc(c.name)}"><input type="checkbox" data-ignore-id="${esc(c.id)}"${ignoreDraft.checked.has(c.id) ? ' checked' : ''}><span class="ca-tag">${c.group ? '群' : '私聊'}</span><span class="ca-ignore-name">${esc(c.name)}</span></label>`).join('')
+      : '<p class="ca-note">没有符合筛选的会话。</p>';
+    panel.querySelector('[data-slot="ignore-count"]').textContent = `已勾选 ${ignoreDraft.checked.size} 个`;
+    panel.querySelector('[data-slot="ignore-pager"]').innerHTML = pages > 1 ? `<button type="button" class="ca-btn small" data-ignore-page="-1"${ignoreDraft.page ? '' : ' disabled'}>上一页</button><span class="ca-note">第 ${ignoreDraft.page + 1} / ${pages} 页，共 ${rows.length} 个</span><button type="button" class="ca-btn small" data-ignore-page="1"${ignoreDraft.page < pages - 1 ? '' : ' disabled'}>下一页</button>` : '';
+  }
+  function mountIgnoreTab(panel) {
+    const byId = new Map(ignoreCandidates().map(c => [c.id, c]));
+    drawIgnoreList(panel);
+    const search = panel.querySelector('[data-f="ignore-search"]'), kind = panel.querySelector('[data-f="ignore-kind"]');
+    if (search) search.oninput = () => { ignoreDraft.query = search.value; ignoreDraft.page = 0; drawIgnoreList(panel); };
+    if (kind) kind.onchange = () => { ignoreDraft.kind = kind.value; ignoreDraft.page = 0; drawIgnoreList(panel); };
+    const body = panel.querySelector('.ca-tab-body');
+    body.onchange = e => {
+      const id = e.target?.dataset?.ignoreId;
+      if (!id) return;
+      if (e.target.checked) ignoreDraft.checked.set(id, byId.get(id) || { id, name: id }); else ignoreDraft.checked.delete(id);
+      const n = panel.querySelector('[data-slot="ignore-count"]'); if (n) n.textContent = `已勾选 ${ignoreDraft.checked.size} 个`;
+    };
+    body.onclick = e => {
+      const step = Number(e.target?.dataset?.ignorePage || 0);
+      if (!step) return;
+      ignoreDraft.page = Math.max(0, ignoreDraft.page + step); drawIgnoreList(panel);
+    };
+    panel.querySelector('[data-x="ignore-save"]').onclick = async e => {
+      e.target.disabled = true;
+      const msg = panel.querySelector('[data-slot="ignore-msg"]');
+      try {
+        const saved = await call('set-settings', { ignoreConversations: [...ignoreDraft.checked.values()].map(c => ({ id: c.id, name: c.name, group: !!c.group })),
+          ignoreKeywords: panel.querySelector('[data-f="ignoreKeywords"]').value });
+        await load();
+        msg.textContent = '已保存。' + ignoreSummary(saved?.settings || data.settings);
+        showMessage?.('已保存：之后的简报、定时汇总、提醒和提问都不看这些会话');
+      } catch (error) { msg.textContent = '没有保存：' + error.message; }
+      finally { e.target.disabled = false; }
+    };
+  }
+
   function briefTab() {
     const s = data.settings, sc = data.scope;
     const opts = (list, cur, fmt = x => x) => list.map(x => `<option value="${x}"${String(x) === String(cur) ? ' selected' : ''}>${fmt(x)}</option>`).join('');
@@ -957,7 +1055,8 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
         <div class="ca-row"><label>回看最近<select data-f="lookbackHours">${opts([12, 24, 36, 48, 72], s.lookbackHours, x => x + ' 小时')}</select></label>
           <label>会话个数<select data-f="maxConversations">${opts([0, 10, 20, 30], s.maxConversations, x => (Number(x) ? '最近 ' + x + ' 个' : '全部（默认）'))}</select></label></div>
         <p class="ca-note">平时更新有变化的会话、估计的置顶组并轮转核对，其余使用后台缓存；定期完整核对最近目录。即时提问只补查变化和置顶会话，并标明缓存时间。每个会话按回看时间翻页，未取全会显示原因。目录外从未发现的会话仍可能遗漏。</p>
-        <p class="ca-note">${last}</p></fieldset>
+        <p class="ca-note">${last}</p>
+        <div class="ca-row"><span class="ca-note" data-slot="ignore-summary">${esc(ignoreSummary(s))}</span><button type="button" class="ca-btn small" data-ca="settings-tab:ignore">选择要忽略的群和联系人</button></div></fieldset>
       <fieldset><legend>提醒</legend>
         <label>关注词（逗号分隔）<input type="text" data-f="keywords" value="${esc(s.keywords.join('，'))}"></label>
         <label>定时汇总<select data-f="digestHours">${opts([0, 1, 2, 4], s.digestHours, x => x ? '每 ' + x + ' 小时' : '关闭')}</select></label>
@@ -982,7 +1081,7 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     panel.innerHTML = `<div class="ca-settings" role="dialog" aria-label="助理设置">
       <div class="ca-settings-head"><h3>助理设置</h3><div class="ca-tabs" role="tablist">${TABS.map(([k, label]) => `<button type="button" role="tab" class="ca-tab${k === current ? ' on' : ''}" aria-selected="${k === current}" data-ca="settings-tab:${k}">${label}</button>`).join('')}</div>
         <button type="button" class="ca-btn small" data-ca="close-panel">关闭</button></div>
-      <div class="ca-tab-body" data-tab="${current}">${current === 'brief' ? briefTab() : current === 'welink' ? welinkTab() : current === 'pet' ? '<div data-slot="pet-tab"></div>' : ''}</div></div>`;
+      <div class="ca-tab-body" data-tab="${current}">${current === 'brief' ? briefTab() : current === 'ignore' ? ignoreTab() : current === 'welink' ? welinkTab() : current === 'pet' ? '<div data-slot="pet-tab"></div>' : ''}</div></div>`;
     if (current !== 'phone') { clearInterval(phoneTimer); phoneTimer = null; }
     if (current === 'model') { void mountModelTab(panel); return; }
     if (current === 'phone') { void mountPhoneTab(panel); return; }
@@ -992,6 +1091,7 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
       catch (error) { host.innerHTML = `<p class="ca-note">桌宠设置没能打开：${esc(error.message)}</p>`; }
       return;
     }
+    if (current === 'ignore') { mountIgnoreTab(panel); return; }
     if (current === 'brief') require('./company-assistant-memory').mountMemory(panel.querySelector('[data-slot="assistant-memory"]'), { call, showMessage });
     if (current === 'welink') {
       panel.querySelector('[data-x="mail"]').onclick = e => setupMail(panel.querySelector('[data-f="email"]'), panel.querySelector('[data-f="mail-msg"]'), e.target).then(() => { if (panel.dataset.tab === 'welink') openSettings('welink'); });
@@ -1109,4 +1209,4 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
   window.addEventListener('hub-pet:open-assistant', e => { void fromPet(e.detail || {}).catch(error => showMessage?.(error.message)); });
   return { open, close, isOpen: () => !!page && !page.hidden };
 }
-module.exports = { createCompanyAssistantPage, BRIEF_FIRST_WAIT, noBriefHtml, latestNotices, todayStatus, shortMeetingText, shanghaiClock, shanghaiDay, dayTitle, visibleChat, splitLegacyCoverage, answerCoverage, sourceLabels, tagSources, todayFolded, saveTodayFolded, TODAY_FOLD_KEY, secondsText, waitPhase };
+module.exports = { createCompanyAssistantPage, BRIEF_FIRST_WAIT, noBriefHtml, latestNotices, todayStatus, shortMeetingText, shanghaiClock, shanghaiDay, meetingWhen, dayTitle, visibleChat, splitLegacyCoverage, answerCoverage, sourceLabels, tagSources, todayFolded, saveTodayFolded, TODAY_FOLD_KEY, secondsText, waitPhase };

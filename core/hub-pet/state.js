@@ -123,6 +123,7 @@ class SpeechQueue {
     this.dots = [];
     this.spokenAt = [];
     this.seen = new Set();
+    this.unseen = new Set();   // 收进小圆点、用户还没机会看到的（「只在提醒时出现」时躲着收进去的，Issue #32）
   }
 
   // item：{ id, kind, title, text, sessionId?, sticky?, notify?, tone?, page?, noticeId?, count? }。同一 id 只收一次。
@@ -216,6 +217,7 @@ class SpeechQueue {
     if (this.held && this.held.id === item.id) this.held = null;
     const { until, at, ...rest } = item;
     this.dots.push(item.notify ? { ...rest, at } : rest);   // 通知卡片收进小圆点后，面板里要显示几点到的
+    if (item.kind !== 'chatter') this.unseen.add(item.id);
     while (this.dots.filter(item => item.kind !== 'reminder').length > this.keepDots) this.dots.splice(this.dots.findIndex(item => item.kind !== 'reminder'), 1);
   }
 
@@ -228,6 +230,31 @@ class SpeechQueue {
     const present = new Set([...this.pending, ...this.dots, ...(this.current ? [this.current] : [])].map(item => item.id));
     for (const item of active.values()) if (!present.has(item.id)) { this.seen.delete(item.id); this.push(item); }
   }
+
+  // 「只在提醒时出现」且正躲着时（Issue #32）：闲聊、自我介绍这类不是提醒的话不说，也不让常驻闲聊挡住后面的提醒。
+  dropChatter() {
+    const chat = item => item && item.kind === 'chatter' && !item.ack;
+    const before = this.pending.length + (chat(this.current) ? 1 : 0);
+    if (chat(this.current)) { this.current = null; this.held = null; }
+    this.pending = this.pending.filter(item => !chat(item));
+    return before !== this.pending.length;
+  }
+
+  // 有没有要人看的东西（Issue #32）：正在说的提醒、通知卡片或回应，以及还没确认的到点提醒。
+  hasNotice() {
+    const cur = this.current;
+    return !!(cur && (cur.kind !== 'chatter' || cur.ack)) || this.pending.some(item => item.kind !== 'chatter') || this.dots.some(item => item.kind === 'reminder');
+  }
+
+  // 小圆点里有没有用户还没机会看到的提醒/通知（打盹、静音、全屏、开会时没开口直接收进去的，Issue #32）。
+  hasUnseenDots() {
+    if (!this.unseen.size) return false;
+    const ids = new Set(this.dots.map(item => item.id));
+    for (const id of this.unseen) if (!ids.has(id)) this.unseen.delete(id);
+    return this.unseen.size > 0;
+  }
+  // 桌宠露面、小圆点角标被看到了。
+  markDotsSeen() { this.unseen.clear(); }
 
   // 用户点了气泡：提前收起，内容交给展开面板；不算进小圆点。
   takeCurrent() {
@@ -243,6 +270,7 @@ class SpeechQueue {
   takeDots() {
     const items = this.dots.slice().reverse();
     this.dots = [];
+    this.unseen.clear();
     return items;
   }
 

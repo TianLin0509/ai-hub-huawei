@@ -228,14 +228,30 @@ function parseJson(text) {
 const LOGIN_NEEDED = /EXPIRED|INVALID|REVOKED|credentials\s+corrupted|未登录|已失效|已过期|not\s+logged\s*in|not\s+authenticated|unauthenticated|no\s+token|\buser\s+token\s+not\s+found\b|refresh\s+token\s+invalid|run:?\s*['"`]?welink-cli\s+auth\s+login/i;
 // 1.0.20 自动刷新令牌时夹带的进度行（Q-1106-07 从 exe 里读到）：不是登录状态，判断前先去掉——
 // 尤其「Sign data expired …」里的 expired 会被误当成令牌过期，平白去跑一次 auth login。
-const PROGRESS_LINE = /^.*(?:sign\s+data\s+expired|obtaining\s+sign|token\s+refresh(?:ed|ing)?\s+complete|refreshing\s+token|token\s+will\s+auto-refresh).*$/gim;
+// 返工 r2：正常自动续期还会打「Token expired, refreshing...」「Token refreshed successfully」「Token refresh successful」，
+// 其中的「Token expired」会误中 AUTH_FAILURE，把续期成功的查询当成登录失效。一并当进度行去掉
+// （「Token expired and refresh token invalid」「Token refresh failed」不是进度行，照旧保留）。
+const PROGRESS_LINE = /^.*(?:sign\s+data\s+expired|obtaining\s+sign|token\s+refresh(?:ed|ing)?\s+complete|refreshing\s+token|token\s+will\s+auto-refresh|token\s+expired,\s*refreshing|token\s+refresh(?:ed)?\s+success).*$/gim;
+// 测「要重新登录」前先去掉续期进度行（AuthKeeper、取数重放、调用统计共用）。
+const authFailed = text => AUTH_FAILURE.test(String(text || '').replace(PROGRESS_LINE, ''));
+// Issue #21（2026-12-01，公司电脑 welink-cli 1.0.20 实测 + exe 字符串）：用户令牌只有约 30 分钟（实测「valid (expires in 24m7s)」），
+// 过期后 auth status 显示「User Token: EXPIRED」并附「Hint: Token will auto-refresh on next command.」——登录其实还在，
+// 下一条真实命令会用刷新令牌自动续上。以前这里一律判成过期，界面显示「登录已失效或尚未登录」。
+// 现在单独标成 refreshable：由 AuthKeeper 跑一条最轻的只读查询让 CLI 自己续，再复核（见 auth-keeper.js）。
+const AUTO_REFRESH_HINT = /token\s+will\s+auto-refresh\s+on\s+next\s+command/i;
+const REAL_LOGOUT = /refresh\s+token\s+invalid|not\s+authenticated|not\s+logged\s*in|credential\s+decryption\s+failed/i;
 function loginState(statusText) {
-  const s = String(statusText || '').replace(PROGRESS_LINE, '');
+  const raw = String(statusText || '');
+  const s = raw.replace(PROGRESS_LINE, '');
   // 1.0.20 的在线输出可能把账号写在 Account / User ID 行（只从 exe 字符串里看到，待真机核对）：没有 UID 行时用它们兜底。
   const uid = (s.match(/\bUID\s*[:：]\s*([A-Za-z0-9_-]+)/i) || s.match(/\b(?:User\s*ID|Account)\s*[:：]\s*([A-Za-z0-9_-]+)/i) || [])[1] || null;
   // 有「User Token: …」这一行时只看这一行（1.0.14 / 1.0.20 都有）：别的行（如 refresh token）写着 expired 不算数。
   const line = (s.match(/User\s+Token\s*[:：]\s*([^\r\n]*)/i) || [])[1];
-  if (line != null) return /^\s*(?:VALID|OK|有效)\b/i.test(line) ? { ok: true, uid } : { ok: false, reason: 'expired', uid };
+  if (line != null) {
+    if (/^\s*(?:VALID|OK|有效)\b/i.test(line)) return { ok: true, uid };
+    if (/^\s*EXPIRED\b/i.test(line) && AUTO_REFRESH_HINT.test(raw) && !REAL_LOGOUT.test(raw)) return { ok: false, reason: 'refreshable', refreshable: true, uid };
+    return { ok: false, reason: 'expired', uid };
+  }
   // 2026-11-06：INVALID / REVOKED 也按过期处理——以前只要读到 UID 就算已登录，令牌作废了还照常去取数。
   // 1.0.20 未登录改成「Status: not authenticated」、退出码 0（Q-1106-06）；旧正则认不出，Hub 判成「无法识别」，既不续期也不提示扫码。
   // 兜底：输出里只要叫人去跑 auth login，就按要登录处理——以后措辞再变也不至于卡死。
@@ -498,4 +514,4 @@ function friendlyError(error) {
 }
 
 module.exports = { READ_ONLY, SETUP, checkArgs, isCliFile, resolveCli, findCliDeep, npmPrefixes, cliUnder, run, parseJson, parseJsonBig, groupMessages, checkHistoryResponse, groupMembers, loginState, calendarNeedsSetup,
-  dropNoise, qrFromLoginOutput, qrMatrixFromBlocks, qrBlocksFromMatrix, qrSvgDataUri, loginOutputGarbled, loginUrlFromOutput, loginProgress, loginNeedsScan, loginDiagnosis, LOGIN_CAUSES, scrubLine, friendlyError, SPAWN_RETRY, AUTH_FAILURE };
+  dropNoise, qrFromLoginOutput, qrMatrixFromBlocks, qrBlocksFromMatrix, qrSvgDataUri, loginOutputGarbled, loginUrlFromOutput, loginProgress, loginNeedsScan, loginDiagnosis, LOGIN_CAUSES, scrubLine, friendlyError, SPAWN_RETRY, AUTH_FAILURE, authFailed };

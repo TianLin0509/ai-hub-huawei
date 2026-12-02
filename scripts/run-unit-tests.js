@@ -12,12 +12,14 @@ const root = path.resolve(__dirname, '..');
 const extra = process.argv.slice(2);
 const reporter = './scripts/unit-failed-files-reporter.js';   // 相对 cwd；Windows 绝对路径会被当成 URL 协议
 const failedOut = path.join(os.tmpdir(), `unit-failed-files-${process.pid}.json`);
+// 会议、待办时间按电脑时区显示（Issue #29）；单测默认固定在东八区，换到 UTC 的 CI 上结果也一样。专测别的时区的文件自己改 process.env.TZ。
+const TEST_ENV = { ...process.env, TZ: process.env.TZ || 'Asia/Shanghai' };
 const run = (args, concurrency) => spawnSync(process.execPath, [
   '--require', './core/fs-rename-retry-register.js', '--test', `--test-concurrency=${concurrency}`,
   '--test-reporter=spec', '--test-reporter-destination=stdout',
   `--test-reporter=${reporter}`, `--test-reporter-destination=${failedOut}`,
   ...args,
-], { cwd: root, stdio: 'inherit', windowsHide: true });
+], { cwd: root, stdio: 'inherit', windowsHide: true, env: TEST_ENV });
 const readFailed = () => { try { return JSON.parse(fs.readFileSync(failedOut, 'utf8')); } catch { return null; } };
 
 let result = run([...extra, ...files], 4);

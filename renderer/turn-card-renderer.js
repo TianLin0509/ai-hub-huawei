@@ -464,6 +464,8 @@ function _postProcessTurnCard(card, sessionId, deferActivity = false) {
   require('./turn-error-help').enhanceCard(card);
   if (typeof postProcessLongTextFold === 'function') postProcessLongTextFold(card);
   require('./message-disclosure-state').restore(card);
+  // 用户展开过的进展（含 Claude 思考摘要）在每次挂卡/重画的同一帧补回，避免流式时先收起再展开（Issue #23）。
+  require('./conversation-message-view').syncProgressClamp(card);
   if (!deferActivity) require('./conversation-message-view').syncResponseNeighbors(card);
 }
 
@@ -471,6 +473,9 @@ function patchTurnCardInPlace(existing, newCard, sessionId) {
   if (!existing || !newCard || typeof existing.replaceChildren !== 'function') return null;
   require('./conversation-header-activity').restoreActivitySources(existing.parentElement);
   const snapshot = _captureCardUiState(existing);
+  // 悬停时量出的「超出两行」标记跟着这一条进展走；重画后鼠标没动也要保留「展开」按钮。
+  const { progressRowId } = require('./conversation-message-view');
+  const clampedRows = new Set(Array.from(existing.querySelectorAll('.conversation-progress-row.progress-clamped'), progressRowId));
   const workingIndicator = existing.querySelector('.streaming-indicator');
   const workingAnimations = workingIndicator?.getAnimations?.({subtree:true}).map(animation=>({
     element:animation.effect?.target,name:animation.animationName,time:animation.currentTime,
@@ -496,6 +501,9 @@ function patchTurnCardInPlace(existing, newCard, sessionId) {
     }
   }
   _postProcessTurnCard(existing, sessionId, true);
+  for (const row of existing.querySelectorAll('.conversation-progress-row')) {
+    if (clampedRows.has(progressRowId(row))) row.classList.add('progress-clamped');
+  }
   const selectionRestored = _restoreCardUiState(existing, snapshot);
   require('./message-disclosure-state').restore(existing);
   // 原位重绘会重置 class 和子节点：所有重绘路径（流式更新、rerenderTurn）都在这里补回相邻消息的分组标记。

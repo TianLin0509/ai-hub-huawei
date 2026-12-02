@@ -1399,6 +1399,19 @@ test('screen read failure is diagnostic and does not block a prompt', async () =
   assert.deepEqual(f.diagnostics, ['input-read-failed']); assert.deepEqual(f.writes, []);
 });
 
+test('Issue #17: unrecognised editor frame that does not block sending is logged as a throttled notice, not a failure', async () => {
+  const f = inputGuardFixture();
+  f.setFrame(['  认证信息已过期，请重新登录', '']);
+  for (let i = 0; i < 5; i++) assert.equal((await f.guard.check('test')).ok, true, 'send still proceeds');
+  assert.deepEqual(f.diagnostics, ['input-frame-unrecognized'], 'one line per session and stage within 10 minutes');
+  await f.guard.check('test', { skipMenuClose: true });
+  assert.deepEqual(f.diagnostics, ['input-frame-unrecognized'], 'same stage, still throttled');
+  // Blocking team-message check still records a real failure.
+  const team = inputGuardFixture(); team.setFrame(['unrecognized frame']); team.fail();
+  assert.equal((await team.guard.check('test', { preserveInput: true })).ok, false);
+  assert.deepEqual(team.diagnostics, ['input-read-failed']);
+});
+
 test('the current input snapshot excludes answer text, status and placeholder content', () => {
   const { inputSnapshot } = require('../core/codeagent-input-guard');
   const footer = ' │ Bypass (Cycle shift+tab) | GLM │';

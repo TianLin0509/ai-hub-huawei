@@ -19,6 +19,22 @@ function processAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try { process.kill(pid, 0); return true; } catch (error) { return error.code === 'EPERM'; }
 }
+// Issue #22：组件日志里最近一次「打开浏览器供你登录」之后的结果，翻成一句人话（成功或还没结束返回 null）。
+// 原文来自组件 engine.py launch / interactive_login 与 gui.py do_login。
+function loginFailure(logs) {
+  const text = String(logs || ''), at = text.lastIndexOf('打开浏览器供你登录');
+  if (at < 0) return null;
+  const tail = text.slice(at);
+  if (/登录成功/.test(tail)) return null;
+  const raw = ((/打开登录浏览器失败[：:]\s*([^\r\n]+)/.exec(tail) || [])[1] || '').trim();
+  const issue = (reason, hint) => ({ reason, hint, raw: raw.slice(0, 200) });
+  if (/资料夹|already in use|ProcessSingleton/i.test(raw)) return issue('会议室登录用的浏览器还开着（上次的登录窗口或后台抢订的浏览器没退干净），新的登录窗口打不开', '关掉那个浏览器窗口（任务栏里的 Edge），再点「重试登录」');
+  if (/找不到可用的浏览器/.test(raw)) return issue('这台电脑上 Edge 和 Chrome 都没能启动', '先确认 Edge 能正常打开，再点「重试登录」；仍不行请点「一键反馈」');
+  if (raw) return issue('登录浏览器没能打开：' + raw.slice(0, 120), '点「重试登录」；仍不行请点「一键反馈」');
+  if (/登录窗口被关闭/.test(tail)) return issue('登录窗口被关掉了，还没登录成功', '点「重试登录」再开一次，登录成功后窗口会自动关');
+  if (/等待登录超时/.test(tail)) return issue('10 分钟内没完成登录，登录窗口已自动关闭', '点「重试登录」再开一次');
+  return null;
+}
 // 「10-27（周一）14:00–16:00 · 会议室」：由记录里的日期、开始时间与时长计算；字段不全就原样显示。
 const WEEK = '日一二三四五六';
 function slotText(r = {}) {
@@ -84,7 +100,7 @@ class RoomBooking {
     const runtime = this.runtimeState();
     return { available: !!this.deps.roomCommand || runtime.installed, download: runtime, embedded: true, preparing: !!this.starting,
       connected: !!live, running: !!(live && helper.running), mode: live ? helper.mode : null,
-      loginNeeded: !!helper?.loginNeeded, loginBusy: !!(live && helper.loginBusy),
+      loginNeeded: !!helper?.loginNeeded, loginBusy: !!(live && helper.loginBusy), loginIssue: this.loginIssue || null, loginWatching: !!this.loginWatch,
       rules: helper?.rules || null, phases: live ? helper.phases : {}, nextOpen: helper?.nextOpen,
       error: this.preparationError || this.error, external: this.blockedExternal ? (this.external || []) : [], home: this.home(), enabled: !!this.settings().enabled,
       ...this.scheduleState(helper), events: (this.a.state().roomEvents || []).map(e => ({ ...e, record: this.offlineRetry.decorate(e.record), slot: slotText(e.record) })) };
@@ -175,7 +191,7 @@ class RoomBooking {
     let helper = null;
     try { helper = this.helper(); } catch { helper = null; }
     if (s.running || this.settings().enabled) return '自动抢订还开着，关掉会让之后的放号抢订落空；先在会议室页点「暂停」再关';
-    if (s.loginBusy) return '会议室助手正在登录，等登录结束再关';
+    if (s.loginBusy || this.loginBusyHere()) return '会议室助手正在登录，等登录结束再关';
     if (s.connected && helper?.controlBusy) return '会议室组件正在执行操作（如读取会议室），等它做完再关';
     if (Array.isArray(helper?.pending) && helper.pending.length) return `还有 ${helper.pending.length} 个会后动作（提醒或自动释放）等着执行，关掉会落空；先在会议室页处理掉再关`;
     if (this.offlineRetry.active()) return '正在等网络恢复后自动补抢，先在会议室页停掉补抢再关';
@@ -217,7 +233,7 @@ class RoomBooking {
   stopTimer() { clearInterval(this.timer); this.timer = null; }
   // 关 Hub 时只停 Hub 自己的定时器，不结束会议室组件进程：组件是常驻的抢订守护，Hub 退出后照样按放号时刻抢，
   // 结束它会让已经安排好的抢订落空。真正要停组件走 shutdown()（「可选功能」里关掉会议室时，按进程号核对后结束）。
-  close() { this.stopTimer(); this.offlineRetry.close(); }
+  close() { this.stopTimer(); this.offlineRetry.close(); this.loginWatch = null; clearTimeout(this.loginTimer); }
   // 抢订历史和每条的去重编号：文件大小和修改时刻都没变就沿用上一拍的（2026-11-25 R40b），变了才重读、每条只算一遍 SHA-256。
   historyWithIds() {
     let key = '';
@@ -351,6 +367,81 @@ class RoomBooking {
     this.a.changed();
     return this.starting;
   }
+  // Issue #22（2026-12-01）「点打开登录无法打开浏览器」：登录失效多半是守护开抢前自检发现的，这时守护还在跑，
+  // 「打开登录」按钮被灰掉（组件也拒绝在任务中登录），点了没反应；就算打开失败（浏览器资料夹被占用、Edge 起不来），
+  // 原因也只写在组件日志里，界面照样说「请在打开的浏览器中完成登录」。
+  // 现在一键完成：守护在跑就先暂停、等它停下再开登录浏览器，登录结束后照原样恢复守护；
+  // 组件报的失败原因翻成人话放在 loginIssue，页面就地显示并给「重试登录」。真正在抢订 / 测试填表时不打断。
+  // 返工 r1 防重入：上一次「打开登录」还在暂停守护、开浏览器时，再点直接沿用那一次；
+  // 上一次的登录还在盯结果（watchLogin）时再点，接过它「登完要恢复守护」的约定，不会因为第二次点击把守护丢在暂停状态。
+  login(args = {}, opts = {}) {
+    if (this.loginPending) return this.loginPending;
+    this.loginPending = this.loginOnce(args, opts).finally(() => { this.loginPending = null; });
+    return this.loginPending;
+  }
+  // Hub 这边的登录流程还没收尾（正在暂停守护、开浏览器，或还在盯登录结果）。
+  loginBusyHere() { return !!(this.loginPending || this.loginWatch); }
+  async loginOnce(args = {}, { user = false } = {}) {
+    await this.ensure({ user });
+    const live = this.status();
+    if (live.loginBusy) return { ...live, loginOpened: true };
+    if (live.running && live.mode !== 'daemon') throw new Error('正在抢订或测试填表，等这一轮结束再登录（不会打断正在进行的预订）');
+    const resume = !!(live.running && this.settings().enabled) || !!this.loginWatch?.resume;
+    // 返工 r2：「登完要恢复守护」记到状态文件里，登录途中 Hub 被关掉或重启，下次巡检照样恢复（见 tick）。
+    if (resume) this.a.saveState({ roomLoginPause: this.a.now() });
+    // 接管上一次的盯梢（含恢复守护的责任），旧的不再各自恢复，免得守护被启动两次。
+    if (this.loginWatch) { this.loginWatch = null; clearTimeout(this.loginTimer); }
+    this.loginIssue = null;
+    if (live.running) {
+      await this.command('pause', {}, { internal: true });
+      const end = Date.now() + (this.deps.roomStopWaitMs ?? 20000);
+      while (this.helper()?.running && Date.now() < end) await new Promise(r => setTimeout(r, this.deps.roomPollMs ?? 300));
+      if (this.helper()?.running) {
+        if (resume) await this.resumeAfterLogin();
+        throw new Error('守护没能在 20 秒内停下，登录浏览器没有打开；稍等一会儿再点「打开登录」');
+      }
+    }
+    let result;
+    try { result = await this.command('login', args, { user, internal: true }); }
+    catch (error) {
+      if (resume) await this.resumeAfterLogin();
+      throw error;
+    }
+    this.watchLogin({ resume });
+    this.a.changed();
+    return { ...result, loginOpened: true, pausedForLogin: !!live.running, resumeAfterLogin: resume };
+  }
+  // 为登录暂停的守护照约定恢复：清掉状态文件里的记号；「自动抢订」仍开着才启动（中途用户自己关了就不启动）。
+  async resumeAfterLogin() {
+    this.a.saveState({ roomLoginPause: 0 });
+    if (!this.settings().enabled) return;
+    await this.command('start').catch(e => {
+      this.a.bus?.publish?.({ id: 'room-login-resume:' + this.a.now(), kind: 'room', notify: true, page: 'rooms', tone: 'bad', cta: '打开会议室',
+        title: '会议室自动抢订需要重新开启', text: '为登录暂停的守护没能自动恢复：' + e.message + '。打开会议室页点「启动守护」即可。' });
+    });
+  }
+  // 登录浏览器打开后盯一下结果（最多 11 分钟，组件自己 10 分钟超时）：结束时成功就清提示，失败把组件日志里的原因翻成人话；
+  // 原来开着守护的，结束后照旧恢复。
+  watchLogin({ resume = false } = {}) {
+    clearTimeout(this.loginTimer);
+    const token = this.loginWatch = { resume };
+    const startedAt = Date.now(), poll = this.deps.roomLoginPollMs ?? 1000, limit = this.deps.roomLoginWatchMs ?? 11 * 60000;
+    let sawBusy = false;
+    const step = async () => {
+      if (this.loginWatch !== token) return;
+      let helper = null;
+      try { helper = this.helper(); } catch { helper = null; }
+      if (helper?.loginBusy) sawBusy = true;
+      const settled = helper && !helper.loginBusy && (sawBusy || Date.now() - startedAt > (this.deps.roomLoginSettleMs ?? 8000));
+      if (!settled && Date.now() - startedAt < limit) { this.loginTimer = setTimeout(() => void step(), poll); this.loginTimer.unref?.(); return; }
+      this.loginWatch = null;
+      const ok = helper?.loginState === true && !helper?.loginNeeded;
+      this.loginIssue = ok ? null : loginFailure(helper?.logs);
+      if (resume) await this.resumeAfterLogin();
+      this.a.changed();
+    };
+    this.loginTimer = setTimeout(() => void step(), poll); this.loginTimer.unref?.();
+  }
   async command(op, args = {}, { user = false, internal = false } = {}) {
     if (!['status', 'configure', 'start', 'pause', 'login', 'show', 'test', 'once', 'read-rooms', 'test-message', 'remove-pending'].includes(op)) throw new Error('不支持的会议室操作');
     if (['once', 'test-message', 'remove-pending'].includes(op) && !user) throw new Error('请在会议室页面亲自执行此操作');
@@ -360,6 +451,7 @@ class RoomBooking {
       throw new Error(`目标日期按抢订节奏自动算（每天 ${s.openTime.slice(0, 5)} 放号，抢 ${s.advanceDays} 天后），不支持指定某一天；请提供主题、时段、会议室和星期`);
     }
     if (op === 'status') return this.status();
+    if (op === 'login' && !internal) return this.login(args, { user });
     if (!internal && ['pause', 'once', 'test', 'configure', 'start'].includes(op)) this.offlineRetry.cancel();
     if (!internal) this.checkSchedule(op);
     if (!internal) await this.ensure({ user });
@@ -394,7 +486,7 @@ class RoomBooking {
     const num = v => String(v || '').split('.').map(Number).reduce((n, x) => n * 1000 + x, 0);
     if (!helper?.version || num(helper.version) >= num(desired)) return;
     if (minute >= win.from - 15 && minute < win.to + 15) return;
-    if (live.loginBusy || helper.controlBusy || (live.running && live.mode !== 'daemon')) return;
+    if (live.loginBusy || this.loginBusyHere() || helper.controlBusy || (live.running && live.mode !== 'daemon')) return;
     if ((Array.isArray(helper.pending) && helper.pending.length) || this.offlineRetry.active()) return;
     const resume = !!(live.running && this.settings().enabled);
     this.upgrading = true; this.lastUpgrade = now;
@@ -463,8 +555,14 @@ class RoomBooking {
     this.ticking = true;
     try {
       const now = this.a.now(), d = new Date(now), minute = d.getHours() * 60 + d.getMinutes();
-      const live = this.status();
-      if (this.settings().enabled && live.connected && !live.running && !this.offlineRetry.active()) this.a.setSettings({ rooms: { enabled: false } });
+      let live = this.status();
+      // 返工 r2：Hub 在登录途中重启过（记号还在、本进程没在盯）：组件那边登录已结束就照约定恢复守护。
+      if (Number(this.a.state().roomLoginPause || 0) && !this.loginBusyHere() && live.connected && !live.loginBusy && !live.running) {
+        await this.resumeAfterLogin();
+        live = this.status();
+      }
+      // 返工 r2：为登录临时暂停的守护（loginPending / loginWatch）不算「在原界面停掉了」，不抹掉「自动抢订」开关。
+      if (this.settings().enabled && live.connected && !live.running && !this.offlineRetry.active() && !live.loginBusy && !this.loginBusyHere()) this.a.setSettings({ rooms: { enabled: false } });
       const win = S.autoStartWindow(live.schedule?.openTime);
       if (this.settings().enabled && minute >= win.from && minute < win.to && !live.connected && now - this.lastStart >= 10 * 60000) {
         this.lastStart = now; await this.command('start');
@@ -521,4 +619,4 @@ function slotStart(r = {}) {
   return Number.isFinite(at) ? at : null;
 }
 const booked = r => /成功|已预订|已预定|抢到/.test(String(r['状态'] || ''));
-module.exports = { RoomBooking, RULES, readJson, slotText, slotStart, SOON_MS };
+module.exports = { RoomBooking, RULES, readJson, slotText, slotStart, SOON_MS, loginFailure };

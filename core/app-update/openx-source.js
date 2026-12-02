@@ -303,10 +303,16 @@ function userReason(reason, { file = '', what = '' } = {}) {
   if (/没有签名|签名不对|没有通过签名校验|附带的清单|主版本跳得太多/.test(raw)) return `公司内源上的版本清单还在同步签名或没通过校验（${raw}），请稍后再试，或点下方「下载完整安装包」；一直如此请点「一键反馈」`;
   // 2026-11-28 黄区压测：公司安全网关（HIS）拦截时内源接口回的是 HTML 确认页，JSON 解析报「Unexpected token '<'」，
   // 原来落到「连不上…请确认连着公司网络」，用户网络其实是通的。
-  if (/<!DOCTYPE|<html|Unexpected token '?<|is not valid JSON|网络确认页/i.test(raw)) return `公司内源的请求被公司网络安全网关（HIS）拦下了，返回的是一张确认页。请在浏览器打开公司内源项目页${CONFIG && CONFIG.projectPage ? `（${CONFIG.projectPage}）` : ''}，按页面提示确认访问后，回到这里点重试`;
+  if (/<!DOCTYPE|<html|Unexpected token '?<|is not valid JSON|网络确认页|续传时收到的是网页/i.test(raw)) return `公司内源的请求被公司网络安全网关（HIS）拦下了，返回的是一张确认页。请在浏览器打开公司内源项目页${CONFIG && CONFIG.projectPage ? `（${CONFIG.projectPage}）` : ''}，按页面提示确认访问后，回到这里点重试`;
   if (/未启用|已关闭/.test(raw)) return '公司内源已关闭（排查开关 AI_HUB_OPENX=0），去掉这个开关后重启 Hub 再试';
   if (/没有这个文件|没有该版本|HTTP 404|还没有附带版本清单|还没有程序版本|没找到|没有比当前更新/.test(raw)) return `公司内源上暂时没有${file ? `「${file}」` : '这个包'}，可能还在同步，请过几分钟再试；一直没有请点「一键反馈」告诉维护人`;
   if (/校验/.test(raw)) return `从公司内源下载的${file ? `「${file}」` : '文件'}校验没通过，已丢弃，请重试；反复出现请点「一键反馈」`;
+  // Issue #20（2026-12-01）：已经开始从内源收数据、中途被断开（net::ERR_HTTP2_PROTOCOL_ERROR、连接被重置、长时间没数据）——
+  // 这时不能再说成「没连公司网络」；下载器已在内源上自动断点续传过，这里照实说断开与重试次数（返工 r1：重连也可能失败，不断言「网络是通的」）。
+  if (/下载中断|秒没有收到数据|已自动续传|文件不完整/.test(raw)) {
+    const n = (/已自动续传 (\d+) 次/.exec(raw) || [])[1];
+    return `从公司内源下载${file ? `「${file}」` : ''}时，内源连接中途被断开${n ? `，已自动重试 ${n} 次仍没下完` : ''}（${raw.replace(/^内源下载失败[：:]?/, '').replace(/（已自动续传 \d+ 次仍断开）$/, '')}）。多半是内源服务器或公司网关临时断流，请过一两分钟再点重试；反复出现请点「一键反馈」`;
+  }
   if (/连不上|超时|没响应|HTTP|ENOTFOUND|ECONN|net::ERR_|网络|DNS|fetch failed|证书|代理|秒内/.test(raw) || !raw) return `连不上公司内源${raw ? `（${raw.replace(/^内源连不上[：:]?/, '').replace(/（5 分钟内自动重试）$/, '')}）` : ''}。${NETWORK_HINT}`;
   return `从公司内源下载没有完成（${raw}）。${NETWORK_HINT}`;
 }

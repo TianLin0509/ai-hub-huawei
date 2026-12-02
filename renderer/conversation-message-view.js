@@ -101,8 +101,22 @@ function renderProgressRow(message, {escapeHtml,renderMarkdown,plainProgress=fal
 
 // 进展默认压成两行（2026-10-25 用户：有的 Agent 一次回复几十行过程，太长）。超出的行在悬停时右下角出「展开」，
 // 只展开这一条；展开过的按卡片记住，重新渲染（流式更新、切回会话）后保持展开。是否超出在悬停时现量，不在渲染时逐条量。
+// 2026-12-01（Issue #23）：记忆按「卡片 + 这一条进展」区分，只展开点过的那一条；流式重画（工具活动、正文追加）
+// 都在挂卡时同步补回展开状态（turn-card-renderer 的 _postProcessTurnCard），不再先收起、等下一次整批刷新才展开。
 const expandedProgress = new Set();
-function progressKey(row) { return row.closest('.turn-card')?.dataset.turnId || row.dataset.messageId || ''; }
+// 这一条进展在卡片里的身份：有 message id 用 id；没有的（卡片本身就是一条进展）按卡片内无 id 条目的序号兜底，
+// 免得几条无 id 的进展共用一个记忆、展开一条连带展开其余。
+function progressRowId(row) {
+  if (row.dataset.messageId) return row.dataset.messageId;
+  const scope = row.closest('.turn-card') || row.parentElement;
+  const peers = scope ? Array.from(scope.querySelectorAll('.conversation-progress-row')).filter(r => !r.dataset.messageId) : [row];
+  return '#' + Math.max(0, peers.indexOf(row));
+}
+function progressKey(row) {
+  const card = row.closest('.turn-card');
+  const turnId = card?.dataset.turnId || '';
+  return turnId || row.dataset.messageId ? JSON.stringify([card?.dataset.sessionId || '', turnId, progressRowId(row)]) : '';
+}
 function installProgressClamp(doc) {
   if (!doc || doc.__progressClampInstalled) return;
   doc.__progressClampInstalled = true;
@@ -121,9 +135,16 @@ function installProgressClamp(doc) {
     row.classList.toggle('progress-expanded', open);
     const key = progressKey(row);
     if (key) { if (open) expandedProgress.add(key); else expandedProgress.delete(key); }
+    // 点开一条进展是在读上面的内容：和点开折叠块一样，停止自动跟到底部（本监听拦了冒泡，跟随控制器收不到点击）。
+    if (open) {
+      let host = row.parentElement;
+      while (host && !host._cardFollowController) host = host.parentElement;
+      host?._cardFollowController?.pause?.();
+    }
   }, true);
 }
 function syncProgressClamp(container) {
+  if (!container?.querySelectorAll) return;
   installProgressClamp(container.ownerDocument);
   for (const row of container.querySelectorAll('.conversation-progress-row')) {
     const key = progressKey(row);
@@ -216,4 +237,4 @@ function patchConversationArticle(existing, next) {
       if(r.toString()===savedSelection.text){selection.removeAllRanges();selection.addRange(r);}}
   }
 }
-module.exports={syncProgressClamp,renderMessageBody,renderMessageSequence,renderSequenceActivity,renderReplySegments,renderProgressRow,sameResponse,syncResponseNeighbors,syncResponseGroups,responseCards,phaseLabel,patchConversationArticle,plainProgressText};
+module.exports={syncProgressClamp,renderMessageBody,renderMessageSequence,renderSequenceActivity,renderReplySegments,renderProgressRow,sameResponse,syncResponseNeighbors,syncResponseGroups,responseCards,phaseLabel,patchConversationArticle,progressRowId,plainProgressText};

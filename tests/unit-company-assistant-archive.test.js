@@ -176,3 +176,26 @@ test('存档前抹掉明文凭据，会议链接和普通文字不受影响', ()
   assert.equal(scrub('密码：abcdef12'), '密码：[已隐去]');
   assert.equal(scrub('MSG 交付 id=98048979&token=98048979'), 'MSG 交付 id=98048979&token=98048979');
 });
+
+test('汇总忽略（Issue #2 返工）：被忽略的会话不补档，人物材料和 welink_history 检索都不带出；已存的不删，取消忽略即恢复', async () => {
+  const { clock, world, fake, assistant, archive } = setup(T0 + 3 * 86400000);
+  world.msgs[PEER] = msgs(1000, 5, { text: i => '私聊周报' + i });
+  world.msgs.g1 = msgs(5000, 5, { sender: PEER, text: i => '群里周报' + i });
+  assert.equal((await archive.start()).ok, true);
+  assert.equal(archive.search(ME, { keyword: '周报' }).total, 10, '设置前：私聊和群都能查到');
+  assistant.settings = () => ({ ignoreConversations: [{ id: 'g1', name: '项目群', group: true }] });
+  const hits = archive.search(ME, { keyword: '周报' });
+  assert.equal(hits.total, 5);
+  assert.ok(hits.rows.every(r => !r.includes('项目群')), 'welink_history 不带出被忽略的群');
+  const person = archive.personMaterial(ME, { account: PEER });
+  assert.equal(person.stats.groupHits, 0, '人物材料不带被忽略群里的发言');
+  assert.equal(person.stats.private, 5);
+  world.msgs.g1.push(...msgs(6000, 3, { sender: PEER, start: T0 + 2 * 86400000 }));
+  fake.calls.length = 0; clock.now += 86400000;
+  await archive.start();
+  assert.equal(fake.calls.filter(c => c.includes('query-history') && c.includes('g1')).length, 0, '被忽略的群不再补档');
+  assistant.settings = () => ({ ignoreKeywords: ['张三'] });
+  assert.equal(archive.search(ME, { keyword: '周报' }).rows.some(r => r.includes('私聊·张三')), false, '名称关键字对私聊也生效');
+  assistant.settings = () => ({});
+  assert.equal(archive.search(ME, { keyword: '周报' }).total, 10, '取消忽略：已存档案原样回来');
+});

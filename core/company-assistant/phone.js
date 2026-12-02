@@ -170,7 +170,8 @@ class PhoneChannel {
     if (st.me && this.now() - st.meAt < 3600000) return st.me;
     const r = await this.a.welink(['auth', 'status'], { priority: 'phone' });
     const login = welink.loginState(r.stdout + '\n' + r.stderr);
-    if (!login.ok || !login.uid) throw new Error('WeLink 没登录或登录过期，手机对话暂停；在助理页扫码登录后自动恢复');
+    // Issue #21：令牌到期但会自动续（refreshable）时账号照样认得出，不算没登录。
+    if ((!login.ok && !login.refreshable) || !login.uid) throw new Error('WeLink 没登录或登录过期，手机对话暂停；在助理页扫码登录后自动恢复');
     this.save({ me: login.uid, meAt: this.now() });
     return login.uid;
   }

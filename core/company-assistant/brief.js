@@ -41,6 +41,7 @@ function fallbackBrief(snapshot, { day, now = Date.now(), settings = {}, commitm
   const item = (source, text, extra = {}) => ({ source, text, sourceLabel: index.get(source)?.label || '', ...extra });
   const meetings = meetingRows(snapshot, day).map(m => item(m.sourceId, meetingText(m), { timeStatus: m.timeStatus || (Number.isFinite(m.start) ? 'known' : 'unknown'),
     ...(Number.isFinite(m.start) ? { start: m.start, when: `${D.clock(m.start)}${Number.isFinite(m.end) && D.dayKey(m.end) === D.dayKey(m.start) ? '–' + D.clock(m.end) : ''}` } : {}), ...(Number.isFinite(m.end) ? { end: m.end } : {}),
+    ...(m.allDay ? { allDay: true, ...(m.startDate ? { startDate: m.startDate } : {}) } : {}),
     subject: m.subject, ...(m.location ? { location: m.location } : {}), ...(m.merged ? { merged: true, mergedLabel: m.mergedLabel, sources: m.sources } : {}) }));
   const awaiting = D.awaiting(snapshot, settings, { now }).map(m => {
     const hours = Number.isFinite(m.since) ? Math.max(1, Math.round((now - m.since) / 3600000)) : null;
@@ -76,7 +77,7 @@ function briefPrompt(snapshot, { day, now = Date.now(), settings = {}, commitmen
   const carry = budgetLines(commitments.filter(c => !c.due || c.due >= day).map(c => `- ${c.text}（截止 ${c.due || '未定'}，出处 ${c.source}）`), 600);
   const lines = [...meetings.lines, ...picked.lines, ...mails.lines];
   return [
-    `请整理今天（${day}，上海时间）的工作简报。这是已采集范围内最近 ${lookback(settings)} 小时的紧凑预览，方括号内是出处。`,
+    `请整理今天（${day}，${D.ZONE_WORD}时间）的工作简报。这是已采集范围内最近 ${lookback(settings)} 小时的紧凑预览，方括号内是出处。`,
     `消息共 ${picked.total} 条，预览 ${picked.lines.length} 条；省略私聊 ${picked.omittedPrivate} 条、群消息 ${picked.omittedGroups} 条。会议省略 ${meetings.omitted} 条，邮件省略 ${mails.omitted} 条，历史承诺省略 ${carry.omitted} 条。预览不是完整清单。`,
     `按需读取：welink_inbox({hours:${lookback(settings)},scope:["私聊","@我","@所有人"]})；用返回的 nextCursor 续页，保留 queryId，关注 coverage。welink_message({ids:["出处编号"],queryId:"查询编号"}) 读取全文和邻近消息。welink_meetings({date:"${day}"}) 查询会议，时间直接抄工具 display。`,
     `消息预览最多 200 字；需要据长消息作判断时先读全文。工具暂不可用时可按出处读取原文文件 ${picked.file}。`,
@@ -239,7 +240,7 @@ function withPortal(brief, lines) {
 function mergeCommitments(previous, brief, day) {
   const map = new Map((previous || []).map(c => [c.source, c]));
   for (const s of brief?.sections || []) if (s.key === 'commitments') for (const c of s.items) map.set(c.source, { source: c.source, text: c.text, due: c.due || null, sourceLabel: c.sourceLabel, addedAt: map.get(c.source)?.addedAt || brief.generatedAt });
-  const cutoff = D.dayKey(new Date(`${day}T12:00:00+08:00`).getTime() - 2 * 86400000);
+  const cutoff = D.dayKey(D.zonedAt(day, '12:00:00') - 2 * 86400000);
   return [...map.values()].filter(c => !c.due || c.due >= cutoff);
 }
 

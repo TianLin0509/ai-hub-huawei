@@ -9,17 +9,17 @@ const HOUR = 3600000;
 const TTL = HOUR;
 function queryRange(args, now) {
   const period = args.period || (args.kind === 'meetings' ? 'today' : 'last24h');
-  const day = D.dayKey(now), midnight = Date.parse(day + 'T00:00:00+08:00');
+  const day = D.dayKey(now), midnight = D.zonedAt(day);
   let start, end;
-  if (period === 'today') { start = midnight; end = midnight + 24 * HOUR; }
-  else if (period === 'yesterday') { start = midnight - 24 * HOUR; end = midnight; }
+  if (period === 'today') { start = midnight; end = D.zonedAt(D.shiftDate(day, 1)); }
+  else if (period === 'yesterday') { start = D.zonedAt(D.shiftDate(day, -1)); end = midnight; }
   else if (period === 'last24h') { start = now - 24 * HOUR; end = now; }
   else if (period === 'custom') {
     const parse = x => typeof x === 'string' && /(?:Z|[+-]\d\d:\d\d)$/.test(x) ? D.timeValue(x).at : NaN;
     start = parse(args.start); end = parse(args.end);
   } else throw new Error('period 只能是 today/last24h/yesterday/custom');
   if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start || end - start > 7 * 24 * HOUR) throw new Error('查询范围必须带时区、起点早于终点，单次最多 7 天');
-  return { start, end, timeZone: 'Asia/Shanghai', startDisplay: D.displayTime(start), endDisplay: D.displayTime(end), endExclusive: true, period };
+  return { start, end, timeZone: D.DISPLAY_ZONE, startDisplay: D.displayTime(start), endDisplay: D.displayTime(end), endExclusive: true, period };
 }
 class AssistantQuery {
   // 查询范围按会话记（5.5.11）：每个问题一个会话，几条队列可能同时在答；工具调用带着调用方会话编号，记到对应的任务上。
@@ -134,7 +134,8 @@ class AssistantQuery {
         limitation: (sc.queryFallback ? '后台缓存为空，本次改为查询全部可发现会话。' : sc.fromCache ? `本次实时补查变化和置顶会话，其余 ${sc.fromCache} 个会话沿用后台缓存，时间见各会话来源。` : '')
           + (sc.listFull ? `本轮最近会话返回 ${sc.listed || sc.listCap} 个，可能达到接口上限；目录外从未发现的会话无法保证覆盖。` : '')
           + (sc.directoryFallback ? '较大范围查询失败，已退回兼容查询，覆盖仍待核对。' : '')
-          + (sc.directoryInvalid ? `${sc.directoryInvalid} 条会话目录记录无法识别，未覆盖对应会话。` : ''),
+          + (sc.directoryInvalid ? `${sc.directoryInvalid} 条会话目录记录无法识别，未覆盖对应会话。` : '')
+          + (sc.ignored ? `按用户设置忽略了 ${sc.ignored} 个群或联系人，未取它们的消息（助理设置「汇总忽略」里可改）。` : ''),
         details: sc.conversations || [], errors: snap.errors || [] };
     } else {
       const meetings = (snap.meetings || []).filter(x => D.eventInRange(x, range)), calendar = (snap.calendar || []).filter(x => D.eventInRange(x, range));
@@ -153,7 +154,7 @@ class AssistantQuery {
   }
   localTime(value) {
     const text = String(value || '').trim();
-    if (/^\d{4}-\d\d-\d\d(?:[ T]\d\d:\d\d(?::\d\d)?)?$/.test(text)) return text.slice(0, 10) + 'T' + (text.slice(11) || '00:00:00') + '+08:00';
+    if (/^\d{4}-\d\d-\d\d(?:[ T]\d\d:\d\d(?::\d\d)?)?$/.test(text)) { const at = D.zonedAt(text.slice(0, 10), (text.slice(11) || '00:00:00').padEnd(8, ':00')); return Number.isFinite(at) ? new Date(at).toISOString() : text; }
     return text;
   }
   async inbox(args = {}, ctx = {}) {
@@ -165,12 +166,12 @@ class AssistantQuery {
     const now = this.a.now(), hours = Number(args.hours ?? 24);
     if (!Number.isFinite(hours) || hours <= 0 || hours > 168) throw new Error('hours 必须在 0 到 168 之间');
     const end = args.until ? this.localTime(args.until) : new Date(now).toISOString(), endAt = D.timeValue(end).at;
-    if (!Number.isFinite(endAt)) throw new Error('查询结束时间无效，请使用实际日期和上海时间');
+    if (!Number.isFinite(endAt)) throw new Error(`查询结束时间无效，请使用实际日期和${D.ZONE_WORD}时间`);
     const page = await this.execute({ ...args, op: 'list', kind: 'messages', scope, categories: scopes, period: 'custom',
       start: args.since ? this.localTime(args.since) : new Date(endAt - hours * HOUR).toISOString(), end });
     const { coverage: c, range: r } = page;
     const complete = c.status === 'complete';
-    const header = `覆盖：${r.startDisplay} 至 ${r.endDisplay}（终点不含，上海时间）；已查 ${c.scanned} 个会话；${complete ? c.fromCache ? '已取得实时及缓存结果，缓存部分本次未实时核对' : '可发现会话的消息已翻页覆盖' : '可能不全'}。${c.limitation || ''}${c.partialConversations ? ` ${c.partialConversations} 个会话未取全。` : ''}${c.unknownTime ? ` ${c.unknownTime} 条时间未确认。` : ''}`;
+    const header = `覆盖：${r.startDisplay} 至 ${r.endDisplay}（终点不含，${D.ZONE_WORD}时间）；已查 ${c.scanned} 个会话；${complete ? c.fromCache ? '已取得实时及缓存结果，缓存部分本次未实时核对' : '可发现会话的消息已翻页覆盖' : '可能不全'}。${c.limitation || ''}${c.partialConversations ? ` ${c.partialConversations} 个会话未取全。` : ''}${c.unknownTime ? ` ${c.unknownTime} 条时间未确认。` : ''}`;
     const counts = `本次筛选已取到 ${page.total} 条；私聊 ${page.counts.private} 条，群 @我 ${page.counts.atMe} 条，@所有人 ${page.counts.atAll} 条。`;
     const span = args.since ? `${r.startDisplay} 起` : `最近 ${hours} 小时`;
     const errors = c.errors.map(e => `取数问题：${e.label} ${e.text}`);
@@ -184,10 +185,10 @@ class AssistantQuery {
   }
   async meetings(args = {}, ctx = {}) {
     const date = args.date || '今天', today = D.dayKey(this.a.now());
-    const day = date === '今天' ? today : date === '明天' ? D.dayKey(Date.parse(today + 'T00:00:00+08:00') + 24 * HOUR) : date;
+    const day = date === '今天' ? today : date === '明天' ? D.shiftDate(today, 1) : date;
     const start = this.localTime(args.from || day), startMs = D.timeValue(start).at;
     if (!Number.isFinite(startMs)) throw new Error('会议查询日期无效，请使用今天、明天或实际 YYYY-MM-DD 日期');
-    const end = args.to ? this.localTime(args.to) : new Date(startMs + 24 * HOUR).toISOString();
+    const end = args.to ? this.localTime(args.to) : new Date(args.from ? startMs + 24 * HOUR : D.zonedAt(D.shiftDate(day, 1))).toISOString();
     const page = await this.execute({ ...args, op: 'list', kind: 'meetings', period: 'custom', start, end, limit: 50 });
     const c = page.coverage;
     const sourceStatus = (label, value) => `${label}：${value.status === 'complete' ? '已完成当前条件下的查询' : '未取全'}${value.reasonLabel ? '（' + value.reasonLabel + '）' : ''}`;
@@ -197,7 +198,7 @@ class AssistantQuery {
     const rows = D.mergeMeetings(page.items), merged = rows.filter(m => m.merged).length;
     const lines = rows.map(m => `${m.displayRange || m.display || `${m.startDisplay || '时间待核对'} – ${m.endDisplay || '结束时间待核对'}`} ${m.subject}${m.location ? ' · ' + m.location : ''} · ${m.merged ? 'WeLink + 日历' : m.sourceId.startsWith('cal:') ? '日历' : 'WeLink'} [${m.sourceId}]`);
     const complete = c.status === 'complete';
-    const summary = [`覆盖：${page.range.startDisplay} 至 ${page.range.endDisplay}（上海时间）；${sourceStatus('WeLink 会议', c.meeting)}；${sourceStatus('邮箱日程', c.calendar)}。`,
+    const summary = [`覆盖：${page.range.startDisplay} 至 ${page.range.endDisplay}（${D.ZONE_WORD}时间）；${sourceStatus('WeLink 会议', c.meeting)}；${sourceStatus('邮箱日程', c.calendar)}。`,
       `范围说明：WeLink ${queryTypes.length ? '只含' + queryTypes.map(category).join('和') + '会议' : '会议类型未确认'}，其他类型不在本次范围。`,
       `找到 ${page.total} 条记录：WeLink ${page.counts.meetings} 条、日历 ${page.counts.calendar} 条${merged ? `；主题和时间相同的 ${merged} 场已合并成一行，两条原始记录都保留在出处里` : ''}${c.unknownTime ? `；${c.unknownTime} 条时间待核对` : ''}。`];
     const label = args.from ? '指定时段' : date === '今天' || date === '明天' ? date : day;
@@ -218,7 +219,7 @@ class AssistantQuery {
     const hours = Math.max(1, Math.min(168, Number(args.hours) || lookback));
     const endAt = args.until ? D.timeValue(this.localTime(args.until)).at : now;
     const startAt = args.since ? D.timeValue(this.localTime(args.since)).at : endAt - hours * HOUR;
-    if (!Number.isFinite(startAt) || !Number.isFinite(endAt) || endAt <= startAt) throw new Error('时间范围无效，请用上海时间 YYYY-MM-DD HH:mm');
+    if (!Number.isFinite(startAt) || !Number.isFinite(endAt) || endAt <= startAt) throw new Error(`时间范围无效，请用${D.ZONE_WORD}时间 YYYY-MM-DD HH:mm`);
     const has = (q, values) => !q || values.some(v => String(v || '').toLowerCase().includes(q.toLowerCase()));
     const rows = Object.values(snap.messages || {}).flat().filter(m => Number.isFinite(m.at) && m.at >= startAt && m.at < endAt)
       .filter(m => has(person, [m.sender, m.senderName, m.account, !m.group && m.convName]) && has(group, [m.group && m.convName, m.group && m.conv]) && has(keyword, [m.text, m.preview]));

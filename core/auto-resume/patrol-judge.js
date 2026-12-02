@@ -50,7 +50,9 @@ function judgeStall(state = {}, facts = {}) {
   const kind = String(facts.kind || 'claude').replace(/-resume$/, '');
   if (facts.closed) return no('closed', '会话已关闭');
   if (facts.autoResumeDisabled) return no('session-disabled', '这个会话关了自动续跑');
-  if (facts.intent || state.lastKind === 'interrupted') return no('user-stop', '用户主动停的（按了 Esc 或主动关闭）');
+  // hubExitInterrupt：「[Request interrupted by user]」是 Hub 退出那一刻 CLI 自己收尾时写的（父进程没了、CLI 跟着退出），
+  // 不是用户按的停止（Issue #24）。由断了的会话判定（core/resume-candidates.js）按 Hub 退出时刻核对后传入。
+  if (facts.intent || (state.lastKind === 'interrupted' && !facts.hubExitInterrupt)) return no('user-stop', '用户主动停的（按了 Esc 或主动关闭）');
   const lastAt = state.lastAt ?? null;
   if (facts.userInputAt && (now - facts.userInputAt < USER_QUIET_MS || (lastAt != null && facts.userInputAt > lastAt))) return no('user-active', '用户最近在这个会话里操作过');
   if (facts.draftPending) return no('draft', '输入框里有没发出去的内容');
@@ -75,6 +77,7 @@ function judgeStall(state = {}, facts = {}) {
       break;
     }
     case 'partial-reply': cause = 'partial-reply'; group = 'fault'; evidence = '回复写到一半，没有回合结束记录'; break;
+    case 'interrupted': cause = where; group = 'exited'; evidence = '回答到一半时 Hub 退出，命令行随之结束；记录里的「用户中断」是命令行收尾时写的，不是你按的停止'; break;
     case 'tool-pending':
       if (!exited) return no('tool-running', '工具还在执行');
       cause = where; group = 'exited'; evidence = '工具调用没返回，CLI 进程已退出'; break;

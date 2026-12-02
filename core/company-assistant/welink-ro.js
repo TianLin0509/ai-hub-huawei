@@ -37,7 +37,7 @@ async function runReadOnly(args, options = {}) {
   const rows = D.messageRecords(raw);
   if (!rows?.length) return result;
   let identity;
-  try { const auth = await execute(['auth', 'status'], { timeoutMs: 5000 }); const state = W.loginState(auth.stdout + '\n' + auth.stderr); if (Number(auth.code || 0) === 0 && state.ok) identity = state.uid; } catch { /* 姓名不可查时保留消息 */ }
+  try { const auth = await execute(['auth', 'status'], { timeoutMs: 5000 }); const state = W.loginState(auth.stdout + '\n' + auth.stderr); if (Number(auth.code || 0) === 0 && (state.ok || state.refreshable)) identity = state.uid; } catch { /* 姓名不可查时保留消息 */ }
   const accounts = rows.map(m => String(m.sender ?? m.sender_account ?? m.senderAccount ?? ''));
   const seeds = new Map(rows.map((m, i) => [accounts[i], m.senderName || m.sender_name || m.native_name || '']));
   const resolution = await resolveNames({ run: execute, cacheDir, identity, accounts, seeds });

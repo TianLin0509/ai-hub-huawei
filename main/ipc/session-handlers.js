@@ -1447,11 +1447,21 @@ function registerSessionIpc(ipcMain, deps) {
     const account = guard.accountOf(session, dataDir).alias;
     let before = '';
     try { before = String(JSON.parse(require('fs').readFileSync(require('path').join(configDir, 'settings.json'), 'utf8')).model || ''); } catch { before = ''; }
-    // 菜单回车（CodeAgent 写）和改回原值（Hub 写）都是这次选择引起的：先登记，看护看到时认得出来源，这里自己记日志。
-    guard.noteHubWrite(configDir, before, `picker-restore:${reason}`, { logged: true, session: String(sessionId).slice(0, 8) });
     // 打开真实菜单选中 want，不按旧清单拒绝或改选。
     // 手动会话（启动、原地重拉、界面上切换）选中的模型留作这个号的默认模型，下次新建直接用（2026-10-28 用户）；
-    const keepDefault = !isAutomaticCodeAgent(session) && ['launch', 'relaunch', 'switch'].includes(reason);
+    // 自动会话的模型修正照旧只改本会话、事后改回（2026-10-19 账号即模型）；例外：原默认模型本身已经不在权威权限清单里
+    // （例如已下线模型被外部回写进配置），修正时不把配置再改回失效模型（2026-12-02）。
+    const beforeUnpermitted = reason === 'model-config-fix' && !!before && (() => {
+      try {
+        const permitted = guard.permittedModels(session, configDir, { dataDir });
+        return permitted.authoritative && permitted.models.length > 0
+          && !require('../../core/codeagent-workspace-settings').isPermittedModel(before, { models: permitted.models, authoritative: true, configDir });
+      } catch { return false; }
+    })();
+    const keepDefault = (!isAutomaticCodeAgent(session) && ['launch', 'relaunch', 'switch'].includes(reason)) || beforeUnpermitted;
+    // 菜单回车（CodeAgent 写）和改回原值（Hub 写）都是这次选择引起的：仅在确实会改回原值时登记恢复写入，
+    // 避免 keepDefault=true 时误把随后外部写回的旧模型错认成 Hub 自己写的。
+    if (!keepDefault) guard.noteHubWrite(configDir, before, `picker-restore:${reason}`, { logged: true, session: String(sessionId).slice(0, 8) });
     const driveMenu = async want => {
       guard.noteHubWrite(configDir, want, `codeagent-menu-enter:${reason}`, { logged: true, session: String(sessionId).slice(0, 8) });
       try {
@@ -1619,8 +1629,35 @@ function registerSessionIpc(ipcMain, deps) {
       return { ok: false, error: 'no-model', message };
     }
     const activeSettings = sessionManager.sessions?.get(sessionId)?.codeagentSettingsActive;
-    const settingsChange = activeSettings ? updateCodeAgentModelSettings(sessionId, session, target) : null;
-    if (activeSettings && !settingsChange) return { ok: false, error: 'settings-update-failed', message: '无法更新这个会话正在使用的模型设置，本轮未重发' };
+    const modelNameMatch = require('../../core/model-name-match');
+    const sameModelId = (a, b) => !!a && !!b && (String(a).trim().toLowerCase() === String(b).trim().toLowerCase() || modelNameMatch.sameModel(a, b));
+    const readCurrentLaunchModel = () => {
+      try {
+        const file = require('path').join(dataDir, 'codeagent-launch', `${String(sessionId).replace(/[^A-Za-z0-9_-]/g, '_')}.json`);
+        const raw = JSON.parse(require('fs').readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+        return typeof raw?.model === 'string' ? raw.model.trim() : '';
+      } catch { return ''; }
+    };
+    // 2026-12-02 修复 settings-only 空转：会话启动设置文件里写着的目标本来就和要切的模型相同，或与实际被拒模型不一致
+    // （说明 CLI 实际绕过了 --settings 文件去调了别的失效模型），此时原样重写设置文件无效，必须清工作区残留并走 /model 菜单。
+    const currentLaunchModel = activeSettings ? readCurrentLaunchModel() : '';
+    const settingsBypassed = !!activeSettings && (!currentLaunchModel
+      || sameModelId(currentLaunchModel, target)
+      || (!!avoidModel && !sameModelId(currentLaunchModel, avoidModel)));
+    if (settingsBypassed) {
+      codeagentModels.appendModelLog(dataDir, { event: 'model-fix-settings-bypassed', session: String(sessionId).slice(0, 8),
+        launchModel: currentLaunchModel || '(空)', avoid: avoidModel || '(空)', target });
+      if (session.cwd) {
+        try {
+          require('../../core/codeagent-workspace-settings').sanitizeWorkspaceCac(session.cwd, {
+            dataDir, configDir, allowed: list, authoritative: permitted.authoritative,
+            targetModel: target, removeConflict: true, sessionId,
+          });
+        } catch { /* 清理失败照旧走菜单修复 */ }
+      }
+    }
+    const settingsChange = activeSettings && !settingsBypassed ? updateCodeAgentModelSettings(sessionId, session, target) : null;
+    if (activeSettings && !settingsBypassed && !settingsChange) return { ok: false, error: 'settings-update-failed', message: '无法更新这个会话正在使用的模型设置，本轮未重发' };
     // Lite（serve）会话没有终端菜单：按 serve 模型清单直接切，不走 /model 读屏。
     const serveFix = !settingsChange && session.codeagentRunMode === 'serve' && sessionManager.getNativeSession?.(sessionId)
       ? await switchCodeAgentServeModel(sessionId, session, target, '') : null;
@@ -1628,16 +1665,22 @@ function registerSessionIpc(ipcMain, deps) {
       : serveFix ? { ...serveFix, model: serveFix.model?.id || target }
       : await codeagentPicker.schedulePick(sessionId, () => runCodeAgentPick(sessionId, target, 'model-config-fix'));
     // result.fallback：菜单没选上、只是没把问题挡住（自动会话「能发就发」的老兜底）。这一条路不能算切成了——
+    // 会话还是原来的模型，重发只会再撞同一条报错。
     if (!result || !result.ok || result.fallback) {
       const why = (result && result.message) || '没能在 CodeAgent 里切到清单里的模型';
       return { ok: false, error: 'pick-failed', model: target,
         message: result && result.fallback ? `${why}；模型菜单没能用上，会话还是当前模型` : why };
     }
+    if (settingsBypassed && !serveFix) {
+      const synced = updateCodeAgentModelSettings(sessionId, session, result.model || target);
+      if (!synced) releaseCodeAgentLaunchModel(sessionId, 'model-config-fix-bypassed');
+    }
     if (session.fixedModel) {
-      const change = { from: previousModel, to: result.model || target, reason: '原模型请求被拒绝，已按可用模型清单修复', at: Date.now() };
+      const reasonText = settingsBypassed ? '会话实际请求了不可用模型，已通过模型菜单切回可用模型' : '原模型请求被拒绝，已按可用模型清单修复';
+      const change = { from: previousModel, to: result.model || target, reason: reasonText, at: Date.now() };
       sessionManager.updateSessionMeta(sessionId, { fixedModel: change.to, modelPinSource: 'auto-switch', modelChange: change, codeagentRouteDeferred: undefined,
         currentModel: { id: change.to, displayName: codeagentModels.modelLabel(change.to) }, codeagentModelPick: false, codeagentPickMiss: null });
-      codeagentModels.appendModelLog(dataDir, { event: 'model-auto-switch', session: sessionId, ...change });
+      codeagentModels.appendModelLog(dataDir, { event: 'model-auto-switch', session: sessionId, ...change, ...(settingsBypassed && avoidModel ? { actualRejected: avoidModel } : {}) });
       sendToRenderer('session-notice', { sessionId, level: 'warning', persistent: true, message: pin.modelChangeMessage(change) });
     }
     return { ok: true, model: result.model || target, mode: result.mode, confirmed: !!result.confirmed };

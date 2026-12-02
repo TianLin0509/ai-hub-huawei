@@ -5,7 +5,22 @@
 //   思考：每个分身一个常驻 CodeAgent 会话，只产出判断和草稿（agent-session.js）。
 //   发送：这一版只有本人在页面上点「发送」这一条路，收信方取自事项记录。
 const fs = require('node:fs');
+const isDir = p => { try { return !!p && fs.statSync(p).isDirectory(); } catch { return false; } };   // 目录被删或盘符没了都算不在
 const path = require('node:path');
+// 分身启动目录不收太大的范围（Issue #33 审查）：盘符根目录、用户主目录、系统目录、Hub 数据目录。返回原因，正常目录返回空串。
+function tooBroadWorkCwd(dir) {
+  const norm = p => path.resolve(String(p || '')).replace(/[\\/]+$/, '').toLowerCase();
+  const d = norm(dir);
+  if (path.parse(path.resolve(dir)).root.replace(/[\\/]+$/, '').toLowerCase() === d) return '是整个磁盘';
+  const os = require('node:os');
+  if (d === norm(os.homedir())) return '是用户主目录';
+  const sys = [process.env.SystemRoot, process.env.ProgramFiles, process.env['ProgramFiles(x86)'], process.env.ProgramData].filter(Boolean).map(norm);
+  if (sys.some(s => d === s || d.startsWith(s + path.sep))) return '是系统目录';
+  let hub = '';
+  try { hub = norm(require('../data-dir').getHubDataDir()); } catch { hub = ''; }
+  if (hub && (d === hub || d.startsWith(hub + path.sep))) return '是 Hub 的数据目录';
+  return '';
+}
 const crypto = require('node:crypto');
 const F = require('./fleet-rules');
 const R = require('./rules');
@@ -174,15 +189,21 @@ class FleetService {
   // ---- 存储 ----
   home(owner, id) { return path.dirname(this.legacy.file(owner, path.join('agents', id, 'x'))); }
   work(owner, id) { const dir = path.join(this.home(owner, id), 'work'); fs.mkdirSync(dir, { recursive: true }); return dir; }
-  // 会话的启动目录：本人选过或自动沿用的公司代码仓库（fleet.workCwd，所有分身共用）；目录没了就回到分身自己的工作目录（R64）。
+  // 会话的启动目录：本人选的目录或自动沿用的公司代码仓库（fleet.workCwd，所有分身共用）；目录没了就回到分身自己的工作目录（R64）。
   runCwd(owner, dir) {
     const p = this.fleet(owner).workCwd?.path;
-    try { if (p && fs.statSync(p).isDirectory()) return p; } catch { /* 目录被删或盘符没了 */ }
-    return dir;
+    return p && isDir(p) ? p : dir;
+  }
+  // 交给会话的启动参数：runRepo＝启动目录是不是公司代码仓库（Issue #33：本人可以选普通文件夹，管控报错时据此给对的提示）。
+  runOptions(owner, dir) {
+    const w = this.fleet(owner).workCwd, runCwd = this.runCwd(owner, dir);
+    return { runCwd, runRepo: runCwd !== dir && w?.repo !== false };
   }
   // 被外部模型管控拦下：先找本人在主页开过 CodeAgent 的公司代码仓库，找到就记下、下一轮在那里启动。返回记下的目录或空串。
+  // 本人自己选过（还在的）目录就不替他换，报错里给「选公司代码仓库目录」。
   adoptTrustedCwd(owner) {
-    if (this.fleet(owner).workCwd?.path) return '';
+    const w = this.fleet(owner).workCwd;
+    if (w?.path && isDir(w.path)) return '';
     let found = '';
     try { found = this.d.findTrustedCwd?.() || ''; } catch { found = ''; }
     if (!found) return '';
@@ -190,13 +211,17 @@ class FleetService {
     this.legacy.audit(owner, { op: 'avatar-work-cwd', source: 'auto' });
     return found;
   }
-  // 页面：本人选的代码仓库目录 / 恢复默认。只收公司代码仓库，选错了就地说明。
+  // 页面：本人选的分身启动目录 / 恢复默认（Issue #33：任何存在的文件夹都能选，选过就记住）。
+  // 是不是公司代码仓库照旧由 trusted-cwd 判定并记下：不是仓库时外部模型可能被公司管控拦下，页面就地说明，拦下时报错给「选公司代码仓库目录」。
   setWorkCwd(dir) {
     const owner = this.need();
     if (!dir) { this.mutateFleet(owner, fleet => { delete fleet.workCwd; }); }
     else {
-      if (!require('./trusted-cwd').isCompanyRepo(dir)) throw new Error('这个目录不是公司代码仓库（git remote 没有指向公司代码平台），换一个你在主页用 CodeAgent 打开过的代码仓库');
-      this.mutateFleet(owner, fleet => { fleet.workCwd = { path: dir, source: 'manual', at: this.now() }; });
+      if (!isDir(dir)) throw new Error(`找不到这个文件夹：${dir}。分身仍在原来的目录里启动，换一个存在的文件夹再选`);
+      const tooBroad = tooBroadWorkCwd(dir);
+      if (tooBroad) throw new Error(`「${dir}」${tooBroad}，分身会自动改这里的文件，范围太大。请选一个具体的项目文件夹`);
+      const repo = require('./trusted-cwd').isCompanyRepo(dir);
+      this.mutateFleet(owner, fleet => { fleet.workCwd = { path: dir, source: 'manual', repo, at: this.now() }; });
     }
     this.legacy.audit(owner, { op: 'avatar-work-cwd', source: dir ? 'manual' : 'reset' });
     // 换了启动目录：各分身的旧会话下一轮按新目录重开；被这条管控拦下的事项重新排队。
@@ -579,7 +604,7 @@ class FleetService {
       this.stage('context', 'running', `准备 ${pending.length} 条消息的依据`);
       this.changed();
       const dir = this.work(owner, id), before = this.state(owner, id); this.writeRules(owner, av, before);
-      const session = await this.sessions.ensure(av, before.session, dir, { runCwd: this.runCwd(owner, dir) });
+      const session = await this.sessions.ensure(av, before.session, dir, this.runOptions(owner, dir));
       if (!this.current(owner, epoch)) { await this.sessions.close(session.id); return; }
       if (!this.exists(owner, id)) { await this.sessions.close(session.id); return; }
       this.mutate(owner, id, st => { st.session = session; });
@@ -711,7 +736,7 @@ class FleetService {
     const epoch = this.accountEpoch;
     try {
       const { av } = this.find(owner, id), st = this.state(owner, id); this.writeRules(owner, av, st);
-      const dir = this.work(owner, id), session = await this.sessions.ensure(av, st.session, dir, { runCwd: this.runCwd(owner, dir) });
+      const dir = this.work(owner, id), session = await this.sessions.ensure(av, st.session, dir, this.runOptions(owner, dir));
       if (!this.current(owner, epoch)) { await this.sessions.close(session.id); return; }
       if (!this.exists(owner, id)) { await this.sessions.close(session.id); return; }
       this.mutate(owner, id, now => { if (now.session?.id !== session.id) now.session = session; now.lastError = ''; });
@@ -1056,7 +1081,7 @@ class FleetService {
     for (const av of fleet.avatars) for (const item of Object.values(this.state(owner, av.id).items)) if (item.state === 'new') queued.push({ itemId: item.id, avatarId: av.id, convName: item.convName || '', question: short(item.text, 160), stage: 'queued', since: item.createdAt || item.at || 0, queuePos: queued.length + 1 });
     const activeFailure = loginFailure || this.activeFailure || avatars.map(av => av.state.failure).find(Boolean) || null;
     const externalItems = this.externalItems(owner, fleet);
-    return { ok: true, available: true, beta: true, paused: fleet.paused, workCwd: fleet.workCwd || null, login, snapAt: snap?.at || 0, readError: this.readError, lastError: this.lastError, prep: this.prep, avatars, externalItems, items: items.filter(i => !i.externalTwin).sort((x, y) => (y.at || 0) - (x.at || 0)), backends,
+    return { ok: true, available: true, beta: true, paused: fleet.paused, workCwd: fleet.workCwd ? { ...fleet.workCwd, missing: !isDir(fleet.workCwd.path) } : null, login, snapAt: snap?.at || 0, readError: this.readError, lastError: this.lastError, prep: this.prep, avatars, externalItems, items: items.filter(i => !i.externalTwin).sort((x, y) => (y.at || 0) - (x.at || 0)), backends,
       preflight, health: this.health(fleet, login, activeFailure), stages: this.stages.map(s => ({ ...s, durationMs: s.state === 'running' ? Math.max(0, this.now() - s.at) : s.durationMs })), inProgress: [...inProgress, ...queued], activeFailure, statusVersion: this.statusVersion };
   }
 }
@@ -1085,4 +1110,4 @@ function checkReadResult(result, raw, rows, command = 'im query-history-message'
     code: String(code) === '401' ? 'WELINK_AUTH_EXPIRED' : 'WELINK_READ_FAILED' });
 }
 
-module.exports = { FleetService, findMessageId, TICK_MS };
+module.exports = { FleetService, findMessageId, TICK_MS, tooBroadWorkCwd };

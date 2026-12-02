@@ -1,6 +1,8 @@
 'use strict';
 
 const { isBackgroundPurpose } = require('../core/session-background-purpose');
+const { isAiKind } = require('../core/ai-kinds');
+const { SPECIAL: SPECIAL_SESSIONS } = require('../core/hub-session-directory');
 const { supportsRecoverableSession } = require('../core/session-capabilities.js');
 const { buildReferenceText, referenceableRows } = require('../core/session-reference.js');
 const { showForkToast } = require('./groupchat-fork-ui.js');
@@ -32,6 +34,7 @@ function createSessionContextMenuController({
   confirmAction = (message, options) => require('./ui-feedback').confirmHubAction(message, { document, ...options }),
   selectMeeting = null,
   requestRename = null,
+  openSchedule = null,
   sidebarFolders = null,
   folderEntityKey = () => null,
   requestAnimationFrameFn = requestAnimationFrame,
@@ -56,6 +59,11 @@ function createSessionContextMenuController({
   });
   const roomAlreadyAsleep = meeting => meeting?.status === 'dormant'
     && !(meeting.subSessions || []).some(id => sessions.has(id) && sessions.get(id).status !== 'dormant');
+  // 定时发送（Issue #18 #27）：AI 会话和群聊可以收预设指令；终端、助理、群聊成员、后台会话不给（与主进程会话目录同一口径）。
+  const schedulable = (session, meeting) => meeting ? !!meeting.groupChat
+    : !!session && !session.meetingId && !session.readOnly && session.autonomous !== true && session.hiddenFromSidebar !== true && !isBackgroundPurpose(session.purpose)
+      && !SPECIAL_SESSIONS.has(session.purpose)
+      && isAiKind(String(session.kind || '').replace(/-resume$/, ''));
   const canReference = session => typeof copyText === 'function' && referenceableRows([session]).length > 0;
 
   function open(sessionId, x, y) {
@@ -89,6 +97,8 @@ function createSessionContextMenuController({
       renameBtn.disabled = !!(session || meeting)?.readOnly;
       renameBtn.textContent = meeting ? '重命名群聊' : window.__teamUi?.isLead(sessionId) ? '重命名负责人（团队）' : '重命名会话';
     }
+    const scheduleBtn = contextMenuEl.querySelector('[data-action="schedule"]');
+    if (scheduleBtn) scheduleBtn.style.display = openSchedule && schedulable(session, meeting) ? '' : 'none';
     const referenceBtn = contextMenuEl.querySelector('[data-action="reference"]');
     if (referenceBtn) referenceBtn.style.display = (canReference(session) || (meeting && typeof copyText === 'function')) ? '' : 'none';
     if (restartBtn) {
@@ -170,6 +180,13 @@ function createSessionContextMenuController({
         if (action === 'folder-move') {
           const key = folderEntityKey(sid);
           if (key && sidebarFolders && !isBackgroundPurpose(session?.purpose)) await sidebarFolders.showAssign(key);
+          return;
+        }
+
+        if (action === 'schedule') {
+          if (openSchedule && schedulable(session, meeting)) openSchedule(meeting
+            ? { type: 'meeting', id: sid, title: meeting.title || '群聊' }
+            : { type: 'session', id: sid, title: session.title || session.name || '会话' });
           return;
         }
 

@@ -59,6 +59,13 @@ class WelinkArchive {
     this.job = null;
     this.cache = new Map(); // owner|convId → { ids:Set, size }
   }
+  // 汇总忽略（Issue #2 返工）：被忽略的群和私聊不补档、不进人物材料和 welink_history 检索；已存的档案不删，取消忽略即恢复。
+  ignored() {
+    let s = null;
+    try { s = this.a.settings?.(); } catch { s = null; }
+    const match = D.ignoreMatcher(s);
+    return match ? (id, meta = {}) => match({ id, name: meta.name || '' }) : () => false;
+  }
   owner() {
     const auth = this.a.auth?.status?.();
     return auth?.state === 'online' && auth.login?.ok === true && typeof auth.login.uid === 'string' && auth.login.uid ? auth.login.uid : null;
@@ -211,9 +218,9 @@ class WelinkArchive {
         meta.name = c.name || meta.name; meta.group = c.group; meta.lastSeen = started;
         if (!c.group && c.name && c.name !== c.id) idx.names[c.id] = c.name;
       }
-      const recentIds = new Set(recents.map(c => c.id));
+      const recentIds = new Set(recents.map(c => c.id)), skip = this.ignored();
       const targets = Object.entries(idx.convs).filter(([id, m]) => recentIds.has(id) || !m.newestAt || started - m.newestAt < IDLE_DAYS * DAY || started - (m.checkedAt || 0) > IDLE_RECHECK_DAYS * DAY)
-        .map(([id, m]) => ({ id, name: m.name, group: m.group }));
+        .filter(([id, m]) => !skip(id, m)).map(([id, m]) => ({ id, name: m.name, group: m.group }));
       job.total = targets.length; job.phase = '存消息';
       let streak = 0; const touched = new Set();
       for (const conv of targets) {
@@ -284,13 +291,13 @@ class WelinkArchive {
   // 超长时私聊和群各自截尾、分别保留最近的部分（私聊占 55%）：2026-11-12 试点里整体只留末尾，把私聊整段截掉了。
   personMaterial(owner, { account, name = '', days = 60, maxChars = 90000 } = {}) {
     const idx = this.loadIndex(owner), since = this.now() - days * DAY;
-    const display = name || idx.names[account] || account;
-    const pm = idx.convs[account] && !idx.convs[account].group ? this.read(owner, account, { since }) : [];
+    const display = name || idx.names[account] || account, skip = this.ignored();
+    const pm = idx.convs[account] && !idx.convs[account].group && !skip(account, idx.convs[account]) ? this.read(owner, account, { since }) : [];
     const pmLines = pm.map(r => this.line(idx, owner, r));
     // 群里相关的消息先跨群按时间挑最近的、塞进预算，再按群分组输出（每个群带标题），不让排在前面的群把别的群今天的新消息挤掉。
     const entries = []; let groups = 0;
     for (const [id, meta] of Object.entries(idx.convs)) {
-      if (!meta.group || (meta.newestAt && meta.newestAt < since)) continue;
+      if (!meta.group || (meta.newestAt && meta.newestAt < since) || skip(id, meta)) continue;
       const list = this.read(owner, id, { since }), keep = new Set();
       list.forEach((r, i) => {
         if (r.a === account || (r.at2 || []).includes(account) || (display.length >= 2 && String(r.t || '').includes(display))) for (const j of [i - 1, i, i + 1]) if (list[j]) keep.add(j);
@@ -328,9 +335,9 @@ class WelinkArchive {
   search(owner, { keyword = '', account = '', days = 30, limit = 60 } = {}) {
     const idx = this.loadIndex(owner), since = this.now() - Math.max(1, Math.min(365, days)) * DAY, word = String(keyword || '').trim();
     if (!word && !account) throw new Error('请给关键词或人');
-    const hits = []; let total = 0;
+    const hits = [], skip = this.ignored(); let total = 0;
     for (const [id, meta] of Object.entries(idx.convs)) {
-      if (meta.newestAt && meta.newestAt < since) continue;
+      if ((meta.newestAt && meta.newestAt < since) || skip(id, meta)) continue;
       if (hits.length > 2000) { hits.sort((a, b) => b.at - a.at); hits.length = 200; } // 只留最新的，结果集有界
       const privateWith = !meta.group && id === account;
       for (const r of this.read(owner, id, { since })) {

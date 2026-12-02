@@ -84,8 +84,9 @@ function attachMemoryReleasePanel({ document: doc, request, execute, escapeHtml,
       + `<div class="mr-meter"><i style="width:${Math.max(0, Math.min(100, pct || 0))}%"></i></div></div>`;
   }
 
+  const isSelectable = item => item.tier === 'safe' || item.tier === 'suspend';
   function row(item) {
-    const selectable = item.tier === 'safe' || item.tier === 'suspend';
+    const selectable = isSelectable(item);
     const checked = selectable && selected.get(item.key);
     const meta = [item.subtitle, item.status].filter(Boolean).map(esc).join(' · ');
     const parts = (item.parts || []).length
@@ -93,7 +94,7 @@ function attachMemoryReleasePanel({ document: doc, request, execute, escapeHtml,
     const note = item.note ? `<small class="mr-note">${esc(item.note)}</small>` : '';
     const control = selectable
       ? `<input type="checkbox" class="mr-check" data-mr-key="${esc(item.key)}"${checked ? ' checked' : ''} aria-label="${esc(item.title)}">`
-      : '<span class="mr-check-spacer"></span>';
+      : '<span class="mr-check-spacer" title="只显示，不能释放"></span>';
     return `<label class="mr-row mr-tier-${item.tier}${selectable ? '' : ' mr-readonly'}">${control}`
       + `<div class="mr-main"><strong>${esc(item.title)}${item.pinned ? '<em class="mr-badge">置顶</em>' : ''}</strong>`
       + `${meta ? `<small>${meta}</small>` : ''}${parts}${note}</div><b class="mr-size">${formatGB(item.wsBytes)}</b></label>`;
@@ -126,9 +127,14 @@ function attachMemoryReleasePanel({ document: doc, request, execute, escapeHtml,
     }).join('');
     const warn = plan.totals?.hubWindowsWithoutManifest
       ? `<div class="mr-warn">有 ${plan.totals.hubWindowsWithoutManifest} 个 Hub 窗口还是旧版本，看不到它们的会话状态；重启那些窗口后即可分会话显示。</div>` : '';
-    panel.innerHTML = `${head()}<div class="mr-scroll">${memoryBar(plan.memory)}${warn}${lifecycleSection(plan.lifecycle)}${sections}</div>`
-      + `<div class="mr-footer"><span>已勾选 ${chosen.length} 项</span>`
-      + `<button type="button" class="mr-primary" data-mr-review="true"${chosen.length ? '' : ' disabled'}>释放约 ${formatGB(chosenBytes)}</button></div>`;
+    // 一项都不能勾时（全是正在用的会话、Hub 本身和其他程序），底部直接说明原因，
+    // 不显示「已勾选 0 项」和灰按钮——那会让人以为漏看了勾选框（Issue #15）。
+    const selectableCount = items.filter(isSelectable).length;
+    const footer = selectableCount
+      ? `<div class="mr-footer"><span>已勾选 ${chosen.length} 项</span>`
+        + `<button type="button" class="mr-primary" data-mr-review="true"${chosen.length ? '' : ' disabled'}>释放约 ${formatGB(chosenBytes)}</button></div>`
+      : '<div class="mr-footer mr-footer-none" role="status">当前没有可以释放的项目：正在用的会话和 Hub 自身不能释放，会话空闲后再来这里可以休眠它。</div>';
+    panel.innerHTML = `${head()}<div class="mr-scroll">${memoryBar(plan.memory)}${warn}${lifecycleSection(plan.lifecycle)}${sections}</div>${footer}`;
   }
 
   function renderConfirm() {

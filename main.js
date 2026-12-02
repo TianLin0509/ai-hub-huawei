@@ -3268,6 +3268,21 @@ try {
       },
       remember: tray => optionalFeatures.rememberCloseChoice(tray),
     },
+    // 有会话正在回答时点关闭先问一次（Issue #24）。隔离测试实例默认不问（关窗口要直接走退出），
+    // 专测时设 CLAUDE_HUB_BUSY_CLOSE_ANSWER（tray / quit / cancel，逗号分隔依次用）代替原生框作答。
+    busyClose: {
+      list: () => (isIsolatedTestInstance() && !process.env.CLAUDE_HUB_BUSY_CLOSE_ANSWER ? [] : answeringHubSessions()),
+      ask: (win, list) => {
+        const tc = require('./main/tray-controller');
+        if (isIsolatedTestInstance()) {
+          const answers = String(process.env.CLAUDE_HUB_BUSY_CLOSE_ANSWER || '').split(',');
+          process.env.CLAUDE_HUB_BUSY_CLOSE_ANSWER = answers.slice(1).join(',');
+          console.log(`[busy-close] (测试自动作答 ${answers[0]}) ${list.length} 个会话在回答`);
+          return ['tray', 'quit', 'cancel'].includes(answers[0]) ? answers[0] : 'cancel';
+        }
+        return tc.closeChoiceFromButton(dialog.showMessageBoxSync(win, tc.busyCloseDialogOptions(list)));
+      },
+    },
     title: 'AI Hub',
   });
 } catch (error) { console.warn('[tray] setup failed:', error && error.message); }
@@ -4170,6 +4185,29 @@ let lastPersistedMeetings = bootMeetings;
 for (const m of bootMeetings) {
   meetingManager.restoreMeeting(m);
 }
+// 定时发送（Issue #18 #27，main/scheduled-prompts-service.js）：到点给会话或群聊发预设指令。
+// 群聊要等上面恢复完才找得到；首轮巡检推迟 20 秒，让界面先起来、能收到「错过 N 次」提示。
+try {
+  global.__scheduledPrompts = require('./main/scheduled-prompts-service').createScheduledPromptsMain({
+    ipcMain, dataDir: getHubDataDir(), sessionManager, sendToRenderer, logger: console,
+    listKnownSessions: () => lastPersistedSessions.map(meta => ({ ...meta, id: meta.hubId || meta.id })),
+    loadSessionMeta: id => typeof id === 'string' && /^[a-zA-Z0-9_-]{1,160}$/.test(id) ? require('./core/session-store').loadSessionFile(id, { strict: true }) : null,
+    resumeSession: meta => resumeSession(meta),
+    submitPrompt: request => promptOperations.submitPrompt(null, request),
+    getMeeting: id => meetingManager.getMeeting(id),
+    listMeetings: () => meetingManager.getAllMeetings(),
+    // 小队、交付、循环、文件工作流两棒之间轮次是空闲的，也要算忙（同「抢救」的判断），否则会插队掐断小队。
+    isMeetingBusy: id => !!groupChatDispatcher?.isMeetingTurnInFlight?.(id) || !!require('./main/ipc/groupchat-rescue-handlers.js').workflowBusy({
+      loopEngine: global.__loopEngine, deliveryEngine: global.__deliveryEngine,
+      devFileEngine: global.__devFileEngine, squadEngine: global.__squadEngine,
+    }, id),
+    // 与侧栏点开休眠群聊同一做法（renderer.js selectMeeting）：状态改回空闲并通知界面。
+    setMeetingIdle: id => { const updated = meetingManager.updateMeeting(id, { status: 'idle' }); if (updated) sendToRenderer('meeting-updated', { meeting: updated }); },
+    dispatchMeetingTurn: (id, args) => groupTurnControls.dispatchGroupChatTurn(id, args),
+    startDelayMs: 20000,
+  });
+  app.once('will-quit', () => { try { global.__scheduledPrompts?.stop?.(); } catch {} });
+} catch (error) { console.error('[scheduled-prompts] service unavailable:', error.message); }
 // Sidebar classification is presentation metadata, independent of cwd/runtime.
 const sidebarFolderStore = require('./core/sidebar-folders').createSidebarFolderStore({ dataDir: getHubDataDir() });
 const sidebarFolderEntityExists = key => {
@@ -5449,14 +5487,20 @@ require('./main/ipc/boot-splash-handlers').registerBootSplashIpc(ipcMain, { data
       const { createAppUpdateController, registerAppUpdateIpc } = require('./main/app-update-controller');
       // 以前开通过扩展功能的本机记录（core/edition-channel.js，只读本机文件）。
       const editionChannel = require('./core/edition-channel');
+      let appUpdateLocalGate = null;
       const appUpdate = createAppUpdateController({ app, config: distribution.updateConfig, dataDir: getHubDataDir(),
         currentVersion: distribution.editionVersion || app.getVersion(), prepareLaunch: prepareHubLaunchClean,
         // 值得提醒的新版本（改了 x 或 y）由桌宠说一声；只改末位的照旧静默（2026-11-09）。
         sendToRenderer: (channel, payload) => { sendToRenderer(channel, payload); if (channel === 'app-update:state' && payload && payload.phase === 'available' && payload.latest && payload.latest.notify) { try { hubPetController?.announceUpdate?.(payload.latest.version); } catch (_) {} } },
-        restartWait: () => companyHubAdmin()?.restartWaitView?.() || null,
+        // 没有公司关口时：本机「等会话答完再重启」的状态（main/app-update-local-gate.js，Issue #24）
+        restartWait: () => companyHubAdmin()?.restartWaitView?.() || appUpdateLocalGate?.view() || null,
         // 替换脚本先结束而 Hub 没退出（r43）：公司版的等待重启同样放开。
         onApplyCancelled: reason => { try { Promise.resolve(companyHubAdmin()?.quitCancelled?.(reason)).catch(() => {}); } catch (_) {} } });
-      registerAppUpdateIpc(ipcMain, appUpdate, { gate: { apply: opts => { const admin = companyHubAdmin(); return admin && typeof admin.localApply === 'function' ? admin.localApply(opts) : null; } } });
+      // 本机关口（Issue #24）：「立即重启」前看有没有会话在回答（core/session-busy.js）；公司关口在时由它处理，这里不插手。
+      appUpdateLocalGate = require('./main/app-update-local-gate').createLocalRestartGate({ controller: appUpdate,
+        listAnswering: () => answeringHubSessions(),
+        onChange: view => sendToRenderer('app-update:state', view) });
+      registerAppUpdateIpc(ipcMain, appUpdate, { localGate: appUpdateLocalGate, gate: { apply: opts => { const admin = companyHubAdmin(); return admin && typeof admin.localApply === 'function' ? admin.localApply(opts) : null; } } });
       appUpdateControllerRef = appUpdate;
       const unsubOpenxDownloadHook = require('./core/app-update/downloader').onOpenxDownloadSuccess(evt => {
         if (appUpdate.openxRecorder?.isEnabled?.()) {
@@ -6248,8 +6292,9 @@ app.whenReady().then(async () => {
         sourceScriptsDir: hookSourceScriptsDir, logger: console, settingsOptions });
       if (result.errors.length) console.warn(`[codeagent-hooks] ${codeagentConfig.configDir}: ${result.errors.join('；')}`);
       codeagentHookTargets.push({ dir: codeagentConfig.configDir, settingsOptions });
-      // 个人账号默认模型的留痕（2026-10-19）：settings.json 的 model 每变一次记一行来源，只看不改。
-      // 只读文件、只写 Hub 自己的日志，不碰账号配置；AI_HUB_CODEAGENT_SETTINGS_WATCH=0 可关。
+      // 个人账号默认模型的留痕与失效模型防回写护栏（2026-10-19 留痕，2026-12-02 补非法失效模型自动回滚）：
+      // settings.json 的 model 每变一次记一行来源；外部写成不在权威清单内的失效模型且改前模型合法时自动备份并回滚，
+      // 合法切换一律不拦；AI_HUB_CODEAGENT_SETTINGS_WATCH=0 关看护，AI_HUB_CODEAGENT_MODEL_AUTO_ROLLBACK=0 关自动回滚。
       if (process.env.AI_HUB_CODEAGENT_SETTINGS_WATCH !== '0') try { codeagentSettingsWatch = require('./core/codeagent-default-model-guard').watchPersonal({ dataDir: getHubDataDir(), dir: codeagentConfig.configDir }); }
       catch (error) { console.warn('[codeagent-default-model] 看护没启动：' + error.message); }
     }
@@ -6581,6 +6626,21 @@ async function closeWindowsForShutdown(timeoutMs = 5000) {
   shutdownDrainState = 'draining';
 }
 
+// 此刻正在回答的 Agent 会话（core/session-busy.js）：「立即重启」与关窗口退出前的保护共用（Issue #24）。
+function answeringHubSessions() {
+  try {
+    return require('./core/session-busy').answeringSessions({
+      listSessionIds: () => [...(sessionManager.sessions?.keys?.() || [])],
+      getSession: id => sessionManager.getSession(id),
+      isAgentTurnActive: id => sessionManager.isAgentTurnActive?.(id),
+      hasPendingPrompt: id => promptOperations?.isAssistantSubmissionPending?.(id),
+    });
+  } catch (error) { console.warn('[session-busy] 读不出正在回答的会话：', error && error.message); return []; }
+}
+function isIsolatedTestInstance() {
+  return !!process.env.CLAUDE_HUB_E2E_WINDOW_MODE || process.env.CLAUDE_HUB_E2E === '1';
+}
+
 function beginGracefulHubShutdown(reason, { beforeQuit } = {}) {
   if (shutdownDrainPromise) return shutdownDrainPromise;
 
@@ -6639,6 +6699,11 @@ function beginGracefulHubShutdown(reason, { beforeQuit } = {}) {
     });
   return shutdownDrainPromise;
 }
+
+// 系统关机、注销或升级重启：不弹「会话正在回答」确认、不藏托盘，直接走正常收尾，别挡住 Windows 关机（Issue #24 审查）。
+function markSystemShutdown() { try { trayController?.markQuitting(); } catch { /* 只影响关窗时是否再问一次 */ } }
+app.on('session-end', markSystemShutdown);
+if (typeof app.whenReady === 'function') app.whenReady().then(() => { try { powerMonitor.on('shutdown', markSystemShutdown); } catch { /* 个别平台没有该事件 */ } });
 
 app.on('before-quit', (event) => {
   try { resumeCandidates?.beforeQuit(); } catch { /* 只影响下次能否认出断了的会话 */ }

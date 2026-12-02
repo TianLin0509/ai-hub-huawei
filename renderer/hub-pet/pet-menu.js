@@ -58,6 +58,8 @@
     $('quiet-hour').querySelector('.txt').textContent = s.quietHour && s.quietUntilText ? '安静到 ' + s.quietUntilText : '安静一小时';
     $('silent-today').classList.toggle('on', !!s.silentToday);
     $('silent-today').setAttribute('aria-checked', String(!!s.silentToday));
+    $('notice-only').classList.toggle('on', !!s.noticeOnly);
+    $('notice-only').setAttribute('aria-checked', String(!!s.noticeOnly));
     const roles = $('roles'); roles.textContent = '';
     for (const r of s.roles || []) {
       const b = button(r.id === s.role.id ? 'on' : '', '<img alt="">', () => api.act({ type: 'role', role: r.id }), { title: r.name, 'aria-label': '换成' + r.name });
@@ -70,6 +72,7 @@
 
   $('quiet-hour').addEventListener('click', () => api.act({ type: 'quietHour', value: !(state && state.quietHour) }));
   $('silent-today').addEventListener('click', () => api.act({ type: 'silentToday', value: !(state && state.silentToday) }));
+  $('notice-only').addEventListener('click', () => api.act({ type: 'showMode', value: !(state && state.noticeOnly) }));
   $('open-settings').addEventListener('click', () => api.act({ type: 'settings', tab: 'pet' }));
   $('hide-pet').addEventListener('click', () => api.act({ type: 'hide' }));
   document.addEventListener('keydown', e => {

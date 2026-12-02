@@ -7,7 +7,7 @@ const { createHash } = require('node:crypto');
 const RJ = require('../reply-judge');
 const WA = require('./welink-account');
 const pad = n => String(n).padStart(2, '0');
-const DISPLAY_ZONE = 'Asia/Shanghai';
+const { SHANGHAI_ZONE, DISPLAY_ZONE, IN_SHANGHAI, ZONE_WORD } = require('./display-zone');
 const formatters = new Map();
 function dateParts(at, timeZone = DISPLAY_ZONE) {
   if (!Number.isFinite(at)) return null;
@@ -19,11 +19,30 @@ function dateParts(at, timeZone = DISPLAY_ZONE) {
 const dayKey = (at = Date.now()) => { const d = dateParts(at); return d ? `${d.year}-${pad(d.month)}-${pad(d.day)}` : ''; };
 const clock = at => { const d = dateParts(at); return d ? `${pad(d.hour)}:${pad(d.minute)}` : '时间待核对'; };
 const weekdayOfDate = date => ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][new Date(`${date}T00:00:00Z`).getUTCDay()] || '';
-const displayTime = at => { const d = dateParts(at); return d ? `${dayKey(at)} ${clock(at)}:${pad(d.second)}（${weekdayOfDate(dayKey(at))}，上海 UTC+08:00）` : '时间待核对'; };
+// 该瞬间本机时区相对 UTC 的偏移（毫秒），夏令时按当时算。
+function offsetAt(at) { const p = dateParts(at); const whole = at - (((at % 1000) + 1000) % 1000); return p ? Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) - whole : 0; }
+function zoneLabel(at = Date.now()) {
+  if (IN_SHANGHAI) return '上海 UTC+08:00';
+  const off = Math.round(offsetAt(Number.isFinite(at) ? at : Date.now()) / 60000), abs = Math.abs(off);
+  return `本机时区 UTC${off < 0 ? '-' : '+'}${pad(Math.floor(abs / 60))}:${pad(abs % 60)}`;
+}
+const displayTime = at => { const d = dateParts(at); return d ? `${dayKey(at)} ${clock(at)}:${pad(d.second)}（${weekdayOfDate(dayKey(at))}，${zoneLabel(at)}）` : '时间待核对'; };
 const first = (o, keys) => { for (const k of keys) { const v = o && o[k]; if (v !== undefined && v !== null && v !== '') return v; } return undefined; };
 const short = (s, n) => { s = String(s ?? '').replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n) + '…' : s; };
 
-const ZONE_ALIASES = { 'China Standard Time': DISPLAY_ZONE, 'Pacific Standard Time': 'America/Los_Angeles', 'Eastern Standard Time': 'America/New_York', 'GMT Standard Time': 'Europe/London', UTC: 'UTC', GMT: 'UTC', 'Etc/UTC': 'UTC' };
+// Outlook/Exchange 常带 Windows 时区名；出差常见地都列上（对照 CLDR windowsZones），没列的仍判待核对，不猜。
+const ZONE_ALIASES = {
+  'China Standard Time': SHANGHAI_ZONE, 'Taipei Standard Time': 'Asia/Taipei', 'Tokyo Standard Time': 'Asia/Tokyo', 'Korea Standard Time': 'Asia/Seoul',
+  'Singapore Standard Time': 'Asia/Singapore', 'SE Asia Standard Time': 'Asia/Bangkok', 'India Standard Time': 'Asia/Kolkata', 'Arabian Standard Time': 'Asia/Dubai',
+  'Arab Standard Time': 'Asia/Riyadh', 'Pakistan Standard Time': 'Asia/Karachi', 'AUS Eastern Standard Time': 'Australia/Sydney', 'New Zealand Standard Time': 'Pacific/Auckland',
+  'GMT Standard Time': 'Europe/London', 'Greenwich Standard Time': 'Atlantic/Reykjavik', 'W. Europe Standard Time': 'Europe/Berlin', 'Romance Standard Time': 'Europe/Paris',
+  'Central Europe Standard Time': 'Europe/Budapest', 'Central European Standard Time': 'Europe/Warsaw', 'W. Central Africa Standard Time': 'Africa/Lagos',
+  'E. Europe Standard Time': 'Europe/Chisinau', 'GTB Standard Time': 'Europe/Bucharest', 'FLE Standard Time': 'Europe/Kiev', 'Egypt Standard Time': 'Africa/Cairo',
+  'South Africa Standard Time': 'Africa/Johannesburg', 'Turkey Standard Time': 'Europe/Istanbul', 'Russian Standard Time': 'Europe/Moscow',
+  'Pacific Standard Time': 'America/Los_Angeles', 'Mountain Standard Time': 'America/Denver', 'Central Standard Time': 'America/Chicago', 'Eastern Standard Time': 'America/New_York',
+  'E. South America Standard Time': 'America/Sao_Paulo', 'Central Standard Time (Mexico)': 'America/Mexico_City',
+  UTC: 'UTC', GMT: 'UTC', 'Etc/UTC': 'UTC', 'Coordinated Universal Time': 'UTC',
+};
 function offsetMinutes(zone) {
   if (/^(?:Z|UTC|GMT)$/i.test(zone)) return 0;
   const m = String(zone).match(/^(?:UTC|GMT)?([+-])(\d{2}):?(\d{2})$/i);
@@ -73,6 +92,17 @@ function timeValue(raw, inheritedZone = '') {
   } catch { return result(null, 'unknown', 'unknown-time-zone'); }
 }
 const toMs = (v, zone) => timeValue(v, zone).at;
+// 本机时区某天某个墙上时刻对应的绝对时间（替代写死的 `${day}T00:00:00+08:00`）；夏令时缺失/重复的那一刻按当时偏移就近取。
+function zonedAt(day, time = '00:00:00') {
+  const v = timeValue({ dateTime: `${day}T${time}`, timeZone: DISPLAY_ZONE });
+  if (v.status === 'known') return v.at;
+  // 只有夏令时缺失/重复的那一刻才就近取；非法日期（如 2026-02-30）一律 NaN，不让 Date.parse 滚到下个月。
+  if (v.reason !== 'ambiguous-time' && v.reason !== 'nonexistent-time') return NaN;
+  const wall = Date.parse(`${day}T${time}Z`);
+  if (!Number.isFinite(wall)) return NaN;
+  const est = wall - offsetAt(wall);
+  return wall - offsetAt(est);
+}
 function dateValue(raw) {
   const text = String(raw && typeof raw === 'object' ? first(raw, ['date', 'Date', 'dateTime', 'DateTime']) || '' : raw || '');
   const match = /^(\d{4}-\d\d-\d\d)(?:$|[ T])/.exec(text), date = match?.[1];
@@ -86,9 +116,9 @@ const shiftDate = (date, days) => new Date(Date.parse(date + 'T00:00:00Z') + day
 function timedRange(start, end, endStatus = 'missing') {
   if (!Number.isFinite(start)) return '日期/时间待核对';
   const left = `${dayKey(start)}（${weekdayOfDate(dayKey(start))}）${clock(start)}`;
-  if (endStatus === 'invalid' || endStatus === 'unknown') return `${left} – 结束时间待核对（上海 UTC+08:00）`;
+  if (endStatus === 'invalid' || endStatus === 'unknown') return `${left} – 结束时间待核对（${zoneLabel(start)}）`;
   const right = Number.isFinite(end) ? (dayKey(end) === dayKey(start) ? clock(end) : `${dayKey(end)}（${weekdayOfDate(dayKey(end))}）${clock(end)}`) : '';
-  return `${left}${right ? ' – ' + right : ''}（上海 UTC+08:00）`;
+  return `${left}${right ? ' – ' + right : ''}（${zoneLabel(start)}）`;
 }
 function eventTimes(e, startKeys, endKeys) {
   const zone = first(e, ['timeZone', 'TimeZone', 'timezone', 'time_zone']), startRaw = first(e, startKeys), endRaw = first(e, endKeys);
@@ -126,7 +156,7 @@ function eventTimes(e, startKeys, endKeys) {
     } else if (known) {
       const isShanghaiDay = clock(start.at) === '00:00' && (!Number.isFinite(end.at) || clock(end.at) === '00:00');
       const last = Number.isFinite(end.at) && end.at > start.at ? dayKey(end.at - 1) : dayKey(start.at);
-      displayRange = isShanghaiDay ? `${dayKey(start.at)}${last !== dayKey(start.at) ? ' 至 ' + last : ''} 全天（${weekdayOfDate(dayKey(start.at))}${last !== dayKey(start.at) ? '至' + weekdayOfDate(last) : ''}，上海 UTC+08:00）` : `${sourceDates}；上海显示范围：${timedRange(start.at, end.at, end.status)}`;
+      displayRange = isShanghaiDay ? `${dayKey(start.at)}${last !== dayKey(start.at) ? ' 至 ' + last : ''} 全天（${weekdayOfDate(dayKey(start.at))}${last !== dayKey(start.at) ? '至' + weekdayOfDate(last) : ''}，${zoneLabel(start.at)}）` : `${sourceDates}；${ZONE_WORD}显示范围：${timedRange(start.at, end.at, end.status)}`;
     }
   }
   if (endDerived) displayRange += '；结束边界按全天日期推导';
@@ -448,7 +478,7 @@ function sourceIndex(snapshot) {
 
 // 今天的会议记录。两源没有已核实的共享事件身份，不能凭标题/时段删除另一条。
 function todaysMeetings(snapshot, day) {
-  const dayStart = Date.parse(day + 'T00:00:00+08:00'), range = { start: dayStart, end: dayStart + 86400000 };
+  const range = { start: zonedAt(day), end: zonedAt(shiftDate(day, 1)) };
   const inDay = x => Number.isFinite(x.start) ? eventInRange(x, range) : x.allDay && x.timeStatus === 'date-only' && (x.startDate === day || x.endDate && x.dateEndExclusive !== null && x.startDate <= day && (x.dateEndExclusive ? day < x.endDate : day <= x.endDate));
   return [...(snapshot.meetings || []), ...(snapshot.calendar || [])].filter(m => !isCancelledMeeting(m) && inDay(m)).sort((a, b) => (a.start || 0) - (b.start || 0));
 }
@@ -491,4 +521,41 @@ function eventInRange(m, range) {
   return true;
 }
 
-module.exports = { convRows, repliedAfter, selfIdList, isSelfAccount, markSelf, snapshotSelfIds, idCmp, sameMsgKey, DISPLAY_ZONE, dayKey, clock, displayTime, dateParts, timeValue, toMs, explicitBoolean, listIn, textOf, short, namesOf, messageRecords, conversationRecords, messageId, meetings, isCancelledMeeting, calendarEvents, isCancelledCalendarEvent, conversations, messages, mails, awaiting, reviewAnchor, relatedGroups, sourceIndex, todaysMeetings, unresolvedMeetings, eventTimeUnknown, eventInRange, mergeMeetings };
+// 汇总时忽略的群和联系人（Issue #2，2026-12-01）：设置里从最近会话勾选（按会话编号），或按名称关键字（不分大小写）。
+// 默认都为空，返回 null，取数与汇总的行为和以前完全一样。被忽略的会话不取消息，简报、定时汇总、提醒、提问取材都看不到。
+function ignoreMatcher(settings) {
+  const ids = new Set((Array.isArray(settings?.ignoreConversations) ? settings.ignoreConversations : []).map(c => String(c?.id ?? '')).filter(Boolean));
+  const words = (Array.isArray(settings?.ignoreKeywords) ? settings.ignoreKeywords : []).map(w => String(w).trim().toLowerCase()).filter(Boolean);
+  if (!ids.size && !words.length) return null;
+  return conv => !!conv && (ids.has(String(conv.id ?? '')) || (words.length > 0 && words.some(w => String(conv.name || '').toLowerCase().includes(w))));
+}
+// 读快照时再按当前设置去掉一次：刚改的设置不等下一轮取数就生效，旧快照、限流时沿用的上轮数据也一样。会话目录保留，设置页还要从里面勾选。
+function withoutIgnored(snapshot, settings) {
+  const ignored = ignoreMatcher(settings);
+  if (!ignored || !snapshot || typeof snapshot !== 'object') return snapshot;
+  const dir = new Map((snapshot.conversations || []).map(c => [String(c.id), c]));
+  const convOf = (id, rows) => dir.get(String(id)) || { id, name: rows?.[0]?.convName || '' };
+  const messages = {};
+  let dropped = 0;
+  for (const [id, rows] of Object.entries(snapshot.messages || {})) {
+    if (ignored(convOf(id, rows))) { dropped += 1; continue; }
+    messages[id] = rows;
+  }
+  const scope = snapshot.scope && typeof snapshot.scope === 'object' ? { ...snapshot.scope } : snapshot.scope;
+  if (scope && Array.isArray(scope.conversations)) scope.conversations = scope.conversations.filter(c => !ignored(convOf(c.id, snapshot.messages?.[c.id])));
+  if (scope) scope.ignored = Math.max(scope.ignored || 0, dropped, (snapshot.conversations || []).filter(c => c.id !== settings?.phone?.groupId && ignored(c)).length);
+  return { ...snapshot, messages, scope };
+}
+// 消息出处编号 msg:<会话编号>:<消息键> → 会话编号（消息键里没有冒号；会话编号里有也不会切错）。
+const convOfSource = source => { const s = String(source || ''); if (!s.startsWith('msg:')) return null; const end = s.lastIndexOf(':'); return end > 4 ? s.slice(4, end) : null; };
+// 已生成的简报（brief-<日期>.json）在读出时也去掉被忽略会话的消息条目（会议、日程、邮件、答应的事照留），磁盘不改。
+// conversations 用来按名称关键字认会话；条目自带 convName 时也认。
+function briefWithoutIgnored(brief, settings, conversations = []) {
+  const ignored = ignoreMatcher(settings);
+  if (!ignored || !brief || !Array.isArray(brief.sections)) return brief;
+  const dir = new Map((conversations || []).map(c => [String(c.id), c]));
+  const hidden = item => { const id = convOfSource(item?.source); return id != null && ignored(dir.get(id) || { id, name: item.convName || '' }); };
+  return { ...brief, sections: brief.sections.map(sec => Array.isArray(sec.items) ? { ...sec, items: sec.items.filter(item => !hidden(item)) } : sec) };
+}
+
+module.exports = { convRows, repliedAfter, selfIdList, isSelfAccount, markSelf, snapshotSelfIds, idCmp, sameMsgKey, DISPLAY_ZONE, IN_SHANGHAI, ZONE_WORD, zoneLabel, zonedAt, shiftDate, dayKey, clock, displayTime, dateParts, timeValue, toMs, explicitBoolean, listIn, textOf, short, namesOf, messageRecords, conversationRecords, messageId, meetings, isCancelledMeeting, calendarEvents, isCancelledCalendarEvent, conversations, messages, mails, awaiting, reviewAnchor, relatedGroups, sourceIndex, todaysMeetings, unresolvedMeetings, eventTimeUnknown, eventInRange, mergeMeetings, ignoreMatcher, withoutIgnored, briefWithoutIgnored, convOfSource };

@@ -63,13 +63,13 @@ const fail = reason => Object.assign(new Error(reason), { reason });
 const blockedFail = reason => Object.assign(new Error(reason), { reason, blocked: true });
 
 // 带「连接超时」：拿到响应头之前最多等 CONNECT_TIMEOUT_MS。
-async function openResponse(fetchImpl, url, signal, timeoutMs, redirect = 'follow') {
+async function openResponse(fetchImpl, url, signal, timeoutMs, redirect = 'follow', headers = null) {
   const ac = new AbortController();
   const onAbort = () => ac.abort();
   if (signal) { if (signal.aborted) ac.abort(); else signal.addEventListener('abort', onAbort, { once: true }); }
   const timer = setTimeout(() => ac.abort(Object.assign(new Error('timeout'), { name: 'TimeoutError' })), timeoutMs);
   try {
-    return { response: await fetchImpl(url, { signal: ac.signal, cache: 'no-store', redirect }), controller: ac };
+    return { response: await fetchImpl(url, { signal: ac.signal, cache: 'no-store', redirect, ...(headers ? { headers } : {}) }), controller: ac };
   } catch (error) {
     if (signal && signal.aborted) throw fail('已取消');
     throw fail(error && (error.name === 'AbortError' || error.name === 'TimeoutError') ? `${Math.round(timeoutMs / 1000)} 秒内没有连上服务器` : reasonOf(error));
@@ -160,8 +160,8 @@ async function promote(part, dest, expect, { tries = 6, waitMs = 300 } = {}) {
 }
 
 // 打开一个地址并检查状态码（分片下载时每片都走这里）。
-async function openChecked(fetchImpl, url, signal, connectTimeoutMs, redirect) {
-  const opened = await openResponse(fetchImpl, url, signal, connectTimeoutMs, redirect);
+async function openChecked(fetchImpl, url, signal, connectTimeoutMs, redirect, headers = null) {
+  const opened = await openResponse(fetchImpl, url, signal, connectTimeoutMs, redirect, headers);
   const { response } = opened;
   if (redirect !== 'follow' && response.status >= 300 && response.status < 400) {
     try { await response.body?.cancel(); } catch (_) {}
@@ -169,7 +169,7 @@ async function openChecked(fetchImpl, url, signal, connectTimeoutMs, redirect) {
   }
   if (!response.ok) {
     try { await response.body?.cancel(); } catch (_) {}
-    throw fail(response.status === 404 ? '源上没有这个文件（HTTP 404）' : `服务器返回 HTTP ${response.status}`);
+    throw Object.assign(fail(response.status === 404 ? '源上没有这个文件（HTTP 404）' : `服务器返回 HTTP ${response.status}`), { status: response.status });
   }
   return opened;
 }
@@ -177,7 +177,23 @@ async function openChecked(fetchImpl, url, signal, connectTimeoutMs, redirect) {
 // 从一个源下一个文件到 dest（先写 .part，核对通过才改名）。
 // url 可以是地址数组（r24：公司内源单个附件有大小上限，大文件拆成 <文件名>.000/.001… 上传）：按顺序接成一个文件，
 // 整体仍按清单核对大小和 sha256，分片本身不需要单独的校验值。
-async function downloadOne({ source, url, expect, dest, fetchImpl, signal, onProgress, idleTimeoutMs, connectTimeoutMs, redirect = 'follow' }) {
+// 断点续传（2026-12-01，内源 Issue #20）：下到一半连接被断（公司网关上常见 net::ERR_HTTP2_PROTOCOL_ERROR）、或 20 秒没数据时，
+// 不再整包作废，而是在同一个地址上带 Range 从断开处接着下（内源附件支持 Range）。
+// 次数按「连续没进展」算（返工 r1）：每收到新数据就清零，连续 MAX_RESUMES 次断开或重连失败才放弃，等待随连续次数加长；
+// 另设整个文件的总上限 MAX_TOTAL_RESUMES，防止一直断一直续。600 MB 的包每几十 MB 断一次也能下完。
+// 服务器不认 Range（回 200 整个文件）就从头读、丢掉已收到的那部分，结果一样；内容最终仍按清单的大小和 sha256 核对。
+// 续传只换连接、不换地址，内源下载不会因此落到别的源。
+const MAX_RESUMES = 4;
+const MAX_TOTAL_RESUMES = 20;
+const RESUME_DELAY_MS = 1000;
+const waitFor = (ms, signal) => new Promise(resolve => {
+  if (!ms || (signal && signal.aborted)) return resolve();
+  const timer = setTimeout(done, ms);
+  function done() { clearTimeout(timer); if (signal) signal.removeEventListener('abort', done); resolve(); }
+  if (signal) signal.addEventListener('abort', done, { once: true });
+});
+async function downloadOne({ source, url, expect, dest, fetchImpl, signal, onProgress, idleTimeoutMs, connectTimeoutMs, redirect = 'follow',
+  maxResumes = MAX_RESUMES, maxTotalResumes = MAX_TOTAL_RESUMES, resumeDelayMs = RESUME_DELAY_MS }) {
   const part = dest + '.part';
   const urls = Array.isArray(url) ? url : [url];
   fs.mkdirSync(path.dirname(dest), { recursive: true });
@@ -187,6 +203,14 @@ async function downloadOne({ source, url, expect, dest, fetchImpl, signal, onPro
   const hash = createHash('sha256');
   const out = fs.openSync(part, 'w');
   let received = 0, head = null, idleTimer = null, idleHit = false, reader = null, renamed = false, closed = false;
+  // pieceGot：当前这一片（或单个文件）已收到的字节，续传时作 Range 起点；skip：服务器不认 Range 时要丢掉的开头字节。
+  // resumes：本文件累计续传次数；streak：自上次收到新数据以来连续续传（含重连失败）的次数。
+  let pieceGot = 0, skip = 0, resumes = 0, streak = 0;
+  // 返工 r2：每一片应有多长（单个文件就是清单大小；分片取该片首次响应的 Content-Length，量不到为 0 = 不知道）。
+  // 某片提前结束（静默截断）就当场续传，不再白下后面几百 MB 才在结尾报不完整。
+  const lengthOf = r => { const n = Number(r && r.headers && r.headers.get ? r.headers.get('content-length') : NaN); return Number.isSafeInteger(n) && n > 0 ? n : 0; };
+  let pieceExpected = urls.length === 1 ? expect.bytes : lengthOf(response);
+  const pieceWant = () => (urls.length === 1 ? expect.bytes : pieceExpected);
   // openResponse 只把取消信号接到「拿到响应头」为止；下载正文期间也要能取消（2026-10-22 修：
   // 会议室运行时 77MB，用户点取消后原来还会把整个文件收完）。
   const onAbort = () => controller.abort();
@@ -204,27 +228,103 @@ async function downloadOne({ source, url, expect, dest, fetchImpl, signal, onPro
     if (!response.body || typeof response.body.getReader !== 'function') throw fail('服务器没有返回文件内容');
     reader = response.body.getReader();
     armIdle();
+    // 在当前这一片的地址上重新连接，从 pieceGot 处接着下。why：这次断开的原因（续传也失败时一起报）。
+    // 次数用完（连续没进展或总数到顶）时抛出；重连本身失败也算一次续传，接着等、接着重连。
+    const gaveUp = (why, lastReconnect = '') => fail(`${why}${lastReconnect ? `；最后一次重连没成：${lastReconnect}` : ''}（已自动续传 ${resumes} 次仍断开）`);
+    const resume = async (why, next) => {
+      clearTimeout(idleTimer); idleHit = false;
+      try { await reader.cancel(); } catch (_) {}
+      try { controller.abort(); } catch (_) {}
+      let lastReconnect = '';
+      for (;;) {
+        if (streak >= maxResumes || resumes >= maxTotalResumes) throw gaveUp(why, lastReconnect);
+        streak++; resumes++;
+        await waitFor(resumeDelayMs * streak, signal);
+        if (signal && signal.aborted) throw fail('已取消');
+        try {
+          ({ response, controller } = await openChecked(fetchImpl, urls[next - 1], signal, connectTimeoutMs, redirect,
+            pieceGot > 0 ? { Range: `bytes=${pieceGot}-` } : null));
+          break;
+        } catch (error) {
+          if (signal && signal.aborted) throw fail('已取消');
+          // 返工 r2：这一片其实已经收满（断在流尾的最后一帧），从末尾续传服务器回 416：按这片下完处理，接着走下一片 / 最后核对。
+          const want = pieceWant();
+          if (error.status === 416 && pieceGot > 0 && (!want || pieceGot >= want)) {
+            skip = 0;
+            reader = { read: async () => ({ done: true }), cancel: async () => {} };
+            return;
+          }
+          lastReconnect = reasonOf(error);
+        }
+      }
+      if (signal && signal.aborted) controller.abort();
+      skip = 0;
+      // 续传拿到的是网关确认页而不是文件：照拦截处理，不当成「不认 Range」白读。
+      if (looksLikeWebPage(response.headers && response.headers.get ? response.headers.get('content-type') : '', null)) {
+        try { await response.body?.cancel(); } catch (_) {}
+        throw blockedFail('续传时收到的是网页而不是文件，可能被公司代理拦截');
+      }
+      if (pieceGot === 0) pieceExpected = urls.length === 1 ? expect.bytes : lengthOf(response);
+      if (pieceGot > 0) {
+        if (response.status === 206) {
+          const range = response.headers && response.headers.get ? String(response.headers.get('content-range') || '') : '';
+          const m = /bytes\s+(\d+)-/i.exec(range);
+          if (m && Number(m[1]) !== pieceGot) throw fail(`${why}；续传时服务器给的起点不对（${range}）`);
+        } else skip = pieceGot;   // 不认 Range：从头读，丢掉已收到的部分
+      }
+      if (!response.body || typeof response.body.getReader !== 'function') throw fail('服务器没有返回文件内容');
+      reader = response.body.getReader();
+      armIdle();
+    };
     for (let next = 1; ;) {
       let chunk;
       try { chunk = await reader.read(); }
       catch (error) {
         if (signal && signal.aborted) throw fail('已取消');
-        if (idleHit) throw fail(`连续 ${Math.round(idleTimeoutMs / 1000)} 秒没有收到数据`);
-        throw fail(`下载中断：${reasonOf(error)}`);
+        const why = idleHit ? `下载中断：连续 ${Math.round(idleTimeoutMs / 1000)} 秒没有收到数据` : `下载中断：${reasonOf(error)}`;
+        await resume(why, next);
+        continue;
       }
       if (chunk.done) {
+        if (skip > 0) {
+          // 不认 Range 的服务器这次给的比上次还短：再续一次（次数用完就如实报断开）。
+          await resume('下载中断：服务器提前结束了连接', next);
+          continue;
+        }
+        // 这一片（或单个文件）提前结束、没收满（连接被静默关掉）：当场续传；不知道这片多长时交给最后的大小核对。
+        const want = pieceWant();
+        if (want && pieceGot < want) {
+          await resume('下载中断：服务器提前结束了连接', next);
+          continue;
+        }
         if (next >= urls.length) break;
-        // 下一片：换连接继续写同一个文件、同一个 sha256。
+        // 下一片：换连接继续写同一个文件、同一个 sha256；这一步连不上也按续传重试。
         clearTimeout(idleTimer);
-        ({ response, controller } = await openChecked(fetchImpl, urls[next++], signal, connectTimeoutMs, redirect));
+        pieceGot = 0;
+        next++;
+        try { ({ response, controller } = await openChecked(fetchImpl, urls[next - 1], signal, connectTimeoutMs, redirect)); }
+        catch (error) {
+          if (signal && signal.aborted) throw fail('已取消');
+          pieceExpected = 0;
+          await resume(`下载中断：下一片没连上：${reasonOf(error)}`, next);
+          continue;
+        }
+        pieceExpected = lengthOf(response);
         if (signal && signal.aborted) controller.abort();
         if (!response.body || typeof response.body.getReader !== 'function') throw fail('服务器没有返回文件内容');
         reader = response.body.getReader();
         armIdle();
         continue;
       }
-      const buf = Buffer.from(chunk.value);
+      let buf = Buffer.from(chunk.value);
+      if (skip > 0) {
+        if (buf.length <= skip) { skip -= buf.length; armIdle(); continue; }
+        buf = buf.subarray(skip); skip = 0;
+      }
+      if (!buf.length) { armIdle(); continue; }
       if (!head) head = buf.subarray(0, 256);
+      streak = 0;   // 有新数据进来：连续失败次数清零（总次数照算）
+      pieceGot += buf.length;
       received += buf.length;
       if (received > expect.bytes) throw fail(`收到的内容比应有的 ${fmtBytes(expect.bytes)} 还大，已停止`);
       hash.update(buf);
@@ -249,7 +349,7 @@ async function downloadOne({ source, url, expect, dest, fetchImpl, signal, onPro
     fs.closeSync(out); closed = true;
     await promote(part, dest, expect);
     renamed = true;
-    return { bytes: received, ms: Date.now() - startedAt };
+    return { bytes: received, ms: Date.now() - startedAt, resumes };
   } finally {
     clearTimeout(idleTimer);
     if (signal) signal.removeEventListener('abort', onAbort);
@@ -267,7 +367,7 @@ async function downloadWithFallback(args) {
   return downloadAll(args);
 }
 async function downloadAll({ sources, version, expect, dest, fetchImpl, signal, onProgress, onAttempt,
-  idleTimeoutMs = IDLE_TIMEOUT_MS, connectTimeoutMs = CONNECT_TIMEOUT_MS, openx = {} }) {
+  idleTimeoutMs = IDLE_TIMEOUT_MS, connectTimeoutMs = CONNECT_TIMEOUT_MS, openx = {}, resumeDelayMs = RESUME_DELAY_MS }) {
   const attempts = [];
   if (alreadyComplete(dest, expect)) return { ok: true, reused: true, source: { id: 'local', name: '本机已下好的文件' }, attempts };
   // 内源不生效（纯 Node 单测、测试注入本机源、openx:false）时按调用方给的源逐个下。
@@ -282,8 +382,8 @@ async function downloadAll({ sources, version, expect, dest, fetchImpl, signal, 
     try {
       // 内源附件不跟随重定向：入口地址已核过白名单，跳转目标不再放行。
       const r = await downloadOne({ source, url: hit.urls || hit.url, expect, dest, fetchImpl, signal, onProgress, idleTimeoutMs,
-        connectTimeoutMs: Math.min(connectTimeoutMs, openxSource.REACH_TIMEOUT_MS), redirect: 'error' });
-      Object.assign(attempt, { status: 'ok', bytes: r.bytes, ms: r.ms });
+        connectTimeoutMs: Math.min(connectTimeoutMs, openxSource.REACH_TIMEOUT_MS), redirect: 'error', resumeDelayMs });
+      Object.assign(attempt, { status: 'ok', bytes: r.bytes, ms: r.ms, ...(r.resumes ? { resumes: r.resumes } : {}) });
       onAttempt && onAttempt(attempts.map(a => ({ ...a })));
       const openxInfo = {
         status: 'ok',

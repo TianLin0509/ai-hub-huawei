@@ -2116,6 +2116,8 @@ function createGroupChatDispatcher(deps) {
 
   return {
     dispatchGroupChatTurn,
+    // 定时发送（core/scheduled-prompts.js）用：这个群聊有没有正在派发、还没答完的用户轮。
+    isMeetingTurnInFlight: meetingId => (meetingInFlightTurns.get(String(meetingId || '')) || 0) > 0,
     handoffMeetingTurn,
     interruptMeetingTurn,
     groupMembersForMeeting,

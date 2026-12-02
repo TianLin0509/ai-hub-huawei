@@ -7131,6 +7131,9 @@ if (typeof document !== 'undefined') (function () {
     const beforeCaret = text.slice(0, caret);
     const at = beforeCaret.lastIndexOf('@');
     if (at < 0) return null;
+    // 词中间的 @（邮箱、pkg@1、foo@a）不是点名：@ 前紧挨英文字母、数字或 . _ + - 时不弹列表，
+    // 否则按空格会把原文改写成成员名。行首、空白、中文和中文标点后的 @ 照常弹出（「请@m1」）。
+    if (at > 0 && /[A-Za-z0-9._+\-]/.test(beforeCaret[at - 1])) return null;
     const query = beforeCaret.slice(at + 1);
     if (/\s/.test(query)) return null;
     return { text, caret, start: at, query: query.toLowerCase() };
@@ -7182,9 +7185,21 @@ if (typeof document !== 'undefined') (function () {
         <span class="mr-gc-mention-value">${escapeHtml(item.value)}</span>
         <span class="mr-gc-mention-hint">${escapeHtml(item.hint)}</span>
       </button>
-    `).join('');
+    `).join('') + '<div class="mr-gc-mention-keys" aria-hidden="true">↑↓ 选择 · 回车 / 空格 / Tab 确认 · Esc 关闭</div>';
     menu.style.display = 'block';
+    menu.querySelector('.mr-gc-mention-item.active')?.scrollIntoView?.({ block: 'nearest' });
     menu.querySelectorAll('.mr-gc-mention-item').forEach(btn => {
+      // 鼠标指到哪一项，键盘高亮就跟到哪一项：两种操作看到的是同一个「当前项」（Issue #16）。
+      btn.addEventListener('mousemove', () => {
+        const index = Number(btn.getAttribute('data-mention-index'));
+        if (index === _gcMentionActiveIndex) return;
+        _gcMentionActiveIndex = index;
+        menu.querySelectorAll('.mr-gc-mention-item').forEach(other => {
+          const on = other === btn;
+          other.classList.toggle('active', on);
+          other.setAttribute('aria-selected', on ? 'true' : 'false');
+        });
+      });
       btn.addEventListener('mousedown', (e) => {
         e.preventDefault();
         const index = Number(btn.getAttribute('data-mention-index'));
@@ -7233,6 +7248,8 @@ if (typeof document !== 'undefined') (function () {
       return haystack.includes(match.query);
     });
     if (items.length === 0) return false;
+    // 带 Ctrl / Alt / Win 的组合键留给别的快捷键；Shift+回车仍是换行。
+    if (e.ctrlKey || e.altKey || e.metaKey) return false;
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       _gcMentionActiveIndex = (_gcMentionActiveIndex + 1) % items.length;
@@ -7245,9 +7262,10 @@ if (typeof document !== 'undefined') (function () {
       _updateGcMentionMenu(inputBox, meeting);
       return true;
     }
-    if (e.key === 'Enter' || e.key === 'Tab') {
+    // 空格也能确认（Issue #16）：成员名里没有空格，弹出列表时按空格就是选中高亮项。
+    if (!e.shiftKey && (e.key === 'Enter' || e.key === 'Tab' || e.key === ' ')) {
       e.preventDefault();
-      _insertGcMention(inputBox, items[_gcMentionActiveIndex], meeting);
+      _insertGcMention(inputBox, items[Math.min(_gcMentionActiveIndex, items.length - 1)], meeting);
       return true;
     }
     if (e.key === 'Escape') {
@@ -7640,7 +7658,7 @@ if (typeof document !== 'undefined') (function () {
       _updateGcMentionMenu(inputBox, meetingData[mid] || meeting);
     });
     inputBox.addEventListener('keyup', (e) => {
-      if (['ArrowDown', 'ArrowUp', 'Enter', 'Tab', 'Escape'].includes(e.key)) return;
+      if (['ArrowDown', 'ArrowUp', 'Enter', 'Tab', 'Escape', ' '].includes(e.key)) return;
       const mid = activeMeetingId;
       _updateGcMentionMenu(inputBox, meetingData[mid] || meeting);
     });

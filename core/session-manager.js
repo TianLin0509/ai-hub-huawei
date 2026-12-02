@@ -720,6 +720,32 @@ function buildCodeAgentPtyLaunch(id, kind, opts, cwd, env, config, auth = null, 
   let requestedModel = pin.fixedModel || null;
   // 模型用 --settings 文件指定（见 codeagentLaunchModel）；写法拿不准就不传，照旧由 /model 菜单选。
   let settingsModel = requestedModel && pin.settingsSupported && !opts.codeagentModelProvider ? codeagentLaunchModel(requestedModel, { pool, dataDir: hubDataDir }) : '';
+  // 自动会话自管工作区清理（2026-12-02）：真机验证 CodeAgent 带 --setting-sources user 和 --settings 启动时，
+  // 工作区 .cac/settings(.local).json 残留的旧模型仍可能盖过启动参数并回写进全局 ~/.cac/settings.json。
+  // 启动前先清理 Hub 自管工作区里已不在权限清单内（或与本次 --settings 目标冲突）的局部模型配置，不碰用户项目目录。
+  let workspaceSanitizeFailed = false;
+  if (bridge && cwd) {
+    try {
+      const accounts = require('./codeagent-pool');
+      const known = pool?.account ? { models: pool.account.models || [], authoritative: !!pool.account.modelsAuthoritative }
+        : accounts.accountModels(config.configDir, undefined, accounts.personalModelsFile(hubDataDir));
+      const sanitized = require('./codeagent-workspace-settings').sanitizeWorkspaceCac(cwd, {
+        dataDir: hubDataDir,
+        configDir: config.configDir,
+        allowed: known.models || [],
+        authoritative: !!known.authoritative,
+        targetModel: settingsModel || requestedModel || '',
+        removeConflict: !!(settingsModel && !opts.codeagentModelProvider),
+        sessionId: id,
+      });
+      if (sanitized.errors && sanitized.errors.length) {
+        workspaceSanitizeFailed = true;
+        console.warn(`[codeagent] ${String(id || '').slice(0, 8)} 清理自动工作区模型配置失败：${sanitized.errors.map(e => `${e.file}: ${e.error}`).join('；')}`);
+      }
+    } catch (error) {
+      console.warn('[codeagent] 检查自动工作区模型配置出错：' + error.message);
+    }
+  }
   let settingsFile = '';
   if (settingsModel) {
     try { settingsFile = writeCodeAgentLaunchSettings(hubDataDir, id, settingsModel); args.push('--settings', settingsFile); }
@@ -846,12 +872,13 @@ function buildCodeAgentPtyLaunch(id, kind, opts, cwd, env, config, auth = null, 
     const base = !!requestedModel && !opts.codeagentModelProvider && same(current);
     cliStartsWithIt = base && (pinnedFromDefault || (listUnknown && effectiveIsIt()));
   } catch { cliStartsWithIt = false; }
-  return { cmd, sessionId, ...pin, requiresMenu: !!requestedModel && !(settingsFile && launchArgs.includes('--settings')) && !cliStartsWithIt,
-    ...(cliStartsWithIt && !(settingsFile && launchArgs.includes('--settings')) ? { menuSkippedSameAsCli: true } : {}),
+  const hasActiveSettings = !!(settingsFile && launchArgs.includes('--settings')) && !workspaceSanitizeFailed;
+  return { cmd, sessionId, ...pin, requiresMenu: !!requestedModel && !hasActiveSettings && !cliStartsWithIt,
+    ...(cliStartsWithIt && !hasActiveSettings ? { menuSkippedSameAsCli: true } : {}),
     ...(resumeHistoryMissing ? { resumeHistoryMissing: true } : {}), ...(resumeWithoutIdentity ? { resumeWithoutIdentity: true } : {}), ...(marketMcpNotice ? { marketMcpNotice } : {}), model: requestedModel,
     // 按 bypass 档启动：第一次用这个档的配置目录会弹「Bypass Permissions mode」确认框，启动后自动选 Yes（见 _createSession）。
     bypassLaunch: permissionMode === 'bypassPermissions' && launchArgs.includes('--permission-mode'),
-    settingsModel: settingsFile && launchArgs.includes('--settings') ? settingsModel : '', ...(memberMcpLearn ? { memberMcpLearn } : {}),
+    settingsModel: hasActiveSettings ? settingsModel : '', ...(memberMcpLearn ? { memberMcpLearn } : {}),
     // 老版本 CodeAgent 不认 --permission-mode 时参数被去掉，会话按 CodeAgent 自己的配置跑：用户选了非默认档要告诉他。
     ...(permissionMode !== 'bypassPermissions' && droppedFlags.includes('--permission-mode') ? { permissionModeDropped: permissionMode } : {}),
     ...(guard ? { workspaceGuard: (settingsFile || guardSettings) && launchArgs.includes('--settings') ? 'on' : 'dropped' } : {}) };

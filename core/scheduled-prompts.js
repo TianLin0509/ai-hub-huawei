@@ -1,0 +1,343 @@
+'use strict';
+// 定时发送（Issue #18 #27 最小版，2026-12-01）：到点给指定会话或群聊发一条预设指令。
+// 频率只有四种：一次（某日某时）、每天某时、每周几某时、每隔 N 小时；不做 cron 表达式。时间一律按本机系统时区。
+// 会话正忙就挂起等空闲、没打开就按 hub 命令同样的方式恢复；群聊走用户发言同一个入口（groupTurnControls.dispatchGroupChatTurn）。
+// Hub 关着（或电脑睡眠）错过的不补发堆积的多次：只记「错过 N 次」，按下一次时间继续。
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { writeFileAtomic } = require('./atomic-write');
+
+const HOUR = 3600000;
+const DAY = 24 * HOUR;
+const KINDS = Object.freeze({ once: '一次', daily: '每天', weekly: '每周', interval: '每隔 N 小时' });
+const WEEK_LABELS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+const MISS_GRACE_MS = 10 * 60000; // 到点后超过 10 分钟才被看到（Hub 关着、睡眠）：算错过，不补发
+const PENDING_TTL_MS = DAY; // 一直忙或一直送不进：最多等 24 小时
+const SENDING_TTL_MS = 6 * HOUR; // 群聊一轮挂死：最多等 6 小时就不再占着这条任务
+const MAX_TRIES = 3;
+const TEXT_MAX = 8000;
+const MAX_TASKS = 200;
+const TICK_MS = 10000;
+
+const pad = n => String(n).padStart(2, '0');
+function parseHM(value) {
+  const m = String(value || '').trim().match(/^(\d{1,2}):(\d{2})$/);
+  if (!m || +m[1] > 23 || +m[2] > 59) throw Error('时间请写成「09:30」这样的 24 小时制');
+  return { h: +m[1], m: +m[2] };
+}
+function parseLocalDateTime(date, time) {
+  const d = String(date || '').trim().match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (!d) throw Error('日期请写成「2026-12-01」');
+  const { h, m } = parseHM(time);
+  const at = new Date(+d[1], +d[2] - 1, +d[3], h, m, 0, 0);
+  if (at.getMonth() !== +d[2] - 1) throw Error('没有这一天');
+  return at.getTime();
+}
+
+// 严格晚于 after 的下一次运行时间（本机时区）；一次性任务过了就返回 null。
+function nextRun(spec, after) {
+  switch (spec.kind) {
+    case 'once': return spec.at > after ? spec.at : null;
+    case 'daily': case 'weekly': {
+      const { h, m } = parseHM(spec.time);
+      const base = new Date(after);
+      for (let i = 0; i <= 8; i++) {
+        const cand = new Date(base.getFullYear(), base.getMonth(), base.getDate() + i, h, m, 0, 0);
+        if (cand.getTime() <= after) continue;
+        if (spec.kind === 'daily' || spec.weekdays.includes(cand.getDay())) return cand.getTime();
+      }
+      return null;
+    }
+    case 'interval': {
+      const step = spec.everyHours * HOUR;
+      if (after < spec.startAt) return spec.startAt;
+      return spec.startAt + (Math.floor((after - spec.startAt) / step) + 1) * step;
+    }
+    default: return null;
+  }
+}
+
+// [from, to] 之间（含两端）应运行的次数，用来提示「错过 N 次」。
+function countRuns(spec, from, to) {
+  if (!(from <= to)) return 0;
+  if (spec.kind === 'once') return spec.at >= from && spec.at <= to ? 1 : 0;
+  if (spec.kind === 'interval') {
+    const step = spec.everyHours * HOUR, first = Math.max(from, spec.startAt);
+    const k0 = Math.ceil((first - spec.startAt) / step), k1 = Math.floor((to - spec.startAt) / step);
+    return Math.max(0, k1 - k0 + 1);
+  }
+  let n = 0, t = nextRun(spec, from - 1);
+  while (t !== null && t <= to && n < 10000) { n++; t = nextRun(spec, t); }
+  return n;
+}
+
+// 界面提交的频率 → 内部规格。now 用来给「一次」判过期、给「每隔 N 小时」定起点。
+function normalizeSpec(input = {}, now = Date.now()) {
+  const kind = String(input.kind || '');
+  if (!(kind in KINDS)) throw Error('频率只能选：一次、每天、每周、每隔 N 小时');
+  if (kind === 'once') {
+    const at = Number.isFinite(input.at) ? input.at : parseLocalDateTime(input.date, input.time);
+    if (at <= now) throw Error('这个时间已经过去了，请选一个以后的时间');
+    if (at > now + 366 * DAY) throw Error('时间太远了（一年以内）');
+    return { kind, at };
+  }
+  if (kind === 'daily') { const { h, m } = parseHM(input.time); return { kind, time: `${pad(h)}:${pad(m)}` }; }
+  if (kind === 'weekly') {
+    const { h, m } = parseHM(input.time);
+    const weekdays = [...new Set((Array.isArray(input.weekdays) ? input.weekdays : []).map(Number))].filter(d => Number.isInteger(d) && d >= 0 && d <= 6).sort();
+    if (!weekdays.length) throw Error('每周至少勾一天');
+    return { kind, time: `${pad(h)}:${pad(m)}`, weekdays };
+  }
+  const everyHours = Number(input.everyHours);
+  if (!Number.isInteger(everyHours) || everyHours < 1 || everyHours > 168) throw Error('间隔请填 1 到 168 之间的整数小时');
+  const startAt = Number.isFinite(input.startAt) && input.startAt > now ? input.startAt : now + everyHours * HOUR;
+  return { kind, everyHours, startAt };
+}
+
+function fmtTime(ms, now = Date.now()) {
+  if (!Number.isFinite(ms)) return '—';
+  const d = new Date(ms), n = new Date(now);
+  const sameDay = d.toDateString() === n.toDateString();
+  const tomorrow = new Date(n.getFullYear(), n.getMonth(), n.getDate() + 1).toDateString() === d.toDateString();
+  const day = sameDay ? '今天' : tomorrow ? '明天' : `${d.getFullYear() !== n.getFullYear() ? d.getFullYear() + '-' : ''}${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${WEEK_LABELS[d.getDay()]}`;
+  return `${day} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+function describeSpec(spec, now = Date.now()) {
+  switch (spec.kind) {
+    case 'once': return `一次 · ${fmtTime(spec.at, now)}`;
+    case 'daily': return `每天 ${spec.time}`;
+    case 'weekly': return `每周${spec.weekdays.length === 7 ? '每天' : spec.weekdays.map(d => WEEK_LABELS[d].slice(1)).join('、')} ${spec.time}`;
+    case 'interval': return `每隔 ${spec.everyHours} 小时`;
+    default: return '';
+  }
+}
+
+// 送达失败：没进去、明确失败（排队中、未确认、卡在确认上都算已交给会话；与 hub 命令同一口径）。
+function notDelivered(receipt) { return !receipt || receipt.notSent || (receipt.ok === false && !receipt.unconfirmed && receipt.sendStatus !== 'stuck'); }
+
+// deps：
+//   sessionInfo(id) → null（会话已不存在）| { open, busy, title }
+//   resumeSession(id)、sendPrompt(id, text) → 提交回执
+//   meetingInfo(id) → null | { busy, title }；sendMeeting(id, text) → 群聊派发结果 { status, reason }
+//   onChange(list)、onNotice({ type, task, message })
+function createScheduledPromptsService({ dataDir, deps = {}, now = Date.now, tickMs = TICK_MS, logger = console,
+  setTimer = (fn, ms) => { const t = setInterval(fn, ms); t.unref?.(); return t; }, clearTimer = t => clearInterval(t) } = {}) {
+  const file = path.join(dataDir, 'scheduled-prompts.json');
+  let tasks = null, timer = null, ticking = false;
+  const inflight = new Set(), snap = new Map();
+
+  function readTasks(f) {
+    const raw = JSON.parse(fs.readFileSync(f, 'utf8'));
+    if (!raw || !Array.isArray(raw.tasks)) throw Error('任务表格式不对（没有 tasks 列表）');
+    return raw.tasks;
+  }
+  // 坏文件改名留存，不让下一次保存把它（以及 .bak）覆盖掉。
+  function setAside(f, tag) {
+    const kept = `${f}.${tag}-${new Date(now()).toISOString().replace(/[:.]/g, '-')}`;
+    try { fs.renameSync(f, kept); return kept; } catch (error) { logger.warn?.('[scheduled-prompts] 坏文件改名失败', error.message); return null; }
+  }
+  // 主文件读不了：先留存坏文件，再试 .bak；.bak 也坏就一并留存，从空表开始（用户的任务原文都还在留存文件里）。
+  function load() {
+    if (tasks) return tasks;
+    try { tasks = readTasks(file); }
+    catch (error) {
+      tasks = [];
+      if (error.code === 'ENOENT') return tasks;
+      const kept = setAside(file, 'corrupt');
+      try {
+        tasks = readTasks(file + '.bak');
+        logger.warn?.('[scheduled-prompts] 任务表损坏，已从备份恢复', error.message);
+        deps.onNotice?.({ type: 'failed', message: `定时任务表损坏，已从备份恢复 ${tasks.length} 条；坏文件另存为 ${path.basename(kept || file)}` });
+      } catch (bakError) {
+        const keptBak = bakError.code === 'ENOENT' ? null : setAside(file + '.bak', 'corrupt-bak');
+        logger.warn?.('[scheduled-prompts] 任务表和备份都读不了', error.message, bakError.message);
+        deps.onNotice?.({ type: 'failed', message: `定时任务表损坏且没有可用备份，已从空表开始；原文件另存为 ${[kept, keptBak].filter(Boolean).map(f => path.basename(f)).join('、') || '（改名失败）'}` });
+      }
+    }
+    let cleaned = false;
+    for (const t of tasks) {
+      if (!t) continue;
+      // 上次 Hub 在发送过程中关闭：已经交出去了，只是没等到结果；不重发。
+      if (t.sending) {
+        t.sending = null; cleaned = true;
+        t.lastResult = { status: 'interrupted', message: 'Hub 在发送过程中关闭：指令已交出，没等到结果', at: now() };
+      }
+      // 到点时会话正忙、排着队，Hub 就关了：重开时已超过宽限的，和「Hub 关着错过」同一口径，不补发。
+      if (t.pending && now() - t.pending.dueAt > MISS_GRACE_MS) {
+        t.pending = null; cleaned = true;
+        t.missedTotal = (t.missedTotal || 0) + 1;
+        t.lastResult = { status: 'missed', message: '排队等空闲时 Hub 关了，重开时已过点，没有补发', at: now(), missed: 1 };
+      }
+      if (cleaned && t.nextRunAt === null && !t.pending) { t.done = true; t.enabled = false; }
+    }
+    if (cleaned) save();
+    return tasks;
+  }
+  function save() {
+    try {
+      fs.mkdirSync(dataDir, { recursive: true });
+      writeFileAtomic(fs, file, JSON.stringify({ version: 1, tasks: load() }, null, 2), { backup: true });
+    } catch (error) { logger.warn?.('[scheduled-prompts] 保存失败', error.message); }
+    try { deps.onChange?.(list()); } catch { /* 界面通知失败不影响调度 */ }
+  }
+  const view = t => ({ ...t, frequency: describeSpec(t.spec, now()), nextRunText: t.enabled && t.nextRunAt ? fmtTime(t.nextRunAt, now()) : t.pending ? '等待发送' : t.sending ? '发送中' : t.done ? '已完成' : '已暂停' });
+  function list() { return load().map(view).sort((a, b) => (b.enabled - a.enabled) || ((a.nextRunAt || Infinity) - (b.nextRunAt || Infinity))); }
+  const find = id => { const t = load().find(x => x.id === id); if (!t) throw Error('没有找到这条定时任务'); return t; };
+  // 同一状态同一原因不刷新时间（一直忙时保留「从几点开始等」，也不每 10 秒重写一次文件）。
+  function result(t, status, message, extra = {}) {
+    if (t.lastResult?.status === status && t.lastResult?.message === message && !Object.keys(extra).length) return;
+    t.lastResult = { status, message, at: now(), ...extra };
+  }
+
+  function checkTarget(target = {}) {
+    const type = target.type === 'meeting' ? 'meeting' : 'session';
+    const id = String(target.id || '').trim();
+    if (!id) throw Error('请选择要发给哪个会话');
+    const info = type === 'meeting' ? deps.meetingInfo?.(id) : deps.sessionInfo?.(id);
+    if (!info) throw Error(type === 'meeting' ? '找不到这个群聊' : '找不到这个会话，或它不收消息');
+    return { type, id, title: String(info.title || target.title || '').slice(0, 80) };
+  }
+  function checkText(text) {
+    const body = String(text || '').trim();
+    if (!body) throw Error('请写要发送的指令');
+    if (body.length > TEXT_MAX) throw Error(`指令太长（${TEXT_MAX} 字以内）`);
+    return body;
+  }
+
+  function create(input = {}) {
+    if (load().length >= MAX_TASKS) throw Error(`最多保留 ${MAX_TASKS} 条定时任务，先删掉不用的`);
+    const target = checkTarget(input.target), text = checkText(input.text), spec = normalizeSpec(input.spec, now());
+    const task = { id: crypto.randomUUID(), target, text, spec, enabled: true, createdAt: now(), nextRunAt: nextRun(spec, now()), lastResult: null, pending: null, runs: 0 };
+    load().push(task); save(); arm();
+    return view(task);
+  }
+  function update(id, patch = {}) {
+    const t = find(id);
+    if (patch.text !== undefined) t.text = checkText(patch.text);
+    if (patch.spec) { t.spec = normalizeSpec(patch.spec, now()); t.done = false; }
+    if (patch.enabled !== undefined) {
+      t.enabled = !!patch.enabled;
+      if (!t.enabled) t.pending = null;
+    }
+    if (patch.spec || patch.enabled) {
+      t.nextRunAt = nextRun(t.spec, now());
+      if (t.enabled && t.nextRunAt === null) { t.enabled = false; throw Error('这个时间已经过去了，请改一个以后的时间'); }
+    }
+    save(); arm();
+    return view(t);
+  }
+  function remove(id) { find(id); tasks = load().filter(t => t.id !== id); save(); return { ok: true }; }
+
+  // 到点处理：不超过宽限的进入待发；超过宽限的（Hub 关着、睡眠）只记错过次数，按下一次继续。
+  function advance(t) {
+    const due = t.nextRunAt, at = now();
+    if (!t.enabled || !Number.isFinite(due) || due > at) return;
+    if (at - due > MISS_GRACE_MS) {
+      const missed = countRuns(t.spec, due, at);
+      t.missedTotal = (t.missedTotal || 0) + missed;
+      t.nextRunAt = nextRun(t.spec, at);
+      result(t, 'missed', `Hub 没开着，错过 ${missed} 次，没有补发${t.nextRunAt ? '；按下次时间继续' : ''}`, { missed });
+      if (t.nextRunAt === null) { t.enabled = false; t.done = true; }
+      deps.onNotice?.({ type: 'missed', task: view(t), message: `定时任务「${short(t.text)}」在 Hub 没开时错过 ${missed} 次，没有补发${t.nextRunAt ? '，按下次时间继续' : ''}` });
+      return;
+    }
+    // 只有「还没发出去、在等空闲」的那次才合并；已经在发送中（比如群聊一轮还没答完）的不算，这次另排一次。
+    if (t.pending) { t.mergedTotal = (t.mergedTotal || 0) + 1; result(t, 'waiting', '上一次还在等会话空闲，这次和它合并成一次发送'); }
+    else t.pending = { dueAt: due, tries: 0 };
+    t.nextRunAt = nextRun(t.spec, Math.max(due, at));
+  }
+
+  // 收尾只管这一次发送（t.sending）；发送期间新到点排进来的 t.pending 留着，下一轮巡检再发。
+  function finish(t, status, message) {
+    t.sending = null; result(t, status, message);
+    if (status === 'sent') { t.runs = (t.runs || 0) + 1; t.lastRunAt = now(); }
+    if (t.nextRunAt === null && !t.pending) { t.done = true; t.enabled = false; }
+    if (status === 'failed') deps.onNotice?.({ type: 'failed', task: view(t), message: `定时任务「${short(t.text)}」没发出去：${message}` });
+  }
+  // 任务还在表里且没被暂停：唤醒、发送这些要等的步骤之后都要再核一次。
+  const alive = t => load().includes(t) && t.enabled !== false;
+
+  // 从「等待」转成「发送中」：之后再到点会排成新的一次，不会并进这次已经发出的。
+  function take(t) { const p = t.pending; t.pending = null; t.sending = { dueAt: p.dueAt, at: now() }; return t.sending; }
+  // 没发出去：放回等待下次重试；任务已被暂停或删除就作废，不复活；重试满 3 次记失败。
+  function retry(t, p, error) {
+    t.sending = null;
+    p.tries += 1;
+    if (!alive(t)) { if (t.pending === p) t.pending = null; return; }
+    if (p.tries >= MAX_TRIES) { if (t.pending === p) t.pending = null; return finish(t, 'failed', error.message); }
+    // 发送期间已经又到点排了一次的，两次本来都没发出去，合并成那一次。
+    if (t.pending && t.pending !== p) t.mergedTotal = (t.mergedTotal || 0) + 1;
+    else t.pending = p;
+    result(t, 'retrying', `第 ${p.tries} 次没发出去（${error.message}），稍后重试`);
+  }
+  async function deliver(t) {
+    const p = t.pending, id = t.target.id, isMeeting = t.target.type === 'meeting';
+    if (now() - p.dueAt > PENDING_TTL_MS) { take(t); return finish(t, 'failed', '等了 24 小时会话一直没空，这次放弃'); }
+    const info = isMeeting ? deps.meetingInfo?.(id) : deps.sessionInfo?.(id);
+    if (!info) { take(t); return finish(t, 'failed', isMeeting ? '群聊已经不在了' : '会话已经不在了（可能被删除），跳过'); }
+    if (info.busy && (isMeeting || info.open)) return result(t, 'waiting', isMeeting ? '群聊正在回答（或小队、工作流在跑），空闲后再发' : '会话正忙，这一轮结束后再发');
+    // 第一步：休眠的先唤醒。这时指令还没交出去，失败、崩溃都只是没发，下次照常重试。
+    let note = '';
+    try {
+      if (isMeeting) note = (await deps.prepareMeeting?.(id)) || '';
+      else if (!info.open) {
+        if (!deps.resumeSession) throw Error('会话没打开，也没法自动恢复');
+        await deps.resumeSession(id);
+        if (!deps.sessionInfo?.(id)?.open) throw Error('会话没打开，自动恢复没成功');
+        note = '会话原本休眠，已恢复并发送';
+      }
+    } catch (error) { return retry(t, p, error); }
+    // 唤醒期间被暂停、删除，或这次已被别的处理收走：作废，不发。
+    if (!alive(t) || t.pending !== p) return;
+    // 第二步：先把「发送中」落盘再交出指令。交出后 Hub 崩溃重启，记为结果不明，不会再发一遍。
+    const mine = take(t);
+    result(t, 'sending', isMeeting ? '已发到群聊，等成员回答' : '正在发送'); save();
+    if (isMeeting) {
+      const res = await deps.sendMeeting(id, t.text).catch(error => ({ status: 'error', reason: error.message }));
+      if (t.sending !== mine) return; // 等太久已被巡检放弃，这次的迟到结果不再改状态
+      return res?.status === 'completed' ? finish(t, 'sent', note ? `已发到群聊（${note}）` : '已发到群聊')
+        : finish(t, 'failed', res?.reason || `群聊发送没成功（${res?.status || '原因不明'}）`);
+    }
+    try {
+      const receipt = await deps.sendPrompt(id, t.text);
+      if (notDelivered(receipt)) throw Error(receipt?.message || receipt?.error || '没有发进这个会话');
+      finish(t, 'sent', note || '已发送');
+    } catch (error) { retry(t, p, error); }
+  }
+
+  async function tick() {
+    if (ticking) return;
+    ticking = true;
+    try {
+      let changed = false;
+      for (const t of load()) {
+        const before = JSON.stringify([t.nextRunAt, t.pending, t.lastResult]);
+        advance(t);
+        if (JSON.stringify([t.nextRunAt, t.pending, t.lastResult]) !== before) changed = true;
+      }
+      if (changed) save();
+      for (const t of load()) if (inflight.has(t.id) && t.sending && now() - t.sending.at > SENDING_TTL_MS) {
+        inflight.delete(t.id); snap.delete(t.id);
+        finish(t, 'interrupted', '群聊 6 小时还没答完，不再等这次的结果；之后到点照常发'); save();
+      }
+      const work = load().filter(t => t.pending && t.enabled !== false && !inflight.has(t.id));
+      for (const t of work) {
+        inflight.add(t.id); snap.set(t.id, JSON.stringify([t.pending, t.sending, t.lastResult, t.enabled]));
+        // 群聊一轮要等成员答完，不能挡住别的任务：各自后台跑，完了再落盘。
+        Promise.resolve().then(() => deliver(t)).catch(error => { if (t.pending && !t.sending) take(t); finish(t, 'failed', error.message); })
+          .finally(() => { if (!snap.has(t.id)) return; inflight.delete(t.id); if (JSON.stringify([t.pending, t.sending, t.lastResult, t.enabled]) !== snap.get(t.id)) save(); snap.delete(t.id); });
+      }
+    } catch (error) { logger.warn?.('[scheduled-prompts] 巡检失败', error.message); }
+    finally { ticking = false; }
+  }
+  function arm() { if (!timer && tickMs > 0 && load().some(t => t.enabled || t.pending)) timer = setTimer(() => { void tick(); }, tickMs); }
+  function start() { load(); void tick(); arm(); }
+  function stop() { if (timer) { clearTimer(timer); timer = null; } }
+
+  return { list, create, update, remove, tick, start, stop, _file: file };
+}
+
+const short = (s, n = 20) => { s = String(s || '').replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n) + '…' : s; };
+
+module.exports = { createScheduledPromptsService, nextRun, countRuns, normalizeSpec, describeSpec, fmtTime, parseLocalDateTime, KINDS, MISS_GRACE_MS };

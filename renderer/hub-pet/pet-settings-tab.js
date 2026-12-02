@@ -9,6 +9,7 @@ const kb = n => (n >= 1024 * 1024 ? (n / 1024 / 1024).toFixed(1) + ' MB' : Math.
 // 桌面回执三档（2026-11-11），与 Hub 配置里的「桌面回执」是同一个设置。
 const NOTIFY_OPTIONS = [{ id: 'pet', label: '交给桌宠' }, { id: 'popup', label: '右下角小卡' }, { id: 'off', label: '关闭' }];
 const NOTIFY_NOTES = { pet: '会话答完、联动消息由桌宠举卡片告诉你，点卡片直接打开；桌宠没开时用右下角小卡', popup: '一律弹右下角小卡，桌宠不举卡片', off: '都不弹，只留到点提醒、出错这类要紧的；左栏未读照常标' };
+const SHOW_OPTIONS = [{ id: 'always', label: '一直在桌面' }, { id: 'notice', label: '有提醒才出来' }];
 const MODE_NOTES = { lively: '提醒之外，早上问候、久坐提醒也会说', gentle: '只说助理的提醒', quiet: '不开口，只亮小圆点' };
 // 起名与回应（2026-11-17 r27g）：名字用在气泡里；闲聊气泡下的回应按钮记下的偏好可以一键忘掉。
 const TALK_TYPES = { care: '关心作息', cheer: '打气', chat: '闲聊' };
@@ -69,7 +70,9 @@ function mountPetSettingsTab(container, { ipcRenderer, window, document }) {
     const hasPrefs = s.talkPrefs && Object.values(s.talkPrefs).some(p => p && (p.up > 0 || p.down > 0));
     container.innerHTML = `
       <div class="pet-tab-row pet-tab-top">
-        <div><b>在桌面显示桌宠</b><small>Hub 开着时待在屏幕右下角；会话答完、提醒、会议室结果都由它告诉你，右键还能直接问助理。</small></div>
+        <div><b>在桌面显示桌宠</b><small>${s.showMode === 'notice' ? '平时躲起来，有提醒、通知时才出来，说完、处理完几秒后再躲回去。' : 'Hub 开着时待在屏幕右下角；会话答完、提醒、会议室结果都由它告诉你，右键还能直接问助理。'}</small></div>
+        <!-- Issue #32：出现方式，嫌一直在桌面分心就选「有提醒才出来」。和右键菜单里的「只在提醒时出现」是同一个设置。 -->
+        <div class="pet-tab-seg" role="radiogroup" aria-label="出现方式">${SHOW_OPTIONS.map(m => `<button type="button" role="radio" aria-checked="${m.id === (s.showMode || 'always')}" data-pet="showMode" data-id="${esc(m.id)}"${m.id === (s.showMode || 'always') ? ' class="on"' : ''}${s.enabled ? '' : ' disabled'}>${esc(m.label)}</button>`).join('')}</div>
         <label class="pet-tab-switch"><input type="checkbox" data-pet="enabled"${s.enabled ? ' checked' : ''}><span></span></label>
       </div>
       <div class="pet-tab-head"><h4>形象</h4><span class="pet-tab-note${st.phase === 'error' && !st.failedId ? ' bad' : ''}">${esc(checkNote)}</span>
@@ -202,6 +205,7 @@ function mountPetSettingsTab(container, { ipcRenderer, window, document }) {
       const at = `[data-pet="${kind}"]`;
       if (kind === 'mode') return void save({ mode: btn.dataset.id }, at);
       if (kind === 'notifyMode') return void save({ notifyMode: btn.dataset.id }, at);
+      if (kind === 'showMode') return void save({ showMode: btn.dataset.id }, at);
       if (kind === 'quietHour') return void save({ quietHour: !data.quietHour }, at);
       if (kind === 'silentToday') return void save({ silentToday: !data.silentToday }, at);
       if (kind === 'resetPosition') return void save({ resetPosition: true }, at);

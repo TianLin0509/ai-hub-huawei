@@ -861,7 +861,8 @@ function createAppUpdateController({ app, config, dataDir, currentVersion, sendT
 }
 
 // { mode:'auto' } 有在途问题时回 needsConfirm；'wait' 答完再重启；'now' 立即重启（在途的记下、重启后接着做）；'cancel' 取消等待。
-function registerAppUpdateIpc(ipcMain, controller, { gate = null } = {}) {
+// localGate（Issue #24，main/app-update-local-gate.js）：没有公司关口时，本机先看有没有会话在回答。
+function registerAppUpdateIpc(ipcMain, controller, { gate = null, localGate = null } = {}) {
   ipcMain.handle('app-update:get-state', () => (controller.view ? controller.view() : controller.getState()));
   ipcMain.handle('app-update:check', () => controller.check({ silent: false }));
   ipcMain.handle('app-update:download', () => controller.download());
@@ -872,6 +873,7 @@ function registerAppUpdateIpc(ipcMain, controller, { gate = null } = {}) {
     const mode = opts && ['auto', 'wait', 'now', 'cancel'].includes(opts.mode) ? opts.mode : 'auto';
     const viaGate = gate && typeof gate.apply === 'function' ? gate.apply({ mode }) : null;
     if (viaGate) return viaGate;
+    if (localGate) return localGate.apply({ mode });
     if (mode === 'cancel') return controller.view ? controller.view() : controller.getState();
     return controller.apply();
   });

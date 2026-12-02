@@ -62,7 +62,18 @@ function toolRound() {
   append({ type: 'user', uuid: crypto.randomUUID(), parentUuid: assistantId, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: toolUseId, content: body }] } });
   fireHook('PostToolUse', { tool_name: tool, tool_input: input, tool_use_id: toolUseId, tool_response: { ok: true } });
 }
-setInterval(toolRound, toolMs);
+const roundTimer = setInterval(toolRound, toolMs);
+// BUSY_FAKE_STOP_FILE（Issue #24 实测）：这个文件出现时把这一轮答完——写最终回答、回合结束记录，报 Stop hook，之后空闲。
+if (process.env.BUSY_FAKE_STOP_FILE) {
+  const stopWatch = setInterval(() => {
+    if (!fs.existsSync(process.env.BUSY_FAKE_STOP_FILE)) return;
+    clearInterval(stopWatch); clearInterval(roundTimer);
+    append({ type: 'assistant', uuid: crypto.randomUUID(), message: { id: 'msg_' + crypto.randomBytes(12).toString('hex'), role: 'assistant', model: 'GLM-5.2-WX-Auto',
+      stop_reason: 'end_turn', content: [{ type: 'text', text: '调度模块重构完成。' }] } });
+    append({ type: 'system', subtype: 'turn_duration', durationMs: 1000 });
+    fireHook('Stop', { stop_hook_active: false });
+  }, 300);
+}
 
 // 终端画面：复用 tui 替身的刷新节奏。
 require('../codeagent-tui-standin/fake-opentui.js');

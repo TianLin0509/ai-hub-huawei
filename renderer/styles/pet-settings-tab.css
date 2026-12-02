@@ -14,6 +14,10 @@
 /* 保存没成功：原因替换那一行的说明小字（pet-settings-tab.js paintSaveError，2026-11-21） */
 .pet-tab-row small.pet-tab-save-error{color:#b42318}
 .pet-tab-top{border-top:0;padding-top:2px}
+/* Issue #32：顶行多了「出现方式」分段：说明文字占满左边，分段和开关靠右。 */
+.pet-tab-top>div:first-child{flex:1}
+.pet-tab-top .pet-tab-seg{margin-left:auto}
+.pet-tab-seg button:disabled{opacity:.5;cursor:default}
 .pet-tab-head{display:flex;align-items:center;gap:10px;margin:14px 0 6px}
 .pet-tab-head h4{margin:0;font-size:13px;font-weight:700;color:#4a5568}
 .pet-tab-head .pet-tab-note{flex:1;min-width:0}

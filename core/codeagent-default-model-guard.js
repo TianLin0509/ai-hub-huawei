@@ -7,16 +7,24 @@
 //      其他由 CodeAgent 内部触发的写入 Hub 看不到原因，只能看到结果；
 //   2. Hub 的模型菜单驱动改回原值（来源 picker:<原因>）；
 //   3. 经授权的远程维护 set-personal-model（来源 remote:set-personal-model，core/codeagent-personal-model.js）。
-// 这里不自动改个人账号的配置，只做两件事：
+// 这里做三件事：
 //   - 每一次 model 变化记一行到 logs/codeagent-model.log：会话、账号代称、写前、写后、来源；Hub 自己写的按登记认来源，
 //     认不出的记 external，并带上前后 20 秒内启动的 CodeAgent 会话（恢复的带 --resume），方便判断是谁写的；
-//   - 最近一次变化落盘（logs/codeagent-settings-state.json），直查的个人号行据此报「settings 最近一次被改写的来源」。
+//   - 最近一次变化落盘（logs/codeagent-settings-state.json），直查的个人号行据此报「settings 最近一次被改写的来源」；
+//   - 非法失效模型自动回滚（2026-12-02）：仅在「账号模型权限清单权威、外部写后的值不在清单内且非自配供应商模型、
+//     写前的值在清单内」三者同时成立时，先备份被覆盖的文件再把 model 恢复为写前的合法值（带冷却防循环写盘，
+//     设 AI_HUB_CODEAGENT_MODEL_AUTO_ROLLBACK=0 可关）；用户主动切换任何合法模型一律不拦截。
 const fs = require('fs');
 const path = require('path');
 
 const STATE_FILE = 'codeagent-settings-state.json';
 const HUB_WRITE_WINDOW_MS = 15000;
 const LAUNCH_WINDOW_MS = 20000;
+const ROLLBACK_BACKUP_PREFIX = 'settings.json.hub-guard-backup-';
+const KEEP_ROLLBACK_BACKUPS = 5;
+const ROLLBACK_WINDOW_MS = 5 * 60 * 1000;
+const ROLLBACK_MAX_IN_WINDOW = 3;
+const ROLLBACK_MIN_GAP_MS = 5000;
 
 function logsDir(dataDir) { return path.join(dataDir, 'logs'); }
 function readModel(file, fsModule = fs) {
@@ -50,11 +58,11 @@ function sessionConfigDir(session, { dataDir, env = process.env } = {}) {
 }
 
 // 账号的模型权限清单：个人账号优先用「获取模型权限」的探测文件，号池号用自己目录里的；authoritative=false 时调用方不拦。
-function permittedModels(session, dir, { dataDir } = {}) {
+function permittedModels(session, dir, { dataDir, fsModule = fs } = {}) {
   const pool = require('./codeagent-pool');
   try {
     const personal = !(session && session.codeagentPoolAccount);
-    const known = pool.accountModels(dir, fs, personal && dataDir ? pool.personalModelsFile(dataDir) : null);
+    const known = pool.accountModels(dir, fsModule, personal && dataDir ? pool.personalModelsFile(dataDir) : null);
     return { models: (known.models || []).slice(), authoritative: !!known.authoritative };
   } catch { return { models: [], authoritative: false }; }
 }
@@ -133,20 +141,133 @@ function recordChange(dataDir, { account = '个人', session = '', before = '', 
   }
 }
 
+function guardStamp(now) {
+  const d = new Date(Number(now) + 8 * 3600000);
+  const p = (n, w = 2) => String(n).padStart(w, '0');
+  return `${d.getUTCFullYear()}${p(d.getUTCMonth() + 1)}${p(d.getUTCDate())}-${p(d.getUTCHours())}${p(d.getUTCMinutes())}${p(d.getUTCSeconds())}-${p(d.getUTCMilliseconds(), 3)}`;
+}
+
+function pruneGuardBackups(dir, fsModule = fs) {
+  try {
+    const names = fsModule.readdirSync(dir).filter(n => n.startsWith(ROLLBACK_BACKUP_PREFIX)).sort();
+    for (const old of names.slice(0, Math.max(0, names.length - KEEP_ROLLBACK_BACKUPS))) {
+      try { fsModule.rmSync(path.join(dir, old), { force: true }); } catch { /* 清理失败不影响主流程 */ }
+    }
+  } catch { /* 目录不可读 */ }
+}
+
+// 外部把个人账号 settings.json 改写成「不在权威权限清单内且非自配供应商模型」时，自动回滚到写前的合法模型。
+// 严格三条件 + 防循环限频 + 备份 + 原子写 + 回读核对；任一条件不满足一律不写盘。
+function tryRollbackInvalidModel({
+  dataDir, dir, file, invalidModel, restoreModel, at, fsModule = fs,
+  rollbackTimes = [], maxInWindow = ROLLBACK_MAX_IN_WINDOW, windowMs = ROLLBACK_WINDOW_MS, minGapMs = ROLLBACK_MIN_GAP_MS,
+} = {}) {
+  if (process.env.AI_HUB_CODEAGENT_MODEL_AUTO_ROLLBACK === '0') return { attempted: false, reason: 'disabled' };
+  const bad = String(invalidModel || '').trim(), good = String(restoreModel || '').trim();
+  if (!bad || !good || bad.toLowerCase() === good.toLowerCase()) return { attempted: false, reason: 'noop' };
+  const permitted = permittedModels({}, dir, { dataDir, fsModule });
+  if (!permitted.authoritative || !permitted.models.length) return { attempted: false, reason: 'list-not-authoritative' };
+  const ws = require('./codeagent-workspace-settings');
+  if (ws.isPermittedModel(bad, { models: permitted.models, authoritative: true, configDir: dir, fsModule })) {
+    return { attempted: false, reason: 'after-permitted' };
+  }
+  if (!ws.isPermittedModel(good, { models: permitted.models, authoritative: true, configDir: dir, fsModule })) {
+    return { attempted: false, reason: 'before-not-permitted' };
+  }
+  while (rollbackTimes.length && at - rollbackTimes[0] > windowMs) rollbackTimes.shift();
+  const tooSoon = rollbackTimes.length > 0 && at - rollbackTimes[rollbackTimes.length - 1] < minGapMs;
+  if (rollbackTimes.length >= maxInWindow || tooSoon) {
+    try {
+      require('./codeagent-models').appendModelLog(dataDir, {
+        event: 'default-model-rollback-throttled', account: '个人', before: good, after: bad,
+        count: rollbackTimes.length, reason: tooSoon ? 'min-gap' : 'window-cap',
+      });
+    } catch { /* 只是日志 */ }
+    return { attempted: false, reason: 'throttled' };
+  }
+  let raw, parsed;
+  try {
+    raw = fsModule.readFileSync(file, 'utf8');
+    parsed = JSON.parse(String(raw).replace(/^\uFEFF/, ''));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { attempted: false, reason: 'bad-json' };
+  } catch { return { attempted: false, reason: 'read-failed' }; }
+  if (typeof parsed.model !== 'string' || parsed.model.trim() !== bad) return { attempted: false, reason: 'already-changed' };
+
+  const backup = ROLLBACK_BACKUP_PREFIX + guardStamp(at);
+  try { fsModule.writeFileSync(path.join(dir, backup), raw, 'utf8'); }
+  catch (error) { return { attempted: true, ok: false, reason: 'backup-failed', error: error.message || String(error) }; }
+  const next = { ...parsed, model: good };
+  const source = 'guard:invalid-model-rollback';
+  noteHubWrite(dir, good, source, { now: at, logged: true });
+  const tmp = `${file}.hub-guard-${process.pid}-${at}.tmp`;
+  try {
+    fsModule.writeFileSync(tmp, JSON.stringify(next, null, 2) + '\n', 'utf8');
+    require('./claude-project-trust').renameWithRetrySync(tmp, file, { fsImpl: fsModule });
+  } catch (error) {
+    try { fsModule.unlinkSync(tmp); } catch { /* 临时文件已不在 */ }
+    return { attempted: true, ok: false, reason: 'write-failed', error: error.message || String(error) };
+  }
+  const verified = readModel(file, fsModule);
+  if (verified.unreadable || verified.model !== good) {
+    return { attempted: true, ok: false, reason: 'verify-failed', actual: verified.model };
+  }
+  rollbackTimes.push(at);
+  pruneGuardBackups(dir, fsModule);
+  recordChange(dataDir, {
+    account: '个人', before: bad, after: good, source, at,
+    extra: { revertedExternal: bad, backup },
+  });
+  return { attempted: true, ok: true, restoredTo: good, backup };
+}
+
 // ---------------------------------------------------------------- 看护个人账号的 settings.json
 // 轮询文件的修改时间（fs.watchFile，默认 3 秒一次，不占事件循环）；Hub 启动时先和上次记下的值比一次（Hub 没在跑时被改的也能看到）。
-function watchPersonal({ dataDir, dir, intervalMs = 3000, fsModule = fs, now = () => Date.now() } = {}) {
+function watchPersonal({
+  dataDir, dir, intervalMs = 3000, autoRollback = true,
+  rollbackMinGapMs = ROLLBACK_MIN_GAP_MS, rollbackWindowMs = ROLLBACK_WINDOW_MS, rollbackMaxInWindow = ROLLBACK_MAX_IN_WINDOW,
+  fsModule = fs, now = () => Date.now(),
+} = {}) {
   if (!dataDir || !dir) return { stop() {}, check() {} };
   const file = path.join(dir, 'settings.json');
+  const parseAt = value => {
+    if (typeof value === 'number' && Number.isFinite(value)) return value;
+    const parsed = typeof value === 'string' ? Date.parse(value) : NaN;
+    return Number.isFinite(parsed) ? parsed : 0;
+  };
+  const stateKey = s => (s && s.lastChange ? `${parseAt(s.lastChange.at)}|${s.lastChange.source || ''}|${s.model || ''}` : '');
+  const rollbackTimes = [];
   let known = readModel(file, fsModule);
   const state = readState(dataDir, fsModule);
+  let lastSyncedPersistedAt = parseAt(state && state.lastChange && state.lastChange.at);
+  let lastSyncedPersistedKey = stateKey(state);
   if (state && typeof state.model === 'string' && known.exists && !known.unreadable && state.model !== known.model) {
     let mtime = null; try { mtime = fsModule.statSync(file).mtimeMs; } catch { mtime = null; }
-    recordChange(dataDir, { before: state.model, after: known.model, source: 'external-while-hub-not-watching', mtime, at: now() });
+    const at = now();
+    recordChange(dataDir, { before: state.model, after: known.model, source: 'external-while-hub-not-watching', mtime, at });
+    if (autoRollback) {
+      const rb = tryRollbackInvalidModel({
+        dataDir, dir, file, invalidModel: known.model, restoreModel: state.model, at, fsModule,
+        rollbackTimes, maxInWindow: rollbackMaxInWindow, windowMs: rollbackWindowMs, minGapMs: rollbackMinGapMs,
+      });
+      if (rb.ok) known = { exists: true, model: rb.restoredTo };
+    }
+    lastSyncedPersistedAt = Math.max(lastSyncedPersistedAt, at);
+    lastSyncedPersistedKey = stateKey(readState(dataDir, fsModule));
   } else if (!state || typeof state.model !== 'string') {
     writeState(dataDir, { ...(state || {}), model: known.model });
   }
   const check = () => {
+    // 若 Hub 自己（如远程 set-personal-model）在两次轮询间隙刚改过并落盘，先同步基线，避免错过紧随其后的快速外部覆盖。
+    const persisted = readState(dataDir, fsModule);
+    const persistedAt = parseAt(persisted && persisted.lastChange && persisted.lastChange.at);
+    const persistedKey = stateKey(persisted);
+    if (persisted && typeof persisted.model === 'string' && persisted.model !== known.model
+        && persistedAt >= lastSyncedPersistedAt && persistedKey !== lastSyncedPersistedKey
+        && persisted.lastChange && persisted.lastChange.source && !String(persisted.lastChange.source).startsWith('external')) {
+      known = { exists: true, model: persisted.model };
+      lastSyncedPersistedAt = persistedAt;
+      lastSyncedPersistedKey = persistedKey;
+    }
     const current = readModel(file, fsModule);
     if (current.unreadable || current.model === known.model) return;
     let mtime = null; try { mtime = fsModule.statSync(file).mtimeMs; } catch { mtime = null; }
@@ -154,6 +275,19 @@ function watchPersonal({ dataDir, dir, intervalMs = 3000, fsModule = fs, now = (
     const hub = hubWriteFor(dir, current.model, at);
     recordChange(dataDir, { before: known.model, after: current.model, source: hub ? hub.source : 'external', mtime, at, session: hub ? hub.session : '',
       launches: hub ? [] : launchesNear(dataDir, mtime || at, { fsModule }) }, { log: !(hub && hub.logged) });
+    lastSyncedPersistedAt = Math.max(lastSyncedPersistedAt, at);
+    lastSyncedPersistedKey = `${at}|${hub ? hub.source : 'external'}|${current.model}`;
+    if (!hub && autoRollback) {
+      const rb = tryRollbackInvalidModel({
+        dataDir, dir, file, invalidModel: current.model, restoreModel: known.model, at, fsModule,
+        rollbackTimes, maxInWindow: rollbackMaxInWindow, windowMs: rollbackWindowMs, minGapMs: rollbackMinGapMs,
+      });
+      if (rb.ok) {
+        known = { exists: true, model: rb.restoredTo };
+        lastSyncedPersistedKey = `${at}|guard:invalid-model-rollback|${rb.restoredTo}`;
+        return;
+      }
+    }
     known = current;
   };
   const listener = () => { try { check(); } catch { /* 看护失败不影响 Hub */ } };
@@ -161,4 +295,4 @@ function watchPersonal({ dataDir, dir, intervalMs = 3000, fsModule = fs, now = (
   return { stop() { try { fsModule.unwatchFile(file, listener); } catch {} }, check };
 }
 
-module.exports = { accountOf, sessionConfigDir, permittedModels, noteHubWrite, hubWriteFor, launchesNear, recordChange, lastChange, readState, watchPersonal, sameDir, STATE_FILE };
+module.exports = { accountOf, sessionConfigDir, permittedModels, noteHubWrite, hubWriteFor, launchesNear, recordChange, lastChange, readState, watchPersonal, tryRollbackInvalidModel, sameDir, STATE_FILE, ROLLBACK_BACKUP_PREFIX };

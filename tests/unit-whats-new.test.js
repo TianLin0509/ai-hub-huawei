@@ -98,6 +98,8 @@ test('更新日志弹窗按模块高亮标签，并默认只展开最近 5 版�
         if (name === '../core/distribution') return { updateConfig: {}, editionVersion: `1.0.${total}`, target: 'company', featureEnabled: () => true };
         if (name === '../core/app-update/release-history') return { entriesSince, loadHistory: () => entries };
         if (name === '../core/data-dir') return { getHubDataDir: () => os.tmpdir() };
+        if (name === './feature-search') return { loadFeatureIndex: () => [], availability: () => false };
+        if (name.startsWith('./')) return require(path.join(__dirname, '../renderer', name));
         return require(name);
       },
     });

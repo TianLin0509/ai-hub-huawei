@@ -10,7 +10,7 @@ const CARD_W = 312;          // 卡片 284 + 左右各 14 给阴影
 const GAP = 8;               // 卡片和桌宠身体之间的空隙
 
 function createTodoCard({ BrowserWindow, ipcMain, rendererDir, noticeBus, ensureOwner = () => null, petBody = () => null, displayFor,
-  openAssistant = () => {}, onShown = () => {}, logger = console, now = () => Date.now() }) {
+  openAssistant = () => {}, onShown = () => {}, onHidden = () => {}, logger = console, now = () => Date.now() }) {
   let win = null, ready = false, size = { width: CARD_W, height: 360 }, pendingOpen = null, disposed = false;
   const alive = () => !!(win && !win.isDestroyed());
   const visible = () => alive() && win.isVisible();
@@ -41,6 +41,7 @@ function createTodoCard({ BrowserWindow, ipcMain, rendererDir, noticeBus, ensure
     win.webContents.setWindowOpenHandler?.(() => ({ action: 'deny' }));
     win.webContents.on('will-navigate', event => event.preventDefault());
     win.on('blur', () => hide());
+    win.on('hide', () => { try { onHidden(); } catch (_) {} });
     win.on('closed', () => { win = null; ready = false; });
     Promise.resolve(win.loadFile(path.join(rendererDir, 'pet-todo.html'))).catch(error => logger.warn?.('[hub-pet] todo card load failed:', error && error.message));
     return win;

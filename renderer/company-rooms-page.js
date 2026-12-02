@@ -271,7 +271,7 @@ function createCompanyRoomsPage({ document, window, ipcRenderer, closeOtherPanel
     const checklist = slot('first-use');
     // 「登录 / 检查登录」灰着时写明原因（2026-11-21：首次用户看到灰按钮不知道为什么）。
     const loginWhy = !state.connected ? '要先接通会议室组件（上方下载或连接），接通后才能登录'
-      : state.loginBusy ? '正在打开登录页…' : state.running ? '守护运行中，先停止守护再登录'
+      : state.loginBusy ? '正在打开登录页…' : state.running && state.mode !== 'daemon' ? '正在抢订或测试填表，这一轮结束后再登录'
       : (busy || state.controlBusy) ? '正在处理上一步，稍等' : !loaded ? '正在读取配置…' : '';
     if (checklist) {
       checklist.hidden = (readiness.plan && readiness.login) || !!state.running;
@@ -286,7 +286,9 @@ function createCompanyRoomsPage({ document, window, ipcRenderer, closeOtherPanel
     host.querySelectorAll('[data-cr-op]').forEach(b => {
       const op = b.dataset.crOp;
       if (['start', 'once', 'test', 'login', 'save', 'read-rooms', 'test-message', 'add', 'delete', 'up', 'down', 'add-selected', 'remove-pending'].includes(op)) {
-        b.disabled = !!locked || !loaded || (!full && !['start', 'test', 'login'].includes(op));
+        // Issue #22：守护在跑时「登录」不灰——Hub 会先暂停守护、开登录浏览器、登好后自动恢复。
+        const lockedFor = op === 'login' ? busy || !state.connected || (state.running && state.mode !== 'daemon') || state.loginBusy || state.controlBusy : locked;
+        b.disabled = !!lockedFor || !loaded || (!full && !['start', 'test', 'login'].includes(op));
         if (op === 'up' && Number(b.dataset.index) === 0 || op === 'down' && Number(b.dataset.index) === draft.优先会议室.length - 1) b.disabled = true;
       }
       if (op === 'pause') b.disabled = busy || !state.connected || !state.running;
@@ -341,16 +343,21 @@ function createCompanyRoomsPage({ document, window, ipcRenderer, closeOtherPanel
     badge.hidden = !pendingCount; badge.textContent = pendingCount || '';
     slot('subtitle').textContent = SUBTITLES[tab] || '';
     const connection = slot('connection'), d = state.download || {};
-    connection.hidden = !!state.connected && !state.error && !state.loginNeeded && state.capabilities?.includes('full-ui');
+    // Issue #22：登录浏览器没打开 / 没登成时，原因就地写在这条横幅里，按钮改「重试登录」；正在登录时说清窗口在哪。
+    const loginIssue = state.connected && state.loginIssue && !state.loginBusy ? state.loginIssue : null;
+    const loginOpen = !!(state.connected && state.loginBusy);
+    connection.hidden = !!state.connected && !state.error && !state.loginNeeded && !loginIssue && !loginOpen && state.capabilities?.includes('full-ui');
     if (!connection.hidden) {
       const available = state.available || d.installed;
       // r59：统一进度条（进度、速度、剩余时间、来源）。
       const progress = d.phase === 'downloading' ? require('./download-progress-view').html({ ...d, total: d.total || d.bytes || 0 }, { title: '下载会议室组件' }) : '';
-      const message = state.error || d.error || (state.loginNeeded ? '会议室网页登录已失效，请重新登录。' : state.connected ? '控制组件需要更新，请停止任务后重新接通。' : state.preparing ? '正在准备组件，首次可能需要约 2 分钟。' : available ? '会议室组件已就绪，接通后即可操作。' : '首次使用需下载约 77 MB 的会议室组件，无需另外安装秘书终结者。');
-      connection.dataset.tone = state.error || d.error || state.loginNeeded ? 'warn' : 'info';
+      const message = state.error || d.error || (loginIssue ? `${loginIssue.reason}。${loginIssue.hint}。`
+        : loginOpen ? '登录浏览器已打开（Edge 窗口）：用工号密码或扫码登录，登好后窗口自动关闭。没看到窗口就点任务栏里的 Edge。'
+        : state.loginNeeded ? '会议室网页登录已失效，请重新登录。' : state.connected ? '控制组件需要更新，请停止任务后重新接通。' : state.preparing ? '正在准备组件，首次可能需要约 2 分钟。' : available ? '会议室组件已就绪，接通后即可操作。' : '首次使用需下载约 77 MB 的会议室组件，无需另外安装秘书终结者。');
+      connection.dataset.tone = state.error || d.error || state.loginNeeded || loginIssue ? 'warn' : 'info';
       // 2026-11-27 R51：被别的秘书终结者进程拦下时，就地给「重新检测」和「帮我结束它」。
       const blocked = (state.external || []).length ? button('recheck', '我已退出，重新检测', 'sec', 'cr-btn-sm') + button('stop-external', '帮我结束它', 'ghost', 'cr-btn-sm') : '';
-      connection.innerHTML = `<span>${escape(message)}${progress}</span>${blocked ? blocked : state.loginNeeded ? button('login', '打开登录', 'sec', 'cr-btn-sm') : available ? button('connect', '重新接通', 'sec', 'cr-btn-sm') : button('install', d.error ? '重新下载会议室组件' : '下载会议室组件', 'sec', 'cr-btn-sm')}`;
+      connection.innerHTML = `<span>${escape(message)}${progress}</span>${blocked ? blocked : loginIssue ? button('login', '重试登录', 'sec', 'cr-btn-sm') : loginOpen ? '' : state.loginNeeded ? button('login', '打开登录', 'sec', 'cr-btn-sm') : available ? button('connect', '重新接通', 'sec', 'cr-btn-sm') : button('install', d.error ? '重新下载会议室组件' : '下载会议室组件', 'sec', 'cr-btn-sm')}`;
       // r58：会议室组件还要下载时，旁边显示公司内源状态。
       if (!d.installed) { connection.insertAdjacentHTML('beforeend', require('./download-source-view').slotHtml('room-runtime', 'span')); void require('./download-source-view').fill(connection, { ipcRenderer }); }
     }
@@ -419,7 +426,8 @@ function createCompanyRoomsPage({ document, window, ipcRenderer, closeOtherPanel
       if (state.roomRead?.state === 'running' && next.roomRead?.state !== 'running') {
         slot('message').textContent = next.roomRead?.error ? '读取未完成：' + next.roomRead.error : `已读取 ${next.roomRead?.names?.length || 0} 间会议室，请勾选后加入。`;
       }
-      if (state.running && !next.running && next.connected && !busy) slot('message').textContent = '任务已结束，可在历史记录和运行日志中查看结果。';
+      // 返工 r2：为登录暂停守护不是「任务结束」，别把刚写上的登录引导覆盖掉。
+      if (state.running && !next.running && next.connected && !busy && !next.loginBusy && !next.loginWatching) slot('message').textContent = '任务已结束，可在历史记录和运行日志中查看结果。';
       next.clockOffset = next.serverNow ? new Date(next.serverNow).getTime() - Date.now() : 0; state = next;
       if (next.rules && !dirty && !busy) { draft = { ...copy(DEFAULTS), ...next.rules }; for (const key of ['抢订设置', '会后动作', '系统', '高级', '地域']) draft[key] = { ...DEFAULTS[key], ...next.preferences?.[key] }; if (next.schedule) { draft.抢订设置.开放时间 = next.schedule.openTime; schedDraft = { advanceDays: next.schedule.advanceDays }; schedChanged = false; } const first = !loaded; loaded = true; if (first || ['plan', 'post', 'settings'].includes(tab) && !host.contains(document.activeElement)) render(); }
       updateLive();
@@ -500,6 +508,7 @@ function createCompanyRoomsPage({ document, window, ipcRenderer, closeOtherPanel
         .replace('{0}', list.map(p => p.pid).join('、') + (list[0]?.path ? '（' + list[0].path + '）' : '')), { title: '结束旧的会议室程序？', confirm: true, danger: true, acceptLabel: '结束它' });
       if (!ok) return;
     }
+    let result = null;
     busy = true; slot('message').textContent = op === 'install' ? '正在下载组件…可以切页，下载会继续。' : op === 'connect' ? '正在接通，首次可能需要约 2 分钟…' : op === 'recheck' ? '正在重新检测…' : op === 'stop-external' ? '正在结束旧程序并重新接通…' : '正在处理…'; updateControls();
     try {
       if (op === 'refresh') await refresh();
@@ -512,9 +521,10 @@ function createCompanyRoomsPage({ document, window, ipcRenderer, closeOtherPanel
           catch (error) { tab = 'plan'; render(); error.focusPlan = true; throw error; }
         }
         if (op === 'save' || dirty && ['start', 'test', 'once', 'test-message', 'read-rooms'].includes(op)) await save();
-        if (op !== 'save') await call('room-command', { op, rules: op === 'remove-pending' ? { id: b.dataset.id } : {} });
+        if (op !== 'save') result = await call('room-command', { op, rules: op === 'remove-pending' ? { id: b.dataset.id } : {} });
       }
-      slot('message').textContent = ({ save: '设置已保存', pause: '已请求停止，待浏览器退出后即可修改', start: '已启动守护', once: '已启动本次抢订，请在流程和记录中查看结果', test: '正在测试填表，不会提交预订', login: '请在打开的浏览器中完成登录', 'read-rooms': '正在读取会议室，通常约 20 秒', 'test-message': '正在发送测试消息，请查看下方发送结果', recheck: '已重新检测并接通', 'stop-external': '旧程序已结束，已重新接通' })[op] || '操作已完成';
+      slot('message').textContent = op === 'login' && result?.pausedForLogin ? '已先暂停守护并打开登录浏览器（Edge 窗口），登好后守护自动恢复；没看到窗口就点任务栏里的 Edge'
+        : op === 'login' ? '已打开登录浏览器（Edge 窗口），用工号密码或扫码登录即可；没看到窗口就点任务栏里的 Edge' : ({ save: '设置已保存', pause: '已请求停止，待浏览器退出后即可修改', start: '已启动守护', once: '已启动本次抢订，请在流程和记录中查看结果', test: '正在测试填表，不会提交预订', login: '请在打开的浏览器中完成登录', 'read-rooms': '正在读取会议室，通常约 20 秒', 'test-message': '正在发送测试消息，请查看下方发送结果', recheck: '已重新检测并接通', 'stop-external': '旧程序已结束，已重新接通' })[op] || '操作已完成';
     } catch (error) { slot('message').textContent = '操作未完成：' + error.message; if (error.focusPlan) host.dataset.focusPlan = '1'; }
     finally { busy = false; await refresh(); updateControls(); if (host.dataset.focusPlan) { delete host.dataset.focusPlan; host.querySelector('[data-cr-new-room]')?.focus(); } }
   }

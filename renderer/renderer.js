@@ -10523,10 +10523,20 @@ require('./sidebar-folder-drag').attachSidebarFolderDrag({
   listEl: sessionListEl, sidebarFolders: sidebarFoldersController, folderEntityKey: sidebarFolderEntityKey,
   notify: message => showToast(message, 'error'),
 });
+// 定时发送（Issue #18 #27）：右键「定时发送…」和设置菜单「⏰ 定时发送任务」共用一个对话框。
+const scheduledPromptsUi = require('./scheduled-prompts-ui').createScheduledPromptsUi({ document, ipcRenderer,
+  toast: (message, level) => require('./groupchat-fork-ui.js').showForkToast(document, message, level) });
+document.getElementById('options-scheduled-prompts')?.addEventListener('click', (event) => {
+  event.stopPropagation();
+  const optionsMenu = document.getElementById('options-menu');
+  if (optionsMenu) optionsMenu.style.display = 'none';
+  void scheduledPromptsUi.open({ tab: 'list' });
+});
 const sessionContextMenu = createSessionContextMenuController({
   document,
   window,
   contextMenuEl,
+  openSchedule: target => { void scheduledPromptsUi.open({ target, tab: 'new' }); },
   requestRename: requestSessionRename,
   sidebarFolders: sidebarFoldersController,
   folderEntityKey: sidebarFolderEntityKey,

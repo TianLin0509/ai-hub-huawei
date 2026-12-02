@@ -513,10 +513,15 @@ function createAvatarPage({ document, window, ipcRenderer, closeOtherPanels = ()
       <div class="avx-card"><h3>当前会话</h3><p class="avx-m">${a.session.alive ? `运行中，已处理 ${a.session.questions} 条，到 80 条自动换新。` : '闲置时自动休眠，有新消息时启动。'}记忆都在文件里，换新不丢。</p>${workCwdLine()}${pickMissLine(a)}</div></div></div>`;
   }
   // 启动目录（R64）：公司 CodeAgent 按启动目录管控外部模型，换过目录时写清在哪、为什么，给恢复默认。
+  // Issue #33：一直显示，给「更改」——本人可以给分身选默认工作路径（任何文件夹，选过就记住，所有分身共用）。
   function workCwdLine() {
     const w = data?.workCwd;
-    if (!w?.path) return '';
-    return `<p class="avx-m" title="${esc(w.path)}">启动目录：${esc(w.path)}（${w.source === 'auto' ? '所选模型要在公司代码仓库里用，自动沿用你在主页用过的仓库' : '你选的公司代码仓库'}）。分身只读自己的文件，不改这个仓库。 <button class="avx-btn s" data-av="work-cwd-reset">恢复默认</button></p>`;
+    const change = '<button class="avx-btn s" data-av="work-cwd-pick">更改</button>';
+    if (!w?.path) return `<p class="avx-m">启动目录：分身自己的工作目录（默认）。 ${change}</p>`;
+    const why = w.missing ? '找不到这个文件夹了，先在分身自己的工作目录里启动；换一个或恢复默认'
+      : w.source === 'auto' ? '所选模型要在公司代码仓库里用，自动沿用你在主页用过的仓库'
+        : w.repo === false ? '你选的文件夹；它不是公司代码仓库，选外部模型时可能被公司管控拦下，届时按提示换成代码仓库或内部模型' : '你选的公司代码仓库';
+    return `<p class="avx-m" title="${esc(w.path)}">启动目录：${esc(w.path)}（${why}）。分身只读自己的文件，不改这个目录。 ${change} <button class="avx-btn s" data-av="work-cwd-reset">恢复默认</button></p>`;
   }
   // 分身会话启动时没选上所选模型（R53 第 4 件）：就地说清选的是谁、现在用的是谁，给「打开后台手动选」（同会话下拉失败时的按钮）。
   function pickMissLine(a) {
@@ -764,11 +769,13 @@ function createAvatarPage({ document, window, ipcRenderer, closeOtherPanels = ()
   }
   // 分身会话的启动目录（R64）：选公司代码仓库 / 恢复默认。选错了主进程说明原因，就地显示。
   async function pickWorkCwd(reset = false) {
-    const r = await call('work-cwd', reset ? { reset: true } : {});
+    let r;
+    // 选的目录不行（找不到等）：就地说清，原来的启动目录不动（Issue #33）。
+    try { r = await call('work-cwd', reset ? { reset: true } : {}); } catch (e) { flash(e?.message || '启动目录没改成，请再选一次'); render(); return; }
     if (r?.canceled) return;
     // 试答页签里的同一条报错也撤掉，免得选好目录后红框还挂着（R64 审查 P1）。
     if (!reset) for (const t of Object.values(tryouts)) if (['trusted_repo_required', 'external_model_blocked'].includes(t?.failure?.code)) t.failure = null;
-    accept(r); flash(reset ? '已恢复默认：分身在自己的工作目录里启动。' : `分身改在「${r?.workCwd?.path || ''}」里启动，被拦下的消息已重新排队。`); render();
+    accept(r); flash(reset ? '已恢复默认：分身在自己的工作目录里启动。' : `分身改在「${r?.workCwd?.path || ''}」里启动，下一轮生效、被拦下的消息已重新排队${r?.workCwd?.repo === false ? '（不是公司代码仓库：选外部模型时可能被管控拦下）' : ''}。`); render();
   }
   async function fixAction(kind, b) {
     // 试答区的报错：「重试」只重跑这次试答（原问题、样本、同意态都沿用），绝不走正式巡检 avatar:recheck。
@@ -922,6 +929,7 @@ function createAvatarPage({ document, window, ipcRenderer, closeOtherPanels = ()
     if (op === 'wiz-back') { wiz.step = 1; render(); return; }
     if (op === 'wiz-adv') { wiz.adv = !wiz.adv; render(); return; }
     if (op === 'work-cwd-reset') { await pickWorkCwd(true); return; }
+    if (op === 'work-cwd-pick') { await pickWorkCwd(); return; }
     if (op === 'wiz-kind') { wiz.kind = b.dataset.k === 'all' ? 'all' : 'pick'; render(); return; }
     if (op === 'pick-page') { const st = pickers[b.dataset.key]; if (st) st.page = Math.max(0, st.page + Number(b.dataset.d)); render(); return; }
     if (op === 'pick-bulk') { await pickBulk(b.dataset.key, b.dataset.m); return; }

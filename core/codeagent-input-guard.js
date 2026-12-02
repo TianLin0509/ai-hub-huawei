@@ -11,6 +11,7 @@ const CODEAGENT_MENU_CLOSE_WAIT_MS = 1000;
 const CODEAGENT_BYPASS_ACCEPT_WAIT_MS = 5000;
 const CODEAGENT_INPUT_RESIDUAL = 'codeagent-input-residual';
 const CODEAGENT_CLEAR_CONFIRM_MS = 2000;
+const UNRECOGNIZED_LOG_MS = 10 * 60_000;
 const controllers = new WeakMap();
 
 function choiceMenuOpen(lines) {
@@ -74,6 +75,18 @@ function createCodeAgentInputGuard(manager, {
   },
 } = {}) {
   const previous = new Map(), blocked = new Map(), stopping = new Set();
+  // 认不出终端输入框、但这次发送照常放行（sendBlocked=false）只是读屏没对上，不是故障（Issue #17：一位同事一天累计 150 条，
+  // 每条 Issue 的「近期报错」都被它占位）。记成 input-frame-unrecognized（不带 failed 字样，反馈摘要不再当报错），
+  // 同一会话同一阶段 10 分钟只记一条；真拦下发送的、超时和读屏出错仍按 input-read-failed 记。
+  const unrecognizedAt = new Map();
+  const readFailed = (sid, fields) => {
+    if (fields.reason !== 'frame-unrecognized' || fields.sendBlocked) return diagnose('input-read-failed', fields);
+    const key = `${sid}|${fields.stage}`, at = now(), last = unrecognizedAt.get(key);
+    if (last && at - last < UNRECOGNIZED_LOG_MS) return;
+    unrecognizedAt.set(key, at);
+    if (unrecognizedAt.size > 200) unrecognizedAt.delete(unrecognizedAt.keys().next().value);
+    diagnose('input-frame-unrecognized', fields);
+  };
   // 「仍然发送」（2026-11-30 热修）：用户在「终端输入框未能清空」提示上点了它，这个会话 15 秒内的下一次发送不再因残留拦下。
   const forced = new Map();
   const forceActive = sid => { const until = forced.get(sid); if (until && until.session === sessionKey(sid) && now() < until.at) return true; forced.delete(sid); return false; };
@@ -108,7 +121,7 @@ function createCodeAgentInputGuard(manager, {
       if (!inspectScreen && snapshot.state === 'unknown') throw new Error('input-frame-unknown');
       return snapshot;
     } catch (error) {
-      diagnose('input-read-failed', { reason: expired ? 'timeout' : error?.message === 'input-frame-unknown' ? 'frame-unrecognized' : reason, stage, sendBlocked });
+      readFailed(sid, { reason: expired ? 'timeout' : error?.message === 'input-frame-unknown' ? 'frame-unrecognized' : reason, stage, sendBlocked });
       return { state: 'unknown', text: '', readFailed: true };
     } finally { clearTimer(timer); screen?.dispose(); }
   }
@@ -185,7 +198,7 @@ function createCodeAgentInputGuard(manager, {
         snapshot = closed.snapshot;
       } else snapshot = await read(sid, CODEAGENT_INPUT_READ_WAIT_MS, false, 'check');
       if (snapshot.state === 'unknown' && !snapshot.readFailed) {
-        diagnose('input-read-failed', { reason: 'frame-unrecognized', stage: 'check', sendBlocked: false }); snapshot = { state: 'unknown', text: '', readFailed: true };
+        readFailed(sid, { reason: 'frame-unrecognized', stage: 'check', sendBlocked: false }); snapshot = { state: 'unknown', text: '', readFailed: true };
       }
       const result = describe(sid, snapshot);
       if (!result.input) return result;

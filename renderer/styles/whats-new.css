@@ -8,6 +8,9 @@
 .wn-entry header time { margin-left: auto; font-size: 12px; color: var(--fg-muted); }
 .wn-entry ul { margin: 0; padding-left: 18px; }
 .wn-entry li { margin: 4px 0; font-size: 13px; line-height: 1.6; color: var(--fg-strong); }
+.wn-acts { display: inline-flex; gap: 6px; margin-left: 8px; vertical-align: 1px; }
+.wn-act { padding: 0 8px; border: 1px solid var(--border-subtle); border-radius: 999px; background: transparent; color: var(--brand); font: inherit; font-size: 12px; line-height: 20px; cursor: pointer; white-space: nowrap; }
+.wn-act:hover { border-color: var(--brand); background: var(--brand-tint); }
 .wn-tag { display: inline-flex; align-items: center; padding: 1px 8px; border-radius: 999px; font-size: 12px; line-height: 18px; white-space: nowrap; color: var(--brand); background: var(--brand-tint); }
 .wn-empty { color: var(--fg-muted); font-size: 13px; }
 
@@ -26,6 +29,7 @@
 .wn-banner-more { flex: none; color: var(--brand); font-size: 12px; }
 /* 5.6 正式版致谢（从主页挪来）：更新日志顶上一行。 */
 .wn-thanks { margin: 0 0 12px; color: var(--fg-muted); font-size: 12px; line-height: 1.7; }
+.wn-title-pill { margin-left: 6px; font-weight: 500; color: var(--brand); background: var(--brand-tint); }
 .wn-badge { display: inline-block; margin-right: 6px; padding: 0 6px; border-radius: 6px; font-size: 12px; font-weight: 600; line-height: 1.5; color: var(--brand); background: var(--brand-tint); vertical-align: baseline; }
 .wn-older { margin-top: 8px; border-top: 1px solid var(--border-subtle); padding-top: 10px; }
 .wn-older > summary { cursor: pointer; font-size: 12px; color: var(--fg-muted); user-select: none; list-style: none; padding: 4px 0; }

@@ -65,7 +65,10 @@ function attachDiskReleasePanel({ document: doc, request, execute, analyzeUsage,
       + `<details class="dr-protected"><summary>已保留 ${plan.totals?.protectedItems || 0} 项正在使用或无法确认的数据</summary>`
       + (plan.items || []).filter(item => item.tier === 'info').map(itemHtml).join('') + '</details>'
       + '<p class="dr-note">范围：npm、pip、uv、Yarn、Gradle、Chrome / Edge / AppData 浏览器缓存，以及临时 Hub 测试和 Android 测试设备。浏览器登录、正式聊天记录、源码和系统文件保留。共享文件与正在使用的缓存保留。</p></div>'
-      + `<div class="dr-footer"><span data-dr-count>已勾选 ${chosen().length} 项</span><button type="button" class="dr-primary" data-dr-review${chosen().length ? '' : ' disabled'}>预计释放 ${formatBytes(chosenBytes())}</button></div>`;
+      + ((plan.items || []).some(item => item.tier !== 'info')
+        ? `<div class="dr-footer"><span data-dr-count>已勾选 ${chosen().length} 项</span><button type="button" class="dr-primary" data-dr-review${chosen().length ? '' : ' disabled'}>预计释放 ${formatBytes(chosenBytes())}</button></div>`
+        // 没有任何可勾选项时说明原因，不显示「已勾选 0 项」和灰按钮（Issue #15）。
+        : '<div class="dr-footer dr-footer-none" role="status">当前没有可以清理的数据：正在使用或无法确认的数据都已保留，不会删除。</div>');
   }
   function renderConfirm() {
     panel.innerHTML = `${head()}<div class="dr-scroll"><p class="dr-lead">确认后会永久删除下面的数据。执行前会重新检查；文件有变化、仍在使用或含目录链接的项目会跳过。</p>`

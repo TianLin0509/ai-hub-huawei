@@ -18,7 +18,7 @@ function slotOf(now) {
 }
 function nextSlotAt(now) {
   for (let d = 0; d < 8; d += 1) for (const h of REVIEW_HOURS) {
-    const day = D.dayKey(now + d * 86400000), at = Date.parse(`${day}T${String(h).padStart(2, '0')}:00:00+08:00`);
+    const day = D.dayKey(now + d * 86400000), at = D.zonedAt(day, `${String(h).padStart(2, '0')}:00:00`);
     if (at > now) return at;
   }
   return null;

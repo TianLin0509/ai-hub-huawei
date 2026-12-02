@@ -78,8 +78,8 @@ class PetReminders {
     const now = this.a.now();
     let at = now;
     if (args.at !== undefined) {
-      if (typeof args.at !== 'string' || !/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})?$/.test(args.at)) throw new Error('提醒时间请用上海时间 YYYY-MM-DDTHH:mm:ss，可带时区偏移');
-      at = D.timeValue(args.at, 'Asia/Shanghai').at;
+      if (typeof args.at !== 'string' || !/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})?$/.test(args.at)) throw new Error(`提醒时间请用${D.ZONE_WORD}时间 YYYY-MM-DDTHH:mm:ss，可带时区偏移`);
+      at = D.timeValue(args.at, D.DISPLAY_ZONE).at;
       if (!Number.isFinite(at)) throw new Error('提醒时间无效，请核对日期和时区');
       if (at <= now) throw new Error('提醒时间已过去；立即提醒请省略 at');
     }

@@ -6,7 +6,10 @@
 // closeChoice（2026-11-21，同事反馈「点关闭直接退出，找不到最小化到托盘」）：托盘没开、也从没选过时，
 // 第一次点关闭就地问一句「最小化到托盘 / 退出」，选择记住，之后在「可选功能」里随时改。
 //   { pending(): bool, ask(win): 'tray' | 'quit' | 'cancel', remember(tray: bool) }
-function createTrayController({ Tray, Menu, getIcon, getMainWindow, focusWindow, quit, isEnabled, canNotify = () => true, closeChoice = null, logger = console, title = 'AI Hub' }) {
+// busyClose（Issue #24，2026-12-01）：没开「最小化到托盘」时点关闭，若有会话正在回答，先问一次
+// 「最小化到托盘，任务继续（推荐）/ 仍然退出 / 取消」；没有会话在回答照旧直接关（与以前一致，不多弹窗）。
+//   busyClose.list() → 正在回答的会话 [{ title }]；busyClose.ask(win, list) → 'tray' | 'quit' | 'cancel'。
+function createTrayController({ Tray, Menu, getIcon, getMainWindow, focusWindow, quit, isEnabled, canNotify = () => true, closeChoice = null, busyClose = null, logger = console, title = 'AI Hub' }) {
   let tray = null;
   let quitting = false;
   let hintShown = false;
@@ -58,19 +61,37 @@ function createTrayController({ Tray, Menu, getIcon, getMainWindow, focusWindow,
     return choice === 'tray' ? 'tray' : 'quit';
   }
 
+  // 有会话正在回答时退出前问一次。返回 'tray'（只这一次藏到托盘，不改设置）、'quit' 或 'cancel'。
+  function askBusyClose(win) {
+    if (!busyClose) return 'quit';
+    let list = [];
+    try { list = busyClose.list() || []; } catch (_) { list = []; }
+    if (!list.length) return 'quit';
+    try { return busyClose.ask(win, list) || 'cancel'; }
+    catch (error) { logger.warn?.('[tray] 会话在回答的关窗确认没弹出来，按原样退出：', error && error.message); return 'quit'; }
+  }
+
   // 主窗口 close 事件里先问它：返回 true 表示已藏到托盘（或用户取消了关闭），调用方别再走退出流程。
   function interceptClose(event) {
     if (quitting) return false;
     const win = getMainWindow();
     if (!win || win.isDestroyed()) return false;
+    let once = false;
     if (!isEnabled()) {
       const choice = askFirstClose(event, win);
       if (choice === 'cancel') return true;
-      if (choice !== 'tray' || !isEnabled()) return false;
+      if (choice !== 'tray' || !isEnabled()) {
+        const busy = askBusyClose(win);
+        if (busy === 'cancel') { event.preventDefault(); return true; }
+        if (busy !== 'tray') return false;
+        once = true;
+      }
     }
     try { ensureTray(); } catch (error) { logger.warn?.('[tray] 托盘图标没建起来，按原样退出：', error && error.message); return false; }
     event.preventDefault();
     win.hide();
+    // 只这一次藏到托盘：窗口再打开时，没开托盘功能就把临时图标收起。
+    if (once && typeof win.once === 'function') win.once('show', () => { if (!isEnabled()) destroyTray(); });
     if (!hintShown && canNotify() && typeof tray.displayBalloon === 'function') {
       hintShown = true;
       try { tray.displayBalloon({ title, content: '已最小化到托盘，单击图标打开；右键可退出。', noSound: true }); } catch (_) {}
@@ -112,4 +133,23 @@ function closeChoiceFromButton(index) {
   return index === 0 ? 'tray' : index === 1 ? 'quit' : 'cancel';
 }
 
-module.exports = { createTrayController, closeChoiceDialogOptions, closeChoiceFromButton };
+// 有会话正在回答时点关闭（Issue #24）：按钮顺序与上面一致，同样用 closeChoiceFromButton 换成 'tray' / 'quit' / 'cancel'。
+const BUSY_CLOSE_BUTTONS = ['最小化到托盘，任务继续（推荐）', '仍然退出', '取消'];
+function busyCloseDialogOptions(list = []) {
+  const names = list.slice(0, 5).map(x => `· ${x.title || '未命名会话'}`);
+  if (list.length > 5) names.push(`· 另有 ${list.length - 5} 个`);
+  return {
+    type: 'warning',
+    title: '关闭 AI Hub',
+    message: `${list.length} 个会话正在回答，现在退出会把回答打断在半路。`,
+    detail: [...names, '',
+      '最小化到托盘：窗口收到右下角托盘，会话继续回答；单击托盘图标打开。只这一次，不改你的设置。',
+      '仍然退出：结束所有会话（下次打开后侧栏会提示续跑）。'].join('\n'),
+    buttons: BUSY_CLOSE_BUTTONS.slice(),
+    defaultId: 0,
+    cancelId: 2,
+    noLink: true,
+  };
+}
+
+module.exports = { createTrayController, closeChoiceDialogOptions, closeChoiceFromButton, busyCloseDialogOptions };

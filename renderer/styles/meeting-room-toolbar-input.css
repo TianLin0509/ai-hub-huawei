@@ -515,6 +515,9 @@
   border-radius: var(--radius-sm);
   background: var(--bg-secondary, var(--surface-raised));
   box-shadow: var(--shadow-md);
+  /* 成员多或窗口矮时列表自己滚动，键盘高亮项自动滚入可见区，按键说明钉在底部 */
+  max-height: min(320px, 50vh);
+  overflow-y: auto;
 }
 
 .mr-gc-mention-item {
@@ -534,9 +537,22 @@
   text-align: left;
 }
 
-.mr-gc-mention-item:hover,
+/* 当前项（键盘高亮 / 鼠标所指）要一眼看出来：强调色浅底 + 左侧色条（Issue #16） */
 .mr-gc-mention-item.active {
-  background: var(--bg-hover, var(--surface-overlay));
+  background: color-mix(in srgb, var(--accent, var(--mark-indigo)) 14%, transparent);
+  box-shadow: inset 3px 0 0 var(--accent, var(--mark-indigo));
+}
+
+.mr-gc-mention-keys {
+  position: sticky;
+  bottom: -4px;
+  background: var(--bg-secondary, var(--surface-raised));
+  padding: 5px 9px 2px;
+  border-top: 1px solid var(--border-subtle, var(--border-mid));
+  margin-top: 2px;
+  color: var(--text-secondary, var(--fg-muted));
+  font-size: 11px;
+  white-space: nowrap;
 }
 
 .mr-gc-mention-label {

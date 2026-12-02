@@ -78,6 +78,39 @@ function atomicWrite(file, text, fsModule) {
   }
 }
 
+function cleanStaleCompanionSettings({ dataDir, personalDir, allowed, authoritative, now, fsModule }) {
+  if (!authoritative || !Array.isArray(allowed) || !allowed.length) {
+    return { cleanedLocal: 0, cleanedWorkspaces: 0, cleanedTotal: 0, cleanupErrors: [] };
+  }
+  const ws = require('./codeagent-workspace-settings');
+  const cleanupErrors = [];
+  let cleanedLocal = 0;
+  try {
+    const localFile = path.join(personalDir, 'settings.local.json');
+    const localRes = ws.sanitizeSettingsFile(localFile, {
+      allowed, authoritative: true, configDir: personalDir,
+      removeConflict: false, clearProvider: false, now, fsModule,
+    });
+    if (localRes.changed) cleanedLocal = 1;
+    else if (localRes.error) cleanupErrors.push(`settings.local.json: ${localRes.error}`);
+  } catch (error) {
+    cleanupErrors.push(`settings.local.json: ${error.message || String(error)}`);
+  }
+  let cleanedWorkspaces = 0;
+  if (dataDir) {
+    try {
+      const wsRes = ws.sanitizeAllManagedWorkspaces({
+        dataDir, personalDir, allowed, authoritative: true, now, fsModule,
+      });
+      cleanedWorkspaces = wsRes.cleaned.length;
+      for (const e of wsRes.errors) cleanupErrors.push(`${e.file}: ${e.error}`);
+    } catch (error) {
+      cleanupErrors.push(`workspaces: ${error.message || String(error)}`);
+    }
+  }
+  return { cleanedLocal, cleanedWorkspaces, cleanedTotal: cleanedLocal + cleanedWorkspaces, cleanupErrors };
+}
+
 // 返回 { ok, changed, before, after, backup, verified, verifiedBy, rolledBack?, error?, code?, detail?, allowed }；
 // 参数或前提不对抛带 code 的错误（调用方回报固定文案）。
 // 权限校验（审核 2026-10-19）：目标模型要在权限清单里，并且满足其一——(a) 清单来自探测文件；(b) answered（个人账号上实际作答过的模型）能证明；
@@ -126,7 +159,9 @@ function setPersonalModel({ dataDir, personalDir, model = '', restore = false, f
     else throw fail('unverified', `个人账号的权限清单不权威（没经过探测，也不是 CodeAgent 自己的账号清单），也没有个人账号实际用 ${target} 作答过的记录，没改；请在公司 Hub 点「获取模型权限」，或者用 --force-unverified 强制写入`);
   }
   if (target === before) {
-    return { ok: true, changed: false, before: before ?? '', after: target ?? '', backup: null, verified: true, verifiedBy, allowed, restoredFrom };
+    const cleanup = !restore ? cleanStaleCompanionSettings({ dataDir, personalDir, allowed, authoritative: list.authoritative, now, fsModule })
+      : { cleanedLocal: 0, cleanedWorkspaces: 0, cleanedTotal: 0, cleanupErrors: [] };
+    return { ok: true, changed: false, before: before ?? '', after: target ?? '', backup: null, verified: true, verifiedBy, allowed, restoredFrom, ...cleanup };
   }
 
   // 1. 整份备份（原来没有文件就记成 {}，撤销时等于去掉 model）
@@ -165,7 +200,10 @@ function setPersonalModel({ dataDir, personalDir, model = '', restore = false, f
   for (const group of [all.filter(n => !n.endsWith('-undo')), all.filter(n => n.endsWith('-undo'))]) {
     for (const old of group.slice(0, Math.max(0, group.length - KEEP_BACKUPS))) { try { fsModule.rmSync(path.join(personalDir, old), { force: true }); } catch { /* 删不掉下次再删 */ } }
   }
-  return { ok: true, changed: true, before: before ?? '', after: target ?? '', backup, verified: true, verifiedBy, allowed, restoredFrom };
+  // 5. 改成有效模型时，同步清理 ~/.cac/settings.local.json 与 Hub 自管自动工作区里残留的失效模型（不在权威清单内）。
+  const cleanup = !restore ? cleanStaleCompanionSettings({ dataDir, personalDir, allowed, authoritative: list.authoritative, now, fsModule })
+    : { cleanedLocal: 0, cleanedWorkspaces: 0, cleanedTotal: 0, cleanupErrors: [] };
+  return { ok: true, changed: true, before: before ?? '', after: target ?? '', backup, verified: true, verifiedBy, allowed, restoredFrom, ...cleanup };
 }
 
 module.exports = { setPersonalModel, allowedModels, answeredProves, listBackups, latestBackup, BACKUP_PREFIX, KEEP_BACKUPS };

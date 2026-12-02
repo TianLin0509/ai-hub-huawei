@@ -8,7 +8,13 @@ const SLOW_RETRY_MS = 30 * 60000;
 // 隔 1.5 秒再查一次；仍认不出、而 10 分钟内确认过在线，就先按在线继续取数，1 分钟后再核对——不因一句没见过的输出停掉整轮取数。
 const UNKNOWN_RETRY_MS = 1500, ONLINE_GRACE_MS = 10 * 60000;
 // 和 welink.js 共用一张「要重新登录」的说法表（含 1.0.20 的 Not logged in / Token expired and refresh token invalid）。
-const authFailure = text => W.AUTH_FAILURE.test(String(text || ''));
+const authFailure = text => W.authFailed(text);
+// Issue #21：令牌过期但可自动续（loginState 的 refreshable）时，跑这条最轻的只读查询让 welink-cli 自己用刷新令牌续上。
+// 只读、可重复（取数里同一条命令），不出二维码；auth login 是扫码登录，不能拿来续这种令牌。
+const TOUCH_ARGS = ['im', 'query-recent-conversation', '--count', '1'];
+const TOUCH_TIMEOUT_MS = 30000;
+// 返工 r1：认不出原因的续期失败最多容忍连续 3 次（每次间隔约 5 分钟的例行检查），之后按过期提示扫码。
+const REFRESH_FAIL_LIMIT = 3;
 // 只保留失败诊断，不把状态输出中的凭据带到 auth.json 或界面。
 const safeDiagnostic = text => String(text || '').replace(/((?:token|ticket|secret|password|authorization)\w*["']?\s*[:=]\s*)[^\r\n]+/gi, '$1***')
   .replace(/\bBearer\s+\S+/gi, 'Bearer ***').trim().slice(0, 300);
@@ -57,7 +63,7 @@ class AuthKeeper {
     this.a.write('auth.json', this.current); this.a.changed();
   }
   online(login, renewed = false, manual = false) {
-    this.set({ state: 'online', login, error: '', renewCause: null, lastCheckAt: this.a.now(), scanAttempts: 0, notified: false, noticeId: '', lastOkAt: this.a.now(), lastOkUid: login?.uid || this.current.lastOkUid || null,
+    this.set({ state: 'online', login, error: '', renewCause: null, lastCheckAt: this.a.now(), scanAttempts: 0, refreshFails: 0, notified: false, noticeId: '', lastOkAt: this.a.now(), lastOkUid: login?.uid || this.current.lastOkUid || null,
       ...(renewed ? { lastRenewAt: this.a.now(), renewedVia: 'cli' } : {}) }, { manual });
   }
   manualSucceeded(login) { if (!this.wrongAccount(login, this.a.now(), { manual: true })) this.online(login, false, true); }
@@ -140,6 +146,30 @@ class AuthKeeper {
         if (this.sharedState()?.state === 'signed_out') return this.status();
         text = result.stdout + '\n' + result.stderr;
         login = { ...W.loginState(text), checkedAt: this.a.now(), exitCode: result.code };
+      }
+      // Issue #21：令牌过期但 CLI 说「下一条命令自动续」——先让它续（跑一条最轻的只读查询），再复核，不去跑扫码登录。
+      if (login.reason === 'refreshable') {
+        let touch;
+        try { touch = await this.a.rawWelink(TOUCH_ARGS, { timeoutMs: TOUCH_TIMEOUT_MS }); }
+        catch (error) { touch = { code: -1, stdout: '', stderr: String(error?.message || error) }; }
+        if (this.closed || this.sharedState()?.state === 'signed_out') return this.status();
+        result = await this.a.rawWelink(['auth', 'status']);
+        if (this.closed || this.sharedState()?.state === 'signed_out') return this.status();
+        text = result.stdout + '\n' + result.stderr;
+        login = { ...W.loginState(text), checkedAt: this.a.now(), exitCode: result.code };
+        if (login.reason === 'refreshable') {
+          // 续了还是过期：CLI 报刷新令牌失效 / 要重新登录才算真过期（走原来的续期与扫码）；否则多半是网络一时不通，先不叫人扫码，稍后自动再查。
+          // 返工 r1：认不出原因的续期失败连续 REFRESH_FAIL_LIMIT 次，也按过期处理、显示扫码——刷新令牌真失效而 CLI 措辞没认出来时，不能永远停在「稍后重查」。
+          const touchText = String(touch?.stdout || '') + '\n' + String(touch?.stderr || '');
+          const fails = (this.current.refreshFails || 0) + 1;
+          if (authFailure(touchText) || fails >= REFRESH_FAIL_LIMIT) {
+            login = { ...login, reason: 'expired', refreshable: false };
+            this.set({ refreshFails: 0 });
+          } else {
+            login = { ...login, reason: 'error', error: `登录令牌到期，WeLink 这次没能自动续上（多半是网络一时不通），稍后自动重查（第 ${fails} 次，连续 ${REFRESH_FAIL_LIMIT} 次续不上会请你扫码）` };
+            this.set({ refreshFails: fails });
+          }
+        }
       }
       if (login.reason === 'unknown' && result.code === 0 && this.current.lastOkUid && now - (this.current.lastOkAt || 0) < ONLINE_GRACE_MS) {
         this.set({ state: 'online', login: { ok: true, uid: this.current.lastOkUid, checkedAt: now, unverified: true }, error: '', lastCheckAt: now - CHECK_MS + 60000 });

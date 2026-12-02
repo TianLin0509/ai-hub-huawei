@@ -664,9 +664,10 @@
     bubbleId = '';
     hideQuick();
     panelEl.hidden = false;
+    api.panelOpen?.(true);
     layoutOverlays();
   }
-  function hidePanel() { panelEl.hidden = true; setHit(false); }
+  function hidePanel() { const was = !panelEl.hidden; panelEl.hidden = true; setHit(false); if (was) api.panelOpen?.(false); }
   $('panel-close').addEventListener('click', hidePanel);
 
   // ---------- 正在跑的会话（2026-11-09） ----------
@@ -803,7 +804,7 @@
   function openAsk() {
     clearTimeout(askCloseTimer);
     hideQuick();
-    panelEl.hidden = true;
+    if (!panelEl.hidden) { panelEl.hidden = true; api.panelOpen?.(false); }
     askEl.hidden = false;
     askSend.disabled = false;
     enableAssistant = false; pendingQuestion = ''; askSend.textContent = '交给助理';

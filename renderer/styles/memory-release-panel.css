@@ -28,7 +28,7 @@
 .mr-row { display: flex; align-items: flex-start; gap: 10px; padding: 8px 0; border-top: 1px solid var(--border-subtle); cursor: pointer; }
 .mr-row.mr-readonly { cursor: default; }
 .mr-check { flex: none; width: 16px; height: 16px; margin: 2px 0 0; accent-color: var(--brand); cursor: pointer; }
-.mr-check-spacer { flex: none; width: 16px; }
+.mr-check-spacer { flex: none; width: 16px; height: 16px; }
 .mr-main { flex: 1; min-width: 0; }
 .mr-main strong { display: block; overflow: hidden; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
 .mr-main small { display: block; margin-top: 3px; overflow: hidden; color: var(--fg-muted); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
@@ -74,3 +74,5 @@
 .cfg-low-overhead-keep[hidden] { display: none; }
 .cfg-low-overhead-keep label { color: var(--fg-muted); font-size: 12px; }
 .cfg-low-overhead-keep select { width: auto; min-width: 72px; height: 28px; padding: 0 6px; border: 1px solid var(--border-subtle); border-radius: 6px; background: var(--surface-overlay); color: var(--fg-default); font: inherit; font-size: 12px; }
+/* 没有可勾选项时底部的一句说明（Issue #15）：替代「已勾选 0 项」和灰按钮。 */
+.mr-footer.mr-footer-none { box-sizing: border-box; min-height: 54px; color: var(--fg-default); line-height: 1.55; }

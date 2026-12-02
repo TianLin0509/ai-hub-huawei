@@ -46,6 +46,16 @@ const STEP_TEXT = {
   'api-error': '网络或服务端报错后没接上',
   compact: '压缩后没接上',
 };
+// 记录最后一条是「[Request interrupted by user]」，而且写在上一个 Hub 开始退出（正常退出记的 quitStartedAt）
+// 或最后一次心跳（崩溃、被强杀时只有每分钟的心跳）之后：Hub 一退出，CLI 失去父进程、自己收尾，顺手写下这句（Issue #24：
+// CLI 日志 orphan_detected_win32_ppid 后 1–2 秒）。用户在 Hub 退出前按的 Esc 早于这个时刻，仍按用户主动停处理。
+const HUB_EXIT_SLACK_MS = 3000;
+function interruptedByHubExit(state, hub = {}) {
+  if (!state || state.lastKind !== 'interrupted' || state.lastAt == null) return false;
+  const since = Number(hub.quitStartedAt) || Number(hub.writtenAt) || 0;
+  return since > 0 && state.lastAt >= since - HUB_EXIT_SLACK_MS;
+}
+
 function stepOf(state, verdict) {
   return STEP_TEXT[state && state.lastKind] || (verdict && verdict.label) || '';
 }
@@ -83,15 +93,26 @@ class ResumeCandidates {
     try { this._write(this.interruptedFile, { cards, dismissed: [...this.dismissed].filter(k => keep.has(k)) }); } catch { /* 只影响重启后卡片是否还在 */ }
   }
 
+  // Hub 开始退出（before-quit 第一次）：记下退出时刻，写最后一次心跳，之后不再覆盖。
+  // 退出途中 PTY 会被逐个收尾、会话变成休眠或被移出清单，再写会把正在回答的会话从清单里丢掉；
+  // 记下的退出时刻用来认出「CLI 在 Hub 退出时自己写下的 [Request interrupted by user]」（Issue #24）。
+  markQuitting() {
+    if (this.quitStartedAt) return;
+    this.quitStartedAt = this.now();
+    this.writeHeartbeat({ final: true });
+  }
+
   // 本 Hub 开着哪些会话（只记 Claude 家族、非群聊、非内部会话、没休眠的），下一个 Hub 据此找「断了的」。
-  writeHeartbeat() {
+  writeHeartbeat({ final = false } = {}) {
+    if (this.quitStartedAt && !final) return;
     const sessions = [];
     for (const s of this.listSessions()) {
       if (!s || s.status === 'dormant' || s.meetingId || s.purpose || s.hiddenFromSidebar || !isClaudeFamily(baseKind(s.kind))) continue;
       sessions.push({ id: s.id, kind: s.kind, title: String(s.title || '').slice(0, 60), transcriptPath: s.transcriptPath || '',
         ccSessionId: s.ccSessionId || '', cwd: s.cwd || '', codeagentConfigDir: s.codeagentConfigDir || '', codeagentPoolAccount: s.codeagentPoolAccount || '' });
     }
-    try { this._write(path.join(this.dir, `${LIVE_PREFIX}${this.pid}.json`), { pid: this.pid, writtenAt: this.now(), sessions }); } catch { /* 下一轮再写 */ }
+    const data = { pid: this.pid, writtenAt: this.now(), sessions, ...(this.quitStartedAt ? { quitStartedAt: this.quitStartedAt } : {}) };
+    try { this._write(path.join(this.dir, `${LIVE_PREFIX}${this.pid}.json`), data); } catch { /* 下一轮再写 */ }
   }
 
   // 手动「重启 Hub」的现场里列着的会话由 hub-restart 自己续，这里不出卡（它也会认领同一个键）；重启失败取消的现场不算。
@@ -127,7 +148,7 @@ class ResumeCandidates {
       for (const s of (data && Array.isArray(data.sessions)) ? data.sessions : []) {
         if (!s || !s.id || planned.has(s.id) || claims.peekClaim(this.dataDir, s.id, interruption)) continue;
         if (this.now() - (Number(data.writtenAt) || 0) > 7 * DAY) continue;
-        const card = this._judgeInterrupted(s, interruption);
+        const card = this._judgeInterrupted(s, interruption, data);
         if (card) { this.cards.set(card.key, card); added++; }
       }
       try { this.fs.rmSync(file, { force: true }); } catch { /* 下次再删 */ }
@@ -136,14 +157,16 @@ class ResumeCandidates {
     return added;
   }
 
-  _judgeInterrupted(meta, interruption) {
+  _judgeInterrupted(meta, interruption, hub = {}) {
     let state;
     try { state = readState(meta, this.fs); } catch { state = null; }
     if (!state || state.lastAt == null) return null;
+    const hubExitInterrupt = interruptedByHubExit(state, hub);
     // 进程确定没了：不等判停线（判停线是给活着的会话防误报的），按停在哪一步直接判。
-    const verdict = judgeStall(state, { now: state.lastAt + DAY, kind: baseKind(meta.kind), processAlive: false, interruption: 'hub-restart' });
+    const verdict = judgeStall(state, { now: state.lastAt + DAY, kind: baseKind(meta.kind), processAlive: false, interruption: 'hub-restart', hubExitInterrupt });
     if (!verdict.stalled) return null;
-    return this._card(meta, { source: 'hub', interruption, verdict, lastAt: state.lastAt, step: stepOf(state, verdict), reason: 'Hub 退出时没做完（更新、重启或异常退出）' });
+    return this._card(meta, { source: 'hub', interruption, verdict, lastAt: state.lastAt, step: hubExitInterrupt ? '回答到一半' : stepOf(state, verdict),
+      reason: hubExitInterrupt ? 'Hub 退出时这一轮正在回答，命令行被一起结束（记录里的「用户中断」不是你按的）' : 'Hub 退出时没做完（更新、重启或异常退出）' });
   }
 
   _card(meta, { source, interruption, verdict, lastAt, reason, step = '' }) {
@@ -253,4 +276,4 @@ class ResumeCandidates {
   }
 }
 
-module.exports = { ResumeCandidates, readState, OWNER };
+module.exports = { ResumeCandidates, readState, interruptedByHubExit, OWNER };

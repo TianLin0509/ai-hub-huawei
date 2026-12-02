@@ -24,6 +24,8 @@ contextBridge.exposeInMainWorld('hubPet', {
   reply: (id, choice) => ipcRenderer.send('hub-pet:reply', { id: String(id || '').slice(0, 160), choice: String(choice || '').slice(0, 12) }),
   ask: (text, enableAssistant = false) => ipcRenderer.send('hub-pet:ask', { text: String(text || '').slice(0, 2000), enableAssistant: enableAssistant === true }),
   askClose: () => ipcRenderer.send('hub-pet:ask-close'),
+  // Issue #32：详情面板开着时「只在提醒时出现」不躲。
+  panelOpen: (on) => ipcRenderer.send('hub-pet:panel-open', on === true),
   // 2026-11-17 r27c：点会话状态灯直达那个会话。
   openSession: (id) => ipcRenderer.send('hub-pet:open-session', String(id || '').slice(0, 160)),
   // 2026-11-17 r27f：悬停快捷钮（问 / 信 / 摸）、系统偏好（减少动态效果）、鼠标靠近。

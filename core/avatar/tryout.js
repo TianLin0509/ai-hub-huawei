@@ -104,7 +104,7 @@ class Tryouts {
       const deps = f.sessions.d;
       runner = new AgentSessions({ ...deps, createSession: (kind, options) => { sessionId = options.id; return deps.createSession(kind, options); } });
       const askOnce = async () => {
-        session = await runner.ensure({ ...av, id: av.id + ':tryout:' + token, name: av.name + ' [试答，不发送]' }, null, dir, { runCwd: f.runCwd(owner, dir) });
+        session = await runner.ensure({ ...av, id: av.id + ':tryout:' + token, name: av.name + ' [试答，不发送]' }, null, dir, f.runOptions(owner, dir));
         check();
         return runner.ask(session, file, { isCurrent: current, dir });
       };

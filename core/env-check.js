@@ -150,7 +150,7 @@ function probeList(ctx) {
         readWelinkLogin(assistant),
       ]);
       const where = `${ver ? 'v' + ver + ' · ' : ''}${cli}`;
-      if (login.ok) return entry('welink', 'welink-cli', 'welink', STATUS.ok, `已登录 · ${where}`);
+      if (login.ok) return entry('welink', 'welink-cli', 'welink', STATUS.ok, `${login.refreshable ? '已登录（令牌到期，下一条命令自动续期）' : '已登录'} · ${where}`);
       if (login.reason === 'expired') {
         return entry('welink', 'welink-cli', 'welink', STATUS.warn, `找到了，但 WeLink 登录已过期 · ${where}`, {
           cause: 'WeLink 的登录令牌过期或作废了，助理取不到消息、会议和邮件。',
@@ -488,6 +488,9 @@ async function readWelinkLogin(assistant) {
     const text = String(r.stdout || '') + '\n' + String(r.stderr || '');
     const login = require('./company-assistant/welink').loginState(text);
     if (login.ok) return { ok: true };
+    // Issue #21：令牌到期、CLI 说下一条命令自动续——登录还在，不报「已过期」。
+    // 返工 r2：体检只读、单项 8 秒，不在这里替它续期（续期要排 3 条命令、可能走到登录），只照实写「待自动续期」；真续不上由助理自己发现并提示扫码。
+    if (login.refreshable) return { ok: true, refreshable: true };
     return { ok: false, reason: login.reason, error: r.code ? `登录状态查询失败（退出码 ${r.code}）` : '', raw: text.trim().slice(0, 400) };
   } catch (error) { return { ok: false, reason: 'unknown', error: error.message, raw: error.message }; }
 }

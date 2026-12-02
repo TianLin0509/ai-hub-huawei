@@ -1,12 +1,15 @@
 'use strict';
 // 桌宠待办卡片的一行输入（2026-11-26）：从「3点 交周报」「明天 订会议室」「30分钟后 回电话」里认出时间，剩下的当标题。
-// 按北京时间理解；只认常见说法，认不出就当不定时待办（宁可不设提醒，也不猜错时间）。
-const BJ = 8 * 3600000, DAY = 86400000, MIN = 60000;
+// 按电脑当前时区理解和显示（Issue #29：出差到东一区，「3点」就是当地 3 点；电脑在东八区时和原来的北京时间一致）；
+// 只认常见说法，认不出就当不定时待办（宁可不设提醒，也不猜错时间）。
+const DAY = 86400000, MIN = 60000;
 const CN = { 零: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10, 十一: 11, 十二: 12 };
 const WEEK = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 日: 0, 天: 0 };
 const num = s => (/^\d+$/.test(s) ? Number(s) : CN[s]);
-const bjDay = ms => Math.floor((ms + BJ) / DAY);
-const bjMidnight = ms => bjDay(ms) * DAY - BJ;
+// 本机日历上的第几天（跨日比较用；夏令时按当时的偏移算）。名字沿用旧的 bjDay，别的模块在引用。
+const bjDay = ms => Math.floor((ms - new Date(ms).getTimezoneOffset() * MIN) / DAY);
+// 本机时区「now 那天往后 days 天的 hour:minute」，夏令时切换日也按墙上时刻算。
+const localAt = (now, days, hour, minute) => { const d = new Date(now); return new Date(d.getFullYear(), d.getMonth(), d.getDate() + days, hour, minute).getTime(); };
 
 // 返回 { title, at（毫秒，或 null）, later（移到「稍后」，不设时间）}。
 // 时间词只认句首或句尾（「3点 交周报」「交周报 明天3点」）；句子中间的不动——「订周四会议室」是要订周四的会议室，不是周四提醒。
@@ -54,7 +57,7 @@ function parseTodo(text, now = Date.now()) {
       dayOffset = { 今天: 0, 今晚: 0, 明天: 1, 明早: 1, 明晚: 1, 后天: 2 }[m[0]];
       dateWord = m[0];
     } else if ((m = got.week)) {
-      const want = WEEK[m[2]], today = new Date(now + BJ).getUTCDay();
+      const want = WEEK[m[2]], today = new Date(now).getDay();
       // 「周五」指这周还没过的那天（今天或已过就指下周）；「下周一」指下一个自然周的周一。
       let d = (want - today + 7) % 7;
       if (m[1]) d = ((8 - today) % 7 || 7) + (want + 6) % 7;
@@ -73,10 +76,9 @@ function parseTodo(text, now = Date.now()) {
       if (hour > 23 || minute > 59) return { title: [...raw].slice(0, 80).join(''), at: null, later: false, warn: '时间没看懂，先按不定时记下' };
     }
     if (dayOffset != null || hour != null) {
-      const base = bjMidnight(now) + (dayOffset || 0) * DAY;
       if (hour == null) { hour = /晚/.test(dateWord) ? 20 : 9; minute = 0; }
-      at = base + hour * 3600000 + minute * MIN;
-      if (dayOffset == null && at <= now) at += DAY;          // 只说了钟点、今天已过：指明天
+      at = localAt(now, dayOffset || 0, hour, minute);
+      if (dayOffset == null && at <= now) at = localAt(now, 1, hour, minute);   // 只说了钟点、今天已过：指明天
       if (at <= now) return { title: [...raw].slice(0, 80).join(''), at: null, later: false, warn: '这个时间已经过了，先按不定时记下' };
     }
   }
@@ -92,13 +94,13 @@ function parseTodo(text, now = Date.now()) {
 // 卡片上的时间小标：今天只写钟点，其他写「明天 9:00」「周五 10:00」「11-30 9:00」。
 function whenText(at, now = Date.now()) {
   if (!Number.isFinite(at)) return '';
-  const d = new Date(at + BJ), hm = d.getUTCHours() + ':' + String(d.getUTCMinutes()).padStart(2, '0');
+  const d = new Date(at), hm = d.getHours() + ':' + String(d.getMinutes()).padStart(2, '0');
   const diff = bjDay(at) - bjDay(now);
   if (diff === 0) return hm;
   if (diff === 1) return '明天 ' + hm;
   if (diff === -1) return '昨天 ' + hm;
-  if (diff > 1 && diff < 7) return '周' + '日一二三四五六'[d.getUTCDay()] + ' ' + hm;
-  return (d.getUTCMonth() + 1) + '-' + d.getUTCDate() + ' ' + hm;
+  if (diff > 1 && diff < 7) return '周' + '日一二三四五六'[d.getDay()] + ' ' + hm;
+  return (d.getMonth() + 1) + '-' + d.getDate() + ' ' + hm;
 }
 
 module.exports = { parseTodo, whenText, bjDay };

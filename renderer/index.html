@@ -120,6 +120,7 @@
   <!-- 底栏 B 版（迷你环 + 会话胶囊）：压住前面各表里的旧底栏样式；one-screen.css 仍须是最后一张。 -->
   <link rel="stylesheet" href="styles/footer-b.css">
   <link rel="stylesheet" href="styles/hw-float.css">
+  <link rel="stylesheet" href="styles/scheduled-prompts.css">
   <link rel="stylesheet" href="styles/channel-status.css">
   <link rel="stylesheet" href="styles/structured-live.css">
   <link rel="stylesheet" href="styles/one-screen.css">
@@ -238,6 +239,7 @@
         <button class="btn-options" id="btn-options" title="选项"><img class="rail-artwork" src="assets/navigation/sticker-v2/settings.png" alt="" aria-hidden="true" /><span class="rail-utility-label">设置</span></button>
         <div class="options-menu" id="options-menu" style="display:none">
           <div class="options-item" id="options-suspend-idle" title="后台每 5 分钟巡检；连续 5 小时无输入输出则自动休眠">💤 自动休眠 · 5 小时（立即扫描）</div>
+          <div class="options-item" id="options-scheduled-prompts" title="到点自动给会话或群聊发预设指令：查看、暂停、删除">⏰ 定时发送任务</div>
           <div class="options-divider"></div>
           <div class="options-item" id="options-settings">⚙️ 设置</div>
         </div>
@@ -387,6 +389,7 @@
         <button class="context-menu-item" data-action="folder-move">移动到目录…</button>
         <button class="context-menu-item" data-action="pin">置顶</button>
         <button class="context-menu-item" data-action="reference" title="复制聊天记录引用，可粘贴到其他会话">引用会话</button>
+        <button class="context-menu-item" data-action="schedule" title="到点自动给它发一条预设指令">定时发送…</button>
         <button class="context-menu-item" data-action="restart">重启</button>
         <button class="context-menu-item" data-action="create-child" title="新建一个会话，作为这位负责人的成员">创建子会话…</button>
         <button class="context-menu-item" data-action="join-group">加入群聊…</button>

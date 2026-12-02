@@ -44,7 +44,7 @@ function createResumeCandidatesService({ ipcMain, dataDir, sessionManager, sendT
       const timer = setRepeat(() => safe(() => service.tick()), TICK_MS);
       timer?.unref?.();
     },
-    beforeQuit() { safe(() => service.writeHeartbeat()); },
+    beforeQuit() { safe(() => service.markQuitting()); },
   };
 }
 

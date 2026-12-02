@@ -139,7 +139,7 @@ class AgentSessions {
   }
   // 活着且没到换新线就接着用，否则开一个新的。cwd 是分身自己的工作目录（rules.md、题目文件都在这里）；
   // runCwd 是会话的启动目录：平时就是 cwd，被外部模型管控拦过后换成公司代码仓库，cwd 经 --add-dir 带上（R64）。
-  async ensure(av, session, cwd, { runCwd = cwd } = {}) {
+  async ensure(av, session, cwd, { runCwd = cwd, runRepo = true } = {}) {
     const meta = session?.id && this.d.getSession(session.id);
     const routes = require('../codeagent-assistant-route');
     // 模型卡点名了供应商时直接按它核对线路，不经助理设置的同名模型改写（R53b）。只在模型卡真生效（会话继承助理线路、
@@ -167,7 +167,7 @@ class AgentSessions {
         ...(addDirs.length ? { addDirs: [...new Set(addDirs)] } : {}), ...backendOptions(av.backend, pickAccount) });
       const created = await this.d.createSession(picked.kind, picked.opts);
       if (created?.ok === false) throw new Error(created.message || created.error || '分身会话没有启动');
-      return { id, questions: 0, startedAt: this.now(), lastAt: this.now(), rulesVersion: av.rulesVersion || 0, ...(samePath(runCwd, cwd) ? {} : { cwd: runCwd }) };
+      return { id, questions: 0, startedAt: this.now(), lastAt: this.now(), rulesVersion: av.rulesVersion || 0, ...(samePath(runCwd, cwd) ? {} : { cwd: runCwd, ...(runRepo === false ? { cwdRepo: false } : {}) }) };
     })();
     this.starting.set(av.id, work);
     try { return await work; } finally { this.starting.delete(av.id); }
@@ -204,7 +204,7 @@ class AgentSessions {
       const screen = this.d.screenError?.(session.id);
       if (screen && screen !== screenBase && screen.at >= askedAt) {
         const kind = require('./trusted-cwd').dirPolicyKind(screen);
-        if (kind) throw Object.assign(new Error(screen.message || 'CodeAgent 拒绝了所选模型'), { code: 'AVATAR_DIR_POLICY', dirPolicy: kind, inRepo: !!session.cwd, raw: screen.message, restart: true });
+        if (kind) throw Object.assign(new Error(screen.message || 'CodeAgent 拒绝了所选模型'), { code: 'AVATAR_DIR_POLICY', dirPolicy: kind, inRepo: !!session.cwd && session.cwdRepo !== false, raw: screen.message, restart: true });
         throw broken(`CodeAgent 报错：${screen.message}`);
       }
       const launchFailure = failures.read(session.id, baseline);

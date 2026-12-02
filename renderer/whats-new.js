@@ -14,7 +14,7 @@
   const write = value => { try { localStorage.setItem(SEEN_KEY, value); } catch {} };
   const shortDate = date => (date ? date.slice(5) : '');
   const entries = loadHistory();
-  let dialog = null, notice = null, banner = null, noticeTimer = null;
+  let dialog = null, notice = null, banner = null, titlePill = null, noticeTimer = null;
   // 现在就算好：一键更新的结果提示比页面准备好更早来问。
   const lastSeen = read() || upgradeFrom();
   let unread = lastSeen ? entriesSince(entries, lastSeen, current) : [];
@@ -61,7 +61,23 @@
     write(current);
     unread = [];
     banner?.remove(); banner = null;
+    titlePill?.remove(); titlePill = null;
     hideNotice();
+  }
+
+  // 每条后面的「去看看 / 怎么用」（Issue #31）：说明里提到的功能直接跳过去；任何一条都能交给「问问 Hub」讲怎么用。
+  let linksModule = null;
+  const links = () => (linksModule ||= require('./whats-new-links')); // 用到时再加载：打开更新日志之前不多读文件
+  let featureIndex = null;
+  const features = () => { if (!featureIndex) { try { featureIndex = require('./feature-search').loadFeatureIndex(); } catch { featureIndex = []; } } return featureIndex; };
+  function noteActions(entry, index) {
+    const note = entry.notes[index], found = links().featureFor(note, features());
+    // 和设置搜索 / Ctrl+K 同一套可用性判断：这台电脑上没有这个入口（如分身只在公司服务在时显示）就不给「去看看」（返工 r1）。
+    let item = null;
+    if (found) { try { item = require('./feature-search').availability(document, window, found) ? found : null; } catch { item = null; } }
+    const go = item ? `<button type="button" class="wn-act" data-wn="go" data-feature="${esc(item.id)}" title="跳到「${esc(item.name)}」">去看看</button>` : '';
+    const ask = window.__hubHelpAsk ? `<button type="button" class="wn-act" data-wn="ask" data-version="${esc(entry.version)}" data-index="${index}" title="让「问问 Hub」讲讲这条怎么找到、怎么用">怎么用</button>` : '';
+    return go || ask ? `<span class="wn-acts">${go}${ask}</span>` : '';
   }
 
   const LEGACY_BADGE_RE = /^(修复|新增|优化|会议|会议室|社区|社区统计|社区·我的团队|下载量|库地图|侧栏|底栏|外观|界面|界面简化|组队|组队混编|群聊|一键续跑|上轮未完成标记|会话卡片|图片转可编辑|侧栏与保存减负|公司联动|hub 命令)：\s*(.+)$/;
@@ -78,7 +94,26 @@
   function entryHtml(entry, isNew) {
     return `<section class="wn-entry${isNew ? ' is-new' : ''}"><header><b>v${esc(entry.version)}</b>`
       + `${isNew ? '<span class="wn-tag">本次新增</span>' : ''}<time>${esc(shortDate(entry.date))}</time></header>`
-      + `<ul>${entry.notes.map(note => `<li>${noteHtml(note)}</li>`).join('')}</ul></section>`;
+      + `<ul>${entry.notes.map((note, i) => `<li><span class="wn-note">${noteHtml(note)}</span>${noteActions(entry, i)}</li>`).join('')}</ul></section>`;
+  }
+
+  // 点「去看看 / 怎么用」离开更新日志：只关窗，不算看完（跨好几个版本升级的人还要回来看别的条目），标题栏入口留着；点「知道了」或关闭才算看过。
+  let keepUnread = false;
+  function leaveDialog() { keepUnread = true; dialog?.close(); }
+  function runAction(button) {
+    if (button.dataset.wn === 'go') {
+      const item = features().find(x => x.id === button.dataset.feature);
+      leaveDialog();
+      if (item) void require('./feature-search').runFeature(item, { document, window, showMessage: text => window.__hubToast?.(text) });
+      return true;
+    }
+    if (button.dataset.wn === 'ask') {
+      const entry = entries.find(e => e.version === button.dataset.version), note = entry?.notes[Number(button.dataset.index)];
+      leaveDialog();
+      if (note) window.__hubHelpAsk?.ask(links().askQuestion(entry.version, note));
+      return true;
+    }
+    return false;
   }
 
   // 5.6 正式版致谢（2026-11-27 从主页挪到这里）：只在公司版的更新日志顶上留一行。
@@ -90,14 +125,18 @@
 
   function openDialog() {
     injectStyle();
+    hideNotice(); // 打开更新日志时右下角那条就收起，不叠在遮罩后面
+    keepUnread = false;
     const isNew = new Set(unread.map(e => e.version));
     if (!dialog) {
       dialog = document.createElement('dialog');
       dialog.className = 'app-update-dialog whats-new-dialog';
       dialog.addEventListener('click', event => {
+        const action = event.target.closest('[data-wn="go"],[data-wn="ask"]');
+        if (action) { runAction(action); return; }
         if (event.target === dialog || event.target.closest('[data-wn="close"]')) dialog.close();
       });
-      dialog.addEventListener('close', () => { dialog.remove(); dialog = null; clearUnread(); });
+      dialog.addEventListener('close', () => { dialog.remove(); dialog = null; if (!keepUnread) clearUnread(); keepUnread = false; });
       document.body.appendChild(dialog);
     }
     let body = '<p class="wn-empty">这个版本没有带更新日志。</p>';
@@ -112,7 +151,7 @@
           : '');
     }
     dialog.innerHTML = '<div class="au-head"><div class="au-title"><strong>更新日志</strong>'
-      + `<span>当前 v${esc(current)}${isNew.size ? ` · 这次升级带来 ${isNew.size} 个版本的改动` : ''}</span></div>`
+      + `<span>当前 v${esc(current)}${isNew.size ? ` · 这次升级带来 ${isNew.size} 个版本的改动` : ''} · 条目后「去看看」直达、「怎么用」问问 Hub</span></div>`
       + '<button type="button" class="au-close" data-wn="close" aria-label="关闭">×</button></div>'
       + `<div class="au-body wn-body">${window.__issueReward?.stripHtml?.() || ''}${thanksHtml()}${body}</div>`
       + '<div class="au-foot"><button type="button" class="au-btn primary" data-wn="close">知道了</button></div>';
@@ -130,7 +169,7 @@
     notice.innerHTML = `<strong>已更新到 v${esc(current)}</strong>${unread.length >= 3 ? `<p>${esc(featureGuide())}</p>` : ''}<ul>${notes.slice(0, 3).map(n => `<li>${esc(n)}</li>`).join('')}</ul>`
       + (window.__issueReward && !window.__issueReward.dismissed() ? `<p class="wn-reward">${esc(window.__issueReward.noticeLine)}</p>` : '')
       + `<div class="wn-notice-foot">${notes.length > 3 ? `<span>还有 ${notes.length - 3} 条</span>` : '<span></span>'}`
-      + '<button type="button" data-wn="later">知道了</button><button type="button" class="primary" data-wn="open">看全部</button></div>';
+      + '<button type="button" data-wn="later">知道了</button><button type="button" class="primary" data-wn="open">新功能怎么用</button></div>';
     notice.addEventListener('click', event => {
       const action = event.target.closest('[data-wn]')?.dataset.wn;
       if (action === 'open') openDialog();
@@ -152,9 +191,26 @@
     banner.className = 'wn-banner';
     banner.id = 'whats-new-banner';
     const first = unread[0].notes[0] || '';
-    banner.innerHTML = `<span class="wn-tag">v${esc(current)} 新变化</span><span class="wn-banner-text">${esc(first)}</span><span class="wn-banner-more">看全部 ›</span>`;
+    banner.innerHTML = `<span class="wn-tag">v${esc(current)} 新变化</span><span class="wn-banner-text">${esc(first)}</span><span class="wn-banner-more">新功能怎么用 ›</span>`;
     banner.addEventListener('click', openDialog);
     host.prepend(banner);
+  }
+
+  // 标题栏版本号旁的「本版新功能」（Issue #31）：主页 v3 起主页不放更新提示（.home-notices 隐藏），右下角提示 30 秒就收，
+  // 升级后错过了就只剩设置菜单里的「更新日志」。这里留一个不打扰的入口，点开更新日志，看过就消失。
+  function showTitlePill() {
+    if (titlePill || !unread.length) return;
+    const anchor = document.getElementById('hub-version');
+    if (!anchor) return;
+    injectStyle();
+    titlePill = document.createElement('button');
+    titlePill.type = 'button';
+    titlePill.id = 'whats-new-pill';
+    titlePill.className = 'hub-update-pill wn-title-pill';
+    titlePill.textContent = '本版新功能';
+    titlePill.title = `v${current} 更新了什么、怎么用（看过就不再显示）`;
+    titlePill.addEventListener('click', openDialog);
+    anchor.after(titlePill);
   }
 
   function addMenuEntry() {
@@ -172,6 +228,7 @@
     // 新装，或升上来了但这几个版本没有日志（比如日志文件读不到）：记下当前版本，不提示。
     if (!unread.length) { if (lastSeen !== current) write(current); return; }
     showBanner();
+    showTitlePill();
     showNotice();
   }
 
