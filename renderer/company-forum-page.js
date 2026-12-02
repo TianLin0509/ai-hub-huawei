@@ -4,11 +4,16 @@
 //   发文三列（政策讲话 / 公司文件 / 公告），心声两列（24小时点击 / 24小时回复），稼先一个榜拆成两列。
 //   每列按可用高度算一页放几条，放不下的翻页；每条：名次、标题（点开用系统浏览器打开原文）、文号或阅读回复 · 时间、一句话摘要。
 //   新出现的发文带「新」标，页签上显示新发文条数；点开看过的不再算新。
-// 某个站没能自动登录时，在它那一页显示「登录」按钮（弹出 Hub 自己的浏览器窗口，登录一次以后自动同步）。
+// 某个站没能自动登录时，在它那一页显示「重试免密登录」按钮（用后台 Edge 免密再读一次，不弹窗口；2026-12-02 改）和 xGate 提醒。
 // 写法同助理页：盖在主区域上的一层，点左侧其他按钮自动关闭。左侧按钮只在公司版（gate.js）插入。
 const backstage = require('./backstage-jump');
 function createCompanyForumPage({ document, window, ipcRenderer, closeOtherPanels = () => {}, showMessage }) {
   let page = null, data = null, timer = null, panelOpen = false, gate = null;
+  // 「已用 X 秒」：有站在登录中才走秒，登录结束或页面关掉就停；一个页面一个计时器（审查 P1-5）。
+  const ticker = require('./elapsed-ticker').createElapsedTicker({
+    active: () => page && !page.hidden && !!data?.sites?.some(s => s.login === 'waiting'),
+    tick: () => page.querySelectorAll('[data-cf-elapsed]').forEach(x => { const t0 = Number(x.dataset.cfElapsed) || 0; if (t0) x.textContent = `已用 ${Math.max(0, Math.round((Date.now() - t0) / 1000))} 秒`; }),
+  });
   let source = 'w3';     // 当前来源页签：站点 id 或 'overview'
   let perPage = 10;      // 一列一页放几条（按高度算）
   const pageNo = {};     // 每个榜翻到第几页：'站点|榜' → 0 起
@@ -157,7 +162,7 @@ function createCompanyForumPage({ document, window, ipcRenderer, closeOtherPanel
     if (entry.needsLogin) {
       const waiting = site.login === 'waiting';
       const hint = entry.weclawHint === 'open' ? require('./weclaw-hint').hintHtml('data-cf', 'cf-btn') : '';
-      return notice + `<div class="cf-login"><p>${esc(site.loginError || entry.error)}</p><button type="button" class="cf-btn primary" data-cf="login" data-site="${site.id}"${waiting ? ' disabled' : ''}>${waiting ? '登录窗口已打开…' : '登录' + esc(site.name)}</button>${hint}</div>`;
+      return notice + `<div class="cf-login"><p>${esc(site.loginError || entry.error)}</p><button type="button" class="cf-btn primary" data-cf="login" data-site="${site.id}"${waiting ? ' disabled' : ''}>${waiting ? `${site.loginWindow ? '登录窗口已打开…' : '免密登录中…'} <span data-cf-elapsed="${Number(site.loginSince) || 0}">已用 ${Math.max(0, Math.round((Date.now() - (Number(site.loginSince) || Date.now())) / 1000))} 秒</span>` : '重试免密登录'}</button>${hint}</div>`;
     }
     if (!entry.ok) return notice + `<p class="cf-note bad pad">${esc(entry.error || '没取到')}</p>`;
     const cols = columnsOf(site.id);
@@ -209,6 +214,7 @@ function createCompanyForumPage({ document, window, ipcRenderer, closeOtherPanel
     perPage = measure();
     page.querySelector('[data-slot="pane"]').innerHTML = source === 'overview' ? overviewHtml() : siteHtml(data.sites.find(s => s.id === source));
     page.querySelector('[data-cf="sync"]').disabled = !!data.syncing;
+    ticker.sync();
   }
   async function load() { data = await call('status'); render(); return data; }
 
@@ -231,7 +237,12 @@ function createCompanyForumPage({ document, window, ipcRenderer, closeOtherPanel
       await call('open-url', { url: el.dataset.url }); return;
     }
     if (name === 'open-weclaw') { await require('./weclaw-hint').openWeclaw(); showMessage?.('已打开员工助手；登录后下次同步会自动改走它'); return; }
-    if (name === 'login') { el.disabled = true; await call('login', { site: el.dataset.site }); await load(); return; }
+    // 重试免密登录：后台 Edge 再读这个站（不弹窗口）；按钮上每秒刷新已用秒数，出错也一定回到可点状态。
+    if (name === 'login') {
+      el.disabled = true;
+      try { await call('login', { site: el.dataset.site }); } catch (e) { showMessage?.('没能开始免密登录：' + e.message); } finally { await load().catch(() => {}); }
+      return;
+    }
     if (name === 'summarize') { await call('summarize'); await load(); return; }
     if (name === 'jump') {
       // 切到帖子所在的来源页签，翻到它那一页，再闪一下。
@@ -279,6 +290,7 @@ function createCompanyForumPage({ document, window, ipcRenderer, closeOtherPanel
     page.hidden = true; document.body.classList.remove('company-forum-page-open');
     document.getElementById('btn-company-forum')?.classList.remove('active');
     clearInterval(timer); timer = null; window.removeEventListener('resize', onResize);
+    ticker.stop();
   }
   nav();
   document.addEventListener('click', e => { if (page && !page.hidden && e.target.closest('#scene-rail button:not(#btn-company-forum)')) close(); });

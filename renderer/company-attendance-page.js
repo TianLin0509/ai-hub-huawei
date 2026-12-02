@@ -25,6 +25,24 @@ function viewModel(status, now = new Date()) {
 function createCompanyAttendancePage({ document, window, ipcRenderer, closeOtherPanels = () => {}, showMessage }) {
   let page = null, status = null, vm = null, timer = null, gate = null, panelOpen = false;
   let drawer = { open: false, ym: '', view: 'time', focus: '' };
+  // 正在免密登录 / 读取：点下去就记下开始时间，每秒刷新「已用 X 秒」（绝不「没有响应」）。
+  let busySince = 0;
+  const elapsed = () => Math.max(0, Math.round((Date.now() - (busySince || Date.parse(status?.lastAttemptAt || '') || Date.now())) / 1000));
+  // 每次重画后对一下：在读就走秒（包括打开页面时已经在读），读完或页面关掉就停（审查 P1-5）。
+  const ticker = require('./elapsed-ticker').createElapsedTicker({
+    active: () => page && !page.hidden && (busySince || status?.syncing),
+    tick: () => page.querySelectorAll('[data-att-elapsed]').forEach(x => { x.textContent = `已用 ${elapsed()} 秒`; }),
+  });
+  // 停在登录页时的提醒（主进程体检 xGate 后给出：没运行 / 没打开 w3 免密登录），按钮就在旁边。
+  const loginLabel = () => (status?.lastResult?.edgeUnavailable ? '登录考勤' : '重试免密登录');
+  function loginHintHtml(compact) {
+    const r = status?.lastResult;
+    if (!r || r.ok || !r.needsLogin || status.syncing || busySince) return '';
+    // 本机 Edge 用不了（没装、没用过）：「登录」退回 Hub 登录窗口（审查 P1-1），提示照实说。
+    if (r.edgeUnavailable) return `<div class="att-alert warn"><b>需要登录考勤</b>本机的 Edge 用不了（没装或没用过），没法免密登录。点「${loginLabel()}」，在弹出的窗口里登录一次，以后自动读取。${compact ? `<div class="att-row"><button type="button" class="att-btn primary" data-att="login">${loginLabel()}</button></div>` : ''}</div>`;
+    const text = r.loginHint?.text || '后台 Edge 停在公司登录页，没能免密登录。确认 xGate 里打开了「w3 免密登录」，再点「重试免密登录」。';
+    return `<div class="att-alert warn"><b>${esc(r.loginHint?.title || '没能免密登录')}</b>${esc(text)}${compact ? `<div class="att-row"><button type="button" class="att-btn primary" data-att="login">${loginLabel()}</button></div>` : ''}</div>`;
+  }
   const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const h1 = m => A.fmtHours(m);
   const hm = m => A.fmtHm(m);
@@ -86,7 +104,7 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
 
   function statusHtml() {
     const s = status, chips = [];
-    if (s.syncing) chips.push('<span class="att-chip run">正在读取考勤…</span>');
+    if (s.syncing || busySince) chips.push(`<span class="att-chip run">${busySince && status.lastResult?.edgeUnavailable ? '登录窗口已打开，登录好会自动读取…' : '正在用 Edge 免密读取考勤…'} <span data-att-elapsed>已用 ${elapsed()} 秒</span></span>`);
     else if (s.lastResult && !s.lastResult.ok) chips.push(`<span class="att-chip bad" title="${esc(s.lastResult.error)}">${s.lastResult.needsLogin ? '需要登录' : '上次读取失败'} · ${when(s.lastResult.at)}</span>`);
     else if (s.lastSuccessAt) chips.push(`<span class="att-chip ok">${when(s.lastSuccessAt)} 读取成功</span>`);
     else chips.push('<span class="att-chip">还没读取过</span>');
@@ -109,6 +127,7 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
     if (ws && String(ws.at || '').slice(0, 10) === new Date().toISOString().slice(0, 10) && (ws.anomalies > 0 || ws.deadline)) {
       out.push(`<div class="att-alert warn">${ws.anomalies > 0 ? `考勤系统里有 <b>${ws.anomalies}</b> 条待处理考勤异常，记得去处理。` : ''}${ws.deadline ? esc(ws.deadline) + '。' : ''}</div>`);
     }
+    if (status.records.length) { const lh = loginHintHtml(true); if (lh) out.push(lh); }
     if (status.lastResult?.needsLogin && status.lastResult?.weclawHint === 'open' && status.records.length) out.push(`<div class="att-alert warn">${require('./weclaw-hint').hintHtml('data-att', 'att-btn', 'attendance')}</div>`);
     if (status.gapRisk) out.push(`<div class="att-alert warn">已经 ${status.staleDays} 天没读到考勤了。考勤页只保留最近 8 天，再过 ${Math.max(0, 8 - status.staleDays)} 天会出现记录缺口，请点「刷新」或检查登录。</div>`);
     return out.join('');
@@ -170,11 +189,12 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
   }
   function bodyHtml() {
     if (!status.records.length) {
-      return `<div class="att-empty"><h2>还没有考勤数据</h2><p>${status.syncing ? '正在打开考勤页读取最近 8 天，通常半分钟，最长约 3 分钟。' : esc(status.lastResult?.error || '开启后每天会在后台读一次；也可以现在就读。')}</p>
+      return `<div class="att-empty"><h2>还没有考勤数据</h2><p>${busySince && status.lastResult?.edgeUnavailable ? `登录窗口已打开：在窗口里登录好会自动关掉并读取考勤。<span data-att-elapsed>已用 ${elapsed()} 秒</span>` : status.syncing || busySince ? `正在用 Edge 免密打开考勤页读取最近 8 天，通常十几秒，最长约 3 分钟。<span data-att-elapsed>已用 ${elapsed()} 秒</span>` : status.lastResult?.needsLogin ? '' : esc(status.lastResult?.error || '开启后每天会在后台读一次；也可以现在就读。')}</p>
+        ${loginHintHtml(false)}
         ${(status.lastResult?.needsDomain && !status.settings?.domain) || status.lastResult?.dnsFail ? domainRow() : ''}
         ${status.lastResult?.triedPages || (status.lastResult && !status.lastResult.ok && status.settings?.page && status.settings.page !== 'auto') ? `<div class="att-row"><span>考勤页</span>${pageSelect(status.settings?.page, 'quickPage')}<button type="button" class="att-btn primary" data-att="quick-page">保存并读取</button></div>` : ''}
         ${status.lastResult?.needsLogin && status.lastResult?.weclawHint === 'open' ? require('./weclaw-hint').hintHtml('data-att', 'att-btn', 'attendance') : ''}
-        <div class="att-row">${status.lastResult?.needsLogin ? '<button type="button" class="att-btn primary" data-att="login">登录考勤</button>' + require('./launch-field-hint').iconHintHtml(require('./credential-hints').attendanceLogin()) : ''}<button type="button" class="att-btn${status.lastResult?.needsLogin ? '' : ' primary'}" data-att="sync"${status.syncing ? ' disabled aria-busy="true"' : ''}>${status.syncing ? '读取中…' : '现在读取'}</button></div></div>`;
+        <div class="att-row">${status.lastResult?.needsLogin ? `<button type="button" class="att-btn primary" data-att="login"${status.syncing || busySince ? ' disabled aria-busy="true"' : ''}>${status.syncing || busySince ? '登录中…' : loginLabel()}</button>` + require('./launch-field-hint').iconHintHtml(require('./credential-hints').attendanceLogin()) : `<button type="button" class="att-btn primary" data-att="sync"${status.syncing || busySince ? ' disabled aria-busy="true"' : ''}>${status.syncing || busySince ? '读取中…' : '现在读取'}</button>`}</div></div>`;
     }
     const m = vm.month;
     const hero = `<section class="att-card att-hero"><div class="att-hero-num"><div class="l">${Number(vm.ym.slice(5))} 月净加班 · 统计至昨日</div>
@@ -283,7 +303,7 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
       <label class="att-check"><input type="checkbox" data-f="autoDaily" ${s.autoDaily !== false ? 'checked' : ''}> 每天自动读取一次（当天读到就不再访问）</label>
       <label class="att-field"><span>考勤页</span>${pageSelect(s.page, 'page')}</label>
       <p class="att-note">读取地址：${esc(status.url || '正在自动查找公司域名…')}${s.domainFrom && s.domainFrom !== 'settings' ? '（域名是自动找到的）' : ''}</p>
-      <div class="att-row"><button type="button" class="att-btn" data-att="login">在 Hub 里登录考勤</button>${require('./launch-field-hint').iconHintHtml(require('./credential-hints').attendanceLogin())}<span class="att-sp"></span><button type="button" class="att-btn" data-att="settings">取消</button><button type="button" class="att-btn primary" data-att="save">保存</button></div>
+      <div class="att-row"><button type="button" class="att-btn" data-att="login">测试免密登录</button>${require('./launch-field-hint').iconHintHtml(require('./credential-hints').attendanceLogin())}<span class="att-sp"></span><button type="button" class="att-btn" data-att="settings">取消</button><button type="button" class="att-btn primary" data-att="save">保存</button></div>
       ${status.log?.length ? `<h3>最近读取</h3><ul class="att-log">${status.log.slice(0, 6).map(e => `<li><span>${when(e.at)}</span><span class="${e.ok ? 'ok' : 'bad'}">${e.ok ? '成功' : '失败'}</span><span>${e.ok ? `拿到 ${e.got} 天，新增 ${e.added}，更新 ${e.updated}${e.via === 'edge' ? '（无头 Edge）' : ''}${e.page === 'servicetime' ? '（OD 考勤页）' : ''}` : esc(e.error)}</span></li>`).join('')}</ul>` : ''}</div>`;
   }
 
@@ -295,6 +315,7 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
     page.querySelector('[data-att="drawer"]').hidden = !status.records.length;
     // 读取进行中：顶部「刷新」也置灰，免得一边写着「正在读取」一边还能再点（11-21 深查 #11）。
     page.querySelectorAll('[data-att="sync"]').forEach(b => { b.disabled = !!status.syncing; });
+    ticker.sync();
     // 设置面板开着时不重画：定时刷新会冲掉用户正在填的内容。
     if (!panelOpen || !page.querySelector('[data-slot="panel"] .att-settings')) renderPanel();
     renderDrawer();
@@ -333,7 +354,19 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
       panelOpen = false; await load(); showMessage?.('考勤设置已保存'); return;
     }
     if (name === 'open-weclaw') { try { await require('./weclaw-hint').openWeclaw(); showMessage?.('已打开员工助手；登录后再点「现在读取」'); } catch (e) { showMessage?.(e.message); } return; }
-    if (name === 'login') { el.disabled = true; try { const r = await call('login'); showMessage?.(r?.ok ? '已登录，正在读取考勤' : (r?.error || '登录窗口已关闭')); } finally { el.disabled = false; await load(); } return; }
+    // 免密登录：用无头 Edge 免密读一次（不弹窗口）；点下去立刻显示进行中和已用时间，结束必有结论。
+    if (name === 'login') {
+      if (busySince) return;
+      busySince = Date.now(); el.disabled = true; el.textContent = status?.lastResult?.edgeUnavailable ? '登录中…' : '免密登录中…';
+      if (panelOpen) { panelOpen = false; }
+      render();
+      let r = null;
+      try { r = await call('login'); } catch (e) { r = { ok: false, error: e.message }; } finally { busySince = 0; }
+      await load().catch(() => {});
+      if (r?.viaWindow) showMessage?.(r.ok ? `登录好了，读到 ${r.entry?.got ?? 0} 天打卡` : '没有登录成功：' + (r.error || '原因未知'));
+      else showMessage?.(r?.ok ? `免密登录成功，读到 ${r.entry?.got ?? 0} 天打卡` : '没能免密登录：' + (r?.loginHint?.title || r?.error || '原因未知') + '，按页面提示处理后点「重试免密登录」');
+      return;
+    }
     if (name === 'drawer') { drawer = { open: true, ym: vm.ym, view: drawer.view, focus: '' }; renderDrawer(); return; }
     if (name === 'day') { drawer = { open: true, ym: el.dataset.date.slice(0, 7), view: drawer.view, focus: el.dataset.date }; renderDrawer(); return; }
     if (name === 'month') { drawer = { open: true, ym: el.dataset.ym, view: drawer.view, focus: '' }; renderDrawer(); return; }
@@ -368,6 +401,7 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
     page.hidden = true; document.body.classList.remove('company-attendance-page-open');
     document.getElementById('btn-company-attendance')?.classList.remove('active');
     clearInterval(timer); timer = null; window.removeEventListener('resize', onResize);
+    ticker.stop();
     drawer.open = false; renderDrawer();
   }
   nav();

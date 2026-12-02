@@ -68,6 +68,8 @@ function setup(t, { veto = false, drainSafe = true, overlays = false } = {}) {
     lanPoolService: { stop: async () => { await Promise.resolve(); stop('lan-pool'); } },
     companyProxyService: { stop: async () => { await Promise.resolve(); stop('proxy'); } },
     companyForumEdge: { close: async () => { await Promise.resolve(); stop('forum-edge'); } },
+    // 考勤自建的无头 Edge（没开帖子时才有；2026-12-02 免密登录审查 P1-3 起退出时收掉）。
+    companyAttendanceEdge: { close: async () => { await Promise.resolve(); stop('attendance-edge'); } },
     accountCenter: { stopPump: () => stop('account-pump'), adapter: { dispose: () => stop('account-adapter') } },
     hubAccountsService: { stopAuto: () => stop('hub-accounts') },
     hubPetController: { getWindows: () => overlays ? [pet, petMenu] : [], dispose: () => {
@@ -155,7 +157,7 @@ test('实际 app.quit 入口拒绝关闭时，代理、账号、心跳及桌宠�
   f.app.quit();
   const result = await f.context.shutdownDrainPromise;
   assert.equal(result.safeToQuit, true);
-  for (const name of ['model-confirmation', 'lan-pool', 'proxy', 'forum-edge', 'account-pump', 'account-adapter', 'hub-accounts', 'pet-dispose', 'notification-dispose']) {
+  for (const name of ['model-confirmation', 'lan-pool', 'proxy', 'forum-edge', 'attendance-edge', 'account-pump', 'account-adapter', 'hub-accounts', 'pet-dispose', 'notification-dispose']) {
     assert.equal(f.stopped[name], 1, `${name} 仅在最终退出时清理一次`);
   }
   assert.equal(f.stopped['pet-close'], undefined, '桌宠没有被通用关窗确认提前关闭');

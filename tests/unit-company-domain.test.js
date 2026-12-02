@@ -83,7 +83,8 @@ test('考勤地址解析不到：不来回换页，说清是没连内网还是�
   assert.equal(e.needsDomain, undefined);                 // 不触发「找到域名就立刻重试」，免得每次定时都去撞
   assert.match(e.error, /hr\.corp\.example.*解析不到.*内网.*域名不对/);
   assert.doesNotMatch(e.error, /ERR_NAME|loading|https?:/);
-  assert.equal(urls.length, 2);                           // 两个考勤页各试一次
+  // 2026-12-02 免密登录复审：解析不到时换哪个考勤页都一样（同一个域名），只试一页就报，不再白等第二页。
+  assert.equal(urls.length, 1);
 });
 
 test('子公司邮箱域名（hisilicon.com）也换成主域名，旧缓存与手填值一并纠正', () => {

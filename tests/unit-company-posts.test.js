@@ -72,25 +72,35 @@ test('通道：先走 Edge 登录状态，通了就记住', async t => {
   assert.equal(forum.status().route, 'edge');
 });
 
-test('通道：Edge 停在登录页或报错时改走 Hub 窗口，下次先走 Hub 窗口', async t => {
-  let edgeCalls = 0, mode = 'login';
+// 2026-12-02 免密登录：xGate 免密在 Hub 窗口里不生效，Edge 已停在登录页时不再陪试 Hub 窗口（省掉每站 30 秒以上白等）；
+// Edge 报错（没装、起不来）仍改走 Hub 窗口并记住；以前 Hub 窗口通过（路线记成 hub）的照旧先走 Hub 窗口。
+test('通道：Edge 报错时改走 Hub 窗口，下次先走 Hub 窗口；Edge 停在登录页时不陪试 Hub 窗口', async t => {
+  let edgeCalls = 0, mode = 'throw';
+  const hubLog = [];
   const edgeBrowser = { capture: async args => { edgeCalls += 1; if (mode === 'throw') throw new Error('本机没有找到 Edge'); return { finalUrl: args.url, text: '账号登录', textLength: 4, needsLogin: true, json: [] }; } };
-  const forum = service(t, { edgeBrowser, browser: fakeBrowser(() => docsJson([doc(1, '示例讲话一')])) });
+  const forum = service(t, { edgeBrowser, browser: fakeBrowser(() => docsJson([doc(1, '示例讲话一')]), hubLog) });
   let snap = await forum.sync();
   assert.equal(w3Of(snap).ok, true);
   assert.equal(w3Of(snap).via, 'hub');
   assert.equal(forum.status().route, 'hub');
   assert.equal(edgeCalls, 1, '第一站试过 Edge 后，后面的站直接走记住的 Hub 窗口');
-  forum.saveState({ route: '' }); mode = 'throw';
+  // 记住了 Hub 窗口：Edge 即使停在登录页，也先走 Hub 窗口读到。
+  mode = 'login';
   snap = await forum.sync();
   assert.equal(w3Of(snap).via, 'hub');
+  // 没有记住的路线、Edge 停在登录页：不再试 Hub 窗口，直接提示免密登录。
+  forum.saveState({ route: '' }); hubLog.length = 0;
+  snap = await forum.sync();
+  assert.equal(hubLog.length, 0);
+  assert.ok(snap.sites.every(s => s.needsLogin && /没能免密登录/.test(s.error)));
 });
 
 test('通道：两条都停在登录页才提示登录', async t => {
   const login = async args => ({ finalUrl: args.url, text: '账号登录', textLength: 4, needsLogin: true, json: [] });
   const forum = service(t, { edgeBrowser: { capture: login }, browser: { capture: login } });
   const snap = await forum.sync();
-  assert.ok(snap.sites.every(s => s.needsLogin && /没能自动登录/.test(s.error)));
+  // 2026-12-02 起提示改成「没能免密登录」并带 xGate 体检的下一步。
+  assert.ok(snap.sites.every(s => s.needsLogin && /没能免密登录/.test(s.error)));
 });
 
 test('发文上新：第一次只打底不提醒；之后新出现的才提醒并带「新」标，重看不动同步时间和 AI 看点', async t => {

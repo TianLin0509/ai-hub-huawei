@@ -18,7 +18,9 @@ const TICK_MS = 10 * 60 * 1000;
 const LOG_KEEP = 30;
 const CARD_API = /queryCardRecord/;
 const HOLIDAY_API = /queryHolidayCalendarDetails/;
-const DNS_FAIL = /ERR_NAME_NOT_RESOLVED|ERR_NAME_RESOLUTION_FAILED/;
+const { transientEdgeError } = require('../company-xgate');
+// Edge 错误页文字里的 DNS_PROBE_*（如 DNS_PROBE_FINISHED_NXDOMAIN）也是解析不到（复审 P1）。
+const DNS_FAIL = /ERR_NAME_NOT_RESOLVED|ERR_NAME_RESOLUTION_FAILED|DNS_PROBE_[A-Z_]+/;
 // 连接层失败（浏览器原始报错，如 ERR_CONNECTION_CLOSED (-100) loading '…'）：翻成人话并给下一步，原始代码留在括号里方便排查（11-21 深查 #11）。
 const NET_FAIL = /\b(ERR_(?:CONNECTION_(?:CLOSED|REFUSED|RESET|TIMED_OUT|ABORTED|FAILED)|INTERNET_DISCONNECTED|ADDRESS_UNREACHABLE|NETWORK_CHANGED|NETWORK_ACCESS_DENIED|TIMED_OUT|PROXY_CONNECTION_FAILED|TUNNEL_CONNECTION_FAILED|SSL_PROTOCOL_ERROR|EMPTY_RESPONSE))\b/;
 function netFailMessage(domain, error) {
@@ -279,28 +281,56 @@ class CompanyAttendance {
     } catch { return null; }
   }
 
-  async capture(url, page = 'attendance') {
+  // 取数顺序（2026-12-02 改）：先用无头 Edge（复用本机 Edge 登录状态，公司 xGate 免密在 Edge 里生效，真机 7–8 秒登上）；
+  // Edge 用不了（没装、没资料、起不来）或没读到才退到 Hub 自己的隐藏窗口。没注入 Edge 的环境（测试假站点）照旧只走 Hub 窗口。
+  // 审查返工（P0、P1-2）：
+  //   - Edge 停在登录页时，只有 Hub 窗口以前登上过（hubKnown）才再试它，没登过的不白等 25–55 秒（xGate 免密在 Hub 窗口里不生效）；
+  //   - Edge 是断网、没连内网这类网络失败时，不再试 Hub 窗口（同一个网络，只会再白等），原样报网络原因；
+  //     Hub 窗口停在登录页时不算「要登录」，同步才会接着换 OD 考勤页试，网络失败也不会被说成「要登录」。
+  async capture(url, page = 'attendance', { hubKnown = false } = {}) {
     const tries = [];
     const od = page === 'servicetime';
-    if (this.deps.browser) {
-      // OD 页的接口名还不知道：收下页面全部 JSON 响应，再按内容认。
-      const cap = await this.deps.browser.capture({ url, clickText: '打卡记录', clickUnless: CARD_API, api: od ? null : /attendanceCompanion|attendanceDocument/, maxMs: 30000, loginGraceMs: 25000 });
+    const pick = (r) => (r ? (Array.isArray(r.json) ? r.json : r.json?.data) : null);
+    const fromCap = (cap, via) => {
       const card = (cap.json || []).find((r) => CARD_API.test(String(r.url)) && (Array.isArray(r.json) || Array.isArray(r.json?.data)));
       const hol = (cap.json || []).find((r) => HOLIDAY_API.test(String(r.url)));
-      const pick = (r) => (r ? (Array.isArray(r.json) ? r.json : r.json?.data) : null);
-      if (card) return { ok: true, via: 'hub', records: pick(card), holidays: pick(hol) };
+      if (card) return { ok: true, via, records: pick(card), holidays: pick(hol) };
       const guessed = od && !cap.needsLogin ? guessRecords(cap.json) : null;
-      if (guessed) return { ok: true, via: 'hub', records: guessed, holidays: pick(hol) };
+      if (guessed) return { ok: true, via, records: guessed, holidays: pick(hol) };
       const seen = od && !cap.needsLogin ? apiPaths(cap.json) : [];
-      tries.push({ via: 'hub', needsLogin: !!cap.needsLogin, error: cap.needsLogin ? `需要登录${hostOf(cap.finalUrl)}` : '没截到打卡记录' + (seen.length ? `（页面接口：${seen.join('、')}）` : '') });
-    }
-    // 无头 Edge 只认正式员工页的打卡接口；OD 页只用 Hub 窗口。
+      tries.push({ via, needsLogin: !!cap.needsLogin, error: cap.needsLogin ? `需要登录${hostOf(cap.finalUrl)}` : '没截到打卡记录' + (seen.length ? `（页面接口：${seen.join('、')}）` : '') });
+      return null;
+    };
+    const browserOpts = { url, clickText: '打卡记录', clickUnless: CARD_API, api: od ? null : /attendanceCompanion|attendanceDocument/, maxMs: 30000, loginGraceMs: 25000 };
     if (this.deps.edgeCapture && !od) {
-      const r = await this.deps.edgeCapture({ url });
+      let r;
+      try { r = await this.deps.edgeCapture({ url }); } catch (e) { r = { ok: false, error: e.message, unavailable: true }; }
       if (r.ok) return r;
-      tries.push({ via: 'edge', needsLogin: !!r.needsLogin, error: r.error || (r.needsLogin ? '需要登录' : '失败') });
+      tries.push({ via: 'edge', needsLogin: !!r.needsLogin, unavailable: !!r.unavailable, transient: !!r.unavailable && transientEdgeError(r.error), error: r.error || (r.needsLogin ? '需要登录' : '失败') });
+    } else if (this.deps.edgeBrowser && od) {
+      let got = null;
+      // 通用 Edge 抛错 = 没起来或连不上（拿到的页面结果都走返回值），按「没用上」算。
+      try { got = fromCap(await this.deps.edgeBrowser.capture(browserOpts), 'edge'); } catch (e) { tries.push({ via: 'edge', needsLogin: false, unavailable: true, transient: transientEdgeError(e.message), error: e.message }); }
+      if (got) return got;
     }
-    return { ok: false, needsLogin: tries.length > 0 && tries.every((t) => t.needsLogin), error: tries.map((t) => (t.via === 'hub' ? 'Hub 窗口：' : 'Edge：') + t.error).join('；') || '没有可用的取数方式' };
+    const edge = tries.find((t) => t.via === 'edge');
+    const edgeNetFail = !!edge && !edge.needsLogin && (DNS_FAIL.test(edge.error) || NET_FAIL.test(edge.error));
+    let hubAtLogin = false;
+    if (this.deps.browser && !edgeNetFail && !(edge?.needsLogin && !hubKnown)) {
+      let cap;
+      try { cap = await this.deps.browser.capture(browserOpts); } catch (e) { cap = null; tries.push({ via: 'hub', needsLogin: false, unavailable: true, error: e.message }); }
+      if (cap) { const got = fromCap(cap, 'hub'); if (got) return got; hubAtLogin = !!cap.needsLogin; }
+    }
+    const ran = tries.filter((t) => !t.unavailable);
+    return { ok: false, needsLogin: ran.length > 0 && ran.every((t) => t.needsLogin), edgeUnavailable: !!edge?.unavailable, edgeTransient: !!edge?.transient, hubAtLogin,
+      error: tries.map((t) => (t.via === 'hub' ? 'Hub 窗口：' : 'Edge：') + t.error).join('；') || '没有可用的取数方式' };
+  }
+  // Hub 隐藏窗口以前登上过考勤（读成功过，或在 Hub 登录窗口里登过）：Edge 停在登录页时仍值得再试它（审查 P1-2，不丢旧登录）。
+  // 老版本没记 hubOkAt：看读取记录里有没有晚于上次失效的 Hub 窗口成功。
+  hubKnown(st = this.read('state', {})) {
+    if (st.hubOkAt || st.hubLoginAt) return true;
+    const gone = String(st.hubExpiredAt || '');
+    return (st.log || []).some((e) => e && e.ok && e.via === 'hub' && String(e.at || '') > gone);
   }
 
   sync({ reason = 'manual' } = {}) {
@@ -318,9 +348,13 @@ class CompanyAttendance {
         // 依次试各考勤页，读到就停；要登录时不换页（各页是同一个登录）。
         let r, page;
         const fails = [];
+        const hubKnown = this.hubKnown(st);
+        let hubAtLogin = false;
         for (page of pagesToTry(this.settings())) {
-          try { r = await this.capture(attendanceUrl(domain, process.env, page), page); } catch (e) { r = { ok: false, error: e.message }; }
-          if (r.ok || r.needsLogin) break;
+          try { r = await this.capture(attendanceUrl(domain, process.env, page), page, { hubKnown }); } catch (e) { r = { ok: false, error: e.message }; }
+          if (r.hubAtLogin) hubAtLogin = true;
+          // 要登录、或连不上网（断网、没连内网）时不换页：各页是同一个登录、同一个网络，换页只会再白等（审查 P0/P1-2）。
+          if (r.ok || r.needsLogin || DNS_FAIL.test(String(r.error || '')) || NET_FAIL.test(String(r.error || ''))) break;
           fails.push(`${PAGES[page].label}：${r.error || '失败'}`);
         }
         if (!r.ok && !r.needsLogin && fails.length > 1) r = { ...r, error: fails.join('；'), triedPages: true };
@@ -341,7 +375,8 @@ class CompanyAttendance {
           if (saved.lastPage !== page) this.write('settings', { ...saved, lastPage: page });
           st.lastSuccessAt = at;
           st.lastSuccessDay = this.todayKey();
-        } else entry = { at, reason, ok: false, needsLogin: !!r.needsLogin, triedPages: !!r.triedPages, ...(r.dnsFail ? { dnsFail: true } : {}), ...(r.netFail ? { netFail: true } : {}), error: scrubError(r.error) || '失败' };
+          if (r.via === 'hub') st.hubOkAt = at;
+        } else entry = { at, reason, ok: false, needsLogin: !!r.needsLogin, triedPages: !!r.triedPages, ...(r.edgeUnavailable ? { edgeUnavailable: true } : {}), ...(r.edgeTransient ? { edgeTransient: true } : {}), ...(r.dnsFail ? { dnsFail: true } : {}), ...(r.netFail ? { netFail: true } : {}), error: scrubError(r.error) || '失败' };
         // 员工助手（在线才试）顺带读考勤首页上的「待处理考勤异常」和月结截止提示；打卡明细它取不到（接口请求加密，见 weclawSummary）。
         // 不等它：同步照原样先结束、先存状态，摘要读到后单独补写。
         this.summaryPending = this.weclawSummary(domain).then((sum) => {
@@ -352,6 +387,10 @@ class CompanyAttendance {
         }).catch(() => {});
         // 打卡记录卡在登录上：装了员工助手的人提示可以打开它（没装的不提）。
         if (!entry.ok && entry.needsLogin && this.weclawInstalled()) entry.weclawHint = 'open';
+        // Hub 窗口里那份旧登录这次也停在登录页：已经失效，之后 Edge 停在登录页时不再陪着白等它。
+        if (!entry.ok && hubAtLogin) { delete st.hubOkAt; delete st.hubLoginAt; st.hubExpiredAt = at; }
+        // 停在登录页：体检本机 xGate，提醒是没运行还是没打开 w3 免密登录（core/company-xgate.js）。
+        if (!entry.ok && entry.needsLogin) { try { entry.loginHint = await (this.deps.diagnoseLogin || require('../company-xgate').diagnoseLogin)(); } catch { /* 体检失败不影响 */ } }
       }
       st.log = [entry, ...(st.log || [])].slice(0, LOG_KEEP);
       st.lastResult = entry;
@@ -377,11 +416,46 @@ class CompanyAttendance {
   }
   weclawInstalled() { try { return !!this.deps.weclaw?.isInstalled(); } catch { return false; } }
 
-  async login() {
+  // 「免密登录」按钮（2026-12-02 改）：不再弹 Hub 自己的登录窗口（xGate 免密在里面不生效），直接用无头 Edge 免密读一次；
+  // 还停在登录页时，结果里带 xGate 体检的提醒。
+  // 审查返工：
+  //   - P1-4 并发：连点两次、或点时正好在自动读取，都只跑一轮「登录读取」；先等手头的读取结束，再读一次新的（不拿点之前开始的旧结果当登录结果）；
+  //   - P1-1 兜底：本机没有 Edge 或没有 Edge 用户资料（没用过 Edge）、或这次 Edge 根本没起来时，退回原来的 Hub 登录窗口，让人能照旧登录。
+  login() {
+    if (this.loginRun) return this.loginRun;
+    this.loginRun = (async () => {
+      if (!this.edgeUsable().ok && this.deps.browser?.login) return this.hubWindowLogin();
+      let entry = await this.freshSync('login');
+      // Edge 只是偶发没起来（排队、内存、取消）：先再试一次，仍起不来才退回 Hub 登录窗口（复审 P2）。
+      if (entry && !entry.ok && entry.needsLogin && entry.edgeUnavailable && entry.edgeTransient) entry = await this.freshSync('login');
+      if (entry && !entry.ok && entry.needsLogin && entry.edgeUnavailable && this.deps.browser?.login) return this.hubWindowLogin();
+      return this.loginResult(entry);
+    })().finally(() => { this.loginRun = null; });
+    return this.loginRun;
+  }
+  loginResult(r) { return r && r.ok ? { ok: true, entry: r } : { ok: false, needsLogin: !!r?.needsLogin, loginHint: r?.loginHint || null, error: r?.loginHint?.text || r?.error || '没能登录' }; }
+  // 等手头的读取（自动、打开页面触发的）结束后，再开一轮新的读取。
+  async freshSync(reason) {
+    while (this.syncing) { try { await this.syncing; } catch { /* 上一轮失败不影响 */ } }
+    return this.sync({ reason });
+  }
+  // 只有本机体检明确说 Edge 用不了才退回登录窗口；体检本身出错按能用处理（照新路线走，不弹窗）。
+  edgeUsable() {
+    try { return this.deps.edgeReady ? this.deps.edgeReady() || { ok: true } : { ok: true }; } catch { return { ok: true }; }
+  }
+  // 原来的登录路径：弹 Hub 自己的登录窗口登一次（Cookie 存在 Hub 的登录分区），登好后记下，再读一次。
+  async hubWindowLogin() {
     const url = attendanceUrl(await this.ensureDomain().catch(() => ''), process.env, pagesToTry(this.settings())[0]);
     if (!url) return { ok: false, error: '没能自动找到公司域名：在考勤设置里填一下你的公司邮箱就行' };
-    if (!this.deps.browser?.login) return Promise.resolve({ ok: false, error: '登录窗口不可用' });
-    return this.deps.browser.login({ url, base: url, title: '登录（AI Hub 考勤）' });
+    let w;
+    try { w = await this.deps.browser.login({ url, base: url, title: '登录（AI Hub 考勤）' }); } catch (e) { w = { ok: false, error: e.message }; }
+    if (!w?.ok) return { ok: false, viaWindow: true, error: w?.error || '登录窗口关掉了，没有登录完成；需要时再点一次' };
+    // 先等手头的读取写完 state 再记登录（否则会被它结尾的写回盖掉），记完紧接着开新一轮读取。
+    while (this.syncing) { try { await this.syncing; } catch { /* 上一轮失败不影响 */ } }
+    const st = this.read('state', {});
+    st.hubLoginAt = this.now().toISOString();
+    this.write('state', st);
+    return { ...this.loginResult(await this.sync({ reason: 'login' })), viaWindow: true };
   }
 
   status() {

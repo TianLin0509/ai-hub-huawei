@@ -111,17 +111,11 @@ class CompanyW3 {
 
   // 备用路线的登录记录单独存一个文件：登录窗口可能在取数途中完成，不能被取数结束时写回的 state 覆盖掉。
   hubLoginState() { return this.read('hub-login', {}); }
-  // 在 Hub 自己的登录窗口里登录一次门户（只在用户点按钮时调用）。成功后记下，之后取数先走 Hub 窗口。
+  // 「重试免密登录」（2026-12-02 改）：不再弹 Hub 自己的登录窗口（公司 xGate 免密在里面不生效），
+  // 直接用无头 Edge（复用本机 Edge 登录状态）免密读一次；还停在登录页时结果里带 xGate 体检的提醒。
   async login() {
-    if (typeof this.deps.hubLogin !== 'function') return { ok: false, error: '这个版本没有 Hub 登录窗口' };
-    const url = portalUrl(this.settings().domain);
-    if (!url) return { ok: false, needsDomain: true, error: '没能自动找到公司域名：在设置里填一下你的公司邮箱就行' };
-    let r;
-    try { r = await this.deps.hubLogin({ url, base: url, title: '登录门户（AI Hub）', doneScript: LOGIN_DONE_SCRIPT }); } catch (e) { r = { ok: false, error: e.message }; }
-    // 登录途中功能被关掉：不记登录，也不触发之后的取数。
-    if (this.closed) return { ok: false, error: '功能已关闭' };
-    if (r?.ok) { this.write('hub-login', { at: this.now().toISOString() }); this.changed(); }
-    return r || { ok: false, error: '登录窗口没有返回结果' };
+    const r = await this.sync({ reason: 'login' });
+    return r && r.ok ? { ok: true } : { ok: false, needsLogin: !!r?.needsLogin, loginHint: r?.loginHint || null, error: r?.loginHint?.text || r?.error || '没能登录' };
   }
   // 用 Hub 窗口里保存的登录读一次；任何异常都当没读到，回到原路线（不影响原路线）。
   async readViaHub(url, signal) {
@@ -177,6 +171,8 @@ class CompanyW3 {
         if (hubTried && entry) entry.hubTried = hubTried;
       }
       if (!entry.ok) entry.kind = failureKind(entry);
+      // 停在登录页：体检本机 xGate，提醒是没运行还是没打开 w3 免密登录（core/company-xgate.js）。
+      if (!entry.ok && entry.kind === 'login') { try { entry.loginHint = await (this.deps.diagnoseLogin || require('../company-xgate').diagnoseLogin)(); } catch { /* 体检失败不影响 */ } }
       this.logLine(entry);
       st.log = [entry, ...(st.log || [])].slice(0, LOG_KEEP);
       st.lastResult = entry;

@@ -37,9 +37,11 @@ test('hint texts match the real storage: encrypted ones name DPAPI and the file,
   assert.match(own, /connection.json/);
   assert.match(own, /auth.json.*明文/);
   const att = hints.attendanceLogin();
-  assert.match(att, /不读取、不保存、不外传密码/);
-  assert.match(att, /Partitions\\company-forum/);
-  assert.match(att, /没有另外加密/);
+  // 2026-12-02：考勤不再弹 Hub 登录窗口，登录状态是临时复制的 Edge 资料，读完即删。
+  assert.match(att, /不读取也不保存密码/);
+  assert.match(att, /复制本机 Edge 的登录状态/);
+  assert.match(att, /读完即删/);
+  assert.match(att, /w3 免密登录/);
   const room = hints.roomLogin(path.join('D:', 'room'));
   assert.ok(room.includes(path.join('D:', 'room', 'browser_profile')));
   assert.match(room, /不读取、不保存、不外传密码/);

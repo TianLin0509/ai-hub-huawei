@@ -10,7 +10,8 @@ const FAILURES = {
   domain: { title: '没找到公司域名', why: () => '门户地址要用公司域名拼出来，这台电脑的助理、帖子设置里都没找到。', next: '在下面填公司邮箱或域名，点「保存并重试」。', acts: ['domain'] },
   'no-edge': { title: '这台电脑没找到 Edge 浏览器', why: () => '门户是在后台用无头 Edge 读的（不弹窗），没有 Edge 就读不了。', next: '安装或修复 Microsoft Edge 后点「重试」。', acts: ['retry', 'feedback'] },
   edge: { title: '后台浏览器没起来', why: r => '这次后台的无头 Edge 没能启动或中途断开（' + (r.error || '') + '）。', next: '点「重试」；连着几次都这样，点「一键反馈」，会带上门户日志。', acts: ['retry', 'feedback'] },
-  login: { title: '门户停在登录页，后台没能自动登录', why: r => '后台浏览器借用你本机 Edge 的登录状态和公司电脑的免密登录；这次等了 45 秒仍停在' + (r.finalHost ? ' ' + r.finalHost : '登录页') + '。', next: '① 点「在浏览器打开门户」，确认不用输密码就能进首页（要输密码或扫码就先登录一次）；② 回来点「重试」。免密已开仍不行，点「一键反馈」。', acts: ['portal', 'retry', 'feedback'] },
+  // 停在登录页（2026-12-02 改）：主进程体检 xGate 后给出 loginHint（没运行 / 没打开 w3 免密登录），按钮「重试免密登录」用后台 Edge 再读，不弹窗口。
+  login: { title: '门户停在登录页，没能免密登录', why: r => (r.loginHint?.text || '后台 Edge 借用你本机 Edge 的登录状态和公司 xGate 免密登录；这次等了 45 秒仍停在' + (r.finalHost ? ' ' + r.finalHost : '登录页') + '。'), next: '在 xGate 里打开「w3 免密登录」，再点「重试免密登录」。仍不行就点「在浏览器打开门户」确认不用输密码，或点「一键反馈」。', acts: ['relogin', 'portal', 'feedback'] },
   unreachable: { title: '门户页面没打开', why: r => netWhy(r) || '后台浏览器停在' + (r.finalHost && !/^chromewebdata$/.test(r.finalHost) ? ' ' + r.finalHost : '空白页') + '，多半是公司网络、VPN 或代理这会儿连不上门户。', next: '点「在浏览器打开门户」看能不能打开：能打开就回来点「重试」，打不开先检查网络。', acts: ['portal', 'retry', 'feedback'] },
   timeout: { title: '门户打开了，但读待办超时', why: () => '门户这会儿响应慢，查询没在 2 分钟内返回。', next: '过一两分钟点「重试」；连着几次都这样，点「一键反馈」。', acts: ['retry', 'feedback'] },
   query: { title: '门户的查询出错了', why: r => r.error || '', next: '点「重试」；连着几次都这样，点「一键反馈」，门户可能改版了。', acts: ['retry', 'feedback'] },
@@ -27,14 +28,16 @@ function netWhy(r = {}) {
   if (/^ERR_INTERNET_DISCONNECTED/.test(c)) return '这台电脑现在没有网络' + tail + '。';
   return '后台浏览器打不开门户，停在 Edge 的「无法访问此页面」' + tail + '，多半是公司网络、VPN 或代理这会儿连不上门户。';
 }
-// 备用登录（2026-11-20）：停在登录页时，再给一个「在 Hub 里登录一次门户」——Hub 自己的登录窗口，登录一次后先用它读。
-const HUB_LOGIN = { title: '门户停在登录页，后台没能自动登录', why: r => '后台浏览器借用你本机 Edge 的登录状态和公司电脑的免密登录；这次等了 45 秒仍停在' + (r.finalHost ? ' ' + r.finalHost : '登录页') + '（Edge 开着时常借不到登录状态）。',
-  next: '点「在 Hub 里登录一次门户」，在弹出的窗口里登录一次，之后 Hub 自己记着这份登录读门户；也可以照旧在浏览器打开门户确认后点「重试」。', acts: ['hublogin', 'portal', 'retry', 'feedback'] };
-function failureOf(r = {}, s = null) {
-  if (s?.hubLogin?.available && (r.kind === 'login' || (!r.kind && r.needsLogin))) return HUB_LOGIN; return FAILURES[r.kind] || (r.needsDomain ? FAILURES.domain : r.needsLogin ? FAILURES.login : FAILURES.other); }
+// 2026-12-02：不再提供「在 Hub 里登录一次门户」（公司 xGate 免密在 Hub 窗口里不生效），登录一律走后台 Edge 免密。
+function failureOf(r = {}) { return FAILURES[r.kind] || (r.needsDomain ? FAILURES.domain : r.needsLogin ? FAILURES.login : FAILURES.other); }
 
 function createCompanyW3Page({ document, window, ipcRenderer, closeOtherPanels = () => {}, showMessage }) {
-  let page = null, status = null, timer = null, gate = null, tab = 'todo', detail = null, loggingIn = false;
+  let page = null, status = null, timer = null, gate = null, tab = 'todo', detail = null, loggingIn = 0;
+  // 「已用 X 秒」：登录进行中才走秒，结束或页面关掉就停（审查 P1-5）。
+  const ticker = require('./elapsed-ticker').createElapsedTicker({
+    active: () => page && !page.hidden && !!loggingIn,
+    tick: () => page.querySelectorAll('[data-w3-elapsed]').forEach(x => { x.textContent = `已用 ${Math.round((Date.now() - loggingIn) / 1000)} 秒`; }),
+  });
   const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const two = n => String(n).padStart(2, '0');
   const when = at => { if (!at) return '—'; const d = new Date(at), t = new Date(); const c = `${two(d.getHours())}:${two(d.getMinutes())}`; return d.toDateString() === t.toDateString() ? '今天 ' + c : `${d.getMonth() + 1}/${d.getDate()} ${c}`; };
@@ -90,8 +93,8 @@ function createCompanyW3Page({ document, window, ipcRenderer, closeOtherPanels =
 
   function statusHtml() {
     const s = status;
+    if (loggingIn) return `<span class="w3p-chip run">正在用 Edge 免密登录门户… <span data-w3-elapsed>已用 ${Math.round((Date.now() - loggingIn) / 1000)} 秒</span></span>`;
     if (s.syncing) return '<span class="w3p-chip run">正在读取门户…</span>';
-    if (loggingIn) return '<span class="w3p-chip run">登录窗口已打开，登录好会自动关掉…</span>';
     if (s.lastResult && !s.lastResult.ok) return `<span class="w3p-chip bad" title="${esc(s.lastResult.error)}">${esc(failureOf(s.lastResult, s).title)} · ${when(s.lastResult.at)}</span>`;
     if (s.lastSuccessAt) return `<span class="w3p-chip ok">${when(s.lastSuccessAt)} 读取</span>`;
     return '<span class="w3p-chip">还没读取过</span>';
@@ -148,8 +151,8 @@ function createCompanyW3Page({ document, window, ipcRenderer, closeOtherPanels =
   function failHtml(r, compact = false) {
     const f = failureOf(r, status);
     const canFeedback = !!window.__hubFeedback?.open;
-    const btn = { hublogin: `<button type="button" class="w3p-btn primary${compact ? ' sm' : ''}" data-w3="hub-login"${loggingIn ? ' disabled' : ''}>${loggingIn ? '登录窗口已打开…' : '在 Hub 里登录一次门户'}</button>`,
-      retry: `<button type="button" class="w3p-btn${f.acts.includes('hublogin') ? '' : ' primary'}${compact ? ' sm' : ''}" data-w3="sync">重试</button>`,
+    const btn = { relogin: `<button type="button" class="w3p-btn primary${compact ? ' sm' : ''}" data-w3="relogin"${loggingIn ? ' disabled aria-busy="true"' : ''}>${loggingIn ? '免密登录中…' : '重试免密登录'}</button>`,
+      retry: `<button type="button" class="w3p-btn primary${compact ? ' sm' : ''}" data-w3="sync">重试</button>`,
       portal: status?.url ? `<button type="button" class="w3p-btn${compact ? ' sm' : ''}" data-w3="open" data-url="${esc(status.url)}">在浏览器打开门户</button>` : '',
       feedback: canFeedback ? `<button type="button" class="w3p-btn${compact ? ' sm' : ''}" data-w3="feedback">一键反馈（带门户日志）</button>` : '',
       domain: `<span class="w3p-domain"><input type="text" data-w3-domain placeholder="公司邮箱或域名" aria-label="公司邮箱或域名"><button type="button" class="w3p-btn primary${compact ? ' sm' : ''}" data-w3="save-domain">保存并重试</button></span>` };
@@ -168,6 +171,7 @@ function createCompanyW3Page({ document, window, ipcRenderer, closeOtherPanels =
     const btn = page.querySelector('[data-w3="sync"]'); if (btn) btn.disabled = !!status.syncing;
     page.querySelector('[data-slot="body"]').innerHTML = !status.lastSuccessAt ? emptyState() : tab === 'apply' ? applyHtml() : tab === 'news' ? newsHtml() : todoHtml();
     renderDrawer();
+    ticker.sync();
   }
   function renderDrawer() {
     const box = page?.querySelector('[data-slot="drawer"]');
@@ -201,15 +205,14 @@ function createCompanyW3Page({ document, window, ipcRenderer, closeOtherPanels =
 日志附在下面的 company-w3.log 里。` });
       return;
     }
-    if (name === 'hub-login') {
+    // 重试免密登录：后台 Edge 免密读一次（不弹窗口）；点下去立刻显示进行中和已用秒数，结束必有结论。
+    if (name === 'relogin') {
       if (loggingIn) return;
-      loggingIn = true; render();
+      loggingIn = Date.now(); render();
       let r;
-      try { r = await ipcRenderer.invoke('company-w3:login'); } finally { loggingIn = false; await load().catch(() => {}); }
-      if (r?.ok) showMessage?.('门户登录好了，正在用这份登录读取待办…');
-      else if (r?.reason === 'already-open') showMessage?.('已经有一个登录窗口开着，请在那个窗口里登录');
-      else if (r?.error) showMessage?.('没有登录成功：' + r.error);
-      else showMessage?.('登录没有完成（登录窗口被关掉了），需要时再点一次');
+      try { r = await ipcRenderer.invoke('company-w3:login'); } catch (e) { r = { ok: false, error: e.message }; } finally { loggingIn = 0; ticker.stop(); await load().catch(() => {}); }
+      if (r?.ok) showMessage?.('免密登录成功，门户待办已更新');
+      else showMessage?.('没能免密登录：' + (r?.loginHint?.title || r?.error || '原因未知') + '，按页面提示处理后再点「重试免密登录」');
       return;
     }
     if (name === 'save-domain') {
@@ -247,6 +250,7 @@ function createCompanyW3Page({ document, window, ipcRenderer, closeOtherPanels =
     page.hidden = true; document.body.classList.remove('company-w3-page-open');
     document.getElementById('btn-company-w3')?.classList.remove('active');
     clearInterval(timer); timer = null; window.removeEventListener('resize', onResize);
+    ticker.stop();
     detail = null; renderDrawer();
   }
   nav();

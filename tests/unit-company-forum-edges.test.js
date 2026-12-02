@@ -21,7 +21,7 @@ const url = base + '/?menuKey=hot';
 function service(t, browser) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'forum-edges-'));
   t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
-  const forum = new CompanyForum({ dataDir, browser, accountEmail: () => 'user@corp.example', noTimer: true, noCollect: true });
+  const forum = new CompanyForum({ dataDir, browser, accountEmail: () => 'user@corp.example', noTimer: true, noCollect: true, diagnoseLogin: async () => require('../core/company-xgate').loginHint('running') });
   forum.setSettings({ summarize: 0 });
   return forum;
 }
@@ -146,7 +146,7 @@ test('经论坛服务抓取时等待第八秒自动 SSO 返回', async t => {
   assert.ok(windows.every(w => w.dead));
 });
 
-test('跨站登录占用原因经 IPC 状态传到真实页面渲染函数', async t => {
+test('点「重试免密登录」不弹任何窗口：用后台通道重读这个站，仍停在登录页时页面显示 xGate 提醒', async t => {
   clock(t);
   const { browser, windows } = browserFixture(t);
   const forum = service(t, browser);
@@ -155,18 +155,16 @@ test('跨站登录占用原因经 IPC 状态传到真实页面渲染函数', asy
   const snap = forum.snapshot();
   snap.sites.forEach(entry => { entry.needsLogin = true; entry.error = '需要登录'; });
   forum.write(`forum-${snap.day}.json`, snap);
-  await call('login', { site: 'xinsheng' });
-  await turn();
   await call('login', { site: 'jx' });
-  await turn();
-  const data = await call('status');
+  await advance(t, 120000);
+  for (let i = 0; i < 20; i += 1) await turn();
   const jx = loginState(forum, 'jx');
   assert.equal(jx.login, 'closed');
-  assert.match(jx.loginError, /心声.*登录窗口.*(?:登录|关)/);
-  assert.equal(windows.filter(w => w.options.show).length, 1);
-  assert.match(windows[0].url, /xinsheng/);
-  const html = renderPage(data, 'siteHtml(data.sites.find(s => s.id === "jx"))');
-  assert.match(html, /心声.*登录窗口.*(?:登录|关)/);
+  assert.match(jx.loginError, /xGate.*w3 免密登录/);
+  assert.equal(windows.filter(w => w.options.show).length, 0);
+  const html = renderPage(await call('status'), 'siteHtml(data.sites.find(s => s.id === "jx"))');
+  assert.match(html, /重试免密登录/);
+  assert.match(html, /w3 免密登录/);
 });
 
 for (const siteIds of [['jx'], ['jx', 'xinsheng', 'jx']]) {

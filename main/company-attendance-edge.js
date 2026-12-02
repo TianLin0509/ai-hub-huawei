@@ -34,29 +34,45 @@ async function getJson(url) { const r = await fetch(url, { signal: AbortSignal.t
 // 所以登录页要连续停留这么久才算真的要登录。
 const LOGIN_GRACE_MS = 25000;
 const PAGE_STATE = `(() => { const t = document.body ? document.body.innerText : '';
-  return { host: location.host, title: document.title.slice(0, 40), textLength: t.length, hasPassword: !!document.querySelector('input[type=password]'), hasQr: /扫码登录|二维码/.test(t.slice(0, 3000)), hasCardTab: t.includes('打卡记录') }; })()`;
+  const errorPage = location.protocol === 'chrome-error:' || location.host === 'chromewebdata';
+  return { host: location.host, title: document.title.slice(0, 40), textLength: t.length, hasPassword: !!document.querySelector('input[type=password]'), hasQr: /扫码登录|二维码/.test(t.slice(0, 3000)), hasCardTab: t.includes('打卡记录'),
+    errorPage, netError: errorPage ? ((t.match(/(?:^|[^A-Z_])((?:ERR|DNS_PROBE)_[A-Z_]+)/) || [])[1] || '') : '' }; })()`;
+// 停在 Edge 自己的「无法访问此页面」错误页（断网、没连内网、代理出错）：停够这么久就直接报网络原因，不再空等到 90 秒（审查 P1-2）。
+const ERROR_PAGE_MS = 8000;
+const netCode = (t) => String(t || '').replace(/^net::/, '').trim();
+// 本机 Edge 能不能用来免密：装了 Edge、且有可复制的用户资料（Local State / Cookies / Preferences 至少一个）。
+// 不能用时，「登录」按钮退回原来的 Hub 登录窗口（审查 P1-1：没用过 Edge 的人不能因此登不上）。
+function edgeReady(env = process.env, find = findEdge) {
+  if (!find(env)) return { ok: false, reason: '本机没有找到 Edge' };
+  const src = path.join(env.LOCALAPPDATA || '', 'Microsoft', 'Edge', 'User Data');
+  if (!['Local State', 'Default/Network/Cookies', 'Default/Preferences'].some((f) => fs.existsSync(path.join(src, f)))) return { ok: false, reason: '本机没有 Edge 用户资料' };
+  return { ok: true };
+}
 const CLICK_CARD = `(() => { const els = [...document.querySelectorAll('a,button,span,div,li')].filter(e => e.childElementCount === 0 && (e.innerText || '').trim() === '打卡记录');
   if (!els.length) return false; els[0].click(); return true; })()`;
 
-/* 返回 { ok, records, holidays, needsLogin, error, via:'edge' } */
-async function captureWithEdge({ url, timeoutMs = 90000, loginGraceMs = LOGIN_GRACE_MS, pollMs = 2000, logger = console, env = process.env, signal = null } = {}) {
-  const result = { ok: false, via: 'edge', records: null, holidays: null, needsLogin: false, error: '' };
-  if (!findEdge(env)) { result.error = '本机没有找到 Edge'; return result; }
-  let edge = null, cdp = null;
+/* 返回 { ok, records, holidays, needsLogin, error, via:'edge', unavailable }
+   unavailable：Edge 根本没用上（没装、没资料、没起来），页面没打开过——调用方据此决定退到 Hub 窗口，且不把这次算成「停在登录页」或「页面失败」。
+   launch / connect / fetchJson 只给测试替换，正式调用用默认值。 */
+async function captureWithEdge({ url, timeoutMs = 90000, loginGraceMs = LOGIN_GRACE_MS, pollMs = 2000, errorPageMs = ERROR_PAGE_MS, logger = console, env = process.env, signal = null,
+  launch = launchHeadlessEdge, connect = connectCdp, fetchJson = getJson, find = findEdge } = {}) {
+  const result = { ok: false, via: 'edge', records: null, holidays: null, needsLogin: false, error: '', unavailable: false };
+  if (!find(env)) { result.error = '本机没有找到 Edge'; result.unavailable = true; return result; }
+  let edge = null, cdp = null, navigated = false;
   try {
     // 最长运行时间 = 取数期限 + 1 分钟余量：页面卡死、调试协议没回应时由登记层按 PID 收掉整棵 Edge（2026-11-19 压测：以前会一直挂到 Hub 退出）。
-    edge = await launchHeadlessEdge({ purpose: '考勤取数', tag: 'hub-attendance', env, logger, signal, maxLifeMs: timeoutMs + 60000,
+    edge = await launch({ purpose: '考勤取数', tag: 'hub-attendance', env, logger, signal, maxLifeMs: timeoutMs + 60000,
       prepare: tmp => { const prof = copyProfile(tmp, env); if (!prof.copied) throw new Error(prof.error || '复制 Edge 登录状态失败'); } });
     const deadline = Date.now() + timeoutMs;
     let page = null;
     for (let i = 0; i < 20 && !page; i += 1) {
-      try { page = (await getJson(`http://127.0.0.1:${edge.port}/json/list`)).find((t) => t.type === 'page'); } catch { /* 还没起来 */ }
+      try { page = (await fetchJson(`http://127.0.0.1:${edge.port}/json/list`)).find((t) => t.type === 'page'); } catch { /* 还没起来 */ }
       if (!page) await delay(300);
     }
     if (!page) throw new Error('无头 Edge 没有启动');
     const watch = new Map();
     let send = null;
-    cdp = await connectCdp(page.webSocketDebuggerUrl, { onEvent: async (m) => {
+    cdp = await connect(page.webSocketDebuggerUrl, { onEvent: async (m) => {
       if (m.method === 'Network.responseReceived') {
         const u = String(m.params.response?.url || '');
         if (KEEP_API.test(u) && /json/i.test(m.params.response?.mimeType || '')) watch.set(m.params.requestId, u);
@@ -74,9 +90,13 @@ async function captureWithEdge({ url, timeoutMs = 90000, loginGraceMs = LOGIN_GR
     send = cdp.send;
     await send('Network.enable');
     await send('Page.enable');
-    await send('Page.navigate', { url });
-    let st = {}, clicked = false, loginSince = 0, stuck = 0;
-    while (Date.now() < deadline) {
+    const nav = await send('Page.navigate', { url });
+    navigated = true;
+    let netError = netCode(nav?.result?.errorText);
+    let st = {}, clicked = false, loginSince = 0, stuck = 0, errorSince = netError ? Date.now() : 0;
+    // 域名解析不到（不在内网、域名不对）：导航当场就知道，等多久都一样，直接报（复审 P1）。
+    if (/ERR_NAME_NOT_RESOLVED|ERR_NAME_RESOLUTION_FAILED/.test(netError)) { result.netError = netError; result.error = `考勤页没有打开（${netError}）`; }
+    while (!result.error && Date.now() < deadline) {
       await delay(pollMs);
       if (signal?.aborted) { result.error = '已取消'; break; }
       if (cdp.closed || edge.closed) { result.error = '和无头 Edge 的连接断了'; break; }
@@ -84,6 +104,14 @@ async function captureWithEdge({ url, timeoutMs = 90000, loginGraceMs = LOGIN_GR
       if (raw?.timeout) { stuck += 1; if (stuck >= 3) { result.error = '考勤页没有响应（页面卡住）'; break; } continue; }
       stuck = 0;
       st = raw?.result?.result?.value || {};
+      if (st.errorPage || (netError && !st.host)) {
+        errorSince = errorSince || Date.now();
+        // 导航时 Edge 直接给的错误（如 ERR_NAME_NOT_RESOLVED）比错误页文字里的（如 DNS_PROBE_FINISHED_NXDOMAIN）更准，优先用它（复审 P1）。
+        netError = netError || st.netError;
+        if (Date.now() - errorSince >= errorPageMs) { result.netError = netError; result.error = `考勤页没有打开（停在 Edge 的错误页${netError ? '，' + netError : ''}）`; break; }
+        continue;
+      }
+      errorSince = 0;
       if (st.hasPassword || st.hasQr) {
         loginSince = loginSince || Date.now();
         if (Date.now() - loginSince >= loginGraceMs) { result.needsLogin = true; result.error = `需要登录（停在 ${st.host || '登录页'}）`; break; }
@@ -101,6 +129,7 @@ async function captureWithEdge({ url, timeoutMs = 90000, loginGraceMs = LOGIN_GR
     else if (!result.needsLogin) result.error = clicked ? '打开了打卡记录，但没收到数据' : '考勤页没有出现「打卡记录」';
   } catch (e) {
     result.error = e.message;
+    if (!navigated) result.unavailable = true;
   } finally {
     // 按进程号结束整棵 Edge 进程树（只动自己启动的这一个）并删临时目录（登录状态副本）。
     cdp?.close();
@@ -109,4 +138,4 @@ async function captureWithEdge({ url, timeoutMs = 90000, loginGraceMs = LOGIN_GR
   return result;
 }
 
-module.exports = { captureWithEdge, findEdge, copyProfile, markOwner, OWNER_FILE, CARD_API, HOLIDAY_API, KEEP_API, LOGIN_GRACE_MS };
+module.exports = { captureWithEdge, edgeReady, findEdge, copyProfile, markOwner, OWNER_FILE, CARD_API, HOLIDAY_API, KEEP_API, LOGIN_GRACE_MS };

@@ -189,7 +189,8 @@ test('#9 关掉或重新打开群聊后，旧检测回调不能写回上一次�
 
 test('#11 考勤读取中按钮置灰显示「读取中…」；连不上时报错是人话', async () => {
   const page = read('renderer/company-attendance-page.js');
-  assert.match(page, /data-att="sync"\$\{status\.syncing \? ' disabled aria-busy="true"' : ''\}>\$\{status\.syncing \? '读取中…' : '现在读取'\}/);
+  // 2026-12-02 免密登录：点「重试免密登录」后（busySince）也置灰显示「读取中…」。
+  assert.match(page, /data-att="sync"\$\{status\.syncing \|\| busySince \? ' disabled aria-busy="true"' : ''\}>\$\{status\.syncing \|\| busySince \? '读取中…' : '现在读取'\}/);
   assert.match(page, /querySelectorAll\('\[data-att="sync"\]'\)\.forEach\(b => \{ b\.disabled = !!status\.syncing; \}\)/);
   const { CompanyAttendance } = require('../core/company-attendance/service');
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rsit-att-'));

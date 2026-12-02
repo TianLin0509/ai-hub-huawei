@@ -15,10 +15,10 @@ function hubDataDir() {
 }
 
 function attendanceLogin() {
-  return ['登录考勤：密码存在哪',
-    '账号密码只在弹出的公司登录页里输入、直接交给公司认证服务；AI Hub 不读取、不保存、不外传密码。',
-    '登录后的状态（Cookie）存在本机 AI Hub 自带浏览器的数据目录（Partitions\\company-forum，和论坛共用），没有另外加密，只在本机读考勤用。',
-    '这个窗口读不到时，会临时复制本机 Edge 的登录状态，在后台 Edge 里读一次。'].join('\n');
+  return ['免密登录：登录状态存在哪',
+    'AI Hub 不弹登录窗口、不读取也不保存密码：在后台临时复制本机 Edge 的登录状态，用看不见的 Edge 打开考勤页，靠公司 xGate 免密登录自动登上。',
+    '复制出来的登录状态放在临时目录，读完即删；你自己的 Edge 资料不改动。',
+    '登不上时多半是 xGate 没运行或没打开「w3 免密登录」，页面会就地提醒。'].join('\n');
 }
 
 function roomLogin(home = '') {

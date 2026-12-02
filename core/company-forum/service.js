@@ -154,18 +154,21 @@ class CompanyForum {
     return prefer ? list.sort((a, b) => (b[0] === prefer) - (a[0] === prefer)) : list;
   }
   async open(kind, opts) {
-    let login = null;
+    let login = null, edgeError = '';
     const errors = [];
     for (const [name, browser] of this.routes()) {
       if (typeof browser[kind] !== 'function') continue;
+      // Edge 已停在登录页：不再试 Hub 窗口（xGate 免密在 Hub 窗口里不生效，只会再白等半分钟以上，2026-12-02）。
+      if (name === 'hub' && login?.via === 'edge') continue;
       try {
         const r = await browser[kind](opts);
         if (r && !r.needsLogin && !X.looksLikeLogin(r, opts.base)) { if (this.state().route !== name) this.saveState({ route: name }); return { ...r, via: name }; }
         login = { ...(r || {}), needsLogin: true, via: name };
-      } catch (error) { errors.push(`${ROUTE_NAME[name]}：${short(error.message, 80)}`); }
+      } catch (error) { errors.push(`${ROUTE_NAME[name]}：${short(error.message, 80)}`); if (name === 'edge') edgeError = error.message || '起不来'; }
     }
-    if (login) return login;
-    throw new Error(errors.join('；') || '浏览器窗口不可用');
+    // Edge 这次没起来（抛错）：带上原因，登录时据此退回 Hub 登录窗口，提示也不再指向 xGate（复审 P2）。
+    if (login) return edgeError ? { ...login, edgeError } : login;
+    throw Object.assign(new Error(errors.join('；') || '浏览器窗口不可用'), edgeError ? { edgeError } : {});
   }
 
   // 只在员工助手在线、已登录、没被熔断时试；每个榜都要认出至少一条有标题和链接的帖子才算数，否则按失败处理、计入熔断，
@@ -241,6 +244,7 @@ class CompanyForum {
       summaryNote: light ? prev.summaryNote || '' : '', summarizing: light ? !!prev.summarizing : false, ...(light && prev.summaryAt ? { summaryAt: prev.summaryAt } : {}) };
     const haveRoute = this.routes().length > 0;
     const fresh = [];
+    let loginHint = null;
     for (const site of S.SITES) {
       const old = prev?.sites?.find(x => x.id === site.id);
       if (only && !only.includes(site.id) && old) {
@@ -258,7 +262,19 @@ class CompanyForum {
         try {
           const cap = await this.open('capture', { url: S.entryUrl(site, base, snap.domain.domain, this.deps.env || process.env), base, clickText: site.clickText, clickUnless: site.clickUnless || null, sections: site.lists.map(l => l.heading), api: site.api, loginGraceMs: 25000, until: site.docsApi || null });
           entry.via = cap.via || '';
-          if (cap.needsLogin) { entry.needsLogin = true; entry.error = `${site.name}没能自动登录：点「登录」在弹出的窗口里登录一次，以后自动同步（平时用 Edge 打开过公司网页的话，一般不用这一步）。`; }
+          if (cap.needsLogin && cap.edgeError) {
+            entry.needsLogin = true;
+            entry.edgeUnavailable = true;
+            entry.edgeError = short(cap.edgeError, 120);
+            entry.error = `${site.name}需要登录：后台 Edge 这次没起来（${short(cap.edgeError, 80)}），没法免密登录。点「重试免密登录」会先再试一次 Edge，还不行就弹出登录窗口让你登录一次。`;
+          }
+          else if (cap.needsLogin) {
+            entry.needsLogin = true;
+            // 体检本机 xGate（每次同步只查一次），提醒是没运行还是没打开 w3 免密登录。
+            loginHint = loginHint || await (this.deps.diagnoseLogin || require('../company-xgate').diagnoseLogin)().catch(() => null);
+            if (loginHint) entry.loginHint = loginHint;
+            entry.error = `${site.name}没能免密登录：` + (loginHint?.text || '确认 xGate 里打开了「w3 免密登录」，再点「重试免密登录」。');
+          }
           else {
             entry.lists = X.postsForSite(site, cap, { base, limit: s.perList });
             entry.ok = entry.lists.some(l => l.posts.length);
@@ -266,10 +282,13 @@ class CompanyForum {
             if (!entry.ok) entry.error = `${site.name}打开了，但没认出热帖（页面可能改版了）。诊断信息存在本机，可以让 CodeAgent 帮忙看。`;
           }
           this.writeDiagnostic(site, cap, entry);
-        } catch (error) { entry.error = `${site.name}没打开：${short(error.message, 120)}`; }
+        } catch (error) { entry.openFailed = true; entry.error = `${site.name}没打开：${short(error.message, 120)}`; if (error.edgeError) { entry.edgeUnavailable = true; entry.edgeError = short(error.edgeError, 120); } }
         if (!entry.ok && site.weclaw && !site.weclaw.prefer) await this.applyWeclaw(site, base, s.perList, entry, fresh);
         if (!entry.ok && entry.needsLogin) entry.weclawHint = this.weclawHint();
       }
+      // 这个站有了新结果：之前某次「登录」留下的失败原因作废，页面显示这次的提示（审查 P1-6：旧的 loginError 盖住了新的 xGate 提醒）。
+      // 正在登录的站不动，登录那边结束时会写上自己的结论。
+      if (this.logins[site.id] !== 'waiting') this.loginErrors[site.id] = '';
       snap.sites.push(entry);
     }
     // 排在前面的帖子读正文摘录（给摘要用）；上一次同步读过的不重读。
@@ -463,39 +482,76 @@ class CompanyForum {
     this.changed();
   }
 
-  // ---- 登录（只在用户点按钮时）：弹出 Hub 自己浏览器分区的窗口，登录好了自动关掉并重新同步这个站 ----
+  // ---- 免密登录（只在用户点按钮时，2026-12-02 改）：不再弹 Hub 自己的登录窗口（公司 xGate 免密在里面不生效），
+  // 直接用无头 Edge（复用本机 Edge 登录状态）把这个站重新读一次；还停在登录页时，错误里带 xGate 体检的提醒。
   async login(siteId) {
     const site = S.siteById(siteId);
     if (!site) throw new Error('不认识这个站点');
     const base = this.bases()[site.id];
     if (!base) throw new Error('还不知道公司站点的域名：先在「设置」里填');
     if (this.logins[site.id] === 'waiting') return { ok: true, state: 'waiting' };
-    if (!this.deps.browser?.login) throw new Error('浏览器窗口不可用');
-    const entry = S.entryUrl(site, base, this.domain().domain, this.deps.env || process.env);
+    // 本机没有 Edge 或没有 Edge 用户资料（没用过 Edge）：退回原来的 Hub 登录窗口，照旧能登录（审查 P1-1）。
+    if (this.deps.browser?.login && !this.edgeUsable()) return this.hubWindowLogin(site, base);
     this.logins[site.id] = 'waiting';
+    this.loginSince = { ...(this.loginSince || {}), [site.id]: Date.now() };
+    this.loginErrors[site.id] = '';
+    this.changed();
+    const readOnce = async () => {
+      await this.sync({ sites: [site.id], reason: 'login' });
+      // 正在同步时，这个站排进下一轮（pendingLoginSites）：等它也跑完。
+      for (let i = 0; i < 3 && this.syncing; i += 1) await this.syncing.catch(() => {});
+      return this.latest()?.sites?.find(x => x.id === site.id);
+    };
+    void (async () => {
+      let e = await readOnce();
+      // Edge 这次没起来：偶发（排队、内存、取消）先再试一次；仍起不来就退回原来的 Hub 登录窗口（复审 P2）。
+      if (e?.edgeUnavailable && require('../company-xgate').transientEdgeError(e.edgeError)) e = await readOnce();
+      if (e?.edgeUnavailable && (e.needsLogin || e.openFailed) && this.deps.browser?.login) {
+        this.logins[site.id] = 'closed';
+        this.hubWindowLogin(site, base);
+        return;
+      }
+      // 登录成功 = 不再停在登录页（页面改版、没认出热帖之类另有提示，不算登录失败）。
+      const loggedIn = !!e && !e.needsLogin && !e.openFailed;
+      this.logins[site.id] = loggedIn ? 'ok' : 'closed';
+      this.loginErrors[site.id] = loggedIn ? '' : (e?.error || '没能免密登录');
+    })().catch(error => { this.logins[site.id] = 'closed'; this.loginErrors[site.id] = error.message; })
+      .finally(() => this.changed());
+    return { ok: true, state: 'waiting' };
+  }
+
+  // 只有本机体检明确说 Edge 用不了才退回登录窗口；体检本身出错按能用处理（照新路线走，不弹窗）。
+  edgeUsable() {
+    try { return this.deps.edgeReady ? this.deps.edgeReady()?.ok !== false : true; } catch { return true; }
+  }
+  // 原来的登录路径：弹 Hub 自己浏览器分区的窗口，登录好了自动关掉并重新同步这个站，之后先走 Hub 窗口。
+  hubWindowLogin(site, base) {
+    const entry = S.entryUrl(site, base, this.domain().domain, this.deps.env || process.env);
+    this.loginWindow = { ...(this.loginWindow || {}), [site.id]: true };
+    this.logins[site.id] = 'waiting';
+    this.loginSince = { ...(this.loginSince || {}), [site.id]: Date.now() };
     this.loginErrors[site.id] = '';
     this.changed();
     void Promise.resolve().then(() => this.deps.browser.login({ url: entry, base, site: site.id, title: `登录${site.name}（AI Hub 帖子）` }))
       .then(r => {
         this.logins[site.id] = r && r.ok ? 'ok' : 'closed';
-        this.loginErrors[site.id] = r?.error || '';
+        this.loginErrors[site.id] = r?.error || (r && r.ok ? '' : '登录窗口关掉了，没有登录完成；需要时再点一次。');
         if (r?.reason === 'already-open') {
           const other = S.siteById(r.site)?.short || '另一个站点';
           this.loginErrors[site.id] = `${other}的登录窗口还开着，先在那边登录或关掉，再试一次。`;
         }
-        // 手动登录的是 Hub 窗口：下次先走它。
         if (r && r.ok) { this.saveState({ route: 'hub' }); return this.sync({ sites: [site.id], reason: 'login' }); }
         return null;
       })
       .catch(error => { this.logins[site.id] = 'closed'; this.loginErrors[site.id] = error.message; })
-      .finally(() => this.changed());
-    return { ok: true, state: 'waiting' };
+      .finally(() => { this.loginWindow[site.id] = false; this.changed(); });
+    return { ok: true, state: 'waiting', viaWindow: true };
   }
 
   status() {
     const s = this.settings(), snap = this.latest(), dom = this.domain();
     return { ok: true, now: this.now(), day: dayKey(this.now()), settings: s, domain: dom.domain, domainFrom: dom.from,
-      sites: S.SITES.map(x => ({ id: x.id, name: x.name, short: x.short, base: this.bases()[x.id] || '', login: this.logins[x.id] || null, loginError: this.loginErrors[x.id] || '' })),
+      sites: S.SITES.map(x => ({ id: x.id, name: x.name, short: x.short, base: this.bases()[x.id] || '', login: this.logins[x.id] || null, loginSince: this.loginSince?.[x.id] || 0, loginWindow: !!this.loginWindow?.[x.id], loginError: this.loginErrors[x.id] || '' })),
       snapshot: snap, today: !!(snap && snap.day === dayKey(this.now())), needsRefresh: !!(snap && snap.day === dayKey(this.now()) && snap.extractionVersion !== X.EXTRACTION_VERSION), syncing: !!this.syncing, progress: this.progress, syncError: this.syncError,
       route: this.state().route || '', job: this.job ? { sentAt: this.job.sentAt || null } : null, nextSyncAt: this.nextSyncAt(s), session: this.state().sessionId || null,
       weclaw: (() => { try { return this.deps.weclaw ? this.deps.weclaw.status() : null; } catch { return null; } })() };

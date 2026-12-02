@@ -3746,6 +3746,8 @@ try {
       noTimer: process.env.CLAUDE_HUB_FORUM_TIMER === '0',
       browser: companyForumBrowser,
       edgeBrowser: companyForumEdge,
+      // 本机没有 Edge 或没有 Edge 用户资料时，「登录」退回原来的 Hub 登录窗口（审查 P1-1）。
+      edgeReady: () => require('./main/company-attendance-edge').edgeReady(),
       weclaw: companyWeclawFetch('CLAUDE_HUB_FORUM_SITES'),
       // 公司发文上新交给提醒总线：开着桌宠时桌宠说，没开时右下角通知卡。
       publish: notice => require('./core/company-assistant/notice-bus').noticeBus().publish(notice),
@@ -3768,8 +3770,9 @@ try {
   }
 } catch (error) { console.error('[company-forum] 论坛未启动：', error.message); }
 // 公司版「考勤」（2026-11-07）：每天后台读一次自己的打卡记录（最近 8 天），按日期拼成完整历史，页面算加班与 80 小时红线。
-// 默认关闭（可选功能 attendance），关着时不访问考勤系统。取数先用 Hub 的隐藏窗口（和论坛共用登录分区），拿不到再用无头 Edge。
-let companyAttendanceService = null, companyAttendanceBrowser = null;
+// 默认关闭（可选功能 attendance），关着时不访问考勤系统。取数先用无头 Edge（复用本机 Edge 登录状态，公司 xGate 免密在 Edge 里生效），
+// Edge 用不了才退到 Hub 的隐藏窗口（2026-12-02 改；「登录」按钮也不再弹 Hub 窗口）。
+let companyAttendanceService = null, companyAttendanceBrowser = null, companyAttendanceEdge = null;
 try {
   if (require('./core/company-attendance/gate').companyAttendanceEnabled()) {
     const { CompanyAttendance } = require('./core/company-attendance/service');
@@ -3780,6 +3783,11 @@ try {
       browser: companyAttendanceBrowser,
       weclaw: companyWeclawFetch('CLAUDE_HUB_ATTENDANCE_URL'),
       edgeCapture: process.env.CLAUDE_HUB_ATTENDANCE_EDGE === '0' ? null : opts => require('./main/company-attendance-edge').captureWithEdge(opts),
+      // OD 考勤页也走无头 Edge（通用取数，收下页面全部 JSON 再按内容认）：和帖子共用一个 Edge 实例；没开帖子时用到才起。
+      // 自己建的实例记在 companyAttendanceEdge 上，退出时和帖子的一样收掉（审查 P1-3：以前是匿名实例，Hub 退出时 Edge 进程和临时目录没人收）。
+      edgeBrowser: process.env.CLAUDE_HUB_ATTENDANCE_EDGE === '0' ? null : (companyForumEdge || (companyAttendanceEdge = require('./main/company-edge-browser').createEdgeBrowser({ logger: console }))),
+      // 本机没有 Edge 或没有 Edge 用户资料时，「登录」退回原来的 Hub 登录窗口（审查 P1-1）。
+      edgeReady: () => require('./main/company-attendance-edge').edgeReady(),
       // 公司域名自动找：助理设置邮箱 → 论坛设置 → 内置默认域名 → 现场问 WeLink 账号（core/company-domain.js）。
       lookupEmail: () => companyAssistantService?.accountEmail?.() || '',
       accountEmail: () => { try { return JSON.parse(require('fs').readFileSync(require('path').join(getHubDataDir(), 'company-assistant', 'settings.json'), 'utf8')).email || ''; } catch { return ''; } },
@@ -3787,6 +3795,7 @@ try {
       // 加班红线提醒交给提醒总线：开着桌宠时桌宠说，没开时右下角通知卡（2026-11-09）。
       publish: notice => require('./core/company-assistant/notice-bus').noticeBus().publish(notice),
     });
+    if (companyAttendanceEdge) app.on('will-quit', () => { try { companyAttendanceEdge.closeSync(); } catch (_) {} });
     if (optionalFeatures.get('attendance')) companyAttendanceService.start();
   }
 } catch (error) { console.error('[company-attendance] 考勤未启动：', error.message); }
@@ -3818,10 +3827,9 @@ try {
       dataDir: getHubDataDir(),
       noTimer: process.env.CLAUDE_HUB_W3_TIMER === '0',
       edgeRun: opts => require('./main/company-edge-capture').runInEdge(W3_TEST_GRACE_MS ? { ...opts, loginGraceMs: W3_TEST_GRACE_MS } : opts),
-      // 备用路线（原路线停在登录页时用户主动点登录才启用）：Hub 自己的窗口和登录分区，和论坛、考勤共用一个窗口队列与登录窗口，
-      // 不拉起浏览器进程；用到时才建（没开论坛、考勤的用户也只在点登录后才建）。
+      // 备用路线：以前在 Hub 窗口里登录过门户的用户，先用那份登录在隐藏窗口里读（失效后自动作废）。
+      // 2026-12-02 起不再提供 Hub 登录窗口（hubLogin），登录一律走无头 Edge 免密。
       hubRun: opts => companyW3HubBrowser().evaluate(opts),
-      hubLogin: opts => companyW3HubBrowser().login(opts),
       ...(W3_TEST_GRACE_MS ? { hubLoginGraceMs: W3_TEST_GRACE_MS } : {}),
       onChanged: () => sendToRenderer('company-w3:changed', {}),
       publish: notice => require('./core/company-assistant/notice-bus').noticeBus().publish(notice),
@@ -6447,6 +6455,7 @@ async function runFinalShutdownCleanup() {
   await captureAsync('lan-pool', () => lanPoolService.stop());
   await captureAsync('company-proxy', () => companyProxyService.stop());
   await captureAsync('company-forum-edge', () => companyForumEdge?.close());
+  await captureAsync('company-attendance-edge', () => companyAttendanceEdge?.close());
   capture('account-center-pump', () => accountCenter.stopPump());
   capture('account-center-adapter', () => accountCenter.adapter.dispose?.());
   capture('hub-accounts', () => hubAccountsService.stopAuto());
