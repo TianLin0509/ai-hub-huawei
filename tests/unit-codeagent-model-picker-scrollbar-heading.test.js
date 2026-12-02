@@ -224,7 +224,8 @@ test('user starts typing right after cleanup began: no further Esc or backspace 
   let api, typedAt = -1;
   const writes = [];
   const screen = { lines: async () => {
-    if (typedAt < 0 && writes.length > 0) { api.noteUserInput('s1', '新'); typedAt = writes.length; }
+    // 第一个键是补的回车（框线输入框里停着「/model」，Issue #48 起认得出、照常补一次回车），第二个键起才是收尾。
+    if (typedAt < 0 && writes.length > 1) { api.noteUserInput('s1', '新'); typedAt = writes.length; }
     return ['', ' │ > /model                                                          │', statusLine('DeepSeek-V4.1-Flash-1017')];
   }, dispose() {} };
   api = pickerVm(screen);
@@ -234,7 +235,8 @@ test('user starts typing right after cleanup began: no further Esc or backspace 
     sendToPty: async () => ({ ok: false, sendStatus: 'stuck', message: '模型命令尚未确认' }),
     sid: 's1', kind: 'codeagent', modelId: 'GLM-5.2-WX-Auto', dataDir: dir });
   assert.equal(result.ok, false);
-  assert.ok(typedAt >= 1, 'cleanup did start writing (the first Esc) before the user typed');
+  assert.equal(writes[0], '\r', 'the /model left in the boxed input gets one Enter');
+  assert.ok(typedAt >= 2, 'cleanup did start writing (the first Esc) before the user typed');
   assert.deepEqual(writes.slice(typedAt), [], 'nothing written after the user started typing');
   assert.ok(!writes.includes('\x7f'), 'no backspace erased the new draft');
   assert.match(fs.readFileSync(path.join(dir, 'logs', 'codeagent-model.log'), 'utf8'), /pick-cleanup-stopped/);

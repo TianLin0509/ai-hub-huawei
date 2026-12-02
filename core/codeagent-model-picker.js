@@ -185,6 +185,15 @@ function parsePicker(lines, { requireTitle = false, allowNoCursor = false } = {}
   return { rows, cursor, sessionKey, codeagentFrame, complete: !reason, incompleteReason: reason, total };
 }
 
+// 「/model」还停在输入框里（补全只接受了命令文本、没执行）。输入框可能带框线「│ > /model   │」
+// （Issue #48：带框的输入框以前认不出，补回车这一步被跳过，菜单没开就判「模型命令尚未确认」）。
+// The /model command is still sitting in the input box, with or without box borders.
+function modelCommandLeftInInput(lines) {
+  const screen = Array.isArray(lines) ? lines : String(lines || '').split(/\r?\n/);
+  const promptLine = screen[screen.findLastIndex(line => /^[\s─│┃]*[❯›>]\s*/.test(line))] || '';
+  return /^[\s─│┃]*[❯›>]\s*\/model\s*(?:[│┃]\s*)?$/.test(promptLine);
+}
+
 // 菜单存在与“能解析选项”是两件事。Select model 来自公司用户报告及
 // 2026-10-14 Claude 替身实录；不能把未知布局当成菜单已经关闭。
 function modelDialogVisible(lines) {
@@ -853,9 +862,8 @@ async function pickModel({ manager, sid, kind, modelId, provider = '', providerL
     // 补全只接受了命令文本时可补回车，菜单已开则绝不补。
     if (sent && sent.sendStatus === 'stuck') {
       const lines = await screen.lines();
-      const promptLine = lines[lines.findLastIndex(line => /^[\s─]*[❯›>]\s*/.test(line))] || '';
       if (modelDialogVisible(lines) || await waitFor(screen, modelDialogVisible, 1500).then(r => r.value)) sent = { ...sent, sendStatus: 'ok' };
-      else if (/^[\s─]*[❯›>]\s*\/model\s*$/.test(promptLine)) {
+      else if (modelCommandLeftInInput(lines)) {
         keys.writeToSession(sid, '\r');
         if ((await waitFor(screen, modelDialogVisible, screenTimeoutMs)).value) sent = { ...sent, sendStatus: 'ok' };
       }
@@ -1323,6 +1331,7 @@ module.exports = {
   closeModelMenu,
   collectModelMenu,
   modelDialogVisible,
+  modelCommandLeftInInput,
   promptInputReady,
   promptInputAvailable,
   inputUsableAfterPick,

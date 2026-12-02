@@ -12,7 +12,10 @@ function modelCommandType(kind, prompt) {
 function modelCommandAcknowledged(type, screen, freshOutput) {
   // Only output produced after this Enter counts: an earlier switch leaves the same text on screen.
   if (type === 'agy-inline') return /Model set to\s+\S/i.test(freshOutput);
-  if (type === 'codeagent-picker') return !!require('./codeagent-model-picker').parsePicker(String(screen || '').split('\n'));
+  // 菜单打开时焦点常在搜索框、列表里没有光标符号（公司 1.2615.02.01 实录 codeagent-model-picker-search-cleared.txt）。
+  // 以前回执要求有光标行，这种菜单永远等不到回执，白等 12 秒才报「模型命令尚未确认」（Issue #48）。改为与选模型同一套「菜单已出现」判断。
+  // The menu often opens with focus in the search box and no cursor row; acknowledge it the same way the picker detects an open menu.
+  if (type === 'codeagent-picker') return require('./codeagent-model-picker').modelDialogVisible(String(screen || '').split('\n'));
   if (type === 'codex-picker') return /Select Model and Effort/i.test(screen)
     && /^\s*[›>]?\s*\d+\.\s+(?:gpt-|o\d|deepseek-v4-|deepseek-flash\b)/im.test(screen);
   return type === 'claude-inline' && (/(?:set model to|model changed|model switched|now using)/i.test(freshOutput)

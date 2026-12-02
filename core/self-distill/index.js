@@ -49,9 +49,10 @@ const NOTES = {
   'few-msgs': n => `本人消息只有 ${n} 条（不到 ${MIN_MSGS} 条），先只出统计；等档案建好或消息多了再重新蒸馏`,
   'stats-only': () => '按「只统计」档，没有调用模型',
   'no-backend': () => '没找到可用的模型后端（CodeAgent 或「设置 › 功能模型 › 蒸馏自己」里选的后端），先只出统计',
-  'bad-format': () => '模型回答的格式不对，这次先只出统计，可稍后重新蒸馏',
-  'model-timeout': () => '模型超时没有回答，这次先只出统计，可稍后重新蒸馏',
-  'model-failed': () => '模型调用没成功，这次先只出统计，可稍后重新蒸馏',
+  'bad-format': () => '模型回答的格式不对，这次先只出统计，可点「重试」重新蒸馏',
+  'model-timeout': () => '模型超时没有回答，这次先只出统计，可点「重试」重新蒸馏',
+  'model-failed': () => '模型调用没成功，这次先只出统计，可点「重试」重新蒸馏',
+  'model-fallback': () => '所选模型没调通，这次改用了 CodeAgent 默认模型',
   blocked: n => `模型写的句子里有 ${n} 句和原话太像或带人名、代号、联系方式等，已删掉`,
 };
 const noteOf = (code, n) => (code && NOTES[code] ? NOTES[code](n) : '');
@@ -60,12 +61,14 @@ const FAIL_REASONS = [
   [e => /只使用 CodeAgent|不支持此会话类型/.test(e.message), '公司版策略拦下了所选后端'],
   [e => /当前不可用|未找到|ENOENT/.test(e.message) || e.code === 'ENOENT', '没找到所选模型的命令行程序'],
   [e => /不能关闭工具|不支持团队来信的精简隔离|不支持单次指定供应商|模型来源不可用/.test(e.message), '当前 CodeAgent 版本不支持所需参数'],
+  [e => require('../help-ask/model-choice').modelUnavailable(e), '所选模型没开通或已下线'],
   [e => e.timedOut || /超时/.test(e.message), '模型回答超时'],
   [e => e.aborted || /已取消/.test(e.message), '已取消'],
   [e => e.channelDown || /调不通/.test(e.message), 'CodeAgent 通道调不通'],
   [e => /未能回答|模型返回错误/.test(e.message), '模型进程报错或没有回答'],
 ];
 function failDetail(e) {
+  if (e && e.firstError) return `${failDetail(e.firstError)}；改用 CodeAgent 默认模型也没成功（${failDetail({ message: String(e.message || ''), name: e.name, timedOut: e.timedOut })}）`;
   const err = e && typeof e === 'object' ? { ...e, message: String(e.message || '') } : { message: String(e || '') };
   for (const [hit, reason] of FAIL_REASONS) { try { if (hit(err)) return reason; } catch { /* 归不了类就往下 */ } }
   const type = e && e.name && /^[A-Za-z]{1,30}$/.test(e.name) ? e.name : '';
@@ -117,6 +120,7 @@ async function distill({ rows, names = [], source = {}, previous = null, statsOn
         const a = screen(parsed.tone, guardOpts), b = screen(parsed.examples, guardOpts);
         tone = a.kept; examples = b.kept; used = { kind: backend.kind, model: backend.model || '' };
         if (a.blocked.length + b.blocked.length) { code = 'blocked'; codeN = a.blocked.length + b.blocked.length; }
+        else if (backend.fellBackFrom !== undefined) { code = 'model-fallback'; detail = backend.fellBackReason || ''; }
       }
     } catch (e) { code = e && e.timedOut ? 'model-timeout' : 'model-failed'; detail = failDetail(e); }
   }
@@ -132,6 +136,8 @@ async function distill({ rows, names = [], source = {}, previous = null, statsOn
     tags: st.tags,
     apply: emptyApply(),
     note, noteCode: code, noteDetail: detail,
+    // 亲手选的 CodeAgent 模型没成：界面多给一个「改用默认模型重试」，由本人决定换不换。
+    retryDefault: !!(backend.pinned && backend.run?.kind === 'codeagent' && ['model-failed', 'model-timeout', 'bad-format'].includes(code)),
   };
   const portrait = mergePrevious(fresh, previous);
   return { portrait, fresh, note, noteCode: code, detail, corpus: guardOpts.corpus, counts: { msgs: prep.msgs, kept: prep.kept, dropped: prep.dropped, tone: portrait.speak.tone.length, examples: portrait.speak.examples.length } };

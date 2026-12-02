@@ -69,13 +69,27 @@ function createSelfDistillService({ dataDir, getAssistant = () => null, sendToRe
       } catch { /* 没有助理偏好就用 CLI 默认模型 */ }
     }
     const label = run.source === 'gateway' ? '部门 API key' : run.kind === 'codeagent' ? 'CodeAgent' : 'Claude Code';
-    return { kind: sel?.kind || run.kind, model: run.model || '', label: run.model ? `${label} · ${run.model}` : label, run };
+    // pinned：本人在「设置 › 功能模型 › 蒸馏自己」里亲手选了模型。亲手选的不擅自换（Issue #48 复审 P1），只在界面给「改用默认模型重试」。
+    return { kind: sel?.kind || run.kind, model: run.model || '', label: run.model ? `${label} · ${run.model}` : label, run, pinned: !!sel?.model };
   }
   async function callModel(b, prompt) {
     if (runModel) return runModel(prompt, b);
     // 公司版只放行 CodeAgent（原来不分后端一律拦，黄区点「蒸馏自己」秒回 model-failed）。companyOnly 只给测试注入。
     require('../core/company-ai-policy').assertFeatureKindAllowed(b.run?.kind, companyOnly);
-    return (runFeature || require('../core/feature-agent-run').run)(b.run, prompt, { dataDir, timeoutMs: 300000, crew: true });
+    const call = run => (runFeature || require('../core/feature-agent-run').run)(run, prompt, { dataDir, timeoutMs: 300000, crew: true });
+    try { return await call(b.run); }
+    catch (e) {
+      // Issue #48：没亲手选模型时沿用助理的模型（如 GLM-5.3-CodeAgent-Auto · w3），这条线路没开通或调不通时整次蒸馏直接失败。
+      // 沿用来的线路失败（不是超时、取消）就用 CLI 当前默认模型再试一次，两次都不通才算失败；本人亲手选的模型不自动换。
+      // An inherited CodeAgent route that fails (not timeout/abort) is retried once with the CLI default; a user-pinned model is never swapped.
+      if (b.pinned || b.run?.kind !== 'codeagent' || !(b.run.model || b.run.codeagentModelProvider) || e?.timedOut || e?.aborted || /已取消/.test(String(e?.message || ''))) throw e;
+      emit({ step: 'model', text: `${b.label || 'CodeAgent'} 没调通，改用 CodeAgent 默认模型再试一次` });
+      try {
+        const text = await call({ kind: 'codeagent', model: '' });
+        Object.assign(b, { fellBackFrom: b.model || b.run.model || '', fellBackReason: SD.failDetail(e), model: '', label: 'CodeAgent · 默认模型' });
+        return text;
+      } catch (e2) { throw Object.assign(e2 instanceof Error ? e2 : new Error(String(e2)), { firstError: e }); }
+    }
   }
 
   // ---- 取材 ----
@@ -127,7 +141,7 @@ function createSelfDistillService({ dataDir, getAssistant = () => null, sendToRe
     return { ok: true, enabled: !!p, portrait: p, archiveReady: o ? archiveReady(o) : false, backendLabel: b.label, backendOk: !b.none, running,
       ...(o ? {} : { reason: '还没确认 WeLink 登录：先在「助理」页完成登录和取数' }) };
   }
-  async function runNow({ statsOnly = false } = {}, myEpoch) {
+  async function runNow({ statsOnly = false, useDefault = false } = {}, myEpoch) {
     const o = owner();
     if (!o) { emit({ step: 'error', text: '还没确认 WeLink 登录：先在「助理」页完成登录和取数，再点「蒸馏自己」' }); return; }
     const stale = () => myEpoch !== epoch || owner() !== o;
@@ -135,7 +149,9 @@ function createSelfDistillService({ dataDir, getAssistant = () => null, sendToRe
       emit({ step: 'collect', text: archiveReady(o) ? '从本机长期档案取你自己发的消息' : '长期档案还没建好，先用最近 36 小时的消息出初版' });
       const got = await collect(o), mine = got.rows.filter(r => r.m).length;
       emit({ step: 'collect', text: `取到你自己发的消息 ${mine} 条（${got.kind === 'archive' ? '长期档案' : '最近 36 小时'}）`, n: mine });
-      const b = statsOnly ? { kind: 'stats-only', model: '', label: '只统计（不调模型）', statsOnly: true } : backend();
+      let b = statsOnly ? { kind: 'stats-only', model: '', label: '只统计（不调模型）', statsOnly: true } : backend();
+      // 本人点「改用默认模型重试」：这一次用 CodeAgent 当前默认模型，不改设置里选的模型。
+      if (useDefault && b.run?.kind === 'codeagent') b = { kind: 'codeagent', model: '', label: 'CodeAgent · 默认模型', run: { kind: 'codeagent', model: '' } };
       const r = await SD.distill({ rows: got.rows, names: got.names, source: { kind: got.kind }, previous: store.read(o), statsOnly: !!b.statsOnly, noBackend: !!b.none,
         backend: b, runModel: (b.run || runModel) ? prompt => callModel(b, prompt) : null, onStep: emit });
       if (stale()) { emit({ step: 'error', text: '画像在蒸馏过程中被删除或换了账号，这次结果已作废' }); return; }
@@ -238,7 +254,7 @@ function createSelfDistillService({ dataDir, getAssistant = () => null, sendToRe
   function registerIpc(ipcMain) {
     const wrap = fn => async (_e, req = {}) => { try { return await fn(req || {}); } catch (e) { return { ok: false, error: e.message }; } };
     ipcMain.handle('self-distill:status', wrap(() => status()));
-    ipcMain.handle('self-distill:run', wrap(req => run({ statsOnly: !!req.statsOnly })));
+    ipcMain.handle('self-distill:run', wrap(req => run({ statsOnly: !!req.statsOnly, useDefault: !!req.useDefault })));
     ipcMain.handle('self-distill:save', wrap(req => save(req)));
     ipcMain.handle('self-distill:apply', wrap(req => apply(req)));
     ipcMain.handle('self-distill:delete', wrap(() => remove()));

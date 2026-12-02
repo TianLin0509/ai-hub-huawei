@@ -97,7 +97,9 @@ test('失败原因只落固定分类：密钥、口令、用户目录、人名�
     assert.equal(p.noteCode, 'model-failed');
     const disk = JSON.stringify(p) + JSON.stringify(audit()) + warns.join('|');
     for (const secret of ['a1b2c3d4e5f6g7h8', 'hunter2', 's3cret', home, '张三', '整理成一页']) assert.ok(!disk.includes(secret), `${secret} 不该落盘`);
-    assert.ok(['模型进程报错或没有回答', '其他错误'].includes(p.noteDetail), p.noteDetail);
+    // 指定模型失败会再用默认模型试一次（Issue #48），详情是两段固定说法拼起来的。
+    const parts = p.noteDetail.split(/；改用 CodeAgent 默认模型也没成功（|）$/).filter(Boolean);
+    assert.ok(parts.length && parts.every(x => ['模型进程报错或没有回答', '其他错误'].includes(x)), p.noteDetail);
   }
 });
 

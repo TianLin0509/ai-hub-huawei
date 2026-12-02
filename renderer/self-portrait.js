@@ -19,6 +19,8 @@ const STYLE = [['conclusion', '直接给结论'], ['ask', '追问细节'], ['dec
 const PAGE = { catchphrases: 8, tone: 3, examples: 4, topics: 10 };
 // 可逐条编辑的段落：在画像里的位置。
 const SECTIONS = { catchphrases: ['speak', 'catchphrases'], tone: ['speak', 'tone'], examples: ['speak', 'examples'], topics: ['habits', 'topics'] };
+// 这几种结果是模型那一步没成：画像上方给原因和「重试」。
+const RETRY_CODES = ['model-failed', 'model-timeout', 'bad-format'];
 const FIRST_HINT = '先用最近 36 小时的消息出初版，今晚档案建好后可重新蒸馏';
 
 function paginate(list, page, size) {
@@ -86,9 +88,9 @@ function createSelfPortrait({ ipcRenderer, rerender = () => {}, flash = () => {}
   // 别处改了画像（另一个窗口、蒸馏完成、删除）：已经打开过就重读一次。
   function onChanged() { if (st.loaded && !st.loading) void load(); }
   ipcRenderer.on?.('self-distill:changed', onChanged);
-  async function runDistill(statsOnly = false) {
+  async function runDistill(statsOnly = false, useDefault = false) {
     st.running = true; st.steps = {}; st.last = { step: 'collect', text: '正在取材…' }; st.error = ''; rerender();
-    try { await invoke('self-distill:run', statsOnly ? { statsOnly: true } : {}); } catch (e) { st.running = false; st.error = e.message; rerender(); }
+    try { await invoke('self-distill:run', statsOnly ? { statsOnly: true } : useDefault ? { useDefault: true } : {}); } catch (e) { st.running = false; st.error = e.message; rerender(); }
   }
   async function savePatch(patch, done = '已保存') {
     st.busy = 'save'; rerender();
@@ -119,7 +121,7 @@ function createSelfPortrait({ ipcRenderer, rerender = () => {}, flash = () => {}
   async function act(op, d) {
     const p = st.portrait;
     if (op === 'sd-reload') { await load(); return; }
-    if (op === 'sd-run') { await runDistill(d.stats === '1'); return; }
+    if (op === 'sd-run') { await runDistill(d.stats === '1', d.default === '1'); return; }
     if (op === 'sd-backend') { await useBackend(d.k || 'codeagent'); return; }
     if (op === 'sd-delete') {
       confirm({ title: '删除全部画像？', body: '画像和蒸馏的中间结果都会从本机删除；助理、分身、桌宠、社区、PPT 立刻恢复原样。可以随时重新蒸馏。', yes: '全部删除', run: async () => {
@@ -217,8 +219,12 @@ function createSelfPortrait({ ipcRenderer, rerender = () => {}, flash = () => {}
   function html({ back = false } = {}) {
     if (!st.loaded) return '<div class="avx-empty"><p class="avx-m">正在读取画像…</p></div>';
     const p = st.portrait, s = st.status || {};
-    const err = st.error ? `<div class="avx-bn r slim">${esc(st.error)}</div>` : '';
-    const head = `<div class="avx-dh">${back ? '<button class="avx-btn s" data-av="self-back">‹ 返回分身</button>' : ''}<h2>我的画像</h2>${p ? sourceChip(p) : ''}${s.backendLabel ? `<span class="avx-ch b" title="蒸馏用的模型">${esc(s.backendLabel)}</span>` : ''}${p && p.note ? `<span class="avx-ch w sd-note" title="${esc(p.noteDetail ? `${p.note}\n详情：${p.noteDetail}` : p.note)}">${esc(p.note)}</span>` : ''}
+    // 失败要有出路（Issue #48）：模型没调通、超时、格式不对时就地写清原因，旁边给「重试」，不只藏在悬停提示里。
+    const retryBtn = `<button class="avx-btn s p" data-av="sd-run" ${st.running || s.reason ? 'disabled' : ''}>${st.running ? '蒸馏中…' : '重试'}</button>`;
+    const failed = !!(p && p.note && RETRY_CODES.includes(p.noteCode));
+    const err = st.error ? `<div class="avx-bn r slim">${esc(st.error)}${retryBtn}</div>`
+      : failed && !st.running ? `<div class="avx-bn w slim sd-fail">${esc(p.note)}${p.noteDetail ? `<span class="avx-m">原因：${esc(p.noteDetail)}</span>` : ''}${retryBtn}${p.retryDefault ? `<button class="avx-btn s" data-av="sd-run" data-default="1" ${st.running || s.reason ? 'disabled' : ''}>改用默认模型重试</button>` : ''}</div>` : '';
+    const head = `<div class="avx-dh">${back ? '<button class="avx-btn s" data-av="self-back">‹ 返回分身</button>' : ''}<h2>我的画像</h2>${p ? sourceChip(p) : ''}${s.backendLabel ? `<span class="avx-ch b" title="蒸馏用的模型">${esc(s.backendLabel)}</span>` : ''}${p && p.note && !failed ? `<span class="avx-ch w sd-note" title="${esc(p.noteDetail ? `${p.note}\n详情：${p.noteDetail}` : p.note)}">${esc(p.note)}</span>` : ''}
       <div class="avx-right">${p && s.archiveReady === false ? `<span class="avx-m">${FIRST_HINT}</span>` : ''}${p ? `<button class="avx-btn s" data-av="sd-run" ${st.running || s.reason ? 'disabled' : ''}>重新蒸馏</button><button class="avx-btn s d" data-av="sd-delete" ${st.running ? 'disabled' : ''}>全部删除</button>` : ''}</div></div>`;
     if (!p) return `<section class="avx-detail" data-self-portrait>${head}${err}<div class="avx-body">${emptyView()}</div></section>`;
     return `<section class="avx-detail" data-self-portrait>${head}${err}${reasonBox() || backendPick()}${progressBar()}<div class="avx-body"><div class="sd-grid">${speakCol(p)}${habitsCol(p)}${applyCol(p)}</div></div></section>`;
