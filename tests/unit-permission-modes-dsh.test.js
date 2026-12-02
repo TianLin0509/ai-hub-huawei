@@ -163,10 +163,9 @@ test('老用户升级：没选过的工具（含 DSH）保持完全放开，选�
   assert.equal(last.recall(fresh, 'codeagent'), 'default');
 });
 
-test('启动中心：本次覆盖不自动记住；完全放开第一次要确认；有「设为默认」按钮', () => {
+test('启动中心：建成会话后把本次所选记成默认（2026-12-02 起）；完全放开第一次要确认；有「设为默认」按钮', () => {
   const read = file => fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
   const wc = read('renderer/workspace-controller.js');
-  assert.doesNotMatch(wc, /lastPermission\.remember\(/, '建完会话不再把本次所选自动记成默认');
   assert.match(wc, /bypassAcknowledged\(localStorage\)/);
   assert.match(wc, /confirmHubAction\(/);
   assert.match(wc, /lastPermission\.setDefault\(localStorage, selectedKind, currentPermissionMode\(\)\)/);

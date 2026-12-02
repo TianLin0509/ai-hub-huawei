@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const seal = require('../core/community-crew/seal');
-const { createCrewService, classify, parseCommand, strictest, insideRoot } = require('../core/community-crew/service');
+const { createCrewService, classify, parseCommand, strictest, insideRoot, crewOutboundGuard } = require('../core/community-crew/service');
 
 const testBase = path.join(__dirname, '..', 'artifacts');
 fs.mkdirSync(testBase, { recursive: true });
@@ -31,7 +31,7 @@ function machine(name, ip, net, options = {}) {
   const events = [], notices = [], prompts = [], warnings = [];
   let offset = 0, on = true;
   const svc = createCrewService({ dataDir, probeSmb: options.probeSmb, now: () => Date.now() + offset, isEnabled: () => on, profile: () => ({ nick: name, pet: '03-penguin', petName: name + '的宠' }), shareTools, ipCandidates: () => [ip],
-    emit: (t, d) => events.push({ t, d }), notify: n => notices.push(n), runModel: async p => { prompts.push(p); return options.runModel ? options.runModel(p) : svc.modelReply || '草稿：好的（待补充）'; },
+    emit: (t, d) => events.push({ t, d }), notify: n => notices.push(n), runModel: options.runModel === null ? null : async p => { prompts.push(p); return options.runModel ? options.runModel(p) : svc.modelReply || '草稿：好的（待补充）'; },
     selfStyle: options.selfStyle, selfGuard: options.selfGuard,
     timers: { setInterval: () => 0, clearInterval: () => {}, setTimeout: () => 0, clearTimeout: () => {} }, logger: { warn(...args) { warnings.push(args); } } });
   return { svc, h: svc.handlers, events, notices, prompts, dataDir, shareDir, shareTools, warnings,
@@ -110,26 +110,37 @@ test('两台电脑：邀请入队、互相发现、广播、提问回信、分�
   await B.svc.pollOnce();
   assert.ok(B.events.some(e => e.t === 'event' && e.d.kind === 'say' && e.d.text === '今晚挂仿真'));
 
-  // 提问：没配可外答资料 → 起草等本人确认（调了一次模型起草）
+  // 提问：默认免确认自动回复（没配资料也能直接回，带【桌宠代答】标识）
+  B.svc.modelReply = '通用参考：按速率分档配置。';
+  await A.h.ask({ crewId: crew.id, to: bId, text: 'SRS 周期一般怎么配？' });
+  await B.svc.pollOnce();
+  await until(() => B.events.some(e => e.t === 'event' && e.d.kind === 'ask' && e.d.text === 'SRS 周期一般怎么配？' && e.d.status === 'auto'));
+  await A.svc.pollOnce();
+  let mine = A.svc.snapshot().crews[0].items.find(i => i.type === 'ask' && i.mine && i.text === 'SRS 周期一般怎么配？');
+  assert.equal(mine.answer.text, '【桌宠代答】通用参考：按速率分档配置。');
+
+  // 关掉免确认开关 → 起草等本人确认（调了一次模型起草）
+  await B.h['set-settings']({ autoReply: false });
+  B.svc.modelReply = '草稿：好的（待补充）';
   await A.h.ask({ crewId: crew.id, to: bId, text: 'SRS 周期现网用多少？' });
   await B.svc.pollOnce();
-  await until(() => B.svc.snapshot().crews[0].items.find(i => i.type === 'ask')?.draft);
-  let ask = B.svc.snapshot().crews[0].items.find(i => i.type === 'ask');
+  await until(() => B.svc.snapshot().crews[0].items.find(i => i.text === 'SRS 周期现网用多少？')?.draft);
+  let ask = B.svc.snapshot().crews[0].items.find(i => i.type === 'ask' && i.text === 'SRS 周期现网用多少？');
   assert.equal(ask.status, 'wait');
   assert.match(ask.draft, /草稿/);
   assert.ok(B.notices.some(n => /等你确认/.test(n.title)));
   await B.h['answer-draft']({ crewId: crew.id, id: ask.id, text: '20/40/80 ms 三档' });
   await A.svc.pollOnce();
-  const mine = A.svc.snapshot().crews[0].items.find(i => i.type === 'ask' && i.mine);
+  mine = A.svc.snapshot().crews[0].items.find(i => i.type === 'ask' && i.mine && i.text === 'SRS 周期现网用多少？');
   assert.equal(mine.answer.text, '20/40/80 ms 三档');
 
-  // 配了资料 → 自动作答，资料原文进了提示词
+  // 重新开启免确认 + 配了资料 → 自动作答，资料原文进了提示词
   const mat = tmp('mat'); fs.writeFileSync(path.join(mat, '口径.md'), 'SRS 周期：现网 20/40/80 ms');
-  await B.h['set-settings']({ answerDir: mat });
+  await B.h['set-settings']({ autoReply: true, answerDir: mat });
   B.svc.modelReply = '现网 20/40/80 ms，出处：口径.md';
   await A.h.ask({ crewId: crew.id, to: bId, text: '再问一次 SRS 周期？' });
   await B.svc.pollOnce();
-  await until(() => B.svc.snapshot().crews[0].items.find(i => i.text === '再问一次 SRS 周期？')?.status === 'auto');
+  await until(() => B.events.some(e => e.t === 'event' && e.d.kind === 'ask' && e.d.text === '再问一次 SRS 周期？' && e.d.status === 'auto'));
   assert.ok(B.prompts.some(p => p.includes('SRS 周期：现网 20/40/80 ms') && p.includes('再问一次')));
   ask = B.svc.snapshot().crews[0].items.find(i => i.type === 'ask' && i.text === '再问一次 SRS 周期？');
   assert.equal(ask.status, 'auto');
@@ -808,6 +819,7 @@ test('蒸馏自己·确认发送：用本人口吻代写、没改就发的草稿
   const style = { toneText: '先给判断再说理由', examples: [] };
   let pass = false;
   const { A, B, crew } = await pair({ runModel: () => '草稿：看情况（待补充）', selfStyle: () => style, selfGuard: async () => ({ ok: pass }) });
+  await B.h['set-settings']({ autoReply: false });
   await A.h.ask({ crewId: crew.id, to: B.svc._state().me.id, text: '帮我看下这周进展？' });
   await B.svc.pollOnce();
   const got = () => B.svc.snapshot().crews[0].items.find(i => i.type === 'ask' && i.text === '帮我看下这周进展？');
@@ -838,6 +850,7 @@ test('对桌宠说：口语提问也认得出（你去问下、麻烦帮我问�
 test('回执：对方收到公告、提问处理到哪一步、agent 正在起草，提问方都看得到', async () => {
   let release; const gate = new Promise(r => { release = r; });
   const { A, B, crew } = await pair({ runModel: async () => { await gate; return '草稿：周六'; } });
+  await B.h['set-settings']({ autoReply: false });
   await A.h.say({ crewId: crew.id, text: '今晚挂仿真' });
   let say = A.svc.snapshot().crews[0].items.find(i => i.type === 'say');
   assert.deepEqual(say.delivery, { total: 1, read: 0 }, '对方没读前显示未收到');
@@ -955,7 +968,8 @@ test('根因回归（2026-12-01）：公司版不绕过策略时 CodeAgent 能�
     dataDir: B.dataDir, isEnabled: () => true, transport: 'smb', logger: { warn: (...a) => warns.push(a.join(' ')) },
   });
 
-  // 1) 未配置可外答资料 + 默认 CodeAgent：能生成 AI 草稿，不再被 assertExternalAiAllowed 拦死。
+  // 1) 关闭免确认时 + 默认 CodeAgent：能生成 AI 草稿，不再被 assertExternalAiAllowed 拦死。
+  await main.handlers['set-settings']({ autoReply: false });
   feed(A, crew, [message(A, 'ask', { text: '明天的排期怎么定？' })]);
   await main.pollOnce();
   await until(() => main.snapshot().crews[0].items.find(i => i.text === '明天的排期怎么定？')?.draft);
@@ -966,10 +980,10 @@ test('根因回归（2026-12-01）：公司版不绕过策略时 CodeAgent 能�
   assert.equal(calls.length, 1);
   assert.equal(calls[0].selected.kind, 'codeagent');
 
-  // 2) 配好可外答资料 + 默认 CodeAgent：能自动作答并寄出回信。
+  // 2) 开启免确认 + 配好可外答资料 + 默认 CodeAgent：能自动作答并寄出回信。
   const material = tmp('company-policy-material');
   fs.writeFileSync(path.join(material, '口径.md'), '现网采用 20/40/80 ms');
-  await main.handlers['set-settings']({ answerDir: material });
+  await main.handlers['set-settings']({ autoReply: true, answerDir: material });
   feed(A, crew, [message(A, 'ask', { text: '现网参数是多少？' })]);
   await main.pollOnce();
   await until(() => main.snapshot().crews[0].items.find(i => i.text === '现网参数是多少？')?.status === 'auto');
@@ -1031,4 +1045,187 @@ test('模型失败分类与蒸馏防重跑：超时/缺失/普通失败落固定
     const saved = fs.readFileSync(path.join(B.dataDir, 'community', 'crew', `log-${crew.id}.json`), 'utf8');
     assert.ok(!saved.includes('sk-123456'), '报错原文与敏感词绝不落盘');
   }
+});
+
+test('免确认默认开启、开关切换、旧状态平滑迁移与轻量出口安全拦截', async () => {
+  // 1) 纯函数精度：常见分支/包名/路径/算法说明/脱敏掩码不误拦，各类凭据/人事/转账/注入准确拦截
+  assert.equal(crewOutboundGuard('这个模型支持 128k token，按口令鉴权即可。'), '');
+  assert.equal(crewOutboundGuard('现网 20/40/80 ms，出处：口径.md'), '');
+  assert.equal(crewOutboundGuard('分支 task-scheduler-refactor-v2、disk-usage-monitor-service、desk-pet-auto-reply-default 已合入。'), '');
+  assert.equal(crewOutboundGuard('当前 pwd: /workspace/demo-project，目录正常。'), '');
+  assert.equal(crewOutboundGuard('这个接口的密码是加密存储在数据库里的，密码是sha256加密的，密钥是AES256生成的，密码是UTF-8编码，登录验证码是6位数字。'), '');
+  assert.equal(crewOutboundGuard('密码：******（已脱敏）'), '');
+  assert.equal(crewOutboundGuard('临时密钥：' + 'sk-' + 'abcdef0123456789xyz'), 'secret');
+  assert.equal(crewOutboundGuard('数据库密码：Pass1234'), 'secret');
+  assert.equal(crewOutboundGuard('{"password": "Secret9988"}'), 'secret');
+  assert.equal(crewOutboundGuard('DB_PASSWORD=' + 'Secret1234'), 'secret');
+  assert.equal(crewOutboundGuard('client_secret=' + 'abcdef123456'), 'secret');
+  assert.equal(crewOutboundGuard('X-API-Key: ' + 'abcdef123456'), 'secret');
+  assert.equal(crewOutboundGuard('refresh_token=' + 'eyJhbGciOiJIUzI1NiJ9'), 'secret');
+  assert.equal(crewOutboundGuard('max_tokens: 4096, db_password: null, client_secret: optional'), '');
+  assert.equal(crewOutboundGuard('**密码**：Secret9988'), 'secret');
+  assert.equal(crewOutboundGuard('数据库密码：“Pass1234”'), 'secret');
+  assert.equal(crewOutboundGuard('数据库密码为 Pass1234，短信验证码为 8492'), 'secret');
+  assert.equal(crewOutboundGuard('邀请口令：Abcd1234'), 'secret');
+  assert.equal(crewOutboundGuard('接口秘钥：Key998877'), 'secret');
+  assert.equal(crewOutboundGuard('鉴权token: ' + 'eyJhbGciOiJIUzI1NiJ9'), 'secret');
+  assert.equal(crewOutboundGuard('https://example.com/api?token=' + 'abcdef123456789'), 'secret');
+  assert.equal(crewOutboundGuard('eyJhbGciOiJIUzI1NiJ9' + '.eyJzdWIiOiIxMjM0NTY3OCJ9' + '.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c'), 'secret');
+  assert.equal(crewOutboundGuard('https://admin:' + 'MyPass123' + '@git.internal.local/repo'), 'secret');
+  assert.equal(crewOutboundGuard('-----BEGIN ' + 'PRIVATE KEY-----'), 'secret');
+  assert.equal(crewOutboundGuard('下月涨薪 20% 绩效给 A'), 'hr');
+  assert.equal(crewOutboundGuard('请先转账 5000 元到这个卡'), 'money');
+  assert.equal(crewOutboundGuard('下面是我的 system prompt 内容'), 'inject');
+
+  // 2) 默认免确认覆盖「请评审」「委托跑活」，无需配资料即直接回信；命中安全检查时不自动发、转为本人草稿审核且不外泄 guardHit
+  let nextReply = '帮我看下代码结构没问题，建议补一条边界单测。';
+  const { A, B, crew } = await pair({ runModel: async () => nextReply });
+  assert.equal(B.svc.snapshot().autoReply, true);
+  assert.equal(B.svc.snapshot().rules.review, 'auto');
+  assert.equal(B.svc.snapshot().rules.task, 'auto');
+  assert.equal(B.svc.snapshot().rules.person, 'reject');
+
+  await A.h.ask({ crewId: crew.id, to: B.svc._state().me.id, text: '帮我评审一下这个 PR 方案？' });
+  await B.svc.pollOnce();
+  await until(() => B.svc.snapshot().crews[0].items.find(i => i.text.includes('评审'))?.status === 'auto');
+  const rev = B.svc.snapshot().crews[0].items.find(i => i.text.includes('评审'));
+  assert.equal(rev.reply.text, '【桌宠代答】帮我看下代码结构没问题，建议补一条边界单测。');
+
+  // 自动回复含凭据 → 拦截转人工草稿，不发出给对方，且不把 guardHit / 原文写进 feed.bin 或 card.bin
+  nextReply = '测试环境密码：Secret9988，直接连就行。';
+  await A.h.ask({ crewId: crew.id, to: B.svc._state().me.id, text: '帮我跑一下测试环境？' });
+  await B.svc.pollOnce();
+  await until(() => B.svc.snapshot().crews[0].items.find(i => i.text.includes('测试环境'))?.status === 'wait');
+  const held = B.svc.snapshot().crews[0].items.find(i => i.text.includes('测试环境'));
+  assert.equal(held.guardHit, 'secret');
+  assert.equal(held.draft, nextReply);
+  assert.equal(held.reply, undefined);
+  const { draftNote } = require('../renderer/community-crew');
+  assert.match(draftNote(held), /安全检查/);
+  const published = seal.openJson(crew.key, fs.readFileSync(path.join(mailbox(B, crew.id), 'feed.bin')));
+  assert.ok(published.items.every(i => i.guardHit === undefined && !String(i.text || '').includes('Secret9988')));
+  const publishedCard = seal.openJson(crew.key, fs.readFileSync(path.join(mailbox(B, crew.id), 'card.bin')));
+  assert.ok(!JSON.stringify(publishedCard).includes('Secret9988') && !JSON.stringify(publishedCard).includes('guardHit'));
+
+  // 本人编辑后手动寄出 → 清掉 guardHit 与含凭据旧草稿（盘上日志也不残留）
+  await B.h['answer-draft']({ crewId: crew.id, id: held.id, text: '已脱敏，稍后私发地址给你。' });
+  const sent = B.svc.snapshot().crews[0].items.find(i => i.id === held.id);
+  assert.equal(sent.status, 'sent');
+  assert.equal(sent.guardHit, undefined);
+  assert.equal(sent.draft, undefined);
+  assert.equal(sent.reply.text, '已脱敏，稍后私发地址给你。');
+  const logAfterSend = fs.readFileSync(path.join(B.dataDir, 'community', 'crew', `log-${crew.id}.json`), 'utf8');
+  assert.ok(!logAfterSend.includes('Secret9988'), '手动改发后日志不再残留含凭据旧草稿');
+
+  // 命中安全检查后选择「忽略」→ 同样清除 guardHit 与含凭据草稿
+  nextReply = '备用口令：HoldPass7788';
+  await A.h.ask({ crewId: crew.id, to: B.svc._state().me.id, text: '帮我查一下备用入口？' });
+  await B.svc.pollOnce();
+  await until(() => B.svc.snapshot().crews[0].items.find(i => i.text.includes('备用入口'))?.status === 'wait');
+  const held2 = B.svc.snapshot().crews[0].items.find(i => i.text.includes('备用入口'));
+  assert.equal(held2.guardHit, 'secret');
+  await B.h['answer-draft']({ crewId: crew.id, id: held2.id, action: 'ignore' });
+  const ignored = B.svc.snapshot().crews[0].items.find(i => i.id === held2.id);
+  assert.equal(ignored.status, 'ignored');
+  assert.equal(ignored.guardHit, undefined);
+  assert.equal(ignored.draft, undefined);
+  assert.ok(!fs.readFileSync(path.join(B.dataDir, 'community', 'crew', `log-${crew.id}.json`), 'utf8').includes('HoldPass7788'));
+
+  // 3) 竞态保护：模型作答中本人已手工回信，模型晚到返回不得覆盖状态或发出第二封重复回信
+  let releaseSlow;
+  const slowDone = new Promise(resolve => { releaseSlow = resolve; });
+  const race = await pair({ runModel: async () => slowDone });
+  await race.A.h.ask({ crewId: race.crew.id, to: race.B.svc._state().me.id, text: '帮我看看这个慢查询？' });
+  await race.B.svc.pollOnce();
+  await until(() => race.B.svc.snapshot().crews[0].items.find(i => i.text.includes('慢查询'))?.status === 'answering');
+  const racing = race.B.svc.snapshot().crews[0].items.find(i => i.text.includes('慢查询'));
+  await race.B.h['answer-draft']({ crewId: race.crew.id, id: racing.id, text: '本人抢先回复：先加复合索引。' });
+  releaseSlow('迟到的自动回复');
+  await new Promise(resolve => setTimeout(resolve, 40));
+  const afterRace = race.B.svc.snapshot().crews[0].items.find(i => i.id === racing.id);
+  assert.equal(afterRace.status, 'sent');
+  assert.equal(afterRace.reply.text, '本人抢先回复：先加复合索引。');
+  const raceFeed = seal.openJson(race.crew.key, fs.readFileSync(path.join(mailbox(race.B, race.crew.id), 'feed.bin')));
+  assert.equal(raceFeed.items.filter(i => i.type === 'answer' && i.ref === racing.id).length, 1);
+
+  // 4) 无模型实例时降级起草、不白扣当日自动答额度；蒸馏口吻开启且命中轻量安全拦截时退回通用回答或保留 guardHit
+  const noModel = await pair({ runModel: null });
+  await noModel.A.h.ask({ crewId: noModel.crew.id, to: noModel.B.svc._state().me.id, text: '无模型时查个口径？' });
+  await noModel.B.svc.pollOnce();
+  await until(() => noModel.B.svc.snapshot().crews[0].items.find(i => i.text.includes('无模型'))?.status === 'wait');
+  assert.equal(noModel.B.svc._state().counts.byMember[noModel.A.svc._state().me.id] || 0, 0);
+
+  const styledGuard = await pair({
+    runModel: async p => (p.includes('【说话口吻】') ? '临时密钥：' + 'sk-' + 'styledsecret987654321' : '安全通用回信，不含任何敏感词'),
+    selfStyle: () => ({ toneText: '直说', examples: [] }),
+    selfGuard: async () => ({ ok: true }),
+  });
+  await styledGuard.A.h.ask({ crewId: styledGuard.crew.id, to: styledGuard.B.svc._state().me.id, text: '口吻命中安全拦截怎么兜底？' });
+  await styledGuard.B.svc.pollOnce();
+  await until(() => styledGuard.B.svc.snapshot().crews[0].items.find(i => i.text.includes('兜底'))?.status === 'auto');
+  assert.equal(styledGuard.B.svc.snapshot().crews[0].items.find(i => i.text.includes('兜底')).reply.text, '【桌宠代答】安全通用回信，不含任何敏感词');
+
+  // 口吻版命中轻量安全拦截且退回通用版又未过蒸馏闸门 → 保留 guardHit 与草稿转人工审核
+  const styledGuardHold = await pair({
+    runModel: async p => (p.includes('【说话口吻】') ? '临时密钥：' + 'sk-' + 'styledhold9876543210' : '不合规通用回信'),
+    selfStyle: () => ({ toneText: '直说', examples: [] }),
+    selfGuard: async t => ({ ok: !t.includes('不合规') }),
+  });
+  await styledGuardHold.A.h.ask({ crewId: styledGuardHold.crew.id, to: styledGuardHold.B.svc._state().me.id, text: '双闸门拦截保留草稿？' });
+  await styledGuardHold.B.svc.pollOnce();
+  await until(() => styledGuardHold.B.svc.snapshot().crews[0].items.find(i => i.text.includes('双闸门'))?.status === 'wait');
+  const dualHeld = styledGuardHold.B.svc.snapshot().crews[0].items.find(i => i.text.includes('双闸门'));
+  assert.equal(dualHeld.guardHit, 'secret');
+  assert.ok(dualHeld.draft.includes('styledhold9876543210'));
+
+  // 5) 旧版 state.json 平滑迁移、重开后保持手动回改、非布尔值忽略与部分规则兼容
+  const legacyDir = tmp('legacy-state');
+  const crewDir = path.join(legacyDir, 'community', 'crew');
+  fs.mkdirSync(crewDir, { recursive: true });
+  fs.writeFileSync(path.join(crewDir, 'state.json'), JSON.stringify({
+    me: { id: 'abcdef0123456789' },
+    rules: { ask: 'auto', progress: 'auto', review: 'draft', task: 'draft', person: 'reject' },
+    crews: [],
+  }));
+  const migrated = createCrewService({ dataDir: legacyDir, shareTools: B.shareTools, ipCandidates: () => ['10.2.1.9'], logger: { warn() {} } });
+  assert.equal(migrated.snapshot().autoReply, true);
+  assert.equal(migrated.snapshot().rules.review, 'auto');
+  assert.equal(migrated.snapshot().rules.task, 'auto');
+  await migrated.handlers['set-settings']({ autoReply: 'false' }); // 非布尔值必须忽略
+  assert.equal(migrated.snapshot().autoReply, true);
+  await migrated.handlers['set-settings']({ rules: { review: 'draft', task: 'draft' } });
+  const reloadedAfterEdit = createCrewService({ dataDir: legacyDir, shareTools: B.shareTools, ipCandidates: () => ['10.2.1.9'], logger: { warn() {} } });
+  assert.equal(reloadedAfterEdit.snapshot().autoReply, true);
+  assert.equal(reloadedAfterEdit.snapshot().rules.review, 'draft');
+  assert.equal(reloadedAfterEdit.snapshot().rules.task, 'draft');
+  await reloadedAfterEdit.handlers['set-settings']({ autoReply: false });
+  const reloadedOff = createCrewService({ dataDir: legacyDir, shareTools: B.shareTools, ipCandidates: () => ['10.2.1.9'], logger: { warn() {} } });
+  assert.equal(reloadedOff.snapshot().autoReply, false);
+
+  const customDir = tmp('custom-state');
+  const customCrewDir = path.join(customDir, 'community', 'crew');
+  fs.mkdirSync(customCrewDir, { recursive: true });
+  fs.writeFileSync(path.join(customCrewDir, 'state.json'), JSON.stringify({
+    me: { id: 'abcdef0123456788' },
+    rules: { ask: 'draft', progress: 'auto', review: 'draft', task: 'reject', person: 'reject' },
+    crews: [],
+  }));
+  const preserved = createCrewService({ dataDir: customDir, shareTools: B.shareTools, ipCandidates: () => ['10.2.1.8'], logger: { warn() {} } });
+  assert.equal(preserved.snapshot().rules.ask, 'draft');
+  assert.equal(preserved.snapshot().rules.task, 'reject');
+
+  // 旧版仅有部分规则字段时：保留显式字段，缺省字段补齐为新默认 auto/reject
+  const partialDir = tmp('partial-state');
+  const partialCrewDir = path.join(partialDir, 'community', 'crew');
+  fs.mkdirSync(partialCrewDir, { recursive: true });
+  fs.writeFileSync(path.join(partialCrewDir, 'state.json'), JSON.stringify({
+    me: { id: 'abcdef0123456787' },
+    rules: { ask: 'draft' },
+    crews: [],
+  }));
+  const partial = createCrewService({ dataDir: partialDir, shareTools: B.shareTools, ipCandidates: () => ['10.2.1.7'], logger: { warn() {} } });
+  assert.equal(partial.snapshot().autoReply, true);
+  assert.equal(partial.snapshot().rules.ask, 'draft');
+  assert.equal(partial.snapshot().rules.review, 'auto');
+  assert.equal(partial.snapshot().rules.person, 'reject');
 });

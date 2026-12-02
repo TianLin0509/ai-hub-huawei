@@ -257,6 +257,11 @@
       foot = '<button class="au-btn" data-au="close">稍后</button>'
         + (plan && plan.portable ? (manualA ? `<button class="au-btn primary" data-au="manual">${esc(manualA.label)}</button>` : '')
           : `${manualA ? `<button class="au-btn" data-au="manual">${esc(manualA.label)}</button>` : ''}<button class="au-btn primary" data-au="download">下载更新</button>`);
+    } else if (s.phase === 'downloading' && s.manualPreparing) {
+      // 手动更新包（2026-12-02）：不是下载，是把本机的包复制到暂存区并核对签名；这一步不能取消，底部不放「取消」。
+      body += require('./download-progress-view').html({ phase: 'verifying', message: '正在复制到暂存区并核对签名，通常几秒到半分钟…', startedAt: s.manualStartedAt || 0 },
+        { title: `准备手动更新包 v${(latest && latest.version) || ''}` });
+      foot = '<button class="au-btn" data-au="close">在后台继续</button>';
     } else if (s.phase === 'downloading') {
       // r59：统一进度条（进度、速度、剩余时间、来源），和其他安装一个样式。
       const p = s.progress || {};
@@ -512,7 +517,8 @@
           lineBtn.disabled = true; lineBtn.textContent = '正在重启…';
           void ipcRenderer.invoke('app-update:apply', { mode: 'auto' }).then(next => {
             if (next && next.needsConfirm) { confirmInfo = next.confirm; openDialog(); } else if (next && next.phase) update(next);
-          }).catch(() => openDialog()).finally(() => renderReadyLine());
+          // 没换成（如更新包还没下好）：弹窗里写明原因，和弹窗自己的「立即重启」出错时一样，不再只弹一个看不出原因的窗。
+          }).catch(error => { state = { ...state, phase: 'error', error: String(error.message || error).replace(/^Error invoking remote method '[^']+': (Error: )?/, '') }; openDialog(); }).finally(() => renderReadyLine());
           return;
         }
         openDialog();

@@ -165,6 +165,9 @@ function conversationOrderChanges(previousOrder, currentOrder, previousPinnedHea
 }
 const changedConversationIds = (previousOrder, currentOrder) => conversationOrderChanges(previousOrder, currentOrder).changed;
 
+// welink-cli 一键安装的进度（含安装前的全盘查找）推给界面统一进度条；界面没开时丢弃。
+function welinkProgress(state) { try { require('../app-update/progress-bus').emit('welink', { ...state }); } catch { /* 只影响进度显示 */ } }
+
 class CompanyAssistant {
   constructor(deps) {
     this.deps = deps;
@@ -208,7 +211,7 @@ class CompanyAssistant {
     this.ppt = new PptLibrary(this, deps);
     this.rooms = new RoomBooking(this, deps);
     this.auth = new AuthKeeper(this);
-    this.cliInstaller = require('./welink-install').createWelinkInstaller({ dir: path.join(this.dir, 'tools', 'welink-cli'), blackboard: this.blackboard, configure: exe => this.useCliPath(exe, { manual: false }), onState: () => this.changed(), ...(deps.welinkInstall || {}) });
+    this.cliInstaller = require('./welink-install').createWelinkInstaller({ dir: path.join(this.dir, 'tools', 'welink-cli'), blackboard: this.blackboard, configure: exe => this.useCliPath(exe, { manual: false }), onState: state => { this.changed(); welinkProgress(state); }, ...(deps.welinkInstall || {}) });
     this.memory = new AssistantMemory(this);
     this.query = new AssistantQuery(this);
     this.meetings = new (require('./meeting').MeetingCompanion)(this, deps);
@@ -412,11 +415,16 @@ class CompanyAssistant {
     return this.cliSearching;
   }
   // 一键安装（2026-11-08）：先确认全盘确实没有，再从内部软件源取程序，不让用户重复装。
+  // 进度同时推到下载进度总线（point = welink），组件中心那一行据此画进度条；先全盘查找这一步也如实说出来（2026-12-02）。
   async installCli({ upgrade = false } = {}) {
     const already = () => { const cli = this.cli(); return cli ? { ok: true, already: true, path: cli } : null; };
     if (!upgrade && already()) return already();
     const s = this.cliSearch;
-    if (!upgrade && !(s?.state === 'notfound' && this.now() - s.at < 10 * 60000)) { await this.findCli({ force: true }); if (already()) return already(); }
+    if (!upgrade && !(s?.state === 'notfound' && this.now() - s.at < 10 * 60000)) {
+      welinkProgress({ phase: 'checking', startedAt: Date.now(), message: '正在全盘查找本机是否已装 welink-cli（最多约 2 分钟），没有再从内部软件源安装…' });
+      await this.findCli({ force: true });
+      if (already()) { welinkProgress({ phase: 'done', message: '这台电脑已经装了 welink-cli，不用重复安装' }); return already(); }
+    }
     const state = await this.cliInstaller.install();
     return { ok: state.phase === 'done', state, path: state.path, error: state.error };
   }

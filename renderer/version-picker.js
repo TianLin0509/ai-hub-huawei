@@ -228,7 +228,8 @@
     if (anchor && anchor.nextSibling) menu.insertBefore(item, anchor.nextSibling); else menu.appendChild(item);
   }
 
-  ipcRenderer.on('app-update:state', (_e, next) => { upd = next; if (dialog && !busy) render(); else renderChip(); });
+  // 回退 / 回到最新版要等整包下载完才返回（busy 一直在）：下载、下好、换版、出错这几步照样重画，进度条和「取消」才看得见（2026-12-02）。
+  ipcRenderer.on('app-update:state', (_e, next) => { upd = next; if (dialog && (!busy || ['downloading', 'ready', 'applying', 'error'].includes(next && next.phase))) render(); else renderChip(); });
   ipcRenderer.invoke('app-update:get-state').then(s => { upd = s; renderChip(); }).catch(() => {});
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', addMenuEntry); else addMenuEntry();
   setTimeout(addMenuEntry, 1500);

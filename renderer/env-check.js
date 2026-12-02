@@ -18,7 +18,10 @@
     return blocked.length ? blocked.map(d => namedDetail(d.name, d.detail)).join('; ') : f.detail;
   };
   let dialog = null, result = null, running = null, expanded = new Set(), message = '', messageBad = false;
-  let tab = 'features', cliState = null, doctorState = null, ocrState = null, installing = new Set(), recheckOnFocus = false;
+  let tab = 'features', cliState = null, doctorState = null, ocrState = null, welinkState = null, installing = new Set(), recheckOnFocus = false;
+  // 行内进度条的「已用 X 秒」（2026-12-02）：每项第一次看到进行中时记下开始时间；进行中每秒只重画进度那一小块，不整页重画（不打断悬停和选中）。
+  const startedAt = new Map();
+  let ticker = null;
   // 正在处理的项（2026-12-02「绝不没有响应」）：处理期间这一项的按钮变灰写「处理中…」，免得用户以为没点上又点一次。
   const fixing = new Set();
   const COMPONENTS = new Set(['codeagent', 'claude', 'codex', 'dsh', 'git-bash', 'node', 'welink', 'ppt-doctor']);
@@ -97,26 +100,43 @@
   }
 
   // 体检里叫 git-bash，安装器里叫 git：对上之后 Git 这一行装的时候也有进度条。
-  function componentState(id) { return id === 'ppt-doctor' ? doctorState : cliState?.tools?.[id === 'git-bash' ? 'git' : id]; }
+  function componentState(id) { return id === 'ppt-doctor' ? doctorState : id === 'welink' ? welinkState : cliState?.tools?.[id === 'git-bash' ? 'git' : id]; }
+  const rowActive = id => ACTIVE.has(componentState(id)?.phase) || (id === 'ppt-doctor' && ACTIVE.has(ocrState?.phase));
   function installButtons(id, label) {
-    const busy = installing.has(id) || ACTIVE.has(componentState(id)?.phase);
+    const busy = installing.has(id) || fixing.has(id) || ACTIVE.has(componentState(id)?.phase);
     const another = id !== 'ppt-doctor' && cliState?.busy && cliState.busy !== id;
     return busy ? `<button type="button" class="ec-btn" data-ec-cancel="${esc(id)}">取消安装</button>`
       : `<button type="button" class="ec-btn" data-ec-install="${esc(id)}" ${another ? 'disabled title="请等待当前 CLI 安装结束"' : ''}>${componentState(id)?.phase === 'error' ? '重试安装' : esc(label || '一键安装')}</button>`;
   }
-  function progressHtml(id) {
+  const progressHtml = id => `<div data-ec-prog="${esc(id)}">${progressInner(id)}</div>`;
+  function progressInner(id) {
     // PPT Doctor 一行下面还挂着「识别组件」的更新进度（r59）。
     const ocr = id === 'ppt-doctor' && ocrState && ACTIVE.has(ocrState.phase) ? require('./download-progress-view').html({ ...ocrState, message: ocrState.phase === 'downloading' ? '' : ocrState.message }, { title: '更新识别组件' }) : '';
     return oneProgressHtml(id) + ocr;
   }
   function oneProgressHtml(id) {
-    const s = componentState(id); if (!s || s.phase === 'idle') return '';
+    const s = componentState(id);
+    if (!s || !ACTIVE.has(s.phase)) startedAt.delete(id);
+    else if (!startedAt.has(id)) startedAt.set(id, s.startedAt || Date.now());
+    if (!s || s.phase === 'idle') return '';
     const labels = { checking: '正在检查安装来源…', downloading: '正在下载…', extracting: '正在解压…', verifying: '正在校验…', installing: '正在安装…', done: '安装完成', cancelled: '已取消安装', error: '安装未完成' };
-    const detail = s.error || s.message || labels[s.phase] || '正在处理…';
+    // Git 一键安装先全盘找：找到了就是「已经有」，不说「安装完成」。
+    const detail = s.error || s.message || (s.phase === 'done' && s.found ? `这台电脑已经有 Git Bash（${s.found}），不用重复安装` : '') || labels[s.phase] || '正在处理…';
     // r59：进行中和刚装完都用统一进度条（进度、速度、剩余时间、来源）；取消、出错只留一行字。
-    if (ACTIVE.has(s.phase) || s.phase === 'done') return require('./download-progress-view').html({ ...s, message: s.phase === 'downloading' ? '' : detail }, { attrs: 'role="status"' });
+    // 下载拿不到总量时（welink-cli）留着「正在下载 …」那句话，不然只剩一个动态条。
+    if (ACTIVE.has(s.phase) || s.phase === 'done') return require('./download-progress-view').html({ ...s, startedAt: startedAt.get(id) || 0, message: s.phase === 'downloading' && s.total ? '' : detail }, { attrs: 'role="status"' });
     return `<div class="ec-progress" role="status">${esc(detail)}</div>`;
   }
+  function tick() {
+    if (!dialog?.open || tab !== 'components') { clearInterval(ticker); ticker = null; return; }
+    let any = false;
+    for (const el of dialog.querySelectorAll('[data-ec-prog]')) {
+      if (!rowActive(el.dataset.ecProg)) continue;
+      any = true; el.innerHTML = progressInner(el.dataset.ecProg);
+    }
+    if (!any) { clearInterval(ticker); ticker = null; }
+  }
+  function ensureTicker() { if (!ticker && dialog?.open && tab === 'components' && dialog.querySelector('[data-ec-prog]') && [...COMPONENTS].some(rowActive)) ticker = setInterval(tick, 1000); }
   function featureHtml() {
     const features = result?.features || require('../core/feature-readiness').featureReadiness(result?.items || []);
     return features.map(f => `<li class="ec-item ec-${esc(f.status)}"><div class="ec-row"><span class="ec-dot" aria-hidden="true"></span><div class="ec-main"><div class="ec-name">${esc(f.name)}<span class="ec-state">${esc(f.label)}</span></div><div class="ec-detail ec-wrap">${esc(featureDetail(f))}</div></div></div><div class="ec-dependencies">${f.dependencies.map(d => `<button type="button" class="ec-dependency ec-${esc(d.status)}" data-ec-component="${esc(d.id)}">${esc(d.name)} · ${STATE[d.status] || '未检测'}</button>`).join('')}</div></li>`).join('');
@@ -184,7 +204,7 @@
           ${open ? `<div class="ec-expand">${expandHtml(item)}</div>` : ''}</li>`;
       }).join('');
     }
-    if (tab === 'components') void sourceView.fill(list, { ipcRenderer });
+    if (tab === 'components') { void sourceView.fill(list, { ipcRenderer }); ensureTicker(); }
     const meta = dialog.querySelector('[data-ec="meta"]');
     meta.textContent = result?.ms != null ? `用时 ${(result.ms / 1000).toFixed(1)} 秒` : '';
     dialog.querySelector('[data-ec="rerun"]').disabled = !!running;
@@ -206,7 +226,7 @@
       if (firstBad && !expanded.size) expanded.add(firstBad.id);
       for (const item of result?.items || []) { const loc = locateOf(item); if (loc && loc.verdict === 'ok') repairErrors.delete(loc.id); }
       return result;
-    })().finally(() => { running = null; render(); });
+    })().finally(() => { running = null; render(); refreshHint(); });
     render();
     return running;
   }
@@ -279,10 +299,15 @@
     } catch (error) { setMessage('没做成：' + error.message, true); }
   }
 
+  // 安装类修复（2026-12-02）：从环境明细、报错卡点的也跳到组件中心那一行，进度条、当前步骤和已用时间都在那里。
+  const INSTALL_ROW = { 'git-install': 'git-bash', 'dsh-install': 'dsh', 'dsh-install-global': 'dsh', 'welink-install': 'welink', 'doctor-install': 'ppt-doctor' };
   async function doFix(item, fix) {
     const act = fix.act;
     const leave = () => dialog?.close();
     if (act === 'recheck') return run({ fresh: true });
+    if (INSTALL_ROW[act] && tab !== 'components') { tab = 'components'; render(); revealRow(INSTALL_ROW[act]); }
+    // PPT Doctor 和组件中心的「一键安装」走同一条路（有进度条、能取消）。
+    if (act === 'doctor-install') return install('ppt-doctor');
     const hxId = fix.id || locateOf(item)?.id || item.id;
     if (act === 'harness-pick') return harnessAct(hxId, 'pick');
     if (act === 'harness-clear-manual') return harnessAct(hxId, 'clear');
@@ -329,13 +354,13 @@
       await run();
       return;
     }
-    const busy = { 'welink-find': '正在全盘找 welink-cli，最多约 2 分钟…', 'proxy-restart': '正在重新启动模型通道…', 'welink-install': '正在安装 welink-cli…', 'doctor-install': '正在下载并安装 PPT Doctor，可能需要几分钟…', 'ocr-install': '正在从公司内源更新识别组件（约 82 MB），通常一两分钟…' }[act];
+    const busy = { 'welink-find': '正在全盘找 welink-cli，最多约 2 分钟…', 'proxy-restart': '正在重新启动模型通道…', 'welink-install': '正在先全盘查找本机是否已装 welink-cli（最多约 2 分钟），没有再从内部软件源安装…', 'ocr-install': '正在从公司内源更新识别组件（约 82 MB），通常一两分钟…' }[act];
     if (busy) setMessage(busy);
     if (act === 'open-url') recheckOnFocus = true;
     const r = await ipcRenderer.invoke('env-check:fix', { id: item.id, act, url: fix.url || '' }).catch(error => ({ ok: false, error: error.message }));
     if (!r || r.ok === false) { setMessage((r && r.error) || '没做成', true); return; }
     setMessage(r.message || '');
-    if (act === 'welink-find' || act === 'proxy-restart' || act === 'ocr-install') await run();
+    if (act === 'welink-find' || act === 'welink-install' || act === 'proxy-restart' || act === 'ocr-install') await run();
   }
 
   async function install(id) {
@@ -477,11 +502,23 @@
     host.prepend(hint);
   }
 
+  // 体检跑完（主进程已把结果合并写回准备结果）：首页那条「N 项准备未完成」跟着更新，全好了就收起；用户关掉过的不再弹回来。
+  function refreshHint() {
+    const hint = document.getElementById('env-check-hint');
+    if (!hint) return;
+    let pending = null;
+    try { const prep = require('../core/first-run-prep'); pending = prep.pendingCount(prep.readState(require('../core/data-dir').getHubDataDir())); } catch { return; }
+    if (!pending) { hint.remove(); return; }
+    const text = hint.querySelector('.ec-hint-text');
+    if (text) text.textContent = `体检发现 ${pending} 项准备未完成，点此查看；其他已就绪功能可以先用。`;
+  }
+
   function start() { addMenuEntry(); showHint(); }
   window.__envCheck = { open, run, result: () => result };
   window.__componentCenter = { open: () => open({ tab: 'components' }) };
   ipcRenderer.on('cli-tools:state', (_event, state) => { cliState = state; if (dialog?.open && tab === 'components') render(); });
   ipcRenderer.on('components:doctor-state', (_event, state) => { doctorState = state; if (dialog?.open && tab === 'components') render(); });
+  require('./download-progress-view').subscribe('welink', state => { welinkState = state; if (dialog?.open && tab === 'components') render(); }, ipcRenderer);
   ipcRenderer.on('components:ocr-state', (_event, state) => { ocrState = state; if (dialog?.open && tab === 'components') render(); });
   harness.onChange((id, loc) => { if (applyLocate(id, loc) && dialog?.open) render(); });
   ipcRenderer.on('first-run:event', (_event, event) => { if (event.type === 'done') showHint(true); });

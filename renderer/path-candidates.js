@@ -31,8 +31,55 @@ const KNOWN_EXT_SOURCE = PREVIEW_PATH_RE.source.slice(PREVIEW_PATH_RE.source.ind
 const KNOWN_EXT_END_RE = new RegExp(`\\.(?:${KNOWN_EXT_SOURCE})(?![A-Za-z0-9_-])`, 'gi');
 
 const REL_PATH_CACHE = new Map();
-const REL_PATH_CACHE_MAX = 256;
-const REL_PATH_CACHE_TTL_MS = 5000;
+const REL_PATH_CACHE_MAX = 2048;
+const REL_PATH_CACHE_TTL_MS = 10000;
+
+// 相对路径先看「工作目录里有没有这个名字」：一次列目录换掉逐词查盘。
+// 相对路径规则会把正文里每个词（中文整句也算一个词）当成可能的文件名，原先每个都同步查一次磁盘，
+// 公司电脑杀软拦截文件访问时单次查询可达毫秒级，群聊面板几千个词就是秒级卡顿（2026-12-02 同事反馈）。
+// 现在：首段名字不在目录清单里就直接判「不是路径」，不碰磁盘；只有首段存在的才继续确认。
+const DIR_LIST_CACHE = new Map(); // dir key -> { names: Map<name key, isDir>, at }
+const DIR_LIST_CACHE_MAX = 64;
+const DIR_LIST_TTL_MS = 10000;
+const NAME_KEY = process.platform === 'win32' || process.platform === 'darwin'
+  ? s => String(s).toLowerCase() : s => String(s);
+
+// 本次识别用到的各层缓存里最早的写入时间；结果缓存据此过期，几层缓存叠加也不超过 10 秒。
+let _depOldest = Infinity;
+function _touchDep(at) { if (at < _depOldest) _depOldest = at; }
+
+function _dirEntries(dir, opts) {
+  const key = NAME_KEY(dir);
+  const now = Date.now();
+  const hit = DIR_LIST_CACHE.get(key);
+  if (hit && now - hit.at < DIR_LIST_TTL_MS) { _touchDep(hit.at); return hit.names; }
+  if (!_spendStat(opts)) return null;
+  let names = new Map();
+  try {
+    for (const d of fs.readdirSync(dir, { withFileTypes: true })) {
+      names.set(NAME_KEY(d.name), d.isDirectory() ? true : (d.isSymbolicLink() ? null : false));
+    }
+  } catch {
+    names = null; // 列不出来（无权限、不存在、太长）就不知道，交给逐个实查，不当成空目录
+  }
+  DIR_LIST_CACHE.delete(key);
+  DIR_LIST_CACHE.set(key, { names, at: now });
+  if (DIR_LIST_CACHE.size > DIR_LIST_CACHE_MAX) DIR_LIST_CACHE.delete(DIR_LIST_CACHE.keys().next().value);
+  return names;
+}
+
+// 相对路径的首段（"./a/b.md" → "a"）；以 .. 开头或没有首段时返回 null，交给原逻辑。
+function _relFirstSegment(relPath) {
+  const parts = String(relPath).replace(/^\.[\\/]+/, '').split(/[\\/]+/).filter(Boolean);
+  // 中间出现 . 或 ..（如 ghost/../x）时首段不代表真实位置，交给原逻辑实查。
+  if (!parts.length || parts.some(x => x === '..' || x === '.')) return null;
+  return { first: parts[0], single: parts.length === 1 };
+}
+
+// 本地绝对路径的 stat 结果短期缓存：群聊面板整面重画时，同一批目录路径不再每次重查。
+const LOCAL_STAT_CACHE = new Map(); // lower path -> { st, at }
+const LOCAL_STAT_CACHE_MAX = 1024;
+const LOCAL_STAT_TTL_MS = 10000;
 
 function _cleanPathCandidate(raw) {
   let s = String(raw || '').replace(/[\r\n]+/g, '').trim();
@@ -199,8 +246,17 @@ function _statPathQuiet(filePath, opts = {}) {
     if (typeof opts.onNetworkPending === 'function') opts.onNetworkPending(filePath);
     return null;
   }
+  const key = NAME_KEY(filePath);
+  const now = Date.now();
+  const hit = LOCAL_STAT_CACHE.get(key);
+  if (hit && now - hit.at < LOCAL_STAT_TTL_MS) { _touchDep(hit.at); return hit.st; }
   if (!_spendStat(opts)) return null;
-  try { return fs.statSync(filePath); } catch { return null; }
+  let st = null;
+  try { st = fs.statSync(filePath); } catch {}
+  LOCAL_STAT_CACHE.delete(key);
+  LOCAL_STAT_CACHE.set(key, { st, at: now });
+  if (LOCAL_STAT_CACHE.size > LOCAL_STAT_CACHE_MAX) LOCAL_STAT_CACHE.delete(LOCAL_STAT_CACHE.keys().next().value);
+  return st;
 }
 
 function _existsQuiet(filePath, opts = {}) {
@@ -275,9 +331,26 @@ function _resolveRelPathIfExists(cwd, relPath, opts = {}) {
   const now = Date.now();
   const hit = REL_PATH_CACHE.get(key);
   if (hit && now - hit.ts < REL_PATH_CACHE_TTL_MS) {
+    _touchDep(hit.ts);
     REL_PATH_CACHE.delete(key);
     REL_PATH_CACHE.set(key, hit);
     return hit.absPath;
+  }
+  const seg = _relFirstSegment(relPath);
+  const entries = seg && !_isNetworkPath(cwd) ? _dirEntries(cwd, opts) : null;
+  if (entries) {
+    const kind = entries.get(NAME_KEY(seg.first));
+    if (kind === undefined) {
+      // 首段不在清单里。不带扩展名的词（绝大多数普通词）直接判否；带扩展名的可能是刚生成、
+      // 清单还没刷新的文件，照旧确认一次。
+      if (!/\.[A-Za-z0-9]{1,8}$/.test(relPath)) return null;
+    } else if (seg.single && kind !== null) {
+      // 由清单推出的结论沿用清单的写入时间，不重新计时（审查第 2 轮）。
+      const listAt = (DIR_LIST_CACHE.get(NAME_KEY(cwd)) || {}).at || now;
+      REL_PATH_CACHE.set(key, { absPath: resolved, ts: listAt });
+      if (REL_PATH_CACHE.size > REL_PATH_CACHE_MAX) REL_PATH_CACHE.delete(REL_PATH_CACHE.keys().next().value);
+      return resolved;
+    }
   }
   if (!_spendStat(opts)) return null;
   let absPath = null;
@@ -325,9 +398,41 @@ function _addCandidate(candidates, start, end, openPath, isUrl = false) {
   candidates.push({ start, end, openPath, isUrl });
 }
 
+// 同一段文字的识别结果短期复用：群聊面板整面重画时，已识别过的卡片文字不再重跑正则和查盘。
+// 结果里有共享盘待查或预算被用完时不缓存，免得把「暂时不知道」记成「不是路径」。
+const RESULT_CACHE = new Map();
+const RESULT_CACHE_MAX = 256;
+const RESULT_CACHE_TTL_MS = 10000;
+const RESULT_CACHE_MIN_CHARS = 200;
+
 function collectPathCandidates(text, cwd = null, opts = {}) {
-  const candidates = [];
   text = String(text || '');
+  if (text.length < RESULT_CACHE_MIN_CHARS) return _collectPathCandidatesNow(text, cwd, opts);
+  // 用文字摘要做键，不让缓存常驻整段原文（审查意见：最坏几十 MB）。
+  const digest = require('crypto').createHash('md5').update(text).digest('base64');
+  const key = `${cwd || ''}|${opts.includeDirectories === false ? 0 : 1}|${text.length}|${digest}`;
+  const now = Date.now();
+  const hit = RESULT_CACHE.get(key);
+  if (hit && now < hit.expires) return hit.list.map(c => ({ ...c }));
+  let pending = false;
+  const budget = opts.statBudget;
+  const skippedBefore = budget ? (budget.skipped || 0) : 0;
+  const userPending = opts.onNetworkPending;
+  _depOldest = Infinity;
+  const list = _collectPathCandidatesNow(text, cwd, {
+    ...opts,
+    onNetworkPending: (...a) => { pending = true; if (typeof userPending === 'function') userPending(...a); },
+  });
+  if (!pending && !(budget && (budget.skipped || 0) > skippedBefore)) {
+    RESULT_CACHE.delete(key);
+    RESULT_CACHE.set(key, { list: list.map(c => ({ ...c })), expires: Math.min(now, _depOldest) + RESULT_CACHE_TTL_MS });
+    if (RESULT_CACHE.size > RESULT_CACHE_MAX) RESULT_CACHE.delete(RESULT_CACHE.keys().next().value);
+  }
+  return list;
+}
+
+function _collectPathCandidatesNow(text, cwd = null, opts = {}) {
+  const candidates = [];
   let m;
   FILE_URL_RE.lastIndex = 0;
   while ((m = FILE_URL_RE.exec(text))) {
@@ -405,11 +510,23 @@ function collectPathCandidates(text, cwd = null, opts = {}) {
     REL_BARE_RE.lastIndex = 0;
     while ((m = REL_BARE_RE.exec(text))) {
       const raw = _cleanPathCandidate(m[0]);
+      // 不带扩展名的单个词：只有像文件夹名（含 - _ 或数字）才算路径；python、docs、AppData 这类普通词
+      // 碰巧和目录里的文件夹同名时不再变成链接（2026-12-02 黄区实测误识别）。带 / 的写法走上面的相对路径规则。
+      const slashAfter = /[\\/]/.test(text.charAt(m.index + m[0].length));
+      if (!slashAfter && !/\.[A-Za-z0-9]{1,8}$/.test(raw) && !/[-_0-9]/.test(raw)) continue;
       const absPath = _resolveRelPathIfExists(cwd, raw, opts);
       if (!absPath) continue;
-      const st = _statPathQuiet(absPath, opts);
-      if (!st) continue;
-      if (st.isDirectory() || PREVIEW_PATH_RE.test(absPath)) {
+      // 目录清单里已记着是不是文件夹，不再为它单独 stat。
+      const listed = !_isNetworkPath(cwd) && DIR_LIST_CACHE.get(NAME_KEY(cwd));
+      const listFresh = listed && listed.names && Date.now() - listed.at < DIR_LIST_TTL_MS;
+      if (listFresh) _touchDep(listed.at);
+      let isDir = listFresh ? listed.names.get(NAME_KEY(path.basename(absPath))) : undefined;
+      if (typeof isDir !== 'boolean' || NAME_KEY(path.dirname(absPath)) !== NAME_KEY(path.resolve(cwd))) {
+        const st = _statPathQuiet(absPath, opts);
+        if (!st) continue;
+        isDir = st.isDirectory();
+      }
+      if (isDir || PREVIEW_PATH_RE.test(absPath)) {
         _addCandidate(candidates, m.index, m.index + m[0].length - 1, absPath);
       }
     }

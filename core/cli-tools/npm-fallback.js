@@ -66,7 +66,7 @@ function globalLayout(prefix, platform = process.platform) {
 async function installDshWithUserNpm({ env = process.env, signal, run = runNpm, onProgress = () => {}, targetRoot = null, global = false, platform = process.platform } = {}) {
   if (typeof targetRoot !== 'string' || !path.isAbsolute(targetRoot)) throw new Error('DSH 安装目标必须显式指定绝对路径');
   const layout = global ? globalLayout(targetRoot, platform) : { modules: path.join(targetRoot, 'node_modules'), shims: [] };
-  onProgress({ phase: 'npm-fallback' });
+  onProgress({ phase: 'npm-fallback', message: '正在向 npm 查询 DSH 和界面包的配套版本…' });
   // npm itself reads user/global npmrc and npm_config_*; no registry or proxy override.
   const readInstalled = name => {
     if (!targetRoot) return null;
@@ -102,7 +102,10 @@ async function installDshWithUserNpm({ env = process.env, signal, run = runNpm, 
     // dependency conflict, including prerelease, caret and tilde constraints.
     packages.push(name + '@' + version);
   }
+  // npm install 拿不到字节进度（最长等 10 分钟），界面靠这句和「已用 X 秒」说明还在走。
+  onProgress({ phase: 'npm-fallback', message: `正在用 npm 安装 DSH ${version} 和界面包 ${metadata.version}（用你自己的 npm 源，通常几分钟，最长 10 分钟）…` });
   await run(['install', ...(global ? ['--global'] : []), '--prefix', targetRoot, ...packages], { env, signal });
+  onProgress({ phase: 'verifying', message: '正在核对装好的版本…' });
   const prefix = targetRoot;
   const modules = layout.modules;
   const entry = path.join(modules, '@deepseek-ai/dsh/lib/bin.js');
@@ -126,7 +129,7 @@ async function installPiWithUserNpm({ env = process.env, signal, run = runNpm, o
   if (typeof targetRoot !== 'string' || !path.isAbsolute(targetRoot)) throw new Error('pi 安装目标必须显式指定绝对路径');
   if (!node || typeof probe !== 'function') throw new Error('pi 安装缺少可用的 Node.js 或试运行步骤，没有开始安装');
   const { PI_PACKAGE, PI_ENTRY, PI_VERSION } = require('../pi-cli-profile');
-  onProgress({ phase: 'npm-fallback' });
+  onProgress({ phase: 'npm-fallback', message: `正在用 npm 安装 pi ${PI_VERSION}（用你自己的 npm 源，通常 1–3 分钟，最长 10 分钟）…` });
   fs.mkdirSync(targetRoot, { recursive: true });
   await run(['install', '--prefix', targetRoot, '--no-audit', '--no-fund', PI_PACKAGE + '@' + PI_VERSION], { env, signal });
   const entry = path.join(targetRoot, 'node_modules', ...PI_ENTRY.split('/'));

@@ -131,3 +131,23 @@ test('手动选 CodeAgent 只经定位中心记账：弹框走 harness:pick-path
   assert.ok(!src.includes('tool-discovery:pick'), '首次准备不再走旧的记账口');
   assert.match(src, /first-run-codeagent-pick'\)\.pickCodeAgent\(ipcRenderer, fix\)/);
 });
+
+test('体检结果合并写回准备结果：修好的项不再算未完成，可选工具没装仍算不适用，没做过首启准备不凭空造', () => {
+  assert.equal(prep.mergeEnvCheck(null, [{ id: 'welink', status: 'ok' }]), null);
+  const state = { schema: 1, at: 1, fingerprint: { path: 'x' }, problems: ['git-bash', 'login'],
+    rows: { 'git-bash': { id: 'git-bash', status: 'bad', detail: '没找到' }, welink: { id: 'welink', status: 'off', detail: '没装，用到时再装' },
+      disk: { id: 'disk', status: 'warn', detail: '空间紧张' }, login: { id: 'login', status: 'bad' } } };
+  assert.equal(prep.pendingCount(state), 3);
+  const next = prep.mergeEnvCheck(state, [{ id: 'git-bash', status: 'ok', detail: 'C:/Git/bin/bash.exe' }, { id: 'welink', status: 'bad', detail: '没找到', installed: false },
+    { id: 'disk', status: 'ok', detail: '够用' }, { id: 'node', status: 'ok', detail: '22' }], { now: 9 });
+  assert.equal(next.rows['git-bash'].status, 'ok');
+  assert.equal(next.rows.welink.status, 'off', '可选工具没装不算问题');
+  assert.equal(next.rows.node, undefined, '准备结果里没有的行不新增');
+  assert.deepEqual(next.problems, ['login'], '非体检行的问题原样保留');
+  assert.equal(next.at, 1); assert.deepEqual(next.fingerprint, { path: 'x' }); assert.equal(next.envMergedAt, 9);
+  assert.equal(prep.pendingCount(next), 1);
+  const worse = prep.mergeEnvCheck(next, [{ id: 'git-bash', status: 'bad', detail: '没找到', cause: '装在了别处', fixes: [{ label: '一键安装', act: 'git-install' }] }]);
+  assert.deepEqual(worse.problems, ['login', 'git-bash']);
+  assert.equal(worse.rows['git-bash'].detail, '没找到：装在了别处');
+  assert.equal(prep.mergeEnvCheck(state, [{ id: 'git-bash', status: 'pending' }]), null, '检测中的项不写回');
+});

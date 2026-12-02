@@ -137,10 +137,14 @@ function createCommunityService({ dataDir, edition, version, profileController, 
       if (req.enabled !== true && hostTimer) { timers.clearTimeout(hostTimer); hostTimer = null; }
       return settings();
     },
-    // 改昵称：复用「个人」页的昵称；下一次心跳带上（不为改名单独发）。返回 nick＝实际会上报的名字。
+    // 改昵称：复用「个人」页的昵称；黄区下一次心跳带上，绿区在隔离态按最小间隔（15 分钟）后台加急覆写一次云文档单格。返回 nick＝实际会上报的名字。
     'set-nickname': (req = {}) => {
       const c = pc(); if (!c) return { ok: false, error: '个人页数据还没准备好' };
-      c.profile.setNickname(cleanNick(req.name)); return settings();
+      c.profile.setNickname(cleanNick(req.name));
+      if (edition && isEnabled() && typeof client.nudgeUplink === 'function') {
+        void client.nudgeUplink().catch(() => {});
+      }
+      return settings();
     },
     // 「后台」自检报一次原因（只记本机当天计数，不立刻发；随下一次心跳带上）。
     'diag-record': (req = {}) => ({ ok: diag.record(req.from, req.cause) }),

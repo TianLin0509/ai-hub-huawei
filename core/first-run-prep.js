@@ -93,6 +93,32 @@ async function helloAny({ port, key, models, ask = askOnce }) {
   return last;
 }
 
+// 体检的一项 → 准备页的一行（首启准备和事后合并写回共用，口径一致）。
+function envRow(id, item) {
+  if (OPTIONAL_ROWS.has(id) && item.status !== 'ok') return { id, status: ST.off, detail: item.installed === false ? '没装，用到时再装' : [item.detail, item.cause].filter(Boolean).join('：'), fixes: [] };
+  return { id, status: item.status, detail: item.status === 'ok' || item.status === 'off' ? item.detail : [item.detail, item.cause].filter(Boolean).join('：'),
+    fixes: (item.fixes || []).map(fix => (fix.act === 'open-codeagent' ? { ...fix, label: '已装，手动选择' } : fix)) };
+}
+
+// 体检结束后把工具这几行合并写回准备结果（2026-12-02）：在组件中心或报错卡里修好的项，
+// 首页「体检发现 N 项准备未完成」、「查看准备结果」、启动时的提醒都跟着变，不再停在首启那一次。
+// 只改准备结果里已有的行；没做过首启准备（state 为空）时返回 null，不凭空造一份。
+function mergeEnvCheck(state, items, { now = Date.now() } = {}) {
+  if (!state || !state.at || !state.rows || typeof state.rows !== 'object' || !Array.isArray(items)) return null;
+  const byId = new Map(items.map(i => [i.id, i]));
+  const rows = { ...state.rows };
+  const touched = new Set();
+  for (const id of ENV_ROWS) {
+    const item = byId.get(id);
+    if (!item || !rows[id] || !item.status || item.status === 'pending') continue;
+    rows[id] = envRow(id, item);
+    touched.add(id);
+  }
+  if (!touched.size) return null;
+  const problems = [...new Set([...(state.problems || []).filter(id => !touched.has(id)), ...[...touched].filter(id => rows[id].status === ST.bad)])];
+  return { ...state, rows, problems, envMergedAt: now };
+}
+
 // deps 见 main/ipc/first-run-handlers.js；全部可替换，单测不启动任何真实程序。
 function createPrep({ isCompany, deps, emit = () => {} }) {
   async function run(mode = 'full') {
@@ -126,10 +152,7 @@ function createPrep({ isCompany, deps, emit = () => {} }) {
       for (const id of ENV_ROWS) {
         const item = items.get(id);
         if (!item) set(id, result?.ok === false ? ST.warn : ST.off, result?.ok === false ? '体检没跑成，稍后可重新检查' : '不适用', result?.ok === false ? [RECHECK] : []);
-        else if (OPTIONAL_ROWS.has(id) && item.status !== 'ok') set(id, ST.off,
-          item.installed === false ? '没装，用到时再装' : [item.detail, item.cause].filter(Boolean).join('：'));
-        else set(id, item.status, item.status === 'ok' || item.status === 'off' ? item.detail : [item.detail, item.cause].filter(Boolean).join('：'),
-          (item.fixes || []).map(fix => (fix.act === 'open-codeagent' ? { ...fix, label: '已装，手动选择' } : fix)));
+        else { const r = envRow(id, item); set(id, r.status, r.detail, r.fixes); }
       }
     })();
 
@@ -198,4 +221,4 @@ function createPrep({ isCompany, deps, emit = () => {} }) {
   return { run };
 }
 
-module.exports = { SCHEMA, STATE_FILE, ST, layout, readState, writeState, fingerprint, sameFingerprint, pendingCount, decide, askOnce, helloAny, createPrep };
+module.exports = { SCHEMA, STATE_FILE, ST, layout, readState, writeState, envRow, mergeEnvCheck, fingerprint, sameFingerprint, pendingCount, decide, askOnce, helloAny, createPrep };

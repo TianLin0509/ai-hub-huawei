@@ -52,6 +52,16 @@
     // 没有账号页的发行版（公司纯净版）不显示这个按钮。
     if (!require('../core/distribution').featureEnabled('accounts')) section.querySelector('#community-accounts').remove();
     section.querySelector('#community-guide').onclick = () => require('../core/distribution').target === 'company' ? codeagentSetup.showGuide() : shell.openExternal(GUIDE);
+    // 正在装的组件（2026-12-02）：装的途中点「刷新」或 CodeAgent 状态变化会重建这一行，重建后仍是「安装中…」并重新挂进度条，不会冒出一个能再点的「安装」。
+    const installingIds = new Set();
+    const showInstalling = (item, install, provider) => {
+      install.disabled = true; install.textContent = '安装中…';
+      const host = document.createElement('div'); item.append(host);
+      const unmount = require('./download-progress-view').mount(host, 'cli:' + provider.id, { title: '安装 ' + provider.name, ipcRenderer });
+      const last = require('./download-progress-view').lastOf('cli:' + provider.id);
+      if (last && require('./download-progress-view').isBusy(last)) host.innerHTML = require('./download-progress-view').html(last, { title: '安装 ' + provider.name });
+      return () => { unmount(); host.remove(); };
+    };
     async function refresh() {
       const target = section.querySelector('#community-providers');
       const advisory = section.querySelector('#community-advisory');
@@ -75,10 +85,10 @@
             install.onclick = async () => {
               if (provider.id === 'codeagent') return codeagentSetup.showGuide();
               if (require('../core/distribution').target !== 'company' || !['claude', 'codex', 'dsh'].includes(provider.id)) return shell.openExternal(provider.docs);
-              install.disabled = true; install.textContent = '安装中…';
+              if (installingIds.has(provider.id)) return;
+              installingIds.add(provider.id);
               // r59：统一进度条挂在这一行下面。
-              const host = document.createElement('div'); item.append(host);
-              const unmount = require('./download-progress-view').mount(host, 'cli:' + provider.id, { title: '安装 ' + provider.name, ipcRenderer });
+              const cleanup = showInstalling(item, install, provider);
               try {
                 const state = await ipcRenderer.invoke('cli-tools:state');
                 if (!state?.available) return shell.openExternal(provider.docs);
@@ -86,9 +96,10 @@
                 if (!result?.ok) throw new Error(result?.error || '安装没完成，请重试');
                 await refresh();
               } catch (error) { advisory.textContent = `安装没完成：${error.message}。可点「安装」重试，或查看安装说明。`; advisory.hidden = false; }
-              finally { install.disabled = false; install.textContent = '安装'; setTimeout(() => { unmount(); host.remove(); }, 6500); }
+              finally { installingIds.delete(provider.id); if (install.isConnected !== false) { install.disabled = false; install.textContent = '安装'; } setTimeout(cleanup, 6500); }
             };
             item.append(' ', install);
+            if (installingIds.has(provider.id)) { const cleanup = showInstalling(item, install, provider); const off = setInterval(() => { if (!installingIds.has(provider.id) || !item.isConnected) { clearInterval(off); setTimeout(cleanup, item.isConnected ? 6500 : 0); } }, 1000); }
           }
           target.append(item);
         }

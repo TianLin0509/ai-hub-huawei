@@ -47,7 +47,8 @@ function validateTree(tree, platform = process.platform) {
 function phasePlans(tree, source = SOURCE) {
   const watchdog = path.join(source, 'tests', 'helpers', 'test-budget.py');
   return [
-    { name: 'install', seconds: 600, npm: ['ci', '--prefer-offline', '--no-audit', '--no-fund'] },
+    // 2026-12-02：满载时 npm ci 600 秒误超时，可用 AI_HUB_PUBLIC_INSTALL_SECONDS 放宽。
+    { name: 'install', seconds: Math.max(600, Number(process.env.AI_HUB_PUBLIC_INSTALL_SECONDS) || 0), npm: ['ci', '--prefer-offline', '--no-audit', '--no-fund'] },
     // 2026-11-08：机器满载时 900 秒误超时；2026-11-29：满载时 1800 秒也会误超时（4854 条全过、没跑完），可用 AI_HUB_PUBLIC_TEST_SECONDS 放宽。
     { name: 'test', seconds: Math.max(1800, Number(process.env.AI_HUB_PUBLIC_TEST_SECONDS) || 0), npm: ['test'] },
   ].map(phase => ({ ...phase, command: 'python', args: [watchdog, '--timeout-seconds', String(phase.seconds),

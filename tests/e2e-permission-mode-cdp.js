@@ -4,7 +4,7 @@
 //   1. 全新用户打开启动中心 → Claude 默认「每步确认」，五档全列、auto 灰掉；1440 宽下启动中心不出纵向滚动；
 //   2. 选「完全放开」先弹一次风险确认 → 点「设为默认」→ 再把这次改成「每步确认」（本次覆盖）建会话
 //      → CLI 收到 --permission-mode default → 跑工具时停在确认框，Hub 显示等待输入；在终端里回 1 继续；
-//   3. 重开启动中心显示默认「完全放开」（本次覆盖没落盘）→「恢复默认」回到每步确认；
+//   3. 重开启动中心沿用上次建会话用的档（2026-12-02 起建成即记住）；再选完全放开不再弹确认；
 //   4. 休眠后从侧栏点开恢复、以及整个 Hub 重启后恢复，CLI 仍按 default 启动；
 //   5. Codex 默认每步确认建会话；CodeAgent 启动中心可选「只讨论不改」（开发机上没有真 CodeAgent，启动参数由单测核对）。
 // 不连任何 AI 服务。用法：node tests/e2e-permission-mode-cdp.js（截图与报告写到 HUB_E2E_ARTIFACT_DIR 或 artifacts/permission-mode-gui）
@@ -164,9 +164,9 @@ async function main() {
     await pickPermission('default');
     await until(`${selected} === "default"`, 'default picked as override');
     assert.equal(await cdp.eval('!!document.querySelector("dialog[open]")'), false, '改保守档不弹确认');
-    assert.match(await cdp.eval('document.getElementById("new-session-permission-desc").textContent'), /仅本次：每步确认/);
+    assert.match(await cdp.eval('document.getElementById("new-session-permission-desc").textContent'), /本次改为：每步确认/);
     await shot('02c-launch-override-default');
-    report.checks.push('第一次选「完全放开」弹风险确认（取消不变、确认后记住）；「设为默认」写入默认；再选「每步确认」显示「仅本次」');
+    report.checks.push('第一次选「完全放开」弹风险确认（取消不变、确认后记住）；「设为默认」写入默认；再选「每步确认」显示「本次改为」');
     // 公司版全新用户默认选公司模型卡，替身 CLI 用不了公司反代：改用「沿用本机 CLI 配置」。
     if (await cdp.eval(`!!document.querySelector('[data-model-card="own"]')?.getBoundingClientRect().width`)) await click('[data-model-card="own"]');
     await click('#new-session-submit');
@@ -195,19 +195,18 @@ async function main() {
     await until(`document.querySelector(${JSON.stringify(composer)})?.innerText.includes("完成")`, 'turn completed');
     report.checks.push('跑工具时 CLI 停在确认框（终端显示 Do you want to proceed?），Hub 状态为等待输入；在终端回 1 后继续并完成');
 
-    // 3. 重开启动中心：显示默认「完全放开」（本次覆盖没落盘）；第二次选完全放开不再弹确认；恢复默认回到每步确认
+    // 3. 重开启动中心：沿用上次建会话用的「每步确认」（2026-12-02 起建成即记住）；第二次选完全放开不再弹确认
     await openLauncher();
-    assert.equal(await cdp.eval(selected), 'bypassPermissions', '默认是设过的完全放开，本次覆盖没落盘');
-    await shot('04-launch-shows-saved-default');
-    await click('#new-session-permission-reset');
-    await until(`${selected} === "default"`, 'reset to product default');
-    assert.equal(await cdp.eval('localStorage.getItem("hub.launch.lastPermissionMode.v1")'), null);
+    assert.equal(await cdp.eval(selected), 'default', '沿用上次建会话用的每步确认');
+    assert.equal(await cdp.eval('(JSON.parse(localStorage.getItem("hub.launch.lastPermissionMode.v1") || "{}")).claude || null'), null, '上次用的就是产品默认档，不留记录');
+    assert.equal(await cdp.eval('document.getElementById("new-session-permission-reset").hidden'), true, '等于产品默认时不显示恢复默认');
+    await shot('04-launch-shows-last-used');
     await pickPermission('bypassPermissions');
     await sleep(600);
     assert.equal(await cdp.eval('!!document.querySelector("dialog[open]")'), false, '确认过一次不再弹');
     await shot('05-launch-reset');
     await click('#new-session-cancel');
-    report.checks.push('重开启动中心显示默认「完全放开」（本次覆盖未落盘）；「恢复默认」回到每步确认并清掉记录；再选完全放开不再弹确认');
+    report.checks.push('重开启动中心沿用上次建会话用的「每步确认」；再选完全放开不再弹确认；取消不落盘');
 
     // 4a. 休眠 → 侧栏点开恢复
     const suspended = await cdp.eval(`ipcRenderer.invoke('suspend-session', { sessionId: ${q} })`);

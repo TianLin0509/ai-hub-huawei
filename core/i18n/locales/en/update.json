@@ -948,5 +948,10 @@
   "安装 Claude Code": "Install Claude Code",
   "安装 Codex": "Install Codex",
   "CodeAgent 一键安装 / 升级": "CodeAgent one-click install / upgrade",
-  "进行中…": "In progress…"
+  "进行中…": "In progress…",
+  "正在复制到暂存区并核对签名，通常几秒到半分钟…": "Copying to the staging area and verifying the signature, usually a few seconds to half a minute…",
+  "准备手动更新包 v{0}": "Preparing manual update package v{0}",
+  "在后台继续": "Continue in background",
+  "正在先全盘查找本机是否已装 welink-cli（最多约 2 分钟），没有再从内部软件源安装…": "Searching all drives for an existing welink-cli install (up to about 2 minutes); installing from the internal software source if none is found…",
+  "用 npm 装 DSH 到全局": "Install DSH globally with npm"
 }

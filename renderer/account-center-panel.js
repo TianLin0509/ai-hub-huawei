@@ -239,6 +239,7 @@ function createAccountCenterPanel({ document, ipcRenderer, escapeHtml: esc, conf
     busy = name; error = ''; notice = ''; renderStatus();
     if (['external', 'open', 'login'].includes(name)) { notice = '正在打开官方入口…'; renderStatus(); }
     if (name === 'copy-logins') { notice = '正在把你的登录复制给 AI 浏览器…'; renderStatus(); }
+    if (name === 'tools') { notice = '正在查找本机已有的生图与中转工具…'; renderStatus(); }
     const ticket = epoch; ++request;
     try {
       const result = await call(name, args);

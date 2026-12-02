@@ -317,7 +317,7 @@ function createCompanyPptPage({ document, window, ipcRenderer, openSession, hasS
     const waitedSec = waiting && job.askedAt ? Math.max(0, Math.round((Date.now() - job.askedAt) / 1000)) : 0;
     const waitNote = waiting && job.askedAt ? `<span data-ppt-agent-waited>已等 ${waitedSec >= 60 ? Math.floor(waitedSec / 60) + ' 分 ' : ''}${waitedSec % 60} 秒</span>` : '';
     const waitActions = waiting ? '<button type="button" class="pptw-btn pri" data-ppt="conversion-fallback">不等了，先用 OCR 初稿装配</button><button type="button" class="pptw-btn sec" data-ppt="conversion-stop">停止 CodeAgent</button>' : '';
-    const componentNote = component ? `${sourceView.slotHtml('ppt-ocr', 'span')}<span>只更新 PPT Doctor 的识别组件，不改动 Doctor 本体和素材库；更新完自动继续这张图${job.resume === 'build' ? '（沿用 CodeAgent 已提交的修正）' : ''}。</span>${updating ? require('./download-progress-view').html({ ...(job.download || {}), phase: job.download?.phase || 'connecting', message: job.download?.phase === 'downloading' ? '' : job.step }, { title: '更新识别组件' }) : ''}` : '';
+    const componentNote = component ? `${sourceView.slotHtml('ppt-ocr', 'span')}<span>只更新 PPT Doctor 的识别组件，不改动 Doctor 本体和素材库；更新完自动继续这张图${job.resume === 'build' ? '（沿用 CodeAgent 已提交的修正）' : ''}。</span>${updating ? require('./download-progress-view').html({ ...(job.download || {}), phase: job.download?.phase || 'connecting', message: job.download?.phase === 'downloading' ? '' : job.step, startedAt: job.updateStartedAt || 0 }, { title: '更新识别组件' }) : ''}` : '';
     // 主区：画面 + 当前状态 + 可用操作。AI 处理中画面底部才有流光（只用于 AI 思考中）。
     page.querySelector('[data-ppt-conversion]').innerHTML = `<div class="pptw-conv-main" data-conversion-state="${esc(job.state)}"><div class="pptw-conv-stage${running && !updating ? ' pptw-thinking' : ''}">${preview ? `<img class="pptw-conversion-preview" src="${esc(preview)}" alt="图片转字近似预览">` : '<span class="pptw-empty">识别完成后在这里显示预览</span>'}</div><div class="pptw-conv-status"><b class="${job.state === 'error' ? 'is-error' : ''}">${esc(job.error || job.step || job.state)}</b>${waitNote}${r ? `<span>已生成可编辑PPT · ${esc(r.mode === 'image_fallback' ? 'OCR与图像算法处理，尚未经Agent看图核对' : 'Agent已提交差异')} · 预览为近似效果，需在PowerPoint中复核。</span>${r.pixel_gate?.passed === false ? '<span class="is-warn">质量检查尚未通过，请核对右侧复核项。</span>' : ''}` : ''}${componentNote}</div><div class="pptw-conv-actions">${r ? '<button type="button" class="pptw-btn pri" data-ppt="conversion-open">打开 PPT</button>' : ''}${waitActions}${componentActions}${doctorUpgrade}${recovery}${job.state === 'error' && job.seed && !job.needsDoctorUpgrade ?`<button type="button" class="pptw-btn ${job.needsOutputCheck ? 'sec' : 'pri'}" data-ppt="conversion-retry">${retryLabel}</button><button type="button" class="pptw-btn sec" data-ppt="conversion-fallback">${job.needsOutputCheck ? '已检查产物，用 OCR 初稿装配' : '先用 OCR 初稿装配'}</button>` : ''}</div></div>`;
     void sourceView.fill(page.querySelector('[data-ppt-conversion]'), { ipcRenderer });
@@ -412,18 +412,21 @@ function createCompanyPptPage({ document, window, ipcRenderer, openSession, hasS
     if (name === 'doctor-install') {
       button.disabled = true; notice('正在下载并安装 PPT Doctor，可能需要几分钟，不会动原来的安装。');
       // r59：统一进度条（进度、速度、剩余时间、来源），放在提示行下面，切页签也看得到。
-      const bar = state => { const host = page && page.querySelector('[data-ppt-dlp]'); if (host) host.innerHTML = state ? require('./download-progress-view').html({ ...state, message: state.phase === 'downloading' ? '' : state.message }, { title: '安装 PPT Doctor' }) : ''; };
+      // 解压校验最多约 3 分钟没有新进度：每秒重画一次「已用 X 秒」，看得出没卡住（2026-12-02）。
+      const startedAt = Date.now(); let last = null;
+      const bar = state => { last = state; const host = page && page.querySelector('[data-ppt-dlp]'); if (host) host.innerHTML = state ? require('./download-progress-view').html({ ...state, startedAt, message: state.phase === 'downloading' ? '' : state.message }, { title: '安装 PPT Doctor' }) : ''; };
+      const ticker = setInterval(() => { if (last && last.phase !== 'done') bar(last); }, 1000);
       const progress = (_event, state) => { if (!state) return; bar(state); };
       bar({ phase: 'connecting' });
       ipcRenderer.on('components:doctor-state', progress);
       let ok = false;
       try {
         const r = await ipcRenderer.invoke('components:doctor-install');
-        if (!r?.ok) { notice(r?.error || '安装未完成，可以重试'); return; }
+        if (!r?.ok) { notice(r?.error || '安装未完成，可以重试'); button.textContent = '重试安装 Doctor'; return; }
         ok = true; bar({ ...(r.state || {}), phase: 'done', message: r.state?.message || 'PPT Doctor 已安装' }); notice('');
         const status = await call('ppt-status'); if (status?.ppt) renderStatus(status.ppt);
       } finally {
-        ipcRenderer.removeListener('components:doctor-state', progress); button.disabled = false;
+        clearInterval(ticker); ipcRenderer.removeListener('components:doctor-state', progress); button.disabled = false;
         if (ok) setTimeout(() => bar(null), 6000); else bar(null);
       }
       return;

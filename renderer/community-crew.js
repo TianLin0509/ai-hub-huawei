@@ -7,7 +7,7 @@ const { hasPendingEdits } = require('./community-editing');
 
 const SPOTS = [[38, 70], [22, 62], [62, 64], [78, 74], [54, 84], [30, 86], [70, 86], [46, 60], [86, 62], [14, 80], [60, 76], [26, 74]];
 const INTENT = { ask: '查口径', progress: '问进度', review: '请评审', task: '委托跑活', person: '人员评价' };
-const RULE = { auto: '自动答（需配资料）', draft: '起草等我确认', reject: '拒绝' };
+const RULE = { auto: '自动直接答', draft: '起草等我确认', reject: '拒绝' };
 const ST = { on: '在线', busy: '专注中', away: '离开' };
 const size = n => { n = Number(n) || 0; return n >= 1024 ** 3 ? (n / 1024 ** 3).toFixed(1) + ' GB' : n >= 1024 ** 2 ? (n / 1024 ** 2).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB'; };
 const clock = at => { const d = new Date(at); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
@@ -19,7 +19,10 @@ const MODEL_ERR = {
   missing: '未找到可用的模型命令行，暂时没有草稿，请直接回复：',
   failed: '模型调用未成功，暂时没有草稿，请直接回复：',
 };
-const draftNote = it => (it.draft ? '接待 agent 起草了一份，改好再寄出：' : (it.modelErr && Object.hasOwn(MODEL_ERR, it.modelErr) ? MODEL_ERR[it.modelErr] : '还没有草稿（没有可用模型时只能你来写）：'));
+const draftNote = it => (it.guardHit && it.draft
+  ? '自动回复命中安全检查（疑似凭据或敏感内容），已转为人工确认，请检查修改后再寄出：'
+  : it.draft ? '接待 agent 起草了一份，改好再寄出：'
+  : (it.modelErr && Object.hasOwn(MODEL_ERR, it.modelErr) ? MODEL_ERR[it.modelErr] : '还没有草稿（没有可用模型时只能你来写）：'));
 
 // 我发出的提问：对方那边处理到哪一步（来自对方名片里的回执）。
 const STEP = { drafting: ['wait', '对方的 agent 正在起草'], queued: ['wait', '对方排队处理中'], answering: ['wait', '对方的 agent 正在作答'], wait: ['wait', '对方已收到，等对方确认回信'],
@@ -248,7 +251,7 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {} }) {
       B.innerHTML = `<div class="cc-sec" style="margin-top:0"><span>agent 来信</span> <span class="cc-vis">双方完全可见</span></div>` + (asks.map(i => `<div class="cc-row click" data-mail="${esc(i.id)}"><div class="ic in"><img src="${pet(i.mine ? i.to : i.from)}" alt=""></div>
           <div class="grow"><div><b data-i18n-skip>${esc(i.mine ? '我 → ' + nickOf(i.to) : nickOf(i.from))}</b> · <span>${INTENT[i.intent] || '查口径'}</span> ${statusPill(i)}</div><div class="sm" data-i18n-skip>${clock(i.at)} · ${esc(i.text.slice(0, 60))}</div></div></div>`).join('') ||
         '<p class="cc-note">还没有来信。对桌宠说「问问某某 …」就能让你的 agent 去问同事的 agent。</p>') +
-        `<p class="cc-note" style="margin-top:10px">由程序按「谁 × 问什么」决定：查口径、问进度在配了可外答资料时自动答；请评审、委托跑活起草后等你确认；问人的评价直接拒绝。</p>`;
+        `<p class="cc-note" style="margin-top:10px">默认开启免确认自动回复（除「人员评价」直接拒绝外均由 agent 直接回信，命中疑似凭据或敏感项会自动转为本人确认）；可在「规则」页随时关闭或逐项调整。</p>`;
       return;
     }
     if (tab === 'share') {
@@ -309,12 +312,15 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {} }) {
         ${legacyShareBox(snap)}`
         : `<div class="cc-sec">团队信箱</div>
         <div class="cc-row"><div class="grow"><div><span>共享文件夹</span> <b data-i18n-skip>${esc(snap.share ? snap.share.name : '未设置')}</b></div><div class="sm" data-i18n-skip>${esc(snap.share ? snap.share.path : '')}</div>${shareScopeLine(snap)}</div><button class="cc-btn" data-cc="redetect">重新检测</button></div>`;
-      B.innerHTML = `<div class="cc-sec" style="margin-top:0">来信怎么处理（程序按这张表判，不由模型判）</div>` +
+      const autoOn = snap.autoReply !== false;
+      B.innerHTML = `<div class="cc-sec" style="margin-top:0">来信怎么处理（程序按这张表判，不由模型判）</div>
+        <div class="cc-row"><label class="grow" style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" data-cc-autoreply${autoOn ? ' checked' : ''}><span>来信免确认自动回复（默认开启，关掉后全部先起草等你确认）</span></label></div>` +
+        (autoOn ? '' : '<p class="cc-note">当前已关闭免确认：除设为「拒绝」外，所有来信都会先起草等你确认。</p>') +
         ['ask', 'progress', 'review', 'task', 'person'].map(k => `<div class="cc-row"><span class="grow">${INTENT[k]}</span><select class="cc-in" data-rule="${k}">${(k === 'person' ? ['draft', 'reject'] : ['auto', 'draft', 'reject']).map(v => `<option value="${v}"${r[k] === v ? ' selected' : ''}>${RULE[v]}</option>`).join('')}</select></div>`).join('') +
         `<div class="cc-row"><span class="grow">每个成员每天最多自动作答</span><input class="cc-in" type="number" min="0" max="200" data-cc-limit value="${esc(snap.limits.perMemberDay)}" style="width:64px"> <span>次</span></div>
         <div class="cc-sec">可外答资料</div>
-        <div class="cc-row"><div class="grow"><div class="sm" data-i18n-skip>${esc(snap.answerDir || '（未设置：所有来信都先起草，等你确认）')}</div></div><button class="cc-btn" data-cc="pickdir">选择文件夹</button>${snap.answerDir ? '<button class="cc-btn ghost" data-cc="cleardir">清除</button>' : ''}</div>
-        <p class="cc-note">放进去的 .md / .txt 是「可以直接告诉同事」的口径和说明。自动作答只读这些，不读你的会话、文件和聊天。</p>
+        <div class="cc-row"><div class="grow">${snap.answerDir ? `<div class="sm" data-i18n-skip>${esc(snap.answerDir)}</div>` : '<div class="sm">（未设置：没配资料也能自动直接回，配了资料后会优先按资料准确作答）</div>'}</div><button class="cc-btn" data-cc="pickdir">选择文件夹</button>${snap.answerDir ? '<button class="cc-btn ghost" data-cc="cleardir">清除</button>' : ''}</div>
+        <p class="cc-note">放进去的 .md / .txt 是「可以直接告诉同事」的口径和说明；配置后自动作答优先按资料答并给出处，不读你的会话和聊天。</p>
         ${boxSection}`;
     }
   }
@@ -347,7 +353,7 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {} }) {
     const from = scene.get(ev.from), me = scene.get((meM() || {}).id);
     if (ev.kind === 'say') scene.say(from, ev.text, 4000);
     else if (ev.kind === 'answer') scene.say(from, '回信：' + String(ev.text || '').slice(0, 60), 5000);
-    else if (ev.kind === 'ask' && from && me) scene.visit(from, me, { glyph: '✉', lines: [String(ev.text || '').slice(0, 50), ev.status === 'auto' ? '我按资料答复了' : ev.status === 'rejected' ? '这类问题按规则不回答哦' : '收到，等主人确认'] });
+    else if (ev.kind === 'ask' && from && me) scene.visit(from, me, { glyph: '✉', lines: [String(ev.text || '').slice(0, 50), ev.status === 'auto' ? '我已自动答复' : ev.status === 'rejected' ? '这类问题按规则不回答哦' : '收到，等主人确认'] });
     else if (ev.kind === 'share' && from && me) scene.visit(from, me, { glyph: '📁', deliver: true, lines: [`给你带来了「${ev.text}」`, '收到！'] });
     reload();
   }
@@ -526,6 +532,12 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {} }) {
     const c = crew(); if (!c) return;
     if (t.dataset.ccIp === 'me') { const value = t.value, r = await invoke('set-me', { ipOverride: value }); if (r && r.ok === false) toast(r.error); else t.defaultValue = value; reload(); return; }
     if (t.dataset.ccIp) { const value = t.value, r = await invoke('set-member', { crewId: c.id, memberId: t.dataset.ccIp, ip: value.trim() }); if (r && r.ok) t.defaultValue = value; toast(r && r.ok ? '已改，正在去敲门确认连通' : (r && r.error) || '没改成'); reload(); return; }
+    if ('ccAutoreply' in t.dataset) {
+      const r = await invoke('set-settings', { autoReply: !!t.checked });
+      if (r && r.ok === false) toast(r.error || '没改成');
+      await load(true);
+      return;
+    }
     if (t.dataset.rule) { await invoke('set-settings', { rules: { [t.dataset.rule]: t.value } }); reload(); return; }
     if ('ccLimit' in t.dataset) { await invoke('set-settings', { perMemberDay: t.value }); reload(); }
   });

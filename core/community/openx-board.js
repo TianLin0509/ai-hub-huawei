@@ -1,7 +1,9 @@
 'use strict';
 // 社区榜单·内源只读黑板（2026-11-28）：黄区收件机每小时把全员公开榜单原地写入 OpenX 固定版本 community-board 的描述，
 // 绿区等与收件机隔离的客户端连不上收件机时，按 by_id 匿名读取这份描述看榜（与版本索引 hub-index 同机制）。
+const crypto = require('node:crypto');
 const openxConfig = require('../app-update/openx-config');
+const { beijingParts, beijingEpoch, beijingDateKey } = require('../beijing-time');
 
 const BOARD_RELEASE_NAME = 'community-board';
 const BOARD_MARK = '#community-board v1';
@@ -13,7 +15,96 @@ const DEFAULT_TIMEOUT_MS = 5000;
 const ZONE_KEYS = ['yellow', 'green', 'blue', 'other'];
 // Pages 上的黑板超过这个时间没更新就当太旧，改走内源发布（收件机每小时发一次，无变化时最长 2 小时补发一次，再留 1 小时重建裕量）。
 const PAGES_MAX_AGE_MS = 3 * 60 * 60 * 1000;
-const PAGES_MAX_BYTES = 256 * 1024;
+// 2026-12-02：Pages 静态黑板可携带全员分榜轮换匿名名次令牌，上限放宽到 512 KB（可容上万人）。
+const PAGES_MAX_BYTES = 512 * 1024;
+// 2026-12-02（复审 Codex P1-4）：每榜独立域盐 + 随快照/日期轮换的 6 字节匿名名次令牌数组（base64url）。
+// 公开 Top-20 对应的令牌无法跨榜关联其余 4 榜名次，且随变动/跨天轮换，无法长期追踪或关联改名。
+const RANK_TOKEN_PREFIX = 'hub-board-rank-v2:';
+const RANK_TOKEN_BYTES = 6;
+const RANK_SALT_RE = /^[0-9a-f]{16}$/;
+const HASH_IID_RE = /^[0-9a-f]{16}$/i;
+const BASE64URL_RE = /^[A-Za-z0-9_-]*$/;
+const MAX_RANK_TOKENS_PER_BOARD = 10000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+function beijingWeekKey(ms) {
+  const p = beijingParts(ms);
+  if (!p) return '';
+  const wd = new Date(Date.UTC(p.year, p.month - 1, p.day)).getUTCDay();
+  return beijingDateKey(beijingEpoch({ year: p.year, month: p.month, day: p.day, hour: 12 }) - ((wd + 6) % 7) * DAY_MS);
+}
+function hashIid(iid) {
+  return crypto.createHash('sha256').update(String(iid)).digest('hex').slice(0, 16);
+}
+function rankTokenFromHash(h, boardKey, salt) {
+  if (typeof h !== 'string' || !HASH_IID_RE.test(h)) return null;
+  if (!BOARD_KEYS.includes(boardKey) || typeof salt !== 'string' || !RANK_SALT_RE.test(salt)) return null;
+  return crypto.createHash('sha256').update(`${RANK_TOKEN_PREFIX}${salt}:${boardKey}:${h.toLowerCase()}`).digest().subarray(0, RANK_TOKEN_BYTES);
+}
+function rankTokenOf(iid, boardKey, salt) {
+  if (typeof iid !== 'string' || !iid) return null;
+  return rankTokenFromHash(hashIid(iid), boardKey, salt);
+}
+function cleanRankTokens(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const s = typeof raw.s === 'string' ? raw.s.trim().toLowerCase() : '';
+  if (!RANK_SALT_RE.test(s) || !raw.b || typeof raw.b !== 'object' || Array.isArray(raw.b)) return null;
+  const b = {};
+  let any = false;
+  for (const k of BOARD_KEYS) {
+    const val = raw.b[k];
+    if (typeof val !== 'string' || !val || !BASE64URL_RE.test(val)) { b[k] = ''; continue; }
+    const buf = Buffer.from(val, 'base64url');
+    if (!buf.length || buf.length % RANK_TOKEN_BYTES !== 0 || (buf.length / RANK_TOKEN_BYTES) > MAX_RANK_TOKENS_PER_BOARD) {
+      b[k] = '';
+      continue;
+    }
+    b[k] = buf.toString('base64url');
+    any = true;
+  }
+  return any ? { s, b } : null;
+}
+function findRankInBoardTokens(b64u, tokenBuf) {
+  if (typeof b64u !== 'string' || !b64u || !Buffer.isBuffer(tokenBuf) || tokenBuf.length !== RANK_TOKEN_BYTES) return null;
+  if (tokenBuf.every(byte => byte === 0)) return null;
+  const buf = Buffer.from(b64u, 'base64url');
+  if (!buf.length || buf.length % RANK_TOKEN_BYTES !== 0) return null;
+  let hit = null;
+  for (let off = 0, idx = 0; off + RANK_TOKEN_BYTES <= buf.length; off += RANK_TOKEN_BYTES, idx += 1) {
+    let eq = true;
+    for (let j = 0; j < RANK_TOKEN_BYTES; j += 1) {
+      if (buf[off + j] !== tokenBuf[j]) { eq = false; break; }
+    }
+    if (eq) {
+      if (hit !== null) return null; // 防极罕见重复冲突错配
+      hit = idx + 1;
+    }
+  }
+  return hit;
+}
+function isSameBoardWeek(boardAt, nowMs) {
+  const at = Number(boardAt);
+  if (!Number.isFinite(at) || at <= 0) return true;
+  const bw = beijingWeekKey(at);
+  const nw = beijingWeekKey(nowMs);
+  return !bw || !nw || bw === nw;
+}
+function lookupRanksFromBoard(board, iid, { now = Date.now } = {}) {
+  const rt = board && board.rankTokens;
+  if (!rt || typeof rt !== 'object' || !RANK_SALT_RE.test(String(rt.s || '')) || !rt.b || typeof rt.b !== 'object') return null;
+  if (typeof iid !== 'string' || !iid) return null;
+  const sameWeek = isSameBoardWeek(board.at, now());
+  const ranks = {};
+  let any = false;
+  for (const k of BOARD_KEYS) {
+    if (!sameWeek && (k === 'wxp' || k === 'wtok')) { ranks[k] = null; continue; }
+    const tok = rankTokenOf(iid, k, rt.s);
+    const r = findRankInBoardTokens(rt.b[k], tok);
+    ranks[k] = r;
+    if (r) any = true;
+  }
+  return any ? ranks : null;
+}
 
 function cleanBoardReleaseId(value) {
   const n = Number(value);
@@ -46,6 +137,7 @@ function sanitizeBoardSnapshot(board) {
     ? board.versions.slice(0, 8).map(x => ({ v: String(x && x.v || ''), n: Number(x && x.n) || 0 })).filter(x => x.v)
     : [];
   const num = (v, d = 0) => (Number.isFinite(Number(v)) ? Number(v) : d);
+  const rankTokens = cleanRankTokens(board.rankTokens);
   return {
     v: 1,
     at: num(board.at),
@@ -63,6 +155,7 @@ function sanitizeBoardSnapshot(board) {
       today: Math.max(0, Math.floor(num(board.zones[z] && board.zones[z].today))),
     }])) } : {}),
     boards,
+    ...(rankTokens ? { rankTokens } : {}),
     minK: num(board.minK, 5) || 5,
     // 2026-11-29：收件机「暂停收集」时经黑板下发远程刹车（只在为 true 时写入，旧客户端忽略）。
     ...(board.pause === true ? { pause: true } : {}),
@@ -80,10 +173,16 @@ function boardSignature(board) {
 function serializeBoard(board, maxBytes = MAX_BOARD_DESC_BYTES) {
   const base = sanitizeBoardSnapshot(board);
   if (!base) return '';
+  // 先尝试携带完整前 20 榜与全员匿名名次令牌；超限时先剥离 rankTokens，绝不为它裁剪前 20 榜单。
+  if (base.rankTokens) {
+    const fullText = `${BOARD_HEAD}\n${BOARD_MARK}\n${JSON.stringify(base)}`;
+    if (Buffer.byteLength(fullText, 'utf8') <= maxBytes) return fullText;
+  }
+  const { rankTokens: _rt, ...withoutRanks } = base;
   for (const limit of [20, 15, 10, 5, 0]) {
     const trimmed = {
-      ...base,
-      boards: Object.fromEntries(BOARD_KEYS.map(k => [k, base.boards[k].slice(0, limit)])),
+      ...withoutRanks,
+      boards: Object.fromEntries(BOARD_KEYS.map(k => [k, withoutRanks.boards[k].slice(0, limit)])),
     };
     const text = `${BOARD_HEAD}\n${BOARD_MARK}\n${JSON.stringify(trimmed)}`;
     if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text;
@@ -91,12 +190,52 @@ function serializeBoard(board, maxBytes = MAX_BOARD_DESC_BYTES) {
   return '';
 }
 
-// Pages 上 community-board.json 的内容：与写进内源发布描述的是同一份快照（同样按大小裁榜单），只是不带标题和标记行。
-function serializeBoardJson(board, maxBytes = MAX_BOARD_DESC_BYTES) {
+// Pages 上 community-board.json 的内容：与内源发布同结构，默认沿用 Pages 512 KB 空间以容纳全员匿名名次令牌。
+function serializeBoardJson(board, maxBytes = PAGES_MAX_BYTES) {
   const text = serializeBoard(board, maxBytes);
   if (!text) return '';
   const lines = text.split('\n');
   return lines.slice(lines.indexOf(BOARD_MARK) + 1).join('\n') + '\n';
+}
+
+// 2026-12-02：绿区客户端拿黑板快照与本机心跳数据拼出与黄区一致的 me 和 Top-20 高亮；始终剥离 rankTokens 再交给界面层。
+// 复审 Codex P2-1：若黑板快照与本机已跨自然周，清空本周榜（wxp/wtok）旧名次与本周分值，不拿上周名次配本周新数。
+function hydrateBoardMe(board, payload, { now = Date.now } = {}) {
+  if (!board || typeof board !== 'object') return board;
+  const { rankTokens: _rt, rankIndex: _legacyRi, ...clean } = board;
+  if (!clean.boards || typeof clean.boards !== 'object') return clean;
+  const hasAnyBoard = BOARD_KEYS.some(k => Array.isArray(clean.boards[k]) && clean.boards[k].length > 0);
+  const ranks = hasAnyBoard && payload && typeof payload.iid === 'string' ? lookupRanksFromBoard(board, payload.iid, { now }) : null;
+  if (!ranks) {
+    return { ...clean, me: clean.me || null };
+  }
+  const sameWeek = isSameBoardWeek(board.at, now());
+  const boards = {};
+  let matched = null;
+  for (const k of BOARD_KEYS) {
+    const list = Array.isArray(clean.boards[k]) ? clean.boards[k] : [];
+    boards[k] = list.map(e => {
+      const isMe = !!(ranks[k] && e && Number(e.rank) === ranks[k]);
+      if (isMe && !matched) matched = e;
+      return { ...e, me: isMe };
+    });
+  }
+  const nonNegInt = (v, d = 0) => { const n = Math.floor(Number(v)); return Number.isFinite(n) && n >= 0 ? n : d; };
+  const lv = Math.max(1, nonNegInt(payload.lv, matched && Number(matched.lv) > 0 ? Math.floor(Number(matched.lv)) : 1));
+  const nick = (typeof payload.nick === 'string' && payload.nick.trim()) ? payload.nick.trim() : ((matched && matched.nick) || '');
+  const pet = (typeof payload.pet === 'string' && payload.pet.trim()) ? payload.pet.trim() : ((matched && matched.pet) || '');
+  const values = {
+    lv,
+    wxp: sameWeek ? nonNegInt(payload.wxp, 0) : 0,
+    wtok: sameWeek ? nonNegInt(payload.wtok, 0) : 0,
+    streak: nonNegInt(payload.streak, 0),
+    ach: nonNegInt(payload.ach, 0),
+  };
+  return {
+    ...clean,
+    boards,
+    me: { nick, pet, lv, ranks, values },
+  };
 }
 
 function okPagesUrl(value, config) {
@@ -119,7 +258,7 @@ async function readPagesBoard({ config = openxConfig, fetchImpl, signal = null, 
     const res = await fetchImpl(url, { method: 'GET', signal: ctl.signal, redirect: 'error', cache: 'no-store', headers: { 'Cache-Control': 'no-cache' } });
     if (!res || !res.ok) return { ok: false, error: `Pages 黑板 HTTP ${res && res.status}` };
     const rawText = String(await res.text());
-    if (rawText.length > PAGES_MAX_BYTES) return { ok: false, error: 'Pages 黑板过大' };
+    if (Buffer.byteLength(rawText, 'utf8') > PAGES_MAX_BYTES) return { ok: false, error: 'Pages 黑板过大' };
     let raw;
     try { raw = JSON.parse(rawText.replace(/^\uFEFF/, '')); } catch { return { ok: false, error: 'Pages 黑板不是 JSON' }; }
     if (!raw || raw.v !== 1) return { ok: false, error: 'Pages 黑板格式版本不支持' };
@@ -174,7 +313,7 @@ async function readBlackboard({ releaseId, config = openxConfig, fetchImpl, read
       return { ok: false, error: `内源返回 HTTP ${res && res.status}` };
     } else {
       const rawText = String(await res.text());
-      if (rawText.length > 256 * 1024) return { ok: false, error: '黑板响应过大' };
+      if (Buffer.byteLength(rawText, 'utf8') > 256 * 1024) return { ok: false, error: '黑板响应过大' };
       let json;
       try { json = JSON.parse(rawText); } catch { return { ok: false, error: '黑板响应不是 JSON' }; }
       const code = json && String(json.code);
@@ -206,7 +345,17 @@ module.exports = {
   BOARD_MARK,
   BOARD_HEAD,
   MAX_BOARD_DESC_BYTES,
+  PAGES_MAX_BYTES,
+  RANK_TOKEN_PREFIX,
+  RANK_TOKEN_BYTES,
+  MAX_RANK_TOKENS_PER_BOARD,
   cleanBoardReleaseId,
+  rankTokenFromHash,
+  rankTokenOf,
+  cleanRankTokens,
+  findRankInBoardTokens,
+  lookupRanksFromBoard,
+  hydrateBoardMe,
   sanitizeBoardSnapshot,
   boardSignature,
   serializeBoard,

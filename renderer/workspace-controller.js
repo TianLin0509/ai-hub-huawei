@@ -28,7 +28,7 @@
   const launchModelOptions = kind => companyApiKind(kind) ? (companyApiModels[kind] || []) : modelOptionsFor(kind);
   // 打开启动中心时默认选的卡（R49 审查 P1-2）：「设为默认」存下的模型在当前卡里就选它，否则用保存的来源和模型（上次选的）。
   const companyDefaultPick = (kind, codeagentInstalled = require('./codeagent-preference').detectedInstalled()) =>
-    modelCards.defaultPick(kind, companyProvider[kind], { codeagentInstalled, preferred: hubDefaultModels[kind] || '', status: companyProxyStatus });
+    modelCards.defaultPick(kind, companyProvider[kind], { codeagentInstalled, preferred: tuningMemory.has(kind) ? '' : (hubDefaultModels[kind] || ''), status: companyProxyStatus });
   const accountRisk = require('./account-risk-state');
   // 字段说明：纯说明进标签旁的 ⓘ 悬停卡，要处理的提示才留在原位（renderer/launch-field-hint.js，2026-11-22）。
   const fieldHint = require('./launch-field-hint');
@@ -435,7 +435,9 @@
       contextMax,
       codexProfile: codexAccountId,
       antigravityProfile: selection.antigravityProfile || antigravityAccountId,
-      deepseekRoute: selection.deepseekRoute || configuredDeepseekRoute,
+      // 记忆或旧配置里的路线 id 已不存在：回落到配置的路线，不让界面按非法 id 取文案出错。
+      // 路线存在但暂不可用（如套餐缺 Key）不自动换线——换到付费 API 会静默花钱，留给创建时如实提示。
+      deepseekRoute: deepseekProfile.normalizeRoute(selection.deepseekRoute) || configuredDeepseekRoute,
     };
   }
 
@@ -525,6 +527,7 @@
   let selectedModel = '';
   let selectedCodeagentRoute = {};
   const modelChoice = require('../core/codeagent-model-choice');
+  const lastTuning = require('./launch-last-tuning');
   let selectedEffort = defaultEffortFor('claude');
   let selectedMcpProfile = 'lean';
   let selectedFastMode = DEFAULT_FAST_MODE;
@@ -1193,7 +1196,7 @@
       : (EFFORT_PICKER ? '保存模型、思考强度、速度和 MCP 等配置；用量账号切换后立即保存' : '下次新建会话默认用这个模型');
     const status = document.getElementById('new-session-default-status');
     if (status) status.textContent = defaultsSaving ? '正在保存整组配置' : already
-      ? '新建会话将沿用这组配置' : '模型等配置仅用于本次 · 保存后下次沿用';
+      ? '新建会话将沿用这组配置' : '创建后下次自动沿用这次的选择';
   }
 
   function paintCodeagentAccount() {
@@ -1368,7 +1371,7 @@
     document.querySelector(`#new-session-model-cards [data-model-card="${CSS.escape(id)}"]`)?.focus();
   }
 
-  // 权限模式（core/permission-modes.js）：每个工具有自己的默认档（renderer/launch-last-permission.js，「设为默认」改它），
+  // 权限模式（core/permission-modes.js）：每个工具有自己的默认档（renderer/launch-last-permission.js，「设为默认」或建成会话时改它），
   // 本次打开里点选的只用于这次启动（本次覆盖）；新用户默认最保守的一档，老用户升级保留原来的选择。
   const permissionModes = require('../core/permission-modes');
   const lastPermission = require('./launch-last-permission');
@@ -1434,11 +1437,11 @@
       !supported ? `这个工具${permissionModes.UNSUPPORTED_NOTE}权限模式，始终完全放开：${permissionModes.BYPASS_RISK}`
         : bypass ? `完全放开：${permissionModes.BYPASS_RISK}`
         : permissionModes.describe(selectedKind, mode) + (mode === 'default' || mode === 'acceptEdits' ? ' 需要确认时会话显示「等待输入」，点进终端选择即可。' : ''),
-      override ? `这次启动用「${permissionModes.MODES[mode].label}」；默认仍是「${permissionModes.MODES[userDefault].label}」，点「设为默认」以后都用它。` : '',
+      override ? `这次启动用「${permissionModes.MODES[mode].label}」，创建后下次也默认用它（原来是「${permissionModes.MODES[userDefault].label}」）。` : '',
       supported ? permissionModes.liveSwitchNote(selectedKind) : '',
       supported && grey.length ? '灰掉的档：' + grey.map(option => `${permissionModes.MODES[option.id].label}——${option.desc}`).join(' ') : '',
     ].filter(Boolean).join('\n');
-    if (desc) desc.textContent = override ? `仅本次：${permissionModes.MODES[mode].label}（默认 ${permissionModes.MODES[userDefault].label}）` : `默认：${permissionModes.MODES[userDefault].label}`;
+    if (desc) desc.textContent = override ? `本次改为：${permissionModes.MODES[mode].label}（原默认 ${permissionModes.MODES[userDefault].label}）` : `默认：${permissionModes.MODES[userDefault].label}`;
     if (note) note.dataset.risk = bypass ? '1' : '';
     if (makeDefault) { makeDefault.hidden = !override; makeDefault.disabled = submitting; }
     if (reset) {
@@ -2197,6 +2200,8 @@
     tuningMemory.clear();
     // 「跟随 CodeAgent」只管这一次新建（Codex 审查 P2-1）：重开面板回到 Hub 默认。
     codeagentFollowCli = false; codeagentUnavailableNote = '';
+    // 上次建成会话时用的模型那一组（按 AI 类型，renderer/launch-last-tuning.js）：读回来当这次的初始选择。
+    for (const [kind, saved] of Object.entries(lastTuning.recallAll(localStorage))) tuningMemory.set(kind, saved);
     for (const kind of Object.keys(companyPick)) delete companyPick[kind];
     accountNotice = '';
     tuningTouchedByUser = false;
@@ -2276,8 +2281,13 @@
   // 记住每个 kind 上次调过的档位：在 Claude / Codex 之间来回切时不用重选。
   // 键按 kind 存而不是全局一份 —— 两家的合法枚举和默认值都不一样。
   function rememberTuning(kind) {
-    if (!tuningTouchedByUser) { tuningMemory.delete(kind); return; }
-    tuningMemory.set(kind, {
+    // 没动过：界面上就是记忆里的值（或默认），保留已有记忆，不删（不然切到别的类型再切回来，上次的选择就丢了）。
+    if (!tuningTouchedByUser) return;
+    tuningMemory.set(kind, currentTuningRecord());
+  }
+
+  function currentTuningRecord() {
+    return {
       model: selectedModel,
       modelTouchedByUser,
       effort: selectedEffort,
@@ -2285,19 +2295,42 @@
       fastMode: selectedFastMode,
       codexSpeedTier: selectedCodexTier,
       deepseekRoute,
-    });
+      ...(selectedKind === 'codeagent' ? selectedCodeagentRoute : {}),
+    };
+  }
+
+  // 会话建成后记下这次用的模型那一组：本次动过，或本来就是从上次记忆恢复的，才记（没动过的出厂默认不落盘，
+  // 免得以后「设为默认」或设置页改了默认值还被旧记录盖住）。
+  function persistLastTuning(kind) {
+    if (!tuningTouchedByUser && !tuningMemory.has(kind)) return;
+    const record = currentTuningRecord();
+    tuningMemory.set(kind, record);
+    lastTuning.remember(localStorage, kind, record);
   }
 
   function applyTuningMemory(kind) {
     const saved = tuningMemory.get(kind) || {};
     const tuning = resolveSessionTuning(kind, saved.model || '', saved);
     selectedModel = tuning.model;
-    modelTouchedByUser = saved.modelTouchedByUser === true;
+    // 记住的模型已不在清单里（被回落了）：不再当成「用户指定过」，免得回落值盖住 Hub 默认。
+    modelTouchedByUser = saved.modelTouchedByUser === true && !!saved.model && tuning.model === saved.model;
     selectedEffort = tuning.effort;
     selectedMcpProfile = tuning.mcpProfile;
     selectedFastMode = tuning.fastMode;
     selectedCodexTier = tuning.codexSpeedTier;
-    if (DEEPSEEK_ROUTE_KINDS.has(kind)) deepseekRoute = tuning.deepseekRoute;
+    if (DEEPSEEK_ROUTE_KINDS.has(kind)) {
+      deepseekRoute = tuning.deepseekRoute;
+      // 记忆里有路线：别让随后读回的 config 默认路线把它冲掉。
+      if (saved.deepseekRoute) deepseekRouteTouched = true;
+    }
+    if (kind === 'codeagent') {
+      // CodeAgent 的模型按「模型 + 供应商」认：清单里找得到同一项才沿用它的路由，找不到就回到跟随默认。
+      const savedProvider = saved.codeagentModelProvider || '';
+      const hit = modelTouchedByUser ? launchModelOptions('codeagent').find(option =>
+        String(option.id).toLowerCase() === String(saved.model).toLowerCase() && (option.provider || '') === savedProvider) : null;
+      if (!hit) modelTouchedByUser = false;
+      selectedCodeagentRoute = hit ? modelChoice.routeFields(hit) : {};
+    }
   }
 
   async function loadCompanyApiCatalog(kind) {
@@ -2540,6 +2573,8 @@
       // Antigravity 的清单只增加可选模型，默认模型始终有效；`agy models` 要起完整服务、
       // 刷新登录（5–15 秒），创建会话不等它。
       if (selectedKind !== 'gemini') await loadModelCatalog(selectedKind);
+      // 清单刚到、这次没手动改过：先按真清单把上次的选择套回来，免得用清单到之前的回落值建会话、还把它记下来。
+      if (!tuningTouchedByUser && tuningMemory.has(selectedKind)) applyTuningMemory(selectedKind);
       if (codeagentSelectionUnavailable()) throw new Error('所选账号当前不可用，请到「账号」页登录或恢复使用后再试');
       if (companyAccountShown() && companyAccountState().unavailable) throw new Error(companyAccountState().note);
       paintTuning();
@@ -2567,6 +2602,9 @@
       try {
         require('./codeagent-preference').rememberKind(launchKindKey());
         require('./launch-last-workspace').remember(localStorage, { mode: workspaceMode, workspace });
+        // 模型那一组、权限模式也沿用上次（2026-12-02 同事需求：启动中心每个可选点都默认记住上次的选择）。
+        persistLastTuning(selectedKind);
+        if (permissionModes.supportsSwitch(selectedKind)) { lastPermission.setDefault(localStorage, selectedKind, currentPermissionMode()); delete permissionPick[selectedKind]; }
         if (guardAvailable()) { if (guardChecked()) localStorage.setItem(GUARD_STORAGE_KEY, '1'); else localStorage.removeItem(GUARD_STORAGE_KEY); }
       } catch (error) { followup = followup || { step: 'remember', error }; }
       // 选了负责人：作为成员挂到它名下（失败只提示，不影响已建好的会话）。
@@ -2698,12 +2736,17 @@
       button.addEventListener('click', () => {
         rememberTuning(selectedKind);
         if (!applyLaunchKind(button.dataset.kind)) applyLaunchKind('claude');
-        tuningTouchedByUser = tuningMemory.has(selectedKind);
+        // 记忆里的值先套上；模型清单是异步来的，清单到了且这期间没再手动改，再套一次（记住的模型这时才在清单里）。
+        tuningTouchedByUser = false;
         applyTuningMemory(selectedKind);
         setError('');
         paint();
         prepareLaunchAuth();
-        void loadModelCatalog(selectedKind).then(paint);
+        const kindNow = selectedKind;
+        void loadModelCatalog(kindNow).then(() => {
+          if (kindNow === selectedKind && !tuningTouchedByUser && tuningMemory.has(kindNow)) applyTuningMemory(kindNow);
+          paint();
+        });
       });
     });
     menuEl.querySelectorAll('.session-workspace-choice').forEach(button => {
@@ -2733,7 +2776,7 @@
       codeagentPoolPick = event.target.value;
       try { localStorage.setItem(CODEAGENT_POOL_PICK_KEY, codeagentPoolPick); } catch { /* 隐私模式 */ }
       // 换了号：模型回到这个号的默认（上一个号点选的模型这个号未必有权限）
-      modelTouchedByUser = false; codeagentDefaultModel = ''; codeagentFollowCli = false; codeagentUnavailableNote = '';
+      modelTouchedByUser = false; codeagentDefaultModel = ''; codeagentFollowCli = false; codeagentUnavailableNote = ''; selectedCodeagentRoute = {};
       setError('');
       paint();
       void loadModelCatalog('codeagent').then(paint);
@@ -2753,7 +2796,7 @@
         if (choice.mode === 'pool-manual') codeagentPoolPick = choice.pick;
       } else codeagentAccount = ['pool', 'pool-manual'].includes(event.target.value) ? event.target.value : 'personal';
       try { localStorage.setItem(CODEAGENT_ACCOUNT_KEY, codeagentAccount); localStorage.setItem(CODEAGENT_POOL_PICK_KEY, codeagentPoolPick); } catch { /* 隐私模式 */ }
-      modelTouchedByUser = false; codeagentDefaultModel = ''; codeagentFollowCli = false; codeagentUnavailableNote = '';
+      modelTouchedByUser = false; codeagentDefaultModel = ''; codeagentFollowCli = false; codeagentUnavailableNote = ''; selectedCodeagentRoute = {};
       setError('');
       paint();
       // 每个号能用的模型不同：换账号后按新账号重新取模型菜单。
@@ -2799,6 +2842,9 @@
             if (!result || !result.ok) throw new Error((result && result.error) || '保存失败');
             hubDefaultModels = result.defaultModels || {};
             configReadRevision++;
+            lastTuning.forget(localStorage, 'codeagent');
+            tuningMemory.delete('codeagent');
+            if (selectedKind === 'codeagent') tuningTouchedByUser = false;
             setError('');
           } catch (error) {
             setError(`改回跟随 CodeAgent 失败：${error && error.message ? error.message : error}`);
@@ -2819,6 +2865,10 @@
           hubDefaultModels = result.defaultModels || {};
           hubLaunchDefaults = readLaunchDefaults(result);
           configReadRevision++;
+          // 设成默认后就以默认为准，清掉这个类型的「上次选择」记录（值相同，免得以后改默认被旧记录盖住）。
+          lastTuning.forget(localStorage, kind);
+          tuningMemory.delete(kind);
+          if (kind === selectedKind) tuningTouchedByUser = false;
           setError('');
         } catch (error) {
           setError(`设为默认失败：${error && error.message ? error.message : error}`);

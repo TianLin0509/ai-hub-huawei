@@ -19,7 +19,7 @@ function createCodeagentAccountsPage({ document, window = document.defaultView, 
   const toolPicker = require('./tool-version-picker').createToolVersionPicker({ document, ipcRenderer });
   document.addEventListener('tool-version-changed', e => { if (e.detail?.tool === 'codeagent') { state.toolChoice = e.detail.summary; void setup.refresh().then(() => refresh()); } });
   let page, pool = null, timer, revision = 0, disposed = false, pending = null, scanDue = false;
-  let locateId = '', locateUntil = 0, locateTimer, installRun = null;
+  let locateId = '', locateUntil = 0, locateTimer, installRun = null, installDone = null;
   const state = { view: 'accounts', metric: 'total', tokens: null, tokenFirstSyncAsked: false, local: [], probing: new Set(), queue: [], drawer: false, note: '', menu: '', sub: false, filter: 'all', loading: false, busy: false, message: '' };
   function render() {
     if (!page || page.hidden || disposed) return;
@@ -167,10 +167,14 @@ function createCodeagentAccountsPage({ document, window = document.defaultView, 
     if (action === 'install-guide') { setup.showGuide(); return; }
     if (action === 'install-oneclick') {
       // 页面显示期间一直订阅到终态：去官方页下载后的核签名、安装、管理员确认取消等结果都在这里显示（r25b）。
+      // 进行中再点不重跑；换一次新的（如等官方页下载时又点）先把上一次收尾，不留永远挂起的等待（2026-12-02）。
+      if (state.installing) return;
       const { sharedClient, runOneClick } = require('./codeagent-install-client');
-      installRun?.stop();
+      installRun?.stop(); installDone?.();
       state.installing = true; render();
-      await new Promise(resolve => {
+      await new Promise(done => {
+        const resolve = () => { if (installDone === resolve) installDone = null; done(); };
+        installDone = resolve;
         installRun = runOneClick(sharedClient(ipcRenderer), {
           onMessage: text => { state.installMessage = text; render(); },
           onWaiting: text => { state.installing = false; state.installMessage = text; message(text); resolve(); },
@@ -282,7 +286,7 @@ function createCodeagentAccountsPage({ document, window = document.defaultView, 
   // 大卡（community-welcome.js）比账号页晚建好时，建好后补画一次，别停在空页签上。
   window.addEventListener('hub-setup-dock-ready', () => { if (state.view === 'setup') render(); });
   return { open, close, isOpen: () => !!page && !page.hidden, refresh, destroy() {
-    disposed = true; close(); unsubscribeSetup(); installRun?.stop(); installRun = null; state.queue = []; ipcRenderer.removeListener('codeagent-pool:changed', changed); ipcRenderer.removeListener('token-usage-changed', tokensChanged);
+    disposed = true; close(); unsubscribeSetup(); installRun?.stop(); installRun = null; installDone?.(); state.queue = []; ipcRenderer.removeListener('codeagent-pool:changed', changed); ipcRenderer.removeListener('token-usage-changed', tokensChanged);
     document.removeEventListener('click', onNav); page?.remove();
   }, whenIdle: () => pending || Promise.resolve() };
 }

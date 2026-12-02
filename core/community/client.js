@@ -6,6 +6,7 @@
 // 最近一次榜单另存一份到 <数据目录>/community/board-cache.json：启动时底栏只读它（cachedOnly），不因此触网。
 const fs = require('node:fs');
 const path = require('node:path');
+const { hydrateBoardMe, lookupRanksFromBoard } = require('./openx-board');
 
 const PULSE_PATH = '/community/v1/pulse';
 const BOARD_PATH = '/community/v1/board';
@@ -57,7 +58,17 @@ function createCommunityClient({
   let timer = null, running = false, paused = false, inFlight = null;
   // 关开关、收到刹车时 +1：在途的心跳醒来发现代数变了就不再发（审查 P2：地址解析期间关开关仍会发一次）。
   let epoch = 0;
+  // 2026-12-02（复审 Codex P1-3）：每次直连收件机成功 +1，并中止所有在途黑板请求与跨区上行，彻底防止晚到黑板覆盖新直连状态。
+  let directSeq = 0;
   const controllers = new Set();
+  const bbControllers = new Set();
+  function markDirectOk() {
+    directSeq += 1;
+    isolatedAt = 0;
+    for (const ctl of bbControllers) ctl.abort();
+    try { cloudDocUplink?.abort(); } catch { /* 恢复直连后中止在途/排队云文档上行 */ }
+    try { webhookUplink?.abort(); } catch { /* 恢复直连后中止在途机器人上行 */ }
+  }
   let cached = null;          // { at, board } 最近一次拿到的榜单
   let diskLoaded = false;
   let last = { state: '', note: '', at: 0 };
@@ -66,7 +77,19 @@ function createCommunityClient({
   let cloudDocKnown = false;   // 最近一次取地址时是否下发了云文档心跳表
   const uplinked = () => !!((cloudDocUplink && cloudDocKnown && typeof cloudDocUplink.hasSent === 'function' && cloudDocUplink.hasSent())
     || (webhookUplink && hooksKnown && typeof webhookUplink.hasSent === 'function' && webhookUplink.hasSent()));
-  const readOnlyNote = () => (uplinked() ? STATE_TEXT.boardUplink : STATE_TEXT.boardReadOnly);
+  const cloudDocReady = () => !!(cloudDocUplink && cloudDocKnown
+    && !(typeof cloudDocUplink.status === 'function' && cloudDocUplink.status()?.reason === 'no-edge'));
+  const uplinkReady = () => !!(cloudDocReady() || (webhookUplink && hooksKnown));
+  const safePayload = () => {
+    try { const p = typeof buildPayload === 'function' ? buildPayload() : null; return p && typeof p === 'object' ? p : null; } catch { return null; }
+  };
+  const localPendingMe = p => {
+    if (!p || typeof p.nick !== 'string' || !p.nick.trim()) return null;
+    const lv = Math.max(1, Math.floor(Number(p.lv) || 1));
+    return { nick: p.nick.trim(), pet: typeof p.pet === 'string' ? p.pet : '', lv };
+  };
+  const hasRankFor = (board, p) => !!(p && typeof p.iid === 'string' && lookupRanksFromBoard(board, p.iid, { now }));
+  const readOnlyNote = (board = null, p = null) => ((uplinked() || uplinkReady() || hasRankFor(board, p)) ? STATE_TEXT.boardUplink : STATE_TEXT.boardReadOnly);
 
   function loadDisk() {
     if (diskLoaded || !cacheFile) return;
@@ -146,31 +169,32 @@ function createCommunityClient({
       diskLoaded = true; saveDisk();
     }
   }
-  async function tryBlackboard(my, boardReleaseId, opts = {}) {
-    if (typeof readBlackboard !== 'function' || !stillWanted(my)) return null;
+  async function tryBlackboard(my, boardReleaseId, opts = {}, myDirect = directSeq) {
+    if (typeof readBlackboard !== 'function' || !stillWanted(my) || myDirect !== directSeq) return null;
     const ctl = new AbortController();
     controllers.add(ctl);
+    bbControllers.add(ctl);
     try {
       const r = await readBlackboard({ boardReleaseId, signal: ctl.signal, ...opts });
-      if (!r || !r.ok || !r.board || ctl.signal.aborted || !stillWanted(my)) return null;
+      if (!r || !r.ok || !r.board || ctl.signal.aborted || !stillWanted(my) || myDirect !== directSeq) return null;
       // 收件机「暂停收集」时黑板带 pause:true（2026-11-29）：与心跳回复里的 pause 一样当远程刹车——本次运行内停发、中止在途上行。
       if (r.board.pause === true) { brake(); return null; }
       remember(r.board, { at: Number(r.board.at) > 0 ? Number(r.board.at) : now(), readOnly: true });
       return r.board;
     } catch { return null; }
-    finally { controllers.delete(ctl); }
+    finally { controllers.delete(ctl); bbControllers.delete(ctl); }
   }
   // 远程刹车：心跳回复和榜单回复里的 pause:true 一样处理——本次运行内停发、清掉定时器并中止在途请求（审查 P1/P2）。
   // 绿区心跳上行：只在判定隔离、内源通畅时尝试；优先走云文档表格上行，
   // 若云文档从未成功且连续失败 >=3 次或本机无 Edge，自动回退兼容群机器人；节流与退避在上行器内。不抛错。
-  async function uplink(my, payload, { pulseCloudDoc = null, pulseWebhooks = [] } = {}) {
-    if (!stillWanted(my)) return null;
+  async function uplink(my, payload, { pulseCloudDoc = null, pulseWebhooks = [] } = {}, myDirect = directSeq) {
+    if (!stillWanted(my) || myDirect !== directSeq) return null;
     if (cloudDocUplink && pulseCloudDoc) {
       let res = null;
       try { res = await cloudDocUplink.maybeSend(payload, pulseCloudDoc); } catch (e) { res = { sent: false, reason: (e && e.message) || 'error' }; }
       const st = typeof cloudDocUplink.status === 'function' ? cloudDocUplink.status() : null;
       const cdSent = typeof cloudDocUplink.hasSent === 'function' && cloudDocUplink.hasSent();
-      const canFallback = !cdSent && webhookUplink && pulseWebhooks.length > 0 && stillWanted(my)
+      const canFallback = !cdSent && webhookUplink && pulseWebhooks.length > 0 && stillWanted(my) && myDirect === directSeq
         && st && (st.fails >= 3 || st.reason === 'no-edge');
       if (canFallback) {
         try { return await webhookUplink.maybeSend(payload, pulseWebhooks); } catch (e) { return { sent: false, reason: (e && e.message) || 'error' }; }
@@ -195,6 +219,7 @@ function createCommunityClient({
   // 发一次心跳。返回 { sent, state }，不抛错。
   async function pulse() {
     const my = epoch;
+    const myDirect = directSeq;
     if (!isEnabled()) { setLast('disabled'); return { sent: false, state: 'disabled' }; }
     if (paused) return { sent: false, state: 'paused' };
     let payload;
@@ -210,14 +235,17 @@ function createCommunityClient({
     const { urls, boardReleaseId, openxReachable, pulseWebhooks, pulseCloudDoc } = await addressInfo();
     // 等地址期间用户关了开关或收到了刹车：不发。
     if (!stillWanted(my)) return { sent: false, state: isEnabled() ? 'paused' : 'disabled' };
+    if (myDirect !== directSeq) return { sent: false, state: 'ok', superseded: true };
     if (!urls.length) {
       if (openxReachable) {
-        const bb = await tryBlackboard(my, boardReleaseId);
-        const up = await uplink(my, payload, { pulseCloudDoc, pulseWebhooks });
+        const bb = await tryBlackboard(my, boardReleaseId, {}, myDirect);
+        const up = await uplink(my, payload, { pulseCloudDoc, pulseWebhooks }, myDirect);
         if (!stillWanted(my)) return { sent: false, state: isEnabled() ? 'paused' : 'disabled' };
+        if (myDirect !== directSeq) return { sent: false, state: 'ok', superseded: true };
         const upInfo = up ? { uplink: up } : {};
         if (bb) {
-          setLast('ok', readOnlyNote());
+          isolatedAt = now();
+          setLast('ok', readOnlyNote(bb, payload));
           return { sent: false, state: 'ok', isolated: true, boardReadOnly: true, ...upInfo };
         }
         // 内源连得上就不是「公司外」：有旧榜单说隔离、没有就给登录引导（审查 P2-4）。
@@ -230,20 +258,22 @@ function createCommunityClient({
     const r = await requestAny(urls, PULSE_PATH, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }, my);
     if (!stillWanted(my)) return { sent: false, state: isEnabled() ? 'paused' : 'disabled' };
     if (!r.ok) {
-      const bb = r.isolated ? await tryBlackboard(my, boardReleaseId) : null;
+      if (myDirect !== directSeq) return { sent: false, state: 'ok', superseded: true };
+      const bb = r.isolated ? await tryBlackboard(my, boardReleaseId, {}, myDirect) : null;
       // 连不到收件机（隔离）且内源通畅：经云文档或群机器人上报匿名心跳（不到节流窗口直接跳过）。
-      const up = r.isolated && openxReachable ? await uplink(my, payload, { pulseCloudDoc, pulseWebhooks }) : null;
+      const up = r.isolated && openxReachable ? await uplink(my, payload, { pulseCloudDoc, pulseWebhooks }, myDirect) : null;
       if (!stillWanted(my)) return { sent: false, state: isEnabled() ? 'paused' : 'disabled' };
+      if (myDirect !== directSeq) return { sent: false, state: 'ok', superseded: true };
       const upInfo = up ? { uplink: up } : {};
       if (bb) {
         isolatedAt = now();
-        setLast('ok', readOnlyNote());
+        setLast('ok', readOnlyNote(bb, payload));
         return { sent: false, state: 'ok', isolated: true, boardReadOnly: true, ...upInfo };
       }
       setLast('offline', r.isolated ? STATE_TEXT.isolated : r.error);
       return { sent: false, state: 'offline', ...(r.isolated ? { isolated: true } : {}), ...upInfo };
     }
-    isolatedAt = 0;
+    markDirectOk();
     if (r.json.pause === true) { brake(); return { sent: true, state: 'paused' }; }
     remember(r.json.board, { readOnly: false });
     setLast('ok');
@@ -279,12 +309,32 @@ function createCommunityClient({
 
   const empty = state => ({ ok: true, state, note: STATE_TEXT[state] || '', at: 0, isHost: false, online: 0, activeNow: 0, today: 0, week: 0, total: 0,
     todayDelta: 0, weekDelta: 0, versions: [], boards: { level: [], wxp: [], wtok: [], streak: [], ach: [] }, me: null, minK: 5 });
-  const fromCache = extra => ({
-    ...cached.board, state: 'ok', isHost: false, at: cached.at,
-    ...(now() - cached.at > STALE_MS ? { stale: true } : {}),
-    ...(cached.readOnly ? { isolated: true, boardReadOnly: true, note: readOnlyNote(), ...(uplinked() ? { uplinked: true } : {}) } : {}),
-    ...extra,
-  });
+  const fromCache = extra => {
+    const stale = now() - cached.at > STALE_MS;
+    if (cached.readOnly) {
+      const p = safePayload();
+      const hydrated = hydrateBoardMe(cached.board, p, { now });
+      const hasUplink = uplinked() || !!hydrated.me;
+      const canUplink = hasUplink || uplinkReady();
+      const mePending = !hydrated.me && canUplink ? localPendingMe(p) : null;
+      return {
+        ...hydrated, state: 'ok', isHost: false, at: cached.at,
+        ...(stale ? { stale: true } : {}),
+        isolated: true, boardReadOnly: true,
+        note: canUplink ? STATE_TEXT.boardUplink : STATE_TEXT.boardReadOnly,
+        ...(hasUplink ? { uplinked: true } : {}),
+        ...(canUplink ? { uplinkReady: true } : {}),
+        ...(mePending ? { mePending } : {}),
+        ...extra,
+      };
+    }
+    const { rankTokens: _rt, rankIndex: _ri, ...plain } = cached.board || {};
+    return {
+      ...plain, state: 'ok', isHost: false, at: cached.at,
+      ...(stale ? { stale: true } : {}),
+      ...extra,
+    };
+  };
 
   // 社区页要数据。force=true 时忽略 10 分钟缓存（页面上的「刷新」）；cachedOnly=true 时只读内存或磁盘里的快照，绝不触网。
   async function getBoard({ force = false, cachedOnly = false, iid = '' } = {}) {
@@ -295,16 +345,20 @@ function createCommunityClient({
     if (cachedOnly) return cached ? fromCache() : empty('offline');
     if (!force && cached && now() - cached.at < BOARD_TTL_MS) return fromCache();
     const my = epoch;
+    const myDirect = directSeq;
     const boardOpts = { acquire: force || !cached, interactive: force };
     const { urls, boardReleaseId, openxReachable } = await addressInfo();
     // 等地址期间关了开关或收到刹车：不发榜单请求（复审 P2）。
     if (!stillWanted(my)) return isEnabled() ? empty('paused') : empty('disabled');
-    const readOnlyView = () => fromCache({ isolated: true, boardReadOnly: true, note: readOnlyNote() });
+    if (myDirect !== directSeq) return cached ? fromCache() : empty('offline');
+    const readOnlyView = () => fromCache();
     if (!urls.length) {
       if (openxReachable) {
-        const bb = await tryBlackboard(my, boardReleaseId, boardOpts);
+        const bb = await tryBlackboard(my, boardReleaseId, boardOpts, myDirect);
         if (!stillWanted(my)) return isEnabled() ? empty(paused ? 'paused' : 'offline') : empty('disabled');
+        if (myDirect !== directSeq) return cached ? fromCache() : empty('offline');
         if (bb) {
+          isolatedAt = now();
           summary('ok');
           return readOnlyView();
         }
@@ -318,16 +372,19 @@ function createCommunityClient({
     let triedBoard = false;
     if (!force && isolatedAt && now() - isolatedAt < isolatedSkipMs && typeof readBlackboard === 'function') {
       triedBoard = true;
-      const bb = await tryBlackboard(my, boardReleaseId, boardOpts);
+      const bb = await tryBlackboard(my, boardReleaseId, boardOpts, myDirect);
       if (!stillWanted(my)) return isEnabled() ? empty(paused ? 'paused' : 'offline') : empty('disabled');
+      if (myDirect !== directSeq) return cached ? fromCache() : empty('offline');
       if (bb) { summary('ok'); return readOnlyView(); }
     }
     const r = await requestAny(urls, BOARD_PATH + (iid ? `?iid=${encodeURIComponent(iid)}` : ''), { method: 'GET' }, my);
     if (r.ok && r.json.pause === true) { brake(); return empty('paused'); }
     if (my !== epoch) return isEnabled() ? empty(paused ? 'paused' : 'offline') : empty('disabled');
-    if (r.ok && r.json.boards) { isolatedAt = 0; remember(r.json, { readOnly: false }); summary('ok'); return fromCache(); }
-    const bb = r.isolated && !triedBoard ? await tryBlackboard(my, boardReleaseId, boardOpts) : null;
+    if (r.ok && r.json.boards) { markDirectOk(); remember(r.json, { readOnly: false }); summary('ok'); return fromCache(); }
+    if (myDirect !== directSeq) return cached ? fromCache() : empty('offline');
+    const bb = r.isolated && !triedBoard ? await tryBlackboard(my, boardReleaseId, boardOpts, myDirect) : null;
     if (!stillWanted(my)) return isEnabled() ? empty(paused ? 'paused' : 'offline') : empty('disabled');
+    if (myDirect !== directSeq) return cached ? fromCache() : empty('offline');
     if (bb) {
       isolatedAt = now();
       summary('ok');
@@ -349,7 +406,26 @@ function createCommunityClient({
     return { ok: true, state: last.state || 'pending', online: null, at: 0, isHost: false };
   }
 
-  return { start, stop, pulse, getBoard, getOnline, setEnabled, status: () => ({ ...last, paused, running }), _inFlight: () => inFlight };
+  // 2026-12-02（复审 Codex P1-3）：仅在本次运行已实证网络隔离（isolatedAt > 0）时允许改名加急同步云文档；
+  // 发送前再次复核请求代次、隔离态、开关与刹车，避免等待期间切回直连或收到刹车后仍误写云文档。
+  async function nudgeUplink() {
+    const my = epoch;
+    const myDirect = directSeq;
+    if (!stillWanted(my) || (host && host.isHost()) || !cloudDocUplink) return { sent: false, reason: 'skipped' };
+    if (!isolatedAt) return { sent: false, reason: 'not-isolated' };
+    const { openxReachable, pulseCloudDoc } = await addressInfo();
+    if (!stillWanted(my) || myDirect !== directSeq || (host && host.isHost()) || !isolatedAt) return { sent: false, reason: 'aborted' };
+    if (!openxReachable || !pulseCloudDoc) return { sent: false, reason: 'no-clouddoc' };
+    const payload = safePayload();
+    if (!payload) return { sent: false, reason: 'bad-payload' };
+    try {
+      return await cloudDocUplink.maybeSend(payload, pulseCloudDoc, { urgent: true });
+    } catch (e) {
+      return { sent: false, reason: (e && e.message) || 'error' };
+    }
+  }
+
+  return { start, stop, pulse, getBoard, getOnline, setEnabled, nudgeUplink, status: () => ({ ...last, paused, running }), _inFlight: () => inFlight };
 }
 
 module.exports = { createCommunityClient, PULSE_PATH, BOARD_PATH, REQUEST_TIMEOUT_MS, PERIOD_MS, JITTER_MS, FIRST_MIN_MS, FIRST_SPAN_MS, BOARD_TTL_MS, STALE_MS, ISOLATED_SKIP_MS, STATE_TEXT };

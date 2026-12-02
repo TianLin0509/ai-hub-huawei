@@ -197,7 +197,7 @@ test('四人同时提问、公告、分享，接收方重启以后每人每类�
   }
   const expected = inbound().map(i => i.id).sort();
   for (const type of ['say', 'ask', 'share']) assert.equal(inbound().filter(i => i.type === type).length, writers.length);
-  await eventually(() => inbound().filter(i => i.type === 'ask').every(i => i.draft));
+  await eventually(() => inbound().filter(i => i.type === 'ask').every(i => i.reply || i.draft));
   alice.restart();
   await n.round([alice]); await n.round([alice]);
   assert.deepEqual(inbound().map(i => i.id).sort(), expected);

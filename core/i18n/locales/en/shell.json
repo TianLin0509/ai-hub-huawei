@@ -61,6 +61,7 @@
   "NousResearch 开源 Agent 框架 Hermes：用 Hub 已有的公司模型 / DeepSeek / 套餐钥匙，在卡片里对话": "Hermes, the open-source agent framework from NousResearch: uses Hub's existing company model / DeepSeek / plan keys and chats in cards",
   "启动配置": "Launch settings",
   "新建会话将沿用这组配置": "New sessions will use these settings",
+  "创建后下次自动沿用这次的选择": "After you create, next time reuses this choice",
   "消费通道": "Billing channel",
   "Token Plan 套餐": "Token Plan",
   "DeepSeek 官方 API": "DeepSeek official API",

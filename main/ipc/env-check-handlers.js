@@ -36,6 +36,15 @@ function registerEnvCheckIpc(ipcMain, deps) {
     ...(deps.locator ? { locator: deps.locator() } : {}),
   });
 
+  // 体检结果合并写回首启准备结果（core/first-run-prep.js mergeEnvCheck）：写失败不影响体检本身。
+  function mergeIntoFirstRunPrep(items) {
+    try {
+      const prep = require('../../core/first-run-prep');
+      const next = prep.mergeEnvCheck(prep.readState(deps.dataDir()), items);
+      if (next) prep.writeState(deps.dataDir(), next);
+    } catch (error) { console.warn('[env-check] 准备结果没写回：' + error.message); }
+  }
+
   // fresh：「重新体检」为 true（定位中心真重测），打开体检为 false（复用 2 分钟内的结论）；不传按 true。
   async function run({ fresh = true } = {}) {
     fresh = fresh !== false;
@@ -45,6 +54,7 @@ function registerEnvCheckIpc(ipcMain, deps) {
     if (running && running.fresh) return running;
     const job = envCheck.runEnvCheck({ ...context(), locateFresh: fresh }).then(result => {
       last = result;
+      mergeIntoFirstRunPrep(result.items);
       return { ok: true, ...result, features: require('../../core/feature-readiness').featureReadiness(result.items), report: [envCheck.formatReport(result), deps.portDiagnosis?.()].filter(Boolean).join('\n') };
     }).catch(error => ({ ok: false, error: error.message })).finally(() => { if (running === job) running = null; });
     job.fresh = fresh;

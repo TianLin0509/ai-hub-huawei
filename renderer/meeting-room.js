@@ -5026,20 +5026,26 @@ if (typeof document !== 'undefined') (function () {
     if(!ok || meeting.id!==activeMeetingId)return;
     const panel=document.getElementById('meeting-room-panel');
     if(!panel)return;
-    const members=_groupMemberMap(meeting),scroll=_captureGroupChatScroll(panel,meeting);
+    const members=_groupMemberMap(meeting),scroll=_captureGroupChatScroll(panel,meeting),patched=[];
     for(const m of state.messages || []) {
       if(m.sid!==payload.sid || m.sourceMessage || m.status==='progress_update')continue;
       const displayMessages=require('../core/conversation-display').groupDisplayMessages(m,state.displayMessagesByAttempt?.[m.attemptId]);
       if(!displayMessages?.length)continue;
       const old=panel.querySelector(`[data-gc-msg-id="${CSS.escape(m.id)}"]`);
       if(!old)continue;
+      // 这张卡的内容和上次一样就不动它：同一成员的历史卡不再每个事件都重建、重扫。
+      const html=_renderGroupChatMessage({...m,displayMessages},meeting,members);
+      if(old.__gcSourceHtml===html)continue;
       const temp=document.createElement('div');
-      temp.innerHTML=_renderGroupChatMessage({...m,displayMessages},meeting,members);
+      temp.innerHTML=html;
       require('./conversation-message-view').patchConversationArticle(old,temp.firstElementChild);
+      old.__gcSourceHtml=html;
+      patched.push(old);
     }
     _patchGroupChatPendingMessage(panel,meeting,payload.sid,state);
     require('./groupchat-journal').enhance(panel);
-    _enhanceGroupCardContent(panel);
+    // 每个 Agent 事件只重新识别这次改到的卡片（待定卡片在上一步里已处理），不再把整面板全部卡片重扫一遍。
+    for(const card of patched)_enhanceGroupCardContent(card);
     _restoreGroupChatScroll(panel,scroll);
   });
 

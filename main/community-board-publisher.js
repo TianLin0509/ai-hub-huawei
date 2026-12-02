@@ -165,7 +165,7 @@ function createBoardPublisher({
         lastStatus = { ok: false, at: now(), reason: '缺少内源配置', boardReleaseId };
         return { ok: false, skipped: true, reason: lastStatus.reason };
       }
-      const board = { ...host.store.board('', { includeDaily: false }), ...(pauseMark ? { pause: true } : {}) };
+      const board = { ...host.store.board('', { includeDaily: false, includeRanks: true }), ...(pauseMark ? { pause: true } : {}) };
       const sig = boardSignature(board);
       const description = serializeBoard(board);
       if (!description) {

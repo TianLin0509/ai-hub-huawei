@@ -134,7 +134,18 @@
     void require('./download-source-view').fill(slot, { ipcRenderer });
     slot.querySelector('[data-cli-action="install"]')?.addEventListener('click', () => void runInstall(target, kind));
     slot.querySelector('[data-cli-action="install-git"]')?.addEventListener('click', () => void runGitInstall(target, kind));
-    for (const b of slot.querySelectorAll('[data-cli-action="cancel"]')) b.addEventListener('click', () => void ipcRenderer.invoke('cli-tools:cancel').catch(() => {}));
+    // 取消：点下立刻变「正在取消…」；没取消成就把原因写在按钮下面，按钮恢复可再点（2026-12-02，以前失败被静默吞掉）。
+    for (const b of slot.querySelectorAll('[data-cli-action="cancel"]')) b.addEventListener('click', () => {
+      const label = b.textContent;
+      b.disabled = true; b.textContent = '正在取消…';
+      void ipcRenderer.invoke('cli-tools:cancel').catch(error => {
+        if (!b.isConnected) return;
+        b.disabled = false; b.textContent = label;
+        let note = slot.querySelector('[data-cli-cancel-error]');
+        if (!note) { note = document.createElement('div'); note.dataset.cliCancelError = '1'; note.className = 'cli-install-note'; note.style.color = 'var(--status-warning)'; note.setAttribute('role', 'alert'); b.insertAdjacentElement('afterend', note); }
+        note.textContent = '没能取消：' + (error?.message || '未知原因') + '。可以再点一次，或等它自己结束';
+      });
+    });
   }
   // Git for Windows（2026-11-07）：挂在 Claude Code 区块下面；主进程先全局找本机的 Git，没有才下载。
   async function runGitInstall(target, kind) {

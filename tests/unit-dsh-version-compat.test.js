@@ -113,8 +113,12 @@ test('published legacy TUI scope uses its own version and pins all missing DSH p
     }
     return f.root;
   };
-  const result = await npm.installDshWithUserNpm({ run, targetRoot: f.root });
+  const steps = [];
+  const result = await npm.installDshWithUserNpm({ run, targetRoot: f.root, onProgress: p => steps.push(p) });
   assert.equal(result.tuiName, '@deepseek-harness-tui/dsh-tui');
+  // 「绝不没有响应」：npm 每一步都有人话，npm install 那一步写明版本和最长等待。
+  assert.deepEqual(steps.map(p => p.phase), ['npm-fallback', 'npm-fallback', 'verifying']);
+  assert.match(steps[1].message, /正在用 npm 安装 DSH 0\.2\.2-rc\.1 和界面包 0\.20\.1.*最长 10 分钟/);
   assert.deepEqual(calls.find(a => a[0] === 'install'), ['install', '--prefix', f.root, '@deepseek-ai/dsh@0.2.2-rc.1', '@deepseek-harness-tui/dsh-tui@0.20.1', '@deepseek-ai/dsh-user-questions@0.2.2-rc.1', '@deepseek-ai/dsh-llm-pi-ai@0.2.2-rc.1']);
 });
 test('npm process is hidden, uses user home and passes cancellation without shell setting overrides', async t => {

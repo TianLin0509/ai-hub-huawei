@@ -34,9 +34,11 @@ function people(board, crew, { limit = 15 } = {}) {
   for (const e of boards.wtok || []) put(e, 'wtok', e.value);
   const me = crew && crew.me ? crew.me : null;
   const out = [];
-  const meNick = (board && board.me && board.me.nick) || (crew && crew.nick) || '我';
-  out.push({ id: 'me', me: true, nick: meNick, pet: (crew && crew.pet) || (board && board.me && board.me.pet) || '01-cat', status: me ? me.status : 'on', sig: me ? me.sig : '',
-    lv: board && board.me && board.me.values ? board.me.values.lv : null });
+  const selfCard = (board && (board.me || board.mePending)) || null;
+  const meNick = (selfCard && selfCard.nick) || (crew && crew.nick) || '我';
+  const meLv = (board && board.me && board.me.values && board.me.values.lv) || (selfCard && selfCard.lv) || null;
+  out.push({ id: 'me', me: true, nick: meNick, pet: (crew && crew.pet) || (selfCard && selfCard.pet) || '01-cat', status: me ? me.status : 'on', sig: me ? me.sig : '',
+    lv: meLv });
   // 在线的排前面，其余保持榜单顺序；超过上限的只是不画，人数照实统计。
   const rest = [...byNick.values()].filter(p => !p.me);
   rest.sort((a, b) => (b.on === true) - (a.on === true));

@@ -67,7 +67,7 @@ function page(file, invoke, distribution = {}) {
     if (name === '../core/data-dir') return { getHubDataDir: () => 'unused' };
     if (name === './codeagent-setup') return { createCodeAgentSetup: () => ({ accept() {}, subscribe() {}, showGuide() { opened.push('bundled-guide'); } }) };
     if (name === './download-source-view') return { ensureCss() {}, slotHtml: () => '', html: () => '', fill: async () => [] };
-    if (name === './download-progress-view') return { ensureCss() {}, html: () => '', mount: () => () => {}, subscribe: () => () => {} };
+    if (name === './download-progress-view') return { ensureCss() {}, html: () => '', mount: () => () => {}, subscribe: () => () => {}, lastOf: () => null };
     if (name === './harness-view') return require('../renderer/harness-view');
     if (name === './harness-client') { const missing = async () => ({ missing: true }); return { createHarnessClient: () => ({ peekAll: missing, locateAll: missing, locate: missing, pickPath: missing, clearPath: missing, applyFix: missing, diagnosisText: async () => '', onChange: () => () => {} }) }; }
     if (name === '../core/app-update/downloader') return require('../core/app-update/downloader');

@@ -18,6 +18,8 @@ const PERIOD_SPAN_MS = 60 * 60 * 1000;
 const PERIOD_JITTER_MS = 15 * 60 * 1000;
 const BACKOFF_MIN_MS = 15 * 60 * 1000;
 const BACKOFF_MAX_MS = 6 * 60 * 60 * 1000;
+// 2026-12-02（复审 Codex P1-1）：用户主动改名等显式动作允许提前触发覆写，默认最小间隔 35 分钟（大于收件机 30 分钟去重窗）。
+const URGENT_MIN_GAP_MS = 35 * 60 * 1000;
 
 function createCloudDocsUplink({
   stateFile = '',
@@ -28,6 +30,7 @@ function createCloudDocsUplink({
   allowedHost = undefined,
   firstDelayMs = 0,
   periodMs = 0,
+  urgentMinGapMs = URGENT_MIN_GAP_MS,
   logger = console,
   monotonicNow = undefined,
 } = {}) {
@@ -42,6 +45,10 @@ function createCloudDocsUplink({
   let gap = pickGap();
   let fails = 0;
   let inFlight = null;
+  let inFlightNick = '';
+  let inFlightUrgent = false;
+  let pendingUrgent = null;
+  let pendingFollow = null;
   let epoch = 0;
   const controllers = new Set();
   let last = { ok: false, at: 0, reason: '还没发过', lastOkAt: 0 };
@@ -91,22 +98,57 @@ function createCloudDocsUplink({
     return wait;
   }
 
-  async function maybeSend(pulse, rawCloudDoc) {
+  async function maybeSend(pulse, rawCloudDoc, { urgent = false, bypassMinGap = false } = {}) {
     const cloudDoc = cleanPulseCloudDoc(rawCloudDoc, allowedHost !== undefined ? { allowedHost } : {});
     if (!cloudDoc) return { sent: false, reason: 'no-clouddoc' };
     if (typeof sendPulse !== 'function') return { sent: false, reason: 'no-transport' };
     if (!isAllowed()) return { sent: false, reason: 'disabled' };
-    if (inFlight) return inFlight;
+    if (inFlight) {
+      if (!urgent) return inFlight;
+      if (!pulse || typeof pulse !== 'object') return { sent: false, reason: 'bad-pulse' };
+      // 复审 Codex P1-2 + P2-1：加急改名撞上在途请求时按代次排队；仅撞上「非加急定时心跳」允许免一次 35 分钟最小间隔，
+      // 撞上已在途的加急改名则照常受 35 分钟节流，防连续绕过；跨 abort 的旧回调凭对象引用判过期，绝不清掉新代次队列。
+      const collidedWithScheduled = !inFlightUrgent;
+      const myEpoch = epoch;
+      pendingUrgent = { pulse, cloudDoc, epoch: myEpoch, allowBypass: collidedWithScheduled };
+      if (!pendingFollow) {
+        const awaited = inFlight;
+        let follow;
+        follow = awaited.then(async prevRes => {
+          if (pendingFollow !== follow) return { sent: false, reason: 'aborted' };
+          const job = pendingUrgent;
+          pendingUrgent = null;
+          pendingFollow = null;
+          if (myEpoch !== epoch || !isAllowed()) return { sent: false, reason: 'aborted' };
+          if (!job) return prevRes;
+          if (job.epoch !== epoch) return { sent: false, reason: 'aborted' };
+          return maybeSend(job.pulse, job.cloudDoc, { urgent: true, bypassMinGap: !!job.allowBypass });
+        });
+        pendingFollow = follow;
+      }
+      return pendingFollow;
+    }
     const t = now();
     repair(t);
     if (t < state.backoffUntil) return { sent: false, reason: 'backoff', until: state.backoffUntil };
-    if (t < dueAt()) return { sent: false, reason: 'not-due', at: dueAt() };
+    if (urgent) {
+      const minGap = Math.max(0, Number(urgentMinGapMs) || 0);
+      if (!bypassMinGap && state.lastSentAt && t - state.lastSentAt < minGap) {
+        return { sent: false, reason: 'not-due', at: state.lastSentAt + minGap };
+      }
+    } else if (t < dueAt()) {
+      return { sent: false, reason: 'not-due', at: dueAt() };
+    }
     if (!pulse || typeof pulse !== 'object') return { sent: false, reason: 'bad-pulse' };
 
     const my = epoch;
     const ctl = new AbortController();
     controllers.add(ctl);
-    inFlight = (async () => {
+    const runNick = typeof pulse.nick === 'string' ? pulse.nick : '';
+    inFlightNick = runNick;
+    inFlightUrgent = !!urgent;
+    let run;
+    run = (async () => {
       try {
         const r = await sendPulse(pulse, cloudDoc, { signal: ctl.signal, now });
         if ((r && r.aborted) || ctl.signal.aborted || my !== epoch || !isAllowed()) {
@@ -119,6 +161,10 @@ function createCloudDocsUplink({
           gap = pickGap();
           save();
           last = { ok: true, at: okAt, reason: '', lastOkAt: okAt };
+          // 若同代排队的加急内容恰好与刚成功发出的昵称一致，无需重复覆写。
+          if (pendingUrgent && pendingUrgent.epoch === my && pendingUrgent.pulse && pendingUrgent.pulse.nick === runNick) {
+            pendingUrgent = null;
+          }
           return { sent: true, ...(r.cellKey ? { cellKey: r.cellKey } : {}) };
         }
         const reason = String((r && r.reason) || '发送失败').slice(0, 120);
@@ -133,14 +179,24 @@ function createCloudDocsUplink({
         return { sent: false, reason: 'failed', detail: reason, retryInMs: wait };
       } finally {
         controllers.delete(ctl);
-        inFlight = null;
+        if (inFlight === run) {
+          inFlight = null;
+          inFlightNick = '';
+          inFlightUrgent = false;
+        }
       }
     })();
-    return inFlight;
+    inFlight = run;
+    return run;
   }
 
   function abort() {
     epoch += 1;
+    pendingUrgent = null;
+    pendingFollow = null;
+    inFlight = null;
+    inFlightNick = '';
+    inFlightUrgent = false;
     for (const ctl of controllers) ctl.abort();
   }
 
@@ -162,4 +218,5 @@ module.exports = {
   PERIOD_JITTER_MS,
   BACKOFF_MIN_MS,
   BACKOFF_MAX_MS,
+  URGENT_MIN_GAP_MS,
 };

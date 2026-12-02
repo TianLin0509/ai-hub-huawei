@@ -211,6 +211,14 @@ const {
 // Elements that mentioned a share path not known yet. Re-wrapping only adds
 // links to text that is still plain; existing links are skipped.
 const _networkPendingWraps = new Map();
+// 只记还在页面上的元素：群聊面板整面重画后旧卡片已脱离页面，留在表里会拖住整块旧面板，
+// 共享盘连不上时表永远不清空，渲染进程内存只涨不降（2026-12-02 同事反馈 1.9 GB）。
+function _rememberNetworkPendingWrap(rootEl, opts) {
+  if (_networkPendingWraps.size >= 64) {
+    for (const el of _networkPendingWraps.keys()) if (!el.isConnected) _networkPendingWraps.delete(el);
+  }
+  if (rootEl && rootEl.isConnected !== false) _networkPendingWraps.set(rootEl, opts);
+}
 const { isCodexConversationModelId, modelOptionsFor } = require('../core/model-options.js');
 const {
   isStableSessionTitle,
@@ -2165,6 +2173,13 @@ require('./toolbar-more').initToolbarMore({
   },
 });
 const backstageButton = document.getElementById('btn-backstage');
+// CodeAgent 卡片视图顶部提示条（renderer/codeagent-card-hint.js，2026-12-02）：首句前提示「异常先点后台」，有回答自动消失。
+const codeagentCardHint = require('../core/distribution').kindAllowed('codeagent') ? require('./codeagent-card-hint').createCodeAgentCardHint({
+  document, storage: localStorage, isCodeAgentKind,
+  channelClassOf: session => backstageMatrix.sessionChannelClass(session),
+  getActiveSessionId: () => activeSessionId,
+  clickBackstage: () => backstageButton?.click(),
+}) : null;
 const backstageMatrix = require('./backstage-session-matrix');
 const channelUi = require('./channel-ui').createChannelUi({ document, ipcRenderer,
   getSession: id => sessions.get(id),
@@ -2375,6 +2390,7 @@ function syncBackstageButton(visible = !currentAppToolbarView() && !!activeSessi
   // 90 秒没有真实输出：后台按钮带小圆点（只有结构化会话会算出 backstageDot）。
   backstageButton.classList.toggle('has-channel-dot', structuredPlan && visible && mode !== 'pty'
     && channelUi.statusFor(planSession, { runtime: deriveSessionRuntimeStatus(planSession, { isRunning: isSessionCardWorking(planSession) }) }).backstageDot);
+  codeagentCardHint?.sync({ session: planSession, view: mode, visible });
   backstageMenu.sync(visible);
   syncServeTerminal();
   turnSpeedDisplay.paint(visible);
@@ -4258,7 +4274,7 @@ function wrapPathLinksInElement(rootEl, opts = {}) {
   // element is wrapped again once one of them turns out to exist.
   // 每次包装最多做 64 次同步磁盘查询：长回答/大日志里每个词都可能被当相对路径去查盘，
   // 不设上限会卡住主线程；预算用完后靠后的相对路径不再变成链接。
-  const pathOpts = { onNetworkPending: () => _networkPendingWraps.set(rootEl, opts), statBudget: opts.statBudget || { remaining: 64 } };
+  const pathOpts = { onNetworkPending: () => _rememberNetworkPendingWrap(rootEl, opts), statBudget: opts.statBudget || { remaining: 64 } };
   while ((node = walker.nextNode())) {
     const text = normalizeMarkdownPathBreaks(node.nodeValue);
     const candidates = collectPathCandidates(text, cwd, pathOpts);

@@ -274,6 +274,19 @@ function _paintMembersNote() {
   note.hidden = !_membersMissing;
 }
 
+// 上次建成的群聊（renderer/launch-last-group.js）：成员、目录、场景、负责人开关默认沿用。
+const _lastGroup = require('./launch-last-group');
+let _restoredMembers = null;
+// 测试桩里可能没有 localStorage：取不到就当没记过、也不记。
+const _storage = () => (typeof localStorage === 'undefined' ? null : localStorage);
+function _memberKindAllowed(kind) {
+  return GROUP_MEMBER_KINDS.includes(kind) && MODEL_KINDS.has(kind) && !HIDDEN_CREATE_KINDS.has(kind);
+}
+// 记住的成员里还能用的；一个都不剩返回 null，走原来的默认成员。
+function _rememberedMembers() {
+  return _lastGroup.usableMembers(_lastGroup.recall(_storage()), { allowed: _memberKindAllowed, available: _kindAvailable });
+}
+
 function _cloneSlots(slots) {
   return (slots || _defaultGroupMembers()).map(x => _normalizeSlotSpec(x));
 }
@@ -292,6 +305,8 @@ async function _loadSceneHints() {
     select.innerHTML = '<option value="">按话题自动</option>' + _sceneHints.map(s =>
       `<option value="${_escapeHtml(s.id)}">${_escapeHtml(s.label)}</option>`).join('');
     row.hidden = !_sceneHints.length;
+    const lastScene = _lastGroup.recall(_storage())?.sceneHint || '';
+    if (lastScene && _sceneHints.some(s => s.id === lastScene)) select.value = lastScene;
   } catch (error) {
     console.warn('[meeting-create] 场景库读取失败:', error && error.message);
   }
@@ -301,6 +316,7 @@ function _resetMembers() {
   const load = ++_membersLoad;
   _membersEdited = false;
   _membersMissing = false;
+  _restoredMembers = null;
   _groupSlots = [];
   _renderSlots();
   _paintMembersNote();
@@ -313,7 +329,9 @@ function _resetMembers() {
     if (load !== _membersLoad) return;
     // 用户已经动过成员（加人、换 AI）：不改他的选择，只把还空着的模型下拉补上。
     if (_membersEdited) { _refillEmptyModelSelects(); return; }
-    _groupSlots = _cloneSlots(_defaultGroupMembers());
+    _restoredMembers = _rememberedMembers();
+    if (_restoredMembers) _membersMissing = false;
+    _groupSlots = _cloneSlots(_restoredMembers || _defaultGroupMembers());
     _renderSlots();
     _paintMembersNote();
   });
@@ -354,7 +372,8 @@ function _retryCodeAgentModels(load, left = 6) {
 // 只在有下拉还空着时重画：先从界面读回用户已选的成员和 AI，再按新清单重画。
 function _refillEmptyModelSelects() {
   if (!_modalEl || ![..._modalEl.querySelectorAll('.mcm-model-select')].some(select => !select.options.length)) return;
-  _syncGroupSlotsFromDom({ strict: false });
+  if (_restoredMembers && !_membersEdited) _groupSlots = _cloneSlots(_restoredMembers);
+  else _syncGroupSlotsFromDom({ strict: false });
   _renderSlots();
 }
 
@@ -636,6 +655,7 @@ function _bindEvents() {
   _modalEl.querySelectorAll('[data-mcm-workspace-mode]').forEach(button => {
     button.addEventListener('click', () => {
       const requested = button.getAttribute('data-mcm-workspace-mode');
+      ++_workspaceRestore; // 用户亲手切了目录方式：取消还在路上的「恢复上次目录」
       _meetingWorkspaceMode = requested === 'existing' || requested === 'scratch' ? requested : 'default';
       _paintWorkspace();
       // 切到「选择已有路径」还没选过目录时，先展开项目库让用户点选；
@@ -683,8 +703,11 @@ async function _onCreate() {
   try {
     // 即使用户在模型目录异步返回前立刻点创建，也要先用真实目录重新归一化。
     // 否则 gpt-5.5 可能把 fallback 里的 max 带进 CLI（该模型真实只支持到 xhigh）。
-    await Promise.all([_membersReady, window.WorkspaceController.loadSessionDefaults()]);
-    _syncGroupSlotsFromDom({ strict: true });
+    // 记住的目录、场景还在恢复：等它们落定再读，免得误弹选目录框或把场景记成空。
+    await Promise.all([_membersReady, window.WorkspaceController.loadSessionDefaults(), _workspaceReady, _sceneReady]);
+    // 沿用上次成员且没动过：按真实模型目录重新归一化记住的值，不读清单到之前画在界面上的回落值。
+    if (_restoredMembers && !_membersEdited) _groupSlots = _cloneSlots(_restoredMembers);
+    else _syncGroupSlotsFromDom({ strict: true });
     _renderSlots();
     // 读取 DOM 也必须在 try 内。历史状态或第三方样式脚本一旦留下残缺 slot / 未选
     // scene，旧代码会在 invoke 之前同步 throw，界面上就像按钮完全没反应。
@@ -735,6 +758,15 @@ async function _onCreate() {
       });
     } finally { stopCreateTick(); }
     if (!meeting || !meeting.id) throw new Error('create-meeting returned empty meeting');
+    try {
+      _lastGroup.remember(_storage(), {
+        members: _groupSlots,
+        workspaceMode: _meetingWorkspaceMode,
+        workspace: _meetingWorkspace,
+        sceneHint: _sceneHints.some(s => s.id === sceneHint) ? sceneHint : '',
+        orchestration: !!orchestration,
+      });
+    } catch (error) { console.warn('[meeting-create] 记住本次选择失败:', error && error.message); }
     const onCreated = _presentation.onCreated;
     closeMeetingCreateModal();
     if (typeof onCreated === 'function') {
@@ -792,14 +824,16 @@ function openMeetingCreateModal(mode = 'general', options = {}) {
     onCreated: typeof options.onCreated === 'function' ? options.onCreated : null,
   };
   _clearError();
+  const last = _lastGroup.recall(_storage());
   _orchestrationOn = false;
-  _setOrchestration(false);
+  _setOrchestration(!!last?.orchestration);
   _resetMembers();
-  void _loadSceneHints();
-  _meetingWorkspaceMode = 'default';
+  _sceneReady = _loadSceneHints().catch(() => {});
+  _meetingWorkspaceMode = last?.workspace?.mode || 'default';
   _meetingWorkspace = null;
   _projectLibraryOpen = false;
   _paintWorkspace();
+  _restoreWorkspace(last?.workspace);
   // 项目库每次开弹窗都重新拉：别的终端刚 commit 过的项目要排到前面来。
   void _loadProjectLibrary(true);
 
@@ -820,7 +854,9 @@ function openMeetingCreateModal(mode = 'general', options = {}) {
   // 让 gpt-5.6 的 ultra / Fast 与旧模型的较短枚举始终准确。
   void window.WorkspaceController.loadSessionDefaults().then(() => {
     if (!_modalEl || _modalEl.style.display === 'none') return;
-    _syncGroupSlotsFromDom();
+    // 沿用上次成员且还没动过：按真实模型目录重新归一化记住的值，免得目录到之前被回落成默认模型。
+    if (_restoredMembers && !_membersEdited) _groupSlots = _cloneSlots(_restoredMembers);
+    else _syncGroupSlotsFromDom();
     _renderSlots();
   });
   if (_escListener) document.removeEventListener('keydown', _escListener);
@@ -833,8 +869,32 @@ function openMeetingCreateModal(mode = 'general', options = {}) {
   }
 }
 
+// 上次选的已有目录：还在就重新登记拿到 tier/label 后显示；不在了（或读不到）退回默认工作目录，不报错。
+let _workspaceRestore = 0;
+let _workspaceReady = Promise.resolve();
+let _sceneReady = Promise.resolve();
+function _restoreWorkspace(saved) {
+  const token = ++_workspaceRestore;
+  _workspaceReady = Promise.resolve();
+  if (!saved || saved.mode !== 'existing' || !saved.workspace?.path) return;
+  const fallback = () => {
+    if (token !== _workspaceRestore || _meetingWorkspace) return;
+    if (_meetingWorkspaceMode === 'existing') { _meetingWorkspaceMode = 'default'; _paintWorkspace(); }
+  };
+  _workspaceReady = require('node:fs').promises.access(saved.workspace.path)
+    .then(() => ipcRenderer.invoke('workspace:select', saved.workspace.path))
+    .then(workspace => {
+      if (token !== _workspaceRestore || _meetingWorkspace || _meetingWorkspaceMode !== 'existing') return;
+      if (!workspace || !workspace.path) return fallback();
+      _meetingWorkspace = { ...workspace, label: workspace.label || saved.workspace.label };
+      _paintWorkspace(_meetingWorkspace);
+    })
+    .catch(fallback);
+}
+
 function closeMeetingCreateModal() {
   ++_membersLoad;
+  ++_workspaceRestore;
   if (_modalEl) _modalEl.style.display = 'none';
   if (_escListener) {
     document.removeEventListener('keydown', _escListener);

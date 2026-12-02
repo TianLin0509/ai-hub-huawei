@@ -32,7 +32,7 @@ function envCheckPage({ items, harness, invoke = () => ({}) }) {
     if (name === './harness-view') return view;
     if (name === './harness-client') return { createHarnessClient: () => harness, copyText: async () => {} };
     if (name === './download-source-view') return { slotHtml: () => '', fill: async () => [] };
-    if (name === './download-progress-view') return { html: () => '' };
+    if (name === './download-progress-view') return { html: () => '', subscribe: () => () => {}, mount: () => () => {}, lastOf: () => null };
     if (name === '../core/distribution') return { editionVersion: '' };
     throw new Error('Unexpected require: ' + name);
   };

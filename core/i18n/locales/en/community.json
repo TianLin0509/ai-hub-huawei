@@ -92,5 +92,7 @@
   "已从公司内源同步全员榜单（只读，当前所在网络暂无法上报你的统计）": "Synced company-wide leaderboards from OpenX (read-only; this network cannot report your stats yet)",
   "当前所在网络暂无法上报个人数据（只读模式）": "Cannot report personal stats from this network (read-only mode)",
   "已从公司内源同步全员榜单，你的匿名统计将定时汇总": "Synced company-wide leaderboards from OpenX; your anonymous stats will be aggregated periodically",
-  "已连上公司内源但暂未读到榜单，请先在 Edge 登录公司内源后刷新": "Connected to OpenX but couldn't read the leaderboard yet. Sign in to OpenX in Edge, then refresh"
+  "已连上公司内源但暂未读到榜单，请先在 Edge 登录公司内源后刷新": "Connected to OpenX but couldn't read the leaderboard yet. Sign in to OpenX in Edge, then refresh",
+  "匿名数据已上报，等待每小时榜单汇总后显示名次": "Anonymous stats submitted; ranks appear after the hourly leaderboard sync",
+  "已接入定时匿名汇总，首次上报并汇总后显示名次": "Periodic anonymous sync is active; ranks appear after the first sync and aggregation"
 }

@@ -235,7 +235,7 @@ function createAppUpdateController({ app, config, dataDir, currentVersion, sendT
       if (!candidate) return emit({ manualError: '没有找到可用的手动更新包，请重新下载' });
       if (!state.canApply) return emit({ manualError: '开发运行的 Hub 不能自动替换程序文件，请用安装版' });
       const dest = path.join(stagingPaths(dataDir).downloads, 'manual-' + require('node:crypto').randomUUID() + '.gz');
-      emit({ phase: 'downloading', manualPreparing: true, quiet: false, manualError: null,
+      emit({ phase: 'downloading', manualPreparing: true, manualStartedAt: Date.now(), quiet: false, manualError: null,
         latest: { version: candidate.version, notes: [] } });
       try {
         const info = await manualPackage.copyPayload(candidate.path, dest, { publicKey: manifestPublicKey });

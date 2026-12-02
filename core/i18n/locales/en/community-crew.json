@@ -306,5 +306,13 @@
  "复制一份快照到本机团队信箱，加密、只读": "Copy an encrypted, read-only snapshot into your local crew mailbox",
  "旧共享 AIHubCommunity 已移除（文件夹内容未删）": "Legacy share AIHubCommunity removed (folder files kept)",
  "没能移除旧共享": "Could not remove legacy share",
- "当前使用临时随机端口（默认端口段均被占用），重启后端口可能变化；若防火墙拦截需重新放行。": "Using a temporary random port because the default port range is busy; the port may change after restart and require allowing through the firewall again."
+ "当前使用临时随机端口（默认端口段均被占用），重启后端口可能变化；若防火墙拦截需重新放行。": "Using a temporary random port because the default port range is busy; the port may change after restart and require allowing through the firewall again.",
+ "自动直接答": "Auto reply directly",
+ "自动回复命中安全检查（疑似凭据或敏感内容），已转为人工确认，请检查修改后再寄出：": "Auto reply triggered a safety hold (possible credentials or sensitive content); review and edit before sending:",
+ "默认开启免确认自动回复（除「人员评价」直接拒绝外均由 agent 直接回信，命中疑似凭据或敏感项会自动转为本人确认）；可在「规则」页随时关闭或逐项调整。": "Auto reply without confirmation is on by default (all requests except people reviews are answered directly, and possible credentials or sensitive items are held for your review). Toggle or adjust per category in Rules.",
+ "来信免确认自动回复（默认开启，关掉后全部先起草等你确认）": "Auto reply without confirmation (on by default; turn off to draft all replies for approval)",
+ "当前已关闭免确认：除设为「拒绝」外，所有来信都会先起草等你确认。": "Auto reply is off: except declined categories, all incoming letters will be drafted for your approval.",
+ "（未设置：没配资料也能自动直接回，配了资料后会优先按资料准确作答）": "(Not set: auto reply still works without material; adding material lets it answer accurately with citations)",
+ "放进去的 .md / .txt 是「可以直接告诉同事」的口径和说明；配置后自动作答优先按资料答并给出处，不读你的会话和聊天。": "The .md / .txt files here are notes you are happy to share with colleagues. When set, auto replies prioritize them with citations and never read your sessions or chats.",
+ "我已自动答复": "I auto-replied"
 }

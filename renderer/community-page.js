@@ -66,6 +66,7 @@ function viewModel(data, board = 'level') {
   const meRanks = (d.me && d.me.ranks) || {};
   const vals = (d.me && d.me.values) || {};
   const me = d.me ? deco({ ...d.me, wxp: vals.wxp, value: cur.id === 'level' ? vals.lv : vals[cur.id], me: true }) : null;
+  const pending = !me && d.mePending && typeof d.mePending === 'object' ? deco({ ...d.mePending, me: true }) : null;
   const meRank = meRanks[cur.id];
   const total = Number(d.total) || 0;
   const meRow = me && meRank > 20 && !list.some(e => e.me) ? { ...me, rank: meRank } : null;
@@ -74,19 +75,21 @@ function viewModel(data, board = 'level') {
   const delta = v => (v == null ? '' : (v >= 0 ? '+' : '') + num(v));
   const host = d.host || null;
   const boardReadOnly = !!d.boardReadOnly;
+  const uplinked = !!d.uplinked || !!me;
+  const uplinkReady = !!d.uplinkReady || uplinked;
   const line = d.stale
     ? ((d.isolated ? LINE.isolated : (d.note || LINE[state])) || '')
-    : (boardReadOnly ? (d.uplinked ? LINE.boardUplink : LINE.boardReadOnly) : d.openxNoBoard ? LINE.openxNoBoard : d.isolated ? (showData ? LINE.isolated : '') : LINE[state]) || '';
+    : (boardReadOnly ? (uplinkReady ? LINE.boardUplink : LINE.boardReadOnly) : d.openxNoBoard ? LINE.openxNoBoard : d.isolated ? (showData ? LINE.isolated : '') : LINE[state]) || '';
   return {
     state, showData, isHost: !!d.isHost, hasBoards, board: cur.id, hint: cur.hint, total, minK: Number(d.minK) || 5,
     line,
-    isolated: !!d.isolated, boardReadOnly, updated: clock(d.at),
-    nick: (d.me && d.me.nick) || '', nickThumb: me ? me.thumb : '',
+    isolated: !!d.isolated, boardReadOnly, uplinked, uplinkReady, updated: clock(d.at),
+    nick: (d.me && d.me.nick) || (pending && pending.nick) || '', nickThumb: me ? me.thumb : (pending ? pending.thumb : ''),
     stats: { online: num(d.online), activeNow: num(d.activeNow), today: num(d.today), week: num(d.week), todayDelta: delta(d.todayDelta), weekDelta: delta(d.weekDelta),
       zones: zoneParts(d.zones, 'online'), zonesToday: zoneParts(d.zones, 'today') },
     podium: list.slice(0, 3).map(deco), rows: list.slice(3).map(deco), meRow,
-    me, ranks: BOARDS.map(b => ({ id: b.id, name: b.name, rank: meRanks[b.id] || null })),
-    beat: total && meRanks.level ? total - meRanks.level : null,
+    me, mePending: pending, ranks: BOARDS.map(b => ({ id: b.id, name: b.name, rank: meRanks[b.id] || null })),
+    beat: total && meRanks.level ? Math.max(0, total - meRanks.level) : null,
     versions: versions.map(v => ({ ...v, pct: Math.round(v.n / vMax * 100) })),
     daily: (d.daily || []).slice(-30),
     host: host ? { paused: !!host.paused, pulsesToday: host.pulsesToday, stored: host.stored } : null,
@@ -167,8 +170,15 @@ function boardHtml(vm) {
 
 function meHtml(vm) {
   const me = vm.me;
-  const emptyMe = vm.boardReadOnly ? '当前所在网络暂无法上报个人数据（只读模式）' : '第一次同步后显示';
-  const top = me ? `<div class="cmy-mctop">${petImg(me.thumb, me.nick, 'pet')}<div><div class="nm" data-i18n-skip>${esc(me.nick)}</div><div class="lv">${badge(me.rankN)}<span>Lv.${num(me.lv)}</span> · <span>${esc(me.rankName)}</span></div></div></div>` : `<p class="cmy-empty">${emptyMe}</p>`;
+  const pending = vm.mePending;
+  const emptyMe = vm.boardReadOnly
+    ? (vm.uplinked ? '匿名数据已上报，等待每小时榜单汇总后显示名次' : vm.uplinkReady ? '已接入定时匿名汇总，首次上报并汇总后显示名次' : '当前所在网络暂无法上报个人数据（只读模式）')
+    : '第一次同步后显示';
+  const top = me
+    ? `<div class="cmy-mctop">${petImg(me.thumb, me.nick, 'pet')}<div><div class="nm" data-i18n-skip>${esc(me.nick)}</div><div class="lv">${badge(me.rankN)}<span>Lv.${num(me.lv)}</span> · <span>${esc(me.rankName)}</span></div></div></div>`
+    : pending
+      ? `<div class="cmy-mctop">${petImg(pending.thumb, pending.nick, 'pet')}<div><div class="nm" data-i18n-skip>${esc(pending.nick)}</div><div class="lv">${badge(pending.rankN)}<span>Lv.${num(pending.lv)}</span> · <span>${esc(pending.rankName)}</span></div></div></div><p class="cmy-empty">${emptyMe}</p>`
+      : `<p class="cmy-empty">${emptyMe}</p>`;
   return `<div class="cmy-card cmy-mecard"><h3>我的位置</h3>${top}
       <div class="cmy-ranks">${vm.ranks.map(r => `<div data-cmy-board="${r.id}"><span>${esc(r.name)}</span><b>${r.rank ? `第 ${num(r.rank)} 名` : '未上榜'}</b></div>`).join('')}</div>
       ${vm.beat != null ? `<div class="cmy-beat"><span>等级超过了</span> <b>${num(vm.beat)}</b> <span>位同事（共 ${num(vm.total)} 人）</span></div>` : ''}
@@ -281,7 +291,7 @@ function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels =
       button.disabled = true;
       try { await invoke('set-host-paused', { paused: !(data && data.host && data.host.paused) }); await load(); } finally { button.disabled = false; }
     } else if (name === 'rename') {
-      const slot = page.querySelector('[data-slot="nick"]'), old = (data && data.me && data.me.nick) || '';
+      const slot = page.querySelector('[data-slot="nick"]'), old = (data && data.me && data.me.nick) || (data && data.mePending && data.mePending.nick) || '';
       if (!slot) return;
       const input = document.createElement('input'); input.className = 'cmy-nick-input'; input.maxLength = NICK_MAX; input.value = old; input.placeholder = '留空就用自动生成的昵称';
       slot.replaceWith(input); input.focus(); input.select();
@@ -293,7 +303,9 @@ function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels =
           const r = await invoke('set-nickname', { name: next }).catch(e => ({ ok: false, error: e.message }));
           input.remove();
           if (r && r.ok === false) { render(); setLine('昵称没保存：' + (r.error || '操作未完成')); return; }
-          if (data && data.me) data.me = { ...data.me, nick: (r && r.nick) || next || old };
+          const nextNick = (r && r.nick) || next || old;
+          if (data && data.me) data.me = { ...data.me, nick: nextNick };
+          else if (data && data.mePending) data.mePending = { ...data.mePending, nick: nextNick };
           render(); setLine('新昵称下一次同步后出现在榜单上'); return;
         }
         input.remove(); render();

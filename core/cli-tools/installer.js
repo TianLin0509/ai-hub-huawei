@@ -202,10 +202,11 @@ function createCliInstaller({ sources = [], fetchImpl, env = process.env, key, o
         bytes: c.files.reduce((n, f) => n + f.bytes, 0) })) : null };
   }
   // r59：同时推到下载进度总线（point = cli:<id>），没接 cli-tools:state 的入口也能挂统一进度条。
+  // message：这一步在做什么的人话（如「正在全盘查找本机已有的 Git」「正在用 npm 安装…」）；换阶段没给新说法时清掉，免得旧话挂到下一步。
   const set = (id, patch) => {
-    tools[id] = { ...tools[id], ...patch };
+    tools[id] = { ...tools[id], ...(patch.phase && !('message' in patch) ? { message: '' } : {}), ...patch };
     try { onState(snapshot()); } catch (_) {}
-    if (patch.phase || patch.received != null) { try { require('../app-update/progress-bus').emit('cli:' + id, { ...tools[id], message: '' }); } catch (_) {} }
+    if (patch.phase || patch.received != null || 'message' in patch) { try { require('../app-update/progress-bus').emit('cli:' + id, { ...tools[id] }); } catch (_) {} }
   };
   // 「装到我的全局 npm」/ 修复用户自己那份：装进用户已有的那个目录（核心或界面包所在处）；用户什么都没装时，
   // 明确选了全局（target: 'user-global'）才问 npm 的全局目录（npm prefix -g，读用户自己的 npm 配置）。
@@ -449,7 +450,7 @@ function createCliInstaller({ sources = [], fetchImpl, env = process.env, key, o
     busy = id;
     abort = new AbortController();
     const signal = abort.signal;
-    set(id, { phase: 'checking', error: null, blocked: null, received: 0, total: 0, speed: 0, etaSec: null, sourceId: null, sourceName: null, files: 0, attempts: [], step: null });
+    set(id, { phase: 'checking', error: null, blocked: null, received: 0, total: 0, speed: 0, etaSec: null, sourceId: null, sourceName: null, files: 0, attempts: [], step: null, startedAt: Date.now() });
     try { work: {
       // repair（「装到我的全局 npm」）：按界面包要求把配套版本以 npm 全局模式装进用户自己的目录（生成 dsh.cmd，终端里能直接用）。
       // 不带 repair 的默认动作永远装进 Hub 自管目录，与识别到哪个目录、设置里指定了哪个目录无关，绝不写用户目录
@@ -463,7 +464,9 @@ function createCliInstaller({ sources = [], fetchImpl, env = process.env, key, o
       }
       // Git：先全局找一遍（注册表、各硬盘、VS 自带的），本机已有就不重复装。查找期间界面显示「正在全局查找」、别的组件排队。
       if (id === 'git') {
+        set(id, { phase: 'checking', message: '正在全盘查找本机已有的 Git（注册表、各硬盘），找不到再下载安装…' });
         const hit = await gitBash.searchGitBash(env, { force: true }).catch(() => null);
+        set(id, { phase: 'checking', message: '' });
         if (hit) { set(id, { phase: 'done', error: null, found: hit.bash, foundSource: hit.source, finishedAt: Date.now() }); break work; }
       }
       // 上次 Hub 中途退出留下的临时下载：安装一次只跑一个，这里整个清掉。

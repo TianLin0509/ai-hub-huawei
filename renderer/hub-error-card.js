@@ -411,8 +411,9 @@ async function runKnownAction(act, button, { doc, win, ipcRenderer, closeOverlay
       const toGlobal = act === 'known:dsh-repair-global';
       say(toGlobal ? '正在装进全局 npm…' : '正在安装（约 1 分钟）…');
       // r59：按钮下方挂统一进度条（Hub 自管安装走组件下载，有进度/速度/来源）。
-      const host = doc.createElement('div'); host.className = 'hub-error-dlp'; button.insertAdjacentElement('afterend', host);
-      const unmount = toGlobal ? () => {} : require('./download-progress-view').mount(host, 'cli:dsh', { title: '安装 DSH 运行环境', ipcRenderer });
+      // 装进全局 npm 拿不到字节数，进度条显示 npm 当前在做哪一步和「已用 X 秒」（2026-12-02）。
+      const host = progressHost();
+      const unmount = require('./download-progress-view').mount(host, 'cli:dsh', { title: toGlobal ? '用 npm 装 DSH 到全局' : '安装 DSH 运行环境', ipcRenderer });
       let result;
       try { result = await ipcRenderer.invoke('cli-tools:install', toGlobal ? { id: 'dsh', repair: true, target: 'user-global' } : { id: 'dsh' }); }
       finally { setTimeout(() => { unmount(); host.remove(); }, 6500); }
