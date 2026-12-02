@@ -511,6 +511,8 @@
   "这个账号的额度用完了": "This account's quota is used up",
   "可以换一个模型或账号继续，也可以等额度恢复（一般是第二天 0 点）。对话不会丢。": "Switch to another model or account to continue, or wait for the quota to reset (usually at 00:00 the next day). The conversation is kept.",
   "这个会话太长了": "This session is too long",
+  "上下文超过模型上限": "Context exceeds the model limit",
+  "这个会话的内容超过了模型一次能读的上限，原样重发还会失败。压缩一下上下文、在终端按两下 Esc 回退几轮，或者开一个新会话接着做。": "This session exceeds what the model can read at once, so resending as is will fail again. Compact the context, press Esc twice in the terminal to rewind a few turns, or start a new session to continue.",
   "内容超过了模型一次能读的上限。压缩一下上下文再发，或者开一个新会话接着做。": "The content exceeds what the model can read at once. Compact the context and send again, or start a new session to continue.",
   "请求太频繁，被限流了": "Too many requests, rate limited",
   "一般等一分钟再试就好；着急可以先换个模型。": "Usually it works again after a minute; if urgent, switch models first.",

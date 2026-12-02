@@ -838,7 +838,8 @@ function reconcileOptimisticUserCards(sessionId, turns, { container = overlay(),
         if (!codeagent) return false;
       }
       const sentAt = Number(card.dataset.submittedAt);
-      return !sentAt || Number(turn.ts) >= sentAt - 1000;
+      // 插话卡片的 ts 被提前到这一轮开始（排在回答之前），真实发出时刻在 sentAt。
+      return !sentAt || Number(turn.sentAt ?? turn.ts) >= sentAt - 1000;
     });
     // 先认逐字一致的；对不上再认「原文只少了几个符号」的：系统终端吞掉的引号、破折号（core/pty-host.js）
     // 不该让同一句话显示两遍。

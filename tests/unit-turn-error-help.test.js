@@ -155,3 +155,15 @@ test('「压缩后继续」等发送结果：成功不提示；{ok:false}、reje
   assert.equal(none, false);
   assert.match(toasts[0], /认不出是哪个会话/);
 });
+
+// Issue #44（2026-12-03）：公司反代把上游 413 / 超上下文改成 400 prompt is too long 后，Claude Code 只写一句「Prompt is too long」
+// （不带 API Error 前缀）；要认成「上下文超过模型上限」，给压缩和新开会话。
+test('Issue #44：CLI 的「Prompt is too long」认成上下文超上限，说明里给出回退与新开会话', () => {
+  const info = classifyError('Prompt is too long');
+  assert.equal(info?.kind, 'context');
+  assert.equal(info.title, '上下文超过模型上限');
+  assert.match(info.detail, /回退几轮/);
+  assert.match(info.detail, /新开一个会话|开一个新会话/);
+  assert.deepEqual(info.actions, ['compact', 'new-session']);
+  assert.equal(kind('Prompt is too long 这句英文是什么意思？' + '解释'.repeat(500)), null, '长段解释不算报错');
+});

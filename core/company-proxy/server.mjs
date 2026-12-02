@@ -19,6 +19,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import tls from 'node:tls';
 import { Readable } from 'node:stream';
 import { createProxy, OWN_RESPONSE_HEADER } from './transport.mjs';
+import { isContextOverflow, promptTooLongBody } from './failure-text.mjs';
 import { createCompanyPersonalProvider } from './signed-provider.mjs';
 import { readPersonalAccessToken } from './personal-token.mjs';
 import { readPoolAccessToken } from './pool-token.mjs';
@@ -661,7 +662,12 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
             const original = { ...body };
             const converted = claudeGateway.convertRequest(body);
             const result = await completeNonStreamingMessage({ complete: (b, o) => gated.complete(b, o), adapter: claudeGateway, converted, original, deadline });
-            if (result.passthrough) { const up = result.passthrough; res.writeHead(up.status, { 'content-type': up.headers.get('content-type') || 'application/json' }); res.end(Buffer.from(await up.arrayBuffer())); return; }
+            if (result.passthrough) {
+              const up = result.passthrough, raw = Buffer.from(await up.arrayBuffer()), text = raw.subarray(0, 4096).toString('utf8');
+              // 非流式（如 /compact 的部分版本）同样把「上下文超上限」改成 Claude Code 认得的 400 prompt is too long（Issue #44）。
+              if (isContextOverflow(up.status, text)) { res.writeHead(400, { 'content-type': 'application/json; charset=utf-8', 'x-company-proxy-status': String(up.status) }); res.end(promptTooLongBody(up.status, text)); return; }
+              res.writeHead(up.status, { 'content-type': up.headers.get('content-type') || 'application/json' }); res.end(raw); return;
+            }
             return json(res, 200, result.message);
           } catch (error) {
             if (!res.headersSent) {

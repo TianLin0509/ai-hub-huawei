@@ -520,3 +520,59 @@
 
 .codeagent-trusted-repo-notice { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 10px 16px; color: var(--text-primary); font-size: 13px; }
 .codeagent-trusted-repo-notice button { border: 1px solid var(--border-subtle); border-radius: 4px; padding: 4px 8px; background: var(--bg-secondary); color: var(--link); cursor: pointer; }
+
+/* Turn-failure notice (2026-11-27): one quiet line + reconnect / details / close; details float above the composer so its height never changes. */
+.composer:has(> .composer-fail-detail) { position: relative; }
+.composer-status.has-fail .composer-status-dot { background: var(--status-warning); }
+.composer-status.has-fail .composer-status-text { color: var(--fg-default, inherit); }
+.composer-fail-btn {
+  flex: 0 0 auto;
+  padding: 0 2px;
+  border: 0;
+  background: none;
+  color: var(--fg-muted);
+  font: inherit;
+  font-size: 11px;
+  line-height: 16px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.composer-fail-btn:hover,
+.composer-fail-btn:focus-visible { color: var(--fg-default, inherit); outline: none; }
+.composer-status:not(:has(.composer-status-action:not([hidden]))) .composer-fail-toggle { margin-left: auto; }
+.composer-fail-close { font-size: 13px; }
+.composer-fail-detail {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: calc(100% + 6px);
+  z-index: 150;
+  padding: 8px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--surface-overlay);
+  box-shadow: var(--shadow-md);
+  font-size: 11px;
+  line-height: 1.55;
+  color: var(--fg-muted);
+}
+.composer-fail-detail-tail {
+  margin: 4px 0;
+  padding: 4px 8px;
+  max-height: 72px;
+  overflow: auto;
+  border-radius: 4px;
+  background: var(--surface-hover);
+  font: 11px/1.45 Consolas, "Cascadia Mono", monospace;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.composer-fail-detail-foot { display: flex; align-items: center; gap: 10px; color: var(--fg-faint); }
+.composer-fail-detail-foot button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--brand-text);
+  font: inherit;
+  cursor: pointer;
+}

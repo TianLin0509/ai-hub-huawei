@@ -6,6 +6,10 @@
 //   <Hub 程序> 以 ELECTRON_RUN_AS_NODE=1 运行：
 //   node tests/e2e-company-sess-stress-real.js --exe <AI Hub Community.exe> --case mem --mode pty|lite --ns 1,3,5 [--warm] [--port 19600]
 //   node tests/e2e-company-sess-stress-real.js --exe <AI Hub Community.exe> --case flow --kind codeagent|codeagent-lite [--port 19601]
+//   --kind claude --run-mode pty|serve [--claude-tools <dir>]（2026-12-01）：Claude Code 走公司反代线路；serve 即旧卡片试点（stream-json）。
+//     隔离数据目录写 providers.claude.backend=proxy（隔离 Hub 自起反代，账号用上面复制的 CodeAgent 账号）；Claude 配置目录放临时目录；
+//     --claude-tools 指向一份 Hub 组件目录（含 installed.json）的副本，隔离 Hub 默认只认自己数据目录下的组件。
+//   --case paths --kind claude [--structured] [--paths p1,...]：设计 v2 §7 的 7 条真实路径（见 casePaths）。
 const fs = require('fs'), path = require('path'), os = require('os'), crypto = require('crypto');
 const { execFileSync } = require('child_process');
 const { launchIsolatedHub, gracefulQuit } = require('./helpers/hub-launcher');
@@ -23,7 +27,12 @@ if (arg('--root-file')) fs.writeFileSync(arg('--root-file'), root);
 const j = JSON.stringify, sleep = ms => new Promise(r => setTimeout(r, ms));
 const hash = p => { try { return crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex'); } catch { return null; } };
 const READY = /Anything I can assist you with|bypass permissions on \(/;
+// Claude Code TUI 底栏（core/terminal-runtime-state.js 同口径）
+const CLAUDE_READY = /bypass permissions on|\? for shortcuts|shift\+tab to cycle|(manual|plan|auto) mode on|accept edits on/;
+const KIND = arg('--kind', 'codeagent'), RUN_MODE = arg('--run-mode', null);
+const IS_CLAUDE = KIND === 'claude', CLAUDE_CARD = IS_CLAUDE && RUN_MODE === 'serve';
 const out = path.join(root, 'out'), cac = path.join(root, 'cac-home', '.cac'), dataDir = path.join(root, 'data'), work = path.join(root, 'work');
+const claudeDir = path.join(root, 'claude');
 const report = { case: caseName, argv, startedAt: new Date().toISOString(), root, exe, checks: [], screenshots: [], timeline: [], passed: false };
 const t0 = Date.now();
 const save = () => { try { fs.writeFileSync(path.join(out, 'report.json'), j(report, null, 1)); } catch {} };
@@ -107,6 +116,14 @@ function prepare() {
   // 根下的 ~/.cac.json 一并复制到副本目录旁：CodeAgent 新版模型清单（enterpriseModelOptionsCacheV3_5）只存在那里，
   // Hub 对 *.cac 目录会读它的同级 .cac.json。只复制目录时只剩 ~/.cac/.cac.json 里的旧清单，压测里默认模型被误判「不在清单」（A-08 附带）。
   try { fs.copyFileSync(path.join(os.homedir(), '.cac.json'), path.join(path.dirname(cac), '.cac.json')); } catch { /* 没有就算了 */ }
+  if (IS_CLAUDE) {
+    // 只在临时目录里：Claude 配置目录（跳过首启引导）+ 隔离数据目录的 Claude 线路设为公司反代
+    fs.mkdirSync(claudeDir, { recursive: true });
+    fs.writeFileSync(path.join(claudeDir, '.claude.json'), j({ hasCompletedOnboarding: true, theme: 'light', bypassPermissionsModeAccepted: true, numStartups: 5 }));
+    // --claude-model：反代里指定模型（对照组用同一个；慢模型会把 180 秒等待变成超时噪声）
+    fs.writeFileSync(path.join(dataDir, 'config.json'), j({ providers: { claude: { backend: 'proxy', ...(arg('--claude-model') ? { model: arg('--claude-model') } : {}) } } }));
+    report.claudeTools = arg('--claude-tools') || null;
+  }
 }
 
 // ---------- 进程与内存 ----------
@@ -224,7 +241,7 @@ function measure(label) {
 }
 
 // ---------- 建会话（真实点击启动中心） ----------
-async function createSession(kind) {
+async function createSession(kind, runMode = null) {
   const before = new Set(await c.eval('[...sessions.keys()]'));
   await c.eval('window.WorkspaceController?.openNewSessionModal?.({})');
   await until(`document.querySelector('#new-session-submit')?.getBoundingClientRect().width > 0`, '新建会话表单', 30000);
@@ -232,6 +249,20 @@ async function createSession(kind) {
   await until(`!!document.querySelector('.new-session-option[data-kind="${kind}"]')`, '框架按钮 ' + kind, 20000);
   await click(`.new-session-option[data-kind="${kind}"]`);
   await sleep(500);
+  if (runMode) {
+    // 启动中心「运行方式」下拉（Claude：pty 终端 / serve 卡片试点）；选不了就报错，不悄悄退回别的方式
+    let rm = null;
+    for (const end = Date.now() + 15000; Date.now() < end; await sleep(500)) {
+      rm = await c.eval(`(() => { const f = document.getElementById('new-session-run-mode-field'), s = document.getElementById('new-session-run-mode');
+        if (!s || !f || f.hidden) return { visible: false };
+        if (s.value !== ${j(runMode)}) { s.value = ${j(runMode)}; s.dispatchEvent(new Event('change', { bubbles: true })); }
+        return { visible: true, options: [...s.options].map(o => o.value), value: s.value }; })()`).catch(() => ({ visible: false }));
+      if (rm.visible && rm.value === runMode) break;
+    }
+    await sleep(1500);
+    report.runModeField = rm; log('运行方式下拉', rm);
+    if (!rm || !rm.visible || rm.value !== runMode) throw Object.assign(Error('启动中心选不了运行方式 ' + runMode), { ui: rm });
+  }
   const pressed = await c.eval(`document.querySelector('.new-session-option[data-kind="${kind}"]')?.getAttribute('aria-pressed')`);
   await click('#new-session-submit');
   const t = Date.now(); let sid = null; let switched = null;
@@ -251,7 +282,8 @@ async function createSession(kind) {
       alerts: [...document.querySelectorAll('[role=alert], .toast, .error, .new-session-error')].filter(vis).map(e => e.innerText.trim()).slice(0, 8) }; })()`).catch(e => String(e));
     throw Object.assign(Error('会话没建出：' + kind), { ui });
   }
-  const info = await c.eval(`(() => { const s = sessions.get(${j(sid)}); return s && { kind: s.kind, runMode: s.codeagentRunMode || null, runtimeBackend: s.runtimeBackend || null, model: s.model || s.launchModel || null }; })()`);
+  const info = await c.eval(`(() => { const s = sessions.get(${j(sid)}); return s && { kind: s.kind, runMode: s.codeagentRunMode || null, runtimeBackend: s.runtimeBackend || null, model: s.model || s.launchModel || null,
+    cardRunMode: s.cardRunMode || null, agentRuntime: s.agentRuntime || null, channelPrimary: s.channelPrimary || null }; })()`);
   log('会话建出 ' + kind, { sid, ms, pressed, info, switched: !!switched });
   return { sid, ms, info, switched };
 }
@@ -259,9 +291,19 @@ async function createSession(kind) {
 const sendDelayMs = Number(arg('--send-delay-s', '0')) * 1000;
 async function waitPtyReady(sid, ms = 240000) {
   const end = Date.now() + ms;
-  while (Date.now() < end) { if (READY.test(await screenText(sid))) { if (sendDelayMs) await sleep(sendDelayMs); return true; } await sleep(1500); }
+  const re = IS_CLAUDE ? CLAUDE_READY : READY;
+  while (Date.now() < end) { if (re.test(await screenText(sid))) { if (sendDelayMs) await sleep(sendDelayMs); return true; } await sleep(1500); }
   return false;
 }
+async function waitCardIdle(sid, ms = 120000) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (await c.eval(`(() => { const s = sessions.get(${j(sid)}); const r = s && (s.nativeRuntime || s.cliRuntime); return !!s && s.status !== 'dormant' && !!r && r.connection === 'connected' && ['idle', 'completed'].includes(r.state); })()`).catch(() => false)) return true;
+    await sleep(1000);
+  }
+  return false;
+}
+const waitSessionReady = (sid, info, ms) => CLAUDE_CARD ? waitCardIdle(sid, ms) : info.runMode === 'serve' ? Promise.resolve(true) : waitPtyReady(sid, ms);
 // --no-view-switch：像用户一样直接在当前界面的输入框里打字，不额外切会话/切卡片视图（切视图会让终端改尺寸、CLI 整屏重画）。
 const noViewSwitch = flag('--no-view-switch');
 // keepView：保持当前视图（例如停在「后台」真终端时直接在输入条里发），不切会话、不切卡片。
@@ -295,6 +337,7 @@ async function bootHub(tag) {
       AI_HUB_CODEAGENT_CONFIG_DIR: cac, CLAUDE_HUB_HOME_DIR: path.join(root, 'home'), AI_HUB_WORKSPACE_ROOT: work,
       // --real-update：走真实用户的更新源（内源），只给 update 用例用；其他用例一律给不可达的源，防隔离副本自升级。
       ...(flag('--real-update') ? {} : { AI_HUB_UPDATE_SOURCES: j([{ id: 'none', name: '测试不更新', manifest: 'http://127.0.0.1:9/latest.json', files: 'http://127.0.0.1:9/v{version}/' }]) }),
+      ...(IS_CLAUDE ? { CLAUDE_CONFIG_DIR: claudeDir, ANTHROPIC_API_KEY: '', ...(arg('--claude-tools') ? { AI_HUB_CLI_TOOLS_DIR: arg('--claude-tools') } : {}) } : {}),
       DEEPSEEK_API_KEY: '', CLAUDE_HUB_WELINK_CLI: welinkStub } });
   report.pids = [...(report.pids || []), hub.pid];
   await guardIsolatedHub(hub.pid);
@@ -349,13 +392,22 @@ async function caseMem() {
 async function caseFlow() {
   const kind = arg('--kind', 'codeagent');
   await bootHub(kind);
-  const { sid, info } = await createSession(kind);
+  const { sid, info } = await createSession(kind, RUN_MODE);
   report.sid = sid; report.info = info;
-  if (info.runMode !== 'serve') check('PTY 就绪', await waitPtyReady(sid));
+  if (IS_CLAUDE) {
+    // 运行方式真的生效：卡片 = cardRunMode card + stream-json 后端；终端 = 两者都没有
+    await sleep(3000);
+    const st = await c.eval(`(() => { const s = sessions.get(${j(sid)}); return s && { card: s.cardRunMode || null, backend: s.runtimeBackend || null, agent: s.agentRuntime || null }; })()`);
+    check('Claude 运行方式是 ' + (CLAUDE_CARD ? '卡片（stream-json）' : '终端（PTY）'), CLAUDE_CARD ? st && st.card === 'card' && st.backend === 'claude-stream-json' : st && st.card !== 'card' && !st.backend, st);
+  }
+  if (info.runMode !== 'serve') check(CLAUDE_CARD ? '卡片通道就绪' : 'PTY 就绪', await waitSessionReady(sid, info, 240000));
   // ① 前台卡片回答
   let t = Date.now();
   await sendText(sid, '请只回复 7 乘以 6 的结果数字，不要任何其它内容');
   check('① 前台卡片出回答', await waitOverlay(sid, /(^|\D)42(\D|$)/), { ms: Date.now() - t });
+  // Claude 会话对象上没有 model 字段：看回答卡片上标的模型名（用户看到的就是它）
+  if (IS_CLAUDE && arg('--claude-model')) { const ov = await overlayText(); const want = String(arg('--claude-model'));
+    check('Claude 用的模型是 ' + want, ov.toLowerCase().includes(want.toLowerCase()), { model: info.model }); }
   await shot('flow-1-card');
   // ② 切后台看真终端
   await until('!!document.querySelector("#btn-backstage") && !document.querySelector("#btn-backstage").hidden', '后台按钮', 20000).catch(() => {});
@@ -422,7 +474,7 @@ async function caseFlow() {
   check('⑤ 重启后会话仍在侧栏', still);
   if (still) {
     await c.eval(`selectSession(${j(sid)})`); await sleep(8000);
-    if (info.runMode !== 'serve') await waitPtyReady(sid, 120000);
+    if (info.runMode !== 'serve') await waitSessionReady(sid, info, 120000);
     const ov = await overlayText();
     check('⑤ 重启后历史卡片在', /(^|\D)42(\D|$)/.test(ov) && /(^|\D)36(\D|$)/.test(ov), { beforeLen: before.length, afterLen: ov.length, tail: ov.slice(-300) });
     await shot('flow-5-restarted');
@@ -434,6 +486,252 @@ async function caseFlow() {
   report.passed = report.checks.every(x => x.ok);
 }
 
+
+// ================= 设计 v2 §7：Claude 结构化 7 条真实路径（2026-12-01） =================
+//   --case paths --kind claude [--structured] [--paths p1,p2,...]
+//   --structured：第二次启动后在设置页勾选 Claude 开关并保存（--switch-via-config 则改为启动前写隔离 config），会话必须是 channelPrimary=structured，
+//     ⋯ 菜单要有「打开真实终端」、点「后台」只是纯视图（不接管、不换进程）。
+//   不带 --structured：用旧卡片试点（运行方式 serve）当替身跑通框架；纯视图、⋯ 菜单两项只记录现象，不判失败。
+// 每条路径记一个样本（report.samples）并同时记一条检查；包装脚本按 summary 统计「N 次里几次过」。
+// P1 开关全关对照单独起一次 Hub（开关关），之后改配置再起一次跑 P2–P7。
+const STRUCT = flag('--structured');
+const PATHS = String(arg('--paths', 'p1,p2,p3,p4,p5,p6,p7')).split(',').filter(Boolean);
+const pathSamples = report.samples = [];
+function pathSample(id, title, ok, detail = {}) {
+  pathSamples.push({ scen: id, ok: !!ok, title, ...detail });
+  report.summary = pathSamples.reduce((m, x) => { (m[x.scen] = m[x.scen] || { n: 0, ok: 0 }).n++; if (x.ok) m[x.scen].ok++; return m; }, {});
+  return check(`${id} ${title}`, ok, detail);
+}
+const pmark = p => p + Date.now().toString(36).slice(-4).toUpperCase();
+const prnd = () => 1000 + Math.floor(Math.random() * 8999);
+const twice = n => new RegExp(`(^|\\D)${n}(\\D[\\s\\S]*\\D|\\D)${n}(\\D|$)`);
+const sstate = sid => c.eval(`(() => { const s = sessions.get(${j(sid)}); const r = s && (s.nativeRuntime || s.cliRuntime);
+  return s && { channelPrimary: s.channelPrimary || null, card: s.cardRunMode || null, cardTerminal: !!s.cardTerminal, backend: s.runtimeBackend || null, agent: s.agentRuntime || null,
+    status: s.status || null, channel: s.channel || null, ccId: s.ccSessionId || null, conn: r ? r.connection : null, rstate: r ? r.state : null, view: typeof currentView === 'string' ? currentView : null }; })()`).catch(() => null);
+const stopShown = sid => c.eval(`(() => { const b = document.querySelector(${j(`.floating-input-bar[data-session-id="${sid}"] .floating-input-stop`)}); return !!b && b.getBoundingClientRect().width > 0; })()`).catch(() => false);
+const backstagePressed = () => c.eval(`document.querySelector('#btn-backstage')?.getAttribute('aria-pressed') === 'true'`).catch(() => false);
+// 终端里看得到的字：xterm 缓冲区（打开的终端）+ 主进程会话缓冲（PTY）
+const termText = sid => c.eval(`(() => { const t = typeof terminalCache !== 'undefined' && terminalCache.get(${j(sid)})?.terminal; if (!t) return '';
+  const b = t.buffer.active; let x = ''; for (let i = 0; i < b.length; i++) x += (b.getLine(i)?.translateToString(true) || '') + '\\n'; return x; })()`).catch(() => '');
+const anyText = async sid => (await overlayText()) + '\n' + (await termText(sid)) + '\n' + (await screenText(sid));
+async function waitText(sid, re, ms, where = anyText) { const end = Date.now() + ms; while (Date.now() < end) { if (re.test(await where(sid))) return true; await sleep(1500); } return false; }
+async function waitTurnEnd(sid, ms = 240000) { const end = Date.now() + ms; await sleep(2000); while (Date.now() < end && await stopShown(sid)) await sleep(1000); return !(await stopShown(sid)); }
+// 本隔离 Hub 进程树里的 Claude Code 进程（stream-json = 结构化/卡片那一支）
+function claudeProcs() {
+  if (!hub || !hub.pid) return [];
+  const table = processTable(); const tree = treeOf(table, hub.pid);
+  return table.filter(p => tree.has(p.pid) && /^claude(\.exe)?$/i.test(p.name)).map(p => ({ pid: p.pid, created: p.created, stream: /stream-json/.test(p.cmd), resume: /--resume/.test(p.cmd) }));
+}
+// Claude 会话记录（临时 Claude 配置目录下）：带标记的提问出现几次（重复发送/丢失都看得出）
+function promptCount(marker) {
+  let n = 0; const files = [];
+  (function walk(d, depth) { let ents = []; try { ents = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
+    for (const e of ents) { const p = path.join(d, e.name); if (e.isDirectory() && depth < 4) walk(p, depth + 1); else if (/\.jsonl$/i.test(e.name)) files.push(p); } })(path.join(claudeDir, 'projects'), 0);
+  for (const f of files) {
+    for (const line of fs.readFileSync(f, 'utf8').split(/\r?\n/)) {
+      if (!line.includes(marker)) continue;
+      try { const e = JSON.parse(line); const m = e.message && e.message.content;
+        const text = typeof m === 'string' ? m : Array.isArray(m) ? m.filter(b => b && b.type === 'text').map(b => b.text).join('') : '';
+        if (e.type === 'user' && text.includes(marker)) n++; } catch { /* partial line */ }
+    }
+  }
+  return n;
+}
+// 像用户一样找控件：先按 id，再按可见文字（⋯ 菜单里的项在接线前没有固定 id）
+async function clickByText(re, scope = 'button, [role=menuitem], .menu-item, li, a') {
+  const ok = await c.eval(`(() => { const el = [...document.querySelectorAll(${j(scope)})].filter(e => e.getBoundingClientRect().width > 0).find(e => new RegExp(${j(re.source)}).test(e.innerText || e.title || e.getAttribute('aria-label') || ''));
+    if (!el) return false; el.setAttribute('data-e2e-pick', '1'); return true; })()`).catch(() => false);
+  if (!ok) return false;
+  await click('[data-e2e-pick="1"]'); await c.eval(`document.querySelector('[data-e2e-pick="1"]')?.removeAttribute('data-e2e-pick')`).catch(() => {});
+  return true;
+}
+// 结构化会话的真实终端只从「⋯」（#btn-backstage-menu）进；条目文字随状态变（打开真实终端 / 在真实终端打开 / 收起真实终端）。
+async function backstageMenuPick(re) {
+  const opener = '#btn-backstage-menu';
+  if (!await c.eval(`(() => { const b = document.querySelector(${j(opener)}); return !!b && b.getBoundingClientRect().width > 0; })()`).catch(() => false)) return { menu: false };
+  await click(opener); await sleep(600);
+  const items = await c.eval(`[...document.querySelectorAll('#backstage-menu [data-backstage-action]')].filter(e => !e.hidden).map(e => e.innerText.replace(/\\s+/g, ' ').trim().slice(0, 60))`).catch(() => []);
+  if (await clickByText(re, '#backstage-menu [data-backstage-action]')) return { menu: true, items, picked: true };
+  await c.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 }).catch(() => {});
+  return { menu: true, items, picked: false };
+}
+async function openRealTerminal() {
+  if (!STRUCT) { await click('#btn-backstage'); return { via: 'backstage(card relay)' }; }
+  const r = await backstageMenuPick(/打开真实终端|在真实终端打开/);
+  if (!r.picked) { log('⋯ 里没有打开真实终端', r); return null; }
+  // 打开后到后台视图里看终端（结构化会话的「后台」只是视图开关）
+  await sleep(1000); if (!await backstagePressed()) await click('#btn-backstage');
+  return { via: '⋯', items: r.items };
+}
+async function backToCard() {
+  if (STRUCT) {
+    const r = await backstageMenuPick(/收起真实终端/);
+    if (await backstagePressed()) await click('#btn-backstage');
+    return r.picked ? '⋯ 收起真实终端' : { notPicked: r };
+  }
+  if (await backstagePressed()) { await click('#btn-backstage'); return 'backstage'; }
+  return c.eval(`typeof applyViewMode === 'function' && (applyViewMode('card'), 'applyViewMode')`).catch(() => null);
+}
+const LONG = '请写一篇约 1500 字的文章，介绍无线通信里 HARQ 的原理和工程取舍，分六个小节。';
+function readJsonSafe(f) { try { return JSON.parse(fs.readFileSync(f, 'utf8').replace(/^\uFEFF/, '')); } catch { return {}; } }
+
+async function switchViaSettings() {
+  const t = Date.now();
+  await c.eval('window.__hubOpenConfigModal && window.__hubOpenConfigModal()').catch(() => {});
+  await until("!!document.getElementById('cfg-structured-primary-claude')", '设置里的结构化开关', 20000);
+  const box = "document.getElementById('cfg-structured-primary-claude')";
+  if (!await c.eval(`(() => { const b = ${box}; return !!b && b.getBoundingClientRect().width > 0; })()`).catch(() => false)) { await clickByText(/高级/, 'button, [role=tab], a, li'); await sleep(800); }
+  await sleep(1500); // 设置表单异步填值（get-hub-config-raw）
+  const before = await c.eval(`(() => { const b = ${box}; return b && { disabled: b.disabled, checked: b.checked, visible: b.getBoundingClientRect().width > 0 }; })()`).catch(() => null);
+  if (!before || before.disabled) { check('设置页能勾 Claude 结构化开关', false, before); throw Object.assign(Error('设置页的 Claude 结构化开关不可勾'), { ui: before }); }
+  if (!before.checked) await click('#cfg-structured-primary-claude');
+  await sleep(400);
+  const ticked = await c.eval(`${box}.checked`).catch(() => null);
+  await click('#config-save'); await sleep(2500);
+  const cfg = await ipc('get-hub-config-raw').catch(e => ({ error: String(e) }));
+  const on = !!cfg && !!cfg.structuredPrimaryByKind && cfg.structuredPrimaryByKind.claude === true;
+  report.switchViaSettings = { before, ticked, on, available: cfg && cfg.structuredPrimaryAvailable, ms: Date.now() - t };
+  check('设置页勾选 Claude 结构化开关并保存后生效', on, report.switchViaSettings);
+  await shot('paths-settings-switch');
+  await c.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 }).catch(() => {});
+  await sleep(1000);
+  if (!on) throw Error('设置页保存后开关没有生效');
+}
+
+async function pathsControl() {
+  // P1 开关全关：会话不是结构化、走原来的方式，前台能答
+  await bootHub('paths-p1-off');
+  const { sid, info } = await createSession('claude', STRUCT ? null : 'pty');
+  await waitSessionReady(sid, info, 240000);
+  const st = await sstate(sid); const n = prnd();
+  await sendText(sid, `${pmark('P1')} 请只回复数字 ${n}`);
+  const answered = await waitOverlay(sid, twice(n), 180000);
+  // 全关时「⋯」里不该有真实终端入口（backstage-control 的 data-real-terminal 为空）
+  const realTerminal = await c.eval(`document.getElementById('backstage-control')?.dataset.realTerminal || ''`).catch(() => '');
+  pathSample('P1', '开关全关对照：会话不走结构化，前台能答', st && !st.channelPrimary && answered && !realTerminal, { state: st, answered, realTerminal });
+  await shot('paths-p1');
+  await gracefulQuit(hub); hub = null; await sleep(4000);
+}
+
+async function casePaths() {
+  if (!IS_CLAUDE) throw Error('--case paths 目前只做 Claude（--kind claude）');
+  report.pathsProfile = STRUCT ? 'structured' : 'card-pilot-stand-in';
+  if (PATHS.includes('p1')) await pathsControl();
+  const VIA_CONFIG = flag('--switch-via-config');
+  if (STRUCT && VIA_CONFIG) {
+    const f = path.join(dataDir, 'config.json'); const cfg = readJsonSafe(f);
+    cfg.runtime = { ...(cfg.runtime || {}), structuredPrimaryByKind: { claude: true, codeagent: false, dsh: false } };
+    fs.writeFileSync(f, j(cfg, null, 2)); log('开关打开（只本隔离数据目录）', cfg.runtime.structuredPrimaryByKind);
+  }
+  await bootHub('paths-' + report.pathsProfile);
+  if (STRUCT && !VIA_CONFIG) await switchViaSettings();
+  const { sid, info } = await createSession('claude', STRUCT ? null : 'serve');
+  const s0 = await sstate(sid);
+  report.pathsSession = s0;
+  if (STRUCT && (!s0 || s0.channelPrimary !== 'structured')) throw Object.assign(Error('开关打开后新建的 Claude 会话没有走结构化主通道'), { ui: s0 });
+  await waitSessionReady(sid, info, 240000);
+  let ccId = null;
+  const idSame = async () => { const now = (await sstate(sid))?.ccId; if (!ccId) ccId = now; return !!now && now === ccId; };
+
+  if (PATHS.includes('p2')) {
+    // P2 卡片多轮：三轮各答对，第四轮问回第一轮（上下文连续），会话 id 不变
+    const ns = [prnd(), prnd(), prnd()]; const oks = [];
+    for (const [k, n] of ns.entries()) { await sendText(sid, `${pmark('P2' + k)} 请只回复数字 ${n}`); oks.push(await waitOverlay(sid, twice(n), 180000)); await waitTurnEnd(sid, 60000); }
+    await idSame();
+    await sendText(sid, `${pmark('P2q')} 这次对话里我让你回复的第一个数字是多少？只回复那个数字`);
+    const ctx = await waitOverlay(sid, new RegExp(`(^|\\D)${ns[0]}(\\D|$)[\\s\\S]*(^|\\D)${ns[0]}(\\D|$)[\\s\\S]*(^|\\D)${ns[0]}(\\D|$)`), 180000);
+    await waitTurnEnd(sid, 60000);
+    pathSample('P2', '卡片多轮：每轮都答，上下文连续', oks.every(Boolean) && ctx && await idSame(), { oks, ctx, ccId });
+    await shot('paths-p2');
+  }
+  if (PATHS.includes('p3')) {
+    // P3 回合中点后台：结构化要求纯视图（不接管终端、Claude 进程不换、这一轮照常跑完）
+    await sendText(sid, `${pmark('P3')} ${LONG}`);
+    let running = false; for (const end = Date.now() + 60000; Date.now() < end && !running; await sleep(1000)) running = await stopShown(sid);
+    const before = claudeProcs().filter(p => p.stream).map(p => p.pid);
+    await click('#btn-backstage'); await sleep(4000);
+    const during = await sstate(sid); const pressed = await backstagePressed();
+    const takeover = !!during && (STRUCT ? !!during.channel && during.channel !== 'structured' : (during.cardTerminal || during.agent === 'pty'));
+    const after = claudeProcs().filter(p => p.stream).map(p => p.pid);
+    const samePid = before.length > 0 && before.every(p => after.includes(p));
+    await shot('paths-p3-backstage');
+    await backToCard(); await sleep(1500);
+    const finished = await waitTurnEnd(sid, 300000);
+    const n = prnd(); await sendText(sid, `${pmark('P3n')} 请只回复数字 ${n}`);
+    const next = await waitOverlay(sid, twice(n), 180000); await waitTurnEnd(sid, 60000);
+    const ok = STRUCT ? running && pressed && !takeover && samePid && finished && next && await idSame() : running && pressed && next;
+    pathSample('P3', '回合中点后台：纯视图，回合不断', ok, { running, pressed, takeover, samePid, before, after, finished, next, during, judged: STRUCT ? 'structured' : 'stand-in(only pressed+next)' });
+  }
+  let termN = null;
+  if (PATHS.includes('p4')) {
+    // P4 ⋯ 打开真实终端，在终端里发话：95 秒内接上（同一原生会话 id），终端里能答
+    await idSame();
+    const t = Date.now(); const how = await openRealTerminal();
+    let attached = false, st = null;
+    for (const end = Date.now() + 95000; how && Date.now() < end && !attached; await sleep(1500)) {
+      st = await sstate(sid);
+      attached = !!st && (STRUCT ? /^pty/.test(st.channel || '') : (st.cardTerminal || st.agent === 'pty')) && CLAUDE_READY.test(await termText(sid) + await screenText(sid));
+    }
+    const attachMs = Date.now() - t;
+    await shot('paths-p4-terminal');
+    termN = prnd();
+    if (attached) {
+      await c.eval(`terminalCache.get(${j(sid)})?.terminal?.focus()`).catch(() => {}); await sleep(400);
+      await c.send('Input.insertText', { text: `${pmark('P4')} 请只回复数字 ${termN}` }); await sleep(700);
+      await c.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' });
+      await c.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+    }
+    const answered = attached && await waitText(sid, twice(termN), 180000, async x => (await termText(x)) + '\n' + (await screenText(x)));
+    const same = await idSame();
+    pathSample('P4', '⋯ 打开真实终端并在终端发话', !!how && attached && answered && same, { how, attached, attachMs, answered, idSame: same, state: st });
+    await sleep(3000);
+  }
+  if (PATHS.includes('p5')) {
+    const t = Date.now(); const how = await backToCard();
+    let back = false, st = null;
+    for (const end = Date.now() + 95000; Date.now() < end && !back; await sleep(1500)) {
+      st = await sstate(sid); back = !!st && (STRUCT ? st.channelPrimary === 'structured' && st.channel === 'structured' : !st.cardTerminal && st.agent !== 'pty' && st.view !== 'pty' && !!st.backend);
+    }
+    const backMs = Date.now() - t;
+    const shows = termN ? await waitOverlay(sid, twice(termN), 60000) : null;
+    const n = prnd();
+    await sendText(sid, `${pmark('P5')} 请只回复数字 ${n}${termN ? '，然后在下一行回复刚才在终端里让你回复的数字' : ''}`);
+    const next = await waitOverlay(sid, termN ? new RegExp(`${n}[\\s\\S]*${n}[\\s\\S]*${termN}`) : twice(n), 180000);
+    await waitTurnEnd(sid, 60000);
+    // 替身（旧卡片试点）回卡片后终端有保温期，期间仍走终端：只判卡片能看到终端那一轮、再问能接上
+    const p5ok = (STRUCT ? back : true) && next && shows !== false && await idSame();
+    pathSample('P5', '终端回卡片：换回结构化，历史与上下文都在', p5ok, { how, back, backMs, shows, next, state: st, judged: STRUCT ? 'structured' : 'stand-in(back not required)' });
+    await shot('paths-p5');
+  }
+  if (PATHS.includes('p6')) {
+    // P6 回合中在卡片发话：排队，等上一轮完了再执行；不丢、不重复
+    const mkLong = pmark('P6L'); await sendText(sid, `${mkLong} ${LONG}`);
+    let running = false; for (const end = Date.now() + 60000; Date.now() < end && !running; await sleep(1000)) running = await stopShown(sid);
+    const n = prnd(), mk = pmark('P6');
+    await sendText(sid, `${mk} 请只回复数字 ${n}`, { keepView: true });
+    const queuedUi = await c.eval(`[...document.querySelectorAll('[class*="queue"], [class*="pending"], .toast')].filter(e => e.getBoundingClientRect().width > 0).map(e => e.innerText.replace(/\\s+/g, ' ').slice(0, 120)).slice(0, 4)`).catch(() => []);
+    const answered = await waitOverlay(sid, twice(n), 420000);
+    await waitTurnEnd(sid, 120000); await sleep(3000);
+    const count = promptCount(mk), longCount = promptCount(mkLong);
+    pathSample('P6', '回合中卡片发话：排队后执行，不丢不重', running && answered && count === 1 && longCount === 1 && await idSame(), { running, queuedUi, answered, promptCount: count, longPromptCount: longCount });
+  }
+  if (PATHS.includes('p7')) {
+    // P7 结构化进程被杀：只结束本会话那一个 stream-json Claude 进程（按 PID），之后发话仍有回答（重连或转终端），原生 id 不变
+    await idSame();
+    const procs = claudeProcs().filter(p => p.stream);
+    const victim = procs[0] || null;
+    if (victim) { try { process.kill(victim.pid); } catch (e) { log('结束进程失败', String(e)); } }
+    await sleep(5000);
+    const n = prnd();
+    await sendText(sid, `${pmark('P7')} 请只回复数字 ${n}`).catch(e => log('P7 发送失败', String(e)));
+    const answered = await waitText(sid, twice(n), 240000);
+    const st = await sstate(sid);
+    const toasts = await c.eval(`[...document.querySelectorAll('[role=alert], .toast')].filter(e => e.getBoundingClientRect().width > 0).map(e => e.innerText.trim().slice(0, 160)).slice(-4)`).catch(() => []);
+    pathSample('P7', '结构化进程被杀后兜底：仍能答、原生 id 不变', !!victim && answered && await idSame(), { victim, procs, answered, state: st, toasts });
+    await shot('paths-p7');
+  }
+  report.passed = report.checks.every(x => x.ok);
+}
 
 // 探针：CodeAgent 模型菜单开着时，终端焦点报告（ESC[O / ESC[I）等输入会不会把菜单关掉。
 const ESC = String.fromCharCode(27), CR = String.fromCharCode(13);
@@ -1158,6 +1456,7 @@ async function main() {
   }
   if (caseName === 'mem') await caseMem();
   else if (caseName === 'flow') await caseFlow();
+  else if (caseName === 'paths') await casePaths();
   else if (caseName === 'focusprobe') await caseFocusProbe();
   else if (caseName === 'group') await caseGroup();
   else if (caseName === 'kinds') await caseKinds();
@@ -1206,5 +1505,5 @@ async function finalize() {
   console.log('REPORT ' + path.join(out, 'report.json'));
   process.exit(report.passed ? 0 : 1);
 }
-main().catch(error => { report.error = String(error.stack || error); if (error.ui) report.errorUi = error.ui; console.error(error); })
+main().catch(error => { report.error = String(error.stack || error); if (error.ui) report.errorUi = error.ui; if (error.logTail) report.errorLogTail = String(error.logTail).slice(-3000); console.error(error); })
   .finally(finalize);

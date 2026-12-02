@@ -36,8 +36,9 @@ function inputSnapshot(lines) {
   const state = submit.codeAgentInputState(lines, '');
   if (state === 'empty') return { state: 'empty', text: '' };
   // 整个输入区都要看（2026-11-29 审查 P1）：首行「> 」空着、下面几行还有草稿，不能判成空。框里的空行照常保留。
-  const placeholder = /^(?:Anything I can assist you with\?|补充指令（Enter 排队|Try ")/;
-  const body = [placeholder.test(first) ? '' : first];
+  // 占位只在编辑区为空时画：首行是占位（含窄终端折行、截断的占位），下面折下来的快捷键提示不是草稿（Issue #46）。
+  if (submit.codeAgentPlaceholderRow(first)) return { state: 'empty', text: '' };
+  const body = [first];
   for (const line of lines.slice(at + 1)) {
     if (!/^\s*[│┃]/.test(line) || submit.codeAgentBoxEnd(line)) break;
     body.push(submit.codeAgentBoxRowText(line, right).replace(/^\s/, '').trimEnd());

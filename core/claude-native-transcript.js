@@ -326,9 +326,11 @@ function claudeTranscriptTurns(records) {
         if (user) cards.push({ ...user, steer: true, sentAt: user.ts, ts: group.record.createdAt || user.ts });
         continue;
       }
+      // 从会话记录回放的插话（queued_command 附件）与实时插话同样处理：排在回答之前，
+      // 否则按时间排序时插话的真实时刻晚于回答卡片的开始时刻，会被挪到回答下方（Issue #49）。
       for (const supplement of record.userSupplements || []) {
         const user = projectClaudeRecord(supplement).user;
-        if (user) cards.push(user);
+        if (user) cards.push({ ...user, steer: true, sentAt: user.ts, ts: Math.min(user.ts || Infinity, group.record.createdAt || user.ts) });
       }
     }
     const continuations = group.continuations.map(record => ({ record, assistant: projectClaudeRecord(record).assistant }));

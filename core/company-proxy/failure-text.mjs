@@ -103,6 +103,36 @@ export function upstreamHttpMessage(status, detail = '') {
   return `公司模型上游返回 HTTP ${status}（${HTTP_MEANING(status)}）${detail ? '：' + detail : ''}。${advice}`;
 }
 
+// 上下文超过模型上限（Issue #44，2026-12-03）：Claude Code 见到 HTTP 413 只显示自己写死的「Request too large (max 32MB)」，
+// 不看我们给的人话，也不把它当成「上下文太长」——自动压缩不补救，/compact 撞同一堵墙时也不会丢掉最早几轮重试。
+// 它只认 400 + 含「prompt is too long」的报错（形如 prompt is too long: N tokens > M maximum），认出后 /compact 会截掉最早的几轮再试。
+// 所以 Claude 会话（/v1/messages）遇到上游 413 或「超上下文」类报错，统一改成这一种，人话跟在后面。
+const CONTEXT_OVERFLOW = /maximum context length|context[_ ]length[_ ]exceeded|上下文.{0,6}(超|过长|超出|超过|太长)|prompt is too long|too many (input )?tokens|input .*too long|exceeds? .*(context|max(imum)? (input|model) length)|max_model_len|对话太长|超出了.{0,40}上下文上限/i;
+export function isContextOverflow(status, text = '') {
+  // 413 也要看原文（复核 P2）：原文有超上下文特征、或上游没给正文才改写；「附件过大」这类真的体积超限保持原样。
+  const body = String(text || '');
+  if (![400, 413, 422].includes(status)) return false;
+  return CONTEXT_OVERFLOW.test(body) || (status === 413 && !body.trim());
+}
+// 上游原话里带了数字就照协议格式写出来（vLLM：maximum context length is M tokens. However, you requested N tokens），
+// Claude Code 按差值决定截掉多少轮；没有数字也能认，只是按它自己的默认比例截。
+function overflowNumbers(text) {
+  const s = String(text || '');
+  const ptl = /prompt is too long[^0-9]*(\d+)\s*tokens?\s*>\s*(\d+)/i.exec(s);
+  if (ptl) return { used: Number(ptl[1]), max: Number(ptl[2]) };
+  const max = /maximum (?:context|input)? ?length (?:is |of )?(\d+)/i.exec(s);
+  const used = /(?:requested|have|contains?|got|resulted in)\s+(\d+)\s*(?:input )?tokens?/i.exec(s);
+  return max && used && Number(used[1]) > Number(max[1]) ? { used: Number(used[1]), max: Number(max[1]) } : null;
+}
+export function promptTooLongMessage(status, text = '') {
+  const n = overflowNumbers(text);
+  return `prompt is too long${n ? `: ${n.used} tokens > ${n.max} maximum` : ''}。上下文超过了模型一次能读的上限（上游 HTTP ${status}），`
+    + '原样重发还会失败：请按两下 Esc 回退几轮、输入 /compact 压缩，或新开会话接着做。';
+}
+export function promptTooLongBody(status, text = '') {
+  return JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: promptTooLongMessage(status, text) } });
+}
+
 /** After the stream started: why it broke, in plain words. */
 export function midStreamMessage(error, { timedOut = false } = {}) {
   if (timedOut) return '公司模型的回复中途超时断开（超过了反代的等待时间），这一轮没有完成，请重试。';

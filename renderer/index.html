@@ -997,6 +997,12 @@
             <p class="config-notification-status" id="config-notification-status" aria-live="polite"></p>
             <p class="config-reading-note">首次使用：在「权限 → 飞书 CLI」完成授权，并确保机器人已加入目标会话。测试通知可在保存前直接发送。</p>
           </div>
+          <div id="cfg-fail-notice-field">
+            <label class="config-toggle-row" for="cfg-fail-notice">
+              <input type="checkbox" id="cfg-fail-notice" checked>
+              <span><strong>显示执行失败提示</strong><small>默认开：上一轮没跑完（如 CLI 已退出）时，输入框上方显示一行细提示，带「重连」和「详情」。关掉后不再显示，失败仍记在侧栏状态和诊断日志里。切换立即生效。</small></span>
+            </label>
+          </div>
           <div class="config-field" id="cfg-boot-splash-field">
             <label for="cfg-boot-splash-frequency" id="cfg-boot-splash-label">启动动画</label>
             <div class="cfg-boot-splash-row">

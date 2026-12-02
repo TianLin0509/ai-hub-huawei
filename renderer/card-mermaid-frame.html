@@ -11,6 +11,7 @@
 <body>
 <script>
 (function () {
+  var baseConfig = {}, currentTheme = null;
   window.addEventListener('message', function (event) {
     if (event.source !== window.parent) return;
     var data = event.data || {};
@@ -24,12 +25,22 @@
           document.head.appendChild(script);
         }
         if (!window.mermaid) throw new Error('mermaid 组件缺失');
-        window.mermaid.initialize(data.config);
+        baseConfig = data.config || {};
+        currentTheme = baseConfig.theme;
+        window.mermaid.initialize(baseConfig);
         reply({ ok: true });
       } catch (error) { fail(error); }
       return;
     }
     if (data.type !== 'render' || !window.mermaid) return;
+    // 跟随 Hub 深浅主题：主页面每次画图带上主题，变了才重新初始化（只认 default / dark 两种）。
+    var theme = data.theme === 'dark' ? 'dark' : 'default';
+    if (theme !== currentTheme) {
+      currentTheme = theme;
+      var next = {}; for (var key in baseConfig) next[key] = baseConfig[key];
+      next.theme = theme;
+      window.mermaid.initialize(next);
+    }
     Promise.resolve()
       .then(function () { return window.mermaid.parse(data.source); })
       .then(function () { return window.mermaid.render(data.id, data.source); })

@@ -2,7 +2,7 @@ import http from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
 import { Readable, Transform } from 'node:stream';
 import { StringDecoder } from 'node:string_decoder';
-import { preStreamMessage, upstreamHttpMessage, safeUpstreamDetail, midStreamMessage, midStreamRetryTag, errorFrameFor } from './failure-text.mjs';
+import { preStreamMessage, upstreamHttpMessage, safeUpstreamDetail, midStreamMessage, midStreamRetryTag, errorFrameFor, isContextOverflow, promptTooLongBody } from './failure-text.mjs';
 
 // Copies a stream into the response without letting a source failure destroy the response (unlike pipeline):
 // the caller still has to write the protocol's error frame after the headers.
@@ -216,12 +216,29 @@ export function createProxy({ provider, accessKey, maxBodyBytes = 4 * 1024 * 102
         if (upstream.headers.get(OWN_RESPONSE_HEADER)) {
           const own = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' };
           const retry = upstream.headers.get('retry-after'); if (retry) own['retry-after'] = retry;
-          res.writeHead(clientStatus(upstream.status), statusHeaders(upstream.status, own)); res.end(Buffer.from(await upstream.arrayBuffer()));
+          const raw = Buffer.from(await upstream.arrayBuffer());
+          // Claude 会话遇到「上下文超过上限」：改成 Claude Code 认得的 400 prompt is too long（见 failure-text.mjs），
+          // 它才会显示上下文太长、/compact 时截掉最早几轮重试，而不是写死的「Request too large (max 32MB)」。
+          const ownText = raw.subarray(0, 4096).toString('utf8');
+          if (pathname === '/v1/messages' && isContextOverflow(upstream.status, ownText)) {
+            res.writeHead(400, { ...own, 'x-company-proxy-status': String(upstream.status) }); res.end(promptTooLongBody(upstream.status, ownText));
+            notify({ type: 'request_finished', status: upstream.status, contextOverflow: true });
+            return;
+          }
+          res.writeHead(clientStatus(upstream.status), statusHeaders(upstream.status, own)); res.end(raw);
           notify({ type: 'request_finished', status: upstream.status });
           return;
         }
         let detail = '';
-        try { detail = safeUpstreamDetail((await upstream.text()).slice(0, 4096)); } catch { /* no detail */ }
+        let rawText = '';
+        try { rawText = (await upstream.text()).slice(0, 4096); detail = safeUpstreamDetail(rawText); } catch { /* no detail */ }
+        // 判定和取数字用原文（只取出 token 数，不回显原文）；人话里不带上游原话。
+        if (pathname === '/v1/messages' && isContextOverflow(upstream.status, `${detail} ${rawText}`)) {
+          res.writeHead(400, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-company-proxy-status': String(upstream.status) });
+          res.end(promptTooLongBody(upstream.status, rawText));
+          notify({ type: 'request_finished', status: upstream.status, contextOverflow: true, ...(detail ? { detail } : {}) });
+          return;
+        }
         const retry = upstream.headers.get('retry-after');
         res.writeHead(clientStatus(upstream.status), statusHeaders(upstream.status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...(retry ? { 'retry-after': retry } : {}) }));
         res.end(JSON.stringify({ type: 'error', error: { type: upstream.status === 429 ? 'rate_limit_error' : upstream.status === 401 || upstream.status === 403 ? 'authentication_error' : 'api_error',

@@ -90,6 +90,15 @@ function detectHostShellTakeover(rawBuffer) {
   return HOST_SHELL_PROMPT_RE.test(cleanPromptTitles(cleanTail(rawBuffer, 500)));
 }
 
+// CLI 退回宿主 shell 前屏幕上最后几行（去掉 PowerShell 提示符和空行），给失败提示的「详情」用，方便看出退出原因。
+function hostShellExitTail(rawBuffer, maxLines = 4) {
+  if (!rawBuffer) return [];
+  const lines = cleanPromptTitles(cleanTail(rawBuffer, 1500)).split(/\r?\n/)
+    .map(line => line.replace(/\s+$/, ''))
+    .filter(line => line.trim() && !/^PS [A-Za-z]:\\[^>]*>\s*$/.test(line.trim()));
+  return lines.slice(-maxLines).map(line => line.slice(0, 160));
+}
+
 // 回到宿主 PowerShell 的原因是「找不到 CLI 程序」（反馈 08441c2e，2026-11-19）：PowerShell 不论中英文都打
 // 「CategoryInfo : ObjectNotFound: (claude:String) [], CommandNotFoundException」（绝对路径时括号里是完整路径）。
 // ConPTY 会折行，去掉控制序列与空白后再认；只看尾部，并且取最后一次，旧的报错被新输出盖过就不算。
@@ -172,6 +181,7 @@ module.exports = {
   stripAnsi,
   cleanTail,
   detectHostShellTakeover,
+  hostShellExitTail,
   cleanPromptTitles,
   detectMissingCliCommand,
   detectCodexThreadEnded,

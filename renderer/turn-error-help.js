@@ -10,7 +10,8 @@
 // 网关名（成员版带品牌、公开版不带）与本机代理报错的中性前缀「API 网关：」，见 core/api-gateway-errors.js。
 // Claude 订阅额度用完时 CLI 只写一句「You've hit your 5-hour limit · resets 3:10am」「You've reached your Fable limit…」，
 // 不带 API Error 前缀（本机 2026-11-10～24 记录 227 次，是最常见的报错），也按报错认。
-const ERROR_LINE = /^\s*(?:API\s*Error\b|Error:\s*模\s*型\s|You[’']ve\s+(?:hit|reached)\s+your\s+[^\n]{0,40}\blimit\b)/i;
+// 上下文超上限时 CLI 只写一句「Prompt is too long」，不带 API Error 前缀（公司反代 12-03 起把上游 413 也改成这一类，Issue #44）。
+const ERROR_LINE = /^\s*(?:API\s*Error\b|Error:\s*模\s*型\s|You[’']ve\s+(?:hit|reached)\s+your\s+[^\n]{0,40}\blimit\b|Prompt\s+is\s+too\s+long\b)/i;
 
 const KINDS = [
   // 请求太大（413，2026-11-23 WeLink 反馈 v5.6.91 Codex 走公司模型）：「unexpected status 413 Payload Too Large: 公司模型上游返回 HTTP 413（请求太大…）」。
@@ -35,7 +36,7 @@ const KINDS = [
   { kind: 'quota', test: /You[’']ve\s+(?:hit|reached)\s+your\s+[^\n]{0,40}\blimit\b|usage[\s-]*credits|token\s*消耗\s*过快|已\s*达\s*到[^\n]{0,20}上\s*限|额度|配额|余额|quota|credit|balance|insufficient|billing/i,
     title: '这个账号的额度用完了', detail: '可以换一个模型或账号继续，也可以等额度恢复（一般是第二天 0 点）。对话不会丢。', actions: ['model', 'accounts', 'retry'] },
   { kind: 'context', test: /prompt\s+is\s+too\s+long|context[_\s-]*(?:length|window|limit)|maximum\s+context|too\s+many\s+tokens|上下文[^\n]{0,20}(?:过长|超|太长)/i,
-    title: '这个会话太长了', detail: '内容超过了模型一次能读的上限。压缩一下上下文再发，或者开一个新会话接着做。', actions: ['compact', 'new-session'] },
+    title: '上下文超过模型上限', detail: '这个会话的内容超过了模型一次能读的上限，原样重发还会失败。压缩一下上下文、在终端按两下 Esc 回退几轮，或者开一个新会话接着做。', actions: ['compact', 'new-session'] },
   { kind: 'rate', test: /\b429\b|rate[\s_-]*limit|too\s+many\s+requests|限\s*流|频\s*率|过\s*快/i,
     title: '请求太频繁，被限流了', detail: '一般等一分钟再试就好；着急可以先换个模型。', actions: ['retry', 'model'] },
   { kind: 'service', test: /\b5\d\d\b|overloaded|upstream|connect(?:ion)?\s*(?:error|refused|reset)|ECONN|ETIMEDOUT|ENOTFOUND|timed?\s*out|socket|network|fetch\s+failed|网关|网络|超时/i,

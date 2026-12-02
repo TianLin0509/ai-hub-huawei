@@ -4038,6 +4038,13 @@ ipcRenderer.on('turn-failed-event', (_event, payload) => {
   }
   session.runStartedAt = null;
   session.lastError = String(message || '本轮执行失败（没有拿到具体原因）').slice(0, 1000);
+  // 输入框上方那条细提示的「详情」用（core/session-status-summary.js 的 failure）；同一会话只留最新一次。
+  session.lastFailure = {
+    kind: payload.signalSource === 'cli-exited-to-shell' ? 'cli-exited' : 'turn-failed',
+    at,
+    message: session.lastError,
+    tail: Array.isArray(payload.exitTail) ? payload.exitTail.map(line => String(line).slice(0, 160)).slice(-4) : [],
+  };
   if (cliExited) {
     session.codeagentTrustedRepoRequired = !!payload.trustedRepoRequired;
     session.codeagentTrustedRepoFailedAt = payload.trustedRepoRequired ? at : null;
@@ -6044,7 +6051,82 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
         .finally(() => { statusAction.disabled = false; });
     }
   });
-  statusRow.append(statusDot, statusText, statusDetail, statusAction);
+  // 上一轮失败的细提示（2026-11-27 失败提示降噪）：状态行只放一句话 +「重连」「详情」「×」，
+  // 原文、时间、退出前屏幕最后几行收在「详情」里；× 只关这一次，下次真失败照常提示。
+  const failToggle = document.createElement('button');
+  failToggle.type = 'button';
+  failToggle.className = 'composer-fail-btn composer-fail-toggle';
+  failToggle.textContent = '详情';
+  failToggle.hidden = true;
+  const failClose = document.createElement('button');
+  failClose.type = 'button';
+  failClose.className = 'composer-fail-btn composer-fail-close';
+  failClose.textContent = '×';
+  failClose.title = '关闭这条提示（下次失败仍会提示；设置里可整体关闭）';
+  failClose.setAttribute('aria-label', '关闭失败提示');
+  failClose.hidden = true;
+  const failDetail = document.createElement('div');
+  failDetail.className = 'composer-fail-detail';
+  failDetail.hidden = true;
+  let failDetailKey = '';
+  const collapseFailDetail = () => { failDetail.hidden = true; failToggle.setAttribute('aria-expanded', 'false'); };
+  failToggle.addEventListener('click', (event) => {
+    event.stopPropagation();
+    failDetail.hidden = !failDetail.hidden;
+    failToggle.setAttribute('aria-expanded', String(!failDetail.hidden));
+  });
+  failClose.addEventListener('click', (event) => {
+    event.stopPropagation();
+    const session = sessions.get(sessionId);
+    if (!session) return;
+    session.failNoticeDismissedKey = failDetailKey;
+    collapseFailDetail();
+    paintComposer(session);
+  });
+  failDetail.addEventListener('click', (event) => {
+    const btn = event.target && event.target.closest && event.target.closest('[data-fail-act]');
+    if (!btn) return;
+    event.stopPropagation();
+    if (btn.dataset.failAct !== 'backstage') return;
+    collapseFailDetail();
+    // 和状态行「打开终端」同一条路：就地切到终端视图，分屏右侧也不拆。
+    if (pane.openTerminal) pane.openTerminal();
+    else if (typeof window.__hubOpenBackstage === 'function') void window.__hubOpenBackstage(sessionId);
+  });
+  function paintFailNotice(failure) {
+    statusRow.classList.toggle('has-fail', !!failure);
+    failToggle.hidden = !failure;
+    failClose.hidden = !failure;
+    if (!failure) { collapseFailDetail(); failDetail.replaceChildren(); failDetailKey = ''; return; }
+    if (failDetailKey === failure.key && failDetail.childElementCount) return;
+    failDetailKey = failure.key;
+    const time = failure.at ? new Date(failure.at).toLocaleTimeString('zh-CN', { hour12: false }) : '时间未知';
+    const head = document.createElement('div');
+    head.className = 'composer-fail-detail-head';
+    head.textContent = `${time} · ${failure.message || '没有拿到具体原因'}`;
+    const parts = [head];
+    if (failure.tail && failure.tail.length) {
+      const pre = document.createElement('pre');
+      pre.className = 'composer-fail-detail-tail';
+      pre.textContent = failure.tail.join('\n');
+      parts.push(pre);
+    }
+    const foot = document.createElement('div');
+    foot.className = 'composer-fail-detail-foot';
+    const open = document.createElement('button');
+    open.type = 'button';
+    open.dataset.failAct = 'backstage';
+    open.textContent = '去后台看终端';
+    foot.append(open);
+    if (failure.kind === 'cli-exited') {
+      const note = document.createElement('span');
+      note.textContent = '已记入诊断日志 window-events.log';
+      foot.append(note);
+    }
+    parts.push(foot);
+    failDetail.replaceChildren(...parts);
+  }
+  statusRow.append(statusDot, statusText, statusDetail, statusAction, failToggle, failClose);
 
   // 快捷答复只把文本填进输入框并聚焦，**绝不自动发送** —— 替用户按下发送
   // 是这个界面最不该做的事：解析错一次就等于替他答错一次。
@@ -6291,7 +6373,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
   if (termContainer.closest('.terminal-panel') === terminalPanelEl) {
     composer.classList.add('has-backend-update-notice');
   }
-  composer.append(statusRow, quickReplyRow, composerRow, composerRail);
+  composer.append(statusRow, failDetail, quickReplyRow, composerRow, composerRail);
   const composerTools = require('./composer-tools-menu').mountComposerToolsMenu({composer, tuningControls, bridgeToolbar});
   const composerScene = require('./composer-scene').mountComposerSceneChip({ composer, tuningControls, before: modelChip,
     sessionId, getSession: () => sessions.get(sessionId), ipcRenderer,
@@ -6373,8 +6455,10 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
       now,
       runtime,
       liveQuestion: detectComposerLiveQuestion(session, runtime),
+      showFailNotice: require('./fail-notice-pref').failNoticeEnabled(),
     });
     if (composer.dataset.state !== status.state) composer.dataset.state = status.state;
+    paintFailNotice(status.failure || null);
     // 非结构化会话 channel.channel 为空，文字、动作、配色与原来完全一样。
     const channel = channelUi.statusFor(session, { now, runtime });
     const inBackstage = pane.isCard ? !pane.isCard() : (sessionId === activeSessionId && currentView === 'pty');
@@ -8146,6 +8230,7 @@ const previewPanel = createPreviewPanelController({
   fs,
   marked,
   DOMPurify,
+  cardMedia: turnCardRenderer._cardMedia,
   getActiveSessionId: getFocusedSessionId,
   getActiveMeetingId: () => activeMeetingId,
   getActiveCwd: getActivePreviewCwd,

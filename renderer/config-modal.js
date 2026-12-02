@@ -466,6 +466,7 @@ function createConfigModalController({
       setWorkspaceRootForm(cfg);
       if (configEl('cfg-team-auto-approve')) configEl('cfg-team-auto-approve').checked = cfg.teamAutoApproveLeads !== false;
       require('./config-structured-primary').paintStructuredPrimaryForm(document, cfg);
+      if (configEl('cfg-fail-notice')) configEl('cfg-fail-notice').checked = require('./fail-notice-pref').failNoticeEnabled();
       updateClaudeBackendControls();
       updateConfigSummaries();
       configEl('config-save').disabled=false;
@@ -604,6 +605,12 @@ function createConfigModalController({
     });
     const notificationTest = configEl('config-notification-test');
     if (notificationTest) notificationTest.addEventListener('click', testCompletionNotification);
+    // 「显示执行失败提示」是本机界面偏好，切换立即生效，不等「保存」（renderer/fail-notice-pref.js）。
+    configEl('cfg-fail-notice')?.addEventListener('change', (event) => {
+      require('./fail-notice-pref').setFailNoticeEnabled(!!event.target.checked);
+      const win = document.defaultView;
+      if (win && typeof win.updateFloatingBarState === 'function') win.updateFloatingBarState();
+    });
     // 点遮罩才关，按下也得在遮罩上：在输入框里拖选、拖到框外松开不算（同事反馈「点 API 输入框设置就退出」，2026-11-22 隔离 Hub 复现）。
     require('./backdrop-dismiss.js').bindBackdropDismiss(modal, { onDismiss: closeConfigModal });
     document.addEventListener('keydown', (e) => {

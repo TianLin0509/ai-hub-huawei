@@ -304,7 +304,23 @@ function hasPasteMarkerInLines(lines) {
 //   pending：框里的文字是这次原文的一段（长文折行、多行时框里只露一部分），或是折叠标记；
 //   empty：框里只有占位或什么都没有；other：框里是别的草稿；unknown：屏幕上没认出这种框。
 const CODEAGENT_INPUT_ROW = /^\s*[│┃]\s*>\s?/;
-const CODEAGENT_PLACEHOLDER = /^(?:Anything I can assist you with\?|补充指令（Enter 排队)/;
+// 占位必须整句对上（复核 P1/P2，2026-12-03）：只认真实占位原文，不认「Try "」「补充指令」这类短前缀，
+// 否则草稿「Try "npm test" again」「补充指令」会被当成占位判空，和新消息拼着发出去。
+// Claude 系的「Try "…"」占位要整行就是一对引号里的示例，后面不能再有字。
+const CODEAGENT_PLACEHOLDER = /^(?:Anything I can assist you with\?|补充指令（Enter 排队等待发送）|Try "[^"]*"$)/;
+// 占位只在编辑区为空时才画，所以首行是占位，整个框就是空的（Issue #46，2026-12-03）：
+// 终端窄时占位后面的快捷键提示「(Ctrl+J 换行 · esc×2 清空 · ↑↓ 历史)」会折到第二行，再窄连占位本身也会折行或被截成「Anything I can assi…」。
+// 以前要求下面几行全空，折下来的提示被当成第二行草稿 → 判「有残留」→ Ctrl+U 清不掉 →「终端输入框未能清空」。
+// 英文占位折行、截断时只剩前缀：带「…」的截断前缀至少 12 字，不带「…」的折行前缀至少到「Anything I can assist」。
+const ANYTHING_LEAD = 'Anything I can assist you with?';
+function codeAgentPlaceholderRow(text) {
+  const raw = String(text || '').trim();
+  if (!raw) return false;
+  if (CODEAGENT_PLACEHOLDER.test(raw)) return true;
+  const truncated = /(?:…|\.\.\.)$/.test(raw);
+  const row = raw.replace(/(?:…|\.\.\.)$/, '').trim();
+  return ANYTHING_LEAD.startsWith(row) && row.length >= (truncated ? 12 : 'Anything I can assist'.length);
+}
 const squashSpace = text => String(text || '').replace(/\s+/g, ' ').trim();
 // 输入框整块：从「│ >」那一行往下，直到底栏（Bypass (Cycle shift+tab) | 模型）或框线为止的每一行正文。
 // 不能只看首行（2026-11-29 审查 P1）：首行「> 」空着、第二行还有没发出去的草稿时，只看首行会判成「空」，
@@ -313,6 +329,7 @@ const squashSpace = text => String(text || '').replace(/\s+/g, ' ').trim();
 // 边界只认两种整行：① 整行都是框线（下框「╰────╯」、分隔线），② 对齐的底栏「│ 模式名 (Cycle shift+tab) | 模型 …│」。
 // 正文里出现框线字符（如「项目结构：└── src/index.js」）或「Cycle shift+tab」这几个字，不算结束（2026-11-29 复核 P1）。
 const CODEAGENT_BORDER_ROW = /^\s*[╰╯╭╮└┘┌┐├┤┬┴┼]?[─━]{3,}[─━\s]*[╰╯╭╮└┘┌┐├┤┬┴┼]?\s*$/;
+// 底栏只认特征完整的一行「模式名 (Cycle shift+tab) | …」（复核 P2：不带「|」的写法会把含这几个字的草稿行当底栏截掉）。
 const CODEAGENT_FOOTER_ROW = /^\s*[│┃]\s*[^\s|│┃][^|│┃]{0,40}\(Cycle shift\+tab\)\s*\|/i;
 function codeAgentBoxEnd(line) {
   const raw = String(line || '');
@@ -325,13 +342,16 @@ function codeAgentBoxEnd(line) {
 // 消息一直发不出（2026-11-30 v5.6.164 多位同事反馈「终端输入框未能清空」，11-29 起看整个输入区后才暴露）。
 // 每行只取左右框线之间，按屏幕显示列裁（中文占两列，不能用字符串下标，复核 P1）：右框线所在列按上框「╭───╮」
 // 或下框「╰───╯」里角的位置认（框线行只有单宽字符，下标就是列）。上下框都不在屏幕上时退回旧做法：只去掉行尾竖线。
+// 圆角之外也认直角、粗线角（换主题或终端字体不支持圆角时 opentui 改画「┌──┐」「┏━━┓」，Issue #46）：
+// 以前只认圆角，换了框线样式就找不到右框线，退回「只去行尾竖线」，右侧信息栏又被当成草稿。
+const BOX_TOP = /[╭┌┏][─━]+[╮┐┓]/, BOX_BOTTOM = /[╰└┗][─━]+[╯┘┛]/;
 function codeAgentBoxRight(lines, at) {
   for (let i = at - 1; i >= Math.max(0, at - 2); i -= 1) {
-    const m = /╭[─━]+╮/.exec(String(lines[i] || ''));
+    const m = BOX_TOP.exec(String(lines[i] || ''));
     if (m) return m.index + m[0].length - 1;
   }
   for (let i = at + 1; i < Math.min(lines.length, at + 40); i += 1) {
-    const m = /╰[─━]+╯/.exec(String(lines[i] || ''));
+    const m = BOX_BOTTOM.exec(String(lines[i] || ''));
     if (m) return m.index + m[0].length - 1;
   }
   return -1;
@@ -351,9 +371,17 @@ function boxColumns(raw, width) {
 }
 function codeAgentBoxRowText(line, right = -1) {
   const raw = String(line || '');
-  const inner = right > 0 ? boxColumns(raw, right) : raw.replace(/\s*[│┃]\s*$/, '');
-  const left = inner.search(/[│┃]/);
-  return left < 0 ? inner : inner.slice(left + 1);
+  if (right > 0) {
+    const inner = boxColumns(raw, right);
+    const left = inner.search(/[│┃]/);
+    return left < 0 ? inner : inner.slice(left + 1);
+  }
+  // 上下框都不在屏幕上（框比屏幕高、或只截到中间几行）：找不到右框线所在列。框右边还画着信息栏时，
+  // 只去行尾竖线会把信息栏的字算进来（Issue #46）；左框线之后再遇到的竖线就当右框线，后面的一律不要。
+  const left = raw.search(/[│┃]/);
+  const after = left < 0 ? raw : raw.slice(left + 1);
+  const close = after.search(/[│┃]/);
+  return close < 0 ? after : after.slice(0, close);
 }
 function codeAgentInputRows(lines, at) {
   const right = codeAgentBoxRight(lines, at);
@@ -372,7 +400,7 @@ function codeAgentInputState(lines, prompt) {
   const rows = codeAgentInputRows(lines, at);
   const first = rows[0].replace(/(?:…|\.\.\.)\s*$/, '').trim();
   const rest = rows.slice(1).map(row => row.trim()).filter(Boolean);
-  if ((!first || CODEAGENT_PLACEHOLDER.test(first)) && !rest.length) return 'empty';
+  if (codeAgentPlaceholderRow(first) || (!first && !rest.length)) return 'empty';
   const text = [CODEAGENT_PLACEHOLDER.test(first) ? '' : first, ...rest].filter(Boolean).join(' ').replace(/(?:…|\.\.\.)\s*$/, '').trim();
   if (PASTE_MARKER_REGEX.test(text)) return 'pending';
   const want = squashSpace(prompt);
@@ -423,6 +451,7 @@ module.exports = {
   codeAgentInputState,
   codeAgentBoxEnd,
   codeAgentBoxRight,
+  codeAgentPlaceholderRow,
   codeAgentBoxRowText,
   codeAgentInputRows,
   pasteStillInInputBox,

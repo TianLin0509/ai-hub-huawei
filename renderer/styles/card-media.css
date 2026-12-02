@@ -16,7 +16,7 @@
 }
 .card-media-btn:hover { background: rgba(52,120,246,.14); }
 .card-mermaid-figure { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; margin: 4px 0; }
-/* 图表固定白底：mermaid 默认配色是深色字，在深色主题里也要看得清。 */
+/* 会话卡片里的图固定白底配 mermaid default 配色（深色主题里也看得清）；文件预览里的图按所在位置的深浅改画 dark 配色（Issue #40）。 */
 .card-mermaid-thumb { background: #fff; padding: 10px; overflow-x: auto; }
 .card-mermaid-img { display: block; max-width: 100%; height: auto; max-height: 560px; object-fit: contain; }
 .card-mermaid-bar { display: flex; gap: 4px; flex-wrap: wrap; }
@@ -28,3 +28,13 @@
 .card-media-zoom-img { max-width: 100%; max-height: calc(92vh - 120px); object-fit: contain; cursor: zoom-in; }
 .card-media-zoom-img.card-media-zoom-vector { width: 100%; height: calc(92vh - 130px); }
 .card-media-zoom-img.card-media-actual { max-width: none; max-height: none; cursor: zoom-out; }
+/* 预览里深色配色的 mermaid 图：底色跟随 Hub 主题变量，放大框同样不用白底。 */
+.card-mermaid-figure.card-mermaid-dark .card-mermaid-thumb { background: var(--surface-canvas, #0d1117); }
+.card-media-dialog.card-mermaid-dark .card-media-zoom { background: var(--surface-canvas, #0d1117); }
+/* 文件预览里的 Markdown（Issue #40）：图按实际宽度显示，超过预览区宽度时横向滚动，不缩成看不清的小图。 */
+.preview-markdown .md-mermaid-wrap { margin: 6px 0; }
+/* 回退成源码时仍按预览区的代码块样式显示（会话卡片的代码块恒深色，这里不跟）。 */
+.preview-markdown .md-mermaid-wrap pre { background: var(--surface-canvas) !important; border: 1px solid var(--border-subtle); padding: 12px 16px; font-size: inherit; }
+.preview-markdown .card-mermaid-figure { max-width: 100%; overflow-x: auto; overflow-y: hidden; }
+.preview-markdown .card-mermaid-thumb { max-width: none; flex: none; }
+.preview-markdown .card-mermaid-img { max-width: none; max-height: none; }

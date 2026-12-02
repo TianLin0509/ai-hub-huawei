@@ -249,7 +249,20 @@ async function main() {
   report.doctorStatusSeconds = Math.round((Date.now() - tOpen) / 1000);
   log('Doctor 状态', report.doctorStatus);
   await shot('01-ppt-home');
-  check('全新数据目录：自动找到本机 PPT Doctor，不需要手填', ['ready', 'empty'].includes(report.doctorStatus.state), report.doctorStatus);
+  // #619/#632：首开状态读取失败时，状态行应是中文说明 + 就地「重试」，点重试能恢复（不自动重试）
+  if (report.doctorStatus.state === 'error') {
+    const s0 = report.doctorStatus;
+    const hasRetry = await c.eval(`!!document.querySelector('[data-ppt-status] [data-ppt="refresh"]')`).catch(() => false);
+    report.doctorRetry = { firstText: s0.text, chinese: /[㐀-鿿]/.test(s0.text.split('\n')[0] || ''), englishRaw: /^\s*[A-Za-z][A-Za-z .:_-]*\s*$/m.test(s0.text.split('\n')[0] || ''), hasRetry };
+    if (hasRetry) {
+      const t0 = Date.now(); await click('[data-ppt-status] [data-ppt="refresh"]');
+      await until('["ready","empty"].includes(document.querySelector("[data-ppt-status]")?.dataset.state)', 'Doctor 状态（点重试后）', 90000).catch(() => {});
+      report.doctorRetry.after = await c.eval(`({state: document.querySelector("[data-ppt-status]").dataset.state, text: document.querySelector("[data-ppt-status]").innerText.slice(0,200)})`);
+      report.doctorRetry.seconds = Math.round((Date.now() - t0) / 1000);
+    }
+    log('Doctor 首开出错与重试', report.doctorRetry);
+    check('首开 Doctor 状态出错时：中文说明 + 就地重试，点重试后就绪', report.doctorRetry.chinese && !report.doctorRetry.englishRaw && hasRetry && ['ready', 'empty'].includes(report.doctorRetry.after?.state), report.doctorRetry);
+  } else check('全新数据目录：自动找到本机 PPT Doctor，不需要手填', ['ready', 'empty'].includes(report.doctorStatus.state), report.doctorStatus);
   await click('[data-ppt="convert-mode"]');
   await until('!document.querySelector("[data-ppt-convert-panel]").hidden', '转可编辑面板');
   await shot('02-convert-panel');

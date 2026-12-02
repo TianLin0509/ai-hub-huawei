@@ -472,16 +472,48 @@ function buildComposerStatusModel(session, options = {}) {
   };
   // 就绪：runtime.meta 在 COMPLETED 下就是 formatCompletionAge 的结果（「2 分钟前」）。
   const age = runtime.state === RUNTIME_COMPLETED ? String(runtime.meta || '').trim() : '';
+  // 点开会话会把失败「看过」（truth 改成 idle / user-acknowledged-failure，侧栏借此退出「运行异常」分组），
+  // 但 CLI 仍是退出状态，输入框上方的提示和「重连」要留到重连、新一轮或用户点 × 为止。
+  const acknowledgedFailure = truth.state === 'idle' && truth.source === 'user-acknowledged-failure' && !!session?.lastFailure;
+  const livePty = session?.agentRuntime === 'pty' && !session._processLost && session.status !== 'dormant';
+  const failure = ((native || livePtyFailure) && truth.state === 'failed') || ((native || livePty) && acknowledgedFailure)
+    ? composerFailureNotice(session, truth, options) : null;
   return {
     state: COMPOSER_STATUS_READY,
     text: native && truth.state === 'interrupted' ? '上一轮已中断 · 可继续发送'
-      : (native || livePtyFailure) && truth.state === 'failed' ? '上一轮执行失败 · 可继续发送'
+      : failure ? failure.title
       : age ? `已就绪 · ${age}完成上一轮` : '已就绪',
-    detail: (native || livePtyFailure) && truth.state === 'failed' ? truth.evidence || session.lastError || '' : '',
+    // 失败原因不再常驻状态行（2026-11-27 失败提示降噪）：一句话 + 按钮，原文、时间、屏幕最后几行收进「详情」。
+    detail: '',
     quickReplies: [],
-    action: age ? { kind: 'scroll-latest', label: '查看上一轮 ↑' } : null,
+    action: failure && failure.kind === 'cli-exited' ? { kind: 'reconnect', label: '重连' }
+      : age ? { kind: 'scroll-latest', label: '查看上一轮 ↑' } : null,
+    failure,
     canStop: false,
     runtime,
+  };
+}
+
+// 上一轮失败时输入框上方那条细提示。同一会话只有最新一次；用户点 × 关掉、或在设置里关了「显示执行失败提示」就不显示，
+// 但失败本身照常记在侧栏状态和 window-events.log 里。新一轮开始后 truth 不再是 failed，提示自然消失。
+function composerFailureNotice(session, truth, options = {}) {
+  if (options.showFailNotice === false) return null;
+  // lastFailure 只在 turn-failed-event 里写；别的路径的新失败会改 lastError，不一致时说明它是旧的，不拿来用。
+  const raw = session && session.lastFailure && typeof session.lastFailure === 'object' ? session.lastFailure : null;
+  const last = raw && raw.message === session.lastError ? raw : null;
+  if (!last && truth.state !== 'failed') return null;
+  const message = String(last && last.message || truth.evidence || session && session.lastError || '').trim();
+  const cliExited = last ? last.kind === 'cli-exited' : /退出到系统终端/.test(message);
+  const at = Number(last && last.at) || Number(truth.completedAt) || Number(truth.observedAt) || 0;
+  const key = `${at}:${message}`;
+  if (session && session.failNoticeDismissedKey === key) return null;
+  return {
+    kind: cliExited ? 'cli-exited' : 'turn-failed',
+    title: cliExited ? 'CLI 已退出，点「重连」继续' : '上一轮执行失败 · 可继续发送',
+    at,
+    key,
+    message,
+    tail: last && Array.isArray(last.tail) ? last.tail.slice(-4) : [],
   };
 }
 

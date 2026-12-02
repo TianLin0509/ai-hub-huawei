@@ -23,7 +23,7 @@ const RULES = [
   ['agents', '#cfg-feature-agents'],
   ['shared', '.hub-feature-search, .cfg-tabs'],
   ['pet', '#cfg-hub-pet, #cfg-notify-mode-section'],
-  ['notify', '.config-notification-title, #config-notification-card'],
+  ['notify', '.config-notification-title, #config-notification-card, #cfg-fail-notice-field'],
   ['server', '.config-operations-title, .config-operations-card'],
   ['advanced', '#cfg-team-auto-approve-field, #cfg-work-file-root-field, #cfg-community-offline-field, #cfg-structured-primary-field'],
   ['display', '#cfg-boot-splash-field, .config-reading-title, #cfg-card-font-size, #cfg-composer-enter-field, #cfg-workspace-root-field, #cfg-codeagent-quota-placement-field'],

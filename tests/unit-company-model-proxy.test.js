@@ -1855,6 +1855,38 @@ test('review 3: before the stream, the error names the step (signature, upstream
   assert.match(failureStep('COMPANY_IDENTITY_HTTP_FAILED'), /身份校验/);
 });
 
+test('Issue #44：Claude 会话遇到上游 413 / 超上下文，改成 Claude Code 认得的 400 prompt is too long，不再显示 32MB', async () => {
+  const messages = { '/v1/messages': { convertRequest: b => b, convertResponse: r => r } };
+  const read = r => JSON.parse(r.text).error;
+  // 公司上游 413 不带正文（原来 Claude Code 只显示写死的「Request too large (max 32MB)」）。
+  const big = await transportWith({ complete: async () => new Response('', { status: 413 }) }, '/v1/messages', messages);
+  assert.equal(big.status, 400);
+  assert.equal(read(big).type, 'invalid_request_error');
+  assert.match(read(big).message, /^prompt is too long。上下文超过了模型一次能读的上限（上游 HTTP 413）/);
+  assert.match(read(big).message, /回退几轮.*\/compact.*新开会话/);
+  // 413 原文是体积超限（附件过大）而不是超上下文：保持原样（复核 P2）。
+  const bytes = await transportWith({ complete: async () => new Response('{"error":{"message":"Request Entity Too Large: attachment exceeds 20MB"}}', { status: 413 }) }, '/v1/messages', messages);
+  assert.equal(bytes.status, 413); assert.doesNotMatch(read(bytes).message, /prompt is too long/);
+  const ctx413 = await transportWith({ complete: async () => new Response('{"error":{"message":"context_length_exceeded"}}', { status: 413 }) }, '/v1/messages', messages);
+  assert.equal(ctx413.status, 400); assert.match(read(ctx413).message, /^prompt is too long/);
+  // vLLM 原话带数字：按协议格式写出，Claude Code 按差值决定截掉多少轮。
+  const vllm = await transportWith({ complete: async () => new Response(JSON.stringify({ error: { message: "This model's maximum context length is 344064 tokens. However, you requested 351200 tokens (351200 in the messages)." } }), { status: 400 }) }, '/v1/messages', messages);
+  assert.equal(vllm.status, 400);
+  assert.match(read(vllm).message, /^prompt is too long: 351200 tokens > 344064 maximum。/);
+  // 网关自己翻好的 413 / 超上下文（带 x-company-proxy-own）同样改写。
+  const own413 = await transportWith({ complete: async () => new Response(JSON.stringify({ type: 'error', error: { type: 'api_error', message: 'API 网关：这一问带的内容超过了网关一次能收的大小（HTTP 413）。' } }), { status: 413, headers: { 'x-company-proxy-own': '1' } }) }, '/v1/messages', messages);
+  assert.equal(own413.status, 413, '网关自己说的是体积超限，不改写'); assert.doesNotMatch(read(own413).message, /prompt is too long/);
+  const ownCtx = await transportWith({ complete: async () => new Response(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'API 网关：这轮对话超出了「deepseek-v4.1-flash」的上下文上限。' } }), { status: 400, headers: { 'x-company-proxy-own': '1' } }) }, '/v1/messages', messages);
+  assert.equal(ownCtx.status, 400); assert.match(read(ownCtx).message, /^prompt is too long/);
+  // 别的 400 不动；Codex / DSH 路径不动（它们原样显示人话）。
+  const other400 = await transportWith({ complete: async () => new Response(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'API 网关：这把 key 的额度用完了。' } }), { status: 400, headers: { 'x-company-proxy-own': '1' } }) }, '/v1/messages', messages);
+  assert.doesNotMatch(read(other400).message, /prompt is too long/);
+  const dsh = await transportWith({ complete: async () => new Response('{}', { status: 413 }) });
+  assert.equal(dsh.status, 413); assert.match(read(dsh).message, /HTTP 413（请求太大/);
+  const { isContextOverflow } = await load('failure-text.mjs');
+  assert.equal(isContextOverflow(500, 'maximum context length'), false, '5xx 不算超上下文');
+});
+
 test('review 5: the request slot is held until the stream ends, not released at the headers', { timeout: 30000 }, async () => {
   const { releaseOnEnd } = await load('server.mjs');
   let released = 0;
@@ -2358,9 +2390,30 @@ test('Claude 会话按公司模型目录的输入上限设上下文窗口，不�
   const dataDir = hubData();
   const glm = {};
   assert.equal(hubProxy.applyClaudeEnv(glm, { dataDir, sessionId: 'ctx-1', model: 'GLM-5.2-WX' }), 'GLM-5.2-WX');
-  assert.equal(glm.CLAUDE_CODE_MAX_CONTEXT_TOKENS, '169984');
+  assert.equal(glm.CLAUDE_CODE_MAX_CONTEXT_TOKENS, '161484', '输入上限 169984 留 5% 余量');
   const ds = { CLAUDE_CODE_MAX_CONTEXT_TOKENS: '1' };
   assert.equal(hubProxy.applyClaudeEnv(ds, { dataDir, sessionId: 'ctx-2', model: 'deepseek-v4.1-flash-1017' }), 'deepseek-v4.1-flash-1017');
-  assert.equal(ds.CLAUDE_CODE_MAX_CONTEXT_TOKENS, '344064');
+  assert.equal(ds.CLAUDE_CODE_MAX_CONTEXT_TOKENS, '326860', '输入上限 344064 留 5% 余量');
   assert.equal(hubProxy.claudeContextOf(dataDir, 'no-such-model', false), 0, '目录里没有的模型不设，保持 CLI 默认');
+});
+
+test('Issue #44：网关模型按实际输入上限（不是总窗口）下发，自动压缩在上游拒收之前触发', () => {
+  const dataDir = hubData();
+  const gw = require('../core/api-gateway');
+  const original = gw.contextOf;
+  try {
+    // 网关目录标的是总窗口 410K（输入 344064 + 输出 65536）。
+    gw.contextOf = () => 410000;
+    const same = hubProxy.claudeContextOf(dataDir, 'deepseek-v4.1-flash-1017', true);
+    assert.equal(same, 326860, '公司目录有同名模型：用它的输入上限 344064，再留 5%');
+    assert.equal(hubProxy.claudeContextOf(dataDir, 'DeepSeek-V4.1-Flash-1017', true), 326860, '模型名大小写不同也认');
+    const other = hubProxy.claudeContextOf(dataDir, 'some-gateway-model', true);
+    assert.equal(other, Math.floor((410000 - 65536) * 0.95), '目录外的模型：总窗口扣掉输出预留再留 5%');
+    // Claude Code 自动压缩约在「窗口 - 2 万输出 - 1.3 万缓冲」时触发，必须低于上游真实输入上限 344064。
+    for (const window of [same, other]) assert.ok(window - 20000 - 13000 < 344064 - 30000, `窗口 ${window} 的压缩点离上限要留足余量`);
+    gw.contextOf = () => 128000;
+    assert.equal(hubProxy.claudeContextOf(dataDir, 'some-gateway-model', true), 0, '网关没写上下文（保守默认 128000）时不设');
+    gw.contextOf = () => 200000;
+    assert.equal(hubProxy.claudeContextOf(dataDir, 'some-gateway-model', true), Math.floor((200000 - 32768) * 0.95), '小窗口按 16% 扣输出预留');
+  } finally { gw.contextOf = original; }
 });

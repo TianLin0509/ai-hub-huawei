@@ -75,6 +75,9 @@ function previewExtension(value) {
   return path.extname(String(value || '')).toLowerCase();
 }
 
+// 预览的 Markdown 文件内容不可信：剥掉 data-action，文件里手写的按钮触发不了页面上的卡片动作（拉网络图片、复制等）。
+const PREVIEW_SANITIZE = { FORBID_ATTR: ['data-action'] };
+
 function createPreviewPanelController({
   document,
   ipcRenderer,
@@ -84,6 +87,7 @@ function createPreviewPanelController({
   fs,
   marked,
   DOMPurify,
+  cardMedia = null,
   getActiveSessionId,
   getActiveMeetingId,
   getActiveCwd,
@@ -1296,9 +1300,9 @@ function createPreviewPanelController({
             && typeof marked.parser === 'function') {
           const tokens = marked.lexer(result.content);
           parsedOutline = extractMarkdownOutline(result.content, tokens, { includeEmpty: true });
-          html = DOMPurify.sanitize(marked.parser(tokens));
+          html = DOMPurify.sanitize(marked.parser(tokens), PREVIEW_SANITIZE);
         } else {
-          html = DOMPurify.sanitize(marked.parse(result.content));
+          html = DOMPurify.sanitize(marked.parse(result.content), PREVIEW_SANITIZE);
         }
       }
       catch (error) { return failRender(`Markdown 渲染失败：${String(error && error.message || error)}`); }
@@ -1307,6 +1311,12 @@ function createPreviewPanelController({
       markdown.className = 'preview-markdown';
       markdown.innerHTML = html;
       previewBodyEl.appendChild(markdown);
+      // ```mermaid 代码块画成图（Issue #40）：与会话卡片共用离线 mermaid 与沙箱框架，只在有图时才加载；画不出来保留代码块并加一行说明。
+      if (cardMedia && typeof cardMedia.processMarkdown === 'function') {
+        try {
+          if (cardMedia.processMarkdown(markdown) > 0) markdown.addEventListener('click', event => { cardMedia.onClick(event); });
+        } catch (error) { console.warn('[preview-mermaid]', error && error.message); }
+      }
       installMarkdownOutline(tab, markdown, result.content, parsedOutline);
       restoreBodyScroll(scroll, token, tab.id);
       return true;

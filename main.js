@@ -1221,11 +1221,16 @@ require('./core/cli-exit-watch').createCliExitWatch({
   manager: sessionManager,
   onExited: ({ sessionId, failedAt, kind }) => {
     const session = sessionManager.getSession(sessionId);
+    // 退出前屏幕最后几行：界面「详情」里给出，同时记进 window-events.log，提示被关掉后仍能在诊断里查到。
+    let tail = [];
+    try { tail = require('./core/host-shell-detector').hostShellExitTail(sessionManager.sessions.get(sessionId)?.ringBuffer); } catch {}
+    try { searchEventLog('turn-failed', { sessionId: String(sessionId).slice(0, 80), kind: String(kind || ''), reason: 'cli-exited-to-shell', at: new Date(failedAt).toISOString(), tail: tail.join(' | ').slice(0, 600) }); } catch {}
     sendToRenderer('turn-failed-event', {
       hubSessionId: sessionId, transcriptPath: session ? session.transcriptPath : null, failedAt,
       meetingId: session ? session.meetingId : null, kind, signalSource: 'cli-exited-to-shell', turnId: null,
       message: 'CLI 已退出到系统终端，本轮没有完成；请重连会话后再发消息。',
       occurrenceId: `cli-exit:${sessionId}:${failedAt}`,
+      exitTail: tail,
     });
     petTurnFailed(sessionId, failedAt, 'CLI 已退出到系统终端，本轮没有完成。');
   },

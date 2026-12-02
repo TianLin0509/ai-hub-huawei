@@ -85,6 +85,25 @@ function sizeMermaidSvg(svg) {
   return { svg: sized, width, height };
 }
 
+// marked 直出的 mermaid 代码块（<pre><code class="language-mermaid">）包进 .code-block-wrap[data-lang=mermaid]，
+// 与会话卡片的代码块同构；已包过的不重复包。返回新包的块数。
+function wrapMarkdownMermaid(root, doc = root?.ownerDocument) {
+  if (!root?.querySelectorAll || !doc) return 0;
+  let count = 0;
+  for (const code of root.querySelectorAll('pre > code')) {
+    if (!/(?:^|\s)language-mermaid(?:\s|$)/i.test(code.className || '')) continue;
+    const pre = code.parentElement || code.parentNode;
+    if (!pre || pre.closest?.('.code-block-wrap')) continue;
+    const wrap = doc.createElement('div');
+    wrap.className = 'code-block-wrap md-mermaid-wrap';
+    wrap.dataset.lang = 'mermaid';
+    pre.parentNode.insertBefore(wrap, pre);
+    wrap.appendChild(pre);
+    count++;
+  }
+  return count;
+}
+
 function svgDataUrl(svg) { return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg); }
 
 function createCardMedia({ document: doc, window: win, getCwd = () => null, copyText = null, fs: fsApi,
@@ -279,23 +298,38 @@ function createCardMedia({ document: doc, window: win, getCwd = () => null, copy
     return mermaidLoad;
   }
 
-  async function drawMermaid(source) {
+  // 配色：会话卡片保持原样（白底 + default 配色）；文件预览里的图（md-mermaid-wrap）按图块所在位置的
+  // 计算 color-scheme 取配色——深色用 dark，其余 default。按图块而不是按根节点判断：局部浅色的面板（如助理面板）
+  // 在深色主题下也画浅色图。
+  function mermaidTheme(wrap) {
+    try {
+      if (!wrap || !wrap.classList || !wrap.classList.contains('md-mermaid-wrap')) return 'default';
+      const scheme = win && typeof win.getComputedStyle === 'function' ? win.getComputedStyle(wrap).colorScheme : '';
+      const value = String(scheme || '');
+      return /\bdark\b/.test(value) && !/\blight\b/.test(value) ? 'dark' : 'default';
+    } catch { return 'default'; }
+  }
+
+  async function drawMermaid(source, theme = 'default') {
     await loadMermaid();
     const seq = ++frameSeq;
-    const { svg } = await frameCall(seq, { type: 'render', seq, id: 'hub-mermaid-' + (++renderSeq), source });
+    const { svg } = await frameCall(seq, { type: 'render', seq, id: 'hub-mermaid-' + (++renderSeq), source, theme });
     return sizeMermaidSvg(svg);
   }
 
-  function renderMermaid(source) {
-    if (mermaidCache.has(source)) return mermaidCache.get(source);
+  function cacheKey(source, theme) { return (theme || 'default') + '\n' + source; }
+
+  function renderMermaid(source, theme = 'default') {
+    const key = cacheKey(source, theme);
+    if (mermaidCache.has(key)) return mermaidCache.get(key);
     const job = Promise.resolve().then(() => {
       if (source.length > MAX_MERMAID_CHARS) throw new Error('图表源码太长');
       const risk = mermaidRisk(source);
       if (risk) throw new Error(risk);
-      return drawMermaid(source);
+      return drawMermaid(source, theme);
     });
-    const settled = job.then(value => ({ ok: true, ...value }), error => ({ ok: false, error: String(error?.message || error).split('\n')[0].slice(0, 160) }));
-    remember(mermaidCache, source, settled, 100);
+    const settled = job.then(value => ({ ok: true, theme, ...value }), error => ({ ok: false, error: String(error?.message || error).split('\n')[0].slice(0, 160) }));
+    remember(mermaidCache, key, settled, 100);
     return settled;
   }
 
@@ -313,6 +347,8 @@ function createCardMedia({ document: doc, window: win, getCwd = () => null, copy
     wrap.querySelector('.card-mermaid-note')?.remove();
     const figure = doc.createElement('div'); figure.className = 'card-mermaid-figure'; figure.dataset.copyExclude = '';
     const thumb = doc.createElement('button'); thumb.type = 'button'; thumb.className = 'card-mermaid-thumb';
+    wrap.dataset.mermaidTheme = result.theme || 'default';
+    if (result.theme === 'dark') figure.classList.add('card-mermaid-dark');
     thumb.dataset.action = 'card-media-zoom'; thumb.title = '点开放大';
     const img = doc.createElement('img'); img.className = 'card-mermaid-img'; img.alt = 'mermaid 图';
     img.src = svgDataUrl(result.svg);
@@ -372,7 +408,7 @@ function createCardMedia({ document: doc, window: win, getCwd = () => null, copy
       if (!source.trim()) continue;
       wrap.dataset.mermaidState = 'pending';
       drawing = true;
-      renderMermaid(source).then(result => applyMermaid(wrap, result)).finally(() => { drawing = false; pumpMermaid(); });
+      renderMermaid(source, mermaidTheme(wrap)).then(result => applyMermaid(wrap, result)).finally(() => { drawing = false; pumpMermaid(); });
       return;
     }
   }
@@ -394,12 +430,58 @@ function createCardMedia({ document: doc, window: win, getCwd = () => null, copy
     for (const holder of card.querySelectorAll('.card-md-image[data-md-image-src]')) {
       try { processImage(holder, cwd); } catch (error) { console.warn('[card-media] image:', error?.message); }
     }
+    processMermaidBlocks(card);
+  }
+
+  // 预览面板等「普通 Markdown」（marked 直出的 <pre><code class="language-mermaid">，没经过会话卡片的代码块包装）：
+  // 先包成与卡片相同的 .code-block-wrap，再走同一套懒渲染、回退与「复制源码」（Issue #40）。图片不在这里处理。
+  // 文件内容由用户或 AI 随手写，里面手写的 data-action（例如冒充「显示网络图片」按钮）一律剥掉：
+  // 预览容器里只认这里生成的按钮，文件本身触发不了主进程拉网络图片、复制等动作。
+  function processMarkdown(root) {
+    if (!root?.querySelectorAll) return 0;
+    for (const node of root.querySelectorAll('[data-action]')) node.removeAttribute('data-action');
+    const count = wrapMarkdownMermaid(root, doc);
+    if (count) { markdownRoots.add(root); watchThemeChanges(); }
+    processMermaidBlocks(root);
+    return count;
+  }
+
+  // 切换 Hub 主题后，已画好的预览图按新配色重画（会话卡片不跟主题，不动）。
+  const markdownRoots = new Set();
+  let themeWatcher = null;
+  function watchThemeChanges() {
+    if (themeWatcher !== null) return;
+    const MO = win && win.MutationObserver;
+    const target = doc.documentElement;
+    if (typeof MO !== 'function' || !target) { themeWatcher = false; return; }
+    themeWatcher = new MO(() => refreshThemes());
+    themeWatcher.observe(target, { attributes: true, attributeFilter: ['data-theme', 'class'] });
+    if (doc.body) themeWatcher.observe(doc.body, { attributes: true, attributeFilter: ['data-theme', 'class'] });
+  }
+
+  function refreshThemes() {
+    for (const root of markdownRoots) {
+      if (!root.isConnected) { markdownRoots.delete(root); continue; }
+      for (const wrap of root.querySelectorAll('.md-mermaid-wrap[data-mermaid-state="shown"]')) {
+        if ((wrap.dataset.mermaidTheme || 'default') === mermaidTheme(wrap)) continue;
+        wrap.querySelector('.card-mermaid-figure')?.remove();
+        const pre = wrap.querySelector('pre');
+        if (pre) pre.style.display = '';
+        wrap.classList.remove('card-mermaid-rendered', 'card-mermaid-show-source');
+        delete wrap.dataset.mermaidState; delete wrap.dataset.mermaidTheme;
+        forget(wrap);
+      }
+      processMermaidBlocks(root);
+    }
+  }
+
+  function processMermaidBlocks(card) {
     const blocks = card.querySelectorAll('.code-block-wrap[data-lang="mermaid"]:not([data-mermaid-state])');
     if (!blocks.length) return;
     pruneDetached();
     // 已画过的同一份源码立刻贴回（流式刷新整张卡时不闪）；新源码等进入可视区再画。
     for (const wrap of blocks) {
-      const cached = mermaidCache.get(mermaidSource(wrap));
+      const cached = mermaidCache.get(cacheKey(mermaidSource(wrap), mermaidTheme(wrap)));
       if (cached) { wrap.dataset.mermaidState = 'pending'; cached.then(result => applyMermaid(wrap, result)); }
       else watchMermaid(wrap);
     }
@@ -431,7 +513,8 @@ function createCardMedia({ document: doc, window: win, getCwd = () => null, copy
       if (!img) return true;
       if (wrap) {
         const copyBtn = button('复制源码'); copyBtn.addEventListener('click', () => copy(mermaidSource(wrap), copyBtn));
-        openZoom(img.src, 'mermaid 图', [copyBtn]);
+        const modal = openZoom(img.src, 'mermaid 图', [copyBtn]);
+        if (wrap.querySelector('.card-mermaid-dark')) modal.classList.add('card-mermaid-dark');
       } else openZoom(img.src, img.alt || '查看图片');
       return true;
     }
@@ -439,8 +522,8 @@ function createCardMedia({ document: doc, window: win, getCwd = () => null, copy
   }
 
   // _drawMermaidUnchecked 只给界面测试用：跳过第一道关键字检查，验证小框架这道防线本身挡得住。
-  return { processCard, onClick, openZoom, _drawMermaidUnchecked: drawMermaid,
+  return { processCard, processMarkdown, onClick, openZoom, _drawMermaidUnchecked: drawMermaid, _mermaidTheme: mermaidTheme,
     _mermaidStats: () => ({ drawing, queued: drawQueue.length, watching: observedWraps.size }) };
 }
 
-module.exports = { classifyImageSource, resolveLocalImage, sizeMermaidSvg, mermaidRisk, createCardMedia, IMAGE_EXT };
+module.exports = { classifyImageSource, resolveLocalImage, sizeMermaidSvg, mermaidRisk, wrapMarkdownMermaid, createCardMedia, IMAGE_EXT };

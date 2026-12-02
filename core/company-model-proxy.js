@@ -155,15 +155,25 @@ function applyEndpointNoProxy(env, endpoint) {
 // （WeLink 反馈：DeepSeek V4.1 输入上限 344064，Claude 会话 200K 就压缩）。按目录的输入上限告诉它（CLAUDE_CODE_MAX_CONTEXT_TOKENS，
 // Claude Code 对未知模型的提示里就是这么建议的）；取输入上限不取总窗口，理由同 dshContextOf。读不到真实值（网关目录没缓存时
 // contextOf 回的是保守默认）就不设，保持 CLI 默认。
+// Issue #44（2026-12-03）：网关目录写的是「总窗口」（DeepSeek V4.1 标 410K = 输入 344064 + 输出 65536），以前原样下发，
+// Claude Code 要到约 37.7 万才自动压缩，34.4 万时就先被上游 413 拒收、压缩也救不回来。现在按「实际输入上限」再留 5% 余量下发：
+// 同名模型在公司目录里有输入上限就用它；没有就从总窗口里扣掉输出预留（总窗口的 16%，夹在 32768～65536 之间）。
+// DeepSeek V4.1 下发 326860，CLI 约在 29.4 万自动压缩，离上游上限还有约 5 万，压缩请求本身也装得下。
+const CLAUDE_CONTEXT_MARGIN = 0.95;
+const outputReserve = total => Math.min(65536, Math.max(32768, Math.round(total * 0.16)));
+function companyInputOf(dataDir, model) {
+  const id = String(model || '').toLowerCase();
+  const m = id ? companyModels(dataDir).find(x => x.id.toLowerCase() === id) : null;
+  return m && Number.isInteger(m.input) && m.input > 0 ? m.input : 0;
+}
 function claudeContextOf(dataDir, model, gateway) {
-  let value = 0;
-  if (gateway) {
+  let input = companyInputOf(dataDir, model);
+  if (gateway && !input) {
     const c = gatewayConfig().contextOf(dataDir, model);
-    value = c === require('./api-gateway-catalog').DEFAULT_CONTEXT ? 0 : c;
-  } else {
-    const m = companyModels(dataDir).find(x => x.id === model);
-    value = m ? m.input : 0;
+    const total = c === require('./api-gateway-catalog').DEFAULT_CONTEXT ? 0 : c;
+    input = total > 0 ? total - outputReserve(total) : 0;
   }
+  const value = Math.floor(input * CLAUDE_CONTEXT_MARGIN);
   return Number.isInteger(value) && value >= 32000 ? value : 0;
 }
 
