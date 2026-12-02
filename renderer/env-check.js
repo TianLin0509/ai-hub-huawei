@@ -19,6 +19,8 @@
   };
   let dialog = null, result = null, running = null, expanded = new Set(), message = '', messageBad = false;
   let tab = 'features', cliState = null, doctorState = null, ocrState = null, installing = new Set(), recheckOnFocus = false;
+  // 正在处理的项（2026-12-02「绝不没有响应」）：处理期间这一项的按钮变灰写「处理中…」，免得用户以为没点上又点一次。
+  const fixing = new Set();
   const COMPONENTS = new Set(['codeagent', 'claude', 'codex', 'dsh', 'git-bash', 'node', 'welink', 'ppt-doctor']);
   const INSTALLABLE = new Set(['claude', 'codex', 'dsh']);
   // r58：组件中心每个会下载的组件都显示公司内源状态（renderer/download-source-view.js）。
@@ -87,13 +89,15 @@
       const own = item.id === 'dsh' ? (item.fixes || []).find(f => f.act === 'dsh-install') : null;
       const global = item.id === 'dsh' ? (item.fixes || []).findIndex(f => f.act === 'dsh-install-global') : -1;
       return installButtons(item.id, own && own.label)
-        + (global >= 0 && !installing.has(item.id) && !ACTIVE.has(componentState(item.id)?.phase) ? `<button type="button" class="ec-btn" data-ec-fix="${esc(item.id)}:${global}">${esc(item.fixes[global].label)}</button>` : '');
+        + (global >= 0 && !installing.has(item.id) && !fixing.has(item.id) && !ACTIVE.has(componentState(item.id)?.phase) ? `<button type="button" class="ec-btn" data-ec-fix="${esc(item.id)}:${global}">${esc(item.fixes[global].label)}</button>` : '');
     }
     if (item.status === 'ok' || item.status === 'off') return '';
+    if (fixing.has(item.id)) return '<button type="button" class="ec-btn" disabled>处理中…</button>';
     return (item.fixes || []).slice(0, 2).map((f, i) => `<button type="button" class="ec-btn${i === 0 && item.status === 'bad' ? ' primary' : ''}" data-ec-fix="${esc(item.id)}:${i}">${esc(f.label)}</button>`).join('');
   }
 
-  function componentState(id) { return id === 'ppt-doctor' ? doctorState : cliState?.tools?.[id]; }
+  // 体检里叫 git-bash，安装器里叫 git：对上之后 Git 这一行装的时候也有进度条。
+  function componentState(id) { return id === 'ppt-doctor' ? doctorState : cliState?.tools?.[id === 'git-bash' ? 'git' : id]; }
   function installButtons(id, label) {
     const busy = installing.has(id) || ACTIVE.has(componentState(id)?.phase);
     const another = id !== 'ppt-doctor' && cliState?.busy && cliState.busy !== id;
@@ -400,7 +404,12 @@
     // 错误卡里的主操作按钮（data-hub-err-act="env-check:<项>:<序号>"）也走这里；卡片自带的求助按钮由错误卡自己处理。
     const cardBtn = !fixBtn && t.closest('[data-hub-err-act^="env-check:"]');
     const hit = findFix(fixBtn ? fixBtn.dataset.ecFix : cardBtn ? cardBtn.getAttribute('data-hub-err-act') : '');
-    if (hit) { event.preventDefault(); event.stopPropagation(); void doFix(hit.item, hit.fix); }
+    if (hit) {
+      event.preventDefault(); event.stopPropagation();
+      if (fixing.has(hit.item.id)) return;
+      fixing.add(hit.item.id); render();
+      void doFix(hit.item, hit.fix).finally(() => { fixing.delete(hit.item.id); render(); });
+    }
   }
 
   // focus：定位中心的 id（启动中心点「跑不起来 / 版本太低」的卡片时），直接展开那一项的结论卡。

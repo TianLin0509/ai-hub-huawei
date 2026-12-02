@@ -26,3 +26,12 @@
 .wn-banner-more { flex: none; color: var(--brand); font-size: 12px; }
 /* 5.6 正式版致谢（从主页挪来）：更新日志顶上一行。 */
 .wn-thanks { margin: 0 0 12px; color: var(--fg-muted); font-size: 12px; line-height: 1.7; }
+.wn-badge { display: inline-block; margin-right: 6px; padding: 0 6px; border-radius: 6px; font-size: 12px; font-weight: 600; line-height: 1.5; color: var(--brand); background: var(--brand-tint); vertical-align: baseline; }
+.wn-older { margin-top: 8px; border-top: 1px solid var(--border-subtle); padding-top: 10px; }
+.wn-older > summary { cursor: pointer; font-size: 12px; color: var(--fg-muted); user-select: none; list-style: none; padding: 4px 0; }
+.wn-older > summary::-webkit-details-marker { display: none; }
+.wn-older > summary::before { content: '▸ '; color: var(--brand); }
+.wn-older[open] > summary::before { content: '▾ '; }
+.wn-older > summary:hover { color: var(--brand); }
+/* 升级提示里的活动一行（renderer/issue-reward.js） */
+.wn-reward { margin: 0 0 8px; padding: 4px 8px; border-radius: 8px; font-size: 12px; color: var(--status-warning); background: rgba(var(--rgb-warning), .12); }

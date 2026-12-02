@@ -579,6 +579,7 @@
   "本次新增": "New this time",
   "这个版本没有带更新日志。": "This version has no changelog.",
   "更新日志": "Changelog",
+  "展开更早的 {0} 个版本": "Show {0} earlier versions",
   "· 这次升级带来 {0} 个版本的改动": "· this update brings changes from {0} versions",
   "当前 v{0}{1}": "Current v{0}{1}",
   "已更新到 v{0}": "Updated to v{0}",
@@ -937,5 +938,15 @@
   "正在创建内源 Issue…": "Creating inner-source Issue…",
   "登录态已确认，正在向公司内源创建 Issue…": "Sign-in confirmed; creating inner-source Issue…",
   "正在改发 WeLink…": "Falling back to WeLink…",
-  "内源暂不可用，正在自动改发维护人 WeLink…": "Inner-source unavailable; automatically sending to maintainer via WeLink…"
+  "内源暂不可用，正在自动改发维护人 WeLink…": "Inner-source unavailable; automatically sending to maintainer via WeLink…",
+  "点「一键升级」：Hub 在后台下载新版，下完会弹出 CodeAgent 安装窗口，点「安装」；Windows 弹出管理员确认时选「是」。Hub 会一直显示进度，装完自动确认版本。": "Click \"One-click upgrade\": Hub downloads the new version in the background, then the CodeAgent installer opens. Click \"Install\", and choose \"Yes\" if Windows asks for admin approval. Hub keeps showing progress and confirms the version when done.",
+  "{0}（已用 {1}）": "{0} ({1} elapsed)",
+  "放到后台": "Run in background",
+  "关掉这个窗口，升级在后台继续": "Close this window; the upgrade continues in the background",
+  "升级中…": "Upgrading…",
+  "CodeAgent 升级已结束": "CodeAgent upgrade finished",
+  "安装 Claude Code": "Install Claude Code",
+  "安装 Codex": "Install Codex",
+  "CodeAgent 一键安装 / 升级": "CodeAgent one-click install / upgrade",
+  "进行中…": "In progress…"
 }

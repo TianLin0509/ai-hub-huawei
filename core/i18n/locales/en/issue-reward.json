@@ -1,0 +1,21 @@
+{
+  "提 issue 赢 ChatGPT Plus 会员": "Report issues, win ChatGPT Plus",
+  "每月被采纳 issue 最多的前 5 位用户，各送 1 个月 ChatGPT Plus 会员": "Each month, the top 5 users by accepted issues each get 1 month of ChatGPT Plus",
+  "从 v5.6.183 起，按自然月统计": "Counted per calendar month, starting from v5.6.183",
+  "以「一键反馈」提交到内源 Issue、并被维护人标记采纳的条数为准": "Counts issues submitted via One-click Feedback to the project Issues and marked accepted by maintainers",
+  "同一问题以最先提交的人计": "Duplicate issues count for whoever reported first",
+  "每月初公布上月前 5 名，并经内源账号联系发放": "Last month's top 5 are announced early each month and contacted via their project account",
+  "活动细则：": "Rules:",
+  "🎁 有奖活动": "🎁 Reward",
+  "细则 ⓘ": "Rules ⓘ",
+  "一键反馈还没准备好，请稍后在右上角菜单里点「一键反馈」": "One-click Feedback is not ready yet. Try again later from the menu at top right.",
+  "已收起活动卡，之后不再显示；活动说明在「一键反馈」窗口里也能看到": "Card hidden for good. You can still find the details in the One-click Feedback window.",
+  "收起，不再显示": "Hide for good",
+  "收起活动卡": "Hide reward card",
+  "每月有奖": "Monthly reward",
+  "v5.6.183 起": "Since v5.6.183",
+  "{0}，感谢每一位帮 AI HUB 变好的你。": "{0}. Thank you for helping make AI HUB better.",
+  "去提 issue ›": "Report an issue ›",
+  "活动细则 ⓘ": "Rules ⓘ",
+  "，详见「一键反馈」": " — see One-click Feedback"
+}

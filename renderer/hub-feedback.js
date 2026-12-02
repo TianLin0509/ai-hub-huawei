@@ -85,6 +85,7 @@
       <div class="au-head"><div class="au-title"><strong>一键反馈</strong><span data-hf="to">发给 AI HUB 维护人，帮你排查问题</span></div>
         <button type="button" class="au-close" data-hf="close" title="关闭">✕</button></div>
       <div class="au-body">
+        ${window.__issueReward?.stripHtml?.() || ''}
         <div class="hf-issue-bar" data-hf="issue-bar" hidden>
           <div class="hf-cats" role="radiogroup" aria-label="反馈类型">
             <button type="button" class="hf-cat active" data-hf-cat="bug">遇到问题</button>

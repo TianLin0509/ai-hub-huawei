@@ -66,3 +66,55 @@ test('随程序发的日志文件格式正确，且包含当前版本', () => {
   const { version } = require('../package.json');
   assert.ok(entries.some(e => e.version === version), `更新日志里没有当前版本 ${version}`);
 });
+
+test('更新日志弹窗按模块高亮标签，并默认只展开最近 5 版及全部未读，更早版本折叠', () => {
+  const vm = require('node:vm');
+  const openWith = ({ total = 8, seen = `1.0.${total}` } = {}) => {
+    let dialogNode = null;
+    const makeEl = tag => ({
+      tagName: tag.toUpperCase(), className: '', innerHTML: '', open: false, style: {},
+      setAttribute() {}, addEventListener() {}, before() {}, remove() {},
+      showModal() { this.open = true; }, close() { this.open = false; },
+    });
+    const document = {
+      readyState: 'complete', createElement: makeEl,
+      getElementById: () => null, querySelector: () => null,
+      head: { append() {} },
+      body: { appendChild: node => { dialogNode = node; } },
+    };
+    const entries = Array.from({ length: total }, (_, i) => ({
+      version: `1.0.${total - i}`,
+      date: '2026-12-02',
+      notes: i === 0
+        ? ['【命令行工具】修复一键安装', '会议：新增低开销开关', '注意：升级前请先保存工作', '设置 → 高级：普通描述不误拆']
+        : [`【更新】第 ${total - i} 版说明`],
+    }));
+    const store = new Map(seen ? [['hub:whatsNew:lastSeenVersion', seen]] : []);
+    const window = {};
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../renderer/whats-new.js'), 'utf8'), {
+      document, window, setTimeout: () => 1, clearTimeout() {},
+      localStorage: { getItem: k => store.get(k), setItem: (k, v) => store.set(k, v) },
+      require: name => {
+        if (name === '../core/distribution') return { updateConfig: {}, editionVersion: `1.0.${total}`, target: 'company', featureEnabled: () => true };
+        if (name === '../core/app-update/release-history') return { entriesSince, loadHistory: () => entries };
+        if (name === '../core/data-dir') return { getHubDataDir: () => os.tmpdir() };
+        return require(name);
+      },
+    });
+    window.__whatsNew.open();
+    return dialogNode.innerHTML;
+  };
+
+  const html8 = openWith({ total: 8, seen: '1.0.8' });
+  assert.match(html8, /<span class="wn-badge">命令行工具<\/span>修复一键安装/);
+  assert.match(html8, /<span class="wn-badge">会议<\/span>新增低开销开关/);
+  assert.doesNotMatch(html8, /<span class="wn-badge">注意/);
+  assert.doesNotMatch(html8, /<span class="wn-badge">设置/);
+  assert.match(html8, /<details class="wn-older"><summary>展开更早的 3 个版本<\/summary>/);
+
+  const htmlUnread6 = openWith({ total: 8, seen: '1.0.2' });
+  assert.match(htmlUnread6, /<details class="wn-older"><summary>展开更早的 2 个版本<\/summary>/);
+
+  const html4 = openWith({ total: 4, seen: '1.0.4' });
+  assert.doesNotMatch(html4, /wn-older/);
+});

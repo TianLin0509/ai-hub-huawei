@@ -68,10 +68,16 @@ function registerFirstRunIpc(ipcMain, { dataDir, isCompany, send, envCheck, tool
     },
   };
 
-  let running = null;
+  let running = null, again = null;
   const runner = prep.createPrep({ isCompany: isCompany(), deps, emit: event => send('first-run:event', event) });
+  // 正在跑时又要求重查（如刚装好 CodeAgent）：跑完再补一轮，不吞掉这次请求，免得页面停在旧结果上（2026-12-02）。
   const start = mode => {
-    if (!running) running = runner.run(mode).finally(() => { running = null; });
+    if (running) { again = again === 'full' || mode === 'full' ? 'full' : mode; return running; }
+    running = runner.run(mode).finally(() => {
+      running = null;
+      const next = again; again = null;
+      if (next) void start(next).catch(error => console.warn('[first-run] 补跑没完成：' + error.message));
+    });
     return running;
   };
   function mode() {

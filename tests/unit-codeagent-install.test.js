@@ -17,7 +17,7 @@ function fakeInstaller(dir, name = 'Cli3.0-Setup.exe', { size = 25 * 1024 * 1024
   fs.truncateSync(file, size);
   return file;
 }
-function harness({ command = '', versions = [], runResults = [], sig = GOOD_SIG, local = [], afterInstallCommand = 'C:\\Program Files\\CodeAgentCLI\\codeagent.bat' } = {}) {
+function harness({ command = '', versions = [], runResults = [], sig = GOOD_SIG, local = [], afterInstallCommand = 'C:\\Program Files\\CodeAgentCLI\\codeagent.bat', bootLog = { size: () => 0, readFrom: () => '' }, clock, stopOutput = null } = {}) {
   const dataDir = tmp();
   const calls = { run: [], rediscover: 0, states: [] };
   let cmd = command;
@@ -29,11 +29,13 @@ function harness({ command = '', versions = [], runResults = [], sig = GOOD_SIG,
     run: async (file, args, opts) => {
       const snapshotDir = fs.existsSync(path.join(dataDir, 'codeagent-install')) ? fs.readdirSync(path.join(dataDir, 'codeagent-install')) : [];
       calls.run.push({ file, args, opts, jobs: snapshotDir });
+      if (opts && opts.stopWhen && stopOutput && opts.stopWhen(stopOutput)) return { code: 'stopped', stopped: true, stdout: stopOutput, stderr: '' };
       return runResults.length ? runResults.shift() : { code: 0, stdout: '', stderr: '' };
     },
     signature: async () => sig,
-    localInstallers: () => local,
-    onState: s => calls.states.push(s.phase),
+    localInstallers: () => (typeof local === 'function' ? local() : local),
+    onState: s => { calls.states.push(s.phase); calls.messages = (calls.messages || []).concat(s.message || ''); },
+    bootLog, updateLog: { size: () => 0, readFrom: () => '' }, sleep: async ms => { if (clock) clock.t += ms; }, ...(clock ? { now: () => clock.t } : {}),
   });
   return { installer, calls, dataDir };
 }
@@ -176,4 +178,83 @@ test('子进程一律隐藏窗口，不用 detached 或可见控制台', () => {
     assert.doesNotMatch(text, /detached\s*:\s*true|-NoExit|DETACHED_PROCESS|pythonw/, file);
   }
   assert.match(fs.readFileSync(path.join(__dirname, '../core/codeagent-install.js'), 'utf8'), /windowsHide: true/);
+});
+
+// 2026-12-02 公司回执 Q-1202-03：codeagent update 拉起图形安装器就退出；Hub 跟着安装器启动日志等到真正装完。
+function scriptedLog(steps) {
+  let text = '', i = 0;   // 每读一次日志追加 steps 里的下一段
+  return { size: () => 0, readFrom: () => { if (i < steps.length) text += steps[i++]; return text; } };
+}
+test('升级拉起安装窗口：提示去窗口点「安装」，进入写文件，窗口关闭后按新版本报完成', async () => {
+  const bootLog = scriptedLog(['start ver=1.2615.02.06\nwebview2=found\nhost=launch pid=1\n', '', 'mode=worker instdir=C:/x\n', 'host=exit code=0 (tauri handled)\n']);
+  const { installer, calls } = harness({ command: 'codeagent', versions: ['1.2615.02.05', '1.2615.02.06'], bootLog, clock: { t: 1e6 } });
+  const r = await installer.start();
+  assert.equal(r.phase, 'done', r.message);
+  assert.match(r.message, /升级完成 v1\.2615\.02\.06（原来 v1\.2615\.02\.05）/);
+  assert.ok(calls.states.includes('waiting-installer'));
+  assert.ok(calls.messages.some(m => /安装窗口已打开.*点「安装」/.test(m)));
+  assert.ok(calls.messages.some(m => /正在安装新版/.test(m)));
+});
+test('安装窗口关了但版本没变：说没装上，不说「已是最新版」', async () => {
+  const bootLog = scriptedLog(['start ver=1.2615.02.06\nhost=launch pid=1\n', 'host=exit code=0\n']);
+  const { installer } = harness({ command: 'codeagent', versions: ['1.2615.02.05', '1.2615.02.05'], bootLog, clock: { t: 0 } });
+  const r = await installer.start();
+  assert.equal(r.phase, 'error');
+  assert.equal(r.code, 'CA_UPDATE_NOT_APPLIED');
+  assert.doesNotMatch(r.message, /已是最新版/);
+});
+test('已有安装窗口开着（mutex=busy）：提示先处理那个窗口；20 分钟没装完给超时说明', async () => {
+  const bootLog = scriptedLog(['start ver=1.2615.02.06\nmutex=busy host-alive, quit (concurrent install)\n']);
+  const { installer, calls } = harness({ command: 'codeagent', versions: Array(400).fill('1.2615.02.05'), bootLog, clock: { t: 0 } });
+  const r = await installer.start();
+  assert.equal(r.phase, 'error');
+  assert.equal(r.code, 'CA_UPDATE_INSTALLER_WAIT');
+  assert.ok(calls.messages.some(m => /已经有一个 CodeAgent 安装窗口开着/.test(m)));
+});
+test('没有安装器日志（更新器直接换文件）：不等待，照旧报结果', async () => {
+  const { installer } = harness({ command: 'codeagent', versions: ['1.2615.02.03', '1.2615.02.03'] });
+  const r = await installer.start();
+  assert.equal(r.phase, 'done'); assert.equal(r.upToDate, true);
+});
+
+// 2026-12-02 绿区实测：同一官方安装包带 /S 直接写文件、不出安装窗口。升级时 codeagent update 一下完就结束它，Hub 用 /S 静默装。
+test('升级：下到 100% 就接手，核签名后 /S 静默安装，不弹安装窗口', async () => {
+  const dl = tmp();
+  const file = fakeInstaller(dl, 'Cli3.0-Setup-1796180000000.exe');
+  const { installer, calls } = harness({ command: 'codeagent', versions: ['1.2615.02.05', '1.2615.02.06'],
+    stopOutput: 'Downloading...: 100%\n', local: () => [{ path: file, size: fs.statSync(file).size, mtime: Date.now() }], clock: { t: Date.now() } });
+  const r = await installer.start();
+  assert.equal(r.phase, 'done', r.message);
+  assert.match(r.message, /升级完成 v1\.2615\.02\.06（原来 v1\.2615\.02\.05）/);
+  assert.ok(calls.run[0].opts.stopWhen, '升级命令带接手条件');
+  assert.equal(calls.run[0].opts.cwd, os.homedir(), '在用户目录里运行');
+  const ps = calls.run.find(c => c.file === 'powershell.exe');
+  assert.ok(ps && /'\/S'/.test(ps.args.join(' ')), '用 /S 静默安装');
+  assert.ok(calls.messages.some(m => /新版已下载，正在静默安装/.test(m)));
+});
+test('升级：来不及接手（安装器已被拉起）就跟着安装窗口走', async () => {
+  let reads = 0;
+  const bootLog = { size: () => 0, readFrom: () => (++reads >= 1 ? 'start ver=1.2615.02.06\nhost=launch pid=1\n' + (reads > 3 ? 'host=exit code=0\n' : '') : '') };
+  const { installer, calls } = harness({ command: 'codeagent', versions: ['1.2615.02.05', '1.2615.02.06'], stopOutput: 'Exiting current application to run installation...', bootLog, clock: { t: 0 } });
+  const r = await installer.start();
+  assert.equal(r.phase, 'done', r.message);
+  assert.ok(!calls.run.some(c => c.file === 'powershell.exe'), '没有再跑静默安装');
+  assert.ok(calls.states.includes('waiting-installer'));
+});
+test('升级：下好的包签名不对就回原路（重新跑 codeagent update，跟着安装窗口走）', async () => {
+  const dl = tmp();
+  const file = fakeInstaller(dl, 'Cli3.0-Setup-1.exe');
+  const { installer, calls } = harness({ command: 'codeagent', versions: ['1.2615.02.05', '1.2615.02.05'], sig: { status: 'NotSigned' },
+    stopOutput: 'Downloading...: 100%', local: () => [{ path: file, size: fs.statSync(file).size, mtime: Date.now() }], clock: { t: Date.now() } });
+  const r = await installer.start();
+  assert.equal(calls.run.filter(c => c.file === 'cmd.exe').length, 2, '回原路再跑一次 update');
+  assert.ok(r.phase === 'done' || r.phase === 'error');
+});
+test('runHidden：stdin 一开始就关掉（问 y/N 时不会一直等）；stopWhen 命中就结束进程', async () => {
+  const { runHidden } = require('../core/codeagent-install');
+  const node = process.execPath;
+  const r1 = await runHidden(node, ['-e', "process.stdin.resume();process.stdin.on('end',()=>{console.log('eof');process.exit(0)})"], { timeout: 15000 });
+  assert.equal(r1.code, 0); assert.match(r1.stdout, /eof/);
+  const r2 = await runHidden(node, ['-e', "console.log('Downloading...: 100%');setInterval(()=>{},1000)"], { timeout: 15000, stopWhen: out => /100%/.test(out) });
+  assert.equal(r2.code, 'stopped'); assert.equal(r2.stopped, true);
 });

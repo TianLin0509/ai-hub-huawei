@@ -2,7 +2,7 @@
 // 页面侧的 CodeAgent 一键安装 / 升级（2026-11-16，主进程 main/ipc/codeagent-install-handlers.js）。
 // 安装说明框、版本过旧提醒、报错卡都用它：点一下开始，进度和失败原因用人话写回调用方给的位置；
 // 需要用户自己下载时（没装、本机也没有安装包）把「打开官方下载页」按钮交给调用方显示。
-const ACTIVE = new Set(['upgrading', 'verifying', 'installing', 'rediscovering', 'downloading', 'waiting-download']);
+const ACTIVE = new Set(['upgrading', 'verifying', 'installing', 'rediscovering', 'downloading', 'waiting-download', 'waiting-installer']);
 
 function createCodeAgentInstallClient({ ipcRenderer }) {
   const listeners = new Set();
@@ -33,7 +33,8 @@ function runOneClick(client, { onMessage = () => {}, onWaiting = () => {}, onSet
   off = client.subscribe(s => {
     if (settled) return;
     if (s?.message) onMessage(s.message, s);
-    if (waiting && (s?.phase === 'done' || s?.phase === 'error')) settle(s);
+    // need-download：用户没下载就关了官方页（主进程 2026-12-02 起会报这个），也算结束，不让调用方一直等。
+    if (waiting && (s?.phase === 'done' || s?.phase === 'error' || s?.phase === 'need-download')) settle(s);
   });
   void (async () => {
     const r = await client.start();

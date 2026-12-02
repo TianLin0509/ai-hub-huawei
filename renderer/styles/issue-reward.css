@@ -1,0 +1,71 @@
+/* 「提 issue 赢 ChatGPT Plus」活动卡与一行说明（renderer/issue-reward.js）。颜色只用主题变量，六套主题都成立。 */
+.ir-card {
+  position: relative; display: flex; gap: 14px; align-items: flex-start;
+  width: 468px; max-width: calc(100% - 24px); margin-top: 22px; padding: 16px 40px 16px 16px;
+  border-radius: 16px; overflow: hidden; color: var(--fg-strong);
+  background:
+    linear-gradient(135deg, rgba(var(--rgb-warning), .16) 0%, transparent 55%),
+    linear-gradient(315deg, var(--brand-tint) 0%, transparent 60%),
+    var(--surface-raised);
+  border: 1px solid rgba(var(--rgb-warning), .38);
+  box-shadow: 0 10px 28px rgba(var(--rgb-shadow), .14);
+  animation: ir-in .36s ease-out both;
+  transition: opacity .2s, transform .2s;
+}
+.ir-card.ir-leaving { opacity: 0; transform: translateY(6px) scale(.98); }
+/* 右上角的彩纸点：几颗主题色圆点，纯装饰 */
+.ir-confetti {
+  position: absolute; inset: 0; pointer-events: none;
+  background:
+    radial-gradient(circle at 74% 10%, rgba(var(--rgb-warning), .6) 0 3px, transparent 4px),
+    radial-gradient(circle at 80% 24%, var(--brand) 0 2px, transparent 3px),
+    radial-gradient(circle at 86% 9%, var(--brand) 0 2px, transparent 3px),
+    radial-gradient(circle at 90% 30%, rgba(var(--rgb-warning), .5) 0 2.5px, transparent 3.5px),
+    radial-gradient(circle at 68% 22%, rgba(var(--rgb-success), .5) 0 2px, transparent 3px);
+  opacity: .8;
+}
+.ir-gift {
+  flex: none; display: grid; place-items: center; width: 48px; height: 48px; border-radius: 14px;
+  font-size: 26px; line-height: 1; background: rgba(var(--rgb-warning), .18);
+  box-shadow: inset 0 0 0 1px rgba(var(--rgb-warning), .35);
+  animation: ir-wiggle 2.8s ease-in-out 1s 2;
+}
+.ir-main { position: relative; min-width: 0; flex: 1; }
+.ir-eyebrow { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--fg-muted); }
+.ir-badge {
+  display: inline-flex; align-items: center; padding: 1px 8px; border-radius: 999px;
+  font-size: 12px; font-weight: 600; line-height: 18px; white-space: nowrap;
+  color: var(--status-warning); background: rgba(var(--rgb-warning), .16);
+}
+.ir-title { display: block; margin: 6px 0 4px; font-size: 16px; font-weight: 700; letter-spacing: .2px; color: var(--fg-strong); }
+.ir-text { margin: 0; font-size: 13px; line-height: 1.65; color: var(--fg-muted); }
+.ir-actions { display: flex; align-items: center; gap: 14px; margin-top: 10px; }
+.ir-go {
+  padding: 5px 14px; border: 0; border-radius: 999px; cursor: pointer;
+  font: inherit; font-size: 13px; font-weight: 600;
+  color: var(--brand-ink); background: var(--brand);
+  transition: background .15s, transform .15s;
+}
+.ir-go:hover { background: var(--brand-hover); transform: translateY(-1px); }
+.ir-rules { font-size: 12px; color: var(--fg-muted); cursor: help; white-space: nowrap; border-bottom: 1px dashed var(--border-subtle); }
+.ir-rules:hover, .ir-rules:focus { color: var(--brand); outline: none; }
+.ir-close {
+  position: absolute; top: 8px; right: 8px; z-index: 1; width: 26px; height: 26px; padding: 0;
+  border: 0; border-radius: 50%; cursor: pointer; background: transparent;
+  color: var(--fg-muted); font: 18px/26px inherit;
+}
+.ir-close:hover { color: var(--fg-strong); background: rgba(var(--rgb-overlay), .08); }
+
+/* 一行版：一键反馈、更新日志窗口顶部 */
+.ir-strip {
+  display: flex; align-items: center; gap: 8px; margin: 0 0 10px; padding: 7px 10px; border-radius: 10px;
+  font-size: 12px; line-height: 1.5; color: var(--fg-default);
+  background: linear-gradient(90deg, rgba(var(--rgb-warning), .14), var(--brand-tint));
+  border: 1px solid rgba(var(--rgb-warning), .30);
+}
+.ir-strip-text { flex: 1; min-width: 0; }
+.ir-strip .ir-badge { font-size: 11px; line-height: 17px; }
+
+@keyframes ir-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+@keyframes ir-wiggle { 0%, 100% { transform: rotate(0); } 10% { transform: rotate(-10deg); } 20% { transform: rotate(8deg); } 30% { transform: rotate(-4deg); } 40% { transform: rotate(0); } }
+@media (prefers-reduced-motion: reduce) { .ir-card, .ir-gift { animation: none; } }

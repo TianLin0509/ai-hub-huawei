@@ -5,6 +5,7 @@
   const { ipcRenderer } = require('electron');
   const FINAL = new Set(['ok', 'warn', 'bad', 'off', 'hold']);
   const AUTO_ENTER_MS = 1500;
+  const fixingRows = new Set(); // 正在处理的行：行状态刷新会重建按钮，处理期间新按钮也保持「处理中…」
   let root = null, strip = null, rows = new Map(), startedAt = 0, ticker = null, enterTimer = null, recheckOnFocus = false, finished = false;
 
   const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
@@ -33,14 +34,18 @@
     const line = cliId && root?.querySelector(`[data-fr="${row.id}"]`);
     const host = line ? line.appendChild(document.createElement('div')) : null;
     const unmount = host ? require('./download-progress-view').mount(host, 'cli:' + cliId, { title: cliId === 'git' ? '安装 Git for Windows' : '安装 DSH 运行环境', ipcRenderer }) : () => {};
-    const result = await (dsh ? ipcRenderer.invoke('cli-tools:install', dsh)
-      : fix.act === 'git-install' ? ipcRenderer.invoke('cli-tools:install', { id: 'git' })
-      : fix.act === 'codeagent-login' ? ipcRenderer.invoke('codeagent-pool:personal-login')
-      : ipcRenderer.invoke('env-check:fix', { id: row.id, act: fix.act, url: fix.url }));
-    setTimeout(() => { unmount(); host?.remove(); }, 6500);
+    let result;
+    try {
+      result = await (dsh ? ipcRenderer.invoke('cli-tools:install', dsh)
+        : fix.act === 'git-install' ? ipcRenderer.invoke('cli-tools:install', { id: 'git' })
+        : fix.act === 'codeagent-login' ? ipcRenderer.invoke('codeagent-pool:personal-login')
+        : ipcRenderer.invoke('env-check:fix', { id: row.id, act: fix.act, url: fix.url }));
+    } finally { setTimeout(() => { unmount(); host?.remove(); }, 6500); }
     if (fix.act === 'proxy-restart') return rerun();
     if (result && result.ok === false) { const cell = root?.querySelector(`[data-fr="${row.id}"] .fr-d`); if (cell) cell.textContent = result.error || '没能完成'; return; }
     if (fix.act === 'git-install' || dsh) return rerun();
+    // 成功也要在这一行说一句做了什么（如「已找到 welink-cli」「已打开下载页」），不然看起来像没点上。
+    if (result?.message) { const cell = root?.querySelector(`[data-fr="${row.id}"] .fr-d`); if (cell) cell.textContent = result.message; }
     recheckOnFocus = true; // 去外面安装、下载的，回到 Hub 时自动重查
   }
   function paintRow(row) {
@@ -50,11 +55,19 @@
     line.querySelector('.fr-d').textContent = row.detail || '';
     line.querySelectorAll('.fr-fix').forEach(b => b.remove());
     if (row.status === 'bad' || row.status === 'warn') (row.fixes || []).slice(0, 2).forEach((fix, i) => {
-      const b = el('button', 'fr-fix' + (i ? ' alt' : ''), fix.label); b.type = 'button'; b.onclick = async () => {
-        b.disabled = true;
+      const b = el('button', 'fr-fix' + (i ? ' alt' : ''), fix.label); b.type = 'button';
+      if (fixingRows.has(row.id)) { b.disabled = true; b.textContent = '处理中…'; }
+      b.onclick = async () => {
+        if (fixingRows.has(row.id)) return;
+        fixingRows.add(row.id);
+        b.disabled = true; b.textContent = '处理中…';
         try { await doFix(fix, row); }
-        catch (error) { line.querySelector('.fr-d').textContent = `没能完成：${error.message}，可重试`; }
-        finally { b.disabled = false; }
+        catch (error) { const d = root?.querySelector(`[data-fr="${row.id}"] .fr-d`); if (d) d.textContent = `没能完成：${error.message}，可重试`; }
+        finally {
+          fixingRows.delete(row.id);
+          root?.querySelectorAll(`[data-fr="${row.id}"] .fr-fix`).forEach((x, k) => { x.disabled = false; x.textContent = (row.fixes || [])[k]?.label || x.textContent; });
+          b.disabled = false; b.textContent = fix.label;
+        }
       }; line.append(b);
     });
   }
@@ -133,6 +146,13 @@
     }
   });
   window.addEventListener('focus', () => { if (recheckOnFocus && root) { recheckOnFocus = false; rerun(); } });
+  // CodeAgent 一键安装 / 升级结束后（无论从哪个弹窗点的）按新版本重查，不让这一页继续显示旧版本（2026-12-02 同事反馈）。
+  // 只在刚变成 done 时重查一次：done 之后主进程补发的提示也带着 done，不能每条都整页重查。
+  let lastInstallPhase = null;
+  ipcRenderer.on('codeagent-install:state', (_e, state) => {
+    const phase = state?.phase || null, was = lastInstallPhase; lastInstallPhase = phase;
+    if (phase === 'done' && was !== 'done' && root) rerun();
+  });
 
   async function start() {
     let state;

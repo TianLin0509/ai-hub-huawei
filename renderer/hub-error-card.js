@@ -400,6 +400,10 @@ async function runKnownAction(act, button, { doc, win, ipcRenderer, closeOverlay
     say(text);
     setTimeout(() => { if (button.isConnected) { button.textContent = label; button.disabled = false; } }, ms);
   };
+  // 装好了就停在结果上（2026-12-02「绝不没有响应」）：不再过几秒变回「一键安装 / 一键升级」，免得用户再点一次又重跑几分钟。
+  const settled = text => { say(text); button.disabled = true; };
+  // 按钮下方挂进度条；进行中每秒刷新「已用 X 秒」。
+  const progressHost = () => { const host = doc.createElement('div'); host.className = 'hub-error-dlp'; button.insertAdjacentElement('afterend', host); return host; };
   button.disabled = true;
   try {
     // 默认装 Hub 自管的运行环境（不改全局 npm）；「装到我的全局 npm」才按界面包要求配套装进用户自己的目录（2026-11-17）。
@@ -413,15 +417,19 @@ async function runKnownAction(act, button, { doc, win, ipcRenderer, closeOverlay
       try { result = await ipcRenderer.invoke('cli-tools:install', toGlobal ? { id: 'dsh', repair: true, target: 'user-global' } : { id: 'dsh' }); }
       finally { setTimeout(() => { unmount(); host.remove(); }, 6500); }
       if (!result?.ok) throw new Error(result?.error || 'DSH 安装没有成功');
-      return done('已装好，请重新新建会话', 6000);
+      return settled('已装好，请重新新建会话');
     }
     // 找不到 Claude Code / Codex（core/known-issues.js cli-missing）：装一份 Hub 自管的，不动用户已有的安装。
     if (/^known:cli-install:(claude|codex)$/.test(act)) {
       const id = act.split(':')[2];
       say('正在安装（约 1 分钟）…');
-      const result = await ipcRenderer.invoke('cli-tools:install', { id });
+      const host = progressHost();
+      const unmount = require('./download-progress-view').mount(host, 'cli:' + id, { title: id === 'claude' ? '安装 Claude Code' : '安装 Codex', ipcRenderer });
+      let result;
+      try { result = await ipcRenderer.invoke('cli-tools:install', { id }); }
+      finally { setTimeout(() => { unmount(); host.remove(); }, 6500); }
       if (!result?.ok) throw new Error(result?.error || '安装没有成功');
-      return done('已装好，请在会话上点「重启」', 8000);
+      return settled('已装好，请在会话上点「重启」');
     }
     // 重启会话 / 换模型（core/error-humanize.js cli-exited、model-missing）：作用在报错所在的会话——
     // 卡片在会话里就用那个会话，轻提示没有归属时用正在看的那个会话的输入框。
@@ -502,9 +510,19 @@ async function runKnownAction(act, button, { doc, win, ipcRenderer, closeOverlay
     // 一键安装 / 升级（2026-11-16，core/codeagent-install.js）：后台隐藏运行，进度写在按钮上；需要用户下载时直接打开官方下载页。
     if (act === 'known:codeagent-upgrade' || act === 'known:codeagent-oneclick') {
       const client = require('./codeagent-install-client').sharedClient(ipcRenderer);
-      const off = client.subscribe(state => { if (state?.message) say(state.message.length > 60 ? state.message.slice(0, 58) + '…' : state.message); });
-      say('正在启动…');
-      const r = await client.start().finally(off);
+      // 进度写在按钮下方的进度条里（完整一句话 + 已用时间；官方页下载时有百分比），按钮只写「进行中…」。
+      const view = require('./download-progress-view');
+      const host = progressHost(), t0 = Date.now();
+      let last = { phase: 'installing', message: '正在启动…' };
+      const draw = () => {
+        if (!host.isConnected) return;
+        const phase = last.phase === 'downloading' ? 'downloading' : last.phase === 'verifying' ? 'verifying' : 'installing';
+        host.innerHTML = view.html({ ...last, phase, startedAt: t0 }, { title: 'CodeAgent 一键安装 / 升级' });
+      };
+      const tick = setInterval(draw, 1000);
+      const off = client.subscribe(state => { if (state?.message) { last = state; draw(); } });
+      say('进行中…'); draw();
+      const r = await client.start().finally(() => { off(); clearInterval(tick); host.remove(); });
       if (r && r.phase === 'need-download' && r.downloadPage) {
         const opened = await client.openOfficial();
         return done(opened && opened.ok ? '已打开官方下载页，点页面里的下载，下完自动安装' : '官方下载页没能打开：' + ((opened && opened.error) || '未知原因'), 8000);
@@ -513,7 +531,8 @@ async function runKnownAction(act, button, { doc, win, ipcRenderer, closeOverlay
         const opened = await client.openOfficial();
         return done((opened && opened.ok ? '没成功，已打开官方下载页手动下载：' : '没成功：') + (r.error || r.message || ''), 12000);
       }
-      return done((r && r.message) || '已结束', r && r.phase === 'done' ? 6000 : 10000);
+      if (r && r.phase === 'done') return settled(r.message || '已完成');
+      return done((r && r.message) || '已结束', 10000);
     }
     // CodeAgent 账号用不了（core/known-issues.js codeagent-account-unusable）：打开个人账号的 W3 登录窗口。
     if (act === 'known:codeagent-personal-login') {

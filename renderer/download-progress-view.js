@@ -61,6 +61,13 @@ function sourceLabel(id, name) {
   return { text: raw, kind: 'external' };
 }
 
+// 已用时间（2026-12-02「绝不没有响应」）：安装器、npm、管理员确认这类拿不到字节数的步骤，靠它让用户看到还在走。
+function fmtElapsed(ms) {
+  const s = Math.max(0, Math.floor(Number(ms) / 1000));
+  if (!Number.isFinite(s)) return '';
+  return s >= 60 ? `已用 ${Math.floor(s / 60)} 分 ${String(s % 60).padStart(2, '0')} 秒` : `已用 ${s} 秒`;
+}
+
 const ACTIVE_TEXT = {
   connecting: '正在连接…', checking: '正在读取组件目录…', verifying: '正在校验文件…', extracting: '正在解压并校验…',
   installing: '正在安装…', probing: '正在试运行，确认能启动…', 'npm-fallback': '正在用 npm 安装…', applying: '正在换上新版本…',
@@ -69,7 +76,7 @@ const BUSY = new Set(['connecting', 'checking', 'downloading', 'verifying', 'ext
 const isBusy = p => !!p && BUSY.has(p.phase || (p.total ? 'downloading' : ''));
 
 // 计算要显示的数字（给测试和需要自己排版的页面用）。
-function view(p = {}) {
+function view(p = {}, { now = Date.now() } = {}) {
   const phase = p.phase || (p.total > 0 ? 'downloading' : 'connecting');
   const total = Number(p.total) || 0, received = Math.max(0, Number(p.received) || 0);
   const known = total > 0 && (phase === 'downloading' || received > 0);
@@ -82,13 +89,14 @@ function view(p = {}) {
     : (p.message || ACTIVE_TEXT[phase] || '');
   const step = p.step && p.step.count > 1 ? `第 ${p.step.index}/${p.step.count} 项` + (p.step.name ? `：${p.step.name}` : '') : '';
   const src = sourceLabel(p.sourceId, p.sourceName);
-  return { phase, percent, indeterminate: percent == null && BUSY.has(phase), nums, step, source: src };
+  const elapsed = p.startedAt && BUSY.has(phase) ? fmtElapsed(now - p.startedAt) : '';
+  return { phase, percent, indeterminate: percent == null && BUSY.has(phase), nums, step, source: src, elapsed };
 }
 
-// p：进度对象；opts.title 标题（如「下载 PPT Doctor」）；opts.note 额外一行（错误原因、提示）；opts.attrs 附加属性串。
+// p：进度对象（带 startedAt 时进行中显示「已用 X 秒」）；opts.title 标题（如「下载 PPT Doctor」）；opts.note 额外一行（错误原因、提示）；opts.attrs 附加属性串。
 function html(p = {}, opts = {}) {
   ensureCss();
-  const v = view(p);
+  const v = view(p, opts);
   const title = [opts.title || '', v.step].filter(Boolean).join(' · ');
   const pct = v.percent == null ? '' : `${v.percent >= 99.5 || v.percent === 0 ? Math.round(v.percent) : v.percent < 10 ? v.percent.toFixed(1) : Math.floor(v.percent)}%`;
   const width = v.percent == null ? 0 : v.percent.toFixed(1);
@@ -97,7 +105,7 @@ function html(p = {}, opts = {}) {
   return `<div class="dlp" data-dlp data-phase="${esc(v.phase)}"${v.indeterminate ? ' data-indeterminate' : ''}${opts.attrs ? ' ' + opts.attrs : ''}>`
     + `${title || pct ? `<div class="dlp-head"><span class="dlp-title">${esc(title)}</span><span class="dlp-pct">${pct}</span></div>` : ''}`
     + `<div class="dlp-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100"${v.percent == null ? '' : ` aria-valuenow="${Math.round(v.percent)}"`}><i style="width:${width}%"></i></div>`
-    + `<div class="dlp-meta"><span class="dlp-nums">${esc(v.nums)}</span>${src}</div>`
+    + `<div class="dlp-meta"><span class="dlp-nums">${esc(v.nums)}${v.elapsed ? `<span class="dlp-elapsed"> · ${esc(v.elapsed)}</span>` : ''}</span>${src}</div>`
     + `${note ? `<div class="dlp-note">${esc(note)}</div>` : ''}</div>`;
 }
 
@@ -120,19 +128,29 @@ const lastOf = point => merged.get(point) || null;
 
 // 把某个下载点的进度条挂到 host 上（没有自己界面状态的入口用：新建会话装 pi、首启准备、错误卡里的一键安装…）。
 // 完成后 doneMs 毫秒收起；出错收起（错误由调用方照常提示）。返回取消订阅函数。
+// 进行中每秒重画一次「已用 X 秒」：主进程长时间不发新进度（静默安装、npm、等管理员确认）时也看得出没卡住。
 function mount(host, point, { title = '', doneMs = 6000, ipcRenderer } = {}) {
   if (!host) return () => {};
-  let timer = null;
+  let timer = null, ticker = null, startedAt = 0, last = null;
+  const stopTicker = () => { clearInterval(ticker); ticker = null; };
+  const draw = () => {
+    if (!host.isConnected) { stopTicker(); return; }
+    const message = last.phase === 'downloading' ? '' : last.message || '';
+    host.innerHTML = html({ ...last, message, startedAt }, { title });
+  };
   const paint = state => {
     if (!host.isConnected) return;
     clearTimeout(timer);
     host.hidden = false;
-    if (state.phase === 'error' || state.phase === 'cancelled' || state.phase === 'idle') { host.innerHTML = ''; return; }
-    const message = state.phase === 'downloading' ? '' : state.message || '';
-    host.innerHTML = html({ ...state, message }, { title });
-    if (state.phase === 'done') timer = setTimeout(() => { host.innerHTML = ''; }, doneMs);
+    last = state;
+    if (state.phase === 'error' || state.phase === 'cancelled' || state.phase === 'idle') { stopTicker(); startedAt = 0; host.innerHTML = ''; return; }
+    if (BUSY.has(state.phase)) { if (!startedAt) startedAt = Date.now(); if (!ticker) ticker = setInterval(draw, 1000); }
+    else stopTicker();
+    draw();
+    if (state.phase === 'done') { startedAt = 0; timer = setTimeout(() => { host.innerHTML = ''; }, doneMs); }
   };
-  return subscribe(point, paint, ipcRenderer || require('electron').ipcRenderer);
+  const off = subscribe(point, paint, ipcRenderer || require('electron').ipcRenderer);
+  return () => { stopTicker(); clearTimeout(timer); off(); };
 }
 
-module.exports = { CSS, ensureCss, html, view, fmtBytes, fmtEta, sourceLabel, isBusy, subscribe, lastOf, mount };
+module.exports = { CSS, ensureCss, html, view, fmtBytes, fmtEta, fmtElapsed, sourceLabel, isBusy, subscribe, lastOf, mount };

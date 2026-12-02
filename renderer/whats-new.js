@@ -7,6 +7,7 @@
   const { loadHistory, entriesSince } = require('../core/app-update/release-history');
   const SEEN_KEY = 'hub:whatsNew:lastSeenVersion';
   const NOTICE_MS = 30000;
+  const INITIAL_VISIBLE = 5;
   const current = String(distribution.editionVersion || '');
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const read = () => { try { return localStorage.getItem(SEEN_KEY) || ''; } catch { return ''; } };
@@ -63,10 +64,21 @@
     hideNotice();
   }
 
+  const LEGACY_BADGE_RE = /^(修复|新增|优化|会议|会议室|社区|社区统计|社区·我的团队|下载量|库地图|侧栏|底栏|外观|界面|界面简化|组队|组队混编|群聊|一键续跑|上轮未完成标记|会话卡片|图片转可编辑|侧栏与保存减负|公司联动|hub 命令)：\s*(.+)$/;
+
+  function noteHtml(note) {
+    const text = String(note == null ? '' : note).trim();
+    const bracket = /^【([^】]{1,12})】\s*(.+)$/.exec(text);
+    if (bracket) return `<span class="wn-badge">${esc(bracket[1])}</span>${esc(bracket[2])}`;
+    const colon = LEGACY_BADGE_RE.exec(text);
+    if (colon) return `<span class="wn-badge">${esc(colon[1])}</span>${esc(colon[2])}`;
+    return esc(text);
+  }
+
   function entryHtml(entry, isNew) {
     return `<section class="wn-entry${isNew ? ' is-new' : ''}"><header><b>v${esc(entry.version)}</b>`
       + `${isNew ? '<span class="wn-tag">本次新增</span>' : ''}<time>${esc(shortDate(entry.date))}</time></header>`
-      + `<ul>${entry.notes.map(note => `<li>${esc(note)}</li>`).join('')}</ul></section>`;
+      + `<ul>${entry.notes.map(note => `<li>${noteHtml(note)}</li>`).join('')}</ul></section>`;
   }
 
   // 5.6 正式版致谢（2026-11-27 从主页挪到这里）：只在公司版的更新日志顶上留一行。
@@ -88,11 +100,21 @@
       dialog.addEventListener('close', () => { dialog.remove(); dialog = null; clearUnread(); });
       document.body.appendChild(dialog);
     }
-    const body = entries.length ? entries.map(e => entryHtml(e, isNew.has(e.version))).join('') : '<p class="wn-empty">这个版本没有带更新日志。</p>';
+    let body = '<p class="wn-empty">这个版本没有带更新日志。</p>';
+    if (entries.length) {
+      const lastNewIdx = entries.reduce((max, e, i) => (isNew.has(e.version) ? i + 1 : max), 0);
+      const visibleCount = Math.max(INITIAL_VISIBLE, lastNewIdx);
+      const recent = entries.slice(0, visibleCount);
+      const older = entries.slice(visibleCount);
+      body = recent.map(e => entryHtml(e, isNew.has(e.version))).join('')
+        + (older.length
+          ? `<details class="wn-older"><summary>展开更早的 ${older.length} 个版本</summary>${older.map(e => entryHtml(e, false)).join('')}</details>`
+          : '');
+    }
     dialog.innerHTML = '<div class="au-head"><div class="au-title"><strong>更新日志</strong>'
       + `<span>当前 v${esc(current)}${isNew.size ? ` · 这次升级带来 ${isNew.size} 个版本的改动` : ''}</span></div>`
       + '<button type="button" class="au-close" data-wn="close" aria-label="关闭">×</button></div>'
-      + `<div class="au-body wn-body">${thanksHtml()}${body}</div>`
+      + `<div class="au-body wn-body">${window.__issueReward?.stripHtml?.() || ''}${thanksHtml()}${body}</div>`
       + '<div class="au-foot"><button type="button" class="au-btn primary" data-wn="close">知道了</button></div>';
     if (!dialog.open) dialog.showModal();
   }
@@ -106,6 +128,7 @@
     notice.className = 'wn-notice';
     notice.setAttribute('role', 'status');
     notice.innerHTML = `<strong>已更新到 v${esc(current)}</strong>${unread.length >= 3 ? `<p>${esc(featureGuide())}</p>` : ''}<ul>${notes.slice(0, 3).map(n => `<li>${esc(n)}</li>`).join('')}</ul>`
+      + (window.__issueReward && !window.__issueReward.dismissed() ? `<p class="wn-reward">${esc(window.__issueReward.noticeLine)}</p>` : '')
       + `<div class="wn-notice-foot">${notes.length > 3 ? `<span>还有 ${notes.length - 3} 条</span>` : '<span></span>'}`
       + '<button type="button" data-wn="later">知道了</button><button type="button" class="primary" data-wn="open">看全部</button></div>';
     notice.addEventListener('click', event => {

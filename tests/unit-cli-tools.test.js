@@ -192,6 +192,20 @@ test('install: download, verify, extract straight into tools/<id>/<version>, pro
   assert.equal(result.installed.claude.version, '2.1.319');
 });
 
+test('install: clicking install again for the same component waits for the running install instead of returning a half-done snapshot (2026-12-02)', async t => {
+  const root = tempDir(t);
+  const srv = await server(t, {});
+  const pkg = await tgz(t, [{ name: 'package/claude.exe', data: Buffer.alloc(4096, 3) }]);
+  const c = component('claude', '2.1.319', pkg, { install: { strip: 'package', bin: 'claude.exe', pathDirs: ['.'], versionArgs: ['--version'] } });
+  publish(srv, signed([c]), { [c.files[0].url]: pkg });
+  const { installer } = makeInstaller(srv, root);
+  const first = installer.install('claude');
+  const second = installer.install('claude');
+  const [a, b] = await Promise.all([first, second]);
+  assert.equal(a.tools.claude.phase, 'done', a.tools.claude.error);
+  assert.equal(b.tools.claude.phase, 'done', 'the second click sees the final result too');
+});
+
 test('install: a corrupt mirror copy falls back to the official URL; all sources failing keeps the old version', async t => {
   const root = tempDir(t);
   const srv = await server(t, {});

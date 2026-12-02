@@ -76,17 +76,31 @@ async function survivorsAfter(pids, { alive = isAlive, ms = 3000, step = 200 } =
 // 隐藏运行命令（11-22：结束后确认退出的等待 3 秒→10 秒，机器忙时 taskkill 已成功但进程退出要 3 秒以上，会误报没结束）。超时后按 PID 结束整棵进程树再返回（原来只结束最外层的 PowerShell/cmd，安装子进程会继续跑）。
 // 超时一旦触发就定局（2026-11-17 r25c）：包装进程在结束树期间先退出，它的 close 不能把结果改成「普通失败」；
 // 要等 taskkill 返回、并逐个确认结束前记下的整棵树都已退出，才返回；没退出的 PID 放进 survivors，交给调用方继续占用。
-function runHidden(file, args, { timeout = 60000, env, kill = killTree, tree = listTree, alive = isAlive, settleMs = 10000 } = {}) {
+// stdin 一开始就关掉（2026-12-02 绿区实测）：`codeagent update` 在不受信任的目录里会先问「Continue? [y/N]」，
+// stdin 是一直开着的管道时它就永远等下去（实测 10 分钟不动）；读到结束符它会写「stdin is not a TTY — proceeding」继续。
+// stopWhen(输出)：每来一段输出、以及每半秒问一次，返回 true 就按 PID 结束整棵进程树，结果 code 为 'stopped'。
+function runHidden(file, args, { timeout = 60000, env, cwd, kill = killTree, tree = listTree, alive = isAlive, settleMs = 10000, stopWhen = null } = {}) {
   return new Promise(resolve => {
-    let child, done = false, timingOut = false, stdout = '', stderr = '', timer = null;
+    let child, done = false, timingOut = false, stdout = '', stderr = '', timer = null, poll = null;
     const limit = 4 * 1024 * 1024;
-    const finish = result => { if (done) return; done = true; clearTimeout(timer); resolve({ stdout, stderr, timedOut: false, ...result }); };
+    const finish = result => { if (done) return; done = true; clearTimeout(timer); clearInterval(poll); resolve({ stdout, stderr, timedOut: false, ...result }); };
     const settle = result => { if (!timingOut) finish(result); };
-    try { child = spawn(file, args, { windowsHide: true, env, windowsVerbatimArguments: file.toLowerCase().endsWith('cmd.exe') }); }
+    try { child = spawn(file, args, { windowsHide: true, env, ...(cwd ? { cwd } : {}), windowsVerbatimArguments: file.toLowerCase().endsWith('cmd.exe') }); }
     catch (error) { resolve({ code: -1, stdout: '', stderr: error.message, timedOut: false }); return; }
+    try { child.stdin?.end(); } catch { /* 没有 stdin 就算了 */ }
     child.stdout?.setEncoding('utf8'); child.stderr?.setEncoding('utf8');
-    child.stdout?.on('data', d => { if (stdout.length < limit) stdout += d; });
-    child.stderr?.on('data', d => { if (stderr.length < limit) stderr += d; });
+    const check = async () => {
+      if (!stopWhen || done || timingOut) return;
+      let hit = false;
+      try { hit = !!stopWhen(stdout + stderr); } catch { hit = false; }
+      if (!hit) return;
+      timingOut = true; clearInterval(poll);   // 定局：此后 close 不再改结果
+      try { await kill(child.pid); } catch { /* 照常返回，调用方看日志判断 */ }
+      finish({ code: 'stopped', stopped: true, pid: child.pid });
+    };
+    if (stopWhen) poll = setInterval(check, 500);
+    child.stdout?.on('data', d => { if (stdout.length < limit) stdout += d; void check(); });
+    child.stderr?.on('data', d => { if (stderr.length < limit) stderr += d; void check(); });
     child.on('error', error => settle({ code: -1, stderr: stderr + error.message }));
     child.on('close', code => settle({ code: typeof code === 'number' ? code : -1 }));
     timer = setTimeout(async () => {
@@ -151,6 +165,32 @@ function explainFailure(result, stage) {
   return stage === 'update' ? `升级没有成功（退出码 ${result.code}）` : `安装器没有成功（退出码 ${result.code}）`;
 }
 
+// CodeAgent 安装器的启动日志（2026-12-02 公司回执 Q-1202-03 实测）：`codeagent update` 下载新版后拉起图形安装器就打印
+// 「Installed successfully」并退出，不等安装；安装器是 NSIS 外壳 + Tauri/WebView2 界面，要人在窗口里点「安装」（另有管理员确认）。
+// 它往 %TEMP%/ca-installer-bootstrap.log 追加：start ver=… / host=launch（窗口打开）/ mode=worker（开始写文件，约 16 秒）/
+// host=exit（窗口关闭）/ mutex=busy … concurrent install（已有一个安装窗口开着）。Hub 据此告诉用户现在卡在哪一步。
+const BOOT_LOG = () => path.join(process.env.TEMP || os.tmpdir(), 'ca-installer-bootstrap.log');
+const bootLogReader = (file = BOOT_LOG()) => ({
+  size() { try { return fs.statSync(file).size; } catch { return 0; } },
+  readFrom(offset) {
+    try {
+      const st = fs.statSync(file);
+      if (st.size <= offset) return '';
+      const fd = fs.openSync(file, 'r');
+      // 只读新增部分的最后 256 KB（下载进度行很多，要的是最新几行）。
+      try { const from = Math.max(offset, st.size - 256 * 1024); const buf = Buffer.alloc(st.size - from); fs.readSync(fd, buf, 0, buf.length, from); return buf.toString('utf8'); }
+      finally { fs.closeSync(fd); }
+    } catch { return ''; }
+  },
+});
+const INSTALLER_WAIT_MS = 20 * 60 * 1000;
+// `codeagent update` 自己的日志：下载进度「Downloading...: N%」，下完写「Exiting current application to run installation...」。
+const UPDATE_LOG = () => path.join(process.env.TEMP || os.tmpdir(), 'ca_update.log');
+// 下到 100% 就是接手的时机：结束它，不让它拉起要人点的图形安装窗口，改由 Hub 用 /S 静默安装
+// （2026-12-02 绿区实测：同一官方安装包带 /S 直接进入写文件，17 秒装完，不出安装窗口）。
+const DOWNLOAD_DONE_RE = /Downloading[^\r\n]*100\s*%|Exiting current application/i;
+const INSTALLER_STARTED_RE = /start ver=|host=launch|mutex=busy/;
+
 function createCodeAgentInstaller({
   dataDir,
   resolveCommand,                       // () => 当前 CodeAgent 命令（完整路径或命令名），没装返回 ''
@@ -168,6 +208,12 @@ function createCodeAgentInstaller({
   waitExit = pid => new Promise(resolve => { const t = setInterval(() => { if (!alive(pid)) { clearInterval(t); resolve(); } }, 5000); }),
   settleMs = 3000,                      // 结束进程后最多等多久确认它真的退出
   unknownHoldMs = Infinity,             // 列不出进程树时保守占用多久：默认一直占到 Hub 重启（看不到后代就不放第二次升级）
+  bootLog = bootLogReader(),            // 安装器启动日志（见 BOOT_LOG）
+  updateLog = bootLogReader(UPDATE_LOG()), // codeagent update 自己的日志（见 UPDATE_LOG）
+  interceptUpdate = true,               // 下完就接手、改用 /S 静默安装
+  sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
+  installerWaitMs = INSTALLER_WAIT_MS,
+  pollMs = 2000,
 } = {}) {
   let state = { phase: 'idle' };
   let lock = null;      // 当前占用：含超时后仍在跑、Hub 无权强停的安装器
@@ -211,11 +257,27 @@ function createCodeAgentInstaller({
 
   async function doUpgrade(command) {
     const before = await Promise.resolve(probeVersion(command)).catch(() => null);
-    set({ phase: 'upgrading', from: before, message: '正在升级 CodeAgent（从官方服务器下载新版，可能要几分钟；Windows 弹出管理员确认时请选「是」）…' });
+    const logStart = bootLog.size();
+    const updStart = updateLog.size();
+    const startedAt = now();
+    set({ phase: 'upgrading', from: before, message: '正在从官方服务器下载新版 CodeAgent（约 110 MB，可能要几分钟），下完 Hub 自动静默安装…' });
     const head = /^[A-Za-z0-9_.-]+$/.test(command) ? command : `"${String(command).replace(/"/g, '')}"`;
-    const r = platform === 'win32'
-      ? await run('cmd.exe', ['/d', '/s', '/c', `"call ${head} update --force"`], { timeout: UPDATE_TIMEOUT_MS })
-      : await run(command, ['update', '--force'], { timeout: UPDATE_TIMEOUT_MS });
+    const update = extra => platform === 'win32'
+      ? run('cmd.exe', ['/d', '/s', '/c', `"call ${head} update --force"`], { timeout: UPDATE_TIMEOUT_MS, cwd: os.homedir(), ...extra })
+      : run(command, ['update', '--force'], { timeout: UPDATE_TIMEOUT_MS, cwd: os.homedir(), ...extra });
+    // 在用户目录里运行，少碰「这个目录可信吗」的确认（stdin 已关，问了也会自动继续）。
+    const r = await update(interceptUpdate ? { stopWhen: out => DOWNLOAD_DONE_RE.test(out) || DOWNLOAD_DONE_RE.test(updateLog.readFrom(updStart)) } : {});
+    if (r.stopped) {
+      const taken = await takeOverDownloaded(startedAt, logStart, before);
+      if (taken) return taken;
+      // 没接上（它已经拉起了安装器，或下好的包找不到 / 没通过签名）：回原来的路，跟着图形安装窗口走。
+      if (!INSTALLER_STARTED_RE.test(bootLog.readFrom(logStart))) {
+        set({ phase: 'upgrading', from: before, message: '没能接手下好的安装包，改用 CodeAgent 自己的升级：会弹出安装窗口，需要你点一下「安装」…' });
+        const again = await update({});
+        if (again.code !== 0 && !again.timedOut) throw fail('CA_UPDATE_FAILED', explainFailure(again, 'update'));
+      }
+      return followInstaller(logStart, before, command);
+    }
     if (r.timedOut || r.code === 'timeout') {
       // 更新器没确认退出就保持占用，不允许再点出第二次升级或安装。
       const left = await stillAlive(r);
@@ -225,10 +287,70 @@ function createCodeAgentInstaller({
       }
     }
     if (r.code !== 0) throw fail('CA_UPDATE_FAILED', explainFailure(r, 'update'));
-    return finish('升级', before);
+    return followInstaller(logStart, before, command);
   }
 
-  async function doInstallFile(file, { source = 'local' } = {}) {
+  // 接手 codeagent update 刚下好的安装包：等文件写完（大小连续两次不变），核官方签名后 /S 静默安装。接不上返回 null。
+  async function takeOverDownloaded(startedAt, logStart, before) {
+    await sleep(1500);
+    if (INSTALLER_STARTED_RE.test(bootLog.readFrom(logStart))) return null;   // 来不及：它已经拉起了安装器
+    let pick = null, lastSize = -1;
+    for (let i = 0; i < 15 && !pick; i++) {
+      const cand = localInstallers().find(x => x.mtime >= startedAt - 5000);
+      if (cand && cand.size === lastSize) pick = cand;
+      else { lastSize = cand ? cand.size : -1; await sleep(1000); }
+    }
+    if (!pick) return null;
+    set({ phase: 'verifying', from: before, message: '新版已下载，正在静默安装（不弹安装窗口；Windows 弹出管理员确认时选「是」）…' });
+    try { return await doInstallFile(pick.path, { source: 'update', verb: '升级', before }); }
+    catch (error) {
+      if (/CA_INSTALL_(SIZE|FORMAT|SIGNATURE|MISSING)/.test(error.code || '')) return null;   // 包不对：回原路
+      throw error;
+    }
+  }
+
+  async function followInstaller(logStart, before, command) {
+    const waited = await waitForInstaller(logStart, before, command);
+    if (waited.timedOut) throw fail('CA_UPDATE_INSTALLER_WAIT', 'CodeAgent 安装窗口开了 20 分钟还没装完。请在任务栏找到 CodeAgent 安装窗口点「安装」，装完后点「重新检查」；也可以改用「打开下载页」手动安装');
+    const result = await finish('升级', before);
+    // 安装窗口出现过、关掉了，版本却没变：没装上，不能说「已是最新版」。
+    if (waited.launched && result.phase === 'done' && result.upToDate) {
+      return set({ phase: 'error', code: 'CA_UPDATE_NOT_APPLIED', error: '安装窗口已关闭，但版本没变', message: `CodeAgent 安装窗口已关闭，但版本还是 v${result.version}，新版没有装上（可能是在安装窗口里取消了，或管理员确认没点「是」）。再点一次一键升级，或改用「打开下载页」手动安装` });
+    }
+    return result;
+  }
+
+  // `codeagent update` 退出后安装器才开始干活：跟着它的启动日志走，直到窗口关闭或版本变了（Q-1202-03）。
+  // 日志里没有新记录（老版本的更新器直接替换文件）就不等，照原样重新查版本。
+  async function waitForInstaller(offset, before, command) {
+    const deadline = now() + installerWaitMs;
+    let lastProbe = now(), shown = '';
+    const say = (phase, message) => { if (shown !== message) { shown = message; set({ phase, from: before, message }); } };
+    for (let tries = 0; ; tries++) {
+      const text = bootLog.readFrom(offset);
+      const ours = text.lastIndexOf('host=launch');
+      const busyOther = /mutex=busy|concurrent install/.test(text);
+      const launched = ours >= 0 || busyOther || /start ver=/.test(text);
+      if (!launched) {
+        if (tries < 3) { await sleep(pollMs); continue; }   // 安装器启动日志通常 1 秒内就有
+        return { launched: false };
+      }
+      // 窗口关了：我们拉起的那个窗口（最后一次 host=launch 之后）或别人开着的那个窗口退出了。
+      if (/host=exit/.test(ours >= 0 ? text.slice(ours) : text)) return { launched: true };
+      if (/mode=worker/.test(ours >= 0 ? text.slice(ours) : text)) say('installing', '正在安装新版 CodeAgent（写入文件通常 20 秒左右）…');
+      else if (ours < 0 && busyOther) say('waiting-installer', '已经有一个 CodeAgent 安装窗口开着（可能在 Hub 窗口后面，看任务栏）。请在那个窗口里点「安装」完成，或关掉它后再点一键升级');
+      else say('waiting-installer', 'CodeAgent 安装窗口已打开（可能在 Hub 窗口后面，看任务栏）：请在窗口里点「安装」，Windows 弹出管理员确认时选「是」。装完 Hub 会自动确认版本');
+      if (now() - lastProbe >= 10000) {
+        lastProbe = now();
+        const v = await Promise.resolve(probeVersion(command)).catch(() => null);
+        if (v && before && v !== before) return { launched: true };
+      }
+      if (now() >= deadline) return { launched: true, timedOut: true };
+      await sleep(pollMs);
+    }
+  }
+
+  async function doInstallFile(file, { source = 'local', verb = '安装', before = null } = {}) {
     set({ phase: 'verifying', source, message: '正在核对安装包的官方签名…' });
     await verifyInstaller(file, { signature });
     // 拷进 Hub 自己的一次性目录再运行：校验过的就是要运行的，期间不会被别的程序换掉；用完删掉。
@@ -264,7 +386,7 @@ function createCodeAgentInstaller({
     } finally {
       if (!keepJob) await fsp.rm(job, { recursive: true, force: true }).catch(() => {});
     }
-    return finish('安装', null);
+    return finish(verb, before);
   }
 
   // 一键入口：已装就升级；没装先用「下载」里现成的官方安装器；都没有就请用户在官方页里点下载（下载完由 installFile 接手）。
@@ -309,4 +431,4 @@ function createCodeAgentInstaller({
   };
 }
 
-module.exports = { createCodeAgentInstaller, runHidden, killTree, listTree, survivorsAfter, isAlive, verifyInstaller, readSignature, acceptSignature, findLocalInstallers, explainFailure, INSTALLER_RE };
+module.exports = { bootLogReader, createCodeAgentInstaller, runHidden, killTree, listTree, survivorsAfter, isAlive, verifyInstaller, readSignature, acceptSignature, findLocalInstallers, explainFailure, INSTALLER_RE };

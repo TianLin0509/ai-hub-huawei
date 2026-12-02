@@ -57,23 +57,32 @@ function createCodeAgentSetup({ document, ipcRenderer }) {
     dialog.querySelector('[data-setup="official"]').onclick = () => { if (OFFICIAL_INSTALL_URL) void require('electron').shell.openExternal(OFFICIAL_INSTALL_URL); };
     // 一键安装（2026-11-16）：已有安装包就核签名后静默安装；没有就亮出「打开官方下载页」，下载完 Hub 自动接手。
     const installClient = require('./codeagent-install-client').sharedClient(ipcRenderer);
+    // 进行中每秒重画一次（已用时间），主进程长时间不报新进度时也看得出没卡住（2026-12-02）。
+    let installStartedAt = 0, installTick = null, lastState = null;
     const say = state => {
       const target = dialog; if (!target?.isConnected || !state?.message) return;
       target.dataset.installTouched = '1';
       // r59：安装进行中显示统一进度条（官方安装程序不报字节，用动态条 + 当前步骤 + 来源）。
       const active = installClient.active(state);
+      lastState = state;
+      if (active && !installStartedAt) installStartedAt = Date.now();
+      if (active && !installTick) installTick = setInterval(() => { if (!dialog?.isConnected || !installClient.active(lastState)) { clearInterval(installTick); installTick = null; return; } say(lastState); }, 1000);
+      if (!active) installStartedAt = 0;
       let host = target.querySelector('[data-setup-dlp]');
       if (!host) { target.querySelector('[role="status"]').insertAdjacentHTML('afterend', '<div data-setup-dlp></div>'); host = target.querySelector('[data-setup-dlp]'); }
-      host.innerHTML = active ? require('./download-progress-view').html({ phase: state.phase === 'verifying' ? 'verifying' : 'installing', message: state.message, sourceName: 'CodeAgent 官方渠道' }, { title: '安装 CodeAgent' }) : '';
+      host.innerHTML = active ? require('./download-progress-view').html({ phase: state.phase === 'verifying' ? 'verifying' : state.phase === 'downloading' ? 'downloading' : 'installing', received: state.received, total: state.total, message: state.message, sourceName: 'CodeAgent 官方渠道', startedAt: installStartedAt }, { title: '安装 CodeAgent' }) : '';
       target.querySelector('[role="status"]').textContent = active ? '' : state.message;
       target.querySelector('[data-setup="csop"]').hidden = !(state.downloadPage && /need-download|error/.test(state.phase));
-      target.querySelector('[data-setup="install"]').disabled = installClient.active(state);
+      const installBtn = target.querySelector('[data-setup="install"]');
+      // 装好后按钮停在「已安装」：再点会变成又跑一遍升级（几分钟），看起来像卡住。
+      if (state.phase === 'done') { installBtn.textContent = '已安装'; installBtn.disabled = true; }
+      else { installBtn.textContent = active ? '安装中…' : state.phase === 'error' ? '重试' : '一键安装'; installBtn.disabled = active; }
     };
     const unsubscribe = installClient.subscribe(state => {
       say(state);
       if (state.phase === 'done') void refresh().then(() => { if (dialog?.isConnected && current?.installed) dialog.querySelector('[role="status"]').textContent = state.message + '。可以关闭说明，到账号页登录或直接新建会话。'; });
     });
-    dialog.addEventListener('close', unsubscribe, { once: true });
+    dialog.addEventListener('close', () => { unsubscribe(); clearInterval(installTick); installTick = null; }, { once: true });
     if (installClient.active(installClient.last)) say(installClient.last);
     dialog.querySelector('[data-setup="install"]').onclick = async () => { say({ phase: 'verifying', message: '正在准备一键安装…' }); say(await installClient.start()); };
     dialog.querySelector('[data-setup="csop"]').onclick = async () => {

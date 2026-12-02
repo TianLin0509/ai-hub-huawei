@@ -27,6 +27,7 @@
 - 基础验证：`npm test`、`node scripts/audit-public.js`、改动文件 `node --check`。实际运行命令和失败也要记入报告。
 - 安装/构建只能用本副本独立的 node_modules；遇到 junction 不得 npm ci/install/dist。不得批量杀 electron.exe。
 - 发布使用干净文件集与新历史；由 `.github/workflows/ci.yml` 验证和打包。不得假称未完成的云构建已通过。
+- 更新日志随改动同步维护：合入用户可见的新功能或修复时，优先按模块逐条写清「做了什么变化、解决什么痛点」（一件事一条，40～80 字，不写审查轮次、代码变量名、个人信息或内部专用词）；若仓库包含 `docs/release-notes/pending/` 目录，可顺手放入一条待发片段，随下一次发版自动汇总并清理。
 
 ## 给公司平台的接入顺序
 

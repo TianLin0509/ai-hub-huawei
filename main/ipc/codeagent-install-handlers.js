@@ -114,7 +114,13 @@ function registerCodeAgentInstallIpc(ipcMain, { dataDir, toolDiscovery, send, el
     }
     officialWindow = new BrowserWindow({ width: 1200, height: 820, title: 'CodeAgent 官方下载页 — 点页面里的下载，下载完 AI HUB 会自动安装', autoHideMenuBar: true,
       webPreferences: { partition: PARTITION, contextIsolation: true, nodeIntegration: false, sandbox: true } });
-    officialWindow.on('closed', () => { officialWindow = null; });
+    officialWindow.on('closed', () => {
+      officialWindow = null;
+      // 没下载就关掉了官方页（2026-12-02）：退出「等待下载」，否则一键安装按钮一直灰着、进度条永远转，要重启 Hub 才恢复。
+      if (!takingOver && installer.snapshot().phase === 'waiting-download') {
+        installer.report({ phase: 'need-download', message: '官方下载页已关闭，还没有下载安装包。需要时再点「一键安装」重新打开下载页' });
+      }
+    });
     const wc = officialWindow.webContents;
     // 主文档跳转、服务端重定向、新开窗口都只允许官方来源；窗口没有地址栏，第三方页面一律不让进来。
     // Electron 41 的事件对象自带 url / isMainFrame；旧签名的第 2、4 个参数兜底。

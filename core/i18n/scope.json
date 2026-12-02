@@ -86,6 +86,7 @@
    "renderer/env-check.js",
    "renderer/hub-error-card.js",
    "renderer/hub-feedback.js",
+   "renderer/issue-reward.js",
    "renderer/hub-restart-controller.js",
    "renderer/troubleshoot-feedback.js",
    "renderer/turn-error-help.js",

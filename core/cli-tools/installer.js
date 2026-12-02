@@ -432,7 +432,15 @@ function createCliInstaller({ sources = [], fetchImpl, env = process.env, key, o
     throw new Error(`pi 需要 Node.js ${pi.PI_MIN_NODE} 或更新版本，本机没有找到，Hub 也没能补装（${reason}）。请先安装 Node.js ${pi.PI_MIN_NODE} 或更新版本，再点一次「一键安装 pi」`);
   }
 
-  async function install(id, { repair = false, target } = {}) {
+  // 同一组件再点一次（2026-12-02）：等正在跑的那次的结果，不立刻回一个「还没装好」的快照——原来界面会据此误报「没装上：未知原因」，后台其实还在装。
+  let inflight = null;
+  function install(id, options = {}) {
+    if (busy && busy === id && inflight) return inflight;
+    const run = installOnce(id, options);
+    if (busy === id) { inflight = run; void run.then(() => {}, () => {}).then(() => { if (inflight === run) inflight = null; }); }
+    return run;
+  }
+  async function installOnce(id, { repair = false, target } = {}) {
     if (!registry.IDS.includes(id) || id === 'node') throw new Error('不认识的组件');
     if (busy) {
       if (busy === id) return snapshot();
