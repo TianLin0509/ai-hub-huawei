@@ -58,12 +58,11 @@ test('预热期间主进程不卡：事件循环照常跑', win, async t => {
   assert.ok(maxGap < 1000, `预热时主线程被卡了 ${maxGap} ms`);
 });
 
-test('打开、唤醒会话的入口在占用登记前先预热', () => {
+test('打开、唤醒会话的入口在占用登记前先在后台查好进程启动时间', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'main', 'ipc', 'resume-session-handlers.js'), 'utf8');
-  const warmAt = src.indexOf('birthHelper.warmAsync()');
-  assert.ok(warmAt > 0, '恢复入口调用了 warmAsync');
-  assert.match(src.slice(src.lastIndexOf('\n', warmAt), warmAt), /needsBirthCheck\?\.\(reservedId\) && !birthHelper\.isWarm\(\)/, '只在有活着的占用行且还冷时才等');
-  assert.ok(warmAt < src.indexOf('sessionManager.reserveSessionOpen?.(reservedId)'), '预热在占用登记之前');
+  const at = src.indexOf('await sessionManager._openOwners?.()?.prefetchBirths?.()');
+  assert.ok(at > 0, '恢复入口先 await prefetchBirths');
+  assert.ok(at < src.indexOf('sessionManager.reserveSessionOpen?.(reservedId)'), '查好在占用登记之前');
 });
 
 // 复审 r2 P1-2：打开 / 唤醒只在「登记表里有活着的别处占用行」时才需要查进程启动时间（才值得先异步预热）。

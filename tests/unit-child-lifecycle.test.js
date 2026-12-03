@@ -52,7 +52,7 @@ test('内存紧张：等不到就这次不开，名额交还', async () => {
   assert.match(lc.status().recent[0].reason, /内存紧张/);
 });
 
-test('超过最长运行时间：按 PID 结束整棵树并删临时目录', t => {
+test('超过最长运行时间：按 PID 结束整棵树并删临时目录', async t => {
   const dir = tmpDir(t), ud = path.join(dir, 'hub-posts-x'); fs.mkdirSync(ud);
   let clock = 1000; const killed = [];
   const lc = createChildLifecycle({ watchMs: 0, ...plenty, now: () => clock, killTree: pid => { killed.push(pid); return true; } });
@@ -61,6 +61,7 @@ test('超过最长运行时间：按 PID 结束整棵树并删临时目录', t =
   assert.deepEqual(killed, []);
   clock += 6000;
   lc.watchTick();
+  await new Promise(resolve => setImmediate(resolve)); // 看门狗走异步回收，不在主线程上同步等 taskkill
   assert.deepEqual(killed, [process.pid]);
   assert.equal(fs.existsSync(ud), false);
   assert.equal(lc.status().active.length, 0);

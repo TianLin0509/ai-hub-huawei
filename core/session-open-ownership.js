@@ -77,6 +77,15 @@ class SessionOpenOwnership {
     const check = verify && this.isAlive === alive ? pid=>require('./owned-process').matches(pid,row.observed_at) : this.isAlive;
     return check(row.pid) || check(row.server_pid);
   }
+  // 把登记表里别的进程（另一个 Hub、会话的服务进程）的启动时间在后台查好，之后 owner(…, true) / 登记时的同步核对
+  // 直接命中缓存，主线程不同步等 powershell（2026-12-04）。表很小；只查还活着、不是本进程的 PID。查不到也不抛。
+  async prefetchBirths() {
+    let rows = [];
+    try { rows = this.db.prepare('SELECT pid, server_pid FROM open_owners').all(); } catch { return; }
+    const pids = [];
+    for (const row of rows) for (const pid of [row.pid, row.server_pid]) if (Number.isInteger(pid) && pid > 0 && pid !== this.pid) pids.push(pid);
+    if (pids.length) await require('./owned-process').prefetch(pids);
+  }
   // 有没有要核对进程启动时间的占用行：登记行里的进程（或其服务进程）按 PID 还活着，且不是本 Hub 自己的纯预约。只读表、不查启动时间。
   needsBirthCheck(sessionId) {
     const row = this.db.prepare('SELECT * FROM open_owners WHERE key=?').get('hub:' + sessionId);
@@ -159,10 +168,20 @@ function isOwnershipBusy(error) {
 // 登记打开会话时库忙：主线程上不能长时间同步等锁，改成异步隔一会儿再试（共约 2 秒），仍忙再报一句人话。
 // 只重试同步抛出的那一下（会话登记是建会话的第一步，之前没有任何副作用）。
 const BUSY_RETRY_DELAYS_MS = [200, 600, 1200];
-function retryWhenOwnershipBusy(run, { delays = BUSY_RETRY_DELAYS_MS, wait = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
+// 进程身份核对中（core/owned-process.js：同步核对只读缓存，没缓存时后台查、这一次抛 BIRTH_PENDING）：等后台查完再试，
+// 最多 2 次；仍核对不了再报一句人话。新建、分支、回退、群聊成员、唤醒的登记都经这里（审查 P1-4）。
+const BIRTH_RETRIES = 2;
+function retryWhenOwnershipBusy(run, { delays = BUSY_RETRY_DELAYS_MS, wait = ms => new Promise(resolve => setTimeout(resolve, ms)),
+  settleBirths = () => require('./owned-process').settle() } = {}) {
+  let birthTries = 0;
   const attempt = index => {
     try { return run(); }
     catch (error) {
+      if (error?.code === 'BIRTH_PENDING') {
+        if (birthTries >= BIRTH_RETRIES) throw Object.assign(new Error('正在核对会话占用进程的身份，请稍后重试'), { code: 'BIRTH_PENDING', cause: error.message });
+        birthTries += 1;
+        return Promise.resolve(settleBirths()).catch(() => {}).then(() => attempt(index));
+      }
       if (!isOwnershipBusy(error)) throw error;
       if (index >= delays.length) {
         throw Object.assign(new Error('会话登记库正被另一个 AI HUB 进程占用，稍后再试；若刚升级过，请确认旧版 Hub 已退出'),

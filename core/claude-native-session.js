@@ -273,6 +273,8 @@ class ClaudeNativeSession extends EventEmitter {
       this.update({ connection: 'connecting', state: 'unknown', reason: '正在连接 Claude' });
     }
     const previous = this.options.restoredRuntime;
+    // 下面两次同步身份核对只读缓存：先在这里异步查好（主线程不同步等 powershell，2026-12-04）。
+    if (previous && previous.ownerPid !== process.pid) await require('./owned-process').prefetch([previous.ownerPid, previous.childPid]);
     const oldHubAlive = previous && previous.ownerPid !== process.pid && require('./owned-process').matches(previous.ownerPid, previous.observedAt);
     const oldChildAlive = previous && previous.ownerPid !== process.pid && require('./owned-process').matches(previous.childPid, previous.observedAt);
     if (oldChildAlive || (!this.options.ownership && oldHubAlive)) {

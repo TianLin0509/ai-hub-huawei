@@ -219,7 +219,7 @@ if($b -eq $null){throw 'birth-unreadable'};$b|ConvertTo-Json`, options);
   if (process.platform === 'linux') {
     try { return linuxInfo(pid).birth; } catch (error) { if (['ENOENT', 'ESRCH'].includes(error.code)) return null; throw error; }
   }
-  return require('../owned-process').startedAt(pid);
+  return require('../owned-process').startedAtAsync(pid);
 }
 
 /**

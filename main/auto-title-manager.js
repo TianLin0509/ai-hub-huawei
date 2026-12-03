@@ -198,7 +198,8 @@ function createAutoTitleManager(deps) {
       catch (error) { console.warn('[auto-title] codeagent spawn failed:', error.message); finish({ code: -1, out: '', err: error.message }); return; }
       regId = lifecycle.register({ pid: child.pid, kind: 'codeagent-print', purpose: 'auto-title', maxLifeMs: timeoutMs + 15000 });
       // shell:true 时根是 cmd，真正的 CLI 和它拉起的插件在下面：超时按 PID 结束整棵树（2026-11-19，以前只杀 cmd，CLI 成孤儿）。
-      const killTree = () => { if (!require('../core/child-lifecycle').defaultKillTree(child.pid)) { try { child.kill(); } catch {} } };
+      // 异步结束进程树（不在主线程上同步等 taskkill）；结束不了再退回 child.kill()。
+      const killTree = () => { void require('../core/child-lifecycle').defaultKillTree(child.pid).then(ok => { if (!ok) { try { child.kill(); } catch {} } }); };
       const timer = setTimeout(killTree, timeoutMs);
       child.stdout.on('data', d => { out += d; if (out.length > 20000) out = out.slice(-20000); });
       child.stderr.on('data', d => { err = (err + d).slice(-2000); });

@@ -1,5 +1,4 @@
 'use strict';
-const {execFileSync} = require('child_process');
 function alive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try { process.kill(pid,0); return true; }
@@ -19,40 +18,63 @@ function alive(pid) {
 // 进程的身份当成旧的。真撞上时结论偏向「旧 writer 还活着」→ 拒绝接管，这是安全
 // 的方向（宁可让人手动确认，也不抢别人的写入权）。注入 readStartedAt 的调用方
 // （测试）不经过这里，所以不会被缓存影响。
-const BIRTH_TTL_MS = 3000;
+// 2026-12-04 起 3 秒放宽到 15 秒：现在是「入口先异步查好、紧接着同步核对」，忙机器上两步之间可能隔几秒；
+// 15 秒内同一 PID 号先死再被新进程复用极少见，真撞上仍偏向上面那个安全方向（matches 另外还核对存活）。
+const BIRTH_TTL_MS = 15000;
 const births = new Map();
-function probeStartedAt(pid) {
-  if(process.platform==='win32') {
-    // 先问常驻的 PowerShell（core/process-birth-helper.js，热态几到几十毫秒）；它起不来才退回下面每次新拉一个
-    // powershell 的旧办法（空闲 0.3–0.7 秒、忙时 4 秒以上，超 5 秒 ETIMEDOUT，期间整个主进程卡住）。
-    const fast=require('./process-birth-helper').birthSync(pid);
-    if(fast.ok){ if(Number.isFinite(fast.birth)&&fast.birth>0) return fast.birth; throw Error('读不到这个进程的启动时间'); }
-    if(fast.reason==='timeout') throw Error('核对进程启动时间超时（电脑太忙）');
-    // 系统服务的启动时间可能拒绝访问，CIM 仍可能提供同一个 PID 的创建时间。
-    const script=`$ErrorActionPreference='Stop'; try { $p=Get-Process -Id ${pid}; [DateTimeOffset]::new($p.StartTime.ToUniversalTime()).ToUnixTimeMilliseconds() } catch { try { $c=Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}'; if(-not $c){ exit 2 }; [DateTimeOffset]::new($c.CreationDate.ToUniversalTime()).ToUnixTimeMilliseconds() } catch { exit 2 } }`;
-    return Number(execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',script],{encoding:'utf8',windowsHide:true,timeout:5000}).trim());
+// 主线程不再同步等子进程（2026-12-04，低配实测：换页时一次同步 powershell 冷启动拖满 5 秒超时，主进程整段卡住）。
+// startedAt() 只读缓存；没缓存就在后台查（prefetch），这一次按「身份暂时核对不了」抛出——调用方原本就把它当作
+// 不能接管 / 不能结束的安全分支（与原来超时同一个出口）。会走到同步核对的入口（打开、唤醒、分叉会话，原生线程登记）
+// 先 await prefetch() 把要用的 PID 查好，同步核对就直接命中缓存。
+const pendingBirth = new Map();
+function remember(pid, birth) {
+  if (!(Number.isFinite(birth) && birth > 0)) return;
+  // 按探测完成的时刻计有效期：电脑忙时一次探测本身就可能超过 3 秒。
+  births.set(pid, { birth, at: Date.now() });
+  if (births.size > 64) {
+    const now = Date.now();
+    for (const [key, value] of births) if (now - value.at >= BIRTH_TTL_MS) births.delete(key);
+    // 3 秒内问过 64 个不同 PID 只可能是哪里出了别的问题；宁可丢掉缓存重新探，也不留一个会一直长大的 Map。
+    if (births.size > 64) births.clear();
   }
-  return Date.parse(execFileSync('ps',['-p',String(pid),'-o','lstart='],{windowsHide:true,encoding:'utf8',timeout:5000}).trim());
 }
-function startedAt(pid) {
+function cachedBirth(pid) {
   if (pid === process.pid) return Date.now() - process.uptime()*1000;
-  const now = Date.now();
   const cached = births.get(pid);
-  if (cached && now - cached.at < BIRTH_TTL_MS) return cached.birth;
-  const birth = probeStartedAt(pid);
-  // 探测失败（NaN / 抛错）不进缓存：把一次失败记住只会让后面的判断跟着错。
-  if (Number.isFinite(birth) && birth > 0) {
-    // 按探测完成的时刻计有效期：电脑忙时一次探测本身就可能超过 3 秒（合并闸门实测 3.9 秒），
-    // 按开始时刻记的话存进去就已过期，下一次照样要再 spawn 一次。
-    births.set(pid, { birth, at: Date.now() });
-    if (births.size > 64) {
-      for (const [key, value] of births) if (now - value.at >= BIRTH_TTL_MS) births.delete(key);
-      // 3 秒内问过 64 个不同 PID 只可能是哪里出了别的问题；宁可丢掉缓存重新探，
-      // 也不留一个会一直长大的 Map。
-      if (births.size > 64) births.clear();
-    }
-  }
-  return birth;
+  return cached && Date.now() - cached.at < BIRTH_TTL_MS ? cached.birth : null;
+}
+// 后台查一个 PID：先问常驻 PowerShell（core/process-birth-helper.js，异步等、不占主线程），它不可用再一次性异步 powershell。
+function probeAsync(pid) {
+  if (pendingBirth.has(pid)) return pendingBirth.get(pid);
+  const job = (async () => {
+    let birth = null;
+    if (process.platform === 'win32') {
+      try {
+        const r = await require('./process-birth-helper').birthAsync(pid);
+        if (r && r.ok) birth = Number.isFinite(r.birth) && r.birth > 0 ? r.birth : null;
+        else birth = await startedAtAsync(pid);
+      } catch { birth = await startedAtAsync(pid); }
+    } else birth = await startedAtAsync(pid);
+    remember(pid, birth);
+    return birth;
+  })().finally(() => pendingBirth.delete(pid));
+  pendingBirth.set(pid, job);
+  return job;
+}
+// 把这些 PID 的启动时间查好放进缓存（已退出的、本进程、已缓存的跳过）。不抛错；查不到的同步核对照旧走安全分支。
+async function prefetch(pids) {
+  const list = [...new Set((pids || []).filter(pid => Number.isInteger(pid) && pid > 0 && pid !== process.pid))]
+    .filter(pid => cachedBirth(pid) == null && alive(pid));
+  if (!list.length) return;
+  await Promise.all(list.map(pid => probeAsync(pid).catch(() => null)));
+}
+// 等当前所有后台查询结束（调用方遇到 BIRTH_PENDING 后再试一次用）。
+function settle() { return Promise.all([...pendingBirth.values()].map(p => p.catch(() => null))).then(() => {}); }
+function startedAt(pid) {
+  const birth = cachedBirth(pid);
+  if (birth != null) return birth;
+  void probeAsync(pid).catch(() => {});
+  throw Object.assign(new Error('进程身份正在后台核对，请稍后重试'), { code: 'BIRTH_PENDING' });
 }
 // Called only on an ownership conflict/recovery, never on a polling timer.
 // A live PID whose process was born after we recorded it is a reused number.
@@ -60,7 +82,7 @@ function matches(pid, observedAt, readStartedAt=startedAt) {
   if(!alive(pid))return false;
   if(!observedAt)return true; // Old records lack proof; do not steal their writer.
   let birth;
-  try {birth=readStartedAt(pid);} catch(error) {if(!alive(pid))return false;throw Error('无法核对会话占用进程身份：'+error.message);}
+  try {birth=readStartedAt(pid);} catch(error) {if(!alive(pid))return false;throw Object.assign(Error('无法核对会话占用进程身份：'+error.message),{code:error.code});}
   if(!Number.isFinite(birth) || birth<=0)throw Error('无法核对会话占用进程的启动时间');
   return birth<=observedAt;
 }
@@ -81,4 +103,4 @@ function startedAtAsync(pid) {
     } else execFile('ps',['-p',String(pid),'-o','lstart='],{encoding:'utf8',windowsHide:true,timeout:5000},done);
   });
 }
-module.exports={alive,startedAt,startedAtAsync,matches};
+module.exports={alive,startedAt,startedAtAsync,prefetch,settle,matches,_births:births};

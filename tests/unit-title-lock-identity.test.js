@@ -27,6 +27,8 @@ function helperWithBirthProbe(readStartedAt) {
 test('sync and async title locks recover a reused PID while its unrelated replacement process is alive', async t => {
   const f = await fixture(t), helper = require('../core/title-backup-write');
   const beforeBirth = Date.now() - 3600000;
+  // 同步核对只读缓存（主线程不同步等 powershell，2026-12-04）：入口先异步查好。
+  await owned.prefetch([f.child.pid]);
   assert.equal(owned.matches(f.child.pid, beforeBirth), false);
   for (const mode of ['sync', 'async']) {
     f.recordLock(beforeBirth);

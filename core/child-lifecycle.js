@@ -12,7 +12,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawnSync, execFile } = require('child_process');
+const { spawn, spawnSync, execFile } = require('child_process');
 
 const START_TOLERANCE_MS = 5000;
 const RECENT_KEEP = 30;
@@ -34,11 +34,33 @@ function envLimit(env, kind, fallback) {
   return Number.isInteger(n) && n > 0 && n <= 8 ? n : fallback;
 }
 
-function defaultKillTree(pid) {
+// 按 PID 结束整棵树。默认异步（2026-12-04）：原来 spawnSync taskkill 在主线程上同步等它结束（超时 10 秒），
+// 内存紧张换页时一次就能把主进程卡住好几秒。返回 Promise<boolean>（taskkill 退出码 0 才算结束成功）。
+const KILL_TREE_TIMEOUT_MS = 10000;
+function killTreeNonWin(pid) {
+  try { process.kill(-pid, 'SIGKILL'); } catch { try { process.kill(pid, 'SIGKILL'); } catch { return false; } }
+  return true;
+}
+function defaultKillTree(pid, { spawnFn = spawn, timeoutMs = KILL_TREE_TIMEOUT_MS } = {}) {
+  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return Promise.resolve(false);
+  if (process.platform !== 'win32') return Promise.resolve(killTreeNonWin(pid));
+  return new Promise(resolve => {
+    let child, settled = false;
+    const done = ok => { if (settled) return; settled = true; clearTimeout(timer); resolve(ok); };
+    const timer = setTimeout(() => { try { child?.kill(); } catch { /* 已退 */ } done(false); }, timeoutMs);
+    timer.unref?.();
+    try { child = spawnFn('taskkill.exe', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }); }
+    catch { done(false); return; }
+    child.on('error', () => done(false));
+    child.on('exit', code => done(code === 0));
+  });
+}
+// 同步版只留给「Hub 退出」这类必须当场收完的收尾（界面此时已不再响应用户）与同步 API（无头 Edge 的 closeSync）。
+function defaultKillTreeSync(pid) {
   if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return false;
-  if (process.platform !== 'win32') { try { process.kill(-pid, 'SIGKILL'); } catch { try { process.kill(pid, 'SIGKILL'); } catch { return false; } } return true; }
+  if (process.platform !== 'win32') return killTreeNonWin(pid);
   try {
-    const r = spawnSync('taskkill.exe', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, timeout: 10000, stdio: 'ignore' });
+    const r = spawnSync('taskkill.exe', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, timeout: KILL_TREE_TIMEOUT_MS, stdio: 'ignore' });
     return r.status === 0;
   } catch { return false; }
 }
@@ -67,9 +89,11 @@ function removeDir(dir) {
   try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 4, retryDelay: 250 }); return !fs.existsSync(dir); } catch { return false; }
 }
 
-function createChildLifecycle({ dataDir = '', env = process.env, limits = {}, now = () => Date.now(), killTree = defaultKillTree, probeStarts = defaultProbeStarts,
+function createChildLifecycle({ dataDir = '', env = process.env, limits = {}, now = () => Date.now(), killTree = defaultKillTree, killTreeSync = null, probeStarts = defaultProbeStarts,
   freeMem = () => os.freemem(), totalMem = () => os.totalmem(), watchMs = DEFAULT_WATCH_MS, logger = console, hubPid = process.pid,
   jobQos = () => require('./win32-job-qos').getWin32JobQos(), jobKinds = DEFAULT_JOB_KINDS } = {}) {
+  // 测试注入的 killTree 同时用于同步收尾；默认时同步收尾用 defaultKillTreeSync。
+  if (!killTreeSync) killTreeSync = killTree === defaultKillTree ? defaultKillTreeSync : killTree;
   const jobKindSet = new Set(jobKinds || []);
   const jobWatchTimers = new Set();
   const qos = () => { try { return (typeof jobQos === 'function' ? jobQos() : jobQos) || null; } catch { return null; } };
@@ -154,11 +178,26 @@ function createChildLifecycle({ dataDir = '', env = process.env, limits = {}, no
   }
   // 按 PID 结束整棵树并删临时目录，然后注销。
   // 结束失败（拒绝访问、taskkill 超时）时保留登记并标记，下一轮看门狗和下次启动还会再收（审查 #2）。
+  // reclaim：同步（Hub 退出、无头 Edge 的 closeSync）；reclaimAsync：运行中的回收（看门狗超时），不在主线程上同步等 taskkill。
   function reclaim(id, reason = '回收') {
     const e = entries.get(id);
     if (!e) return false;
     endJob(e, { now: true });
-    const killed = pidAlive(e.pid) ? killTree(e.pid) : false;
+    return afterKill(id, e, reason, pidAlive(e.pid) ? killTreeSync(e.pid) : false);
+  }
+  async function reclaimAsync(id, reason = '回收') {
+    const e = entries.get(id);
+    if (!e) return false;
+    if (e.reclaiming) return e.reclaiming;
+    endJob(e, { now: true });
+    e.reclaiming = (async () => {
+      let killed = false;
+      try { killed = pidAlive(e.pid) ? !!(await killTree(e.pid)) : false; } catch { killed = false; }
+      return entries.get(id) === e ? afterKill(id, e, reason, killed) : true;
+    })().finally(() => { delete e.reclaiming; });
+    return e.reclaiming;
+  }
+  function afterKill(id, e, reason, killed) {
     if (pidAlive(e.pid) && !killed) {
       e.failedAt = now(); e.deadlineAt = e.deadlineAt || now();
       note(e, reason + '（结束失败，稍后再试）', { killed: false });
@@ -176,7 +215,7 @@ function createChildLifecycle({ dataDir = '', env = process.env, limits = {}, no
     const t = now();
     for (const e of [...entries.values()]) {
       if (!pidAlive(e.pid)) { removeDir(e.userDataDir); unregister(e.id, '进程已自行退出'); continue; }
-      if (e.deadlineAt && t > e.deadlineAt) reclaim(e.id, '超过最长运行时间，强制回收');
+      if (e.deadlineAt && t > e.deadlineAt) void reclaimAsync(e.id, '超过最长运行时间，强制回收');
     }
     if (memoryLow()) closeIdle('内存紧张');
     if (!entries.size && watchTimer) { clearInterval(watchTimer); watchTimer = null; }
@@ -266,7 +305,7 @@ function createChildLifecycle({ dataDir = '', env = process.env, limits = {}, no
         // 进程还活着却没查到启动时间（查询失败）：这次不动，留到下次再核对，不丢记录。
         if (!at && pidAlive(e.pid)) { g.keep.push(e); continue; }
         const same = at && e.startedAt && Math.abs(at - e.startedAt) <= START_TOLERANCE_MS;
-        if (same && !killTree(e.pid) && pidAlive(e.pid)) { g.keep.push(e); continue; }
+        if (same && !(await killTree(e.pid)) && pidAlive(e.pid)) { g.keep.push(e); continue; }
         if (same) { killed += 1; reclaimed.push({ pid: e.pid, kind: e.kind, purpose: e.purpose || '', ageMin: Math.round((now() - e.startedAt) / 60000) }); }
         if (e.userDataDir && removeDir(e.userDataDir)) cleaned += 1;
         note(e, same ? (reason || '上次 Hub 遗留，已结束') : '上次 Hub 遗留（进程已不在或号码被复用，只清目录）', { killed: !!same });
@@ -313,11 +352,11 @@ function createChildLifecycle({ dataDir = '', env = process.env, limits = {}, no
     return { ok: true, limits: { ...lim }, used, queued, active, recent: recent.slice(0, 10), memory: memory() };
   }
 
-  return { register, unregister, reclaim, acquire, onIdleClose, closeIdle, memory, reclaimOrphans, startOrphanSweep, shutdownSync, status, watchTick, file, dir };
+  return { register, unregister, reclaim, reclaimAsync, acquire, onIdleClose, closeIdle, memory, reclaimOrphans, startOrphanSweep, shutdownSync, status, watchTick, file, dir };
 }
 
 let shared = null;
 function initChildLifecycle(opts = {}) { if (shared) shared.shutdownSync(); shared = createChildLifecycle(opts); return shared; }
 function getChildLifecycle() { if (!shared) shared = createChildLifecycle({}); return shared; }
 
-module.exports = { createChildLifecycle, initChildLifecycle, getChildLifecycle, defaultKillTree, pidAlive, START_TOLERANCE_MS };
+module.exports = { createChildLifecycle, initChildLifecycle, getChildLifecycle, defaultKillTree, defaultKillTreeSync, pidAlive, START_TOLERANCE_MS };

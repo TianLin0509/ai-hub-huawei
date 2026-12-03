@@ -86,7 +86,7 @@ function sleepingFixture(t) {
 
 test('restarted dormant history branches from persisted msg_ records without waking or mutating its source', async t => {
   const f = sleepingFixture(t), saved = JSON.stringify(f.saved), raw = fs.readFileSync(f.file), stamp = fs.statSync(f.file).mtimeMs;
-  assert.equal(f.status().ok, true); assert.equal(f.held(), null); assert.equal(f.calls.length, 0);
+  assert.equal((await f.status()).ok, true); assert.equal(f.held(), null); assert.equal(f.calls.length, 0);
   const result = await f.fork(); assert.equal(result.ok, true, JSON.stringify(result));
   assert.equal(f.calls.length, 1); assert.notEqual(result.session.id, HUB);
   assert.equal(result.session.codeagentPrefixFork.cutUserUuid, 'msg_' + '3'.repeat(48));
@@ -98,14 +98,14 @@ test('restarted dormant history branches from persisted msg_ records without wak
 test('dormant status and execution both refuse occupied, unknown, locally running and unstable sources', async t => {
   const f = sleepingFixture(t);
   f.occupied(true);
-  assert.equal(f.status().reason, 'session-occupied'); assert.equal((await f.fork()).reason, 'session-occupied');
+  assert.equal((await f.status()).reason, 'session-occupied'); assert.equal((await f.fork()).reason, 'session-occupied');
   f.occupied(false); f.manager._openOwners = () => { throw new Error('unavailable'); };
-  assert.equal(f.status().reason, 'state-unknown'); assert.equal((await f.fork()).reason, 'state-unknown');
+  assert.equal((await f.status()).reason, 'state-unknown'); assert.equal((await f.fork()).reason, 'state-unknown');
   f.manager._openOwners = () => f.owners; f.manager.sessions.set(HUB, { pty: { pid: 123 } });
-  assert.equal(f.status().reason, 'session-busy'); assert.equal((await f.fork()).reason, 'session-busy');
+  assert.equal((await f.status()).reason, 'session-busy'); assert.equal((await f.fork()).reason, 'session-busy');
   f.manager.sessions.delete(HUB);
   fs.appendFileSync(f.file, '{unfinished');
-  assert.equal(f.status().reason, 'incomplete-json'); assert.equal((await f.fork()).reason, 'incomplete-json');
+  assert.equal((await f.status()).reason, 'incomplete-json'); assert.equal((await f.fork()).reason, 'incomplete-json');
   assert.equal(f.calls.length, 0); assert.equal(f.held(), null);
 });
 
@@ -1091,4 +1091,23 @@ test('a fork whose model has no explicit recommendation asks, and cancelling cre
   const prefix = await handlers.get('session:fork-before-turn')(null, { sourceSessionId: HUB, replyId: U2 + ':assistant' });
   assert.equal(prefix.ok, false); assert.equal(prefix.reason, 'model-confirmation-cancelled');
   assert.equal(confirmations.length, 2);
+});
+
+// 主线程异步化审查 r1 P1-2：占用核对只读缓存（core/owned-process.js），状态查询要先在后台把占用身份查好；
+// 查完仍核对不了时说「请稍后重试」，不误报「无法确认」。
+test('review r1 P1-2: prefix-fork status prefetches owner identities before the sync ownership check', async t => {
+  const f = sleepingFixture(t), base = f.owners;
+  let prefetched = 0, stillPending = false;
+  const pendingError = () => Object.assign(new Error('进程身份正在后台核对，请稍后重试'), { code: 'BIRTH_PENDING' });
+  const owners = { ...base,
+    owner: (...a) => { if (!prefetched || stillPending) throw pendingError(); return base.owner(...a); },
+    claim: (...a) => { if (!prefetched || stillPending) throw pendingError(); return base.claim(...a); },
+    prefetchBirths: async () => { prefetched += 1; } };
+  f.manager._openOwners = () => owners;
+  const ok = await f.status();
+  assert.equal(ok.ok, true, JSON.stringify(ok));
+  assert.ok(prefetched >= 1, '先预查');
+  stillPending = true;
+  const r = await f.status();
+  assert.deepEqual([r.ok, r.reason, r.message], [false, 'state-unknown', '正在核对会话占用状态，请稍后重试']);
 });

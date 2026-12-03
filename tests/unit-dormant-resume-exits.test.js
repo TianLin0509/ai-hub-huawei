@@ -54,12 +54,12 @@ test('旧请求失败后重试确实创建新请求，连续点击被主进程�
   f.auth.reject(new Error('认证失败'));
   await assert.rejects(old, /认证失败/);
   const status = f.handlers.get('resume-session:status');
-  assert.equal(status(null, meta.hubId).canRetry, true);
+  assert.equal((await status(null, meta.hubId)).canRetry, true);
   f.nextAuth();
   const retry = f.handlers.get('resume-session')(null, meta, { retry: true });
   assert.notEqual(retry, old);
   const duplicates = Array.from({ length: 5 }, () => assert.rejects(f.resume(meta, { retry: true }), /尚未结束/));
-  assert.equal(status(null, meta.hubId).state, 'pending');
+  assert.equal((await status(null, meta.hubId)).state, 'pending');
   f.auth.resolve();
   await Promise.all([retry, ...duplicates]);
   assert.equal(f.creates, 1);

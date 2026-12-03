@@ -253,11 +253,25 @@ function commandHead(command) {
 }
 
 // 只查文件、不启动进程：命令是完整路径就看文件在不在；否则按 PATH + Windows 可执行扩展名找。
+// PATH 查找结果短暂缓存（2026-12-04）：一次建 CodeAgent 会话要找同一个命令好几次，每次在 PATH 每个目录 × 3 个扩展名上
+// 同步 stat（几十到上百次），内存紧张换页时主线程卡在这里（低配实测剖面）。找到的按（命令, 是否跳过 IDE 壳, PATH 原文）
+// 缓存 30 秒、用前再确认文件还在（1 次 stat）；没找到的只缓存 5 秒，刚装好的命令很快就能被发现。
+const PATH_HIT_TTL_MS = 30_000, PATH_MISS_TTL_MS = 5_000;
+const pathLookups = new Map();
 function commandFile(command, env = process.env, { skipIde = true } = {}) {
   const exists = file => { try { return fs.statSync(file).isFile(); } catch { return false; } };
   // 指定的完整路径是 IDE 版主程序或壳（旧配置、手选）时也当找不到，不拿它启动（Issue #119 #54）。
   if (path.isAbsolute(command)) return exists(command) && !(skipIde && require('./tool-discovery/ide-shell').isIdeShell(command)) ? command : '';
   const pathKey = Object.keys(env).find(k => k.toLowerCase() === 'path') || 'PATH';
+  const key = command + '|' + (skipIde ? 1 : 0) + '|' + String(env[pathKey] || '');
+  const hit = pathLookups.get(key), now = Date.now();
+  if (hit && now - hit.at < (hit.file ? PATH_HIT_TTL_MS : PATH_MISS_TTL_MS) && (!hit.file || exists(hit.file))) return hit.file;
+  const file = commandFileUncached(command, env, pathKey, exists, skipIde);
+  if (pathLookups.size > 64) pathLookups.clear();
+  pathLookups.set(key, { file, at: now });
+  return file;
+}
+function commandFileUncached(command, env, pathKey, exists, skipIde) {
   const dirs = String(env[pathKey] || '').split(path.delimiter).filter(Boolean);
   const exts = process.platform === 'win32' ? (/\.(exe|cmd|bat)$/i.test(command) ? [''] : ['.exe', '.cmd', '.bat']) : [''];
   for (const dir of dirs) for (const ext of exts) {
@@ -268,12 +282,14 @@ function commandFile(command, env = process.env, { skipIde = true } = {}) {
   return '';
 }
 function commandOnPath(command, env = process.env) { return !!commandFile(command, env); }
+// 装好 / 重新扫描命令后清掉 PATH 查找缓存，刚装好的命令立即能被发现（审查 P2-1）。
+function clearCommandCache() { pathLookups.clear(); }
 
 // 自动发现选定的 CodeAgent（core/tool-discovery：PATH、npm 全局目录、注册表里最新的 PATH、常见安装目录，多个版本时默认最新或用户选的那份）。
 // 主进程扫描完成后写进来；单元测试和没扫描过时是 null，行为和以前一样只看 PATH。
 // 选中后一律用完整路径（2026-12-04）：运行时按 PATH 顺序找命令名，可能先命中 CodeAgent IDE 版 bin 里的同名壳、打开编辑器（Issue #119 #54）。
 let discoveredCommand = null;
-function setDiscoveredCommand(file) { discoveredCommand = cleanString(file) || null; }
+function setDiscoveredCommand(file) { discoveredCommand = cleanString(file) || null; clearCommandCache(); }
 function getDiscoveredCommand() { return discoveredCommand; }
 function discoveredFor(discovered, onPath, env) {
   const file = cleanString(discovered);
@@ -386,6 +402,7 @@ module.exports = {
   localModelOptions,
   isCodeAgentInstalled,
   commandFile,
+  clearCommandCache,
   setDiscoveredCommand,
   getDiscoveredCommand,
 };

@@ -22,9 +22,16 @@ function createDeliveryEngine({meetingManager,sessionManager,getHubDataDir,getDi
     // Reuse the Hub's transactional ownership mechanism: SQLite releases its
     // transaction lock after a crash; no stale file-lock deletion race.
     ownership ||= new SessionOpenOwnership({directory:path.join(getHubDataDir(),'workflow-owners')});
-    const key=D.hash(id),local=owners.get(id),owner=ownership.owner(key);
-    if(local && owner?.nonce===local.nonce)return;
-    owners.set(id,ownership.claim(key));
+    const key=D.hash(id),local=owners.get(id);
+    try {
+      const owner=ownership.owner(key);
+      if(local && owner?.nonce===local.nonce)return;
+      owners.set(id,ownership.claim(key));
+    } catch(error) {
+      // 进程身份还在后台核对（同步核对只读缓存，后台已开始查）：给一句可重试的话（审查 P1-4）。
+      if(error?.code==='BIRTH_PENDING')throw new Error('正在核对工作流占用状态，请稍后重试');
+      throw error;
+    }
   }
   function save(id,run) {
     if(ownership?.owner(D.hash(id))?.nonce!==owners.get(id)?.nonce || !owners.has(id))throw new Error('工作流归属已变化，停止写入');

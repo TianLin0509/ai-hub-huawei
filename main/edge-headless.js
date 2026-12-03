@@ -179,7 +179,9 @@ async function launchHeadlessEdge({ purpose, owner = '', tag = 'hub-edge', env =
       if (!left || !left.length) return;
       const pids = new Set(left.map(x => x.pid));
       const roots = left.filter(x => !pids.has(x.ppid)).map(x => x.pid);
-      for (const pid of roots.length ? roots : [...pids]) killTree(pid);
+      // killTree 是异步的（core/child-lifecycle.js defaultKillTree，不在主线程上同步等 taskkill）：等它们真结束了再往下
+      // 删目录、交还名额，免得残留 Edge 还活着就放出名额（审查 P1-1）。
+      await Promise.all((roots.length ? roots : [...pids]).map(pid => Promise.resolve(killTree(pid)).catch(() => false)));
       logger.warn?.(`[${tag}] 无头 Edge 启动没成功，按本次专用目录收掉残留进程 ${[...pids].join(',')}`);
     } catch (e) { logger.warn?.(`[${tag}] 无头 Edge 残留收尾出错`, e.message); }
   }

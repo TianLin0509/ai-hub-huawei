@@ -25,13 +25,17 @@ test('Windows：常驻查询与旧的一次性 powershell 结果一致，热了�
   assert.equal(missing.ok, true); assert.equal(Number.isNaN(missing.birth), true);
 });
 
-test('owned-process 先走常驻查询：本进程的父进程能核对出启动时间', { skip: process.platform !== 'win32' }, async t => {
+test('owned-process 后台先走常驻查询：本进程的父进程能核对出启动时间', { skip: process.platform !== 'win32' }, async t => {
   t.after(() => helper.stop());
-  const { startedAt, matches } = require('../core/owned-process');
+  const { startedAt, matches, prefetch } = require('../core/owned-process');
   // 上一个用例 stop() 了常驻 PowerShell，这里是冷启动：先异步热起来，再验 owned-process 走的是它。
   assert.equal(await helper.warmAsync({ timeoutMs: 30000 }), true);
   assert.equal(helper.birthSync(process.ppid).ok, true);
+  const viaHelper = await helper.birthAsync(process.ppid);
+  assert.equal(viaHelper.ok, true, '异步查询走常驻 PowerShell');
+  await prefetch([process.ppid]);
   const birth = startedAt(process.ppid);
+  assert.equal(birth, viaHelper.birth);
   assert.ok(Number.isFinite(birth) && birth > 0);
   assert.equal(matches(process.ppid, birth + 1000), true, '启动早于记录时刻：还是原来那个进程');
   assert.equal(matches(process.ppid, birth - 60_000), false, '启动晚于记录时刻：PID 被重用了');

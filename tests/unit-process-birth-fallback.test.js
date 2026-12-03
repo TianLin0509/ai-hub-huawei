@@ -18,18 +18,21 @@ function runChild(code, env) {
   try { return JSON.parse(line); } catch { throw new Error('child output: ' + r.stdout + r.stderr); }
 }
 
-test('后台 PowerShell 起不来：同步查询回不可用、不算热；owned-process 退回旧路径照样核对出启动时间', win, () => {
+test('后台 PowerShell 起不来：同步查询回不可用、不算热；owned-process 后台退回一次性 powershell 照样核对出启动时间', win, () => {
   const out = runChild(`
     const helper = core('process-birth-helper');
     const r = helper.birthSync(process.ppid, { waitMs: 10000 });
     const state = helper._state();
-    const birth = core('owned-process').startedAt(process.ppid);
-    console.log(JSON.stringify({ r, warm: state.warm, birthOk: Number.isFinite(birth) && birth > 0 }));
-    process.exit(0);
+    const owned = core('owned-process');
+    owned.prefetch([process.ppid]).then(() => {
+      const birth = owned.startedAt(process.ppid);
+      console.log(JSON.stringify({ r, warm: state.warm, birthOk: Number.isFinite(birth) && birth > 0 }));
+      process.exit(0);
+    });
   `, { AI_HUB_BIRTH_HELPER_SHELL: path.join(ROOT, 'no-such-shell-' + Date.now() + '.exe') });
   assert.deepEqual(out.r, { ok: false, reason: 'unavailable' });
   assert.equal(out.warm, false, '没查成不能算热');
-  assert.equal(out.birthOk, true, '退回旧的一次性 powershell 照样拿到启动时间');
+  assert.equal(out.birthOk, true, '后台退回一次性 powershell 照样拿到启动时间');
 });
 
 test('后台 PowerShell 起不来：异步预热回 false、不算热', win, () => {
@@ -62,13 +65,13 @@ test('后台 shell 卡住不回答：异步预热到时结束后台线程、不�
   assert.ok(out.ms < 8000, '没有在卡住的线程上再等满：' + out.ms);
 });
 
-test('打开会话的占用检查：有活着的占用行且还冷时先异步预热，再核对', () => {
+test('打开会话的占用检查：有活着的占用行时先在后台查好进程启动时间，再同步核对', () => {
   const src = require('node:fs').readFileSync(path.join(ROOT, 'main', 'ipc', 'session-handlers.js'), 'utf8').replace(/\r\n/g, '\n');
   const at = src.indexOf("ipcMain.handle('session:open-status', async");
   assert.ok(at > 0);
   const body = src.slice(at, src.indexOf('});', at));
-  assert.match(body, /if \(owners\?\.needsBirthCheck\?\.\(sessionId\) && !birthHelper\.isWarm\(\)\) \{ try \{ await birthHelper\.warmAsync\(\);/);
-  assert.ok(body.indexOf('warmAsync()') < body.indexOf('owners?.owner(sessionId, true)'), '预热在占用核对之前');
+  assert.match(body, /if \(owners\?\.needsBirthCheck\?\.\(sessionId\)\) \{ try \{ await owners\.prefetchBirths\(\);/);
+  assert.ok(body.indexOf('prefetchBirths()') < body.indexOf('owners?.owner(sessionId, true)'), '查好在占用核对之前');
 });
 
 // 复审 r2 P1-2：任意路径主线程同步阻塞 ≤5 秒。用 node 脚本充当「答完第一次就卡住」的后台 PowerShell：
@@ -85,7 +88,7 @@ test('常驻 PowerShell 热了之后卡住：同步查询最多等 4.5 秒；之
         let t = Date.now(); const hung = helper.birthSync(process.ppid, { waitMs: 60000 }); const hungMs = Date.now() - t;
         const after = helper._state();
         t = Date.now(); const next = helper.birthSync(process.ppid); const nextMs = Date.now() - t;
-        t = Date.now(); let legacyOk = false; try { legacyOk = Number.isFinite(core('owned-process').startedAt(process.ppid)); } catch {} const legacyMs = Date.now() - t;
+        t = Date.now(); let legacyOk = false; const owned = core('owned-process'); await owned.prefetch([process.ppid]); try { legacyOk = Number.isFinite(owned.startedAt(process.ppid)); } catch {} const legacyMs = Date.now() - t;
         console.log(JSON.stringify({ warmed, hung, hungMs, after, next, nextMs, legacyOk, legacyMs }));
         process.exit(0);
       })();
@@ -96,8 +99,8 @@ test('常驻 PowerShell 热了之后卡住：同步查询最多等 4.5 秒；之
     assert.deepEqual(out.after, { hasWorker: false, broken: true, warm: false });
     assert.deepEqual(out.next, { ok: false, reason: 'unavailable' });
     assert.ok(out.nextMs < 500, '下一次不再等：' + out.nextMs);
-    assert.equal(out.legacyOk, true, '旧的一次性 powershell 照样核对出启动时间');
-    assert.ok(out.legacyMs <= 5500, '旧路径自带 5 秒上限：' + out.legacyMs);
+    assert.equal(out.legacyOk, true, '后台退回一次性 powershell 照样核对出启动时间（常驻的 5 分钟内不再拉起）');
+    assert.ok(out.legacyMs <= 10000, '后台查询有上限：' + out.legacyMs);
   } finally { try { require('node:fs').unlinkSync(fake); } catch {} }
 });
 

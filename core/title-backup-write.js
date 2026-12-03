@@ -27,7 +27,11 @@ function createTitleLockReaper() {
     const key = owner.pid + ':' + owner.mtime;
     if (!identities.has(key)) {
       try { identities.set(key, !require('./owned-process').matches(owner.pid, owner.mtime)); }
-      catch { identities.set(key, false); } // Unknown birth is not proof to steal.
+      catch (error) {
+        // 身份还在后台核对（同步核对只读缓存）：这一次不收，也不记住结论，异步加锁的下一轮重试就能拿到结果。
+        if (error?.code === 'BIRTH_PENDING') return false;
+        identities.set(key, false); // Unknown birth is not proof to steal.
+      }
     }
     return identities.get(key);
   };

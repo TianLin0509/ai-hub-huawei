@@ -39,11 +39,10 @@
     "sources": []
   },
   "releaseNotes": [
-    "【CodeAgent-Lite】排队消息标明第几条、可撤回到输入框；忙时按 Esc 即停止；改文件显示红绿差异、待办清单和子任务进度",
-    "【CodeAgent-Lite】Hub 重启后不再误报结果不明；长时间没动静会显示正在工作或可能卡住，并可一键看后台、停止",
-    "CodeAgent-Lite 卡片里 /compact、/context、/undo、/help 改为真正执行（以前被当成普通文字发给模型）；终端专用命令自动在后台终端代输入；拼错的命令拦下并给相近命令；可切换思考强度（low/medium/high/max）；状态行显示上下文用量百分比。"
+    "【性能】打开或唤醒会话、结束进程时不再让整个窗口卡住几秒：相关检查改到后台进行",
+    "【功能与体验】性能优化与问题修复"
   ],
-  "version": "5.6.202",
+  "version": "5.6.203",
   "upstreamVersion": "1.6.738",
   "upstreamCommit": "1762c396eee7fbfddee828a786db8ed2fba76004",
   "upstreamDirty": false

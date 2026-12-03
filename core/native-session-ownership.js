@@ -118,7 +118,16 @@ async function readLegacyHubSessions(control){
     });
   });
 }
+// 登记写权（claimThread）要在事务里同步核对旧持有者的进程身份：先在这里异步把那一行的 PID 启动时间查好，
+// 同步核对直接命中缓存，主线程不再同步等 powershell（2026-12-04）。查不到也不抛，核对时按身份不明走安全分支。
+async function prefetchThreadOwner(options,threadId){
+  let row=null;
+  try{const {db}=ownershipDatabase(options);try{row=db.prepare('SELECT hub_pid, server_pid FROM owners WHERE thread=?').get(threadId);}finally{db.close();}}
+  catch{return;}
+  if(row)await require('./owned-process').prefetch([row.hub_pid,row.server_pid]);
+}
 async function assertNoOtherHubOwner(options,threadId,readSessions=readOtherHubSessions){
+  await prefetchThreadOwner(options,threadId);
   const checkedPids=[];
   const data=options.env?.CLAUDE_HUB_DATA_DIR || path.join(os.homedir(),'.ai-hub-community');
   const dir=path.join(data,'control');let files;
@@ -142,4 +151,4 @@ async function assertNoOtherHubOwner(options,threadId,readSessions=readOtherHubS
   }
   return {checkedPids};
 }
-module.exports={claimThread,releaseThread,bindServerPid,assertNoOtherHubOwner,readOtherHubSessions,alive};
+module.exports={claimThread,releaseThread,bindServerPid,assertNoOtherHubOwner,prefetchThreadOwner,readOtherHubSessions,alive};

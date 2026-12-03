@@ -81,6 +81,12 @@ parentPort.on('message', msg => {
 `;
 
 let worker = null, brokenUntil = 0, timeouts = 0;
+// 在途的异步查询（birthAsync）：后台线程退出、被 stop() / terminate() 时立即把它们标成「没查成」并叫醒，不白等到超时（审查 P2-2）。
+const inflight = new Set();
+function wakeInflight() {
+  for (const flag of inflight) { if (Atomics.load(flag, 0) === 0) { Atomics.store(flag, 0, 2); Atomics.notify(flag, 0); } }
+  inflight.clear();
+}
 // 热到什么时候：每次查到结果都顺延（后台 PowerShell 按最后一次查询计空闲 10 分钟后退出），留 30 秒余量。
 let warmUntil = 0, warming = null;
 const { EventEmitter } = require('node:events');
@@ -98,8 +104,8 @@ function getWorker() {
     worker = w;
     w.unref();
     w.postMessage({ type: 'config', idleMs: IDLE_EXIT_MS });
-    w.on('error', () => { if (worker === w) worker = null; brokenUntil = Date.now() + BROKEN_MS; });
-    w.on('exit', () => { if (worker === w) { worker = null; warmUntil = 0; } });
+    w.on('error', () => { if (worker === w) worker = null; brokenUntil = Date.now() + BROKEN_MS; wakeInflight(); });
+    w.on('exit', () => { if (worker === w) { worker = null; warmUntil = 0; } wakeInflight(); });
     return w;
   } catch { brokenUntil = Date.now() + BROKEN_MS; return null; }
 }
@@ -170,9 +176,38 @@ function warmAsync({ timeoutMs = COLD_WAIT_MS + 5000, background = false } = {})
   return warming;
 }
 
-function stop() { const w = worker; worker = null; warmUntil = 0; try { w?.postMessage({ type: 'stop' }); } catch {} }
+// 异步查询（2026-12-04）：主线程不等，用 Atomics.waitAsync。冷着也可以问——等 PowerShell 拉起的这段只在后台等。
+// { ok: true, birth }（进程不存在时 birth 为 NaN）；{ ok: false } = 后台线程起不来或没查成，调用方改用一次性异步 powershell。
+async function birthAsync(pid, { timeoutMs, background = false } = {}) {
+  if (!Number.isInteger(pid) || pid <= 0 || pid > 0x7fffffff) return { ok: true, birth: NaN };
+  const w = getWorker();
+  if (!w) return { ok: false };
+  const sab = new SharedArrayBuffer(16), flag = new Int32Array(sab, 0, 1);
+  const limit = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : (isWarm() ? DEFAULT_WAIT_MS : COLD_WAIT_MS);
+  try { w.postMessage({ type: 'query', pid, sab }); } catch { return { ok: false }; }
+  inflight.add(flag);
+  // 后台线程 unref 了，waitAsync 也不占事件循环：等待期间挂一个计时器，免得进程以为没事可做先退出（同 warmAsync）；
+  // 不等结果的后台调用（background）计时器 unref，不拖住进程退出；owned-process 的预查要等结果，用默认。
+  const keep = setTimeout(() => {}, limit);
+  if (background) keep.unref?.();
+  const r = Atomics.waitAsync(flag, 0, 0, limit);
+  if (r.async) await r.value;
+  clearTimeout(keep);
+  inflight.delete(flag);
+  const state = Atomics.load(flag, 0);
+  if (state === 0 && worker === w) {
+    // 等到超时：后台线程或 PowerShell 卡住了，结束它、5 分钟内不再拉起（与 warmAsync 同一规则）。
+    try { w.terminate(); } catch {}
+    worker = null; warmUntil = 0; brokenUntil = Date.now() + BROKEN_MS;
+  }
+  if (state !== 1) return { ok: false };
+  markWarm();
+  return { ok: true, birth: new Float64Array(sab, 8, 1)[0] };
+}
+
+function stop() { const w = worker; worker = null; warmUntil = 0; try { w?.postMessage({ type: 'stop' }); } catch {} wakeInflight(); }
 
 // 单测用：看后台线程在不在、是否处在「退回旧办法」的冷却期。AI_HUB_BIRTH_HELPER_SHELL 只给单测换掉后台 shell（模拟起不来、卡住）。
 function _state() { return { hasWorker: !!worker, broken: Date.now() < brokenUntil, warm: isWarm() }; }
 
-module.exports = { _state, birthSync, warm, warmAsync, isWarm, events, stop, IDLE_EXIT_MS, COLD_WAIT_MS, DEFAULT_WAIT_MS, MAX_SYNC_WAIT_MS, _workerSource: WORKER_SOURCE, _dir: path.dirname(__filename) };
+module.exports = { _state, birthSync, birthAsync, warm, warmAsync, isWarm, events, stop, IDLE_EXIT_MS, COLD_WAIT_MS, DEFAULT_WAIT_MS, MAX_SYNC_WAIT_MS, _workerSource: WORKER_SOURCE, _dir: path.dirname(__filename) };

@@ -24,7 +24,7 @@ function registerFirstRunIpc(ipcMain, { dataDir, isCompany, send, envCheck, tool
   const usesOwnProxy = () => { try { return !!proxyService?.isEnabled() && !lanPool?.()?.client()?.enabled; } catch { return false; } };
 
   const deps = {
-    discover: async () => { if (toolDiscovery?.()) await toolDiscovery().list('codeagent', { force: true }); },
+    discover: async () => { require('../../core/codeagent-config').clearCommandCache(); if (toolDiscovery?.()) await toolDiscovery().list('codeagent', { force: true }); },
     codeagentFile: () => cliFile(),
     fingerprint: () => prep.fingerprint(cliFile()),
     readState: () => prep.readState(dataDir()),

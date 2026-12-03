@@ -742,8 +742,13 @@ class HubMemoryService {
   }
   assertOwner(j) {
     const lock = readJSON(path.join(j.project.dir, "active.json"), null);
-    const sessionOwner =
-      j.sessionId && this.sessionManager.openOwners?.owner(j.sessionId, true);
+    let sessionOwner = null;
+    try { sessionOwner = j.sessionId && this.sessionManager.openOwners?.owner(j.sessionId, true); }
+    catch (error) {
+      // 进程身份还在后台核对（同步核对只读缓存）：这次不动，给一句可重试的话（审查 P1-4）。
+      if (error?.code === 'BIRTH_PENDING') throw new Error("正在核对造梦 session 的占用状态，请稍后重试");
+      throw error;
+    }
     if (sessionOwner && sessionOwner.pid !== process.pid)
       throw new Error("造梦 session 正由另一 Hub 持有，请在该 Hub 中处理");
     if (

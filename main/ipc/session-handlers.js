@@ -72,12 +72,15 @@ function registerSessionIpc(ipcMain, deps) {
   const lastResizeBySid = new Map();
   ipcMain.handle('hub:feedback-ping', () => ({ok:true}));
   ipcMain.handle('session:open-status', async (_event, sessionId, options = {}) => {
-    // 核对占用要同步查进程启动时间：有活着的占用行、后台查询又还冷着时，先异步热起来（不卡主进程）；没有占用行不用等（复审 r2 P1-2）。
-    // 热不起来时同步核对走旧的一次性 powershell（≤5 秒）。
+    // 核对占用要用进程启动时间：先异步查好（同步核对只读缓存，主线程不同步等 powershell，2026-12-04）。
     const owners = sessionManager._openOwners?.();
-    const birthHelper = require('../../core/process-birth-helper');
-    if (owners?.needsBirthCheck?.(sessionId) && !birthHelper.isWarm()) { try { await birthHelper.warmAsync(); } catch { /* 走旧路径 */ } }
-    const owner = owners?.owner(sessionId, true);
+    if (owners?.needsBirthCheck?.(sessionId)) { try { await owners.prefetchBirths(); } catch { /* 查不到按身份不明走安全分支 */ } }
+    let owner;
+    try { owner = owners?.owner(sessionId, true); }
+    catch (error) {
+      // 进程身份还没查好（预查失败、或查完后又有别的 Hub 写入新 PID）：说一句人话，不把原始 IPC 错误抛给界面（审查 P1-3）。
+      return { available: false, message: error?.code === 'BIRTH_PENDING' ? '正在核对会话占用状态，请稍后重试' : (error?.message || String(error)) };
+    }
     // 本 Hub 的预约允许普通重复选择；显式重试另由 resume-session:status 判断。
     if (!owner || owner.pid === process.pid) {
       // 重选时核对运行表：进程已启动但原回包尚未完成时，直接接回已有会话。
@@ -2200,7 +2203,8 @@ function registerSessionIpc(ipcMain, deps) {
     // PowerShell has no provider-native thread.  Restarting it intentionally
     // creates a fresh shell while retaining the Hub card's UX metadata.
     sessionManager.closeSession(sessionId);
-    const fresh = sessionManager.createSession(old.kind, {
+    // 登记打开时遇到「进程身份核对中」会等后台查完再试（retryWhenOwnershipBusy，审查 P1-4）。
+    const freshResult = require('../../core/session-open-ownership').retryWhenOwnershipBusy(() => sessionManager.createSession(old.kind, {
       id: old.id,
       ...(old.title ? { title: old.title } : {}),
       cwd: old.cwd,
@@ -2222,10 +2226,13 @@ function registerSessionIpc(ipcMain, deps) {
       ...(old.codexSpeedTier ? { codexSpeedTier: old.codexSpeedTier } : {}),
       ...(typeof old.contextMax === 'number' ? { contextMax: old.contextMax } : {}),
       completionNotificationEnabled: old.completionNotificationEnabled === true,
-    });
-    registerSessionForTap(fresh);
-    sendToRenderer('session-created', { session: fresh });
-    return fresh;
+    }));
+    const announce = fresh => {
+      registerSessionForTap(fresh);
+      sendToRenderer('session-created', { session: fresh });
+      return fresh;
+    };
+    return freshResult?.then ? freshResult.then(announce) : announce(freshResult);
   }
 
   return { lastResizeBySid, createSession: createAutoSession, restartSession, fixCodeAgentModel, confirmSessionModel };

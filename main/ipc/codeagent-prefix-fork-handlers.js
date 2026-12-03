@@ -30,7 +30,11 @@ function registerPrefixForkIpc(ipcMain, deps) {
       if (!owners) return { ok: false, reason: 'state-unknown', message: '无法确认会话占用状态' };
       if (owners.owner(source.id, true)) return { ok: false, reason: 'session-occupied', message: '会话已被 Hub 打开或占用，请关闭占用后重试' };
       return { ok: true };
-    } catch { return { ok: false, reason: 'state-unknown', message: '无法确认会话占用状态' }; }
+    } catch (error) {
+      // 进程身份还在后台核对（同步核对只读缓存，2026-12-04）：说清楚稍后重试。
+      if (error?.code === 'BIRTH_PENDING') return { ok: false, reason: 'state-unknown', message: '正在核对会话占用状态，请稍后重试' };
+      return { ok: false, reason: 'state-unknown', message: '无法确认会话占用状态' };
+    }
   };
   const sourceHistory = source => {
     if (!isNativeSessionId(source.ccSessionId) || !source.cwd) return { ok: false, reason: 'native-identity-missing', message: '会话尚未绑定有效的原生记录' };
@@ -53,8 +57,11 @@ function registerPrefixForkIpc(ipcMain, deps) {
     const lease = owners.claim(source.id, keys);
     return () => owners.release(lease);
   };
-  ipcMain.handle('session:prefix-fork-status', (_event, request = {}) => {
+  // 占用核对要用进程启动时间（同步核对只读缓存）：先在后台查好，主线程不同步等 powershell（2026-12-04）。
+  const prefetchOwners = async () => { try { await sessionManager._openOwners?.()?.prefetchBirths?.(); } catch { /* 按缓存判断 */ } };
+  ipcMain.handle('session:prefix-fork-status', async (_event, request = {}) => {
     if (!enabled()) return { ok: false, reason: 'experiment-disabled', message: '历史分支实验未开启' };
+    await prefetchOwners();
     try {
       const source = lookupSource(request?.sourceSessionId);
       if (!source || !/^codeagent(?:-resume)?$/.test(source.kind) || source.meetingId) {
@@ -71,7 +78,8 @@ function registerPrefixForkIpc(ipcMain, deps) {
       release();
       return { ok: true };
     } catch (error) { return { ok: false, reason: error.code === 'SESSION_OCCUPIED' ? 'session-occupied' : 'state-unknown',
-      message: error.code === 'SESSION_OCCUPIED' ? '会话已被 Hub 打开或占用，请关闭占用后重试' : '无法确认会话或记录状态' }; }
+      message: error.code === 'SESSION_OCCUPIED' ? '会话已被 Hub 打开或占用，请关闭占用后重试'
+        : error.code === 'BIRTH_PENDING' ? '正在核对会话占用状态，请稍后重试' : '无法确认会话或记录状态' }; }
   });
   const diagnostic = data => {
     try {
@@ -105,6 +113,7 @@ function registerPrefixForkIpc(ipcMain, deps) {
     let rows = null, sourceFile = null, sidecar = null, readEvidence = false;
     let preparedFile = null, sessionCreated = false, failure = null, releaseSource = null;
     const fail = (reason, message) => { log.reason = reason; failure = { ok: false, reason, message }; return failure; };
+    await prefetchOwners();
     try {
       if (!enabled()) return fail('experiment-disabled', '历史分支实验未开启');
       if (!source) return fail('session-not-found', '会话不存在或已关闭');

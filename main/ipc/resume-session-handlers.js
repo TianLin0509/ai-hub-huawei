@@ -89,11 +89,9 @@ function createResumeSessionHandler(deps) {
       if (!gatewayAtAuth) delete authMeta.apiGatewayRoute;
       await ensureLaunchAuth(authMeta.kind || 'claude',{...authMeta,model:sessionModelId(authMeta)});
     }
-    // 打开、唤醒前先把进程出生时间查询（占用核对要用）异步热起来：它空闲 10 分钟会退出，冷的那一次在忙机器上
-    // 要 4 秒以上；在这里等不卡主进程，后面同步核对就是热的。热着时立即返回。
-    // 只有登记表里有活着的占用行、且还冷着时才等（复审 r2 P1-2）；其余情况同步核对要么不用查启动时间，要么走旧路径（≤5 秒）。
-    { const birthHelper = require('../../core/process-birth-helper');
-      if (sessionManager._openOwners?.()?.needsBirthCheck?.(reservedId) && !birthHelper.isWarm()) { try { await birthHelper.warmAsync(); } catch {} } }
+    // 打开、唤醒前先把占用登记里别的进程的启动时间异步查好（占用核对要用）：后面的同步核对只读缓存，
+    // 主线程不再同步等 powershell（2026-12-04 低配实测：换页时一次同步查询拖满 5 秒超时）。
+    try { await sessionManager._openOwners?.()?.prefetchBirths?.(); } catch { /* 查不到时同步核对按身份不明走安全分支 */ }
     // 会话登记库短暂被占（另一个 Hub 正在写）时隔一会儿再试，不直接报数据库错误。
     const reservation=await require('../../core/session-open-ownership').retryWhenOwnershipBusy(()=>sessionManager.reserveSessionOpen?.(reservedId));
     try {
@@ -533,12 +531,19 @@ function createResumeSessionHandler(deps) {
   // 但那时旧进程已收尾、新进程还没建，唤醒必须真正建出新会话（core/session-manager.js hasLiveSession）。
   const liveSession = id => (typeof sessionManager.hasLiveSession === 'function'
     ? (sessionManager.hasLiveSession(id) ? sessionManager.getSession(id) : null) : sessionManager.getSession(id));
+  // 占用状态要同步核对进程身份（只读缓存）：问之前先异步查好。
+  async function getStatusFresh(id) {
+    try { await sessionManager._openOwners?.()?.prefetchBirths?.(); } catch { /* 按缓存判断 */ }
+    return getStatus(id);
+  }
   function getStatus(id) {
     if (!id) return { state: 'unknown', canRetry: false };
     if (pendingResumes.has(id)) return { state: 'pending', canRetry: false };
     if (liveSession(id)) return { state: 'live', canRetry: false };
     // 包括本 Hub 其他入口的启动预约：只有没有写入者和预约时才允许重发。
-    if (sessionManager._openOwners?.()?.owner(id, true)) return { state: 'occupied', canRetry: false };
+    // 进程身份还没查好（同步核对只读缓存）时不报错，按「暂时核对不了」回，不允许重发。
+    try { if (sessionManager._openOwners?.()?.owner(id, true)) return { state: 'occupied', canRetry: false }; }
+    catch (error) { return { state: 'unknown', canRetry: false, message: error.message }; }
     return { state: 'ready', canRetry: true };
   }
   function resumeSession(meta, runtimeOptions = {}) {
@@ -563,6 +568,7 @@ function createResumeSessionHandler(deps) {
     return pending;
   }
   resumeSession.getStatus = getStatus;
+  resumeSession.getStatusFresh = getStatusFresh;
   return resumeSession;
 }
 
@@ -570,7 +576,7 @@ function registerResumeSessionIpc(ipcMain, deps) {
   const resumeSession = typeof deps.resumeSession === 'function'
     ? deps.resumeSession
     : createResumeSessionHandler(deps);
-  ipcMain.handle('resume-session:status', (_event, id) => resumeSession.getStatus?.(id)
+  ipcMain.handle('resume-session:status', async (_event, id) => (await (resumeSession.getStatusFresh || resumeSession.getStatus)?.(id))
     || { state: 'unknown', canRetry: false });
   ipcMain.handle('resume-session', (_event, meta, options = {}) => resumeSession(meta, { retry: options.retry === true }));
   return { resumeSession };
