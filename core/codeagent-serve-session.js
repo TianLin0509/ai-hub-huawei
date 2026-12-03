@@ -2,8 +2,25 @@
 // CodeAgent ACP 试点会话（2026-11-22）：卡片走共享 serve，点「后台」才把真实终端接到同一会话。
 // 卡片、历史、权限、提问沿用 AcpSession；这里只多三件事：管理按需终端、serve 故障自动恢复、连续失败时请 Hub 改回 PTY。
 const { AcpSession } = require('./acp-session');
-const { CodeAgentServeClient, canonicalDir } = require('./codeagent-serve-client');
+const { CodeAgentServeClient, canonicalDir, transcriptTurnOutcome } = require('./codeagent-serve-client');
 const serveFallback = require('./codeagent-serve-fallback');
+const { normalizeLiteParity } = require('./codeagent-lite-parity');
+const liteCommands = require('./codeagent-lite-commands');
+const TERMINAL_READY_QUIET_MS = 1500;
+const TERMINAL_READY_MAX_MS = 20_000;
+const TERMINAL_ENTER_DELAY_MS = 150;
+const UNDO_CONFIRM_MS = 60_000;
+const SERVE_IDLE_WAIT_MS = 10 * 60_000;
+
+// 卡片绝不整轮沉默（Lite 体验补齐 silenceHint）：15 秒没有可见内容显示「正在工作 · 最近一步 + 计时」，
+// 90 秒没有任何事件提示「可能卡住」并给「看后台」「停止」。只在跨过门槛、或最近一步变了时刷新一次状态，不逐秒推界面。
+const WORKING_HINT_MS = 15_000;
+const STUCK_HINT_MS = 90_000;
+const WATCH_TICK_MS = 2000;
+// Hub 重启后上次没结束的一轮：serve 随 Hub 一起结束，后台不会再跑它；会话记录里有终态就照记录收尾，没有就按中断收尾。
+const RESUME_INTERRUPTED = 'Hub 关闭时这一轮还没答完，后台服务已随 Hub 结束；已停在这里，可以直接继续发送。';
+const SERVE_EXIT_INTERRUPTED = 'CodeAgent 后台服务中途退出，这一轮停在这里（没有自动重发）；已重新接上，可以直接继续发送。';
+const RESUME_TAIL_BYTES = 4 * 1024 * 1024;
 
 const TERMINAL_KEEP_MS = 3 * 60_000;
 const SERVE_HANDOVER = 'SERVE_FALLBACK_HANDOVER';
@@ -30,9 +47,30 @@ class CodeAgentServeSession extends AcpSession {
     this.failures = [];
     // 本轮期间因断线、结果不明弹出的提示；轮次一结束（不论从事件流还是会话记录拿到终态）就收起，不留「没答完」的假象。
     this.turnNotices = new Set();
+    this.liteParity = normalizeLiteParity(options.liteParity);
+    // 开关随状态一起给界面（Esc 停止、排队序号等界面侧的退路也读这里）。
+    this.runtime = { ...this.runtime, liteParity: this.liteParity };
+    this.liteActivity = { eventAt: 0, visibleAt: 0, step: '' };
+    // 思考强度（Lite 体验补齐 effort）：启动中心选的档位按 thinking_config 预算随每条消息传给 serve；没选过就不传，沿用 serve 默认。
+    this.effort = this.liteParity?.effort && liteCommands.EFFORTS.includes(options.effort) ? options.effort : null;
     this.options.clientFactory = () => {
       const client = new CodeAgentServeClient({ host: this.host, cwd: options.cwd, model: options.model || '', provider: options.provider || '',
-        permissionMode: options.permissionMode, title: options.title, systemPrompt: options.systemPrompt || '' });
+        permissionMode: options.permissionMode, title: options.title, systemPrompt: options.systemPrompt || '', liteParity: this.liteParity });
+      this.applyEffort(client);
+      // 模型不支持思考、serve 拒收思考参数时已去掉重发：告诉用户一声（本轮结束自动收起）。
+      client.on('thinking-rejected', ({ model } = {}) => { if (this.client === client) this.notice(`当前模型 ${model || ''} 不接受思考强度设置，这条已按不带思考重新发出。`); });
+      client.on('activity', ({ visible, step } = {}) => {
+        if (this.client !== client) return;
+        const now = Date.now();
+        this.liteActivity.eventAt = now;
+        if (visible) this.liteActivity.visibleAt = now;
+        if (step) this.liteActivity.step = String(step).slice(0, 160);
+      });
+      client.on('turn-busy', () => {
+        if (this.client !== client || !this.active || this.closed || !this.liteParity.activityTimeout) return;
+        try { this.acknowledge(); } catch (error) { this.emit('action-error', error.message); }
+      });
+      client.on('subtasks', list => { if (this.client === client) this.publishLite({ liteSubtasks: liteSubtasksView(list) }); });
       client.on('external-prompt', text => {
         this._send(text, {}).catch(error => {
           client.cancelAdopt(text);
@@ -58,11 +96,146 @@ class CodeAgentServeSession extends AcpSession {
   }
   print() { /* 后台显示的是真实终端，结构化输出只进卡片 */ }
 
+  // Lite 专用的界面状态（沉默提示、子任务）：只在内容变了时推一次，和待发队列同一种直接发布方式。
+  publishLite(patch) {
+    const changed = Object.entries(patch).some(([key, value]) => JSON.stringify(this.runtime[key] ?? null) !== JSON.stringify(value ?? null));
+    if (!changed) return;
+    this.runtime = { ...this.runtime, ...patch, revision: (this.runtime.revision || 0) + 1 };
+    this.emit('state', this.runtime);
+  }
+  // 发出一轮后每 2 秒看一眼活动时间戳；轮次结束就收起提示、停表。
+  startLiteWatch() {
+    if (!this.liteParity.silenceHint || this.liteWatchTimer || this.closed) return;
+    this.liteWatchTimer = setInterval(() => this.tickLiteWatch(), this.options.liteWatchTickMs || WATCH_TICK_MS);
+    this.liteWatchTimer.unref?.();
+  }
+  stopLiteWatch() {
+    clearInterval(this.liteWatchTimer);
+    this.liteWatchTimer = null;
+    this.liteWatchSeen = false;
+    this.liteWatchIdleTicks = 0;
+    this.publishLite({ liteWatch: null });
+  }
+  tickLiteWatch(now = Date.now()) {
+    const active = this.active;
+    if (!active || this.closed) {
+      // 这一轮已经结束，或发出前就失败（30 秒内一直没有轮次）：停表。
+      this.liteWatchIdleTicks = (this.liteWatchIdleTicks || 0) + 1;
+      if (this.liteWatchSeen || this.closed || this.liteWatchIdleTicks > 15) this.stopLiteWatch();
+      return;
+    }
+    this.liteWatchSeen = true; this.liteWatchIdleTicks = 0;
+    const workingMs = this.options.liteWorkingMs || WORKING_HINT_MS, stuckMs = this.options.liteStuckMs || STUCK_HINT_MS;
+    // 等用户回答、正在停止时不算沉默。
+    const waitingUser = (this.runtime.requests || []).length > 0, cancelling = !!active.cancelling;
+    const eventAt = Math.max(this.liteActivity.eventAt, active.at), visibleAt = Math.max(this.liteActivity.visibleAt, active.at);
+    let watch = null;
+    if (!waitingUser && !cancelling) {
+      if (now - eventAt >= stuckMs) watch = { phase: 'stuck', since: eventAt, step: this.liteActivity.step || '', turnId: active.turnId };
+      else if (now - visibleAt >= workingMs) watch = { phase: 'working', since: active.at, quietSince: visibleAt, step: this.liteActivity.step || '', turnId: active.turnId };
+    }
+    this.publishLite({ liteWatch: watch });
+  }
+  // 重连会重建状态对象：把退路开关带过去，界面侧的开关不因重连失效。
+  reconnect() {
+    const result = super.reconnect();
+    this.runtime = { ...this.runtime, liteParity: this.liteParity };
+    return result;
+  }
+  async _send(text, options = {}) {
+    // 斜杠命令先分流（Lite 体验补齐 slashRoute）：卡片里办完的直接返回，不进本轮沉默计时。
+    // literal：用户对「没有这个命令」再按一次 Enter，按原文当普通话发（审查 P1-6）。
+    if (this.liteParity?.slashRoute && !options.literal && typeof text === 'string' && text.trimStart().startsWith('/')) {
+      const handled = await this.liteSlash(text.trim());
+      if (handled) return handled;
+    }
+    // 后台终端里正跑着命令（/init 等，serve 忙但不是卡片发的这一轮）：卡片这条先等它结束再发，不和终端那一轮并发分叉（审查 P1-5）。
+    // 终端里用户自己发的话被卡片接管时（adopting）不等。
+    if (this.liteParity?.slashRoute && this.client?.busyWithoutPrompt && this.client.adopting?.text !== text) await this.waitServeIdle();
+    const result = super._send(text, options);
+    // 新一轮从零计：上一轮的「最近一步」不带过来。
+    this.liteActivity = { eventAt: 0, visibleAt: 0, step: '' };
+    this.liteWatchSeen = false;
+    this.liteWatchIdleTicks = 0;
+    this.startLiteWatch();
+    return result;
+  }
+  // 60 秒还没见到第一段内容：连接还在、服务端还在处理本轮，就顺延，不判「结果不明」（Lite 体验补齐 activityTimeout）。
+  // 只在确有活动时顺延；一个事件都没有（serve 假死）最多等到 2 倍期限，之后照旧判「结果不明」。
+  ackStillAlive(active, ms) {
+    if (!this.liteParity.activityTimeout || this.closed) return 0;
+    const client = this.client;
+    if (!client || client.closed || !client.pending || !client.sse) return 0;
+    const now = Date.now();
+    if (client.pending.lastEventAt && now - client.pending.lastEventAt < ms) return ms;
+    return now - active.at < 2 * ms ? Math.min(ms, 2 * ms - (now - active.at)) : 0;
+  }
+  // Hub 重启后恢复会话：上次没结束的一轮按 CodeAgent 会话记录收尾（答完了就补齐正文），记录里没有终态就按中断收尾；
+  // 不再报「结果不明」、不卡住下一条（Lite 体验补齐 quietResume）。只看本机记录文件，不调用未经证实的服务端接口。
+  settleUnfinishedOnResume({ uncertain }) {
+    if (!this.liteParity.quietResume) return false;
+    // 只在冷启动（Hub 重启后第一次连）或 serve 进程确实退出后重连时收尾：serve 还活着、只是断线或超时落成「不明」时，
+    // 用户点「重连」不能把可能仍在跑的那一轮判成已结束。
+    if (this.everConnected && this.resumeReason !== 'serve-exit') return false;
+    const submission = this.runtime.submission;
+    const staleSubmission = submission && ['unknown', 'submitting', 'accepted'].includes(submission.status);
+    const open = [...this.history.values()].filter(turn => turn.status === 'inProgress');
+    if (!uncertain && !open.length && submission?.status !== 'unknown') return false;
+    let lines = null;
+    try {
+      const file = this.client?.locateTranscript?.();
+      if (file) {
+        const fs = require('node:fs');
+        const size = fs.statSync(file).size, start = Math.max(0, size - RESUME_TAIL_BYTES);
+        const fd = fs.openSync(file, 'r');
+        try { const buffer = Buffer.alloc(size - start); fs.readSync(fd, buffer, 0, buffer.length, start); lines = buffer.toString('utf8').split(/\r?\n/); }
+        finally { fs.closeSync(fd); }
+        if (start > 0) lines.shift();
+      }
+    } catch { lines = null; }
+    const now = Date.now();
+    const last = open.at(-1);
+    for (const turn of open) {
+      const items = [...(turn.items || [])];
+      const user = items.find(item => item.type === 'userMessage');
+      const promptText = (user?.content || []).filter(part => part.type === 'text').map(part => part.text).join('\n');
+      const outcome = turn === last && lines ? transcriptTurnOutcome(lines, { startedAt: turn.hubStartedAt || 0, promptText }) : null;
+      let status = 'interrupted', error = this.resumeReason === 'serve-exit' ? SERVE_EXIT_INTERRUPTED : RESUME_INTERRUPTED;
+      if (outcome?.status === 'completed') {
+        status = 'completed'; error = undefined;
+        const have = items.filter(item => item.type === 'agentMessage').map(item => item.text || '').join('\n\n');
+        outcome.blocks.forEach((text, index) => {
+          if (have.includes(text.trim())) return;
+          items.push({ id: `${turn.id}:message:resume-${outcome.id}:${index}`, type: 'agentMessage', text, hubStartedAt: now });
+        });
+      } else if (outcome?.status === 'failed') { status = 'failed'; error = outcome.error; }
+      // 没结束的工具一并按中断记，卡片上不留转圈。
+      const settledItems = items.map(item => item.type === 'acpTool' && item.status === 'inProgress' ? { ...item, status: 'failed', isError: true } : item);
+      this.history.set(turn.id, { ...turn, items: settledItems, status, error, hubCompletedAt: turn.hubCompletedAt || now });
+      // 历史库只在新轮次时整轮写条目，补上的正文、改了状态的工具要逐条写进去，重启后才读得回。
+      const before = new Map((turn.items || []).map(item => [item.id, item]));
+      try { for (const item of settledItems) if (before.get(item.id) !== item) this.historyStore()?.saveItem(turn.id, item); }
+      catch (error) { this.backstage?.note?.(this.label, '收尾条目保存失败：' + error.message); }
+      this.backstage?.note?.(this.label, `恢复时收尾上次未结束的一轮：${status === 'completed' ? '按会话记录补齐' : status === 'failed' ? '会话记录里是报错' : '按中断收尾'}`);
+    }
+    if (staleSubmission) this.apply({ type: 'submission', submission: { ...submission, status: 'reviewed', error: undefined } });
+    if (last) {
+      const settled = this.history.get(last.id);
+      // 当前轮次的条目以 this.items 为准（persist 会用它回写这一轮），这里对齐成收尾后的条目。
+      this.items = new Map(settled.items.map(item => [item.id, item]));
+      this.apply({ type: 'snapshot', thread: { id: this.threadId, status: { type: 'idle' }, turns: [{ id: last.id, status: settled.status }] } });
+    }
+    return true;
+  }
+
   // 首次连接（或重连）失败：记进账号冷却账本，请 Hub 无感改回终端方式；错误照原样抛给直接调用方。
   async _start() {
     try {
       const result = await super._start();
       this.everConnected = true;
+      // 读一次当前模型支不支持思考（模型清单 supports_thinking），不支持的不发 thinking_config（审查 P1-4）。
+      // 不论有没有选过档位都查：之后用思考档按钮或 /effort 切档时也要知道模型支不支持（审查 r2-2）。
+      if (this.liteParity?.effort) void this.client?.checkThinking?.().catch(() => {});
       serveFallback.clearCooldown(this.host?.configDir);
       return result;
     } catch (error) {
@@ -108,12 +281,152 @@ class CodeAgentServeSession extends AcpSession {
       this.apply({ type: 'submission', submission: { ...this.runtime.submission, status: 'accepted' } });
     }
     try { return super.finish(active, status, error, nativeResult); }
-    finally { this.clearTurnNotices(); }
+    finally { this.clearTurnNotices(); this.stopLiteWatch(); void this.refreshContextUsage(); }
+  }
+
+  // ---- Lite 斜杠命令、思考强度、上下文用量（core/codeagent-lite-commands.js）----
+  applyEffort(client = this.client) {
+    if (!client) return;
+    client.thinkingConfig = this.liteParity?.effort ? liteCommands.thinkingConfigFor(this.effort) : null;
+    client.extraConfigOptions = this.liteParity?.effort ? liteCommands.effortConfigOptions(this.effort) : [];
+    if (this.liteParity?.effort) this.configOptions = client.extraConfigOptions;
+  }
+  // 每轮结束读 serve 自己算的上下文用量（同 CLI /context），写进本轮记录并报给状态行；读不到就不显示，不估算。
+  async refreshContextUsage() {
+    const client = this.client;
+    if (!this.liteParity?.contextUsage || this.closed || !client?.sessionId || client.closed) return null;
+    let usage;
+    try { usage = await client.readContext(); } catch { return null; }
+    if (this.closed || this.client !== client || usage.used == null || !usage.size) return null;
+    const turn = [...(this.history?.values?.() || [])].at(-1);
+    if (turn) { turn.contextUsage = { used: usage.used, size: usage.size }; try { this.persist(); } catch { /* 记录保存失败另有提示 */ } }
+    this.emit('usage', { last: { totalTokens: usage.used }, modelContextWindow: usage.size });
+    return usage;
+  }
+  async liteSlash(text) {
+    const client = this.client;
+    let engine = [], engineKnown = false;
+    try { if (client && !client.closed) { engine = await client.listCommands(); engineKnown = true; } } catch { /* 清单读不到：清单外的照常交给引擎 */ }
+    const route = liteCommands.routeLiteSlash(text, { engine, engineKnown });
+    if (!route) return null;
+    const done = commandOutput => ({ ok: true, mode: 'acp-command', sendStatus: 'ok', commandOutput });
+    const refuse = (message, code) => { throw Object.assign(new Error(message), { notSent: true, ...(code ? { code } : {}) }); };
+    if (route.action !== 'undo') this.undoArmed = null;
+    switch (route.action) {
+      case 'blocked': return refuse(`/${route.name} 没有执行：它${route.reason}。`);
+      case 'unknown': return refuse(liteCommands.unknownText(route), 'lite-unknown-command');
+      case 'help': return done(liteCommands.helpText(engine));
+      case 'context': {
+        await this.start();
+        if (!this.threadId) return refuse('会话还没建好，先发一句话再看上下文用量');
+        const usage = await this.client.readContext(this.threadId);
+        // 状态行用量只在 contextUsage 开着时刷新（关掉开关就完全不碰状态行，审查 ⑤）。
+        if (this.liteParity?.contextUsage && usage.used != null && usage.size) this.emit('usage', { last: { totalTokens: usage.used }, modelContextWindow: usage.size });
+        return done(liteCommands.contextText(usage));
+      }
+      case 'effort': {
+        const note = this.client?.thinkingSupported === false ? `\n注意：当前模型 ${this.currentModel || ''} 不支持思考，档位不会发给它。` : '';
+        if (!route.args) return done(`当前思考强度：${this.effort || '未指定（按 CodeAgent 默认）'}\n可选：${liteCommands.EFFORT_VALUES.join(' / ')}，例如 /effort high；off 为关闭思考${note}`);
+        let result;
+        try { result = await this.configure({ effort: route.args.toLowerCase() }); }
+        catch (error) { return refuse(error.message); }
+        return done(`思考强度已改为 ${result.effort}，下一条消息起生效。${note}`);
+      }
+      case 'compact': {
+        await this.start();
+        if (this.active) return refuse('这一轮还没结束，等它答完再压缩');
+        if (this.client?.busyWithoutPrompt || this.terminalCommandBusy) return refuse('CodeAgent 正在执行别的操作（可能是后台终端里的命令），等它结束再压缩');
+        if (!this.threadId) return refuse('会话还没有内容，不需要压缩');
+        const startedAt = Date.now();
+        const before = await this.client.readContext(this.threadId).catch(() => null);
+        // 真机：summarize 同步返回 { result:'ok', summaryText }（约 30 秒）；刚压完读 context 是 0，要到下一轮才有新用量，所以不报「→ 0」。
+        const compacted = await this.client.compact(this.threadId, route.args);
+        const after = await this.refreshContextUsage().catch(() => null) || await this.client.readContext(this.threadId).catch(() => null);
+        const secs = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
+        const fmt = n => n.toLocaleString('en-US');
+        const delta = before?.used != null ? (after?.used ? `：${fmt(before.used)} → ${fmt(after.used)} tokens（${after.percent ?? '?'}%）` : `（压缩前 ${fmt(before.used)} tokens，新用量下一轮显示）`) : '';
+        const full = typeof compacted?.summaryText === 'string' ? compacted.summaryText.replace(/^[\s\S]*?Summary:\s*/, '').trim() : '';
+        const summary = full.length > 600 ? full.slice(0, 600) + '…' : full;
+        return done(`已压缩上下文${delta}，用时 ${secs} 秒。${route.args ? '\n保留要点：' + route.args : ''}${summary ? '\n\n摘要：\n' + summary : ''}`);
+      }
+      case 'undo': {
+        // 撤销会连文件改动一起回退、且没有 /redo：第一次只说明要撤哪一问，60 秒内再发一次 /undo 才执行（审查 P1-3）。
+        await this.start();
+        if (this.active) return refuse('这一轮还没结束，先停止再撤销');
+        if (this.client?.busyWithoutPrompt || this.terminalCommandBusy) return refuse('CodeAgent 正在执行别的操作（可能是后台终端里的命令），等它结束再撤销');
+        if (!this.threadId) return refuse('这个会话还没有可撤销的提问');
+        const target = await this.client.undoTarget(this.threadId);
+        if (!target) return refuse('这个会话还没有可撤销的提问');
+        const armed = this.undoArmed;
+        if (!armed || armed.id !== target.id || Date.now() - armed.at > UNDO_CONFIRM_MS) {
+          this.undoArmed = { id: target.id, at: Date.now() };
+          return refuse(`还没撤销。/undo 会把上一问${target.text ? `「${target.text}」` : ''}连同它改动的文件一起回退，回退后不能恢复。\n确认的话，60 秒内再发一次 /undo。`, 'lite-undo-confirm');
+        }
+        this.undoArmed = null;
+        await this.client.revertTo(this.threadId, target.id);
+        void this.refreshContextUsage();
+        return done(`已请 CodeAgent 撤销上一问${target.text ? `「${target.text}」` : ''}（对话与文件改动一起），下一条消息起按撤销后的上下文继续。卡片上的旧内容保留作记录。`);
+      }
+      case 'terminal': return this.runInTerminal(route);
+      default: return null;
+    }
+  }
+  // 只在终端界面里有的命令：开后台终端（同一个 serve 会话），等界面画完再代输入；结果在「后台」里看。
+  async runInTerminal(route) {
+    // 同一时间只代输入一条：等终端就绪的几秒里再来一条，两条会交错写进终端（审查 r2-3）。
+    if (this.terminalCommandBusy) throw Object.assign(new Error(`上一条终端命令还在代输入，等它进了终端再执行 /${route.name}`), { notSent: true });
+    this.terminalCommandBusy = true;
+    try { return await this._runInTerminal(route); }
+    finally { this.terminalCommandBusy = false; }
+  }
+  async _runInTerminal(route) {
+    const busy = () => this.active ? `这一轮还没结束，等它答完再执行 /${route.name}`
+      : this.client?.busyWithoutPrompt ? `CodeAgent 正在执行别的操作（可能是后台终端里的命令），等它结束再执行 /${route.name}` : '';
+    if (busy()) throw Object.assign(new Error(busy()), { notSent: true });
+    let lastData = 0, sawData = false;
+    const onData = () => { sawData = true; lastData = Date.now(); };
+    this.on('data', onData);
+    let opened;
+    try {
+      opened = await this.attachTerminal({});
+      if (!opened?.reused) {
+        const until = Date.now() + TERMINAL_READY_MAX_MS;
+        while (Date.now() < until && !(sawData && Date.now() - lastData >= TERMINAL_READY_QUIET_MS)) await new Promise(resolve => setTimeout(resolve, 200));
+      }
+    } finally { this.off('data', onData); }
+    if (!this.terminal) throw new Error('后台终端没能打开，命令没有执行');
+    // 等终端就绪的这几秒里卡片可能已经发出新一轮：再核一次，不和它并发（审查 P1-5）。
+    if (busy()) { if (!opened?.reused) this.detachTerminal(); throw Object.assign(new Error(busy()), { notSent: true }); }
+    const term = this.terminal;
+    // 复用的终端输入框里可能有残留字：先清当前行；正文和回车分两次写，回车不会被当成粘贴的一部分吞掉。
+    if (opened?.reused) term.write('\x15');
+    term.write(route.raw);
+    await new Promise(resolve => setTimeout(resolve, TERMINAL_ENTER_DELAY_MS));
+    if (this.terminal === term) term.write('\r');
+    // 只给这次新开的终端设「没人看就收起」；用户本来就开着的后台终端照旧，由界面的视图切换管（审查 r2-3）。
+    if (!opened?.reused) this.detachTerminal();
+    return { ok: true, mode: 'acp-command', sendStatus: 'ok', openBackstage: true,
+      commandOutput: `/${route.name}（${route.reason}）只在 CodeAgent 终端界面里有，已在后台终端代你输入；结果请在「后台」里看。` };
+  }
+  // serve 正忙着不是卡片发起的一轮（后台终端里的命令、serve 自己续跑）：等它空闲再发，最多等 10 分钟，之后照常发。
+  async waitServeIdle(maxMs = SERVE_IDLE_WAIT_MS) {
+    const until = Date.now() + maxMs;
+    while (Date.now() < until && !this.closed && this.client?.busyWithoutPrompt) await new Promise(resolve => setTimeout(resolve, 300));
   }
   // 用户点了「已核对，继续」：断线、结果不明的旧提示一并收起，不再挂到下一轮答完（审查 P1-3）。
   reviewUnknownSubmission(...args) {
     const result = super.reviewUnknownSubmission(...args);
     this.clearTurnNotices();
+    // 一键「继续发送」（Lite 体验补齐 continueQueue）：结果不明时被暂停的排队消息一并按原顺序发出，不用逐条点「确认发送」。
+    if (this.liteParity.continueQueue) {
+      const held = this.promptQueue.records.filter(record => record.status === 'held');
+      if (held.length) {
+        for (const record of held) { record.status = 'queued'; delete record.reason; }
+        this.promptQueue.save();
+        this.promptQueue.schedule();
+        return { ...result, resumedQueued: held.length };
+      }
+    }
     return result;
   }
   notice(message) {
@@ -126,11 +439,23 @@ class CodeAgentServeSession extends AcpSession {
     for (const message of notices) this.emit('action-error-cleared', message);
   }
 
-  // serve 的模型跟着每条消息走，不需要 ACP 配置项；思考强度第一期不开放，明确报错，不假装切换成功。
-  async configure({ model, effort, provider = '' } = {}, starting = false) {
+  // serve 的模型与思考强度都跟着每条消息走（thinking_config）；关掉 effort 开关时照旧明确报「暂不支持」，不假装切换成功。
+  async configure({ model, effort, provider = '', configId, value } = {}, starting = false) {
+    // 恢复会话时 AcpSession 按保存的配置项回放 { configId:'effort', value }（acp-session.js 恢复 thought_level）：当作思考强度处理（审查 P1-2）。
+    if (!effort && configId === 'effort' && typeof value === 'string' && value) effort = value;
     if (!starting) await this.start();
-    if (this.active) throw new Error('请等待当前轮次结束后修改模型');
-    if (effort && !starting) throw new Error('CodeAgent-Lite 暂不支持切换思考强度，请用 PTY 方式');
+    if (model && this.active) throw new Error('请等待当前轮次结束后修改模型');
+    if (effort && !this.liteParity?.effort) {
+      if (!starting) throw new Error('CodeAgent-Lite 暂不支持切换思考强度，请用 PTY 方式');
+    } else if (effort) {
+      // 思考强度随每条消息走（thinking_config），本轮进行中改也只影响下一条，不用等。
+      const value = String(effort).toLowerCase();
+      if (!liteCommands.EFFORT_VALUES.includes(value)) throw new Error(`思考强度只能是 ${liteCommands.EFFORT_VALUES.join(" / ")}`);
+      this.effort = value;
+      this.options.effort = value;
+      this.applyEffort();
+      if (!starting && this.client && this.client.thinkingSupported == null) await this.client.checkThinking?.().catch(() => null);
+    }
     let resolved = null;
     if (model) {
       // 中途换只拦空值、控制字符和超长：显示名可能带括号或线路前缀，交给 switchModel 按清单认，解析出的 id 在那里再校验。
@@ -145,10 +470,12 @@ class CodeAgentServeSession extends AcpSession {
       this.currentModel = this.client.model;
       this.options.model = this.client.model;
       this.options.provider = this.client.provider;
+      // 换了模型：重新确认它支不支持思考。
+      if (this.liteParity?.effort && this.client) { this.client.thinkingSupported = null; void this.client.checkThinking?.().catch(() => {}); }
     }
-    if (!this.bootstrapping) this.emit('bound', { threadId: this.threadId, model: this.currentModel, configOptions: [] });
+    if (!this.bootstrapping) this.emit('bound', { threadId: this.threadId, model: this.currentModel, configOptions: this.liteParity?.effort ? liteCommands.effortConfigOptions(this.effort) : [] });
     this.persist();
-    return { ok: true, modelId: this.currentModel, displayName: resolved?.label || this.currentModel, effort: null, appliesOn: 'next-turn',
+    return { ok: true, modelId: this.currentModel, displayName: resolved?.label || this.currentModel, effort: this.liteParity?.effort ? this.effort : null, appliesOn: 'next-turn',
       ...(resolved ? { provider: resolved.provider, providerLabel: resolved.providerLabel, matchKind: resolved.kind } : {}) };
   }
 
@@ -200,9 +527,16 @@ class CodeAgentServeSession extends AcpSession {
           const hadActive = !!this.active;
           if (hadActive) { clearTimeout(this.active.timer); clearTimeout(this.active.cancelTimer); }
           // 「已重新接上」只在真接上之后说（审查 P1-3：以前先说再连，连不上回退终端时前后矛盾）；连不上由 fallBack 说明改回终端。
+          // serve 进程没了，这一轮不可能再跑：重连时按会话记录收尾（同 Hub 重启后的恢复），不再报结果不明（Lite 体验补齐 quietResume）。
+          this.resumeReason = 'serve-exit';
           try { await this.reconnect(); trace('reconnected'); }
           catch (recoverError) { fallBack(recoverError.message); return; }
-          if (hadActive) {
+          finally { this.resumeReason = null; }
+          if (hadActive && this.liteParity.quietResume && this.runtime.submission?.status !== 'unknown') {
+            const message = lastTurnError(this) || SERVE_EXIT_INTERRUPTED;
+            this.turnNotices.add(message);
+            this.emit('action-error', message);
+          } else if (hadActive) {
             // reconnect 已把 active 清空，notice() 不会再记进本轮提示：这里显式记下，用户点「已核对，继续」时一并收起。
             const message = 'CodeAgent 后台服务退出了，这一轮结果不明（没有自动重发）；已重新接上，请核对后再继续。';
             this.turnNotices.add(message);
@@ -272,7 +606,8 @@ class CodeAgentServeSession extends AcpSession {
     this.stopTerminalWatch();
     if (!this.terminal) { if (this.terminalStarting) this.detachAfterOpen = { delayMs }; return; }
     clearTimeout(this.terminalTimer);
-    this.terminalTimer = setTimeout(() => this.closeTerminal(), delayMs);
+    // 后台终端里代输入的命令（/init 等）还在跑（serve 忙、不是卡片这一轮）：到点不收，顺延，免得把正在执行的命令界面关掉（审查 P1-5）。
+    this.terminalTimer = setTimeout(() => (this.liteParity?.slashRoute && this.client?.busyWithoutPrompt ? this.detachTerminal({ delayMs }) : this.closeTerminal()), delayMs);
     this.terminalTimer.unref?.();
   }
   closeTerminal() {
@@ -310,10 +645,31 @@ class CodeAgentServeSession extends AcpSession {
   }
   kill() {
     if (this.closed) return;
+    // 关闭 Lite 会话时先让后台停下本轮（Lite 体验补齐 abortOnClose）：不然共享 serve 里这一轮会继续改文件、耗额度。
+    // 只发一次中断、不等回音；关闭照常进行。
+    const client = this.client;
+    if (this.liteParity.abortOnClose && this.active && client && !client.closed && client.sessionId) {
+      try {
+        void client.call('POST', `/api/v2/session/${encodeURIComponent(client.sessionId)}/abort${client.query}`, {}, 5000)
+          .then(res => { if (!(res.status >= 200 && res.status < 300)) console.warn(`[codeagent-serve] 关闭时中断未确认：${res.status} ${String(res.text || '').slice(0, 80)}`); });
+      } catch { /* 关闭照常进行 */ }
+    }
+    this.stopLiteWatch();
     this.closeTerminal();
     try { super.kill(); }
     finally { this.host.release(); }
   }
 }
 
-module.exports = { CodeAgentServeSession, TERMINAL_KEEP_MS, SERVE_HANDOVER, RECONNECTED_NOTICE };
+function lastTurnError(session) {
+  const turn = [...session.history.values()].at(-1);
+  return turn?.status === 'completed' ? 'CodeAgent 后台服务中途退出，这一轮已按会话记录补齐；已重新接上，可以直接继续发送。' : turn?.error || '';
+}
+// 给界面的子任务视图：进行中的全列，已结束的只留最近 3 个。
+function liteSubtasksView(list = []) {
+  const running = list.filter(child => !child.done), done = list.filter(child => child.done).slice(-3);
+  if (!running.length && !done.length) return null;
+  return { running: running.length, items: [...running, ...done].slice(0, 8).map(({ id, title, step, done: finished, error }) => ({ id, title, step, done: !!finished, ...(error ? { error } : {}) })) };
+}
+
+module.exports = { CodeAgentServeSession, TERMINAL_KEEP_MS, SERVE_HANDOVER, RECONNECTED_NOTICE, RESUME_INTERRUPTED, SERVE_EXIT_INTERRUPTED, liteSubtasksView };

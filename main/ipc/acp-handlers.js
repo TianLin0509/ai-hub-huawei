@@ -18,7 +18,22 @@ function registerAcpIpc(ipcMain, {sessionManager} = {}) {
     if(action==='read') {
       const record=session.promptQueue.records.find(r=>r.id===id);
       if(!record)throw new Error('消息已发送或移除');
-      return {ok:true,text:record.text};
+      // 附件一并交回（撤回到输入框时放回）：本地图片给路径；内嵌图片落成临时文件再给路径，和粘贴图片同一种形式。
+      const attachmentPaths=[];
+      (record.attachments || []).forEach((attachment,index)=>{
+        if(attachment?.type==='localImage' && typeof attachment.path==='string')attachmentPaths.push(attachment.path);
+        else if(attachment?.type==='image' && /^data:image\/(png|jpeg|webp|gif);base64,/.test(attachment.url || '')) {
+          try {
+            const fs=require('node:fs'),path=require('node:path'),os=require('node:os');
+            const [header,data]=attachment.url.split(',');
+            const ext=header.slice(11,header.indexOf(';')).replace('jpeg','jpg');
+            const dir=path.join(os.tmpdir(),'hub-queue-restore');fs.mkdirSync(dir,{recursive:true});
+            const file=path.join(dir,`${String(id).replace(/[^A-Za-z0-9_-]/g,'').slice(0,40)}-${index}.${ext}`);
+            fs.writeFileSync(file,Buffer.from(data,'base64'));attachmentPaths.push(file);
+          } catch { /* 落不成文件就只还文字 */ }
+        }
+      });
+      return {ok:true,text:record.text,attachmentPaths};
     }
     return session.promptQueue.action(id,action,epoch);
   });

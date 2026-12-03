@@ -35,7 +35,7 @@ function toolPreview(tool, {hubSessionId,threadId,turnId}) {
     const result=output==null?{text:'',truncated:false}:preview(output);
     // Preserve the normal activity summary and changed-file identity, without
     // putting rawOutput / repeated content copies into renderer snapshots.
-    const input={id:item.id,type:item.type,title:item.title,kind:item.kind,locations:item.locations};
+    const input={id:item.id,type:item.type,title:item.title,kind:item.kind,locations:item.locations,...(item.hubTool?{hubTool:item.hubTool}:{})};
     for(const key of ['file_path','path','command','pattern','query','url','target_path','destination','new_path']) {
       const value=item.rawInput?.[key] ?? item[key];
       if(typeof value==='string')input[key]=value.slice(0,512);
@@ -46,4 +46,25 @@ function toolPreview(tool, {hubSessionId,threadId,turnId}) {
   }
   return {...tool,...compact,resultRef:{hubSessionId,threadId,turnId,itemId:item.id}};
 }
-module.exports = { preview, toolPreview };
+// CodeAgent-Lite 归一过的工具（core/codeagent-serve-client.js normalizeTool 写进 item.hubTool）：按 Claude 工具名和字段交给卡片，
+// 卡片沿用现成的工具图标、改动 diff（有上限的 editDiff，不传改动原文）、改动文件标签和待办清单。
+const LIGHT_KEYS = ['file_path', 'command', 'description', 'pattern', 'url', 'query', 'subagent_type'];
+const hubCache = new WeakMap();
+function hubToolView(tool) {
+  const item = tool.input || {};
+  const hub = item.hubTool;
+  if (!hub || typeof hub.name !== 'string') return tool;
+  let extra = hubCache.get(hub);
+  if (!extra) {
+    const input = {};
+    for (const key of LIGHT_KEYS) if (typeof hub.input?.[key] === 'string') input[key] = hub.input[key].slice(0, 2048);
+    if (Array.isArray(hub.input?.todos)) input.todos = hub.input.todos;
+    const diff = hub.partial ? null : require('./claude-edit-diff').editDiff(hub.name, hub.input);
+    extra = { input, ...(diff ? { editDiff: diff } : {}) };
+    hubCache.set(hub, extra);
+  }
+  const { hubTool, rawInput, ...rest } = item;
+  void hubTool; void rawInput;
+  return { ...tool, name: hub.name, input: { ...rest, ...extra.input, title: item.title }, ...(extra.editDiff ? { editDiff: extra.editDiff } : {}) };
+}
+module.exports = { preview, toolPreview, hubToolView };

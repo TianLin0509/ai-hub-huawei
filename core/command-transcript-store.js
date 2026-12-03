@@ -31,6 +31,10 @@ class CommandTranscriptStore {
     this.db.prepare('UPDATE commands SET result=? WHERE session_id=? AND submission_id=?')
       .run(JSON.stringify(result), sessionId, id);
   }
+  // 明确没执行的命令（CodeAgent-Lite 拼错 / 被拦 / 待确认）：从命令记录里去掉，卡片上不留一个「发过」的气泡。
+  discard(sessionId, id) {
+    this.db.prepare('DELETE FROM commands WHERE session_id=? AND submission_id=?').run(sessionId, id);
+  }
   read(sessionId) {
     return this.db.prepare('SELECT submission_id,text,ts,result FROM commands WHERE session_id=? ORDER BY ts,rowid').all(sessionId)
       .map(row => ({ id: 'command:' + row.submission_id, role: 'user', text: row.text,

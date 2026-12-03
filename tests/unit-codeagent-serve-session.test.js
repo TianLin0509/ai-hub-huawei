@@ -107,6 +107,8 @@ async function setup(t, extra = {}) {
   await session.start();
   return { serve, session, terminals };
 }
+// 退路开关：按旧的固定期限判「结果不明」（runtime.liteParity.activityTimeout = false）。
+const LEGACY_TIMEOUT = { liteParity: { activityTimeout: false } };
 const lastTurn = session => [...session.history.values()].at(-1);
 const agentText = session => (session.active ? [...session.items.values()] : lastTurn(session).items).filter(item => item.type === 'agentMessage').map(item => item.text).join('');
 
@@ -371,7 +373,7 @@ test('R-06：重订在途再次断线必须继续重订，不能声称已恢复'
 });
 
 test('R-05：pending 超时保留 unknown、Stop 和原轮次；迟到结果不串轮', async t => {
-  const { serve, session } = await setup(t);
+  const { serve, session } = await setup(t, LEGACY_TIMEOUT);
   session.client.pendingTimeoutMs = 40;
   serve.onPrompt = () => { serve.busy(); serve.reply('未完成'); };
   await session.send('不回终态');
@@ -403,7 +405,7 @@ test('R-05：pending 超时保留 unknown、Stop 和原轮次；迟到结果不�
 });
 
 test('R-05：未知轮次仍可以 Stop，服务端确认后才记中断', async t => {
-  const { serve, session } = await setup(t);
+  const { serve, session } = await setup(t, LEGACY_TIMEOUT);
   session.client.pendingTimeoutMs = 30;
   serve.onPrompt = () => { serve.busy(); serve.reply('仍忙'); };
   await session.send('执行');
@@ -414,7 +416,7 @@ test('R-05：未知轮次仍可以 Stop，服务端确认后才记中断', async
 });
 
 test('R-05：没有早期执行证据时超时，迟到正文仍保留 unknown，直到终态', async t => {
-  const { serve, session } = await setup(t);
+  const { serve, session } = await setup(t, LEGACY_TIMEOUT);
   session.client.pendingTimeoutMs = 30;
   await session.send('没有早期证据').catch(() => {});
   assert.equal(session.runtime.submission.status, 'unknown');
@@ -822,7 +824,7 @@ test('R61 审查：上一轮按记录补出的回答，不会被下一轮当成�
 
 // S-09（2026-11-28 黄区 F05-3）：执行中 serve 进程退出（不是事件流断开）——以前只提示不重连，之后每句都报「ACP 未连接」。
 test('S-09：执行中 serve 进程退出：本轮记结果不明、不自动重发，同时接上新 serve，之后能继续用', async t => {
-  const { serve, session } = await setup(t);
+  const { serve, session } = await setup(t, { liteParity: { quietResume: false } }); // 退路：旧的结果不明流程
   serve.onPrompt = () => { serve.busy(); serve.reply('答到一半'); };
   const turn = session.send('长任务').catch(() => {});
   await until(() => serve.promptCount === 1, '已提交');
@@ -840,7 +842,7 @@ test('S-09：执行中 serve 进程退出：本轮记结果不明、不自动重
 
 // 审查 P1-3：「已重新接上」只在真接上之后才说；点了「已核对，继续」旧提示随之收起。
 test('P1-3：serve 退出后重连成功才提示「已重新接上」，点「已核对」后这条提示被收起', async t => {
-  const { serve, session } = await setup(t);
+  const { serve, session } = await setup(t, { liteParity: { quietResume: false } }); // 退路：旧的结果不明流程
   const shown = [], cleared = [];
   session.on('action-error', message => shown.push({ message, connected: session.runtime.connection === 'connected' }));
   session.on('action-error-cleared', message => cleared.push(message));
@@ -896,4 +898,264 @@ test('S-09：结果不明且已重新连上：出现「已核对，继续」，�
   assert.deepEqual(calls, [['codex:native-action', { sessionId: 'fixture', action: 'review-submission', submissionId: 'sub-1', epoch: 3 }]]);
   controls.update({ runtimeBackend: 'acp', codeagentRunMode: 'serve', nativeRuntime: { ...runtime, state: 'running', epoch: 4 } });
   assert.ok(!controls.element.children[0].children.some(e => e.textContent === '已核对，继续'), '执行中不出现');
+});
+
+// ── CodeAgent-Lite 体验补齐（2026-12-04）：结果不明误报、沉默提示、排队继续、关闭先中断、工具展示、子任务。用上面的 serve 替身。
+const { RESUME_INTERRUPTED } = require('../core/codeagent-serve-session');
+function reopen(session, extra = {}) {
+  const { clientFactory, ...options } = session.options;
+  void clientFactory;
+  const next = new CodeAgentServeSession({ ...options, resumeId: undefined, ...extra });
+  next.on('action-error', () => {});
+  return next;
+}
+
+test('Lite 补齐：事件流连着、服务端已转忙碌就不判结果不明；忙碌信号即确认送达', async t => {
+  const { serve, session } = await setup(t, { ackTimeoutMs: 40 });
+  session.client.pendingTimeoutMs = 100;
+  serve.onPrompt = () => { serve.busy(); };
+  const ack = await session.send('长时间预填');
+  assert.equal(ack.sendStatus, 'ok', '服务端转忙碌即确认送达，不等第一段正文');
+  await wait(150);
+  assert.notEqual(session.runtime.submission.status, 'unknown', '期限过了但事件流还连着：不判不明');
+  assert.ok(session.active);
+  serve.reply('终于答完'); serve.idle();
+  await until(() => session.runtime.state === 'completed', '照常收尾');
+  assert.equal(agentText(session), '终于答完');
+});
+
+test('Lite 补齐：期限从最近一次事件算起，有活动就一直不判不明', async t => {
+  const { serve, session } = await setup(t);
+  session.client.pendingTimeoutMs = 60;
+  serve.onPrompt = () => { serve.busy(); };
+  await session.send('持续出字');
+  for (let i = 0; i < 6; i++) { serve.reply('第' + i + '段'); await wait(25); }
+  assert.notEqual(session.runtime.submission.status, 'unknown');
+  serve.idle();
+  await until(() => session.runtime.state === 'completed', '收尾');
+});
+
+for (const variant of ['记录里已答完', '记录里没有终态', '退路关掉']) {
+  test(`Lite 补齐：Hub 重启后上次没结束的一轮静默收尾（${variant}）`, async t => {
+    const { serve, session } = await setup(t);
+    const transcript = transcriptFixture(t, serve, session.options.cwd);
+    serve.onPrompt = () => { serve.busy(); serve.reply('答到一半'); };
+    await session.send('重启前的任务');
+    await until(() => agentText(session) === '答到一半', '出字');
+    if (variant === '记录里已答完') transcript.write([userRow('重启前的任务'), answerRow('答到一半，后来答完了。')]);
+    session.kill();
+    assert.ok(serve.calls.some(c => c.path.endsWith('/abort')) || await until(() => serve.calls.some(c => c.path.endsWith('/abort')), '关闭时中断'), '关闭时先让后台停下本轮');
+    const next = reopen(session, variant === '退路关掉' ? { liteParity: { quietResume: false } } : {});
+    try { await resumeChecks(next, serve, variant); } finally { next.kill(); }
+  });
+}
+async function resumeChecks(next, serve, variant) {
+  {
+    await next.start();
+    const turn = lastTurn(next);
+    if (variant === '退路关掉') {
+      assert.equal(next.runtime.submission.status, 'unknown', '退路：保持旧的结果不明');
+      return;
+    }
+    assert.notEqual(next.runtime.submission.status, 'unknown', '不再误报结果不明');
+    if (variant === '记录里已答完') {
+      assert.equal(turn.status, 'completed');
+      assert.match(turn.items.filter(i => i.type === 'agentMessage').map(i => i.text).join('\n'), /后来答完了/, JSON.stringify(turn.items));
+    } else {
+      assert.equal(turn.status, 'interrupted');
+      assert.equal(turn.error, RESUME_INTERRUPTED);
+    }
+    serve.onPrompt = () => { serve.busy(); serve.reply('重启后照常'); serve.idle(); };
+    await next.send('继续');
+    await until(() => next.runtime.state === 'completed' && agentText(next) === '重启后照常', '下一条照常发出');
+  }
+}
+
+test('Lite 补齐：关闭会话的中断可用退路关掉', async t => {
+  const { serve, session } = await setup(t, { liteParity: { abortOnClose: false } });
+  serve.onPrompt = () => { serve.busy(); };
+  await session.send('跑着');
+  session.kill();
+  await wait(30);
+  assert.ok(!serve.calls.some(c => c.path.endsWith('/abort')));
+});
+
+test('Lite 补齐：「已核对，继续」一并发出被暂停的排队消息', async t => {
+  const { serve, session } = await setup(t);
+  serve.onPrompt = () => { serve.busy(); };
+  await session.send('第一轮');
+  const queued = await session.send('排队的第二句');
+  assert.equal(queued.sendStatus, 'queued');
+  // 模拟后台服务退出后重新接上：这一轮结果不明、排队消息被暂停（core/codeagent-serve-session.js recover）。
+  clearTimeout(session.active.timer); session.client.pending = null; session.active = null;
+  session.apply({ type: 'submission', submission: { ...session.runtime.submission, status: 'unknown', error: '结果不明' } });
+  session.promptQueue.hold('结果不明，暂停');
+  assert.equal(session.runtime.queued[0].status, 'held');
+  serve.onPrompt = () => { serve.busy(); serve.reply('第二句的回答'); serve.idle(); };
+  const result = session.reviewUnknownSubmission(session.runtime.submission.id, session.runtime.epoch);
+  assert.equal(result.resumedQueued, 1);
+  await until(() => serve.promptCount === 2 && session.runtime.state === 'completed', '排队消息自动发出');
+  assert.equal(agentText(session), '第二句的回答');
+});
+
+test('Lite 补齐：无可见内容显示正在工作 + 最近一步，无事件提示可能卡住，答完收起', async t => {
+  const { serve, session } = await setup(t, { liteWorkingMs: 40, liteStuckMs: 150, liteWatchTickMs: 10 });
+  serve.onPrompt = () => { serve.busy(); serve.send('message.part.updated', { part: { id: 'prt_t', messageID: 'msg_1', type: 'tool', tool: 'Bash', callID: 'c-1', state: { status: 'running', input: { command: 'npm test' } } } }); };
+  await session.send('跑测试');
+  const working = await until(() => session.runtime.liteWatch?.phase === 'working' && session.runtime.liteWatch, '正在工作');
+  assert.match(working.step, /npm test/);
+  const stuck = await until(() => session.runtime.liteWatch?.phase === 'stuck' && session.runtime.liteWatch, '可能卡住');
+  assert.ok(stuck.since > 0);
+  serve.reply('测试通过');
+  await until(() => !session.runtime.liteWatch, '有新内容就收起');
+  serve.idle();
+  await until(() => session.runtime.state === 'completed', '收尾');
+  await wait(30);
+  assert.equal(session.runtime.liteWatch ?? null, null);
+});
+
+test('Lite 补齐：沉默提示可用退路关掉', async t => {
+  const { serve, session } = await setup(t, { liteParity: { silenceHint: false }, liteWorkingMs: 20, liteWatchTickMs: 5 });
+  serve.onPrompt = () => { serve.busy(); };
+  await session.send('静默');
+  await wait(80);
+  assert.equal(session.runtime.liteWatch ?? null, null);
+});
+
+test('Lite 补齐：工具按类型归一——diff、改动文件标签、待办清单；两种字段写法都认，缺字段不编', async t => {
+  const { serve, session } = await setup(t);
+  const tool = (callID, name, input) => serve.send('message.part.updated', { part: { id: 'prt_' + callID, messageID: 'msg_1', type: 'tool', tool: name, callID, state: { status: 'completed', input, output: 'ok' } } });
+  serve.onPrompt = () => {
+    serve.busy();
+    tool('e1', 'Edit', { file_path: 'C:\\w\\a.js', old_string: 'const a = 1;', new_string: 'const a = 2;' });
+    tool('e2', 'edit', { filePath: 'C:\\w\\b.js', oldString: 'x', newString: 'y\nz' });
+    tool('e3', 'Edit', { file_path: 'C:\\w\\c.js' });
+    tool('t1', 'TodoWrite', { todos: [{ content: '读代码', status: 'completed' }, { content: '改代码', status: 'in_progress', activeForm: '正在改代码' }] });
+    tool('b1', 'Bash', { command: 'echo hi' });
+    serve.reply('完成'); serve.idle();
+  };
+  await session.send('改文件');
+  await until(() => session.runtime.state === 'completed', '收尾');
+  const card = session.readTranscript({ toolPreviews: true }).find(c => c.role === 'assistant');
+  const byId = Object.fromEntries(card.toolCalls.map(c => [String(c.input.id).split(':tool:')[1], c]));
+  assert.equal(byId.e1.name, 'Edit');
+  assert.deepEqual([byId.e1.editDiff.added, byId.e1.editDiff.removed, byId.e1.editDiff.file_path], [1, 1, 'C:\\w\\a.js']);
+  assert.equal(byId.e2.name, 'Edit');
+  assert.deepEqual([byId.e2.editDiff.added, byId.e2.editDiff.removed], [2, 1]);
+  assert.equal(byId.e3.editDiff, undefined, '缺改动正文：不画空 diff');
+  assert.equal(byId.t1.name, 'TodoWrite');
+  assert.equal(byId.t1.input.todos.length, 2);
+  assert.equal(byId.b1.name, 'Bash');
+  assert.equal(byId.b1.input.command, 'echo hi');
+  assert.ok(!('old_string' in byId.e1.input), '卡片只拿有上限的 diff，不传改动原文');
+  const full = session.readTranscript({}).find(c => c.role === 'assistant');
+  assert.equal(full.toolCalls.find(c => c.name === 'Edit').editDiff.added, 1);
+});
+
+test('Lite 补齐：工具展示可用退路关掉', async t => {
+  const { serve, session } = await setup(t, { liteParity: { toolDisplay: false } });
+  serve.onPrompt = () => { serve.busy(); serve.send('message.part.updated', { part: { id: 'p', messageID: 'msg_1', type: 'tool', tool: 'Edit', callID: 'e1', state: { status: 'completed', input: { file_path: 'a', old_string: 'a', new_string: 'b' }, output: '' } } }); serve.reply('完'); serve.idle(); };
+  await session.send('改');
+  await until(() => session.runtime.state === 'completed', '收尾');
+  const card = session.readTranscript({ toolPreviews: true }).find(c => c.role === 'assistant');
+  assert.match(card.toolCalls[0].name, /^Edit · /);
+});
+
+test('Lite 补齐：子任务事件归到父卡片进度，不混进主对话正文', async t => {
+  const { serve, session } = await setup(t);
+  serve.onPrompt = () => {
+    serve.busy();
+    serve.send('session.created', { sessionID: undefined, info: { id: 'ses_child1', parentID: SID, title: '查资料子任务' } });
+    serve.send('session.status', { sessionID: 'ses_child1', status: { type: 'busy' } });
+    serve.send('message.part.updated', { sessionID: 'ses_child1', part: { id: 'cp', sessionID: 'ses_child1', messageID: 'cm1', type: 'tool', tool: 'Grep', callID: 'cg', state: { status: 'running', input: { pattern: 'TODO' } } } });
+    serve.send('message.part.delta', { sessionID: 'ses_child1', messageID: 'cm1', partID: 'x_0', field: 'text', delta: '子任务的正文' });
+  };
+  await session.send('派子任务');
+  const view = await until(() => session.runtime.liteSubtasks?.running === 1 && session.runtime.liteSubtasks, '子任务进行中');
+  assert.equal(view.items[0].title, '查资料子任务');
+  serve.send('session.idle', { sessionID: 'ses_child1' });
+  await until(() => session.runtime.liteSubtasks?.running === 0, '子任务结束');
+  serve.reply('主回答'); serve.idle();
+  await until(() => session.runtime.state === 'completed', '收尾');
+  assert.equal(agentText(session), '主回答', '子任务正文不进主对话');
+});
+
+test('Lite 补齐：执行中 serve 进程退出：本轮按中断收尾、不报结果不明、不自动重发，接上后直接能发', async t => {
+  const { serve, session } = await setup(t);
+  const shown = [];
+  session.on('action-error', message => shown.push(message));
+  serve.onPrompt = () => { serve.busy(); serve.reply('答到一半'); };
+  const turn = session.send('长任务').catch(() => {});
+  await until(() => serve.promptCount === 1, '已提交');
+  serve.emit('exit', new Error('CodeAgent serve 已退出'));
+  await until(() => session.runtime.connection === 'connected' && !session.active, '已重连', 5000);
+  await turn;
+  assert.notEqual(session.runtime.submission.status, 'unknown');
+  assert.equal(lastTurn(session).status, 'interrupted');
+  assert.ok(shown.some(message => /中途退出/.test(message)));
+  serve.onPrompt = () => { serve.busy(); serve.reply('接上了'); serve.idle(); };
+  await session.send('继续').catch(error => assert.fail(error.message));
+  await until(() => serve.promptCount === 2 && session.runtime.state === 'completed', '新一句发出');
+  assert.equal(serve.promptCount, 2, '没有自动重发上一轮');
+});
+
+test('Lite 返工 r1：serve 还活着时手动重连，不把可能仍在跑的一轮收尾成已结束', async t => {
+  const { serve, session } = await setup(t);
+  serve.onPrompt = () => { serve.busy(); serve.reply('还在跑'); };
+  await session.send('长任务');
+  await until(() => agentText(session) === '还在跑', '出字');
+  // 模拟断线后落成「不明」、用户点「重连」（serve 进程仍在）。
+  clearTimeout(session.active.timer);
+  session.active.reject?.(new Error('x'));
+  session.active = null;
+  session.apply({ type: 'submission', submission: { ...session.runtime.submission, status: 'unknown', error: '结果不明' } });
+  await session.reconnect();
+  assert.equal(lastTurn(session).status, 'inProgress', '没有被判成「Hub 关闭时已结束」');
+  assert.equal(session.runtime.submission.status, 'unknown', '仍要求核对，不放行并发发送');
+});
+
+test('Lite 返工 r1：serve 假死一个事件都不发，首包等待最多 2 倍期限后照旧判不明', async t => {
+  const { serve, session } = await setup(t, { ackTimeoutMs: 40 });
+  session.client.pendingTimeoutMs = 60_000;
+  serve.onPrompt = () => {};
+  session.send('假死').catch(() => {});
+  await wait(50);
+  assert.notEqual(session.runtime.submission.status, 'unknown', '第一个期限内顺延');
+  await until(() => session.runtime.submission.status === 'unknown', '2 倍期限后判不明', 2000);
+});
+
+test('Lite 返工 r1：事件流连着但连续两个期限无事件，30 分钟期限不再无限顺延', async t => {
+  const { serve, session } = await setup(t);
+  session.client.pendingTimeoutMs = 40;
+  serve.onPrompt = () => { serve.busy(); };
+  await session.send('假死二');
+  await until(() => session.runtime.submission.status === 'unknown', '判不明', 2000);
+  assert.ok(session.active, '轮次保留，迟到终态仍归原轮');
+});
+
+test('Lite 返工 P2：主轮结束时没收到结束信号的子任务一并收起', async t => {
+  const { serve, session } = await setup(t);
+  serve.onPrompt = () => {
+    serve.busy();
+    serve.send('session.created', { sessionID: undefined, info: { id: 'ses_child9', parentID: SID, title: '挂着的子任务' } });
+    serve.send('message.part.updated', { sessionID: 'ses_child9', part: { id: 'cp', sessionID: 'ses_child9', messageID: 'cm', type: 'tool', tool: 'Grep', callID: 'cg', state: { status: 'running', input: {} } } });
+  };
+  await session.send('派子任务');
+  await until(() => session.runtime.liteSubtasks?.running === 1, '子任务进行中');
+  serve.reply('主回答'); serve.idle();
+  await until(() => session.runtime.state === 'completed', '收尾');
+  await until(() => session.runtime.liteSubtasks?.running === 0, '子任务随主轮收起');
+});
+
+test('Lite 返工 P2：撤回读取排队消息时附件一并交回（本地图片路径、内嵌图片落成临时文件）', () => {
+  const handlers = {};
+  require('../main/ipc/acp-handlers').registerAcpIpc({ handle: (name, fn) => { handlers[name] = fn; } }, { sessionManager: { getNativeSession: () => ({
+    runtime: { epoch: 1 }, promptQueue: { records: [{ id: 'q1', text: '看图', attachments: [{ type: 'localImage', path: 'C:/a.png' },
+      { type: 'image', url: 'data:image/png;base64,' + Buffer.from('png').toString('base64') }] }] } }) } });
+  const result = handlers['acp:queue']({}, { sessionId: 's', id: 'q1', action: 'read', epoch: 1 });
+  assert.equal(result.text, '看图');
+  assert.equal(result.attachmentPaths[0], 'C:/a.png');
+  assert.ok(fs.existsSync(result.attachmentPaths[1]));
+  assert.equal(fs.readFileSync(result.attachmentPaths[1], 'utf8'), 'png');
+  fs.rmSync(result.attachmentPaths[1], { force: true });
 });

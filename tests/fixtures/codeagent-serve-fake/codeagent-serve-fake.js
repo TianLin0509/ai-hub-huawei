@@ -76,8 +76,138 @@ const server = http.createServer((req, res) => {
     const file = process.env.SERVE_FAKE_QUOTA_DIR && path.join(process.env.SERVE_FAKE_QUOTA_DIR, `${decodeURIComponent(quota[1])}.json`);
     return send(res, 200, file && fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : 'null');
   }
+  if (scripted && scripted.handle(req, res, url, send)) return;
   return send(res, 404, { error: 'not found' });
 });
+const scripted = process.env.SERVE_FAKE_SESSION === '1' ? scriptedSessions() : null;
 server.listen(Number(opts.port), opts.host || '127.0.0.1');
 }
+// SERVE_FAKE_SESSION=1：脚本会话（tests/e2e-codeagent-lite-parity-cdp.js 用）。会话、事件流、发送、中断四个接口，
+// 事件格式照 tests/unit-codeagent-serve-session.test.js 的 FakeServe；按提示文字里的关键词回放剧本：
+// 「改文件」Edit + TodoWrite + 回答；「沉默」一个 running 的 Bash 之后不再发事件（直到中断）；「子任务」子会话跑约 20 秒；其他直接回答。
+// SERVE_FAKE_SUBTASK_MS 可改子任务时长。
+// 斜杠命令验收（tests/e2e-codeagent-lite-slash-cdp.js）另用：命令清单、上下文用量、压缩、消息列表、撤销（形状照公司真机 1.2615.02.05）；
+// SERVE_FAKE_PROMPT_LOG=<文件> 记下每条送进发消息接口的正文（核对斜杠命令没被当普通话发给模型）。
+function scriptedSessions() {
+  const streams = new Set();
+  const sessions = new Map();
+  const users = new Map();
+  const used = new Map();
+  const timers = new Map();
+  let seq = 0;
+  const emit = (sessionID, type, properties = {}) => {
+    const frame = `data: ${JSON.stringify({ type, properties: { sessionID, ...properties } })}\n\n`;
+    for (const s of streams) s.write(frame);
+  };
+  const busy = sid => emit(sid, 'session.status', { status: { type: 'busy' } });
+  const idle = sid => { emit(sid, 'session.idle', { runningSubagents: 0 }); emit(sid, 'session.status', { status: { type: 'idle' } }); };
+  const part = (sid, part) => emit(sid, 'message.part.updated', { part: { sessionID: sid, ...part } });
+  const reply = (sid, messageID, text) => {
+    part(sid, { id: messageID + '_t', messageID, type: 'text', text: '' });
+    emit(sid, 'message.part.delta', { messageID, partID: messageID + '_t', field: 'text', delta: text.slice(0, 2) });
+    emit(sid, 'message.part.delta', { messageID, partID: messageID + '_t', field: 'text', delta: text.slice(2) });
+    part(sid, { id: messageID + '_t', messageID, type: 'text', text });
+  };
+  const later = (sid, ms, fn) => { const t = setTimeout(fn, ms); (timers.get(sid) || timers.set(sid, new Set()).get(sid)).add(t); };
+  const clear = sid => { for (const t of timers.get(sid) || []) clearTimeout(t); timers.delete(sid); };
+  const play = (sid, text) => {
+    const m = 'msg_' + (++seq);
+    busy(sid);
+    if (text.includes('改文件')) {
+      later(sid, 300, () => part(sid, { id: m + '_e', messageID: m, type: 'tool', tool: 'edit', callID: m + '-edit', state: { status: 'running', input: { file_path: 'src/app.js', old_string: 'const a = 1;', new_string: 'const a = 2;' } } }));
+      later(sid, 700, () => part(sid, { id: m + '_e', messageID: m, type: 'tool', tool: 'edit', callID: m + '-edit', state: { status: 'completed', input: { file_path: 'src/app.js', old_string: 'const a = 1;', new_string: 'const a = 2;' }, output: 'ok' } }));
+      later(sid, 1000, () => part(sid, { id: m + '_d', messageID: m, type: 'tool', tool: 'todowrite', callID: m + '-todo', state: { status: 'completed', output: 'ok',
+        input: { todos: [{ content: '读代码', status: 'completed' }, { content: '改代码', status: 'in_progress', activeForm: '正在改代码' }] } } }));
+      later(sid, 1400, () => { reply(sid, m, '已把 src/app.js 里的 a 改成 2。'); idle(sid); });
+    } else if (text.includes('沉默')) {
+      later(sid, 300, () => part(sid, { id: m + '_b', messageID: m, type: 'tool', tool: 'bash', callID: m + '-bash', state: { status: 'running', input: { command: 'npm test', description: '跑单测' } } }));
+    } else if (text.includes('子任务')) {
+      const child = 'ses_child_' + seq;
+      const ms = Number(process.env.SERVE_FAKE_SUBTASK_MS) || 20000;
+      later(sid, 300, () => {
+        emit(undefined, 'session.created', { info: { id: child, parentID: sid, title: '查资料子任务' } });
+        emit(child, 'session.status', { status: { type: 'busy' } });
+        part(child, { id: 'cp_' + seq, messageID: 'cm_' + seq, type: 'tool', tool: 'grep', callID: 'cg_' + seq, state: { status: 'running', input: { pattern: 'TODO' } } });
+        emit(child, 'message.part.delta', { messageID: 'cm_' + seq, partID: 'cx_' + seq, field: 'text', delta: '子任务的正文' });
+      });
+      later(sid, 300 + ms, () => { emit(child, 'session.idle', {}); emit(child, 'session.status', { status: { type: 'idle' } }); });
+      later(sid, 800 + ms, () => { reply(sid, m, '子任务查完了：共 3 处 TODO。'); idle(sid); });
+    } else {
+      later(sid, 300, () => { reply(sid, m, '收到：' + text.slice(0, 40)); idle(sid); });
+    }
+  };
+  const readBody = req => new Promise(resolve => {
+    const chunks = [];
+    req.on('data', c => chunks.push(c));
+    req.on('end', () => { try { resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : {}); } catch { resolve({}); } });
+  });
+  return {
+    handle(req, res, url, send) {
+      const p = url.pathname;
+      if (p === '/api/v2/event') {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
+        res.write('data: {"type":"server.connected","properties":{}}\n\n');
+        streams.add(res); res.on('close', () => streams.delete(res));
+        return true;
+      }
+      if (req.method === 'POST' && p === '/api/v2/session') {
+        readBody(req).then(body => {
+          const id = 'ses_main_' + randomUUID().slice(0, 8);
+          const info = { id, title: body.title || '', model: body.model || { providerID: 'w3', id: 'GLM-5.2-WX-Auto' } };
+          sessions.set(id, info);
+          send(res, 200, info);
+        });
+        return true;
+      }
+      if (p === '/api/v2/command/all') {
+        send(res, 200, [{ name: 'git-ai', type: 'prompt', source: 'userSettings', description: 'Install and manage git-ai' },
+          { name: 'sdd:proposal', type: 'prompt', source: 'userSettings', description: 'SDD 提案' }]);
+        return true;
+      }
+      const m = p.match(/^\/api\/v2\/session\/([^/]+)(\/prompt_async|\/abort|\/context|\/summarize|\/message|\/revert)?$/);
+      if (!m) return false;
+      const sid = decodeURIComponent(m[1]);
+      if (m[2] === '/context') {
+        const n = used.get(sid) ?? 0;
+        send(res, 200, { session_id: sid, totalTokens: n, maxTokens: 202752, percentage: Math.round(n * 100 / 202752), autoCompactThreshold: 153000, isAutoCompactEnabled: true,
+          categories: [], messageBreakdown: { userMessageTokens: Math.round(n / 3), assistantMessageTokens: Math.round(n / 3) } });
+        return true;
+      }
+      if (m[2] === '/summarize') {
+        readBody(req).then(() => setTimeout(() => { used.set(sid, 0); send(res, 200, { result: 'ok', summaryText: 'This session is being continued.\nSummary:\n1. 用户在验收 Lite 斜杠命令。' }); }, 1500));
+        return true;
+      }
+      if (m[2] === '/message') {
+        send(res, 200, { data: (users.get(sid) || []).map(u => ({ info: { id: u.id, role: 'user', time: { created: u.at } }, parts: [{ type: 'text', text: u.text }] })) });
+        return true;
+      }
+      if (m[2] === '/revert') {
+        readBody(req).then(body => { const info = sessions.get(sid); if (info) info.revert = { messageID: body.messageID, operation: body.operation }; send(res, 200, info || {}); });
+        return true;
+      }
+      if (!m[2] && req.method === 'GET') { send(res, sessions.has(sid) ? 200 : 404, sessions.get(sid) || { error: 'not found' }); return true; }
+      if (m[2] === '/prompt_async') {
+        readBody(req).then(body => {
+          send(res, 202, {});
+          const text = (body.parts || []).filter(x => x.type === 'text').map(x => x.text).join('\n');
+          if (process.env.SERVE_FAKE_PROMPT_LOG) fs.appendFileSync(process.env.SERVE_FAKE_PROMPT_LOG, JSON.stringify({ text, thinking: body.thinking_config || null }) + '\n');
+          (users.get(sid) || users.set(sid, []).get(sid)).push({ id: 'msg_u' + (++seq), text, at: Date.now() });
+          used.set(sid, (used.get(sid) || 12000) + 3000);
+          setImmediate(() => play(sid, text));
+        });
+        return true;
+      }
+      if (m[2] === '/abort') {
+        readBody(req).then(() => {
+          send(res, 200, {});
+          clear(sid);
+          setImmediate(() => { emit(sid, 'session.error', { error: { name: 'MessageAbortedError', message: 'Request was aborted.' }, result: 'aborted' }); idle(sid); });
+        });
+        return true;
+      }
+      return false;
+    },
+  };
+}
+
 main().catch(error => { console.error(error); process.exit(1); });

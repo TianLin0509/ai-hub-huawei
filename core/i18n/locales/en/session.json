@@ -587,5 +587,17 @@
   "还没读到上下文占用：Claude 状态栏没有上报（电脑上没找到 Node.js，或已有自己的状态栏，Hub 不覆盖），会话记录里也还没有带用量的回复；收到一次回复后会自动显示": "Context usage not available yet: the Claude status line is not reporting (Node.js not found, or you already have your own status line, which Hub leaves alone) and the transcript has no reply with usage yet; it appears after the next reply",
   "这个会话还没有上报上下文占用；收到一次回复后会自动显示": "This session has not reported context usage yet; it appears after the next reply",
   "按会话记录里最近一次回复估算（窗口 {0}）": "Estimated from the latest reply in the transcript (window {0})",
-  "上下文已用 {0}%{1}": "Context used {0}%{1}"
+  "上下文已用 {0}%{1}": "Context used {0}%{1}",
+  "已核对，继续发送（{0} 条）": "Checked, send queued ({0})",
+  "排队中 · 第 {0} 条": "Queued · #{0}",
+  "正在撤回…": "Withdrawing…",
+  "已 {0} 秒": "{0}s elapsed",
+  "{0} 秒没有任何动静": "No activity for {0}s",
+  "可能卡住": "May be stuck",
+  "正在工作": "Working",
+  "最近一步：": "Last step: ",
+  "子任务已结束": "Subtasks finished",
+  "Hub 关闭时这一轮还没答完，后台服务已随 Hub 结束；已停在这里，可以直接继续发送。": "This turn was unfinished when Hub closed and the background service ended with it; it stops here and you can keep sending.",
+  "CodeAgent 后台服务中途退出，这一轮停在这里（没有自动重发）；已重新接上，可以直接继续发送。": "The CodeAgent background service exited mid-turn; this turn stops here (not resent). Reconnected, you can keep sending.",
+  "CodeAgent 后台服务中途退出，这一轮已按会话记录补齐；已重新接上，可以直接继续发送。": "The CodeAgent background service exited mid-turn; this turn was completed from its session log. Reconnected, you can keep sending."
 }

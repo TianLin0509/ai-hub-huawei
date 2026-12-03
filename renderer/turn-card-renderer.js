@@ -156,7 +156,8 @@ function createTurnCardRenderer(options = {}) {
     // Claude 格式记录被改写成 deepseek 头像的回合，实际是 Claude Code 在答（旧 DeepSeek 会话），标识按它来（复审补点）
     const agentKind = presentationTurn.kind === 'claude' && shownKind !== presentationTurn.kind ? 'deepseek-legacy' : undefined;
     // 结构化会话的卡片实况（进行中的实况条 / Claude 卡内批准 / 改动文件 / 结束后的用量行），见 renderer/turn-live-status.js。
-    const liveCard = session?.channelPrimary === 'structured' ? require('./turn-live-status').liveCardModel(presentationTurn, session) : null;
+    // CodeAgent-Lite 也给（改动文件、diff、待办），由 liveCardModel 内部按 liteParity.toolDisplay 判定。
+    const liveCard = session?.channelPrimary === 'structured' || session?.codeagentRunMode === 'serve' ? require('./turn-live-status').liveCardModel(presentationTurn, session) : null;
     return { ...presentationTurn, kind: shownKind, ...(agentKind ? { agentKind } : {}), simpleChat: true, presentation,
       assistantIdentity: session?.purpose === 'hub-assistant', ...(assistantMarks ? { assistantSourceMarks: true } : {}),
       ...(liveCard ? { liveCard } : {}) };

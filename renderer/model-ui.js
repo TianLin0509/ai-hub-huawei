@@ -1026,6 +1026,27 @@ function createModelUiController({
         return null;
       }
     }
+    // CodeAgent-Lite：思考强度随每条消息传给 serve，直接改会话档位即可，不走模型切换确认（审查 P1-2：以前这里直接 return，点了没反应）。
+    if (session.runtimeBackend === 'acp' && session.codeagentRunMode === 'serve') {
+      session._modelSwitchPending = { id: session.currentModel?.id || '', label: effort };
+      updateActiveModelChip();
+      const efforts = (openModelPicker && openModelPicker.efforts) || [effort];
+      renderEffortPicker(menu, anchorEl, sessionId, efforts, { text: `正在切换到 ${effort}…`, state: 'pending' });
+      try {
+        const response = await ipcRenderer.invoke('codex:native-action', { sessionId, action: 'configure', effort });
+        if (!response?.ok) throw new Error(response?.message || 'CodeAgent-Lite 未确认思考强度');
+        session.effort = response.result?.effort || effort;
+        delete session._modelSwitchPending;
+        updateActiveModelChip();
+        closeModelPicker();
+        return response.result;
+      } catch (error) {
+        delete session._modelSwitchPending;
+        updateActiveModelChip();
+        renderEffortPicker(menu, anchorEl, sessionId, efforts, { text: '切换失败：' + error.message, state: 'error' });
+        return null;
+      }
+    }
     if (!['codex-picker','acp-native'].includes(modelSwitchStrategy(session.kind))) return null;
     const modelId = String(session.currentModel && session.currentModel.id || '').trim();
     if (!modelId) return null;

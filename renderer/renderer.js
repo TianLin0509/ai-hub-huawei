@@ -5952,12 +5952,26 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
       } else sendInput(text);
     },
   });
+  // Lite 输入框 Esc 停止前的检查：有可见的对话框、模态层、菜单或浮层时不停（Esc 交给它们关闭）。
+  const LITE_ESC_OVERLAYS = 'dialog[open],[role="dialog"],[role="menu"],[role="listbox"],[aria-modal="true"],.modal,.modal-overlay,.popover,.dropdown-menu,.context-menu,.slash-picker,.mention-picker';
+  const liteEscOverlayOpen = () => [...document.querySelectorAll(LITE_ESC_OVERLAYS)].some(el => {
+    const rect = el.getBoundingClientRect(), style = getComputedStyle(el);
+    return rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.display !== 'none';
+  });
   const codexControls = createCodexNativeControls({
     sessionId, invoke: (channel, payload) => ipcRenderer.invoke(channel, payload),
     openExternal: url => shell.openExternal(url),
     openBackstage: async () => {
       if (activeSessionId !== sessionId) return;
       await sessionSplit.showBackstage(); syncBackstageButton(); noteBackstageOpen(sessionId);
+    },
+    // CodeAgent-Lite 排队消息「撤回」：原文放回输入框（已有草稿就接在后面），光标放到末尾。
+    restoreDraft: text => {
+      const current = readContenteditablePlainText(inputBox).trim();
+      replaceContenteditableText(inputBox, current ? current + '\n' + text : text);
+      placeCaretAtContenteditableEnd(inputBox);
+      saveFloatingInputDraft(sessionId, inputBox);
+      inputBox.focus();
     },
   });
   bar.append(codexControls.element);
@@ -6305,8 +6319,15 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
     const stopTarget = sessions.get(sessionId);
     // opencode：停止走它自带服务的 /abort（终端里单按一次 Esc 停不下来），会话类 interrupt 里有兜底。
     if (stopTarget?.codeagentRunMode === 'serve' || /^opencode(?:-resume)?$/.test(String(stopTarget?.kind || ''))) {
-      const result = await ipcRenderer.invoke('codex:native-action', { sessionId, action: 'interrupt' }).catch(error => ({ ok: false, message: error.message }));
-      if (!result?.ok) showToast(result?.message || '停止失败', 'warning');
+      // 点下去立刻显示「正在停止…」，等服务端确认期间不能再点；确认中的秒数由会话操作区接着显示。
+      const lite = stopTarget?.codeagentRunMode === 'serve';
+      if (lite) { if (stopBtn.dataset.stopping === 'true') return; stopBtn.disabled = true; stopBtn.dataset.stopping = 'true'; stopBtn.title = '正在停止…'; }
+      try {
+        const result = await ipcRenderer.invoke('codex:native-action', { sessionId, action: 'interrupt' }).catch(error => ({ ok: false, message: error.message }));
+        if (!result?.ok) showToast(result?.message || '停止失败', 'warning');
+      } finally {
+        if (lite) { stopBtn.disabled = false; delete stopBtn.dataset.stopping; stopBtn.title = '中断当前 AI'; }
+      }
       focusAfterSend();
       return;
     }
@@ -6731,7 +6752,9 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
     const skillAccount = { kind: sessions.get(sessionId)?.kind, codeagentPoolAccount: sessions.get(sessionId)?.codeagentPoolAccount };
     if (!userText || !userText.trim()) return;
     if (!override && !skillComposer.selectedSkill(inputBox)
-        && (skillComposer.isSkillsMenuCommand(sessions.get(sessionId), userText) || bar._codeagentSkills?.isCommand(userText))) {
+        && (skillComposer.isSkillsMenuCommand(sessions.get(sessionId), userText) || bar._codeagentSkills?.isCommand(userText))
+        // CodeAgent-Lite：/compact /context /help /undo 等交给主进程分流（core/codeagent-lite-commands.js），旧菜单只管 /skills 与 /model。
+        && require('../core/codeagent-lite-commands').legacyMenuAllowed(sessions.get(sessionId), userText)) {
       const command = '/' + (bar._codeagentSkills?.isCommand(userText) || userText.trim().split(/\s/)[0].slice(1)).toLowerCase();
       void openCodeAgentSkillsMenu(sessionId, { ...pane, composer: bar }, command === '/skills' || command === '/model' ? command : userText).then(result => {
         if (result?.ok && readContenteditablePlainText(inputBox) === userText) { replaceContenteditableText(inputBox, ''); clearFloatingInputDraft(sessionId); }
@@ -6752,6 +6775,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
     const structuredSession = sessions.get(sessionId);
     const slashBypass = inputBox._slashBypassText != null && inputBox._slashBypassText === userText;
     inputBox._slashBypassText = null;
+    inputBox._liteRetryText = null;
     const structuredSlash = !override && !slashBypass && structuredSession?.channelPrimary === 'structured'
       && channelUi.statusFor(structuredSession).channel === 'structured' && !userText.includes('\n')
       ? require('../core/slash-command-route').routeSlash({ kind: structuredSession.kind, text: userText,
@@ -6800,7 +6824,19 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
     commandFeedback.clear();
     // 只撤下与这段原文相同的那条待重发；别的没发出的消息还挂着（同会话可能有好几条）。
     bar._resendStrip?.forgetText(text);
-    if (nativeCommand) commandFeedback.show(text.trim(), '正在执行…');
+    // 命令执行中每秒刷新已用时间（/compact 可能要几十秒），结果回来或换了下一条命令就停；最多 10 分钟。
+    let commandTicker = null;
+    const stopCommandTicker = () => { if (commandTicker != null && typeof clearInterval === 'function') clearInterval(commandTicker); commandTicker = null; };
+    if (nativeCommand) {
+      const tickStartedAt = Date.now();
+      const compacting = text.trim().split(/\s/)[0] === '/compact';
+      commandFeedback.show(text.trim(), compacting ? '正在压缩上下文…' : '正在执行…');
+      if (typeof setInterval === 'function') commandTicker = setInterval(() => {
+        const secs = Math.round((Date.now() - tickStartedAt) / 1000);
+        if (feedbackSequence !== commandFeedbackSequence || secs > 600) { stopCommandTicker(); return; }
+        commandFeedback.show(text.trim(), compacting ? `正在压缩上下文… 已用 ${secs} 秒` : `正在执行… 已用 ${secs} 秒`);
+      }, 1000);
+    }
 
     // 立即清 UI；原生会话继续在 Hub 输入框接收下一条消息。
     // 清空必须走 replaceContenteditableText（execCommand）：直接赋 textContent 会
@@ -6882,6 +6918,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
     } catch (error) {
       // History and optimistic UI precede dispatch. A synchronous error here
       // must not leave a cleared composer looking like a completed send.
+      stopCommandTicker();
       discardUnsentOptimisticCard();
       console.warn('[floating-input] preparation failed before dispatch:', error);
       if (!readContenteditablePlainText(inputBox)) {
@@ -6915,6 +6952,8 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
         ...(slashBypass ? { literal: true } : {}) })).then((result) => {
       // 唤醒期间输入栏会重建：下面的放回原文、重发条、运行状态都对此刻页面上的那一份做（审查 r1 P1-3）。
       const { inputBox, bar, session } = liveComposerFor(sessionId, inputBoxAtSend, barAtSend, sessionAtSend);
+      // 结果回来了（含唤醒失败提前返回）：不论走哪个分支，命令计时都停。
+      stopCommandTicker();
       if (result?.wakeAborted) {
         discardUnsentOptimisticCard();
         if (delivery) { delivery.dismissed = true; if (floatingPromptDeliveries.get(sessionId) === delivery) floatingPromptDeliveries.delete(sessionId); }
@@ -6931,6 +6970,8 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
           }
         }
         clearFloatingInputStuck(bar);
+        // 斜杠命令遇上唤醒失败：命令结果栏不能停在「正在执行… 已用 N 秒」，改成没执行的原因。
+        if (nativeCommand && feedbackSequence === commandFeedbackSequence) commandFeedback.show(text.trim(), message, true);
         showToast(message, result.wakeAborted === 'gone' ? 'info' : 'error', { sessionId });
         return;
       }
@@ -6982,8 +7023,22 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
         return;
       }
       if (nativeCommand) {
+        stopCommandTicker();
         if (feedbackSequence !== commandFeedbackSequence) return;
         const failed = !result?.ok || result.sendStatus === 'stuck';
+        // 没执行的命令（拼错、被拦）：原文放回输入框，改好再发。
+        if (failed && result?.notSent && !readContenteditablePlainText(inputBox)) { replaceContenteditableText(inputBox, userText); saveFloatingInputDraft(sessionId, inputBox); }
+        // CodeAgent-Lite「没有这个命令」：同一句再按一次 Enter 就当普通话原样发（literal）。
+        const liteCode = result?.code || result?.error;
+        if (failed && liteCode === 'lite-unknown-command') inputBox._slashBypassText = userText;
+        // /undo 待确认：原文放回，下一次回车照常按命令发（就是确认）。
+        if (failed && liteCode === 'lite-undo-confirm') inputBox._liteRetryText = userText;
+        if (failed && ['lite-unknown-command', 'lite-undo-confirm'].includes(liteCode)) {
+          // 放回的原文以「/」开头会弹出技能补全框，回车会被它当成「插入」吃掉：收起它，下一次回车直接发（审查 r2 P2）。
+          if (typeof setTimeout === 'function') setTimeout(() => bar._codeagentSkills?.close(), 0);
+        }
+        // CodeAgent-Lite 终端专用命令已在后台终端代输入：切到「后台」看结果。
+        if (!failed && result?.openBackstage && activeSessionId === sessionId && currentView !== 'pty') applyViewMode('pty');
         requestCardIncrementalRefresh(sessionId, { reason: 'command-result' });
         commandFeedback.show(text.trim(), failed ? (result?.message || result?.error || '命令未执行，请重试')
           : (result.commandOutput || (['native-command','acp-command'].includes(result.mode) ? '命令已执行。' : '已提交给引擎，执行进度见卡片。')), failed);
@@ -7069,6 +7124,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
     }).catch((err) => {
       const { inputBox, session } = liveComposerFor(sessionId, inputBoxAtSend, barAtSend, sessionAtSend);
       if (nativeCommand) {
+        stopCommandTicker();
         if (feedbackSequence === commandFeedbackSequence) commandFeedback.show(text.trim(), err.message || '命令提交失败', true);
         return;
       }
@@ -7089,7 +7145,9 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
     // 不放行就会出现:中文按回车选词被当作"发送"+清空输入框,数字纯 ASCII 不受影响。
     // ↑/↓ 同理：候选词翻页也用方向键，抢过来会让中文输入没法选词。
     if (e.isComposing || e.keyCode === 229) return;
-    if (codeagentSkills?.onKeyDown(e)) return;
+    // CodeAgent-Lite「没有这个命令」后原文放回输入框：这时回车是「按原文发出」，不交给技能补全框（它会把回车当成插入）。
+    if (e.key === 'Enter' && !e.shiftKey && [inputBox._slashBypassText, inputBox._liteRetryText].some(t => t != null && t === readContenteditablePlainText(inputBox))) codeagentSkills?.close();
+    else if (codeagentSkills?.onKeyDown(e)) return;
     if (slashPicker?.onKeyDown(e)) return;
     // 终端停在选择菜单上（卡片输入框上方有提示条）且输入框为空：↑↓/回车交给终端，不翻历史、不发空消息
     if (ptyAttention.forwardKey(e, !contenteditableHasText(inputBox))) return;
@@ -7132,6 +7190,16 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
         while (restored && !restored.restoredDraft) restored = historyCursor.newer();
         if (restored) applyHistoryText(restored.text);
         historyCursor.reset();
+        return;
+      }
+      // CodeAgent-Lite 忙时 Esc = 停止本轮（与 CLI 一致）；没有在跑时照旧把焦点交回。
+      // 弹窗、浮层、菜单开着时 Esc 归它们（关浮层），不停 AI。
+      const escTarget = sessions.get(sessionId);
+      if (escTarget?.codeagentRunMode === 'serve' && escTarget.nativeRuntime?.liteParity?.escStop !== false
+          && ['running', 'waiting'].includes(escTarget.nativeRuntime?.state) && escTarget.nativeRuntime?.cancellation?.status !== 'pending'
+          && !liteEscOverlayOpen()) {
+        e.stopPropagation();
+        stopBtn.click();
         return;
       }
       focusAfterSend();
@@ -7211,6 +7279,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
       voiceInput.dispose();
       composerTools.dispose();
       composerScene.dispose();
+      codexControls.dispose?.();
       codeagentSkills?.dispose();
       slashPicker?.dispose();
       claudeAccountChip.dispose();

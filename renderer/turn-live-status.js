@@ -11,6 +11,8 @@ const { normalizeToolActivity } = require('../core/turn-presentation.js');
 
 const LIVE_STATES = new Set(['starting', 'running', 'waiting']);
 const isStructured = session => !!session && session.channelPrimary === 'structured';
+// CodeAgent-Lite（serve 卡片）也用卡片实况里的改动文件、diff、待办（工具已在主进程归一成 Claude 工具名）；退路 runtime.liteParity.toolDisplay=false。
+const isLiteToolCard = session => !!session && session.codeagentRunMode === 'serve' && !!session.nativeRuntime?.liteParity && session.nativeRuntime.liteParity.toolDisplay !== false;
 // 三家的显示名（「正在提交给 X」）。
 function engineName(session) {
   const kind = String(session?.kind || '').replace(/-resume$/, '');
@@ -174,7 +176,7 @@ function contextPct(turn, session) {
 // 三家共用一份：Claude 来自 stream-json，CodeAgent 来自共享服务的事件流（含 origin:'terminal' 的他端回合），DSH 来自 ACP。
 // 卡片里能直接批的只有 Claude 的工具审批；CodeAgent / DSH 的批准在输入框上方的原生请求面板里答，卡片只显示「等你批准」。
 function liveCardModel(turn, session, now = Date.now()) {
-  if (!turn || turn.role !== 'assistant' || !isStructured(session)) return null;
+  if (!turn || turn.role !== 'assistant' || !(isStructured(session) || isLiteToolCard(session))) return null;
   const tools = (turn.toolCalls || []).filter(t => !t.parentToolUseId);
   const activities = tools.map((t, i) => normalizeToolActivity(t, i));
   const files = changedFiles(turn.toolCalls);

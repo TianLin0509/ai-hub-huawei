@@ -5,7 +5,7 @@ const { isNativeNoticeDismissed, dismissNativeNotice } = require('./native-notic
 
 // Each form is bound to one server request and transport epoch. A state repaint
 // never replaces typed answers, and a second click cannot reply twice.
-function createCodexNativeControls({ sessionId, invoke, document: doc = document, openExternal, openBackstage }) {
+function createCodexNativeControls({ sessionId, invoke, document: doc = document, openExternal, openBackstage, restoreDraft }) {
   const element = doc.createElement('section');
   element.className = 'codex-native-controls';
   element.hidden = true;
@@ -13,6 +13,26 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
   let signature = '';
   const forms = new Map();
   const queueForms = new Map();
+  // CodeAgent-Lite 的计时文字（「已 N 秒」）：有计时行时每秒只改这几个文字节点，不重画整块。
+  let liteTicker = null;
+  const liteClocks = () => (element.querySelectorAll ? [...element.querySelectorAll('[data-lite-since]')] : []);
+  const tickLiteClocks = () => {
+    const clocks = liteClocks();
+    // 节点已离开文档（会话关闭、栏被拆）或没有计时行：停表，不空转。
+    if (!clocks.length || element.isConnected === false) { clearInterval(liteTicker); liteTicker = null; return; }
+    for (const clock of clocks) {
+      const seconds = Math.max(0, Math.round((Date.now() - Number(clock.dataset.liteSince)) / 1000));
+      clock.textContent = require('../core/i18n').t(clock.dataset.liteFormat || '已 {0} 秒', seconds);
+    }
+  };
+  const liteClock = (since, format) => {
+    const clock = node('span', '', 'lite-clock');
+    clock.dataset.i18nSkip = ''; // 每秒自己按当前语言取词
+    clock.dataset.liteSince = String(since || Date.now());
+    if (format) clock.dataset.liteFormat = format;
+    return clock;
+  };
+  const liteOn = (session, key) => session?.codeagentRunMode === 'serve' && session?.nativeRuntime?.liteParity?.[key] !== false;
   const node = (tag, text, className) => {
     const el = doc.createElement(tag);
     if (text != null) el.textContent = text;
@@ -246,6 +266,9 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
       runtime?.cancellation,
       runtime?.emptyRecovery,
       runtime?.queued,
+      runtime?.liteWatch,
+      runtime?.liteSubtasks,
+      runtime?.liteParity,
     ]);
     if (signature === next) return;
     signature = next;
@@ -264,7 +287,9 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
       row.append(node('p', runtime.submission.error), view);
       // 连接已恢复（例如后台服务退出后重新接上）：核对过后台终端里的结果，就能接着发下一句；不替用户重发上一轮。
       if (runtime.connection === 'connected' && !['running', 'waiting'].includes(runtime.state)) {
-        const review = node('button', '已核对，继续'); review.type = 'button'; review.setAttribute('data-e2e-review-unknown', '1');
+        // 一键「继续发送」：被暂停的排队消息随「已核对」一起按原顺序发出（主进程 continueQueue 开关）。
+        const heldCount = liteOn(session, 'continueQueue') ? (runtime.queued || []).filter(entry => entry.status === 'held').length : 0;
+        const review = node('button', heldCount ? `已核对，继续发送（${heldCount} 条）` : '已核对，继续'); review.type = 'button'; review.setAttribute('data-e2e-review-unknown', '1');
         review.addEventListener('click', () => action({ action: 'review-submission', submissionId: runtime.submission.id, epoch: runtime.epoch }, row, error));
         row.append(review);
       }
@@ -273,13 +298,20 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
     }
     const queued=runtime?.queued || [];
     const queueKeys=new Set();
+    // 排队状态可见（CodeAgent-Lite queueOrder）：写明第几条，「撤回」把原文放回输入框。
+    const queueOrder=liteOn(session,'queueOrder');
+    let queueIndex=0;
     for(const entry of queued) {
-      const key=JSON.stringify([runtime.epoch,entry.id,entry.status,entry.reason,runtime.connection,runtime.submission?.status]);
+      const order=entry.status==='queued' ? ++queueIndex : 0;
+      const key=JSON.stringify([runtime.epoch,entry.id,entry.status,entry.reason,runtime.connection,runtime.submission?.status,queueOrder?order:0]);
       queueKeys.add(key);
       if(!queueForms.has(key)) {
         const box=node('div',null,'codex-native-request acp-queued-prompt');box.dataset.submissionId=entry.id;
         const error=node('div','','codex-native-error');
-        box.append(node('strong',entry.status==='held'?'消息已保留，尚未发送':'已排队 · 当前轮结束后发送'),node('p',entry.reason || entry.preview,'acp-queued-preview'));
+        const title=entry.status==='held'?'消息已保留，尚未发送':queueOrder?`排队中 · 第 ${order} 条`:'已排队 · 当前轮结束后发送';
+        const preview=node('p',queueOrder && entry.status==='queued' ? entry.preview : entry.reason || entry.preview,'acp-queued-preview');
+        if(queueOrder && entry.status==='queued')preview.dataset.i18nSkip='';
+        box.append(node('strong',title),preview);
         const details=node('details'),summary=node('summary','查看待发送全文'),full=node('pre');details.append(summary,full);box.append(details);
         details.addEventListener('toggle',async()=>{
           if(!details.open || full.textContent)return;
@@ -296,7 +328,20 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
           resume.disabled=runtime.connection!=='connected' || runtime.submission?.status==='unknown';
           resume.addEventListener('click',()=>run('resume'));box.append(resume);
         }
-        const remove=node('button','移除');remove.type='button';remove.dataset.queueAction='remove';remove.addEventListener('click',()=>run('remove'));
+        const remove=node('button',queueOrder && restoreDraft?'撤回':'移除');remove.type='button';remove.dataset.queueAction='remove';
+        remove.addEventListener('click',async()=>{
+          if(!(queueOrder && restoreDraft))return run('remove');
+          // 先取全文再移出队列，成功后放回输入框；任何一步失败都不丢原文，按钮恢复可点。
+          const buttons=[...box.querySelectorAll('button')];buttons.forEach(b=>{b.disabled=true;});remove.textContent='正在撤回…';
+          try{
+            const full=await invoke('acp:queue',{sessionId,id:entry.id,epoch:runtime.epoch,action:'read'});
+            await invoke('acp:queue',{sessionId,id:entry.id,epoch:runtime.epoch,action:'remove'});
+            // 文字里没带上的图片路径补在后面（加引号，发送时按图片附件识别），图片随原文一起回到输入框。
+            const body=full?.text || entry.preview || '';
+            const extra=(full?.attachmentPaths || []).filter(file=>!body.includes(file)).map(file=>`"${file}"`);
+            restoreDraft(extra.length ? body + '\n' + extra.join('\n') : body);
+          }catch(err){error.textContent=err.message;buttons.forEach(b=>{b.disabled=false;});remove.textContent='撤回';}
+        });
         box.append(remove,error);queueForms.set(key,box);
       }
       children.push(queueForms.get(key));
@@ -311,7 +356,47 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
       reset.addEventListener('click', () => action({action:'collaboration-mode',mode:'default',epoch:runtime.epoch}, modeBox, error));
       modeBox.append(reset, error); children.push(modeBox);
     }
-    if (cancelling) children.push(node('p','正在停止，等待原生 Harness 确认','acp-cancelling'));
+    if (cancelling && session.codeagentRunMode === 'serve') {
+      const row = node('p', null, 'acp-cancelling');
+      row.append(node('span', '正在停止…'), node('span', ' · '), liteClock(runtime.cancellation.requestedAt));
+      children.push(row);
+    } else if (cancelling) children.push(node('p','正在停止，等待原生 Harness 确认','acp-cancelling'));
+    // 卡片绝不整轮沉默（CodeAgent-Lite silenceHint）：主进程只在跨门槛时给状态，计时在这里每秒走。
+    const watch = session.codeagentRunMode === 'serve' && !cancelling && runtime?.liteWatch;
+    if (watch) {
+      const row = node('div', null, 'codex-native-request lite-watch lite-watch-' + watch.phase);
+      row.setAttribute('role', 'status');
+      const step = node('span', null, 'lite-watch-step');
+      if (watch.step) { const value = node('b', watch.step); value.dataset.i18nSkip = ''; step.append(node('span', ' · '), node('span', '最近一步：'), value); }
+      if (watch.phase === 'stuck') {
+        const head = node('p');
+        head.append(node('strong', '可能卡住'), node('span', ' · '), liteClock(watch.since, '{0} 秒没有任何动静'), step);
+        const error = node('div', '', 'codex-native-error');
+        const view = node('button', '看后台'); view.type = 'button';
+        view.addEventListener('click', async () => { try { await openBackstage?.(); } catch (err) { error.textContent = err.message; } });
+        const stop = node('button', '停止'); stop.type = 'button';
+        stop.addEventListener('click', () => { stop.textContent = '正在停止…'; action({ action: 'interrupt' }, row, error); });
+        row.append(head, view, stop, error);
+      } else {
+        const head = node('p');
+        head.append(node('strong', '正在工作'), step, node('span', ' · '), liteClock(watch.since));
+        row.append(head);
+      }
+      children.push(row);
+    }
+    // 子任务（子 Agent）进度归到这张卡：几个在跑、各自最近一步；正文不进主对话。
+    const subtasks = session.codeagentRunMode === 'serve' ? runtime?.liteSubtasks : null;
+    if (subtasks?.items?.length) {
+      const box = node('div', null, 'codex-native-request lite-subtasks');
+      box.append(node('strong', subtasks.running ? `${subtasks.running} 个子任务进行中` : '子任务已结束'));
+      for (const item of subtasks.items) {
+        const line = node('p', null, 'lite-subtask' + (item.done ? ' lite-subtask-done' : ''));
+        const text = node('span', `${item.done ? (item.error ? '✗' : '✓') : '▶'} ${item.title}${item.step ? ' · ' + item.step : ''}${item.error ? ' · ' + item.error : ''}`);
+        text.dataset.i18nSkip = '';
+        line.append(text); box.append(line);
+      }
+      children.push(box);
+    }
     if (runtime?.connection === 'unstarted') children.push(node('p','尚未开始，收到消息后启动。'));
     if (runtime?.emptyRecovery) {
       const box=node('div',null,'codex-native-request'), error=node('div','','codex-native-error');
@@ -362,8 +447,11 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
     while (element.children.length > children.length) element.lastElementChild.remove();
     if (focused && element.contains(focused) && doc.activeElement !== focused) focused.focus();
     element.hidden = element.childElementCount === 0;
+    if (liteClocks().length) { tickLiteClocks(); if (!liteTicker) liteTicker = setInterval(tickLiteClocks, 1000); }
+    else if (liteTicker) { clearInterval(liteTicker); liteTicker = null; }
     element.classList?.toggle('native-controls-quiet', element.childElementCount > 0 && [...element.children].every(child => child.classList?.contains('native-quiet-request')));
   }
-  return { element, update };
+  function dispose() { clearInterval(liteTicker); liteTicker = null; }
+  return { element, update, dispose };
 }
 module.exports = { createCodexNativeControls };

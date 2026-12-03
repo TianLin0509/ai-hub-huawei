@@ -172,7 +172,9 @@ class AcpSession extends EventEmitter {
       // An interrupted process's unfinished turn remains unresolved, never replayed.
       const uncertain = [...this.history.values()].some(turn => turn.status === 'inProgress');
       this.apply({ type: 'snapshot', thread: { id: sessionId, status: { type: 'idle' }, turns: [] } });
-      if (uncertain) {
+      // 子类可按自己的证据（如 CodeAgent 会话记录）先把上次没结束的轮次收尾；收不了才报「结果不明」。
+      const settled = !!this.settleUnfinishedOnResume?.({ uncertain });
+      if (uncertain && !settled) {
         const submission = this.runtime.submission || {};
         this.apply({ type: 'submission', submission: { ...submission, status: 'unknown', error: '进程中断前轮次无终态，请核对原生会话' } });
       }
@@ -420,14 +422,19 @@ class AcpSession extends EventEmitter {
     }
     options.onDurable?.();
     this.backstage.item(turnId,this.items.get(turnId+':user'),true);
-    active.timer = setTimeout(() => {
+    const ackTimeoutMs = this.options.ackTimeoutMs || 60000;
+    const ackExpired = () => {
       if (this.active !== active || active.accepted) return;
+      // 子类确认连接仍活着（事件流在、服务端已收下）时只顺延，不判结果不明。
+      const extendMs = this.ackStillAlive?.(active, ackTimeoutMs);
+      if (extendMs > 0) { active.timer = setTimeout(ackExpired, extendMs); active.timer.unref?.(); return; }
       const error = new Error('ACP 未在期限内返回执行证据；消息结果待核对');
       this.apply({ type: 'submission', submission: { ...this.runtime.submission, status: 'unknown', error: error.message } });
       reject(error);
       try { this.promptQueue.hold('提交结果待核对，消息未发送');this.persist(); }
       catch (storageError) { this.client.fail(storageError); this.emit('action-error', storageError.message); }
-    }, this.options.ackTimeoutMs || 60000);
+    };
+    active.timer = setTimeout(ackExpired, ackTimeoutMs);
     this.client.request('session/prompt', { sessionId: this.threadId, prompt }, 0).then(result => {
       if (this.active !== active || this.closed) return;
       this.acknowledge();
@@ -511,10 +518,13 @@ class AcpSession extends EventEmitter {
           const turn=turnById.get(card.providerTurnId),context=turn?.contextUsage;
           return {...(turn?.model ? {model:turn.model}:{}),...(context ? {usage:{...card.usage,context_tokens:context.used,context_window:context.size}}:{})};
         })():{}),
-        ...(card.toolCalls ? {toolCalls:card.toolCalls.map(tool=>({
-          ...(options.toolPreviews && tool.input.type==='acpTool'
+        ...(card.toolCalls ? {toolCalls:card.toolCalls.map(tool=>{
+          const shown={...(options.toolPreviews && tool.input.type==='acpTool'
             ? require('./acp-tool-preview').toolPreview(tool,{hubSessionId:this.options.id,threadId:this.threadId,turnId:card.providerTurnId}) : tool),
-          name:tool.input.title || (tool.input.type==='acpPlan' ? '执行计划' : tool.input.kind || tool.name)}))} : {}) }));
+          name:tool.input.title || (tool.input.type==='acpPlan' ? '执行计划' : tool.input.kind || tool.name)};
+          // CodeAgent-Lite 归一过的工具按 Claude 工具名显示（diff、改动文件标签、待办清单）。
+          return shown.input?.hubTool ? require('./acp-tool-preview').hubToolView(shown) : shown;
+        })} : {}) }));
     return options.limit >= 0 ? options.fromTail === false ? cards.slice(0, options.limit) : cards.slice(-options.limit) : cards;
   }
   readToolResult({threadId,turnId,itemId}) {

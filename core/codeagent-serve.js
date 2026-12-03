@@ -273,6 +273,8 @@ function parseProviders(data) {
       models.push({ id, label: text(info && info.display_name) || id, provider: providerKey, providerLabel: [text(provider.display_name || provider.name) || providerId, group].filter(Boolean).join(' / '),
         contextWindow: num(info && info.max_context_tokens), coefficient: text(info && info.originCoefficient),
         idleCoefficient: text(info && info.idleCoefficient), isIdle: info && typeof info.isIdle === 'boolean' ? info.isIdle : null,
+        // 公司真机 1.2615.02.05：模型清单只标 supports_thinking，不列档位（思考强度按 thinking_config 预算传）。
+        thinking: info && typeof info.supports_thinking === 'boolean' ? info.supports_thinking : null,
         load: text(info && info.load) });
     }
   }

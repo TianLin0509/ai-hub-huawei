@@ -208,6 +208,8 @@ function getConfig() {
     agentRuntime: getConfigValue('agentRuntime', 'CLAUDE_HUB_AGENT_RUNTIME', 'runtime.agent', 'pty'),
     codeagentRunMode: require('./codeagent-run-mode').normalizeRunMode(rawConfig.runtime?.codeagentRunMode),
     cardRunModes: require('./card-run-mode').cardModesFrom(rawConfig.runtime?.cardRunModes),
+    // CodeAgent-Lite 体验补齐的退路开关（core/codeagent-lite-parity.js）：runtime.liteParity.<开关> = false 退回旧行为。
+    liteParity: require('./codeagent-lite-parity').normalizeLiteParity(rawConfig.runtime?.liteParity),
     // 不读旧的全局 runtime.structuredPrimary 布尔，也不读环境变量（只影响之后新建的会话）。
     structuredPrimaryByKind: require('./channel/registry').normalizeStructuredSwitches(rawConfig.runtime?.structuredPrimaryByKind),
     // Only an explicit false turns the watchdog off; an absent or malformed

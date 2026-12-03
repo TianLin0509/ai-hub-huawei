@@ -310,6 +310,9 @@ function registerPromptSubmitIpc(ipcMain, deps) {
       const channelSource = ['user', 'group', 'auto'].includes(request.channelSource) ? request.channelSource : 'auto';
       const viewOrigin = ['card', 'terminal'].includes(request.viewOrigin) ? request.viewOrigin : null;
       options = { ...options, channelSource, ...(viewOrigin ? { viewOrigin } : {}), ...(request.literal === true ? { literal: true } : {}) };
+    } else if (request.literal === true && sessionManager.getSession?.(sessionId)?.codeagentRunMode === 'serve') {
+      // CodeAgent-Lite：用户对「没有这个命令」再按一次 Enter，按普通话原样发（不进斜杠命令分流）。
+      options = { ...options, literal: true };
     }
     if (request.memoryIndex !== true || !memory) return groupChatWatcher.sendToPty(sessionId, text, kind, options);
     const once = opts => memory.withIndex(sessionId, text, kind, opts, body => groupChatWatcher.sendToPty(sessionId, body, kind, opts));
@@ -381,6 +384,8 @@ function registerPromptSubmitIpc(ipcMain, deps) {
           const record = request.clientSubmissionId ? native.records?.get(request.clientSubmissionId) : null;
           const unconfirmed = record?.writeStarted === true && !['rejected', 'content-mismatch'].includes(record.status);
           return { ok: false, error: error.code || 'native-send-failed', message: error.message,
+            // 明确没送出（CodeAgent-Lite 拼错 / 被拦的斜杠命令等）：渲染层据此把原文放回输入框。
+            ...(error.notSent === true && !unconfirmed ? { notSent: true } : {}),
             ...(unconfirmed ? { unconfirmed: true } : {}) };
         }
       });
@@ -469,6 +474,8 @@ function registerPromptSubmitIpc(ipcMain, deps) {
           // 明确没执行（例如 Codex 收尾中拒绝斜杠命令）：渲染层据此退回原文、不亮「补发」。
           ...(result.notSent ? {notSent:true} : {}),
           ...(result.stopped ? {stopped:true} : {}),
+          // Lite 终端专用命令已在后台终端代输入：渲染层切到「后台」让用户看到结果。
+          ...(result.openBackstage ? {openBackstage:true} : {}),
           // 千问 / GLM 超时报 {ok:false,unconfirmed:true}：结果未知，不能被渲染层当成失败。
           ...(result.unconfirmed ? {unconfirmed:true} : {}),
           ...(result.threadId ? {threadId:result.threadId,turnId:result.turnId} : {}),
@@ -557,7 +564,9 @@ function registerPromptSubmitIpc(ipcMain, deps) {
     try {
       const storedResult = { ...result };
       if (require('../../core/ai-kinds').isCodeAgentKind(session.kind)) delete storedResult.input;
-      store.finish(request.sessionId, id, storedResult);
+      // CodeAgent-Lite 的斜杠命令明确没执行（拼错、被拦、/undo 待确认）：原文已放回输入框，不在卡片上留「发过」的气泡。
+      if (result && result.ok === false && result.notSent === true && session.codeagentRunMode === 'serve' && typeof store.discard === 'function') store.discard(request.sessionId, id);
+      else store.finish(request.sessionId, id, storedResult);
     }
     catch (error) { result = { ...result, ok: false, message: '命令已提交，但结果保存失败；请核对后再操作：' + error.message }; }
     notify();

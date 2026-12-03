@@ -23,6 +23,7 @@ function canonicalDir(dir) {
 const partIndex = id => String(id || '').match(/_(\d+)$/)?.[1] ?? String(id || '');
 const PENDING_TIMEOUT_MS = 30 * 60_000;
 const RECOVERY_RESULT_MS = 30_000;
+const UNDO_PAGE = 200;
 const UNKNOWN_RESULT = '连接中断，服务端结果未知，请在后台终端查看。';
 // 事件流断过之后，终态（session.idle）可能正好落在断开的空档里，重订后再也等不到（2026-11-25 / 11-27 反馈：前台一直「等待终态」，
 // 后台其实早答完了）。这时改看 CodeAgent 自己写的会话记录 <配置目录>/projects/<目录>/<会话号>.jsonl（公司真机 1.2615.02.03 实测：
@@ -85,6 +86,38 @@ function userText(info) {
   return content.filter(block => block?.type === 'text').map(block => block.text || '').join('');
 }
 
+// 工具按类型归一（Lite 体验补齐 toolDisplay）：serve 的工具名与参数字段有两种写法（Claude 式 Edit/file_path/old_string，
+// 也可能是 edit/filePath/oldString），只认这两种里实际出现的字段，没有的不编。归一后卡片沿用 Claude 卡片的 diff、改动文件标签、待办清单。
+// Normalise serve tool parts to the Claude tool shapes the card renderer already understands; absent fields stay absent.
+const TOOL_NAMES = { edit: 'Edit', multiedit: 'MultiEdit', write: 'Write', bash: 'Bash', read: 'Read', grep: 'Grep', glob: 'Glob',
+  todowrite: 'TodoWrite', task: 'Task', webfetch: 'WebFetch', websearch: 'WebSearch', ls: 'LS', list: 'LS', notebookedit: 'NotebookEdit' };
+const ACP_KIND = { Edit: 'edit', MultiEdit: 'edit', Write: 'edit', NotebookEdit: 'edit', Bash: 'execute', Read: 'read', LS: 'read',
+  Grep: 'search', Glob: 'search', WebFetch: 'fetch', WebSearch: 'fetch', Task: 'think', TodoWrite: 'think' };
+const pick = (input, ...keys) => { for (const key of keys) if (typeof input?.[key] === 'string') return input[key]; return undefined; };
+function normalizeTool(part) {
+  const name = TOOL_NAMES[String(part?.tool || '').toLowerCase()];
+  if (!name) return null;
+  const input = part.state?.input && typeof part.state.input === 'object' ? part.state.input : {};
+  const out = {};
+  const set = (key, value) => { if (value !== undefined) out[key] = value; };
+  set('file_path', pick(input, 'file_path', 'filePath', 'filepath', 'path'));
+  if (name === 'Edit') { set('old_string', pick(input, 'old_string', 'oldString')); set('new_string', pick(input, 'new_string', 'newString')); }
+  if (name === 'MultiEdit' && Array.isArray(input.edits)) out.edits = input.edits.map(e => ({ old_string: pick(e, 'old_string', 'oldString') ?? '', new_string: pick(e, 'new_string', 'newString') ?? '' }));
+  if (name === 'Write') set('content', pick(input, 'content'));
+  if (name === 'Bash') { set('command', pick(input, 'command')); set('description', pick(input, 'description')); }
+  if (name === 'Grep' || name === 'Glob') set('pattern', pick(input, 'pattern'));
+  if (name === 'Task') { set('description', pick(input, 'description')); set('subagent_type', pick(input, 'subagent_type', 'subagentType')); }
+  if (name === 'WebFetch' || name === 'WebSearch') { set('url', pick(input, 'url')); set('query', pick(input, 'query')); }
+  if (name === 'TodoWrite' && Array.isArray(input.todos)) {
+    out.todos = input.todos.filter(t => t && typeof t === 'object').slice(0, 100).map(t => ({ content: String(t.content || ''),
+      status: ['completed', 'in_progress', 'pending'].includes(t.status) ? t.status : 'pending', ...(typeof t.activeForm === 'string' ? { activeForm: t.activeForm } : {}) }));
+  }
+  // 改动类工具缺了路径或改动正文就不当改动展示，免得画出空 diff。
+  const partial = (name === 'Edit' && (out.file_path === undefined || out.old_string === undefined || out.new_string === undefined))
+    || (name === 'Write' && (out.file_path === undefined || out.content === undefined));
+  return { name, kind: ACP_KIND[name] || 'other', input: out, ...(partial ? { partial: true } : {}) };
+}
+
 function toolTitle(part) {
   const input = part.state?.input || {};
   const hint = input.description || input.command || input.file_path || input.filepath || input.path || input.pattern || input.query || '';
@@ -92,8 +125,10 @@ function toolTitle(part) {
 }
 
 class CodeAgentServeClient extends EventEmitter {
-  constructor({ host, cwd, model = '', provider = '', permissionMode = 'bypassPermissions', title = '', systemPrompt = '' }) {
+  constructor({ host, cwd, model = '', provider = '', permissionMode = 'bypassPermissions', title = '', systemPrompt = '', liteParity = null }) {
     super();
+    this.liteParity = require('./codeagent-lite-parity').normalizeLiteParity(liteParity);
+    this.children = new Map();
     // 供应商可能带分组后缀（providerId/group）：serve 只认 providerId。
     Object.assign(this, { host, cwd: canonicalDir(cwd), model, provider: String(provider || '').split('/')[0], permissionMode, title, systemPrompt });
     this.query = '?directory=' + encodeURIComponent(this.cwd);
@@ -319,7 +354,7 @@ class CodeAgentServeClient extends EventEmitter {
     if (res.status >= 300 || !res.json?.id) throw new Error(`新建 CodeAgent 会话失败：${res.status} ${res.text.slice(0, 160)}`);
     this.sessionId = res.json.id;
     if (!this.model && res.json.model?.id) { this.model = res.json.model.id; this.provider = res.json.model.providerID || this.provider; }
-    return { sessionId: res.json.id, configOptions: [], models: null, modes: null };
+    return { sessionId: res.json.id, configOptions: this.extraConfigOptions || [], models: null, modes: null };
   }
   // 模型 id 在多个供应商下可能重名：优先用调用方给的供应商，否则取 serve 模型清单里第一个可用的。
   async _resolveProvider() {
@@ -389,7 +424,7 @@ class CodeAgentServeClient extends EventEmitter {
     if (res.status >= 300) throw new Error(`找不到 CodeAgent 会话：${res.status}`);
     this.sessionId = sessionId;
     if (!this.model && res.json?.model?.id) { this.model = res.json.model.id; this.provider = res.json.model.providerID || this.provider; }
-    return { sessionId, configOptions: [], models: null, modes: null };
+    return { sessionId, configOptions: this.extraConfigOptions || [], models: null, modes: null };
   }
   _prompt({ sessionId, prompt }) {
     if (this.pending) return Promise.reject(new Error('上一轮结果尚未确认，请在后台终端查看。'));
@@ -398,10 +433,25 @@ class CodeAgentServeClient extends EventEmitter {
         startedAt: Date.now(), promptText: '', lastLiveAt: 0 };
       this.pending = pending;
       this.snapshotRequired = false;
-      pending.timer = setTimeout(() => {
+      this.lastDeltaField = '';
+      this.resetChildren();
+      // 只在真正失联时判「结果不明」（Lite 体验补齐 activityTimeout）：期限从最近一次事件算起；期满时事件流仍连着，
+      // 就只改看会话记录、继续等，不判不明（卡片另有「可能卡住」提示和停止按钮）。退路关掉时按发出时刻固定计时。
+      const expire = () => {
         if (this.pending !== pending) return;
+        if (this.liteParity.activityTimeout) {
+          const quiet = Date.now() - (pending.lastEventAt || pending.startedAt);
+          if (quiet < this.pendingTimeoutMs) { pending.timer = setTimeout(expire, this.pendingTimeoutMs - quiet); pending.timer.unref?.(); return; }
+          // 事件流还连着：先改看会话记录、再等一个期限；连续两个期限一个事件都没有（serve 假死）才判不明，不无限顺延。
+          if (this.sse && !this.closed && !pending.quietExtended) {
+            pending.quietExtended = true;
+            this.watchTranscript(pending);
+            pending.timer = setTimeout(expire, this.pendingTimeoutMs); pending.timer.unref?.(); return;
+          }
+        }
         this.markUnknown('等待结果超时，服务端结果未知，请在后台终端查看。');
-      }, this.pendingTimeoutMs);
+      };
+      pending.timer = setTimeout(expire, this.pendingTimeoutMs);
       pending.timer.unref?.();
       // 这一轮是用户在真实终端里发的：serve 已经在跑，只接管结果，绝不再发一遍。
       const adopting = this.adopting;
@@ -427,9 +477,23 @@ class CodeAgentServeClient extends EventEmitter {
       this._subscribe(pending.round).then(() => {
         if (this.closed || this.pending !== pending) return null;
         pending.submitted = true;
-        return this.call('POST', `/api/v2/session/${encodeURIComponent(sessionId)}/prompt_async${this.query}`, { parts,
+        // 思考强度：模型清单标明不支持思考的不发（审查 P1-4）；发了被 serve 以 4xx 拒收就去掉它重发一次，并记住这个模型不支持。
+        const thinking = this.thinkingConfig && this.thinkingSupported !== false ? this.thinkingConfig : null;
+        const post = withThinking => this.call('POST', `/api/v2/session/${encodeURIComponent(sessionId)}/prompt_async${this.query}`, { parts,
           permission_mode: this.permissionMode, ...(this.systemPrompt ? { append_system_prompt: this.systemPrompt } : {}),
+          ...(withThinking ? { thinking_config: withThinking } : {}),
           ...(this.model && this.provider ? { model: { providerID: this.provider, modelID: this.model } } : {}) }, 30000);
+        return post(thinking).then(res => {
+          if (!thinking || ![400, 422].includes(res.status) || this.pending !== pending || this.closed) return res;
+          // 先不带思考重发一次：成功了才说明是思考参数被拒，这时才记「这个模型不支持」；仍失败就照常报错，不误关思考（审查 r2-2）。
+          return post(null).then(retry => {
+            if (retry.status >= 200 && retry.status < 300) {
+              this.thinkingSupported = false;
+              this.emit('thinking-rejected', { model: this.model, status: res.status });
+            }
+            return retry;
+          });
+        });
       }).then(res => {
         if (!res) return;
         if (res.status >= 200 && res.status < 300) return;
@@ -444,6 +508,85 @@ class CodeAgentServeClient extends EventEmitter {
         if (!res.status) this.fail(error);
       }).catch(error => { if (this.pending === pending) this.fail(error); });
     });
+  }
+  // ---- Lite 斜杠命令与上下文用量（公司真机 1.2615.02.05 实测，见 parity/20261204-serve真机探测-m9.md）----
+  // 发消息接口只展开 skill / 自定义命令；/compact /undo /help 这类内置命令会被当普通文字交给模型，命令接口对它们回 404。
+  // 所以内置命令改调各自的专用接口，清单以 serve 的 /api/v2/command/all 为准。
+  async listCommands({ maxAgeMs = 5 * 60_000 } = {}) {
+    if (this.commandCache && Date.now() - this.commandCache.at < maxAgeMs) return this.commandCache.list;
+    const res = await this.call('GET', '/api/v2/command/all' + this.query + '&includeAll=true', undefined, 10000);
+    if (res.status !== 200 || !Array.isArray(res.json)) throw new Error(`读不到 CodeAgent 的命令清单（${res.status ? 'HTTP ' + res.status : res.text || '连接失败'}）`);
+    const list = res.json.filter(item => item && typeof item.name === 'string' && item.name)
+      .map(item => ({ name: item.name, description: String(item.description || ''), type: String(item.type || ''), source: String(item.source || '') }));
+    this.commandCache = { at: Date.now(), list };
+    return list;
+  }
+  // 上下文用量：serve 自己算好的 totalTokens / maxTokens / percentage（同 CLI 的 /context），不在 Hub 里估。
+  async readContext(sessionId = this.sessionId) {
+    if (!sessionId) throw new Error('CodeAgent 会话还没建好');
+    const res = await this.call('GET', `/api/v2/session/${encodeURIComponent(sessionId)}/context${this.query}`, undefined, 10000);
+    const body = res.json;
+    if (res.status !== 200 || !body || typeof body !== 'object') throw new Error(`读不到上下文用量（${res.status ? 'HTTP ' + res.status : res.text || '连接失败'}）`);
+    const num = value => (Number.isFinite(Number(value)) && Number(value) >= 0 ? Number(value) : null);
+    const used = num(body.totalTokens ?? body.token_budget?.used), size = num(body.maxTokens ?? body.token_budget?.available);
+    const percent = num(body.percentage ?? body.token_budget?.percentage) ?? (used != null && size ? Math.round(used * 100 / size) : null);
+    return { used, size, percent, autoCompactAt: num(body.autoCompactThreshold), autoCompact: body.isAutoCompactEnabled !== false,
+      categories: (Array.isArray(body.categories) ? body.categories : []).map(c => ({ name: String(c?.name || ''), tokens: num(c?.tokens) })).filter(c => c.name),
+      breakdown: body.messageBreakdown && typeof body.messageBreakdown === 'object' ? body.messageBreakdown : null };
+  }
+  // 压缩上下文：POST /summarize（serve 要求带 providerID / modelID）；可带保留要点（customInstructions）。
+  async compact(sessionId = this.sessionId, instructions = '') {
+    if (!sessionId) throw new Error('CodeAgent 会话还没建好');
+    if (this.pending) throw Object.assign(new Error('这一轮还没结束，等它答完再压缩'), { notSent: true });
+    if (!this.model || !this.provider) await this._resolveProvider();
+    if (!this.model || !this.provider) throw new Error('不知道当前模型，没法压缩；先发一句话或用 /model 选一个模型');
+    const res = await this.call('POST', `/api/v2/session/${encodeURIComponent(sessionId)}/summarize${this.query}`,
+      { providerID: this.provider, modelID: this.model, ...(instructions ? { customInstructions: instructions } : {}) }, 5 * 60_000);
+    if (res.status < 200 || res.status >= 300) throw new Error(`压缩失败：${res.status ? 'HTTP ' + res.status : res.text || '连接失败'} ${String(res.json?.error?.message || '').slice(0, 160)}`.trim());
+    return res.json;
+  }
+  // 撤销的目标：还没被撤掉的最近一条用户消息（同 CLI 的 /undo）。
+  // 真机：revert 只在会话上记回退点（session.revert.messageID），消息要到下一条发出时才清理；所以连撤时要跳过已记回退点及之后的消息，
+  // 否则会反复撤同一条（审查 P1-3）。消息按创建时间排序取最新，不依赖接口返回顺序。
+  async undoTarget(sessionId = this.sessionId) {
+    if (!sessionId) throw new Error('CodeAgent 会话还没建好');
+    const bad = res => `${res.status ? 'HTTP ' + res.status : res.text || '连接失败'}`;
+    const session = await this.call('GET', `/api/v2/session/${encodeURIComponent(sessionId)}${this.query}`, undefined, 10000);
+    if (session.status !== 200) throw new Error(`读不到会话状态，没有撤销（${bad(session)}）`);
+    const list = await this.call('GET', `/api/v2/session/${encodeURIComponent(sessionId)}/message${this.query}&limit=${UNDO_PAGE}`, undefined, 10000);
+    if (list.status !== 200) throw new Error(`读不到会话消息，没有撤销（${bad(list)}）`);
+    const rows = Array.isArray(list.json?.data) ? list.json.data : Array.isArray(list.json) ? list.json : [];
+    const at = info => { const t = info?.time?.created; const n = typeof t === 'number' ? t : Date.parse(t); return Number.isFinite(n) ? n : 0; };
+    const all = rows.map((row, index) => ({ info: row?.info || row, parts: Array.isArray(row?.parts) ? row.parts : [], index }))
+      .filter(row => row.info?.id).sort((a, b) => (at(a.info) - at(b.info)) || (a.index - b.index));
+    const revertedId = session.json?.revert?.messageID;
+    const cut = revertedId ? all.findIndex(row => row.info.id === revertedId) : -1;
+    // 撤销不可逆：读到的消息不完整（到了 200 条上限，或回退点不在这一页里）就不猜，免得一次撤掉好几轮的文件改动（审查 r2-1）。
+    if (rows.length >= UNDO_PAGE || (revertedId && cut < 0)) {
+      throw Object.assign(new Error('这个会话消息太多，卡片里没法确定该撤到哪一问，这次没有撤销。请点「后台」，在终端里用 /rewind 选择要回到哪一步。'), { notSent: true, code: 'lite-undo-unsafe' });
+    }
+    const live = cut >= 0 ? all.slice(0, cut) : all;
+    const last = live.filter(row => row.info.role === 'user').at(-1);
+    if (!last) return null;
+    const text = last.parts.filter(part => part?.type === 'text').map(part => String(part.text || '')).join(' ').replace(/\s+/g, ' ').trim();
+    return { id: last.info.id, text: text.length > 40 ? text.slice(0, 40) + '…' : text };
+  }
+  async revertTo(sessionId, messageId, { operation = 'both' } = {}) {
+    if (this.pending) throw Object.assign(new Error('这一轮还没结束，先停止再撤销'), { notSent: true });
+    const res = await this.call('POST', `/api/v2/session/${encodeURIComponent(sessionId)}/revert${this.query}`, { messageID: messageId, operation }, 60_000);
+    if (res.status < 200 || res.status >= 300) throw new Error(`撤销失败：${res.status ? 'HTTP ' + res.status : res.text || '连接失败'} ${String(res.json?.error?.message || '').slice(0, 160)}`.trim());
+    return res.json;
+  }
+  // 当前模型支不支持思考：读 serve 模型清单的 supports_thinking；清单里没标就当未知（照发，被拒再回落）。
+  async checkThinking() {
+    const res = await this.call('GET', '/api/v2/config/providers', undefined, 10000);
+    if (res.status !== 200 || !res.json) return this.thinkingSupported ?? null;
+    const models = require('./codeagent-serve').parseProviders(res.json).models;
+    const key = value => String(value || '').toLowerCase();
+    const hit = models.find(m => key(m.id) === key(this.model) && (!this.provider || key(m.provider).split('/')[0] === key(this.provider)))
+      || models.find(m => key(m.id) === key(this.model));
+    this.thinkingSupported = hit && typeof hit.thinking === 'boolean' ? hit.thinking : null;
+    return this.thinkingSupported;
   }
   async notify(method, params = {}) {
     if (method !== 'session/cancel') return;
@@ -478,7 +621,13 @@ class CodeAgentServeClient extends EventEmitter {
 
   handleEvent(event, round = this.round) {
     const p = event.properties || {};
-    if (round !== this.round || !this.sessionId || p.sessionID !== this.sessionId || p.backgroundQuery === true) return;
+    if (round !== this.round || !this.sessionId) return;
+    if (p.sessionID !== this.sessionId) {
+      // 子任务（子 Agent）的事件不混进主对话正文，只归到父卡片的进度里（Lite 体验补齐 subtasks）。
+      if (this.liteParity.subtasks) this.onChildEvent(event, p);
+      return;
+    }
+    if (p.backgroundQuery === true) return;
     if (this.pending && !this.pending.submitted) return;
     const messageId = p.messageID || p.part?.messageID || p.info?.id;
     if (this.pending && messageId) {
@@ -487,6 +636,9 @@ class CodeAgentServeClient extends EventEmitter {
     }
     if (!this.pending && !['message.updated', 'session.status', 'session.idle'].includes(event.type)) return;
     if (this.pending && ['message.part.delta', 'message.part.updated', 'permission.asked', 'question.asked'].includes(event.type)) this.pending.lastLiveAt = Date.now();
+    if (this.pending) { this.pending.lastEventAt = Date.now(); this.pending.quietExtended = false; }
+    // 给卡片的「正在工作 / 可能卡住」提示用：每个事件报一次活动（只更新时间戳，不触发界面刷新）。
+    this.emit('activity', { visible: ['message.part.delta', 'message.part.updated', 'permission.asked', 'question.asked'].includes(event.type) });
     // 低开销模式 L7：转忙碌、要审批、要回答时唤醒共享 serve；其余事件（输出、答完）只刷新活动时间，2 分钟空闲从这时算起。
     try {
       if ((event.type === 'session.status' && p.status?.type === 'busy') || event.type === 'permission.asked' || event.type === 'question.asked') this.host?.noteActivity?.();
@@ -495,7 +647,8 @@ class CodeAgentServeClient extends EventEmitter {
     switch (event.type) {
       case 'session.status':
         if (p.status?.type === 'busy') {
-          if (this.pending) this.pending.sawBusy = true;
+          // 服务端转忙碌就是「已收下并开始执行」的证据：卡片据此确认已送达，不再等第一段正文。
+          if (this.pending) { this.pending.sawBusy = true; if (this.pending.submitted) this.emit('turn-busy'); }
           else {
             this.busyWithoutPrompt = true;
             if (this.unclaimedUser) { const text = this.unclaimedUser; this.unclaimedUser = ''; this.adopt(text); }
@@ -550,6 +703,7 @@ class CodeAgentServeClient extends EventEmitter {
     // 恢复后的 delta 没有位置；等 SSE 全文更新再续接。
     const key = `${messageID}:${partIndex(partID)}:${field === 'text' ? 'text' : 'thinking'}`;
     if (this.snapshotRequired && !this.deltaReady.has(key)) return;
+    if (this.lastDeltaField !== field) { this.lastDeltaField = field; this.emit('activity', { visible: true, step: field === 'text' ? '正在写回答' : '正在思考' }); }
     this.parts.set(key, (this.parts.get(key) || '') + delta);
     this.chunk(field === 'text', key, delta);
   }
@@ -579,9 +733,50 @@ class CodeAgentServeClient extends EventEmitter {
     const output = state.output ?? state.error;
     const first = !this.toolsSeen.has(part.callID);
     this.toolsSeen.add(part.callID);
+    const tool = this.liteParity.toolDisplay ? normalizeTool(part) : null;
+    // 派出子任务的工具：serve 在 metadata 里报子会话号时记下，子会话的事件按它归到这张卡（字段待真机样本确认）。
+    const childId = state.metadata?.sessionId || state.metadata?.sessionID;
+    if (this.liteParity.subtasks && typeof childId === 'string' && childId && childId !== this.sessionId) {
+      this.trackChild(childId, { title: String(state.input?.description || state.title || part.tool || '子任务').slice(0, 80) });
+    }
+    const title = toolTitle(part);
+    this.emit('activity', { visible: true, step: tool ? title.replace(/^[^·]+?(?= · |$)/, tool.name) : title });
     this.update({ sessionUpdate: first ? 'tool_call' : 'tool_call_update', toolCallId: part.callID, title: toolTitle(part),
-      kind: 'other', status, rawInput: state.input || {},
+      kind: tool?.kind || 'other', status, rawInput: state.input || {},
+      ...(tool ? { hubTool: { name: tool.name, input: tool.input, ...(tool.partial ? { partial: true } : {}) } } : {}),
       ...(output == null ? {} : { content: [{ type: 'content', content: { type: 'text', text: String(output) } }] }) });
+  }
+  // 子任务进度：serve 的 session.created / session.updated 带 parentID，或父会话的派活工具在 metadata 里报子会话号。
+  // 只记标题、最近一步、是否结束，供父卡片显示「N 个子任务进行中」；子任务正文不进主对话。
+  trackChild(id, patch) {
+    const prior = this.children.get(id);
+    const next = { ...(prior || { id, title: '子任务', step: '', done: false, startedAt: Date.now() }), ...patch };
+    if (prior && JSON.stringify(prior) === JSON.stringify(next)) return;
+    this.children.set(id, next);
+    if (this.children.size > 50) this.children.delete(this.children.keys().next().value);
+    this.emit('subtasks', [...this.children.values()]);
+  }
+  onChildEvent(event, p) {
+    const info = p.info;
+    if ((event.type === 'session.created' || event.type === 'session.updated') && info?.id && info.parentID === this.sessionId) {
+      this.trackChild(info.id, { title: String(info.title || this.children.get(info.id)?.title || '子任务').slice(0, 80) });
+      return;
+    }
+    const sid = p.sessionID || p.part?.sessionID || p.info?.sessionID;
+    if (!sid || !this.children.has(sid)) return;
+    if (this.pending) this.pending.lastEventAt = Date.now();
+    this.emit('activity', { visible: false });
+    if (event.type === 'session.idle' || (event.type === 'session.status' && p.status?.type === 'idle')) this.trackChild(sid, { done: true });
+    else if (event.type === 'session.status' && p.status?.type === 'busy') this.trackChild(sid, { done: false });
+    else if (event.type === 'session.error') this.trackChild(sid, { done: true, error: String(p.error?.message || p.error?.name || '出错').slice(0, 120) });
+    else if (event.type === 'message.part.updated' && p.part?.type === 'tool') this.trackChild(sid, { step: toolTitle(p.part).slice(0, 120), done: false });
+    else if ((event.type === 'message.part.delta' && p.field === 'text') || (event.type === 'message.part.updated' && p.part?.type === 'text')) this.trackChild(sid, { step: '正在写回答', done: false });
+  }
+  // 新一轮开始时清掉上一轮已结束的子任务，进行中的保留。
+  resetChildren() {
+    let changed = false;
+    for (const [id, child] of this.children) if (child.done) { this.children.delete(id); changed = true; }
+    if (changed) this.emit('subtasks', [...this.children.values()]);
   }
   onPermission(p) {
     const id = 'permission:' + p.id;
@@ -604,6 +799,10 @@ class CodeAgentServeClient extends EventEmitter {
     const pending = this.pending;
     if (!pending || !pending.sawBusy || pending.staleTail) return;
     this.pending = null;
+    // 主轮结束时还没收到结束信号的子任务一并收起，进度不一直挂着。
+    let settledChildren = false;
+    for (const [id, child] of this.children) if (!child.done) { this.children.set(id, { ...child, done: true, step: child.step || '随主任务结束' }); settledChildren = true; }
+    if (settledChildren) this.emit('subtasks', [...this.children.values()]);
     clearTimeout(pending.timer);
     clearTimeout(pending.recoveryTimer);
     clearInterval(pending.transcriptTimer);
@@ -628,4 +827,4 @@ class CodeAgentServeClient extends EventEmitter {
   close() { this.fail(new Error('CodeAgent serve 连接已关闭')); }
 }
 
-module.exports = { CodeAgentServeClient, PERMISSION_OPTIONS, canonicalDir, transcriptTurnOutcome };
+module.exports = { CodeAgentServeClient, PERMISSION_OPTIONS, canonicalDir, transcriptTurnOutcome, normalizeTool };
