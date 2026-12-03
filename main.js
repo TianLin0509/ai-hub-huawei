@@ -3593,7 +3593,7 @@ try {
       sendToRenderer('company-assistant:notice', notice);
       // 点通知打开助理页（页面认这个固定编号），不直接跳进会话。
       // 团队来信（kind=crew）点开去社区「我的团队」，其余去助理页（2026-11-30 RSI）。
-      try { void desktopNotificationController?.show({ sessionId: notice.kind === 'crew' ? 'community-crew' : 'company-assistant', title: notice.title, body: notice.text, kind: 'assistant', noticeKind: notice.kind,
+      try { void desktopNotificationController?.show({ sessionId: notice.kind === 'crew' ? (notice.sessionId || 'community-crew') : 'company-assistant', title: notice.title, body: notice.text, kind: 'assistant', noticeKind: notice.kind,
         ...(notice.kind === 'digest' ? { noticeId: notice.id } : {}) }); } catch (error) { console.warn('[company-assistant] notification', error.message); }
     });
     // WeLink 命令行续期时先请员工助手代办免密登录（auth-keeper.renewViaWeclaw）；没装员工助手不发请求。
@@ -5668,10 +5668,22 @@ require('./main/ipc/boot-splash-handlers').registerBootSplashIpc(ipcMain, { data
         const { createCommunityCrewMain } = require('./main/community-crew-service');
         const crew = createCommunityCrewMain({ dataDir: getHubDataDir(), isEnabled: () => optionalFeatures.get('community'),
           communityService: () => communityServiceRef, sendToRenderer, selfDistill: () => selfDistillService,
+          taskSessionDeps: {
+            createSession: req => sessionOperations.createSession(req),
+            sendPrompt: (sessionId, text, clientSubmissionId, opts = {}) => promptOperations.submitPrompt(null, {
+              sessionId, text, clientSubmissionId, waitForCliReady: true, waitForModelConfirmation: false, ...(opts || {}),
+            }),
+            sessionManager,
+            transcriptTap,
+            codeagentScreenErrors,
+            getRecentSessions: () => [...sessionManager.getAllSessions(), ...(() => { try { return lastPersistedSessions; } catch { return []; } })()],
+            focusSession: sessionId => { try { focusPrimaryWindow(); sendToRenderer('desktop-notification:open-session', { sessionId }); } catch { /* 窗口未就绪 */ } },
+            closeSession: id => require('./core/company-ai-tasks').closeOwnedSession(sessionManager, id),
+          },
           publishNotice: notice => {
             require('./core/company-assistant/notice-bus').noticeBus().publish(notice);
-            // 没开公司助理时没人订阅通知总线，团队来信自己弹桌面小卡，点开去「我的团队」（2026-11-30 RSI）。
-            if (!require('./core/company-assistant/gate').companyAssistantEnabled()) try { void desktopNotificationController?.show({ sessionId: 'community-crew', title: notice.title, body: notice.text, kind: 'assistant', noticeKind: 'crew' }); } catch { /* 小卡没准备好 */ }
+            // 没开公司助理时没人订阅通知总线，团队来信自己弹桌面小卡，点开直达对应团队与来信（桌宠接管时自动去重）。
+            if (!require('./core/company-assistant/gate').companyAssistantEnabled()) try { void desktopNotificationController?.show({ sessionId: notice.sessionId || 'community-crew', title: notice.title, body: notice.text, kind: 'assistant', noticeKind: 'crew' }); } catch { /* 小卡没准备好 */ }
           } });
         communityCrewRef = crew;
         crew.registerIpc(ipcMain);

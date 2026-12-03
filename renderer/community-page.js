@@ -69,7 +69,7 @@ function viewModel(data, board = 'level') {
   const pending = !me && d.mePending && typeof d.mePending === 'object' ? deco({ ...d.mePending, me: true }) : null;
   const meRank = meRanks[cur.id];
   const total = Number(d.total) || 0;
-  const meRow = me && meRank > 20 && !list.some(e => e.me) ? { ...me, rank: meRank } : null;
+  const meRow = me && meRank && !list.some(e => e.me) ? { ...me, rank: meRank } : null;
   const versions = (d.versions || []).map(v => ({ v: v.v === 'other' ? '其他' : v.v, n: Number(v.n) || 0 }));
   const vMax = Math.max(1, ...versions.map(v => v.n));
   const delta = v => (v == null ? '' : (v >= 0 ? '+' : '') + num(v));
@@ -80,11 +80,13 @@ function viewModel(data, board = 'level') {
   const line = d.stale
     ? ((d.isolated ? LINE.isolated : (d.note || LINE[state])) || '')
     : (boardReadOnly ? (uplinkReady ? LINE.boardUplink : LINE.boardReadOnly) : d.openxNoBoard ? LINE.openxNoBoard : d.isolated ? (showData ? LINE.isolated : '') : LINE[state]) || '';
+  const localNick = (d.me && d.me.nick) || (pending && pending.nick) || d._localNick || '';
+  const localThumb = me ? me.thumb : (pending ? pending.thumb : petThumb(d._localPet || ''));
   return {
     state, showData, isHost: !!d.isHost, hasBoards, board: cur.id, hint: cur.hint, total, minK: Number(d.minK) || 5,
     line,
-    isolated: !!d.isolated, boardReadOnly, uplinked, uplinkReady, updated: clock(d.at),
-    nick: (d.me && d.me.nick) || (pending && pending.nick) || '', nickThumb: me ? me.thumb : (pending ? pending.thumb : ''),
+    isolated: !!d.isolated, boardReadOnly, uplinked, uplinkReady, openxNoBoard: !!d.openxNoBoard, updated: clock(d.at),
+    nick: localNick, nickThumb: localThumb,
     stats: { online: num(d.online), activeNow: num(d.activeNow), today: num(d.today), week: num(d.week), todayDelta: delta(d.todayDelta), weekDelta: delta(d.weekDelta),
       zones: zoneParts(d.zones, 'online'), zonesToday: zoneParts(d.zones, 'today') },
     podium: list.slice(0, 3).map(deco), rows: list.slice(3).map(deco), meRow,
@@ -187,10 +189,11 @@ function meHtml(vm) {
 
 function pageHtml(vm) {
   const head = headHtml(vm);
+  if (vm.state === 'loading') return `${head}<div class="cmy-emptybox"><b>正在加载社区数据…</b><span>正在读取最新统计与榜单，请稍候。</span></div>`;
   if (vm.state === 'outside') return `${head}<div class="cmy-emptybox"><b>社区仅在公司内网可用</b><span>连上公司网络后自动恢复，不影响其他功能。</span></div>`;
   if (vm.state === 'disabled') return `${head}<div class="cmy-emptybox cmy-locked"><svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg><span>${esc(OFFLINE_LINE)}</span></div>`;
   if (!vm.showData && vm.isolated) return `${head}<div class="cmy-emptybox"><b>本机所在网络连不到社区</b><span>本机网络与社区收件机所在的办公网隔离（例如绿区），连不过去；其他功能不受影响，每小时自动再试。</span></div>`;
-  if (!vm.showData) return `${head}<div class="cmy-emptybox"><b>暂时没有数据</b><span>${esc(vm.line)}</span></div>`;
+  if (!vm.showData) return `${head}<div class="cmy-emptybox"><b>暂时没有数据</b><span>${esc(vm.line)}</span>${vm.openxNoBoard ? '<div style="margin-top:10px"><button type="button" class="cc-btn pri" data-cmy="refresh">立即刷新</button></div>' : ''}</div>`;
   if (!vm.hasBoards) return `${head}${statsHtml(vm)}${hostHtml(vm)}<div class="cmy-emptybox"><b>参与人数不足 ${vm.minK} 人，暂不显示排行榜</b><span>人数够了会自动出现。</span></div>`;
   return `${head}${statsHtml(vm)}${hostHtml(vm)}<div class="cmy-lb">${boardHtml(vm)}${meHtml(vm)}</div>`;
 }
@@ -199,9 +202,9 @@ function pageHtml(vm) {
 const SUBS = [{ id: 'square', name: '广场' }, { id: 'crew', name: '我的团队' }, { id: 'board', name: '排行榜' }];
 
 function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels = () => {} }) {
-  let page = null, data = null, board = 'level', summary = null, square = null, crew = null, myPet = null;
-  let sub = (() => { try { return window.localStorage.getItem('community.sub') || 'square'; } catch { return 'square'; } })();
-  if (!SUBS.some(x => x.id === sub)) sub = 'square';
+  let page = null, data = null, board = 'level', summary = null, square = null, crew = null, myPet = null, localNick = '', crewUnreadCount = 0;
+  let savedSub = (() => { try { return window.localStorage.getItem('community.sub') || ''; } catch { return ''; } })();
+  let sub = SUBS.some(x => x.id === savedSub) ? savedSub : 'board';
   const invoke = async (channel, payload) => ipcRenderer.invoke('community:' + channel, payload);
 
   function nav() {
@@ -213,17 +216,24 @@ function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels =
     btn = document.createElement('button');
     btn.type = 'button'; btn.className = 'btn-shell-nav'; btn.id = 'btn-community';
     btn.title = '社区 Beta · 广场、我的团队与排行榜'; btn.setAttribute('aria-label', '社区 Beta'); btn.setAttribute('aria-controls', 'community-page');
-    btn.innerHTML = '<span class="btn-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M7 21V11M12 21V5M17 21v-7"/><path d="M4 21h16"/></svg></span><span class="btn-label">社区</span><em class="cmy-live" hidden></em>';
+    btn.innerHTML = '<span class="btn-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M7 21V11M12 21V5M17 21v-7"/><path d="M4 21h16"/></svg></span><span class="btn-label">社区</span><em class="cmy-live" hidden></em><em class="cmy-unread" hidden></em>';
     btn.insertAdjacentHTML('afterbegin', '<i class="rail-beta" aria-hidden="true">Beta</i>');
     if (anchor) anchor.after(btn); else list.append(btn);
     btn.addEventListener('click', () => { if (page && !page.hidden) close(); else void open(); });
     return btn;
   }
-  // 底栏右侧「社区 ● 在线 N」与左栏绿点：只在社区可用（state=ok）时出现。
+  function paintUnread(count) {
+    crewUnreadCount = Math.max(0, Number(count) || 0);
+    const badgeEl = nav()?.querySelector('.cmy-unread');
+    if (badgeEl) { badgeEl.hidden = !crewUnreadCount; badgeEl.textContent = crewUnreadCount > 99 ? '99+' : String(crewUnreadCount); }
+    const tabDot = page?.querySelector('[data-slot="crew-dot"]');
+    if (tabDot) tabDot.hidden = !crewUnreadCount;
+  }
+  // 底栏右侧「社区 ● 在线 N」与左栏绿点：只在社区可用且非过期缓存（state=ok && !stale）时出现。
   function paintSummary(s) {
     if (!s || typeof s !== 'object') return;
     summary = s;
-    const live = s.state === 'ok' && s.online != null;
+    const live = s.state === 'ok' && !s.stale && s.online != null;
     const dot = nav()?.querySelector('.cmy-live');
     if (dot) dot.hidden = !live;
     const footer = document.getElementById('hub-system-footer');
@@ -242,28 +252,30 @@ function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels =
     if (page) return;
     page = document.createElement('section'); page.className = 'community-page'; page.id = 'community-page'; page.hidden = true; page.setAttribute('aria-label', '社区');
     page.innerHTML = `<div class="cmy-shell"><div class="cmy-subbar"><h1>AI HUB 社区<span class="cmy-beta">Beta</span></h1>
-        <div class="cmy-subtabs" role="tablist">${SUBS.map(x => `<button type="button" role="tab" data-cmy-sub="${x.id}">${esc(x.name)}</button>`).join('')}</div>
-        <span class="sp"></span><span class="lan">🔒 <span>团队之间只在公司内网直连，内容加密</span></span></div>
+        <div class="cmy-subtabs" role="tablist">${SUBS.map(x => `<button type="button" role="tab" data-cmy-sub="${x.id}">${esc(x.name)}${x.id === 'crew' ? '<i class="dot" data-slot="crew-dot" hidden></i>' : ''}</button>`).join('')}</div>
+        <span class="sp"></span><button type="button" class="cc-btn ghost" data-cmy="refresh">刷新</button><span class="lan">🔒 <span>团队之间只在公司内网直连，内容加密</span></span></div>
       <div class="cmy-sub" data-sub="board"><div class="cmy-page"></div></div></div>`;
     document.body.append(page);
     const shell = page.querySelector('.cmy-shell');
     const toastEl = document.createElement('div'); toastEl.className = 'cc-toast'; page.append(toastEl);
     const toast = text => { if (!text) return; toastEl.textContent = text; toastEl.classList.add('show'); clearTimeout(toastEl.t); toastEl.t = setTimeout(() => toastEl.classList.remove('show'), 2600); };
+    page._toast = toast;
     try {
       const { createCrew } = require('./community-crew');
       const { createSquare } = require('./community-square');
-      crew = createCrew({ host: shell, ipcRenderer, toast, onSnapshot: () => { if (sub === 'square' && square) square.refresh(); } });
+      crew = createCrew({ host: shell, ipcRenderer, toast, onSnapshot: () => { if (sub === 'square' && square) square.refresh(); }, onUnread: paintUnread });
       const getCrew = () => {
         const s = crew.snapshot();
         const m = s && s.crews[0] ? s.crews[0].members.find(x => x.me) : null;
-        // 广场是匿名的：团队里用的是真名（2026-11-30），这里不传，广场只用排行榜昵称或「我」（审查 1130）。
+        // 广场是匿名的：团队里用的是真名（2026-11-30），这里不传，广场只用排行榜昵称或本地设置昵称。
         void m;
-        return { me: s ? s.me : null, nick: '', pet: (myPet && myPet.role) || (m && m.pet) || '' };
+        return { me: s ? s.me : null, nick: localNick, pet: (myPet && myPet.role) || (m && m.pet) || '' };
       };
       square = createSquare({ host: shell, ipcRenderer, toast, getBoard: () => data, getCrew, reloadCrew: () => crew.load(),
         goCrew: mode => { setSub('crew', mode); } });
       shell.querySelector('[data-sub="crew"]')?.before(shell.querySelector('[data-sub="square"]'));
     } catch (e) { console.warn('[community] 广场/团队加载失败：', e && e.message); }
+    paintUnread(crewUnreadCount);
     page.addEventListener('click', event => {
       const st = event.target.closest('[data-cmy-sub]');
       if (st) { setSub(st.dataset.cmySub); return; }
@@ -287,11 +299,18 @@ function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels =
   }
   const setLine = text => { const el = page && page.querySelector('[data-slot="line"]'); if (el) el.textContent = text || ''; };
   async function action(name, button) {
-    if (name === 'host-pause') {
+    if (name === 'refresh') {
+      button.disabled = true;
+      try {
+        if (sub === 'crew' && crew && crew.pollNow) await crew.pollNow();
+        await load({ force: true });
+        page?._toast?.('已刷新');
+      } finally { button.disabled = false; }
+    } else if (name === 'host-pause') {
       button.disabled = true;
       try { await invoke('set-host-paused', { paused: !(data && data.host && data.host.paused) }); await load(); } finally { button.disabled = false; }
     } else if (name === 'rename') {
-      const slot = page.querySelector('[data-slot="nick"]'), old = (data && data.me && data.me.nick) || (data && data.mePending && data.mePending.nick) || '';
+      const slot = page.querySelector('[data-slot="nick"]'), old = (data && data.me && data.me.nick) || (data && data.mePending && data.mePending.nick) || localNick || '';
       if (!slot) return;
       const input = document.createElement('input'); input.className = 'cmy-nick-input'; input.maxLength = NICK_MAX; input.value = old; input.placeholder = '留空就用自动生成的昵称';
       slot.replaceWith(input); input.focus(); input.select();
@@ -304,9 +323,11 @@ function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels =
           input.remove();
           if (r && r.ok === false) { render(); setLine('昵称没保存：' + (r.error || '操作未完成')); return; }
           const nextNick = (r && r.nick) || next || old;
+          localNick = nextNick;
           if (data && data.me) data.me = { ...data.me, nick: nextNick };
           else if (data && data.mePending) data.mePending = { ...data.mePending, nick: nextNick };
-          render(); setLine('新昵称下一次同步后出现在榜单上'); return;
+          else if (data) data = { ...data, _localNick: nextNick };
+          render(); page?._toast?.('新昵称已保存，下一次同步后出现在榜单上'); return;
         }
         input.remove(); render();
       };
@@ -334,16 +355,22 @@ function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels =
     if (host) host.innerHTML = pageHtml(viewModel(data, board));
     if (sub === 'square' && square && !page.hidden) square.refresh();
   }
-  async function load() {
+  let loadingBoard = false;
+  async function load(opts = {}) {
+    loadingBoard = true;
     try {
-      const r = await invoke('get-board');
+      const req = opts && opts.force ? { force: true } : (opts && opts.cachedOnly ? { cachedOnly: true } : undefined);
+      const r = await invoke('get-board', req);
       data = r && typeof r === 'object' ? r : { state: 'error' };
       if (data.ok === false && !data.state) data = { ...data, state: 'error' };
+      if (localNick && !data.me && !data.mePending) data = { ...data, _localNick: localNick, _localPet: (myPet && myPet.role) || '' };
     } catch {
       data = data && data.at ? { ...data, state: 'offline' } : { state: 'error' };
+    } finally {
+      loadingBoard = false;
     }
     render();
-    paintSummary({ state: data.state, online: data.online, at: data.at });
+    paintSummary({ state: data.state, online: data.online, at: data.at, stale: data.stale });
   }
   function place() {
     if (!page || page.hidden) return;
@@ -354,18 +381,22 @@ function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels =
     Object.assign(page.style, { left: left + 'px', top: top + 'px', bottom: Math.max(0, bottom) + 'px' });
   }
   const onResize = () => place();
-  async function open() {
+  async function open(crewTarget = null) {
     build(); closeOtherPanels();
-    for (const name of ['__profileHide', '__companyRoomsHide', '__companyMeetingHide', '__assistantHide', '__wirelessHide', '__companyAssistantHide', '__companyForumHide', '__companyPptHide', '__companyAttendanceHide', '__companyW3Hide', '__rulesHide', '__writingHide', '__xresearchHide', '__studyHide', '__ranHide']) window[name]?.();
+    for (const name of ['__teamHide', '__avatarHide', '__weclawHide', '__skillPlazaHide', '__cloudHide', '__webSessionHide', '__webRoundtableHide', '__welinkBlackboardHide', '__profileHide', '__companyRoomsHide', '__companyMeetingHide', '__assistantHide', '__wirelessHide', '__companyAssistantHide', '__companyForumHide', '__companyPptHide', '__companyAttendanceHide', '__companyW3Hide', '__rulesHide', '__writingHide', '__xresearchHide', '__studyHide', '__ranHide']) window[name]?.();
     page.hidden = false; document.body.classList.add('community-page-open'); place();
     nav()?.classList.add('active');
     window.addEventListener('resize', onResize);
-    if (!data) render();
-    if (!myPet) { try { const r = await ipcRenderer.invoke('hub-pet:get-settings'); myPet = (r && r.settings) || {}; } catch { myPet = {}; } }
-    if (crew && !crew.snapshot()) await crew.load();
+    if (!data) { data = { state: 'loading' }; render(); }
+    try { const r = await ipcRenderer.invoke('hub-pet:get-settings'); myPet = (r && r.settings) || {}; } catch { myPet = myPet || {}; }
+    try { const s = await invoke('get-settings'); if (s && s.nick) localNick = s.nick; } catch { /* 旧版无此字段 */ }
+    if (crew) await crew.load();
+    if (!savedSub && !crewTarget && crew && crew.snapshot()?.crews?.length) sub = 'crew';
+    if (crewTarget) sub = 'crew';
     setSub(sub);
+    if (crewTarget && crew && crew.focusTarget) await crew.focusTarget(crewTarget);
     await load();
-    setSub(sub);
+    if (data && data.state === 'disabled') setSub('board');
   }
   function close() {
     if (!page || page.hidden) return;
@@ -401,11 +432,35 @@ function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels =
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bindOfflineSetting, { once: true });
   else bindOfflineSetting();
   document.addEventListener('click', e => { if (page && !page.hidden && e.target.closest('#scene-rail button:not(#btn-community):not(#btn-theme):not(#btn-options)')) close(); });
-  // 主进程每次心跳回包后推一份摘要；启动时只读缓存（cachedOnly），不发网络请求。
-  ipcRenderer.on?.('community:summary', (_e, s) => paintSummary(s));
-  // 点团队来信的桌面小卡：打开社区并切到「我的团队」（2026-11-30 RSI）。
-  ipcRenderer.on?.('desktop-notification:open-session', (_e, p) => { if (p && p.sessionId === 'community-crew') { sub = 'crew'; void open(); } });
-  void Promise.resolve().then(() => invoke('get-board', { cachedOnly: true })).then(r => { if (r && r.state) paintSummary({ state: r.state, online: r.online, at: r.at }); }).catch(() => {});
+  // 主进程每次心跳回包后推一份摘要；如果社区页正开着且内容有变化，用 cachedOnly 直接读已更新的本地缓存（避免触网并杜绝 summary↔get-board 循环）。
+  ipcRenderer.on?.('community:summary', (_e, s) => {
+    paintSummary(s);
+    if (!page || page.hidden || loadingBoard || !s || s.state !== 'ok') return;
+    const same = data && data.state === s.state && Number(data.at || 0) === Number(s.at || 0) && Number(data.online || 0) === Number(s.online || 0);
+    if (!same) void load({ cachedOnly: true });
+  });
+  // 后台团队更新时也同步刷新左栏红点。
+  ipcRenderer.on?.('community-crew:update', () => { if (!page || page.hidden) void syncCrewUnread(); });
+  async function syncCrewUnread() {
+    try {
+      const r = await ipcRenderer.invoke('community-crew:snapshot');
+      if (!r || r.ok === false || !Array.isArray(r.crews)) return;
+      const { crewUnread } = require('./community-crew');
+      paintUnread(r.crews.reduce((n, c) => n + crewUnread(c), 0));
+    } catch { /* 公开版或团队未启用 */ }
+  }
+  // 点团队来信的桌面小卡或桌宠气泡：打开社区并直达对应团队与来信（支持 community-crew:<crewId>:<tab>:<itemId>）。
+  ipcRenderer.on?.('desktop-notification:open-session', (_e, p) => {
+    const sid = p && typeof p.sessionId === 'string' ? p.sessionId : '';
+    if (sid === 'community-crew') { sub = 'crew'; void open(); return; }
+    if (sid.startsWith('community-crew:')) {
+      const [, crewId = '', tab = 'mail', itemId = ''] = sid.split(':');
+      sub = 'crew';
+      void open({ crewId, tab, itemId });
+    }
+  });
+  void Promise.resolve().then(() => invoke('get-board', { cachedOnly: true })).then(r => { if (r && r.state) paintSummary({ state: r.state, online: r.online, at: r.at, stale: r.stale }); }).catch(() => {});
+  void syncCrewUnread();
   return { open, close, isOpen: () => !!page && !page.hidden, _summary: () => summary };
 }
 

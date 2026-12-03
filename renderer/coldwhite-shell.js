@@ -22,7 +22,7 @@ function installColdwhiteShell(doc = globalThis.document) {
   app.append(footer);
   require('./status-footer-layout').installStatusFooterLayout(doc);
   installHwShell(doc);
-  const panelIds = ['team-page', 'avatar-page', 'weclaw-page', 'skill-plaza-page', 'cloud-page', 'hub-workspace', 'rules-panel', 'writing-panel', 'account-page', 'codeagent-accounts-page', 'xresearch-panel', 'study-panel', 'progress-panel', 'welink-blackboard-page'];
+  const panelIds = ['team-page', 'avatar-page', 'weclaw-page', 'skill-plaza-page', 'cloud-page', 'hub-workspace', 'rules-panel', 'writing-panel', 'account-page', 'codeagent-accounts-page', 'xresearch-panel', 'study-panel', 'progress-panel', 'community-page', 'welink-blackboard-page'];
   const watched = new Set();
   const navigation = ['btn-home','btn-rules','btn-assistant','btn-company-assistant','btn-company-meeting','btn-company-ppt',
     'btn-company-rooms',

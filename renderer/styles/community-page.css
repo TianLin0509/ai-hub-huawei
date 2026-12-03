@@ -6,6 +6,8 @@
 #btn-community{position:relative}
 #btn-community .cmy-live{position:absolute;left:6px;top:4px;width:7px;height:7px;border-radius:50%;background:var(--hw-green);box-shadow:0 0 0 2px var(--hw-surface)}
 #btn-community .cmy-live[hidden]{display:none}
+#btn-community .cmy-unread{position:absolute;right:4px;top:2px;min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:var(--hw-red);color:var(--hw-on-tint);font:600 10px/16px var(--hw-font-num);font-style:normal;text-align:center;box-shadow:0 0 0 2px var(--hw-surface)}
+#btn-community .cmy-unread[hidden]{display:none}
 
 /* ---------- 底栏右侧「社区 ● 在线 N」 ---------- */
 #hub-system-footer .cmy-foot{margin-left:auto;flex:none;align-self:center;height:22px;padding:0 10px;border:0;border-radius:var(--hw-r-pill);background:transparent;color:var(--hw-text-2);font:400 var(--hw-fs-12)/22px var(--hw-font);cursor:pointer;white-space:nowrap}

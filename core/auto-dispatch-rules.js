@@ -11,7 +11,7 @@
 // 提问工具名可改（CodeAgent 若改过名字）：AI_HUB_CODEAGENT_CHOICE_TOOLS=名1,名2，或 providers.codeagent.choiceTools=[...]。
 const { createHash } = require('node:crypto');
 
-const AUTO_PURPOSES = Object.freeze(['company-assistant', 'company-forum', 'company-ai', 'avatar-agent']);
+const AUTO_PURPOSES = Object.freeze(['company-assistant', 'company-forum', 'company-ai', 'avatar-agent', 'community-crew-task']);
 const TEXT_TASK_PURPOSES = Object.freeze(['company-ai', 'avatar-agent']);
 const isAutoDispatchPurpose = purpose => AUTO_PURPOSES.includes(String(purpose || ''));
 
@@ -28,6 +28,7 @@ const RULE_VERSION = createHash('sha256').update(NO_CHOICE_RULE, 'utf8').digest(
 // 系统提示里追加的一段：只有这三类会话有。
 function autoRuleFor(purpose) {
   if (TEXT_TASK_PURPOSES.includes(purpose)) return {label:RULE_LABEL, text:'这是无人值守的独立文字任务。直接按指定格式给出结果；材料有歧义时保留原有不确定性。', version:'company-ai-1'};
+  if (purpose === 'community-crew-task') return { label: RULE_LABEL, text: '这个会话执行团队同事的委托任务（已由本机主人批准）：遇到分支选择按最合理假设一次做完并在末尾写明假设，不要弹出阻塞式选择题；完成后在末尾单独给出【交付结论】供主人审阅后再决定是否回传。', version: 'crew-task-1' };
   return isAutoDispatchPurpose(purpose) ? { label: RULE_LABEL, text: NO_CHOICE_RULE, version: RULE_VERSION } : null;
 }
 

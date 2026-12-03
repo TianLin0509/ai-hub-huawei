@@ -73,7 +73,7 @@ function attachWelinkJoin({ document: doc, panel, ipcRenderer } = {}) {
       if (copy.parentNode.querySelector('[data-wug-join],.wug-full')) continue;
       if (full.has(id)) {
         const tag = doc.createElement('span');
-        tag.className = 'wug-full'; tag.textContent = '已满'; tag.title = '这个群已满 500 人，请加入下面没满的群';
+        tag.className = 'wug-full'; tag.textContent = '已满'; tag.title = '这个群已满 500 人，请加入标「推荐」的群';
         copy.parentNode.insertBefore(tag, copy);
         continue;
       }

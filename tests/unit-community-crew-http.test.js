@@ -25,14 +25,18 @@ async function until(fn, ms = 5000) {
   throw new Error('等待条件超时');
 }
 
-function fakeSpawn(stdout, calls) {
-  return (_cmd, args) => {
+function fakeSpawn(stdout, calls, { exitCode = 0 } = {}) {
+  return (cmd, args) => {
     const child = new EventEmitter();
     child.stdout = new PassThrough();
     child.stderr = new PassThrough();
     child.kill = () => {};
-    calls.push(Buffer.from(args[args.indexOf('-EncodedCommand') + 1], 'base64').toString('utf16le'));
-    setImmediate(() => { child.stdout.end(stdout); child.stderr.end(); setImmediate(() => child.emit('close', 0)); });
+    const encIdx = args.indexOf('-EncodedCommand');
+    const cmdIdx = args.indexOf('-Command');
+    if (encIdx >= 0) calls.push(Buffer.from(args[encIdx + 1], 'base64').toString('utf16le'));
+    else if (cmdIdx >= 0) calls.push(String(args[cmdIdx + 1]));
+    else calls.push([cmd, ...args].join(' '));
+    setImmediate(() => { child.stdout.end(stdout); child.stderr.end(); setImmediate(() => child.emit('close', exitCode)); });
     return child;
   };
 }
@@ -68,6 +72,7 @@ function makeNode(t, name, opts = {}) {
     legacyShareTools: opts.legacyShareTools || { detectLegacyShare: async () => ({ exists: false }), removeLegacyShare: async () => ({ ok: true }) },
     portFirewall: opts.portFirewall || (async p => ({ ok: true, port: p })),
     emit: (type, data) => events.push({ type, data }),
+    notify: opts.notify || (() => {}),
     logger: { warn() {} },
   });
   t.after(async () => {
@@ -259,6 +264,7 @@ test('流式下载超限保护：超过 maxBytes 立刻中止并清理临时文�
 
 test('纯离线模式切换：关闭社区立即停监听端口，重新打开恢复监听', async t => {
   const A = makeNode(t, '甲');
+  await A.h['new-crew']({ name: '离线切换组' });
   await A.svc.ready();
   const p1 = A.port();
   assert.ok(p1 >= 1024);
@@ -275,7 +281,7 @@ test('纯离线模式切换：关闭社区立即停监听端口，重新打开�
 });
 
 test('旧共享检测、安全移除与窄范围端口放行：绝不删本地文件、绝不开公共网络或 445', async t => {
-  // 1) detectLegacyShare 只查 AIHubCommunity
+  // 1) detectLegacyShare 使用 Win32_Share（普通用户可用、不走 -EncodedCommand）只查 AIHubCommunity
   const detectCalls = [];
   const rawLegacy = JSON.stringify({ name: 'AIHubCommunity', path: 'D:\\AIHubCommunity' });
   const rawAccess = JSON.stringify([{ sid: 'S-1-1-0', account: 'Everyone', allow: true, right: 2 }]);
@@ -289,16 +295,39 @@ test('旧共享检测、安全移除与窄范围端口放行：绝不删本地�
   assert.equal(legacy.exists, true);
   assert.equal(legacy.name, 'AIHubCommunity');
   assert.equal(legacy.scope.level, 'everyone');
-  assert.match(detectCalls[0], /Get-SmbShare -Name 'AIHubCommunity'/);
+  assert.match(detectCalls[0], /Get-CimInstance -ClassName Win32_Share -Filter "Name='AIHubCommunity'"/);
   assert.doesNotMatch(detectCalls[0], /Remove-SmbShare|Remove-Item|New-SmbShare/);
 
-  // 2) removeLegacyShare 只调用 Remove-SmbShare -Name 'AIHubCommunity' -Force，绝不删除磁盘目录
+  // 1b) WMI 查询异常时兜底调用 net.exe share AIHubCommunity，仅按退出码 0 判存在
+  const fbCalls = [];
+  let fbIdx = 0;
+  const fbLegacy = await lanShare.detectLegacyShare({
+    spawnImpl: (cmd, args) => {
+      if (fbIdx++ === 0) return fakeSpawn('', fbCalls, { exitCode: 1 })(cmd, args);
+      return fakeSpawn('Share name AIHubCommunity', fbCalls, { exitCode: 0 })(cmd, args);
+    },
+  });
+  assert.equal(fbLegacy.exists, true);
+  assert.equal(fbLegacy.name, 'AIHubCommunity');
+  assert.match(fbCalls[1], /^net\.exe share AIHubCommunity$/);
+
+  // 2) removeLegacyShare 初始 $aclOk=$false，移除共享并在校验末段精确等于 AIHubCommunity 且非重解析点后回收 ACL（带引号 SID），WMI 故障用 net.exe 兜底复核，绝不删文件或碰 445
   const rmCalls = [];
   const rmRes = await lanShare.removeLegacyShare({ spawnImpl: fakeSpawn('0', rmCalls) });
   assert.equal(rmRes.ok, true);
+  assert.equal(rmRes.aclTightened, true);
   const rmInner = Buffer.from(rmCalls[0].match(/'-EncodedCommand','([^']+)'/)[1], 'base64').toString('utf16le');
+  assert.match(rmInner, /\$aclOk=\$false/);
   assert.match(rmInner, /Remove-SmbShare -Name 'AIHubCommunity' -Force/);
-  assert.doesNotMatch(rmInner, /Remove-Item|rmdir|del\s|Format-/i);
+  assert.match(rmInner, /\$leaf -eq 'AIHubCommunity'/);
+  assert.match(rmInner, /ReparsePoint/);
+  assert.match(rmInner, /icacls\.exe \$sharePath \/remove '\*S-1-5-11' \/remove '\*S-1-1-0'/);
+  assert.match(rmInner, /& net\.exe share AIHubCommunity 2>\$null/);
+  assert.doesNotMatch(rmInner, /Remove-Item|rmdir|del\s|Format-|LanmanServer|445/i);
+  // 共享移除成功但 ACL 收权返回退出码 10：整体仍成功且返回 aclTightened: false
+  const rmPartial = await lanShare.removeLegacyShare({ spawnImpl: fakeSpawn('10', []) });
+  assert.equal(rmPartial.ok, true);
+  assert.equal(rmPartial.aclTightened, false);
 
   // 3) openPortFirewall 只放行本程序（-Program）监听的单个高位 TCP 端口（Domain,Private），清理旧规则，绝不碰 Public 或 445
   const fwCalls = [];
@@ -352,6 +381,7 @@ test('启动中途切离线（竞态保护）：start 尚未监听完成即 stop
 
 test('快速「关→开」竞态恢复与 pollOnce 自愈：启动中关闭再立即打开，端口可靠恢复监听', async t => {
   const A = makeNode(t, '甲');
+  await A.h['new-crew']({ name: '自愈组' });
   // 启动进行中立刻「关→开」：旧 start 被作废，新打开的 bootHttp 必须重新监听成功
   const p1 = A.svc.ready().catch(() => null);
   const pOff = A.setOn(false);
@@ -487,4 +517,204 @@ test('hello 安全加固：忽略伪造的 h.ip（以 TCP remoteIp 为准），�
   await new Promise(r => setTimeout(r, 150));
   assert.equal(A.svc.snapshot().crews[0].members.some(m => m.id === B.id()), false);
   assert.equal(modelCalls, 0);
+});
+
+test('PR1：handleHello 反向拉名片失败时不静默丢人，记入 pendingPeers 并提醒，端口放行后 poll-now 自动接入', async t => {
+  const notices = [];
+  const A = makeNode(t, '队长', { notify: n => notices.push(n) });
+  const B = makeNode(t, '新队员');
+  await A.svc.start();
+  await A.svc.ready();
+  const { crew } = await A.h['new-crew']({ name: '防火墙诊断组' });
+  const crewKey = A.svc._state().crews[0].key;
+
+  // 找一个确定未监听的端口（临时绑定后立即关闭）模拟本机防火墙拦住了入站端口
+  const net = require('node:net');
+  const closedPort = await new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.on('error', reject);
+    srv.listen(0, '127.0.0.1', () => { const p = srv.address().port; srv.close(() => resolve(p)); });
+  });
+  const blockedHello = seal.sealJson(crewKey, {
+    v: 1, id: B.id(), ip: '127.0.0.1', port: closedPort, nick: '新队员', pet: '03-penguin', joinedAt: Date.now(), at: Date.now(),
+  });
+  const r1 = await rawHttp({
+    port: A.port(), reqPath: `/crew/v1/crews/${crew.id}/hello`, method: 'POST',
+    headers: { authorization: `Bearer ${seal.crewAuthToken(crewKey)}`, 'content-type': 'application/octet-stream' },
+    body: blockedHello,
+  });
+  assert.equal(r1.status, 200);
+  await until(() => (A.svc.snapshot().crews[0].pendingPeers || []).some(p => p.id === B.id()));
+  const pend = A.svc.snapshot().crews[0].pendingPeers.find(p => p.id === B.id());
+  assert.equal(pend.nick, '新队员');
+  assert.ok(pend.error);
+  assert.ok(notices.some(n => n.tab === 'mem' && n.itemId === B.id() && /连不上对方/.test(n.title)));
+
+  // 现在新队员放行端口（真正启动并加入团队），队长点「立即刷新」或收到新 hello 后自动接入并清掉 pendingPeers
+  await B.svc.start();
+  await B.svc.ready();
+  const inv = await A.h.invite({ crewId: crew.id, forName: '新队员' });
+  await B.h.join({ text: inv.message });
+  await A.h['poll-now']();
+  await until(() => A.svc.snapshot().crews[0].members.some(m => m.id === B.id() && m.online));
+  assert.equal((A.svc.snapshot().crews[0].pendingPeers || []).length, 0);
+});
+
+test('PR1 B1：pendingPeers 自动重试不阻塞 pollOnce、24h 内每人只提醒 1 次、单团上限 20 条', async t => {
+  const net = require('node:net');
+  const notices = [];
+  const A = makeNode(t, '队长B1', { notify: n => notices.push(n) });
+  await A.svc.start();
+  await A.svc.ready();
+  const { crew } = await A.h['new-crew']({ name: '限流与防阻塞组' });
+  const crewKey = A.svc._state().crews[0].key;
+  const auth = `Bearer ${seal.crewAuthToken(crewKey)}`;
+
+  // 1) 2 个黑洞 TCP 端口（先触发进入 pendingPeers，再保持挂起）：pollOnce 后台重试绝不阻塞且不随人数线性拖慢
+  const openSockets = [];
+  let blackholeStall = false;
+  const makeBlackhole = () => new Promise((resolve, reject) => {
+    const srv = net.createServer(sock => {
+      if (blackholeStall) openSockets.push(sock);
+      else sock.destroy();
+    });
+    srv.on('error', reject);
+    srv.listen(0, '127.0.0.1', () => resolve({ srv, port: srv.address().port }));
+  });
+  const bh1 = await makeBlackhole();
+  const bh2 = await makeBlackhole();
+  t.after(() => {
+    for (const s of openSockets) try { s.destroy(); } catch { /* 已关闭 */ }
+    bh1.srv.close(); bh2.srv.close();
+  });
+  for (const [idx, port] of [[1, bh1.port], [2, bh2.port]]) {
+    const body = seal.sealJson(crewKey, {
+      v: 1, id: `dead00000000000${idx}`, ip: '127.0.0.1', port, nick: `慢节点${idx}`, pet: '01-cat', joinedAt: Date.now(), at: Date.now(),
+    });
+    const r = await rawHttp({ port: A.port(), reqPath: `/crew/v1/crews/${crew.id}/hello`, method: 'POST', headers: { authorization: auth, 'content-type': 'application/octet-stream' }, body });
+    assert.equal(r.status, 200);
+  }
+  await until(() => (A.svc.snapshot().crews[0].pendingPeers || []).length === 2);
+  // 切到永久挂起模式并跨过退避期：自动 pollOnce 触发后台重试但绝不 await 阻塞
+  blackholeStall = true;
+  A.advance(60000);
+  const t0 = Date.now();
+  await A.svc.pollOnce();
+  await A.svc.pollOnce();
+  assert.ok(Date.now() - t0 < 500, '有 2 个卡死的待接入成员时 pollOnce 仍应立即返回，不线性拖慢');
+  blackholeStall = false;
+  for (const s of openSockets) try { s.destroy(); } catch { /* 清理黑洞连接 */ }
+  openSockets.length = 0;
+  bh1.srv.close(); bh2.srv.close();
+
+  // 2) 同一未连通成员 24h 内只提醒 1 次（6 分钟、12 小时后手动重试也不刷提醒）；使用即时拒连的本地 HTTP 500 模拟不可达以保持单测毫秒级完成
+  const rejectSrv = http.createServer((_req, res) => { res.statusCode = 500; res.end('err'); });
+  await new Promise((resolve, reject) => { rejectSrv.on('error', reject); rejectSrv.listen(0, '127.0.0.1', resolve); });
+  t.after(() => rejectSrv.close());
+  const badPort = rejectSrv.address().port;
+  const pid = 'cafe000000000001';
+  const sendHello = async (id, nick) => {
+    const body = seal.sealJson(crewKey, { v: 1, id, ip: '127.0.0.1', port: badPort, nick, pet: '01-cat', joinedAt: Date.now(), at: Date.now() });
+    await rawHttp({ port: A.port(), reqPath: `/crew/v1/crews/${crew.id}/hello`, method: 'POST', headers: { authorization: auth, 'content-type': 'application/octet-stream' }, body });
+  };
+  await sendHello(pid, '重复提醒员');
+  await until(() => (A.svc.snapshot().crews[0].pendingPeers || []).some(p => p.id === pid));
+  const countOf = id => notices.filter(n => n.itemId === id).length;
+  assert.equal(countOf(pid), 1);
+
+  A.advance(6 * 60000);
+  await A.h['poll-now']();
+  assert.equal(countOf(pid), 1, '6 分钟后重试不得再次弹窗提醒');
+
+  A.advance(12 * 3600000);
+  await A.h['poll-now']();
+  assert.equal(countOf(pid), 1, '24 小时内同一人最多提醒 1 次');
+
+  // 3) 上限 20 条：注入 25 个不同待接入成员后封顶在 20 条
+  for (let i = 10; i < 35; i++) {
+    await sendHello(`beef0000000000${i}`, `成员${i}`);
+  }
+  await until(() => (A.svc.snapshot().crews[0].pendingPeers || []).length === 20);
+  await new Promise(r => setTimeout(r, 80));
+  assert.equal((A.svc.snapshot().crews[0].pendingPeers || []).length, 20, '单团待接入成员上限应封顶在 20 条');
+});
+
+test('PR2：按需端口监听（无团 0 暴露 → 建队启动 → 暂停接收立即停监听 → 退最后团缓冲后停监听）与旧共享启动主动提醒', async t => {
+  const scheduled = [];
+  const notices = [];
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-http-ondemand-'));
+  let offset = 0;
+  const svc = createCrewService({
+    dataDir: root,
+    transport: 'http',
+    httpHost: '127.0.0.1',
+    httpPort: 0,
+    isEnabled: () => true,
+    now: () => Date.now() + offset,
+    timers: {
+      setInterval: () => 0,
+      clearInterval: () => {},
+      setTimeout: (fn, ms) => { const entry = { fn, ms, cleared: false }; scheduled.push(entry); return entry; },
+      clearTimeout: entry => { if (entry) entry.cleared = true; },
+    },
+    profile: () => ({ nick: '合规测试', pet: '01-cat' }),
+    ipCandidates: () => ['127.0.0.1'],
+    legacyShareTools: {
+      detectLegacyShare: async () => ({ exists: true, name: 'AIHubCommunity', path: 'D:\\AIHubCommunity' }),
+      removeLegacyShare: async () => ({ ok: true, aclTightened: true }),
+    },
+    notify: n => notices.push(n),
+    logger: { warn() {} },
+  });
+  t.after(async () => {
+    await svc.stop();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  // 1) 无团队启动 + 轮询：严格 0 监听，且触发 1 次旧共享清理主动提醒（24h 去重）
+  svc.start();
+  await svc.pollOnce();
+  await until(() => notices.some(n => n.itemId === 'legacy-share'));
+  assert.equal(svc.snapshot().endpoint.listening, false, '无团队时不得监听端口');
+  assert.equal(svc.snapshot().compliance.onDemandIdle, true);
+  assert.equal(svc.snapshot().compliance.noSmb, false);
+  assert.equal(notices.filter(n => n.itemId === 'legacy-share').length, 1);
+
+  // S1 回归：无团队时粘贴无效邀请失败或误点放行端口，均不得残留监听端口
+  await assert.rejects(() => svc.handlers.join({ text: '乱填的无效邀请' }), /没认出/);
+  assert.equal(svc.snapshot().endpoint.listening, false, '无效邀请失败后必须维持 0 监听');
+  const fwNoCrew = await svc.handlers['open-firewall']();
+  assert.equal(fwNoCrew.ok, false);
+  assert.equal(svc.snapshot().endpoint.listening, false);
+
+  // 2) 建队后自动启动监听
+  const { crew } = await svc.handlers['new-crew']({ name: '按需监听组' });
+  await until(() => svc.snapshot().endpoint.listening === true);
+  const p = svc.snapshot().endpoint.port;
+  assert.ok(p >= 1024);
+  assert.equal(svc.snapshot().compliance.listening, true);
+
+  // 3) 手动暂停团队接收：立即停监听，pollOnce 不自动拉起，invite 与 open-firewall 给出明确提示
+  const paused = await svc.handlers['set-settings']({ listenPaused: true });
+  assert.equal(paused.ok, true);
+  assert.equal(svc.snapshot().endpoint.listening, false);
+  assert.equal(svc.snapshot().compliance.listenPaused, true);
+  await svc.pollOnce();
+  assert.equal(svc.snapshot().endpoint.listening, false, '暂停接收期间 pollOnce 不得偷偷重拉端口');
+  await assert.rejects(() => svc.handlers.invite({ crewId: crew.id }), /已暂停团队接收/);
+
+  // 4) 恢复接收：重新监听
+  const resumed = await svc.handlers['set-settings']({ listenPaused: false });
+  assert.equal(resumed.ok, true);
+  await until(() => svc.snapshot().endpoint.listening === true);
+
+  // 5) 退出最后一个团队：先留短缓冲（供队友拉走退出名片），缓冲到点后自动停监听回到 0 暴露
+  await svc.handlers.leave({ crewId: crew.id });
+  assert.equal(svc.snapshot().endpoint.listening, true, '刚退出最后团队时应保留短暂缓冲让队友取退出名片');
+  const grace = scheduled.find(x => !x.cleared && x.ms === 20000);
+  assert.ok(grace, '应安排 20 秒缓冲定时器');
+  grace.fn();
+  await until(() => svc.snapshot().endpoint.listening === false);
+  assert.equal(svc.snapshot().compliance.onDemandIdle, true);
+  void offset;
 });

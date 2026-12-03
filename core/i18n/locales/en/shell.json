@@ -549,5 +549,6 @@
   "保存后对之后新建的会话生效": "Applies to sessions created after saving",
   "默认关；只影响之后新建的会话；出问题自动回终端；CodeAgent 在真实终端里发的话按终端自身的权限档（完全放开）；DSH 结构化会话降版到旧版 HUB-H 后可能无法续接。": "Off by default; only affects sessions created afterwards; falls back to the terminal on problems; messages sent from CodeAgent's real terminal follow the terminal's own permission level (fully open); DSH structured sessions may not resume after downgrading to an older HUB-H.",
   "显示执行失败提示": "Show run-failure notice",
-  "默认开：上一轮没跑完（如 CLI 已退出）时，输入框上方显示一行细提示，带「重连」和「详情」。关掉后不再显示，失败仍记在侧栏状态和诊断日志里。切换立即生效。": "On by default: when the last turn did not finish (e.g. the CLI exited), a one-line notice with \"Reconnect\" and \"Details\" appears above the input box. When off, it is not shown; failures are still recorded in the sidebar status and the diagnostics log. Takes effect immediately."
+  "默认开：上一轮没跑完（如 CLI 已退出）时，输入框上方显示一行细提示，带「重连」和「详情」。关掉后不再显示，失败仍记在侧栏状态和诊断日志里。切换立即生效。": "On by default: when the last turn did not finish (e.g. the CLI exited), a one-line notice with \"Reconnect\" and \"Details\" appears above the input box. When off, it is not shown; failures are still recorded in the sidebar status and the diagnostics log. Takes effect immediately.",
+  "专用": "Dedicated"
 }

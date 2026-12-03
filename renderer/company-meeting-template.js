@@ -36,6 +36,7 @@ function meetingTemplate() {
       <button class="ca-btn meeting-when-review" data-act="new">${icon(ICONS.plus)}<span>新会议</span></button>
       <details class="meeting-more" data-m="more"><summary class="ca-btn" aria-label="更多会议操作" title="更多会议操作">${icon(ICONS.more)}<span>更多</span></summary><div class="meeting-more-panel">
         <label class="meeting-menu-field">历史会议<select data-m="history" aria-label="历史会议"></select></label>
+        <div class="meeting-autoname" data-m="autoname" hidden><span data-m="autoname-text"></span><button class="ca-btn" data-act="autoname" title="给还叫「未命名会议」的历史会议补上名字：先按当天的 WeLink 会议主题，再按纪要的第一个议题；文件夹不改名">一键补名</button></div>
         <div class="meeting-storage" data-m="storage"><span data-m="storage-text">材料保存在本机</span><button class="ca-btn" data-act="open-folder" title="在资源管理器里打开会议材料（纪要、原话、截图、录音、录像）所在的文件夹">打开材料文件夹</button></div><p class="meeting-storage-note" data-m="storage-note" hidden></p>
         <div class="meeting-speakers" data-m="speakers" hidden></div>
         <label class="meeting-menu-field">专业词库（所有会议共用）<textarea data-m="glossary" rows="4" spellcheck="false" placeholder="每行一个词，如 OLLA&#10;欧亚=OLLA：把识别成「欧亚」的改成 OLLA"></textarea></label>
@@ -58,7 +59,7 @@ function meetingTemplate() {
     <nav class="meeting-topic-pane" aria-label="会议议题与时间定位"><h3 data-m="topics-label">议题</h3><p class="meeting-topic-hint" data-m="topics-hint">有出处的议题会显示在这里</p><div data-m="topics"></div></nav>
     <main class="meeting-evidence-pane">
       <section class="meeting-setup-card" data-m="setup"><div class="meeting-setup-main"><div class="meeting-setup-fields"><h3>准备开始一场会议</h3><p>选好共享窗口和声音来源。录像和声音只留在本机，CodeAgent 只读取提炼后的图文。</p><div class="meeting-setup">
-        <label class="meeting-field"><span>会议名称</span><input data-m="title" aria-label="会议名称" placeholder="可选，例如：无线算法周例会"></label>
+        <label class="meeting-field"><span>会议名称</span><input data-m="title" aria-label="会议名称" placeholder="可选；不填会按 WeLink 会议主题或会议内容自动起名"></label>
         <div class="meeting-field"><span>采集声音</span><span class="meeting-inline"><label class="meeting-chip"><input type="checkbox" data-m="system" checked>${icon(ICONS.speaker,15)}系统声音</label><label class="meeting-chip"><input type="checkbox" data-m="mic" checked>${icon(ICONS.mic,15)}麦克风</label></span></div>
         <div class="meeting-field"><span>录制画面</span><span class="meeting-inline"><label class="meeting-chip"><input type="checkbox" data-m="low-overhead">低开销</label>${iconHintHtml(LOW_OVERHEAD_HINT)}</span></div>
       </div><div class="meeting-asr meeting-inline" role="status"><span data-m="setup-asr">正在检查本地转写…</span><button class="ca-btn" data-act="install" data-m="setup-asr-install" hidden>现在安装</button><span data-dl-source="meeting-asr"></span></div><div class="meeting-asr-dlp" data-asr-dlp></div>

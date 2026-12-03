@@ -16,7 +16,7 @@ function attachSidebarFolderDrag({ listEl, sidebarFolders, folderEntityKey, noti
     const create = event.target?.closest?.('[data-folder-create]');
     if (create) return { node: create, create: true };
     const folder = event.target?.closest?.('.sidebar-folder');
-    if (!folder) return null;
+    if (!folder || folder.dataset.sidebarFolder === 'grouped') return null; // 自动分组不是用户目录，不接收拖放
     const folderId = folder.dataset.sidebarFolder === 'unclassified' ? null : folder.dataset.sidebarFolder;
     return folderId === dragging.from ? null : { node: folder, folderId };
   }

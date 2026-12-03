@@ -143,3 +143,60 @@ test('设置里的纯离线开关：在「高级」页、默认不勾；社区�
   assert.strictEqual(CATALOG.community.settingsOnly, true);
   assert.ok(!/out\.push\(\{ id: 'community'/.test(fs.readFileSync(path.join(__dirname, '../main.js'), 'utf8')), '可选功能清单不再列出社区');
 });
+
+test('PR1：8KB 截断榜单不丢第 11–20 名本人行、loading 态不闪报错、绿区 uplinked 文案一致、广场按昵称去重', () => {
+  // 1) 榜单被 8KB 截断到 10 条、本人排第 12 名时，meRow 仍正确追加显示
+  const trunc = mock.board();
+  trunc.boards.level = trunc.boards.level.slice(0, 10).map(e => ({ ...e, me: false }));
+  trunc.me.ranks.level = 12;
+  const vm12 = viewModel(trunc, 'level');
+  assert.ok(vm12.meRow && vm12.meRow.rank === 12, '第 12 名在截断榜单底部必须可见');
+  assert.match(pageHtml(vm12), /cmy-gap/);
+
+  // 2) loading 状态显示加载中文案，不闪「暂时没有数据」报错
+  const loadHtml = pageHtml(viewModel({ state: 'loading' }));
+  assert.match(loadHtml, /正在加载社区数据/);
+  assert.ok(!/暂时没有数据/.test(loadHtml));
+
+  // 3) 绿区黑板已开启定时汇总（uplinked）时，右侧「我的位置」不再矛盾显示「暂无法上报」，且本地昵称可展示改名入口
+  const green = { ...mock.board(), me: null, boardReadOnly: true, uplinked: true, _localNick: '绿区昵称' };
+  const vmGreen = viewModel(green, 'level');
+  assert.equal(vmGreen.nick, '绿区昵称');
+  const greenHtml = pageHtml(vmGreen);
+  assert.match(greenHtml, /匿名数据已上报，等待每小时榜单汇总后显示名次/);
+  assert.ok(!/暂无法上报个人数据/.test(greenHtml));
+
+  // 4) 广场在只读黑板（board.me=null）场景下按本地昵称去重，避免自己出现两只桌宠
+  const { people } = require('../renderer/community-square');
+  const list = people({ state: 'ok', boards: { level: [{ nick: '星河', lv: 5, on: true, me: false }, { nick: '清风', lv: 4, on: true, me: false }] }, me: null }, { nick: '星河', me: { status: 'on' } });
+  assert.equal(list.filter(p => p.nick === '星河').length, 1, '绿区上榜者不应在广场出现分身');
+});
+
+test('PR1 S5：社区页打开时收到 community:summary 走 cachedOnly 且相同摘要不重复拉榜（零循环）', async () => {
+  const { createCommunityClient } = require('../core/community/client');
+  // 验证 client.getBoard({ cachedOnly: true }) 绝不会再次触发 onSummary，从而根绝绿区 >10 分钟黑板的 summary↔get-board 循环
+  let summaryCalls = 0, blackboardReads = 0;
+  let nowMs = 1_700_000_000_000;
+  const oldBoardAt = nowMs - 20 * 60 * 1000; // 20 分钟前发布的黑板（超过 10 分钟 TTL）
+  const client = createCommunityClient({
+    receiverAddress: { resolve: async () => ({ urls: [], boardReleaseId: 1, openxReachable: true }) },
+    buildPayload: () => ({ v: 1, iid: 'a'.repeat(32) }),
+    isEnabled: () => true,
+    now: () => nowMs,
+    onSummary: () => { summaryCalls++; },
+    readBlackboard: async () => {
+      blackboardReads++;
+      return { ok: true, board: { ...mock.board(), at: oldBoardAt, online: 42 } };
+    },
+  });
+  const first = await client.getBoard({ force: false });
+  assert.equal(first.state, 'ok');
+  assert.equal(blackboardReads, 1);
+  assert.equal(summaryCalls, 1);
+  // 模拟页面监听 community:summary 后调用 cachedOnly：不触网也不再发 summary
+  const cached = await client.getBoard({ cachedOnly: true });
+  assert.equal(cached.state, 'ok');
+  assert.equal(cached.online, 42);
+  assert.equal(blackboardReads, 1, 'cachedOnly 绝不重复读黑板');
+  assert.equal(summaryCalls, 1, 'cachedOnly 绝不再发 community:summary');
+});

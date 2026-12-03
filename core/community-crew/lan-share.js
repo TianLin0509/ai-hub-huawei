@@ -42,6 +42,41 @@ function powershell(script, { timeoutMs = 30000, spawnImpl = spawn } = {}) {
   });
 }
 
+// 静态只读查询用明文 -Command（不走 -EncodedCommand，减少安全软件误报）。
+function powershellPlain(script, { timeoutMs = 30000, spawnImpl = spawn } = {}) {
+  return new Promise((resolve, reject) => {
+    const command = `[Console]::OutputEncoding=[Text.UTF8Encoding]::new(); $ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; ${script}`;
+    const child = spawnImpl('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], {
+      windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let out = '', err = '', done = false;
+    const finish = (e, v) => { if (done) return; done = true; clearTimeout(timer); if (e) reject(e); else resolve(v); };
+    const timer = setTimeout(() => { try { child.kill(); } catch { /* 已退出 */ } finish(new Error('Windows 查询超时')); }, timeoutMs);
+    child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
+    child.stdout.on('data', c => { if (out.length < 1024 * 1024) out += c; });
+    child.stderr.on('data', c => { if (err.length < 4096) err += c; });
+    child.on('error', e => finish(e));
+    child.on('close', code => (code === 0 ? finish(null, out.replace(/^\uFEFF/, '').trim()) : finish(new Error(err.trim().split(/\r?\n/)[0] || 'Windows 查询失败'))));
+  });
+}
+
+// 兜底查询旧共享是否存在：仅以 net.exe share <名> 的退出码为 0 判存在，不解析中文/GBK 折行路径。
+function netShareExists(name, { timeoutMs = 10000, spawnImpl = spawn } = {}) {
+  return new Promise(resolve => {
+    let child;
+    try {
+      child = spawnImpl('net.exe', ['share', String(name)], {
+        windowsHide: true, stdio: ['ignore', 'ignore', 'ignore'],
+      });
+    } catch { return resolve(false); }
+    let done = false;
+    const finish = ok => { if (done) return; done = true; clearTimeout(timer); resolve(ok); };
+    const timer = setTimeout(() => { try { child.kill(); } catch { /* 已退出 */ } finish(false); }, timeoutMs);
+    child.on('error', () => finish(false));
+    child.on('close', code => finish(code === 0));
+  });
+}
+
 // 本机的磁盘共享（去掉 C$、ADMIN$ 这类隐藏共享和打印机）。
 async function listShares(opts = {}) {
   if (process.platform !== 'win32' && !opts.spawnImpl) return [];
@@ -165,22 +200,49 @@ const boxDir = share => path.join(share.path, BOX_DIR);
 const peerBoxDir = (ip, shareName) => `\\\\${ip}\\${shareName}\\${BOX_DIR}`;
 
 // 只读检测旧版创建过的 AIHubCommunity Windows 共享（绝不碰用户自己建的其他共享）。
+// 优先用普通用户也能查的 Win32_Share（明文 -Command，避免 Get-SmbShare 在非管理员机上报 Access Denied 漏检）；
+// WMI 受限时兜底用 net.exe share AIHubCommunity 的退出码判存在。
 async function detectLegacyShare(opts = {}) {
   if (process.platform !== 'win32' && !opts.spawnImpl) return { exists: false };
   try {
-    const raw = await powershell(`$s = Get-SmbShare -Name '${NEW_SHARE_NAME}' -ErrorAction SilentlyContinue; if ($s) { [pscustomobject]@{ name = [string]$s.Name; path = [string]$s.Path } | ConvertTo-Json -Compress }`, opts);
+    const raw = await powershellPlain(
+      `$s = Get-CimInstance -ClassName Win32_Share -Filter "Name='${NEW_SHARE_NAME}'" -ErrorAction SilentlyContinue; if ($s) { [pscustomobject]@{ name = [string]$s.Name; path = [string]$s.Path } | ConvertTo-Json -Compress }`,
+      opts,
+    );
     if (!raw) return { exists: false };
     const info = JSON.parse(raw);
     if (!info || info.name !== NEW_SHARE_NAME) return { exists: false };
     let scope = null;
     try { scope = shareScope(await shareAccess(NEW_SHARE_NAME, opts)); } catch { scope = null; }
     return { exists: true, name: info.name, path: String(info.path || ''), scope };
-  } catch { return { exists: false }; }
+  } catch {
+    if (await netShareExists(NEW_SHARE_NAME, opts)) {
+      return { exists: true, name: NEW_SHARE_NAME, path: '', scope: null };
+    }
+    return { exists: false };
+  }
 }
 
-// 一键移除旧版创建的 AIHubCommunity Windows 共享（只删共享映射，不删硬盘上的文件夹与文件，需一次管理员确认）。
+// 一键移除旧版创建的 AIHubCommunity Windows 共享（只删共享映射并收紧当年附加的通用读权限，绝不删硬盘文件、绝不碰 445 防火墙或 LanmanServer）。
+// 目录收权只在提权进程内当场查 Win32_Share 确认末段精确等于 AIHubCommunity、非盘符根且非符号链接/联接点时执行；
+// 仅当 icacls 实际执行且退出码为 0 时才标记 aclTightened=true；WMI 故障时用 net.exe 退出码安全兜底复核。
 async function removeLegacyShare({ timeoutMs = 120000, spawnImpl } = {}) {
-  const inner = `$ErrorActionPreference='Stop'; try { if (Get-SmbShare -Name '${NEW_SHARE_NAME}' -ErrorAction SilentlyContinue) { Remove-SmbShare -Name '${NEW_SHARE_NAME}' -Force }; if (Get-SmbShare -Name '${NEW_SHARE_NAME}' -ErrorAction SilentlyContinue) { exit 2 }; exit 0 } catch { exit 3 }`;
+  const inner = [
+    "$ErrorActionPreference='Stop'; $sharePath=''; $aclOk=$false; $wmiOk=$true",
+    `try { try { $s = Get-CimInstance -ClassName Win32_Share -Filter "Name='${NEW_SHARE_NAME}'" -ErrorAction Stop } catch { $wmiOk=$false; $s=$null }`,
+    `if (-not $s) { try { $s = Get-SmbShare -Name '${NEW_SHARE_NAME}' -ErrorAction SilentlyContinue } catch { $s=$null } }`,
+    'if ($s -and $s.Path) { $sharePath = [string]$s.Path }',
+    `$removedBySmb = $false; try { if (Get-SmbShare -Name '${NEW_SHARE_NAME}' -ErrorAction SilentlyContinue) { Remove-SmbShare -Name '${NEW_SHARE_NAME}' -Force; $removedBySmb = $true } } catch {}`,
+    `if (-not $removedBySmb) { $ErrorActionPreference='Continue'; & net.exe share ${NEW_SHARE_NAME} /delete /y 2>$null | Out-Null; $ErrorActionPreference='Stop' }`,
+    `if ($wmiOk) { if (Get-CimInstance -ClassName Win32_Share -Filter "Name='${NEW_SHARE_NAME}'" -ErrorAction SilentlyContinue) { exit 2 } } else { $ErrorActionPreference='Continue'; & net.exe share ${NEW_SHARE_NAME} 2>$null | Out-Null; if ($LASTEXITCODE -eq 0) { exit 2 }; $ErrorActionPreference='Stop' }`,
+    'if ($sharePath) { try {',
+    "$trim = $sharePath.TrimEnd('\\','/'); $leaf = [System.IO.Path]::GetFileName($trim); $root = [System.IO.Path]::GetPathRoot($sharePath)",
+    `if ($leaf -eq '${NEW_SHARE_NAME}' -and $root -and ($sharePath.TrimEnd('\\') -ne $root.TrimEnd('\\')) -and (Test-Path -LiteralPath $sharePath)) {`,
+    '$item = Get-Item -LiteralPath $sharePath -Force',
+    "if (-not ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { $ErrorActionPreference='Continue'; & icacls.exe $sharePath /remove '*S-1-5-11' /remove '*S-1-1-0' 2>$null | Out-Null; if ($LASTEXITCODE -eq 0) { $aclOk = $true }; $ErrorActionPreference='Stop' }",
+    '} } catch { $aclOk = $false } }',
+    'if ($aclOk) { exit 0 } else { exit 10 } } catch { exit 3 }',
+  ].join('; ');
   const encoded = Buffer.from(inner, 'utf16le').toString('base64');
   const outer = `$r = Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList '-NoProfile','-NonInteractive','-EncodedCommand','${encoded}'; $r.ExitCode`;
   let code;
@@ -189,8 +251,9 @@ async function removeLegacyShare({ timeoutMs = 120000, spawnImpl } = {}) {
     if (/cancel|取消|拒绝|denied/i.test(e.message)) throw new Error('没有完成管理员确认，旧共享没有移除');
     throw e;
   }
-  if (String(code).trim() !== '0') throw new Error('没能移除旧共享（可能没有管理员权限），可在资源管理器或「计算机管理 → 共享」里手动停止共享 AIHubCommunity');
-  return { ok: true };
+  const trimmed = String(code).trim();
+  if (trimmed !== '0' && trimmed !== '10') throw new Error('没能移除旧共享（可能没有管理员权限），可在资源管理器或「计算机管理 → 共享」里手动停止共享 AIHubCommunity');
+  return { ok: true, aclTightened: trimmed === '0' };
 }
 
-module.exports = { openFirewall, READER_SID, shareAccess, shareScope, detectLegacyShare, removeLegacyShare, BOX_DIR, NEW_SHARE_NAME, powershell, listShares, usable, pickShare, createShare, defaultNewPath, boxDir, peerBoxDir, probeSmb, inboundSmbPeers, parseInboundSmb };
+module.exports = { openFirewall, READER_SID, shareAccess, shareScope, detectLegacyShare, removeLegacyShare, BOX_DIR, NEW_SHARE_NAME, powershell, powershellPlain, netShareExists, listShares, usable, pickShare, createShare, defaultNewPath, boxDir, peerBoxDir, probeSmb, inboundSmbPeers, parseInboundSmb };

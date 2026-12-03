@@ -35,6 +35,7 @@ function teamGuideFor({ kind, purpose, hubTeamMember, meetingId } = {}) {
   if (hubTeamMember) return null;
   // 群聊成员（会议室里的会话）是被叫来回答的，不自己组队。Group-chat members answer in the room; they do not form teams.
   if (meetingId) return null;
+  if (purpose === 'community-crew-task') return null;
   if (require('./auto-dispatch-rules').isAutoDispatchPurpose(purpose)) return null;
   return { label: GUIDE_LABEL, text: TEAM_GUIDE, version: GUIDE_VERSION };
 }

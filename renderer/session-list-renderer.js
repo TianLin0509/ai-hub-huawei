@@ -221,6 +221,11 @@ function createSessionListRenderer(options = {}) {
   // 置顶排最上、网页会话在列表下方单独分组；更早的照旧进「全部目录归档」。旧偏好不读也不改。
   const layoutV3 = options.layoutV3 === true;
   if (layoutV3) { recentDays = 3; pinnedOnly = false; webOnly = false; }
+  // 「专用」分组展开状态（默认折叠）：放在渲染签名里，点开 / 收起才会重画。
+  const GROUPED_KEY = 'hubSidebarGroupedOpen';
+  let groupedOpen = false;
+  try { groupedOpen = storage.getItem(GROUPED_KEY) === 'true'; } catch {}
+  const setGroupedOpen = value => { groupedOpen = !!value; savePreference(GROUPED_KEY, String(groupedOpen)); };
   function savePreference(key, value) {
     try { storage.setItem(key, value); }
     catch (error) { console.warn('[sidebar] preference could not be saved:', error.message); }
@@ -996,6 +1001,8 @@ sessionListEl.addEventListener('keydown', event => {
       options.onRevealTab?.('session');
       // 目录默认只列 6 个：搜到的会话排在后面时把这个目录展开
       try { expandedFolders.add(sidebarFolders?.folderOf(item) || 'unclassified'); } catch { /* 没有目录功能时不用展开 */ }
+      // 收在「专用」分组里的会话：定位时把分组展开
+      if (sideMode && isSideSession(item)) { setGroupedOpen(true); expandedFolders.add('grouped'); }
     }
     if (sideMode && isSideSession(item) !== sideOnly) {
       // 只为这次定位切过去，不存：否则刷新后自己的会话整片消失（2026-10-17 审核）。
@@ -1170,7 +1177,7 @@ sessionListEl.addEventListener('keydown', event => {
       for (const id of ids) if (sessionMap.has(id)) sources.add(sessionMap.get(id));
     }
     const context = JSON.stringify([getActiveSessionId(), getActiveMeetingId(), detailsEnabled, detailsUsage, modelFilter,
-      [...collapsedSections], [...collapsedDetailsMeetings], [..._expandedMeetings], assistantOn, backgroundOpen, sidebarFolders?.signature(), [...expandedFolders]]);
+      [...collapsedSections], [...collapsedDetailsMeetings], [..._expandedMeetings], assistantOn, backgroundOpen, sidebarFolders?.signature(), [...expandedFolders], groupedOpen]);
     const rows = [...sources].map(item => {
       const at = latestActivityTime(item);
       const external = JSON.stringify([formatTime?.(at), sidebarRelativeTime(at),
@@ -1471,6 +1478,24 @@ sessionListEl.addEventListener('keydown', event => {
     });
     body.appendChild(more);
   }
+  // 「专用」分组：外观沿用目录分组（同一套样式），默认折叠，展开状态记在本机偏好里。
+  function appendGroupedSection(items) {
+    const open = groupedOpen;
+    const key = 'grouped';
+    const wrapper = doc.createElement('div'); wrapper.className = 'sidebar-folder sidebar-grouped'; wrapper.dataset.sidebarFolder = key;
+    wrapper.dataset.sidebarRenderKey = 'folder:' + key; wrapper.dataset.sidebarRenderTree = 'true'; renderTarget.appendChild(wrapper);
+    const header = doc.createElement('div'); header.className = 'sidebar-folder-header'; header.dataset.sidebarRenderKey = 'folder-header:' + key;
+    header.innerHTML = '<button type="button" class="sidebar-folder-toggle" data-folder-action="toggle" data-sidebar-control="folder:' + key + '" aria-expanded="' + open + '"><svg class="sidebar-folder-chev" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg><span class="sidebar-folder-name">专用</span><span class="sidebar-folder-count">' + items.length + '</span></button>';
+    header.addEventListener('click', event => {
+      if (!event.target?.closest?.('[data-folder-action="toggle"]')) return;
+      event.preventDefault(); event.stopPropagation();
+      setGroupedOpen(!groupedOpen); renderSessionList(); // 节点会被原地复用，按当前状态取反，不用首次渲染时的值
+    });
+    wrapper.appendChild(header);
+    if (!open) return;
+    const body = doc.createElement('div'); body.className = 'sidebar-folder-body'; body.dataset.sidebarRenderKey = 'folder-body:' + key; body.dataset.sidebarRenderTree = 'true'; wrapper.appendChild(body);
+    appendFolderRows(key, items, body);
+  }
   function appendV3Body() {
     const lanes = require('./home-workbench').buildHomeSnapshot({ sessions: sessionMap, meetings: getMeetings(), now: renderNow, lanesOnly: true }).lanes;
     const listed = [...sections.failed, ...sections.active, ...sections.today];
@@ -1514,7 +1539,12 @@ sessionListEl.addEventListener('keydown', event => {
     const pinnedRows = sections.today.filter(item => item.pinned && !waitIds.has(item.id));
     for (const item of pinnedRows) appendItem(item);
     const pinnedIds = new Set(pinnedRows.map(item => item.id));
-    const rest = listed.filter(item => !waitIds.has(item.id) && !pinnedIds.has(item.id));
+    const pinnedAndWaiting = listed.filter(item => !waitIds.has(item.id) && !pinnedIds.has(item.id));
+    // 「专用」分组（2026-12-03）：这类会话默认收进最下面一个可折叠分组，不和日常会话混在一起；置顶的照旧在上面。
+    // 用户自己拖进某个目录的照旧留在那个目录里。
+    const grouped = sideMode ? pinnedAndWaiting.filter(item => isSideSession(item) && !sidebarFolders?.folderOf(item)) : [];
+    const groupedIds = new Set(grouped.map(item => item.id));
+    const rest = pinnedAndWaiting.filter(item => !groupedIds.has(item.id));
     if (!sidebarFolders) for (const item of rest) appendItem(item);
     else {
       noticeRestoredFromDeletedFolder();
@@ -1570,6 +1600,7 @@ sessionListEl.addEventListener('keydown', event => {
         }
       }
     }
+    if (grouped.length) appendGroupedSection(grouped);
     if (!listed.length && !background.items.length) {
       const empty = doc.createElement('div'); empty.className = 'sidebar-v3-empty'; empty.dataset.sidebarRenderKey = 'v3-empty';
       empty.textContent = '还没有会话。点上面的「＋ 新建会话」开始，会话会按目录归在这里。'; renderTarget.appendChild(empty);

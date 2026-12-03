@@ -4,8 +4,9 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { createCrewService } = require('../core/community-crew/service');
+const { createCrewTaskRunner } = require('./community-crew-task-runner');
 
-function createCommunityCrewMain({ dataDir, isEnabled, communityService, sendToRenderer = () => {}, publishNotice = () => {}, logger = console, selfDistill = () => null, transport, shareTools, httpHost, httpPort, ipCandidates } = {}) {
+function createCommunityCrewMain({ dataDir, isEnabled, communityService, sendToRenderer = () => {}, publishNotice = () => {}, logger = console, selfDistill = () => null, transport, shareTools, httpHost, httpPort, ipCandidates, taskRunner = null, taskSessionDeps = null } = {}) {
   const profile = () => {
     let pet = '01-cat', petName = '';
     try { const p = JSON.parse(fs.readFileSync(path.join(dataDir, 'hub-pet.json'), 'utf8')); pet = String(p.role || pet); petName = String(p.petName || ''); } catch { /* 没设过桌宠 */ }
@@ -39,6 +40,16 @@ function createCommunityCrewMain({ dataDir, isEnabled, communityService, sendToR
   if (httpHost !== undefined) extra.httpHost = httpHost;
   if (httpPort !== undefined) extra.httpPort = httpPort;
   if (ipCandidates !== undefined) extra.ipCandidates = ipCandidates;
+  if (taskRunner) {
+    extra.taskRunner = taskRunner;
+  } else if (taskSessionDeps && typeof taskSessionDeps.createSession === 'function') {
+    extra.taskRunner = createCrewTaskRunner({
+      dataDir,
+      privateMailbox: path.join(dataDir, 'community', 'crew', 'mailbox'),
+      ...taskSessionDeps,
+      logger,
+    });
+  }
   if (require('../core/data-dir').isIsolatedHub()) {
     if (process.env.AI_HUB_CREW_FAKE_NET) { const f = require('../core/community-crew/fake-net').fakeNet(process.env.AI_HUB_CREW_FAKE_NET); extra.shareTools = f.shareTools; extra.ipCandidates = () => [f.ip]; }
     if (process.env.AI_HUB_CREW_PORT != null && process.env.AI_HUB_CREW_PORT !== '') {
@@ -54,7 +65,12 @@ function createCommunityCrewMain({ dataDir, isEnabled, communityService, sendToR
     selfStyle: () => selfDistill()?.forTarget?.('community') || null,
     selfGuard: async text => { const s = selfDistill(); return s ? s.guard(text, { where: 'crew-answer' }) : { ok: false, hit: 'unavailable' }; },
     emit: (type, data) => { try { sendToRenderer('community-crew:' + type, data); } catch { /* 窗口没开 */ } },
-    notify: n => { try { publishNotice({ id: n.id, kind: 'crew', title: n.title, text: n.text || '', sessionId: 'community-crew' }); } catch { /* 桌宠没开 */ } },
+    notify: n => {
+      try {
+        const sid = n && (n.crewId || n.tab) ? `community-crew:${n.crewId || ''}:${n.tab || 'mail'}:${n.itemId || ''}` : 'community-crew';
+        publishNotice({ id: n.id, kind: 'crew', notify: true, cta: '查看', title: n.title, text: n.text || '', sessionId: sid });
+      } catch { /* 桌宠没开 */ }
+    },
   });
   function registerIpc(ipcMain) {
     for (const [name, fn] of Object.entries(svc.handlers)) {
@@ -63,16 +79,21 @@ function createCommunityCrewMain({ dataDir, isEnabled, communityService, sendToR
         try { return await fn(req || {}); } catch (e) { return { ok: false, error: e.message }; }
       });
     }
-    // 打开收到的文件夹、选文件夹：界面按钮直接用。
+    // 打开收到的文件夹、选文件/选文件夹：界面按钮直接用。
     ipcMain.handle('community-crew:open-path', async (_e, req = {}) => {
       const p = String(req.path || '');
-      if (!p || !fs.existsSync(p)) return { ok: false, error: '文件夹不存在' };
+      if (!p || !fs.existsSync(p)) return { ok: false, error: '文件或文件夹不存在' };
       const err = await require('electron').shell.openPath(p);
       return err ? { ok: false, error: err } : { ok: true };
     });
     ipcMain.handle('community-crew:pick-dir', async () => {
       const { dialog, BrowserWindow } = require('electron');
       const r = await dialog.showOpenDialog(BrowserWindow.getFocusedWindow() || undefined, { properties: ['openDirectory'] });
+      return r.canceled || !r.filePaths[0] ? { ok: false } : { ok: true, path: r.filePaths[0] };
+    });
+    ipcMain.handle('community-crew:pick-file', async () => {
+      const { dialog, BrowserWindow } = require('electron');
+      const r = await dialog.showOpenDialog(BrowserWindow.getFocusedWindow() || undefined, { properties: ['openFile'] });
       return r.canceled || !r.filePaths[0] ? { ok: false } : { ok: true, path: r.filePaths[0] };
     });
   }

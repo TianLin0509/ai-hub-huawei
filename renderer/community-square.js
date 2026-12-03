@@ -39,8 +39,8 @@ function people(board, crew, { limit = 15 } = {}) {
   const meLv = (board && board.me && board.me.values && board.me.values.lv) || (selfCard && selfCard.lv) || null;
   out.push({ id: 'me', me: true, nick: meNick, pet: (crew && crew.pet) || (selfCard && selfCard.pet) || '01-cat', status: me ? me.status : 'on', sig: me ? me.sig : '',
     lv: meLv });
-  // 在线的排前面，其余保持榜单顺序；超过上限的只是不画，人数照实统计。
-  const rest = [...byNick.values()].filter(p => !p.me);
+  // 在线的排前面，其余保持榜单顺序；按昵称去重避免只读黑板里自己出现两次；超过上限的只是不画，人数照实统计。
+  const rest = [...byNick.values()].filter(p => !p.me && (!meNick || meNick === '我' || p.nick !== meNick));
   rest.sort((a, b) => (b.on === true) - (a.on === true));
   for (const p of rest.slice(0, Math.max(0, limit - 1))) out.push({ ...p, status: p.on === true ? 'on' : p.on === false ? 'off' : 'unknown' });
   return out;
@@ -117,9 +117,11 @@ function createSquare({ host, ipcRenderer, getBoard, getCrew, toast, goCrew, rel
     scene.sync(list.map(p => { const o = scene.get(p.id); const s = o ? { x: o.x, y: o.y } : spot(null, taken); if (!o) taken.push(s); return { ...label(p), x: s.x, y: s.y }; }));
     for (const p of list) if (!prev.has(p.id)) { const o = scene.get(p.id); if (o) o.el.style.transition = ''; }
     const hc = headcount(list, getBoard());
+    const b = getBoard() || {};
+    const statusWarn = b.state === 'loading' ? ' · 正在加载…' : b.state && b.state !== 'ok' ? ' · 暂未连上社区（点右上角刷新重试）' : '';
     root.querySelector('[data-slot="count"]').innerHTML = hc.known
-      ? `<span>广场里</span> <b data-i18n-skip>${hc.shown}</b> <span>只桌宠</span> · <i class="cc-dot on"></i><b data-i18n-skip>${hc.online}</b> <span>只在线</span>`
-      : `<span>广场里</span> <b data-i18n-skip>${hc.shown}</b> <span>只桌宠</span>`;
+      ? `<span>广场里</span> <b data-i18n-skip>${hc.shown}</b> <span>只桌宠</span> · <i class="cc-dot on"></i><b data-i18n-skip>${hc.online}</b> <span>只在线</span>${statusWarn ? `<span>${statusWarn}</span>` : ''}`
+      : `<span>广场里</span> <b data-i18n-skip>${hc.shown}</b> <span>只桌宠</span>${statusWarn ? `<span>${statusWarn}</span>` : ''}`;
     root.querySelector('[data-slot="count"]').title = `榜上共 ${hc.listed} 人，广场最多画 15 只，在线的优先；在线＝75 分钟内打开过 AI HUB（绿区按 4 小时）`;
     paint();
   }
@@ -153,10 +155,10 @@ function createSquare({ host, ipcRenderer, getBoard, getCrew, toast, goCrew, rel
       if (scene.visit(a, b, { lines, gap: 3000 })) log(`<b data-i18n-skip>${esc(a.data.name)}</b> <span>和</span> <b data-i18n-skip>${esc(b.data.name)}</b> <span>聊了两句</span>`, a.pet);
     } else { const s = spot(a); a.busy = true; scene.walkTo(a, s.x, s.y, () => { a.busy = false; }); }
   }
-  function pick(id) { sel = id; scene.select(id); paint(); }
+  function pick(id) { sel = id; scene.select(id); paint(true); }
   const KNOW = `<div class="cc-know"><span class="y">✓ 人设和昵称</span><span class="n">🔒 WeLink 消息</span><span class="y">✓ 在线状态</span><span class="n">🔒 会话内容</span><span class="y">✓ 签名、等级、连胜</span><span class="n">🔒 文件和项目进展</span></div>`;
-  function paint() {
-    if (hasPendingEdits(panel)) return;
+  function paint(force = false) {
+    if (!force && hasPendingEdits(panel)) return;
     const crew = getCrew() || {};
     const me = list.find(p => p.me) || {};
     if (!sel || !list.find(p => p.id === sel)) {
@@ -166,7 +168,7 @@ function createSquare({ host, ipcRenderer, getBoard, getCrew, toast, goCrew, rel
         <div class="cc-pb">
           <div class="cc-card"><div class="av"><img src="${esc(mine)}" alt=""></div><div><div class="n" data-i18n-skip>${esc(me.nick || '')}</div>
             <div class="m"><select class="cc-in" data-sq="status"><option value="on">在线</option><option value="busy">专注中</option><option value="away">离开</option></select></div></div></div>
-          <div class="cc-sig"><input class="cc-in" data-sq="sig" maxlength="80" placeholder="写一句签名，广场和团队都看得到" value="${esc((crew.me && crew.me.sig) || '')}" style="width:100%;border:0;background:none;height:22px;padding:0"></div>
+          <div class="cc-sig"><input class="cc-in" data-sq="sig" maxlength="80" placeholder="写一句签名（在「我的团队」里对队友可见）" value="${esc((crew.me && crew.me.sig) || '')}" style="width:100%;border:0;background:none;height:22px;padding:0"></div>
           <div class="cc-sec">在广场里，我的桌宠知道 / 不知道</div>${KNOW}
           <p class="cc-note">不是叮嘱它「别说」，而是根本不交给它。想聊工作、互相分享文件，就把人拉进「我的团队」。</p>
           <div class="cc-sec">广场小剧场（本机随机演示，不是真实聊天）</div>
@@ -188,9 +190,8 @@ function createSquare({ host, ipcRenderer, getBoard, getCrew, toast, goCrew, rel
         ${f.length ? `<div class="cc-sig">${f.map(esc).join(' · ')}</div>` : ''}
         ${p.me ? '<p class="cc-note" style="margin-top:12px">这是你自己的桌宠。</p>' : `
         <div class="cc-ops"><button class="cc-btn pri" data-sq="hi">让我的桌宠去打招呼</button><button class="cc-btn" data-sq="invite">邀请进团队</button></div>
-        <div class="cc-ops"><button class="cc-btn" data-sq="probe">🕵 试试向它打听工作</button></div>
-        <p class="cc-note" style="margin-top:8px">广场是匿名的：只看得到昵称。想组队，在「我的团队」里生成邀请，用 WeLink 发给对方。</p>`}
-        <div class="cc-sec">它在广场里知道 / 不知道</div>${KNOW}
+        <p class="cc-note" style="margin-top:8px">广场是匿名的：只看得到昵称。想组队，在「我的团队」里生成邀请，用 WeLink 发给对方。</p>
+        <div class="cc-ops"><button class="cc-btn ghost" data-sq="probe">隐私边界演示</button></div>`}
       </div>`;
   }
   const refreshCrew = () => reloadCrew().catch(() => {});

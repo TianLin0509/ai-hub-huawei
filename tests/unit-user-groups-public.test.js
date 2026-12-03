@@ -76,11 +76,13 @@ test('点按钮开弹层、点复制写剪贴板并提示，心跳重绘按钮�
   const panel = dom.nodes['welink-user-groups-panel'];
   assert.equal(panel.hidden, true);
   assert.equal(IDS.every(id => panel.innerHTML.includes(id)), true);
-  assert.equal((panel.innerHTML.match(/data-wug-copy=/g) || []).length, 2);
+  assert.equal((panel.innerHTML.match(/data-wug-copy=/g) || []).length, 3);
   const rows = panel.innerHTML.split('<div class="wug-row"').slice(1);
-  assert.match(rows[0], /用户群 2 群<span class="wug-tag wug-tag-recommended">推荐<\/span>/);
+  assert.match(rows[0], /用户群 3 群<span class="wug-tag wug-tag-recommended">推荐<\/span>/);
   assert.match(rows[1], /data-full="true"/);
-  assert.match(rows[1], /用户群 1 群<span class="wug-tag wug-tag-full">已满 500 人<\/span>/);
+  assert.match(rows[1], /用户群 2 群<span class="wug-tag wug-tag-full">已满 500 人<\/span>/);
+  assert.match(rows[2], /data-full="true"/);
+  assert.match(rows[2], /用户群 1 群<span class="wug-tag wug-tag-full">已满 500 人<\/span>/);
   assert.ok(rows.every(row => /<span class="wug-action" data-wug-action hidden><\/span>/.test(row)), '每行预留隐藏的操作位');
   assert.ok(dom.nodes.style.textContent.includes('.strip-user-groups'));
 

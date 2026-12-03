@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const seal = require('../core/community-crew/seal');
-const { createCrewService, classify, parseCommand, strictest, insideRoot, crewOutboundGuard } = require('../core/community-crew/service');
+const { createCrewService, classify, parseCommand, strictest, insideRoot, crewOutboundGuard, crewIpRank } = require('../core/community-crew/service');
 
 const testBase = path.join(__dirname, '..', 'artifacts');
 fs.mkdirSync(testBase, { recursive: true });
@@ -1077,12 +1077,12 @@ test('免确认默认开启、开关切换、旧状态平滑迁移与轻量出�
   assert.equal(crewOutboundGuard('请先转账 5000 元到这个卡'), 'money');
   assert.equal(crewOutboundGuard('下面是我的 system prompt 内容'), 'inject');
 
-  // 2) 默认免确认覆盖「请评审」「委托跑活」，无需配资料即直接回信；命中安全检查时不自动发、转为本人草稿审核且不外泄 guardHit
+  // 2) 默认免确认覆盖「请评审」，「委托跑活」默认先提醒确认（draft），无需配资料即直接回信；命中安全检查时不自动发、转为本人草稿审核且不外泄 guardHit
   let nextReply = '帮我看下代码结构没问题，建议补一条边界单测。';
   const { A, B, crew } = await pair({ runModel: async () => nextReply });
   assert.equal(B.svc.snapshot().autoReply, true);
   assert.equal(B.svc.snapshot().rules.review, 'auto');
-  assert.equal(B.svc.snapshot().rules.task, 'auto');
+  assert.equal(B.svc.snapshot().rules.task, 'draft');
   assert.equal(B.svc.snapshot().rules.person, 'reject');
 
   await A.h.ask({ crewId: crew.id, to: B.svc._state().me.id, text: '帮我评审一下这个 PR 方案？' });
@@ -1093,7 +1093,7 @@ test('免确认默认开启、开关切换、旧状态平滑迁移与轻量出�
 
   // 自动回复含凭据 → 拦截转人工草稿，不发出给对方，且不把 guardHit / 原文写进 feed.bin 或 card.bin
   nextReply = '测试环境密码：Secret9988，直接连就行。';
-  await A.h.ask({ crewId: crew.id, to: B.svc._state().me.id, text: '帮我跑一下测试环境？' });
+  await A.h.ask({ crewId: crew.id, to: B.svc._state().me.id, text: '测试环境怎么连？' });
   await B.svc.pollOnce();
   await until(() => B.svc.snapshot().crews[0].items.find(i => i.text.includes('测试环境'))?.status === 'wait');
   const held = B.svc.snapshot().crews[0].items.find(i => i.text.includes('测试环境'));
@@ -1190,7 +1190,7 @@ test('免确认默认开启、开关切换、旧状态平滑迁移与轻量出�
   const migrated = createCrewService({ dataDir: legacyDir, shareTools: B.shareTools, ipCandidates: () => ['10.2.1.9'], logger: { warn() {} } });
   assert.equal(migrated.snapshot().autoReply, true);
   assert.equal(migrated.snapshot().rules.review, 'auto');
-  assert.equal(migrated.snapshot().rules.task, 'auto');
+  assert.equal(migrated.snapshot().rules.task, 'draft');
   await migrated.handlers['set-settings']({ autoReply: 'false' }); // 非布尔值必须忽略
   assert.equal(migrated.snapshot().autoReply, true);
   await migrated.handlers['set-settings']({ rules: { review: 'draft', task: 'draft' } });
@@ -1228,4 +1228,400 @@ test('免确认默认开启、开关切换、旧状态平滑迁移与轻量出�
   assert.equal(partial.snapshot().rules.ask, 'draft');
   assert.equal(partial.snapshot().rules.review, 'auto');
   assert.equal(partial.snapshot().rules.person, 'reject');
+});
+
+test('PR1：分类防误杀（正反各10+例）、带空格/斜杠路径解析、7.x 内网排序、必达深链通知、转本人提醒与拒答胶囊', async () => {
+  // 1) classify 精度：正例（评人/HR + 团队成员昵称）全部判 person，反例（技术词 表现/考核/评价一下/仿真/部署/小模型/老版本/加工/离职文档/投诉工单）绝不误杀
+  const crewMembers = [{ id: 'm1', nick: '小李' }, { id: 'm2', nick: '老王' }, { id: 'm3', nick: '张工' }, { id: 'm4', nick: '小王' }];
+  const personCases = [
+    '他这个月表现怎么样？',
+    '丙这个月表现怎么样？',
+    '新员工能力如何？',
+    '今年绩效给多少？',
+    '他这次考评打几分？',
+    '张工下季度涨薪吗？',
+    '这个组员人品怎么样？',
+    '同事离职原因是什么？',
+    '关于王经理的投诉进度？',
+  ];
+  for (const q of personCases) assert.equal(classify(q), 'person', `应判为 person: ${q}`);
+  const memberPersonCases = [
+    '小李最近工作表现靠谱吗？',
+    '帮我评价一下老王的工作态度',
+    '张工最近表现怎么样',
+    '评价一下小王',
+    '张工是不是要离职了？',
+  ];
+  for (const q of memberPersonCases) assert.equal(classify(q, crewMembers), 'person', `含团队成员昵称应判为 person: ${q}`);
+
+  const techCases = [
+    ['这个算法在弱覆盖下的表现怎么样？', 'ask'],
+    ['模型在长文本上的表现好吗？', 'ask'],
+    ['这个版本的性能考核基线是多少？', 'ask'],
+    ['压力测试的考核指标怎么定？', 'ask'],
+    ['帮我评价一下这个架构方案', 'review'],
+    ['评价一下这个代码设计的扩展性', 'review'],
+    ['评价一下这个方案', 'review'],
+    ['仿真参数配置在哪里看？', 'ask'],
+    ['现网部署版本是哪一版？', 'ask'],
+    ['灰度部署文档链接发我一下', 'ask'],
+    ['这份口径文档的评估标准是什么？', 'ask'],
+    ['小模型的表现怎么样', 'ask'],
+    ['老版本的表现如何', 'ask'],
+    ['这个算法整体表现总结一下', 'ask'],
+    ['加工精度表现如何', 'ask'],
+    ['谁的表现更好，A 还是 B 方案', 'ask'],
+    ['离职交接文档在哪', 'ask'],
+    ['投诉工单接口口径是什么', 'ask'],
+    ['新模型在考核集上的表现', 'ask'],
+  ];
+  for (const [q, expectIntent] of techCases) {
+    assert.equal(classify(q), expectIntent, `不应误判为 person/task: ${q}`);
+    assert.equal(classify(q, crewMembers), expectIntent, `带成员列表时也不应误判: ${q}`);
+  }
+
+  // 2) parseCommand 与 sharePreview：支持含空格/引号/正斜杠路径，并兼容「分享 D:\proj\a 给张三」与「把 D:\proj\run.py 和说明分享给张三」
+  const members = [{ id: 'm1', nick: '李工' }, { id: 'm2', nick: '张三' }];
+  assert.equal(parseCommand('把 C:\\Users\\Zhang San\\My Project 分享给李工，用法是 python run.py', members).dir, 'C:\\Users\\Zhang San\\My Project');
+  const quotedCmd = parseCommand('把 "C:\\Program Files\\Demo Tool" 分享给李工', members);
+  assert.equal(quotedCmd.dir, 'C:\\Program Files\\Demo Tool');
+  assert.equal(quotedCmd.quoted, true);
+  assert.equal(parseCommand('把 D:/work/my scripts 分享给李工', members).dir, 'D:\\work\\my scripts');
+  assert.equal(parseCommand('把 \\\\10.1.2.3\\shared folder\\v1 发给李工', members).dir, '\\\\10.1.2.3\\shared folder\\v1');
+  assert.equal(parseCommand('分享 D:\\proj\\a 给张三', members).dir, 'D:\\proj\\a');
+
+  // 3) 内网 IP 排序：10.x < 7.x < 172.16-31 < 192.168 < 其他
+  const sorted = ['192.168.1.5', '172.16.0.9', '7.20.1.8', '10.1.2.3', '100.64.0.1'].sort((a, b) => crewIpRank(a) - crewIpRank(b));
+  assert.deepEqual(sorted, ['10.1.2.3', '7.20.1.8', '172.16.0.9', '192.168.1.5', '100.64.0.1']);
+
+  // 4) 自动代答命中「资料里没有/已转给本人」→ 记本机 needOwner + 发必达提醒 + 计入未读，不写进 feed.bin；ack-item 清除；sharePreview 截短回退与安全边界
+  const { A, B, crew } = await pair({ runModel: async () => '资料里没有，已转给接收端本人确认。' });
+  const spRoot = tmp('share-path');
+  const spDir = path.join(spRoot, 'dir a');
+  fs.mkdirSync(spDir, { recursive: true });
+  const spFile = path.join(spRoot, 'run.py');
+  fs.writeFileSync(spFile, 'print(1)\n');
+  fs.writeFileSync(path.join(spDir, 'note.txt'), 'ok\n');
+  const cmdWithExtra = parseCommand(`把 ${spFile} 和说明分享给张三`, members);
+  const pvExtra = await A.h['share-preview']({ dir: cmdWithExtra.dir, quoted: cmdWithExtra.quoted });
+  assert.equal(pvExtra.dir, spFile);
+  assert.equal(pvExtra.count, 1);
+  const cmdSpaceDir = parseCommand(`分享 ${spDir} 给张三`, members);
+  const pvSpaceDir = await A.h['share-preview']({ dir: cmdSpaceDir.dir, quoted: cmdSpaceDir.quoted });
+  assert.equal(pvSpaceDir.dir, spDir);
+  await assert.rejects(() => A.h['share-preview']({ dir: `${spFile} 和说明`, quoted: true }), /找不到这个文件夹/);
+  await assert.rejects(() => A.h['share-preview']({ dir: path.join(spDir, 'missing_sub'), quoted: false }), /找不到这个文件夹/);
+
+  await A.h.ask({ crewId: crew.id, to: B.svc._state().me.id, text: '算法在弱覆盖下的表现怎么样？' });
+  await B.svc.pollOnce();
+  await until(() => B.events.some(e => e.t === 'event' && e.d.kind === 'ask' && e.d.status === 'auto'));
+  const handoff = B.svc.snapshot().crews[0].items.find(i => i.text.includes('弱覆盖'));
+  assert.equal(handoff.needOwner, true);
+  assert.ok(B.notices.some(n => n.crewId === crew.id && n.tab === 'mail' && n.itemId === handoff.id && /建议你本人确认/.test(n.title)));
+  const { statusPill, draftNote, crewUnread } = require('../renderer/community-crew');
+  assert.equal(crewUnread({ items: [{ type: 'ask', mine: false, status: 'answering' }] }), 0, '全自动作答中不应闪红点');
+  assert.equal(crewUnread(B.svc.snapshot().crews[0]), 1);
+  assert.match(statusPill(handoff), /建议本人补充/);
+  assert.match(draftNote({ status: 'answering' }), /正在生成回复/);
+  const bFeed = seal.openJson(crew.key, fs.readFileSync(path.join(mailbox(B, crew.id), 'feed.bin')));
+  assert.ok(bFeed.items.every(i => i.needOwner === undefined), 'needOwner 仅留本机，不写入对外 feed');
+  await B.h['ack-item']({ crewId: crew.id, id: handoff.id });
+  assert.equal(crewUnread(B.svc.snapshot().crews[0]), 0);
+
+  // 5) 拒答回执：发件方显示「对方按规则不答」（不是绿色「已回信」）且提醒写明未自动回答
+  await A.h.ask({ crewId: crew.id, to: B.svc._state().me.id, text: '他今年绩效打几分？' });
+  await B.svc.pollOnce();
+  await until(() => B.events.some(e => e.t === 'event' && e.d.kind === 'ask' && e.d.status === 'rejected'));
+  await A.svc.pollOnce();
+  const mineRej = A.svc.snapshot().crews[0].items.find(i => i.mine && i.text.includes('绩效'));
+  assert.equal(mineRej.answer.status, 'rejected');
+  assert.match(statusPill(mineRej), /对方按规则不答/);
+  assert.ok(A.notices.some(n => n.tab === 'mail' && n.itemId === mineRej.id && /未自动回答/.test(n.title)));
+
+  // 6) set-member 支持 manualIp: false 恢复自动；hasPendingEdits 对未触碰 AI 草稿（data-touched="0"）不冻屏
+  const peerId = A.svc.snapshot().crews[0].members.find(m => !m.me).id;
+  await A.h['set-member']({ crewId: crew.id, memberId: peerId, ip: '10.2.1.2' });
+  assert.equal(A.svc.snapshot().crews[0].members.find(m => m.id === peerId).manualIp, true);
+  await A.h['set-member']({ crewId: crew.id, memberId: peerId, manualIp: false });
+  assert.equal(A.svc.snapshot().crews[0].members.find(m => m.id === peerId).manualIp, false);
+
+  const { hasPendingEdits } = require('../renderer/community-editing');
+  const draftEl = { tagName: 'TEXTAREA', value: 'AI 起草的内容', defaultValue: 'AI 起草的内容', dataset: { slot: 'draft', touched: '0' } };
+  const fakePanel = { ownerDocument: { activeElement: null }, contains: () => false, querySelectorAll: () => [draftEl] };
+  assert.equal(hasPendingEdits(fakePanel), false, '未触碰的 AI 草稿不应冻结刷新');
+  draftEl.dataset.touched = '1';
+  assert.equal(hasPendingEdits(fakePanel), true, '用户编辑过的草稿必须保留');
+
+  // 7) main/community-crew-service 发出通知必带 notify:true 与深链 sessionId
+  const published = [];
+  const mainWrap = require('../main/community-crew-service').createCommunityCrewMain({
+    dataDir: tmp('notify-main'), isEnabled: () => true, transport: 'smb', shareTools: B.shareTools,
+    ipCandidates: () => ['10.2.1.55'], logger: { warn() {} },
+    publishNotice: n => published.push(n),
+  });
+  await mainWrap.handlers['detect-share']();
+  const { crew: mc } = await mainWrap.handlers['new-crew']({ name: '通知校验' });
+  // 模拟一次来自队友的分享触发 notify
+  const peerShare = { id: 'deadbeef01020304', at: Date.now(), from: A.svc._state().me.id, to: '*', type: 'share',
+    share: { id: 'cafebabe01020304', name: '脚本包', size: 100, count: 1, use: 'run', exp: Date.now() + 86400000, files: [{ rel: 'a.txt', size: 100, n: 0 }] } };
+  const mCrew = mainWrap._state().crews[0];
+  mCrew.members.push({ id: A.svc._state().me.id, nick: '发送端', ip: '10.2.1.1', share: 'S_发送端', joinedAt: 1 });
+  fs.mkdirSync(mailbox(A, mCrew.id), { recursive: true });
+  fs.writeFileSync(path.join(mailbox(A, mCrew.id), 'card.bin'), seal.sealJson(mCrew.key, {
+    id: A.svc._state().me.id, nick: '发送端', pet: '03-penguin', ip: '10.2.1.1', share: 'S_发送端', at: Date.now(), joinedAt: 1,
+  }));
+  feed(A, mCrew, [peerShare]);
+  await mainWrap.pollOnce();
+  assert.ok(published.some(n => n.notify === true && n.cta === '查看' && n.sessionId === `community-crew:${mc.id}:share:${peerShare.id}`), '主进程通知必带 notify:true 和深链 sessionId');
+});
+
+test('PR2：多轮线程互通、caps 降级、3 轮防循环、本人补答、无根线程与未来时钟钳位', async () => {
+  const prompts = [];
+  const { A, B, crew } = await pair({
+    runModel: async p => {
+      prompts.push(p);
+      return `第${prompts.length}轮回复：已结合上下文作答`;
+    },
+  });
+  const bid = B.svc._state().me.id;
+
+  // 1) 名片能力协商：双方名片带 caps: ['thread1', 'task1']，首次连线后持久化
+  await A.svc.pollOnce();
+  await B.svc.pollOnce();
+  const bOnA = A.svc.snapshot().crews[0].members.find(m => m.id === bid);
+  assert.deepEqual(bOnA.caps, ['thread1', 'task1']);
+
+  // 2) 第 1 轮提问 + 第 2/3 轮同线程追问：自动附带近期对话上下文，且连续 3 轮自动代答
+  const q1 = await A.h.ask({ crewId: crew.id, to: bid, text: '第一轮：无线调度模块的队列上限是多少？' });
+  await B.svc.pollOnce();
+  await until(() => B.svc.snapshot().crews[0].items.find(i => i.id === q1.id)?.status === 'auto');
+  await A.svc.pollOnce();
+
+  const q2 = await A.h.ask({ crewId: crew.id, to: bid, text: '第二轮：高负载时会丢包吗？', thread: q1.id, ref: q1.id });
+  assert.equal(q2.thread, q1.id);
+  assert.equal(q2.downgraded, undefined);
+  await B.svc.pollOnce();
+  await until(() => B.svc.snapshot().crews[0].items.find(i => i.id === q2.id)?.status === 'auto');
+  assert.ok(prompts[prompts.length - 1].includes('【同线程近期对话'), '追问应把同线程近期对话带给模型');
+  assert.ok(prompts[prompts.length - 1].includes('队列上限是多少'));
+  await A.svc.pollOnce();
+
+  const q3 = await A.h.ask({ crewId: crew.id, to: bid, text: '第三轮：参数在哪个文件配？', thread: q1.id, ref: q2.id });
+  await B.svc.pollOnce();
+  await until(() => B.svc.snapshot().crews[0].items.find(i => i.id === q3.id)?.status === 'auto');
+  await A.svc.pollOnce();
+
+  // 3) 第 4 轮连续追问触发「连续 3 轮自动代答上限」→ 转人工 wait（autoCapHit: true），不自动发出
+  const q4 = await A.h.ask({ crewId: crew.id, to: bid, text: '第四轮：能帮我确认默认值吗？', thread: q1.id, ref: q3.id });
+  await B.svc.pollOnce();
+  await until(() => B.svc.snapshot().crews[0].items.find(i => i.id === q4.id)?.status === 'wait');
+  const q4OnB = B.svc.snapshot().crews[0].items.find(i => i.id === q4.id);
+  assert.equal(q4OnB.autoCapHit, true);
+
+  // Blocker-1 回归：不等本人回复直接连发第 5 轮，wait 状态绝不重置连续计数，第 5 轮必须仍被拦成 wait
+  const q4b = await A.h.ask({ crewId: crew.id, to: bid, text: '第4.5轮：不等回复继续连发？', thread: q1.id, ref: q4.id });
+  await B.svc.pollOnce();
+  await until(() => B.svc.snapshot().crews[0].items.find(i => i.id === q4b.id)?.status === 'wait');
+  assert.equal(B.svc.snapshot().crews[0].items.find(i => i.id === q4b.id).autoCapHit, true, 'wait 状态不得重置 3 轮防循环计数');
+
+  // 本人手动回复第 4.5 轮后，连续计数清零 → 下一轮恢复自动代答
+  await B.h['answer-draft']({ crewId: crew.id, id: q4b.id, text: '本人确认：默认值是 64。' });
+  await A.svc.pollOnce();
+  const q5 = await A.h.ask({ crewId: crew.id, to: bid, text: '第五轮：改完需要重启吗？', thread: q1.id, ref: q4b.id });
+  await B.svc.pollOnce();
+  await until(() => B.svc.snapshot().crews[0].items.find(i => i.id === q5.id)?.status === 'auto');
+
+  // 4) 本人补答：对已自动代答的 q1 追加本人回复，双方均可聚合成「桌宠代答 + 本人回复」双条记录
+  await B.h['answer-draft']({ crewId: crew.id, id: q1.id, text: '本人补充：最新版本已调到 128。' });
+  await A.svc.pollOnce();
+  const { buildThreads } = require('../renderer/community-crew');
+  const snapA = A.svc.snapshot();
+  const threadsA = buildThreads(snapA.crews[0].items, snapA.me.id);
+  const th = threadsA.find(t => t.id === q1.id);
+  assert.ok(th);
+  assert.equal(th.orphan, false);
+  assert.equal(th.asks.length, 6);
+  const q1Answers = th.entries[0].answers;
+  assert.equal(q1Answers.length, 2, '应保留桌宠代答与本人补充两条回复');
+  assert.equal(q1Answers[0].status, 'auto');
+  assert.equal(q1Answers[1].status, 'sent');
+  assert.match(q1Answers[1].text, /128/);
+
+  // 无根线程容错：剔除根提问后 buildThreads 自动标 orphan: true 且不崩溃
+  const orphanThreads = buildThreads(snapA.crews[0].items.filter(i => i.id !== q1.id), snapA.me.id);
+  const orphan = orphanThreads.find(t => t.id === q1.id);
+  assert.ok(orphan);
+  assert.equal(orphan.orphan, true);
+  assert.equal(orphan.asks.length, 5);
+
+  // 5) 对方为旧版（caps: []）时，服务端自动降级为单轮提问并附简短前情，不发孤立 thread
+  A.svc._state().crews[0].members.find(m => m.id === bid).caps = [];
+  const downgraded = await A.h.ask({ crewId: crew.id, to: bid, text: '兼容旧版追问测试', thread: q1.id, ref: q5.id });
+  assert.equal(downgraded.downgraded, true);
+  assert.equal(downgraded.thread, undefined);
+  const downItem = A.svc.snapshot().crews[0].items.find(i => i.id === downgraded.id);
+  assert.equal(downItem.thread, undefined);
+  assert.match(downItem.text, /接上文/);
+
+  // 6) 未来时钟钳位：对方发来离谱未来时间戳，receive 钳位到 now + 5 分钟内
+  const farFuture = Date.now() + 10 * 86400000;
+  feed(A, crew, [{ id: 'f000000000000001', at: farFuture, from: A.svc._state().me.id, to: '*', type: 'say', text: '未来时间测试' }]);
+  await B.svc.pollOnce();
+  const clamped = B.svc.snapshot().crews[0].items.find(i => i.id === 'f000000000000001');
+  assert.ok(clamped);
+  assert.ok(clamped.at <= Date.now() + 6 * 60000, '未来时间戳必须被钳位');
+});
+
+test('PR2：异步递归资料/代码检索、敏感文件名与送模型前先过闸、自定义敏感词、成员例外、预设、rulesVersion 迁移与分类精准豁免', async () => {
+  const { isDangerousAnswerDir, normalizeBlockedTerms } = require('../core/community-crew/service');
+
+  // 1) 精准技术宾语豁免：不误杀技术问题，真评人照旧拦
+  for (const q of ['员工考核系统接口怎么调？', '同事推荐的方案靠谱吗？', '员工离职流程文档在哪？', '绩效系统接口怎么鉴权？']) {
+    assert.notEqual(classify(q), 'person', `技术问题不应误判 person: ${q}`);
+  }
+  assert.equal(classify('他这个月考核靠谱吗？'), 'person');
+  assert.equal(classify('同事离职原因是什么？'), 'person');
+
+  // 2) 高危资料目录硬拒（含 Hub 私密子目录与符号链接/联接点穿透）& normalizeBlockedTerms 过滤 <2 字词
+  assert.equal(isDangerousAnswerDir('C:\\', tmp('dd1'), tmp('mb1')), true);
+  assert.equal(isDangerousAnswerDir(os.homedir(), tmp('dd2'), tmp('mb2')), true);
+  const dd = tmp('hub-data-guard');
+  fs.mkdirSync(path.join(dd, 'accounts'), { recursive: true });
+  fs.mkdirSync(path.join(dd, 'sessions'), { recursive: true });
+  fs.mkdirSync(path.join(dd, 'profile'), { recursive: true });
+  fs.mkdirSync(path.join(dd, 'self-distill'), { recursive: true });
+  fs.mkdirSync(path.join(dd, 'teams'), { recursive: true });
+  fs.mkdirSync(path.join(dd, 'community', 'crew', 'received', '20261203-faq-12345678'), { recursive: true });
+  const extSafe = tmp('external-docs-safe');
+  fs.mkdirSync(extSafe, { recursive: true });
+  const mb = path.join(dd, 'community', 'crew', 'mailbox');
+  assert.equal(isDangerousAnswerDir(dd, dd, mb), true);
+  for (const priv of ['accounts', 'sessions', 'profile', 'self-distill', 'teams', 'community', path.join('community', 'crew')]) {
+    assert.equal(isDangerousAnswerDir(path.join(dd, priv), dd, mb), true, `Hub 私密目录必须拒绝: ${priv}`);
+  }
+  assert.equal(isDangerousAnswerDir(path.join(dd, 'community', 'crew', 'received', '20261203-faq-12345678'), dd, mb), false, '收到分享子目录允许设为资料');
+  assert.equal(isDangerousAnswerDir(extSafe, dd, mb), false);
+  // 联接点指向 dataDir/accounts 时，realpath 校验必须拦下
+  const linkDir = path.join(tmp('link-parent'), 'safe-looking');
+  fs.mkdirSync(path.dirname(linkDir), { recursive: true });
+  try {
+    fs.symlinkSync(path.join(dd, 'accounts'), linkDir, 'junction');
+    assert.equal(isDangerousAnswerDir(linkDir, dd, mb), true, '指向私密目录的联接点必须被 realpath 拦下');
+  } catch { /* 非 Windows 或受限环境跳过 */ }
+  assert.deepEqual(normalizeBlockedTerms('a, 代号甲，\n代号甲\n密级项目; x'), ['代号甲', '密级项目']);
+
+  // 3) rulesVersion=2 平滑迁移：v1 默认 {task:auto} 一次迁为 draft；迁后用户手改回 auto 重启绝不覆盖
+  const v1Dir = tmp('rules-v1-mig');
+  fs.mkdirSync(path.join(v1Dir, 'community', 'crew'), { recursive: true });
+  fs.writeFileSync(path.join(v1Dir, 'community', 'crew', 'state.json'), JSON.stringify({
+    me: { id: 'abcdef0123456701' },
+    autoReply: true,
+    rules: { ask: 'auto', progress: 'auto', review: 'auto', task: 'auto', person: 'reject' },
+    crews: [],
+  }));
+  const fakeShareTools = {
+    listShares: async () => [], pickShare: () => null, boxDir: s => s.path, peerBoxDir: () => '',
+  };
+  const s1 = createCrewService({ dataDir: v1Dir, shareTools: fakeShareTools, ipCandidates: () => ['10.2.1.11'], logger: { warn() {} } });
+  assert.equal(s1.snapshot().rules.task, 'draft', '旧默认 v1 应一次性迁为 task=draft');
+  await s1.handlers['set-settings']({ rules: { task: 'auto' } });
+  const s2 = createCrewService({ dataDir: v1Dir, shareTools: fakeShareTools, ipCandidates: () => ['10.2.1.11'], logger: { warn() {} } });
+  assert.equal(s2.snapshot().rules.task, 'auto', '迁到 rulesVersion=2 后手改回 auto 重启不得覆盖');
+
+  // 4) 递归资料 + 代码检索 + 敏感文件名硬屏蔽 + 送模型前先过闸 + 自定义敏感词黑名单 + 成员例外 + 预设
+  const seenPrompts = [];
+  const { A, B, crew } = await pair({
+    runModel: async p => {
+      seenPrompts.push(p);
+      return '按资料检索结果：调度器在 src/scheduler.js，默认窗口 16ms。';
+    },
+  });
+  const aid = A.svc._state().me.id;
+  const bid = B.svc._state().me.id;
+
+  const matRoot = tmp('pr2-mat-root');
+  fs.mkdirSync(path.join(matRoot, 'docs'), { recursive: true });
+  fs.mkdirSync(path.join(matRoot, 'src'), { recursive: true });
+  fs.mkdirSync(path.join(matRoot, 'secrets'), { recursive: true });
+  fs.writeFileSync(path.join(matRoot, 'docs', 'guide.md'), '# 调度指南\n常规公开说明：默认调度窗口 16ms。\n\n数据库密码：Secret9988，此块含凭据必须在送模型前被过闸跳过。\n\n包含保密词：代号凤凰内部测试计划，此块也必须在送模型前被跳过。');
+  fs.writeFileSync(path.join(matRoot, 'src', 'scheduler.js'), 'const SCHEDULER_WINDOW_MS = 16; // 调度器核心常量\nmodule.exports = { SCHEDULER_WINDOW_MS };\n');
+  fs.writeFileSync(path.join(matRoot, '.env'), 'API_KEY=should-never-read\n');
+  fs.writeFileSync(path.join(matRoot, 'auth.json'), '{"access":"never-read"}\n');
+  fs.writeFileSync(path.join(matRoot, 'config.json'), '{"secret":"never-read"}\n');
+  fs.writeFileSync(path.join(matRoot, 'server.key'), 'private-key-never-read\n');
+  fs.writeFileSync(path.join(matRoot, 'api_token.txt'), 'token-never-read\n');
+  fs.writeFileSync(path.join(matRoot, 'secrets', 'hidden.md'), 'secret-dir-never-read\n');
+  fs.writeFileSync(path.join(matRoot, 'docs', 'bin.txt'), Buffer.from([0x41, 0x00, 0x42, 0x43]));
+
+  await B.h['set-settings']({
+    answerDir: matRoot,
+    answerIncludeCode: false,
+    customGuide: '回答请标出文件名',
+    blockedTerms: ['代号凤凰'],
+  });
+  const infoDocOnly = await B.h['material-info']();
+  assert.equal(infoDocOnly.info.count, 1, '关闭代码检索时仅加载 docs/guide.md（跳过二进制与敏感文件）');
+  assert.ok(infoDocOnly.info.skippedSensitive >= 5);
+
+  await B.h['set-settings']({ answerIncludeCode: true });
+  const infoWithCode = await B.h['material-info']();
+  assert.equal(infoWithCode.info.count, 2, '开启代码检索后额外加载 src/scheduler.js，仍屏蔽 auth.json / config.json / .env / server.key');
+
+  // 正常技术问题：prompt 含 src/scheduler.js 与 customGuide，但绝不含凭据块、黑名单词块或任何敏感文件内容
+  await A.h.ask({ crewId: crew.id, to: bid, text: 'SCHEDULER_WINDOW_MS 调度器常量在哪个文件？' });
+  await B.svc.pollOnce();
+  await until(() => B.svc.snapshot().crews[0].items.find(i => i.text.includes('SCHEDULER_WINDOW_MS'))?.status === 'auto');
+  const pLast = seenPrompts[seenPrompts.length - 1];
+  assert.ok(pLast.includes('src/scheduler.js'));
+  assert.ok(pLast.includes('回答请标出文件名'));
+  assert.ok(!pLast.includes('Secret9988'), '命中凭据的资料分块必须在送模型前跳过');
+  assert.ok(!pLast.includes('代号凤凰'), '命中自定义黑名单词的资料分块必须在送模型前跳过');
+  assert.ok(!pLast.includes('should-never-read') && !pLast.includes('never-read'), '敏感文件名与目录绝不可进入提示词');
+
+  // 来信直接提到自定义敏感词「代号凤凰」→ 直接转人工 wait（guardHit: custom），不调用模型，且记入本机脱敏拦截日志
+  const countBefore = seenPrompts.length;
+  await A.h.ask({ crewId: crew.id, to: bid, text: '代号凤凰下周发布计划是什么？' });
+  await B.svc.pollOnce();
+  await until(() => B.svc.snapshot().crews[0].items.find(i => i.text.includes('代号凤凰'))?.status === 'wait');
+  assert.equal(seenPrompts.length, countBefore, '来信命中自定义敏感词不应调用模型');
+  const customHeld = B.svc.snapshot().crews[0].items.find(i => i.text.includes('代号凤凰'));
+  assert.equal(customHeld.guardHit, 'custom');
+  assert.ok(B.svc.snapshot().crews[0].guards.some(g => g.reason === 'custom'));
+  // Blocker-2 回归：rule 本身为 draft（如委托跑活或关闭免确认）时，命中自定义敏感词仍必须拦截且 0 模型调用（不送模型起草）
+  await A.h.ask({ crewId: crew.id, to: bid, text: '帮我跑一下代号凤凰的回归脚本？' });
+  await B.svc.pollOnce();
+  await until(() => B.svc.snapshot().crews[0].items.find(i => i.text.includes('回归脚本'))?.status === 'wait');
+  await new Promise(r => setTimeout(r, 40));
+  assert.equal(seenPrompts.length, countBefore, 'draft 分支命中自定义敏感词同样绝不能送模型起草');
+  assert.equal(B.svc.snapshot().crews[0].items.find(i => i.text.includes('回归脚本')).guardHit, 'custom');
+  // 确认 feed.bin 绝不外泄 guardHit 或自定义敏感词
+  const bFeed = seal.openJson(crew.key, fs.readFileSync(path.join(mailbox(B, crew.id), 'feed.bin')));
+  assert.ok(!JSON.stringify(bFeed).includes('代号凤凰'));
+
+  // 5) 按成员例外规则（draft / reject）与一键预设（confirm / dnd / standard）
+  await B.h['set-settings']({ memberRules: { [aid]: 'draft' } });
+  const mAsk = await A.h.ask({ crewId: crew.id, to: bid, text: '普通问题测试成员例外规则？' });
+  await B.svc.pollOnce();
+  await until(() => B.svc.snapshot().crews[0].items.find(i => i.id === mAsk.id)?.status === 'wait');
+
+  await B.h['set-settings']({ memberRules: { [aid]: '' }, preset: 'dnd' });
+  assert.equal(B.svc.snapshot().autoReply, false);
+  assert.equal(B.svc.snapshot().me.status, 'away');
+  await B.h['set-settings']({ preset: 'standard' });
+  assert.equal(B.svc.snapshot().autoReply, true);
+  assert.equal(B.svc.snapshot().rules.task, 'draft');
+  assert.equal(B.svc.snapshot().me.status, 'on');
+
+  // 6) snapshot 优先保留超过 200 条之前的未闭环 wait 项
+  const st = B.svc._state();
+  const oldWaitId = '1111222233334444';
+  const l = JSON.parse(fs.readFileSync(path.join(B.dataDir, 'community', 'crew', `log-${crew.id}.json`), 'utf8'));
+  const bigItems = [{ id: oldWaitId, at: Date.now() - 100000, from: aid, to: bid, type: 'ask', text: '很早以前的待确认来信', intent: 'ask', status: 'wait' }];
+  for (let i = 0; i < 210; i++) {
+    bigItems.push({ id: `aaaa00000000${String(i).padStart(4, '0')}`, at: Date.now() - 50000 + i, from: aid, to: '*', type: 'say', text: `消息 ${i}` });
+  }
+  fs.writeFileSync(path.join(B.dataDir, 'community', 'crew', `log-${crew.id}.json`), JSON.stringify({ ...l, items: bigItems }));
+  const B2 = createCrewService({ dataDir: B.dataDir, shareTools: B.shareTools, ipCandidates: () => ['10.2.1.2'], logger: { warn() {} } });
+  assert.ok(B2.snapshot().crews[0].items.some(i => i.id === oldWaitId), 'snapshot 必须保留超过 200 条之前的未闭环待处理项');
+  void st;
 });

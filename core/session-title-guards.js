@@ -3,6 +3,7 @@
 const { KIND_LABELS, HARNESS_LABELS } = require('./ai-kinds.js');
 const { isBackgroundPurpose } = require('./session-background-purpose');
 const LEGACY_BRIDGE_PREFIX = /^AI\u7279\u6218\u961f\s*[·・]\s*/;
+const LEGACY_PLATE_MARK = /^(Q\d+ · )\u5bb6「/;
 
 function escapeRegExp(value) {
   return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

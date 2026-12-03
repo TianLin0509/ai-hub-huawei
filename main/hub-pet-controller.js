@@ -540,7 +540,7 @@ function createHubPetController({
     const sessionId = String(payload.sessionId || '').slice(0, 160);
     // 公司助理的提醒本来就经提醒总线交给了桌宠（onNotice），这里只拦掉重复的那张通知卡。
     // 团队来信（community-crew）同样已经经提醒总线交给桌宠，不再重复说一遍（2026-11-30 RSI）。
-    if (payload.kind === 'assistant' && (sessionId === 'company-assistant' || sessionId === 'community-crew')) return true;
+    if (payload.kind === 'assistant' && (sessionId === 'company-assistant' || sessionId === 'community-crew' || sessionId.startsWith('community-crew:'))) return true;
     const kind = NOTIFY_KIND[payload.kind] || (sessionId.startsWith('web:') ? 'web' : 'session');
     const at = Number(payload.completedAt) || now();
     onNotice({
@@ -831,9 +831,9 @@ function createHubPetController({
       return;
     }
     // 团队来信：去社区「我的团队」，不去助理页（2026-11-30 RSI）。
-    if (sessionId === 'community-crew') {
+    if (sessionId === 'community-crew' || (typeof sessionId === 'string' && sessionId.startsWith('community-crew:'))) {
       try { focusPrimaryWindow?.(); } catch (_) {}
-      try { sendToRenderer?.('desktop-notification:open-session', { sessionId }); } catch (_) {}
+      try { sendToRenderer?.('desktop-notification:open-session', { sessionId: String(sessionId).slice(0, 160) }); } catch (_) {}
       return;
     }
     // 只有通知卡片（会话完成等）直接跳会话；助理的简报、会前准备等仍打开助理页并定位到那一条。

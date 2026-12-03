@@ -407,8 +407,11 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
       state = next;
       const m = state.meeting, asr = state.asr || {};
       if (state.meetingError) message(`这场会议暂时读不出：${state.meetingError}。文件仍在原处，其他会议不受影响。`, { fromPoll: true });
-      const history = '<option value="">历史会议…</option>' + state.meetings.map(x => `<option value="${esc(x.id)}" ${x.id === id ? 'selected' : ''}>${esc(x.title)} · ${shortDate(x.startedAt)}${x.videoBytes ? ' · ' + size(x.videoBytes) : ''}</option>`).join('');
+      const history = '<option value="">历史会议…</option>' + state.meetings.map(x => `<option value="${esc(x.id)}" ${x.id === id ? 'selected' : ''}>${shortDate(x.startedAt)} ${esc(x.title)}${x.videoBytes ? ' · ' + size(x.videoBytes) : ''}</option>`).join('');
       renderSpeakers(m); renderGlossaryHints(m);
+      // 还叫「未命名会议」的历史会议：菜单里给「一键补名」（2026-12-03）。
+      const unnamed = state.meetings.filter(x => (!x.title || x.title === '未命名会议') && !['recording', 'paused'].includes(x.state)).length;
+      el('autoname').hidden = !unnamed; el('autoname-text').textContent = unnamed ? `${unnamed} 场会议还没有名字` : '';
       const videoTotal = state.meetings.reduce((n, x) => n + (x.videoBytes || 0), 0);
       el('video-total').textContent = videoTotal ? `全部录像占用 ${size(videoTotal)}` : '';
       renderStorage(state.storage);
@@ -571,6 +574,12 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
     if (op === 'new') { if (capture?.running) throw new Error('请先点「结束会议」，没存完的内容会留在这一场里。'); selectMeeting(''); el('title').value = ''; el('title').focus({ preventScroll: true }); return; }
     if (op === 'sources') { const r = await call('meeting-sources'), select = root.querySelector('[data-m="source"]'); sourceList = rankSources(r.sources); select.innerHTML = sourceList.map(s => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join(''); select.value = initialSource(sourceList, pickedSource); renderSourceGrid(); preview(); return; }
     if (op === 'install') { await call('meeting-asr-install'); await refresh(); return; }
+    if (op === 'autoname') {
+      message('正在补名…');
+      const r = await call('meeting-autoname');
+      message(r.named.length ? `已给 ${r.named.length} 场会议补上名字${r.left ? `；另有 ${r.left} 场没找到可用的名字，打开后点标题旁的笔可手动改` : ''}` : '没找到可用的名字（当天没有 WeLink 会议记录，纪要里也没有议题）；打开会议后点标题旁的笔可手动改');
+      el('history').dataset.html = ''; return;
+    }
     if (op === 'cancel-record-only') { el('record-only-confirm').hidden = true; const start = root.querySelector('[data-act="start"]'); start.disabled = false; start.focus({ preventScroll: true }); return; }
     if (op === 'start' || op === 'start-without-asr') {
       const selected = root.querySelector('[data-m="source"]').value; if (!selected) throw new Error('先刷新并选择共享窗口');
