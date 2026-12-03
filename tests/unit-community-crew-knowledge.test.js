@@ -205,7 +205,7 @@ test('PR A：多项目目录授权、历史会话默认关+按开关/按成员�
 
   // 1) 多项目目录授权 + 拒绝高危目录
   assert.equal(B.svc.snapshot().answerIncludeHistory, false, '历史会话自动代答默认必须关闭（1A）');
-  assert.throws(() => B.h['set-settings']({ addAnswerDir: os.homedir() }), /私密目录|专门的资料/);
+  await assert.rejects(() => B.h['set-settings']({ addAnswerDir: os.homedir() }), /私密目录|专门的资料/);
   await B.h['set-settings']({ addAnswerDir: proj1 });
   await B.h['set-settings']({ addAnswerDir: proj2 });
   assert.deepEqual(B.svc.snapshot().answerDirs, [proj1, proj2]);
@@ -449,7 +449,7 @@ test('PR A 回归（B4/S3/S6）：多目录独立保底配额不饿死、超 10 
   await node.h['set-settings']({ answerDirs: extraDirs.slice(0, 10) });
   assert.equal(node.svc.snapshot().answerDirs.length, 10);
   await node.h['set-settings']({ addAnswerDir: secondDir }); // 重复已有目录不报错
-  assert.throws(() => node.h['set-settings']({ addAnswerDir: extraDirs[10] }), /最多同时授权 10 个资料目录/);
+  await assert.rejects(() => node.h['set-settings']({ addAnswerDir: extraDirs[10] }), /最多同时授权 10 个资料目录/);
 
   // S6：lookupDraft 模型超时时给出超时原因提示而非「未配置模型」
   const { crew } = await node.h['new-crew']({ name: '超时文案组' });

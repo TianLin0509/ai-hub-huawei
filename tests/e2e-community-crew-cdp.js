@@ -75,6 +75,9 @@ async function run() {
     // ---- 甲：广场 ----
     await A.c.eval(`localStorage.setItem('community.sub','square')`);
     await A.click('#btn-community');
+    // 子页记忆在页面建好时就读了，这里显式点一下「广场」（2026-12-04：原写法依赖 localStorage 时序，基线上也会卡在这一步）。
+    await A.wait(`!!document.querySelector('#community-page [data-cmy-sub="square"]')`, 'subtabs');
+    await A.click('#community-page [data-cmy-sub="square"]');
     await A.wait(`document.querySelectorAll('#community-page .cmy-sub[data-sub="square"].on .cc-pet').length>=5`, 'plaza pets');
     await sleep(5000);
     await A.shot('01-广场');

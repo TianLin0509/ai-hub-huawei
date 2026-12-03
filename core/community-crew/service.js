@@ -17,6 +17,7 @@ const crypto = require('node:crypto');
 const seal = require('./seal');
 const lanShare = require('./lan-share');
 const lanHttp = require('./lan-http');
+const { sharedProbe } = require('./path-probe');
 const intranet = require('../intranet-address');
 
 const POLL_MS = 8000;
@@ -51,7 +52,7 @@ const MATERIAL_MAX_DEPTH = 8;
 const MATERIAL_MAX_DIRS = 1000;
 const MATERIAL_MAX_FILE_BYTES = 256 * 1024;
 const MATERIAL_MAX_CHARS = 24000;
-const MATERIAL_CACHE_MS = 30000;
+const MATERIAL_CACHE_MS = 5 * 60000; // 资料目录 5 分钟重扫一次（原 30 秒）；规则页资料目录旁的「刷新」会立即重扫
 const ANSWER_DIRS_MAX = 10;
 const FAQ_MAX_BYTES = 64 * 1024;
 const FAQ_MAX_ENTRIES = 120;
@@ -107,9 +108,10 @@ function hitBlockedTerm(text, terms) {
 function safeRealpathSync(p) {
   try { return fs.realpathSync(p); } catch { return path.resolve(String(p || '')); }
 }
-function isDangerousAnswerDir(dir, dataDir, privateMailbox) {
+// knownReal：调用方已用异步探测（path-probe）拿到的真实路径；给了就不再对 dir 做同步 realpath（网络路径会卡主进程）。
+function isDangerousAnswerDir(dir, dataDir, privateMailbox, knownReal = '') {
   const raw = path.resolve(String(dir || ''));
-  const real = safeRealpathSync(raw);
+  const real = knownReal ? path.resolve(String(knownReal)) : safeRealpathSync(raw);
   const candidates = raw.toLowerCase() === real.toLowerCase() ? [raw] : [raw, real];
   const homeRaw = (() => { try { return path.resolve(os.homedir()); } catch { return ''; } })();
   const homeReal = homeRaw ? safeRealpathSync(homeRaw) : '';
@@ -1411,7 +1413,25 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
   }
 
   // ---------- 可外答资料（多目录异步递归检索 + 常用口径笔记 + 可选历史会话/记忆 + 敏感硬屏蔽 + 30s 缓存） ----------
-  function normalizeAnswerDirs(raw, { validate = false } = {}) {
+  // 资料目录的存在性先在 set-settings 入口异步校验（prevalidateAnswerDirs，网络盘不卡主进程），
+  // 结果放这里；normalizeAnswerDirs 校验时优先用它，没有才退回同步检查（只剩内部直接调用的老路径）。
+  const validatedDirs = new Map();
+  async function prevalidateAnswerDirs(patch = {}) {
+    const want = [];
+    if (Array.isArray(patch.answerDirs)) want.push(...patch.answerDirs);
+    else if (patch.answerDir != null) want.push(patch.answerDir);
+    if (patch.addAnswerDir != null) want.push(patch.addAnswerDir);
+    for (const item of want) {
+      const d = String(item || '').trim();
+      if (!d) continue;
+      const r = await sharedProbe().probe(d, { timeoutMs: 4000, force: true });
+      if (r.ok) { validatedDirs.set(path.resolve(d).toLowerCase(), { at: now(), real: r.real }); continue; }
+      if (r.reason === 'unknown') throw new Error(`资料文件夹 4 秒内没有响应（可能是断开的网络盘），请稍后再试或换一个本机目录：${d}`);
+      throw new Error(`资料文件夹不存在：${d}`);
+    }
+  }
+  // trusted：已授权过的目录 key，添加新目录时不再重验（旧目录在断开的网络盘上时，同步检查会让整窗卡约 21 秒）。
+  function normalizeAnswerDirs(raw, { validate = false, trusted = null } = {}) {
     const arr = Array.isArray(raw) ? raw : [];
     const out = [];
     const seen = new Set();
@@ -1424,9 +1444,11 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
         if (validate) throw new Error(`最多同时授权 ${ANSWER_DIRS_MAX} 个资料目录，请先移除不常用的目录`);
         break;
       }
-      if (validate) {
-        if (!fs.existsSync(d) || !fs.statSync(d).isDirectory()) throw new Error(`资料文件夹不存在：${d}`);
-        if (isDangerousAnswerDir(d, dataDir, privateMailbox)) throw new Error('为防误扫系统或本软件私密目录，请选择专门的资料或项目子目录');
+      if (validate && !(trusted && trusted.has(key))) {
+        const pre = validatedDirs.get(key);
+        const fresh = pre && now() - pre.at < 60000;
+        if (!fresh && (!fs.existsSync(d) || !fs.statSync(d).isDirectory())) throw new Error(`资料文件夹不存在：${d}`);
+        if (isDangerousAnswerDir(d, dataDir, privateMailbox, fresh ? pre.real : '')) throw new Error('为防误扫系统或本软件私密目录，请选择专门的资料或项目子目录');
       }
       seen.add(key);
       out.push(d);
@@ -1526,7 +1548,8 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
     let totalBytes = 0, skippedSensitive = 0;
     const dirCount = Math.max(1, dirs.length);
     // 多项目授权时为每个目录分配独立保底配额，防止第 1 个大项目仓库饿死后续已授权目录。
-    const perDirMaxFiles = dirCount === 1 ? MATERIAL_MAX_FILES : Math.max(80, Math.floor(1200 / dirCount));
+    // 多目录合计压到 600 个文件（原 1200）：每 5 分钟全量重读一次，量大了主进程吃不消（2026-12-04）。
+    const perDirMaxFiles = dirCount === 1 ? MATERIAL_MAX_FILES : Math.max(80, Math.floor(600 / dirCount));
     const perDirMaxDirs = dirCount === 1 ? MATERIAL_MAX_DIRS : Math.max(200, Math.floor(2000 / dirCount));
     for (const dir of dirs) {
       const dirName = path.basename(dir) || dir;
@@ -1634,12 +1657,22 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
     const idx = await loadMaterialIndex();
     if (!idx || !idx.files.length) return { text: '', sources: [] };
     // 送模型前先过闸：任意分块命中凭据规则或自定义敏感词黑名单直接跳过，避免明文进入模型提示词。
-    const safeChunks = [];
-    for (const f of idx.files) {
-      for (const ch of splitMaterialChunks(f.rel, f.text)) {
-        if (crewOutboundGuard(ch.text) || hitBlockedTerm(ch.text, blockedTerms)) continue;
-        safeChunks.push({ ...ch, dir: f.dir, dirName: f.dirName });
+    // 切块 + 过闸的结果按「资料索引 + 黑名单」缓存：每封来信都全量重切重查，几百个文件时会让主进程卡顿。
+    // 首次计算时每处理 40 个文件让出一次事件循环，界面和其它 IPC 不被饿着（2026-12-04）。
+    const termsKey = JSON.stringify(blockedTerms || []);
+    let safeChunks = idx._safeChunks && idx._safeChunksKey === termsKey ? idx._safeChunks : null;
+    if (!safeChunks) {
+      safeChunks = [];
+      let n = 0;
+      for (const f of idx.files) {
+        if (++n % 40 === 0) await new Promise(resolve => setImmediate(resolve));
+        for (const ch of splitMaterialChunks(f.rel, f.text)) {
+          if (crewOutboundGuard(ch.text) || hitBlockedTerm(ch.text, blockedTerms)) continue;
+          safeChunks.push({ ...ch, dir: f.dir, dirName: f.dirName });
+        }
       }
+      Object.defineProperty(idx, '_safeChunks', { value: safeChunks, writable: true, configurable: true, enumerable: false });
+      Object.defineProperty(idx, '_safeChunksKey', { value: termsKey, writable: true, configurable: true, enumerable: false });
     }
     if (!safeChunks.length) return { text: '', sources: [] };
     const tokens = extractQueryTokens(query);
@@ -2612,7 +2645,8 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
     if (patch.addAnswerDir != null) {
       const d = String(patch.addAnswerDir || '').trim();
       if (d) {
-        const nextDirs = normalizeAnswerDirs([...(s.answerDirs || []), d], { validate: true });
+        const trusted = new Set((s.answerDirs || []).map(x => path.resolve(String(x || '').trim()).toLowerCase()));
+        const nextDirs = normalizeAnswerDirs([...(s.answerDirs || []), d], { validate: true, trusted });
         if (JSON.stringify(nextDirs) !== JSON.stringify(s.answerDirs || [])) {
           s.answerDirs = nextDirs;
           s.answerDir = nextDirs[0] || '';
@@ -2970,8 +3004,15 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
     if (task.status !== 'pending' && task.status !== 'interrupted') throw new Error('当前状态无法重复启动');
     if (!taskRunner || typeof taskRunner.start !== 'function') throw new Error('当前版本或环境未启用本地委托执行器');
     const cleanCwd = String(cwd || '').trim();
-    if (!cleanCwd || !fs.existsSync(cleanCwd) || !fs.statSync(cleanCwd).isDirectory()) throw new Error('请选择一个真实存在的项目工作目录');
-    if (isDangerousAnswerDir(cleanCwd, dataDir, privateMailbox)) {
+    // 异步探测并限时：工作目录在已断开的网络共享上时，同步 existsSync 会让整个窗口卡 20 秒以上。
+    const probed = cleanCwd ? await sharedProbe().probe(cleanCwd, { timeoutMs: 4000, force: true }) /* 用户亲手选的目录：不看缓存，强制重探 */ : { ok: false, reason: 'missing' };
+    if (!probed.ok && probed.reason === 'unknown') {
+      throw new Error(probed.why === 'busy'
+        ? '这个目录在网络盘上，后台正在等别的网络盘响应，请过半分钟再试（或换一个本机目录）'
+        : '这个工作目录 4 秒内没有响应（可能是断开的网络盘），请换一个本机目录');
+    }
+    if (!probed.ok) throw new Error('请选择一个真实存在的项目工作目录');
+    if (isDangerousAnswerDir(cleanCwd, dataDir, privateMailbox, probed.real)) {
       throw new Error('为防误操作，禁止将系统盘根目录、用户主目录、系统目录或本软件数据目录作为委托工作区');
     }
     if (runningTaskCount() >= TASK_MAX_CONCURRENT) {
@@ -3103,9 +3144,9 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
     await publishTaskResult(crew, task, 'done', clean);
     return { ok: true };
   }
-  function taskWorkspaces() {
+  async function taskWorkspaces() {
     if (taskRunner && typeof taskRunner.listWorkspaces === 'function') {
-      return { ok: true, ...taskRunner.listWorkspaces() };
+      return { ok: true, ...(await taskRunner.listWorkspaces()) };
     }
     const wg = require('../workspace-guard');
     return { ok: true, workspaces: [], guardNoteOn: wg.note('codeagent', true), guardNoteOff: wg.note('codeagent', false), kind: 'codeagent' };
@@ -3388,7 +3429,7 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
     'set-member': req => setMember(req),
     'test-member': req => testMember(req),
     'set-me': req => setMe(req),
-    'set-settings': req => setSettings(req),
+    'set-settings': async req => { await prevalidateAnswerDirs(req || {}); return setSettings(req); },
     say: req => say(req),
     ask: req => ask(req),
     'answer-draft': req => answerDraft(req),

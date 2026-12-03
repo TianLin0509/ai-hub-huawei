@@ -5,12 +5,12 @@
 // - 策略准入：显式校验 core/company-ai-policy.js；
 // - 结果采集：订阅 transcriptTap（turn-complete / turn-aborted / turn-error）+ codeagentScreenErrors + main/team/turn-reconcile.js 30 秒兜底 + sessionManager.on('session-exited')，读终态复用 core/feature-agent-finals.js；
 // - 绝不自动回传、绝不在重启后自动重发首条任务提示词。
-const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const workspaceGuardMod = require('../core/workspace-guard');
 const companyPolicy = require('../core/company-ai-policy');
 const { isDangerousAnswerDir } = require('../core/community-crew/service');
+const { sharedProbe } = require('../core/community-crew/path-probe');
 
 const SEND_TIMEOUT_MS = 120000;
 const RECONCILE_INTERVAL_MS = 30000;
@@ -61,6 +61,7 @@ function createCrewTaskRunner({
   timers = { setInterval, clearInterval, setTimeout, clearTimeout },
   now = Date.now,
   logger = console,
+  pathProbe = sharedProbe(),
 } = {}) {
   const activeSessions = new Map(); // sessionId → { taskId, crewId, startedAt, lastTurnKey, unconfirmed }
   let callbacks = { onTurnComplete: () => {}, onTurnError: () => {}, onSessionExited: () => {} };
@@ -340,30 +341,25 @@ function createCrewTaskRunner({
     return { ok: true };
   }
 
-  function listWorkspaces() {
-    const out = [];
-    const seen = new Set();
+  // 委托工作区候选：最近会话的工作目录里挑前 12 个还在的。
+  // 2026-12-04 改异步：原来逐个同步 existsSync，会话目录在已断开的网络共享上时每个卡约 21 秒，
+  // 点开「我的团队」就整窗无响应。现在小批量异步探测，单个 1.5 秒、整体 3 秒截止，不可达的目录记住 10 分钟。
+  async function listWorkspaces() {
     const raw = [];
     try {
       if (typeof getRecentSessions === 'function') raw.push(...(getRecentSessions() || []));
       else if (sessionManager && typeof sessionManager.getAllSessions === 'function') raw.push(...(sessionManager.getAllSessions() || []));
     } catch { /* 忽略 */ }
     raw.sort((a, b) => (Number(b && (b.lastActiveAt || b.updatedAt || b.createdAt)) || 0) - (Number(a && (a.lastActiveAt || a.updatedAt || a.createdAt)) || 0));
-    for (const s of raw) {
-      const cwd = String((s && (s.cwd || s.workdir || s.dir)) || '').trim();
-      if (!cwd) continue;
-      const key = path.resolve(cwd).toLowerCase();
-      if (seen.has(key)) continue;
-      try {
-        if (!fs.existsSync(cwd) || !fs.statSync(cwd).isDirectory()) continue;
-        if (isDangerousAnswerDir(cwd, dataDir, privateMailbox)) continue;
-      } catch { continue; }
-      seen.add(key);
-      out.push({ path: cwd, name: path.basename(cwd) || cwd });
-      if (out.length >= 12) break;
-    }
+    const cwds = raw.map(s => String((s && (s.cwd || s.workdir || s.dir)) || '').trim()).filter(Boolean);
+    const r = await pathProbe.firstAvailable(cwds, {
+      limit: 12,
+      accept: hit => { try { return !isDangerousAnswerDir(hit.path, dataDir, privateMailbox, hit.real); } catch { return false; } },
+    });
     return {
-      workspaces: out,
+      workspaces: r.list.map(hit => ({ path: hit.path, name: path.basename(hit.path) || hit.path })),
+      slowSkipped: r.timedOut,
+      unchecked: r.unchecked,
       guardNoteOn: workspaceGuardMod.note('codeagent', true),
       guardNoteOff: workspaceGuardMod.note('codeagent', false),
       kind: 'codeagent',

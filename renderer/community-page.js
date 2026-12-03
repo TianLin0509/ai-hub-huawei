@@ -286,6 +286,7 @@ function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels =
     });
   }
   function setSub(next, mode) {
+    subSeq++;
     if (!SUBS.some(x => x.id === next)) next = 'board';
     // 纯离线：广场和团队都不可用，只显示锁定的一行字（排行榜子页里）。
     if (data && data.state === 'disabled') next = 'board';
@@ -381,21 +382,34 @@ function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels =
     Object.assign(page.style, { left: left + 'px', top: top + 'px', bottom: Math.max(0, bottom) + 'px' });
   }
   const onResize = () => place();
+  // 打开序号与子页切换序号：打开过程中有 await，期间用户关掉社区、再开一次或自己切了子页，后面的步骤就不再执行（2026-12-04）。
+  let openSeq = 0, subSeq = 0;
   async function open(crewTarget = null) {
+    const myOpen = ++openSeq;
     build(); closeOtherPanels();
     for (const name of ['__teamHide', '__avatarHide', '__weclawHide', '__skillPlazaHide', '__cloudHide', '__webSessionHide', '__webRoundtableHide', '__welinkBlackboardHide', '__profileHide', '__companyRoomsHide', '__companyMeetingHide', '__assistantHide', '__wirelessHide', '__companyAssistantHide', '__companyForumHide', '__companyPptHide', '__companyAttendanceHide', '__companyW3Hide', '__rulesHide', '__writingHide', '__xresearchHide', '__studyHide', '__ranHide']) window[name]?.();
     page.hidden = false; document.body.classList.add('community-page-open'); place();
     nav()?.classList.add('active');
     window.addEventListener('resize', onResize);
     if (!data) { data = { state: 'loading' }; render(); }
+    // 先把子页画出来，再在后台读团队数据（2026-12-04）：原来先 await 桌宠设置和团队数据再显示，主进程一忙整页就空白。
+    if (crewTarget) sub = 'crew';
+    const subAtOpen = sub;
+    setSub(sub);
+    const mySub = subSeq;
+    const stale = () => myOpen !== openSeq || !page || page.hidden;
+    if (crew && sub !== 'crew') {
+      const p = crew.load();
+      // 没选过子页、又已经有团队：数据回来后切到「我的团队」（期间用户自己点了别的子页就不动）。
+      if (!savedSub && !crewTarget) void p.then(() => { if (!stale() && subSeq === mySub && sub === subAtOpen && crew.snapshot()?.crews?.length) setSub('crew'); });
+    }
     try { const r = await ipcRenderer.invoke('hub-pet:get-settings'); myPet = (r && r.settings) || {}; } catch { myPet = myPet || {}; }
     try { const s = await invoke('get-settings'); if (s && s.nick) localNick = s.nick; } catch { /* 旧版无此字段 */ }
-    if (crew) await crew.load();
-    if (!savedSub && !crewTarget && crew && crew.snapshot()?.crews?.length) sub = 'crew';
-    if (crewTarget) sub = 'crew';
-    setSub(sub);
-    if (crewTarget && crew && crew.focusTarget) await crew.focusTarget(crewTarget);
+    if (stale()) return;
+    if (crewTarget && crew && crew.focusTarget && subSeq === mySub && sub === 'crew') await crew.focusTarget(crewTarget);
+    if (stale()) return;
     await load();
+    if (stale()) return;
     if (data && data.state === 'disabled') setSub('board');
   }
   function close() {

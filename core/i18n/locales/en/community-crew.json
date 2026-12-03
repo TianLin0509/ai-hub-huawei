@@ -630,5 +630,13 @@
  "已取消本地调研": "Local research cancelled",
  "已回复原线程": "Replied to original thread",
  "收回该成员历史放开": "Revoke member's history access",
- "已收回该成员的历史会话放开": "Revoked past-session access for this member"
+ "已收回该成员的历史会话放开": "Revoked past-session access for this member",
+ "已用 {0} 秒": "{0}s elapsed",
+ "已等 {0} 秒还没有结果，后台可能正忙（例如在连一个不可达的网络目录）。广场、排行榜和 Hub 其它地方照常可用，稍后点「重试」即可。": "No result after {0}s. The background may be busy (for example, reaching an unreachable network folder). Square, Leaderboard and the rest of Hub still work; click Retry later.",
+ "正在读取团队数据…": "Loading crew data…",
+ "，一般 1 秒内完成；可以先去「广场」或「排行榜」。": ". Usually done within 1 second; you can visit Square or Leaderboard meanwhile.",
+ "团队数据暂时没读出来": "Crew data is not available yet",
+ "正在重试…": "Retrying…",
+ "重试": "Retry",
+ "团队数据没读出来：{0}。广场、排行榜和 Hub 其它地方照常可用，稍后点「重试」即可。": "Could not load crew data: {0}. Square, Leaderboard and the rest of Hub still work; click Retry later."
 }

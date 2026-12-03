@@ -376,19 +376,32 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {}, onUnread 
   const taskDirectOpen = new Set();
   const ownerAddonOpen = new Set();
   let workspaceMeta = { loaded: false, workspaces: [], guardNoteOn: '', guardNoteOff: '' };
-  async function ensureWorkspaces() {
-    if (workspaceMeta.loaded) return;
-    workspaceMeta.loaded = true;
-    const r = await invoke('task-workspaces');
-    if (r && r.ok !== false) {
-      workspaceMeta = {
-        loaded: true,
-        workspaces: Array.isArray(r.workspaces) ? r.workspaces : [],
-        guardNoteOn: r.guardNoteOn || '',
-        guardNoteOff: r.guardNoteOff || '',
-      };
-      paintBody(false);
-    }
+  // 工作区候选：主进程 3 秒截止，没确认完（慢目录、名额紧张）时过几秒自动再取，最多补取 6 次（约 30 秒，盖过断开共享约 21 秒的底层超时）。
+  // 同时多处要用（画卡片、点「拉只读会话深查」）时复用同一次请求，不会有人拿到空列表（2026-12-04）。
+  let workspaceRetries = 0, workspaceRetryTimer = null, workspacePromise = null;
+  function ensureWorkspaces() {
+    if (workspaceMeta.loaded) return Promise.resolve();
+    if (workspacePromise) return workspacePromise;
+    workspacePromise = (async () => {
+      const r = await invoke('task-workspaces');
+      if (r && r.ok !== false) {
+        workspaceMeta = {
+          loaded: true,
+          workspaces: Array.isArray(r.workspaces) ? r.workspaces : [],
+          guardNoteOn: r.guardNoteOn || '',
+          guardNoteOff: r.guardNoteOff || '',
+        };
+      } else {
+        workspaceMeta = { ...workspaceMeta, loaded: true };
+      }
+      const incomplete = !r || r.ok === false || Number(r.slowSkipped) > 0 || Number(r.unchecked) > 0;
+      if (incomplete && workspaceRetries < 6 && !workspaceRetryTimer) {
+        workspaceRetries++;
+        workspaceRetryTimer = setTimeout(() => { workspaceRetryTimer = null; workspaceMeta.loaded = false; if (visible) void ensureWorkspaces().then(() => paintBody(false)); }, 5000);
+      }
+    })().finally(() => { workspacePromise = null; });
+    void workspacePromise.then(() => paintBody(false));
+    return workspacePromise;
   }
   const sigs = { crews: '', tabs: '', body: '', bodyPatch: '', setup: '', cmd: '', legacy: '', mini: '' };
   const isHttp = () => !!(snap && snap.transport === 'http');
@@ -398,9 +411,64 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {}, onUnread 
   const nickOf = id => { const m = member(id); return m ? m.nick : '同事'; };
   const totalUnread = () => (snap && Array.isArray(snap.crews) ? snap.crews.reduce((n, c) => n + crewUnread(c), 0) : 0);
 
+  // 读团队数据有终态（2026-12-04）：主进程忙时不让页面一直停在「正在准备…」。
+  // 首次加载显示已用秒数；超时从第一次发起算（期间的推送、切页、重复点开都不重置），到 SNAP_TIMEOUT_MS 给出原因和「重试」；
+  // 主进程报错也落到同样的终态。已有数据时读失败就继续显示旧数据。同一时刻只发一个读取请求，后来的复用它。页面隐藏时停表。
+  const SNAP_TIMEOUT_MS = 15000;
+  let loadSeq = 0, loadStartedAt = 0, loadTicker = null, loadErr = '', snapInflight = null;
+  function stopLoadTicker() { if (loadTicker) { clearInterval(loadTicker); loadTicker = null; } }
+  function syncLoadTicker() {
+    const want = visible && !snap && !!loadStartedAt;
+    if (want && !loadTicker) loadTicker = setInterval(tickLoading, 1000);
+    else if (!want) stopLoadTicker();
+  }
+  function tickLoading() {
+    const el = root.querySelector('[data-slot="loadsec"]');
+    if (!el || !loadStartedAt) { stopLoadTicker(); return; }
+    el.textContent = `已用 ${Math.round((Date.now() - loadStartedAt) / 1000)} 秒`;
+  }
+  // 同一时刻只发一个读取请求；但一个请求挂了超过时限（主进程可能永远不回），就不再复用它，重新发。
+  let snapInflightAt = 0;
+  function fetchSnapshot() {
+    if (!snapInflight || Date.now() - snapInflightAt >= SNAP_TIMEOUT_MS) {
+      const p = invoke('snapshot').finally(() => { if (snapInflight === p) snapInflight = null; });
+      snapInflight = p; snapInflightAt = Date.now();
+    }
+    return snapInflight;
+  }
+  function failFirstLoad(text) {
+    loadStartedAt = 0; loadErr = text; syncLoadTicker();
+    paint(true);
+  }
   async function load(force = false) {
-    const r = await invoke('snapshot');
-    if (!r || r.ok === false) { snap = null; if (r && r.state === 'disabled') setupMode = 'disabled'; onUnread(0); paint(force || setupMode === 'disabled'); return; }
+    const seq = ++loadSeq;
+    // 已落到出错终态时，后台推送触发的读取只静默重试：成功就恢复，失败不把出错页又改回「正在读取」。点「重试」会先清掉 loadErr。
+    const silent = !snap && !!loadErr;
+    if (!snap && !loadStartedAt && !silent) { loadStartedAt = Date.now(); loadErr = ''; }
+    syncLoadTicker();
+    if (!snap && !silent) paintSetup(true); // 点开立刻出加载态（不等主进程返回）
+    const left = snap || silent ? SNAP_TIMEOUT_MS : Math.max(0, SNAP_TIMEOUT_MS - (Date.now() - loadStartedAt));
+    let timer = null;
+    const r = await Promise.race([
+      fetchSnapshot(),
+      new Promise(resolve => { timer = setTimeout(() => resolve({ ok: false, timeout: true }), left); }),
+    ]);
+    clearTimeout(timer);
+    if (r && r.timeout) {
+      if (silent) return;
+      // 首次加载的超时按同一个起点算，谁先到点谁落终态；已有数据就保留旧画面。
+      if (!snap && loadStartedAt) failFirstLoad(`已等 ${SNAP_TIMEOUT_MS / 1000} 秒还没有结果，后台可能正忙（例如在连一个不可达的网络目录）。广场、排行榜和 Hub 其它地方照常可用，稍后点「重试」即可。`);
+      return;
+    }
+    if (seq !== loadSeq) return; // 期间又发起了新的读取，以新的为准（它复用同一个请求，结果一样）
+    if (!r || r.ok === false) {
+      if (r && r.state === 'disabled') { snap = null; loadStartedAt = 0; loadErr = ''; syncLoadTicker(); setupMode = 'disabled'; onUnread(0); paint(true); return; }
+      if (snap || silent) { loadStartedAt = 0; syncLoadTicker(); return; } // 已有数据或已在出错页：保持现状
+      onUnread(0);
+      failFirstLoad(`团队数据没读出来：${(r && r.error) || '未知原因'}。广场、排行榜和 Hub 其它地方照常可用，稍后点「重试」即可。`);
+      return;
+    }
+    loadStartedAt = 0; loadErr = ''; syncLoadTicker();
     snap = r;
     if (!crew() || !snap.crews.some(c => c.id === cur)) cur = snap.crews[0] ? snap.crews[0].id : '';
     const c = crew();
@@ -497,14 +565,22 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {}, onUnread 
     let mode = setupMode;
     if (!mode && snap && !isHttp() && !snap.share) mode = 'share';
     if (!mode && snap && !snap.crews.length) mode = 'start';
-    if (!mode && !snap) mode = 'loading';
-    const sig = JSON.stringify([mode, isHttp(), !!(snap && snap.crews.length), shareErr, !!(snap && snap.legacyShare && snap.legacyShare.exists)]);
+    if (!mode && !snap) mode = loadErr ? 'loaderr' : 'loading';
+    const sig = JSON.stringify([mode, loadErr, isHttp(), !!(snap && snap.crews.length), shareErr, !!(snap && snap.legacyShare && snap.legacyShare.exists)]);
     if (!force && sig === sigs.setup) return;
     sigs.setup = sig;
     el.hidden = !mode;
     if (!mode) { el.innerHTML = ''; return; }
     if (mode === 'disabled') { el.innerHTML = `<div class="box"><h3>团队不可用</h3><p>已开启纯离线模式。可在 设置 › 高级 中关闭。</p></div>`; return; }
-    if (mode === 'loading') { el.innerHTML = `<div class="box"><h3>正在准备团队小屋…</h3></div>`; return; }
+    if (mode === 'loading') {
+      const sec = loadStartedAt ? Math.round((Date.now() - loadStartedAt) / 1000) : 0;
+      el.innerHTML = `<div class="box"><h3>正在读取团队数据…</h3><p><span class="cc-spin" aria-hidden="true"></span> <span data-slot="loadsec">已用 ${sec} 秒</span>，一般 1 秒内完成；可以先去「广场」或「排行榜」。</p></div>`;
+      return;
+    }
+    if (mode === 'loaderr') {
+      el.innerHTML = `<div class="box"><h3>团队数据暂时没读出来</h3><p>${esc(loadErr)}</p><div class="cc-ops"><button class="cc-btn pri" data-cc="retryload">重试</button></div></div>`;
+      return;
+    }
     if (mode === 'share') {
       el.innerHTML = `<div class="box"><h3>开启团队信箱</h3>
         <p>团队之间的信和文件放在你共享给同事的文件夹里（下面建一个 ai-hub-community 子目录，内容全程加密）。正在自动找本机已经共享的文件夹…</p>
@@ -556,7 +632,7 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {}, onUnread 
   function bodySig(c) {
     if (!c) return JSON.stringify([tab, null]);
     const mNames = c.members.map(m => [m.id, m.nick, m.pet, m.caps]);
-    if (tab === 'todo') return JSON.stringify([tab, c.id, mNames, c.items, c.tasks, c.pendingPeers, snap && snap.legacyShare, snap && snap.answerDirs, snap && snap.answerIncludeHistory, snap && snap.faqInfo, snap && snap.memberRules, workspaceMeta.workspaces.length, [...taskCwdMap.entries()], [...taskModeMap.entries()], [...taskGuardMap.entries()], [...taskDirectOpen]]);
+    if (tab === 'todo') return JSON.stringify([tab, c.id, mNames, c.items, c.tasks, c.pendingPeers, snap && snap.legacyShare, snap && snap.answerDirs, snap && snap.answerIncludeHistory, snap && snap.faqInfo, snap && snap.memberRules, workspaceMeta.workspaces.map(w => w.path).join('|'), [...taskCwdMap.entries()], [...taskModeMap.entries()], [...taskGuardMap.entries()], [...taskDirectOpen]]);
     if (tab === 'mail') return JSON.stringify([tab, c.id, openMail, ownerAddonOpen.has(openMail), mNames, c.tasks, snap && snap.memberRules, snap && snap.answerIncludeHistory, c.items.filter(i => i.type === 'ask' || i.type === 'answer')]);
     if (tab === 'share') return JSON.stringify([tab, c.id, mNames, c.items.filter(i => i.type === 'share'), snap && snap.transfers, snap && snap.receivedRoot, snap && snap.answerDirs]);
     if (tab === 'mem') {
@@ -566,7 +642,7 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {}, onUnread 
     return JSON.stringify([
       tab, c.id, mNames, c.guards, snap && snap.autoReply, snap && snap.rules, snap && snap.limits,
       snap && snap.answerDirs, snap && snap.answerIncludeCode, snap && snap.answerIncludeHistory,
-      snap && snap.memberHistory, snap && snap.faqInfo, workspaceMeta.workspaces.length,
+      snap && snap.memberHistory, snap && snap.faqInfo, workspaceMeta.workspaces.map(w => w.path).join('|'),
       snap && snap.customGuide, snap && snap.blockedTerms,
       snap && snap.memberRules, snap && snap.listenPaused, snap && snap.materialInfo, snap && snap.compliance,
       snap && snap.endpoint, snap && snap.share, snap && snap.shareScope, snap && snap.legacyShare, snap && snap.me && snap.me.status,
@@ -1298,6 +1374,7 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {}, onUnread 
     if (act === 'join') { setupMode = 'join'; paintSetup(true); return; }
     if (act === 'closesetup') { setupMode = ''; paintSetup(true); return; }
     if (act === 'detect') { const m = root.querySelector('[data-slot="sharemsg"]'); if (m) m.textContent = '正在检测…'; return detect(true); }
+    if (act === 'retryload') { b.disabled = true; b.textContent = '正在重试…'; loadErr = ''; snapInflight = null; await load(true); return; } // 用户点重试：重新发请求，不复用可能挂住的旧请求
     if (act === 'mkshare') { b.disabled = true; b.textContent = '请在 Windows 弹窗里确认…'; const r = await invoke('create-share'); b.disabled = false; b.textContent = '一键新建共享（需要管理员确认一次）'; if (r && r.ok) { toast('共享已建好'); setupMode = ''; await load(true); } else { const m = root.querySelector('[data-slot="sharemsg"]'); if (m) m.innerHTML = `<span class="cc-err">${esc((r && r.error) || '没建成')}</span>`; } return; }
     if (act === 'create') { const n = root.querySelector('[data-slot="newname"]').value; const r = await invoke('new-crew', { name: n }); if (!r || r.ok === false) return err((r && r.error) || '没建成'); cur = r.crew.id; setupMode = ''; tab = 'mem'; userPickedTab = true; toast('团队建好了，去「成员」里邀请同事吧'); await load(true); return; }
     if (act === 'dojoin') { b.disabled = true; b.textContent = '正在连接对方…'; const r = await invoke('join', { text: root.querySelector('[data-slot="joinText"]').value }); b.disabled = false; b.textContent = '加入'; if (!r || r.ok === false) return err((r && r.error) || '没加入成功'); cur = r.crewId; setupMode = ''; toast(`已加入「${r.name}」`); await load(true); return; }
@@ -1794,7 +1871,7 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {}, onUnread 
 
   return {
     el: root,
-    async show(mode) { visible = true; if (mode === 'invite') { tab = 'mem'; userPickedTab = true; } await load(true); if (mode === 'invite' && crew()) setTimeout(() => root.querySelector('[data-slot="invname"]')?.focus(), 50); },
+    async show(mode) { visible = true; syncLoadTicker(); if (mode === 'invite') { tab = 'mem'; userPickedTab = true; } await load(true); if (mode === 'invite' && crew()) setTimeout(() => root.querySelector('[data-slot="invname"]')?.focus(), 50); },
     async focusTarget({ crewId, tab: nextTab, itemId } = {}) {
       visible = true;
       if (crewId) cur = crewId;
@@ -1804,7 +1881,7 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {}, onUnread 
       await load(true);
     },
     async pollNow() { await invoke('poll-now'); await load(true); },
-    hide() { visible = false; },
+    hide() { visible = false; stopLoadTicker(); },
     load,
     snapshot: () => snap,
   };

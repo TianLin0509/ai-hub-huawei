@@ -379,7 +379,7 @@ test('本地收件日志持续不可写期间不启动模型，恢复后问题�
   const docs = path.join(bob.dataDir, 'answers');
   fs.mkdirSync(docs);
   fs.writeFileSync(path.join(docs, 'guide.md'), '参考资料');
-  bob.h['set-settings']({ answerDir: docs });
+  await bob.h['set-settings']({ answerDir: docs });
   const toLog = path.join(bob.dataDir, 'community', 'crew', 'log-' + id + '.json');
   const rename = fs.renameSync;
   const fault = t.mock.method(fs, 'renameSync', (src, dst) => {

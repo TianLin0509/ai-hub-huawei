@@ -8,6 +8,8 @@
 const fs = require('node:fs');
 const fsp = fs.promises;
 const path = require('node:path');
+const os = require('node:os');
+const { sharedProbe } = require('./path-probe');
 const { isAutoDispatchPurpose } = require('../auto-dispatch-rules');
 
 const SEARCH_TIMEOUT_MS = 5000;
@@ -97,7 +99,17 @@ function encodedPathMatch(fp, targetRoot) {
   return hay.includes(needle);
 }
 
-function isPrivateSessionRow(row, dataDir = '', privateMailbox = '') {
+// Claude 原生记忆按项目目录编码（非字母数字都换成连字符）；目录名恰好等于「用户主目录」编码的，就是用户级记忆。
+function isUserLevelMemory(fp, home = (() => { try { return os.homedir(); } catch { return ''; } })()) {
+  if (!home) return false;
+  const enc = String(home).replace(/[^a-zA-Z0-9]/g, '-').toLowerCase();
+  if (enc.replace(/-/g, '').length < 3) return false;
+  return String(fp || '').split(/[\\/]+/).some(seg => seg.toLowerCase() === enc);
+}
+
+// realOf：可选，按 cwd 返回事先异步解析好的真实路径（见 resolveRealDirs）；返回 null 表示没法在时限内核对（多半是断开的网络盘），按私密处理、宁漏勿泄。
+// 不给 realOf 时退回同步 realpath（只给单测和离线工具用；主进程里请先 resolveRealDirs，免得网络路径卡死界面）。
+function isPrivateSessionRow(row, dataDir = '', privateMailbox = '', realOf = null) {
   if (!row || typeof row !== 'object') return true;
   if (row.hiddenFromSidebar === true) return true;
   const purpose = String(row.purpose || '').trim().toLowerCase();
@@ -107,7 +119,8 @@ function isPrivateSessionRow(row, dataDir = '', privateMailbox = '') {
   const cwd = String(row.cwd || '').trim();
   if (cwd) {
     if (PRIVATE_CWD_RE.test(cwd)) return true;
-    const realCwd = safeRealpathSync(cwd);
+    const realCwd = typeof realOf === 'function' ? realOf(cwd) : safeRealpathSync(cwd);
+    if (realCwd == null) return true;
     if (PRIVATE_CWD_RE.test(realCwd)) return true;
     if (privateMailbox && (insideRoot(privateMailbox, realCwd) || insideRoot(realCwd, privateMailbox))) return true;
     if (dataDir) {
@@ -116,6 +129,19 @@ function isPrivateSessionRow(row, dataDir = '', privateMailbox = '') {
     }
   }
   return false;
+}
+
+// 把一批 cwd 异步解析成真实路径（单个限时），结果给 isPrivateSessionRow 的 realOf 用。
+// 不存在的目录照旧用 path.resolve（和同步写法一致）；没法确定的（超时、名额紧张）记 null。
+async function resolveRealDirs(cwds, probe = sharedProbe(), timeoutMs = 1500) {
+  const map = new Map();
+  const list = [...new Set((cwds || []).map(c => String(c || '').trim()).filter(Boolean))];
+  await Promise.all(list.map(async c => {
+    const r = await probe.probe(c, { timeoutMs });
+    // 只有确定不存在（missing / notdir）才退回 path.resolve；超时、名额紧张等没法确定的一律 null，按私密处理。
+    map.set(c, r.ok ? r.real : (r.reason === 'missing' || r.reason === 'notdir') ? path.resolve(c) : null);
+  }));
+  return c => { const k = String(c || '').trim(); return map.has(k) ? map.get(k) : null; };
 }
 
 function clipText(s, max) {
@@ -167,10 +193,11 @@ function createLocalKnowledge({
         break;
       }
       if (!list.length) continue;
+      const realOf = await resolveRealDirs(list.map(r => r && r.cwd));
 
       for (const row of list) {
         if (sources.length >= limit || totalLen >= maxChars) break;
-        if (isPrivateSessionRow(row, dataDir, privateMailbox)) continue;
+        if (isPrivateSessionRow(row, dataDir, privateMailbox, realOf)) continue;
         const sid = String((row && (row.hubSessionId || row.sessionKey || row.key)) || '');
         if (sid && seenIds.has(sid)) continue;
         // 索引查询层不持久化 purpose：用主进程真实 session 元数据复核 purpose / cwd / title / hiddenFromSidebar。
@@ -181,7 +208,8 @@ function createLocalKnowledge({
           } catch {
             continue; // 元数据损坏或读取异常时 fail-closed，宁漏勿泄
           }
-          if (meta && isPrivateSessionRow(meta, dataDir, privateMailbox)) continue;
+          const metaRealOf = meta && meta.cwd && meta.cwd !== row.cwd ? await resolveRealDirs([meta.cwd]) : realOf;
+          if (meta && isPrivateSessionRow(meta, dataDir, privateMailbox, metaRealOf)) continue;
         }
         const effectiveTitle = (meta && meta.title) || row.title || '历史会话';
         const effectiveCwd = (meta && meta.cwd) || row.cwd || '';
@@ -258,12 +286,15 @@ function createLocalKnowledge({
         .map(pid => projectsById.get(pid))
         .filter(Boolean);
       if (isHubDream && !linkedProjs.length) continue;
-      if (linkedProjs.some(proj => isPrivateSessionRow({ title: proj.label, cwd: proj.cwd }, dataDir, privateMailbox))) continue;
+      const projRealOf = linkedProjs.length ? await resolveRealDirs(linkedProjs.map(proj => proj.cwd)) : null;
+      if (linkedProjs.some(proj => isPrivateSessionRow({ title: proj.label, cwd: proj.cwd }, dataDir, privateMailbox, projRealOf))) continue;
 
       // 非梦境的 Claude/Codex 原生记忆路径（含连字符编码路径）同步拦截私密目录与 Hub 数据目录。
       if (!isHubDream) {
         if (PRIVATE_CWD_RE.test(fp) || PRIVATE_ENCODED_MEM_RE.test(fp) || PRIVATE_TITLE_RE.test(fp)) continue;
         if (encodedPathMatch(fp, dataDir) || encodedPathMatch(fp, privateMailbox)) continue;
+        // 用户级记忆（在主目录下开的会话，如 C--Users-xxx/memory/MEMORY.md）记的是个人习惯与私事，不拿来给同事作答。
+        if (isUserLevelMemory(fp)) continue;
       }
       inspected++;
 
@@ -344,4 +375,6 @@ module.exports = {
   createLocalKnowledge,
   extractSearchKeywords,
   isPrivateSessionRow,
+  isUserLevelMemory,
+  resolveRealDirs,
 };
