@@ -100,7 +100,9 @@ function browserUserAgent(fallback) {
   return String(fallback || '').replace(/\s(Electron|[\w-]+)\/[\w.]+(?=\s|$)/g, m => /Chrome|Safari|AppleWebKit|Mozilla/.test(m) ? m : '');
 }
 
-function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow, session, shell, Menu, clipboard, app, getProxy = () => '', onChanged = () => {}, now = Date.now, logger = console }) {
+function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow, session, shell, Menu, clipboard, app, getProxy = () => '', onChanged = () => {}, now = Date.now, logger = console,
+  // 按电脑配置分档（2026-12-04 第二批）：轻载 / 标准档闲置 30 分钟挂起、非前台页 10 秒才探测一次；不给 = 原来的 5 小时 / 2 秒。
+  getIdleMs = () => IDLE_MS, getBackgroundProbeMs = () => 0 }) {
   const file = path.join(dataDir, 'web-sessions.json');
   let items = [];
   try {
@@ -455,13 +457,19 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
     const t = now();
     const win = getWindow();
     const focused = !!win && !win.isDestroyed() && win.isFocused();
+    let idleMs = IDLE_MS, bgProbeMs = 0;
+    try { idleMs = Number(getIdleMs()) > 0 ? Number(getIdleMs()) : IDLE_MS; } catch { idleMs = IDLE_MS; }
+    try { bgProbeMs = Math.max(0, Number(getBackgroundProbeMs()) || 0); } catch { bgProbeMs = 0; }
     for (const [id, l] of [...live]) {
       const item = find(id);
       if (!item) { suspend(id, 'close'); continue; }
       const wc = l.view.webContents;
       if (wc.isDestroyed()) { live.delete(id); emit(); continue; }
       let probe = null;
-      if (l.phase !== 'error') probe = await wc.executeJavaScript(PROBE, false).catch(() => null);
+      // 非前台页（不是当前显示着的、也不在答题中）按档位放慢探测；正在答题的照常每 2 秒，免得答完提醒变慢。
+      const foreground = id === shownId && visible;
+      const slow = bgProbeMs > 0 && !foreground && !l.generating && !automated.has(id) && t - (l.probedAt || 0) < bgProbeMs;
+      if (l.phase !== 'error' && !slow) { l.probedAt = t; probe = await wc.executeJavaScript(PROBE, false).catch(() => null); }
       if (probe) {
         const wasRequired = l.verificationRequired;
         if (probe.challenge) {
@@ -474,6 +482,8 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
         if (wasRequired !== l.verificationRequired) emit();
         // 连续两次看到才算开始、连续两次看不到才算结束：页面切换时按钮会闪一下。
         if (probe.generating) { l.runStreak++; l.stopStreak = 0; } else { l.stopStreak++; l.runStreak = 0; }
+        // 慢探测（非前台页 10 秒一次）看到开始生成：下一拍立刻按 2 秒再确认，免得要 20 秒才算「在答」、短回答漏提醒（审查 P2）。
+        if (probe.generating && !l.generating) l.probedAt = 0;
         if (!l.generating && l.runStreak >= 2) { l.generating = true; item.lastActiveAt = t; emit(); }
         else if (l.generating && l.stopStreak >= 2) {
           l.generating = false;
@@ -486,7 +496,7 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
         if (l.generating || (id === shownId && visible && focused)) item.lastActiveAt = t;
       }
       if (automated.has(id)) item.lastActiveAt = t;
-      if (id !== shownId && !l.generating && t - (item.lastActiveAt || 0) > IDLE_MS) suspend(id, 'idle');
+      if (id !== shownId && !l.generating && !automated.has(id) && t - (item.lastActiveAt || 0) > idleMs) suspend(id, 'idle');
     }
     if (!live.size) { clearInterval(timer); timer = null; }
   }

@@ -95,6 +95,13 @@ function createOptionalFeatures({ dataDir, logger = console, defaults = {}, dete
   //   lowOverheadKeepAliveSet：用户亲手改过保活数，档位不覆盖（老文件里保活数不是默认 2 的，也视为改过）；
   //   tierNotice：按档位自动开了低开销模式，还没给用户看过「已开启 · 恢复原样」提示条时记在这里。
   let perfTier = 'auto', lowOverheadUserSet = false, lowOverheadKeepAliveSet = false, tierNotice = null, hasLowOverheadKey = false;
+  // 第二批（2026-12-04）：档位替用户关掉的后台功能（目前只有 quotaRefresh），「恢复原样」时按这张单恢复；
+  // tierBgDone：替用户关过一次就不再关（用户之后亲手打开的保持开）。
+  let tierAutoOff = [], tierBgDone = false;
+  // 审查 P1（2026-12-04）：用户亲手开关过的后台功能（目前只记 quotaRefresh），档位以后永不覆盖。
+  let userTouched = [];
+  // 这次启动是不是刚由档位自动打开了省资源模式（applyTierAuto 返回 true）。
+  let autoEnabledNow = false;
   // 桌宠的开关存在自己的 hub-pet.json（两个版本都默认关），不在这张表里；main.js 拼清单时把它并进来。
   let fileExists = false;
   try {
@@ -112,6 +119,9 @@ function createOptionalFeatures({ dataDir, logger = console, defaults = {}, dete
     lowOverheadUserSet = raw?.lowOverheadUserSet === true;
     lowOverheadKeepAliveSet = raw?.lowOverheadKeepAliveSet === true || (raw?.lowOverheadKeepAlive != null && lowOverheadKeepAlive !== DEFAULT_KEEP_ALIVE);
     tierNotice = raw?.tierNotice && typeof raw.tierNotice === 'object' ? raw.tierNotice : null;
+    tierAutoOff = Array.isArray(raw?.tierAutoOff) ? raw.tierAutoOff.filter(k => typeof k === 'string') : [];
+    tierBgDone = raw?.tierBgDone === true;
+    userTouched = Array.isArray(raw?.userTouched) ? raw.userTouched.filter(k => typeof k === 'string') : [];
   } catch (error) {
     if (error.code !== 'ENOENT') { fileExists = true; logger.warn?.('[optional-features] unreadable, all off:', error.message); }
   }
@@ -121,7 +131,9 @@ function createOptionalFeatures({ dataDir, logger = console, defaults = {}, dete
       fs.mkdirSync(dataDir, { recursive: true });
       const tmp = file + '.' + process.pid + '.tmp';
       fs.writeFileSync(tmp, JSON.stringify({ ...value, navHidden: [...hidden], closeAsked, lowOverhead, lowOverheadHint, lowOverheadVersion, lowOverheadKeepAlive,
-        perfTier, lowOverheadUserSet, lowOverheadKeepAliveSet, ...(tierNotice ? { tierNotice } : {}) }, null, 1) + '\n', 'utf8');
+        perfTier, lowOverheadUserSet, lowOverheadKeepAliveSet, ...(tierNotice ? { tierNotice } : {}),
+        ...(tierAutoOff.length ? { tierAutoOff } : {}), ...(tierBgDone ? { tierBgDone } : {}),
+        ...(userTouched.length ? { userTouched } : {}) }, null, 1) + '\n', 'utf8');
       fs.renameSync(tmp, file);
     } catch (error) { logger.warn?.('[optional-features] save failed:', error.message); }
   }
@@ -153,6 +165,9 @@ function createOptionalFeatures({ dataDir, logger = console, defaults = {}, dete
       if (!(id in value)) throw new Error('未知的可选功能：' + id);
       value = { ...value, [id]: !!on };
       if (on) hidden.delete(id); else if (!sweeping) hidden.add(id);
+      // 用户亲手开关过的，不再归档位管（恢复原样时不动它，以后也不替他关）。省资源模式批量开关（sweeping）不算亲手。
+      tierAutoOff = tierAutoOff.filter(k => k !== id);
+      if (!sweeping && id === 'quotaRefresh' && !userTouched.includes(id)) userTouched = [...userTouched, id];
       if (id === 'tray') closeAsked = true;
       save();
       return value[id];
@@ -185,12 +200,37 @@ function createOptionalFeatures({ dataDir, logger = console, defaults = {}, dete
     applyTierAuto(tierInfo) {
       const ht = require('./hardware-tier');
       if (!tierInfo || !ht.shouldAutoEnable({ tier: tierInfo.tier, lowOverhead, userSet: lowOverheadUserSet, hintPending: lowOverheadHint, hasKey: hasLowOverheadKey })) return false;
-      lowOverhead = true; lowOverheadHint = false; hasLowOverheadKey = true;
+      lowOverhead = true; lowOverheadHint = false; hasLowOverheadKey = true; autoEnabledNow = true;
       tierNotice = { tier: tierInfo.tier, label: String(tierInfo.label || ''), at: Date.now() };
       save();
       return true;
     },
     tierNotice: () => (tierNotice && lowOverhead ? { ...tierNotice } : null),
+    // 档位自动开着省资源模式（不是用户亲手开的）时，替用户关掉纯开销的后台功能，只做一次（2026-12-04 第二批）。
+    // 返回这次关掉的 id；不写进 navHidden（不是用户亲手关的，左侧入口照常显示）。
+    applyTierBackgroundOff(tierInfo) {
+      const p = require('./hardware-tier').effectivePolicy(tierInfo && tierInfo.tier, lowOverhead);
+      if (tierBgDone || !p.quotaRefreshAutoOff || lowOverheadUserSet) return [];
+      // 只在「这次启动刚由档位自动打开」或「档位提示条还没被关掉」时动手（审查 P1）：新装用户、旧版手动开过低开销的、
+      // 已经点过「知道了」的，盘上的 quotaRefresh 都可能是亲手开的，不碰。
+      if (!autoEnabledNow && !tierNotice) return [];
+      if (userTouched.includes('quotaRefresh')) { tierBgDone = true; save(); return []; }
+      const off = [];
+      if (value.quotaRefresh === true) { value = { ...value, quotaRefresh: false }; off.push('quotaRefresh'); }
+      tierAutoOff = [...new Set([...tierAutoOff, ...off])];
+      tierBgDone = true;
+      save();
+      return off;
+    },
+    tierAutoOff: () => [...tierAutoOff],
+    // 「恢复原样」：把档位替用户关掉的打开，并清单。返回恢复了哪些。
+    restoreTierBackground() {
+      const back = tierAutoOff.filter(k => k in value);
+      for (const k of back) value = { ...value, [k]: true };
+      tierAutoOff = [];
+      save();
+      return back;
+    },
     dismissTierNotice() { if (tierNotice) { tierNotice = null; save(); } },
     // fresh（新装）/ upgrade（老用户升级）/ legacy（没判定，单测与隔离实例）。
     installKind: () => installKind,

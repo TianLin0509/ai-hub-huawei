@@ -144,6 +144,18 @@ test('异步竞态：assign 还没回来就 terminate，拿到句柄立刻补发
 });
 
 const PRIO = os.constants.priority;
+// 本机算力账本（machine_slots v1.11 起）把登记任务的整棵进程树关进「优先级最高到低于正常」的作业对象，
+// 盒内把进程设回正常优先级会被内核静默忽略（实测设完读回仍是低于正常）。下面三条用例验证的是「正常优先级被降速、
+// 再抬回正常」，这个前提在账本作业里根本造不出来：设完读回不是正常就明确跳过并写明原因（绿区、本机直接跑照常验证），
+// 而不是让它每次都报成偶发失败。
+function normalBaseline(t, pids) {
+  for (const pid of pids) os.setPriority(pid, PRIO.PRIORITY_NORMAL);
+  if (pids.every(pid => os.getPriority(pid) === PRIO.PRIORITY_NORMAL)) return true;
+  const prios = pids.map(pid => `${pid}=${os.getPriority(pid)}`).join(', ');
+  t.diagnostic(`跳过原因：设成正常优先级后读回 ${prios}（0 才是正常），测试进程树被作业对象限制；在绿区或本机直跑可完整验证`);
+  t.skip(`当前测试进程树被作业对象限制在低于正常优先级（MACHINE_SLOTS_CONFINED=${process.env.MACHINE_SLOTS_CONFINED || '未设'}），无法构造正常优先级前提`);
+  return false;
+}
 async function rowsOf(qos, key) { return (await qos.request('inspect', { jobHandle: qos.get(key).handle })).processes.filter(p => p.open); }
 
 test('EcoQoS：正常优先级的整盒开启 → 同步唤醒根进程 → 异步全量恢复；相同状态不重复唤醒 broker', { skip: !WIN }, async t => {
@@ -151,8 +163,8 @@ test('EcoQoS：正常优先级的整盒开启 → 同步唤醒根进程 → 异�
   const qos = makeQos(t, holder, { idleExitMs: 400 });
   const r = spawnRoot(t);
   await until(() => r.kids.length >= 1);
-  // 不依赖测试运行环境的优先级（算力账本下整棵测试进程树是低于正常）：显式设成正常再测「降了再抬回」。
-  for (const pid of [r.pid, ...r.kids]) os.setPriority(pid, PRIO.PRIORITY_NORMAL);
+  // 不依赖测试运行环境的优先级：显式设成正常再测「降了再抬回」；账本作业里设不回正常时跳过（见 normalBaseline）。
+  if (!normalBaseline(t, [r.pid, ...r.kids])) return;
   const key = qos.assign('pty:eco', r.pid, { expectedStartMs: r.startedAt });
   await settle(qos, key);
   const on = await qos.setJobEco(key, true);
@@ -393,7 +405,7 @@ test('setJobEco 在途被唤醒覆盖（1 秒 CPU 采样期间切回会话）：
   const qos = makeQos(t, holder);
   const r = spawnRoot(t);
   await until(() => r.kids.length >= 1);
-  for (const pid of [r.pid, ...r.kids]) os.setPriority(pid, PRIO.PRIORITY_NORMAL);
+  if (!normalBaseline(t, [r.pid, ...r.kids])) return;
   const key = qos.assign('pty:inflight', r.pid, { expectedStartMs: r.startedAt });
   await settle(qos, key);
   const pending = qos.setJobEco(key, true); // broker 先量 1 秒 CPU 再降
@@ -417,7 +429,7 @@ test('setPidEco 并发开/关（带优先级）：开启回包晚于关闭发出
   const holder = spawnHolder(t);
   const qos = makeQos(t, holder);
   const r = spawnRoot(t);
-  os.setPriority(r.pid, PRIO.PRIORITY_NORMAL);
+  if (!normalBaseline(t, [r.pid])) return;
   const opts = { expectedStartMs: r.startedAt, priority: true };
   const on = qos.setPidEco('p', r.pid, { ...opts, enabled: true });
   const off = qos.setPidEco('p', r.pid, { ...opts, enabled: false });

@@ -90,7 +90,8 @@ function renderPanelBody(report, { escapeHtml, range, alert }) {
   }
 
   const notes = [];
-  if (!status.recording) notes.push(status.error === 'recorder-disabled' ? '流量记录未启用' : '当前没有 Hub 在记录流量');
+  if (!status.recording) notes.push(status.error === 'recorder-disabled' ? '流量记录未启用'
+    : status.error === 'clash-config-missing' ? '本机没检测到 Clash，不记录流量；装好 Clash 后 5 分钟内自动开始' : '当前没有 Hub 在记录流量');
   else if (status.error) notes.push(`暂时读不到 Clash：${esc(status.error)}`);
   notes.push(`Clash 自己不保存历史，只有 Hub 开着时才记录${status.earliestDate ? `；最早记录 ${esc(status.earliestDate)}` : ''}；本期记录时长 ${formatDuration(report.recordedMs)}`);
   const estimated = (report.estimated?.up || 0) + (report.estimated?.down || 0);

@@ -38,6 +38,12 @@ const HIGH_POLICY = Object.freeze({
   scrollback: null,                 // 走 L5（关 10000 / 开 3000）
   codeFoldLines: 0,                 // 代码块不折叠
   newSessionPreflight: false,
+  // 第二批（2026-12-04 非会话后台功能减负）：null / false = 现状。
+  quotaRefreshAutoOff: false,       // 自动开省资源模式时不动 CodeAgent 额度自动刷新
+  webIdleMs: null,                  // 网页会话闲置 5 小时挂起（web-sessions.js IDLE_MS）
+  webBackgroundProbeMs: null,       // 网页会话每 2 秒探测一次（含非前台页）
+  avatarIdleMs: null,               // 分身常驻 CodeAgent 会话闲置 45 分钟关闭（avatar/agent-session.js IDLE_MS）
+  assistantPrewarmTtlMs: null,      // 助理问完预开下一个 CodeAgent 会话，空闲 5 分钟回收
 });
 const TABLE = Object.freeze({
   light: Object.freeze({
@@ -45,12 +51,16 @@ const TABLE = Object.freeze({
     codeagentIdleMs: 10 * MIN, idleMs: 60 * MIN,
     memoryFloorBytes: 2.5 * GB, memoryRescue: true,
     groupMemberIdleMs: 30 * MIN, animation: 'none', scrollback: 1000, codeFoldLines: 30, newSessionPreflight: true,
+    quotaRefreshAutoOff: true, webIdleMs: 30 * MIN, webBackgroundProbeMs: 10 * 1000, avatarIdleMs: 10 * MIN,
+    assistantPrewarmTtlMs: 0,         // 轻载：不预开（下一问现起 CodeAgent，多等它启动）
   }),
   standard: Object.freeze({
     tier: 'standard', autoLowOverhead: true, keepAlive: 2,
     codeagentIdleMs: 15 * MIN, idleMs: 2 * 60 * MIN,
     memoryFloorBytes: 3.5 * GB, memoryRescue: true,
     groupMemberIdleMs: 60 * MIN, animation: 'running-only', scrollback: 3000, codeFoldLines: 30, newSessionPreflight: true,
+    quotaRefreshAutoOff: true, webIdleMs: 30 * MIN, webBackgroundProbeMs: 10 * 1000, avatarIdleMs: 15 * MIN,
+    assistantPrewarmTtlMs: 1 * MIN,   // 标准：预开但空闲 1 分钟就收（连续追问仍快）
   }),
   high: HIGH_POLICY,
 });
@@ -111,6 +121,8 @@ function gpuKindFromInfo(info) {
   const dev = devices.find(d => d.active) || devices[0];
   const vendor = Number(dev.vendorId);
   if (!Number.isFinite(vendor) || vendor <= 0) return 'unknown';
+  // 0x1414 = 微软基础显示驱动 / 远程桌面虚拟显卡（虚拟机、云桌面常见）：不是独显，按未识别。
+  if (vendor === 0x1414) return 'unknown';
   return vendor === 0x8086 ? 'integrated' : 'discrete';
 }
 

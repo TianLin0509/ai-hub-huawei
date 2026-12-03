@@ -1064,5 +1064,8 @@
   "唤醒超过 60 秒没完成": "waking took longer than 60 seconds",
   "内存提交量剩 {0} GB（上限 {1} GB），再开会话可能卡死": "Committed memory left: {0} GB (limit {1} GB); opening more sessions may freeze the computer",
   "已停止本轮，唤醒的成员保持运行，这条没有发出去": "This round was stopped; the woken members keep running and this message was not sent",
-  "检查内存…": "Checking memory…"
+  "检查内存…": "Checking memory…",
+  "会话没有唤醒成功": "The session didn't wake up",
+  "原文在输入框上方的重发条里": "The original text is in the resend bar above the input box",
+  "本机没检测到 Clash，不记录流量；装好 Clash 后 5 分钟内自动开始": "Clash was not detected on this computer, so traffic is not recorded; recording starts within 5 minutes after Clash is installed"
 }

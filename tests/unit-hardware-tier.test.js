@@ -57,6 +57,9 @@ test('显卡与系统盘：Intel 视为核显，读不到 unknown；盘类型 SS
   assert.equal(ht.gpuKindFromInfo({ gpuDevice: [{ vendorId: 0x8086, active: true }] }), 'integrated');
   assert.equal(ht.gpuKindFromInfo({ gpuDevice: [{ vendorId: 0x8086 }, { vendorId: 0x10de, active: true }] }), 'discrete');
   assert.equal(ht.gpuKindFromInfo({}), 'unknown');
+  assert.equal(ht.gpuKindFromInfo({ gpuDevice: [{ vendorId: 0x1414, active: true }] }), 'unknown', '微软基础显示驱动（虚拟机）不算独显');
+  const mainSrc = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  assert.match(mainSrc, /if \(!\(isIsolatedHub\(\) && !process\.env\.AI_HUB_HW_TIER\)\) \{\s*app\.whenReady\(\)/, '隔离测试实例不探测显卡与系统盘');
   assert.equal(ht.gpuKindFromInfo(null), 'unknown');
   assert.equal(ht.diskKindFromMediaType('SSD\r\n'), 'ssd');
   assert.equal(ht.diskKindFromMediaType('HDD'), 'hdd');

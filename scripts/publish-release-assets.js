@@ -131,17 +131,28 @@ async function publishRelease(options = {}, deps = {}) {
     }
     return String(result.stdout || '');
   }
+  // Once the release id is known, read the release by id: that endpoint is consistent right after creation and
+  // includes drafts. The release list (the only way to find a draft by tag) can lag a fresh draft by tens of
+  // seconds, which used to stop publishing with a misleading "must remain a draft" error.
+  let releaseId = null;
+  function checkedRelease(r) {
+    requireFact(r && r.tag_name === tag && Number.isSafeInteger(r.id) && r.id > 0 && Array.isArray(r.assets), 'GitHub release response is invalid');
+    releaseId = r.id;
+    return r;
+  }
   function release() {
     try {
-      // GitHub's releases/tags/{tag} endpoint never returns drafts (404), so look the tag up in the release list,
-      // which does include drafts for a token with push access.
-      const list = JSON.parse(gh(['api', `repos/${repo}/releases?per_page=100`]));
-      requireFact(Array.isArray(list), 'GitHub release list response is invalid');
-      const r = list.find(item => item && item.tag_name === tag);
-      if (!r) return null;
-      requireFact(r.tag_name === tag && Number.isSafeInteger(r.id) && r.id > 0 && Array.isArray(r.assets), 'GitHub release response is invalid');
-      return r;
+      if (releaseId) return checkedRelease(JSON.parse(gh(['api', `repos/${repo}/releases/${releaseId}`])));
     } catch (error) { if (error.notFound) return null; throw error; }
+    // A published release with this tag wins wherever it sits in the list: the tag endpoint finds it (and never drafts).
+    try { return checkedRelease(JSON.parse(gh(['api', `repos/${repo}/releases/tags/${tag}`]))); }
+    catch (error) { if (!error.notFound) throw error; }
+    // Drafts are only listed (first, for a token with push access). Two drafts for one tag are ambiguous: stop.
+    const list = JSON.parse(gh(['api', `repos/${repo}/releases?per_page=100`]));
+    requireFact(Array.isArray(list), 'GitHub release list response is invalid');
+    const matches = list.filter(item => item && item.tag_name === tag);
+    requireFact(matches.length <= 1, `${matches.length} releases share ${tag}; remove the extra drafts by hand before publishing`);
+    return matches.length ? checkedRelease(matches[0]) : null;
   }
   function remoteText(name) {
     return gh(['release', 'download', tag, '--repo', repo, '--pattern', name, '--output', '-']);
@@ -172,15 +183,22 @@ async function publishRelease(options = {}, deps = {}) {
   }
   const batch = await snapshotBatch({ dir, cacheRoot, repo, tag, sourceSha, log });
   if (!current) {
-    try { gh(['release', 'create', tag, '--repo', repo, '--verify-tag', '--draft', '--prerelease', '--title', `AI Hub Community ${tag}`, '--notes', 'Windows x64.']); }
-    catch (error) { current = release(); if (!current) throw error; }
-    // A freshly created draft can take a few seconds to appear in the release list.
-    for (let i = 0; !current && i < 5; i++) {
-      if (i) await new Promise(resolve => setTimeout(resolve, config.lookupDelayMs));
-      current = release();
+    // Same guard as `gh release create --verify-tag`: never let the API create a missing tag.
+    gh(['api', `repos/${repo}/git/ref/tags/${tag}`]);
+    try {
+      current = checkedRelease(JSON.parse(gh(['api', '--method', 'POST', `repos/${repo}/releases`, '-f', `tag_name=${tag}`,
+        '-f', `name=AI Hub Community ${tag}`, '-f', 'body=Windows x64.', '-F', 'draft=true', '-F', 'prerelease=true'])));
+    } catch (error) {
+      // The request may have created the draft even though its response was lost; only the release list can find
+      // it then, and a fresh draft can take a while to appear there.
+      for (let i = 0; !current && i < 5; i++) {
+        if (i) await sleep(Math.min(config.lookupDelayMs, Math.max(0, deadline - now())));
+        current = release();
+      }
+      if (!current) throw error;
     }
   }
-  requireFact(current?.draft === true, 'Release must remain a draft while assets are incomplete');
+  requireFact(current.draft === true, 'Release must remain a draft while assets are incomplete');
   const expectedNames = new Set(batch.assets.map(asset => asset.name));
   requireFact(current.assets.every(asset => expectedNames.has(asset.name)), 'Draft contains assets outside the verified batch');
   const uploaded = [], skipped = [];
@@ -203,7 +221,10 @@ async function publishRelease(options = {}, deps = {}) {
           gh(['api', '--method', 'DELETE', `repos/${repo}/releases/assets/${remote.id}`]);
         }
         log(`资产 ${index + 1}/${batch.assets.length} ${asset.name}（${asset.bytes} 字节）：第 ${attempt}/${config.attempts} 次上传，单次最多 ${Math.ceil(config.uploadTimeoutMs / 60_000)} 分钟。`);
-        gh(['release', 'upload', tag, path.join(batch.dir, asset.name), '--repo', repo], config.uploadTimeoutMs);
+        // Upload into this exact release by id (gh release upload resolves the tag again and could pick another release).
+        gh(['api', '--method', 'POST', '-H', 'Content-Type: application/octet-stream',
+          `https://uploads.github.com/repos/${repo}/releases/${current.id}/assets?name=${encodeURIComponent(asset.name)}`,
+          '--input', path.join(batch.dir, asset.name)], config.uploadTimeoutMs);
         current = release();
         requireFact(current?.draft === true && remoteMatches(current.assets.find(remote => remote.name === asset.name), asset), `Uploaded asset failed verification: ${asset.name}`);
         uploaded.push(asset.name); complete = true; break;

@@ -65,10 +65,15 @@ test('更新日志弹窗：两个按钮、可用性过滤、离开不算看完�
 
 test('说明书和功能索引不早于 v5.6.178，带「近期新功能在哪、怎么用」（发版改版本号时不卡测试，发版前重跑生成器即可）', () => {
   const { compareVersions } = require('../core/app-update/manifest');
-  const manual = fs.readFileSync(path.join(__dirname, '../core/help-ask/manual-member.md'), 'utf8');
-  const built = /版本 v(\d+\.\d+\.\d+)/.exec(manual)?.[1];
-  assert.ok(built && compareVersions(built, '5.6.178') >= 0, 'manual version ' + built);
-  for (const word of ['本版新功能', '定时发送…', '⏰ 定时发送任务', '「汇总忽略」页签', '主页背景 →']) assert.ok(manual.includes(word), word);
+  // 公开版生成时裁掉了成员版说明书（public-target.json 的 drop），公开树里只验公开版那份；成员仓库两份都验。
+  const manuals = ['manual-member.md', 'manual-public.md'].map(name => path.join(__dirname, '../core/help-ask', name)).filter(file => fs.existsSync(file));
+  assert.ok(manuals.some(file => file.endsWith('manual-public.md')), '公开版说明书必须存在');
+  for (const file of manuals) {
+    const manual = fs.readFileSync(file, 'utf8');
+    const built = /版本 v(\d+\.\d+\.\d+)/.exec(manual)?.[1];
+    assert.ok(built && compareVersions(built, '5.6.178') >= 0, path.basename(file) + ' version ' + built);
+    for (const word of ['本版新功能', '定时发送…', '⏰ 定时发送任务', '「汇总忽略」页签', '主页背景 →']) assert.ok(manual.includes(word), path.basename(file) + ': ' + word);
+  }
   const names = items.map(i => i.name);
   for (const name of ['广场', '社区 Beta', 'WeLink 公共黑板 Beta']) assert.ok(names.includes(name), name);
 });

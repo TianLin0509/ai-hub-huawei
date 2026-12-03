@@ -1927,7 +1927,7 @@ class CompanyAssistant {
       const unavailable = this.warmUnavailable(id);
       if (!unavailable && meta) {
         if (meta.warmIdleSince == null) meta.warmIdleSince = now;
-        if (now - meta.warmIdleSince < PREWARM_TTL_MS) continue;
+        if (now - meta.warmIdleSince < this.prewarmTtlMs()) continue;
       }
       delete this.warm[toolset];
       this.retire(id); // 只关闭自己登记的预热会话，不要求 ccSessionId/transcriptPath。
@@ -1952,10 +1952,18 @@ class CompanyAssistant {
     try { return !!require('../codeagent-model-replacements').replacementFor(this.deps.dataDir || require('../data-dir').getHubDataDir(), info.fixedModel); }
     catch { return false; }
   }
+  // 预开会话空闲多久回收：按档位（deps.getPrewarmTtlMs，null = 原来的 5 分钟，0 = 不预开）。
+  prewarmTtlMs() {
+    let v = null;
+    try { v = this.deps.getPrewarmTtlMs ? this.deps.getPrewarmTtlMs() : null; } catch { v = null; }
+    return v === 0 ? 0 : Number(v) > 0 ? Number(v) : PREWARM_TTL_MS;
+  }
   // 预开下一个会话：只给电脑上的问答（最常用）；手机、简报、PPT 用时再开。测试里可用 noPrewarm 关掉。
   prewarm(toolset = 'desk') {
     // 助理关着（pause）不预开：预开的会话就是一个常驻的 CodeAgent 进程。
     if (this.closed || this.paused || this.deps.noPrewarm || this.warm[toolset] || this.warming[toolset]) return null;
+    // 按电脑配置分档（2026-12-04）：轻载档不预开（下一问现起 CodeAgent）；标准档预开但空闲 1 分钟就收。
+    if (this.prewarmTtlMs() === 0) return null;
     const pending = this.openPooled(toolset)
       .then(id => { if (this.closed || this.paused) this.retire(id); else this.keepWarm(toolset, id); })
       .catch(error => console.warn('[company-assistant] prewarm', error.message))

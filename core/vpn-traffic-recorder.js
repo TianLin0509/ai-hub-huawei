@@ -291,6 +291,15 @@ function createVpnTrafficRecorder(options = {}) {
   const listPipes = options.listPipes || listVergeMihomoPipes;
   const lockPath = path.join(dir, 'recorder.lock');
 
+  // 没装 Clash 的电脑（2026-12-04 第二批）：配置文件不在就不取租约、不写盘，每 5 分钟再看一次；装上后自动开始记。
+  const NO_CLASH_RECHECK_MS = Math.max(1_000, Number(options.noClashRecheckMs) || 5 * 60_000);
+  let clashAbsentUntil = 0;
+  async function clashConfigPresent() {
+    const t = now();
+    if (t < clashAbsentUntil) return false;
+    try { await fsApi.promises.access(configPath); return true; }
+    catch { clashAbsentUntil = t + NO_CLASH_RECHECK_MS; return false; }
+  }
   let timer = null;
   let stopped = true;
   // stop() 之后不再取租约或写盘，即使有一轮采样还在途中。
@@ -464,6 +473,15 @@ function createVpnTrafficRecorder(options = {}) {
 
   async function tick() {
     if (disposed) return;
+    if (!(await clashConfigPresent())) {
+      // 卸载 Clash 后：放掉租约并删掉自己持有的锁文件，免得别的 Hub 看到旧锁误报「有人在记」（审查 P2）。
+      if (holding) {
+        releaseHolding();
+        try { const lease = JSON.parse(await fsApi.promises.readFile(lockPath, 'utf8')); if (lease && lease.pid === pid) await fsApi.promises.unlink(lockPath); } catch { /* 没有或不是自己的 */ }
+      }
+      lastError = 'clash-config-missing';
+      return;
+    }
     const t = now();
     if (t - lastLeaseAt > 5_000 || !holding) {
       if (!(await tryHoldLease())) return;
@@ -591,7 +609,8 @@ function createVpnTrafficRecorder(options = {}) {
         holder: holding ? 'self' : recorderAlive ? 'other' : 'none',
         holderPid: holding ? pid : lease?.pid || null,
         lastSampleAt: holding ? lastSampleAt || null : null,
-        error: holding ? lastError : null,
+        // 本机没检测到 Clash 时如实说（不取租约，否则界面只会显示「没有 Hub 在记录」）。
+        error: holding ? lastError : (!recorderAlive && lastError === 'clash-config-missing' ? lastError : null),
         earliestDate: earliest,
         liveRate: holding && liveRate && t - liveRate.at < intervalMs * 3 ? liveRate : null,
       },

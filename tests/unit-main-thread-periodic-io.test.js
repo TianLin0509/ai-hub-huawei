@@ -89,7 +89,9 @@ test('流量记录：定时续租约走异步读写，不用同步读写', async
     if (typeof v === 'function' && /Sync$/.test(String(key))) return (...args) => { if (String(args[0]).includes('recorder.lock')) sync.push(String(key)); return v.apply(target, args); };
     return typeof v === 'function' ? v.bind(target) : v;
   } });
-  const recorder = createVpnTrafficRecorder({ dir, fs: spyFs, intervalMs: 500, listPipes: () => [], configPath: path.join(dir, 'none.yaml') });
+  // 2026-12-04：没有 Clash 配置时不取租约；这里放一个配置文件，验证有 Clash 时的租约路径。
+  fs.writeFileSync(path.join(dir, 'clash.yaml'), 'mixed-port: 7897\n');
+  const recorder = createVpnTrafficRecorder({ dir, fs: spyFs, intervalMs: 500, listPipes: () => [], configPath: path.join(dir, 'clash.yaml') });
   recorder.start();
   await new Promise(r => setTimeout(r, 1300));
   assert.ok(fs.existsSync(path.join(dir, 'recorder.lock')), '已经拿到租约');
@@ -180,7 +182,9 @@ test('流量记录：停止时在途的租约续写不会留下占着的租约�
   const dir = tmp(t), g = gate();
   let held = 0;
   const spyFs = { ...fs, promises: { ...fs.promises, rename: async (a, b) => { if (String(b).endsWith('recorder.lock')) { held++; await g.wait(); } return fs.promises.rename(a, b); } } };
-  const recorder = createVpnTrafficRecorder({ dir, fs: spyFs, intervalMs: 500, listPipes: () => [], configPath: path.join(dir, 'none.yaml') });
+  // 2026-12-04：没有 Clash 配置时不取租约；这里放一个配置文件，验证有 Clash 时的租约路径。
+  fs.writeFileSync(path.join(dir, 'clash.yaml'), 'mixed-port: 7897\n');
+  const recorder = createVpnTrafficRecorder({ dir, fs: spyFs, intervalMs: 500, listPipes: () => [], configPath: path.join(dir, 'clash.yaml') });
   recorder.start();
   while (!held) await new Promise(r => setTimeout(r, 20));
   recorder.stop();

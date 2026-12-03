@@ -19,7 +19,7 @@ const { skillCommandText } = require('../core/synthetic-user-filter');
 const POLL_MS = 15000;
 const CHUNK_BYTES = 1024 * 1024;          // 每次轮询每个会话最多读这么多新记录，长记录分几轮读完
 const TICK_BUDGET = 4 * 1024 * 1024;      // 每轮所有会话合计最多读这么多，避免同步读卡住主进程
-const FIRST_READ_TAIL = 16 * 1024 * 1024; // 第一次见到一份记录只从末尾这么多开始读：在维护的卡最近一定写过
+const FIRST_READ_TAIL = 2 * 1024 * 1024; // 第一次见到一份记录只从末尾这么多开始读：在维护的卡最近一定写过（2026-12-04 由 16 MB 降到 2 MB：每次启动首读少扫 14 MB，16 轮缩到 2 轮）
 const MAX_CARDS = 20;
 const CARD_MAX_BYTES = 64 * 1024;
 const GHOST_COOLDOWN_MS = 30 * 60 * 1000;
@@ -284,6 +284,8 @@ function createProgressCardService({
       for (const s of sessions) {
         if (!s || !s.id || !s.transcriptPath) continue;
         alive.add(s.id);
+        // 休眠、已关的会话不读记录（2026-12-04 第二批）；放在 alive 之后，醒来时接着上次的位置读、不重读末尾。
+        if (/^(dormant|closed|suspending)$/.test(String(s.status || ''))) continue;
         let t = tracked.get(s.id);
         if (!t || t.transcriptPath !== s.transcriptPath) {
           // 换了原生记录（压缩、续接、换号）：已认出的卡保留，新记录从末尾一段开始读。

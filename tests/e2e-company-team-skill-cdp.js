@@ -93,9 +93,11 @@ async function run() {
     if (process.platform === 'win32') {
       // A MainWindowHandle may belong to the private test desktop. Use the
       // shared audit to inspect Default and the input desktop explicitly.
+      // One-shot snapshot, not a wait: 90 s only covers PowerShell 5.1 cold start inside the below-normal ledger job on a
+      // saturated machine (30 s timed out in run 47088629090); the assertion itself is unchanged.
       evidence.windows = JSON.parse(execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
         '-File', path.join(__dirname, 'helpers', 'reskin-window-audit.ps1'), '-RootProcessId', String(hub.pid)],
-      { windowsHide: true, encoding: 'utf8', timeout: 30000 }));
+      { windowsHide: true, encoding: 'utf8', timeout: 90000 }));
       check('own process tree has no visible windows on the user desktop', evidence.windows.supported === true
         && evidence.windows.monitoredDesktops.includes('Default') && evidence.windows.visible.length === 0);
     }

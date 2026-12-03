@@ -7,6 +7,21 @@ const fs = require('node:fs'), os = require('node:os'), path = require('node:pat
 const { runSmoke, describe } = require('../scripts/release-smoke');
 const { resolveElectronExe } = require('./helpers/hub-launcher');
 
+// 探测：能不能把一个子进程设成正常优先级。设不上时把原因写进测试诊断，不静默吞掉。
+function canRaiseChildToNormal(t) {
+  const { spawn } = require('node:child_process');
+  const child = spawn(process.execPath, ['-e', 'setTimeout(()=>{},5000)'], { windowsHide: true, stdio: 'ignore' });
+  try {
+    os.setPriority(child.pid, os.constants.priority.PRIORITY_NORMAL);
+    const prio = os.getPriority(child.pid);
+    if (prio === os.constants.priority.PRIORITY_NORMAL) return true;
+    t.diagnostic(`子进程设成正常优先级后读回 ${prio}（MACHINE_SLOTS_CONFINED=${process.env.MACHINE_SLOTS_CONFINED || '未设'}），本条不验实际优先级`);
+    return false;
+  } catch (error) {
+    t.diagnostic(`设置子进程优先级失败：${error.code || ''} ${error.message}，本条不验实际优先级`);
+    return false;
+  } finally { child.kill(); }
+}
 const cleanup = summary => { for (const r of summary.results) for (const a of r.attempts) fs.rmSync(a.tmp, { recursive: true, force: true }); };
 function fixture() {
   const entry = fs.mkdtempSync(path.join(os.tmpdir(), 'release-smoke-unit-'));
@@ -200,7 +215,7 @@ if(bad){console.error('FAIL ${id}');process.exit(1)}console.log('PASS ${id}')},$
   cleanup(summary);
 });
 
-test('独占重跑用普通优先级（首轮测试 Hub 低优先级，机器被占满时会被饿死）', async () => {
+test('独占重跑用普通优先级（首轮测试 Hub 低优先级，机器被占满时会被饿死）', async t => {
   const entry = fixture();
   const rec = path.join(entry, 'prio.log');
   fs.writeFileSync(path.join(entry, 'tests', 'prio.js'), `const fs=require('fs'),os=require('os'),m=${JSON.stringify(path.join(entry, 'prio.mark'))};
@@ -211,7 +226,9 @@ if(!fs.existsSync(m)){fs.writeFileSync(m,'');process.exit(1)}console.log('PASS')
   const [first, second] = fs.readFileSync(rec, 'utf8').trim().split(/\r?\n/).map(JSON.parse);
   assert.equal(first.env, null);
   assert.equal(second.env, 'normal');
-  if (process.platform === 'win32') assert.equal(second.prio, os.constants.priority.PRIORITY_NORMAL);
+  // 本机算力账本（machine_slots v1.11 起）把整棵测试进程树关进「最高低于正常」的作业对象，盒内设回正常会被内核静默忽略；
+  // 这时只能验证「调度确实要了普通优先级」（env），实际优先级由账本兜底，不能当成回归。
+  if (process.platform === 'win32' && canRaiseChildToNormal(t)) assert.equal(second.prio, os.constants.priority.PRIORITY_NORMAL);
   cleanup(summary);
 });
 

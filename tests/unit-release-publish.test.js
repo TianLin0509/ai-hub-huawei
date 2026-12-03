@@ -10,6 +10,10 @@ const { publishRelease, parseChecksums, MARKER } = require('../scripts/publish-r
 const TAG = 'v1.2.3', REPO = 'example/release-fixture', SOURCE = 'a'.repeat(40);
 const digest = data => crypto.createHash('sha256').update(data).digest('hex');
 const jsonCopy = obj => JSON.parse(JSON.stringify(obj));
+const UPLOADS = 'https://uploads.github.com/';
+const uploadUrl = args => args.find(arg => String(arg).startsWith(UPLOADS));
+const isUpload = args => args[0] === 'api' && args.includes('POST') && !!uploadUrl(args);
+const uploadFile = args => String(args[args.indexOf('--input') + 1]);
 function writeBatch(dir, generation = 'original', sourceSha = SOURCE) {
   const names = ['AIHubHuawei-Setup-1.2.3.exe', 'AIHubHuawei-1.2.3-win-x64.zip', 'AIHubHuawei-source-1.2.3.zip',
     'install-release.ps1', 'AIHubHuawei-1.2.3-update.gz', 'AIHubHuawei-1.2.3-update-delta.gz', 'latest.json'];
@@ -52,13 +56,24 @@ function fixture(t) {
     if (args[0] === 'api' && args[1] === `repos/${REPO}/releases?per_page=100`) {
       return ok(JSON.stringify(state.release ? [jsonCopy(state.release)] : []));
     }
-    if (args[0] === 'release' && args[1] === 'create') {
-      assert.ok(args.includes('--draft')); assert.ok(args.includes('--prerelease')); assert.ok(args.includes('--verify-tag'));
-      state.release = { id: 1, tag_name: TAG, draft: true, prerelease: true, assets: [] };
-      return ok('created');
+    if (args[0] === 'api' && args[1] === `repos/${REPO}/releases/1`) {
+      // Like GitHub: reading by id is immediately consistent and includes drafts.
+      return state.release ? ok(jsonCopy(state.release)) : failed('gh: Not Found (HTTP 404)');
     }
-    if (args[0] === 'release' && args[1] === 'upload') {
-      const file = args[3], name = path.basename(file);
+    if (args[0] === 'api' && args[1] === `repos/${REPO}/git/ref/tags/${TAG}`) {
+      return state.tagMissing ? failed('gh: Not Found (HTTP 404)') : ok('{"ref":"refs/tags/' + TAG + '"}');
+    }
+    if (args[0] === 'api' && args[2] === 'POST' && args[3] === `repos/${REPO}/releases`) {
+      assert.ok(state.calls.some(call => call.args[1] === `repos/${REPO}/git/ref/tags/${TAG}`), 'the tag is verified before creating a release');
+      for (const field of [`tag_name=${TAG}`, 'draft=true', 'prerelease=true']) assert.ok(args.includes(field), field);
+      state.release = { id: 1, tag_name: TAG, draft: true, prerelease: true, assets: [] };
+      state.created = (state.created || 0) + 1;
+      return ok(jsonCopy(state.release));
+    }
+    if (isUpload(args)) {
+      const file = uploadFile(args), name = path.basename(file);
+      assert.equal(uploadUrl(args), `${UPLOADS}repos/${REPO}/releases/${state.release.id}/assets?name=${encodeURIComponent(name)}`, 'uploads target the locked release id');
+      assert.equal(state.release.draft, true, 'uploads only ever go into the draft');
       assert.equal(path.dirname(file), snapshot, 'uploads must use the verified snapshot');
       assert.equal(args.includes('--clobber'), false);
       assert.equal(state.release.assets.some(asset => asset.name === name), false, 'complete assets are never uploaded twice');
@@ -96,17 +111,17 @@ test('publishes each checksum-verified asset individually, then publishes the dr
 test('one timed-out asset is retried without uploading completed assets again', async t => {
   const f = fixture(t); let tries = 0;
   f.state.hook = args => {
-    if (args[0] === 'release' && args[1] === 'upload' && args[3].endsWith('.exe') && ++tries === 1) return { error: { code: 'ETIMEDOUT' }, status: null };
+    if (isUpload(args) && uploadFile(args).endsWith('.exe') && ++tries === 1) return { error: { code: 'ETIMEDOUT' }, status: null };
   };
   await f.publish();
   assert.equal(tries, 2); assert.equal(f.state.uploads.length, 9); assert.equal(f.state.sleeps.length, 1);
-  assert.equal(f.state.calls.filter(call => call.args[0] === 'release' && call.args[1] === 'upload' && call.args[3].endsWith('.exe')).length, 2);
+  assert.equal(f.state.calls.filter(call => isUpload(call.args) && uploadFile(call.args).endsWith('.exe')).length, 2);
 });
 
 test('exhausted retries leave a draft and a complete verified snapshot', async t => {
   const f = fixture(t); let tries = 0;
   f.state.hook = args => {
-    if (args[0] === 'release' && args[1] === 'upload' && args[3].endsWith('win-x64.zip')) { tries++; return f.failed(); }
+    if (isUpload(args) && uploadFile(args).endsWith('win-x64.zip')) { tries++; return f.failed(); }
   };
   await assert.rejects(f.publish(), /draft and verified snapshot retained/);
   assert.equal(tries, 3); assert.equal(f.state.release.draft, true);
@@ -118,7 +133,7 @@ test('exhausted retries leave a draft and a complete verified snapshot', async t
 test('rerunning a whole failed job reuses the original batch even when dist was rebuilt', async t => {
   const f = fixture(t);
   f.state.hook = args => {
-    if (args[0] === 'release' && args[1] === 'upload' && args[3].endsWith('win-x64.zip')) return f.failed();
+    if (isUpload(args) && uploadFile(args).endsWith('win-x64.zip')) return f.failed();
   };
   await assert.rejects(f.publish(), /retained/);
   assert.deepEqual(f.state.uploads, ['AIHubHuawei-Setup-1.2.3.exe']);
@@ -134,8 +149,8 @@ test('rerunning a whole failed job reuses the original batch even when dist was 
 test('a response lost after the server stored an asset is recovered by checking the next attempt', async t => {
   const f = fixture(t); let interrupted = false;
   f.state.hook = (args, opts, { addAsset }) => {
-    if (!interrupted && args[0] === 'release' && args[1] === 'upload') {
-      interrupted = true; addAsset(path.basename(args[3]), fs.readFileSync(args[3])); return f.failed();
+    if (!interrupted && isUpload(args)) {
+      interrupted = true; addAsset(path.basename(uploadFile(args)), fs.readFileSync(uploadFile(args))); return f.failed();
     }
   };
   const result = await f.publish();
@@ -169,7 +184,7 @@ test('a snapshot without its completeness marker is not reused', async t => {
 });
 
 test('a snapshot for another commit is rejected before upload', async t => {
-  const f = fixture(t); f.state.hook = args => args[0] === 'release' && args[1] === 'upload' ? f.failed() : undefined;
+  const f = fixture(t); f.state.hook = args => isUpload(args) ? f.failed() : undefined;
   await assert.rejects(f.publish(), /retained/);
   writeBatch(f.dir, 'another commit', 'b'.repeat(40)); f.state.hook = null;
   await assert.rejects(f.publish(), /different tag or commit/);
@@ -177,7 +192,7 @@ test('a snapshot for another commit is rejected before upload', async t => {
 });
 
 test('a modified snapshot asset cannot bypass verification on retry', async t => {
-  const f = fixture(t); f.state.hook = args => args[0] === 'release' && args[1] === 'upload' ? f.failed() : undefined;
+  const f = fixture(t); f.state.hook = args => isUpload(args) ? f.failed() : undefined;
   await assert.rejects(f.publish(), /retained/);
   fs.appendFileSync(path.join(f.snapshot, 'install-release.ps1'), 'changed'); f.state.hook = null;
   await assert.rejects(f.publish(), /checksum mismatch/); assert.equal(f.state.uploads.length, 0);
@@ -192,7 +207,7 @@ test('a checksum mismatch in dist stops before a draft or snapshot is created', 
 test('the total time budget bounds each request and retains a failed batch', async t => {
   const f = fixture(t);
   f.state.hook = args => {
-    if (args[0] === 'release' && args[1] === 'upload') { f.state.now += 6000; return f.failed(); }
+    if (isUpload(args)) { f.state.now += 6000; return f.failed(); }
   };
   await assert.rejects(f.publish({ totalTimeoutMs: 5000 }), /retained/);
   assert.ok(f.state.calls.every(call => call.timeout <= 5000));
@@ -214,7 +229,7 @@ test('a published release with a broken asset is reported without modifying it',
   const f = fixture(t); await f.publish(); f.state.calls = [];
   f.state.release.assets[0].digest = 'sha256:' + '0'.repeat(64);
   await assert.rejects(f.publish(), /Published asset could not be verified/);
-  assert.equal(f.state.calls.some(call => call.args.includes('PATCH') || call.args.includes('DELETE') || call.args[1] === 'upload'), false);
+  assert.equal(f.state.calls.some(call => call.args.includes('PATCH') || call.args.includes('DELETE') || isUpload(call.args)), false);
 });
 
 test('a failed final publication keeps the batch, and a rerun skips every already-uploaded asset', async t => {
@@ -256,20 +271,79 @@ test('unexpected assets in an existing draft are neither published nor silently 
 test('an uncertain draft creation response resumes the draft created by that request', async t => {
   const f = fixture(t);
   f.state.hook = args => {
-    if (args[0] === 'release' && args[1] === 'create') {
+    if (args.includes('POST') && !isUpload(args)) {
       f.state.release = { id: 1, tag_name: TAG, draft: true, prerelease: true, assets: [] }; return f.failed();
     }
   };
   assert.equal((await f.publish()).ok, true); assert.equal(f.state.uploads.length, 9);
 });
 
-test('a new draft that shows up in the release list only after a delay is still found', async t => {
+test('a lost creation response whose draft shows up in the release list only after a delay is still found', async t => {
   const f = fixture(t); let hidden = 0;
   f.state.hook = (args, _opts, h) => {
-    if (args[0] === 'release' && args[1] === 'create') hidden = 2;
-    else if (args[0] === 'api' && String(args[1]).startsWith(`repos/${REPO}/releases?`) && hidden > 0) { hidden--; return h.ok('[]'); }
+    if (args.includes('POST') && !isUpload(args)) { f.state.release = { id: 1, tag_name: TAG, draft: true, prerelease: true, assets: [] }; hidden = 2; return h.failed(); }
+    if (args[0] === 'api' && String(args[1]).startsWith(`repos/${REPO}/releases?`) && hidden > 0) { hidden--; return h.ok('[]'); }
   };
   assert.equal((await f.publish({ lookupDelayMs: 1 })).ok, true); assert.equal(f.state.uploads.length, 9);
+});
+
+test('a new draft that the release list never shows is still published through its id (v5.6.184-189 failure)', async t => {
+  const f = fixture(t);
+  f.state.hook = (args, _opts, h) => {
+    // The list keeps lagging behind for the whole run, as it did for tens of seconds on the build machine.
+    if (args[0] === 'api' && String(args[1]).startsWith(`repos/${REPO}/releases?`)) return h.ok('[]');
+  };
+  const result = await f.publish();
+  assert.equal(result.ok, true); assert.equal(f.state.uploads.length, 9);
+  assert.equal(f.state.release.draft, false); assert.equal(f.state.created, 1);
+});
+
+test('publishing the same batch twice gives the same release without a second draft or upload', async t => {
+  const f = fixture(t);
+  const first = await f.publish();
+  assert.equal(first.alreadyPublished, false);
+  const before = jsonCopy(f.state.release), uploads = f.state.uploads.length;
+  const second = await f.publish();
+  assert.equal(second.ok, true); assert.equal(second.alreadyPublished, true);
+  assert.deepEqual(f.state.release, before); assert.equal(f.state.uploads.length, uploads); assert.equal(f.state.created, 1);
+});
+
+test('a published release outside the first list page is found by its tag, so a stale same-tag draft never receives uploads', async t => {
+  const f = fixture(t);
+  await f.publish();
+  const uploads = f.state.uploads.length; f.state.calls = [];
+  f.state.hook = (args, _opts, h) => {
+    // The published release is beyond the first 100 entries; only an old draft for the same tag is listed.
+    if (args[0] === 'api' && String(args[1]).startsWith(`repos/${REPO}/releases?`)) return h.ok([{ id: 2, tag_name: TAG, draft: true, prerelease: true, assets: [] }]);
+  };
+  const result = await f.publish();
+  assert.equal(result.alreadyPublished, true); assert.equal(f.state.uploads.length, uploads);
+  assert.equal(f.state.calls.some(call => isUpload(call.args) || call.args.includes('POST') || call.args.includes('PATCH')), false);
+});
+
+test('two drafts for the same tag stop publishing before anything is uploaded', async t => {
+  const f = fixture(t);
+  f.state.hook = (args, _opts, h) => {
+    if (args[0] === 'api' && String(args[1]).startsWith(`repos/${REPO}/releases?`)) {
+      return h.ok([{ id: 2, tag_name: TAG, draft: true, prerelease: true, assets: [] }, { id: 3, tag_name: TAG, draft: true, prerelease: true, assets: [] }]);
+    }
+  };
+  await assert.rejects(f.publish(), /2 releases share v1.2.3/);
+  assert.equal(f.state.calls.some(call => isUpload(call.args) || call.args.includes('POST') || call.args.includes('PATCH')), false);
+});
+
+test('lookups after a lost creation response wait through the injected clock and stay inside the time budget', async t => {
+  const f = fixture(t);
+  f.state.hook = args => { if (args.includes('POST') && !isUpload(args)) return f.failed(); };
+  await assert.rejects(f.publish({ lookupDelayMs: 4000, totalTimeoutMs: 10_000 }), /network interrupted|time budget/);
+  assert.ok(f.state.sleeps.length >= 1 && f.state.sleeps.every(ms => ms > 0 && ms <= 4000), JSON.stringify(f.state.sleeps));
+  assert.ok(f.state.now <= 10_000 + 1, 'never sleeps past the publish deadline');
+});
+
+test('a missing tag stops before any release is created', async t => {
+  const f = fixture(t); f.state.tagMissing = true;
+  await assert.rejects(f.publish(), /GitHub request failed/);
+  assert.equal(f.state.release, null); assert.equal(f.state.calls.some(call => call.args.includes('POST')), false);
 });
 
 test('authentication failures are not interpreted as a missing release', async t => {

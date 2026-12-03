@@ -3314,7 +3314,16 @@ try {
   });
   // 老用户自动生效：轻载 / 标准档、从没对低开销模式表过态 → 打开，并留一次「恢复原样」提示条。
   if (optionalFeatures.applyTierAuto(hardwareTier.info())) console.log(`[hardware-tier] 按本机配置（${hardwareTier.info().label}）自动开启低开销模式`);
-  app.whenReady().then(() => { const t = setTimeout(() => { void hardwareTier.probe().catch(() => {}); }, 15000); t.unref?.(); });
+  // 第二批（2026-12-04）：档位自动开着省资源模式时，一并关掉 CodeAgent 额度自动刷新（每 15 分钟逐号起约 0.5 GB 后台进程）；只做一次。
+  { const off = optionalFeatures.applyTierBackgroundOff(hardwareTier.info()); if (off.length) console.log(`[hardware-tier] 省资源模式一并关闭：${off.join(', ')}`); }
+  // 隔离测试实例（没指定 AI_HUB_HW_TIER）档位固定按高配，用不上显卡与系统盘读数：不探测，免得启动期多起一个 PowerShell、
+  // 多读一次显卡信息（2026-12-04：公开库便携包 E2E 偶发「新建表单没出现」，这是 194 在测试实例启动期唯一新增的后台工作）。
+  // 退出开始后也不再起探测。
+  let hardwareProbeQuitting = false;
+  app.once('before-quit', () => { hardwareProbeQuitting = true; });
+  if (!(isIsolatedHub() && !process.env.AI_HUB_HW_TIER)) {
+    app.whenReady().then(() => { const t = setTimeout(() => { if (!hardwareProbeQuitting) void hardwareTier.probe().catch(() => {}); }, 15000); t.unref?.(); });
+  }
   hardwareTier.onChange(() => { try { sendToRenderer('low-overhead:changed', lowOverheadState()); } catch { /* 窗口还没建 */ } });
 } catch (error) { console.warn('[hardware-tier] setup failed:', error && error.message); }
 console.log(`[low-overhead] 判定=${optionalFeatures.installKind()} 低开销模式=${optionalFeatures.lowOverhead() ? '开' : '关'}`);
@@ -3551,7 +3560,13 @@ ipcMain.handle('hardware-tier:set', (_event, request = {}) => {
 // 「已按本机配置开启省资源模式」提示条：恢复原样＝关掉低开销模式并记为用户已表态；知道了＝只收起提示。
 ipcMain.handle('low-overhead:tier-notice', (_event, request = {}) => {
   try {
-    if (request && request.restore === true) { optionalFeatures.setLowOverhead(false); lowOverheadController?.sync(); }
+    if (request && request.restore === true) {
+      optionalFeatures.setLowOverhead(false);
+      // 档位替用户关掉的后台功能一并恢复（用户之后亲手开关过的不在单上）。
+      const back = optionalFeatures.restoreTierBackground();
+      lowOverheadController?.sync();
+      if (back.length) broadcastOptionalFeatures();
+    }
     else optionalFeatures.dismissTierNotice();
     const state = lowOverheadState();
     sendToRenderer('low-overhead:changed', state);
@@ -3623,6 +3638,8 @@ try {
     };
     companyAssistantService = new CompanyAssistant({
       getMeetingAskAside: () => askAsideService,
+      // 按电脑配置分档（2026-12-04）：轻载不预开、标准预开空闲 1 分钟回收；高配 null = 原来的 5 分钟。
+      getPrewarmTtlMs: () => currentTierPolicy().assistantPrewarmTtlMs ?? null,
       toolDiscovery,
       // PPT 工作目录跟随 Hub 工作根：只有生产实例注入，测试与隔离实例不读本机真实设置。
       pptHubRoots: () => require('./core/company-assistant/ppt-work-dir').liveHubRoots(),
@@ -3767,6 +3784,9 @@ try {
   const electron = require('electron');
   webSessions = require('./main/web-sessions').createWebSessions({
     dataDir: getHubDataDir(), getWindow: () => mainWindow,
+    // 按电脑配置分档（2026-12-04）：轻载 / 标准档闲置 30 分钟挂起、非前台页 10 秒探测；高配 = 原来的 5 小时 / 2 秒。
+    getIdleMs: () => currentTierPolicy().webIdleMs || 0,
+    getBackgroundProbeMs: () => currentTierPolicy().webBackgroundProbeMs || 0,
     WebContentsView: electron.WebContentsView, BrowserWindow, session: electron.session, shell, Menu, clipboard, app,
     getProxy: () => require('./core/hub-browser-routing').policy(getHubConfig().proxy),
     onChanged: state => sendToRenderer('web-sessions:changed', state),
@@ -3791,6 +3811,8 @@ try {
     const avatarIpc = require('./main/ipc/avatar-handlers');
     const avatarHistory = new (require('./core/hub-assistant/live-history').LiveHistory)();
     avatarService = new (require('./core/avatar/fleet').FleetService)({
+      getIdleMs: () => currentTierPolicy().avatarIdleMs || 0,
+      isViewing: id => { try { return (sessionManager.getFocusedSessionState?.().id || sessionManager.focusedSessionId) === id; } catch { return false; } },
       dataDir: getHubDataDir(), getAssistant: () => new Proxy(companyAssistantService, { get(target, key) { const value = target[key]; return key === 'welink' ? (args, opts = {}) => target.welink(args, { ...opts, caller: 'avatar' }) : typeof value === 'function' ? value.bind(target) : value; } }), runAi: runCompanyAi,
       createSession: (kind, opts) => sessionOperations.createSession({ kind, opts }),
       sendPrompt: (sessionId, text, clientSubmissionId) => promptOperations.submitPrompt(null, { sessionId, text, clientSubmissionId, waitForCliReady: true }),

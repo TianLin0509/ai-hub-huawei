@@ -688,7 +688,13 @@ class FleetService {
     for (const av of fleet.avatars) {
       if (!this.current(owner, epoch)) return;
       const st = this.state(owner, av.id);
-      if (st.session?.id && !this.running.has(av.id) && this.now() - (st.session.lastAt || 0) > IDLE_MS) { this.mutate(owner, av.id, s => { s.session = null; }); await this.sessions.close(st.session.id); }
+      // 按电脑配置分档（2026-12-04）：轻载 10 分钟、标准 15 分钟；不给或高配 = 原来的 45 分钟。
+      let idleMs = IDLE_MS;
+      try { const v = Number(this.d.getIdleMs?.()); if (v > 0) idleMs = v; } catch { idleMs = IDLE_MS; }
+      // 用户正通过「打开分身会话」看着这条底层会话：不回收（审查 P2）。
+      let viewing = false;
+      try { viewing = !!st.session?.id && this.d.isViewing?.(st.session.id) === true; } catch { viewing = false; }
+      if (st.session?.id && !viewing && !this.running.has(av.id) && this.now() - (st.session.lastAt || 0) > idleMs) { this.mutate(owner, av.id, s => { s.session = null; }); await this.sessions.close(st.session.id); }
       else if (this.now() - (st.memoryAt || 0) > MEMORY_TTL_MS && F.TEMPLATES[av.tpl]?.memory) this.buildMemory(owner, av);
     }
   }

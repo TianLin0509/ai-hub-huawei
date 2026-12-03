@@ -112,8 +112,19 @@ async function main() {
     report.checks.push('Hooks deployed as PowerShell commands (path with a space); global permission mode untouched; no Node-dependent status line');
 
     if (kinds) {
-      await click('#home-create-session');
-      await until('document.querySelector("#new-session-submit")?.getBoundingClientRect().width > 0', 'new session form');
+      // 首页按钮写在页面骨架里、一打开就显示，点击处理要等主界面脚本加载到后面才挂上（renderer.js createHomeWorkbench）；
+      // 机器慢时这段窗口里点下去没反应（2026-12-04 公开库便携包 E2E 偶发「new session form」超时）。表单没出来就隔 3 秒再点，最多 40 秒。
+      {
+        const deadline = Date.now() + 40000;
+        let opened = false;
+        const launcherOpen = `(()=>{const m=document.querySelector('#new-session-menu');return !!m&&!m.hidden&&getComputedStyle(m).display!=='none'})()`;
+        while (!opened && Date.now() < deadline) {
+          // 启动中心已经在开（上一次点上了、只是表单还没画出来）就只等不点，免得第二下把它关掉。
+          if (!(await cdp.eval(launcherOpen).catch(() => false))) await click('#home-create-session').catch(() => {});
+          try { await until('document.querySelector("#new-session-submit")?.getBoundingClientRect().width > 0', 'new session form', 3000); opened = true; } catch { /* 再点一次 */ }
+        }
+        if (!opened) throw new Error('Timeout: new session form');
+      }
       const offered = await cdp.eval('[...document.querySelectorAll(".new-session-option[data-kind]")].map(b => b.dataset.kind)');
       // The existing DeepSeek launch control keeps its DOM selector while the
       // controller routes it to DSH. Display order depends on CLI detection.
