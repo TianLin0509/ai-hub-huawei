@@ -30,10 +30,14 @@
 }
 .terminal-panel.home-active > .view-toggle { display: none; }
 
+/* 问候 + 两张入口卡从固定高度起排，不再整块垂直居中（2026-12-04）：入口卡下面的内容（活动卡、「还没连上 AI」、
+   接着做清单）都是启动后陆续插进来的，居中时每来一块整块就往上跳一截——实测 1.5 秒内上移约 115 px，
+   「新建群聊」正好挪到「新建会话」刚出现的位置，启动那几秒容易点错。现在后来的内容只往下长，入口卡不动。
+   起排高度按 900 高窗口取约 130 px（与原先内容齐了之后的位置相当）；矮窗口最少留 24 px。 */
 .home-welcome-body {
   position: relative; z-index: 1; flex: 1;
-  display: flex; flex-direction: column; align-items: flex-start; justify-content: center;
-  padding: 0 0 4vh 56px;
+  display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-start;
+  padding: clamp(24px, calc(50vh - 320px), 200px) 0 4vh 56px;
 }
 .home-greet {
   margin: 0 0 12px; color: var(--fg-muted); font-size: 14px; font-weight: 400; letter-spacing: .5px;

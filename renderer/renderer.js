@@ -12836,7 +12836,19 @@ sessionImmersive = require('./session-immersive').createSessionImmersiveControll
   // 普通启动从工作台进入。初始化期间若用户已经亲手切到别处，不用默认值抢回焦点；
   // 显式的「重启并继续任务」随后仍可恢复原视图。
   const startupView = currentAppToolbarView();
-  if (sessionOpenIntent === 0 && !activeMeetingId && (!startupView || startupView === '主页')) escapeToHome();
+  const launcherOpenBeforeHome = !!menuEl && menuEl.style.display !== 'none';
+  const startupOnHome = sessionOpenIntent === 0 && !activeMeetingId && (!startupView || startupView === '主页');
+  if (startupOnHome) escapeToHome();
+  // 启动早期在骨架按钮上的点击（renderer/early-click-boot.js 接住、显示「准备中…」）：放在上面「回到主页」之后补点——
+  // 回主页会收起所有弹层，补点早于它的话启动中心刚打开就被收掉（CPU 限速 6 倍实测）。
+  // 用户已切去会话、群聊、别的页面，或启动中心已经开着：这一下已过时，只恢复按钮、不补点。
+  try {
+    const earlyClicks = window.__hubEarlyClicks;
+    if (earlyClicks) {
+      if (startupOnHome && !launcherOpenBeforeHome && !activeSessionId) earlyClicks.drain();
+      else earlyClicks.cancel();
+    }
+  } catch (error) { console.warn('[early-click] settle failed:', error && error.message); }
   await restartController.restore();
 })();
 

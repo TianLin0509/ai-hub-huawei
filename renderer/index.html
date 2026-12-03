@@ -11,6 +11,8 @@
   <script src="theme-bootstrap.js"></script>
   <!-- 界面语言（2026-11-20）：只有设置里选了 English 才启用整页翻译；中文模式不做任何事 -->
   <script src="i18n-boot.js"></script>
+  <!-- 启动早期点击接住（2026-12-04）：骨架按钮在主界面挂上处理前被点，先显示「准备中…」并记下，挂上后补点 -->
+  <script src="early-click-boot.js"></script>
   <link rel="stylesheet" href="../node_modules/@xterm/xterm/css/xterm.css">
   <link rel="stylesheet" href="styles/hw-tokens.css">
   <link rel="stylesheet" href="styles.css">
@@ -455,7 +457,8 @@
       <!-- Spec 1 v0.9.0: 消息层(卡片视图) -->
       <!-- 会话顶部进展条（2026-10-27，renderer/progress-view.js）：只在卡片视图显示。 -->
       <div id="session-progress-strip" hidden></div>
-      <div id="msg-overlay" class="msg-overlay"></div>
+      <!-- 默认隐藏（2026-12-04）：主界面脚本挂上前它会盖住首页、接走点击；之后按视图模式显式切换 -->
+      <div id="msg-overlay" class="msg-overlay hidden"></div>
       <nav id="card-question-nav" class="card-question-nav" aria-label="问题导航" hidden>
         <div class="card-question-nav-track"></div>
         <div class="card-question-nav-tooltip" role="tooltip" hidden>
