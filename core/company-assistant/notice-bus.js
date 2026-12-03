@@ -45,6 +45,8 @@ class NoticeBus extends EventEmitter {
   todos() { return this.reminderSource?.todos?.() || null; }
   addTodo(input) { if (!this.hasTodos()) throw new Error('待办暂不可用'); return this.reminderSource.addTodo(input); }
   todoAction(input) { return this.hasTodos() ? this.reminderSource.todoAction(input) : false; }
+  recheckReminders() { this.reminderSource?.recheck?.(); }
+  dailyReminders() { return this.reminderSource?.dailyList?.() || null; }
   snoozeReminder(id, ms) { return this.reminderSource?.snooze?.(id, ms) || false; }
 }
 

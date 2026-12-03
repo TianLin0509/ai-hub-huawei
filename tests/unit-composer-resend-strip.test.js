@@ -2,6 +2,8 @@
 // 发送失败「重发」条（renderer/composer-resend-strip.js，体验 6）。用最小的假 DOM 验证行为。
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const { createResendStrip } = require('../renderer/composer-resend-strip');
 
 function fakeDoc() {
@@ -170,4 +172,22 @@ test('会话在后台时收到确认回执：记住的那条也清掉', () => {
   assert.equal(store.has('s1'), true);
   forgetConfirmed(store, 's1', 'a1');
   assert.equal(store.has('s1'), false);
+});
+
+// 2026-12-03 隔离 Hub 复测发现：会话记着待重发的原文时，重发条一建好就问「原文在不在输入框里」，
+// 那时输入框还没建；以前 renderer 直接读 inputBox（暂时性死区）抛错，整个输入栏建不出来，会话没有输入框可打字。
+test('记着待重发的原文：建条时就会问 inputHas；renderer 经引用读输入框、建好后刷新', () => {
+  const store = new Map([['s', [{ text: '唤醒失败的第二条', reason: '会话没有唤醒成功' }]]]);
+  let asked = 0;
+  const { strip, msg } = mount({ store, key: 's', inputHas: () => { asked += 1; return false; } });
+  assert.ok(asked > 0, '建条时就渲染');
+  assert.equal(strip.isShown(), true);
+  assert.match(msg.textContent, /原文保存在这条提示里/);
+  const r = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'renderer.js'), 'utf8').replace(/\r\n/g, '\n');
+  const mountSrc = r.slice(r.indexOf('function mountFloatingInput('), r.indexOf('function ensureCodeAgentInputRecovery()'));
+  const inputHasLine = mountSrc.slice(mountSrc.indexOf('inputHas:'), mountSrc.indexOf('\n', mountSrc.indexOf('inputHas:')));
+  assert.doesNotMatch(inputHasLine, /readContenteditablePlainText\(inputBox\)/, 'inputHas 不能在输入框建好前直接读 inputBox');
+  assert.match(inputHasLine, /resendBoxRef/);
+  assert.ok(mountSrc.indexOf('resendBoxRef = inputBox;') > mountSrc.indexOf("const inputBox = document.createElement('div');"));
+  assert.match(mountSrc, /bar\._resendStrip\.refresh\(\);\s*$/, '草稿放回后刷新一次');
 });

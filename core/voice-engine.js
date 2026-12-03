@@ -31,7 +31,7 @@ function localTimeout(sec) { return Math.round(3000 + sec * 600); }
 function usageLogger(dataDir) {
   const file = path.join(dataDir, 'voice-usage.jsonl');
   return entry => {
-    try { fs.appendFileSync(file, JSON.stringify({ at: new Date().toISOString(), ...entry, sec: Math.round(entry.sec * 10) / 10 }) + '\n'); }
+    try { require('./log-rotate.js').appendRotating(file, JSON.stringify({ at: new Date().toISOString(), ...entry, sec: Math.round(entry.sec * 10) / 10 }) + '\n'); }
     catch {}
   };
 }

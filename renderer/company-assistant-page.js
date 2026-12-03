@@ -144,6 +144,7 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     refresh: svg('<path d="M20 11a8 8 0 0 0-14.6-4.5M4 4v4h4"/><path d="M4 13a8 8 0 0 0 14.6 4.5M20 20v-4h-4"/>'),
     fold: svg('<path d="m9 6 6 6-6 6"/>'),
     unfold: svg('<path d="m15 6-6 6 6 6"/>'),
+    alarm: svg('<circle cx="12" cy="13" r="7"/><path d="M12 9.5V13l2.5 1.5M4.5 5 7 3.2M19.5 5 17 3.2"/>'),
   };
   function nav() {
     let btn = document.getElementById('btn-company-assistant');
@@ -169,6 +170,7 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
         <h1>助理</h1><span data-slot="conn"></span>
         <div class="ca-head-right">
           <span class="ca-head-backstage" data-slot="backstage"></span>
+          <button type="button" class="ca-head-btn" data-ca="daily" title="每日固定时间提醒：到点桌宠冒泡 + 桌面通知">${ICON.alarm}<span>每日提醒</span></button>
           <button type="button" class="ca-head-btn" data-ca="open-session" title="在会话里看助理的完整记录">${ICON.history}<span>历史</span></button>
           <button type="button" class="ca-head-btn" data-ca="settings" title="助理设置：简报与提醒 / WeLink 与邮箱 / 手机 / 桌宠" aria-label="助理设置">${ICON.gear}<span>设置</span></button></div>
       </header>
@@ -194,14 +196,16 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     // Esc 关掉盖在上面的设置和出处。
     // 扫码安全说明展开后，状态刷新重画面板时保持展开（2026-11-19）。
     page.addEventListener('toggle', event => { if (event.target.matches?.('.ca-login-safety')) safetyOpen[event.target.dataset.where || 'panel'] = event.target.open; }, true);
-    page.addEventListener('keydown', event => {
+    // 绑在 document 上：焦点不在页面里（如刚从桌宠右键打开、点了空白处）时 Esc 也能关。
+    document.addEventListener('keydown', event => {
+      if (event.key !== 'Escape' || !page || page.hidden) return;
       const panel = page.querySelector('[data-slot="panel"]');
-      if (event.key === 'Escape' && ['settings', 'source'].includes(panel.dataset.kind) && !panel.hidden) closePanel();
+      if (['settings', 'source', 'daily'].includes(panel.dataset.kind) && !panel.hidden) closePanel();
     });
     page.addEventListener('click', event => {
       const panel = page.querySelector('[data-slot="panel"]');
       // 出处浮层：点外面的灰底关闭。
-      if (event.target === panel && panel.dataset.kind === 'source') { closePanel(); return; }
+      if (event.target === panel && ['source', 'daily'].includes(panel.dataset.kind)) { closePanel(); return; }
       const b = event.target.closest('[data-ca]');
       if (b && !b.disabled) {
         event.preventDefault();
@@ -586,6 +590,11 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
       if (gate && !gate.isOn()) { gate.peek(); await load().catch(() => {}); }
       openSettings(String(detail.settingsTab)); return;
     }
+    // 桌宠右键「每日提醒…」（2026-12-04）：和设置一样，助理没开也能打开这个小面板（提醒由桌宠负责，不依赖助理）。
+    if (detail.dailyReminders) {
+      if (gate && !gate.isOn()) gate.peek();
+      openDaily(); return;
+    }
     // 一键反馈里点了「重新登录」（R32）：登录已在主进程开始，这里只负责把二维码面板亮出来。
     if (detail.loginPanel) {
       if (gate && !gate.isOn()) gate.peek();
@@ -607,7 +616,20 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     }
   }
 
-  function closePanel() { const panel = page.querySelector('[data-slot="panel"]'); panel.hidden = true; panel.innerHTML = ''; panel.dataset.kind = 'closed'; }
+  // 每日固定提醒的小面板（renderer/company-assistant-daily.js）：盖在助理页上的居中小卡，点灰底或 Esc 关闭。
+  // 面板挂在 panel 下新建的子节点上（事件也绑在子节点），关掉或换成别的面板时随 innerHTML 清掉，不会残留到设置页。
+  function openDaily() {
+    const panel = page.querySelector('[data-slot="panel"]');
+    panel.dataset.kind = 'daily'; panel.hidden = false; panel.innerHTML = '';
+    const host = document.createElement('div'); host.className = 'cad-host'; panel.append(host);
+    require('./company-assistant-daily').mountDailyPanel(host, { call, esc, showMessage, onClose: closePanel });
+  }
+  function closePanel() {
+    const panel = page.querySelector('[data-slot="panel"]'), wasDaily = panel.dataset.kind === 'daily';
+    panel.hidden = true; panel.innerHTML = ''; panel.dataset.kind = 'closed';
+    // 助理没开时为每日提醒临时揭开的那一层，关掉面板后盖回去（数据没读过，不能露出空页面）。
+    if (wasDaily && gate && !gate.isOn()) gate.render();
+  }
   async function action(name, button) {
     const input = page.querySelector('[data-slot="form"] textarea');
     const [verb, arg] = name.split(/:(.*)/s);
@@ -694,6 +716,7 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     if (verb === 'open-proxy-settings') { await require('electron').shell.openExternal('ms-settings:network-proxy'); return; }
     if (verb === 'open-login-url') { const url = data.loginFlow?.url || ''; if (/^https:\/\//i.test(url)) await require('electron').shell.openExternal(url); return; }
     if (verb === 'close-panel') { closePanel(); return; }
+    if (verb === 'daily') { openDaily(); return; }
     if (verb === 'settings') return openSettings();
     if (verb === 'ppt-open') {
       button.disabled = true;
@@ -1198,7 +1221,8 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     await openSource(id);
   };
   document.addEventListener('click', e => { if (page && !page.hidden && e.target.closest('#scene-rail button:not(#btn-company-assistant)')) close(); });
-  ipcRenderer.on('company-assistant:changed', () => { if (page && !page.hidden) void load().catch(() => {}); });
+  // 助理没开时不拉数据（每日提醒、桌宠待办改动也会发这个事件）。
+  ipcRenderer.on('company-assistant:changed', () => { if (page && !page.hidden && (!gate || gate.isOn())) void load().catch(() => {}); });
   document.addEventListener('tool-version-changed', e => { if (['welink', 'ppt-doctor'].includes(e.detail?.tool) && page && !page.hidden) void load().then(() => { const panel = page.querySelector('[data-slot="panel"]'); if (e.detail.tool === 'welink' && panel?.dataset.kind === 'settings' && !panel.hidden) openSettings(); }).catch(() => {}); });
   ipcRenderer.on('company-assistant:notice', (_e, notice) => {
     if (notice?.title) showMessage?.(notice.title);

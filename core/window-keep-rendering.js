@@ -45,7 +45,34 @@ function windowState(win) {
   } catch { return {}; }
 }
 
-function installWindowKeepRendering(win, { app, ipcMain, dataDir, enabled, logger = console } = {}) {
+// 真实可见性（2026-12-03）：关了后台节流后，页面在最小化、收托盘时仍被 Chromium 当成「可见」，界面自家的
+// 定时刷新和动画照跑。这里按窗口状态算出真实可见性推给界面（renderer/real-visibility.js），由界面自己暂停；
+// 后台节流保持关闭，不让黑屏问题复发。只看最小化和隐藏：失焦（窗口还在屏幕上）不算看不见。
+// 整窗被别的窗口完全挡住的情况 Electron 没有可靠事件，不做（误判会让用户看着的界面停刷，代价比省电大）。
+function realWindowHidden(win) {
+  try { return !win.isDestroyed() && (win.isMinimized() || !win.isVisible()); } catch { return false; }
+}
+
+// alwaysVisible：隐藏运行的隔离测试窗口从不显示，按「看得见」处理，测试行为不变。
+function installRealVisibilityPush(win, { alwaysVisible = () => false } = {}) {
+  if (!win || win.__hubRealVisibilityPush) return null;
+  win.__hubRealVisibilityPush = true;
+  const contents = win.webContents;
+  let last = null;
+  const current = () => { try { if (alwaysVisible()) return false; } catch {} return realWindowHidden(win); };
+  const push = (force = false) => {
+    const hidden = current();
+    if (!force && hidden === last) return;
+    last = hidden;
+    try { if (!contents.isDestroyed()) contents.send('hub:real-visibility', { hidden }); } catch {}
+  };
+  for (const name of ['minimize', 'restore', 'hide', 'show', 'maximize', 'unmaximize']) win.on(name, () => push());
+  // 页面（重新）加载后补推一次当前值：界面进程崩溃自动重载、启动即最小化都要对。
+  contents.on('did-finish-load', () => push(true));
+  return { push, hidden: current };
+}
+
+function installWindowKeepRendering(win, { app, ipcMain, dataDir, enabled, logger = console, alwaysVisible } = {}) {
   if (!win || win.__hubKeepRendering) return null;
   win.__hubKeepRendering = true;
   const log = createWindowEventLog(path.join(dataDir, 'logs', 'window-events.log'), { logger });
@@ -57,6 +84,7 @@ function installWindowKeepRendering(win, { app, ipcMain, dataDir, enabled, logge
   win.on('restore', () => log('restore', windowState(win)));
   win.on('hide', () => log('hide', windowState(win)));
   win.on('show', () => log('show', windowState(win)));
+  installRealVisibilityPush(win, alwaysVisible ? { alwaysVisible } : {});
   win.on('unresponsive', () => log('unresponsive', windowState(win)));
   win.on('responsive', () => log('responsive', windowState(win)));
   contents.on('render-process-gone', (_e, d) => log('render-process-gone', { reason: d && d.reason, exitCode: d && d.exitCode }));
@@ -74,4 +102,4 @@ function installWindowKeepRendering(win, { app, ipcMain, dataDir, enabled, logge
   return { log };
 }
 
-module.exports = { shouldKeepRendering, createWindowEventLog, installWindowKeepRendering, LOG_LIMIT_BYTES };
+module.exports = { shouldKeepRendering, createWindowEventLog, installWindowKeepRendering, installRealVisibilityPush, realWindowHidden, LOG_LIMIT_BYTES };

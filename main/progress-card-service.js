@@ -134,6 +134,13 @@ function haikuSummarizer({ model = 'haiku', timeoutMs = 90000, spawnImpl = spawn
     fs.mkdirSync(cwd, { recursive: true });
     const child = spawnImpl(bin, ['-p', '--model', model, '--tools', '', '--no-session-persistence'], { cwd, env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
     let out = '', err = '';
+    // 登记到后台子进程管家：Hub 崩了也能在下次启动或定期巡检时按 PID + 启动时间收掉（core/child-lifecycle.js）。
+    let regId = '', registry = null;
+    if (Number.isInteger(child.pid) && child.pid > 0 && spawnImpl === spawn) {
+      try { registry = require('../core/child-lifecycle').getChildLifecycle(); regId = registry.register({ pid: child.pid, kind: 'cli-print', purpose: 'progress-ghost', maxLifeMs: timeoutMs + 30000 }); }
+      catch { registry = null; regId = ''; }
+    }
+    child.on('exit', () => setTimeout(() => { if (regId && registry && !require('../core/child-lifecycle').pidAlive(child.pid)) { try { registry.unregister(regId); } catch {} } }, 0));
     // 超时连子进程树一起结束：Windows 上 claude 常经 .cmd 再起一层，只杀外层会留下孤儿进程。
     const timer = setTimeout(() => {
       if (process.platform === 'win32' && child.pid) {

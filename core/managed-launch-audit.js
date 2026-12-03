@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const { getHubDataDir } = require('./data-dir.js');
+const { appendRotating, readRotatedTail } = require('./log-rotate.js');
 
 const DEFAULT_LIMIT = 100;
 const MAX_READ_BYTES = 2 * 1024 * 1024;
@@ -16,8 +17,7 @@ function appendManagedLaunchAudit(record, options = {}) {
   if (!record || typeof record !== 'object') return null;
   const auditPath = options.auditPath || managedLaunchAuditPath(options.hubDataDir);
   try {
-    fs.mkdirSync(path.dirname(auditPath), { recursive: true });
-    fs.appendFileSync(auditPath, `${JSON.stringify(record)}\n`, 'utf8');
+    appendRotating(auditPath, `${JSON.stringify(record)}\n`);
     return auditPath;
   } catch (error) {
     options.logger?.warn?.('[managed-launch] audit append failed:', error && error.message);
@@ -52,6 +52,8 @@ function inspectManagedLaunchAudit(options = {}) {
   let text;
   try {
     text = readTailText(auditPath, options.maxBytes || MAX_READ_BYTES);
+    // 刚轮转过时当前文件很短，从 .1 补齐最近的记录
+    if (Buffer.byteLength(text, 'utf8') < (options.maxBytes || MAX_READ_BYTES)) text = readRotatedTail(auditPath, options.maxBytes || MAX_READ_BYTES);
   } catch (error) {
     return {
       auditPath,

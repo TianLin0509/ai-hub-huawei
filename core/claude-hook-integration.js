@@ -2,7 +2,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { hookRunner, hookCommand } = require('./hook-runner');
+const { hookRunner, hookCommand, writeHookLauncher } = require('./hook-runner');
 const { community } = require('./distribution');
 
 // 状态栏脚本由 node 执行；社区版的机器上不一定有 Node，找不到就不登记状态栏。
@@ -16,6 +16,7 @@ function nodeOnPath(env = process.env) {
 const MANAGED_SCRIPT_FILES = [
   'session-hub-hook.py',
   'session-hub-hook.ps1',
+  'session-hub-hook.js',
   'claude-hub-statusline.js',
   'deepseek_repl.py',
 ];
@@ -29,6 +30,8 @@ function hasManagedHook(settings, eventName, expectedMatcher = null) {
     && entry.hooks.some(hook => String(hook && hook.command || '').includes(MANAGED_HOOK_MARKER))
   );
 }
+
+function lastWord(command) { return String(command || '').trim().split(/\s+/).pop(); }
 
 function readSettings(settingsPath, fsModule) {
   if (!fsModule.existsSync(settingsPath)) return { raw: '', settings: {} };
@@ -70,7 +73,8 @@ function ensureManagedSettings(claudeDir, { fsModule = fs, logger = console, eve
     changed = true;
   }
 
-  const runner = hookRunner();
+  // 入口 .cmd 不在、路径字符不安全或没有 Git Bash 时这里得到 powershell（core/hook-runner.js），settings 不会指向不存在的文件。
+  const runner = hookRunner(process.env, { scriptsDir, fsModule });
   const hookScriptPath = path.join(scriptsDir, runner.script).replace(/\\/g, '\\\\');
   const hook = arg => hookCommand(runner, hookScriptPath, arg);
   const managed = [
@@ -146,12 +150,18 @@ function ensureManagedSettings(claudeDir, { fsModule = fs, logger = console, eve
         hooks: [{ type: 'command', command, timeout, ...(asyncHook ? { async: true } : {}) }],
       });
       changed = true;
-    } else if (asyncHook) {
+    } else {
       const existingHandler = existingGroup.hooks.find(hook =>
         String(hook && hook.command || '').includes(MANAGED_HOOK_MARKER)
       );
-      if (existingHandler && existingHandler.async !== true) {
+      if (asyncHook && existingHandler && existingHandler.async !== true) {
         existingHandler.async = true;
+        changed = true;
+      }
+      // 换了执行方式（PowerShell 与 Hub 自带 Electron 之间，或 CLAUDE_HUB_HOOK_RUNNER 回退）：只改 Hub 自己那条的命令，
+      // 别的字段与同组别人的条目原样保留。已在跑的会话用的是启动时读到的旧命令，旧脚本还在，照样能用。
+      if (existingHandler && existingHandler.command !== command && lastWord(existingHandler.command) === lastWord(command)) {
+        existingHandler.command = command;
         changed = true;
       }
     }
@@ -220,6 +230,13 @@ function ensureClaudeHookIntegration({
     } catch (error) {
       result.errors.push(`${file} 部署失败：${error.message}`);
     }
+  }
+
+  // 社区版：生成 Hub 自带 Electron 的 hook 入口（session-hub-hook.cmd，失效时自动落回 .ps1，见 core/hook-runner.js）。
+  // 写不成（杀软拦截、只读、被占用）时下面写 settings 会核对到 .cmd 不在，自动用 powershell。
+  if (hookRunner(process.env, { scriptsDir, requireLauncher: false }).name === 'electron') {
+    try { if (writeHookLauncher(scriptsDir, { fsModule })) result.scriptsUpdated.push('session-hub-hook.cmd'); }
+    catch (error) { result.errors.push(`session-hub-hook.cmd 部署失败（hook 改用 powershell）：${error.message}`); }
   }
 
   try {

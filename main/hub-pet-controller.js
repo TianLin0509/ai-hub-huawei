@@ -1097,6 +1097,10 @@ function createHubPetController({
     if (todoCard.available()) {
       const n = todoCard.todayCount();
       quick.push({ type: 'todo-add', label: '添加待办…', icon: 'plus' }, { type: 'todo', label: '打开待办', hint: n ? `今天 ${n}` : '', icon: 'check' });
+      // 2026-12-04：每日固定提醒（每天 / 工作日 / 指定星期几的某个时刻），打开助理页上的小面板设置。
+      let on = 0;
+      try { on = (noticeBus?.dailyReminders?.()?.rules || []).filter(rule => rule.enabled).length; } catch (_) {}
+      quick.push({ type: 'daily', label: '每日提醒…', hint: on ? `${on} 条` : '', icon: 'alarm' });
     }
     if (typeof askAssistant === 'function' && pages.assistant !== false) quick.push({ type: 'ask', label: '问助理一句…', icon: 'ask' });
     if (dots) quick.push({ type: 'inbox', label: `看 ${dots} 条没看的`, icon: 'inbox' });
@@ -1183,6 +1187,7 @@ function createHubPetController({
     if (a.type === 'settings') { hideMenu(); openAssistant({ settingsTab: String(a.tab || 'pet') }); return; }
     if (a.type === 'ask') { hideMenu(); openAsk(); return; }
     if (a.type === 'todo' || a.type === 'todo-add') { hideMenu(); todoCard.open({ focus: a.type === 'todo-add' ? 'add' : 'list' }); return; }
+    if (a.type === 'daily') { hideMenu(); openAssistant({ dailyReminders: true }); return; }
     if (a.type === 'inbox') { hideMenu(); handleClick('dot'); return; }
     if (a.type === 'pet') { hideMenu(); petted(); return; }
     if (a.type === 'page' && typeof a.page === 'string') { hideMenu(); openItem({ page: a.page }); return; }

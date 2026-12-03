@@ -177,8 +177,7 @@ class CompanyAssistant {
     const gateOptions = { blackboard: deps.welinkRun && deps.blackboard === undefined ? null : this.blackboard, now: this.now, sleep: deps.sleep, onMinute: counts => {
       try {
         const logs = path.join(deps.dataDir, 'logs');
-        fs.mkdirSync(logs, { recursive: true });
-        fs.appendFileSync(path.join(logs, 'company-assistant-welink.log'), JSON.stringify(counts) + '\n', 'utf8');
+        require('../log-rotate.js').appendRotating(path.join(logs, 'company-assistant-welink.log'), JSON.stringify(counts) + '\n');
       } catch { /* 诊断写入失败不影响取数 */ }
     } };
     this.welinkGate = deps.welinkGate || (deps.welinkRun ? new WelinkGate(gateOptions) : sharedWelinkGate(gateOptions));
@@ -614,10 +613,9 @@ class CompanyAssistant {
       const signature = JSON.stringify([logs, command, keys, codes, safeTableFormat]);
       const cliVersion = await this.queryDiagnosticVersion.value;
       if (QUERY_DIAGNOSTIC_SEEN.has(signature)) return;
-      fs.mkdirSync(logs, { recursive: true });
-      fs.appendFileSync(path.join(logs, 'company-assistant-query.log'), JSON.stringify({ at: new Date(this.now()).toISOString(), command, cliVersion, keys, businessCodes: codes,
+      require('../log-rotate.js').appendRotating(path.join(logs, 'company-assistant-query.log'), JSON.stringify({ at: new Date(this.now()).toISOString(), command, cliVersion, keys, businessCodes: codes,
         ...(safeTableFormat ? { tableFormat: safeTableFormat } : {}),
-        ...(Number.isFinite(raw?.respData?.msgTotalCount) ? { msgTotalCount: raw.respData.msgTotalCount } : {}) }) + '\n', 'utf8');
+        ...(Number.isFinite(raw?.respData?.msgTotalCount) ? { msgTotalCount: raw.respData.msgTotalCount } : {}) }) + '\n');
       QUERY_DIAGNOSTIC_SEEN.add(signature);
     } catch { /* 诊断写入失败不影响取数 */ }
   }
@@ -625,8 +623,7 @@ class CompanyAssistant {
     if (!Number.isSafeInteger(changedCount) || changedCount < 0) return;
     try {
       const logs = path.join(this.deps.dataDir, 'logs');
-      fs.mkdirSync(logs, { recursive: true });
-      fs.appendFileSync(path.join(logs, 'company-assistant-message-refresh.log'), JSON.stringify({ at: new Date(this.now()).toISOString(), changedCount }) + '\n', 'utf8');
+      require('../log-rotate.js').appendRotating(path.join(logs, 'company-assistant-message-refresh.log'), JSON.stringify({ at: new Date(this.now()).toISOString(), changedCount }) + '\n');
     } catch { /* 诊断写入失败不影响取数 */ }
   }
 

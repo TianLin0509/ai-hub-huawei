@@ -110,3 +110,8 @@
 #hub-restart-panel ul { padding-left: 18px; }
 #hub-restart-panel li { margin: 8px 0; overflow-wrap: anywhere; }
 #hub-restart-panel button { margin-left: 8px; padding: 4px 10px; cursor: pointer; }
+
+/* 窗口最小化、收进托盘时暂停所有动画（body 类名由 renderer/real-visibility.js 按主进程推来的真实可见性切换）。 */
+body.hub-window-hidden *,
+body.hub-window-hidden *::before,
+body.hub-window-hidden *::after { animation-play-state: paused !important; }

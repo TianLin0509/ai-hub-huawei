@@ -236,8 +236,10 @@ function createChildLifecycle({ dataDir = '', env = process.env, limits = {}, no
 
   // 启动时清理遗留：扫所有不属于我的登记文件，只认登记它的 Hub 已不在的条目；PID 活着且启动时间对得上才结束。
   // 别的 Hub 还在运行的那份文件原样不动（它自己维护）。
-  async function reclaimOrphans() {
-    if (!file) return { checked: 0, killed: 0, cleaned: 0 };
+  // minAgeMs：定期巡检时只收运行超过这么久的（刚起不久的可能是别的 Hub 正要接管的，留给下一轮）；启动清理为 0。
+  async function reclaimOrphans({ minAgeMs = 0, reason = '' } = {}) {
+    if (!file) return { checked: 0, killed: 0, cleaned: 0, reclaimed: [] };
+    const reclaimed = [];
     const groups = [];
     for (const f of otherFiles()) {
       let saved;
@@ -254,24 +256,44 @@ function createChildLifecycle({ dataDir = '', env = process.env, limits = {}, no
       groups.push({ f, stale, alive, keep: [] });
     }
     const allStale = groups.flatMap(g => g.stale);
-    const live = allStale.filter(e => pidAlive(e.pid));
+    const live = allStale.filter(e => pidAlive(e.pid) && !(minAgeMs > 0 && now() - (Number(e.startedAt) || now()) < minAgeMs));
     const starts = live.length ? await probeStarts([...new Set(live.map(e => e.pid))]) : new Map();
     let killed = 0, cleaned = 0;
     for (const g of groups) {
       for (const e of g.stale) {
+        if (minAgeMs > 0 && pidAlive(e.pid) && now() - (Number(e.startedAt) || now()) < minAgeMs) { g.keep.push(e); continue; }
         const at = starts.get(e.pid);
         // 进程还活着却没查到启动时间（查询失败）：这次不动，留到下次再核对，不丢记录。
         if (!at && pidAlive(e.pid)) { g.keep.push(e); continue; }
         const same = at && e.startedAt && Math.abs(at - e.startedAt) <= START_TOLERANCE_MS;
         if (same && !killTree(e.pid) && pidAlive(e.pid)) { g.keep.push(e); continue; }
-        if (same) killed += 1;
+        if (same) { killed += 1; reclaimed.push({ pid: e.pid, kind: e.kind, purpose: e.purpose || '', ageMin: Math.round((now() - e.startedAt) / 60000) }); }
         if (e.userDataDir && removeDir(e.userDataDir)) cleaned += 1;
-        note(e, same ? '上次 Hub 遗留，已结束' : '上次 Hub 遗留（进程已不在或号码被复用，只清目录）', { killed: !!same });
+        note(e, same ? (reason || '上次 Hub 遗留，已结束') : '上次 Hub 遗留（进程已不在或号码被复用，只清目录）', { killed: !!same });
+        if (same) appendLog({ at: new Date(now()).toISOString(), event: 'orphan-reclaimed', reason: reason || 'startup', pid: e.pid, startedAt: e.startedAt, kind: e.kind, purpose: e.purpose || '', ownerHubPid: e.hubPid || null });
       }
       try { writeEntries(g.f, [...g.alive, ...g.keep]); } catch (e) { logger.warn?.('[child-lifecycle] 遗留登记写不回去', e.code || e.message); }
     }
-    if (allStale.length) logger.info?.(`[child-lifecycle] 启动清理：上次遗留 ${allStale.length} 条，结束 ${killed} 个进程树，删 ${cleaned} 个临时目录`);
-    return { checked: allStale.length, killed, cleaned };
+    if (killed || cleaned) logger.info?.(`[child-lifecycle] ${reason || '启动清理'}：遗留 ${allStale.length} 条，结束 ${killed} 个进程树，删 ${cleaned} 个临时目录`);
+    return { checked: allStale.length, killed, cleaned, reclaimed };
+  }
+
+  // 定期巡检孤儿（2026-12-03 黄区真机：一个后台单次问答进程在登记它的 Hub 不在后挂了 10 天、约 1 GB）。
+  // 只收「登记过（PID + 启动时间）、登记它的 Hub 已不在、运行超过 minAgeMs」的；没人读它的输出，留着只占内存。
+  // 每收一个写一行日志（logs/child-lifecycle.log），并回调给界面一行提示。
+  let orphanTimer = null;
+  function startOrphanSweep({ intervalMs = 10 * 60000, minAgeMs = 30 * 60000, onReclaimed = null } = {}) {
+    if (orphanTimer || !file || !intervalMs) return;
+    orphanTimer = setInterval(() => {
+      void reclaimOrphans({ minAgeMs, reason: '登记它的 Hub 已不在且运行超过 30 分钟，按孤儿回收' }).then(r => {
+        if (r.reclaimed.length && typeof onReclaimed === 'function') { try { onReclaimed(r.reclaimed); } catch { /* 提示失败不影响回收 */ } }
+      }).catch(error => logger.warn?.('[child-lifecycle] 孤儿巡检失败', error.message));
+    }, intervalMs);
+    orphanTimer.unref?.();
+  }
+  function appendLog(row) {
+    if (!dataDir) return;
+    try { require('./log-rotate').appendRotating(path.join(dataDir, 'logs', 'child-lifecycle.log'), JSON.stringify(row) + '\n'); } catch { /* 日志写不进不影响回收 */ }
   }
 
   // Hub 退出时同步收尾：自己登记的全部按 PID 结束。
@@ -279,6 +301,7 @@ function createChildLifecycle({ dataDir = '', env = process.env, limits = {}, no
     for (const id of [...entries.keys()]) reclaim(id, 'Hub 退出');
     for (const timer of jobWatchTimers) clearInterval(timer);
     jobWatchTimers.clear();
+    if (orphanTimer) { clearInterval(orphanTimer); orphanTimer = null; }
     if (watchTimer) { clearInterval(watchTimer); watchTimer = null; }
   }
 
@@ -290,7 +313,7 @@ function createChildLifecycle({ dataDir = '', env = process.env, limits = {}, no
     return { ok: true, limits: { ...lim }, used, queued, active, recent: recent.slice(0, 10), memory: memory() };
   }
 
-  return { register, unregister, reclaim, acquire, onIdleClose, closeIdle, memory, reclaimOrphans, shutdownSync, status, watchTick, file, dir };
+  return { register, unregister, reclaim, acquire, onIdleClose, closeIdle, memory, reclaimOrphans, startOrphanSweep, shutdownSync, status, watchTick, file, dir };
 }
 
 let shared = null;

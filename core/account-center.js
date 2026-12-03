@@ -125,8 +125,8 @@ class AccountCenter {
     if(this.pumpTimer&&!connections.some(r=>r.pending))this.stopPump();
     return {connections,history:this.history(),batches:[...this.batches.values()].slice(-3)};
   }
-  history(){try{return fs.readFileSync(path.join(this.root,'events.jsonl'),'utf8').trim().split('\n').filter(Boolean).slice(-80).map(x=>JSON.parse(x)).reverse();}catch(e){if(e.code==='ENOENT')return [];return [{at:Date.now(),name:'活动记录',message:'记录不可读；未覆盖原文件'}];}}
-  log(row,message){fs.mkdirSync(this.root,{recursive:true});fs.appendFileSync(path.join(this.root,'events.jsonl'),JSON.stringify({at:Date.now(),name:row.name,message})+'\n','utf8');}
+  history(){try{const file=path.join(this.root,'events.jsonl');if(!fs.existsSync(file)&&!fs.existsSync(file+'.1')){const e=new Error('none');e.code='ENOENT';throw e;}return require('./log-rotate.js').readRotatedTail(file,512*1024).trim().split('\n').filter(Boolean).slice(-80).map(x=>JSON.parse(x)).reverse();}catch(e){if(e.code==='ENOENT')return [];return [{at:Date.now(),name:'活动记录',message:'记录不可读；未覆盖原文件'}];}}
+  log(row,message){require('./log-rotate.js').appendRotating(path.join(this.root,'events.jsonl'),JSON.stringify({at:Date.now(),name:row.name,message})+'\n');}
   // Never throws and never deletes an admission it cannot read: an unreadable file normally
   // means another Hub is between creating and writing it, and status code must not race that.
   leaseActive(row){

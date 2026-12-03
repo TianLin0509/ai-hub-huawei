@@ -36,8 +36,24 @@ html, body { margin: 0; padding: 0; background: transparent; overflow: hidden;
 .del { border: 0; background: none; color: #9aa3b2; font: inherit; font-size: 13px; width: 18px; padding: 0; opacity: 0; cursor: default; flex: 0 0 auto; }
 .trow:hover .del, .del:focus-visible { opacity: 1; }
 .del:hover { color: #c2362b; }
-.trow.dragging { opacity: .4; }
-.trow.over { box-shadow: inset 0 2px 0 #3478f6; }
+/* 拖动 / 键盘选中用的强调色，集中成卡片内的局部变量（卡片是独立白卡窗口，配色与右键菜单同一家族） */
+.card { --pt-accent: #3478f6; --pt-accent-soft: #eaf1fe; }
+.trow:focus-visible { outline: none; box-shadow: inset 0 0 0 1.5px var(--pt-accent); }
+.trow:not(.done) { cursor: grab; }
+/* 拖动中：被拖的那一行就是占位，蓝框 + 浅蓝底，落点一眼可见 */
+.sorting, .sorting * { cursor: grabbing !important; }
+.trow.dragging { background: var(--pt-accent-soft); box-shadow: inset 0 0 0 1.5px var(--pt-accent); }
+.trow.dragging .tx { color: var(--pt-accent); }
+.sorting .trow:hover:not(.dragging) { background: none; }
+/* 紧急程度：红黄绿三色小圆点，按钮区 16px 好点中 */
+.urg { width: 16px; height: 16px; flex: 0 0 auto; padding: 0; border: 0; background: none; display: flex; align-items: center; justify-content: center; cursor: pointer; border-radius: 50%; }
+.urg::after { content: ""; width: 9px; height: 9px; border-radius: 50%; background: var(--u); box-shadow: 0 0 0 2px var(--u-soft); transition: background .12s, box-shadow .12s; }
+.urg:hover::after, .urg:focus-visible::after { box-shadow: 0 0 0 3px var(--u-soft); }
+.urg:focus-visible { outline: none; }
+.urg:disabled { cursor: default; opacity: .45; }
+.u-green { --u: #22a55b; --u-soft: #dcf3e5; }
+.u-yellow { --u: #e3a008; --u-soft: #fcf0cf; }
+.u-red { --u: #e5483b; --u-soft: #fde1de; }
 .empty { color: #9aa3b2; font-size: 12.5px; padding: 10px 6px 4px; }
 .fold { display: flex; justify-content: space-between; padding: 8px 6px 0; }
 .fold .link { color: #8a94a6; }

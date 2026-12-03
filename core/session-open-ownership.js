@@ -77,6 +77,12 @@ class SessionOpenOwnership {
     const check = verify && this.isAlive === alive ? pid=>require('./owned-process').matches(pid,row.observed_at) : this.isAlive;
     return check(row.pid) || check(row.server_pid);
   }
+  // 有没有要核对进程启动时间的占用行：登记行里的进程（或其服务进程）按 PID 还活着，且不是本 Hub 自己的纯预约。只读表、不查启动时间。
+  needsBirthCheck(sessionId) {
+    const row = this.db.prepare('SELECT * FROM open_owners WHERE key=?').get('hub:' + sessionId);
+    if (!row || (row.pid === this.pid && row.server_pid == null)) return false;
+    try { return !!(this.isAlive(row.pid) || this.isAlive(row.server_pid)); } catch { return true; }
+  }
   owner(sessionId, verify = false) {
     const row = this.db.prepare('SELECT * FROM open_owners WHERE key=?').get('hub:' + sessionId);
     return this.live(row,verify) ? row : null;

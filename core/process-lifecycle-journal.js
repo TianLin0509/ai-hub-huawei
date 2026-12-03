@@ -265,6 +265,15 @@ function installProcessLifecycleJournal(options = {}) {
   try {
     heartbeatTimer = setIntervalFn(() => writeHeartbeatAsync('heartbeat'), heartbeatMs);
     if (heartbeatTimer && typeof heartbeatTimer.unref === 'function') heartbeatTimer.unref();
+    // 谁放谁淘汰：每个 Hub 进程留一对 process-lifecycle-<pid> 文件，退出后永远不删，越积越多、读实例列表越来越慢。
+    // 启动 1 分钟后淘汰心跳早于 14 天且 PID 已不在的那些。
+    if (options.pruneStale !== false) {
+      const pruneTimer = setTimeout(() => {
+        try { require('./log-rotate.js').pruneStaleLifecycleFiles(paths.diagnosticsDir, { fsRef, selfPid: Number(processRef.pid) || 0 }); } catch { /* 诊断清理失败不影响运行 */ }
+      }, 60_000);
+      pruneTimer.unref?.();
+      on(app, 'will-quit', () => clearTimeout(pruneTimer));
+    }
   } catch (error) {
     lastWriteError = error;
   }

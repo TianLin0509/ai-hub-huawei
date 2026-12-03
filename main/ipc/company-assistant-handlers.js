@@ -17,6 +17,11 @@ function registerCompanyAssistantIpc(ipcMain, service) {
     'restore-awaiting': request => service.restoreAwaiting(request?.items),
     'reply-review-now': () => ({ ok: true, ...service.startReplyReview('manual'), status: service.status() }),
     'digest-notice': request => service.digestNotice(String(request?.id || '')),
+    // 每日固定提醒（2026-12-04）：助理页「每日提醒」和桌宠右键都打开同一个小面板；数据在桌宠提醒里，助理没开也能用。
+    'daily-reminders': () => ({ ok: true, ...service.petReminders.dailyList() }),
+    'daily-reminder-save': request => ({ ok: true, rule: service.petReminders.dailySave(request || {}), ...service.petReminders.dailyList() }),
+    'daily-reminder-toggle': request => ({ ok: true, rule: service.petReminders.dailyToggle(String(request?.id || ''), request?.enabled !== false), ...service.petReminders.dailyList() }),
+    'daily-reminder-remove': request => ({ ok: service.petReminders.dailyRemove(String(request?.id || '')) || false, error: '这条每日提醒已经不在了', ...service.petReminders.dailyList() }),
     source: request => service.sourceContext(String(request?.source || ''), request?.day),
     'set-settings': request => ({ ok: true, settings: service.setSettings(request || {}) }),
     'model-settings': request => service.modelSettings(request?.account || 'personal'),

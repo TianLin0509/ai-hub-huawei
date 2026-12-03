@@ -1019,6 +1019,9 @@ test('dormant selection executes the original open-status and resume path with e
       acknowledgeSessionFailureState: () => false, schedulePersist: noop,
       ipcRenderer: { send: noop, invoke: async (channel, id) => { calls.push([channel, id]); return { available: true }; } },
       resumeDormantSession: async id => { calls.push(['resume', id]); },
+      // 唤醒即可打字：卡片画不出时走原占位路径；唤醒仍经 startDormantWake → resumeDormantSession。
+      wakeSurface: { begin: noop, clear: noop, fail: noop, settle: noop, paint: noop }, showDormantWakeCard: () => false,
+      startDormantWake: async id => { calls.push(['resume', id]); },
       require: () => { throw Error('Unexpected experimental history open'); }, console };
     await require('node:vm').runInNewContext(code, context);
     assert.deepEqual(calls, [['session:open-status', HUB], ['resume', HUB]]);

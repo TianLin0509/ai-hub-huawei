@@ -71,7 +71,7 @@ function createHubFeedbackService({ endpoint, info, logsDir, fetchImpl, download
 
   // 发送过程记在 logs/hub-feedback.log，被拦时的页面存成 hub-feedback-<途径>-sample.html（只留前 200 KB），下次一键反馈会随诊断包带上。
   function logEvent(entry) {
-    try { fs.mkdirSync(logsDir, { recursive: true }); fs.appendFileSync(path.join(logsDir, 'hub-feedback.log'), JSON.stringify({ at: new Date(now()).toISOString(), ...entry }) + '\n'); } catch {}
+    try { require('../core/log-rotate.js').appendRotating(path.join(logsDir, 'hub-feedback.log'), JSON.stringify({ at: new Date(now()).toISOString(), ...entry }) + '\n'); } catch {}
   }
   function saveSample(via, html) {
     try { fs.mkdirSync(logsDir, { recursive: true }); fs.writeFileSync(path.join(logsDir, `hub-feedback-${via}-sample.html`), Buffer.from(String(html), 'utf8').subarray(0, 200 * 1024)); } catch {}

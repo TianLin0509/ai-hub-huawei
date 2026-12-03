@@ -71,8 +71,13 @@ function registerSessionIpc(ipcMain, deps) {
 
   const lastResizeBySid = new Map();
   ipcMain.handle('hub:feedback-ping', () => ({ok:true}));
-  ipcMain.handle('session:open-status', (_event, sessionId, options = {}) => {
-    const owner = sessionManager._openOwners?.()?.owner(sessionId, true);
+  ipcMain.handle('session:open-status', async (_event, sessionId, options = {}) => {
+    // 核对占用要同步查进程启动时间：有活着的占用行、后台查询又还冷着时，先异步热起来（不卡主进程）；没有占用行不用等（复审 r2 P1-2）。
+    // 热不起来时同步核对走旧的一次性 powershell（≤5 秒）。
+    const owners = sessionManager._openOwners?.();
+    const birthHelper = require('../../core/process-birth-helper');
+    if (owners?.needsBirthCheck?.(sessionId) && !birthHelper.isWarm()) { try { await birthHelper.warmAsync(); } catch { /* 走旧路径 */ } }
+    const owner = owners?.owner(sessionId, true);
     // 本 Hub 的预约允许普通重复选择；显式重试另由 resume-session:status 判断。
     if (!owner || owner.pid === process.pid) {
       // 重选时核对运行表：进程已启动但原回包尚未完成时，直接接回已有会话。

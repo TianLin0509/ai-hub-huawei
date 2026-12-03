@@ -104,12 +104,33 @@ async function main() {
     await click('#btn-home');
 
     const settingsPath = path.join(home, '.claude', 'settings.json');
-    await until(`(()=>{try{return require('fs').readFileSync(${JSON.stringify(settingsPath)},'utf8').includes('session-hub-hook.ps1');}catch{return false;}})()`, 'hooks deployed to the fake home');
+    await until(`(()=>{try{return /session-hub-hook\\.(ps1|cmd)/.test(require('fs').readFileSync(${JSON.stringify(settingsPath)},'utf8'));}catch{return false;}})()`, 'hooks deployed to the fake home');
     const settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
-    assert.match(settings.hooks.Stop[0].hooks[0].command, /^powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ".*home dir.*session-hub-hook\.ps1" stop$/);
+    const stopCommand = settings.hooks.Stop[0].hooks[0].command;
+    const scriptsDir = path.join(home, '.claude', 'scripts');
+    // Hook runner: the Hub's own Electron via session-hub-hook.cmd (Git Bash present, safe path), otherwise PowerShell.
+    // CLAUDE_HUB_HOOK_RUNNER=powershell runs this script as the PowerShell regression.
+    const forcedPowerShell = String(process.env.CLAUDE_HUB_HOOK_RUNNER || '').trim().toLowerCase() === 'powershell';
+    const viaCmd = /^".*home dir.*session-hub-hook\.cmd" stop$/.test(stopCommand);
+    if (forcedPowerShell || !viaCmd) assert.match(stopCommand, /^powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ".*home dir.*session-hub-hook\.ps1" stop$/);
+    assert.equal(!forcedPowerShell || !viaCmd, true, 'CLAUDE_HUB_HOOK_RUNNER=powershell must give PowerShell commands');
+    for (const f of ['session-hub-hook.ps1', 'session-hub-hook.js'].concat(viaCmd ? ['session-hub-hook.cmd'] : [])) assert.ok(fs.existsSync(path.join(scriptsDir, f)), f + ' deployed');
+    // Run the deployed hook for real: an auto-dispatched session refuses the question tool (exit 2, reason on stderr).
+    const askEnv = { ...process.env, AI_HUB_NO_CHOICE: '1', AI_HUB_NO_CHOICE_REASON: 'e2e-refused' };
+    for (const k of ['CLAUDE_HUB_SESSION_ID', 'CLAUDE_HUB_PORT', 'CLAUDE_HUB_TOKEN', 'AI_HUB_NO_CHOICE_TOOLS']) delete askEnv[k];
+    const askInput = JSON.stringify({ tool_name: 'AskUserQuestion' });
+    const runHook = (file, args, verbatim) => require('child_process').spawnSync(file, args, { input: askInput, env: askEnv, encoding: 'utf8', windowsHide: true, timeout: 30000, windowsVerbatimArguments: !!verbatim });
+    const ps1Run = runHook('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(scriptsDir, 'session-hub-hook.ps1'), 'ask-gate']);
+    assert.equal(ps1Run.status, 2, 'deployed .ps1 runs: ' + ps1Run.stderr);
+    if (viaCmd) {
+      const cmdLine = stopCommand.replace(/ stop$/, ' ask-gate').replace(/\\\\/g, '\\');
+      const cmdRun = runHook(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"${cmdLine}"`], true);
+      assert.equal(cmdRun.status, 2, 'deployed .cmd runs through the Hub Electron: ' + cmdRun.stderr);
+      assert.match(cmdRun.stderr, /e2e-refused/);
+    }
     assert.equal(settings.permissionMode, undefined);
     assert.equal(settings.statusLine, undefined, 'no Node on PATH, so no status line is registered');
-    report.checks.push('Hooks deployed as PowerShell commands (path with a space); global permission mode untouched; no Node-dependent status line');
+    report.checks.push(`Hooks deployed as ${viaCmd ? 'the Hub Electron launcher (.cmd, with .js and .ps1 alongside)' : 'PowerShell commands'} (path with a space) and run for real; global permission mode untouched; no Node-dependent status line`);
 
     if (kinds) {
       // 首页按钮写在页面骨架里、一打开就显示，点击处理要等主界面脚本加载到后面才挂上（renderer.js createHomeWorkbench）；

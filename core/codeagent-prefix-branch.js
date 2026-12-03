@@ -41,8 +41,8 @@ function missingPrefixChild(session, child, fsModule = fs) {
 function logPrefixRecovery(session, result, reason, dataDir) {
   const branch = prefixBranch(session);
   try {
-    const dir = path.join(dataDir, 'logs'); fs.mkdirSync(dir, { recursive: true });
-    fs.appendFileSync(path.join(dir, 'codeagent-prefix-fork.log'), JSON.stringify({ at: new Date().toISOString(),
+    const dir = path.join(dataDir, 'logs');
+    require('./log-rotate.js').appendRotating(path.join(dir, 'codeagent-prefix-fork.log'), JSON.stringify({ at: new Date().toISOString(),
       source: branch.sourceSessionId?.slice(0, 8) || null, cutUserUuid: branch.cutUserUuid,
       newSessionId: session.ccSessionId || branch.newSessionId, keptLines: 0, droppedLines: 0, result, reason }) + '\n');
   } catch { console.warn('[prefix-fork] diagnostic write failed'); }

@@ -88,7 +88,9 @@ function mount({ document: doc, getSessions, selectSession, escapeHtml }) {
     if (row) selectSession(row.dataset.session);
   });
   const panel = doc.getElementById('terminal-panel');
-  const visible = () => !!panel && panel.classList.contains('home-active');
+  const visible = () => !!panel && panel.classList.contains('home-active') && !doc.hidden;
+  // 窗口最小化、收托盘时不刷新（doc.hidden，见 real-visibility.js），回来时立刻补画一次。
+  doc.addEventListener?.('visibilitychange', () => { if (visible()) render(); });
   if (panel) new (doc.defaultView.MutationObserver)(() => { if (visible()) render(); }).observe(panel, { attributes: true, attributeFilter: ['class'] });
   // 主页开着时，相对时间和状态每分钟刷新一次；不在主页时什么都不做。
   setInterval(() => { if (visible()) render(); }, 60000).unref?.();

@@ -107,7 +107,8 @@ function runAsk({ config, cwd, ccSessionId, question, context = '', responseHint
   spawnFn = require('node:child_process').spawn, platform = process.platform,
   killTree = null,
   timeoutMs = TIMEOUT_MS, idleMs = IDLE_MS, signal = null, onActivity = () => {}, mode = DEFAULT_MODE,
-  fresh = false, stream = false, effort = '', thinkingOff = false, onProcess = () => {}, onEvent = () => {}, onThinking = () => {}, capabilities = streamCapabilities }) {
+  fresh = false, stream = false, effort = '', thinkingOff = false, onProcess = () => {}, onEvent = () => {}, onThinking = () => {}, capabilities = streamCapabilities,
+  lifecycle = '', lifecycleMaxMs = 0, childLifecycle = null }) {
   if (!fresh && !UUID_RE.test(String(ccSessionId || ''))) return Promise.reject(new Error('会话记录编号无效'));
   const label = config.flavor === 'claude' ? 'Claude Code' : 'CodeAgent';
   const capability = capabilities.get(config);
@@ -149,6 +150,18 @@ function runAsk({ config, cwd, ccSessionId, question, context = '', responseHint
       child = spawnFn(launch.command, launch.args, launch.options);
     } catch (error) { reject(new Error(`启动 ${label} 失败：${error.message}`)); return; }
     onProcess({ pid: child.pid, command: config.command, args, cwd, contextChars: context.length });
+    // 登记到后台子进程管家（core/child-lifecycle.js）：超时按 PID 收整棵树、CodeAgent 的孙进程进盒子一起收；
+    // Hub 崩了没来得及收的，下次启动或别的 Hub 定期巡检时按 PID + 启动时间认出来回收（原来没登记，Hub 一崩就成孤儿）。
+    let regId = '', registry = null;
+    if (lifecycle && Number.isInteger(child.pid) && child.pid > 0) {
+      try {
+        registry = childLifecycle || require('../../core/child-lifecycle').getChildLifecycle();
+        regId = registry.register({ pid: child.pid, kind: 'codeagent-print', purpose: String(lifecycle), maxLifeMs: Number(lifecycleMaxMs) || (Number(timeoutMs) || TIMEOUT_MS) + 60000 });
+      } catch { registry = null; regId = ''; }
+    }
+    // 进程已退出才注销；还活着（被取消、超时收尾中）交给管家的看门狗按时限收。
+    const unregister = () => { if (regId && registry && !require('../../core/child-lifecycle').pidAlive(child.pid)) { try { registry.unregister(regId); } catch { /* 不影响结果 */ } } };
+    child.once?.('exit', () => setTimeout(unregister, 0));
     let err = '';
     const decoder = new AnswerStream({ format: useStream ? 'stream-json' : 'text', onText: onChunk, onEvent, onThinking });
     const completion = waitForProcess(child, { signal: requestSignal, onActivity: () => { activity(); onActivity(); },
@@ -173,7 +186,8 @@ function runAsk({ config, cwd, ccSessionId, question, context = '', responseHint
     if (stream && !signal?.aborted && capabilities.rejected(config, error, error)) {
       onEvent('event', 'CLI 不支持可选参数，已按该引擎的兼容能力重试。');
       return runAsk({ config, cwd, ccSessionId, question, context, responseHint, model, env, onChunk, spawnFn, platform, killTree,
-        timeoutMs, idleMs, signal, onActivity, mode, fresh, stream, effort, thinkingOff, onProcess, onEvent, onThinking, capabilities });
+        timeoutMs, idleMs, signal, onActivity, mode, fresh, stream, effort, thinkingOff, onProcess, onEvent, onThinking, capabilities,
+        lifecycle, lifecycleMaxMs, childLifecycle });
     }
     throw error;
   });
@@ -451,7 +465,8 @@ function createAskAsideService({ sessionManager, getHubDataDir, sendToRenderer =
         const result = await withDeadline(({ signal, onActivity }) => current.engine === 'dsh' ? current.entry.pty.askSide(q, { signal })
           : current.engine === 'codex' ? runCodex({ session: current.session, question: q, env: current.env, now, signal, onActivity, ...callbacks })
           : run({ mode: frozen ? mode : resolveMode(), config: current.config, cwd: current.cwd, ccSessionId: current.ccSessionId,
-            model: current.model, question: q, ...(current.env ? { env: current.env } : {}), ...callbacks, signal, onActivity }),
+            model: current.model, question: q, ...(current.env ? { env: current.env } : {}), ...callbacks, signal, onActivity,
+            lifecycle: 'ask-aside', lifecycleMaxMs: timeoutMs + cleanupMs + 60000 }),
           { signal: controller.signal, idleMs, timeoutMs: current.engine === 'codex' ? codexTimeoutMs : current.engine === 'dsh' ? dshTimeoutMs : timeoutMs, cleanupMs });
         if (controller.signal.aborted) throw controller.signal.reason;
         if (abort.signal.aborted) throw Object.assign(new Error('Hub 正在关闭，提问已中断，可重试'), { answer: result.answer, truncated: result.truncated });

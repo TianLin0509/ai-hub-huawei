@@ -11,7 +11,7 @@ const STATUS_GRACE_MS = 2500;
 const LOADER_GRACE_MS = 20000;
 // 只用于短时操作（释放内存/磁盘、写作生成、恢复会话、建索引进度条）的转圈。
 const LOADER_NAMES = new Set([
-  'dr-spin', 'mr-spin', 'wb-spin', 'session-resume-spin', 'session-search-progress-indeterminate',
+  'dr-spin', 'mr-spin', 'wb-spin', 'session-resume-spin', 'session-search-progress-indeterminate', 'wake-status-spin',
 ]);
 
 function isInfinite(animation) {

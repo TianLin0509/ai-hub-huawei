@@ -550,5 +550,20 @@
   "默认关；只影响之后新建的会话；出问题自动回终端；CodeAgent 在真实终端里发的话按终端自身的权限档（完全放开）；DSH 结构化会话降版到旧版 HUB-H 后可能无法续接。": "Off by default; only affects sessions created afterwards; falls back to the terminal on problems; messages sent from CodeAgent's real terminal follow the terminal's own permission level (fully open); DSH structured sessions may not resume after downgrading to an older HUB-H.",
   "显示执行失败提示": "Show run-failure notice",
   "默认开：上一轮没跑完（如 CLI 已退出）时，输入框上方显示一行细提示，带「重连」和「详情」。关掉后不再显示，失败仍记在侧栏状态和诊断日志里。切换立即生效。": "On by default: when the last turn did not finish (e.g. the CLI exited), a one-line notice with \"Reconnect\" and \"Details\" appears above the input box. When off, it is not shown; failures are still recorded in the sidebar status and the diagnostics log. Takes effect immediately.",
-  "专用": "Dedicated"
+  "专用": "Dedicated",
+  "每日提醒": "Daily reminders",
+  "每日固定时间提醒：到点桌宠冒泡 + 桌面通知": "Daily reminders at a fixed time: the desk pet pops a bubble and a desktop notification is sent",
+  "到点桌宠冒泡提醒，同时发桌面通知；Hub 没开时错过的，下次打开补最近一次。": "At the set time the desk pet pops a bubble and a desktop notification is sent; if Hub was closed, the latest missed one is shown next time it opens.",
+  "＋ 新加一条": "+ Add one",
+  "每天": "Every day",
+  "工作日": "Weekdays",
+  "自选": "Custom",
+  "保存修改": "Save changes",
+  "保存中…": "Saving…",
+  "提醒我做什么，例如：写日报": "What to remind you of, e.g. write the daily report",
+  "还没有每日提醒。在下面写一条，比如「工作日 17:30 写日报」。": "No daily reminders yet. Add one below, e.g. \"Weekdays 17:30 write the daily report\".",
+  "已删掉这条每日提醒": "Daily reminder deleted",
+  "每日提醒…": "Daily reminders…",
+  "ⓘ 工作日＝周一至周五，不含节假日调休": "ⓘ Weekdays = Monday to Friday, public holidays and make-up workdays are not considered",
+  "「工作日」指周一到周五，不识别法定节假日和调休": "\"Weekdays\" means Monday to Friday; public holidays and make-up workdays are not recognised"
 }

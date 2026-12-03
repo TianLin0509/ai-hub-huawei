@@ -98,9 +98,9 @@ function createTodoCard({ BrowserWindow, ipcMain, rendererDir, noticeBus, ensure
   function act(a = {}) {
     if (a.type === 'assistant') { hide(); openAssistant({}); return { ok: true }; }
     if (a.type === 'close') { hide(); return { ok: true }; }
-    if (!['done', 'reopen', 'remove', 'reorder'].includes(a.type)) return { ok: false };
+    if (!['done', 'reopen', 'remove', 'reorder', 'urgency'].includes(a.type)) return { ok: false };
     let ok = false;
-    try { ok = noticeBus.todoAction({ op: a.type, id: a.id, ids: a.ids }); } catch (error) { return { ok: false, error: error.message, state: state() }; }
+    try { ok = noticeBus.todoAction({ op: a.type, id: a.id, ids: a.ids, level: a.level }); } catch (error) { return { ok: false, error: error.message, state: state() }; }
     return { ok, state: state() };
   }
 

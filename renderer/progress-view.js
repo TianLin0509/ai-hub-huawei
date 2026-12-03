@@ -264,9 +264,12 @@
       if (key !== lastRunning || Date.now() - lastSentAt > 10000) { lastRunning = key; lastSentAt = Date.now(); ipcRenderer.send('progress-cards:running', ids); }
     }, 3000);
     // 切换会话、相对时间刷新：每秒只比较一次当前会话，有变化才重画。
-    setInterval(() => { if (activeId() !== shownFor) renderStrip(); }, 500);
+    // 窗口最小化、收托盘时不比也不画（document.hidden，见 real-visibility.js）；回来时下面立刻补画一次。
+    setInterval(() => { if (!document.hidden && activeId() !== shownFor) renderStrip(); }, 500);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) { renderStrip(true); renderBoard(); } });
     // 「几分钟前」每 30 秒刷新一次；正在进展条里点按、选字时跳过，免得丢焦点和选区。
     setInterval(() => {
+      if (document.hidden) return;
       const sel = window.getSelection(), anchor = sel && sel.anchorNode;
       const busy = strip && (strip.contains(document.activeElement) || (anchor && strip.contains(anchor) && !sel.isCollapsed));
       if (!busy) renderStrip(true);

@@ -41,10 +41,9 @@ function noteStop(ctx, channel, started, outcome) {
     const dir = ctx?.dataDir;
     if (!dir) return;
     const file = path.join(dir, 'diagnostics', 'channel-claude-stop.jsonl');
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.appendFileSync(file, JSON.stringify({ at: new Date(started).toISOString(), sessionId: ctx.sessionId || null, channel,
+    require('../../log-rotate.js').appendRotating(file, JSON.stringify({ at: new Date(started).toISOString(), sessionId: ctx.sessionId || null, channel,
       elapsedMs: Date.now() - started, ok: !!outcome?.ok, error: outcome?.error || null,
-      members: outcome?.members?.length ?? null, trace: outcome?.trace || null }) + '\n', 'utf8');
+      members: outcome?.members?.length ?? null, trace: outcome?.trace || null }) + '\n');
   } catch { /* 诊断失败不影响交接 */ }
 }
 

@@ -342,3 +342,45 @@ test('rollback safety: the 5.6.116 reminder module neither shows nor loses open 
   assert.ok(v.today.some(x => x.title === '不定时待办'));
   assert.ok(v.later.some(x => x.title === '稍后的'));
 });
+
+test('right-click menu: 每日提醒… sits right after the todo items, shows how many are on, and opens the assistant panel', t => {
+  const f = fixture(t), { c, ipcMain, opened } = controller(f);
+  c.setSettings({ enabled: true });
+  f.a.petReminders.dailySave({ title: '写日报', time: '17:30', days: 'weekdays' });
+  ipcMain.emit('hub-pet:menu', { sender: c.getWindow().webContents });
+  const menu = FakeWindow.all.find(w => w.opts.title === 'AI Hub 桌宠菜单');
+  ipcMain.emit('hub-pet-menu:ready', { sender: menu.webContents });
+  const state = menu.sent.filter(m => m.channel === 'hub-pet-menu:state').at(-1).payload;
+  assert.deepEqual(state.quick.slice(0, 3).map(q => q.type), ['todo-add', 'todo', 'daily']);
+  assert.equal(state.quick[2].hint, '1 条');
+  ipcMain.emit('hub-pet-menu:act', { sender: menu.webContents }, { type: 'daily' });
+  assert.equal(opened.at(-1).dailyReminders, true);
+});
+
+test('todo card passes urgency changes through to the shared store', t => {
+  const f = fixture(t), r = f.a.petReminders;
+  const ipcMain = fakeIpc();
+  const card = createTodoCard({ BrowserWindow: FakeWindow, ipcMain, rendererDir: path.join(__dirname, '../renderer/hub-pet'), noticeBus: f.a.bus,
+    displayFor: () => ({ workArea: { x: 0, y: 0, width: 1600, height: 1000 } }), now: f.now });
+  t.after(() => card.dispose());
+  const item = r.addTodo({ title: '交周报' });
+  const res = card.act({ type: 'urgency', id: item.id, level: 'red' });
+  assert.equal(res.ok, true);
+  assert.equal(res.state.today[0].urgency, 'red');
+  assert.equal(card.act({ type: 'urgency', id: item.id }).state.today[0].urgency, 'green', 'no level cycles red → green');
+});
+
+test('next-day daily reminder pops a bubble even when yesterday\'s unacknowledged one still holds the sticky bubble', t => {
+  const f = fixture(t), { c } = controller(f);
+  c.setSettings({ enabled: true });
+  const r = f.a.petReminders;
+  const d = new Date(NOW + 60000);
+  r.dailySave({ title: '写日报', time: String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'), days: 'daily' });
+  f.advance(60000); r.tick();
+  const first = c._speech.current;
+  assert.equal(first && first.title, '写日报');
+  f.advance(86400000); r.tick();
+  assert.ok(c._speech.current && c._speech.current.id !== first.id, 'the new one is in the bubble, not stuck in the dots');
+  assert.equal(c._speech.current.title, '写日报');
+  assert.equal(c._speech.dots.filter(x => x.kind === 'reminder').length, 0);
+});

@@ -11,8 +11,13 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
 const { startedAt, matches } = require('../core/owned-process');
+// 常驻 PowerShell（core/process-birth-helper.js）起不来时退回下面这条一次性 powershell 的旧路径；这里的用例核对的就是这条退路，
+// 所以把常驻查询设成「不可用」。常驻查询本身见 unit-process-birth-helper / unit-process-birth-prewarm。
+const helper = require('../core/process-birth-helper');
+const useLegacyProbe = t => t.mock.method(helper, 'birthSync', () => ({ ok: false, reason: 'unavailable' }));
 
 test('Windows probe falls back to CreationDate when StartTime is inaccessible', { skip: process.platform !== 'win32' }, t => {
+  useLegacyProbe(t);
   const childProcess = require('node:child_process');
   const realExec = childProcess.execFileSync;
   const pid = 432121;
@@ -55,6 +60,7 @@ test('同一个 PID 的启动时间在短时间内只探一次', { skip: process
     const child = spawn(process.execPath, ['-e', 'setTimeout(()=>{},8000)'], { stdio: 'ignore', windowsHide: true });
     try {
       await new Promise(resolve => setTimeout(resolve, 50));
+      useLegacyProbe(t);
       const { probe, exec } = freshWithSpawnCounter(t);
       const birth = probe(child.pid);
       const spawnsAfterFirst = exec.mock.callCount();
@@ -81,7 +87,10 @@ test('注入的读取器仍然优先，缓存不许劫持它', () => {
 });
 
 test('PID 被回收给读不到 StartTime 的系统服务时，仍能判出不是原进程', { skip: process.platform !== 'win32' && '只有 Windows 有这个权限差异' },
-  () => {
+  async t => {
+    // 常驻查询冷时同步核对走旧的一次性 powershell（5 秒上限，复审 r2）；并发跑测试时旧路径可能超时，先异步热起来再验。
+    t.after(() => helper.stop());
+    await helper.warmAsync({ timeoutMs: 30000 });
     // 2026-11-23：重启后会话登记的后台 PID 被 svchost 捡走，Get-Process 读 StartTime
     // 拒绝访问，会话打开直接报「无法核对会话占用进程身份」。wininit 开机即起、对普通
     // 用户同样读不到 StartTime；管理员下第一条路就能读到，断言照样成立。

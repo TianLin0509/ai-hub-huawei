@@ -75,8 +75,7 @@ function registerPrefixForkIpc(ipcMain, deps) {
   });
   const diagnostic = data => {
     try {
-      fs.mkdirSync(path.join(dataDir, 'diagnostics'), { recursive: true });
-      fs.appendFileSync(path.join(dataDir, 'diagnostics/codeagent-prefix-fork.jsonl'),
+      require('../../core/log-rotate.js').appendRotating(path.join(dataDir, 'diagnostics/codeagent-prefix-fork.jsonl'),
         JSON.stringify({ at: new Date().toISOString(), ...data }) + '\n');
     } catch { console.warn('[prefix-fork] diagnostic write failed'); }
   };

@@ -121,7 +121,7 @@ test('team member can restart, suspend, and resume through the sidebar IPC', asy
   await new Promise(setImmediate);
   const dormant = events.filter(event => event.name === 'session-suspended').at(-1).payload.session;
   assert.equal(dormant.status, 'dormant');
-  assert.equal(invoke('session:open-status', created.id).available, true);
+  assert.equal((await invoke('session:open-status', created.id)).available, true);
   const saved = store.loadSessionFile(created.id, { strict: true });
   assert.equal(saved.codeagentModelPick, true);
   assert.equal(saved.modelConfirmationRequired, undefined);
@@ -139,6 +139,7 @@ test('team member can restart, suspend, and resume through the sidebar IPC', asy
   const listeners = new Map();
   const context = { sessions: new Map([[created.id, dormant]]), activeSessionId: created.id,
     dormantResumeWatch: { start() {}, finish() {}, isTimedOut: () => false }, selectSession() {},
+    preserveWakeComposer() {}, wakeSurface: { settle() {} }, setTimeout,
     sessionOpenIntent: 1, _pendingDormantResumes: new Map(), buildSessionResumeMeta,
     ipcRenderer: { on: (name, handler) => listeners.set(name, handler), invoke },
     require: id => require(path.join(__dirname, '../renderer', id)),

@@ -35,6 +35,10 @@ function rendererFixture() {
   const ctx = {
     sessions: new Map([[dormant.id, dormant]]), _pendingDormantResumes: new Map(), activeSessionId: dormant.id, sessionOpenIntent: 1,
     paintSidebarResumePending() {}, scheduleSessionListRender() {}, buildSessionResumeMeta: s => ({ hubId: s.id }),
+    // 唤醒即可打字的卡片画不出来时（终端视图偏好、只读）走的就是这里的整屏占位路径：用它核对占位与超时行为不变。
+    wakeSurface: { begin() {}, clear() {}, fail() {}, settle() {}, paint() {}, isWaking: () => false, waitAwake: async () => 'ok', stateOf: () => null },
+    showDormantWakeCard: () => false, preserveWakeComposer() {},
+    startDormantWake: (id, opts) => ctx.resumeDormantSession(id, opts),
     selectSession(id) { assert.equal(ctx.sessions.get(id).status, 'idle'); ui.push('live'); },
     showDormantResumePlaceholder(_session, error, opts = {}) { ui.push(opts.timedOut ? 'timeout' : error ? 'failed' : 'waiting'); },
     ipcRenderer: { invoke(channel) {
@@ -168,7 +172,7 @@ test('超时后重选侧栏仍保留出路，迟到成功按最新选择接回',
   assert.deepEqual(f.ui, ['timeout', 'timeout', 'live']);
 });
 
-test('本 Hub 的启动预约允许普通重选，其他 Hub 的占用仍被拒绝', () => {
+test('本 Hub 的启动预约允许普通重选，其他 Hub 的占用仍被拒绝', async () => {
   const text = fs.readFileSync(path.join(__dirname, '../main/ipc/session-handlers.js'), 'utf8');
   const start = text.indexOf("  ipcMain.handle('session:open-status'");
   const end = text.indexOf('  const claudeModelPreferenceGuards', start);
@@ -178,22 +182,22 @@ test('本 Hub 的启动预约允许普通重选，其他 Hub 的占用仍被拒�
     process: { pid: 123 }, ipcMain: { handle(_name, fn) { handler = fn; } },
     sessionManager: { _openOwners: () => ({ owner: () => owner }), getSession: () => live },
     sendToRenderer: (name, payload) => events.push({ name, payload }),
-    require: () => ({ occupied: () => ({ message: '其他 Hub 正在使用' }) }),
+    require: () => ({ occupied: () => ({ message: '其他 Hub 正在使用' }), warmAsync: async () => true }),
   });
   owner = { pid: 123 };
-  assert.equal(handler(null, 'wake').available, true);
-  assert.equal(handler(null, 'wake', { reconcile: true }).available, true);
+  assert.equal((await handler(null, 'wake')).available, true);
+  assert.equal((await handler(null, 'wake', { reconcile: true })).available, true);
   assert.equal(events.length, 0, '启动仍在进行时不会创建第二个进程');
   live = { id: 'wake', status: 'idle' };
-  handler(null, 'wake', { reconcile: true });
+  await handler(null, 'wake', { reconcile: true });
   assert.equal(events.length, 1);
   assert.equal(events[0].name, 'session-created');
   assert.equal(events[0].payload.session, live);
   owner = { pid: 456 };
-  assert.equal(handler(null, 'wake', { reconcile: true }).available, false);
+  assert.equal((await handler(null, 'wake', { reconcile: true })).available, false);
   assert.equal(events.length, 1, '其他 Hub 的占用不能被接回');
   owner = null;
-  assert.equal(handler(null, 'wake').available, true);
+  assert.equal((await handler(null, 'wake')).available, true);
 });
 
 test('超时占位保留历史和如实的新建入口，在途唤醒不提供重试', async () => {
@@ -243,8 +247,8 @@ test('主进程在认证和启动阶段都复用普通唤醒，普通重选已�
   const first = f.resume(meta), duringAuth = f.resume(meta);
   assert.equal(first, duringAuth);
   auth.resolve();
-  // 让认证继续到进程创建入口。
-  await new Promise(resolve => setImmediate(resolve));
+  // 让认证继续到进程创建入口（中间还会先异步预热进程出生时间查询，Windows 上首次要拉起后台 PowerShell）。
+  for (const end = Date.now() + 20_000; f.creates === 0 && Date.now() < end;) await new Promise(resolve => setTimeout(resolve, 20));
   assert.equal(f.creates, 1);
   assert.equal(f.resume(meta), first);
   launch.resolve();

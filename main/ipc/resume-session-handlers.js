@@ -89,6 +89,11 @@ function createResumeSessionHandler(deps) {
       if (!gatewayAtAuth) delete authMeta.apiGatewayRoute;
       await ensureLaunchAuth(authMeta.kind || 'claude',{...authMeta,model:sessionModelId(authMeta)});
     }
+    // 打开、唤醒前先把进程出生时间查询（占用核对要用）异步热起来：它空闲 10 分钟会退出，冷的那一次在忙机器上
+    // 要 4 秒以上；在这里等不卡主进程，后面同步核对就是热的。热着时立即返回。
+    // 只有登记表里有活着的占用行、且还冷着时才等（复审 r2 P1-2）；其余情况同步核对要么不用查启动时间，要么走旧路径（≤5 秒）。
+    { const birthHelper = require('../../core/process-birth-helper');
+      if (sessionManager._openOwners?.()?.needsBirthCheck?.(reservedId) && !birthHelper.isWarm()) { try { await birthHelper.warmAsync(); } catch {} } }
     // 会话登记库短暂被占（另一个 Hub 正在写）时隔一会儿再试，不直接报数据库错误。
     const reservation=await require('../../core/session-open-ownership').retryWhenOwnershipBusy(()=>sessionManager.reserveSessionOpen?.(reservedId));
     try {

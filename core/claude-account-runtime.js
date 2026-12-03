@@ -200,8 +200,7 @@ function repairDrift(home, profile, drift, source) {
     accountChanged: drift.state.oauthAccount?.accountUuid !== drift.want.oauthAccount.accountUuid };
   try {
     const log = path.join(path.dirname(path.dirname(home)), 'diagnostics', 'claude-identity-guard.jsonl');
-    fs.mkdirSync(path.dirname(log), { recursive: true });
-    fs.appendFileSync(log, JSON.stringify(entry) + '\n', 'utf8');
+    require('./log-rotate.js').appendRotating(log, JSON.stringify(entry) + '\n');
   } catch {}
   return entry;
 }

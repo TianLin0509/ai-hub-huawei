@@ -43,7 +43,7 @@ function functionSource(code, name, indent = '') {
   return match[0];
 }
 
-function sendFixture({ code = source, kind = 'codeagent', text = '普通消息', paneOptimistic = true, purpose, skill = null, splitPane = false, result = { ok: true }, account = '', recovery = false, commands = [] } = {}) {
+function sendFixture({ code = source, kind = 'codeagent', text = '普通消息', paneOptimistic = true, purpose, skill = null, splitPane = false, result = { ok: true }, account = '', recovery = false, commands = [], wake = 'ok', live = null } = {}) {
   const sessionId = 'test-session';
   const session = { id: sessionId, kind, agentRuntime: 'pty', status: 'idle', createdAt: 1000, codeagentPoolAccount: account, ...(purpose ? { purpose } : {}) };
   const saved = new Map(), storage = { getItem: key => saved.get(key), setItem: (key, value) => saved.set(key, value), removeItem: key => saved.delete(key) };
@@ -72,6 +72,8 @@ function sendFixture({ code = source, kind = 'codeagent', text = '普通消息',
     readContenteditablePlainText: box => box.text,
     replaceContenteditableText: (box, value) => { box.text = value; box.skill = null; },
     clearFloatingInputDraft() {}, saveFloatingInputDraft() {}, clearFloatingInputStuck() {},
+    awaitDormantWakeForSend: async () => (typeof wake === 'function' ? wake() : wake),
+    liveComposerFor: (_sid, box, b, sess) => live || { inputBox: box, bar: b, session: sess },
     commandFeedbackSequence: 0, commandFeedback: { clear() {}, show() {} },
     getSessionRuntimeTruth: runtime.getSessionRuntimeTruth,
     RUNTIME_RUNNING: runtime.RUNTIME_RUNNING, RUNTIME_STARTING: runtime.RUNTIME_STARTING, CONFIDENCE_SEMANTIC: runtime.CONFIDENCE_SEMANTIC,
@@ -91,7 +93,7 @@ function sendFixture({ code = source, kind = 'codeagent', text = '普通消息',
   const nativeImport = code.match(/^const \{ isNativeAgent \} = require\('\.\.\/core\/native-agent-runtime\.js'\);/m);
   assert.ok(nativeImport);
   const sendInput = vm.runInContext(`${aiKindsImport(code).statement}\n${nativeImport[0]}\n${helpers}\n${functionSource(code, 'openCodeAgentSkillsMenu')}\n${functionSource(code, 'sendInput', '  ')}\nsendInput`, context);
-  return { sendInput, calls, session, inputBox, storage, context };
+  return { sendInput, calls, session, inputBox, bar, storage, context };
 }
 
 test('renderer ai-kinds exports used as bare identifiers have explicit valid imports', () => {
@@ -522,4 +524,44 @@ test('结构化主通道的斜杠分流：只在写入方是结构化时分流�
   const alias = await run('/cost', { result: { ok: false, needsTerminal: true, command: '/usage' } });
   assert.equal(alias.sent.text, '/usage');
   assert.equal(alias.f.inputBox.text, '/cost');
+});
+
+// 审查 r1 P1-3：唤醒期间连发、或发后又在打字，唤醒失败时原文一条都不能丢；唤醒成功后发送失败，原文回到重建后的输入框。
+test('唤醒失败：输入框里已有新打的字时不覆盖，原文进重发条；气泡撤回', async () => {
+  let release;
+  const gate = new Promise(r => { release = r; });
+  const f = sendFixture({ text: '第一条', wake: () => gate });
+  const strip = [];
+  f.bar._resendStrip = { show: v => strip.push(v), forgetText() {} };
+  f.sendInput();
+  await new Promise(setImmediate);
+  f.inputBox.text = '第二条正在打';
+  release('failed');
+  await new Promise(r => setTimeout(r, 20));
+  assert.equal(f.inputBox.text, '第二条正在打', '不覆盖新打的字');
+  assert.deepEqual(strip.map(x => x.text), ['第一条'], '原文进重发条');
+  assert.equal(f.calls.cards[0].card.removed, true, '排队气泡撤回');
+  assert.equal(f.calls.ipc.filter(c => c.channel === 'session:send-prompt').length, 0, '没唤醒成功不发');
+  assert.match(f.calls.toasts.at(-1).text, /重发条/);
+});
+
+test('唤醒失败：输入框空着时原文放回输入框', async () => {
+  const f = sendFixture({ text: '只有一条', wake: 'failed' });
+  f.sendInput();
+  await new Promise(r => setTimeout(r, 20));
+  assert.equal(f.inputBox.text, '只有一条');
+  assert.match(f.calls.toasts.at(-1).text, /原文已放回输入框/);
+});
+
+test('唤醒成功后发送没发出：原文回到重建后的输入框，旧输入框不动', async () => {
+  const liveBox = { text: '', focus() {}, querySelector: () => null, isConnected: true };
+  const liveStrip = [];
+  const liveBar = { dataset: { sessionId: 'test-session' }, _resendStrip: { show: v => liveStrip.push(v), forgetText() {} }, querySelector: () => liveBox };
+  const f = sendFixture({ kind: 'claude', text: '唤醒后这条', result: { ok: false, notSent: true, message: 'CLI 暂时不能接收输入' }, live: null });
+  f.context.liveComposerFor = (_sid, box, bar, sess) => ({ inputBox: liveBox, bar: liveBar, session: { ...sess, agentRuntime: 'pty' } });
+  f.sendInput();
+  await new Promise(r => setTimeout(r, 20));
+  assert.equal(liveBox.text, '唤醒后这条', '放回此刻页面上的输入框');
+  assert.equal(f.inputBox.text, '', '旧（已脱离页面的）输入框不再写');
+  assert.deepEqual(liveStrip.map(x => x.text), ['唤醒后这条']);
 });

@@ -1,6 +1,8 @@
 // webUtils.getPathForFile 是 Electron 32+ 取代 File.path 的唯一入口（41 里 File.path
 // 已经是 undefined）。粘贴剪贴板文件要靠它拿绝对路径。
 const { ipcRenderer, clipboard, nativeImage, shell, webFrame, webUtils } = require('electron');
+// 窗口最小化/收托盘时界面也知道自己「看不见」（主窗口关了后台节流，原生 document.hidden 永远是 false；见该模块注释）。
+const realVisibility = (() => { try { return require('./real-visibility.js').installRealVisibility({ ipc: ipcRenderer }); } catch (error) { console.warn('[real-visibility]', error && error.message); return null; } })();
 const accountRisk = require('./account-risk-state');
 accountRisk.subscribe(() => {
   for (const bar of document.querySelectorAll('.floating-input-bar')) {
@@ -323,6 +325,13 @@ const floatingInputDrafts = new Map();
 const rawComposerDrafts = new Map();
 const nativeDraftControllers = new Map();
 const codexAccountUi = require('./composer-codex-account');
+// 唤醒即可读、可打字：点开休眠会话立刻画历史和输入框，唤醒期间发的话排队，状态行写当前步骤（renderer/wake-surface.js）。
+const wakeSurface = require('./wake-surface').createWakeSurface({
+  document,
+  getSession: id => sessions.get(id),
+  getActiveSessionId: () => activeSessionId,
+  onRetry: id => { if (sessions.get(id)?.status === 'dormant') void wakeDormantChecked(id); else wakeSurface.clear(id); },
+});
 const CODEX_BOTTOM_LOCK_EPSILON = 24;
 const CODEX_SCROLL_INTENT_MS = 1500;
 const CODEX_PROGRAMMATIC_SCROLL_SUPPRESS_MS = 120;
@@ -1393,13 +1402,15 @@ function scheduleSessionListRender() {
   const report = (event, extra = {}) => {
     try { ipcRenderer.send('hub:page-window-event', { event, view: typeof currentView === 'string' ? currentView : null, sessions: typeof sessions !== 'undefined' ? sessions.size : null, ...extra }); } catch {}
   };
-  document.addEventListener('visibilitychange', () => report('visibility', { state: document.visibilityState }));
+  // 这里按浏览器原生的可见性记（黑屏取证要看 Chromium 自己怎么判）；最小化暂停刷新用的是 real-visibility 的有效值。
+  const pageState = () => realVisibility ? realVisibility.nativeVisibilityState() : document.visibilityState;
+  document.addEventListener('visibilitychange', () => report('visibility', { state: pageState(), windowHidden: !!realVisibility?.isWindowHidden() }));
   // 心跳：主进程据此判断界面线程是不是卡住了，卡住就记下正在跑的代码（core/renderer-crash-recovery.js）。
-  setInterval(() => { try { ipcRenderer.send('hub:renderer-heartbeat', document.visibilityState); } catch {} }, 1000);
+  setInterval(() => { try { ipcRenderer.send('hub:renderer-heartbeat', pageState()); } catch {} }, 1000);
   let pendingSince = 0;
   let stalled = false;
   setInterval(() => {
-    if (document.visibilityState !== 'visible') { pendingSince = 0; return; }
+    if (pageState() !== 'visible') { pendingSince = 0; return; }
     const now = performance.now();
     if (pendingSince) {
       if (!stalled && now - pendingSince > 3000) { stalled = true; report('frame-stall', { ms: Math.round(now - pendingSince) }); }
@@ -2824,7 +2835,21 @@ if (document.documentElement.dataset.hwShell && typeof ResizeObserver === 'funct
 }
 scheduleAppToolbarRefresh();
 
+// 唤醒完成、即将重建这个会话的卡片与输入栏：把唤醒期间正在打的字存成草稿，并让下一次 showTerminal 保留排队气泡
+// （session-created 的各条分支、IPC 回包先于推送时 resumeDormantSession 里的 selectSession 都经过这里；审查 r1 P1-5）。
+const _wakeKeepOptimistic = new Set();
+function preserveWakeComposer(sessionId) {
+  const box = [...document.querySelectorAll('.floating-input-bar')].find(b => b.dataset.sessionId === sessionId)?.querySelector('.floating-input-box');
+  if (box) { try { saveFloatingInputDraft(sessionId, box); } catch { /* 存不了草稿也不挡唤醒 */ } }
+  _wakeKeepOptimistic.add(sessionId);
+  // 唤醒完成时输入栏会重建：用户正在这个输入框里打字，就把光标还给重建后的新输入框（放在末尾），
+  // 否则接下来的按键（含回车发送）落到页面上丢掉（197 冒烟：点开休眠会话立刻打字回车，消息没发出去）。
+  // 重建时同步把光标放进新输入框（showTerminal 里），不留空档；之后再补一次，防重建被推迟。
+  if (box && document.activeElement === box) { _wakeRefocus.add(sessionId); setTimeout(() => focusSessionComposer(sessionId), 0); }
+}
+const _wakeRefocus = new Set();
 function showTerminal(sessionId, opts = { focus: true }) {
+  if (_wakeKeepOptimistic.delete(sessionId)) opts = { ...opts, keepOptimistic: true };
   for (const [sid, entry] of terminalCache) if (sid !== sessionId && !sessionSplit?.isVisible(sid)) entry._codexBackstage?.setVisible(false);
   suspendInactiveTerminalRenderers(sessionId);
 
@@ -3012,6 +3037,10 @@ function showTerminal(sessionId, opts = { focus: true }) {
     ? null
     : mountFloatingInput(sessionId, termContainer, cached.terminal);
   updateFloatingBarState();
+  if (_wakeRefocus.delete(sessionId)) {
+    const box = cached._floatingInput?.inputBox || [...document.querySelectorAll('.floating-input-bar')].find(b => b.dataset.sessionId === sessionId)?.querySelector('.floating-input-box');
+    if (box && activeSessionId === sessionId) { box.focus(); placeCaretAtContenteditableEnd(box); }
+  }
 
   // === Spec 2 · S7: 切换 session 时加载真实历史卡片 ===
   if (!embedded && currentView === 'card') {
@@ -3023,7 +3052,8 @@ function showTerminal(sessionId, opts = { focus: true }) {
       // 卡片视图切换 session 时也跳到最新对话，与上方 PTY 的 pinOnShow focus 兜底对称：
       // 切到不同 session 时靠 opts.focus；重复点击当前侧栏项时靠显式 forceScrollBottom。
       // view 切换（PTY↔卡片）走 applyViewMode 不经此处、不传 forceScrollBottom，保持阅读位置不受影响。
-      loadSessionHistoryToOverlay(sessionId, { forceScrollBottom: !!opts.forceScrollBottom }).catch(err => {
+      // 唤醒即可打字：唤醒完成换成活会话时，保留唤醒期间排队的气泡。
+      loadSessionHistoryToOverlay(sessionId, { forceScrollBottom: !!opts.forceScrollBottom, ...(opts.keepOptimistic ? { keepOptimistic: true } : {}) }).catch(err => {
         console.warn('[showTerminal] loadSessionHistoryToOverlay failed:', err);
       });
     }
@@ -3487,6 +3517,11 @@ async function loadSessionHistoryToOverlayUnserialized(sessionId, opts = {}) {
   }
   if (sessionId !== activeSessionId || currentView !== 'card') return {mounted: 0, error: 'stale load'};
   const viewSession = sessions.get(sessionId) || {id: sessionId};
+  // keepOptimistic（唤醒即可打字）：唤醒期间排队、还没发出的临时气泡原样放回，按「加载期间新挂的卡」保留在最新位置。
+  // 先于 activate 采集：activate 可能把容器清空或换成缓存。
+  const keptOptimistic = opts.keepOptimistic === true
+    ? Array.from(container.querySelectorAll(':scope > .turn-card[data-optimistic="true"]')).filter(card => card.dataset.sessionId === String(sessionId))
+    : [];
   const view = cardHistoryViews.activate(viewSession);
   const incremental = opts.incremental === true || view.hydrated;
   if (view.changed && !view.hydrated && !opts.older) cardHistoryPager.reset(sessionId);
@@ -3505,19 +3540,26 @@ async function loadSessionHistoryToOverlayUnserialized(sessionId, opts = {}) {
   // 2. clear container + Map (avoid stale turns from previous session)
   if (!incremental) {
     container.innerHTML = '';
+    for (const card of keptOptimistic) container.appendChild(card);
     if (!window._sessionTurns) window._sessionTurns = new Map();
     window._sessionTurns.clear();
     turnCardRenderer.clearTurnRenderSignatures();
   } else if (!window._sessionTurns) {
     window._sessionTurns = new Map();
   }
+  // 增量（activate 换上了缓存）：不清容器，被换下的待发气泡放回末尾。
+  if (incremental) for (const card of keptOptimistic) if (card.parentNode !== container) container.appendChild(card);
 
   // helper: render a placeholder line inside the cleared container.
   // Incremental refreshes must never call this: a transient empty/error result
   // is not evidence that already-rendered authoritative turns disappeared.
   const showPlaceholder = (html) => {
+    // 唤醒期间排队的气泡：按此刻页面上本会话的待发气泡放回（等待期间新挂的不丢、已撤回的不复现）。
+    const live = opts.keepOptimistic === true
+      ? Array.from(container.querySelectorAll(':scope > .turn-card[data-optimistic="true"]')).filter(card => card.dataset.sessionId === String(sessionId)) : [];
     container.innerHTML =
       '<div class="msg-overlay-placeholder">' + html + '</div>';
+    for (const card of live) container.appendChild(card);
   };
   // 加载历史失败且是已知问题（如 DSH 运行环境不完整）时，用统一报错卡片显示，带「一键修复」等按钮，
   // 不再只给一行提示文字让用户去找不存在的按钮（2026-11-17 同事反馈）。
@@ -3585,6 +3627,8 @@ async function loadSessionHistoryToOverlayUnserialized(sessionId, opts = {}) {
   );
   if (!incremental) {
     container.innerHTML = require('./card-history-views').loadingMarkup();
+    // 读取占位会整体覆盖容器：保留的待发气泡再放回一次，后面按「加载期间新挂的卡」并入。
+    for (const card of keptOptimistic) container.appendChild(card);
   }
 
   const showRefreshError = message => {
@@ -5893,9 +5937,12 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
   }
   bar.dataset.sessionId = sessionId;
   // 发送失败后挂在输入框上方的「重发」条：重发交回本输入框的 sendInput（session:send-prompt 闭环）。
+  // 会话已记着待重发的原文时，重发条一建好就会画出来、问「原文在不在输入框里」——那时输入框还没建：
+  // 经 resendBoxRef 读，没建好就答「不在」，草稿放回后再刷新一次（以前直接读 inputBox 会抛错，整个输入栏建不出来）。
+  let resendBoxRef = null;
   bar._resendStrip = require('./composer-resend-strip').createResendStrip(document, bar, {
     store: composerResendPending, key: sessionId,
-    inputHas: text => !!String(text || '').trim() && readContenteditablePlainText(inputBox).trim() === String(text).trim(),
+    inputHas: text => !!resendBoxRef && !!String(text || '').trim() && readContenteditablePlainText(resendBoxRef).trim() === String(text).trim(),
     // 输入框空着或里面就是这段原文：放回再按正常发送走；输入框里是用户新写的草稿：不动它，直接发这条原文。
     resend: text => {
       const current = readContenteditablePlainText(inputBox).trim();
@@ -5944,6 +5991,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
   const inputBox = document.createElement('div');
   inputBox.className = 'floating-input-box';
   inputBox.contentEditable = 'true';
+  resendBoxRef = inputBox;
   if (require('../core/composer-slash-family').slashFamily(sessions.get(sessionId)) || isCodeAgentKind(sessions.get(sessionId)?.kind)) inputBox.dataset.placeholderBase = '输入消息，/ 查看命令和技能…';
   inputBox.setAttribute('data-placeholder', require('./composer-enter-key').placeholderFor(require('./composer-enter-key').readMode(localStorage), inputBox.dataset.placeholderBase || undefined));
   if (!floatingInputDrafts.has(sessionId)) {
@@ -5965,6 +6013,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
   if (floatingInputDrafts.has(sessionId)) {
     restoreComposerText(sessionId, inputBox, floatingInputDrafts.get(sessionId));
   }
+  bar._resendStrip.refresh();
   function ensureCodeAgentInputRecovery() {
     if (bar._codeagentInputRecovery) return bar._codeagentInputRecovery;
     if (!isCodeAgentKind(sessions.get(sessionId)?.kind) || sessions.get(sessionId)?.codeagentRunMode === 'serve') return null;
@@ -6856,9 +6905,35 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
     if (delivery) floatingPromptDeliveries.set(sessionId, delivery);
     const viewOrigin = sessions.get(sessionId)?.channelPrimary === 'structured'
       ? ((pane.isCard ? pane.isCard() : currentView === 'card') ? 'card' : 'terminal') : null;
-    Promise.resolve().then(() => ipcRenderer.invoke('session:send-prompt', { sessionId, text, clientSubmissionId, memoryIndex: true,
-      ...(submittedSkill ? { codeagentSkill: submittedSkill } : {}), ...(viewOrigin ? { viewOrigin } : {}),
-      ...(slashBypass ? { literal: true } : {}) })).then((result) => {
+    const inputBoxAtSend = inputBox, barAtSend = bar, sessionAtSend = session;
+    // 唤醒即可打字：会话还在唤醒（或唤醒失败）时，气泡先挂「排队中 · 唤醒后自动发送」，唤醒完成再走原来的提交闭环。
+    Promise.resolve().then(() => awaitDormantWakeForSend(sessionId, optimisticCard)).then(wake => wake !== 'ok'
+      ? { ok: false, notSent: true, wakeAborted: wake,
+        message: wake === 'gone' ? '会话已关闭，这条没有发出' : `会话没有唤醒成功（${wake === 'timeout' ? '等了太久' : '启动失败'}），这条没有发出，原文已放回输入框` }
+      : ipcRenderer.invoke('session:send-prompt', { sessionId, text, clientSubmissionId, memoryIndex: true,
+        ...(submittedSkill ? { codeagentSkill: submittedSkill } : {}), ...(viewOrigin ? { viewOrigin } : {}),
+        ...(slashBypass ? { literal: true } : {}) })).then((result) => {
+      // 唤醒期间输入栏会重建：下面的放回原文、重发条、运行状态都对此刻页面上的那一份做（审查 r1 P1-3）。
+      const { inputBox, bar, session } = liveComposerFor(sessionId, inputBoxAtSend, barAtSend, sessionAtSend);
+      if (result?.wakeAborted) {
+        discardUnsentOptimisticCard();
+        if (delivery) { delivery.dismissed = true; if (floatingPromptDeliveries.get(sessionId) === delivery) floatingPromptDeliveries.delete(sessionId); }
+        let message = result.message;
+        if (result.wakeAborted !== 'gone') {
+          // 输入框空着就放回原文；已有新打的字（或连发了几条）时不覆盖，原文进重发条，一条都不丢。
+          const onPage = inputBox.isConnected !== false;
+          if (onPage && !readContenteditablePlainText(inputBox)) { replaceContenteditableText(inputBox, userText); saveFloatingInputDraft(sessionId, inputBox); }
+          else if (onPage && bar && bar._resendStrip) { bar._resendStrip.show({ text: userText, reason: '会话没有唤醒成功' }); message = message.replace('原文已放回输入框', '原文在输入框上方的重发条里'); }
+          else {
+            // 输入框不在页面上（整屏超时页）：接在草稿后面，下次打开输入框时都在。
+            const kept = floatingInputDrafts.get(sessionId);
+            floatingInputDrafts.set(sessionId, kept ? `${kept}\n\n${userText}` : userText);
+          }
+        }
+        clearFloatingInputStuck(bar);
+        showToast(message, result.wakeAborted === 'gone' ? 'info' : 'error', { sessionId });
+        return;
+      }
       if (isCodeAgentKind(kind) && result?.stopped) {
         if (result.notSent) discardUnsentOptimisticCard();
         else turnCardRenderer.markUserStopped(sessionId, optimisticCard);
@@ -6992,6 +7067,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
         return;
       }
     }).catch((err) => {
+      const { inputBox, session } = liveComposerFor(sessionId, inputBoxAtSend, barAtSend, sessionAtSend);
       if (nativeCommand) {
         if (feedbackSequence === commandFeedbackSequence) commandFeedback.show(text.trim(), err.message || '命令提交失败', true);
         return;
@@ -7484,7 +7560,9 @@ async function auditSessionStatus() {
 }
 setInterval(auditSessionStatus, 60 * 1000);
 // Even fully idle sessions age across minute/day and dormant-window boundaries.
-setInterval(scheduleSessionListRender, 60 * 1000);
+// 窗口最小化、收托盘时不重画（见 real-visibility.js），回来时立刻补画一次。
+setInterval(() => { if (!document.hidden) scheduleSessionListRender(); }, 60 * 1000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) scheduleSessionListRender(); });
 function flashPromptLine(terminal, lineNumber) {
   const container = terminal.element && terminal.element.closest('.terminal-container');
   if (!container) return;
@@ -7666,7 +7744,12 @@ async function selectSession(id, opts = {}) {
     session._openStatusIntent = intent;
     paintSidebarResumePending(id, true);
     ipcRenderer.send('focus-session', { sessionId: null });
-    showDormantResumePlaceholder(session, null, { checking: true });
+    // 点开即可打字：占用检查要等主进程回话，期间先把历史卡片（只读磁盘记录，不起进程）和输入框画出来、光标进输入框；
+    // 检查与唤醒的进展写在输入框上方的状态行，这期间发的话排队、唤醒后按序发出。画不了卡片（终端视图偏好、只读）才用整屏占位。
+    // 唤醒已在路上（切走再切回、连点）时保留卡片上排队的气泡。
+    wakeSurface.begin(id, _pendingDormantResumes.has(id) ? 'starting' : 'checking');
+    const earlyCard = showDormantWakeCard(id, { keepOptimistic: _pendingDormantResumes.has(id), focus: !opts.keepFocus });
+    if (!earlyCard) showDormantResumePlaceholder(session, null, { checking: true });
     scheduleSessionListRender();
     const clearChecking = () => {
       if (session._openStatusIntent !== intent) return;
@@ -7683,11 +7766,18 @@ async function selectSession(id, opts = {}) {
     let opening;
     try { opening = await ipcRenderer.invoke('session:open-status', id, { reconcile: opts.resumeRetry === true }); }
     catch (error) { opening = { available: false, message: error.message || String(error) }; }
-    if (intent !== sessionOpenIntent || activeSessionId !== id) { clearChecking(); return; }
+    if (intent !== sessionOpenIntent || activeSessionId !== id) {
+      clearChecking();
+      // 没有后继检查或唤醒接手时收掉这次的「检查中」，免得状态行一直挂着、发的话一直排队（排队的按没发出结算、原文放回）。
+      if (!_pendingDormantResumes.has(id) && (activeSessionId !== id || !sessions.get(id)?._openStatusIntent)) wakeSurface.clear(id);
+      return;
+    }
     if (!opening?.available) {
       clearChecking();
       dormantResumeWatch.finish(id);
-      showDormantResumePlaceholder(session, new Error(opening?.message || '会话占用状态暂时无法确认'));
+      wakeSurface.fail(id, new Error(opening?.message || '会话占用状态暂时无法确认'));
+      // 卡片已画出时留在卡片上（状态行写原因并给「重试」，输入框里的字不丢）；否则照旧整屏报错。
+      if (!earlyCard) showDormantResumePlaceholder(session, new Error(opening?.message || '会话占用状态暂时无法确认'));
       return;
     }
     // session-created may have completed an existing wake while this check
@@ -7704,12 +7794,14 @@ async function selectSession(id, opts = {}) {
     session._resumePending = !dormantResumeWatch.isTimedOut(id);
     paintSidebarResumePending(id, session._resumePending);
     ipcRenderer.send('focus-session', { sessionId: null });
-    showDormantResumePlaceholder(session, null, { timedOut: dormantResumeWatch.isTimedOut(id) });
+    // 唤醒即可读、可打字：历史卡片和输入框已画出时留着，进程在后面起；画不了或已超时才用整屏占位。
+    const wakeTimedOut = dormantResumeWatch.isTimedOut(id);
+    const wakeCard = !wakeTimedOut && (earlyCard || showDormantWakeCard(id, { keepOptimistic: true, focus: !opts.keepFocus }));
+    if (!wakeCard) showDormantResumePlaceholder(session, null, { timedOut: wakeTimedOut });
     scheduleSessionListRender();
-    void resumeDormantSession(id, { ...opts, selectIntent: intent }).catch((error) => {
-      console.warn('[resume-session] dormant wake failed:', error);
-      if (activeSessionId === id && intent === sessionOpenIntent && sessions.get(id)?.status === 'dormant') showDormantResumePlaceholder(session, error);
-      // 当前页已有失败原因和恢复按钮；过期请求不能弹窗打断新选择。
+    void startDormantWake(id, { ...opts, selectIntent: intent }, { wakeCard }).catch((error) => {
+      // 卡片在时失败原因和「重试」写在状态行；没有卡片时整屏占位给原因和恢复按钮。过期请求不能打断新选择。
+      if (!wakeCard && activeSessionId === id && intent === sessionOpenIntent && sessions.get(id)?.status === 'dormant') showDormantResumePlaceholder(session, error);
     });
     return;
   }
@@ -11282,6 +11374,8 @@ const dormantResumeWatch = require('./dormant-resume-watch').createDormantResume
     session._resumePending = false;
     paintSidebarResumePending(id, false);
     scheduleSessionListRender();
+    // 卡片上排队的话按没发出结算、原文放回输入框（整屏超时页会替换掉输入框，放进草稿）。
+    wakeSurface.fail(id, new Error('唤醒超过 90 秒没有完成'));
     if (activeSessionId === id) showDormantResumePlaceholder(session, null, { timedOut: true });
   },
 });
@@ -11311,6 +11405,9 @@ ipcRenderer.on('session-created', async (_e, { session }) => {
     || (typeof terminalPanelEl !== 'undefined' && !!terminalPanelEl?.classList?.contains('home-active')));
   const wasDormant = !!pendingResume || !!(existing && existing.status === 'dormant');
   if (pendingResume) _pendingDormantResumes.delete(session.id);
+  // 下面各条分支（群聊成员、助理类会话、后台唤醒、用户已切走）都可能重建或不重建界面：统一先保住排队气泡与草稿，
+  // 本轮同步合并完会话状态后放行排队的话（settle 可重复调用）。
+  if (wasDormant) { preserveWakeComposer(session.id); setTimeout(() => wakeSurface.settle(session.id, 'ok'), 0); }
   paintSidebarResumePending(session.id, false);
   if (wasDormant) {
     // CodeAgent 唤醒：主进程给的显示名为空（或只是占位）时保留本地已有的，不等下一轮回答完才恢复（2026-10-18 用户反馈 v2.1.11）。
@@ -11410,6 +11507,8 @@ ipcRenderer.on('session-created', async (_e, { session }) => {
   // Background creation/recovery only refreshes the sidebar. Explicit user resumes
   // still mount the terminal, while other sessions retain their unread state.
   if (resumeAbandoned || (!pendingResume && activeSessionId !== session.id && (session.openInBackground === true || !!existing))) {
+    // 唤醒期间用户切走了：卡片上排队的话照样按序发出（状态行收起）。
+    if (wasDormant) wakeSurface.settle(session.id, 'ok');
     scheduleSessionListRender();
     schedulePersist();
     return;
@@ -11450,7 +11549,10 @@ ipcRenderer.on('session-created', async (_e, { session }) => {
   );
   showTerminal(session.id, {
     forceScrollBottom: !!(pendingResume && pendingResume.forceScrollBottom),
+    // 唤醒期间已在卡片上排队的气泡，换成活会话重载历史时原样保留。
+    keepOptimistic: wasDormant,
   });
+  if (wasDormant) wakeSurface.settle(session.id, 'ok');
   // 唤醒完成后与普通切会话一致：自动聚焦输入框（卡片视图下终端不可见，showTerminal 的 focus 不适用）。
   if (pendingResume) {
     const resumedId = session.id;
@@ -12154,6 +12256,104 @@ const restartController = require('./hub-restart-controller').createHubRestartCo
 
 // Wake a dormant session: call main to spawn PTY with --resume, then wait for
 // session-created which will replace the dormant entry.
+// 唤醒即可读、可打字：休眠会话点开就画卡片历史（只读磁盘记录，不起进程）和输入框；session-created 到达后
+// showTerminal 原地换成活会话（keepOptimistic 保留排队气泡）。只在卡片视图做，终端视图偏好与只读会话照旧占位。
+// 把光标放进这个会话的输入框末尾：立刻放一次（点下就能打字），下一拍再补一次（防终端挂载时把焦点拿回去）；
+// 用户正在别处可见的输入框里打字时不抢（例如弹窗、搜索框）。
+function focusSessionComposer(id) {
+  const apply = () => {
+    if (activeSessionId !== id) return;
+    const box = [...document.querySelectorAll('.floating-input-bar')].find(b => b.dataset.sessionId === id)?.querySelector('.floating-input-box');
+    if (!box || document.activeElement === box) return;
+    const current = document.activeElement;
+    const typingElsewhere = current && current !== document.body && current.isConnected && current.offsetParent !== null
+      && !current.closest?.('.floating-input-bar') && (current.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(current.tagName));
+    if (typingElsewhere) return;
+    box.focus();
+    placeCaretAtContenteditableEnd(box);
+  };
+  apply();
+  setTimeout(apply, 0);
+}
+
+function showDormantWakeCard(id, { keepOptimistic = false, focus = true } = {}) {
+  const session = sessions.get(id);
+  if (!session || session.status !== 'dormant' || session.readOnly || session.kind === 'powershell') return false;
+  if (selectionViewModeForSession(id, session) !== 'card') return false;
+  try {
+    applyViewMode('card', { remember: false, skipPreviousCardCapture: true });
+    showTerminal(id, { focus, forceScrollBottom: true, keepOptimistic });
+    wakeSurface.paint();
+    if (focus) focusSessionComposer(id);
+    return true;
+  } catch (error) {
+    console.warn('[wake-card] early card failed, falling back to placeholder:', error);
+    return false;
+  }
+}
+
+// 发起唤醒并把每一步写进状态行；失败时历史和输入框留着，状态行给「重试」（不再整屏换成报错）。
+async function startDormantWake(id, opts = {}, { wakeCard = false } = {}) {
+  wakeSurface.begin(id, 'starting');
+  try {
+    const resumed = await resumeDormantSession(id, opts);
+    wakeSurface.settle(id, 'ok');
+    return resumed;
+  } catch (error) {
+    console.warn('[resume-session] dormant wake failed:', error);
+    wakeSurface.fail(id, error);
+    throw error;
+  }
+}
+
+// 状态行「重试」与发消息触发的唤醒：先做和点开同样的占用检查，再发起唤醒；不闪整屏占位。
+async function wakeDormantChecked(id) {
+  if (_pendingDormantResumes.has(id)) return;
+  wakeSurface.begin(id, 'checking');
+  let opening;
+  try { opening = await ipcRenderer.invoke('session:open-status', id, { reconcile: true }); }
+  catch (error) { opening = { available: false, message: error.message || String(error) }; }
+  if (_pendingDormantResumes.has(id)) return;
+  if (sessions.get(id)?.status !== 'dormant') { wakeSurface.settle(id, 'ok'); return; }
+  if (!opening?.available) { wakeSurface.fail(id, new Error(opening?.message || '会话占用状态暂时无法确认')); return; }
+  await startDormantWake(id, { forceScrollBottom: true }, { wakeCard: true }).catch(() => {});
+}
+
+// 输入框在唤醒期间（或唤醒失败后）发话：先等唤醒完成，再走原来的发送路径。没在唤醒就顺手发起一次。
+// 返回 'ok' 继续发送；其他值表示没发出去（调用方撤气泡、放回原文）。
+// 发送结果回来时，原来那份输入栏可能已被唤醒完成时的重建换掉：换成此刻页面上这个会话的输入框、输入栏和会话对象。
+// 原来那份还在页面上（没经过唤醒的普通发送）就原样用它。
+function liveComposerFor(sessionId, inputBox, bar, session) {
+  if (!inputBox || inputBox.isConnected !== false) return { inputBox, bar, session };
+  const liveBar = [...document.querySelectorAll('.floating-input-bar')].find(b => b.dataset.sessionId === sessionId);
+  const liveBox = liveBar?.querySelector('.floating-input-box');
+  return { inputBox: liveBox || inputBox, bar: liveBox ? liveBar : bar, session: sessions.get(sessionId) || session };
+}
+
+async function awaitDormantWakeForSend(sessionId, optimisticCard) {
+  const session = sessions.get(sessionId);
+  if (!session) return 'gone';
+  if (session.status !== 'dormant' && !_pendingDormantResumes.has(sessionId)) return 'ok';
+  let chip = null;
+  if (optimisticCard?.querySelector) {
+    chip = document.createElement('span');
+    chip.className = 'turn-branch-chip channel-queued-chip wake-queued-chip';
+    chip.textContent = '排队中 · 唤醒后自动发送';
+    chip.title = '会话正在唤醒；这句话唤醒完成后按顺序自动发出，不会丢、不会重复发';
+    (optimisticCard.querySelector('.turn-head') || optimisticCard).appendChild(chip);
+  }
+  if (!wakeSurface.isWaking(sessionId) && !_pendingDormantResumes.has(sessionId)) {
+    wakeSurface.begin(sessionId, 'checking');
+    void wakeDormantChecked(sessionId);
+  }
+  const outcome = await wakeSurface.waitAwake(sessionId);
+  chip?.remove();
+  const now = sessions.get(sessionId);
+  if (!now) return 'gone';
+  if (outcome === 'ok' && now.status === 'dormant') return 'failed';
+  return outcome;
+}
+
 async function resumeDormantSession(hubId, opts = {}) {
   dormantResumeWatch.start(hubId);
   const existingPending = _pendingDormantResumes.get(hubId);
@@ -12223,9 +12423,10 @@ async function resumeDormantSession(hubId, opts = {}) {
     });
   }
   if (s) scheduleSessionListRender();
-  // IPC 回包先于推送时也接回当前会话，移除等待/超时占位。
+  // IPC 回包先于推送时也接回当前会话，移除等待/超时占位（保住唤醒期间排队的气泡与正在打的字）。
   if (s?.status === 'dormant' && activeSessionId === hubId
       && (pendingResume.selectIntent == null || pendingResume.selectIntent === sessionOpenIntent)) {
+    preserveWakeComposer(hubId);
     void selectSession(hubId, { forceScrollBottom: pendingResume.forceScrollBottom });
   }
   return resumed || null;

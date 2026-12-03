@@ -527,7 +527,8 @@ test('已绑定原生 ID 的运行中回退：过渡态里 resumeSession 仍真�
   const sent = registerHandlers(manager, { resumeSession: (meta, o) => resume(meta, { ...o, skipLaunchAuth: true }) });
   manager._beginServeFallback('lite-r1', manager.sessions.get('lite-r1').info);
   manager.emit('codeagent-serve-fallback', { sessionId: 'lite-r1', reason: '事件流断开', phase: 'runtime', hasThread: true, pendingPrompts: [] });
-  await untilTrue(() => sent.some(s => s.channel === 'session-notice'), '回执');
+  // 唤醒前会先异步预热进程出生时间查询（Windows 首次要拉起后台 PowerShell，忙机器上几秒），放宽等待。
+  await untilTrue(() => sent.some(s => s.channel === 'session-notice'), '回执', 20000);
   assert.equal(manager.lastSuspend.reason, 'serve-fallback', '运行中回退同样标 serve-fallback，界面体验与首轮一致');
   assert.equal(created.length, 1, '唤醒真实建了新会话');
   assert.equal(require('../core/codeagent-run-mode').usesServeRuntime(created[0].kind, created[0].opts), false, '按终端方式建');

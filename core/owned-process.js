@@ -23,6 +23,11 @@ const BIRTH_TTL_MS = 3000;
 const births = new Map();
 function probeStartedAt(pid) {
   if(process.platform==='win32') {
+    // 先问常驻的 PowerShell（core/process-birth-helper.js，热态几到几十毫秒）；它起不来才退回下面每次新拉一个
+    // powershell 的旧办法（空闲 0.3–0.7 秒、忙时 4 秒以上，超 5 秒 ETIMEDOUT，期间整个主进程卡住）。
+    const fast=require('./process-birth-helper').birthSync(pid);
+    if(fast.ok){ if(Number.isFinite(fast.birth)&&fast.birth>0) return fast.birth; throw Error('读不到这个进程的启动时间'); }
+    if(fast.reason==='timeout') throw Error('核对进程启动时间超时（电脑太忙）');
     // 系统服务的启动时间可能拒绝访问，CIM 仍可能提供同一个 PID 的创建时间。
     const script=`$ErrorActionPreference='Stop'; try { $p=Get-Process -Id ${pid}; [DateTimeOffset]::new($p.StartTime.ToUniversalTime()).ToUnixTimeMilliseconds() } catch { try { $c=Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}'; if(-not $c){ exit 2 }; [DateTimeOffset]::new($c.CreationDate.ToUniversalTime()).ToUnixTimeMilliseconds() } catch { exit 2 } }`;
     return Number(execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',script],{encoding:'utf8',windowsHide:true,timeout:5000}).trim());

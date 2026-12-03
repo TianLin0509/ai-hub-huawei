@@ -27,7 +27,13 @@ const os = require('os');
 const crypto = require('crypto');
 const childProcess = require('child_process');
 const { scanTomlStatements, tomlKey, simpleStringValue, samePath, isPrefix } = require('./toml-statements');
-const { hookRunner, hookCommand } = require('./hook-runner');
+const hookRunnerModule = require('./hook-runner');
+const { hookCommand } = hookRunnerModule;
+// Codex 的 hooks.json 仍用 .ps1：它经 COMSPEC 执行时带引号路径开头的处理没有实测过（core/hook-runner.js）。
+function hookRunner() {
+  const runner = hookRunnerModule.hookRunner();
+  return runner.name === 'electron' ? hookRunnerModule.hookRunner({ CLAUDE_HUB_HOOK_RUNNER: 'powershell' }) : runner;
+}
 
 const MARKER = 'session-hub-hook';
 const TIMEOUT_SEC = 5;

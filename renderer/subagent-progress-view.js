@@ -38,7 +38,8 @@
   }
   // 只把「当前会话 + 卡片视图」报给主进程；切会话、切到终端视图就换或停。
   function syncWatch() {
-    const id = inCardView() ? activeId() : null;
+    // 窗口最小化、收托盘时（document.hidden，见 real-visibility.js）也停报，主进程就不用盯着子代理进度。
+    const id = !document.hidden && inCardView() ? activeId() : null;
     if (id !== watching) { watching = id; ipcRenderer.send('subagent-progress:watch', id); }
     render();
   }
@@ -49,6 +50,10 @@
     for (const k of latest.keys()) if (k !== payload.sessionId && k !== activeId()) latest.delete(k);
     render();
   });
-  function init() { ensureLine(); syncWatch(); setInterval(syncWatch, 500); }
+  function init() {
+    ensureLine(); syncWatch();
+    setInterval(() => { if (!document.hidden || watching) syncWatch(); }, 500);
+    document.addEventListener('visibilitychange', syncWatch);
+  }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
 })();

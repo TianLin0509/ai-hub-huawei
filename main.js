@@ -1839,6 +1839,8 @@ function createWindow() {
     windowEventLog = keepRendering.installWindowKeepRendering(mainWindow, {
       app, ipcMain, dataDir: getHubDataDir(),
       enabled: keepRendering.shouldKeepRendering({ community: require('./core/distribution').community }),
+      // 后台运行的隔离测试窗口按「看得见」处理；AI_HUB_REAL_VISIBILITY_E2E=1 时不豁免，用来实测最小化省多少。
+      alwaysVisible: () => process.env.AI_HUB_REAL_VISIBILITY_E2E !== '1' && (!!mainWindow.__hubBackgroundE2E || keepIsolatedE2EWindowHidden()),
     })?.log || null;
   } catch (error) { console.warn('[window] keep-rendering setup failed:', error && error.message); }
   // 窗口缩放兜底（core/window-scale-guard.js，2026-10-19 公司真机「自动拉起后按 100% 排版」）：
@@ -1875,6 +1877,11 @@ function createWindow() {
         ? { rescueStallMs: Math.max(0, Number(process.env.AI_HUB_STALL_RESCUE_SEC)) * 1000 } : {}),
     });
   } catch (error) { console.warn('[window] crash recovery setup failed:', error && error.message); }
+  // 会话占用核对要同步查进程启动时间：启动 15 秒后在后台把常驻 PowerShell 热起来，第一次核对就不用等它冷启动
+  // （core/process-birth-helper.js；原来每次同步新拉一个 powershell，忙时卡主进程 4–5 秒）。
+  setTimeout(() => { try { void require('./core/process-birth-helper').warmAsync(); } catch {} }, 15_000).unref?.();
+  // 退出时收掉后台查询线程和它的 PowerShell（审查 r1 P2-3）。
+  app.once('will-quit', () => { try { require('./core/process-birth-helper').stop(); } catch {} });
   require('./main/ipc/preview-immersive-handlers.js').bindPreviewImmersiveWindow(mainWindow);
   // 工具栏要知道窗口是不是最大化：Windows 最大化一个隐藏标题栏的窗口时，
   // 窗口会比屏幕大出一圈边框，顶部那几像素会被切掉。渲染层拿这个状态决定
@@ -3104,9 +3111,17 @@ const win32JobQos = require('./core/win32-job-qos').initWin32JobQos({ logger: co
 // 后台子进程生命周期登记（2026-11-19，同事反馈后台 Edge 越开越多把内存撑满）：无头 Edge 起来就登记 PID、启动时间、用途；
 // 同时最多 1 个、多的排队，超时按 PID 强收整棵树，内存紧张先等或这次不开；Hub 退出时收掉，下次启动只清自己登记过的遗留（core/child-lifecycle.js）。
 const childLifecycle = require('./core/child-lifecycle').initChildLifecycle({ dataDir: getHubDataDir(), logger: console });
+function notifyOrphansReclaimed(list) {
+  if (!Array.isArray(list) || !list.length) return;
+  const oldest = Math.max(1, ...list.map(x => Number(x.ageMin) || 0));
+  const age = oldest >= 1440 ? `${Math.round(oldest / 1440)} 天` : oldest >= 60 ? `${Math.round(oldest / 60)} 小时` : `${oldest} 分钟`;
+  try { sendToRenderer('session-notice', { level: 'info', message: `已结束 ${list.length} 个遗留的后台进程（之前的 Hub 留下、无人使用，最久的已运行 ${age}），释放内存` }); } catch { /* 界面没起来就只记日志 */ }
+}
 app.whenReady().then(() => {
   const t = setTimeout(() => {
-    void childLifecycle.reclaimOrphans().catch(error => console.warn('[child-lifecycle] 启动清理遗留失败：', error.message));
+    void childLifecycle.reclaimOrphans().then(r => notifyOrphansReclaimed(r.reclaimed)).catch(error => console.warn('[child-lifecycle] 启动清理遗留失败：', error.message));
+    // 之后每 10 分钟巡检一次：登记它的 Hub 已不在、运行超过 30 分钟的后台进程按孤儿回收，界面给一行提示。
+    childLifecycle.startOrphanSweep({ onReclaimed: notifyOrphansReclaimed });
     try { require('./main/company-edge-browser').sweepStale({ logger: console }); } catch (_) { /* 公开版没有帖子页 */ }
   }, 8000);
   t.unref?.();
@@ -3748,6 +3763,9 @@ try {
     app.whenReady().then(() => {
       try { for (const event of ['resume', 'unlock-screen']) powerMonitor.on(event, () => { try { companyAssistantService?.bot?.wake?.(event); } catch (error) { console.warn('[welink-bot] wake:', error && error.message); } }); }
       catch (error) { console.warn('[welink-bot] powerMonitor 监听没挂上：', error && error.message); }
+      // 到点提醒（含每日提醒）：醒来、解锁时按当前时间补查一次——长定时器在睡眠期间不准。常驻监听，桌宠关着也照样补。
+      try { for (const event of ['resume', 'unlock-screen']) powerMonitor.on(event, () => { try { companyAssistantService?.petReminders?.recheck?.(); } catch (error) { console.warn('[pet-reminder] recheck:', error && error.message); } }); }
+      catch (error) { console.warn('[pet-reminder] powerMonitor 监听没挂上：', error && error.message); }
     }).catch(() => {});
     sessionManager.setExtraMcpProvider(request => companyAssistantService.sessionPlan(request)
       || companyAssistantService.tools.petSessionPlan(request, bridgeMcpPlan ? bridgeMcpPlan(request) : null));

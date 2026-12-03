@@ -2672,7 +2672,7 @@ class ChannelController extends EventEmitter {
   _diag(st, event, detail = {}) {
     const line = JSON.stringify({ at: new Date(this.now()).toISOString(), sessionId: st.sessionId, kind: st.kind,
       channel: st.channel, fence: st.fence, phase: st.phase, event, ...detail });
-    try { fs.mkdirSync(path.dirname(this.diagFile), { recursive: true }); fs.appendFileSync(this.diagFile, line + '\n', 'utf8'); }
+    try { require('../log-rotate.js').appendRotating(this.diagFile, line + '\n'); }
     catch (error) { this.logger.warn?.('[channel] diagnostics write failed:', error.message); }
   }
 }
