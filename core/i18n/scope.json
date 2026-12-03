@@ -54,6 +54,7 @@
    "renderer/config-modal.js",
    "renderer/config-settings-tabs.js",
    "renderer/display-presets.js",
+   "renderer/card-width.js",
    "renderer/edition-notice.js",
    "renderer/edition-trim.js",
    "renderer/first-run-prep.js",

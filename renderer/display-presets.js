@@ -3,6 +3,7 @@
 const STORAGE_KEY = 'hub.displayPresets.v1';
 const LIMITS = Object.freeze({fontSize:[10,28],terminalFontSize:[10,28],zoomLevel:[-3,5],railWidth:[36,112],sessionWidth:[152,560],uiFontSize:[11,16],inputHeight:[40,120]});
 const PHONE = Object.freeze({fontSize:18,terminalFontSize:14,zoomLevel:0,railWidth:44,sessionWidth:200,uiFontSize:13,inputHeight:52});
+const DESKTOP_SESSION_WIDTH = 224;
 const FIELDS = {fontSize:'卡片正文字号',terminalFontSize:'CLI 终端字号',zoomLevel:'整体缩放',railWidth:'导航栏宽',sessionWidth:'会话栏宽',uiFontSize:'界面字号',inputHeight:'输入框高度'};
 
 function normalizeProfile(value, fallback) {
@@ -13,6 +14,25 @@ function normalizeProfile(value, fallback) {
       ? fallback[key] : Math.max(min,Math.min(max,Math.round(Number(raw))));
   }
   return result;
+}
+// 窗口变窄时，拖宽过的会话栏让位给主区（主区至少留 640px），但不窄过该模式的默认宽；
+// 只改显示、不改存下的值，窗口放大后回到拖过的宽度。没拖过（null）就不管，默认布局不变。
+// availableWidth = 窗口宽 − 左侧导航实测宽（导航可调到 100px 以上，展开抽屉时更宽）。
+const MAIN_MIN_WIDTH = 640;
+function fitSessionWidth(saved, availableWidth, floor) {
+  if (saved == null || !Number.isFinite(Number(saved))) return saved ?? null;
+  const room = Number(availableWidth);
+  if (!Number.isFinite(room) || room <= 0) return saved;
+  return Math.min(saved, Math.max(floor, room - MAIN_MIN_WIDTH));
+}
+// 会话栏能用的宽度：窗口宽减去左侧导航当前实际占的宽。
+function sessionRoom(document) {
+  const view = document?.defaultView;
+  const vw = Number(view?.innerWidth);
+  if (!Number.isFinite(vw) || vw <= 0) return NaN;
+  const rail = document.getElementById?.('scene-rail');
+  const railWidth = rail && typeof rail.getBoundingClientRect === 'function' ? rail.getBoundingClientRect().width || 0 : 0;
+  return vw - railWidth;
 }
 function loadPresets(storage, legacy = {}) {
   const desktop = {fontSize:legacy.fontSize || 16,zoomLevel:legacy.zoomLevel || 0,railWidth:null,sessionWidth:null,uiFontSize:null,inputHeight:null};
@@ -42,8 +62,10 @@ function createDisplayPresets({document,storage,fontSize,zoomLevel,applyFont,app
     root.dataset.displayMode = state.mode;
     const profile = state[state.mode];
     for (const [key,css] of Object.entries({railWidth:'--display-rail-width',sessionWidth:'--display-session-width',uiFontSize:'--display-ui-font',inputHeight:'--display-input-height'})) {
-      if (profile[key] == null) root.style.removeProperty(css);
-      else root.style.setProperty(css,profile[key]+'px');
+      let value = profile[key];
+      if (key === 'sessionWidth') value = fitSessionWidth(value, sessionRoom(document), state.mode === 'phone' ? PHONE.sessionWidth : DESKTOP_SESSION_WIDTH);
+      if (value == null) root.style.removeProperty(css);
+      else root.style.setProperty(css,value+'px');
     }
     root.style.setProperty('--display-reading-font',profile.fontSize+'px');
     root.style.setProperty('--display-cli-font',profile.terminalFontSize+'px');
@@ -72,6 +94,18 @@ function createDisplayPresets({document,storage,fontSize,zoomLevel,applyFont,app
   settings.addEventListener('click',()=>{panel.hidden=!panel.hidden;settings.setAttribute('aria-expanded',String(!panel.hidden));paint();});
   document.addEventListener('click',event=>{if(!panel.hidden&&!switcher.contains(event.target)&&!panel.contains(event.target))close();});
   document.addEventListener('keydown',event=>{if(event.key==='Escape')close();});
+  // 窗口缩放、左侧导航变宽变窄时重新套一次会话栏宽度（每帧最多一次）。
+  const view = document.defaultView;
+  let resizeQueued = false;
+  const queuePaint = () => {
+    if (resizeQueued) return;
+    resizeQueued = true;
+    const run = () => { resizeQueued = false; paint(); };
+    if (typeof view?.requestAnimationFrame === 'function') view.requestAnimationFrame(run); else run();
+  };
+  view?.addEventListener?.('resize',queuePaint);
+  const rail = document.getElementById('scene-rail');
+  if (rail && typeof view?.ResizeObserver === 'function') new view.ResizeObserver(queuePaint).observe(rail);
   return {init:apply,setMode,get mode(){return state.mode;},record(field,value){state[state.mode][field]=value;save();paint();}};
 }
-module.exports = {STORAGE_KEY,PHONE,loadPresets,normalizeProfile,createDisplayPresets};
+module.exports = {STORAGE_KEY,PHONE,MAIN_MIN_WIDTH,DESKTOP_SESSION_WIDTH,fitSessionWidth,sessionRoom,loadPresets,normalizeProfile,createDisplayPresets};

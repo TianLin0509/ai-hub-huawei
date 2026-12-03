@@ -1037,6 +1037,8 @@ displayPresets = require('./display-presets').createDisplayPresets({
   },
 });
 displayPresets.init();
+// 卡片宽度（2026-12-04）：「⋯ 更多操作」里 标准 / 宽 / 铺满，记在本机；标准档布局不变。
+require('./card-width').createCardWidthControl({ document, storage: localStorage });
 
 // 会话栏右边界可拖（2026-12-01）：宽度和「显示参数 → 会话栏宽」是同一个值，按电脑 / 手机分别记住；双击恢复默认。
 function refitOpenTerminals() {
@@ -1046,7 +1048,7 @@ function refitOpenTerminals() {
   const sidebarEl = document.getElementById('session-sidebar');
   require('./edge-resize').attachEdgeResizer({
     document, window, panel: sidebarEl, edge: 'right', label: '会话栏',
-    min: 152, max: () => Math.max(152, Math.min(560, window.innerWidth - 640)),
+    min: 152, max: () => Math.max(152, Math.min(560, require('./display-presets').sessionRoom(document) - require('./display-presets').MAIN_MIN_WIDTH)),
     getWidth: () => sidebarEl.getBoundingClientRect().width,
     preview: (w) => document.documentElement.style.setProperty('--display-session-width', `${w}px`),
     commit: (w) => { displayPresets.record('sessionWidth', w); refitOpenTerminals(); },

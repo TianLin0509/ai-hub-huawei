@@ -1,0 +1,27 @@
+/* 卡片宽度（2026-12-04，renderer/card-width.js）。
+   只在 html[data-card-width] 存在时生效：标准档不打标记，默认布局与改前一像素不差。
+   原来的卡片列宽散在四处（880 / 900 / 920px），这里统一换成同一个上限。 */
+:root[data-card-width="wide"] { --conversation-width: 1200px; --card-width-max: 1200px; }
+:root[data-card-width="fill"] { --conversation-width: 100%; --card-width-max: 100%; }
+:root[data-card-width] .msg-overlay .turn-card,
+:root[data-card-width] .msg-overlay .turn-card[data-chat-style='message'] { width: min(100%, var(--card-width-max)); max-width: var(--card-width-max); }
+:root[data-card-width] .msg-overlay .turn-activity-rail,
+:root[data-card-width] .msg-overlay .turn-delivery-summary { width: min(100%, var(--card-width-max)); }
+/* 群聊卡片与单会话卡片同档：原来固定 920 / 960px。 */
+:root[data-card-width] .mr-gc-messages .mr-gc-msg,
+:root[data-card-width] .mr-gc-messages .mr-gc-msg[data-journal-key] { width: min(100%, var(--card-width-max)); max-width: var(--card-width-max); }
+/* 用户自己发的长气泡：原来最多 730px，宽 / 铺满档放到卡片的 80%；窄卡片区沿用原来的窄屏规则。 */
+@container hub-card-view (min-width: 521px) {
+  :root[data-card-width] .msg-overlay .turn-card.user[data-chat-style='message'] .turn-content { max-width: 80%; }
+}
+@media (min-width: 1001px) {
+  :root[data-card-width] .mr-gc-messages .mr-gc-msg.mine .mr-gc-msg-body { max-width: 80%; }
+}
+
+/* 「⋯ 更多操作」里的切换行，外观与上面「电脑 / 手机」一行一致。 */
+#card-width-switch { display:flex; align-items:center; gap:2px; margin:0 4px 6px; padding:2px; border:1px solid var(--border-subtle); border-radius:7px; -webkit-app-region:no-drag; }
+#card-width-switch .card-width-label { padding:0 6px 0 5px; color:var(--fg-muted); font:12px var(--font-sans); white-space:nowrap; }
+#card-width-switch > button { height:25px; padding:0 7px; border:0; border-radius:5px; background:transparent; color:var(--fg-muted); font:12px var(--font-sans); cursor:pointer; white-space:nowrap; }
+#card-width-switch > button[aria-pressed='true'] { color:var(--brand-text); background:var(--brand-tint); }
+#card-width-switch > button:hover { background:var(--surface-hover); }
+#card-width-switch > button:focus-visible { outline:2px solid var(--brand); }
