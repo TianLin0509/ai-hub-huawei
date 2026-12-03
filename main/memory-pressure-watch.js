@@ -49,6 +49,10 @@ function createMemoryPressureWatch(options = {}) {
     // 组队负责人与成员、WeLink 连线、会议录制理解、联赛、学习 Tab 等受保护会话：不计入「闲着」、一键休眠不碰。
     getProtectedSessionIds = () => new Set(),
     delay = ms => new Promise(resolve => setTimeout(resolve, ms)),
+    // 新建会话预估用的「可用内存」（2026-12-03）：主进程传入「物理与提交量剩余取小」；不给就是 os.freemem。
+    getFreeBytes = null,
+    // 提交量读数（2026-12-03）：{ commitFreeBytes, commitTotalBytes }，读不到给 null；不给就不看提交量（老行为）。
+    readCommit = null,
     setIntervalFn = setInterval,
     clearIntervalFn = clearInterval,
     logger = console,
@@ -57,6 +61,7 @@ function createMemoryPressureWatch(options = {}) {
   let inspector = null;
   const inspect = async () => { inspector = inspector || createInspector(); return inspector.snapshot(); };
   let wasTight = false;
+  let wasCommitTight = false;
   let lastSent = '';
   let last = null;
   let measured = { key: '', at: 0, bytes: null };
@@ -66,7 +71,10 @@ function createMemoryPressureWatch(options = {}) {
   function memory() {
     const total = Number(osApi.totalmem()) || 0;
     const free = Number(osApi.freemem()) || 0;
-    return { totalBytes: total, freeBytes: free, usage: total > 0 ? 1 - free / total : 0 };
+    let commit = {};
+    if (typeof readCommit === 'function') { try { commit = readCommit() || {}; } catch { commit = {}; } }
+    return { totalBytes: total, freeBytes: free, usage: total > 0 ? 1 - free / total : 0,
+      commitFreeBytes: commit.commitFreeBytes ?? null, commitTotalBytes: commit.commitTotalBytes ?? null };
   }
   function rows() {
     const sm = getSessionManager();
@@ -101,12 +109,13 @@ function createMemoryPressureWatch(options = {}) {
   async function check({ measure = false, forceMeasure = false } = {}) {
     const mem = memory();
     const list = rows();
-    let summary = hint.summarize({ ...mem, rows: list, wasTight, lowOverheadOn: lowOn() });
+    let summary = hint.summarize({ ...mem, rows: list, wasTight, wasCommitTight, lowOverheadOn: lowOn() });
     if (summary.tight && (measure || summary.idleCount > 0)) {
       const bytes = await measureIdle(list, forceMeasure);
       summary = { ...summary, idleBytes: bytes };
     }
-    wasTight = summary.tight;
+    wasTight = summary.physTight === true;
+    wasCommitTight = summary.commitTight === true;
     last = summary;
     const sig = hint.signature(summary);
     if (sig !== lastSent) {
@@ -133,6 +142,47 @@ function createMemoryPressureWatch(options = {}) {
     if (requested) logger?.log?.(`[memory-pressure] one-click suspended ${requested} idle session(s), freed ~${Math.round(freedBytes / 1048576)} MB`);
     const state = await check({ measure: true, forceMeasure: true });
     return { ok: true, requested, failed, freedBytes, state };
+  }
+
+  // 新建会话前预估（2026-12-03 按电脑配置分档，轻载 / 标准档）：可用 − 预估占用 < 阈值时，建议先休眠几个闲着的。
+  // 预估：有实测的会话进程树均值（一键反馈那份缓存，1 分钟内）就用实测，否则按 core/hardware-tier.js 的经验值。
+  function preflight({ kind = '', runMode = '', floorBytes = 0 } = {}) {
+    const tierLib = require('../core/hardware-tier');
+    let freeBytes = Number(osApi.freemem()) || 0;
+    if (typeof getFreeBytes === 'function') { try { const f = Number(getFreeBytes()); if (Number.isFinite(f) && f >= 0) freeBytes = f; } catch { /* 用物理内存 */ } }
+    const list = rows();
+    const idle = list.filter(r => r && r.suspendable === true);
+    const fresh = allMem && !allMem.error && now() - allMem.at <= ALL_MEM_TTL_MS && allMem.sessions > 0 ? allMem : null;
+    const avgBytes = fresh && runMode !== 'serve' ? fresh.bytes / fresh.sessions : null;
+    const estimateBytes = tierLib.estimateNewSessionBytes({ kind, runMode, avgBytes });
+    // 量过的闲置合计只在闲置名单没变时可用（审查 P2）。
+    const idleKey = idle.filter(r => Number(r.ptyPid) > 0).map(r => r.id).sort().join(',');
+    const perSessionBytes = measured.bytes > 0 && idle.length && measured.key === idleKey ? measured.bytes / idle.length : avgBytes;
+    const advice = tierLib.preflightAdvice({ freeBytes, estimateBytes, floorBytes, idleCount: idle.length, perSessionBytes });
+    if (!fresh) void refreshAllMem();
+    return { ok: true, ...advice, freeBytes, estimateBytes, floorBytes: Number(floorBytes) || 0, idleCount: idle.length, measured: !!avgBytes };
+  }
+
+  // 按「最久没动」休眠 count 个闲着的会话（与一键休眠同一道闸门），给「休眠并新建」用。
+  async function suspendOldest(count = 1) {
+    const sm = getSessionManager();
+    if (!sm || typeof sm.suspendSession !== 'function') return { ok: false, error: 'no-session-manager', requested: 0 };
+    const freeBefore = Number(osApi.freemem()) || 0;
+    const opts = { ...suspendOptions(), excludeSessionIds: protectedIds() };
+    const picks = rows().filter(r => r && r.suspendable === true)
+      .sort((a, b) => (Number(a.lastActivityAt) || 0) - (Number(b.lastActivityAt) || 0))
+      .slice(0, Math.max(0, Math.floor(Number(count) || 0)));
+    let requested = 0;
+    const titles = [];
+    for (const row of picks) {
+      let result = null;
+      try { result = sm.suspendSession(row.id, { ...opts, now: now(), reason: 'memory-release' }); } catch (error) { result = { ok: false, error: error?.message }; }
+      if (result && result.ok) { requested += 1; titles.push(row.title || ''); }
+    }
+    if (requested) await delay(SETTLE_MS);
+    const freedBytes = Math.max(0, (Number(osApi.freemem()) || 0) - freeBefore);
+    if (requested) logger?.log?.(`[memory-pressure] pre-create suspended ${requested} idle session(s), freed ~${Math.round(freedBytes / 1048576)} MB`);
+    return { ok: true, requested, freedBytes, titles };
   }
 
   // 各会话进程树（PTY 会话 + Lite 共享后台）合计，给一键反馈的运行快照用。
@@ -174,7 +224,7 @@ function createMemoryPressureWatch(options = {}) {
   }
   function stop() { if (timer) { clearIntervalFn(timer); timer = null; } }
 
-  return { start, stop, check, suspendIdle, refreshAllMem, allMemCached, last: () => last };
+  return { start, stop, check, suspendIdle, preflight, suspendOldest, refreshAllMem, allMemCached, last: () => last };
 }
 
 // 一键反馈运行快照里的一段文字。

@@ -95,6 +95,8 @@ async function run() {
     await A.type('#community-page [data-slot="newname"]', '调度算法小组');
     await A.click('#community-page [data-cc="create"]');
     await A.wait(`!!document.querySelector('#community-page [data-slot="invname"]')`, 'members tab');
+    evidence.checks.crewSetupHiddenAndClickable = await A.c.eval(`(()=>{const s=document.querySelector('#community-page [data-sub="crew"] .cc-setup');const b=document.querySelector('#community-page [data-sub="crew"] [data-tab="mail"]');if(!s||!b)return false;const r=b.getBoundingClientRect();const h=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);return s.hidden&&getComputedStyle(s).display==='none'&&!!h&&(h===b||b.contains(h));})()`);
+    expect(evidence.checks.crewSetupHiddenAndClickable, '我的团队引导层隐藏后仍遮挡标签按钮');
     await A.type('#community-page [data-slot="invname"]', '乙');
     // 不填 IP：实际用法是一条邀请发到群里（「队长看不到新成员」就出在这条路）。
     await A.click('#community-page [data-cc="invite"]');

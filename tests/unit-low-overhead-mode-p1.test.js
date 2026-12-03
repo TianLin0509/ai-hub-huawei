@@ -49,7 +49,8 @@ test('保活数和模式同存 optional-features.json：默认 2、钳制 1..3�
 
 test('主干合同：low-overhead:state 返回 { on, enabled, keepAlive, hintPending, installKind }；set 支持 { on?, enabled?, keepAlive? }；不再有第二套通道与 config.json 字段', () => {
   const main = read('main.js');
-  assert.match(main, /return \{ on, enabled: on, keepAlive: optionalFeatures\.lowOverheadKeepAlive\(\), hintPending: optionalFeatures\.lowOverheadHintPending\(\), installKind: optionalFeatures\.installKind\(\) \};/);
+  // 2026-12-03 按电脑配置分档：保活数改为「用户设过以用户为准、否则按档位」，并顺带推本机档位、生效策略与提示条。
+  assert.match(main, /return \{ on, enabled: on, keepAlive: effectiveKeepAliveNow\(\), keepAliveUserSet: optionalFeatures\.lowOverheadKeepAliveSet\(\),\s*hintPending: optionalFeatures\.lowOverheadHintPending\(\), installKind: optionalFeatures\.installKind\(\),\s*tier, policy: currentTierPolicy\(\), tierNotice: optionalFeatures\.tierNotice\(\) \};/);
   assert.match(main, /const wantOn = typeof req\.on === 'boolean' \? req\.on : typeof req\.enabled === 'boolean' \? req\.enabled : null;/);
   assert.match(main, /if \(req\.keepAlive != null\) optionalFeatures\.setLowOverheadKeepAlive\(req\.keepAlive\);/);
   // 只改保活数时不跑 switchLowOverhead（不批量开关后台功能）
@@ -342,7 +343,7 @@ test('L5：关闭时 10000 行、闪光标且从没开过不碰终端；开启�
   tuner.apply(cache, { on: false }, () => false);
   assert.deepEqual(cache.get('b').terminal.options, { scrollback: 10000, cursorBlink: true });
   const js = read('renderer/renderer.js');
-  assert.match(js, /\.\.\.lowOverheadUi\.initialTerminalOptions\(lowOverheadStore\.get\(\)\)/);
+  assert.match(js, /\.\.\.lowOverheadUi\.initialTerminalOptions\(lowOverheadStore\.get\(\), lowOverheadStore\.tierPolicy\(\)\)/);
   assert.match(js, /onFocus: id => \{\s*ipcRenderer\.send\('focus-session', \{ sessionId: id \}\);\s*applyLowOverheadTerminals\(\);/);
   assert.match(js, /scheduleFitAndResizeTerminal\(activeSessionId, cached\);\s*applyLowOverheadTerminals\(\);/);
   assert.doesNotMatch(js, /cursorBlink: true,\s*scrollback: 10000,\s*allowProposedApi/);

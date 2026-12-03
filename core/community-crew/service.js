@@ -52,6 +52,9 @@ const MATERIAL_MAX_DIRS = 1000;
 const MATERIAL_MAX_FILE_BYTES = 256 * 1024;
 const MATERIAL_MAX_CHARS = 24000;
 const MATERIAL_CACHE_MS = 30000;
+const ANSWER_DIRS_MAX = 10;
+const FAQ_MAX_BYTES = 64 * 1024;
+const FAQ_MAX_ENTRIES = 120;
 const MATERIAL_SKIP_DIRS = new Set(['.git', 'node_modules', '__pycache__', '.venv', 'venv', 'dist', 'build', '.next', '.cache', 'out', 'target']);
 const MATERIAL_DOC_EXT = /\.(?:md|txt)$/i;
 const MATERIAL_CODE_EXT = /\.(?:md|txt|js|mjs|cjs|ts|tsx|jsx|py|json|ya?ml|c|cpp|cc|h|hpp|go|rs|java|sh|ps1|sql|toml|ini|cfg|conf)$/i;
@@ -365,7 +368,9 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
   transport = undefined, httpHost = '0.0.0.0', httpPort = lanHttp.DEFAULT_PORT,
   legacyShareTools = lanShare, portFirewall = lanHttp.openPortFirewall,
   // 委托任务本地执行器（PR3，2026-12-03）：由主进程注入，与 askQueue 完全隔离，仅在本人显式审批后拉起可见本地 CodeAgent 会话。
-  taskRunner = null } = {}) {
+  taskRunner = null,
+  // 本机知识检索器（PR A，2026-12-03）：由主进程注入，复用 session-search 与 hub-memory，只读受控超时与强脱敏。
+  localKnowledge = null } = {}) {
   const quietEmit = (type, data) => { if (type !== 'event') emit(type, data); };
   const quietNotify = () => {};
   const useHttp = transport ? transport === 'http' : !shareTools;
@@ -373,6 +378,7 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
 
   const root = path.join(dataDir, 'community', 'crew');
   const stateFile = path.join(root, 'state.json');
+  const faqFile = path.join(root, 'faq-notes.md');
   const privateMailbox = path.join(root, 'mailbox');
   let state = null, pollTimer = null, cardTimer = null, polling = false, started = false;
   // 超时只结束等待，底层请求仍占并发名额，直到实际结束（按服务实例隔离，避免多实例单测互抢名额）。
@@ -475,12 +481,17 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
     }
     if (!validId(state.me.id)) state.me.id = rid(8);
     state.counts = state.counts && state.counts.day === today(now()) ? state.counts : { day: today(now()), byMember: {} };
-    state.answerDir = String(state.answerDir || '');
+    const rawDirs = Array.isArray(state.answerDirs) ? state.answerDirs : (state.answerDir ? [state.answerDir] : []);
+    state.answerDirs = normalizeAnswerDirs(rawDirs);
+    state.answerDir = state.answerDirs[0] || '';
     state.answerIncludeCode = Boolean(state.answerIncludeCode);
+    state.answerIncludeHistory = Boolean(state.answerIncludeHistory);
     state.customGuide = clip(String(state.customGuide || '').trim(), 200);
     state.blockedTerms = normalizeBlockedTerms(state.blockedTerms);
     const rawMr = state.memberRules && typeof state.memberRules === 'object' ? state.memberRules : {};
     state.memberRules = Object.fromEntries(Object.entries(rawMr).filter(([id, r]) => validId(id) && (r === 'draft' || r === 'reject')));
+    const rawMh = state.memberHistory && typeof state.memberHistory === 'object' ? state.memberHistory : {};
+    state.memberHistory = Object.fromEntries(Object.entries(rawMh).filter(([id, r]) => validId(id) && (r === 'allow' || r === 'deny')));
     state.listenPaused = Boolean(state.listenPaused);
     state.legacyNotifiedAt = Number(state.legacyNotifiedAt) || 0;
     if (migrated) { try { save(); } catch { /* 只读目录忽略 */ } }
@@ -1072,7 +1083,7 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
       const from = items.filter(i => i.from === m.id);
       const asks = {};
       for (const i of from.filter(x => x.type === 'ask' && (x.to === meId())).slice(-40)) asks[clip(i.id, 40)] = clip(i.status || 'recv', 20);
-      const peerTasks = tasks.filter(x => x.from === m.id && x.to === meId());
+      const peerTasks = tasks.filter(x => x.from === m.id && x.to === meId() && !x.localResearch);
       const activePeerTasks = peerTasks.filter(x => !TASK_TERMINAL.has(x.status));
       const donePeerTasks = peerTasks.filter(x => TASK_TERMINAL.has(x.status));
       const keepTasks = activePeerTasks.length >= 20
@@ -1399,72 +1410,192 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
     } finally { /* 无需复原 */ }
   }
 
-  // ---------- 可外答资料（异步递归检索 + 敏感文件名硬屏蔽 + 送模型前先过闸 + 30s TTL 缓存） ----------
+  // ---------- 可外答资料（多目录异步递归检索 + 常用口径笔记 + 可选历史会话/记忆 + 敏感硬屏蔽 + 30s 缓存） ----------
+  function normalizeAnswerDirs(raw, { validate = false } = {}) {
+    const arr = Array.isArray(raw) ? raw : [];
+    const out = [];
+    const seen = new Set();
+    for (const item of arr) {
+      const d = String(item || '').trim();
+      if (!d) continue;
+      const key = path.resolve(d).toLowerCase();
+      if (seen.has(key)) continue;
+      if (out.length >= ANSWER_DIRS_MAX) {
+        if (validate) throw new Error(`最多同时授权 ${ANSWER_DIRS_MAX} 个资料目录，请先移除不常用的目录`);
+        break;
+      }
+      if (validate) {
+        if (!fs.existsSync(d) || !fs.statSync(d).isDirectory()) throw new Error(`资料文件夹不存在：${d}`);
+        if (isDangerousAnswerDir(d, dataDir, privateMailbox)) throw new Error('为防误扫系统或本软件私密目录，请选择专门的资料或项目子目录');
+      }
+      seen.add(key);
+      out.push(d);
+    }
+    return out;
+  }
+
+  function readFaqRaw() {
+    try { return fs.readFileSync(faqFile, 'utf8'); } catch { return ''; }
+  }
+  function parseFaqEntries(raw) {
+    const text = String(raw || '').trim();
+    if (!text) return [];
+    return text.split(/\n(?=##\s)/).map(s => s.trim()).filter(Boolean);
+  }
+  function faqInfoNow() {
+    const raw = readFaqRaw();
+    const entries = parseFaqEntries(raw);
+    return { count: entries.length, bytes: Buffer.byteLength(raw, 'utf8'), path: faqFile };
+  }
+  function saveFaqEntry({ crewId = '', itemId = '', question = '', answer = '' } = {}) {
+    const q = clip(String(question || '').trim(), 600);
+    const a = clip(String(answer || '').trim(), 2000);
+    if (!q || !a) throw new Error('问题和口径内容都不能为空');
+    const blockedTerms = load().blockedTerms || [];
+    if (outboundHit(q, blockedTerms) || outboundHit(a, blockedTerms)) {
+      throw new Error('该条目命中安全检查（疑似凭据、敏感词或自定义黑名单），未存入常用口径');
+    }
+    const existing = parseFaqEntries(readFaqRaw());
+    // 正文若含二级 Markdown 标题（## ），降级为 ### 避免被 parseFaqEntries 按 \n## 拆碎条目。
+    const safeAnswer = a.replace(/(^|\r?\n)##(?=\s)/g, '$1###');
+    const block = `## ${q.replace(/\r?\n/g, ' ')}\n${safeAnswer}`;
+    const next = [...existing.filter(e => e !== block), block].slice(-FAQ_MAX_ENTRIES);
+    let joined = next.join('\n\n') + '\n';
+    while (Buffer.byteLength(joined, 'utf8') > FAQ_MAX_BYTES && next.length > 1) {
+      next.shift();
+      joined = next.join('\n\n') + '\n';
+    }
+    fs.mkdirSync(guarded(root, root), { recursive: true });
+    const tmp = guarded(root, faqFile + '.' + rid(3) + '.tmp');
+    try {
+      fs.writeFileSync(tmp, joined, { mode: 0o600 });
+      renameRetry(tmp, guarded(root, faqFile));
+    } catch (e) {
+      try { fs.unlinkSync(tmp); } catch { /* 忽略 */ }
+      throw e;
+    }
+    if (crewId && itemId && validId(crewId) && validId(itemId)) {
+      const crew = crewOf(crewId);
+      if (crew) {
+        const it = log(crew.id).items.find(i => i.id === itemId);
+        if (it) { it.savedFaq = true; saveLog(crew.id); }
+      }
+    }
+    emit('update', crewId ? { crewId } : {});
+    return { ok: true, faqInfo: faqInfoNow() };
+  }
+  function clearFaq() {
+    try { if (fs.existsSync(faqFile)) fs.unlinkSync(guarded(root, faqFile)); } catch { /* 忽略 */ }
+    emit('update', {});
+    return { ok: true, faqInfo: faqInfoNow() };
+  }
+  function searchFaq(query = '', blockedTerms = [], maxChars = 4000) {
+    const entries = parseFaqEntries(readFaqRaw());
+    if (!entries.length) return { text: '', sources: [] };
+    const safe = entries.filter(e => !outboundHit(e, blockedTerms));
+    if (!safe.length) return { text: '', sources: [] };
+    const tokens = extractQueryTokens(query);
+    const scored = safe.map((text, idx) => {
+      const low = text.toLowerCase();
+      let score = 0;
+      for (const tok of tokens) if (low.includes(tok)) score += 4;
+      return { text, idx, score };
+    });
+    const matched = scored.filter(x => x.score > 0).sort((a, b) => b.score - a.score || b.idx - a.idx);
+    const hasRealHit = matched.length > 0;
+    const picked = hasRealHit ? matched : scored.slice(-4).reverse();
+    let out = '';
+    let used = 0;
+    for (const p of picked) {
+      const block = `\n\n【常用口径】\n${p.text}`;
+      if (out.length + block.length > maxChars && used > 0) break;
+      out += block;
+      used++;
+    }
+    return used ? { text: out.slice(0, maxChars), sources: hasRealHit ? [{ kind: 'faq', label: '常用口径笔记' }] : [] } : { text: '', sources: [] };
+  }
+
   let materialCache = { key: '', at: 0, promise: null, data: null };
   function invalidateMaterialCache() {
     materialCache = { key: '', at: 0, promise: null, data: null };
   }
-  async function scanMaterialDir(dir, includeCode) {
+  async function scanMaterialDirs(dirs, includeCode) {
     const extRe = includeCode ? MATERIAL_CODE_EXT : MATERIAL_DOC_EXT;
-    let realRoot;
-    try { realRoot = await fsp.realpath(dir); } catch { return { dir, includeCode, files: [], totalBytes: 0, skippedSensitive: 0, scannedAt: now() }; }
     const files = [];
-    let totalBytes = 0, skippedSensitive = 0, visitedDirs = 0;
-    async function walk(curDir, relPrefix, depth = 0) {
-      if (files.length >= MATERIAL_MAX_FILES || depth > MATERIAL_MAX_DEPTH || visitedDirs >= MATERIAL_MAX_DIRS) return;
-      visitedDirs++;
-      let list;
-      try { list = await fsp.readdir(curDir, { withFileTypes: true }); } catch { return; }
-      list.sort((a, b) => a.name.localeCompare(b.name));
-      for (const d of list) {
-        if (files.length >= MATERIAL_MAX_FILES || visitedDirs >= MATERIAL_MAX_DIRS) break;
-        if (d.isSymbolicLink()) continue; // 严禁符号链接 / junction 越界逃逸
-        const abs = path.join(curDir, d.name);
-        const rel = relPrefix ? `${relPrefix}/${d.name}` : d.name;
-        if (d.isDirectory()) {
-          if (MATERIAL_SKIP_DIRS.has(d.name)) continue;
-          if (MATERIAL_SENSITIVE_DIR_RE.test(d.name)) { skippedSensitive++; continue; }
-          if (depth + 1 > MATERIAL_MAX_DEPTH) continue;
-          let realSub;
-          try { realSub = await fsp.realpath(abs); } catch { continue; }
-          if (!insideRoot(realRoot, realSub)) continue;
-          await walk(abs, rel, depth + 1);
-          continue;
-        }
-        if (!d.isFile()) continue;
-        if (MATERIAL_SENSITIVE_NAME_RE.test(d.name)) { skippedSensitive++; continue; }
-        if (!extRe.test(d.name)) continue;
-        let realFile, st;
-        try {
-          realFile = await fsp.realpath(abs);
-          if (!insideRoot(realRoot, realFile)) continue;
-          st = await fsp.stat(realFile);
-        } catch { continue; }
-        if (!st.isFile() || st.size <= 0 || st.size > MATERIAL_MAX_FILE_BYTES) continue;
-        let buf;
-        try { buf = await fsp.readFile(realFile); } catch { continue; }
-        // 前 1KB 含空字节视为二进制文件，直接跳过
-        if (buf.subarray(0, Math.min(buf.length, 1024)).includes(0)) continue;
-        const text = buf.toString('utf8').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '');
-        if (!text.trim()) continue;
-        files.push({ rel, text, bytes: buf.length });
-        totalBytes += buf.length;
+    const dirStats = [];
+    let totalBytes = 0, skippedSensitive = 0;
+    const dirCount = Math.max(1, dirs.length);
+    // 多项目授权时为每个目录分配独立保底配额，防止第 1 个大项目仓库饿死后续已授权目录。
+    const perDirMaxFiles = dirCount === 1 ? MATERIAL_MAX_FILES : Math.max(80, Math.floor(1200 / dirCount));
+    const perDirMaxDirs = dirCount === 1 ? MATERIAL_MAX_DIRS : Math.max(200, Math.floor(2000 / dirCount));
+    for (const dir of dirs) {
+      const dirName = path.basename(dir) || dir;
+      let realRoot;
+      try { realRoot = await fsp.realpath(dir); } catch {
+        dirStats.push({ path: dir, name: dirName, count: 0, bytes: 0, skippedSensitive: 0 });
+        continue;
       }
+      let dCount = 0, dBytes = 0, dSkipped = 0, dVisited = 0;
+      async function walk(curDir, relPrefix, depth = 0) {
+        if (dCount >= perDirMaxFiles || depth > MATERIAL_MAX_DEPTH || dVisited >= perDirMaxDirs) return;
+        dVisited++;
+        let list;
+        try { list = await fsp.readdir(curDir, { withFileTypes: true }); } catch { return; }
+        list.sort((a, b) => a.name.localeCompare(b.name));
+        for (const d of list) {
+          if (dCount >= perDirMaxFiles || dVisited >= perDirMaxDirs) break;
+          if (d.isSymbolicLink()) continue; // 严禁符号链接 / junction 越界逃逸
+          const abs = path.join(curDir, d.name);
+          const rel = relPrefix ? `${relPrefix}/${d.name}` : d.name;
+          if (d.isDirectory()) {
+            if (MATERIAL_SKIP_DIRS.has(d.name)) continue;
+            if (MATERIAL_SENSITIVE_DIR_RE.test(d.name)) { skippedSensitive++; dSkipped++; continue; }
+            if (depth + 1 > MATERIAL_MAX_DEPTH) continue;
+            let realSub;
+            try { realSub = await fsp.realpath(abs); } catch { continue; }
+            if (!insideRoot(realRoot, realSub)) continue;
+            await walk(abs, rel, depth + 1);
+            continue;
+          }
+          if (!d.isFile()) continue;
+          if (MATERIAL_SENSITIVE_NAME_RE.test(d.name)) { skippedSensitive++; dSkipped++; continue; }
+          if (!extRe.test(d.name)) continue;
+          let realFile, st;
+          try {
+            realFile = await fsp.realpath(abs);
+            if (!insideRoot(realRoot, realFile)) continue;
+            st = await fsp.stat(realFile);
+          } catch { continue; }
+          if (!st.isFile() || st.size <= 0 || st.size > MATERIAL_MAX_FILE_BYTES) continue;
+          let buf;
+          try { buf = await fsp.readFile(realFile); } catch { continue; }
+          // 前 1KB 含空字节视为二进制文件，直接跳过
+          if (buf.subarray(0, Math.min(buf.length, 1024)).includes(0)) continue;
+          const text = buf.toString('utf8').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '');
+          if (!text.trim()) continue;
+          const displayRel = dirs.length > 1 ? `${dirName}/${rel}` : rel;
+          files.push({ dir, dirName, rel: displayRel, text, bytes: buf.length });
+          totalBytes += buf.length;
+          dCount++;
+          dBytes += buf.length;
+        }
+      }
+      await walk(realRoot, '');
+      dirStats.push({ path: dir, name: dirName, count: dCount, bytes: dBytes, skippedSensitive: dSkipped });
     }
-    await walk(realRoot, '');
-    return { dir, includeCode, files, totalBytes, skippedSensitive, scannedAt: now() };
+    return { dirs: dirStats, includeCode, files, totalBytes, skippedSensitive, scannedAt: now() };
   }
   async function loadMaterialIndex(force = false) {
     const s = load();
-    const dir = s.answerDir;
+    const dirs = Array.isArray(s.answerDirs) ? s.answerDirs : (s.answerDir ? [s.answerDir] : []);
     const includeCode = !!s.answerIncludeCode;
-    if (!dir) return null;
-    const key = `${dir}|${includeCode ? 1 : 0}`;
+    if (!dirs.length) return null;
+    const key = `${dirs.join('|')}|${includeCode ? 1 : 0}`;
     if (!force && materialCache.data && materialCache.key === key && now() - materialCache.at < MATERIAL_CACHE_MS) {
       return materialCache.data;
     }
     if (!force && materialCache.promise && materialCache.key === key) return materialCache.promise;
-    const p = scanMaterialDir(dir, includeCode).then(data => {
+    const p = scanMaterialDirs(dirs, includeCode).then(data => {
       if (materialCache.key === key) {
         materialCache.data = data;
         materialCache.at = now();
@@ -1480,16 +1611,18 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
   }
   function materialInfoNow() {
     const s = load();
-    if (!s.answerDir) return null;
-    const key = `${s.answerDir}|${s.answerIncludeCode ? 1 : 0}`;
+    const dirs = Array.isArray(s.answerDirs) ? s.answerDirs : (s.answerDir ? [s.answerDir] : []);
+    if (!dirs.length) return null;
+    const key = `${dirs.join('|')}|${s.answerIncludeCode ? 1 : 0}`;
     const fresh = materialCache.data && materialCache.key === key && now() - materialCache.at < MATERIAL_CACHE_MS;
     if (!fresh && !(materialCache.promise && materialCache.key === key)) {
       void loadMaterialIndex().then(() => emit('update', {}));
     }
     const d = materialCache.key === key ? materialCache.data : null;
-    if (!d) return { loading: true, count: 0, bytes: 0, skippedSensitive: 0, sampleFiles: [], includeCode: !!s.answerIncludeCode };
+    if (!d) return { loading: true, dirs: dirs.map(p => ({ path: p, name: path.basename(p) || p, count: 0, bytes: 0, skippedSensitive: 0 })), count: 0, bytes: 0, skippedSensitive: 0, sampleFiles: [], includeCode: !!s.answerIncludeCode };
     return {
       loading: false,
+      dirs: d.dirs || [],
       count: d.files.length,
       bytes: d.totalBytes,
       skippedSensitive: d.skippedSensitive,
@@ -1497,20 +1630,18 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
       includeCode: !!d.includeCode,
     };
   }
-  async function material(query = '', blockedTerms = []) {
+  async function searchMaterialDirs(query = '', blockedTerms = [], maxChars = MATERIAL_MAX_CHARS) {
     const idx = await loadMaterialIndex();
-    if (!idx || !idx.files.length) return '';
+    if (!idx || !idx.files.length) return { text: '', sources: [] };
     // 送模型前先过闸：任意分块命中凭据规则或自定义敏感词黑名单直接跳过，避免明文进入模型提示词。
     const safeChunks = [];
     for (const f of idx.files) {
       for (const ch of splitMaterialChunks(f.rel, f.text)) {
         if (crewOutboundGuard(ch.text) || hitBlockedTerm(ch.text, blockedTerms)) continue;
-        safeChunks.push(ch);
+        safeChunks.push({ ...ch, dir: f.dir, dirName: f.dirName });
       }
     }
-    if (!safeChunks.length) return '';
-    const allFormatted = safeChunks.map(c => `\n\n【${c.rel}】\n${c.text}`).join('');
-    if (allFormatted.length <= MATERIAL_MAX_CHARS) return allFormatted;
+    if (!safeChunks.length) return { text: '', sources: [] };
     const tokens = extractQueryTokens(query);
     const scored = safeChunks.map((c, order) => {
       const lowText = c.text.toLowerCase();
@@ -1528,13 +1659,67 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
     let len = 0;
     for (const c of scored) {
       const block = `\n\n【${c.rel}】\n${c.text}`;
-      if (len + block.length > MATERIAL_MAX_CHARS && picked.length > 0) continue;
+      if (len + block.length > maxChars && picked.length > 0) continue;
       picked.push(c);
       len += block.length;
-      if (len >= MATERIAL_MAX_CHARS) break;
+      if (len >= maxChars) break;
     }
     picked.sort((a, b) => a.order - b.order);
-    return picked.map(c => `\n\n【${c.rel}】\n${c.text}`).join('').slice(0, MATERIAL_MAX_CHARS);
+    const sources = [];
+    const seenRel = new Set();
+    for (const c of picked) {
+      if (c.score <= 0.5) continue; // 仅把有真实关键词命中的文件写入回放来源，避免零命中兜底片段误标参考
+      if (seenRel.has(c.rel)) continue;
+      seenRel.add(c.rel);
+      sources.push({ kind: 'dir', dir: c.dir, dirName: c.dirName, label: c.rel });
+      if (sources.length >= 6) break;
+    }
+    return {
+      text: picked.map(c => `\n\n【${c.rel}】\n${c.text}`).join('').slice(0, maxChars),
+      sources,
+    };
+  }
+  function allowHistoryFor(memberId) {
+    const s = load();
+    const mh = s.memberHistory && s.memberHistory[memberId];
+    if (mh === 'allow') return true;
+    if (mh === 'deny') return false;
+    return !!s.answerIncludeHistory;
+  }
+  async function gatherKnowledge(query = '', {
+    blockedTerms = [],
+    includeDirs = true,
+    includeFaq = true,
+    includeHistory = false,
+    includeMemory = false,
+  } = {}) {
+    const parts = [];
+    const sources = [];
+    let remain = MATERIAL_MAX_CHARS;
+    if (includeFaq) {
+      const faq = searchFaq(query, blockedTerms, 4000);
+      if (faq.text) { parts.push(faq.text); remain -= faq.text.length; sources.push(...faq.sources); }
+    }
+    if (includeDirs && remain > 400) {
+      const dirBudget = (includeHistory || includeMemory) ? Math.min(14000, remain) : remain;
+      const dirsRes = await searchMaterialDirs(query, blockedTerms, dirBudget);
+      if (dirsRes.text) { parts.push(dirsRes.text); remain -= dirsRes.text.length; sources.push(...dirsRes.sources); }
+    }
+    if ((includeHistory || includeMemory) && remain > 400 && localKnowledge && typeof localKnowledge.queryAll === 'function') {
+      try {
+        const lk = await localKnowledge.queryAll(query, {
+          blockedTerms, includeHistory, includeMemory, maxChars: Math.min(8000, remain),
+        });
+        if (lk && lk.text) { parts.push(lk.text); remain -= lk.text.length; }
+        if (lk && Array.isArray(lk.sources)) sources.push(...lk.sources);
+      } catch (e) {
+        logger.warn?.('[crew] 本机知识检索失败：', e && e.message);
+      }
+    }
+    return {
+      text: parts.join('').slice(0, MATERIAL_MAX_CHARS),
+      sources: sources.slice(0, 8),
+    };
   }
   // 本人画像的口吻段（只在本人打开「应用到社区」时有）：只学语气和长短，不编事实、不替本人答应任何事。
   function toneBlock(style) {
@@ -1702,7 +1887,20 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
       ev('event', { crewId: crew.id, kind: 'ask', from: from.id, text: item.text, status: 'rejected' });
       return;
     }
-    const mat = inboundBlocked ? '' : await material(item.text, blockedTerms);
+    const allowHist = allowHistoryFor(from.id);
+    const kb = inboundBlocked
+      ? { text: '', sources: [] }
+      : await gatherKnowledge(item.text, {
+        blockedTerms,
+        includeDirs: true,
+        includeFaq: true,
+        includeHistory: allowHist,
+        includeMemory: allowHist,
+      });
+    const mat = kb.text;
+    const kbSources = kb.sources;
+    if (kbSources.length) item.sources = kbSources;
+    else delete item.sources;
     const history = inboundBlocked ? '' : threadHistory(crew.id, item, blockedTerms);
     const promptCtx = { history, guide: s.customGuide || '' };
     let blockedDraft = '';
@@ -1716,7 +1914,7 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
       if (ans && ans.text) {
         const hit = outboundHit(ans.raw || ans.text, blockedTerms);
         if (!hit) {
-          await reply(crew, item, ans.text, 'auto');
+          await reply(crew, item, ans.text, 'auto', { sources: kbSources });
           const rawText = ans.raw || ans.text;
           if (/(?:资料里没有|未配置.*资料|无法确认|已转给|已同步给|请直接找本人|找.{0,12}本人确认)/.test(rawText)) {
             item.needOwner = true;
@@ -1750,8 +1948,15 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
       else if (item.modelErr) { saveLog(crew.id); emit('update', { crewId: crew.id }); }
     }
   }
-  async function reply(crew, askItem, text, status, { silent } = {}) {
+  async function reply(crew, askItem, text, status, { silent, sources = null } = {}) {
     if (!enabled()) return;
+    const keepPrevSources = askItem.status === 'auto' || askItem.status === 'sent';
+    const hasExplicit = Array.isArray(sources);
+    const localSources = hasExplicit
+      ? sources.slice(0, 8)
+      : (Array.isArray(askItem.draftSources) && askItem.draftSources.length
+        ? askItem.draftSources.slice(0, 8)
+        : (!keepPrevSources && Array.isArray(askItem.sources) && askItem.sources.length ? askItem.sources.slice(0, 8) : []));
     askItem.status = status === 'auto' ? 'auto' : status === 'rejected' ? 'rejected' : 'sent';
     delete askItem.modelErr;
     delete askItem.guardHit;
@@ -1759,10 +1964,13 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
     delete askItem.needOwner;
     delete askItem.draft;
     delete askItem.draftStyled;
+    delete askItem.draftSources;
     askItem.reply = { text: clip(text, 4000), at: now() };
+    if (localSources.length && !keepPrevSources) askItem.sources = localSources;
     addItem(crew.id, {
       id: rid(8), at: now(), from: meId(), to: askItem.from, type: 'answer',
       text: clip(text, 4000), ref: askItem.id, ...(askItem.thread ? { thread: askItem.thread } : {}), status,
+      ...(localSources.length ? { sources: localSources } : {}),
     });
     saveLog(crew.id);
     await publishFeed(crew).catch(() => {});
@@ -1930,7 +2138,7 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
         saveTasks(crew.id);
         const fromM = crew.members.find(m => m.id === task.from);
         const nick = (fromM && fromM.nick) || '同事';
-        publishCard(crew).then(() => pokePeers(crew, task.from)).catch(() => {});
+        if (!task.localResearch) publishCard(crew).then(() => pokePeers(crew, task.from)).catch(() => {});
         emit('update', { crewId: crew.id });
         notify({
           id: `crew-task-review-${task.id}-${task.turnSeq}`,
@@ -1948,7 +2156,7 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
         if (task.draft) task.status = 'review';
         else task.status = 'interrupted';
         saveTasks(crew.id);
-        publishCard(crew).then(() => pokePeers(crew, task.from)).catch(() => {});
+        if (!task.localResearch) publishCard(crew).then(() => pokePeers(crew, task.from)).catch(() => {});
         emit('update', { crewId: crew.id });
         notify({
           id: `crew-task-fail-${task.id}-${task.turnSeq || 0}`,
@@ -1982,7 +2190,7 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
             task.error = '本地委托会话已关闭（可重新启动、直接手写回传或标为失败）';
           }
           saveTasks(crew.id);
-          publishCard(crew).then(() => pokePeers(crew, task.from)).catch(() => {});
+          if (!task.localResearch) publishCard(crew).then(() => pokePeers(crew, task.from)).catch(() => {});
           emit('update', { crewId: crew.id });
           notify({
             id: `crew-task-${task.status === 'review' ? 'review' : 'fail'}-${task.id}-${task.turnSeq || 0}`,
@@ -2385,17 +2593,48 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
     if (patch.rules) for (const k of INTENTS) if (['auto', 'draft', 'reject'].includes(patch.rules[k])) s.rules[k] = k === 'person' ? (patch.rules[k] === 'auto' ? 'draft' : patch.rules[k]) : patch.rules[k];
     if (patch.perMemberDay != null) s.limits.perMemberDay = Math.max(0, Math.min(200, Math.round(Number(patch.perMemberDay) || 0)));
     let matChanged = false;
-    if (patch.answerDir != null) {
-      const d = String(patch.answerDir || '').trim();
-      if (d) {
-        if (!fs.existsSync(d) || !fs.statSync(d).isDirectory()) throw new Error('资料文件夹不存在');
-        if (isDangerousAnswerDir(d, dataDir, privateMailbox)) throw new Error('为防误扫系统或本软件私密目录，请选择专门的资料或项目子目录');
+    if (Array.isArray(patch.answerDirs)) {
+      const nextDirs = normalizeAnswerDirs(patch.answerDirs, { validate: true });
+      if (JSON.stringify(nextDirs) !== JSON.stringify(s.answerDirs || [])) {
+        s.answerDirs = nextDirs;
+        s.answerDir = nextDirs[0] || '';
+        matChanged = true;
       }
-      if (s.answerDir !== d) { s.answerDir = d; matChanged = true; }
+    } else if (patch.answerDir != null) {
+      const d = String(patch.answerDir || '').trim();
+      const nextDirs = d ? normalizeAnswerDirs([d], { validate: true }) : [];
+      if (JSON.stringify(nextDirs) !== JSON.stringify(s.answerDirs || [])) {
+        s.answerDirs = nextDirs;
+        s.answerDir = nextDirs[0] || '';
+        matChanged = true;
+      }
+    }
+    if (patch.addAnswerDir != null) {
+      const d = String(patch.addAnswerDir || '').trim();
+      if (d) {
+        const nextDirs = normalizeAnswerDirs([...(s.answerDirs || []), d], { validate: true });
+        if (JSON.stringify(nextDirs) !== JSON.stringify(s.answerDirs || [])) {
+          s.answerDirs = nextDirs;
+          s.answerDir = nextDirs[0] || '';
+          matChanged = true;
+        }
+      }
+    }
+    if (patch.removeAnswerDir != null) {
+      const targetKey = path.resolve(String(patch.removeAnswerDir || '').trim()).toLowerCase();
+      const nextDirs = (s.answerDirs || []).filter(p => path.resolve(p).toLowerCase() !== targetKey);
+      if (JSON.stringify(nextDirs) !== JSON.stringify(s.answerDirs || [])) {
+        s.answerDirs = nextDirs;
+        s.answerDir = nextDirs[0] || '';
+        matChanged = true;
+      }
     }
     if (typeof patch.answerIncludeCode === 'boolean' && s.answerIncludeCode !== patch.answerIncludeCode) {
       s.answerIncludeCode = patch.answerIncludeCode;
       matChanged = true;
+    }
+    if (typeof patch.answerIncludeHistory === 'boolean') {
+      s.answerIncludeHistory = patch.answerIncludeHistory;
     }
     if (patch.customGuide != null) {
       s.customGuide = clip(String(patch.customGuide || '').trim(), 200);
@@ -2411,6 +2650,14 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
         else delete s.memberRules[id];
       }
     }
+    if (patch.memberHistory && typeof patch.memberHistory === 'object') {
+      s.memberHistory = s.memberHistory && typeof s.memberHistory === 'object' ? s.memberHistory : {};
+      for (const [id, val] of Object.entries(patch.memberHistory)) {
+        if (!validId(id)) continue;
+        if (val === 'allow' || val === 'deny') s.memberHistory[id] = val;
+        else delete s.memberHistory[id];
+      }
+    }
     let listenChanged = false;
     if (typeof patch.listenPaused === 'boolean' && s.listenPaused !== patch.listenPaused) {
       s.listenPaused = patch.listenPaused;
@@ -2420,7 +2667,7 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
     save();
     if (matChanged) {
       invalidateMaterialCache();
-      if (s.answerDir) void loadMaterialIndex(true).then(() => emit('update', {}));
+      if (s.answerDirs && s.answerDirs.length) void loadMaterialIndex(true).then(() => emit('update', {}));
     }
     if (statusChanged) {
       s.crews.forEach(c => publishCard(c).then(() => pokePeers(c)).catch(() => {}));
@@ -2483,7 +2730,7 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
     const crew = crewOf(crewId); if (!crew) throw new Error('没有这个团队');
     const item = log(crewId).items.find(i => i.id === id && i.type === 'ask' && i.from !== meId());
     if (!item) throw new Error('这封来信不见了');
-    if (action === 'ignore') { item.status = 'ignored'; delete item.modelErr; delete item.guardHit; delete item.autoCapHit; delete item.needOwner; delete item.draft; delete item.draftStyled; saveLog(crewId); publishCard(crewOf(crewId)).then(() => pokePeers(crew, item.from)).catch(() => {}); return { ok: true }; }
+    if (action === 'ignore') { item.status = 'ignored'; delete item.modelErr; delete item.guardHit; delete item.autoCapHit; delete item.needOwner; delete item.draft; delete item.draftStyled; delete item.draftSources; saveLog(crewId); publishCard(crewOf(crewId)).then(() => pokePeers(crew, item.from)).catch(() => {}); return { ok: true }; }
     const t = clip(String(text || item.draft || '').trim(), 4000); if (!t) throw new Error('回信是空的');
     // 用本人口吻代写、本人没改就直接发的草稿：发出前同样过出口检查，不合格不发，请本人改一下（本人改过的就是本人的话，照发）。
     if (item.draftStyled && t === clip(String(item.draft || '').trim(), 4000) && !(await passes(t))) {
@@ -2491,6 +2738,104 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
     }
     await reply(crew, item, t, 'sent');
     return { ok: true };
+  }
+  // 本人手动一键查本机起草：只读检索已选目录 + 常用口径 + 历史会话（昨日之我）+ 本机记忆，仅填本机草稿框，绝不自动外发。
+  async function lookupDraft({ crewId, id, includeHistory = true } = {}) {
+    requireEnabled();
+    checkId(id);
+    const crew = crewOf(crewId); if (!crew) throw new Error('没有这个团队');
+    const item = log(crew.id).items.find(i => i.id === id && i.type === 'ask' && i.from !== meId());
+    if (!item) throw new Error('这封来信不见了');
+    const s = load();
+    const blockedTerms = s.blockedTerms || [];
+    const kb = await gatherKnowledge(item.text, {
+      blockedTerms,
+      includeDirs: true,
+      includeFaq: true,
+      includeHistory: includeHistory !== false,
+      includeMemory: includeHistory !== false,
+    });
+    const history = threadHistory(crew.id, item, blockedTerms);
+    const fromM = crew.members.find(m => m.id === item.from);
+    const nick = (fromM && fromM.nick) || '同事';
+    const owner = prof().nick || '我';
+    let draft = '';
+    if (typeof runModel === 'function') {
+      const style = styleNow();
+      draft = await askModel(draftPrompt(owner, nick, item.intent || 'ask', item.text, style, {
+        history,
+        mat: kb.text,
+        guide: s.customGuide || '',
+      }), item);
+      if (draft) {
+        if (style) item.draftStyled = true;
+        else delete item.draftStyled;
+      }
+    }
+    if (!draft && kb.text) {
+      const reasonHint = item.modelErr === 'timeout' ? '起草模型本次超时'
+        : item.modelErr === 'policy' ? '当前所选模型被策略限制'
+          : item.modelErr === 'missing' ? '未找到可用的起草模型命令行'
+            : item.modelErr ? '起草模型本次调用未成功'
+              : '未配置自动起草模型';
+      draft = clip(`（${reasonHint}，以下为本机命中的参考摘录，请自行整理后再寄出）\n${kb.text.trim()}`, 2400);
+      delete item.draftStyled;
+    }
+    if (draft) item.draft = draft;
+    // 一键查本机起草的来源单独记入 draftSources，绝不篡改已发送自动代答留存的 item.sources。
+    if (kb.sources.length) item.draftSources = kb.sources.slice(0, 8);
+    else delete item.draftSources;
+    item.lookupAt = now();
+    saveLog(crew.id);
+    emit('update', { crewId: crew.id });
+    return { ok: true, draft: draft || item.draft || '', sources: kb.sources, modelErr: item.modelErr || '' };
+  }
+  // 将任意收到的问题一键转为本地只读 CodeAgent 深查任务（仅在本机执行，完成后经本人审阅作为普通回答发回原线程）。
+  async function askToTask({ crewId, id, cwd, mode = 'readonly', workspaceGuard = true } = {}) {
+    requireEnabled();
+    checkId(id);
+    const crew = crewOf(crewId); if (!crew) throw new Error('没有这个团队');
+    const item = log(crew.id).items.find(i => i.id === id && i.type === 'ask' && i.from !== meId());
+    if (!item) throw new Error('这封来信不见了');
+    const ts = taskStore(crew.id);
+    const existing = ts.items.find(t => t.localResearch && t.askRef === item.id && !TASK_TERMINAL.has(t.status));
+    if (existing) {
+      if (existing.status === 'pending' || existing.status === 'interrupted') {
+        const res = await taskApprove({ crewId: crew.id, id: existing.id, cwd, mode, workspaceGuard });
+        return { ...res, taskId: existing.id };
+      }
+      return { ok: true, taskId: existing.id, sessionId: existing.sessionId || '' };
+    }
+    const taskId = rid(8);
+    const title = clip(`查资料：${String(item.text || '').replace(/\s+/g, ' ').trim()}`, 64);
+    const rec = {
+      id: taskId,
+      at: now(),
+      from: item.from,
+      to: meId(),
+      text: clip(item.text, 2000),
+      task: { title, project: '', mode: mode === 'edit' ? 'edit' : 'readonly', exp: now() + TASK_TTL_MS },
+      status: 'pending',
+      localResearch: true,
+      askRef: item.id,
+      turnSeq: 0,
+    };
+    ts.items.push(rec);
+    if (ts.items.length > TASK_KEEP) ts.items.splice(0, ts.items.length - TASK_KEEP);
+    saveTasks(crew.id);
+    try {
+      const res = await taskApprove({ crewId: crew.id, id: taskId, cwd, mode: mode === 'edit' ? 'edit' : 'readonly', workspaceGuard });
+      return { ...res, taskId };
+    } catch (e) {
+      // 启动失败（例如目录非法或并发满）时移掉这条刚建的临时本地深查记录，避免污染任务列表。
+      const idx = ts.items.indexOf(rec);
+      if (idx >= 0 && rec.status === 'pending' && !rec.sessionId) {
+        ts.items.splice(idx, 1);
+        saveTasks(crew.id);
+        emit('update', { crewId: crew.id });
+      }
+      throw e;
+    }
   }
 
   // ---------- PR3：委托任务卡片（必经人工审批 → 可见本地 CodeAgent 会话 → 审阅过 crewOutboundGuard 一键回传） ----------
@@ -2515,6 +2860,21 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
     const ts = taskStore(crew.id);
     ts.doneIds[`${task.from}:${task.id}`] = now();
     saveTasks(crew.id);
+    // 由普通来信转出的「本地深查」任务绝不往 feed.bin 写 task-result：
+    // 审阅通过（done）时作为正常回答发回原提问线程（兼容旧版队友）；取消/婉拒/停止仅本机结束。
+    if (task.localResearch && task.askRef) {
+      if (status === 'done') {
+        const askItem = log(crew.id).items.find(i => i.id === task.askRef && i.type === 'ask' && i.from !== meId());
+        if (askItem) {
+          const dirLabel = task.cwd ? path.basename(task.cwd) : '本地工作区';
+          await reply(crew, askItem, clip(text, 4000), 'sent', {
+            sources: [{ kind: 'research', dir: task.cwd || '', label: `本地只读调研 · ${dirLabel}` }],
+          });
+        }
+      }
+      emit('update', { crewId: crew.id });
+      return;
+    }
     addItem(crew.id, {
       id: rid(8), at: now(), from: meId(), to: task.from,
       type: 'task-result', ref: task.id, status, text: clip(text, 4000),
@@ -2629,8 +2989,10 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
     task.workspaceGuard = workspaceGuard !== false;
     delete task.error;
     saveTasks(crew.id);
-    await publishCard(crew).catch(() => {});
-    pokePeers(crew, task.from);
+    if (!task.localResearch) {
+      await publishCard(crew).catch(() => {});
+      pokePeers(crew, task.from);
+    }
     emit('update', { crewId: crew.id });
     try {
       const startedRes = await taskRunner.start({
@@ -2655,8 +3017,10 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
         delete task.unconfirmedNote;
       }
       saveTasks(crew.id);
-      await publishCard(crew).catch(() => {});
-      pokePeers(crew, task.from);
+      if (!task.localResearch) {
+        await publishCard(crew).catch(() => {});
+        pokePeers(crew, task.from);
+      }
       emit('update', { crewId: crew.id });
       return { ok: true, sessionId: task.sessionId, unconfirmed: !!startedRes.unconfirmed };
     } catch (e) {
@@ -2676,8 +3040,10 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
         task.error = clip(e && e.message ? e.message : '启动本地会话失败', 200);
       }
       saveTasks(crew.id);
-      await publishCard(crew).catch(() => {});
-      pokePeers(crew, task.from);
+      if (!task.localResearch) {
+        await publishCard(crew).catch(() => {});
+        pokePeers(crew, task.from);
+      }
       emit('update', { crewId: crew.id });
       throw e;
     }
@@ -2700,8 +3066,10 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
       task.error = '已手动停止执行（可直接手写回传结论或标记失败）';
     }
     saveTasks(crew.id);
-    await publishCard(crew).catch(() => {});
-    pokePeers(crew, task.from);
+    if (!task.localResearch) {
+      await publishCard(crew).catch(() => {});
+      pokePeers(crew, task.from);
+    }
     emit('update', { crewId: crew.id });
     return { ok: true };
   }
@@ -2983,7 +3351,11 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
       taskMaxConcurrent: TASK_MAX_CONCURRENT,
       share: s.share, shareScope: shareScopeNow(), me: { ...s.me, ip: myIp(), ...(useHttp ? { port: myPort() } : {}), ipCandidates: ipCandidates() },
       autoReply: s.autoReply !== false, rules: s.rules, limits: s.limits,
-      answerDir: s.answerDir, answerIncludeCode: !!s.answerIncludeCode, customGuide: s.customGuide || '',
+      answerDir: s.answerDir, answerDirs: s.answerDirs || [], answerIncludeCode: !!s.answerIncludeCode,
+      answerIncludeHistory: !!s.answerIncludeHistory, memberHistory: s.memberHistory || {},
+      localKnowledgeReady: !!(localKnowledge && (localKnowledge.hasHistory || localKnowledge.hasMemory || typeof localKnowledge.queryAll === 'function')),
+      faqInfo: faqInfoNow(),
+      customGuide: s.customGuide || '',
       blockedTerms: s.blockedTerms || [], memberRules: s.memberRules || {}, listenPaused: !!s.listenPaused,
       materialInfo: materialInfoNow(),
       crews, transfers: [...transfers.entries()].map(([id, t]) => ({ id, ...t })), receivedRoot: receivedRoot() };
@@ -3020,6 +3392,11 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
     say: req => say(req),
     ask: req => ask(req),
     'answer-draft': req => answerDraft(req),
+    'lookup-draft': req => lookupDraft(req),
+    'ask-to-task': req => askToTask(req),
+    'save-faq': req => saveFaqEntry(req),
+    'clear-faq': () => clearFaq(),
+    'faq-info': () => ({ ok: true, faqInfo: faqInfoNow() }),
     'task-send': req => taskSend(req),
     'task-cancel': req => taskCancel(req),
     'task-decline': req => taskDecline(req),

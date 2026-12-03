@@ -4224,6 +4224,18 @@ try {
     } catch { return 0; }
   }
 
+  // 按电脑配置分档（2026-12-03）：轻载 / 标准档下，群聊成员闲置满 meetingMemberIdleMs、调用方判定没有在途回合，
+  // 才和普通会话一样参与自动休眠。没给这两个参数（默认、高配档）= 原来的「群聊成员一律不收」。
+  _meetingMemberMayRest(sessionId, session, options = {}) {
+    const memberIdleMs = Number(options.meetingMemberIdleMs) || 0;
+    if (!(memberIdleMs > 0) || typeof options.isMeetingMemberBusy !== 'function') return false;
+    let busy = true;
+    try { busy = options.isMeetingMemberBusy(sessionId, session.info) !== false; } catch { busy = true; }
+    if (busy) return false;
+    const now = Number(options.now) || Date.now();
+    return now - suspendActivityAt(session) >= memberIdleMs;
+  }
+
   _evaluateSuspendEligibility(sessionId, options = {}) {
     const session = this.sessions.get(sessionId);
     if (!session) {
@@ -4264,7 +4276,7 @@ try {
     if (options.excludePinned && session.info && session.info.pinned) {
       return { ok: false, error: 'pinned', message: '置顶会话不会被批量休眠' };
     }
-    if (options.excludeMeeting && session.info && session.info.meetingId) {
+    if (options.excludeMeeting && session.info && session.info.meetingId && !this._meetingMemberMayRest(sessionId, session, options)) {
       return { ok: false, error: 'meeting-member', message: '群聊成员不会被批量休眠' };
     }
     if (options.excludeFocused && this.focusedSessionId === sessionId) {
@@ -4330,6 +4342,10 @@ try {
         excludeMeeting: options.excludeMeeting === true,
         excludeFocused: options.excludeFocused !== false,
         excludeSessionIds: options.excludeSessionIds,
+        meetingMemberIdleMs: options.meetingMemberIdleMs,
+        isMeetingMemberBusy: options.isMeetingMemberBusy,
+        excludeNeedsInput: options.excludeNeedsInput === true,
+        excludeServe: options.excludeServe === true,
       });
       const info = session.info || {};
       items.push({
@@ -4476,6 +4492,9 @@ try {
         excludeMeeting: options.excludeMeeting !== false,
         excludeFocused: options.excludeFocused !== false,
         excludeSessionIds: options.excludeSessionIds,
+        meetingMemberIdleMs: options.meetingMemberIdleMs,
+        isMeetingMemberBusy: options.isMeetingMemberBusy,
+        excludeNeedsInput: options.excludeNeedsInput === true,
         reason: options.reason || 'bulk-idle',
       });
       if (result.ok) requested.push(sessionId);

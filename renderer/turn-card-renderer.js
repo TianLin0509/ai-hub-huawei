@@ -810,6 +810,10 @@ if (!options.root) win._renderTurnCard = renderTurnCard;
 
 // === Spec 1 v0.9.0 · 代码块强化 (D2) ===
 let _codeFoldThreshold = 30;
+// 档位策略里的长代码块折叠行数（renderer.js 的 window.__hubLowOverhead 共享状态；高配档 / 模式关为 0）。
+function _tierCodeFoldLines() {
+  try { return Number(globalThis.window?.__hubLowOverhead?.tierPolicy?.()?.codeFoldLines) || 0; } catch { return 0; }
+}
 const _foldedCodesState = new Map();
 const _bodyFoldState = new Map(); // turnId -> true(expanded) / false(folded)
 const _turnRenderSigs = new Map(); // turnId -> compact content signature
@@ -912,16 +916,19 @@ function postProcessCardCodeBlocks(cardEl) {
     const pre = code.parentElement;
     // marked adds class="language-xx"; pull first language match
     const lang = (code.className.match(/language-(\w+)/) || [, ''])[1];
-    // prism highlight (only if language plugin loaded)
-    if (lang && win.Prism && win.Prism.languages[lang]) {
-      try { code.innerHTML = win.Prism.highlight(code.textContent, win.Prism.languages[lang], lang); }
-      catch {}
-    }
-    // wrap pre in .code-block-wrap, add Copy button + fold toggle if long
     const lines = code.textContent.split('\n').length;
     const turnId = cardEl.dataset.turnId || '';
     const codeKey = `${cardEl.dataset.sessionId || ''}:${turnId}:code:${idx}`;
-    const expanded = _foldedCodesState.has(codeKey) ? _foldedCodesState.get(codeKey) : true;
+    // 按电脑配置分档（2026-12-03）：轻载 / 标准档长代码块默认折叠，展开时才做高亮；高配档 tierFold 为 0，与原来相同。
+    const tierFold = _tierCodeFoldLines();
+    const foldByTier = tierFold > 0 && lines > tierFold;
+    const expanded = _foldedCodesState.has(codeKey) ? _foldedCodesState.get(codeKey) : !foldByTier;
+    // prism highlight (only if language plugin loaded)
+    if (lang && win.Prism && win.Prism.languages[lang] && (expanded || !foldByTier)) {
+      try { code.innerHTML = win.Prism.highlight(code.textContent, win.Prism.languages[lang], lang); }
+      catch {}
+    } else if (lang && foldByTier) code.dataset.pendingHighlight = lang;
+    // wrap pre in .code-block-wrap, add Copy button + fold toggle if long
     const wrap = doc.createElement('div');
     wrap.className = 'code-block-wrap';
     wrap.dataset.codeKey = codeKey;
@@ -936,7 +943,7 @@ function postProcessCardCodeBlocks(cardEl) {
     copyBtn.dataset.action = 'code-copy';
     wrap.appendChild(copyBtn);
     // Fold toggle (long blocks)
-    if (lines > _codeFoldThreshold && !expanded) {
+    if ((lines > _codeFoldThreshold || foldByTier) && !expanded) {
       pre.style.display = 'none';
       const toggle = doc.createElement('div');
       toggle.className = 'code-toggle';
@@ -1518,6 +1525,13 @@ listen('click', (e) => {
     _foldedCodesState.set(key, want);
     const pre = wrap.querySelector('pre');
     pre.style.display = want ? '' : 'none';
+    // 档位折叠时推迟的高亮：第一次展开才做。
+    const pendingCode = want ? pre.querySelector('code[data-pending-highlight]') : null;
+    if (pendingCode) {
+      const lang = pendingCode.dataset.pendingHighlight;
+      delete pendingCode.dataset.pendingHighlight;
+      if (win.Prism && win.Prism.languages[lang]) { try { pendingCode.innerHTML = win.Prism.highlight(pendingCode.textContent, win.Prism.languages[lang], lang); } catch {} }
+    }
     if (want) {
       toggleBtn.dataset.action = 'code-collapse';
       toggleBtn.textContent = `▾ 折叠 (${wrap.dataset.lines} 行)`;

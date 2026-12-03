@@ -15,6 +15,13 @@ const MEMORY_TIERS = [
   { usage: 0.85, minIdleMs: 30 * 60 * 1000, perTick: 1 },
 ];
 const ASSISTANT_PURPOSES = new Set(['company-assistant', 'hub-assistant']);
+// 按电脑配置分档（2026-12-03，core/hardware-tier.js）：轻载 / 标准档且低开销模式开着时，
+// 可用内存低于档位阈值（2.5 / 3.5 GB）就每分钟收 1 个「最久没动、已答完、不在豁免里」的会话，回到阈值 + 1.5 GB 才停。
+// 闲置门槛 5 分钟：刚答完就收太急；当前会话、置顶、在跑、待审批、受保护的一律不动（同一道 suspendSession 闸门）。
+const RESCUE_MIN_IDLE_MS = 5 * 60 * 1000;
+const RESCUE_REASON = 'memory-pressure';
+
+function defaultFreeBytes() { return Number(require('os').freemem()) || 0; }
 
 function memoryTier(usage) {
   return MEMORY_TIERS.find(tier => usage >= tier.usage) || null;
@@ -126,19 +133,39 @@ function createSessionAutoSuspendScheduler(options = {}) {
   const clearIntervalFn = options.clearIntervalFn || clearInterval;
   const getMemoryUsage = typeof options.getMemoryUsage === 'function' ? options.getMemoryUsage : defaultMemoryUsage;
   const onMemorySuspend = typeof options.onMemorySuspend === 'function' ? options.onMemorySuspend : null;
+  // 档位策略（core/hardware-tier.js effectivePolicy）；不给或读失败 = 高配 = 现状。
+  const tierLib = require('../core/hardware-tier');
+  const getTierPolicy = typeof options.getTierPolicy === 'function' ? options.getTierPolicy : () => tierLib.HIGH_POLICY;
+  const getFreeBytes = typeof options.getFreeBytes === 'function' ? options.getFreeBytes : defaultFreeBytes;
+  const onMemoryRescue = typeof options.onMemoryRescue === 'function' ? options.onMemoryRescue : null;
+  // 群聊成员可否被收（轻载 / 标准档）：调用方判「这个成员有没有在途的回合」；不给就一律不收（现状）。
+  const isMeetingMemberBusy = typeof options.isMeetingMemberBusy === 'function' ? options.isMeetingMemberBusy : null;
+  function tierPolicy() { try { return getTierPolicy() || tierLib.HIGH_POLICY; } catch { return tierLib.HIGH_POLICY; } }
+  let rescuing = false;
+  // 连续几次读数低于阈值才开始收（提交量等读数可能瞬时偏低，单次就收会多收）。
+  let lowStreak = 0;
+  const RESCUE_CONFIRM_READINGS = 2;
   let timer = null;
   let memoryTimer = null;
 
   // sweep 和 preview 必须用同一份参数，否则「预演说会休眠」和「实际会休眠」
   // 会各说各话。这里集中一处产出，两边都从它取。
   function sweepOptions() {
+    const tp = tierPolicy();
+    const lowTier = tp.tier !== 'high';
+    // 高配档就是原值（5 小时 / 30 分钟）；调用方显式传了 idleMs（测试）以它为准。
     return {
-      idleMs,
-      codeagentIdleMs: CODEAGENT_IDLE_MS,
+      idleMs: !options.idleMs && lowTier && Number(tp.idleMs) > 0 ? Number(tp.idleMs) : idleMs,
+      codeagentIdleMs: lowTier && Number(tp.codeagentIdleMs) > 0 ? Number(tp.codeagentIdleMs) : CODEAGENT_IDLE_MS,
+      // 轻载 / 标准档：群聊成员闲置够久、没有在途回合也可收（会话管理器里与 excludeMeeting 配合）。
+      ...(lowTier && Number(tp.groupMemberIdleMs) > 0 && isMeetingMemberBusy
+        ? { meetingMemberIdleMs: Number(tp.groupMemberIdleMs), isMeetingMemberBusy } : {}),
       requireSettledCodeAgent: true,
       now: now(),
       excludePinned: true,
       excludeFocused: true,
+      // 在等用户确认或回答（PTY 审批时状态是 idle、本轮可能已结算）、要确认模型的会话不收（2026-12-03 审查 P0：基线漏传，档位缩短闲置时长后风险放大）。
+      excludeNeedsInput: true,
       // 2026-09-07：会议室成员一律不参与闲置巡检。
       //
       // 这里原本是 false，理由是「闲置群聊成员也应释放 PTY，真正在工作的由
@@ -177,9 +204,45 @@ function createSessionAutoSuspendScheduler(options = {}) {
   }
 
   // 每分钟看一次整机内存；不紧张时什么都不做（只读一次 os.freemem，开销可忽略）。
+  const meetingOpts = base => (base.meetingMemberIdleMs ? { meetingMemberIdleMs: base.meetingMemberIdleMs, isMeetingMemberBusy: base.isMeetingMemberBusy } : {});
+
+  // 轻载 / 标准档：按可用内存绝对值自救。返回 null 表示这一分钟不归它管（走原来的百分比分档）。
+  function rescueSweep(usage) {
+    const tp = tierPolicy();
+    if (!tp.memoryRescue || !(Number(tp.memoryFloorBytes) > 0)) { rescuing = false; return null; }
+    let free = NaN;
+    try { free = Number(getFreeBytes()); } catch { free = NaN; }
+    const below = tierLib.rescueActive({ freeBytes: free, floorBytes: tp.memoryFloorBytes, wasActive: rescuing });
+    if (rescuing) { rescuing = below; if (!below) lowStreak = 0; }
+    else { lowStreak = below ? lowStreak + 1 : 0; rescuing = lowStreak >= RESCUE_CONFIRM_READINGS; }
+    if (!rescuing || typeof sessionManager.previewIdleSuspend !== 'function' || typeof sessionManager.suspendSession !== 'function') return null;
+    const base = sweepOptions();
+    const preview = sessionManager.previewIdleSuspend({ ...base, idleMs: RESCUE_MIN_IDLE_MS, codeagentIdleMs: RESCUE_MIN_IDLE_MS, excludeServe: true });
+    const picks = rankMemoryPressureCandidates(preview && preview.items, 1);
+    const requested = [];
+    for (const item of picks) {
+      const result = sessionManager.suspendSession(item.sessionId, {
+        now: base.now, minIdleMs: RESCUE_MIN_IDLE_MS, excludePinned: true, excludeFocused: true, excludeMeeting: true,
+        excludeNeedsInput: true, excludeServe: true,   // Lite 共用后台进程，单收一个腾不出内存
+        requireSettledCodeAgent: true, excludeSessionIds: base.excludeSessionIds, reason: RESCUE_REASON, ...meetingOpts(base),
+      });
+      if (result && result.ok) requested.push({ sessionId: item.sessionId, title: item.title, purpose: item.purpose, idleMs: item.idleMs });
+    }
+    if (requested.length) {
+      logger?.log?.(`[session-auto-suspend] free ${Math.round(free / 1048576)}MB < ${Math.round(tp.memoryFloorBytes / 1048576)}MB (${tp.tier}): suspended ${requested.map(r => String(r.sessionId).slice(0, 8)).join(',')}`);
+      try { onMemoryRescue?.({ freeBytes: free, tier: tp.tier, requested }); } catch {}
+    }
+    return { ok: true, usage, tier: null, rescue: true, freeBytes: free, requested };
+  }
+
   function memorySweep() {
     const usage = Number(getMemoryUsage()) || 0;
     const tier = memoryTier(usage);
+    // 占用到 90% 以上（每分钟收 2–3 个）仍走原分档；其余紧张由档位自救接管（每分钟 1 个）。高配档 rescueSweep 恒为 null。
+    if (!tier || tier.usage < 0.90) {
+      const rescued = rescueSweep(usage);
+      if (rescued) return rescued;
+    }
     if (!tier || typeof sessionManager.previewIdleSuspend !== 'function' || typeof sessionManager.suspendSession !== 'function') {
       return { ok: true, usage, tier: null, requested: [] };
     }
@@ -189,9 +252,9 @@ function createSessionAutoSuspendScheduler(options = {}) {
     const requested = [];
     for (const item of picks) {
       const result = sessionManager.suspendSession(item.sessionId, {
-        now: base.now, minIdleMs: tier.minIdleMs, excludePinned: true, excludeFocused: true, excludeMeeting: true,
+        now: base.now, minIdleMs: tier.minIdleMs, excludePinned: true, excludeFocused: true, excludeMeeting: true, excludeNeedsInput: true,
         requireSettledCodeAgent: true,
-        excludeSessionIds: base.excludeSessionIds, reason: MEMORY_PRESSURE_REASON,
+        excludeSessionIds: base.excludeSessionIds, reason: MEMORY_PRESSURE_REASON, ...meetingOpts(base),
       });
       if (result && result.ok) requested.push({ sessionId: item.sessionId, title: item.title, purpose: item.purpose, idleMs: item.idleMs });
     }
@@ -235,6 +298,8 @@ function createSessionAutoSuspendScheduler(options = {}) {
 
   return {
     idleMs,
+    effectiveIdleMs: () => sweepOptions().idleMs,
+    rescueActive: () => rescuing,
     checkIntervalMs,
     start,
     stop,
@@ -252,6 +317,7 @@ module.exports = {
   CODEAGENT_IDLE_MS,
   MEMORY_PRESSURE_REASON,
   MEMORY_TIERS,
+  RESCUE_MIN_IDLE_MS,
   memoryTier,
   rankMemoryPressureCandidates,
   collectProtectedSessionIds,

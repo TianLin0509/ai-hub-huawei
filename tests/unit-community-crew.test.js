@@ -1625,3 +1625,38 @@ test('PR2：异步递归资料/代码检索、敏感文件名与送模型前先�
   assert.ok(B2.snapshot().crews[0].items.some(i => i.id === oldWaitId), 'snapshot 必须保留超过 200 条之前的未闭环待处理项');
   void st;
 });
+
+test('社区我的团队 CSS 与引导弹窗回归：hidden 遮罩不得挡点击，输入后点取消可关闭', () => {
+  const crewCss = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'styles', 'community-crew.css'), 'utf8');
+  const pageCss = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'styles', 'community-page.css'), 'utf8');
+  const crewJs = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'community-crew.js'), 'utf8');
+
+  // 1) .cc-setup 在 PR2 提升为整个 .cmy-sub[data-sub="crew"] 的全屏覆盖层（z-index:970; display:flex），
+  //    必须有显式 .cc-setup[hidden]{display:none} 防止作者样式盖过浏览器默认 [hidden] 导致整页点不动。
+  assert.match(crewCss, /\.cc-setup\[hidden\]\s*\{\s*display\s*:\s*none\b/, 'community-crew.css 必须声明 .cc-setup[hidden]{display:none}');
+  assert.match(crewCss, /\.cc-legacy-bar\[hidden\]\s*\{\s*display\s*:\s*none\b/, 'community-crew.css 必须保留 .cc-legacy-bar[hidden]{display:none}');
+  assert.match(crewCss, /\.cc-room-mini\[hidden\]\s*\{\s*display\s*:\s*none\b/, 'community-crew.css 必须保留 .cc-room-mini[hidden]{display:none}');
+  assert.match(crewCss, /\.cmy-subtabs\s+\.dot\[hidden\]\s*\{\s*display\s*:\s*none\b/, 'community-crew.css 必须保留 .cmy-subtabs .dot[hidden]{display:none}');
+
+  // 2) #community-page 统一兜底 [hidden] 规则，杜绝未来任意 display:flex/grid 元素在 hidden 态残留挡交互。
+  assert.match(pageCss, /\.community-page\s+\[hidden\]\s*\{\s*display\s*:\s*none\s*!important\b/, 'community-page.css 必须兜底 .community-page [hidden]{display:none!important}');
+
+  // 3) 检查 community-crew.css 中每一个设置了 display:flex/grid/block 的元素，若在 JS 中切换 hidden 则必须被隐藏规则覆盖。
+  const hiddenClasses = new Set();
+  for (const m of crewJs.matchAll(/class="([^"]+)"[^>]*\bhidden\b/g)) {
+    for (const cls of m[1].split(/\s+/)) if (cls.startsWith('cc-')) hiddenClasses.add(cls);
+  }
+  assert.ok(hiddenClasses.has('cc-setup'), '应检测到 cc-setup 使用了 hidden 属性');
+  for (const cls of hiddenClasses) {
+    const escaped = cls.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const setsDisplay = new RegExp(`\\.${escaped}(?!\\[hidden\\])\\s*\\{[^}]*display\\s*:\\s*(?!none)`).test(crewCss);
+    if (setsDisplay) {
+      assert.match(crewCss, new RegExp(`\\.${escaped}\\[hidden\\]\\s*\\{\\s*display\\s*:\\s*none\\b`), `.${cls} 声明了 display，必须同时声明 .${cls}[hidden]{display:none}`);
+    }
+  }
+
+  // 4) 点击「＋ 建一个团队」「加入团队」「取消」必须强制重绘引导层（paintSetup(true)），避免输入草稿后点取消无响应。
+  assert.match(crewJs, /if\s*\(act === 'new'\)\s*\{\s*setupMode = 'new';\s*paintSetup\(true\);/, 'new 按钮应强制打开引导层');
+  assert.match(crewJs, /if\s*\(act === 'join'\)\s*\{\s*setupMode = 'join';\s*paintSetup\(true\);/, 'join 按钮应强制打开引导层');
+  assert.match(crewJs, /if\s*\(act === 'closesetup'\)\s*\{\s*setupMode = '';\s*paintSetup\(true\);/, 'closesetup 取消按钮应强制关闭引导层，不被 hasPendingEdits 拦住');
+});

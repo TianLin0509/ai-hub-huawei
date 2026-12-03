@@ -158,6 +158,7 @@ textarea.cc-in{height:auto;min-height:60px;padding:6px 8px;line-height:1.5;resiz
 .cc-prog{height:6px;border-radius:3px;background:var(--hw-line);overflow:hidden;margin-top:10px}
 .cc-prog i{display:block;height:100%;width:0;background:var(--hw-brand);transition:width .4s}
 .cc-setup{position:absolute;inset:0;z-index:970;display:flex;align-items:center;justify-content:center;background:rgba(var(--rgb-overlay),.06)}
+.cc-setup[hidden]{display:none}
 .cc-setup .box{width:460px;max-width:calc(100% - 32px);background:var(--hw-surface);border-radius:18px;box-shadow:var(--hw-e3);padding:20px 22px}
 .cc-setup h3{margin:0 0 6px;font-size:16px}
 .cc-setup p{margin:0 0 12px;color:var(--hw-text-2);font-size:12.5px;line-height:1.7}
@@ -240,3 +241,13 @@ textarea.cc-in{height:auto;min-height:60px;padding:6px 8px;line-height:1.5;resiz
 .cmy-sub[data-sub="crew"] .cc-task-row{display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:12px}
 .cmy-sub[data-sub="crew"] .cc-task-fresh{display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:8px;background:var(--hw-brand-soft);color:var(--hw-brand);font-size:12px;margin-bottom:6px}
 .cmy-sub[data-sub="crew"] .cc-task-res{background:var(--hw-surface-2);border-radius:8px;padding:7px 10px;margin-top:6px;font-size:12.5px;line-height:1.55;white-space:pre-wrap;word-break:break-word}
+
+/* ---------- PR A 本机资料速控条 & 引用来源回放（全部使用主题变量） ---------- */
+.cmy-sub[data-sub="crew"] .cc-kb-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:7px 10px;margin-bottom:8px;border-radius:10px;background:var(--hw-surface-2);border:1px solid var(--hw-line);font-size:12px;color:var(--hw-text-2)}
+.cmy-sub[data-sub="crew"] .cc-kb-meta{flex:1;min-width:180px}
+.cmy-sub[data-sub="crew"] .cc-kb-toggle{display:inline-flex;align-items:center;gap:6px;cursor:pointer;color:var(--hw-text-1)}
+.cmy-sub[data-sub="crew"] .cc-src-strip{display:flex;align-items:center;flex-wrap:wrap;gap:5px;margin-top:5px;font-size:11.5px;color:var(--hw-text-2)}
+.cmy-sub[data-sub="crew"] .cc-src-chip{display:inline-flex;align-items:center;padding:1px 7px;border-radius:var(--hw-r-pill);background:var(--hw-surface-2);border:1px solid var(--hw-line);color:var(--hw-text-1);max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cmy-sub[data-sub="crew"] .cc-src-acts{display:inline-flex;align-items:center;gap:4px;margin-left:auto}
+.cmy-sub[data-sub="crew"] .cc-xs{height:22px;padding:0 7px;font-size:11px}
+.cmy-sub[data-sub="crew"] .cc-ws-pills{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}

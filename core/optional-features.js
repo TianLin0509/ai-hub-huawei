@@ -89,6 +89,12 @@ function createOptionalFeatures({ dataDir, logger = console, defaults = {}, dete
   let lowOverhead = false, lowOverheadHint = false, lowOverheadVersion = 0;
   // 低开销模式开着时保活几个会话（2026-11-23 P1 v2，1 | 2 | 3，默认 2）：和模式开关记在同一个文件，设置页保存 config.json 时不会被冲掉。
   let lowOverheadKeepAlive = DEFAULT_KEEP_ALIVE;
+  // 按电脑配置分档（2026-12-03，core/hardware-tier.js）：
+  //   perfTier：设置里选的档位 auto | light | standard | high；
+  //   lowOverheadUserSet：用户亲手开关过低开销模式（或关掉过升级提示），档位不再替他自动开；
+  //   lowOverheadKeepAliveSet：用户亲手改过保活数，档位不覆盖（老文件里保活数不是默认 2 的，也视为改过）；
+  //   tierNotice：按档位自动开了低开销模式，还没给用户看过「已开启 · 恢复原样」提示条时记在这里。
+  let perfTier = 'auto', lowOverheadUserSet = false, lowOverheadKeepAliveSet = false, tierNotice = null, hasLowOverheadKey = false;
   // 桌宠的开关存在自己的 hub-pet.json（两个版本都默认关），不在这张表里；main.js 拼清单时把它并进来。
   let fileExists = false;
   try {
@@ -101,6 +107,11 @@ function createOptionalFeatures({ dataDir, logger = console, defaults = {}, dete
     lowOverheadHint = raw?.lowOverheadHint === true;
     lowOverheadVersion = Number(raw?.lowOverheadVersion) || 0;
     if (raw?.lowOverheadKeepAlive != null) lowOverheadKeepAlive = clampKeepAlive(raw.lowOverheadKeepAlive);
+    hasLowOverheadKey = typeof raw?.lowOverhead === 'boolean';
+    perfTier = require('./hardware-tier').normalizeChoice(raw?.perfTier);
+    lowOverheadUserSet = raw?.lowOverheadUserSet === true;
+    lowOverheadKeepAliveSet = raw?.lowOverheadKeepAliveSet === true || (raw?.lowOverheadKeepAlive != null && lowOverheadKeepAlive !== DEFAULT_KEEP_ALIVE);
+    tierNotice = raw?.tierNotice && typeof raw.tierNotice === 'object' ? raw.tierNotice : null;
   } catch (error) {
     if (error.code !== 'ENOENT') { fileExists = true; logger.warn?.('[optional-features] unreadable, all off:', error.message); }
   }
@@ -109,7 +120,8 @@ function createOptionalFeatures({ dataDir, logger = console, defaults = {}, dete
     try {
       fs.mkdirSync(dataDir, { recursive: true });
       const tmp = file + '.' + process.pid + '.tmp';
-      fs.writeFileSync(tmp, JSON.stringify({ ...value, navHidden: [...hidden], closeAsked, lowOverhead, lowOverheadHint, lowOverheadVersion, lowOverheadKeepAlive }, null, 1) + '\n', 'utf8');
+      fs.writeFileSync(tmp, JSON.stringify({ ...value, navHidden: [...hidden], closeAsked, lowOverhead, lowOverheadHint, lowOverheadVersion, lowOverheadKeepAlive,
+        perfTier, lowOverheadUserSet, lowOverheadKeepAliveSet, ...(tierNotice ? { tierNotice } : {}) }, null, 1) + '\n', 'utf8');
       fs.renameSync(tmp, file);
     } catch (error) { logger.warn?.('[optional-features] save failed:', error.message); }
   }
@@ -158,12 +170,32 @@ function createOptionalFeatures({ dataDir, logger = console, defaults = {}, dete
     },
     lowOverhead: () => lowOverhead,
     lowOverheadKeepAlive: () => lowOverheadKeepAlive,
-    setLowOverheadKeepAlive(n) { lowOverheadKeepAlive = clampKeepAlive(n); save(); return lowOverheadKeepAlive; },
-    setLowOverhead(on) { lowOverhead = !!on; lowOverheadHint = false; save(); return lowOverhead; },
+    setLowOverheadKeepAlive(n) { lowOverheadKeepAlive = clampKeepAlive(n); lowOverheadKeepAliveSet = true; save(); return lowOverheadKeepAlive; },
+    lowOverheadKeepAliveSet: () => lowOverheadKeepAliveSet,
+    // byUser：用户亲手切的（默认）。记成「已表态」，以后档位不再替他自动开。
+    setLowOverhead(on, { byUser = true } = {}) {
+      lowOverhead = !!on; lowOverheadHint = false;
+      if (byUser) { lowOverheadUserSet = true; tierNotice = null; }
+      save(); return lowOverhead;
+    },
+    lowOverheadUserSet: () => lowOverheadUserSet,
+    perfTier: () => perfTier,
+    setPerfTier(v) { perfTier = require('./hardware-tier').normalizeChoice(v); save(); return perfTier; },
+    // 老用户按档位自动生效（core/hardware-tier.js shouldAutoEnable）：开了就留一次提示条。
+    applyTierAuto(tierInfo) {
+      const ht = require('./hardware-tier');
+      if (!tierInfo || !ht.shouldAutoEnable({ tier: tierInfo.tier, lowOverhead, userSet: lowOverheadUserSet, hintPending: lowOverheadHint, hasKey: hasLowOverheadKey })) return false;
+      lowOverhead = true; lowOverheadHint = false; hasLowOverheadKey = true;
+      tierNotice = { tier: tierInfo.tier, label: String(tierInfo.label || ''), at: Date.now() };
+      save();
+      return true;
+    },
+    tierNotice: () => (tierNotice && lowOverhead ? { ...tierNotice } : null),
+    dismissTierNotice() { if (tierNotice) { tierNotice = null; save(); } },
     // fresh（新装）/ upgrade（老用户升级）/ legacy（没判定，单测与隔离实例）。
     installKind: () => installKind,
     lowOverheadHintPending: () => lowOverheadHint && !lowOverhead,
-    dismissLowOverheadHint() { lowOverheadHint = false; save(); },
+    dismissLowOverheadHint() { lowOverheadHint = false; lowOverheadUserSet = true; save(); },
   };
 }
 

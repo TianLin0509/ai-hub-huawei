@@ -65,6 +65,8 @@ function createGroupChatDispatcher(deps) {
     transcriptTap,
     recoverLaunchAuth,
     confirmSessionModel,
+    // 派发前唤醒休眠的目标成员（main/groupchat/tier-member-wake.js prepareTurn）；不给 = 原来的行为。
+    prepareTurnTargets = null,
   } = deps;
 
   groupChatWatcher.init({
@@ -1341,6 +1343,16 @@ function createGroupChatDispatcher(deps) {
       const interruptKey = String(meetingId || '');
       const interruptSeqAtStart = meetingInterruptSeq.get(interruptKey) || 0;
       const interruptedSinceStart = () => (meetingInterruptSeq.get(interruptKey) || 0) !== interruptSeqAtStart;
+      // 按电脑配置分档（2026-12-03）：这轮目标里有被休眠的成员时先唤醒；全都发不出去就如实返回原因；唤醒期间用户点了停止就不再派发。
+      if (typeof prepareTurnTargets === 'function') {
+        let woken = null;
+        try {
+          woken = await prepareTurnTargets(meeting, { targetMemberIds, recipientSids, userInput, silent,
+            awakeMembers: groupMembersForMeeting(meeting), isInterrupted: interruptedSinceStart });
+        } catch (error) { warn('[groupchat] wake dormant members failed:', error && error.message); }
+        if (woken && woken.abort) return { status: 'error', reason: woken.reason, wakeFailed: true, turnNum: null };
+        if (woken && (woken.interrupted || interruptedSinceStart())) return { status: 'error', cancelledBeforeDispatch: true, reason: '已停止本轮', turnNum: null };
+      }
       const members = groupMembersForMeeting(meeting);
       if (members.length === 0) return { status: 'no_subs', turnNum: null };
       if(recipientSids!==undefined)targetMemberIds=require('../../core/groupchat-recipients').memberIds(meeting,recipientSids);

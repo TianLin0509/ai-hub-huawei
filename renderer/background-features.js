@@ -25,6 +25,13 @@ const CSS = /* i18n-ignore：样式表 */ `
 #cfg-background-section tr.bg-core td { color: var(--fg-muted, #6b7080); }
 #cfg-background-section tr.bg-flash td { background: rgba(52, 120, 246, .10); transition: background .6s; }
 #cfg-background-section .bg-off { color: var(--fg-muted, #9aa0ad); }
+#cfg-background-section .bg-tier { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; padding: 0 2px; font-size: 13px; white-space: nowrap; }
+#cfg-background-section .bg-tier b { font-weight: 600; }
+#cfg-background-section .bg-tier .bg-tier-src { color: var(--fg-muted, #6b7080); }
+#cfg-background-section .bg-tier select { height: 24px; margin-left: auto; padding: 0 6px; border: 1px solid var(--border-subtle, #d6d9e0); border-radius: 6px; background: transparent; color: inherit; font: inherit; font-size: 12px; cursor: pointer; }
+#cfg-background-section .bg-tier .bg-tier-busy { color: var(--fg-muted, #6b7080); font-size: 12px; }
+:root[data-hw-shell] #cfg-background-section .bg-tier .bg-tier-src, :root[data-hw-shell] #cfg-background-section .bg-tier .bg-tier-busy { color: var(--hw-text-2); }
+:root[data-hw-shell] #cfg-background-section .bg-tier select { border-color: var(--hw-line); color: var(--hw-text-1); }
 #cfg-background-section .bg-name .field-hint-icon { margin-left: 4px; vertical-align: middle; }
 #cfg-background-section .bg-err { color: #c0392b; font-size: 12px; margin-top: 6px; }
 #cfg-background-section .bg-switch input { width: 16px; height: 16px; cursor: pointer; }
@@ -57,7 +64,7 @@ function mountBackgroundFeatures({ document, window, ipcRenderer, openConfigModa
   }
   const lowOverheadPolicy = require('../core/low-overhead-policy');
   let mode = { on: false, keepAlive: lowOverheadPolicy.DEFAULT_KEEP_ALIVE, hintPending: false };
-  let usage = null, usageError = '', lastError = '', busy = false, timer = null, section = null, flashId = '';
+  let usage = null, usageError = '', lastError = '', busy = false, timer = null, section = null, flashId = '', tierBusy = false;
 
   const features = () => (window.__optionalFeatures?.list?.() || []).filter(f => f.background);
 
@@ -84,6 +91,7 @@ function mountBackgroundFeatures({ document, window, ipcRenderer, openConfigModa
     const part = id => { const g = groups && groups[id]; return g ? `${id === 'core' ? '本体' : '会话'} ${g.memMB} MB` : ''; };
     const parts = [part('core'), part('sessions')].filter(Boolean).join(' · ');
     section.querySelector('[data-bg="body"]').innerHTML = `
+      ${tierRowHtml()}
       <div class="bg-head">
         <label class="bg-mode"><input type="checkbox" data-bg="mode"${mode.on ? ' checked' : ''}${busy ? ' disabled' : ''}>低开销模式${iconHintHtml(lowOverheadPolicy.strategyHint())}<span class="bg-mode-state">${esc(modeState)}</span></label>
         ${mode.on ? `<span class="bg-keep" title="低开销模式开着时，最近用过的这几个会话保持运行，其余闲置 10 分钟以上的自动休眠（点开即恢复）">保活会话数${require('./low-overhead-ui').keepAliveSelectHtml(mode, `data-bg="keep"${busy ? ' disabled' : ''}`)}</span>` : ''}
@@ -96,6 +104,26 @@ function mountBackgroundFeatures({ document, window, ipcRenderer, openConfigModa
           <td class="bg-switch"><input type="checkbox" data-bg-id="${esc(f.id)}" aria-label="${esc(f.name)}"${f.on ? ' checked' : ''}${busy ? ' disabled' : ''}></td></tr>`).join('')}
       </tbody></table>
       <div class="bg-err" data-bg="err"${lastError ? '' : ' hidden'}>${esc(lastError)}</div>`;
+  }
+
+  // 本机档位一行（2026-12-03 按电脑配置分档）：「本机档位：标准（16 GB · 8 核 · 固态 · 核显）· 自动」+ 下拉改档，即时生效。
+  const TIER_HINT = '本机档位\n按内存和核数自动识别，只在本机用、不上传。\n轻载（≤12 GB 或 ≤4 核）：保活 1 个会话，CodeAgent 闲置 10 分钟、其他会话 1 小时自动休眠，可用内存低于 2.5 GB 时自动休眠最久没用的会话，状态动画全停，终端回滚 1000 行，长代码块默认折叠。\n标准（其余低于 24 GB 或 8 核）：保活 2 个，闲置 15 分钟 / 2 小时休眠，可用内存低于 3.5 GB 时自动休眠，终端回滚 3000 行，长代码块默认折叠。\n高配（≥24 GB 且 ≥8 核）：与原来相同。\n轻载、标准档的这些做法只在低开销模式开着时生效；正在回答、等你确认、置顶、当前在看的会话永远不动，点开即恢复。';
+  function tierRowHtml() {
+    const t = mode && mode.tier;
+    if (!t) return '';
+    const tierNames = { light: '轻载', standard: '标准', high: '高配' };
+    // 名称与各项配置分开放（英文界面逐段翻译）：「标准（16 GB · 8 核 · 固态 · 核显）」。
+    const hw = t.hardware || {};
+    const specs = [hw.memGB ? `${hw.memGB} GB` : '', hw.cores ? `${hw.cores} 核` : '',
+      hw.disk === 'ssd' ? '固态' : hw.disk === 'hdd' ? '机械盘' : '', hw.gpu === 'integrated' ? '核显' : hw.gpu === 'discrete' ? '独显' : ''].filter(Boolean);
+    const label = t.source === 'fallback' && !(hw.memGB && hw.cores) ? esc('未识别配置，按标准档')
+      : `${esc(tierNames[t.tier] || '标准')}</b>（${specs.map(s => `<span>${esc(s)}</span>`).join(' · ')}）`;
+    const src = t.source === 'auto' || t.source === 'fallback' || t.source === 'isolated' ? '自动' : t.source === 'manual' ? '手动' : t.sourceLabel || t.source;
+    const choices = [['auto', `自动（识别为${tierNames[t.detected] || '标准'}）`], ['light', '轻载'], ['standard', '标准'], ['high', '高配']];
+    const locked = t.source === 'env';   // 环境变量强制（测试用）时下拉不可改
+    return `<div class="bg-tier" data-bg="tier"><span>本机档位：<b>${label}${label.includes('</b>') ? '' : '</b>'}</span><span class="bg-tier-src">·</span><span class="bg-tier-src">${esc(src)}</span>${iconHintHtml(TIER_HINT)}`
+      + (tierBusy ? '<span class="bg-tier-busy">正在切换…</span>' : '')
+      + `<select data-bg="tier-pick" aria-label="本机档位"${tierBusy || locked ? ' disabled' : ''}>${choices.map(([v, n]) => `<option value="${v}"${(t.setting || 'auto') === v ? ' selected' : ''}>${esc(n)}</option>`).join('')}</select></div>`;
   }
 
   // force：要最新采样（首屏补读、开关切换后、点刷新）；定时刷新不传，可复用 1 秒内的采样。
@@ -133,6 +161,19 @@ function mountBackgroundFeatures({ document, window, ipcRenderer, openConfigModa
     section.innerHTML = '<div class="config-section-label"><span>资源与后台功能</span><span>立即生效</span></div><div data-bg="body"></div>';
     host.appendChild(section);
     section.addEventListener('change', async event => {
+      const tierPick = event.target.closest('select[data-bg="tier-pick"]');
+      if (tierPick) {
+        // 改档：下拉立刻变灰并显示「正在切换…」，主进程落盘并让休眠、保活、动画等策略即时跟上。
+        tierBusy = true; lastError = ''; render();
+        try {
+          const r = await ipcRenderer.invoke('hardware-tier:set', { tier: tierPick.value });
+          if (r && r.tier) mode = r;
+          if (!r || !r.ok) lastError = '档位没切换：' + ((r && r.error) || '未知错误');
+          await window.__optionalFeatures?.refresh?.();
+        } catch (error) { lastError = '档位没切换：' + error.message; }
+        tierBusy = false; render();
+        return;
+      }
       const keep = event.target.closest('select[data-bg="keep"]');
       if (keep) {
         // 只改保活数：不动模式和后台功能（main.js low-overhead:set 只带 keepAlive）。
@@ -205,11 +246,42 @@ function mountBackgroundFeatures({ document, window, ipcRenderer, openConfigModa
       if (btn.dataset.bgHint === 'go') void open();
     });
   }
+  // 老用户按本机档位自动开了低开销模式（2026-12-03）：右下角提示一次，「恢复原样」一键关回并记为已表态。
+  async function maybeTierNotice() {
+    await refreshMode();
+    const notice = mode && mode.tierNotice;
+    if (!notice || !mode.on || document.querySelector('.bg-hint-bar')) return;
+    const hw = (mode.tier && mode.tier.hardware) || {};
+    const spec = [hw.memGB ? `${hw.memGB} GB` : '', hw.cores ? `${hw.cores} 核` : ''].filter(Boolean).join(' · ');
+    const bar = document.createElement('div');
+    bar.className = 'bg-hint-bar'; bar.setAttribute('role', 'status'); bar.dataset.bgTierNotice = 'true';
+    bar.innerHTML = `<span>已按本机配置${spec ? `（${esc(spec)}）` : ''}开启省资源模式</span>${iconHintHtml(TIER_HINT)}`
+      + '<button type="button" data-bg-tier="restore">恢复原样</button><button type="button" class="bg-quiet" data-bg-tier="ok">知道了</button>';
+    document.body.appendChild(bar);
+    bar.addEventListener('click', async event => {
+      const btn = event.target.closest('[data-bg-tier]');
+      if (!btn || btn.disabled) return;
+      const restore = btn.dataset.bgTier === 'restore';
+      for (const b of bar.querySelectorAll('button')) b.disabled = true;
+      if (restore) btn.textContent = '正在恢复…';
+      let r = null;
+      try { r = await ipcRenderer.invoke('low-overhead:tier-notice', { restore }); } catch (error) { r = { ok: false, error: error.message }; }
+      if (r && r.tier) { mode = r; render(); }
+      if (restore && (!r || !r.ok)) {
+        // 没恢复成：留在提示条上说原因，按钮变「重试」。
+        bar.querySelector('span').textContent = '没恢复成：' + ((r && r.error) || '未知错误');
+        btn.textContent = '重试'; for (const b of bar.querySelectorAll('button')) b.disabled = false;
+        return;
+      }
+      if (restore) { bar.querySelector('span').textContent = '已恢复原样，可随时在「设置 → 资源与后台」重新开启'; bar.querySelectorAll('button').forEach(b => b.remove()); window.setTimeout(() => bar.remove(), 4000); }
+      else bar.remove();
+    });
+  }
   ipcRenderer.on('low-overhead:changed', (_event, next) => { if (next) { mode = next; render(); } });
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mount, { once: true }); else mount();
   // 启动后先让界面忙完首屏，再弹提示。
-  window.setTimeout(() => { void maybeHint(); }, 8000);
+  window.setTimeout(() => { void maybeTierNotice().then(() => maybeHint()); }, 8000);
   const api = { open, refreshUsage, render };
   window.__hubBackgroundFeatures = api;
   return api;

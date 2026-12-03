@@ -11,6 +11,8 @@ const { iconHintHtml } = require('./launch-field-hint');
 
 function createLowOverheadStore({ invoke, subscribe } = {}) {
   let state = policy.normalizeState(null);
+  // 按电脑配置分档（2026-12-03）：主进程顺带推本机档位 tier、此刻生效的档位策略 policy、待显示的提示条 tierNotice。
+  let extra = { tier: null, policy: null, tierNotice: null, keepAliveUserSet: false };
   let hint = policy.strategyHint();
   const listeners = new Set();
   const emit = () => { for (const fn of listeners) { try { fn({ ...state }); } catch (error) { console.warn('[low-overhead] listener failed:', error && error.message); } } };
@@ -18,14 +20,25 @@ function createLowOverheadStore({ invoke, subscribe } = {}) {
     if (!next || typeof next !== 'object') return false;
     const normalized = policy.normalizeState(next);
     if (typeof next.hint === 'string' && next.hint) hint = next.hint;
-    const changed = normalized.on !== state.on || normalized.keepAlive !== state.keepAlive;
+    const nextExtra = {
+      tier: next.tier !== undefined ? next.tier : extra.tier,
+      policy: next.policy !== undefined ? next.policy : extra.policy,
+      tierNotice: next.tierNotice !== undefined ? next.tierNotice : extra.tierNotice,
+      keepAliveUserSet: next.keepAliveUserSet !== undefined ? next.keepAliveUserSet === true : extra.keepAliveUserSet,
+    };
+    const changed = normalized.on !== state.on || normalized.keepAlive !== state.keepAlive || JSON.stringify(nextExtra) !== JSON.stringify(extra);
     state = normalized;
+    extra = nextExtra;
     if (changed) emit();
     return changed;
   }
   subscribe?.(payload => accept(payload));
   return {
     get: () => ({ ...state }),
+    // 档位相关（2026-12-03）：本机档位、此刻生效的档位策略（模式关或高配档为 null / 高配值）、待显示的提示条。
+    tier: () => extra.tier,
+    tierPolicy: () => extra.policy,
+    tierNotice: () => extra.tierNotice,
     hint: () => hint,
     isEnabled: () => state.on === true,
     async refresh() {
@@ -68,11 +81,18 @@ function stripBadgeHtml(state) {
 
 // ── L5：终端回滚与光标 ───────────────────────────────────────────────
 // 新建终端的初值：关闭时就是原来的 { scrollback: 10000, cursorBlink: true }。
-const initialTerminalOptions = state => policy.terminalOptions(state, { active: true });
+// 档位策略（轻载 1000 行 / 标准 3000 行）只在低开销模式开着、档位为轻载或标准时由主进程给出；否则就是 L5 原值。
+function terminalOptionsFor(state, { active = true, tierPolicy = null } = {}) {
+  const base = policy.terminalOptions(state, { active });
+  const tierLines = Number(tierPolicy && tierPolicy.scrollback) || 0;
+  return tierLines > 0 && policy.normalizeState(state).on ? { ...base, scrollback: tierLines } : base;
+}
+const initialTerminalOptions = (state, tierPolicy = null) => terminalOptionsFor(state, { active: true, tierPolicy });
 
 // entries：[[sessionId, { terminal }]]；isActive(sessionId) → 当前可见的终端。
 // 关闭且从没开过：什么都不改。开过之后关掉：恢复 10000 行与光标闪烁。
-function createTerminalTuner() {
+// getTierPolicy：档位策略（轻载 / 标准档的回滚行数）；不给就是 L5 原值。
+function createTerminalTuner({ getTierPolicy = () => null } = {}) {
   let touched = false;
   function apply(entries, state, isActive = () => true) {
     const on = policy.normalizeState(state).on;
@@ -82,7 +102,9 @@ function createTerminalTuner() {
     for (const [sessionId, entry] of entries) {
       const terminal = entry && entry.terminal;
       if (!terminal || !terminal.options) continue;
-      const want = policy.terminalOptions(state, { active: !!isActive(sessionId) });
+      let tierPolicy = null;
+      try { tierPolicy = getTierPolicy(); } catch { tierPolicy = null; }
+      const want = terminalOptionsFor(state, { active: !!isActive(sessionId), tierPolicy });
       if (terminal.options.scrollback !== want.scrollback) { terminal.options.scrollback = want.scrollback; changed++; }
       if (terminal.options.cursorBlink !== want.cursorBlink) { terminal.options.cursorBlink = want.cursorBlink; changed++; }
     }
@@ -115,5 +137,6 @@ module.exports = {
   stripBadgeHtml,
   createTerminalTuner,
   initialTerminalOptions,
+  terminalOptionsFor,
   createAdaptiveInterval,
 };

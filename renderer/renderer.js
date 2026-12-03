@@ -20,7 +20,7 @@ const { installHiddenRenderGuard } = require('./xterm-hidden-render-guard.js');
 const { setBehindCardsPaused } = require('./xterm-card-pause.js');
 const { installSharedWidthCache } = require('./xterm-shared-width-cache.js');
 // 无限循环动画只动一小会儿就停（整窗按刷新率重画的根源，见 animation-budget.js）。
-try { require('./animation-budget.js').installAnimationBudget(); } catch (error) { console.warn('[animation-budget]', error && error.message); }
+try { window.__hubAnimationBudget = require('./animation-budget.js').installAnimationBudget(); } catch (error) { console.warn('[animation-budget]', error && error.message); }
 // 「思考中 / 工作中」的流光每 8 秒扫一遍（有限次动画，不进上面的预算；见 sweep-pulse.js）。
 try { require('./sweep-pulse.js').installSweepPulse(); } catch (error) { console.warn('[sweep-pulse]', error && error.message); }
 // 公司版默认回到 9 月的「后台」路径：终端按实际尺寸常驻在卡片下面，点后台只藏卡片层（见 core/backstage-path.js）。
@@ -1118,7 +1118,7 @@ const lowOverheadStore = lowOverheadUi.createLowOverheadStore({
   invoke: (channel, payload) => ipcRenderer.invoke(channel, payload),
   subscribe: fn => ipcRenderer.on('low-overhead:changed', (_event, payload) => fn(payload)),
 });
-const lowOverheadTerminalTuner = lowOverheadUi.createTerminalTuner();
+const lowOverheadTerminalTuner = lowOverheadUi.createTerminalTuner({ getTierPolicy: () => lowOverheadStore.tierPolicy() });
 window.__hubLowOverhead = lowOverheadStore;   // 启动中心（workspace-controller.js，L2）读它决定 CodeAgent 新会话默认走卡片
 // 会话侧栏 A 版只在公司版外壳里开（非公司版、单测仍是原侧栏）。
 const sidebarV3On = require('../core/distribution').target === 'company';
@@ -1220,6 +1220,8 @@ function applyLowOverheadTerminals(state = lowOverheadStore.get()) {
 }
 lowOverheadStore.onChange(state => {
   applyLowOverheadTerminals(state);
+  // 按电脑配置分档：切到轻载档（动画全停）时，已在跑的状态动画当场停。
+  if (lowOverheadStore.tierPolicy()?.animation === 'none') { try { window.__hubAnimationBudget?.settleRunningStatus?.(); } catch {} }
   renderSidebarStrip();
 });
 void lowOverheadStore.refresh();
@@ -1845,7 +1847,7 @@ function getOrCreateTerminal(sessionId) {
     fontFamily: "'Cascadia Code', 'Consolas', 'Courier New', monospace",
     fontWeight: isCodexKind(sessions.get(sessionId)?.kind) ? '500' : 'normal',
     // 低开销模式（L5）开着时新终端回滚 3000 行；关闭时就是原来的 10000 行、光标闪烁。
-    ...lowOverheadUi.initialTerminalOptions(lowOverheadStore.get()),
+    ...lowOverheadUi.initialTerminalOptions(lowOverheadStore.get(), lowOverheadStore.tierPolicy()),
     allowProposedApi: true,
     // Tells xterm the PTY backend is conpty so it parses native wrap sequences
     // (Windows 11 build >= 21376) and sets isWrapped correctly. Without this

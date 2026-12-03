@@ -168,7 +168,10 @@ function buildThreads(items, meId) {
     g.orphan = !g.asks.some(a => a.id === g.id);
     const entries = g.asks.map(a => {
       const explicit = answersByAsk.get(a.id) || [];
-      let answers = explicit.map(x => ({ id: x.id, text: x.text, status: x.status || 'auto', at: x.at, from: x.from }));
+      let answers = explicit.map(x => ({
+        id: x.id, text: x.text, status: x.status || 'auto', at: x.at, from: x.from,
+        ...(Array.isArray(x.sources) && x.sources.length ? { sources: x.sources } : {}),
+      }));
       if (!answers.length) {
         const legacy = a.mine ? a.answer : a.reply;
         if (legacy && legacy.text) {
@@ -226,6 +229,7 @@ function renderTaskTodoCardHtml(t, {
   draftVal = '',
   touched = '0',
 } = {}) {
+  const isLocal = !!t.localResearch;
   const title = (t.task && t.task.title) || String(t.text || '').slice(0, 40);
   const proj = t.task && t.task.project ? `<span class="cc-pill done" data-i18n-skip>${esc(t.task.project)}</span>` : '';
   const cancelTip = t.cancelRequested ? '<div class="cc-err" style="margin-bottom:4px">对方已发起撤回委托，你可以选择停止执行或忽略。</div>' : '';
@@ -236,7 +240,7 @@ function renderTaskTodoCardHtml(t, {
     const wsOpts = wsList.map(w => `<option value="${esc(w.path)}"${w.path === pickedCwd ? ' selected' : ''} data-i18n-skip>${esc(w.name)} (${esc(w.path)})</option>`).join('');
     const customOpt = pickedCwd && !wsList.some(w => w.path === pickedCwd) ? `<option value="${esc(pickedCwd)}" selected data-i18n-skip>${esc(pickedCwd)}</option>` : '';
     return `<div class="cc-todo-card ${t.status === 'interrupted' ? 'danger' : 'warn'}" data-edit-scope="task:${esc(t.id)}">
-      <div class="cc-todo-head" data-slot="task-head"><img src="${petUrl}" alt=""><b data-i18n-skip>${esc(fromNick)}</b><span>委托任务</span> ${taskStatusPill(t)} ${proj}<span class="cc-note" style="margin-left:auto">${clock(t.at)}</span></div>
+      <div class="cc-todo-head" data-slot="task-head"><img src="${petUrl}" alt=""><b data-i18n-skip>${esc(fromNick)}</b><span>${isLocal ? '本地只读调研' : '委托任务'}</span> ${taskStatusPill(t)} ${proj}<span class="cc-note" style="margin-left:auto">${clock(t.at)}</span></div>
       <div style="font-weight:600;margin-bottom:4px" data-i18n-skip>${esc(title)}</div>
       <div class="cc-todo-q" data-i18n-skip>${esc(t.text)}</div>
       <div data-slot="task-alerts">${cancelTip}${errTip}</div>
@@ -250,9 +254,11 @@ function renderTaskTodoCardHtml(t, {
         <button class="cc-btn pri" data-cc="approvetask" data-id="${esc(t.id)}">${t.status === 'interrupted' ? '重新启动本地会话' : '同意并启动本地会话'}</button>
         ${t.sessionId && !t.sessionClosed ? `<button class="cc-btn" data-cc="opentasksession" data-id="${esc(t.id)}">打开原会话</button>` : ''}
         <button class="cc-btn" data-cc="toggledirecttask" data-id="${esc(t.id)}">直接手写回传</button>
-        ${t.status === 'interrupted'
-          ? `<button class="cc-btn ghost" data-cc="failtask" data-id="${esc(t.id)}">通知对方未完成</button>`
-          : `<button class="cc-btn ghost" data-cc="declinetask" data-id="${esc(t.id)}">婉拒</button>`}
+        ${isLocal
+          ? `<button class="cc-btn ghost" data-cc="declinetask" data-id="${esc(t.id)}">取消调研</button>`
+          : (t.status === 'interrupted'
+            ? `<button class="cc-btn ghost" data-cc="failtask" data-id="${esc(t.id)}">通知对方未完成</button>`
+            : `<button class="cc-btn ghost" data-cc="declinetask" data-id="${esc(t.id)}">婉拒</button>`)}
       </div>
       ${directOpen ? `<div class="cc-draft" style="margin-top:6px"><textarea class="cc-in" data-slot="taskdraft" data-task-id="${esc(t.id)}" data-touched="${touched}" placeholder="不拉会话，直接写结论回传给同事…">${esc(draftVal)}</textarea>
         <div class="cc-ops"><button class="cc-btn pri" data-cc="directtasksend" data-id="${esc(t.id)}">直接回传</button></div></div>` : ''}
@@ -261,7 +267,7 @@ function renderTaskTodoCardHtml(t, {
 
   if (t.status === 'accepted' || t.status === 'running') {
     return `<div class="cc-todo-card" data-edit-scope="task:${esc(t.id)}">
-      <div class="cc-todo-head" data-slot="task-head"><img src="${petUrl}" alt=""><b data-i18n-skip>${esc(fromNick)}</b><span>委托任务</span> ${taskStatusPill(t)} ${proj}<span class="cc-note" style="margin-left:auto">${clock(t.at)}</span></div>
+      <div class="cc-todo-head" data-slot="task-head"><img src="${petUrl}" alt=""><b data-i18n-skip>${esc(fromNick)}</b><span>${isLocal ? '本地只读调研' : '委托任务'}</span> ${taskStatusPill(t)} ${proj}<span class="cc-note" style="margin-left:auto">${clock(t.at)}</span></div>
       <div style="font-weight:600;margin-bottom:4px" data-i18n-skip>${esc(title)}</div>
       ${t.cwd ? `<div class="cc-note" data-i18n-skip>工作区：${esc(t.cwd)}</div>` : ''}
       <div data-slot="task-alerts">${cancelTip}${unconfTip}</div>
@@ -276,17 +282,17 @@ function renderTaskTodoCardHtml(t, {
     ? `<div class="cc-task-fresh"><span style="flex:1">检测到本地会话产出了新结论（已保留你手改的内容）</span><button class="cc-btn" data-cc="adoptfresh" data-id="${esc(t.id)}">替换为最新</button></div>`
     : '';
   return `<div class="cc-todo-card warn" data-edit-scope="task:${esc(t.id)}">
-    <div class="cc-todo-head" data-slot="task-head"><img src="${petUrl}" alt=""><b data-i18n-skip>${esc(fromNick)}</b><span>委托结果待审阅</span> ${taskStatusPill(t)} ${proj}<span class="cc-note" style="margin-left:auto">${clock(t.finishedAt || t.at)}</span></div>
+    <div class="cc-todo-head" data-slot="task-head"><img src="${petUrl}" alt=""><b data-i18n-skip>${esc(fromNick)}</b><span>${isLocal ? '本地调研待审阅' : '委托结果待审阅'}</span> ${taskStatusPill(t)} ${proj}<span class="cc-note" style="margin-left:auto">${clock(t.finishedAt || t.at)}</span></div>
     <div style="font-weight:600;margin-bottom:4px" data-i18n-skip>${esc(title)}</div>
     <div data-slot="task-alerts">${cancelTip}${errTip}${freshBanner}</div>
     <div class="cc-draft" style="margin:0;padding:4px 0 0;background:none">
       <div class="cc-note">请检查结论（回传前自动过凭据与敏感词检查，不会自动外发）：</div>
       <textarea class="cc-in" data-slot="taskdraft" data-task-id="${esc(t.id)}" data-touched="${touched}" style="min-height:90px" data-i18n-skip>${esc(draftVal)}</textarea>
       <div class="cc-ops" data-slot="task-ops">
-        <button class="cc-btn pri" data-cc="sendtaskresult" data-id="${esc(t.id)}">确认回传给同事</button>
+        <button class="cc-btn pri" data-cc="sendtaskresult" data-id="${esc(t.id)}">${isLocal ? '确认回复原线程' : '确认回传给同事'}</button>
         <button class="cc-btn" data-cc="sharetaskfile" data-to="${esc(t.from)}">顺带加密分享产物</button>
         ${t.sessionId && !t.sessionClosed ? `<button class="cc-btn ghost" data-cc="opentasksession" data-id="${esc(t.id)}">打开会话继续</button>` : ''}
-        <button class="cc-btn ghost" data-cc="declinetask" data-id="${esc(t.id)}">改为婉拒</button>
+        <button class="cc-btn ghost" data-cc="declinetask" data-id="${esc(t.id)}">${isLocal ? '取消调研' : '改为婉拒'}</button>
       </div></div></div>`;
 }
 
@@ -550,16 +556,18 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {}, onUnread 
   function bodySig(c) {
     if (!c) return JSON.stringify([tab, null]);
     const mNames = c.members.map(m => [m.id, m.nick, m.pet, m.caps]);
-    if (tab === 'todo') return JSON.stringify([tab, c.id, mNames, c.items, c.tasks, c.pendingPeers, snap && snap.legacyShare, workspaceMeta.workspaces.length, [...taskCwdMap.entries()], [...taskModeMap.entries()], [...taskGuardMap.entries()], [...taskDirectOpen]]);
-    if (tab === 'mail') return JSON.stringify([tab, c.id, openMail, ownerAddonOpen.has(openMail), mNames, c.tasks, c.items.filter(i => i.type === 'ask' || i.type === 'answer')]);
-    if (tab === 'share') return JSON.stringify([tab, c.id, mNames, c.items.filter(i => i.type === 'share'), snap && snap.transfers, snap && snap.receivedRoot, snap && snap.answerDir]);
+    if (tab === 'todo') return JSON.stringify([tab, c.id, mNames, c.items, c.tasks, c.pendingPeers, snap && snap.legacyShare, snap && snap.answerDirs, snap && snap.answerIncludeHistory, snap && snap.faqInfo, snap && snap.memberRules, workspaceMeta.workspaces.length, [...taskCwdMap.entries()], [...taskModeMap.entries()], [...taskGuardMap.entries()], [...taskDirectOpen]]);
+    if (tab === 'mail') return JSON.stringify([tab, c.id, openMail, ownerAddonOpen.has(openMail), mNames, c.tasks, snap && snap.memberRules, snap && snap.answerIncludeHistory, c.items.filter(i => i.type === 'ask' || i.type === 'answer')]);
+    if (tab === 'share') return JSON.stringify([tab, c.id, mNames, c.items.filter(i => i.type === 'share'), snap && snap.transfers, snap && snap.receivedRoot, snap && snap.answerDirs]);
     if (tab === 'mem') {
       const mView = c.members.map(m => [m.id, m.me, m.nick, m.pet, m.ip, m.port, m.share, m.manualIp, m.status, m.online, m.ver, m.caps, m.error, m.reach, m.agent, m.seenAt ? ago(m.seenAt) : '']);
       return JSON.stringify([tab, c.id, inviteOut ? inviteOut.message : '', mView, c.pendingPeers, c.invites, snap && snap.me, snap && snap.legacyShare]);
     }
     return JSON.stringify([
       tab, c.id, mNames, c.guards, snap && snap.autoReply, snap && snap.rules, snap && snap.limits,
-      snap && snap.answerDir, snap && snap.answerIncludeCode, snap && snap.customGuide, snap && snap.blockedTerms,
+      snap && snap.answerDirs, snap && snap.answerIncludeCode, snap && snap.answerIncludeHistory,
+      snap && snap.memberHistory, snap && snap.faqInfo, workspaceMeta.workspaces.length,
+      snap && snap.customGuide, snap && snap.blockedTerms,
       snap && snap.memberRules, snap && snap.listenPaused, snap && snap.materialInfo, snap && snap.compliance,
       snap && snap.endpoint, snap && snap.share, snap && snap.shareScope, snap && snap.legacyShare, snap && snap.me && snap.me.status,
     ]);
@@ -608,6 +616,34 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {}, onUnread 
     if (ans.status === 'sent') return `<span data-i18n-skip>${esc(who)}</span> · <span class="cc-pill in">本人回复</span>`;
     return `<span data-i18n-skip>${esc(who)}</span> · <span class="cc-pill auto">桌宠代答</span>`;
   }
+  const SOURCE_KIND_TAG = { dir: '目录', faq: '口径', history: '历史会话', memory: '记忆', research: '只读调研' };
+  function renderSourcesStrip(sources, { askFrom = '', allowActions = true } = {}) {
+    if (!Array.isArray(sources) || !sources.length) return '';
+    const chips = sources.slice(0, 6).map(src => {
+      const tag = SOURCE_KIND_TAG[src.kind] || '参考';
+      const detail = src.detail ? `（${src.detail}）` : '';
+      return `<span class="cc-src-chip" data-i18n-skip>${esc(tag)}：${esc(src.label || '')}${esc(detail)}</span>`;
+    }).join('');
+    if (!allowActions) return `<div class="cc-src-strip"><span>📎 本次参考（仅你可见）：</span>${chips}</div>`;
+    const acts = [];
+    const firstDir = sources.find(s => s && s.kind === 'dir' && s.dir);
+    if (firstDir && (snap && Array.isArray(snap.answerDirs) ? snap.answerDirs : []).some(d => d.toLowerCase() === firstDir.dir.toLowerCase())) {
+      acts.push(`<button type="button" class="cc-btn ghost cc-xs" data-cc="rmanswerdir" data-path="${esc(firstDir.dir)}">撤销此目录</button>`);
+    }
+    const hasHistSource = sources.some(s => s && (s.kind === 'history' || s.kind === 'memory'));
+    if (hasHistSource) {
+      if (snap && snap.answerIncludeHistory) {
+        acts.push('<button type="button" class="cc-btn ghost cc-xs" data-cc="disablehistory">关闭历史代答</button>');
+      } else if (askFrom && snap && snap.memberHistory && snap.memberHistory[askFrom] === 'allow') {
+        acts.push(`<button type="button" class="cc-btn ghost cc-xs" data-cc="revokememberhistory" data-id="${esc(askFrom)}">收回该成员历史放开</button>`);
+      }
+    }
+    const mr = (snap && snap.memberRules) || {};
+    if (askFrom && mr[askFrom] !== 'draft' && mr[askFrom] !== 'reject') {
+      acts.push(`<button type="button" class="cc-btn ghost cc-xs" data-cc="demotemember" data-id="${esc(askFrom)}">将对方调为需确认</button>`);
+    }
+    return `<div class="cc-src-strip"><span>📎 本次参考（仅你可见）：</span>${chips}${acts.length ? `<span class="cc-src-acts">${acts.join('')}</span>` : ''}</div>`;
+  }
   function renderThreadStream(th, meId) {
     const parts = [];
     if (th.orphan) {
@@ -618,7 +654,16 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {}, onUnread 
       for (const ans of answers) {
         const isMe = ans.from === meId || (!ask.mine && ans.from !== ask.from);
         const cls = `ln${isMe ? ' mine' : ''}${ans.status === 'sent' ? ' owner' : ''}`;
-        parts.push(`<div class="${cls}"><span class="s">${answerAuthorLabel(ans, ask, meId)} · ${clock(ans.at || ask.at)}</span><span class="tx" data-i18n-skip>${esc(ans.text)}</span></div>`);
+        const ansSources = ans.sources || (answers.length === 1 && !ask.mine ? ask.sources : null);
+        const localSrc = isMe && ans.status !== 'rejected'
+          ? renderSourcesStrip(ansSources, { askFrom: !ask.mine ? ask.from : '' })
+          : '';
+        const faqBtn = isMe && !ask.mine && ans.status !== 'rejected'
+          ? (ask.savedFaq
+            ? '<div class="cc-src-strip"><span class="cc-pill auto">✓ 已存入常用口径</span></div>'
+            : `<div class="cc-src-strip"><button type="button" class="cc-btn ghost cc-xs" data-cc="savefaq" data-id="${esc(ask.id)}" data-q="${esc(ask.text)}" data-a="${esc(ans.text)}">顺手存入常用口径</button></div>`)
+          : '';
+        parts.push(`<div class="${cls}"><span class="s">${answerAuthorLabel(ans, ask, meId)} · ${clock(ans.at || ask.at)}</span><span class="tx" data-i18n-skip>${esc(ans.text)}</span>${localSrc}${faqBtn}</div>`);
       }
     }
     return parts.join('');
@@ -670,6 +715,15 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {}, onUnread 
           <div class="cc-ops"><button class="cc-btn pri" data-cc="rmlegacy">一键移除旧共享（需管理员确认）</button></div></div>`
       : '';
 
+    const dirCount = (snap && Array.isArray(snap.answerDirs) ? snap.answerDirs : []).length;
+    const faqCount = (snap && snap.faqInfo && snap.faqInfo.count) || 0;
+    const histOn = !!(snap && snap.answerIncludeHistory);
+    const kbBarHtml = `<div class="cc-kb-bar">
+      <div class="cc-kb-meta"><span>📚 本机资料代答：已授权 <b>${dirCount}</b> 个项目目录 · <b>${faqCount}</b> 条常用口径</span></div>
+      <label class="cc-kb-toggle"><input type="checkbox" data-cc-includehistory${histOn ? ' checked' : ''}><span>允许自动代答查历史会话（昨日之我，已自动挡密钥与私聊）</span></label>
+      <button type="button" class="cc-btn ghost cc-xs" data-tab="set">管理资料源</button>
+    </div>`;
+
     const waitCards = waits.map(it => {
       const val = draftValueFor(it);
       const touched = draftCache.has(it.id) ? '1' : '0';
@@ -683,21 +737,36 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {}, onUnread 
         <div class="cc-todo-q" data-i18n-skip>${esc(it.text)}</div>
         <div class="cc-draft" style="margin:0;padding:6px 0 0;background:none">
           <div class="cc-note">${draftNote(it)}</div>
+          ${renderSourcesStrip(it.draftSources || it.sources, { askFrom: it.from })}
           <textarea class="cc-in" data-slot="draft" data-item-id="${esc(it.id)}" data-touched="${touched}" data-i18n-skip>${esc(val)}</textarea>
-          <div class="cc-ops"><button class="cc-btn pri" data-cc="sendreply" data-id="${esc(it.id)}">寄出</button><button class="cc-btn" data-cc="ignore" data-id="${esc(it.id)}">忽略</button><button class="cc-btn ghost" data-cc="openthread" data-id="${esc(it.thread || it.id)}">查看线程</button></div>
+          <div class="cc-ops">
+            <button class="cc-btn pri" data-cc="sendreply" data-id="${esc(it.id)}">寄出</button>
+            <button class="cc-btn" data-cc="lookupdraft" data-id="${esc(it.id)}">🔍 一键查本机起草</button>
+            ${snap && snap.taskRunnerReady ? `<button class="cc-btn" data-cc="asktotask" data-id="${esc(it.id)}">拉只读会话深查</button>` : ''}
+            <button class="cc-btn" data-cc="ignore" data-id="${esc(it.id)}">忽略</button>
+            <button class="cc-btn ghost" data-cc="openthread" data-id="${esc(it.thread || it.id)}">查看线程</button>
+          </div>
         </div></div>`;
     });
 
     const handoffCards = handoffs.map(it => {
-      const val = draftCache.has(it.id) ? draftCache.get(it.id) : '';
+      const val = draftCache.has(it.id) ? draftCache.get(it.id) : (it.draft || '');
       const touched = draftCache.has(it.id) ? '1' : '0';
       return `<div class="cc-todo-card" data-edit-scope="handoff:${esc(it.id)}">
         <div class="cc-todo-head"><img src="${pet(it.from)}" alt=""><b data-i18n-skip>${esc(nickOf(it.from))}</b><span>· ${INTENT[it.intent] || '查口径'}</span> <span class="cc-pill wait">桌宠已代答，建议本人确认</span><span class="cc-note" style="margin-left:auto">${clock(it.at)}</span></div>
         <div class="cc-todo-q" data-i18n-skip>${esc(it.text)}</div>
         ${it.reply && it.reply.text ? `<div class="cc-note" style="margin-bottom:6px"><span>桌宠已答：</span><span data-i18n-skip>${esc(it.reply.text.slice(0, 180))}</span></div>` : ''}
+        ${renderSourcesStrip(it.sources, { askFrom: it.from })}
         <div class="cc-draft" style="margin:0;padding:4px 0 0;background:none">
+          ${it.draftSources ? renderSourcesStrip(it.draftSources, { askFrom: it.from }) : ''}
           <textarea class="cc-in" data-slot="draft" data-item-id="${esc(it.id)}" data-touched="${touched}" placeholder="补充你的正式回复…">${esc(val)}</textarea>
-          <div class="cc-ops"><button class="cc-btn pri" data-cc="sendreply" data-id="${esc(it.id)}">补充寄出</button><button class="cc-btn ghost" data-cc="ackmail" data-id="${esc(it.id)}">我知道了</button><button class="cc-btn ghost" data-cc="openthread" data-id="${esc(it.thread || it.id)}">查看线程</button></div>
+          <div class="cc-ops">
+            <button class="cc-btn pri" data-cc="sendreply" data-id="${esc(it.id)}">补充寄出</button>
+            <button class="cc-btn" data-cc="lookupdraft" data-id="${esc(it.id)}">🔍 一键查本机起草</button>
+            ${snap && snap.taskRunnerReady ? `<button class="cc-btn" data-cc="asktotask" data-id="${esc(it.id)}">拉只读会话深查</button>` : ''}
+            <button class="cc-btn ghost" data-cc="ackmail" data-id="${esc(it.id)}">我知道了</button>
+            <button class="cc-btn ghost" data-cc="openthread" data-id="${esc(it.thread || it.id)}">查看线程</button>
+          </div>
         </div></div>`;
     });
 
@@ -727,12 +796,13 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {}, onUnread 
     }).join('');
     const recentHtml = `<div class="cc-sec"><span>近期团队动态</span> <span class="cc-vis">双方完全可见</span></div><div class="cc-feed">${recent || '<p class="cc-note">还没有动态。试试对桌宠说「告诉大家…」。</p>'}</div>`;
 
-    return { legacyHtml, tasksCount: taskCards.length, taskCards, waitsCount: waits.length, waitCards, handoffsCount: handoffs.length, handoffCards, pendingHtml, emptyHtml, recentHtml };
+    return { legacyHtml, kbBarHtml, tasksCount: taskCards.length, taskCards, waitsCount: waits.length, waitCards, handoffsCount: handoffs.length, handoffCards, pendingHtml, emptyHtml, recentHtml };
   }
 
   function patchTodoWhileEditing(B, c) {
     const sec = todoSections(c);
     const legEl = B.querySelector('[data-slot="todo-legacy"]'); if (legEl) legEl.innerHTML = sec.legacyHtml;
+    const kbEl = B.querySelector('[data-slot="todo-kb-bar"]'); if (kbEl && !hasPendingEdits(kbEl)) kbEl.innerHTML = sec.kbBarHtml;
     const tHead = B.querySelector('[data-slot="todo-tasks-head"]'); if (tHead) tHead.innerHTML = sec.tasksCount ? `<div class="cc-sec" style="margin-top:0">委托任务（${sec.tasksCount}）</div>` : '';
     patchCardList(B.querySelector('[data-slot="todo-tasks"]'), sec.taskCards);
     const wHead = B.querySelector('[data-slot="todo-waits-head"]'); if (wHead) wHead.innerHTML = sec.waitsCount ? `<div class="cc-sec">待确认来信（${sec.waitsCount}）</div>` : '';
@@ -755,6 +825,7 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {}, onUnread 
     if (tab === 'todo') {
       const sec = todoSections(c);
       B.innerHTML = `<div data-slot="todo-legacy">${sec.legacyHtml}</div>
+        <div data-slot="todo-kb-bar">${sec.kbBarHtml}</div>
         <div data-slot="todo-tasks-head">${sec.tasksCount ? `<div class="cc-sec" style="margin-top:0">委托任务（${sec.tasksCount}）</div>` : ''}</div>
         <div data-slot="todo-tasks">${sec.taskCards.join('')}</div>
         <div data-slot="todo-waits-head">${sec.waitsCount ? `<div class="cc-sec">待确认来信（${sec.waitsCount}）</div>` : ''}</div>
@@ -787,21 +858,38 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {}, onUnread 
           const val = draftValueFor(latestIncoming);
           const touched = draftCache.has(latestIncoming.id) ? '1' : '0';
           actionHtml += `<div class="cc-draft" data-edit-scope="ask:${esc(latestIncoming.id)}"><div class="cc-note">${draftNote(latestIncoming)}</div>
+            ${renderSourcesStrip(latestIncoming.draftSources || latestIncoming.sources, { askFrom: latestIncoming.from })}
             <textarea class="cc-in" data-slot="draft" data-item-id="${esc(latestIncoming.id)}" data-touched="${touched}" data-i18n-skip>${esc(val)}</textarea>
-            <div class="cc-ops"><button class="cc-btn pri" data-cc="sendreply" data-id="${esc(latestIncoming.id)}">寄出</button><button class="cc-btn" data-cc="ignore" data-id="${esc(latestIncoming.id)}">忽略</button></div></div>`;
+            <div class="cc-ops">
+              <button class="cc-btn pri" data-cc="sendreply" data-id="${esc(latestIncoming.id)}">寄出</button>
+              <button class="cc-btn" data-cc="lookupdraft" data-id="${esc(latestIncoming.id)}">🔍 一键查本机起草</button>
+              ${snap && snap.taskRunnerReady ? `<button class="cc-btn" data-cc="asktotask" data-id="${esc(latestIncoming.id)}">拉只读会话深查</button>` : ''}
+              <button class="cc-btn" data-cc="ignore" data-id="${esc(latestIncoming.id)}">忽略</button>
+            </div></div>`;
         } else if (latestIncoming && latestIncoming.status === 'auto' && latestIncoming.needOwner) {
-          const val = draftCache.has(latestIncoming.id) ? draftCache.get(latestIncoming.id) : '';
+          const val = draftCache.has(latestIncoming.id) ? draftCache.get(latestIncoming.id) : (latestIncoming.draft || '');
           const touched = draftCache.has(latestIncoming.id) ? '1' : '0';
           actionHtml += `<div class="cc-draft" data-edit-scope="handoff:${esc(latestIncoming.id)}"><div class="cc-note">桌宠代答时提示资料不足或需要本人确认，你可以直接补充回复（或点「我知道了」消掉提醒）：</div>
+            ${latestIncoming.draftSources ? renderSourcesStrip(latestIncoming.draftSources, { askFrom: latestIncoming.from }) : ''}
             <textarea class="cc-in" data-slot="draft" data-item-id="${esc(latestIncoming.id)}" data-touched="${touched}" placeholder="补充你的正式回复…">${esc(val)}</textarea>
-            <div class="cc-ops"><button class="cc-btn pri" data-cc="sendreply" data-id="${esc(latestIncoming.id)}">补充寄出</button><button class="cc-btn ghost" data-cc="ackmail" data-id="${esc(latestIncoming.id)}">我知道了</button></div></div>`;
+            <div class="cc-ops">
+              <button class="cc-btn pri" data-cc="sendreply" data-id="${esc(latestIncoming.id)}">补充寄出</button>
+              <button class="cc-btn" data-cc="lookupdraft" data-id="${esc(latestIncoming.id)}">🔍 一键查本机起草</button>
+              ${snap && snap.taskRunnerReady ? `<button class="cc-btn" data-cc="asktotask" data-id="${esc(latestIncoming.id)}">拉只读会话深查</button>` : ''}
+              <button class="cc-btn ghost" data-cc="ackmail" data-id="${esc(latestIncoming.id)}">我知道了</button>
+            </div></div>`;
         } else if (latestIncoming && (latestIncoming.status === 'auto' || latestIncoming.status === 'sent')) {
           if (ownerAddonOpen.has(th.id)) {
-            const val = draftCache.has(latestIncoming.id) ? draftCache.get(latestIncoming.id) : '';
+            const val = draftCache.has(latestIncoming.id) ? draftCache.get(latestIncoming.id) : (latestIncoming.draft || '');
             const touched = draftCache.has(latestIncoming.id) ? '1' : '0';
             actionHtml += `<div class="cc-draft" data-edit-scope="addon:${esc(latestIncoming.id)}"><div class="cc-note">以本人身份补充一条回复（会清晰标为「本人回复」，双方均可见）：</div>
+              ${latestIncoming.draftSources ? renderSourcesStrip(latestIncoming.draftSources, { askFrom: latestIncoming.from }) : ''}
               <textarea class="cc-in" data-slot="draft" data-item-id="${esc(latestIncoming.id)}" data-touched="${touched}" placeholder="补充你的正式回复…">${esc(val)}</textarea>
-              <div class="cc-ops"><button class="cc-btn pri" data-cc="sendreply" data-id="${esc(latestIncoming.id)}">补充寄出</button><button class="cc-btn ghost" data-cc="closeaddon" data-id="${esc(th.id)}">收起</button></div></div>`;
+              <div class="cc-ops">
+                <button class="cc-btn pri" data-cc="sendreply" data-id="${esc(latestIncoming.id)}">补充寄出</button>
+                <button class="cc-btn" data-cc="lookupdraft" data-id="${esc(latestIncoming.id)}">🔍 一键查本机起草</button>
+                <button class="cc-btn ghost" data-cc="closeaddon" data-id="${esc(th.id)}">收起</button>
+              </div></div>`;
           } else {
             actionHtml += `<div class="cc-ops"><button class="cc-btn" data-cc="openaddon" data-id="${esc(th.id)}">本人补充一条回复</button></div>`;
           }
@@ -825,7 +913,7 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {}, onUnread 
           <p class="cc-note" style="margin-top:8px"><span data-i18n-skip>${esc(nickOf(th.partnerId))}</span> <span>那边看到的是同一份记录。</span></p>`;
         return;
       }
-      const taskList = (c.tasks || []).slice().reverse();
+      const taskList = (c.tasks || []).filter(t => !t.localResearch).slice().reverse();
       const tasksHtml = taskList.length
         ? `<div class="cc-sec" style="margin-top:0"><span>委托任务记录</span> <span class="cc-vis">需对方同意后执行</span></div>` + taskList.map(t => {
           const title = (t.task && t.task.title) || t.text.slice(0, 48);
@@ -916,8 +1004,9 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {}, onUnread 
       return;
     }
 
-    // ---------- 5. 规则与安全（四卡重做） ----------
+    // ---------- 5. 规则与安全（四卡重做 + 多目录资料与历史会话放开） ----------
     if (tab === 'set') {
+      void ensureWorkspaces();
       const r = snap.rules || {};
       const ep = snap.endpoint || {};
       const comp = snap.compliance || {};
@@ -925,21 +1014,45 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {}, onUnread 
       const preset = activePresetOf(snap);
       const peers = c.members.filter(m => !m.me);
       const memberRules = snap.memberRules || {};
+      const memberHistory = snap.memberHistory || {};
       const matInfo = snap.materialInfo || null;
+      const answerDirs = Array.isArray(snap.answerDirs) ? snap.answerDirs : (snap.answerDir ? [snap.answerDir] : []);
+      const answerDirKeys = new Set(answerDirs.map(d => d.toLowerCase()));
+      const wsList = workspaceMeta.workspaces || [];
+      const faqInfo = snap.faqInfo || { count: 0, bytes: 0 };
       const guards = (c.guards || []).slice(-6).reverse();
       const epAddr = ep.listening ? `http://${ep.ip || snap.me.ip || '?'}:${ep.port}` : '';
       const epWarn = ep.listening && ep.ephemeral ? '<div class="sm cc-err">当前使用临时随机端口（默认端口段均被占用），重启后端口可能变化；若防火墙拦截需重新放行。</div>' : '';
 
-      const matPreviewHtml = snap.answerDir
+      const dirStatsMap = new Map(((matInfo && matInfo.dirs) || []).map(d => [String(d.path || '').toLowerCase(), d]));
+      const dirListHtml = answerDirs.length
+        ? answerDirs.map(dir => {
+          const st = dirStatsMap.get(dir.toLowerCase());
+          const statText = st ? `${st.count} 个文件 · ${size(st.bytes)}${st.skippedSensitive ? ` · 已屏蔽 ${st.skippedSensitive} 敏感` : ''}` : '';
+          return `<div class="cc-row"><div class="grow"><div class="sm" data-i18n-skip><b>${esc(dir.split(/[\\/]/).filter(Boolean).pop() || dir)}</b></div><div class="sm" data-i18n-skip>${esc(dir)}${statText ? ' · ' + esc(statText) : ''}</div></div><button type="button" class="cc-btn ghost cc-xs" data-cc="rmanswerdir" data-path="${esc(dir)}">移除</button></div>`;
+        }).join('')
+        : '<div class="sm">（未授权项目目录：勾选下方最近项目或添加目录，自动代答即可直接检索文档与代码）</div>';
+
+      const matPreviewHtml = answerDirs.length
         ? (matInfo && !matInfo.loading
-          ? `<div class="cc-mat-info"><span>已加载 <b>${matInfo.count}</b> 个文件（${size(matInfo.bytes)}）${matInfo.skippedSensitive ? ` · 已自动屏蔽 <b>${matInfo.skippedSensitive}</b> 个敏感文件` : ''}</span>${matInfo.sampleFiles && matInfo.sampleFiles.length ? `<div class="sm" data-i18n-skip>样例：${esc(matInfo.sampleFiles.slice(0, 5).join('、'))}${matInfo.count > 5 ? '…' : ''}</div>` : ''}</div>`
-          : '<div class="cc-mat-info">正在体检可外答资料目录…</div>')
+          ? `<div class="cc-mat-info"><span>合计已加载 <b>${matInfo.count}</b> 个文件（${size(matInfo.bytes)}）${matInfo.skippedSensitive ? ` · 已自动屏蔽 <b>${matInfo.skippedSensitive}</b> 个敏感文件` : ''}</span>${matInfo.sampleFiles && matInfo.sampleFiles.length ? `<div class="sm" data-i18n-skip>样例：${esc(matInfo.sampleFiles.slice(0, 5).join('、'))}${matInfo.count > 5 ? '…' : ''}</div>` : ''}</div>`
+          : '<div class="cc-mat-info">正在体检已授权资料目录…</div>')
+        : '';
+
+      const quickWsHtml = wsList.length
+        ? `<div class="cc-sec">从最近项目一键勾选（点击即授权/撤销）</div><div class="cc-ws-pills">${wsList.slice(0, 8).map(w => {
+          const on = answerDirKeys.has(w.path.toLowerCase());
+          return `<button type="button" class="cc-btn${on ? ' pri' : ' ghost'} cc-xs" data-cc="togglewsdir" data-path="${esc(w.path)}" title="${esc(w.path)}" data-i18n-skip>${on ? '✓ ' : '＋ '}${esc(w.name)}</button>`;
+        }).join('')}</div>`
         : '';
 
       const memberRuleHtml = peers.length
-        ? `<div class="cc-sec">按成员例外规则</div>` + peers.map(m => {
+        ? `<div class="cc-sec">按成员例外规则与历史会话放开</div>` + peers.map(m => {
           const mr = memberRules[m.id] || '';
-          return `<div class="cc-row"><span class="grow" data-i18n-skip>${esc(m.nick)}</span><select class="cc-in" data-member-rule="${esc(m.id)}"><option value=""${!mr ? ' selected' : ''}>跟随默认规则</option><option value="draft"${mr === 'draft' ? ' selected' : ''}>一律先经我确认</option><option value="reject"${mr === 'reject' ? ' selected' : ''}>暂不自动回复</option></select></div>`;
+          const mh = memberHistory[m.id] || '';
+          return `<div class="cc-row"><span class="grow" data-i18n-skip>${esc(m.nick)}</span>
+            <select class="cc-in" data-member-rule="${esc(m.id)}"><option value=""${!mr ? ' selected' : ''}>跟随默认规则</option><option value="draft"${mr === 'draft' ? ' selected' : ''}>一律先经我确认</option><option value="reject"${mr === 'reject' ? ' selected' : ''}>暂不自动回复</option></select>
+            <select class="cc-in" data-member-history="${esc(m.id)}" title="是否允许向该成员自动代答时检索我的历史会话"><option value=""${!mh ? ' selected' : ''}>历史：跟随全局</option><option value="allow"${mh === 'allow' ? ' selected' : ''}>历史：单独放开</option><option value="deny"${mh === 'deny' ? ' selected' : ''}>历史：禁止</option></select></div>`;
         }).join('')
         : '';
 
@@ -986,11 +1099,18 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {}, onUnread 
         </section>
 
         <section class="cc-rule-card">
-          <h4><span>2. 可外答资料与防泄密防线</span></h4>
-          <div class="cc-row"><div class="grow">${snap.answerDir ? `<div class="sm" data-i18n-skip>${esc(snap.answerDir)}</div>` : '<div class="sm">（未设置：没配资料也能自动直接回，配了资料后会优先按资料准确作答）</div>'}</div><button class="cc-btn" data-cc="pickdir">选择文件夹</button>${snap.answerDir ? '<button class="cc-btn ghost" data-cc="refreshmat">刷新</button><button class="cc-btn ghost" data-cc="cleardir">清除</button>' : ''}</div>
+          <h4><span>2. 可外答资料与本机检索防线</span></h4>
+          ${dirListHtml}
+          <div class="cc-ops" style="margin-top:4px">
+            <button type="button" class="cc-btn" data-cc="pickdir">＋ 添加资料目录</button>
+            ${answerDirs.length ? '<button type="button" class="cc-btn ghost" data-cc="refreshmat">刷新</button><button type="button" class="cc-btn ghost" data-cc="cleardir">全部清除</button>' : ''}
+          </div>
+          ${quickWsHtml}
           ${matPreviewHtml}
           <div class="cc-row"><label class="grow" style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" data-cc-includecode${snap.answerIncludeCode ? ' checked' : ''}><span>同时检索子目录代码与配置文件（只读，自动屏蔽 .env / 密钥 / 凭据 / 二进制）</span></label></div>
-          <p class="cc-note">按问题关键词检索最相关片段并附带文件名出处，绝不读未授权目录或个人会话；命中凭据或黑名单词的分块在送给模型前直接跳过。</p>
+          <div class="cc-row"><label class="grow" style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" data-cc-includehistory${snap.answerIncludeHistory ? ' checked' : ''}><span>允许自动代答检索我的历史会话（昨日之我）与本机记忆（自动跳过私人助手/WeLink/密钥，回放可见来源）</span></label></div>
+          <div class="cc-row"><span class="grow">常用口径笔记：已存 <b>${faqInfo.count || 0}</b> 条（自动代答优先匹配）</span>${faqInfo.count ? '<button type="button" class="cc-btn ghost cc-xs" data-cc="clearfaq">清空口径</button>' : ''}</div>
+          <p class="cc-note">按问题关键词检索最相关片段；命中凭据、人事考评、资金或自定义黑名单词的分块在送给模型前直接跳过，且每次自动代答都在本机回放里标注来源。</p>
           <div class="cc-sec">自定义接待交代（最多 200 字）</div>
           <textarea class="cc-in" data-slot="customguide" maxlength="200" placeholder="例如：尽量附文件名出处；涉及具体发版排期一律转我本人确认">${esc(snap.customGuide || '')}</textarea>
           <div class="cc-sec">自定义敏感词 / 保密代号黑名单（逗号或换行分隔，至少 2 字）</div>
@@ -1174,9 +1294,9 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {}, onUnread 
       if (!r || r.ok === false) return toast((r && r.error) || '没寄出去');
       $('cmd').value = ''; closeConfirm(); toast('提问已寄出'); tab = 'mail'; userPickedTab = true; reload(); return;
     }
-    if (act === 'new') { setupMode = 'new'; paintSetup(); return; }
-    if (act === 'join') { setupMode = 'join'; paintSetup(); return; }
-    if (act === 'closesetup') { setupMode = ''; paintSetup(); return; }
+    if (act === 'new') { setupMode = 'new'; paintSetup(true); return; }
+    if (act === 'join') { setupMode = 'join'; paintSetup(true); return; }
+    if (act === 'closesetup') { setupMode = ''; paintSetup(true); return; }
     if (act === 'detect') { const m = root.querySelector('[data-slot="sharemsg"]'); if (m) m.textContent = '正在检测…'; return detect(true); }
     if (act === 'mkshare') { b.disabled = true; b.textContent = '请在 Windows 弹窗里确认…'; const r = await invoke('create-share'); b.disabled = false; b.textContent = '一键新建共享（需要管理员确认一次）'; if (r && r.ok) { toast('共享已建好'); setupMode = ''; await load(true); } else { const m = root.querySelector('[data-slot="sharemsg"]'); if (m) m.innerHTML = `<span class="cc-err">${esc((r && r.error) || '没建成')}</span>`; } return; }
     if (act === 'create') { const n = root.querySelector('[data-slot="newname"]').value; const r = await invoke('new-crew', { name: n }); if (!r || r.ok === false) return err((r && r.error) || '没建成'); cur = r.crew.id; setupMode = ''; tab = 'mem'; userPickedTab = true; toast('团队建好了，去「成员」里邀请同事吧'); await load(true); return; }
@@ -1291,10 +1411,11 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {}, onUnread 
       await load(true); return;
     }
     if (act === 'declinetask') {
+      const taskRec = (c.tasks || []).find(x => x.id === b.dataset.id);
       const r = await invoke('task-decline', { crewId: c.id, id: b.dataset.id });
       if (r && r.ok === false) return toast(r.error || '操作失败');
       taskDraftCache.delete(b.dataset.id); taskDirectOpen.delete(b.dataset.id);
-      toast('已婉拒该委托');
+      toast(taskRec && taskRec.localResearch ? '已取消本地调研' : '已婉拒该委托');
       await load(true); return;
     }
     if (act === 'opentasksession') {
@@ -1321,6 +1442,7 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {}, onUnread 
     }
     if (act === 'sendtaskresult') {
       const tid = b.dataset.id;
+      const taskRec = (c.tasks || []).find(x => x.id === tid);
       const card = b.closest('[data-edit-scope]') || root;
       const box = card.querySelector('[data-slot="taskdraft"]');
       const text = box ? box.value : '';
@@ -1330,7 +1452,7 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {}, onUnread 
       if (!r || r.ok === false) return toast((r && r.error) || '回传失败');
       if (box) { box.value = box.defaultValue = ''; box.dataset.touched = '0'; }
       taskDraftCache.delete(tid);
-      toast('已回传委托结论给同事');
+      toast(taskRec && taskRec.localResearch ? '已回复原线程' : '已回传委托结论给同事');
       await load(true); return;
     }
     if (act === 'sharetaskfile') {
@@ -1346,13 +1468,112 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {}, onUnread 
     }
     if (act === 'setanswerdir') {
       const nextDir = b.dataset.path || '';
-      const prevDir = (snap && snap.answerDir) || '';
-      const tip = prevDir
-        ? `把可外答资料目录从「${prevDir}」换成「${nextDir}」？自动代答会按新目录里的内容回答同事。`
-        : `把「${nextDir}」设为可外答资料目录？自动代答会按这份内容回答同事，请确认内容不含敏感信息。`;
+      const tip = `把「${nextDir}」加入我的可外答资料目录？自动代答会按已授权目录里的内容回答同事，请确认内容不含敏感信息。`;
       if (!window.confirm(tip)) return;
-      const r = await invoke('set-settings', { answerDir: nextDir });
-      toast(r && r.ok !== false ? '已设为可外答资料，自动代答将优先按这份资料作答' : (r && r.error) || '没设成功');
+      const r = await invoke('set-settings', { addAnswerDir: nextDir });
+      toast(r && r.ok !== false ? '已加入可外答资料目录' : (r && r.error) || '没设成功');
+      await load(true); return;
+    }
+    if (act === 'rmanswerdir') {
+      const target = b.dataset.path || '';
+      const r = await invoke('set-settings', { removeAnswerDir: target });
+      toast(r && r.ok !== false ? '已取消授权该目录' : (r && r.error) || '操作失败');
+      await load(true); return;
+    }
+    if (act === 'togglewsdir') {
+      const target = b.dataset.path || '';
+      const dirs = snap && Array.isArray(snap.answerDirs) ? snap.answerDirs : [];
+      const exists = dirs.some(d => d.toLowerCase() === target.toLowerCase());
+      const r = await invoke('set-settings', exists ? { removeAnswerDir: target } : { addAnswerDir: target });
+      toast(r && r.ok !== false ? (exists ? '已取消授权该项目目录' : '已授权该项目目录用于外答') : (r && r.error) || '操作失败');
+      await load(true); return;
+    }
+    if (act === 'disablehistory') {
+      const r = await invoke('set-settings', { answerIncludeHistory: false });
+      toast(r && r.ok !== false ? '已关闭历史会话自动代答' : (r && r.error) || '操作失败');
+      await load(true); return;
+    }
+    if (act === 'revokememberhistory') {
+      const r = await invoke('set-settings', { memberHistory: { [b.dataset.id]: '' } });
+      toast(r && r.ok !== false ? '已收回该成员的历史会话放开' : (r && r.error) || '操作失败');
+      await load(true); return;
+    }
+    if (act === 'demotemember') {
+      const r = await invoke('set-settings', { memberRules: { [b.dataset.id]: 'draft' } });
+      toast(r && r.ok !== false ? '已将该成员调为「一律先经我确认」' : (r && r.error) || '操作失败');
+      await load(true); return;
+    }
+    if (act === 'savefaq') {
+      const r = await invoke('save-faq', { crewId: c.id, itemId: b.dataset.id || '', question: b.dataset.q || '', answer: b.dataset.a || '' });
+      toast(r && r.ok !== false ? '已存入常用口径，后续同类提问将优先按此回答' : (r && r.error) || '存入失败');
+      await load(true); return;
+    }
+    if (act === 'clearfaq') {
+      if (!window.confirm('清空全部已保存的常用口径笔记？')) return;
+      const r = await invoke('clear-faq');
+      toast(r && r.ok !== false ? '已清空常用口径笔记' : (r && r.error) || '操作失败');
+      await load(true); return;
+    }
+    if (act === 'lookupdraft') {
+      const id = b.dataset.id;
+      const scope = b.closest('.cc-draft') || root;
+      const box = scope.querySelector('[data-slot="draft"]');
+      b.disabled = true;
+      const prevTxt = b.textContent;
+      b.textContent = '检索本机中…';
+      const r = await invoke('lookup-draft', { crewId: c.id, id, includeHistory: true });
+      b.disabled = false;
+      b.textContent = prevTxt;
+      if (!r || r.ok === false) return toast((r && r.error) || '本机检索失败');
+      if (r.draft) {
+        draftCache.set(id, r.draft);
+        if (box) { box.value = r.draft; box.defaultValue = r.draft; box.dataset.touched = '0'; }
+      }
+      const nSrc = Array.isArray(r.sources) ? r.sources.length : 0;
+      toast(nSrc ? `已结合 ${nSrc} 处本机资料生成草稿，请核对后再寄出` : '本机未命中更多资料，已按上下文起草');
+      await load(true); return;
+    }
+    if (act === 'asktotask') {
+      const id = b.dataset.id;
+      await ensureWorkspaces();
+      const wsList = workspaceMeta.workspaces || [];
+      const firstCwd = (snap && Array.isArray(snap.answerDirs) && snap.answerDirs[0]) || (wsList[0] ? wsList[0].path : '');
+      const wsOpts = wsList.map(w => `<option value="${esc(w.path)}"${w.path === firstCwd ? ' selected' : ''} data-i18n-skip>${esc(w.name)} (${esc(w.path)})</option>`).join('');
+      const customOpt = firstCwd && !wsList.some(w => w.path === firstCwd) ? `<option value="${esc(firstCwd)}" selected data-i18n-skip>${esc(firstCwd)}</option>` : '';
+      const el = $('confirm');
+      el.innerHTML = `<h4><span>拉起本地只读 CodeAgent 深查此问题</span></h4>
+        <div class="cc-kv">
+          <span class="k">调研目录</span><span style="display:flex;gap:6px"><select class="cc-in" data-slot="rtcwd" style="flex:1"><option value="">请选择项目工作目录…</option>${customOpt}${wsOpts}</select><button type="button" class="cc-btn" data-cc="pickrtcwd">选目录</button></span>
+          <span class="k">执行权限</span><span>只读调研（计划模式，不改文件；完成后先给你审阅再回原线程）</span>
+        </div>
+        <div class="row"><span class="msg cc-err" data-slot="rtmsg"></span><button type="button" class="cc-btn" data-cc="cfclose">取消</button><button type="button" class="cc-btn pri" data-cc="startasktask" data-id="${esc(id)}">启动本地只读调研</button></div>`;
+      el.classList.add('show');
+      return;
+    }
+    if (act === 'pickrtcwd') {
+      const r = await invoke('pick-dir');
+      if (r && r.ok && r.path) {
+        const sel = $('confirm').querySelector('[data-slot="rtcwd"]');
+        if (sel) {
+          let opt = [...sel.options].find(o => o.value === r.path);
+          if (!opt) { opt = document.createElement('option'); opt.value = r.path; opt.textContent = r.path; sel.append(opt); }
+          sel.value = r.path;
+        }
+      }
+      return;
+    }
+    if (act === 'startasktask') {
+      const el = $('confirm');
+      const cwd = el.querySelector('[data-slot="rtcwd"]')?.value || '';
+      const msgEl = el.querySelector('[data-slot="rtmsg"]');
+      if (!cwd) { if (msgEl) msgEl.textContent = '请先选择一个项目工作目录'; return; }
+      b.disabled = true;
+      const r = await invoke('ask-to-task', { crewId: c.id, id: b.dataset.id, cwd, mode: 'readonly', workspaceGuard: true });
+      b.disabled = false;
+      if (!r || r.ok === false) { if (msgEl) msgEl.textContent = (r && r.error) || '启动失败'; return; }
+      closeConfirm();
+      toast('已启动本地只读调研会话，完成后会在「待我处理」等你审阅并回原线程');
+      tab = 'todo'; userPickedTab = true;
       await load(true); return;
     }
     if (act === 'pollnow') {
@@ -1467,8 +1688,8 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {}, onUnread 
       inviteOut = r; paintBody(true); return;
     }
     if (act === 'leave') { if (!window.confirm(`离开「${c.name}」？你的信箱里这个团队的内容会删掉，其他成员那边也会把你移出名单。`)) return; await invoke('leave', { crewId: c.id }); cur = ''; await load(true); return; }
-    if (act === 'pickdir') { const r = await invoke('pick-dir'); if (r && r.ok) { const s = await invoke('set-settings', { answerDir: r.path }); if (s && s.ok === false) toast(s.error); await load(true); } return; }
-    if (act === 'cleardir') { await invoke('set-settings', { answerDir: '' }); await load(true); return; }
+    if (act === 'pickdir') { const r = await invoke('pick-dir'); if (r && r.ok) { const s = await invoke('set-settings', { addAnswerDir: r.path }); if (s && s.ok === false) toast(s.error); else toast('已添加资料目录'); await load(true); } return; }
+    if (act === 'cleardir') { await invoke('set-settings', { answerDirs: [] }); await load(true); return; }
     if (act === 'redetect') { const r = await invoke('detect-share'); toast(r && r.ok ? `信箱：${r.share.name}` : (r && r.error) || '没找到'); reload(); }
   });
   root.addEventListener('change', async e => {
@@ -1488,12 +1709,25 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {}, onUnread 
       await load(true);
       return;
     }
+    if ('ccIncludehistory' in t.dataset) {
+      const r = await invoke('set-settings', { answerIncludeHistory: !!t.checked });
+      if (r && r.ok === false) toast(r.error || '没改成');
+      else toast(t.checked ? '已允许自动代答检索历史会话与本机记忆（已自动挡密钥与私聊）' : '已关闭历史会话自动代答');
+      await load(true);
+      return;
+    }
     if (t.dataset.rule) { await invoke('set-settings', { rules: { [t.dataset.rule]: t.value } }); await load(true); return; }
     if (t.dataset.taskCwd) { taskCwdMap.set(t.dataset.taskCwd, t.value); return; }
     if (t.dataset.taskMode) { taskModeMap.set(t.dataset.taskMode, t.value); return; }
     if (t.dataset.taskGuard) { taskGuardMap.set(t.dataset.taskGuard, !!t.checked); paintBody(true); return; }
     if (t.dataset.memberRule) {
       const r = await invoke('set-settings', { memberRules: { [t.dataset.memberRule]: t.value } });
+      if (r && r.ok === false) toast(r.error || '没改成');
+      await load(true);
+      return;
+    }
+    if (t.dataset.memberHistory) {
+      const r = await invoke('set-settings', { memberHistory: { [t.dataset.memberHistory]: t.value } });
       if (r && r.ok === false) toast(r.error || '没改成');
       await load(true);
       return;

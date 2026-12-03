@@ -120,6 +120,46 @@ const {
 } = require('./main/session-auto-suspend.js');
 // 低开销模式的会话与运行期节能（2026-11-23 P1 v2，L1–L6）：跟随 optionalFeatures 的总开关，建窗前初始化（见 low-overhead:set 旁）。
 let lowOverheadController = null;
+// 按电脑配置分档（2026-12-03，core/hardware-tier.js）：建在 optionalFeatures 之后；早于它被问到时一律按高配（= 现状）。
+var hardwareTier = null;
+function currentTierPolicy() {
+  const lib = require('./core/hardware-tier');
+  try { return lib.effectivePolicy(hardwareTier ? hardwareTier.tier() : 'high', optionalFeatures.lowOverhead() === true); }
+  catch { return lib.HIGH_POLICY; }
+}
+function effectiveKeepAliveNow() {
+  try {
+    // 档位只在低开销模式开着时生效（审查 S3）：模式关着时就是设置里存的值。
+    if (optionalFeatures.lowOverhead() !== true) return optionalFeatures.lowOverheadKeepAlive();
+    return require('./core/hardware-tier').effectiveKeepAlive({ tier: hardwareTier ? hardwareTier.tier() : 'high',
+      userKeepAlive: optionalFeatures.lowOverheadKeepAlive(), userSet: optionalFeatures.lowOverheadKeepAliveSet() });
+  } catch { try { return optionalFeatures.lowOverheadKeepAlive(); } catch { return 2; } }
+}
+function addTierProtectedSessionIds(ids) {
+  try {
+    for (const [sid, s] of sessionManager?.sessions?.entries?.() || []) {
+      if (s?.info?.hubTeamMember || global.__teamService?.teamOfMember?.(sid) || global.__teamService?.teamOfLead?.(sid)
+        || sessionManager.channelHoldsSession?.(sid) === true) ids.add(sid);
+    }
+  } catch { /* 读不到就按已有保护 */ }
+  return ids;
+}
+// 群聊成员是否有在途的回合（轻载 / 标准档允许闲置成员休眠时用）：正在等它回复、群里有轮次或工作流在跑、它有待送达的输入；
+// 另外置顶的群聊、开着编排 / 串行工作流 / 文件交接的群聊，成员一律当作在用（审查 P1：看群聊时没有「当前会话」可豁免）。
+function meetingMemberBusy(sessionId, info) {
+  try {
+    const meeting = info && info.meetingId ? meetingManager.getMeeting(info.meetingId) : null;
+    if (meeting && (meeting.pinned || meeting.orchestration?.enabled || meeting.serialWorkflow?.enabled
+      || require('./core/dev-file-workflow').enabled(meeting) || require('./core/delivery-workflow').enabled(meeting))) return true;
+    if (groupChatDispatcher?.getActiveWatchers?.()?.has?.(sessionId)) return true;
+    const meetingId = info && info.meetingId;
+    if (meetingId && (groupChatDispatcher?.isMeetingTurnInFlight?.(meetingId) || require('./main/ipc/groupchat-rescue-handlers.js').workflowBusy({
+      loopEngine: global.__loopEngine, deliveryEngine: global.__deliveryEngine,
+      devFileEngine: global.__devFileEngine, squadEngine: global.__squadEngine,
+    }, meetingId))) return true;
+    return promptOperations?.isAssistantSubmissionPending?.(sessionId) === true;
+  } catch { return true; }
+}
 const { createAutoTitleManager } = require('./main/auto-title-manager.js');
 const {
   parseCodexUsage,
@@ -2487,6 +2527,7 @@ registerMeetingIpc(ipcMain, {
 // Group Chat Mode dispatch
 // =====================================================================
 groupChatDispatcher = createGroupChatDispatcher({
+  prepareTurnTargets: (meeting, args) => tierMemberWakeInstance().prepareTurn(meeting, args),
   confirmSessionModel: (...args) => sessionOperations.confirmSessionModel(...args),
   recoverLaunchAuth:(session,failure)=>launchAuth.recover(session.kind,{...session,model:session.currentModel?.id},failure),
   cliReadyDetector,
@@ -2525,6 +2566,24 @@ try {
   require('./main/groupchat/squad-engine').registerSquadIpc(ipcMain, () => global.__squadEngine);
 } catch (e) { console.warn('[squad] engine init failed:', e && e.message); }
 
+// 轻载 / 标准档允许闲置群聊成员休眠（2026-12-03）：每轮派发开跑前（dispatcher runGroupChatTurn，所有入口共用）先唤醒
+// 这轮目标里休眠的成员（与定时发送 prepareMeeting、侧栏点开群聊同一做法），否则普通派发会把休眠成员当作缺席。
+// 高配档、从没被自动休眠收走成员的群聊不进这里。
+var tierMemberWake = null;
+function tierMemberWakeInstance() {
+  if (tierMemberWake) return tierMemberWake;
+  tierMemberWake = require('./main/groupchat/tier-member-wake').createTierMemberWake({
+  isEnabled: () => Number(currentTierPolicy().groupMemberIdleMs) > 0,
+  getMeeting: id => meetingManager.getMeeting(id),
+  getSession: sid => sessionManager.getSession(sid),
+  loadMeta: sid => (typeof sid === 'string' && /^[a-zA-Z0-9_-]{1,160}$/.test(sid) ? require('./core/session-store').loadSessionFile(sid, { strict: true }) : null),
+  resumeSession: meta => resumeSession(meta),
+  setMeetingIdle: id => { const updated = meetingManager.updateMeeting(id, { status: 'idle' }); if (updated) sendToRenderer('meeting-updated', { meeting: updated }); },
+  emit: (channel, payload) => sendToRenderer(channel, payload),
+  logger: console,
+  });
+  return tierMemberWake;
+}
 const groupTurnControls = {
   dispatchGroupChatTurn: (meetingId, args) => global.__squadEngine
     ? global.__squadEngine.userTurn(meetingId, args, routeUserGroupTurn)
@@ -2761,7 +2820,17 @@ sessionAutoSuspendScheduler = createSessionAutoSuspendScheduler({
     const names = [...visible.map(t => `「${t}」`), ...(assistants ? [`${assistants} 个助理后台会话`] : [])].join('、');
     sendToRenderer('session-notice', { level: 'warning', message: `内存占用 ${Math.round(usage * 100)}%，已自动休眠早已答完的 ${names}，点会话即可唤醒、记录都在。` });
   },
-  getProtectedSessionIds: () => collectProtectedSessionIds({
+  // 按电脑配置分档（2026-12-03）：轻载 / 标准档的闲置时长、群聊成员、可用内存绝对值自救；高配档 = 现状。
+  getTierPolicy: () => currentTierPolicy(),
+  // 可用内存 = 物理可用与 Windows 提交量剩余取小（process.getSystemMemoryInfo，不起进程）；读不到提交量只看物理内存。
+  getFreeBytes: () => require('./core/hardware-tier').readMemory().effectiveFreeBytes,
+  isMeetingMemberBusy: (sessionId, info) => meetingMemberBusy(sessionId, info),
+  onMemoryRescue: ({ requested }) => {
+    const visible = requested.filter(r => !HUB_PET_ASSISTANT_PURPOSES.has(r.purpose));
+    for (const r of visible) sendToRenderer('session-notice', { level: 'warning', message: `内存不足，已休眠「${r.title || '未命名会话'}」，点开即恢复` });
+  },
+  getProtectedSessionIds: () => {
+    const ids = collectProtectedSessionIds({
     agentLeagueBridge,
     groupChatDispatcher,
     loopEngine: global.__loopEngine,
@@ -2769,7 +2838,10 @@ sessionAutoSuspendScheduler = createSessionAutoSuspendScheduler({
     studyBridge,
     getCompanyMeetings: () => companyAssistantService && companyAssistantService.meetings,
     getWelinkLinkedIds: () => welinkLinkDetector.linkedIds(),
-  }),
+  });
+    if (currentTierPolicy().tier !== 'high') addTierProtectedSessionIds(ids);
+    return ids;
+  },
   // 休眠记录同时写进日志文件（2026-10-16）：以前只打在控制台，公司那边查日志以为 Hub 没有自动休眠。
   logger: (() => {
     const write = require('./core/window-keep-rendering.js').createWindowEventLog(path.join(getHubDataDir(), 'logs', 'session-suspend.log'), { logger: {} });
@@ -3233,6 +3305,18 @@ const optionalFeatures = require('./core/optional-features').createOptionalFeatu
   detectFreshInstall: !isIsolatedHub() || process.env.CLAUDE_HUB_E2E_FRESH_INSTALL === '1',
 });
 require('./core/optional-features').registerActive(optionalFeatures);
+// 按电脑配置分档（2026-12-03）：内存、核数当场读；显卡、系统盘在界面起来后后台读一次（缓存在数据目录 hardware-tier.json）。
+// 隔离测试实例没设 AI_HUB_HW_TIER 时按高配（= 现状），测试结果不随跑测试的机器变。
+try {
+  hardwareTier = require('./core/hardware-tier').createHardwareTier({
+    dataDir: getHubDataDir(), getSetting: () => optionalFeatures.perfTier(), isolated: isIsolatedHub(),
+    getGPUInfo: () => app.getGPUInfo('basic'),
+  });
+  // 老用户自动生效：轻载 / 标准档、从没对低开销模式表过态 → 打开，并留一次「恢复原样」提示条。
+  if (optionalFeatures.applyTierAuto(hardwareTier.info())) console.log(`[hardware-tier] 按本机配置（${hardwareTier.info().label}）自动开启低开销模式`);
+  app.whenReady().then(() => { const t = setTimeout(() => { void hardwareTier.probe().catch(() => {}); }, 15000); t.unref?.(); });
+  hardwareTier.onChange(() => { try { sendToRenderer('low-overhead:changed', lowOverheadState()); } catch { /* 窗口还没建 */ } });
+} catch (error) { console.warn('[hardware-tier] setup failed:', error && error.message); }
 console.log(`[low-overhead] 判定=${optionalFeatures.installKind()} 低开销模式=${optionalFeatures.lowOverhead() ? '开' : '关'}`);
 // 关窗口最小化到托盘（2026-11-12）：开关也放「可选功能」，默认关。
 var trayController = null;
@@ -3312,9 +3396,25 @@ function optionalFeatureList() {
   return out;
 }
 // enabled 与 on 同值（P1 的界面读 enabled）；keepAlive＝开着时保活几个会话（1–3，默认 2）。
+function tierSnapshotText(liveEntries = []) {
+  try {
+    const t = hardwareTier ? hardwareTier.info() : null;
+    const live = liveEntries.filter(e => !/^(dormant|closed)$/.test(String(e?.info?.status || ''))).length;
+    const dormant = (lastPersistedSessions || []).filter(x => x && x.status === 'dormant').length;
+    const m = require('./core/hardware-tier').readMemory();
+    const gb = b => (Number(b) / 1024 ** 3).toFixed(1);
+    const commit = m.commitFreeBytes != null ? ` · 提交量剩余 ${gb(m.commitFreeBytes)}/${gb(m.commitTotalBytes)} GB` : '';
+    return `档位 ${t ? `${t.label} · 来源 ${t.sourceLabel || t.source}` : '未知'} · 保活 ${effectiveKeepAliveNow()} 个 · 活会话 ${live} 个 · 休眠会话 ${dormant} 个${commit}`;
+  } catch { return '档位读取失败'; }
+}
 function lowOverheadState() {
   const on = optionalFeatures.lowOverhead();
-  return { on, enabled: on, keepAlive: optionalFeatures.lowOverheadKeepAlive(), hintPending: optionalFeatures.lowOverheadHintPending(), installKind: optionalFeatures.installKind() };
+  // tier：本机档位（界面设置页顶行、提示条）；policy：此刻生效的档位策略（界面侧动画、终端回滚、代码块折叠读它）。
+  let tier = null;
+  try { tier = hardwareTier ? hardwareTier.info() : null; } catch { tier = null; }
+  return { on, enabled: on, keepAlive: effectiveKeepAliveNow(), keepAliveUserSet: optionalFeatures.lowOverheadKeepAliveSet(),
+    hintPending: optionalFeatures.lowOverheadHintPending(), installKind: optionalFeatures.installKind(),
+    tier, policy: currentTierPolicy(), tierNotice: optionalFeatures.tierNotice() };
 }
 function broadcastOptionalFeatures() {
   const list = optionalFeatureList();
@@ -3416,7 +3516,7 @@ ipcMain.handle('low-overhead:set', async (_event, request = {}) => {
 });
 // 建窗前就按持久化真值初始化（Codex R2）：L4/L6/L3 立即按模式运行，界面任何时刻问 low-overhead:state 都是真值。
 lowOverheadController = require('./main/low-overhead-controller.js').createLowOverheadController({
-  getMode: () => ({ on: optionalFeatures.lowOverhead(), keepAlive: optionalFeatures.lowOverheadKeepAlive() }),
+  getMode: () => ({ on: optionalFeatures.lowOverhead(), keepAlive: effectiveKeepAliveNow() }),
   sessionManager,
   stateStore,
   getSearchService: () => sessionSearchService,
@@ -3438,6 +3538,26 @@ lowOverheadController = require('./main/low-overhead-controller.js').createLowOv
 try { lowOverheadController.start(); }
 catch (error) { console.warn('[low-overhead] start failed:', error && error.message); }
 ipcMain.handle('low-overhead:dismiss-hint', () => { optionalFeatures.dismissLowOverheadHint(); sendToRenderer('low-overhead:changed', lowOverheadState()); return { ok: true }; });
+// 本机档位（2026-12-03）：设置页下拉改档即时生效；手动选轻载 / 标准而低开销模式关着时，一并打开（档位策略只在模式开着时生效）。
+ipcMain.handle('hardware-tier:set', (_event, request = {}) => {
+  try {
+    const choice = optionalFeatures.setPerfTier(request && request.tier);
+    if ((choice === 'light' || choice === 'standard') && !optionalFeatures.lowOverhead()) optionalFeatures.setLowOverhead(true);
+    lowOverheadController?.sync();
+    hardwareTier?.changed();   // 经 onChange 推一次 low-overhead:changed（不再重复广播）
+    return { ok: true, ...lowOverheadState() };
+  } catch (error) { return { ok: false, error: error && error.message ? error.message : String(error), ...lowOverheadState() }; }
+});
+// 「已按本机配置开启省资源模式」提示条：恢复原样＝关掉低开销模式并记为用户已表态；知道了＝只收起提示。
+ipcMain.handle('low-overhead:tier-notice', (_event, request = {}) => {
+  try {
+    if (request && request.restore === true) { optionalFeatures.setLowOverhead(false); lowOverheadController?.sync(); }
+    else optionalFeatures.dismissTierNotice();
+    const state = lowOverheadState();
+    sendToRenderer('low-overhead:changed', state);
+    return { ok: true, ...state };
+  } catch (error) { return { ok: false, error: error && error.message ? error.message : String(error) }; }
+});
 // 「资源与后台」页的当前占用：只在页面开着时按需采样（两次采样之间才算得出 CPU），不常驻。
 let resourceUsageInspector = null;
 ipcMain.handle('resource-usage:snapshot', async (_event, options) => {
@@ -4483,6 +4603,10 @@ const memoryPressureWatch = require('./main/memory-pressure-watch').createMemory
   getSessionManager: () => sessionManager,
   isLowOverheadOn: () => { try { return optionalFeatures.lowOverhead() === true; } catch { return false; } },
   send: payload => sendToRenderer('memory-pressure:changed', payload),
+  // 只给轻载 / 标准档的新建预估用：物理可用与提交量剩余取小（高配档不调预估）。
+  getFreeBytes: () => require('./core/hardware-tier').readMemory().effectiveFreeBytes,
+  // 提交量只提示（所有档位，含高配档唯一的新增行为）：剩余低于上限 8% 时走现有内存紧张提示，不自动休眠。
+  readCommit: () => require('./core/hardware-tier').readMemory(),
   // 受保护会话（同自动休眠与低开销软上限）+ 组队负责人与成员（组队流程自己休眠和唤醒）。
   getProtectedSessionIds: () => {
     const ids = collectProtectedSessionIds({
@@ -4502,6 +4626,17 @@ const memoryPressureWatch = require('./main/memory-pressure-watch').createMemory
 memoryPressureWatch.start();
 ipcMain.handle('memory-pressure:state', async () => {
   try { return { ok: true, ...(await memoryPressureWatch.check({ measure: true })) }; } catch (error) { return { ok: false, error: error && error.message }; }
+});
+// 新建会话前预估（2026-12-03，轻载 / 标准档且低开销模式开着）：只提示、不阻拦；高配档恒为不提示。
+ipcMain.handle('memory-pressure:preflight', (_event, request = {}) => {
+  try {
+    const tp = currentTierPolicy();
+    if (!tp.newSessionPreflight) return { ok: true, warn: false, tier: tp.tier };
+    return { ...memoryPressureWatch.preflight({ kind: String(request?.kind || ''), runMode: String(request?.runMode || ''), floorBytes: tp.memoryFloorBytes }), tier: tp.tier };
+  } catch (error) { return { ok: false, warn: false, error: error && error.message }; }
+});
+ipcMain.handle('memory-pressure:suspend-oldest', async (_event, request = {}) => {
+  try { return await memoryPressureWatch.suspendOldest(Number(request?.count) || 1); } catch (error) { return { ok: false, error: error && error.message, requested: 0 }; }
 });
 ipcMain.handle('memory-pressure:suspend-idle', async () => {
   try { return await memoryPressureWatch.suspendIdle(); } catch (error) { return { ok: false, error: error && error.message }; }
@@ -5632,7 +5767,9 @@ require('./main/ipc/boot-splash-handlers').registerBootSplashIpc(ipcMain, { data
               const os = require('os'), mb = n => Math.round(n / 1048576);
               return `${fallbackMessage(hookBinding)} · 会话 ${list.length} 个（${Object.entries(kinds).map(([k, n]) => `${k} ${n}`).join('、') || '无'}）· 主进程内存 ${mb(process.memoryUsage().rss)} MB · 系统剩余 ${mb(os.freemem())}/${mb(os.totalmem())} MB · 已运行 ${Math.round(process.uptime() / 60)} 分钟`
                 // R59：低开销模式开没开、各会话进程树合计占多少（缓存 1 分钟，打开反馈窗口时顺手刷新，提交时一般已量好）。
-                + ` · ${require('./main/memory-pressure-watch').runtimeText({ lowOverheadOn: optionalFeatures?.lowOverhead?.() === true, allMem: memoryPressureWatch.allMemCached() })}`;
+                + ` · ${require('./main/memory-pressure-watch').runtimeText({ lowOverheadOn: optionalFeatures?.lowOverhead?.() === true, allMem: memoryPressureWatch.allMemCached() })}`
+                // 按电脑配置分档（2026-12-03）：档位、来源、保活数、活会话与休眠会话数（只进一键反馈，不进心跳）。
+                + ` · ${tierSnapshotText(list)}`;
             } catch (e) { return '读取失败：' + e.message; } })() }) });
         registerHubFeedbackIpc(ipcMain, feedbackService);
         // AI_HUB_FEEDBACK_RETRY_MS 只供隔离 E2E 缩短补发间隔；正常每 10 分钟一轮、启动 1 分钟后先试一次。
@@ -5679,6 +5816,25 @@ require('./main/ipc/boot-splash-handlers').registerBootSplashIpc(ipcMain, { data
             getRecentSessions: () => [...sessionManager.getAllSessions(), ...(() => { try { return lastPersistedSessions; } catch { return []; } })()],
             focusSession: sessionId => { try { focusPrimaryWindow(); sendToRenderer('desktop-notification:open-session', { sessionId }); } catch { /* 窗口未就绪 */ } },
             closeSession: id => require('./core/company-ai-tasks').closeOwnedSession(sessionManager, id),
+          },
+          localKnowledgeDeps: {
+            searchSessions: req => sessionSearchService?.search?.(req, buildSessionSearchSnapshot),
+            listMemoryFiles: () => hubMemoryService?.catalog?.(false),
+            resolveSessionMeta: id => {
+              const sid = String(id || '').trim();
+              if (!sid || !/^[a-zA-Z0-9._-]{1,128}$/.test(sid)) return null;
+              const live = sessionManager?.getSession?.(sid);
+              if (live) return { purpose: live.purpose || '', cwd: live.cwd || '', title: live.title || '', hiddenFromSidebar: !!live.hiddenFromSidebar };
+              try {
+                const persisted = Array.isArray(lastPersistedSessions)
+                  ? lastPersistedSessions.find(s => s && (s.hubId === sid || s.id === sid))
+                  : null;
+                if (persisted) return { purpose: persisted.purpose || '', cwd: persisted.cwd || '', title: persisted.title || '', hiddenFromSidebar: !!persisted.hiddenFromSidebar };
+              } catch { /* 尚未持久化 */ }
+              const stored = require('./core/session-store').loadSessionFile(sid, { strict: true });
+              if (stored) return { purpose: stored.purpose || '', cwd: stored.cwd || '', title: stored.title || '', hiddenFromSidebar: !!stored.hiddenFromSidebar };
+              return null;
+            },
           },
           publishNotice: notice => {
             require('./core/company-assistant/notice-bus').noticeBus().publish(notice);

@@ -16,7 +16,9 @@ const gbOf = bytes => (Number(bytes) / GB).toFixed(1);
 function hintModel(state, { place = 'sidebar', liteAvailable = false } = {}) {
   if (!state || state.tight !== true) return null;
   const free = Number(state.freeBytes);
-  const head = Number.isFinite(free) && free >= 0 ? `内存 ${pctOf(state.usage)}%，剩 ${gbOf(free)} GB` : `内存 ${pctOf(state.usage)}%`;
+  let head = Number.isFinite(free) && free >= 0 ? `内存 ${pctOf(state.usage)}%，剩 ${gbOf(free)} GB` : `内存 ${pctOf(state.usage)}%`;
+  // 提交量见底（物理内存可能还有余）：说清是提交量，免得用户看到占用不高却被提示紧张。
+  if (state.commitTight && Number(state.commitTotalBytes) > 0) head = `内存提交量剩 ${gbOf(state.commitFreeBytes)} GB（上限 ${gbOf(state.commitTotalBytes)} GB），再开会话可能卡死`;
   let detail;
   if (state.idleCount > 0) {
     detail = state.idleBytes > 0
@@ -44,6 +46,19 @@ function resultText(result) {
   return Number(result.freedBytes) > 0
     ? `已休眠 ${result.requested} 个会话，腾出约 ${gbOf(result.freedBytes)} GB；点会话即可接着用`
     : `已休眠 ${result.requested} 个会话；点会话即可接着用`;
+}
+
+// 新建会话前预估（2026-12-03 按电脑配置分档）：主进程 memory-pressure:preflight 的结果 → 一行文字 + 按钮。不阻拦。
+function preflightModel(advice) {
+  if (!advice || advice.warn !== true) return null;
+  const n = Math.max(0, Number(advice.suggest) || 0);
+  const head = `内存紧张：剩 ${gbOf(advice.freeBytes)} GB，新会话约要 ${gbOf(advice.estimateBytes)} GB`;
+  const detail = n > 0 ? `建议先休眠 ${n} 个闲置会话（最久没用的，点开即恢复）` : '没有可休眠的闲置会话，新建后可能变卡';
+  const actions = [];
+  if (n > 0) actions.push({ id: 'pf-suspend', label: '休眠并新建', primary: true });
+  actions.push({ id: 'pf-go', label: '仍然新建', primary: n === 0 });
+  actions.push({ id: 'pf-cancel', label: '取消', quiet: true });
+  return { head, detail, actions, suggest: n };
 }
 
 const STYLE = `
@@ -74,6 +89,7 @@ function mountMemoryPressureBar({ document: doc, window: win, ipcRenderer, escap
   }
   let state = null;
   let snoozedUntil = 0;
+  let pending = null;   // 新建前预估：等用户选择时的 { resolve }
   let busy = false;
   const results = { sidebar: '', launch: '' };
   const resultTimers = {};
@@ -107,6 +123,7 @@ function mountMemoryPressureBar({ document: doc, window: win, ipcRenderer, escap
   }
 
   function paint(place) {
+    if (place === 'launch' && pending) return;   // 新建前预估的选择还在等用户，不被定时推送盖掉
     const el = host(place);
     if (!el) return;
     const model = hintModel(state, { place, liteAvailable: place === 'launch' && liteAvailable() });
@@ -185,6 +202,8 @@ function mountMemoryPressureBar({ document: doc, window: win, ipcRenderer, escap
     new win.MutationObserver(() => {
       const open = menu.style.display !== 'none' && !menu.hidden;
       if (open && !wasOpen) void refresh();
+      // 启动中心关掉了：等选择的新建前预估按「取消」收尾，不留悬挂（审查 P1）。
+      if (!open && wasOpen && pending) pending.cancel();
       wasOpen = open;
     }).observe(menu, { attributes: true, attributeFilter: ['style', 'hidden'] });
     menu.addEventListener('click', event => {
@@ -192,10 +211,57 @@ function mountMemoryPressureBar({ document: doc, window: win, ipcRenderer, escap
     });
   }
 
+  // 新建会话前：问主进程要不要提示；要提示就在启动中心顶部就地给「休眠并新建 / 仍然新建 / 取消」，等用户选。
+  // 返回 { proceed }：两个新建按钮都 proceed=true（「休眠并新建」先休眠完再返回）；取消 false。
+  async function confirmBeforeCreate({ kind = '', runMode = '' } = {}) {
+    let advice = null;
+    try { advice = await ipcRenderer.invoke('memory-pressure:preflight', { kind, runMode }); } catch { advice = null; }
+    const model = preflightModel(advice);
+    const el = model && host('launch');
+    if (!model || !el) return { proceed: true };
+    if (pending) pending.cancel();
+    return new Promise(resolve => {
+      let settled = false;
+      // 只清自己这一次：较早一次的「休眠并新建」晚到时，不能把新一次的选择条抹掉（审查 P1）。
+      const done = result => {
+        if (settled) return;
+        settled = true;
+        el.removeEventListener('click', onClick, true);
+        if (pending === mine) { pending = null; paint('launch'); }
+        resolve(result);
+      };
+      const mine = { resolve: done, cancel: () => done({ proceed: false }) };
+      pending = mine;
+      const draw = (note = '', disabled = false) => {
+        const buttons = model.actions.map(a => `<button type="button" data-pf-action="${a.id}" class="${a.primary ? 'mp-primary' : ''}${a.quiet ? ' mp-quiet' : ''}"${disabled ? ' disabled' : ''}>${escapeHtml(a.label)}</button>`).join('');
+        el.innerHTML = `<span class="mp-head">${escapeHtml(model.head)}</span><span class="mp-detail">${escapeHtml(note || model.detail)}</span><span class="mp-actions">${buttons}</span>`;
+        el.hidden = false;
+      };
+      async function onClick(event) {
+        const btn = event.target.closest('[data-pf-action]');
+        if (!btn || btn.disabled) return;
+        event.stopPropagation();
+        const action = btn.dataset.pfAction;
+        if (action === 'pf-cancel') return done({ proceed: false });
+        if (action === 'pf-go') return done({ proceed: true });
+        // 休眠并新建：按钮立刻变「休眠中…」，完成后接着新建；休眠失败也照样新建（不阻拦），结果写一行。
+        draw(`正在休眠 ${model.suggest} 个闲置会话…`, true);
+        let result = null;
+        try { result = await ipcRenderer.invoke('memory-pressure:suspend-oldest', { count: model.suggest }); } catch (error) { result = { ok: false, error: error && error.message }; }
+        done({ proceed: true, suspended: result && result.requested || 0 });
+        showResult('launch', resultText(result));
+      }
+      el.addEventListener('click', onClick, true);
+      draw();
+      try { el.scrollIntoView({ block: 'nearest' }); } catch { /* 老环境没有 */ }
+    });
+  }
+
   void refresh();
-  const api = { refresh, state: () => state, paint: paintAll };
+  const api = { refresh, state: () => state, paint: paintAll, confirmBeforeCreate };
   if (win) win.__hubMemoryPressureBar = api;
   return api;
 }
 
-module.exports = { mountMemoryPressureBar, hintModel, resultText, SNOOZE_MS };
+module.exports = {
+  preflightModel, mountMemoryPressureBar, hintModel, resultText, SNOOZE_MS };

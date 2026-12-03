@@ -21,9 +21,17 @@ function isInfinite(animation) {
   } catch { return false; }
 }
 
-function graceFor(name) { return LOADER_NAMES.has(String(name || '')) ? LOADER_GRACE_MS : STATUS_GRACE_MS; }
+// 按电脑配置分档（2026-12-03）：轻载档（tierAnimation = 'none'）状态类无限动画一出现就停、回到静态样式；
+// 短时加载转圈照常给时间（操作要有「正在进行」的反馈）。标准、高配档与原来相同。
+function graceFor(name, tierAnimation = 'normal') {
+  if (LOADER_NAMES.has(String(name || ''))) return LOADER_GRACE_MS;
+  return tierAnimation === 'none' ? 0 : STATUS_GRACE_MS;
+}
+function currentTierAnimation() {
+  try { return String(globalThis.window?.__hubLowOverhead?.tierPolicy?.()?.animation || 'normal'); } catch { return 'normal'; }
+}
 
-function installAnimationBudget({ doc = globalThis.document, setTimer = setTimeout, storage = globalThis.localStorage } = {}) {
+function installAnimationBudget({ doc = globalThis.document, setTimer = setTimeout, storage = globalThis.localStorage, getTierAnimation = currentTierAnimation } = {}) {
   if (!doc || typeof doc.addEventListener !== 'function') return null;
   try { if (storage && storage.getItem('hub.animationBudget') === 'off') return null; } catch {}
   const scheduled = new WeakSet();
@@ -42,11 +50,24 @@ function installAnimationBudget({ doc = globalThis.document, setTimer = setTimeo
     for (const animation of list) {
       if (animation.animationName !== event.animationName || scheduled.has(animation) || !isInfinite(animation)) continue;
       scheduled.add(animation);
-      setTimer(() => settle(animation), graceFor(event.animationName));
+      let tierAnimation = 'normal';
+      try { tierAnimation = getTierAnimation(); } catch { tierAnimation = 'normal'; }
+      setTimer(() => settle(animation), graceFor(event.animationName, tierAnimation));
     }
   }
   doc.addEventListener('animationstart', onStart, true);
-  return { stats: () => ({ settled }), dispose: () => doc.removeEventListener('animationstart', onStart, true) };
+  // 切到轻载档时，已经在跑的状态类无限动画当场停（审查 P2）；加载转圈不动。
+  function settleRunningStatus() {
+    let n = 0;
+    try {
+      for (const animation of doc.getAnimations ? doc.getAnimations() : []) {
+        if (!isInfinite(animation) || LOADER_NAMES.has(String(animation.animationName || ''))) continue;
+        const before = settled; settle(animation); if (settled > before) n++;
+      }
+    } catch { /* 老环境没有 getAnimations */ }
+    return n;
+  }
+  return { stats: () => ({ settled }), settleRunningStatus, dispose: () => doc.removeEventListener('animationstart', onStart, true) };
 }
 
 module.exports = { installAnimationBudget, graceFor, isInfinite, STATUS_GRACE_MS, LOADER_GRACE_MS, LOADER_NAMES };

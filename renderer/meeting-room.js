@@ -4947,6 +4947,23 @@ if (typeof document !== 'undefined') (function () {
   // Stage 2 容错升级：软提醒 banner —— watcher 在 T1=90s/T2=180s 触发，UI 弹非阻塞 banner
   // 提示用户"还在等"，提供"一键提取/跳过/继续等"操作。永不阻塞按钮（按钮 disabled
   // 由 _allParticipantsSettled 决定，与本 banner 无关）。
+  // 发群消息前唤醒休眠成员（2026-12-03 按电脑配置分档，main/groupchat/tier-member-wake.js）：
+  //   开始时顶部横幅「正在唤醒 N 位成员…」；有没唤醒的，换成一句原因（其余成员照常派发）；全部唤醒则收起。
+  ipcRenderer.on('groupchat-member-wake', (_event, payload = {}) => {
+    const meetingId = payload && payload.meetingId;
+    if (!meetingId) return;
+    const view = require('../main/groupchat/tier-member-wake').bannerText(payload);
+    if (!view) {
+      if (_gcSoftBanner.get(meetingId)?.kind === 'wake') _setGcSoftBanner(meetingId, null);
+      return;
+    }
+    _setGcSoftBanner(meetingId, {
+      kind: 'wake', cls: view.level === 'error' ? 'urgent' : view.level === 'warn' ? 'warn' : '',
+      html: `<div class="mr-gc-soft-alert-msg" data-gc-member-wake="${escapeHtml(payload.phase || '')}"><span class="mr-gc-soft-alert-hint">${escapeHtml(view.text)}</span></div>`
+        + (view.level === 'info' ? '' : '<button class="mr-gc-soft-alert-close" data-gc-banner-close="1" title="关闭提示">×</button>'),
+    });
+  });
+
   ipcRenderer.on('groupchat-soft-alert', (_event, payload = {}) => {
     if (!_acceptGcPush(payload)) return;
     const { meetingId, sid, label, level, mode, turnNum } = payload;

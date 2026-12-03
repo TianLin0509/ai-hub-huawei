@@ -3,10 +3,11 @@
 // 只在公司版、社区开着（没开纯离线模式）时工作；关掉社区时停止读写信箱，页面显示锁定。
 const fs = require('node:fs');
 const path = require('node:path');
-const { createCrewService } = require('../core/community-crew/service');
+const { createCrewService, crewOutboundGuard } = require('../core/community-crew/service');
+const { createLocalKnowledge } = require('../core/community-crew/local-knowledge');
 const { createCrewTaskRunner } = require('./community-crew-task-runner');
 
-function createCommunityCrewMain({ dataDir, isEnabled, communityService, sendToRenderer = () => {}, publishNotice = () => {}, logger = console, selfDistill = () => null, transport, shareTools, httpHost, httpPort, ipCandidates, taskRunner = null, taskSessionDeps = null } = {}) {
+function createCommunityCrewMain({ dataDir, isEnabled, communityService, sendToRenderer = () => {}, publishNotice = () => {}, logger = console, selfDistill = () => null, transport, shareTools, httpHost, httpPort, ipCandidates, taskRunner = null, taskSessionDeps = null, localKnowledge = null, localKnowledgeDeps = null } = {}) {
   const profile = () => {
     let pet = '01-cat', petName = '';
     try { const p = JSON.parse(fs.readFileSync(path.join(dataDir, 'hub-pet.json'), 'utf8')); pet = String(p.role || pet); petName = String(p.petName || ''); } catch { /* 没设过桌宠 */ }
@@ -47,6 +48,20 @@ function createCommunityCrewMain({ dataDir, isEnabled, communityService, sendToR
       dataDir,
       privateMailbox: path.join(dataDir, 'community', 'crew', 'mailbox'),
       ...taskSessionDeps,
+      logger,
+    });
+  }
+  if (localKnowledge) {
+    extra.localKnowledge = localKnowledge;
+  } else if (localKnowledgeDeps && (typeof localKnowledgeDeps.searchSessions === 'function' || typeof localKnowledgeDeps.listMemoryFiles === 'function')) {
+    extra.localKnowledge = createLocalKnowledge({
+      dataDir,
+      privateMailbox: path.join(dataDir, 'community', 'crew', 'mailbox'),
+      searchSessions: localKnowledgeDeps.searchSessions || null,
+      listMemoryFiles: localKnowledgeDeps.listMemoryFiles || null,
+      resolveSessionMeta: localKnowledgeDeps.resolveSessionMeta || null,
+      guardText: crewOutboundGuard,
+      hitBlocked: (text, terms) => Array.isArray(terms) && terms.some(t => t && t.length >= 2 && String(text || '').toLowerCase().includes(t.toLowerCase())),
       logger,
     });
   }

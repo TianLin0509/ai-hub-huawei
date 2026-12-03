@@ -2533,6 +2533,7 @@
     return opts;
   }
 
+  let memoryPreflighting = false;
   async function submitNewSession() {
     if (submitting || checkingCodeagent || accountSaving || (selectedKind === 'codex' && accountReadError)) return null;
     if (selectedKind === 'codeagent') {
@@ -2548,6 +2549,25 @@
       return null;
     }
     setError('');
+    // 新建前内存预估（2026-12-03 按电脑配置分档）：轻载 / 标准档在可用内存不够时就地建议先休眠几个闲置会话；高配档主进程恒答「不提示」。
+    const preflight = window.__hubMemoryPressureBar?.confirmBeforeCreate;
+    if (typeof preflight === 'function') {
+      // 防重入：等内存预估或用户选择期间再点「创建」不再起第二次（审查 P1）；按钮立刻变「检查内存…」并禁用。
+      if (memoryPreflighting) return null;
+      memoryPreflighting = true;
+      const submitEl = document.getElementById('new-session-submit');
+      const before = submitEl ? submitEl.textContent : '';
+      const beforeDisabled = submitEl ? submitEl.disabled : false;
+      if (submitEl) { submitEl.textContent = '检查内存…'; submitEl.disabled = true; }
+      let choice = null;
+      try {
+        choice = await preflight({ kind: selectedKind, runMode: selectedKind === 'codeagent' ? (codeagentLite ? 'serve' : effectiveCodeagentRunMode()) : '' }).catch(() => ({ proceed: true }));
+      } finally {
+        memoryPreflighting = false;
+        if (submitEl) { submitEl.textContent = before; submitEl.disabled = beforeDisabled; }
+      }
+      if (!choice || choice.proceed === false) return null;
+    }
     let workspace = existingWorkspace;
     if (workspaceMode === 'existing' && !workspace) {
       workspace = await chooseExistingPath();
