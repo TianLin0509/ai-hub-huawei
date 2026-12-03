@@ -147,6 +147,7 @@
     q('mine').addEventListener('click', () => { if (!sending) { dialog.close(); void openMine(); } });
     q('mode-switch').addEventListener('click', () => {
       if (sending) return;
+      freshAfterSubmit({ clearMessage: true });
       if (mode === 'issue') {
         manualMode = 'welink';
         applyWelinkMode();
@@ -167,6 +168,7 @@
         if (sending) return;
         catTouched = true;
         unlockUncertain();
+        freshAfterSubmit();
         setCategory(btn.dataset.hfCat);
         scheduleIssuePreview();
       });
@@ -178,9 +180,10 @@
       if (previewOpen) void refreshIssuePreview();
     });
     q('include-errors').addEventListener('change', () => { unlockUncertain(); if (previewOpen) void refreshIssuePreview(); });
-    q('issue-title').addEventListener('input', () => { unlockUncertain(); scheduleIssuePreview(); });
+    q('issue-title').addEventListener('input', () => { unlockUncertain(); freshAfterSubmit(); scheduleIssuePreview(); });
     q('desc').addEventListener('input', () => {
       unlockUncertain();
+      freshAfterSubmit();
       if (mode === 'issue') {
         if (!catTouched) setCategory(issueCore.inferCategory(q('desc').value, issueCat));
         updateTroubleshootNotice();
@@ -288,6 +291,12 @@
         window.__hubToast?.('没能开始重新登录：' + (error?.message || '未知原因') + '。可以到助理页 WeLink 一行点「清除并重新扫码」');
       }
     });
+    const again = box.querySelector('[data-hf-new]');
+    if (again) again.addEventListener('click', event => {
+      event.preventDefault();
+      freshAfterSubmit({ clearMessage: true });
+      dialog.querySelector('[data-hf="desc"]').focus();
+    });
     const joinNow = box.querySelector('[data-hf-join]');
     if (joinNow) joinNow.addEventListener('click', event => { event.preventDefault(); joinAfterSend(true, 0); });
   }
@@ -314,6 +323,7 @@
       previewOpen = false;
       lastIssueSnapshot = null;
       uncertainLocked = false;
+      submitState.resetAll();
       for (const n of ['send', 'wl-send', 'wl-copy', 'issue-submit', 'mode-switch']) dialog.querySelector(`[data-hf="${n}"]`).hidden = true;
       dialog.querySelector('[data-hf="send"]').disabled = false;
       dialog.querySelector('[data-hf="send"]').textContent = '发送';
@@ -468,6 +478,26 @@
     q('mode-switch').hidden = true;
   }
 
+  // 发完之后的按钮状态（Issue #115），规则见 hub-feedback-submit-state.js。
+  const submitState = require('./hub-feedback-submit-state').createSubmitState({
+    button: name => dialog && dialog.querySelector(`[data-hf="${name}"]`),
+    clearBanner: () => message('', ''),
+    removeAgain: () => { const again = dialog && dialog.querySelector('[data-hf="msg"] [data-hf-new]'); if (again) again.remove(); },
+    // 发完把上一条的公开预览、排查提示一起收掉，免得挂着旧内容。
+    onLock: () => {
+      previewOpen = false;
+      dialog.querySelector('[data-hf="issue-preview-box"]').hidden = true;
+      dialog.querySelector('[data-hf="issue-preview-risk"]').hidden = true;
+      dialog.querySelector('[data-hf="preview-toggle"]').textContent = '预览公开内容';
+      updateTroubleshootNotice();
+    },
+  });
+  const markSubmitted = (name, label) => submitState.lock(name, label);
+  function freshAfterSubmit({ clearMessage = false } = {}) {
+    if (!dialog || sending) return;
+    submitState.reset({ clear: clearMessage });
+  }
+
   function unlockUncertain() {
     if (!uncertainLocked || !dialog) return;
     uncertainLocked = false;
@@ -562,9 +592,10 @@
       const viewLink = safeExternalUrl(r.webUrl)
         ? ` <button type="button" class="au-btn small primary" data-hf-url="${esc(r.webUrl)}">在浏览器查看</button>`
         : '';
-      message('ok', `已提交到公司内源 Issue <b>#${esc(r.iid)}</b>，可在「我的反馈」随时查看跟进。${viewLink}`);
+      message('ok', `已提交到公司内源 Issue <b>#${esc(r.iid)}</b>，可在「我的反馈」随时查看跟进。${viewLink} <button type="button" class="au-btn small" data-hf-new>再提一条</button>`);
       dialog.querySelector('[data-hf="desc"]').value = '';
       dialog.querySelector('[data-hf="issue-title"]').value = '';
+      markSubmitted();
       joinAfterSend(input.wantGroup);
       return;
     }
@@ -575,9 +606,10 @@
       const webLink = r.fallbackNewIssueUrl
         ? ` <button type="button" class="au-btn small" data-hf-issue-snapshot>去网页补提内源 Issue</button>`
         : '';
-      message('ok', `内源 Issue 暂未提交（${esc(r.issueReason || '内源暂不可用')}），已自动改发维护人 WeLink（${esc(r.to)}）${r.parts > 1 ? `，分 ${r.parts} 条` : ''}，反馈不会丢失。<div class="hf-msg-actions">${webLink}</div>`);
+      message('ok', `内源 Issue 暂未提交（${esc(r.issueReason || '内源暂不可用')}），已自动改发维护人 WeLink（${esc(r.to)}）${r.parts > 1 ? `，分 ${r.parts} 条` : ''}，反馈不会丢失。<div class="hf-msg-actions">${webLink}<button type="button" class="au-btn small" data-hf-new>再提一条</button></div>`);
       dialog.querySelector('[data-hf="desc"]').value = '';
       dialog.querySelector('[data-hf="issue-title"]').value = '';
+      markSubmitted();
       joinAfterSend(input.wantGroup);
       return;
     }
@@ -684,8 +716,9 @@
       return;
     }
     if (r && r.ok) {
-      message('ok', `已发到维护人的 WeLink（${esc(r.to)}）${r.parts > 1 ? `，分 ${r.parts} 条` : ''}，在你的 WeLink 聊天记录里也能看到。${savedLine(r)}`);
+      message('ok', `已发到维护人的 WeLink（${esc(r.to)}）${r.parts > 1 ? `，分 ${r.parts} 条` : ''}，在你的 WeLink 聊天记录里也能看到。${savedLine(r)}` + ' <button type="button" class="au-btn small" data-hf-new>再提一条</button>');
       dialog.querySelector('[data-hf="desc"]').value = '';
+      markSubmitted('wl-send', '已发送');
       joinAfterSend(input.wantGroup);
       return;
     }
@@ -740,20 +773,20 @@
     finally { ipcRenderer.removeListener('hub-feedback:progress', onProgress); }
     sending = false;
     if (r && r.ok) {
-      btn.textContent = '已发送';
-      message('ok', `${r.via === 'intranet' ? '已发给维护人（公司内网）' : '已发送'}，反馈编号 <b>${esc(r.id)}</b>。维护人会根据附带的说明排查。`);
+      message('ok', `${r.via === 'intranet' ? '已发给维护人（公司内网）' : '已发送'}，反馈编号 <b>${esc(r.id)}</b>。维护人会根据附带的说明排查。 <button type="button" class="au-btn small" data-hf-new>再提一条</button>`);
       dialog.querySelector('[data-hf="desc"]').value = '';
+      markSubmitted('send', '已发送');
       joinAfterSend(want);
       return;
     }
     lastText = (r && r.text) || '';
     const copy = lastText ? ` <a href="#" data-hf-copy>复制内容</a>` : '';
     if (r && r.queued) {
-      btn.textContent = '已存好';
       const where = r.savedTo ? `<br>同样的内容也存到了：<span class="hf-path">${esc(r.savedTo)}</span> <a href="#" data-hf-open="${esc(r.savedTo)}">打开所在文件夹</a>` : '';
       void refreshOutbox();
-      message('warn', `这次没送到维护人电脑，已存好，会自动补发（每 10 分钟试一次，最多保留 30 天）。${where}<br>着急的话可以${copy || '把上面的文件'}贴到 WeLink 发给维护人。<br><small>原因：${esc(r.reason || '未知')}</small>`);
+      message('warn', `这次没送到维护人电脑，已存好，会自动补发（每 10 分钟试一次，最多保留 30 天）。${where}<br>着急的话可以${copy || '把上面的文件'}贴到 WeLink 发给维护人。<br><small>原因：${esc(r.reason || '未知')}</small> <button type="button" class="au-btn small" data-hf-new>再提一条</button>`);
       dialog.querySelector('[data-hf="desc"]').value = '';
+      markSubmitted('send', '已存好');
       return;
     }
     btn.disabled = false; btn.textContent = '重新发送';

@@ -70,7 +70,7 @@ function createSelfPortrait({ ipcRenderer, rerender = () => {}, flash = () => {}
     st.loading = true;
     try {
       const r = await invoke('self-distill:status');
-      st.status = r; st.portrait = r.portrait || null; st.running = !!r.running; st.error = '';
+      st.status = r; st.portrait = r.portrait || null; st.running = !!r.running; st.error = ''; st.empty = r.empty || null;
     } catch (e) {
       // 主进程还没有这组接口（旧版本）：如实说明，不假装能用。
       st.error = /No handler registered/i.test(e?.message || '') ? '这个版本还没装好「蒸馏自己」，更新后再试' : e.message;
@@ -80,6 +80,8 @@ function createSelfPortrait({ ipcRenderer, rerender = () => {}, flash = () => {}
     if (!ev || !ev.step) return;
     st.last = ev;
     if (ev.step === 'error') { st.running = false; st.error = ev.text || '蒸馏没成功'; rerender(); return; }
+    // 一条本人消息都没取到：停下，就地给原因和下一步按钮（主进程同时记在 status.empty 里，重开页面也在）。
+    if (ev.step === 'empty') { st.running = false; st.steps = {}; st.empty = ev; rerender(); return; }
     if (ev.step === 'done') { st.running = false; st.steps = {}; flash(ev.text || '画像已更新'); void load(); return; }
     st.running = true; st.steps[ev.step] = ev;
     rerender();
@@ -88,9 +90,18 @@ function createSelfPortrait({ ipcRenderer, rerender = () => {}, flash = () => {}
   // 别处改了画像（另一个窗口、蒸馏完成、删除）：已经打开过就重读一次。
   function onChanged() { if (st.loaded && !st.loading) void load(); }
   ipcRenderer.on?.('self-distill:changed', onChanged);
-  async function runDistill(statsOnly = false, useDefault = false) {
-    st.running = true; st.steps = {}; st.last = { step: 'collect', text: '正在取材…' }; st.error = ''; rerender();
-    try { await invoke('self-distill:run', statsOnly ? { statsOnly: true } : useDefault ? { useDefault: true } : {}); } catch (e) { st.running = false; st.error = e.message; rerender(); }
+  async function runDistill(statsOnly = false, useDefault = false, refresh = false) {
+    st.running = true; st.steps = {}; st.empty = null; st.last = { step: 'collect', text: refresh ? '正在从 WeLink 取最近的消息…' : '正在取材…' }; st.error = ''; rerender();
+    try { await invoke('self-distill:run', statsOnly ? { statsOnly: true } : useDefault ? { useDefault: true } : refresh ? { refresh: true } : {}); } catch (e) { st.running = false; st.error = e.message; rerender(); }
+  }
+  // 「扩大到近 100 天」：后台补建长期档案，按钮立刻变「正在开始补建…」，建好后主进程自动重新蒸馏。
+  async function startBackfill() {
+    st.busy = 'backfill'; st.error = ''; rerender();
+    try {
+      await invoke('self-distill:backfill');
+      st.empty = null; flash('已开始补建长期档案（约 1 小时），建好后自动重新蒸馏');
+      await load();
+    } catch (e) { st.error = e.message; } finally { st.busy = ''; rerender(); }
   }
   async function savePatch(patch, done = '已保存') {
     st.busy = 'save'; rerender();
@@ -122,6 +133,8 @@ function createSelfPortrait({ ipcRenderer, rerender = () => {}, flash = () => {}
     const p = st.portrait;
     if (op === 'sd-reload') { await load(); return; }
     if (op === 'sd-run') { await runDistill(d.stats === '1', d.default === '1'); return; }
+    if (op === 'sd-fetch') { await runDistill(false, false, true); return; }
+    if (op === 'sd-archive') { await startBackfill(); return; }
     if (op === 'sd-backend') { await useBackend(d.k || 'codeagent'); return; }
     if (op === 'sd-delete') {
       confirm({ title: '删除全部画像？', body: '画像和蒸馏的中间结果都会从本机删除；助理、分身、桌宠、社区、PPT 立刻恢复原样。可以随时重新蒸馏。', yes: '全部删除', run: async () => {
@@ -209,11 +222,26 @@ function createSelfPortrait({ ipcRenderer, rerender = () => {}, flash = () => {}
     if (!s.reason) return '';
     return `<div class="avx-bn w slim">${esc(s.reason)}${/登录/.test(s.reason) ? '<button class="avx-btn s p" data-av="scan">就地扫码登录</button>' : ''}<button class="avx-btn s" data-av="sd-reload">重新检查</button></div>`;
   }
+  // 0 条时的原因条：一句人话 + 下一步按钮（重新登录 / 立即取数 / 扩大到近 100 天）。
+  function emptyBox() {
+    const e = st.empty;
+    if (!e || st.running) return '';
+    const btn = (a, i) => (a.op === 'scan' ? `<button class="avx-btn s${i ? '' : ' p'}" data-av="scan">${esc(a.label)}</button>`
+      : `<button class="avx-btn s${i ? '' : ' p'}" data-av="${esc(a.op)}" ${st.busy ? 'disabled' : ''}>${a.op === 'sd-archive' && st.busy === 'backfill' ? '正在开始补建…' : esc(a.label)}</button>`);
+    return `<div class="avx-bn w slim sd-empty" data-sd-empty="${esc(e.code || '')}"><span>没取到你自己发的消息：${esc(e.text || '')}</span>${(e.actions || []).map(btn).join('')}</div>`;
+  }
+  // 补建长期档案进行中：一直显示进度和已用时间，不像卡住。
+  function backfillLine() {
+    const b = st.status?.backfill;
+    if (!b || st.empty) return '';
+    const mins = b.startedAt ? Math.max(0, Math.round((Date.now() - b.startedAt) / 60000)) : 0;
+    return `<div class="avx-bn slim sd-backfill">正在补建长期档案（约 1 小时${b.total ? `，${Number(b.done)}/${Number(b.total)} 个会话` : ''}，已用 ${mins} 分钟），建好后自动重新蒸馏。<button class="avx-btn s" data-av="sd-reload">刷新进度</button></div>`;
+  }
   function emptyView() {
     const s = st.status || {};
     if (s.reason) return `<div class="avx-empty"><h2>把你自己的说话和习性蒸馏成一张画像</h2><p>只读你本人发出的 WeLink 消息，别人的话不读；画像只存本机，默认哪里都不用，你勾了才生效。</p>${reasonBox()}</div>`;
     const hint = s.archiveReady === false ? `<p class="avx-m sd-hint">${FIRST_HINT}</p>` : '';
-    return `<div class="avx-empty"><h2>把你自己的说话和习性蒸馏成一张画像</h2><p>只读你本人发出的 WeLink 消息，别人的话不读；画像只存本机，默认哪里都不用，你勾了才生效。</p>${backendPick()}
+    return `<div class="avx-empty"><h2>把你自己的说话和习性蒸馏成一张画像</h2><p>只读你本人发出的 WeLink 消息，别人的话不读；画像只存本机，默认哪里都不用，你勾了才生效。</p>${backendPick()}${emptyBox()}${backfillLine()}
       <div class="avx-line"><button class="avx-btn p" data-av="sd-run" ${st.running ? 'disabled' : ''}>${s.archiveReady === false ? '一键继续' : '开始蒸馏'}</button><button class="avx-btn" data-av="sd-run" data-stats="1" ${st.running ? 'disabled' : ''}>只统计、不调模型</button></div>${hint}${progressBar()}</div>`;
   }
   function html({ back = false } = {}) {
@@ -227,7 +255,7 @@ function createSelfPortrait({ ipcRenderer, rerender = () => {}, flash = () => {}
     const head = `<div class="avx-dh">${back ? '<button class="avx-btn s" data-av="self-back">‹ 返回分身</button>' : ''}<h2>我的画像</h2>${p ? sourceChip(p) : ''}${s.backendLabel ? `<span class="avx-ch b" title="蒸馏用的模型">${esc(s.backendLabel)}</span>` : ''}${p && p.note && !failed ? `<span class="avx-ch w sd-note" title="${esc(p.noteDetail ? `${p.note}\n详情：${p.noteDetail}` : p.note)}">${esc(p.note)}</span>` : ''}
       <div class="avx-right">${p && s.archiveReady === false ? `<span class="avx-m">${FIRST_HINT}</span>` : ''}${p ? `<button class="avx-btn s" data-av="sd-run" ${st.running || s.reason ? 'disabled' : ''}>重新蒸馏</button><button class="avx-btn s d" data-av="sd-delete" ${st.running ? 'disabled' : ''}>全部删除</button>` : ''}</div></div>`;
     if (!p) return `<section class="avx-detail" data-self-portrait>${head}${err}<div class="avx-body">${emptyView()}</div></section>`;
-    return `<section class="avx-detail" data-self-portrait>${head}${err}${reasonBox() || backendPick()}${progressBar()}<div class="avx-body"><div class="sd-grid">${speakCol(p)}${habitsCol(p)}${applyCol(p)}</div></div></section>`;
+    return `<section class="avx-detail" data-self-portrait>${head}${err}${reasonBox() || backendPick()}${emptyBox()}${backfillLine()}${progressBar()}<div class="avx-body"><div class="sd-grid">${speakCol(p)}${habitsCol(p)}${applyCol(p)}</div></div></section>`;
   }
   return { st, load, act, input, change, html, destroy() { ipcRenderer.removeListener?.('self-distill:progress', onProgress); ipcRenderer.removeListener?.('self-distill:changed', onChanged); } };
 }

@@ -21,6 +21,17 @@ const MATCHER = 'Edit|Write|MultiEdit|NotebookEdit';
 // 组队成员危险动作硬拦（main/team/member-guard.js，2026-11-28 移植）：和本守卫共用同一个 hook 入口、同一个脚本，
 // 成员会话再加上命令类工具；脚本先做本地的工作目录判断，再问 Hub 成员守卫。两项都开时只起一个 PowerShell。
 const MEMBER_MATCHER = 'Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit';
+// PowerPoint 守卫（2026-12-04，同事再次反馈用 PPT 功能做 PPT 时自己开着的 PPT 被关掉）：11-24 只在提示词里加了底线，
+// 模型仍可能写出退出 PowerPoint 的脚本。PowerPoint 每个用户只有一个实例，脚本 New-Object 拿到的往往就是用户正在编辑的那个，
+// 退出它、按进程名结束 POWERPNT、关掉全部 / 第一份 / 当前文稿都会连带关掉用户的文稿。只给 PPT 页的助理会话（做页、找页）
+// 挂同一个 hook 脚本的 ppt 模式，本地判定、不问 Hub；组队成员的 member 模式同样带这项检查。
+// 桌面助理、手机、会议分路等其他公司助理会话不挂：hook 每条命令都要起一个 PowerShell（Windows 上 hook 只能是命令行进程）。
+// PPT 会话 = 公司助理用途 + 工作目录是 PPT 工作区（core/company-assistant/service.js 的 pptWorkspace，目录名 ppt-workspace）；
+// 恢复、原地重拉时 cwd 与用途都已落盘，不必另加字段。
+const PPT_WORKSPACE_DIR = 'ppt-workspace';
+function pptGuard(opts, cwd = opts && opts.cwd) {
+  return !!opts && opts.purpose === 'company-assistant' && !!cwd && path.basename(path.resolve(String(cwd))).toLowerCase() === PPT_WORKSPACE_DIR;
+}
 const SCRIPT = 'hub-workspace-guard.ps1';
 
 // 哪些后端能真拦（改文件工具这一层），哪些只是提示。
@@ -70,11 +81,13 @@ function encodeRoots(roots) { return Buffer.from(JSON.stringify(roots), 'utf8').
 
 // settings.hooks 片段。命令首词必须是裸命令名（见 core/hook-runner.js）；PowerShell 每台 Windows 都有。
 // member 为真：第二个参数写 member，脚本再问 Hub 成员守卫；只开成员守卫时第一个参数是空数组。
-function claudeHooks({ roots, scriptPath, member = false }) {
+// ppt 为真（且不是成员）：第二个参数写 ppt，脚本只在本地做 PowerPoint 检查；member 模式本身已含这项检查。
+function claudeHooks({ roots, scriptPath, member = false, ppt = false }) {
   const list = Array.isArray(roots) ? roots : [];
-  if ((!list.length && !member) || !scriptPath) return null;
-  const command = `powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${scriptPath.replace(/\\/g, '/')}" ${encodeRoots(list)}${member ? ' member' : ''}`;
-  return { PreToolUse: [{ matcher: member ? MEMBER_MATCHER : MATCHER, hooks: [{ type: 'command', command, timeout: 20 }] }] };
+  if ((!list.length && !member && !ppt) || !scriptPath) return null;
+  const mode = member ? ' member' : ppt ? ' ppt' : '';
+  const command = `powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${scriptPath.replace(/\\/g, '/')}" ${encodeRoots(list)}${mode}`;
+  return { PreToolUse: [{ matcher: member || ppt ? MEMBER_MATCHER : MATCHER, hooks: [{ type: 'command', command, timeout: 20 }] }] };
 }
 
 function scriptPath() {
@@ -101,8 +114,9 @@ function settingsOverlay(kind, opts, { cwd, addDirs, configDir, env, sessionId }
   if (!opts || !supports(kind)) return null;
   const workspace = opts.workspaceGuard === true;
   const member = isMember(opts, sessionId);
-  if (!workspace && !member) return null;
-  const hooks = claudeHooks({ roots: workspace ? allowedRoots({ cwd, addDirs, configDir, env }) : [], scriptPath: scriptPath(), member });
+  const ppt = pptGuard(opts, cwd || opts.cwd);
+  if (!workspace && !member && !ppt) return null;
+  const hooks = claudeHooks({ roots: workspace ? allowedRoots({ cwd, addDirs, configDir, env }) : [], scriptPath: scriptPath(), member, ppt });
   return hooks ? { hooks } : null;
 }
 
@@ -117,4 +131,4 @@ function isMember(opts, sessionId) {
   try { return !!memberPredicate(String(id)); } catch { return false; }
 }
 
-module.exports = { HINT_ONLY, GUARD_ON, GUARD_OFF, MATCHER, MEMBER_MATCHER, setMemberPredicate, isMember, GUARDED_KINDS, supports, note, allowedRoots, encodeRoots, claudeHooks, mergeHooks, scriptPath, settingsOverlay };
+module.exports = { PPT_WORKSPACE_DIR, pptGuard, HINT_ONLY, GUARD_ON, GUARD_OFF, MATCHER, MEMBER_MATCHER, setMemberPredicate, isMember, GUARDED_KINDS, supports, note, allowedRoots, encodeRoots, claudeHooks, mergeHooks, scriptPath, settingsOverlay };

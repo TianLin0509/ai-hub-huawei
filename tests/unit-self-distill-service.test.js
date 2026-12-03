@@ -125,11 +125,11 @@ test('保存、应用开关、删除：删除后画像目录全无；审计日�
   p = null;
 });
 
-test('IPC：六个通道都注册；出错返回 ok:false；for-target 只给社区/桌宠且社区例句先过闸', async () => {
+test('IPC：七个通道都注册；出错返回 ok:false；for-target 只给社区/桌宠且社区例句先过闸', async () => {
   const { svc } = setup();
   const handlers = {};
   svc.registerIpc({ handle: (ch, fn) => { handlers[ch] = fn; } });
-  assert.deepEqual(Object.keys(handlers).sort(), ['self-distill:apply', 'self-distill:delete', 'self-distill:for-target', 'self-distill:run', 'self-distill:save', 'self-distill:status'].sort());
+  assert.deepEqual(Object.keys(handlers).sort(), ['self-distill:apply', 'self-distill:backfill', 'self-distill:delete', 'self-distill:for-target', 'self-distill:run', 'self-distill:save', 'self-distill:status'].sort());
   assert.equal((await handlers['self-distill:save']({}, { patch: {} })).ok, false, '没有画像时报人话');
   await handlers['self-distill:run']({}, {}); await svc.lastJob;
   assert.equal(await handlers['self-distill:for-target']({}, { target: 'community' }), null, '没开时 null');

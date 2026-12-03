@@ -153,14 +153,14 @@ test('CodeAgent：除 PATH 外也查 npm 全局目录和常用安装目录；同
   assert.equal(decision.reason, 'newest'); assert.equal(decision.pick.version, '1.2620.01.00');
 });
 
-test('codeagent-config：自动发现的结果只在 PATH 上不是同一份时才换成完整路径；指定的完整路径失效时回到发现结果', () => {
+test('codeagent-config：自动发现的结果一律用完整路径（PATH 上可能先命中 IDE 版的同名壳，Issue #119）；指定的完整路径失效时回到发现结果', () => {
   const config = require('../core/codeagent-config');
   const root = tmp('tool-disc-cfg-');
   const onPath = fakeCodeAgent(path.join(root, 'p'), '1.0.0');
   const other = fakeCodeAgent(path.join(root, 'q'), '2.0.0');
   const env = { PATH: path.join(root, 'p'), USERPROFILE: root };
   assert.equal(config.resolveCodeAgentConfig(env, {}, { decision: null, discovered: null }).command, 'codeagent');
-  assert.equal(config.resolveCodeAgentConfig(env, {}, { decision: null, discovered: onPath }).command, 'codeagent', '同一份仍用命令名');
+  assert.equal(config.resolveCodeAgentConfig(env, {}, { decision: null, discovered: onPath }).command, onPath, '同一份也用完整路径');
   assert.equal(config.resolveCodeAgentConfig(env, {}, { decision: null, discovered: other }).command, other);
   const gone = path.join(root, 'gone', 'codeagent.cmd');
   assert.equal(config.resolveCodeAgentConfig({ ...env, AI_HUB_CODEAGENT_COMMAND: gone }, {}, { decision: null, discovered: other }).command, other);

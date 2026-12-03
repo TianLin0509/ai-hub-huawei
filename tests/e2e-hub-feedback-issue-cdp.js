@@ -183,6 +183,42 @@ else console.log(JSON.stringify({ code: 0, data: { msgId: '1' } }));
     await shot('03-issue-submitted-1440.png');
     report.checks.push('自然语言公开预览脱敏通过；提交内源 Issue #108 成功且未误发 WeLink');
 
+    // 2b.（Issue #115）提交后按钮停在「已提交」且不可点；点「再提一条」回到新表单，不会把「已提交」按钮当提交再发一次
+    const done = await cdp.eval(`(()=>{const b=document.querySelector('[data-hf=issue-submit]');return {text:b.textContent,disabled:b.disabled,again:!!document.querySelector('[data-hf-new]')};})()`);
+    assert.deepEqual(done, { text: '已提交', disabled: true, again: true });
+    assert.equal(await cdp.eval(`document.querySelector('[data-hf=issue-preview-box]').hidden`), true, '发完收起上一条的公开预览');
+    // 返工 r2：先改输入 → 按钮恢复、「再提一条」去掉但成功提示保留；再切一次发送方式 → 提示清掉、按钮不留灰色「已提交」
+    await click('[data-hf="desc"]'); await cdp.send('Input.insertText', { text: 'x' });
+    const typed = await cdp.eval(`(()=>{const b=document.querySelector('[data-hf=issue-submit]');return {text:b.textContent,disabled:b.disabled,again:!!document.querySelector('[data-hf-new]'),ok:/#108/.test(document.querySelector('[data-hf=msg]').textContent)};})()`);
+    assert.deepEqual(typed, { text: '提交到内源 Issue', disabled: false, again: false, ok: true });
+    await cdp.eval(`(()=>{const d=document.querySelector('[data-hf=desc]');d.value='';d.dispatchEvent(new Event('input'));})()`);
+    await click('[data-hf="desc"]'); await cdp.send('Input.insertText', { text: '第二条' });
+    await click('[data-hf="issue-submit"]');
+    await until('/#109/.test(document.querySelector("[data-hf=msg]").textContent)', 'issue #109 submitted', 20000);
+    await click('[data-hf="mode-switch"]');
+    await until('!document.querySelector("[data-hf=wl-send]").hidden', 'switched to welink after submit');
+    assert.equal(await cdp.eval(`document.querySelector('[data-hf=msg]').textContent`), '', '切发送方式清掉上一条的提示');
+    await click('[data-hf="mode-switch"]');
+    await until('!document.querySelector("[data-hf=issue-submit]").hidden', 'back to issue mode');
+    assert.deepEqual(await cdp.eval(`(()=>{const b=document.querySelector('[data-hf=issue-submit]');return {text:b.textContent,disabled:b.disabled};})()`), { text: '提交到内源 Issue', disabled: false });
+    // 再提一条：按钮锁住后点它回到新表单
+    await click('[data-hf="desc"]'); await cdp.send('Input.insertText', { text: '第三条' });
+    await click('[data-hf="issue-submit"]');
+    await until('/#110/.test(document.querySelector("[data-hf=msg]").textContent)', 'issue #110 submitted', 20000);
+    await click('[data-hf-new]');
+    const fresh = await cdp.eval(`(()=>{const b=document.querySelector('[data-hf=issue-submit]');return {text:b.textContent,disabled:b.disabled,msg:document.querySelector('[data-hf=msg]').textContent,desc:document.querySelector('[data-hf=desc]').value,focus:document.activeElement===document.querySelector('[data-hf=desc]')};})()`);
+    assert.deepEqual(fresh, { text: '提交到内源 Issue', disabled: false, msg: '', desc: '', focus: true });
+    report.checks.push('提交成功后按钮显示「已提交」且不可点；点「再提一条」回到新表单（按钮、提示、输入框都复位）');
+
+    // 2c.（Issue #73）有奖活动「细则」点一下在本窗口内展开，再点收起
+    await click('.hub-feedback-dialog [data-ir="rules"]');
+    const rules = await cdp.eval(`(()=>{const d=document.querySelector('.hub-feedback-dialog');const l=d.querySelector('[data-ir-rules]');const r=l.getBoundingClientRect();const dr=d.getBoundingClientRect();return {shown:!l.hidden,items:l.querySelectorAll('li').length,inside:r.top>=dr.top&&r.bottom<=dr.bottom&&r.height>0,expanded:d.querySelector('[data-ir="rules"]').getAttribute('aria-expanded')};})()`);
+    assert.deepEqual(rules, { shown: true, items: 4, inside: true, expanded: 'true' });
+    await shot('03b-issue-reward-rules-1440.png');
+    await click('.hub-feedback-dialog [data-ir="rules"]');
+    assert.equal(await cdp.eval(`document.querySelector('.hub-feedback-dialog [data-ir-rules]').hidden`), true);
+    report.checks.push('一键反馈里「细则」点开在弹窗内显示 4 条规则，再点收起');
+
     // 3. 我的反馈显示 Issue #108 可点击徽章
     await click('[data-hf="mine"]');
     await until('/Issue #108/.test(document.querySelector("#hub-feedback-mine")?.textContent || "")', 'mine shows Issue #108', 15000);

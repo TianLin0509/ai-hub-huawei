@@ -58,6 +58,8 @@
   pointer-events: none;
 }
 .card-question-nav { transition: width 150ms ease, background-color 150ms ease, box-shadow 150ms ease; }
+/* 新建的目录第一次排版前不播过渡（群聊重画时新目录会从默认展开宽度缩回去，看起来就是一闪），见 card-question-navigator.js。 */
+.card-question-nav.directory-instant, .card-question-nav.directory-instant * { transition: none !important; }
 .card-question-nav.directory-hover-open { box-shadow: -10px 8px 28px #0004; }
 .card-question-nav.directory-pinned .question-directory-toggle { color: var(--brand); border-color: var(--brand-tint-border); }
 .directory-collapsed .question-directory-head strong,
@@ -71,3 +73,20 @@
 .mr-gc-messages .turn-delivery-body { overflow-wrap: anywhere; }
 .mr-gc-messages .turn-delivery-summary a { word-break: break-word; }
 @media (prefers-reduced-motion: reduce) { .card-question-nav * { transition: none; } }
+/* 「收起」：只留窄条（展开按钮 + 问题数 + 竖排「问题目录」），不随悬停展开、不挡对话；见 card-question-navigator.js FOLD_KEY。 */
+.question-directory-head .question-directory-fold { position: absolute; top: 10px; right: 38px; }
+.card-question-nav:not(.directory-collapsed) .question-directory-head strong { padding-right: 64px; }
+.question-directory-fold, .question-directory-unfold {
+  display: grid; place-items: center; flex: none; width: 30px; height: 30px; padding: 0;
+  border: 1px solid var(--border); border-radius: 7px; background: transparent; color: var(--fg-muted); cursor: pointer; font: inherit;
+}
+.question-directory-fold:hover, .question-directory-unfold:hover { color: var(--fg-default); background: rgba(var(--rgb-overlay), .08); }
+.question-directory-fold:focus-visible, .question-directory-unfold:focus-visible { outline: 2px solid var(--accent-blue); outline-offset: 2px; }
+.question-directory-unfold { display: none; }
+.directory-collapsed .question-directory-fold { display: none; }
+.card-question-nav.directory-folded { cursor: pointer; }
+.directory-folded .question-directory-toggle,
+.directory-folded .question-directory-actions { display: none; }
+.directory-folded .question-directory-unfold { display: flex; flex-direction: column; gap: 2px; height: auto; min-height: 30px; padding: 4px 0; }
+.question-directory-fold-count { font-size: 10px; line-height: 12px; font-weight: 600; color: var(--fg-muted); }
+.question-directory-fold-count:empty { display: none; }

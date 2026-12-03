@@ -3,7 +3,7 @@
 //   读消息：助理的消息快照 + 对「指定群或人」每 30 秒增量读取，全部走 Hub 同一个 WeLink 限流队列。
 //   分诊：程序决定一条消息归哪个分身、最多做到哪一步（fleet-rules.js）。
 //   思考：每个分身一个常驻 CodeAgent 会话，只产出判断和草稿（agent-session.js）。
-//   发送：这一版只有本人在页面上点「发送」这一条路，收信方取自事项记录。
+//   发送：默认只有本人在页面上点「发送」这一条路，收信方取自事项记录；2026-12-04 起可选「自动回复」（默认关，勾风险确认才开），走同一条发送路径与检查。
 const fs = require('node:fs');
 const isDir = p => { try { return !!p && fs.statSync(p).isDirectory(); } catch { return false; } };   // 目录被删或盘符没了都算不在
 const path = require('node:path');
@@ -34,6 +34,7 @@ const { WELINK_RATE_LIMITED } = require('../company-assistant/welink-gate');
 const WIDE_MS = 120000, WIDE_PER_TICK = 4, WIDE_LIST = 50, WIDE_PENDING_MAX = WIDE_LIST, WIDE_FAIL_MAX = 3;
 // 建议起点多给几个候选：页面去掉本人不看的之后取前 3 个（R64）。
 const SUGGEST_POOL = 8;
+const KEEP_AUTO_LOG = 100;
 const TICK_MS = 30000, BATCH = 5, LOOKBACK_MS = 2 * 3600000, HOT_PER_TICK = 6, MAX_PARALLEL = 2, DAILY_ITEMS = 150, KEEP_LOG = 200, KEEP_LIVE = 200, HISTORY_DAYS = 90, MEMORY_TTL_MS = 86400000;
 const OPEN = new Set(['new', 'drafting', 'ready', 'remind']), INBOX = new Set(['ready', 'remind']);
 const TEXT_FILE = /\.(?:md|txt|csv|json|log)$/i;
@@ -641,6 +642,8 @@ class FleetService {
       if (this.activeFailure && !/^(welink_|read_failed|tick_error)/.test(this.activeFailure.code)) { this.activeFailure = null; this.lastError = ''; this.lastErrorAt = 0; }
       this.stage('draft', 'ok', '模型已返回，结果已校验');
       this.stage('confirm', 'ok', '草稿或提醒已交给你确认');
+      // 本人点名起草、纠错后重答、外部群分身转交的事项一律回到人工确认，不走自动回复（审查 r2 P0-1）。
+      if (!itemId) await this.autoSendReady(owner, id, pending.filter(p => !p.asked && !p.externalTwin).map(p => p.id), epoch);
     } catch (e) {
       if (e.code === 'AVATAR_STALE_OWNER' || !this.current(owner, epoch)) return;
       // 外部模型管控按启动目录判：还在分身自己的目录里、找得到本人用过的公司代码仓库，就换到那里马上重来，不算这条失败（R64）。
@@ -924,37 +927,94 @@ class FleetService {
     return null;
   }
   // 本人点了「发送」。收信方取自事项记录，页面传不进来。
-  async send(avatarId, itemId, text, { ackRisk = false } = {}) {
+  // 免确认自动回复的开关（默认关）。打开必须带 ack（页面上勾了风险确认）；关闭随时可以，一步生效。
+  setAutoSend(id, { on, ack = false, scope, convs } = {}) {
+    const owner = this.need();
+    if (on === true && ack !== true) throw new Error('请先阅读风险提示并勾选「我已了解」，自动回复才会打开');
+    this.mutateFleet(owner, fleet => {
+      const av = fleet.avatars.find(v => v.id === id); if (!av) throw new Error('找不到这个分身');
+      const cur = F.autoSendOf(av), next = { ...cur };
+      if (scope !== undefined) { if (!F.AUTO_SCOPES.includes(scope)) throw new Error('自动回复范围请选：只私聊、只这些会话或全部范围'); next.scope = scope; }
+      if (convs !== undefined) next.convs = F.autoSendOf({ autoSend: { convs } }).convs;
+      if (on === true) { next.on = true; next.ackAt = this.now(); next.since = this.now(); }
+      if (on === false) { next.on = false; next.ackAt = 0; }
+      av.autoSend = { on: next.on, scope: next.scope, convs: next.convs, ackAt: next.ackAt, since: next.on ? next.since : 0 };
+    });
+    this.legacy.audit(owner, { op: on === true ? 'avatar-auto-on' : on === false ? 'avatar-auto-off' : 'avatar-auto-scope', scope: scope || '' });
+    this.changed();
+    return this.status();
+  }
+  // 一批草稿写好后：开了自动回复的分身，把符合条件的草稿直接发出；不符合的留在待确认，并写明为什么没自动发。
+  async autoSendReady(owner, id, itemIds, epoch) {
+    let av; try { av = this.find(owner, id).av; } catch { return; }
+    if (!F.autoSendOf(av).on) return;
+    for (const itemId of itemIds) {
+      if (!this.current(owner, epoch) || !this.exists(owner, id)) return;
+      av = this.find(owner, id).av;
+      const st = this.state(owner, id), item = st.items[itemId];
+      if (!item || item.state !== 'ready') continue;
+      const why = F.autoSendBlock(av, item, { sentToday: st.stats.day === this.today() ? st.stats.auto || 0 : 0, flags: R.decide(item, this.legacy.roster(owner)).flags });
+      if (why) { this.mutate(owner, id, s => { if (s.items[itemId]) s.items[itemId].autoHeld = why; }); continue; }
+      try { await this.send(id, itemId, item.draft, { auto: true }); }
+      catch (e) {
+        if (!this.exists(owner, id)) return;
+        this.mutate(owner, id, s => { const cur = s.items[itemId]; if (cur && INBOX.has(cur.state)) { cur.autoHeld = '自动发送没成功：' + short(e.message, 80); this.note(s, cur, 'auto-failed', '自动发送没成功，等你确认', e.message); } });
+      }
+    }
+    this.changed();
+  }
+  // auto：免确认自动回复走同一条发送路径（同样的发送前检查），只是由分身发起；消息一律带「🤖【前缀】」，同事看得出是分身，别的分身也不会接话对聊。
+  async send(avatarId, itemId, text, { ackRisk = false, auto = false } = {}) {
     const owner = this.need(), { av } = this.find(owner, avatarId), { item } = this.item(owner, avatarId, itemId), a = this.assistant();
     const epoch = this.accountEpoch, sending = this.sending;
     if (!INBOX.has(item.state)) throw new Error('这条已经处理过了');
     const body = String(text ?? '').trim();
     if (!body) throw new Error('草稿是空的');
     if (body.length > 2000) throw new Error('超过 2000 字，请在 WeLink 里直接发');
+    // 自动发送：进队列前和轮到真正执行时都按最新的开关、范围、名单（上级）重判一次；关掉、范围改小、对方刚被设为上级，都不发。
+    const autoProblem = () => {
+      if (!auto) return '';
+      const cur = this.find(owner, avatarId).av, st = this.state(owner, avatarId), it = st.items[itemId] || item;
+      const why = F.autoSendBlock(cur, it, { flags: R.decide(it, this.legacy.roster(owner)).flags, sentToday: st.stats.day === this.today() ? st.stats.auto || 0 : 0 });
+      return !why ? '' : why === '没开自动回复' ? '自动回复已关闭，这条没有发出' : '自动回复没发出：' + why;
+    };
+    { const why = autoProblem(); if (why) throw new Error(why); }
     const first = this.sendProblem(owner, avatarId, item, body, ackRisk);
-    if (first?.needAck) return { ok: false, needAck: true, error: first.error };
+    if (first?.needAck) { if (auto) throw new Error(first.error); return { ok: false, needAck: true, error: first.error }; }
     if (first?.replied) this.mutate(owner, avatarId, st => { const cur = st.items[itemId]; cur.state = 'answered'; this.note(st, cur, 'answered', '你已回复'); });
     if (first) throw new Error(first.error);
     if (this.sending.has(itemId)) throw new Error('这条正在发送，请稍等');
     sending.add(itemId);
     try {
-      const full = F.TEMPLATES[av.tpl]?.prefixed ? `${F.MARK}【${av.prefix}】${body}` : body;
+      const full = auto || F.TEMPLATES[av.tpl]?.prefixed ? `${F.MARK}【${av.prefix}】${body}` : body;
       const args = item.group ? ['im', 'send-to-group', '--group-id', item.conv, '--text', R.cliText(full)] : ['im', 'send-to-user', '--receiver', item.conv, '--text', R.cliText(full)];
-      const beforeRun = () => { if (!this.current(owner, epoch)) throw new Error('WeLink 账号已改变，这条没有发出，请重新确认'); const bad = this.sendProblem(owner, avatarId, item, body, ackRisk); if (bad) throw Object.assign(new Error(bad.needAck ? '对方刚被识别为上级，这句话在应承一件事，没有发出；确认要这样发，请再点一次发送' : bad.error), { needAck: !!bad.needAck }); };
+      const beforeRun = () => {
+        if (!this.current(owner, epoch)) throw new Error('WeLink 账号已改变，这条没有发出，请重新确认');
+        { const why = autoProblem(); if (why) throw new Error(why); }
+        const bad = this.sendProblem(owner, avatarId, item, body, ackRisk); if (bad) throw Object.assign(new Error(bad.needAck ? '对方刚被识别为上级，这句话在应承一件事，没有发出；确认要这样发，请再点一次发送' : bad.error), { needAck: !!bad.needAck });
+      };
       let r;
       try { r = await a.welink(args, { ...(item.group ? { sendGroup: item.conv } : { sendUser: item.conv }), timeoutMs: 30000, priority: 'user', beforeRun }); }
-      catch (e) { if (e.needAck) return { ok: false, needAck: true, error: e.message }; throw e; }
+      catch (e) { if (e.needAck && !auto) return { ok: false, needAck: true, error: e.message }; throw e; }
       if (!this.current(owner, epoch)) throw new Error('发送期间 WeLink 账号改变，结果需在原账号核实，请勿重复发送');
       const receipt = welink.parseJsonBig(r.stdout), code = receipt?.code ?? receipt?.resultCode ?? receipt?.error?.error_code;
       if (r.code !== 0 || receipt?.ok === false || receipt?.success === false || code !== undefined && !['0', '200'].includes(String(code))) throw new Error('没发出去：' + short(welink.friendlyError(receipt?.error?.error_msg || receipt?.message || r.stderr || r.stdout || '发送命令失败'), 160));
       const done = this.mutate(owner, avatarId, st => {
         const cur = st.items[itemId] || item, edited = !!cur.draft && R.clean(cur.draft) !== R.clean(body);
         st.items[itemId] = cur; Object.assign(cur, { state: 'sent', sentAt: this.now(), sentText: full, messageId: findMessageId(receipt) });
-        this.count(st, 'sent'); this.note(st, cur, 'sent', '你已发送', edited ? '你改过，已存为范例' : '原样发送'); st.log[0].canRecall = !!cur.messageId;
+        this.count(st, 'sent');
+        if (auto) {
+          cur.autoSent = true; delete cur.autoHeld; this.count(st, 'auto');
+          this.note(st, cur, 'auto-sent', '已自动发送', '免确认自动回复');
+          // 本机记录：发给谁、对方说了什么、分身发了什么，「自动回复」页签可查。
+          st.autoLog = [{ at: this.now(), itemId, where: cur.group ? cur.convName : '私聊', who: cur.who || '', incoming: short(cur.text, 200), text: short(full, 400), group: !!cur.group, canRecall: !!cur.messageId }, ...(st.autoLog || [])].slice(0, KEEP_AUTO_LOG);
+        } else this.note(st, cur, 'sent', '你已发送', edited ? '你改过，已存为范例' : '原样发送');
+        st.log[0].canRecall = !!cur.messageId;
         return { cur, edited };
       });
-      if (done.edited) fs.appendFileSync(path.join(this.work(owner, avatarId), 'examples.md'), `- 收到：${short(R.clean(done.cur.text), 200)} ｜ 草稿：${short(R.clean(done.cur.draft), 200)} ｜ 本人定稿：${short(R.clean(body), 300)}\n`, 'utf8');
-      this.legacy.audit(owner, { op: 'avatar-send', len: full.length, edited: done.edited });
+      if (done.edited && !auto) fs.appendFileSync(path.join(this.work(owner, avatarId), 'examples.md'), `- 收到：${short(R.clean(done.cur.text), 200)} ｜ 草稿：${short(R.clean(done.cur.draft), 200)} ｜ 本人定稿：${short(R.clean(body), 300)}\n`, 'utf8');
+      this.legacy.audit(owner, { op: auto ? 'avatar-auto-send' : 'avatar-send', len: full.length, edited: done.edited, ...(auto ? { group: !!item.group } : {}) });
+      if (auto) { this.changed(); return { ok: true, auto: true, canRecall: !!done.cur.messageId }; }
       return { ok: true, edited: done.edited, canRecall: !!done.cur.messageId, ...this.status() };
     } finally { sending.delete(itemId); }
   }
@@ -967,7 +1027,8 @@ class FleetService {
     if (r.code !== 0 || receipt?.ok === false || code !== undefined && !['0', '200'].includes(String(code))) throw new Error('撤回失败：' + short(welink.friendlyError(receipt?.message || r.stderr || r.stdout || '可能已超过撤回时限'), 120));
     this.mutate(owner, avatarId, st => {
       const cur = st.items[itemId]; if (cur) cur.state = 'recalled';
-      for (const row of st.log) if (row.itemId === itemId && row.act === 'sent') { row.canRecall = false; row.result = '已撤回'; }
+      for (const row of st.log) if (row.itemId === itemId && (row.act === 'sent' || row.act === 'auto-sent')) { row.canRecall = false; row.result = '已撤回'; }
+      for (const row of st.autoLog || []) if (row.itemId === itemId) { row.canRecall = false; row.recalled = true; }
       this.note(st, cur || item, 'recalled', '已撤回');
     });
     return this.status();
@@ -1079,7 +1140,7 @@ class FleetService {
       const working = Object.values(st.items).filter(i => ['new', 'drafting'].includes(i.state)).length;
       const code = fleet.paused ? 'paused' : !av.enabled ? 'off' : !login.ok ? 'waiting' : st.lastError ? 'error' : 'on';
       return { ...av, state: { code, text: { paused: '已暂停', off: '已暂停', waiting: '等 WeLink 登录', error: '遇到问题', on: this.running.has(av.id) || working ? '处理中' : '运行中' }[code], error: st.lastError || '', providerRepair: st.providerRepair || null, failure: st.failure || null }, pending: open.length, working,
-        stats: { read: stats.read || 0, model: stats.model || 0, ready: stats.ready || 0, remind: stats.remind || 0, sent: stats.sent || 0 }, memoryLines: st.memoryLines || 0, examples: exampleCount(path.join(this.home(owner, av.id), 'work', 'examples.md')),
+        stats: { read: stats.read || 0, model: stats.model || 0, ready: stats.ready || 0, remind: stats.remind || 0, sent: stats.sent || 0, auto: stats.auto || 0 }, autoSend: F.autoSendOf(av), autoLog: (st.autoLog || []).slice(0, 60), memoryLines: st.memoryLines || 0, examples: exampleCount(path.join(this.home(owner, av.id), 'work', 'examples.md')),
         session: { id: st.session?.id || '', alive: this.sessions.alive(st.session?.id), questions: st.session?.questions || 0, pickMiss: this.sessions.pickMiss(st.session?.id) }, log: st.log.slice(0, 80),
         owners: Object.fromEntries((av.targets || []).map(t => [t.id, F.ownerOf(fleet.avatars, av, t)])) };
     });

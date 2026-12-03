@@ -62,14 +62,15 @@ function configDirEnvName(env = process.env, provider = hubProviderConfig()) {
 // 变量名本身照旧用：启动 CodeAgent 时由 Hub 把真正的配置目录显式写进这个变量。
 function resolveCodeAgentConfig(env = process.env, provider = hubProviderConfig(), { decision = inheritedDecision, discovered = discoveredCommand } = {}) {
   const envCommand = cleanString(env.AI_HUB_CODEAGENT_COMMAND);
-  const explicitCommand = envCommand || cleanString(provider.command);
+  const isIde = file => path.isAbsolute(file) && require('./tool-discovery/ide-shell').isIdeShell(file);
+  const explicitCommand = [envCommand, cleanString(provider.command)].find(c => c && !isIde(c)) || '';
   // 1.2605.01-IN（3.0 首版）的启动命令叫 cac，之后改名 codeagent（公司回执 Q-1028-06，FAQ 原文）。没指定命令、PATH 里没有 codeagent 但有 cac 时用 cac。
   const onPath = !commandOnPath(DEFAULT_COMMAND, env) && commandOnPath(LEGACY_COMMAND, env) ? LEGACY_COMMAND : DEFAULT_COMMAND;
   // 指定的是完整路径但文件已经不在（被卸载 / 移动）：不再一直报错，回到自动发现的结果（2026-11-07）。
   const explicitUsable = explicitCommand && commandFile(explicitCommand, env);
   const selectedCommand = discoveredFor(discovered, onPath, env);
-  const command = envCommand && explicitUsable ? envCommand
-    : selectedCommand || explicitCommand || onPath;
+  const command = envCommand && explicitCommand === envCommand && explicitUsable ? envCommand
+    : selectedCommand || explicitCommand || pathFallback(onPath, env);
   if (/[\r\n"`$;&|<>]/.test(command)) throw new Error('CodeAgent 命令包含不允许的字符');
   return { command, ...resolveCodeAgentConfigDir(env, provider, { decision }), stateFile: STATE_FILE };
 }
@@ -252,15 +253,17 @@ function commandHead(command) {
 }
 
 // 只查文件、不启动进程：命令是完整路径就看文件在不在；否则按 PATH + Windows 可执行扩展名找。
-function commandFile(command, env = process.env) {
+function commandFile(command, env = process.env, { skipIde = true } = {}) {
   const exists = file => { try { return fs.statSync(file).isFile(); } catch { return false; } };
-  if (path.isAbsolute(command)) return exists(command) ? command : '';
+  // 指定的完整路径是 IDE 版主程序或壳（旧配置、手选）时也当找不到，不拿它启动（Issue #119 #54）。
+  if (path.isAbsolute(command)) return exists(command) && !(skipIde && require('./tool-discovery/ide-shell').isIdeShell(command)) ? command : '';
   const pathKey = Object.keys(env).find(k => k.toLowerCase() === 'path') || 'PATH';
   const dirs = String(env[pathKey] || '').split(path.delimiter).filter(Boolean);
   const exts = process.platform === 'win32' ? (/\.(exe|cmd|bat)$/i.test(command) ? [''] : ['.exe', '.cmd', '.bat']) : [''];
   for (const dir of dirs) for (const ext of exts) {
     const file = path.join(dir.replace(/^"|"$/g, ''), command + ext);
-    if (exists(file)) return file;
+    // PATH 上 IDE 版的 bin\codeagent.cmd 会打开编辑器，不当命令行用（见 tool-discovery/ide-shell）。
+    if (exists(file) && !(skipIde && require('./tool-discovery/ide-shell').isIdeShell(file))) return file;
   }
   return '';
 }
@@ -268,16 +271,23 @@ function commandOnPath(command, env = process.env) { return !!commandFile(comman
 
 // 自动发现选定的 CodeAgent（core/tool-discovery：PATH、npm 全局目录、注册表里最新的 PATH、常见安装目录，多个版本时默认最新或用户选的那份）。
 // 主进程扫描完成后写进来；单元测试和没扫描过时是 null，行为和以前一样只看 PATH。
-// 选中的恰好就是 PATH 上那一个时仍用命令名（与以前完全一致），只有不同才换成完整路径。
+// 选中后一律用完整路径（2026-12-04）：运行时按 PATH 顺序找命令名，可能先命中 CodeAgent IDE 版 bin 里的同名壳、打开编辑器（Issue #119 #54）。
 let discoveredCommand = null;
 function setDiscoveredCommand(file) { discoveredCommand = cleanString(file) || null; }
 function getDiscoveredCommand() { return discoveredCommand; }
 function discoveredFor(discovered, onPath, env) {
   const file = cleanString(discovered);
   if (!file || !path.isAbsolute(file) || !commandFile(file, env)) return '';
+  // 旧版本可能把 IDE 版的壳选中并记住了（Issue #54）：不用它，回到 PATH 与配置。
+  if (require('./tool-discovery/ide-shell').isIdeShell(file)) return '';
   if (/[\r\n"`$;&|<>]/.test(file)) return '';
-  const viaPath = commandFile(onPath, env);
-  return viaPath && sameDir(viaPath, file) ? onPath : file;
+  return file;
+}
+// 没有发现结果时用命令名；但 PATH 上排在前面的同名命令是 IDE 版的壳时，改用跳过它之后找到的完整路径。
+function pathFallback(onPath, env) {
+  const first = commandFile(onPath, env, { skipIde: false });
+  if (!first || !require('./tool-discovery/ide-shell').isIdeShell(first)) return onPath;
+  return commandFile(onPath, env) || onPath;
 }
 
 // 用于界面默认选中 CodeAgent（公司电脑），不作为能否登录或调用模型的证据。

@@ -16,7 +16,21 @@
   ];
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const dismissed = () => { try { return localStorage.getItem(KEY) === '1'; } catch { return false; } };
-  const rulesTitle = () => '活动细则：\n' + RULES.map((r, i) => `${i + 1}. ${r}`).join('\n');
+  // 细则点一下就地展开在本窗口里（原来是悬停提示，在一键反馈、更新日志这类弹窗里会被压到窗口后面看不到，Issue #73）。
+  const rulesButton = text => `<button type="button" class="ir-rules" data-ir="rules" aria-expanded="false">${text}</button>`;
+  const rulesList = () => '<ol class="ir-rules-list" data-ir-rules hidden>' + RULES.map(r => `<li>${esc(r)}</li>`).join('') + '</ol>';
+  function toggleRules(btn) {
+    const list = btn.closest('[data-ir-box]')?.querySelector('[data-ir-rules]');
+    if (!list) return;
+    list.hidden = !list.hidden;
+    btn.setAttribute('aria-expanded', String(!list.hidden));
+    btn.classList.toggle('on', !list.hidden);
+  }
+  // 一行版是拼成字符串塞进别的窗口的，没法逐个挂监听；在文档上统一接点击。
+  document.addEventListener('click', event => {
+    const btn = event.target.closest?.('[data-ir="rules"]');
+    if (btn) { event.preventDefault(); toggleRules(btn); }
+  });
 
   function injectStyle() {
     if (document.getElementById('issue-reward-style')) return;
@@ -27,9 +41,9 @@
   // 一行版：一键反馈、更新日志里用。
   function stripHtml() {
     injectStyle();
-    return `<div class="ir-strip" data-ir="strip"><span class="ir-badge">🎁 有奖活动</span>`
+    return `<div class="ir-strip-box" data-ir-box><div class="ir-strip" data-ir="strip"><span class="ir-badge">🎁 有奖活动</span>`
       + `<span class="ir-strip-text">${esc(LINE)}</span>`
-      + `<span class="ir-rules" tabindex="0" title="${esc(rulesTitle())}">细则 ⓘ</span></div>`;
+      + `${rulesButton('细则 ⓘ')}</div>${rulesList()}</div>`;
   }
 
   function openFeedback() {
@@ -56,12 +70,12 @@
     card.innerHTML = '<span class="ir-confetti" aria-hidden="true"></span>'
       + '<button type="button" class="ir-close" data-ir="close" title="收起，不再显示" aria-label="收起活动卡">×</button>'
       + '<div class="ir-gift" aria-hidden="true">🎁</div>'
-      + '<div class="ir-main">'
+      + '<div class="ir-main" data-ir-box>'
       + '<div class="ir-eyebrow"><span class="ir-badge">每月有奖</span><span>v5.6.183 起</span></div>'
       + `<strong class="ir-title">${esc(TITLE)}</strong>`
       + `<p class="ir-text">${esc(LINE)}，感谢每一位帮 AI HUB 变好的你。</p>`
       + '<div class="ir-actions"><button type="button" class="ir-go" data-ir="go">去提 issue ›</button>'
-      + `<span class="ir-rules" tabindex="0" title="${esc(rulesTitle())}">活动细则 ⓘ</span></div>`
+      + `${rulesButton('活动细则 ⓘ')}</div>${rulesList()}`
       + '</div>';
     card.addEventListener('click', event => {
       const act = event.target.closest('[data-ir]')?.dataset.ir;

@@ -263,3 +263,114 @@ test('真实画像（核心 distill 产出）在界面三栏里正常显示，�
   assert.ok(html.includes('我看下'));
   assert.match(html, /初版 · 最近 36 小时 60 条/);
 });
+
+// 2026-12-04：取到 0 条本人消息时就地给原因和下一步按钮（不再只显示「0 条」）。
+test('0 条：原因条带「立即取数并重试」「扩大到近 100 天」，点了分别走取数重跑与补建档案', async () => {
+  const h = harness({ archiveReady: false, handlers: { 'self-distill:backfill': () => ({ ok: true, started: true }) } });
+  h.page.open(); await settle(); await h.click({ av: 'self-open' });
+  await h.emit('self-distill:progress', { step: 'empty', code: 'no-data', text: '这台电脑还没从 WeLink 取过你的消息', actions: [{ op: 'sd-fetch', label: '立即取数并重试' }, { op: 'sd-archive', label: '扩大到近 100 天（补建长期档案，约 1 小时）' }] });
+  assert.match(h.html(), /data-sd-empty="no-data"/);
+  assert.match(h.html(), /没取到你自己发的消息：这台电脑还没从 WeLink 取过你的消息/);
+  assert.match(h.html(), /data-av="sd-fetch"[^>]*>立即取数并重试</);
+  assert.match(h.html(), /data-av="sd-archive"[^>]*>扩大到近 100 天/);
+  await h.click({ av: 'sd-fetch' });
+  assert.deepEqual(h.of('self-distill:run').pop()[1], { refresh: true });
+  assert.doesNotMatch(h.html(), /data-sd-empty/, '点了立即消失，换成进度');
+  assert.match(h.html(), /正在从 WeLink 取最近的消息/);
+  await h.emit('self-distill:progress', { step: 'empty', code: 'quiet', text: '最近 36 小时里没有你自己发的', actions: [{ op: 'sd-archive', label: '扩大到近 100 天' }] });
+  await h.click({ av: 'sd-archive' });
+  assert.equal(h.of('self-distill:backfill').length, 1);
+});
+
+test('0 条且登录失效：按钮是就地扫码登录', async () => {
+  const h = harness();
+  h.page.open(); await settle(); await h.click({ av: 'self-open' });
+  await h.emit('self-distill:progress', { step: 'empty', code: 'login', text: 'WeLink 登录已失效', actions: [{ op: 'scan', label: '重新登录 WeLink' }, { op: 'sd-fetch', label: '已登录，重新取数' }] });
+  assert.match(h.html(), /data-av="scan"[^>]*>重新登录 WeLink</);
+  assert.match(h.html(), /data-av="sd-fetch"[^>]*>已登录，重新取数</);
+});
+
+// 2026-12-04：分身「自动回复」页签：默认关；打开要先在风险弹层勾「我已了解」；页头一键关闭。
+test('自动回复：默认关；风险弹层不勾不能确认；勾了才带 ack 打开；开着时页头一键关闭', async () => {
+  const on = { ...mkAv('av1', '甲'), autoSend: { on: true, scope: 'dm', convs: [], ackAt: 1, since: 1 }, autoLog: [{ at: 1, where: '私聊', who: '张三', incoming: '手册在哪', text: '🤖【p】在共享盘', group: false }], stats: { model: 0, auto: 1 } };
+  let next = null;
+  const h = harness({ handlers: { 'avatar:targets': () => ({ groups: [{ id: 'g1', name: '群', type: 'group' }], people: [], ready: true }), 'avatar:auto-send': p => { next = p; return { ok: true, available: true, login: { ok: true }, paused: false, avatars: [p.on ? on : mkAv('av1', '甲')], items: [], backends: { rows: [] } }; } } });
+  h.page.open(); await settle();
+  await h.click({ av: 'sel', id: 'av1' });
+  await h.click({ av: 'tab', k: 'auto' });
+  assert.match(h.html(), /data-av="tab" data-k="auto">自动回复</);
+  assert.match(h.html(), /已关闭（默认）/);
+  assert.doesNotMatch(h.html(), /自动回复中/);
+  await h.click({ av: 'auto-open' });
+  assert.match(h.html(), /data-auto-dialog/);
+  assert.match(h.html(), /以你的身份直接发出/); assert.match(h.html(), /可能答错/); assert.match(h.html(), /群聊里影响范围更大/); assert.match(h.html(), /建议只对私聊/); assert.match(h.html(), /随时关闭/);
+  assert.match(h.html(), /data-av="auto-yes" disabled/);
+  await h.click({ av: 'auto-yes' });
+  assert.equal(h.of('avatar:auto-send').length, 0, '没勾不发请求');
+  await h.change({ chg: 'auto-ack' }, true);
+  assert.doesNotMatch(h.html(), /data-av="auto-yes" disabled/);
+  await h.click({ av: 'auto-yes' });
+  assert.deepEqual(next, { avatarId: 'av1', on: true, ack: true, scope: 'dm' });
+  assert.doesNotMatch(h.html(), /data-auto-dialog/);
+  assert.match(h.html(), /自动回复中/);
+  assert.match(h.html(), /在共享盘/, '自动发出的记录可查');
+  await h.click({ av: 'auto-off' });
+  assert.deepEqual(next, { avatarId: 'av1', on: false });
+  assert.match(h.html(), /已关闭（默认）/);
+});
+
+// 2026-12-04 同事反馈「点扫码后界面闪一下就没，没有二维码」「手动 welink-cli auth login 才恢复」：
+// 登录命令说已登录时先核对；Hub 仍确认不了就留在弹层说清，并给「清除旧登录并重新扫码」（先退出旧登录再出码）。
+test('扫码：命令行说已登录但 Hub 仍确认不了，弹层不再闪退，给「清除旧登录并重新扫码」并带 clean 重开', async () => {
+  const notOk = { ok: true, available: false, reason: '未能确认 WeLink 登录', preflight: { welink: { ok: false, state: 'offline', detail: '自动续期没成功' } } };
+  const logins = [];
+  const h = harness({ handlers: {
+    'company-assistant:login': p => { logins.push(p); return { ok: true, flow: p && p.clean ? { state: 'waiting', qr: { kind: 'data', value: 'data:image/png;base64,AAAA' } } : { state: 'ok' } }; },
+    'avatar:recheck': () => notOk,
+    'company-assistant:status': () => ({ ok: true, loginFlow: { state: 'waiting', qr: { kind: 'data', value: 'data:image/png;base64,AAAA' } } }),
+  } });
+  h.page.open(); await settle();
+  await h.click({ av: 'scan' });
+  assert.match(h.html(), /扫码登录 WeLink/, '弹层还在，没有闪退');
+  assert.match(h.html(), /WeLink 命令行说已经登录，但 Hub 还是确认不了你的登录（多半是这台电脑上的旧登录已失效：自动续期没成功）/);
+  assert.match(h.html(), /data-av="scan-clean"[^>]*>清除旧登录并重新扫码</);
+  await h.click({ av: 'scan-clean' });
+  assert.deepEqual(logins.pop(), { clean: true });
+  assert.match(h.html(), /alt="WeLink 登录二维码"/, '清除后出了二维码');
+});
+
+test('扫码：命令行说已登录且 Hub 核对通过，弹层关闭并提示已接上', async () => {
+  const ok = { ok: true, available: true, login: { ok: true }, paused: false, avatars: [mkAv('av1', '甲')], items: [], backends: { rows: [] }, preflight: { welink: { ok: true, state: 'online' } } };
+  const h = harness({ handlers: { 'company-assistant:login': () => ({ ok: true, flow: { state: 'ok' } }), 'avatar:recheck': () => ok } });
+  h.page.open(); await settle();
+  await h.click({ av: 'scan' });
+  assert.doesNotMatch(h.html(), /扫码登录 WeLink/);
+  assert.match(h.html(), /WeLink 已登录，分身自动接上/);
+});
+
+test('审查 r2 P1-6：开启自动回复失败时，原因写在风险弹层里，不被遮罩挡住', async () => {
+  const h = harness({ handlers: { 'avatar:targets': () => ({ groups: [{ id: 'g1', name: '群', type: 'group' }], people: [], ready: true }), 'avatar:auto-send': () => ({ ok: false, error: '请先阅读风险提示并勾选「我已了解」' }) } });
+  h.page.open(); await settle();
+  await h.click({ av: 'sel', id: 'av1' });
+  await h.click({ av: 'tab', k: 'auto' });
+  await h.click({ av: 'auto-open' });
+  await h.change({ chg: 'auto-ack' }, true);
+  await h.click({ av: 'auto-yes' });
+  assert.match(h.html(), /data-auto-dialog/);
+  assert.match(h.html(), /data-auto-error[^>]*>没有开启：请先阅读风险提示/);
+  assert.doesNotMatch(h.html(), /data-av="auto-yes" disabled/, '可以再点一次重试');
+});
+
+test('审查 r2 P2：扫码核对期间本人关掉弹层，核对完不会再弹出来', async () => {
+  let resolve;
+  const h = harness({ handlers: {
+    'company-assistant:login': () => ({ ok: true, flow: { state: 'ok' } }),
+    'avatar:recheck': () => new Promise(r => { resolve = () => r({ ok: true, available: false, preflight: { welink: { ok: false, state: 'offline', detail: 'x' } } }); }),
+  } });
+  h.page.open(); await settle();
+  await h.click({ av: 'scan' });
+  assert.match(h.html(), /正在核对登录状态/);
+  await h.click({ av: 'scan-close' });
+  resolve(); await settle();
+  assert.doesNotMatch(h.html(), /扫码登录 WeLink/);
+});

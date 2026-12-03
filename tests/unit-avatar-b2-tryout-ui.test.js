@@ -24,8 +24,8 @@ test('低把握口径与第 1 批一致：标了 lowConfidenceFallback，或把�
   assert.equal(tryoutLow({ confidence: 60, basis: [] }), false);
 });
 
-test('页签顺序：待确认 | 试答 | 它学到的 | 运行记录 | 生效范围 | 上下文 | 后端与前缀（第 3 批加「它学到的」）；新建后仍默认选中待确认', () => {
-  assert.match(src, /\[\['inbox', '待确认'\], \['try', '试答'\], \['learn', '它学到的'\], \['log', '运行记录'\], \['scope', '生效范围'\], \['ctx', '上下文'\], \['back', '后端与前缀'\]\]/);
+test('页签顺序：待确认 | 试答 | 它学到的 | 运行记录 | 生效范围 | 自动回复 | 上下文 | 后端与前缀（第 3 批加「它学到的」，12-04 加「自动回复」）；新建后仍默认选中待确认', () => {
+  assert.match(src, /\[\['inbox', '待确认'\], \['try', '试答'\], \['learn', '它学到的'\], \['log', '运行记录'\], \['scope', '生效范围'\], \['auto', '自动回复'\], \['ctx', '上下文'\], \['back', '后端与前缀'\]\]/);
   assert.match(src, /accept\(r\); sel = r\.createdId; tab = 'inbox'; wiz = null;/);
   assert.match(src, /先试答几道题看看效果/);
 });

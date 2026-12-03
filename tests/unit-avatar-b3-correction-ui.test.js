@@ -119,7 +119,7 @@ test('按分身隔离：甲的纠偏草稿不出现在乙；切回甲仍在', as
   h.page.destroy();
 });
 
-test('它学到的：页签顺序 7 个；列出纠错卡与摘要；撤销调 avatar:correction-toggle 并刷新状态；切分身各读各的', async () => {
+test('它学到的：页签顺序 8 个；列出纠错卡与摘要；撤销调 avatar:correction-toggle 并刷新状态；切分身各读各的', async () => {
   const cards = { av1: [{ id: 'cor-1', version: 1, active: true, reason: 'fact', question: '甲的题', correctAnswer: '甲的口径', createdAt: 2 }], av2: [{ id: 'cor-1', version: 3, active: false, revokedAt: 5, reason: 'tone', question: '乙的题', correctAnswer: '乙的口径', createdAt: 1 }] };
   const h = harness({
     'avatar:corrections-list': p => ({ ok: true, cards: cards[p.avatarId], examplesCount: 7, persona: '先给结论', memoryLines: 120 }),
@@ -127,7 +127,7 @@ test('它学到的：页签顺序 7 个；列出纠错卡与摘要；撤销调 a
   h.page.open(); await settle();
   await h.click({ av: 'sel', id: 'av1' });
   const tabs = [...h.html().matchAll(/data-av="tab" data-k="(\w+)">([^<]+)/g)].map(m => m[2]);
-  assert.deepEqual(tabs, ['待确认', '试答', '它学到的', '运行记录', '生效范围', '上下文', '后端与前缀']);
+  assert.deepEqual(tabs, ['待确认', '试答', '它学到的', '运行记录', '生效范围', '自动回复', '上下文', '后端与前缀']);
   await h.click({ av: 'tab', k: 'learn' });
   let html = h.html();
   assert.match(html, /甲的口径/); assert.match(html, />生效中</); assert.match(html, /7 条/); assert.match(html, /120 条/); assert.match(html, /先给结论/);

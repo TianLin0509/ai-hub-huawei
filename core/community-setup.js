@@ -32,7 +32,8 @@ function findCommand(command, env = process.env, platform = process.platform) {
   // Code Agent 的命令可以配置成完整路径（例如没有这个 CLI 的电脑上的测试替身）。
   if (command === 'codeagent') {
     const configured = require('./codeagent-config').resolveCodeAgentConfig(env, {}).command;
-    if (path.isAbsolute(configured)) { try { return fs.statSync(configured).isFile() ? configured : null; } catch { return null; } }
+    // 配成 IDE 版主程序或壳的当没配（拿它启动会打开编辑器，Issue #119 #54）；resolveCodeAgentConfig 已经跳过它们。
+    if (path.isAbsolute(configured)) { try { return fs.statSync(configured).isFile() && !require('./tool-discovery/ide-shell').isIdeShell(configured) ? configured : null; } catch { return null; } }
     command = configured;
   }
   // Codex: the same lookup that actually starts it (account check, login, sessions, App Server),
@@ -52,7 +53,9 @@ function findCommand(command, env = process.env, platform = process.platform) {
   const extensions = platform === 'win32' ? ['.exe', '.cmd', '.bat'] : [''];
   for (const dir of searchDirs(command, env, platform)) for (const extension of extensions) {
     const candidate = path.join(dir.replace(/^"|"$/g, ''), command + extension);
-    try { if (fs.statSync(candidate).isFile()) return candidate; } catch (e) { if (!['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM'].includes(e.code)) throw e; }
+    // CodeAgent 不认 IDE 版的主程序和 bin 壳（拿它启动会打开编辑器，Issue #119 #54）。
+    const ide = (command === 'codeagent' || command === 'cac') && require('./tool-discovery/ide-shell').isIdeShell(candidate);
+    try { if (!ide && fs.statSync(candidate).isFile()) return candidate; } catch (e) { if (!['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM'].includes(e.code)) throw e; }
   }
   return null;
 }

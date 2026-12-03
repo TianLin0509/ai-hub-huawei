@@ -12,7 +12,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const SD = require('../core/self-distill');
 
-const DAY = 86400000, ARCHIVE_DAYS = 100, SNAPSHOT_MS = 36 * 3600000, CORPUS_TTL = 6 * 3600000;
+const DAY = 86400000, ARCHIVE_DAYS = 100, SNAPSHOT_MS = 36 * 3600000, SNAPSHOT_KEEP_DAYS = 14, CORPUS_TTL = 6 * 3600000;
 const BUBBLE_MAX = 40; // 社区气泡最长字数（与 renderer/community-scene.js 一致）
 const yieldNow = () => new Promise(r => setImmediate(r));
 
@@ -23,7 +23,9 @@ function onChanged(fn) { if (typeof fn === 'function') listeners.add(fn); return
 function createSelfDistillService({ dataDir, getAssistant = () => null, sendToRenderer = () => {}, runModel = null, resolveBackend = null,
   findCommand = null, runFeature = null, companyOnly, now = Date.now, logger = console } = {}) {
   const store = SD.createStore({ dataDir, now });
-  let running = false, epoch = 0;
+  let running = false, epoch = 0, lastEmpty = null, backfill = null;
+  // 0 条原因按账号记：换了账号不显示上一个账号的原因；发给界面时去掉账号字段。
+  const emptyView = e => { const { owner: _o, ...rest } = e || {}; return rest; };
   let corpus = null, building = null; // corpus：{ owner, at, index, names }，只在内存
   const assistant = () => { try { return getAssistant() || null; } catch { return null; } };
   const emit = ev => { try { sendToRenderer('self-distill:progress', ev); } catch { /* 窗口没开 */ } };
@@ -125,20 +127,73 @@ function createSelfDistillService({ dataDir, getAssistant = () => null, sendToRe
       }
       return { kind: 'archive', rows, failed, names: namesFrom(a, idx, snap) };
     }
-    const since = now() - SNAPSHOT_MS;
-    for (const conv of snap?.conversations || []) {
-      for (const m of (snap.messages || {})[conv.id] || []) {
+    // 档案没建好：读助理留在本机的快照。原来只读当天那一份，早上还没取数、或今天登录过期没写出快照，就一条也拿不到（同事反馈「0 条」）。
+    // 改为把本机保留的各天快照（≤14 天，只认同一账号）合起来、按消息去重：先取最近 36 小时；一条本人消息都没有时自动放宽到全部保留天数。
+    const snaps = snapshotsOf(a, o, snap);
+    const gather = since => {
+      const out = [], seen = new Set();
+      for (const sp of snaps) for (const conv of sp.conversations || []) for (const m of (sp.messages || {})[conv.id] || []) {
         if (!m || (m.at || 0) < since) continue;
-        rows.push({ at: m.at || 0, c: conv.id, g: conv.group ? 1 : 0, ...(m.mine ? { m: 1, t: m.text || '', ct: m.contentType || '' } : {}) });
+        const key = `${conv.id}|${m.key || m.sourceId || `${m.at}|${m.text || ''}`}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push({ at: m.at || 0, c: conv.id, g: conv.group ? 1 : 0, ...(m.mine ? { m: 1, t: m.text || '', ct: m.contentType || '' } : {}) });
       }
-    }
-    return { kind: 'snapshot', rows, names: namesFrom(a, null, snap) };
+      return out;
+    };
+    let wide = false, list = gather(now() - SNAPSHOT_MS);
+    if (!list.some(r => r.m) && snaps.length) { const all = gather(now() - SNAPSHOT_KEEP_DAYS * DAY); if (all.length > list.length) { list = all; wide = true; } }
+    rows.push(...list);
+    return { kind: 'snapshot', rows, wide, snapshots: snaps.length, names: namesFrom(a, null, snaps[0] || snap) };
+  }
+  // 本机保留的快照（新到旧），只要同一账号的；助理没有按天列快照的接口时只用当天那一份。
+  function snapshotsOf(a, o, today) {
+    const out = [];
+    let days = [];
+    try { days = typeof a?.snapshotDays === 'function' ? a.snapshotDays() || [] : []; } catch { days = []; }
+    // 只有「助理没有按天列快照的接口、只拿得到当天一份」时按旧逻辑放行；多天合读必须是同一账号，没写账号的快照一律跳过（不把别的账号的消息读进来）。
+    if (!days.length) return today && (!today.login?.uid || String(today.login.uid) === String(o)) ? [today] : [];
+    for (const d of days) { let sp = null; try { sp = a.snapshot(d); } catch { sp = null; } if (sp?.login?.uid && String(sp.login.uid) === String(o)) out.push(sp); }
+    return out;
+  }
+  // 一条本人消息都没取到时，查清是哪一环断了，给一句人话和下一步按钮（不再只显示「0 条」）。
+  //   login：WeLink 登录失效（令牌过期、被挤下线）；no-data：这台电脑还没取过消息；identity：取到了消息但认不出哪些是本人发的；
+  //   quiet：取到的时间范围里本人没发过言，建长期档案可扩大到近 100 天。
+  function diagnoseEmpty(o, got) {
+    const a = assistant();
+    let auth = null; try { auth = a?.auth?.status?.() || null; } catch { auth = null; }
+    let snap = null; try { snap = a?.snapshot?.() || null; } catch { snap = null; }
+    let arch = null; try { arch = a?.archive?.status?.(o) || null; } catch { arch = null; }
+    const archiveJob = arch?.job || backfill;
+    const archiveOn = !!a?.archive?.start && !(arch && arch.enabled === false);
+    const total = got.rows.length;
+    // 只认明确的失效：已登出 / 要扫码 / 账号不一致 / 令牌过期。「unknown」多是令牌 30 分钟到期、下一条命令会自动续，不算失效（旧版曾误判）。
+    const loginLost = !!(auth && (['signed-out', 'needs-scan', 'account-mismatch'].includes(auth.state) || (auth.login?.ok === false && auth.login.reason === 'expired')))
+      || (!!snap?.login && snap.login.ok === false && auth?.state !== 'online' && auth?.state !== 'unknown');
+    const fetch = label => ({ op: 'sd-fetch', label });
+    const widen = !archiveJob && archiveOn ? { op: 'sd-archive', label: '扩大到近 100 天（补建长期档案，约 1 小时）' } : null;
+    if (loginLost) return { code: 'login', text: 'WeLink 登录已失效（令牌过期或在别处登录被挤下线），所以一条消息也没取到。重新登录后点「已登录，重新取数」。', actions: [{ op: 'scan', label: '重新登录 WeLink' }, fetch('已登录，重新取数')] };
+    // 一条消息都没有、Hub 又确认不了登录（自动续期没成功、状态查不出来）：同事反馈的「0 条」多是这种，手动重新登录后就恢复。
+    if (!total && auth && auth.state !== 'online') return { code: 'login', text: `Hub 暂时确认不了你的 WeLink 登录${auth.error ? `（${String(auth.error).slice(0, 60)}）` : ''}，所以一条消息也没取到。先重新登录 WeLink，再点「已登录，重新取数」。`, actions: [{ op: 'scan', label: '重新登录 WeLink' }, fetch('已登录，重新取数')] };
+    // 当天快照没写账号（WeLink 这次没返回本人账号）：为防读到别的账号，这份不读，只数一下有多少条，提示重新取数。
+    const unowned = snap && !snap.login?.uid ? Object.values(snap.messages || {}).reduce((n, l) => n + (Array.isArray(l) ? l.length : 0), 0) : 0;
+    if (!total && unowned) return { code: 'identity', text: `取到 ${unowned} 条消息，但 WeLink 这次没返回你的账号，认不出哪些是你发的。`, actions: [fetch('重新取数并重试')] };
+    if (!total && got.kind === 'snapshot' && !got.snapshots) return { code: 'no-data', text: '这台电脑还没从 WeLink 取过你的消息（助理还没取数，长期档案也还没建），所以是 0 条。', actions: [fetch('立即取数并重试'), ...(widen ? [widen] : [])] };
+    // 当天快照不存在（早上还没取数）不等于认不出本人：只有真拿到了当天快照、且它没带账号或标了缺身份，才这样提示。
+    const identityMissing = !!snap && (!snap.login?.uid || !!snap.scope?.identityMissing);
+    if (total && identityMissing) return { code: 'identity', text: `取到 ${total} 条消息，但 WeLink 这次没返回你的账号，认不出哪些是你发的。`, actions: [fetch('重新取数并重试')] };
+    const span = got.kind === 'archive' ? '长期档案近 100 天' : got.wide ? `本机保留的近 ${SNAPSHOT_KEEP_DAYS} 天快照` : '最近 36 小时';
+    const tail = archiveJob ? '长期档案正在补建，建好后会自动重新蒸馏。' : got.kind === 'archive' ? '' : '助理快照只覆盖最近几天的活跃会话；建好长期档案能读到近 100 天。';
+    return { code: 'quiet', text: `${span}里取到 ${total} 条消息，其中没有你自己发的。${tail}`, actions: [...(widen && got.kind !== 'archive' ? [widen] : []), fetch('重新取数并重试')] };
   }
 
   // ---- 对外 ----
   function status() {
     const o = owner(), p = o ? store.read(o) : null, b = backend();
+    let job = null;
+    if (o) try { job = assistant()?.archive?.status?.(o)?.job || null; } catch { job = null; }
     return { ok: true, enabled: !!p, portrait: p, archiveReady: o ? archiveReady(o) : false, backendLabel: b.label, backendOk: !b.none, running,
+      empty: lastEmpty && o && lastEmpty.owner === o ? emptyView(lastEmpty) : null, backfill: job ? { phase: job.phase || '', done: job.done || 0, total: job.total || 0, startedAt: job.startedAt || 0 } : backfill && backfill.owner === o ? { phase: '准备', done: 0, total: 0, startedAt: backfill.at } : null,
       ...(o ? {} : { reason: '还没确认 WeLink 登录：先在「助理」页完成登录和取数' }) };
   }
   async function runNow({ statsOnly = false, useDefault = false } = {}, myEpoch) {
@@ -148,7 +203,16 @@ function createSelfDistillService({ dataDir, getAssistant = () => null, sendToRe
     try {
       emit({ step: 'collect', text: archiveReady(o) ? '从本机长期档案取你自己发的消息' : '长期档案还没建好，先用最近 36 小时的消息出初版' });
       const got = await collect(o), mine = got.rows.filter(r => r.m).length;
-      emit({ step: 'collect', text: `取到你自己发的消息 ${mine} 条（${got.kind === 'archive' ? '长期档案' : '最近 36 小时'}）`, n: mine });
+      if (stale()) { emit({ step: 'error', text: '画像在蒸馏过程中被删除或换了账号，这次结果已作废' }); return; }
+      if (!mine) {
+        // 0 条不再往下走（模型没东西可提炼，也不该用空结果覆盖已有画像）：就地说清原因，给下一步按钮。
+        lastEmpty = { ...diagnoseEmpty(o, got), owner: o, at: now(), total: got.rows.length };
+        store.audit(o, { op: 'distill-empty', code: lastEmpty.code, source: got.kind, total: got.rows.length });
+        emit({ step: 'empty', ...emptyView(lastEmpty) });
+        return;
+      }
+      lastEmpty = null;
+      emit({ step: 'collect', text: `取到你自己发的消息 ${mine} 条（${got.kind === 'archive' ? '长期档案' : got.wide ? `最近 36 小时没有，已放宽到近 ${SNAPSHOT_KEEP_DAYS} 天` : '最近 36 小时'}）`, n: mine });
       let b = statsOnly ? { kind: 'stats-only', model: '', label: '只统计（不调模型）', statsOnly: true } : backend();
       // 本人点「改用默认模型重试」：这一次用 CodeAgent 当前默认模型，不改设置里选的模型。
       if (useDefault && b.run?.kind === 'codeagent') b = { kind: 'codeagent', model: '', label: 'CodeAgent · 默认模型', run: { kind: 'codeagent', model: '' } };
@@ -172,8 +236,51 @@ function createSelfDistillService({ dataDir, getAssistant = () => null, sendToRe
   function run(req = {}) {
     if (running) return { ok: true, started: false, running: true };
     running = true;
-    const job = runNow(req, epoch).finally(() => { running = false; });
+    const job = (req.refresh ? refreshThenRun(req, epoch) : runNow(req, epoch)).finally(() => { running = false; });
     service.lastJob = job;
+    return { ok: true, started: true };
+  }
+  // 「立即取数并重试」：先让助理从 WeLink 取一轮（用户优先级插队，通常 1 分钟内），再蒸馏。
+  async function refreshThenRun(req, myEpoch) {
+    const a = assistant(), t0 = now();
+    emit({ step: 'collect', text: '正在从 WeLink 取最近的消息（通常 1 分钟内）…' });
+    try {
+      if (typeof a?.manualRefresh === 'function') await a.manualRefresh();
+      else if (typeof a?.refresh === 'function') await a.refresh({ force: true, priority: 'user', trigger: 'manual' });
+    } catch (e) {
+      logger.warn?.('[self-distill] 取数失败：', e.message);
+      lastEmpty = { code: 'fetch-failed', text: `从 WeLink 取数没成功：${String(e?.message || '').slice(0, 80)}。先确认 WeLink 已登录再重试。`, actions: [{ op: 'scan', label: '重新登录 WeLink' }, { op: 'sd-fetch', label: '重试取数' }], owner: owner(), at: now(), total: 0 };
+      emit({ step: 'empty', ...emptyView(lastEmpty) });
+      return;
+    }
+    emit({ step: 'collect', text: `取数完成（用时 ${Math.max(1, Math.round((now() - t0) / 1000))} 秒），开始取材` });
+    await runNow({ ...req, refresh: false }, myEpoch);
+  }
+  // 「扩大到近 100 天」：后台补建长期档案（约 1 小时），建好后自动重新蒸馏一次。
+  function startBackfill() {
+    const o = need(), a = assistant();
+    if (!a?.archive?.start) throw new Error('这个版本的助理不支持补建长期档案');
+    if (backfill) return { ok: true, started: false, running: true };
+    let p;
+    try { p = a.archive.start({ trigger: 'manual' }); } catch (e) { p = Promise.reject(e); }
+    backfill = { at: now(), owner: o };
+    store.audit(o, { op: 'backfill-start' });
+    lastEmpty = null;
+    changed('backfill');
+    // 补档结束但没成功（档案返回 ok:false，比如中途换号、WeLink 限流）按失败处理，给原因和「再试一次」，不当成功去重蒸。
+    service.lastBackfill = Promise.resolve(p).then(r => {
+      if (r && r.ok === false) throw new Error(r.error || '补档没完成，可能是 WeLink 限流或登录变化');
+      return r;
+    }).then(() => {
+      backfill = null;
+      changed('backfill');
+      if (owner() === o) run({});
+    }, e => {
+      backfill = null;
+      lastEmpty = { code: 'backfill-failed', text: `补建长期档案没完成：${String(e?.message || '').slice(0, 80)}`, actions: [{ op: 'sd-archive', label: '再试一次' }], owner: o, at: now(), total: 0 };
+      emit({ step: 'empty', ...emptyView(lastEmpty) });
+      changed('backfill');
+    });
     return { ok: true, started: true };
   }
   function need() { const o = owner(); if (!o) throw new Error('还没确认 WeLink 登录：先在「助理」页完成登录和取数'); return o; }
@@ -254,14 +361,15 @@ function createSelfDistillService({ dataDir, getAssistant = () => null, sendToRe
   function registerIpc(ipcMain) {
     const wrap = fn => async (_e, req = {}) => { try { return await fn(req || {}); } catch (e) { return { ok: false, error: e.message }; } };
     ipcMain.handle('self-distill:status', wrap(() => status()));
-    ipcMain.handle('self-distill:run', wrap(req => run({ statsOnly: !!req.statsOnly, useDefault: !!req.useDefault })));
+    ipcMain.handle('self-distill:run', wrap(req => run({ statsOnly: !!req.statsOnly, useDefault: !!req.useDefault, refresh: !!req.refresh })));
+    ipcMain.handle('self-distill:backfill', wrap(() => startBackfill()));
     ipcMain.handle('self-distill:save', wrap(req => save(req)));
     ipcMain.handle('self-distill:apply', wrap(req => apply(req)));
     ipcMain.handle('self-distill:delete', wrap(() => remove()));
     // 约定：直接返回 forTarget 结果；关着或出错都给 null（渲染侧按关闭处理）。
     ipcMain.handle('self-distill:for-target', async (_e, req = {}) => { try { return await forTargetIpc(req || {}); } catch { return null; } });
   }
-  const service = { status, run, save, apply, remove, delete: remove, forTarget, forTargetCurrent, forTargetIpc, guard, bubbleText, owner, registerIpc, store, lastJob: null };
+  const service = { status, run, startBackfill, save, apply, remove, delete: remove, forTarget, forTargetCurrent, forTargetIpc, guard, bubbleText, owner, registerIpc, store, lastJob: null };
   current = service;
   return service;
 }

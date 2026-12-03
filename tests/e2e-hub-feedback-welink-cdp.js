@@ -64,6 +64,13 @@ if(a[0]==='auth')console.log('User Token:   valid\\nUID: '+(mode==='self'?${JSON
     await click('[data-hf="wl-send"]');
     await until('/已发到维护人的 WeLink/.test(document.querySelector("[data-hf=msg]").textContent)', 'send ok message', 40000);
     await shot('20261121-feedback-welink-sent-1440.png');
+    // 发送成功后按钮锁为「已发送」、给「再提一条」；下面一改输入就恢复成可发（返工 r1：原来停在「已发送」点不了或误重发）
+    assert.deepEqual(await cdp.eval(`(()=>{const b=document.querySelector('[data-hf=wl-send]');return {text:b.textContent,disabled:b.disabled,again:!!document.querySelector('[data-hf-new]')};})()`), { text: '已发送', disabled: true, again: true });
+    // 返工 r3：关掉再打开，「一键发到 WeLink」恢复可点（原来重开后一直灰着）
+    await click('[data-hf="cancel"]'); await click('#btn-options'); await click('#options-feedback');
+    await until('document.querySelector(".hub-feedback-dialog")?.open && !document.querySelector("[data-hf=wl-send]").hidden', 'reopen WeLink mode');
+    assert.deepEqual(await cdp.eval(`(()=>{const b=document.querySelector('[data-hf=wl-send]');return {text:b.textContent,disabled:b.disabled};})()`), { text: '一键发到 WeLink', disabled: false });
+    report.checks.push('WeLink 发完按钮锁成「已发送」并给「再提一条」；关掉重开后按钮恢复可点');
     const calls = fs.readFileSync(callLog, 'utf8').trim().split('\n').map(l => JSON.parse(l)).filter(a => a[0] === 'im');
     assert.equal(calls.length, 1);
     assert.deepEqual(calls[0].slice(0, 5), ['im', 'send-to-user', '--receiver', MAINTAINER_WELINK, '--text']);

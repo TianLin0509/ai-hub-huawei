@@ -1172,3 +1172,179 @@ test('定时复查（R40b）：程序文件没动就沿用上次试跑结论，�
   clock += 61 * 60000; await loc.recheckAll();
   assert.equal(probes(), first + 2, '超过 1 小时：即使文件没动也真跑一次');
 });
+
+test('环境 40：同机装了 CodeAgent IDE（VSCode 改版，主程序也叫 codeagent.exe）→ 不对它跑 --version，选命令行版', async t => {
+  const sb = sandbox(t);
+  // IDE：安装记录指向它，主程序 codeagent.exe 旁有 resources/app/product.json，bin 里有 codeagent.cmd 壳。
+  const ide = sb.p('Program Files', 'VSCode-corp');
+  const ideExe = sb.file(path.join(ide, 'codeagent.exe'), MZ);
+  sb.file(path.join(ide, 'resources', 'app', 'product.json'), '{"nameShort":"CodeAgent"}');
+  const ideCmd = sb.file(path.join(ide, 'bin', 'codeagent.cmd'), '@echo off\r\n');
+  let ideRuns = 0;
+  sb.on(ideExe, () => { ideRuns++; return { code: 0, stdout: '', stderr: '', ms: 8000 }; });
+  sb.on(ideCmd, () => { ideRuns++; return { code: 0, stdout: '1.109.16\n', stderr: '', ms: 30 }; });
+  const cli = sb.native(sb.p('Program Files', 'CodeAgentCLI', 'codeagent.exe'), 'codeagent 1.2615.02.05');
+  sb.codeagentInstalls = [ide, path.dirname(cli)];
+  sb.env.PATH = path.join(ide, 'bin');
+  const loc = sb.locator();
+  const r = await loc.locate('codeagent', { fresh: true });
+  assert.equal(r.verdict, 'ok', r.reason);
+  assert.equal(r.chosen.path, cli);
+  assert.equal(ideRuns, 0, 'IDE 的主程序和 bin 壳都不试跑');
+  assert.ok(!(r.candidates || []).some(c => /VSCode-corp/.test(c.path)), 'IDE 不进候选');
+});
+
+test('IDE 识别：CodeAgent 查找各处跳过 VSCode 改版的主程序与 bin 壳，命令行版照常', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ide-shell-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const put = (f, c = '') => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, c); return f; };
+  const ide = path.join(root, 'VSCode-corp');
+  put(path.join(ide, 'codeagent.exe'), 'MZ'); put(path.join(ide, 'bin', 'codeagent.cmd'));
+  put(path.join(ide, 'resources', 'app', 'product.json'), '{}');
+  const cliDir = path.join(root, 'CodeAgentCLI');
+  const cliExe = put(path.join(cliDir, 'codeagent.exe'), 'MZ');
+  const { isIdeShell } = require('../core/tool-discovery/ide-shell');
+  assert.equal(isIdeShell(path.join(ide, 'codeagent.exe')), true);
+  assert.equal(isIdeShell(path.join(ide, 'bin', 'codeagent.cmd')), true);
+  assert.equal(isIdeShell(cliExe), false);
+  const { codeagentIn } = require('../core/tool-discovery/tools');
+  assert.equal(codeagentIn(ide), null);
+  assert.equal(codeagentIn(path.join(ide, 'bin')), null);
+  assert.equal(codeagentIn(cliDir), cliExe);
+  const { commandFile } = require('../core/codeagent-config');
+  if (process.platform === 'win32') {
+    assert.equal(commandFile('codeagent', { PATH: [path.join(ide, 'bin'), cliDir].join(path.delimiter) }), cliExe, 'PATH 上 IDE 壳在前也选命令行版');
+    assert.equal(commandFile('codeagent', { PATH: path.join(ide, 'bin') }), '', '只有 IDE 时当没装');
+  }
+});
+
+test('返工 r3：跑不了的候选不沿用结论——外部原因（如组策略、缺依赖）修好后，下一轮定时复查文件没动也能恢复', async t => {
+  const sb = sandbox(t);
+  const dir = sb.p('Program Files', 'CodeAgentCLI');
+  const bat = sb.file(path.join(dir, 'codeagent.bat'), '@echo off\r\n');
+  sb.env.PATH = dir;
+  let fixed = false;
+  sb.on(bat, () => (fixed ? { code: 0, stdout: 'codeagent 1.2615.02.05\n', stderr: '' } : { code: 1, stdout: '', stderr: '此程序被组策略阻止。有关详细信息，请与系统管理员联系。' }));
+  let clock = Date.now();
+  const loc = sb.locator({ now: () => clock });
+  assert.equal((await loc.locate('codeagent', { fresh: true })).verdict, 'broken');
+  fixed = true; // 外部原因修好，程序文件本身没动
+  clock += 10 * 60000; await loc.recheckAll();
+  assert.equal(loc.cache.get('codeagent').verdict, 'ok', '复查真跑了一次并恢复');
+});
+
+test('返工 r1：旧版本记住的 IDE 版路径（手动路径 / tool-discovery.json 迁移）当没设，回到自动查找命令行版', async t => {
+  const sb = sandbox(t);
+  const ide = sb.p('Program Files', 'VSCode-corp');
+  sb.file(path.join(ide, 'resources', 'app', 'product.json'), '{}');
+  const ideCmd = sb.file(path.join(ide, 'bin', 'codeagent.cmd'), '@echo off\r\n');
+  let ideRuns = 0; sb.on(ideCmd, () => { ideRuns++; return { code: 0, stdout: '1.109.16\n' }; });
+  const cli = sb.native(sb.p('Program Files', 'CodeAgentCLI', 'codeagent.exe'), 'codeagent 1.2615.02.05');
+  sb.env.PATH = [path.join(ide, 'bin'), path.dirname(cli)].join(';');
+  sb.file(sb.p('hub-data', 'tool-discovery.json'), JSON.stringify({ choices: { codeagent: ideCmd }, last: { codeagent: ideCmd } }));
+  const loc = sb.locator();
+  const r = await loc.locate('codeagent', { fresh: true });
+  assert.equal(r.verdict, 'ok', r.reason);
+  assert.equal(r.chosen.path, cli);
+  assert.equal(loc.manualPath('codeagent'), '', 'IDE 路径不迁成手动路径');
+  assert.equal(ideRuns, 0);
+  loc.state.manual.codeagent = ideCmd; // 已经迁进来的旧记录
+  const again = await loc.locate('codeagent', { fresh: true });
+  assert.equal(again.chosen.path, cli);
+  assert.equal(ideRuns, 0);
+});
+
+test('返工 r1：运行用的 CodeAgent 命令——选中后用完整路径；PATH 上 IDE 壳在前时不用裸命令名；记住的 IDE 选择不用', { skip: process.platform !== 'win32' }, async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ide-cmd-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const config = require('../core/codeagent-config');
+  t.after(() => config.setDiscoveredCommand(null));
+  const put = (f, c = '') => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, c); return f; };
+  const ide = path.join(root, 'VSCode-corp');
+  put(path.join(ide, 'resources', 'app', 'product.json'), '{}');
+  const ideCmd = put(path.join(ide, 'bin', 'codeagent.cmd'));
+  const cliDir = path.join(root, 'CodeAgentCLI');
+  const cliExe = put(path.join(cliDir, 'codeagent.exe'), 'MZ');
+  const env = { PATH: [path.join(ide, 'bin'), cliDir].join(';'), USERPROFILE: root };
+  config.setDiscoveredCommand(null);
+  assert.equal(config.resolveCodeAgentConfig(env, {}).command, cliExe, '没扫描过：PATH 上 IDE 壳在前，改用完整路径');
+  assert.equal(config.resolveCodeAgentConfig({ PATH: cliDir, USERPROFILE: root }, {}).command, 'codeagent', '没有 IDE 壳时仍用命令名（和以前一样）');
+  config.setDiscoveredCommand(cliExe);
+  assert.equal(config.resolveCodeAgentConfig({ PATH: cliDir, USERPROFILE: root }, {}).command, cliExe, '选中的就是 PATH 上那份也用完整路径');
+  config.setDiscoveredCommand(ideCmd);
+  assert.equal(config.resolveCodeAgentConfig(env, {}).command, cliExe, '记住的 IDE 壳不用');
+  // bin 下只有 codeagentcli、上一级是 IDE 主程序：用 codeagentcli 本身，不往上找到 IDE
+  const odd = path.join(root, 'odd');
+  put(path.join(odd, 'resources', 'app', 'product.json'), '{}'); put(path.join(odd, 'codeagent.exe'), 'MZ');
+  const main = put(path.join(odd, 'bin', 'codeagentcli.exe'), 'MZ');
+  assert.equal(require('../core/tool-discovery/tools').codeagentIn(path.join(odd, 'bin')), main);
+});
+
+test('返工 r2：配置里写死 IDE 路径（环境变量 / Hub 设置）、findCommand、旧工具发现的试跑都不碰编辑器', { skip: process.platform !== 'win32' }, async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ide-r2-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const config = require('../core/codeagent-config');
+  t.after(() => config.setDiscoveredCommand(null));
+  config.setDiscoveredCommand(null);
+  const put = (f, c = '') => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, c); return f; };
+  const ide = path.join(root, 'VSCode-corp');
+  put(path.join(ide, 'resources', 'app', 'product.json'), '{}');
+  const ideExe = put(path.join(ide, 'codeagent.exe'), 'MZ');
+  const ideCmd = put(path.join(ide, 'bin', 'codeagent.cmd'));
+  const cliDir = path.join(root, 'CodeAgentCLI');
+  const cliExe = put(path.join(cliDir, 'codeagent.exe'), 'MZ');
+  assert.equal(config.commandFile(ideExe), '', '完整路径是 IDE 也当找不到');
+  assert.equal(config.commandFile(ideCmd), '');
+  const env = { PATH: cliDir, USERPROFILE: root };
+  assert.equal(config.resolveCodeAgentConfig({ ...env, AI_HUB_CODEAGENT_COMMAND: ideExe }, {}).command, 'codeagent', '环境变量指向 IDE：不用它');
+  assert.equal(config.resolveCodeAgentConfig(env, { command: ideCmd }).command, 'codeagent', 'Hub 设置指向 IDE 壳：不用它');
+  assert.equal(config.resolveCodeAgentConfig({ ...env, AI_HUB_CODEAGENT_COMMAND: ideExe }, { command: cliExe }).command, cliExe, '环境变量是 IDE、设置是命令行版：用设置的');
+  const setup = require('../core/community-setup');
+  assert.notEqual(setup.findCommand('codeagent', { ...env, AI_HUB_CODEAGENT_COMMAND: ideExe }, 'win32'), ideExe);
+  const { codeagentAdapter } = require('../core/tool-discovery/tools');
+  const adapter = codeagentAdapter({ choice: () => ideExe, setChoice() {} }, { env: { PATH: '' }, providerConfig: () => ({}), registryDirs: async () => [], registryInstalls: async () => [] });
+  assert.ok(!(await adapter.list()).some(c => c.path === ideExe), '记住的 IDE 选择不进候选');
+  const pr = await adapter.probe(ideExe);
+  assert.equal(pr.ok, false);
+  assert.match(pr.reason, /编辑器/);
+});
+
+test('返工 r2：手选 IDE 主程序时说清「这是编辑器」而不是「不在了」；指向编辑器的壳也跳过；旧缓存的 IDE 选择不顶到最前', async t => {
+  const sb = sandbox(t);
+  const ide = sb.p('Program Files', 'VSCode-corp');
+  sb.file(path.join(ide, 'resources', 'app', 'product.json'), '{}');
+  const ideExe = sb.file(path.join(ide, 'codeagent.exe'), MZ);
+  let ideRuns = 0; sb.on(ideExe, () => { ideRuns++; return { code: 0, stdout: '' }; });
+  const loc = sb.locator();
+  const r = await loc.setManualPath('codeagent', ideExe);
+  assert.equal(r.reasonCode, 'manual-path-failed');
+  assert.match(r.reason, /编辑器（IDE 版）的主程序，不是 CodeAgent 命令行/);
+  assert.doesNotMatch(r.reason, /不在了/);
+  assert.equal(ideRuns, 0);
+  // 壳在别处、内容指向编辑器主程序
+  const shimDir = sb.p('shims');
+  sb.file(path.join(shimDir, 'codeagent.cmd'), `@"${ideExe}" %*\r\n`);
+  const cli = sb.native(sb.p('Program Files', 'CodeAgentCLI', 'codeagent.exe'), 'codeagent 1.2615.02.05');
+  sb.env.PATH = [shimDir, path.dirname(cli)].join(';');
+  const loc2 = sb.locator();
+  const r2 = await loc2.locate('codeagent', { fresh: true });
+  assert.equal(r2.chosen.path, cli, r2.reason);
+  assert.ok(!r2.candidates.some(c => /shims/.test(c.path)), '指向编辑器的壳不进候选');
+  assert.equal(ideRuns, 0);
+  // 旧缓存里选中的是 IDE
+  loc2.cache.set('codeagent', { ...r2, chosen: { ...r2.chosen, path: ideExe } });
+  assert.notEqual(loc2.quickAll('codeagent')[0].path, ideExe);
+});
+
+test('返工 r3：findCommand 的旧查找（定位中心不可用时）只有 IDE 壳在 PATH 上也不返回它', { skip: process.platform !== 'win32' }, t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ide-r3-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const put = (f, c = '') => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, c); return f; };
+  const ide = path.join(root, 'VSCode-corp');
+  put(path.join(ide, 'resources', 'app', 'product.json'), '{}');
+  put(path.join(ide, 'bin', 'codeagent.cmd')); put(path.join(ide, 'bin', 'codeagent'));
+  const setup = require('../core/community-setup');
+  const env = { PATH: path.join(ide, 'bin'), USERPROFILE: root };
+  assert.equal(setup.findCommand('codeagent', env, 'linux'), null, '旧查找：IDE 壳不算');
+  assert.equal(setup.findCommand('codeagent', env, 'win32'), null, '定位中心：IDE 壳不算');
+});

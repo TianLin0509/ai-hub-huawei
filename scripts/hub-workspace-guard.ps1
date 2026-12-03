@@ -18,6 +18,9 @@
 # refuses five kinds of dangerous actions. The Hub not answering, a timeout or any
 # error here lets the call through. Both checks share this one entry point, so a
 # session with both on starts only one PowerShell per tool call.
+#
+# Argument 2 "ppt" (PPT page assistant sessions) runs only the PowerPoint check
+# below, without asking the Hub; "member" runs it as well.
 param([string]$RootsB64 = '', [string]$Mode = '')
 
 # \\?\D:\x and \\.\D:\x -> D:\x ; \\?\UNC\srv\share -> \\srv\share
@@ -110,6 +113,124 @@ try {
     if (-not $inside) { $blocked = $full }
   }
 } catch { $blocked = $null }
+
+# PowerPoint guard (mode "ppt": PPT page assistant sessions; mode "member" includes it).
+# PowerPoint runs one instance per user. A script that attaches to the running copy and quits it,
+# ends POWERPNT by process name, or walks the Presentations collection closing each item also closes
+# the user's own decks and loses unsaved edits. Only these high-confidence patterns are refused;
+# anything uncertain is let through (a wrong refusal stops a colleague's normal PPT script, which is
+# worse than a miss) and the prompt rules cover the rest. Git commands and non-script files are not
+# inspected; comments are removed first and, except for the process-name check, string contents are
+# blanked. Like the checks above, any internal failure lets the call through.
+function Get-Block([string]$s, [int]$open) {
+  # $open is the index of a "{"; returns the text up to its matching "}" (or to the end).
+  $depth = 0
+  for ($i = $open; $i -lt $s.Length; $i++) {
+    $ch = $s[$i]
+    if ($ch -eq '{') { $depth++ }
+    elseif ($ch -eq '}') { $depth--; if ($depth -eq 0) { return $s.Substring($open, $i - $open + 1) } }
+  }
+  return $s.Substring($open)
+}
+$pptDeny = $null
+if (-not $blocked -and ($Mode -eq 'member' -or $Mode -eq 'ppt') -and $input0) {
+  try {
+    $tool = [string]$payload.tool_name
+    $parts = @()
+    if ($tool -match '^(Bash|PowerShell)$') {
+      $cmd = [string]$input0.command
+      if ($cmd -and $cmd -notmatch '^\s*git(\.exe)?\s') { $parts += $cmd }
+    } else {
+      $file = [string]$input0.file_path
+      if (-not $file) { $file = [string]$input0.filePath }
+      if ($file -match '(?i)\.(ps1|psm1|py|pyw|vbs|vba|bas|js|cjs|mjs|bat|cmd)$') {
+        foreach ($name in @('content', 'new_string')) { $v = $input0.$name; if ($v) { $parts += [string]$v } }
+        if ($input0.edits) { foreach ($e in @($input0.edits)) { if ($e.new_string) { $parts += [string]$e.new_string } } }
+      }
+    }
+    $raw = $parts -join "`n"
+    if ($raw -match '(?i)powerpoint|powerpnt') {
+      # Comments: PowerShell block comments, then "#" line comments (only at line start or after
+      # whitespace, so "$#" and "a#b" stay) and VBScript "'" / REM lines.
+      $code = [regex]::Replace($raw, '(?s)<#.*?#>', '')
+      $code = [regex]::Replace($code, '(?m)(^|\s)#.*$', '$1')
+      $code = [regex]::Replace($code, "(?mi)^\s*('|REM\b).*$", '')
+      # String contents blanked for the COM checks: a message that says Quit or Close is not code.
+      $bare = [regex]::Replace($code, '"(?:[^"\\`\r\n]|\\.|`.)*"', '""')
+      $bare = [regex]::Replace($bare, "'[^'\r\n]*'", "''")
+      $what = $null
+      # 1) Ending PowerPoint by process name (strings kept: subprocess.run(["taskkill", ...]) counts).
+      $kill = '(?i)(taskkill|Stop-Process|\bspps\b|pskill|\bkill\b)[^\r\n]{0,160}powerpnt|powerpnt[^\r\n]{0,160}(Stop-Process|\bspps\b|taskkill|\.Kill\s*\(|\.Terminate\s*\(|\bcall\s+terminate\b|\bdelete\b)'
+      if ($code -match $kill) { $what = 'ends the PowerPoint process by name' }
+      # 2) Quit on a PowerPoint application object. New-Object / Dispatch / CreateObject usually hand
+      #    back the instance the user is already working in, just like GetActiveObject / GetObject, so
+      #    Quit closes all the user's decks. It is let through only when the script checks earlier
+      #    that no presentation is open (Presentations.Count is 0, or len(...Presentations) == 0).
+      if (-not $what) {
+        $empty = '(?i)Presentations\.Count\s*(-eq\s*0|-lt\s*1|-le\s*0|==\s*0|<\s*1|<=\s*0|=\s*0)\b|\bnot\s+[\w.$]*Presentations\.Count\b|len\s*\(\s*[\w.]*Presentations\s*\)\s*(==\s*0|<\s*1)'
+        foreach ($line in ($code -split "`n")) {
+          if ($line -notmatch '(?i)PowerPoint') { continue }
+          foreach ($m in [regex]::Matches($line, '(?i)\$?(\w+)\s*=\s*[^=\r\n]*?\b(Get(?:Active)?Object|New-Object|Dispatch(?:Ex)?|CreateObject|EnsureDispatch)\b')) {
+            $q = [regex]::Match($bare, '(?i)(^|[^\w$])\$?' + [regex]::Escape($m.Groups[1].Value) + '\s*\.Quit\b')
+            if ($q.Success -and $bare.Substring(0, $q.Index) -notmatch $empty) { $what = 'quits PowerPoint without first checking that no presentation is open (the instance is usually the one the user is working in)'; break }
+          }
+          if ($what) { break }
+        }
+      }
+      # 3) Walking the Presentations collection and closing items inside the loop.
+      if (-not $what) {
+        foreach ($m in [regex]::Matches($bare, '(?i)foreach\s*\(\s*\$(\w+)\s+in\s+[^\r\n{]*Presentations[^\r\n{]*\)\s*(?=\{)')) {
+          $body = Get-Block $bare ($m.Index + $m.Length)
+          if ($body -match ('(?i)\$' + [regex]::Escape($m.Groups[1].Value) + '\s*\.Close\b')) { $what = 'closes every presentation in the Presentations collection'; break }
+        }
+      }
+      if (-not $what) {
+        foreach ($m in [regex]::Matches($bare, '(?i)Presentations[^|\r\n]*\|\s*(?:ForEach-Object|foreach|%)\s*(?=\{)')) {
+          $body = Get-Block $bare ($m.Index + $m.Length)
+          if ($body -match '(?i)\$(_|PSItem)\s*\.Close\b') { $what = 'closes every presentation in the Presentations collection'; break }
+        }
+      }
+      if (-not $what) {
+        $lines = $bare -split "`n"
+        for ($i = 0; $i -lt $lines.Length -and -not $what; $i++) {
+          $m = [regex]::Match($lines[$i], '(?i)^(\s*)for\s+([\w\s,]+?)\s+in\s+.*Presentations.*:\s*$')
+          if (-not $m.Success) { continue }
+          $indent = $m.Groups[1].Value.Length
+          $vars = @($m.Groups[2].Value -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+          for ($k = $i + 1; $k -lt $lines.Length -and -not $what; $k++) {
+            $l = $lines[$k]
+            if ($l -match '^\s*$') { continue }
+            if (($l -replace '\S.*$', '').Length -le $indent) { break }
+            foreach ($v in $vars) { if ($l -match ('(?i)(^|[^\w])' + [regex]::Escape($v) + '\s*\.Close\b')) { $what = 'closes every presentation in the Presentations collection' } }
+          }
+        }
+      }
+      if (-not $what) {
+        foreach ($m in [regex]::Matches($bare, '(?is)\bFor\s+Each\s+(\w+)\s+In\s+[^\r\n]*Presentations(.*?)\bNext\b')) {
+          if ($m.Groups[2].Value -match ('(?i)\b' + [regex]::Escape($m.Groups[1].Value) + '\s*\.Close\b')) { $what = 'closes every presentation in the Presentations collection'; break }
+        }
+      }
+      # Closing by index inside a loop (while Count > 0 { Item(1).Close }), and the active presentation.
+      if (-not $what -and $bare -match '(?i)Presentations\s*(\.Item\s*)?[\(\[][^\)\]\r\n]*[\)\]]\s*\.Close\b' -and $bare -match '(?i)\b(while|for|foreach|do|until)\b') { $what = 'closes presentations one by one by index' }
+      if (-not $what -and $bare -match '(?i)ActivePresentation\s*\.Close\b') { $what = 'closes the active presentation, which is the one the user is looking at' }
+      if ($what) {
+        $pptDeny = "Refused by AI Hub: this step $what. PowerPoint has only one instance per user, so this would close the user's own open presentations and lose their unsaved changes. " +
+          "Rewrite the step and run it again: open your own file with `$mine = `$app.Presentations.Open(path, -1, 0, 0) (reuse it instead if the user already has the same FullName open), and close only `$mine; " +
+          "do not quit PowerPoint (New-Object / Dispatch usually return the instance the user is working in) unless this run started the process and Presentations.Count is 0, checked right before Quit; never end POWERPNT by process name and never close presentations you did not open. " +
+          "Finished slides are previewed by the Hub, so you do not need PowerPoint to check them. If the file is locked because the user has it open, save under a new file name or tell the user (in Chinese) to close it."
+      }
+    }
+  } catch { $pptDeny = $null }
+}
+if ($pptDeny) {
+  try {
+    $err = [Console]::OpenStandardError()
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes($pptDeny)
+    $err.Write($bytes, 0, $bytes.Length)
+    $err.Flush()
+  } catch { }
+  exit 2
+}
 
 if (-not $blocked -and $Mode -eq 'member' -and $rawBytes) {
   $deny = $null

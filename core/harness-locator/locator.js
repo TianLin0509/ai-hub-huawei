@@ -21,6 +21,7 @@ const { buildLaunch, probeEnv, companions, skipsNode } = require('./launch');
 const { classify, fixes: fixesFor, RANK, minVersionFor, defaultParse } = require('./verdict');
 const runner = require('./runner');
 const { sanitizeText } = require('./sanitize');
+const { isIdeShell, IDE_SHELL_NOTE } = require('../tool-discovery/ide-shell');
 
 const CACHE_TTL_MS = 2 * 60 * 1000;
 const POLL_MS = 2 * 60 * 1000;
@@ -30,6 +31,9 @@ const MAX_VERIFY = 6;
 const VOLATILE_KEYS = new Set(['checkedAt', 'durationMs', 'verifyMs', 'verifiedAt', 'reasonTrigger', 'at', 'ms']);
 // 定时复查沿用上次试跑结论的最长时间：超过就真跑一次 --version。
 const REUSE_VERIFY_MS = 60 * 60 * 1000;
+// 只沿用「能用」的结论。跑不了的多半是缺 Node、缺依赖这类外部原因，装好后下一轮复查就要能看到；
+// IDE 版主程序在找候选时就跳过了，根本不会试跑，不需要靠缓存挡（返工 r3）。
+const REUSABLE_VERDICTS = new Set(['ok']);
 // 低开销模式开着时定时轮询、复查放慢 4 倍（core/optional-features.js slowedMs）；单测和脚本里没登记模式，按原节奏。
 const slowed = ms => { try { return require('../optional-features').slowedMs(ms); } catch { return ms; } };
 
@@ -109,13 +113,18 @@ class HarnessLocator {
       this.savedStable = stable;
     } catch (error) { console.warn('[harness-locator] 保存失败：' + error.message); }
   }
+  // 存过的手动路径。CodeAgent 的手动路径若是 IDE 版主程序或它的壳（旧版本可能自动选中写进来），当没设，回到自动查找（Issue #54）。
+  savedManual(id) {
+    const file = this.state.manual[id] || '';
+    return id === 'codeagent' && file && isIdeShell(file, this.fs) ? '' : file;
+  }
   // CodeAgent 原来的手动路径（tool-discovery.json 的 choices.codeagent）迁过来，不丢；原文件不动，旧的版本选择器照常可用。
   migrateCodeAgentManual() {
     if (!this.dataDir || this.state.manual.codeagent) return;
     try {
       const old = JSON.parse(this.fs.readFileSync(path.join(this.dataDir, 'tool-discovery.json'), 'utf8'));
       const file = old && old.choices && old.choices.codeagent;
-      if (file && path.isAbsolute(file)) { this.state.manual.codeagent = file; this.state.migrated = { codeagent: file }; this.saveState(); }
+      if (file && path.isAbsolute(file) && !isIdeShell(file, this.fs)) { this.state.manual.codeagent = file; this.state.migrated = { codeagent: file }; this.saveState(); }
     } catch { /* 没有旧记录 */ }
   }
 
@@ -153,7 +162,7 @@ class HarnessLocator {
       registryDirs: overrides.env && overrides.env !== this.env ? [] : (this.registry.dirs || []),
       codeagentInstalls: overrides.env && overrides.env !== this.env ? [] : (this.codeagent.dirs || []),
       hubManaged: overrides.env && overrides.env !== this.env ? (id => { try { return require('../cli-tools/registry').managed(id, env); } catch { return null; } }) : this.hubManaged,
-      manual: 'manual' in overrides ? overrides.manual : (this.state.manual[spec.id] || ''),
+      manual: 'manual' in overrides ? overrides.manual : this.savedManual(spec.id),
       nodePin: this.state.nodePins[spec.id] || '', config, nodeExplicit: spec.nodeSetting ? settingValue(config, spec.nodeSetting).trim() : '' };
   }
 
@@ -172,9 +181,13 @@ class HarnessLocator {
     const candidates = [], checked = [];
     const seen = new Map();
     const pathGroups = { path: { n: 0, hits: 0 }, 'registry-path': { n: 0, hits: 0 } };
+    const skipIde = spec.id === 'codeagent';
     const addCandidate = (file, place) => {
+      if (skipIde && isIdeShell(file, this.fs)) return { ide: true };
       const form = resolveFile(file, { fs: this.fs, platform: ctx.platform });
       const target = form.script || form.exe || form.file || file;
+      // 壳本身不在编辑器目录、但指向编辑器主程序的，也跳过。
+      if (skipIde && target !== file && isIdeShell(target, this.fs)) return { ide: true };
       const key = keyOf(target, ctx.platform, this.fs);
       if (seen.has(key)) return { dup: seen.get(key) };
       const cand = { path: file, source: place.source, sourceLabel: place.label, form, order: candidates.length };
@@ -185,7 +198,7 @@ class HarnessLocator {
     for (const place of places) {
       if (place.kind === 'none') { checked.push({ label: place.label, path: '', result: 'missing', note: '没有一键安装记录' }); continue; }
       if (place.kind === 'file') {
-        if (isFile(this.fs, place.path)) { const r = addCandidate(place.path, place); checked.push({ label: place.label, path: place.path, result: 'found', note: r.dup ? '和前面找到的是同一份' : '' }); }
+        if (isFile(this.fs, place.path)) { const r = addCandidate(place.path, place); checked.push({ label: place.label, path: place.path, result: r.ide ? 'missing' : 'found', note: r.ide ? IDE_SHELL_NOTE : r.dup ? '和前面找到的是同一份' : '' }); }
         else checked.push({ label: place.label, path: place.path, result: 'missing', note: '文件不在' });
         continue;
       }
@@ -211,8 +224,9 @@ class HarnessLocator {
           if (ext === '.ps1' && found) continue;
           const file = path.join(place.path, command + ext);
           if (!isFile(this.fs, file)) continue;
-          found = true;
           const r = addCandidate(file, place);
+          if (r.ide) { checked.push({ label: place.label, path: file, result: 'missing', note: IDE_SHELL_NOTE }); continue; }
+          found = true;
           checked.push({ label: place.label, path: file, result: 'found', note: r.dup ? '和前面找到的是同一份' : (place.note || '') });
         }
         if (found) break;
@@ -314,7 +328,7 @@ class HarnessLocator {
   }
   reusable(cand, prev) {
     if (!prev || !Array.isArray(prev.candidates)) return null;
-    const old = prev.candidates.find(c => c && c.path === cand.path && c.verdict === 'ok' && c.fileSig && c.verifiedAt);
+    const old = prev.candidates.find(c => c && c.path === cand.path && REUSABLE_VERDICTS.has(c.verdict) && c.fileSig && c.verifiedAt);
     if (!old || this.now() - old.verifiedAt >= REUSE_VERIFY_MS || old.fileSig !== this.candSig(cand)) return null;
     if (old.runtime && old.runtime.node && this.fileSig(old.runtime.node) !== old.nodeSig) return null;
     return { ...old, order: cand.order };
@@ -352,7 +366,8 @@ class HarnessLocator {
       }
     } else verdict = classify({ spec, form, node, trial: null });
     const out = this.decorate(spec, cand, { ...verdict, node, launch, verifyMs: this.now() - t0 });
-    if (out.verdict === 'ok') {
+    // 能用的记下文件指纹：定时复查时文件没动就沿用结论，不再每轮起 --version。
+    if (REUSABLE_VERDICTS.has(out.verdict)) {
       out.fileSig = this.candSig(cand); out.verifiedAt = this.now();
       if (out.runtime && out.runtime.node) out.nodeSig = this.fileSig(out.runtime.node);
     }
@@ -420,7 +435,10 @@ class HarnessLocator {
     if (chosen && chosen.verdict === 'unavailable' && prev && prev.lastOk && prev.lastOk.path === chosen.path && !chosen.version) chosen.version = prev.lastOk.version;
     if (ctx.manual && (!chosen || chosen.verdict === 'broken' || chosen.verdict === 'not-found')) {
       reasonCode = 'manual-path-failed';
-      text = chosen ? `你指定的 ${ctx.manual} 跑不起来：${chosen.reason}` : `你指定的 ${ctx.manual} 不在了`;
+      const ide = !chosen && spec.id === 'codeagent' && isFile(this.fs, ctx.manual) && (checked || []).some(c => c.note === IDE_SHELL_NOTE);
+      text = chosen ? `你指定的 ${ctx.manual} 跑不起来：${chosen.reason}`
+        : ide ? `你指定的 ${ctx.manual} 是编辑器（IDE 版）的主程序，不是 CodeAgent 命令行；请改选命令行版（通常叫 codeagent.exe 或 codeagentcli.exe，在 CodeAgent CLI 的安装目录里）`
+        : `你指定的 ${ctx.manual} 不在了`;
       if (!chosen) verdict = 'not-found';
     }
     if (!chosen && !ctx.manual) {
@@ -483,7 +501,8 @@ class HarnessLocator {
     const ctx = this.ctx(spec, own ? { platform: plat } : { env, platform: plat });
     const { candidates } = this.discover(spec, ctx);
     const cached = own ? this.cache.get(id) : null;
-    if (cached && cached.chosen && isFile(this.fs, cached.chosen.path)) {
+    // 旧缓存里选中的若是 IDE 版主程序或壳，不再顶到最前（Issue #54）。
+    if (cached && cached.chosen && isFile(this.fs, cached.chosen.path) && !(id === 'codeagent' && isIdeShell(cached.chosen.path, this.fs))) {
       const k = keyOf(cached.chosen.path, plat, this.fs);
       const i = candidates.findIndex(c => keyOf(c.path, plat, this.fs) === k);
       // Hub 装的那份已换到别处（新版装到工作文件根目录）：旧路径文件还在也不再顶到最前（审查 P1-3）。

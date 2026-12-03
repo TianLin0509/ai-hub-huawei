@@ -231,6 +231,36 @@ function applyResult(item, r, av) {
   return { ...out, state: 'ready', draft: reply, why: out.why || '已写好草稿，等你确认' };
 }
 
+// ---- 免确认自动回复（2026-12-04，可选，默认关） ----
+// 默认仍是「分身起草、本人点发送」。本人在「自动回复」页签打开、并勾选风险确认后，符合条件的草稿直接以本人身份发出。
+// 范围：dm 只私聊（推荐）；convs 只这些会话；all 这个分身的全部范围。下面几类始终留给本人确认，不自动发。
+const AUTO_SCOPES = Object.freeze(['dm', 'convs', 'all']);
+const AUTO_MIN_CONFIDENCE = 60, AUTO_DAILY = 30;
+function autoSendOf(av) {
+  const a = av?.autoSend || {};
+  return { on: a.on === true && !!a.ackAt, scope: AUTO_SCOPES.includes(a.scope) ? a.scope : 'dm', convs: people(a.convs, LIST_MAX), ackAt: Number(a.ackAt) || 0, since: Number(a.since) || 0 };
+}
+// 返回不自动发的原因（人话）；空串表示可以自动发。sentToday：这个分身今天已经自动发了几条。
+// flags：调用方按最新名单重判出的标记（对方刚被设为上级也要算上）；每日上限在进队列前和真正发出前都算（这条发出后才计数）。
+function autoSendBlock(av, item, { sentToday = 0, flags: fresh = null } = {}) {
+  const a = autoSendOf(av);
+  if (!a.on) return '没开自动回复';
+  if (!item || item.state !== 'ready' || !clean(item.draft)) return '没有可发的草稿';
+  if (item.asked || item.externalTwin) return '你点名要的草稿或转交的事项，等你确认';
+  if (a.since && (Number(item.since) || Number(item.at) || 0) < a.since) return '自动回复开启前就在等的消息，留给你确认';
+  if (item.maybeAnswered) return '可能已经有人回过，留给你确认';
+  if (a.scope === 'dm' && item.group) return '只对私聊自动回复，群消息留给你确认';
+  if (a.scope === 'convs' && !a.convs.some(c => c.id === item.conv)) return '这个会话不在自动回复名单里';
+  const flags = [...(item.flags || []), ...(fresh || [])];
+  if (flags.includes('leader') || flags.includes('leader-present')) return '回上级（或群里有上级）的不自动发';
+  if (flags.includes('commit') || R.commitRisk(item.draft)) return '草稿在应承事情，留给你确认';
+  if (item.sensitive || R.sensitiveHit(item.draft) || R.sensitiveHit(item.text)) return '涉及敏感内容，留给你确认';
+  if (item.auto || R.isAutoReply(item.text)) return '对方是自动回复或另一个分身，不自动接话';
+  if (item.lowConfidenceFallback || (Number(item.confidence) || 0) < AUTO_MIN_CONFIDENCE) return `分身把握不足 ${AUTO_MIN_CONFIDENCE} 分，留给你确认`;
+  if (sentToday >= AUTO_DAILY) return `今天已自动发了 ${AUTO_DAILY} 条，到上限了，其余留给你确认`;
+  return '';
+}
+
 const safeText = (s, n) => (R.sensitiveHit(s) ? '［这条涉及敏感内容，已略去］' : String(s ?? '').slice(0, n));
 const bigrams = s => { const t = clean(s).replace(/[\s\p{P}]/gu, ''), set = new Set(); for (let i = 0; i + 1 < t.length; i += 1) set.add(t.slice(i, i + 2)); return set; };
 // 按字的二元组从资料行里找最相关的几条；少见的词权重高。
@@ -321,4 +351,4 @@ function rulesMarkdown(av, { memoryLines = 0, sources: known = [], self = null }
     'draft = 写好草稿等本人确认；remind = 需要本人亲自处理或你没把握；skip = 不用处理。allowed 只有 remind 时不要写 draft。', 'ownerAsked 为 true 的事项是本人点名要草稿：必须给 draft；资料不足就写一句稳妥的回复（如说明需要确认后答复），why 里写清缺什么。'].join('\n');
 }
 
-module.exports = { MARK, ACTIONS, LEVEL, KINDS, TEMPLATES, applyPatch, newAvatar, suggestTargets, prefixOf, isOwnOutput, matchAvatar, routeMessage, ownerOf, noise, groupWorth, candidates, answeredAfter, maybeAnswered, gate, parseResults, applyResult, safeText, related, minePairs, rulesMarkdown };
+module.exports = { MARK, ACTIONS, LEVEL, KINDS, TEMPLATES, AUTO_SCOPES, AUTO_MIN_CONFIDENCE, AUTO_DAILY, autoSendOf, autoSendBlock, applyPatch, newAvatar, suggestTargets, prefixOf, isOwnOutput, matchAvatar, routeMessage, ownerOf, noise, groupWorth, candidates, answeredAfter, maybeAnswered, gate, parseResults, applyResult, safeText, related, minePairs, rulesMarkdown };

@@ -74,6 +74,8 @@ function registerAvatarIpc(ipcMain, getService, { dialog = null, getWindow = () 
     targets: s => s.targets({ refresh: true }),
     create: (s, r) => s.create(r || {}),
     update: (s, r) => s.update(id(r), r?.patch || {}),
+    // 免确认自动回复：打开必须带 ack（页面上勾了风险确认），关闭随时生效。
+    'auto-send': (s, r) => s.setAutoSend(id(r), { on: typeof r?.on === 'boolean' ? r.on : undefined, ack: r?.ack === true, scope: r?.scope, convs: r?.convs }),
     remove: (s, r) => s.remove(id(r)),
     'pause-all': (s, r) => s.pauseAll(r?.paused !== false),
     persona: (s, r) => s.regeneratePersona(id(r)),

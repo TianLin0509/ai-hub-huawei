@@ -40,12 +40,27 @@ function recordsNeedRefresh(records, overlay, { cardsOnly = false } = {}) {
   return records.some(r => r.target === overlay || r.target.closest?.('.mr-gc-msg') || r.addedNodes.length || r.removedNodes.length);
 }
 
+// 群聊每次整面板重画都会销毁旧目录、新建一个（renderer/meeting-room.js _renderGcPanelInto）；AI 思考中这一下很频繁。
+// 新目录接着显示旧目录最后的样子：当前第几问、列表滚到哪、窄窗里点过的「固定」，按会话记在这里（2026-12-04 群聊目录闪烁）。
+const carried = new Map();
+// 「收起」（2026-12-04 同事诉求）：只留一条窄条，不随鼠标悬停展开、不挡对话；本机全局记住，群聊和单聊共用。
+const FOLD_KEY = 'hub.questionDirectoryFolded.v1';
+function carry(key, patch) {
+  if (!key) return;
+  const next = { ...(carried.get(key) || {}), ...patch };
+  carried.delete(key); carried.set(key, next);
+  if (carried.size > 64) carried.delete(carried.keys().next().value);
+}
+
 function createCardQuestionNavigator(options = {}) {
   const doc = options.document || document;
   const win = options.window || window;
   const overlay = options.overlay || doc.getElementById('msg-overlay');
   const root = options.root || doc.getElementById('card-question-nav');
-  if (root) root.innerHTML = `<header class="question-directory-head"><strong>问题目录 <span class="question-directory-count"></span></strong><button type="button" class="question-directory-toggle" aria-label="折叠问题目录" title="折叠问题目录"></button></header><div class="card-question-nav-track"></div><footer class="question-directory-actions">${[['top','到顶部','M5 4h14M6 15l6-6 6 6M12 9v11'],['up','上一个回答','M6 14l6-6 6 6'],['down','下一个回答','M6 10l6 6 6-6'],['latest','回到最新','M5 20h14M6 9l6 6 6-6M12 4v11']].map(([action,label,d])=>`<button type="button" data-directory-action="${action}" title="${label}" aria-label="${label}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg></button>`).join('')}</footer><div class="card-question-nav-tooltip" role="tooltip" hidden><span class="card-question-nav-tooltip-index"></span><span class="card-question-nav-tooltip-summary"></span></div>`;
+  if (root) root.innerHTML = `<header class="question-directory-head"><strong>问题目录 <span class="question-directory-count"></span></strong><button type="button" class="question-directory-fold" aria-label="收起问题目录" title="收起问题目录（只留窄条）"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button><button type="button" class="question-directory-toggle" aria-label="折叠问题目录" title="折叠问题目录"></button><button type="button" class="question-directory-unfold" aria-label="展开问题目录" title="展开问题目录"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg><span class="question-directory-fold-count"></span></button></header><div class="card-question-nav-track"></div><footer class="question-directory-actions">${[['top','到顶部','M5 4h14M6 15l6-6 6 6M12 9v11'],['up','上一个回答','M6 14l6-6 6 6'],['down','下一个回答','M6 10l6 6 6-6'],['latest','回到最新','M5 20h14M6 9l6 6 6-6M12 4v11']].map(([action,label,d])=>`<button type="button" data-directory-action="${action}" title="${label}" aria-label="${label}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg></button>`).join('')}</footer><div class="card-question-nav-tooltip" role="tooltip" hidden><span class="card-question-nav-tooltip-index"></span><span class="card-question-nav-tooltip-summary"></span></div>`;
+  // 新建的目录先不带过渡动画：样式在下面第一次量布局时就会被计算，这时还没套上收起/固定的样式，
+  // 带着过渡就会从默认的展开宽度缩回去（群聊重画一次闪一次）。第一次排好版后再恢复动画。
+  if (root) root.classList.add('directory-instant');
   const track = root && root.querySelector('.card-question-nav-track');
   const tooltip = root && root.querySelector('.card-question-nav-tooltip');
   const tooltipIndex = tooltip && tooltip.querySelector('.card-question-nav-tooltip-index');
@@ -68,7 +83,10 @@ function createCardQuestionNavigator(options = {}) {
   let highlightedCard = null;
   let highlightTimer = null;
   let disposed = false;
-  let resizeObserver = null, narrow = false, narrowOverride = null, preferenceKey = '';
+  let resizeObserver = null, narrow = false, preferenceKey = '', instantFrame = null;
+  let toggleState = '';
+  // 目录刚新建、群聊还没把消息区滚回原位时，先沿用旧目录的第几问，等第一次滚动（或 600 ms）后再按位置算。
+  let heldActive = null, heldTimer = null;
   let hovered = false, hoverSuppressed = false, reservedExpanded = null;
   let layoutWidth = null, navigationAnchor = null, anchorFrame = null;
   const layout = options.layoutElement || overlay?.parentElement;
@@ -115,6 +133,7 @@ function createCardQuestionNavigator(options = {}) {
       updateActive();
     });
   }
+  function directoryKey() { return 'hub.questionDirectoryPinned.v2.' + String(getActiveSessionId() || ''); }
   function storedExpanded() {
     try { return win.localStorage.getItem(preferenceKey) === 'expanded'; }
     catch { return false; }
@@ -122,37 +141,67 @@ function createCardQuestionNavigator(options = {}) {
   function updateLayout() {
     if (!root || !overlay || !layout) return;
     // The old key stored an open-by-default preference; start the pin mode cleanly.
-    const key = 'hub.questionDirectoryPinned.v2.' + String(getActiveSessionId() || '');
-    const nextNarrow = layout.clientWidth < 820;
-    if (key !== preferenceKey || narrow !== nextNarrow) narrowOverride = null;
+    const key = directoryKey();
+    const width = layout.clientWidth;
+    const nextNarrow = width < 820;
+    // 窗口在宽窄之间切换时，窄窗里点过的「固定」作废；换会话、目录重建都保留各自的。
+    if (key === preferenceKey && narrow !== nextNarrow) carry(key, { narrowPinned: null });
     preferenceKey = key; narrow = nextNarrow;
-    const pinnedExpanded = narrow ? (narrowOverride ?? false) : storedExpanded();
-    const collapsed = !(pinnedExpanded || hovered);
-    const reflow = layoutWidth !== layout.clientWidth || reservedExpanded !== pinnedExpanded;
-    layoutWidth = layout.clientWidth;
+    const isFolded = folded();
+    if (isFolded) hovered = false;
+    const pinnedExpanded = !isFolded && (narrow ? (carried.get(key)?.narrowPinned ?? false) : storedExpanded());
+    const collapsed = isFolded || !(pinnedExpanded || hovered);
+    const reflow = layoutWidth !== width || reservedExpanded !== pinnedExpanded;
+    layoutWidth = width;
     reservedExpanded = pinnedExpanded;
     root.classList.toggle('directory-collapsed', collapsed);
     root.classList.toggle('directory-pinned', pinnedExpanded);
     root.classList.toggle('directory-hover-open', hovered && !pinnedExpanded);
     root.classList.toggle('directory-auto-collapsed', !pinnedExpanded && !hovered);
-    overlay.style.setProperty('--question-directory-space', pinnedExpanded ? '252px' : '54px');
-    if (options.layoutElement) layout.style.setProperty('--question-directory-space', pinnedExpanded ? '252px' : '54px');
-    const toggle = root.querySelector('.question-directory-toggle');
-    toggle.setAttribute('aria-expanded', String(!collapsed));
-    toggle.setAttribute('aria-pressed', String(pinnedExpanded));
-    toggle.setAttribute('aria-label', pinnedExpanded ? '取消固定问题目录' : '固定展开问题目录');
-    toggle.title = pinnedExpanded ? '取消固定问题目录' : '固定展开问题目录';
-    toggle.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16m${collapsed ? '-6-11-3 3 3 3' : '-6-11 3 3-3 3'}"/></svg>`;
+    root.classList.toggle('directory-folded', isFolded);
+    const space = pinnedExpanded ? '252px' : '54px';
+    if (overlay.style.getPropertyValue('--question-directory-space') !== space) overlay.style.setProperty('--question-directory-space', space);
+    if (options.layoutElement && layout.style.getPropertyValue('--question-directory-space') !== space) layout.style.setProperty('--question-directory-space', space);
+    // 只在状态变了时改按钮：AI 输出时这里每帧都会被调到，反复重写图标会让标题栏跟着重画。
+    const nextToggle = `${collapsed}|${pinnedExpanded}|${isFolded}`;
+    if (toggleState !== nextToggle) {
+      toggleState = nextToggle;
+      const toggle = root.querySelector('.question-directory-toggle');
+      toggle.setAttribute('aria-expanded', String(!collapsed));
+      toggle.setAttribute('aria-pressed', String(pinnedExpanded));
+      toggle.setAttribute('aria-label', pinnedExpanded ? '取消固定问题目录' : '固定展开问题目录');
+      toggle.title = pinnedExpanded ? '取消固定问题目录' : '固定展开问题目录';
+      toggle.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16m${collapsed ? '-6-11-3 3 3 3' : '-6-11 3 3-3 3'}"/></svg>`;
+    }
+    if (root.classList.contains('directory-instant') && instantFrame === null) {
+      instantFrame = raf(() => { instantFrame = raf(() => { instantFrame = null; if (!disposed) root.classList.remove('directory-instant'); }); });
+    }
     if (reflow) { overlay._cardFollowController?.request(); restoreNavigationAfterLayout(); }
   }
   function toggleDirectory() {
     const pinnedExpanded = !root.classList.contains('directory-pinned');
-    if (narrow) narrowOverride = pinnedExpanded;
+    if (narrow) carry(preferenceKey, { narrowPinned: pinnedExpanded });
     else { try { win.localStorage.setItem(preferenceKey, pinnedExpanded ? 'expanded' : 'collapsed'); } catch (e) { console.warn('[question-directory] preference could not be saved:', e.message); } }
     if (!pinnedExpanded) { hovered = false; hoverSuppressed = true; }
     hideTooltip(); updateLayout();
   }
+  function folded() {
+    try { return win.localStorage.getItem(FOLD_KEY) === '1'; }
+    catch { return false; }
+  }
+  function setFolded(value) {
+    try { win.localStorage.setItem(FOLD_KEY, value ? '1' : '0'); }
+    catch (e) { console.warn('[question-directory] fold preference could not be saved:', e.message); }
+    // 展开时鼠标就在目录上：没固定的目录按悬停展开（否则仍是 38px 窄条，看起来点了没反应），移开后照常收回。
+    hovered = !value; hoverSuppressed = !!value;
+    hideTooltip(); updateLayout(); updateActive({ keepMarkerVisible: !value });
+  }
+  function onStripClick(event) {
+    // 收起后整条窄条都能点开（按钮以外的空白处）。
+    if (root.classList.contains('directory-folded') && !event.target?.closest?.('button')) setFolded(false);
+  }
   function onMouseEnter() {
+    if (root.classList.contains('directory-folded')) return;
     if (!hoverSuppressed && !root.classList.contains('directory-pinned')) { hovered = true; updateLayout(); }
   }
   function onMouseLeave() {
@@ -162,6 +211,7 @@ function createCardQuestionNavigator(options = {}) {
     updateLayout();
   }
   function navigate(action) {
+    heldActive = null;
     hideTooltip();
     clearNavigationAnchor();
     const follow = overlay._cardFollowController;
@@ -249,7 +299,7 @@ function createCardQuestionNavigator(options = {}) {
     const overlayRect = overlay.getBoundingClientRect();
     const anchor = overlayRect.top + Math.min(180, overlayRect.height * 0.28);
     const atBottom = overlay.scrollHeight - overlay.scrollTop - overlay.clientHeight < 4;
-    const next = activeQuestionIndexFromTops(
+    const next = heldActive !== null && heldActive < entries.length ? heldActive : activeQuestionIndexFromTops(
       entries.map(entry => entry.card.getBoundingClientRect().top),
       anchor,
       atBottom,
@@ -271,12 +321,21 @@ function createCardQuestionNavigator(options = {}) {
     const counter = root.querySelector('.question-directory-count');
     const count = `${activeIndex + 1}/${entries.length}`;
     if (counter && counter.textContent !== count) counter.textContent = count;
+    const foldCount = root.querySelector('.question-directory-fold-count');
+    if (foldCount && foldCount.textContent !== String(entries.length)) foldCount.textContent = String(entries.length);
+    // 新目录还在沿用旧状态（消息区没滚回原位）时，底栏按钮也沿用旧目录的可用状态，不按还没还原的位置先算一遍。
+    const heldActions = heldActive !== null ? carried.get(directoryKey())?.actions : null;
+    const actions = {};
     for (const b of root.querySelectorAll('[data-directory-action]')) {
       const action = b.dataset.directoryAction;
-      const disabled = action === 'top' ? overlay.scrollTop < 2 : action === 'latest' ? atBottom : answerTarget(action).index < 0;
+      const disabled = heldActions && action in heldActions ? heldActions[action]
+        : action === 'top' ? overlay.scrollTop < 2 : action === 'latest' ? atBottom : answerTarget(action).index < 0;
+      actions[action] = disabled;
       if (b.disabled !== disabled) b.disabled = disabled;
     }
+    if (!heldActions) carry(directoryKey(), { actions });
     if (changed && keepMarkerVisible) keepActiveButtonVisible(entries[activeIndex]?.button);
+    carry(directoryKey(), { activeIndex, count: entries.length });
     return activeIndex;
   }
 
@@ -299,6 +358,7 @@ function createCardQuestionNavigator(options = {}) {
   function scrollToQuestion(index, { focusMarker = false } = {}) {
     const entry = entries[index];
     if (!entry || !overlay) return false;
+    heldActive = null;
     overlay._cardFollowController?.pause();
     rememberNavigation(entry.card);
     const overlayRect = overlay.getBoundingClientRect();
@@ -343,6 +403,40 @@ function createCardQuestionNavigator(options = {}) {
     return skip ? skip.withCardsRendered([card], read) : read();
   }
 
+  function buildEntry(index, card, summary, meta) {
+    const button = doc.createElement('button');
+    button.type = 'button';
+    button.className = 'card-question-nav-item';
+    button.tabIndex = -1;
+    button.dataset.questionIndex = String(index);
+    button.setAttribute('aria-label', `跳转到问题 ${index + 1}：${summary}`);
+    button.title = `问题 ${index + 1}：${summary}`;
+    const dot = doc.createElement('span');
+    dot.className = 'card-question-nav-dot';
+    dot.setAttribute('aria-hidden', 'true');
+    const label = doc.createElement('span');
+    label.className = 'card-question-nav-label';
+    label.textContent = `Q${index + 1}`;
+    const title = doc.createElement('span'); title.className = 'question-directory-title'; title.textContent = summary;
+    const detail = doc.createElement('small'); detail.textContent = meta; title.appendChild(detail);
+    button.append(dot, label, title);
+    const entry = { index, card, button, summary, meta };
+    button.addEventListener('click', () => scrollToQuestion(index));
+    button.addEventListener('keydown', event => markerKeydown(event, index));
+    button.addEventListener('mouseenter', () => showTooltip(entry, button));
+    button.addEventListener('mouseleave', hideTooltip);
+    button.addEventListener('focus', () => showTooltip(entry, button));
+    button.addEventListener('blur', hideTooltip);
+    return entry;
+  }
+
+  function releaseHeldActive() {
+    clearTimeout(heldTimer); heldTimer = null;
+    if (heldActive === null) return;
+    heldActive = null;
+    if (!disposed) updateActive();
+  }
+
   function refresh() {
     if (disposed || !root || !track || !overlay) return { count: 0, activeIndex: -1, visible: false };
     // 直接调用时取消已排队的那次（init 排了一次、调用方紧接着又同步刷了一次，结果一样，白量一遍位置）。
@@ -360,52 +454,55 @@ function createCardQuestionNavigator(options = {}) {
       ))
       : [];
 
-    track.replaceChildren();
-    entries = [];
-    activeIndex = -1;
     root.classList.toggle('dense', cards.length > 12);
     root.classList.toggle('very-dense', cards.length > 28);
     if (cards.length < 1) {
+      track.replaceChildren();
+      entries = [];
+      activeIndex = -1;
+      heldActive = null; clearTimeout(heldTimer); heldTimer = null;
       setVisible(false);
       return { count: cards.length, activeIndex, visible: false };
     }
 
-    const fragment = doc.createDocumentFragment();
-    cards.forEach((card, index) => {
+    // 群聊里 AI 思考时每次局部更新都会走到这里：问题列表没变就不动目录的 DOM，只换卡片引用，
+    // 变了也只换变了的那几条——整表清空重建会让列表滚回顶部、标题栏和高亮跟着重画（2026-12-04 群聊目录闪烁）。
+    const fresh = entries.length === 0;
+    const previous = entries;
+    const next = cards.map((card, index) => {
       const raw = customEntries?.[index]?.text ?? questionTextForCard(card);
       const summary = normalizeQuestionSummary(raw);
       const turn = getTurnById(card.dataset.turnId || '');
       const timestamp = customEntries?.[index]?.timestamp || turn?.ts || turn?.timestamp;
       const time = timestamp ? require('../core/beijing-time').formatBeijingClock(timestamp) : '';
       const meta = customEntries?.[index]?.meta || time || '用户提问';
-      const button = doc.createElement('button');
-      button.type = 'button';
-      button.className = 'card-question-nav-item';
-      button.tabIndex = -1;
-      button.dataset.questionIndex = String(index);
-      button.setAttribute('aria-label', `跳转到问题 ${index + 1}：${summary}`);
-      button.title = `问题 ${index + 1}：${summary}`;
-      const dot = doc.createElement('span');
-      dot.className = 'card-question-nav-dot';
-      dot.setAttribute('aria-hidden', 'true');
-      const label = doc.createElement('span');
-      label.className = 'card-question-nav-label';
-      label.textContent = `Q${index + 1}`;
-      const title = doc.createElement('span'); title.className = 'question-directory-title'; title.textContent = summary;
-      const detail = doc.createElement('small'); detail.textContent = meta; title.appendChild(detail);
-      button.append(dot, label, title);
-      const entry = { index, card, button, summary };
-      button.addEventListener('click', () => scrollToQuestion(index));
-      button.addEventListener('keydown', event => markerKeydown(event, index));
-      button.addEventListener('mouseenter', () => showTooltip(entry, button));
-      button.addEventListener('mouseleave', hideTooltip);
-      button.addEventListener('focus', () => showTooltip(entry, button));
-      button.addEventListener('blur', hideTooltip);
-      entries.push(entry);
-      fragment.appendChild(button);
+      const old = previous[index];
+      if (old && old.summary === summary && old.meta === meta) { old.card = card; return old; }
+      return buildEntry(index, card, summary, meta);
     });
-    track.appendChild(fragment);
+    entries = next;
+    if (previous.length !== next.length || next.some((entry, index) => entry !== previous[index])) {
+      const children = track.children;
+      const kept = new Set(next.map(entry => entry.button));
+      next.forEach((entry, index) => {
+        const current = children[index];
+        if (current === entry.button) return;
+        // 换掉的那条原位替换；插入会把后面所有按钮各挪一位。
+        if (current && !kept.has(current)) current.replaceWith(entry.button);
+        else track.insertBefore(entry.button, current || null);
+      });
+      while (track.children.length > next.length) track.lastElementChild.remove();
+    }
+    if (activeIndex >= entries.length) activeIndex = -1;
+    const memory = carried.get(directoryKey());
+    if (fresh && memory && memory.count === entries.length && memory.activeIndex >= 0) {
+      // 群聊整面板重画后新建的目录：消息区要稍后才滚回原位，这之前沿用旧目录的第几问和列表位置。
+      heldActive = memory.activeIndex;
+      clearTimeout(heldTimer);
+      heldTimer = setTimeout(releaseHeldActive, 600);
+    }
     setVisible(true);
+    if (fresh && memory && Number.isFinite(memory.trackTop)) track.scrollTop = memory.trackTop;
     updateActive({ keepMarkerVisible: false });
     return { count: entries.length, activeIndex, visible: true };
   }
@@ -419,6 +516,7 @@ function createCardQuestionNavigator(options = {}) {
     if (disposed || scrollFrame !== null) return;
     scrollFrame = raf(() => {
       scrollFrame = null;
+      if (heldActive !== null) { heldActive = null; clearTimeout(heldTimer); heldTimer = null; }
       updateActive();
     });
   }
@@ -437,6 +535,9 @@ function createCardQuestionNavigator(options = {}) {
       observer.observe(overlay, { childList: true, subtree: !!options.getEntries });
     }
     root.querySelector('.question-directory-toggle').addEventListener('click', toggleDirectory);
+    root.querySelector('.question-directory-fold')?.addEventListener('click', () => setFolded(true));
+    root.querySelector('.question-directory-unfold')?.addEventListener('click', () => setFolded(false));
+    root.addEventListener('click', onStripClick);
     root.addEventListener('mouseenter', onMouseEnter);
     root.addEventListener('mouseleave', onMouseLeave);
     root.querySelectorAll('[data-directory-action]').forEach(b => b.addEventListener('click', () => navigate(b.dataset.directoryAction)));
@@ -446,13 +547,17 @@ function createCardQuestionNavigator(options = {}) {
   }
 
   function dispose() {
+    if (track && preferenceKey && entries.length) carry(preferenceKey, { trackTop: track.scrollTop });
     disposed = true;
+    clearTimeout(heldTimer);
+    if (instantFrame !== null) cancelRaf(instantFrame);
     if (refreshFrame !== null) cancelRaf(refreshFrame);
     if (scrollFrame !== null) cancelRaf(scrollFrame);
     if (anchorFrame !== null) cancelRaf(anchorFrame);
     if (highlightTimer) clearTimeout(highlightTimer);
     observer?.disconnect(); resizeObserver?.disconnect();
     root?.removeEventListener('mouseenter', onMouseEnter);
+    root?.removeEventListener('click', onStripClick);
     root?.removeEventListener('mouseleave', onMouseLeave);
     overlay?.removeEventListener('scroll', onScroll);
     for (const type of ['wheel','touchstart','pointerdown','keydown']) overlay?.removeEventListener(type, clearNavigationAnchor);
@@ -474,6 +579,7 @@ function createCardQuestionNavigator(options = {}) {
       activeIndex,
       visible: !!root && !root.hidden,
       collapsed: root?.classList.contains('directory-collapsed'),
+      folded: root?.classList.contains('directory-folded'),
       autoCollapsed: root?.classList.contains('directory-auto-collapsed'),
       summaries: entries.map(entry => entry.summary),
     }),

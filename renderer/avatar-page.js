@@ -13,8 +13,8 @@ const TEMPLATES = [
 const ACT = { watch: '只看', remind: '提醒', draft: '起草' };
 const KINDS = [['pick', '只盯选中的群或人'], ['all', '全部会话'], ['groups', '全部群'], ['dm', '全部私聊']];
 const PICK_SIZE = 14;
-const LOG = { draft: ['起草', 'w'], remind: ['提醒', 'b'], skip: ['跳过', ''], sent: ['已发送', 'g'], answered: ['已有人回', ''], dropped: ['已丢弃', ''], done: ['已处理', ''], recalled: ['已撤回', ''], moved: ['已转走', ''] };
-const LOG_FILTER = { all: () => true, you: r => ['draft', 'remind'].includes(r.act), sent: r => ['sent', 'recalled'].includes(r.act), skip: r => ['skip', 'answered', 'dropped', 'done', 'moved'].includes(r.act) };
+const LOG = { draft: ['起草', 'w'], remind: ['提醒', 'b'], skip: ['跳过', ''], sent: ['已发送', 'g'], 'auto-sent': ['自动发送', 'r'], 'auto-failed': ['自动没发出', 'w'], answered: ['已有人回', ''], dropped: ['已丢弃', ''], done: ['已处理', ''], recalled: ['已撤回', ''], moved: ['已转走', ''] };
+const LOG_FILTER = { all: () => true, you: r => ['draft', 'remind'].includes(r.act), sent: r => ['sent', 'auto-sent', 'recalled'].includes(r.act), skip: r => ['skip', 'answered', 'dropped', 'done', 'moved'].includes(r.act) };
 const EFFORT = [['', '默认'], ['low', '低'], ['medium', '中'], ['high', '高'], ['max', '最高']];
 const COMMIT_HINT = /今天|明天|今晚|马上|我来|没问题|保证|一定/;
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -104,6 +104,8 @@ function createAvatarPage({ document, window, ipcRenderer, closeOtherPanels = ()
   // scan：就地扫码弹层；focus：报错条「去账号卡」后要高亮的那一项（几秒后自动淡掉）。
   // selfView：右侧显示「我的画像」（蒸馏自己，2026-11-28）；画像按本人一份，不属于某个分身。
   let selfView = false;
+  // 免确认自动回复（默认关）：autoBox 是打开前的风险确认弹层（勾了「我已了解」才能确认）；autoPage 是自动发出记录的页码。
+  let autoBox = null, autoPage = 0;
   let checking = false, autoRechecked = false, scan = null, scanTimer = null, clockTimer = null, scopePage = 0, focus = null;
   // 群和人的搜索多选（新建向导和范围页共用）：一屏内翻页，不出滚动条。key → { q, page, rows, chosen, op }。
   const pickers = {};
@@ -185,7 +187,7 @@ function createAvatarPage({ document, window, ipcRenderer, closeOtherPanels = ()
     } finally { clearTimeout(timer); if (seq === targetsSeq) targetsLoading = false; }
     if (!page || page.hidden) return;
     render();
-    const waiting = !!page && !page.hidden && (wiz?.step === 2 || ['scope', 'ctx'].includes(tab)) && (!(targets?.groups || []).length || targets?.stale);
+    const waiting = !!page && !page.hidden && (wiz?.step === 2 || ['scope', 'ctx', 'auto'].includes(tab)) && (!(targets?.groups || []).length || targets?.stale);
     if (waiting && targetsTries < 36) { targetsTries++; targetsTimer = setTimeout(() => void loadTargets(true), 5000); }
   }
   const noGroupsText = () => (targetsFailed ? `没读到群：${targetsFailed}` : targets?.reason ? targets.reason : targets ? '还没读到群，正在自动刷新' : '正在读取…') + (targetsTries >= 36 ? '（3 分钟还没读到：到左侧「助理」页看 WeLink 是否在更新）' : '');
@@ -250,7 +252,7 @@ function createAvatarPage({ document, window, ipcRenderer, closeOtherPanels = ()
   function render() {
     if (!root) return;
     const keep = {}; root.querySelectorAll('[data-sc]').forEach(e => { keep[e.dataset.sc] = e.scrollTop; });
-    root.innerHTML = head() + banners() + health() + main() + (wiz ? wizard() : '') + (confirmBox ? confirmDialog() : '') + (scan ? scanDialog() : '');
+    root.innerHTML = head() + banners() + health() + main() + (wiz ? wizard() : '') + (confirmBox ? confirmDialog() : '') + (autoBox ? autoDialog() : '') + (scan ? scanDialog() : '');
     root.querySelectorAll('[data-sc]').forEach(e => { if (keep[e.dataset.sc]) e.scrollTop = keep[e.dataset.sc]; });
     applyFocus();
   }
@@ -365,10 +367,10 @@ function createAvatarPage({ document, window, ipcRenderer, closeOtherPanels = ()
   const dotOf = a => ({ on: 'g', waiting: 'w', error: 'r', paused: 'r' }[a.state.code] || '');
   function detail() {
     if (sel === 'all') return `<section class="avx-detail"><div class="avx-dh line"><h2>全部待确认</h2><span class="avx-ch">${data.items.length + extList().length} 条</span></div><div class="avx-body">${inbox(null)}</div></section>`;
-    const a = cur(), tabs = [['inbox', '待确认'], ['try', '试答'], ['learn', '它学到的'], ['log', '运行记录'], ['scope', '生效范围'], ['ctx', '上下文'], ['back', '后端与前缀']];
-    const body = { inbox: () => inbox(a), try: () => tryTab(a), learn: () => learnTab(a), log: () => logs(a), scope: () => scope(a), ctx: () => context(a), back: () => backend(a) }[tab]();
-    return `<section class="avx-detail"><div class="avx-dh"><h2>${esc(a.name)}</h2><span class="avx-ch ${{ on: 'g', error: 'r', paused: 'r', waiting: 'w' }[a.state.code] || ''}">${esc(a.state.text)}</span><span class="avx-ch b">${esc(modeText(a))}</span>
-      <div class="avx-right">${backstage.backstageButtonHtml({ sessionId: a.session?.id || '', from: 'avatar' })}<button class="avx-btn s" data-av="toggle">${a.enabled ? '暂停这个分身' : '恢复'}</button><button class="avx-btn s d" data-av="remove">删除</button></div></div>
+    const a = cur(), tabs = [['inbox', '待确认'], ['try', '试答'], ['learn', '它学到的'], ['log', '运行记录'], ['scope', '生效范围'], ['auto', '自动回复'], ['ctx', '上下文'], ['back', '后端与前缀']];
+    const body = { inbox: () => inbox(a), try: () => tryTab(a), learn: () => learnTab(a), log: () => logs(a), scope: () => scope(a), auto: () => autoTab(a), ctx: () => context(a), back: () => backend(a) }[tab]();
+    return `<section class="avx-detail"><div class="avx-dh"><h2>${esc(a.name)}</h2><span class="avx-ch ${{ on: 'g', error: 'r', paused: 'r', waiting: 'w' }[a.state.code] || ''}">${esc(a.state.text)}</span><span class="avx-ch b">${esc(modeText(a))}</span>${a.autoSend?.on ? '<span class="avx-ch r" data-auto-on>自动回复中</span>' : ''}
+      <div class="avx-right">${a.autoSend?.on ? '<button class="avx-btn s d" data-av="auto-off">关闭自动回复</button>' : ''}${backstage.backstageButtonHtml({ sessionId: a.session?.id || '', from: 'avatar' })}<button class="avx-btn s" data-av="toggle">${a.enabled ? '暂停这个分身' : '恢复'}</button><button class="avx-btn s d" data-av="remove">删除</button></div></div>
       ${a.state.failure ? failureBox(a.state.failure, 'av:' + a.id, true, a.session?.id || '') : a.state.error && !data.activeFailure ? `<div class="avx-bn r slim">${esc(a.state.error)}${backstage.backstageLinkHtml({ sessionId: a.session?.id || '', from: 'avatar' })}${a.state.providerRepair ? a.state.providerRepair.canUseManual ? `<button class="avx-btn s" data-av="repair-provider" data-account="${esc(a.state.providerRepair.account)}">改用手动会话在用的供应商</button>` : '<button class="avx-btn s" data-av="provider-settings">选择模型与供应商</button>' : ''}</div>` : ''}
       <nav class="avx-tabs">${tabs.map(([k, n]) => `<button class="${tab === k ? 'on' : ''}" data-av="tab" data-k="${k}">${n}${k === 'inbox' && a.pending ? `<em>${a.pending}</em>` : ''}</button>`).join('')}</nav><div class="avx-body ${tab === 'log' ? 'col' : ''}">${body}</div></section>`;
   }
@@ -390,7 +392,7 @@ function createAvatarPage({ document, window, ipcRenderer, closeOtherPanels = ()
     const listHtml = ext.length ? `<div class="avx-grp">群分身转交<em>${ext.length}</em></div>${ext.map(rowBtn).join('')}${own.length || prog ? '<div class="avx-grp">分身待确认</div>' : ''}${prog}${own.map(rowBtn).join('')}` : prog + own.map(rowBtn).join('');
     const head = `<div class="avx-line"><h3>${esc(it.who)}</h3><span class="avx-m">${esc(it.group ? it.convName : '私聊')} · ${when(it.at)} · ${it.external ? '群分身转交' : `来自「${esc(it.avatarName)}」`}</span>${it.external ? `<span class="avx-ch w">${esc(extTag(it))}</span>` : ''}${(it.flags || []).includes('leader') ? '<span class="avx-ch r">回上级</span>' : (it.flags || []).includes('leader-present') ? '<span class="avx-ch r">群里有上级</span>' : ''}${it.external ? '' : it.lowConfidenceFallback ? '<span class="avx-ch w">依据不足，转你处理</span>' : it.confidence ? `<span class="avx-ch">把握 ${it.confidence}</span>` : ''}</div>`;
     const extra = it.external ? '' : `${reassignLine(it, key)}${maybeLine(it)}${failureBox(it.failure, 'it:' + key, true)}`;
-    const why = it.why ? `<p class="avx-m"><b>为什么交给你：</b>${esc(it.why)}</p>` : '';
+    const why = (it.why ? `<p class="avx-m"><b>为什么交给你：</b>${esc(it.why)}</p>` : '') + (it.autoHeld ? `<p class="avx-m"><b>没自动发：</b>${esc(it.autoHeld)}</p>` : '');
     const basis = it.basis ? `<p class="avx-m"><b>依据：</b>${markCards(esc(it.basis))}</p>` : '';
     let foot;
     if (fx) foot = fixPanel(it, key, fx, text);
@@ -449,7 +451,7 @@ function createAvatarPage({ document, window, ipcRenderer, closeOtherPanels = ()
     return `<div class="avx-mt"><div><b>${s.read.toLocaleString()}</b><span>今日归它的消息</span></div><div><b>${s.model}</b><span>交给模型判断</span></div><div><b>${s.ready + s.remind}</b><span>转给你</span></div><div><b>${s.sent}</b><span>你已发送</span></div></div>
       <div class="avx-line"><div class="avx-seg">${[['all', '全部'], ['you', '转给你'], ['sent', '已发送'], ['skip', '跳过']].map(([k, n]) => `<button class="${logFilter === k ? 'on' : ''}" data-av="log-filter" data-k="${k}">${n}</button>`).join('')}</div><span class="avx-m">${picked ? `<b>${esc(picked.who)}：</b>${esc(picked.why || picked.result)}` : '点一行看分身为什么这样处理'}</span></div>
       <div class="avx-card fill flat"><table class="avx-t"><colgroup><col style="width:92px"><col style="width:130px"><col style="width:84px"><col><col style="width:88px"><col style="width:52px"><col style="width:120px"></colgroup><tr><th>时间</th><th>在哪</th><th>谁</th><th>消息</th><th>处理</th><th>把握</th><th>结果</th></tr>
-      ${view.length ? view.map(r => { const i = a.log.indexOf(r), n = LOG[r.act] || [r.act, '']; return `<tr class="ck ${i === logPick ? 'on' : ''}" data-av="log-pick" data-i="${i}"><td>${when(r.at)}</td><td title="${esc(r.where)}">${esc(r.where)}</td><td title="${esc(r.who)}">${esc(r.who)}</td><td title="${esc(r.text)}">${esc(r.text)}</td><td><span class="avx-ch ${n[1]}">${n[0]}</span></td><td>${r.confidence || '—'}</td><td>${r.act === 'sent' && r.canRecall ? `已发送 <button class="avx-btn s" data-av="recall" data-a="${esc(a.id)}" data-i="${esc(r.itemId)}">撤回</button>` : esc(r.result)}</td></tr>`; }).join('') : '<tr><td colspan="7">还没有记录</td></tr>'}</table></div>
+      ${view.length ? view.map(r => { const i = a.log.indexOf(r), n = LOG[r.act] || [r.act, '']; return `<tr class="ck ${i === logPick ? 'on' : ''}" data-av="log-pick" data-i="${i}"><td>${when(r.at)}</td><td title="${esc(r.where)}">${esc(r.where)}</td><td title="${esc(r.who)}">${esc(r.who)}</td><td title="${esc(r.text)}">${esc(r.text)}</td><td><span class="avx-ch ${n[1]}">${n[0]}</span></td><td>${r.confidence || '—'}</td><td>${(r.act === 'sent' || r.act === 'auto-sent') && r.canRecall ? `${r.act === 'auto-sent' ? '已自动发送' : '已发送'} <button class="avx-btn s" data-av="recall" data-a="${esc(a.id)}" data-i="${esc(r.itemId)}">撤回</button>` : esc(r.result)}</td></tr>`; }).join('') : '<tr><td colspan="7">还没有记录</td></tr>'}</table></div>
       <div class="avx-line"><span class="avx-m">第 ${at + 1} / ${pages} 页，共 ${rows.length} 条</span><button class="avx-btn s" data-av="log-page" data-d="-1" ${at ? '' : 'disabled'}>上一页</button><button class="avx-btn s" data-av="log-page" data-d="1" ${at < pages - 1 ? '' : 'disabled'}>下一页</button></div>`;
   }
   const actionSelect = (value, attrs) => `<select class="avx-in" ${attrs}>${Object.entries(ACT).map(([k, n]) => `<option value="${k}" ${value === k ? 'selected' : ''}>${n}</option>`).join('')}</select>`;
@@ -807,10 +809,11 @@ function createAvatarPage({ document, window, ipcRenderer, closeOtherPanels = ()
     el.classList.add('avx-focus');
     try { el.scrollIntoView({ block: 'nearest' }); } catch { /* 旧环境没有 scrollIntoView 选项 */ }
   }
-  async function openScan(restart = false) {
-    scan = { phase: 'starting', flow: null, error: '' }; render();
+  // clean：先退出本机旧登录再扫码（同事反馈：WeLink 命令行自认已登录、Hub 却确认不了时，二维码弹层闪一下就没；手动 auth login 才恢复）。
+  async function openScan(restart = false, clean = false) {
+    scan = { phase: 'starting', flow: null, error: '', clean }; render();
     try {
-      const r = await ipcRenderer.invoke('company-assistant:login', restart ? { restart: true } : {});
+      const r = await ipcRenderer.invoke('company-assistant:login', clean ? { clean: true } : restart ? { restart: true } : {});
       if (!r || r.ok === false) throw new Error(r?.error || '没能开始扫码登录');
       if (!scan) return;
       scan.flow = r.flow || null; scan.phase = 'qr';
@@ -833,10 +836,17 @@ function createAvatarPage({ document, window, ipcRenderer, closeOtherPanels = ()
     } catch { /* 下一轮再看 */ }
     if (isOpen()) render();
   }
+  // 登录命令说「已登录」后先核对一遍：Hub 这边确认得了才关弹层；确认不了就留在弹层里说清，并给「清除旧登录并重新扫码」，不再闪一下就没。
   async function scanDone() {
-    closeScan();
-    flash('WeLink 已登录，分身自动接上');
+    if (!scan) return;
+    const was = scan;
+    clearInterval(scanTimer); scanTimer = null;
+    scan = { ...was, phase: 'verifying' }; render();
     await runAny('正在检查', RECHECK);
+    if (!scan || scan.phase !== 'verifying') return; // 核对期间本人关了（scan 为空）或重开了弹层：不复活
+    const w = data?.preflight?.welink, confirmed = w ? (w.ok || w.state === 'checking') : data?.login?.ok !== false;
+    if (confirmed) { closeScan(); flash('WeLink 已登录，分身自动接上'); render(); return; }
+    scan = { ...was, phase: 'stale', flow: null, error: '' }; render();
   }
   function closeScan() { clearInterval(scanTimer); scanTimer = null; scan = null; }
   function scanDialog() {
@@ -846,10 +856,48 @@ function createAvatarPage({ document, window, ipcRenderer, closeOtherPanels = ()
     else if (!failed && !scanned && f.qr?.kind === 'data') qr = `<img class="avx-qr" src="${esc(f.qr.value)}" alt="WeLink 登录二维码">`;
     else if (!failed && !scanned && f.qr?.kind === 'file') qr = `<img class="avx-qr" src="${esc('file:///' + String(f.qr.value).replace(/\\/g, '/'))}" alt="WeLink 登录二维码">`;
     const he = failed ? humanScanError(scan.error || f.error || '') : { head: '', raw: '' };
-    const state = failed ? (he.raw ? esc(he.head) : `登录没成功：${esc(he.head || '原因没认出来')}`) : scanned ? '已扫码，正在登录…' : scan.phase === 'starting' || !f.qr ? '正在向 WeLink 要二维码，一般几秒就出来…' : '用手机 WeLink 扫下面的二维码，扫完这里自动接着用。';
+    const stale = scan.phase === 'stale', verifying = scan.phase === 'verifying';
+    if (stale || verifying) qr = '';
+    const state = stale ? `WeLink 命令行说已经登录，但 Hub 还是确认不了你的登录（多半是这台电脑上的旧登录已失效${data?.preflight?.welink?.detail ? `：${esc(data.preflight.welink.detail)}` : ''}）。点「清除旧登录并重新扫码」重新出二维码。`
+      : verifying ? '正在核对登录状态…' : failed ? (he.raw ? esc(he.head) : `登录没成功：${esc(he.head || '原因没认出来')}`) : scanned ? '已扫码，正在登录…' : scan.phase === 'starting' || !f.qr ? '正在向 WeLink 要二维码，一般几秒就出来…' : '用手机 WeLink 扫下面的二维码，扫完这里自动接着用。';
     const tick = !failed && !scanned && p.phase === 'waiting' ? `<p class="avx-m">等待扫码 · ${Number(p.elapsed) || 0} 秒</p>` : '';
     return `<div class="avx-ov"><div class="avx-md sm"><div class="avx-mh"><h2>扫码登录 WeLink</h2><button class="avx-x big" data-av="scan-close" aria-label="关闭">×</button></div><div class="avx-mb avx-scan"><p>${state}</p>${qr}${tick}${he.raw ? `<details class="avx-raw" data-raw="scan"${rawOpen.scan ? ' open' : ''}><summary>原始报错</summary><pre>${esc(he.raw)}</pre></details>` : ''}<p class="avx-m">扫码授权的是这台电脑上的 WeLink 命令行，用你本人的身份读消息；不会替你发消息。</p></div>
-      <div class="avx-mf"><button class="avx-btn" data-av="scan-assistant">到助理页扫码</button>${failed || f.state === 'finished' ? '<button class="avx-btn p" data-av="scan-restart">重新获取二维码</button>' : '<button class="avx-btn" data-av="scan-restart">换一张码</button>'}</div></div></div>`;
+      <div class="avx-mf"><button class="avx-btn" data-av="scan-assistant">到助理页扫码</button>${stale ? '<button class="avx-btn p" data-av="scan-clean">清除旧登录并重新扫码</button>' : verifying ? '<button class="avx-btn" disabled>核对中…</button>' : failed || f.state === 'finished' ? '<button class="avx-btn p" data-av="scan-restart">重新获取二维码</button><button class="avx-btn" data-av="scan-clean">清除旧登录并重新扫码</button>' : '<button class="avx-btn" data-av="scan-restart">换一张码</button>'}</div></div></div>`;
+  }
+  // ---- 免确认自动回复（默认关） ----
+  const AUTO_SCOPE = [['dm', '只私聊（推荐）', '群消息仍然起草、等你确认'], ['convs', '只这些会话', '只对下面选中的群或人自动回复'], ['all', '这个分身的全部范围', '影响最大，群里会以你的身份直接发言']];
+  const AUTO_KEEP = ['回上级、或群里有上级在场', '草稿在应承事情（今天给、我来、没问题…）', '涉及人事、薪酬、凭据等敏感内容', '对方是自动回复或另一个分身', '分身把握不足 60 分', '每个分身每天最多自动发 30 条，超出的留给你'];
+  function autoTab(a) {
+    const s = a.autoSend || { on: false, scope: 'dm', convs: [] }, rows = a.autoLog || [], pg = paginate(rows, autoPage, 6);
+    const all = [...(targets?.groups || []), ...(targets?.people || [])];
+    const scopeRows = AUTO_SCOPE.map(([k, n, d]) => `<label class="avx-line"><input type="radio" name="avx-auto-scope" data-chg="auto-scope" value="${k}" ${s.scope === k ? 'checked' : ''} ${busy ? 'disabled' : ''}><b>${n}</b><span class="avx-m">${d}</span></label>`).join('');
+    const convs = s.scope === 'convs' ? `<div class="avx-chips mt">${s.convs.slice(0, 8).map(x => `<span class="avx-pk on">${esc(x.name)}<button class="avx-x" data-av="auto-conv-del" data-id="${esc(x.id)}" aria-label="移除">×</button></span>`).join('')}${s.convs.length > 8 ? `<span class="avx-m">等 ${s.convs.length} 个</span>` : ''}<select class="avx-in sm" data-chg="auto-conv-add"><option value="">添加会话…</option>${all.filter(o => !s.convs.some(x => x.id === o.id)).map(o => `<option value="${esc(o.id)}">${esc(o.name)}${o.type === 'group' ? '（群）' : ''}</option>`).join('')}</select></div>${s.convs.length ? '' : '<p class="avx-m">还没选会话：选好之前不会自动发任何消息。</p>'}` : '';
+    const state = s.on
+      ? `<p><span class="avx-ch r">已开启</span> 从 ${esc(when(s.since))} 起，符合条件的草稿会直接以你的身份发出，开头带「🤖【${esc(a.prefix)}】」。今天已自动发 ${Number(a.stats?.auto) || 0} 条。</p><button class="avx-btn d" data-av="auto-off">关闭自动回复</button>`
+      : `<p><span class="avx-ch">已关闭（默认）</span> 分身只起草，每条都等你点「发送」。</p><button class="avx-btn p" data-av="auto-open">开启自动回复…</button>`;
+    const log = rows.length ? `<table class="avx-t"><colgroup><col style="width:92px"><col style="width:120px"><col><col><col style="width:76px"></colgroup><tr><th>时间</th><th>发给</th><th>对方说</th><th>分身发出</th><th></th></tr>${pg.rows.map(r => `<tr><td>${when(r.at)}</td><td title="${esc(r.where)}">${esc(r.group ? r.where : r.who || '私聊')}</td><td title="${esc(r.incoming)}">${esc(r.incoming)}</td><td title="${esc(r.text)}">${esc(r.text)}</td><td>${r.recalled ? '已撤回' : r.canRecall ? `<button class="avx-btn s" data-av="recall" data-a="${esc(a.id)}" data-i="${esc(r.itemId)}">撤回</button>` : ''}</td></tr>`).join('')}</table>
+      <div class="avx-line"><span class="avx-m">第 ${pg.at + 1} / ${pg.pages} 页，共 ${rows.length} 条（只存本机）</span><button class="avx-btn s" data-av="auto-page" data-d="-1" ${pg.at ? '' : 'disabled'}>上一页</button><button class="avx-btn s" data-av="auto-page" data-d="1" ${pg.at < pg.pages - 1 ? '' : 'disabled'}>下一页</button></div>` : '<p class="avx-m">还没有自动发出的消息。开启后每条都记在这里（只存本机），也会出现在「运行记录」里。</p>';
+    return `<div class="avx-c2"><div class="avx-stack"><div class="avx-card" data-auto-card><h3>免确认自动回复<small>默认关闭</small></h3>${state}</div>
+      <div class="avx-card"><h3>对哪些会话生效</h3>${scopeRows}${convs}</div>
+      <div class="avx-card"><h3>这些情况始终留给你确认</h3><ul class="avx-m">${AUTO_KEEP.map(x => `<li>${x}</li>`).join('')}</ul></div></div>
+      <div class="avx-card fill"><h3>自动发出的记录</h3>${log}</div></div>`;
+  }
+  function autoDialog() {
+    const b = autoBox;
+    return `<div class="avx-ov"><div class="avx-md sm" data-auto-dialog><div class="avx-mh"><h2>开启免确认自动回复？</h2></div><div class="avx-mb">
+      <p>开启后，「${esc(b.name)}」写好的回复会<b>不经你确认、以你的身份直接发出</b>。请先了解：</p>
+      <ul><li>消息会以你的 WeLink 账号直接发出，对方看到的就是你发的（开头带「🤖【${esc(b.prefix)}】」标记）。</li>
+      <li>分身可能答错、误解对方意思，或说出不该说的内容；发出后只能尽快撤回。</li>
+      <li>群聊里影响范围更大，一句错话所有人都看得到。</li>
+      <li>建议只对私聊或几个特定会话开启（默认「只私聊」）；回上级、应承事情、敏感内容仍会留给你确认。</li>
+      <li>可以随时关闭：分身页头和「自动回复」页签都有「关闭自动回复」，一点即停。</li></ul>
+      <label class="avx-line mt"><input type="checkbox" data-chg="auto-ack" ${b.ack ? 'checked' : ''}> 我已了解上述风险，自行承担自动发出的内容</label>${b.error ? `<div class="avx-bn r slim" data-auto-error>没有开启：${esc(b.error)}</div>` : ''}</div>
+      <div class="avx-mf"><button class="avx-btn" data-av="auto-no">取消</button><button class="avx-btn dd" data-av="auto-yes" ${b.ack && !busy ? '' : 'disabled'}>${busy ? '正在开启…' : '确认开启'}</button></div></div></div>`;
+  }
+  async function autoSet(payload, done) {
+    const r = await run(payload.on === true ? '正在开启自动回复' : payload.on === false ? '正在关闭自动回复' : '正在保存', 'auto-send', { avatarId: sel, ...payload });
+    if (r && done) flash(done);
+    return r;
   }
   function confirmDialog() { return `<div class="avx-ov"><div class="avx-md sm"><div class="avx-mh"><h2>${esc(confirmBox.title)}</h2></div><div class="avx-mb">${esc(confirmBox.body)}</div><div class="avx-mf"><button class="avx-btn" data-av="confirm-no">取消</button><button class="avx-btn dd" data-av="confirm-yes">${esc(confirmBox.yes)}</button></div></div></div>`; }
   function wizard() {
@@ -917,7 +965,7 @@ function createAvatarPage({ document, window, ipcRenderer, closeOtherPanels = ()
     if (op === 'self-back') { selfView = false; render(); return; }
     if (op.startsWith('sd-')) { await portrait.act(op, b.dataset); return; }
     if (op === 'sel') { selfView = false; sel = b.dataset.id; tab = 'inbox'; logPage = 0; logPick = -1; scopePage = 0; render(); return; }
-    if (op === 'tab') { selfView = false; tab = b.dataset.k; logPage = 0; logPick = -1; scopePage = 0; if (['scope', 'ctx'].includes(tab)) void loadTargets(); if (tab === 'try' && cur()) void loadTryout(sel); if (tab === 'learn' && cur()) void loadLearned(sel, true); render(); return; }
+    if (op === 'tab') { selfView = false; tab = b.dataset.k; logPage = 0; logPick = -1; scopePage = 0; autoPage = 0; if (['scope', 'ctx', 'auto'].includes(tab)) void loadTargets(); if (tab === 'try' && cur()) void loadTryout(sel); if (tab === 'learn' && cur()) void loadLearned(sel, true); render(); return; }
     if (op === 'try-go') { selfView = false; sel = b.dataset.id; tab = 'try'; logPage = 0; logPick = -1; scopePage = 0; void loadTryout(sel); render(); return; }
     if (op.startsWith('try-')) { await tryAct(op, b); return; }
     if (op === 'item') { itemSel[b.dataset.k] = b.dataset.id; render(); return; }
@@ -955,6 +1003,7 @@ function createAvatarPage({ document, window, ipcRenderer, closeOtherPanels = ()
     if (op === 'retry-tick') { await retryTick(); return; }
     if (op === 'scan') { void openScan(); return; }
     if (op === 'scan-restart') { void openScan(true); return; }
+    if (op === 'scan-clean') { void openScan(false, true); return; }
     if (op === 'scan-close') { closeScan(); render(); return; }
     if (op === 'scan-assistant') { closeScan(); close(); window.dispatchEvent(new CustomEvent('hub-pet:open-assistant', { detail: { loginPanel: true } })); return; }
     if (op === 'fix') { await fixAction(b.dataset.kind, b); return; }
@@ -962,6 +1011,13 @@ function createAvatarPage({ document, window, ipcRenderer, closeOtherPanels = ()
     // 「你可能已经回过」：本人确认后才结案。统一走 avatar:done 并带 action 标记；旧主进程忽略该字段，效果同样是从待确认里拿掉。
     if (op === 'answered') { if (await runAny('正在处理', ['done'], { ...payload, action: 'confirm-answered' })) { delete edits[`${a}|${i}`]; flash('已按你的确认结案'); } return; }
     if (op === 'toggle') { await save({ enabled: !cur().enabled }); return; }
+    if (op === 'auto-open') { const a = cur(); if (a) { autoBox = { ack: false, name: a.name, prefix: a.prefix }; render(); } return; }
+    if (op === 'auto-no') { autoBox = null; render(); return; }
+    // 开启失败时原因写在弹层里（页面顶部的报错条会被遮罩挡住），按钮回到「确认开启」可重试。
+    if (op === 'auto-yes') { if (!autoBox?.ack) return; autoBox.error = ''; const scopeNow = cur()?.autoSend?.scope || 'dm'; const r = await autoSet({ on: true, ack: true, scope: scopeNow }, '自动回复已开启，可随时关闭'); if (r) autoBox = null; else if (autoBox) { autoBox.error = error || '没有开启成功，请重试'; error = ''; } render(); return; }
+    if (op === 'auto-off') { await autoSet({ on: false }, '自动回复已关闭，之后每条都等你确认'); return; }
+    if (op === 'auto-conv-del') { const a = cur(); if (a) await autoSet({ convs: (a.autoSend?.convs || []).filter(x => x.id !== b.dataset.id) }); return; }
+    if (op === 'auto-page') { autoPage = Math.max(0, autoPage + Number(b.dataset.d || 0)); render(); return; }
     if (op === 'remove') { confirmBox = { title: `删除「${cur().name}」？`, body: '它的配置、记忆和待确认事项都会删除，已发出的消息不受影响。', yes: '删除', run: async id => { await run('正在删除', 'remove', { avatarId: id }); }, id: sel }; render(); return; }
     if (op === 'confirm-no') { confirmBox = null; render(); return; }
     if (op === 'confirm-yes') { const c = confirmBox; confirmBox = null; render(); await c.run(c.id); return; }
@@ -1087,6 +1143,7 @@ function createAvatarPage({ document, window, ipcRenderer, closeOtherPanels = ()
     if (t.dataset.save && av) { if (t.dataset.save === 'persona' && t.value.trim()) delete personaNotes[av.id]; if (t.value !== av[t.dataset.save]) { t.blur(); await save({ [t.dataset.save]: t.value }); flash('已保存'); render(); } return; }
     if (!c) return;
     if (c === 'wiz-account') { wiz.account = t.value; render(); return; }
+    if (c === 'auto-ack') { if (autoBox) { autoBox.ack = t.checked; render(); } return; }
     if (c === 'try-consent' && av) { const x = tryOf(av.id); x.consent[t.dataset.id] = t.checked; if (t.checked && x.hint === TRY_CONSENT_HINT) x.hint = ''; render(); return; }
     if (!av) return;
     const nameOf = id => [...(targets?.groups || []), ...(targets?.people || [])].find(x => x.id === id);
@@ -1098,6 +1155,8 @@ function createAvatarPage({ document, window, ipcRenderer, closeOtherPanels = ()
     if (c === 'action') { await save({ action: t.value }); return; }
     if (c === 'at') { await save({ atOnly: t.checked }); return; }
     if (c === 'hide') { await save({ hideModel: t.checked }); return; }
+    if (c === 'auto-scope') { await autoSet({ scope: t.value }, '已保存自动回复范围'); return; }
+    if (c === 'auto-conv-add' && t.value) { const x = nameOf(t.value); if (x) await autoSet({ convs: [...(av.autoSend?.convs || []), { id: x.id, name: x.name, type: x.type }] }); return; }
     if (c === 'chip-add' && t.value) { const x = nameOf(t.value), f = t.dataset.f; if (x) await save({ [f]: [...av[f], { id: x.id, name: x.name, type: x.type }] }); }
   }
 

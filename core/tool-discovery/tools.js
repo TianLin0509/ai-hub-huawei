@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { npmPrefixes, pathDirs, registryPathDirs } = require('./npm-global-dirs');
 const { probeVersion } = require('./candidates');
+const { isIdeShell } = require('./ide-shell');
 
 const exists = file => { try { return fs.statSync(file).isFile(); } catch { return false; } };
 
@@ -95,7 +96,7 @@ function pptDoctorAdapter(service, { env = process.env } = {}) {
 const CA_NAMES = ['codeagent', 'cac'], CA_EXTS = process.platform === 'win32' ? ['.exe', '.cmd', '.bat'] : [''];
 function codeagentIn(dir) {
   if (!dir) return null;
-  for (const name of CA_NAMES) for (const ext of CA_EXTS) { const f = path.join(dir, name + ext); if (exists(f)) return f; }
+  for (const name of CA_NAMES) for (const ext of CA_EXTS) { const f = path.join(dir, name + ext); if (exists(f) && !isIdeShell(f)) return f; }
   // 安装记录常指向 bin 里的主程序；同一份安装有入口壳时仍用壳，让证书和代理初始化照常运行。
   for (const ext of CA_EXTS) {
     const main = path.join(dir, 'codeagentcli' + ext);
@@ -103,7 +104,7 @@ function codeagentIn(dir) {
     if (path.basename(dir).toLowerCase() === 'bin') {
       for (const name of CA_NAMES) for (const wrapperExt of CA_EXTS) {
         const wrapper = path.join(path.dirname(dir), name + wrapperExt);
-        if (exists(wrapper)) return wrapper;
+        if (exists(wrapper) && !isIdeShell(wrapper)) return wrapper;
       }
     }
     return main;
@@ -131,7 +132,8 @@ function codeagentAdapter(store, { env = process.env, registryDirs = registryPat
     label: 'CodeAgent',
     async list() {
       const out = [];
-      const add = (file, via) => { if (file) out.push({ path: file, via }); };
+      // IDE 版的主程序或壳（含旧版本记住的选择）不进候选、不试跑 --version（Issue #119 #54）。
+      const add = (file, via) => { if (file && !isIdeShell(file)) out.push({ path: file, via }); };
       add(this.getConfigured(), 'manual');
       add(configuredCommand(), 'manual');
       for (const dir of await registryInstalls({ env })) {
@@ -144,6 +146,8 @@ function codeagentAdapter(store, { env = process.env, registryDirs = registryPat
       return out;
     },
     probe(file) {
+      // IDE 版主程序或壳：不起 --version（会把编辑器拉起来），直接判不能用。
+      if (isIdeShell(file)) return Promise.resolve({ ok: false, version: null, reason: '这是编辑器（IDE 版）的主程序，不是 CodeAgent 命令行' });
       const probeEnv = { ...env };
       try {
         const config = require('../codeagent-config');
