@@ -54,14 +54,19 @@ function actions({copy = '', prompt = '', attempt = '', resync = '', retry = '',
     + submit + (minimize ? `<button type="button" class="gc-journal-minimize" data-journal-action="minimize" aria-label="折叠整张回答" title="折叠整张回答">${icon('fold')}</button>` : '') + '</div>';
 }
 function disclosure() { return '<button type="button" class="gc-journal-expand" data-copy-exclude data-journal-action="expand" aria-expanded="false" hidden>展开全文</button>'; }
-function enhance(panel) {
+// scope：只处理这张卡（流式补丁只改了一张卡，其他卡的状态和高度都没变）。
+// 以前每个流式片段都把整面板所有卡片量一遍高度（群聊打字时渲染进程最热的一处）。
+function enhance(panel, scope = null) {
   if (!panel) return;
-  require('./message-disclosure-state').restore(panel);
+  const root = scope && scope.isConnected !== false && panel.contains(scope) ? scope : panel;
+  require('./message-disclosure-state').restore(root);
   // Three passes: write every card's state, measure them all, then write the
   // results. Writing and measuring card by card forced one full layout of the
   // whole history per card (200 short answers ≈ 4–8 s on entering a room).
   const cards = [];
-  for (const article of panel.querySelectorAll('[data-journal-key]')) {
+  const articles = root === panel ? panel.querySelectorAll('[data-journal-key]')
+    : [...(root.matches('[data-journal-key]') ? [root] : []), ...root.querySelectorAll('[data-journal-key]')];
+  for (const article of articles) {
     const text = article.querySelector('.gc-journal-text');
     if (!text) continue;
     const p = preference(article.dataset.journalKey);

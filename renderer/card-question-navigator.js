@@ -32,6 +32,14 @@ function answerTargetFromTops(tops, scrollTop, maxScroll, direction) {
     : targets.findIndex(top => top > scrollTop + 2);
 }
 
+// 目录要不要重建。cardsOnly（群聊）：只认消息卡的增删和列表容器本身的变化；
+// 卡片内部的流式改动不重建（以前每个流式片段都重建目录并量全部卡片位置）。
+const isGcCard = node => node?.nodeType === 1 && (node.matches?.('.mr-gc-msg') || !!node.querySelector?.('.mr-gc-msg'));
+function recordsNeedRefresh(records, overlay, { cardsOnly = false } = {}) {
+  if (cardsOnly) return records.some(r => r.target === overlay || [...r.addedNodes].some(isGcCard) || [...r.removedNodes].some(isGcCard));
+  return records.some(r => r.target === overlay || r.target.closest?.('.mr-gc-msg') || r.addedNodes.length || r.removedNodes.length);
+}
+
 function createCardQuestionNavigator(options = {}) {
   const doc = options.document || document;
   const win = options.window || window;
@@ -337,6 +345,8 @@ function createCardQuestionNavigator(options = {}) {
 
   function refresh() {
     if (disposed || !root || !track || !overlay) return { count: 0, activeIndex: -1, visible: false };
+    // 直接调用时取消已排队的那次（init 排了一次、调用方紧接着又同步刷了一次，结果一样，白量一遍位置）。
+    if (refreshFrame !== null && win.__hubGcLite !== false) cancelRaf(refreshFrame);
     refreshFrame = null;
     const sessionId = String(getActiveSessionId() || '');
     const cardViewVisible = getCurrentView() === 'card' && !!sessionId && !overlay.classList.contains('hidden');
@@ -418,8 +428,11 @@ function createCardQuestionNavigator(options = {}) {
     overlay.addEventListener('scroll', onScroll, { passive: true });
     for (const type of ['wheel','touchstart','pointerdown','keydown']) overlay.addEventListener(type, clearNavigationAnchor, {passive:true});
     if (typeof win.MutationObserver === 'function') {
+      // 群聊（getEntries）：目录只由提问卡组成，成员回答流式输出时卡片内部每秒改动多次，
+      // 以前每次都重建整个目录并量全部卡片位置（强制排版）。现在只在消息卡增删时重建；
+      // 卡片变高引起的高亮变化由滚动事件照常更新。win.__hubGcLite=false 恢复旧判定。
       observer = new win.MutationObserver(records => {
-        if (records.some(r=>r.target === overlay || r.target.closest?.('.mr-gc-msg') || r.addedNodes.length || r.removedNodes.length)) scheduleRefresh();
+        if (recordsNeedRefresh(records, overlay, { cardsOnly: !!options.getEntries && win.__hubGcLite !== false })) scheduleRefresh();
       });
       observer.observe(overlay, { childList: true, subtree: !!options.getEntries });
     }
@@ -468,6 +481,7 @@ function createCardQuestionNavigator(options = {}) {
 }
 
 module.exports = {
+  recordsNeedRefresh,
   answerTargetFromTops,
   activeQuestionIndexFromTops,
   createCardQuestionNavigator,

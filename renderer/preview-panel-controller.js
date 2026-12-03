@@ -2227,6 +2227,10 @@ function createPreviewPanelController({
       immersive.exit();
       return;
     }
+    // 下面只处理 Esc、Tab、F3 和 Ctrl/⌘ 组合键。普通打字直接放行，不再每个按键都扫一遍全页弹窗
+    // （群聊流式输出时整页很大，这一扫每键约 1–2 ms，低配机更久）。window.__hubGcLite=false 恢复旧行为。
+    if ((typeof window === 'undefined' || window.__hubGcLite !== false) && !event.ctrlKey && !event.metaKey
+        && event.key !== 'Escape' && event.key !== 'Tab' && event.key !== 'F3') return;
     if (isBlockingModalOpen(document, { exceptIds: ['preview-quick-open'] })) return;
     if (quickOpenEl && quickOpenEl.style.display === 'flex') {
       if (event.key === 'Tab') {

@@ -73,6 +73,8 @@ if (typeof document !== 'undefined') (function () {
   const Recipients = require('../core/groupchat-recipients.js');
   const SourceFinal = require('../core/groupchat-source-final.js');
   const _devFileStates = {}, _devFileRequests = new Set();
+  // 群聊整面重画计数（流式片段排队用，见 _scheduleGcPendingPatch）。
+  let _gcRenderEpoch = 0;
   ipcRenderer.on('groupchat-user-supplement',(_e,event)=>{
     const m=meetingData[event?.meetingId];
     if(m && m.id===activeMeetingId)void refreshGroupChatPanel(m);
@@ -309,6 +311,7 @@ if (typeof document !== 'undefined') (function () {
 
   function _renderGcPanelInto(panel, meeting, state, opts = {}) {
     if (!panel || !meeting || !state) return false;
+    _gcRenderEpoch++;
     if (meeting.id === activeMeetingId && memberSplit?.mode() === 'two') { memberSplit.refresh(meeting); return true; }
     // Pending and completed articles have different IDs. Bind disclosure to
     // the provider activity item so the same response survives that handoff.
@@ -3100,7 +3103,7 @@ if (typeof document !== 'undefined') (function () {
     const replacement=document.createElement('div');
     replacement.innerHTML=newHtml;
     require('./conversation-message-view').patchConversationArticle(articleEl,replacement.firstElementChild);
-    require('./groupchat-journal').enhance(panel);
+    require('./groupchat-journal').enhance(panel, window.__hubGcLite === false ? null : articleEl);
     _enhanceGroupCardContent(articleEl);
     _restoreGroupChatScroll(panel, scroll);
     return true;
@@ -4803,6 +4806,36 @@ if (typeof document !== 'undefined') (function () {
     renderToolbar(meeting);
   });
 
+  // 群聊成员流式片段合并到下一帧再画（同一成员一帧内多个片段只画最后一个）；用户在打字时
+  // 每位成员最多每 400 ms 画一次，停手 1 秒恢复。缓存照常即时更新，只推迟 DOM。
+  // 以前每个片段都同步改 DOM 并立刻量高度，和按键抢主线程（群聊打字 p95 72–101 ms 的主因之一）。
+  // window.__hubGcLite=false 恢复每个片段即时画。
+  const _TypingActivity = require('./typing-activity.js');
+  _TypingActivity.install(document);
+  const _gcPatchScheduler = require('./gc-patch-scheduler.js').createGcPatchScheduler({
+    raf: fn => requestAnimationFrame(fn), setTimer: (fn, ms) => setTimeout(fn, ms),
+    isTyping: () => _TypingActivity.isTyping(), refreshMs: _TypingActivity.TYPING_REFRESH_MS,
+    getEpoch: () => _gcRenderEpoch, flush: (meetingId, sid, epoch) => _flushGcPendingPatch(meetingId, sid, epoch),
+  });
+  function _scheduleGcPendingPatch(meetingId, sid) { _gcPatchScheduler.schedule(meetingId, sid); }
+  function _flushGcPendingPatch(meetingId, sid, epoch) {
+    if (meetingId !== activeMeetingId) return;
+    if (typeof _gcViewingTurnN[meetingId] === 'number') return;
+    const meeting = meetingData[meetingId];
+    const cached = _gcPanelState[meetingId];
+    if (!meeting || !meeting.groupChat || !cached) return;
+    const panel = _ensureGcPanel();
+    if (_patchGroupChatPendingMessage(panel, meeting, sid, cached)) return;
+    // 排队期间面板已整面重画过：新面板用的就是最新缓存，不再补一次整面重画。
+    if (epoch !== _gcRenderEpoch) return;
+    const groupScroll = _captureGroupChatScroll(panel, meeting);
+    try {
+      _renderGcPanelInto(panel, meeting, cached, { scroll: groupScroll });
+    } catch (e) {
+      console.error('[groupchat] partial-update fallback rebuild failed:', e);
+    }
+  }
+
   ipcRenderer.on('groupchat-partial-update', (_event, payload = {}) => {
     if (!_acceptGcPush(payload)) return;
     const { meetingId, turnNum, sid, status, text, thinkSec, tokens, blocks, source, cleanBufLen, reason, failure, attemptId, providerTurnId } = payload;
@@ -4866,6 +4899,7 @@ if (typeof document !== 'undefined') (function () {
     //   每次 partial 都重建 .mr-gc-messages 容器 → scrollTop 丢失。新路径优先
     //   走 _patchGroupChatPendingMessage 只替换单条 pending article。patch 失败
     //   （DOM 节点找不到等）才退到全量重渲兜底。
+    if (meeting.groupChat && window.__hubGcLite !== false) { _scheduleGcPendingPatch(meetingId, sid); return; }
     const panel = _ensureGcPanel();
     if (meeting.groupChat) {
       if (_patchGroupChatPendingMessage(panel, meeting, sid, cached)) return;
@@ -6158,12 +6192,24 @@ if (typeof document !== 'undefined') (function () {
     }
     return { restored: true, mergedWithDraft };
   }
-  function _saveInputDraft() {
+  // fromTyping：逐键输入时作战面板（字数、目标、模型条）合并到停手 120 ms 后再刷一次，
+  // 不在每个按键里重建（每键约 0.6 ms，低配机 2 ms 以上）。草稿本身仍逐键保存。
+  let _preflightTypingTimer = null;
+  function _saveInputDraft({ fromTyping = false } = {}) {
     if (!activeMeetingId) return;
     const inp = document.getElementById('mr-input-box');
     if (!inp) return;
     const text = _composerText(inp);
     _setInputDraft(activeMeetingId, text);
+    clearTimeout(_preflightTypingTimer); _preflightTypingTimer = null;
+    if (fromTyping && window.__hubGcLite !== false) {
+      const mid = activeMeetingId;
+      _preflightTypingTimer = setTimeout(() => {
+        _preflightTypingTimer = null;
+        if (activeMeetingId === mid) _updateInputPreflight(meetingData[mid]);
+      }, 120);
+      return;
+    }
     _updateInputPreflight(meetingData[activeMeetingId]);
   }
   function _restoreInputDraft(meetingId) {
@@ -7144,6 +7190,8 @@ if (typeof document !== 'undefined') (function () {
 
   function _getGcMentionMatch(inputBox) {
     const text = _composerText(inputBox);
+    // 没有 @ 就不可能点名：不读光标（读选区会逼浏览器先把整页排版算完，流式输出时每键 1–2 ms）。
+    if (window.__hubGcLite !== false && !text.includes('@')) return null;
     const caret = _getTextCaretOffset(inputBox);
     const beforeCaret = text.slice(0, caret);
     const at = beforeCaret.lastIndexOf('@');
@@ -7671,7 +7719,7 @@ if (typeof document !== 'undefined') (function () {
 
     inputBox.addEventListener('input', () => {
       const mid = activeMeetingId;
-      _saveInputDraft();
+      _saveInputDraft({ fromTyping: true });
       _updateGcMentionMenu(inputBox, meetingData[mid] || meeting);
     });
     inputBox.addEventListener('keyup', (e) => {

@@ -273,7 +273,14 @@
     for (const host of document.querySelectorAll('[data-feature-agents]')) if (state && !host.querySelector('[data-fa-row]')) rows(host, host.dataset.featureAgents.split(','));
   }
   let scheduled = false;
-  new MutationObserver(() => { if (!scheduled) { scheduled = true; queueMicrotask(() => { scheduled = false; mount(); }); } }).observe(document.body, { childList: true, subtree: true });
+  // 只在变化可能碰到入口时才重挂：新加的节点本身或里面有入口所在的标题栏，或变化就发生在标题栏里
+  // （它的子节点被整体重画、按钮被冲掉）。群聊、终端流式输出每秒几十次改动与入口无关，
+  // 以前每次都在整页上跑 8 个选择器（群聊打字时约占渲染进程 4% CPU）。window.__hubGcLite=false 恢复每次都挂。
+  const watched = [...entries.map(([selector]) => selector), '#config-main-view', '[data-feature-agents]'].join(',');
+  const touches = node => node.nodeType === 1 && (node.matches(watched) || !!node.querySelector(watched));
+  const relevant = records => window.__hubGcLite === false || records.some(record => (record.target.nodeType === 1 && record.target.matches(watched))
+    || [...record.addedNodes].some(touches));
+  new MutationObserver(records => { if (!scheduled && relevant(records)) { scheduled = true; queueMicrotask(() => { scheduled = false; mount(); }); } }).observe(document.body, { childList: true, subtree: true });
   const modal = document.getElementById('config-modal');
   // 只在弹窗由隐藏变为打开的那一下清回执；打开期间其他 class 抖动不清。
   let modalWasHidden = modal ? modal.classList.contains('hidden') : true;
