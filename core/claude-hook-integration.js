@@ -2,7 +2,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { hookRunner, hookCommand, writeHookLauncher } = require('./hook-runner');
+const { hookRunner, hookCommand, hookEventOf, writeHookLauncher } = require('./hook-runner');
 const { community } = require('./distribution');
 
 // 状态栏脚本由 node 执行；社区版的机器上不一定有 Node，找不到就不登记状态栏。
@@ -31,7 +31,7 @@ function hasManagedHook(settings, eventName, expectedMatcher = null) {
   );
 }
 
-function lastWord(command) { return String(command || '').trim().split(/\s+/).pop(); }
+function lastWord(command) { return hookEventOf(command); }
 
 function readSettings(settingsPath, fsModule) {
   if (!fsModule.existsSync(settingsPath)) return { raw: '', settings: {} };
@@ -73,7 +73,8 @@ function ensureManagedSettings(claudeDir, { fsModule = fs, logger = console, eve
     changed = true;
   }
 
-  // 入口 .cmd 不在、路径字符不安全或没有 Git Bash 时这里得到 powershell（core/hook-runner.js），settings 不会指向不存在的文件。
+  // 入口 .cmd 不在、路径字符不安全时这里得到 powershell（core/hook-runner.js），settings 不会指向不存在的文件；
+  // 用 .cmd 时按 CLI 的外壳（有无 Git Bash）写 bash 或 PowerShell 两种写法。
   const runner = hookRunner(process.env, { scriptsDir, fsModule });
   const hookScriptPath = path.join(scriptsDir, runner.script).replace(/\\/g, '\\\\');
   const hook = arg => hookCommand(runner, hookScriptPath, arg);
@@ -107,7 +108,8 @@ function ensureManagedSettings(claudeDir, { fsModule = fs, logger = console, eve
   if (egressMatcher) managed.push(['PreToolUse', hook('upload-guard'), egressMatcher, false, 20]);
   // 清掉过时的 upload-guard（matcher 改了，或这台不再受限）：只摘 Hub 自己的条目。
   if (Array.isArray(settings.hooks.PreToolUse)) {
-    const isEgress = h => { const c = String(h && h.command || ''); return c.includes(MANAGED_HOOK_MARKER) && /\supload-guard\s*$/.test(c); };
+    // 按事件名认（PowerShell 写法以「; exit $LASTEXITCODE」结尾，审查 r1）。
+    const isEgress = h => { const c = String(h && h.command || ''); return c.includes(MANAGED_HOOK_MARKER) && hookEventOf(c) === 'upload-guard'; };
     const kept = [];
     for (const group of settings.hooks.PreToolUse) {
       const hooks = group && Array.isArray(group.hooks) ? group.hooks : null;
@@ -121,7 +123,7 @@ function ensureManagedSettings(claudeDir, { fsModule = fs, logger = console, eve
   // 清掉过时的 ask-gate（开关关掉、或提问工具名改了之后留下的）：只摘 Hub 自己的 ask-gate 条目，
   // 同一组里别人的条目原样保留，组空了才删组。
   if (Array.isArray(settings.hooks.PreToolUse)) {
-    const isGate = h => { const c = String(h && h.command || ''); return c.includes(MANAGED_HOOK_MARKER) && /\sask-gate\s*$/.test(c); };
+    const isGate = h => { const c = String(h && h.command || ''); return c.includes(MANAGED_HOOK_MARKER) && hookEventOf(c) === 'ask-gate'; };
     const kept = [];
     for (const group of settings.hooks.PreToolUse) {
       const hooks = group && Array.isArray(group.hooks) ? group.hooks : null;

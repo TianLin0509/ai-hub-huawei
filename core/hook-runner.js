@@ -19,10 +19,19 @@
 // Codex 的 hooks.json 仍用 .ps1（它经 COMSPEC 执行时的引号处理没有实测，不在本次范围）。
 // CLAUDE_HUB_HOOK_RUNNER=powershell 一键回退；=python / =electron 用于测试两条路径。
 //
-// 什么时候不用 .cmd、退回 powershell（审查 r1）：
-//   - 没有 Git Bash：Claude 会改用 PowerShell 执行 hook 命令，带引号路径开头的命令在 PowerShell 里是 ParserError；
-//   - 配置目录路径含 & % $ ^ ! < > | " ` 或换行：Git Bash 把命令交给 cmd 时这些字符会把命令拆开或被展开
-//     （中文、空格、括号可以，实测见 tests/unit-hook-runner-electron.test.js）；
+// 外壳（2026-12-04 无 Git 环境真机实测，CodeAgent 1.2615.02.05）：Claude Code 与 CodeAgent 执行 hook 都是「有 Git Bash 用 bash，
+// 没有就用 PowerShell」。没有 Git Bash 时原来的 powershell -File 命令等于每个 hook 起两个 PowerShell（外壳一个、脚本一个）。
+// 所以按外壳写两种命令，都不依赖 Git：
+//   - bash：  "<scripts>\session-hub-hook.cmd" <事件>
+//   - PowerShell：& '<scripts>\session-hub-hook.cmd' <事件>; exit $LASTEXITCODE
+//     （& 调 .cmd，stdin 照样透传；退出码交回，ask-gate 的 2 才能拒绝。外壳那一个 PowerShell 是 CLI 起的，省不掉。）
+// 外壳按本机的 Git Bash 判断（审查 r1）：
+//   - 标准位置或环境变量指定的 Git（CLI 自己也找得到）→ bash 写法；全机没有 Git → PowerShell 写法；
+//   - 只有 Hub 自己装的、或深度查找才找到的 Git：Hub 启动的会话带着 CLAUDE_CODE_GIT_BASH_PATH 走 bash，用户在自己终端里开的
+//     CLI 找不到它、走 PowerShell——同一份 settings 两种外壳都会用到，单一外壳的写法总有一边报错（bash 里的 PowerShell 写法
+//     还会因退出码 2 把提问、停止、工具全拦下）。这种情况退回两种外壳都能跑的 powershell -File（CLAUDE_HUB_HOOK_SHELL 指定的除外）。
+// 什么时候不用 .cmd、退回 powershell -File：
+//   - 配置目录路径含 & % $ ^ ! < > | " ` 或换行：cmd 解析 .cmd 路径时这些字符会把命令拆开或被展开（中文、空格、括号可以）；
 //   - 入口 .cmd 没写成（杀软拦截、只读、被占用）或不在：settings 不能指向不存在的文件。
 
 const fs = require('fs');
@@ -50,11 +59,16 @@ function launcherSafePath(p) {
 
 // hook 命令会经 Git Bash → cmd 执行：配置目录里出现这些字符就不用 .cmd（中文和空格保留）。
 function hookDirSafe(dir) {
-  return typeof dir === 'string' && dir.length > 0 && !/[&%$^!<>|"`\r\n]/.test(dir);
+  return typeof dir === 'string' && dir.length > 0 && !/[&%$^!<>|"`\r\n\u2018-\u201b]/.test(dir);
 }
 
+// 'standard'：CLI 自己也找得到的 Git（环境变量指定、常见安装位置、PATH 上）；'private'：只有 Hub 找得到（Hub 自己装的、深度查找到的）；null：没有。
 function gitBashPresent(env) {
-  try { return !!require('./git-bash').findGitBash(env); } catch { return false; }
+  try {
+    const hit = require('./git-bash').locateGitBash(env);
+    if (!hit) return null;
+    return hit.source === 'hub' || hit.deep ? 'private' : 'standard';
+  } catch { return null; }
 }
 
 // scriptsDir：配置目录下的 scripts。给了就核对路径字符；requireLauncher（默认 true）时还要求入口 .cmd 已经在，
@@ -64,7 +78,7 @@ function hookRunnerName(env = process.env, { community = require('./distribution
   const requested = String(env.CLAUDE_HUB_HOOK_RUNNER || '').trim().toLowerCase();
   let name = RUNNERS[requested] ? requested : (!community ? 'python' : (electronRunnerUsable() ? 'electron' : 'powershell'));
   if (name !== 'electron') return name;
-  if (!gitBash(env)) return 'powershell';
+  if (hookShell(env, { gitBash }) === 'mixed') return 'powershell';
   if (scriptsDir != null) {
     if (!hookDirSafe(scriptsDir)) return 'powershell';
     if (requireLauncher) { try { if (!fsModule.existsSync(path.join(scriptsDir, RUNNERS.electron.script))) return 'powershell'; } catch { return 'powershell'; } }
@@ -72,14 +86,39 @@ function hookRunnerName(env = process.env, { community = require('./distribution
   return name;
 }
 
-function hookRunner(env = process.env, options) {
-  const name = hookRunnerName(env, options);
-  return { name, ...RUNNERS[name] };
+// CLI 执行 hook 用的外壳：有 Git Bash 用 bash，没有用 PowerShell。CLAUDE_HUB_HOOK_SHELL=bash|powershell 可指定
+// （CLI 与 Hub 找 Git Bash 的结果不一致时手动纠正；单测也用它），gitBash 可注入。
+// 返回 'bash' / 'powershell'；'mixed'＝只有 Hub 找得到的 Git，两种外壳都可能用到（调用方退回 powershell -File）。
+function hookShell(env = process.env, { gitBash = gitBashPresent } = {}) {
+  const forced = String(env.CLAUDE_HUB_HOOK_SHELL || '').trim().toLowerCase();
+  if (forced === 'bash' || forced === 'powershell') return forced;
+  const kind = gitBash(env);
+  if (kind === 'private') return 'mixed';
+  return kind ? 'bash' : 'powershell';
 }
 
+function hookRunner(env = process.env, options = {}) {
+  const name = hookRunnerName(env, options);
+  const runner = { name, ...RUNNERS[name] };
+  if (name === 'electron') runner.shell = options.shell || hookShell(env, options);
+  return runner;
+}
+
+// scriptPath 是写进 JSON 前已把 \ 双写的路径（bash 双引号里照用）；PowerShell 单引号里反斜杠不转义，还原成单写。
 function hookCommand(runner, scriptPath, arg) {
-  if (runner && runner.name === 'electron') return `"${scriptPath}" ${arg}`;
+  if (runner && runner.name === 'electron') {
+    if (runner.shell === 'powershell') {
+      const p = String(scriptPath).replace(/\\\\/g, '\\').replace(/'/g, "''");
+      return `& '${p}' ${arg}; exit $LASTEXITCODE`;
+    }
+    return `"${scriptPath}" ${arg}`;
+  }
   return `${runner.prefix} "${scriptPath}" ${arg}`;
+}
+
+// hook 命令对应的事件名（判断「是不是 Hub 同一条 hook、只是换了写法」用）：去掉 PowerShell 写法末尾交回退出码的那一段。
+function hookEventOf(command) {
+  return String(command || '').trim().replace(/;\s*exit \$LASTEXITCODE$/i, '').trim().split(/\s+/).pop();
 }
 
 // 生成 scripts/session-hub-hook.cmd。Electron 路径或 .js 不在时落回同目录的 .ps1（逐项等价），
@@ -118,4 +157,4 @@ function writeHookLauncher(scriptsDir, { electronPath = process.execPath, fsModu
   return true;
 }
 
-module.exports = { RUNNERS, hookRunnerName, hookRunner, hookCommand, hookLauncherContent, writeHookLauncher, launcherSafePath, hookDirSafe, electronRunnerUsable };
+module.exports = { RUNNERS, hookRunnerName, hookRunner, hookShell, hookCommand, hookEventOf, hookLauncherContent, writeHookLauncher, launcherSafePath, hookDirSafe, electronRunnerUsable };

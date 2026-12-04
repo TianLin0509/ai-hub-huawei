@@ -111,7 +111,9 @@ async function main() {
     // Hook runner: the Hub's own Electron via session-hub-hook.cmd (Git Bash present, safe path), otherwise PowerShell.
     // CLAUDE_HUB_HOOK_RUNNER=powershell runs this script as the PowerShell regression.
     const forcedPowerShell = String(process.env.CLAUDE_HUB_HOOK_RUNNER || '').trim().toLowerCase() === 'powershell';
-    const viaCmd = /^".*home dir.*session-hub-hook\.cmd" stop$/.test(stopCommand);
+    // .cmd 有两种写法：外壳是 bash（有 Git Bash）时 "<路径>" 事件；外壳是 PowerShell（没有 Git Bash）时 & '<路径>' 事件; exit $LASTEXITCODE。
+    const viaPsNative = /^& '.*home dir.*session-hub-hook\.cmd' stop; exit \$LASTEXITCODE$/.test(stopCommand);
+    const viaCmd = viaPsNative || /^".*home dir.*session-hub-hook\.cmd" stop$/.test(stopCommand);
     if (forcedPowerShell || !viaCmd) assert.match(stopCommand, /^powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ".*home dir.*session-hub-hook\.ps1" stop$/);
     assert.equal(!forcedPowerShell || !viaCmd, true, 'CLAUDE_HUB_HOOK_RUNNER=powershell must give PowerShell commands');
     for (const f of ['session-hub-hook.ps1', 'session-hub-hook.js'].concat(viaCmd ? ['session-hub-hook.cmd'] : [])) assert.ok(fs.existsSync(path.join(scriptsDir, f)), f + ' deployed');
@@ -123,14 +125,15 @@ async function main() {
     const ps1Run = runHook('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(scriptsDir, 'session-hub-hook.ps1'), 'ask-gate']);
     assert.equal(ps1Run.status, 2, 'deployed .ps1 runs: ' + ps1Run.stderr);
     if (viaCmd) {
-      const cmdLine = stopCommand.replace(/ stop$/, ' ask-gate').replace(/\\\\/g, '\\');
-      const cmdRun = runHook(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"${cmdLine}"`], true);
+      const cmdRun = viaPsNative
+        ? runHook('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', stopCommand.replace(/ stop; exit/, ' ask-gate; exit')])
+        : runHook(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"${stopCommand.replace(/ stop$/, ' ask-gate').replace(/\\\\/g, '\\')}"`], true);
       assert.equal(cmdRun.status, 2, 'deployed .cmd runs through the Hub Electron: ' + cmdRun.stderr);
       assert.match(cmdRun.stderr, /e2e-refused/);
     }
     assert.equal(settings.permissionMode, undefined);
     assert.equal(settings.statusLine, undefined, 'no Node on PATH, so no status line is registered');
-    report.checks.push(`Hooks deployed as ${viaCmd ? 'the Hub Electron launcher (.cmd, with .js and .ps1 alongside)' : 'PowerShell commands'} (path with a space) and run for real; global permission mode untouched; no Node-dependent status line`);
+    report.checks.push(`Hooks deployed as ${viaCmd ? `the Hub Electron launcher (.cmd via ${viaPsNative ? 'PowerShell' : 'bash'} form, with .js and .ps1 alongside)` : 'PowerShell commands'} (path with a space) and run for real; global permission mode untouched; no Node-dependent status line`);
 
     if (kinds) {
       // 首页按钮写在页面骨架里、一打开就显示，点击处理要等主界面脚本加载到后面才挂上（renderer.js createHomeWorkbench）；

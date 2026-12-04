@@ -221,8 +221,8 @@ test('写入口 .cmd 失败（杀软拦截、只读、被占用）：settings �
   assert.match(s2.hooks.Stop.flatMap(g => g.hooks).find(h => h.command.includes('session-hub-hook')).command, /session-hub-hook\.cmd" stop$/);
 });
 
-test('执行方式的边界：没有 Git Bash、配置目录含 & % $ ^ ! < > | " ` 、入口不在时退回 powershell；中文、空格、括号照用 .cmd', t => {
-  const { hookRunnerName, hookDirSafe } = require('../core/hook-runner');
+test('执行方式的边界：配置目录含 & % $ ^ ! < > | " ` 、入口不在时退回 powershell；中文、空格、括号照用 .cmd；没有 Git Bash 也用 .cmd（PowerShell 写法）', t => {
+  const { hookRunnerName, hookDirSafe, hookRunner } = require('../core/hook-runner');
   const env = { CLAUDE_HUB_HOOK_RUNNER: 'electron' };
   const dir = path.join(tmp(t), '中文 目录 (1)', 'scripts');
   fs.mkdirSync(dir, { recursive: true });
@@ -231,7 +231,10 @@ test('执行方式的边界：没有 Git Bash、配置目录含 & % $ ^ ! < > | 
   assert.equal(hookRunnerName(env, { scriptsDir: dir, gitBash: yes, requireLauncher: false }), 'electron', '生成入口那一步不要求已存在');
   fs.writeFileSync(path.join(dir, 'session-hub-hook.cmd'), '@echo off');
   assert.equal(hookRunnerName(env, { scriptsDir: dir, gitBash: yes }), 'electron', '中文、空格、括号可以');
-  assert.equal(hookRunnerName(env, { scriptsDir: dir, gitBash: no }), 'powershell', '没有 Git Bash：Claude 用 PowerShell 执行，带引号路径开头是 ParserError');
+  assert.equal(hookRunnerName(env, { scriptsDir: dir, gitBash: no }), 'electron', '没有 Git Bash 也用 .cmd，不依赖 Git');
+  assert.equal(hookRunner(env, { scriptsDir: dir, gitBash: no }).shell, 'powershell', '外壳是 PowerShell：写 PowerShell 写法');
+  assert.equal(hookRunner(env, { scriptsDir: dir, gitBash: yes }).shell, 'bash');
+  assert.equal(hookRunner({ ...env, CLAUDE_HUB_HOOK_SHELL: 'PowerShell' }, { scriptsDir: dir, gitBash: yes }).shell, 'powershell', '可手动指定外壳');
   for (const ch of ['&', '%', '$', '^', '!', '<', '>', '|', '"', '`']) {
     assert.equal(hookDirSafe('C:\\Users\\a' + ch + 'b\\.claude\\scripts'), false, ch);
     assert.equal(hookRunnerName(env, { scriptsDir: 'C:\\a' + ch + 'b\\scripts', gitBash: yes, requireLauncher: false }), 'powershell', ch);
@@ -267,4 +270,87 @@ test('ask-gate 工具名不分大小写（与 .ps1 的 -contains 一致）；端
     assert.equal(r.code, 0, port);
     assert.ok(Date.now() - s < 2500, port + ' 立即退出');
   }
+});
+
+// ── 2026-12-04：没有 Git Bash 时 CLI 用 PowerShell 执行 hook（无 Git 环境真机实测，CodeAgent 1.2615.02.05：$env:OS 被展开、%OS% 没有）。
+// 原来的 powershell -File 等于每个 hook 起两个 PowerShell；改成 & '…\session-hub-hook.cmd' 事件; exit $LASTEXITCODE。
+test('没有 Git Bash：settings 写 PowerShell 写法；有 Git Bash 时换回 bash 写法；只改 Hub 自己那条', t => {
+  const { ensureClaudeHookIntegration } = require('../core/claude-hook-integration');
+  const dir = tmp(t);
+  const saved = { runner: process.env.CLAUDE_HUB_HOOK_RUNNER, shell: process.env.CLAUDE_HUB_HOOK_SHELL };
+  t.after(() => { for (const [k, v] of [['CLAUDE_HUB_HOOK_RUNNER', saved.runner], ['CLAUDE_HUB_HOOK_SHELL', saved.shell]]) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } });
+  process.env.CLAUDE_HUB_HOOK_RUNNER = 'electron';
+  process.env.CLAUDE_HUB_HOOK_SHELL = 'powershell';
+  const opts = { claudeDir: dir, sourceScriptsDir: path.join(ROOT, 'scripts'), logger: { log() {}, warn() {} }, settingsOptions: { egressGateMatcher: null } };
+  ensureClaudeHookIntegration(opts);
+  const hubHooks = (s, ev) => s.hooks[ev].flatMap(g => g.hooks).filter(h => h.command.includes('session-hub-hook'));
+  let s = JSON.parse(fs.readFileSync(path.join(dir, 'settings.json'), 'utf8'));
+  const stop = hubHooks(s, 'Stop');
+  assert.equal(stop.length, 1);
+  assert.match(stop[0].command, /^& '.*\\scripts\\session-hub-hook\.cmd' stop; exit \$LASTEXITCODE$/);
+  assert.doesNotMatch(stop[0].command, /\\\\/, 'PowerShell 单引号里反斜杠不双写');
+  process.env.CLAUDE_HUB_HOOK_SHELL = 'bash';
+  assert.equal(ensureClaudeHookIntegration(opts).settingsUpdated, true);
+  s = JSON.parse(fs.readFileSync(path.join(dir, 'settings.json'), 'utf8'));
+  assert.match(hubHooks(s, 'Stop')[0].command, /^".*session-hub-hook\.cmd" stop$/);
+  assert.equal(hubHooks(s, 'Stop').length, 1, '换写法不重复登记');
+  assert.match(hubHooks(s, 'PreToolUse').find(h => /tool-start/.test(h.command)).command, /tool-start$/);
+});
+
+test('PowerShell 写法实跑（带空格、单引号的目录）：stdin 透传、拒绝的退出码 2 与理由交回、转发送达', win, async t => {
+  const { hookLauncherContent, hookCommand } = require('../core/hook-runner');
+  const dir = path.join(tmp(t), "dir with space o'k", 'scripts');
+  fs.mkdirSync(dir, { recursive: true });
+  for (const f of ['session-hub-hook.js', 'session-hub-hook.ps1']) fs.copyFileSync(path.join(ROOT, 'scripts', f), path.join(dir, f));
+  const cmdFile = path.join(dir, 'session-hub-hook.cmd');
+  fs.writeFileSync(cmdFile, hookLauncherContent(process.execPath));
+  const command = ev => hookCommand({ name: 'electron', shell: 'powershell' }, cmdFile.replace(/\\/g, '\\\\'), ev);
+  // CLI 起 PowerShell 外壳的方式：-NoProfile -Command <命令>
+  const viaPs = (ev, input, env) => run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command(ev)], input, env);
+  const refused = await viaPs('ask-gate', JSON.stringify({ tool_name: 'AskUserQuestion' }), baseEnv({ AI_HUB_NO_CHOICE: '1', AI_HUB_NO_CHOICE_REASON: 'no one can answer' }));
+  assert.equal(refused.code, 2, 'ask-gate 的退出码 2 交回给 CLI');
+  assert.match(refused.stderr, /no one can answer/);
+  const hub = await capture();
+  try {
+    const r = await viaPs('prompt', '{"n":7}', baseEnv({ CLAUDE_HUB_SESSION_ID: 'hub-1', CLAUDE_HUB_TOKEN: 'tok', CLAUDE_HUB_PORT: String(hub.port) }));
+    assert.equal(r.code, 0);
+    assert.equal(hub.received.length, 1);
+    assert.equal(hub.received[0].body.toString(), '{"n":7}', 'stdin 原样透传');
+  } finally { hub.server.close(); }
+});
+
+// ── 审查 r1（PowerShell 写法）
+test('只有 Hub 找得到的 Git（Hub 自己装的、深度查找到的）：两种外壳都可能用到，退回 powershell -File；手动指定外壳时照指定', t => {
+  const { hookRunnerName, hookRunner, hookShell, hookDirSafe } = require('../core/hook-runner');
+  const env = { CLAUDE_HUB_HOOK_RUNNER: 'electron' };
+  const dir = path.join(tmp(t), 'scripts');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'session-hub-hook.cmd'), '@echo off');
+  const priv = () => 'private', std = () => 'standard', none = () => null;
+  assert.equal(hookShell({}, { gitBash: priv }), 'mixed');
+  assert.equal(hookRunnerName(env, { scriptsDir: dir, gitBash: priv }), 'powershell', '退回两种外壳都能跑的 powershell -File');
+  assert.equal(hookRunner(env, { scriptsDir: dir, gitBash: std }).shell, 'bash');
+  assert.equal(hookRunner(env, { scriptsDir: dir, gitBash: none }).shell, 'powershell');
+  assert.equal(hookRunnerName({ ...env, CLAUDE_HUB_HOOK_SHELL: 'bash' }, { scriptsDir: dir, gitBash: priv }), 'electron', '手动指定外壳');
+  for (const ch of ['\u2018', '\u2019', '\u201a', '\u201b']) assert.equal(hookDirSafe('C:\\a' + ch + 'b\\scripts'), false, '弯单引号在 PowerShell 里也是引号');
+});
+
+test('PowerShell 写法下关掉提问拦截、上传限制：旧的 ask-gate / upload-guard 条目照样清掉，不叠加', t => {
+  const { ensureManagedSettings } = require('../core/claude-hook-integration');
+  const dir = tmp(t);
+  const saved = { runner: process.env.CLAUDE_HUB_HOOK_RUNNER, shell: process.env.CLAUDE_HUB_HOOK_SHELL };
+  t.after(() => { for (const [k, v] of [['CLAUDE_HUB_HOOK_RUNNER', saved.runner], ['CLAUDE_HUB_HOOK_SHELL', saved.shell]]) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } });
+  process.env.CLAUDE_HUB_HOOK_RUNNER = 'electron';
+  process.env.CLAUDE_HUB_HOOK_SHELL = 'powershell';
+  fs.mkdirSync(path.join(dir, 'scripts'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'scripts', 'session-hub-hook.cmd'), '@echo off');
+  const logger = { log() {}, warn() {} };
+  ensureManagedSettings(dir, { logger, choiceGateMatcher: 'AskUserQuestion', egressGateMatcher: 'Bash' });
+  const pre = () => JSON.parse(fs.readFileSync(path.join(dir, 'settings.json'), 'utf8')).hooks.PreToolUse.flatMap(g => g.hooks.map(h => ({ m: g.matcher, c: h.command })));
+  assert.equal(pre().filter(h => /ask-gate; exit/.test(h.c)).length, 1);
+  assert.equal(pre().filter(h => /upload-guard; exit/.test(h.c)).length, 1);
+  ensureManagedSettings(dir, { logger, choiceGateMatcher: 'AskUserQuestion|Other', egressGateMatcher: 'Bash|PowerShell' });
+  assert.deepEqual(pre().filter(h => /ask-gate|upload-guard/.test(h.c)).map(h => h.m).sort(), ['AskUserQuestion|Other', 'Bash|PowerShell'], '改了 matcher：旧条目清掉，不叠加');
+  ensureManagedSettings(dir, { logger, choiceGateMatcher: null, egressGateMatcher: null });
+  assert.equal(pre().filter(h => /ask-gate|upload-guard/.test(h.c)).length, 0, '关掉：全部清掉');
 });
