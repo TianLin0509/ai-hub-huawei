@@ -599,5 +599,6 @@
   "子任务已结束": "Subtasks finished",
   "Hub 关闭时这一轮还没答完，后台服务已随 Hub 结束；已停在这里，可以直接继续发送。": "This turn was unfinished when Hub closed and the background service ended with it; it stops here and you can keep sending.",
   "CodeAgent 后台服务中途退出，这一轮停在这里（没有自动重发）；已重新接上，可以直接继续发送。": "The CodeAgent background service exited mid-turn; this turn stops here (not resent). Reconnected, you can keep sending.",
-  "CodeAgent 后台服务中途退出，这一轮已按会话记录补齐；已重新接上，可以直接继续发送。": "The CodeAgent background service exited mid-turn; this turn was completed from its session log. Reconnected, you can keep sending."
+  "CodeAgent 后台服务中途退出，这一轮已按会话记录补齐；已重新接上，可以直接继续发送。": "The CodeAgent background service exited mid-turn; this turn was completed from its session log. Reconnected, you can keep sending.",
+  "这条消息上次结果不明，不会自动重发；请先在卡片上核对": "This message's last result is unknown, so it will not be resent automatically; please check it on the card first"
 }

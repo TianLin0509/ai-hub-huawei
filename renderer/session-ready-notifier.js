@@ -56,7 +56,9 @@ function notificationPayload(session, readyCount, newCount) {
 }
 
 // isCovered(sessionId)：这个会话已有更具体的提醒（顶部交卷/请拍板简述条，renderer/brief-bar.js）时，这一轮不再弹回执，避免同一件事提醒两遍。
-function createSessionReadyNotifier({ ipcRenderer, getSessions, isCovered = () => false } = {}) {
+// isViewing(sessionId)：Hub 在前台、用户正看着这个会话时，回答就在眼前，这一轮不弹桌面小卡；
+// 同一次扫描里别的会话照常弹，侧栏未读红点不经过这里、不受影响。
+function createSessionReadyNotifier({ ipcRenderer, getSessions, isCovered = () => false, isViewing = () => false } = {}) {
   if (!ipcRenderer || typeof ipcRenderer.send !== 'function') throw new Error('ipcRenderer.send is required');
   if (typeof getSessions !== 'function') throw new Error('getSessions is required');
   let armed = false;
@@ -97,7 +99,10 @@ function createSessionReadyNotifier({ ipcRenderer, getSessions, isCovered = () =
     eligibleIds = nextIds;
     let fresh = entered;
     try { fresh = entered.filter(session => !isCovered(String(session.id))); } catch {}
-    if (fresh.length === 0) return { armed, readyCount: eligible.length, notified: false, covered: entered.length };
+    const unviewed = fresh.filter(session => { try { return !isViewing(String(session.id)); } catch { return true; } });
+    const viewing = fresh.length - unviewed.length;
+    fresh = unviewed;
+    if (fresh.length === 0) return { armed, readyCount: eligible.length, notified: false, covered: entered.length - viewing, viewing };
 
     const latest = fresh[fresh.length - 1];
     const payload = notificationPayload(latest, eligible.length, fresh.length);

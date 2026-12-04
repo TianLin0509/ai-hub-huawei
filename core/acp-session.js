@@ -6,6 +6,21 @@ const path = require('node:path');
 const { AcpClient } = require('../main/acp-client');
 const { createNativeRuntime, reduceNativeRuntime, TERMINAL } = require('./codex-native-runtime');
 const BACKEND = 'acp';
+// 结果不明的那条消息不自动、不重复重发（只拦这一条，新消息照常发）。
+const UNKNOWN_RESEND_REFUSED = '这条消息上次结果不明，不会自动重发；请先在卡片上核对';
+// 提交记录里带着之前所有还没核对的结果不明消息（priorUnknown，列表）；每条只存自身，不再嵌套。
+// 旧版存的是单个对象，读的时候一并转成列表。
+function withoutPrior(submission) { const { priorUnknown, ...rest } = submission || {}; return rest; }
+function priorUnknownList(submission) {
+  const prior = submission?.priorUnknown;
+  return (Array.isArray(prior) ? prior : prior ? [prior] : []).filter(item => item && item.id);
+}
+// 所有结果不明、还没核对的提交 ID：当前这条（若不明）加上 priorUnknown 里的每一条。
+function unknownSubmissionIds(submission) {
+  const ids = priorUnknownList(submission).map(item => item.id);
+  if (submission?.status === 'unknown' && submission.id) ids.push(submission.id);
+  return ids;
+}
 
 // Output tokens for the turn speed. DSH and ZCode return them with the prompt
 // result. Qwen does not; its own usage log in the isolated home records each
@@ -344,7 +359,9 @@ class AcpSession extends EventEmitter {
     if(this.storageError)throw new Error('ACP 历史保存失败：'+this.storageError.message);
     if(this.active?.cancelling)throw new Error('正在停止，请等待原生会话确认');
     if(this.configuring || this.runtime.configurationError)throw new Error('原生配置尚未确认');
-    if(this.runtime.submission?.status==='unknown')throw new Error('当前轮次尚未结束或结果不明，请先核对；不会自动重发');
+    // 上一条结果不明时只防它被重发（同一提交 ID 再来一律拒）；用户新打的消息照常发，旧轮可能还在跑就按排队机制排在它后面。
+    if(options.clientSubmissionId && unknownSubmissionIds(this.runtime.submission).includes(options.clientSubmissionId))
+      throw new Error(UNKNOWN_RESEND_REFUSED);
     }catch(error){error.notSent=true;throw error;}
     // Commands keep their native command semantics; they are never silently queued.
     if(text.trimStart().startsWith('/'))return this._send(text,options);
@@ -388,7 +405,11 @@ class AcpSession extends EventEmitter {
     if (this.closed || this.runtime.connection !== 'connected') throw new Error('ACP 未连接');
     if(this.configuring)throw new Error('原生配置正在确认，请稍后发送');
     if(this.runtime.configurationError)throw new Error(this.runtime.configurationError);
-    if (this.runtime.submission?.status === 'unknown') throw new Error('上一条消息结果不明，请先核对；不会自动重发');
+    // 结果不明的那条不重发；别的新消息照常发出，旧的那条记进新提交的 priorUnknown，
+    // 卡片上「结果不明，请核对」的标记和「已核对」按钮仍指向它（reviewUnknownSubmission 认这个 ID）。
+    // 新消息发出后旧的结果不明被挪进 priorUnknown，带着它的旧 ID 重试同样要拦。
+    if (unknownSubmissionIds(this.runtime.submission).includes(id)) throw Object.assign(new Error(UNKNOWN_RESEND_REFUSED), { notSent: true });
+    const unknownPrior = this.runtime.submission?.status === 'unknown' ? this.runtime.submission : null;
     if (typeof text !== 'string' || !text.trim()) throw new Error('消息不能为空');
     const prompt = [{ type: 'text', text }];
     for (const attachment of options.attachments || []) {
@@ -409,7 +430,9 @@ class AcpSession extends EventEmitter {
       content: [{ type: 'text', text },...(options.attachments || [])], hubStartedAt: at, ...(options.imageNote ? { hubNotice: options.imageNote } : {}) }]]);
     this.segment = 0;
     this.history.set(turnId, { id: turnId, status: 'inProgress', model:this.currentModel, hubStartedAt: at, items: [...this.items.values()] });
-    this.apply({ type: 'submission', submission: { id, digest, submittedAt: at, status: 'submitting' } });
+    // 新提交继承之前所有还没核对的结果不明消息，连续几条不明都各留一个核对入口。
+    const priorUnknown = [...priorUnknownList(this.runtime.submission), ...(unknownPrior ? [withoutPrior(unknownPrior)] : [])];
+    this.apply({ type: 'submission', submission: { id, digest, submittedAt: at, status: 'submitting', ...(priorUnknown.length ? { priorUnknown } : {}) } });
     let resolve, reject;
     const ack = new Promise((yes, no) => { resolve = yes; reject = no; });
     const active = { id, digest, text, turnId, at, ack, resolve, reject };
@@ -421,7 +444,7 @@ class AcpSession extends EventEmitter {
     catch(error) {
       error.notSent=true;
       this.active=null;this.history.delete(turnId);
-      this.runtime={...beforeRuntime,revision:this.runtime.revision+1,submission:{id,digest,status:'rejected',error:error.message}};
+      this.runtime={...beforeRuntime,revision:this.runtime.revision+1,submission:{id,digest,status:'rejected',error:error.message,...(priorUnknown.length ? { priorUnknown } : {})}};  // 落盘失败回滚时保留全部待核对的旧消息（含刚才那条结果不明的）
       this.emit('state',this.runtime);throw error;
     }
     options.onDurable?.();
@@ -722,6 +745,17 @@ class AcpSession extends EventEmitter {
     return this.start();
   }
   reviewUnknownSubmission(id, epoch) {
+    // 核对的是之前那条结果不明、后面已有新消息发出的旧消息：只收起它的标记，不碰当前这一轮。
+    const current = this.runtime.submission;
+    const prior = priorUnknownList(current);
+    if (id && prior.some(item => item.id === id)) {
+      if (this.runtime.connection !== 'connected' || this.runtime.epoch !== epoch) throw new Error('先恢复并核对原生会话');
+      // 按 ID 只移除被核对的那一条，其余没核对的继续留着。
+      const rest = prior.filter(item => item.id !== id);
+      this.apply({ type: 'submission', submission: { ...withoutPrior(current), ...(rest.length ? { priorUnknown: rest } : {}) } });
+      this.persist();
+      return { ok: true, resent: false };
+    }
     if (this.active || this.runtime.connection !== 'connected' || this.runtime.epoch !== epoch
         || this.runtime.submission?.id !== id || this.runtime.submission?.status !== 'unknown') throw new Error('先恢复并核对原生会话');
     this.apply({ type: 'submission', submission: { ...this.runtime.submission, status: 'reviewed' } });
@@ -760,4 +794,4 @@ function readStoredAcpTranscript({ id, kind, cwd, profileId, storeDir }, options
     return reader.readTranscript(options);
   } finally { try { reader._historyStore?.close(); } catch (_) {} try { reader.backstage?.close?.(); } catch (_) {} }
 }
-module.exports = { AcpSession, BACKEND, acpTurnUsage, readStoredAcpTranscript };
+module.exports = { AcpSession, BACKEND, acpTurnUsage, readStoredAcpTranscript, unknownSubmissionIds };

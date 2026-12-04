@@ -1,13 +1,13 @@
 'use strict';
-// CodeAgent 版本过旧提醒（2026-10-27，公司版）：启动后在后台查一次本机 CodeAgent 版本，低于门槛就弹窗说明
-// 「卡片视图可能显示不出回答」和两种升级办法。「以后再说」3 天内不再弹；升级后版本达标自然不再出现。
+// CodeAgent 版本过旧提醒（2026-10-27，公司版）：启动后在后台查一次本机 CodeAgent 版本。
+// 2026-12-04 提示降级：启动时不再弹模态框；版本过旧时只在 CodeAgent 卡片真的读不到回答的那张卡上就地提示
+// （renderer/codeagent-version-inline.js），点卡片上的「升级 CodeAgent」才打开这个弹窗并直接开始一键升级。
 // 门槛与依据见 core/codeagent-version-check.js；查版本、开升级窗口在主进程 main/ipc/session-handlers.js。
 (() => {
   const distribution = require('../core/distribution');
   if (!distribution.kindAllowed('codeagent')) return;
   const { ipcRenderer, shell } = require('electron');
-  const SNOOZE_KEY = 'hub:codeagentUpgradeSnooze';
-  const SNOOZE_MS = 3 * 24 * 3600 * 1000;
+  const inline = require('./codeagent-version-inline');
   const DELAY_MS = 12000;
   const esc = s => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
@@ -31,17 +31,25 @@
   .cav-btn.primary { background: var(--brand, #8b5cf6); border-color: var(--brand, #8b5cf6); color: var(--brand-ink, #fff); font-weight: 600; }
   `;
 
-  function snoozed(version) {
-    try {
-      const s = JSON.parse(localStorage.getItem(SNOOZE_KEY) || 'null');
-      return !!(s && s.version === version && Date.now() < s.until);
-    } catch { return false; }
-  }
-
-  function show(info) {
+  function ensureStyle() {
+    if (document.getElementById('codeagent-version-notice-style')) return;
     const style = document.createElement('style');
+    style.id = 'codeagent-version-notice-style';
     style.textContent = css;
     document.head.appendChild(style);
+  }
+
+  // options.autoUpgrade：从卡片上的「升级 CodeAgent」打开时直接开始一键升级（同一套进度、放到后台、重试逻辑）。
+  function show(info, options = {}) {
+    const existing = document.getElementById('codeagent-version-notice');
+    if (existing) {
+      if (!existing.open) existing.showModal();
+      // 点过「以后再说」后弹窗还在页面里：从卡片按钮再打开时同样直接开始升级（审查 P2-5）。
+      const go = existing.querySelector('[data-cav="upgrade"]');
+      if (options.autoUpgrade && go && !go.disabled) go.click();
+      return existing;
+    }
+    ensureStyle();
     const dialog = document.createElement('dialog');
     dialog.className = 'cav-dialog';
     dialog.id = 'codeagent-version-notice';
@@ -63,7 +71,6 @@
       const action = event.target.closest('[data-cav]')?.dataset.cav;
       const msg = dialog.querySelector('[data-cav-msg]');
       if (action === 'later') {
-        try { localStorage.setItem(SNOOZE_KEY, JSON.stringify({ version: info.version, until: Date.now() + SNOOZE_MS })); } catch {}
         dialog.close();
       } else if (action === 'page') {
         shell.openExternal(info.downloadPage);
@@ -98,6 +105,8 @@
         paint();
         const r = await client.start();
         off(); clearInterval(ticker); msg.classList.remove('busy');
+        // 升级成功：卡片上「版本较旧」的就地提示一并收掉，不再提示（审查 P2-4）。
+        if (r && r.phase === 'done') clearInlineHints();
         // 放到后台后弹窗已关：结果用右下角提示告诉用户一次。
         if (!dialog.isConnected) { window.__hubToast?.((r && r.message) || 'CodeAgent 升级已结束'); return; }
         msg.textContent = (r && r.message) || '升级结束';
@@ -106,7 +115,6 @@
           others.forEach(b => { b.hidden = true; });
           if (later) later.hidden = true;
           button.dataset.cav = 'close'; button.textContent = '完成';
-          try { localStorage.removeItem(SNOOZE_KEY); } catch {}
         } else {
           others.forEach(b => { b.hidden = false; });
           if (later) { later.dataset.cav = 'later'; later.textContent = '以后再说'; later.title = ''; }
@@ -116,14 +124,37 @@
     });
     document.body.appendChild(dialog);
     dialog.showModal();
+    if (options.autoUpgrade) dialog.querySelector('[data-cav="upgrade"]')?.click();
+    return dialog;
   }
 
-  window.__codeagentVersionNotice = { show }; // 端到端测试直接打开这个弹窗（tests/e2e-codeagent-upgrade-notice-cdp.js）
+  function clearInlineHints() {
+    const info = inline.getVersionInfo();
+    if (info) inline.setVersionInfo({ ...info, outdated: false });
+    document.querySelectorAll('.cav-inline').forEach(el => el.remove());
+  }
 
+  // 卡片上的「升级 CodeAgent」：复用上面弹窗里的一键升级，不另写升级逻辑。
+  document.addEventListener('click', (event) => {
+    const button = event.target && event.target.closest && event.target.closest('[data-cav-inline-upgrade]');
+    if (!button) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const info = inline.getVersionInfo();
+    if (info) show(info, { autoUpgrade: true });
+  }, true);
+
+  // 端到端测试直接打开这个弹窗（tests/e2e-codeagent-upgrade-notice-cdp.js）；setVersionInfo 供界面实测模拟「版本过旧」。
+  window.__codeagentVersionNotice = {
+    show,
+    setVersionInfo(info) { inline.setVersionInfo(info); inline.fillMissingAnswerSlots(document); },
+  };
+
+  // 启动后后台查一次版本，只记下结果，不弹窗；过旧时把提示补进已经画好的「读不到回答」卡片。
   setTimeout(async () => {
     const info = await ipcRenderer.invoke('codeagent:version-check').catch(() => null);
-    if (!info || !info.outdated || snoozed(info.version)) return;
-    if (document.querySelector('dialog[open]')) return; // 别的弹窗（如软件更新）开着时不叠加，下次启动再提醒
-    show(info);
+    if (!info) return;
+    inline.setVersionInfo(info);
+    if (info.outdated) inline.fillMissingAnswerSlots(document);
   }, DELAY_MS);
 })();

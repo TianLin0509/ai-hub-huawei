@@ -1856,3 +1856,8 @@
 
 /* 2026-11-26 主题适配：PowerShell、pi 的官方图标自带深色方底，深色主题里贴在深色卡片上看不出轮廓，加一圈淡描边 */
 :root:is([data-theme='dark'], [data-theme='frost']) :is(.logo-powershell, .logo-pi) { box-shadow: 0 0 0 1px rgba(var(--rgb-overlay, 255, 255, 255), .22); }
+
+/* 2026-12-04 提示降级：CodeAgent 版本过旧时，读不到回答的那张卡上就地一行原因 +「升级 CodeAgent」（renderer/codeagent-version-inline.js）。 */
+.cav-inline { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 6px; font-size: 12px; color: var(--fg-muted); }
+.cav-inline-btn { padding: 2px 10px; border: 1px solid var(--border-subtle); border-radius: 6px; background: transparent; color: var(--brand-text); font: inherit; cursor: pointer; }
+.cav-inline-btn:hover, .cav-inline-btn:focus-visible { background: var(--surface-hover); outline: none; }

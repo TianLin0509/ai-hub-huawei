@@ -1093,5 +1093,6 @@
   "成员都在休眠，这条没有发出去，这条和原来的草稿都在输入框里。": "All members are sleeping, so this was not sent. It and your earlier draft are both in the input box.",
   "成员在休眠，这条没有发出去，这条和原来的草稿都在输入框里。": "The member is sleeping, so this was not sent. It and your earlier draft are both in the input box.",
   "成员已唤醒。输入框里的内容和没发出去的那条不一样了，确认后点发送即可。": "Members are awake. The input box no longer matches the unsent message; check it and press Send.",
-  "成员已唤醒，但现在不能发送（正在看历史轮次）；字还在输入框里，回到最新轮后点发送即可。": "Members are awake, but you cannot send while viewing an earlier round. Your text is still in the input box; go back to the latest round and press Send."
+  "成员已唤醒，但现在不能发送（正在看历史轮次）；字还在输入框里，回到最新轮后点发送即可。": "Members are awake, but you cannot send while viewing an earlier round. Your text is still in the input box; go back to the latest round and press Send.",
+  "会话说明（最近 {0} 条，点 ⓘ 展开）": "Session notes (latest {0}; click ⓘ to expand)"
 }

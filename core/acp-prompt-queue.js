@@ -60,8 +60,10 @@ class AcpPromptQueue {
     if(this.scheduled)return;
     this.scheduled=setImmediate(()=>{
       this.scheduled=null;const s=this.session;
+      // 上一条结果不明不再挡住排队的新消息：旧轮还在跑时 s.active 会挡，旧轮已结束（重连后）就照常发；
+      // 结果不明时被暂停（held）的旧排队消息仍要用户确认，不在这里发。
       if(s.closed || s.active || this.launching || s.storageError || s.runtime.connection!=='connected'
-          || s.runtime.submission?.status==='unknown' || s.configuring)return;
+          || s.configuring)return;
       const record=this.records.find(r=>r.status==='queued');
       if(record)this.dispatch(record).catch(error=>s.emit('action-error','待发送消息未完成：'+error.message));
     });

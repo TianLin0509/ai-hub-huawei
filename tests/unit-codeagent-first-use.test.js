@@ -118,7 +118,7 @@ test('常驻提示里的登录和后台按钮可操作，重复提示不重复�
   const document = documentFixture(), listeners = new Map(), calls = [];
   const context = { document, sessions: new Map([['sid', { title: '会话' }]]),
     ipcRenderer: { on: (name, fn) => listeners.set(name, fn), invoke: async channel => { calls.push(channel); return { ok: true }; } },
-    require: () => require('../renderer/sticky-notice.js'), selectSession: async (sid, opts) => calls.push([sid, opts.splitBypass]),
+    require: name => require('../renderer/' + name.replace(/^\.\//, '')), selectSession: async (sid, opts) => calls.push([sid, opts.splitBypass]),
     applyViewMode: mode => calls.push(mode), showToast: () => assert.fail('应为常驻提示'),
     noticeGateAllows: (() => { const g = require('../core/notice-gate').createNoticeGate(); return n => g.decide(n).show; })() };
   const handler = read('renderer/renderer.js').match(/ipcRenderer.on\('session-notice',[\s\S]*?\n}\);/)[0];

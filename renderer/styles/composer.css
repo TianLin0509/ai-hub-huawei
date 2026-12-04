@@ -597,3 +597,46 @@
 @keyframes wake-status-spin { to { transform: rotate(360deg); } }
 /* 唤醒失败时两条提示同时在：重发条（原文）叠到状态行上面，不盖住状态行的「重试」。状态行单行不换行，高 32px。 */
 .floating-input-bar:has(> .wake-status-strip) > .composer-resend-strip { bottom: calc(100% + 44px); }
+
+/* 会话说明 ⓘ（2026-12-04 提示降级）：只是告知的会话提示收在状态行这个小图标里；新说明到达时高亮一次，展开列表浮在输入栏上方，不改输入栏高度。 */
+.composer:has(> .composer-info-notes-detail) { position: relative; }
+.composer-info-notes {
+  flex: 0 0 auto;
+  padding: 0 3px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: none;
+  color: var(--fg-muted);
+  font: inherit;
+  font-size: 12px;
+  line-height: 16px;
+  cursor: pointer;
+}
+.composer-info-notes:hover,
+.composer-info-notes:focus-visible { color: var(--brand-text); outline: none; }
+.composer-info-notes.is-new { animation: composer-info-notes-flash 1.6s ease-out 1; }
+@keyframes composer-info-notes-flash {
+  0%, 40% { color: var(--brand-text); background: var(--surface-hover); }
+  100% { color: var(--fg-muted); background: transparent; }
+}
+.composer-info-notes-detail {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: calc(100% + 6px);
+  z-index: 150;
+  max-height: 180px;
+  overflow: auto;
+  padding: 8px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--surface-overlay);
+  box-shadow: var(--shadow-md);
+  font-size: 11px;
+  line-height: 1.55;
+  color: var(--fg-muted);
+}
+.composer-info-notes-row { display: flex; gap: 8px; }
+.composer-info-notes-row + .composer-info-notes-row { margin-top: 4px; }
+.composer-info-notes-time { flex: none; color: var(--fg-faint); font-variant-numeric: tabular-nums; }
+.composer-info-notes-text { flex: 1; min-width: 0; color: var(--fg-default, inherit); white-space: pre-wrap; word-break: break-word; }

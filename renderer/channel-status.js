@@ -550,6 +550,36 @@ function inputDroppedText(payload) {
   return reason || '此刻由卡片在写，这几下按键没有送进终端，稍后再试';
 }
 
+// 按键被拦的常驻灰字（取代每 10 秒一次的 toast）：被拦时记下原因，输入栏状态行显示；
+const INPUT_DROPPED_HOLD_MS = 6000;
+// 灰字的 holdMs 倒计时从「这个会话被看到」起算：按键被拦时会话不在眼前（visible: false），
+// 先挂着不计时，等切回来第一次画状态行（textFor 带 visible: true）才开始倒计时，切回来仍能看到原因。
+function createInputDroppedNotes({ holdMs = INPUT_DROPPED_HOLD_MS, now = () => Date.now() } = {}) {
+  const notes = new Map();
+  return {
+    note(sessionId, payload, { writable = false, visible = true } = {}) {
+      if (!sessionId) return '';
+      const text = inputDroppedText(payload);
+      notes.set(String(sessionId), { text, at: visible ? now() : null, writableAtNote: !!writable });
+      return text;
+    },
+    // writable：终端此刻是否已恢复可输入；visible：这个会话此刻是否在眼前。可输入或看到后过期都清掉并返回空串。
+    textFor(sessionId, { writable = false, at = now(), visible = true } = {}) {
+      const key = String(sessionId || '');
+      const entry = notes.get(key);
+      if (!entry) return '';
+      if (writable && !entry.writableAtNote) { notes.delete(key); return ''; }
+      if (entry.at == null) {
+        if (!visible) return entry.text;
+        entry.at = at;
+      }
+      if (at - entry.at >= holdMs) { notes.delete(key); return ''; }
+      return entry.text;
+    },
+    clear(sessionId) { notes.delete(String(sessionId || '')); },
+  };
+}
+
 // 用户自己撤回的排队气泡（dropped + cancelled）不是「没发出」：不画回执、不放回输入框。
 function settledWithdrawn(payload) {
   return payload?.outcome === 'dropped' && payload?.result?.error === 'cancelled';
@@ -557,6 +587,8 @@ function settledWithdrawn(payload) {
 
 module.exports = {
   inputDroppedText,
+  createInputDroppedNotes,
+  INPUT_DROPPED_HOLD_MS,
   settledWithdrawn,
   backstageClickAction,
   realTerminalMenuItems,

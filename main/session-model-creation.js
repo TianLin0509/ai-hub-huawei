@@ -86,10 +86,11 @@ function createSessionWithModelPolicy({ kind, opts, create, requestConfirmation,
     launchOpts.modelPinSource = 'user';
   }
   // 未创建、恢复保持停止、已取消这类提示是这次操作的最终结果，传 'blocking' 让提示闸门（core/notice-gate.js）放行。
-  const notice = (message, noticeKind) => sendToRenderer?.('session-notice', { level: 'warning', persistent: true, noticeKind, message: `${contextLabel}：${message}` });
+  const notice = (message, noticeKind, extra = {}) => sendToRenderer?.('session-notice', { level: 'warning', persistent: true, noticeKind, ...extra, message: `${contextLabel}：${message}` });
   const created = session => {
     if (session?.modelChange && ['from', 'to', 'reason', 'at'].some(key => session.modelChange[key] !== launchOpts.modelChange?.[key])) {
-      notice(pins.modelChangeMessage(session.modelChange));
+      // 模型被换是降级：标 noticeType 走常驻浮条，不被提示闸门按「已换成」静默（审查 r3 P1-1）。
+      notice(pins.modelChangeMessage(session.modelChange), undefined, { noticeType: 'model-downgrade', ...(session.id ? { sessionId: session.id } : {}) });
     }
     return session;
   };

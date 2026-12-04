@@ -39,8 +39,16 @@ function normalizeReason(text) {
   return codes.length ? `${body} [${[...new Set(codes)].join(',')}]` : body;
 }
 
+// 模型降级、退回个人号（换号降级）：发出方显式标 noticeType 或 keepVisible，一律显示、做常驻浮条，
+// 不因文案里有「已换成」「退回个人号」被当成已自动处理静默掉（不静默降低模型）。
+const KEEP_VISIBLE_TYPES = new Set(['model-downgrade', 'account-fallback']);
+function keepVisible(notice = {}) {
+  return !!notice && (notice.keepVisible === true || KEEP_VISIBLE_TYPES.has(String(notice.noticeType || '')));
+}
+
 function classify(notice = {}) {
   const kind = String(notice.noticeKind || '');
+  if (keepVisible(notice)) return 'blocking';
   if (SHOW_KINDS.has(kind) || MUTE_KINDS.has(kind)) return kind;
   const text = String(notice.message || '');
   // 带按钮的（登录、打开后台确认信任）是要用户动手的，照常显示。
@@ -119,4 +127,4 @@ function switchStatusVisible(status) {
   return !!(status && status.message && !SWITCH_STATUS_SILENT.has(status.status));
 }
 
-module.exports = { createNoticeGate, switchStatusVisible, classify, normalizeReason, SHOW_KINDS, MUTE_KINDS, DEDUPE_MS };
+module.exports = { createNoticeGate, switchStatusVisible, classify, keepVisible, KEEP_VISIBLE_TYPES, normalizeReason, SHOW_KINDS, MUTE_KINDS, DEDUPE_MS };

@@ -1368,11 +1368,34 @@ function markAllSessionsRead() {
   if (homeWorkbench) homeWorkbench.render();
   return { ok: true, cleared: clearedSessionIds.length };
 }
+// 最近一次键鼠操作的时间（节流记录），判断用户是不是真的在看用。
+const userActivity = require('./viewing-state').createActivityTracker({ target: document });
+// 会话此刻是否露在眼前（主屏或分屏的任一屏）：按键被拦的灰字从露出那刻起才开始倒计时。
+function sessionShownNow(id) {
+  try {
+    // 在应用页、工作区、会议室，或全屏预览遮住对话区时，会话不算露在眼前（审查 r3 P2-2）。
+    if (window.__hubPageOpen?.() || window.hubWorkspaces?.isOpen?.() || activeMeetingId || terminalPanelEl.style.display === 'none') return false;
+    return document.visibilityState === 'visible' && (id === activeSessionId || !!sessionSplit?.isVisible(id));
+  }
+  catch { return false; }
+}
 const sessionReadyNotifier = createSessionReadyNotifier({
   ipcRenderer,
   getSessions: () => sessions,
   // 顶部已有这个会话的交卷/请拍板简述卡时，回执和桌宠不再重复说（renderer/brief-bar.js）。
   isCovered: id => !!window.__briefBar?.covers(id),
+  // Hub 窗口在前台（聚焦且可见，最小化时不可见）、近 2 分钟有键鼠操作、对话区没被全屏预览遮住，
+  // 且正看着这个会话（主屏或分屏聚焦的那一屏，不在应用页、工作区、会议室）时不弹桌面小卡（renderer/viewing-state.js）。
+  isViewing: id => {
+    try {
+      return require('./viewing-state').isViewingSession(id, {
+        hasFocus: document.hasFocus(), visible: document.visibilityState === 'visible', recentlyActive: userActivity.recentlyActive(),
+        pageOpen: !!(window.__hubPageOpen?.() || window.hubWorkspaces?.isOpen?.() || activeMeetingId),
+        conversationHidden: terminalPanelEl.style.display === 'none',
+        activeSessionId, focusedSplitId: sessionSplit?.focusedId?.(),
+      });
+    } catch { return false; }
+  },
 });
 function renderSessionSurfacesNow() {
   sessionReadyNotifier.scan();
@@ -2228,14 +2251,14 @@ const channelUi = require('./channel-ui').createChannelUi({ document, ipcRendere
     if (session?.channelPrimary === 'structured') scheduleSessionListRender();
   },
 });
-const _inputDroppedAt = new Map();
+// 在输入栏状态行常驻一句灰字说明原因；恢复可输入或一阵子没再被拦后自动消失（paintComposer 里按 inputDroppedNotes 画）。
+const inputDroppedNotes = require('./channel-status').createInputDroppedNotes();
 ipcRenderer.on('channel-input-dropped', (_event, payload = {}) => {
   const sessionId = payload.sessionId;
   if (!sessionId || sessions.get(sessionId)?.channelPrimary !== 'structured') return;
-  const now = Date.now();
-  if (now - (_inputDroppedAt.get(sessionId) || 0) < 10000) return;
-  _inputDroppedAt.set(sessionId, now);
-  showToast(require('./channel-status').inputDroppedText(payload), 'info', { sessionId });
+  inputDroppedNotes.note(sessionId, payload, { writable: channelTerminalWritable(sessionId), visible: sessionShownNow(sessionId) });
+  // 主屏或分屏副窗格里看得见这个会话就立刻重画，灰字马上出现。
+  if (sessionShownNow(sessionId)) scheduleFloatingBarState();
 });
 // 终端键盘放不放行：结构化会话只在真实终端是写入方（pty / pty-attached）且不在交接、不在往终端送排队的话时放行；
 // 其他会话沿用原规则（结构化 Claude 引擎后端的终端只是只读记录）。
@@ -6220,7 +6243,23 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
     parts.push(foot);
     failDetail.replaceChildren(...parts);
   }
-  statusRow.append(statusDot, statusText, statusDetail, statusAction, failToggle, failClose);
+  // 会话说明 ⓘ（2026-12-04 提示降级）：只是告知、不用动手的 persistent 提示收在这里，悬停看最近几条，点开展开。
+  const infoNotesBtn = document.createElement('button');
+  infoNotesBtn.type = 'button';
+  infoNotesBtn.className = 'composer-info-notes';
+  infoNotesBtn.textContent = 'ⓘ';
+  infoNotesBtn.hidden = true;
+  const infoNotesDetail = document.createElement('div');
+  infoNotesDetail.className = 'composer-info-notes-detail';
+  infoNotesDetail.hidden = true;
+  infoNotesBtn.addEventListener('click', (event) => {
+    event.stopPropagation();
+    infoNotesBtn.classList.remove('is-new');
+    if (infoNotesDetail.hidden) require('./session-info-notes').renderInfoNotesDetail(document, infoNotesDetail, sessionId);
+    infoNotesDetail.hidden = !infoNotesDetail.hidden;
+    infoNotesBtn.setAttribute('aria-expanded', String(!infoNotesDetail.hidden));
+  });
+  statusRow.append(statusDot, statusText, statusDetail, infoNotesBtn, statusAction, failToggle, failClose);
 
   // 快捷答复只把文本填进输入框并聚焦，**绝不自动发送** —— 替用户按下发送
   // 是这个界面最不该做的事：解析错一次就等于替他答错一次。
@@ -6474,7 +6513,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
   if (termContainer.closest('.terminal-panel') === terminalPanelEl) {
     composer.classList.add('has-backend-update-notice');
   }
-  composer.append(statusRow, failDetail, quickReplyRow, composerRow, composerRail);
+  composer.append(statusRow, failDetail, infoNotesDetail, quickReplyRow, composerRow, composerRail);
   const composerTools = require('./composer-tools-menu').mountComposerToolsMenu({composer, tuningControls, bridgeToolbar});
   const composerScene = require('./composer-scene').mountComposerSceneChip({ composer, tuningControls, before: modelChip,
     sessionId, getSession: () => sessions.get(sessionId), ipcRenderer,
@@ -6597,7 +6636,10 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
     const backgroundBusy = require('./session-background-tasks').isBackgroundPurpose(session.purpose) && isSessionCardWorking(session);
     const editable = backgroundBusy ? 'false' : 'true';
     if (inputBox.contentEditable !== editable) inputBox.contentEditable = editable;
-    const detailText = [backgroundBusy ? require('./session-background-tasks').BUSY_NOTICE : '', localHealth, status.detail, jobsText, hookWarning || writingWarning || userContextWarning ? '部分功能降级 ⓘ' : '', require('../core/notice-gate').switchStatusVisible(session.claudeSwitchStatus) ? session.claudeSwitchStatus.message : ''].filter(Boolean).join(' · ');
+    // 终端按键刚被拦下：原因作为灰字放在状态行最前，恢复可输入或一阵子没再被拦后自动消失。
+    const inputDroppedNote = session.channelPrimary === 'structured'
+      ? inputDroppedNotes.textFor(session.id, { writable: channelTerminalWritable(session.id), at: now, visible: sessionShownNow(session.id) }) : '';
+    const detailText = [inputDroppedNote, backgroundBusy ? require('./session-background-tasks').BUSY_NOTICE : '', localHealth, status.detail, jobsText, hookWarning || writingWarning || userContextWarning ? '部分功能降级 ⓘ' : '', require('../core/notice-gate').switchStatusVisible(session.claudeSwitchStatus) ? session.claudeSwitchStatus.message : ''].filter(Boolean).join(' · ');
     const detail = detailText ? `· ${detailText}` : '';
     if (statusDetail.textContent !== detail) statusDetail.textContent = detail;
     statusDetail.hidden = !detail;
@@ -6611,9 +6653,14 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
       statusAction.dataset.actionKind = '';
     }
     // 降级说明不常驻（2026-11-24 提示大清理）：状态行只留「部分功能降级 ⓘ」几个字，完整原因悬停看。
-    const statusTitle = [channel.title, status.runtime.title, status.retryNote, hookWarning, writingWarning, userContextWarning].filter(Boolean).join('\n');
+    // 按键被拦的灰字也拼进悬停：窄窗口状态行被截断时，悬停仍能看到全文。
+    const statusTitle = [inputDroppedNote, channel.title, status.runtime.title, status.retryNote, hookWarning, writingWarning, userContextWarning].filter(Boolean).join('\n');
     if (statusRow.title !== statusTitle) statusRow.title = statusTitle;
     ptyAttention.update(session, runtime);
+    require('./session-info-notes').paintInfoNotesButton(infoNotesBtn, sessionId);
+    if (infoNotesBtn.hidden && !infoNotesDetail.hidden) infoNotesDetail.hidden = true;
+    // 详情展开着时来了新说明：列表跟着刷新。
+    require('./session-info-notes').refreshInfoNotesDetail(document, infoNotesDetail, sessionId);
 
     // Keep the exact second-level status/question/connection checks. A clock
     // tick does not need to repaint model/effort/speed/draft controls. Any
@@ -10201,16 +10248,27 @@ ipcRenderer.on('session-create-followup', (_event, payload = {}) => {
 
 ipcRenderer.on('session-notice', (_event, payload = {}) => {
   if (!payload || !payload.message) return;
-  // 主进程推来的提示都是自动产生的：先过闸门（换模型卡片是真要用户选的，不拦）。
-  if (!payload.modelUnavailable && !noticeGateAllows(payload)) return;
   const session = payload.sessionId ? sessions.get(payload.sessionId) : null;
+  const infoNotes = require('./session-info-notes');
+  // 收进 ⓘ 的纯说明不打扰人，不过「要不要打扰」的闸门（否则按文案被归成 info / auto 就整条丢了，ⓘ 里也看不到）；
+  // 发出方显式标了静默类 noticeKind（auto、recovered……）的仍照闸门只进日志。
+  const toInfo = payload.persistent === true && infoNotes.routeSessionNotice(payload, session) === 'info'
+    && !require('../core/notice-gate').MUTE_KINDS.has(String(payload.noticeKind || ''));
+  // 主进程推来的提示都是自动产生的：先过闸门（换模型卡片是真要用户选的，不拦）。
+  if (!payload.modelUnavailable && !toInfo && !noticeGateAllows(payload)) return;
   const text = `${session && session.title ? session.title + '：' : ''}${payload.message}`;
   if (payload.modelUnavailable) {
     require('./sticky-notice').showUnavailableModelNotice(document, { ...payload, message: text, contextLabel: payload.contextLabel || (session && session.title) || '' },
       modelId => ipcRenderer.invoke('codeagent:switch-model', { sessionId: payload.sessionId, modelId }));
     return;
   }
-  // persistent：要手动关的常驻提示条（公司模型换号、退回个人号、反代没就绪），见 sticky-notice.js。
+  // persistent：2026-12-04 起要用户动手的（带 action 按钮、requiresAction、noticeKind blocking、error 级别）
+  // 和模型降级、退回个人号（noticeType）做右上角常驻浮条；纯说明（连接设置冲突、反代说明……）收进该会话状态行的 ⓘ，见 session-info-notes.js。
+  if (toInfo) {
+    infoNotes.addSessionInfoNote(payload.sessionId, payload);
+    scheduleFloatingBarState();
+    return;
+  }
   if (payload.persistent === true) {
     const notices = require('./sticky-notice.js');
     const notice = notices.showStickyNotice(document, text, payload.level);
@@ -11887,6 +11945,9 @@ function finishClosedSession(sessionId) {
     _w16RemoveTimers.delete(sessionId);
   }
   sessions.delete(sessionId);
+  // 会话关掉后它的 ⓘ 说明一并清掉，不留给同 id 的新会话。
+  require('./session-info-notes').clearSessionInfoNotes(sessionId);
+  inputDroppedNotes.clear(sessionId);
   forgetViewModeForSession(sessionId);
   clearRuntimeTruthExpiryTimer(sessionId);
   clearTerminalActivitySession(sessionId);

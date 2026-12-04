@@ -1565,7 +1565,7 @@ function registerSessionIpc(ipcMain, deps) {
         sessionManager.updateSessionMeta(sessionId, { fixedModel: actual, modelPinSource: 'auto-switch', modelChange: change,
           currentModel: { id: actual, displayName: codeagentModels.modelLabel(actual) }, codeagentModelPick: false });
         codeagentModels.appendModelLog(dataDir, { event: 'model-auto-switch', session: sessionId, ...change });
-        sendToRenderer('session-notice', { sessionId, level: 'warning', persistent: true, message: pin.modelChangeMessage(change) });
+        sendToRenderer('session-notice', { sessionId, level: 'warning', persistent: true, noticeType: 'model-downgrade', message: pin.modelChangeMessage(change) });
         fallbackNoticed = true;
       }
     }
@@ -1697,7 +1697,7 @@ function registerSessionIpc(ipcMain, deps) {
       sessionManager.updateSessionMeta(sessionId, { fixedModel: change.to, modelPinSource: 'auto-switch', modelChange: change, codeagentRouteDeferred: undefined,
         currentModel: { id: change.to, displayName: codeagentModels.modelLabel(change.to) }, codeagentModelPick: false, codeagentPickMiss: null });
       codeagentModels.appendModelLog(dataDir, { event: 'model-auto-switch', session: sessionId, ...change, ...(settingsBypassed && avoidModel ? { actualRejected: avoidModel } : {}) });
-      sendToRenderer('session-notice', { sessionId, level: 'warning', persistent: true, message: pin.modelChangeMessage(change) });
+      sendToRenderer('session-notice', { sessionId, level: 'warning', persistent: true, noticeType: 'model-downgrade', message: pin.modelChangeMessage(change) });
     }
     return { ok: true, model: result.model || target, mode: result.mode, confirmed: !!result.confirmed };
   }
@@ -1808,7 +1808,7 @@ function registerSessionIpc(ipcMain, deps) {
         // 真失败（菜单没关掉、输入框不能用）：第一条消息被退回，常驻提示讲清原因和下一步，不用一闪而过的提示。
         const why = result.technicalReason && result.technicalReason !== result.message ? `（${result.technicalReason}）` : '';
         // 菜单没对上或选了没确认：提示条带「打开后台」按钮，一步到终端里手动选（R53）。
-        sendToRenderer('session-notice', { sessionId, level: 'warning', persistent: true, ...(result.pickFailure && result.pickFailure !== 'absent' ? { action: 'open-backstage' } : {}),
+        sendToRenderer('session-notice', { sessionId, level: 'warning', persistent: true, requiresAction: true, ...(result.pickFailure && result.pickFailure !== 'absent' ? { action: 'open-backstage' } : {}),
           message: `${result.message || `没能选中 ${modelId}`}${why}。第一条消息还没发出；请到会话的终端里按 Esc 关掉模型菜单，或用 /model 手动选一次，再重新发送。` });
       }
       return result;
@@ -2048,7 +2048,7 @@ function registerSessionIpc(ipcMain, deps) {
           item.finish(failure || !item.valid() ? failure || stopped('会话或任务已变化，本条消息未发送。') : null, result);
         }
         // 模型确认后切换失败：本条消息没发出，是这一轮的最终结果，显式 blocking。
-        if (failure) sendToRenderer('session-notice', { sessionId, persistent: true, level: 'warning', noticeKind: 'blocking', message: failure.message });
+        if (failure) sendToRenderer('session-notice', { sessionId, persistent: true, level: 'warning', noticeKind: 'blocking', message: failure.message, requiresAction: true });
       };
       group.task.then(result => settle(null, result), failure => settle(Object.assign(failure, { stopped: true, notSent: true })));
     }

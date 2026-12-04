@@ -260,6 +260,7 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
       session.nativeActionError,
       runtime?.configurationError,
       runtime?.submission?.status,
+      (Array.isArray(runtime?.submission?.priorUnknown) ? runtime.submission.priorUnknown : [runtime?.submission?.priorUnknown]).map(item => item?.id),
       runtime?.state,
       runtime?.connection,
       runtime?.collaborationMode,
@@ -277,25 +278,32 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
     const keep = new Set(requests.map(r => JSON.stringify([runtime.epoch,r.id])));
     for (const key of forms.keys()) if (!keep.has(key)) forms.delete(key);
     const children = [];
-    if (session.codeagentRunMode === 'serve' && runtime?.submission?.status === 'unknown' && openBackstage) {
+    // 结果不明的消息：之后已有新消息发出的旧消息记在 priorUnknown（列表，旧版是单个对象），加上当前提交本身不明的那条。
+    // 每条各给一个标记和「已核对」按钮，按 ID 只收起自己那条。
+    const priorList = (Array.isArray(runtime?.submission?.priorUnknown) ? runtime.submission.priorUnknown : [runtime?.submission?.priorUnknown]).filter(item => item && item.id);
+    const unknownList = [...priorList, ...(runtime?.submission?.status === 'unknown' ? [runtime.submission] : [])];
+    if (session.codeagentRunMode === 'serve' && openBackstage) unknownList.forEach((unknownSubmission, unknownIndex) => {
+      const prior = unknownSubmission !== runtime.submission;
+      const lastUnknown = unknownIndex === unknownList.length - 1;
       const row = node('div', null, 'codex-native-request');
       const error = node('div', '', 'codex-native-error');
       const view = node('button', '在后台终端查看'); view.type = 'button';
       view.addEventListener('click', async () => {
         try { await openBackstage(); } catch (err) { error.textContent = err.message; }
       });
-      row.append(node('p', runtime.submission.error), view);
+      row.append(node('p', unknownSubmission.error), view);
       // 连接已恢复（例如后台服务退出后重新接上）：核对过后台终端里的结果，就能接着发下一句；不替用户重发上一轮。
-      if (runtime.connection === 'connected' && !['running', 'waiting'].includes(runtime.state)) {
+      // 旧消息（prior）的「已核对」只收起它自己的标记，新一轮执行中也可以点。
+      if (runtime.connection === 'connected' && (prior || !['running', 'waiting'].includes(runtime.state))) {
         // 一键「继续发送」：被暂停的排队消息随「已核对」一起按原顺序发出（主进程 continueQueue 开关）。
-        const heldCount = liteOn(session, 'continueQueue') ? (runtime.queued || []).filter(entry => entry.status === 'held').length : 0;
+        const heldCount = lastUnknown && unknownList.length === 1 && liteOn(session, 'continueQueue') ? (runtime.queued || []).filter(entry => entry.status === 'held').length : 0;
         const review = node('button', heldCount ? `已核对，继续发送（${heldCount} 条）` : '已核对，继续'); review.type = 'button'; review.setAttribute('data-e2e-review-unknown', '1');
-        review.addEventListener('click', () => action({ action: 'review-submission', submissionId: runtime.submission.id, epoch: runtime.epoch }, row, error));
+        review.addEventListener('click', () => action({ action: 'review-submission', submissionId: unknownSubmission.id, epoch: runtime.epoch }, row, error));
         row.append(review);
       }
       row.append(error);
       children.push(row);
-    }
+    });
     const queued=runtime?.queued || [];
     const queueKeys=new Set();
     // 排队状态可见（CodeAgent-Lite queueOrder）：写明第几条，「撤回」把原文放回输入框。

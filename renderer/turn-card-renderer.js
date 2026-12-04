@@ -773,6 +773,11 @@ function renderTurnCardContent(turn, context = {}) {
       // 只认「回合没收尾 + 会话此刻确实在跑」：重启或崩溃后停在 inProgress 的旧回合照旧给原占位。
       && (liveEmptyTurn(turn, context.sessionId)
         ? '正在生成…' : '这条消息没有正文，可切到后台终端查看。')));
+  // 回答卡读不到正文（答完了却没正文 / 整条没内容）且是 CodeAgent 会话：留一个就地提示位，
+  // 本机 CodeAgent 版本过旧时在这里写原因和「升级 CodeAgent」（renderer/codeagent-version-inline.js）。
+  const answerMissing = !isUser && !noUpdate && (emptyNative === '本轮已完成，没有回答正文' || emptyNative === '这条消息没有正文，可切到后台终端查看。')
+    && isCodeAgentKind(getSessionContext(context.sessionId)?.kind || turn.kind);
+  const versionSlot = answerMissing ? require('./codeagent-version-inline').slotHtml() : '';
   // An engine-initiated turn (channel input, scheduled task) that could not
   // continue an earlier card is marked in the head, not above the body: the
   // body reads like every other answer, matching Codex's card density.
@@ -783,7 +788,7 @@ function renderTurnCardContent(turn, context = {}) {
   const sourceTags = html => turn.assistantSourceMarks ? require('./assistant-source-marks').tagSourceMarks(html, escapeHtml) : html;
   const body = sourceTags(isProgress && !emptyNative ? require('./conversation-message-view').renderProgressRow(turn,
     {escapeHtml,renderMarkdown:renderMarkdownPreservingLocalPaths,foldLong:false,actions:renderCardActions(turn, context)})
-    : emptyNative ? `<span class="turn-native-outcome">${escapeHtml(emptyNative)}</span>`
+    : emptyNative ? `<span class="turn-native-outcome">${escapeHtml(emptyNative)}</span>${versionSlot}`
     : (!isUser && require('./conversation-message-view').renderReplySegments(turn,
       {collapseLong:turn.source==='antigravity-cli',escapeHtml,renderMarkdown:renderMarkdownPreservingLocalPaths}))
       || require('./conversation-message-view').renderMessageBody(turn.assistantContext?.userText ?? turn.text,

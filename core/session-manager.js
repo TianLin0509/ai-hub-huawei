@@ -3591,7 +3591,7 @@ class SessionManager extends EventEmitter {
 
     if (codeagentLaunch?.modelChanged) {
       require('./codeagent-models').appendModelLog(getHubDataDir(), { event: 'model-auto-switch', session: id, ...codeagentLaunch.modelChange });
-      if (!opts.modelCreationContext) setTimeout(() => this.emit('session-notice', { sessionId: id, level: 'warning', persistent: true,
+      if (!opts.modelCreationContext) setTimeout(() => this.emit('session-notice', { sessionId: id, level: 'warning', persistent: true, noticeType: 'model-downgrade',
         message: require('./session-model-pin').modelChangeMessage(codeagentLaunch.modelChange) }), 0);
     }
     if (codeagentLaunch && codeagentLaunch.permissionModeDropped) {
@@ -3600,8 +3600,9 @@ class SessionManager extends EventEmitter {
         message: codeAgentPermissionDroppedMessage(codeagentLaunch.permissionModeDropped) }), 0);
     }
     // 勾了「只允许改工作目录内的文件」却没挂上拦截：Lite 模式（工具在 serve 进程里跑）或本机 CodeAgent 不认 --settings。
+    // AI 可能改到工作目录外，是数据风险：显式 blocking，走常驻浮条，不收进 ⓘ。
     if (opts.workspaceGuard === true && (isCodeAgentServe || codeagentLaunch?.workspaceGuard === 'dropped')) {
-      setTimeout(() => this.emit('session-notice', { sessionId: id, level: 'warning', persistent: true,
+      setTimeout(() => this.emit('session-notice', { sessionId: id, level: 'warning', persistent: true, noticeKind: 'blocking',
         message: isCodeAgentServe ? '这个 CodeAgent 会话是 Lite 模式，「只允许改工作目录内的文件」没有生效：AI 仍可能改到工作目录外的文件，重要代码请先提交或备份。'
           : '本机 CodeAgent 版本不认启动参数 --settings，「只允许改工作目录内的文件」没有生效：AI 仍可能改到工作目录外的文件，重要代码请先提交或备份。' }), 0);
     }
@@ -4617,7 +4618,7 @@ try {
       this.updateSessionMeta(sessionId, fields);
       if (pin.modelChanged) {
         require('./codeagent-models').appendModelLog(getHubDataDir(), { event: 'model-auto-switch', session: sessionId, ...pin.modelChange });
-        this.emit('session-notice', { sessionId, level: 'warning', persistent: true, message: pins.modelChangeMessage(pin.modelChange) });
+        this.emit('session-notice', { sessionId, level: 'warning', persistent: true, noticeType: 'model-downgrade', message: pins.modelChangeMessage(pin.modelChange) });
       }
     } catch (error) {
       error.notSent = true;
@@ -5290,7 +5291,7 @@ try {
           currentModel: { id: launch.fixedModel, displayName: require('./codeagent-models').modelLabel(launch.fixedModel) } };
         require('./session-store').saveSessionFile(sessionId, { ...s.info, ...fields });
         this.updateSessionMeta(sessionId, fields);
-        if (launch.modelChanged) this.emit('session-notice', { sessionId, persistent: true, level: 'warning', message: require('./session-model-pin').modelChangeMessage(launch.modelChange) });
+        if (launch.modelChanged) this.emit('session-notice', { sessionId, persistent: true, level: 'warning', noticeType: 'model-downgrade', message: require('./session-model-pin').modelChangeMessage(launch.modelChange) });
       } else {
         Object.assign(s.info, require('./session-model-pin').modelPinFields(launch));
       }

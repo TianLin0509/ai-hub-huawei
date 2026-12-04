@@ -233,7 +233,7 @@ test('审查 8：静默日志超出每小时 300 行时按原因聚合计数并�
 test('窄复审：模型确认后切换失败、恢复会话阻塞/取消显式 blocking；软压缩跳过路径检查回执；静默溢出复用 normalizeReason', () => {
   assert.match(src('main/ipc/session-handlers.js'), /persistent: true, level: 'warning', noticeKind: 'blocking', message: failure\.message/);
   const smc = src('main/session-model-creation.js');
-  assert.match(smc, /const notice = \(message, noticeKind\) => sendToRenderer\?\.\('session-notice', \{[^}]*noticeKind,/);
+  assert.match(smc, /const notice = \(message, noticeKind, extra = \{\}\) => sendToRenderer\?\.\('session-notice', \{[^}]*noticeKind,/);
   assert.equal((smc.match(/notice\([^;]*, 'blocking'\);/g) || []).length, 3, '不能换模型、无可用模型、用户取消三处');
   const sc = src('main/soft-compact-controller.js');
   assert.match(sc, /const receipt = await sendToPty\(sessionId, SKIP_CONTINUE_PROMPT[\s\S]{0,400}不压缩也不换号，但自动继续未获确认[^\n]*'blocking'\);/);
@@ -255,6 +255,26 @@ test('窄复审：session-model-creation 真把 blocking 带到 session-notice',
   assert.equal(notice[1].noticeKind, 'blocking');
   const { g } = gate();
   assert.equal(g.decide(notice[1]).show, true);
+});
+
+test('r3 P1-1：新建/恢复/群聊/分支共用出口的模型降级提示带 noticeType 与 sessionId，闸门放行、走常驻浮条', async () => {
+  const { createSessionWithModelPolicy } = require('../main/session-model-creation');
+  const { routeSessionNotice } = require('../renderer/session-info-notes');
+  const sent = [];
+  const modelChange = { from: 'old-model', to: 'new-model', reason: '原模型不可用', at: 1 };
+  const session = await createSessionWithModelPolicy({
+    kind: 'codeagent', opts: {}, create: () => ({ id: 's-new', modelChange }), sendToRenderer: (ch, p) => sent.push([ch, p]),
+    contextLabel: '恢复会话', operation: 'resume', dataDir: '', getPolicy: () => 'auto',
+  });
+  assert.equal(session.id, 's-new');
+  const notice = sent.find(([ch]) => ch === 'session-notice');
+  assert.ok(notice, '发了降级提示');
+  assert.equal(notice[1].noticeType, 'model-downgrade');
+  assert.equal(notice[1].sessionId, 's-new');
+  assert.match(notice[1].message, /^恢复会话：/);
+  const { g } = gate();
+  assert.equal(g.decide(notice[1]).show, true, '不因文案里的「已换成」被静默');
+  assert.equal(routeSessionNotice(notice[1], { id: 's-new' }), 'sticky', '走常驻浮条，不进 ⓘ');
 });
 
 test('结构化 Claude 连不上模型服务（无状态码重试）第 2 次起状态行写明；限流重试与非结构化会话不变（真机 F06）', () => {

@@ -877,7 +877,7 @@ test('P1-3：serve 退出后重连失败：不说「已重新接上」，改回�
 test('S-09：结果不明且已重新连上：出现「已核对，继续」，点它发 review-submission；执行中不出现', async () => {
   const { createCodexNativeControls } = require('../renderer/codex-native-controls');
   class Element {
-    constructor(tag) { this.tag = tag; this.children = []; this.handlers = {}; this.attrs = {}; }
+    constructor(tag) { this.tag = tag; this.children = []; this.handlers = {}; this.attrs = {}; this.dataset = {}; }
     setAttribute(k, v) { this.attrs[k] = v; }
     append(...children) { for (const c of children) { c.parent = this; this.children.push(c); } }
     insertBefore(child, next) { child.parent = this; const i = this.children.indexOf(next); this.children.splice(i < 0 ? this.children.length : i, 0, child); }
@@ -1199,4 +1199,198 @@ test('审查 P1-2：结果不明时 turnStuck 为真（用户可收）；连接�
   session.client.closed = true;
   assert.equal(session.turnInFlight(), false, '连接已断：收不到终态，不锁死');
   session.client.closed = false;
+});
+
+// ── S29（2026-12-04）：上一条结果不明不再挡住新消息。只防那条旧消息被重发；新消息照常发（旧轮还在跑就排在它后面）；
+// 「结果不明，请核对」的标记与「已核对」按钮仍指向那条旧消息（runtime.submission.priorUnknown）。
+const promptTexts = serve => serve.calls.filter(c => c.path.endsWith('/prompt_async')).map(c => JSON.stringify(c.body));
+test('S29：结果不明且已重连：不先核对也能发新消息；旧消息不重发，标记与核对入口留在旧消息上', async t => {
+  const { serve, session } = await setup(t, { liteParity: { quietResume: false } });
+  serve.onPrompt = () => { serve.busy(); serve.reply('答到一半'); };
+  const turn = session.send('长任务').catch(() => {});
+  await until(() => serve.promptCount === 1, '已提交');
+  serve.emit('exit', new Error('CodeAgent serve 已退出'));
+  await until(() => session.runtime.connection === 'connected' && !session.active, '已重连', 5000);
+  await turn;
+  const old = session.runtime.submission;
+  assert.equal(old.status, 'unknown');
+  // 旧消息按原提交 ID 再来：不重发
+  await assert.rejects(session.send('长任务', { clientSubmissionId: old.id }), error => error.notSent === true && /不会自动重发/.test(error.message));
+  serve.onPrompt = () => { serve.busy(); serve.reply('接上了'); serve.idle(); };
+  const sent = await session.send('继续');
+  assert.equal(sent.sendStatus, 'ok', '新消息照常发出');
+  await until(() => session.runtime.state === 'completed', '新一轮答完');
+  assert.equal(serve.promptCount, 2);
+  const texts = promptTexts(serve);
+  assert.equal(texts.filter(body => body.includes('长任务')).length, 1, '旧消息只发过一次');
+  assert.ok(texts[1].includes('继续'));
+  assert.equal(session.runtime.submission.priorUnknown?.[0]?.id, old.id, '结果不明的标记仍挂在旧消息上');
+  assert.equal(session.runtime.submission.priorUnknown[0].status, 'unknown');
+  // 「已核对」只收起旧消息的标记
+  const reviewed = session.reviewUnknownSubmission(old.id, session.runtime.epoch);
+  assert.equal(reviewed.resent, false);
+  assert.equal(session.runtime.submission.priorUnknown, undefined);
+  assert.notEqual(session.runtime.submission.status, 'unknown');
+});
+
+test('S29：结果不明但旧轮可能还在跑：新消息不报错，排在它后面；旧轮收尾后自动发出', async t => {
+  const { serve, session } = await setup(t);
+  serve.onPrompt = () => { serve.busy(); };
+  await session.send('第一轮');
+  // serve 报这一轮结果不明（事件流还在）：本轮仍 active
+  session.client.emit('turn-unknown', '结果不明：等不到终态');
+  await until(() => session.runtime.submission.status === 'unknown', '结果不明');
+  assert.ok(session.active);
+  const queued = await session.send('第二句');
+  assert.equal(queued.sendStatus, 'queued', '排队，不拦');
+  assert.equal(serve.promptCount, 1, '旧轮没结束前不并发发出');
+  serve.onPrompt = () => { serve.busy(); serve.reply('第二句的回答'); serve.idle(); };
+  serve.reply('第一轮的回答'); serve.idle();
+  await until(() => serve.promptCount === 2 && session.runtime.state === 'completed', '旧轮收尾后排队消息发出');
+  assert.equal(promptTexts(serve).filter(body => body.includes('第一轮')).length, 1, '旧消息不重发');
+});
+
+test('S29 界面：旧消息结果不明、新一轮在跑：标记与「已核对」仍在，点它核对的是旧消息', async () => {
+  const { createCodexNativeControls } = require('../renderer/codex-native-controls');
+  class Element {
+    constructor(tag) { this.tag = tag; this.children = []; this.handlers = {}; this.attrs = {}; this.dataset = {}; }
+    setAttribute(k, v) { this.attrs[k] = v; }
+    append(...children) { for (const c of children) { c.parent = this; this.children.push(c); } }
+    insertBefore(child, next) { child.parent = this; const i = this.children.indexOf(next); this.children.splice(i < 0 ? this.children.length : i, 0, child); }
+    addEventListener(type, fn) { this.handlers[type] = fn; }
+    querySelectorAll() { return this.children.filter(c => c.tag === 'button'); }
+    get childElementCount() { return this.children.length; }
+    get lastElementChild() { return this.children.at(-1); }
+    remove() { this.parent.children.splice(this.parent.children.indexOf(this), 1); }
+  }
+  const calls = [];
+  const controls = createCodexNativeControls({ sessionId: 'fixture', document: { createElement: tag => new Element(tag) },
+    invoke: async (channel, payload) => { calls.push([channel, payload]); return { ok: true }; }, openBackstage: async () => {} });
+  const runtime = { connection: 'connected', state: 'running', epoch: 3,
+    submission: { id: 'sub-2', status: 'accepted', priorUnknown: { id: 'sub-1', status: 'unknown', error: 'serve 退出，结果不明' } } };
+  controls.update({ runtimeBackend: 'acp', codeagentRunMode: 'serve', nativeRuntime: runtime });
+  const row = controls.element.children[0];
+  assert.ok(row.children.some(e => e.textContent === 'serve 退出，结果不明'), '旧消息的结果不明说明还在');
+  const review = row.children.find(e => e.tag === 'button' && e.textContent === '已核对，继续');
+  assert.ok(review, '新一轮执行中也能核对旧消息');
+  await review.handlers.click();
+  assert.deepEqual(calls, [['codex:native-action', { sessionId: 'fixture', action: 'review-submission', submissionId: 'sub-1', epoch: 3 }]]);
+  controls.update({ runtimeBackend: 'acp', codeagentRunMode: 'serve', nativeRuntime: { ...runtime, submission: { id: 'sub-2', status: 'accepted' } } });
+  assert.ok(!controls.element.children.some(r => (r.children || []).some(e => e.textContent === '已核对，继续')), '核对后收起');
+});
+
+// ── S29 返工（审查 P1-1）：priorUnknown 改成列表；守卫比对列表里所有 ID；核对按 ID 只移除那一条。
+async function makeUnknown(serve, session, text) {
+  serve.onPrompt = () => { serve.busy(); serve.reply('答到一半'); };
+  const before = serve.promptCount;
+  const turn = session.send(text).catch(() => {});
+  await until(() => serve.promptCount === before + 1, '已提交');
+  serve.emit('exit', new Error('CodeAgent serve 已退出'));
+  await until(() => session.runtime.connection === 'connected' && !session.active, '已重连', 5000);
+  await turn;
+  assert.equal(session.runtime.submission.status, 'unknown');
+  return session.runtime.submission.id;
+}
+test('S29 返工：两条连续结果不明都保留；带任一旧 ID 重试都被拦；可分别核对', async t => {
+  const { serve, session } = await setup(t, { liteParity: { quietResume: false } });
+  const first = await makeUnknown(serve, session, '第一条');
+  const second = await makeUnknown(serve, session, '第二条');
+  assert.deepEqual(session.runtime.submission.priorUnknown.map(item => item.id), [first], '第一条挪进 priorUnknown，第二条是当前');
+  serve.onPrompt = () => { serve.busy(); serve.reply('好'); serve.idle(); };
+  await session.send('第三条');
+  await until(() => session.runtime.state === 'completed', '第三条答完');
+  assert.deepEqual(session.runtime.submission.priorUnknown.map(item => item.id), [first, second], '两条结果不明都留着核对入口');
+  assert.ok(session.runtime.submission.priorUnknown.every(item => item.priorUnknown === undefined), '列表里每条不再嵌套');
+  // 新消息发出后，带着旧 ID 重试：两条都拦，不重发
+  for (const id of [first, second]) {
+    await assert.rejects(session.send('重试', { clientSubmissionId: id }), error => error.notSent === true && /不会自动重发/.test(error.message));
+  }
+  assert.equal(promptTexts(serve).filter(body => body.includes('重试')).length, 0, '旧消息没有被重发');
+  // 核对第一条：只移除它，第二条的标记还在
+  session.reviewUnknownSubmission(first, session.runtime.epoch);
+  assert.deepEqual(session.runtime.submission.priorUnknown.map(item => item.id), [second]);
+  await assert.rejects(session.send('重试', { clientSubmissionId: second }), /不会自动重发/, '核对一条后，另一条仍防重发');
+  session.reviewUnknownSubmission(second, session.runtime.epoch);
+  assert.equal(session.runtime.submission.priorUnknown, undefined);
+});
+
+test('S29 返工 界面：两条结果不明各有一个标记与「已核对」，按各自 ID 核对；旧版单个对象也能显示', async () => {
+  const { createCodexNativeControls } = require('../renderer/codex-native-controls');
+  class Element {
+    constructor(tag) { this.tag = tag; this.children = []; this.handlers = {}; this.attrs = {}; this.dataset = {}; }
+    setAttribute(k, v) { this.attrs[k] = v; }
+    append(...children) { for (const c of children) { c.parent = this; this.children.push(c); } }
+    insertBefore(child, next) { child.parent = this; const i = this.children.indexOf(next); this.children.splice(i < 0 ? this.children.length : i, 0, child); }
+    addEventListener(type, fn) { this.handlers[type] = fn; }
+    querySelectorAll() { return this.children.filter(c => c.tag === 'button'); }
+    get childElementCount() { return this.children.length; }
+    get lastElementChild() { return this.children.at(-1); }
+    remove() { this.parent.children.splice(this.parent.children.indexOf(this), 1); }
+  }
+  const calls = [];
+  const controls = createCodexNativeControls({ sessionId: 'fixture', document: { createElement: tag => new Element(tag) },
+    invoke: async (channel, payload) => { calls.push([channel, payload]); return { ok: true }; }, openBackstage: async () => {} });
+  const runtime = { connection: 'connected', state: 'running', epoch: 3,
+    submission: { id: 'sub-3', status: 'accepted', priorUnknown: [{ id: 'sub-1', status: 'unknown', error: '第一条结果不明' }, { id: 'sub-2', status: 'unknown', error: '第二条结果不明' }] } };
+  controls.update({ runtimeBackend: 'acp', codeagentRunMode: 'serve', nativeRuntime: runtime });
+  const rows = controls.element.children.filter(r => (r.children || []).some(e => e.textContent === '已核对，继续'));
+  assert.equal(rows.length, 2, '每条结果不明各一行');
+  for (const row of rows) await row.children.find(e => e.textContent === '已核对，继续').handlers.click();
+  assert.deepEqual(calls.map(c => c[1].submissionId), ['sub-1', 'sub-2']);
+  controls.update({ runtimeBackend: 'acp', codeagentRunMode: 'serve', nativeRuntime: { ...runtime, submission: { id: 'sub-3', status: 'accepted', priorUnknown: { id: 'sub-1', status: 'unknown', error: '旧版单条' } } } });
+  assert.ok(controls.element.children.some(r => (r.children || []).some(e => e.textContent === '旧版单条')), '旧版存的单个对象照样显示');
+});
+
+test('S29 r3 P1-2：两条结果不明时核对第一条不放行暂停队列，最后一条核对完才发出；界面「继续发送（N 条）」只在剩一条时出现', async t => {
+  const { serve, session } = await setup(t, { liteParity: { quietResume: false } });
+  const first = await makeUnknown(serve, session, '第一条');
+  serve.onPrompt = () => { serve.busy(); };
+  await session.send('第二条');
+  const queued = await session.send('排队的第三句');
+  assert.equal(queued.sendStatus, 'queued');
+  clearTimeout(session.active.timer); session.client.pending = null; session.active = null;
+  session.apply({ type: 'submission', submission: { ...session.runtime.submission, status: 'unknown', error: '结果不明' } });
+  session.promptQueue.hold('结果不明，暂停');
+  const second = session.runtime.submission.id;
+  assert.deepEqual(session.runtime.submission.priorUnknown.map(item => item.id), [first]);
+  serve.onPrompt = () => { serve.busy(); serve.reply('第三句的回答'); serve.idle(); };
+  const before = serve.promptCount;
+  const r1 = session.reviewUnknownSubmission(first, session.runtime.epoch);
+  assert.equal(r1.resumedQueued, undefined, '还有一条没核对：不放行');
+  await wait(50);
+  assert.equal(serve.promptCount, before, '暂停的消息没有提前发出');
+  assert.equal(session.runtime.queued[0].status, 'held');
+  const r2 = session.reviewUnknownSubmission(second, session.runtime.epoch);
+  assert.equal(r2.resumedQueued, 1, '最后一条核对完才一并发出');
+  await until(() => serve.promptCount === before + 1 && session.runtime.state === 'completed', '排队消息发出');
+
+  const { createCodexNativeControls } = require('../renderer/codex-native-controls');
+  class Element {
+    constructor(tag) { this.tag = tag; this.children = []; this.handlers = {}; this.attrs = {}; this.dataset = {}; }
+    setAttribute(k, v) { this.attrs[k] = v; }
+    append(...children) { for (const c of children) { c.parent = this; this.children.push(c); } }
+    insertBefore(child, next) { child.parent = this; const i = this.children.indexOf(next); this.children.splice(i < 0 ? this.children.length : i, 0, child); }
+    addEventListener(type, fn) { this.handlers[type] = fn; }
+    querySelectorAll() { return this.children.filter(c => c.tag === 'button'); }
+    get childElementCount() { return this.children.length; }
+    get lastElementChild() { return this.children.at(-1); }
+    remove() { this.parent.children.splice(this.parent.children.indexOf(this), 1); }
+  }
+  const controls = createCodexNativeControls({ sessionId: 'fixture', document: { createElement: tag => new Element(tag) }, invoke: async () => ({ ok: true }), openBackstage: async () => {} });
+  const texts = () => controls.element.children.flatMap(r => (r.children || []).filter(e => e.tag === 'button').map(e => e.textContent));
+  const held = [{ status: 'held', text: 'x' }];
+  const two = { connection: 'connected', state: 'idle', epoch: 1, queued: held,
+    submission: { id: 'b', status: 'unknown', error: '二', priorUnknown: [{ id: 'a', status: 'unknown', error: '一' }] } };
+  controls.update({ runtimeBackend: 'acp', codeagentRunMode: 'serve', nativeRuntime: two });
+  assert.ok(!texts().some(t => /继续发送/.test(t)), '两条都没核对：不出「继续发送（N 条）」');
+  controls.update({ runtimeBackend: 'acp', codeagentRunMode: 'serve', nativeRuntime: { ...two, submission: { id: 'b', status: 'unknown', error: '二' } } });
+  assert.ok(texts().includes('已核对，继续发送（1 条）'), '只剩一条时才出');
+});
+
+// ── S14 撤回（2026-12-04 审查）：CodeAgent 的 /clear、/new 换会话后后台终端、子任务与 Hub 归属锁跟不上，本批不放行，照旧拦下并说明原因。
+test('S14 撤回：CodeAgent /clear、/new 不执行、不换会话，给出说明', async t => {
+  const { session } = await setup(t);
+  const before = session.threadId;
+  for (const cmd of ['/clear', '/new']) await assert.rejects(session.send(cmd), /会话菜单/);
+  assert.equal(session.threadId, before);
 });

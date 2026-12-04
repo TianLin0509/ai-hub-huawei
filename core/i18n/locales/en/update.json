@@ -980,5 +980,8 @@
   "本机会话答完才重启，不设截止时间": "Restarts only after local sessions finish answering, no deadline",
   "最多等 {0} 分钟（预计最晚 {1}）": "Waits up to {0} min (latest around {1})",
   "「答完再重启」：{0}，期间新问题先排队{1}，答完立即重启。": "\"Restart after answers\": {0}; new questions queue in the meantime{1}, and Hub restarts as soon as answers finish.",
-  "等 {0} 个会话答完再重启": "Restart after {0} sessions finish answering"
+  "等 {0} 个会话答完再重启": "Restart after {0} sessions finish answering",
+  "本机 CodeAgent {0} · 需要 {1} 或更新": "Local CodeAgent {0} · needs {1} or later",
+  "CodeAgent 版本较旧，卡片视图读不到这条回答": "CodeAgent is outdated, so card view cannot read this answer",
+  "升级 CodeAgent": "Upgrade CodeAgent"
 }

@@ -3068,6 +3068,8 @@ const companyProxyService = new (require('./main/company-proxy-service').Company
   // 状态失败（failed / 非 INITIALIZING 的 not-ready，例如读不到 CodeAgent 版本）也显式标 blocking，不靠文字猜。
   onNotice: notice => sendToRenderer('session-notice', { message: notice.text, level: 'warning', persistent: notice.persistent === true,
     reasonKey: notice.type ? `company-proxy:${notice.type}:${notice.account || ''}` : undefined,
+    // 退回个人号是换号降级：显式标 account-fallback，提示闸门放行并做常驻浮条，不静默（2026-12-04 审查）。
+    ...(notice.type === 'fallback_personal' ? { noticeType: 'account-fallback' } : {}),
     noticeKind: require('./main/company-proxy-service').noticeKindFor(notice) }),
   onStatus: status => {
     if (require('./core/lan-pool').read(getHubDataDir()).client?.enabled) {

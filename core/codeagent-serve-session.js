@@ -1,7 +1,7 @@
 'use strict';
 // CodeAgent ACP 试点会话（2026-11-22）：卡片走共享 serve，点「后台」才把真实终端接到同一会话。
 // 卡片、历史、权限、提问沿用 AcpSession；这里只多三件事：管理按需终端、serve 故障自动恢复、连续失败时请 Hub 改回 PTY。
-const { AcpSession } = require('./acp-session');
+const { AcpSession, unknownSubmissionIds } = require('./acp-session');
 const { CodeAgentServeClient, canonicalDir, transcriptTurnOutcome } = require('./codeagent-serve-client');
 const serveFallback = require('./codeagent-serve-fallback');
 const { normalizeLiteParity } = require('./codeagent-lite-parity');
@@ -416,6 +416,8 @@ class CodeAgentServeSession extends AcpSession {
   // 用户点了「已核对，继续」：断线、结果不明的旧提示一并收起，不再挂到下一轮答完（审查 P1-3）。
   reviewUnknownSubmission(...args) {
     const result = super.reviewUnknownSubmission(...args);
+    // 还有别的结果不明消息没核对：旧提示和暂停的排队消息都先留着，等最后一条核对完再一起放行（审查 r3 P1-2）。
+    if (unknownSubmissionIds(this.runtime.submission).length) return result;
     this.clearTurnNotices();
     // 一键「继续发送」（Lite 体验补齐 continueQueue）：结果不明时被暂停的排队消息一并按原顺序发出，不用逐条点「确认发送」。
     if (this.liteParity.continueQueue) {

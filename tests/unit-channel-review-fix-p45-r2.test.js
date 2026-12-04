@@ -213,7 +213,9 @@ test('8: the dropped-keys hint shows the reason the main process gave (Chinese s
   assert.equal(inputDroppedText({}), '此刻由卡片在写，这几下按键没有送进终端，稍后再试');
   const renderer = require('node:fs').readFileSync(require('node:path').join(__dirname, '../renderer/renderer.js'), 'utf8');
   assert.doesNotMatch(renderer, /payload\.reason === 'handing-off'/);
-  assert.match(renderer, /showToast\(require\('\.\/channel-status'\)\.inputDroppedText\(payload\)/);
+  // 2026-12-04 起改为输入栏常驻灰字（不再弹 toast），文字仍出自 inputDroppedText。
+  assert.match(renderer, /inputDroppedNotes\.note\(sessionId, payload/);
+  assert.doesNotMatch(renderer, /showToast\(require\('\.\/channel-status'\)\.inputDroppedText\(payload\)/);
 });
 
 test('9: a bubble the user withdrew (dropped + cancelled) is not treated as not-sent and is not put back into the composer', () => {
