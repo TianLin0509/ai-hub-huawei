@@ -17,8 +17,8 @@ function hintModel(state, { place = 'sidebar', liteAvailable = false } = {}) {
   if (!state || state.tight !== true) return null;
   const free = Number(state.freeBytes);
   let head = Number.isFinite(free) && free >= 0 ? `内存 ${pctOf(state.usage)}%，剩 ${gbOf(free)} GB` : `内存 ${pctOf(state.usage)}%`;
-  // 提交量见底（物理内存可能还有余）：说清是提交量，免得用户看到占用不高却被提示紧张。
-  if (state.commitTight && Number(state.commitTotalBytes) > 0) head = `内存提交量剩 ${gbOf(state.commitFreeBytes)} GB（上限 ${gbOf(state.commitTotalBytes)} GB），再开会话可能卡死`;
+  // 系统可分配内存（提交量，已算上页面文件还能自动扩的部分）见底：物理内存可能还有余，说清是这一项；不吓人（2026-12-04 急修）。
+  if (state.commitTight && Number(state.commitTotalBytes) > 0) head = `系统可分配内存只剩 ${gbOf(state.commitFreeBytes)} GB，建议休眠几个闲置会话`;
   let detail;
   if (state.idleCount > 0) {
     detail = state.idleBytes > 0

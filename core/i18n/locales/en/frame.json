@@ -1068,7 +1068,7 @@
   "找不到它的会话记录": "its session record was not found",
   "没有恢复成功": "resume did not succeed",
   "唤醒超过 60 秒没完成": "waking took longer than 60 seconds",
-  "内存提交量剩 {0} GB（上限 {1} GB），再开会话可能卡死": "Committed memory left: {0} GB (limit {1} GB); opening more sessions may freeze the computer",
+  "系统可分配内存只剩 {0} GB，建议休眠几个闲置会话": "Only {0} GB of memory left for the system to allocate; consider putting a few idle sessions to sleep",
   "已停止本轮，唤醒的成员保持运行，这条没有发出去": "This round was stopped; the woken members keep running and this message was not sent",
   "检查内存…": "Checking memory…",
   "会话没有唤醒成功": "The session didn't wake up",
