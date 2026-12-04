@@ -12,7 +12,6 @@
 function createTrayController({ Tray, Menu, getIcon, getMainWindow, focusWindow, quit, isEnabled, canNotify = () => true, closeChoice = null, busyClose = null, logger = console, title = 'AI Hub' }) {
   let tray = null;
   let quitting = false;
-  let hintShown = false;
 
   function ensureTray() {
     if (tray) return tray;
@@ -92,10 +91,8 @@ function createTrayController({ Tray, Menu, getIcon, getMainWindow, focusWindow,
     win.hide();
     // 只这一次藏到托盘：窗口再打开时，没开托盘功能就把临时图标收起。
     if (once && typeof win.once === 'function') win.once('show', () => { if (!isEnabled()) destroyTray(); });
-    if (!hintShown && canNotify() && typeof tray.displayBalloon === 'function') {
-      hintShown = true;
-      try { tray.displayBalloon({ title, content: '已最小化到托盘，单击图标打开；右键可退出。', noSound: true }); } catch (_) {}
-    }
+    // 不再弹 Windows 气泡「已最小化到托盘」（2026-12-04 提示盘点 D08）：首次关窗的选择框已说明去了托盘，
+    //   托盘图标本身就是可见反馈；canNotify 参数保留给调用方，不再使用。
     return true;
   }
 

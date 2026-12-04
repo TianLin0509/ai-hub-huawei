@@ -2215,6 +2215,15 @@ if (typeof document !== 'undefined') (function () {
   //   meta: "已 N 轮 · ⏱ 总耗时"; 进度条: 本轮已 settled 的 sid 数 / 总人数, 渐变填充。
   //   header 骨架由 renderHeader 一次性 mount, 这里只刷新 #mr-header-meta + #mr-header-progress 内容,
   //   不动其他 listener。每次 _renderGcPanelHtml 时同步调用一次。
+  // 本轮发给谁（不过滤休眠）：点名的收件人优先，否则按勾选的参与成员。
+  function _turnTargetSids(meeting, recipientSids) {
+    const subSessions = meeting && Array.isArray(meeting.subSessions) ? meeting.subSessions : [];
+    if (Array.isArray(recipientSids) && recipientSids.length) return recipientSids.filter(sid => subSessions.includes(sid));
+    if (!meeting || !Array.isArray(meeting.participants)) return subSessions.slice();
+    const selected = new Set(meeting.participants);
+    return subSessions.filter((sid, i) => selected.has(i));
+  }
+
   function _expectedParticipantSids(meeting) {
     const subSessions = meeting && Array.isArray(meeting.subSessions) ? meeting.subSessions : [];
     // 2026-07-20 maintainer [修#3c]：进度分母过滤休眠成员——勾选但休眠的 AI 本轮收不到 prompt，
@@ -3217,6 +3226,67 @@ if (typeof document !== 'undefined') (function () {
     });
   }
 
+  // 「成员在休眠，这条没发出去」横幅（2026-12-04 提示盘点 S51）。状态全记在横幅 store 的 entry 里（重绘、切走切回都不丢）：
+  //   text / recipientSids 是没发出去的那条原文与收件人；phase：idle 可点、waking 唤醒中（防重入）、failed 可重试、done 只剩说明。
+  function _wakeBannerHtml(entry) {
+    const button = entry.phase === 'done' ? ''
+      : `<button class="mr-gc-soft-alert-action" data-gc-banner-wake-resend="1"${entry.phase === 'waking' ? ' disabled' : ''}>${
+        entry.phase === 'waking' ? '唤醒中…' : entry.phase === 'failed' ? '重试' : '唤醒并重发'}</button>`;
+    return `
+      <div class="mr-gc-soft-alert-msg">
+        <span class="mr-gc-soft-alert-hint">${escapeHtml(entry.message)}</span>
+      </div>${button}
+      <button class="mr-gc-soft-alert-close" data-gc-banner-close="1" title="关闭提示">×</button>`;
+  }
+  function _paintWakeBanner(meetingId, entry, patch) {
+    Object.assign(entry, patch);
+    entry.cls = entry.phase === 'failed' ? 'urgent' : entry.phase === 'done' ? '' : 'warn';
+    entry.html = _wakeBannerHtml(entry);
+    _setGcSoftBanner(meetingId, entry);
+  }
+  function _showGcWakeResendNotice(meetingId, { sids, text, recipientSids, message }) {
+    _paintWakeBanner(meetingId, { kind: 'notice', wakeSids: sids.slice(), text, recipientSids }, { phase: 'idle', message });
+  }
+
+  async function _wakeAndResend() {
+    const meetingId = activeMeetingId;
+    const entry = meetingId ? _gcSoftBanner.get(meetingId) : null;
+    if (!entry || !Array.isArray(entry.wakeSids) || entry.phase === 'waking' || entry.phase === 'done') return;
+    _paintWakeBanner(meetingId, entry, { phase: 'waking' });
+    const failed = [];
+    await Promise.all(entry.wakeSids.map(async sid => {
+      if (typeof sessions === 'undefined' || sessions.get(sid)?.status !== 'dormant') return;
+      try { if (typeof window.resumeDormantSession !== 'function' || !await window.resumeDormantSession(sid)) failed.push(sid); }
+      catch { failed.push(sid); }
+    }));
+    // 唤醒期间用户关了横幅、或这条横幅已被别的提示顶掉：不再自动做任何事。
+    if (_gcSoftBanner.get(meetingId) !== entry) return;
+    if (failed.length >= entry.wakeSids.length) {
+      _paintWakeBanner(meetingId, entry, { phase: 'failed', message: '成员没能唤醒，这条仍未发出；可以重试，或在左侧点开成员会话查看原因。' });
+      return;
+    }
+    const meeting = meetingData[meetingId];
+    const input = meetingId === activeMeetingId ? document.getElementById('mr-input-box') : null;
+    // 唤醒期间用户可能切到了别的群：发送键、输入框都只在仍看着这个群时才读（不拿别的群的状态做判断）。
+    const sendBtn = meetingId === activeMeetingId ? document.getElementById('mr-send-btn') : null;
+    // 唤醒期间这个群被删了：收起横幅，什么都不发。
+    if (!meeting) { _setGcSoftBanner(meetingId, null); return; }
+    const boxText = input ? _composerText(input).trim() : String(_inputDraftByMeeting[meetingId] || '').trim();
+    // 只重发没发出去的那条原文；输入框里的字已经改过（含与原草稿合并过），就不替用户做主，只提示。
+    if (boxText !== String(entry.text || '').trim()) {
+      _paintWakeBanner(meetingId, entry, { phase: 'done', message: '成员已唤醒。输入框里的内容和没发出去的那条不一样了，确认后点发送即可。' });
+      return;
+    }
+    if ((sendBtn && sendBtn.disabled) || _gcViewingTurnN[meetingId]) {
+      _paintWakeBanner(meetingId, entry, { phase: 'done', message: '成员已唤醒，但现在不能发送（正在看历史轮次）；字还在输入框里，回到最新轮后点发送即可。' });
+      return;
+    }
+    _setGcSoftBanner(meetingId, null);
+    if (input) input.textContent = '';
+    _clearInputDraft(meetingId);
+    await handleMeetingSend(entry.text, meeting, { recipientSids: entry.recipientSids });
+  }
+
   function _bindSlotCardEvents(slotEl, meeting) {
     if (!slotEl) return;
     slotEl.__mrSlotMeeting = meeting || null;
@@ -4118,6 +4188,9 @@ if (typeof document !== 'undefined') (function () {
       return;
     }
 
+    const wakeResend = _closestInPanel(ev.target, '[data-gc-banner-wake-resend]', panel);
+    if (wakeResend) { void _wakeAndResend(); return; }
+
     const bannerClose = _closestInPanel(ev.target, '[data-gc-banner-close]', panel);
     if (bannerClose) {
       if (bannerClose.closest('#mr-gc-soft-alert-banner')) _setGcSoftBanner(activeMeetingId, null);
@@ -4464,7 +4537,7 @@ if (typeof document !== 'undefined') (function () {
       renderToolbar(meeting);
     };
 
-    const restoreFailedSend = (reason) => {
+    const restoreFailedSend = (reason, status = '') => {
       const isLatest = _gcSendGen[mid] === myGen;
       if (isLatest) delete _gcActiveSids[mid];
       _discardPendingUserMessage(mid, { clientId: opts.pendingClientId });
@@ -4473,6 +4546,17 @@ if (typeof document !== 'undefined') (function () {
       const recoveryText = recovery.mergedWithDraft
         ? '；失败问题与当前草稿均已保留在输入框'
         : recovery.restored ? '；问题已恢复到输入框' : '';
+      // 本轮目标成员全部在休眠（右键休眠过、或不在自动唤醒范围内）时，主进程回 no_subs / no_sent：原来只显示
+      //   「AI 群聊发送失败（no_subs）」，用户看不懂也没有下一步。改成一句人话 + 「唤醒并重发」（2026-12-04 提示盘点 S51）。
+      //   只要有在线目标，就是真的发送失败，照旧显示原始原因。
+      const targets = _turnTargetSids(meeting, opts.recipientSids);
+      const asleep = targets.filter(sid => typeof sessions !== 'undefined' && sessions.get(sid)?.status === 'dormant');
+      if ((status === 'no_subs' || status === 'no_sent') && targets.length && asleep.length === targets.length) {
+        const where = recovery.mergedWithDraft ? '，这条和原来的草稿都在输入框里。' : recovery.restored ? '，字已放回输入框。' : '。';
+        _showGcWakeResendNotice(mid, { sids: asleep, text: opts.userInput, recipientSids: opts.recipientSids,
+          message: (asleep.length > 1 ? '成员都在休眠' : '成员在休眠') + '，这条没有发出去' + where });
+        return;
+      }
       _showGcEscapeNotice((reason || 'AI 群聊发送失败') + recoveryText, 'error');
     };
 
@@ -4487,7 +4571,7 @@ if (typeof document !== 'undefined') (function () {
     }).then((result) => {
       console.log('[groupchat] turn IPC resolved:', result && result.status, 'turn=', result && result.turnNum);
       if (result && result.status === 'completed') clearOptimistic();
-      else restoreFailedSend((result && result.reason) || `AI 群聊发送失败（${(result && result.status) || 'unknown'}）`);
+      else restoreFailedSend((result && result.reason) || `AI 群聊发送失败（${(result && result.status) || 'unknown'}）`, result && result.status);
     }).catch((e) => {
       console.error('[groupchat] turn IPC failed:', e.message);
       restoreFailedSend(`AI 群聊发送异常：${e && e.message ? e.message : String(e)}`);
@@ -6679,7 +6763,8 @@ if (typeof document !== 'undefined') (function () {
         return window.__renameHubSession(meeting.id, title);
       },
       onError: message => require('./ui-feedback').showHubAlert(message, { document }),
-      notify: message => require('./ui-feedback').showHubAlert(message, { document }),
+      // 改名成功不弹全屏模态（2026-12-04 提示盘点 D49）：标题本身已换成新名字；失败仍走 onError。
+      notify: () => {},
     });
   }
 
@@ -6987,6 +7072,8 @@ if (typeof document !== 'undefined') (function () {
   // --- Toolbar ---
 
   function renderToolbar(meeting) {
+    // 工具栏只有一份，属于正在看的群；后台群（如唤醒后重发、发送结算）不许改写它，否则会把别的群的成员头像画上来。
+    if (!meeting || meeting.id !== activeMeetingId) return;
     const el = toolbarEl();
     if (!el) return;
     if (!_isPanelCapableMeeting(meeting)) {

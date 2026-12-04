@@ -86,8 +86,8 @@ function disableFlagSupport(command) {
   return help ? caps.flagListed(help, '--disabled-mcp-servers') : null;
 }
 // 会话启动时的一行提示（没问题返回空串）。
-function launchNotice({ error, hubOff = [], flagSupported = true } = {}) {
-  if (error) return error + '；这次按全部开启启动。';
+// 设置读不了不在这里提示：启动照常按全部开启、只记日志，资源页的开关行就地置灰并写明原因（decorateCatalogRows）。
+function launchNotice({ hubOff = [], flagSupported = true } = {}) {
   if (hubOff.length && flagSupported === false) return `当前 CodeAgent 版本不支持在 Hub 里关闭 MCP，已关的 ${hubOff.join('、')} 仍会加载；升级 CodeAgent 后可用。`;
   return '';
 }

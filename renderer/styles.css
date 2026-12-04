@@ -23,6 +23,10 @@
 .native-card-send-error { color: #f28b82; padding: 6px 10px; font-size: 12px; }
 .native-draft-error { color: var(--text-secondary, #8b949e); padding: 6px 10px; font-size: 12px; display: flex; align-items: center; gap: 8px; }
 .native-draft-error[hidden] { display: none; }
+.composer-queued-note { color: var(--text-secondary, #8b949e); font-size: 12px; padding: 0 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.composer-queued-note[hidden] { display: none; }
+.composer-rail > .composer-queued-note { flex: 1 1 0; min-width: 0; text-align: right; }
+.composer-rail:has(> .composer-queued-note:not([hidden])) > .composer-rail-spacer { display: none; }
 /* 在底栏里：占掉 spacer 的空白，一行放不下就省略号，全文在悬停提示里 */
 .composer-rail > .native-draft-error { flex: 1 1 0; min-width: 0; padding: 0 8px; justify-content: flex-end; }
 .composer-rail:has(> .native-draft-error:not([hidden])) > .composer-rail-spacer { display: none; }

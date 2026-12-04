@@ -1813,6 +1813,8 @@ sessionListEl.addEventListener('mousedown', (e) => {
     renderSessionList,
     revealSearchItem,
     revealCreatedItem,
+    // 删群时把它从「展开的群」记录里去掉（集合是本模块私有的，renderer.js 直接引用会抛 ReferenceError）。
+    forgetMeeting: meetingId => { if (_expandedMeetings.delete(meetingId)) _persistExpandedMeetings(); },
     renderSidebarStrip,
     residentAssistant: () => residentAssistant(),
     openArchiveDialog,

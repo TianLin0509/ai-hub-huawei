@@ -4693,9 +4693,8 @@ function rememberViewModeForSession(sessionId, mode) {
   if (rememberViewMode(cardViewSessions, sessionId, mode)) writeCardViewSessions(localStorage, cardViewSessions);
 }
 function forgetViewModeForSession(sessionId) {
-  if (memberCardDefaults.delete(sessionId)) {
-    writeCardViewSessions(localStorage, memberCardDefaults, MEMBER_VIEW_DEFAULTS_KEY);
-  }
+  // 这里原来还清一个从未定义过的 memberCardDefaults，每次关会话都抛 ReferenceError，session-closed 后半段
+  //   （释放终端、主区回主页、重绘侧栏）全部没执行；已删掉那两行。
   _cardOverlayFollowBottomBySession.delete(sessionId);
   if (forgetViewMode(cardViewSessions, sessionId)) writeCardViewSessions(localStorage, cardViewSessions);
   rememberBackstageLayoutForSession(sessionId, 'card');
@@ -6789,8 +6788,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
       });
       return;
     }
-    const skillWarning = override ? null : skillComposer.installationWarning(skillComposer.selectedSkill(inputBox), sessions.get(sessionId));
-    if (skillWarning) showToast(skillWarning, 'warning');
+    // 技能晚装提示只在选技能时提醒一次，技能标签上常驻黄边和悬停说明；发送时不再每次弹（2026-12-04 提示盘点 S10）。
     // ACP 会话里的图片路径不在发送前拦（2026-12-04）：模型不读图或超上限时主进程只是不附带图片，原文照常发出（core/acp-attachments.js planImages）。
     // 结构化会话（只对 channelPrimary=structured）的斜杠命令先分流（core/slash-command-route.js）：
     // 卡片里办（选择框、命令清单、改权限档、没有的命令、拦下的命令）/ 交给引擎 / 需要真实终端（插「需要终端」卡，原文留在输入框）。
@@ -6958,7 +6956,18 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
     // opencode 运行中不收新消息（会话类直接说明原因），这里不提示「已排在终端里」。
     if (wasRunning && !nativeCommand && session?.agentRuntime === 'pty' && !isNativeAgent(session) && !isDshCliSession(session) && !/^opencode(?:-resume)?$/.test(String(session?.kind || ''))
         && !require('../core/codeagent-command-policy').isPtyLocalCommand(session, text)) {
-      showToast('上一条还没跑完：这条已排在终端里，上一条结束后执行；没执行的话会放回输入框提醒你', 'info', { sessionId });
+      // 不再每发一句弹长文 toast（2026-12-04 提示盘点 T39）：在这句的气泡上标一个灰色「排队中」，CLI 真正收下、
+      //   记录里出现这句时乐观气泡被替换，标签随之消失；没执行的照旧由主进程放回输入框提醒（busy-queued-watch）。
+      if (optimisticCard?.querySelector && !optimisticCard.querySelector('.channel-queued-chip')) {
+        const chip = document.createElement('span');
+        chip.className = 'turn-branch-chip channel-queued-chip';
+        chip.textContent = '排队中 · 上一条结束后执行';
+        chip.title = '这条已排在终端里，上一条结束后执行；没执行的话会放回输入框提醒你';
+        (optimisticCard.querySelector('.turn-head') || optimisticCard).appendChild(chip);
+      } else if (!optimisticCard) {
+        // 纯终端 / 分屏终端侧没有气泡：输入框底栏挂一行灰字，几秒后收起。
+        require('./composer-queued-note').showQueuedNote({ document, inputBox });
+      }
     }
     const delivery = nativeCommand ? null : beginPromptDelivery(clientSubmissionId);
     optimisticRuntimeTruth = session?.runtimeTruth;
@@ -7042,10 +7051,8 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
         && require('../core/slash-command-route').familyOfSession(session) === 'claude'
         && channelUi.markSteered(sessionId, optimisticCard, { clientSubmissionId, text })) {
         if (result.receipt) updateFloatingPromptReceipt(result.receipt);
-        if (floatingPromptDeliveries.get(sessionId) === delivery) {
-          showToast('Claude 还在回答上一句：这句已排队，它做完当前这一步就接上；可撤回或打断并发送', 'info', { sessionId });
-          inputBox.focus();
-        }
+        // 气泡上已标「排队中」并带撤回 / 打断并发送，不再另弹 toast（2026-12-04 提示盘点 T42）。
+        if (floatingPromptDeliveries.get(sessionId) === delivery) inputBox.focus();
         return;
       }
       if (nativeCommand) {
@@ -10490,12 +10497,13 @@ function onPromptSubmittedFromTranscriptEvent(payload) {
   schedulePersist();
 }
 
-// Hook-server health indicator (banner in sidebar when down)
+// Hook 服务健康：断开时走读屏兜底（下面清标记），只记日志。原来侧栏顶挂一条英文红框常驻，用户无事可做，
+//   2026-12-04 提示盘点 B07 去掉。
 let hookUp = true;
 ipcRenderer.on('hook-status', (_e, { up }) => {
   const wasUp = hookUp;
   hookUp = up;
-  renderHookStatus();
+  if (wasUp !== up) console.warn('[hook-status]', up ? 'hook server back online' : 'hook server offline — silence fallback active');
   // Hook going down: re-enable the regex-based preview/unread fallback by
   // clearing the "hook is authoritative" flag on every session. Without this
   // the previous successful hook pinned readTerminalPreview into short-circuit
@@ -10509,20 +10517,6 @@ ipcRenderer.on('hook-status', (_e, { up }) => {
   }
 });
 
-function renderHookStatus() {
-  let banner = document.getElementById('hook-status-banner');
-  if (hookUp) {
-    if (banner) banner.remove();
-    return;
-  }
-  if (!banner) {
-    banner = document.createElement('div');
-    banner.id = 'hook-status-banner';
-    banner.className = 'hook-status-banner';
-    banner.textContent = 'Hook server offline — unread notifications may be delayed (silence fallback active)';
-    document.querySelector('.session-sidebar').prepend(banner);
-  }
-}
 
 function activeClaudeBackgroundTasks(tasks) {
   if (!Array.isArray(tasks)) return [];
@@ -11445,14 +11439,11 @@ if (suspendIdleItem) {
         require('./ui-feedback').showHubAlert((result && result.message) || '批量休眠失败，请稍后重试。');
         return;
       }
-      const skipped = Object.entries(result.skipped || {});
-      const detail = skipped.length > 0
-        ? `\n\n跳过 ${skipped.reduce((sum, [, n]) => sum + n, 0)} 个：\n`
-          + skipped.sort((a, b) => b[1] - a[1]).map(([reason, n]) => `  · ${reason} × ${n}`).join('\n')
-        : '';
-      require('./ui-feedback').showHubAlert((result.count > 0
+      // 成功不再弹全屏模态（2026-12-04 提示盘点 D42）：跳过原因在确认框的预演里已列过；侧栏会话随后转入休眠，
+      //   这里只给一条不打断的轻提示说明结果。
+      showToast(result.count > 0
         ? `已请求休眠 ${result.count} 个长期闲置会话；内存会在对应 CLI 退出后释放。`
-        : '没有符合条件的长期闲置会话。') + detail);
+        : '没有符合条件的长期闲置会话。', 'info');
     } catch (error) {
       require('./ui-feedback').showHubAlert(`批量休眠失败：${error && error.message ? error.message : String(error)}`);
     } finally {
@@ -11778,13 +11769,8 @@ ipcRenderer.on('session-suspended', (_e, { sessionId, session }) => {
     showDormantResumePlaceholder(local, null, { switching: serveFallbackKeepOpen && !_restartKeepOpen.has(sessionId) });
   } else if (activeSessionId === sessionId) {
     activeSessionId = null;
-    if (fileManagerPanel) fileManagerPanel.close();
-    completionNotificationToggle.refreshTarget();
-    cardMultiSelectController.setVisible(false);
-    preserveAndClearTerminalPanel();
-    terminalPanelEl.appendChild(emptyStateEl);
-    emptyStateEl.style.display = '';
-    terminalPanelEl.classList.add('home-active');
+    // 和关掉 / 删掉会话同一套回主页（原来手写半套，卡片视图下关会话会留下卡片层和问题目录）。
+    returnHomeAfterActiveClosed();
   }
   renderSessionList();
   schedulePersist();
@@ -11843,12 +11829,17 @@ function markSessionProcessLost(sessionId, exitInfo) {
   return true;
 }
 
-ipcRenderer.on('session-closed', (_e, { sessionId, exitInfo, requested }) => {
+// 会话关掉 / 被删后，渲染端的视图与缓存收尾（session-closed 与删群移除休眠成员共用）。
+function releaseClosedSessionView(sessionId) {
   nativeSessionBootstrap.remove(sessionId);
   sessionSplit?.closed(sessionId);
   cardHistoryViews.drop(sessionId);
   floatingPromptDeliveries.delete(sessionId);
   if (_channelWarmupGate) _channelWarmupGate.drop(sessionId);
+}
+
+ipcRenderer.on('session-closed', (_e, { sessionId, exitInfo, requested }) => {
+  releaseClosedSessionView(sessionId);
   const closing = sessions.get(sessionId);
   // 只管普通会话：群聊成员会话的生命周期由会议室自己管，把它们一并留下
   // 会改变群聊的行为，而那是本卡完全无关的地盘。
@@ -11857,8 +11848,18 @@ ipcRenderer.on('session-closed', (_e, { sessionId, exitInfo, requested }) => {
     markSessionProcessLost(sessionId, exitInfo);
     return;
   }
-  dropPreviewContext(`session:${sessionId}`);
   const wasXresearchResearch = !!(closing && closing.purpose === 'xresearch-research');
+  finishClosedSession(sessionId);
+  renderSessionList();
+  if (wasXresearchResearch) {
+    window.dispatchEvent(new CustomEvent('xresearch-session-closed', { detail: { sessionId } }));
+  }
+});
+
+function finishClosedSession(sessionId) {
+  // 收起「正在唤醒…已用 N 秒」读秒（含 checking / connecting 阶段的 250ms 定时器）。
+  wakeSurface.clear(sessionId);
+  dropPreviewContext(`session:${sessionId}`);
   if (window._cardLoadSeqBySid) window._cardLoadSeqBySid.delete(sessionId);
   clearCardLiveRefreshState(sessionId);
   if (window._codexHistoryRetryState && window._codexHistoryRetryState.has(sessionId)) {
@@ -11892,19 +11893,28 @@ ipcRenderer.on('session-closed', (_e, { sessionId, exitInfo, requested }) => {
   disposeCachedTerminal(sessionId);
   if (activeSessionId === sessionId) {
     activeSessionId = null;
-    if (fileManagerPanel) fileManagerPanel.close();
-    completionNotificationToggle.refreshTarget();
-    cardMultiSelectController.setVisible(false);
-    preserveAndClearTerminalPanel();
-    terminalPanelEl.appendChild(emptyStateEl);
-    emptyStateEl.style.display = '';
-    terminalPanelEl.classList.add('home-active');
+    returnHomeAfterActiveClosed();
   }
-  renderSessionList();
-  if (wasXresearchResearch) {
-    window.dispatchEvent(new CustomEvent('xresearch-session-closed', { detail: { sessionId } }));
+}
+
+// 正看着的会话 / 群聊被关掉或删掉后回主页：复用 Esc 回主页的同一套主区收尾（shellController.restoreLauncherShell：
+//   清卡片层与卡片浮层、切回终端视图、重挂主页占位、恢复主区显示），不另写半套。
+//   上面盖着别的整页（团队、分身等）时只收主区、不抢导航，也不把被隐藏的主区亮出来。
+function returnHomeAfterActiveClosed() {
+  if (fileManagerPanel) fileManagerPanel.close();
+  cardMultiSelectController.setVisible(false);
+  const coveringPage = currentAppToolbarView();
+  const covered = !!coveringPage && coveringPage !== '主页';
+  const priorDisplay = terminalPanelEl.style.display;
+  shellController.restoreLauncherShell();
+  if (covered) terminalPanelEl.style.display = priorDisplay;
+  if (completionNotificationToggle) completionNotificationToggle.refreshTarget();
+  if (!covered) {
+    setShellNavActive('home');
+    if (homeWorkbench) homeWorkbench.render({ force: true });
   }
-});
+  refreshAppToolbar();
+}
 
 // session-updated 每个运行中的会话每秒可能来好几条（原生快照、用量记账都走这条）。
 // 只有侧栏看得见的字段变了才重绘，只有要落盘的字段变了才保存；上下文这类遥测走 30 秒慢保存。
@@ -13161,17 +13171,26 @@ ipcRenderer.on('groupchat-turn-complete', (_event, payload = {}) => {
 
 ipcRenderer.on('meeting-closed', (_e, { meetingId }) => {
   dropPreviewContext(`meeting:${meetingId}`);
-  delete meetings[meetingId];
-  if (_expandedMeetings.has(meetingId)) {
-    _expandedMeetings.delete(meetingId);
-    _persistExpandedMeetings();
+  // 删群时主进程已把成员登记为已删除并删掉记录；在线成员靠各自的 session-closed 收尾，
+  // 休眠（含正在唤醒）的成员没有进程可关，这里一并从列表移除，唤醒被拒时按「已删除」静默结束。
+  // 成员清单取并集：群记录里的 subSessions + 本地标着属于这个群的休眠会话（防群记录先被删掉时漏掉）。
+  const dormantMembers = new Set(meetings[meetingId]?.subSessions || []);
+  for (const [sid, s] of sessions) if (s?.meetingId === meetingId) dormantMembers.add(sid);
+  for (const sid of dormantMembers) {
+    if (sessions.get(sid)?.status !== 'dormant') continue;
+    // 先摘草稿控制器，免得收尾清草稿时又往已删会话存一份草稿。
+    nativeDraftControllers.delete(sid);
+    // 其余和在线会话关掉时同一套收尾：卡片 / 分屏 / 草稿 / 终端缓存，正打开着就回主页。
+    releaseClosedSessionView(sid);
+    finishClosedSession(sid);
   }
+  delete meetings[meetingId];
+  // 原来直接引用 session-list-renderer 模块里的私有集合，这里每次都抛 ReferenceError，下面的关主区、重绘侧栏都没执行。
+  sessionListRenderer.forgetMeeting(meetingId);
   if (activeMeetingId === meetingId) {
     activeMeetingId = null;
-    if (fileManagerPanel) fileManagerPanel.close();
     if (typeof MeetingRoom !== 'undefined') MeetingRoom.closeMeetingPanel();
-    if (emptyStateEl) emptyStateEl.style.display = '';
-    if (terminalPanelEl) terminalPanelEl.classList.add('home-active');
+    returnHomeAfterActiveClosed();
   }
   renderSessionList();
 });

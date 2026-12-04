@@ -340,5 +340,11 @@ test('界面：收到 queued-prompt-unsent 放回输入框、挂「确认没收�
   has('bar._resendStrip?.forgetText(text);');
   // 返工 4：迟到执行撤提示
   has("ipcRenderer.on('session:queued-prompt-executed', (_event, payload) => handleQueuedPromptExecuted(payload))");
-  assert.match(src, /if \(wasRunning && !nativeCommand && session\?\.agentRuntime === 'pty'[^\n]*\n[^\n]*\n\s*showToast\('上一条还没跑完：这条已排在终端里/);
+  // 2026-12-04 提示盘点 T39：不再弹长文 toast；有气泡标「排队中」，没有气泡（纯终端 / 分屏终端侧）在输入框底栏挂灰字。
+  const k = src.indexOf("if (wasRunning && !nativeCommand && session?.agentRuntime === 'pty'");
+  assert.ok(k > 0);
+  const busy = src.slice(k, k + 1400);
+  assert.doesNotMatch(busy, /showToast\('上一条还没跑完/);
+  assert.match(busy, /chip\.textContent = '排队中 · 上一条结束后执行';/);
+  assert.match(busy, /\} else if \(!optimisticCard\) \{[\s\S]*?require\('\.\/composer-queued-note'\)\.showQueuedNote\(\{ document, inputBox \}\);/);
 });

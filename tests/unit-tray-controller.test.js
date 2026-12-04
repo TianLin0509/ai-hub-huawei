@@ -41,7 +41,7 @@ test('开关关着：关窗口照常退出，不建托盘', () => {
   assert.equal(state.trays.length, 0);
 });
 
-test('开关开着：关窗口只藏起来，单击托盘叫回，只提示一次', () => {
+test('开关开着：关窗口只藏起来，单击托盘叫回，不弹气泡', () => {
   const { state, win, ctl } = harness(true);
   const ev = closeEvent();
   assert.equal(ctl.interceptClose(ev), true);
@@ -51,7 +51,7 @@ test('开关开着：关窗口只藏起来，单击托盘叫回，只提示一�
   tray.handlers.click();
   assert.equal(win.visible, true);
   ctl.interceptClose(closeEvent());
-  assert.equal(tray.balloons, 1);
+  assert.equal(tray.balloons, 0, '不再弹「已最小化到托盘」气泡（首次关窗的选择框已说明）');
   assert.equal(state.trays.length, 1);
 });
 

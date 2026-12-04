@@ -1389,14 +1389,14 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {}, onUnread 
       if (!to) return toast('先选一位团队成员');
       const r = await invoke('ask', { crewId: c.id, to, text: $('confirm').dataset.question });
       if (!r || r.ok === false) return toast((r && r.error) || '没寄出去');
-      $('cmd').value = ''; closeConfirm(); toast('提问已寄出'); tab = 'mail'; userPickedTab = true; reload(); return;
+      $('cmd').value = ''; closeConfirm(); tab = 'mail'; userPickedTab = true; reload(); return;
     }
     if (act === 'new') { setupMode = 'new'; paintSetup(true); return; }
     if (act === 'join') { setupMode = 'join'; paintSetup(true); return; }
     if (act === 'closesetup') { setupMode = ''; paintSetup(true); return; }
     if (act === 'detect') { const m = root.querySelector('[data-slot="sharemsg"]'); if (m) m.textContent = '正在检测…'; return detect(true); }
     if (act === 'retryload') { b.disabled = true; b.textContent = '正在重试…'; loadErr = ''; snapInflight = null; await load(true); return; } // 用户点重试：重新发请求，不复用可能挂住的旧请求
-    if (act === 'mkshare') { b.disabled = true; b.textContent = '请在 Windows 弹窗里确认…'; const r = await invoke('create-share'); b.disabled = false; b.textContent = '一键新建共享（需要管理员确认一次）'; if (r && r.ok) { toast('共享已建好'); setupMode = ''; await load(true); } else { const m = root.querySelector('[data-slot="sharemsg"]'); if (m) m.innerHTML = `<span class="cc-err">${esc((r && r.error) || '没建成')}</span>`; } return; }
+    if (act === 'mkshare') { b.disabled = true; b.textContent = '请在 Windows 弹窗里确认…'; const r = await invoke('create-share'); b.disabled = false; b.textContent = '一键新建共享（需要管理员确认一次）'; if (r && r.ok) { setupMode = ''; await load(true); } else { const m = root.querySelector('[data-slot="sharemsg"]'); if (m) m.innerHTML = `<span class="cc-err">${esc((r && r.error) || '没建成')}</span>`; } return; }
     if (act === 'create') { const n = root.querySelector('[data-slot="newname"]').value; const r = await invoke('new-crew', { name: n }); if (!r || r.ok === false) return err((r && r.error) || '没建成'); cur = r.crew.id; setupMode = ''; tab = 'mem'; userPickedTab = true; toast('团队建好了，去「成员」里邀请同事吧'); await load(true); return; }
     if (act === 'dojoin') { b.disabled = true; b.textContent = '正在连接对方…'; const r = await invoke('join', { text: root.querySelector('[data-slot="joinText"]').value }); b.disabled = false; b.textContent = '加入'; if (!r || r.ok === false) return err((r && r.error) || '没加入成功'); cur = r.crewId; setupMode = ''; toast(`已加入「${r.name}」`); await load(true); return; }
     if (act === 'cfno') { closeConfirm(); scene.say(scene.get((meM() || {}).id), '好的，不分享啦', 1800); return; }
@@ -1462,7 +1462,7 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {}, onUnread 
     }
     if (act === 'canceltask') {
       const r = await invoke('task-cancel', { crewId: c.id, id: b.dataset.id });
-      toast(r && r.ok !== false ? '已撤回该委托' : (r && r.error) || '撤回失败');
+      if (!(r && r.ok !== false)) toast((r && r.error) || '撤回失败');
       await load(true); return;
     }
     if (act === 'picktaskcwd') {
@@ -1505,7 +1505,6 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {}, onUnread 
       b.disabled = false;
       if (!r || r.ok === false) return toast((r && r.error) || '回传失败');
       taskDraftCache.delete(tid); taskDirectOpen.delete(tid);
-      toast('已直接回传结论给同事');
       await load(true); return;
     }
     if (act === 'declinetask') {
@@ -1513,7 +1512,6 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {}, onUnread 
       const r = await invoke('task-decline', { crewId: c.id, id: b.dataset.id });
       if (r && r.ok === false) return toast(r.error || '操作失败');
       taskDraftCache.delete(b.dataset.id); taskDirectOpen.delete(b.dataset.id);
-      toast(taskRec && taskRec.localResearch ? '已取消本地调研' : '已婉拒该委托');
       await load(true); return;
     }
     if (act === 'opentasksession') {
@@ -1524,7 +1522,6 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {}, onUnread 
     if (act === 'stoptask' || act === 'failtask') {
       const r = await invoke('task-stop', { crewId: c.id, id: b.dataset.id, markFailed: act === 'failtask' });
       if (r && r.ok === false) return toast(r.error || '操作失败');
-      toast(act === 'failtask' ? '已通知对方该委托未完成' : '已停止本地委托执行');
       await load(true); return;
     }
     if (act === 'adoptfresh') {
@@ -1535,7 +1532,6 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {}, onUnread 
       if (r && r.ok === false) return toast(r.error || '替换失败');
       if (box) { box.value = box.defaultValue = ''; box.dataset.touched = '0'; }
       taskDraftCache.delete(tid);
-      toast('已替换为会话最新结论');
       await load(true); return;
     }
     if (act === 'sendtaskresult') {
@@ -1550,7 +1546,6 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {}, onUnread 
       if (!r || r.ok === false) return toast((r && r.error) || '回传失败');
       if (box) { box.value = box.defaultValue = ''; box.dataset.touched = '0'; }
       taskDraftCache.delete(tid);
-      toast(taskRec && taskRec.localResearch ? '已回复原线程' : '已回传委托结论给同事');
       await load(true); return;
     }
     if (act === 'sharetaskfile') {
@@ -1569,13 +1564,13 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {}, onUnread 
       const tip = `把「${nextDir}」加入我的可外答资料目录？自动代答会按已授权目录里的内容回答同事，请确认内容不含敏感信息。`;
       if (!window.confirm(tip)) return;
       const r = await invoke('set-settings', { addAnswerDir: nextDir });
-      toast(r && r.ok !== false ? '已加入可外答资料目录' : (r && r.error) || '没设成功');
+      if (!(r && r.ok !== false)) toast((r && r.error) || '没设成功');
       await load(true); return;
     }
     if (act === 'rmanswerdir') {
       const target = b.dataset.path || '';
       const r = await invoke('set-settings', { removeAnswerDir: target });
-      toast(r && r.ok !== false ? '已取消授权该目录' : (r && r.error) || '操作失败');
+      if (!(r && r.ok !== false)) toast((r && r.error) || '操作失败');
       await load(true); return;
     }
     if (act === 'togglewsdir') {
@@ -1583,22 +1578,22 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {}, onUnread 
       const dirs = snap && Array.isArray(snap.answerDirs) ? snap.answerDirs : [];
       const exists = dirs.some(d => d.toLowerCase() === target.toLowerCase());
       const r = await invoke('set-settings', exists ? { removeAnswerDir: target } : { addAnswerDir: target });
-      toast(r && r.ok !== false ? (exists ? '已取消授权该项目目录' : '已授权该项目目录用于外答') : (r && r.error) || '操作失败');
+      if (!(r && r.ok !== false)) toast((r && r.error) || '操作失败');
       await load(true); return;
     }
     if (act === 'disablehistory') {
       const r = await invoke('set-settings', { answerIncludeHistory: false });
-      toast(r && r.ok !== false ? '已关闭历史会话自动代答' : (r && r.error) || '操作失败');
+      if (!(r && r.ok !== false)) toast((r && r.error) || '操作失败');
       await load(true); return;
     }
     if (act === 'revokememberhistory') {
       const r = await invoke('set-settings', { memberHistory: { [b.dataset.id]: '' } });
-      toast(r && r.ok !== false ? '已收回该成员的历史会话放开' : (r && r.error) || '操作失败');
+      if (!(r && r.ok !== false)) toast((r && r.error) || '操作失败');
       await load(true); return;
     }
     if (act === 'demotemember') {
       const r = await invoke('set-settings', { memberRules: { [b.dataset.id]: 'draft' } });
-      toast(r && r.ok !== false ? '已将该成员调为「一律先经我确认」' : (r && r.error) || '操作失败');
+      if (!(r && r.ok !== false)) toast((r && r.error) || '操作失败');
       await load(true); return;
     }
     if (act === 'savefaq') {
@@ -1609,7 +1604,7 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {}, onUnread 
     if (act === 'clearfaq') {
       if (!window.confirm('清空全部已保存的常用口径笔记？')) return;
       const r = await invoke('clear-faq');
-      toast(r && r.ok !== false ? '已清空常用口径笔记' : (r && r.error) || '操作失败');
+      if (!(r && r.ok !== false)) toast((r && r.error) || '操作失败');
       await load(true); return;
     }
     if (act === 'lookupdraft') {
@@ -1678,12 +1673,11 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {}, onUnread 
       b.disabled = true;
       await invoke('poll-now');
       b.disabled = false;
-      toast('已刷新团队连接与来信');
       await load(true); return;
     }
     if (act === 'resetip') {
       const r = await invoke('set-member', { crewId: c.id, memberId: b.dataset.id, manualIp: false });
-      toast(r && r.ok !== false ? '已恢复自动识别对方 IP' : (r && r.error) || '没改成');
+      if (!(r && r.ok !== false)) toast((r && r.error) || '没改成');
       await load(true); return;
     }
     if (act === 'sendreply') {
@@ -1695,7 +1689,6 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {}, onUnread 
       if (draft) { draft.value = draft.defaultValue = ''; draft.dataset.touched = '0'; }
       draftCache.delete(b.dataset.id);
       if (openMail) ownerAddonOpen.delete(openMail);
-      toast('已寄出');
       await load(true); return;
     }
     if (act === 'ignore') {
@@ -1718,13 +1711,14 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {}, onUnread 
       if (!r || r.ok === false) return toast((r && r.error) || '没寄出去');
       if (box) box.value = box.defaultValue = '';
       followupCache.delete(tid);
-      toast(r.downgraded ? '对方为旧版，已附简短前情作为单轮提问寄出' : '追问已寄出');
+      // 寄出成功不再弹确认（框已清空、来信列表随即重绘）；只有降级成单轮提问这种需要知道的情况才说（提示盘点 T87）。
+      if (r.downgraded) toast('对方为旧版，已附简短前情作为单轮提问寄出');
       await load(true); return;
     }
     if (act === 'preset') {
       const r = await invoke('set-settings', { preset: b.dataset.preset });
       if (r && r.ok === false) toast(r.error || '没改成');
-      else toast('已切换协作预设');
+      // 成功：随后 load(true) 重绘即可见
       await load(true); return;
     }
     if (act === 'saveguard') {
@@ -1752,7 +1746,7 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {}, onUnread 
       const r = await invoke('set-settings', { listenPaused: nextPaused });
       b.disabled = false;
       if (r && r.ok === false) toast(r.error || '切换失败');
-      else toast(nextPaused ? '已暂停团队接收并停止端口监听' : '已恢复团队接收');
+      // 成功：随后 load(true) 重绘，开关状态即可见
       await load(true); return;
     }
     if (act === 'copy') { try { require('electron').clipboard.writeText(b.dataset.text || ''); toast('已复制'); } catch { toast('复制失败'); } return; }
@@ -1786,7 +1780,7 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {}, onUnread 
       inviteOut = r; paintBody(true); return;
     }
     if (act === 'leave') { if (!window.confirm(`离开「${c.name}」？你的信箱里这个团队的内容会删掉，其他成员那边也会把你移出名单。`)) return; await invoke('leave', { crewId: c.id }); cur = ''; await load(true); return; }
-    if (act === 'pickdir') { const r = await invoke('pick-dir'); if (r && r.ok) { const s = await invoke('set-settings', { addAnswerDir: r.path }); if (s && s.ok === false) toast(s.error); else toast('已添加资料目录'); await load(true); } return; }
+    if (act === 'pickdir') { const r = await invoke('pick-dir'); if (r && r.ok) { const s = await invoke('set-settings', { addAnswerDir: r.path }); if (s && s.ok === false) toast(s.error); await load(true); } return; }
     if (act === 'cleardir') { await invoke('set-settings', { answerDirs: [] }); await load(true); return; }
     if (act === 'redetect') { const r = await invoke('detect-share'); toast(r && r.ok ? `信箱：${r.share.name}` : (r && r.error) || '没找到'); reload(); }
   });
@@ -1795,7 +1789,7 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {}, onUnread 
     if ('ccStatus' in t.dataset) {
       const r = await invoke('set-me', { status: t.value });
       if (r && r.ok === false) { toast(r.error || '没改成'); t.value = (snap && snap.me && snap.me.status) || 'on'; }
-      else toast('状态已更新');
+      // 成功：随后 reload() 重绘即可见
       reload();
       return;
     }
@@ -1805,7 +1799,6 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {}, onUnread 
       if (r && r.ok === false) { toast(r.error || '没改成'); t.value = t.defaultValue; }
       else {
         t.defaultValue = value;
-        toast('团队签名已更新');
         const me = scene.get((meM() || {}).id);
         if (me && value.trim()) scene.say(me, value.trim(), 3000);
       }
@@ -1830,7 +1823,7 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {}, onUnread 
     if ('ccIncludehistory' in t.dataset) {
       const r = await invoke('set-settings', { answerIncludeHistory: !!t.checked });
       if (r && r.ok === false) toast(r.error || '没改成');
-      else toast(t.checked ? '已允许自动代答检索历史会话与本机记忆（已自动挡密钥与私聊）' : '已关闭历史会话自动代答');
+      else if (t.checked) toast('已允许自动代答检索历史会话与本机记忆（已自动挡密钥与私聊）');
       await load(true);
       return;
     }

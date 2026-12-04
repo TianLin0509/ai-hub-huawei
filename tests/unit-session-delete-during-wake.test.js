@@ -130,3 +130,49 @@ test('群聊成员唤醒：唤醒途中被删的成员不算「唤醒失败」�
   const ok = createMeetingMemberWake({ getSession: id => sessions.get(id), resumeSession: async id => { sessions.delete(id); return null; } });
   await ok({ id: 'room2', subSessions: ['m1'] });   // 全部是删掉的成员：不报错
 });
+
+test('删群（meeting-closed）：休眠 / 正在唤醒的成员一并移除，单独打开过的成员主区与唤醒读秒一起收尾', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'renderer.js'), 'utf8');
+  const i = src.indexOf("ipcRenderer.on('meeting-closed'");
+  const body = src.slice(i, src.indexOf('renderSessionList();', i));
+  const at = needle => { const k = body.indexOf(needle); assert.ok(k >= 0, needle); return k; };
+  // 成员取并集：群记录里的 + 本地标着属于这个群的
+  at('new Set(meetings[meetingId]?.subSessions || [])');
+  at('if (s?.meetingId === meetingId) dormantMembers.add(sid)');
+  // 顺序：先摘草稿控制器（免得收尾清草稿时又存一份）→ 收起唤醒读秒 → 和在线会话关掉同一套收尾
+  assert.ok(at('nativeDraftControllers.delete(sid)') < at('finishClosedSession(sid)'));
+  assert.ok(at('releaseClosedSessionView(sid)') < at('finishClosedSession(sid)'));
+  // 删群不再因为引用别的模块的私有集合抛错（原来抛 ReferenceError，关主区、重绘侧栏都没执行）
+  assert.doesNotMatch(body, /_expandedMeetings/);
+  at('sessionListRenderer.forgetMeeting(meetingId)');
+  // 共用收尾里：清草稿在删会话记录之前，正打开着就回主页
+  const fin = src.slice(src.indexOf('function finishClosedSession('), src.indexOf('function finishClosedSession(') + 3000);
+  assert.ok(fin.indexOf('clearFloatingInputDraft(sessionId)') < fin.indexOf('sessions.delete(sessionId)'));
+  assert.ok(fin.indexOf('wakeSurface.clear(sessionId)') >= 0, '收尾里收起唤醒读秒');
+  assert.match(fin, /if \(activeSessionId === sessionId\) \{\s*activeSessionId = null;\s*returnHomeAfterActiveClosed\(\);/);
+  // 回主页复用 Esc 回主页的同一套主区收尾，不手写半套
+  const home = src.slice(src.indexOf('function returnHomeAfterActiveClosed('), src.indexOf('function returnHomeAfterActiveClosed(') + 1200);
+  assert.match(home, /shellController\.restoreLauncherShell\(\);/);
+  assert.match(home, /if \(covered\) terminalPanelEl\.style\.display = priorDisplay;/);
+  assert.match(home, /if \(!covered\) \{\s*setShellNavActive\('home'\);/);
+  // 删当前打开的群也走同一个回主页
+  assert.match(body, /if \(activeMeetingId === meetingId\) \{\s*activeMeetingId = null;\s*if \(typeof MeetingRoom !== 'undefined'\) MeetingRoom\.closeMeetingPanel\(\);\s*returnHomeAfterActiveClosed\(\);/);
+  // 关会话不再碰从未定义的 memberCardDefaults
+  assert.doesNotMatch(src, /memberCardDefaults\.delete/);
+  assert.ok(at('finishClosedSession(sid)') < at('delete meetings[meetingId]'), '先按会议室取成员再删会议室');
+});
+
+test('唤醒读秒：clear 后不再留 waking 项和 250ms 定时器（checking 阶段删群也能收住）', () => {
+  const { createWakeSurface } = require('../renderer/wake-surface');
+  const timers = new Set();
+  let n = 0;
+  const doc = { hidden: true, getElementById: () => null, querySelector: () => null, querySelectorAll: () => [] };
+  const ws = createWakeSurface({ document: doc, getSession: () => null, getActiveSessionId: () => 'm1',
+    setTick: () => { const t = ++n; timers.add(t); return t; }, clearTick: t => timers.delete(t),
+    setTimer: () => 0, clearTimer: () => {} });
+  ws.begin('m1', 'checking');
+  assert.equal(timers.size, 1, 'checking 阶段在走秒');
+  ws.clear('m1');
+  assert.equal(timers.size, 0, '定时器应已清掉');
+  assert.equal(ws.isWaking('m1'), false);
+});

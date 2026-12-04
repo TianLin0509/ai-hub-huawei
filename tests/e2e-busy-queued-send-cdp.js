@@ -79,7 +79,9 @@ async function main() {
   };
   const ui = `(() => { const strip = document.querySelector('#terminal-panel .composer-resend-strip');
     const toasts = [...document.querySelectorAll('#gc-fork-toast, [class*="toast"]')].filter(t => t.id !== 'gc-fork-toast' || t.style.opacity !== '0').map(t => (t.textContent || '').trim()).filter(Boolean);
-    return { input: (${composer}?.textContent || '').trim(), strip: strip && !strip.hidden ? strip.textContent.trim() : null, toasts: toasts.slice(-4) }; })()`;
+    // 排队提示（2026-12-04 起不再弹 toast）：卡片视图在这句气泡上标「排队中」，终端视图在输入框底栏挂一行灰字。
+    const queued = [...document.querySelectorAll('.channel-queued-chip, .composer-queued-note:not([hidden])')].map(e => (e.textContent || '').trim());
+    return { input: (${composer}?.textContent || '').trim(), strip: strip && !strip.hidden ? strip.textContent.trim() : null, toasts: toasts.slice(-4), queued }; })()`;
   const second = `second-message-${mode}`;
   try {
     hub = await launchIsolatedHub({ dataDir: data, port: await freePort(), windowMode: 'hidden', label: 'busy-queued-' + label, extraEnv: env, ...(entryPath ? { entryPath } : {}) });
@@ -120,7 +122,7 @@ async function main() {
     for (let i = 0; i < 10 && !report.queuedHint; i++) {
       await sleep(250);
       hint = await c.eval(ui);
-      report.queuedHint = hint.toasts.some(t => t.includes('已排在终端里'));
+      report.queuedHint = hint.queued.some(t => t.includes('排队中'));
     }
     step('after second send', hint);
     await shot('1-queued-hint');

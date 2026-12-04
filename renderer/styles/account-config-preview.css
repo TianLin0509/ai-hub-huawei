@@ -378,18 +378,6 @@
 }
 .terminal-search-btn:hover { background: var(--bg-secondary); color: var(--text-primary); }
 
-/* Hook server offline banner */
-.hook-status-banner {
-  background: rgba(var(--rgb-danger), 0.15);
-  color: var(--accent-red);
-  border: 1px solid rgba(var(--rgb-danger), 0.3);
-  border-radius: var(--radius-sm);
-  padding: 6px 10px;
-  margin: 8px;
-  font-size: 11px;
-  line-height: 1.4;
-}
-
 /* Image preview tooltip */
 .image-preview-tooltip {
   position: fixed;

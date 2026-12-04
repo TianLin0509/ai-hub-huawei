@@ -178,11 +178,11 @@ for (const scenario of [
   assert.equal(fixture.inputBox.skill, null);
 });
 
-test('real sendInput warns for a late-installed tag and still submits it', async () => {
+test('real sendInput submits a late-installed tag without a per-send toast (the tag itself carries the warning)', async () => {
   const fixture = sendFixture({ text: '/insight-hub test', skill: { name: 'insight-hub', installedAt: 2000 } });
   fixture.sendInput(); await new Promise(setImmediate);
   assert.equal(fixture.calls.ipc.length, 1);
-  assert.equal(fixture.calls.toasts[0].text, '这个技能在本会话启动后才安装，若未生效请新开会话');
+  assert.equal(fixture.calls.toasts.filter(t => /本会话启动后才安装/.test(t.text)).length, 0);
 });
 
 for (const splitPane of [false, true]) test(`real /skills opens Hub skills in the ${splitPane ? 'split' : 'primary'} pane without submitting to CLI`, async () => {

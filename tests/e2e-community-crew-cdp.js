@@ -163,8 +163,10 @@ async function run() {
     await B.shot('11-乙-来信等确认');
     await B.click('#community-page [data-cc="sendreply"]');
     await sleep(800);
+    // 2026-12-04 起寄出成功不再弹「已寄出」toast：看页面——起草框收起或清空、没有失败提示。
     evidence.checks.replyToast = await B.c.eval(`document.querySelector('#community-page .cc-toast')?.textContent || ''`);
-    expect(evidence.checks.replyToast.includes('已寄出'), '乙寄出回信失败：' + evidence.checks.replyToast);
+    evidence.checks.replyDraftGone = await B.c.eval(`(() => { const d = document.querySelector('#community-page [data-slot="draft"]'); return !d || !String(d.value ?? d.textContent ?? '').trim(); })()`);
+    expect(evidence.checks.replyDraftGone && !/没寄出|失败/.test(evidence.checks.replyToast), '乙寄出回信失败：' + evidence.checks.replyToast);
     await A.click('#community-page [data-tab="mail"]');
     let gotAnswer = false;
     for (let k = 0; k < 8 && !gotAnswer; k++) {
