@@ -39,10 +39,10 @@
     "sources": []
   },
   "releaseNotes": [
-    "【对话卡片】AI 写长回答时界面更跟手（卡片只更新变化的段落）",
-    "【功能与体验】性能优化与问题修复"
+    "【卡片视图】点开休眠会话、唤醒完成后输入框上方不再残留一条黑条",
+    "【功能与体验】问题修复与稳定性优化"
   ],
-  "version": "5.6.211",
+  "version": "5.6.212",
   "upstreamVersion": "1.6.738",
   "upstreamCommit": "1762c396eee7fbfddee828a786db8ed2fba76004",
   "upstreamDirty": false

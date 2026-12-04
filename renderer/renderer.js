@@ -5275,12 +5275,16 @@ document.addEventListener('click', (e) => {
 
 // 卡片层要按 header / 输入栏的**实测**高度让位，不能写死常量。
 // 详见 styles/card-view.css 里 .msg-overlay 的注释。
+const FLOATING_BAR_OVERLAY_STRIPS = ['wake-status-strip'];
 function measureFloatingBarVisualHeight(bar) {
   if (!bar || bar.classList.contains('composer-is-collapsed')) return 0;
   const barRect = bar.getBoundingClientRect();
   let top = barRect.top;
   let bottom = barRect.bottom;
   for (const child of bar.children) {
+    // 唤醒状态行设计成浮在卡片底部留白里、不让卡片层让位（renderer/wake-surface.js）：算进来的话它收起时不会触发重量，
+    // 卡片层底边停在高处，露出后面终端的黑底（2026-12-04 黑条）。重发条照旧计入，收起时靠下面的子元素增删补量。
+    if (FLOATING_BAR_OVERLAY_STRIPS.some(cls => child.classList?.contains(cls))) continue;
     if (getComputedStyle(child).display === 'none') continue;
     const rect = child.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) continue;
@@ -5475,11 +5479,21 @@ function observeTerminalPanelChrome(panel, bar) {
   if (typeof ResizeObserver !== 'function') return { disconnect() {} };
   const observer = new ResizeObserver(apply);
   if (header) observer.observe(header);
+  let childObserver = null;
   if (bar) {
     observer.observe(bar);
     for (const child of bar.children) observer.observe(child);
+    // 后来挂上、收掉的子元素不会触发 ResizeObserver：子元素增删时补量一次
+    if (typeof MutationObserver === 'function') {
+      // 后挂上的子元素（原生控件面板、命令反馈等）也纳入尺寸观察，它们长高变矮同样重量
+      childObserver = new MutationObserver((records) => {
+        for (const r of records) for (const n of r.addedNodes) if (n.nodeType === 1) observer.observe(n);
+        apply();
+      });
+      childObserver.observe(bar, { childList: true });
+    }
   }
-  return observer;
+  return { disconnect() { observer.disconnect(); childObserver?.disconnect(); } };
 }
 
 // ── T1 冷杉 v2 · composer 的几个共用小工具 ──────────────────────────────────
