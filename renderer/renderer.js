@@ -216,11 +216,15 @@ const _networkPendingWraps = new Map();
 // 只记还在页面上的元素：群聊面板整面重画后旧卡片已脱离页面，留在表里会拖住整块旧面板，
 // 共享盘连不上时表永远不清空，渲染进程内存只涨不降（2026-12-02 同事反馈 1.9 GB）。
 function _rememberNetworkPendingWrap(rootEl, opts) {
+  // 调用方要知道「有待查的共享盘路径」时（卡片离屏加工），先告诉它（turn-card-renderer.js 挂进页面后补登记）。
+  if (typeof opts?.onNetworkPending === 'function') opts.onNetworkPending();
   if (_networkPendingWraps.size >= 64) {
     for (const el of _networkPendingWraps.keys()) if (!el.isConnected) _networkPendingWraps.delete(el);
   }
   if (rootEl && rootEl.isConnected !== false) _networkPendingWraps.set(rootEl, opts);
 }
+// 卡片段落级更新：路径链接在离屏新卡上加，待查的共享盘路径要在挂进页面后给页面上的正文补登记（turn-card-renderer.js）。
+window.__hubRememberNetworkPendingWrap = _rememberNetworkPendingWrap;
 const { isCodexConversationModelId, modelOptionsFor } = require('../core/model-options.js');
 const {
   isStableSessionTitle,
@@ -4326,7 +4330,8 @@ function wrapPathLinksInElement(rootEl, opts = {}) {
     acceptNode(node) {
       let p = node.parentNode;
       while (p && p !== rootEl) {
-        if (p.nodeType === 1 && SKIP_TAGS.has(p.tagName)) return NodeFilter.FILTER_REJECT;
+        // 公式（KaTeX 渲染结果）里的文字不当路径（共享盘查到后补链接时，公式已经渲染过）。
+        if (p.nodeType === 1 && (SKIP_TAGS.has(p.tagName) || p.tagName === 'math' || p.tagName === 'MATH' || p.classList?.contains('katex'))) return NodeFilter.FILTER_REJECT;
         p = p.parentNode;
       }
       return NodeFilter.FILTER_ACCEPT;

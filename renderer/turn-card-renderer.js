@@ -470,6 +470,25 @@ function _postProcessTurnCard(card, sessionId, deferActivity = false) {
   if (!deferActivity) require('./conversation-message-view').syncResponseNeighbors(card);
 }
 
+// 段落级原地更新用（2026-12-04）：不依赖排版、也不依赖卡片已挂进页面的加工，先在离屏的新卡上做完，再和旧卡逐节点比。
+function _preProcessTurnCard(card, sessionId) {
+  if (typeof postProcessCardCodeBlocks === 'function') postProcessCardCodeBlocks(card);
+  if (typeof postProcessToolResults === 'function') postProcessToolResults(card);
+  const bodyEl = card.querySelector('.turn-body');
+  // 共享盘路径要等后台查到才变链接：离屏新卡不在页面上登记不了，这里记个标记，挂进页面后给页面上的正文补登记（复审 P1）。
+  if (bodyEl && typeof wrapPathLinksInElement === 'function') wrapPathLinksInElement(bodyEl, { sessionId, skipCodeBlocks: true, onNetworkPending: () => { card.__hubNetworkPending = true; } });
+  postProcessCardMath(card);
+  require('./turn-error-help').enhanceCard(card);
+}
+// 挂进页面之后才能做的：图片与流程图（异步加载，要落在页面上的元素上）、长文折叠要量高度、折叠状态与相邻回复分组。
+// 路径链接只在离屏阶段、公式渲染之前加一次（挂进页面后再扫会扫进公式，复审 P1）；网络共享盘路径后台查到后，下一次刷新的新卡里自然带上链接。
+function _postProcessMountedTurnCard(card, sessionId) {
+  try { cardMedia.processCard(card, { sessionId }); } catch (error) { console.warn('[card-media]', error && error.message); }
+  if (typeof postProcessLongTextFold === 'function') postProcessLongTextFold(card);
+  require('./message-disclosure-state').restore(card);
+  require('./conversation-message-view').syncProgressClamp(card);
+}
+
 function patchTurnCardInPlace(existing, newCard, sessionId) {
   if (!existing || !newCard || typeof existing.replaceChildren !== 'function') return null;
   require('./conversation-header-activity').restoreActivitySources(existing.parentElement);
@@ -483,17 +502,54 @@ function patchTurnCardInPlace(existing, newCard, sessionId) {
   })) || [];
   const priorSessionId = existing.dataset.sessionId || String(sessionId || '');
   const patchCount = Number(existing.dataset.patchCount || 0) + 1;
-  for (const attribute of Array.from(existing.attributes || [])) {
-    if (attribute.name !== 'data-session-id') existing.removeAttribute(attribute.name);
-  }
-  for (const attribute of Array.from(newCard.attributes || [])) {
-    existing.setAttribute(attribute.name, attribute.value);
+  // 段落级原地更新（2026-12-04 移植本地已验证做法）：流式时每次都把整轮回答重新渲染成一张新卡，原来整批换掉旧卡的子节点，
+  // 卡越长每次重新排版越久。现在新卡先离屏加工，再逐节点对到旧卡上：没变的段落 DOM 不动、不重新排版；卡片根只改变了的属性
+  // （类名一删一加会重算整张卡的样式）。退路开关：界面控制台 window.__hubCardMorph = false 回到整卡换新。
+  const morph = win.__hubCardMorph !== false;
+  if (morph) require('./card-morph').syncRootAttributes(existing, newCard, ['data-session-id', 'data-patch-count', 'data-render-mode']);
+  else {
+    for (const attribute of Array.from(existing.attributes || [])) {
+      if (attribute.name !== 'data-session-id') existing.removeAttribute(attribute.name);
+    }
+    for (const attribute of Array.from(newCard.attributes || [])) {
+      existing.setAttribute(attribute.name, attribute.value);
+    }
   }
   existing.dataset.sessionId = priorSessionId;
   existing.dataset.patchCount = String(patchCount);
   existing.dataset.renderMode = 'in-place';
-  existing.replaceChildren(...Array.from(newCard.childNodes));
-  if (workingIndicator) {
+  let morphStats = null;
+  let morphed = false;
+  if (morph) {
+    // 加工时用到卡片根上的会话、编号（代码块折叠记忆的 key 等），与整卡换新时看到的一致
+    newCard.dataset.sessionId = priorSessionId;
+    newCard.dataset.patchCount = String(patchCount);
+    newCard.dataset.renderMode = 'in-place';
+    // 离屏加工或对齐中途出错（2026-12-04 审查 P1）：用加工前的原样副本整卡换新，再走完整加工，不留改了一半的卡。
+    // 代码块加工不能重复跑，所以副本取在加工之前；卡片上的按钮都走事件委托，副本不丢事件。
+    // 兜底副本只存 HTML 字符串（不每次深克隆节点，复审 P2）。
+    const pristineHtml = newCard.innerHTML;
+    const loadBadge = existing.querySelector('.turn-model-load');
+    try {
+      _preProcessTurnCard(newCard, sessionId);
+      // 旧卡里由别处挂进来、新卡里没有的节点（标题栏的「工作中」转圈、模型负载标）留在原处不参与对齐（复审 P1）。
+      morphStats = require('./card-morph').morphCardChildren(existing, newCard,
+        node => node.nodeType === 1 && (node.classList?.contains('streaming-indicator') || node.classList?.contains('turn-model-load') || node.classList?.contains('body-fold-toggle')));
+      morphed = true;
+      if (newCard.__hubNetworkPending) {
+        const body = existing.querySelector('.turn-body');
+        if (body && typeof win.__hubRememberNetworkPendingWrap === 'function') win.__hubRememberNetworkPendingWrap(body, { sessionId, skipCodeBlocks: true });
+      }
+    } catch (error) {
+      console.warn('[card-morph] 段落级更新出错，本次改为整卡换新：', error && error.message);
+      existing.innerHTML = pristineHtml;
+      // 模型负载标是别处挂上的，整卡换新时补回原位（复审 P2）。
+      if (loadBadge) existing.querySelector('.turn-who')?.insertAdjacentElement('afterend', loadBadge);
+    }
+  } else {
+    existing.replaceChildren(...Array.from(newCard.childNodes));
+  }
+  if (workingIndicator && (!morphed || workingIndicator.parentElement !== existing.querySelector('.turn-head') || workingIndicator.nextSibling)) {
     existing.querySelector('.turn-head')?.appendChild(workingIndicator);
     // A streaming patch must not restart the ring/breathing on every delta.
     for (const saved of workingAnimations) {
@@ -501,7 +557,8 @@ function patchTurnCardInPlace(existing, newCard, sessionId) {
       if (animation && typeof saved.time==='number') animation.currentTime=saved.time;
     }
   }
-  _postProcessTurnCard(existing, sessionId, true);
+  if (morphed) _postProcessMountedTurnCard(existing, sessionId);
+  else _postProcessTurnCard(existing, sessionId, true);
   for (const row of existing.querySelectorAll('.conversation-progress-row')) {
     if (clampedRows.has(progressRowId(row))) row.classList.add('progress-clamped');
   }
@@ -512,6 +569,10 @@ function patchTurnCardInPlace(existing, newCard, sessionId) {
   require('./conversation-message-view').syncResponseNeighbors(existing);
   if (!win.__cardRenderMetrics) win.__cardRenderMetrics = { inPlacePatches: 0, rootReplacements: 0 };
   win.__cardRenderMetrics.inPlacePatches += 1;
+  if (morphStats) {
+    const m = win.__cardRenderMetrics.morph || (win.__cardRenderMetrics.morph = { patches: 0, kept: 0, patched: 0, text: 0, replaced: 0, added: 0, removed: 0 });
+    m.patches += 1; for (const key of Object.keys(morphStats)) m[key] += morphStats[key];
+  }
   win.__cardRenderMetrics.lastSelection = {
     captured: snapshot.selection,
     restored: selectionRestored,
@@ -971,10 +1032,19 @@ function postProcessLongTextFold(cardEl) {
   if (!cardEl) return;
   const body = cardEl.querySelector('.turn-body');
   if (!body) return;
-  if (cardEl.dataset.phase==='commentary') return;
-  if (body.querySelector('.conversation-long-message')) return;
+  // 段落级更新会保留上一拍的折叠按钮与类名（2026-12-04 复审 r5）：流式跨过长文门槛改成自带「收起全文」的长文块、
+  // 或正文变短不再需要折叠时，先清掉旧的一套，免得两套折叠条同时出现、或停在折叠态被截断。
+  const clearBodyFold = () => {
+    cardEl.querySelectorAll('.body-fold-toggle').forEach(n => n.remove());
+    body.classList.remove('body-foldable', 'folded');
+  };
+  if (cardEl.dataset.phase==='commentary') { clearBodyFold(); return; }
+  if (body.querySelector('.conversation-long-message')) { clearBodyFold(); return; }
   // 已存在折叠按钮（rerender 路径） → 跳过
-  if (cardEl.querySelector('.body-fold-toggle')) return;
+  if (cardEl.querySelector('.body-fold-toggle')) {
+    if (body.scrollHeight <= _BODY_FOLD_THRESHOLD_PX) clearBodyFold();
+    return;
+  }
   if (body.scrollHeight <= _BODY_FOLD_THRESHOLD_PX) return;
   const turnId = `${cardEl.dataset.sessionId || ''}:${cardEl.dataset.turnId || ''}`;
   const expanded = _bodyFoldState.get(turnId) !== false;

@@ -203,12 +203,35 @@ function createCardMedia({ document: doc, window: win, getCwd = () => null, copy
       job.then(result => { if (!result?.ok) remoteCache.delete(info.src); });
     }
     return job.then(result => {
-      if (!holder.isConnected) return;
+      if (!holder.isConnected) {
+        if (holder.dataset.mdImageState === 'loading') {
+          delete holder.dataset.mdImageState;
+          holder.querySelector('.card-md-image-note')?.remove();
+          retryWhenReconnected(holder, () => { if (!holder.dataset.mdImageState) processImage(holder, getCwd(holder.closest?.('.turn-card')?.dataset.sessionId || null, holder)); });
+        }
+        return;
+      }
       if (result?.ok) return showImage(holder, result.dataUrl, info.host);
       holder.dataset.mdImageState = 'remote';
       imageNote(holder, (result?.reason || '图片加载失败') + '，');
       const retry = button('重试', 'card-media-load-remote'); holder.append(retry);
     });
+  }
+
+  // 流式中途切走会话：卡片被移到页面外，在画的流程图、在加载的网络图片结果回来时不贴；清掉「进行中」状态，
+  // 等元素回到页面再重新处理，免得切回后一直停在源码或「正在加载」（2026-12-04 复审 P1）。每秒看一次，最多 10 分钟。
+  const reconnectWaits = new WeakSet();
+  function retryWhenReconnected(node, run) {
+    if (reconnectWaits.has(node)) return;
+    reconnectWaits.add(node);
+    let tries = 0;
+    const timer = setInterval(() => {
+      tries++;
+      if (node.isConnected) { clearInterval(timer); reconnectWaits.delete(node); run(); }
+      else if (!node.parentNode) { clearInterval(timer); reconnectWaits.delete(node); } // 被换掉的旧节点不会再回来
+      else if (tries >= 600) { clearInterval(timer); reconnectWaits.delete(node); }
+    }, 1000);
+    timer.unref?.();
   }
 
   function processImage(holder, cwd) {
@@ -333,8 +356,22 @@ function createCardMedia({ document: doc, window: win, getCwd = () => null, copy
     return settled;
   }
 
-  function applyMermaid(wrap, result) {
-    if (!wrap.isConnected || wrap.dataset.mermaidState === 'shown') return;
+  // source：开画时的源码。卡片段落级更新会保留图块元素、只改里面的源码；结果回来时源码已经变了就不贴，按新源码重新排队（2026-12-04 审查 P1）。
+  function applyMermaid(wrap, result, source = null) {
+    if (!wrap.isConnected) {
+      if (wrap.dataset.mermaidState === 'pending') {
+        delete wrap.dataset.mermaidState;
+        retryWhenReconnected(wrap, () => { if (!wrap.dataset.mermaidState) watchMermaid(wrap); });
+      }
+      return;
+    }
+    if (wrap.dataset.mermaidState === 'shown') return;
+    if (source !== null && mermaidSource(wrap) !== source) {
+      delete wrap.dataset.mermaidState;
+      wrap.querySelector('.card-mermaid-note')?.remove();
+      watchMermaid(wrap);
+      return;
+    }
     const pre = wrap.querySelector('pre');
     if (!result.ok) {
       wrap.dataset.mermaidState = 'failed';
@@ -408,7 +445,7 @@ function createCardMedia({ document: doc, window: win, getCwd = () => null, copy
       if (!source.trim()) continue;
       wrap.dataset.mermaidState = 'pending';
       drawing = true;
-      renderMermaid(source, mermaidTheme(wrap)).then(result => applyMermaid(wrap, result)).finally(() => { drawing = false; pumpMermaid(); });
+      renderMermaid(source, mermaidTheme(wrap)).then(result => applyMermaid(wrap, result, source)).finally(() => { drawing = false; pumpMermaid(); });
       return;
     }
   }
@@ -481,8 +518,9 @@ function createCardMedia({ document: doc, window: win, getCwd = () => null, copy
     pruneDetached();
     // 已画过的同一份源码立刻贴回（流式刷新整张卡时不闪）；新源码等进入可视区再画。
     for (const wrap of blocks) {
+      const source = mermaidSource(wrap);
       const cached = mermaidCache.get(cacheKey(mermaidSource(wrap), mermaidTheme(wrap)));
-      if (cached) { wrap.dataset.mermaidState = 'pending'; cached.then(result => applyMermaid(wrap, result)); }
+      if (cached) { wrap.dataset.mermaidState = 'pending'; cached.then(result => applyMermaid(wrap, result, source)); }
       else watchMermaid(wrap);
     }
   }
