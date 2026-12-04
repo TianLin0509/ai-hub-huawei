@@ -330,6 +330,9 @@
   // 低开销模式（2026-11-23 P1 L2）：开着时 CodeAgent 新会话默认走 serve（卡片、共享进程）；
   // 这次打开面板里用户亲手改过运行方式就听他的。关闭时就是保存的值，和原来一样。
   let codeagentRunModeExplicit = false;
+  // 远程 CodeAgent（SSH 试点）：用户在运行方式里亲手选「远程」才开，只管这一次面板，不存成默认运行方式。
+  let codeagentRemoteOn = false;
+  const remotePanel = require('./codeagent-remote-panel').createRemotePanel({ document, ipcRenderer, onChange: () => paintRunMode() });
   const effectiveCodeagentRunMode = () => require('../core/low-overhead-policy')
     .codeagentRunModeFor(codeagentRunMode, window.__hubLowOverhead?.get?.(), { explicit: codeagentRunModeExplicit });
   // Claude Code、DSH 的卡片试点：只给经本机反代的公司模型和 API 网关线路。
@@ -1475,6 +1478,12 @@
     const select = document.getElementById('new-session-run-mode');
     const note = document.getElementById('new-session-run-mode-note');
     if (!field || !select) return;
+    // 远程（SSH 试点）只给普通 CodeAgent 会话：其他分支（结构化、Lite、Claude/DSH 卡片）一律收起填写区、藏起这一项。
+    const remoteOption = select.querySelector('option[value="remote"]');
+    const remotePossible = selectedKind === 'codeagent' && !codeagentLite;
+    if (remoteOption) remoteOption.hidden = !remotePossible;
+    remotePanel.mount(document.getElementById('new-session-tuning'));
+    remotePanel.show(false);
     const structuredFamily = { claude: 'claude', codeagent: 'codeagent', 'deepseek-acp': 'dsh' }[selectedKind];
     if (structuredFamily && structuredSwitches[structuredFamily] === true && structuredLaunchReady[structuredFamily] === true
         && !(selectedKind === 'codeagent' && codeagentLite)) {
@@ -1518,6 +1527,12 @@
       return;
     }
     const runMode = effectiveCodeagentRunMode();
+    if (codeagentRemoteOn && remotePossible) {
+      select.value = 'remote';
+      remotePanel.show(true);
+      fieldHint.setFieldHint(note, '远程（SSH，试点）：CodeAgent 在服务器上运行、改服务器上的文件，卡片照常看；只这一次，不改默认运行方式。', { label: fieldHint.fieldLabel(field) });
+      return;
+    }
     const lowOverheadNote = runMode !== codeagentRunMode ? '低开销模式开着：这次默认用卡片（多个会话共用一个后台进程）。' : '';
     select.value = runMode;
     fieldHint.setFieldHint(note, lowOverheadNote + (runMode === 'serve'
@@ -2206,6 +2221,8 @@
     accountNotice = '';
     tuningTouchedByUser = false;
     codeagentRunModeExplicit = false;
+    // 远程（SSH 试点）只管这一次：重开面板回到本机运行方式，不沿用上次选的远程。
+    codeagentRemoteOn = false;
     modelTouchedByUser = false;
     permissionPick = Object.create(null);
     guardPick = null;
@@ -2523,7 +2540,17 @@
     // 用户亲手点的 Lite：冷却期间也允许再试连一次。
     if (selectedKind === 'codeagent' && codeagentLite) opts.explicitCodeagentLite = true;
     if (cardRunEligible() && cardRunModes[selectedKind] === 'card') opts.cardRunMode = 'card';
-    if (selectedKind === 'codeagent' && codeagentPoolRequested()) {
+    // 远程（SSH 试点）：带上检查通过的服务器与目录，主进程据此走远程 serve；不带低开销隐式标记。
+    // 选了远程却没有检查通过的设置（检查后又改过输入等）：照样带上「必须远程」，主进程报错拦下，绝不悄悄建成本机会话。
+    if (selectedKind === 'codeagent' && !codeagentLite && codeagentRemoteOn) {
+      opts.codeagentRemote = remotePanel.value() || { invalid: true };
+      opts.codeagentRemoteRequired = true;
+      opts.codeagentRunMode = 'serve';
+      delete opts.lowOverheadServe; delete opts.effort;
+      // 本机选的模型、模型菜单、供应商对服务器上的 CodeAgent 没意义：不带（主进程也会再清一次）。
+      delete opts.model; delete opts.codeagentModelPick; delete opts.codeagentModelProvider; delete opts.codeagentUserModel;
+    }
+    if (selectedKind === 'codeagent' && !opts.codeagentRemote && codeagentPoolRequested()) {
       opts.codeagentAccount = 'pool';
       const pick = codeagentManualPick();
       if (pick) opts.codeagentPoolPick = pick;
@@ -2534,6 +2561,7 @@
   }
 
   let memoryPreflighting = false;
+  let remoteSubmitChecking = false;
   async function submitNewSession() {
     if (submitting || checkingCodeagent || accountSaving || (selectedKind === 'codex' && accountReadError)) return null;
     if (selectedKind === 'codeagent') {
@@ -2542,13 +2570,27 @@
       catch (error) { setError('安装检测失败：' + error.message); return null; }
       finally { checkingCodeagent = false; }
       if (selectedKind !== 'codeagent') return null;
-      if (codeagentSetup.current?.installed === false) { codeagentSetup.showGuide(); return null; }
+      // 远程会话用的是服务器上的 CodeAgent：本机没装也能建（「后台」终端才需要本机 CodeAgent）。
+      if (codeagentSetup.current?.installed === false && !(codeagentRemoteOn && !codeagentLite)) { codeagentSetup.showGuide(); return null; }
     }
     if (DEEPSEEK_ROUTE_KINDS.has(selectedKind) && !companyApiKind(selectedKind) && !deepseekRouteStatus(deepseekRoute).available) {
       setError(`${deepseekProfile.ROUTES[deepseekRoute].label}不可用：${deepseekRouteStatus(deepseekRoute).reason}`);
       return null;
     }
     setError('');
+    // 远程（SSH 试点）：没检查过连接（或改过地址）就先检查；不通就停在面板上，原因和下一步已显示在那里。
+    if (selectedKind === 'codeagent' && !codeagentLite && codeagentRemoteOn) {
+      // 防重入：检查期间再点「创建」不起第二次。
+      if (remoteSubmitChecking) return null;
+      remoteSubmitChecking = true;
+      const submitEl = document.getElementById('new-session-submit');
+      const before = submitEl ? submitEl.textContent : '';
+      if (submitEl) { submitEl.textContent = '检查远程连接…'; submitEl.disabled = true; }
+      let remoteOk = null;
+      try { remoteOk = await remotePanel.ensureChecked(); }
+      finally { remoteSubmitChecking = false; if (submitEl) { submitEl.textContent = before; submitEl.disabled = false; } }
+      if (!remoteOk) { setError('远程连接没通过检查，按上方提示处理后再创建。'); return null; }
+    }
     // 新建前内存预估（2026-12-03 按电脑配置分档）：轻载 / 标准档在可用内存不够时就地建议先休眠几个闲置会话；高配档主进程恒答「不提示」。
     const preflight = window.__hubMemoryPressureBar?.confirmBeforeCreate;
     if (typeof preflight === 'function') {
@@ -2933,6 +2975,9 @@
           if (!saved?.ok) { cardRunModes = { ...cardRunModes, [kind]: before }; setError(`保存运行方式失败：${saved?.error || '未知错误'}`); paint(); }
           return;
         }
+        // 远程：只在这次面板里生效，不保存为默认运行方式。
+        if (runModeSelect.value === 'remote') { codeagentRemoteOn = true; paint(); return; }
+        if (codeagentRemoteOn) { codeagentRemoteOn = false; if ((runModeSelect.value === 'serve' ? 'serve' : 'pty') === codeagentRunMode) { paint(); return; } }
         const previous = codeagentRunMode;
         const previousExplicit = codeagentRunModeExplicit;
         codeagentRunModeExplicit = true;

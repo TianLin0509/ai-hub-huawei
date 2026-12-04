@@ -14,12 +14,34 @@
 (function () {
   const { ipcRenderer } = require('electron');
   const { lineDiff } = require('../core/hub-rules');
+  const { mountPager, positionStore, flattenBlocks } = require('./screen-pager');
   const HUB_VERSION = (() => { try { return require('../package.json').version; } catch { return ''; } })();
   const VIEWS = [['official', '通用规则'], ['mine', '我的规则'], ['scenes', '场景'], ['delivery', '送达情况']];
   const DELIVERY = { system: ['启动时写进系统提示', 'ok'], sent: ['已送达', 'ok'], unconfirmed: ['已发出，待确认', ''], pending: ['发送中', ''], failed: ['发送失败', 'bad'] };
   const REASON = { launch: '会话启动时写入', new: '会话第一条消息', changed: '规则换版后补送', compacted: '上下文压缩后补送' };
 
-  const S = { opened: false, view: 'official', data: null, officialMode: 'read', mineDraft: null, busy: false, lastUpdate: null,
+  // 一个 Tab 一屏（2026-12-05）：长正文、长表格按容器高度分页；页签和各处页码记在本机，下次打开回到原位。
+  const posStore = positionStore(typeof localStorage === 'undefined' ? null : localStorage, 'hub.rules.position');
+  const POS = (p => ({ view: VIEWS.some(([id]) => id === p.view) ? p.view : 'official', pages: p.pages && typeof p.pages === 'object' && !Array.isArray(p.pages) ? p.pages : {} }))(posStore.read());
+  function savePos() { posStore.write({ view: S.view, pages: S.pages }); }
+  let pendingPagers = [];
+  let livePagers = [];
+  // box 的直接子块（或 pick 选出的行）按高度分页；返回页码条，放在 box 后面。
+  function paged(box, key, pick) {
+    const pager = h('div', { class: 'rl-pager', hidden: true },
+      h('button', { type: 'button', class: 'rl-btn', 'data-pager': '-1', text: '上一页' }),
+      h('span', { class: 'rl-pager-info', 'data-pager-info': true }),
+      h('button', { type: 'button', class: 'rl-btn', 'data-pager': '1', text: '下一页' }));
+    box.classList.add('rl-paged');
+    pendingPagers.push(() => mountPager({ box, pager, items: pick, getPage: () => Number(S.pages[key]) || 0, setPage: p => { S.pages[key] = p; savePos(); } }));
+    return pager;
+  }
+  // 原文是给人复制的：不分页，在卡片内滚动，全选复制拿到全文
+  function rawBlock(text, id) {
+    return h('pre', { class: 'rl-raw rl-raw-scroll', id, text: String(text || '') });
+  }
+
+  const S = { opened: false, view: POS.view, pages: POS.pages, data: null, officialMode: 'read', mineDraft: null, busy: false, lastUpdate: null,
     scenes: null, sceneSel: null, sceneMode: 'read', sceneDraft: null };
   let root = null;
 
@@ -115,6 +137,7 @@
   // 切走「我的规则」时草稿留在内存里（S.mineDraft），切回来接着改，不弹对话框。
   function switchView(view) {
     S.view = view;
+    savePos();
     root.querySelectorAll('.rl-tab').forEach(t => { const on = t.dataset.view === view; t.classList.toggle('active', on); t.setAttribute('aria-selected', String(on)); });
     paint();
   }
@@ -144,7 +167,12 @@
     const body = root.querySelector('#rl-body');
     paintSummary();
     if (!S.data) { body.replaceChildren(h('div', { class: 'rl-empty', text: '正在读取规则…' })); return; }
+    pendingPagers = [];
+    // 重绘前断开旧分页的尺寸监听
+    livePagers.forEach(p => p.disconnect()); livePagers = [];
     body.replaceChildren(S.view === 'mine' ? mineView() : S.view === 'scenes' ? scenesView() : S.view === 'delivery' ? deliveryView() : officialView());
+    const mounts = pendingPagers; pendingPagers = [];
+    livePagers = mounts.map(m => m());
     paintBusy();
   }
 
@@ -196,14 +224,15 @@
     const modes = [['read', '排版'], ['raw', '原文'], ['diff', o.previous ? `和 v${o.previous.version} 对比` : '对比']];
     const modeBar = h('div', { class: 'rl-seg' }, ...modes.map(([id, label]) => h('button', { type: 'button', class: S.officialMode === id ? 'on' : '', disabled: id === 'diff' && !o.previousText,
       title: id === 'diff' && !o.previousText ? '还没有上一版可比' : '', onclick: () => { S.officialMode = id; paint(); } }, label)));
-    let content;
+    let content, pager = null;
     if (o.textError) content = h('div', { class: 'rl-note bad', text: o.textError });
-    else if (S.officialMode === 'raw') content = h('pre', { class: 'rl-raw', text: o.text });
+    else if (S.officialMode === 'raw') content = rawBlock(o.text);
     else if (S.officialMode === 'diff' && o.previousText) content = diffView(o.previousText, o.text);
     else content = renderMarkdown(h('div', { class: 'rl-doc' }), o.text);
+    if (!o.textError && S.officialMode !== 'raw') pager = paged(content, 'official:' + (S.officialMode === 'diff' && !o.previousText ? 'read' : S.officialMode), S.officialMode === 'diff' && o.previousText ? null : flattenBlocks);
     const doc = h('div', { class: 'rl-card rl-doc-card' + (o.enabled ? '' : ' dim') },
       h('div', { class: 'rl-row rl-doc-head' }, h('div', { class: 'rl-strong', text: `通用规则正文 · v${o.version}` }), h('span', { class: 'rl-muted', text: `${(o.bytes / 1024).toFixed(1)} KB · 只读，由服务器统一发布` }), h('span', { class: 'rl-spacer' }), modeBar),
-      content);
+      content, pager);
     return h('div', { class: 'rl-view rl-official' }, head, doc);
   }
 
@@ -319,13 +348,15 @@
     const modes = [['read', '排版'], ['edit', '编辑'], ['sent', '实际发送内容']].concat(kb ? [['kb', '知识库索引']] : []);
     const modeBar = coding ? null : h('div', { class: 'rl-seg', id: 'rl-scene-modes' }, ...modes.map(([id, label]) => h('button', { type: 'button', 'data-mode': id, class: S.sceneMode === id ? 'on' : '',
       onclick: () => { S.sceneMode = id; paint(); } }, label)));
-    let content;
+    let content, pager = null;
     if (coding) content = h('div', { class: 'rl-muted', text: '编程开发是默认场景，不额外加载任何东西。要改编程时的规则，去「我的规则」。' });
     else if (sc.error && S.sceneMode !== 'edit') content = h('div', { class: 'rl-note bad', text: sc.error });
-    else if (S.sceneMode === 'sent') content = h('pre', { class: 'rl-raw', id: 'rl-scene-sent', text: sc.sent });
+    else if (S.sceneMode === 'sent') content = rawBlock(sc.sent, 'rl-scene-sent');
     else if (S.sceneMode === 'kb' && kb) content = renderMarkdown(h('div', { class: 'rl-doc', id: 'rl-scene-kb' }), kb.index);
     else if (S.sceneMode === 'edit') content = sceneEditor(sc);
     else content = renderMarkdown(h('div', { class: 'rl-doc' }), sc.body);
+    const pageMode = S.sceneMode === 'kb' && !kb ? 'read' : S.sceneMode;
+    if (!coding && !(sc.error && S.sceneMode !== 'edit') && S.sceneMode !== 'edit' && S.sceneMode !== 'sent') pager = paged(content, 'scene:' + sc.id + ':' + pageMode, flattenBlocks);
     const sizeText = coding ? '' : `实际发送 ${(sc.sentBytes / 1024).toFixed(1)} KB`;
     return h('div', { class: 'rl-scene-detail' },
       h('div', { class: 'rl-card' },
@@ -335,7 +366,7 @@
         h('table', { class: 'rl-table rl-scene-load' }, h('tbody', null, ...rows.map(([k, v]) => h('tr', null, h('th', { text: k }), h('td', { text: v })))))),
       h('div', { class: 'rl-card rl-doc-card' },
         h('div', { class: 'rl-row rl-doc-head' }, h('div', { class: 'rl-strong', text: coding ? '提示词' : '场景提示词' }), h('span', { class: 'rl-muted', text: sizeText }), h('span', { class: 'rl-spacer' }), modeBar),
-        content,
+        content, pager,
         sc.file ? h('div', { class: 'rl-path', text: sc.file }) : null));
   }
 
@@ -364,20 +395,22 @@
 
   function deliveryView() {
     const rows = S.data.deliveries || [];
-    const table = rows.length ? h('table', { class: 'rl-table' },
+    let pager = null;
+    const table = rows.length ? h('div', { class: 'rl-table-box' }, h('table', { class: 'rl-table' },
       h('thead', null, h('tr', null, ...['会话', 'CLI', '状态', '带的规则', '原因', '时间'].map(t => h('th', { text: t })))),
       h('tbody', null, ...rows.map(r => {
         const [label, cls] = r.status ? (DELIVERY[r.status] || [r.status, '']) : ['还没带过', 'muted'];
         return h('tr', null, h('td', { text: r.title || r.sessionId }), h('td', { text: r.kind }), h('td', null, h('span', { class: 'rl-pill ' + cls, text: label })),
           h('td', { text: r.label || '—' }), h('td', { text: r.reason ? (REASON[r.reason] || r.reason) : '—' }), h('td', { text: r.at ? when(r.at) : '—' }));
-      }))) : h('div', { class: 'rl-empty', text: '还没有打开的 AI 会话' });
-    return h('div', { class: 'rl-view' },
-      h('div', { class: 'rl-card' },
+      })))) : h('div', { class: 'rl-empty', text: '还没有打开的 AI 会话' });
+    if (rows.length) pager = paged(table, 'delivery', box => [...box.querySelectorAll('tbody > tr')]);
+    return h('div', { class: 'rl-view rl-delivery' },
+      h('div', { class: 'rl-card rl-delivery-card' },
         h('div', { class: 'rl-row' }, h('div', { class: 'rl-grow' },
           h('div', { class: 'rl-strong', text: '每个会话最近一次带规则的情况' }),
           h('div', { class: 'rl-muted', text: 'Claude、CodeAgent 会话在启动时把规则写进系统提示；其他 AI 随第一条消息送达，「已送达」表示在对话记录里确认看到了规则。「还没带过」的会话会在下一条消息带上。个人基础规则由 CLI 自己读取，不在这张表里。' })),
           h('button', { type: 'button', class: 'rl-btn', 'data-busy-lock': true, text: '刷新', onclick: () => guarded(load) })),
-        table));
+        table, pager));
   }
 
   /* ─────────────── 显隐 ─────────────── */

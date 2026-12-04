@@ -907,7 +907,10 @@ function buildCodeAgentPtyLaunch(id, kind, opts, cwd, env, config, auth = null, 
 // CodeAgent ACP 试点的会话对象：账号和模型沿用 PTY 启动算好的结果，只是不再常驻终端。
 function createCodeAgentServeDriver({ id, opts, cwd, env, config, launch, ptyModule, dataDir }) {
   const serve = require('./codeagent-serve');
-  const host = require('./codeagent-serve-host').acquireHost({ command: config.command, configDir: config.configDir, configDirEnv: config.configDirEnv, cwd: config.configDir, env });
+  // 远程会话（SSH 试点）：serve 跑在服务器上，经 ssh 转发口接入；每个会话一台主机，关会话即断开。卡片和后台终端照常复用。
+  const remote = opts.codeagentRemote || null;
+  const host = remote ? require('./codeagent-remote-host').createRemoteHost({ ...remote, env })
+    : require('./codeagent-serve-host').acquireHost({ command: config.command, configDir: config.configDir, configDirEnv: config.configDirEnv, cwd: config.configDir, env });
   let systemPrompt = '';
   try { if (opts.appendSystemPromptFile) systemPrompt = fs.readFileSync(opts.appendSystemPromptFile, 'utf8'); }
   catch (error) { console.warn('[codeagent-serve] 读取 Hub 规则失败：' + error.message); }
@@ -915,7 +918,9 @@ function createCodeAgentServeDriver({ id, opts, cwd, env, config, launch, ptyMod
   const head = /^[A-Za-z0-9_.-]+$/.test(config.command) ? config.command : `"${path.normalize(String(config.command).replace(/"/g, ''))}"`;
   const quote = value => (/^[A-Za-z0-9_.:\\/=-]+$/.test(value) ? value : `"${String(value).replace(/"/g, '')}"`);
   try { return new (require('./codeagent-serve-session').CodeAgentServeSession)({
-    id, kind: 'codeagent', cwd, host, model: launch.fixedModel || launch.model || opts.codeagentRouteModel || opts.model || '', provider: String(opts.codeagentModelProvider || '').split('/')[0],
+    id, kind: 'codeagent', cwd: remote ? remote.dir : cwd, ...(remote ? { localCwd: cwd } : {}), host, model: launch.fixedModel || launch.model || opts.codeagentRouteModel || opts.model || '', provider: String(opts.codeagentModelProvider || '').split('/')[0],
+    // 远程会话：模型清单在服务器那台的账号里，本机账号的默认模型不一定有；不指定，按远端 CodeAgent 自己的默认。
+    ...(remote ? { model: '', provider: '' } : {}),
     permissionMode: require('./permission-modes').normalize('codeagent', opts.permissionMode) || 'bypassPermissions',
     title: opts.title || '', systemPrompt, profileId: 'codeagent-serve', effort: opts.effort || '', resumeId: opts.resumeCCSessionId || opts.acpSid || undefined,
     restoredRuntime: opts.nativeRuntime, storeDir: path.join(dataDir, 'acp-history'), launch: { env: terminalEnv },
@@ -1994,7 +1999,8 @@ class SessionManager extends EventEmitter {
     if (isCodeAgentEarly && codeAgentReadOnly(opts) && !opts.fixedModel) opts = { ...opts, model: undefined, codeagentModelPick: false, codeagentAccountModel: undefined };
     // 号池（core/codeagent-pool.js）：新建时挑一个号，恢复/分支时回到原来那个号；换的只是配置目录。
     let codeagentPool = null;
-    if (isCodeAgentEarly && (opts.codeagentAccount === 'pool' || opts.codeagentPoolAccount)) {
+    // 远程会话（SSH 试点）用服务器上的 CodeAgent 账号：不挑本机号池。
+    if (isCodeAgentEarly && !opts.codeagentRemote && (opts.codeagentAccount === 'pool' || opts.codeagentPoolAccount)) {
       const resolved = this._resolveCodeAgentPool(opts, codeagentConfig);
       if (resolved.personalFallback) {
         console.log('[codeagent-pool] 号池没有可用的号，这次自动挑号用个人账号');
@@ -2003,7 +2009,7 @@ class SessionManager extends EventEmitter {
         codeagentPool = resolved;
         codeagentConfig = { ...codeagentConfig, configDir: codeagentPool.account.dir };
       }
-    } else if (isCodeAgentEarly && codeAgentRouteModel(opts) && freshLaunch) {
+    } else if (isCodeAgentEarly && !opts.codeagentRemote && codeAgentRouteModel(opts) && freshLaunch) {
       // 个人账号不切默认模型（号主自己日常用的配置）：此刻的默认就是指定模型才开，否则明确报错，不静默换模型。
       // 恢复的会话不核对：按个人账号此刻的默认模型照常起，不「选回」当初的模型（2026-10-19 账号即模型）。
       const routeModel = codeAgentRouteModel(opts);
@@ -2025,7 +2031,8 @@ class SessionManager extends EventEmitter {
     // 冷却短路（core/codeagent-serve-fallback.js）：这个账号的 serve 近期起不来时，除了用户在启动中心亲手点的 CodeAgent-Lite，
     // 一律直接走终端（低开销模式隐式切来的、功能会话、保存的运行方式），不再白等启动超时；亲手点的允许试连一次，连上自动清冷却。
     let serveFallbackReason = '';
-    if (require('./codeagent-run-mode').usesServeRuntime(kind, opts) && (!kind.endsWith('-resume') || !!opts.resumeCCSessionId)) {
+    if (require('./codeagent-run-mode').usesServeRuntime(kind, opts) && (!kind.endsWith('-resume') || !!opts.resumeCCSessionId)
+      && !require('./codeagent-run-mode').remoteAllowed(kind, opts)) {
       const routed = require('./codeagent-serve-fallback').routeAroundCooldown(opts, codeagentConfig?.configDir);
       if (routed.reason) {
         serveFallbackReason = routed.reason;
@@ -2168,7 +2175,16 @@ class SessionManager extends EventEmitter {
     const codeagentPool = launchAccount.codeagentPool;
     const serveLaunchOpts = launchAccount.serveLaunchOpts;
     const codeagentServeFallbackReason = launchAccount.serveFallbackReason;
-    const isCodeAgentServe = require('./codeagent-run-mode').usesServeRuntime(kind, opts) && (!kind.endsWith('-resume') || !!opts.resumeCCSessionId);
+    // 远程 CodeAgent（SSH 试点）：只给允许的会话；不允许的（组队、助理等）去掉远程设置，按原样本机运行。
+    // 用户选了远程却缺失或无效：报错拦下，绝不悄悄建成本机会话（core/codeagent-run-mode.js resolveRemote）。
+    const remoteResolved = require('./codeagent-run-mode').resolveRemote(kind, opts);
+    if (remoteResolved.error) throw new Error(remoteResolved.error);
+    const remoteCodeAgent = remoteResolved.remote;
+    if (opts.codeagentRemote && !remoteCodeAgent) { opts = { ...opts }; delete opts.codeagentRemote; }
+    // 远程会话用服务器上的 CodeAgent 与账号：本机选的模型、模型菜单、供应商一律不带（远端按自己的默认模型）。
+    else if (remoteCodeAgent) opts = { ...opts, codeagentRemote: remoteCodeAgent, codeagentRunMode: 'serve', model: undefined, fixedModel: undefined,
+      codeagentModelPick: false, codeagentModelProvider: undefined, codeagentRouteModel: undefined, codeagentAccountModel: undefined };
+    const isCodeAgentServe = require('./codeagent-run-mode').usesServeRuntime(kind, opts) && (!kind.endsWith('-resume') || !!opts.resumeCCSessionId || !!remoteCodeAgent);
     const isAcp = isAcpKind(kind) || isCodeAgentServe;
     const isDshCli = kind.replace(/-resume$/, '') === 'deepseek-acp';
     // Claude Code、DSH 卡片试点（core/card-run-mode.js）：cardTerminal 表示这次接力到真实终端，走下面现有的 PTY 启动。
@@ -2916,7 +2932,9 @@ class SessionManager extends EventEmitter {
       // CLI 的 --resume 只看当前工作目录对应的记录桶。回落、启动自愈、归档都会复制记录，同一个号于是有几份、各自增长：
       // 续接前把最新的那份放到这个桶（旧的改名备份），否则会"有记录却恢复失败"（A1-15），或接到停在回落那天的旧上下文（R57）。
       opts = { ...opts, ...syncResumeTranscript({ id, kind, opts, cwd: spawnCwd, configDir: codeagentConfig.configDir, cwdFellBack }) };
-      try { codeagentLaunch = buildCodeAgentPtyLaunch(id, kind, opts, spawnCwd, sessionEnv, codeagentConfig, auth, codeagentPool); }
+      // 远程会话：不跑本机 CodeAgent 的参数探测与模型钉选（本机可能没装、模型清单也不是服务器那台的），只带上要接回的对话 ID。
+      if (remoteCodeAgent) codeagentLaunch = { sessionId: opts.resumeCCSessionId || opts.acpSid || null, fixedModel: '', model: '', settingsModel: '', requiresMenu: false, remote: true };
+      else try { codeagentLaunch = buildCodeAgentPtyLaunch(id, kind, opts, spawnCwd, sessionEnv, codeagentConfig, auth, codeagentPool); }
       catch (error) {
         if (error.code === 'SESSION_MODEL_UNAVAILABLE' && !opts.modelCreationContext) this.emit('session-notice', { sessionId: id, level: 'error', persistent: true,
           modelUnavailable: true, originalModel: error.model, suggestedModel: error.suggestedModel, availableModels: error.availableModels, message: error.message });
@@ -2924,7 +2942,7 @@ class SessionManager extends EventEmitter {
       }
       // 只有真正 --resume 已有记录时身份才已知；其余一律清空，等第一个 hook 绑定。
       // 留着一个 CLI 不会用的旧 id，后面每个 hook 都会被当成外来会话丢弃。
-      opts = { ...opts, ...require('./session-model-pin').modelPinFields(codeagentLaunch),
+      opts = { ...opts, ...(codeagentLaunch.remote ? {} : require('./session-model-pin').modelPinFields(codeagentLaunch)),
         model: codeagentLaunch.fixedModel || opts.model,
         resumeCCSessionId: codeagentLaunch.sessionId || undefined,
         resumeTranscriptPath: codeagentLaunch.sessionId ? opts.resumeTranscriptPath : undefined };
@@ -3145,6 +3163,7 @@ class SessionManager extends EventEmitter {
       ...(isNativeCodex ? {runtimeBackend:'codex-app-server',nativeRuntime:ptyProcess.runtime,
         codexApprovalPolicy:opts.approvalPolicy || codexNativePermission(kind, opts).approval,codexSandbox:opts.sandbox || codexNativePermission(kind, opts).sandbox} : {}),
       ...(isCodeAgentServe ? { codeagentRunMode: 'serve', ...(opts.codeagentLiteFeature === true ? { codeagentLiteFeature: true } : {}) } : {}),
+      ...(isCodeAgentServe && remoteCodeAgent ? { codeagentRemote: remoteCodeAgent } : {}),
       ...(codeagentServeFallbackReason ? { codeagentServeFallbackReason } : {}),
       ...(isCardSession ? { cardRunMode: 'card', cardTerminal: opts.cardTerminal === true, ...(dshCardScope ? { cardScope: dshCardScope } : {}) } : {}),
       ...(isAcp ? {runtimeBackend:'acp',nativeRuntime:ptyProcess.runtime,acpSid:opts.acpSid || opts.resumeCCSessionId || null,
@@ -3170,6 +3189,8 @@ class SessionManager extends EventEmitter {
       memoryLinkWarning: memoryLinkWarning || null,
       userContextWarning: userContextWarning || ptyProcess.options?.userContextWarning || null,
       ...(opts.workspaceLabel ? { workspaceLabel: String(opts.workspaceLabel) } : {}),
+      // 远程会话：侧栏项目名显示服务器与远端目录（本机只有一个占位目录），一眼看出它在哪台机器上干活。
+      ...(!opts.workspaceLabel && isCodeAgentServe && remoteCodeAgent ? { workspaceLabel: `远程 ${remoteCodeAgent.target}:${remoteCodeAgent.dir}` } : {}),
       // Hub 招来的团队成员：重拉 CLI 时系统提示同样不带组队指路。Team member: relaunch also skips the team guide.
       ...(opts.hubTeamMember ? { hubTeamMember: true } : {}),
       meetingId: opts.meetingId || null,
@@ -3261,7 +3282,7 @@ class SessionManager extends EventEmitter {
       // 恢复的会话保留上一轮回答里的实际模型（resume-session-handlers 传入）：显示名、侧栏图标在新一轮回答前就对。
       ...(isCodeAgent && typeof opts.codeagentActualModel === 'string' && require('./codeagent-models').isSafeModelId(opts.codeagentActualModel)
         ? { codeagentActualModel: opts.codeagentActualModel.trim() } : {}),
-      ...(isCodeAgent ? { codeagentConfigDir: codeagentConfig.configDir, codeagentIdentityPending: !codeagentLaunch.sessionId,
+      ...(isCodeAgent ? { codeagentConfigDir: codeagentConfig.configDir, codeagentIdentityPending: !codeagentLaunch?.sessionId,
         ...require('./codeagent-model-choice').routeFields(opts),
         ...(typeof opts.codeagentRouteDeferred === 'string' && opts.codeagentRouteDeferred ? { codeagentRouteDeferred: opts.codeagentRouteDeferred } : {}),
         codeagentForkSourceSessionId: opts.forkCCSessionId || opts.codeagentForkSourceSessionId || undefined,
@@ -3331,7 +3352,7 @@ class SessionManager extends EventEmitter {
     this.sessions.set(id, {
       info,
       ...(isCodeAgentServe ? { serveLaunchOpts } : {}),
-      ...(isCodeAgent ? { codeagentSettingsActive: !!codeagentLaunch.settingsModel } : {}),
+      ...(isCodeAgent ? { codeagentSettingsActive: !!codeagentLaunch?.settingsModel } : {}),
       pty: ptyProcess,
       ...(isGemini ? {antigravityEnv:{...sessionEnv}} : {}),
       // 问一下：Claude Code / Codex 终端会话在后台分叉作答，要用和终端同一套环境（公司模型代理、会话 Key、配置目录）。只在内存里，不落盘。
@@ -3510,7 +3531,8 @@ class SessionManager extends EventEmitter {
         } else info.codexSid = bound.threadId;
         try { this._refreshOpenIdentity(id); }
         catch (error) { console.error('[session-owner] PID binding failed:', error.message); }
-        if (bound.cwd) info.cwd = bound.cwd;
+        // 远程会话报回的是服务器上的目录：不写进本机 cwd（恢复时会被当成失效目录回落并误报），远端目录在 codeagentRemote.dir 里。
+        if (bound.cwd && !info.codeagentRemote) info.cwd = bound.cwd;
         if (Object.hasOwn(bound, 'path')) info.transcriptPath = bound.path;
         // Hermes 报的是 custom:<模型>，Hub 显示和恢复都用「线路名/模型」（审查 P1-2）。
         const boundModel = (ptyProcess.options?.kind === 'hermes' && ptyProcess.options.hubModel) || bound.model;
@@ -4599,6 +4621,8 @@ try {
     // 自动会话启动选模型没成、已按 CLI 当前模型照常发（main/ipc/session-handlers.js runCodeAgentPick）：不再回头核固定模型、不再触发选模型，
     // 否则首句又被「原模型不可用」挡住（2026-11-25 审查 P0）。
     if (info.codeagentPickFallback) return;
+    // 远程会话（SSH 试点）：模型由服务器上的 CodeAgent 决定，不按本机账号的模型清单核对（本机没装或清单不同也不拦、不改会话 ID）。
+    if (info.codeagentRemote) return;
     try {
       const requiresSelection = info.codeagentModelPick && !require('./codeagent-model-picker').isPicking(sessionId);
       const pin = pins.resolveCodeAgentPin({ ...info, ...pins.migrateModelPin(info) }, {
@@ -5541,6 +5565,7 @@ try {
         // 用户手动 /welink 连上了 WeLink 个人助手：卡片显示小标、免闲置休眠。显式给 false，断开后 renderer 合并才会清掉。
         welinkLinked: !!(this.welinkLinkedLookup && this.welinkLinkedLookup(info.id)) } : {}),
       ...(info.codeagentLiteFeature === true ? { codeagentLiteFeature: true } : {}),
+      ...(info.codeagentRemote ? { codeagentRemote: info.codeagentRemote } : {}),
       ...(require('./card-run-mode').supportsCardKind(info.kind) ? { cardRunMode: info.cardRunMode === 'card' ? 'card' : 'pty', cardTerminal: info.cardTerminal === true } : {}),
       ...(isAcpKind(info.kind) || info.codeagentRunMode === 'serve' ? {acpSid:info.acpSid,acpProfileId:info.acpProfileId,
         acpCapabilities:info.acpCapabilities,acpConfigOptions:info.acpConfigOptions} : {}),

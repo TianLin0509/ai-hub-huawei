@@ -60,7 +60,11 @@ test('P1-4 建会话登记遇到核对中：等后台查完再试，成功就照
   const read = rel => fs.readFileSync(path.join(__dirname, '..', rel), 'utf8');
   assert.match(read('core/hub-memory-service.js'), /error\?\.code === 'BIRTH_PENDING'\) throw new Error\("正在核对造梦 session 的占用状态，请稍后重试"\)/);
   assert.match(read('main/groupchat/delivery-engine.js'), /error\?\.code==='BIRTH_PENDING'\)throw new Error\('正在核对工作流占用状态，请稍后重试'\)/);
-  assert.match(read('main/ipc/session-handlers.js'), /const freshResult = require\('\.\.\/\.\.\/core\/session-open-ownership'\)\.retryWhenOwnershipBusy\(\(\) => sessionManager\.createSession\(old\.kind/);
+  // 关旧建新抽成 createFresh（远程会话要先等旧对象退出再建）：仍由 retryWhenOwnershipBusy 包 createSession；非远程照旧立即建，远程先 waitForSessionGone。
+  const handlersSrc = read('main/ipc/session-handlers.js');
+  assert.match(handlersSrc, /const createFresh = \(\) => require\('\.\.\/\.\.\/core\/session-open-ownership'\)\.retryWhenOwnershipBusy\(\(\) => sessionManager\.createSession\(old\.kind/);
+  assert.match(handlersSrc, /const freshResult = createFresh\(\);/);
+  assert.match(handlersSrc, /if \(old\.codeagentRemote\) \{\s*return waitForSessionGone\(sessionManager, sessionId\)\.then\(gone => \{[\s\S]{0,200}?createFresh\(\)/);
 });
 
 test('P1-4 真实登记库：另一个 Hub 的占用行冷缓存时，建会话登记自动等后台核对后成功判定为占用', async t => {

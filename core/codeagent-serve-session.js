@@ -41,6 +41,26 @@ class CodeAgentServeSession extends AcpSession {
     // serve 断线后会自己重连并核对这一轮（recover），不按「后端已退出」直接收尾。
     this.finalizeOnDisconnect = false;
     this.host = options.host;
+    // 远程会话（SSH 试点）：ssh 断开后自动重连成功，远端 serve 是新进程——按「serve 已退出」同一条路重新接上原对话。
+    if (this.host?.remote) {
+      // 重连期间卡片上显示「正在重连（第 N 次）」；接上或进终态时收起这一行。
+      this.remoteReconnectNotice = '';
+      const clearReconnectNotice = () => {
+        if (this.remoteReconnectNotice) this.emit('action-error-cleared', this.remoteReconnectNotice);
+        this.remoteReconnectNotice = '';
+      };
+      this.onRemoteReconnecting = ({ attempt, max, delayMs } = {}) => {
+        if (this.closed) return;
+        clearReconnectNotice();
+        this.remoteReconnectNotice = `远程连接断开，正在重连（第 ${attempt}/${max} 次，${Math.round((delayMs || 0) / 1000)} 秒后拨号）…`;
+        this.emit('action-error', this.remoteReconnectNotice);
+      };
+      this.onRemoteReconnected = () => { clearReconnectNotice(); this.remoteServeReplaced = true; if (!this.closed) this.client?.fail?.(new Error('远程连接已自动重连，原 serve 已退出')); };
+      this.onRemoteGaveUp = () => clearReconnectNotice();
+      this.host.on?.('reconnecting', this.onRemoteReconnecting);
+      this.host.on?.('reconnected', this.onRemoteReconnected);
+      this.host.on?.('exit', this.onRemoteGaveUp);
+    }
     this.terminal = null;
     this.terminalStarting = null;
     this.terminalTimer = null;
@@ -238,9 +258,10 @@ class CodeAgentServeSession extends AcpSession {
       // 读一次当前模型支不支持思考（模型清单 supports_thinking），不支持的不发 thinking_config（审查 P1-4）。
       // 不论有没有选过档位都查：之后用思考档按钮或 /effort 切档时也要知道模型支不支持（审查 r2-2）。
       if (this.liteParity?.effort) void this.client?.checkThinking?.().catch(() => {});
-      serveFallback.clearCooldown(this.host?.configDir);
+      if (!this.host?.remote) serveFallback.clearCooldown(this.host?.configDir);
       return result;
     } catch (error) {
+      if (!this.closed && !this.fellBack && this.host?.remote) { this.remoteLost(error?.message || String(error)); throw error; }
       if (!this.closed && !this.fellBack) {
         const reason = error?.message || String(error);
         serveFallback.recordFailure(this.host?.configDir, reason);
@@ -264,11 +285,23 @@ class CodeAgentServeSession extends AcpSession {
   // 已经请 Hub 改回终端时，这条消息肯定没送进 serve：报「改道中、未发送」（notSent），
   async send(text, options = {}) {
     // 改道时旧对象会被关掉（closed），所以这里只看 fellBack。
+    // 远程主机正在重拨 ssh、或会话正在重新接上：等有结果再发（卡片上有「正在重连（第 N 次）」），不在旧连接上发出去丢掉。
+    if (this.host?.remote) await this.waitRemoteSettled();
+    if (this.remoteLostReason) throw Object.assign(new Error(`${this.remoteLostReason}。这条没有发出，点「核对连接」重新连接后再发。`), { notSent: true, remoteLost: true });
     if (this.fellBack) throw serveHandoverError(this.fallbackReason);
     try { return await super.send(text, options); }
     catch (error) {
+      if (this.remoteLostReason && error?.notSent === true) throw Object.assign(new Error(`${this.remoteLostReason}。这条没有发出，点「核对连接」重新连接后再发。`), { notSent: true, remoteLost: true });
       if (this.fellBack && error?.notSent === true) throw serveHandoverError(this.fallbackReason, error);
       throw error;
+    }
+  }
+  // 远程：等主机重拨与会话重接都有结果（最长约 3 分钟，重拨用尽会进终态）。
+  async waitRemoteSettled(limitMs = 180_000) {
+    const until = Date.now() + limitMs;
+    while (!this.closed && !this.remoteLostReason && Date.now() < until && (this.host?.starting || this.recovering)) {
+      if (this.host?.starting) await this.host.starting.catch(() => {});
+      else await new Promise(resolve => setTimeout(resolve, 200));
     }
   }
   acknowledge() {
@@ -502,6 +535,7 @@ class CodeAgentServeSession extends AcpSession {
     const fallBack = reason => {
       if (this.fellBack) return;
       trace(`fallback: ${reason}`);
+      if (this.host?.remote) { this.remoteLost(reason); return; }
       this.fellBack = true;
       serveFallback.recordFailure(this.host?.configDir, reason);
       this.emit('serve-fallback', { reason, phase: 'runtime', hasThread: !!this.threadId, pendingPrompts: this._snapshotPendingPrompts() });
@@ -523,7 +557,9 @@ class CodeAgentServeSession extends AcpSession {
           // serve 进程已经没了（宿主报退出，不是请求超时或事件流断开）：这一轮不可能再从它收到终态。
           // 以前执行中只提示、不重连，会话停在「执行中 + 未连接」，之后每一句都报「ACP 未连接」，点「重发」也一样
           // （2026-11-28 黄区 F05-3，3 分钟不恢复）。现在这一轮照样记结果不明（不自动重发），同时起新 serve 接上同一个对话。
-          const serveGone = /serve 已退出/.test(String(error?.message || '')) || (!!this.host && 'running' in this.host && !this.host.running);
+          // 远程主机自动重连成功（远端换了一代 serve）：同样算「serve 已退出」，生成中也要重新接上，不能停在「结果不明」不动。
+          const serveGone = /serve 已退出/.test(String(error?.message || '')) || (!!this.host && 'running' in this.host && !this.host.running)
+            || (!!this.host?.remote && this.remoteServeReplaced === true);
           if (this.active && !serveGone) {
             this.notice('CodeAgent 连接已断开，当前轮次结果不明，请核对原生会话。');
             return;
@@ -533,7 +569,11 @@ class CodeAgentServeSession extends AcpSession {
           // 「已重新接上」只在真接上之后说（审查 P1-3：以前先说再连，连不上回退终端时前后矛盾）；连不上由 fallBack 说明改回终端。
           // serve 进程没了，这一轮不可能再跑：重连时按会话记录收尾（同 Hub 重启后的恢复），不再报结果不明（Lite 体验补齐 quietResume）。
           this.resumeReason = 'serve-exit';
-          try { await this.reconnect(); trace('reconnected'); }
+          try {
+            await this.reconnect(); trace('reconnected');
+            // 远程：重新接上就清零断线计数，下一次断线从头算（以前一次断线记两次，5 分钟内第二次断就误进终态）。
+            if (this.host?.remote) { this.failures = []; this.remoteServeReplaced = false; }
+          }
           catch (recoverError) { fallBack(recoverError.message); return; }
           finally { this.resumeReason = null; }
           if (hadActive && this.liteParity.quietResume && this.runtime.submission?.status !== 'unknown') {
@@ -549,6 +589,13 @@ class CodeAgentServeSession extends AcpSession {
           return;
         }
         trace(`resubscribe try=${this.failures.length}`);
+        // 远程主机正在自动重连 ssh：等它有结果再重订，不把重连期间的连不上算成失败次数。
+        if (this.host?.remote && this.host.starting) {
+          await this.host.starting.catch(() => {});
+          if (this.closed || this.client !== client) return;
+          // 重连成功时旧连接已被关掉：不再对它重订（必然失败、还会多记一次断线），直接回到循环顶走「重新接上原对话」。
+          if (client.closed) { this.failures.pop(); this.recoveryAgain = true; continue; }
+        }
         try {
           await client._subscribe();
           // 给 close/error 回调机会，检查仍是同一条存活订阅。
@@ -565,12 +612,32 @@ class CodeAgentServeSession extends AcpSession {
     } finally { this.recovering = false; }
   }
 
+  // serve 认的工作目录：本机会话换成真实长路径；远程会话是服务器上的路径，原样给。
+  serveDir() { return this.host?.remote ? String(this.options.cwd || '') : canonicalDir(this.options.cwd); }
+  // 远程连接断了且自动重连也没接上：不回落本机终端（本机没有那个目录），会话进「连接已断开」终态，
+  // 输入框状态行给「核对连接」（重建会话、重新拨 ssh、接回原对话）。这一轮按结果不明收起，不自动重发。
+  remoteLost(reason) {
+    if (this.closed || this.fellBack) return;
+    this.fellBack = true;
+    this.fallbackReason = reason;
+    this.remoteLostReason = reason;
+    console.warn(`[codeagent-remote] ${String(this.id || '').slice(0, 8)} ${reason}`);
+    const message = `${reason}。点「核对连接」重新连接（会接回原对话，不会自动重发）。`;
+    try {
+      if (this.active) { clearTimeout(this.active.timer); clearTimeout(this.active.cancelTimer); this.active.reject(new Error(message)); this.active = null; }
+      this.promptQueue?.hold?.(message);
+      this.apply({ type: 'disconnect', reason: message });
+      this.persist();
+    } catch (error) { console.warn('[codeagent-remote] 记录断开状态失败：' + error.message); }
+    this.emit('action-error', message);
+    this.emit('remote-lost', { reason });
+  }
   terminalArgs() {
     const { host, options } = this;
     return ['--disable-update', '--skip-safe-check',
       ...(options.model ? ['--model', options.model] : []), ...(options.provider ? ['--provider', options.provider] : []),
       ...(options.permissionMode ? ['--permission-mode', options.permissionMode] : []),
-      '--server-url', host.url, '--server-token', host.token, '--server-dir', canonicalDir(options.cwd), '--resume', this.threadId];
+      '--server-url', host.url, '--server-token', host.token, '--server-dir', this.serveDir(), '--resume', this.threadId];
   }
   async attachTerminal({ cols, rows } = {}) {
     if (cols) this.cols = cols;
@@ -591,7 +658,8 @@ class CodeAgentServeSession extends AcpSession {
     if (!this.threadId || this.runtime.connection !== 'connected') throw new Error('CodeAgent 尚未连接');
     const startedAt = Date.now();
     // 终端的工作目录也要用真实长路径，否则 CodeAgent 会认为会话属于别的目录并弹确认。
-    const term = this.options.spawnTerminal({ args: this.terminalArgs(), cols: this.cols, rows: this.rows, cwd: canonicalDir(this.options.cwd) });
+    // 远程会话：工作目录在服务器上，本机终端进程放在本机目录里起（工具调用都在远端 serve 执行）。
+    const term = this.options.spawnTerminal({ args: this.terminalArgs(), cols: this.cols, rows: this.rows, cwd: this.host?.remote ? (this.options.localCwd || require('node:os').homedir()) : canonicalDir(this.options.cwd) });
     this.terminal = term;
     this.watchTerminal(term);
     this.emit('data', '\x1bc');
@@ -675,6 +743,9 @@ class CodeAgentServeSession extends AcpSession {
     }
     this.stopLiteWatch();
     this.closeTerminal();
+    if (this.onRemoteReconnected) this.host.off?.('reconnected', this.onRemoteReconnected);
+    if (this.onRemoteReconnecting) this.host.off?.('reconnecting', this.onRemoteReconnecting);
+    if (this.onRemoteGaveUp) this.host.off?.('exit', this.onRemoteGaveUp);
     try { super.kill(); }
     finally { this.host.release(); }
   }

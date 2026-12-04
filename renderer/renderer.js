@@ -5365,6 +5365,18 @@ function updateFloatingPromptReceipt(receipt) {
 }
 
 ipcRenderer.on('session:prompt-receipt', (_event, receipt) => updateFloatingPromptReceipt(receipt));
+function unmarkCardResent(sessionId, ...texts) {
+  for (const text of new Set(texts)) { try { require('./turn-error-help').unmarkResentByText({ document, sessionId, text }); } catch { /* 恢复不了只是按钮仍灰 */ } }
+}
+// 卡片上的「重启会话并重发」接手重发这段原文（renderer/turn-error-help.js）：收起输入框上方同一段原文的重发条，会话在后台时记着的也删掉。
+window.__hubForgetResendText = (sessionId, text) => {
+  const value = String(text || '').trim();
+  if (!sessionId || !value) return;
+  const saved = composerResendPending.get(sessionId);
+  const list = (Array.isArray(saved) ? saved : saved ? [saved] : []).filter(entry => String(entry?.text || '').trim() !== value);
+  if (list.length) composerResendPending.set(sessionId, list); else composerResendPending.delete(sessionId);
+  for (const bar of document.querySelectorAll('.floating-input-bar')) if (bar.dataset.sessionId === sessionId) bar._resendStrip?.forgetText(value);
+};
 
 // 忙时发出、排在终端里的那条 CLI 没执行（主进程 core/busy-queued-watch.js 判定）：原文放回输入框，挂「确认没收到，重发」条。
 // 不自动重发：CLI 可能把它退回了自己的输入框，或已在别处执行，由用户看一眼终端再决定。
@@ -6023,6 +6035,8 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
     inputHas: text => !!resendBoxRef && !!String(text || '').trim() && readContenteditablePlainText(resendBoxRef).trim() === String(text).trim(),
     // 输入框空着或里面就是这段原文：放回再按正常发送走；输入框里是用户新写的草稿：不动它，直接发这条原文。
     resend: text => {
+      // 这段原文从这里重发了：同会话「后端已退出」卡上的「重启会话并重发」变为不可用（renderer/turn-error-help.js），同一条不发两遍。
+      try { require('./turn-error-help').markResentByText({ document, window, sessionId, text }); } catch { /* 标不上只是卡片按钮还亮着 */ }
       const current = readContenteditablePlainText(inputBox).trim();
       if (!current || current === String(text).trim()) {
         if (!current) { replaceContenteditableText(inputBox, text); saveFloatingInputDraft(sessionId, inputBox); }
@@ -6030,6 +6044,9 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
       } else sendInput(text);
     },
   });
+  // 重发条又挂出同一段原文（刚才那次没发出去）：卡片上被标「已重发」的按钮恢复可点（renderer/turn-error-help.js）。
+  { const strip = bar._resendStrip, show = strip.show;
+    strip.show = entry => { show(entry); try { require('./turn-error-help').unmarkResentByText({ document, sessionId, text: entry?.text }); } catch { /* 恢复不了只是按钮仍灰 */ } }; }
   // Lite 输入框 Esc 停止前的检查：有可见的对话框、模态层、菜单或浮层时不停（Esc 交给它们关闭）。
   const LITE_ESC_OVERLAYS = 'dialog[open],[role="dialog"],[role="menu"],[role="listbox"],[aria-modal="true"],.modal,.modal-overlay,.popover,.dropdown-menu,.context-menu,.slash-picker,.mention-picker';
   const liteEscOverlayOpen = () => [...document.querySelectorAll(LITE_ESC_OVERLAYS)].some(el => {
@@ -7064,6 +7081,8 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
       // 用户点停止撤回的排队原话（引擎侧 CLAUDE_SUBMISSION_CANCELLED + notSent）：原文由停止那一次统一放回输入框
       // （nativeRuntime.returnedToInput），这里不再按「没发出」另放一份、也不亮重发条，免得输入框里出现两份。
       const returnedByStop = !!result?.notSent && [result?.error, result?.code].includes('CLAUDE_SUBMISSION_CANCELLED');
+      // 明确没发成（含唤醒失败、会话在后台时）：若是从重发条发的，撤回卡片上的「已重发」标记（renderer/turn-error-help.js）。
+      if (!result || (result.ok === false && !result.unconfirmed)) unmarkCardResent(sessionId, userText, text);
       // 唤醒期间输入栏会重建：下面的放回原文、重发条、运行状态都对此刻页面上的那一份做（审查 r1 P1-3）。
       const { inputBox, bar, session } = liveComposerFor(sessionId, inputBoxAtSend, barAtSend, sessionAtSend);
       // 结果回来了（含唤醒失败提前返回）：不论走哪个分支，命令计时都停。
@@ -7249,6 +7268,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
       }
       if (delivery.status === 'confirmed' || delivery.status === 'content-mismatch') return;
       console.warn('[floating-input] send-prompt IPC failed:', err && err.message);
+      unmarkCardResent(sessionId, userText, text);
       if (isNativeAgent(session)) showToast('发送未完成：' + err.message, 'error');
       else reportFloatingSendFailure(sessionId, inputBox, text, err && err.message || '发送通道异常', clientSubmissionId);
       updateFloatingPromptReceipt({ sessionId, clientSubmissionId, status: 'failed' });

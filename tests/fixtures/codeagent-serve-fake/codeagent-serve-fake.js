@@ -91,6 +91,9 @@ server.listen(Number(opts.port), opts.host || '127.0.0.1');
 function scriptedSessions() {
   const streams = new Set();
   const sessions = new Map();
+  // SERVE_FAKE_STORE=<文件>：会话登记落盘，新起的假 serve 读回（模拟真 serve 按磁盘记录恢复会话，远程重连用）。
+  const store = process.env.SERVE_FAKE_STORE;
+  if (store && fs.existsSync(store)) { try { for (const [id, info] of Object.entries(JSON.parse(fs.readFileSync(store, 'utf8')))) sessions.set(id, info); } catch { /* 坏文件当空 */ } }
   const users = new Map();
   const used = new Map();
   const timers = new Map();
@@ -155,6 +158,7 @@ function scriptedSessions() {
           const id = 'ses_main_' + randomUUID().slice(0, 8);
           const info = { id, title: body.title || '', model: body.model || { providerID: 'w3', id: 'GLM-5.2-WX-Auto' } };
           sessions.set(id, info);
+          if (store) fs.writeFileSync(store, JSON.stringify(Object.fromEntries(sessions)));
           send(res, 200, info);
         });
         return true;

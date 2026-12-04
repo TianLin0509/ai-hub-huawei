@@ -81,7 +81,8 @@
    "renderer/optional-features.js",
    "renderer/session-welcome.js",
    "renderer/theme-controller.js",
-   "renderer/launch-center-lead-picker.js"
+   "renderer/launch-center-lead-picker.js",
+   "renderer/codeagent-remote-panel.js"
   ],
   "update": [
    "core/completion-notifier.js",

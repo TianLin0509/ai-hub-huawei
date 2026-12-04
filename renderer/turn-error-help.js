@@ -180,6 +180,7 @@ function enhanceCard(card) {
   last.parentNode.insertBefore(help, last);
   last.parentNode.insertBefore(raw, last);
   raw.append(last);
+  paintResent(card);
   // 新用户引导①（renderer/newbie-hints.js）：鉴权或权限类报错时在说明下面加一行「先在命令行跑通 CodeAgent」；老用户这个钩子不存在。
   try { doc.defaultView?.__newbieHints?.onAuthError?.({ help, kind: info.kind, text: last.textContent, session, sessionId: card?.dataset?.sessionId || '' }); } catch { /* 引导失败不影响报错卡 */ }
   return true;
@@ -205,27 +206,98 @@ function userTextBefore(card, win) {
   return '';
 }
 
+// 同一条消息只重发一次（2026-12-05）：后端退出那一轮，卡片上有「重启会话并重发」，输入框上方还有原有的
+// 「确认没收到，重发」条（提交结果记成了不明）。两处都点会把同一条发两遍：哪一处先生效，另一处就收起或变为不可用。
+// 按「会话 | 这一轮」记下已重发（或正在重发）的卡片，切会话回来卡片重绘后按钮照样是不可用。
+const resentCards = new Map();
+const RESENT_CAP = 200;
+function setResent(key, mark) {
+  resentCards.delete(key);
+  resentCards.set(key, mark);
+  // 只留最近的若干条，老的按写入先后丢掉（会话一直开着也不会越积越多）。
+  while (resentCards.size > RESENT_CAP) resentCards.delete(resentCards.keys().next().value);
+}
+const cardKey = card => (card?.dataset?.sessionId || '') + '|' + (card?.dataset?.turnId || '');
+// 卡片可能已重绘（切会话、局部刷新）：按「会话 | 这一轮」在页面上现找活着的那个按钮；找不到再用手里那个。
+function liveButton(card, doc, fallback) {
+  if (card?.isConnected !== false) { const own = card?.querySelector?.('[data-teh="restart-resend"]'); if (own) return own; }
+  const key = cardKey(card);
+  for (const button of doc?.querySelectorAll?.('[data-teh="restart-resend"]') || []) if (cardKey(button.closest?.('.turn-card')) === key) return button;
+  return fallback || null;
+}
+function paintResent(card) {
+  const mark = resentCards.get(cardKey(card));
+  const button = mark && card.querySelector?.('[data-teh="restart-resend"]');
+  if (!button) return false;
+  button.disabled = true;
+  button.textContent = mark.label;
+  if (mark.title) button.title = mark.title;
+  return true;
+}
+// 输入框上方的重发条把这段原文重发了：同会话里按同一找法认出是这段原文的「后端已退出」卡，按钮变为不可用并写「已重发」。
+function markResentByText({ document: doc, window: win, sessionId, text } = {}) {
+  const value = String(text || '').trim();
+  if (!doc || !sessionId || !value) return 0;
+  const t = (s, ...args) => require('../core/i18n').t(s, ...args);
+  let n = 0;
+  for (const button of doc.querySelectorAll('[data-teh="restart-resend"]')) {
+    const card = button.closest?.('.turn-card');
+    if (!card || card.dataset.sessionId !== sessionId || resentCards.has(cardKey(card))) continue;
+    if (userTextBefore(card, win) !== value) continue;
+    setResent(cardKey(card), { label: t('已重发'), title: t('这条已从输入框上方的重发条重发过，不再重复发送'), byStrip: value });
+    paintResent(card); n++;
+  }
+  return n;
+}
+// 重发条那次没发出去（重发条又挂出同一段原文、发送报错，例如后端已断开）：撤回上面的标记，卡片按钮恢复可点，仍有一个能用的重发入口。
+// 先按会话清标记（卡片此刻可能不在页面上：切走了、还没重绘），再把页面上还在的按钮恢复；切回来重绘时也就不再灰显。
+function unmarkResentByText({ document: doc, sessionId, text } = {}) {
+  const value = String(text || '').trim();
+  if (!sessionId || !value) return 0;
+  const gone = new Set();
+  for (const [key, mark] of resentCards) if (key.startsWith(sessionId + '|') && mark.byStrip === value) { resentCards.delete(key); gone.add(key); }
+  for (const button of doc?.querySelectorAll?.('[data-teh="restart-resend"]') || []) {
+    if (!gone.has(cardKey(button.closest?.('.turn-card')))) continue;
+    button.disabled = false;
+    button.textContent = require('../core/i18n').t(ACTION_LABELS['restart-resend']);
+    button.removeAttribute?.('title');
+  }
+  return gone.size;
+}
+
 // 重启会话并重发（和错误卡 known:session-restart-resend 同一条路：原地重启 → 等就绪 → 原文再发一次）。
 // 先给看要重发的正文；按钮文字一路说明在做哪一步，取消就复原，失败落到「重发失败，点此再试」并说原因。
 async function restartResend({ card, window: win, ipcRenderer, confirm }) {
+  if (resentCards.has(cardKey(card))) { paintResent(card); return false; }
   const t = (text, ...args) => require('../core/i18n').t(text, ...args);
-  const button = card.querySelector('[data-teh="restart-resend"]');
-  const original = button ? button.textContent : '';
-  const say = text => { if (button) button.textContent = text; };
+  const doc = card.ownerDocument || win?.document;
+  const first = card.querySelector('[data-teh="restart-resend"]');
+  const original = first ? first.textContent : '';
+  // 每次写按钮都现找活着的那个：等重启、等就绪期间卡片可能已重绘，终态不能只写到旧按钮上。
+  const btn = () => liveButton(card, doc, first);
+  let key = null;
+  const say = text => { const b = btn(); if (b) b.textContent = text; if (key && resentCards.get(key)?.busy) setResent(key, { label: text, busy: true }); };
+  const enable = on => { const b = btn(); if (b) b.disabled = !on; };
   const toast = message => {
     if (typeof win?.HubErrorCard?.showErrorToast === 'function') win.HubErrorCard.showErrorToast(message, { area: 'model-service', sessionId: card.dataset.sessionId || '' });
     else if (typeof win?.showToast === 'function') win.showToast(message, 'error');
   };
-  const fail = message => { say(t('重发失败，点此再试')); if (button) button.disabled = false; toast(message); return false; };
+  const fail = message => { if (key) resentCards.delete(key); say(t('重发失败，点此再试')); enable(true); toast(message); return false; };
   const sessionId = card.dataset.sessionId || win?.activeSessionId || '';
   const text = userTextBefore(card, win);
   if (!sessionId || !text || !ipcRenderer) return fail(t('认不出要重发哪条消息，请在输入框里重新发送'));
-  if (button) button.disabled = true;
+  enable(false);
   say(t('请确认要重发的正文…'));
   let ok = false;
   try { ok = await (confirm || win?.__hubConfirmCardResend)({ text, sessionLabel: sessionId }); }
   catch (error) { return fail(t('没能打开确认框：{0}', error?.message || String(error))); }
-  if (!ok) { say(original); if (button) button.disabled = false; return false; }
+  if (!ok) { say(original); enable(true); return false; }
+  // 确认框开着时用户点了输入框上方的重发条：那边已经发了，这里不再发。
+  if (resentCards.has(cardKey(card))) { const b = btn(); paintResent(b?.closest?.('.turn-card') || card); return false; }
+  key = cardKey(card);
+  setResent(key, { label: t('正在重启会话…'), busy: true });
+  // 从这里起只由这个按钮重发：收起输入框上方同一段原文的「确认没收到，重发」条，免得再点一次发两遍。
+  try { win?.__hubForgetResendText?.(sessionId, text); } catch { /* 收不起只是多一条提示 */ }
   try {
     say(t('正在重启会话…'));
     const r = typeof win?.__hubRestartSessionInPlace === 'function' ? await win.__hubRestartSessionInPlace(sessionId) : await ipcRenderer.invoke('restart-session', sessionId);
@@ -235,7 +307,9 @@ async function restartResend({ card, window: win, ipcRenderer, confirm }) {
     if (!sent || (sent.ok === false && !sent.unconfirmed)) throw new Error(t('已重启，但重发没成功：{0}', sent?.message || sent?.error || t('原因不明')));
     // 输入框里放回的同一段原文已经发出，清掉，免得用户以为还没发（同错误卡 known:session-restart-resend）。
     try { win?.__hubClearFloatingDraftIf?.(sessionId, text); } catch { /* 清不掉只是输入框里多留一份原文 */ }
-    say(sent.unconfirmed ? t('已重发，送达待确认') : t('已重启并重发'));
+    const done = sent.unconfirmed ? t('已重发，送达待确认') : t('已重启并重发');
+    setResent(key, { label: done });
+    say(done); enable(false);
     return true;
   } catch (error) { return fail(error?.message || String(error)); }
 }
@@ -307,4 +381,4 @@ function install({ document: doc, window: win, ipcRenderer }) {
   });
 }
 
-module.exports = { classifyError, isErrorLine, enhanceCard, quotaAutoText, renderHelp, runAction, install, supportsCompact, actionsFor, ACTION_LABELS };
+module.exports = { classifyError, isErrorLine, enhanceCard, quotaAutoText, renderHelp, runAction, install, supportsCompact, actionsFor, markResentByText, unmarkResentByText, ACTION_LABELS };

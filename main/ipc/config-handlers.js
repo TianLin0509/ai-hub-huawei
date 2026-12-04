@@ -775,6 +775,27 @@ function registerConfigIpc(ipcMain, deps) {
 
   ipcMain.handle('get-hub-config-raw', () => toEditableConfig(require('../../core/codex-global-account').currentConfig()));
 
+  // 远程 CodeAgent（SSH 试点）：启动中心的「检查连接」与最近用过的服务器（最多 5 个，不存密码）。
+  ipcMain.handle('codeagent-remote:recent', () => {
+    try {
+      const list = readConfigJsonForUpdate().codeagentRemoteRecent;
+      return { ok: true, items: require('../../core/codeagent-remote-host').rememberRecent(list, null) };
+    } catch (error) { return { ok: false, items: [], error: error.message }; }
+  });
+  ipcMain.handle('codeagent-remote:precheck', async (_e, payload = {}) => {
+    const remoteHost = require('../../core/codeagent-remote-host');
+    const input = { target: payload.target, dir: payload.dir, command: payload.command };
+    const result = await remoteHost.precheck(input).catch(error => ({ ok: false, code: 'error', message: error.message, hint: '' }));
+    if (result.ok) {
+      try {
+        const raw = readConfigJsonForUpdate();
+        raw.codeagentRemoteRecent = remoteHost.rememberRecent(raw.codeagentRemoteRecent, { target: result.target, dir: result.dir, command: result.command });
+        saveConfig(raw);
+      } catch (error) { console.warn('[codeagent-remote] 记最近服务器失败：' + error.message); }
+    }
+    return result;
+  });
+
   ipcMain.handle('claude:set-launch-account', async (_e, payload = {}) => {
     try {
       const profiles = require('../../core/claude-subscription-profiles');

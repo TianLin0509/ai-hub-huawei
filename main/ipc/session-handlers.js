@@ -1145,7 +1145,7 @@ function registerSessionIpc(ipcMain, deps) {
   }
   // 真正退出时停掉自动读取，并结束正在跑的临时 serve（手动刷新、读模型清单起的也算），否则它会留在后台。
   require('../../core/codeagent-quota-auto-refresh').installQuotaQuitCleanup({ app,
-    stopAutoRefresh: () => quotaAutoRefresh?.stop(), shutdownServes: () => { require('../../core/dsh-card-host').shutdownDshCardHosts(); require('../../core/codeagent-serve-host').shutdownHosts(); return require('../../core/codeagent-serve').shutdownTempServes(); } });
+    stopAutoRefresh: () => quotaAutoRefresh?.stop(), shutdownServes: () => { require('../../core/dsh-card-host').shutdownDshCardHosts(); require('../../core/codeagent-serve-host').shutdownHosts(); require('../../core/codeagent-remote-host').shutdownRemoteHosts(); return require('../../core/codeagent-serve').shutdownTempServes(); } });
   if (deps.lanPoolService) deps.lanPoolService.quotaReader = () => quotaPanel.snapshot();
   ipcMain.handle('codeagent:quota-panel', async (_event, payload = {}) => {
     try {
@@ -2145,7 +2145,9 @@ function registerSessionIpc(ipcMain, deps) {
     if (!channelCold && overrides && (old.runtimeBackend === 'codex-app-server' || old.runtimeBackend === 'claude-stream-json' || (nativeCodex && !nativeCodex.isCliProvider) || sessionManager.getNativeClaude?.(sessionId))) {
       return { ok: false, error: 'restart-overrides-unsupported', message: '原生后端会话不支持按新模型重启' };
     }
-    const relaunchAcp = options.relaunch === true && old.runtimeBackend === 'acp';
+    // 远程会话（SSH 试点）的「核对连接」/重启：不复用旧连接对象（旧远程主机已判定断开、会拒绝再拨），
+    // 一律按原远程目标重建（有原生会话就休眠后恢复，没有就关旧建新），新会话起一台新远程主机。
+    const relaunchAcp = (options.relaunch === true || !!old.codeagentRemote) && old.runtimeBackend === 'acp';
     if (old.purpose !== 'xresearch-research' && !relaunchAcp && (old.runtimeBackend === 'codex-app-server' || (nativeCodex && !nativeCodex.isCliProvider))) {
       const native = nativeCodex;
       if (!native) return {ok:false,error:'unmanaged-codex',message:'旧 Codex 进程尚未接管；请先在原会话结束工作并关闭，再恢复'};
@@ -2155,7 +2157,7 @@ function registerSessionIpc(ipcMain, deps) {
     if (old.purpose === 'xresearch-research') {
       return { ok: false, error: 'protected-session', message: '扩展投研任务不能从这里重启' };
     }
-    const native = options.cardSwitch || channelCold ? null : sessionManager.getNativeClaude?.(sessionId);
+    const native = options.cardSwitch || channelCold || relaunchAcp ? null : sessionManager.getNativeClaude?.(sessionId);
     if (native) {
       return native.reconnect({ stopActive: true }).then(() => sessionManager.getSession(sessionId))
         .catch(error => ({ ok: false, error: 'native-reconnect-failed', message: error.message }));
@@ -2163,7 +2165,8 @@ function registerSessionIpc(ipcMain, deps) {
 
     // CodeAgent-Lite 首轮就没连上：还没有原生会话可恢复（也还没拿到恢复能力），按原参数改建终端会话（同一会话 ID），
     // 不再报「未绑定原生会话 ID」。已绑定的照旧走下面按原历史恢复。
-    if (options.serveFallback === true && /^codeagent(?:-resume)?$/.test(String(old.kind || ''))
+    // 远程会话（SSH 试点）不改建本机终端：本机没有那个目录。
+    if (options.serveFallback === true && /^codeagent(?:-resume)?$/.test(String(old.kind || '')) && !old.codeagentRemote
         && !nativeSessionIdentity(old) && !old.ccSessionId && !old.acpSid) {
       return relaunchServeAsPty(old, options).catch(error => ({ ok: false, error: 'serve-fallback-failed', message: error?.message || String(error) }));
     }
@@ -2212,10 +2215,12 @@ function registerSessionIpc(ipcMain, deps) {
     // creates a fresh shell while retaining the Hub card's UX metadata.
     sessionManager.closeSession(sessionId);
     // 登记打开时遇到「进程身份核对中」会等后台查完再试（retryWhenOwnershipBusy，审查 P1-4）。
-    const freshResult = require('../../core/session-open-ownership').retryWhenOwnershipBusy(() => sessionManager.createSession(old.kind, {
+    const createFresh = () => require('../../core/session-open-ownership').retryWhenOwnershipBusy(() => sessionManager.createSession(old.kind, {
       id: old.id,
       ...(old.title ? { title: old.title } : {}),
       cwd: old.cwd,
+      // 远程会话（SSH 试点）：首连就失败、还没有原生会话可恢复时，「核对连接」按原远程目标重建，仍是远程，不落本机。
+      ...require('../../core/codeagent-run-mode').remoteRelaunchOpts(old),
       meetingId: old.meetingId || undefined,
       ...(old.workspaceLabel ? { workspaceLabel: old.workspaceLabel } : {}),
       ...(old.hubTeamMember ? { hubTeamMember: true } : {}),
@@ -2240,6 +2245,15 @@ function registerSessionIpc(ipcMain, deps) {
       sendToRenderer('session-created', { session: fresh });
       return fresh;
     };
+    // 远程会话（SSH 试点）的会话对象要异步收尾（断开 ssh、收远端 serve），立刻按同一 ID 新建会撞上「会话仍然存在」，
+    // 会话就此消失；先等旧对象真正退出再建（同上面休眠恢复的做法）。
+    if (old.codeagentRemote) {
+      return waitForSessionGone(sessionManager, sessionId).then(gone => {
+        if (!gone) return { ok: false, error: 'restart-exit-timeout', message: '重新连接失败：旧连接迟迟没有关闭，请稍后再点「核对连接」' };
+        return Promise.resolve(createFresh()).then(announce);
+      }).catch(error => ({ ok: false, error: 'remote-relaunch-failed', message: `重新连接失败：${error?.message || error}` }));
+    }
+    const freshResult = createFresh();
     return freshResult?.then ? freshResult.then(announce) : announce(freshResult);
   }
 

@@ -161,6 +161,9 @@ function _buildSessionPayload(hubId, data, existing = loadSessionFile(hubId)) {
     codeagentPoolAccount: typeof data.codeagentPoolAccount === 'string' ? data.codeagentPoolAccount : null,
     codeagentConfigDir: typeof data.codeagentConfigDir === 'string' ? data.codeagentConfigDir : null,
     ...(data.codeagentRunMode === 'serve' && data.channelPrimary !== 'structured' ? { codeagentRunMode: 'serve', ...(data.codeagentLiteFeature === true ? { codeagentLiteFeature: true } : {}) } : {}),
+    // 远程 CodeAgent（SSH 试点）：服务器地址与远端目录（不含密码），恢复时重新拨 ssh 接回原对话。
+    ...(data.codeagentRunMode === 'serve' && data.codeagentRemote && require('./codeagent-remote-host').normalizeRemote(data.codeagentRemote).ok
+      ? { codeagentRemote: require('./codeagent-remote-host').normalizeRemote(data.codeagentRemote).remote } : {}),
     // 卡片试点：Hub 重启后回到卡片方式，不记「当时开着终端」。
     ...(data.cardRunMode === 'card' && data.channelPrimary !== 'structured' ? { cardRunMode: 'card', ...(typeof data.cardScope === 'string' && /^[a-f0-9]{24}$/.test(data.cardScope) ? { cardScope: data.cardScope } : {}) } : {}),
     ...(data.channelPrimary === 'structured' && typeof data.cardScope === 'string' && /^[a-f0-9]{24}$/.test(data.cardScope) ? { cardScope: data.cardScope } : {}),

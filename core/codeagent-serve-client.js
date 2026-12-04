@@ -130,7 +130,8 @@ class CodeAgentServeClient extends EventEmitter {
     this.liteParity = require('./codeagent-lite-parity').normalizeLiteParity(liteParity);
     this.children = new Map();
     // 供应商可能带分组后缀（providerId/group）：serve 只认 providerId。
-    Object.assign(this, { host, cwd: canonicalDir(cwd), model, provider: String(provider || '').split('/')[0], permissionMode, title, systemPrompt });
+    // 远程主机（SSH 试点）的目录在服务器上：不做本机长路径转换，原样给 serve。
+    Object.assign(this, { host, cwd: host?.remote ? String(cwd || '') : canonicalDir(cwd), model, provider: String(provider || '').split('/')[0], permissionMode, title, systemPrompt });
     this.query = '?directory=' + encodeURIComponent(this.cwd);
     this.sessionId = null;
     this.incoming = new Map();
@@ -232,10 +233,16 @@ class CodeAgentServeClient extends EventEmitter {
     this.deltaReady.clear();
     if (this.pending && !this.pending.recoveryTimer) {
       const pending = this.pending;
-      pending.recoveryTimer = setTimeout(() => {
-        if (this.pending === pending) this.markUnknown();
-      }, this.recoveryResultMs);
-      pending.recoveryTimer.unref?.();
+      // 远程主机还在按退避重拨 ssh（最长约 2 分钟）：重连有结果前不先判「结果不明」，到点再看一次。
+      const arm = () => {
+        pending.recoveryTimer = setTimeout(() => {
+          if (this.pending !== pending) return;
+          if (this.host?.remote && this.host.starting && !this.closed) { arm(); return; }
+          this.markUnknown();
+        }, this.recoveryResultMs);
+        pending.recoveryTimer.unref?.();
+      };
+      arm();
     }
     // 断开前的出字不能证明新订阅在送内容：只认重订之后的。
     if (this.pending) { this.pending.lastLiveAt = 0; this.watchTranscript(this.pending); }

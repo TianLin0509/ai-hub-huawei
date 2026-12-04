@@ -13,6 +13,7 @@ const RESUME_META_FIELDS = [
   'acpSid',
   'codeagentRunMode',
   'codeagentLiteFeature',
+  'codeagentRemote',
   'featureAgent',
   'featureAgentChoice',
   'cardRunMode',
@@ -391,6 +392,8 @@ function handlePersistSessions(list, meetingList, deps, { deferStateSave = false
     // 运行方式、Lite 标记与功能选型以主进程为准（渲染层漏带时 Hub 重启后会被当成 PTY 会话或选型已变）。
     if (authoritative?.codeagentRunMode === 'serve') session.codeagentRunMode = 'serve';
     if (authoritative?.codeagentLiteFeature === true) session.codeagentLiteFeature = true;
+    // 远程 CodeAgent（SSH 试点）的目标与目录以主进程为准：漏带时 Hub 重启后会被当成本机会话。
+    if (authoritative?.codeagentRemote) session.codeagentRemote = authoritative.codeagentRemote;
     // 团队成员标记只在主进程定（招人时写入），渲染层自动保存漏带时以主进程为准。
     if (authoritative?.hubTeamMember === true) session.hubTeamMember = true;
     if (authoritative?.featureAgent) { session.featureAgent = authoritative.featureAgent; session.featureAgentChoice = authoritative.featureAgentChoice || ''; }

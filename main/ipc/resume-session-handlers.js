@@ -382,6 +382,8 @@ function createResumeSessionHandler(deps) {
       ...(/^codeagent(?:-resume)?$/.test(meta.kind) && !meta.ccSessionId && !codeagentFork.forkCCSessionId && !meta.codeagentPrefixFork
         && require('../../core/codeagent-prefix-branch').hadConversation(meta) ? { codeagentResumeNoIdentity: true } : {}),
       ...(meta.codeagentConfigDir && /^codeagent(?:-resume)?$/.test(meta.kind) ? { codeagentConfigDir: meta.codeagentConfigDir } : {}),
+      // 远程 CodeAgent（SSH 试点）：恢复时照原服务器与目录重新连接（没聊过、没有对话号的也回远程，不落到本机）。
+      ...(/^codeagent(?:-resume)?$/.test(meta.kind) ? require('../../core/codeagent-run-mode').remoteRelaunchOpts(meta) : {}),
       ...(meta.codeagentRunMode === 'serve' && meta.ccSessionId && /^codeagent(?:-resume)?$/.test(meta.kind) ? { codeagentRunMode: 'serve',
         // 功能选了 CodeAgent-Lite 的后台会话：恢复时仍走共享 serve。
         ...(meta.codeagentLiteFeature === true ? { codeagentLiteFeature: true } : {}) } : {}),

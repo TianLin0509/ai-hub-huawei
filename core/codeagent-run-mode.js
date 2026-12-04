@@ -9,8 +9,19 @@ const SERVE = 'serve';
 const normalizeRunMode = value => (value === SERVE ? SERVE : PTY);
 const EXCLUDED_PURPOSES = new Set(['avatar-agent', 'company-assistant', 'company-forum', 'company-ai', 'hub-assistant', 'hub-photo-assistant']);
 
+// 远程 CodeAgent（SSH 试点，core/codeagent-remote-host.js）：只给启动中心手动新建的普通 CodeAgent 会话；
+// 组队、会议、助理、功能会话与选择历史恢复入口一律不走远程（带了也去掉，按原样本机运行）。
+function remoteAllowed(kind, opts = {}) {
+  if (String(kind || '').replace(/-resume$/, '') !== 'codeagent') return false;
+  if (!opts.codeagentRemote || typeof opts.codeagentRemote !== 'object') return false;
+  if (opts.resumePicker || opts.meetingId || opts.teamId || opts.teamRole || opts.hubTeamMember || opts.codeagentLiteFeature === true) return false;
+  if (opts.purpose && EXCLUDED_PURPOSES.has(opts.purpose)) return false;
+  return require('./codeagent-remote-host').normalizeRemote(opts.codeagentRemote).ok;
+}
+
 function usesServeRuntime(kind, opts = {}) {
   if (String(kind || '').replace(/-resume$/, '') !== 'codeagent') return false;
+  if (remoteAllowed(kind, opts)) return true;
   if (normalizeRunMode(opts.codeagentRunMode) !== SERVE) return false;
   if (opts.resumePicker || opts.meetingId || opts.teamId || opts.teamRole) return false;
   if (opts.codeagentLiteFeature === true) return true;
@@ -22,4 +33,19 @@ function withRunModeInJson(raw, mode) {
   return { ...raw, runtime: { ...runtime, codeagentRunMode: normalizeRunMode(mode) } };
 }
 
-module.exports = { PTY, SERVE, EXCLUDED_PURPOSES, normalizeRunMode, usesServeRuntime, withRunModeInJson };
+// 新建会话时的远程设置：允许且有效 → 规范化后的远程目标；用户明确选了远程（codeagentRemoteRequired）却缺失或无效 → 报错拦下，
+// 绝不悄悄建成本机会话；组队、助理等不允许远程的会话 → 去掉远程设置按本机运行（这些入口本来就不出现远程选项）。
+const REMOTE_INVALID_MESSAGE = '远程设置缺失或无效，没有创建会话：请在「远程（SSH，试点）」里重新点「检查连接」，通过后再创建。';
+function resolveRemote(kind, opts = {}) {
+  if (!opts.codeagentRemote && opts.codeagentRemoteRequired !== true) return { remote: null };
+  const isCodeAgent = String(kind || '').replace(/-resume$/, '') === 'codeagent';
+  const norm = require('./codeagent-remote-host').normalizeRemote(opts.codeagentRemote);
+  if (opts.codeagentRemoteRequired === true && isCodeAgent && !norm.ok) return { error: REMOTE_INVALID_MESSAGE };
+  return { remote: remoteAllowed(kind, opts) ? norm.remote : null };
+}
+// 重建会话（「核对连接」、首连失败后重开）：远程会话带上原远程目标并标成必须远程，仍走远程主机，不落本机。
+function remoteRelaunchOpts(old = {}) {
+  return old && old.codeagentRemote ? { codeagentRemote: old.codeagentRemote, codeagentRemoteRequired: true, codeagentRunMode: SERVE } : {};
+}
+
+module.exports = { PTY, SERVE, EXCLUDED_PURPOSES, normalizeRunMode, usesServeRuntime, remoteAllowed, resolveRemote, remoteRelaunchOpts, REMOTE_INVALID_MESSAGE, withRunModeInJson };

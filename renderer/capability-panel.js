@@ -8,6 +8,7 @@ const {presentation,mcpSharing,ORIGINS}=require('../core/capability-presentation
 const { SERVICES } = require('../core/tool-account-catalog');
 const { iconHintHtml } = require('./launch-field-hint');
 const { OFFICIAL_INSTALL_URL } = require('./codeagent-setup');
+const { rowFit, repage, clampPage, positionStore } = require('./screen-pager');
 const TYPE_LABEL={skill:'技能',mcp:'MCP 连接',plugin:'插件',agent:'Agent',command:'命令',tool:'工具'};
 function marketSourceHint(rows = []) {
   return !rows.length||rows.every(row=>row.installed)?'本机市场副本只有已装条目；去 AgentCenter 找，按 ID 安装':'';
@@ -23,6 +24,12 @@ function createCapabilityPanel({document,ipcRenderer,escapeHtml:esc,getActiveSes
   let market=null,marketPage=0,marketQuery='',marketType='all',marketPageSize=1,marketAvailable=false;
   let byIdOpen=false,byIdType='skill',byIdValue='',byIdBusy=false,byIdResult=null;
   let mcpToggleBusy='';
+  // 一个 Tab 一屏（2026-12-05）：能力列表按实际高度分页，页码连同当时的筛选条件记在本机，条件没变就回到原页。
+  const listStore=positionStore(typeof localStorage==='undefined'?null:localStorage,'hub.capabilities.listPage');
+  const listPos=listStore.read();
+  let listPage=Number(listPos.page)||0,listSig=String(listPos.sig||''),listPageSize=6,revealSelected=false,fitDepth=0;
+  const listFit=rowFit();
+  let openFolds=null,foldOwner='';
   const marketStates=new Map();
   const label=id=>getKindLabel(id) || id;
   const button=(text,attrs,cls='')=>`<button type="button" class="cp-button ${cls}" ${attrs}>${text}</button>`;
@@ -163,11 +170,25 @@ function createCapabilityPanel({document,ipcRenderer,escapeHtml:esc,getActiveSes
     }
     const visible=rows(),all=catalog?.rows || [],active=visible.find(r=>r.id===selected) || visible[0];
     if(active)selected=active.id;
+    const fit=tab!=='coverage';
+    page.classList.toggle('cp-fit-mode',fit);
+    // 筛选条件变了回到第 1 页；跳转到某条（相关能力）时翻到它所在的页。
+    const sig=[tab,type,agent,scope,origin,query,tab==='runtime'?sessionId:''].join('|');
+    if(sig!==listSig){listSig=sig;listPage=0;}
+    const listPages=Math.max(1,Math.ceil(visible.length/listPageSize));
+    if(revealSelected&&active){listPage=Math.floor(visible.indexOf(active)/listPageSize);revealSelected=false;}
+    // 还没读到数据（列表暂时为空）时不收页码、不写回本机，读完后回到原页
+    const listLoaded=tab==='runtime'?!!runtime:!!catalog;
+    if(listLoaded){listPage=clampPage(listPage,listPages);listStore.write({sig:listSig,page:listPage});}
+    const pageRows=visible.slice(listPage*listPageSize,(listPage+1)*listPageSize);
+    const listPager=`<footer class="cp-list-pager" ${listPages<=1?'data-single="true"':''}>${button('上一页',`data-cp-list-page="-1" ${listPage===0?'disabled':''}`)}<span>第 ${listPage+1} / ${listPages} 页</span>${button('下一页',`data-cp-list-page="1" ${listPage>=listPages-1?'disabled':''}`)}</footer>`;
     const counts=t=>(tab==='runtime'?(runtime?.rows || []):all.filter(isActive)).filter(r=>r.type===t).length;
     const inactive=t=>tab==='runtime'?0:all.filter(r=>r.type===t&&!isActive(r)).length;
     const oldScroll=page.querySelector('.cp-scroll')?.scrollTop || 0;
     const oldMatrixScroll=page.querySelector('.cp-matrix-wrap')?.scrollLeft || 0;
     const filtersOpen=page.querySelector('.cp-filter-disclosure')?.open || false;
+    const foldsOpen=['cp-warnings','cp-help'].filter(c=>page.querySelector('details.'+c)?.open);
+    if(page.querySelector('.cp-detail'))openFolds={id:foldOwner,titles:[...page.querySelectorAll('.cp-detail details[open]>summary')].map(s=>s.textContent)};
     page.innerHTML=`<header class="cp-header"><div><div class="cp-eyebrow">AI HUB / CAPABILITIES</div><h1>技能与工具 <span>找到能力，看清每个 AI 的准备情况</span></h1></div><div class="cp-actions">${button('补齐共享技能','data-cp-action="share-preview" '+(shareBusy?'disabled':''))}${button(busy?'读取中…':'刷新','data-cp-action="refresh" '+(busy?'disabled':''))}${button('返回','data-cp-action="close"')}</div></header>
       <div class="cp-scroll"><div class="cp-summary"><div class="cp-summary-intro"><span class="cp-summary-symbol">${svg('plugin')}</span><div><strong>能力中心</strong><p>公共资源，各有专长。<br>从安装来源到会话回执，都有据可查。</p></div></div>${[['skill',counts('skill'),'工作流与专业知识'],['mcp',counts('mcp'),'连接工具与外部服务'],['plugin',counts('plugin'),'成套扩展与集成']].map(([t,n,sub])=>`<button type="button" class="cp-stat" data-cp-type="${t}"><span>${svg(t)}${TYPE_LABEL[t]}</span><strong>${n}</strong><small>${inactive(t)?`${sub} · 另有 ${inactive(t)} 项已停用`:sub}</small></button>`).join('')}</div>
       ${tabs()}
@@ -181,7 +202,7 @@ function createCapabilityPanel({document,ipcRenderer,escapeHtml:esc,getActiveSes
       ${tab==='runtime' && (!sessionId||runtime?.unknown)?`<div class="cp-notice">${esc(runtime?.unknown || '选择已打开的会话查看确认回执。此操作不会创建会话或启动 AI。')}</div>`:''}
       ${tab==='runtime'&&runtime?.note?`<p class="cp-runtime-note">${esc(runtime.note)}</p>`:''}
       ${(tab==='runtime'?runtime?.warnings:catalog?.warnings)?.length?`<details class="cp-warnings"><summary>部分信息未能读取 · ${(tab==='runtime'?runtime.warnings:catalog.warnings).length} 项</summary>${(tab==='runtime'?runtime.warnings:catalog.warnings).map(w=>`<p>${esc(w)}</p>`).join('')}</details>`:''}
-      ${tab==='coverage'?matrix(visible):''}<div class="cp-content ${tab==='coverage'?'cp-coverage-detail':''}">${tab==='coverage'?'':`<div class="cp-list" aria-label="能力列表">${visible.length?visible.map(r=>`<button type="button" class="cp-row ${r.id===active?.id?'selected':''}" data-cp-row="${esc(r.id)}" aria-pressed="${r.id===active?.id}"><span class="cp-glyph ${r.type}">${svg(r.type)}</span><span class="cp-row-copy"><span class="cp-row-title"><strong>${esc(r.displayName||r.name)}</strong>${originBadge(r)}${tab!=='runtime'?marketBadge(r):''}</span><small class="cp-row-summary">${esc(r.summary || '尚无用途说明')}</small></span><span class="cp-row-meta">${status(r)}${r.conflict?badge('同名差异','warn'):''}<small>${tab==='runtime'?esc(TYPE_LABEL[r.type]):r.agents.map(a=>esc(label(a))).join(' · ')}</small></span></button>`).join(''):`<div class="cp-empty">${svg('skill')}<h3>${busy?'正在发现能力':'这里还没有匹配的能力'}</h3><p>${query?'试试更短的关键词，或切换筛选条件。':tab==='runtime'?'本地登记请在能力库查看；本类会话状态可能未报告。':'此客户端暂未发现对应入口；加载状态仍以会话回执为准。'}</p></div>`}</div>`}<aside class="cp-detail" aria-label="能力详情">${detail(active)}</aside></div>
+      ${tab==='coverage'?matrix(visible):''}<div class="cp-content ${tab==='coverage'?'cp-coverage-detail':''}">${tab==='coverage'?'':`<div class="cp-list" aria-label="能力列表"><div class="cp-list-rows">${visible.length?pageRows.map(r=>`<button type="button" class="cp-row ${r.id===active?.id?'selected':''}" data-cp-row="${esc(r.id)}" aria-pressed="${r.id===active?.id}"><span class="cp-glyph ${r.type}">${svg(r.type)}</span><span class="cp-row-copy"><span class="cp-row-title"><strong>${esc(r.displayName||r.name)}</strong>${originBadge(r)}${tab!=='runtime'?marketBadge(r):''}</span><small class="cp-row-summary">${esc(r.summary || '尚无用途说明')}</small></span><span class="cp-row-meta">${status(r)}${r.conflict?badge('同名差异','warn'):''}<small>${tab==='runtime'?esc(TYPE_LABEL[r.type]):r.agents.map(a=>esc(label(a))).join(' · ')}</small></span></button>`).join(''):`<div class="cp-empty">${svg('skill')}<h3>${busy?'正在发现能力':'这里还没有匹配的能力'}</h3><p>${query?'试试更短的关键词，或切换筛选条件。':tab==='runtime'?'本地登记请在能力库查看；本类会话状态可能未报告。':'此客户端暂未发现对应入口；加载状态仍以会话回执为准。'}</p></div>`}</div>${listPager}</div>`}<aside class="cp-detail" aria-label="能力详情">${detail(active)}</aside></div>
       <details class="cp-help"><summary>技能、连接和插件有什么区别？</summary><p>技能是完成任务的方法和辅助文件；MCP 是 AI 调用工具和服务的连接；插件把相关技能和连接打包在一起。</p><p>能力库展示本机配置，AI 覆盖对比展示入口差异，当前会话展示原生客户端的回执。App 账号技能、云端连接器与本机 CLI 配置不一定同步。安装、启用、连接成功和实际使用是不同状态。</p></details><footer class="cp-footer">本机目录与已打开项目的配置 · 不包含完整云端市场 · 已登记不等于当前会话可用</footer></div>`;
     const advanced=[page.querySelector('.cp-agents'),page.querySelector('.cp-origins')].filter(Boolean);
     if(advanced.length){
@@ -190,9 +211,63 @@ function createCapabilityPanel({document,ipcRenderer,escapeHtml:esc,getActiveSes
       summary.textContent=`筛选 · ${agent==='all'?'全部 AI':label(agent)} · ${origin==='all'?'全部来源':ORIGINS[origin] || origin}`;
       filters.append(summary,...advanced);page.querySelector('.cp-toolbar').after(filters);
     }
+    for(const c of foldsOpen){const d=page.querySelector('details.'+c);if(d)d.open=true;}
+    if(fit)compactChrome();
     page.querySelector('.cp-scroll').scrollTop=oldScroll;
     if(page.querySelector('.cp-matrix-wrap'))page.querySelector('.cp-matrix-wrap').scrollLeft=oldMatrixScroll;
     position();
+    if(fit)foldDetail();
+    restoreDetailOpen();
+    fitList();
+  }
+  // 一屏模式把上方几行并排：类型按钮并进搜索行；筛选、未能读取、说明和页脚并成一行折叠条；资源页里刷新按钮并进统计行。
+  function compactChrome(){
+    const toolbar=page.querySelector('.cp-toolbar'),types=page.querySelector('.cp-types');
+    if(toolbar&&types)toolbar.prepend(types);
+    const folds=[page.querySelector('.cp-filter-disclosure'),page.querySelector('.cp-warnings'),page.querySelector('.cp-help')].filter(Boolean);
+    if(folds.length){
+      const row=document.createElement('div');row.className='cp-fold-row';folds[0].before(row);row.append(...folds);
+      const foot=page.querySelector('.cp-footer');if(foot)row.append(foot);
+    }
+    const head=page.querySelector('.cp-header'),actions=head?.querySelector('.cp-actions'),summary=page.querySelector('.cp-summary');
+    if(page.closest?.('#hub-workspace')&&actions&&summary){summary.append(actions);head.classList.add('cp-header-merged');}
+  }
+  // 右栏详情比栏高时，把带小标题的段落收成点开再看（标题沿用原文），一屏内先看到名称、用途和来源。
+  function restoreDetailOpen(){
+    const d=page.querySelector('.cp-detail');
+    if(d&&openFolds&&openFolds.id===selected)for(const x of d.querySelectorAll('details'))if(openFolds.titles.includes(x.querySelector(':scope>summary')?.textContent))x.open=true;
+    foldOwner=selected;
+  }
+  function foldDetail(){
+    const d=page.querySelector('.cp-detail');if(!d||d.scrollHeight<=d.clientHeight+2)return;
+    const id=selected;
+    const fold=title=>{const box=document.createElement('details');box.className='cp-fold';const sum=document.createElement('summary');sum.textContent=title;box.append(sum);return box;};
+    for(const h4 of [...d.querySelectorAll(':scope > h4')]){
+      const box=fold(h4.textContent);let n=h4.nextSibling;
+      while(n&&!(n.nodeType===1&&(n.tagName==='H4'||n.tagName==='DETAILS'||n.classList?.contains('cp-next')))){const next=n.nextSibling;box.append(n);n=next;}
+      h4.replaceWith(box);
+    }
+    for(const h4 of [...d.querySelectorAll(':scope > div > h4:first-child')]){
+      const host=h4.parentElement,box=fold(h4.textContent);h4.remove();box.append(...host.childNodes);host.append(box);
+    }
+    // 正在编辑（含表单、输入框）的段落和用户刚点开过的段落保持展开，点「编辑」不会看起来没反应。
+    for(const box of d.querySelectorAll('details.cp-fold'))if(box.querySelector('form,input,textarea,select'))box.open=true;
+  }
+  // 量列表区实际高度和最高一行，算每页条数；变了才重绘（窗口变矮、筛选条展开都会触发）。
+  let fitQueued=false;
+  function fitListSoon(){
+    if(fitQueued)return;fitQueued=true;
+    (typeof requestAnimationFrame==='function'?requestAnimationFrame:fn=>setTimeout(fn,16))(()=>{fitQueued=false;fitList();});
+  }
+  function fitList(){
+    // 读取中上方多一行进度提示、列表区暂时变矮，不据此改每页条数（否则读完后页码会漂到别的页）
+    if(!page||page.hidden||busy||tab==='market'||tab==='coverage')return;
+    const box=page.querySelector('.cp-list-rows');if(!box||!box.clientHeight)return;
+    const rowsEls=[...box.querySelectorAll('.cp-row')];if(!rowsEls.length)return;
+    const size=listFit.next(box.clientHeight,rowsEls.map(el=>el.getBoundingClientRect().height),listSig+'|'+box.clientWidth);
+    if(size===listPageSize||fitDepth>=2)return;
+    listPage=repage(listPage,listPageSize,size);listPageSize=size;fitDepth++;
+    try{render();}finally{fitDepth--;}
   }
   async function refresh(force=false){
     const ticket=++epoch;busy=true;error='';if(tab==='runtime')runtime=null;render();
@@ -263,7 +338,9 @@ function createCapabilityPanel({document,ipcRenderer,escapeHtml:esc,getActiveSes
     if(!page){
       page=document.createElement('section');page.id='capability-page';page.className='cp-page';page.setAttribute('aria-label','技能与工具');document.body.appendChild(page);
       // 嵌入资源页和调整窗口都会改变列表高度，按真实容器重新分页。
-      if(window.ResizeObserver)new window.ResizeObserver(()=>{if(tab==='market'&&!page.hidden)render();}).observe(page);
+      if(window.ResizeObserver)new window.ResizeObserver(()=>{if(tab==='market'&&!page.hidden)render();else fitListSoon();}).observe(page);
+      // 展开筛选、说明等折叠条会挤占列表区，重算每页条数。
+      page.addEventListener('toggle',()=>fitListSoon(),true);
       page.addEventListener('click',e=>{
         const b=e.target.closest('button');if(!b)return;
         if(b.dataset.cpInstall){void installMarket(b.dataset.cpInstall);return;}
@@ -271,13 +348,14 @@ function createCapabilityPanel({document,ipcRenderer,escapeHtml:esc,getActiveSes
         if(b.dataset.cpAction==='market-by-id'){byIdOpen=!byIdOpen;render();if(byIdOpen)page.querySelector('#cp-market-id')?.focus();return;}
         if(b.dataset.cpAction==='market-browse'){void browseMarket();return;}
         if(b.dataset.cpMarketPage){marketPage+=Number(b.dataset.cpMarketPage);render();return;}
+        if(b.dataset.cpListPage){listPage+=Number(b.dataset.cpListPage);render();return;}
         if(b.dataset.cpAction==='close'){close();document.getElementById('btn-rail-capabilities')?.focus();return;}
         if(b.dataset.cpAction==='refresh'){runtime=null;void refresh(true);return;}
         if(b.dataset.cpAction==='share-preview'){void share('sharing-plan');return;}
         if(b.dataset.cpAction==='share-apply'){void share('share-skills');return;}
         if(b.dataset.cpAction==='share-close'){sharing=null;render();return;}
         if(b.dataset.cpAction==='accounts'){close();document.getElementById('btn-rail-accounts')?.click();return;}
-        if(b.dataset.cpRelated){tab='catalog';type='all';agent='all';scope='all';origin='all';noteEdit=null;query='';selected=b.dataset.cpRelated;render();return;}
+        if(b.dataset.cpRelated){tab='catalog';type='all';agent='all';scope='all';origin='all';noteEdit=null;query='';selected=b.dataset.cpRelated;revealSelected=true;render();return;}
         if(b.dataset.cpTab){tab=b.dataset.cpTab;origin='all';noteEdit=null;type='all';query='';scope='active';selected='';runtime=null;sessionId=getActiveSessionId() || catalog?.sessions[0]?.id || '';void refresh();return;}
         if(b.dataset.cpAction==='note-edit'){const r=rows().find(r=>r.id===selected);if(r)noteEdit={id:r.id,summary:r.note?.summary||'',origin:r.note?.origin||'auto'};render();return;}
         if(b.dataset.cpAction==='note-cancel'){noteEdit=null;render();return;}
@@ -295,7 +373,7 @@ function createCapabilityPanel({document,ipcRenderer,escapeHtml:esc,getActiveSes
   }
   document.addEventListener('click',e=>{if(e.target.closest('[data-action="open-capabilities"]')){if(page&&!page.hidden)close();else void open();}else if(e.target.closest('#scene-rail button')&&page&&!page.hidden)close();});
   document.addEventListener('keydown',e=>{if(e.key==='Escape'&&page&&!page.hidden){close();document.getElementById('btn-rail-capabilities')?.focus();}});
-  window.addEventListener('resize',()=>{position();if(tab==='market'&&page&&!page.hidden)render();});
+  window.addEventListener('resize',()=>{position();if(tab==='market'&&page&&!page.hidden)render();else fitListSoon();});
   ipcRenderer.on('session-closed',(_event,event)=>{if(page&&!page.hidden&&event?.sessionId===sessionId){runtime=null;epoch++;busy=false;error='会话已关闭，原生加载回执已失效。';render();}});
   ipcRenderer.on('session-updated',(_event,{session}={})=>{
     if(!page||page.hidden||!runtime||session?.id!==sessionId)return;

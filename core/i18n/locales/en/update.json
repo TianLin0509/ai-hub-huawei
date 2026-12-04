@@ -399,6 +399,8 @@
   "已重启，但重发没成功：{0}。原文还在输入框，可以直接再发": "Restarted, but resend failed: {0}. The text is still in the input box; you can send it again",
   "已重发，送达待确认": "Resent, delivery pending confirmation",
   "已重启并重发": "Restarted and resent",
+  "已重发": "Resent",
+  "这条已从输入框上方的重发条重发过，不再重复发送": "This message was already resent from the bar above the input box; it will not be sent again",
   "已打开扫码": "Scan opened",
   "请在助理页点「扫码登录」": "Click Scan to log in on the Assistant page",
   "正在启动…": "Starting…",

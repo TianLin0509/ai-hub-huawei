@@ -42,12 +42,23 @@ class AcpClient extends EventEmitter {
       this.proc.stdin.on('error', error => this.fail(error));
       this.proc.stdout.on('data', bytes => this.feed(bytes));
       this.proc.stdout.on('error', error => this.fail(error));
-      // 输出先断、退出事件稍后才到：等它一小会儿，让「进程退出」这个更准的原因先报；进程还活着就照旧按连接关闭处理。
+      // 输出先断、退出事件稍后才到：等它一小会儿，让「进程退出」这个更准的原因先报（exit 处理器收尾）。
+      // 300 毫秒还没等到 exit：Hub 已收不到这个后端的任何回答——常见于经 cmd 等包装进程启动，真正的后端已退出、包装进程还在。
+      // 这时结束 Hub 自己起的这棵进程树（只按本进程 PID），等真实 exit；最晚 3 秒按「后端已退出」收尾，卡片不再一直「工作中」。
+      // Hub 主动关闭、协议出错由 Hub 结束进程时 closed 已置位，不走这条，也不误报。
       this.proc.stdout.once('end', () => {
         const proc = this.proc;
+        if (this.closed) return;
         if (proc.exitCode != null || proc.signalCode != null) return this.fail(Object.assign(new Error('ACP 进程退出 (' + (proc.exitCode ?? proc.signalCode) + ')'), { processExited: true }));
-        const timer = setTimeout(() => this.fail(new Error('ACP 输出连接已关闭')), 300);
-        timer.unref?.(); proc.once('exit', () => clearTimeout(timer));
+        const killTimer = setTimeout(() => {
+          if (this.closed || proc.exitCode != null || proc.signalCode != null) return;
+          Promise.resolve((this.options.killTree || require('../core/child-lifecycle').defaultKillTree)(proc.pid))
+            .then(ok => { if (!ok && !this.closed) this.emit('diagnostic', 'ACP 输出已断开，进程树清理未确认'); }, () => {});
+        }, 300);
+        const deadline = setTimeout(() => this.fail(Object.assign(new Error('ACP 输出已断开，后端进程已结束'), { processExited: true })), 3000);
+        killTimer.unref?.(); deadline.unref?.();
+        this.endTimers = [killTimer, deadline];
+        proc.once('exit', () => { clearTimeout(killTimer); clearTimeout(deadline); });
       });
       this.proc.stderr.on('data', bytes => {
         this.stderrBuffer += this.stderrDecoder.write(bytes);
@@ -164,6 +175,8 @@ class AcpClient extends EventEmitter {
   fail(error) {
     if (this.closed) return;
     this.closed = true;
+    for (const timer of this.endTimers || []) clearTimeout(timer);
+    this.endTimers = null;
     clearImmediate(this.feedContinuation);
     this.feedContinuation = null;
     const failure = Object.assign(new Error(this.redact(error.message)), { uncertain: true, processExited: error.processExited === true });
