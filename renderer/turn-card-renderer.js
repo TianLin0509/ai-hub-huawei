@@ -708,7 +708,10 @@ function renderTurnCardContent(turn, context = {}) {
   const emptyNative = noUpdate ? '无新进展' : !String(turn.text || '').trim() && (({completed:'本轮已完成，没有回答正文',interrupted:'本轮已中断',failed:'本轮执行失败'})[turn.nativeOutcome]
     || (!turn.toolCalls?.length && !turn.attachments?.length && !turn.replySegments?.length
       && !(typeof turn.thinking === 'string' && turn.thinking.trim()) && !turn.presentation?.activities?.length
-      && '这条消息没有正文，可切到后台终端查看。'));
+      // 这一轮还在跑（只出了思考、正文未到）：说「正在生成…」，不说「没有正文」，免得被当成答完了。
+      // 只认「回合没收尾 + 会话此刻确实在跑」：重启或崩溃后停在 inProgress 的旧回合照旧给原占位。
+      && (liveEmptyTurn(turn, context.sessionId)
+        ? '正在生成…' : '这条消息没有正文，可切到后台终端查看。')));
   // An engine-initiated turn (channel input, scheduled task) that could not
   // continue an earlier card is marked in the head, not above the body: the
   // body reads like every other answer, matching Codex's card density.
@@ -1248,7 +1251,16 @@ function mountOptimisticUserCard(sessionId, text, kind, options = {}) {
 }
 if (!options.root) win._mountOptimisticUserCard = mountOptimisticUserCard;
 
-function turnRenderSignature(turn) {
+// 回合没收尾、会话此刻确实在跑、且这张卡属于本次运行（不是重启前遗留的旧回合）：空正文时显示「正在生成…」。
+function liveEmptyTurn(turn, sessionId) {
+  if (!turn || turn.nativeOutcome || !['inProgress', 'running'].includes(turn.stopReason)) return false;
+  const session = getSessionContext(sessionId);
+  if (!require('../core/session-runtime-truth').sessionRuntimeIsActive(session)) return false;
+  const startedAt = session?.runStartedAt || session?.runtimeTruth?.startedAt;
+  return !(Number.isFinite(startedAt) && Number.isFinite(turn.ts) && turn.ts < startedAt);
+}
+
+function turnRenderSignature(turn, sessionId) {
   if (!turn) return '';
   const raw = JSON.stringify({
     role: turn.role || '',
@@ -1269,6 +1281,7 @@ function turnRenderSignature(turn) {
     kind: turn.kind || '',
     thinking: turn.thinking || '',
     stopReason: turn.stopReason || '',
+    liveEmpty: !String(turn.text || '').trim() && liveEmptyTurn(turn, sessionId),
     durationMs: turn.durationMs || null,
     tsEnd: turn.tsEnd || null,
     toolCalls: Array.isArray(turn.toolCalls) ? turn.toolCalls : [],
@@ -1346,8 +1359,8 @@ function mountSessionTurnCard(sessionId, turn, opts = {}) {
   if (existing) {
     const turnForRender2 = turnWithSessionKind(turn, opts.kind);
     const prevTurn = state._sessionTurns.get(turn.id);
-    const prevSig = _turnRenderSigs.get(turn.id) || turnRenderSignature(prevTurn);
-    const nextSig = turnRenderSignature(turnForRender2);
+    const prevSig = _turnRenderSigs.get(turn.id) || turnRenderSignature(prevTurn, sessionId);
+    const nextSig = turnRenderSignature(turnForRender2, sessionId);
     if (prevSig === nextSig && !existing.classList.contains('turn-render-error')) {
       state._sessionTurns.set(turn.id, turnForRender2);
       _turnRenderSigs.set(turn.id, nextSig);
@@ -1429,7 +1442,7 @@ function mountSessionTurnCard(sessionId, turn, opts = {}) {
   // Use turnForRender (kind merged) so rerenderTurn won't lose kind on fold/unfold
   state._sessionTurns.set(turn.id, turnForRender);
   refreshCardActions();
-  _turnRenderSigs.set(turn.id, turnRenderSignature(turnForRender));
+  _turnRenderSigs.set(turn.id, turnRenderSignature(turnForRender, sessionId));
   scheduleModelLoads();
   publishTurnPresentation(sessionId, turnForRender); afterLiveCardMount(sessionId, turnForRender);
 
