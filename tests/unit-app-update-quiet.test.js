@@ -468,3 +468,17 @@ test('审查 P2-4：后台下载失败后 quietPending=false，界面据此挂�
   await ok.check({ silent: true });
   assert.equal(ok.getState().quietPending, true, '会后台送达的版本标 true');
 });
+
+test('2026-12-05：紧急更新（清单 urgent:true）只改末位也不走静默下载，latest 带 urgent、按要提醒处理', async () => {
+  const { c, setManifest } = setup();
+  setManifest({ urgent: true });
+  await c.check({ silent: true });
+  await settle(c, ['available', 'ready', 'error']);
+  await new Promise(r => setTimeout(r, 100));
+  const state = c.getState();
+  assert.equal(state.phase, 'available', '不进入后台下载');
+  assert.notEqual(state.quiet, true);
+  assert.equal(state.quietPending, false);
+  assert.equal(state.latest.notify, true);
+  assert.equal(state.latest.urgent, true);
+});

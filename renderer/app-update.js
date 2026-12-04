@@ -429,26 +429,35 @@
   }
   // 只改末位的小更新（latest.notify === false）不主动提醒：弹窗、红点、左上角标签都按「没有新版本」处理，
   // 直到用户自己在设置里点「检查更新」看到它（revealed）。x / y 变了的更新照常提醒（2026-10-24 用户）。
-  // 2026-11-20（K / O）：小版本仍不弹窗，但下好了（已就绪）要挂小点、底栏一行「已就绪，重启生效」；
-  // 后台送不到的（受保护目录、免安装版要换运行库、用户关了自动更新）也挂小点，不再整版隐藏、永远升不上。
+  // （2026-11-20 K / O 的「小版本已就绪也挂点、出底栏」已被 2026-12-05 的规则取代，见下。）
   let revealed = '';
-  // 主进程说了算（quietPending：这一版会不会由后台送达）；老版本主进程没给时按计划推断。
-  function quietDeliverable() {
-    if (state && typeof state.quietPending === 'boolean') return state.quietPending;
-    const plan = state && state.plan;
-    return !!(state && state.quietEnabled && plan && plan.kind === 'incremental' && !plan.protectedDir);
+  // 2026-12-05：要不要主动提醒只看主进程按 shouldNotifyUpdate 算好的 latest.notify（core/app-update/manifest.js）——
+  // 前两位升了（或清单标了紧急）才提醒；只改末位完全不打扰：不弹窗、不挂红点、左上角 / 底栏 / 侧栏「已就绪」都不出，
+  // 后台照常静默下载、下次重启生效；设置菜单「检查更新」旁的小字照常写「已就绪，重启生效」，点开就能立即重启。
+  // 例外只有一个：用户自己点的升级没成（revealed），那一版照常提醒。
+  // 「同一个主.次版本只提醒一次」的记号，和 core/app-update/manifest.js 的 updateNoticeKey 同一写法（单测核对两边一致）。
+  const noticeKey = v => { const m = /^v?(\d+)\.(\d+)\.\d+$/.exec(String(v || '').trim()); return m ? `${m[1]}.${m[2]}` : String(v || ''); };
+  // 「这一版提醒过 / 看过没有」：平常按主.次记号（5.7.0 看过，5.7.1 不再提醒）；
+  // 紧急更新（latest.urgent）和自己升级没成的那一版（revealed）按完整版本号，看过 5.7.0 后来了紧急的 5.7.1 照常提醒。
+  function sameNotice(stored, version) {
+    return revealed === version || state?.latest?.urgent === true ? stored === version : noticeKey(stored) === noticeKey(version);
+  }
+  // 关了自动更新的用户（quietEnabled=false）收到只改末位的版本：后台不会下载，完全不提示就会一直停在旧版。
+  // 只在设置按钮上挂一个小点（不弹窗、不出提示条、菜单项不挂红点）；开着自动更新的用户保持完全静默。
+  function quietOffDotVersion() {
+    const version = pendingVersion();
+    return version && state.quietEnabled === false && state.latest.notify === false && revealed !== version && readKey(SEEN_KEY) !== version ? version : '';
   }
   function noticeVersion() {
     const version = pendingVersion();
-    if (!version || state.latest.notify !== false || revealed === version) return version;
-    if (state.phase === 'ready') return version;
-    return state.phase === 'available' && !quietDeliverable() ? version : '';
+    if (!version) return '';
+    return state.latest.notify !== false || revealed === version ? version : '';
   }
   function maybePromptOnce() {
     const version = noticeVersion();
-    if (!version || state.phase !== 'available' || readKey(PROMPTED_KEY) === version) return;
-    // 小版本只挂点不弹窗（自己点开过或没升成的除外）。
-    if (state.latest.notify === false && revealed !== version) return;
+    // 每个新的主.次版本只自动弹一次（5.7.0 弹过，5.7.1 不再弹），关掉后不再自动弹。
+    // 自己升级没成的那一版（revealed）按具体版本号补提醒一次，不受「同主.次只弹一次」限制。
+    if (!version || state.phase !== 'available' || sameNotice(readKey(PROMPTED_KEY), version)) return;
     writeKey(PROMPTED_KEY, version);
     // 用户自己从设置里点开、正看着弹窗时查到的新版本，算已看过，不再挂红点。
     if (dialog) { writeKey(SEEN_KEY, version); renderUnread(); return; }
@@ -456,11 +465,13 @@
   }
   function renderUnread() {
     const version = noticeVersion();
-    const unread = !!version && readKey(SEEN_KEY) !== version;
+    const unread = !!version && !sameNotice(readKey(SEEN_KEY), version);
+    const offDot = unread ? '' : quietOffDotVersion();
     const button = document.getElementById('btn-options');
     if (button) {
-      button.classList.toggle('update-has-unread', unread);
+      button.classList.toggle('update-has-unread', unread || !!offDot);
       if (unread) button.title = `选项 · 有新版本 v${version}`;
+      else if (offDot) button.title = `选项 · 有新版本 v${offDot}（已关自动更新，需手动更新）`;
       else if (button.title.startsWith('选项 · 有新版本')) button.title = '选项';
     }
     const item = document.getElementById('options-check-update');
@@ -494,7 +505,7 @@
     const wait = state && state.restartWait;
     // 静默送达的小版本在后台下载、关闭时替换，标题栏不提示；用户自己从设置打开更新窗口时照常能看到。
     // 已就绪改由底栏一行提示（K），标题栏只在下载中 / 等待重启时提示。
-    const show = wait || (state && !state.quiet && state.phase === 'downloading' && state.latest && !state.latest.rollback && state.plan?.kind !== 'none');
+    const show = wait || (state && !state.quiet && state.phase === 'downloading' && state.latest && !state.latest.rollback && state.plan?.kind !== 'none' && !!noticeVersion());
     if (!show) { pill?.remove(); return; }
     if (!pill) {
       pill = document.createElement('button');
@@ -511,7 +522,8 @@
   // 底栏一行（K）：「新版本 vX 已就绪，重启生效」，点它打开更新窗；放在左侧会话栏底部，没有会话栏时贴左下角。
   function renderReadyLine() {
     let line = document.getElementById('hub-update-ready');
-    const show = state && !state.pinned && !state.restartWait && state.phase === 'ready' && state.latest && !state.latest.rollback && state.plan?.kind !== 'none';
+    // 只改末位的已就绪不出这一行（2026-12-05）：从设置菜单「检查更新」进去照样能立即重启。
+    const show = state && !state.pinned && !state.restartWait && state.phase === 'ready' && state.latest && !state.latest.rollback && state.plan?.kind !== 'none' && !!noticeVersion();
     if (!show) { line?.remove(); return; }
     if (!line) {
       line = document.createElement('div');
@@ -574,7 +586,8 @@
     item.addEventListener('click', () => {
       menu.style.display = 'none';
       const version = pendingVersion();
-      if (version) { revealed = version; writeKey(SEEN_KEY, version); writeKey(PROMPTED_KEY, version); renderUnread(); }
+      // 从菜单点开只算「看过」（清红点、不再自动弹）；不设 revealed——那是升级没成专用的，设了会把末位版的左上角、底栏、侧栏又点亮（2026-12-05 审查 P2-1）。
+      if (version) { writeKey(SEEN_KEY, version); writeKey(PROMPTED_KEY, version); renderUnread(); }
       openDialog();
       // 已经查到新版本（或正在下载 / 已就绪）就直接看它；否则现查一次。
       if (!version) void ipcRenderer.invoke('app-update:check');
@@ -608,11 +621,12 @@
     // 「只自动提醒一次」作废、只改末位也照常提醒，后台检查查到它时再提醒一次，不让一次没成就再也不提醒（r43）。
     // 例外只给这一个版本：之后别的小版本仍按「不主动提醒」处理；同一个失败版本只补一次（r43 返工）。
     // O①（2026-11-20）：再失败也不能彻底沉默——每次没升成都重新挂红点（弹窗仍只补一次），关 Hub 时顺手替换没成的也挂点。
-    if (r && !r.ok && r.version) {
+    // 2026-12-05：关 Hub 时后台顺手替换没成（r.quiet）不再挂点——只改末位完全不打扰，下一版还会再试，原因留在日志里。
+    if (r && !r.ok && r.version && !r.quiet) {
       const failed = String(r.version);
-      if (readKey(SEEN_KEY) === failed) { try { localStorage.removeItem(SEEN_KEY); } catch {} }
+      if (noticeKey(readKey(SEEN_KEY)) === noticeKey(failed)) { try { localStorage.removeItem(SEEN_KEY); } catch {} }
       revealed = failed;
-      if (!r.quiet && readKey(RETRY_KEY) !== failed) {
+      if (readKey(RETRY_KEY) !== failed) {
         writeKey(RETRY_KEY, failed);
         if (readKey(PROMPTED_KEY) === failed) { try { localStorage.removeItem(PROMPTED_KEY); } catch {} }
       } else writeKey(PROMPTED_KEY, failed);
@@ -645,7 +659,7 @@
     document.body.appendChild(el);
     setTimeout(() => el.remove(), 30000);
   }
-  // notice：底栏新版提示用，和红点同一套提醒规则（静默送达的小版本不提示，已就绪照常提示）。
+  // notice：底栏新版提示用，和红点同一套提醒规则（noticeVersion：只改末位的版本一律不提示，主.次升了或紧急才提示）。
   const notice = () => { const version = noticeVersion(); return version ? { version, phase: state.phase } : null; };
   // 底栏点新版提示：算看过（清红点），打开更新窗口。
   const openFromFooter = () => { const v = pendingVersion(); if (v) { writeKey(SEEN_KEY, v); renderUnread(); } openDialog(); };

@@ -40,6 +40,20 @@ function isNotableUpdate(current, latest) {
   if (!a || !b) return true;
   return a[0] !== b[0] || a[1] !== b[1];
 }
+// 主动提醒新版本的唯一判断（2026-12-05 定）：只有前两位（主.次）升了才提醒，每个新的主.次版本只提醒一次
+// （见 updateNoticeKey）；只改末位完全不打扰（后台静默下载，下次重启生效）。清单标了 urgent（紧急/强制）照常提醒。
+// 版本号读不懂：不提醒，也不报错。弹窗、设置红点、底栏、左上角标签、侧栏「已就绪」都只认这一个函数（经 latest.notify）。
+function shouldNotifyUpdate(current, next, { urgent = false } = {}) {
+  if (urgent === true) return true;
+  const a = parseVersion(current), b = parseVersion(next);
+  if (!a || !b) return false;
+  return b[0] > a[0] || (b[0] === a[0] && b[1] > a[1]);
+}
+// 「同一个主.次版本只提醒一次」用的记号：5.7.0 和 5.7.3 同记为 5.7。
+function updateNoticeKey(version) {
+  const v = parseVersion(version);
+  return v ? `${v[0]}.${v[1]}` : String(version || '');
+}
 function checkAsset(asset, label) {
   if (!asset || typeof asset !== 'object') throw new Error(`清单缺少${label}`);
   if (!FILE.test(String(asset.file || ''))) throw new Error(`清单里${label}的文件名不合规`);
@@ -82,6 +96,8 @@ function validateManifest(raw) {
     schema: 1,
     // 静默送达的远程总开关：万一哪一版静默替换出问题，发版时在清单里写 quiet:false，所有人立刻停止后台下载和退出时替换。
     quiet: m.quiet !== false,
+    // 紧急 / 强制更新：末位变化也照常提醒（shouldNotifyUpdate）。
+    ...(m.urgent === true ? { urgent: true } : {}),
     ...(m.canary && /^[a-f0-9]{40}$/.test(m.canary.sha) ? { canary: { sha: m.canary.sha } } : {}),
     product: String(m.product || ''),
     version: String(m.version).replace(/^v/, ''),
@@ -138,4 +154,4 @@ function planUpdate(manifest, { version, runtime, allowSame = false, allowDowngr
   return { kind: 'incremental', reason: manifest.incrementalDelta ? '只下载这一版变化的程序文件，直接升到最新版，不用逐版升级' : '只需下载变化的程序文件' };
 }
 
-module.exports = { parseVersion, compareVersions, isNotableUpdate, validateManifest, currentRuntime, sameRuntime, planUpdate };
+module.exports = { parseVersion, compareVersions, isNotableUpdate, shouldNotifyUpdate, updateNoticeKey, validateManifest, currentRuntime, sameRuntime, planUpdate };

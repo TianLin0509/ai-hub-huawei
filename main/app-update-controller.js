@@ -5,7 +5,7 @@
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
-const { validateManifest, planUpdate, currentRuntime, compareVersions, isNotableUpdate } = require('../core/app-update/manifest');
+const { validateManifest, planUpdate, currentRuntime, compareVersions, isNotableUpdate, shouldNotifyUpdate } = require('../core/app-update/manifest');
 const { checkManifests, downloadWithFallback } = require('../core/app-update/downloader');
 const { stageIncremental, stagingPaths, launchHelper, takeLastResult, canWriteDir } = require('../core/app-update/apply');
 const { verifyLocalFiles } = require('../core/app-update/payload');
@@ -398,11 +398,11 @@ function createAppUpdateController({ app, config, dataDir, currentVersion, sendT
       if (plan.kind === 'incremental' && resDir && state.canApply) { try { protectedDir = !canWriteDir(resDir); } catch (_) { protectedDir = false; } }
       plan = { ...plan, variant, asset, silent: unattended, ...(portableFull ? { portable: true } : {}), ...(protectedDir ? { protectedDir: true } : {}) };
       const checked = emit({ phase: plan.kind === 'none' ? 'none' : 'available', checks, internalSource, checkedAt: new Date().toISOString(), error: null,
-        latest: { version: manifest.version, notes: manifest.notes, publishedAt: manifest.publishedAt, sourceName: best.name, installer: manifest.installer, notify: isNotableUpdate(currentVersion, manifest.version) },
+        latest: { version: manifest.version, notes: manifest.notes, publishedAt: manifest.publishedAt, sourceName: best.name, installer: manifest.installer, notify: shouldNotifyUpdate(currentVersion, manifest.version, { urgent: manifest.urgent === true }), ...(manifest.urgent === true ? { urgent: true } : {}) },
         plan: { kind: plan.kind, variant: plan.variant, reason: plan.reason, silent: plan.silent, bytes: plan.asset ? plan.asset.bytes : 0, file: plan.asset ? plan.asset.file : null,
           ...(plan.portable ? { portable: true } : {}), ...(plan.protectedDir ? { protectedDir: true } : {}) } });
-      // quietPending（Codex 审查 P2-4）：这一版会不会由后台送达。界面据此决定小版本挂不挂点——送不到（下载失败、远程停更、
-      // 受保护目录、用户关了）就挂点，不再「以为会送到」而整版沉默。
+      // quietPending（Codex 审查 P2-4）：这一版会不会由后台送达。2026-12-05 起界面提醒只看 latest.notify（shouldNotifyUpdate），
+      // 只改末位的版本送不到也不挂点；唯一例外是关了自动更新的用户（设置按钮一个小点，见 renderer/app-update.js）。
       const willQuiet = shouldQuietDownload(resDir);
       emit({ quietPending: willQuiet });
       if (quietAllowed && willQuiet) void quietDownload();
@@ -427,7 +427,8 @@ function createAppUpdateController({ app, config, dataDir, currentVersion, sendT
   // 只有后台自动查到的、只改末位、走增量、能直接写安装目录的才静默；同一版本失败一次就不再试，等下一版。
   function shouldQuietDownload(resDir) {
     // 固定版本时不静默下载（R42 审查 P1-2）。
-    if (pinned || !quietEnabled() || state.phase !== 'available' || !manifest || manifest.quiet === false || !plan) return false;
+    // 紧急更新（清单 urgent:true）不走静默下载：界面会主动提醒，由用户点「立即更新」（2026-12-05 审查）。
+    if (pinned || !quietEnabled() || state.phase !== 'available' || !manifest || manifest.quiet === false || manifest.urgent === true || !plan) return false;
     // 完整安装包（原生组件或运行时变了）也静默：下好后退出时静默安装，不再弹安装向导（2026-11-15）。
     if (plan.kind === 'full') return !!(plan.silent && plan.asset && !isNotableUpdate(currentVersion, manifest.version) && !quietTried.has(manifest.version));
     if (!state.canApply || plan.kind !== 'incremental') return false;

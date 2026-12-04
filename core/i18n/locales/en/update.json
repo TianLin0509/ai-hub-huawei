@@ -236,6 +236,7 @@
   "点「检查更新」查询最新版本。": "Click Check for updates to look for the latest version.",
   "选项 · 有新版本 v{0}": "Options · New version v{0}",
   "选项 · 有新版本": "Options · New version available",
+  "选项 · 有新版本 v{0}（已关自动更新，需手动更新）": "Options · New version v{0} (auto-update is off; update manually)",
   "⬆️ 有新版本 v{0}": "⬆️ New version v{0}",
   "⬆️ 检查更新": "⬆️ Check for updates",
   "有新版本 v{0}": "New version v{0}",

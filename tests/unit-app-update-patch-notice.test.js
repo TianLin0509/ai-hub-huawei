@@ -61,38 +61,6 @@ const base = { current: '5.6.63', sources: [], quietEnabled: true, quietFeature:
 const minor = (phase, extra = {}) => ({ ...base, phase, latest: { version: '5.6.64', notify: false, notes: [], installer: { file: 'AIHubHuawei-Setup-5.6.64.exe' }, sourceName: '源A' },
   plan: { kind: 'incremental', ...(extra.plan || {}) }, ...extra.state });
 
-test('K：小版本后台下好 → 设置挂小点、底栏一行「已就绪，重启生效」，不弹窗', async () => {
-  const d = boot({ ...base, phase: 'idle' });
-  await tick();
-  d.send({ ...minor('downloading'), quiet: true });
-  assert.equal(d.dot(), false, '后台下载中不打扰');
-  assert.equal(d.readyLine(), null);
-  d.send({ ...minor('ready'), quiet: true, readySource: '源A' });
-  assert.equal(d.prompts(), 0, '不弹窗');
-  assert.equal(d.dot(), true, '设置挂小点');
-  assert.ok(d.readyLine(), '底栏一行');
-  assert.match(d.readyLine().innerHTML, /新版本 v5\.6\.64 已就绪，重启生效/);
-  assert.equal(d.readyLine().parent?.id, 'session-sidebar', '放在左侧会话栏底部');
-  d.send({ ...base, phase: 'none' });
-  assert.equal(d.readyLine(), null, '换上后（或丢弃）底栏消失');
-  assert.equal(d.dot(), false);
-});
-
-test('K：后台送得到的小版本在「有新版本」阶段不挂点；送不到的（受保护目录 / 关了自动更新）挂点不弹窗', async () => {
-  const d = boot({ ...base, phase: 'idle' });
-  await tick();
-  d.send(minor('available'));
-  assert.equal(d.dot(), false, '马上会后台下载，先不挂点');
-  d.send(minor('available', { plan: { protectedDir: true } }));
-  assert.equal(d.dot(), true, '受保护目录：后台换不了，挂点让用户知道');
-  assert.equal(d.prompts(), 0);
-  const off = boot({ ...base, phase: 'idle', quietEnabled: false });
-  await tick();
-  off.send({ ...minor('available'), quietEnabled: false });
-  assert.equal(off.dot(), true, '用户关了自动更新：挂点，不再整版隐藏');
-  assert.equal(off.prompts(), 0);
-});
-
 test('O①：同一版本再次没升成——弹窗只补一次，但每次都重新挂红点', async () => {
   const storage = new Map();
   const failed = { ok: false, quiet: false, version: '5.6.64', reason: '窗口被关掉', rolledBack: true };
@@ -107,15 +75,6 @@ test('O①：同一版本再次没升成——弹窗只补一次，但每次都�
   b.send(minor('available'));
   assert.equal(b.prompts(), 0, '同一失败版本不再弹');
   assert.equal(b.dot(), true, '但重新挂红点，不再彻底沉默');
-});
-
-test('O：关 Hub 时顺手替换没成——不弹提示，设置挂点', async () => {
-  const d = boot({ ...base, phase: 'idle', lastResult: { ok: false, quiet: true, version: '5.6.64', reason: '文件被占用', rolledBack: true } });
-  await tick();
-  d.send(minor('available'));
-  assert.equal(d.prompts(), 0);
-  assert.equal(d.toasts().length, 0);
-  assert.equal(d.dot(), true);
 });
 
 test('O④：失败提示里给原因和「去内源下载完整包」；没有管理员权限时说明「仅为我安装」', async () => {
@@ -133,12 +92,104 @@ test('O④：失败提示里给原因和「去内源下载完整包」；没有�
   assert.equal(d.toasts().length, 0, '点了就收起');
 });
 
-test('审查 P2-4：主进程说这一版送不到（quietPending=false，如后台下载失败、远程停更）就挂点', async () => {
+// 2026-12-05取代上面 K / O / P2-4 的「小版本也挂点、出底栏」：只改末位完全不打扰。
+test('12-05：只改末位——下载中、已就绪、送不到（受保护目录 / quietPending=false）都不弹（关了自动更新的见 r2）、不挂点、不出侧栏一行', async () => {
   const d = boot({ ...base, phase: 'idle' });
   await tick();
-  d.send({ ...minor('available'), quietPending: true });
-  assert.equal(d.dot(), false, '会后台送达：先不打扰');
-  d.send({ ...minor('available'), quietPending: false });
-  assert.equal(d.dot(), true, '送不到：挂点');
-  assert.equal(d.prompts(), 0, '小版本仍不弹窗');
+  for (const st of [{ ...minor('downloading'), quiet: true }, { ...minor('ready'), quiet: true, readySource: '源A' }, minor('available', { plan: { protectedDir: true } }),
+    { ...minor('available'), quietPending: false }, { ...minor('ready') }]) {
+    d.send(st);
+    assert.equal(d.prompts(), 0, st.phase);
+    assert.equal(d.dot(), false, st.phase);
+    assert.equal(d.readyLine(), null, st.phase);
+  }
+});
+
+test('12-05：关 Hub 时后台顺手替换没成（quiet 失败）——不弹提示、不挂点', async () => {
+  const d = boot({ ...base, phase: 'idle', lastResult: { ok: false, quiet: true, version: '5.6.64', reason: '文件被占用', rolledBack: true } });
+  await tick();
+  d.send(minor('available'));
+  assert.equal(d.prompts(), 0);
+  assert.equal(d.toasts().length, 0);
+  assert.equal(d.dot(), false);
+});
+
+const notable = (version, phase = 'available', extra = {}) => ({ ...base, phase, latest: { version, notify: true, notes: [], installer: { file: 'x.exe' }, sourceName: '源A' }, plan: { kind: 'incremental' }, ...extra });
+
+test('12-05：次版本升了——自动弹一次、挂点；关掉后同一主.次（5.7.0→5.7.1）不再自动弹；已就绪出侧栏一行', async () => {
+  const storage = new Map();
+  const d = boot({ ...base, phase: 'idle' }, storage);
+  await tick();
+  d.send(notable('5.7.0'));
+  assert.equal(d.prompts(), 1);
+  assert.equal(d.dot(), true);
+  d.send(notable('5.7.1'));
+  assert.equal(d.prompts(), 1, '同一主.次只弹一次');
+  const again = boot({ ...base, phase: 'idle' }, storage);
+  await tick();
+  again.send(notable('5.7.2'));
+  assert.equal(again.prompts(), 0, '重开 Hub 也不再弹');
+  again.send(notable('5.7.2', 'ready'));
+  assert.ok(again.readyLine(), '大版本已就绪照常出侧栏一行');
+  again.send(notable('6.0.0'));
+  assert.equal(again.prompts(), 1, '主版本升了：新的一次提醒');
+});
+
+test('12-05 r2：紧急更新按完整版本号去重——看过 5.7.0 后来了紧急的 5.7.1 照常提醒；不紧急的 5.7.1 不再弹', async () => {
+  const storage = new Map([['hub:appUpdate:promptedVersion', '5.7.0'], ['hub:appUpdate:seenVersion', '5.7.0']]);
+  const plain = boot({ ...base, phase: 'idle' }, new Map(storage));
+  await tick();
+  plain.send(notable('5.7.1'));
+  assert.equal(plain.prompts(), 0);
+  assert.equal(plain.dot(), false);
+  const urgent = boot({ ...base, phase: 'idle' }, new Map(storage));
+  await tick();
+  urgent.send({ ...notable('5.7.1'), latest: { ...notable('5.7.1').latest, urgent: true } });
+  assert.equal(urgent.prompts(), 1, '紧急更新照常弹');
+  assert.equal(urgent.dot(), true);
+});
+
+test('12-05 r2：关了自动更新的用户收到末位更新——只在设置按钮挂小点，不弹窗、不出侧栏一行；开着自动更新的保持静默', async () => {
+  const off = boot({ ...base, phase: 'idle', quietEnabled: false });
+  await tick();
+  off.send({ ...minor('available'), quietEnabled: false });
+  assert.equal(off.dot(), true, '设置按钮小点');
+  assert.equal(off.prompts(), 0);
+  assert.equal(off.readyLine(), null);
+  const on = boot({ ...base, phase: 'idle' });
+  await tick();
+  on.send({ ...minor('available'), quietEnabled: true });
+  assert.equal(on.dot(), false, '开着自动更新：完全静默');
+  const seen = boot({ ...base, phase: 'idle', quietEnabled: false }, new Map([['hub:appUpdate:seenVersion', '5.6.64']]));
+  await tick();
+  seen.send({ ...minor('available'), quietEnabled: false });
+  assert.equal(seen.dot(), false, '用户点开看过这一版后小点消失');
+});
+
+test('12-05 r2：自己升级没成时按主.次记号清掉「看过」，失败版本重新挂点', async () => {
+  const storage = new Map([['hub:appUpdate:seenVersion', '5.6.63']]);
+  const d = boot({ ...base, phase: 'idle', lastResult: { ok: false, quiet: false, version: '5.6.64', reason: '窗口被关掉', rolledBack: true } }, storage);
+  await tick();
+  assert.equal(storage.has('hub:appUpdate:seenVersion'), false);
+  d.send(minor('available'));
+  assert.equal(d.dot(), true);
+});
+
+test('12-05 r3：看过 5.7.0 后手动升级 5.7.1 没成——红点重新亮、补弹一次', async () => {
+  const storage = new Map([['hub:appUpdate:seenVersion', '5.7.0'], ['hub:appUpdate:promptedVersion', '5.7.0']]);
+  const d = boot({ ...base, phase: 'idle', current: '5.6.216', lastResult: { ok: false, quiet: false, version: '5.7.1', reason: '窗口被关掉', rolledBack: true } }, storage);
+  await tick();
+  d.send({ ...notable('5.7.1'), current: '5.6.216' });
+  assert.equal(d.dot(), true);
+  assert.equal(d.prompts(), 1);
+});
+
+test('12-05 r3：从设置菜单点开看末位版本——只算看过，不把左上角、底栏、侧栏点亮', async () => {
+  const d = boot({ ...base, phase: 'idle' });
+  await tick();
+  d.send({ ...minor('ready'), quiet: true });
+  const src = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'app-update.js'), 'utf8');
+  assert.doesNotMatch(src, /revealed = version; writeKey\(SEEN_KEY/, '菜单点击不设 revealed');
+  assert.equal(d.readyLine(), null);
+  assert.equal(d.dot(), false);
 });
