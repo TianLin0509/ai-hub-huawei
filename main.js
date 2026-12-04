@@ -841,6 +841,14 @@ try {
     notify: (sessionId, message, level) => sendToRenderer('session-notice', { sessionId, message, level }),
   });
 } catch (error) { console.error('[quota-precompact] unavailable:', error.message); }
+// 会议页停录、存完（或用户选了仍然退出）后再次请求退出（Issue #148）：等同托盘「退出」，走正常收尾。
+// 只认主窗口主页面，且必须是「这次退出刚被会议拦下」之后的一次性放行（不绕过「会话正在回答」的确认），见 main/meeting-quit-gate.js。
+const meetingQuitGate = require('./main/meeting-quit-gate').createMeetingQuitGate();
+ipcMain.handle('hub:quit-after-meeting', (event) => require('./main/meeting-quit-gate').handleQuitAfterMeeting(event, {
+  mainWindow, gate: meetingQuitGate, quit: () => { trayController?.markQuitting(); setImmediate(() => app.quit()); },
+}));
+ipcMain.handle('hub:meeting-quit-cancelled', (event) => require('./main/meeting-quit-gate').handleQuitCancelled(event, { mainWindow, gate: meetingQuitGate }));
+
 ipcMain.handle('session:set-claude-auto-switch', (_event, payload = {}) => claudeAccountSwitch.setAutoSwitch(payload.sessionId, payload.enabled));
 ipcMain.handle('session:claude-account-options', (_event, payload = {}) => claudeAccountSwitch.accountOptions(payload.sessionId));
 ipcMain.handle('session:set-claude-account', (_event, payload = {}) => claudeAccountSwitch.requestAccount(payload.sessionId, payload.profileId));
@@ -6713,6 +6721,7 @@ app.whenReady().then(async () => {
 });
 
 let shutdownDrainState = 'idle';
+let shutdownForRestart = false; // 这次收尾是不是「立即重启装更新」（Issue #148：会议页据此说明更新没装上）
 let shutdownDrainPromise = null;
 let finalShutdownCleanupDone = false;
 let hookServerClosedForShutdown = false;
@@ -6839,6 +6848,9 @@ async function runFinalShutdownCleanup() {
 }
 
 function restoreWindowAfterFailedShutdown(reason = '') {
+  // 会议页「停止并保存后退出」在等结果（Issue #148）：退出没成就告诉它，让弹窗落到「退出没能完成」。
+  // 刚才是会议页发起的退出：再放行一次，弹窗里的「再试一次退出」才能用。
+  try { meetingQuitGate.rearmIfUsed(); if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('hub:quit-failed', { reason: String(reason || '') }); } catch { /* 只影响会议页弹窗 */ }
   trayController?.resetQuitting();
   // 点「立即重启」后退出被取消（r43）：一键更新回到「已下载好」，替换脚本和进度小窗随之结束，不再停在第 1 步干等。
   // 公司版「立即重启」经等待重启的关口（gate）：同时放开它，不然 3 分钟内再点「立即重启」会被当成「已在重启中」悄悄吞掉。
@@ -6849,10 +6861,9 @@ function restoreWindowAfterFailedShutdown(reason = '') {
       createWindow();
       return;
     }
-    if (process.env.CLAUDE_HUB_E2E_WINDOW_MODE !== 'hidden') {
-      mainWindow.show();
-      mainWindow.focus();
-    }
+    // 窗口最小化时从托盘退出（Issue #148）：show() 还原不了最小化窗口，改用 focusPrimaryWindow() 先还原再聚焦，
+    // 会议页的「停止并保存后退出」确认框和其他页面的未保存提示才看得见。
+    if (process.env.CLAUDE_HUB_E2E_WINDOW_MODE !== 'hidden') focusPrimaryWindow();
   } catch (error) {
     console.error('[shutdown] failed to preserve a retryable Hub window:', error && error.message);
   }
@@ -6913,7 +6924,12 @@ async function closeWindowsForShutdown(timeoutMs = 5000) {
         error ? reject(error) : resolve();
       };
       const closed = () => finish();
-      const prevented = () => finish(new Error('窗口还有未保存的内容，已取消退出；请完成保存后再试'));
+      const prevented = () => {
+        finish(new Error('窗口还有未保存的内容，已取消退出；请完成保存后再试'));
+        // 会议录制中被拦下（Issue #148）：告诉页面，由会议页问「停止并保存后退出」，存完再调 hub:quit-after-meeting。
+        // 只有主窗口有会议页；放行 hub:quit-after-meeting 一次（arm），页面存完后才能再请求退出。
+        try { if (win === mainWindow && !contents.isDestroyed()) { meetingQuitGate.arm(); contents.send('hub:quit-blocked', { updateRestart: shutdownForRestart }); } } catch { /* 页面已不在 */ }
+      };
       win.once('closed', closed);
       contents?.once('will-prevent-unload', prevented);
       timer = setTimeout(() => finish(new Error('窗口未能关闭，已取消退出；请关闭窗口后再试')), timeoutMs);
@@ -6945,6 +6961,8 @@ function beginGracefulHubShutdown(reason, { beforeQuit } = {}) {
   global.__deliveryEngine?.freeze(); global.__squadEngine?.freeze();
   global.__orchestrationService?.freeze(); global.__teamService?.freeze();
   console.log(`[shutdown] draining PTYs before Electron teardown (${reason})`);
+  shutdownForRestart = typeof beforeQuit === 'function';
+  try { meetingQuitGate.disarm(); } catch { /* 切片单测里没有 gate */ }
   shutdownDrainPromise = flushRendererWorkscene()
     .then(() => closeWindowsForShutdown())
     .then(() => {

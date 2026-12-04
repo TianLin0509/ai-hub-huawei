@@ -54,8 +54,83 @@ function formatSessionMarkdown({ title, turns, kind, now = new Date() }) {
   return { text: lines.join('\n') + '\n', rounds, entries: entries.length };
 }
 
-function createSessionExporter({ invoke, getSession, toast, now = () => new Date() }) {
-  async function run(sessionId) {
+const READ_TIMEOUT = Symbol('read-timeout');
+
+function createSessionExporter({ invoke, getSession, toast, now = () => new Date(), status = null, loadImage = null, secretsOf = null, homeDirs = [], readTimeoutMs = 60000 }) {
+  // HTML 导出：点下立刻显示「正在导出…」，逐批报进度，结束落到成功（带打开文件夹）或失败的一句话。文案经 t() 取当前语言。
+  async function runHtml(sessionId) {
+    const session = getSession(sessionId);
+    if (!session) return { ok: false, reason: 'no-session' };
+    const { t } = require('../core/i18n');
+    const base = status || { progress: () => {}, done: () => {}, fail: (message) => toast(message, 'error'), clear: () => {} };
+    const say = { progress: text => base.progress(text), done: (text, file) => base.done(text, file), clear: () => base.clear(),
+      fail: message => base.fail(message, () => runHtml(sessionId)) };
+    say.progress(t('正在读取会话记录…'));
+    let result, timer = null;
+    try {
+      // 主进程一直不回时不能永远停在「正在读取…」：到点落到「读取超时」，给重试。
+      const timeout = new Promise(resolve => { timer = setTimeout(resolve, readTimeoutMs, READ_TIMEOUT); });
+      result = await Promise.race([invoke('parse-session-transcript', {
+        hubSessionId: sessionId,
+        ccSessionId: session.ccSessionId || null,
+        transcriptPath: session.transcriptPath || null,
+        kind: session.kind || null,
+        opts: { limit: Infinity, fromTail: true, includeBranchHistory: true },
+      }), timeout]);
+    } catch (error) {
+      say.fail(t('导出失败：读不到这个会话的记录（{0}）', String(error?.message || error)));
+      return { ok: false, reason: 'read-failed' };
+    } finally {
+      clearTimeout(timer);
+    }
+    if (result === READ_TIMEOUT) {
+      say.fail(t('导出失败：读取会话记录超时（{0} 秒没有响应）', Math.round(readTimeoutMs / 1000)));
+      return { ok: false, reason: 'read-timeout' };
+    }
+    if (result?.error) {
+      say.fail(t('导出失败：读不到这个会话的记录（{0}）', String(result.error)));
+      return { ok: false, reason: 'read-failed' };
+    }
+    const at = now();
+    let formatted;
+    try {
+      formatted = await require('./session-export-html').formatSessionHtml({
+        title: session.title, turns: result?.turns, kind: session.kind, now: at, loadImage,
+        model: [session.currentModel, session.model].map(value => (typeof value === 'string' ? value : value?.id || value?.displayName || ''))
+          .find(value => typeof value === 'string' && value.trim()) || '',
+        secrets: typeof secretsOf === 'function' ? secretsOf(session) : [], homeDirs,
+        onProgress: (done, total) => say.progress(t('正在生成网页… {0}/{1} 条', done, total)),
+      });
+    } catch (error) {
+      say.fail(t('导出失败：生成网页时出错（{0}）', String(error?.message || error)));
+      return { ok: false, reason: 'format-failed' };
+    }
+    if (!formatted.entries) {
+      say.clear();
+      toast('这个会话还没有可以导出的问答');
+      return { ok: false, reason: 'empty' };
+    }
+    say.progress(t('请选择保存位置…'));
+    let saved;
+    try {
+      saved = await invoke('session-export:save', {
+        suggestedName: require('./session-export-html').htmlExportFileName(formatted.title, at),
+        cwd: session.cwd || null, content: formatted.html, format: 'html',
+      });
+    } catch (error) {
+      saved = { ok: false, error: error?.message || String(error) };
+    }
+    if (saved?.canceled) { say.clear(); return { ok: true, canceled: true }; }
+    if (!saved?.ok) {
+      say.fail(t('导出失败：{0}', String(saved?.error || t('文件没有写成功'))));
+      return { ok: false, reason: 'save-failed' };
+    }
+    say.done(t('已导出 {0} 轮问答为网页', formatted.rounds), saved.filePath);
+    return { ok: true, filePath: saved.filePath, rounds: formatted.rounds };
+  }
+
+  async function run(sessionId, { format = 'md' } = {}) {
+    if (format === 'html') return runHtml(sessionId);
     const session = getSession(sessionId);
     if (!session) return { ok: false, reason: 'no-session' };
     let result;

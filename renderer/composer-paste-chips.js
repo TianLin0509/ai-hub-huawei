@@ -62,6 +62,13 @@ function registerPaste(text, meta = null) {
     if (meta.label) entry.label = String(meta.label);
     if (meta.title) entry.title = String(meta.title);
     if (meta.previewText != null) entry.previewText = String(meta.previewText);
+    // 图片块（2026-12-05）：输入框里只显示「🖼 图片 N」，悬停按本地文件现做缩略图；发送仍展开为路径原文。
+    if (meta.imagePath) {
+      entry.imagePath = String(meta.imagePath);
+      entry.name = String(meta.name || entry.imagePath.split(/[\\/]/).pop());
+      if (meta.resized) entry.resized = true;
+      if (meta.from && meta.to) entry.resize = { from: meta.from, to: meta.to };
+    }
   }
   store.set(id, entry);
   return id;
@@ -76,21 +83,49 @@ function hasPasteMarkers(text) {
 }
 
 // 丢失的块（理论上不会发生：store 与渲染进程同寿命）必须可见，不能静默变成空串发出去。
+//
+// 图片块（有 imagePath）展开时保证后端能逐个认出路径（core/acp-attachments.js 的 imagePaths）：
+//   - 含空白的路径加双引号（与终端拖入、acp-attachments 的约定一致）；
+//   - 与紧邻的非空白内容（另一张图、接着打的字）之间补一个空格，避免 'a.pngb.png' / 'a.pngcompare' 粘连。
+// 这两处是本模块里唯一「展开文本 ≠ 当初插入文本」的地方，以路径能被正确解析为准。
+function imageSendText(entry) {
+  return /\s/.test(entry.text) ? `"${entry.text}"` : entry.text;
+}
 function expandPasteMarkers(text) {
   const value = String(text == null ? '' : text);
   if (!value.includes(MARK_START)) return value;
-  return value.replace(MARKER_RE, (_, id) => {
-    const entry = store.get(id);
-    return entry ? entry.text : LOST_PLACEHOLDER;
-  });
+  const pieces = [];
+  let last = 0;
+  for (const match of value.matchAll(MARKER_RE)) {
+    if (match.index > last) pieces.push({ text: value.slice(last, match.index), image: false });
+    const entry = store.get(match[1]);
+    pieces.push(entry && entry.imagePath ? { text: imageSendText(entry), image: true }
+      : { text: entry ? entry.text : LOST_PLACEHOLDER, image: false });
+    last = match.index + match[0].length;
+  }
+  if (last < value.length) pieces.push({ text: value.slice(last), image: false });
+  let out = '';
+  let prev = null;
+  for (const piece of pieces) {
+    if (!piece.text) continue;
+    if (prev && (prev.image || piece.image) && /\S$/.test(out) && /^\S/.test(piece.text)) out += ' ';
+    out += piece.text;
+    prev = piece;
+  }
+  return out;
 }
 
 function chipKind(entry) {
   return (entry && entry.kind) || 'paste';
 }
 
+function translate(text) {
+  try { return require('../core/i18n').translate(text); } catch { return text; }
+}
+
 function chipLabel(entry, index) {
   if (entry && entry.label) return entry.label;
+  if (entry && entry.imagePath) return `🖼 ${translate(`图片 ${index}`)}${entry.resized ? ` · ${translate('已自动缩放')}` : ''}`;
   return `[粘贴文本 #${index} · ${entry ? entry.lines : 0} 行]`;
 }
 
@@ -101,7 +136,7 @@ function escapeAttr(value) {
 function chipHtml(id, index) {
   const entry = pasteEntry(id);
   return `<span class="fi-paste-chip" contenteditable="false" data-paste-id="${escapeAttr(id)}" data-paste-index="${index}"`
-    + ` data-kind="${escapeAttr(chipKind(entry))}" data-label="${escapeAttr(chipLabel(entry, index))}">${MARK_START}${id}${MARK_END}</span>`;
+    + ` data-kind="${escapeAttr(chipKind(entry))}"${entry && entry.imagePath ? ' data-image-file="1"' : ''} data-label="${escapeAttr(chipLabel(entry, index))}">${MARK_START}${id}${MARK_END}</span>`;
 }
 
 function createChipElement(document, id, index) {
@@ -112,15 +147,17 @@ function createChipElement(document, id, index) {
   chip.dataset.pasteId = id;
   chip.dataset.pasteIndex = String(index);
   chip.dataset.kind = chipKind(entry);
+  if (entry && entry.imagePath) chip.dataset.imageFile = '1';
   chip.dataset.label = chipLabel(entry, index);
   chip.textContent = `${MARK_START}${id}${MARK_END}`;
   return chip;
 }
 
-// 粘贴块和引用块各自编号，互不挤占。
+// 粘贴块、引用块、图片块各自编号，互不挤占；接着现有最大号往下编，删掉中间一块后再贴不会撞号。
 function nextChipIndex(inputEl, kind = 'paste') {
   return Array.from(inputEl.querySelectorAll('.fi-paste-chip'))
-    .filter(chip => (chip.dataset.kind || 'paste') === kind).length + 1;
+    .filter(chip => (chip.dataset.kind || 'paste') === kind)
+    .reduce((max, chip) => Math.max(max, Number(chip.dataset.pasteIndex) || 0), 0) + 1;
 }
 
 /**
@@ -209,6 +246,81 @@ function renderRawComposerText(inputEl, raw, { document }) {
 // 别的输入框里「移进预览滚动」会被旧计时器收起。
 let hideTimer = null;
 let activeChip = null;
+let activeInput = null;
+const CHIP_REMOVE_HIT_PX = 18;
+let thumbnailLoader = null;
+// 缩略图（每张约 20–450 KB 的 data: 地址）单独按最近使用保留 THUMB_CACHE_MAX 张，不挂在块记录上长驻内存。
+// 块记录本身（路径文字，百来字节）不回收：撤销（Ctrl+Z）会把删掉的块放回来，记录没了就会发出「已丢失」。
+const THUMB_CACHE_MAX = 40;
+const thumbCache = new Map();
+const thumbPending = new Map();
+function cachedThumb(imagePath) {
+  const hit = thumbCache.get(imagePath);
+  if (hit) { thumbCache.delete(imagePath); thumbCache.set(imagePath, hit); }
+  return hit || null;
+}
+function storeThumb(imagePath, thumb) {
+  thumbCache.delete(imagePath);
+  thumbCache.set(imagePath, thumb);
+  while (thumbCache.size > THUMB_CACHE_MAX) thumbCache.delete(thumbCache.keys().next().value);
+}
+// 同一路径同时只发一个请求；悬停期间切会话重渲染出的新块也等同一个请求，回来后按「当前显示的块」回填。
+function requestThumb(imagePath) {
+  if (thumbPending.has(imagePath)) return thumbPending.get(imagePath);
+  const pending = Promise.resolve()
+    .then(() => loadThumbnail(imagePath))
+    .then(result => (result && result.ok ? result : { ok: false, error: result && result.error }))
+    .catch(error => ({ ok: false, error: error && error.message }))
+    .then(thumb => { if (thumb.ok) storeThumb(imagePath, thumb); thumbPending.delete(imagePath); return thumb; });
+  thumbPending.set(imagePath, pending);
+  return pending;
+}
+// 缩略图由主进程按本地文件现做（最长边几百像素的 data: 地址），大图本身不进 DOM。测试可注入。
+function setImageThumbnailLoader(fn) { thumbnailLoader = typeof fn === 'function' ? fn : null; }
+function loadThumbnail(imagePath) {
+  if (thumbnailLoader) return thumbnailLoader(imagePath);
+  try { return require('electron').ipcRenderer.invoke('composer-image-thumbnail', imagePath); }
+  catch (error) { return Promise.resolve({ ok: false, error: error.message }); }
+}
+function formatBytes(bytes) {
+  const n = Number(bytes) || 0;
+  if (n >= 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
+  if (n >= 1024) return `${Math.round(n / 1024)} KB`;
+  return `${n} B`;
+}
+// 预览里的 ×：整块删掉，和退格同效；触发 input 让草稿与按钮状态跟着更新。
+function removeActiveChip(document) {
+  const chip = activeChip, input = activeInput;
+  hide(document);
+  if (!chip || !chip.isConnected) return;
+  chip.remove();
+  if (input) {
+    input.dispatchEvent(new (document.defaultView?.Event || Event)('input', { bubbles: true }));
+    try { input.focus({ preventScroll: true }); } catch {}
+  }
+}
+function renderImagePreview(el, chip, entry) {
+  const thumb = el.querySelector('.fi-paste-preview-thumb');
+  const meta = el.querySelector('.fi-paste-preview-head span');
+  let failed = null;
+  const fill = () => {
+    if (activeChip !== chip) return;
+    const t = cachedThumb(entry.imagePath) || failed;
+    thumb.textContent = '';
+    if (!t) { thumb.textContent = translate('正在生成缩略图…'); return; }
+    if (!t.ok) { thumb.textContent = translate('无法生成缩略图，发送时仍按路径附上'); return; }
+    const img = chip.ownerDocument.createElement('img');
+    img.src = t.dataUrl;
+    img.alt = entry.name;
+    thumb.appendChild(img);
+    meta.textContent = [t.width && t.height ? `${t.width}×${t.height}` : '', t.bytes ? formatBytes(t.bytes) : ''].filter(Boolean).join(' · ');
+  };
+  thumb.hidden = false;
+  meta.textContent = '';
+  fill();
+  if (cachedThumb(entry.imagePath)) return null;
+  return requestThumb(entry.imagePath).then(result => { if (!result.ok) failed = result; fill(); });
+}
 function cancelHide() { if (hideTimer) { clearTimeout(hideTimer); hideTimer = null; } }
 function popover(document) {
   let el = document.querySelector('.fi-paste-preview');
@@ -222,20 +334,35 @@ function popover(document) {
   const title = document.createElement('strong');
   const meta = document.createElement('span');
   head.append(title, meta);
+  const remove = document.createElement('button');
+  remove.type = 'button';
+  remove.className = 'fi-paste-preview-remove';
+  remove.textContent = '×';
+  remove.title = translate('删除这张图片');
+  remove.hidden = true;
+  remove.addEventListener('mousedown', event => event.preventDefault());
+  remove.addEventListener('click', () => removeActiveChip(document));
+  head.append(remove);
+  const thumb = document.createElement('div');
+  thumb.className = 'fi-paste-preview-thumb';
+  thumb.hidden = true;
   const body = document.createElement('pre');
   body.className = 'fi-paste-preview-body';
   const foot = document.createElement('div');
   foot.className = 'fi-paste-preview-foot';
-  el.append(head, body, foot);
+  el.append(head, thumb, body, foot);
   // 允许把鼠标移进预览里滚动查看；离开预览再收起。
   el.addEventListener('mouseenter', cancelHide);
   el.addEventListener('mouseleave', () => scheduleHide(document));
   document.body.appendChild(el);
   return el;
 }
+let watchTimer = null;
 function hide(document) {
   cancelHide();
+  if (watchTimer) { clearInterval(watchTimer); watchTimer = null; }
   activeChip = null;
+  activeInput = null;
   const el = document.querySelector('.fi-paste-preview');
   if (el) el.hidden = true;
 }
@@ -243,15 +370,32 @@ function scheduleHide(document) {
   cancelHide();
   hideTimer = setTimeout(() => hide(document), 180);
 }
-function show(chip, { document, window }) {
+function show(chip, { document, window, inputEl = null }) {
   cancelHide();
   if (activeChip === chip) return;
   const entry = pasteEntry(chip.dataset.pasteId);
   if (!entry) return;
   activeChip = chip;
+  activeInput = inputEl;
   const el = popover(document);
   const quote = chipKind(entry) === 'quote';
   el.dataset.kind = chipKind(entry);
+  const thumb = el.querySelector('.fi-paste-preview-thumb');
+  el.querySelector('.fi-paste-preview-remove').hidden = !entry.imagePath;
+  if (entry.imagePath) {
+    el.dataset.kind = 'image-file';
+    el.querySelector('.fi-paste-preview-head strong').textContent = `${translate(`图片 ${chip.dataset.pasteIndex || '?'}`)} · ${entry.name}`;
+    el.querySelector('.fi-paste-preview-body').textContent = entry.resize
+      ? `${entry.resize.from.width}×${entry.resize.from.height} → ${entry.resize.to.width}×${entry.resize.to.height}\n${entry.text}` : entry.text;
+    el.querySelector('.fi-paste-preview-foot').textContent = translate('发送时自动换成图片路径 · 退格或 × 可整块删除');
+    el.hidden = false;
+    renderImagePreview(el, chip, entry);
+    placePopover(el, chip, window);
+    watchActiveChip(document);
+    return;
+  }
+  thumb.hidden = true;
+  thumb.textContent = '';
   el.querySelector('.fi-paste-preview-head strong').textContent = entry.title || `粘贴文本 #${chip.dataset.pasteIndex || '?'}`;
   const source = entry.previewText != null ? entry.previewText : entry.text;
   el.querySelector('.fi-paste-preview-head span').textContent = `${countLines(source)} 行 · ${source.length.toLocaleString()} 字`;
@@ -263,6 +407,20 @@ function show(chip, { document, window }) {
   el.hidden = false;
   el.scrollTop = 0;
   el.querySelector('.fi-paste-preview-body').scrollTop = 0;
+  placePopover(el, chip, window);
+  watchActiveChip(document);
+}
+
+// 块被删、输入框被整框替换、切到别的会话（输入框隐藏）时，预览跟着收起，不悬在别的页面上。
+function watchActiveChip(document) {
+  if (watchTimer) return;
+  watchTimer = setInterval(() => {
+    if (!activeChip || !activeChip.isConnected || !activeChip.getClientRects().length) hide(document);
+  }, 400);
+  watchTimer?.unref?.();
+}
+
+function placePopover(el, chip, window) {
   // 输入框在窗口底部：预览放在块的上方，左右夹在视口内。
   const rect = chip.getBoundingClientRect();
   const box = el.getBoundingClientRect();
@@ -312,8 +470,34 @@ function attachPasteChipBehaviors(inputEl, { document, window }) {
 
   inputEl.addEventListener('mouseover', (event) => {
     const chip = event.target && event.target.closest ? event.target.closest('.fi-paste-chip') : null;
-    if (chip && inputEl.contains(chip)) show(chip, { document, window });
+    if (chip && inputEl.contains(chip)) show(chip, { document, window, inputEl });
   });
+  // 点一下图片块也能看缩略图（悬停不方便时）；点块右端的 × 整块删除。
+  inputEl.addEventListener('mousedown', (event) => {
+    const chip = event.target && event.target.closest ? event.target.closest('.fi-paste-chip') : null;
+    if (chip && chip.dataset.kind === 'image' && pasteEntry(chip.dataset.pasteId)?.imagePath
+        && event.clientX >= chip.getBoundingClientRect().right - CHIP_REMOVE_HIT_PX) event.preventDefault();
+  });
+  inputEl.addEventListener('click', (event) => {
+    const chip = event.target && event.target.closest ? event.target.closest('.fi-paste-chip') : null;
+    if (!chip || !inputEl.contains(chip) || chip.dataset.kind !== 'image') return;
+    if (pasteEntry(chip.dataset.pasteId)?.imagePath && event.clientX >= chip.getBoundingClientRect().right - CHIP_REMOVE_HIT_PX) {
+      event.preventDefault();
+      show(chip, { document, window, inputEl });
+      removeActiveChip(document);
+      return;
+    }
+    show(chip, { document, window, inputEl });
+  });
+  // Esc 先收起开着的预览：捕获阶段抢在输入框自己的 Esc（停止本轮 / 焦点交回终端）之前，只吞这一下。
+  inputEl.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || !activeChip || !inputEl.contains(activeChip)) return;
+    const el = document.querySelector('.fi-paste-preview');
+    if (!el || el.hidden) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    hide(document);
+  }, true);
   inputEl.addEventListener('mouseout', (event) => {
     const chip = event.target && event.target.closest ? event.target.closest('.fi-paste-chip') : null;
     if (!chip) return;
@@ -338,7 +522,9 @@ module.exports = {
   pasteEntry,
   registerPaste,
   renderComposerValue,
+  _thumbCacheSize: () => thumbCache.size,
   renderRawComposerText,
+  setImageThumbnailLoader,
   shouldCollapsePaste,
   shouldCollapseReplace,
 };

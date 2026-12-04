@@ -71,4 +71,6 @@ assert.ok(addQuoteChip.includes('card-quote.js') && addQuoteChip.includes('.inse
   'group quotes go into the composer as quote chips');
 assert.ok(room.includes("_gcQuoteFloatBtn.textContent = '❝ 引用'"), 'group float button matches single-session wording');
 
+// #160 长引用收起的渲染、状态保持、复制为图片见 tests/unit-quote-fold-160.test.js
+
 console.log('unit-card-quote: ok');

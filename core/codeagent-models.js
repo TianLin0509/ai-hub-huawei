@@ -613,6 +613,24 @@ function settingsProviderModels(configDir, fsModule = fs) {
   return out;
 }
 
+// settings.json 里配了地址（apiBaseUrl）、且没填 key 的自配供应商：小写名 → 原名。只看地址是不是 http(s)；apiKey 只看填没填、不读内容。
+// 填了 apiKey 还报 missing_auth，多半是 key 失效，不属于「反代本来就不需要 key」，照旧置灰（复审 P2）。
+function settingsProviderRoutes(configDir, fsModule = fs) {
+  const out = new Map();
+  if (!configDir) return out;
+  let data = null;
+  try { data = JSON.parse(String(fsModule.readFileSync(path.join(configDir, 'settings.json'), 'utf8')).replace(/^\uFEFF/, '')); } catch { return out; }
+  const providers = data && data.enterprise && data.enterprise.providers;
+  if (!providers || typeof providers !== 'object' || Array.isArray(providers)) return out;
+  for (const [name, entry] of Object.entries(providers).slice(0, 50)) {
+    const raw = entry && typeof entry === 'object' && typeof entry.apiBaseUrl === 'string' ? entry.apiBaseUrl.trim() : '';
+    if (entry && typeof entry === 'object' && entry.apiKey != null && String(entry.apiKey).trim()) continue;
+    try { if (raw && /^https?:$/.test(new URL(raw).protocol) && clean(name)) out.set(clean(name).slice(0, 60).toLowerCase(), clean(name).slice(0, 60)); } catch { /* 地址不合法：按没配地址处理 */ }
+  }
+  return out;
+}
+const TRIAL_NOTE = '未验证，可试用';
+
 // 目录只来自成功的账号读取；KNOWN 仅供 modelLabel 取显示名，不冒充权限。
 function modelOptions(dataDir, { configDir = null, accountKey = 'personal', includeUnavailable = false } = {}) {
   const catalog = readModelCatalog(dataDir, { configDir, accountKey });
@@ -648,8 +666,24 @@ function modelOptions(dataDir, { configDir = null, accountKey = 'personal', incl
   // 避让记录是「这个号用它报错」，按账号整体判；供应商停用只说明那一家用不了，同名模型在别的供应商可用时照常可选（Codex 审查 P2-2），
   // 所以停用供应商的模型只在清单里别处都没有时才补成置灰项。
   // 只从 settings.json 补进来的自配模型，清单没证实它可用：它所在供应商被 serve 报停用时同样置灰（Codex 复审 P2）。
+  // #153（5.6.207 反馈）：反代供应商本来不要 key，serve 报 missing_auth，但 CodeAgent 命令行照样能调。
+  // 状态是 missing_auth、且这家在 settings.json 里配了地址的，不置灰，标「未验证，可试用」。其他不可用状态照旧。
+  // 反代不通多半报 401，认不出（复审 P1）。所以说明里让用户自己换回其他模型；报「模型不存在」的仍按避让记录置灰。
+  const routes = settingsProviderRoutes(configDir);
+  const trialRoute = row => row && String(row.status || '').toLowerCase() === 'missing_auth'
+    ? routes.get(String(row.providerId || '').toLowerCase()) || routes.get(String(row.provider || '').toLowerCase()) || '' : '';
+  for (const row of (catalog.unavailable || [])) {
+    const route = trialRoute(row);
+    if (!route || !isSafeModelId(row.id)) continue;
+    const hit = listed.find(option => option.id.toLowerCase() === row.id.toLowerCase() && (option.provider || '') === route);
+    const note = `供应商「${route}」在 CodeAgent 配置里配了地址，但 CodeAgent 报它缺认证（missing_auth）；反代类供应商不需要 key 也能用，可以先试；真用不了请换回其他模型`;
+    if (hit) { if (!hit.trial) { hit.trial = true; hit.label = `${hit.label} · ${TRIAL_NOTE}`; hit.description = note; } continue; }
+    ids.add(row.id.toLowerCase());
+    listed.push({ id: row.id, label: `${row.id} · ${route} · ${TRIAL_NOTE}`, source: 'settings', provider: route, providerLabel: route, menuLabel: row.id, trial: true, description: note });
+  }
+  const offCatalog = { ...catalog, unavailable: (catalog.unavailable || []).filter(row => !trialRoute(row)) };
   const avoided = unavailableModels(dataDir, { accountKey });
-  const providerOff = unavailableModels(dataDir, { accountKey, catalog, avoid: false });
+  const providerOff = unavailableModels(dataDir, { accountKey, catalog: offCatalog, avoid: false });
   const reasonOf = option => avoided.get(option.id.toLowerCase()) || (option.source === 'settings' ? providerOff.get(option.id.toLowerCase()) : '') || '';
   for (const option of listed) {
     if (!(option.contextWindow >= 1000)) option.contextWindow = contextWindowFor(configDir, [option.id], fs, { dataDir, accountKey, provider: option.provider || '' }).window;
@@ -658,7 +692,7 @@ function modelOptions(dataDir, { configDir = null, accountKey = 'personal', incl
   if (!includeUnavailable) return usable;
   const greyed = listed.filter(option => reasonOf(option)).map(option => ({ ...option, unavailable: true, unavailableReason: reasonOf(option) }));
   for (const [key, reason] of providerOff) {
-    const row = (catalog.unavailable || []).find(item => item.id.toLowerCase() === key);
+    const row = (offCatalog.unavailable || []).find(item => item.id.toLowerCase() === key);
     if (!row || ids.has(key)) continue;
     ids.add(key);
     greyed.push({ id: row.id, label: row.provider ? `${modelLabel(row.id)} · ${row.provider}` : modelLabel(row.id), source: catalog.source, unavailable: true, unavailableReason: reason });

@@ -148,6 +148,7 @@ function saveClipboardImage(deps, { withInfo = false } = {}) {
 // 文件入口只读原图；超限时沿用位图保存流程，在 Hub 图片目录写缩小副本。
 function prepareImageFile(deps, filePath) {
   if (typeof filePath !== 'string' || !deps.path.isAbsolute(filePath)) throw new Error('Invalid attachment path');
+  allowThumbnail(deps, filePath); // 用户亲手附上的图，输入框里的图片块可以给它做缩略图
   // 只缩放能可靠解码的静态图；GIF 动图、WebP/BMP/TIFF 等解不出来的照原样附上（以前就能附，不能因缩放变成附不上）。
   if (!/\.(png|jpe?g)$/i.test(filePath)) return { path: filePath, resized: false };
   let image;
@@ -162,6 +163,53 @@ function prepareImageFile(deps, filePath) {
   const saved = saveClipboardImage({ ...deps, clipboard: { readImage: () => image } }, { withInfo: true });
   if (!saved) throw new Error('Cannot prepare image: ' + deps.path.basename(filePath));
   return { ...saved, originalPath: filePath };
+}
+
+// 输入框图片块的悬停缩略图（2026-12-05）：按本地文件现做一张最长边 THUMB_MAX_EDGE 的小图（JPEG 82），
+// 回 data: 地址和原图尺寸、字节数；大图本身不进渲染进程 DOM。
+// 只放行两类路径：Hub 图片目录（剪贴板贴图、缩小副本都存在这里），以及本次运行中经 prepare-image-file
+// 登记过的用户附件；拒绝 UNC / 设备路径（\\server\share、\\.\pipe）与非普通文件。读文件走异步，不卡主进程。
+const THUMB_MAX_EDGE = 360;
+const THUMB_MAX_BYTES = 30 * 1024 * 1024;
+const THUMB_ALLOWED_MAX = 500;
+const thumbAllowed = new Set();
+function thumbKey(deps, filePath) { return deps.path.resolve(filePath).toLowerCase(); }
+function allowThumbnail(deps, filePath) {
+  if (typeof filePath !== 'string' || !filePath || /^[\\/]{2}/.test(filePath)) return;
+  const key = thumbKey(deps, filePath);
+  thumbAllowed.delete(key);
+  thumbAllowed.add(key);
+  while (thumbAllowed.size > THUMB_ALLOWED_MAX) thumbAllowed.delete(thumbAllowed.values().next().value);
+}
+function thumbnailPathAllowed(deps, filePath) {
+  if (typeof filePath !== 'string' || /^[\\/]{2}/.test(filePath) || !/^[A-Za-z]:[\\/]/.test(filePath)) return false;
+  if (!/\.(png|jpe?g|gif|webp|bmp|ico|tiff?)$/i.test(filePath)) return false;
+  const key = thumbKey(deps, filePath);
+  if (thumbAllowed.has(key)) return true;
+  if (!deps.imageDir) return false;
+  const dir = thumbKey(deps, deps.imageDir);
+  return key.startsWith(dir.endsWith(deps.path.sep) ? dir : dir + deps.path.sep);
+}
+async function imageThumbnail(deps, filePath) {
+  try {
+    if (!thumbnailPathAllowed(deps, filePath)) return { ok: false, error: 'Invalid image path' };
+    const fsp = deps.fs.promises;
+    // lstat：不跟随软链 / 联接，避免白名单目录里的链接把读取引到别处。
+    const stat = await fsp.lstat(filePath);
+    if (stat.isSymbolicLink() || !stat.isFile()) return { ok: false, error: 'Not a regular file' };
+    const bytes = stat.size;
+    // 超大文件不解码（悬停不能卡住窗口）；发送照旧按路径附上。
+    if (bytes > THUMB_MAX_BYTES) return { ok: false, error: 'Image too large for preview', bytes };
+    const image = require('../../core/image-file-orientation').decodeImageFile(
+      deps.nativeImage || require('electron').nativeImage, await fsp.readFile(filePath));
+    if (!image || image.isEmpty()) return { ok: false, error: 'Cannot decode image', bytes };
+    const size = image.getSize();
+    const scale = Math.min(1, THUMB_MAX_EDGE / Math.max(size.width, size.height, 1));
+    const thumb = scale < 1
+      ? image.resize({ width: Math.max(1, Math.round(size.width * scale)), height: Math.max(1, Math.round(size.height * scale)), quality: 'good' })
+      : image;
+    return { ok: true, dataUrl: 'data:image/jpeg;base64,' + thumb.toJPEG(82).toString('base64'), width: size.width, height: size.height, bytes };
+  } catch (error) { return { ok: false, error: error.message }; }
 }
 
 function registerAppUtilityIpc(ipcMain, deps) {
@@ -268,6 +316,7 @@ function registerAppUtilityIpc(ipcMain, deps) {
     return saveClipboardImage(deps, { withInfo: !!(options && options.withInfo) });
   });
   ipcMain.handle('prepare-image-file', (_event, filePath) => prepareImageFile(deps, filePath));
+  ipcMain.handle('composer-image-thumbnail', (_event, filePath) => imageThumbnail(deps, filePath));
 
   ipcMain.handle('get-hook-status', () => ({
     up: deps.getHookPort() !== null,
@@ -331,6 +380,8 @@ module.exports = {
   registerAppUtilityIpc,
   saveClipboardImage,
   prepareImageFile,
+  imageThumbnail,
+  allowThumbnail,
   fitImageToMaxEdge,
   PASTE_IMAGE_MAX_EDGE,
 };

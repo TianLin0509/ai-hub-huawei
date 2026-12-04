@@ -18,6 +18,14 @@
 [data-phase="final_answer"] > .conversation-entry-head .conversation-phase,
 .turn-card[data-phase="final_answer"] .conversation-phase { color: #82cdbd; }
 .conversation-user-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.75; text-align: left; }
+.conversation-quote-fold { margin: 2px 0 4px; padding-left: 10px; border-left: 2px solid var(--border-subtle); color: var(--conversation-muted, var(--text-muted)); }
+.conversation-quote-fold:not(:has(> details[open])) > .conversation-quote-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
+.conversation-quote-toggle { margin-top: 2px; }
+.conversation-quote-toggle > summary { display: inline-block; list-style: none; color: var(--link); font-size: 12px; cursor: pointer; }
+.conversation-quote-toggle > summary::-webkit-details-marker { display: none; }
+.conversation-quote-toggle > summary:hover { text-decoration: underline; }
+.conversation-quote-toggle > summary:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+.conversation-quote-toggle[open] .conversation-quote-expand, .conversation-quote-toggle:not([open]) .conversation-quote-collapse { display: none; }
 .conversation-memory-context { margin-top: 12px; color: var(--text-muted); font-size: 12px; }
 .conversation-memory-context summary { cursor: pointer; }
 .conversation-memory-context pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 300px; overflow: auto; }
@@ -258,6 +266,7 @@ html[lang="en"] .wait-progress-hint { margin-left: .3em; }
 /* 截图期间隐藏悬停按钮与浮层，图片里只留消息本身 */
 .hub-image-capture-target .turn-actions,
 .hub-image-capture-target .conversation-long-actions,
+.hub-image-capture-target .conversation-quote-toggle,
 .hub-image-capture-target .conversation-progress-actions,
 .hub-image-capture-target .conversation-progress-expand,
 .hub-image-capture-target .conversation-message-copy,

@@ -333,7 +333,7 @@ const renderDeliveryGlance = delivery => require('./delivery-summary').renderDel
 function _disclosureKey(element, index) {
   if (!element) return `details:${index}`;
   if (element.dataset && element.dataset.activityId) return `activity:${element.dataset.activityId}`;
-  if (element.classList?.contains('conversation-long-message')) return require('./message-disclosure-state').key(element);
+  if (element.classList?.contains('conversation-long-message') || element.classList?.contains('conversation-quote-toggle')) return require('./message-disclosure-state').key(element);
   if (element.classList && element.classList.contains('turn-thinking')) return 'thinking';
   if (element.classList && element.classList.contains('chat-process')) return 'chat-process';
   if (element.classList && element.classList.contains('turn-delivery-summary')) return 'delivery';
@@ -922,6 +922,7 @@ function reconcileOptimisticUserCards(sessionId, turns, { container = overlay(),
     // 一次发送的同回执副本一起移除；没有回执时仍只认领一张，不能按相同文字合并两次发送。
     const first = candidates[0], receipt = first?.dataset.clientSubmissionId;
     if (first) {
+      require('./message-disclosure-state').carry(first, turn.id);
       optimisticUserAliases.set(JSON.stringify([sessionId, receipt || first.dataset.turnId]), turn.id);
       if (optimisticUserAliases.size > 2000) optimisticUserAliases.delete(optimisticUserAliases.keys().next().value);
     }

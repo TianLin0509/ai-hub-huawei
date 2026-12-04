@@ -721,5 +721,7 @@
   "组队只支持 CodeAgent": "Teams: CodeAgent only",
   "组队成员可用 {0} 种 AI": "Team members: {0} AIs",
   "{0}（{1} 名成员）": "{0} ({1} members)",
-  "CodeAgent 有变化，同步后有几项需要留意": "CodeAgent changed; after syncing, a few items need your attention"
+  "CodeAgent 有变化，同步后有几项需要留意": "CodeAgent changed; after syncing, a few items need your attention",
+  "{0} · 未验证，可试用": "{0} · unverified, try it",
+  "供应商「{0}」在 CodeAgent 配置里配了地址，但 CodeAgent 报它缺认证（missing_auth）；反代类供应商不需要 key 也能用，可以先试；真用不了请换回其他模型": "Provider \"{0}\" has an address in the CodeAgent config, but CodeAgent reports missing auth (missing_auth). Proxy providers work without a key, so you can try it; if it really fails, switch back to another model"
 }

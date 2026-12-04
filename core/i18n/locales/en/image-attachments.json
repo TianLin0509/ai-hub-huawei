@@ -2,5 +2,10 @@
   "已自动缩放": "Automatically resized",
   "添加附件失败：": "Could not add attachment: ",
   "{0} · 已自动缩放": "{0} · Automatically resized",
-  "添加附件失败：{0}": "Could not add attachment: {0}"
+  "添加附件失败：{0}": "Could not add attachment: {0}",
+  "图片 {0}": "Image {0}",
+  "删除这张图片": "Remove this image",
+  "正在生成缩略图…": "Generating thumbnail…",
+  "无法生成缩略图，发送时仍按路径附上": "Cannot preview this image; it will still be attached by path when sent",
+  "发送时自动换成图片路径 · 退格或 × 可整块删除": "Sent as the image path · Backspace or × removes it"
 }

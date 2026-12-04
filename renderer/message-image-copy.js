@@ -40,6 +40,10 @@ function prepare(el, doc) {
   for (const details of longFolds) {
     if (details && !details.open) { details.open = true; restores.push(() => { details.open = false; }); }
   }
+  // 已发消息里收起的长引用（#160）同样临时展开，图片里要全文；截完恢复原来的收起态（开关本身在截图态里藏起）。
+  for (const details of el.querySelectorAll?.('details.conversation-quote-toggle') || []) {
+    if (!details.open) { details.open = true; restores.push(() => { details.open = false; }); }
+  }
   for (const menu of doc.querySelectorAll('details.card-actions-menu[open]')) {
     menu.open = false;
   }
@@ -192,4 +196,4 @@ function describeResult(result) {
   return { label: '已复制图片', notice: '' };
 }
 
-module.exports = { copyElementAsImage, describeResult, captureSlices, findScroller, visibleRect, PAD };
+module.exports = { copyElementAsImage, describeResult, captureSlices, findScroller, visibleRect, PAD, prepare };

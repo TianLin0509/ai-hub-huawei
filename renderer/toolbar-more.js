@@ -23,6 +23,7 @@ function initToolbarMore({ document, zoom, exportConversation = null }) {
   const notify = item('完成通知', '', () => notification()?.click());
   if (!require('../core/distribution').featureEnabled('completionNotification')) notify.control.style.display = 'none';
   const exporter = exportConversation ? item('导出这段对话', '.md', () => exportConversation.run()) : null;
+  const htmlExporter = exportConversation?.runHtml ? item('导出为网页（离线可看）', '.html', () => exportConversation.runHtml()) : null;
   notify.control.className = 'ho-notify';
   notify.control.setAttribute('role', 'menuitemcheckbox');
   function syncNotification() {
@@ -40,6 +41,7 @@ function initToolbarMore({ document, zoom, exportConversation = null }) {
     if (!menu.hidden) {
       syncNotification();
       if (exporter) exporter.control.style.display = exportConversation.available() ? '' : 'none';
+      if (htmlExporter) htmlExporter.control.style.display = exportConversation.available() ? '' : 'none';
     }
   });
   menu.addEventListener('click', event => { if (event.target.closest('button')) close(); });

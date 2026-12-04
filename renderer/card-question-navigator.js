@@ -399,7 +399,8 @@ function createCardQuestionNavigator(options = {}) {
     if (turn && typeof turn.text === 'string') return turn.assistantContext?.userText ?? turn.text;
     // A skipped card's innerText is empty, so this fallback must render it first.
     const skip = win._cardContentSkip?.();
-    const read = () => card.querySelector('.turn-body')?.innerText || '';
+    // 排除 data-copy-exclude（长引用的「展开」开关等），不把按钮字混进问题目录（#160 复审 P2）。
+    const read = () => { const body = card.querySelector('.turn-body'); return body ? require('./visible-card-text').extractVisibleCardText(body) : ''; };
     return skip ? skip.withCardsRendered([card], read) : read();
   }
 

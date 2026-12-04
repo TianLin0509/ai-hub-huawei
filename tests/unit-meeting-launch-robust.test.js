@@ -40,7 +40,7 @@ test('没有麦克风、拒绝权限或设备忙：继续系统录制并提示�
     const { capture, tracks, notices } = captureFixture(name), audio = { system: true, mic: true };
     await capture.open('screen:1', audio);
     assert.equal(audio.mic, false); assert.equal(capture.streams.length, 1);
-    assert.deepEqual(tracks, ['system']); assert.match(notices[0], /本场只录电脑声音/);
+    assert.deepEqual(tracks, ['system']); assert.match(notices.at(-1), /本场只录电脑声音/);
     if (name === 'NotFoundError') assert.equal(capture.warning, '没找到麦克风，本场只录电脑声音');
     await capture.dispose();
   }

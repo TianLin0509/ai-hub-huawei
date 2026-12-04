@@ -26,6 +26,24 @@ const CAPTURE_PROFILES = Object.freeze({
 });
 const captureProfile = lowOverhead => lowOverhead ? CAPTURE_PROFILES.low : CAPTURE_PROFILES.normal;
 const CUT_MIN_S = 8, CUT_MAX_S = 20;
+// 设备残留（2026-12-05 群反馈「共享设备被占用」，重启 Hub 才好）：采集流挂在主窗口里，哪一次没停干净，设备就一直被 Hub 自己占着。
+// LIVE 登记本窗口所有还握着设备的采集；打开失败且是「被占用 / 启动超时」时，先停掉不在 keep 里的 Hub 自己的残留，再重试一次。
+// 只停本窗口自己拿到的媒体轨道，不碰任何别的程序。
+const LIVE = new Set();
+const BUSY_ERRORS = new Set(['NotReadableError', 'AbortError', 'TrackStartError']);
+const OPEN_TIMEOUT_MS = 20000;
+const isBusy = e => !!e && (BUSY_ERRORS.has(e.name) || e.code === 'MEETING_OPEN_TIMEOUT');
+const stopStream = s => { for (const t of s?.getTracks?.() || []) { try { t.onended = null; t.stop(); } catch (_) { /* 已停 */ } } };
+function releaseStale(keep = []) {
+  const kept = new Set(keep.filter(Boolean)); let released = 0;
+  for (const c of [...LIVE]) {
+    if (kept.has(c)) continue;
+    LIVE.delete(c); if (c.releaseDevices()) released++;
+    void c.dispose().catch(() => { /* 只为收尾，设备已停 */ });
+  }
+  return released;
+}
+const liveCount = () => LIVE.size;
 function cutHere(n, buffer, rate) {
   let sum = 0; for (const v of buffer) sum += v * v;
   const rms = Math.sqrt(sum / Math.max(1, buffer.length));
@@ -35,7 +53,7 @@ function cutHere(n, buffer, rate) {
 }
 class MeetingCapture {
   // offsetMs / segment：「继续录制」中断的会议时，时间轴从已保存的那一刻往后接，画面存成续录片段（R51）。
-  constructor({ document, window, save, status, waitMs = 10000, offsetMs = 0, segment = false, lowOverhead = false }) { this.lowOverhead = !!lowOverhead; this.profile = captureProfile(this.lowOverhead); this.d = document; this.w = window; this.save = save; this.status = status; this.waitMs = waitMs; this.offsetMs = Math.max(0, Math.round(offsetMs) || 0); this.segment = !!segment; this.streams = []; this.nodes = []; this.queue = []; this.levels = {}; }
+  constructor({ document, window, save, status, waitMs = 10000, offsetMs = 0, segment = false, lowOverhead = false, keep = [], openTimeoutMs = OPEN_TIMEOUT_MS }) { this.lowOverhead = !!lowOverhead; this.profile = captureProfile(this.lowOverhead); this.d = document; this.w = window; this.save = save; this.status = status; this.waitMs = waitMs; this.offsetMs = Math.max(0, Math.round(offsetMs) || 0); this.segment = !!segment; this.keep = keep.filter(Boolean); this.openTimeoutMs = openTimeoutMs; this.streams = []; this.nodes = []; this.queue = []; this.levels = {}; }
   async wait(promise, message, progressAt) {
     let timer;
     const startedAt = performance.now();
@@ -49,30 +67,86 @@ class MeetingCapture {
     })]); }
     finally { clearTimeout(timer); }
   }
-  async open(sourceId, audio) {
+  // 拿设备：超时不无限挂着；超时后才拿到的流当场停掉，不留成没人管的残留。拿到就登记进 LIVE。
+  // 打开设备超过 5 秒还没好：每秒经 status 报一次「正在打开…（已用 N 秒）」，不让人对着「开始中」干等（审查 P2）。
+  // 超过 2 秒就报（「绝不没有响应」：超过 2 秒的操作要说在做哪一步）；play 那一步报「等画面出图」，不和打开设备混在一起。
+  openProgress(phase = 'open') {
+    const started = Date.now(); let shown = false;
+    const t = setInterval(() => {
+      const s = Math.round((Date.now() - started) / 1000), max = Math.round(this.openTimeoutMs / 1000); if (s < 2) return; shown = true;
+      try { this.status(phase === 'play' ? `正在等共享画面出图…（已用 ${s} 秒，最长等 ${max} 秒）` : `正在打开共享设备…（已用 ${s} 秒，最长等 ${max} 秒）`); } catch (_) {}
+    }, 1000);
+    return () => { clearInterval(t); return shown; };
+  }
+  async acquire(constraints) {
+    let timer, late = false;
+    const done = this.openProgress();
+    const request = Promise.resolve().then(() => this.w.navigator.mediaDevices.getUserMedia(constraints));
+    request.then(s => { if (late || this.released) stopStream(s); }, () => {});
     try {
-      const stream = await this.w.navigator.mediaDevices.getUserMedia({ audio: audio.system ? { mandatory: { chromeMediaSource: 'desktop' } } : false, video: { mandatory: { chromeMediaSource: 'desktop', chromeMediaSourceId: sourceId, maxFrameRate: this.profile.maxFrameRate, maxWidth: this.profile.maxWidth, maxHeight: this.profile.maxHeight } } });
-      this.streams.push(stream);
+      const stream = await Promise.race([request, new Promise((_, reject) => { timer = setTimeout(() => reject(Object.assign(new Error('打开设备超时'), { code: 'MEETING_OPEN_TIMEOUT' })), this.openTimeoutMs); })]);
+      if (this.released) throw new Error('本次采集已取消');
+      this.streams.push(stream); LIVE.add(this); return stream;
+    } catch (e) { late = true; throw e; }
+    finally { clearTimeout(timer); done(); }
+  }
+  // 被占用或启动超时：先停掉 Hub 自己残留的采集，再重试一次（用户无感）；别的错误原样抛。
+  async acquireRetry(constraints) {
+    try { return await this.acquire(constraints); }
+    catch (e) {
+      if (!isBusy(e) || this.released) throw e;
+      this.recovered = (this.recovered || 0) + releaseStale([this, ...this.keep]); this.retried = true;
+      try { this.status(constraints.video ? '共享画面暂时读不到，正在释放 Hub 自己残留的录制并重试…' : '麦克风暂时读不到，正在释放 Hub 自己残留的录制并重试…'); } catch (_) {}
+      await new Promise(r => setTimeout(r, this.recovered ? 300 : 800));
+      return this.acquire(constraints);
+    }
+  }
+  // 立即停掉本次采集握着的所有设备（同步、不等录像收尾）。返回是否真的停了东西。
+  releaseDevices() {
+    let stopped = false; this.released = true; this.paused = true; clearInterval(this.timer);
+    this.stoppedTracks ||= new WeakSet();
+    for (const s of this.streams) for (const track of s.getTracks()) {
+      if (this.stoppedTracks.has(track)) continue;
+      try { track.onended = null; track.stop(); this.stoppedTracks.add(track); stopped = true; } catch (_) { /* 已停 */ }
+    }
+    if (this.video) this.video.srcObject = null;
+    LIVE.delete(this); return stopped;
+  }
+  async open(sourceId, audio) {
+    this.retried = false; // 只有这一次打开真的重试过，报错里才写「已释放并重试过一次」
+    try {
+      const stream = await this.acquireRetry({ audio: audio.system ? { mandatory: { chromeMediaSource: 'desktop' } } : false, video: { mandatory: { chromeMediaSource: 'desktop', chromeMediaSourceId: sourceId, maxFrameRate: this.profile.maxFrameRate, maxWidth: this.profile.maxWidth, maxHeight: this.profile.maxHeight } } });
       if (audio.system && !stream.getAudioTracks().length) throw new Error('未获取系统声音，请换为整个屏幕或关闭系统声音后重试');
-      this.video = this.d.createElement('video'); this.video.muted = true; this.video.srcObject = stream; await this.video.play();
+      this.video = this.d.createElement('video'); this.video.muted = true; this.video.srcObject = stream;
+      // 画面一直不出图（窗口最小化、来源已失效）时 play() 会一直等：限时，超时按「读不到画面」收尾并释放设备，不把按钮卡在「开始中」。
+      { let timer; const done = this.openProgress('play'); try { await Promise.race([this.video.play(), new Promise((_, reject) => { timer = setTimeout(() => reject(Object.assign(new Error('共享画面没有出图'), { code: 'MEETING_OPEN_TIMEOUT', phase: 'play' })), this.openTimeoutMs); })]); } finally { clearTimeout(timer); done(); } }
       for (const t of stream.getVideoTracks()) t.onended = () => { this.disconnected = true; void this.pause('共享画面断开').catch(e => this.status(e.message)); this.status('共享画面已断开，请结束会议并重新选择窗口'); };
       if (audio.system) this.audio(stream, 'system');
       if (audio.mic) {
         let mic;
-        try { mic = await this.w.navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true }, video: false }); }
+        try { mic = await this.acquireRetry({ audio: { echoCancellation: true, noiseSuppression: true }, video: false }); }
         catch (e) {
+          if (this.released) throw e; // 本次采集已取消：不当成「麦克风不可用」继续往下开
           audio.mic = false;
           const reason = { NotAllowedError: '麦克风权限被拒绝', NotFoundError: '没找到麦克风', NotReadableError: '麦克风被占用或无法读取' }[e.name] || '麦克风暂时不可用';
           this.warning = reason + (audio.system ? '，本场只录电脑声音' : '，本场只录画面'); this.status(this.warning);
         }
-        if (mic) { this.streams.push(mic); this.audio(mic, 'mic'); }
+        if (mic) this.audio(mic, 'mic');
       }
       this.recorder = new MeetingRecorder({ window: this.w, streams: this.streams, elapsed: () => this.elapsed(), save: this.save, waitMs: this.waitMs, segment: this.segment, videoBitsPerSecond: this.profile.videoBitsPerSecond, onError: message => { void this.pause('录屏保存异常').catch(() => {}); this.status('录像出错：' + message + '。已录的内容都在，请先点「重试保存」。'); } });
-      await this.recorder.open();
+      // 录像编码器准备（AudioContext 启动）也限时：卡住时同样释放设备，不让设备一直被这次没开成的采集占着。
+      { let timer; try { await Promise.race([this.recorder.open(), new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('录像编码器准备超时，请重试')), this.openTimeoutMs); })]); } finally { clearTimeout(timer); } }
     } catch (e) {
-      const message = { NotAllowedError: '采集权限被拒绝，请在系统隐私设置中允许访问后重试', NotFoundError: '未找到共享设备，请刷新并重新选择窗口或屏幕', NotReadableError: '共享设备被占用或无法读取，请关闭占用程序后重试' }[e.name];
-      if (message) e = new Error(message);
-      await this.dispose(); throw e;
+      const message = { NotAllowedError: '采集权限被拒绝，请在系统隐私设置中允许访问后重试', NotFoundError: '未找到共享设备，请刷新并重新选择窗口或屏幕' }[e.name];
+      // 出图超时这一步没有重试（重试的是打开设备），提示单独写，不说「已重试过」。
+      if (e.phase === 'play') e = Object.assign(new Error(`所选窗口或屏幕一直没有出画面（等了 ${Math.round(this.openTimeoutMs / 1000)} 秒）。常见是所选窗口已最小化、已关闭，或别的录屏、投屏或远程控制软件正在占用这块屏幕。请把窗口还原后点「释放并重试」，或换一个窗口、整个屏幕再开始`), { code: 'MEETING_DEVICE_BUSY', cause: e.code });
+      else if (isBusy(e)) e = Object.assign(new Error(this.retried
+        ? '所选窗口或屏幕的画面暂时读不到：Hub 已释放自己残留的录制并重试过一次，仍不行。常见是别的录屏、投屏或远程控制软件正在占用这块屏幕，或所选窗口已最小化、已关闭。请点「释放并重试」，或换一个窗口、整个屏幕再开始'
+        : '所选窗口或屏幕的画面暂时读不到。常见是别的录屏、投屏或远程控制软件正在占用这块屏幕，或所选窗口已最小化、已关闭。请点「释放并重试」，或换一个窗口、整个屏幕再开始'), { code: 'MEETING_DEVICE_BUSY', cause: e.name || e.code });
+      else if (message) e = new Error(message);
+      // 收尾出错（如编码器超时后 AudioContext 关不上）不盖住原因：用户要看到的是为什么没开成。
+      try { await this.dispose(); } catch (_) { /* 设备已尽量释放；原错误照抛 */ }
+      throw e;
     }
   }
   audio(stream, track) {
@@ -204,6 +278,7 @@ class MeetingCapture {
       }
       const nodes = this.nodes;
       this.streams = this.streams.filter(s => s.getTracks().some(track => !this.stoppedTracks.has(track)));
+      if (!this.streams.length) LIVE.delete(this);
       if (this.video) this.video.srcObject = null;
       // Keep flushed and pending data owned by this capture even when the devices have been released.
       this.detachedNodes ||= new WeakSet();
@@ -227,4 +302,4 @@ class MeetingCapture {
     if (error) throw error;
   }
 }
-module.exports = { MeetingCapture, wav, distance, changed, minorChange, cutHere, CAPTURE_MAX, CAPTURE_PROFILES, captureProfile };
+module.exports = { MeetingCapture, releaseStale, liveCount, isBusy, wav, distance, changed, minorChange, cutHere, CAPTURE_MAX, CAPTURE_PROFILES, captureProfile };

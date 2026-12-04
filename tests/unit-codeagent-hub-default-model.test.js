@@ -58,7 +58,7 @@ test('用不了的模型：默认清单里没有，界面清单排在最后、�
   ] });
   assert.deepEqual(parsed.skipped[0].modelIds, ['kimi-k3-mini']);
   probe.writeProbed(pool.personalModelsFile(dataDir), { models: ['GLM-5.3-Auto', 'GLM-5.2-WX-Auto'], source: 'serve', details: parsed.models, skipped: parsed.skipped });
-  assert.deepEqual(probe.readProbed(pool.personalModelsFile(dataDir)).unavailable, [{ id: 'kimi-k3-mini', provider: '团队自配', status: 'disabled' }]);
+  assert.deepEqual(probe.readProbed(pool.personalModelsFile(dataDir)).unavailable, [{ id: 'kimi-k3-mini', provider: '团队自配', status: 'disabled', providerId: 'team' }]);
   require('../core/codeagent-quota').markModelAvoid(dataDir, 'personal', { model: 'GLM-5.2-WX-Auto', reason: '模型不存在或配置有误' }, Date.now());
 
   const plain = models.modelOptions(dataDir, { configDir });
@@ -67,6 +67,41 @@ test('用不了的模型：默认清单里没有，界面清单排在最后、�
   assert.deepEqual(ui.map(o => [o.id, !!o.unavailable]), [['GLM-5.3-Auto', false], ['GLM-5.2-WX-Auto', true], ['kimi-k3-mini', true]]);
   assert.match(ui[1].unavailableReason, /模型不存在或配置有误/);
   assert.match(ui[2].unavailableReason, /团队自配.*disabled/);
+});
+
+test('#153 反代供应商报 missing_auth、settings.json 配了地址：不置灰，标「未验证，可试用」；填了 apiKey、没配地址或别的状态照旧置灰；报「模型不存在」的避让记录仍置灰', t => {
+  const dataDir = temp(t), configDir = path.join(dataDir, 'personal');
+  fs.mkdirSync(configDir, { recursive: true });
+  fs.writeFileSync(path.join(configDir, 'settings.json'), JSON.stringify({ enterprise: { providers: {
+    proxy: { apiBaseUrl: 'http://127.0.0.1:9000/v1', mainModel: 'Glm-5.3' },
+    nourl: { mainModel: 'qwen-x' },
+    keyed: { apiBaseUrl: 'https://proxy.example/v1', apiKey: 'fixture-not-a-key', mainModel: 'keyed-m' },
+  } } }));
+  const parsed = serve.parseProviders({ providers: [
+    { id: 'w3', status: 'available', models: { 'GLM-5.3-Auto': { id: 'GLM-5.3-Auto' } } },
+    { id: 'proxy', status: 'missing_auth', models: { 'Glm-5.3': { id: 'Glm-5.3' }, 'kimi-k3': { id: 'kimi-k3' }, 'ds-v4': { id: 'ds-v4' } } },
+    { id: 'nourl', status: 'missing_auth', models: { 'qwen-x': { id: 'qwen-x' } } },
+    { id: 'keyed', status: 'missing_auth', models: { 'keyed-m': { id: 'keyed-m' } } },
+    { id: 'off', display_name: '停用的', status: 'disabled', models: { 'm-off': { id: 'm-off' } } },
+  ] });
+  probe.writeProbed(pool.personalModelsFile(dataDir), { models: ['GLM-5.3-Auto'], source: 'serve', details: parsed.models, skipped: parsed.skipped });
+  const ui = models.modelOptions(dataDir, { configDir, includeUnavailable: true });
+  const byId = id => ui.find(o => o.id === id);
+  for (const id of ['Glm-5.3', 'kimi-k3', 'ds-v4']) {
+    assert.ok(byId(id) && !byId(id).unavailable, `${id} 不置灰`);
+    assert.equal(byId(id).provider, 'proxy');
+    assert.match(byId(id).label, /未验证，可试用/);
+  }
+  assert.equal(ui.filter(o => o.id === 'Glm-5.3').length, 1, 'settings 里也配了的模型只出现一次');
+  assert.equal(byId('qwen-x').unavailable, true, '没配地址的 missing_auth 照旧置灰');
+  assert.equal(byId('keyed-m').unavailable, true, '填了 apiKey 还报 missing_auth：不是反代免 key 的情形，照旧置灰');
+  assert.match(byId('Glm-5.3').description, /真用不了请换回其他模型/);
+  assert.ok(!/自动置灰/.test(byId('Glm-5.3').description), '不承诺自动置灰（认证类报错进不了避让记录）');
+  assert.equal(byId('m-off').unavailable, true, '其他不可用状态照旧');
+  assert.ok(models.modelOptions(dataDir, { configDir }).some(o => o.id === 'kimi-k3'), '启动选型也能选');
+  require('../core/codeagent-quota').markModelAvoid(dataDir, 'personal', { model: 'kimi-k3', reason: '模型不存在或配置有误' }, Date.now());
+  const after = models.modelOptions(dataDir, { configDir, includeUnavailable: true });
+  assert.equal(after.find(o => o.id === 'kimi-k3').unavailable, true, '报「模型不存在或配置有误」写下的避让记录仍会置灰');
 });
 
 test('session-manager：没明确选模型的新会话先用 Hub 默认；明确跟随 CodeAgent、调度方指定模型的会话不套', () => {

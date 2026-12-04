@@ -182,6 +182,8 @@ function createTerminalInputController({ document, window, ipcRenderer, clipboar
     if (!inputEl || inputEl.dataset.imgPasteBound === '1') return;
     inputEl.dataset.imgPasteBound = '1';
     const collapseLongText = options.collapseLongText === true;
+    // 图片显示成「🖼 图片 N」块（2026-12-05）：只有会话输入框打开；群聊输入框仍插路径文本。
+    const imageChips = collapseLongText && options.imageChips === true;
     inputEl.addEventListener('paste', async (e) => {
       // 文件优先于文本和位图：保留文件来源，超限图片另存缩小副本。
       const filePaths = clipboardFilePathsFromPasteEvent(e, webUtils);
@@ -190,7 +192,7 @@ function createTerminalInputController({ document, window, ipcRenderer, clipboar
         const insert = require('./file-attachments').captureAttachmentTarget(inputEl, { document, window, ...options });
         try {
           const items = await require('./file-attachments').prepareFilePaths(ipcRenderer, filePaths);
-          insert(items, { chips: collapseLongText,
+          insert(items, { chips: collapseLongText, imageChips,
             insertText: text => insertContenteditableText(inputEl, text) });
           items.forEach(savedImagePath);
         } catch (err) { window?.__hubToast?.('添加附件失败：' + err.message); }
@@ -233,7 +235,7 @@ function createTerminalInputController({ document, window, ipcRenderer, clipboar
         // execCommand 在 contenteditable 里仍然可用（虽然标记 deprecated，浏览器仍支持
         // 且对 Electron renderer 是稳定 API，与 xterm.paste 等价语义）
         insert([typeof saved === 'string' ? { path: saved } : saved],
-          { chips: collapseLongText, insertText: text => insertContenteditableText(inputEl, text) });
+          { chips: collapseLongText, imageChips, insertText: text => insertContenteditableText(inputEl, text) });
       } catch (err) {
         console.warn('[paste-image] save-clipboard-image failed:', err && err.message);
       }

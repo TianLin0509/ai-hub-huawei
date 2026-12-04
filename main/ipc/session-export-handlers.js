@@ -15,13 +15,15 @@ async function defaultDirectory(cwd, fallback, fsModule = fs) {
 async function saveSessionExport(payload = {}, { showSaveDialog, documentsDir, env = process.env, fsModule = fs }) {
   const content = payload.content;
   if (typeof content !== 'string' || !content) return { ok: false, error: '没有可以导出的内容' };
-  const name = path.basename(String(payload.suggestedName || '对话.md'));
+  const html = payload.format === 'html';
+  const name = path.basename(String(payload.suggestedName || (html ? '对话.html' : '对话.md')));
   // 隔离实例没有人点对话框，由测试直接给出保存路径；日常运行不走这条路。
-  const scripted = env.CLAUDE_HUB_E2E_WINDOW_MODE && env.AI_HUB_SESSION_EXPORT_PATH;
+  const scriptedPath = env.CLAUDE_HUB_E2E_WINDOW_MODE && env.AI_HUB_SESSION_EXPORT_PATH;
+  const scripted = scriptedPath && html ? scriptedPath.replace(/\.md$/i, '') + (/\.html?$/i.test(scriptedPath) ? '' : '.html') : scriptedPath;
   const selected = scripted ? { canceled: false, filePath: scripted } : await showSaveDialog({
     title: '导出对话（发给别人前请确认没有敏感内容）',
     defaultPath: path.join(await defaultDirectory(payload.cwd, documentsDir, fsModule), name),
-    filters: [{ name: 'Markdown', extensions: ['md'] }],
+    filters: html ? [{ name: '网页', extensions: ['html'] }] : [{ name: 'Markdown', extensions: ['md'] }],
   });
   if (selected.canceled || !selected.filePath) return { ok: true, canceled: true };
   try {

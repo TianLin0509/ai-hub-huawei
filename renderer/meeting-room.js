@@ -884,7 +884,9 @@ if (typeof document !== 'undefined') (function () {
           const message = byId.get(card.dataset.gcMsgId);
           const count = replies.get(message?.turnNum)?.size || 0;
           const timestamp = message?.createdAt;
-          return {card, text:message?.content || card.querySelector('.conversation-user-text')?.innerText || '',timestamp,
+          // 兜底读界面文字时排除 data-copy-exclude（长引用的「展开」开关等），不把按钮字混进问题目录（#160 复审 P2）。
+          const shown = card.querySelector('.conversation-user-text');
+          return {card, text:message?.content || (shown ? require('./visible-card-text').extractVisibleCardText(shown) : ''),timestamp,
             meta: [timestamp ? _formatGroupChatTime(timestamp) : '', count ? count+' 位成员已回复' : '用户提问'].filter(Boolean).join(' · ')};
         });
       },

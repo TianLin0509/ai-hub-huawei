@@ -8,12 +8,44 @@ function plainProgressText(text) {
     return fence ? line : line.replace(/^(\s*)(?:PLAN|UPDATE)\s*[:：]\s*/,'$1');
   }).join('\n');
 }
+// #160：已发出的用户消息里，引用块（card-quote.js formatQuoteBlock 的「> 引用自【…】：」加若干「> 」行）超过 3 行时
+// 默认只露出来源行和前 3 行，旁边「展开」/「收起」。只改显示：原文一字不删（收起靠 CSS 截断），复制和发给模型的内容不变。
+// 开关用 <details>：展开态由 message-disclosure-state 按消息记住（流式补丁、乐观卡转正、群聊刷新后不丢），
+// 点 summary 时 card-follow-scroll 自动停止跟底。按钮文字经 core/i18n 取（.turn-body 整体不进 DOM 翻译层）。
+const QUOTE_HEAD_RE = /^> 引用自【.*】：$/;
+const QUOTE_PREVIEW_LINES = 3;
+function quoteLabel(text) { try { return require('../core/i18n').translate(text); } catch { return text; } }
+function renderUserText(raw, escapeHtml) {
+  const lines = raw.split(/\r?\n/);
+  const out = [];
+  let plain = [];
+  const flush = () => { if (plain.length) out.push({ text: plain.join('\n') }); plain = []; };
+  for (let i = 0; i < lines.length; i++) {
+    if (!QUOTE_HEAD_RE.test(lines[i])) { plain.push(lines[i]); continue; }
+    let end = i + 1;
+    while (end < lines.length && /^>(?: |$)/.test(lines[end])) end++;
+    if (end - i - 1 <= QUOTE_PREVIEW_LINES) { plain.push(...lines.slice(i, end)); i = end - 1; continue; }
+    flush();
+    out.push({ quote: lines.slice(i, end).join('\n'), count: end - i - 1 });
+    i = end - 1;
+  }
+  flush();
+  if (!out.some(part => part.quote)) return `<div class="conversation-user-text">${escapeHtml(raw)}</div>`;
+  // 引用块是块级元素，紧挨它的那一个换行由块边界代替，免得多出空行。
+  let foldIndex = 0;
+  const html = out.map((part, index) => part.quote
+    ? `<div class="conversation-quote-fold"><div class="conversation-quote-text">${escapeHtml(part.quote)}</div>`
+      + `<details class="conversation-quote-toggle" data-fold-index="${foldIndex++}" data-copy-exclude><summary>`
+      + `<span class="conversation-quote-expand">${escapeHtml(quoteLabel('展开'))}</span><span class="conversation-quote-collapse">${escapeHtml(quoteLabel('收起'))}</span></summary></details></div>`
+    : escapeHtml(index > 0 ? part.text.replace(/^\n/, '') : part.text)).join('');
+  return `<div class="conversation-user-text">${html}</div>`;
+}
 function renderMessageBody(text, {isUser=false, plainProgress=false, foldLong=true, collapseLong=false, escapeHtml, renderMarkdown}) {
   // Hub 附带块（规则、工作区规则、记忆索引）不进卡片（2026-10-13 用户要求），在「发送内容」面板里看。
   const memory = isUser && require('../core/memory-index-envelope').splitMemoryIndex(text);
   if (memory?.indexText) return renderMessageBody(memory.userText,{isUser,plainProgress,foldLong,collapseLong,escapeHtml,renderMarkdown});
   const raw=plainProgress && !isUser ? plainProgressText(text) : String(text || '');
-  const body=isUser ? `<div class="conversation-user-text">${escapeHtml(raw)}</div>` : renderMarkdown(raw);
+  const body=isUser ? renderUserText(raw, escapeHtml) : renderMarkdown(raw);
   if(!foldLong || (raw.length<1200 && raw.split('\n').length<32))return body;
   // This is an explicit presentation fold of ONE source message. No invented
   // message boundaries, truncation of the source, or rewritten summary.

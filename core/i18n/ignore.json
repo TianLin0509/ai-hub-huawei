@@ -1,6 +1,9 @@
 {
   "note": "不需要翻译的界面源码中文（给 AI 的提示词、按中文原文匹配的规则、用户数据示例等）。键是抽取出的原文，值写原因。",
   "texts": {
+    "对话": "frame：session-export.js 导出 Markdown 文件里的默认标题，属于导出文档正文，不随界面语言变",
+    "导出时间：{0} · 共 {1} 轮问答 · 只含问答文字，不含工具调用过程": "frame：session-export.js 导出 Markdown 文件的正文说明行，属于导出文档正文",
+    "## 我": "frame：session-export.js 导出 Markdown 文件里的发言人小标题，属于导出文档正文",
     "简体中文": "语言选择器里的中文选项名，两种语言下都应显示为原文（shell 组）",
     "\" aria-label=\"群聊 ·": "frame：session-list-renderer.js 用字符串拼 HTML，抽取时切出的半截标签；运行时按拆开后的词条翻译（见 en/frame.json）",
     "<button type=\"button\" data-folder-create aria-label=\"新建目录\" title=\"新建目录；也可以把会话拖到这里，建好后直接放进去\"": "frame：session-list-renderer.js 用字符串拼 HTML，抽取时切出的半截标签；运行时按拆开后的词条翻译（见 en/frame.json）",

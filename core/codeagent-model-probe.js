@@ -36,7 +36,8 @@ function readProbed(file) {
       ...(Object.keys(windows).length ? { contextWindows: windows } : {}),
       ...(Array.isArray(raw.details) ? { details: raw.details } : {}),
       ...(Array.isArray(raw.unavailable) ? { unavailable: raw.unavailable.slice(0, 40).map(row => ({ id: cleanModelId(row && row.id),
-        provider: String(row && row.provider || '').slice(0, 60), status: String(row && row.status || '').slice(0, 30) })).filter(row => row.id) } : {}) } : null;
+        provider: String(row && row.provider || '').slice(0, 60), status: String(row && row.status || '').slice(0, 30),
+        ...(row && row.providerId ? { providerId: String(row.providerId).slice(0, 60) } : {}) })).filter(row => row.id) } : {}) } : null;
   } catch { return null; }
 }
 
@@ -48,7 +49,8 @@ function unavailableFromSkipped(skipped) {
     for (const raw of Array.isArray(row && row.modelIds) ? row.modelIds : []) {
       const id = cleanModelId(raw);
       if (!id || out.length >= 40 || out.some(item => item.id.toLowerCase() === id.toLowerCase())) continue;
-      out.push({ id, provider: String(row.label || row.id || '').slice(0, 60), status: String(row.status || '').slice(0, 30) });
+      // providerId 留着供应商原始 id：provider 是显示名，和 settings.json 里自配供应商的键对不上时靠它认（#153 反代供应商）。
+      out.push({ id, provider: String(row.label || row.id || '').slice(0, 60), status: String(row.status || '').slice(0, 30), ...(row.id ? { providerId: String(row.id).slice(0, 60) } : {}) });
     }
   }
   return out;

@@ -18,7 +18,7 @@ const tmp = t => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'meeting-low-
 
 async function askedConstraints(lowOverhead) {
   let asked;
-  const window = { navigator: { mediaDevices: { getUserMedia: async c => { asked = c; throw Object.assign(new Error('stop here'), { name: 'AbortError' }); } } } };
+  const window = { navigator: { mediaDevices: { getUserMedia: async c => { asked = c; throw Object.assign(new Error('stop here'), { name: 'OverconstrainedError' }); } } } };
   const capture = new MeetingCapture({ document: {}, window, save: async () => {}, status: () => {}, lowOverhead });
   await assert.rejects(capture.open('screen:0:0', { system: true, mic: false }), /stop here/);
   return asked.video.mandatory;

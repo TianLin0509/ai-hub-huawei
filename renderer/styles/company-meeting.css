@@ -136,7 +136,7 @@
 
 /* 提示条 */
 .meeting-notice{display:flex;align-items:center;gap:8px;flex:none;margin:10px 16px 0;padding:8px 14px;border-radius:var(--hw-r-item);background:var(--hw-brand-soft)}
-.meeting-notice:has(p:empty):has([data-act=retry-save][hidden]){display:none}
+.meeting-notice:has(p:empty):has([data-act=retry-save][hidden]):has([data-act=release-retry][hidden]){display:none}
 .meeting-message{flex:1;font-size:var(--hw-fs-13);color:var(--hw-brand);overflow-wrap:anywhere}
 .meeting-notice-close{display:inline-flex;border:0;background:none;color:var(--hw-text-2);padding:4px;border-radius:50%}
 .meeting-notice-close:hover{background:var(--hw-surface)}

@@ -1,10 +1,12 @@
 'use strict';
 
+const IMAGE_PATH_RE = /\.(png|jpe?g|gif|webp|bmp|ico|tiff?)$/i;
+
 async function prepareFilePaths(ipcRenderer, paths) {
   const prepared = [];
   for (const path of new Set(paths)) {
     // 非图片路径保持同步旧行为，也避免为普通文档多走一次 IPC。
-    prepared.push(/\.(png|jpe?g|gif|webp|bmp|ico|tiff?)$/i.test(path)
+    prepared.push(IMAGE_PATH_RE.test(path)
       ? await ipcRenderer.invoke('prepare-image-file', path) : { path, resized: false });
   }
   return prepared;
@@ -34,7 +36,7 @@ function captureAttachmentTarget(input, { document, window, getTargetId = () => 
   };
 }
 
-function insertAttachments(input, items, { document, window, chips = false, insertText, range = null, prefix = '' }) {
+function insertAttachments(input, items, { document, window, chips = false, imageChips = false, insertText, range = null, prefix = '' }) {
   const write = text => {
     // execCommand acts on the document's focused editor, never on its argument.
     // Use a local Range when the user has moved to another conversation.
@@ -57,7 +59,13 @@ function insertAttachments(input, items, { document, window, chips = false, inse
   for (let i = 0; i < items.length; i++) {
     if (i) write('\n');
     const item = items[i];
-    if (chips && item.resized) {
+    if (chips && imageChips && IMAGE_PATH_RE.test(String(item.path || ''))) {
+      // 会话输入框（2026-12-05）：图片一律显示成「🖼 图片 N」块，悬停看缩略图；发送时展开为路径原文，后端照旧读路径。
+      const name = String(item.originalPath || item.path).split(/[\\/]/).pop();
+      require('./composer-paste-chips').insertPasteChip(input, item.path, { document, window, range,
+        meta: { kind: 'image', imagePath: item.path, name, resized: !!item.resized,
+          ...(item.resized && item.from && item.to ? { from: item.from, to: item.to } : {}) } });
+    } else if (chips && item.resized) {
       const name = String(item.originalPath || item.path).split(/[\\/]/).pop();
       require('./composer-paste-chips').insertPasteChip(input, item.path, { document, window, range,
         meta: { kind: 'image', label: `${name} · ${require('../core/i18n').translate('已自动缩放')}`, title: '已自动缩放',

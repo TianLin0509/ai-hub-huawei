@@ -160,7 +160,8 @@ test('继续录制时原窗口找不到：回到准备页露出选窗网格，�
   assert.ok(body.length > 200);
   assert.doesNotMatch(body, /selectMeeting\(li\.id\)/, '不先切到这场会议');
   assert.doesNotMatch(body, /el\('setup'\)\.open = true/, 'section 没有 open，设了也无效');
-  assert.match(body, /root\.dataset\.resumePick = li\.id; if \(id\) selectMeeting\(''\);\s*throw new Error\(`原来共享的窗口/);
+  // 先切空白页（selectMeeting 会清挑选状态）再记下挑选状态，然后让人在网格里选
+  assert.match(body, /if \(id\) selectMeeting\(''\); root\.dataset\.resumePick = li\.id;[^\n]*\n\s*throw new Error\(`原来共享的窗口/);
   assert.match(body, /if \(!picking \|\| !sourceList\.length\) await action\('sources'\);/);
   const css = fs.readFileSync(path.join(__dirname, '../renderer/styles/company-meeting.css'), 'utf8');
   assert.match(css, /\.company-meeting:not\(\[data-phase=idle\]\) \.meeting-setup-card\{display:none\}/, '选窗网格只在准备页露出，所以要回到准备页');

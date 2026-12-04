@@ -2214,6 +2214,10 @@ function getOrCreateTerminal(sessionId) {
 // 所以这里只认一件事实：现在屏幕上哪块主面板是可见的。
 const toolbarCrumbEl = document.getElementById('toolbar-crumb');
 const toolbarActionsEl = document.getElementById('toolbar-actions');
+let _sessionExportStatus = null;
+const sessionExportStatus = () => _sessionExportStatus || (_sessionExportStatus = require('./session-export-status').createSessionExportStatus({
+  document, openFolder: filePath => ipcRenderer.invoke('show-in-folder', filePath),
+}));
 require('./toolbar-more').initToolbarMore({
   document,
   zoom: delta => applyZoom(delta === 0 ? 0 : currentZoom + delta),
@@ -2223,6 +2227,22 @@ require('./toolbar-more').initToolbarMore({
       invoke: (channel, payload) => ipcRenderer.invoke(channel, payload),
       getSession: id => sessions.get(id), toast: showToast,
     }).run(activeSessionId),
+    // 导出为离线网页（renderer/session-export-html.js）：带思考与工具过程、顶部居中显示进度，完成可打开所在文件夹。
+    runHtml: () => {
+      const exportStatus = sessionExportStatus();
+      // 上一次还在导出：进度条本来就在显示，不再覆写它的文字。
+      if (exportStatus.busy) return null;
+      return require('./session-export').createSessionExporter({
+        invoke: (channel, payload) => ipcRenderer.invoke(channel, payload),
+        getSession: id => sessions.get(id), toast: showToast, status: exportStatus,
+        loadImage: require('./session-export-status').createImageLoader({ fs: require('fs'), path: require('path'), maxBytes: require('./session-export-html').MAX_IMAGE_BYTES }),
+        // 会话上的账号字段（CodeAgent 号池、公司代理、Claude/Codex 配置）和本机用户名都从产物里隐去。
+        secretsOf: session => [session.codeagentPoolAccount, session.codeagentPoolLabel, session.companyProxyAccount, session.companyProxyLabel,
+          session.claudeProfile, session.claudeProfileLabel, session.codexProfile, session.codexProfileLabel, require('os').userInfo().username]
+          .filter(value => typeof value === 'string'),
+        homeDirs: [require('os').homedir()],
+      }).run(activeSessionId, { format: 'html' });
+    },
   },
 });
 const backstageButton = document.getElementById('btn-backstage');
@@ -6546,7 +6566,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
       const items = await require('./file-attachments').prepareFilePaths(ipcRenderer, paths);
       if (!inputBox.isConnected) return;
       const current = readContenteditablePlainText(inputBox);
-      insert(items, { chips: true, prefix: current.trim() && !current.endsWith('\n') ? '\n' : '' });
+      insert(items, { chips: true, imageChips: true, prefix: current.trim() && !current.endsWith('\n') ? '\n' : '' });
       saveFloatingInputDraft(sessionId, inputBox);
       inputBox.dispatchEvent(new Event('input', { bubbles: true }));
     },
@@ -7305,7 +7325,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
   // 卡片优化（2026-05-03）：粘贴图片到浮动输入框 → save-clipboard-image
   //   IPC 取得绝对路径 → execCommand('insertText') 插入到 caret 位置。
   //   语义与 xterm 的 handlePasteForSession 一致（用户粘图后路径文字流到 PTY）。
-  attachContenteditablePasteImage(inputBox, { collapseLongText: true });
+  attachContenteditablePasteImage(inputBox, { collapseLongText: true, imageChips: true });
   // 长文本粘贴块：悬停预览原文，复制/剪切时写出原文。
   pasteChips.attachPasteChipBehaviors(inputBox, { document, window });
 

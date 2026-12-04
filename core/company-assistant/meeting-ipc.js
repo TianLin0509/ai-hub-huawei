@@ -48,6 +48,8 @@ function createMeetingHandlers(service) {
       const error = await require('electron').shell.openPath(dir); if (error) throw new Error(error); return { ok: true, dir };
     },
     'meeting-export': async r => { const file = m.export(r.id); require('electron').shell.showItemInFolder(file); return { ok: true, file }; },
+    // 画面被占用时的提示：只读进程名，认出常见录屏、投屏、远程控制软件；从不结束任何进程。
+    'meeting-device-holders': async () => ({ ok: true, holders: await require('./meeting-device-holders').listHolders() }),
     'meeting-sources': async () => {
       const sources = await require('electron').desktopCapturer.getSources({ types: ['window', 'screen'], thumbnailSize: { width: 320, height: 180 } });
       return { ok: true, sources: sources.map(s => ({ id: s.id, name: s.name, thumbnail: s.thumbnail.toDataURL() })) };

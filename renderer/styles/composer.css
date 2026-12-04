@@ -488,6 +488,32 @@
   background: color-mix(in srgb, var(--accent-blue, #3478f6) 9%, transparent);
   color: var(--text-primary);
 }
+/* 图片块（2026-12-05）：输入框里显示「🖼 图片 N」，悬停/点击出缩略图预览；× 整块删除。 */
+.fi-paste-chip[data-kind="image"] {
+  border-color: color-mix(in srgb, var(--accent-blue, #3478f6) 40%, var(--border));
+  background: color-mix(in srgb, var(--accent-blue, #3478f6) 8%, transparent);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+.fi-paste-chip[data-image-file]::after {
+  content: '×';
+  margin-left: 6px;
+  padding: 0 2px;
+  border-radius: 4px;
+  font: 13px/1.4 var(--font-sans, -apple-system, 'Segoe UI', 'Microsoft YaHei', sans-serif);
+  color: var(--text-secondary);
+}
+.fi-paste-chip[data-image-file]:hover::after { color: var(--text-primary); background: var(--surface-hover, var(--bg-tertiary)); }
+.fi-paste-preview[data-kind="image-file"] { width: min(420px, calc(100vw - 16px)); }
+.fi-paste-preview[data-kind="image-file"] .fi-paste-preview-body { flex: none; max-height: 64px; }
+.fi-paste-preview-head strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fi-paste-preview-remove { flex: none; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--text-secondary); font-size: 15px; line-height: 22px; cursor: pointer; }
+.fi-paste-preview-remove:hover { background: var(--surface-hover, var(--bg-tertiary)); color: var(--text-primary); }
+.fi-paste-preview-remove[hidden] { display: none; }
+/* 缩略图区固定高度：图片解码前后浮层尺寸不变，定位一次就准，不会长高盖住块。 */
+.fi-paste-preview-thumb { display: flex; align-items: center; justify-content: center; height: 280px; box-sizing: border-box; padding: 8px 12px 0; color: var(--text-secondary); font: 12px/1.5 var(--font-sans, -apple-system, 'Segoe UI', 'Microsoft YaHei', sans-serif); }
+.fi-paste-preview-thumb[hidden] { display: none; }
+.fi-paste-preview-thumb img { display: block; max-width: 100%; max-height: 272px; object-fit: contain; border-radius: 4px; border: 1px solid var(--border-subtle, var(--border)); }
 .fi-paste-preview[data-kind="quote"] .fi-paste-preview-body {
   border-left: 3px solid var(--accent-blue, #3478f6);
   margin: 8px 12px;
