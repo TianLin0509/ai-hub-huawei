@@ -57,6 +57,11 @@ test('小队发图：不确定能看图的成员给一行提示；不带图或�
   const hint = await SquadUI.imageWarning(meeting, `看看这张 ${image}`);
   assert.match(hint, /负责人 不确定能看图/);
   assert.doesNotMatch(hint, /Claude/);
+  assert.match(await SquadUI.imageWarning(meeting, `没显示出来 ${image}`), /负责人 不确定能看图/, '上次提示没显示出来（切走了群）：照提');
+  SquadUI.markImageWarningShown('g1');
+  assert.equal(await SquadUI.imageWarning(meeting, `再看一张 ${image}`), '', '显示过之后同一群同一批成员不再提示（S07）');
+  members.push({ memberId: 'm3', label: '新成员', kind: 'codeagent', model: '' });
+  assert.match(await SquadUI.imageWarning(meeting, `新人进群后 ${image}`), /新成员/, '新加入不能看图的成员：发送时现算，照提（AG P1-2）');
   assert.equal(await SquadUI.imageWarning(meeting, '没有图片'), '');
   enabled = false;
   await SquadUI.load('g1');

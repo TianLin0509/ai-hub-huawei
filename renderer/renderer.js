@@ -6235,11 +6235,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
     open.dataset.failAct = 'backstage';
     open.textContent = '去后台看终端';
     foot.append(open);
-    if (failure.kind === 'cli-exited') {
-      const note = document.createElement('span');
-      note.textContent = '已记入诊断日志 window-events.log';
-      foot.append(note);
-    }
+    // 「已记入诊断日志」那行是技术细节，不再显示（2026-12-05 提示降级 B09）；日志照常写。
     parts.push(foot);
     failDetail.replaceChildren(...parts);
   }

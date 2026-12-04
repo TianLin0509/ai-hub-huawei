@@ -2015,7 +2015,7 @@ if (typeof document !== 'undefined') (function () {
       }
       if (parts.length && typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.writeText) {
         copyGroupText(parts.join('\n\n---\n\n')).then(()=>{
-          _showGcEscapeNotice('已复制本轮 ' + parts.length + ' 家回答到剪贴板', 'info');
+          _showGcEscapeNotice('已复制本轮 ' + parts.length + ' 家回答到剪贴板', 'info', { autoDismiss: true });
         }).catch(()=>_showGcEscapeNotice('复制失败，请重试', 'error'));
       }
     }
@@ -3214,8 +3214,11 @@ if (typeof document !== 'undefined') (function () {
     if (meetingId !== activeMeetingId) return true;
     return _gcSoftBanner.paint(meetingId, document.getElementById('mr-gc-soft-alert-banner'));
   }
-  function _showGcEscapeNotice(message, level = 'warn') {
-    return _setGcSoftBanner(activeMeetingId, {
+  // 白名单里的告知类（调用处传 autoDismiss: true：已复制、已重发、工作流已开启/关闭）只挂 8 秒自动收起；
+  // 其余一律常驻到点 ×，包括 info 级里要用户去核对的（如「接力状态待核对」）（2026-12-05 提示降级 B32）。
+  function _showGcEscapeNotice(message, level = 'warn', opts = {}) {
+    const meetingId = activeMeetingId;
+    const entry = {
       kind: 'notice', cls: level === 'error' ? 'urgent' : 'warn',
       html: `
       <div class="mr-gc-soft-alert-msg">
@@ -3223,7 +3226,10 @@ if (typeof document !== 'undefined') (function () {
         <span class="mr-gc-soft-alert-hint">${escapeHtml(message || '')}</span>
       </div>
       <button class="mr-gc-soft-alert-close" data-gc-banner-close="1" title="关闭提示">×</button>`,
-    });
+    };
+    const shown = _setGcSoftBanner(meetingId, entry);
+    if (opts.autoDismiss === true) setTimeout(() => { if (_gcSoftBanner.get(meetingId) === entry) _setGcSoftBanner(meetingId, null); }, 8000);
+    return shown;
   }
 
   // 「成员在休眠，这条没发出去」横幅（2026-12-04 提示盘点 S51）。状态全记在横幅 store 的 entry 里（重绘、切走切回都不丢）：
@@ -3706,7 +3712,7 @@ if (typeof document !== 'undefined') (function () {
     btn.disabled = true;
     try {
       await handleMeetingSend(text, meeting);
-      _showGcEscapeNotice('已作为新一轮重发', 'info');
+      _showGcEscapeNotice('已作为新一轮重发', 'info', { autoDismiss: true });
     } catch (error) {
       _restoreQuestionAndPreserveDraft(meeting.id, text);
       _showGcEscapeNotice(`重发失败：${error && error.message ? error.message : String(error)}；问题已恢复到输入框`, 'error');
@@ -3736,7 +3742,7 @@ if (typeof document !== 'undefined') (function () {
         }
         if (!result?.ok) throw new Error(result?.reason || '重新发送失败');
       }
-      _showGcEscapeNotice('已重新发送；它写好回答文件后卡片会自动更新', 'info');
+      _showGcEscapeNotice('已重新发送；它写好回答文件后卡片会自动更新', 'info', { autoDismiss: true });
     } catch (error) {
       _showGcEscapeNotice('重新发送失败：' + (error && error.message ? error.message : String(error)), 'error');
     } finally { btn.disabled = false; }
@@ -4511,7 +4517,7 @@ if (typeof document !== 'undefined') (function () {
     const mid = meeting.id;
     // 小队里发图片：不确定能看图的成员一行提示（照常发送，不拦）。
     SquadUI.imageWarning(meeting, opts.userInput || '')
-      .then(imageHint => { if (imageHint && activeMeetingId === mid) _showGcEscapeNotice(imageHint, 'warn'); })
+      .then(imageHint => { if (imageHint && activeMeetingId === mid && _showGcEscapeNotice(imageHint, 'warn')) SquadUI.markImageWarningShown(mid); })
       .catch(error => console.warn('[squad] image hint failed:', error.message));
     const cached = _gcPanelState[mid];
     _gcTurnStartTs[mid] = Date.now();
@@ -5624,7 +5630,7 @@ if (typeof document !== 'undefined') (function () {
         if (activeMeetingId === meeting.id) {
           const view = ConversationRelay.presentation({ ...payload, running: false },
             ConversationRelay.targets(meeting, payload, _gcPanelState[meeting.id]), []);
-          _showGcEscapeNotice(view.resume ? '接力已暂停；可继续发言。' : '接力状态待核对；请先查看对应 CLI。', 'info');
+          _showGcEscapeNotice(view.resume ? '接力已暂停；可继续发言。' : '接力状态待核对；请先查看对应 CLI。', view.resume ? 'info' : 'warn');
         }
         return;
       }
@@ -5941,7 +5947,7 @@ if (typeof document !== 'undefined') (function () {
         _showGcEscapeNotice('重发失败：' + ((result && result.reason) || '未知') + '（现场保留，没有重复启动任何东西）', 'error');
         return;
       }
-      _showGcEscapeNotice('已按当前阶段重发一次；不会重开轮次，也不会重做已完成的部分', 'info');
+      _showGcEscapeNotice('已按当前阶段重发一次；不会重开轮次，也不会重做已完成的部分', 'info', { autoDismiss: true });
     });
     const kickoffChip = row.querySelector('[data-dev-kickoff]');
     if (kickoffChip) kickoffChip.addEventListener('click', () => { void _openDevKickoffDialog(meetingData[current.id]); });
@@ -7722,7 +7728,7 @@ if (typeof document !== 'undefined') (function () {
         DeliveryControls.clear(m.id); ConversationControls.clear(m.id);
         if (activeMeetingId === m.id) {
           _updateWorkflowBtnState(m); _updateInputPreflight(m);
-          _showGcEscapeNotice(result.config.enabled ? '工作流已开启，下一条新输入按保存的顺序执行' : '工作流已关闭，之后按普通群聊回答；原设置保留', 'info');
+          _showGcEscapeNotice(result.config.enabled ? '工作流已开启，下一条新输入按保存的顺序执行' : '工作流已关闭，之后按普通群聊回答；原设置保留', 'info', { autoDismiss: true });
         }
         if (typeof window.schedulePersist === 'function') window.schedulePersist();
       } catch(error) { if (activeMeetingId === m.id) _showGcEscapeNotice(error.message, 'error'); }

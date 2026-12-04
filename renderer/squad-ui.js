@@ -158,16 +158,29 @@ function dispatchLabel(message) {
 
 // 发图前提示：小队里不能确定能看图的成员（含负责人）。返回一行提示，没有就返回空串。
 // 先看有没有图片；有图但小队状态还没加载（刚打开群就发）时先读一次，不漏提示。
+const imageWarned = new Map();
+const imageWarnPending = new Map();
+function markImageWarningShown(meetingId) {
+  if (imageWarnPending.has(meetingId)) { imageWarned.set(meetingId, imageWarnPending.get(meetingId)); imageWarnPending.delete(meetingId); }
+}
 async function imageWarning(meeting, text) {
   if (!meeting || !meeting.groupChat || conflict(meeting)) return '';
   let images = [];
   try { images = require('../core/acp-attachments').imagePaths(text); } catch { images = []; }
   if (!images.length) return '';
-  if (!view(meeting)) await load(meeting.id);
+  // 发送时按当场的小队成员现算：增删成员不一定推 squad:changed，缓存可能是旧的（审查 P1-2）。
+  await load(meeting.id);
   if (!enabled(meeting)) return '';
-  const blind = (view(meeting)?.members || []).filter(m => !canSeeImages(m)).map(m => m.label);
+  const blindMembers = (view(meeting)?.members || []).filter(m => !canSeeImages(m));
+  const blind = blindMembers.map(m => m.label);
+  // 同一群、同一批看不了图的成员只提示一次（2026-12-05 提示降级 S07）；成员换了再提示。🖼 角标常驻在成员头像上。
+  // 按成员 id 认人（改名不算换人）；提示真正显示出来后才记为已提示（markImageWarningShown），切走群没显示的下次照提。
+  if (!blind.length) { imageWarned.delete(meeting.id); imageWarnPending.delete(meeting.id); return ''; }
+  const warnKey = JSON.stringify(blindMembers.map(m => String(m.memberId || m.id || m.label)).sort());
+  if (imageWarned.get(meeting.id) === warnKey) return '';
+  imageWarnPending.set(meeting.id, warnKey);
   return blind.length ? `这条带图片：${blind.join('、')} 不确定能看图，只会收到图片文件路径；标 🖼 的成员能直接看图。` : '';
 }
 
 module.exports = {
-  imageWarning, canSeeImages, PLACEHOLDER, load, view, enabled, onChange, headerButton, openSettings, closePopover, renderStrip, dispatchLabel };
+  imageWarning, markImageWarningShown, canSeeImages, PLACEHOLDER, load, view, enabled, onChange, headerButton, openSettings, closePopover, renderStrip, dispatchLabel };
