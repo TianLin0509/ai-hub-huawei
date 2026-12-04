@@ -29,6 +29,12 @@ const KINDS = [
     title: '这个模型现在用不了', detail: '这个模型不对你的分组开放、没有权限或已下线。换一个模型继续就行，对话不会丢；能用哪些模型见设置里的「一键体检」。', actions: ['model', 'gateway-settings'] },
   { kind: 'gateway-quota', test: /API 网关：.{0,40}额度/,
     title: 'API key 的额度用完了', detail: 'free 分组可以在网关模型服务网页的个人资料里签到续上额度，也可以找管理员加额度。对话不会丢。', actions: ['model', 'gateway-settings'] },
+  // 结构化会话的后端进程中途退出（core/backend-exit-text.js 写的那一行，2026-12-05）：重启会话再把这一条发一次。
+  { kind: 'backend-exit', test: /后端已退出，这一轮没有完成/,
+    title: '后端已退出，这一轮没有完成', detail: '这个会话的后端程序中途退出了。点「重启会话并重发」会重新拉起它并把刚才那条再发一次；反复出现请一键反馈。', actions: ['restart-resend', 'feedback'] },
+  // 本地反代不认 Hub 给会话的钥匙（core/company-proxy 的 401 原文）：排在「登录过期」前，免得被引去账号页。
+  { kind: 'local-proxy', test: /A valid local proxy key is required/i,
+    title: '本地模型通道没拿到钥匙', detail: 'Hub 的本地反代没认这个会话带的钥匙，常见于反代刚重启或刚更新。到「设置 → 自有 API」看反代状态；恢复后新开一个会话，或在这个会话上右键「重启」再发。', actions: ['company-api', 'feedback'] },
   { kind: 'auth', test: /\b401\b|\b403\b|authentication|unauthori[sz]ed|forbidden|token[^\n]{0,40}expired|expired[^\n]{0,40}token|\/login|重新登录|未登录|登录(?:已)?(?:过期|失效)/i,
     title: '登录过期了', detail: '这个账号的登录已经失效，重新登录一次就好，刚才的对话不会丢。', actions: ['accounts', 'retry'] },
   { kind: 'model', test: /模\s*型[^\n]{0,100}(?:不\s*存\s*在|配\s*置\s*有\s*误)|model[^\n]{0,80}(?:not\s*found|does\s*not\s*exist|not\s*available)|无权限使用/i,
@@ -44,7 +50,7 @@ const KINDS = [
 ];
 const FALLBACK = { kind: 'other', title: '模型服务返回了错误', detail: '可以先重试；还不行就换个模型，或者把原始报错反馈给维护人。', actions: ['retry', 'model', 'feedback'] };
 
-const ACTION_LABELS = { 'gateway-settings': '打开网关设置', retry: '重试这一条', model: '换个模型', accounts: '打开账号页', compact: '压缩上下文', 'new-session': '开新会话', feedback: '一键反馈', 'ask-hub': '问问 Hub' };
+const ACTION_LABELS = { 'restart-resend': '重启会话并重发', 'company-api': '打开自有 API 设置', 'gateway-settings': '打开网关设置', retry: '重试这一条', model: '换个模型', accounts: '打开账号页', compact: '压缩上下文', 'new-session': '开新会话', feedback: '一键反馈', 'ask-hub': '问问 Hub' };
 
 function isErrorLine(text) { return ERROR_LINE.test(String(text || '')); }
 
@@ -53,7 +59,7 @@ function classifyError(text) {
   // 真实报错是一行短文字；回答里拿「API Error」开头来解释的，通常很长或是带句号的整句。
   // Hub 自己接在 Codex 报错回合末尾的那段（core/codex-transcript-parser.js 的 CODEX_TURN_ERROR_PREFIX）一定是报错，
   // 公司反代的中文报错以句号结尾（「……这一轮没有完成，请重试。」），不能被下面的句号规则挡掉。
-  const hubMarked = /^API Error（这一轮没有完成）: /.test(whole);
+  const hubMarked = /^API Error（(?:这一轮没有完成|pi 报错)）: /.test(whole);
   if (whole.length > 800 || (!hubMarked && /[。！？]$/.test(whole))) return null;
   const value = whole.slice(0, 2000);
   if (!isErrorLine(value)) return null;
@@ -179,7 +185,69 @@ function enhanceCard(card) {
   return true;
 }
 
-function runAction(action, { card, document: doc, window: win, ipcRenderer }) {
+// 卡片上这一轮之前的那条用户消息原文：和「重新生成」同一找法（renderer/renderer.js regen）——同一会话的卡片里往前找最近的用户卡，
+// 原文优先取卡片数据（window._sessionTurns），取不到再读卡片上的文字。
+function userTextBefore(card, win) {
+  const owner = card.dataset?.sessionId || '';
+  const scope = card.closest?.('.msg-overlay');
+  const cards = scope ? [...scope.querySelectorAll('.turn-card')].filter(el => !owner || !el.dataset?.sessionId || el.dataset.sessionId === owner) : [];
+  let index = cards.indexOf(card);
+  if (index < 0) { cards.length = 0; for (let el = card.previousElementSibling; el; el = el.previousElementSibling) cards.unshift(el); index = cards.length; cards.push(card); }
+  for (let i = index - 1; i >= 0; i--) {
+    const el = cards[i];
+    if (!(el.classList?.contains('turn-card') && el.classList.contains('user'))) continue;
+    const turn = el.dataset?.turnId && win?._sessionTurns?.get?.(el.dataset.turnId);
+    const fromTurn = turn && (turn.assistantContext?.userText ?? turn.text);
+    if (typeof fromTurn === 'string' && fromTurn.trim()) return fromTurn.trim();
+    const body = el.querySelector('.turn-body');
+    return String((body && (body.innerText || body.textContent)) || '').trim();
+  }
+  return '';
+}
+
+// 重启会话并重发（和错误卡 known:session-restart-resend 同一条路：原地重启 → 等就绪 → 原文再发一次）。
+// 先给看要重发的正文；按钮文字一路说明在做哪一步，取消就复原，失败落到「重发失败，点此再试」并说原因。
+async function restartResend({ card, window: win, ipcRenderer, confirm }) {
+  const t = (text, ...args) => require('../core/i18n').t(text, ...args);
+  const button = card.querySelector('[data-teh="restart-resend"]');
+  const original = button ? button.textContent : '';
+  const say = text => { if (button) button.textContent = text; };
+  const toast = message => {
+    if (typeof win?.HubErrorCard?.showErrorToast === 'function') win.HubErrorCard.showErrorToast(message, { area: 'model-service', sessionId: card.dataset.sessionId || '' });
+    else if (typeof win?.showToast === 'function') win.showToast(message, 'error');
+  };
+  const fail = message => { say(t('重发失败，点此再试')); if (button) button.disabled = false; toast(message); return false; };
+  const sessionId = card.dataset.sessionId || win?.activeSessionId || '';
+  const text = userTextBefore(card, win);
+  if (!sessionId || !text || !ipcRenderer) return fail(t('认不出要重发哪条消息，请在输入框里重新发送'));
+  if (button) button.disabled = true;
+  say(t('请确认要重发的正文…'));
+  let ok = false;
+  try { ok = await (confirm || win?.__hubConfirmCardResend)({ text, sessionLabel: sessionId }); }
+  catch (error) { return fail(t('没能打开确认框：{0}', error?.message || String(error))); }
+  if (!ok) { say(original); if (button) button.disabled = false; return false; }
+  try {
+    say(t('正在重启会话…'));
+    const r = typeof win?.__hubRestartSessionInPlace === 'function' ? await win.__hubRestartSessionInPlace(sessionId) : await ipcRenderer.invoke('restart-session', sessionId);
+    if (r && r.ok === false) throw new Error(t('重启没有成功：{0}', r.message || r.error || t('原因不明')));
+    say(t('已重启，等就绪后重发…'));
+    const sent = await ipcRenderer.invoke('session:send-prompt', { sessionId, text, clientSubmissionId: require('node:crypto').randomUUID(), waitForCliReady: true, resumeLease: 'user-resend' });
+    if (!sent || (sent.ok === false && !sent.unconfirmed)) throw new Error(t('已重启，但重发没成功：{0}', sent?.message || sent?.error || t('原因不明')));
+    // 输入框里放回的同一段原文已经发出，清掉，免得用户以为还没发（同错误卡 known:session-restart-resend）。
+    try { win?.__hubClearFloatingDraftIf?.(sessionId, text); } catch { /* 清不掉只是输入框里多留一份原文 */ }
+    say(sent.unconfirmed ? t('已重发，送达待确认') : t('已重启并重发'));
+    return true;
+  } catch (error) { return fail(error?.message || String(error)); }
+}
+
+function runAction(action, { card, document: doc, window: win, ipcRenderer, confirm }) {
+  if (action === 'restart-resend') return restartResend({ card, window: win, ipcRenderer, confirm });
+  if (action === 'company-api') {
+    if (typeof win?.__companyApiOpen === 'function') { win.__companyApiOpen('claude'); return true; }
+    const message = require('../core/i18n').t('请到「设置 → 自有 API」查看本地反代状态');
+    if (typeof win?.showToast === 'function') win.showToast(message, 'info');
+    return false;
+  }
   const panel = card.closest('.terminal-panel') || doc;
   if (action === 'retry') { card.querySelector('[data-action="regen"]')?.click(); return true; }
   if (action === 'model') {

@@ -18,6 +18,10 @@ if (typeof document !== 'undefined') (function () {
   // 群聊输入框取文字统一走它，不用 innerText（粘贴多行后空行会翻倍，见 renderer/contenteditable-text.js）。
   const { contenteditableText: _composerText, contenteditableTextAt: _composerTextAt } = require('./contenteditable-text.js');
   const { unclaimedPendingUserMessages } = require('../core/groupchat-pending-claim.js');
+  const { placeExtrasByTime } = require('../core/groupchat-timeline-order.js');
+  const GcSettleOrder = require('./groupchat-settle-order.js');
+  // 整面渲染时各已结束成员占位被摆放用的结束时刻 { [meetingId]: { [sid]: settledAt } }；局部 patch 据此判断能否原地替换。
+  const _gcPlacedSettledAt = {};
   const { formatBeijingClock } = require('../core/beijing-time.js');
   const { buildSessionStatusSummary } = require('../core/session-status-summary.js');
   const { buildTurnPresentation, normalizeToolActivity } = require('../core/turn-presentation.js');
@@ -2630,10 +2634,12 @@ if (typeof document !== 'undefined') (function () {
     `;
   }
 
-  function _renderGroupChatPending(state, meeting, memberBySid) {
+  // settledOut：传数组时，已结束成员的说明占位改为带结束时刻收进该数组，由调用方按时间归位（Issue #124）。
+  function _renderGroupChatPending(state, meeting, memberBySid, settledOut = null) {
     const partialBy = state && state._partialBy ? state._partialBy : {};
     const slots = _getGcSlots(meeting).filter(Boolean);
     const currentTurn = Number(state && state.currentTurn) || 0;
+    const placedSettled = meeting && meeting.id ? (_gcPlacedSettledAt[meeting.id] = {}) : {};
     const answerMode = GroupAnswers.enabled(meeting);
     const persistedSids = new Set((state && Array.isArray(state.messages) ? state.messages : [])
       .filter(m => m && m.role === 'assistant' && Number(m.turnNum) === currentTurn
@@ -2662,11 +2668,18 @@ if (typeof document !== 'undefined') (function () {
       // 2026-07-29 maintainer：'interrupted'（用户停止本轮）并入同一判定，防止中断后气泡
       //   继续闪光标停在"正在发言"。
       const settledPending = _isGcSettledStatus(status);
-      parts.push(_renderGroupChatMessage({
+      // 已结束（含先答完、还没落成正式消息的）成员按结束时刻插回消息流；时刻在推送进入结束态时记一次，
+      //   之后不随服务端 updatedAt 漂移（renderer/groupchat-settle-order.js）。
+      const placement = GcSettleOrder.placePendingCard({
+        partial,
+        attempt: partial && partial.attemptId ? state.attempts?.[partial.attemptId] : null,
+        currentTurn,
+      });
+      const cardHtml = _renderGroupChatMessage({
         id: `pending-${slot.sid}`,
         role: 'assistant',
         sid: slot.sid,
-        turnNum: state.currentTurn || '',
+        turnNum: placement.turnNum,
         speaker: slot.displayLabel || slot.label,
         content: text,
         displayMessages: partial?.displayMessages || state.displayMessagesByAttempt?.[partial?.attemptId],
@@ -2675,7 +2688,11 @@ if (typeof document !== 'undefined') (function () {
         statusReason: partial && partial.reason ? partial.reason : '',
         failure: partial && partial.failure ? partial.failure : null,
         attemptId: partial && partial.attemptId ? partial.attemptId : null,
-      }, meeting, memberBySid, { pending: status !== 'completed' && status !== 'manual_extracted' && !settledPending, empty, status, sendStatus: partial && partial.sendStatus }));
+      }, meeting, memberBySid, { pending: status !== 'completed' && status !== 'manual_extracted' && !settledPending, empty, status, sendStatus: partial && partial.sendStatus });
+      if (settledOut && placement.ended) {
+        settledOut.push({ html: cardHtml, at: placement.settledAt, turnNum: placement.turnNum });
+        placedSettled[slot.sid] = placement.settledAt;
+      } else parts.push(cardHtml);
     }
     return parts.join('');
   }
@@ -2717,15 +2734,25 @@ if (typeof document !== 'undefined') (function () {
     //   读回来就满足「7 > 0」，把用户刚发出、还没落盘的那条卡片凭空抹掉（评审实测）。
     //   轮号是顺序，不是身份，用它认领必然张冠李戴。改为按身份认领：内容一致 + 时间不早于发送那一刻。
     //   认领判据与去重都在 core/groupchat-pending-claim.js 里（那边能单测）。
-    for (const pendingUser of unclaimedPendingUserMessages(messages, _pendingUserMessages(meeting.id))) {
-      renderMessages.push({
+    // Issue #124：本地提问和已结束成员的说明按发生时刻插回时间线，不再固定压在最下方；
+    //   仍在说的成员占位照旧放在最底下（pendingHtml）。
+    const timelineExtras = unclaimedPendingUserMessages(messages, _pendingUserMessages(meeting.id)).map(pendingUser => ({
+      at: pendingUser.createdAt,
+      turnFloor: pendingUser.afterTurn + 1,
+      item: {
         id: 'pending-user-' + pendingUser.clientId,
         role: 'user',
         turnNum: pendingUser.afterTurn + 1,
         content: pendingUser.content,
         createdAt: pendingUser.createdAt,
-      });
+      },
+    }));
+    const settledCards = [];
+    const pendingHtml = mode !== 'idle' ? _renderGroupChatPending(state, meeting, memberBySid, settledCards) : '';
+    for (const card of settledCards) {
+      timelineExtras.push({ at: card.at, turnFloor: card.turnNum, item: { _gcPrerenderedHtml: card.html, turnNum: card.turnNum } });
     }
+    const timeline = placeExtrasByTime(renderMessages, timelineExtras);
     // 2026-06-28 maintainer [改进R2-2]：轮次分隔线——相邻消息 turnNum 变化时插「第 N 轮」分隔，长对话结构清晰。
     let _lastTurnSep = null;
     let _lastActSep = null;
@@ -2738,7 +2765,7 @@ if (typeof document !== 'undefined') (function () {
       }
     }
     const _collapsedSet = _gcCollapsedActs[meeting.id] || (_gcCollapsedActs[meeting.id] = new Set());
-    const messageHtml = renderMessages.filter(m => OrchUI.messageVisible(meeting, m)).map(m => {
+    const messageHtml = timeline.filter(m => m._gcPrerenderedHtml || OrchUI.messageVisible(meeting, m)).map(m => {
       let sep = '';
       const actKey = (m && m.committeeAct) ? `${m.committeeAct}#${m.committeeRound || ''}` : null;
       if (actKey) {
@@ -2752,16 +2779,16 @@ if (typeof document !== 'undefined') (function () {
         }
       } else {
         const tn = m && m.turnNum;
-        if (tn != null && tn !== _lastTurnSep) {
+        if (tn != null && tn !== '' && tn !== _lastTurnSep) {
           _lastTurnSep = tn;
           sep = `<div class="mr-gc-turn-sep"><span>第 ${escapeHtml(String(tn))} 轮</span></div>`;
         }
       }
       // [幕次折叠] 该幕被折叠时只保留分隔条、隐藏本幕气泡本体。
       const hidden = !!(actKey && _collapsedSet.has(actKey));
+      if (m._gcPrerenderedHtml) return sep + m._gcPrerenderedHtml;
       return sep + (hidden ? '' : _renderGroupChatMessage(m, meeting, memberBySid));
     }).join('');
-    const pendingHtml = mode !== 'idle' ? _renderGroupChatPending(state, meeting, memberBySid) : '';
     const viewingTurnN = _gcViewingTurnN[meeting.id];
     const progressLaneFull = _renderTurnProgressLane(state, meeting, viewingTurnN);
     // 本轮进度：本轮在跑或有成员异常时，在消息区上方常显一行紧凑版（谁在跑、谁卡住一眼可见）；
@@ -3081,6 +3108,8 @@ if (typeof document !== 'undefined') (function () {
     if (!messagesEl) return false;
     const articleEl = messagesEl.querySelector(`.mr-gc-msg[data-gc-msg-id="pending-${CSS.escape(sid)}"]`);
     if (!articleEl) return false;
+    // 刚进入结束态（或从结束态回到进行态）的卡片要挪位置：原地替换会让它留在最下方，改走整面重画。
+    if (!GcSettleOrder.canPatchInPlace(partial, _gcPlacedSettledAt[meeting.id]?.[sid])) return false;
     if(SourceFinal.matches(state.messages,{sid,attemptId:partial.attemptId,providerTurnId:partial.providerTurnId,content:partial.text},state.attempts)) {
       // The source final may only be in the new snapshot, not yet in the DOM.
       // Render that snapshot before dropping its temporary mirror.
@@ -3100,7 +3129,7 @@ if (typeof document !== 'undefined') (function () {
       id: `pending-${sid}`,
       role: 'assistant',
       sid,
-      turnNum: state.currentTurn || '',
+      turnNum: Number(state.currentTurn) > 0 ? Number(state.currentTurn) : null,
       speaker: slot.displayLabel || slot.label,
       content: text,
       displayMessages: partial.displayMessages || state.displayMessagesByAttempt?.[partial.attemptId],
@@ -4881,6 +4910,8 @@ if (typeof document !== 'undefined') (function () {
     if (Number(turnNum) > Number(cached.currentTurn || 0)) cached.currentTurn = Number(turnNum);
     if (!cached._partialBy) cached._partialBy = {};
     const previous = cached._partialBy[sid] || {};
+    // 进入结束态这一刻记下结束时刻（事件自带的服务端时刻优先），之后不再变；后台群同样记，切回来不沉底。
+    const settledAt = GcSettleOrder.settledAtOnUpdate(previous, uiStatus, payload.completedAt || payload.updatedAt);
     cached._partialBy[sid] = {
       ...previous,
       status: uiStatus,
@@ -4888,7 +4919,9 @@ if (typeof document !== 'undefined') (function () {
       providerTurnId: providerTurnId || previous.providerTurnId,
       reason: (failure && failure.code) || reason || previous.reason,
       failure: failure || previous.failure,
+      settledAt,
     };
+    if (settledAt === undefined) delete cached._partialBy[sid].settledAt;
     if (!_gcAttemptIdsBySid[meetingId]) _gcAttemptIdsBySid[meetingId] = {};
     if (attemptId) _gcAttemptIdsBySid[meetingId][sid] = attemptId;
     if (meetingId !== activeMeetingId) return;
@@ -4966,6 +4999,8 @@ if (typeof document !== 'undefined') (function () {
     const prev = cached._partialBy[sid];
     // T2（2026-05-04 maintainer）：先把 sendStatus 从 prev 抄到 next，再做 diff —— 否则 stuck 心跳每次都误判变化，短路失效。
     next.sendStatus = prev && prev.sendStatus;
+    const settledAt = GcSettleOrder.settledAtOnUpdate(prev, next.status, payload.completedAt);
+    if (settledAt !== undefined) next.settledAt = settledAt;
     // 2026-05-05 fix（虚警）：streaming/completed/manual_extracted 物理上否定 stuck 状态
     //   （\r 提交已生效），强清 sendStatus。否则 1A verify 误判 stuck 后即使后续真
     //   streaming 750 字进来，UI 仍显示"⚠ 输入卡顿"误导用户。

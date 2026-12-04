@@ -3332,6 +3332,8 @@ const turnCardRenderer = createTurnCardRenderer({
   renderMathInElement: window.renderMathInElement,
   notify: (message, level) => showPreviewNotice(message, level),
 });
+// 卡片报错提示的「重启会话并重发」先给看要重发的正文（renderer/turn-error-help.js），和「重新生成…」同一个确认框。
+window.__hubConfirmCardResend = options => turnCardRenderer.confirmCardResend(options);
 require('./card-prefix-fork').configureStatus((channel, payload) => ipcRenderer.invoke(channel, payload),
   () => turnCardRenderer.refreshCardActions());
 const {

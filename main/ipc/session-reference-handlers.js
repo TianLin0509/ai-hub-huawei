@@ -12,6 +12,7 @@ const {
   referenceableRows,
 } = require('../../core/session-reference.js');
 const groupTranscript = require('../../core/group-chat-transcript.js');
+const acpReference = require('../../core/acp-reference-md.js');
 
 // md 在每次提交/每轮结束后由索引自动重写，绝大多数时候已是最新，直接用、零等待。
 // 只有原始记录比 md 新（源会话正在回答，或索引还没跟上）才显式刷新一次；
@@ -97,6 +98,13 @@ function registerSessionReferenceIpc(ipcMain, deps = {}) {
     ? deps.getTranscriptDir
     : () => require('../../core/data-dir.js').getHubTranscriptDir();
 
+  // 在线会话读内存里的卡片，休眠会话读 ACP 历史库（和卡片视图同一来源，见 main/ipc/transcript-handlers.js）。
+  const readAcpTranscript = typeof deps.readAcpTranscript === 'function'
+    ? deps.readAcpTranscript
+    : (session, id) => require('../../core/acp-session.js').readStoredAcpTranscript({
+      id, kind: String(session.kind || '').replace(/-resume$/, ''), cwd: session.cwd, profileId: session.acpProfileId,
+      storeDir: path.join(getHubDataDir(), 'acp-history'), throwOnError: true });
+
   async function refreshWithin() {
     let timer = null;
     const refreshed = Promise.resolve()
@@ -176,6 +184,41 @@ function registerSessionReferenceIpc(ipcMain, deps = {}) {
     return { ok: true, path: filePath, title, fresh: true, ...(await referenceExtras(filePath)) };
   }
 
+  // Hermes 会话（Issue #143）：记录在 Hub 的 ACP 历史库，会话搜索不收；引用时现场读出来写成 md。
+  async function resolveAcpHistory(session, id) {
+    const label = require('../../core/ai-kinds.js').getKindLabel?.(String(session.kind || '').replace(/-resume$/, '')) || 'Hermes';
+    if (!/^[\w-]+$/.test(id)) return { ok: false, error: 'bad-session', message: '会话 ID 不合法' };
+    let cards;
+    try {
+      cards = await readAcpTranscript(session, id);
+    } catch (error) {
+      const raw = String((error && error.message) || error || '');
+      const why = /locked|busy/i.test(raw) ? '记录库正被占用，稍等几秒再引用'
+        : /配置域不匹配/.test(raw) ? '会话设置与记录对不上'
+          : /malformed|not a database|corrupt/i.test(raw) ? '记录库损坏'
+            : raw || '未知原因';
+      return { ok: false, error: 'transcript-lookup-failed', message: `读取 ${label} 会话记录失败：${why}` };
+    }
+    if (cards == null) {
+      // 历史库里找不到（休眠会话缺工作目录、记录文件不在、配置域对不上）：和「还没答完」分开说。
+      const why = !session.cwd ? '会话没有记下工作目录' : '历史库里没有这个会话，或会话设置与记录对不上';
+      return { ok: false, error: 'transcript-missing', message: `读不到这个 ${label} 会话的记录（${why}）` };
+    }
+    if (!acpReference.hasConversation(cards)) {
+      return { ok: false, error: 'transcript-missing', message: `这个 ${label} 会话还没有完成的对话：等它答完一轮再引用` };
+    }
+    const filePath = acpReference.acpReferencePath(getTranscriptDir(), id);
+    try {
+      writeUtf8Atomic(filePath, acpReference.renderAcpReferenceMarkdown(cards, {
+        title: session.title, kindLabel: label, model: session.model, cwd: session.cwd, hubSessionId: id,
+      }));
+    } catch (error) {
+      return { ok: false, error: 'transcript-write-failed', message: `生成 ${label} 会话记录失败：${error && error.message}` };
+    }
+    try { deps.onResolved?.(filePath, id); } catch {}
+    return { ok: true, path: filePath, title: session.title || '', fresh: true, ...(await referenceExtras(filePath)) };
+  }
+
   ipcMain.handle('session-reference:resolve', async (_e, { sessionId = '', meetingId = '' } = {}) => {
     if (meetingId) {
       // id 会拼进文件路径，只接受 uuid 这类字符。
@@ -193,6 +236,7 @@ function registerSessionReferenceIpc(ipcMain, deps = {}) {
       if (resolved.ok) { try { deps.onResolved?.(resolved.path, id); } catch {} }
       return resolved;
     }
+    if (acpReference.usesAcpHistoryReference(member)) return resolveAcpHistory(member, id);
     if (!searchService || typeof searchService.transcriptFor !== 'function') {
       return { ok: false, error: 'search-unavailable', message: '会话索引不可用，无法生成聊天记录' };
     }

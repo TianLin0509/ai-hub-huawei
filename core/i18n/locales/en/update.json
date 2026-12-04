@@ -984,5 +984,18 @@
   "等 {0} 个会话答完再重启": "Restart after {0} sessions finish answering",
   "本机 CodeAgent {0} · 需要 {1} 或更新": "Local CodeAgent {0} · needs {1} or later",
   "CodeAgent 版本较旧，卡片视图读不到这条回答": "CodeAgent is outdated, so card view cannot read this answer",
-  "升级 CodeAgent": "Upgrade CodeAgent"
+  "升级 CodeAgent": "Upgrade CodeAgent",
+  "后端已退出，这一轮没有完成": "The backend exited; this turn did not finish",
+  "这个会话的后端程序中途退出了。点「重启会话并重发」会重新拉起它并把刚才那条再发一次；反复出现请一键反馈。": "The backend of this session exited midway. Click \"Restart session and resend\" to start it again and resend that message; if it keeps happening, send feedback.",
+  "本地模型通道没拿到钥匙": "Local model channel did not get its key",
+  "Hub 的本地反代没认这个会话带的钥匙，常见于反代刚重启或刚更新。到「设置 → 自有 API」看反代状态；恢复后新开一个会话，或在这个会话上右键「重启」再发。": "The Hub local proxy did not accept this session's key, usually right after the proxy restarted or Hub updated. Check the proxy in Settings → Own API; once it is back, open a new session or right-click this one and choose Restart, then send again.",
+  "打开自有 API 设置": "Open Own API settings",
+  "重发失败，点此再试": "Resend failed, click to retry",
+  "认不出要重发哪条消息，请在输入框里重新发送": "Could not tell which message to resend; please send it again from the input box",
+  "请确认要重发的正文…": "Confirm the text to resend…",
+  "没能打开确认框：{0}": "Could not open the confirmation dialog: {0}",
+  "正在重启会话…": "Restarting session…",
+  "重启没有成功：{0}": "Restart did not succeed: {0}",
+  "已重启，但重发没成功：{0}": "Restarted, but resending failed: {0}",
+  "请到「设置 → 自有 API」查看本地反代状态": "Check the local proxy status in Settings → Own API"
 }

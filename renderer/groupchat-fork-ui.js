@@ -30,7 +30,8 @@ const KIND_SHORT = {
 };
 
 function _shortKind(kind) {
-  return KIND_SHORT[kind] || String(kind || 'AI');
+  // 表里没有的（Hermes 等）用统一显示名，不露内部名和 -resume 后缀。
+  return KIND_SHORT[kind] || require('../core/ai-kinds').getKindLabel(String(kind || '').replace(/-resume$/, '')) || 'AI';
 }
 
 function _relativeTime(ms) {
@@ -311,4 +312,4 @@ function createGroupChatForkUi({ document, ipcRenderer, notify, getMeetings, sel
   return { addExistingSessionToMeeting, forkMeeting, openJoinGroupMenu };
 }
 
-module.exports = { createGroupChatForkUi, openFloatingMenu, openSessionPicker, showForkToast };
+module.exports = { createGroupChatForkUi, openFloatingMenu, openSessionPicker, showForkToast, _shortKind };

@@ -228,7 +228,7 @@ function createSelfPortrait({ ipcRenderer, rerender = () => {}, flash = () => {}
     if (!e || st.running) return '';
     const btn = (a, i) => (a.op === 'scan' ? `<button class="avx-btn s${i ? '' : ' p'}" data-av="scan">${esc(a.label)}</button>`
       : `<button class="avx-btn s${i ? '' : ' p'}" data-av="${esc(a.op)}" ${st.busy ? 'disabled' : ''}>${a.op === 'sd-archive' && st.busy === 'backfill' ? '正在开始补建…' : esc(a.label)}</button>`);
-    return `<div class="avx-bn w slim sd-empty" data-sd-empty="${esc(e.code || '')}"><span>没取到你自己发的消息：${esc(e.text || '')}</span>${(e.actions || []).map(btn).join('')}</div>`;
+    return `<div class="avx-bn w slim sd-empty" data-sd-empty="${esc(e.code || '')}"><span>没取到你自己发的消息：${esc(e.text || '')}${e.diag ? `<br><small class="sd-diag" style="color:var(--text-secondary)">诊断（只含账号形状、不含账号本身；仍认不出请把这一行发给维护者）：${esc(e.diag)}</small>` : ''}</span>${(e.actions || []).map(btn).join('')}</div>`;
   }
   // 补建长期档案进行中：一直显示进度和已用时间，不像卡住。
   function backfillLine() {

@@ -144,6 +144,20 @@ class AcpSession extends EventEmitter {
       });
       client.on('disconnect', error => {
         if (!current()) return;
+        // 后端进程真的退出了、这一轮还没结束：先记提交结果不明（可能已执行了一部分，不自动重发），再把这一轮收成
+        // 「失败 · 后端已退出」，卡片不再一直「工作中」（2026-12-05）。Hub 主动关闭（kill 时 closed，上面 current() 已拦）、
+        // 协议出错由 Hub 结束进程都不走这里；能自己重连核对这一轮的后端（CodeAgent-Lite）也不走这里。
+        const exited = error.processExited && this.active && !this.active.cancelling && this.finalizeOnDisconnect !== false ? this.active : null;
+        if (exited) {
+          this.apply({ type: 'submission', submission: { ...this.runtime.submission, status: 'unknown', error: error.message } });
+          const id = exited.turnId + ':message:hub-exit';
+          const item = { id, type: 'agentMessage', text: require('./backend-exit-text').backendExitedText(this.label, error.message), hubStartedAt: Date.now() };
+          this.items.set(id, item);
+          exited.reject(error);
+          // 这一行逐条落盘（和流式输出同一条路），重启会话或重开 Hub 后卡片上仍是这句原因。
+          try { this.changed(item); this.finish(exited, 'failed', error.message); }
+          catch (storageError) { this.emit('action-error', 'ACP 历史保存失败：' + storageError.message); }
+        }
         this.apply({ type: 'disconnect', reason: error.message });
         try {this.promptQueue.hold('连接已断开，消息未发送');}
         catch(storageError){this.emit('action-error','待发送消息保存失败：'+storageError.message);}
@@ -782,13 +796,15 @@ class AcpSession extends EventEmitter {
   }
 }
 // 休眠会话（进程没起）读 Hub 自己存的 ACP 历史（Hermes 用；审查 P1-1）。配置域对不上或没存过时返回 null。
-function readStoredAcpTranscript({ id, kind, cwd, profileId, storeDir }, options = {}) {
+// throwOnError（引用会话用）：只有「记录不存在」返回 null，锁库、损坏、配置域对不上都抛出，调用方给人话原因；
+// 默认（卡片视图）照旧读不到就返回 null。
+function readStoredAcpTranscript({ id, kind, cwd, profileId, storeDir, throwOnError = false }, options = {}) {
   if (!id || !storeDir || !cwd) return null;
   const file = path.join(storeDir, createHash('sha256').update(id).digest('hex') + '.json');
   if (!fs.existsSync(file + '.sqlite') && !fs.existsSync(file)) return null;
   const reader = new AcpSession({ id, kind, cwd, profileId, storeDir });
   try {
-    try { reader.loadHistory(); } catch (_) { return null; }
+    try { reader.loadHistory(); } catch (error) { if (throwOnError) throw error; return null; }
     if (!reader.saved) return null;
     reader.threadId = reader.saved.sessionId || null;
     return reader.readTranscript(options);

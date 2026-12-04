@@ -25,7 +25,18 @@ function findItem(ctx, id) {
   if (typeof id !== 'string' || !id.startsWith(source.ID_PREFIX) || id.length > 200) throw new Error('找不到这个技能，请刷新后重试');
   const item = scanItems(ctx).items.find(i => i.id === id);
   if (!item) throw new Error('找不到这个技能，请刷新后重试');
+  // 全量扫描一超限就停；只有这个技能被预览、导入时才继续数总量（限时 1.5 秒），提示里写实际多少个、多大。
+  if (item._internal.listing.tooLarge) item._internal.listing = source.listFiles(item._internal.skillRoot, { countAll: true });
   return item;
+}
+
+const mb = bytes => `${(bytes / 1024 / 1024).toFixed(bytes < 10 * 1024 * 1024 ? 1 : 0)} MB`;
+/** 超限提示：写清实际多少个文件、多大，上限是多少，下一步怎么做（Issue #133）。 */
+function overLimitMessage(p) {
+  const count = `${p.fileCount}${p.countCapped ? '+' : ''}`;
+  return `技能有 ${count} 个文件、${mb(p.totalBytes)}（已跳过 node_modules、.git 等可重建目录，含导入时生成的说明文件），`
+    + `超过上限 ${source.LIMIT_FILES} 个文件或 ${source.LIMIT_BYTES / 1024 / 1024} MB，没有导入。`
+    + '可以先在员工助手的技能目录里删掉数据、样例、输出这类大文件夹再导入，或者直接把技能目录复制到 Claude、Codex 或 CodeAgent 的技能目录。';
 }
 
 function scan(ctx) {
@@ -37,7 +48,9 @@ function preview(ctx) {
   const item = findItem(ctx, ctx.id);
   const p = installer.plan(item);
   return { item: publicItem(item), mapping: p.mapping, migrationNotes: p.migrationNotes, targetName: p.name,
-    fileCount: p.fileCount, totalBytes: p.totalBytes, tooLarge: p.overLimit };
+    fileCount: p.fileCount, totalBytes: p.totalBytes, tooLarge: p.overLimit,
+    limitFiles: source.LIMIT_FILES, limitBytes: source.LIMIT_BYTES, skippedDirs: p.skippedDirs,
+    ...(p.overLimit ? { overLimitMessage: overLimitMessage(p) } : {}) };
 }
 
 /** ctx.chosen：已确认本机有的目标；ctx.skipped：调用方先判出的跳过项。 */
@@ -48,7 +61,7 @@ function importSkill(ctx, { fs: io, hooks } = {}) {
   if (tier === 'fix' && ctx.acknowledgeRewrite !== true) throw new Error('这个技能需要改写，请先在详情里勾选「我知道要改写」');
   const p = installer.plan(item);
   // 上限按最终产物（含导入时生成的说明文件）核算
-  if (p.overLimit) throw new Error(`技能超过 ${source.LIMIT_FILES} 个文件或 50 MB（含导入时生成的说明文件），没有导入`);
+  if (p.overLimit) throw new Error(overLimitMessage(p));
   const opt = io ? { fs: io } : {};
   // 台账先读（损坏就在写任何东西之前停下），落位后写台账，台账写成才删旧版备份
   const ledger = installer.readLedger(ctx.dataDir, { strict: true, ...opt });
@@ -61,7 +74,8 @@ function importSkill(ctx, { fs: io, hooks } = {}) {
     catch (error) { throw tx.rollback(error.message); }
   }
   const leftovers = tx.commit();
-  return { name: item.name, installed: tx.installed, skipped: [...(ctx.skipped || []), ...tx.skipped], ...(leftovers.length ? { leftovers } : {}) };
+  return { name: item.name, installed: tx.installed, skipped: [...(ctx.skipped || []), ...tx.skipped],
+    ...(p.skippedDirs.length ? { skippedDirs: p.skippedDirs } : {}), ...(leftovers.length ? { leftovers } : {}) };
 }
 
 function remove(ctx, { fs: io } = {}) {

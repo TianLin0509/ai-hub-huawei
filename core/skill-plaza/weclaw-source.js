@@ -4,10 +4,23 @@ const fs = require('node:fs');
 const path = require('node:path');
 const rules = require('./rules');
 
-const LIMIT_FILES = 2000;
-const LIMIT_BYTES = 50 * 1024 * 1024;
+// 上限 5000 个文件 / 200 MB（Issue #133，原 2000 / 50 MB 挡住了带样板与素材的大技能）。
+const LIMIT_FILES = 5000;
+const LIMIT_BYTES = 200 * 1024 * 1024;
+// 单个技能预览、导入时超限后继续数总量（给提示用），数到这么多或超过限时就停；全量扫描一超限就停。
+const COUNT_CAP_FILES = 50000;
+const COUNT_BUDGET_MS = 1500;
 const TEXT_MAX = 2 * 1024 * 1024;
-const SKIP_DIRS = new Set(['node_modules', '.git', '__pycache__']);
+// 可重建的依赖、缓存与版本库目录不复制（装好后按技能说明重装依赖即可）。
+const SKIP_DIRS = new Set(['node_modules', '.git', '__pycache__', '.venv', 'venv', '.pytest_cache', '.mypy_cache', '.ruff_cache', '.tox']);
+// venv / .venv 只在真是 Python 虚拟环境（目录里有 pyvenv.cfg）时才跳过：技能里名叫 venv 的真实数据目录照常复制。
+const VENV_DIRS = new Set(['venv', '.venv']);
+function shouldSkipDir(abs, name) {
+  if (!SKIP_DIRS.has(name)) return false;
+  if (!VENV_DIRS.has(name)) return true;
+  // lstat 不跟随链接：pyvenv.cfg 是指向别处的链接时不算虚拟环境。
+  try { return fs.lstatSync(path.join(abs, 'pyvenv.cfg')).isFile(); } catch { return false; }
+}
 const SKIP_FILES = new Set(['_skillhub_meta.json', '.register.json', '.cloud-sync.json']);
 const TEXT_EXT = new Set(['.md', '.py', '.js', '.mjs', '.cjs', '.ps1', '.json', '.txt', '.sh', '.ts', '.yaml', '.yml', '.bat', '.cmd']);
 const ID_PREFIX = 'weclaw:';
@@ -43,7 +56,7 @@ function findSkillRoot(dir) {
   for (let depth = 0; depth < 3 && level.length; depth++) {
     const next = [];
     for (const d of level) for (const e of listDir(d)) {
-      if (!e.isDirectory() || e.isSymbolicLink() || SKIP_DIRS.has(e.name) || e.name.startsWith('.')) continue;
+      if (!e.isDirectory() || e.isSymbolicLink() || shouldSkipDir(path.join(d, e.name), e.name) || e.name.startsWith('.')) continue;
       const sub = path.join(d, e.name), md = path.join(sub, 'SKILL.md');
       if (fs.existsSync(md) && !isLink(md)) return sub;
       next.push(sub);
@@ -64,27 +77,33 @@ function readMeta(dir) {
 }
 
 /**
- * 列出要复制的文件（相对路径），跳过排除项；遇到符号链接/联接只记下不跟随；超限立即停。
- * 返回 { files:[{rel,size}], links:[rel], tooLarge, fileCount, totalBytes }
+ * 列出要复制的文件（相对路径），跳过可重建目录（记下跳过了哪些）；遇到符号链接/联接只记下不跟随；
+ * 默认（全量扫描）一超限就停；countAll（单个技能预览、导入）超限后继续数总量，
+ * 到 COUNT_CAP_FILES 个文件或 COUNT_BUDGET_MS 就停（countCapped），提示里能写出实际有多少。
+ * 返回 { files:[{rel,size}], links:[rel], skippedDirs:[rel], tooLarge, fileCount, totalBytes, countCapped }
  */
-function listFiles(root) {
-  const files = [], links = [];
-  let totalBytes = 0, tooLarge = false;
+function listFiles(root, { countAll = false, budgetMs = COUNT_BUDGET_MS, now = Date.now } = {}) {
+  const files = [], links = [], skippedDirs = [];
+  let totalBytes = 0, fileCount = 0, tooLarge = false, countCapped = false, stopped = false;
+  const deadline = now() + budgetMs;
   const walk = (dir, rel) => {
     for (const e of listDir(dir).sort((a, b) => a.name.localeCompare(b.name))) {
-      if (tooLarge) return;
+      if (stopped) return;
       const abs = path.join(dir, e.name), r = rel ? `${rel}/${e.name}` : e.name;
       if (!inside(root, abs)) continue;
       if (e.isSymbolicLink()) { links.push(r); continue; }
-      if (e.isDirectory()) { if (!SKIP_DIRS.has(e.name)) walk(abs, r); continue; }
-      if (!e.isFile() || (!rel && SKIP_FILES.has(e.name)) || SKIP_FILES.has(e.name)) continue;
+      if (e.isDirectory()) { if (shouldSkipDir(abs, e.name)) skippedDirs.push(r); else walk(abs, r); continue; }
+      if (!e.isFile() || SKIP_FILES.has(e.name)) continue;
       let size = 0; try { size = fs.lstatSync(abs).size; } catch { continue; }
-      files.push({ rel: r, size }); totalBytes += size;
-      if (files.length > LIMIT_FILES || totalBytes > LIMIT_BYTES) tooLarge = true;
+      fileCount++; totalBytes += size;
+      if (!tooLarge || !rel) files.push({ rel: r, size }); // 根目录文件始终记（SKILL.md 等会被替换，算总数要扣掉）
+      if (fileCount > LIMIT_FILES || totalBytes > LIMIT_BYTES) tooLarge = true;
+      if (tooLarge && !countAll) stopped = true;
+      else if (tooLarge && (fileCount >= COUNT_CAP_FILES || now() > deadline)) { countCapped = true; stopped = true; }
     }
   };
   walk(root, '');
-  return { files, links, tooLarge, fileCount: files.length, totalBytes };
+  return { files, links, skippedDirs, tooLarge, fileCount, totalBytes, countCapped };
 }
 
 /**
@@ -157,4 +176,4 @@ function scanWeclaw(homeDir, { roots = weclawRoots(homeDir) } = {}) {
   return { items: [...items.values()], skipped, roots: roots.filter(r => fs.existsSync(r)) };
 }
 
-module.exports = { LIMIT_FILES, LIMIT_BYTES, SKIP_DIRS, SKIP_FILES, ID_PREFIX, weclawRoots, findSkillRoot, readMeta, listFiles, readSkill, scanWeclaw, inside, isLink };
+module.exports = { LIMIT_FILES, LIMIT_BYTES, SKIP_DIRS, SKIP_FILES, shouldSkipDir, ID_PREFIX, weclawRoots, findSkillRoot, readMeta, listFiles, readSkill, scanWeclaw, inside, isLink };

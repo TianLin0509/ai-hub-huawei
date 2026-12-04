@@ -103,7 +103,9 @@ function createSkillPlazaPage({ document, window, ipcRenderer, closeOtherPanels 
     if (op === 'import') {
       const done = (r?.installed || []).map(x => targetLabel(x.target));
       const skipped = (r?.skipped || []).map(x => `${targetLabel(x.target)}（${x.reason}）`);
-      return { ok: done.length > 0, text: done.length ? `已导入「${item.displayName || item.name}」到 ${done.join('、')}${skipped.length ? `；跳过 ${skipped.join('、')}` : ''}` : `没有导入：${skipped.join('、') || '没有可装的位置'}` };
+      // 跳过了 node_modules 这类依赖目录（#133）：导入完成时说一句，免得以为直接能跑。
+      const depsNote = done.length ? importDepsNote(r?.skippedDirs) : '';
+      return { ok: done.length > 0, text: done.length ? `已导入「${item.displayName || item.name}」到 ${done.join('、')}${skipped.length ? `；跳过 ${skipped.join('、')}` : ''}${depsNote}` : `没有导入：${skipped.join('、') || '没有可装的位置'}` };
     }
     if (op === 'remove') return r?.kept?.length ? { ok: false, text: `没删干净：${(r.reasons || []).join('；') || '有目录没能删除'}` } : { ok: true, text: `已移除「${item.displayName || item.name}」` };
     if (op === 'delegate') return { ok: true, text: r?.opened ? '已复制建议提示词，员工助手里新对话已打开，粘贴即可' : '已复制建议提示词；员工助手没打开，打开后新建对话粘贴即可' };
@@ -330,7 +332,8 @@ function createSkillPlazaPage({ document, window, ipcRenderer, closeOtherPanels 
       else if (!p) body += '<p class="spz-muted">正在生成转换预览…</p>';
       else {
         body += `<h3>导入前后对照</h3><table class="spz-map"><thead><tr><th>项</th><th>员工助手里</th><th>导入后</th></tr></thead><tbody>${(p.mapping || []).map(m => `<tr><td>${esc(FIELD[m.field] || m.field)}</td><td>${esc(m.before)}</td><td>${esc(m.after)}${m.note ? `<small>${esc(m.note)}</small>` : ''}</td></tr>`).join('')}</tbody></table>`
-          + `<p class="spz-muted">导入后的目录名 <b>${esc(p.targetName)}</b> · ${p.fileCount} 个文件 · ${fmtBytes(p.totalBytes)}</p>`;
+          + `<p class="spz-muted">导入后的目录名 <b>${esc(p.targetName)}</b> · ${p.fileCount} 个文件 · ${fmtBytes(p.totalBytes)}</p>`
+          + (p.overLimitMessage ? `<div class="spz-line bad">${esc(p.overLimitMessage)}</div>` : '');
         // 迁移说明里和对照表同一项的那条（如目录名规范化）不再重复列出。
         const fields = (p.mapping || []).flatMap(m => [m.field, FIELD[m.field]]).filter(Boolean);
         const notes = (p.migrationNotes || []).filter(n => !fields.some(f => n.startsWith(f + '：') || n.startsWith(f + ':')));
@@ -399,4 +402,10 @@ function createSkillPlazaPage({ document, window, ipcRenderer, closeOtherPanels 
   return { open, close, isOpen };
 }
 
-module.exports = { createSkillPlazaPage, cardAction, filterItems, sourceNotices };
+/** 导入时跳过了依赖目录（#133）：完成提示里补一句，免得以为直接能跑。 */
+function importDepsNote(skippedDirs) {
+  const names = [...new Set((Array.isArray(skippedDirs) ? skippedDirs : []).map(d => String(d).split('/').pop()).filter(Boolean))];
+  return names.length ? `；没有带上 ${names.join('、')} 这类依赖目录，用之前在技能目录里按说明安装一次依赖` : '';
+}
+
+module.exports = { createSkillPlazaPage, cardAction, filterItems, sourceNotices, importDepsNote };

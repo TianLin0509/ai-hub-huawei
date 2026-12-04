@@ -1,0 +1,15 @@
+{
+  "// 说明": "技能广场大技能导入（#133）与 Hermes 会话引用（#143）的提示",
+  "这个 {0} 会话还没有完成的对话：等它答完一轮再引用": "This {0} session has no finished exchange yet: reference it after it completes one reply",
+  "读不到这个 {0} 会话的记录（{1}）": "Can't read the record of this {0} session ({1})",
+  "读取 {0} 会话记录失败：{1}": "Failed to read the {0} session record: {1}",
+  "生成 {0} 会话记录失败：{1}": "Failed to write the {0} session record: {1}",
+  "会话没有记下工作目录": "the session has no saved working directory",
+  "历史库里没有这个会话，或会话设置与记录对不上": "the history store has no such session, or the session settings don't match the record",
+  "记录库正被占用，稍等几秒再引用": "the record store is busy; try again in a few seconds",
+  "会话设置与记录对不上": "the session settings don't match the record",
+  "记录库损坏": "the record store is corrupted",
+  "；没有带上 {0} 这类依赖目录，用之前在技能目录里按说明安装一次依赖": "; dependency folders such as {0} were not copied — install dependencies once in the skill folder as its instructions describe before use",
+  "跳过了 {0} 个可重建目录（{1}），没有复制；用到时按技能说明重新安装依赖": "Skipped {0} rebuildable folders ({1}); they were not copied — reinstall dependencies as the skill describes when needed",
+  "技能有 {0} 个文件、{1}（已跳过 node_modules、.git 等可重建目录，含导入时生成的说明文件），超过上限 {2} 个文件或 {3} MB，没有导入。可以先在员工助手的技能目录里删掉数据、样例、输出这类大文件夹再导入，或者直接把技能目录复制到 Claude、Codex 或 CodeAgent 的技能目录。": "The skill has {0} files, {1} (rebuildable folders such as node_modules and .git skipped; generated notes included), over the limit of {2} files or {3} MB, so it was not imported. Delete large data, sample or output folders in the skill's folder in the employee assistant and import again, or copy the skill folder straight into the Claude, Codex or CodeAgent skills folder."
+}

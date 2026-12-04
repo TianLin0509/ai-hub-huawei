@@ -69,6 +69,8 @@ function plan(item, { now = new Date() } = {}) {
   const fieldNotes = mapping.filter(m => m.note).map(m => `${m.field}：${m.note}`);
   if (Object.keys(x.meta).length) notes.push('员工助手的技能元数据存进来源记录文件，不带云端存储路径');
   if (x.entryDir !== x.skillRoot) notes.push('源技能多套了一层目录，已拍平');
+  const skippedDirs = x.listing.skippedDirs || [];
+  if (skippedDirs.length) { const shown = skippedDirs.slice(0, 5).join('、') + (skippedDirs.length > 5 ? ' …' : ''); notes.push(`跳过了 ${skippedDirs.length} 个可重建目录（${shown}），没有复制；用到时按技能说明重新安装依赖`); }
   if (x.listing.links.length) notes.push(`有 ${x.listing.links.length} 个符号链接/联接没有复制（不跟随链接）`);
   for (const d of item.deps) notes.push(`依赖「${d.label}」：${d.why}（出现在 ${d.files.join('、')}）`);
 
@@ -88,9 +90,12 @@ function plan(item, { now = new Date() } = {}) {
   }
   // 最终产物：源文件里与生成文件同名的被替换，按替换后算。
   const copied = x.listing.files.filter(f => !Object.hasOwn(generated, f.rel));
-  const fileCount = copied.length + Object.keys(generated).length;
-  const totalBytes = copied.reduce((n, f) => n + f.size, 0) + Object.values(generated).reduce((n, t) => n + Buffer.byteLength(t), 0);
-  return { name, desc, mapping, migrationNotes: notes, generated, copied, fileCount, totalBytes,
+  const generatedBytes = Object.values(generated).reduce((n, t) => n + Buffer.byteLength(t), 0);
+  // 超限时源文件清单只记到超限为止，按扫描数到的总量报给用户（提示里要写实际多少个、多大）。
+  const replaced = x.listing.files.filter(f => Object.hasOwn(generated, f.rel));
+  const fileCount = (x.listing.tooLarge ? x.listing.fileCount - replaced.length : copied.length) + Object.keys(generated).length;
+  const totalBytes = (x.listing.tooLarge ? x.listing.totalBytes - replaced.reduce((n, f) => n + f.size, 0) : copied.reduce((n, f) => n + f.size, 0)) + generatedBytes;
+  return { name, desc, mapping, migrationNotes: notes, generated, copied, fileCount, totalBytes, countCapped: !!x.listing.countCapped, skippedDirs,
     overLimit: x.listing.tooLarge || fileCount > LIMIT_FILES || totalBytes > LIMIT_BYTES };
 }
 

@@ -4528,6 +4528,13 @@ registerSessionReferenceIpc(ipcMain, {
   getSearchSnapshot: buildSessionSearchSnapshot,
   getMeeting: meetingId => meetingManager.getMeeting(meetingId),
   onResolved: (filePath, sessionId) => referenceHandoff.noteResolved(filePath, sessionId),
+  // Hermes 会话（#143）：在线读内存卡片，休眠读 ACP 历史库。
+  readAcpTranscript: (session, id) => {
+    const live = sessionManager.getNativeSession?.(id);
+    if (live && typeof live.readTranscript === 'function') return live.readTranscript({});
+    return require('./core/acp-session').readStoredAcpTranscript({ id, kind: String(session.kind || '').replace(/-resume$/, ''),
+      cwd: session.cwd, profileId: session.acpProfileId, storeDir: path.join(require('./core/data-dir').getHubDataDir(), 'acp-history'), throwOnError: true });
+  },
 });
 // Let the renderer and hook server finish their latency-sensitive boot path
 // before the worker starts walking transcript directories. Querying search

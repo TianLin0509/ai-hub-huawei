@@ -317,7 +317,7 @@ test('路径穿越、符号链接/联接、超限都拒绝', async () => {
     assert.ok(p.migrationNotes.some(n => /链接/.test(n)));
     await svc.import({ id: 'weclaw:inner', targets: ['claude'] });
     assert.ok(!fs.existsSync(path.join(s.home, '.claude', 'skills', 'weclaw-inner', 'escape')), '不跟随内部链接');
-    await assert.rejects(svc.import({ id: 'weclaw:big', targets: ['claude'] }), /超过 2000 个文件/);
+    await assert.rejects(svc.import({ id: 'weclaw:big', targets: ['claude'] }), /超过上限 5000 个文件/);
     await assert.rejects(svc.preview({ id: 'weclaw:../../outside' }), /找不到/);
     await assert.rejects(svc.import({ id: '../x', targets: ['claude'] }), /找不到/);
     // 安装目标本身是联接：不写入
@@ -522,7 +522,7 @@ test('r1-8 文件数与字节上限按最终产物（含 _origin.json、MIGRATIO
     const p = await s.service().preview({ id: 'weclaw:edge' });
     assert.equal(p.fileCount, source.LIMIT_FILES + 1);
     assert.equal(p.tooLarge, true);
-    await assert.rejects(s.service().import({ id: 'weclaw:edge', targets: ['claude'] }), /超过 2000 个文件/);
+    await assert.rejects(s.service().import({ id: 'weclaw:edge', targets: ['claude'] }), /超过上限 5000 个文件/);
     fs.rmSync(path.join(root, 'f0.bin'));
     const ok = await s.service().import({ id: 'weclaw:edge', targets: ['claude'] });
     assert.equal(ok.installed.length, 1);

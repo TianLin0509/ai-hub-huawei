@@ -28,13 +28,16 @@ const text = () => c.eval('[...document.querySelectorAll("#sidebar-strip .strip-
   const shots = [];
   try {
     hub = await launchIsolatedHub({ dataDir: path.join(temp, 'data'), port: await freePort(), label: 'fixed-drives', windowMode: 'hidden' });
-    c = await connectFirstPage(hub, t => /index\.html/.test(t.url));
+    // 本机满载时主窗口要晚几秒才出现：带过滤条件的连接不轮询，这里自己等最多 60 秒。
+    for (let end = Date.now() + 60000; ;) { try { c = await connectFirstPage(hub, t => /index\.html/.test(t.url)); break; } catch (e) { if (Date.now() > end) throw e; await sleep(1000); } }
     await c.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
     await waitFor('document.querySelectorAll("#sidebar-strip .strip-disk").length>=1', 'disks');
     const real = await text();
     console.log('real', JSON.stringify(real));
     check(real.length >= 1 && real.length <= 3, `真实采样（本机固定盘枚举）底栏显示 ${real.length} 块盘，不超过 3 块`);
     shots.push(await shot('real-1440'));
+    // 之后注入模拟读数：先让定时刷新拿不到真实读数，免得本机满载时真实采样把模拟数据盖掉。
+    await c.eval(`(()=>{const orig=ipcRenderer.invoke.bind(ipcRenderer);ipcRenderer.invoke=(ch,...a)=>ch==='get-system-resource-usage'?Promise.resolve(null):orig(ch,...a);return true;})()`);
     const vol = (l, pct, total) => `{root:"${l}:\\\\",usagePct:${pct},freeBytes:${total}*(100-${pct})/100*1024**3,totalBytes:${total}*1024**3}`;
     const five = `[${vol('C', 66, 931)},${vol('D', 40, 1907)},${vol('E', 95, 4000)},${vol('F', 10, 500)},${vol('G', 60, 2000)}]`;
     await c.eval(`systemResourceUsage={...systemResourceUsage,disk:{root:"C:\\\\",usagePct:66,volumes:${five}}};renderSidebarStrip()`);

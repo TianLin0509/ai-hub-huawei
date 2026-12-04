@@ -40,7 +40,8 @@ const KIND_LABEL = {
 };
 
 function kindLabel(kind) {
-  return KIND_LABEL[kind] || String(kind || 'AI');
+  // 表里没有的（Hermes、opencode、pi 等）用统一的显示名，不露内部名和 -resume 后缀。
+  return KIND_LABEL[kind] || require('./ai-kinds').getKindLabel(String(kind || '').replace(/-resume$/, '')) || 'AI';
 }
 
 function sessionIdOf(session) {

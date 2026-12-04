@@ -37,11 +37,18 @@ class AcpClient extends EventEmitter {
         cwd, env, windowsHide: true, shell: false, stdio: ['pipe', 'pipe', 'pipe'],
       });
       this.proc.once('error', error => this.fail(error));
-      this.proc.once('exit', (code, signal) => this.fail(new Error(`ACP 进程退出 (${code ?? signal})`)));
+      // processExited：后端进程真的退出了（不是 Hub 主动关闭、协议出错后由 Hub 结束），会话据此给这一轮收尾（core/acp-session.js）。
+      this.proc.once('exit', (code, signal) => this.fail(Object.assign(new Error(`ACP 进程退出 (${code ?? signal})`), { processExited: true })));
       this.proc.stdin.on('error', error => this.fail(error));
       this.proc.stdout.on('data', bytes => this.feed(bytes));
       this.proc.stdout.on('error', error => this.fail(error));
-      this.proc.stdout.once('end', () => this.fail(new Error('ACP 输出连接已关闭')));
+      // 输出先断、退出事件稍后才到：等它一小会儿，让「进程退出」这个更准的原因先报；进程还活着就照旧按连接关闭处理。
+      this.proc.stdout.once('end', () => {
+        const proc = this.proc;
+        if (proc.exitCode != null || proc.signalCode != null) return this.fail(Object.assign(new Error('ACP 进程退出 (' + (proc.exitCode ?? proc.signalCode) + ')'), { processExited: true }));
+        const timer = setTimeout(() => this.fail(new Error('ACP 输出连接已关闭')), 300);
+        timer.unref?.(); proc.once('exit', () => clearTimeout(timer));
+      });
       this.proc.stderr.on('data', bytes => {
         this.stderrBuffer += this.stderrDecoder.write(bytes);
         for(let nl;(nl=this.stderrBuffer.indexOf('\n'))>=0;) {
@@ -159,7 +166,7 @@ class AcpClient extends EventEmitter {
     this.closed = true;
     clearImmediate(this.feedContinuation);
     this.feedContinuation = null;
-    const failure = Object.assign(new Error(this.redact(error.message)), { uncertain: true });
+    const failure = Object.assign(new Error(this.redact(error.message)), { uncertain: true, processExited: error.processExited === true });
     for (const item of this.pending.values()) { clearTimeout(item.timer); item.reject(failure); }
     this.pending.clear();
     this.incoming.clear();

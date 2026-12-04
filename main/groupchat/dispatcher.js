@@ -1499,6 +1499,29 @@ function createGroupChatDispatcher(deps) {
         clientMessageId,
       });
       const { turnNum, runId } = begin;
+      // Issue #124：发送失败、缺席在发生时就落成本轮消息，消息流里排在发生的位置；
+      //   等 completeTurn 才追加会让它在轮末跳到最底下并就此固化。completeTurn 按 sid 找到这条原地更新。
+      const persistImmediateOutcome = (outcome) => {
+        if (silent || !outcome || !outcome.sid) return;
+        try {
+          const member = members.find(m => m && m.sid === outcome.sid);
+          const settled = outcome.attemptId ? orch.getAttempt(outcome.attemptId) : null;
+          orch.patchTurnResult(turnNum, outcome.sid, {
+            text: outcome.text || '',
+            status: outcome.status,
+            memberId: (member && member.memberId) || undefined,
+            speaker: outcome.label || (member && member.displayName) || undefined,
+            sourcePrompt: outcome.sourcePrompt,
+            statusReason: outcome.reason,
+            attemptId: outcome.attemptId,
+            runId,
+            failure: outcome.failure || null,
+            completedAt: settled && settled.completedAt,
+          });
+        } catch (e) {
+          warn('[groupchat] persist immediate outcome failed:', e && e.message);
+        }
+      };
       if (dispatchMeta && dispatchMeta.kind !== 'conversation' && !begin.didAppendUserMessage) {
         try { orch.appendDispatchMessage(turnNum, userInput || '', dispatchMeta); }
         catch (e) { warn('[groupchat] dispatch card append failed:', e && e.message); }
@@ -1508,6 +1531,8 @@ function createGroupChatDispatcher(deps) {
       const deliveredIdx = orch.state.messages.length - 1;
       // Max, not last: a message renumbered by a changed answer file may sit earlier in the list.
       const deliveredSeq = orch.state.messages.reduce((max, m) => Number.isInteger(m && m.seq) && m.seq > max ? m.seq : max, 0);
+      // 缺席成员在游标之后落盘：与原先轮末追加时一样，不算进本轮成员「已经看到」的范围。
+      for (const absent of absentMembers) persistImmediateOutcome(absent);
       const fileMembers = DevFile.enabled(meeting) ? groupMembersForMeeting(meeting, { includeDormant: true }) : [];
       const fileProtocolKey = DevFile.enabled(meeting) ? DevFile.protocolKey(meeting, fileMembers) : null;
       // 群成员名单按群聊成员身份算（含暂时 dormant 的），只给名字 + CLI/模型。
@@ -1695,10 +1720,9 @@ function createGroupChatDispatcher(deps) {
               sourcePrompt: t.prompt,
             }, t);
             sendFailures.push(failed);
-            if (t.attemptId) {
-              orch.settleAttempt(t.attemptId, failed);
-              if (!silent) publishAttempt(meetingId, orch, orch.getAttempt(t.attemptId));
-            }
+            if (t.attemptId) orch.settleAttempt(t.attemptId, failed);
+            persistImmediateOutcome(failed);
+            if (t.attemptId && !silent) publishAttempt(meetingId, orch, orch.getAttempt(t.attemptId));
             if (!silent) emitGroupChat('groupchat-partial-update', { meetingId, turnNum, runId, attemptId: t.attemptId, mode: 'group', ...failed });
           }
         } catch (e) {
@@ -1719,10 +1743,9 @@ function createGroupChatDispatcher(deps) {
             sourcePrompt: t.prompt,
           }, t);
           sendFailures.push(failed);
-          if (t.attemptId) {
-            orch.settleAttempt(t.attemptId, failed);
-            if (!silent) publishAttempt(meetingId, orch, orch.getAttempt(t.attemptId));
-          }
+          if (t.attemptId) orch.settleAttempt(t.attemptId, failed);
+          persistImmediateOutcome(failed);
+          if (t.attemptId && !silent) publishAttempt(meetingId, orch, orch.getAttempt(t.attemptId));
           if (!silent) emitGroupChat('groupchat-partial-update', { meetingId, turnNum, runId, attemptId: t.attemptId, mode: 'group', ...failed });
           warn(`[groupchat] turn ${turnNum} sendToPty threw for ${t.kind}(${t.sid.slice(0,8)}):`, e && e.message);
         }

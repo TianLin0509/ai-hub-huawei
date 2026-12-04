@@ -34,7 +34,8 @@ function capturePiMessage(view, message, uuid) {
     if (message.model) record.model = `${message.provider ? message.provider + '/' : ''}${message.model}`;
     const content = (message.content || []).map(b => b.type === 'toolCall' ? { type: 'tool_use', id: b.id, name: b.name, input: b.arguments }
       : b.type === 'thinking' ? { type: 'thinking', thinking: b.thinking || '' } : b.type === 'text' ? { type: 'text', text: b.text || '' } : null).filter(Boolean);
-    if (message.stopReason === 'error' && message.errorMessage) content.push({ type: 'text', text: `（pi 报错：${message.errorMessage}）` });
+    // 报错行用「API Error（pi 报错）: 」开头，卡片的报错提示（renderer/turn-error-help.js）据此给人话和按钮。
+    if (message.stopReason === 'error' && message.errorMessage) content.push({ type: 'text', text: `API Error（pi 报错）: ${String(message.errorMessage).replace(/\s+/g, ' ')}` });
     captureClaudeMessage(record, { type: 'assistant', uuid, timestamp: iso,
       message: { id: uuid, usage: { input_tokens: message.usage?.input, output_tokens: message.usage?.output }, content } });
     record.lastStop = message.stopReason;
@@ -96,13 +97,23 @@ class PiCliSession extends EventEmitter {
         cols: this.cols || 120, rows: this.rows || 35, name: 'xterm-256color', useConpty: true, conptyInheritCursor: false });
       require('./pty-process-owner').recordPtySpawn(this.pty);
       this.pty.onData(data => { this.output = ((this.output || '') + data).slice(-32768); this.lastOutputAt = Date.now(); this.emit('data', data); });
-      this.pty.onExit(info => { this.closed = true; this.fail(new Error('pi 已退出')); this.dispose(); this.emit('exit', info); });
+      this.pty.onExit(info => { const byHub = this.closed; this.closed = true; this.fail(new Error('pi 已退出'), { exited: !byHub }); this.dispose(); this.emit('exit', info); });
     } catch (error) { this.fail(error); this.dispose(); }
     return ready;
   }
-  fail(error) {
+  // exited：pi 进程自己退出了（只有 onExit 传，Hub 先 kill 的不算）。观察出错、启动超时、输入框未就绪时进程可能还活着，不收尾。
+  fail(error, { exited = false } = {}) {
     clearTimeout(this.startTimer); this.readyReject?.(error);
     if (this.pending) { clearTimeout(this.pending.timer); this.pending.resolve({ ok: false, sendStatus: 'stuck', unconfirmed: true }); this.pending = null; }
+    // 一轮中途退出：这一轮收成失败并留一行原因，卡片不再一直「工作中」（2026-12-05）。收尾后不再是 running，同一轮不会收两次。
+    const record = this.records.at(-1);
+    if (exited && record?.status === 'running' && ['running', 'waiting'].includes(this.runtime.state)) {
+      record.lastStop = 'error'; record.errorMessage = error.message;
+      record.finalText = require('./backend-exit-text').backendExitedText('pi', error.message);
+      captureClaudeMessage(record, { type: 'assistant', uuid: 'hub-exit-' + Date.now(), timestamp: new Date().toISOString(),
+        message: { id: 'hub-exit', content: [{ type: 'text', text: record.finalText }] } });
+      this.settle({ aborted: false, at: Date.now() });
+    }
     this.apply({ connection: 'disconnected', state: 'failed', reason: error.message }); this.emit('action-error', error.message);
   }
   observe(row) {

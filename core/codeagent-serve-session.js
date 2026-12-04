@@ -38,6 +38,8 @@ const RECONNECTED_NOTICE = '和 CodeAgent 的连接断了一下，已自动接�
 class CodeAgentServeSession extends AcpSession {
   constructor(options) {
     super(options);
+    // serve 断线后会自己重连并核对这一轮（recover），不按「后端已退出」直接收尾。
+    this.finalizeOnDisconnect = false;
     this.host = options.host;
     this.terminal = null;
     this.terminalStarting = null;

@@ -12,6 +12,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const SD = require('../core/self-distill');
 const D = require('../core/company-assistant/data');
+const IDS = require('../core/self-distill/self-ids');
 
 const DAY = 86400000, ARCHIVE_DAYS = 100, SNAPSHOT_MS = 36 * 3600000, SNAPSHOT_KEEP_DAYS = 14, CORPUS_TTL = 6 * 3600000;
 const BUBBLE_MAX = 40; // 社区气泡最长字数（与 renderer/community-scene.js 一致）
@@ -22,7 +23,7 @@ const listeners = new Set();
 function onChanged(fn) { if (typeof fn === 'function') listeners.add(fn); return () => listeners.delete(fn); }
 
 function createSelfDistillService({ dataDir, getAssistant = () => null, sendToRenderer = () => {}, runModel = null, resolveBackend = null,
-  findCommand = null, runFeature = null, companyOnly, now = Date.now, logger = console } = {}) {
+  findCommand = null, runFeature = null, companyOnly, now = Date.now, logger = console, home = null } = {}) {
   const store = SD.createStore({ dataDir, now });
   let running = false, epoch = 0, lastEmpty = null, backfill = null;
   // 0 条原因按账号记：换了账号不显示上一个账号的原因；发给界面时去掉账号字段。
@@ -118,43 +119,77 @@ function createSelfDistillService({ dataDir, getAssistant = () => null, sendToRe
     // Issue #135：档案里的「是不是本人」是存档那一刻判的（r.m）；当时身份没认出、或工号换了写法（00200002 / x00200002），标记就一直是错的。
     // 读的时候按当前账号再认一遍（和快照的 markSelf 同一口径：登录 UID、桌面端同一工号的另一种写法、手机里加过的号）。只会补认，不把已认的改掉；
     // 档案本身按账号分目录（loadIndex 校验 owner），别的账号的档案读不到，「只认同一账号」的底线不变。
-    const ids = selfIdsOf(a, o), isMe = account => !!account && D.isSelfAccount(account, ids);
+    // Issue #171（第 2 轮按审查收紧）：分两档认。第一档就是上面的旧口径；只有第一档一条都没认出时，才用第二档（当前账号的更多写法 +
+    // 本机记下的同一个人的另一个账号，见 core/self-distill/self-ids.js）。已经认得出本人的用户，结果与改动前逐条一致。
+    // 内存：首遍只留本人（任一档命中）的正文，别人的消息只记时间、会话和账号形状统计。
+    const ids = selfIdsOf(a, o), wide2 = localIdsOf(a, o), isMe = account => !!account && D.isSelfAccount(account, ids);
+    // 按发送人缓存判定结果（几万行档案里发送人只有几百个，免得逐行重算拖住主进程）。
+    const memo = new Map(), judge = account => {
+      const k = String(account ?? '');
+      let v = memo.get(k);
+      if (!v) { const one = isMe(account); v = { one, two: one || IDS.isSelf(account, wide2) }; if (memo.size < 50000) memo.set(k, v); }
+      return v;
+    };
     let snap = null; try { snap = a?.snapshot?.() || null; } catch { snap = null; }
-    const rows = [];
+    const tally = () => {
+      const list = [], shapes = IDS.shapeCounter();
+      let hit1 = false;
+      return {
+        list, shapes, get hit1() { return hit1; },
+        add(at, c, g, acc, m, t, ct) {
+          const j = judge(acc), h1 = !!(m || j.one), h2 = h1 || j.two;
+          if (h1) hit1 = true;
+          shapes.add({ a: acc, c, g });
+          list.push(h2 ? { at, c, g, h1, h2, t, ct } : { at, c, g });
+        },
+      };
+    };
+    // 第一档有命中就只用第一档；否则用第二档。仍是 0 条：留一行脱敏统计（发送人账号形状），给诊断提示用；不含原值。
+    const finish = (tl, extra) => {
+      const key = tl.hit1 ? 'h1' : 'h2';
+      const rows = tl.list.map(r => (r[key] ? { at: r.at, c: r.c, g: r.g, m: 1, t: r.t, ct: r.ct } : { at: r.at, c: r.c, g: r.g }));
+      const diag = rows.some(r => r.m) ? '' : tl.shapes.line(wide2);
+      return { ...extra, rows, diag };
+    };
     if (archiveReady(o)) {
-      const idx = a.archive.loadIndex(o), since = now() - ARCHIVE_DAYS * DAY;
+      const idx = a.archive.loadIndex(o), since = now() - ARCHIVE_DAYS * DAY, tl = tally();
       let failed = 0;
       for (const [convId, meta] of Object.entries(idx.convs || {})) {
         let list = [];
         try { list = a.archive.read(o, convId, { since }); } catch { list = []; failed += 1; }
-        for (const r of list) rows.push({ at: r.at, c: convId, g: meta?.group ? 1 : 0, ...(r.m || isMe(r.a) ? { m: 1, t: r.t, ct: r.ct } : {}) });
+        for (const r of list) tl.add(r.at, convId, meta?.group ? 1 : 0, r.a, r.m, r.t, r.ct);
+        list = null;
         await yieldNow();
       }
-      return { kind: 'archive', rows, failed, names: namesFrom(a, idx, snap) };
+      return finish(tl, { kind: 'archive', failed, names: namesFrom(a, idx, snap) });
     }
     // 档案没建好：读助理留在本机的快照。原来只读当天那一份，早上还没取数、或今天登录过期没写出快照，就一条也拿不到（同事反馈「0 条」）。
-    // 改为把本机保留的各天快照（≤14 天，只认同一账号）合起来、按消息去重：先取最近 36 小时；一条本人消息都没有时自动放宽到全部保留天数。
+    // 改为把本机保留的各天快照（≤14 天，只认同一账号）合起来、按消息去重：先取最近 36 小时；旧口径一条本人消息都没有时自动放宽到全部保留天数
+    // （放宽与否只看旧口径，和改动前一致；第二档在选定的范围里再认）。
     const snaps = snapshotsOf(a, o, snap);
     const gather = since => {
-      const out = [], seen = new Set();
+      const tl = tally(), seen = new Set();
       for (const sp of snaps) for (const conv of sp.conversations || []) for (const m of (sp.messages || {})[conv.id] || []) {
         if (!m || (m.at || 0) < since) continue;
         const key = `${conv.id}|${m.key || m.sourceId || `${m.at}|${m.text || ''}`}`;
         if (seen.has(key)) continue;
         seen.add(key);
-        out.push({ at: m.at || 0, c: conv.id, g: conv.group ? 1 : 0, ...(m.mine || isMe(m.account) ? { m: 1, t: m.text || '', ct: m.contentType || '' } : {}) });
+        tl.add(m.at || 0, conv.id, conv.group ? 1 : 0, m.account, m.mine, m.text || '', m.contentType || '');
       }
-      return out;
+      return tl;
     };
-    let wide = false, list = gather(now() - SNAPSHOT_MS);
-    if (!list.some(r => r.m) && snaps.length) { const all = gather(now() - SNAPSHOT_KEEP_DAYS * DAY); if (all.length > list.length) { list = all; wide = true; } }
-    rows.push(...list);
-    return { kind: 'snapshot', rows, wide, snapshots: snaps.length, names: namesFrom(a, null, snaps[0] || snap) };
+    let wide = false, tl = gather(now() - SNAPSHOT_MS);
+    if (!tl.hit1 && snaps.length) { const all = gather(now() - SNAPSHOT_KEEP_DAYS * DAY); if (all.list.length > tl.list.length) { tl = all; wide = true; } }
+    return { ...finish(tl, {}), kind: 'snapshot', wide, snapshots: snaps.length, names: namesFrom(a, null, snaps[0] || snap) };
   }
-  // 本人的几个账号：助理有 selfAccounts（登录 UID + 同一工号的其他写法 + 手机设置里加的号）就用它，没有就只用当前账号。
+  // 本人的几个账号：助理有 selfAccounts（登录 UID + 同一工号的其他写法 + 手机设置里加的号）就用它，没有就只用当前账号。（旧口径，原样保留）
   function selfIdsOf(a, o) {
     try { if (typeof a?.selfAccounts === 'function') { const ids = a.selfAccounts(o); if (Array.isArray(ids) && ids.length) return ids; } } catch { /* 读不到就只用当前账号 */ }
     return D.selfIdList([o]);
+  }
+  // 第二档：当前账号的更多写法 + 本机记下的同一个人的另一个账号（命令行登录、本人那份通讯录缓存）。
+  function localIdsOf(a, o) {
+    try { return IDS.localSelfIds({ owner: o, assistantDir: a?.dir || '', ...(home != null ? { home } : {}) }); } catch { return { owner: IDS.valid(o) ? String(o).trim() : '', extra: [] }; }
   }
   // 本机保留的快照（新到旧），只要同一账号的；助理没有按天列快照的接口时只用当天那一份。
   function snapshotsOf(a, o, today) {
@@ -216,8 +251,9 @@ function createSelfDistillService({ dataDir, getAssistant = () => null, sendToRe
       if (stale()) { emit({ step: 'error', text: '画像在蒸馏过程中被删除或换了账号，这次结果已作废' }); return; }
       if (!mine) {
         // 0 条不再往下走（模型没东西可提炼，也不该用空结果覆盖已有画像）：就地说清原因，给下一步按钮。
-        lastEmpty = { ...diagnoseEmpty(o, got), owner: o, at: now(), total: got.rows.length };
-        store.audit(o, { op: 'distill-empty', code: lastEmpty.code, source: got.kind, total: got.rows.length });
+        lastEmpty = { ...diagnoseEmpty(o, got), ...(got.diag && got.rows.length ? { diag: got.diag } : {}), owner: o, at: now(), total: got.rows.length };
+        store.audit(o, { op: 'distill-empty', code: lastEmpty.code, source: got.kind, total: got.rows.length, ...(lastEmpty.diag ? { diag: lastEmpty.diag } : {}) });
+        if (lastEmpty.diag) logger.warn?.(`[self-distill] 0 条本人消息：${lastEmpty.diag}`);
         emit({ step: 'empty', ...emptyView(lastEmpty) });
         return;
       }
