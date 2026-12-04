@@ -25,7 +25,7 @@
 .nbh button.primary { border-color: var(--brand, #3478f6); background: var(--brand, #3478f6); color: var(--brand-ink, #fff); }
 .nbh button:disabled { opacity: .6; cursor: default; }
 #terminal-panel:not(.card-view-active) #newbie-stall { display: none; }
-.floating-input-bar > #newbie-stall { position: absolute; z-index: 2; left: 12px; right: 12px; bottom: calc(100% + 8px); margin: 0; box-shadow: 0 6px 18px rgba(0,0,0,.10); background: var(--surface-raised, #fff); }
+.floating-input-bar > #newbie-stall { position: absolute; z-index: 2; left: 12px; right: 12px; bottom: calc(100% + 8px); margin: 0; box-shadow: var(--shadow-md); background: var(--surface-raised, #fff); }
 #newbie-status { margin-top: 14px; max-width: 640px; }
 .nbh-text > span + span::before { content: '\\FF1B'; }
 `;

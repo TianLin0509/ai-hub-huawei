@@ -1,5 +1,5 @@
 'use strict';
-function openSkillAdd({ document, sessionId, invoke, onInstalled, notify }) {
+function openSkillAdd({ document, sessionId, invoke, onInstalled }) {
   const dialog = document.createElement('div'); dialog.className = 'ca-skill-add-dialog'; dialog.setAttribute('role', 'dialog'); dialog.setAttribute('aria-label', '添加技能');
   const style = document.createElement('style');
   style.textContent = `.ca-skill-add-dialog,.ca-skill-add-dialog *{-webkit-app-region:no-drag}.ca-skill-add-dialog{position:fixed;z-index:10030;top:15%;left:50%;transform:translateX(-50%);width:min(480px,calc(100vw - 32px));box-sizing:border-box;padding:18px;border:1px solid var(--border-subtle);border-radius:10px;background:var(--surface-raised);color:var(--fg-default);box-shadow:0 10px 40px #0005}.ca-skill-add-dialog input[type=text]{box-sizing:border-box;width:100%;padding:8px;margin:10px 0}.ca-skill-add-dialog pre{white-space:pre-wrap;overflow:auto;max-height:35vh;overflow-wrap:anywhere}.ca-skill-add-dialog button{margin:10px 8px 0 0}.ca-skill-add-dialog a{display:block;margin:8px 0;color:var(--accent)}`;
@@ -32,7 +32,7 @@ function openSkillAdd({ document, sessionId, invoke, onInstalled, notify }) {
       if (!result?.ok) throw new Error(result?.error || '安装失败');
       const installed = result.skill || { name: value }, name = installed.name || installed.id || value;
       details.textContent = [`名称：${name}`, installed.version ? `版本：${installed.version}` : '', installed.description || ''].filter(Boolean).join('\n');
-      status.textContent = '已安装 ' + name; notify(status.textContent, 'success');
+      status.textContent = '已安装 ' + name; // 提示盘点 T67：对话框状态行已写同一句，不再另弹
       done = true;
       await onInstalled(name, value);
     } catch (error) { status.textContent = error.message; install.textContent = '重试'; }

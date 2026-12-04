@@ -419,7 +419,8 @@ function createHubPetController({
       growth: growthView(),
       pose, role, roleVersion: (typeof roles.version === 'function' && roles.version(role)) || null, assetBase: roles.assetBase(role), mode: s.mode, dock: fullscreen ? 'right' : excursion ? null : dock, peeking: fullscreen, scale: scaleNow(),
       // r27f：悬停快捷钮里「问」能不能就地提问（没接助理时改为打开助理页）；单击是逗它还是打开；正在走动。
-      quickAsk: canAsk(), clickMode: s.clickMode === 'open' ? 'open' : 'play', walking: !!excursion,
+      // 2026-12-05：悬停快捷钮里的「记待办」只在待办可用时出现。
+      quickAsk: canAsk(), quickTodo: todoCard.available(), clickMode: s.clickMode === 'open' ? 'open' : 'play', walking: !!excursion,
       // 安静档、临时安静、今天静音：悬停不冒快捷钮（r27f 审查第 5 项；开会看 meeting）。
       hush: s.mode === 'quiet' || s.quietUntil > t || s.silentDate === localDateKey(t),
       bubble: snap.bubble ? bubbleView(snap.bubble) : null,
@@ -719,6 +720,7 @@ function createHubPetController({
     if (!sid) return false;
     try { focusPrimaryWindow?.(); } catch (_) {}
     try { sendToRenderer?.('desktop-notification:open-session', { sessionId: sid }); } catch (_) {}
+    dropLater(sid);   // 已经打开看过：它的「10 分钟后」作废（v2 复审 P1-2）
     speech.seenSession(sid);
     evaluate();
     return true;
@@ -731,7 +733,7 @@ function createHubPetController({
     return true;
   }
   // 用户已经在 Hub 里点开了这个会话：小圆点里它的「已完成」就不用再留着。
-  function sessionSeen(sessionId) { if (alive() && speech.seenSession(sessionId)) evaluate(); }
+  function sessionSeen(sessionId) { if (sessionId) dropLater(sessionId); if (alive() && speech.seenSession(sessionId)) evaluate(); }
   function syncReminders() {
     let items = [];
     try { items = noticeBus?.reminders?.() || []; }
@@ -995,13 +997,79 @@ function createHubPetController({
     if (sessionId && (item.notify || known.notify) && kind !== 'reminder' && sessionId !== 'company-assistant') {
       try { focusPrimaryWindow?.(); } catch (_) {}
       try { sendToRenderer?.('desktop-notification:open-session', { sessionId: String(sessionId).slice(0, 160) }); } catch (_) {}
+      dropLater(String(sessionId).slice(0, 160));
       speech.seenSession(sessionId);
       return;
     }
     openAssistant({ noticeId: String(noticeId || item.id || '').slice(0, 160), sessionId: sessionId ? String(sessionId).slice(0, 160) : undefined });
   }
+  // 小圆点面板逐条处理（2026-12-05）：打开 / 已读只拿掉这一条；提醒先确认成功再拿掉，确认失败就留着。
+  // 确认失败（复审 P2-4）：渲染端已先删了行，重发一次面板，让面板和小圆点里的真实状态一致。
+  function resyncPanel() { const items = speech.peekDots(); if (items.length) openPanel(items, true); }
+  function readDot(id) {
+    const item = speech.findDot(id);
+    if (!item) return false;
+    if (!confirmReminders([item])) { resyncPanel(); return false; }
+    speech.takeDot(item.id);
+    return true;
+  }
+  // 「全部已读」只处理面板里显示着的那些条（复审 P1-1）：面板打开后才进来的不算、不确认。
+  function readAllDots(ids) {
+    const items = (Array.isArray(ids) ? ids : []).slice(0, 200).map(id => speech.findDot(String(id || '').slice(0, 160))).filter(Boolean);
+    if (!items.length) return false;
+    if (!confirmReminders(items)) { resyncPanel(); return false; }
+    for (const item of items) speech.takeDot(item.id);
+    return true;
+  }
+  // 卡片按钮作用的必须是用户点的那张（复审 P1-2）：已换成下一张或已收起就不动，回报失败。
+  const isCard = id => !!(id && speech.current && speech.current.notify && speech.current.id === String(id));
+  function cardResult(action, id, ok) { send('hub-pet:card-result', { action, id: String(id || '').slice(0, 160), ok }); return ok; }
+  // 卡片「另有 N 个 ›」：当前卡片收进小圆点，打开面板（它排第一）。
+  function cardMore(id) {
+    if (!isCard(id)) return cardResult('more', id, false);
+    const item = speech.takeCurrent();
+    if (item && !item.ack) speech.toDot(item);
+    cardResult('more', id, true);
+    handleClick('dot');
+    return true;
+  }
+  // 卡片「10 分钟后」（2026-12-05）：收起、不进小圆点，10 分钟后同一条重新举起，抬头带「稍后提醒」。
+  // 只在内存里等，Hub 退出或桌宠关掉就算了；这期间在 Hub 里看过那个会话也不再举。
+  const LATER_MS = 10 * 60000;
+  const LATER_KINDS = new Set(['session', 'hub-reminder', 'bridge', 'web']);
+  const laterTimers = new Map();   // 通知 id → { timer, sessionId }
+  function cardLater(id) {
+    if (!isCard(id) || !LATER_KINDS.has(speech.current.kind)) return cardResult('later', id, false);
+    const item = speech.takeCurrent();
+    // 「另有 N 个」是 10 分钟前的数，重举时不带（v2 复审 P2）。
+    const { at: _at, later: _l, count: _c, ...again } = item;
+    const old = laterTimers.get(item.id);
+    if (old) clearTimeout(old.timer);
+    const timer = setTimeout(() => {
+      laterTimers.delete(item.id);
+      if (!started || !alive()) return;
+      // 同一条已经在说或排着，就不再举一遍；在小圆点里的先拿出来，免得一边在圆点、一边又举起（复审 P2-5）。
+      if (speech.current?.id === item.id || speech.pending.some(p => p.id === item.id)) return;
+      speech.takeDot(item.id);
+      speech.seen.delete(item.id);
+      onNotice({ ...again, later: true });
+    }, LATER_MS);
+    timer.unref?.();
+    laterTimers.set(item.id, { timer, sessionId: item.sessionId || '' });
+    cardResult('later', id, true);   // 先告诉渲染端「好」，再收卡片
+    evaluate();
+    return true;
+  }
+  // 在 Hub 里看过这个会话：它的稍后提醒作废。空 id 什么都不动（复审 P2-3）。
+  function dropLater(sessionId) {
+    if (!sessionId) return;
+    for (const [id, v] of laterTimers) if (v.sessionId === sessionId) { clearTimeout(v.timer); laterTimers.delete(id); }
+  }
+  function dropAllLater() { for (const v of laterTimers.values()) clearTimeout(v.timer); laterTimers.clear(); }
   // 详情面板：主进程先记下「开着」，免得渲染端回报前就被「只在提醒时出现」藏掉；关掉由渲染端 hub-pet:panel-open 回报。
-  function openPanel(items) { panelOpen = true; send('hub-pet:panel', { items }); evaluate(); }
+  // inbox：从小圆点打开的面板（每条带 ×、头部有「全部已读」）。
+  // 面板只在用户点了入口后打开：给桌宠窗焦点，Esc 和点别处才关得掉（右键菜单点「看 N 条」时焦点本来不在桌宠窗，v2 复审 P2）。
+  function openPanel(items, inbox = false) { panelOpen = true; send('hub-pet:panel', { items, ...(inbox ? { inbox: true } : {}) }); try { win?.focus?.(); } catch (_) {} evaluate(); }
   function handleClick(target) {
     pettedAt = clock();
     if (target === 'bubble') {
@@ -1012,8 +1080,9 @@ function createHubPetController({
       if (item && item.notify && confirmReminders([item])) { send('hub-pet:motion', { phase: 'poke' }); openItem(item); }
       else if (item && confirmReminders([item])) openPanel([item]);
     } else if (target === 'dot') {
-      const items = speech.takeDots();
-      if (items.length && confirmReminders(items)) openPanel(items);
+      // 2026-12-05：打开面板只是看，不清空、不确认提醒；逐条「打开」「×」或「全部已读」时才拿掉、才算确认。
+      const items = speech.peekDots();
+      if (items.length) openPanel(items, true);
     } else if (!clickPlays()) {
       // 旧习惯（设置里可切回）：单击就打开助理。
       send('hub-pet:motion', { phase: 'poke' });
@@ -1046,12 +1115,14 @@ function createHubPetController({
     try { pages = getPages?.() || {}; } catch (_) {}
     return pages.assistant !== false;
   }
-  // 悬停快捷钮（r27f）：问＝就地问助理（没接助理时打开助理页），信＝翻没看的消息，摸＝摸摸它。
+  // 悬停快捷钮（r27f）：问＝就地问助理（没接助理时打开助理页），信＝翻没看的消息，摸＝摸摸它；
+  // 待办（2026-12-05）＝打开待办卡片并聚焦输入框，和右键菜单「添加待办…」同一条路径。
   function quick(type) {
     pettedAt = clock();
     if (type === 'ask') { if (canAsk()) openAsk(); else openAssistant({}); return true; }
     if (type === 'inbox') { handleClick('dot'); return true; }
     if (type === 'pet') { petted(); return true; }
+    if (type === 'todo') return todoCard.open({ focus: 'add' }) !== false;
     return false;
   }
 
@@ -1389,7 +1460,11 @@ function createHubPetController({
     'hub-pet-menu:act': (event, payload) => { if (fromMenu(event)) menuAct(payload || {}); },
     'hub-pet:open-notice': (event, item) => {
       if (!fromPet(event) || !item) return;
-      if (!confirmReminders([item])) return;
+      // 面板里打开的是小圆点里的一条：确认（提醒）并只拿掉这一条；不在小圆点里的（点气泡展开的）照旧。
+      // 要不要确认按主进程记下的类别定，不信渲染端传来的 kind（复审 P2-6）。
+      const dot = speech.findDot(item.id);
+      if (dot) { if (!readDot(dot.id)) return; evaluate(); }
+      else if (!confirmReminders([{ id: String(item.id || ''), kind: (opened.get(String(item.id || '')) || {}).kind || '' }])) return;
       // 「形象没下载下来」的提示：直接打开「助理 → 设置 → 桌宠」。
       if (/^pet-role-missing-/.test(String(item.id || ''))) { openAssistant({ settingsTab: 'pet' }); return; }
       openItem(item);
@@ -1397,6 +1472,11 @@ function createHubPetController({
     // 鼠标停在通知卡片上暂停倒计时；点卡片上的 × 收进小圆点。
     'hub-pet:hold': (event, on) => { if (fromPet(event) && speech.hold(on === true)) evaluate(); },
     'hub-pet:reply': (event, payload) => { if (fromPet(event) && payload) reply(payload.id, String(payload.choice || '')); },
+    // 2026-12-05：面板里单条「×」、「全部已读」；卡片「另有 N 个 ›」「10 分钟后」。
+    'hub-pet:dot-read': (event, id) => { if (fromPet(event) && readDot(String(id || '').slice(0, 160))) evaluate(); },
+    'hub-pet:dot-read-all': (event, ids) => { if (fromPet(event) && readAllDots(ids)) evaluate(); },
+    'hub-pet:card-more': (event, id) => { if (fromPet(event)) cardMore(id); },
+    'hub-pet:card-later': (event, id) => { if (fromPet(event)) cardLater(id); },
     'hub-pet:dismiss': (event) => {
       if (!fromPet(event)) return;
       const item = speech.takeCurrent();
@@ -1705,6 +1785,7 @@ function createHubPetController({
     screenLocked = false;
     if (walkTimer) clearTimeout(walkTimer);
     walkTimer = null; askOpen = false; nearKey = '';
+    dropAllLater();
     noticeBus?.removeListener?.('notice', onNotice);
     noticeBus?.removeListener?.('reminders-changed', syncReminders);
     if (pollTimer) clearInterval(pollTimer);

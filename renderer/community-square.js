@@ -807,7 +807,7 @@ function createSquare({
       scene.select('');
       paintPetPop();
       paintBazaarChrome();
-      toast(`已给「${p.nick || '同事'}」递出一杯咖啡 ☕（跨机累计统计将在下阶段接入）`);
+      toast(`已给「${p.nick || '同事'}」递出一杯咖啡 ☕`); // 提示盘点 T91：去掉开发者口吻
       return;
     }
     if (act === 'serendipity') {

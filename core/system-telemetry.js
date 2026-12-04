@@ -38,10 +38,26 @@ function localDiskRoot(cwd = process.cwd()) {
 }
 
 // 没有 D 盘的电脑读不到就跳过，只显示 C 盘（和以前一样）。
-function localDiskRoots(cwd = process.cwd(), platform = process.platform) {
+// 有 E、F 等更多本地固定盘时（Issue #122）：fixedRoots 是枚举到的本地固定盘（不含网络盘、光驱、U 盘），
+// 枚举成功就用它（加上 Hub 所在盘）；枚举失败或不是 Windows 时退回 C、D 加 Hub 所在盘。
+function localDiskRoots(cwd = process.cwd(), platform = process.platform, fixedRoots = null) {
   const current = localDiskRoot(cwd);
   if (platform !== 'win32') return [current];
-  return [...new Set(['C:\\', 'D:\\', current.toUpperCase()])].sort();
+  const fixed = Array.isArray(fixedRoots) ? fixedRoots.map(normalizeDriveRoot).filter(Boolean) : [];
+  const base = fixed.length ? fixed : ['C:\\', 'D:\\'];
+  return [...new Set([...base, current.toUpperCase()])].sort();
+}
+
+function normalizeDriveRoot(value) {
+  const match = /^\s*([a-z]):/i.exec(String(value || ''));
+  return match ? `${match[1].toUpperCase()}:\\` : '';
+}
+
+// 枚举本地固定盘：.NET DriveInfo 的 DriveType=Fixed 只含本机硬盘（网络盘、光驱、U 盘分别是 Network、CDRom、Removable，不在内）。
+const FIXED_DRIVES_SCRIPT = "[IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq 'Fixed' } | ForEach-Object { $_.Name }";
+
+function parseFixedDrives(stdout) {
+  return [...new Set(String(stdout || '').split(/\r?\n/).map(normalizeDriveRoot).filter(Boolean))].sort();
 }
 
 function createSystemTelemetry(options = {}) {
@@ -58,6 +74,10 @@ function createSystemTelemetry(options = {}) {
   const gpuTtlMs = Math.max(1_000, Number(options.gpuTtlMs) || 10_000);
   const gpuFailureTtlMs = 10 * 60_000;
   const diskTtlMs = Math.max(5_000, Number(options.diskTtlMs) || 60_000);
+  // 盘符很少变：枚举一次缓存 10 分钟；失败后 30 分钟内不再试，先用 C、D 加 Hub 所在盘。
+  const drivesTtlMs = Math.max(10_000, Number(options.drivesTtlMs) || 10 * 60_000);
+  const drivesFailureTtlMs = 30 * 60_000;
+  let drivesCache = null;
   let gpuCache = null;
   let diskCache = null;
   let gpuPending = null;
@@ -82,6 +102,24 @@ function createSystemTelemetry(options = {}) {
       return value;
     })().finally(() => { gpuPending = null; });
     return gpuPending;
+  }
+
+  // 和 nvidia-smi 一样经工作线程起进程，不卡主线程；隐藏窗口。
+  async function listFixedDrives() {
+    if (platform !== 'win32') return null;
+    const at = now();
+    if (drivesCache && at - drivesCache.sampledAt < (drivesCache.value ? drivesTtlMs : drivesFailureTtlMs)) return drivesCache.value;
+    let value = null;
+    try {
+      const result = await execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', FIXED_DRIVES_SCRIPT],
+        { windowsHide: true, timeout: 5_000, maxBuffer: 64 * 1024 });
+      const roots = parseFixedDrives(result && result.stdout);
+      value = roots.length ? roots : null;
+    } catch {
+      value = null;
+    }
+    drivesCache = { sampledAt: now(), value };
+    return value;
   }
 
   async function sampleVolume(root) {
@@ -120,7 +158,8 @@ function createSystemTelemetry(options = {}) {
       try {
         // 主盘（Hub 所在盘）的字段照旧放在顶层，老读者不变；volumes 是全部读得到的盘。
         const current = localDiskRoot(cwd());
-        const volumes = (await Promise.all(localDiskRoots(cwd(), platform).map(sampleVolume))).filter(Boolean);
+        const fixedRoots = await listFixedDrives();
+        const volumes = (await Promise.all(localDiskRoots(cwd(), platform, fixedRoots).map(sampleVolume))).filter(Boolean);
         const primary = volumes.find(volume => volume.root.toUpperCase() === current.toUpperCase()) || volumes[0];
         value = primary ? { ...primary, volumes } : null;
       } catch {
@@ -146,5 +185,6 @@ module.exports = {
   createSystemTelemetry,
   localDiskRoot,
   localDiskRoots,
+  parseFixedDrives,
   parseNvidiaCsv,
 };

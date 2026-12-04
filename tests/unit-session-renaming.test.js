@@ -117,3 +117,15 @@ test('a cancelled inline save completing later cannot close or disable a newly o
  const second=secondInput.fire('keydown',{key:'Enter'});assert.ok(releases.has('第二次'),'new editor must still save');releases.get('第二次')();await second;
  assert.equal(host.current,title);assert.equal(name,'第二次');
 });
+test('提示盘点 T63：Claude 历史同步失败只给一条普通 info 轻提示，名字照常生效', async () => {
+  const { createSessionRenamer } = require('../renderer/session-renaming');
+  const s = { id: 's1', title: '旧名', kind: 'claude', status: 'dormant' }, notices = [];
+  const renamer = createSessionRenamer({ getSession: () => s, getMeeting: () => null, render() {},
+    ipcRenderer: { invoke: async () => ({ ok: true, record: { title: '新名', titleRevision: 9 }, nativeRename: { status: 'failed', message: 'locked' } }) },
+    notify: (...args) => notices.push(args) });
+  const warn = console.warn; console.warn = () => {};
+  try { assert.equal(await renamer.rename('s1', '新名'), true); } finally { console.warn = warn; }
+  assert.equal(notices.length, 1);
+  assert.match(notices[0][0], /resume 列表/);
+  assert.equal(notices[0][1], 'info');
+});

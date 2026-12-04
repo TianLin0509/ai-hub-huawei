@@ -227,6 +227,7 @@ test('审查第 3 项：真实控制器向上甩到高屏，窗口最后停的�
 
 // ---------- 渲染端：快捷钮与状态灯 ----------
 const renderer = fs.readFileSync(path.join(__dirname, '../renderer/hub-pet/pet.js'), 'utf8');
+const QW = 144;
 function layoutWith({ scale, edge = {}, lamps, dot = false, head = null, box }) {
   const styleOf = () => { const st = {}; st.setProperty = () => {}; return st; };
   const hidden = () => ({ hidden: true, style: styleOf(), offsetWidth: 0, offsetHeight: 0, getBoundingClientRect: () => ({ top: 0, height: 0 }) });
@@ -237,7 +238,8 @@ function layoutWith({ scale, edge = {}, lamps, dot = false, head = null, box }) 
     get offsetWidth() { const n = this.childElementCount; const cols = cls.has('row') ? +(/repeat\((\d+)/.exec(this.style.gridTemplateColumns || '') || [0, n])[1] : Math.ceil(n / +(/repeat\((\d+)/.exec(this.style.gridTemplateRows || '') || [0, n])[1]); return cols * 17 + 5; },
     get offsetHeight() { const n = this.childElementCount; const rows = cls.has('row') ? Math.ceil(n / +(/repeat\((\d+)/.exec(this.style.gridTemplateColumns || '') || [0, n])[1]) : +(/repeat\((\d+)/.exec(this.style.gridTemplateRows || '') || [0, n])[1]; return rows * 17 + 5; } };
   const qcls = new Set();
-  const quickEl = { hidden: false, offsetWidth: 106, offsetHeight: 30, style: styleOf(), classList: { contains: k => qcls.has(k), remove: k => qcls.delete(k), toggle: (k, on) => { if (on) qcls.add(k); else qcls.delete(k); } } };
+  // 2026-12-05：快捷钮从 3 颗加到 4 颗（加「记待办」），横排宽 4×30 + 3×8 间距 = 144px（原 3 颗 106px）。
+  const quickEl = { hidden: false, offsetWidth: QW, offsetHeight: 30, style: styleOf(), classList: { contains: k => qcls.has(k), remove: k => qcls.delete(k), toggle: (k, on) => { if (on) qcls.add(k); else qcls.delete(k); } } };
   const headEl = head ? { hidden: false, getBoundingClientRect: () => head } : hidden();
   const dotEl = dot ? { hidden: false, offsetWidth: 24, offsetHeight: 20, style: styleOf() } : hidden();
   const body = Math.round(BODY * scale);
@@ -248,7 +250,7 @@ function layoutWith({ scale, edge = {}, lamps, dot = false, head = null, box }) 
   const end = renderer.indexOf('\n  function ', renderer.indexOf('  function layoutOverlays()') + 10);
   vm.runInNewContext(renderer.slice(begin, end) + '\nlayoutOverlays();', ctx);
   const rect = (el, w, h) => { const b = parseFloat(el.style.bottom); const l = parseFloat(el.style.left); return { left: l, right: l + w, top: H - b - h, bottom: H - b }; };
-  return { H, lamps: lamps ? rect(lampsEl, lampsEl.offsetWidth, lampsEl.offsetHeight) : null, quick: quickEl.style.visibility === 'hidden' ? null : qcls.has('col') ? rect(quickEl, 30, 106) : rect(quickEl, 106, 30), col: qcls.has('col'), row: cls.has('row') };
+  return { H, lamps: lamps ? rect(lampsEl, lampsEl.offsetWidth, lampsEl.offsetHeight) : null, quick: quickEl.style.visibility === 'hidden' ? null : qcls.has('col') ? rect(quickEl, 30, QW) : rect(quickEl, QW, 30), col: qcls.has('col'), row: cls.has('row') };
 }
 const overlapArea = (a, b) => Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left)) * Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
 

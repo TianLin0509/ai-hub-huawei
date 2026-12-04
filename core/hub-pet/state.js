@@ -159,6 +159,7 @@ class SpeechQueue {
       const count = Math.round(Number(item.count) || 0);
       if (count > 1) entry.count = Math.min(99, count);
       if (/^(?:(?:rank|badge)-\d{1,2}|evolve-[2-6])$/.test(String(item.art || ''))) entry.art = String(item.art);
+      if (item.later === true) entry.later = true;   // 用户点过「10 分钟后」、这次是重新举起（2026-12-05）
       if (this.current) { if (!this.current.ack) this.toDot(this.current); this.current = null; this.held = null; }
       this.pending.unshift(entry);
     } else if (entry.ack) this.pending.unshift(entry);   // 回应那句紧跟着用户的点击说，不排在别的闲聊后面
@@ -274,7 +275,21 @@ class SpeechQueue {
     return item.notify ? { ...rest, at } : rest;
   }
 
-  // 用户点了小圆点：取走全部，最新的在前。
+  // 用户点了小圆点：只看、不取走（2026-12-05）。最新的在前；面板里逐条打开或标已读时再用 takeDot 拿掉。
+  peekDots() {
+    this.unseen.clear();
+    return this.dots.slice().reverse();
+  }
+  findDot(id) { const key = String(id || ''); return key ? this.dots.find(item => item.id === key) || null : null; }
+  // 面板里打开了这一条或点了它的 ×：只拿掉这一条。
+  takeDot(id) {
+    const i = this.dots.findIndex(item => item.id === String(id || ''));
+    if (i < 0) return null;
+    this.unseen.delete(this.dots[i].id);
+    return this.dots.splice(i, 1)[0];
+  }
+
+  // 取走全部（面板「全部已读」），最新的在前。
   takeDots() {
     const items = this.dots.slice().reverse();
     this.dots = [];
@@ -329,7 +344,7 @@ class SpeechQueue {
       bubble: this.current ? { id: this.current.id, kind: this.current.kind, title: this.current.title, until: Number.isFinite(this.current.until) ? this.current.until : null, sticky: this.current.sticky,
         ...(this.current.chips ? { chips: this.current.chips.map(c => ({ ...c })), held: !!this.held } : {}), ...(this.current.named ? { named: true } : {}),
         ...(this.current.notify ? { notify: true, text: this.current.text.slice(0, 400), tone: this.current.tone || '', cta: this.current.cta || '', count: this.current.count || 0, sessionId: this.current.sessionId,
-          held: !!this.held, ms: Number(this.current.dur) || this.notifyMs, at: this.current.at, ...(this.current.err === true ? { err: true } : {}), ...(this.current.art ? { art: String(this.current.art) } : {}) } : {}) } : null,
+          held: !!this.held, ms: Number(this.current.dur) || this.notifyMs, at: this.current.at, ...(this.current.err === true ? { err: true } : {}), ...(this.current.art ? { art: String(this.current.art) } : {}), ...(this.current.later ? { later: true } : {}) } : {}) } : null,
       dots: this.dots.length,
       dotTones: dotTones(this.dots),
       finished: finishedSessions(this.current ? [...this.dots, this.current] : this.dots),

@@ -710,7 +710,6 @@
  "{0}辛苦啦，递一杯咖啡 ☕": "Nice work {0}, here's a coffee ☕",
  "收到！一起加油～": "Thanks! Let's keep going!",
  "桌宠正忙着呢，稍等两秒": "Your pet is busy — try again in a moment",
- "已给「{0}」递出一杯咖啡 ☕（跨机累计统计将在下阶段接入）": "Sent a coffee ☕ to \"{0}\" (cross-machine tally coming in Step 2)",
  "精选目录正在加载中": "Curated catalog is still loading",
  "带你逛逛「{0}」～": "Check out \"{0}\"!",
  "脱敏体检失败": "Redaction audit failed",
@@ -732,5 +731,6 @@
  "团队数据没读出来：{0}。广场、排行榜和 Hub 其它地方照常可用，稍后点「重试」即可。": "Could not load crew data: {0}. Square, Leaderboard and the rest of Hub still work; click Retry later.",
  "夜深了，近几小时还有": "Late night —",
  "位同行亮过灯": "colleagues online in the last few hours",
- "近几小时 {0} 位同行亮过灯": "{0} colleagues online in the last few hours"
+ "近几小时 {0} 位同行亮过灯": "{0} colleagues online in the last few hours",
+ "已给「{0}」递出一杯咖啡 ☕": "Sent a coffee ☕ to \"{0}\""
 }

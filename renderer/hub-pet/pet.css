@@ -73,6 +73,15 @@ html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; w
   display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
 .panel-item .open { display: block; margin-left: auto; border: 0; background: none; color: #3478f6; font-size: 12.5px; padding: 2px 0; cursor: pointer; font-family: inherit; }
 .panel-item .open:hover { text-decoration: underline; }
+/* 2026-12-05 inbox: per-row read (x) and "mark all read" */
+.panel-item { position: relative; }
+.panel-item .read { float: right; width: 18px; height: 18px; margin: 0 0 0 6px; border: 0; border-radius: 50%; background: none; color: var(--pet-faint); font-size: 13px; line-height: 1; padding: 0; cursor: pointer; font-family: inherit; }
+.panel-item .read:hover { background: var(--pet-hover); color: var(--pet-ink); }
+.panel-all { margin-left: auto; border: 0; background: none; color: var(--pet-blue); font-size: 11.5px; padding: 2px 4px; border-radius: 4px; cursor: pointer; font-family: inherit; }
+.panel-all:hover { background: var(--pet-blue-soft); }
+.panel-all:disabled { color: var(--pet-muted); cursor: default; }
+.panel-all[hidden] { display: none; }
+.panel-all:not([hidden]) + .panel-close { margin-left: 0; }
 
 /* ---------- 通知卡片（2026-11-09） ----------
    原来右下角那张通知卡，开着桌宠时改由桌宠举着说：白底、一种强调色，和桌宠气泡一套。
@@ -95,9 +104,19 @@ html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; w
 .ncard p { margin: 3px 0 0; font-size: 12.5px; line-height: 1.55; color: #4a5568; white-space: pre-wrap; word-break: break-word;
   display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .ncard p:empty { display: none; }
-.ncard-foot { display: flex; align-items: baseline; gap: 8px; margin-top: 7px; font-size: 12px; }
+.ncard-foot { display: flex; flex-wrap: wrap; row-gap: 4px; align-items: baseline; gap: 8px; margin-top: 7px; font-size: 12px; }
 #ncard-cta { color: var(--accent); font-weight: 600; }
+#ncard-cta, .ncard-later, .ncard-count { white-space: nowrap; }   /* narrow docked card: wrap whole items, never break inside */
 #ncard-count { margin-left: auto; color: #8a94a6; font-size: 11.5px; }
+/* 2026-12-05: "N more" is clickable; "in 10 min" fades in on hover without taking space otherwise */
+.ncard-count, .ncard-later { border: 0; background: none; font-family: inherit; padding: 0 4px; line-height: inherit; border-radius: 4px; cursor: pointer; }
+.ncard-count[hidden] { display: none; }
+.ncard-count:hover { color: var(--accent); background: var(--pet-hover); }
+.ncard-later { display: none; color: var(--pet-muted2); font-size: 11.5px; }
+.ncard:hover .ncard-later:not([hidden]), .ncard.held .ncard-later:not([hidden]), .ncard.later-ok .ncard-later:not([hidden]) { display: inline-block; animation: later-in 180ms ease-out both; }
+.ncard-later:hover { color: var(--accent); background: var(--pet-hover); }
+.ncard-later:disabled { color: var(--accent); cursor: default; }
+@keyframes later-in { from { opacity: 0; } to { opacity: 1; } }
 .ncard-bar { position: absolute; left: 13px; right: 12px; bottom: 5px; height: 2px; border-radius: 1px; background: var(--accent); opacity: .45; transform-origin: 0 50%; }
 .ncard-bar.run { animation: ncard-countdown var(--ms, 9000ms) linear both; }
 .ncard.held .ncard-bar { animation-play-state: paused; }
@@ -239,6 +258,15 @@ body.peeking .lamps { display: none; }
   animation: quick-in 240ms cubic-bezier(.2, 1.5, .4, 1) both; }
 .quick button:nth-child(2) { animation-delay: 40ms; }
 .quick button:nth-child(3) { animation-delay: 80ms; }
+.quick button:nth-child(4) { animation-delay: 120ms; }
+.quick button[hidden] { display: none; }
+/* 2026-12-05: icon buttons (inline SVG, colored by class) and a CSS-drawn label next to the hovered button */
+.quick .qi { display: block; width: 18px; height: 18px; margin: 6px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
+.quick .qi-dot { stroke-width: 2.6; }
+.quick-tip { position: absolute; z-index: 4; padding: 3px 8px; border-radius: 6px; background: var(--pet-ink); color: var(--pet-white); white-space: nowrap; pointer-events: none;
+  font: 500 11.5px/16px "Microsoft YaHei UI", "Microsoft YaHei", sans-serif; box-shadow: 0 3px 10px var(--pet-tip-shadow); animation: tip-in 100ms ease-out both; }
+.quick-tip[hidden] { display: none; }
+@keyframes tip-in { from { opacity: 0; } to { opacity: 1; } }
 .quick button:hover { background: #3478f6; color: #fff; }
 .quick button.empty { color: #8a94a6; }
 .quick button.nope { animation: quick-nope 360ms ease-in-out; }
@@ -246,8 +274,10 @@ body.peeking .lamps { display: none; }
   font: 700 9.5px/12px "Microsoft YaHei UI", sans-serif; font-style: normal; padding: 0 3px; box-sizing: border-box; }
 @keyframes quick-in { from { opacity: 0; transform: translateY(10px) scale(.5); } to { opacity: 1; transform: none; } }
 @keyframes quick-nope { 25% { transform: translateX(-3px); } 75% { transform: translateX(3px); } }
-@media (prefers-reduced-motion: reduce) { .quick button, .quick button.nope { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .quick button, .quick button.nope { animation: none; } .ncard-later, .quick-tip { animation: none !important; } }
 
+/* Local color tokens for the 12-05 pet changes (pet window is not themed; tokens keep the hard-coded color ratchet flat). */
+:root { --pet-ink: #1f2733; --pet-blue: #3478f6; --pet-muted2: #6b7686; --pet-muted: #8a94a6; --pet-faint: #a3acba; --pet-blue-soft: #eef4ff; --pet-hover: #f1f3f7; --pet-white: #fff; --pet-tip-shadow: rgba(20, 30, 50, .22); }
 /* ---------- Session lamp hover popover (2026-12-05) ---------- */
 :root { --pet-ask: #8b5cf6; --pet-ask-ring: rgba(139, 92, 246, .55); --pet-ask-clear: rgba(139, 92, 246, 0); --pet-ask-text: #7c4ddb;
   --pet-err-text: #c46a12; --pet-done-text: #1b8a4d; --pet-pop-bg: #fff; --pet-pop-fg: #1f2733; --pet-pop-hover: #f1f5fd; --pet-pop-muted: #8a94a6;

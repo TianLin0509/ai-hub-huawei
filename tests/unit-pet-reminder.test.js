@@ -62,7 +62,10 @@ function controller(f, overrides = {}) {
   f.a.deps.isPetEnabled = () => c.isActive();
   f.cleanups.push(() => c.dispose());
   const click = target => { const event = { sender: c.getWindow().webContents }; ipcMain.emit('hub-pet:press', event, { target }); ipcMain.emit('hub-pet:release', event); };
-  return { c, sent, warnings, click };
+  // 2026-12-05：打开小圆点面板不再确认提醒；面板里「全部已读」才确认。
+  // 「全部已读」带上面板里显示着的 id（复审 P1-1）。
+  const readAll = () => ipcMain.emit('hub-pet:dot-read-all', { sender: c.getWindow().webContents }, sent.filter(item => item.channel === 'hub-pet:panel').at(-1).payload.items.map(item => item.id));
+  return { c, sent, warnings, click, readAll };
 }
 
 test('pet_remind is exposed by the real MCP schema with explicit-user-only instructions', () => {
@@ -271,7 +274,7 @@ test('ordinary bubbles still expire after eight seconds and storage can recover 
 });
 
 test('stop/start restores more than 20 reminders delivered to an active pet and clicks persist confirmation', t => {
-  const f = fixture(t), { c, click, sent } = controller(f);
+  const f = fixture(t), { c, click, sent, readAll } = controller(f);
   assert.equal(c.start(), false);
   c.setSettings({ enabled: true });
   for (let i = 0; i < 25; i += 1) f.a.petReminders.execute({ op: 'add', title: '开启时的提醒 ' + i });
@@ -283,8 +286,10 @@ test('stop/start restores more than 20 reminders delivered to an active pet and 
   click('bubble');
   assert.equal(f.a.petReminders.list().length, 24);
   click('dot');
-  assert.equal(f.a.petReminders.list().length, 0);
+  assert.equal(f.a.petReminders.list().length, 24, '只是打开面板，不算确认');
   assert.equal(sent.filter(item => item.channel === 'hub-pet:panel').at(-1).payload.items.length, 24);
+  readAll();
+  assert.equal(f.a.petReminders.list().length, 0);
   c.setSettings({ enabled: false }); c.setSettings({ enabled: true });
   assert.equal(c._speech.current, null);
   assert.equal(c._speech.dots.length, 0);
@@ -293,7 +298,7 @@ test('stop/start restores more than 20 reminders delivered to an active pet and 
 });
 
 test('cancelling a live bubble removes it and quiet mode retains pending reminders for dot confirmation', t => {
-  const f = fixture(t), { c, click } = controller(f);
+  const f = fixture(t), { c, click, readAll } = controller(f);
   c.setSettings({ enabled: true });
   const item = f.a.petReminders.execute({ op: 'add', title: '取消当前气泡' }).reminder;
   assert.equal(c._speech.current.id, item.id);
@@ -305,7 +310,8 @@ test('cancelling a live bubble removes it and quiet mode retains pending reminde
   assert.equal(c._speech.current, null);
   assert.equal(c._speech.dots.length, 2);
   assert.equal(f.a.petReminders.list().length, 2);
-  click('dot'); assert.equal(f.a.petReminders.list().length, 0);
+  click('dot'); assert.equal(f.a.petReminders.list().length, 2, '只是打开面板，不算确认');
+  readAll(); assert.equal(f.a.petReminders.list().length, 0);
 });
 
 test('failed persistence on click restores the reminder instead of losing it', t => {

@@ -590,13 +590,18 @@ function _sessionWarningText(session) {
     // C、D 盘同时显示（2026-11-28 主干）：只有一个盘读得到时照旧显示「硬盘」，多个盘时按盘符显示「C盘」「D盘」。
     const diskVolumes = Array.isArray(usage.disk?.volumes) && usage.disk.volumes.length ? usage.disk.volumes
       : [{ root: diskRoot, usagePct: diskPct, totalBytes: usage.disk?.totalBytes }];
-    const diskMetric = diskVolumes.map(volume => {
+    // 本地固定盘超过 3 块时（Issue #122）底栏只放 3 块（C 盘、Hub 所在盘、其余最满的），其余写进最后一块的悬停提示。
+    const { shown: stripVolumes, hidden: hiddenVolumes } = require('../core/disk-strip-pick').pickStripVolumes(diskVolumes, usage.disk?.root);
+    const hiddenNote = hiddenVolumes.length
+      ? `\n其他盘：${hiddenVolumes.map(volume => `${volume.root} ${Number.isFinite(volume.usagePct) ? Math.round(volume.usagePct) + '%' : '—'}`).join(' · ')}` : '';
+    const diskMetric = stripVolumes.map((volume, index) => {
       const pct = Number.isFinite(volume.usagePct) ? Math.round(volume.usagePct) : null;
       const root = volume.root || '本机磁盘';
       const letter = /^[a-z]:/i.test(root) ? root[0].toUpperCase() : '';
       const label = diskVolumes.length > 1 && letter ? `${letter}盘` : '硬盘';
       const state = pct == null ? '检测中' : pct + '%';
-      const title = `${root} 已用 ${state}${Number.isFinite(volume.totalBytes) ? ` · 总容量 ${(volume.totalBytes / 1024 ** 3).toFixed(0)} GB` : ''}${levelText(pct)} · 点击释放硬盘空间`;
+      const title = `${root} 已用 ${state}${Number.isFinite(volume.totalBytes) ? ` · 总容量 ${(volume.totalBytes / 1024 ** 3).toFixed(0)} GB` : ''}${levelText(pct)} · 点击释放硬盘空间`
+        + (index === stripVolumes.length - 1 ? hiddenNote : '');
       return `<span class="strip-resource strip-disk${metricClass(pct)}" data-resource-kind="disk" data-disk-root="${escapeHtml(root)}" role="button" tabindex="0" aria-haspopup="dialog" title="${escapeHtml(title)}" aria-label="${escapeHtml(`${root} 已用 ${state}，点击打开硬盘释放`)}">${ringSvg(pct)}<span class="strip-label">${label}</span><b>${pct == null ? '—' : pct + '%'}</b></span>`;
     }).join('');
     let lowBadge = '';

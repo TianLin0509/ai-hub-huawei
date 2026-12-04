@@ -649,7 +649,7 @@ function restoreComposerText(sessionId, inputBox, text) {
   const raw = rawComposerDrafts.get(sessionId);
   let skill = null;
   try { skill = require('./composer-codeagent-skills').loadSkillDraft(localStorage, sessionId, text, sessions.get(sessionId)); }
-  catch (error) { showToast('技能草稿读取失败：' + error.message, 'error'); }
+  catch (error) { console.warn('[skill-draft] read failed:', error.message); } // 提示盘点 T01：读不到用户无可操作，只记日志
   // 没有原始记录（例如重启后）且草稿够大时，整段收成一个块，别把几千行铺回 DOM。
   let value = raw && raw.text === text ? raw.raw : text;
   if (skill) value = value.slice(('/' + skill.name).length).replace(/^ /, '');
@@ -690,7 +690,7 @@ function saveFloatingInputDraft(sessionId, inputBox) {
 function clearFloatingInputDraft(sessionId) {
   if (sessionId) {
     try { require('./composer-codeagent-skills').clearSkillDraft(localStorage, sessionId); }
-    catch (error) { showToast('技能草稿清理失败：' + error.message, 'error', { noticeKind: 'background' }); }
+    catch (error) { console.warn('[skill-draft] clear failed:', error.message); } // 提示盘点 T04：后台清理失败用户无事可做，只记日志
   }
   if (sessionId) floatingInputDrafts.delete(sessionId);
   if (sessionId) rawComposerDrafts.delete(sessionId);
@@ -701,7 +701,7 @@ function clearFloatingInputDraft(sessionId) {
   }
   if (sessionId) {
     try { localStorage.removeItem('hub.claude-native.draft.v1:' + sessionId); }
-    catch (error) { showToast('草稿清理失败：' + error.message, 'error', { noticeKind: 'background' }); }
+    catch (error) { console.warn('[draft] clear failed:', error.message); } // 提示盘点 T04
   }
 }
 
@@ -5386,7 +5386,7 @@ function handleQueuedPromptExecuted(payload) {
     if (text && inputBox && readContenteditablePlainText(inputBox).trim() === text) { replaceContenteditableText(inputBox, ''); clearFloatingInputDraft(sessionId); }
   }
   if (text && floatingInputDrafts.get(sessionId)?.trim() === text) floatingInputDrafts.delete(sessionId);
-  showToast('刚才提示没执行的那条，终端后来执行了；已撤下重发提示', 'info', { sessionId });
+  // 提示盘点 T22：重发条撤下即反馈，不再另弹自我更正提示。
   return true;
 }
 ipcRenderer.on('session:queued-prompt-executed', (_event, payload) => handleQueuedPromptExecuted(payload));
@@ -6067,7 +6067,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
     try {
       const draft = require('./composer-codeagent-skills').readSkillDraft(localStorage, sessionId, sessions.get(sessionId));
       if (draft) floatingInputDrafts.set(sessionId, draft.text);
-    } catch (error) { showToast('技能草稿读取失败：' + error.message, 'error'); }
+    } catch (error) { console.warn('[skill-draft] read failed:', error.message); } // 提示盘点 T01：读不到用户无可操作，只记日志
   }
   if ((isNativeSession(sessions.get(sessionId)) || isPtyAgentSession(sessions.get(sessionId))) && !floatingInputDrafts.has(sessionId)) {
     try { const saved=localStorage.getItem('codex-native-draft:'+sessionId);if(saved)floatingInputDrafts.set(sessionId,saved); }
@@ -6077,7 +6077,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
     try {
       const saved = localStorage.getItem('hub.claude-native.draft.v1:' + sessionId);
       if (saved) floatingInputDrafts.set(sessionId, saved);
-    } catch (error) { showToast('草稿读取失败：' + error.message, 'error'); }
+    } catch (error) { console.warn('[draft] read failed:', error.message); } // 提示盘点 T30
   }
   if (floatingInputDrafts.has(sessionId)) {
     restoreComposerText(sessionId, inputBox, floatingInputDrafts.get(sessionId));
@@ -7133,8 +7133,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
         return;
       }
       if (result?.ok && result.mode === 'native-command') {
-        updateFloatingPromptReceipt({sessionId,clientSubmissionId,status:'confirmed'});
-        showToast('原生命令已完成', 'success');
+        updateFloatingPromptReceipt({sessionId,clientSubmissionId,status:'confirmed'}); // 提示盘点 T44：回执已标完成，不再弹 toast
         return;
       }
       if (result?.receipt) updateFloatingPromptReceipt(result.receipt);
@@ -7150,7 +7149,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
           chip.textContent = '插话';
           head.insertBefore(chip, head.querySelector('.turn-meta') || null);
         }
-        showToast('已插话 · DSH 在当前步骤结束后收到', 'success');
+        // 提示盘点 T45：气泡上已有「插话」标签与悬停说明，不再弹 toast。
         inputBox.focus();
         return;
       }
@@ -7783,7 +7782,7 @@ const sessionRenamer = require('./session-renaming').createSessionRenamer({
     }
   },
   syncClaude: syncRenameToClaude,
-  notify: message => showToast(message, 'warning'),
+  notify: (message, level = 'warning', options) => showToast(message, level, options),
 });
 window.__revealCreatedMeeting = id => sessionListRenderer.revealCreatedItem(id);
 window.__renameHubSession = (id, title) => sessionRenamer.rename(id, title);
@@ -11155,7 +11154,7 @@ const assistantPanel = require('./assistant-panel').createAssistantPanel({
         localStorage.removeItem('hub.assistant.chat-draft');
       }
     } catch (error) {
-      showToast('旧助理草稿尚未迁移，原内容已保留：' + error.message);
+      console.warn('[assistant-draft] migration deferred, original kept:', error.message); // 提示盘点 T55：原内容已保留，不再每次启动都弹
     }
     await selectSession(sessionId, { forceScrollBottom: true, splitBypass: true });
   },

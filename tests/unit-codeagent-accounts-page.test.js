@@ -82,6 +82,11 @@ test('空池保留个人账号、添加和本机导入入口', () => {
   assert.match(html, /data-ca-account="personal"/);
   assert.match(html, /data-ca="drawer"/);
   assert.match(html, /导入本机已登录的号/);
+  // 号池为空的说明横排、不放插图，新同事首屏放得下；「筛选后为空」那种提示不受影响。
+  assert.match(html, /class="caa-empty caa-pool-empty"/);
+  const css = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'renderer/styles/codeagent-accounts-page.css'), 'utf8');
+  assert.match(css, /\.caa-pool-empty \.caa-empty-art\{display:none\}/);
+  assert.match(css, /\.caa-empty\.caa-pool-empty\{display:grid;/);
 });
 test('个人账号未登录时提示但允许建会话，重新登录仍在更多菜单', () => {
   const html = renderAccounts({ personal: {}, accounts: [] }, { menu: 'personal' });

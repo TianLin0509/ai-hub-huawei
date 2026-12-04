@@ -9,15 +9,15 @@
 <body>
   <div id="stage">
     <div id="panel" class="panel" data-hit="panel" hidden>
-      <div class="panel-head"><b>消息</b><span id="panel-count"></span><button type="button" class="panel-close" id="panel-close" aria-label="关闭">×</button></div>
+      <div class="panel-head"><b>消息</b><span id="panel-count"></span><button type="button" class="panel-all" id="panel-all" title="全部标为已读，小圆点清空">全部已读</button><button type="button" class="panel-close" id="panel-close" aria-label="关闭" title="关闭，没处理的还留在小圆点里">×</button></div>
       <div class="panel-list" id="panel-list"></div>
     </div>
     <!-- 通知卡片（2026-11-09）：原来右下角的通知卡，开着桌宠时由桌宠举着说 -->
     <div id="ncard" class="ncard" data-hit="bubble" hidden>
-      <div class="ncard-head"><i class="ncard-dot"></i><span id="ncard-kind"></span><span id="ncard-time"></span><button type="button" id="ncard-close" class="ncard-close" data-hit="close" aria-label="收起">×</button></div>
+      <div class="ncard-head"><i class="ncard-dot"></i><span id="ncard-kind"></span><span id="ncard-time"></span><button type="button" id="ncard-close" class="ncard-close" data-hit="close" aria-label="收起" title="收起，稍后在小圆点里看">×</button></div>
       <b id="ncard-title"></b>
       <p id="ncard-text"></p>
-      <div class="ncard-foot"><span id="ncard-cta"></span><span id="ncard-count"></span></div>
+      <div class="ncard-foot"><span id="ncard-cta"></span><button type="button" id="ncard-later" class="ncard-later" data-hit="close" hidden title="先收起，10 分钟后再举给你看">10 分钟后</button><button type="button" id="ncard-count" class="ncard-count" data-hit="close" hidden></button></div>
       <i id="ncard-art" class="ncard-art" hidden></i>
       <i id="ncard-bar" class="ncard-bar"></i>
     </div>
@@ -29,12 +29,14 @@
     </form>
     <div id="bubble" class="bubble" data-hit="bubble" hidden><div class="bubble-line"><span id="bubble-kind" class="bubble-kind" hidden></span><span id="bubble-text"></span></div><div id="bubble-chips" class="bubble-chips" hidden></div></div>
     <button type="button" id="dot" class="dot" data-hit="dot" hidden aria-label="未读提醒"></button>
-    <!-- 悬停快捷钮（2026-11-17 r27f）：鼠标在身上停半秒冒出，问＝问助理、信＝没看的消息、摸＝摸摸它 -->
+    <!-- 悬停快捷钮（2026-11-17 r27f；2026-12-05 改图标、加「记待办」）：鼠标在身上停半秒冒出；移到钮上立刻在旁边出小标签 -->
     <div id="quick" class="quick" data-hit="quick" hidden>
-      <button type="button" data-q="ask" title="问助理一句">问</button>
-      <button type="button" data-q="inbox" title="看没看的消息">信<i id="quick-n" hidden></i></button>
-      <button type="button" data-q="pet" title="摸摸它">摸</button>
+      <button type="button" data-q="ask" aria-label="问助理"><svg class="qi" viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 5.5h15v10h-9l-4 3.5v-3.5h-2z"/><path class="qi-dot" d="M9 10.5h.01M12 10.5h.01M15 10.5h.01"/></svg></button>
+      <button type="button" data-q="inbox" aria-label="看消息"><svg class="qi" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13.5l2.5-8h11l2.5 8v5H4z"/><path d="M4 13.5h4.5l1 2.5h5l1-2.5H20"/></svg><i id="quick-n" hidden></i></button>
+      <button type="button" data-q="pet" aria-label="摸摸它"><svg class="qi" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19.5s-7-4.3-7-9.6A3.9 3.9 0 0 1 12 7.6a3.9 3.9 0 0 1 7 2.3c0 5.3-7 9.6-7 9.6z"/></svg></button>
+      <button type="button" data-q="todo" aria-label="记待办"><svg class="qi" viewBox="0 0 24 24" aria-hidden="true"><rect x="4.5" y="4.5" width="15" height="15" rx="3"/><path d="M8.5 12.2l2.4 2.4 4.6-5"/></svg></button>
     </div>
+    <span id="quick-tip" class="quick-tip" hidden></span>
     <div id="busy" class="busy" hidden><i></i><span id="busy-text"></span></div>
     <!-- 会话状态灯（2026-11-17 r27c）：每个会话一盏，转圈=在跑、绿=答完、橙=出错；点灯直达会话，超过 6 盏合并成数字 -->
     <div id="lamps" class="lamps" data-hit="lamp" hidden></div>

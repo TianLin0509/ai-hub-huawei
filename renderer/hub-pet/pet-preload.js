@@ -20,6 +20,13 @@ contextBridge.exposeInMainWorld('hubPet', {
   // 2026-11-09：通知卡片（停留、收起）、问助理输入框。
   hold: (on) => ipcRenderer.send('hub-pet:hold', on === true),
   dismiss: () => ipcRenderer.send('hub-pet:dismiss'),
+  // 2026-12-05：面板逐条已读 / 全部已读；卡片「另有 N 个」「10 分钟后」。
+  dotRead: (id) => ipcRenderer.send('hub-pet:dot-read', String(id || '').slice(0, 160)),
+  // 复审 P1-1/P1-2：「全部已读」带上面板里显示的 id；卡片按钮带卡片 id，主进程核对后经 onCardResult 回报成没成。
+  dotReadAll: (ids) => ipcRenderer.send('hub-pet:dot-read-all', Array.isArray(ids) ? ids.slice(0, 200).map(id => String(id || '').slice(0, 160)) : []),
+  cardMore: (id) => ipcRenderer.send('hub-pet:card-more', String(id || '').slice(0, 160)),
+  cardLater: (id) => ipcRenderer.send('hub-pet:card-later', String(id || '').slice(0, 160)),
+  onCardResult: (fn) => on('hub-pet:card-result', fn),
   // 2026-11-17：闲聊气泡下的回应按钮（up 喜欢 / down 少说 / snooze 久坐提醒晚 20 分钟）。
   reply: (id, choice) => ipcRenderer.send('hub-pet:reply', { id: String(id || '').slice(0, 160), choice: String(choice || '').slice(0, 12) }),
   ask: (text, enableAssistant = false) => ipcRenderer.send('hub-pet:ask', { text: String(text || '').slice(0, 2000), enableAssistant: enableAssistant === true }),

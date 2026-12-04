@@ -104,6 +104,7 @@ function createWebSessionsUi({ document, window, ipcRenderer, beforeShow = () =>
     if (!item) { report(new Error('这个网页会话已不存在')); return; }
     try { beforeShow(); } catch (e) { console.warn('[web-sessions] 关闭其他视图失败：', e.message); }
     shownId = id; occluded = false; occludeStreak = 0; panelError = '';
+    try { ipcRenderer.send('hub-pet:session-seen', 'web:' + id); } catch (_) {}   // 桌宠里这个网页会话的已完成、稍后提醒随之撤掉
     panel.hidden = false;
     document.body.classList.add('web-session-open');
     place(); paintPanel(); paintList();

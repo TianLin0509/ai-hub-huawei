@@ -43,7 +43,9 @@
 :root body #hub-system-footer #sidebar-strip .strip-ses-seg[data-ses='waiting']:not(.strip-ses-zero) b,
 :root body #hub-system-footer #sidebar-strip .strip-ses-seg[data-ses='waiting']:not(.strip-ses-zero) .strip-ses-label { color:var(--status-warning); }
 :root body #hub-system-footer #sidebar-strip .strip-ses-label { color:var(--fg-muted); font-size:11px; }
-:root body #hub-system-footer #sidebar-strip .strip-ses-zero > * { opacity:.45; }
+/* 零值只把字换成次要色、圆点变淡：整体 opacity .45 在深色底上对比度只有 2.5，看不清（巡逻 2026-12-05）。 */
+:root body #hub-system-footer #sidebar-strip .strip-ses-zero :is(b, .strip-ses-label) { color:var(--fg-muted); }
+:root body #hub-system-footer #sidebar-strip .strip-ses-zero .strip-ses-dot { opacity:.45; }
 :root body #hub-system-footer #sidebar-strip .strip-ses-dot { flex:none; width:6px; height:6px; border-radius:50%; }
 :root body #hub-system-footer #sidebar-strip .strip-ses-dot-running { background:var(--status-info, var(--fg-muted)); }
 :root body #hub-system-footer #sidebar-strip .strip-ses-dot-waiting { background:var(--status-warning); }

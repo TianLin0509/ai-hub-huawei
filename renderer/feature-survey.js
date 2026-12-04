@@ -99,7 +99,7 @@
     try { localStorage.setItem(KEY, '1'); } catch {}
     card.classList.add('ir-leaving');
     setTimeout(() => card.remove(), 220);
-    toast('已收起调研活动卡，之后不再显示');
+    // 提示盘点 T92：卡片收起即反馈，不再弹 toast。
   }
   // 批 D D31：活动卡只在主页出现前 SHOW_DAYS 个不同的日子，之后自动不再显示（点 × 仍是立即收起）。
   const SHOW_DAYS = 3;

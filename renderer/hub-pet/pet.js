@@ -400,19 +400,26 @@
   // 提醒类别的短名（和助理页「今天的提醒」一致），气泡和展开面板里当小标签用，一眼知道是哪类事。
   const { KIND, label: noticeLabel } = window.HubPetNotices;
   const bubbleKind = $('bubble-kind');
-  const card = { el: $('ncard'), kind: $('ncard-kind'), time: $('ncard-time'), title: $('ncard-title'), text: $('ncard-text'), cta: $('ncard-cta'), count: $('ncard-count'), bar: $('ncard-bar') };
+  const card = { el: $('ncard'), kind: $('ncard-kind'), time: $('ncard-time'), title: $('ncard-title'), text: $('ncard-text'), cta: $('ncard-cta'), count: $('ncard-count'), later: $('ncard-later'), bar: $('ncard-bar') };
+  const LATER_KINDS = new Set(['session', 'hub-reminder', 'bridge', 'web']);
   let cardId = '';
   const hhmm = ms => { const d = new Date(Number(ms) || Date.now()); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
   // 通知卡片：标题、两三行内容、「打开会话 →」、另有几个待看；底部细条倒计时，鼠标停上去暂停。
   function showCard(b) {
     if (b && b.id !== cardId) {
       cardId = b.id; holding = false;
-      card.kind.textContent = noticeLabel(b);
+      card.kind.textContent = (b.later ? '稍后提醒 · ' : '') + noticeLabel(b);
       card.time.textContent = hhmm(b.at);
       card.title.textContent = b.title || '';
       card.text.textContent = b.text || '';
       card.cta.textContent = (b.cta || '打开') + ' →';
-      card.count.textContent = b.count > 1 ? '另有 ' + (b.count - 1) + ' 个待查看' : '';
+      // 2026-12-05：「另有 N 个 ›」可点（收进小圆点并打开面板）；「10 分钟后」只给会话完成、到点提醒、联动、网页会话，悬停才露出。
+      card.count.textContent = b.count > 1 ? '另有 ' + (b.count - 1) + ' 个 ›' : '';
+      card.count.hidden = !(b.count > 1);
+      card.count.title = '看全部没处理的消息';
+      card.later.hidden = !LATER_KINDS.has(b.kind);
+      card.later.disabled = false;
+      card.later.textContent = '10 分钟后';
       card.el.classList.toggle('bad', b.tone === 'bad');
       // 成长卡片（升级、成就）：金色点缀，右侧放段位或成就徽章
       const art = /^(?:(?:rank|badge)-\d{1,2}|evolve-[2-6])$/.test(b.art || '') ? b.art : '';
@@ -422,7 +429,7 @@
       $('ncard-art').hidden = !art;
       if (art) $('ncard-art').style.backgroundImage = art.startsWith('evolve-') ? 'url("../assets/hub-pet/evolve/head-' + art.slice(7) + '.webp")' : 'url("../assets/profile/' + art + '.webp")';
       card.el.hidden = false;
-      card.el.classList.remove('out', 'in', 'held');
+      card.el.classList.remove('out', 'in', 'held', 'later-ok');
       card.bar.classList.remove('run');
       card.bar.style.setProperty('--ms', (Number(b.ms) || 9000) + 'ms');
       void card.el.offsetWidth;
@@ -430,9 +437,14 @@
       card.bar.classList.add('run');
     } else if (!b && cardId) {
       cardId = '';
-      card.el.classList.remove('in');
-      card.el.classList.add('out');
-      setTimeout(() => { if (!cardId) { card.el.hidden = true; card.el.classList.remove('out'); } }, 340);
+      const out = () => {
+        if (cardId) return;
+        card.el.classList.remove('in', 'later-ok');
+        card.el.classList.add('out');
+        setTimeout(() => { if (!cardId) { card.el.hidden = true; card.el.classList.remove('out'); } }, 340);
+      };
+      // 刚点了「10 分钟后」：让「好，10 分钟后」多留一会儿再收。
+      if (card.el.classList.contains('later-ok')) setTimeout(out, 450); else out();
     }
     if (b && cardId === b.id) card.el.classList.toggle('held', !!b.held);
   }
@@ -441,6 +453,22 @@
   function setHold(on) { on = !!(on && (cardId || bubbleChips)); if (on !== holding) { holding = on; api.hold?.(on); } }
   card.el.addEventListener('mouseleave', () => setHold(false));
   $('ncard-close').addEventListener('click', e => { e.stopPropagation(); api.dismiss?.(); });
+  card.count.addEventListener('click', e => { e.stopPropagation(); if (cardId) api.cardMore?.(cardId); });
+  // 「10 分钟后」（复审 P1-2）：点下立刻变「…」，主进程核对是这张卡并排好定时后才说「好」；对不上（卡片已换）就复原，不假装答应。
+  card.later.addEventListener('click', e => {
+    e.stopPropagation();
+    if (!cardId || card.later.disabled) return;
+    card.later.disabled = true;
+    card.later.textContent = '…';
+    card.later.dataset.for = cardId;
+    api.cardLater?.(cardId);
+  });
+  api.onCardResult?.(r => {
+    if (!r || r.action !== 'later' || r.id !== card.later.dataset.for) return;
+    delete card.later.dataset.for;
+    if (r.ok) { card.later.textContent = '好，10 分钟后'; card.el.classList.add('later-ok'); return; }
+    if (cardId === r.id) { card.later.disabled = false; card.later.textContent = '10 分钟后'; }
+  });
   const chipsEl = $('bubble-chips');
   let bubbleChips = 0;
   chipsEl.addEventListener('click', e => {
@@ -518,7 +546,7 @@
   // 实在没有空位就这一次不露面（visibility 隐藏，鼠标点不到它，灯照常点得到），不拿重叠的位置凑合。
   function placeQuick({ H, body, visL, visR, cx, lampBox, dotLeft }) {
     quickEl.classList?.remove('col');   // 先按横排量尺寸，竖排尺寸由它换算
-    const RW = quickEl.offsetWidth || 106, RH = quickEl.offsetHeight || 30, GAP = 6;
+    const RW = quickEl.offsetWidth || 144, RH = quickEl.offsetHeight || 30, GAP = 6;
     let top = H - (6 - box.bottom * body) - body + box.top * body;
     if (!headEl.hidden) { const r = headEl.getBoundingClientRect(); if (r.height > 0) top = Math.min(top, r.top); }
     let bottom = H - top + 6;
@@ -532,12 +560,13 @@
     const free = (l, t, w, h) => obs.every(o => l >= o[2] || l + w <= o[0] || t >= o[3] || t + h <= o[1]);
     const inWin = (l, t, w, h) => l >= visL - 0.01 && l + w <= visR + 0.01 && t >= 3.99 && t + h <= H - 3.99;
     let best = null;
-    if (free(prefL, prefT, RW, RH)) best = { l: prefL, t: prefT, col: false };
+    // 2026-12-05：四颗钮横排 144px，贴边很深时可见段可能比它窄，头顶这一位也要先核在可见区里，否则改试竖排。
+    if (inWin(prefL, prefT, RW, RH) && free(prefL, prefT, RW, RH)) best = { l: prefL, t: prefT, col: false };
     // 头顶被灯条挡住：照旧先整体抬到灯条上方（大形象、灯横在头顶时最自然）
     if (!best && lampBox) { const t = obs[0][1] - RH; if (inWin(prefL, t, RW, RH) && free(prefL, t, RW, RH)) best = { l: prefL, t, col: false }; }
     if (!best) {
       // 离头顶最近的空位只会出现在「贴着某个障碍物的边」或「贴着窗口边」或「原来的横/纵坐标」上，只试这些位置，不逐像素扫
-      // 竖排：三颗 30px 钮叠起来，宽＝钮高、高＝横排宽；同样远时优先横排
+      // 竖排：三四颗 30px 钮叠起来，宽＝钮高、高＝横排宽；同样远时优先横排
       for (const [col, w, h, cost] of [[false, RW, RH, 0], [true, RH, RW, 24]]) {
         const px = col ? cx - w / 2 : prefL, py = col ? prefT - (h - RH) : prefT;   // 竖排底边对齐原来横排的底边，不压头顶
         const xs = [px, visL, visR - w], ys = [py, 4, H - h - 4];
@@ -640,12 +669,23 @@
     }
   }
 
-  function showPanel(items) {
+  // 2026-12-05 小圆点面板（inbox）：打开不清空；每条「打开 ›」或右侧 × 只拿掉这一条，「全部已读」清空，关掉后剩下的仍在小圆点里。
+  function showPanel(items, inbox) {
+    // 上一次「全部已读」的延时关闭作废、按钮复原：确认失败重发面板、或 260ms 内重开时不被旧定时器关掉（v2 复审 P1-1）。
+    clearTimeout(panelAllTimer); panelAllTimer = 0;
+    panelAll.disabled = false; panelAll.textContent = '全部已读';
     panelList.textContent = '';
-    $('panel-count').textContent = (items || []).length > 1 ? (items || []).length + ' 条' : '';
+    panelAll.hidden = !inbox;
     for (const item of items || []) {
       const row = document.createElement('div');
       row.className = 'panel-item';
+      if (inbox && item.id) row.dataset.id = String(item.id);
+      if (inbox) {
+        const x = document.createElement('button');
+        x.type = 'button'; x.className = 'read'; x.textContent = '×'; x.title = '已读，不再显示'; x.setAttribute('aria-label', '已读，不再显示');
+        x.addEventListener('click', () => { api.dotRead?.(item.id); dropRow(row); });
+        row.appendChild(x);
+      }
       const label = noticeLabel(item, '');
       if (label) { const k = document.createElement('span'); k.className = 'kind'; k.textContent = label; row.appendChild(k); }
       const title = document.createElement('b');
@@ -658,10 +698,11 @@
       open.type = 'button';
       open.className = 'open';
       open.textContent = item.notify ? (item.cta || '打开') + ' ›' : '在助理里打开 ›';
-      open.addEventListener('click', () => { api.openNotice(item); hidePanel(); });
+      open.addEventListener('click', () => { api.openNotice(item); row.remove(); hidePanel(); });
       row.appendChild(open);
       panelList.appendChild(row);
     }
+    panelCount();
     bubbleEl.hidden = true;
     bubbleId = '';
     hideQuick();
@@ -671,7 +712,15 @@
     layoutOverlays();
   }
   function hidePanel() { const was = !panelEl.hidden; panelEl.hidden = true; setHit(false); if (was) api.panelOpen?.(false); }
+  const panelAll = $('panel-all');
+  let panelAllTimer = 0;
+  const panelCount = () => { const n = panelList.children.length; $('panel-count').textContent = n > 1 ? n + ' 条' : ''; };
+  function dropRow(row) { row.remove(); panelCount(); if (!panelList.children.length) hidePanel(); else layoutOverlays(); }
   $('panel-close').addEventListener('click', hidePanel);
+  panelAll.addEventListener('click', () => { panelAll.disabled = true; panelAll.textContent = '已清空'; api.dotReadAll?.(Array.from(panelList.children, row => row.dataset.id).filter(Boolean)); clearTimeout(panelAllTimer); panelAllTimer = setTimeout(() => { panelAllTimer = 0; hidePanel(); panelAll.disabled = false; panelAll.textContent = '全部已读'; }, 260); });
+  // Esc、点到桌宠窗口外（窗口失焦）都关面板；没处理的留在小圆点里。
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && !panelEl.hidden) { e.preventDefault(); hidePanel(); } });
+  window.addEventListener('blur', () => { if (!panelEl.hidden) hidePanel(); });
 
   // ---------- 正在跑的会话（2026-11-09） ----------
   const busyEl = $('busy');
@@ -1094,25 +1143,57 @@
     return x > r.left + ix && x < r.right - ix && y > r.top + iy && y < r.bottom - 4 ? 'pet' : null;
   }
   // ---------- 悬停快捷钮（2026-11-17 r27f） ----------
-  // 鼠标在身上停半秒：头顶冒出「问 / 信 / 摸」；移开（离开身体和圆钮）650ms 后收起。正在说话、展开面板、问助理、拖动、躲边时不冒。
+  // 鼠标在身上停半秒：头顶冒出「问助理 / 看消息 / 摸摸它 / 记待办」四颗图标钮（待办不可用时三颗）；移开（离开身体和圆钮）650ms 后收起。正在说话、展开面板、问助理、拖动、躲边时不冒。
   const quickEl = $('quick'), quickN = $('quick-n');
   let quickTimer = 0, quickHideTimer = 0;
   // 安静档（含临时安静、今天静音）、开会时悬停也不冒（r27f 审查第 5 项）。
   const quickAllowed = () => state.hush !== true && state.mode !== 'quiet' && state.meeting !== true && !pressing && !lifted && !state.peeking && pose !== 'peek' && bubbleEl.hidden && card.el.hidden && panelEl.hidden && askEl.hidden;
-  function showQuick() {
-    if (!quickAllowed()) return;
+  // 钮上的角标和「记待办」显不显示：冒出时填一次，开着时每次状态更新再填（复审 P2-1）。
+  function fillQuick() {
     const n = Number(state.dots) || 0;
     quickN.hidden = !(n > 0); quickN.textContent = n > 9 ? '9+' : String(n);
     const inbox = quickEl.querySelector('[data-q="inbox"]');
     inbox.classList.toggle('empty', !(n > 0));
-    inbox.title = n > 0 ? '看 ' + n + ' 条没看的消息' : '暂时没有没看的消息';
-    quickEl.querySelector('[data-q="ask"]').title = state.quickAsk === false ? '打开助理' : '问助理一句';
+    quickEl.querySelector('[data-q="todo"]').hidden = state.quickTodo !== true;   // 待办不可用时不露这颗钮
+  }
+  function showQuick() {
+    if (!quickAllowed()) return;
+    fillQuick();
     quickEl.hidden = false;
     layoutOverlays();
   }
   function hideQuick() {
     clearTimeout(quickTimer); clearTimeout(quickHideTimer); quickTimer = quickHideTimer = 0;
     quickEl.hidden = true;
+    quickTip(null);
+  }
+  // 钮旁小标签（2026-12-05）：鼠标移到哪颗钮上，立刻在它下方（放不下就上方）写清是干什么的，不等系统提示。
+  const tipEl = $('quick-tip');
+  let tipFor = null;
+  function quickTipText(q) {
+    const n = Number(state.dots) || 0;
+    if (q === 'ask') return state.quickAsk === false ? '打开助理' : '问助理';
+    if (q === 'inbox') return n > 0 ? '看消息（' + n + ' 条）' : '暂时没有消息';
+    if (q === 'pet') return '摸摸它';
+    if (q === 'todo') return '记待办';
+    return '';
+  }
+  // force：状态变了（条数、钮的排布）时按原来那颗钮重算字和位置，不等下一次 mousemove。
+  function quickTip(btn, force = false) {
+    if (!btn || btn.hidden || quickEl.hidden || quickEl.style.visibility === 'hidden') { tipFor = null; tipEl.hidden = true; return; }
+    const text = quickTipText(btn.dataset.q);
+    if (!force && tipFor === btn && tipEl.textContent === text && !tipEl.hidden) return;
+    tipFor = btn;
+    tipEl.textContent = text;
+    tipEl.hidden = false;
+    const r = btn.getBoundingClientRect(), w = tipEl.offsetWidth, h = tipEl.offsetHeight, H = window.innerHeight || 340, edge = state.edge || {};
+    const visL = (Number(edge.left) || 0) + EDGE_PAD, visR = Math.max(visL + 80, WIN_W - (Number(edge.right) || 0) - EDGE_PAD);
+    const left = clampNum(r.left + r.width / 2 - w / 2, visL, Math.max(visL, visR - w));
+    // 下方放不下、或会盖住小圆点和状态灯时放上方。
+    const hits = top => [dotEl, lampsEl].some(el => { if (!el || el.hidden) return false; const o = el.getBoundingClientRect(); return o.width > 0 && left < o.right && left + w > o.left && top < o.bottom && top + h > o.top; });
+    const below = r.bottom + 6 + h <= H - 4 && (!hits(r.bottom + 6) || r.top - 6 - h < 4);
+    tipEl.style.left = left.toFixed(1) + 'px';
+    tipEl.style.top = (below ? r.bottom + 6 : Math.max(4, r.top - 6 - h)).toFixed(1) + 'px';
   }
   function hoverSeen(kind) {
     lampPopHover(kind);
@@ -1121,7 +1202,7 @@
       if (kind === 'pet' && quickEl.hidden && !quickTimer) quickTimer = setTimeout(() => { quickTimer = 0; showQuick(); }, 500);
     } else {
       clearTimeout(quickTimer); quickTimer = 0;
-      if (!quickEl.hidden && !quickHideTimer) quickHideTimer = setTimeout(() => { quickHideTimer = 0; quickEl.hidden = true; }, 650);
+      if (!quickEl.hidden && !quickHideTimer) quickHideTimer = setTimeout(() => { quickHideTimer = 0; quickEl.hidden = true; quickTip(null); }, 650);
     }
   }
   function clickQuick(target) {
@@ -1133,8 +1214,8 @@
     api.quick?.(q);
   }
 
-  document.addEventListener('mousemove', e => { if (!pressing) { const hit = hitTarget(e.clientX, e.clientY); setHit(!!hit); hoverSeen(hit); if (hit === 'pet') strokeMove(e.clientX); else stroke.at = 0; } setHold(!!(e.target && e.target.closest && e.target.closest('#ncard, #bubble.has-chips'))); });
-  document.addEventListener('mouseleave', () => { if (!pressing) setHit(false); hoverSeen(null); setHold(false); stroke.at = 0; });
+  document.addEventListener('mousemove', e => { if (!pressing) { const hit = hitTarget(e.clientX, e.clientY); setHit(!!hit); hoverSeen(hit); quickTip(hit === 'quick' && e.target && e.target.closest ? e.target.closest('[data-q]') : null); if (hit === 'pet') strokeMove(e.clientX); else stroke.at = 0; } setHold(!!(e.target && e.target.closest && e.target.closest('#ncard, #bubble.has-chips'))); });
+  document.addEventListener('mouseleave', () => { if (!pressing) setHit(false); hoverSeen(null); quickTip(null); setHold(false); stroke.at = 0; });
   // 窗口点穿时收不到 mousemove：主进程看到光标进了窗口方框，就把位置发过来问一次（不再用全局鼠标钩子）。
   // 接住时总要回报：主进程可能已因光标出框自行改回点穿，这时 hitNow 还是旧值。
   api.onProbe?.(p => { if (pressing || !p) return; const hit = hitTarget(Number(p.x) || 0, Number(p.y) || 0); const v = !!hit; hitNow = v; if (v) api.hit(true); hoverSeen(hit); });
@@ -1221,6 +1302,7 @@
     else { pendingEvolutionBubble = null; showBubble(state.bubble); }
     showDots(state.dots, state.dotTones);
     if (!quickEl.hidden && !quickAllowed()) hideQuick();   // 开口说话、躲边、切安静档、开会时收起快捷钮
+    else if (!quickEl.hidden) { fillQuick(); layoutOverlays(); if (tipFor) quickTip(tipFor, true); }   // 鼠标停在钮上不动时，标签跟着条数和钮的显隐刷新（复审 P2-1）
     showLamps(state.peeking || state.mode === 'quiet' ? [] : state.lamps);   // 全屏、安静档不亮会话灯（r27d）
     if (!lampPopEl.hidden) { if (lampList.length) renderLampPop(); else hideLampPop(true, true); }   // 速览开着时跟着灯更新
     showBusy(Number(state.running) || 0);
@@ -1254,7 +1336,7 @@
     else if (m.phase === 'petted') { hearts(); squash = { start: now(), power: 0.05 }; hops.push({ start: now() + 60, dur: 300, height: 8 }); }
     wake();
   });
-  api.onPanel(p => { showPanel(p && p.items); wake(); });
+  api.onPanel(p => { showPanel(p && p.items, !!(p && p.inbox)); wake(); });
 
   // 系统「减少动态效果」告诉主进程：开着时不在任务栏上走动。
   const sendPrefs = () => api.prefs?.({ reducedMotion: reducedMotion.matches });

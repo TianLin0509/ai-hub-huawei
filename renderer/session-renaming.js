@@ -16,7 +16,11 @@ function createSessionRenamer({ getSession, getMeeting, ipcRenderer, render, syn
     if (titleRevision(result.record) >= titleRevision(current)) Object.assign(current, titleMetadata(result.record));
     render(id);
     if (!meeting && session.status !== 'dormant' && /^(?:claude|claude-resume)$/.test(session.kind)) syncClaude(id, title);
-    if (result.nativeRename?.status === 'failed') notify('Hub 名称已保存；Claude 历史同步失败：' + result.nativeRename.message);
+    if (result.nativeRename?.status === 'failed') {
+      // 提示盘点 T63：Hub 名称已生效；只留一条后台级轻提示，告诉用户 resume 列表里名字可能对不上，细节进日志。
+      console.warn('[rename] Claude 历史同步失败：' + result.nativeRename.message);
+      notify('已改名；Claude 自己的历史列表里可能还是旧名字，从 resume 列表找这个会话时留意', 'info');
+    }
     return true;
   }
   return { rename };

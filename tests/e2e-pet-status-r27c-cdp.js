@@ -88,7 +88,8 @@ async function main() {
     const dismiss = async () => { await pet.eval('window.hubPet.dismiss()'); await sleep(450); };
     const clearDots = async () => {
       await dbg({ op: 'click', target: 'dot' }); await sleep(250);
-      await pet.eval(`(()=>{const b=document.getElementById('panel-close'); if (!document.getElementById('panel').hidden) b.click();})()`); await sleep(200);
+      // 12-05 起打开面板不再清空小圆点：用户清掉要点「全部已读」（没有这个按钮的旧版才退回关面板）。
+      await pet.eval(`(()=>{if (document.getElementById('panel').hidden) return; const all=document.getElementById('panel-all'); (all && !all.disabled ? all : document.getElementById('panel-close')).click();})()`); await sleep(500);
     };
     // 道具都在窗口里、贴着身体（离身体方框不超过 40px）。
     const checkProp = async (expect, label) => {
