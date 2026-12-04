@@ -39,9 +39,9 @@
     "sources": []
   },
   "releaseNotes": [
-    "【会话卡片】模型先思考、正文还没出来时，卡片显示「正在生成…」，不再误显示「这条消息没有正文」让人以为答完了"
+    "【桌宠】默认总在最前：被会议悬浮条、截图工具等置顶窗口盖住后会自动回到最前，且不抢键盘焦点；前台全屏时让位；右键可取消「总在最前」"
   ],
-  "version": "5.6.205",
+  "version": "5.6.206",
   "upstreamVersion": "1.6.738",
   "upstreamCommit": "1762c396eee7fbfddee828a786db8ed2fba76004",
   "upstreamDirty": false

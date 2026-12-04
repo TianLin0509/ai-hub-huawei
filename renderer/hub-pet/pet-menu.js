@@ -24,6 +24,7 @@
     // 2026-11-26 待办：添加待办、打开待办
     plus: '<path d="M10 4.5v11M4.5 10h11"/>',
     alarm: '<circle cx="10" cy="11" r="5.8"/><path d="M10 8v3.2l2 1.3M4 4.2 6 2.8M16 4.2 14 2.8"/>',
+    pin: '<path d="M7.5 3.5h5l-.8 5 2.8 2.5H5.5l2.8-2.5z"/><path d="M10 11v5.5"/>',
     check: '<rect x="3.5" y="3.5" width="13" height="13" rx="2.5"/><path d="M7 10.2l2.1 2.1L13.3 8"/>',
     room: '<path d="M4 17V4.5A1.5 1.5 0 0 1 5.5 3h9A1.5 1.5 0 0 1 16 4.5V17M2.5 17h15"/><path d="M8 17v-3.5h4V17M7 6.5h1.5M11.5 6.5H13M7 9.5h1.5M11.5 9.5H13"/>',
   };
@@ -61,6 +62,8 @@
     $('silent-today').setAttribute('aria-checked', String(!!s.silentToday));
     $('notice-only').classList.toggle('on', !!s.noticeOnly);
     $('notice-only').setAttribute('aria-checked', String(!!s.noticeOnly));
+    $('always-top').classList.toggle('on', s.alwaysTop !== false);
+    $('always-top').setAttribute('aria-checked', String(s.alwaysTop !== false));
     const roles = $('roles'); roles.textContent = '';
     for (const r of s.roles || []) {
       const b = button(r.id === s.role.id ? 'on' : '', '<img alt="">', () => api.act({ type: 'role', role: r.id }), { title: r.name, 'aria-label': '换成' + r.name });
@@ -74,6 +77,7 @@
   $('quiet-hour').addEventListener('click', () => api.act({ type: 'quietHour', value: !(state && state.quietHour) }));
   $('silent-today').addEventListener('click', () => api.act({ type: 'silentToday', value: !(state && state.silentToday) }));
   $('notice-only').addEventListener('click', () => api.act({ type: 'showMode', value: !(state && state.noticeOnly) }));
+  $('always-top').addEventListener('click', () => api.act({ type: 'alwaysTop', value: !(state && state.alwaysTop !== false) }));
   $('open-settings').addEventListener('click', () => api.act({ type: 'settings', tab: 'pet' }));
   $('hide-pet').addEventListener('click', () => api.act({ type: 'hide' }));
   document.addEventListener('keydown', e => {

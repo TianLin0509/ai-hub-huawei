@@ -243,6 +243,57 @@ function createHubPetController({
     } catch (error) { owner = null; logger.warn?.('[hub-pet] owner window failed:', error && error.message); }
     return owner;
   }
+  // ---------- 总在最前（2026-12-04） ----------
+  // 实测（Electron 在 Windows 上）：'floating' / 'screen-saver' 等置顶级别都落在同一个「置顶窗口」带里，不分高低；
+  // 带里谁最后被抬到前面谁在上。别的置顶程序（会议悬浮条、截图工具、通知窗）一抬，桌宠就被压在下面，且不会自己回来。
+  // 所以做法是：按设置保持置顶标记，并在事件（显示、显示器变化、解锁 / 醒来）和每 6 秒一次的复查里把桌宠抬回最前。
+  // 抬前不激活窗口（moveTop 走 SWP_NOACTIVATE，实测前台窗口不变），不抢键盘焦点。
+  // 让位：拖动中、右键菜单 / 待办卡片 / 问答框开着（它们要在桌宠之上）、前台程序全屏（看视频、放 PPT）、锁屏时都不碰层级；
+  // 桌宠隐藏时不碰；在任务栏上走动时不抬（moveTop 会按当时位置重设窗口，走动中会抖一下）。
+  const TOP_LEVEL = 'screen-saver', TOP_RECHECK_MS = 6000, RETOP_DELAY_MS = 1500, RESTORE_MIN_MS = 1000, RESTORE_MAX_MS = 30000;
+  let topTimer = null, topError = '', reTopTimer = null, restoreTimer = null, restoreDelay = RESTORE_MIN_MS;
+  const wantTop = () => settings.get().alwaysTop !== false;
+  const topBlocked = () => !!drag || askOpen || panelOpen || todoCardOpen() || (menuAlive() && menuWin.isVisible()) || screenFull || screenLocked;
+  // raise：顺带抬到最前（复查、事件时）；false 只保证置顶标记（重复设置也会把窗口抬一下，所以让位时连标记也不碰）。
+  function applyTop(raise) {
+    if (!alive()) return;
+    try {
+      if (!wantTop()) { if (win.isAlwaysOnTop?.() !== false) win.setAlwaysOnTop(false); return; }
+      if (topBlocked() || !win.isVisible()) return;
+      win.setAlwaysOnTop(true, TOP_LEVEL);
+      if (raise && !excursion) win.moveTop?.();
+    } catch (error) { topError = String(error && error.message || error); }
+  }
+  // 显示器变化、解锁 / 醒来：1.5 秒后抬一次；短时间内连着来的事件合成一次。
+  const reTop = () => {
+    if (reTopTimer) clearTimeout(reTopTimer);
+    reTopTimer = setTimeout(() => { reTopTimer = null; applyTop(true); }, RETOP_DELAY_MS);
+    reTopTimer.unref?.();
+  };
+  // 置顶标记被系统或别的程序摘掉：按 1→2→4…→30 秒退避补回，不和对方来回抢成死循环；标记稳住后（复查时看到还在）退避归零。
+  function onTopChanged(on) {
+    if (on || !wantTop() || restoreTimer) return;
+    restoreTimer = setTimeout(() => { restoreTimer = null; applyTop(false); }, restoreDelay);
+    restoreTimer.unref?.();
+    restoreDelay = Math.min(restoreDelay * 2, RESTORE_MAX_MS);
+  }
+  function topTick() {
+    try { if (alive() && win.isAlwaysOnTop?.()) restoreDelay = RESTORE_MIN_MS; } catch (_) {}
+    applyTop(true);
+  }
+  function startTopWatch() {
+    stopTopWatch();
+    if (!wantTop()) return;
+    topTimer = setInterval(topTick, TOP_RECHECK_MS);
+    topTimer.unref?.();
+  }
+  function stopTopWatch() {
+    if (topTimer) clearInterval(topTimer);
+    if (reTopTimer) clearTimeout(reTopTimer);
+    if (restoreTimer) clearTimeout(restoreTimer);
+    topTimer = reTopTimer = restoreTimer = null; restoreDelay = RESTORE_MIN_MS;
+  }
+  const DISPLAY_EVENTS = ['display-added', 'display-removed', 'display-metrics-changed'];
   function ensureWindow() {
     if (alive()) return win;
     // 关着时换过形象：用新形象量过的透明边摆位置。
@@ -255,8 +306,10 @@ function createHubPetController({
       skipTaskbar: true, focusable: true /* 右键菜单要能拿到焦点，点别处才会收起 */, alwaysOnTop: true, hasShadow: false, title: 'AI Hub 桌宠',
       webPreferences: { preload: preloadPath, nodeIntegration: false, contextIsolation: true, sandbox: true, backgroundThrottling: true },
     });
-    try { win.setAlwaysOnTop(true, 'floating'); } catch (_) {}
     win.setMenuBarVisibility?.(false);
+    // 系统或别的程序把置顶摘掉了（极少见）：退避补回。显示出来时设好置顶并抬到最前（隐藏期间不碰层级）。
+    win.on('always-on-top-changed', (_e, on) => onTopChanged(on));
+    win.on('show', () => applyTop(true));
     win.webContents.setWindowOpenHandler?.(() => ({ action: 'deny' }));
     win.webContents.on('will-navigate', event => event.preventDefault());
     ignoring = null; setIgnore(true);
@@ -910,7 +963,7 @@ function createHubPetController({
   let screenLocked = false;
   const onLock = () => { screenLocked = true; if (excursion) guardExcursion(); if (walkTimer) clearTimeout(walkTimer); walkTimer = null; };
   const onUnlock = () => { if (!screenLocked) return; screenLocked = false; scheduleWalk(WALK_RETRY); };
-  const POWER_EVENTS = [['lock-screen', onLock], ['suspend', onLock], ['unlock-screen', onUnlock], ['resume', onUnlock]];
+  const POWER_EVENTS = [['lock-screen', onLock], ['suspend', onLock], ['unlock-screen', onUnlock], ['resume', onUnlock], ['unlock-screen', reTop], ['resume', reTop]];
   function scheduleWalk(range) {
     if (walkTimer) clearTimeout(walkTimer);
     walkTimer = null;
@@ -1112,7 +1165,7 @@ function createHubPetController({
       role: { id: me.id, name: me.name, preview: me.preview || '' }, status, mode: s.mode, quick,
       modes: MODES.map(id => ({ id, label: MODE_LABELS[id], hint: MODE_HINTS[id] })),
       quietHour, quietUntilText: quietHour ? `${pad2(new Date(s.quietUntil).getHours())}:${pad2(new Date(s.quietUntil).getMinutes())}` : '',
-      silentToday: s.silentDate === localDateKey(t), noticeOnly: s.showMode === 'notice',
+      silentToday: s.silentDate === localDateKey(t), noticeOnly: s.showMode === 'notice', alwaysTop: s.alwaysTop !== false,
       actions: ASSISTANT_ACTIONS.map(a => ({ action: a.action, label: a.label })),
       roles: list.filter(r => r.installed).map(r => ({ id: r.id, name: r.name, preview: r.preview || '' })),
       moreRoles: list.some(r => !r.installed),
@@ -1167,6 +1220,13 @@ function createHubPetController({
     };
     if (menuReady) open(); else menuWin.webContents.once('did-finish-load', () => { menuReady = true; open(); });
   }
+  // 开关「总在最前」：立刻按新设置调层级；菜单还开着时把菜单抬回桌宠之上。
+  function topChanged() {
+    if (!alive()) return;
+    try { if (wantTop()) win.setAlwaysOnTop(true, TOP_LEVEL); else win.setAlwaysOnTop(false); } catch (_) {}
+    try { if (menuAlive() && menuWin.isVisible()) menuWin.moveTop(); } catch (_) {}
+    if (started) startTopWatch(); else stopTopWatch();
+  }
   function hideMenu() { if (menuAlive() && menuWin.isVisible()) { menuWin.hide(); evaluate(); } }
   // 打开桌宠头顶的输入框：窗口要拿到焦点才能打字（平时 showInactive，不抢焦点）。
   function openAsk() {
@@ -1197,6 +1257,7 @@ function createHubPetController({
     else if (a.type === 'quietHour') settings.update({ quietUntil: a.value ? t + 3600000 : 0 });
     else if (a.type === 'silentToday') settings.update({ silentDate: a.value ? localDateKey(t) : '' });
     else if (a.type === 'showMode') settings.update({ showMode: a.value ? 'notice' : 'always' });
+    else if (a.type === 'alwaysTop') { settings.update({ alwaysTop: !!a.value }); topChanged(); }
     else if (a.type === 'role' && typeof a.role === 'string' && roles.installed(a.role)) settings.update({ role: a.role });
     else return;
     evaluate();
@@ -1338,7 +1399,7 @@ function createHubPetController({
         return true;
       }
       if (req.op === 'state') return { lastSent: lastSent ? JSON.parse(lastSent) : null, bounds: alive() ? winBounds() : null, area: alive() ? areaAt(currentPos()) : null, bodyBox: { ...bodyBox }, inset: inset(), edge: edgeCut(), scale: scaleNow(), dock, savedPosition: settings.get().position, savedDetached, visible: alive() && win.isVisible(), petPid: alive() ? win.webContents.getOSProcessId() : null, fullscreenWatch: fsWatch.isRunning(), lastRelease, autoRole: { ...autoRole }, role: settings.get().role,
-        excursion: excursion ? { home: excursion.home, phase: excursion.phase, sit: excursion.plan && excursion.plan.sit } : null, lastWalk, walkScheduled: !!walkTimer, near: nearKey, clickMode: settings.get().clickMode, clickHinted: settings.get().clickHinted, dblClick: settings.get().dblClick, todoCard: todoCard.debug(), askOpen, panelOpen, hiddenByMode, drag: drag ? { target: drag.target, moved: drag.moved, hug: drag.hug, start: drag.start } : null, moving: !!moveTimer };
+        excursion: excursion ? { home: excursion.home, phase: excursion.phase, sit: excursion.plan && excursion.plan.sit } : null, lastWalk, walkScheduled: !!walkTimer, near: nearKey, clickMode: settings.get().clickMode, clickHinted: settings.get().clickHinted, dblClick: settings.get().dblClick, todoCard: todoCard.debug(), top: { want: wantTop(), on: alive() && !!win.isAlwaysOnTop?.(), visible: alive() && win.isVisible(), watching: !!topTimer, blocked: topBlocked(), error: topError }, askOpen, panelOpen, hiddenByMode, drag: drag ? { target: drag.target, moved: drag.moved, hug: drag.hug, start: drag.start } : null, moving: !!moveTimer };
       if (req.op === 'metrics') {
         const pid = alive() ? win.webContents.getOSProcessId() : null;
         return (app?.getAppMetrics?.() || []).filter(m => m.pid === pid || m.type === 'GPU').map(m => ({ pid: m.pid, type: m.type, cpu: m.cpu && m.cpu.percentCPUUsage }));
@@ -1381,6 +1442,7 @@ function createHubPetController({
     if (typeof patch.dblTodo === 'boolean') clean.dblClick = patch.dblTodo ? 'todo' : 'assistant';
     if (typeof patch.walk === 'boolean') clean.walk = patch.walk;
     if (SHOW_MODES.includes(patch.showMode)) clean.showMode = patch.showMode;
+    if (typeof patch.alwaysTop === 'boolean') clean.alwaysTop = patch.alwaysTop;
     const t = clock();
     if (typeof patch.quietHour === 'boolean') clean.quietUntil = patch.quietHour ? t + 3600000 : 0;
     if (typeof patch.silentToday === 'boolean') clean.silentDate = patch.silentToday ? localDateKey(t) : '';
@@ -1409,6 +1471,7 @@ function createHubPetController({
     // 关掉走动：和安静档一样，由 evaluate 里的 guardExcursion 当场停下放回原处。
     if ('scale' in clean) refitWindow(g0);
     if ('peekOnFullscreen' in clean) setFullscreen(screenFull && clean.peekOnFullscreen);
+    if ('alwaysTop' in clean) topChanged();
     if (clean.position === null && alive() && !drag) {
       // 「回到右下角」：滑回默认位置。
       const to = initialPosition();
@@ -1520,6 +1583,8 @@ function createHubPetController({
     if (watchFullscreen && overrides.fullscreen == null) fsWatch.start();
     scheduleRoleRestore();
     for (const [ev, fn] of POWER_EVENTS) { try { powerMonitor?.on?.(ev, fn); } catch (_) {} }
+    for (const ev of DISPLAY_EVENTS) { try { screen?.on?.(ev, reTop); } catch (_) {} }
+    startTopWatch();
     scheduleWalk(WALK_FIRST);
     // 出来 6 秒后再自我介绍：先让用户看到它，再开口。
     if (!settings.get().introduced) { introTimer = setTimeout(() => { introTimer = null; if (started && alive()) { introduce(); evaluate(); } }, 6000); introTimer.unref?.(); }
@@ -1532,6 +1597,8 @@ function createHubPetController({
     if (introTimer) { clearTimeout(introTimer); introTimer = null; }
     abortExcursion();
     for (const [ev, fn] of POWER_EVENTS) { try { powerMonitor?.removeListener?.(ev, fn); } catch (_) {} }
+    for (const ev of DISPLAY_EVENTS) { try { screen?.removeListener?.(ev, reTop); } catch (_) {} }
+    stopTopWatch();
     screenLocked = false;
     if (walkTimer) clearTimeout(walkTimer);
     walkTimer = null; askOpen = false; nearKey = '';
@@ -1587,7 +1654,7 @@ function createHubPetController({
   // 低开销模式切换后立即重发一次状态（没开桌宠或还没启动时什么都不做）。
   function refreshLowOverhead() { if (enabled() && started && alive()) evaluate(); }
 
-  return { _todoCard: todoCard, selfLikeChanged, start, stop, dispose, refreshLowOverhead, setSignal, setSettings, setProfile, celebrate, petted, roleList, notify, routeDesktopNotice, canNotify, sessionSeen, announceUpdate, isActive: () => enabled() && started && alive(), getWindow: () => win, getWindows: () => [win, menuWin].filter(Boolean), getSettings: () => settings.get(), _evaluate: evaluate, _speech: speech, _roles: roles, _reply: reply, _chatterTrack: chatterTrack,
+  return { _todoCard: todoCard, _top: { apply: applyTop, tick: topTick, blocked: topBlocked, watching: () => !!topTimer, pending: () => ({ reTop: !!reTopTimer, restore: !!restoreTimer, delay: restoreDelay }), setScreenFull }, selfLikeChanged, start, stop, dispose, refreshLowOverhead, setSignal, setSettings, setProfile, celebrate, petted, roleList, notify, routeDesktopNotice, canNotify, sessionSeen, announceUpdate, isActive: () => enabled() && started && alive(), getWindow: () => win, getWindows: () => [win, menuWin].filter(Boolean), getSettings: () => settings.get(), _evaluate: evaluate, _speech: speech, _roles: roles, _reply: reply, _chatterTrack: chatterTrack,
     _restoreRememberedRole: restoreRememberedRole, _autoRole: () => ({ ...autoRole }) };
 }
 
