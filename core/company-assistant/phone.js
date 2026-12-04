@@ -11,6 +11,7 @@
 //   切换时往群里推一行；回落期间群里问的只回群里，私聊里问的仍只回私聊（不互相串）。
 const crypto = require('node:crypto');
 const welink = require('./welink');
+const D = require('./data');
 const { FALLBACK_POLL_MS, OFFLINE_TEXT, RECOVERED_TEXT, quietGapMs } = require('../welink-native/fallback');
 const BOT_DOWN_MS = 2 * 60000, BOT_QUEUE_MAX = 20, BOT_QUEUE_TTL_MS = 2 * 3600000, SESSION_LIST_TTL_MS = 30 * 60000;
 
@@ -83,6 +84,8 @@ class PhoneChannel {
     this.botDownSince = 0; this.fallingBack = false;
   }
   settings() { return { ...DEFAULT_PHONE, ...(this.a.settings().phone || {}) }; }
+  // 额外属于本人的账号只算给保存时的那个账号（审查 r3 P1-1）：共享电脑换号后，前一个人加的号不能再从手机上替现在的人下指令。
+  ownIds(me) { return D.ownExtraIds({ phone: this.settings() }, me || String.fromCharCode(0)); }
   // 手机提问附带的说明：默认简洁；用户在手机页选了「完整」才放开字数。
   askNote(p = this.settings()) { return p.style === 'full' ? PHONE_NOTE_FULL : PHONE_NOTE; }
   // 接通方式：只有用户自己绑定并选了私聊助理（transport 存成 'bot'）才走私聊；其余一律是原来的专用群方式。
@@ -211,7 +214,7 @@ class PhoneChannel {
         const text = m.text.trim();
         if (!text) continue;
         // 小微助手和别人的消息不理；记在往来里并写明发件账号：真机上要是本人账号和发件人格式对不上，一眼能看出来。
-        if (!isOwnAccount(m.sender, me, p.extraIds)) { this.note('in', `${short(text, 40)}（${m.sender || '未知账号'} 发的，你的账号是 ${me}）如果这是你本人，可在手机设置里添加该账号。`, 'other'); continue; }
+        if (!isOwnAccount(m.sender, me, this.ownIds(me))) { this.note('in', `${short(text, 40)}（${m.sender || '未知账号'} 发的，你的账号是 ${me}）如果这是你本人，可在手机设置里添加该账号。`, 'other'); continue; }
         if (text.startsWith(PREFIX) || sent.some(x => x.hash === digest(text))) continue; // Hub 自己发出去的
         // 只认开启（或换群）之后发的，关掉期间发的重新开启后也不补执行；平时超过 120 秒的旧消息不执行（时间以 WeLink 服务器为准）。
         if (m.at ? m.at < (p.since || 0) : fresh) continue;
@@ -252,7 +255,7 @@ class PhoneChannel {
     const bs = bot.state();
     const owner = login || '';
     if (login && bs.owner !== login) bot.save({ owner: login });
-    if (!owner || !isOwnAccount(sender, owner, p.extraIds)) { this.note('in', `${short(body, 40)}（${sender || '未知账号'} 发的，${owner ? '你的账号是 ' + owner : '还确认不了你的账号：在助理页登录 WeLink 后自动恢复'}）如果这是你本人，可在下面添加该账号。`, 'other'); return; }
+    if (!owner || !isOwnAccount(sender, owner, this.ownIds(owner))) { this.note('in', `${short(body, 40)}（${sender || '未知账号'} 发的，${owner ? '你的账号是 ' + owner : '还确认不了你的账号：在助理页登录 WeLink 后自动恢复'}）如果这是你本人，可在下面添加该账号。`, 'other'); return; }
     if (entry) bot.save({ last: entry });
     const now = this.now(), st = this.state();
     const inbound = st.inbound.filter(t => now - t < 60000);
@@ -470,14 +473,16 @@ class PhoneChannel {
     const members = welink.groupMembers(r.stdout);
     if (!members.length && r.code !== 0) throw new Error(short(r.stderr || r.stdout || '没查到群成员', 160));
     let me = ''; try { me = await this.me(); } catch { /* 没登录也能看成员 */ }
-    const others = members.filter(m => !isOwnAccount(m.account, me, this.settings().extraIds));
+    const others = members.filter(m => !isOwnAccount(m.account, me, this.ownIds(me)));
     const check = { at: this.now(), groupId: String(groupId), count: members.length, names: members.map(m => m.name || m.account).slice(0, 10), ok: members.length <= 2,
       note: members.length <= 2 ? '群里只有你和' + (others[0]?.name || '小微助手') + '，可以用。' : `群里有 ${members.length} 个成员（${others.map(m => m.name || m.account).slice(0, 5).join('、')}）。别人也能看到 Hub 发的回答，建议先把同事移出群。` };
     this.save({ groupCheck: check });
     return check;
   }
   status() {
-    const p = this.settings(), st = this.state();
+    // 设置页显示的额外账号只给当前已确认登录账号名下的那份（换号后不把前一个人的号回填进表单）。
+    const p0 = this.settings(), st = this.state(), uid = typeof this.a.currentUid === 'function' ? this.a.currentUid() : '';
+    const p = { ...p0, extraIds: D.ownExtraIds({ phone: p0 }, uid || String.fromCharCode(0)) }; delete p.extraIdsOwner;
     return { settings: p, transport: this.transport(p), channel: this.peekChannel(p), bot: this.a.bot?.status() || null, active: this.active(), lastPollAt: st.lastPollAt, lastOkAt: st.lastOkAt, lastError: st.lastError, log: st.log.slice(0, 15),
       watching: Object.entries(st.watches).map(([id, w]) => ({ id, title: w.title, at: w.at })), pending: Object.keys(st.pending).length, groupCheck: st.groupCheck };
   }

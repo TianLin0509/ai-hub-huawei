@@ -258,6 +258,8 @@ function registerMeetingIpc(ipcMain, deps) {
       });
     }
 
+    // 先登记删除：正在唤醒的成员（CLI 还没起）关不到，靠登记拦住随后的拉起，不留孤儿进程。
+    sessionManager.markSessionDeleted?.(sessionId);
     sessionManager.closeSession(sessionId);
     stateStore.markRemovedSession?.(sessionId);
     sessionStore.deleteSessionFile?.(sessionId);
@@ -300,6 +302,7 @@ function registerMeetingIpc(ipcMain, deps) {
     const subIds = meetingManager.closeMeeting(meetingId);
     if (!subIds) return false;
     for (const sid of subIds) {
+      sessionManager.markSessionDeleted?.(sid);
       sessionManager.closeSession(sid);
       stateStore.markRemovedSession(sid);
       sessionStore.deleteSessionFile(sid);

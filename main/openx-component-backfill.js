@@ -8,8 +8,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const STATE_FILE = 'openx-component-backfill.json';
-const QUEUE_ROOM = 11;     // 记账器待补记队列上限 12，留一格给正常下载
+const QUEUE_ROOM = 35;     // 记账器待补记队列上限 60，留 25 格余量（单批 20 + 5 格给正常下载），绝不挤爆队列
 const MAX_ITEMS = 40;      // 一台电脑最多补这么多条（防异常数据目录撑爆一轮）
+const BATCH_LIMIT = 20;    // 单次启动最多同会话批量补 20 个组件
 const SLACK_MS = 24 * 60 * 60 * 1000;   // 本地落盘时间早于内源发布时间超过一天才算「不是从内源下的」（时区、时钟偏差留余量）
 const VERSION_RE = /^\d[0-9A-Za-z.+-]{0,39}$/;
 const HEX64 = /^[0-9a-f]{64}$/i;
@@ -144,7 +145,7 @@ function matchRelease(pages, release) {
 function seen(recorder, releaseVersion) {
   if (typeof recorder.statusFor !== 'function') return false;
   const s = recorder.statusFor({ kind: 'component', releaseVersion });
-  return !!(s && (s.status === 'recorded' || s.status === 'pending'));
+  return !!(s && (s.status === 'recorded' || s.status === 'pending' || s.status === 'ambiguous'));
 }
 
 async function backfillComponents({ recorder, openxSource, fetchImpl, dataDir, scan, env = process.env, now = Date.now, logger = console } = {}) {
@@ -178,26 +179,67 @@ async function backfillComponents({ recorder, openxSource, fetchImpl, dataDir, s
   const projectName = typeof openxSource.projectName === 'function' ? openxSource.projectName() : '';
   const results = Array.isArray(st.results) ? st.results.slice() : [];
   const todo = st.todo.slice();
-  while (todo.length) {
-    if (typeof recorder.isEnabled === 'function' && !recorder.isEnabled()) break;   // 退出中或用户关了记账：剩下的留着下次补
-    const x = todo[0];
-    if ((x.aliases && x.aliases.length ? x.aliases : [x.releaseVersion]).some(v => seen(recorder, v))) { results.push({ release: x.release, status: 'already' }); todo.shift(); continue; }
-    const diag = typeof recorder.diagnostics === 'function' ? recorder.diagnostics() : null;
-    if (diag && Number(diag.pendingCount) >= QUEUE_ROOM) break;   // 队列快满：先让别的补完，下次启动再来
-    const { release, aliases, ...target } = x;
-    let r;
-    try { r = await recorder.record({ ...target, projectName, kind: 'component' }); } catch (e) { r = { status: 'failed' }; }
-    if (r && r.status === 'skipped') break;   // 记账器没接（Hub 正在退出、开关关了）：这一条和后面的都留着
-    todo.shift();
-    results.push({ release, status: (r && r.status) || 'unknown' });
-    save({ ...st, todo, results });
-    // 在 Edge 里没记上（多半是内源登录不上）：这条已在记账器队列里等重试，剩下的下次启动再补，不连开浏览器。
-    if (r && r.status !== 'recorded' && r.ranEdge) break;
+  // 先剔除已记过或在队列里的项。
+  const pendingTodo = [];
+  for (const x of todo) {
+    if ((x.aliases && x.aliases.length ? x.aliases : [x.releaseVersion]).some(v => seen(recorder, v))) {
+      results.push({ release: x.release, status: 'already' });
+    } else {
+      pendingTodo.push(x);
+    }
   }
-  const finished = !todo.length;
-  save({ ...st, done: finished, todo, results, ...(finished ? { finishedAt: now() } : {}) });
-  logger.info?.(`[openx-component] 组件下载量补记：${results.map(r => r.release + ':' + r.status).join(', ') || '无'}${finished ? '' : `（还剩 ${todo.length} 个下次补）`}`);
-  return { status: finished ? 'finished' : 'partial', results, left: todo.length };
+  const rest = pendingTodo.slice();
+  const diag0 = typeof recorder.diagnostics === 'function' ? recorder.diagnostics() : null;
+  const queueBusy = !!(diag0 && Number(diag0.pendingCount) >= QUEUE_ROOM);
+  const inCooldown = typeof recorder.isInEdgeCooldown === 'function' && recorder.isInEdgeCooldown();
+  if (!queueBusy && !inCooldown && rest.length >= 2 && typeof recorder.recordBatch === 'function') {
+    const pendingNow = diag0 ? Math.max(0, Number(diag0.pendingCount) || 0) : 0;
+    const room = Math.max(0, Math.min(BATCH_LIMIT, 60 - 5 - pendingNow));
+    const chunk = rest.slice(0, room);
+    const payload = chunk.map(({ release, aliases, ...target }) => ({ ...target, projectName, kind: 'component' }));
+    let br;
+    try { br = await recorder.recordBatch(payload, { acquire: true, respectCooldown: true, maxBatch: room }); }
+    catch { br = { status: 'failed', results: [] }; }
+    if (br && br.status !== 'skipped') {
+      const byKey = new Map();
+      for (const r of (Array.isArray(br.results) ? br.results : [])) {
+        if (r && r.key) byKey.set(String(r.key).toLowerCase(), r);
+      }
+      const nextRest = [];
+      for (const x of chunk) {
+        const k = `rel:${String(x.releaseVersion || x.file || '').trim().toLowerCase()}`;
+        const hit = byKey.get(k);
+        if (hit && (hit.status === 'recorded' || hit.status === 'ambiguous' || hit.sent)) {
+          results.push({ release: x.release, status: hit.status });
+        } else {
+          nextRest.push(x);
+        }
+      }
+      rest.splice(0, chunk.length, ...nextRest);
+      save({ ...st, todo: rest, results });
+    }
+  } else if (!queueBusy && !inCooldown) {
+    while (rest.length) {
+      if (typeof recorder.isEnabled === 'function' && !recorder.isEnabled()) break;   // 退出中或用户关了记账：剩下的留着下次补
+      const x = rest[0];
+      if ((x.aliases && x.aliases.length ? x.aliases : [x.releaseVersion]).some(v => seen(recorder, v))) { results.push({ release: x.release, status: 'already' }); rest.shift(); continue; }
+      const diag = typeof recorder.diagnostics === 'function' ? recorder.diagnostics() : null;
+      if (diag && Number(diag.pendingCount) >= QUEUE_ROOM) break;   // 队列快满：先让别的补完，下次启动再来
+      const { release, aliases, ...target } = x;
+      let r;
+      try { r = await recorder.record({ ...target, projectName, kind: 'component' }); } catch (e) { r = { status: 'failed' }; }
+      if (r && r.status === 'skipped') break;   // 记账器没接（Hub 正在退出、开关关了）：这一条和后面的都留着
+      rest.shift();
+      results.push({ release, status: (r && r.status) || 'unknown' });
+      save({ ...st, todo: rest, results });
+      // 在 Edge 里没记上（多半是内源登录不上）：这条已在记账器队列里等重试，剩下的下次启动再补，不连开浏览器。
+      if (r && r.status !== 'recorded' && r.ranEdge) break;
+    }
+  }
+  const finished = !rest.length;
+  save({ ...st, done: finished, todo: rest, results, ...(finished ? { finishedAt: now() } : {}) });
+  logger.info?.(`[openx-component] 组件下载量补记：${results.map(r => r.release + ':' + r.status).join(', ') || '无'}${finished ? '' : `（还剩 ${rest.length} 个下次补）`}`);
+  return { status: finished ? 'finished' : 'partial', results, left: rest.length };
 }
 
 // 主进程用：按本机真实落盘位置拼出扫描函数（每一处读不到都只是少补那一类，不影响别的）。

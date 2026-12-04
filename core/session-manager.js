@@ -1863,7 +1863,19 @@ class SessionManager extends EventEmitter {
     if (nonce && this.openLeases?.get(id)?.nonce===nonce && !this.sessions.has(id)) this._releaseOpenSession(id);
   }
 
+  // 永久删除过的会话 id（本次 Hub 运行期内）。删除时会话可能正在唤醒：closeSession 找不到会话（CLI 还没起）就什么也不做，
+  // 唤醒随后照常拉起 CLI，界面上已删除的会话在后台一直跑成孤儿（2026-12-04 隔离 Hub 实测：唤醒后 0–1.5 秒内删除必现）。
+  // 记下删除的 id，createSession 一律拒绝再拉起。
+  markSessionDeleted(sessionId) {
+    if (typeof sessionId !== 'string' || !sessionId) return;
+    (this._deletedSessionIds ||= new Set()).add(sessionId);
+  }
+  isSessionDeleted(sessionId) { return !!this._deletedSessionIds?.has(sessionId); }
+
   createSession(kind = 'powershell', opts = {}) {
+    if (opts?.id && this._deletedSessionIds?.has(opts.id)) {
+      throw Object.assign(new Error('会话已删除，不再启动'), { code: 'session-deleted' });
+    }
     require('./feature-agent-choice').assertSessionKind(kind, opts);
     require('./company-ai-policy').assertKind(kind);
     // 群聊成员没有人盯着终端：权限模式只给用户自己开的会话，群聊（含从普通会话分支到群聊）一律走缺省旁路。
@@ -1875,6 +1887,11 @@ class SessionManager extends EventEmitter {
     } else if (!swapping) this.reserveSessionOpen(id);
     const lease = this.openLeases?.get(id);
     const launch = () => {
+      // 冷启动先异步探测 CLI 能力，期间会话还不在列表里：这时被永久删除，closeSession 找不到它，只能在真正拉起前再查一次。
+      if (this._deletedSessionIds?.has(id)) {
+        if (!this.sessions.has(id)) this._releaseOpenSession(id);
+        throw Object.assign(new Error('会话已删除，不再启动'), { code: 'session-deleted' });
+      }
       // Resume reservations may be cancelled while the asynchronous probe runs.
       if (lease && this.openLeases?.get(id) !== lease) throw new Error('会话打开预约已失效');
       try {

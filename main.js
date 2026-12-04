@@ -3675,6 +3675,9 @@ try {
       // 只给隔离端到端测试：推迟会话工具接口开始监听，复现「会话先于接口建好」。
       ...(process.env.CLAUDE_HUB_E2E === '1' && process.env.CLAUDE_HUB_DATA_DIR && Number(process.env.CLAUDE_HUB_E2E_ASSISTANT_TOOLS_DELAY_MS) > 0
         ? { toolsStartDelayMs: Number(process.env.CLAUDE_HUB_E2E_ASSISTANT_TOOLS_DELAY_MS) } : {}),
+      // 只给隔离端到端测试：会议室组件换成测试夹具进程；打包版、非隔离数据目录一律不生效（见 room-e2e-command.js）。
+      ...require('./core/company-assistant/room-e2e-command').e2eRoomOverrides(process.env, {
+        packaged: HUB_IS_PACKAGED, hiddenE2E: HIDDEN_E2E_WINDOW_REQUESTED, isolatedDataDir: HIDDEN_E2E_DATA_DIR_SAFE, log: m => console.warn(m) }),
       isAgentTurnActive: id => sessionManager.isAgentTurnActive(id),
       // 助理会话的 CodeAgent 进程退出了，这一问立刻报失败（审计 A3-17，以前要空等 12–24 分钟）。
       isSessionProcessAlive: id => sessionProcessAlive(id),

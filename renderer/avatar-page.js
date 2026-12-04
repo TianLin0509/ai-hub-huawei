@@ -252,7 +252,12 @@ function createAvatarPage({ document, window, ipcRenderer, closeOtherPanels = ()
   function render() {
     if (!root) return;
     const keep = {}; root.querySelectorAll('[data-sc]').forEach(e => { keep[e.dataset.sc] = e.scrollTop; });
+    // 页头按钮组内容没变时沿用原来的元素（2026-12-04 实测）：页面刚打开时状态每几百毫秒刷新一次、整页重画，
+    // 鼠标按下和松开之间按钮被换成新元素，这一下点击就丢了（点了没反应）。按钮组原样保留，点击不会丢。
+    const prevAct = root.querySelector('.avx-head .avx-hact');
     root.innerHTML = head() + banners() + health() + main() + (wiz ? wizard() : '') + (confirmBox ? confirmDialog() : '') + (autoBox ? autoDialog() : '') + (scan ? scanDialog() : '');
+    const nextAct = root.querySelector('.avx-head .avx-hact');
+    if (nextAct) { const html = nextAct.outerHTML; if (prevAct && prevAct.__avxHtml === html) nextAct.replaceWith(prevAct); else nextAct.__avxHtml = html; }
     root.querySelectorAll('[data-sc]').forEach(e => { if (keep[e.dataset.sc]) e.scrollTop = keep[e.dataset.sc]; });
     applyFocus();
   }
@@ -273,13 +278,30 @@ function createAvatarPage({ document, window, ipcRenderer, closeOtherPanels = ()
   }
   function head() {
     const on = data?.avatars?.filter(a => a.state.code === 'on').length || 0, ready = data?.available;
-    return `<header class="avx-head"><div><h1>分身<span class="avx-beta">Beta</span></h1><p>替你盯消息、写回复，所有消息都由你点了才发</p></div><div class="avx-right">
-      ${welinkChip()}${ready ? modelChip() : ''}
-      ${data?.avatars?.length ? `<span class="avx-ch">${on} 个运行中${data.snapAt ? ` · 消息 ${when(data.snapAt)} 更新` : ''}</span>` : ''}
+    // 右侧分两组：状态标签组（可收缩，窄窗时省略）在左，按钮组（不收缩）在右；「⚙ Agent」入口由 CSS 排到最左，变宽也不推按钮。
+    return `<header class="avx-head"><div class="avx-htitle"><h1>分身<span class="avx-beta">Beta</span></h1><p>替你盯消息、写回复，所有消息都由你点了才发</p></div><div class="avx-right">
+      <div class="avx-hstat">${welinkChip()}${ready ? modelChip() : ''}
+      ${data?.avatars?.length ? `<span class="avx-ch" title="${on} 个运行中${data.snapAt ? ` · 消息 ${when(data.snapAt)} 更新` : ''}">${on} 个运行中${data.snapAt ? ` · 消息 ${when(data.snapAt)} 更新` : ''}</span>` : ''}</div>
+      ${headActions(ready, !!data?.avatars?.length)}</div></header>`;
+  }
+  // 页头按钮（2026-12-04，实测发现：打开分身页立刻点「蒸馏自己」，会误点到「全部暂停」）：
+  // 以前「新建分身」「全部暂停」要等数据回来才出现，出现时把左边的按钮整体往左推，鼠标落点就换成了别的按钮。
+  // 现在按钮位置从第一帧起就固定：还没数据时用占位（看不见、点不到、不进 Tab 顺序）把位置先占住；
+  // 「全部暂停」放到最右边，和常用按钮之间隔一条分隔线，不和「蒸馏自己」挨着。
+  //   只在分身「还没定下来」时占位；定下来后不需要的按钮（0 个分身时的「全部暂停」和分隔线）直接不画，不留空洞和悬空竖线。
+  //   去掉按钮只会让左边的按钮往右挪、不会有新按钮挪到鼠标下，所以不会误点。
+  function headActions(ready, hasAvatars) {
+    // 「还没定下来」：数据没回来，或分身还不可用（正在确认 WeLink 登录、没登录）——这时最终有哪些按钮还不知道，先占位；
+    // 实测：页面先拿到「正在确认登录」的状态、几百毫秒后才拿到分身列表，只按「有没有数据」判断，按钮仍会整体左移。
+    const loading = !data?.available;
+    const slot = (show, html) => show ? html : loading ? html.replace('<button ', '<button disabled aria-hidden="true" tabindex="-1" data-slot-hold="1" ') : '';
+    const pause = loading || hasAvatars;
+    return `<div class="avx-hact">
       <button class="avx-btn${selfView ? ' p' : ''}" data-av="self-open" title="把你本人的说话和习性蒸馏成本机画像，可应用到助理、分身、桌宠、社区、PPT">蒸馏自己</button>
       <button class="avx-btn" data-av="feedback">反馈意见</button>
-      ${data?.avatars?.length ? `<button class="avx-btn ${data.paused ? 'p' : 'd'}" data-av="pause-all">${data.paused ? '恢复全部' : '全部暂停'}</button>` : ''}
-      ${ready ? '<button class="avx-btn p" data-av="new">新建分身</button>' : ''}</div></header>`;
+      ${slot(ready, '<button class="avx-btn p" data-av="new">新建分身</button>')}
+      ${pause ? `<span class="avx-hsep${hasAvatars ? '' : ' hold'}" aria-hidden="true"></span>` : ''}
+      ${slot(hasAvatars, `<button class="avx-btn ${data?.paused ? 'p' : 'd'}" data-av="pause-all">${data?.paused ? '恢复全部' : '全部暂停'}</button>`)}</div>`;
   }
   // 结构化报错：一句人话 + 紧挨着的修复按钮 + 折叠的原始报错。整页（activeFailure）和单条事项（item.failure）共用。
   const FIX_LABEL = { provider_repair: '改用手动会话在用的供应商', open_account_card: '去账号卡换', open_model_settings: '选择模型与供应商', welink_login: '就地扫码登录', retry_tick: '重试巡检', open_account_page: '去账号页登录', pick_trusted_cwd: '选公司代码仓库目录' };

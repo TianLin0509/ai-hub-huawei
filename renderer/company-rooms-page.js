@@ -357,7 +357,7 @@ function createCompanyRoomsPage({ document, window, ipcRenderer, closeOtherPanel
       connection.dataset.tone = state.error || d.error || state.loginNeeded || loginIssue ? 'warn' : 'info';
       // 2026-11-27 R51：被别的秘书终结者进程拦下时，就地给「重新检测」和「帮我结束它」。
       const blocked = (state.external || []).length ? button('recheck', '我已退出，重新检测', 'sec', 'cr-btn-sm') + button('stop-external', '帮我结束它', 'ghost', 'cr-btn-sm') : '';
-      connection.innerHTML = `<span>${escape(message)}${progress}</span>${blocked ? blocked : loginIssue ? button('login', '重试登录', 'sec', 'cr-btn-sm') : loginOpen ? '' : state.loginNeeded ? button('login', '打开登录', 'sec', 'cr-btn-sm') : available ? button('connect', '重新接通', 'sec', 'cr-btn-sm') : button('install', d.error ? '重新下载会议室组件' : '下载会议室组件', 'sec', 'cr-btn-sm')}`;
+      connection.innerHTML = `<span>${escape(message)}${loginOpen ? `<span data-cr-slot="login-waited">${loginWaited(state.loginSince)}</span>` : ''}${progress}</span>${blocked ? blocked : loginIssue ? button('login', '重试登录', 'sec', 'cr-btn-sm') : loginOpen ? '' : state.loginNeeded ? button('login', '打开登录', 'sec', 'cr-btn-sm') : available ? button('connect', '重新接通', 'sec', 'cr-btn-sm') : button('install', d.error ? '重新下载会议室组件' : '下载会议室组件', 'sec', 'cr-btn-sm')}`;
       // r58：会议室组件还要下载时，旁边显示公司内源状态。
       if (!d.installed) { connection.insertAdjacentHTML('beforeend', require('./download-source-view').slotHtml('room-runtime', 'span')); void require('./download-source-view').fill(connection, { ipcRenderer }); }
     }
@@ -411,8 +411,16 @@ function createCompanyRoomsPage({ document, window, ipcRenderer, closeOtherPanel
     }
     updateControls();
   }
+  // 2026-12-04：登录窗口开着时报已等多久（组件最长等 10 分钟），每秒走一次，不让人以为卡住。
+  function loginWaited(since) {
+    const sec = since ? Math.max(0, Math.round((Date.now() - since) / 1000)) : 0;
+    return since ? `（已等 ${sec >= 60 ? Math.floor(sec / 60) + ' 分 ' : ''}${sec % 60} 秒，最长 10 分钟）` : '';
+  }
   function updateClock() {
-    if (tab !== 'overview' || !host || host.hidden) return;
+    if (!host || host.hidden) return;
+    const waited = host.querySelector('[data-cr-slot="login-waited"]');
+    if (waited) waited.textContent = loginWaited(state.loginSince);
+    if (tab !== 'overview') return;
     const open = effOpen(), ms = new Date(open).getTime() - (Date.now() + (state.clockOffset || 0));
     slot('countdown').textContent = !Number.isFinite(ms) ? '—' : ms <= 0 ? '进行中' : [Math.floor(ms / 3600000), Math.floor(ms / 60000) % 60, Math.floor(ms / 1000) % 60].map(n => String(n).padStart(2, '0')).join(':');
     slot('countdown-note').textContent = open ? `${whenLabel(open)}${state.connected && state.serverNow ? '（按服务器时间）' : ''}` : '接通后显示';
@@ -428,6 +436,8 @@ function createCompanyRoomsPage({ document, window, ipcRenderer, closeOtherPanel
       }
       // 返工 r2：为登录暂停守护不是「任务结束」，别把刚写上的登录引导覆盖掉。
       if (state.running && !next.running && next.connected && !busy && !next.loginBusy && !next.loginWatching) slot('message').textContent = '任务已结束，可在历史记录和运行日志中查看结果。';
+      // 2026-12-04：登录收尾后换掉「已打开登录浏览器…」这句旧提示；没登成的原因在上面的横幅里。
+      if ((state.loginBusy || state.loginWatching) && !next.loginBusy && !next.loginWatching && /登录浏览器|完成登录/.test(slot('message').textContent)) slot('message').textContent = next.connected && next.loginState === true && !next.loginNeeded && !next.loginIssue ? '会议室网页已登录。' : '';
       next.clockOffset = next.serverNow ? new Date(next.serverNow).getTime() - Date.now() : 0; state = next;
       if (next.rules && !dirty && !busy) { draft = { ...copy(DEFAULTS), ...next.rules }; for (const key of ['抢订设置', '会后动作', '系统', '高级', '地域']) draft[key] = { ...DEFAULTS[key], ...next.preferences?.[key] }; if (next.schedule) { draft.抢订设置.开放时间 = next.schedule.openTime; schedDraft = { advanceDays: next.schedule.advanceDays }; schedChanged = false; } const first = !loaded; loaded = true; if (first || ['plan', 'post', 'settings'].includes(tab) && !host.contains(document.activeElement)) render(); }
       updateLive();

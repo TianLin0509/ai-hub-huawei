@@ -314,7 +314,15 @@ function markSelf(rows, me) {
   });
 }
 // 快照里能认出的本人账号：登录 UID + 手机设置里加的额外工号。
-const snapshotSelfIds = (snapshot, settings) => selfIdList([snapshot && snapshot.login && snapshot.login.uid, ...((settings && settings.phone && settings.phone.extraIds) || [])]);
+// 手机设置里「额外属于我的账号」绑定保存时的登录账号（2026-12-04 审查 P2）：共享电脑换号后，前一个人加的号不再算成现在这个人。
+// 旧版存的没有绑定账号：先照旧算（由 selfAccounts 第一次用到时绑上当前账号）。
+function ownExtraIds(settings, me) {
+  const p = (settings && settings.phone) || {}, ids = Array.isArray(p.extraIds) ? p.extraIds : [], owner = String(p.extraIdsOwner || '').trim();
+  if (!ids.length) return [];
+  if (!owner) return ids;
+  return me && WA.same(owner, me) ? ids : [];
+}
+const snapshotSelfIds = (snapshot, settings) => { const uid = snapshot && snapshot.login && snapshot.login.uid; return selfIdList([uid, ...ownExtraIds(settings, uid)]); };
 // 读某个会话的消息时都走这里（R66 审查 P1-3）：等你回复、复核、汇总、简报、提问材料按同一份「我」判定，锚才对得上。
 const convRows = (snapshot, settings, convId) => markSelf(((snapshot && snapshot.messages) || {})[convId] || [], snapshotSelfIds(snapshot, settings));
 
@@ -558,4 +566,4 @@ function briefWithoutIgnored(brief, settings, conversations = []) {
   return { ...brief, sections: brief.sections.map(sec => Array.isArray(sec.items) ? { ...sec, items: sec.items.filter(item => !hidden(item)) } : sec) };
 }
 
-module.exports = { convRows, repliedAfter, selfIdList, isSelfAccount, markSelf, snapshotSelfIds, idCmp, sameMsgKey, DISPLAY_ZONE, IN_SHANGHAI, ZONE_WORD, zoneLabel, zonedAt, shiftDate, dayKey, clock, displayTime, dateParts, timeValue, toMs, explicitBoolean, listIn, textOf, short, namesOf, messageRecords, conversationRecords, messageId, meetings, isCancelledMeeting, calendarEvents, isCancelledCalendarEvent, conversations, messages, mails, awaiting, reviewAnchor, relatedGroups, sourceIndex, todaysMeetings, unresolvedMeetings, eventTimeUnknown, eventInRange, mergeMeetings, ignoreMatcher, withoutIgnored, briefWithoutIgnored, convOfSource };
+module.exports = { convRows, repliedAfter, selfIdList, isSelfAccount, markSelf, ownExtraIds, snapshotSelfIds, idCmp, sameMsgKey, DISPLAY_ZONE, IN_SHANGHAI, ZONE_WORD, zoneLabel, zonedAt, shiftDate, dayKey, clock, displayTime, dateParts, timeValue, toMs, explicitBoolean, listIn, textOf, short, namesOf, messageRecords, conversationRecords, messageId, meetings, isCancelledMeeting, calendarEvents, isCancelledCalendarEvent, conversations, messages, mails, awaiting, reviewAnchor, relatedGroups, sourceIndex, todaysMeetings, unresolvedMeetings, eventTimeUnknown, eventInRange, mergeMeetings, ignoreMatcher, withoutIgnored, briefWithoutIgnored, convOfSource };

@@ -207,7 +207,8 @@ class CompanyAssistant {
     this.phone = new PhoneChannel(this, deps);
     this.bot.onChat = msg => this.phone.receive(msg);
     // 用户扫码确认绑定后直接开启手机对话（走私聊助理），用户不用再去点开关。
-    this.bot.onConfirmed = () => this.setSettings({ phone: { ...(this.settings().phone || {}), enabled: true, transport: 'bot', since: this.now() } });
+    // 只传要改的几项（setSettings 会并入现有设置）：以前把整份 phone 设置展开传进去，换号后新号扫码绑私聊助理时，前一个人的额外账号会被当成「提交的」而过户（审查 r3 P2）。
+    this.bot.onConfirmed = () => this.setSettings({ phone: { enabled: true, transport: 'bot', since: this.now() } });
     this.ppt = new PptLibrary(this, deps);
     this.rooms = new RoomBooking(this, deps);
     this.auth = new AuthKeeper(this);
@@ -311,7 +312,15 @@ class CompanyAssistant {
     if ('email' in patch) { next.email = String(patch.email || '').trim().slice(0, 120); next.emailFrom = ['welink', 'git'].includes(patch.emailFrom) ? patch.emailFrom : 'settings'; }
     if (patch.phone && typeof patch.phone === 'object') {
       const cur = { ...DEFAULT_PHONE, ...(s.phone || {}) }, q = patch.phone, np = { ...cur };
-      if ('extraIds' in q) np.extraIds = validateExtraIds(q.extraIds);
+      if ('extraIds' in q) {
+        const ch = this.extraIdsChange(cur, q.extraIds);
+        if (ch) { np.extraIds = ch.extraIds; if (ch.extraIdsOwner) np.extraIdsOwner = ch.extraIdsOwner; else delete np.extraIdsOwner; }
+      }
+      // 旧版没绑定的额外账号：只允许绑到「当前已确认登录」的账号上（selfAccounts 第一次用到时调用）。
+      if ('extraIdsOwner' in q && np.extraIds?.length && !cur.extraIdsOwner) {
+        const uid = this.currentUid(), want = String(q.extraIdsOwner || '').trim();
+        if (uid && want && require('./welink-account').same(want, uid)) np.extraIdsOwner = uid;
+      }
       if ('enabled' in q) np.enabled = !!q.enabled;
       if ('groupId' in q) { np.groupId = String(q.groupId || '').trim().slice(0, 80); np.groupName = String(q.groupName || '').trim().slice(0, 60); }
       for (const k of ['pushWatched', 'pushStuck']) if (k in q) np[k] = !!q[k];
@@ -559,13 +568,34 @@ class CompanyAssistant {
     return require('./welink-account').read({ cliUid });
   }
   // 本人账号清单（R66）：登录 UID；桌面端 WeLink 的账号只在和命令行是同一个人（同号不同写法）时才算；手机设置里加的额外工号。
+  // 当前登录账号：只认登录维护确认过的「在线且登录成功」（审查 r3 P1-2）；未登录、续期中、账号对不上一律返回空，调用方据此不绑定、不保存。
+  currentUid() {
+    try { const st = this.auth?.status?.(); if (st?.state === 'online' && st.login?.ok === true && st.login.uid) return String(st.login.uid); } catch { /* 没有登录状态 */ }
+    return '';
+  }
+  // 保存「额外属于我的账号」（审查 r3 P1-1）：页面上显示的是当前账号名下的那份（换号后前一个人的号不显示）。
+  //   提交的和显示的一样 → 没改，原样不动（不会把前一个人的号「过户」给现在的人）；
+  //   真改了 → 记到当前已确认登录的账号名下；确认不了登录就照存、不绑定（不猜是谁），等确认登录后再绑；
+  //   清空：只清自己名下的，前一个人的号不动。返回 null 表示不改。
+  extraIdsChange(cur, submitted) {
+    const next = validateExtraIds(submitted), uid = this.currentUid();
+    const shown = D.ownExtraIds({ phone: cur }, uid || '\u0000');
+    const sameList = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+    if (sameList(next, shown)) return null;
+    // 确认不了登录：照存但不绑定账号（不猜是谁），等第一次确认登录后再绑；名下有主的不替别人清。
+    if (!uid) return next.length ? { extraIds: next, extraIdsOwner: '' } : String(cur?.extraIdsOwner || '').trim() ? null : { extraIds: [], extraIdsOwner: '' };
+    const owner = String(cur?.extraIdsOwner || '').trim();
+    if (!next.length) return owner && !require('./welink-account').same(owner, uid) ? null : { extraIds: [], extraIdsOwner: '' };
+    return { extraIds: next, extraIdsOwner: uid };
+  }
   selfAccounts(me, s = this.settings()) {
+    // 审查 r3 P2：不再并入桌面端 WeLink 的账号写法——它和登录 UID 的比对就是 same()，并进来只会让「另一种写法」再去追第三种写法
+    // （y00200002、zwx… 被误认成本人）；同号不同写法在比对时由 same() 直接认，不需要先并进清单。
     const ids = [me];
-    try {
-      const acc = this.welinkAccounts(me || '');
-      if (acc?.client?.account && !acc.mismatch && me && require('./welink-account').same(acc.client.account, me)) ids.push(acc.client.account);
-    } catch { /* 读不到就只用登录 UID */ }
-    ids.push(...(s.phone?.extraIds || []));
+    // 手机设置里加的号只算给保存时的那个账号（审查 P2：共享电脑换号后不把前一个人的号当本人）；旧版没绑定的，第一次用到时绑上当前账号。
+    const extra = D.ownExtraIds(s, me);
+    if (extra.length && me && !s.phone?.extraIdsOwner) { try { this.setSettings({ phone: { extraIdsOwner: String(me) } }); } catch { /* 绑不上下次再绑 */ } } // 只在 me 就是已确认登录账号时才绑上（setSettings 里校验）
+    ids.push(...extra);
     return D.selfIdList(ids);
   }
   accountMismatch(cliUid = '') { try { return this.welinkAccounts(cliUid).mismatch; } catch { return null; } }
@@ -818,7 +848,9 @@ class CompanyAssistant {
     const before = this.settings().phone || {};
     const p = { ...before, ...patch };
     // 校验先于欢迎消息，防止非法账号保存失败但已经向群里发消息。
-    if ('extraIds' in patch) p.extraIds = validateExtraIds(patch.extraIds);
+    // 额外账号：没改就不动（不把前一个人的号随别的开关一起「过户」）；改了才按当前已确认登录的账号保存。
+    delete p.extraIds; delete p.extraIdsOwner;
+    if ('extraIds' in patch) { const ch = this.extraIdsChange(before, patch.extraIds); if (ch) p.extraIds = ch.extraIds; }
     if ('style' in patch) p.style = patch.style === 'full' ? 'full' : 'brief';
     p.groupId = String(p.groupId || '').trim();
     // 专属助手：不用群，不发欢迎语（助手只能回到用户私聊过的对话）；切换方式时连上或断开网关。

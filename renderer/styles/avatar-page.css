@@ -10,7 +10,20 @@
 .avx-head h1{display:flex;align-items:center;gap:7px;margin:0;font-size:18px;line-height:1.3}
 .avx-head p{margin:0;font-size:12.5px;color:var(--t2)}
 .avx-beta{padding:0 6px;border-radius:5px;background:var(--bs);color:var(--b);font:600 12px/18px "Segoe UI",sans-serif}
-.avx-right{display:flex;align-items:center;gap:8px;margin-left:auto}
+.avx-right{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin-left:auto;min-width:0;flex:1 1 auto}
+/* 页头按钮位置固定：没数据时占位按钮不可见但占着位置；「全部暂停」在最右，和常用按钮隔一条线 */
+.avx-htitle{flex:0 1 auto;min-width:0}
+.avx-htitle p{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.avx-hstat{display:flex;align-items:center;gap:8px;min-width:0;flex:0 1 auto;overflow:hidden}
+.avx-hstat>.avx-ch{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;display:inline-block}
+.avx-hstat>.avx-ch .avx-dot{display:inline-block;vertical-align:middle;margin-right:5px}
+.avx-hact{display:flex;align-items:center;gap:8px;flex:none}
+.avx-hact [data-slot-hold],.avx-hsep.hold{visibility:hidden}
+.avx-hsep{width:1px;height:20px;background:var(--ln);margin:0 4px}
+/* 「⚙ Agent」入口（功能模型设置挂进来的）排到最左：它的文字异步变长时只挤状态标签，不推按钮 */
+.avx-head .avx-right>.fa-entry{order:-1;flex:none}
+/* 窄窗：副标题先让位，状态标签按省略号收缩，按钮组始终完整 */
+@media (max-width:1180px){.avx-htitle p{display:none}}
 .avx-ch{display:inline-flex;align-items:center;gap:5px;padding:1px 9px;border-radius:999px;background:var(--sf3);color:var(--t2);font-size:12px;line-height:20px;white-space:nowrap}
 button.avx-ch{border:0;cursor:pointer;font:inherit;font-size:12px}
 .avx-ch.b{background:var(--bs);color:var(--b)}.avx-ch.g{background:var(--gs);color:var(--g)}.avx-ch.w{background:var(--ws);color:var(--w)}.avx-ch.r{background:var(--rs);color:var(--r)}

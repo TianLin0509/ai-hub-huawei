@@ -10,12 +10,16 @@ function createMeetingMemberWake({ getSession, resumeSession }) {
       .filter(id => getSession(id)?.status === 'dormant');
     const task = Promise.allSettled(ids.map(async id => {
       const label = getSession(id)?.title || id;
+      // 唤醒途中成员被删了（删成员、关群聊）：主进程拒绝再拉起，这不是失败，不汇总进「唤醒失败」。
+      const deleted = error => !getSession(id) || error?.code === 'session-deleted' || /会话已删除/.test(String(error?.message || ''));
       try {
         const resumed = await resumeSession(id);
+        if (!resumed && deleted(null)) return;
         if (!resumed || resumed.error || resumed.ok === false) {
           throw new Error(resumed?.error || '未返回唤醒结果');
         }
       } catch (error) {
+        if (deleted(error)) return;
         throw new Error(`${label}：${error.message || error}`);
       }
     })).then(results => {

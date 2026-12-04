@@ -21,15 +21,31 @@ const tokenCache = require('./openx-token-cache');
 
 const RECORD_FILE = 'openx-download-record.json';
 const OFF_FLAG_FILE = 'openx-record-off.flag';
-const MAX_RECORDED_VERSIONS = 200;
+const MAX_RECORDED_VERSIONS = 2000;
 const MAX_PENDING_ATTEMPTS = 3;
-// 2026-11-30：每个真实下载过的版本各记一次——队列放宽到 12 个版本、30 天；在 Edge 里没记上计一次，最多 3 次（两次之间至少隔 6 小时）。
-const MAX_PENDING_QUEUE = 12;
+// 2026-12-04：放宽待补记队列以承接跨版升级区间补齐，并支持单次无头 Edge 会话批量记账（温和间隔防限流、无账号长冷却）。
+const MAX_PENDING_QUEUE = 60;
+const MAX_BATCH_SIZE = 25;
+const DEFAULT_BATCH_SPACING_MS = 450;
 const PENDING_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
-// 启动补记：启动 3 分钟后在无头 Edge 的内源下载页里逐条补记；有一条没记上就停，其余下次启动再补。
+// 启动补记：启动 3 分钟后在无头 Edge 的内源下载页里补记；支持单会话批量记完，没登上就停、其余下次启动再补。
 const DEFAULT_RESUME_DELAY_MS = 3 * 60 * 1000;
 const EDGE_RETRY_AFTER_MS = 6 * 60 * 60 * 1000;
+const EDGE_NO_ACCOUNT_COOLDOWN_MS = 7 * 24 * 60 * 60 * 1000;
+const EDGE_LOGIN_FAIL_LONG_THRESHOLD = 3;
 const DEFAULT_TIMEOUT_MS = 90000;
+const DEFAULT_BATCH_MAX_TIMEOUT_MS = 180000;
+// 批量记账只需在页面里调同源 fetch，禁用 GPU/音视频/后台同步等重型子系统，降低子进程数与内存峰值。
+const LIGHT_EDGE_ARGS = [
+  '--disable-gpu',
+  '--disable-software-rasterizer',
+  '--mute-audio',
+  '--disable-background-networking',
+  '--disable-sync',
+  '--disable-component-update',
+  '--disable-default-apps',
+  '--no-pings',
+];
 const DEFAULT_LOGIN_GRACE_MS = 45000;
 const START_WAIT_MS = 45000;
 const ERROR_PAGE_MS = 8000;
@@ -37,6 +53,16 @@ const ERROR_PAGE_RETRIES = 1;
 const MAX_PAGES = 10;
 
 const delay = ms => new Promise(resolve => { const t = setTimeout(resolve, ms); t.unref?.(); });
+function delayAbortable(ms, signal) {
+  const wait = Math.max(0, Number(ms) || 0);
+  if (!wait || signal?.aborted) return Promise.resolve();
+  return new Promise(resolve => {
+    const onAbort = () => { clearTimeout(t); resolve(); };
+    const t = setTimeout(() => { signal?.removeEventListener?.('abort', onAbort); resolve(); }, wait);
+    t.unref?.();
+    signal?.addEventListener?.('abort', onAbort, { once: true });
+  });
+}
 const normVersion = v => openxSource.normVersion(v);
 const netCode = t => String(t || '').replace(/^net::/, '').trim();
 
@@ -63,10 +89,14 @@ function emptyStore() {
   return {
     version: 1,
     recorded: {},
+    // 请求已发出但结果不明（防重记）：不计入 recordedCount，但跨启动后历史/跨版补记不再重发。
+    ambiguous: {},
     pending: null,
     pendingQueue: [],
     // 上一次在 Edge 下载页记账没成的时间：6 小时内的启动补记不再开 Edge（评审 Anti 建议 #2：跨重启退避）。
     edgeFailAt: 0,
+    // 连续确认未登录内源的次数：达到阈值（默认 3 次）后进入 7 天长冷却，避免反复拉起 Edge 打扰无内源账号的用户。
+    edgeLoginFails: 0,
     stats: {
       attempted: 0,
       succeeded: 0,
@@ -93,9 +123,11 @@ function loadStore(file) {
     return {
       version: 1,
       recorded: raw.recorded && typeof raw.recorded === 'object' ? { ...raw.recorded } : {},
+      ambiguous: raw.ambiguous && typeof raw.ambiguous === 'object' ? { ...raw.ambiguous } : {},
       pending: pq[0] || null,
       pendingQueue: pq,
       edgeFailAt: Number(raw.edgeFailAt) || 0,
+      edgeLoginFails: Math.max(0, Number(raw.edgeLoginFails) || 0),
       stats: { ...base.stats, ...(raw.stats && typeof raw.stats === 'object' ? raw.stats : {}) },
     };
   } catch (_) {
@@ -114,7 +146,7 @@ function saveStore(file, data) {
   try {
     const dir = path.dirname(file);
     fs.mkdirSync(dir, { recursive: true });
-    const next = { ...data, recorded: pruneRecorded(data.recorded) };
+    const next = { ...data, recorded: pruneRecorded(data.recorded), ambiguous: pruneRecorded(data.ambiguous || {}) };
     const tmp = `${file}.tmp-${process.pid}-${Date.now()}`;
     fs.writeFileSync(tmp, JSON.stringify(next, null, 2), 'utf8');
     try { fs.renameSync(tmp, file); }
@@ -212,13 +244,14 @@ const AUTH_PAGE_STATE_SCRIPT = `(async () => {
 // 轻量同源接口记录（2026-11-25 公司真机实测验证）：
 // 复用内源下载页同一套前端接口——标准托管包走 GET /openxApi/project/release_id/download1（redirect:'manual' 停在 302，零大文件流量），
 // 外链包（urlSource=0）走 POST /openxApi/report/project_version_download/log1。调用前用 is_login_w3 二次确认已实名登录。
-function buildApiRecordScript(target = {}) {
+function buildApiRecordScript(target = {}, { skipLoginCheck = false } = {}) {
   const payload = JSON.stringify({
     projectId: target.projectId != null ? Number(target.projectId) : null,
     releaseId: target.releaseId != null ? String(target.releaseId) : '',
     releaseVersion: String(target.releaseVersion || '').trim(),
     packageId: target.packageId != null ? String(target.packageId) : '',
     urlSource: target.urlSource != null ? Number(target.urlSource) : null,
+    skipLoginCheck: Boolean(skipLoginCheck),
   });
   // 2026-11-29（任务书 A）：内源 11-28 起这三个接口只带 Cookie 回 401，必须带 Authorization: Bearer <localStorage 里的 token>。
   return `(async () => {
@@ -228,18 +261,23 @@ function buildApiRecordScript(target = {}) {
     try { token = localStorage.getItem('token') || sessionStorage.getItem('token') || ''; } catch (_) {}
     const auth = token ? { Authorization: 'Bearer ' + token } : {};
     const done = r => (token && r && typeof r === 'object' ? { ...r, token } : r);
-    try {
-      const authRes = await fetch('/openxApi/common/is_login_w3', { headers: auth, credentials: 'include', cache: 'no-store' });
-      if (authRes && (authRes.status === 401 || authRes.status === 403)) {
-        return { ok: false, needsLogin: true, reason: 'is_login_w3-http-' + authRes.status };
-      }
-      if (authRes && authRes.ok) {
-        const ab = await authRes.json().catch(() => null);
-        if (ab && (String(ab.code) === '401' || ab.data === false)) {
-          return { ok: false, needsLogin: true, reason: 'is_login_w3-unauth' };
+    if (!cfg.skipLoginCheck) {
+      try {
+        const authRes = await fetch('/openxApi/common/is_login_w3', { headers: auth, credentials: 'include', cache: 'no-store' });
+        if (authRes && (authRes.status === 401 || authRes.status === 403)) {
+          return { ok: false, needsLogin: true, reason: 'is_login_w3-http-' + authRes.status };
         }
-      }
-    } catch (_) {}
+        if (authRes && authRes.status === 429) {
+          return { ok: false, rateLimited: true, status: 429, reason: 'is_login_w3-http-429' };
+        }
+        if (authRes && authRes.ok) {
+          const ab = await authRes.json().catch(() => null);
+          if (ab && (String(ab.code) === '401' || ab.data === false)) {
+            return { ok: false, needsLogin: true, reason: 'is_login_w3-unauth' };
+          }
+        }
+      } catch (_) {}
+    }
     if (cfg.urlSource === 0 && cfg.projectId) {
       try {
         const r = await fetch('/openxApi/report/project_version_download/log1', {
@@ -254,6 +292,8 @@ function buildApiRecordScript(target = {}) {
             projectId: Number(cfg.projectId),
           }),
         });
+        if (r && (r.status === 401 || r.status === 403)) return { ok: false, needsLogin: true, status: r.status, reason: 'api-log1-http-' + r.status };
+        if (r && r.status === 429) return { ok: false, rateLimited: true, status: 429, reason: 'api-log1-http-429' };
         const j = await r.json().catch(() => null);
         if (r.ok && j && (String(j.code) === '0' || j.code === 200)) {
           return done({
@@ -263,7 +303,8 @@ function buildApiRecordScript(target = {}) {
             apiReq: 'POST /openxApi/report/project_version_download/log1',
           });
         }
-        return { ok: false, sent: true, reason: 'api-log1-failed-' + (r ? r.status : 0) };
+        if (j && /^(401|403)$/.test(String(j.code))) return { ok: false, needsLogin: true, reason: 'api-log1-unauth' };
+        return { ok: false, sent: true, status: r ? r.status : 0, reason: 'api-log1-failed-' + (r ? r.status : 0) };
       } catch (e) {
         return { ok: false, sent: true, reason: 'api-log1-err' };
       }
@@ -298,14 +339,15 @@ function buildApiRecordScript(target = {}) {
             return done({ ok: true, method: 'api-download1', ...info });
           }
           if (body && /^(401|403)$/.test(String(body.code))) return { ok: false, needsLogin: true, reason: 'api-download1-unauth' };
-          return { ok: false, sent: true, reason: 'api-download1-code-' + (body ? body.code : 'invalid') };
+          return { ok: false, sent: true, status: r.status, reason: 'api-download1-code-' + (body ? body.code : 'invalid') };
         }
         ac.abort();
-        return { ok: false, sent: true, reason: 'api-download1-html' };
+        return { ok: false, sent: true, status: r.status, reason: 'api-download1-html' };
       }
       ac.abort();
-      if (r.status === 401 || r.status === 403) return { ok: false, needsLogin: true, reason: 'api-download1-http-' + r.status };
-      return { ok: false, sent: true, reason: 'api-download1-http-' + r.status };
+      if (r.status === 401 || r.status === 403) return { ok: false, needsLogin: true, status: r.status, reason: 'api-download1-http-' + r.status };
+      if (r.status === 429) return { ok: false, rateLimited: true, status: 429, reason: 'api-download1-http-429' };
+      return { ok: false, sent: true, status: r.status, reason: 'api-download1-http-' + r.status };
     } catch (e) {
       return { ok: false, sent: true, reason: 'api-download1-err' };
     }
@@ -888,6 +930,297 @@ async function defaultRunSession(target, {
   }
 }
 
+// 单次无头 Edge 会话批量记账（2026-12-04）：
+// 全程只启停 1 次无头 Edge、完成 1 次单点登录，在同一页面上下文内按温和间隔（默认 450ms）顺序调轻量接口，
+// 零大文件流量、无弹窗、不抢焦点；遇登录失效 / 429 限流 / 连续 2 次报错 / 退出信号立即熔断并清理进程与临时目录。
+async function defaultRunBatchSession(targets, {
+  env = process.env,
+  logger = console,
+  signal = null,
+  timeoutMs = 0,
+  loginGraceMs = DEFAULT_LOGIN_GRACE_MS,
+  pollMs = 700,
+  spacingMs = DEFAULT_BATCH_SPACING_MS,
+  launchEdge = launchHeadlessEdge,
+  connect = connectCdp,
+  findEdgeFn = findEdge,
+  blankProfile = false,
+  onItemResult = null,
+} = {}) {
+  const started = Date.now();
+  const list = Array.isArray(targets) ? targets.filter(x => x && x.releaseId != null && x.packageId != null) : [];
+  if (!list.length) return { ok: false, results: [], reason: '无有效批量目标', transient: false, tookMs: 0 };
+  const pageUrl = String(list[0].pageUrl || '').trim();
+  if (!pageUrl) return { ok: false, results: [], reason: '无可用内源下载页地址', transient: false, tookMs: 0 };
+  let targetHost = '';
+  try { targetHost = new URL(pageUrl).host.toLowerCase(); }
+  catch (_) { return { ok: false, results: [], reason: '内源下载页地址无效', transient: false, tookMs: 0 }; }
+  if (!findEdgeFn(env)) return { ok: false, results: [], reason: '本机没有找到 Edge', transient: false, tookMs: 0 };
+
+  const stepMs = Math.max(0, Math.min(5000, Number(spacingMs) || 0));
+  const effTimeoutMs = timeoutMs > 0
+    ? timeoutMs
+    : Math.min(DEFAULT_BATCH_MAX_TIMEOUT_MS, Math.max(DEFAULT_TIMEOUT_MS, 60000 + list.length * (stepMs + 2500)));
+
+  let edge = null;
+  let cdp = null;
+  let loginCopy = null;
+  const dlEvents = [];
+  const results = [];
+  let succeeded = 0;
+  let needsLogin = false;
+  let rateLimited = false;
+  let stoppedReason = '';
+
+  const onEvent = msg => {
+    if (!msg || !msg.method) return;
+    if (msg.method === 'Browser.downloadWillBegin' || msg.method === 'Page.downloadWillBegin') {
+      const p = msg.params || {};
+      if (p.guid) {
+        dlEvents.push({ guid: p.guid, at: Date.now() });
+        // 意外触发浏览器下载时当场立即取消，不等整批结束，杜绝大文件落盘。
+        if (cdp && !cdp.closed) {
+          void Promise.resolve(cdp.send('Browser.cancelDownload', { guid: p.guid }, 2000)).catch(() => {});
+        }
+      }
+    }
+  };
+
+  try {
+    edge = await launchEdge({
+      startWaitMs: START_WAIT_MS,
+      purpose: `内源下载批量记录(${list.length})`,
+      tag: 'hub-edge-openx',
+      env,
+      logger,
+      signal,
+      extraArgs: LIGHT_EDGE_ARGS,
+      maxLifeMs: effTimeoutMs + 60000,
+      prepare: tmp => { loginCopy = blankProfile ? { profile: '', copied: 0, cookies: false, blank: true } : copyLogin(tmp, env); },
+    });
+    running.add(edge);
+    const deadline = Date.now() + effTimeoutMs;
+
+    let page = null;
+    for (let i = 0; i < 20 && !page; i += 1) {
+      if (signal?.aborted) break;
+      try {
+        const pagesList = await (await fetch(`http://127.0.0.1:${edge.port}/json/list`, { signal: AbortSignal.timeout(3000) })).json();
+        page = Array.isArray(pagesList) ? pagesList.find(t => t && t.type === 'page') : null;
+      } catch (_) { /* 还没起来 */ }
+      if (!page) await delayAbortable(300, signal);
+    }
+    if (signal?.aborted) return { ok: false, results, reason: '已取消', transient: false, tookMs: Date.now() - started, loginCopy };
+    if (!page || !page.webSocketDebuggerUrl) throw new Error('无头 Edge 没有启动');
+
+    cdp = await connect(page.webSocketDebuggerUrl, { openMs: 10000, sendMs: 15000, onEvent });
+    const dlDir = path.join(edge.tmp, 'dl');
+    fs.mkdirSync(dlDir, { recursive: true });
+    await cdp.send('Page.enable');
+    await cdp.send('Network.enable');
+    const dlBeh = await cdp.send('Browser.setDownloadBehavior', { behavior: 'allowAndName', downloadPath: dlDir, eventsEnabled: true });
+    if (dlBeh && dlBeh.error) {
+      await cdp.send('Page.setDownloadBehavior', { behavior: 'allow', downloadPath: dlDir });
+    }
+
+    const nav = await cdp.send('Page.navigate', { url: pageUrl });
+    let lastNetError = netCode(nav?.result?.errorText);
+    let loginSince = 0;
+    let anonSince = 0;
+    let clickedLogin = false;
+    let errorSince = 0;
+    let renav = 0;
+    let authReady = false;
+    let failReason = '';
+
+    // 1. 等待内源单点登录完成（只等一次，整批共用此会话）。
+    while (Date.now() < deadline && !authReady) {
+      await delayAbortable(pollMs, signal);
+      if (signal?.aborted) { failReason = '已取消'; break; }
+      if (cdp.closed || edge.closed) { failReason = '和无头 Edge 的连接断了'; break; }
+      const ev = await cdp.send('Runtime.evaluate', { expression: AUTH_PAGE_STATE_SCRIPT, returnByValue: true, awaitPromise: true });
+      const st = ev?.result?.result?.value || {};
+      if (st.errorPage) {
+        if (st.netError) lastNetError = st.netError;
+        errorSince = errorSince || Date.now();
+        if (Date.now() - errorSince < ERROR_PAGE_MS) continue;
+        if (renav < ERROR_PAGE_RETRIES) {
+          renav += 1; errorSince = 0;
+          await cdp.send('Page.navigate', { url: pageUrl });
+          continue;
+        }
+        failReason = `页面没有打开（${lastNetError || '网络错误'}）`;
+        break;
+      }
+      errorSince = 0;
+      const onTarget = String(st.host || '').toLowerCase() === targetHost;
+      if (looksLikeLogin(st, onTarget)) {
+        loginSince = loginSince || Date.now();
+        if (Date.now() - loginSince >= loginGraceMs) {
+          failReason = `需要登录（停在 ${st.host || '登录页'}）`;
+          needsLogin = true;
+          break;
+        }
+        continue;
+      }
+      loginSince = 0;
+      if (!onTarget || st.ready !== 'complete') continue;
+      if (!st.authOk) {
+        anonSince = anonSince || Date.now();
+        if (!clickedLogin && Date.now() - anonSince >= 4000) {
+          clickedLogin = true;
+          await cdp.send('Runtime.evaluate', { expression: CLICK_LOGIN_SCRIPT, returnByValue: true });
+          continue;
+        }
+        if (Date.now() - anonSince >= loginGraceMs) {
+          failReason = '内源下载页未完成实名登录';
+          needsLogin = true;
+          break;
+        }
+        continue;
+      }
+      authReady = true;
+    }
+
+    if (!authReady) {
+      return {
+        ok: false,
+        results,
+        needsLogin: needsLogin || !!loginSince || !!anonSince,
+        transient: !signal?.aborted,
+        reason: failReason || '内源下载页打开超时',
+        loginCopy,
+        tookMs: Date.now() - started,
+      };
+    }
+
+    // 2. 在同一已登录页面上下文里按序批量调轻量接口（第 0 条校验 is_login_w3，后续跳过重复校验）。
+    let consecutiveErrors = 0;
+    let loginRetried = false;
+    for (let i = 0; i < list.length; i += 1) {
+      if (signal?.aborted) { stoppedReason = 'aborted'; break; }
+      if (cdp.closed || edge.closed) { stoppedReason = 'edge-closed'; break; }
+      if (Date.now() >= deadline) { stoppedReason = 'timeout'; break; }
+      if (i > 0 && stepMs > 0) {
+        await delayAbortable(stepMs, signal);
+        if (signal?.aborted || cdp.closed || edge.closed) { stoppedReason = signal?.aborted ? 'aborted' : 'edge-closed'; break; }
+      }
+      const cur = list[i];
+      const itemStart = Date.now();
+      const apiEval = await cdp.send('Runtime.evaluate', {
+        expression: buildApiRecordScript(cur, { skipLoginCheck: i > 0 }),
+        returnByValue: true,
+        awaitPromise: true,
+      });
+      const apiRes = apiEval?.result?.result?.value || null;
+      if (apiRes && apiRes.token) { tokenCache.remember(apiRes.token); delete apiRes.token; }
+      // 第 0 条若发现还没完成实名登录且还没点过顶栏登录，尝试点一次并等待跳转再试第 0 条。
+      if (i === 0 && apiRes && apiRes.needsLogin && !loginRetried && !clickedLogin) {
+        loginRetried = true;
+        clickedLogin = true;
+        await cdp.send('Runtime.evaluate', { expression: CLICK_LOGIN_SCRIPT, returnByValue: true });
+        let reAuthed = false;
+        const waitLoginUntil = Math.min(deadline, Date.now() + Math.min(loginGraceMs, 25000));
+        while (Date.now() < waitLoginUntil && !signal?.aborted && !cdp.closed && !edge.closed) {
+          await delayAbortable(pollMs, signal);
+          const ev = await cdp.send('Runtime.evaluate', { expression: AUTH_PAGE_STATE_SCRIPT, returnByValue: true, awaitPromise: true });
+          const st2 = ev?.result?.result?.value || {};
+          if (String(st2.host || '').toLowerCase() === targetHost && st2.ready === 'complete' && st2.authOk) {
+            reAuthed = true;
+            break;
+          }
+        }
+        if (reAuthed) { i -= 1; continue; }
+      }
+
+      const key = recordKeyOf(cur);
+      const itemTookMs = Date.now() - itemStart;
+      let rec;
+      if (apiRes && apiRes.ok) {
+        consecutiveErrors = 0;
+        succeeded += 1;
+        rec = {
+          key,
+          version: cur.version,
+          ok: true,
+          method: apiRes.method || 'api-download1',
+          apiPaths: apiRes.apiPath ? [apiRes.apiPath] : [],
+          apiRequests: apiRes.apiReq ? [apiRes.apiReq] : [],
+          status: apiRes.status || 0,
+          tookMs: itemTookMs,
+        };
+      } else if (apiRes && apiRes.needsLogin) {
+        needsLogin = true;
+        stoppedReason = 'needs-login';
+        rec = { key, version: cur.version, ok: false, needsLogin: true, transient: true, reason: apiRes.reason || '未实名登录', tookMs: itemTookMs };
+      } else if (apiRes && apiRes.rateLimited) {
+        rateLimited = true;
+        stoppedReason = 'rate-limited';
+        rec = { key, version: cur.version, ok: false, rateLimited: true, transient: true, status: 429, reason: apiRes.reason || '内源请求限流', tookMs: itemTookMs };
+      } else {
+        consecutiveErrors += 1;
+        const sent = !apiRes || !!apiRes.sent;
+        rec = {
+          key,
+          version: cur.version,
+          ok: false,
+          sent,
+          transient: !sent,
+          status: apiRes?.status || 0,
+          reason: String((apiRes && apiRes.reason) || '页面没回结果').slice(0, 60),
+          tookMs: itemTookMs,
+        };
+      }
+      results.push(rec);
+      try { onItemResult?.(cur, rec); } catch (_) {}
+      if (needsLogin || rateLimited) break;
+      if (consecutiveErrors >= 2) { stoppedReason = 'consecutive-errors'; break; }
+    }
+
+    // 防御兜底：如有任何意外触发的浏览器下载，立即取消。
+    for (const ev of dlEvents) {
+      if (ev.guid) {
+        try { await cdp.send('Browser.cancelDownload', { guid: ev.guid }, 2000); } catch (_) {}
+      }
+    }
+
+    return {
+      ok: succeeded > 0,
+      succeeded,
+      total: list.length,
+      results,
+      needsLogin,
+      rateLimited,
+      stoppedReason,
+      transient: !signal?.aborted,
+      reason: succeeded > 0 ? '' : (stoppedReason || failReason || '批量记账未完成'),
+      loginCopy,
+      tookMs: Date.now() - started,
+    };
+  } catch (error) {
+    const msg = error && error.message ? error.message : String(error || '未知错误');
+    return {
+      ok: succeeded > 0,
+      succeeded,
+      total: list.length,
+      results,
+      needsLogin,
+      rateLimited,
+      stoppedReason: stoppedReason || 'exception',
+      transient: !/没有找到 Edge|已取消/.test(msg),
+      reason: msg,
+      loginCopy,
+      tookMs: Date.now() - started,
+    };
+  } finally {
+    try { cdp?.close(); } catch (_) {}
+    if (edge) {
+      running.delete(edge);
+      await edge.close();
+    }
+  }
+}
+
 function defaultFetch() {
   try {
     const electron = require('electron');
@@ -919,6 +1252,7 @@ async function recordWithTokenOnce(target, { fetchImpl, token, signal = null, ti
   const header = (r, name) => String((r && r.headers && typeof r.headers.get === 'function' && r.headers.get(name)) || '').toLowerCase();
   try {
     const a = await call('/openxApi/common/is_login_w3', { redirect: 'error' });
+    if (a.status === 429) return { ok: false, rateLimited: true, reason: 'token-login-http-429' };
     const ab = await readJson(a);
     if (tokenCache.isUnauth(a.status, ab) || (ab && ab.data === false)) return { ok: false, unauth: true };
     // 审查 #5：必须是内源自己的 JSON 且 code 为 0 才往下记（公司网关的 200 确认页、跳转等不算登录有效，退回 Edge 那条路）。
@@ -928,6 +1262,7 @@ async function recordWithTokenOnce(target, { fetchImpl, token, signal = null, ti
       const r = await call(LOG1_PATH, { method: 'POST', redirect: 'error', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ version: String(target.releaseVersion || ''), releaseId: Number(target.releaseId), packageId: Number(target.packageId), projectId: Number(target.projectId) }) });
       const j = await readJson(r);
+      if (r.status === 429) return { ok: false, rateLimited: true, reason: 'token-log1-http-429' };
       if (tokenCache.isUnauth(r.status, j)) return { ok: false, unauth: true };
       if (r.ok && j && (String(j.code) === '0' || j.code === 200)) return { ok: true, method: 'token-log1', apiPath: LOG1_PATH, apiReq: 'POST ' + LOG1_PATH };
       return { ok: false, reason: 'token-log1-failed-' + r.status };
@@ -946,6 +1281,7 @@ async function recordWithTokenOnce(target, { fetchImpl, token, signal = null, ti
     // 停在跳转（浏览器语义是 opaqueredirect，Node / Electron 拿到 3xx）就是记上了，不往下取文件。
     if (r.type === 'opaqueredirect' || (r.status >= 300 && r.status < 400)) { ac.abort(); return okOut; }
     if (r.status === 401 || r.status === 403) { ac.abort(); return { ok: false, unauth: true }; }
+    if (r.status === 429) { ac.abort(); return { ok: false, rateLimited: true, reason: 'token-download1-http-429' }; }
     if (r.ok) {
       const ct = header(r, 'content-type');
       const disp = header(r, 'content-disposition');
@@ -976,6 +1312,9 @@ function createOpenxDownloadRecorder({
   logger = console,
   onChange = () => {},
   runSession = null,
+  runBatchSession = null,
+  batchSpacingMs = Number(env.AI_HUB_OPENX_BATCH_SPACING_MS) >= 0 && String(env.AI_HUB_OPENX_BATCH_SPACING_MS || '').trim() !== ''
+    ? Number(env.AI_HUB_OPENX_BATCH_SPACING_MS) : DEFAULT_BATCH_SPACING_MS,
   now = Date.now,
   resumeDelayMs = Number(env.AI_HUB_OPENX_RECORD_RESUME_DELAY_MS) || DEFAULT_RESUME_DELAY_MS,
   timeoutMs = DEFAULT_TIMEOUT_MS,
@@ -989,8 +1328,12 @@ function createOpenxDownloadRecorder({
   const stateFile = baseDir ? path.join(baseDir, RECORD_FILE) : '';
   const offFlagFile = baseDir ? path.join(baseDir, OFF_FLAG_FILE) : '';
   const hasInjectedRunner = typeof runSession === 'function';
-  const cred = credential !== undefined ? credential : (hasInjectedRunner ? null : require('./openx-credential').sharedCredential());
+  const hasInjectedBatchRunner = typeof runBatchSession === 'function';
+  // 未注入单条 runSession（即正式运行）或显式注入 runBatchSession 时，多条补记统一走单次无头 Edge 批量会话。
+  const useBatchSession = hasInjectedBatchRunner || !hasInjectedRunner;
+  const cred = credential !== undefined ? credential : ((hasInjectedRunner || hasInjectedBatchRunner) ? null : require('./openx-credential').sharedCredential());
   const sessionRunner = hasInjectedRunner ? runSession : defaultRunSession;
+  const batchRunner = hasInjectedBatchRunner ? runBatchSession : defaultRunBatchSession;
 
   let store = stateFile ? loadStore(stateFile) : emptyStore();
   let queue = Promise.resolve();
@@ -1001,8 +1344,15 @@ function createOpenxDownloadRecorder({
 
   const isFeatureActive = () => {
     if (env.AI_HUB_OPENX_RECORD === '0') return false;
-    return hasInjectedRunner || openxSource.active(env);
+    return hasInjectedRunner || hasInjectedBatchRunner || openxSource.active(env);
   };
+
+  const isInLongCooldown = () => !!((store.edgeLoginFails || 0) >= EDGE_LOGIN_FAIL_LONG_THRESHOLD
+    && store.edgeFailAt && now() - store.edgeFailAt < EDGE_NO_ACCOUNT_COOLDOWN_MS);
+  const edgeCooldownMs = () => ((store.edgeLoginFails || 0) >= EDGE_LOGIN_FAIL_LONG_THRESHOLD
+    ? EDGE_NO_ACCOUNT_COOLDOWN_MS : EDGE_RETRY_AFTER_MS);
+  const isInEdgeCooldown = () => !!(store.edgeFailAt && now() - store.edgeFailAt < edgeCooldownMs());
+  const isLoginFailRes = res => !!(res && (res.needsLogin || /需要登录|未完成实名登录|未实名登录/.test(String(res.reason || ''))));
 
   const isEnabled = () => {
     if (!isFeatureActive()) return false;
@@ -1020,12 +1370,21 @@ function createOpenxDownloadRecorder({
     store.pendingQueue = (store.pendingQueue || []).slice(0, MAX_PENDING_QUEUE);
     store.pending = store.pendingQueue[0] || null;
   };
-  const upsertPending = entry => {
+  const upsertPending = (entry, { preserveMeta = false } = {}) => {
     const key = recordKeyOf(entry);
     if (!key) return;
     const idx = (store.pendingQueue || []).findIndex(x => recordKeyOf(x) === key);
-    if (idx >= 0) store.pendingQueue[idx] = entry;
-    else store.pendingQueue.push(entry);
+    if (idx >= 0) {
+      const prev = store.pendingQueue[idx];
+      store.pendingQueue[idx] = preserveMeta ? {
+        ...prev,
+        ...entry,
+        queuedAt: Math.min(Number(prev.queuedAt) || now(), Number(entry.queuedAt) || now()),
+        attempts: Math.max(Number(prev.attempts) || 0, Number(entry.attempts) || 0),
+      } : entry;
+    } else {
+      store.pendingQueue.push(entry);
+    }
     if (store.pendingQueue.length > MAX_PENDING_QUEUE) {
       store.pendingQueue = store.pendingQueue.slice(-MAX_PENDING_QUEUE);
     }
@@ -1045,6 +1404,8 @@ function createOpenxDownloadRecorder({
       } else {
         fs.mkdirSync(path.dirname(offFlagFile), { recursive: true });
         fs.writeFileSync(offFlagFile, new Date(now()).toISOString(), 'utf8');
+        // 关闭开关时立即中断在途记账会话并清空待补记队列。
+        try { activeAbort?.abort(); } catch (_) {}
         if (store.pendingQueue.length || store.pending) {
           store.pendingQueue = [];
           syncPendingHead();
@@ -1062,11 +1423,19 @@ function createOpenxDownloadRecorder({
     return !!(key && store.recorded && store.recorded[key]);
   }
 
+  function isAmbiguous(targetOrVersion) {
+    const key = recordKeyOf(targetOrVersion);
+    return !!(key && store.ambiguous && store.ambiguous[key]);
+  }
+
   function statusFor(targetOrVersion) {
     const key = recordKeyOf(targetOrVersion);
     if (!key) return null;
     if (store.recorded && store.recorded[key]) {
       return { version: typeof targetOrVersion === 'string' ? normVersion(targetOrVersion) : (targetOrVersion.version || key), key, status: 'recorded', at: store.recorded[key].at, cached: true };
+    }
+    if (store.ambiguous && store.ambiguous[key]) {
+      return { version: typeof targetOrVersion === 'string' ? normVersion(targetOrVersion) : (targetOrVersion.version || key), key, status: 'ambiguous', at: store.ambiguous[key].at };
     }
     const p = (store.pendingQueue || []).find(x => recordKeyOf(x) === key);
     if (p) {
@@ -1158,7 +1527,7 @@ function createOpenxDownloadRecorder({
     const sentAmbiguous = !!(tokenFail && !tokenFail.unauth && tokenFail.sent);
     if (!res && cred) {
       if (sentAmbiguous) res = { ok: false, transient: true, tookMs: now() - startedAt, reason: '带登录口令记下载量没成，稍后补记' };
-      else if (!acquire) res = { ok: false, transient: true, noToken: true, tookMs: now() - startedAt, reason: '等下次启动后补记' };
+      else if (!acquire || isInLongCooldown()) res = { ok: false, transient: true, noToken: true, tookMs: now() - startedAt, reason: isInLongCooldown() ? '无内源账号长冷却中，暂不开浏览器' : '等下次启动后补记' };
       // 评审 Claude P2-6 / Codex P2-4：没有附件 id 的待补记不在下载页上点（会真的下大文件），等下次真正下载时再记。
       // 评审 Anti 建议 #3：计一次失败次数，3 次后出队，不占坑 30 天。
       else if (!hasIds && fromPending) res = { ok: false, transient: true, tookMs: now() - startedAt, reason: '缺少附件编号，等下次真正下载时再记' };
@@ -1200,7 +1569,10 @@ function createOpenxDownloadRecorder({
         apiRequests: Array.isArray(res.apiRequests) ? res.apiRequests.slice(0, 12) : [],
       };
       removePending(key);
-      if (ranEdge) store.edgeFailAt = 0;
+      if (ranEdge) {
+        store.edgeFailAt = 0;
+        store.edgeLoginFails = 0;
+      }
       store.stats.succeeded += 1;
       store.stats.lastStatus = 'recorded';
       store.stats.lastReason = '';
@@ -1216,17 +1588,346 @@ function createOpenxDownloadRecorder({
     store.stats.lastStatus = 'failed';
     store.stats.lastReason = reason;
     const nextAttempts = res && res.noToken ? attempts : attempts + 1;
-    if (res?.transient !== false && nextAttempts < MAX_PENDING_ATTEMPTS && !disposed) {
+    if (res && res.sent && !res.ok && res.transient === false) {
+      // 评审防重：请求已发出但响应不明，记入 ambiguous，跨启动后历史/跨版补记不再重发。
+      store.ambiguous = store.ambiguous || {};
+      store.ambiguous[key] = { at: atIso, version: item.version, releaseVersion: item.releaseVersion, reason };
+      removePending(key);
+    } else if (res?.transient !== false && nextAttempts < MAX_PENDING_ATTEMPTS && !disposed && isEnabled()) {
       upsertPending({ ...nextPending, attempts: nextAttempts });
     } else {
       removePending(key);
     }
-    if (ranEdge) store.edgeFailAt = now();
+    if (ranEdge) {
+      store.edgeFailAt = now();
+      if (isLoginFailRes(res)) store.edgeLoginFails = (store.edgeLoginFails || 0) + 1;
+    }
     persist();
     logger.warn?.(`[openx-record] 后台计入内源下载未完成（不影响本次更新）${label}：${reason}`);
-    const out = { version: item.version, key, status: 'failed', reason, ranEdge };
+    const out = { version: item.version, key, status: 'failed', reason, ranEdge, needsLogin: isLoginFailRes(res), sent: !!res?.sent };
     notify(out);
     return out;
+  }
+
+  // 结算批量里的单条结果：成功与已发出不明项立即落盘，避免秒点重启丢失已记账结果导致重复计数。
+  function settleBatchItem(item, res, { fromPending = false, ranEdge = false } = {}) {
+    const key = recordKeyOf(item);
+    const label = item.releaseVersion || item.version || key;
+    const atIso = new Date(now()).toISOString();
+    store.stats.attempted += 1;
+    store.stats.lastVersion = item.kind === 'component' ? label : (item.version || label);
+    store.stats.lastAt = atIso;
+    store.stats.lastTookMs = Number(res?.tookMs || 0);
+    if (Array.isArray(res?.apiPaths) && res.apiPaths.length) store.stats.lastApiPaths = res.apiPaths.slice(0, 12);
+    if (Array.isArray(res?.apiRequests) && res.apiRequests.length) store.stats.lastApiRequests = res.apiRequests.slice(0, 12);
+
+    if (res && res.ok) {
+      store.recorded[key] = {
+        at: atIso,
+        version: item.version,
+        releaseVersion: item.releaseVersion,
+        file: item.file,
+        kind: item.kind,
+        method: res.method || 'api-download1',
+        apiPaths: Array.isArray(res.apiPaths) ? res.apiPaths.slice(0, 12) : [],
+        apiRequests: Array.isArray(res.apiRequests) ? res.apiRequests.slice(0, 12) : [],
+      };
+      removePending(key);
+      store.stats.succeeded += 1;
+      store.stats.lastStatus = 'recorded';
+      store.stats.lastReason = '';
+      persist();
+      const out = { version: item.version, key, status: 'recorded', at: atIso, method: res.method || 'api-download1' };
+      notify(out);
+      return out;
+    }
+
+    const reason = String(res?.reason || '后台批量记录未完成');
+    store.stats.failed += 1;
+    store.stats.lastStatus = 'failed';
+    store.stats.lastReason = reason;
+    const prev = (store.pendingQueue || []).find(x => recordKeyOf(x) === key);
+    const attempts = fromPending ? Number((prev && prev.attempts) ?? item.attempts ?? 0) : 0;
+    const keepAttempts = (res && (res.noToken || res.rateLimited)) ? attempts : attempts + 1;
+    if (res && res.sent && !res.ok) {
+      // 评审防重：请求已发出去但结果不明（如 5xx/超时），记入 ambiguous 并出队，跨启动永不重发。
+      store.ambiguous = store.ambiguous || {};
+      store.ambiguous[key] = { at: atIso, version: item.version, releaseVersion: item.releaseVersion, reason };
+      removePending(key);
+      persist();
+    } else if (res?.transient !== false && keepAttempts < MAX_PENDING_ATTEMPTS && !disposed && isEnabled()) {
+      upsertPending({ ...item, queuedAt: (prev && prev.queuedAt) || item.queuedAt || now(), attempts: keepAttempts });
+    } else {
+      removePending(key);
+    }
+    const out = { version: item.version, key, status: 'failed', reason, ranEdge, needsLogin: isLoginFailRes(res), rateLimited: !!res?.rateLimited, sent: !!res?.sent };
+    notify(out);
+    return out;
+  }
+
+  async function executeBatch(rawItems, { fromPending = false, acquire = !fromPending, respectCooldown = false, spacingMs = batchSpacingMs, maxBatch = MAX_BATCH_SIZE } = {}) {
+    if (disposed) return { status: 'skipped', reason: '已停止', recorded: 0, cached: 0, failed: 0, results: [] };
+    if (!isEnabled()) return { status: 'skipped', reason: '已关闭', recorded: 0, cached: 0, failed: 0, results: [] };
+    const limit = Math.max(1, Math.min(MAX_BATCH_SIZE, Number(maxBatch) || MAX_BATCH_SIZE));
+    const seen = new Set();
+    const cachedResults = [];
+    const todo = [];
+    for (const raw of (Array.isArray(rawItems) ? rawItems : [])) {
+      const item = normalizeTarget(raw);
+      const key = recordKeyOf(item);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      if (isRecorded(item)) {
+        removePending(key);
+        const rec = { version: item.version, key, status: 'recorded', at: store.recorded[key].at, cached: true };
+        cachedResults.push(rec);
+        continue;
+      }
+      if (isAmbiguous(item)) {
+        removePending(key);
+        cachedResults.push({ version: item.version, key, status: 'ambiguous', at: store.ambiguous[key].at, sent: true });
+        continue;
+      }
+      if (todo.length < limit) todo.push({ ...item, queuedAt: raw.queuedAt || now(), attempts: Number(raw.attempts || 0) });
+    }
+    if (!todo.length) {
+      if (cachedResults.length) persist();
+      return { status: 'recorded', recorded: 0, cached: cachedResults.length, failed: 0, ranEdge: false, results: cachedResults };
+    }
+
+    // 统一补齐 pageUrl（只解析一次）。
+    let sharedPageUrl = todo.find(x => x.pageUrl)?.pageUrl || '';
+    if (!sharedPageUrl && fetchImpl) {
+      sharedPageUrl = await openxSource.resolveDownloadPageUrl({ fetchImpl, env, now });
+    }
+    for (const item of todo) {
+      if (!item.pageUrl) item.pageUrl = sharedPageUrl;
+    }
+
+    const apiItems = todo.filter(x => x.pageUrl && x.releaseId != null && x.packageId != null);
+    const otherItems = todo.filter(x => !x.pageUrl || x.releaseId == null || x.packageId == null);
+
+    // 未启用批量 Edge 会话（例如旧单测只注入了单条 runSession）时，保持原有逐条调用语义。
+    if (!useBatchSession) {
+      const out = [...cachedResults];
+      let recorded = 0;
+      let failed = 0;
+      let ranEdge = false;
+      let needsLogin = false;
+      const effectiveAcquire = acquire && !((fromPending || respectCooldown || isInLongCooldown()) && isInEdgeCooldown());
+      for (const item of todo) {
+        if (disposed || !isEnabled()) break;
+        const r = await executeRecord(item, { fromPending, acquire: effectiveAcquire });
+        out.push(r);
+        if (r.status === 'recorded') recorded += 1;
+        else if (r.status === 'failed') {
+          failed += 1;
+          if (r.ranEdge) ranEdge = true;
+          if (r.needsLogin) needsLogin = true;
+          if (effectiveAcquire && r.ranEdge) break;
+        }
+      }
+      return { status: recorded > 0 || (failed === 0 && cachedResults.length > 0) ? 'recorded' : ((disposed || !isEnabled()) ? 'skipped' : 'failed'),
+        recorded, cached: cachedResults.length, failed, ranEdge, needsLogin, results: out };
+    }
+
+    const settled = new Map();
+    const results = [...cachedResults];
+    let recorded = 0;
+    let failed = 0;
+    let ranEdge = false;
+    let needsLogin = false;
+    let rateLimited = false;
+    let remaining = apiItems.slice();
+
+    activeAbort = new AbortController();
+    const signal = activeAbort.signal;
+    const tokenFetch = tokenFetchImpl || fetchImpl || defaultFetch();
+    const stepMs = Math.max(0, Math.min(5000, Number(spacingMs) || 0));
+
+    try {
+      let token = String((typeof getToken === 'function' && getToken()) || '');
+      if (token && typeof tokenFetch === 'function' && remaining.length && !((fromPending || respectCooldown) && isInEdgeCooldown())) {
+        const nextRemaining = [];
+        let tokenBroken = false;
+        let consecutiveTokenErrs = 0;
+        for (let i = 0; i < remaining.length; i += 1) {
+          const item = remaining[i];
+          if (disposed || !isEnabled() || signal.aborted || tokenBroken) { nextRemaining.push(item); continue; }
+          if (i > 0 && stepMs > 0) {
+            await delayAbortable(stepMs, signal);
+            if (disposed || !isEnabled() || signal.aborted) { nextRemaining.push(item); continue; }
+          }
+          const tStart = now();
+          const t = await recordWithToken(item, { fetchImpl: tokenFetch, token, signal })
+            .catch(error => ({ ok: false, sent: true, reason: String((error && error.message) || error) }));
+          if (disposed || !isEnabled()) {
+            if (t.ok) {
+              const out = settleBatchItem(item, { ok: true, method: t.method, apiPaths: [t.apiPath], apiRequests: [t.apiReq], tookMs: now() - tStart }, { fromPending, ranEdge: false });
+              settled.set(recordKeyOf(item), out);
+              results.push(out);
+              recorded += 1;
+            } else if (t.sent) {
+              const out = settleBatchItem(item, { ok: false, sent: true, transient: false, reason: '退出时口令请求已发出但结果不明，不再重记', tookMs: now() - tStart }, { fromPending, ranEdge: false });
+              settled.set(recordKeyOf(item), out);
+              results.push(out);
+              failed += 1;
+            }
+            nextRemaining.length = 0;
+            break;
+          }
+          if (t.ok) {
+            consecutiveTokenErrs = 0;
+            const out = settleBatchItem(item, { ok: true, method: t.method, apiPaths: [t.apiPath], apiRequests: [t.apiReq], tookMs: now() - tStart }, { fromPending, ranEdge: false });
+            settled.set(recordKeyOf(item), out);
+            results.push(out);
+            recorded += 1;
+          } else if (t.unauth) {
+            try { tokenCache.reject(token); clearToken(); } catch (_) {}
+            token = '';
+            tokenBroken = true;
+            nextRemaining.push(item);
+          } else if (t.rateLimited) {
+            rateLimited = true;
+            store.edgeFailAt = now();
+            const out = settleBatchItem(item, { ok: false, rateLimited: true, transient: true, reason: t.reason, tookMs: now() - tStart }, { fromPending, ranEdge: false });
+            settled.set(recordKeyOf(item), out);
+            results.push(out);
+            failed += 1;
+            nextRemaining.length = 0;
+            break;
+          } else if (t.sent) {
+            consecutiveTokenErrs += 1;
+            const out = settleBatchItem(item, { ok: false, sent: true, transient: false, reason: '带登录口令记下载量结果不明，不再重记', tookMs: now() - tStart }, { fromPending, ranEdge: false });
+            settled.set(recordKeyOf(item), out);
+            results.push(out);
+            failed += 1;
+            if (consecutiveTokenErrs >= 2) { nextRemaining.length = 0; break; }
+          } else {
+            // is_login_w3 返回非 JSON / 网络异常：转 Edge。
+            tokenBroken = true;
+            nextRemaining.push(item);
+          }
+        }
+        remaining = nextRemaining;
+      }
+
+      // 2. 剩余条目：在真正执行前再次复查开关与冷却状态（包括 7 天无账号长冷却），只拉起 1 次无头 Edge 批量记完。
+      if (!disposed && isEnabled() && !signal.aborted && !rateLimited && remaining.length) {
+        const cooldownBlocked = (fromPending || respectCooldown || isInLongCooldown()) && isInEdgeCooldown();
+        if (!acquire || cooldownBlocked) {
+          for (const item of remaining) {
+            const out = settleBatchItem(item, {
+              ok: false,
+              transient: true,
+              noToken: true,
+              reason: cooldownBlocked ? '记账器处于退避冷却期，稍后补记' : '等下次启动后补记',
+              tookMs: 0,
+            }, { fromPending, ranEdge: false });
+            results.push(out);
+            failed += 1;
+          }
+        } else {
+          ranEdge = true;
+          const anyRetried = remaining.some(x => Number(x.attempts || 0) >= 1);
+          const batchStarted = now();
+          let sessionRecorded = 0;
+          const batchRes = await batchRunner(remaining, {
+            env,
+            logger,
+            signal,
+            timeoutMs: 0,
+            loginGraceMs,
+            spacingMs: stepMs,
+            blankProfile: anyRetried,
+            onItemResult: (item, itemRes) => {
+              if ((disposed || !isEnabled()) && !itemRes.ok) return;
+              const out = settleBatchItem(item, itemRes, { fromPending, ranEdge: true });
+              settled.set(recordKeyOf(item), out);
+              results.push(out);
+              if (out.status === 'recorded') { recorded += 1; sessionRecorded += 1; }
+              else { failed += 1; }
+            },
+          }).catch(error => ({ ok: false, results: [], transient: true, reason: error && error.message ? error.message : String(error), tookMs: now() - batchStarted }));
+
+          // 兼容单测注入的 runBatchSession（可能不调 onItemResult，而是直接返回 results 数组）。
+          if (Array.isArray(batchRes?.results) && batchRes.results.length) {
+            for (const itemRes of batchRes.results) {
+              const key = itemRes.key || recordKeyOf(itemRes);
+              if (!key || settled.has(key)) continue;
+              const item = remaining.find(x => recordKeyOf(x) === key);
+              if (!item) continue;
+              if ((disposed || !isEnabled()) && !itemRes.ok) continue;
+              const out = settleBatchItem(item, itemRes, { fromPending, ranEdge: true });
+              settled.set(key, out);
+              results.push(out);
+              if (out.status === 'recorded') { recorded += 1; sessionRecorded += 1; }
+              else { failed += 1; }
+            }
+          }
+
+          if (batchRes?.needsLogin) needsLogin = true;
+          if (batchRes?.rateLimited) rateLimited = true;
+
+          // 如果整场 Edge 会话一条都没发出去就失败（例如未登录 / 打开超时）：结算第 1 条计一次尝试，其余留队列不扣次数。
+          if (!disposed && isEnabled() && sessionRecorded === 0 && settled.size === 0 && remaining.length) {
+            const head = remaining[0];
+            const out = settleBatchItem(head, {
+              ok: false,
+              needsLogin: isLoginFailRes(batchRes),
+              rateLimited: !!batchRes?.rateLimited,
+              transient: batchRes?.transient !== false,
+              reason: String(batchRes?.reason || '批量无头记录未完成'),
+              tookMs: Number(batchRes?.tookMs || (now() - batchStarted)),
+            }, { fromPending, ranEdge: true });
+            results.push(out);
+            failed += 1;
+            if (isLoginFailRes(batchRes)) needsLogin = true;
+          }
+
+          if (sessionRecorded > 0) {
+            store.edgeFailAt = 0;
+            store.edgeLoginFails = 0;
+            if (rateLimited) store.edgeFailAt = now();
+          } else if (!disposed && isEnabled()) {
+            store.edgeFailAt = now();
+            if (needsLogin || isLoginFailRes(batchRes)) {
+              store.edgeLoginFails = (store.edgeLoginFails || 0) + 1;
+            }
+          }
+          logger.info?.(`[openx-record] 批量内源下载记录完成：成功 ${sessionRecorded}/${remaining.length}${batchRes?.stoppedReason ? `（中止：${batchRes.stoppedReason}）` : ''}（${batchRes?.tookMs || (now() - batchStarted)}ms）`);
+        }
+      }
+    } finally {
+      activeAbort = null;
+      // 无论正常完成还是中途退出，最终状态统一落盘一次。
+      persist();
+    }
+
+    // 极少数缺附件 id 的项，按原有单条规则收尾（不阻塞批量主路径）。
+    for (const item of otherItems) {
+      if (disposed || !isEnabled() || needsLogin || rateLimited) break;
+      const r = await executeRecord(item, { fromPending, acquire });
+      results.push(r);
+      if (r.status === 'recorded') recorded += 1;
+      else if (r.status === 'failed') failed += 1;
+    }
+
+    const status = (recorded > 0 || (failed === 0 && cachedResults.length > 0))
+      ? 'recorded'
+      : ((disposed || !isEnabled()) ? 'skipped' : 'failed');
+    return { status, recorded, cached: cachedResults.length, failed, ranEdge, needsLogin, rateLimited, results };
+  }
+
+  // 同步预登记待补记项（供更新控制器在异步查索引前立刻把主版本落盘，防秒点重启丢失）。
+  function enqueuePending(rawTarget) {
+    if (disposed || !isEnabled()) return false;
+    const item = normalizeTarget(rawTarget);
+    const key = recordKeyOf(item);
+    if (!key || isRecorded(item) || isAmbiguous(item)) return false;
+    upsertPending({ ...item, queuedAt: now(), attempts: 0 }, { preserveMeta: true });
+    persist();
+    return true;
   }
 
   // 非阻塞入队：调用前立刻落盘 pending，确保用户秒点「立即重启」后新版仍能补记。
@@ -1242,7 +1943,7 @@ function createOpenxDownloadRecorder({
       notify(rec);
       return Promise.resolve(rec);
     }
-    upsertPending({ ...item, queuedAt: now(), attempts: 0 });
+    upsertPending({ ...item, queuedAt: now(), attempts: 0 }, { preserveMeta: true });
     persist();
     const run = () => executeRecord(item, { fromPending: false });
     const p = queue.then(run, run);
@@ -1250,9 +1951,54 @@ function createOpenxDownloadRecorder({
     return p;
   }
 
-  // 启动补记：若上次更新或组件下载后立即退出导致后台记录中断，延迟一段时间逐条补记。
+  // 批量非阻塞入队：单次无头 Edge 批量记完多版本（如跨版升级区间、历史分批补偿），避免反复启停浏览器。
+  function recordBatch(rawTargets, { acquire = true, respectCooldown = false, spacingMs = batchSpacingMs, maxBatch = MAX_BATCH_SIZE } = {}) {
+    if (disposed || !isEnabled()) {
+      return Promise.resolve({ status: 'skipped', reason: '已关闭', recorded: 0, cached: 0, failed: 0, results: [] });
+    }
+    const list = Array.isArray(rawTargets) ? rawTargets : [];
+    const seen = new Set();
+    const normalized = [];
+    const cachedResults = [];
+    const room = Math.max(0, MAX_PENDING_QUEUE - (store.pendingQueue || []).length);
+    let addedNew = 0;
+    for (const raw of list) {
+      const item = normalizeTarget(raw);
+      const key = recordKeyOf(item);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      if (isRecorded(item)) {
+        const rec = { version: item.version, key, status: 'recorded', at: store.recorded[key].at, cached: true };
+        cachedResults.push(rec);
+        continue;
+      }
+      if (isAmbiguous(item)) {
+        cachedResults.push({ version: item.version, key, status: 'ambiguous', at: store.ambiguous[key].at, sent: true });
+        continue;
+      }
+      const alreadyPending = (store.pendingQueue || []).some(x => recordKeyOf(x) === key);
+      if (!alreadyPending && addedNew >= room) {
+        continue; // 队列已满时不挤掉队列里原有未完成条目
+      }
+      if (!alreadyPending) addedNew += 1;
+      normalized.push(item);
+      upsertPending({ ...item, queuedAt: now(), attempts: 0 }, { preserveMeta: true });
+    }
+    if (!normalized.length) {
+      return Promise.resolve({ status: 'recorded', recorded: 0, cached: cachedResults.length, failed: 0, ranEdge: false, results: cachedResults });
+    }
+    persist();
+    const run = () => executeBatch(normalized, { fromPending: false, acquire, respectCooldown, spacingMs, maxBatch })
+      .then(r => ({ ...r, cached: (r.cached || 0) + cachedResults.length, results: [...cachedResults, ...(r.results || [])] }));
+    const p = queue.then(run, run);
+    queue = p.catch(() => {});
+    return p;
+  }
+
+  // 启动补记：若上次更新或组件下载后立即退出导致后台记录中断，延迟一段时间补记（支持单会话批量补完）。
   function resumePending({ delayMs = resumeDelayMs, acquire: wantEdge = true } = {}) {
-    const acquire = !!wantEdge && !(store.edgeFailAt && now() - store.edgeFailAt < EDGE_RETRY_AFTER_MS);
+    // 退避冷却中（常规 6 小时；连续 3 次确认未登录内源后 7 天长冷却）：这次启动补记不开 Edge。
+    const acquire = !!wantEdge && !isInEdgeCooldown();
     clearTimeout(resumeTimer);
     resumeTimer = null;
     if (disposed || !isEnabled()) return null;
@@ -1278,17 +2024,33 @@ function createOpenxDownloadRecorder({
         const drain = async () => {
           draining = true;
           try {
-          let last = null;
-          const keys = (store.pendingQueue || []).map(recordKeyOf);
-          for (const k of keys) {
-            if (disposed || !isEnabled()) break;
-            const cur = (store.pendingQueue || []).find(x => recordKeyOf(x) === k);
-            if (!cur) continue;
-            last = await executeRecord({ ...cur }, { fromPending: true, acquire });
-            // 启动补记一条没记上（多半是 Edge 没登上内源）：这一轮停下，其余的下次启动再补，免得连开十几次 Edge。
-            if (acquire && last && last.ranEdge && last.status === 'failed') break;
-          }
-          return last;
+            const snap = (store.pendingQueue || []).map(x => ({ ...x }));
+            const batchable = snap.filter(x => x.releaseId != null && x.packageId != null);
+            // 多条带附件编号的积压项：用单次无头 Edge 批量补完（最多 MAX_BATCH_SIZE 条），不再逐条开关 Edge。
+            if (useBatchSession && batchable.length >= 2) {
+              const batchRes = await executeBatch(batchable.slice(0, MAX_BATCH_SIZE), { fromPending: true, acquire, spacingMs: batchSpacingMs });
+              const rest = snap.filter(x => x.releaseId == null || x.packageId == null);
+              if (!batchRes.needsLogin && !batchRes.rateLimited && rest.length) {
+                for (const cur of rest) {
+                  if (disposed || !isEnabled()) break;
+                  const latest = (store.pendingQueue || []).find(x => recordKeyOf(x) === recordKeyOf(cur));
+                  if (!latest) continue;
+                  await executeRecord({ ...latest }, { fromPending: true, acquire });
+                }
+              }
+              return batchRes;
+            }
+            let last = null;
+            const keys = snap.map(recordKeyOf);
+            for (const k of keys) {
+              if (disposed || !isEnabled()) break;
+              const cur = (store.pendingQueue || []).find(x => recordKeyOf(x) === k);
+              if (!cur) continue;
+              last = await executeRecord({ ...cur }, { fromPending: true, acquire });
+              // 启动补记一条没记上（多半是 Edge 没登上内源）：这一轮停下，其余的下次启动再补，免得连开十几次 Edge。
+              if (acquire && last && last.ranEdge && last.status === 'failed') break;
+            }
+            return last;
           } finally { draining = false; }
         };
         const q = queue.then(drain, drain);
@@ -1308,12 +2070,17 @@ function createOpenxDownloadRecorder({
       recordedVersions: Object.values(store.recorded || {}).map(r => r && r.version).filter(Boolean),
       pendingCount: (store.pendingQueue || []).length,
       pending: store.pending ? { version: store.pending.version || store.pending.releaseVersion, attempts: store.pending.attempts || 0, queuedAt: store.pending.queuedAt || 0 } : null,
+      edgeLoginFails: store.edgeLoginFails || 0,
+      inEdgeCooldown: isInEdgeCooldown(),
       stats: { ...store.stats },
     };
   }
 
   const unsubToken = cred && typeof cred.onToken === 'function'
-    ? cred.onToken(() => { if (!disposed && !draining && isEnabled() && (store.pendingQueue || []).length) void resumePending({ delayMs: 0, acquire: false }); }) : null;
+    ? cred.onToken(() => {
+      if (store.edgeLoginFails) { store.edgeLoginFails = 0; persist(); }
+      if (!disposed && !draining && isEnabled() && (store.pendingQueue || []).length) void resumePending({ delayMs: 0, acquire: false });
+    }) : null;
 
   function dispose() {
     disposed = true;
@@ -1321,6 +2088,8 @@ function createOpenxDownloadRecorder({
     clearTimeout(resumeTimer);
     resumeTimer = null;
     try { activeAbort?.abort(); } catch (_) {}
+    // 退出前同步落盘当前内存状态（确保批中已成功记录的版本不丢失）。
+    persist();
     killAll();
   }
 
@@ -1329,8 +2098,13 @@ function createOpenxDownloadRecorder({
     isEnabled,
     setEnabled,
     isRecorded,
+    isAmbiguous,
+    isInEdgeCooldown,
+    isInLongCooldown,
     statusFor,
+    enqueuePending,
     record,
+    recordBatch,
     resumePending,
     diagnostics,
     dispose,
@@ -1342,6 +2116,7 @@ module.exports = {
   createOpenxDownloadRecorder,
   recordWithToken,
   defaultRunSession,
+  defaultRunBatchSession,
   buildApiRecordScript,
   buildLocateScript,
   sanitizeApiPath,
@@ -1351,4 +2126,11 @@ module.exports = {
   RECORD_FILE,
   OFF_FLAG_FILE,
   MAX_PENDING_ATTEMPTS,
+  MAX_PENDING_QUEUE,
+  MAX_RECORDED_VERSIONS,
+  MAX_BATCH_SIZE,
+  DEFAULT_BATCH_SPACING_MS,
+  EDGE_RETRY_AFTER_MS,
+  EDGE_NO_ACCOUNT_COOLDOWN_MS,
+  EDGE_LOGIN_FAIL_LONG_THRESHOLD,
 };

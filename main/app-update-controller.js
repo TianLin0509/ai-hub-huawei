@@ -25,6 +25,7 @@ const STALE_UPGRADE_MS = 10 * 60 * 1000;
 const openxSource = require('../core/app-update/openx-source');
 const catalogLib = require('../core/app-update/version-catalog');
 const { createOpenxDownloadRecorder } = require('./openx-download-recorder');
+const { noteUpgradeSpan, collectUpgradeBatch } = require('./openx-history-backfill');
 const { createOpenxLoginLister, createOpenxAuthJson, loginListEnabled } = require('./openx-login-list');
 
 function mergeManualMeta(raw, fullPackageMeta, statePkg) {
@@ -584,9 +585,10 @@ function createAppUpdateController({ app, config, dataDir, currentVersion, sendT
     const openxRecordInit = recorder.isEnabled() ? (recorder.statusFor(manifest.version) || { version: openxSource.normVersion(manifest.version), status: 'pending' }) : null;
     const readyState = emit({ phase: 'ready', attempts: result.attempts, readySource: result.source.name, needsAdmin: !!(staged && staged.needsAdmin), openxRecord: openxRecordInit });
     // 双轨无感：大版本、小版本、后台静默更新在下载校验通过后异步同步内源下载量，不阻塞就绪状态。
+    // 跨多版本升级（如 5.6.190 -> 5.6.200）时落盘跨度，并在同一次无头 Edge 批量会话里一并补记中间公开版本。
     if (recorder.isEnabled()) {
       const ox = result.openx || {};
-      void Promise.resolve(recorder.record({
+      const primaryTarget = {
         version: manifest.version,
         projectId: ox.projectId != null ? ox.projectId : null,
         releaseId: ox.releaseId != null ? ox.releaseId : null,
@@ -597,7 +599,41 @@ function createAppUpdateController({ app, config, dataDir, currentVersion, sendT
         projectName: ox.projectName || openxSource.projectName() || '',
         file: ox.file || asset.file,
         kind: state.quiet ? 'quiet-update' : 'manual-update',
-      })).then(applyOpenxRecordChange).catch(() => {});
+      };
+      const isUpgrade = compareVersions(manifest.version, currentVersion) > 0;
+      if (isUpgrade && dataDir) {
+        try { noteUpgradeSpan({ dataDir, fromVersion: currentVersion, toVersion: manifest.version }); } catch (_) {}
+      }
+      // 异步拉取索引前先把主目标同步落盘 pending，确保 3 秒内秒点重启也不会漏记目标版本。
+      if (typeof recorder.enqueuePending === 'function') {
+        try { recorder.enqueuePending(primaryTarget); } catch (_) {}
+      }
+      void (async () => {
+        let batch = null;
+        if (isUpgrade && typeof recorder.recordBatch === 'function') {
+          try {
+            const pages = await openxSource.loadPages({ fetchImpl: resolveFetch(fetchImpl), env, timeoutMs: 3000 });
+            const items = collectUpgradeBatch({
+              pages,
+              fromVersion: currentVersion,
+              toVersion: manifest.version,
+              targetItem: primaryTarget,
+              projectName: primaryTarget.projectName,
+              recorder,
+            });
+            if (items.length >= 2) batch = items;
+          } catch (_) { /* 索引不可用时静默回落单条记账，剩余跨度由重启后补记 */ }
+        }
+        if (batch) {
+          const br = await recorder.recordBatch(batch);
+          const primaryKey = openxSource.normVersion(manifest.version);
+          const hit = (Array.isArray(br && br.results) ? br.results : []).find(r => r && openxSource.normVersion(r.version) === primaryKey);
+          applyOpenxRecordChange(hit || { version: primaryKey, status: br && br.status === 'recorded' ? 'recorded' : 'failed' });
+        } else {
+          const r = await recorder.record(primaryTarget);
+          applyOpenxRecordChange(r);
+        }
+      })().catch(() => {});
     }
     return readyState;
   }

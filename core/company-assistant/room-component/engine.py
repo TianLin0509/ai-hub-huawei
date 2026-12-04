@@ -1064,27 +1064,107 @@ class Booker:
         return "unknown", "点了预定但页面没有给出成功或失败提示"
 
 
+# 登录窗口专用（2026-12-04）：预定表单可见且页面上没有可见的密码框才算登好；登录页即便用了同一套输入框样式也不会被误判成功。
+JS_LOGIN_STATE = """() => {
+  const seen = el => !!(el && el.offsetWidth > 0 && el.offsetHeight > 0);
+  return { form: seen(document.querySelector('input.ev_textField_input')),
+           pwd: [...document.querySelectorAll('input[type=password]')].some(seen) };
+}"""
+
+# 登录窗口底部的提示条（只在这次登录用的浏览器里加，不挡点击）：说清在这里登录、登好自动关闭、可以直接关窗。
+LOGIN_HINT_TEXT = "请在此窗口完成会议室网页登录（工号密码或扫码都可以），登录成功后窗口会自动关闭并回到 Hub；不想登了直接关掉窗口即可。"
+JS_LOGIN_HINT = """(text) => {
+  if (window.top !== window) return;
+  const put = () => {
+    if (!document.body || document.getElementById('msz-login-hint')) return;
+    const bar = document.createElement('div');
+    bar.id = 'msz-login-hint';
+    bar.textContent = text;
+    bar.style.cssText = 'position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:2147483647;'
+      + 'max-width:760px;padding:8px 16px;border-radius:8px;background:#1f2937;color:#fff;opacity:.92;'
+      + 'font:14px/1.5 "Microsoft YaHei",sans-serif;box-shadow:0 2px 8px rgba(0,0,0,.25);pointer-events:none;';
+    document.body.appendChild(bar);
+  };
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', put); else put();
+}"""
+
+
+def _open_pages(ctx, gone=None):
+    """登录浏览器里还开着的标签页；浏览器确实断开（gone 里记了 context 的 close 事件）时返回空表。
+    读标签页偶尔出错而浏览器还连着时返回 None：这一轮不下结论，下一轮再看，不当成用户关了窗口。
+    （持久化资料夹启动的 context 没有 browser 对象可查 is_connected，用 close 事件判断断开。）"""
+    try:
+        return [p for p in ctx.pages if not p.is_closed()]
+    except Exception:
+        return [] if gone and gone.get("closed") else None
+
+
+def _no_query(text):
+    """日志里的网址只留到路径：去掉 ? 和 # 之后的部分（统一登录跳转的参数里可能带一次性令牌）。"""
+    return re.sub(r"(https?://[^\s?#]+)[?#][^\s]*", r"\1", str(text))
+
+
+def _login_state(page, timeout_ms=5000):
+    """读一页的登录状态，最多等 timeout_ms；页面卡住或正在跳转时返回 None，不让盯梢循环卡死。"""
+    try:
+        h = page.wait_for_function(f"() => JSON.stringify(({JS_LOGIN_STATE})())", polling=200, timeout=timeout_ms)
+        return json.loads(h.json_value())
+    except Exception:
+        return None
+
+
+def _closed_error(e):
+    return any(k in str(e) for k in ("has been closed", "Target closed", "Browser closed"))
+
+
 def interactive_login(cfg, log, stop_event, timeout=600):
-    """弹出浏览器让用户手动登录；看到预定表单即判定登录成功并自动关闭。"""
+    """弹出浏览器让用户登录（免密直接通过，不能免密时在窗口里手动登录）；看到预定表单即判定登录成功并自动关闭。
+
+    2026-12-04「点登录后网页弹出马上闪退」：以前打开会议室网址一出错（统一登录跳转被打断、内网暂时不通等）
+    就直接走 finally 关掉浏览器，只盯第一个标签页，登录跳到新标签、原标签被关也当成「窗口被关闭」。
+    现在只有三种情况才收窗：看到预定表单（登录成功）、用户把浏览器窗口全关了、10 分钟超时；
+    打开出错时窗口保持打开，把原因写进日志，用户可以在窗口里刷新或手动登录。
+    timeout 从打开网址算起、含打开网址的时间（Hub 侧盯梢上限按「浏览器资料夹最多等 2 分钟 + 10 分钟 + 收尾」留了余量）。
+    """
     b = Booker(cfg, log, stop_event, None)
+    gone = {"closed": False}
     try:
         b.launch(headless=False)
-        b.page.goto(b.url, wait_until="domcontentloaded", timeout=60000)
-        log("已打开浏览器：请在弹出的窗口里完成工号/密码登录，登录成功后会自动关闭")
+        try:
+            b.ctx.on("close", lambda *_: gone.update(closed=True))
+        except Exception:
+            pass
+        try:
+            b.ctx.add_init_script(script=f"({JS_LOGIN_HINT})({json.dumps(LOGIN_HINT_TEXT, ensure_ascii=False)})")
+        except Exception:
+            pass
         end = time.time() + timeout
+        try:
+            b.page.goto(b.url, wait_until="domcontentloaded", timeout=60000)
+        except Exception as e:
+            # 打开途中用户就把窗口关了：按「窗口被关闭」收尾，不当成网页打不开。
+            now_pages = _open_pages(b.ctx, gone)
+            if gone["closed"] or now_pages == [] or (now_pages is None and _closed_error(e)):
+                log("登录窗口被关闭", "warn")
+                return False
+            log(f"会议室页面没能直接打开：{_no_query(_short(e))}。登录窗口保持打开，可在窗口里刷新或手动登录", "warn")
+        log("已打开浏览器：请在弹出的窗口里登录（工号密码或扫码都可以），登录成功后会自动关闭")
         while time.time() < end:
             if stop_event.is_set():
                 return False
-            if b.page.is_closed():
+            pages = _open_pages(b.ctx, gone)
+            if pages is None:
+                time.sleep(1)
+                continue
+            if not pages:
                 log("登录窗口被关闭", "warn")
                 return False
-            try:
-                if b.page.evaluate(JS_PAGE_STATE)["form"]:
+            for page in pages:
+                st = _login_state(page)  # 正在跳转或页面卡住时为 None，下一轮再看
+                if st and st["form"] and not st["pwd"]:
                     log("登录成功，已看到预定表单", "ok")
                     time.sleep(1.5)
                     return True
-            except Exception:
-                pass
             time.sleep(1)
         log("等待登录超时（10 分钟）", "warn")
         return False

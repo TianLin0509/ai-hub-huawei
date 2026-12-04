@@ -67,13 +67,20 @@ function createResumeSessionHandler(deps) {
     resumeOpts.codexMcpEntries = [...(resumeOpts.codexMcpEntries || []), entry];
   }
 
+  // 唤醒途中会话被永久删除（delete-session / 群聊删成员 / 关会议室）：每个异步步骤之后短路，不再做登录、预约和启动。
+  const stopIfDeleted = id => {
+    if (sessionManager.isSessionDeleted?.(id)) throw Object.assign(new Error('会话已删除，不再启动'), { code: 'session-deleted' });
+  };
+
   async function openSession(meta, runtimeOptions = {}) {
     if (!meta || !meta.hubId) return null;
+    stopIfDeleted(meta.hubId);
     // 功能身份只认磁盘记录：先去掉渲染层传来的 featureAgent / 选型 / 网关标记（磁盘记录稍后合并时带回自己的）。
     meta = { ...withoutFeatureIdentity(meta), ...(meta.launchOverrides ? { launchOverrides: withoutFeatureIdentity(meta.launchOverrides) } : {}) };
     // 能力探测也属于本次唤醒；在途登记覆盖它，不能在探测期间误报可重试。
     if (require('../../core/cli-capabilities').providerForKind(meta.kind)) {
       await require('../../core/codeagent-capabilities').prepareForKind(meta.kind);
+      stopIfDeleted(meta.hubId);
     }
     // 只消费本次调用提供的覆盖，磁盘里的历史选型标记不代表新的操作意图。
     const launchOverrides = meta.launchOverrides;
@@ -88,13 +95,16 @@ function createResumeSessionHandler(deps) {
       const authMeta={...(savedAtAuth ? { ...savedAtAuth, apiGatewayRoute: undefined } : meta), ...(launchOverrides || {}), ...(gatewayAtAuth || {})};
       if (!gatewayAtAuth) delete authMeta.apiGatewayRoute;
       await ensureLaunchAuth(authMeta.kind || 'claude',{...authMeta,model:sessionModelId(authMeta)});
+      stopIfDeleted(reservedId);
     }
     // 打开、唤醒前先把占用登记里别的进程的启动时间异步查好（占用核对要用）：后面的同步核对只读缓存，
     // 主线程不再同步等 powershell（2026-12-04 低配实测：换页时一次同步查询拖满 5 秒超时）。
     try { await sessionManager._openOwners?.()?.prefetchBirths?.(); } catch { /* 查不到时同步核对按身份不明走安全分支 */ }
+    stopIfDeleted(reservedId);
     // 会话登记库短暂被占（另一个 Hub 正在写）时隔一会儿再试，不直接报数据库错误。
     const reservation=await require('../../core/session-open-ownership').retryWhenOwnershipBusy(()=>sessionManager.reserveSessionOpen?.(reservedId));
     try {
+    stopIfDeleted(reservedId);   // 预约期间被删：finally 里按原预约释放
     // This window may have been idle since before another Hub's last turn.
     // Resume the persisted authoritative identity, never its boot-time copy.
     const saved = require('../../core/session-store').loadSessionFile(meta.hubId,{strict:true});
@@ -167,6 +177,7 @@ function createResumeSessionHandler(deps) {
         throw new Error('助理恢复配置不可用，未启动替代会话');
       }
       resumeOpts = await deps.prepareAssistantResume(meta);
+      stopIfDeleted(reservedId);
     }
     // AI 编排员：恢复时重新挂上编排工具（同一会话身份）。
     if (meta.purpose === 'hub-orchestrator' && typeof deps.prepareOrchestratorResume === 'function') {

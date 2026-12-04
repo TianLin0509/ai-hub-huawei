@@ -1,15 +1,15 @@
 {
   "app": "mishu-terminator",
-  "version": "2.1.8",
+  "version": "2.1.9",
   "shell": 1,
-  "date": "2026-11-28",
+  "date": "2026-12-04",
   "notes": [
-    "读取会议室停在登录页时把登录状态记为失效"
+    "登录窗口在会议室网页打不开或跳转时不再自动关闭，可在窗口里手动登录"
   ],
   "code": {
-    "file": "msz-code-2.1.8.zip",
-    "size": 83158,
-    "sha256": "97b65a4c6bfe5308be2387823c049fd998ca544b76131ceee19697fc4b4d1ea5"
+    "file": "msz-code-2.1.9.zip",
+    "size": 85193,
+    "sha256": "795e267f70fa16a55f4e88fac2d0e05e3c15d5dbe83a23fc1a4f0bb0d8c5ba28"
   },
-  "signature": "dd892bfb8f79159a9c72b9c71ce565ca7173d7e4a7e77cb20ea7d7bec3a3f21c3c7f571d3e10cabaf923f9701d5de29023a4fc10f2c7961aa7ebcee263d2ef05"
+  "signature": "953c96e82beae9460efd03bae96bbb33133285c33638bcf89db16d19b5c4de7983f85eda8d489a360814fa9efb0c7186a1a0dcd785bfdfc21400152db6fdfe0a"
 }

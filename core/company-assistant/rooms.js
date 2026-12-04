@@ -9,7 +9,9 @@ const S = require('./room-schedule');
 const { RoomOfflineRetry } = require('./room-offline-retry');
 
 const SOON_MS = 10 * 60000;   // 订到的会开始前 10 分钟，桌宠提醒一次
-const SEEN_KEEP = 200;        // 抢订结果去重表保留的条数
+const SEEN_KEEP = 200;
+// Hub 盯登录结果的上限，必须大于组件登录的最长时长（资料夹锁 2 分钟 + 等登录 10 分钟），否则会提前判结束、提前恢复守护。
+const ROOM_LOGIN_WATCH_MS = 13 * 60000;        // 抢订结果去重表保留的条数
 const RULES = ['主题', '开始时间', '时长小时', '时长分钟', '优先会议室', '抢订日', '抢订设置', '会后动作', '系统', '高级', '地域'];
 function readJson(file, fallback) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); }
@@ -25,12 +27,19 @@ function loginFailure(logs) {
   const text = String(logs || ''), at = text.lastIndexOf('打开浏览器供你登录');
   if (at < 0) return null;
   const tail = text.slice(at);
-  if (/登录成功/.test(tail)) return null;
+  // 组件开窗时的提示语里就有「登录成功后会自动关闭」，不能算成功（2026-12-04：以前因此关窗、超时都不给提示和「重试登录」）。
+  if (/登录成功(?!后)/.test(tail)) return null;
   const raw = ((/打开登录浏览器失败[：:]\s*([^\r\n]+)/.exec(tail) || [])[1] || '').trim();
-  const issue = (reason, hint) => ({ reason, hint, raw: raw.slice(0, 200) });
+  // 组件 2.1.9 起打开会议室网址出错时不再关窗，原因记一条 warn，收尾时一起说。
+  const nav = ((/会议室页面没能直接打开[：:]\s*([^\r\n。]+)/.exec(tail) || [])[1] || '').trim();
+  const issue = (reason, hint) => ({ reason, hint, raw: (raw || nav).slice(0, 200) });
+  // 打开途中用户就关了窗口，Playwright 报的是英文「…has been closed」：按关窗说，不当成网页或浏览器打不开。
+  const closedWhileOpening = s => /has been closed|Target closed|Browser closed/i.test(s);
+  if ((raw && closedWhileOpening(raw)) || (nav && closedWhileOpening(nav))) return issue('登录窗口被关掉了，还没登录成功', '点「重试登录」再开一次，登录成功后窗口会自动关');
   if (/资料夹|already in use|ProcessSingleton/i.test(raw)) return issue('会议室登录用的浏览器还开着（上次的登录窗口或后台抢订的浏览器没退干净），新的登录窗口打不开', '关掉那个浏览器窗口（任务栏里的 Edge），再点「重试登录」');
   if (/找不到可用的浏览器/.test(raw)) return issue('这台电脑上 Edge 和 Chrome 都没能启动', '先确认 Edge 能正常打开，再点「重试登录」；仍不行请点「一键反馈」');
   if (raw) return issue('登录浏览器没能打开：' + raw.slice(0, 120), '点「重试登录」；仍不行请点「一键反馈」');
+  if (nav && /登录窗口被关闭|等待登录超时/.test(tail)) return issue('会议室网页没能打开（' + nav.replace(/^Page\.goto:\s*/, '').replace(/\s+at\s+\S+$/, '').slice(0, 80) + '），窗口里也没完成登录', '确认电脑连着公司内网后点「重试登录」；窗口里可以刷新页面，或直接用工号密码、扫码登录');
   if (/登录窗口被关闭/.test(tail)) return issue('登录窗口被关掉了，还没登录成功', '点「重试登录」再开一次，登录成功后窗口会自动关');
   if (/等待登录超时/.test(tail)) return issue('10 分钟内没完成登录，登录窗口已自动关闭', '点「重试登录」再开一次');
   return null;
@@ -100,7 +109,7 @@ class RoomBooking {
     const runtime = this.runtimeState();
     return { available: !!this.deps.roomCommand || runtime.installed, download: runtime, embedded: true, preparing: !!this.starting,
       connected: !!live, running: !!(live && helper.running), mode: live ? helper.mode : null,
-      loginNeeded: !!helper?.loginNeeded, loginBusy: !!(live && helper.loginBusy), loginIssue: this.loginIssue || null, loginWatching: !!this.loginWatch,
+      loginNeeded: !!helper?.loginNeeded, loginBusy: !!(live && helper.loginBusy), loginIssue: this.loginIssue || null, loginWatching: !!this.loginWatch, loginSince: this.loginWatch?.since || null,
       rules: helper?.rules || null, phases: live ? helper.phases : {}, nextOpen: helper?.nextOpen,
       error: this.preparationError || this.error, external: this.blockedExternal ? (this.external || []) : [], home: this.home(), enabled: !!this.settings().enabled,
       ...this.scheduleState(helper), events: (this.a.state().roomEvents || []).map(e => ({ ...e, record: this.offlineRetry.decorate(e.record), slot: slotText(e.record) })) };
@@ -420,12 +429,12 @@ class RoomBooking {
         title: '会议室自动抢订需要重新开启', text: '为登录暂停的守护没能自动恢复：' + e.message + '。打开会议室页点「启动守护」即可。' });
     });
   }
-  // 登录浏览器打开后盯一下结果（最多 11 分钟，组件自己 10 分钟超时）：结束时成功就清提示，失败把组件日志里的原因翻成人话；
+  // 登录浏览器打开后盯一下结果（最多 13 分钟：组件等浏览器资料夹最多 2 分钟 + 等登录 10 分钟（含打开网址）+ 收尾余量）：结束时成功就清提示，失败把组件日志里的原因翻成人话；
   // 原来开着守护的，结束后照旧恢复。
   watchLogin({ resume = false } = {}) {
     clearTimeout(this.loginTimer);
-    const token = this.loginWatch = { resume };
-    const startedAt = Date.now(), poll = this.deps.roomLoginPollMs ?? 1000, limit = this.deps.roomLoginWatchMs ?? 11 * 60000;
+    const token = this.loginWatch = { resume, since: this.a.now() };
+    const startedAt = Date.now(), poll = this.deps.roomLoginPollMs ?? 1000, limit = this.deps.roomLoginWatchMs ?? ROOM_LOGIN_WATCH_MS;
     let sawBusy = false;
     const step = async () => {
       if (this.loginWatch !== token) return;
@@ -619,4 +628,4 @@ function slotStart(r = {}) {
   return Number.isFinite(at) ? at : null;
 }
 const booked = r => /成功|已预订|已预定|抢到/.test(String(r['状态'] || ''));
-module.exports = { RoomBooking, RULES, readJson, slotText, slotStart, SOON_MS, loginFailure };
+module.exports = { RoomBooking, RULES, readJson, slotText, slotStart, SOON_MS, loginFailure, ROOM_LOGIN_WATCH_MS };

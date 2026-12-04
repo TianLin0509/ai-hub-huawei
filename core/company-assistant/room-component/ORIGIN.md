@@ -1,5 +1,16 @@
 # Secretary control component
 
+2026-12-04: current signed control package is **2.1.9**. The login window no
+longer closes when opening the room URL fails (interrupted sign-in redirect,
+network error); the reason is logged and the window stays open for manual
+sign-in (password or QR). Success needs the booking form visible with no
+visible password field, any open tab counts, and only success, the user closing
+every tab, or the 10-minute timeout end the login. A non-clickable hint bar is
+added to pages in that login browser only. Browser regression (headless, local
+fixture): `python tests/room-login-window-test.py`; Hub chain:
+`ROOM_LOGIN_PYTHON=<python with PyQt5+playwright> node tests/e2e-company-rooms-login-manual.js`
+and `node tests/e2e-company-rooms-login-ui.js`.
+
 2026-11-22: current signed control package is **2.1.5** (same build path as
 2.1.4). It adds an optional room area (`地域`: 国家/地区 / 城市 / 楼宇). When set,
 the booking dialog's cascading area selects are switched level by level and

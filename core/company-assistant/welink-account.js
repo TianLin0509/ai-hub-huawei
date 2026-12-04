@@ -15,7 +15,7 @@ const ACCOUNT = /^[A-Za-z]{0,3}\d{5,10}$|^[A-Za-z][\w.-]{1,39}$/;
 const norm = v => String(v || '').trim().toLowerCase();
 const valid = v => ACCOUNT.test(String(v || '').trim()) && !/^(?:null|none|undefined)$/i.test(String(v || '').trim());
 // 同一个人的工号有几种写法：8 位纯数字（00200002）与带首字母的 W3 账号（x00200002）、合作方 wx1234567 与 lwx1234567。
-// 数字部分相同、且一方没有字母前缀或一方前缀是另一方的结尾，就算同一个账号（审查 #1：否则会反复让人重登）。
+// 数字部分相同、且前缀只差最前面一个字母（无前缀 ↔ 单字母、wx ↔ lwx），就算同一个账号（审查 #1：否则会反复让人重登；12-04 收紧见下）。
 const EMP = /^([a-z]{0,3})(\d{5,10})$/;
 function same(a, b) {
   const na = norm(a), nb = norm(b);
@@ -23,7 +23,12 @@ function same(a, b) {
   if (na === nb) return true;
   const ma = EMP.exec(na), mb = EMP.exec(nb);
   if (!ma || !mb || ma[2] !== mb[2]) return false;
-  return !ma[1] || !mb[1] || ma[1].endsWith(mb[1]) || mb[1].endsWith(ma[1]);
+  // 2026-12-04 收紧（审查 P2）：前缀只允许差「最前面一个字母」——无前缀 ↔ 单字母（00200002 / x00200002）、wx ↔ lwx；
+  // 不再让无前缀配上 wx/lwx、也不让 x 配上 wx（短前缀不追长前缀），免得不同人的同数字账号被认成一个人。
+  const [pa, pb] = ma[1].length <= mb[1].length ? [ma[1], mb[1]] : [mb[1], ma[1]];
+  if (pa === pb) return true;
+  if (pb.length !== pa.length + 1 || !pb.endsWith(pa)) return false;
+  return pa.length === 0 ? pb.length === 1 : pa.length >= 2;
 }
 
 function appData(env) { return env.APPDATA || (env.USERPROFILE ? path.join(env.USERPROFILE, 'AppData', 'Roaming') : ''); }

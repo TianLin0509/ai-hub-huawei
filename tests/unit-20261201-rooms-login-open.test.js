@@ -112,7 +112,8 @@ test('#22 组件日志的几种结局翻成人话；登录成功不报', () => {
   assert.match(loginFailure('打开浏览器供你登录…\n打开登录浏览器失败：找不到可用的浏览器（Edge、Chrome 都没启动成功）：x').reason, /Edge 和 Chrome 都没能启动/);
   assert.match(loginFailure('打开浏览器供你登录…\n登录窗口被关闭').reason, /被关掉/);
   assert.match(loginFailure('打开浏览器供你登录…\n等待登录超时（10 分钟）').reason, /10 分钟内没完成登录/);
-  assert.match(loginFailure('打开浏览器供你登录…\n打开登录浏览器失败：Target page, context or browser has been closed').reason, /没能打开：Target page/);
+  assert.match(loginFailure('打开浏览器供你登录…\n打开登录浏览器失败：Target page, context or browser has been closed').reason, /登录窗口被关掉了/, '打开途中关窗按关窗说（2026-12-04 审查 r2）');
+  assert.match(loginFailure('打开浏览器供你登录…\n打开登录浏览器失败：net::ERR_FAILED').reason, /没能打开：net::ERR_FAILED/);
   assert.equal(loginFailure('旧日志：打开登录浏览器失败：x\n打开浏览器供你登录…\n登录成功'), null, '只看最近一次');
 });
 

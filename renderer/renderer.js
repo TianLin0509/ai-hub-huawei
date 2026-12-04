@@ -12483,6 +12483,8 @@ async function resumeDormantSession(hubId, opts = {}) {
     dormant._resumePending = false;
     paintSidebarResumePending(hubId, false);
     scheduleSessionListRender();
+    // 唤醒途中用户把会话永久删了：主进程拒绝再拉起（session-deleted），这里安静结束，不弹「未能启动」。
+    if (!sessions.has(hubId)) return null;
     throw error;
   }
   dormantResumeWatch.finish(hubId);

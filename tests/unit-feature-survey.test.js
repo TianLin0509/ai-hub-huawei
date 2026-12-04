@@ -160,7 +160,7 @@ test('活动阶段每次重算：进行中显示剩余天数，结束后按钮�
 });
 
 test('Antigravity P2：待核实可强制重试、转一键反馈带上标题、不可点按钮置灰', () => {
-  const src = fs.readFileSync(path.join(ROOT, 'renderer/feature-survey.js'), 'utf8');
+  const src = fs.readFileSync(path.join(ROOT, 'renderer/feature-survey.js'), 'utf8').replace(/\r\n/g, '\n');
   assert.ok(src.includes('forceRetryAfterUncertain: !!force'), '强制重试交给内源通道跳过防重复锁');
   assert.ok(src.includes("void open({ description: `${input.title}\n\n${input.description}`, title: input.title"), '标题进正文首行与标题框');
   const css = fs.readFileSync(path.join(ROOT, 'renderer/styles/issue-reward.css'), 'utf8');

@@ -385,6 +385,8 @@ function registerSessionIpc(ipcMain, deps) {
     try {
       const edit = () => {
         lastResizeBySid.delete(sessionId);
+        // 先登记删除再关：正在唤醒的会话（CLI 还没起）关不到，靠这个登记拦住随后的拉起，不留孤儿进程。
+        sessionManager.markSessionDeleted?.(sessionId);
         sessionManager.closeSession(sessionId);
         return { ok: true, sessionId, action: 'deleted' };
       };
