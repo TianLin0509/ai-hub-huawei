@@ -6791,12 +6791,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
     }
     const skillWarning = override ? null : skillComposer.installationWarning(skillComposer.selectedSkill(inputBox), sessions.get(sessionId));
     if (skillWarning) showToast(skillWarning, 'warning');
-    const acpSession=sessions.get(sessionId);
-    if(acpSession?.runtimeBackend==='acp') {
-      try {const {imagePaths,validateImages}=require('../core/acp-attachments');
-        validateImages(imagePaths(userText),acpSession.currentModel?.id,acpSession.acpCapabilities);
-      }catch(error){commandFeedback.show('图片未发送',error.message,true);return;}
-    }
+    // ACP 会话里的图片路径不在发送前拦（2026-12-04）：模型不读图或超上限时主进程只是不附带图片，原文照常发出（core/acp-attachments.js planImages）。
     // 结构化会话（只对 channelPrimary=structured）的斜杠命令先分流（core/slash-command-route.js）：
     // 卡片里办（选择框、命令清单、改权限档、没有的命令、拦下的命令）/ 交给引擎 / 需要真实终端（插「需要终端」卡，原文留在输入框）。
     // 多行输入不分流，照旧交给引擎。

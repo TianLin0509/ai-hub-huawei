@@ -327,13 +327,19 @@ class AcpSession extends EventEmitter {
     this.apply({ type: 'request', threadId: this.threadId, request: { ...message,
       params: { ...p, threadId: this.threadId, turnId: this.active.turnId, reason: p.toolCall?.title || '原生工具请求权限' } } });
   }
+  // 图片附件从不拦消息（2026-12-04）：不读图或超上限的图片不作为附件，原文照常作为文字发出；说明挂在这条用户卡片下。
+  _planAttachments(text,options) {
+    if(options.imagesPlanned)return options;
+    const A=require('./acp-attachments');
+    const plan=A.planImages(options.attachments || A.imagePaths(text),this.currentModel,this.capabilities);
+    return {...options,attachments:plan.attach,imageNote:plan.note || options.imageNote || '',imagesPlanned:true};
+  }
   async send(text, options = {}) {
     try {
     if(this.storageError)throw new Error('ACP 历史保存失败：'+this.storageError.message);
     await this.start();
     if(typeof text!=='string' || !text.trim())throw new Error('消息不能为空');
-    options={...options,attachments:options.attachments || require('./acp-attachments').imagePaths(text)};
-    require('./acp-attachments').validateImages(options.attachments,this.currentModel,this.capabilities);
+    options=this._planAttachments(text,options);
     if(this.closed || this.runtime.connection!=='connected')throw new Error('ACP 未连接');
     if(this.storageError)throw new Error('ACP 历史保存失败：'+this.storageError.message);
     if(this.active?.cancelling)throw new Error('正在停止，请等待原生会话确认');
@@ -347,8 +353,7 @@ class AcpSession extends EventEmitter {
   async _send(text, options = {}) {
     if (this.storageError) throw new Error('ACP 历史保存失败，请处理存储问题后恢复：' + this.storageError.message);
     await this.start();
-    options={...options,attachments:options.attachments || require('./acp-attachments').imagePaths(text)};
-    require('./acp-attachments').validateImages(options.attachments,this.currentModel,this.capabilities);
+    options=this._planAttachments(text,options);
     if (typeof text === 'string' && text.trimStart().startsWith('/')) {
       const command=text.trim().split(/\s+/)[0].slice(1);
       if(['new','clear','fork','resume','login','logout'].includes(command)) throw new Error('请使用 Hub 会话菜单管理上下文与账号');
@@ -387,7 +392,6 @@ class AcpSession extends EventEmitter {
     if (typeof text !== 'string' || !text.trim()) throw new Error('消息不能为空');
     const prompt = [{ type: 'text', text }];
     for (const attachment of options.attachments || []) {
-      if (!this.capabilities.promptCapabilities?.image || require('./image-input-support').modelLacksVision(this.currentModel)) throw new Error('当前模型或 Harness 不支持图片，未发送消息');
       if (attachment.type === 'localImage') {
         const ext = path.extname(attachment.path).toLowerCase();
         const mimeType = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif' }[ext];
@@ -402,7 +406,7 @@ class AcpSession extends EventEmitter {
     const beforeRuntime=this.runtime;
     options.beforeStart?.();
     this.items = new Map([[turnId + ':user', { id: turnId + ':user', type: 'userMessage', clientId: id,
-      content: [{ type: 'text', text },...(options.attachments || [])], hubStartedAt: at }]]);
+      content: [{ type: 'text', text },...(options.attachments || [])], hubStartedAt: at, ...(options.imageNote ? { hubNotice: options.imageNote } : {}) }]]);
     this.segment = 0;
     this.history.set(turnId, { id: turnId, status: 'inProgress', model:this.currentModel, hubStartedAt: at, items: [...this.items.values()] });
     this.apply({ type: 'submission', submission: { id, digest, submittedAt: at, status: 'submitting' } });

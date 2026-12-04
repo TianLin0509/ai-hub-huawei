@@ -63,9 +63,9 @@ test('小队发图：不确定能看图的成员给一行提示；不带图或�
   assert.equal(await SquadUI.imageWarning(meeting, `看看这张 ${image}`), '');
 });
 
-test('看图判断与 ACP 发图拦截共用同一个函数：纯文字模型两边都拦', () => {
+test('看图判断与 ACP 附图决定共用同一个函数：纯文字模型不附带图片（不拦消息）', () => {
   const { modelLacksVision } = require('../core/image-input-support');
-  const { validateImages } = require('../core/acp-attachments');
+  const { planImages } = require('../core/acp-attachments');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-acp-img-'));
   const image = path.join(dir, 'a.png');
   fs.writeFileSync(image, 'png');
@@ -74,9 +74,9 @@ test('看图判断与 ACP 发图拦截共用同一个函数：纯文字模型两
     for (const model of ['deepseek-v4-pro', 'glm-5.2', 'qwen3.7-max', 'deepseek-chat']) {
       assert.equal(modelLacksVision(model), true, model);
       assert.equal(imageInputSupport({ kind: 'claude', model }), false, model);
-      assert.throws(() => validateImages(files, model, caps), /不支持图片/, model);
+      assert.deepEqual(planImages(files, model, caps).attach, [], model);
     }
     assert.equal(modelLacksVision('claude-opus-5-5'), false);
-    assert.doesNotThrow(() => validateImages(files, 'claude-opus-5-5', caps));
+    assert.deepEqual(planImages(files, 'claude-opus-5-5', caps).attach, files);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

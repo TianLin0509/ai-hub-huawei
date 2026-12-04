@@ -864,7 +864,7 @@ function renderTurnCardContent(turn, context = {}) {
           ${isProgress && !isSimple ? '<button class="conversation-response-copy" data-action="conversation-response-copy" title="复制本轮当前已收到的完整回复">复制本轮</button>' : renderCardActions(turn, context)}
         </div>
       </div>
-      ${isSimple ? `${stripHtml}${progressHtml ? `<div class="chat-progress-timeline" aria-label="本轮进展">${progressHtml}</div>` : ''}${permHtml}${filesHtml}<div class="chat-message-bubble${live?.streaming ? ' is-streaming' : ''}">${primaryHtml}${deliveryHtml}</div>${footHtml}` : `${thinkingHtml}${primaryHtml}${deliveryHtml}${toolHtml}${_renderMetaPills(turn)}`}${stoppedEditAction(turn)}${failedRetryAction(turn, context)}
+      ${isSimple ? `${stripHtml}${progressHtml ? `<div class="chat-progress-timeline" aria-label="本轮进展">${progressHtml}</div>` : ''}${permHtml}${filesHtml}<div class="chat-message-bubble${live?.streaming ? ' is-streaming' : ''}">${primaryHtml}${deliveryHtml}</div>${footHtml}` : `${thinkingHtml}${primaryHtml}${deliveryHtml}${toolHtml}${_renderMetaPills(turn)}`}${isUser && turn.hubNotice ? `<div class="turn-user-notice" data-copy-exclude>${escapeHtml(turn.hubNotice)}</div>` : ''}${stoppedEditAction(turn)}${failedRetryAction(turn, context)}
     </div>
   </div>`;
   // 2026-06-28 maintainer · 深空灰气泡皮肤：气泡背景挂在 .turn-body 上，故把工具簇与 meta-pills

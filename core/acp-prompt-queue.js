@@ -27,7 +27,8 @@ class AcpPromptQueue {
     }
     if(s.active?.id===id) {if(s.active.digest!==digest)throw new Error('同一提交 ID 的正文或附件已变化');return s.active.ack;}
     if(this.records.length>=20 || this.records.reduce((n,r)=>n+r.text.length,0)+text.length>2*1024*1024)throw Object.assign(new Error('待发送消息已满，请先处理队列'),{notSent:true});
-    const record={id,digest,text,attachments:options.attachments || [],status:'queued',createdAt:Date.now()};
+    // 图片附带计划随记录保存并透传（2026-12-04）：_send 不再重新规划，卡片下的灰字说明不丢。
+    const record={id,digest,text,attachments:options.attachments || [],...(options.imagesPlanned?{imagesPlanned:true,imageNote:options.imageNote || ''}:{}),status:'queued',createdAt:Date.now()};
     this.records.push(record);
     try {this.save();}catch(error){this.records=this.records.filter(r=>r!==record);this.publish();error.notSent=true;throw error;}
     if(!s.active && !this.launching)return this.dispatch(record);
@@ -40,6 +41,7 @@ class AcpPromptQueue {
     let durable=false;
     try {
       return await s._send(record.text,{clientSubmissionId:record.id,attachments:record.attachments,
+        ...(record.imagesPlanned?{imagesPlanned:true,imageNote:record.imageNote || ''}:{}),
         onDurable:()=>{durable=true;},
         beforeStart:()=>{
           if(record.status!=='queued' || s.closed)throw new Error('消息已暂停，未发送');
