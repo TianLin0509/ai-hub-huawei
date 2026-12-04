@@ -363,6 +363,7 @@ function createSessionContextMenuController({
               }
               require('./card-edit-resend').clearStoppedTurns(window.localStorage, sid);
               sessions.delete(sid);
+              require('./sticky-notice').removeSessionNotices(document, sid);
               if (getActiveSessionId() === sid) setActiveSessionId(null);
               renderSessionList();
               schedulePersist();
@@ -379,6 +380,8 @@ function createSessionContextMenuController({
             }
             require('./card-edit-resend').clearStoppedTurns(window.localStorage, sid);
             sessions.delete(sid);
+            // 已休眠会话删除时主进程不发 session-closed：它的会话提示在这里一并收掉。
+            require('./sticky-notice').removeSessionNotices(document, sid);
             if (getActiveSessionId() === sid) setActiveSessionId(null);
             renderSessionList();
             schedulePersist();

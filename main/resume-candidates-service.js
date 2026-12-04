@@ -17,6 +17,9 @@ function createResumeCandidatesService({ ipcMain, dataDir, sessionManager, sendT
     return {
       processAlive: !!(entry && entry.pty && !entry.confirmedExit),
       turnActive: !!(entry && entry.agentTurnActive),
+      // 本回合已收到完成事件（Stop 回执 / 回合完成）；之后又开了新回合的不算。
+      turnCompletedAt: entry && Number(entry.agentTurnCompletedAt) >= (Number(entry.agentTurnStartedAt) || 0) ? Number(entry.agentTurnCompletedAt) || 0 : 0,
+      backgroundTasks: Number(info.nativeBackgroundTasks) || 0,
       cliExitedToShell,
       needsInput: info.needsUserInput === true || info.attentionState === 'needs-input' || info.modelConfirmationRequired === true,
       userInputAt: Number(entry && entry.lastInputAt) || 0,

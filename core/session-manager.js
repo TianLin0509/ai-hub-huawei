@@ -64,6 +64,13 @@ const RING_BUFFER_BYTES = 1024 * 1024;
 const { TerminalRingBuffer } = require('./terminal-ring-buffer');
 const ptyJobForAllKinds = () => String(process.env.AI_HUB_WIN32_JOB_PTY || '').toLowerCase() === 'all';
 const TERMINAL_RING = Symbol('terminalRing');
+// 回合「正常答完」：排除失败、中止、异常收尾（截断 / 拒答 / 上下文满）和 Stop 后 30 秒兜底收口（core/stop-pending-settle.js）。
+const ABNORMAL_TURN_STOPS = new Set(['max_tokens', 'refusal', 'model_context_window_exceeded', 'pause_turn']);
+function isNormalTurnCompletion(event = {}) {
+  if (event.status && event.status !== 'completed') return false; // 原生会话：interrupted / failed 都不算答完
+  return !event.failedAt && !event.abortedAt && !event.error && event.message !== 'stop-hook-settled'
+    && !ABNORMAL_TURN_STOPS.has(event.stopReason) && !ABNORMAL_TURN_STOPS.has(event.result && event.result.stop_reason);
+}
 // Swap a session entry's `ringBuffer` string for an accessor backed by a
 // TerminalRingBuffer, keeping its current contents. Readers and assignments
 // keep working on plain strings.
@@ -3374,6 +3381,7 @@ class SessionManager extends EventEmitter {
       // enough to prove that an agent actually started a turn.
       agentTurnStartSeq: 0,
       agentTurnStartedAt: 0,
+      agentTurnCompletedAt: 0,
       agentTurnStartSource: null,
       startedAt: now,
       lastInputAt: 0,
@@ -5132,15 +5140,21 @@ try {
     if (runtime.connection !== 'connected' || runtime.submission?.status === 'unknown') return false;
     entry.serveTurnBusy = false;
     entry.agentTurnFinishedAt = Number(runtime.completedAt) || Date.now();
+    // Lite 没有终端钩子，答完时刻同步记给巡检判停（失败 / 中止不算答完）。
+    if (!['failed', 'error', 'interrupted', 'aborted'].includes(runtime.state)) entry.agentTurnCompletedAt = entry.agentTurnFinishedAt;
     return true;
   }
 
   noteAgentTurnFinished(sessionId, event = {}) {
     const s = this.sessions.get(sessionId);
-    if (!s || !s.agentTurnActive) return false;
+    if (!s) return false;
     if (s.agentTurnId && event.turnId && s.agentTurnId !== event.turnId) return false;
     const at = Number(event.completedAt || event.abortedAt || event.failedAt) || Date.now();
-    if (at < s.agentTurnStartedAt) return false;
+    if (at < (Number(s.agentTurnStartedAt) || 0)) return false;
+    // 正常答完的时刻：巡检判停据此认「没写结束原因的末条回复已答完」（core/auto-resume/patrol-judge.js）。
+    // 失败、中止、异常收尾（截断 / 拒答）、Stop 后 30 秒兜底收口都不算答完；漏了开工钩子（不在回合中）的完成事件照样记。
+    if (isNormalTurnCompletion(event)) s.agentTurnCompletedAt = Math.max(Number(s.agentTurnCompletedAt) || 0, at);
+    if (!s.agentTurnActive) return false;
     s.agentTurnActive = false;
     s.agentTurnFinishedAt = at;
     const runtimeChanged = require('./codex-pty-runtime').observeCodexPtyRuntime(s, {

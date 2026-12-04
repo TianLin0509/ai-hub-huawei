@@ -3,7 +3,8 @@
 //
 // 输入：state（transcript-state.summarize 的结果）+ facts（运行事实，线上由主进程填；回放里能推的推、推不了的留空）：
 //   now, role('lead'|'member'|null), kind（后端）, processAlive(true/false/null), interruption('hub-restart'|'cli-reopen'|null),
-//   turnActive, needsInput, userInputAt, draftPending, intent（停止意图）, closed, autoResumeDisabled
+//   turnActive, needsInput, userInputAt, draftPending, intent（停止意图）, closed, autoResumeDisabled,
+//   turnCompletedAt（Hub 收到的本回合完成事件时刻：Stop 回执 / 回合完成；0 = 没收到）, backgroundTasks（引擎报的在跑后台任务数）
 // 输出：{ stalled:false, code, reason } 或
 //       { stalled:true, action:'remind'|'login'|'quota', cause, label, evidence, thresholdMs, since }
 //       action=remind 给「续跑」按钮；login 只提醒重新登录；quota 只显示「等额度」（交给已有额度续跑 / 换号）。
@@ -15,6 +16,8 @@ const MIN = 60_000;
 // teamWait：组队成员 / 负责人在等队友（见下方 TEAM_ROLES）；加上二次确认，约 3 小时才提醒。
 const THRESHOLD = { fault: 2 * MIN, exited: 1 * MIN, normal: 5 * MIN, lead: 10 * MIN, wait: 30 * MIN, teamWait: 90 * MIN };
 const USER_QUIET_MS = 10 * MIN;
+// Hub 收到的回合完成事件和记录最后一条的时间差容忍（钩子与写记录不同步，通常不到 1 秒）。
+const END_SLACK_MS = 5000;
 const LABEL = {
   'hub-restart': 'Hub 重启', 'cli-reopen': 'CLI 重开', 'api-error': '网络或服务端错误', 'partial-reply': '回复半截',
   'not-started': '送达未开工', compact: '压缩后没接上', 'wait-lost': '等结果没叫醒', 'stage-stop': '阶段汇报后停',
@@ -65,9 +68,16 @@ function judgeStall(state = {}, facts = {}) {
   // HUB-H：CodeAgent 是 Claude Code 衍生、记录同格式，按 Claude 家族判。
   if (!require('../ai-kinds').isClaudeFamily(kind) && !exited) return no('backend-limited', '这个后端一期只看进程退出');
   if (facts.turnActive && !exited && state.lastKind !== 'api-error') return no('working', '正在干活');
+  // 回合结束的硬证据：记录里的结束标记（Stop 回执 stop_hook_summary / turn_duration），或 Hub 收到的回合完成事件
+  // 不早于记录最后一条（之后没有新消息、新通知进来）。没写结束原因的末条回复有它就算答完，不再当「回复半截」（内源 #163、#52 的误报）。
+  const hubDone = Number(facts.turnCompletedAt) > 0 && Number(facts.turnCompletedAt) >= lastAt - END_SLACK_MS;
+  const bgPending = Math.max(Number(state.bgPending) || 0, Number(facts.backgroundTasks) || 0);
+  // 只认「回复没写结束原因」的半截：Hub 已收到完成事件就是答完了（有的命令行不写结束原因）；写到长度上限截断的仍算半截。
+  // 结束标记 / 完成事件只说明「这一轮说完了」，不说明该做的事做完了：压缩后继续、说了等结果、说了接着做仍按末段说法判（审查 P0）。
+  const lastKind = state.lastKind === 'partial-reply' && hubDone && !state.cutOff ? 'turn-end' : state.lastKind;
 
   let cause = null, group = 'normal', action = 'remind', evidence = '';
-  switch (state.lastKind) {
+  switch (lastKind) {
     case 'api-error': {
       const cls = state.errorClass || 'network';
       if (cls === 'quota') { cause = 'quota'; action = 'quota'; group = 'fault'; }
@@ -91,8 +101,10 @@ function judgeStall(state = {}, facts = {}) {
       // 压缩前回合已正常结束：按回合结束那一套判（已交卷 / 等拍板 / 说了等结果），只有写了「压缩后继续」才算没接上。
       if (state.preCompactKind === 'turn-end') {
         if (looksLikeAskingUser(state.lastAssistantText)) return no('asking-user', '最后一条回复在等用户拍板');
+        // 挂着后台任务压缩的：进程没了就没人接结果（同回合结束分支）。
+        if (bgPending > 0 && (exited || facts.interruption)) { cause = facts.interruption ? where : 'cli-reopen'; group = 'exited'; evidence = `挂着 ${bgPending} 个后台任务，进程已经没了`; break; }
         if (COMPACT_CONTINUE.test(String(state.lastAssistantText || '').trim())) { cause = 'compact'; evidence = '写了压缩后继续的标记，压缩完没接上'; break; }
-        if (WAIT_RE.test(tailOf(state.lastAssistantText)) && !(state.bgPending > 0)) {
+        if (WAIT_RE.test(tailOf(state.lastAssistantText)) && !(bgPending > 0)) {
           cause = 'wait-lost'; group = waitGroup(tailOf(state.lastAssistantText), role);
           evidence = group === 'teamWait' ? '组队中说了在等队友结果，压缩后很久没被叫醒' : '说了在等结果，压缩后没有能叫醒它的后台任务'; break;
         }
@@ -102,15 +114,16 @@ function judgeStall(state = {}, facts = {}) {
     case 'turn-end': {
       const said = tailOf(state.lastAssistantText);
       if (looksLikeAskingUser(state.lastAssistantText)) return no('asking-user', '最后一条回复在等用户拍板');
-      if (state.bgPending > 0) {
-        if (exited || facts.interruption) { cause = facts.interruption ? where : 'cli-reopen'; group = 'exited'; evidence = `挂着 ${state.bgPending} 个后台任务，进程已经没了`; break; }
-        return no('waiting-background', `挂着 ${state.bgPending} 个后台任务，进程还在，正常等待`);
+      if (bgPending > 0) {
+        if (exited || facts.interruption) { cause = facts.interruption ? where : 'cli-reopen'; group = 'exited'; evidence = `挂着 ${bgPending} 个后台任务，进程已经没了`; break; }
+        return no('waiting-background', `挂着 ${bgPending} 个后台任务，进程还在，正常等待`);
       }
+      // 软压缩标记先于其他说法判：软压缩收尾的回合必带 Stop 回执，标记写了就是要压缩后接着干。
+      if (COMPACT_CONTINUE.test(String(state.lastAssistantText || '').trim())) { cause = 'compact'; evidence = '写了压缩后继续的标记，之后没接上'; break; }
       if (WAIT_RE.test(said)) {
         cause = 'wait-lost'; group = waitGroup(said, role);
         evidence = group === 'teamWait' ? '组队中说了在等队友结果，很久没被叫醒' : '说了在等结果 / 会被叫醒，但没挂着能叫醒它的后台任务'; break;
       }
-      if (COMPACT_CONTINUE.test(String(state.lastAssistantText || '').trim())) { cause = 'compact'; evidence = '写了压缩后继续的标记，之后没接上'; break; }
       if (CONT_RE.test(said)) { cause = 'stage-stop'; evidence = '说了自己接着做，回合却结束了'; break; }
       return no('delivered', '回合正常结束，没有挂着的事（已交卷）');
     }

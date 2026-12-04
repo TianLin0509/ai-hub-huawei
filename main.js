@@ -1361,7 +1361,8 @@ transcriptTap.on('turn-pending', (ev) => { try { stopPendingSettle.onPending(ev)
 
 transcriptTap.on('turn-aborted', (ev) => {
   if (!ev || !ev.hubSessionId) return;
-  sessionManager.noteAgentTurnFinished(ev.hubSessionId, ev);
+  // 原生会话的中断只带 status + completedAt：补上 abortedAt，免得被记成「正常答完」（巡检判停据此认答完）。
+  sessionManager.noteAgentTurnFinished(ev.hubSessionId, { ...ev, abortedAt: ev.abortedAt != null ? ev.abortedAt : (ev.completedAt != null ? ev.completedAt : Date.now()) });
   completionNotifier.noteTurnAborted(ev);
   const session = sessionManager.getSession(ev.hubSessionId);
   try {

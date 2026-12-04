@@ -42,12 +42,126 @@ function stack(document) {
   return el;
 }
 
+// 属于某个会话的常驻提示（2026-12-05 巡逻）：只在该会话的面板露在屏上时显示；切到别的页面或会话先藏起来，回来再出现。
+// 原先一直挂在右上角，跨页遮住资源页「返回」等页头按钮。只改显示范围，提示本身、文案和次数不变；不带会话的全局提示照旧常显。
+function cssEscape(document, value) {
+  const css = document.defaultView && document.defaultView.CSS;
+  return css && typeof css.escape === 'function' ? css.escape(String(value)) : String(value).replace(/["\\]/g, '\\$&');
+}
+
+// 判「该会话的面板在屏上」：以输入框为锚点；输入框高 0（群聊成员、只读、折叠态）就往上找第一个有尺寸的外层面板。
+// 找不到该会话的输入框时：
+//   有外层锚点（群聊成员：所在群聊面板）就看锚点在不在屏上；
+//   要用户动手的提示（带「打开后台」等按钮）照旧常显——成员卡在等授权时群聊会静默停住，不能藏；
+//   纯说明类提示出现 10 秒内（新建会话、输入框还没挂上）显示，之后藏。
+// 休眠、关闭、删除、进程丢失都会直接收掉提示（removeSessionNotices），不会再把已休眠会话的提示亮到全站。
+const MOUNT_GRACE_MS = 10000;
+function elementOnScreen(document, el) {
+  if (!el || !el.getBoundingClientRect) return false;
+  const r = el.getBoundingClientRect();
+  if (!r.width || !r.height) return false;
+  const hit = document.elementFromPoint(r.left + r.width / 2, r.top + Math.min(r.height / 2, 20));
+  return !!hit && (hit === el || el.contains(hit));
+}
+function sessionOnScreen(document, sessionId, shownAt = 0, item = null) {
+  if (typeof document.querySelectorAll !== 'function' || typeof document.elementFromPoint !== 'function') return true;
+  const bars = [...document.querySelectorAll(`.floating-input-bar[data-session-id="${cssEscape(document, sessionId)}"]`)];
+  if (!bars.length) {
+    if (item && typeof item._stickyAnchor === 'function') {
+      let anchor = null;
+      try { anchor = item._stickyAnchor(); } catch { anchor = null; }
+      return elementOnScreen(document, anchor);
+    }
+    if (item && item.dataset && item.dataset.needsAction === '1') return true;
+    return Date.now() - shownAt < MOUNT_GRACE_MS;
+  }
+  for (const bar of bars) {
+    let anchor = bar;
+    while (anchor && anchor !== document.body) {
+      const r = anchor.getBoundingClientRect();
+      if (r.width && r.height) break;
+      anchor = anchor.parentElement;
+    }
+    if (!anchor || anchor === document.body) continue;
+    const r = anchor.getBoundingClientRect();
+    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + Math.min(r.height / 2, 20));
+    if (hit && (hit === anchor || anchor.contains(hit))) return true;
+  }
+  return false;
+}
+
+function stopScopeWatch(document) {
+  const win = document.defaultView;
+  if (!win) return;
+  if (win.__hubStickyScopeTimer) { win.clearTimeout(win.__hubStickyScopeTimer); win.__hubStickyScopeTimer = null; }
+  if (win.__hubStickyScopeClick && typeof document.removeEventListener === 'function') {
+    document.removeEventListener('click', win.__hubStickyScopeClick, true);
+  }
+  win.__hubStickyScopeClick = null;
+}
+
+// 返回会话提示条数；document.__hubStickyShown 记下其中正显示的条数，供轮询决定快慢。
+function syncSessionScopedNotices(document) {
+  const root = document.getElementById(STACK_ID);
+  let scoped = 0, shown = 0;
+  for (const item of root ? [...root.children] : []) {
+    if (!item.dataset || !item.dataset.sessionId) continue;
+    scoped += 1;
+    const show = sessionOnScreen(document, item.dataset.sessionId, Number(item.dataset.shownAt) || 0, item);
+    const display = show ? 'flex' : 'none';
+    if (show) shown += 1;
+    if (item.style.display === display) continue;
+    item.style.display = display;
+    if (show) item._stickyAutoClose?.resume(); else item._stickyAutoClose?.pause();
+  }
+  try { document.__hubStickyShown = shown; } catch { /* 只读文档对象 */ }
+  return scoped;
+}
+
+// 会话关闭或删除时收掉它的提示（带按钮的不会自动收），没有会话提示后轮询和点击监听随之停止。
+function removeSessionNotices(document, sessionId) {
+  const root = document.getElementById(STACK_ID);
+  if (!root || sessionId == null) return 0;
+  let removed = 0;
+  for (const item of [...root.children]) {
+    if (item.dataset && item.dataset.sessionId === String(sessionId)) { item._stickyAutoClose?.pause(); item.remove(); removed += 1; }
+  }
+  if (![...root.children].some(item => item.dataset && item.dataset.sessionId)) stopScopeWatch(document);
+  return removed;
+}
+
+// 页面切换的入口很多（左栏、快捷键、弹窗），统一用一个轻量轮询兜住；没有会话提示时自动停。点击后立刻再对一次，减少闪现。
+function watchSessionScopedNotices(document) {
+  const win = document.defaultView;
+  syncSessionScopedNotices(document);
+  if (!win || typeof win.setTimeout !== 'function' || win.__hubStickyScopeTimer) return;
+  // 有提示正显示时 400ms 对一次（切走要及时藏）；全都藏着时（会话没打开、群聊成员）降到 2 秒一次，点击时另外立刻对一次。
+  const delay = () => (document.__hubStickyShown ? 400 : 2000);
+  const tick = () => {
+    win.__hubStickyScopeTimer = null;
+    if (!syncSessionScopedNotices(document)) { stopScopeWatch(document); return; }
+    win.__hubStickyScopeTimer = win.setTimeout(tick, delay());
+  };
+  win.__hubStickyScopeTimer = win.setTimeout(tick, delay());
+  if (!win.__hubStickyScopeClick && typeof document.addEventListener === 'function') {
+    win.__hubStickyScopeClick = () => win.setTimeout(() => syncSessionScopedNotices(document), 0);
+    document.addEventListener('click', win.__hubStickyScopeClick, true);
+  }
+}
+
 function showStickyNotice(document, message, level = 'warning', options = {}) {
   const text = String(message || '').trim();
   if (!text) return null;
   const root = stack(document);
   const key = options.key || text;
-  for (const item of root.children) if ((item.dataset.noticeKey || item.dataset.text) === key) return item;
+  for (const item of root.children) {
+    if ((item.dataset.noticeKey || item.dataset.text) !== key) continue;
+    // 同一条提示升级为必须看到的（登录失效、阻断、错误等）：取消按会话显隐，立刻常显。
+    if (options.keepVisible && item.dataset.sessionId) {
+      delete item.dataset.sessionId; item.style.display = 'flex'; item._stickyAutoClose?.resume();
+    }
+    return item;
+  }
   const item = document.createElement('div');
   item.className = 'hub-sticky-notice';
   item.dataset.text = text;
@@ -82,7 +196,9 @@ function showStickyNotice(document, message, level = 'warning', options = {}) {
   });
   close.addEventListener('click', () => {
     if (close.disabled) return;
+    item._stickyAutoClose?.pause();
     item.remove();
+    if (item.dataset.sessionId) syncSessionScopedNotices(document) || stopScopeWatch(document);
     if (options.onClose) Promise.resolve(options.onClose()).catch(error => console.warn('[model-confirmation] 取消失败：', error.message));
   });
   // 错误类（5.5.24）：命中已知问题时在原文下直接给解法；悬停这条提示时出现「问问 Agent」「一键反馈」。
@@ -100,11 +216,23 @@ function showStickyNotice(document, message, level = 'warning', options = {}) {
   // 不常驻：没有要用户点的按钮的，15 秒后自己收起（悬停时不收）；带「登录」等按钮的留到用户处理。
   const autoCloseMs = options.onClose ? 0 : (options.autoCloseMs ?? 15000);
   if (autoCloseMs > 0) {
-    let timer = null;
-    const arm = () => { clearTimeout(timer); timer = setTimeout(() => { if (!item.dataset.action && item.isConnected !== false) item.remove(); }, autoCloseMs); timer?.unref?.(); };
-    item.addEventListener('mouseenter', () => clearTimeout(timer));
-    item.addEventListener('mouseleave', arm);
-    arm();
+    // 计的是「露在屏上的累计时长」：按会话藏起时暂停并扣掉已显示的时间，再露出来按剩余时间接着算（反复切会话也会到点收起）。
+    let timer = null, remaining = autoCloseMs, armedAt = 0;
+    const fire = () => { timer = null; if (!item.dataset.action && item.isConnected !== false) item.remove(); };
+    const run = () => { clearTimeout(timer); armedAt = Date.now(); timer = setTimeout(fire, Math.max(0, remaining)); timer?.unref?.(); };
+    const pause = () => { if (!timer) return; clearTimeout(timer); timer = null; remaining = Math.max(0, remaining - (Date.now() - armedAt)); };
+    item.addEventListener('mouseenter', pause);
+    // 悬停看完再移开：照旧从头给满 15 秒。
+    item.addEventListener('mouseleave', () => { remaining = autoCloseMs; if (item.style.display !== 'none') run(); });
+    item._stickyAutoClose = { pause, resume: () => { if (!timer) run(); } };
+    run();
+  }
+  if (options.sessionId) {
+    item.dataset.sessionId = String(options.sessionId);
+    item.dataset.shownAt = String(Date.now());
+    if (options.needsAction) item.dataset.needsAction = '1';
+    if (typeof options.anchor === 'function') item._stickyAnchor = options.anchor;
+    watchSessionScopedNotices(document);
   }
   return item;
 }
@@ -246,4 +374,4 @@ function registerModelCreationConfirmation(ipcRenderer, document) {
   });
 }
 
-module.exports = { appendActionButton, appendCodeAgentLoginButton, showStickyNotice, showUnavailableModelNotice, registerModelCreationConfirmation, STACK_ID };
+module.exports = { appendActionButton, appendCodeAgentLoginButton, showStickyNotice, syncSessionScopedNotices, removeSessionNotices, showUnavailableModelNotice, registerModelCreationConfirmation, STACK_ID };

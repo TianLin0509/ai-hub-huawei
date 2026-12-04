@@ -1878,7 +1878,7 @@ async function closeSessionAsSleep(sessionId) {
     if (!result || !result.ok) {
       // 不弹模态（D33）：会话状态没变，报错提示说清原因，再点一次关闭即重试。
       showToast((result && result.message) || '关闭休眠失败，会话仍在运行；可再点一次关闭重试。', 'error');
-    }
+    } else require('./sticky-notice').removeSessionNotices(document, sessionId); // 关掉（休眠）后它的「打开后台」类提示已无从处理，一并收掉
     return result || null;
   } catch (error) {
     showToast(`关闭休眠失败：${error && error.message ? error.message : String(error)}`, 'error');
@@ -5815,6 +5815,7 @@ async function switchSessionScene(sessionId, sceneId, inputBox, { fresh }) {
         require('./card-edit-resend').clearStoppedTurns(localStorage, sessionId);
         // 与右键「永久删除」相同：主进程按进程结束发来的 session-closed 会把它标成「进程已退出」留在左侧，这里一并清掉
         sessions.delete(sessionId);
+        require('./sticky-notice').removeSessionNotices(document, sessionId);
         scheduleSessionListRender();
         schedulePersist();
       }
@@ -6337,7 +6338,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
     const s = sessions.get(sessionId);
     const label = s ? require('../core/ai-kinds').getAgentLabel(require('../core/session-capabilities').runtimeKindForSession(s) || s.kind) : '';
     composerAgentTag.textContent = label;
-    composerAgentTag.hidden = !label;
+    if (composerAgentTag.hidden !== !label) composerAgentTag.hidden = !label;
     if (label) composerAgentTag.title = `这个会话由 ${label} 运行`;
   }
 
@@ -6426,7 +6427,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
         void ipcRenderer.invoke?.('codeagent:stop-diagnostic', { sessionId, rendererState, branch: bar._codeagentInputRecovery ? 'existing' : 'direct' })?.catch(() => {});
         showToast('回答已结束', 'info'); return;
       }
-      stopBtn.disabled = true; stopBtn.dataset.stopping = 'true'; stopBtn.textContent = '正在停止…';
+      stopBtn.disabled = true; stopBtn.dataset.stopping = 'true'; stopBtn.dataset.rawLabel = '正在停止…'; stopBtn.textContent = '正在停止…';
       const stoppedCard = turnCardRenderer.latestUserCard(sessionId);
       try {
         const existed = !!bar._codeagentInputRecovery;
@@ -6448,7 +6449,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
         }
       }
       catch { showToast('停止失败，请到终端确认', 'warning'); }
-      finally { stopBtn.disabled = false; delete stopBtn.dataset.stopping; stopBtn.textContent = '停止'; }
+      finally { stopBtn.disabled = false; delete stopBtn.dataset.stopping; stopBtn.dataset.rawLabel = '停止'; stopBtn.textContent = '停止'; }
       return;
     }
     if (stopTarget?.agentRuntime === 'pty' && (isClaudeFamily(stopTarget.kind) || isCodexKind(stopTarget.kind) || require('../core/acp-profiles').isAcpKind(stopTarget.kind))) {
@@ -6537,6 +6538,9 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
     composer.classList.add('has-backend-update-notice');
   }
   composer.append(statusRow, failDetail, infoNotesDetail, quickReplyRow, composerRow, composerRail);
+  // 工具条放不下时按级别让位（先收「Enter 发送」提示，再收紧，最后换行），不出横向滚动条、不截字。
+  // 级别变了让输入框高度偏好（composer-size，下方挂载）按新级别重算整栏高度；回调在下一帧才跑，那时它已挂好。
+  bar._composerFit = require('./composer-fit').mountComposerFit({ window, composer, tuningControls, rail: composerRail, onChange: () => composerSize.apply() });
   const composerTools = require('./composer-tools-menu').mountComposerToolsMenu({composer, tuningControls, bridgeToolbar});
   const composerScene = require('./composer-scene').mountComposerSceneChip({ composer, tuningControls, before: modelChip,
     sessionId, getSession: () => sessions.get(sessionId), ipcRenderer,
@@ -6721,7 +6725,8 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
     const codeagentStop = require('./composer-codeagent-input').codeAgentCanStop(session, getSessionRuntimeTruth(session).state);
     const canStop = isCodeAgentKind(session?.kind) && session.codeagentRunMode !== 'serve' ? codeagentStop : quotaCancel || (status.canStop && composerStopAllowed(session, status.runtime));
     stopBtn.classList.toggle('codeagent-stop', isCodeAgentKind(session?.kind));
-    if (isCodeAgentKind(session?.kind) && !stopBtn.dataset.stopping) stopBtn.textContent = '停止';
+    // 下面几处每秒随时钟重画：值变了才写，免得每秒触发工具条让位的重测和重排（比较记下的中文原文，英文界面 textContent 已被翻译）。
+    if (isCodeAgentKind(session?.kind) && !stopBtn.dataset.stopping && stopBtn.dataset.rawLabel !== '停止') { stopBtn.dataset.rawLabel = '停止'; stopBtn.textContent = '停止'; }
     stopBtn.classList.toggle('visible', canStop);
     stopBtn.dataset.intent = quotaCancel ? 'quota-cancel' : 'interrupt';
     stopBtn.title = quotaCancel ? '取消额度恢复后自动继续' : codeagentStop ? '停止 CodeAgent 并取回提示词' : '中断当前 AI';
@@ -6737,11 +6742,11 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
       supportedEfforts: composerSupportedEfforts(session),
     });
     const webRoute = require('../core/chatgpt-web-models').chatgptWebRoute(session?.currentModel?.id);
-    modelChip.hidden = !rail.model.visible;
+    if (modelChip.hidden !== !rail.model.visible) modelChip.hidden = !rail.model.visible;
     const actualStatus = require('../core/session-actual-model').actualModelStatus(session);
     // 换模型只改了设置文件时，原因放悬停说明（ⓘ），状态行只写一句（2026-11-29 三层轻提示）。
     const actualHint = require('../core/session-actual-model').actualModelHint(session);
-    actualModelLabel.hidden = !actualStatus;
+    if (actualModelLabel.hidden !== !actualStatus) actualModelLabel.hidden = !actualStatus;
     if (actualModelLabel.dataset.rawLabel !== actualStatus + actualHint) {
       actualModelLabel.dataset.rawLabel = actualStatus + actualHint;
       actualModelLabel.textContent = actualHint ? `${actualStatus} ⓘ` : actualStatus;
@@ -6764,7 +6769,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
       if (modelChipLogo.textContent !== initial) modelChipLogo.textContent = initial;
     }
 
-    thinkingChip.hidden = !rail.thinking.visible;
+    if (thinkingChip.hidden !== !rail.thinking.visible) thinkingChip.hidden = !rail.thinking.visible;
     if (rail.thinking.visible) {
       // 比较记下的中文原文而不是 textContent：英文模式下 textContent 已被翻译层换成英文（2026-11-20 i18n）
       const thinkingLabelText = '推理 · ' + require('./ui-labels').effortLabel(rail.thinking.label);
@@ -6782,8 +6787,11 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
     }
 
     const speed = speedControl(session,window.WorkspaceController?.codexModelTuning(session?.currentModel?.id));
-    speedChip.hidden = !!webRoute || !speed.visible;
-    speedChip.textContent = '速度 · ' + speed.label;
+    const speedHidden = !!webRoute || !speed.visible;
+    if (speedChip.hidden !== speedHidden) speedChip.hidden = speedHidden;
+    // 值变了才写：这里每秒随时钟重画一次，照写会让工具条让位逻辑每秒重测（比较记下的中文原文，英文界面 textContent 已被翻译）。
+    const speedText = '速度 · ' + speed.label;
+    if (speedChip.dataset.rawLabel !== speedText) { speedChip.dataset.rawLabel = speedText; speedChip.textContent = speedText; }
     speedChip.setAttribute('aria-label',`速度：${speed.label}`);
     speedChip.setAttribute('aria-pressed',String(speed.tier === 'fast'));
     speedChip.title = speed.reason || '选择标准 / 快速；快速会增加用量或费用';
@@ -6795,14 +6803,15 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
     contextBudget.update(rail.context);
 
     sendBtn.disabled = false;
-    sendHint.hidden = canStop || !contenteditableHasText(inputBox);
+    const hintHidden = canStop || !contenteditableHasText(inputBox);
+    if (sendHint.hidden !== hintHidden) sendHint.hidden = hintHidden;
   }
   bar._paintComposer = paintComposer;
   bar._paintComposerClock = (session,now) => paintComposer(session,now,true);
   paintComposer(sessions.get(sessionId));
   inputBox.addEventListener('input', () => {
-    sendHint.hidden = stopBtn.classList.contains('visible')
-      || !contenteditableHasText(inputBox);
+    const hintHidden = stopBtn.classList.contains('visible') || !contenteditableHasText(inputBox);
+    if (sendHint.hidden !== hintHidden) sendHint.hidden = hintHidden;
   });
 
   const panel = termContainer.closest('.terminal-panel');
@@ -7382,6 +7391,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
       // DIV/BR line breaks. Input events already saved the visible draft.
       if (inputBox.getClientRects().length) saveFloatingInputDraft(sessionId, inputBox);
       composerSize.dispose();
+      bar._composerFit?.dispose();
       voiceInput.dispose();
       composerTools.dispose();
       composerScene.dispose();
@@ -10291,9 +10301,17 @@ ipcRenderer.on('session-notice', (_event, payload = {}) => {
     scheduleFloatingBarState();
     return;
   }
+  // 只在该会话里才能处理的提示（如「打开后台」手动选模型、信任目录）按会话显隐；登录失效、阻断、模型被换/退回个人号、错误级照旧常显（侧栏没有对应角标）。
+  // 群聊成员没有独立输入框：它的会话提示看所在群聊面板在不在屏上（正打开的就是这个群聊）。
+  const noticeOwner = payload.sessionId ? sessions.get(payload.sessionId) : null;
+  const noticeAnchor = noticeOwner && noticeOwner.meetingId ? () => (activeMeetingId === noticeOwner.meetingId
+    ? document.querySelector(`.gms-member-view[data-group-member="${CSS.escape(String(payload.sessionId))}"]`) || document.getElementById('meeting-room-panel')
+    : null) : undefined;
+  const mustSee = payload.action === 'codeagent-login' || payload.noticeKind === 'blocking' || !!payload.noticeType || payload.level === 'error';
   if (payload.persistent === true) {
     const notices = require('./sticky-notice.js');
-    const notice = notices.showStickyNotice(document, text, payload.level);
+    const notice = notices.showStickyNotice(document, text, payload.level, { sessionId: mustSee ? undefined : payload.sessionId, key: payload.sessionId ? `${payload.sessionId}:${text}` : undefined,
+      keepVisible: mustSee, needsAction: !!payload.action, anchor: noticeAnchor });
     if (notice && payload.action && !notice.dataset.action) {
       notice.dataset.action = payload.action;
       if (payload.action === 'codeagent-login') notices.appendCodeAgentLoginButton(document, notice.children[0], ipcRenderer);
@@ -11843,6 +11861,8 @@ ipcRenderer.on('session-suspended', (_e, { sessionId, session }) => {
   // CodeAgent-Lite 改回终端（suspendReason=serve-fallback）：用户正看着它时同样原地保持，新终端建好后由 session-created 挂回；
   // 已切去别处的不动画面（新会话后台接上）。
   const serveFallbackKeepOpen = session?.suspendReason === 'serve-fallback' && !activeMeetingId;
+  // 休眠（含自动休眠、一键归档）后该会话的「打开后台」类提示已无从处理，一并收掉；原地重启、改回终端保持画面的除外。
+  if (!_restartKeepOpen.has(sessionId) && !serveFallbackKeepOpen) require('./sticky-notice').removeSessionNotices(document, sessionId);
   if (activeSessionId === sessionId && (_restartKeepOpen.has(sessionId) || serveFallbackKeepOpen)) {
     // 用户正看着它点了重启：保持选中，主区显示「正在唤醒」，恢复后 session-created 按当前选中照常挂回（restartSessionInPlace）。
     local._resumePending = true;
@@ -11886,6 +11906,8 @@ function markSessionProcessLost(sessionId, exitInfo) {
   const now = Date.now();
   session.status = 'dormant';
   session._processLost = { reason, at: now };
+  // 进程没了：该会话的「打开后台」类提示无从处理，收掉（崩溃原因另有提示）。
+  require('./sticky-notice').removeSessionNotices(document, sessionId);
   session.lastError = reason;
   session._agentWorking = null;
   session._runSource = null;
@@ -11972,6 +11994,7 @@ function finishClosedSession(sessionId) {
   sessions.delete(sessionId);
   // 会话关掉后它的 ⓘ 说明一并清掉，不留给同 id 的新会话。
   require('./session-info-notes').clearSessionInfoNotes(sessionId);
+  require('./sticky-notice').removeSessionNotices(document, sessionId);
   inputDroppedNotes.clear(sessionId);
   forgetViewModeForSession(sessionId);
   clearRuntimeTruthExpiryTimer(sessionId);

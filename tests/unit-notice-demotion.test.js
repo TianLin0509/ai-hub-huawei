@@ -320,3 +320,249 @@ test('B01 会话关闭（session-closed）时清掉它的 ⓘ 说明和按键被
   infoNotes.clearSessionInfoNotes('closing');
   assert.deepEqual(infoNotes.getSessionInfoNotes('closing'), []);
 });
+
+test('属于会话的常驻提示只在该会话输入框露在屏上时显示，切走就藏、回来再出现；全局提示照旧常显', () => {
+  const document = documentFixture();
+  let onScreen = true;
+  const bar = { getBoundingClientRect: () => (onScreen ? { left: 0, top: 700, width: 800, height: 120 } : { left: 0, top: 0, width: 0, height: 0 }), contains: () => false };
+  let queried = '';
+  document.querySelectorAll = sel => { queried = sel; return [bar]; };
+  document.elementFromPoint = () => bar;
+  const scoped = sticky.showStickyNotice(document, '会话 A：请点「打开后台」手动选一次', 'warning', { sessionId: 'a"1' });
+  const global = sticky.showStickyNotice(document, '反代没就绪', 'warning');
+  assert.equal(scoped.dataset.sessionId, 'a"1');
+  assert.equal(queried, '.floating-input-bar[data-session-id="a\\"1"]', '会话编号转义后再拼选择器');
+  assert.equal(scoped.style.display, 'flex');
+  onScreen = false;
+  assert.equal(sticky.syncSessionScopedNotices(document), 1);
+  assert.equal(scoped.style.display, 'none', '切到别的页面就藏起来');
+  assert.equal(global.style.display, 'flex', '不带会话的提示不受影响');
+  onScreen = true;
+  sticky.syncSessionScopedNotices(document);
+  assert.equal(scoped.style.display, 'flex', '回到会话再出现');
+  // 被弹窗或别的页面盖住（中心点命中的不是输入框）也算不在屏上
+  document.elementFromPoint = () => ({});
+  sticky.syncSessionScopedNotices(document);
+  assert.equal(scoped.style.display, 'none');
+});
+
+test('只在该会话里才能处理的提示按会话显隐；登录失效、阻断、换模型/退回个人号、错误级照旧常显', () => {
+  const document = documentFixture(), listeners = new Map();
+  const context = { document, sessions: new Map([['b02', { title: '会话' }]]),
+    ipcRenderer: { on: (name, fn) => listeners.set(name, fn), invoke: async () => ({ ok: true }) },
+    require: name => require('../renderer/' + name.replace(/^\.\//, '')), selectSession: async () => {}, applyViewMode: () => {},
+    showToast: () => {}, scheduleFloatingBarState: () => {}, noticeGateAllows: () => true };
+  vm.runInNewContext(read('renderer/renderer.js').match(/ipcRenderer.on\('session-notice',[\s\S]*?\n}\);/)[0], context);
+  const notify = listeners.get('session-notice');
+  const scopeOf = message => document.getElementById(sticky.STACK_ID).children.find(item => item.dataset.text.endsWith(message)).dataset.sessionId;
+  notify(null, { sessionId: 'b02', persistent: true, requiresAction: true, level: 'warning', action: 'open-backstage', message: '请打开后台手动选模型' });
+  assert.equal(scopeOf('请打开后台手动选模型'), 'b02');
+  notify(null, { sessionId: 'b02', persistent: true, level: 'warning', action: 'codeagent-login', message: '登录失效' });
+  notify(null, { sessionId: 'b02', persistent: true, level: 'warning', noticeKind: 'blocking', message: '工作目录限制没生效' });
+  notify(null, { sessionId: 'b02', persistent: true, level: 'warning', noticeType: 'account-fallback', message: '已改用个人号' });
+  notify(null, { sessionId: 'b02', persistent: true, level: 'error', message: '额度用完' });
+  for (const m of ['登录失效', '工作目录限制没生效', '已改用个人号', '额度用完']) assert.equal(scopeOf(m), undefined, m + ' 照旧常显');
+  require('../renderer/session-info-notes').clearSessionInfoNotes('b02');
+});
+
+test('藏起期间暂停自动收起：会话不在屏上超过 15 秒仍在，回来后才开始计时', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const document = documentFixture();
+  let onScreen = false;
+  const bar = { getBoundingClientRect: () => (onScreen ? { left: 0, top: 700, width: 800, height: 120 } : { left: 0, top: 0, width: 0, height: 0 }), contains: () => false };
+  document.querySelectorAll = () => [bar];
+  document.elementFromPoint = () => bar;
+  const item = sticky.showStickyNotice(document, '会话 B：说明', 'warning', { sessionId: 'b' });
+  assert.equal(item.style.display, 'none', '会话不在屏上就藏起');
+  t.mock.timers.tick(20000);
+  assert.equal(document.getElementById(sticky.STACK_ID).children.includes(item), true, '藏着的 20 秒里不被收掉');
+  onScreen = true; sticky.syncSessionScopedNotices(document);
+  assert.equal(item.style.display, 'flex');
+  t.mock.timers.tick(14000);
+  assert.equal(document.getElementById(sticky.STACK_ID).children.includes(item), true, '露出来后才开始算 15 秒');
+  t.mock.timers.tick(1500);
+  assert.equal(document.getElementById(sticky.STACK_ID).children.includes(item), false);
+});
+
+test('会话还没挂输入框时按显示处理；会话关闭时收掉它的提示（含带按钮的），轮询随之停', () => {
+  const document = documentFixture();
+  document.querySelectorAll = () => [];
+  document.elementFromPoint = () => null;
+  let cleared = 0; const delays = [];
+  document.defaultView = { setTimeout: (fn, ms) => { delays.push(ms); return 7; }, clearTimeout: id => { if (id === 7) cleared += 1; } };
+  document.addEventListener = () => {};
+  const a = sticky.showStickyNotice(document, '新会话：请打开后台', 'warning', { sessionId: 'new' });
+  a.dataset.action = 'open-backstage';
+  const other = sticky.showStickyNotice(document, '全局：反代没就绪', 'warning');
+  assert.equal(a.style.display, 'flex', '还没有输入框不藏');
+  assert.equal(document.defaultView.__hubStickyScopeTimer, 7);
+  assert.deepEqual(delays.filter(ms => ms >= 400), [400], '有提示正显示：400ms 对一次');
+  assert.equal(sticky.removeSessionNotices(document, 'new'), 1);
+  const left = document.getElementById(sticky.STACK_ID).children;
+  assert.equal(left.includes(a), false);
+  assert.equal(left.includes(other), true, '全局提示不受影响');
+  assert.equal(cleared, 1, '没有会话提示后轮询停止');
+  assert.equal(document.defaultView.__hubStickyScopeTimer, null);
+});
+
+test('所有会话提示都藏着时轮询降到 2 秒一次，有提示露出来再回到 400ms', t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 3_000_000 });
+  const document = documentFixture();
+  let onScreen = false;
+  const bar = { getBoundingClientRect: () => (onScreen ? { left: 0, top: 700, width: 800, height: 120 } : { left: 0, top: 0, width: 0, height: 0 }), contains: () => false };
+  document.querySelectorAll = () => [bar];
+  document.elementFromPoint = () => bar;
+  const delays = [];
+  document.defaultView = { setTimeout: (fn, ms) => { delays.push(ms); return setTimeout(fn, ms); }, clearTimeout: id => clearTimeout(id) };
+  document.addEventListener = () => {}; document.removeEventListener = () => {};
+  const item = sticky.showStickyNotice(document, '后台会话：请打开后台', 'warning', { sessionId: 'bg' });
+  item.dataset.action = 'open-backstage';
+  assert.equal(item.style.display, 'none');
+  assert.equal(delays.at(-1), 2000, '全藏着：2 秒一次');
+  t.mock.timers.tick(2000);
+  assert.equal(delays.at(-1), 2000);
+  onScreen = true;
+  t.mock.timers.tick(2000);
+  assert.equal(item.style.display, 'flex');
+  assert.equal(delays.at(-1), 400, '露出来：回到 400ms');
+  sticky.removeSessionNotices(document, 'bg');
+  assert.equal(document.defaultView.__hubStickyScopeTimer, null);
+});
+
+test('接线：会话关闭收尾里清掉该会话的提示；输入栏销毁时停掉工具条让位的观察器', () => {
+  const renderer = read('renderer/renderer.js');
+  assert.match(renderer, /clearSessionInfoNotes\(sessionId\);\r?\n\s*require\('\.\/sticky-notice'\)\.removeSessionNotices\(document, sessionId\);/);
+  assert.match(renderer, /composerSize\.dispose\(\);\r?\n\s*bar\._composerFit\?\.dispose\(\);/);
+  assert.match(renderer, /\} else require\('\.\/sticky-notice'\)\.removeSessionNotices\(document, sessionId\);/, '关掉（休眠）成功后也收掉');
+});
+
+test('输入框高 0（群聊成员、只读、折叠态）时按外层面板判断，不会永远藏起', () => {
+  const document = documentFixture();
+  const panel = { getBoundingClientRect: () => ({ left: 0, top: 0, width: 900, height: 700 }), contains: () => true };
+  const bar = { parentElement: panel, getBoundingClientRect: () => ({ left: 0, top: 0, width: 0, height: 0 }), contains: () => false };
+  document.querySelectorAll = () => [bar];
+  let hit = panel;
+  document.elementFromPoint = () => hit;
+  const item = sticky.showStickyNotice(document, '折叠态会话：请打开后台', 'warning', { sessionId: 'fold' });
+  assert.equal(item.style.display, 'flex', '面板在屏上就显示');
+  hit = { other: true };
+  panel.contains = () => false;
+  sticky.syncSessionScopedNotices(document);
+  assert.equal(item.style.display, 'none', '面板被别的页面盖住才藏');
+});
+
+test('去重按会话区分：两个会话的同名提示各显示一条；同一会话重复推送只留一条', () => {
+  const document = documentFixture(), listeners = new Map();
+  const context = { document, sessions: new Map([['s1', { title: '同名' }], ['s2', { title: '同名' }]]),
+    ipcRenderer: { on: (name, fn) => listeners.set(name, fn), invoke: async () => ({ ok: true }) },
+    require: name => require('../renderer/' + name.replace(/^\.\//, '')), selectSession: async () => {}, applyViewMode: () => {},
+    showToast: () => {}, scheduleFloatingBarState: () => {}, noticeGateAllows: () => true };
+  vm.runInNewContext(read('renderer/renderer.js').match(/ipcRenderer.on\('session-notice',[\s\S]*?\n}\);/)[0], context);
+  const notify = listeners.get('session-notice');
+  const p = sid => ({ sessionId: sid, persistent: true, level: 'warning', action: 'open-backstage', message: '请打开后台手动选模型' });
+  notify(null, p('s1')); notify(null, p('s2')); notify(null, p('s1'));
+  assert.deepEqual(document.getElementById(sticky.STACK_ID).children.map(item => item.dataset.sessionId), ['s1', 's2']);
+});
+
+test('自动收起按「露在屏上的累计时长」算：反复切走切回也会在累计 15 秒时收起；点 × 一并停表', t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000_000 });
+  const document = documentFixture();
+  let onScreen = true;
+  const bar = { getBoundingClientRect: () => (onScreen ? { left: 0, top: 700, width: 800, height: 120 } : { left: 0, top: 0, width: 0, height: 0 }), contains: () => false };
+  document.querySelectorAll = () => [bar];
+  document.elementFromPoint = () => bar;
+  const item = sticky.showStickyNotice(document, '会话 C：说明', 'warning', { sessionId: 'c' });
+  const alive = () => document.getElementById(sticky.STACK_ID).children.includes(item);
+  for (let i = 0; i < 3; i += 1) {          // 显示 4 秒、藏 30 秒，来回 3 次：累计显示 12 秒
+    t.mock.timers.tick(4000);
+    onScreen = false; sticky.syncSessionScopedNotices(document);
+    t.mock.timers.tick(30000);
+    onScreen = true; sticky.syncSessionScopedNotices(document);
+  }
+  assert.equal(alive(), true, '累计 12 秒还在');
+  t.mock.timers.tick(2900);
+  assert.equal(alive(), true, '累计 14.9 秒还在');
+  t.mock.timers.tick(200);
+  assert.equal(alive(), false, '累计满 15 秒收起');
+  // 点 ×：移除并停表，没有会话提示后不再轮询
+  const other = sticky.showStickyNotice(document, '会话 D：说明', 'warning', { sessionId: 'd' });
+  const close = other.children[other.children.length - 1];
+  close.listeners.click();
+  assert.equal(document.getElementById(sticky.STACK_ID).children.includes(other), false);
+  assert.doesNotThrow(() => t.mock.timers.tick(20000));
+});
+
+test('找不到该会话输入框：刚出现 10 秒内显示（输入框还没挂上），之后不当作在屏上', t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 2_000_000 });
+  const document = documentFixture();
+  document.querySelectorAll = () => [];
+  document.elementFromPoint = () => null;
+  const item = sticky.showStickyNotice(document, '会话 E：请打开后台', 'warning', { sessionId: 'e' });
+  item.dataset.action = 'open-backstage';
+  assert.equal(item.style.display, 'flex');
+  t.mock.timers.tick(11000);
+  sticky.syncSessionScopedNotices(document);
+  assert.equal(item.style.display, 'none');
+});
+
+test('接线：休眠（自动休眠、一键归档，原地重启除外）和进程丢失时收掉该会话提示', () => {
+  const renderer = read('renderer/renderer.js');
+  assert.match(renderer, /if \(!_restartKeepOpen\.has\(sessionId\) && !serveFallbackKeepOpen\) require\('\.\/sticky-notice'\)\.removeSessionNotices\(document, sessionId\);/);
+  const lost = renderer.slice(renderer.indexOf('function markSessionProcessLost'));
+  assert.match(lost.slice(0, 1200), /require\('\.\/sticky-notice'\)\.removeSessionNotices\(document, sessionId\);/);
+  // 已休眠会话删除时主进程不发 session-closed（closeSession 找不到活进程直接返回）：右键永久删除、收起空会话两处自己收掉。
+  assert.match(read('renderer/context-menus.js'), /sessions\.delete\(sid\);\r?\n(?:\s*\/\/.*\r?\n)?\s*require\('\.\/sticky-notice'\)\.removeSessionNotices\(document, sid\);/);
+  assert.match(renderer, /sessions\.delete\(sessionId\);\r?\n\s*require\('\.\/sticky-notice'\)\.removeSessionNotices\(document, sessionId\);\r?\n\s*scheduleSessionListRender\(\);/);
+  // 删除休眠的群聊成员也收掉
+  assert.match(read('renderer/context-menus.js'), /remove-meeting-sub[\s\S]{0,900}sessions\.delete\(sid\);\r?\n\s*require\('\.\/sticky-notice'\)\.removeSessionNotices\(document, sid\);/);
+});
+
+test('群聊成员（没有独立输入框）：所在群聊面板在屏上就显示，不在屏上就藏', t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 4_000_000 });
+  const document = documentFixture();
+  document.querySelectorAll = () => [];
+  let panelOnScreen = true;
+  const panel = { getBoundingClientRect: () => ({ left: 0, top: 0, width: 900, height: 700 }), contains: () => true };
+  document.elementFromPoint = () => (panelOnScreen ? panel : { other: true });
+  const item = sticky.showStickyNotice(document, '群聊成员：请到终端确认信任目录', 'warning', { sessionId: 'm1', needsAction: true, anchor: () => (panelOnScreen ? panel : null) });
+  assert.equal(item.style.display, 'flex');
+  panelOnScreen = false;
+  t.mock.timers.tick(11000);
+  sticky.syncSessionScopedNotices(document);
+  assert.equal(item.style.display, 'none', '群聊不在屏上：藏（不因带按钮就常显）');
+  panelOnScreen = true;
+  sticky.syncSessionScopedNotices(document);
+  assert.equal(item.style.display, 'flex');
+});
+
+test('从没打开过的会话（没有输入框）：要动手的提示常显，纯说明 10 秒后藏', t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 5_000_000 });
+  const document = documentFixture();
+  document.querySelectorAll = () => [];
+  document.elementFromPoint = () => null;
+  const action = sticky.showStickyNotice(document, '后台会话：请确认信任目录', 'warning', { sessionId: 'bg2', needsAction: true });
+  const info = sticky.showStickyNotice(document, '后台会话：一条说明', 'warning', { sessionId: 'bg2', autoCloseMs: 60000 });
+  t.mock.timers.tick(11000);
+  sticky.syncSessionScopedNotices(document);
+  assert.equal(action.style.display, 'flex', '要动手的照旧常显');
+  assert.equal(info.style.display, 'none', '纯说明 10 秒后藏');
+});
+
+test('悬停后移开时提示已藏起：不重新开表；同一条提示升级为必须看到时改为常显', t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 6_000_000 });
+  const document = documentFixture();
+  let onScreen = true;
+  const bar = { getBoundingClientRect: () => (onScreen ? { left: 0, top: 700, width: 800, height: 120 } : { left: 0, top: 0, width: 0, height: 0 }), contains: () => false };
+  document.querySelectorAll = () => [bar];
+  document.elementFromPoint = () => bar;
+  const item = sticky.showStickyNotice(document, '会话 F：说明', 'warning', { sessionId: 'f', key: 'f:说明' });
+  item.listeners.mouseenter();
+  onScreen = false; sticky.syncSessionScopedNotices(document);
+  item.listeners.mouseleave();
+  t.mock.timers.tick(30000);
+  assert.equal(document.getElementById(sticky.STACK_ID).children.includes(item), true, '藏着时不计时');
+  const same = sticky.showStickyNotice(document, '会话 F：说明', 'error', { key: 'f:说明', keepVisible: true });
+  assert.equal(same, item);
+  assert.equal(item.dataset.sessionId, undefined, '升级后不再按会话显隐');
+  assert.equal(item.style.display, 'flex');
+});

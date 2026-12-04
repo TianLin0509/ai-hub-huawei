@@ -25,11 +25,29 @@ function mountComposerSize({ document, window, storage, host, input, before, rea
   expand.innerHTML = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5M3 3l6 6m12-6-6 6M3 21l6-6m12 6-6-6"/></svg>';
   before.parentNode.insertBefore(expand, before);
   let editor, wanted = 0, drag;
+  // 单排工具条时输入栏除输入框外的高度（状态行、工具条、内边距）。从 3 级（整栏 height:auto）退回时，
+  // 栏高已塌回样式表的 164px，不能再按「栏高 - 输入框」现量，用这里缓存的值（2026-12-05 审查）。
+  let baseChrome = 0;
   try { wanted = Number(storage.getItem(HEIGHT_KEY)) || 0; } catch { /* 存储不可用时仍可拖动。 */ }
   function apply() {
     if (!wanted || !panel?.clientHeight || !input.getClientRects().length || host.classList.contains('composer-is-collapsed')) return;
-    const oldInput = input.getBoundingClientRect().height;
-    const chrome = host.getBoundingClientRect().height - oldInput;
+    const height0 = clampHeight(wanted, panel.clientHeight);
+    // 工具条放不下排成多排时（composer-fit 3 级）：输入框保持用户拖的高度，整栏让出高度锁、按内容长高，发送键不被裁（2026-12-05 审查）。
+    if (host.querySelector?.('.composer[data-fit="3"]')) {
+      for (const name of ['height', 'min-height', 'max-height']) input.style.setProperty(name, `${height0}px`, 'important');
+      for (const name of ['height', 'flex-basis']) host.style.setProperty(name, 'auto');
+      host.style.setProperty('min-height', '164px');
+      host.style.setProperty('max-height', 'none');
+      host.style.removeProperty('--fi-layout-h');
+      handle.setAttribute('aria-valuenow', String(height0));
+      return;
+    }
+    const leavingWrapped = host.style.getPropertyValue?.('height') === 'auto';
+    let chrome = baseChrome;
+    if (!leavingWrapped || !chrome) {
+      chrome = host.getBoundingClientRect().height - input.getBoundingClientRect().height;
+      if (!leavingWrapped && chrome > 0) baseChrome = chrome;
+    }
     const height = clampHeight(wanted, panel.clientHeight);
     for (const name of ['height', 'min-height', 'max-height']) input.style.setProperty(name, `${height}px`, 'important');
     for (const name of ['height', 'min-height', 'max-height', 'flex-basis']) host.style.setProperty(name, `${chrome + height}px`);
@@ -66,7 +84,7 @@ function mountComposerSize({ document, window, storage, host, input, before, rea
   observer.observe(panel);
   observer.observe(host);
   apply();
-  return { dispose() { observer.disconnect(); editor?.close(); } };
+  return { apply, dispose() { observer.disconnect(); editor?.close(); } };
 }
 
 module.exports = { mountComposerSize, clampHeight, HEIGHT_KEY };

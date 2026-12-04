@@ -13,9 +13,14 @@ function createComposerContext(document) {
   ring.setAttribute('aria-hidden', 'true');
   ring.appendChild(document.createElement('i'));
   element.append(value, ring);
+  let lastKey = null;
   return {
     element,
     update(context, label = '') {
+      // 输入框底排每秒随时钟重画一次：内容没变就不写 DOM，免得每秒触发工具条让位的重测和重排（2026-12-05 审查）。
+      const key = JSON.stringify([!!context?.visible, context?.percent, context?.level, context?.title, context?.ariaLabel, label]);
+      if (key === lastKey) return;
+      lastKey = key;
       element.hidden = !context?.visible;
       if (element.hidden) {
         value.textContent = '';
