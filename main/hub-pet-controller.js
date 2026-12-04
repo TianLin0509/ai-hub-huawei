@@ -115,7 +115,7 @@ function createHubPetController({
   let outUntil = 0;              // 出来后至少待到这个时刻
   let hadNotice = false;         // 上一次评估时有没有要人看的提醒（变成没有时从那一刻起倒数）
   let panelOpen = false;         // 桌宠窗口里的详情面板开着（点气泡、点小圆点后打开；用户正在读，不能躲）
-  let screenFull = false;        // 前台程序是不是全屏（关了躲边也照样不说话）
+  let screenFull = false;        // 桌宠所在屏是否有前台全屏（关了躲边也照样不说话）
   let peekFrom = null;           // 躲边前的位置，全屏结束后回去
   let dock = null;
   let pettedAt = 0;
@@ -131,7 +131,7 @@ function createHubPetController({
   let flushTimer = null;          // 拖大小滑块时，停下 300ms 再写盘
   const overrides = {};          // 隔离测试注入（idleSec / busy / fullscreen / cursor）
 
-  const fsWatch = createFullscreenWatch({ logger, foreground: true, onChange: (value) => { if (overrides.fullscreen == null) setScreenFull(value); } });
+  const fsWatch = createFullscreenWatch({ logger, foreground: true, onSample: (value, rect) => { if (overrides.fullscreen == null) setScreenFull(value, rect); } });
 
   const enabled = () => available && !disposed && settings.get().enabled;
   const alive = () => !!(win && !win.isDestroyed());
@@ -157,10 +157,11 @@ function createHubPetController({
   function displayFor(point) {
     try { return screen.getDisplayNearestPoint(point); } catch (_) { return screen.getPrimaryDisplay(); }
   }
-  // 身体中心所在屏幕的工作区。
-  function areaFor(pos, g = geom()) {
-    return displayFor({ x: Math.round(pos.x + WIN_W / 2), y: Math.round(pos.y + g.h - INSET.bottom - g.body / 2) }).workArea;
+  // 身体中心所在屏幕。
+  function petDisplayFor(pos, g = geom()) {
+    return displayFor({ x: Math.round(pos.x + WIN_W / 2), y: Math.round(pos.y + g.h - INSET.bottom - g.body / 2) });
   }
+  function areaFor(pos, g = geom()) { return petDisplayFor(pos, g).workArea; }
   const areaAt = pos => areaFor(pos);
   function rangeFor(pos, g = geom()) { return allowedRange(areaFor(pos, g), g.size, g.inset); }
   const rangeAt = pos => rangeFor(pos);
@@ -365,7 +366,20 @@ function createHubPetController({
   // 画像改了（保存、开关、删除、蒸馏完成）：清掉缓存，下一次巡视就按新画像来，不等 5 分钟。
   function selfLikeChanged() { selfCache = null; selfAt = -Infinity; }
 
+  // 一次巡视里会话列表只取一次（2026-12-05 复审）：在跑数、等你确认、状态灯原来各取一遍，会话多时重复遍历。
+  let actCache = null, evalDepth = 0;
+  function activity() {
+    if (evalDepth > 0 && actCache) return actCache;
+    const a = getSessionActivity?.();
+    if (evalDepth > 0) actCache = a || {};
+    return a;
+  }
   function evaluate() {
+    if (evalDepth === 0) actCache = null;
+    evalDepth++;
+    try { evaluateOnce(); } finally { evalDepth--; if (evalDepth === 0) actCache = null; }
+  }
+  function evaluateOnce() {
     if (!alive()) return;
     if (excursion) guardExcursion({ quiet: true });
     // 换了形象：量过的就直接用它的透明边（refit 里会再进 evaluate，boxRole 先改掉，不会绕圈）。
@@ -378,6 +392,9 @@ function createHubPetController({
     const idleSec = idleSeconds();
     const running = sessionsRunning();
     const follow = settings.get().followSessions !== false;
+    const waitingRead = follow ? sessionsWaiting() : [];
+    const waitingList = waitingRead || [];
+    trackWaiting(waitingRead, t);
     let quotaLow = signals.quotaLow;
     if (typeof quotaLow !== 'boolean') { try { quotaLow = isQuotaLow?.() === true; } catch (_) { quotaLow = false; } }
     // 像我（蒸馏自己）：作息按主人习惯定打盹时段，闲聊混进像我句；没应用到桌宠时两项都是空，行为与以前一致。
@@ -409,6 +426,8 @@ function createHubPetController({
       running: follow ? running : 0,
       // r27c：会话状态灯（在跑 / 答完 / 出错，点灯直达会话）、小圆点分色计数、开会与额度低时身上的道具。
       lamps: follow ? sessionLamps(snap.finished) : [], dotTones: snap.dotTones, meeting: meetingNow(), quotaLow,
+      // 等你确认的会话数（2026-12-05）：没在说话时身上冒「…」招手；只有大于 0 才带，平时状态逐字节不变。
+      ...(waitingList.length ? { waiting: waitingList.length } : {}),
       dots: snap.dots, quiet: !gate([]).ok, sequences: (roles.meta(role) && roles.meta(role).sequences) || [], clipped: (roles.meta(role) && roles.meta(role).clipped) || {},
       night: pose === 'sleep', edge: edgeCut(),
       // 软件渲染（启动时关了硬件加速）：渲染端据此降帧、停无限循环动画（2026-11-23 开销优化）。
@@ -605,7 +624,7 @@ function createHubPetController({
   }
   function sessionsRunning() {
     if (Number.isFinite(overrides.running)) return overrides.running;
-    try { const a = getSessionActivity?.(); return Math.max(0, Math.round(Number(a && a.running) || 0)); } catch (_) { return 0; }
+    try { const a = activity(); return Math.max(0, Math.round(Number(a && a.running) || 0)); } catch (_) { return 0; }
   }
   // 会话状态灯（2026-11-17 r27c）：正在跑的会话一盏转圈灯；答完、出错但还没看的会话各一盏绿灯、橙灯。
   // 在跑的排前面；同一会话又跑起来了就只亮转圈灯。最多给渲染端 30 盏，超过 6 盏由渲染端合并成数字。
@@ -616,23 +635,84 @@ function createHubPetController({
     if (Array.isArray(overrides.sessions)) { list = overrides.sessions; if (Array.isArray(overrides.known)) known = overrides.known; }
     else {
       try {
-        const a = getSessionActivity?.();
+        const a = activity();
         list = Array.isArray(a && a.sessions) ? a.sessions : [];
         if (Array.isArray(a && a.known)) known = a.known;
       } catch (_) {}
     }
     const live = known ? new Map(known.filter(k => k && k.id).map(k => [String(k.id), k])) : null;
     const out = [], seen = new Set();
-    const add = (id, title, st) => { id = String(id || '').slice(0, 160); if (!id || seen.has(id)) return; seen.add(id); out.push({ id, title: String(title || '').slice(0, 40), st }); };
-    for (const s of list) add(s && s.id, live?.get(String(s && s.id))?.title || (s && s.title), 'run');
+    // 悬停速览（2026-12-05）：每盏灯带上「从什么时候起」（at）和等你确认时它问的话（hint），渲染端据此写「在跑 12 分钟」。
+    const add = (id, title, st, extra = {}) => {
+      id = String(id || '').slice(0, 160); if (!id || seen.has(id)) return; seen.add(id);
+      const at = Number(extra.at) || 0, hint = String(extra.hint || '').slice(0, 80);
+      out.push({ id, title: String(title || '').slice(0, 40), st, ...(at > 0 ? { at } : {}), ...(hint ? { hint } : {}) });
+    };
+    // 等你确认（2026-12-05）：停在审批或提问上的会话排最前，亮「等你」灯，不再混在转圈灯里。
+    for (const w of sessionsWaiting() || []) { const wid = String((w && w.id) || ''); add(wid, live?.get(wid)?.title || (w && w.title), 'ask', { at: waitSince.get(wid.slice(0, 160))?.at, hint: w && w.hint }); }
+    for (const s of list) { const sid = String((s && s.id) || ''); add(sid, live?.get(sid)?.title || (s && s.title), 'run', { at: live?.get(sid)?.startedAt }); }
     for (const f of finished || []) {
       if (live) {
         const k = live.get(String(f.id));
         if (!k || (Number(k.startedAt) || 0) > (Number(f.at) || 0)) continue;
-        add(f.id, k.title || f.title, f.st === 'err' ? 'err' : 'done');
-      } else add(f.id, f.title, f.st === 'err' ? 'err' : 'done');
+        add(f.id, k.title || f.title, f.st === 'err' ? 'err' : 'done', { at: f.at });
+      } else add(f.id, f.title, f.st === 'err' ? 'err' : 'done', { at: f.at });
     }
     return out.slice(0, 30);
+  }
+  // ---------- 等你确认（2026-12-05 桌宠专项） ----------
+  // 会话停在权限审批或提问上：灯变成「等你」；持续 WAIT_NUDGE_MS 还没人处理、且用户不在 Hub 窗口里时，
+  // 桌宠举一张「在等你确认」的卡片（每次等待只说一次，点卡片直达）。处理掉以后卡片和小圆点里的这条自动撤下。
+  const WAIT_NUDGE_MS = 15000;
+  const waitSince = new Map();   // 会话 id → { at: 开始等的时刻, nudged: 说过没有 }
+  // 读不到会话列表（偶发抛错）时返回 null：这一轮不清记录、不撤卡片，免得下一轮又从头计 15 秒再弹一次。
+  function sessionsWaiting() {
+    if (Array.isArray(overrides.waiting)) return overrides.waiting;
+    try { const a = activity(); return a && Array.isArray(a.waiting) ? a.waiting : []; } catch (_) { return null; }
+  }
+  // 用户正在任一 Hub 窗口里（主窗口或弹出的会话窗口；桌宠自己的窗口不算）。
+  // 刚在 Hub 里待过也算（AG 复审）：在 Hub 里干活时点一下桌宠菜单或待办，焦点挪到桌宠自己的窗口，不该立刻弹卡打断。
+  const HUB_FOCUS_GRACE_MS = 20000;
+  let hubFocusAt = -Infinity;
+  function hubFocused() {
+    if (typeof overrides.hubFocused === 'boolean') return overrides.hubFocused;
+    let now_ = false;
+    try {
+      const f = typeof BrowserWindow.getFocusedWindow === 'function' ? BrowserWindow.getFocusedWindow() : null;
+      if (f && !f.isDestroyed?.() && f !== win && f !== menuWin && !(todoCard.owns?.(f))) now_ = true;
+      else { const w = getMainWindow?.(); now_ = !!(w && !w.isDestroyed?.() && w.isFocused?.()); }
+    } catch (_) { now_ = false; }
+    const t = clock();
+    if (now_) hubFocusAt = t;
+    return now_ || t - hubFocusAt < HUB_FOCUS_GRACE_MS;
+  }
+  function trackWaiting(list, t) {
+    hubFocused();   // 每轮都刷新「最近在 Hub 里」的时刻；下面的判断会短路，不能只靠它（AG 复审）
+    if (!Array.isArray(list)) return;
+    const ids = new Set();
+    for (const w of list || []) {
+      const id = String((w && w.id) || '').slice(0, 160);
+      if (!id) continue;
+      ids.add(id);
+      let rec = waitSince.get(id);
+      // 终端会话的记账带着「从何时开始等」，桌宠重开或晚看到时按真实开始时刻算。
+      if (!rec) { const since = Number(w && w.since) || 0; rec = { at: since > 0 && since <= t ? since : t, nudged: false }; waitSince.set(id, rec); }
+      if (rec.nudged || t - rec.at < WAIT_NUDGE_MS || hubFocused()) continue;
+      // 回执选了右下角小卡时桌宠不说，也不再每轮重试。这里在 evaluate 里面：直接入队，不走 onNotice（它会重入 evaluate）。
+      rec.nudged = true;
+      const title = String((w && w.title) || '会话').slice(0, 40);
+      const hint = String((w && w.hint) || '').slice(0, 80);
+      const item = { id: `wait:${id}:${rec.at}`, kind: 'session-wait', notify: true, sessionId: id, cta: '去处理', at: t,
+        title: `「${title}」在等你确认`, text: hint ? `它在问：${hint}` : '它停在权限确认或提问上，你处理完它才会接着跑。' };
+      if (!petTakes(item)) continue;
+      remember(item);
+      if (speech.push(item)) pettedAt = clock();   // 打盹时也醒过来说
+    }
+    for (const [id, rec] of [...waitSince]) {
+      if (ids.has(id)) continue;
+      waitSince.delete(id);
+      if (rec.nudged) speech.dropWait?.(id);
+    }
   }
   function openSession(sessionId) {
     const sid = String(sessionId || '').slice(0, 160);
@@ -666,11 +746,33 @@ function createHubPetController({
   }
 
   // ---------- 全屏躲边 ----------
-  function setScreenFull(value) {
-    screenFull = !!value;
+  function fullscreenDisplayFor(monitorRect) {
+    let rect;
+    // 用全屏矩形选换算基准屏，保留混合缩放时每块屏的坐标原点。
+    try { rect = screen.screenToDipRect?.(null, monitorRect); } catch (_) { return null; }
+    if (!rect || ![rect.x, rect.y, rect.width, rect.height].every(Number.isFinite) || rect.width <= 0 || rect.height <= 0) return null;
+    const x = rect.x + rect.width / 2, y = rect.y + rect.height / 2;
+    const displays = allDisplays();
+    const contains = ({ bounds: b }, tolerance) => b &&
+      x >= b.x - b.width * tolerance && x < b.x + b.width * (1 + tolerance) &&
+      y >= b.y - b.height * tolerance && y < b.y + b.height * (1 + tolerance);
+    const exact = displays.find(display => contains(display, 0));
+    if (exact) return exact;
+    // 仅在中心落入屏间缝隙时使用 2% 容差，避免吞掉确实落在邻屏的读数。
+    const nearby = displays.filter(display => contains(display, 0.02));
+    return nearby.length === 1 ? nearby[0] : null;
+  }
+  function setScreenFull(value, monitorRect) {
+    const display = value && monitorRect && alive() ? fullscreenDisplayFor(monitorRect) : null;
+    // 躲边会让身体中心越过屏幕交界线，躲着时仍以原来的位置归属屏幕。
+    const next = !!value && (!display || display.id === petDisplayFor(peekFrom || currentPos()).id);
+    const changed = screenFull !== next;
+    screenFull = next;
     if (!screenFull) peekPulledOut = false; // 全屏结束：下次再全屏照常躲边
-    setFullscreen(screenFull && settings.get().peekOnFullscreen !== false && !peekPulledOut);
-    evaluate();
+    const shouldPeek = screenFull && settings.get().peekOnFullscreen !== false && !peekPulledOut;
+    // 拖住时仍按屏幕禁言，松手后由下一次巡检决定是否躲边。
+    if (!drag && shouldPeek !== fullscreen) setFullscreen(shouldPeek);
+    else if (changed) evaluate();
   }
   function peekTarget(from, g = geom()) {
     const area = areaFor(from, g);
@@ -783,7 +885,7 @@ function createHubPetController({
     const c = cursor();
     if (fullscreen) {
       // 躲边（只露个头）时：没拖开只算点击；真拖开了就从边上拽出来，这次全屏期间不再躲（2026-11-22 同事反馈「桌宠拖不动」，
-      // 隔离 Hub 复现：以前躲边时按住拖，位移 0px。系统「有程序全屏」的判断也会把放映、共享、别的屏上的全屏都算进来）。
+      // 隔离 Hub 复现：以前躲边时按住拖，位移 0px）。
       if (Math.hypot(c.x - drag.start.x, c.y - drag.start.y) < CLICK_SLOP) return;
       peekPulledOut = true;
       fullscreen = false;
@@ -1390,7 +1492,7 @@ function createHubPetController({
       if (req.op === 'reply') return reply(speech.current && speech.current.id, String(req.choice || ''));
       if (req.op === 'disk-check') return diskWatch ? diskWatch.check() : [];
       if (req.op === 'override') {
-        for (const k of ['idleSec', 'busy', 'fullscreen', 'nowShift', 'running', 'meeting', 'sessions', 'known', 'edge']) if (k in req) overrides[k] = req[k];
+        for (const k of ['idleSec', 'busy', 'fullscreen', 'nowShift', 'running', 'meeting', 'sessions', 'known', 'edge', 'waiting', 'hubFocused']) if (k in req) overrides[k] = req[k];
         // r27f：前台窗口（DIP，{ kind:'win', rect } / { kind:'desk' } / null）；传 'real' 改回真实读数。
         if ('virtual' in req) { overrides.virtual = req.virtual === true; if (overrides.virtual && alive()) place(initialPosition()); }
         if ('foreground' in req) { if (req.foreground === 'real') delete overrides.foreground; else overrides.foreground = req.foreground; }
@@ -1594,6 +1696,7 @@ function createHubPetController({
   function stop() {
     if (!started) return;
     started = false;
+    waitSince.clear();   // 关掉再开：按那时的等待重新计时，不沿用旧的「说过」
     if (introTimer) { clearTimeout(introTimer); introTimer = null; }
     abortExcursion();
     for (const [ev, fn] of POWER_EVENTS) { try { powerMonitor?.removeListener?.(ev, fn); } catch (_) {} }

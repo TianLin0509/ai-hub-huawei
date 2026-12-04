@@ -63,7 +63,7 @@ const sessionStore = require('./core/session-store.js');
 const { TranscriptTap } = require('./core/transcript-tap');
 const { CompletionNotifier } = require('./core/completion-notifier.js');
 const { createHtmlArtifactPreviewRenderer } = require('./core/html-artifact-preview.js');
-const { normalizeEventTime } = require('./core/session-attention-state.js');
+const { normalizeEventTime, sessionNeedsUserInput } = require('./core/session-attention-state.js');
 const { createUsageFilter } = require('./core/usage-filter.js');
 const scenes = require('./core/group-chat-scenes.js');
 const groupchat = require('./core/group-chat-orchestrator.js');
@@ -610,6 +610,8 @@ function desktopNoticesAllowed(payload = {}) {
 let hubPetController = null;
 // 桌宠「敲键盘」看的是助理会话本轮是否还在跑（CLI hook 报告的状态）。
 const HUB_PET_ASSISTANT_PURPOSES = new Set(['company-assistant', 'hub-assistant']);
+// 终端会话的「等你确认」只出现在钩子事件里：主进程自己记一份给桌宠用（2026-12-05）。
+const hubPetPtyWait = require('./core/hub-pet/pty-wait').createPtyWaitTracker();
 const sessionManager = new SessionManager();
 // 会话的 CLI 进程还在不在：true 在 / false 已退出 / null 说不准（会话没打开、没有进程号）。公司联动与助理共用。
 function sessionProcessAlive(id) {
@@ -1978,18 +1980,44 @@ function createWindow() {
           // r27d：侧栏里还活着的全部会话（当前名字、最近一轮开始时间）。桌宠据此丢掉已关闭/休眠会话的灯、
           // 刷新改名后的标题、淘汰上一轮的完成/出错灯。休眠会话已移出这张表，所以不留灯，点灯不会落空。
           const known = [];
+          // 等你确认（2026-12-05 桌宠专项）：停在权限审批或提问上的会话。PTY 停在审批时 status 可能是 idle，
+          // 只有注意力状态标着，所以单独列出来，桌宠给它亮「等你」灯，不再显示成「在跑」。
+          const waiting = [];
           for (const [id, s] of sessionManager.sessions) {
             const info = (s && s.info) || {};
             if (!s || HUB_PET_ASSISTANT_PURPOSES.has(info.purpose) || info.hiddenFromSidebar || info.meetingId) continue;
             if (/^(dormant|closed)$/.test(String(info.status || ''))) continue;
             const title = String(info.title || '').slice(0, 40);
-            if (known.length < 500) known.push({ id: String(id), title, startedAt: Number(s.agentTurnStartedAt) || 0 });
-            if (s.agentTurnActive) {
+            if (known.length < 500) known.push({ id: String(id), title, startedAt: Number(s.agentTurnStartedAt) || Number(s.serveTurnStartedAt) || 0 });
+            // 三种来源：原生会话的结构化等待请求；终端会话钩子里的权限审批 / 提问工具；Codex 终端写的运行真值。
+            let needsInput = false, hint = '', since = 0;
+            try {
+              if (sessionNeedsUserInput(info) === true) {
+                needsInput = true;
+                const nar = require('./core/native-agent-runtime.js');
+                hint = info.waitingText || (nar.isNativeAgent(info) ? nar.nativeRuntimeTruth(info)?.evidence : '') || '';
+              }
+            } catch { needsInput = false; }
+            // 只在这一轮还没结束时算：中断、休眠恢复、进程退出后不留紫灯（AG 复审）。
+            const ptyWait = needsInput || !s.agentTurnActive ? null : hubPetPtyWait.get(id);
+            if (ptyWait && !/^(exited|error)$/.test(String(info.status || ''))) { needsInput = true; hint = ptyWait.text; since = ptyWait.at; }
+            const rt = info.runtimeTruth;
+            if (!needsInput && rt && rt.state === 'waiting' && /^codex-(permission-request|question)$/.test(String(rt.source || ''))) { needsInput = true; hint = rt.evidence || ''; }
+            if (needsInput) {
+              hint = String(hint || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+              if (waiting.length < 30) waiting.push({ id: String(id), title, ...(hint ? { hint } : {}), ...(since ? { since } : {}) });
+              continue;
+            }
+            // CodeAgent Lite 等卡片会话没有终端钩子（agentTurnActive 恒为假）：在途回合按会话对象自己报的算在跑，
+            // 与低开销模式同一口径；否则用这类会话时桌宠不敲键盘、也不亮转圈灯。
+            let liteBusy = false;
+            try { liteBusy = typeof s.pty?.turnInFlight === 'function' && s.pty.turnInFlight() === true; } catch { liteBusy = false; }
+            if (s.agentTurnActive || liteBusy) {
               running += 1;
               if (sessions.length < 30) sessions.push({ id: String(id), title });
             }
           }
-          return { running, sessions, known };
+          return { running, sessions, known, waiting };
         },
         // r27d：额度快用完 → 低电量道具。读当前 Claude 账号的用量读数（与侧栏同源），30 秒缓存一次，
         // 切号后读新账号、过了重置时间自动熄。
@@ -5018,6 +5046,8 @@ const hookServer = http.createServer((req, res) => {
             trigger: parsed.trigger || null,
           });
         }
+        // 桌宠的终端等待记账：压缩、换身份（/clear、恢复）这几条会提前返回，先在这里清掉（AG 复审）。
+        if (!parsed.agentId && (event === 'pre-compact' || event === 'session-start' || event === 'session-end')) { try { hubPetPtyWait.clear(parsed.sessionId); } catch { /* ignore */ } }
         if (event === 'pre-compact') { res.writeHead(200); res.end('{"ok":true}'); return; }
         if ((event === 'session-start' || event === 'session-end') && hookTargetSession.agentRuntime === 'pty') {
           const verdict = claudeIdentitySwitch.observe(parsed.sessionId, {
@@ -5155,6 +5185,7 @@ const hookServer = http.createServer((req, res) => {
             });
           }
         }
+        try { hubPetPtyWait.note(parsed.sessionId, event, { at: eventAt, toolName: parsed.toolName, toolInput: parsed.toolInput, agentId: parsed.agentId }); } catch { /* 桌宠记账失败不影响钩子 */ }
         sendToRenderer('hook-event', {
           event,
           eventAt,

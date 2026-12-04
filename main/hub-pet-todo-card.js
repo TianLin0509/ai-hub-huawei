@@ -135,7 +135,7 @@ function createTodoCard({ BrowserWindow, ipcMain, rendererDir, noticeBus, ensure
   }
   function todayCount() { try { return (noticeBus.todos()?.today || []).length; } catch (_) { return 0; } }
 
-  return { open, hide, toggle, close, dispose, available, visible, todayCount, add, act, preview, state, bounds, debug: () => ({ alive: alive(), visible: visible(), ready, size }) };
+  return { open, hide, toggle, close, dispose, available, visible, todayCount, add, act, preview, state, bounds, owns: w => !!w && w === win, debug: () => ({ alive: alive(), visible: visible(), ready, size }) };
 }
 
 module.exports = { CARD_W, createTodoCard };

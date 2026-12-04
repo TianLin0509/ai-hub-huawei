@@ -156,7 +156,8 @@
   // 所以这里每次都按本条消息归一化，省略＝关，同一窗口开→关→开→关都能当场恢复。
   function mergeMainState(prev, next) {
     const incoming = next && typeof next === 'object' ? next : {};
-    return { ...(prev || {}), ...incoming, lowPower: incoming.lowPower === true };
+    // waiting（等你确认的会话数）同样按本条归一化：主进程只在大于 0 时才带，省略＝0。
+    return { ...(prev || {}), ...incoming, lowPower: incoming.lowPower === true, waiting: Math.max(0, Number(incoming.waiting) || 0) };
   }
   // 低开销与软件渲染一样停掉无限循环的装饰动画（pet.css 的 body.soft-gpu）。
   const decorStill = ({ softGpu = false, lowPower = false } = {}) => softGpu === true || lowPower === true;

@@ -417,6 +417,7 @@
       // 成长卡片（升级、成就）：金色点缀，右侧放段位或成就徽章
       const art = /^(?:(?:rank|badge)-\d{1,2}|evolve-[2-6])$/.test(b.art || '') ? b.art : '';
       card.el.classList.toggle('growth', b.kind === 'growth');
+      card.el.classList.toggle('wait', b.kind === 'session-wait');
       card.el.classList.toggle('has-art', !!art);
       $('ncard-art').hidden = !art;
       if (art) $('ncard-art').style.backgroundImage = art.startsWith('evolve-') ? 'url("../assets/hub-pet/evolve/head-' + art.slice(7) + '.webp")' : 'url("../assets/profile/' + art + '.webp")';
@@ -626,6 +627,7 @@
     }
     // 悬停快捷钮（r27f）：对着看得见的身体居中，放在头顶（含头饰）上方；小圆点亮着时再抬到它上面，不挡住它。
     if (!quickEl.hidden) placeQuick({ H: window.innerHeight || 340, body, visL, visR, cx, lampBox, dotLeft });
+    if (!lampPopEl.hidden) { if (lampsEl.hidden) lampPopEl.hidden = true; else placeLampPop({ H: window.innerHeight || 340, visL, visR, lampBox }); }
     // 提醒面板、问助理：两边各留 10px，伸出屏幕的那边再让出伸出的宽度
     panelEl.style.left = Math.max(10, visL) + 'px';
     panelEl.style.right = Math.max(10, WIN_W - visR) + 'px';
@@ -663,6 +665,7 @@
     bubbleEl.hidden = true;
     bubbleId = '';
     hideQuick();
+    hideLampPop(true);
     panelEl.hidden = false;
     api.panelOpen?.(true);
     layoutOverlays();
@@ -681,12 +684,14 @@
   }
 
   // ---------- 会话状态灯（2026-11-17 r27c） ----------
-  // 每个会话一盏：转圈=在跑、绿=答完、橙=出错；点灯直达那个会话。超过 6 盏合并成「转圈 N · 绿 N · 橙 N」，点一下展开全部。
+  // 每个会话一盏：转圈=在跑、绿=答完、橙=出错、紫色呼吸=等你确认（2026-12-05）；点灯直达那个会话。超过 6 盏合并成数字，点一下展开全部。
   const lampsEl = $('lamps');
-  const LAMP_MAX = 6, LAMP_TEXT = { run: '在跑', done: '答完了，点开看', err: '出错了，点开看' };
+  const LAMP_MAX = 6, LAMP_TEXT = { ask: '等你确认，点开处理', run: '在跑', done: '答完了，点开看', err: '出错了，点开看' };
   let lampList = [], lampKey = '', lampExpanded = false, lampCollapseTimer = 0;
   const lampPrev = new Map();
-  function lampDot(st) { const el = document.createElement('i'); el.className = 'lamp ' + st; return el; }
+  // 类名不能直接用 ask：与「问助理」输入框的 .ask 样式撞名，等你灯写成 asking。
+  const lampCls = st => st === 'ask' ? 'asking' : st;
+  function lampDot(st) { const el = document.createElement('i'); el.className = 'lamp ' + lampCls(st); return el; }
   function showLamps(list) {
     lampList = Array.isArray(list) ? list.filter(l => l && l.id && LAMP_TEXT[l.st]) : [];
     const merged = lampList.length > LAMP_MAX && !lampExpanded;
@@ -696,14 +701,14 @@
     lampsEl.textContent = '';
     lampsEl.classList.toggle('merged', merged);
     if (merged) {
-      const count = { run: 0, done: 0, err: 0 };
+      const count = { ask: 0, run: 0, done: 0, err: 0 };
       for (const l of lampList) count[l.st]++;
-      for (const st of ['run', 'done', 'err']) {
+      for (const st of ['ask', 'run', 'done', 'err']) {
         if (!count[st]) continue;
         const span = document.createElement('span'); span.appendChild(lampDot(st)); span.appendChild(document.createTextNode(String(count[st])));
         lampsEl.appendChild(span);
       }
-      lampsEl.title = lampList.length + ' 个会话：在跑 ' + count.run + '，答完 ' + count.done + '，出错 ' + count.err + '。点开看每一个';
+      lampsEl.title = lampList.length + ' 个会话：' + (count.ask ? '等你确认 ' + count.ask + '，' : '') + '在跑 ' + count.run + '，答完 ' + count.done + '，出错 ' + count.err + '。点开看每一个';
     } else {
       lampsEl.title = '';
       for (const l of lampList) {
@@ -721,12 +726,80 @@
   }
   function clickLamp(target) {
     const lamp = target && target.closest && target.closest('[data-lamp]');
-    if (lamp) { lampExpanded = false; api.openSession?.(lamp.dataset.lamp); return; }
+    if (lamp) { lampExpanded = false; hideLampPop(true, true); api.openSession?.(lamp.dataset.lamp); return; }
     if (lampsEl.classList.contains('merged')) {
+      hideLampPop(true);   // 展开后的灯列不能被速览盖住
       lampExpanded = true; showLamps(lampList); layoutOverlays();
       clearTimeout(lampCollapseTimer);
       lampCollapseTimer = setTimeout(() => { lampExpanded = false; showLamps(lampList); layoutOverlays(); }, 8000);
     }
+  }
+
+  // ---------- 会话灯悬停速览（2026-12-05 桌宠专项） ----------
+  // 灯只有 12px，原来要一盏盏等系统提示才知道是哪个会话。鼠标在灯条上停 200ms 冒出清单：等你确认 > 出错 > 在跑 > 答完，
+  // 每行写会话名、状态和多久了；点一行直达。离开灯条和清单 350ms 后收起。
+  const lampPopEl = $('lamp-pop');
+  const POP_ORDER = { ask: 0, err: 1, run: 2, done: 3 }, POP_MAX = 8;
+  let lampPopTimer = 0, lampPopHideTimer = 0;
+  function agoText(at) {
+    const min = Math.floor(Math.max(0, Date.now() - (Number(at) || 0)) / 60000);   // at 是主进程的墙钟毫秒，不能用 performance.now
+    if (!(Number(at) > 0)) return '';
+    return min < 1 ? '刚刚' : min < 60 ? min + ' 分钟' : Math.floor(min / 60) + ' 小时' + (min % 60 ? (min % 60) + ' 分' : '');
+  }
+  function popStatus(l) {
+    const ago = agoText(l.at);
+    if (l.st === 'ask') return ago && ago !== '刚刚' ? '等你确认 · ' + ago : '等你确认';
+    if (l.st === 'run') return ago ? (ago === '刚刚' ? '刚开始跑' : '在跑 ' + ago) : '在跑';
+    if (l.st === 'err') return '出错了';
+    return '答完了';
+  }
+  function renderLampPop() {
+    lampPopEl.textContent = '';
+    const list = lampList.slice().sort((a, b) => (POP_ORDER[a.st] ?? 9) - (POP_ORDER[b.st] ?? 9));
+    for (const l of list.slice(0, POP_MAX)) {
+      const row = document.createElement('button');
+      row.type = 'button'; row.className = 'lp-row'; row.dataset.lamp = l.id;
+      const dot = lampDot(l.st); row.appendChild(dot);
+      const name = document.createElement('b'); name.textContent = l.title || '会话'; row.appendChild(name);
+      const st = document.createElement('span'); st.className = 'lp-st ' + lampCls(l.st); st.textContent = popStatus(l); row.appendChild(st);
+      if (l.st === 'ask' && l.hint) row.title = l.hint;
+      lampPopEl.appendChild(row);
+    }
+    if (list.length > POP_MAX) {
+      const more = document.createElement('div'); more.className = 'lp-more';
+      more.textContent = '还有 ' + (list.length - POP_MAX) + ' 个，点灯条展开全部';
+      lampPopEl.appendChild(more);
+    }
+  }
+  function showLampPop() {
+    if (!lampList.length || state.peeking || pressing || lifted || !panelEl.hidden || !askEl.hidden) return;
+    renderLampPop();
+    lampPopEl.hidden = false;
+    hideQuick();
+    layoutOverlays();
+  }
+  // release：鼠标可能还停在刚消失的速览上，交还点穿（同 hidePanel）；按住拖动时不能交还。
+  function hideLampPop(now_, release) {
+    clearTimeout(lampPopTimer); lampPopTimer = 0;
+    if (now_) { clearTimeout(lampPopHideTimer); lampPopHideTimer = 0; const was = !lampPopEl.hidden; lampPopEl.hidden = true; if (was && release) setHit(false); return; }
+    if (!lampPopEl.hidden && !lampPopHideTimer) lampPopHideTimer = setTimeout(() => { lampPopHideTimer = 0; lampPopEl.hidden = true; }, 350);
+  }
+  function lampPopHover(kind) {
+    if (kind === 'lamp' || kind === 'lamppop') {
+      clearTimeout(lampPopHideTimer); lampPopHideTimer = 0;
+      if (lampPopEl.hidden && !lampPopTimer && kind === 'lamp') lampPopTimer = setTimeout(() => { lampPopTimer = 0; showLampPop(); }, 200);
+    } else hideLampPop(false);
+  }
+  function placeLampPop({ H, visL, visR, lampBox }) {
+    const w = Math.min(232, visR - visL);
+    lampPopEl.style.width = w + 'px';
+    const h = lampPopEl.offsetHeight || 0;
+    const anchorL = lampBox ? lampBox.left : visL;
+    lampPopEl.style.left = clampNum(anchorL, visL, visR - w).toFixed(1) + 'px';
+    // 优先放在灯条上方；上面放不下就贴着窗口顶边（会盖住几盏灯，清单里都有）。
+    let bottom = lampBox ? lampBox.bottom + lampBox.height + 6 : 40;
+    if (bottom + h > H - 4) bottom = Math.max(4, H - 4 - h);
+    lampPopEl.style.bottom = bottom.toFixed(1) + 'px';
   }
 
   // ---------- 事件道具（2026-11-17 r27c） ----------
@@ -804,6 +877,7 @@
   function openAsk() {
     clearTimeout(askCloseTimer);
     hideQuick();
+    hideLampPop(true);
     if (!panelEl.hidden) { panelEl.hidden = true; api.panelOpen?.(false); }
     askEl.hidden = false;
     askSend.disabled = false;
@@ -1041,6 +1115,7 @@
     quickEl.hidden = true;
   }
   function hoverSeen(kind) {
+    lampPopHover(kind);
     if (kind === 'pet' || kind === 'quick') {
       clearTimeout(quickHideTimer); quickHideTimer = 0;
       if (kind === 'pet' && quickEl.hidden && !quickTimer) quickTimer = setTimeout(() => { quickTimer = 0; showQuick(); }, 500);
@@ -1067,9 +1142,10 @@
     if (e.button !== 0) return;
     const target = hitTarget(e.clientX, e.clientY);
     // 面板、问助理输入框、卡片上的 × 都在本窗口里自己处理点击，不交给主进程（不然会被当成拖动或「点卡片打开」）。
-    if (target === 'lamp') { clickLamp(e.target); return; }
+    if (target === 'lamp' || target === 'lamppop') { clickLamp(e.target); return; }
     if (target === 'quick') { clickQuick(e.target); return; }
     hideQuick();
+    hideLampPop(true);
     if (!target || target === 'panel' || target === 'ask' || target === 'close' || target === 'chip') return;
     pressing = true; stroke.at = 0;
     try { document.documentElement.setPointerCapture(e.pointerId); } catch (_) {}
@@ -1146,6 +1222,7 @@
     showDots(state.dots, state.dotTones);
     if (!quickEl.hidden && !quickAllowed()) hideQuick();   // 开口说话、躲边、切安静档、开会时收起快捷钮
     showLamps(state.peeking || state.mode === 'quiet' ? [] : state.lamps);   // 全屏、安静档不亮会话灯（r27d）
+    if (!lampPopEl.hidden) { if (lampList.length) renderLampPop(); else hideLampPop(true, true); }   // 速览开着时跟着灯更新
     showBusy(Number(state.running) || 0);
     document.body.classList.toggle('meeting', state.meeting === true && !state.peeking);
     document.body.classList.toggle('soft-gpu', M.decorStill({ softGpu: softGpu(), lowPower: lowPower() }));   // pet.css：软件渲染或低开销时停掉无限循环的装饰动画
@@ -1189,7 +1266,7 @@
     evolution: { head: !headEl.hidden, wings: !wingsEl.hidden, anchor: headAnchor, active: !!evolutionRun, geometry: visual && frameGeometry.get(visual.url)?.[visual.spec.sheet ? Math.max(0, visual.shown) : 0] },
     busy: busyEl.hidden ? '' : $('busy-text').textContent,
     prop: propsEl.hidden ? '' : propKind, propRects: propParts.map(el => { const r = el.getBoundingClientRect(); return { left: r.left, top: r.top, right: r.right, bottom: r.bottom }; }),
-    lamps: lampsEl.hidden ? null : { merged: lampsEl.classList.contains('merged'), row: lampsEl.classList.contains('row'), items: [...lampsEl.querySelectorAll('[data-lamp]')].map(el => ({ id: el.dataset.lamp, st: el.classList.contains('run') ? 'run' : el.classList.contains('err') ? 'err' : 'done' })), text: lampsEl.textContent },
+    lamps: lampsEl.hidden ? null : { merged: lampsEl.classList.contains('merged'), row: lampsEl.classList.contains('row'), items: [...lampsEl.querySelectorAll('[data-lamp]')].map(el => ({ id: el.dataset.lamp, st: el.classList.contains('asking') ? 'ask' : el.classList.contains('run') ? 'run' : el.classList.contains('err') ? 'err' : 'done' })), text: lampsEl.textContent },
     // r27f：快捷钮、鼠标靠近、钟摆、抱抱、走动、坐下、下一次小动作还有多久、最近一种新动作
     quick: quickEl.hidden || quickEl.style.visibility === 'hidden' ? null : (() => { const r = quickEl.getBoundingClientRect(); return { col: quickEl.classList.contains('col'), left: r.left, top: r.top, right: r.right, bottom: r.bottom, n: quickN.hidden ? 0 : quickN.textContent, buttons: [...quickEl.querySelectorAll('[data-q]')].map(b => { const x = b.getBoundingClientRect(); return { q: b.dataset.q, left: x.left, top: x.top, right: x.right, bottom: x.bottom }; }) }; })(),
     near: nearSide, nearTurn, swing: { ...swing }, swingPeak, hug: hugging, hugK, walking: !!walking, sitting, sitK, lively: lively(), gestureIn: Math.round(nextGestureAt - now()), lastMove, flying: !!flying, hops: hops.length,

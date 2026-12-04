@@ -33,6 +33,12 @@ const AWAY_BACK_SEC = 1800;     // 活泼档：离开 30 分钟回来打个招�
 // 通知卡片（2026-11-09）：开着桌宠时，会话完成、联动消息、助理提醒等原来弹在右下角的通知卡，改由桌宠举着卡片说。
 // 停留时间和原通知卡一致；鼠标停在卡片上时不收。
 const NOTIFY_SHOW_MS = 9000;
+// 按字数给够读的时间（2026-12-05 桌宠专项）：短句照旧 8 / 9 秒；长句按每字 150 毫秒（约每秒 6–7 字）加 2.5 秒起步，
+// 最多给到基准的两倍。原来一律 8 秒，三行的长提醒还没读完就收进小圆点了。
+function readMs(item, base) {
+  const n = (String((item && item.title) || '') + String((item && item.text) || '')).replace(/\s+/g, '').length;
+  return Math.min(base * 2, Math.max(base, 2500 + n * 150));
+}
 
 // 右键菜单里交给助理办的事。prompt 是发给助理页的默认问题，助理页可以按 action 换成自己的流程。
 const ASSISTANT_ACTIONS = Object.freeze([
@@ -197,7 +203,9 @@ class SpeechQueue {
       if (verdict && verdict.ok) {
         if (!next.sticky && !next.notify && !next.ack && next.kind !== 'digest') this.spokenAt.push(now);
         this.spokenAt = this.spokenAt.filter(t => now - t < 3600000);
-        this.current = { ...next, at: now, until: next.sticky ? null : now + (next.notify ? this.notifyMs : next.ms || this.showMs) };
+        // dur 固定下这一条该停多久：悬停暂停（until=Infinity）时倒计时条的总长不跟着跳（AG 复审）。
+        const dur = next.notify ? readMs(next, this.notifyMs) : next.ms || readMs(next, this.showMs);
+        this.current = { ...next, at: now, dur, until: next.sticky ? null : now + dur };
       } else if (!next.ack) {
         this.toDot(next);
       }
@@ -283,6 +291,20 @@ class SpeechQueue {
     return this.dots.length !== before;
   }
 
+  // 等你确认已处理（2026-12-05）：只撤这个会话的「在等你确认」卡片（正在说的、排队的、小圆点里的），
+  // 同一会话答完、出错的通知不动。
+  dropWait(sessionId) {
+    const sid = cleanText(sessionId, 160);
+    if (!sid) return false;
+    const mine = item => item && item.notify && item.kind === 'session-wait' && item.sessionId === sid;
+    const before = this.pending.length + this.dots.length;
+    this.pending = this.pending.filter(item => !mine(item));
+    this.dots = this.dots.filter(item => !mine(item));
+    let changed = before !== this.pending.length + this.dots.length;
+    if (mine(this.current)) { this.current = null; this.held = null; changed = true; }
+    return changed;
+  }
+
   // 会话已读（点了状态灯、或在主界面打开）：正在展示的卡片、排队中的通知和小圆点一起清，
   // 不然卡片仍挂着绿灯、超时后又回到未读（r27d 审查第 1 项）。
   seenSession(sessionId) {
@@ -307,7 +329,7 @@ class SpeechQueue {
       bubble: this.current ? { id: this.current.id, kind: this.current.kind, title: this.current.title, until: Number.isFinite(this.current.until) ? this.current.until : null, sticky: this.current.sticky,
         ...(this.current.chips ? { chips: this.current.chips.map(c => ({ ...c })), held: !!this.held } : {}), ...(this.current.named ? { named: true } : {}),
         ...(this.current.notify ? { notify: true, text: this.current.text.slice(0, 400), tone: this.current.tone || '', cta: this.current.cta || '', count: this.current.count || 0, sessionId: this.current.sessionId,
-          held: !!this.held, ms: this.notifyMs, at: this.current.at, ...(this.current.err === true ? { err: true } : {}), ...(this.current.art ? { art: String(this.current.art) } : {}) } : {}) } : null,
+          held: !!this.held, ms: Number(this.current.dur) || this.notifyMs, at: this.current.at, ...(this.current.err === true ? { err: true } : {}), ...(this.current.art ? { art: String(this.current.art) } : {}) } : {}) } : null,
       dots: this.dots.length,
       dotTones: dotTones(this.dots),
       finished: finishedSessions(this.current ? [...this.dots, this.current] : this.dots),
@@ -433,6 +455,7 @@ module.exports = {
   MAX_PER_HOUR,
   MODES,
   NOTIFY_SHOW_MS,
+  readMs,
   POSES,
   QUOTA_LOW_PCT,
   failureNotice,

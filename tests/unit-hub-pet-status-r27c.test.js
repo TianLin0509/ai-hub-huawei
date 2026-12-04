@@ -13,6 +13,8 @@ const { prop, stateProp, label } = require('../renderer/hub-pet/pet-notices');
 const { layout, diskInfo } = require('../renderer/hub-pet/pet-props');
 
 const NOON = new Date(2026, 10, 17, 12).getTime();
+// 2026-12-05 起每盏灯另带 at（从何时起）与 hint（等你确认时问的话），供悬停速览用；这里只核对灯本身。
+const plain = ls => (ls || []).map(({ at: _a, hint: _h, ...l }) => l);
 
 test('事件道具：7 类各有专属道具；出错只认 err:true，警示色不算出错', () => {
   assert.equal(prop({ kind: 'session' }), 'done');
@@ -221,7 +223,7 @@ test('r27d-2：灯跟着会话事实走——改名刷新标题、关闭即熄�
   assert.ok(!r.state().lamps.some(l => l.id === 's2'), '关闭/休眠的会话不留灯');
   // m69 复现场景：新一轮开始（在跑）→ 活动列表清空（失败/休眠且没有新完成通知）→ 旧绿灯不能重现
   known[0].startedAt = NOON + 1000; sessions.push({ id: 's1', title: '新标题' }); r.c._evaluate();
-  assert.deepEqual(r.state().lamps, [{ id: 's1', title: '新标题', st: 'run' }]);
+  assert.deepEqual(plain(r.state().lamps), [{ id: 's1', title: '新标题', st: 'run' }]);
   sessions.length = 0; r.c._evaluate();
   assert.deepEqual(r.state().lamps, [], '上一轮的完成灯不再亮');
 });
@@ -244,7 +246,7 @@ test('r27d-3：真实失败事件 → err:true 通知 → 橙灯与「出错了�
   assert.equal(r.c.routeDesktopNotice(n), true);
   assert.equal(r.c.routeDesktopNotice(n), true);   // 同一次失败重复上报
   assert.equal(r.state().bubble.err, true);
-  assert.deepEqual(r.state().lamps, [{ id: 'f1', title: '回归测试', st: 'err' }]);
+  assert.deepEqual(plain(r.state().lamps), [{ id: 'f1', title: '回归测试', st: 'err' }]);
   assert.equal(r.state().dots, 0, '重复上报按 id 去重，不另起一张');
   // main.js 两条权威失败路径都接上了，中止路径没有
   const main = fs.readFileSync(path.join(__dirname, '../main.js'), 'utf8');
@@ -371,6 +373,6 @@ test('r27e-3：本回合合法失败照旧弹出错卡、亮橙灯——运行�
     fire({ hubSessionId: id, message: '网络中断', ...ev });
     assert.equal(r.accepted, !stopFirst, stopFirst ? 'Stop 先到时管理器已不在跑' : '运行中失败被管理器接受');
     assert.equal(r.state().bubble.err, true, `stopFirst=${stopFirst}：弹出错卡`);
-    assert.deepEqual(r.state().lamps, [{ id, title: '当前会话', st: 'err' }], `stopFirst=${stopFirst}：保留本回合橙灯`);
+    assert.deepEqual(plain(r.state().lamps), [{ id, title: '当前会话', st: 'err' }], `stopFirst=${stopFirst}：保留本回合橙灯`);
   }
 });

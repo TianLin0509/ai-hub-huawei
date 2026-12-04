@@ -60,24 +60,30 @@ function buildScript(parentPid, intervalSec, { foreground = false } = {}) {
 }
 
 // F win：窗口四边 + 所在显示器四边；只容忍 1 个物理像素的舍入误差。
-function isFullscreenLine(text) {
+function fullscreenMonitorRect(text) {
   const p = text.split(/\s+/);
-  if (p.length !== 10 || p[0] !== 'F' || p[1] !== 'win') return false;
+  if (p.length !== 10 || p[0] !== 'F' || p[1] !== 'win') return null;
   const v = p.slice(2).map(Number);
-  if (!v.every(Number.isSafeInteger)) return false;
+  if (!v.every(Number.isSafeInteger)) return null;
   const [l, t, r, b, ml, mt, mr, mb] = v;
-  return r > l && b > t && mr > ml && mb > mt && v.slice(0, 4).every((n, i) => Math.abs(n - v[i + 4]) <= 1);
+  if (r <= l || b <= t || mr <= ml || mb <= mt || v.slice(0, 4).some((n, i) => Math.abs(n - v[i + 4]) > 1)) return null;
+  return { x: ml, y: mt, width: mr - ml, height: mb - mt };
 }
+
+function isFullscreenLine(text) { return fullscreenMonitorRect(text) !== null; }
 
 function encode(script) { return Buffer.from(script, 'utf16le').toString('base64'); }
 
-function createFullscreenWatch({ onChange, platform = process.platform, spawnFn = spawn, intervalSec = 3, logger = console, foreground = false,
+function createFullscreenWatch({ onChange, onSample, platform = process.platform, spawnFn = spawn, intervalSec = 3, logger = console, foreground = false,
   setTimeoutFn = setTimeout, clearTimeoutFn = clearTimeout } = {}) {
   let child = null, fullscreen = false, fg = null, stopped = true, staleTimer = null;
-  function setFullscreen(next) {
-    if (next === fullscreen) return;
+  function setFullscreen(next, monitorRect = null) {
+    const changed = next !== fullscreen;
     fullscreen = next;
-    try { onChange?.(fullscreen); } catch (error) { logger.warn?.('[hub-pet] fullscreen handler', error.message); }
+    try {
+      if (changed) onChange?.(next, monitorRect);
+      onSample?.(next, monitorRect);
+    } catch (error) { logger.warn?.('[hub-pet] fullscreen handler', error.message); }
   }
   function clearStale() { if (staleTimer !== null) clearTimeoutFn(staleTimer); staleTimer = null; }
   function reset() { clearStale(); fg = null; setFullscreen(false); }
@@ -91,7 +97,8 @@ function createFullscreenWatch({ onChange, platform = process.platform, spawnFn 
       } else fg = { kind: p[1] === 'desk' ? 'desk' : 'unknown', at: Date.now() };
       return;
     }
-    setFullscreen(isFullscreenLine(text));
+    const monitorRect = fullscreenMonitorRect(text);
+    setFullscreen(monitorRect !== null, monitorRect);
     if (child) {
       clearStale();
       staleTimer = setTimeoutFn(() => { staleTimer = null; fg = null; setFullscreen(false); }, Math.max(15000, intervalSec * 3000));

@@ -96,5 +96,5 @@ test('桌宠躲边时拖得动：拖开超过点击容差就退出躲边，全�
   assert.doesNotMatch(src, /if \(fullscreen\) return; \/\/ 躲边时只认点击/);
   assert.match(src, /peekPulledOut = true;\s*fullscreen = false;/);
   assert.match(src, /if \(!screenFull\) peekPulledOut = false;/);
-  assert.match(src, /!peekPulledOut\)/);
+  assert.match(src, /const shouldPeek = screenFull && .* && !peekPulledOut;/);
 });

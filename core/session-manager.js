@@ -5125,7 +5125,8 @@ try {
   // 自动休眠的 requireSettledCodeAgent 要这个时刻，才能收「已答完且确实闲置」的 Lite 会话（以前恒为 0，一个都收不了）。
   _noteServeTurnState(entry, runtime = {}) {
     if (typeof entry?.pty?.turnInFlight !== 'function') return false;
-    if (['running', 'waiting'].includes(runtime.state)) { entry.serveTurnBusy = true; return false; }
+    // 记下这一轮从何时开始（桌宠速览写「在跑 N 分钟」、淘汰上一轮的完成灯用；卡片会话没有 agentTurnStartedAt）。
+    if (['running', 'waiting'].includes(runtime.state)) { if (!entry.serveTurnBusy) entry.serveTurnStartedAt = Number(runtime.startedAt) || Date.now(); entry.serveTurnBusy = true; return false; }
     if (!entry.serveTurnBusy) return false;
     // 断线、结果不明时的「停」不是答完（审查 P2）：不记完成时刻，等之后真收尾（按会话记录或事件流）再记。
     if (runtime.connection !== 'connected' || runtime.submission?.status === 'unknown') return false;
