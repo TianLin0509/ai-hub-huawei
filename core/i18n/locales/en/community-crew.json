@@ -759,5 +759,8 @@
  "团队数据暂时没读出来": "Crew data is not available yet",
  "正在重试…": "Retrying…",
  "重试": "Retry",
- "团队数据没读出来：{0}。广场、排行榜和 Hub 其它地方照常可用，稍后点「重试」即可。": "Could not load crew data: {0}. Square, Leaderboard and the rest of Hub still work; click Retry later."
+ "团队数据没读出来：{0}。广场、排行榜和 Hub 其它地方照常可用，稍后点「重试」即可。": "Could not load crew data: {0}. Square, Leaderboard and the rest of Hub still work; click Retry later.",
+ "夜深了，近几小时还有": "Late night —",
+ "位同行亮过灯": "colleagues online in the last few hours",
+ "近几小时 {0} 位同行亮过灯": "{0} colleagues online in the last few hours"
 }

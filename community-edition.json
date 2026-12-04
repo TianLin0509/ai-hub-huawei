@@ -39,10 +39,10 @@
     "sources": []
   },
   "releaseNotes": [
-    "【CodeAgent-Lite】输入框里带图片路径而模型不读图时，不再被「图片未发送」拦下，照常按文字发出",
-    "【功能与体验】问题修复与稳定性优化"
+    "【社区】打开社区页先显示上次的人数并标「更新中」；「近几小时在线」改为平滑估计，下班后逐步下降、不再骤降",
+    "【社区统计】问题修复与稳定性优化"
   ],
-  "version": "5.6.213",
+  "version": "5.6.214",
   "upstreamVersion": "1.6.738",
   "upstreamCommit": "1762c396eee7fbfddee828a786db8ed2fba76004",
   "upstreamDirty": false

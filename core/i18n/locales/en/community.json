@@ -99,5 +99,13 @@
   "正在读取最新统计与榜单，请稍候。": "Fetching the latest stats and leaderboards, please wait.",
   "立即刷新": "Refresh now",
   "已刷新": "Refreshed",
-  "新昵称已保存，下一次同步后出现在榜单上": "New nickname saved; it will appear on the leaderboard after the next sync"
+  "新昵称已保存，下一次同步后出现在榜单上": "New nickname saved; it will appear on the leaderboard after the next sync",
+  "近几小时在线": "Online, last few hours",
+  "平滑估计": "Smoothed estimate",
+  "近几小时在用": "Active, last few hours",
+  "近几小时亲自发过消息": "Sent messages in the last few hours",
+  "近几小时在线的版本": "Versions online, last few hours",
+  "更新中…": "Updating…",
+  "平滑估计：75 分钟内开过 Hub 的算 1 人，更早的按时间逐步减少，3 小时后不再计入（跨区设备 4 小时内算 1 人，6 小时后不计），避免下班后人数骤降": "Smoothed estimate: anyone who had Hub open in the last 75 minutes counts as 1; earlier visits count for less over time and drop out after 3 hours (cross-zone devices: 1 within 4 hours, out after 6), so the number doesn't plunge right after work",
+  "平滑估计：75 分钟内亲自发过消息的算 1 人，更早的按时间逐步减少，2 小时后不再计入（跨区设备 4 小时内算 1 人，6 小时后不计）": "Smoothed estimate: anyone who sent a message in the last 75 minutes counts as 1; earlier ones count for less over time and drop out after 2 hours (cross-zone devices: 1 within 4 hours, out after 6)"
 }

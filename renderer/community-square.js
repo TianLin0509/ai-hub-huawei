@@ -242,7 +242,7 @@ function createSquare({
     const countEl = $('count');
     if (night) {
       const onlineTotal = b.state === 'ok' && Number(b.online) > 0 ? Number(b.online) : hc.online;
-      countEl.innerHTML = `🌙 <span>夜深了，此刻还有</span> <b data-i18n-skip>${num(onlineTotal)}</b> <span>位同行亮着灯</span>${coffeeSentToday ? ` · ☕ <span>已递 ${coffeeSentToday} 杯</span>` : ''}${statusWarn ? `<span>${statusWarn}</span>` : ''}`;
+      countEl.innerHTML = `🌙 <span>夜深了，近几小时还有</span> <b data-i18n-skip>${num(onlineTotal)}</b> <span>位同行亮过灯</span>${coffeeSentToday ? ` · ☕ <span>已递 ${coffeeSentToday} 杯</span>` : ''}${statusWarn ? `<span>${statusWarn}</span>` : ''}`;
     } else if (hc.known) {
       countEl.innerHTML = `☀️ <span>集市里</span> <b data-i18n-skip>${hc.shown}</b> <span>只桌宠</span> · <i class="cc-dot on"></i><b data-i18n-skip>${hc.online}</b> <span>只在线</span>${coffeeSentToday ? ` · ☕ <span>已递 ${coffeeSentToday} 杯</span>` : ''}${statusWarn ? `<span>${statusWarn}</span>` : ''}`;
     } else {
@@ -255,7 +255,7 @@ function createSquare({
       const onlineTotal = b.state === 'ok' && Number(b.online) > 0 ? Number(b.online) : hc.online;
       mini.innerHTML = `<b>${night ? '🌙' : '☀️'} <span>桌宠集市</span></b>
         <div class="avs">${list.slice(0, 8).map(p => `<img class="${p.status === 'off' ? 'off' : ''}" src="${esc(petSrc(p.pet).src)}" title="${esc(p.nick)}" alt="">`).join('')}</div>
-        <span class="cc-note">${night ? `此刻 ${num(onlineTotal)} 位同行亮着灯` : `${hc.online} 只在线`}</span>
+        <span class="cc-note">${night ? `近几小时 ${num(onlineTotal)} 位同行亮过灯` : `${hc.online} 只在线`}</span>
         <span class="sp"></span>
         <button type="button" class="cc-btn ghost cc-xs" data-sq="gocrew">${crewChipText()}</button>
         <button type="button" class="cc-btn ghost cc-room-toggle" data-sq="togglebazaar">展开集市</button>`;

@@ -109,7 +109,7 @@ test('社区页：当前在线、今日下面按区域列人数；没有分区�
   assert.doesNotMatch(html, /蓝区/, '蓝区 0 人不显示');
   assert.match(html, /其他 <b>1<\/b>/, '今日里其他有 1 人');
   const old = pageHtml(viewModel({ ...mock.hostBoard() }));
-  assert.match(old, /近 1 小时打开过 Hub/);
+  assert.match(old, /平滑估计/);
   assert.doesNotMatch(old, /data-zone=/);
 });
 

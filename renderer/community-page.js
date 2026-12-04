@@ -86,6 +86,8 @@ function viewModel(data, board = 'level') {
     state, showData, isHost: !!d.isHost, hasBoards, board: cur.id, hint: cur.hint, total, minK: Number(d.minK) || 5,
     line,
     isolated: !!d.isolated, boardReadOnly, uplinked, uplinkReady, openxNoBoard: !!d.openxNoBoard, updated: clock(d.at),
+    // 正在向收件机或黑板取最新数据（页面先显示上一次的数）；请求结束（成功或失败）就去掉
+    refreshing: !!d._refreshing,
     nick: localNick, nickThumb: localThumb,
     stats: { online: num(d.online), activeNow: num(d.activeNow), today: num(d.today), week: num(d.week), todayDelta: delta(d.todayDelta), weekDelta: delta(d.weekDelta),
       zones: zoneParts(d.zones, 'online'), zonesToday: zoneParts(d.zones, 'today') },
@@ -123,7 +125,7 @@ const OFFLINE_LINE = '已开启纯离线模式，社区页不可用。可在 设
 function headHtml(vm) {
   const title = '<h1>AI HUB 社区<span class="cmy-beta">Beta</span></h1>';
   if (vm.state === 'disabled') return `<div class="cmy-head"><div>${title}</div></div>`;
-  const meta = ['匿名统计', '每小时更新', vm.updated ? `更新于 ${vm.updated}` : ''].filter(Boolean).map(t => `<span>${esc(t)}</span>`).join(' · ');
+  const meta = ['匿名统计', '每小时更新', vm.updated ? `更新于 ${vm.updated}` : '', vm.refreshing ? '更新中…' : ''].filter(Boolean).map(t => `<span>${esc(t)}</span>`).join(' · ');
   const nick = vm.nick ? `<div class="cmy-nickpill">${petImg(vm.nickThumb, vm.nick, 'cmy-nickpet')}<span><span>上榜昵称</span> <b data-slot="nick" data-i18n-skip>${esc(vm.nick)}</b></span><button type="button" class="cmy-edit" data-cmy="rename" title="榜单上显示的匿名昵称，最多 12 个字">改名</button></div>` : '';
   return `<div class="cmy-head"><div>${title}<div class="cmy-meta">${meta}<span class="cmy-line" data-slot="line">${esc(vm.line)}</span></div></div>${nick}</div>`;
 }
@@ -140,8 +142,8 @@ const zoneLine = parts => parts.map(z => `<span class="cmy-zone" data-zone="${z.
 function statsHtml(vm) {
   const s = vm.stats;
   return `<div class="cmy-stats">
-    <div class="cmy-stat"><div class="cmy-k"><i></i>当前在线</div><div class="cmy-v">${s.online}</div><div class="cmy-d">${s.zones.length ? zoneLine(s.zones) : '近 1 小时打开过 Hub'}</div></div>
-    <div class="cmy-stat"><div class="cmy-k">正在用</div><div class="cmy-v">${s.activeNow}</div><div class="cmy-d">近 1 小时亲自发过消息</div></div>
+    <div class="cmy-stat" title="平滑估计：75 分钟内开过 Hub 的算 1 人，更早的按时间逐步减少，3 小时后不再计入（跨区设备 4 小时内算 1 人，6 小时后不计），避免下班后人数骤降"><div class="cmy-k"><i></i>近几小时在线</div><div class="cmy-v">${s.online}</div><div class="cmy-d">${s.zones.length ? zoneLine(s.zones) : '平滑估计'}</div></div>
+    <div class="cmy-stat" title="平滑估计：75 分钟内亲自发过消息的算 1 人，更早的按时间逐步减少，2 小时后不再计入（跨区设备 4 小时内算 1 人，6 小时后不计）"><div class="cmy-k">近几小时在用</div><div class="cmy-v">${s.activeNow}</div><div class="cmy-d">近几小时亲自发过消息</div></div>
     <div class="cmy-stat"><div class="cmy-k">今日</div><div class="cmy-v">${s.today}</div><div class="cmy-d">${s.zonesToday.length ? zoneLine(s.zonesToday) : s.todayDelta ? `<span>比上周同日</span> <b>${s.todayDelta}</b>` : ''}</div></div>
     <div class="cmy-stat"><div class="cmy-k">本周</div><div class="cmy-v">${s.week}</div><div class="cmy-d">${s.weekDelta ? `<span>比上周</span> <b>${s.weekDelta}</b>` : ''}</div></div></div>`;
 }
@@ -152,7 +154,7 @@ function hostHtml(vm) {
   const status = h ? `<div class="cmy-priv cmy-hoststat"><span>收件机状态：${h.paused ? '已暂停' : '正常'}</span>${h.pulsesToday != null ? ` · <span>今日收到心跳 ${num(h.pulsesToday)} 次</span>` : ''}${h.stored != null ? ` · <span>存储 ${num(h.stored)} 台</span>` : ''} · <button type="button" class="cmy-edit" data-cmy="host-pause">${h.paused ? '恢复收集' : '暂停收集'}</button></div>` : '';
   return `<div class="cmy-host">
     <div class="cmy-card"><h3><span>近 30 天</span> <span class="cmy-tag">仅收件机本机可见</span><span class="cmy-legend"><span class="l1">日活</span><span class="l2">当天真正在用</span></span></h3>${trendSvg(vm.daily)}</div>
-    <div class="cmy-card"><h3><span>当前在线的版本</span> <span class="cmy-tag">仅收件机本机可见</span></h3>${vm.versions.map(v => `<div class="cmy-vbar"><span class="n">${esc(v.v)}</span><span class="b"><i style="width:${v.pct}%"></i></span><span class="c">${num(v.n)}</span></div>`).join('')}
+    <div class="cmy-card"><h3><span>近几小时在线的版本</span> <span class="cmy-tag">仅收件机本机可见</span></h3>${vm.versions.map(v => `<div class="cmy-vbar"><span class="n">${esc(v.v)}</span><span class="b"><i style="width:${v.pct}%"></i></span><span class="c">${num(v.n)}</span></div>`).join('')}
       ${status}</div></div>`;
 }
 
@@ -366,12 +368,16 @@ function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels =
     }
     if (!disabled && page.querySelector('.cmy-nick-input')) return; // 正在改昵称时不重画
     const host = page.querySelector('.cmy-sub[data-sub="board"] .cmy-page');
-    if (host) host.innerHTML = pageHtml(viewModel(data, board));
+    if (host) host.innerHTML = pageHtml(viewModel(fetching > 0 && data && data.state === 'ok' ? { ...data, _refreshing: true } : data, board));
     if (sub === 'square' && square && !page.hidden) square.refresh();
   }
   let loadingBoard = false;
+  // 「更新中…」只在联网取数的这次请求期间显示（2026-12-04）；只读本地快照（cachedOnly）不算。
+  let fetching = 0;
   async function load(opts = {}) {
     loadingBoard = true;
+    const net = !(opts && opts.cachedOnly);
+    if (net) { fetching += 1; if (data && data.state === 'ok') render(); }
     try {
       const req = opts && opts.force ? { force: true } : (opts && opts.cachedOnly ? { cachedOnly: true } : undefined);
       const r = await invoke('get-board', req);
@@ -382,6 +388,7 @@ function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels =
       data = data && data.at ? { ...data, state: 'offline' } : { state: 'error' };
     } finally {
       loadingBoard = false;
+      if (net) fetching -= 1;
     }
     render();
     paintSummary({ state: data.state, online: data.online, at: data.at, stale: data.stale });
@@ -404,7 +411,14 @@ function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels =
     page.hidden = false; document.body.classList.add('community-page-open'); place();
     nav()?.classList.add('active');
     window.addEventListener('resize', onResize);
-    if (!data) { data = { state: 'loading' }; render(); }
+    // 首屏（2026-12-04）：已有上一次的数就直接显示；第一次打开先显示「加载中」，本地快照读到后回填（不等它再画子页）。
+    // 随后 load() 联网取最新，取数期间顶部标「更新中…」。
+    if (!data) {
+      data = { state: 'loading' }; render();
+      void invoke('get-board', { cachedOnly: true }).then(r => {
+        if (r && r.state === 'ok' && !r.stale && myOpen === openSeq && data && data.state === 'loading') { data = r; render(); }
+      }).catch(() => { /* 没有本地快照就继续显示加载中 */ });
+    }
     // 先把子页画出来，再在后台读团队数据（2026-12-04）：原来先 await 桌宠设置和团队数据再显示，主进程一忙整页就空白。
     if (crewTarget) sub = 'crew';
     const subAtOpen = sub;
