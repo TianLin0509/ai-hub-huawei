@@ -4118,11 +4118,16 @@ try {
     getCards: () => progressCards?.snapshot() || [],
   } });
   const hubCliCommand = path.join(getHubDataDir(), 'team', process.platform === 'win32' ? 'hub.cmd' : 'hub.sh');
-  require('./main/team/command-shim').writeTeamCommand(hubCliCommand, {
-    nodeExecutable: process.versions.electron ? process.execPath : 'node', runAsNode: !!process.versions.electron,
-    script: path.join(__dirname, 'scripts', 'hub.js'),
-  });
+  const hubShim = { nodeExecutable: process.versions.electron ? process.execPath : 'node', runAsNode: !!process.versions.electron,
+    script: path.join(__dirname, 'scripts', 'hub.js') };
+  require('./main/team/command-shim').writeTeamCommand(hubCliCommand, hubShim);
   sessionManager.hubCliCommand = hubCliCommand;
+  // 会话 PATH 里的 hub：session-manager 把 team/bin 放到会话 PATH 最前，会话里直接敲 hub 就能用。
+  try {
+    const hubCliBin = path.join(getHubDataDir(), 'team', 'bin');
+    require('./main/team/command-shim').writeCommandBin(hubCliBin, 'hub', hubShim);
+    sessionManager.hubCliBin = hubCliBin;
+  } catch (error) { console.warn('[hub-cli] 写会话 PATH 入口失败：', error.message); }
   global.__hubCli.start();
   app.once('will-quit', () => { try { global.__hubCli?.stop?.(); } catch {} });
 } catch (error) { console.error('[hub-cli] service unavailable:', error.message); }
@@ -6747,7 +6752,7 @@ async function runFinalShutdownCleanup() {
   //   都能从另一层恢复。
   capture('usage-cache', () => flushUsageCacheSync());
   try {
-    meetingStore.flushAll();
+    await meetingStore.flushAll();   // 先等在途的异步写，再写最终快照（core/meeting-store.js flushAll）
     console.log('[群聊] meeting-store flushed on quit');
   } catch (err) {
     errors.push({ label: 'meeting-store', message: err && err.message ? err.message : String(err) });

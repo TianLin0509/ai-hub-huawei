@@ -45,7 +45,63 @@ function applyCardWidth(root, mode) {
   return m;
 }
 
-// 在「⋯ 更多操作」里、显示预设那一行下面插一行分段按钮。
+// 工具栏快捷按钮（Issue #142：同事在 203 版仍找不到「⋯」里的开关）：只在会话卡片视图、且卡片两侧确实有空位
+// （或已经调宽过、要能调回来）时出现；点一下按 标准 → 宽 → 铺满 → 标准 轮换，悬停提示写当前档和下一档。
+// 小屏、后台分屏、非会话页都不出现，不给界面加噪音。
+const ROOM_SLACK_PX = 160;
+const NEXT = Object.freeze({ standard: 'wide', wide: 'fill', fill: 'standard' });
+function quickButtonVisible({ sessionView, split, mode, available }) {
+  if (!sessionView || split) return false;
+  return normalizeCardWidth(mode) !== 'standard' || (Number(available) || 0) >= STANDARD_PX + ROOM_SLACK_PX;
+}
+function quickButtonTitle(mode) {
+  const m = normalizeCardWidth(mode);
+  return `卡片宽度：${LABELS[m]}（点一下切到「${LABELS[NEXT[m]]}」；「⋯ 更多操作」里也能选）`;
+}
+const QUICK_ICON = '<svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4v12M17 4v12"/><path d="M6.5 10h7M8.5 7.5 6 10l2.5 2.5M11.5 7.5 14 10l-2.5 2.5"/></svg>';
+
+function createQuickButton(doc, { get, set }) {
+  const anchor = doc.getElementById('backstage-control');
+  if (!anchor || !anchor.parentNode || typeof doc.createElement !== 'function') return null;
+  const btn = doc.createElement('button');
+  btn.type = 'button';
+  btn.id = 'btn-card-width';
+  btn.className = 'card-width-quick';
+  btn.hidden = true;
+  btn.innerHTML = QUICK_ICON;
+  btn.addEventListener('click', () => set(NEXT[get()]));
+  anchor.before(btn);
+  const overlay = () => doc.getElementById('msg-overlay');
+  const sync = () => {
+    const mode = get();
+    const o = overlay();
+    const visible = quickButtonVisible({
+      sessionView: !anchor.hidden && !!o && o.offsetParent !== null,
+      split: anchor.dataset.layout === 'split',
+      mode,
+      available: o ? o.clientWidth : 0,
+    });
+    if (btn.hidden === visible) btn.hidden = !visible;
+    const title = quickButtonTitle(mode);
+    if (btn.title !== title) { btn.title = title; btn.setAttribute('aria-label', title); }
+    btn.dataset.mode = mode;
+    btn.setAttribute('aria-pressed', String(mode !== 'standard'));
+  };
+  const win = doc.defaultView;
+  win?.addEventListener?.('resize', sync);
+  if (win?.MutationObserver) new win.MutationObserver(sync).observe(anchor, { attributes: true, attributeFilter: ['hidden', 'data-layout'] });
+  if (win?.ResizeObserver) {
+    let watched = null;
+    const ro = new win.ResizeObserver(sync);
+    const watch = () => { const o = overlay(); if (o && o !== watched) { if (watched) ro.unobserve(watched); ro.observe(o); watched = o; } };
+    watch();
+    if (win.MutationObserver) new win.MutationObserver(watch).observe(doc.body, { childList: true, subtree: false });
+  }
+  sync();
+  return { element: btn, sync };
+}
+
+// 在「⋯ 更多操作」里、显示预设那一行下面插一行分段按钮；工具栏再放一个就近的快捷按钮（见上）。
 function createCardWidthControl({ document: doc, storage, onChange = () => {} }) {
   const root = doc.documentElement;
   let mode = applyCardWidth(root, loadCardWidth(storage));
@@ -80,10 +136,14 @@ function createCardWidthControl({ document: doc, storage, onChange = () => {} })
   for (const b of buttons) b.addEventListener('click', () => set(b.dataset.cardWidth));
   anchor.after(group);
   paint();
-  return { get mode() { return mode; }, set, element: group };
+  const quick = createQuickButton(doc, { get: () => mode, set: next => { const m = set(next); quick?.sync(); return m; } });
+  const setBoth = next => { const m = set(next); quick?.sync(); return m; };
+  for (const b of buttons) b.addEventListener('click', () => quick?.sync());
+  return { get mode() { return mode; }, set: setBoth, element: group, quick: quick?.element || null };
 }
 
 module.exports = {
   STORAGE_KEY, MODES, LABELS, STANDARD_PX, WIDE_PX,
   normalizeCardWidth, cardColumnWidth, loadCardWidth, saveCardWidth, applyCardWidth, createCardWidthControl,
+  quickButtonVisible, quickButtonTitle, ROOM_SLACK_PX,
 };

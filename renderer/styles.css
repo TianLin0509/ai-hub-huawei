@@ -20,7 +20,15 @@
 :where(button, [role="button"], a[href], summary):focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
 
 /* Native interaction cards sit above the composer; they do not resize xterm. */
-.native-card-send-error, .native-draft-error { color: #f28b82; padding: 6px 10px; font-size: 12px; }
+.native-card-send-error { color: #f28b82; padding: 6px 10px; font-size: 12px; }
+.native-draft-error { color: var(--text-secondary, #8b949e); padding: 6px 10px; font-size: 12px; display: flex; align-items: center; gap: 8px; }
+.native-draft-error[hidden] { display: none; }
+/* 在底栏里：占掉 spacer 的空白，一行放不下就省略号，全文在悬停提示里 */
+.composer-rail > .native-draft-error { flex: 1 1 0; min-width: 0; padding: 0 8px; justify-content: flex-end; }
+.composer-rail:has(> .native-draft-error:not([hidden])) > .composer-rail-spacer { display: none; }
+.native-draft-error-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.native-draft-copy { flex: none; font-size: 12px; padding: 1px 8px; border-radius: 4px; border: 1px solid var(--border-color, #444c56); background: transparent; color: inherit; cursor: pointer; }
+.native-draft-copy:hover { color: var(--text-primary, #e6edf3); }
 .codex-native-controls {
   position: absolute; bottom: calc(100% + 8px); left: 0; right: 0;
   max-height: min(48vh, 430px); overflow: auto; padding: 14px;

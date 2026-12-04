@@ -452,3 +452,40 @@ test('#491 让路期间 Hub 重启：预览落盘、resume=true，再启动后�
   const after = new PptMap(lib, { pptMapChannel: modelStub() }).state();
   assert.ok(after.previews >= 1); assert.equal(after.resume, false, '用户取消的不自动续');
 });
+
+test('Issue #132：CodeAgent 原因 / 报错里的终端颜色码和边框字符整理成一行人话再存进状态', async () => {
+  const dir = tmp(), files = [deck('a.pptx', ['方案架构'])];
+  const { lib } = makeLibrary(dir, files);
+  const ESC = String.fromCharCode(27);
+  const raw = `CodeAgent i${ESC}[90m (deepseek-v4.1-flash, GLM-5.2):${ESC}[0m 0[90m 0[0m ┌──┐ │x│ serve 启动后退出了（退出码 1）\n\n第二行`;
+  const map = new PptMap(lib, { pptMapChannel: { probe: async () => ({ available: false, reason: raw }) } });
+  map.start(); const s = await wait(map);
+  assert.equal(s.job.ruleOnly, true);
+  assert.doesNotMatch(s.job.reason, /\[\d+m|[┌─┐│]|\n/);
+  assert.match(s.job.reason, /serve 启动后退出了（退出码 1） 第二行/);
+  assert.equal(s.channel.reason, s.job.reason);
+  const { cleanReason } = require('../core/ansi-utils');
+  assert.equal(cleanReason(null), '');
+  assert.equal(cleanReason('x'.repeat(400)).length, 300);
+});
+
+test('Issue #132 返工：模型报错前面有一长串终端控制码时，先清理再截断，正文不会被截没', { skip: process.platform !== 'win32' }, async () => {
+  const dir = tmp(), bin = path.join(dir, 'bin');
+  fs.mkdirSync(bin);
+  // 报错前面 60 组颜色码（真 ESC + 丢了 ESC 的残码 + 真彩色 + 光标隐藏），远超 160 字，正文在最后
+  fs.writeFileSync(path.join(bin, 'stub.js'), `
+const args = process.argv.slice(2);
+if (args.includes('--help')) { console.log('Usage: -p --model'); process.exit(0); }
+const E = String.fromCharCode(27);
+const noise = Array.from({ length: 60 }, (_, i) => i % 3 === 0 ? E + '[90m' : i % 3 === 1 ? '[38;2;255;0;0m' : '[?25l').join('');
+console.error(noise + ' ┌─┐ CodeAgent serve 启动后退出了（退出码 1）');
+process.exit(3);`);
+  fs.writeFileSync(path.join(bin, 'codeagent.cmd'), `@"${process.execPath}" "%~dp0stub.js" %*\r\n`);
+  const command = path.join(bin, 'codeagent.cmd');
+  const ch = createCodeAgentChannel({ dataDir: dir, models: ['m1'], env: process.env, findCommand: () => command,
+    resolveConfig: () => ({ command, configDirEnv: 'CODEAGENT3_CONFIG_DIR', configDir: path.join(dir, 'cac') }) });
+  await ch.probe();
+  await assert.rejects(ch.run('x'), e => /serve 启动后退出了（退出码 1）/.test(e.message) && !/\[\d|\[\?|[┌─┐]/.test(e.message));
+  const { cleanReason } = require('../core/ansi-utils');
+  assert.equal(cleanReason('[Agent] 正常方括号 [1] 保留'), '[Agent] 正常方括号 [1] 保留', '普通方括号文字不误删');
+});

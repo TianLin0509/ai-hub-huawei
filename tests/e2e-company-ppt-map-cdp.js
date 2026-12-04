@@ -50,7 +50,7 @@ const STUB = `
 const fs = require('node:fs'), path = require('node:path');
 const args = process.argv.slice(2);
 if (args.includes('--help')) { console.log('Usage: -p --model --output-format --effort --max-turns --disable-update'); process.exit(0); }
-if (fs.existsSync(path.join(__dirname, 'down.flag'))) { console.error('模型权限未开通（替身模拟）'); process.exit(3); }
+if (fs.existsSync(path.join(__dirname, 'down.flag'))) { console.error('\\x1b[90m┌──┐\\x1b[0m │ 模型权限未开通（替身模拟）\\x1b[0m [90m'); process.exit(3); }
 let input = ''; process.stdin.setEncoding('utf8'); process.stdin.on('data', d => input += d); process.stdin.on('end', () => {
   fs.appendFileSync(path.join(__dirname, 'calls.log'), args[args.indexOf('--model') + 1] + '\\n');
   const rows = [];
@@ -225,6 +225,8 @@ async function main() {
     await sleep(800); await idle();
     const s3 = await c.eval('document.querySelector("[data-pptg-warn]").hidden ? "" : document.querySelector("[data-pptg-warn]").textContent');
     assert.match(s3, /只用规则分类/); assert.match(s3, /调不通/); assert.match(s3, /权限未开通/);
+    // Issue #132：替身的报错里故意带了终端颜色码、失去 ESC 的残码和边框字符，界面上一个都不能露出来
+    assert.doesNotMatch(s3, /\[\d+m|[┌─┐│]|\x1b/, '原因里不带终端乱码：' + s3);
     assert.equal(await c.eval('document.querySelector("[data-pptg-status]").dataset.state'), 'warn');
     await sleep(400);
     const st3 = (await invoke('ppt-map-state'));

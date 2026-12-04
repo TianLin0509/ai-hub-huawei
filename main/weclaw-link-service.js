@@ -7,18 +7,77 @@ const link = require('../core/weclaw-link');
 
 const SYNC_MS = 60 * 1000;
 
-// 安装包核对：Windows 自带的 Authenticode 校验。安装包和已装的员工助手主程序都要签名有效，且签名方相同才装。
-// 路径经环境变量传给 PowerShell（不拼进命令文本，避免引号注入）。
-function verifySameSigner(file, installedExe, { execFile = require('node:child_process').execFile } = {}) {
-  const script = '$a=Get-AuthenticodeSignature -LiteralPath $env:WECLAW_INSTALLER; $b=Get-AuthenticodeSignature -LiteralPath $env:WECLAW_INSTALLED;'
-    + ' [Console]::Out.Write([string]$a.Status + "|" + [string]$b.Status + "|" + [string]$a.SignerCertificate.Subject + "|" + [string]$b.SignerCertificate.Subject)';
+// 安装包核对：Windows 自带的 Authenticode 校验，安装包必须签名有效（证书链被本机信任）。签名方要和「锚」对上：
+// - 已装的员工助手主程序签名有效时，锚就是它的签名方（证书主题整串相同，和原来一样）；
+// - 已装主程序没有签名时（Issue #125：12-04 实测 7.11.100 版的 WeClaw Desktop.exe 是 NotSigned，只有安装包签了名），
+//   锚改为员工助手发行方证书主题摘要：证书主题里 CN、O、C 各只出现一次，规范化（去首尾空白、小写）后按「CN|O|C」拼起来算 SHA-256，
+//   和下面的常量一致才算发行方（源码里只放摘要，不放可读的发行方名称）。
+//   不因为已装程序没签名就放行任意签名的安装包。
+// 主题按 RDN 拆分由 Windows 自己做（X500DistinguishedName.Decode，每个 RDN 一行、不加引号），
+// 所以值里带逗号、引号或「C=CN」字样（如 OU="X,C=CN,Y"）都只算那一项自己的值，伪造不出 C=CN。
+// 结果用 ConvertTo-Json 回传，不靠分隔符拼串；路径经环境变量传给 PowerShell（不拼进命令文本，避免引号注入）。
+// 员工助手发行方证书主题摘要（12-04 实测安装包证书算出）。
+const WECLAW_PUBLISHER_DIGEST = 'f8209955cb04a3b4df6c3b5ea8f3d45e71e690a7a3f3231f4c57258a3105c19c';
+const SIGNATURE_SCRIPT = [
+  '[Console]::OutputEncoding=[Text.Encoding]::UTF8',
+  "$flags=[System.Security.Cryptography.X509Certificates.X500DistinguishedNameFlags]'UseNewLines,DoNotUseQuotes'",
+  'function Sig($f){ $s=Get-AuthenticodeSignature -LiteralPath $f; $c=$s.SignerCertificate; $r=@(); $sub=""',
+  '  if($c){ $sub=[string]$c.Subject; $r=@(($c.SubjectName.Decode($flags) -split "`r?`n") | Where-Object { $_ -ne "" }) }',
+  '  return @{ status=[string]$s.Status; subject=$sub; rdn=$r } }',
+  '$o=@{ installer=(Sig $env:WECLAW_INSTALLER); installed=(Sig $env:WECLAW_INSTALLED) }',
+  '[Console]::Out.Write(($o | ConvertTo-Json -Compress -Depth 4))',
+].join('; ');
+
+// 一行一个 RDN（「键=值」，值里可以有逗号、等号）→ { 键: [值, …] }；不是「键=值」形状的行整体判无效。
+function rdnFields(lines) {
+  const out = {};
+  for (const line of [].concat(lines || [])) {
+    const m = /^\s*([A-Za-z][A-Za-z0-9.]*)=(.*)$/.exec(String(line));
+    if (!m) return null;
+    (out[m[1].toUpperCase()] ||= []).push(m[2].trim());
+  }
+  return out;
+}
+// CN、O、C 各恰好一项时，返回规范化后「CN|O|C」的 SHA-256；缺项、重复或有读不懂的行时返回空串。
+function subjectDigest(rdn) {
+  const f = rdnFields(rdn);
+  if (!f) return '';
+  const parts = [];
+  for (const key of ['CN', 'O', 'C']) {
+    if (!Array.isArray(f[key]) || f[key].length !== 1) return '';
+    parts.push(f[key][0].trim().toLowerCase());
+  }
+  return require('node:crypto').createHash('sha256').update(parts.join('|'), 'utf8').digest('hex');
+}
+function isPublisher(rdn, digest = WECLAW_PUBLISHER_DIGEST) {
+  const d = subjectDigest(rdn);
+  return !!d && d === digest;
+}
+function judgeSignatures({ installer = {}, installed = {} } = {}, { publisherDigest = WECLAW_PUBLISHER_DIGEST } = {}) {
+  const st1 = String(installer.status || ''), st2 = String(installed.status || '');
+  const who = side => { const f = rdnFields(side.rdn); return (f && (f.O?.[0] || f.CN?.[0])) || '未知'; };
+  const sides = `安装包 ${st1 || '未知'}，已装的员工助手 ${st2 || '未知'}`;
+  if (st1 !== 'Valid' || !installer.subject) return { ok: false, detail: `${sides}：安装包签名无效` };
+  if (st2 === 'Valid' && installed.subject) {
+    return installer.subject === installed.subject ? { ok: true, detail: 'Valid', anchor: 'installed' }
+      : { ok: false, detail: `${sides}：签名方和已装的员工助手不一致（安装包 ${who(installer)}，已装 ${who(installed)}）` };
+  }
+  if (st2 === 'NotSigned') {
+    return isPublisher(installer.rdn, publisherDigest) ? { ok: true, detail: 'Valid（已装程序未签名，按发行方核对）', anchor: 'publisher' }
+      : { ok: false, detail: `${sides}：已装程序没有签名，安装包的签名方（${who(installer)}）也不是员工助手发行方` };
+  }
+  // 已装程序签名坏了（HashMismatch 等）或读不出来：不装，原样告诉用户。
+  return { ok: false, detail: `${sides}：已装的员工助手签名异常，没法比对` };
+}
+function verifySameSigner(file, installedExe, { execFile = require('node:child_process').execFile, publisherDigest = WECLAW_PUBLISHER_DIGEST } = {}) {
   return new Promise(resolve => {
     if (!installedExe) { resolve({ ok: false, detail: '没找到已装的员工助手，无法比对签名' }); return; }
-    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', script],
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', SIGNATURE_SCRIPT],
       { windowsHide: true, timeout: 30000, env: { ...process.env, WECLAW_INSTALLER: String(file), WECLAW_INSTALLED: String(installedExe) } }, (error, stdout) => {
-        const [st1, st2, sub1 = '', sub2 = ''] = String(stdout || '').trim().split('|');
-        const ok = !error && st1 === 'Valid' && st2 === 'Valid' && !!sub1 && sub1 === sub2;
-        resolve({ ok, detail: error ? error.message : ok ? 'Valid' : `安装包 ${st1 || '未知'}${sub1 && sub2 && sub1 !== sub2 ? '，签名方和已装的员工助手不一致' : ''}` });
+        if (error) { resolve({ ok: false, detail: error.message }); return; }
+        let parsed;
+        try { parsed = JSON.parse(String(stdout || '').replace(/^\uFEFF/, '').trim()); } catch { resolve({ ok: false, detail: '读不出签名核对结果' }); return; }
+        resolve(judgeSignatures(parsed || {}, { publisherDigest }));
       });
   });
 }
@@ -288,4 +347,4 @@ class WeclawLinkService {
   }
 }
 
-module.exports = { WeclawLinkService, verifySameSigner, runSilentInstaller, stageInstaller };
+module.exports = { WeclawLinkService, verifySameSigner, judgeSignatures, rdnFields, isPublisher, subjectDigest, WECLAW_PUBLISHER_DIGEST, SIGNATURE_SCRIPT, runSilentInstaller, stageInstaller };

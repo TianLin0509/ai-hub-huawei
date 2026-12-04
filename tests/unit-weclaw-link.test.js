@@ -386,3 +386,59 @@ test('员工助手页状态：默认位置认不出时先逐级查，查到算�
   assert.equal(s.installed, true);
   assert.equal(s.version.installed, '7.11.100-1130');
 });
+
+test('升级签名核对（Issue #125）：已装主程序没签名时按发行方证书主题摘要核对（CN、O、C 各只一个）；已装签了名时仍要同一签名方；伪造的主题不放行', () => {
+  const { judgeSignatures, isPublisher, rdnFields, subjectDigest } = require('../main/weclaw-link-service');
+  // 用虚构发行方走和真实发行方同一条路径：摘要由注入的虚构主题算出
+  const NAME = 'Example Corp Co., Ltd.';
+  const PUB_RDN = ['C=XX', 'S=Somewhere', 'L=Sometown', `O=${NAME}`, `CN=${NAME}`];
+  const PUB = subjectDigest(PUB_RDN);
+  const opt = { publisherDigest: PUB };
+  const SIGNED = { status: 'Valid', subject: `CN="${NAME}", O="${NAME}", L=Sometown, S=Somewhere, C=XX`, rdn: PUB_RDN };
+  const OTHER = { status: 'Valid', subject: 'CN=Other Corp, O=Other Corp, C=US', rdn: ['C=US', 'O=Other Corp', 'CN=Other Corp'] };
+  const NOT = { status: 'NotSigned', subject: '', rdn: [] };
+  const spoof = rdn => ({ status: 'Valid', subject: 'x', rdn });
+  assert.match(PUB, /^[0-9a-f]{64}$/);
+  assert.equal(subjectDigest(['c=xx', ` o=  ${NAME.toUpperCase()} `, `cn=${NAME}`]), PUB, '规范化：去首尾空白、不分大小写');
+  // 7.11.100 实测形态：已装主程序 NotSigned，安装包由发行方签名
+  assert.equal(judgeSignatures({ installer: SIGNED, installed: NOT }, opt).ok, true);
+  assert.equal(judgeSignatures({ installer: OTHER, installed: NOT }, opt).ok, false, '别的签名方不放行');
+  assert.equal(judgeSignatures({ installer: SIGNED, installed: NOT }).ok, false, '不是内置发行方摘要：不放行');
+  // 伪造：值里藏「C=XX」（OU="X,C=XX,Y"，Decode 后仍是 OU 自己的一行）
+  assert.equal(isPublisher(['C=US', 'OU=X,C=XX,Y', `O=${NAME}`, `CN=${NAME}`], PUB), false, 'OU 里藏 C 不算');
+  assert.equal(isPublisher(['OU=X,C=XX,Y', `O=${NAME}`, `CN=${NAME}`], PUB), false, '没有 C 不算');
+  assert.equal(isPublisher(['C=XX', `O=${NAME}`, 'CN=Evil Corp'], PUB), false, 'CN 不对不算');
+  assert.equal(isPublisher(['C=XX', `O=Evil, O=${NAME}`, `CN=${NAME}`], PUB), false, 'O 的值是整行，拼接骗不过');
+  assert.equal(isPublisher(['C=XX', 'C=US', `O=${NAME}`, `CN=${NAME}`], PUB), false, '同一项出现两次不算');
+  assert.equal(isPublisher(['C=XX', 'garbage line', `O=${NAME}`, `CN=${NAME}`], PUB), false, '读不懂的行整体判无效');
+  assert.equal(judgeSignatures({ installer: spoof(['C=XX', `O=${NAME}`, `CN=${NAME}`, 'C=US']), installed: NOT }, opt).ok, false);
+  assert.deepEqual(rdnFields(['OU=a=b,c', 'cn=x']), { OU: ['a=b,c'], CN: ['x'] });
+  // 已装签了名：仍要同一签名方
+  assert.equal(judgeSignatures({ installer: SIGNED, installed: { ...SIGNED } }, opt).ok, true, '原来的同签名方照旧');
+  const diff = judgeSignatures({ installer: OTHER, installed: SIGNED }, opt);
+  assert.equal(diff.ok, false); assert.match(diff.detail, /签名方和已装的员工助手不一致.*Other Corp.*Example Corp/);
+  // 安装包无效一律不装；已装程序签名被改坏不装
+  for (const status of ['NotSigned', 'HashMismatch', 'UnknownError', '']) assert.equal(judgeSignatures({ installer: { ...SIGNED, status }, installed: NOT }, opt).ok, false, '安装包签名无效：' + status);
+  const bad = judgeSignatures({ installer: SIGNED, installed: { ...SIGNED, status: 'HashMismatch' } }, opt);
+  assert.equal(bad.ok, false); assert.match(bad.detail, /已装的员工助手 HashMismatch/);
+  assert.match(judgeSignatures({ installer: OTHER, installed: NOT }, opt).detail, /安装包 Valid，已装的员工助手 NotSigned/, '提示里两边状态都写清');
+  assert.equal(judgeSignatures({}).ok, false, '读不出结果不装');
+});
+
+test('内置发行方摘要格式：64 位小写十六进制，源码里不放可读的发行方名称', () => {
+  const { WECLAW_PUBLISHER_DIGEST } = require('../main/weclaw-link-service');
+  assert.match(WECLAW_PUBLISHER_DIGEST, /^[0-9a-f]{64}$/);
+});
+
+test('签名核对脚本：结果用 JSON 回传、主题由 Windows 按 RDN 拆分，不拼分隔符串', async () => {
+  const { verifySameSigner, SIGNATURE_SCRIPT, subjectDigest } = require('../main/weclaw-link-service');
+  assert.match(SIGNATURE_SCRIPT, /ConvertTo-Json/);
+  assert.match(SIGNATURE_SCRIPT, /UseNewLines,DoNotUseQuotes/);
+  assert.doesNotMatch(SIGNATURE_SCRIPT, /"\|"/);
+  const rdn = ['C=XX', 'O=Example Corp', 'CN=Example Corp'];
+  const reply = stdout => verifySameSigner('pkg.exe', 'installed.exe', { execFile: (_f, _a, _o, cb) => cb(null, stdout), publisherDigest: subjectDigest(rdn) });
+  const pub = { status: 'Valid', subject: 'S', rdn };
+  assert.equal((await reply('﻿' + JSON.stringify({ installer: pub, installed: { status: 'NotSigned', subject: '', rdn: [] } }))).ok, true);
+  assert.equal((await reply('Valid|NotSigned|x|y')).ok, false, '不是 JSON：不装');
+  assert.equal((await verifySameSigner('pkg.exe', '')).ok, false);
+});

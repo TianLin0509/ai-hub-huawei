@@ -35,6 +35,8 @@ const readUtf8 = file => fs.readFileSync(file, 'utf8').replace(/^﻿/, '');
 
 function buildRequest(argv) {
   const opt = parse(argv), action = opt._[0];
+  // 多出来的零散参数几乎都是正文被拆开了（引号、换行），整条拦下，不静默只送前一截。
+  require('./cmd-argv-guard').rejectStrayArgs(opt._.slice(1));
   switch (action) {
     case 'status': case 'accounts': return { action, args: {} };
     case 'propose': {
@@ -96,9 +98,14 @@ function post(body, env = process.env, { path: apiPath = '/api/team', timeoutMs 
 }
 
 async function main(argv) {
-  const result = await post(buildRequest(argv));
+  const cmdGuard = require('./cmd-argv-guard');
+  const req = buildRequest(argv);
+  const result = await post(req);
+  const warning = cmdGuard.annotateReceipt(result, req.args?.message);
   process.stdout.write(JSON.stringify(result, null, 2) + '\n');
+  if (warning) process.stderr.write(cmdGuard.red(warning) + '\n');
 }
 
-if (require.main === module) main(process.argv.slice(2)).catch(error => { process.stderr.write(error.message + '\n'); process.exitCode = 1; });
+// hub-team.cmd 启动时先按原始命令行核对参数（cmd 会把多行参数截成第一行），见 scripts/cmd-argv-guard.js。
+if (require.main === module) Promise.resolve().then(() => main(require('./cmd-argv-guard').guardCmdArgv(process.argv.slice(2), process.env, 'hub-team').argv)).catch(error => { process.stderr.write(error.message + '\n'); process.exitCode = 1; });
 module.exports = { buildRequest, post, parse };

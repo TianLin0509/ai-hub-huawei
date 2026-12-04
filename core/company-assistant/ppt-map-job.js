@@ -7,6 +7,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const M = require('./ppt-map');
+// 原因 / 报错原文可能来自 CodeAgent 终端输出，带颜色控制码和边框字符：存进状态前整理成一行人话（Issue #132）。
+const { cleanReason } = require('../ansi-utils');
 
 const GROUP_PAGES = 200;
 // F14（2026-11-29 第二轮核对，负责人定）：大库全新用户第一批要快出节点——第一批只攒 40 页，之后照常 200 页一批
@@ -93,7 +95,7 @@ class PptMap {
     this.changed();
     this.running = this.run({ force, signal: this.abort.signal })
       .then(() => { this.job = { ...this.job, state: this.abort.signal.aborted ? 'canceled' : 'done', phase: '', finishedAt: this.now(), elapsedMs: this.now() - this.job.startedAt }; })
-      .catch(error => { this.job = { ...this.job, state: 'error', phase: '', error: error.message, finishedAt: this.now(), elapsedMs: this.now() - this.job.startedAt }; })
+      .catch(error => { this.job = { ...this.job, state: 'error', phase: '', error: cleanReason(error.message), finishedAt: this.now(), elapsedMs: this.now() - this.job.startedAt }; })
       .finally(() => { this.running = null; this.abort = null; this.changed(); });
     return this.state();
   }
@@ -128,11 +130,11 @@ class PptMap {
     this.job.errors = errors;
     this.job.phase = '检查 CodeAgent';
     let probe;
-    try { probe = await this.channel().probe({ signal }); } catch (error) { probe = { available: false, reason: 'CodeAgent 检查失败：' + error.message }; }
+    try { probe = await this.channel().probe({ signal }); } catch (error) { probe = { available: false, reason: 'CodeAgent 检查失败：' + cleanReason(error.message) }; }
     if (signal.aborted) return;
-    this.channelInfo = { available: !!probe.available, reason: probe.reason || '', model: probe.model || '', checkedAt: this.now() };
+    this.channelInfo = { available: !!probe.available, reason: cleanReason(probe.reason), model: probe.model || '', checkedAt: this.now() };
     let ruleOnly = !probe.available;
-    this.job.ruleOnly = ruleOnly; this.job.reason = probe.reason || '';
+    this.job.ruleOnly = ruleOnly; this.job.reason = cleanReason(probe.reason);
     if (force) { this.store.data.files = {}; this.store.data.pending = {}; }
     // r28g2：完成记录要和 map.json 里的结果对得上才算数（两份文件写盘中途断了、或上次只读到部分页时会对不上），对不上的重做
     for (const item of items) if (this.store.data.files[item.path] && !this.complete(item)) delete this.store.data.files[item.path];
@@ -158,7 +160,7 @@ class PptMap {
       this.job.phase = '读页并分类';
       try { return await this.channel().run(prompt, opts); }
       catch (error) {
-        if (error.channelDown && !ruleOnly) { ruleOnly = true; this.job.ruleOnly = true; this.job.reason = error.message; this.channelInfo = { ...this.channelInfo, available: false, reason: error.message }; }
+        if (error.channelDown && !ruleOnly) { ruleOnly = true; this.job.ruleOnly = true; this.job.reason = cleanReason(error.message); this.channelInfo = { ...this.channelInfo, available: false, reason: this.job.reason }; }
         throw error;
       }
     };
@@ -176,7 +178,7 @@ class PptMap {
         }
         // 单批失败（如超时）：这些页先按规则放着、下次更新自动重送；状态行要说出来，不能只显示「用模型 N 次」
         const batchErrors = result.stats.modelErrors;
-        if (batchErrors.length) { this.job.modelFailedBatches += batchErrors.length; this.job.modelError = batchErrors[batchErrors.length - 1]; }
+        if (batchErrors.length) { this.job.modelFailedBatches += batchErrors.length; this.job.modelError = cleanReason(batchErrors[batchErrors.length - 1]); }
         this.merge(group, result);
         if (!late) { this.job.filesDone += group.length; this.job.pagesDone += all.length; }
         this.map.updatedAt = this.now();   // 每批落盘就更新时间：界面据此重画树，模型修正后的分类马上替换规则预览

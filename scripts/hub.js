@@ -4,8 +4,13 @@
 const fs = require('node:fs');
 const crypto = require('node:crypto');
 const teamCli = require('./hub-team');
+const cmdGuard = require('./cmd-argv-guard');
 
-const HELP = `hub —— Hub 会话命令（CodeAgent 会话可用；PowerShell 里前面加 &）
+const HELP = `hub —— Hub 会话命令（CodeAgent 会话可用；PowerShell 里前面加 &；找不到 hub 命令时用 "$CLAUDE_HUB_CLI"）
+【同名命令】Hub 会话里的 hub 就是本命令（Hub 把它放在会话 PATH 最前）；要用 GitHub 的同名 hub 工具，请写它的完整路径或改用 gh。
+【多行消息】首选 --message-file / --task-file 文件。hub.cmd 是批处理，cmd 只读命令行第一行：
+  直接把多行内容写进 --message "…" 时，Hub 会按原始命令行还原整条；还原不了就报错拦下、什么也不发，不会只送第一行。
+  回执的 receivedChars（Hub 收到的字数）和 sentChars（你的原文字数）对不上时，回执带 charsWarning 并红字提示。
   hub sessions [--query 关键词] [--status running|idle|waiting|closed] [--all]
       列会话：编号、标题、模型、状态、目录、负责人/成员、由谁建。
   hub session new --task "…"|--task-file 路径 [--account 账号id|personal] [--model 模型] [--cwd 绝对目录] [--title 标题] [--watch] [--key 操作键]
@@ -22,7 +27,7 @@ const HELP = `hub —— Hub 会话命令（CodeAgent 会话可用；PowerShell 
   - 防繁殖：经 hub 建出的会话最多到第 2 层（组队成员算第 1 层），每个会话每小时最多建 8 个（设置 hubCli 可调）。
   - 发送方标记自动加；不能发给自己；Hub 内部会话（助理、论坛等）、群聊成员、终端不收、不读、不列。
   - 不开放：关闭会话、切换账号、改 Hub 设置、按键、停止——这些找用户。
-多行任务或消息写成文件用 --task-file / --message-file（hub.cmd 是批处理，换行后的内容会被截掉）。
+多行任务或消息写成文件用 --task-file / --message-file（最稳）；Git Bash 里直接敲 hub 也原样传多行参数。
 结果不明（超时）时用同一个 --key 重试，不会重复建会话或重复发消息。`;
 
 const readUtf8 = file => fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '');
@@ -33,6 +38,8 @@ function buildRequest(argv) {
   const opt = teamCli.parse(argv, ['watch', 'all', 'help']), [a, b] = opt._;
   const key = typeof opt.key === 'string' ? opt.key : crypto.randomUUID();
   if (!a || a === 'help' || opt.help) return { help: true };
+  // 单字命令（sessions / models / accounts）后面不该再有零散词，两段命令（session send 等）从第 3 个起算。
+  cmdGuard.rejectStrayArgs(opt._.slice(a === 'session' ? 2 : 1));
   if (a === 'sessions') return { action: 'sessions', args: { query: typeof opt.query === 'string' ? opt.query : '', status: typeof opt.status === 'string' ? opt.status : '', all: !!opt.all } };
   if (a === 'models' || a === 'accounts') return { action: a, args: {} };
   if (a === 'session' && b === 'new') {
@@ -54,13 +61,17 @@ function buildRequest(argv) {
   throw Error('不认识的子命令；hub help 看用法');
 }
 
-async function main(argv) {
+async function main(argv, { env = process.env, out = s => process.stdout.write(s), err = s => process.stderr.write(s), post = teamCli.post } = {}) {
   const req = buildRequest(argv);
-  if (req.help) { process.stdout.write(HELP + '\n'); return; }
-  const result = req.team ? await teamCli.post(req.team)
-    : await teamCli.post({ action: req.action, args: req.args }, process.env, { path: '/api/hub', timeoutMs: req.timeoutMs || 30000 });
-  process.stdout.write(JSON.stringify(result, null, 2) + '\n');
+  if (req.help) { out(HELP + '\n'); return; }
+  const result = req.team ? await post(req.team, env)
+    : await post({ action: req.action, args: req.args }, env, { path: '/api/hub', timeoutMs: req.timeoutMs || 30000 });
+  // 回执字数核对：Hub 实际收到的字数（receivedChars）和这里的原文对不上就红字提示（被截断等）。
+  const warning = cmdGuard.annotateReceipt(result, req.team ? req.team.args?.message : req.args?.message);
+  out(JSON.stringify(result, null, 2) + '\n');
+  if (warning) err(cmdGuard.red(warning) + '\n');
 }
 
-if (require.main === module) main(process.argv.slice(2)).catch(error => { process.stderr.write(error.message + '\n'); process.exitCode = 1; });
-module.exports = { buildRequest, HELP };
+// hub.cmd 启动时先按原始命令行核对参数（cmd 会把多行参数截成第一行），见 scripts/cmd-argv-guard.js。
+if (require.main === module) Promise.resolve().then(() => main(cmdGuard.guardCmdArgv(process.argv.slice(2), process.env, 'hub').argv)).catch(error => { process.stderr.write(error.message + '\n'); process.exitCode = 1; });
+module.exports = { buildRequest, main, HELP };

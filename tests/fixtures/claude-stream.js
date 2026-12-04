@@ -167,6 +167,14 @@ rl.on('line', async line => {
     } else if (m.request.subtype === 'fixture-timeout') {
       setTimeout(() => success(m.request_id), 100);
     } else await success(m.request_id, { requested: m.request });
+  } else if (m.type === 'user' && !steer.busy && /^\/effort\s+[a-z]+\s*$/i.test(steerText(m.message))) {
+    // 本地命令 /effort <档>（按真机：引擎自己执行，回 <command-name> 回显 + local_command_source 输出，不起模型回合）。
+    if (m.session_id) sessionId = m.session_id;
+    const level = /^\/effort\s+([a-z]+)/i.exec(steerText(m.message))[1].toLowerCase();
+    await frame({ type: 'user', uuid: m.uuid, session_id: sessionId, message: { role: 'user', content: '<command-name>/effort</command-name>\n<command-args>' + level + '</command-args>' } });
+    await frame({ type: 'assistant', uuid: randomUUID(), session_id: sessionId, parent_tool_use_id: null, local_command_source: 'effort',
+      message: { id: randomUUID(), role: 'assistant', content: [{ type: 'text', text: 'Set effort level to ' + level + ' (this session only)' }] } });
+    await result({ result: '' });
   } else if (m.type === 'user' && mode === 'steer') {
     // 回合中途插话（按 2.1.322 实测行为模拟）：回合跑工具时收到的 user 帧先排着，工具结束后回显（isReplay）
     // 并入本轮，整轮一个 result；工具边界之后才到的，等本轮 result 之后单独跑一轮。

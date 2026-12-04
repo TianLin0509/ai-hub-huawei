@@ -135,7 +135,8 @@
 .pf-legend i{width:10px;height:10px}
 .pf-heat-wrap{flex:1;min-height:0;display:flex;gap:6px;align-items:stretch}
 .pf-heat-days{flex:none;display:grid;grid-template-rows:14px repeat(7,1fr);gap:3px;font-size:10px;color:var(--hw-text-3);line-height:1}
-.pf-heat-days span:first-child{grid-row:2}
+/* 每个星期标签写明所在行（Issue #145）：只给第一个定行时，其余标签会被自动排进第 1 行起的空位，「三」紧贴「一」、「日」下面多一格 */
+.pf-heat-days span:nth-child(1){grid-row:2}.pf-heat-days span:nth-child(2){grid-row:3}.pf-heat-days span:nth-child(3){grid-row:4}.pf-heat-days span:nth-child(4){grid-row:5}.pf-heat-days span:nth-child(5){grid-row:6}.pf-heat-days span:nth-child(6){grid-row:7}.pf-heat-days span:nth-child(7){grid-row:8}
 .pf-heat-days span{display:flex;align-items:center}
 .pf-heat-grid{flex:1;display:grid;grid-template-columns:repeat(var(--cols,12),1fr);gap:3px;min-height:96px}
 .pf-heat-col{display:grid;grid-template-rows:14px repeat(7,1fr);gap:3px;min-height:0}

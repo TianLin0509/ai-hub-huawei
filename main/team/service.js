@@ -1283,7 +1283,11 @@ function createTeamService(deps) {
       case 'status': return status(callerSid);
       case 'accounts': return accounts();
       case 'propose': return propose(callerSid, args);
-      case 'send': return send(callerSid, args);
+      case 'send': {
+        // 回执带 Hub 实际收到的字数，发送端（scripts/hub-team.js）拿它和原文核对有没有被截断。
+        const r = await send(callerSid, args);
+        return r && typeof r === 'object' ? { ...r, receivedChars: String(args.message || '').length } : r;
+      }
       case 'read': return read(callerSid, args);
       case 'allow': return allow(callerSid, args);
       case 'restart': return restart(callerSid, args);

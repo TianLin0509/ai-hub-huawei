@@ -25,3 +25,10 @@
 #card-width-switch > button[aria-pressed='true'] { color:var(--brand-text); background:var(--brand-tint); }
 #card-width-switch > button:hover { background:var(--surface-hover); }
 #card-width-switch > button:focus-visible { outline:2px solid var(--brand); }
+
+/* 工具栏快捷按钮（Issue #142）：和工具栏其他图标按钮同一档，只在卡片两侧有空位时出现。 */
+.card-width-quick { flex:none; display:inline-flex; align-items:center; justify-content:center; width:30px; height:30px; padding:0; border:1px solid transparent; border-radius:7px; background:transparent; color:var(--fg-muted); cursor:pointer; -webkit-app-region:no-drag; }
+.card-width-quick[hidden] { display:none; }
+.card-width-quick:hover { color:var(--fg-default); background:var(--surface-hover); }
+.card-width-quick[aria-pressed='true'] { color:var(--brand-text); background:var(--brand-tint); }
+.card-width-quick:focus-visible { outline:2px solid var(--brand); outline-offset:1px; }

@@ -259,6 +259,7 @@
   "电脑": "Desktop",
   "显示参数": "Display settings",
   "卡片宽度": "Card width",
+  "卡片宽度：{0}（点一下切到「{1}」；「⋯ 更多操作」里也能选）": "Card width: {0} (click to switch to “{1}”; also under ⋯ More actions)",
   "标准": "Standard",
   "宽": "Wide",
   "铺满": "Full width",

@@ -643,12 +643,27 @@ class CodeAgentServeSession extends AcpSession {
     if (this.terminal) { this.terminal.write(data); return; }
     if (data === '\x03') this.interrupt().catch(error => this.emit('action-error', error.message));
   }
+  // 卡片发出的这一轮还在共享 serve 里跑（含「结果不明」：serve 可能仍在跑）。serve 已退出、连接已断（client 已 fail）的不算：
+  // 那一轮再也收不到终态，不能把会话锁死。session-manager 的休眠闸门据此把 Lite 在途回合算忙（2026-12-04 P0）。
+  turnInFlight() {
+    if (this.closed) return false;
+    const client = this.client;
+    if (!client || client.closed) return false;
+    const serveGone = !!this.host && 'running' in this.host && !this.host.running;
+    return !!(this.active || client.pending) && !serveGone;
+  }
+  // 这一轮卡住了：连接已断、结果不明或运行状态没连上。用户亲手关闭、休眠、重启、改回终端时据此放行（自动路径照样拒）。
+  turnStuck() {
+    const client = this.client;
+    if (!client || client.closed || client.pending?.unknown) return true;
+    return this.runtime?.submission?.status === 'unknown' || this.runtime?.connection !== 'connected';
+  }
   kill() {
     if (this.closed) return;
     // 关闭 Lite 会话时先让后台停下本轮（Lite 体验补齐 abortOnClose）：不然共享 serve 里这一轮会继续改文件、耗额度。
-    // 只发一次中断、不等回音；关闭照常进行。
+    // 只发一次中断、不等回音；关闭照常进行。只在真关闭时发：休眠、改回终端是 Hub 自己收会话，不替用户中断（closeReason='suspend'）。
     const client = this.client;
-    if (this.liteParity.abortOnClose && this.active && client && !client.closed && client.sessionId) {
+    if (this.liteParity.abortOnClose && this.closeReason !== 'suspend' && this.active && client && !client.closed && client.sessionId) {
       try {
         void client.call('POST', `/api/v2/session/${encodeURIComponent(client.sessionId)}/abort${client.query}`, {}, 5000)
           .then(res => { if (!(res.status >= 200 && res.status < 300)) console.warn(`[codeagent-serve] 关闭时中断未确认：${res.status} ${String(res.text || '').slice(0, 80)}`); });

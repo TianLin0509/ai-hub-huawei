@@ -59,7 +59,7 @@ test('样式只挂在 data-card-width 上：没有标记时不改任何卡片规
     .replace(/@(container|media)[^{]*\{/g, ''); // 外层条件只收窄生效范围，里面的规则照样要限定在宽 / 铺满档
   const selectors = css.split('}').map(r => r.split('{')[0].trim()).filter(Boolean);
   for (const sel of selectors) {
-    if (sel.startsWith('#card-width-switch')) continue;
+    if (sel.startsWith('#card-width-switch') || sel.startsWith('.card-width-quick')) continue; // 两个开关自身的样式
     for (const part of sel.split(',')) assert.match(part.trim(), /^:root\[data-card-width/, `规则必须限定在宽 / 铺满档：${part.trim()}`);
   }
   const html = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'index.html'), 'utf8');
@@ -142,4 +142,18 @@ test('没拖过会话栏时，窗口怎么缩放都不写宽度变量（默认�
   makePresets(dom).init();
   dom.listeners.resize.forEach(fn => fn());
   assert.equal('--display-session-width' in dom.root.style.props, false);
+});
+
+test('工具栏卡片宽度按钮（Issue #142）：只在会话卡片视图、两侧有空位或已调宽时出现；提示写当前档和下一档', () => {
+  const { quickButtonVisible, quickButtonTitle, STANDARD_PX, ROOM_SLACK_PX } = require('../renderer/card-width');
+  const roomy = STANDARD_PX + ROOM_SLACK_PX;
+  assert.equal(quickButtonVisible({ sessionView: true, split: false, mode: 'standard', available: roomy }), true);
+  assert.equal(quickButtonVisible({ sessionView: true, split: false, mode: 'standard', available: roomy - 1 }), false, '小屏两侧没空位：不出现');
+  assert.equal(quickButtonVisible({ sessionView: true, split: false, mode: 'wide', available: 600 }), true, '已经调宽过：窄屏也要能调回来');
+  assert.equal(quickButtonVisible({ sessionView: true, split: true, mode: 'standard', available: 2000 }), false, '后台分屏：不出现');
+  assert.equal(quickButtonVisible({ sessionView: false, split: false, mode: 'standard', available: 2000 }), false, '非会话页：不出现');
+  assert.equal(quickButtonTitle('standard'), '卡片宽度：标准（点一下切到「宽」；「⋯ 更多操作」里也能选）');
+  assert.match(quickButtonTitle('wide'), /宽（点一下切到「铺满」/);
+  assert.match(quickButtonTitle('fill'), /铺满（点一下切到「标准」/);
+  assert.match(quickButtonTitle('???'), /标准/);
 });

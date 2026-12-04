@@ -1,0 +1,7 @@
+{
+  "$comment": "「三大功能共创调研」活动配置（renderer/feature-survey.js 读取）。改活动时间、公布获奖名单只改这里：start/end 为含当天的起止日期；winners 填获奖昵称后，活动页会直接显示名单。",
+  "start": "2026-12-04",
+  "end": "2026-12-17",
+  "topN": 5,
+  "winners": []
+}

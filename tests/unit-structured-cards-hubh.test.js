@@ -141,7 +141,7 @@ test('结构化会话的草稿照常持久化：主进程与渲染端同一条�
   assert.equal(draftPersistable({ kind: 'powershell' }), false, '普通终端会话照旧不持久化');
   assert.equal(draftPersistable(null), false);
   const main = require('fs').readFileSync(require('path').join(__dirname, '../main/ipc/prompt-submit-handlers.js'), 'utf8');
-  assert.match(main, /draftPersistable\(session\)/);
+  assert.match(main, /draftStoreAccepts\(session\)/);
   const renderer = require('fs').readFileSync(require('path').join(__dirname, '../renderer/renderer.js'), 'utf8');
   assert.match(renderer, /const hasDurableDraft = session => isNativeAgent\(session\) \|\| isPtyAgentSession\(session\) \|\| session\?\.channelPrimary === 'structured';/);
 });

@@ -26,14 +26,22 @@ function createTitleService(deps) {
     const store = type === 'session' ? sessionStore : meetingStore;
     const record = await store.withWriteLock(id, () => stateStore.commitTitle({ type, id, base, title,
       getBase: () => {
-        const current = type === 'session' ? sessionManager.getSession(id) : meetingManager.getMeeting(id);
+        // 重启后没打开过的群聊，内存里的对话记录还是空的；先读进来，否则下面整份写回会清空磁盘上的历史（2026-12-04）。
+        if (type === 'meeting') meetingManager.loadTimelineLazy?.(id);
+        let current = type === 'session' ? sessionManager.getSession(id) : meetingManager.getMeeting(id);
+        // 仍没读进来（文件读失败后的冷却期等）：内存里的空记录不能参与合并，记录字段以磁盘备份为准（2026-12-04 审查）。
+        if (type === 'meeting' && current && meetingManager.isTimelineLoaded?.(id) === false) {
+          const { _timeline, _cursors, _nextIdx, ...rest } = current;
+          current = rest;
+        }
         const kept = type === 'session' ? deps.getLastPersistedSessions().find(row => (row.hubId || row.id) === id) : null;
         if (!current && !kept) return null;
         const backup = type === 'session' ? store.loadSessionFile(id, { strict: true }) : store.loadMeetingFile(id, { strict: true });
         return preserveTitleMetadata(current ? { ...backup, ...current } : { ...kept, ...backup }, backup);
       },
       writeBackup: value => {
-        const saved = type === 'session' ? store.saveSessionFile(id, value) : store.saveMeetingFile(id, value);
+        // 群聊整份写回也过「记录不缩短」守卫，和防抖写盘同一道关（2026-12-04 审查）。
+        const saved = type === 'session' ? store.saveSessionFile(id, value) : store.saveMeetingFile(id, store.mergeForWrite(id, store.loadMeetingFile(id) || {}, value));
         if (saved === false) throw new Error('标题版本已更新，名称未保存，请重试');
       },
       guard: run => {

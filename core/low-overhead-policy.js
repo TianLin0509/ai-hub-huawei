@@ -30,7 +30,9 @@ const BUSY_STATUSES = new Set(['running', 'waiting', 'starting', 'suspending']);
 // 这些原因说明会话属于别的流程（群聊、后台任务、受保护任务），软上限不碰。
 // native-session-id-missing：还没绑定原生会话 ID，休眠了也恢复不回来，同样不碰、也不计入可回收数。
 const PROTECTED_REASONS = new Set(['pinned', 'meeting-member', 'active-task', 'protected-session',
-  'suspend-pending', 'pty-turn-unfinished', 'native-turn-unfinished', 'codeagent-not-settled', 'native-session-id-missing']);
+  'suspend-pending', 'pty-turn-unfinished', 'native-turn-unfinished', 'codeagent-not-settled', 'native-session-id-missing',
+  // CodeAgent Lite 不归保活上限管（不占名额、不挤走别的会话）；在途回合同样不碰（审查 P1-1）。
+  'codeagent-lite', 'codeagent-lite-turn']);
 // 助理、分身等后台用途沿用 CodeAgent 试点的排除表（成员版/公开版各自一份），再加自动起名与编排会话。
 const ASSISTANT_PURPOSES = new Set([...require('./codeagent-run-mode').EXCLUDED_PURPOSES, 'auto-title', 'hub-orchestrator']);
 

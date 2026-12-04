@@ -1159,3 +1159,44 @@ test('Lite 返工 P2：撤回读取排队消息时附件一并交回（本地图
   assert.equal(fs.readFileSync(result.attachmentPaths[1], 'utf8'), 'png');
   fs.rmSync(result.attachmentPaths[1], { force: true });
 });
+
+// 2026-12-04 P0：Lite 在途回合在所有收会话的路径里都算忙；休眠 / 改回终端不替用户发关闭前中断。
+test('Lite 在途：发出到收尾之间 turnInFlight 为真，答完为假；serve 已退出时为假', async t => {
+  const { serve, session } = await setup(t);
+  assert.equal(session.turnInFlight(), false, '空闲');
+  serve.onPrompt = () => { serve.busy(); };
+  await session.send('长任务');
+  assert.equal(session.turnInFlight(), true, '在跑');
+  serve.running = false;
+  assert.equal(session.turnInFlight(), false, 'serve 已退出：这一轮不可能再跑');
+  serve.running = true;
+  assert.equal(session.turnInFlight(), true);
+  serve.idle();
+  await until(() => session.runtime.state === 'completed', '收尾');
+  assert.equal(session.turnInFlight(), false, '答完');
+});
+
+test('Lite 休眠 / 改回终端（closeReason=suspend）不发关闭前中断；用户关闭照常中断', async t => {
+  const { serve, session } = await setup(t);
+  serve.onPrompt = () => { serve.busy(); };
+  await session.send('跑着');
+  const refs = serve.refs;
+  session.closeReason = 'suspend';
+  session.kill();
+  await wait(30);
+  assert.ok(!serve.calls.some(c => c.path.endsWith('/abort')), '休眠不中断共享 serve 里的这一轮');
+  assert.equal(serve.refs, refs - 1, '引用照常释放一次');
+});
+
+test('审查 P1-2：结果不明时 turnStuck 为真（用户可收）；连接已断时 turnInFlight 为假（不锁死）', async t => {
+  const { serve, session } = await setup(t);
+  serve.onPrompt = () => { serve.busy(); };
+  await session.send('长任务');
+  assert.equal(session.turnStuck(), false, '健康在跑');
+  session.client.markUnknown();
+  assert.equal(session.turnInFlight(), true, '结果不明：自动路径仍算忙');
+  assert.equal(session.turnStuck(), true);
+  session.client.closed = true;
+  assert.equal(session.turnInFlight(), false, '连接已断：收不到终态，不锁死');
+  session.client.closed = false;
+});

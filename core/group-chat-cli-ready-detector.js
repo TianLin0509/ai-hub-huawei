@@ -220,6 +220,10 @@ function terminalText(buf) {
     // cannot become attached to the preceding splash-screen artwork.
     .replace(/\x1b\[(?:\d+;)?1[Hf]/g, '\n')
     .replace(/\x1b\[(\d*)C/g, (_m, n) => ' '.repeat(Math.min(Number(n) || 1, 200)))
+    // Claude Code 2.1.32x 的底栏改用「跳到第 N 列」（ESC[nG）隔开单词：⏸ ESC[5G manual ESC[12G mode ESC[17G on。
+    //   直接剥掉会拼成「manualmodeon」，手动审批档永远认不出就绪，新会话 60 秒内每条消息白等 20 秒（2026-12-03 负责人 #176）。
+    //   跳到第 1 列（ESC[G / ESC[1G）是重画一行的行首定位，不是单词间隔：丢掉，免得行首多出空格（agy 的输入框正则要求行首紧贴）。
+    .replace(/\x1b\[(\d*)G/g, (_m, n) => (Number(n) > 1 ? ' ' : ''))
     .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
     .replace(/\x1b\[[0-?]*[ -\/]*[@-~]/g, '')
     .replace(/\x1b[@-_]/g, '')

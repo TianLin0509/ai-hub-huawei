@@ -36,6 +36,7 @@ function removeBelOscs(text) {
 function stripAnsi(buf) {
   return removeBelOscs(String(buf || '')
     .replace(/\x1b\[(\d*)C/g, (_match, count) => ' '.repeat(Math.min(Number(count) || 1, 200)))
+    .replace(/\x1b\[(\d*)G/g, (_m, n) => (Number(n) > 1 ? ' ' : '')) // 跳列＝单词间隔，跳到第 1 列＝行首（见 group-chat-cli-ready-detector 的 terminalText）
     .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, ''))
     .replace(/\x1b[()][0-9A-Za-z]/g, '')
     .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '')

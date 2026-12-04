@@ -43,6 +43,19 @@ module.exports = ({ sessionId, transcript, cwd, fireHook, prompt, menu }) => {
     }
     // script: 'hub' 跑 hub 命令（scripts/hub.js）。建会话最长等 3 分钟，像真 CLI 跑工具一样异步执行，
     // 期间这个假 CLI 照常响应 Hub 的输入（同步等会把它冻住，Hub 发来的 Esc、消息都进不来）。
+    // script: 'shell' 像真 CLI 的 Bash / PowerShell 工具一样，在本会话的进程环境（含 Hub 注入的 PATH）里跑一行命令：
+    // 用来实测会话里直接敲 hub、经 hub.cmd 发多行消息。env 只追加测试数据（如多行正文），不碰身份变量。
+    if (req.script === 'shell') {
+      const exe = req.shell === 'powershell' ? 'powershell.exe' : req.bash;
+      const argv = req.shell === 'powershell' ? ['-NoProfile', '-NonInteractive', '-Command', req.command] : ['-c', req.command];
+      const child = spawn(exe, argv, { env: { ...process.env, ...(req.env || {}) }, windowsHide: true });
+      const so = [], se = [];
+      child.stdout.on('data', c => so.push(c)); child.stderr.on('data', c => se.push(c));
+      const timer = setTimeout(() => child.kill(), 200000);
+      child.on('close', code => { clearTimeout(timer); respond({ code, out: Buffer.concat(so).toString('utf8'), err: Buffer.concat(se).toString('utf8') }); });
+      child.on('error', error => { clearTimeout(timer); respond({ code: -1, out: '', err: '', error: error.message }); });
+      return;
+    }
     if (req.script === 'hub') {
       const child = spawn(process.execPath, [path.resolve(__dirname, '../../../scripts/hub.js'), ...req.args], { env: process.env, windowsHide: true });
       const so = [], se = [];

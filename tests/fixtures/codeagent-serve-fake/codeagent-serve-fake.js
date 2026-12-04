@@ -198,6 +198,8 @@ function scriptedSessions() {
         return true;
       }
       if (m[2] === '/abort') {
+        // SERVE_FAKE_PROMPT_LOG 同时记下中断（复现「回合进行中被中断」用）。
+        if (process.env.SERVE_FAKE_PROMPT_LOG) fs.appendFileSync(process.env.SERVE_FAKE_PROMPT_LOG, JSON.stringify({ abort: sid, at: Date.now() }) + '\n');
         readBody(req).then(() => {
           send(res, 200, {});
           clear(sid);

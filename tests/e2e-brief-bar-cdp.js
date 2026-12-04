@@ -68,6 +68,15 @@ async function main() {
       const r=n.scan();ipcRenderer.send=orig;return{sent,r:{notified:r.notified,readyCount:r.readyCount}}})()`);
     ok('有简述卡的两个会话不弹回执，别的会话照常弹：' + j(receipt), receipt.sent.length === 1 && receipt.sent[0] === 'brief-c');
 
+    // Issue #121：公司助理的简报会话答完（正文是 JSON）不弹「回答已完成」；同时答完的助理问答会话照常弹
+    const assistant = await c.eval(`(()=>{const sent=[];const orig=ipcRenderer.send;ipcRenderer.send=(ch,p)=>{if(ch==='desktop-notification:show'){sent.push({id:p.sessionId,body:p.body});return}return orig.call(ipcRenderer,ch,p)};
+      const n=require(${R('session-ready-notifier.js')}).createSessionReadyNotifier({ipcRenderer,getSessions:()=>[...sessions.values()].filter(s=>s.id.startsWith('asst-'))});
+      n.prime();const now=Date.now();const base={kind:'codeagent',status:'idle',purpose:'company-assistant',createdAt:now,lastMessageTime:now,unreadCount:1,lastCompletedAt:now,attentionState:'reply-ready'};
+      sessions.set('asst-brief',{...base,id:'asst-brief',title:'公司助理 · 简报',replyReadyText:'{"sections":[{"title":"等我回复","items":[]}]}'});
+      sessions.set('asst-desk',{...base,id:'asst-desk',title:'公司助理',replyReadyText:'明天上午 10 点有两场会。'});
+      const r=n.scan();ipcRenderer.send=orig;sessions.delete('asst-brief');sessions.delete('asst-desk');return{sent,notified:r.notified}})()`);
+    ok('简报会话答完不弹 JSON 通知，助理问答照常弹：' + j(assistant), assistant.sent.length === 1 && assistant.sent[0].id === 'asst-desk' && !assistant.sent.some(x => /sections/.test(x.body)));
+
     // 真实鼠标点 A 的「打开会话」：跳过去，A 的卡收起。
     await click('#brief-bar .brief-card[data-kind="decide"] .brief-open');
     await until(`activeSessionId==='brief-a'`);

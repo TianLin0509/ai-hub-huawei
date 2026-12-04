@@ -619,15 +619,10 @@ function attachNativeDraft(sessionId, inputBox) {
     },
     onStatus(error, state) {
       inputBox.dataset.draftState = error ? 'failed' : state.saving ? 'saving' : 'saved';
-      let message = inputBox.parentElement?.querySelector('.native-draft-error');
-      if (error && !message && inputBox.parentElement) {
-        message = document.createElement('div'); message.className = 'native-draft-error'; message.setAttribute('role', 'alert');
-        inputBox.parentElement.append(message);
-      }
-      if (message) {
-        message.textContent = error ? '草稿未保存，请先复制保留：' + error.message : '';
-        message.hidden = !error;
-      }
+      // 存不下时灰色一句人话 + 「复制」按钮，不挂红字（见 draft-status-note.js）。
+      require('./draft-status-note').paintDraftNote({ document, inputBox, error,
+        getText: () => pasteChips.expandPasteMarkers(readContenteditableRawText(inputBox)),
+        copy: text => clipboard.writeText(text) });
     },
   };
   let controller = nativeDraftControllers.get(sessionId);
@@ -659,6 +654,21 @@ function restoreComposerText(sessionId, inputBox, text) {
     onChange: () => { saveFloatingInputDraft(sessionId, inputBox); inputBox.dispatchEvent(new Event('input', { bubbles: true })); } });
 }
 
+// 用户点停止时撤回的排队原文（结构化 Claude，nativeRuntime.returnedToInput）：按顺序拼回输入框并提示一句；
+// 输入框里正在写的内容不覆盖、接在后面；同一次停止只放回一次（renderer/stop-returned-text.js）。
+const stopReturnedSeen = new Map();
+function restoreStopReturnedText(sessionId, oldRuntime, nextRuntime) {
+  const stopText = require('./stop-returned-text');
+  const picked = stopText.pickStopReturned(oldRuntime, nextRuntime);
+  if (!picked || !stopText.claimOnce(stopReturnedSeen, sessionId, picked.key)) return;
+  const live = [...document.querySelectorAll('.floating-input-bar')].find(bar => bar.dataset.sessionId === sessionId)?.querySelector('.floating-input-box') || null;
+  const existing = live ? readContenteditablePlainText(live) : (floatingInputDrafts.get(sessionId) || '');
+  const merged = stopText.mergeComposerText(existing, picked.text);
+  if (live) { replaceContenteditableText(live, merged); saveFloatingInputDraft(sessionId, live); }
+  else floatingInputDrafts.set(sessionId, merged);
+  showToast(`已停止，排队的 ${picked.count} 条话放回输入框了`, 'info', { sessionId });
+}
+
 function saveFloatingInputDraft(sessionId, inputBox) {
   if (!sessionId || !inputBox) return;
   const raw = readContenteditableRawText(inputBox);
@@ -669,8 +679,7 @@ function saveFloatingInputDraft(sessionId, inputBox) {
   else rawComposerDrafts.delete(sessionId);
   if (text) floatingInputDrafts.set(sessionId, text);
   else floatingInputDrafts.delete(sessionId);
-  // 断开（dormant）期间只有已存在的控制器才排队草稿；新建控制器会因主进程无此会话而读取失败。
-  if (sessions.get(sessionId)?.status === 'dormant' && !nativeDraftControllers.has(sessionId)) return;
+  // 休眠会话同样落盘：主进程草稿库按会话 id 存，不要求会话在线（core/agent-runtime-mode.draftStoreAccepts）。
   attachNativeDraft(sessionId, inputBox)?.change(text);
 }
 
@@ -3932,14 +3941,14 @@ async function loadSessionHistoryToOverlayUnserialized(sessionId, opts = {}) {
     // ACP can acknowledge on its first delta. A full-history hydration may
     // therefore overlap a live user card. Reconcile the native snapshot order
     // instead of leaving the replaced optimistic card behind its answer.
-    const ids=new Set(turns.map(t=>t.id));
+    // 负责人 #101：按回合时间稳定排序（同一时刻用户卡在前）。原来按「这次快照之前 / 之后」两段摆，
+    // 命令卡（/compact 等 Hub 命令记录，不在原生快照里）会把后发的问答分到命令和它的结果之间。
     const current=Array.from(container.querySelectorAll(':scope > .turn-card'));
-    const firstAt=Math.min(...turns.map(t=>Number(t.ts)).filter(t=>t>0));
-    const extras=current.filter(card=>!ids.has(card.dataset.turnId));
-    const before=extras.filter(card=>Number(window._sessionTurns?.get(card.dataset.turnId)?.ts)<firstAt);
-    const after=extras.filter(card=>!before.includes(card));
-    const byId=new Map(current.map(card=>[card.dataset.turnId,card]));
-    const ordered=before.concat(turns.map(t=>byId.get(t.id)).filter(Boolean),after);
+    const snapshot=new Map(turns.map(t=>[t.id,t]));
+    const ordered=require('./acp-card-order').orderAcpCards(current,
+      // 乐观用户卡（刚发出、还没进原生快照）用它的发送时刻排序，不被当成没有时间的卡（复审 P1-3）。
+      card=>(snapshot.get(card.dataset.turnId) || window._sessionTurns?.get(card.dataset.turnId))?.ts || Number(card.dataset.submittedAt) || undefined,
+      card=>card.classList.contains('user') ? 'user' : 'assistant');
     if(ordered.some((card,i)=>card!==current[i])) {
       const selection=window.getSelection();
       const saved=selection?.rangeCount && container.contains(selection.anchorNode) && container.contains(selection.focusNode)
@@ -6950,6 +6959,9 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
       : ipcRenderer.invoke('session:send-prompt', { sessionId, text, clientSubmissionId, memoryIndex: true,
         ...(submittedSkill ? { codeagentSkill: submittedSkill } : {}), ...(viewOrigin ? { viewOrigin } : {}),
         ...(slashBypass ? { literal: true } : {}) })).then((result) => {
+      // 用户点停止撤回的排队原话（引擎侧 CLAUDE_SUBMISSION_CANCELLED + notSent）：原文由停止那一次统一放回输入框
+      // （nativeRuntime.returnedToInput），这里不再按「没发出」另放一份、也不亮重发条，免得输入框里出现两份。
+      const returnedByStop = !!result?.notSent && [result?.error, result?.code].includes('CLAUDE_SUBMISSION_CANCELLED');
       // 唤醒期间输入栏会重建：下面的放回原文、重发条、运行状态都对此刻页面上的那一份做（审查 r1 P1-3）。
       const { inputBox, bar, session } = liveComposerFor(sessionId, inputBoxAtSend, barAtSend, sessionAtSend);
       // 结果回来了（含唤醒失败提前返回）：不论走哪个分支，命令计时都停。
@@ -7027,7 +7039,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
         if (feedbackSequence !== commandFeedbackSequence) return;
         const failed = !result?.ok || result.sendStatus === 'stuck';
         // 没执行的命令（拼错、被拦）：原文放回输入框，改好再发。
-        if (failed && result?.notSent && !readContenteditablePlainText(inputBox)) { replaceContenteditableText(inputBox, userText); saveFloatingInputDraft(sessionId, inputBox); }
+        if (failed && result?.notSent && !returnedByStop && !readContenteditablePlainText(inputBox)) { replaceContenteditableText(inputBox, userText); saveFloatingInputDraft(sessionId, inputBox); }
         // CodeAgent-Lite「没有这个命令」：同一句再按一次 Enter 就当普通话原样发（literal）。
         const liteCode = result?.code || result?.error;
         if (failed && liteCode === 'lite-unknown-command') inputBox._slashBypassText = userText;
@@ -7100,6 +7112,10 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
       updateFloatingPromptReceipt({ sessionId, clientSubmissionId, status: result?.ok || result?.unconfirmed ? 'unconfirmed' : 'failed' });
       // PTY 会话也可能明确「未发送」（例如 CLI 启动选择框还挂着）：原文放回输入框，
       // 提示原因，不亮「补发」——补发会把同一段文字塞进同一个选择框。
+      if (returnedByStop) {
+        for (const other of document.querySelectorAll('.floating-input-bar')) if (other.dataset.sessionId === sessionId) clearFloatingInputStuck(other);
+        return;
+      }
       if ((isNativeAgent(session) || session?.agentRuntime === 'pty') && !result?.ok && !result?.unconfirmed) {
         // A failed new send remains actionable, without a manual-reconciliation
         // panel. Only an explicitly unsent prompt can safely return to draft.
@@ -11917,6 +11933,8 @@ ipcRenderer.on('session-updated', (_e, { session }) => {
     const unreadCount = local.unreadCount;
     Object.assign(local, session, { unreadCount });
     if (old?.cancellation?.status !== next?.cancellation?.status) window.MeetingRoom?.refreshNativeCancellation?.(local.id);
+    // 用户点停止时撤回的排队原文放回输入框（只在出现新一次停止的撤回时才进去）。
+    if (next?.returnedToInput?.at && next.returnedToInput.at !== old?.returnedToInput?.at) restoreStopReturnedText(local.id, old, next);
     if (session.nativeMigrationDraft && local._importedNativeDraft !== session.nativeMigrationDraft) {
       local._importedNativeDraft = session.nativeMigrationDraft;
       const input = [...document.querySelectorAll('.floating-input-bar')].find(bar => bar.dataset.sessionId === local.id)?.querySelector('.floating-input-box');
@@ -12311,7 +12329,10 @@ ipcRenderer.on('hub:flush-workscene', (_event, { requestId } = {}) => {
 
 const restartController = require('./hub-restart-controller').createHubRestartController({document,ipcRenderer,
   flush:async () => {
-    await Promise.all([...nativeDraftControllers.values()].map(controller=>controller.flush()));
+    // 单个会话草稿存不下不拖垮重启：各自 flush，失败的记一笔，其余照常。
+    const results = await Promise.allSettled([...nativeDraftControllers.values()].map(controller=>controller.flush()));
+    const failed = results.filter(r => r.status === 'rejected');
+    if (failed.length) console.warn('[native-draft] 重启前有', failed.length, '个会话草稿没存下：', failed.map(r => r.reason?.message).join('；'));
     await persistWorkscene(true);
   },
   getView:() => ({activeSessionId,meetingId:MeetingRoom.getActiveMeetingId?.() || null,

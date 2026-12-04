@@ -61,7 +61,8 @@ function replyText(stdout) {
   return text;
 }
 
-const short = (s, n = 160) => { const t = String(s || '').replace(/\s+/g, ' ').trim(); return t.length > n ? t.slice(0, n) + '…' : t; };
+// 先去掉终端控制码、边框字符再截断（Issue #132 返工：先截后清会把报错正文截没，只剩一串控制码）。
+const short = (s, n = 160) => require('../ansi-utils').cleanReason(s, n + 1);
 
 function createCodeAgentChannel({ dataDir, choiceDataDir = dataDir, cwdRoot = dataDir, models = [], env = process.env, timeoutMs = BATCH_TIMEOUT_MS, spawnImpl = spawn, findCommand = null, resolveConfig = null } = {}) {
   const wanted = [...new Set([...models.filter(Boolean), ...DEFAULT_MODELS])];

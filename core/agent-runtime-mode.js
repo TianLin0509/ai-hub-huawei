@@ -68,6 +68,12 @@ function draftPersistable(session) {
     || session.channelPrimary === 'structured';
 }
 
-module.exports = { PTY, NATIVE, AGENT_KINDS, agentRuntimeMode, usesNativeAgentRuntime, usesPtyAgentRuntime, isPtyAgentSession,
+// 主进程草稿库收不收这条会话的草稿：只拒纯终端（没有输入框）。会话不在主进程里（休眠、还没唤醒、Hub 刚重启）照收——
+// 草稿按 Hub 会话 id 存在本机，与会话活不活无关。必须是 draftPersistable 的超集，否则渲染端会把草稿交来、主进程却拒收。
+function draftStoreAccepts(session) {
+  return session?.kind !== 'powershell';
+}
+
+module.exports = { draftStoreAccepts, PTY, NATIVE, AGENT_KINDS, agentRuntimeMode, usesNativeAgentRuntime, usesPtyAgentRuntime, isPtyAgentSession,
   STRUCTURED_BACKENDS, CLAUDE_STREAM, CODEX_APP_SERVER, ACP, AGY_ACP,
   structuredBackendOf, isStructuredBackend, isEventStreamBackend, isAcpFamily, isQwenLikeAcp, isAgyAcp, draftPersistable };

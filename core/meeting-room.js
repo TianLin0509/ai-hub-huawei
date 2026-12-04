@@ -51,6 +51,12 @@ function ensureStableSlotSpecs(slotSpecs, subSessions) {
   return specs;
 }
 
+// 内部运行标记只在主进程里用，不随群聊对象发给界面、写进 state.json（2026-12-03）。
+function publicFields(m) {
+  const { _timelineLoaded, _timelineLoadFailedAt, _timelineUnsavedWarned, ...rest } = m;
+  return rest;
+}
+
 class MeetingRoomManager {
   constructor() {
     this.meetings = new Map();
@@ -110,8 +116,10 @@ class MeetingRoomManager {
     meeting._timeline = [];
     meeting._cursors = {};
     meeting._nextIdx = 0;
+    // 新建的群聊记录就在内存里，空就是真的空；重启恢复的群聊要等 loadTimelineLazy 读盘后才算已加载（2026-12-03）。
+    meeting._timelineLoaded = true;
     this.meetings.set(id, meeting);
-    return { ...meeting, slotSpecs: meeting.slotSpecs ? meeting.slotSpecs.slice() : null };
+    return { ...publicFields(meeting), slotSpecs: meeting.slotSpecs ? meeting.slotSpecs.slice() : null };
   }
 
   // free-mode（2026-05-04）：切换 meeting 级模式 'pilot' ⇄ 'free'。
@@ -128,11 +136,11 @@ class MeetingRoomManager {
       m.participants = [0, 1, 2];
     }
     meetingStore.markDirty(meetingId, {
-      _timeline: m._timeline, _cursors: m._cursors, _nextIdx: m._nextIdx,
+      _timeline: m._timeline, _cursors: m._cursors, _nextIdx: m._nextIdx, _timelineLoaded: m._timelineLoaded === true,
       slotSpecs: m.slotSpecs,
       mode: m.mode, participants: m.participants,
     });
-    return { ...m, subSessions: [...m.subSessions], mode: m.mode, participants: Array.isArray(m.participants) ? [...m.participants] : null };
+    return { ...publicFields(m), subSessions: [...m.subSessions], mode: m.mode, participants: Array.isArray(m.participants) ? [...m.participants] : null };
   }
 
   // free-mode（2026-05-04）：设置自由模式参与者列表。
@@ -142,11 +150,11 @@ class MeetingRoomManager {
     if (!m) return null;
     m.participants = Array.isArray(participants) ? participants : null;
     meetingStore.markDirty(meetingId, {
-      _timeline: m._timeline, _cursors: m._cursors, _nextIdx: m._nextIdx,
+      _timeline: m._timeline, _cursors: m._cursors, _nextIdx: m._nextIdx, _timelineLoaded: m._timelineLoaded === true,
       slotSpecs: m.slotSpecs,
       mode: m.mode, participants: m.participants,
     });
-    return { ...m, subSessions: [...m.subSessions], mode: m.mode, participants: Array.isArray(m.participants) ? [...m.participants] : null };
+    return { ...publicFields(m), subSessions: [...m.subSessions], mode: m.mode, participants: Array.isArray(m.participants) ? [...m.participants] : null };
   }
 
   // meeting-create-modal（2026-05-01）：Modal 创建完所有 slot 后调用，
@@ -156,16 +164,16 @@ class MeetingRoomManager {
     if (!m) return null;
     m.slotSpecs = Array.isArray(slotSpecs) ? slotSpecs.slice() : null;
     meetingStore.markDirty(meetingId, {
-      _timeline: m._timeline, _cursors: m._cursors, _nextIdx: m._nextIdx,
+      _timeline: m._timeline, _cursors: m._cursors, _nextIdx: m._nextIdx, _timelineLoaded: m._timelineLoaded === true,
       slotSpecs: m.slotSpecs,
     });
-    return { ...m, subSessions: [...m.subSessions], slotSpecs: m.slotSpecs ? m.slotSpecs.slice() : null };
+    return { ...publicFields(m), subSessions: [...m.subSessions], slotSpecs: m.slotSpecs ? m.slotSpecs.slice() : null };
   }
 
   getMeeting(id) {
     const m = this.meetings.get(id);
     return m ? {
-      ...m,
+      ...publicFields(m),
       subSessions: [...m.subSessions],
       _timeline: [...m._timeline],
       _cursors: { ...m._cursors },
@@ -186,7 +194,7 @@ class MeetingRoomManager {
 
   getAllMeetings() {
     return Array.from(this.meetings.values()).map(m => ({
-      ...m,
+      ...publicFields(m),
       subSessions: [...m.subSessions],
       _timeline: [...m._timeline],
       _cursors: { ...m._cursors },
@@ -268,11 +276,11 @@ class MeetingRoomManager {
   }
 
   addSubSession(meetingId, sessionId) {
-    const m = this.meetings.get(meetingId);
+    const m = this._ensureTimeline(meetingId);
     if (!m) return null;
     if (m.subSessions.includes(sessionId)) {
       // Already a member: idempotent, cursor preserved (regardless of capacity)
-      return { ...m, subSessions: [...m.subSessions], _timeline: [...m._timeline], _cursors: { ...m._cursors } };
+      return { ...publicFields(m), subSessions: [...m.subSessions], _timeline: [...m._timeline], _cursors: { ...m._cursors } };
     }
     if (!m.groupChat && m.subSessions.length >= 3) return null;
     m.subSessions.push(sessionId);
@@ -282,11 +290,11 @@ class MeetingRoomManager {
     m.lastMessageTime = Date.now();
     // T11 fix: persist cursor change so membership/cursors survive restart.
     meetingStore.markDirty(meetingId, m);
-    return { ...m, subSessions: [...m.subSessions], _timeline: [...m._timeline], _cursors: { ...m._cursors } };
+    return { ...publicFields(m), subSessions: [...m.subSessions], _timeline: [...m._timeline], _cursors: { ...m._cursors } };
   }
 
   removeSubSession(meetingId, sessionId) {
-    const m = this.meetings.get(meetingId);
+    const m = this._ensureTimeline(meetingId);
     if (!m) return null;
     m.subSessions = m.subSessions.filter(id => id !== sessionId);
     delete m._cursors[sessionId];
@@ -294,7 +302,7 @@ class MeetingRoomManager {
     if (m.sendTarget === sessionId) m.sendTarget = 'all';
     // T11 fix: persist cursor removal so stale cursors don't reappear after restart.
     meetingStore.markDirty(meetingId, m);
-    return { ...m, subSessions: [...m.subSessions], _timeline: [...m._timeline], _cursors: { ...m._cursors } };
+    return { ...publicFields(m), subSessions: [...m.subSessions], _timeline: [...m._timeline], _cursors: { ...m._cursors } };
   }
 
   updateMeeting(meetingId, fields) {
@@ -331,7 +339,7 @@ class MeetingRoomManager {
       meetingStore.markDirty(meetingId, m);
     }
     return {
-      ...m,
+      ...publicFields(m),
       subSessions: [...m.subSessions],
       serialWorkflow: cloneSerialWorkflow(m.serialWorkflow),
       orchestration: cloneOrchestration(m.orchestration),
@@ -432,6 +440,9 @@ class MeetingRoomManager {
       _timeline: [],
       _cursors: {},
       _nextIdx: 0,
+      // 2026-12-03 数据丢失修复：恢复时记录还在磁盘上没读进来。这期间任何整份写回都不能带空记录，
+      // 否则 {...磁盘, ...快照} 会把磁盘上的群聊对话清空（meeting-store 按这个标记决定写不写记录）。
+      _timelineLoaded: false,
     });
     // 按 scene + title 末尾 #N 数字推断恢复到哪个 counter,避免新建撞号。
     // 老格式 "会议室-N" / "主驾会议 #N" 不匹配新规则,跳过。
@@ -446,13 +457,39 @@ class MeetingRoomManager {
   loadTimelineLazy(meetingId) {
     const m = this.meetings.get(meetingId);
     if (!m) return false;
-    // Already loaded?
-    if (m._timeline.length > 0 || m._nextIdx > 0) return true;
+    // Already loaded?（旧对象没有标记时沿用原判断）
+    if (m._timelineLoaded === true) return true;
+    if (m._timelineLoaded === undefined && (m._timeline.length > 0 || m._nextIdx > 0)) return true;
+    // 文件在但读不出时，60 秒内不再重读（追加、游标每次都会来问）。
+    if (m._timelineLoadFailedAt && Date.now() - m._timelineLoadFailedAt < 60_000) return false;
     const data = meetingStore.loadMeetingFile(meetingId);
-    if (!data) return false;
+    if (!data) {
+      // 文件不存在就没有可保护的记录，内存这份即为准；文件在但读不出（损坏 / 版本不认）则保持未加载，绝不覆盖它。
+      if (!meetingStore.meetingFileExists?.(meetingId)) m._timelineLoaded = true;
+      else m._timelineLoadFailedAt = Date.now();
+      return false;
+    }
+    m._timelineLoaded = true;
+    // 读盘失败期间新到的消息只在内存里：读到磁盘记录后接在后面（同发言人、同正文、同时刻的视为同一条），不整份替换掉（2026-12-04 审查）。
+    const pending = Array.isArray(m._timeline) ? m._timeline : [];
+    const pendingCursors = (m._cursors && typeof m._cursors === 'object') ? m._cursors : {};
     m._timeline = Array.isArray(data._timeline) ? data._timeline : [];
     m._cursors = (data._cursors && typeof data._cursors === 'object') ? data._cursors : {};
     m._nextIdx = typeof data._nextIdx === 'number' ? data._nextIdx : m._timeline.length;
+    if (pending.length || Object.keys(pendingCursors).length) {
+      const diskLength = m._timeline.length;
+      for (const sid of Object.keys(pendingCursors)) if (!(sid in m._cursors)) m._cursors[sid] = diskLength;
+      const seen = new Set(m._timeline.map(t => `${t.sid}\u0000${t.ts}\u0000${t.text}`));
+      for (const turn of pending) {
+        const key = `${turn.sid}\u0000${turn.ts}\u0000${turn.text}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        m._timeline.push({ ...turn, idx: m._nextIdx++ });
+      }
+      if (m._timeline.length > diskLength) {
+        meetingStore.markDirty(meetingId, { _timeline: m._timeline, _cursors: m._cursors, _nextIdx: m._nextIdx, _timelineLoaded: true });
+      }
+    }
     // 兜底回填 slotSpecs（state.json 已写过的不覆盖）
     if (!Array.isArray(m.slotSpecs) && Array.isArray(data.slotSpecs)) {
       m.slotSpecs = data.slotSpecs.slice();
@@ -473,8 +510,21 @@ class MeetingRoomManager {
     return true;
   }
 
-  appendTurn(meetingId, sid, text, ts) {
+  // 对话记录是否已从磁盘读进内存（改名等整份写回前用来判断能不能带上记录字段）。
+  isTimelineLoaded(meetingId) {
     const m = this.meetings.get(meetingId);
+    return !!m && m._timelineLoaded !== false;
+  }
+
+  // 读写对话记录前先把磁盘上的记录读进来（重启后没打开过的群聊也会收到新消息、加减成员）。
+  _ensureTimeline(meetingId) {
+    const m = this.meetings.get(meetingId);
+    if (m && m._timelineLoaded !== true) this.loadTimelineLazy(meetingId);
+    return m;
+  }
+
+  appendTurn(meetingId, sid, text, ts) {
+    const m = this._ensureTimeline(meetingId);
     if (!m) return null;
     if (typeof text !== 'string' || !text) return null;
 
@@ -492,6 +542,10 @@ class MeetingRoomManager {
       return null;
     }
 
+    if (m._timelineLoaded !== true && !m._timelineUnsavedWarned) {
+      m._timelineUnsavedWarned = true;
+      console.warn(`[meeting] ${meetingId} 的记录文件读不出，新消息只留在内存里、不写盘，以免覆盖原文件；请检查 meetings/${meetingId}.json`);
+    }
     const resolvedTs = ts != null ? ts : Date.now();
     const turn = { idx: m._nextIdx++, sid, text: safeText, ts: resolvedTs };
     m._timeline.push(turn);
@@ -501,6 +555,7 @@ class MeetingRoomManager {
       _timeline: m._timeline,
       _cursors: m._cursors,
       _nextIdx: m._nextIdx,
+      _timelineLoaded: m._timelineLoaded === true,
       lastMessageTime: m.lastMessageTime,
       lastCompletedAt: m.lastCompletedAt,
     });
@@ -508,31 +563,31 @@ class MeetingRoomManager {
   }
 
   getTimeline(meetingId) {
-    const m = this.meetings.get(meetingId);
+    const m = this._ensureTimeline(meetingId);
     if (!m) return [];
     return m._timeline.map(t => ({ ...t }));
   }
 
   getCursor(meetingId, sid) {
-    const m = this.meetings.get(meetingId);
+    const m = this._ensureTimeline(meetingId);
     if (!m) return null;
     if (!(sid in m._cursors)) return null;
     return m._cursors[sid];
   }
 
   advanceCursor(meetingId, sid, newPos) {
-    const m = this.meetings.get(meetingId);
+    const m = this._ensureTimeline(meetingId);
     if (!m) return false;
     if (!(sid in m._cursors)) return false;
     if (newPos < m._cursors[sid]) return false; // monotonic
     if (newPos > m._timeline.length) newPos = m._timeline.length;
     m._cursors[sid] = newPos;
-    meetingStore.markDirty(meetingId, { _timeline: m._timeline, _cursors: m._cursors, _nextIdx: m._nextIdx });
+    meetingStore.markDirty(meetingId, { _timeline: m._timeline, _cursors: m._cursors, _nextIdx: m._nextIdx, _timelineLoaded: m._timelineLoaded === true });
     return true;
   }
 
   incrementalContext(meetingId, targetSid) {
-    const m = this.meetings.get(meetingId);
+    const m = this._ensureTimeline(meetingId);
     if (!m || !(targetSid in m._cursors)) {
       return { turns: [], advancedTo: 0 };
     }
@@ -545,7 +600,7 @@ class MeetingRoomManager {
       .filter(t => t.sid !== targetSid)
       .map(t => ({ ...t }));
     m._cursors[targetSid] = m._timeline.length;
-    meetingStore.markDirty(meetingId, { _timeline: m._timeline, _cursors: m._cursors, _nextIdx: m._nextIdx });
+    meetingStore.markDirty(meetingId, { _timeline: m._timeline, _cursors: m._cursors, _nextIdx: m._nextIdx, _timelineLoaded: m._timelineLoaded === true });
     return { turns: newTurns, advancedTo: m._cursors[targetSid] };
   }
 }

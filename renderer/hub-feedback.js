@@ -344,6 +344,9 @@
       const prefillKind = issueCore.detectPrefillKind(desc.value);
       setCategory(issueCore.inferCategory(desc.value, prefillKind === 'normal' ? 'feature' : 'bug'));
       dialog.querySelector('[data-hf="include-errors"]').checked = prefillKind !== 'normal';
+      // 从「三大功能共创调研」转过来时带上已拼好的标题（含【调研·…】前缀）与类型。
+      if (prefill && prefill.category) setCategory(prefill.category);
+      if (prefill && typeof prefill.title === 'string' && prefill.title.trim()) dialog.querySelector('[data-hf="issue-title"]').value = prefill.title.trim().slice(0, 60);
     }
     if (!dialog.open) dialog.showModal();
     desc.focus();

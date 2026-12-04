@@ -41,7 +41,8 @@ function createLowOverheadController(options = {}) {
     const excludeSessionIds = getProtectedSessionIds() || new Set();
     const preview = sessionManager.previewIdleSuspend({
       idleMs: policy.SOFT_CAP_MIN_IDLE_MS, now: t, requireSettledCodeAgent: true,
-      excludePinned: true, excludeMeeting: true, excludeFocused: false, excludeSessionIds,
+      // 保活上限不收 CodeAgent Lite（同闲置巡检）：省得有限，醒来像「在重启」。
+      excludePinned: true, excludeMeeting: true, excludeFocused: false, excludeSessionIds, excludeServe: true,
     });
     const focus = typeof sessionManager.getFocusedSessionState === 'function'
       ? sessionManager.getFocusedSessionState()
@@ -81,7 +82,7 @@ function createLowOverheadController(options = {}) {
       // 真休眠再走一遍现有资格闸门（运行中、审批、置顶、群聊、后台任务）。
       const result = sessionManager.suspendSession(item.sessionId, {
         now: t, minIdleMs: policy.SOFT_CAP_MIN_IDLE_MS, requireSettledCodeAgent: true,
-        excludePinned: true, excludeMeeting: true, excludeFocused: false, excludeSessionIds,
+        excludePinned: true, excludeMeeting: true, excludeFocused: false, excludeSessionIds, excludeServe: true,
         reason: policy.SOFT_CAP_REASON,
       });
       if (result && result.ok) requested.push({ sessionId: item.sessionId, title: item.title, purpose: item.purpose });
@@ -116,7 +117,9 @@ function createLowOverheadController(options = {}) {
       const background = !!(info.nativeRuntime?.backgroundTasks?.length || info.nativeRuntime?.backgroundActivities?.length);
       items.push({
         sessionId, jobKey: jobKeyOf(sessionId), host: entry?.pty?.host || null, status: info.status || '',
-        settled: entry?.agentTurnActive !== true, pendingApproval: needsInput,
+        // Lite 卡片没有终端钩子（agentTurnActive 恒为假）：在途回合按会话对象自己报的算忙。
+        settled: entry?.agentTurnActive !== true && !(typeof entry?.pty?.turnInFlight === 'function' && entry.pty.turnInFlight() === true),
+        pendingApproval: needsInput,
         focused: !!focus?.id && focus.id === sessionId, exempt: exempt || background,
         lastActivityAt, idleMs: lastActivityAt > 0 ? Math.max(0, t - lastActivityAt) : NaN,
       });

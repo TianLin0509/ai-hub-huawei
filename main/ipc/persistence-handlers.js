@@ -446,7 +446,9 @@ function handlePersistSessions(list, meetingList, deps, { deferStateSave = false
         || !persistentEntityEquals(meeting, previous);
       if (changed) {
         meeting.updatedAt = nowTs;
-        meetingStore.markDirty(meeting.id, meeting);
+        // 对话记录（_timeline / _cursors / _nextIdx）只由群聊管理器自己写；界面带回来的群聊对象可能是重启后还没加载的空记录，
+        // 这里一律不写记录字段（2026-12-03 数据丢失修复，见 core/meeting-store.js withoutUnloadedTimeline）。
+        meetingStore.markDirty(meeting.id, { ...meeting, _timelineLoaded: false });
         changedMeetings += 1;
       } else {
         meeting.updatedAt = previous.updatedAt;

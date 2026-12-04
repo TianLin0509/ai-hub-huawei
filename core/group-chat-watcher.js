@@ -171,7 +171,8 @@ function probeStrongPtyWorkStart(sessionManager, sid, kind, probeState) {
   // Prefer bytes produced after this send. Ring truncation/reset falls back to
   // the available buffer rather than silently disabling the probe.
   const current = raw.length >= baselineLength ? raw.slice(baselineLength) : raw;
-  const clean = stripAnsi(current).replace(/\r/g, '\n');
+  // Claude 2.1.32x 底栏用跳列隔开单词（⏸ manual mode on），先还原成空格再剥控制码，底栏规则才认得出（2026-12-03）。
+  const clean = stripAnsi(current.replace(/\x1b\[(\d*)G/g, (_m, n) => (Number(n) > 1 ? ' ' : ''))).replace(/\r/g, '\n');
   const runtime = classifyTerminalRuntime(kind, clean.split(/\n/));
   probeState.lastRingRuntime = runtime;
   probeState.lastRingTail = clean.slice(-1200);

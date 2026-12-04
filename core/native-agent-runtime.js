@@ -20,7 +20,9 @@ function persistNativeRuntime(session) {
   // back unstarted instead of asking the user to reconcile a thread that never
   // existed.
   const connection = runtime.connection === 'unstarted' ? 'unstarted' : 'disconnected';
-  return { ...runtime, connection, requests: [], waitingFlags: [], recoveryReady: false };
+  // 停止时撤回放回输入框的原文（returnedToInput）是一次性的界面动作，原文已进草稿：不落盘，免得用户原话留在会话总表里。
+  const { returnedToInput: _returned, ...rest } = runtime;
+  return { ...rest, connection, requests: [], waitingFlags: [], recoveryReady: false };
 }
 
 module.exports = { isNativeAgent, persistNativeRuntime, nativeRuntimeTruth };

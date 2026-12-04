@@ -28,7 +28,7 @@ function senderTag(caller) {
   return `【来自会话 ${oneLine(caller?.title || '未命名会话', 40)}（${short8(caller?.id)}）】`;
 }
 function tagMessage(caller, message) {
-  return `${senderTag(caller)}这条消息由另一个 Hub 会话经 hub 命令发来，不是用户本人。回复对方用 hub session send --to ${short8(caller?.id)} --message "…"。\n\n${message}`;
+  return `${senderTag(caller)}这条消息由另一个 Hub 会话经 hub 命令发来，不是用户本人。回复对方用 hub session send --to ${short8(caller?.id)} --message "…"（找不到 hub 命令时用 "$CLAUDE_HUB_CLI"）。\n\n${message}`;
 }
 // 送达失败：没进去、明确失败（排队中、未确认、卡在确认上都算已交给会话）。
 function notDelivered(receipt) { return !receipt || receipt.notSent || (receipt.ok === false && !receipt.unconfirmed && receipt.sendStatus !== 'stuck'); }
@@ -321,7 +321,11 @@ function createHubCliService({ dataDir, deps = {}, getConfig = () => ({}), now =
       case 'accounts': caller(sid); return accounts();
       case 'models': caller(sid); return accounts();
       case 'session-new': return sessionNew(sid, args);
-      case 'session-send': return sessionSend(sid, args);
+      case 'session-send': {
+        // 回执带 Hub 实际收到的字数（未裁剪），发送端（scripts/hub.js）拿它和原文核对有没有被截断。
+        const r = await sessionSend(sid, args);
+        return r && typeof r === 'object' ? { ...r, receivedChars: String(args.message || '').length } : r;
+      }
       case 'session-read': caller(sid); return sessionRead(args, sid);
       default: throw Error('未知动作；可用：sessions / accounts / models / session-new / session-send / session-read');
     }

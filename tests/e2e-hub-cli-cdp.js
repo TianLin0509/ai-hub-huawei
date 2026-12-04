@@ -49,6 +49,14 @@ async function run() {
     if (fail) { assert.notEqual(r.code, 0, r.out); return r.err; }
     assert.equal(r.code, 0, r.err || r.error); return JSON.parse(r.out);
   };
+  // 在会话 sid 的进程环境里跑一行 shell（Git Bash 或 PowerShell），同真 CLI 的工具调用。
+  const BASH = [path.join(process.env.ProgramFiles || 'C:/Program Files', 'Git', 'bin', 'bash.exe'), 'C:/Program Files/Git/bin/bash.exe'].find(p => fs.existsSync(p));
+  const shellCmd = async (sid, command, { shell = 'bash', env = {} } = {}) => {
+    const id = ++seq, file = path.join(CONTROL, `${sid}.request`), result = path.join(CONTROL, `${sid}.${id}.response`);
+    fs.writeFileSync(file + '.tmp', JSON.stringify({ id, script: 'shell', shell, bash: BASH, command, env })); fs.renameSync(file + '.tmp', file);
+    await wait(() => fs.existsSync(result), `${shell} ${command}`, 240000);
+    return JSON.parse(fs.readFileSync(result, 'utf8'));
+  };
   const received = (sid, needle) => launches().filter(v => v.hubSession === sid).some(v => {
     const file = path.join(v.configDir, 'projects', v.cwd.replace(/[^A-Za-z0-9]/g, '-'), `${v.sessionId}.jsonl`);
     return fs.existsSync(file) && fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map(JSON.parse)
@@ -89,6 +97,20 @@ async function run() {
     ok('B 收到 A 的消息', true);
     await wait(() => received(A.id, '【hub 回报】'), 'A got the watch report', 120000);
     ok('--watch：B 回复后 A 收到【hub 回报】摘要', received(A.id, '执行者B'));
+    // 2026-12-04 移植验收：会话里直接敲 hub（PATH 最前的 team/bin），以及经 hub.cmd 发多行 --message 完整送达。
+    if (process.platform === 'win32' && BASH) {
+      ok('team/bin 写好了 hub（sh）与 hub.cmd', fs.existsSync(path.join(DATA, 'team', 'bin', 'hub')) && fs.existsSync(path.join(DATA, 'team', 'bin', 'hub.cmd')));
+      const bare = await shellCmd(A.id, 'hub sessions');
+      ok('Git Bash 里直接敲 hub sessions 能用（不再 127）', bare.code === 0 && JSON.parse(bare.out).sessions.some(s => s.id === B.sessionId));
+      const ps = await shellCmd(A.id, 'hub sessions; exit $LASTEXITCODE', { shell: 'powershell' });
+      ok('PowerShell 里直接敲 hub sessions 能用', ps.code === 0 && JSON.parse(ps.out).sessions.some(s => s.id === B.sessionId));
+      const multi = ['多行第一行-e2e', '2. 第二行 100% 含 "引号" 与 & 符号', '多行第三行-e2e'].join('\n');
+      const cmdSend = await shellCmd(A.id, '"$CLAUDE_HUB_CLI" session send --to ' + B.sessionId.slice(0, 8) + ' --message "$HUB_E2E_MSG"', { env: { HUB_E2E_MSG: multi } });
+      const cmdReceipt = cmdSend.code === 0 ? JSON.parse(cmdSend.out) : null;
+      ok('经 hub.cmd 发多行 --message：回执字数一致、无截断提示', cmdReceipt && cmdReceipt.receivedChars === multi.length && cmdReceipt.sentChars === multi.length && !cmdReceipt.charsWarning);
+      await wait(() => received(B.sessionId, '多行第三行-e2e'), 'B got all lines');
+      ok('B 收到多行消息的最后一行', true);
+    }
     const read = await hubCmd(A.id, ['session', 'read', '--id', B.sessionId, '--tail', '2']);
     ok('hub session read 读到 B 的最近回复', read.id === B.sessionId && Array.isArray(read.replies) && read.replies.length >= 1);
     const C = await hubCmd(B.sessionId, ['session', 'new', '--task', '第三层任务', '--key', 'e2e-c']);

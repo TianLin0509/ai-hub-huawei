@@ -51,6 +51,28 @@ function supportsMessageReceipt(kind, text) {
 
 const LATE_LOCAL_ACK_MAX_MS = 10 * 60 * 1000;
 
+// 结构化（原生）Claude 输入框里的 `/effort <档>`：以前原样交给引擎，引擎切了档，但 Hub 元数据（界面思考档按钮）
+// 和重连用的 --effort 没跟上——界面显示旧档，重连后又回到旧档。现在命令照旧走原路径（交接、断线重连、待发箱、
+// 运行中排队都不变），引擎回报「Set effort level to <档>」后再把元数据和重连参数跟上，与思考档按钮落到同一结果。
+// 只同步 Hub 重启时能沿用的档位；auto、ultracode 照旧只交给引擎（session-manager 的 CLAUDE_EFFORT_LEVELS 不认，
+// 记进元数据重启后会变成 max）。
+function syncNativeEffortFromCommand({ session, text, result, sessionManager, sendToRenderer, logger = console }) {
+  if (!session || !/^claude(?:-resume)?$/.test(session.kind || '')) return null;
+  const native = sessionManager.getNativeClaude?.(session.id);
+  if (!native) return null;
+  const m = /^\/effort\s+(low|medium|high|xhigh|max)\s*$/i.exec(String(text || '').trim());
+  // 先认发送成功（ok===true），再认引擎确认句（剥 ANSI、行首锚定两种句式），拒绝文案里引用到这句话不算。
+  if (!m || result?.ok !== true) return null;
+  const level = m[1].toLowerCase();
+  if (!require('../../core/claude-effort-confirm').effortConfirmed(result?.commandOutput, level)) return null;
+  try {
+    native.noteEffort?.(level);
+    const updated = sessionManager.updateSessionMeta(session.id, { effort: level });
+    if (updated) sendToRenderer('session-updated', { session: updated });
+    return level;
+  } catch (error) { logger.warn('[prompt-submit] /effort meta sync failed:', error && error.message); return null; }
+}
+
 function registerPromptSubmitIpc(ipcMain, deps) {
   const {
     sessionManager,
@@ -80,17 +102,20 @@ function registerPromptSubmitIpc(ipcMain, deps) {
 
   const onInputCleared = payload => sendToRenderer('codeagent-input-cleared', payload);
   sessionManager.on?.('codeagent-input-cleared', onInputCleared);
-  let nativeDraftStore;
+  const drafts = require('../../core/native-draft-store');
   for (const operation of ['read', 'save']) {
     ipcMain.handle('native-draft:' + operation, (_event, request = {}) => {
       const session = sessionManager.getSession(request.sessionId);
-      // 草稿按 Hub 会话 id 持久化：原生会话与 PTY 的 Claude/Codex 会话共用同一份，
-      // 原生时代存下的草稿在改走 PTY 后照样读得回来。
-      if (!require('../../core/agent-runtime-mode').draftPersistable(session)) {
-        return { ok: false, error: '当前会话不支持草稿持久化', code: session ? null : 'session-offline' };
+      // 休眠 / 还没唤醒 / Hub 重启后主进程里暂时没有活会话，也照常读写（2026-12-04：原来按「活会话 + 后端」放行，
+      // 点开休眠会话时读草稿被拒，输入框挂红字「当前会话不支持草稿持久化」且唤醒后也不消失）。
+      // 只有纯终端（PowerShell 等，没有输入框）不走草稿库；放行范围是渲染端 draftPersistable 的超集，两边不再错位。
+      if (!require('../../core/agent-runtime-mode').draftStoreAccepts(session)) {
+        return { ok: false, error: '终端会话没有输入框草稿' };
       }
+      // 已永久删除的会话：迟到的读写一律拒收，不让它复活一条草稿。
+      if (drafts.isForgottenSession(request.sessionId)) return { ok: false, error: '会话已删除', code: 'session-deleted' };
       try {
-        nativeDraftStore ||= new (require('../../core/native-draft-store').NativeDraftStore)();
+        const nativeDraftStore = drafts.sharedDraftStore({ logger, prune: true });
         const record = operation === 'read' ? nativeDraftStore.read(request.sessionId)
           : nativeDraftStore.save(request.sessionId, request.text, request.revision);
         return { ok: true, record };
@@ -157,7 +182,7 @@ function registerPromptSubmitIpc(ipcMain, deps) {
       try {
         const result = action === 'respond' ? await native.respond(request.requestId, request.decision,
           { epoch: request.epoch, submissionId: request.submissionId })
-          : await native.interrupt();
+          : await native.interrupt({ userStop: true }); // 用户点停止：排着的本人原话撤回并放回输入框
         return { ok: true, result };
       } catch (error) { return { ok: false, error: error.message }; }
     });
@@ -314,6 +339,7 @@ function registerPromptSubmitIpc(ipcMain, deps) {
       // CodeAgent-Lite：用户对「没有这个命令」再按一次 Enter，按普通话原样发（不进斜杠命令分流）。
       options = { ...options, literal: true };
     }
+    if (request.userInput === true && !channelManaged(sessionId) && sessionManager.getNativeClaude?.(sessionId)) options = { ...options, userInput: true };
     if (request.memoryIndex !== true || !memory) return groupChatWatcher.sendToPty(sessionId, text, kind, options);
     const once = opts => memory.withIndex(sessionId, text, kind, opts, body => groupChatWatcher.sendToPty(sessionId, body, kind, opts));
     try { return await once({ ...options, serveFallbackOuterRetry: true }); }
@@ -524,6 +550,8 @@ function registerPromptSubmitIpc(ipcMain, deps) {
     }
     await awaitServeFallback(request.sessionId);
     if (event && channelManaged(request.sessionId)) request = { ...request, channelSource: 'user' };
+    // 不受管的原生 Claude：只标「本人亲手输入」（停止时排着的原话放回输入框用），不改 channelSource（那会改变插话等行为）。
+    else if (event && sessionManager.getNativeClaude?.(request.sessionId)) request = { ...request, userInput: true };
     const session = sessionManager.getSession(request.sessionId);
     if (require('../../core/ai-kinds').isCodeAgentKind(session?.kind) && session.codeagentRunMode !== 'serve') {
       const input = await groupChatWatcher.codeAgentInputAction(request.sessionId, 'check', { preserveInput: request.preserveInput === true, allowUnready: request.waitForCliReady === true });
@@ -559,7 +587,11 @@ function registerPromptSubmitIpc(ipcMain, deps) {
     };
     notify();
     let result;
-    try { result = await sendPrompt(event, { ...request, clientSubmissionId: id }); }
+    try {
+      result = await sendPrompt(event, { ...request, clientSubmissionId: id });
+      // 结构化 Claude 里打 `/effort <档>`：引擎确认后把界面思考档和重连参数跟上（见 syncNativeEffortFromCommand）。
+      syncNativeEffortFromCommand({ session, text: request.text, result, sessionManager, sendToRenderer, logger });
+    }
     catch (error) { result = { ok: false, error: 'command-failed', message: error.message }; }
     try {
       const storedResult = { ...result };
@@ -730,7 +762,7 @@ function registerPromptSubmitIpc(ipcMain, deps) {
     resendAfterModelSwitch,
     isAssistantSubmissionPending:sessionId=>assistantSubmissions.has(sessionId),
     dispose() {
-      nativeDraftStore?.close();
+      drafts.closeSharedDraftStore();
       sessionManager.removeListener?.('codeagent-input-cleared', onInputCleared);
       transcriptTap?.removeListener('prompt-submitted', onTranscriptPrompt);
       sessionManager.removeListener?.('agent-turn-started', onProviderPrompt);
@@ -744,4 +776,4 @@ function registerPromptSubmitIpc(ipcMain, deps) {
   };
 }
 
-module.exports = { registerPromptSubmitIpc };
+module.exports = { registerPromptSubmitIpc, syncNativeEffortFromCommand };

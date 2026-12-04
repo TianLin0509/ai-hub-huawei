@@ -9,9 +9,17 @@ const {
   getSessionRuntimeTruth,
 } = require('../core/session-runtime-truth.js');
 
+// 公司助理的简报会话（每天的简报、回复复核）：回答是给程序读的 JSON，助理自己会推「今日简报」提醒，
+// 这里不再按「回答已完成」弹系统通知和桌宠消息，否则同事每天会收到一段 JSON（Issue #121）。
+const { TITLES: ASSISTANT_TITLES } = require('../core/company-assistant/session-titles.js');
+function isAssistantBriefSession(session) {
+  return session.purpose === 'company-assistant' && String(session.title || '').trim() === ASSISTANT_TITLES.brief;
+}
+
 function isDesktopNotificationReady(session) {
   if (!session || typeof session !== 'object' || !session.id) return false;
   if (session.meetingId || session.hiddenFromSidebar || session.purpose === 'xresearch-research') return false;
+  if (isAssistantBriefSession(session)) return false;
   if (String(session.status || '').toLowerCase() === 'dormant') return false;
   if (attentionStateOf(session) !== ATTENTION_REPLY_READY) return false;
   if (Math.max(0, Number(session.unreadCount) || 0) < 1) return false;

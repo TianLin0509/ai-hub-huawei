@@ -1,0 +1,54 @@
+/* 「三大功能共创调研」主页卡与调研窗口（renderer/feature-survey.js）。卡片骨架沿用 issue-reward.css 的 .ir-*，
+   这里只改强调色（品牌色，和「提 issue 有奖」的暖色区分开）与窗口内的功能卡。颜色只用主题变量，六套主题都成立。 */
+.fs-card {
+  background:
+    linear-gradient(135deg, var(--brand-tint) 0%, transparent 60%),
+    linear-gradient(315deg, rgba(var(--rgb-success), .10) 0%, transparent 55%),
+    var(--surface-raised);
+  border-color: var(--brand-tint);
+  box-shadow: 0 10px 28px rgba(var(--rgb-shadow), .14), inset 0 0 0 1px var(--brand-tint);
+}
+.fs-gift { background: var(--brand-tint); box-shadow: inset 0 0 0 1px var(--brand-tint); }
+.fs-badge { color: var(--brand-text, var(--brand)); background: var(--brand-tint); }
+
+/* 调研窗口 */
+.fs-dialog { width: min(800px, calc(100vw - 48px)); }
+.fs-dialog .au-body { display: flex; flex-direction: column; gap: 8px; }
+.fs-dialog .au-section { margin: 4px 0 0; }
+.fs-pitch { margin: 0; font-size: 13px; line-height: 1.7; color: var(--fg-default); }
+.fs-dialog .ir-strip-box { margin: 0; }
+.fs-winners { padding: 6px 10px; border-radius: 8px; font-size: 13px; font-weight: 600; color: var(--fg-strong); background: rgba(var(--rgb-warning), .12); }
+.fs-features { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.fs-feature {
+  display: flex; flex-direction: column; gap: 8px; padding: 12px; text-align: left; cursor: pointer; font: inherit;
+  border: 1px solid var(--border-subtle); border-radius: 12px; color: var(--fg-default); background: var(--surface-raised);
+  transition: border-color .15s, box-shadow .15s, transform .15s;
+}
+.fs-feature:hover { border-color: var(--brand); transform: translateY(-1px); }
+.fs-feature.on { border-color: var(--brand); box-shadow: 0 0 0 3px var(--brand-tint); background: linear-gradient(180deg, var(--brand-tint), var(--surface-raised) 70%); }
+.fs-feature-head { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--fg-strong); }
+.fs-feature-icon { font-size: 20px; line-height: 1; }
+.fs-check {
+  margin-left: auto; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%;
+  font-size: 11px; color: transparent; box-shadow: inset 0 0 0 1px var(--border-subtle);
+}
+.fs-feature.on .fs-check { color: var(--brand-ink); background: var(--brand); box-shadow: none; }
+.fs-qs { display: flex; flex-direction: column; gap: 4px; }
+.fs-q { font-size: 12px; line-height: 1.5; color: var(--fg-muted); border-radius: 6px; padding: 2px 6px; margin: 0 -6px; }
+.fs-q::before { content: '› '; color: var(--brand); }
+.fs-q:hover { color: var(--brand-text, var(--brand)); background: var(--brand-tint); }
+.fs-dialog :is(.fs-title, .fs-desc) {
+  width: 100%; box-sizing: border-box; padding: 7px 10px; border-radius: 8px; font: inherit; font-size: 13px;
+  border: 1px solid var(--border-subtle); color: var(--fg-default); background: var(--surface-sunken, var(--surface-raised));
+}
+.fs-desc { resize: vertical; min-height: 92px; line-height: 1.6; }
+.fs-dialog :is(.fs-title, .fs-desc):focus { outline: none; border-color: var(--brand); box-shadow: 0 0 0 3px var(--brand-tint); }
+.fs-dialog :is(.fs-title, .fs-desc)::placeholder { color: var(--fg-muted); opacity: 1; }
+.fs-hint { font-size: 12px; color: var(--fg-muted); }
+.fs-msg:empty { display: none; }
+.fs-msg { padding: 8px 10px; border-radius: 8px; font-size: 13px; line-height: 1.6; color: var(--fg-default); background: rgba(var(--rgb-overlay), .05); }
+.fs-msg.ok { background: rgba(var(--rgb-success), .12); }
+.fs-msg.warn { background: rgba(var(--rgb-warning), .14); }
+.fs-msg.error { background: rgba(var(--rgb-danger), .12); }
+.fs-msg-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+.fs-foot-left { margin-right: auto; }

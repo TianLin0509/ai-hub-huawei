@@ -1535,6 +1535,8 @@ function getSessionResumeIdentity(info) {
 }
 
 const SUSPEND_EXIT_WATCHDOG_MS = 20_000;
+// Lite 这一轮卡住（结果不明、断线）时，这些用户亲手发起的收会话放行（审查 P1-2）；自动路径不在其中。
+const LITE_USER_RELEASE_REASONS = new Set(['user-suspend', 'user-close', 'restart']);
 
 function supportsRecoverableSuspend(info) {
   return supportsRecoverableSession(info);
@@ -1769,6 +1771,16 @@ class SessionManager extends EventEmitter {
     delete sessionEnv.CLAUDE_HUB_TEAM_AUTH;
     // hub 命令（core/hub-cli，scripts/hub.js）的固定入口，main.js 写好后注入。
     if (this.hubCliCommand) sessionEnv.CLAUDE_HUB_CLI = this.hubCliCommand; else delete sessionEnv.CLAUDE_HUB_CLI;
+    // 会话 shell 里直接敲 hub 就能用（结构化与终端会话同走这里；以前只有 CLAUDE_HUB_CLI，裸敲 hub 报 127）。
+    // bin 目录由 main.js 写好（command-shim writeCommandBin）才加；已在 PATH 里不重复加，沿用原来的 PATH 键名。
+    const bin = this.hubCliBin;
+    if (!sessionEnv.CLAUDE_HUB_CLI || !bin || !fs.existsSync(path.join(bin, 'hub'))) return;
+    // 只改已有的 PATH：_hubTeamEnv 这类只补几项身份变量的小环境没有 PATH，不能凭空造一个只含 bin 的 PATH 盖掉原值。
+    const key = Object.keys(sessionEnv).find(k => k.toUpperCase() === 'PATH');
+    if (!key) return;
+    const parts = String(sessionEnv[key] || '').split(path.delimiter).filter(Boolean);
+    const norm = p => path.resolve(p).toLowerCase();
+    if (!parts.some(p => norm(p) === norm(bin))) sessionEnv[key] = [bin, ...parts].join(path.delimiter);
   }
 
   constructor() {
@@ -3446,6 +3458,7 @@ class SessionManager extends EventEmitter {
         info.status = ['running','waiting'].includes(runtime.state) ? 'running' : 'idle';
         info.connectionIssue = null;
         const entry = this.sessions.get(id);
+        if (!isProviderCli && entry && entry.pty === ptyProcess) this._noteServeTurnState(entry, runtime);
         if (entry) entry.groupChatReady = runtime.connection === 'connected';
         if (runtime.completedAt) info.lastCompletedAt = runtime.completedAt;
         publish();
@@ -4242,6 +4255,16 @@ try {
     if (!session) {
       return { ok: false, error: 'session-not-found', message: '会话不存在或已经休眠' };
     }
+    // CodeAgent Lite 在途回合：收会话的路径（闲置、内存、低开销上限、自救、手动）一律算忙、不收（2026-12-04 P0）。
+    // 只认会话对象自己报的「这一轮还在共享 serve 里跑」，不看可能过时的 nativeRuntime；serve 已退出、连接已断时它报 false。
+    // 例外（审查 P1-2）：这一轮卡住了（结果不明、断线）时，用户亲手关闭 / 休眠 / 重启 / 改回终端放行，原生闸门也不再拦，免得只能删卡。
+    const isLite = typeof session.pty?.turnInFlight === 'function';
+    const liteUserRelease = isLite && !(Number(options.minIdleMs) > 0)
+      && (options.serveFallback === true || LITE_USER_RELEASE_REASONS.has(options.reason))
+      && typeof session.pty.turnStuck === 'function' && session.pty.turnStuck() === true;
+    if (isLite && !liteUserRelease && session.pty.turnInFlight() === true) {
+      return { ok: false, error: 'codeagent-lite-turn', message: 'CodeAgent Lite 这一轮还在执行，不会被休眠' };
+    }
     if (options.requireSettledCodeAgent && Number(options.minIdleMs) > 0 && isCodeAgentKind(session.info.kind)
         && (session.agentTurnActive === true || !['idle', 'completed', 'interrupted', 'failed'].includes(session.info.status)
           || !(Number(session.agentTurnFinishedAt) > 0) || Number(session.lastInputAt || 0) > session.agentTurnFinishedAt)) {
@@ -4255,7 +4278,7 @@ try {
       const runtime = session.info.nativeRuntime;
       const sharedViewerDetach = options.allowSharedViewerDetach === true
         && session.pty?.control?.shared && session.pty.control.role === 'viewer';
-      if (!sharedViewerDetach && !options.serveFallback && (!runtime || runtime.connection !== 'connected'
+      if (!sharedViewerDetach && !options.serveFallback && !liteUserRelease && (!runtime || runtime.connection !== 'connected'
           || !['idle','completed','interrupted','failed'].includes(runtime.state)
           || runtime.backgroundTasks?.length || runtime.backgroundActivities?.length)) {
         return {ok:false,error:'native-turn-unfinished',message:'会话仍在执行、等待操作或状态待核对'};
@@ -4355,8 +4378,9 @@ try {
         title: info.title || '',
         purpose: info.purpose || '',
         hidden: info.hiddenFromSidebar === true,
-        // 内存紧张休眠只收「明确答完、停下来」的：本轮还在跑或状态是 running / waiting 的不算。
-        settled: session.agentTurnActive !== true && !['running', 'waiting', 'starting', 'suspending'].includes(info.status),
+        // 内存紧张休眠只收「明确答完、停下来」的：本轮还在跑或状态是 running / waiting 的不算；Lite 认会话对象自报的在途回合。
+        settled: session.agentTurnActive !== true && !['running', 'waiting', 'starting', 'suspending'].includes(info.status)
+          && !(typeof session.pty?.turnInFlight === 'function' && session.pty.turnInFlight() === true),
         eligible: verdict.ok === true,
         reason: verdict.ok ? null : (verdict.error || 'unknown'),
         message: verdict.ok ? null : (verdict.message || ''),
@@ -4434,6 +4458,9 @@ try {
       ? options.reason.trim()
       : 'manual';
     session.info.status = 'suspending';
+    // 休眠是 Hub 收会话，不是用户关闭：Lite 不发「关闭前中断」（共享 serve 里别的东西不受影响）。用户点 × 关闭照常中断。
+    const liteMark = session.pty && typeof session.pty.turnInFlight === 'function' && session.suspendReason !== 'user-close';
+    if (liteMark) session.pty.closeReason = 'suspend';
     try {
       if (!session.pty) {
         const dormantInfo = {
@@ -4455,6 +4482,7 @@ try {
       session.suspendRequestedAt = 0;
       session.suspendReason = null;
       session.info.status = 'idle';
+      if (liteMark && session.pty) session.pty.closeReason = null;   // 没休眠成：之后用户关闭照常中断（审查 P2）
       return { ok: false, error: 'kill-failed', message: error && error.message ? error.message : String(error) };
     }
   }
@@ -4496,6 +4524,7 @@ try {
         meetingMemberIdleMs: options.meetingMemberIdleMs,
         isMeetingMemberBusy: options.isMeetingMemberBusy,
         excludeNeedsInput: options.excludeNeedsInput === true,
+        excludeServe: options.excludeServe === true,
         reason: options.reason || 'bulk-idle',
       });
       if (result.ok) requested.push(sessionId);
@@ -4901,10 +4930,13 @@ try {
     entry.suspendRequestedAt = Date.now();
     entry.suspendReason = 'serve-fallback';
     entry.info.status = 'suspending';
-    this._terminateWithTreeSweep(sessionId, entry, { mode: 'suspend' });
+    const liteMark = typeof entry.pty?.turnInFlight === 'function';
+    if (liteMark) entry.pty.closeReason = 'suspend';   // 改道不替用户中断
+    const unmark = () => { if (liteMark && entry.pty) entry.pty.closeReason = null; };   // 改道失败：之后用户关闭照常中断（审查 P2）
+    try { this._terminateWithTreeSweep(sessionId, entry, { mode: 'suspend' }); } catch (error) { unmark(); throw error; }
     const deadline = Date.now() + timeoutMs;
     while (this.sessions.get(sessionId) === entry) {
-      if (Date.now() > deadline) throw new Error('旧的轻享会话迟迟未退出');
+      if (Date.now() > deadline) { unmark(); throw new Error('旧的轻享会话迟迟未退出'); }
       await new Promise(r => setTimeout(r, 30));
     }
     const createOpts = { ...opts, id: sessionId };
@@ -5069,6 +5101,19 @@ try {
     if (s.agentTurnId && event.turnId && s.agentTurnId !== event.turnId) return false;
     const at = Number(event.completedAt || event.abortedAt || event.failedAt) || 0;
     return !(at && at < (Number(s.agentTurnStartedAt) || 0));
+  }
+
+  // CodeAgent Lite（serve 卡片）没有终端钩子，回合结束时刻从运行状态的「跑 → 停」记下：
+  // 自动休眠的 requireSettledCodeAgent 要这个时刻，才能收「已答完且确实闲置」的 Lite 会话（以前恒为 0，一个都收不了）。
+  _noteServeTurnState(entry, runtime = {}) {
+    if (typeof entry?.pty?.turnInFlight !== 'function') return false;
+    if (['running', 'waiting'].includes(runtime.state)) { entry.serveTurnBusy = true; return false; }
+    if (!entry.serveTurnBusy) return false;
+    // 断线、结果不明时的「停」不是答完（审查 P2）：不记完成时刻，等之后真收尾（按会话记录或事件流）再记。
+    if (runtime.connection !== 'connected' || runtime.submission?.status === 'unknown') return false;
+    entry.serveTurnBusy = false;
+    entry.agentTurnFinishedAt = Number(runtime.completedAt) || Date.now();
+    return true;
   }
 
   noteAgentTurnFinished(sessionId, event = {}) {

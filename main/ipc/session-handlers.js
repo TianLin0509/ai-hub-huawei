@@ -389,7 +389,13 @@ function registerSessionIpc(ipcMain, deps) {
         return { ok: true, sessionId, action: 'deleted' };
       };
       const owners = sessionManager._openOwners?.();
-      return owners ? owners.editSessions([sessionId], edit, { allowOwn: true }) : edit();
+      const result = owners ? owners.editSessions([sessionId], edit, { allowOwn: true }) : edit();
+      // 永久删除连带删掉这条会话的输入框草稿（休眠会话也一样）；草稿清理失败不影响删除本身。
+      if (result?.ok) {
+        try { require('../../core/native-draft-store').forgetSessionDraft(sessionId); }
+        catch (error) { console.warn('[native-draft] 删除会话草稿失败：', error.message); }
+      }
+      return result;
     } catch (error) {
       return { ok: false, error: error.code || 'session-edit-failed', message: error.message };
     }

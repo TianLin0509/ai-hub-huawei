@@ -58,6 +58,8 @@ function createPptMap({ root, ipcRenderer, notice, openPage, doctorState = () =>
   // ---- 人话状态
   const dur = ms => { const s = Math.max(0, Math.round((ms || 0) / 1000)); return s < 60 ? `${s} 秒` : s < 3600 ? `${Math.floor(s / 60)} 分 ${s % 60} 秒` : `${Math.floor(s / 3600)} 小时 ${Math.floor(s % 3600 / 60)} 分`; };
   const when = t => t ? new Date(t).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
+  // 旧版本存下的原因可能还带终端颜色码、边框字符（Issue #132）：显示前再整理一遍
+  function tidy(text) { return require('../core/ansi-utils').cleanReason(text); }
   function statusText() {
     const s = state, j = s?.job || {};
     if (!s) return '';
@@ -69,7 +71,7 @@ function createPptMap({ root, ipcRenderer, notice, openPage, doctorState = () =>
       return `${j.state === 'canceling' ? '正在停下' : '正在更新库地图'}：${j.phase || ''}${files ? ' · ' + files : ''} · 已${model} · 用时 ${dur(j.elapsedMs)}${eta}${ruleOnly}`;
     }
     if (j.state === 'canceled') return `已取消：本次处理了 ${j.filesDone}/${j.filesTodo} 份，判完的已保存，再点「更新库地图」接着做 · ${model}`;
-    if (j.state === 'error') return `这次没更新完：${j.error}`;
+    if (j.state === 'error') return `这次没更新完：${tidy(j.error)}`;
     if (!s.built) return s.needsIndex ? '' : '还没生成库地图';
     const c = s.counts, last = j.state === 'done' ? ` · 本次处理 ${j.filesTodo} 份、用时 ${dur(j.elapsedMs)}、${model}` : '';
     const how = [c.model && `模型判 ${c.model} 页`, c.rule && `规则判 ${c.rule} 页`, c.user && `你改过 ${c.user} 页`, c.uncertain && `拿不准 ${c.uncertain} 页`].filter(Boolean).join('、');
@@ -78,8 +80,8 @@ function createPptMap({ root, ipcRenderer, notice, openPage, doctorState = () =>
   // 只用规则 / 有批次没判成：单独一行说清原因和下一步（状态行放不下，会被截断）
   function warnText() {
     const j = state?.job || {};
-    if (j.ruleOnly) return `这次只用规则分类：${j.reason}。拿不准的页先按规则放着（标「拿不准」），CodeAgent 能用后点「更新库地图」会补判。`;
-    if (j.modelFailedBatches) return `有 ${j.modelFailedBatches} 批页模型没判成（${j.modelError}），先按规则放着，下次点「更新库地图」只重送这些页。`;
+    if (j.ruleOnly) return `这次只用规则分类：${tidy(j.reason)}。拿不准的页先按规则放着（标「拿不准」），CodeAgent 能用后点「更新库地图」会补判。`;
+    if (j.modelFailedBatches) return `有 ${j.modelFailedBatches} 批页模型没判成（${tidy(j.modelError)}），先按规则放着，下次点「更新库地图」只重送这些页。`;
     return '';
   }
   function drawStatus() {
@@ -102,7 +104,7 @@ function createPptMap({ root, ipcRenderer, notice, openPage, doctorState = () =>
     if (g.hidden) return;
     const indexing = s.index?.indexing;
     g.innerHTML = need ? `<span class="pptw-guide-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 5h6v6H4zM14 5h6v6h-6zM4 15h6v4H4zM14 15h6v4h-6z"/></svg></span><div class="pptw-guide-copy"><strong>${indexing ? '正在建立素材索引' : '库地图要先有素材索引'}</strong><p>${indexing ? esc(s.index.message || '建好后库地图会自动开始分类，请稍等。') : '库地图按索引里每页的文字分类。选好存放 PPT 的文件夹、建好索引后，这里会自动开始。'}</p></div><div class="pptw-guide-actions"><button type="button" class="pptw-btn pri" data-pptg="build-index"${indexing ? ' disabled' : ''}>${indexing ? '正在建索引…' : '先建索引'}</button></div>`
-      : `<div class="pptw-guide-copy"><strong>这次没更新完</strong><p>${esc(s.job.error)}</p></div><div class="pptw-guide-actions"><button type="button" class="pptw-btn pri" data-pptg="update">再试一次</button></div>`;
+      : `<div class="pptw-guide-copy"><strong>这次没更新完</strong><p>${esc(tidy(s.job.error))}</p></div><div class="pptw-guide-actions"><button type="button" class="pptw-btn pri" data-pptg="update">再试一次</button></div>`;
   }
 
   // ---- 树

@@ -92,7 +92,7 @@ const PPT_RULES = [
   '4. ' + POWERPOINT_RULE,
 ].join('\n');
 const INSTRUCTIONS = DESK_RULES;
-const TITLES = Object.freeze({ desk: '公司助理', phone: '公司助理 · 手机', brief: '公司助理 · 简报', ppt: 'PPT 素材助理' });
+const { TITLES } = require('./session-titles');
 const HISTORY_IDLE_MS = 30 * 60000;
 const DIGEST_CHARS = 4000;
 const JOB_TIMEOUT_MS = 12 * 60000;

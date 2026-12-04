@@ -17,6 +17,8 @@ const CLAUDE_MODEL_ALIASES = new Set(['default', 'best', 'opus', 'sonnet', 'haik
 const DELEGATED = new Set(['local_agent', 'local_workflow']);
 // 点停止后，拒绝待批请求、停后台任务、撤回插话这些附带动作总共最多等 3 秒。
 const STOP_BUDGET_MS = 3000;
+// 每条提交的发送先后（停止放回输入框时按它排序；createdAt 同一毫秒会并列）。
+let submitSeq = 0;
 const TASK_TERMINAL = new Set(['completed', 'failed', 'stopped', 'killed', 'cancelled']);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // Measured against Claude Code 2.1.269: `/effort banana` answers "Valid options
@@ -431,11 +433,14 @@ class ClaudeNativeSession extends EventEmitter {
       return this.receipt(existing);
     }
     const record = { submissionId, userMessageId: randomUUID(), fingerprint, content, text,
-      status: 'queued', createdAt: Date.now(), accepted: false, started: false, finalText: '',
+      status: 'queued', createdAt: Date.now(), sendSeq: ++submitSeq, accepted: false, started: false, finalText: '',
       metadata: options.metadata || null, delegated: false,
       // The engine rewrites a command echo into its own envelope, so the echo
       // check below verifies the command name instead of the exact bytes.
-      commandName: options.localCommand === true ? String(text).trim().split(/\s/)[0] : null };
+      commandName: options.localCommand === true ? String(text).trim().split(/\s/)[0] : null,
+      // 本人在界面亲手发的：用户点停止时若还排着没发，原文放回输入框（withdrawQueuedForStop）。
+      // 受管会话按 channelSource，不受管的原生 Claude 由界面提交时带 userInput（main/ipc/prompt-submit-handlers.js）。
+      userInput: options.channelSource === 'user' || options.userInput === true };
     record.ack = new Promise((resolve, reject) => { record.resolve = resolve; record.reject = reject; });
     // Queued callers get a visible queued receipt; eventual errors are also emitted.
     record.ack.catch(() => undefined);
@@ -495,9 +500,10 @@ class ClaudeNativeSession extends EventEmitter {
   //   引擎答撤不回（已读到）→ 它属于被停的这一轮，随本轮中断结束（settleStoppedSteer）；
   //   3 秒没答复 → 结果不明，标「插话待核对」：不从待发箱删、不提示重发、不提成新一轮；之后回显到了照样对上（见 message() 的 lateSteer）。
   // 三种都不由 Hub 提成新一轮。
-  async withdrawSteering(client, budgetMs = STOP_BUDGET_MS) {
+  async withdrawSteering(client, budgetMs = STOP_BUDGET_MS, { returnToInput = false } = {}) {
     const pending = [...this.steering];
-    if (!pending.length) return;
+    if (!pending.length) return [];
+    const returned = new Map();
     this.withdrawingSteer = true;
     const timeout = new Promise(resolve => { const t = setTimeout(() => resolve('timeout'), budgetMs); t.unref?.(); });
     try {
@@ -514,9 +520,13 @@ class ClaudeNativeSession extends EventEmitter {
           record.status = 'interrupted';
           this.update({});
         });
-        record.reject(Object.assign(protocolError('已停止：这条插话没有发出，可在卡片上重发', 'CLAUDE_STEER_WITHDRAWN'), { notSent: true }));
-        this.backstage.note('插话', '已停止本轮，这条插话已撤回、没有发出，可重发');
+        record.reject(Object.assign(protocolError('已停止：这条插话没有发出' + (returnToInput ? '，原文放回输入框' : '，可在卡片上重发'), 'CLAUDE_STEER_WITHDRAWN'), { notSent: true }));
+        this.backstage.note('插话', '已停止本轮，这条插话已撤回、没有发出' + (returnToInput ? '，原文放回输入框' : '，可重发'));
+        if (returnToInput) returned.set(record, this.inputTextOf(record));
       }));
+      // 用户点停止：引擎确认撤回的插话（本轮跑着时发的话）交给 interrupt，和排队的话合并成一次按发送顺序放回输入框。
+      return pending.filter(record => returned.has(record) && returned.get(record))
+        .map(record => ({ sendSeq: record.sendSeq || 0, text: returned.get(record) }));
     } finally {
       this.withdrawingSteer = false;
       this.pump().catch(error => this.disconnect(error));
@@ -1240,6 +1250,30 @@ class ClaudeNativeSession extends EventEmitter {
 
   // 超时的停止只剩一个「结果待核对」的标记，它不该继续冒充「正在停止」去挡住
   // 核对和后续操作。清掉它不等于认定 Claude 已停 —— 状态仍然是 unknown。
+  // 剥掉 Hub 自己附的规则 / 记忆索引外壳，只还用户亲手打的字。
+  inputTextOf(record) {
+    if (typeof record?.text !== 'string' || !record.text.trim()) return '';
+    let clean = record.text;
+    try { clean = require('./synthetic-user-filter').splitHubEnvelopes(record.text).text || record.text; } catch {}
+    return clean.trim();
+  }
+
+  // 用户点停止时，排在本轮后面、还没写进引擎的本人原话：撤回（不在停下后照发），原文按顺序交回输入框。
+  withdrawQueuedForStop() {
+    const queued = this.queue.filter(record => record !== this.active && !record.writeStarted && record.userInput);
+    const items = [];
+    for (const record of queued) {
+      this.lifecycle('submission-cancelled', record, { status: 'interrupted', accepted: false, withdrawn: true, returnedToInput: true }, () => {
+        this.queue = this.queue.filter(item => item !== record);
+        record.status = 'interrupted';
+      });
+      record.reject(Object.assign(protocolError('已停止：这条排队的话没有发出，原文放回输入框', 'CLAUDE_SUBMISSION_CANCELLED'), { notSent: true }));
+      const clean = this.inputTextOf(record);
+      if (clean) items.push({ sendSeq: record.sendSeq || 0, text: clean });
+    }
+    return items;
+  }
+
   clearUnresolvedStop() {
     if (!this.cancellation?.unresolved) return false;
     clearTimeout(this.cancellation.timer);
@@ -1248,7 +1282,7 @@ class ClaudeNativeSession extends EventEmitter {
     return true;
   }
 
-  async interrupt() {
+  async interrupt({ userStop = false } = {}) {
     if (this.cancellation) return {requested:true};
     if (this.runtime.connection === 'connecting' && this.client) {
       await this.close();
@@ -1270,6 +1304,18 @@ class ClaudeNativeSession extends EventEmitter {
       hadWork:!!(this.active || this.activities.pending().length || this.tasks.size)};
     this.cancellation=cancellation;
     const requests=this.runtime.requests;
+    // 点停止之前就排在本轮后面、还没写进引擎的话：停止时一并撤回，不在停下后照发；本人亲手发的原文放回输入框
+    // （多条按顺序拼回，与 Claude CLI 按 Esc 把排队内容还给输入框一致）。点停止之后才发的话不在这里（等停稳后照发）。
+    // 只在用户点停止时撤回；换号 / 重连等内部调用的停止不动排队，按原合同交给重连核对。
+    const queuedReturned=userStop?this.withdrawQueuedForStop():[];
+    // 同一次停止撤回的排队话与插话只推一次（界面按 at 去重，分两次推会丢后一批），按原发送顺序拼回。
+    let returnPublished=false;
+    const publishReturned=(steerItems=[])=>{
+      if(returnPublished||!userStop)return; returnPublished=true;
+      const items=[...queuedReturned,...(Array.isArray(steerItems)?steerItems:[])].sort((a,b)=>a.sendSeq-b.sendSeq);
+      // at 严格递增：界面按 at 认「新的一次停止」，两次停止落在同一毫秒也不会被当成同一次而丢掉。
+      if(items.length)this.update({returnedToInput:{at:Math.max(requestedAt,(this.runtime.returnedToInput?.at||0)+1),texts:items.map(item=>item.text)}});
+    };
     this.update({requests:[],cancellation:{status:'pending',userMessageId:this.active?.userMessageId || null,
       requestedAt,deadlineAt:cancellation.deadlineAt}});
     const failCancellation = error => {
@@ -1294,8 +1340,8 @@ class ClaudeNativeSession extends EventEmitter {
           await client.respond(request.id,{behavior:'deny',message:'用户已停止本轮'});
         for (const task of this.tasks.values()) await client.control({ subtype: 'stop_task', task_id: task.id });
         await client.control({ subtype: 'interrupt' });
-        await this.withdrawSteering(client, STOP_BUDGET_MS);
-      } catch (error) { failCancellation(error); throw error; }
+        publishReturned(await this.withdrawSteering(client, STOP_BUDGET_MS, { returnToInput: userStop }));
+      } catch (error) { publishReturned(); failCancellation(error); throw error; }
       return { requested: true };
     }
     try {
@@ -1304,11 +1350,13 @@ class ClaudeNativeSession extends EventEmitter {
       // 停止那一刻排着的插话一律不再提成新一轮（见 pump / settleStoppedSteer）。
       for (const record of this.steering) record.stopped = true;
       // 其余并行：待批请求拒绝 / 表单取消（写入时再核对一次停止状态）、后台任务 stop_task、撤回还没被读到的插话。
+      const steerWithdraw = this.withdrawSteering(client, STOP_BUDGET_MS, { returnToInput: userStop });
+      steerWithdraw.then(publishReturned, () => publishReturned());
       const others = [
         ...requests.filter(request => client.requests?.has(request.id)).map(request => client.respond(request.id,
           request.method === 'claude/elicitation' ? { action: 'cancel' } : {behavior:'deny',message:'用户已停止本轮'})),
         ...[...this.tasks.values()].map(task => client.control({ subtype: 'stop_task', task_id: task.id })),
-        this.withdrawSteering(client, STOP_BUDGET_MS),
+        steerWithdraw,
       ];
       const all = Promise.all([interrupting, ...others]);
       all.catch(failCancellation); // 3 秒后才失败的照样记为「停止结果待核对」
@@ -1316,7 +1364,7 @@ class ClaudeNativeSession extends EventEmitter {
       let budget;
       try { await Promise.race([all, new Promise(resolve => { budget = setTimeout(resolve, STOP_BUDGET_MS); budget.unref?.(); })]); }
       finally { clearTimeout(budget); }
-    } catch (error) { failCancellation(error); throw error; }
+    } catch (error) { publishReturned(); failCancellation(error); throw error; }
     return { requested: true }; // Only the terminal_reason confirms interruption.
   }
 
@@ -1454,9 +1502,17 @@ class ClaudeNativeSession extends EventEmitter {
     if (!EFFORT_LEVELS.has(normalized)) throw new Error('思考档无效：' + level);
     const result = await this.slash('/effort ' + normalized);
     const output = String(result.commandOutput || '');
-    if (!new RegExp('set effort level to ' + normalized + '(?![a-z])', 'i').test(output)) {
+    if (!require('./claude-effort-confirm').effortConfirmed(output, normalized)) {
       throw new Error(output.trim().slice(0, 200) || '引擎未确认思考档切换');
     }
+    this.noteEffort(normalized);
+    return { effort: normalized, output };
+  }
+
+  // 引擎已确认的思考档：记进运行态，并让重连沿用（启动参数 --effort）。输入框里直接打的 /effort 也经这里。
+  noteEffort(level) {
+    const normalized = String(level || '').trim().toLowerCase();
+    if (!EFFORT_LEVELS.has(normalized)) return;
     if (EFFORT_LAUNCH_LEVELS.has(normalized)) {
       const args = [...(this.options.launchArgs || [])];
       const index = args.indexOf('--effort');
@@ -1464,7 +1520,6 @@ class ClaudeNativeSession extends EventEmitter {
       this.options = { ...this.options, launchArgs: args };
     }
     this.update({ effort: normalized });
-    return { effort: normalized, output };
   }
 
   // Codex exposes plan mode as a collaboration mode; Claude's equivalent is the

@@ -58,9 +58,23 @@
     window.__hubToast?.('已收起活动卡，之后不再显示；活动说明在「一键反馈」窗口里也能看到');
   }
 
+  // 主页活动卡共用一行（本卡与 feature-survey.js 的调研卡并排）；行挂在入口卡下方内容区末尾，只往下长。
+  function activityRow() {
+    const existing = document.getElementById('hub-activity-row');
+    if (existing) return existing;
+    const body = document.querySelector('.home-welcome-body');
+    if (!body) return null;
+    injectStyle();
+    const row = document.createElement('div');
+    row.id = 'hub-activity-row';
+    row.className = 'ir-row';
+    body.append(row);
+    return row;
+  }
+
   function mountCard() {
     if (dismissed() || document.getElementById('issue-reward-card')) return;
-    const host = document.querySelector('.home-welcome-body');
+    const host = activityRow();
     if (!host) return;
     injectStyle();
     const card = document.createElement('section');
@@ -85,6 +99,6 @@
     host.append(card);
   }
 
-  window.__issueReward = { stripHtml, dismissed, title: TITLE, line: LINE, noticeLine: '🎁 ' + TITLE + '，详见「一键反馈」' };
+  window.__issueReward = { stripHtml, dismissed, activityRow, title: TITLE, line: LINE, noticeLine: '🎁 ' + TITLE + '，详见「一键反馈」' };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mountCard, { once: true }); else mountCard();
 })();

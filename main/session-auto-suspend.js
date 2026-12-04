@@ -189,12 +189,15 @@ function createSessionAutoSuspendScheduler(options = {}) {
     if (typeof sessionManager.previewIdleSuspend !== 'function') {
       return { ok: false, error: 'preview-unsupported' };
     }
-    return sessionManager.previewIdleSuspend(sweepOptions());
+    return sessionManager.previewIdleSuspend({ ...sweepOptions(), excludeServe: true });
   }
 
   function sweep() {
+    // 闲置巡检不收 CodeAgent Lite（2026-12-04）：单收一个 Lite 省得有限（共享 serve 不退），醒来要原生恢复、看着像「在重启」。
+    // Lite 只在内存真紧（占用 ≥ 90% 的分档）时可收，手动休眠照常。
     const result = sessionManager.suspendIdleSessions({
       ...sweepOptions(),
+      excludeServe: true,
       reason: AUTO_SUSPEND_REASON,
     });
     if (result && result.count > 0 && logger && typeof logger.log === 'function') {
@@ -247,14 +250,16 @@ function createSessionAutoSuspendScheduler(options = {}) {
       return { ok: true, usage, tier: null, requested: [] };
     }
     const base = sweepOptions();
-    const preview = sessionManager.previewIdleSuspend({ ...base, idleMs: tier.minIdleMs });
+    // 85–89%（自救没接管的情况，如高配档）也不收 Lite；≥ 90% 才算真紧，可收已答完闲置的 Lite（审查 P2）。
+    const liteOpts = tier.usage < 0.90 ? { excludeServe: true } : {};
+    const preview = sessionManager.previewIdleSuspend({ ...base, idleMs: tier.minIdleMs, ...liteOpts });
     const picks = rankMemoryPressureCandidates(preview && preview.items, tier.perTick);
     const requested = [];
     for (const item of picks) {
       const result = sessionManager.suspendSession(item.sessionId, {
         now: base.now, minIdleMs: tier.minIdleMs, excludePinned: true, excludeFocused: true, excludeMeeting: true, excludeNeedsInput: true,
         requireSettledCodeAgent: true,
-        excludeSessionIds: base.excludeSessionIds, reason: MEMORY_PRESSURE_REASON, ...meetingOpts(base),
+        excludeSessionIds: base.excludeSessionIds, reason: MEMORY_PRESSURE_REASON, ...meetingOpts(base), ...liteOpts,
       });
       if (result && result.ok) requested.push({ sessionId: item.sessionId, title: item.title, purpose: item.purpose, idleMs: item.idleMs });
     }

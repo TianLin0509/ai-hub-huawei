@@ -1,4 +1,5 @@
 {
+  "CodeAgent Lite 这一轮还在执行，不会被休眠": "CodeAgent Lite is still working on this turn and won't be suspended",
   "准备中…": "Preparing…",
   "请再点一次": "Please click again",
   "后台任务统一显示在独立分组中": "Background tasks always appear in their own group",
@@ -1073,5 +1074,14 @@
   "检查内存…": "Checking memory…",
   "会话没有唤醒成功": "The session didn't wake up",
   "原文在输入框上方的重发条里": "The original text is in the resend bar above the input box",
-  "本机没检测到 Clash，不记录流量；装好 Clash 后 5 分钟内自动开始": "Clash was not detected on this computer, so traffic is not recorded; recording starts within 5 minutes after Clash is installed"
+  "本机没检测到 Clash，不记录流量；装好 Clash 后 5 分钟内自动开始": "Clash was not detected on this computer, so traffic is not recorded; recording starts within 5 minutes after Clash is installed",
+  "另一个窗口也改过这条草稿，这里的字没有覆盖它。框里的字照常能发送；想留着就先复制一份。": "Another window also changed this draft, so the text here did not overwrite it. You can still send what is in the box; copy it first if you want to keep it.",
+  "草稿这次没能自动存下，框里的字还在，照常能发送；要关 Hub 的话先复制一份。": "The draft could not be saved automatically this time. Your text is still in the box and can be sent as usual; copy it before closing Hub.",
+  "复制失败，请手动选中复制": "Copy failed. Select the text and copy it manually",
+  "终端会话没有输入框草稿": "Terminal sessions have no input box draft",
+  "复制": "Copy",
+  "已复制": "Copied",
+  "框里没有字": "The box is empty",
+  "会话已删除": "Session deleted",
+  "草稿库已满": "Draft storage is full"
 }

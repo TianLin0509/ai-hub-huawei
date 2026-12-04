@@ -39,7 +39,8 @@ function meetingFilePath(id) {
 }
 
 function _buildMeetingPayload(id, data) {
-  data = preserveTitleMetadata(data, loadMeetingFile(id));
+  const disk = loadMeetingFile(id);
+  data = keepLongerTimeline(id, preserveTitleMetadata(data, disk), disk);
   const now = Date.now();
   return {
     schemaVersion: SCHEMA_VERSION,
@@ -118,16 +119,36 @@ async function saveMeetingFileAsync(id, data) {
 
 async function loadMeetingFileAsync(id) {
   try {
-    return JSON.parse(await fs.promises.readFile(meetingFilePath(id), 'utf8'));
-  } catch {
+    return normalizeMeetingRecord(id, JSON.parse(await fs.promises.readFile(meetingFilePath(id), 'utf8')));
+  } catch (e) {
+    if (e.code !== 'ENOENT') console.warn(`[meeting-store] async load ${id} failed:`, e.message);
     return null;
   }
 }
 
+function meetingFileExists(id) {
+  try { return fs.existsSync(meetingFilePath(id)); } catch { return true; }
+}
+
 function loadMeetingFile(id, { strict = false } = {}) {
   try {
-    const raw = fs.readFileSync(meetingFilePath(id), 'utf-8');
-    const obj = JSON.parse(raw);
+    return normalizeMeetingRecord(id, JSON.parse(fs.readFileSync(meetingFilePath(id), 'utf-8')), strict);
+  } catch (e) {
+    if (strict && e.code !== 'ENOENT') throw e;
+    if (e.code !== 'ENOENT') console.warn(`[meeting-store] load ${id} failed:`, e.message);
+    return null;
+  }
+}
+
+// 同步读与异步读共用同一套校验（2026-12-04 审查）：不是对象、版本不认的一律当读不出，
+// 否则异步写盘会把更新版本（如 v3）的文件当底稿合并后按 v2 写回。
+function normalizeMeetingRecord(id, obj, strict = false) {
+  {
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+      if (strict) throw new Error('群聊记录不是有效对象');
+      console.warn(`[meeting-store] invalid record for ${id}`);
+      return null;
+    }
     const v = obj.schemaVersion;
     if (v !== 1 && v !== 2) {
       if (strict) throw new Error('不支持的群聊记录版本：' + v);
@@ -152,10 +173,6 @@ function loadMeetingFile(id, { strict = false } = {}) {
       obj.schemaVersion = 1;
     }
     return obj;
-  } catch (e) {
-    if (strict && e.code !== 'ENOENT') throw e;
-    if (e.code !== 'ENOENT') console.warn(`[meeting-store] load ${id} failed:`, e.message);
-    return null;
   }
 }
 
@@ -210,18 +227,80 @@ function withWriteLock(id, write) {
 function _enqueueWrite(id, snap, { strict = false } = {}) {
   const task = withWriteLock(id, async () => {
     if (_isMeetingRemoved(id)) return;
-    const disk = await loadMeetingFileAsync(id) || {};
-    await saveMeetingFileAsync(id, { ...disk, ...snap });
+    const diskRaw = await loadMeetingFileAsync(id);
+    if (refuseUnreadable(id, diskRaw, snap)) return;
+    await saveMeetingFileAsync(id, mergeForWrite(id, diskRaw || {}, snap));
     if (_dirty.get(id) === snap) _dirty.delete(id);
   });
   return strict ? task : task.catch(() => {});
+}
+
+// 2026-12-03 数据丢失修复：Hub 重启后群聊的对话记录按需加载，没加载前内存里是空数组。
+// 快照明确标着「记录未加载」（_timelineLoaded === false，重启恢复后还没读盘的群聊）时不写 _timeline / _cursors / _nextIdx，
+// 磁盘上的保持不动；不带标记的调用保持原行为（缩短记录另由 mergeForWrite 守卫拦下）。
+const TIMELINE_KEYS = ['_timeline', '_cursors', '_nextIdx'];
+function withoutUnloadedTimeline(data) {
+  if (!data || data._timelineLoaded !== false) return data || {};
+  if (!TIMELINE_KEYS.some(key => key in data)) return data;
+  const out = { ...data };
+  for (const key of TIMELINE_KEYS) delete out[key];
+  return out;
+}
+// 最后一道守卫：要写的记录比磁盘上的短（Hub 里没有合法缩短记录的功能），一律保留磁盘上的并记日志。
+function mergeForWrite(id, disk, snap) {
+  const merged = { ...(disk || {}), ...(snap || {}) };
+  const before = Array.isArray(disk && disk._timeline) ? disk._timeline.length : 0;
+  const after = Array.isArray(snap && snap._timeline) ? snap._timeline.length : null;
+  if (after !== null && after < before) {
+    console.warn(`[meeting-store] refused to shrink timeline of ${id}: ${before} -> ${after} (loaded=${snap && snap._timelineLoaded === true})`);
+    for (const key of TIMELINE_KEYS) if (key in disk) merged[key] = disk[key];
+  }
+  delete merged._timelineLoaded;
+  return merged;
+}
+
+// 写盘载荷的守卫（2026-12-04 审查）：任何直接 saveMeetingFile / saveMeetingFileAsync 的调用（改名事务等）
+// 也不能让记录比此刻磁盘上的短；不带记录字段的载荷沿用磁盘上的记录，不写成空数组。
+function keepLongerTimeline(id, data, disk) {
+  const diskTimeline = Array.isArray(disk && disk._timeline) ? disk._timeline : null;
+  if (!data || !diskTimeline || !diskTimeline.length) return data;
+  const nextTimeline = Array.isArray(data._timeline) ? data._timeline : null;
+  if (nextTimeline && nextTimeline.length >= diskTimeline.length) return data;
+  if (nextTimeline) console.warn(`[meeting-store] refused to shrink timeline of ${id} on save: ${diskTimeline.length} -> ${nextTimeline.length}`);
+  const out = { ...data };
+  for (const key of TIMELINE_KEYS) if (key in disk) out[key] = disk[key];
+  return out;
+}
+
+function diskSchemaIsNewer(id) {
+  try {
+    const v = JSON.parse(fs.readFileSync(meetingFilePath(id), 'utf8'))?.schemaVersion;
+    return Number.isFinite(v) && v > SCHEMA_VERSION;
+  } catch { return false; }
+}
+
+// 文件在但读不出（损坏 / 版本不认）而内存记录又没加载：写下去就会用空记录盖掉它，宁可这次不写（2026-12-03 审查）。
+function refuseUnreadable(id, diskRaw, snap) {
+  if (diskRaw || !meetingFileExists(id)) return false;
+  // 磁盘上是更新版本 Hub 写的记录（schemaVersion 更高）：不论内存是否已加载，都不用旧格式覆盖它（2026-12-04 审查）。
+  if (diskSchemaIsNewer(id)) {
+    console.warn(`[meeting-store] ${id}.json 是更新版本写的记录，跳过本次写盘以保留原文件`);
+    return true;
+  }
+  if (snap && snap._timelineLoaded === true) return false;
+  console.warn(`[meeting-store] ${id}.json 读不出且记录未加载，跳过本次写盘以保留原文件`);
+  return true;
 }
 
 function markDirty(id, data) {
   if (!id || (data?.creationPending && !data.subSessions?.length)) return;
   if (_isMeetingRemoved(id)) return;  // 防复活
   const prev = _dirty.get(id) || {};
-  _dirty.set(id, { ...prev, ...(data || {}) });
+  const next = { ...prev, ...withoutUnloadedTimeline(data) };
+  // 待写快照里已有「已加载」的记录时，后来不带记录的快照（界面自动保存等，标记为 false）不能把标记改回 false，
+  // 否则文件暂时读不出时整份快照被跳过、已收到的新消息丢失（2026-12-04 审查）。
+  if (prev._timelineLoaded === true) next._timelineLoaded = true;
+  _dirty.set(id, next);
   if (_timers.has(id)) clearTimeout(_timers.get(id));
   const t = setTimeout(() => {
     if (_isMeetingRemoved(id)) {
@@ -237,14 +316,25 @@ function markDirty(id, data) {
   _timers.set(id, t);
 }
 
+// 退出落盘先等在途的异步写（最多 FLUSH_WAIT_MS）：否则同步写完最终快照后，较旧的异步写再改名发布会把它盖回去，
+// 同步加标题锁时也会撞上异步写拿着的锁而空转等待（2026-12-04 审查）。
+const FLUSH_WAIT_MS = 3000;
 async function flushAll() {
   for (const [, t] of _timers) clearTimeout(t);
   _timers.clear();
+  if (_writeChains.size) {
+    let timer;
+    await Promise.race([
+      Promise.allSettled([..._writeChains.values()]),
+      new Promise(resolve => { timer = setTimeout(resolve, FLUSH_WAIT_MS); }),
+    ]).finally(() => clearTimeout(timer));
+  }
   for (const [id, snap] of _dirty) {
     if (_isMeetingRemoved(id)) continue;
     try {
-      const disk = loadMeetingFile(id) || {};
-      saveMeetingFile(id, { ...disk, ...snap });
+      const diskRaw = loadMeetingFile(id);
+      if (refuseUnreadable(id, diskRaw, snap)) continue;
+      saveMeetingFile(id, mergeForWrite(id, diskRaw || {}, snap));
     } catch (e) { console.warn(`[meeting-store] flushAll ${id} failed:`, e.message); }
   }
   _dirty.clear();
@@ -271,6 +361,9 @@ module.exports = {
   listMeetingFilesWithData,
   deleteMeetingFile,
   markDirty,
+  meetingFileExists,
+  mergeForWrite,
+  _mergeForWrite: mergeForWrite,
   cancelDirty,
   flushAll,
   flushPending,
