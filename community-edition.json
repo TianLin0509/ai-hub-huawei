@@ -39,9 +39,11 @@
     "sources": []
   },
   "releaseNotes": [
-    "**性能 · 没装 Git 的电脑上，CodeAgent 和 Claude 每一步通知 Hub 少起一个 PowerShell**：没有 Git Bash 时，命令行本来就用 PowerShell 执行这些通知，原来里面又再起一个 PowerShell；现在改为直接交给 Hub 自带程序转发，每次占用的 CPU 约少三分之一，连续调用工具时更不容易发卡；不需要安装 Git。"
+    "【蒸馏自己】长期档案里明明有自己发的消息却认不出来的问题已修复：读档案时按当前账号（含工号不同写法）重新认本人",
+    "【社区】广场升级：桌宠集市可折叠浏览，新增精选工具箱，一键安装与移除",
+    "【社区统计】新增功能与体验优化"
   ],
-  "version": "5.6.207",
+  "version": "5.6.208",
   "upstreamVersion": "1.6.738",
   "upstreamCommit": "1762c396eee7fbfddee828a786db8ed2fba76004",
   "upstreamDirty": false

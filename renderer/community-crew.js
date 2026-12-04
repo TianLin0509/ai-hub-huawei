@@ -339,7 +339,7 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {}, onUnread 
   const invoke = (name, req) => ipcRenderer.invoke('community-crew:' + name, req || {}).catch(e => ({ ok: false, error: e.message }));
   const root = document.createElement('div');
   root.className = 'cmy-sub'; root.dataset.sub = 'crew';
-  root.innerHTML = `<div class="cc-crews" data-slot="crews"></div>
+  root.innerHTML = `<div class="cc-crews" data-slot="crews"><div class="cc-note">我的团队</div><div data-slot="mebox"></div><div class="cc-crewlist" data-slot="crewlist"></div></div>
     <div class="cc-workspace">
       <div class="cc-legacy-bar" data-slot="legacybar" hidden></div>
       <div class="cc-roombar" data-slot="roombar">
@@ -403,7 +403,7 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {}, onUnread 
     void workspacePromise.then(() => paintBody(false));
     return workspacePromise;
   }
-  const sigs = { crews: '', tabs: '', body: '', bodyPatch: '', setup: '', cmd: '', legacy: '', mini: '' };
+  const sigs = { crews: '', mebox: '', tabs: '', body: '', bodyPatch: '', setup: '', cmd: '', legacy: '', mini: '' };
   const isHttp = () => !!(snap && snap.transport === 'http');
   const crew = () => (snap && snap.crews.find(c => c.id === cur)) || (snap && snap.crews[0]) || null;
   const meM = () => { const c = crew(); return c ? c.members.find(m => m.me) : null; };
@@ -516,11 +516,32 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {}, onUnread 
       : '';
   }
   function paintCrews(force = false) {
+    const meBoxEl = $('mebox');
+    const listEl = $('crewlist');
     const crews = (snap && snap.crews) || [];
+    const me = snap && snap.me ? snap.me : null;
+    const meMem = meM();
+    const meSig = JSON.stringify([me ? [me.status, me.sig] : null, meMem ? [meMem.nick, meMem.pet] : null]);
+    if (meBoxEl && (force || (meSig !== sigs.mebox && !hasPendingEdits(meBoxEl)))) {
+      sigs.mebox = meSig;
+      meBoxEl.innerHTML = me ? `<div class="cc-me-box">
+        <div class="cc-me-top">
+          <img src="${esc(petSrc((meMem && meMem.pet) || '01-cat', 'happy').src)}" alt="">
+          <b class="grow" data-i18n-skip>${esc((meMem && meMem.nick) || '我')}</b>
+          <select class="cc-in cc-me-st" data-cc-status title="我的在线状态">
+            <option value="on"${me.status === 'on' || !me.status ? ' selected' : ''}>在线</option>
+            <option value="busy"${me.status === 'busy' ? ' selected' : ''}>专注中</option>
+            <option value="away"${me.status === 'away' ? ' selected' : ''}>离开</option>
+          </select>
+        </div>
+        <input class="cc-in cc-me-sig" data-cc-sig maxlength="80" placeholder="团队签名（对队友可见）" value="${esc(me.sig || '')}">
+      </div>` : '';
+    }
     const sig = JSON.stringify([cur, crews.map(c => [c.id, c.name, c.members.length, c.members.filter(m => m.online).length, crewUnread(c), c.members.slice(0, 8).map(m => m.pet)])]);
     if (!force && sig === sigs.crews) return;
     sigs.crews = sig;
-    $('crews').innerHTML = `<div class="cc-note">我的团队</div>` + crews.map(c => {
+    if (!listEl) return;
+    listEl.innerHTML = crews.map(c => {
       const n = crewUnread(c);
       return `<div class="cc-crew${c.id === cur ? ' on' : ''}" data-crew="${esc(c.id)}"><div class="tn" style="display:flex;align-items:center;gap:6px"><span data-i18n-skip>${esc(c.name)}</span>${n ? `<span class="cc-badge">${n}</span>` : ''}</div>
         <div class="tm">${c.members.slice(0, 8).map(m => `<img src="${esc(petSrc(m.pet).src)}" alt="">`).join('')}</div>
@@ -1771,6 +1792,26 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {}, onUnread 
   });
   root.addEventListener('change', async e => {
     const t = e.target;
+    if ('ccStatus' in t.dataset) {
+      const r = await invoke('set-me', { status: t.value });
+      if (r && r.ok === false) { toast(r.error || '没改成'); t.value = (snap && snap.me && snap.me.status) || 'on'; }
+      else toast('状态已更新');
+      reload();
+      return;
+    }
+    if ('ccSig' in t.dataset) {
+      const value = t.value;
+      const r = await invoke('set-me', { sig: value });
+      if (r && r.ok === false) { toast(r.error || '没改成'); t.value = t.defaultValue; }
+      else {
+        t.defaultValue = value;
+        toast('团队签名已更新');
+        const me = scene.get((meM() || {}).id);
+        if (me && value.trim()) scene.say(me, value.trim(), 3000);
+      }
+      reload();
+      return;
+    }
     const c = crew(); if (!c) return;
     if (t.dataset.ccIp === 'me') { const value = t.value, r = await invoke('set-me', { ipOverride: value }); if (r && r.ok === false) toast(r.error); else t.defaultValue = value; reload(); return; }
     if (t.dataset.ccIp) { const value = t.value, r = await invoke('set-member', { crewId: c.id, memberId: t.dataset.ccIp, ip: value.trim() }); if (r && r.ok) t.defaultValue = value; toast(r && r.ok ? '已改，正在去敲门确认连通' : (r && r.error) || '没改成'); reload(); return; }
@@ -1861,6 +1902,7 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {}, onUnread 
     await openShareConfirm(p, $('sendto').value || '', '', true);
   });
   $('cmd').addEventListener('keydown', e => { if (e.key === 'Enter') void runCmd(); });
+  root.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target && 'ccSig' in (e.target.dataset || {})) e.target.blur(); });
   ipcRenderer.on?.('community-crew:event', (_e, ev) => onEvent(ev));
   ipcRenderer.on?.('community-crew:update', () => reload());
   ipcRenderer.on?.('community-crew:progress', (_e, p) => {

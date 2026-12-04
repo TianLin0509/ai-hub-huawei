@@ -52,6 +52,7 @@
 .spz-tag{background:var(--bs);color:var(--b)}
 .spz-tag.s-local{background:var(--sf3);color:var(--t2)}
 .spz-tag.s-agentcenter{background:color-mix(in srgb,var(--hw-tint-forum,var(--b)) 16%,var(--sf));color:color-mix(in srgb,var(--hw-tint-forum,var(--b)) 75%,var(--hw-text-1))}
+.spz-tag.s-community{background:var(--gs);color:var(--g)}
 .spz-use::before{content:'';display:inline-block;width:6px;height:6px;margin-right:5px;border-radius:50%;background:currentColor;vertical-align:1px}
 .spz-use.g{background:var(--gs);color:var(--g)}
 .spz-use.w{background:var(--ws);color:var(--w)}

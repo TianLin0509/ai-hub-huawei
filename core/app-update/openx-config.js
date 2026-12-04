@@ -54,6 +54,8 @@ module.exports = {
   // 2026-11-29：社区黑板（在线人数、分区人数、排行榜）同时写到 Pages 的 community-board.json（匿名可读，黄区、绿区都通），
   // 客户端先读它，读不到或太旧再走下面的 boardReleaseId（要登录）。写入由收件机经 codehub-cli 提交到 hub-pages 分支。
   boardPagesUrl: 'https://openx.huawei.com/gitbook/project/7938/AI-Hub-Huawei_hub-pages/_book/community-board.json',
+  // 2026-12-04：社区广场精选工具箱目录（Skill / 规则 / 场景 / 套装，匿名可读，黄绿区都通；读不到时自动回退随包内置精选）。
+  plazaCatalogPagesUrl: 'https://openx.huawei.com/gitbook/project/7938/AI-Hub-Huawei_hub-pages/_book/community-plaza.json',
   pagesRepo: { id: 2052251, branch: 'hub-pages', file: 'community-board.json' },
   // 2026-12-01：一键反馈直通内源 CodeHub 仓库 Issue（主机与路径由已有内源地址动态推导，避免硬编码额外域名）。
   codehubIssue: deriveCodehubIssue(FILE_SITE, PROJECT_PAGE, 2052251),

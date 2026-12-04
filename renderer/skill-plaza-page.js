@@ -6,8 +6,8 @@
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 const CATEGORIES = [['all', '全部'], ['office', '办公文档'], ['ppt', 'PPT'], ['welink', '会议与 WeLink'], ['intranet', '内网办事'], ['dev', '研发'], ['other', '其他'], ['mine', '我已装的']];
-const SOURCES = { weclaw: '员工助手', local: '本机已装', agentcenter: 'AgentCenter' };
-const SOURCE_TAG = { weclaw: '员工助手', local: '本机', agentcenter: 'AgentCenter' };
+const SOURCES = { weclaw: '员工助手', local: '本机已装', agentcenter: 'AgentCenter', community: '社区精选' };
+const SOURCE_TAG = { weclaw: '员工助手', local: '本机', agentcenter: 'AgentCenter', community: '社区精选' };
 const USE = { ok: ['g', '直接用'], fix: ['w', '需改写'], delegate: ['b', '交员工助手执行'], installed: ['n', '已装'] };
 // 别的整页面板：body 上的类名，以及只改自己显隐的面板节点。
 const OTHER_OPEN = /-page-open$|^(rules|hub-workspace|accounts|capabilities|web-session|web-roundtable)-open$/;
@@ -33,13 +33,13 @@ function sourceNotices(sources = {}) {
 
 /** 卡片上那颗按钮：随档位与来源变（纯函数，单测用）。 */
 function cardAction(item) {
-  if (item.use === 'installed') return item.source === 'weclaw' ? { op: 'remove', label: '移除' } : { op: 'manage', label: '管理' };
+  if (item.use === 'installed') return (item.source === 'weclaw' || item.source === 'community') ? { op: 'remove', label: '移除' } : { op: 'manage', label: '管理' };
   if (item.use === 'ok') return { op: 'import', label: '导入', primary: true };
   if (item.use === 'fix') return { op: 'detail', label: '预览改写' };
   if (item.use === 'delegate') return { op: 'delegate', label: '委托' };
   return { op: 'detail', label: '详情' };
 }
-const useLabel = item => (item.use === 'installed' && item.source === 'weclaw' ? '已导入' : USE[item.use]?.[1] || '');
+const useLabel = item => (item.use === 'installed' && (item.source === 'weclaw' || item.source === 'community') ? '已导入' : USE[item.use]?.[1] || '');
 
 /** 按分类、来源勾选、搜索词筛（纯函数，单测用）。 */
 function filterItems(items, { category = 'all', sources = null, query = '' } = {}) {
@@ -241,7 +241,10 @@ function createSkillPlazaPage({ document, window, ipcRenderer, closeOtherPanels 
   }
   function visibleSources() {
     if (!data) return [];
-    return Object.keys(SOURCES).filter(k => k !== 'weclaw' || data.sources?.weclaw?.present).filter(k => k !== 'agentcenter' || data.sources?.agentcenter?.present || (data.items || []).some(i => i.source === 'agentcenter'));
+    return Object.keys(SOURCES)
+      .filter(k => k !== 'weclaw' || data.sources?.weclaw?.present)
+      .filter(k => k !== 'agentcenter' || data.sources?.agentcenter?.present || (data.items || []).some(i => i.source === 'agentcenter'))
+      .filter(k => k !== 'community' || (data.items || []).some(i => i.source === 'community'));
   }
   function renderSide() {
     const side = $('.spz-side');
@@ -298,7 +301,7 @@ function createSkillPlazaPage({ document, window, ipcRenderer, closeOtherPanels 
   function drawerAction(item) {
     const mine = op => busy === `${op}:${item.id}`;
     const btn = (op, label, cls = '', disabled = false) => `<button type="button" class="spz-btn ${cls}" data-spz="${op}" data-id="${esc(item.id)}"${busy || disabled ? ' disabled' : ''}>${mine(op) ? '请稍候…' : esc(label)}</button>`;
-    if (item.use === 'installed') return item.source === 'weclaw' ? btn('remove', '移除', 'd') : btn('manage', '在「资源 → 工具」里管理');
+    if (item.use === 'installed') return (item.source === 'weclaw' || item.source === 'community') ? btn('remove', '移除', 'd') : btn('manage', '在「资源 → 工具」里管理');
     if (item.use === 'delegate') return btn('delegate', '委托给员工助手', 'p');
     const none = !detail.targets.size;
     if (item.use === 'fix') return `<label class="spz-ack"><input type="checkbox" data-spz-ack${detail.ack ? ' checked' : ''}> 我知道导入后需要改写</label>${btn('import', '导入', 'p', !detail.ack || none)}`;
@@ -336,6 +339,8 @@ function createSkillPlazaPage({ document, window, ipcRenderer, closeOtherPanels 
     } else if (item.source === 'local') {
       const where = (item.installedIn || []).map(targetLabel);
       body += `<p class="spz-muted">已装在 ${esc(where.join('、') || '本机')}，这里只读展示；启用、停用、删除在「资源 → 工具」里管理。</p>`;
+    } else if (item.source === 'community') {
+      body += '<p class="spz-muted">来自「社区 › 广场」精选工具箱，与本页共用安装台账，可在此或社区广场一键移除。</p>';
     } else {
       body += '<p class="spz-muted">来自 AgentCenter 插件市场，装给 CodeAgent 用。</p>';
     }

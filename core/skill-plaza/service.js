@@ -8,6 +8,8 @@ const path = require('node:path');
 const { Worker } = require('node:worker_threads');
 const rules = require('./rules');
 const source = require('./weclaw-source');
+const installer = require('./installer');
+const plazaInstaller = require('../community-plaza/installer');
 const { OPS } = require('./ops');
 
 const LOCAL_AGENTS = new Set(['claude', 'codex', 'codeagent', 'deepseek', 'deepseek-acp', 'deepseek-claude', 'pi']);
@@ -23,8 +25,6 @@ function withTimeout(promise, ms, message) {
     .finally(() => clearTimeout(timer));
 }
 const WRITE_UI_WAIT_MS = 120000;
-// 导入、移除按数据目录串行：台账是「读→改→写」，并发会丢记录。同一数据目录的多个服务实例也共用一条队列。
-const WRITE_QUEUES = new Map();
 
 class SkillPlazaService {
   /**
@@ -109,26 +109,31 @@ class SkillPlazaService {
    * 任务真正结束时（不论界面是否还在等）都清缓存并发 skill-plaza:changed 让界面刷新。
    */
   write(op, ctx, label) {
-    const key = path.resolve(this.dataDir).toLowerCase();
-    const prev = WRITE_QUEUES.get(key) || Promise.resolve();
-    const actual = prev.then(() => this.run(op, ctx));
-    const settled = actual.then(r => ({ ok: true, r }), error => ({ ok: false, error }));
-    const tail = settled.then(({ ok, r, error }) => {
-      this.changed();
-      try { this.onChanged({ op, id: ctx.id, ok, ...(ok ? {} : { error: error.message }) }); } catch { /* 通知失败不影响结果 */ }
-      this.log(`${label}：${ok ? '完成' : '失败'}`);
+    let settledOut;
+    const actual = installer.serializeLedgerWrite(this.dataDir, async () => {
+      try {
+        const r = await this.run(op, ctx);
+        this.changed();
+        try { this.onChanged({ op, id: ctx.id, ok: true }); } catch { /* 通知失败不影响结果 */ }
+        this.log(`${label}：完成`);
+        return r;
+      } catch (error) {
+        this.changed();
+        try { this.onChanged({ op, id: ctx.id, ok: false, error: error.message }); } catch { /* 通知失败不影响结果 */ }
+        this.log(`${label}：失败`);
+        throw error;
+      }
     });
-    WRITE_QUEUES.set(key, tail);
-    tail.then(() => { if (WRITE_QUEUES.get(key) === tail) WRITE_QUEUES.delete(key); });
+    settledOut = actual.then(r => ({ ok: true, r }), error => ({ ok: false, error }));
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => resolve({ pending: true, installed: [], skipped: [], removed: [],
         message: '仍在后台进行，完成后页面会自动刷新' }), this.writeUiWaitMs);
       timer.unref?.();
-      settled.then(({ ok, r, error }) => { clearTimeout(timer); ok ? resolve(r) : reject(error); });
+      settledOut.then(({ ok, r, error }) => { clearTimeout(timer); ok ? resolve(r) : reject(error); });
     });
   }
   /** 等本数据目录的写队列全部结束（测试与退出前用）。 */
-  whenIdle() { return WRITE_QUEUES.get(path.resolve(this.dataDir).toLowerCase()) || Promise.resolve(); }
+  whenIdle() { return installer.whenLedgerIdle(this.dataDir); }
 
   /**
    * 员工助手在不在：主程序（默认位置 → 卸载登记 → 协议登记 → 运行中的进程）或技能目录，有一样就算在。
@@ -212,10 +217,11 @@ class SkillPlazaService {
     const localRefresh = refresh || this.localDirty;
     // 三路同时读、各自兜底：任何一路失败只在那一块报原因，不让整个广场加载不出来。
     const [weclaw, localScan, market] = await Promise.all([this.scanWeclaw(refresh), this.scanLocal(localRefresh), this.scanMarket()]);
-    // 本模块导入的目录会出现在本机已装里，避免同一个技能显示两遍。
-    const local = this.localItems(localScan.rows, new Set(weclaw.ledgerDirs || []));
-    const result = { at: Date.now(), weclaw, local, localError: localScan.error || '', market,
-      byId: new Map([...weclaw.items, ...local, ...market.items].map(i => [i.id, i])) };
+    const community = plazaInstaller.listInstalledPlazaSkills({ dataDir: this.dataDir, fs: this.fs || undefined });
+    // 本模块与社区广场导入的目录会出现在本机已装里，避免同一个技能显示两遍。
+    const local = this.localItems(localScan.rows, new Set([...(weclaw.ledgerDirs || []), ...(community.ledgerDirs || [])]));
+    const result = { at: Date.now(), weclaw, local, localError: localScan.error || '', market, community,
+      byId: new Map([...weclaw.items, ...community.items, ...local, ...market.items].map(i => [i.id, i])) };
     // 扫描期间有导入或移除写完：这次结果可能是写之前的，丢弃——不回写缓存、不清脏标记，按新状态重扫（最多 3 次，之后只返回不缓存）。
     if (generation !== this.generation) return attempt < 3 ? this.refresh(true, attempt + 1) : result;
     // 有一路失败：这次结果照常返回，但不缓存，下次打开或点「重试」重新读。
@@ -236,13 +242,14 @@ class SkillPlazaService {
   async list({ refresh } = {}) {
     const c = await this.refresh(refresh === true);
     return {
-      items: [...c.weclaw.items, ...c.market.items, ...c.local],
+      items: [...c.weclaw.items, ...c.community.items, ...c.market.items, ...c.local],
       // 每一路：present 在不在、count 几个；error 这一路读失败的原因（界面就地显示并给「重试」）；reason 不在或没技能的说明。
       sources: { weclaw: { present: c.weclaw.present, roots: c.weclaw.roots, count: c.weclaw.items.length,
         ...(c.weclaw.error ? { error: c.weclaw.error } : {}), ...(c.weclaw.reason ? { reason: c.weclaw.reason } : {}) },
         local: { count: c.local.length, ...(c.localError ? { error: c.localError } : {}) },
         agentcenter: { present: c.market.present, count: c.market.items.length, ...(c.market.error ? { error: c.market.error } : {}),
-          ...(c.market.present ? {} : { reason: c.market.reason }) } },
+          ...(c.market.present ? {} : { reason: c.market.reason }) },
+        community: { present: true, count: c.community.items.length } },
       targets: this.targets(), scannedAt: c.at,
     };
   }
@@ -291,7 +298,24 @@ class SkillPlazaService {
 
   async remove({ id } = {}) {
     if (typeof id !== 'string' || !id) throw new Error('请选择一个技能');
-    if (!id.startsWith(source.ID_PREFIX)) throw new Error('只能移除从员工助手导入的技能；其他技能到「资源 → 工具」里管理');
+    if (id.startsWith('skill:')) {
+      const res = await installer.serializeLedgerWrite(this.dataDir, () => {
+        try {
+          const out = plazaInstaller.removeSkill(id, { dataDir: this.dataDir, homeDir: this.homeDir, codeagentDir: this.codeagentDir, fs: this.fs || undefined });
+          this.changed();
+          try { this.onChanged({ op: 'remove', id, ok: true }); } catch {}
+          this.log(`移除社区精选 ${id}：完成`);
+          return out;
+        } catch (error) {
+          this.changed();
+          try { this.onChanged({ op: 'remove', id, ok: false, error: error.message }); } catch {}
+          this.log(`移除社区精选 ${id}：失败`);
+          throw error;
+        }
+      });
+      return { removed: res.removed || [], ...(res.skipped?.length ? { kept: res.skipped, reasons: res.skipped.map(s => s.reason) } : {}) };
+    }
+    if (!id.startsWith(source.ID_PREFIX)) throw new Error('只能移除从员工助手或社区精选导入的技能；其他技能到「资源 → 工具」里管理');
     return this.write('remove', this.ctx({ id }), `移除 ${id.slice(source.ID_PREFIX.length)}`);
   }
 

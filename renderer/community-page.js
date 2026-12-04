@@ -271,8 +271,20 @@ function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels =
         void m;
         return { me: s ? s.me : null, nick: localNick, pet: (myPet && myPet.role) || (m && m.pet) || '' };
       };
-      square = createSquare({ host: shell, ipcRenderer, toast, getBoard: () => data, getCrew, reloadCrew: () => crew.load(),
-        goCrew: mode => { setSub('crew', mode); } });
+      square = createSquare({
+        host: shell,
+        ipcRenderer,
+        toast,
+        getBoard: () => data,
+        getCrew,
+        getCrewSnapshot: () => crew?.snapshot?.() || null,
+        goCrew: mode => { setSub('crew', mode); },
+        goAppPage: name => {
+          close();
+          const btnId = name === 'rules' ? 'btn-rules' : 'btn-skill-plaza';
+          document.getElementById(btnId)?.click();
+        },
+      });
       shell.querySelector('[data-sub="crew"]')?.before(shell.querySelector('[data-sub="square"]'));
     } catch (e) { console.warn('[community] 广场/团队加载失败：', e && e.message); }
     paintUnread(crewUnreadCount);
@@ -304,6 +316,7 @@ function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels =
       button.disabled = true;
       try {
         if (sub === 'crew' && crew && crew.pollNow) await crew.pollNow();
+        if (sub === 'square' && square && square.refreshCatalog) await square.refreshCatalog(true);
         await load({ force: true });
         page?._toast?.('已刷新');
       } finally { button.disabled = false; }

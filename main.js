@@ -5954,6 +5954,22 @@ try {
   });
 } catch (error) { console.error('[skill-plaza] 技能广场未启动：', error.message); }
 require('./main/ipc/skill-plaza-handlers').registerSkillPlazaIpc(ipcMain, () => skillPlazaService);
+// 社区广场 · 精选工具箱（2026-12-04，core/community-plaza/）：Skill（共用技能广场台账）/ 规则 / 场景 / 套装 + 本地脱敏投稿体检。
+try {
+  const communityPlaza = require('./main/community-plaza-service').createCommunityPlazaMain({
+    dataDir: getHubDataDir(),
+    homeDir: capabilityService.homeDir,
+    codeagentDir: () => capabilityService.codeagentConfigDir(),
+    isEnabled: () => optionalFeatures.get('community'),
+    getHubRulesStore: () => hubMemoryService && hubMemoryService.hubRules,
+    getSkillPlazaService: () => skillPlazaService,
+    getCapabilityService: () => capabilityService,
+    fetchImpl: (...args) => require('electron').net.fetch(...args),
+    openExternal: url => shell.openExternal(url),
+    sendToRenderer,
+  });
+  communityPlaza.registerIpc(ipcMain);
+} catch (error) { console.error('[community-plaza] 精选工具箱未启动：', error.message); }
 
 // --- Gemini/Codex/Kimi ring-buffer usage scanner ---
 // Periodically scans agent sessions' ring buffers for token/model patterns

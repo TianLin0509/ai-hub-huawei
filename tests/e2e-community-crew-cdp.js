@@ -83,13 +83,12 @@ async function run() {
     await A.shot('01-广场');
     evidence.checks.plazaPets = await A.c.eval(`document.querySelectorAll('#community-page .cmy-sub[data-sub="square"] .cc-pet').length`);
     await A.c.eval(`(()=>{const p=[...document.querySelectorAll('#community-page .cmy-sub[data-sub="square"] .cc-pet')].find(e=>!e.classList.contains('me'));p.click();return true})()`);
-    await A.wait(`!!document.querySelector('#community-page [data-sq="probe"]')`, 'pet card');
-    await A.click('#community-page [data-sq="probe"]');
-    // 串门是动画：先走过去、问一句，再出带锁的拒绝气泡；气泡显示几秒后会消失，所以边等边查。
-    evidence.checks.lockBubble = false;
-    for (let k = 0; k < 40 && !evidence.checks.lockBubble; k++) { await sleep(250); evidence.checks.lockBubble = await A.c.eval(`!!document.querySelector('#community-page .cc-bub.lock.show')`); }
-    await A.shot('02-广场-打听工作被拒');
-    expect(evidence.checks.lockBubble, '广场打听工作没有出现带锁的拒绝气泡');
+    await A.wait(`!!document.querySelector('#community-page [data-sq="coffee"]')`, 'pet popover');
+    await A.click('#community-page [data-sq="coffee"]');
+    evidence.checks.coffeeDelivered = await A.c.eval(`document.querySelector('#community-page [data-slot="count"]')?.textContent.includes('已递 1 杯') || false`);
+    evidence.checks.plazaToolboxCards = await A.c.eval(`document.querySelectorAll('#community-page .cmy-sub[data-sub="square"] .sq-card').length`);
+    await A.shot('02-广场-递咖啡与精选工具箱');
+    expect(evidence.checks.coffeeDelivered && evidence.checks.plazaToolboxCards >= 8, '广场递咖啡或精选工具箱异常');
 
     // ---- 甲：我的团队 → 自动用上共享 → 建团队 ----
     await A.click('#community-page [data-cmy-sub="crew"]');

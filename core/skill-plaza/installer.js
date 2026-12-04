@@ -291,4 +291,19 @@ function writeLedger(dataDir, ledger, { fs: io = fs } = {}) {
   catch (error) { try { io.rmSync(tmp, { force: true }); } catch { /* 临时文件留着也无害 */ } throw new Error(`写导入台账失败：${error.code || error.message}`); }
 }
 
-module.exports = { MARK, ORIGIN_FILE, plan, install, removeDir, readOrigin, ledgerPath, readLedger, writeLedger, targetChainProblem, checkSource };
+// 跨模块（技能广场 + 社区广场）共享同一数据目录的台账串行写队列，防止并发写 imports.json 丢记录。
+const SHARED_WRITE_QUEUES = new Map();
+function serializeLedgerWrite(dataDir, fn) {
+  const key = path.resolve(String(dataDir || '')).toLowerCase();
+  const prev = SHARED_WRITE_QUEUES.get(key) || Promise.resolve();
+  const actual = prev.catch(() => {}).then(() => fn());
+  const tail = actual.catch(() => {});
+  SHARED_WRITE_QUEUES.set(key, tail);
+  tail.then(() => { if (SHARED_WRITE_QUEUES.get(key) === tail) SHARED_WRITE_QUEUES.delete(key); });
+  return actual;
+}
+function whenLedgerIdle(dataDir) {
+  return SHARED_WRITE_QUEUES.get(path.resolve(String(dataDir || '')).toLowerCase()) || Promise.resolve();
+}
+
+module.exports = { MARK, ORIGIN_FILE, plan, install, removeDir, readOrigin, ledgerPath, readLedger, writeLedger, targetChainProblem, checkSource, serializeLedgerWrite, whenLedgerIdle };

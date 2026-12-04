@@ -11,6 +11,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const SD = require('../core/self-distill');
+const D = require('../core/company-assistant/data');
 
 const DAY = 86400000, ARCHIVE_DAYS = 100, SNAPSHOT_MS = 36 * 3600000, SNAPSHOT_KEEP_DAYS = 14, CORPUS_TTL = 6 * 3600000;
 const BUBBLE_MAX = 40; // 社区气泡最长字数（与 renderer/community-scene.js 一致）
@@ -114,6 +115,10 @@ function createSelfDistillService({ dataDir, getAssistant = () => null, sendToRe
   // 分会话读档案，每个会话之间让出主线程（100 天档案几百万字，一次同步读完会卡界面）。
   async function collect(o) {
     const a = assistant();
+    // Issue #135：档案里的「是不是本人」是存档那一刻判的（r.m）；当时身份没认出、或工号换了写法（00200002 / x00200002），标记就一直是错的。
+    // 读的时候按当前账号再认一遍（和快照的 markSelf 同一口径：登录 UID、桌面端同一工号的另一种写法、手机里加过的号）。只会补认，不把已认的改掉；
+    // 档案本身按账号分目录（loadIndex 校验 owner），别的账号的档案读不到，「只认同一账号」的底线不变。
+    const ids = selfIdsOf(a, o), isMe = account => !!account && D.isSelfAccount(account, ids);
     let snap = null; try { snap = a?.snapshot?.() || null; } catch { snap = null; }
     const rows = [];
     if (archiveReady(o)) {
@@ -122,7 +127,7 @@ function createSelfDistillService({ dataDir, getAssistant = () => null, sendToRe
       for (const [convId, meta] of Object.entries(idx.convs || {})) {
         let list = [];
         try { list = a.archive.read(o, convId, { since }); } catch { list = []; failed += 1; }
-        for (const r of list) rows.push({ at: r.at, c: convId, g: meta?.group ? 1 : 0, ...(r.m ? { m: 1, t: r.t, ct: r.ct } : {}) });
+        for (const r of list) rows.push({ at: r.at, c: convId, g: meta?.group ? 1 : 0, ...(r.m || isMe(r.a) ? { m: 1, t: r.t, ct: r.ct } : {}) });
         await yieldNow();
       }
       return { kind: 'archive', rows, failed, names: namesFrom(a, idx, snap) };
@@ -137,7 +142,7 @@ function createSelfDistillService({ dataDir, getAssistant = () => null, sendToRe
         const key = `${conv.id}|${m.key || m.sourceId || `${m.at}|${m.text || ''}`}`;
         if (seen.has(key)) continue;
         seen.add(key);
-        out.push({ at: m.at || 0, c: conv.id, g: conv.group ? 1 : 0, ...(m.mine ? { m: 1, t: m.text || '', ct: m.contentType || '' } : {}) });
+        out.push({ at: m.at || 0, c: conv.id, g: conv.group ? 1 : 0, ...(m.mine || isMe(m.account) ? { m: 1, t: m.text || '', ct: m.contentType || '' } : {}) });
       }
       return out;
     };
@@ -145,6 +150,11 @@ function createSelfDistillService({ dataDir, getAssistant = () => null, sendToRe
     if (!list.some(r => r.m) && snaps.length) { const all = gather(now() - SNAPSHOT_KEEP_DAYS * DAY); if (all.length > list.length) { list = all; wide = true; } }
     rows.push(...list);
     return { kind: 'snapshot', rows, wide, snapshots: snaps.length, names: namesFrom(a, null, snaps[0] || snap) };
+  }
+  // 本人的几个账号：助理有 selfAccounts（登录 UID + 同一工号的其他写法 + 手机设置里加的号）就用它，没有就只用当前账号。
+  function selfIdsOf(a, o) {
+    try { if (typeof a?.selfAccounts === 'function') { const ids = a.selfAccounts(o); if (Array.isArray(ids) && ids.length) return ids; } } catch { /* 读不到就只用当前账号 */ }
+    return D.selfIdList([o]);
   }
   // 本机保留的快照（新到旧），只要同一账号的；助理没有按天列快照的接口时只用当天那一份。
   function snapshotsOf(a, o, today) {

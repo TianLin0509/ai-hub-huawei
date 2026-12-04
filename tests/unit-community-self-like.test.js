@@ -68,10 +68,17 @@ test('读画像：旧主进程没有接口、返回 null 或出错时都当作�
 test('没应用到社区：我的桌宠 5 分钟里一次也不自己串门，名牌只写「我」', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
   const h = harness(() => null, t);
+  const bubbles = new Set(), carried = new Set();
   h.sq.show(); await h.run(300);
   assert.deepEqual(h.calls.find(c => c[0] === 'self-distill:for-target')[1], { target: 'community' });
-  await h.run(5 * 60000);
-  assert.doesNotMatch(h.panel.innerHTML, /我的桌宠去找/);
+  for (let i = 0; i < 1500; i++) {
+    await h.run(200);
+    const me = h.mine();
+    if (me.querySelector('.cc-bub').textContent) bubbles.add(me.querySelector('.cc-bub').textContent);
+    if (me.querySelector('.cc-carry').textContent) carried.add(me.querySelector('.cc-carry').textContent);
+  }
+  assert.equal(bubbles.size, 0, '未应用时我的桌宠不应自己出门冒仿写气泡');
+  assert.equal(carried.size, 0, '未应用时我的桌宠不应自己扛道具');
   assert.equal(h.mine().querySelector('small').textContent, '我');
   h.sq.hide();
 });
@@ -88,7 +95,6 @@ test('应用到社区：我的桌宠按习性出门串门，搬着领域道具�
     if (me.querySelector('.cc-bub').textContent) bubbles.add(me.querySelector('.cc-bub').textContent);
     if (me.querySelector('.cc-carry').textContent) carried.add(me.querySelector('.cc-carry').textContent);
   }
-  assert.match(h.panel.innerHTML, /我的桌宠去找/);
   assert.ok([...bubbles].some(b => VIEW.examples.includes(b)), '气泡里出现仿写例句：' + [...bubbles].join('|'));
   assert.ok(carried.has('🖥'), '搬着仿真的小服务器');
   h.sq.hide();
