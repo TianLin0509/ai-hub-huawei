@@ -41,7 +41,15 @@ function createSessionContextMenuController({
 }) {
   let contextMenuSessionId = null;
   let lastContextMenuPoint = { x: 0, y: 0 };
+  // 批 D（D45）：右键操作失败默认走右下角轻提示，不再弹模态框；只有「永久删除失败」仍用模态（涉及数据去留，要用户看清）。
   const showNotice = typeof notify === 'function'
+    ? notify
+    : (message) => {
+      const toast = window?.__hubErrorToast || window?.__hubToast;
+      if (typeof toast === 'function') toast(message);
+      else showForkToast(document, message, 'error');
+    };
+  const showBlockingNotice = typeof notify === 'function'
     ? notify
     : (message) => {
       require('./ui-feedback').showHubAlert(message, { document });
@@ -366,7 +374,7 @@ function createSessionContextMenuController({
           if (session.status === 'dormant') {
             const result = await ipcRenderer.invoke('delete-session', sid);
             if (!result?.ok) {
-              showNotice(result?.message || '永久删除失败，请稍后重试。');
+              showBlockingNotice(result?.message || '永久删除失败，请稍后重试。');
               return;
             }
             require('./card-edit-resend').clearStoppedTurns(window.localStorage, sid);
@@ -377,7 +385,7 @@ function createSessionContextMenuController({
           } else {
             const result = await ipcRenderer.invoke('delete-session', sid);
             if (!result || !result.ok) {
-              showNotice((result && result.message) || '永久删除失败，请稍后重试。');
+              showBlockingNotice((result && result.message) || '永久删除失败，请稍后重试。');
             } else require('./card-edit-resend').clearStoppedTurns(window.localStorage, sid);
           }
         }

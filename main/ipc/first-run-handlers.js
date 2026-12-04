@@ -112,6 +112,59 @@ function registerFirstRunIpc(ipcMain, { dataDir, isCompany, send, envCheck, tool
     if (request.complete) { next.completedAt = Date.now(); next.completedBy = 'user'; }
     return { ok: steps.writeState(dataDir(), next), state: next };
   });
+
+  // 新用户三条引导提示（core/newbie-hints.js，2026-12-05）：只读本机已有数据判定新老用户，不新增上报。
+  // 隔离实例（测试）默认不显示，设 AI_HUB_NEWBIE_HINTS=1 才显示，免得改变其他界面测试。
+  const hints = require('../../core/newbie-hints');
+  const hintsState = () => {
+    const state = hints.readState(dataDir());
+    if (state.veteranAt) return { state, prepState: {}, veteran: true }; // 已判老用户：不再多读别的文件
+    const fs1 = steps.readState(dataDir()) || {};
+    const prepState = prep.readState(dataDir()) || {};
+    // 早于本功能的老用户：首次引导那时就判过「已有会话」，直接记老用户。
+    if (!state.veteranAt && fs1.completedBy === 'existing-user') return { state: { ...state, veteranAt: Date.now(), via: 'first-steps' }, prepState, inherited: true };
+    // 最早痕迹：首次准备、首次引导、数据目录与会话目录的创建时间。会话数：会话文件数与界面报来的（含休眠）取大。
+    const born = p => { try { const st = fs.statSync(p); return Math.min(st.birthtimeMs || Infinity, st.mtimeMs || Infinity); } catch { return 0; } };
+    const sessionsDir = path.join(dataDir(), 'sessions');
+    let files = 0;
+    try { files = fs.readdirSync(sessionsDir).filter(f => f.endsWith('.json')).length; } catch { files = 0; }
+    const firstAt = Math.min(...[prepState.at, fs1.startedAt, state.firstAt, born(dataDir()), born(sessionsDir)].map(Number).filter(n => n > 0 && Number.isFinite(n)), Date.now());
+    return { state, prepState, firstAt, files };
+  };
+  // 缺 welink-cli：首次准备把它当「用到时再装」的可选项，没装时落盘为 off +「没装，用到时再装」（不是 bad），两种都认。
+  const welinkMissing = row => !!row && (row.status === 'bad' || (row.status === 'off' && /没装|没找到/.test(String(row.detail || ''))));
+  ipcMain.handle('newbie-hints:state', (_event, request = {}) => {
+    try {
+      if (require('../../core/data-dir').isIsolatedHub() && process.env.AI_HUB_NEWBIE_HINTS !== '1') return { newbie: false, reason: 'isolated' };
+      const { state, prepState, firstAt, files, inherited, veteran } = hintsState();
+      if (veteran) return { newbie: false, reason: 'veteran' };
+      if (inherited) { hints.writeState(dataDir(), state); return { newbie: false, reason: 'veteran' }; }
+      // 第一次判定、会话目录又是空的：请界面报一次含休眠会话的总数再判（已判过的人不再要，老用户启动零额外开销）。
+      const reported = request && request.sessionsCount != null;
+      if (!state.firstAt && !files && !reported) return { newbie: false, reason: 'need-count', needCount: true };
+      const historySessions = Math.max(files || 0, Math.max(0, Number(request && request.sessionsCount) || 0));
+      const d = hints.decide({ state, rounds: state.rounds, firstAt, historySessions });
+      const next = d.write || state;
+      if (d.write) hints.writeState(dataDir(), d.write);
+      if (!d.newbie) return { newbie: false, reason: d.reason };
+      const welink = prepState.rows && prepState.rows.welink;
+      return { newbie: true, reason: d.reason, rounds: Number(next.rounds) || 0,
+        can: Object.fromEntries(hints.HINT_IDS.map(id => [id, hints.canShow(next, id, true)])),
+        left: Object.fromEntries(hints.HINT_IDS.map(id => [id, Math.max(0, hints.MAX_SHOWS - (Number(next.hints && next.hints[id] && next.hints[id].shown) || 0))])),
+        missing: welinkMissing(welink) ? [{ id: 'welink', label: 'welink-cli', canInstall: true }] : [] };
+    } catch (error) { return { newbie: false, reason: 'error', error: error.message }; }
+  });
+  ipcMain.handle('newbie-hints:note', (_event, request = {}) => {
+    try {
+      const state = hints.readState(dataDir());
+      const id = String(request.id || '');
+      const next = request.act === 'round' ? hints.noteRound(state)
+        : request.act === 'shown' && hints.HINT_IDS.includes(id) ? hints.noteShown(state, id)
+        : request.act === 'dismissed' && hints.HINT_IDS.includes(id) ? hints.noteDismissed(state, id) : null;
+      if (next) hints.writeState(dataDir(), next);
+      return { ok: true, state: next || state };
+    } catch (error) { return { ok: false, error: error.message }; }
+  });
 }
 
 module.exports = { registerFirstRunIpc, cliFile };

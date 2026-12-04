@@ -174,6 +174,8 @@ function enhanceCard(card) {
   last.parentNode.insertBefore(help, last);
   last.parentNode.insertBefore(raw, last);
   raw.append(last);
+  // 新用户引导①（renderer/newbie-hints.js）：鉴权或权限类报错时在说明下面加一行「先在命令行跑通 CodeAgent」；老用户这个钩子不存在。
+  try { doc.defaultView?.__newbieHints?.onAuthError?.({ help, kind: info.kind, text: last.textContent, session, sessionId: card?.dataset?.sessionId || '' }); } catch { /* 引导失败不影响报错卡 */ }
   return true;
 }
 

@@ -1,0 +1,13 @@
+{
+  "建议先在自己电脑的命令行里跑通 CodeAgent（能正常问答），再回到 Hub 使用": "Tip: first get CodeAgent working in a terminal on your own computer (able to chat normally), then come back to Hub",
+  "打开后台终端": "Open backend terminal",
+  "第一次使用可能卡在后台，点「打开后台」先手动完成一次问答": "First use may be stuck in the backend. Click \"Open backend\" and finish one exchange there first",
+  "当前 v{0}，最新 v{1}，建议先更新": "You're on v{0}, latest is v{1}. Update first",
+  "还缺 {0}": "Missing {0}",
+  "安装 {0}": "Install {0}",
+  "正在安装 {0}（已用 {1} 秒，通常 1 分钟内）…": "Installing {0} ({1} s so far, usually under a minute)…",
+  "正在安装 {0}（通常 1 分钟内）…": "Installing {0} (usually under a minute)…",
+  "{0} 装好了": "{0} installed",
+  "没装上：{0}。可以重试，或到首次准备页看详情": "Install failed: {0}. Retry, or see details on the first-run setup page",
+  "没能打开这个会话的后台终端（会话可能已关闭），可以在左侧选中会话后点右上角「后台」": "Couldn't open this session's backend terminal (it may be closed). Select the session on the left and click \"Backend\" at the top right"
+}

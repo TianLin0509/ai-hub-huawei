@@ -62,6 +62,7 @@
    "renderer/edition-trim.js",
    "renderer/first-run-prep.js",
    "renderer/first-steps.js",
+   "renderer/newbie-hints.js",
    "renderer/home-card-layout.js",
    "renderer/home-recent-boot.js",
    "renderer/home-recent.js",

@@ -191,7 +191,6 @@
   "{0}。再次点击左侧会话可重试。": "{0}. Click the session on the left again to retry.",
   "正在确认会话可用": "Confirming the session is available",
   "正在恢复原生 CLI 与历史上下文": "Restoring native CLI and history context",
-  "群聊“{0}”部分成员唤醒失败： {1}": "Some members of group chat \"{0}\" couldn't be woken: {1}",
   "草稿未能保存：{0}": "Couldn't save draft: {0}",
   "关闭休眠失败：{0}": "Couldn't close or sleep: {0}",
   "返回卡片视图": "Back to card view",
@@ -225,7 +224,6 @@
   "资源与回顾": "Resources & review",
   "速记": "Quick notes",
   "主页": "Home",
-  "新建 AI Hub 失败：{0}": "Couldn't create AI Hub: {0}",
   "选择已有 Session，或发起任务后在这里查看原生 CLI。": "Select an existing session, or start a task, to view the native CLI here.",
   "刚完成：{0}": "Just finished: {0}",
   "复制失败": "Copy failed",
@@ -428,7 +426,6 @@
   "手动这次会额外跳过全部群聊成员；会话卡片、未读标记和历史都会保留。": "This manual run also skips all group chat members; session cards, unread marks and history are kept.",
   "巡检长期闲置会话？": "Check long-idle sessions?",
   "开始巡检": "Start check",
-  "批量休眠失败，请稍后重试。": "Batch sleep failed. Please try again later.",
   "已请求休眠 {0} 个长期闲置会话；内存会在对应 CLI 退出后释放。": "Requested sleep for {0} long-idle sessions; memory is freed once the CLIs exit.",
   "没有符合条件的长期闲置会话。": "No long-idle sessions match.",
   "批量休眠失败：{0}": "Batch sleep failed: {0}",
@@ -1093,5 +1090,13 @@
   "成员在休眠，这条没有发出去，这条和原来的草稿都在输入框里。": "The member is sleeping, so this was not sent. It and your earlier draft are both in the input box.",
   "成员已唤醒。输入框里的内容和没发出去的那条不一样了，确认后点发送即可。": "Members are awake. The input box no longer matches the unsent message; check it and press Send.",
   "成员已唤醒，但现在不能发送（正在看历史轮次）；字还在输入框里，回到最新轮后点发送即可。": "Members are awake, but you cannot send while viewing an earlier round. Your text is still in the input box; go back to the latest round and press Send.",
-  "会话说明（最近 {0} 条，点 ⓘ 展开）": "Session notes (latest {0}; click ⓘ to expand)"
+  "会话说明（最近 {0} 条，点 ⓘ 展开）": "Session notes (latest {0}; click ⓘ to expand)",
+  "群聊“{0}”部分成员唤醒失败：{1}。重新打开这个群聊会再唤醒一次。": "Some members of group chat \"{0}\" couldn't be woken: {1}. Reopening this group chat will try waking them again.",
+  "关闭休眠失败，会话仍在运行；可再点一次关闭重试。": "Couldn't close or sleep; the session is still running. Click close again to retry.",
+  "新建 AI Hub 失败：{0}。可再点一次左上角图标重试。": "Couldn't create AI Hub: {0}. Click the top-left icon again to retry.",
+  "批量休眠失败，会话都没动；可稍后从菜单再点一次「巡检长期闲置会话」。": "Batch sleep failed and no sessions were changed. You can run \"Check long-idle sessions\" from the menu again later.",
+  "归档读取失败：": "Could not read archive data: ",
+  "删除目录失败：": "Couldn't delete the folder: ",
+  "切换分屏布局失败，布局保持原样；可再试一次。": "Couldn't switch the split layout; the layout is unchanged. You can try again.",
+  "分屏操作失败，布局保持原样；可再试一次。": "The split-view action failed; the layout is unchanged. You can try again."
 }

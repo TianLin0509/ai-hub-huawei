@@ -76,11 +76,14 @@ async function main() {
     assert.ok(await cdp.eval(`(() => { const r = document.getElementById('boot-splash-layer').getBoundingClientRect(); return r.top >= 44 && r.bottom <= innerHeight + 1 && !document.elementFromPoint(innerWidth - 20, 20)?.closest('.boot-splash-layer'); })()`), '动画不覆盖标题栏控制区');
     await shot('01-默认Claude原作播放中');
     await wait('!document.getElementById("boot-splash-layer")', 8000);
-    await wait('!!document.getElementById("boot-splash-toast")', 3000);
+    // 批 D D30：播完不再在右下角弹「开场动画可以换」提示，入口在动画里的「点这里更换」和设置菜单
+    await pause(1500);
+    assert.ok(!(await cdp.eval('!!document.getElementById("boot-splash-toast")')), '播完不再弹「可以换」提示');
+    assert.equal((await prefs()).hintSeen, true, '第一次播完记下已提示过');
     assert.notEqual((await shape()).overlay?.symbolColor, '#040405', '播完窗口按钮还原成主题颜色');
-    await shot('02-播完提示可更换');
-    // 2. 点提示打开面板（一屏放下）
-    await click('#boot-splash-toast');
+    await shot('02-播完无提示');
+    // 2. 从设置菜单的「开场动画」入口打开面板（一屏放下）
+    await cdp.eval('document.getElementById("options-boot-splash").click()');
     await wait('!!document.querySelector("#boot-splash-dialog[open] .bsp-card")');
     await pause(300); await shot('03-面板-已下载');
     // 打开面板默认停在第一个页签「已下载」：群星·星座 + 三套掌心魔法阵

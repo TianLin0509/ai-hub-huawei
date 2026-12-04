@@ -32,6 +32,8 @@ function relTime(ms) {
 function createWebSessionsUi({ document, window, ipcRenderer, beforeShow = () => {}, openLaunchCenter = () => {}, closeLaunchCenter = () => {}, showToast = () => {}, openRoundtable = null }) {
   let data = { items: [], sites: [], identities: { main: '主', alt: '副' }, shownId: null };
   let panelError = '';
+  // 近 2 分钟有没有键鼠操作（批 D D13）：与批 B D12 同一个判断。
+  const webActivity = require('./viewing-state').createActivityTracker({ target: document });
   let shownId = null, identity = 'main', occluded = false, occludeStreak = 0, watch = null, editingId = null;
   const listEl = document.getElementById('web-session-list');
   const launchHost = document.getElementById('launch-center-web-host');
@@ -252,7 +254,11 @@ function createWebSessionsUi({ document, window, ipcRenderer, beforeShow = () =>
   ipcRenderer.on('web-sessions:changed', (_e, next) => {
     accept(next);
     const done = next?.completed;
-    if (done?.notify) ipcRenderer.send('desktop-notification:show', { sessionId: 'web:' + done.id, title: done.title, body: `${done.siteName} 的回答已完成，点击查看。`, kind: '' });
+    // 正看着这个网页会话（窗口在前台、近 2 分钟有键鼠、面板开着且就是它）时回答就在眼前，不弹桌面小卡（批 D D13，口径同批 B D12）；
+    // 看着别的会话、人走开了或 Hub 在后台时照常弹。
+    const viewingIt = !!done && document.visibilityState === 'visible' && document.hasFocus?.() === true && webActivity.recentlyActive()
+      && !panel.hidden && shownId === done.id;
+    if (done?.notify && !viewingIt) ipcRenderer.send('desktop-notification:show', { sessionId: 'web:' + done.id, title: done.title, body: `${done.siteName} 的回答已完成，点击查看。`, kind: '' });
   });
   ipcRenderer.on('desktop-notification:open-session', (_e, payload = {}) => {
     const id = String(payload.sessionId || '');

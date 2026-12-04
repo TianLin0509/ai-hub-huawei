@@ -101,10 +101,24 @@
     setTimeout(() => card.remove(), 220);
     toast('已收起调研活动卡，之后不再显示');
   }
+  // 批 D D31：活动卡只在主页出现前 SHOW_DAYS 个不同的日子，之后自动不再显示（点 × 仍是立即收起）。
+  const SHOW_DAYS = 3;
+  const DAYS_KEY = 'hub:featureSurvey:v1:shownDays';
+  function shownDaysAllow() {
+    const now = new Date(), pad = n => String(n).padStart(2, '0');
+    const today = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+    let days = [];
+    try { days = JSON.parse(localStorage.getItem(DAYS_KEY) || '[]'); if (!Array.isArray(days)) days = []; } catch { days = []; }
+    if (days.includes(today)) return true;
+    if (days.length >= SHOW_DAYS) return false;
+    try { localStorage.setItem(DAYS_KEY, JSON.stringify([...days, today])); } catch { /* 存不下就照常显示 */ }
+    return true;
+  }
   function mountCard() {
     if (dismissed() || document.getElementById('feature-survey-card') || phaseState().hideCard) return;
     const host = window.__issueReward?.activityRow?.();
     if (!host) return;
+    if (!shownDaysAllow()) return;
     injectStyle();
     const card = document.createElement('section');
     card.className = 'ir-card fs-card';

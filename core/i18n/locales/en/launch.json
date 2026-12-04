@@ -315,9 +315,7 @@
   "正在为第一次使用做准备": "Getting ready for first use",
   "正在检查工具、登录和模型连接。完成后即可开始，暂时用不到的功能可以以后再准备。": "Checking tools, sign-in and model connections. You can start when done; features you don't need yet can be prepared later.",
   "等待中": "Waiting",
-  "CodeAgent 有变化，正在同步": "CodeAgent changed; syncing",
   "有项目需要处理或提醒，可到设置里的功能体检查看": "Some items need attention or have reminders; see Feature check in Settings",
-  "已同步，可以继续用": "Synced; ready to use",
   "上次未完成，可重新检查": "Didn't finish last time; you can check again",
   "上次准备结果": "Last setup results",
   "这里显示已保存的结果；需要时可点对应项目的「重新检查」。": "Showing saved results; click \"Check again\" on an item when needed.",
@@ -722,5 +720,6 @@
   "选了负责人时只能建 {0} 会话（其他后端还不能当组队成员）；负责人选「无」即可恢复": "With a lead selected only {0} sessions can be created (other backends cannot join a team yet); choose \"None\" to restore",
   "组队只支持 CodeAgent": "Teams: CodeAgent only",
   "组队成员可用 {0} 种 AI": "Team members: {0} AIs",
-  "{0}（{1} 名成员）": "{0} ({1} members)"
+  "{0}（{1} 名成员）": "{0} ({1} members)",
+  "CodeAgent 有变化，同步后有几项需要留意": "CodeAgent changed; after syncing, a few items need your attention"
 }

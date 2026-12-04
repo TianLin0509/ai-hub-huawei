@@ -31,7 +31,8 @@
         if (dead) return; dead = true; clearTimeout(deadline);
         for (const fn of cleanup) { try { fn(); } catch (_) {} } cleanup.clear();
         el.remove(); if (layer === session) layer = null;
-        if (notify && opts.firstHint) afterHint();
+        // 批 D D30：不再在右下角补「开场动画可以换」的 12 秒提示；动画里的「点这里更换」按钮和设置入口照旧，这里只记下已提示过。
+        if (notify && opts.firstHint) void markHintSeen();
         if (notify && typeof opts.onDone === 'function') opts.onDone();
       },
     };
@@ -206,17 +207,6 @@
   }
   function stop() { layer?.finish(); }
   async function markHintSeen() { try { await ipcRenderer.invoke('boot-splash:save', { hintSeen: true }); } catch (_) {} }
-  // 第一次看到开场动画：播完在右下角多留一会儿「可以更换」的提示，点了直接打开面板。
-  function afterHint() {
-    if (document.getElementById('boot-splash-toast')) return;
-    const tip = document.createElement('button');
-    tip.type = 'button'; tip.id = 'boot-splash-toast'; tip.className = 'boot-splash-toast';
-    tip.innerHTML = '<b>开场动画可以换</b><span>Claude、Codex、DeepSeek、Gemini 等 70 多套可选，点这里挑一套 ›</span>';
-    tip.addEventListener('click', () => { tip.remove(); void openPicker(); });
-    document.body.appendChild(tip);
-    void markHintSeen();
-    setTimeout(() => tip.remove(), 12000);
-  }
 
   /* ---------------- 选择面板 ---------------- */
   // 第一个页签「已下载」：本机已有的（内置的群星 + 三套掌心魔法阵，以及下载过的），打开面板默认停在这里。

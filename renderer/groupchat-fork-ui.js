@@ -283,18 +283,19 @@ function createGroupChatForkUi({ document, ipcRenderer, notify, getMeetings, sel
   }
 
   /** 群聊右键「分支群聊」：整群复制一份。 */
+  // 没有确认框后防连点（批 D 审查 P2-1）：同一个群聊正在分支时，再点只提示一句，不并发再建一份。
+  const forkingMeetings = new Set();
   async function forkMeeting(meetingId) {
+    if (forkingMeetings.has(meetingId)) { say('这个群聊正在分支，请稍候…'); return; }
+    forkingMeetings.add(meetingId);
+    try { return await forkMeetingOnce(meetingId); } finally { forkingMeetings.delete(meetingId); }
+  }
+  async function forkMeetingOnce(meetingId) {
     const meetings = typeof getMeetings === 'function' ? getMeetings() : {};
     const meeting = (meetings || {})[meetingId];
     if (!meeting) return;
     const memberCount = (meeting.subSessions || []).length;
-    if (typeof confirmAction === 'function') {
-      const ok = await confirmAction(
-        `把「${meeting.title}」整个分支一份？\n\n会新建 ${memberCount} 个成员会话，各自继承现在的上下文，群聊记录一起复制过去。原群聊不受影响。`,
-        { title: '分支群聊', acceptLabel: '开始分支' },
-      );
-      if (!ok) return;
-    }
+    // 批 D（D58）：分支不动原群聊、新分支可直接删，去掉开工前的确认框；下面的「正在分支…」轻提示照常显示进度。
     say(`正在分支「${meeting.title}」，共 ${memberCount} 位成员…`);
     let result;
     try { result = await ipcRenderer.invoke('groupchat:fork-meeting', { meetingId }); }

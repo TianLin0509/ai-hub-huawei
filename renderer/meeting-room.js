@@ -6754,7 +6754,8 @@ if (typeof document !== 'undefined') (function () {
     document.getElementById('mr-btn-close').addEventListener('click', async () => {
       const result = await ipcRenderer.invoke('close-meeting', meeting.id);
       if (result !== true) {
-        require('./ui-feedback').showHubAlert(result?.message || '删除会议室失败，请稍后重试。', { document });
+        // 批 D（D47）：失败改轻提示；关闭按钮仍在原处，再点一次即重试。
+        (window.__hubErrorToast || (typeof window.__hubToast === 'function' ? window.__hubToast : m0 => require('./ui-feedback').showHubAlert(m0, { document })))(result?.message || '删除会议室失败，请稍后重试。');
         return;
       }
       closeMeetingPanel();
@@ -6768,7 +6769,8 @@ if (typeof document !== 'undefined') (function () {
         if (typeof window.__renameHubSession !== 'function') throw new Error('改名服务尚未就绪，请稍后重试');
         return window.__renameHubSession(meeting.id, title);
       },
-      onError: message => require('./ui-feedback').showHubAlert(message, { document }),
+      // 批 D（D48）：改名失败改轻提示，标题输入框保持可编辑，改好再回车即重试。
+      onError: message => (window.__hubErrorToast || (typeof window.__hubToast === 'function' ? window.__hubToast : m0 => require('./ui-feedback').showHubAlert(m0, { document })))('改名失败：' + message),
       // 改名成功不弹全屏模态（2026-12-04 提示盘点 D49）：标题本身已换成新名字；失败仍走 onError。
       notify: () => {},
     });
@@ -6896,7 +6898,8 @@ if (typeof document !== 'undefined') (function () {
         // 不能让一条错误消息掉进地板。
         notify: (message, level) => {
           const shown = _showGcEscapeNotice(message, level || 'info');
-          if (!shown && level === 'error') require('./ui-feedback').showHubAlert(message, { document });
+          // 批 D（D50）：横幅不在时退回右下角轻提示，不再弹模态框。
+          if (!shown && level === 'error') (window.__hubErrorToast || (typeof window.__hubToast === 'function' ? window.__hubToast : m0 => require('./ui-feedback').showHubAlert(m0, { document })))(message);
         },
         getMeetings: () => meetingData,
         selectMeeting: null,
@@ -7558,7 +7561,8 @@ if (typeof document !== 'undefined') (function () {
       if (m.mode === 'free' && !m.groupChat) {
         const parts = Array.isArray(m.participants) ? m.participants : [];
         if (parts.length === 0) {
-          require('./ui-feedback').showHubAlert('请先勾选至少一位发言人');
+          // 批 D（D51）：输入框占位灰字已写着「请先勾选至少一位发言人」，这里只补一条轻提示，不弹模态。
+          (typeof window.__hubToast === 'function' ? window.__hubToast : m0 => require('./ui-feedback').showHubAlert(m0, { document }))('请先勾选至少一位发言人');
           return;
         }
       }
@@ -7771,7 +7775,8 @@ if (typeof document !== 'undefined') (function () {
           return;
         }
         const members = _buildWorkflowMembers(m);
-        if (!members.length) { require('./ui-feedback').showHubAlert('群里还没有可用的 AI 成员，先添加成员再配置工作流'); return; }
+        // 批 D（D52）：改走群聊横幅（横幅不在时轻提示），不弹模态框。
+        if (!members.length) { const t0 = '群里还没有可用的 AI 成员，先添加成员再配置工作流'; if (!_showGcEscapeNotice(t0, 'warn')) (typeof window.__hubToast === 'function' ? window.__hubToast : m0 => require('./ui-feedback').showHubAlert(m0, { document }))(t0); return; }
         const settingsRevision = m.serialWorkflow?.settingsRevision || 0;
         window.openWorkflowConfigModal({
           members,

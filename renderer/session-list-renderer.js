@@ -163,6 +163,12 @@ function isCompanyEdition() {
 function createSessionListRenderer(options = {}) {
   const { detailsHtml } = require('./session-details.js');
   const doc = options.document || document;
+  const softNotice = message => {
+    if (options.notify) return options.notify(message);
+    const win = doc.defaultView || globalThis.window;
+    const toast = win?.__hubErrorToast || win?.__hubToast;
+    if (typeof toast === 'function') toast(message); else require('./ui-feedback').showHubAlert(message, { document: doc });
+  };
   const storage = options.localStorage || localStorage;
   const sidebarFolders = options.sidebarFolders || null;
   // 手动归档（2026-11-28）：给了它就不再按 24 小时 / 3 天自动归档；没给（旧调用方、单测）沿用旧规则。
@@ -1084,10 +1090,9 @@ sessionListEl.addEventListener('keydown', event => {
     } catch (error) { failures.push(error.message); }
     finally { archivingToday = false; renderSessionList(); }
     if (failures.length) {
-      const message = '部分会话未归档，仍保留原入口：\n' + failures.join('\n');
+      const message = '部分会话未归档，仍保留原入口：' + failures.join('；');
       console.warn('[sidebar] archive:', message);
-      if (options.notify) options.notify(message);
-      else require('./ui-feedback').showHubAlert(message, { document: doc });
+      softNotice(message);
     }
   }
 
@@ -1108,7 +1113,7 @@ sessionListEl.addEventListener('keydown', event => {
     if (!sidebarArchive.loaded()) await sidebarArchive.refresh();
     if (sidebarArchive.error()) {
       const message = sidebarArchive.error();
-      if (options.notify) options.notify(message); else require('./ui-feedback').showHubAlert(message, { document: doc });
+      softNotice('归档读取失败：' + message);
       return false;
     }
     const done = await sidebarArchive.openDialog({
@@ -1590,7 +1595,7 @@ sessionListEl.addEventListener('keydown', event => {
           else if (action === 'archive') void archiveToday(folder.id);
           else if (action === 'rename') void sidebarFolders.showRename(folder.id);
           else if (action === 'remove') sidebarFolders.showRemove(folder.id, archivedFolderKeys()).catch(error => {
-            if (options.notify) options.notify(error.message); else require('./ui-feedback').showHubAlert(error.message, { document: doc });
+            softNotice('删除目录失败：' + error.message);
           });
         });
         wrapper.appendChild(header);
@@ -1688,7 +1693,7 @@ sessionListEl.addEventListener('keydown', event => {
         if (action === 'toggle') sidebarFolders.toggle(folder.id);
         else if (action === 'rename') void sidebarFolders.showRename(folder.id);
         else if (action === 'remove') sidebarFolders.showRemove(folder.id, archivedFolderKeys()).catch(error => {
-          if (options.notify) options.notify(error.message); else require('./ui-feedback').showHubAlert(error.message, { document: doc });
+          softNotice('删除目录失败：' + error.message);
         });
       });
       wrapper.appendChild(header);

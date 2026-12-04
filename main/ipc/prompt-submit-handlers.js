@@ -621,6 +621,9 @@ function registerPromptSubmitIpc(ipcMain, deps) {
     if (result?.ok) {
       try { if (require('../../core/first-steps').notePromptSent(require('../../core/data-dir').getHubDataDir())) event?.sender?.send?.('first-steps:changed', {}); }
       catch { /* 只影响首页引导的打勾 */ }
+      // 新用户引导②（renderer/newbie-hints.js）：默认的 CodeAgent 终端会话发送时不走转写事件，这里补一条「这一句真的发出去了」。
+      // 只认用户本人从输入框发的（fromComposer）；助理、续跑、重发这类程序化发送不算。
+      if (request?.fromComposer === true) { try { event?.sender?.send?.('newbie-hints:prompt-sent', { hubSessionId: request.sessionId, kind: session?.kind || '' }); } catch { /* 只影响新用户提示 */ } }
     }
     return result;
   });

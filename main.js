@@ -591,6 +591,18 @@ let windowsShellWatchdog = null;
 
 let mainWindow;
 let desktopNotificationController = null;
+// 批 D（D15–D17）：Hub 主窗口在前台、且近 2 分钟有键鼠操作（人在电脑前）时，联动回执、助理通知、团队来信已在窗口内就地提示（轻提示/红点），
+// 不再额外弹桌面小卡；人走开了、或紧急通知（isUrgentNotice：含联动卡在权限/选择题、失败告警）照常弹。口径同批 B D12（renderer/viewing-state.js）。
+const FOREGROUND_ACTIVE_IDLE_SECONDS = 120;
+function hubWindowInForeground() {
+  try {
+    if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible() || mainWindow.isMinimized() || !mainWindow.isFocused()) return false;
+    return powerMonitor.getSystemIdleTime() < FOREGROUND_ACTIVE_IDLE_SECONDS;
+  } catch { return false; }
+}
+function skipDesktopCardInForeground(payload = {}) {
+  return hubWindowInForeground() && !require('./core/hub-pet/settings').isUrgentNotice(payload);
+}
 function desktopNoticesAllowed(payload = {}) {
   return hubPetController?.getSettings?.()?.notifyMode !== 'off'
     || require('./core/hub-pet/settings').isUrgentNotice(payload);
@@ -678,13 +690,9 @@ sessionManager.on('codex-session-updated', session => {
 });
 sessionManager.on('codex-content-updated', event => sendToRenderer('codex-content-updated',event));
 sessionManager.on('codex-backstage-updated', event => sendToRenderer('codex-backstage-updated',event));
+// 后台事件不把窗口拽到前台（批 D D11）：只让界面选中该会话，不 restore/show/focus。
 sessionManager.on('codex-locate-request', ({ sessionId }) => {
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.show();
-    mainWindow.focus();
-    sendToRenderer('codex-focus-session', { sessionId });
-  }
+  if (mainWindow && !mainWindow.isDestroyed()) sendToRenderer('codex-focus-session', { sessionId });
 });
 // Token Plan 额度用完的改道控制器（main/token-plan-fallback-controller.js），会话操作就绪后才创建。
 let tokenPlanFallback = null;
@@ -3750,6 +3758,8 @@ try {
       sendToRenderer('company-assistant:notice', notice);
       // 点通知打开助理页（页面认这个固定编号），不直接跳进会话。
       // 团队来信（kind=crew）点开去社区「我的团队」，其余去助理页（2026-11-30 RSI）。
+      // Hub 在前台：助理页已有轻提示和未读点，不再弹桌面小卡（紧急的照弹）。
+      if (skipDesktopCardInForeground(notice)) return;
       try { void desktopNotificationController?.show({ sessionId: notice.kind === 'crew' ? (notice.sessionId || 'community-crew') : 'company-assistant', title: notice.title, body: notice.text, kind: 'assistant', noticeKind: notice.kind,
         ...(notice.kind === 'digest' ? { noticeId: notice.id } : {}) }); } catch (error) { console.warn('[company-assistant] notification', error.message); }
     });
@@ -5889,7 +5899,8 @@ require('./main/ipc/boot-splash-handlers').registerBootSplashIpc(ipcMain, { data
           publishNotice: notice => {
             require('./core/company-assistant/notice-bus').noticeBus().publish(notice);
             // 没开公司助理时没人订阅通知总线，团队来信自己弹桌面小卡，点开直达对应团队与来信（桌宠接管时自动去重）。
-            if (!require('./core/company-assistant/gate').companyAssistantEnabled()) try { void desktopNotificationController?.show({ sessionId: notice.sessionId || 'community-crew', title: notice.title, body: notice.text, kind: 'assistant', noticeKind: 'crew' }); } catch { /* 小卡没准备好 */ }
+            // Hub 在前台时只靠社区页未读红点，不弹小卡（批 D D17）。
+            if (!require('./core/company-assistant/gate').companyAssistantEnabled() && !skipDesktopCardInForeground(notice)) try { void desktopNotificationController?.show({ sessionId: notice.sessionId || 'community-crew', title: notice.title, body: notice.text, kind: 'assistant', noticeKind: 'crew' }); } catch { /* 小卡没准备好 */ }
           } });
         communityCrewRef = crew;
         crew.registerIpc(ipcMain);

@@ -5,6 +5,7 @@
   const { ipcRenderer } = require('electron');
   const FINAL = new Set(['ok', 'warn', 'bad', 'off', 'hold']);
   const AUTO_ENTER_MS = 1500;
+  const REMIND_SEEN_KEY = 'hub.firstRun.remindSeen';
   const fixingRows = new Set(); // 正在处理的行：行状态刷新会重建按钮，处理期间新按钮也保持「处理中…」
   let root = null, strip = null, rows = new Map(), startedAt = 0, ticker = null, enterTimer = null, recheckOnFocus = false, finished = false;
 
@@ -113,11 +114,20 @@
     for (const [text, action] of lines) { const b = el('button', 'fr-link', text); b.type = 'button'; b.onclick = action; strip.append(b); }
     document.body.append(strip); return strip;
   }
-  const stripRow = id => strip?.querySelector(`[data-fr-s="${id}"]`);
+  // CodeAgent 变了在后台静默同步（批 D D27）：全部正常不出条；有问题或提醒才在右下角出一条，列出要处理的项。
+  let changedLabels = new Map();
   function onChanged(event) {
-    if (event.type === 'start') { rows = new Map(); showStrip('CodeAgent 有变化，正在同步', []); for (const g of event.groups) for (const r of g.rows) { const l = el('div', 'fr-sl'); l.dataset.frS = r.id; l.append(el('span', 'fr-dot wait'), el('span', '', r.label)); strip.append(l); } }
-    if (event.type === 'row') { rows.set(event.row.id, event.row); const l = stripRow(event.row.id); if (l) { l.querySelector('.fr-dot').className = `fr-dot ${event.row.status}`; if (event.row.status === 'bad') l.lastChild.textContent += `：${event.row.detail}`; } }
-    if (event.type === 'done') { if (event.problems.length || counts().warn || event.held.length) { strip.append(el('div', 'fr-sl', '有项目需要处理或提醒，可到设置里的功能体检查看')); strip.append(Object.assign(el('button', 'fr-link', '关闭'), { type: 'button', onclick: () => strip.remove() })); } else { strip.querySelector('b').textContent = '已同步，可以继续用'; setTimeout(() => strip?.remove(), 2500); } }
+    if (event.type === 'start') { rows = new Map(); changedLabels = new Map(); for (const g of event.groups) for (const r of g.rows) changedLabels.set(r.id, r.label); }
+    if (event.type === 'row') rows.set(event.row.id, event.row);
+    if (event.type === 'done' && (event.problems.length || counts().warn || event.held.length)) {
+      showStrip('CodeAgent 有变化，同步后有几项需要留意', []);
+      for (const row of rows.values()) {
+        if (!['bad', 'warn', 'hold'].includes(row.status)) continue;
+        const l = el('div', 'fr-sl'); l.append(el('span', `fr-dot ${row.status}`), el('span', '', `${changedLabels.get(row.id) || row.id}${row.detail ? `：${row.detail}` : ''}`)); strip.append(l);
+      }
+      strip.append(el('div', 'fr-sl', '有项目需要处理或提醒，可到设置里的功能体检查看'));
+      strip.append(Object.assign(el('button', 'fr-link', '关闭'), { type: 'button', onclick: () => strip.remove() }));
+    }
   }
   let currentMode = 'none';
   window.__firstRunPrep = { openSaved() {
@@ -160,6 +170,12 @@
     if (!state || state.mode === 'none') return;
     if (state.mode === 'full') { currentMode = 'full'; startedAt = Date.now(); drawFull(state.layout || []); void ipcRenderer.invoke('first-run:start', { mode: 'full' }); return; }
     if (state.mode === 'changed') { currentMode = 'changed'; void ipcRenderer.invoke('first-run:start', { mode: 'changed' }); return; }
+    // 同一批没准备好的项只提醒一次（批 D D26）；之后靠主页「体检发现 N 项准备未完成」和设置里的功能体检。
+    if (state.mode === 'remind') {
+      let sig = '';
+      try { const prep = require('../core/first-run-prep'); sig = [...new Set(prep.readState(require('../core/data-dir').getHubDataDir())?.problems || [])].sort().join(','); } catch { sig = ''; }
+      try { if (sig && localStorage.getItem(REMIND_SEEN_KEY) === sig) return; if (sig) localStorage.setItem(REMIND_SEEN_KEY, sig); } catch { /* 存不下就照常提醒 */ }
+    }
     if (state.mode === 'remind') showStrip('上次有几项没准备好', [['重新检查', () => { strip.remove(); currentMode = 'full'; startedAt = Date.now(); drawFull(state.layout || []); void ipcRenderer.invoke('first-run:start', { mode: 'full' }); }], ['先不管', () => strip.remove()]]);
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true }); else void start();

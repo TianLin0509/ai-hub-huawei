@@ -1743,7 +1743,8 @@ async function selectMeeting(meetingId, opts = {}) {
     }
     if (shouldWakeMembers) {
       void wakeDormantMeetingMembers(meeting).catch(error => {
-        require('./ui-feedback').showHubAlert(`群聊“${meeting.title || meeting.id}”部分成员唤醒失败：\n${error.message}`);
+        // 不弹模态（2026-12-05 提示盘点 D32）：群聊照常打开，唤醒失败的成员给一条不挡操作的报错提示。
+        showToast(`群聊“${meeting.title || meeting.id}”部分成员唤醒失败：${error.message}。重新打开这个群聊会再唤醒一次。`, 'error');
       });
     }
     MeetingRoom.openMeeting(meetingId, meeting, {
@@ -1875,11 +1876,12 @@ async function closeSessionAsSleep(sessionId) {
     catch (error) { showToast(`草稿未能保存：${error && error.message ? error.message : String(error)}`, 'error'); }
     const result = await ipcRenderer.invoke('close-session', sessionId);
     if (!result || !result.ok) {
-      require('./ui-feedback').showHubAlert((result && result.message) || '关闭休眠失败，请稍后重试。');
+      // 不弹模态（D33）：会话状态没变，报错提示说清原因，再点一次关闭即重试。
+      showToast((result && result.message) || '关闭休眠失败，会话仍在运行；可再点一次关闭重试。', 'error');
     }
     return result || null;
   } catch (error) {
-    require('./ui-feedback').showHubAlert(`关闭休眠失败：${error && error.message ? error.message : String(error)}`);
+    showToast(`关闭休眠失败：${error && error.message ? error.message : String(error)}`, 'error');
     return null;
   }
 }
@@ -2354,7 +2356,7 @@ const backstageMenu = require('./backstage-menu').createBackstageMenu({ document
     await sessionSplit.showBackstage(); syncBackstageButton(); noteBackstageOpen(activeSessionId);
     if (sessionSplit.isBackstage()) rememberBackstageLayoutForSession(activeSessionId, 'split');
   },
-  onError: error => require('./ui-feedback').showHubAlert(error.message),
+  onError: error => showToast((error && error.message) || '切换分屏布局失败，布局保持原样；可再试一次。', 'error'), // D34：布局切换失败只给不挡操作的报错提示
   // 真实终端入口只在「⋯」里，且只有结构化会话有；其他会话返回空，菜单与原来一样。
   terminalItems: () => { const s = sessions.get(activeSessionId); return backstageMatrix.terminalMenuItems(s, channelUi.statusFor(s)); },
   onTerminal: to => openRealTerminalFromMenu(activeSessionId, to),
@@ -2753,7 +2755,7 @@ btnNewHub.addEventListener('click', async (event) => {
     await ipcRenderer.invoke('hub:new-instance');
   } catch (error) {
     console.error('[hub-instance] launch failed:', error);
-    require('./ui-feedback').showHubAlert(`新建 AI Hub 失败：${error.message || error}`);
+    showToast(`新建 AI Hub 失败：${(error && error.message) || error || '未知原因'}。可再点一次左上角图标重试。`, 'error'); // D35：不弹模态
   } finally {
     btnNewHub.disabled = false;
     btnNewHub.removeAttribute('aria-busy');
@@ -5735,7 +5737,9 @@ function restartInPlaceFailed(sessionId, message) {
 //   还没开聊：草稿带过去，空会话收起；已经聊过：输入框放好对原会话的引用，原会话保留。
 // 新会话的 id 由这里先定好，草稿在会话建出来之前就放进去，输入框一挂上就能看到。
 async function switchSessionScene(sessionId, sceneId, inputBox, { fresh }) {
-  const alertError = message => require('./ui-feedback').showHubAlert(message, { document });
+  // 失败给不挡操作的报错提示（D36），原会话与草稿都没动，再点一次「场景」即重试。
+  // 通用报错不带 sessionId：避免报错条多出「重启会话」「换模型」这类和文案无关的按钮。
+  const alertError = message => showToast(message, 'error');
   const s = sessions.get(sessionId);
   if (!s) return;
   let draft = inputBox && inputBox.isConnected ? readContenteditablePlainText(inputBox).trim() : '';
@@ -5797,13 +5801,14 @@ async function switchSessionScene(sessionId, sceneId, inputBox, { fresh }) {
 }
 
 // 「引用会话」：选会话或群聊 → 主进程返回它的聊天记录 md（落后于原始记录才先刷新）→ 在输入框末尾追加一行引用。
-// 失败走 showHubAlert 挡住人，不能静默；成功只给轻提示，且绝不替用户按发送。
+// 失败给报错提示（不弹模态，D37），不能静默；成功只给轻提示，且绝不替用户按发送。
 async function referenceSessionIntoInput(sessionId, inputBox, button, options = {}) {
   const isCurrent = options.isCurrent || (() => inputBox.isConnected);
   const saveDraft = options.saveDraft || (() => saveFloatingInputDraft(sessionId, inputBox));
   const { openSessionPicker, showForkToast } = require('./groupchat-fork-ui.js');
   const { buildReferenceText } = require('../core/session-reference.js');
-  const alertError = message => require('./ui-feedback').showHubAlert(message, { document });
+  // 通用报错不带 sessionId：避免报错条多出「重启会话」「换模型」这类和文案无关的按钮。
+  const alertError = message => showToast(message, 'error');
   let rows;
   try {
     rows = await ipcRenderer.invoke('session-reference:list', {
@@ -7022,7 +7027,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
     Promise.resolve().then(() => awaitDormantWakeForSend(sessionId, optimisticCard)).then(wake => wake !== 'ok'
       ? { ok: false, notSent: true, wakeAborted: wake,
         message: wake === 'gone' ? '会话已关闭，这条没有发出' : `会话没有唤醒成功（${wake === 'timeout' ? '等了太久' : '启动失败'}），这条没有发出，原文已放回输入框` }
-      : ipcRenderer.invoke('session:send-prompt', { sessionId, text, clientSubmissionId, memoryIndex: true,
+      : ipcRenderer.invoke('session:send-prompt', { sessionId, text, clientSubmissionId, memoryIndex: true, fromComposer: true,
         ...(submittedSkill ? { codeagentSkill: submittedSkill } : {}), ...(viewOrigin ? { viewOrigin } : {}),
         ...(slashBypass ? { literal: true } : {}) })).then((result) => {
       // 用户点停止撤回的排队原话（引擎侧 CLAUDE_SUBMISSION_CANCELLED + notSent）：原文由停止那一次统一放回输入框
@@ -8044,7 +8049,7 @@ btnNew.addEventListener('click', () => launchCenter.open('session'));
 document.getElementById('btn-new-more').addEventListener('click', () => launchCenter.open('session'));
 document.getElementById('acp-settings-open')?.addEventListener('click', () => {
   require('./acp-settings').openAcpSettings({ document, invoke:(...args)=>ipcRenderer.invoke(...args) })
-    .catch(error => require('./ui-feedback').showHubAlert('ACP 配置未打开：' + error.message));
+    .catch(error => showToast('ACP 配置未打开：' + error.message, 'error')); // D39：不弹模态
 });
 
 // 启动中心之上的弹窗（安装说明等）里的点击和 Esc 只归那层弹窗，不连带关掉启动中心（launch-center-controller.js eventFromLayerAbove）。
@@ -11193,6 +11198,8 @@ function sessionsForDraft() {
     .sort((a, b) => (b.active - a.active) || (b.at - a.at)).slice(0, 30);
 }
 window.__hubToast = message => showToast(message);
+// 失败类提示（批 D）：走报错条（停留更久、写明原因），不弹模态框。
+window.__hubErrorToast = message => showToast(message, 'error');
 // 公司版「助理」页（2026-10-16）：每日简报 + 对话 + 提醒；只在公司版启用（core/company-assistant/gate.js）。
 if (require('../core/company-assistant/gate').companyAssistantEnabled()) {
   // 左侧只留一个「助理」：公司版本来就关着旧助理（features.assistant=false）；隔离测试用开关打开公司助理时也一并藏起旧入口。
@@ -11490,7 +11497,8 @@ if (suspendIdleItem) {
     try {
       const result = await ipcRenderer.invoke('suspend-idle-sessions', { idleMs: 5 * 60 * 60 * 1000 });
       if (!result || !result.ok) {
-        require('./ui-feedback').showHubAlert((result && result.message) || '批量休眠失败，请稍后重试。');
+        // 不弹模态（D41）：会话都没动，报错提示说清原因，可从菜单再点一次重试。
+        showToast((result && result.message) || '批量休眠失败，会话都没动；可稍后从菜单再点一次「巡检长期闲置会话」。', 'error');
         return;
       }
       // 成功不再弹全屏模态（2026-12-04 提示盘点 D42）：跳过原因在确认框的预演里已列过；侧栏会话随后转入休眠，
@@ -11499,7 +11507,7 @@ if (suspendIdleItem) {
         ? `已请求休眠 ${result.count} 个长期闲置会话；内存会在对应 CLI 退出后释放。`
         : '没有符合条件的长期闲置会话。', 'info');
     } catch (error) {
-      require('./ui-feedback').showHubAlert(`批量休眠失败：${error && error.message ? error.message : String(error)}`);
+      showToast(`批量休眠失败：${error && error.message ? error.message : String(error)}`, 'error');
     } finally {
       suspendIdleItem.removeAttribute('aria-busy');
     }
@@ -12747,7 +12755,7 @@ sessionSplit = require('./session-split').createSessionSplit({
       };
     },
     sameIdentity: (a, b) => !!(a && b && ((a.codexSid && a.codexSid === b.codexSid) || (a.ccSessionId && a.ccSessionId === b.ccSessionId))),
-    alert: message => require('./ui-feedback').showHubAlert(message),
+    alert: message => showToast(message || '分屏操作失败，布局保持原样；可再试一次。', 'error'), // D44：分屏操作失败给不挡操作的报错提示，不弹模态
     onFocus: id => {
       ipcRenderer.send('focus-session', { sessionId: id });
       applyLowOverheadTerminals();

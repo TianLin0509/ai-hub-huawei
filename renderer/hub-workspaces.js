@@ -83,7 +83,8 @@ function createHubWorkspaces({ document, window, memory, capabilities, memo, sea
       mount(name);
       // Each controller guards its own stale requests. Report genuine errors in
       // the existing feedback UI, without routing an old response to a new page.
-      if (pending?.catch) pending.catch(error => require('./ui-feedback').showHubAlert(error.message || String(error)));
+      // 批 D（D46）：技术错误改右下角轻提示并给下一步，不再弹模态框。
+      if (pending?.catch) pending.catch(error => { const text = '页面加载失败：' + (error?.message || String(error)) + '，可切到别的页再切回来重试'; const toast = typeof window !== 'undefined' && (window.__hubErrorToast || window.__hubToast); if (typeof toast === 'function') toast(text); else require('./ui-feedback').showHubAlert(text); });
     } finally { changing = false; }
   }
   function close() {

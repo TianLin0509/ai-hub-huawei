@@ -47,7 +47,8 @@ test('D49：群聊改名成功不弹模态，失败仍提示', () => {
   const i = src.indexOf("bindInlineNameEditor({\n      element: titleSpan");
   const body = src.slice(i, i + 700);
   assert.match(body, /notify: \(\) => \{\}/);
-  assert.match(body, /onError: message => require\('\.\/ui-feedback'\)\.showHubAlert/);
+  // 批 D（D48）：失败改报错条（没有时退回轻提示），文案带「改名失败：」，不再弹模态。
+  assert.match(body, /onError: message => \(window\.__hubErrorToast \|\| \(typeof window\.__hubToast === 'function' \? window\.__hubToast :[^\n]*'改名失败：' \+ message\)/);
 });
 
 test('T87：社区团队页纯成功确认删掉，失败提示与带下一步的说明保留', () => {

@@ -973,7 +973,9 @@ function createGlobalSessionSearch(options) {
       await openHit(hit, { focus: !!focus, preview });
     } catch (error) {
       console.warn('[session-search] open hit failed:', error);
-      require('./ui-feedback').showHubAlert(`打开历史会话失败：${error && error.message ? error.message : String(error)}`);
+      // 批 D（D53）：搜索面板此时已关，改右下角轻提示，不弹模态框。
+      const text = `打开历史会话失败：${error && error.message ? error.message : String(error)}`;
+      const toast = window.__hubErrorToast || window.__hubToast; if (typeof toast === 'function') toast(text); else require('./ui-feedback').showHubAlert(text);
     }
   }
 
@@ -1006,7 +1008,8 @@ function createGlobalSessionSearch(options) {
     const sync=document.createElement('button');sync.type='button';sync.textContent='同步变化内容';sync.addEventListener('click',()=>forceRefresh(false));indexDetails.append(sync);
     const advanced=document.createElement('details');const summary=document.createElement('summary');summary.textContent='高级诊断';advanced.append(summary);
     const note=document.createElement('p');note.textContent='仅在索引损坏或解析规则变化时重新构建；常规保存会自动同步。';advanced.append(note);
-    const rebuild=document.createElement('button');rebuild.type='button';rebuild.textContent='重新构建全部索引';rebuild.addEventListener('click',async()=>{if(await require('./ui-feedback').confirmHubAction('重新解析全部历史来源？现有索引会保持可用。')) void forceRefresh(true);});advanced.append(rebuild);indexDetails.append(advanced);
+    const rebuild=document.createElement('button');rebuild.type='button';rebuild.textContent='重新构建全部索引';// 批 D（D68）：重建不影响现有索引，去掉确认框；点下后按钮就地显示「正在重建…」直到完成。
+    rebuild.addEventListener('click',async()=>{if(rebuild.disabled)return;rebuild.disabled=true;rebuild.textContent='正在重建…';try{await forceRefresh(true);}finally{rebuild.disabled=false;rebuild.textContent='重新构建全部索引';}});advanced.append(rebuild);indexDetails.append(advanced);
   }
   async function forceRefresh(force=false) {
     try {
