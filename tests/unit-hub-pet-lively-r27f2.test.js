@@ -245,7 +245,7 @@ function layoutWith({ scale, edge = {}, lamps, dot = false, head = null, box }) 
   const body = Math.round(BODY * scale);
   const H = Math.max(WIN_H, WIN_H - BODY + body);
   const ctx = { state: { scale, edge }, WIN_W: 280, EDGE_PAD: 6, BUBBLE_MAX: 236, box, clampNum: (v, lo, hi) => Math.max(lo, Math.min(hi, v)), window: { innerHeight: H },
-    getComputedStyle: () => ({ bottom: '0' }), dotEl, bubbleEl: hidden(), card: { el: hidden() }, busyEl: hidden(), lampsEl, lampPopEl: hidden(), quickEl, headEl, panelEl: hidden(), askEl: hidden(), muteEl: hidden(), sizeTagEl: hidden() };
+    getComputedStyle: () => ({ bottom: '0' }), dotEl, bubbleEl: hidden(), card: { el: hidden() }, busyEl: hidden(), lampsEl, lampPopEl: hidden(), quickEl, headEl, panelEl: hidden(), askEl: hidden(), muteEl: hidden(), focusEl: hidden(), sizeTagEl: hidden() };   // focusEl：专注胶囊（2026-12-05），这里不挂
   const begin = renderer.indexOf('  function placeQuick(');   // r27f3：快捷钮落位拆成独立函数，紧挨在 layoutOverlays 前面
   const end = renderer.indexOf('\n  function ', renderer.indexOf('  function layoutOverlays()') + 10);
   vm.runInNewContext(renderer.slice(begin, end) + '\nlayoutOverlays();', ctx);

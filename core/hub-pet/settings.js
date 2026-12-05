@@ -25,7 +25,7 @@ const SHOW_MODES = Object.freeze(['always', 'notice']);
 const DBL_MODES = Object.freeze(['todo', 'assistant']);
 const OPT_IN_V = 1;
 function defaults() {
-  return { enabled: false, role: '01-cat', mode: 'gentle', position: null, quietUntil: 0, silentDate: '', peekOnFullscreen: true, notifyMode: 'pet', followSessions: true, showGrowth: true, introduced: false, scale: 1, bodyBoxes: {}, petName: '', talkPrefs: normalizePrefs(null), talkRecent: [],
+  return { enabled: false, role: '01-cat', mode: 'gentle', position: null, quietUntil: 0, focusUntil: 0, silentDate: '', peekOnFullscreen: true, notifyMode: 'pet', followSessions: true, showGrowth: true, introduced: false, scale: 1, bodyBoxes: {}, petName: '', talkPrefs: normalizePrefs(null), talkRecent: [],
     // 2026-11-17 r27f：单击＝逗它（play，双击才打开助理）或旧习惯单击打开（open）；第一次单击提示过没有；偶尔在任务栏上走动。
     clickMode: 'play', clickHinted: false, walk: true, dblClick: 'todo', showMode: 'always',
     // 2026-12-04：总在最前（默认开）。关掉后桌宠是普通窗口，会被别的程序盖住。
@@ -80,6 +80,7 @@ function normalize(raw, base, roleOk = builtinRole) {
   if (p === null) out.position = null;
   else if (p && Number.isFinite(p.x) && Number.isFinite(p.y)) out.position = { x: Math.round(p.x), y: Math.round(p.y) };
   if (Number.isFinite(raw.quietUntil) && raw.quietUntil >= 0) out.quietUntil = raw.quietUntil;
+  if (Number.isFinite(raw.focusUntil) && raw.focusUntil >= 0) out.focusUntil = raw.focusUntil;   // 专注 25 分钟（2026-12-05），0＝没在专注
   if (raw.silentDate === '' || (typeof raw.silentDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.silentDate))) out.silentDate = raw.silentDate;
   if (raw.bodyBoxes && typeof raw.bodyBoxes === 'object' && !Array.isArray(raw.bodyBoxes)) {
     const boxes = { ...(base.bodyBoxes || {}) };

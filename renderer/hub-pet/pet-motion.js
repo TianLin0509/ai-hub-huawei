@@ -159,12 +159,18 @@
     // waiting（等你确认的会话数）同样按本条归一化：主进程只在大于 0 时才带，省略＝0。
     // mute（静音挂件，2026-12-05）同理：只在开着静音时带，省略＝关，关掉后挂件当场撤下。
     return { ...(prev || {}), ...incoming, lowPower: incoming.lowPower === true, waiting: Math.max(0, Number(incoming.waiting) || 0),
-      mute: incoming.mute && typeof incoming.mute === 'object' && incoming.mute.title ? incoming.mute : null };
+      mute: incoming.mute && typeof incoming.mute === 'object' && incoming.mute.title ? incoming.mute : null,
+      // focus（专注 25 分钟，2026-12-05）同理：只在专注中带，省略＝没在专注。
+      focus: incoming.focus && typeof incoming.focus === 'object' && Number(incoming.focus.until) > 0 ? incoming.focus : null };
   }
+  // 多会话忙碌节奏（2026-12-05）：同时在跑的会话 ≥3 个时敲键盘快一点（每帧 110ms → 75ms）；
+  // 安静档、低开销、软件渲染、减少动态效果（still / soft）时照旧 110ms。
+  const BUSY_SESSIONS = 3;
+  const typingFrameMs = ({ running = 0, still = false, soft = false } = {}) => (!still && !soft && (Number(running) || 0) >= BUSY_SESSIONS ? 75 : 110);
   // 低开销与软件渲染一样停掉无限循环的装饰动画（pet.css 的 body.soft-gpu）。
   const decorStill = ({ softGpu = false, lowPower = false } = {}) => softGpu === true || lowPower === true;
 
-  const api = { IDLE_MOVES, SOFT_GPU_FPS, approach, breathStep, calmDelay, decorStill, mergeMainState, clamp, crouchAt, easeInOut, easeOutBack, easeOutCubic, frameRange, gesturePlaylist, hopAt, pendulumStep, pingPong, pivotOffset, playlistFrame, sheetPosition, squashAt, walkGait };
+  const api = { BUSY_SESSIONS, IDLE_MOVES, SOFT_GPU_FPS, typingFrameMs, approach, breathStep, calmDelay, decorStill, mergeMainState, clamp, crouchAt, easeInOut, easeOutBack, easeOutCubic, frameRange, gesturePlaylist, hopAt, pendulumStep, pingPong, pivotOffset, playlistFrame, sheetPosition, squashAt, walkGait };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.HubPetMotion = api;
 })(typeof window !== 'undefined' ? window : globalThis);

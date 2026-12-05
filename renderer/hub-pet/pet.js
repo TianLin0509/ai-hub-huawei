@@ -136,11 +136,14 @@
 
   // ---------- 姿态 → 怎么演 ----------
   const each = (frames, ms) => frames.map(f => ({ f, ms }));
+  const typingTempo = () => M.typingFrameMs({ running: state.running, still: stillMode(), soft: softGpu() });
   function baseSpec(p) {
     if (p === 'typing') {
       // 打字只循环第一行 5 帧：这几帧身体不动、只有爪子在动（WorkMate 也是「身体锁定、只动爪子」）。
       const frames = M.frameRange(0, 4, clip('typing'));
-      return has('typing') && frames.length >= 3 ? { sheet: 'typing', list: M.pingPong(frames, 110), loop: true, base: true } : { img: 'typing', base: true };
+      // 同时在跑的会话多（≥3）时敲得快一点（2026-12-05），tempo 记下来，会话数变了再换。
+      const tempo = typingTempo();
+      return has('typing') && frames.length >= 3 ? { sheet: 'typing', list: M.pingPong(frames, tempo), loop: true, base: true, tempo } : { img: 'typing', base: true };
     }
     if (p === 'happy') return { img: 'happy', base: true };
     if (p === 'sleep') return { img: 'sleep', base: true };
@@ -656,14 +659,18 @@
       lampBox = { left: parseFloat(lampsEl.style.left) || 0, width: lampsEl.offsetWidth || w, bottom, height: h || lampsEl.offsetHeight || 22 };
     }
     // 静音挂件：等级角标在身体右下，挂件放在可见身体左侧的脚边（不压尾巴和身子）；贴边时收进看得见的那一段。
-    if (!muteEl.hidden) {
-      let left = clampNum(side + body * box.left - 19, visL, visR - 16);
+    // 专注胶囊（2026-12-05）比月牙宽得多，另按可见区避让灯条和等级角标（placeFocus，v4 复审 P2-1）。
+    if (!focusEl.hidden) placeFocus({ side, body, visL, visR, lampBox });
+    const footEl = focusEl.hidden && !muteEl.hidden ? muteEl : null;
+    if (footEl) {
+      const FW = footEl === muteEl ? 16 : (footEl.offsetWidth || 56);
+      let left = clampNum(side + body * box.left - FW - 3, visL, visR - FW);
       // 会话灯也在身体左下时（v3 复审 P2）：和灯条有重叠就挪到灯条右边，不盖住最底下那盏灯、不截它的点击。
-      const MB = 10, MH = 16;
-      if (lampBox && left < lampBox.left + lampBox.width + 2 && left + 16 > lampBox.left - 2 && MB < lampBox.bottom + lampBox.height && MB + MH > lampBox.bottom) {
-        left = clampNum(lampBox.left + lampBox.width + 3, visL, visR - 16);
+      const MB = 10, MH = footEl === muteEl ? 16 : 18;
+      if (lampBox && left < lampBox.left + lampBox.width + 2 && left + FW > lampBox.left - 2 && MB < lampBox.bottom + lampBox.height && MB + MH > lampBox.bottom) {
+        left = clampNum(lampBox.left + lampBox.width + 3, visL, visR - FW);
       }
-      muteEl.style.left = left.toFixed(1) + 'px';
+      footEl.style.left = left.toFixed(1) + 'px';
     }
     // 大小标签（2026-12-05）：放在可见身体右侧、约半身高处，右边放不下放左边，再不行贴着可见段的边。
     if (!sizeTagEl.hidden) {
@@ -1131,6 +1138,20 @@
       el.style.setProperty('--delay', (i * 0.12).toFixed(2) + 's');
     });
   }
+  // 摸摸飘「+1」（2026-12-05）：亲密度真的 +1 时，爱心旁飘一个小「+1」，0.9 秒淡出；减少动态效果时不飘。
+  // head：摸头时放在头顶那颗爱心右边；否则放在摸摸那排爱心右边。
+  function plusOne(head) {
+    if (reducedMotion.matches || state.peeking || pose === 'peek') return;
+    const geom = currentGeom();
+    burst('span', 1, (el, i, body) => {
+      el.className = 'plus-one';
+      el.textContent = '+1';
+      const x = head ? (WIN_W - body) / 2 + body * (geom ? geom.cx : 0.5) + 10 : 140 + 30;
+      const y = head ? 8 - body * box.bottom + body * (1 - (geom ? geom.top : box.top)) : body * (1 - box.top) - 10;
+      el.style.setProperty('--x', x.toFixed(0) + 'px');
+      el.style.setProperty('--y', y.toFixed(0) + 'px');
+    });
+  }
   // 单击逗它（r27f）：压一下之外，随机回一个小反应（下蹲小跳、歪头、抖一抖）。躲边、减少动态效果时只压一下。
   function pokeReact() {
     if (reducedMotion.matches || state.peeking || walking) return;
@@ -1327,9 +1348,47 @@
   // 用户常忘了自己开过静音：安静一小时 / 今天别说话 / 安静档开着时，脚边挂个半透明小月牙，悬停写清是哪种，点它打开右键菜单方便关掉。
   const muteEl = $('mute');
   function showMute(m) {
-    const on = !!(m && m.title) && !state.peeking && pose !== 'peek';
+    const on = !!(m && m.title) && !state.peeking && pose !== 'peek' && !(state.focus && state.focus.until);   // 专注中由胶囊代替月牙
     muteEl.hidden = !on;
     if (on && muteEl.title !== m.title) { muteEl.title = m.title; muteEl.setAttribute('aria-label', m.title); }
+  }
+  // 专注胶囊（2026-12-05）：「专注 N 分」，按结束时刻每分钟自己刷新一次（不每秒重排）；悬停写「专注到 HH:MM」。
+  const focusEl = $('focus-pill'), focusLeftEl = $('focus-left');
+  // 落位（v4 复审 P2-1）：先放身体左侧脚边；碰到会话灯、等级角标就依次试灯右、灯左、抬高一层、可见段两头；
+  // 全宽放不下再缩成只写「专注」（悬停仍看得到到几点）；实在没地方就缩写后抬高贴着可见段左边。
+  function placeFocus({ side, body, visL, visR, lampBox }) {
+    const H = window.innerHeight || 340, FH = 18;
+    const obs = [];
+    if (lampBox) obs.push([lampBox.left - 2, H - lampBox.bottom - lampBox.height - 2, lampBox.left + lampBox.width + 2, H - lampBox.bottom + 2]);
+    if (!lvEl.hidden) { const r = lvEl.getBoundingClientRect(); if (r.width > 0) obs.push([r.left - 2, r.top - 2, r.right + 2, r.bottom + 2]); }
+    const free = (l, t, w) => obs.every(o => l >= o[2] || l + w <= o[0] || t >= o[3] || t + FH <= o[1]);
+    const put = (l, b) => { focusEl.style.left = l.toFixed(1) + 'px'; focusEl.style.bottom = b + 'px'; };
+    // 先保住脚边这一层（全称、再缩写），实在放不下才抬高一层（抬高会挡到小身体的脸，放最后）。
+    for (const b of [9, 30]) for (const text of [focusEl.dataset.full || focusLeftEl.textContent, '专注']) {
+      if (focusLeftEl.textContent !== text) focusLeftEl.textContent = text;
+      const FW = focusEl.offsetWidth || 56;
+      const xs = [side + body * box.left - FW - 3];
+      if (lampBox) xs.push(lampBox.left + lampBox.width + 3, lampBox.left - FW - 3);
+      xs.push(visL, visR - FW);
+      for (const x of xs) if (x >= visL - 0.01 && x + FW <= visR + 0.01 && free(x, H - b - FH, FW)) { put(x, b); return; }
+    }
+    put(visL, 30);
+  }
+  let focusTick = 0;
+  function showFocus(f) {
+    const on = !!(f && f.until > Date.now()) && !state.peeking && pose !== 'peek';
+    const wasHidden = focusEl.hidden;
+    focusEl.hidden = !on;
+    clearTimeout(focusTick); focusTick = 0;
+    if (!on) { if (!wasHidden) layoutOverlays(); return; }
+    const left = Math.max(1, Math.ceil((f.until - Date.now()) / 60000));
+    const text = '专注 ' + left + ' 分';
+    const changed = focusEl.dataset.full !== text;
+    if (changed) { focusEl.dataset.full = text; focusLeftEl.textContent = text; }
+    if (focusEl.title !== f.title) { focusEl.title = f.title || ''; focusEl.setAttribute('aria-label', f.title || '专注中'); }
+    if (changed || wasHidden) layoutOverlays();
+    const next = (f.until - Date.now()) % 60000 || 60000;   // 下一个整分钟边界
+    focusTick = setTimeout(() => showFocus(state.focus), Math.min(60000, next + 30));
   }
 
   // ---------- Ctrl+滚轮调大小（2026-12-05） ----------
@@ -1447,6 +1506,8 @@
       if (first) applyPose(state.pose, true);
       else { pose = state.pose; show(baseSpec(state.pose), { transition: 'pop' }); hops.push({ start: now() + 80, dur: 360, height: 10 }); }
     } else applyPose(state.pose, false);
+    // 敲键盘时在跑的会话数跨过 3 个（或切了安静档、低开销）：换成对应节奏，不等下一次换姿态。
+    if (!roleChanged && pose === 'typing' && visual && visual.spec.sheet === 'typing' && visual.spec.tempo && visual.spec.tempo !== typingTempo()) show({ ...baseSpec('typing'), restart: true }, { transition: 'cut' });
     if (evolutionRun && state.bubble && /^evolve-[2-6]$/.test(state.bubble.art || '')) pendingEvolutionBubble = state.bubble;
     else { pendingEvolutionBubble = null; showBubble(state.bubble); }
     showDots(state.dots, state.dotTones);
@@ -1455,6 +1516,7 @@
     showLamps(state.peeking || state.mode === 'quiet' ? [] : state.lamps);   // 全屏、安静档不亮会话灯（r27d）
     if (!lampPopEl.hidden) { if (lampList.length) renderLampPop(); else hideLampPop(true, true); }   // 速览开着时跟着灯更新
     showBusy(Number(state.running) || 0);
+    showFocus(state.focus);
     showMute(state.mute);
     document.body.classList.toggle('meeting', state.meeting === true && !state.peeking);
     document.body.classList.toggle('soft-gpu', M.decorStill({ softGpu: softGpu(), lowPower: lowPower() }));   // pet.css：软件渲染或低开销时停掉无限循环的装饰动画
@@ -1485,7 +1547,8 @@
     else if (m.phase === 'evolve') evolve(m);
     else if (m.phase === 'dizzy') dizzy();
     else if (m.phase === 'cheer') cheer();
-    else if (m.phase === 'petted') { hearts(); squash = { start: now(), power: 0.05 }; hops.push({ start: now() + 60, dur: 300, height: 8 }); }
+    else if (m.phase === 'petted') { hearts(); if (m.plus === true) plusOne(false); squash = { start: now(), power: 0.05 }; hops.push({ start: now() + 60, dur: 300, height: 8 }); }
+    else if (m.phase === 'plus') plusOne(true);
     wake();
   });
   api.onPanel(p => { showPanel(p && p.items, !!(p && p.inbox)); wake(); });

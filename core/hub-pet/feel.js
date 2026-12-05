@@ -45,4 +45,22 @@ function muteExpiry(s, t) {
   return due.length ? Math.min(...due) : null;
 }
 
-module.exports = { COMBO_COOLDOWN_MS, COMBO_NEED, COMBO_WINDOW_MS, comboTap, muteExpiry, muteInfo };
+// ---------- 专注 25 分钟（2026-12-05） ----------
+const FOCUS_MS = 25 * 60000;
+const FOCUS_LATE_MS = 10 * 60000;   // 到点后 10 分钟内（睡眠唤醒、定时器晚到）还算「刚完成」，再晚就不提醒了
+// 正在专注时给渲染端的胶囊：结束时刻、剩几分钟（向上取整，每分钟刷新一次就够）、悬停文字。没在专注返回 null。
+function focusInfo(s, t) {
+  const until = Number(s && s.focusUntil) || 0;
+  if (until <= t) return null;
+  const left = Math.max(1, Math.ceil((until - t) / 60000));
+  return { until, left, title: '专注到 ' + hhmm(until) + '（点我打开菜单）' };
+}
+// 菜单开关的文字（菜单宽度只放得下约 10 个字，写「剩 N 分」不被截成省略号）。
+function focusLabel(s, t) {
+  const f = focusInfo(s, t);
+  return f ? '结束专注（剩 ' + f.left + ' 分）' : '专注 25 分钟';
+}
+// 到点了该不该提醒：只在刚过点不久时提醒；Hub 关着期间过期的（重启时发现）不再提醒。
+const focusDueFresh = (until, t) => until > 0 && t >= until && t - until < FOCUS_LATE_MS;
+
+module.exports = { COMBO_COOLDOWN_MS, COMBO_NEED, COMBO_WINDOW_MS, FOCUS_LATE_MS, FOCUS_MS, comboTap, focusDueFresh, focusInfo, focusLabel, muteExpiry, muteInfo };

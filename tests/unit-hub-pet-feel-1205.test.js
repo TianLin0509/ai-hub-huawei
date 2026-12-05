@@ -264,7 +264,8 @@ test('静音挂件接线：开了静音 state 带 mute，关掉就不带；渲�
   r.c.setSettings({ mode: 'gentle' });
   assert.equal('mute' in r.state(), false);
   const pet = read('renderer/hub-pet/pet.js');
-  assert.match(pet, /const on = !!\(m && m\.title\) && !state\.peeking && pose !== 'peek';/);
+  // 2026-12-05 第 4 版：专注中由专注胶囊代替月牙，条件末尾多一项。
+  assert.match(pet, /const on = !!\(m && m\.title\) && !state\.peeking && pose !== 'peek' && !\(state\.focus && state\.focus\.until\);/);
   assert.match(pet, /if \(target === 'mute'\) \{ hideQuick\(\);(?: hideLampPop\(true\);)? api\.menu\(\); return; \}/);
   assert.match(read('renderer/hub-pet/pet.html'), /id="mute" class="mute" data-hit="mute" hidden/);
   assert.match(read('renderer/hub-pet/pet.css'), /body\.peeking \.mute \{ display: none; \}/);
@@ -351,6 +352,7 @@ test('v3 复审 P1-2 / P2：按下前先把滚轮最后的值落盘；静音挂�
   assert.ok(/flushWheel\(\);[^\n]*\n\s*pressing = true; stroke\.at = 0;/.test(pet), '按下前先落盘');
   assert.ok(/function flushWheel\(\) \{\s*\n\s*if \(!wheelSaveTimer\) return;[\s\S]{0,200}if \(wheelTarget != null\) api\.scale\?\.\(wheelTarget, true\);/.test(pet));
   assert.ok(pet.includes("if (target === 'mute') { hideQuick(); hideLampPop(true); api.menu(); return; }"));
-  assert.ok(pet.includes('left = clampNum(lampBox.left + lampBox.width + 3, visL, visR - 16);'));
-  assert.ok(read('main/hub-pet-controller.js').includes('if (muteTimer) clearTimeout(muteTimer); muteTimer = null; muteDue = null; });'));
+  // 2026-12-05 第 4 版：月牙和专注胶囊共用这段让位逻辑，宽度改为 FW（月牙 16）。
+  assert.ok(pet.includes('left = clampNum(lampBox.left + lampBox.width + 3, visL, visR - FW);'));
+  assert.ok(read('main/hub-pet-controller.js').includes('if (muteTimer) clearTimeout(muteTimer); muteTimer = null; muteDue = null; if (focusTimer) clearTimeout(focusTimer); focusTimer = null; focusDue = 0; focusNow = false; });'));   // 2026-12-05 第 4 版：窗口关掉时一并清专注定时器
 });

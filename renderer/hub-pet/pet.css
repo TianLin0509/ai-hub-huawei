@@ -187,6 +187,12 @@ body.peeking #sparks, body.peeking #halo, body.peeking .lv { display: none; }
 #fx b { position: absolute; left: var(--x); bottom: var(--y); width: 14px; height: 13px; opacity: 0; background: #ff5d7a;
   clip-path: path("M7 13 C7 13 0 8.2 0 3.8 C0 1.6 1.7 0 3.7 0 C5.1 0 6.3 .8 7 2 C7.7 .8 8.9 0 10.3 0 C12.3 0 14 1.6 14 3.8 C14 8.2 7 13 7 13 Z");
   animation: heart-up 1.3s ease-out var(--delay, 0s) both; }
+/* Pet +1 (2026-12-05): a small "+1" next to the hearts when intimacy really goes up; fades out in 0.9s */
+:root { --pet-plus-fg: #e8496a; --pet-plus-halo: rgba(255, 255, 255, .9); }
+#fx .plus-one { position: absolute; left: var(--x); bottom: var(--y); opacity: 0; color: var(--pet-plus-fg); font: 800 12px/14px "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+  text-shadow: 0 0 3px var(--pet-plus-halo), 0 0 1px var(--pet-plus-halo); pointer-events: none; animation: plus-up .9s ease-out .1s both; }
+@keyframes plus-up { 0% { opacity: 0; transform: translateY(4px) scale(.7); } 25% { opacity: 1; transform: translateY(0) scale(1); } 100% { opacity: 0; transform: translateY(-22px) scale(1); } }
+@media (prefers-reduced-motion: reduce) { #fx .plus-one { display: none; } }
 @keyframes heart-up { 0% { opacity: 0; transform: translateY(6px) scale(.4); } 20% { opacity: 1; transform: translateY(0) scale(1); } 100% { opacity: 0; transform: translate(var(--dx), -46px) scale(1.15); } }
 @media (prefers-reduced-motion: reduce) { #evolve-wings, #evolve-head, #sparks i, #halo, #fx *, .ncard-art { animation: none !important; } #body.evolving .cel::after { content: none; } }
 /* 软件渲染（关了硬件加速）：透明窗每帧都由 CPU 合成，停掉无限循环的装饰动画（翅膀、星光、光环），一次性的动画照旧。 */
@@ -325,3 +331,10 @@ body.peeking .size-tag { display: none; }
 .mute:hover { opacity: 1; }
 .mute svg { display: block; width: 14px; height: 14px; }
 body.peeking .mute { display: none; }
+/* Focus 25 min (2026-12-05): a small pill replacing the moon while focusing; click opens the menu */
+:root { --pet-focus-fg: #2f6ad9; --pet-focus-bg: rgba(255, 255, 255, .94); --pet-focus-ring: rgba(52, 120, 246, .35); }
+.focus-pill { position: absolute; z-index: 2; bottom: 9px; height: 18px; padding: 0 7px 0 5px; margin: 0; border: 0; border-radius: 9px; box-sizing: border-box; display: inline-flex; align-items: center; gap: 3px;
+  background: var(--pet-focus-bg); color: var(--pet-focus-fg); box-shadow: 0 0 0 1px var(--pet-focus-ring); font: 600 11px/18px "Microsoft YaHei UI", "Microsoft YaHei", sans-serif; white-space: nowrap; cursor: pointer; }
+.focus-pill[hidden] { display: none; }
+.focus-pill svg { width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 1.2; stroke-linecap: round; }
+body.peeking .focus-pill { display: none; }

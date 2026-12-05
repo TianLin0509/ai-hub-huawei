@@ -12,7 +12,7 @@ const { DEFAULT_ROLE, createRolePackStore } = require('../core/hub-pet/role-pack
 const { createFullscreenWatch } = require('../core/hub-pet/fullscreen-watch');
 const { createDiskWatch } = require('../core/hub-pet/disk-watch');
 const { createTodoCard } = require('./hub-pet-todo-card');
-const { COMBO_WINDOW_MS, comboTap, muteExpiry, muteInfo } = require('../core/hub-pet/feel');
+const { COMBO_WINDOW_MS, FOCUS_MS, comboTap, focusDueFresh, focusInfo, focusLabel, muteExpiry, muteInfo } = require('../core/hub-pet/feel');
 
 const WIN_W = 280;
 const WIN_H = 340;                       // 原大小时的窗口高度；放大后按身体加高（winH）
@@ -318,7 +318,7 @@ function createHubPetController({
     const pos = initialPosition();
     place(pos);
     dock = dockOf({ position: pos, ...restCtx(pos) });
-    win.on('closed', () => { win = null; lastSent = ''; hiddenByMode = false; panelOpen = false; stopMove(); drag = null; if (muteTimer) clearTimeout(muteTimer); muteTimer = null; muteDue = null; });
+    win.on('closed', () => { win = null; lastSent = ''; hiddenByMode = false; panelOpen = false; stopMove(); drag = null; if (muteTimer) clearTimeout(muteTimer); muteTimer = null; muteDue = null; if (focusTimer) clearTimeout(focusTimer); focusTimer = null; focusDue = 0; focusNow = false; });
     win.webContents.once('did-finish-load', () => {
       if (!alive()) return;
       lastSent = '';
@@ -408,9 +408,11 @@ function createHubPetController({
     // 「只在提醒时出现」（Issue #32）：不闲聊、不主动搭话；躲着时也不让常驻闲聊挡住提醒。
     const noticeMode = noticeOnly();
     if (noticeMode) speech.dropChatter();
-    const chatter = noticeMode ? null : chatterFor(s0.mode, { now: t, idleSec, meeting: meetingNow(), doneAt: chatterTrack.doneAt }, chatterTrack, { name: s0.petName, prefs: s0.talkPrefs, recent: s0.talkRecent, ...(me ? { self: me } : {}) });
+    // 专注中（2026-12-05）：和安静档一样不起闲聊、不问周报（开会状态照样跟着记）。
+    const talkMode = s0.focusUntil > t ? 'quiet' : s0.mode;
+    const chatter = noticeMode ? null : chatterFor(talkMode, { now: t, idleSec, meeting: meetingNow(), doneAt: chatterTrack.doneAt }, chatterTrack, { name: s0.petName, prefs: s0.talkPrefs, recent: s0.talkRecent, ...(me ? { self: me } : {}) });
     if (chatter && speech.push(chatter)) settings.update({ talkRecent: noteSpoken(s0.talkRecent, chatter.talk.line) });
-    if (!noticeMode && typeof askAssistant === 'function') { let pages = {}; try { pages = getPages?.() || {}; } catch (_) {} if (pages.assistant) { const nudge = weeklyNudge(settings.get().mode, { now: t, idleSec }, chatterTrack); if (nudge) { remember(nudge); speech.push(nudge); } } }
+    if (!noticeMode && typeof askAssistant === 'function') { let pages = {}; try { pages = getPages?.() || {}; } catch (_) {} if (pages.assistant) { const nudge = weeklyNudge(talkMode, { now: t, idleSec }, chatterTrack); if (nudge) { remember(nudge); speech.push(nudge); } } }
     speech.tick(gate);
     const snap = speech.snapshot();
     pose = decidePose({ ...ctxBase, speaking: !!snap.bubble, speakingTone: snap.bubble && snap.bubble.tone, speakingKind: snap.bubble && snap.bubble.kind });
@@ -423,7 +425,9 @@ function createHubPetController({
       // 2026-12-05：悬停快捷钮里的「记待办」只在待办可用时出现。
       quickAsk: canAsk(), quickTodo: todoCard.available(), clickMode: s.clickMode === 'open' ? 'open' : 'play', walking: !!excursion,
       // 安静档、临时安静、今天静音：悬停不冒快捷钮（r27f 审查第 5 项；开会看 meeting）。
-      hush: s.mode === 'quiet' || s.quietUntil > t || s.silentDate === localDateKey(t),
+      hush: s.mode === 'quiet' || s.quietUntil > t || s.focusUntil > t || s.silentDate === localDateKey(t),
+      // 专注 25 分钟（2026-12-05）：专注中脚边挂「专注 N 分」小胶囊（代替静音月牙）；没在专注时不带这个键。
+      ...(() => { const focus = focusInfo(s, t); return focus ? { focus } : {}; })(),
       // 静音挂件（2026-12-05）：安静一小时、今天别说话、安静档任一开着时脚边挂个小月牙，悬停写清是哪种；都没开时不带这个键。
       ...(() => { const mute = muteInfo(s, t); return mute ? { mute } : {}; })(),
       bubble: snap.bubble ? bubbleView(snap.bubble) : null,
@@ -443,6 +447,7 @@ function createHubPetController({
     if (key !== lastSent) { lastSent = key; send('hub-pet:state', state); }
     scheduleDeadline();
     scheduleMuteExpiry(s, t);
+    scheduleFocusEnd(s, t);
     applyShowMode({ idleSec });
   }
 
@@ -506,12 +511,17 @@ function createHubPetController({
     return true;
   }
   // 被摸了（鼠标在身上来回蹭）：醒一分钟、冒爱心，记一次亲密度。3 秒内只算一次。
+  // 摸摸飘「+1」（2026-12-05）：摸摸（蹭两个来回、快捷钮、菜单）和摸头真的记上一次亲密度时，爱心旁飘个「+1」；
+  // 个人页没启动（拿不到等级）时亲密度记不上，不飘。抱抱照旧只冒爱心。
+  const profileOn = () => { try { const p = getProfile?.(); return !!(p && Number.isFinite(p.level)); } catch (_) { return false; } };
   let lastPetAt = 0;
-  function petted(motion = 'petted') {
+  function petted(motion = 'petted', { plus = motion === 'petted' } = {}) {
     const t = now();
     if (t - lastPetAt < 3000) return false;
     lastPetAt = t; pettedAt = clock();
-    if (motion) send('hub-pet:motion', { phase: motion });
+    const plusOn = plus === true && profileOn();
+    if (motion) send('hub-pet:motion', { phase: motion, ...(plusOn ? { plus: true } : {}) });
+    else if (plusOn) send('hub-pet:motion', { phase: 'plus' });
     try { onPetted?.(); } catch (_) {}
     evaluate();
     return true;
@@ -535,6 +545,44 @@ function createHubPetController({
     muteTimer = setTimeout(() => { muteTimer = null; muteDue = null; evaluate(); }, Math.min(2147483000, Math.max(50, due - t + 50)));
     muteTimer.unref?.();
   }
+  // 专注到点（2026-12-05）：小跳撒花，说一句「起来活动一下」，带「再来一轮 / 好的」。
+  // 重启后剩余时间照算（focusUntil 存在设置里）；Hub 关着期间过期、或到点很久才醒来的，不再提醒。
+  let focusTimer = null, focusDue = 0;
+  let focusNow = false;   // 已排了「马上收尾」的定时，别重复排
+  function scheduleFocusEnd(s, t) {
+    const due = Number(s.focusUntil) || 0;
+    // 已经过点（睡眠唤醒时旧定时器被冻住还剩余量）：丢掉旧定时，50ms 内收尾，不等它慢慢走到 10 分钟以外被判过期（v4 复审 P1-1）。
+    if (due && t >= due) {
+      if (focusNow && focusDue === due) return;
+      if (focusTimer) clearTimeout(focusTimer);
+      focusDue = due; focusNow = true;
+      focusTimer = setTimeout(() => { focusTimer = null; focusDue = 0; focusNow = false; focusEnded(); }, 50);
+      focusTimer.unref?.();
+      return;
+    }
+    if (due === focusDue && (focusTimer || !due)) return;
+    focusNow = false;
+    if (focusTimer) clearTimeout(focusTimer);
+    focusTimer = null; focusDue = due;
+    if (!due) return;
+    focusTimer = setTimeout(() => { focusTimer = null; focusDue = 0; focusEnded(); }, Math.min(2147483000, Math.max(50, due - t + 50)));   // 到点后 evaluate 里会走上面的「已过点」分支
+    focusTimer.unref?.();
+  }
+  function focusEnded() {
+    const until = Number(settings.get().focusUntil) || 0, t = clock();
+    if (!until || t < until) { evaluate(); return; }
+    settings.update({ focusUntil: 0 });
+    if (focusDueFresh(until, t) && started && alive()) {
+      pettedAt = clock();
+      const done = { id: 'focus-done-' + until, kind: 'chatter', ack: true, ms: 15000, title: '专注 25 分钟完成，起来活动一下吧',
+        chips: [{ id: 'again', label: '再来一轮' }, { id: 'ok', label: '好的' }] };
+      // 门禁不让说（静音、开会、全屏）时不撒花，只推那句话（v4 复审 P2-2、P1-2）。
+      if (gate([], done).ok) send('hub-pet:motion', { phase: 'cheer' });
+      speech.push(done);
+    }
+    evaluate();
+  }
+  function startFocus(on) { const t = clock(); settings.update({ focusUntil: on ? t + FOCUS_MS : 0 }); }
   function scheduleDeadline() {
     if (deadlineTimer) clearTimeout(deadlineTimer);
     deadlineTimer = null;
@@ -567,6 +615,15 @@ function createHubPetController({
       else speech.push({ id: 'ack-' + now() + '-' + (++ackSeq), kind: 'chatter', title: choice === 'done' ? '好，划掉了' : '好，10 分钟后再叫你', ack: true, ms: 2600 });
       evaluate();
       return ok;
+    }
+    // 专注到点那句的「再来一轮 / 好的」（2026-12-05）：不记进闲聊偏好。
+    if (/^focus-done-/.test(cur.id)) {
+      speech.takeCurrent();
+      pettedAt = clock();
+      if (choice === 'again') startFocus(true);
+      speech.push({ id: 'ack-' + now() + '-' + (++ackSeq), kind: 'chatter', title: choice === 'again' ? '好，再专注 25 分钟' : '好，伸个懒腰', ack: true, ms: 2600 });
+      evaluate();
+      return true;
     }
     speech.takeCurrent();
     const s = settings.get();
@@ -1129,6 +1186,8 @@ function createHubPetController({
         lastPetClick = t;
         // 2026-12-05：点在头上＝摸头（眯眼开心＋小爱心），点在肚子上＝戳一下（原来的三选一）。
         send('hub-pet:motion', { phase: 'poke', play: true, zone: zone === 'head' ? 'head' : 'belly' });
+        // 摸头也算摸了一下（记亲密度，和摸摸共用 3 秒一次的限制），成功时头顶爱心旁飘「+1」。
+        if (zone === 'head') petted(null, { plus: true });
         if (!settings.get().clickHinted) {
           settings.update({ clickHinted: true });
           speech.push({ id: 'click-hint', kind: 'chatter', sticky: true, title: settings.get().dblClick !== 'assistant' && todoCard.available()
@@ -1168,7 +1227,9 @@ function createHubPetController({
   let screenLocked = false;
   const onLock = () => { screenLocked = true; if (excursion) guardExcursion(); if (walkTimer) clearTimeout(walkTimer); walkTimer = null; };
   const onUnlock = () => { if (!screenLocked) return; screenLocked = false; scheduleWalk(WALK_RETRY); };
-  const POWER_EVENTS = [['lock-screen', onLock], ['suspend', onLock], ['unlock-screen', onUnlock], ['resume', onUnlock], ['unlock-screen', reTop], ['resume', reTop]];
+  // 唤醒、解锁后马上重算一次（专注过点、静音到期等定时器在睡眠中被冻住，v4 复审 P1-1）。
+  const onWake = () => { if (started && alive()) evaluate(); };
+  const POWER_EVENTS = [['lock-screen', onLock], ['suspend', onLock], ['unlock-screen', onUnlock], ['resume', onUnlock], ['unlock-screen', reTop], ['resume', reTop], ['unlock-screen', onWake], ['resume', onWake]];
   function scheduleWalk(range) {
     if (walkTimer) clearTimeout(walkTimer);
     walkTimer = null;
@@ -1194,7 +1255,7 @@ function createHubPetController({
     if (!alive() || !started || !win.isVisible?.()) return 'hidden';
     if (s.walk === false) return 'off';
     if (noticeOnly()) return 'notice-only';   // 只在提醒时出现：出来是为了提醒，不散步，免得滞留（Issue #32）
-    if (s.mode === 'quiet' || s.quietUntil > t || s.silentDate === localDateKey(t)) return 'quiet';
+    if (s.mode === 'quiet' || s.quietUntil > t || s.focusUntil > t || s.silentDate === localDateKey(t)) return 'quiet';
     if (meetingNow()) return 'meeting';
     if (fullscreen || screenFull || peekFrom) return 'fullscreen';
     if (rendererPrefs.reducedMotion) return 'reduced-motion';
@@ -1371,6 +1432,7 @@ function createHubPetController({
     return {
       role: { id: me.id, name: me.name, preview: me.preview || '' }, status, mode: s.mode, quick,
       modes: MODES.map(id => ({ id, label: MODE_LABELS[id], hint: MODE_HINTS[id] })),
+      focus: !!focusInfo(s, t), focusText: focusLabel(s, t),
       quietHour, quietUntilText: quietHour ? `${pad2(new Date(s.quietUntil).getHours())}:${pad2(new Date(s.quietUntil).getMinutes())}` : '',
       silentToday: s.silentDate === localDateKey(t), noticeOnly: s.showMode === 'notice', alwaysTop: s.alwaysTop !== false,
       actions: ASSISTANT_ACTIONS.map(a => ({ action: a.action, label: a.label })),
@@ -1462,6 +1524,7 @@ function createHubPetController({
     if (a.type === 'close') { hideMenu(); return; }
     if (a.type === 'mode' && MODE_SET.has(a.mode)) settings.update({ mode: a.mode });
     else if (a.type === 'quietHour') settings.update({ quietUntil: a.value ? t + 3600000 : 0 });
+    else if (a.type === 'focus') startFocus(!!a.value);   // 手动结束专注不撒花、不提醒
     else if (a.type === 'silentToday') settings.update({ silentDate: a.value ? localDateKey(t) : '' });
     else if (a.type === 'showMode') settings.update({ showMode: a.value ? 'notice' : 'always' });
     else if (a.type === 'alwaysTop') { settings.update({ alwaysTop: !!a.value }); topChanged(); }
@@ -1800,6 +1863,8 @@ function createHubPetController({
   function start() {
     if (!enabled() || started) return false;
     started = true;
+    // Hub 关着期间专注已经到点：过点很久的悄悄清掉、不补提醒；刚过点（10 分钟内）的留着，由 evaluate 的定时走 focusEnded 提醒一次（v4 复审 P2-1）。
+    { const f = Number(settings.get().focusUntil) || 0, t = clock(); if (f && f <= t && !focusDueFresh(f, t)) settings.update({ focusUntil: 0 }); }
     ensureWindow();
     noticeBus?.on?.('notice', onNotice);
     noticeBus?.on?.('reminders-changed', syncReminders);
@@ -1839,6 +1904,8 @@ function createHubPetController({
     deadlineTimer = null;
     if (muteTimer) clearTimeout(muteTimer);
     muteTimer = null; muteDue = null;
+    if (focusTimer) clearTimeout(focusTimer);
+    focusTimer = null; focusDue = 0; focusNow = false;
     if (autoRoleTimer) clearTimeout(autoRoleTimer);
     autoRoleTimer = null;
     if (flushTimer) clearTimeout(flushTimer);
@@ -1884,7 +1951,7 @@ function createHubPetController({
   // 低开销模式切换后立即重发一次状态（没开桌宠或还没启动时什么都不做）。
   function refreshLowOverhead() { if (enabled() && started && alive()) evaluate(); }
 
-  return { _todoCard: todoCard, _top: { apply: applyTop, tick: topTick, blocked: topBlocked, watching: () => !!topTimer, pending: () => ({ reTop: !!reTopTimer, restore: !!restoreTimer, delay: restoreDelay }), setScreenFull }, selfLikeChanged, start, stop, dispose, refreshLowOverhead, setSignal, setSettings, setProfile, celebrate, petted, roleList, notify, routeDesktopNotice, canNotify, sessionSeen, announceUpdate, isActive: () => enabled() && started && alive(), getWindow: () => win, getWindows: () => [win, menuWin].filter(Boolean), getSettings: () => settings.get(), _evaluate: evaluate, _speech: speech, _roles: roles, _reply: reply, _chatterTrack: chatterTrack,
+  return { _todoCard: todoCard, _top: { apply: applyTop, tick: topTick, blocked: topBlocked, watching: () => !!topTimer, pending: () => ({ reTop: !!reTopTimer, restore: !!restoreTimer, delay: restoreDelay }), setScreenFull }, selfLikeChanged, start, stop, dispose, refreshLowOverhead, setSignal, setSettings, setProfile, celebrate, petted, roleList, notify, routeDesktopNotice, canNotify, sessionSeen, announceUpdate, isActive: () => enabled() && started && alive(), getWindow: () => win, getWindows: () => [win, menuWin].filter(Boolean), getSettings: () => settings.get(), _evaluate: evaluate, _speech: speech, _roles: roles, _reply: reply, _menuAct: menuAct, _menuState: menuState, _chatterTrack: chatterTrack,
     _restoreRememberedRole: restoreRememberedRole, _autoRole: () => ({ ...autoRole }) };
 }
 

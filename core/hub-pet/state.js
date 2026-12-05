@@ -90,15 +90,21 @@ function decidePose(ctx = {}) {
 }
 
 // 硬门禁：命中时连正在显示的气泡也撤下（安静档、安静一小时、今天静音、全屏、开会）。
-const HARD_GATES = new Set(['quiet-mode', 'quiet-hour', 'silent-today', 'fullscreen', 'meeting', 'notification-mode']);
+const HARD_GATES = new Set(['quiet-mode', 'quiet-hour', 'silent-today', 'focus', 'fullscreen', 'meeting', 'notification-mode']);
+
+// 专注 25 分钟（2026-12-05）：和「安静一小时」一样不闲聊、普通通知只进小圆点；要紧的照常说——
+// 等你确认的会话、到点提醒（桌宠的和助理的），以及对用户刚点的东西的回应。
+const FOCUS_PASS_KINDS = new Set(['session-wait', 'reminder', 'hub-reminder']);
+const focusPasses = item => !!(item && (item.ack === true || FOCUS_PASS_KINDS.has(item.kind)));
 
 // 现在能不能开口；不能就只亮小圆点。返回 { ok, reason }。
-// settings：{ mode, quietUntil, silentDate }；ctx：{ now, pose, fullscreen }
+// settings：{ mode, quietUntil, focusUntil, silentDate }；ctx：{ now, pose, fullscreen }
 function speakGate(settings = {}, ctx = {}, spokenAt = [], item = null) {
   const now = Number(ctx.now) || Date.now();
   if (settings.mode === 'quiet') return { ok: false, reason: 'quiet-mode' };
   if (Number(settings.quietUntil) > now) return { ok: false, reason: 'quiet-hour' };
   if (settings.silentDate && settings.silentDate === localDateKey(now)) return { ok: false, reason: 'silent-today' };
+  if (Number(settings.focusUntil) > now && !focusPasses(item)) return { ok: false, reason: 'focus' };
   if (ctx.fullscreen) return { ok: false, reason: 'fullscreen' };
   // 开会录制中（2026-11-09）：屏幕可能正在共享，任何卡片都只亮小圆点，散会后点开看。
   if (ctx.meeting) return { ok: false, reason: 'meeting' };
@@ -142,8 +148,8 @@ class SpeechQueue {
     if (this.seen.size > 2000) this.seen.delete(this.seen.values().next().value);
     const entry = { id, kind: cleanText(item.kind, 32), title, text: String(item.text == null ? '' : item.text).slice(0, 4000), sessionId: cleanText(item.sessionId, 160) || null, sticky: item.sticky === true };
     if (item.notify !== true) {
-      // 闲聊的回应按钮与话术信息（2026-11-17 r27g）；到点提醒的「完成 / 10 分钟后」（done / snooze10，2026-11-26）；ack：回应后的一句，停留 ms 毫秒，不计入每小时开口次数，不能说时直接丢掉。
-      const chips = Array.isArray(item.chips) ? item.chips.filter(c => c && ['up', 'down', 'snooze', 'done', 'snooze10'].includes(c.id)).slice(0, 2).map(c => ({ id: c.id, label: cleanText(c.label, 12) })).filter(c => c.label) : [];
+      // 闲聊的回应按钮与话术信息（2026-11-17 r27g）；到点提醒的「完成 / 10 分钟后」（done / snooze10，2026-11-26）；专注到点的「再来一轮 / 好的」（again / ok，2026-12-05）；ack：回应后的一句，停留 ms 毫秒，不计入每小时开口次数，不能说时直接丢掉。
+      const chips = Array.isArray(item.chips) ? item.chips.filter(c => c && ['up', 'down', 'snooze', 'done', 'snooze10', 'again', 'ok'].includes(c.id)).slice(0, 2).map(c => ({ id: c.id, label: cleanText(c.label, 12) })).filter(c => c.label) : [];
       if (chips.length) entry.chips = chips;
       if (item.talk && typeof item.talk === 'object') entry.talk = { line: cleanText(item.talk.line, 40), type: cleanText(item.talk.type, 12), ctx: cleanText(item.talk.ctx, 20) };
       if (item.named === true) entry.named = true;
@@ -486,5 +492,6 @@ module.exports = {
   isNight,
   localDateKey,
   speakGate,
+  focusPasses,
   weeklyNudge,
 };
