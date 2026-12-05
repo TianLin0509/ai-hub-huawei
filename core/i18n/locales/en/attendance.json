@@ -1,0 +1,17 @@
+{
+  "// 考勤设置（#184）": "Attendance settings grouping and renamed flexible-hours window",
+  "标准工时制": "Standard working hours",
+  "弹性工作制（可选，与上面的核心工作时间是两回事）": "Flexible working hours (optional; separate from the core working hours above)",
+  "弹性制必在时段": "Flexible-hours required window",
+  "弹性制必在时段{0}": "Flexible-hours required window{0}",
+  "弹性制必在时段开始后才到": "Arrived after the required window began",
+  "弹性制必在时段结束前离开": "Left before the required window ended",
+  "弹性制必在时段 只在勾选弹性工作制后使用：晚于开始才到、早于结束就走的工作日会标出来提醒你。 不参与加班计算、不另扣时间；加班只按每天在岗时长减规定工时算。": "Flexible-hours required window Used only when flexible working hours is on: workdays where you arrive after it starts or leave before it ends are flagged as a reminder. It does not affect overtime and nothing is deducted; overtime is your daily time on site minus the required hours.",
+  "弹性制必在时段要填成 时:分": "Enter the flexible-hours required window as hh:mm",
+  "弹性制必在时段的开始要早于结束": "The flexible-hours required window must start before it ends",
+  "弹性制必在时段不能早于 05:00（05:00 前算前一天）": "The flexible-hours required window cannot start before 05:00 (earlier times count as the previous day)",
+  "弹性制必在时段 {0}–{1}：晚于开始才到、早于结束就走的工作日会标出来，只做提醒，不另扣时间。": "Flexible-hours required window {0}–{1}: workdays where you arrive after it starts or leave before it ends are flagged as a reminder only; nothing is deducted.",
+  "· {0} 天没覆盖弹性制必在时段": "· {0} days did not cover the required window",
+  "浅蓝块 = 弹性制必在时段 · 蓝线 = 工作日在岗（按时长算）· 橙线 = 周末/假日": "Light blue = required window · Blue line = time on site on workdays (counted by duration) · Orange line = weekends/holidays",
+  "午休按上面的「上午下班–下午上班」扣除；没覆盖弹性制必在时段的日子只标出来，不另扣。": "Lunch break is deducted using the morning end – afternoon start above; days that miss the required window are only flagged, nothing extra is deducted."
+}

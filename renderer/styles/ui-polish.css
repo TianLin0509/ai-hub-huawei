@@ -126,3 +126,19 @@
 :root:is([data-theme='dark'],[data-theme='codex']) :is(.session-project-filter select,.session-model-filter select) { background:var(--surface-sunken); color:var(--fg-default); border:1px solid var(--border-subtle); padding:4px 6px; border-radius:var(--radius-sm); }
 @media(max-width:900px) { .composer-secondary-actions { gap:5px; } :root:is([data-theme='dark'],[data-theme='codex']) .composer-hint { display:none; } }
 @media(prefers-reduced-motion:reduce) { .hub-button { transition:none; } }
+
+/* 深色皮肤的菜单悬停（#199，2026-12-06）：深色 / 冷杉下原来的悬停底色只比菜单底亮 5%–7%（半透明白），
+   同事反馈「鼠标移上去没有差异化背景色」。改为用该皮肤的强调色混进菜单底色，键盘聚焦同样高亮；危险项保持红色调；不可用项（:disabled、.disabled、aria-disabled）不高亮。
+   会话右键菜单、路径右键菜单、卡片选区菜单（.context-menu-item）、模型选择列表（.model-picker-item）、顶栏「更多」菜单共用。 */
+:root:is([data-theme='dark'],[data-theme='frost']) {
+  --menu-hover-bg: color-mix(in srgb, var(--brand) 20%, var(--surface-overlay, #1c2128));
+  --menu-hover-fg: var(--fg-strong, #f0f3f8);
+}
+:root:is([data-theme='dark'],[data-theme='frost']) :is(.context-menu-item,.model-picker-item,.header-overflow-menu button):not(.danger):not(:disabled):not(.disabled):not([aria-disabled='true']):is(:hover,:focus-visible) {
+  background: var(--surface-hover); /* 不支持 color-mix 时的回退 */
+  background: var(--menu-hover-bg);
+  color: var(--menu-hover-fg);
+}
+:root:is([data-theme='dark'],[data-theme='frost']) .context-menu-item.danger:not(:disabled):not(.disabled):is(:hover,:focus-visible) {
+  background: rgba(var(--rgb-danger, 248, 81, 73), 0.2);
+}

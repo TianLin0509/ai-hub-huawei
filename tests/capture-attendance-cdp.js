@@ -95,14 +95,18 @@ async function run() {
     await shot('03-首屏');
     await c.eval(`document.querySelector('#company-attendance-page .att-scroll').scrollTop=9999`); await shot('04-年度统计');
     await c.eval(`document.querySelector('#company-attendance-page .att-scroll').scrollTop=0`);
-    await clickSel('#company-attendance-page .att-day[data-date="2026-11-05"]');
-    await wait(`document.querySelector('#company-attendance-page .att-dpanel .att-tl')`, 'drawer time');
-    await shot('05-明细-时间轴');
-    await clickSel('#company-attendance-page [data-att="view"][data-v="ledger"]');
-    await wait(`document.querySelector('#company-attendance-page .att-ledger')`, 'ledger'); await shot('06-明细-账本');
-    await clickSel('#company-attendance-page [data-att="prev"]'); await shot('07-明细-上个月');
-    await clickSel('#company-attendance-page .att-x'); await sleep(300);
-    await clickSel('#company-attendance-page [data-att="settings"]'); await shot('08-设置');
+    // 明细抽屉点的是固定日期 11/05 的小卡片：跨月后首屏不再有这张卡，抽屉几步记下原因跳过，后面的设置截图照拍。
+    try {
+      await clickSel('#company-attendance-page .att-day[data-date="2026-11-05"]');
+      await wait(`document.querySelector('#company-attendance-page .att-dpanel .att-tl')`, 'drawer time');
+      await shot('05-明细-时间轴');
+      await clickSel('#company-attendance-page [data-att="view"][data-v="ledger"]');
+      await wait(`document.querySelector('#company-attendance-page .att-ledger')`, 'ledger'); await shot('06-明细-账本');
+      await clickSel('#company-attendance-page [data-att="prev"]'); await shot('07-明细-上个月');
+      await clickSel('#company-attendance-page .att-x'); await sleep(300);
+    } catch (error) { evidence.drawerSkipped = error.message; await c.eval(`document.querySelector('#company-attendance-page .att-x')?.click()`).catch(() => {}); }
+    const oneScreen = `(()=>{const p=document.querySelector('#company-attendance-page');const s=p&&p.querySelector('.att-scroll');const panel=p&&p.querySelector('[data-slot="panel"]');return {pageOverflow:p?p.scrollHeight-p.clientHeight:null,panelBottom:panel?Math.round(panel.getBoundingClientRect().bottom):null,viewport:innerHeight,docOverflow:document.documentElement.scrollHeight-innerHeight}})()`;
+    await clickSel('#company-attendance-page [data-att="settings"]'); await shot('08-设置'); evidence.settingsOneScreen = await c.eval(oneScreen);
     // 自定义核心工作时间：改成 08:30–12:00、13:00–17:30（满 8 小时），保存后加班口径与月净加班应跟着变。
     const netText = `document.querySelector('#company-attendance-page .att-kpi .v')?.textContent || ''`;
     evidence.workTime = { before: await c.eval(netText) };
@@ -113,13 +117,13 @@ async function run() {
     evidence.workTime.after = await c.eval(netText);
     evidence.workTime.rules = await c.eval(`document.querySelector('#company-attendance-page .att-rules')?.innerText || ''`);
     await c.eval(`(()=>{const r=document.querySelector('#company-attendance-page .att-rules');r&&r.scrollIntoView()})()`); await shot('10-加班口径-自定义后');
-    // 弹性工作制（2026-11-20）：恢复默认工作时间 → 勾选弹性制、核心时段 10:00–16:00、每天 8 小时 → 保存；月净加班应按在岗时长重算。
+    // 弹性工作制（2026-11-20）：恢复默认工作时间 → 勾选弹性制、弹性制必在时段 10:00–16:00、每天 8 小时 → 保存；月净加班应按在岗时长重算。
     evidence.flex = { fixedNet: await c.eval(`document.querySelector('#company-attendance-page .att-hero .v')?.textContent || ''`) };
     await clickSel('#company-attendance-page [data-att="settings"]'); await sleep(300);
     if (!(await c.eval(`!!document.querySelector('#company-attendance-page [data-x="on"]')`))) { await clickSel('#company-attendance-page [data-att="settings"]'); await sleep(300); }
     await clickSel('#company-attendance-page [data-att="worktime-reset"]');
     await clickSel('#company-attendance-page [data-x="on"]');
-    await shot('11-设置-弹性工作制');
+    await shot('11-设置-弹性工作制'); evidence.flexSettingsOneScreen = await c.eval(oneScreen);
     await clickSel('#company-attendance-page [data-att="save"]'); await sleep(800);
     await c.eval(`document.querySelector('#company-attendance-page .att-scroll').scrollTop=0`);
     await wait(`/弹性制/.test(document.querySelector('#company-attendance-page .att-hero-sub')?.textContent||'')`, 'flex hero', 10000);

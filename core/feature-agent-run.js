@@ -27,7 +27,10 @@ async function run(selected, prompt, { dataDir, signal, timeoutMs = 60000, env =
     if (route.viaProxy(source)) await require('./feature-agent-choice').ensureProxy(source);
     const tag = `feature-${crypto.randomUUID().slice(0, 8)}`;
     if (kind === 'claude') overlay = route.applyClaudeOnce(launchEnv, selected, { dataDir, tag });
-    else route.applyCodexOnce(launchEnv, selected, { dataDir, tag, cwd });
+    else {
+      if (!route.viaProxy(source) && route.connectionFor({ ...selected, kind })?.wireApi === 'chat') await require('./codex-chat-bridge').prepare();
+      route.applyCodexOnce(launchEnv, selected, { dataDir, tag, cwd });
+    }
   }
   if (kind === 'codex' && !launchEnv.CODEX_HOME) launchEnv.CODEX_HOME = require('./codex-usage-scope')
     .resolveCodexUsageScope(require('./hub-config').getConfig(), { hubDataDir: dataDir }).home;

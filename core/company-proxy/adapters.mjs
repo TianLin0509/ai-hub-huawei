@@ -109,10 +109,12 @@ export async function collectAnthropicMessage(response){
 
 // ---------- Codex (OpenAI Responses) ----------
 const RESPONSES_FIELDS=new Set(['model','input','instructions','stream','tools','tool_choice','parallel_tool_calls','temperature','max_output_tokens','reasoning','store','include']);
-function responsesText(parts){
+function responsesText(parts,keepImages=false){
   if(typeof parts==='string')return parts;
   if(!Array.isArray(parts))return '';
-  return parts.map(p=>['input_text','output_text','text'].includes(p?.type)&&typeof p.text==='string'?{type:'input_text',text:p.text}:{type:'input_text',text:placeholder(p?.type||'unknown')});
+  return parts.map(p=>['input_text','output_text','text'].includes(p?.type)&&typeof p.text==='string'?{type:'input_text',text:p.text}
+    :keepImages&&p?.type==='input_image'&&typeof p.image_url==='string'&&p.image_url?{type:'input_image',image_url:p.image_url,...(typeof p.detail==='string'?{detail:p.detail}:{})}
+    :{type:'input_text',text:placeholder(p?.type||'unknown')});
 }
 const summaryText=item=>Array.isArray(item?.summary)?item.summary.filter(p=>p?.type==='summary_text'&&typeof p.text==='string').map(p=>p.text).join(''):'';
 const CODEX_ITEMS=new Set(['reasoning','function_call','custom_tool_call','function_call_output','custom_tool_call_output','message']);
@@ -127,7 +129,7 @@ function normalizeCodexTools(tools){
   }
   return out;
 }
-export function createCodexAdapter({defaultModel,resolve=null,maxTokensCap=32768,maxReasoningItems=4096,maxReasoningBytes=64*1024*1024,onRequest=()=>{}}){
+export function createCodexAdapter({defaultModel,resolve=null,maxTokensCap=32768,maxReasoningItems=4096,maxReasoningBytes=64*1024*1024,onRequest=()=>{},keepImages=false,requireUpstreamModel=true,failureWho=''}){
   const store=new Map();let bytes=0;
   const toolArgs=new Map(); // call id -> original custom-tool argument text, newest maxReasoningItems kept
   const rememberToolArguments=(id,value)=>{toolArgs.delete(id);toolArgs.set(id,value);while(toolArgs.size>maxReasoningItems)toolArgs.delete(toolArgs.keys().next().value);};
@@ -149,8 +151,8 @@ export function createCodexAdapter({defaultModel,resolve=null,maxTokensCap=32768
       if(clean.tool_choice!==undefined&&typeof clean.tool_choice!=='string')clean.tool_choice='auto';
       const input=typeof clean.input==='string'?[{role:'user',content:clean.input}]:Array.isArray(clean.input)?clean.input:[];
       clean.input=input.filter(item=>object(item)&&(item.type===undefined||CODEX_ITEMS.has(item.type))).map(item=>{
-        if(!item.type||item.type==='message')return {...item,content:responsesText(item.content)};
-        if(item.type==='function_call_output'||item.type==='custom_tool_call_output')return {...item,output:responsesText(item.output)};
+        if(!item.type||item.type==='message')return {...item,content:responsesText(item.content,keepImages&&item.role==='user')};
+        if(item.type==='function_call_output'||item.type==='custom_tool_call_output')return {...item,output:responsesText(item.output,keepImages)};
         return item;
       });
       clean.reasoning={effort:'high'};
@@ -158,7 +160,7 @@ export function createCodexAdapter({defaultModel,resolve=null,maxTokensCap=32768
       // the client echoes back in the item's summary (Hub sends the whole thinking there). Tool history
       // without any reasoning item is normal when the model did not think (DeepSeek often does not).
       const converted=convertResponsesRequest(clean,{mapReasoning:()=>({thinking:{type:'enabled'},reasoning_effort:'high'}),
-        resolveReasoning:item=>store.get(item.id)??summaryText(item),resolveToolArguments:id=>toolArgs.get(id)});
+        resolveReasoning:item=>store.get(item.id)??summaryText(item),resolveToolArguments:id=>toolArgs.get(id),images:keepImages});
       // The verified Codex upstream contract requires exactly these controls.
       converted.tool_choice='auto';converted.parallel_tool_calls=true;delete converted.top_p;
       for(const t of converted.tools||[])if(t.function&&t.function.strict!==false)delete t.function.strict;
@@ -167,7 +169,7 @@ export function createCodexAdapter({defaultModel,resolve=null,maxTokensCap=32768
       onRequest({kind:'codex',model:converted.model,thinking:true});
       return tag(converted,'codex');
     },
-    convertResponse(response,options){return convertChatToResponses(response,{...options,rememberReasoning:remember,rememberToolArguments,requireUpstreamModel:true});},
+    convertResponse(response,options){return convertChatToResponses(response,{...options,rememberReasoning:remember,rememberToolArguments,requireUpstreamModel,failureWho});},
     stats:()=>({reasoningItems:store.size,reasoningBytes:bytes}),
   };
 }

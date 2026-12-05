@@ -3196,6 +3196,7 @@ app.whenReady().then(() => {
   t.unref?.();
 });
 app.on('will-quit', () => { try { childLifecycle.shutdownSync(); } catch (_) {} });
+app.once('will-quit', () => { try { require('./core/codex-chat-bridge').stop(); } catch (_) {} });
 app.whenReady().then(async () => {
   await companyProxyService.syncWithConfig();
   if (!getHubConfig().companyCli) return;

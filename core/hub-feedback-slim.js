@@ -64,7 +64,7 @@ function errorText(v) {
 }
 function parseLine(raw) {
   let s = String(raw || '').trim();
-  let at = null, level = '', failed = false;
+  let at = null, level = '', failed = false, ignore = false;
   const iso = /^\[?(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?)\]?\s*/.exec(s);
   if (iso) { at = Date.parse(iso[1].replace(' ', 'T')); s = s.slice(iso[0].length); }
   const brace = s.indexOf('{');
@@ -82,12 +82,15 @@ function parseLine(raw) {
           bits.push(ERROR_KEYS.has(k) ? String(v) : `${k}=${v}`);
         }
         if (obj.ok === false && bits.length) failed = true;
+        // v5.6.185 之前的 CodeAgent 读屏把「认不出输入框但照常发送」也记成 input-read-failed（Issue #17 已改记提示并限频）。
+        // 升级后 3 天内的旧行仍会被当报错、一攒几百条占满 Issue 的近期报错（RSI #149：×273）。这类旧行不算报错。
+        if (obj.event === 'input-read-failed' && obj.reason === 'frame-unrecognized' && obj.sendBlocked === false) ignore = true;
         const prefix = s.slice(0, brace).trim();
         s = [prefix, ...bits].filter(Boolean).join(' · ') || s;
       }
     } catch { /* 不是整行 JSON，按原文 */ }
   }
-  return { at: Number.isFinite(at) ? at : null, level, failed, text: s.replace(/\s+/g, ' ').trim() };
+  return { at: Number.isFinite(at) ? at : null, level, failed, ignore, text: s.replace(/\s+/g, ' ').trim() };
 }
 // 同类报错合并：数字、十六进制串、引号里的值都当成同一种。
 function errorKey(text) {
@@ -126,7 +129,8 @@ function keyErrors({ logsDir, dataDir, scenes = [], mention = '', now = Date.now
     try { rows = tailLines(log.file, READ_LINES, READ_BYTES, fsModule); } catch { continue; }
     for (const raw of rows) {
       if (raw.indexOf('{') < 0 && !ERROR_LINE.test(raw)) continue;
-      const { at, text, failed } = parseLine(raw);
+      const { at, text, failed, ignore } = parseLine(raw);
+      if (ignore) continue;
       // JSON 行只看说明字段（命令原文、窗口状态等其余字段不算），或结构上就是故障。
       if (!failed && (!ERROR_LINE.test(text) || NOT_ERROR.test(text))) continue;
       if (at && now - at > WINDOW_MS) continue;

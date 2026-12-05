@@ -167,3 +167,6 @@
 .att-field .att-time-row input.att-num{width:72px}
 .company-attendance-page .att-check.inline{margin:0 0 0 8px}
 .att-hint{font-size:var(--hw-fs-12);color:var(--hw-text-3)}
+/* 考勤设置分组（#184）：标准工时制与弹性工作制分开，免得「核心工作时间」和「弹性制必在时段」被当成一回事 */
+.att-settings .att-group{margin:4px 0 8px;font-size:var(--hw-fs-13);font-weight:600;color:var(--hw-text-1)}
+.att-settings .att-group-sep{margin-top:14px;padding-top:12px;border-top:1px solid var(--hw-line)}

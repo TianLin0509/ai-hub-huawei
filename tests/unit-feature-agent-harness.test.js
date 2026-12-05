@@ -201,8 +201,10 @@ test('单次执行器：自有接口直连（不拉反代），连接经 --setti
   assert.equal(await run({ kind: 'codex', source: 'api', profileId: 'p1', model: 'qwen3-coder' }, '问题', { dataDir: dir, runOnce, findCommand: () => 'fixture', env }), '答');
   const ce = calls.at(-1).env;
   assert.match(ce.CODEX_HOME, /feature-agent-codex/); assert.equal(ce.OPENAI_API_KEY, undefined);
+  assert.match(ce.NO_PROXY, /127.0.0.1/, '经本机转换口不走代理');
   const toml = fs.readFileSync(path.join(ce.CODEX_HOME, 'config.toml'), 'utf8');
-  assert.match(toml, /base_url = "https:\/\/grp\.example\/v1"/); assert.match(toml, /wire_api = "chat"/);
+  t.after(() => require('../core/codex-chat-bridge').stop());
+  assert.match(toml, /base_url = "http:\/\/127\.0\.0\.1:\d+\/c\/[0-9a-f]{24}\/v1"/); assert.match(toml, /wire_api = "responses"/);
   assert.equal(JSON.parse(fs.readFileSync(path.join(ce.CODEX_HOME, 'auth.json'), 'utf8')).OPENAI_API_KEY, 'sk-grp-0123456789');
 
   const dsh = require('../core/dsh-oneshot');

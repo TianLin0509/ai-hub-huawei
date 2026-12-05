@@ -499,7 +499,7 @@ test('Claude launch applies the selected API endpoint and token without inherite
   assert.equal(env.PATH, 'fixture-path');
 });
 
-test('real Codex API profile writer persists both protocols and keeps native history settings', t => {
+test('real Codex API profile writer persists both protocols and keeps native history settings', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-external-api-profile-'));
   const old = process.env.CLAUDE_HUB_DATA_DIR;
   process.env.CLAUDE_HUB_DATA_DIR = root;
@@ -517,13 +517,45 @@ test('real Codex API profile writer persists both protocols and keeps native his
   const file = path.join(home, 'config.toml');
   assert.match(fs.readFileSync(file, 'utf8'), /wire_api = "responses"/);
   fs.appendFileSync(file, '\n[tui]\nnotifications = false\n');
+  // Codex 已不认 wire_api = "chat"：chat 接口经 Hub 本机的 chat 协议转换口，Codex 侧仍写 responses（RSI #149）。
+  const bridge = require('../core/codex-chat-bridge');
+  t.after(() => bridge.stop());
+  await bridge.ensure();
   ensureCodexApiProfile({ ...cv, CODEX_API_WIRE_API: 'chat' }, path.join(root, 'work'));
   const content = fs.readFileSync(file, 'utf8');
-  assert.match(content, /wire_api = "chat"/);
-  assert.match(content, /base_url = "https:\/\/api\.example\.test\/v1"/);
+  assert.doesNotMatch(content, /wire_api = "chat"/);
+  assert.match(content, /wire_api = "responses"/);
+  assert.match(content, /base_url = "http:\/\/127\.0\.0\.1:\d+\/c\/[0-9a-f]{24}\/v1"/);
   assert.match(content, /model = "company-model"/);
   assert.match(content, /\[tui\]/);
   assert.equal(JSON.parse(fs.readFileSync(path.join(home, 'auth.json'), 'utf8')).OPENAI_API_KEY, cv.CODEX_API_KEY);
   assert.throws(() => ensureCodexApiProfile({ ...cv, CODEX_API_WIRE_API: 'invalid' }, root), /协议/);
   assert.equal(fs.readFileSync(file, 'utf8'), content);
+});
+
+test('RSI r1-b 审查 P1-1：按「API 账号」选 chat、全局不是 chat 时，启动前也会先起好转换口，第一次就写出转换口地址', async t => {
+  const profiles = require('../core/cli-api-profiles');
+  const bridge = require('../core/codex-chat-bridge');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-api-chat-profile-'));
+  t.after(async () => { await bridge.stop(); fs.rmSync(root, { recursive: true, force: true }); });
+  await bridge.stop();
+  let raw = addApiProfile({}, 'codex', 'resp');
+  raw = addApiProfile(raw, 'codex', 'chatty', { wireApi: 'chat' });
+  const chatId = raw.providers.codex.api_profiles.find(p => p.label === 'chatty').id;
+  raw = api.withSettings(raw, { kind: 'codex', profileAction: 'select', profileId: raw.providers.codex.api_profiles.find(p => p.label === 'resp').id });
+  assert.equal(raw.providers.codex.wire_api, 'responses', '全局协议不是 chat');
+  // 这次启动点名 chat 账号：协议取自账号本身（cli-api-profiles prepareLaunch），session-manager 据 opts 判断要先起转换口。
+  const opts = { cliApiProfileId: chatId };
+  assert.equal(bridge.wanted({ codexApiWireApi: 'responses' }, opts), true);
+  assert.equal(bridge.ready(), false);
+  await bridge.prepare();
+  const launch = profiles.prepareLaunch('codex', opts, { raw, dataDir: root, values: {} });
+  assert.equal(launch.values.CODEX_API_WIRE_API, 'chat');
+  const home = sessionHelpers().ensureCodexApiProfile(launch.values, root);
+  const toml = fs.readFileSync(path.join(home, 'config.toml'), 'utf8');
+  assert.match(toml, /base_url = "http:\/\/127\.0\.0\.1:\d+\/c\/[0-9a-f]{24}\/v1"/);
+  assert.match(toml, /wire_api = "responses"/);
+  // 转换口真没起来时给带原因的人话终态，不是「再点一次」。
+  await bridge.stop();
+  assert.throws(() => sessionHelpers().ensureCodexApiProfile(launch.values, root), /没能启动.*改回 responses/);
 });

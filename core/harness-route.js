@@ -69,6 +69,7 @@ function applyCodexOnce(env, sel, { dataDir, tag, cwd, raw } = {}) {
   env.CODEX_HOME = require('./codex-api-home').writeCodexApiHome(path.join(dataDir, 'feature-agent-codex', id), {
     baseUrl: c.baseURL, model: c.model, apiKey: c.apiKey, wireApi: c.wireApi, projectDir: cwd, requiresAuth: !!c.apiKey });
   for (const key of Object.keys(env)) if (/^OPENAI_/.test(key)) delete env[key];
+  require('./company-model-proxy').applyNoProxy(env); // chat 协议经本机转换口（127.0.0.1），不走代理
 }
 
 module.exports = { SOURCES, LABELS, TOOLS, viaProxy, connectionFor, claudeValues, applyClaudeOnce, applyCodexOnce };

@@ -45,9 +45,10 @@ const readJson = file => { try { return JSON.parse(fs.readFileSync(file, 'utf8')
 
 // 逐行读，needle 先在字节层筛一遍，日志动辄几 GB，绝大多数行不用解析。
 async function eachLine(file, needle, onLine) {
-  const needleBuf = Buffer.from(needle);
+  // needle 可以是一个或多个关键字，命中任一即解析
+  const needles = (Array.isArray(needle) ? needle : [needle]).map(n => Buffer.from(n));
   let carry = [];
-  const take = buf => { if (buf.includes(needleBuf)) { let r; try { r = JSON.parse(buf.toString('utf8')); } catch { return; } onLine(r); } };
+  const take = buf => { if (needles.some(n => buf.includes(n))) { let r; try { r = JSON.parse(buf.toString('utf8')); } catch { return; } onLine(r); } };
   for await (const chunk of fs.createReadStream(file, { highWaterMark: 1 << 20 })) {
     let start = 0, nl;
     while ((nl = chunk.indexOf(10, start)) !== -1) {
@@ -114,18 +115,32 @@ async function scanCodex(list, tally, ctx) {
   }
 }
 
+// DSH 终端会话的 Hub 事件日志（<会话 home>/.dsh/hub-events/*.jsonl）。用量在 assistant/message、compaction/summary 事件的 data.usage 里，
+// 出现在两种行：bound 行（接上会话时的历史快照，events 数组）和之后逐条追加的 event 行（单个 event）。
+// 只读 bound 行会漏掉新会话的全部用量——新召集的 DSH 会话接上时历史是空的，之后每轮都只写 event 行（#168）。
+// 去重按「DSH 会话号 + 事件序号」：同一会话每次重新接上都会新开一份日志并重放整段历史快照，按文件去重会重复计数。
+// stream 行里的 usage 帧与 event 行同一次请求，不重复计；第 1 轮的日志瘦身只删 stream 行，不影响这里。
 async function scanDsh(homes, tally, ctx) {
   const seen = new Set();
+  const take = (sessionId, e, fallbackModel, file) => {
+    const u = e?.data?.usage;
+    if (!u || !Number.isFinite(u.outputTokens)) return;
+    // 事件序号缺失时用「时间 + 类型」兜底，免得所有缺序号的事件都撞成同一个键
+    const key = (sessionId ? 's:' + sessionId : 'f:' + file) + ':' + (e.seq ?? `t${e.time}:${e.type}`);
+    if (seen.has(key)) return;
+    seen.add(key);
+    tally.add(parseTime(e.time), 'dsh', e.data.message?.source?.model || e.data.model || fallbackModel, '', { fresh: u.inputTokens, cached: u.cacheReadTokens, output: u.outputTokens });
+  };
   for (const home of homes) for (const file of walk(path.join(home, '.dsh', 'hub-events'), n => n.endsWith('.jsonl'), ctx.sinceMs)) {
     ctx.files++;
     try {
-      await eachLine(file, 'cacheReadTokens', r => {
-        for (const e of r?.events || []) {
-          const u = e?.data?.usage, key = file + ':' + e.seq;
-          if (!u || !Number.isFinite(u.outputTokens) || seen.has(key)) continue;
-          seen.add(key);
-          tally.add(parseTime(e.time), 'dsh', e.data.message?.source?.model || e.data.model || r.model, '', { fresh: u.inputTokens, cached: u.cacheReadTokens, output: u.outputTokens });
-        }
+      // 预筛用 outputTokens：没有缓存命中的请求不带 cacheReadTokens，按它筛会漏计。
+      // 事件自己没写模型时，用本文件最近一次 bound 行的模型兜底。
+      let boundModel;
+      await eachLine(file, ['outputTokens', '"type":"bound"'], r => {
+        if (r?.type === 'bound' && r.model) boundModel = r.model;
+        if (r?.type === 'event' && r.event) take(r.sessionId, r.event, r.model || boundModel, file);
+        else if (Array.isArray(r?.events)) for (const e of r.events) take(r.sessionId, e, r.model || boundModel, file);
       });
     } catch { ctx.errors++; }
   }

@@ -4,7 +4,14 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { Worker } = require('node:worker_threads');
 
+// 版本号保持 1：旧版程序读到别的版本号会当坏文件清空重写，回退一次就丢掉 90 天外的历史。
 const VERSION = 1;
+// 口径迁移记在 migrations 字段（旧版程序会忽略它）。
+// dsh-event-rows（2026-12-06，#168）：DSH 用量改为读逐轮事件、按会话去重。没做过这次迁移的账本，后台按 90 天重扫一次：
+// 重扫到的天里 DSH 以新结果为准（可能变小：旧扫描器把续接会话重放的历史重复计了），新结果为 0 时保留旧值（原始日志可能已清理），
+// 其余工具照旧取大；窗口外旧天保留。扫描有读不了的文件就不覆盖、不记完成，等下一个统计整点再试。
+const MIGRATION = 'dsh-event-rows';
+const MIGRATE_PROVIDER = 'dsh';
 const FIRST_DAYS = 90;   // 第一次把本机还留着的记录尽量算全
 const ROUTINE_DAYS = 4;  // 之后只重算最近几天
 const KEEP_DAYS = 400;
@@ -21,6 +28,19 @@ const dayTotal = rows => (rows || []).reduce((s, r) => s + r[3] + r[4] + r[5] + 
 function mergeDays(old, scanned) {
   const days = { ...old };
   for (const [day, rows] of Object.entries(scanned)) if (dayTotal(rows) >= dayTotal(days[day])) days[day] = rows;
+  return days;
+}
+// 版本迁移用：重扫到的天里，迁移涉及的工具（DSH）直接用新结果覆盖，其余工具的行按原规则整体取大。
+function migrateDays(old, scanned, provider = MIGRATE_PROVIDER) {
+  const days = { ...old };
+  const split = rows => [(rows || []).filter(r => r[0] !== provider), (rows || []).filter(r => r[0] === provider)];
+  for (const [day, rows] of Object.entries(scanned)) {
+    const [oldOther] = split(days[day]);
+    const [, oldMigrated] = split(days[day]);
+    const [newOther, newMigrated] = split(rows);
+    const other = dayTotal(newOther) >= dayTotal(oldOther) ? newOther : oldOther;
+    days[day] = [...other, ...(dayTotal(newMigrated) > 0 ? newMigrated : oldMigrated)];
+  }
   return days;
 }
 function slotTimes(now, offsets) {
@@ -56,12 +76,18 @@ class TokenUsageService {
     for (const t of this.timers) t.unref?.();
   }
   dispose() { for (const t of this.timers) { clearTimeout(t); clearInterval(t); } this.timers = []; void this.worker?.terminate(); }
-  tick() { if (this.ledger.syncedAt < lastSlot(this.now())) void this.sync('auto'); }
+  needsMigration() { return !(Array.isArray(this.ledger.migrations) && this.ledger.migrations.includes(MIGRATION)); }
+  // 迁移没成功时不每 10 分钟重扫 90 天：等下一个统计整点（12:30 / 23:30）再试。
+  tick() {
+    const due = this.ledger.syncedAt < lastSlot(this.now());
+    const migrate = this.needsMigration() && this.now() >= (this.migrateRetryAt || 0);
+    if (due || migrate) void this.sync(migrate ? 'migrate' : 'auto');
+  }
   state() {
     const cutoff = startOfDay(this.now()) - SHOW_DAYS * DAY_MS;
     const days = Object.fromEntries(Object.entries(this.ledger.days).filter(([d]) => dayStart(d) >= cutoff));
     return { days, syncedAt: this.ledger.syncedAt, trigger: this.ledger.trigger || '', files: this.ledger.files || 0, errors: this.ledger.errors || 0,
-      running: !!this.running, stage: this.stage, error: this.error, nextAt: nextSlot(this.now()), now: this.now() };
+      running: !!this.running, migrating: !!(this.running && this.migrating), stage: this.stage, error: this.error, nextAt: nextSlot(this.now()), now: this.now() };
   }
   runWorker(opts) {
     return new Promise((resolve, reject) => {
@@ -81,29 +107,35 @@ class TokenUsageService {
   sync(trigger = 'manual') {
     if (this.running) return this.running;
     const first = !this.ledger.syncedAt;
-    const sinceMs = startOfDay(this.now()) - ((first ? FIRST_DAYS : ROUTINE_DAYS) - 1) * DAY_MS;
-    this.error = ''; this.stage = '准备';
-    this.running = this.perform(trigger, sinceMs);
+    const migrate = this.needsMigration();
+    const sinceMs = startOfDay(this.now()) - ((first || migrate ? FIRST_DAYS : ROUTINE_DAYS) - 1) * DAY_MS;
+    this.error = ''; this.stage = '准备'; this.migrating = migrate;
+    this.running = this.perform(trigger, sinceMs, migrate);
     this.publish(this.state());
     return this.running;
   }
-  async perform(trigger, sinceMs) {
+  async perform(trigger, sinceMs, migrate = false) {
     try {
       const r = await this.runScan({ homeDir: this.homeDir, dataDir: this.dataDir, codeAgentDir: this.codeAgentDir(), sinceMs });
-      const days = mergeDays(this.ledger.days, r.days);
+      // 迁移这次有读不了的文件：照旧取大合并，不覆盖 DSH、不记完成（被锁的那部分不能永久少算）
+      const migrated = migrate && !(r.errors > 0);
+      const days = migrated ? migrateDays(this.ledger.days, r.days) : mergeDays(this.ledger.days, r.days);
       const keepFrom = startOfDay(this.now()) - KEEP_DAYS * DAY_MS;
       for (const d of Object.keys(days)) if (dayStart(d) < keepFrom) delete days[d];
-      this.ledger = { version: VERSION, days, syncedAt: this.now(), trigger, files: r.files, errors: r.errors };
+      const migrations = [...new Set([...(Array.isArray(this.ledger.migrations) ? this.ledger.migrations : []), ...(migrated ? [MIGRATION] : [])])];
+      this.ledger = { version: VERSION, days, syncedAt: this.now(), trigger, files: r.files, errors: r.errors, ...(migrations.length ? { migrations } : {}) };
       this.save();
+      if (migrate && !migrated) this.migrateRetryAt = nextSlot(this.now());
     } catch (e) {
       this.error = e.message || String(e);
       this.logger.warn('[token-usage] sync failed:', this.error);
+      if (migrate) this.migrateRetryAt = nextSlot(this.now());
     } finally {
-      this.running = null; this.stage = '';
+      this.running = null; this.stage = ''; this.migrating = false;
       this.publish(this.state());
     }
     return this.state();
   }
 }
 
-module.exports = { TokenUsageService, mergeDays, lastSlot, nextSlot };
+module.exports = { TokenUsageService, mergeDays, migrateDays, lastSlot, nextSlot, VERSION, MIGRATION };

@@ -67,6 +67,7 @@ function chartHtml(a, esc) {
 }
 
 function syncLine(data) {
+  if (data.running && data.migrating) return `统计口径更新（补上 DSH 会话用量），正在后台重新统计近 90 天 ${data.stage || ''}…约 1–2 分钟，不影响使用`;
   if (data.running) return `正在后台统计 ${data.stage || ''}…${data.syncedAt ? '约半分钟' : '第一次约 1–2 分钟'}，不影响使用`;
   const when = data.syncedAt ? (() => { const d = new Date(data.syncedAt); return `${d.getMonth() + 1}-${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())} 已统计`; })() : '还没有统计';
   return `${when} · 每天 12:30、23:30 自动`;

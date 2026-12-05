@@ -130,3 +130,12 @@ test('审查 #1：外发的一行摘要也脱敏，查到残留就不带', () =>
   assert.doesNotMatch(r.summary, /reviewOnlySecret1126|wangwu/);
   assert.deepEqual(leakCheck(r.summary, OPTS), []);
 });
+
+test('RSI #149：升级前的 CodeAgent 读屏旧行（认不出输入框但照常发送）不再当报错占满近期报错；真拦下发送的照收', () => {
+  const old = Array.from({ length: 30 }, (_, i) => `{"at":"${iso(100 + i)}","event":"input-read-failed","reason":"frame-unrecognized","stage":"check","sendBlocked":false}`);
+  const { dir, logs } = logsWith({ 'codeagent-input.log': [...old,
+    `{"at":"${iso(5)}","event":"input-read-failed","reason":"frame-unrecognized","stage":"clear","sendBlocked":true}`] });
+  const errs = keyErrors({ logsDir: logs, dataDir: dir, now: NOW, redactOpts: OPTS }).filter(e => /frame-unrecognized/.test(e.text));
+  assert.equal(errs.length, 1);
+  assert.equal(errs[0].count, 1);
+});

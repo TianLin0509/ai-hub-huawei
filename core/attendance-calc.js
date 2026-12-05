@@ -55,9 +55,9 @@ function normalizeFlex(f = {}) {
   const cs = toMinutes(src.coreStart ?? DEFAULT_FLEX.coreStart), ce = toMinutes(src.coreEnd ?? DEFAULT_FLEX.coreEnd);
   const hours = Number(src.dailyHours ?? DEFAULT_FLEX.dailyHours);
   let error = '';
-  if (cs == null || ce == null || cs >= 1440 || ce >= 1440) error = '核心时段要填成 时:分';
-  else if (cs >= ce) error = '核心时段的开始要早于结束';
-  else if (cs < 300) error = '核心时段不能早于 05:00（05:00 前算前一天）';
+  if (cs == null || ce == null || cs >= 1440 || ce >= 1440) error = '弹性制必在时段要填成 时:分';
+  else if (cs >= ce) error = '弹性制必在时段的开始要早于结束';
+  else if (cs < 300) error = '弹性制必在时段不能早于 05:00（05:00 前算前一天）';
   else if (!Number.isFinite(hours) || hours < 1 || hours > 16) error = '每日工时要在 1 到 16 小时之间';
   const okVals = !error;
   const flex = {

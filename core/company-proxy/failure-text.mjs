@@ -134,7 +134,18 @@ export function promptTooLongBody(status, text = '') {
 }
 
 /** After the stream started: why it broke, in plain words. */
-export function midStreamMessage(error, { timedOut = false } = {}) {
+export function midStreamMessage(error, { timedOut = false, who = '' } = {}) {
+  if (who) {
+    if (timedOut) return `${who}的回复中途超时断开，这一轮没有完成，请重试。`;
+    const raw = String(error?.message || error?.code || '');
+    const why = /DONE|finish_reason|Truncated|ended/i.test(raw) ? '接口的流没有正常结束'
+      : /JSON/i.test(raw) ? '接口发来了无法解析的内容'
+        : /tool/i.test(raw) ? '接口返回的工具调用不完整'
+          : /model identity/i.test(raw) ? '接口回答里的模型名和请求的不一致'
+            : /stream error|Upstream stream error/i.test(raw) ? '接口在流里报了错'
+              : '和接口的连接中途断开';
+    return `${who}的回复中途失败：${why}，这一轮没有完成，请重试。`;
+  }
   if (timedOut) return '公司模型的回复中途超时断开（超过了反代的等待时间），这一轮没有完成，请重试。';
   const raw = String(error?.message || error?.code || '');
   const why = /DONE|finish_reason|Truncated|ended/i.test(raw) ? '上游的流没有正常结束'

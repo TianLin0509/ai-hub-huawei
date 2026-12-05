@@ -1928,11 +1928,15 @@ class SessionManager extends EventEmitter {
     // Keep shell/hot-cache creation synchronous, but never build a cold AI launch
     // before the bounded capability probe finishes. Failed probes retain defaults.
     const capabilities = require('./cli-capabilities');
+    // Codex 这次可能走 chat 协议（全局设置、按 API 账号启动或恢复）：先等本机 chat 协议转换口就绪（最多 10 秒，
+    const chatBridge = isCodexCliKind(String(kind || '').replace(/-resume$/, '')) ? require('./codex-chat-bridge') : null;
+    const bridgeFirst = chatBridge && !chatBridge.ready() && chatBridge.wanted(getConfig(), opts) ? () => chatBridge.prepare() : null;
     if (capabilities.providerForKind(kind)) {
       let ready = false;
       try { ready = !!capabilities.snapshot(kind).help; } catch { /* Probe failure retains launch defaults. */ }
-      if (!ready) return Promise.resolve().then(() => capabilities.prepareForKind(kind)).catch(() => {}).then(launch);
+      if (!ready) return Promise.resolve().then(bridgeFirst).then(() => capabilities.prepareForKind(kind)).catch(() => {}).then(launch);
     }
+    if (bridgeFirst) return Promise.resolve().then(bridgeFirst).then(launch);
     return launch();
   }
 
@@ -2514,6 +2518,7 @@ class SessionManager extends EventEmitter {
       if (isCodex && isCodexApiBackend(cv)) {
           // Codex API 模式必须直连，否则代理 60s idle 切长任务
         clearProxyEnv(sessionEnv);
+        require('./company-model-proxy').applyNoProxy(sessionEnv); // chat 协议经本机转换口（127.0.0.1），不走代理
         sessionEnv.CODEX_HOME = getCodexApiHome();
       } else if (!(isCodex && cv.COMPANY_CLI)) {
         if (isCodex) {
@@ -2753,6 +2758,8 @@ class SessionManager extends EventEmitter {
       } else if (isCodexApiBackend(cv)) {
         // config.toml 里的默认模型也写这次选的那个（一个接口多个模型，R45-3 审查 P2-1）。
         sessionEnv.CODEX_HOME = ensureCodexApiProfile(cv.COMPANY_CLI && opts.model ? { ...cv, CODEX_API_MODEL: resolveCodexLaunchModel(cv, opts.model) } : cv, spawnCwd);
+        // chat 协议经本机转换口（127.0.0.1）：同事电脑普遍挂公司代理，Codex 连本机不能被代理环境变量带走。
+        require('./company-model-proxy').applyNoProxy(sessionEnv);
         // API 模式 codex 把 rollout 写到 isolated home（不写 ~/.codex/sessions）。
         // 记到 info 让 transcript-tap 注册时把这个 root 加进 CodexTap 的扫描列表。
         codexSessionsRoot = path.join(sessionEnv.CODEX_HOME, 'sessions');

@@ -154,6 +154,7 @@ async function main() {
     await c.eval(`(()=>{const b=document.querySelector('#mr-input-box');b.textContent='';b.dispatchEvent(new Event('input',{bubbles:true}));return true})()`);
     await c.send('Input.insertText', { text: 'abcde' });
     await sleep(400);
+    // #198 起群聊里「字数」只在超过 1200 字时出现：短输入看不到标签（null）是预期，不再当成读数失败。
     check.charChip = await c.eval(`(()=>{const t=(document.querySelector('#mr-input-preflight, .mr-input-preflight')||{}).textContent||'';const m=t.match(/字数\\s*(\\d+)/);return m?Number(m[1]):null})()`);
     check.questionNav = await c.eval(`(()=>{const r=document.querySelector('#mr-question-nav');return r?{hidden:r.hidden,buttons:r.querySelectorAll('.card-question-nav-track button').length}:null})()`);
     check.featureAgentBtn = await c.eval(`document.querySelectorAll('[data-feature-agent]').length`);

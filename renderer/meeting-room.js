@@ -5906,8 +5906,10 @@ if (typeof document !== 'undefined') (function () {
     }
     // 2026-07-20 maintainer [修#10]：空态降噪——引用 0 / 字数 0 不渲染 chip
     if (_gcQuoteChips.length) chips.push(_renderInputChip('引用', `${_gcQuoteChips.length}`, 'accent'));
-    if (charCount) chips.push(_renderInputChip('字数', `${charCount}`, charCount > _LONG_INPUT_CHAR_THRESHOLD ? 'warn' : ''));
-    if (_inputDraftByMeeting[current.id]) chips.push(_renderInputChip('草稿', '已保存', 'saved'));
+    // #198：群聊里「字数」只在超长时提醒、不显示「草稿 已保存」，首字输入时头部不再冒出标签（规则见 gc-composer-chips.js）。
+    const _chipRule = require('./gc-composer-chips');
+    if (_chipRule.showCharCount({ groupChat: !!current.groupChat, charCount, threshold: _LONG_INPUT_CHAR_THRESHOLD })) chips.push(_renderInputChip('字数', `${charCount}`, charCount > _LONG_INPUT_CHAR_THRESHOLD ? 'warn' : ''));
+    if (_chipRule.showDraftSaved({ groupChat: !!current.groupChat, hasDraft: !!_inputDraftByMeeting[current.id] })) chips.push(_renderInputChip('草稿', '已保存', 'saved'));
     // 2026-07-29 maintainer [群聊运行中可操作]：本轮有 AI 在跑 → 常驻一个明确的「停止本轮」入口。
     //   等价于用户在单 session 终端里按 ESC，只是一次批量下发给本轮所有在跑成员。
     //   输入框/发送按钮**不因此禁用**：运行中追加提问是支持的（后端抢占式结算）。

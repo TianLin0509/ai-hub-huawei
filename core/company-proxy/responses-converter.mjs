@@ -22,6 +22,17 @@ function text(parts) {
     return part.text;
   }).join('\n');
 }
+// 用户消息里带图（images 打开时）：转成 chat 的多段内容 [{type:'text'},{type:'image_url'}]；没有图时仍是一段文字。
+function userContent(parts, images) {
+  if (!images || !Array.isArray(parts) || !parts.some(part => part?.type === 'input_image')) return text(parts);
+  return parts.map(part => {
+    if (part?.type === 'input_image') {
+      if (typeof part.image_url !== 'string' || !part.image_url) throw error('Unsupported image content');
+      return { type: 'image_url', image_url: { url: part.image_url, ...(typeof part.detail === 'string' ? { detail: part.detail } : {}) } };
+    }
+    return { type: 'text', text: text([part]) };
+  });
+}
 // Custom tool input goes upstream as {"input": "..."}. When the original argument text from the
 // upstream turn is still known and says the same thing, it is replayed byte for byte.
 function customArguments(item, resolveToolArguments) {
@@ -34,7 +45,7 @@ function customArguments(item, resolveToolArguments) {
   }
   return JSON.stringify({ input: item.input });
 }
-export function convertResponsesRequest(body, { mapReasoning, mapText, resolveReasoning, resolveToolArguments } = {}) {
+export function convertResponsesRequest(body, { mapReasoning, mapText, resolveReasoning, resolveToolArguments, images = false } = {}) {
   if (!body || typeof body.model !== 'string') throw error('model is required', 400);
   for (const key of Object.keys(body)) {
     if (!requestFields.has(key)) throw error(`Unsupported request field: ${key}`);
@@ -60,7 +71,14 @@ export function convertResponsesRequest(body, { mapReasoning, mapText, resolveRe
     if (reasoning) { turn.reasoning_content = (turn.reasoning_content || '') + reasoning; reasoning = ''; }
     return turn;
   };
+  let toolImages = [];
+  const flushToolImages = () => {
+    if (!toolImages.length) return;
+    messages.push({ role: 'user', content: [{ type: 'text', text: 'Image(s) returned by the tool call above:' }, ...toolImages] });
+    toolImages = [];
+  };
   for (const item of input) {
+    if (item.type !== 'function_call_output' && item.type !== 'custom_tool_call_output') flushToolImages();
     if (item.type === 'reasoning') {
       const value = resolveReasoning?.(item);
       if (typeof value !== 'string') throw error('Reasoning item needs a verified replay mapping');
@@ -73,7 +91,15 @@ export function convertResponsesRequest(body, { mapReasoning, mapText, resolveRe
       (target.tool_calls ||= []).push({ id: item.call_id, type: 'function', function: { name: wireName(item.name, item.namespace), arguments: args } });
     } else if (item.type === 'function_call_output' || item.type === 'custom_tool_call_output') {
       turn = null; reasoning = ''; // 没挂上任何回答的半截思考（断流或被打断留下的）不串到下一轮
-      messages.push({ role: 'tool', tool_call_id: item.call_id, content: text(item.output) });
+      // 工具返回图片（Codex 的 view_image：会话里贴的图是以文件路径交给 Codex、由它读图的）：chat 的 tool 消息只收文字，
+      // 图片攒起来，等这一批工具结果都排完，再补一条 user 消息带上（images 打开时）。
+      const parts = Array.isArray(item.output) ? item.output : null;
+      if (images && parts && parts.some(part => part?.type === 'input_image')) {
+        const pics = userContent(parts, true).filter(part => part.type === 'image_url');
+        const words = parts.filter(part => part?.type !== 'input_image').map(part => text([part])).join('\n');
+        messages.push({ role: 'tool', tool_call_id: item.call_id, content: (words ? words + '\n' : '') + `[${pics.length} image(s) attached in the next message]` });
+        toolImages.push(...pics);
+      } else messages.push({ role: 'tool', tool_call_id: item.call_id, content: text(item.output) });
     } else if (!item.type || item.type === 'message') {
       if (!['system', 'developer', 'user', 'assistant'].includes(item.role)) throw error('Unsupported message role');
       if (item.role === 'assistant') {
@@ -82,11 +108,12 @@ export function convertResponsesRequest(body, { mapReasoning, mapText, resolveRe
         continue;
       }
       turn = null; reasoning = '';
-      messages.push({ role: item.role === 'developer' ? 'system' : item.role, content: text(item.content) });
+      messages.push({ role: item.role === 'developer' ? 'system' : item.role, content: item.role === 'user' ? userContent(item.content, images) : text(item.content) });
     } else throw error(`Unsupported input item: ${item.type}`);
   }
   // 结尾只剩一段思考、后面没有回答也没有工具调用：是上一次回答中途断流留下的半截（Codex 断流重发会把它带回来，
   // 11-28 黄区夜测 Codex·GLM 走网关重发 4 次都因此被拒 422）。这段思考没挂在任何工具调用上，丢掉让模型重新想即可。
+  flushToolImages();
   if (reasoning) reasoning = '';
   const result = { model: body.model, messages, stream: body.stream === true };
   if (body.tools) result.tools = toolEntries(body.tools).map(({ tool, namespace, wireName }) => {
@@ -120,7 +147,7 @@ export function convertResponsesRequest(body, { mapReasoning, mapText, resolveRe
   return result;
 }
 
-export async function convertChatToResponses(response, { signal, request, rememberReasoning, rememberToolArguments, requireUpstreamModel = false } = {}) {
+export async function convertChatToResponses(response, { signal, request, rememberReasoning, rememberToolArguments, requireUpstreamModel = false, failureWho = '' } = {}) {
   if (typeof requireUpstreamModel !== 'boolean') throw error('Invalid upstream model verification option');
   if (!response.ok) return response;
   if (!response.body || !(response.headers.get('content-type') || '').includes('text/event-stream')) throw error('Responses bridge requires Chat SSE', 502);
@@ -253,7 +280,7 @@ export async function convertChatToResponses(response, { signal, request, rememb
         // The client already has response.created: end the stream the protocol's way, with a readable reason.
         if (cancelled || signal?.aborted) { controller.error(failure); return; }
         try {
-          controller.enqueue(encoder.encode(responsesFailedEvent(midStreamMessage(failure), envelope('failed', usage), sequence++)));
+          controller.enqueue(encoder.encode(responsesFailedEvent(midStreamMessage(failure, { who: failureWho }), envelope('failed', usage), sequence++)));
           controller.close();
         } catch { controller.error(failure); }
       }

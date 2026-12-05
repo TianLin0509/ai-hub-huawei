@@ -84,8 +84,12 @@ async function main() {
     check(kind + ' 保存后 Key 输入已清空', await cdp.eval('document.querySelector("#company-api-dialog [name=apiKey]").value === ""'));
   }
   try {
-    hub = await launchIsolatedHub({ dataDir: data, port: await freePort(), label: 'external-api-m1', extraEnv: env });
-    cdp = await connectFirstPage(hub, target => /renderer[\\/]index\.html/.test(target.url));
+    hub = await launchIsolatedHub({ dataDir: data, port: await freePort(), label: 'external-api-m1', windowMode: 'hidden', extraEnv: env });
+    // 渲染页可能比 CDP 端口晚几秒出现（负载高的测试机上实测只试一次会报 No matching CDP target）：和其他实测脚本一样重试到 90 秒。
+    for (const end = Date.now() + 90000; !cdp;) {
+      try { cdp = await connectFirstPage(hub, target => /renderer[\\/]index\.html/.test(target.url)); }
+      catch (error) { if (Date.now() > end) throw error; await sleep(1000); }
+    }
     await until('!!window.__companyApiOpen && !!window.WorkspaceController', 'renderer ready');
     await until('document.querySelector(".new-session-option[data-kind=claude]")?.dataset.installed === "0"', 'missing CLI status');
     check('公司版未创建订阅额度侧栏', await cdp.eval('!document.querySelector("#account-quota-panel")?.textContent.trim()'));
@@ -167,7 +171,8 @@ async function main() {
       } else {
         check('Codex 子进程使用 Hub 隔离 API 目录', path.resolve(trace.codexHome) === path.join(data, 'codex-api-profile'));
         const config = fs.readFileSync(path.join(trace.codexHome, 'config.toml'), 'utf8');
-        check('Codex 启动时实际生成 chat 与自有 URL', /wire_api = "chat"/.test(config) && config.includes('https://api.example.test/v1'));
+        check('Codex 启动时 chat 接口改走本机转换口、Codex 侧仍是 responses', /wire_api = "responses"/.test(config) && !/wire_api = "chat"/.test(config)
+          && /base_url = "http:\/\/127\.0\.0\.1:\d+\/c\/[0-9a-f]{24}\/v1"/.test(config));
       }
     }
     // Removing the explicit override must not synthesize another endpoint,
