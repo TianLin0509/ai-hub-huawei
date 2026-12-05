@@ -89,7 +89,8 @@ async function runToolLoop(o = {}) {
   const step = rec => { steps.push(rec); try { o.onStep?.(rec); } catch { /* 回调出错不影响循环 */ } };
 
   try {
-    const route = await client.routeFor({ source, model: o.model || '', feature: f.id, signal: outer.signal });
+    let route = await client.routeFor({ source, model: o.model || '', feature: f.id, signal: outer.signal });
+    let rerouted = false;
     for (let n = 0; n < maxSteps; n++) {
       const left = deadline - Date.now();
       if (left <= 0) throw failure.fail('timeout', `整轮超过 ${Math.round(totalMs / 1000)} 秒`);
@@ -100,6 +101,12 @@ async function runToolLoop(o = {}) {
           signal: outer.signal, timeoutMs: left, queueMs: o.queueMs });
       } catch (e) {
         if (e?.featureFailure === 'timeout' && Date.now() >= deadline - 50) throw failure.fail('timeout', `整轮超过 ${Math.round(totalMs / 1000)} 秒`);
+        // 首次打开的竞态（同 client.runInterface）：没指定模型、默认模型在本账号下未注册时，等目录更新后换默认模型重试这一步，只试一次。
+        if (!o.model && !rerouted && source !== 'gateway' && client.isModelMissing(e)) {
+          // 重试的等待计入整轮时限：最多等剩余时间（且不超过 3 秒）。
+          const next = await client.rerouteAfterCatalog({ source, feature: f.id, signal: outer.signal, was: route.model, maxMs: Math.min(3000, deadline - Date.now() - 1000) });
+          if (next) { route = next; rerouted = true; n--; continue; }
+        }
         throw e;
       }
       const rec = { step: n, ms: r.ms, finish: r.finish, usage: r.usage, tools: r.toolCalls.map(c => c.function.name) };

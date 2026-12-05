@@ -44,6 +44,14 @@ const TOOLS_VERSION = 7;
 // 会话工具的接通判定（v3.1.1）：助理会话起来这么久还没收到工具进程的接通信号，就算「未接上」。
 const TOOLS_HELLO_GRACE_MS = 90000;
 const PREWARM_TTL_MS = 5 * 60000;
+const SAME_ASK_MS = 3000; // 同一句话短时间内重复进来当成同一问（#161）
+// 发送入口回报「提交内容和原文只差空白」（content-mismatch）：只信终端提交闭环的回执（终端里的 CLI 会把制表符等换成空格），
+// 原生后端的内容不符不算。这种情况问题已经进了会话。
+function arrivedWithWhitespaceDiff(receipt) {
+  if (!receipt || receipt.sendStatus !== 'content-mismatch' || receipt.notSent) return false;
+  if (['claude-stream-json', 'codex-app-server'].includes(receipt.source) || ['claude-stream-json', 'codex-app-server'].includes(receipt.acknowledgementSource)) return false;
+  return receipt.mode === 'closed-loop';
+}
 // 点「扫码登录」后多久还没出二维码算「慢」：再点一次就重开一个登录命令（2026-11-19）。
 const LOGIN_QR_SLOW_MS = 20000;
 const PREWARM_START_GRACE_MS = 90000;
@@ -1848,6 +1856,11 @@ class CompanyAssistant {
     const q = String(text || '').trim();
     if (!q) throw new Error('问题是空的');
     this.verifyTeamOwner({ teamOwner });
+    // 同一句话 3 秒内从同一入口又来一次（回车与按钮同时触发、界面重发），还在排队或在答：当成同一问，不再记第二条、不再发第二遍。
+    // 上一条已失败或已答完时照常再问（「重问」不受影响）。
+    const twin = [...this.chat()].reverse().find(c => c.q === q && (c.via || '') === (via === 'phone' || via === 'pet' ? via : '') && (c.entry || '') === (entry === 'ppt' ? entry : '')
+      && (c.teamOwner || '') === (teamOwner || '') && this.now() - (c.askedAt || 0) < SAME_ASK_MS && !['error', 'done'].includes(c.state));
+    if (twin) return twin;
     const feature = entry === 'ppt' && ['pptMake', 'pptImgtext'].includes(featureAgent) ? { featureAgent } : {};
     const item = { id: randomUUID(), q, state: 'queued', askedAt: this.now(), ...feature, ...(via === 'phone' || via === 'pet' ? { via } : {}), ...(entry === 'ppt' ? { entry } : {}), ...(teamOwner ? { teamOwner } : {}), ...(taskTitle ? { taskTitle } : {}) };
     this.saveChat([...this.chat(), item]);
@@ -2368,8 +2381,11 @@ class CompanyAssistant {
       if (!job.teamOwner && receipt?.notSent && ['cli-exited', 'no-session'].includes(receipt.code || receipt.error || receipt.sendStatus)) {
         this.resendOrFail(job, lane, laneName); return;
       }
-      if (!receipt || receipt.notSent || (receipt.ok === false && !receipt.unconfirmed && receipt.sendStatus !== 'stuck')) throw new Error(receipt?.message || receipt?.error || '问题没有发进助理会话');
-      job.deliveryUnconfirmed = !!receipt.unconfirmed || receipt.sendStatus === 'stuck';
+      // 终端里的 CLI 收到的原文只差空白（content-mismatch）：问题已经进了会话、它照常在答，按已送达等回答。
+      // 2026-12-04 反馈 #161：原来当成「没发进去」报失败，同事一点重问，会话里就出现两条同样的问题。
+      const arrivedWithDiff = arrivedWithWhitespaceDiff(receipt);
+      if (!receipt || receipt.notSent || (receipt.ok === false && !receipt.unconfirmed && receipt.sendStatus !== 'stuck' && !arrivedWithDiff)) throw new Error(receipt?.message || receipt?.error || '问题没有发进助理会话');
+      job.deliveryUnconfirmed = !!receipt.unconfirmed || receipt.sendStatus === 'stuck' || arrivedWithDiff;
       // 问题已送进 CodeAgent：界面从「CodeAgent 准备中」切到「正在查」，两段各自计时（2026-11-06 用户要进度可见）。
       job.sentAt = this.now(); // 回答时限从真正发进去算，等 CLI 就绪的时间不占
       if (job.type === 'chat') this.patchChat(job.chatId, { answeringAt: this.now() });

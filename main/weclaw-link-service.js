@@ -110,9 +110,9 @@ function stageInstaller(file, dataDir) {
 
 class WeclawLinkService {
   constructor({ dataDir, proxy, readEndpoint, listModels, fetchImpl = (...args) => fetch(...args), onChanged = () => {}, findInstall = link.findInstall, locateInstall = opts => link.locateInstall(opts), log = console,
-    openPath = async () => '不支持', openExternal = async () => {}, readVersion = () => link.readInstalledVersion(), findInstaller = () => link.findDownloadedInstaller(),
-    verifySignature = verifySameSigner, runInstaller = runSilentInstaller, stage = stageInstaller, probe = link.probeModel, relaunchDelayMs = 3000 }) {
-    Object.assign(this, { dataDir, proxy, readEndpoint, listModels, fetchImpl, onChanged, findInstall, locateInstall, log, openPath, openExternal, readVersion, findInstaller, verifySignature, runInstaller, stage, probe, relaunchDelayMs });
+    openPath = async () => '不支持', openExternal = async () => {}, readVersion = exe => link.readInstalledVersion({ exe }), findInstaller = () => link.findDownloadedInstaller(),
+    verifySignature = verifySameSigner, runInstaller = runSilentInstaller, stage = stageInstaller, probe = link.probeModel, relaunchDelayMs = 3000, resetVersionCache = () => link.resetFileVersionCache() }) {
+    Object.assign(this, { dataDir, proxy, readEndpoint, listModels, fetchImpl, onChanged, findInstall, locateInstall, log, openPath, openExternal, readVersion, findInstaller, verifySignature, runInstaller, stage, probe, relaunchDelayMs, resetVersionCache });
     this.upgrading = null; this.lastUpgrade = null; this.lastTest = null; this.testing = false; this.upgradeDone = null;
     // 测试用：AI_HUB_WECLAW_BASE 指向假的员工助手本机服务（tests/e2e-weclaw-page-cdp.js）。
     this.base = process.env.AI_HUB_WECLAW_BASE || '';
@@ -182,12 +182,12 @@ class WeclawLinkService {
       } catch (error) { this.lastError = error.message; }
       online = await link.readHealth(this.fetchImpl, base);
     }
-    const installed = install ? await Promise.resolve(this.readVersion()).catch(() => '') : '';
+    const installed = install ? await Promise.resolve(this.readVersion(install)).catch(() => '') : '';
     const pkg = this.findInstaller();
     const latest = pkg?.version || '';
     const models = this.listModels().map(m => ({ id: m.id, label: m.label || m.id }));
     return { ok: true, available: true, installed: !!install, running: !!base, online, enabled: state.enabled, allowPool: state.allowPool,
-      version: { installed, latest, upgradeAvailable: !!(installed && latest && link.compareVersions(latest, installed) > 0) },
+      version: { installed, latest, upgradeAvailable: link.isNewerVersion(latest, installed) },
       upgrading: !!this.upgrading, lastUpgrade: this.lastUpgrade, lastTest: this.lastTest, testing: !!this.testing,
       pendingRemove: state.pendingRemove, linked, preview, proxy: { port: proxy.port, state: proxy.state, message: proxy.message }, models,
       stale: state.enabled && linked.present && !current,
@@ -227,12 +227,14 @@ class WeclawLinkService {
       this.upgradeDone = Promise.resolve().then(() => this.runInstaller(staged)).then(async code => {
         if (code !== 0) { this.lastUpgrade = { ok: false, at: Date.now(), version: pkg.version, error: code === 1223 ? '没有获得管理员权限，升级已取消' : `安装程序退出码 ${code}` }; return; }
         this.lastUpgrade = { ok: true, at: Date.now(), version: pkg.version };
+        // 装完立刻作废版本缓存（文件版本、60 秒登记缓存）：不然页面继续显示旧版本，或把装机瞬间读到的空值记 10 分钟。
+        this.resetVersionCache();
         await new Promise(r => setTimeout(r, this.relaunchDelayMs));
         if (!(await this.locate())) {
           try { await this.open(); } catch (error) { this.lastUpgrade.relaunchError = `升级完成，但没能自动重新打开员工助手：${error.message}`; }
         }
       }).catch(error => { this.lastUpgrade = { ok: false, at: Date.now(), version: pkg.version, error: error.message }; })
-        .finally(() => { this.upgrading = null; this.onChanged(); });
+        .finally(() => { try { this.resetVersionCache(); } catch { /* 缓存清不掉下次照常过期 */ } this.upgrading = null; this.onChanged(); });
       return { ok: true, started: true, version: pkg.version };
     } catch (error) {
       this.upgrading = null;

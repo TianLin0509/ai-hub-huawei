@@ -565,7 +565,7 @@ function openLoginWindow(dataDir, id, config, { env = process.env, spawnFn = req
   }
   if (process.platform !== 'win32') throw new Error('号池登录只支持 Windows');
   if (!require('./community-setup').findCommand('codeagent', { ...env, AI_HUB_CODEAGENT_COMMAND: config.command || env.AI_HUB_CODEAGENT_COMMAND })) {
-    throw new Error('CodeAgent 未安装，请先在 Hub 中查看安装说明，安装后重新检测');
+    throw new Error('CodeAgent 未安装，请先到「账号」页的「连接与安装」安装，装好后重新检测');
   }
   const childEnv = { ...env, [config.configDirEnv]: dir };
   require('./codeagent-launch-env').applyAccountEnv(childEnv, { ...config, configDir: dir });

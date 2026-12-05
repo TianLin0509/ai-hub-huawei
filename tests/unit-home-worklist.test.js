@@ -126,6 +126,17 @@ test('「还没连上 AI」：没有能用的模型时出提示行，公司版�
   assert.equal(none.ready, false);
   assert.equal(none.hint.mode, 'api-key');
   assert.match(connect.hintHtml(none.hint), /保存并继续/);
+  // 验证失败（如连不上网关，报错让人「点重试」）后按钮就叫「重试」；粘空 key 的提示不算失败。
+  assert.match(connect.hintHtml(none.hint, { failed: true, error: '连不上网关：…连上内网后点「重试」。' }), /data-home-connect="save"[^>]*>重试</);
+  assert.match(connect.hintHtml(none.hint, { error: '先粘贴部门发的 API key。' }), /data-home-connect="save"[^>]*>保存并继续</);
+  assert.match(connect.hintHtml(none.hint, { busy: true, failed: true }), />正在验证…</);
+  // 失败标记只由「保存」失败置上；用检测到的 key 失败、连上后都清掉
+  const src = require('fs').readFileSync(require('path').join(__dirname, '..', 'renderer', 'home-connect-hint.js'), 'utf8');
+  assert.match(src, /state\.failed = action === 'save'; return; \}/);
+  assert.match(src, /if \(state\.view\.ready\) \{ state\.error = ''; state\.draft = ''; state\.failed = false; \}/);
+  const inline = require('fs').readFileSync(require('path').join(__dirname, '..', 'renderer', 'api-gateway-inline.js'), 'utf8');
+  assert.match(inline, /state\.failed = what === 'save'; return; \}/);
+  assert.match(inline, /state\.open = true; state\.error = ''; state\.failed = false;/);
   const found = connect.connectView({ providers: [{ id: 'claude', installed: true }], gateway: { keySet: false }, found: [{ id: 'k1', source: 'Cherry Studio', masked: 'sk-…ab' }], isCompany: true, computeSteps });
   assert.match(connect.hintHtml(found.hint), /用检测到的 key/);
   const ready = connect.connectView({ providers: [{ id: 'claude', installed: true }, { id: 'codex', installed: true }], gateway: { keySet: true, models: ['m1'], choices: [{ id: 'm1' }], model: 'm1' }, isCompany: true, computeSteps });

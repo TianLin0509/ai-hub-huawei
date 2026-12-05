@@ -234,10 +234,41 @@ function findDownloadedInstaller({ env = process.env, readdir = fs.readdirSync }
   } catch { /* 没有缓存目录 */ }
   return best;
 }
-/** 已装版本：读卸载登记里 UniAssistant 的 DisplayVersion（reg.exe，隐藏窗口）。 */
-function readInstalledVersion({ execFile = require('node:child_process').execFile } = {}) {
-  const keys = ['HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\UniAssistant',
-    'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\UniAssistant', 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\UniAssistant'];
+/**
+ * 员工助手版本号的真实写法（12-06 真机取证，7.11.100）：
+ *   卸载登记 / 安装包名 7.11.100-1130；主程序 ProductVersion 7.11.100.1；FileVersion 7.11.100-1130.1。
+ * 统一成「前三段 + 构建号」：带「-构建号」的取构建号（其后的 .1 是文件修订号，不算）；
+ * 纯四段数字（ProductVersion）的第 4 段是修订号，不当构建号。纯函数，单测用。
+ */
+function canonicalVersion(v) {
+  const m = /^(\d+)\.(\d+)\.(\d+)(?:-(\d+))?/.exec(String(v || '').trim());
+  if (!m) return null;
+  return { triple: [Number(m[1]), Number(m[2]), Number(m[3])], build: m[4] != null ? Number(m[4]) : null };
+}
+/** 1 = a 比 b 新，-1 = 旧，0 = 同一版。前三段不同按前三段；相同且两边都有构建号才比构建号，否则算同一版。 */
+function compareRelease(a, b) {
+  const x = canonicalVersion(a), y = canonicalVersion(b);
+  if (!x || !y) return compareVersions(a, b);
+  for (let i = 0; i < 3; i++) if (x.triple[i] !== y.triple[i]) return x.triple[i] > y.triple[i] ? 1 : -1;
+  if (x.build != null && y.build != null && x.build !== y.build) return x.build > y.build ? 1 : -1;
+  return 0;
+}
+/** 「latest 是否比 installed 新」（决定是否提示升级）。 */
+function isNewerVersion(latest, installed) {
+  if (!latest || !installed) return false;
+  return compareRelease(latest, installed) > 0;
+}
+
+// 已装版本（2026-12-05 反馈 #180：员工助手已自升到 7.11.122，HUB-H 仍按旧版本判断）。
+// 卸载登记可能有多份（每台机器一份、每个用户一份），员工助手自己升级后旧的那份不一定改，
+// 原来「找到第一份就用」会一直读到旧号。现在：
+// ① 三处卸载登记都读，取最高；② 再读主程序文件自带的版本号——这是磁盘上真正在跑的那份，最不会过期；
+// 主程序版本比登记新时以它为准；主版本号和登记对不上（读到的不像员工助手自己的版本）时不采用。
+const UNINSTALL_KEYS = ['HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\UniAssistant',
+  'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\UniAssistant', 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\UniAssistant'];
+const REGISTRY_CACHE_MS = 60 * 1000;
+let registryCache = { at: 0, list: null, pending: null };
+function queryRegistryVersions(execFile) {
   const one = key => new Promise(resolve => {
     try {
       execFile('reg', ['query', key, '/v', 'DisplayVersion'], { windowsHide: true, timeout: 5000 }, (error, stdout) => {
@@ -246,8 +277,68 @@ function readInstalledVersion({ execFile = require('node:child_process').execFil
       });
     } catch { resolve(''); }
   });
-  return keys.reduce((p, key) => p.then(found => found || one(key)), Promise.resolve(''));
+  return Promise.all(UNINSTALL_KEYS.map(one)).then(list => list.filter(Boolean));
 }
+function readRegistryVersions({ execFile, query = queryRegistryVersions, now = Date.now } = {}) {
+  if (execFile) return queryRegistryVersions(execFile);
+  if (registryCache.list && now() - registryCache.at < REGISTRY_CACHE_MS) return Promise.resolve(registryCache.list);
+  if (!registryCache.pending) {
+    registryCache.pending = Promise.resolve().then(() => query(require('node:child_process').execFile))
+      .then(list => { registryCache = { at: now(), list, pending: null }; return list; })
+      .catch(() => { registryCache.pending = null; return []; });
+  }
+  return registryCache.pending;
+}
+// 主程序文件版本：PowerShell 读 VersionInfo（隐藏窗口、不读用户配置，路径经环境变量传，不拼进命令行）。先 FileVersion（带构建号）后 ProductVersion。
+const FILE_VERSION_SCRIPT = "$ErrorActionPreference='SilentlyContinue'; $v=(Get-Item -LiteralPath $env:WECLAW_EXE).VersionInfo; [Console]::Out.Write(\"$($v.FileVersion)|$($v.ProductVersion)\")";
+function runFileVersionScript(exe, execFile = require('node:child_process').execFile) {
+  return new Promise(resolve => {
+    try {
+      execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', FILE_VERSION_SCRIPT],
+        { windowsHide: true, timeout: 10000, encoding: 'utf8', env: { ...process.env, WECLAW_EXE: exe } }, (_error, stdout) => resolve(String(stdout || '')));
+    } catch { resolve(''); }
+  });
+}
+/**
+ * "FileVersion|ProductVersion" → 与登记同一写法：有构建号给「三段-构建号」（7.11.100-1130.1 → 7.11.100-1130），
+ * 只有四段数字给前三段（7.11.100.1 → 7.11.100）。都读不出返回空串。纯函数，单测用。
+ */
+function normalizeFileVersion(text) {
+  const parsed = String(text || '').split('|').map(x => canonicalVersion(x.trim().replace(/,\s*/g, '.')));
+  const pick = parsed.find(c => c && c.build != null) || parsed.find(c => c && c.triple.some(n => n > 0));
+  return pick ? pick.triple.join('.') + (pick.build != null ? '-' + pick.build : '') : '';
+}
+// 文件没变（大小与修改时间相同）就不重读；读失败或超时的空结果 10 分钟后再试，不一直记着空值。
+const FILE_VERSION_EMPTY_RETRY_MS = 10 * 60 * 1000;
+let fileVersionCache = { key: '', version: '', at: 0 };
+async function readFileVersion(exe, { stat = fs.statSync, query = runFileVersionScript, platform = process.platform, now = Date.now } = {}) {
+  if (!exe || platform !== 'win32') return '';
+  let key = '';
+  try { const st = stat(exe); key = `${exe}|${st.size}|${st.mtimeMs}`; } catch { return ''; }
+  if (fileVersionCache.key === key && (fileVersionCache.version || now() - fileVersionCache.at < FILE_VERSION_EMPTY_RETRY_MS)) return fileVersionCache.version;
+  const version = normalizeFileVersion(await Promise.resolve(query(exe)).catch(() => ''));
+  fileVersionCache = { key, version, at: now() };
+  return version;
+}
+/** 多处来源合成一个已装版本。纯函数，单测用。返回 { version, source }。 */
+function pickInstalledVersion(registry = [], fileVersion = '') {
+  const reg = registry.filter(Boolean).reduce((best, v) => (!best || compareRelease(v, best) > 0 ? v : best), '');
+  const file = canonicalVersion(fileVersion), regC = canonicalVersion(reg);
+  // 兜底：主版本号对不上（读到的可能是别的组件或外壳的版本）就不信文件版本
+  const fileUsable = !!file && (!regC || file.triple[0] === regC.triple[0]);
+  if (fileUsable && (!reg || compareRelease(fileVersion, reg) > 0)) return { version: fileVersion, source: 'file' };
+  return { version: reg, source: reg ? 'registry' : '' };
+}
+/** 已装版本：卸载登记（取最高）+ 主程序文件版本，见上。exe 不传时只看登记。 */
+async function readInstalledVersion({ exe = '', execFile, readFile = readFileVersion } = {}) {
+  const [registry, fileVersion] = await Promise.all([
+    readRegistryVersions(execFile ? { execFile } : {}).catch(() => []),
+    exe ? Promise.resolve(readFile(exe)).catch(() => '') : '',
+  ]);
+  return pickInstalledVersion(registry, fileVersion).version;
+}
+/** 测试用：清掉版本缓存。 */
+function resetFileVersionCache() { fileVersionCache = { key: '', version: '', at: 0 }; registryCache = { at: 0, list: null, pending: null }; }
 
 /** 「试一次」：按员工助手同样的方式（OpenAI 兼容、流式）经 HUB-H 代理发一句话，量首字和总耗时。 */
 async function probeModel({ fetchImpl = fetch, port, key, model, now = () => Date.now(), timeoutMs = 60000 }) {
@@ -291,4 +382,4 @@ async function probeModel({ fetchImpl = fetch, port, key, model, now = () => Dat
 
 module.exports = { PROVIDER_ID, PROVIDER_NAME, PIN_PERSONAL, installPaths, findInstall, locateInstall, installCandidates, resetLocated, EXE_NAME, LOCATE_SCRIPT, readState, writeState, statePath,
   apiKey, providerModels, buildProvider, findAgentBase, describeLinked, readLinked, readProvider, matchesExpected, applyProvider, toggleProvider, removeProvider,
-  readModels, readHealth, compareVersions, upgradeCacheDir, findDownloadedInstaller, readInstalledVersion, probeModel };
+  readModels, readHealth, compareVersions, compareRelease, canonicalVersion, isNewerVersion, readRegistryVersions, upgradeCacheDir, findDownloadedInstaller, readInstalledVersion, readFileVersion, normalizeFileVersion, pickInstalledVersion, resetFileVersionCache, probeModel };

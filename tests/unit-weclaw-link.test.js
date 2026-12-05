@@ -442,3 +442,167 @@ test('签名核对脚本：结果用 JSON 回传、主题由 Windows 按 RDN 拆
   assert.equal((await reply('Valid|NotSigned|x|y')).ok, false, '不是 JSON：不装');
   assert.equal((await verifySameSigner('pkg.exe', '')).ok, false);
 });
+
+// ---- Issue #180：员工助手已自升到 7.11.122，HUB-H 仍按旧版本判断 ----
+test('#180 版本按数字逐段比，不按字符串比', () => {
+  assert.equal(link.compareVersions('7.11.122', '7.11.100'), 1);
+  assert.equal(link.compareVersions('7.11.100', '7.11.99'), 1);
+  assert.equal(link.compareVersions('7.11.99', '7.11.100'), -1);
+  assert.equal(link.compareVersions('7.11.122-1204', '7.11.100-1130'), 1);
+  assert.equal(link.isNewerVersion('7.11.122-1204', '7.11.100-1130'), true);
+  assert.equal(link.isNewerVersion('7.11.100', '7.11.99'), true);
+  // 主程序文件版本只有三段：同一版带构建后缀的安装包不算新版
+  assert.equal(link.isNewerVersion('7.11.122-1204', '7.11.122'), false);
+  assert.equal(link.isNewerVersion('7.11.122-1204', '7.11.122-1204'), false);
+  assert.equal(link.isNewerVersion('', '7.11.122'), false);
+  assert.equal(link.isNewerVersion('7.11.122', ''), false);
+});
+
+test('#180 主程序文件版本规整：去掉末尾 .0，空值与乱码读不出', () => {
+  assert.equal(link.normalizeFileVersion('7.11.122.0|7.11.122.0'), '7.11.122');
+  assert.equal(link.normalizeFileVersion('|7.11.122.0'), '7.11.122');
+  assert.equal(link.normalizeFileVersion('7.11.122.5|'), '7.11.122', '第 4 段是修订号，不当构建号');
+  assert.equal(link.normalizeFileVersion('7, 11, 122, 0'), '7.11.122');
+  assert.equal(link.normalizeFileVersion('0.0.0.0|'), '');
+  assert.equal(link.normalizeFileVersion(''), '');
+});
+
+test('#180 已装版本：卸载登记多份取最高；主程序更新而登记还是旧号时以主程序为准', () => {
+  assert.deepEqual(link.pickInstalledVersion(['7.11.100-1130', '7.11.122-1204'], ''), { version: '7.11.122-1204', source: 'registry' });
+  assert.deepEqual(link.pickInstalledVersion(['7.11.100-1130'], '7.11.122'), { version: '7.11.122', source: 'file' });
+  // 同一版：保留登记里带构建后缀的完整写法
+  assert.deepEqual(link.pickInstalledVersion(['7.11.122-1204'], '7.11.122'), { version: '7.11.122-1204', source: 'registry' });
+  assert.deepEqual(link.pickInstalledVersion([], '7.11.122'), { version: '7.11.122', source: 'file' });
+  assert.deepEqual(link.pickInstalledVersion([], ''), { version: '', source: '' });
+});
+
+test('#180 readInstalledVersion：三处登记都读（不再找到第一份就停），并读主程序版本', async () => {
+  const queried = [];
+  const execFile = (cmd, args, _o, cb) => {
+    queried.push(args[1]);
+    const ver = /WOW6432Node/.test(args[1]) ? '7.11.100-1130' : /HKCU/.test(args[1]) ? '7.11.122-1204' : '';
+    if (!ver) return cb(new Error('not found'), '');
+    cb(null, `\r\n${args[1]}\r\n    DisplayVersion    REG_SZ    ${ver}\r\n`);
+  };
+  assert.equal(await link.readInstalledVersion({ execFile }), '7.11.122-1204');
+  assert.equal(queried.length, 3);
+  const onlyOld = (c, a, o, cb) => (/WOW6432Node/.test(a[1]) ? cb(null, '    DisplayVersion    REG_SZ    7.11.100-1130') : cb(new Error('x'), ''));
+  const seen = [];
+  const v = await link.readInstalledVersion({ execFile: onlyOld, exe: 'X:/fake/WeClaw Desktop.exe', readFile: async exe => { seen.push(exe); return '7.11.122'; } });
+  assert.equal(v, '7.11.122');
+  assert.deepEqual(seen, ['X:/fake/WeClaw Desktop.exe']);
+});
+
+test('#180 主程序版本按文件大小+修改时间缓存，文件变了才重读', async () => {
+  link.resetFileVersionCache();
+  let calls = 0, mtimeMs = 1;
+  const opts = { platform: 'win32', stat: () => ({ size: 10, mtimeMs }), query: async () => { calls += 1; return calls === 1 ? '7.11.100.0|' : '7.11.122.0|'; } };
+  assert.equal(await link.readFileVersion('X:/fake/a.exe', opts), '7.11.100');
+  assert.equal(await link.readFileVersion('X:/fake/a.exe', opts), '7.11.100');
+  assert.equal(calls, 1);
+  mtimeMs = 2;
+  assert.equal(await link.readFileVersion('X:/fake/a.exe', opts), '7.11.122');
+  assert.equal(calls, 2);
+  assert.equal(await link.readFileVersion('X:/fake/a.exe', { ...opts, platform: 'linux' }), '');
+  assert.equal(await link.readFileVersion('X:/fake/missing.exe', { ...opts, stat: () => { throw new Error('ENOENT'); } }), '');
+  link.resetFileVersionCache();
+});
+
+test('#180 页面：已自升到 7.11.122、缓存里还留着同版安装包时，第 1 步不再提示升级', async t => {
+  const { service } = setupV2(t, { installed: '7.11.122' });
+  service.findInstaller = () => ({ version: '7.11.122-1204', file: 'C:/A/WeclawDesktop_Setup_7.11.122-1204.exe' });
+  const s = await service.status();
+  assert.equal(s.version.installed, '7.11.122');
+  assert.equal(s.version.upgradeAvailable, false);
+  assert.equal(steps(s)[0].state, 'done');
+  assert.match(steps(s)[0].detail, /7\.11\.122/);
+});
+
+test('#180 状态把已找到的主程序路径交给版本读取', async t => {
+  const { service } = setupV2(t);
+  let got;
+  service.readVersion = async exe => { got = exe; return '7.11.122'; };
+  await service.status();
+  assert.ok(got, '读版本时带上主程序路径');
+});
+
+// ---- #180 审查返工：按 12-06 真机取证的写法（ProductVersion 7.11.100.1，FileVersion 7.11.100-1130.1） ----
+test('#180 真机写法：已装 7.11.100.1 / 7.11.100-1130.1 对安装包 7.11.100-1130 同版不提示，对 7.11.122-1204 提示', () => {
+  for (const installed of ['7.11.100.1', '7.11.100-1130.1', '7.11.100-1130']) {
+    assert.equal(link.isNewerVersion('7.11.100-1130', installed), false, installed + ' 与同版安装包');
+    assert.equal(link.isNewerVersion('7.11.122-1204', installed), true, installed + ' 与新版安装包');
+  }
+  assert.equal(link.isNewerVersion('7.11.122-1204', '7.11.122.1'), false);
+  assert.equal(link.isNewerVersion('7.11.122-1205', '7.11.122-1204.1'), true, '同三段时有构建号就比构建号');
+  assert.equal(link.isNewerVersion('7.11.100', '7.11.99'), true);
+  assert.equal(link.isNewerVersion('7.11.99', '7.11.100'), false);
+});
+
+test('#180 真机写法：文件版本优先取 FileVersion 的构建号，只有 ProductVersion 时取前三段', () => {
+  assert.equal(link.normalizeFileVersion('7.11.100-1130.1|7.11.100.1'), '7.11.100-1130');
+  assert.equal(link.normalizeFileVersion('|7.11.100.1'), '7.11.100');
+  assert.equal(link.normalizeFileVersion('7.11.100.1|7.11.100-1130.1'), '7.11.100-1130');
+  // 登记还是旧号、主程序已是新版：以主程序为准；同版时保留登记写法
+  assert.deepEqual(link.pickInstalledVersion(['7.11.100-1130'], '7.11.122-1204'), { version: '7.11.122-1204', source: 'file' });
+  assert.deepEqual(link.pickInstalledVersion(['7.11.100-1130'], '7.11.100-1130'), { version: '7.11.100-1130', source: 'registry' });
+  assert.deepEqual(link.pickInstalledVersion(['7.11.100-1130'], '7.11.100'), { version: '7.11.100-1130', source: 'registry' });
+});
+
+test('#180 兜底：文件版本主版本号和登记对不上时不采用', () => {
+  assert.deepEqual(link.pickInstalledVersion(['7.11.100-1130'], '30.4.2'), { version: '7.11.100-1130', source: 'registry' });
+  assert.deepEqual(link.pickInstalledVersion([], '30.4.2'), { version: '30.4.2', source: 'file' }, '没有登记可比时照用');
+});
+
+test('#180 文件版本读失败（空结果）不长期记着：10 分钟后重读', async () => {
+  link.resetFileVersionCache();
+  let calls = 0, t = 1000;
+  const opts = { platform: 'win32', now: () => t, stat: () => ({ size: 1, mtimeMs: 1 }), query: async () => { calls += 1; return calls === 1 ? '' : '7.11.122-1204.1|7.11.122.1'; } };
+  assert.equal(await link.readFileVersion('X:/fake/w.exe', opts), '');
+  assert.equal(await link.readFileVersion('X:/fake/w.exe', opts), '');
+  assert.equal(calls, 1, '10 分钟内不反复起 PowerShell');
+  t += 10 * 60 * 1000 + 1;
+  assert.equal(await link.readFileVersion('X:/fake/w.exe', opts), '7.11.122-1204');
+  assert.equal(calls, 2);
+  link.resetFileVersionCache();
+});
+
+test('#180 登记读取：60 秒内复用，同时来的查询合并成一次', async () => {
+  link.resetFileVersionCache();
+  let calls = 0, t = 0;
+  const query = async () => { calls += 1; await new Promise(r => setImmediate(r)); return ['7.11.100-1130']; };
+  const [a, b] = await Promise.all([link.readRegistryVersions({ query, now: () => t }), link.readRegistryVersions({ query, now: () => t })]);
+  assert.deepEqual(a, ['7.11.100-1130']); assert.deepEqual(b, a);
+  assert.equal(calls, 1);
+  t += 30000; await link.readRegistryVersions({ query, now: () => t });
+  assert.equal(calls, 1);
+  t += 31000; await link.readRegistryVersions({ query, now: () => t });
+  assert.equal(calls, 2);
+  link.resetFileVersionCache();
+});
+
+test('#180 一键升级收尾清掉版本缓存：装完不再显示旧版本、也不锁住装机瞬间读到的空值', async t => {
+  const { service } = setupV2(t);
+  let resets = 0;
+  service.resetVersionCache = () => { resets += 1; };
+  await service.upgrade();
+  await service.upgradeDone;
+  assert.ok(resets >= 1, '升级完成后清缓存');
+  // 真缓存：先记住空值，清掉后能马上重读到新版本
+  link.resetFileVersionCache();
+  let calls = 0;
+  const opts = { platform: 'win32', now: () => 1, stat: () => ({ size: 1, mtimeMs: 1 }), query: async () => { calls += 1; return calls === 1 ? '' : '7.11.122-1204.1|7.11.122.1'; } };
+  assert.equal(await link.readFileVersion('X:/fake/w.exe', opts), '');
+  new WeclawLinkService({ dataDir: os.tmpdir(), proxy: {}, readEndpoint: () => ({}), listModels: () => [] }).resetVersionCache();
+  assert.equal(await link.readFileVersion('X:/fake/w.exe', opts), '7.11.122-1204', '默认的清缓存就是清版本缓存');
+  link.resetFileVersionCache();
+});
+
+test('#180 升级失败收尾也清版本缓存', async t => {
+  const { service } = setupV2(t, { installerCode: 2 });
+  let resets = 0;
+  service.resetVersionCache = () => { resets += 1; };
+  await service.upgrade();
+  await service.upgradeDone;
+  assert.equal(service.lastUpgrade.ok, false);
+  assert.ok(resets >= 1);
+});

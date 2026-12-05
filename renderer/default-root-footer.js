@@ -33,4 +33,19 @@ async function changeDefaultRoot(ipcRenderer) {
   return { ok: true, root: picked };
 }
 
-module.exports = { DISK_WARN_PCT, diskHint, changeDefaultRoot };
+// 设置里的默认工作目录启动时已不在（拔掉的盘、被删的文件夹）：就地「新建此目录」，再按原设置开新会话（RSI r1-a）。
+// 保存走同一条 save-hub-config：主进程校验、建目录、试写，建不了就返回原因。
+async function recreateDefaultRoot(ipcRenderer, root) {
+  const target = String(root || '').trim();
+  if (!target) return { ok: false, message: '没有记下原来的目录，点上面的路径重新选一个。' };
+  let result;
+  try { result = await ipcRenderer.invoke('save-hub-config', { defaultWorkspaceRoot: target, recreateDefaultWorkspaceRoot: true }); }
+  catch (error) { result = { success: false, message: (error && error.message) || String(error) }; }
+  if (!result || !result.success) {
+    return { ok: false, message: `没能新建 ${target}：${(result && result.message) || '保存失败'}。点上面的路径换一个文件夹。` };
+  }
+  try { document.dispatchEvent(new CustomEvent('hub-config-saved', { detail: { defaultWorkspaceRoot: target } })); } catch {}
+  return { ok: true, root: target };
+}
+
+module.exports = { DISK_WARN_PCT, diskHint, changeDefaultRoot, recreateDefaultRoot };

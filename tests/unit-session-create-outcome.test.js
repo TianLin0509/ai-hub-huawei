@@ -178,3 +178,22 @@ test('界面接线：新建弹窗带请求标识，附属步骤失败走一次�
   assert.match(main, /registerTranscriptTap\(transcriptTap, session, \(\) => \(\{/);
   assert.match(main, /if \(!tap\.ok\) return tap;/);
 });
+
+test('启动中心报错卡落在可视区外时滚到它：点「创建会话」不会看起来毫无反应', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'workspace-controller.js'), 'utf8');
+  const body = /function setError\(message = '', \{ quiet = false \} = \{\}\) \{([\s\S]*?)\r?\n  \}\r?\n/.exec(src);
+  assert.ok(body, 'setError 还在');
+  assert.match(body[1], /if \(message && !quiet && typeof errorEl\.scrollIntoView === 'function'\) errorEl\.scrollIntoView\(\{ block: 'nearest' \}\)/,
+    '用户点出来的报错都要滚进视野，不只是登录类报错');
+  // 后台刷新模型清单失败不抢滚动位置
+  const quietCalls = src.match(/loadHubDefaultModels\(\{ ?refreshAccount: ?true ?\}\)[^\n]*setError\(error\.message, ?\{ ?quiet: ?true ?\}\)/g) || [];
+  assert.equal(quietCalls.length, 4, '四处后台刷新都标 quiet');
+});
+
+test('启动中心 opencode、Hermes 卡片也标「未安装」，打开启动中心时还没查过就查一次', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'workspace-controller.js'), 'utf8');
+  assert.match(src, /button\.dataset\.kind === 'opencode' \? opencodeStatus : button\.dataset\.kind === 'hermes' \? hermesStatus/);
+  assert.match(src, /const missing = extStatus\?\.diagnosis\?\.state === 'none';/);
+  assert.match(src, /if \(!opencodeStatus && selectedKind !== 'opencode'[^\n]*loadModelCatalog\('opencode'\)\.then\(paint\)/);
+  assert.match(src, /if \(!hermesStatus && selectedKind !== 'hermes'[^\n]*loadModelCatalog\('hermes'\)\.then\(paint\)/);
+});

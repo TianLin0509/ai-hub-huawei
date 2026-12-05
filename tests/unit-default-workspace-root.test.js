@@ -98,6 +98,46 @@ test('启动时重新校验：目录不存在或是盘根就当没设，并给�
   assert.strictEqual(service().getWorkspaceRoot(), ok);
 });
 
+test('启动时目录不在：记下原路径供底栏「新建此目录」；新建后保存即恢复，不再提示（RSI r1-a）', () => {
+  const { startupDefaultWorkspaceRoot } = require('../main/ipc/config-handlers.js');
+  const gone = path.join(tmp, 'unplugged', 'Work');
+  assert.strictEqual(startupDefaultWorkspaceRoot(gone), null);
+  assert.strictEqual(storageRoots.configuredWorkspaceRootMissing(), gone);
+  // 位置不允许（盘根）不是「不在了」，不给新建按钮
+  startupDefaultWorkspaceRoot(path.parse(tmp).root);
+  assert.strictEqual(storageRoots.configuredWorkspaceRootMissing(), '');
+  startupDefaultWorkspaceRoot(gone);
+  // 「新建此目录」走保存：校验时建出目录、试写通过，再写进运行时状态
+  const checked = validateDefaultWorkspaceRoot(gone);
+  assert.strictEqual(checked.ok, true, checked.message);
+  assert.ok(fs.statSync(gone).isDirectory());
+  assert.deepStrictEqual(fs.readdirSync(gone), ['.aiwork-root'], '试写文件不留下');
+  storageRoots.setConfiguredWorkspaceRoot(checked.value);
+  assert.strictEqual(storageRoots.configuredWorkspaceRootError(), '');
+  assert.strictEqual(storageRoots.configuredWorkspaceRootMissing(), '');
+  assert.strictEqual(service().getWorkspaceRoot(), gone);
+});
+
+test('启动前目录已删（或拔盘）→ 只改字体等别的设置保存：不校验、不重建、不挡保存；值变了或「新建此目录」才校验（RSI r1-a）', () => {
+  const { startupDefaultWorkspaceRoot, workspaceRootSavePlan } = require('../main/ipc/config-handlers.js');
+  const gone = path.join(tmp, 'gone-before-start', 'Work');
+  const existing = { workspace: { default_root: gone } };
+  assert.strictEqual(startupDefaultWorkspaceRoot(gone), null);
+  assert.ok(storageRoots.configuredWorkspaceRootError(), '启动时已报目录失效');
+  // 设置页保存会带上原值（输入框没动）+ 别的字段
+  const plan = workspaceRootSavePlan({ defaultWorkspaceRoot: gone, cardFontSize: 15 }, existing);
+  assert.strictEqual(plan.validate, false);
+  assert.deepStrictEqual(plan.config, { cardFontSize: 15 }, '原值从提交里拿掉，config.json 里的设置原样保留');
+  assert.strictEqual(fs.existsSync(gone), false, '不重建目录');
+  // 底栏「新建此目录」显式要求：校验并建；控制字段不进 config
+  const recreate = workspaceRootSavePlan({ defaultWorkspaceRoot: gone, recreateDefaultWorkspaceRoot: true }, existing);
+  assert.deepStrictEqual(recreate, { config: { defaultWorkspaceRoot: gone }, validate: true });
+  // 值变了：校验；没提交该字段：不碰
+  assert.strictEqual(workspaceRootSavePlan({ defaultWorkspaceRoot: path.join(tmp, 'other') }, existing).validate, true);
+  assert.strictEqual(workspaceRootSavePlan({ defaultWorkspaceRoot: '' }, existing).validate, true, '清空 = 恢复默认，照常处理');
+  assert.deepStrictEqual(workspaceRootSavePlan({ cardFontSize: 15 }, existing), { config: { cardFontSize: 15 }, validate: false });
+});
+
 test('环境变量仍优先于设置', () => {
   storageRoots.setConfiguredWorkspaceRoot(path.join(tmp, 'ui'));
   process.env.AI_HUB_WORKSPACE_ROOT = path.join(tmp, 'env');

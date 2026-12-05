@@ -565,5 +565,8 @@
   "已删掉这条每日提醒": "Daily reminder deleted",
   "每日提醒…": "Daily reminders…",
   "ⓘ 工作日＝周一至周五，不含节假日调休": "ⓘ Weekdays = Monday to Friday, public holidays and make-up workdays are not considered",
-  "「工作日」指周一到周五，不识别法定节假日和调休": "\"Weekdays\" means Monday to Friday; public holidays and make-up workdays are not recognised"
+  "「工作日」指周一到周五，不识别法定节假日和调休": "\"Weekdays\" means Monday to Friday; public holidays and make-up workdays are not recognised",
+  "新建此目录": "Create this folder",
+  "正在新建…": "Creating…",
+  "工作文件根目录已保存，重启 Hub 后生效。": "Work file root saved; it takes effect after restarting Hub."
 }

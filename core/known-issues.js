@@ -52,7 +52,7 @@ const KNOWN_ISSUES = [
     // core/community-provider.js「未找到 ${name} CLI」，renderer/codeagent-setup.js「CodeAgent 未安装」。
     test: /未找到\s*CodeAgent\s*CLI|CodeAgent\s*未安装/i,
     title: '这台电脑上没找到 CodeAgent',
-    fix: '点「一键安装」：Hub 用官方安装包静默安装（Windows 会弹一次管理员确认）；本机没有安装包时会打开官方下载页，点下载后自动接着装。装在自定义位置的，到安装说明里点「手动选择…」。',
+    fix: '点「一键安装」：Hub 用官方安装包静默安装（Windows 会弹一次管理员确认）；本机没有安装包时会打开官方下载页，点下载后自动接着装。装在自定义位置的，到「账号」页「连接与安装」点 CodeAgent 旁的「安装」，在弹窗里点「手动选择…」。',
     action: { label: '一键安装', act: 'known:codeagent-oneclick' } },
   { id: 'codeagent-outdated', areas: ['codeagent'],
     // core/codeagent-version-check.js 门槛 1.2615.02.01；renderer/codeagent-version-notice.js「CodeAgent 版本较旧，卡片视图可能显示不出回答」。
@@ -61,17 +61,19 @@ const KNOWN_ISSUES = [
     fix: '点「一键升级」：Hub 在后台运行 codeagent update，不弹命令行窗口；升级失败时会打开官方下载页让你下载重装。',
     action: { label: '一键升级', act: 'known:codeagent-upgrade' } },
   { id: 'cli-missing',
-    // core/community-provider.js「未找到 Claude Code CLI。请从首页「安装说明」安装 …」；
+    // core/community-provider.js「未找到 Claude Code CLI。请到「账号」页「连接与安装」安装 …」；
     // core/group-chat-watcher.js 发送时终端停在 PowerShell「找不到命令」上（反馈 08441c2e）；
     // PowerShell 原文：中文「无法将“claude”项识别为 cmdlet…」、英文「The term 'claude' is not recognized…」、
     // 两种语言共有的「ObjectNotFound: (claude:String) [], CommandNotFoundException」（写成绝对路径时括号里是完整路径）。
     test: /未找到\s*(Claude Code|Codex|Gemini CLI|Kimi Code)\s*CLI|无法将\s*["“]?(claude|codex|gemini|kimi)["”]?\s*项识别|The term\s+'(claude|codex|gemini|kimi)'\s+is not recognized|\((?:[^()\n]*[\\/])?(claude|codex|gemini|kimi)(?:\.exe|\.cmd)?:String\)[^\n]*CommandNotFoundException/i,
     title: m => `这台电脑上没找到 ${cliMissingName(m)}`,
-    fix: m => {
+    fix: (m, area) => {
       const name = cliMissingName(m), id = cliMissingId(m);
+      // 新建会话时报的：会话根本没建起来，没有「重启」可点，只给安装这一步。
+      if (area === 'session-create' && (id === 'claude' || id === 'codex')) return `这台电脑上还没有 ${name}，会话没有建起来。点「一键安装 ${name}」（Hub 自管的一份，约 1 分钟，不改你已有的安装），装好后再点「创建会话」。`;
       return (id === 'claude' || id === 'codex')
         ? `终端里找不到 ${name} 的程序，CLI 没启动起来，消息没有发出去。先在会话上点「重启」再试（Hub 会按检测到的完整路径启动）；还不行就点「一键安装 ${name}」（Hub 自管的一份，约 1 分钟，不改你已有的安装），装好后重启会话。`
-        : `从首页「安装说明」装好 ${name}，回到新建会话点「重新检测」，再到「账号」页登录。`;
+        : `到「账号」页的「连接与安装」装好 ${name}，回到新建会话点「重新检测」，再到「账号」页登录。`;
     },
     action: m => {
       const id = cliMissingId(m);
@@ -161,7 +163,7 @@ function matchKnownIssue({ area = '', title = '', details = '', cause = '' } = {
     if (issue.areas && area && !issue.areas.includes(area)) continue;
     const m = issue.test.exec(text);
     if (!m) continue;
-    const pick = v => (typeof v === 'function' ? v(m) : v);
+    const pick = v => (typeof v === 'function' ? v(m, area) : v);
     const action = pick(issue.action);
     return { id: issue.id, title: pick(issue.title), fix: pick(issue.fix), action: action ? { ...action,...(issue.actionLabel && pick(issue.actionLabel) ? { label: pick(issue.actionLabel) } : {}) } : null,
       more: (issue.more || []).map(a => ({ ...a })) };

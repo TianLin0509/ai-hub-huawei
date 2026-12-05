@@ -677,8 +677,14 @@ function createConfigModalController({
           }
           renderAccountUsage();
           savedCardDisplay = setCardDisplayForm(newConfig);
+          // 工作文件根目录要重启 Hub 才换（core/work-file-root.js 启动时定根）：保存成功处就地写一句，免得以为没存上（RSI r1-a）。
+          let restartNote = '';
           if ('defaultWorkspaceRoot' in newConfig || 'workFileRoot' in newConfig) {
-            try { setWorkspaceRootForm(await ipcRenderer.invoke('get-hub-config-raw')); } catch {}
+            try {
+              const fresh = await ipcRenderer.invoke('get-hub-config-raw');
+              setWorkspaceRootForm(fresh);
+              if ((fresh.workFileRoot || '') !== (fresh.workFileRootActive || '')) restartNote = '工作文件根目录已保存，重启 Hub 后生效。';
+            } catch {}
           }
           try { document.dispatchEvent(new CustomEvent('hub-config-saved', { detail: newConfig })); } catch {}
           msg.textContent = notificationTarget
@@ -686,6 +692,7 @@ function createConfigModalController({
               ? `配置已保存。“${notificationTarget.title || '当前会话'}”回答完成后会推送。`
               : `配置已保存。“${notificationTarget.title || '当前会话'}”通知已关闭，其他会话状态不变。`)
             : '连接配置已保存。打开需要关注的会话后，可在顶栏单独开启通知。';
+          if (restartNote) msg.textContent += ' ' + restartNote;
           msg.className = 'config-save-msg success';
           msg.style.display = 'block';
           setTimeout(() => { msg.style.display = 'none'; }, 4000);
@@ -693,6 +700,10 @@ function createConfigModalController({
           if (result?.error === 'work_file_root_invalid') {
             document.defaultView?.__hubSettingsTabs?.reveal(configEl('cfg-work-file-root'));
             configEl('cfg-work-file-root')?.focus();
+          }
+          if (result?.error === 'workspace_root_invalid') {
+            document.defaultView?.__hubSettingsTabs?.reveal(configEl('cfg-workspace-root'));
+            configEl('cfg-workspace-root')?.focus();
           }
           throw new Error(result && result.message || 'save failed');
         }

@@ -15,7 +15,29 @@ const deps = {
   route: null,
   ensureProxy: source => require('../feature-agent-choice').ensureProxy(source),
   log: () => {},
+  // 账号模型目录是否已落盘（反代启动后刷新一次）。没落盘时 Hub 只能用内置默认模型，这个号未必有。
+  catalogReady: dataDir => { try { return !!require('../company-proxy/model-catalog.cjs').readCache(dataDir); } catch { return true; } },
+  catalogWaitMs: 8000,
+  // 单测注入了 route 时默认不等目录；要测这段时打开。
+  waitCatalogWithInjectedRoute: false,
 };
+// 默认模型不写死：公司模型、调用方没指定模型时，先等账号模型目录落盘（首次打开时反代就绪后约 1 秒内写出），
+// 最多等 catalogWaitMs；等不到再用内置默认（仍有 404 兜底重试）。
+// 每个数据目录只等一次：目录一直不落盘（断网、没权限）时记「已等过」，之后的调用不再白等。
+const catalogWaited = new Set();
+async function waitForCatalog(dataDir, signal) {
+  const key = String(dataDir || '');
+  if (catalogWaited.has(key)) return deps.catalogReady(dataDir);
+  const until = Date.now() + deps.catalogWaitMs;
+  while (!deps.catalogReady(dataDir)) {
+    if (signal?.aborted) return false;
+    if (Date.now() >= until) { catalogWaited.add(key); return false; }
+    await new Promise(r => setTimeout(r, 200));
+  }
+  catalogWaited.add(key);
+  return true;
+}
+function resetCatalogWait() { catalogWaited.clear(); }
 function configure(next = {}) { Object.assign(deps, next); }
 
 function defaultRoute({ source, model, feature, dataDir }) {
@@ -38,11 +60,12 @@ async function ensureProxyCancellable(source, signal) {
   work.catch(() => {});
   try { return await Promise.race([work, aborted]); } finally { signal.removeEventListener('abort', onAbort); }
 }
-async function routeFor({ source, model, feature, signal }) {
+async function routeFor({ source, model, feature, signal, noWait = false }) {
   usage.lastAt = Date.now();
   try { await ensureProxyCancellable(source, signal); }
   catch (e) { if (e?.featureFailure === 'aborted') throw e; throw failure.fail('proxy', e.message || '本机模型代理没有启动'); }
   const dataDir = typeof deps.dataDir === 'function' ? deps.dataDir() : deps.dataDir;
+  if (!noWait && !model && source !== 'gateway' && (!deps.route || deps.waitCatalogWithInjectedRoute)) await waitForCatalog(dataDir, signal);
   try { return (deps.route || defaultRoute)({ source, model, feature, dataDir }); }
   catch (e) { throw failure.fail('proxy', e.message || '本机模型代理没有准备好'); }
 }
@@ -163,6 +186,26 @@ function normCall(c) {
   return { id: c.id || '', type: 'function', function: { name: c.function?.name || '', arguments: typeof args === 'string' ? args : JSON.stringify(args || {}) } };
 }
 
+// 上游说这个模型在本账号下不存在（404 / 422「模型未注册」「不支持」）。
+function isModelMissing(e) {
+  const status = Number(e?.status || 0), msg = String(e?.message || '');
+  return (status === 404 || status === 422) && /model|模型/i.test(msg) && /not (be )?registered|not found|not exist|unsupported|未注册|不存在|不支持/i.test(msg);
+}
+// 等账号模型目录落盘后重新取默认模型；模型没变（目录还没更新或本来就是它）返回 null，不重试。
+// 最多等 maxMs（默认 3 秒，工具循环传剩余时限）；重取路由不再走首次等待（noWait）。网关不走这段。
+async function rerouteAfterCatalog({ source, feature, signal, was, maxMs = 3000 }, { waitMs = 750 } = {}) {
+  if (source === 'gateway') return null;
+  const until = Date.now() + Math.max(0, maxMs);
+  while (Date.now() + waitMs <= until) {
+    await new Promise(r => setTimeout(r, waitMs));
+    if (signal?.aborted) return null;
+    let next;
+    try { next = await routeFor({ source, model: '', feature, signal, noWait: true }); } catch { return null; }
+    if (next.model && next.model !== was) return next;
+  }
+  return null;
+}
+
 // 按功能优先级拿名额 → 请求；流中断（还没出字）重试 1 次，「连续 2 次流中断」才算失败。
 async function call(o) {
   const f = catalog.featureOf(o.feature);
@@ -193,9 +236,18 @@ async function runInterface(o = {}) {
   let last = null;
   for (const want of models) {
     try {
-      const route = await routeFor({ source, model: want, feature: f.id, signal: o.signal });
-      const r = await call({ ...route, feature: f.id, messages, maxTokens: o.maxTokens, temperature: o.temperature, thinking: o.thinking,
+      let route = await routeFor({ source, model: want, feature: f.id, signal: o.signal });
+      const send = rt => call({ ...rt, feature: f.id, messages, maxTokens: o.maxTokens, temperature: o.temperature, thinking: o.thinking,
         signal: o.signal, timeoutMs: o.timeoutMs || catalog.timeoutOf(f), queueMs: o.queueMs, onText: o.onText });
+      let r;
+      try { r = await send(route); }
+      catch (e) {
+        // 首次打开的竞态：账号模型目录刚刷新，内置默认模型这个号用不了（上游 404「模型未注册」）。调用方没指定模型时，
+        // 重新取一次默认模型（目录已更新）再试一次，不降级。
+        const again = !want && source !== 'gateway' && isModelMissing(e) ? await rerouteAfterCatalog({ source, feature: f.id, signal: o.signal, was: route.model }) : null;
+        if (!again) throw e;
+        route = again; r = await send(route);
+      }
       deps.log(`feature-runtime interface ${f.id} ${route.model} ok ${r.ms}ms`);
       return { ok: true, text: r.content.trim(), model: route.model, source, usage: r.usage || undefined, ms: Date.now() - started };
     } catch (e) {
@@ -207,4 +259,4 @@ async function runInterface(o = {}) {
   return { ok: false, failure: last, ms: Date.now() - started };
 }
 
-module.exports = { configure, deps, chat, call, routeFor, runInterface, errorFrameStatus, inUse };
+module.exports = { configure, deps, chat, call, routeFor, runInterface, errorFrameStatus, inUse, isModelMissing, rerouteAfterCatalog, resetCatalogWait };

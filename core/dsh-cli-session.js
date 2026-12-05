@@ -7,6 +7,7 @@ const { JsonlTail } = require('./jsonl-tail');
 const { captureClaudeMessage, claudeTranscriptTurns } = require('./claude-native-transcript');
 const paste = require('./pty-prompt-submit');
 const { dshTurnStatus, dshFailureText } = require('./dsh-turn-outcome');
+const logCompact = require('./dsh-event-log-compact');
 const textOf = content => (content || []).filter(b => b.type === 'text').map(b => b.text || '').join('\n');
 // 回执比对：DSH 记下的用户消息偶尔多出终端残留的几个字符前缀（本机真实记录 52 条里 1 条以 ';1_' 开头），
 // 或首尾空白被输入框收掉。只放宽这两种情况：前缀限 1～8 个 ASCII 可见字符（「同意」不会被认成「不同意」），正文本身必须一致。
@@ -54,6 +55,7 @@ class DshCliSession extends EventEmitter {
     // 「问一下」：问题文件放这里，DSH 里的 Hub 观察插件作答后把回答写回事件日志（type: 'btw'）。
     this.askDir = this.log.replace(/\.jsonl$/, '-asks'); this.sideAsks = new Map();
     fs.mkdirSync(path.dirname(this.log), { recursive: true }); fs.writeFileSync(this.log, '');
+    logCompact.markActive(this.log);
   }
   get pid() { return this.pty?.pid || null; }
   onData(fn) { this.on('data', fn); return { dispose: () => this.off('data', fn) }; }
@@ -77,6 +79,9 @@ class DshCliSession extends EventEmitter {
     this.tail = new JsonlTail(this.log, row => { try { this.observe(row); } catch (error) { this.fail(error); } });
     await this.tail.start();
     if (this.closed) throw new Error('DSH CLI 已关闭');
+    // 同一 home 下以前几次启动留下的事件日志：后台把逐字流式帧删掉（core/dsh-event-log-compact.js），不挡启动。
+    const sweep = setTimeout(() => { logCompact.sweepEventLogs(path.dirname(this.log), { skip: this.log }).catch(() => {}); }, 30000);
+    sweep.unref?.();
     // DSH 冷启动要装载上百个插件：11-20 隔离实测空机 26–34 秒，整机 CPU 满载时超过 60 秒，原来的 60 秒会把正常启动判成失败。
     const startMs = Number(process.env.AI_HUB_DSH_START_TIMEOUT_MS) > 0 ? Number(process.env.AI_HUB_DSH_START_TIMEOUT_MS) : 150000;
     this.startTimer = setTimeout(() => {
@@ -590,7 +595,15 @@ class DshCliSession extends EventEmitter {
     const maxMs = Number.isFinite(this.options.readyQuietMaxMs) ? this.options.readyQuietMaxMs : 8000;
     return now - this.quietWaitSince >= maxMs;
   }
-  dispose() { clearInterval(this.watchdog); clearTimeout(this.startTimer); this.tail?.close(); this.prefWatcher?.close(); }
+  dispose() {
+    clearInterval(this.watchdog); clearTimeout(this.startTimer); this.tail?.close(); this.prefWatcher?.close();
+    // 会话结束后日志不再写：稍等终端最后几行落盘，再把逐字流式帧删掉（回放与用量统计不读它们）。
+    if (this.log && logCompact.isActive(this.log)) {
+      logCompact.markInactive(this.log);
+      const log = this.log, timer = setTimeout(() => { logCompact.compactEventLog(log).catch(() => {}); }, 5000);
+      timer.unref?.();
+    }
+  }
   kill() { if (this.closed) return; this.closed = true; this.fail(new Error('DSH CLI 已关闭')); this.dispose(); this.pty?.kill(); }
 }
 function readDshCliRecords(file) {

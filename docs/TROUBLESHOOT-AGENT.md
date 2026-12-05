@@ -115,7 +115,7 @@ Hub 自带一张已知问题表 `core/known-issues.js`（报错卡片上的「�
 |---|---|---|
 | `welink-login-expired` | WeLink 登录过期 | 助理页「扫码登录」 |
 | `welink-proxy-unreachable` | 扫码登录报 `Could not connect to server (code=7)`、`Failed to connect to proxy.corp.example port 8080` | 连不上公司代理，与 WeLink 账号无关：确认在公司内网（在家先连 VPN）后点「重新获取二维码」；仍不行用「打开代理设置」（`ms-settings:network-proxy`）核对代理地址 |
-| `codeagent-missing` | 找不到 CodeAgent | 按首页「安装说明」安装后点「重新检测」 |
+| `codeagent-missing` | 找不到 CodeAgent | 按「账号」页「连接与安装」安装后点「重新检测」 |
 | `codeagent-outdated` | CodeAgent 太旧，卡片显示不出回答 | `codeagent update` 后重启 Hub |
 | `cli-missing` | 找不到 Claude Code / Codex 等 | 安装对应 CLI，确认在 PATH 上 |
 | `claude-git-bash` | Claude Code 缺 Git Bash | 安装 Git for Windows |

@@ -77,7 +77,13 @@ test('① 已知问题 cli-missing：Hub 文案与 PowerShell 原文都命中，
   const kimi = matchKnownIssue({ details: '未找到 Kimi Code CLI。请从首页「安装说明」安装' });
   assert.equal(kimi.id, 'cli-missing');
   assert.equal(kimi.action, null, '没有一键安装的仍按原来的说明');
-  assert.match(kimi.fix, /安装说明/);
+  assert.match(kimi.fix, /「账号」页的「连接与安装」/, '安装说明已挪到账号页，不再指向首页');
+  // 新建会话时就报找不到：会话没建起来，解法不能让人去「会话上点重启」。
+  const create = matchKnownIssue({ area: 'session-create', details: '未找到 Claude Code CLI。请到「账号」页的「连接与安装」安装 claude' });
+  assert.equal(create.id, 'cli-missing');
+  assert.doesNotMatch(create.fix, /重启/);
+  assert.match(create.fix, /一键安装 Claude Code[\s\S]*创建会话/);
+  assert.equal(create.action.act, 'known:cli-install:claude');
   const { humanizeError } = require('../core/error-humanize');
   assert.equal(humanizeError('claude : 无法将“claude”项识别为 cmdlet').kind, 'not-found');
   assert.equal(humanizeError('ObjectNotFound: (claude:String) [], CommandNotFoundException').kind, 'not-found');

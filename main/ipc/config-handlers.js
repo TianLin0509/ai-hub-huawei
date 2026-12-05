@@ -230,6 +230,16 @@ function startupDefaultWorkspaceRoot(value) {
   return require('../../core/storage-roots.js').setConfiguredWorkspaceRoot(value, { ...defaultRootCheckOptions(), requireExisting: true });
 }
 
+// 保存设置时默认工作目录这一项要不要校验、建目录（见 save-hub-config）。返回去掉控制字段后的 config 与 validate。
+function workspaceRootSavePlan(newConfig = {}, existing = {}) {
+  const { recreateDefaultWorkspaceRoot, ...config } = newConfig || {};
+  if (!Object.prototype.hasOwnProperty.call(config, 'defaultWorkspaceRoot')) return { config, validate: false };
+  const changed = String(config.defaultWorkspaceRoot || '').trim() !== String(existing?.workspace?.default_root || '').trim();
+  if (changed || recreateDefaultWorkspaceRoot === true) return { config, validate: true };
+  const { defaultWorkspaceRoot: _unchanged, ...rest } = config;
+  return { config: rest, validate: false };
+}
+
 // 空值 = 恢复默认；非空必须是绝对路径、不能是盘根/主目录/Hub 目录，不存在就建（建不了说明路径不能用）。
 // 新建的或空的目录顺手放 .aiwork-root 标记：这是专门给新会话用的工作根，直接平铺；
 // 已有内容又没标记的（可能是 C:\Workspace 这类组织根）不补，仍走原来的组织根守卫。
@@ -244,9 +254,19 @@ function validateDefaultWorkspaceRoot(value, checkOpts = defaultRootCheckOptions
     const existed = fs.existsSync(raw);
     fs.mkdirSync(raw, { recursive: true });
     if (!fs.statSync(raw).isDirectory()) return { ok: false, message: '这个路径是文件，不是文件夹' };
+    // 是否新建或空目录要在试写前判断：试写文件万一删不掉，也不能让它把目录变「非空」而漏写工作根标记。
+    const fresh = !existed || fs.readdirSync(raw).length === 0;
+    // 建得出来不等于写得进去（只读盘、没权限的文件夹）：先试写一次，写不进就当场说明，不存一个之后会话都开不起来的目录（RSI r1-a）。
+    const probe = path.join(raw, `.hub-write-check-${require('crypto').randomUUID()}`);
+    try { fs.writeFileSync(probe, '', { flag: 'wx' }); } catch (error) {
+      // 刚为这次保存建出来的空目录顺手删掉，不留一个用不了的空文件夹。
+      if (!existed) try { fs.rmdirSync(raw); } catch { /* 删不掉就留着 */ }
+      return { ok: false, message: `这个文件夹写不进去（${error && error.code || '没有写入权限'}），请换一个有写入权限的文件夹` };
+    }
+    try { fs.unlinkSync(probe); } catch { /* 试写文件删不掉不影响使用 */ }
     const { WORK_ROOT_MARKER } = require('../../core/workspace-service.js');
     const marker = path.join(raw, WORK_ROOT_MARKER);
-    if (!existed || fs.readdirSync(raw).length === 0) fs.writeFileSync(marker, '');
+    if (fresh) fs.writeFileSync(marker, '');
     flat = fs.existsSync(marker);
   } catch (error) {
     return { ok: false, message: `建不了这个文件夹：${error && error.code || error && error.message || '未知原因'}` };
@@ -1043,7 +1063,11 @@ function registerConfigIpc(ipcMain, deps) {
         newConfig = { ...newConfig, workFileRoot: checked.value };
       }
     }
-    const hasWorkspaceRoot = Object.prototype.hasOwnProperty.call(newConfig || {}, 'defaultWorkspaceRoot');
+    // 没改这一项的保存（改字体等别的设置）不去建目录、试写：不重建用户删掉或拔掉盘的目录，也不挡别的设置保存。
+    // 只有值确实变了，或底栏「新建此目录」显式要求（recreateDefaultWorkspaceRoot: true）才校验并建目录。
+    const rootPlan = workspaceRootSavePlan(newConfig, existing);
+    newConfig = rootPlan.config;
+    const hasWorkspaceRoot = rootPlan.validate;
     if (hasWorkspaceRoot) {
       const checked = validateDefaultWorkspaceRoot(newConfig.defaultWorkspaceRoot);
       if (!checked.ok) return { success: false, error: 'workspace_root_invalid', message: checked.message };
@@ -1092,6 +1116,7 @@ module.exports = {
   workFileRootForm,
   validateDefaultWorkspaceRoot,
   startupDefaultWorkspaceRoot,
+  workspaceRootSavePlan,
   hubProtectedDirs,
   workspaceRootForm,
   buildConfigJsonUpdate,

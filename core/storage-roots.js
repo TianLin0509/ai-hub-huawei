@@ -45,6 +45,8 @@ function dedupe(list) {
 // 拍图助理落盘仍按 workspaceRoot() 的旧后备根：设了默认目录不能顺带扩大手机能读的范围（m5 审查 2026-11-19）。
 let configuredRoot = '';
 let configuredRootError = '';
+// 启动时设置里的目录不在了（拔掉的盘、被删的文件夹）记下原路径：新建会话面板就地说明并给「新建此目录」（RSI r1-a）。
+let configuredRootMissing = '';
 
 function samePathOrInside(parent, child) {
   if (!parent) return false;
@@ -75,12 +77,13 @@ function defaultRootRejectReason(value, { home = os.homedir(), protectedDirs = [
 function setConfiguredWorkspaceRoot(value, checkOpts = null) {
   const raw = clean(value);
   configuredRootError = '';
+  configuredRootMissing = '';
   if (raw && checkOpts) {
     let reason = defaultRootRejectReason(raw, checkOpts);
     if (!reason && checkOpts.requireExisting) {
       let isDir = false;
       try { isDir = fs.statSync(raw).isDirectory(); } catch { /* 不存在 */ }
-      if (!isDir) reason = `设置里的默认工作目录 ${path.resolve(raw)} 已不存在，新会话暂时开在原来的默认位置；重新选一个或清空即可`;
+      if (!isDir) { reason = `设置里的默认工作目录 ${path.resolve(raw)} 已不存在，新会话暂时开在原来的默认位置；重新选一个或清空即可`; configuredRootMissing = path.resolve(raw); }
     }
     if (reason) { configuredRoot = ''; configuredRootError = reason; return null; }
   }
@@ -94,6 +97,11 @@ function configuredWorkspaceRoot() {
 
 function configuredWorkspaceRootError() {
   return configuredRootError;
+}
+
+// 设置里选了、但启动时目录不在的那个路径（不在就是 ''）。
+function configuredWorkspaceRootMissing() {
+  return configuredRootMissing;
 }
 
 // 新建会话的工作根从哪来：'env'（环境变量）/ 'config'（Hub 设置）/ null（都没设，用调用方的默认）。
@@ -180,6 +188,7 @@ module.exports = {
   setConfiguredWorkspaceRoot,
   configuredWorkspaceRoot,
   configuredWorkspaceRootError,
+  configuredWorkspaceRootMissing,
   defaultRootRejectReason,
   legacyWorkspaceRoots,
   artifactsRoot,

@@ -45,7 +45,7 @@ function escapeText(value) {
   return String(value == null ? '' : value).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
-function hintHtml(hint, { busy = false, error = '', draft = '', collapsed = false } = {}) {
+function hintHtml(hint, { busy = false, error = '', draft = '', collapsed = false, failed = false } = {}) {
   const esc = escapeText;
   // 主页 v3：平时只是两张卡下方一行淡字，点「去连接」才就地展开输入框。
   if (collapsed) {
@@ -56,7 +56,7 @@ function hintHtml(hint, { busy = false, error = '', draft = '', collapsed = fals
   if (hint.mode === 'api-key') {
     html += `<span class="home-connect-info" tabindex="0" role="img" aria-label="${esc(hint.detail)}" title="${esc(hint.detail)}">ⓘ</span>`
       + `<input class="home-connect-key" type="password" name="home-api-key" placeholder="sk- 开头的 key" value="${esc(draft)}" spellcheck="false" autocomplete="off" aria-label="部门 API key"${error ? ' aria-invalid="true"' : ''}>`
-      + `<button type="button" class="home-connect-save" data-home-connect="save"${busy ? ' disabled' : ''}>${busy ? '正在验证…' : '保存并继续'}</button>`;
+      + `<button type="button" class="home-connect-save" data-home-connect="save"${busy ? ' disabled' : ''}>${busy ? '正在验证…' : failed ? '重试' : '保存并继续'}</button>`;
     for (const f of hint.found) {
       html += `<button type="button" class="home-connect-alt" data-home-connect="adopt" data-id="${esc(f.id)}"${busy ? ' disabled' : ''} title="检测到你在「${esc(f.source)}」里用过这个 key">用检测到的 key ${esc(f.masked || '')}</button>`;
     }
@@ -76,7 +76,7 @@ function mount({ document: doc, ipcRenderer, window: win = doc && doc.defaultVie
   const notices = doc.getElementById('home-connect') || doc.getElementById('home-notices');
   const line = doc.getElementById('home-connect-line');
   if (!notices && !line) return null;
-  const state = { data: null, busy: false, error: '', draft: '', expanded: false, view: { ready: null, line: '', hint: null } };
+  const state = { data: null, busy: false, error: '', failed: false, draft: '', expanded: false, view: { ready: null, line: '', hint: null } };
   let row = null, refreshing = null, lastFocus = 0, lastHtml = '';
 
   function openAccounts() {
@@ -136,7 +136,7 @@ function mount({ document: doc, ipcRenderer, window: win = doc && doc.defaultVie
         found: det && Array.isArray(det.found) ? det.found : [],
       };
       state.view = connectView({ ...state.data, isCompany, computeSteps });
-      if (state.view.ready) { state.error = ''; state.draft = ''; }
+      if (state.view.ready) { state.error = ''; state.draft = ''; state.failed = false; }
     })().catch(error => { console.warn('[home-connect] refresh failed:', error && error.message); })
       .finally(() => { refreshing = null; render(); });
     return refreshing;
@@ -147,8 +147,9 @@ function mount({ document: doc, ipcRenderer, window: win = doc && doc.defaultVie
     const input = row && row.querySelector('.home-connect-key');
     const apiKey = input ? input.value.trim() : '';
     state.draft = input ? input.value : '';
-    if (action === 'save' && !apiKey) { state.error = '先粘贴部门发的 API key。'; render(); return; }
-    state.busy = true; state.error = ''; render();
+    if (action === 'save' && !apiKey) { state.error = '先粘贴部门发的 API key。'; state.failed = false; render(); return; }
+    // 验证失败后按钮改叫「重试」，和报错里的「连上内网后点『重试』」对得上。
+    state.busy = true; state.error = ''; state.failed = false; render();
     try {
       const gateway = state.data && state.data.gateway;
       if (action === 'save' && !(gateway && gateway.baseURL)) { state.error = '没读到网关地址，请到账号页「连接与安装」里填写。'; return; }
@@ -156,10 +157,11 @@ function mount({ document: doc, ipcRenderer, window: win = doc && doc.defaultVie
       const result = action === 'adopt'
         ? await ipcRenderer.invoke('api-gateway:adopt', { id, useFor })
         : await ipcRenderer.invoke('api-gateway:save', { baseURL: gateway && gateway.baseURL, apiKey, useFor });
-      if (!result || !result.ok) { state.error = (result && result.error) || '保存没成功，请重试。'; return; }
+      if (!result || !result.ok) { state.error = (result && result.error) || '保存没成功，请重试。'; state.failed = action === 'save'; return; }
       state.draft = '';
     } catch (error) {
       state.error = '保存没成功：' + (error && error.message ? error.message : String(error));
+      state.failed = action === 'save';
     } finally {
       state.busy = false;
       render();

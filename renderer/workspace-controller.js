@@ -542,6 +542,9 @@
   let flatWorkRoot = false;
   let rootDisk = null;
   let rootEditing = false;
+  // 设置里的默认工作目录启动时不可用：{ error, missing }（missing 是已不在的原路径，可就地新建）。
+  let rootInvalid = null;
+  let rootCreating = false;
   const defaultRootFooter = require('./default-root-footer');
   let archiveModalEl = null;
   let archiveContext = null;
@@ -978,7 +981,8 @@
     });
   }
 
-  function setError(message = '') {
+  // quiet：后台刷新（模型清单等）报的错不抢滚动位置，只有用户点出来的操作才滚到报错。
+  function setError(message = '', { quiet = false } = {}) {
     const errorEl = document.getElementById('new-session-error');
     if (!errorEl) return;
     const text = message.replace(/Error invoking remote method '[^']+': (?:Error: )?/, '');
@@ -991,7 +995,8 @@
         showDetails: /[A-Z]{4,}|Error|[{}\\/]|\b\d{3}\b/.test(text) });
     } else errorEl.textContent = text;
     errorEl.hidden = !message;
-    if (message && /官方登录界面|登录入口/.test(message)) errorEl.scrollIntoView({ block: 'nearest' });
+    // 报错卡在启动中心最底部；窗口不够高时它落在可视区外，点「创建会话」看起来毫无反应。出错就滚到它。
+    if (message && !quiet && typeof errorEl.scrollIntoView === 'function') errorEl.scrollIntoView({ block: 'nearest' });
   }
 
   // Recent workspaces are the primary way to pick an existing path; the OS folder
@@ -1002,6 +1007,7 @@
       scratchRoot = (listing && listing.scratchRoot) || scratchRoot;
       workspaceRoot = (listing && listing.root) || workspaceRoot;
       flatWorkRoot = !!(listing && listing.flatRoot);
+      rootInvalid = listing && listing.configuredRootError ? { error: listing.configuredRootError, missing: listing.configuredRootMissing || '' } : null;
       rootDisk = await ipcRenderer.invoke('workspace:root-disk').catch(() => null);
       recommendedItems = ((listing && listing.recommended) || [])
         .filter(item => item && item.path);
@@ -1990,6 +1996,14 @@
         if (!badge) { badge = document.createElement('small'); badge.className = 'company-cli-status'; button.append(badge); }
         badge.textContent = codeagentSetup.current.installed ? '' : '未安装'; badge.hidden = codeagentSetup.current.installed;
       }
+      // opencode、Hermes 没进定位中心：用各自的状态检查结果画「未安装」，和别的卡片一致，不必点进去才知道。
+      const extStatus = button.dataset.kind === 'opencode' ? opencodeStatus : button.dataset.kind === 'hermes' ? hermesStatus : undefined;
+      if (extStatus !== undefined) {
+        const missing = extStatus?.diagnosis?.state === 'none';
+        let badge = button.querySelector('.company-cli-status');
+        if (missing && !badge) { badge = document.createElement('small'); badge.className = 'company-cli-status'; button.append(badge); }
+        if (badge) { badge.textContent = missing ? '未安装' : ''; badge.hidden = !missing; }
+      }
     });
     menuEl.querySelectorAll('.session-workspace-choice').forEach(button => {
       const selected = button.dataset.workspaceMode === workspaceMode;
@@ -2141,6 +2155,31 @@
     if (info) info.hidden = !editable;
     const hint = editable ? defaultRootFooter.diskHint(rootDisk) : '';
     if (disk) { disk.textContent = hint; disk.hidden = !hint; }
+    const invalid = document.getElementById('new-session-root-invalid');
+    if (invalid) {
+      const show = editable && !!rootInvalid;
+      invalid.hidden = !show;
+      const text = document.getElementById('new-session-root-invalid-text');
+      if (text) text.textContent = show ? rootInvalid.error : '';
+      const create = document.getElementById('new-session-root-create');
+      if (create) {
+        create.hidden = !(show && rootInvalid.missing);
+        create.disabled = rootCreating;
+        create.textContent = rootCreating ? '正在新建…' : '新建此目录';
+      }
+    }
+  }
+
+  async function recreateDefaultRoot() {
+    if (rootCreating || !rootInvalid || !rootInvalid.missing) return;
+    rootCreating = true; setError(''); paintRootFooter();
+    try {
+      const result = await defaultRootFooter.recreateDefaultRoot(ipcRenderer, rootInvalid.missing);
+      if (result.ok) await loadRecent();
+      else setError(result.message);
+    } finally {
+      rootCreating = false; paint();
+    }
   }
 
   async function editDefaultRoot() {
@@ -2293,6 +2332,9 @@
     void loadRecent().then(paint);
     // 每次打开都向当前 CLI 目录服务取一次（main 有短 TTL），不把模型表冻结到 Hub 启动时。
     void loadModelCatalog(selectedKind).then(paint);
+    // opencode、Hermes 的卡片徽标靠各自的状态检查；还没查过就顺手查一次（只查一次，装好后安装流程会重查）。
+    if (!opencodeStatus && selectedKind !== 'opencode' && menuEl.querySelector('.new-session-option[data-kind="opencode"]')) void loadModelCatalog('opencode').then(paint);
+    if (!hermesStatus && selectedKind !== 'hermes' && menuEl.querySelector('.new-session-option[data-kind="hermes"]')) void loadModelCatalog('hermes').then(paint);
   }
 
   // 记住每个 kind 上次调过的档位：在 Claude / Codex 之间来回切时不用重选。
@@ -2733,7 +2775,18 @@
       });
     }
     ipcRenderer.on('company-api:changed', () => {
-      void loadHubDefaultModels({ refreshAccount: true }).then(() => loadPrimaryModelCatalogs()).then(paint).catch(error => setError(error.message));
+      void loadHubDefaultModels({ refreshAccount: true }).then(() => loadPrimaryModelCatalogs()).then(paint).catch(error => setError(error.message, { quiet: true }));
+    });
+    // 启动中心开着时去设置里改了默认工作目录：底栏立即换成新目录，不继续显示旧的（C 盘）位置（RSI r1-a）。
+    // 主进程保存后广播 workspace-root-changed；同窗口里的保存另有 hub-config-saved，两路都接，重复刷新无副作用。
+    const refreshRootFooter = () => {
+      if (!menuEl || menuEl.style.display === 'none') return;
+      void loadRecent().then(paint).catch(() => {});
+    };
+    ipcRenderer.on('workspace-root-changed', refreshRootFooter);
+    document.addEventListener('hub-config-saved', event => {
+      const detail = event && event.detail;
+      if (detail && typeof detail === 'object' && ('defaultWorkspaceRoot' in detail || 'workFileRoot' in detail)) refreshRootFooter();
     });
     // 装了 CodeAgent 的电脑（公司内网）：把它排到会话类型第一位，默认选中它（见 renderer/codeagent-preference.js）。
     void require('./codeagent-preference').refresh(ipcRenderer).then(installed => {
@@ -2778,13 +2831,13 @@
     ipcRenderer.on('codex-global-account-changed',()=>{
       // A second selector can finish while this one is still loading models.
       // Never discard that newer account notification.
-      void loadHubDefaultModels({refreshAccount:true}).then(()=>loadCodexTuningCatalog()).then(paint).catch(error=>setError(error.message));
+      void loadHubDefaultModels({refreshAccount:true}).then(()=>loadCodexTuningCatalog()).then(paint).catch(error=>setError(error.message,{quiet:true}));
     });
     ipcRenderer.on('claude-launch-account-changed',()=>{
-      void loadHubDefaultModels({refreshAccount:true}).then(paint).catch(error=>setError(error.message));
+      void loadHubDefaultModels({refreshAccount:true}).then(paint).catch(error=>setError(error.message,{quiet:true}));
     });
     ipcRenderer.on('antigravity-launch-account-changed',()=>{
-      void loadHubDefaultModels({refreshAccount:true}).then(()=>loadModelCatalog('gemini')).then(paint).catch(error=>setError(error.message));
+      void loadHubDefaultModels({refreshAccount:true}).then(()=>loadModelCatalog('gemini')).then(paint).catch(error=>setError(error.message,{quiet:true}));
     });
     // 号池或个人账号登录完成、模型权限获取完：启动中心开着且选的是 CodeAgent 时重新取账号状态和模型（2026-10-19 审核）
     ipcRenderer.on('codeagent-pool:changed', (_event, change) => {
@@ -3035,6 +3088,7 @@
     const pick = document.getElementById('new-session-pick-path');
     if (pick) pick.addEventListener('click', () => void chooseExistingPath());
     document.getElementById('new-session-root-edit')?.addEventListener('click', () => void editDefaultRoot());
+    document.getElementById('new-session-root-create')?.addEventListener('click', () => void recreateDefaultRoot());
     const submit = document.getElementById('new-session-submit');
     if (submit) submit.addEventListener('click', () => void submitNewSession());
     for (const id of ['new-session-close', 'new-session-cancel']) {

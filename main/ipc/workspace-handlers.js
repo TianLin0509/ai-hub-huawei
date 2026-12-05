@@ -214,7 +214,15 @@ function registerWorkspaceIpc(ipcMain, deps) {
     return [...sessionPaths, ...meetingPaths];
   }
 
-  ipcMain.handle('workspace:list', () => workspaceService.listWorkspaces(activePaths()));
+  // 设置里的默认工作目录启动时不可用（已不在、位置不允许）时一并带上原因，新建会话底栏就地说明，
+  // 不让「默认工作目录」悄悄显示成 C 盘的原位置（RSI r1-a）。
+  ipcMain.handle('workspace:list', () => {
+    const listing = workspaceService.listWorkspaces(activePaths());
+    const storageRoots = require('../../core/storage-roots.js');
+    // 环境变量 AI_HUB_WORKSPACE_ROOT 生效时设置里的目录本来就不用，不提示、也不给「新建此目录」。
+    const error = String(process.env.AI_HUB_WORKSPACE_ROOT || '').trim() ? '' : storageRoots.configuredWorkspaceRootError();
+    return error ? { ...listing, configuredRootError: error, configuredRootMissing: storageRoots.configuredWorkspaceRootMissing() } : listing;
+  });
 
   // All project consumers share formal registration; activity never grants membership.
   ipcMain.handle('workspace:prepared-projects', (_event, request = {}) => {

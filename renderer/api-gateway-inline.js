@@ -23,7 +23,7 @@ function createGatewayInline({ document, ipcRenderer, escapeHtml, onSaved = () =
       + `<label><span class="gw-inline-lab">网关地址${state.editAddr ? '' : ' <button type="button" class="gw-inline-link" data-gwi="addr">改地址</button>'}</span>`
       + `<input name="gwBaseURL" value="${escapeHtml(state.draft.baseURL ?? g.baseURL ?? '')}" ${state.editAddr ? '' : 'readonly'} spellcheck="false" autocomplete="off"></label>`
       + `<label><span class="gw-inline-lab">${found.length ? '或粘贴别的 key' : 'API key'}</span><input name="gwApiKey" type="password" value="${escapeHtml(state.draft.apiKey)}" placeholder="粘贴 sk- 开头的 key" spellcheck="false" autocomplete="off"></label>`
-      + `<button type="button" class="primary" data-gwi="save"${state.busy ? ' disabled' : ''}>保存并继续</button></div>`
+      + `<button type="button" class="primary" data-gwi="save"${state.busy ? ' disabled' : ''}>${state.failed ? '重试' : '保存并继续'}</button></div>`
       + `<p class="gw-inline-msg" role="status" aria-live="polite" data-state="${state.error ? 'error' : state.busy ? 'busy' : ''}">${escapeHtml(state.error || (state.busy ? '正在验证：向网关请求模型列表…' : ''))}</p>`;
     host.querySelectorAll('[data-gwi]').forEach(b => { b.onclick = () => void act(b.dataset.gwi, b.dataset.id); });
     for (const input of host.querySelectorAll('input')) input.oninput = () => { state.draft[input.name === 'gwBaseURL' ? 'baseURL' : 'apiKey'] = input.value; };
@@ -39,17 +39,17 @@ function createGatewayInline({ document, ipcRenderer, escapeHtml, onSaved = () =
     if (what === 'adopt') request = ipcRenderer.invoke('api-gateway:adopt', { id, useFor });
     else {
       const apiKey = state.draft.apiKey.trim();
-      if (!apiKey) { state.error = '请先粘贴 API key。'; return render(); }
+      if (!apiKey) { state.error = '请先粘贴 API key。'; state.failed = false; return render(); }
       request = ipcRenderer.invoke('api-gateway:save', { baseURL: state.draft.baseURL ?? state.gateway?.baseURL, apiKey, useFor });
     }
-    state.busy = true; state.error = ''; render();
+    state.busy = true; state.error = ''; state.failed = false; render();
     try {
       const result = await request;
       if (result?.gateway) state.gateway = result.gateway;
-      if (!result?.ok) { state.error = result?.error || '保存没成功，请重试。'; return; }
+      if (!result?.ok) { state.error = result?.error || '保存没成功，请重试。'; state.failed = what === 'save'; return; }
       state.open = false; state.draft = { baseURL: null, apiKey: '' };
       onSaved(result.gateway);
-    } catch (error) { state.error = '保存没成功：' + error.message; }
+    } catch (error) { state.error = '保存没成功：' + error.message; state.failed = what === 'save'; }
     finally { state.busy = false; render(); }
   }
 
@@ -57,7 +57,7 @@ function createGatewayInline({ document, ipcRenderer, escapeHtml, onSaved = () =
     get isOpen() { return state.open; },
     attach(element) { host = element; render(); },
     async open() {
-      state.open = true; state.error = ''; render();
+      state.open = true; state.error = ''; state.failed = false; render();
       const [gw, det] = await Promise.all([ipcRenderer.invoke('api-gateway:get').catch(() => null), ipcRenderer.invoke('api-gateway:detect').catch(() => null)]);
       state.gateway = gw?.gateway || state.gateway; state.found = det?.found || [];
       render();
