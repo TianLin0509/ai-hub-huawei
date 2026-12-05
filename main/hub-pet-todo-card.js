@@ -10,7 +10,7 @@ const CARD_W = 312;          // 卡片 284 + 左右各 14 给阴影
 const GAP = 8;               // 卡片和桌宠身体之间的空隙
 
 function createTodoCard({ BrowserWindow, ipcMain, rendererDir, noticeBus, ensureOwner = () => null, petBody = () => null, displayFor,
-  openAssistant = () => {}, onShown = () => {}, onHidden = () => {}, logger = console, now = () => Date.now() }) {
+  openAssistant = () => {}, onShown = () => {}, onHidden = () => {}, onDone = () => {}, logger = console, now = () => Date.now() }) {
   let win = null, ready = false, size = { width: CARD_W, height: 360 }, pendingOpen = null, disposed = false;
   const alive = () => !!(win && !win.isDestroyed());
   const visible = () => alive() && win.isVisible();
@@ -101,6 +101,8 @@ function createTodoCard({ BrowserWindow, ipcMain, rendererDir, noticeBus, ensure
     if (!['done', 'reopen', 'remove', 'reorder', 'urgency'].includes(a.type)) return { ok: false };
     let ok = false;
     try { ok = noticeBus.todoAction({ op: a.type, id: a.id, ids: a.ids, level: a.level }); } catch (error) { return { ok: false, error: error.message, state: state() }; }
+    // 勾完一条（2026-12-05）：告诉桌宠欢呼一下。
+    if (ok && a.type === 'done') { try { onDone(); } catch (_) {} }
     return { ok, state: state() };
   }
 

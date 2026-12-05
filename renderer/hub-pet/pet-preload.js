@@ -10,10 +10,13 @@ function on(channel, fn) {
 contextBridge.exposeInMainWorld('hubPet', {
   ready: () => ipcRenderer.send('hub-pet:ready'),
   hit: (value) => ipcRenderer.send('hub-pet:hit', !!value),
-  press: (target) => ipcRenderer.send('hub-pet:press', { target: String(target || 'pet') }),
+  // 2026-12-05：zone＝点在头（摸头）还是肚子（戳一下）。
+  press: (target, zone) => ipcRenderer.send('hub-pet:press', { target: String(target || 'pet'), zone: zone === 'head' ? 'head' : 'belly' }),
   release: () => ipcRenderer.send('hub-pet:release'),
   bodyBox: (box) => ipcRenderer.send('hub-pet:body-box', box && typeof box === 'object' ? { left: +box.left || 0, right: +box.right || 0, top: +box.top || 0, bottom: +box.bottom || 0, role: String(box.role || '').slice(0, 40) } : null),
   menu: () => ipcRenderer.send('hub-pet:menu'),
+  // 2026-12-05：鼠标在身上按住 Ctrl 滚轮调大小；final=true 是停手 600ms 后的那一次（写盘）。
+  scale: (value, final) => ipcRenderer.send('hub-pet:scale', { scale: Number(value), final: final === true }),
   // 2026-11-12：鼠标在身上来回蹭 = 摸摸。
   pet: () => ipcRenderer.send('hub-pet:pet'),
   openNotice: (item) => ipcRenderer.send('hub-pet:open-notice', { id: String(item && item.id || ''), sessionId: item && item.sessionId ? String(item.sessionId) : '' }),

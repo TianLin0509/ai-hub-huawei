@@ -157,7 +157,9 @@
   function mergeMainState(prev, next) {
     const incoming = next && typeof next === 'object' ? next : {};
     // waiting（等你确认的会话数）同样按本条归一化：主进程只在大于 0 时才带，省略＝0。
-    return { ...(prev || {}), ...incoming, lowPower: incoming.lowPower === true, waiting: Math.max(0, Number(incoming.waiting) || 0) };
+    // mute（静音挂件，2026-12-05）同理：只在开着静音时带，省略＝关，关掉后挂件当场撤下。
+    return { ...(prev || {}), ...incoming, lowPower: incoming.lowPower === true, waiting: Math.max(0, Number(incoming.waiting) || 0),
+      mute: incoming.mute && typeof incoming.mute === 'object' && incoming.mute.title ? incoming.mute : null };
   }
   // 低开销与软件渲染一样停掉无限循环的装饰动画（pet.css 的 body.soft-gpu）。
   const decorStill = ({ softGpu = false, lowPower = false } = {}) => softGpu === true || lowPower === true;

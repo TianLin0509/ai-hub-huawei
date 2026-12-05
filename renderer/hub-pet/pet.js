@@ -7,6 +7,7 @@
 // 姿态和说话由主进程决定（main/hub-pet-controller.js），这里只负责「怎么演」。
 (function () {
   const M = window.HubPetMotion;
+  const F = window.HubPetFeel;
   const api = window.hubPet;
   const $ = id => document.getElementById(id);
   const bodyEl = $('body');
@@ -654,6 +655,24 @@
       lampsEl.style.bottom = bottom.toFixed(1) + 'px';
       lampBox = { left: parseFloat(lampsEl.style.left) || 0, width: lampsEl.offsetWidth || w, bottom, height: h || lampsEl.offsetHeight || 22 };
     }
+    // 静音挂件：等级角标在身体右下，挂件放在可见身体左侧的脚边（不压尾巴和身子）；贴边时收进看得见的那一段。
+    if (!muteEl.hidden) {
+      let left = clampNum(side + body * box.left - 19, visL, visR - 16);
+      // 会话灯也在身体左下时（v3 复审 P2）：和灯条有重叠就挪到灯条右边，不盖住最底下那盏灯、不截它的点击。
+      const MB = 10, MH = 16;
+      if (lampBox && left < lampBox.left + lampBox.width + 2 && left + 16 > lampBox.left - 2 && MB < lampBox.bottom + lampBox.height && MB + MH > lampBox.bottom) {
+        left = clampNum(lampBox.left + lampBox.width + 3, visL, visR - 16);
+      }
+      muteEl.style.left = left.toFixed(1) + 'px';
+    }
+    // 大小标签（2026-12-05）：放在可见身体右侧、约半身高处，右边放不下放左边，再不行贴着可见段的边。
+    if (!sizeTagEl.hidden) {
+      const w = sizeTagEl.offsetWidth || 44;
+      const bodyR = side + body * (1 - box.right), bodyL = side + body * box.left;
+      const left = bodyR + 4 + w <= visR ? bodyR + 4 : bodyL - 4 - w >= visL ? bodyL - 4 - w : clampNum(bodyR - w, visL, visR - w);
+      sizeTagEl.style.left = left.toFixed(1) + 'px';
+      sizeTagEl.style.bottom = (6 - body * box.bottom + body * (1 - box.top - box.bottom) * 0.55).toFixed(1) + 'px';
+    }
     // 悬停快捷钮（r27f）：对着看得见的身体居中，放在头顶（含头饰）上方；小圆点亮着时再抬到它上面，不挡住它。
     if (!quickEl.hidden) placeQuick({ H: window.innerHeight || 340, body, visL, visR, cx, lampBox, dotLeft });
     if (!lampPopEl.hidden) { if (lampsEl.hidden) lampPopEl.hidden = true; else placeLampPop({ H: window.innerHeight || 340, visL, visR, lampBox }); }
@@ -1088,6 +1107,22 @@
     });
     wake();
   }
+  // 勾完待办（2026-12-05）：小跳一下、从身体两侧撒一小把彩纸；安静档、低开销、减少动态效果时只小跳不撒花。
+  function cheer() {
+    if (state.peeking || pose === 'peek' || walking) return;
+    hops.push({ start: now() + 30, dur: 340, height: 13, crouch: 100 });
+    if (stillMode() || softGpu()) return;
+    burst('i', 12, (el, i, body) => {
+      const left = i % 2 === 0;
+      el.style.setProperty('--x', (140 + (left ? -1 : 1) * body * 0.24).toFixed(0) + 'px');
+      el.style.setProperty('--y', (6 - body * box.bottom + body * 0.45).toFixed(0) + 'px');
+      el.style.setProperty('--dx', ((left ? -1 : 1) * rand(10, 60)).toFixed(0) + 'px');
+      el.style.setProperty('--up', rand(40, 90).toFixed(0) + 'px');
+      el.style.setProperty('--c', FX_COLORS[i % FX_COLORS.length]);
+      el.style.setProperty('--d', rand(1.1, 1.5).toFixed(2) + 's');
+      el.style.setProperty('--delay', (0.12 + i * 0.015).toFixed(3) + 's');
+    });
+  }
   function hearts() {
     burst('b', 3, (el, i, body) => {
       el.style.setProperty('--x', (140 - 22 + i * 18).toFixed(0) + 'px');
@@ -1103,6 +1138,51 @@
     if (pick === 0) hops.push({ start: t + 60, dur: 300, height: 9, crouch: 100 });
     else if (pick === 1) script = { start: t, dur: 900, fn: s => { const k = Math.sin(Math.PI * s); return { x: 1.5 * dir * k, y: 0, rot: 8 * dir * k, sx: 1, sy: 1 }; } };
     else { const move = M.IDLE_MOVES.find(m => m.name === 'shake'); script = { start: t, dur: 700, fn: s => move.fn(s, dir) }; }
+  }
+  // 摸头（2026-12-05）：点在身体可见轮廓的上 1/3——眯眼开心 0.8 秒、头顶冒一颗小爱心；躲边、走动时只压一下。
+  let patTimer = 0;
+  function headPat() {
+    if (state.peeking || walking || pose === 'peek' || pose === 'sleep') return;
+    if (pose !== 'happy') {
+      show({ img: 'happy', pat: true });
+      clearTimeout(patTimer);
+      patTimer = setTimeout(() => { patTimer = 0; if (visual && visual.spec.pat && pose !== 'happy') show(baseSpec(pose)); }, 800);
+    }
+    if (!reducedMotion.matches) script = { start: now(), dur: 800, fn: s => { const k = Math.sin(Math.PI * s); return { y: 0, rot: 0, sx: 1 + 0.02 * k, sy: 1 - 0.035 * k }; } };
+    const geom = currentGeom();
+    burst('b', 1, (el, i, body) => {
+      el.className = 'pat';
+      el.style.setProperty('--x', ((WIN_W - body) / 2 + body * (geom ? geom.cx : 0.5) - 7).toFixed(0) + 'px');
+      el.style.setProperty('--y', (8 - body * box.bottom + body * (1 - (geom ? geom.top : box.top))).toFixed(0) + 'px');
+      el.style.setProperty('--dx', '0px');
+    });
+  }
+  // 连点彩蛋（2026-12-05）：身子转着圈晃 1.2 秒、头顶三颗小星星绕圈；减少动态效果时只摆出星星、身子不晃。
+  const dizzyEl = $('dizzy');
+  let dizzyTimer = 0;
+  function dizzy() {
+    if (state.peeking || pose === 'peek') return;
+    const geom = currentGeom();
+    dizzyEl.style.left = ((geom ? geom.cx : 0.5) * 100).toFixed(2) + '%';
+    dizzyEl.style.top = ((geom ? geom.top + geom.height * 0.08 : box.top + 0.05) * 100).toFixed(2) + '%';   // 绕着额头转，不钻到回应气泡底下
+    dizzyEl.hidden = false;
+    dizzyEl.classList.remove('on'); void dizzyEl.offsetWidth; dizzyEl.classList.add('on');
+    clearTimeout(dizzyTimer);
+    dizzyTimer = setTimeout(() => { dizzyTimer = 0; dizzyEl.hidden = true; dizzyEl.classList.remove('on'); }, 1200);
+    if (reducedMotion.matches) return;
+    hops = [];
+    script = { start: now(), dur: 1200, fn: s => { const k = 1 - s * s, a = Math.PI * 4 * s; return { x: 3.5 * Math.sin(a) * k, y: -1.5 * (1 - Math.cos(a)) * k, rot: 7 * Math.sin(a) * k, sx: 1, sy: 1 }; } };
+  }
+  // 当前这一帧的透明度轮廓（比例）；还没量出来时为 null。
+  function currentGeom() {
+    const frames = visual && frameGeometry.get(visual.url);
+    return (frames && frames[visual.spec.sheet ? Math.max(0, visual.shown) : 0]) || null;
+  }
+  // 点在头上还是肚子上：按身体方框（含当前变换）里的纵向比例，对照当前帧的轮廓。
+  function zoneOf(y) {
+    const r = bodyEl.getBoundingClientRect();
+    if (!(r.height > 0)) return 'belly';
+    return F.zoneAt((y - r.top) / r.height, currentGeom() || { top: box.top, height: 1 - box.top - box.bottom });
   }
   // 鼠标靠近（主进程按光标位置算好哪一侧）：侧身看过去；隔 15 秒以上重新靠近时，先下蹲再轻跳一下。
   api.onNear?.(n => {
@@ -1214,8 +1294,9 @@
     api.quick?.(q);
   }
 
-  document.addEventListener('mousemove', e => { if (!pressing) { const hit = hitTarget(e.clientX, e.clientY); setHit(!!hit); hoverSeen(hit); quickTip(hit === 'quick' && e.target && e.target.closest ? e.target.closest('[data-q]') : null); if (hit === 'pet') strokeMove(e.clientX); else stroke.at = 0; } setHold(!!(e.target && e.target.closest && e.target.closest('#ncard, #bubble.has-chips'))); });
-  document.addEventListener('mouseleave', () => { if (!pressing) setHit(false); hoverSeen(null); quickTip(null); setHold(false); stroke.at = 0; });
+  let lastPointer = null;
+  document.addEventListener('mousemove', e => { lastPointer = { x: e.clientX, y: e.clientY }; if (!pressing) { const hit = hitTarget(e.clientX, e.clientY); setHit(!!hit || (wheelActive() && e.ctrlKey)); hoverSeen(hit); quickTip(hit === 'quick' && e.target && e.target.closest ? e.target.closest('[data-q]') : null); if (hit === 'pet') strokeMove(e.clientX); else stroke.at = 0; } setHold(!!(e.target && e.target.closest && e.target.closest('#ncard, #bubble.has-chips'))); });
+  document.addEventListener('mouseleave', () => { lastPointer = null; if (!pressing && !wheelActive()) setHit(false); hoverSeen(null); quickTip(null); setHold(false); stroke.at = 0; });
   // 窗口点穿时收不到 mousemove：主进程看到光标进了窗口方框，就把位置发过来问一次（不再用全局鼠标钩子）。
   // 接住时总要回报：主进程可能已因光标出框自行改回点穿，这时 hitNow 还是旧值。
   api.onProbe?.(p => { if (pressing || !p) return; const hit = hitTarget(Number(p.x) || 0, Number(p.y) || 0); const v = !!hit; hitNow = v; if (v) api.hit(true); hoverSeen(hit); });
@@ -1225,12 +1306,14 @@
     // 面板、问助理输入框、卡片上的 × 都在本窗口里自己处理点击，不交给主进程（不然会被当成拖动或「点卡片打开」）。
     if (target === 'lamp' || target === 'lamppop') { clickLamp(e.target); return; }
     if (target === 'quick') { clickQuick(e.target); return; }
+    if (target === 'mute') { hideQuick(); hideLampPop(true); api.menu(); return; }
     hideQuick();
     hideLampPop(true);
     if (!target || target === 'panel' || target === 'ask' || target === 'close' || target === 'chip') return;
+    flushWheel();   // v3 复审 P1-2：先把滚轮最后的大小落盘，再进入按住/拖动，主进程拖动中不会再收到改大小
     pressing = true; stroke.at = 0;
     try { document.documentElement.setPointerCapture(e.pointerId); } catch (_) {}
-    api.press(target);
+    api.press(target, target === 'pet' ? zoneOf(e.clientY) : '');
   });
   const endPress = () => { if (!pressing) return; pressing = false; bodyEl.classList.remove('dragging'); api.release(); };
   document.addEventListener('pointerup', endPress);
@@ -1239,6 +1322,72 @@
     e.preventDefault();
     if (hitTarget(e.clientX, e.clientY) === 'pet') api.menu();
   });
+
+  // ---------- 静音挂件（2026-12-05） ----------
+  // 用户常忘了自己开过静音：安静一小时 / 今天别说话 / 安静档开着时，脚边挂个半透明小月牙，悬停写清是哪种，点它打开右键菜单方便关掉。
+  const muteEl = $('mute');
+  function showMute(m) {
+    const on = !!(m && m.title) && !state.peeking && pose !== 'peek';
+    muteEl.hidden = !on;
+    if (on && muteEl.title !== m.title) { muteEl.title = m.title; muteEl.setAttribute('aria-label', m.title); }
+  }
+
+  // ---------- Ctrl+滚轮调大小（2026-12-05） ----------
+  // 只有鼠标在身上（窗口这时才接住鼠标；别处点穿，滚轮照常滚下面的网页）且按着 Ctrl 才处理：每格 ±10%，60%–160%。
+  // 每格立即发给主进程挪窗口（脚底不动），身边浮出「120%」；停手 600ms 再发一次 final 写盘，停手 1 秒标签淡出。
+  const sizeTagEl = $('size-tag');
+  let wheelAcc = 0, wheelTarget = null, wheelSaveTimer = 0, sizeTagTimer = 0, wheelSendTimer = 0, wheelSent = null;
+  // 手势进行中（保存防抖在跑）：缩小后光标可能落到身体外，这段时间照样接住滚轮、不让窗口点穿（复审 P1-1）。
+  const wheelActive = () => !!wheelSaveTimer;
+  // 手势没结束就被按下：清掉定时器，立即把最后的值作为 final 发出（IPC 按发送顺序到达，先于 press）。
+  function flushWheel() {
+    if (!wheelSaveTimer) return;
+    clearTimeout(wheelSaveTimer); wheelSaveTimer = 0;
+    clearTimeout(wheelSendTimer); wheelSendTimer = 0;
+    if (wheelTarget != null) api.scale?.(wheelTarget, true);
+    wheelTarget = null; wheelSent = null; wheelAcc = 0;
+  }
+  // 每格不直接发：50ms 合并一次只发最新值，连滚时主进程不用每格都挪一次窗口（复审 P2-4）。
+  function sendWheelScale() {
+    wheelSendTimer = 0;
+    if (wheelTarget != null && wheelTarget !== wheelSent) { wheelSent = wheelTarget; api.scale?.(wheelTarget, false); }
+  }
+  function showSizeTag(scale) {
+    sizeTagEl.textContent = F.percent(scale);
+    sizeTagEl.hidden = false;
+    sizeTagEl.classList.add('on');
+    layoutOverlays();
+    clearTimeout(sizeTagTimer);
+    sizeTagTimer = setTimeout(() => {
+      sizeTagEl.classList.remove('on');
+      sizeTagTimer = setTimeout(() => { sizeTagTimer = 0; if (!sizeTagEl.classList.contains('on')) sizeTagEl.hidden = true; }, 260);
+    }, 1000);
+  }
+  document.addEventListener('wheel', e => {
+    if (!e.ctrlKey) return;
+    lastPointer = { x: e.clientX, y: e.clientY };
+    if (hitTarget(e.clientX, e.clientY) !== 'pet' && !wheelActive()) return;
+    e.preventDefault();   // 也挡住 Ctrl+滚轮的页面缩放
+    if (pressing || lifted || state.peeking) return;
+    const n = F.wheelNotches(wheelAcc, e.deltaY);
+    wheelAcc = n.acc;
+    if (!n.steps) return;
+    let s = wheelTarget != null ? wheelTarget : (Number(state.scale) || 1);
+    for (let i = 0; i < Math.abs(n.steps); i++) s = F.wheelScale(s, n.steps > 0 ? -1 : 1);
+    wheelTarget = s;
+    if (!wheelSendTimer) wheelSendTimer = setTimeout(sendWheelScale, 50);
+    showSizeTag(s);
+    clearTimeout(wheelSaveTimer);
+    setHit(true);
+    wheelSaveTimer = setTimeout(() => {
+      wheelSaveTimer = 0;
+      clearTimeout(wheelSendTimer); wheelSendTimer = 0;
+      api.scale?.(wheelTarget, true);
+      wheelTarget = null; wheelSent = null; wheelAcc = 0;
+      // 手势结束（v3 复审 P1-1）：窗口可能已变矮、光标坐标已过时，先交还点穿，由主进程 hoverTick 按新窗口范围重新探一次。
+      if (!pressing) setHit(false);
+    }, 600);
+  }, { passive: false });
 
   // ---------- 大小与身体透明边（2026-10-18） ----------
   // 形象图四周有一圈透明边：量出看得见的身体占多大，告诉主进程按真身体贴屏幕边（不然离边还有二三十像素就停住），
@@ -1306,6 +1455,7 @@
     showLamps(state.peeking || state.mode === 'quiet' ? [] : state.lamps);   // 全屏、安静档不亮会话灯（r27d）
     if (!lampPopEl.hidden) { if (lampList.length) renderLampPop(); else hideLampPop(true, true); }   // 速览开着时跟着灯更新
     showBusy(Number(state.running) || 0);
+    showMute(state.mute);
     document.body.classList.toggle('meeting', state.meeting === true && !state.peeking);
     document.body.classList.toggle('soft-gpu', M.decorStill({ softGpu: softGpu(), lowPower: lowPower() }));   // pet.css：软件渲染或低开销时停掉无限循环的装饰动画
     updateProp();
@@ -1321,7 +1471,7 @@
     // 甩出去（r27f）：飞的时候身子继续晃，落地压扁回弹；摔得重压得更扁。
     else if (m.phase === 'fly') { flying = { start: now(), dur: Number(m.durationMs) || 600 }; }
     else if (m.phase === 'land') { flying = null; squash = { start: now(), power: 0.06 + 0.1 * M.clamp(m.impact || 0, 0, 1) }; }
-    else if (m.phase === 'poke') { squash = { start: now(), power: 0.07 }; if (m.play) pokeReact(); }
+    else if (m.phase === 'poke') { squash = { start: now(), power: m.zone === 'head' ? 0.04 : 0.07 }; if (m.play) { if (m.zone === 'head') headPat(); else pokeReact(); } }
     else if (m.phase === 'hug') {
       hugging = m.on === true;
       clearInterval(hugHearts); hugHearts = 0;
@@ -1333,6 +1483,8 @@
     else if (m.phase === 'sit') sitting = m.on === true;
     else if (m.phase === 'celebrate') celebrate(m.big === true);
     else if (m.phase === 'evolve') evolve(m);
+    else if (m.phase === 'dizzy') dizzy();
+    else if (m.phase === 'cheer') cheer();
     else if (m.phase === 'petted') { hearts(); squash = { start: now(), power: 0.05 }; hops.push({ start: now() + 60, dur: 300, height: 8 }); }
     wake();
   });
@@ -1352,6 +1504,7 @@
     // r27f：快捷钮、鼠标靠近、钟摆、抱抱、走动、坐下、下一次小动作还有多久、最近一种新动作
     quick: quickEl.hidden || quickEl.style.visibility === 'hidden' ? null : (() => { const r = quickEl.getBoundingClientRect(); return { col: quickEl.classList.contains('col'), left: r.left, top: r.top, right: r.right, bottom: r.bottom, n: quickN.hidden ? 0 : quickN.textContent, buttons: [...quickEl.querySelectorAll('[data-q]')].map(b => { const x = b.getBoundingClientRect(); return { q: b.dataset.q, left: x.left, top: x.top, right: x.right, bottom: x.bottom }; }) }; })(),
     near: nearSide, nearTurn, swing: { ...swing }, swingPeak, hug: hugging, hugK, walking: !!walking, sitting, sitK, lively: lively(), gestureIn: Math.round(nextGestureAt - now()), lastMove, flying: !!flying, hops: hops.length,
+    mute: muteEl.hidden ? '' : muteEl.title, sizeTag: sizeTagEl.hidden ? '' : sizeTagEl.textContent, dizzy: !dizzyEl.hidden,
     dotText: dotEl.hidden ? '' : dotEl.textContent, meeting: document.body.classList.contains('meeting'), ask: !askEl.hidden, askNote: askNote.textContent, panel: panelEl.hidden ? null : panelList.textContent, box, edge: state.edge, size: getComputedStyle(document.documentElement).getPropertyValue('--body').trim(), pose, layers: visual ? [visual.key] : [], opacities: visual ? [1] : [], domLayers: layersEl.children.length, frame: visual ? visual.shown : -1, swapping: !!pendingSwap, fps: raf ? 'raf' : timer ? 'timer' : 'stopped', softGpu: softGpu(), still: stillMode(), bubble: bubbleId, bubbleText: bubbleId ? bubbleText.textContent : '', bubbleTag: bubbleKind.hidden ? '' : bubbleKind.textContent, chips: bubbleId ? Array.from(chipsEl.querySelectorAll('.chip')).map(el => el.textContent) : [], dots: lastDots, transform: bodyEl.style.transform });
   api.ready();
 })();

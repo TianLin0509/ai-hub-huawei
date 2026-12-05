@@ -12,6 +12,7 @@ const { DEFAULT_ROLE, createRolePackStore } = require('../core/hub-pet/role-pack
 const { createFullscreenWatch } = require('../core/hub-pet/fullscreen-watch');
 const { createDiskWatch } = require('../core/hub-pet/disk-watch');
 const { createTodoCard } = require('./hub-pet-todo-card');
+const { COMBO_WINDOW_MS, comboTap, muteExpiry, muteInfo } = require('../core/hub-pet/feel');
 
 const WIN_W = 280;
 const WIN_H = 340;                       // 原大小时的窗口高度；放大后按身体加高（winH）
@@ -317,7 +318,7 @@ function createHubPetController({
     const pos = initialPosition();
     place(pos);
     dock = dockOf({ position: pos, ...restCtx(pos) });
-    win.on('closed', () => { win = null; lastSent = ''; hiddenByMode = false; panelOpen = false; stopMove(); drag = null; });
+    win.on('closed', () => { win = null; lastSent = ''; hiddenByMode = false; panelOpen = false; stopMove(); drag = null; if (muteTimer) clearTimeout(muteTimer); muteTimer = null; muteDue = null; });
     win.webContents.once('did-finish-load', () => {
       if (!alive()) return;
       lastSent = '';
@@ -423,6 +424,8 @@ function createHubPetController({
       quickAsk: canAsk(), quickTodo: todoCard.available(), clickMode: s.clickMode === 'open' ? 'open' : 'play', walking: !!excursion,
       // 安静档、临时安静、今天静音：悬停不冒快捷钮（r27f 审查第 5 项；开会看 meeting）。
       hush: s.mode === 'quiet' || s.quietUntil > t || s.silentDate === localDateKey(t),
+      // 静音挂件（2026-12-05）：安静一小时、今天别说话、安静档任一开着时脚边挂个小月牙，悬停写清是哪种；都没开时不带这个键。
+      ...(() => { const mute = muteInfo(s, t); return mute ? { mute } : {}; })(),
       bubble: snap.bubble ? bubbleView(snap.bubble) : null,
       running: follow ? running : 0,
       // r27c：会话状态灯（在跑 / 答完 / 出错，点灯直达会话）、小圆点分色计数、开会与额度低时身上的道具。
@@ -439,6 +442,7 @@ function createHubPetController({
     const key = JSON.stringify(state);
     if (key !== lastSent) { lastSent = key; send('hub-pet:state', state); }
     scheduleDeadline();
+    scheduleMuteExpiry(s, t);
     applyShowMode({ idleSec });
   }
 
@@ -520,6 +524,17 @@ function createHubPetController({
     speech.push({ id: 'intro', kind: 'chatter', sticky: true, title: '你好，我是桌宠。答完来报信，蹭蹭是摸摸；右键问助理、换形象。' });
   }
 
+  // 静音挂件到点撤下（复审 P2-5）：安静一小时到点、「今天别说话」过午夜时重算一次，不等下一次别的事件。
+  let muteTimer = null, muteDue = null;
+  function scheduleMuteExpiry(s, t) {
+    const due = muteExpiry(s, t);
+    if (due === muteDue && (muteTimer || due == null)) return;
+    if (muteTimer) clearTimeout(muteTimer);
+    muteTimer = null; muteDue = due;
+    if (due == null) return;
+    muteTimer = setTimeout(() => { muteTimer = null; muteDue = null; evaluate(); }, Math.min(2147483000, Math.max(50, due - t + 50)));
+    muteTimer.unref?.();
+  }
   function scheduleDeadline() {
     if (deadlineTimer) clearTimeout(deadlineTimer);
     deadlineTimer = null;
@@ -868,7 +883,7 @@ function createHubPetController({
     if (overrides.cursor) return overrides.cursor; // 隔离测试不动真鼠标，用注入的位置模拟拖动
     try { return screen.getCursorScreenPoint(); } catch (_) { return { x: 0, y: 0 }; }
   }
-  function onPress(target) {
+  function onPress(target, zone) {
     if (!alive()) return;
     stopMove();
     // 走动途中被按住：先停下。拖走了就以落点为新家；只是点一下或抱一下，过一会儿自己走回家。
@@ -876,7 +891,7 @@ function createHubPetController({
     abortExcursion();
     const c = cursor();
     const pos = currentPos();
-    drag = { target: target || 'pet', start: c, offset: { x: c.x - pos.x, y: c.y - pos.y }, moved: false, samples: [{ t: Date.now(), x: pos.x, y: pos.y }], startedAt: Date.now(), last: pos, away, hug: false };
+    drag = { target: target || 'pet', zone: zone === 'head' ? 'head' : 'belly', start: c, offset: { x: c.x - pos.x, y: c.y - pos.y }, moved: false, samples: [{ t: Date.now(), x: pos.x, y: pos.y }], startedAt: Date.now(), last: pos, away, hug: false };
     if (nearKey) { nearKey = ''; send('hub-pet:near', { near: false, side: 1 }); }
     setIgnore(false);
     moveTimer = setInterval(dragTick, DRAG_TICK_MS);
@@ -944,7 +959,7 @@ function createHubPetController({
     stopMove();
     if (!d.moved) {
       if (d.hug) { send('hub-pet:motion', { phase: 'hug', on: false }); evaluate(); }
-      else handleClick(d.target);
+      else handleClick(d.target, d.zone);
       if (d.away) scheduleReturn(d.away);
       return;
     }
@@ -1070,7 +1085,7 @@ function createHubPetController({
   // inbox：从小圆点打开的面板（每条带 ×、头部有「全部已读」）。
   // 面板只在用户点了入口后打开：给桌宠窗焦点，Esc 和点别处才关得掉（右键菜单点「看 N 条」时焦点本来不在桌宠窗，v2 复审 P2）。
   function openPanel(items, inbox = false) { panelOpen = true; send('hub-pet:panel', { items, ...(inbox ? { inbox: true } : {}) }); try { win?.focus?.(); } catch (_) {} evaluate(); }
-  function handleClick(target) {
+  function handleClick(target, zone) {
     pettedAt = clock();
     if (target === 'bubble') {
       const item = speech.takeCurrent();
@@ -1090,14 +1105,30 @@ function createHubPetController({
     } else {
       // 新习惯（2026-11-17 r27f，用户拍板）：单击只是逗它一下，双击才打开助理。第一次单击时说一句新玩法。
       const t = Date.now();
-      if (t - lastPetClick < DOUBLE_MS) {
+      // 连点彩蛋（2026-12-05）：2 秒内连点 4 下，转圈晕一下、说一句（回应句，不计入每小时开口次数；静音时只演不说），30 秒内不重复。
+      // 连点途中双击弹出的待办卡片顺手收掉，免得一顿猛点后留着一张卡片。
+      // 复审 P2-3 / v3 复审 P2-1：快点 4 下（含被判成双击的那几下）就算；只有「双击、停一下、再双击」（开一次、关一次待办）不算。
+      const isDouble = t - lastPetClick < DOUBLE_MS;
+      const combo = comboTap(clickCombo, t, { doubleMs: DOUBLE_MS });
+      clickCombo = combo.track;
+      if (combo.fire) {
+        lastPetClick = 0;
+        send('hub-pet:motion', { phase: 'poke' });
+        send('hub-pet:motion', { phase: 'dizzy' });
+        if (comboCardAt && t - comboCardAt < COMBO_WINDOW_MS) todoCard.hide();
+        comboCardAt = 0;
+        if (!muteInfo(settings.get(), clock())) speech.push({ id: 'ack-dizzy-' + now() + '-' + (++ackSeq), kind: 'chatter', title: DIZZY_LINES[Math.floor(Math.random() * DIZZY_LINES.length)], ack: true, ms: 2600 });
+      } else if (isDouble) {
         lastPetClick = 0;
         send('hub-pet:motion', { phase: 'poke' });
         // 2026-11-26：双击默认打开待办卡片（卡片右上角有「助理页」）；设置里可改回双击打开助理。
-        if (settings.get().dblClick === 'assistant' || todoCard.toggle({ focus: 'add' }) === false) openAssistant({});
+        const card = settings.get().dblClick === 'assistant' ? false : todoCard.toggle({ focus: 'add' });
+        if (card === 'opened') comboCardAt = t;
+        if (card === false) openAssistant({});
       } else {
         lastPetClick = t;
-        send('hub-pet:motion', { phase: 'poke', play: true });
+        // 2026-12-05：点在头上＝摸头（眯眼开心＋小爱心），点在肚子上＝戳一下（原来的三选一）。
+        send('hub-pet:motion', { phase: 'poke', play: true, zone: zone === 'head' ? 'head' : 'belly' });
         if (!settings.get().clickHinted) {
           settings.update({ clickHinted: true });
           speech.push({ id: 'click-hint', kind: 'chatter', sticky: true, title: settings.get().dblClick !== 'assistant' && todoCard.available()
@@ -1107,7 +1138,8 @@ function createHubPetController({
     }
     evaluate();
   }
-  let lastPetClick = 0;
+  let lastPetClick = 0, clickCombo = null, comboCardAt = 0;
+  const DIZZY_LINES = ['晕了晕了……', '别戳啦，眼冒金星了', '哎哟，头好晕'];
   const clickPlays = () => settings.get().clickMode !== 'open';
   function canAsk() {
     if (typeof askAssistant !== 'function') return false;
@@ -1298,6 +1330,8 @@ function createHubPetController({
     openAssistant: payload => openAssistant(payload),
     onShown: () => { hideMenu(); pettedAt = clock(); evaluate(); },
     onHidden: () => evaluate(),
+    // 2026-12-05：卡片里勾掉一条，桌宠小跳一下、撒一小把彩纸（安静档、低开销、减少动态效果时渲染端只跳不撒）。
+    onDone: () => { if (alive()) send('hub-pet:motion', { phase: 'cheer' }); },
     petBody: () => {
       if (!alive()) return null;
       const w = win.getBounds(), g = geom();
@@ -1445,9 +1479,18 @@ function createHubPetController({
   const handlers = {
     'hub-pet:ready': (event) => { if (fromPet(event)) { lastSent = ''; evaluate(); } },
     'hub-pet:hit': (event, hit) => { if (fromPet(event) && !drag) setIgnore(!hit); },
-    'hub-pet:press': (event, payload) => { if (fromPet(event)) onPress(payload && payload.target); },
+    'hub-pet:press': (event, payload) => { if (fromPet(event)) onPress(payload && payload.target, payload && payload.zone); },
     'hub-pet:release': (event) => { if (fromPet(event)) onRelease(); },
     'hub-pet:pet': (event) => { if (fromPet(event)) petted(); },
+    // Ctrl+滚轮调大小（2026-12-05）：每格实时挪窗口（脚底不动，同设置页拖滑块）；停手 600ms 后渲染端发 final，这时才写盘并通知设置页。
+    'hub-pet:scale': (event, p) => {
+      if (!fromPet(event) || !p) return;
+      const scale = parseScale(p.scale);
+      if (scale == null) return;
+      // 拖动中只拦实时帧；停手后的 final 照常写盘（复审 P1-2：滚完马上按住时不丢最后一次）。
+      if (p.final === true) { setSettings({ scale }); try { sendToRenderer?.('hub-pet:settings-changed', publicSettings()); } catch (_) {} }
+      else if (!drag) setSettings({ scale, live: true, wheel: true });
+    },
     'hub-pet:menu': (event) => { if (fromPet(event)) { if (drag) { drag = null; stopMove(); } popupMenu(); } },
     'hub-pet-menu:ready': (event) => { if (fromMenu(event)) { menuReady = true; sendMenuState(); } },
     'hub-pet-menu:size': (event, box) => {
@@ -1550,7 +1593,7 @@ function createHubPetController({
       if (!fromMain(event)) return null;
       if (req.op === 'notice') return noticeBus?.publish(req.notice) || false;
       if (req.op === 'notify') return notify(req.payload || {});
-      if (req.op === 'click') { handleClick(req.target || 'bubble'); return true; }
+      if (req.op === 'click') { handleClick(req.target || 'bubble', req.zone); return true; }
       if (req.op === 'menu-state') return menuState();
       if (req.op === 'menu-act') { menuAct(req.act || {}); return true; }
       if (req.op === 'ask-open') { openAsk(); return true; }
@@ -1591,7 +1634,7 @@ function createHubPetController({
       if (req.op === 'walk-home') { walkHome(); return true; }
       if (req.op === 'quick') return quick(String(req.type || ''));
       if (req.op === 'foreground') return { raw: fsWatch.foreground(), dip: foregroundDip() };
-      if (req.op === 'press') { onPress(req.target); return true; }
+      if (req.op === 'press') { onPress(req.target, req.zone); return true; }
       if (req.op === 'release') { onRelease(); return true; }
       if (req.op === 'move') { if (alive()) place(req.pos); return true; }
       if (req.op === 'cursor') { overrides.cursor = req.pos || null; return true; }
@@ -1645,7 +1688,8 @@ function createHubPetController({
     if (clean.position === null) savedDetached = false;
     if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
     if (live && settings.isDirty()) {
-      flushTimer = setTimeout(() => { flushTimer = null; settings.flush(); }, 300);
+      // 滚轮调大小时由渲染端停手 600ms 后发最后一次来写盘；这里只留一个兜底（渲染端没发来时 1.5 秒后也写上）。
+      flushTimer = setTimeout(() => { flushTimer = null; settings.flush(); }, patch.wheel === true ? 1500 : 300);
       flushTimer.unref?.();
     }
     if ('scale' in clean && excursion) abortExcursion({ snapHome: true });
@@ -1793,6 +1837,8 @@ function createHubPetController({
     stopHover();
     if (deadlineTimer) clearTimeout(deadlineTimer);
     deadlineTimer = null;
+    if (muteTimer) clearTimeout(muteTimer);
+    muteTimer = null; muteDue = null;
     if (autoRoleTimer) clearTimeout(autoRoleTimer);
     autoRoleTimer = null;
     if (flushTimer) clearTimeout(flushTimer);

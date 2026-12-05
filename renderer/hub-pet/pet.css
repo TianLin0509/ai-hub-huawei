@@ -298,3 +298,30 @@ body.peeking .lamps { display: none; }
 .lp-more { font-size: 11px; color: var(--pet-pop-muted); padding: 3px 7px 1px; }
 body.peeking .lamp-pop { display: none; }
 @media (prefers-reduced-motion: reduce) { .lamp-pop { animation: none; } .lamp.asking { animation: none; } }
+/* Click-combo easter egg (2026-12-05): three little stars orbit above the head for 1.2s */
+#dizzy { --star: #ffc83d; --star-edge: #e8a100; position: absolute; width: 0; height: 0; pointer-events: none; z-index: 2; }
+#dizzy i { position: absolute; left: -5px; top: -10px; width: 10px; height: 10px; background: var(--star); opacity: 0;
+  clip-path: polygon(50% 0, 62% 38%, 100% 50%, 62% 62%, 50% 100%, 38% 62%, 0 50%, 38% 38%); filter: drop-shadow(0 0 1px var(--star-edge)); }
+#dizzy.on i { opacity: 1; animation: dizzy-orbit .6s linear 2; }
+#dizzy.on i:nth-child(2) { animation-delay: -.2s; }
+#dizzy.on i:nth-child(3) { animation-delay: -.4s; }
+@keyframes dizzy-orbit {
+  0% { transform: translate(-22px, 0) scale(.85); } 25% { transform: translate(0, 5px) scale(1.1); }
+  50% { transform: translate(22px, 0) scale(.85); } 75% { transform: translate(0, -5px) scale(.6); } 100% { transform: translate(-22px, 0) scale(.85); } }
+@media (prefers-reduced-motion: reduce) {
+  #dizzy.on i { animation: none; }
+  #dizzy.on i:nth-child(1) { transform: translate(-18px, 0); } #dizzy.on i:nth-child(3) { transform: translate(18px, 0); } #dizzy.on i:nth-child(2) { transform: translate(0, -5px) scale(.8); } }
+body.peeking #dizzy { display: none; }
+/* Ctrl+wheel resize (2026-12-05): a small percentage tag beside the body, fades 1s after the last notch */
+.size-tag { --tag-bg: rgba(31, 39, 51, .82); --tag-fg: #fff; position: absolute; z-index: 4; height: 20px; padding: 0 8px; border-radius: 10px; box-sizing: border-box;
+  background: var(--tag-bg); color: var(--tag-fg); font: 600 11.5px/20px "Segoe UI", "Microsoft YaHei UI", sans-serif; white-space: nowrap; pointer-events: none;
+  opacity: 0; transition: opacity .25s ease; }
+.size-tag.on { opacity: 1; transition-duration: .08s; }
+body.peeking .size-tag { display: none; }
+/* Mute badge (2026-12-05): a small translucent moon by the feet, opposite the level chip; click opens the menu */
+.mute { --mute-fg: #56627a; --mute-bg: rgba(255, 255, 255, .9); --mute-ring: rgba(20, 40, 90, .22); }
+.mute { position: absolute; z-index: 2; bottom: 10px; width: 16px; height: 16px; padding: 1px; margin: 0; border: 0; border-radius: 50%; box-sizing: border-box;
+  background: var(--mute-bg); color: var(--mute-fg); box-shadow: 0 0 0 1px var(--mute-ring); opacity: .62; cursor: pointer; transition: opacity .15s; }
+.mute:hover { opacity: 1; }
+.mute svg { display: block; width: 14px; height: 14px; }
+body.peeking .mute { display: none; }

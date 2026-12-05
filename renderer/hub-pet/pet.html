@@ -51,15 +51,22 @@
       <!-- 事件道具（2026-11-17 r27c）：矢量小图，位置按当前帧的透明度轮廓算（头顶、手边、脚边） -->
       <div id="props"></div>
       <div id="sparks" hidden><i></i><i></i><i></i></div>
+      <!-- 连点彩蛋（2026-12-05）：头顶三颗小星星绕一圈 -->
+      <div id="dizzy" hidden><i></i><i></i><i></i></div>
       <img id="evolve-head" alt="" hidden>
     </div>
     <div id="lv" class="lv" hidden></div>
+    <!-- 静音挂件（2026-12-05）：安静一小时 / 今天别说话 / 安静档开着时，脚边（等级角标另一侧）挂个小月牙；点它打开右键菜单 -->
+    <button type="button" id="mute" class="mute" data-hit="mute" hidden aria-label="静音中"><svg viewBox="0 0 14 14" aria-hidden="true"><path d="M9.6 1.2A6 6 0 1 0 12.8 9.4 4.8 4.8 0 0 1 9.6 1.2Z" fill="currentColor"/><path d="M10.6 3.2h2.2l-2.2 2.4h2.2" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+    <!-- Ctrl+滚轮调大小（2026-12-05）：身边浮出当前百分比，停手 1 秒淡出 -->
+    <div id="size-tag" class="size-tag" hidden></div>
     <div id="fx"></div>
   </div>
   <script src="pet-motion.js"></script>
   <script src="pet-evolution.js"></script>
   <script src="pet-notices.js"></script>
   <script src="pet-props.js"></script>
+  <script src="pet-feel.js"></script>
   <script src="pet.js"></script>
 </body>
 </html>
