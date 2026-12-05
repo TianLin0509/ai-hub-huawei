@@ -425,31 +425,33 @@ test('一键全切 Lite：默认与 CodeAgent 的切到 Lite 并保留原模型/
   const choice = require('../core/feature-agent-choice');
   const routes = require('../core/codeagent-assistant-route');
   const ids = choice.FEATURES.filter(f => f.kinds.includes('codeagent-lite') && !f.noPreset).map(f => f.id);
-  assert.deepEqual(ids.sort(), ['assistant', 'avatar', 'forum', 'meeting', 'ppt', 'pptImgtext', 'pptMake', 'text'].sort());
+  // PPT 页的功能不提供 Lite（2026-12-05：Lite 挂不上 PowerPoint 守卫），一键全切也跳过它们。
+  assert.deepEqual(ids.sort(), ['assistant', 'avatar', 'forum', 'meeting', 'text'].sort());
   routes.setFeaturePreference(dataDir, 'assistant', { kind: 'api-gateway', model: 'g1' });
-  routes.setFeaturePreference(dataDir, 'ppt', { kind: 'codeagent', model: 'm2', codeagentModelProvider: 'w3', codeagentModelProviderLabel: 'W3', codeagentModelMenuLabel: 'm2 · W3' });
+  routes.setFeaturePreference(dataDir, 'text', { kind: 'codeagent', model: 'm2', codeagentModelProvider: 'w3', codeagentModelProviderLabel: 'W3', codeagentModelMenuLabel: 'm2 · W3' });
   routes.setFeaturePreference(dataDir, 'help', { kind: 'claude', model: '' });
   const opts = { backends: backends() };
   const res = choice.applyPreset(dataDir, 'codeagent-lite', opts);
   assert.equal(res.ok, true);
   assert.equal(res.preset, 'codeagent-lite');
   assert.deepEqual(res.skipped, ['assistant']);
-  assert.equal(res.changed.length, 7);
-  assert.ok(!res.changed.includes('assistant'));
+  assert.equal(res.changed.length, 4);
+  assert.ok(!res.changed.includes('assistant') && !res.changed.includes('ppt'));
   assert.deepEqual(routes.featurePreference(dataDir, 'assistant'), { kind: 'api-gateway', model: 'g1' }, '部门 API key 不覆盖');
-  assert.deepEqual(routes.featurePreference(dataDir, 'ppt'), { kind: 'codeagent-lite', model: 'm2', codeagentModelProvider: 'w3', codeagentModelProviderLabel: 'W3', codeagentModelMenuLabel: 'm2 · W3' }, '保留 CodeAgent 原模型与供应商');
+  assert.deepEqual(routes.featurePreference(dataDir, 'text'), { kind: 'codeagent-lite', model: 'm2', codeagentModelProvider: 'w3', codeagentModelProviderLabel: 'W3', codeagentModelMenuLabel: 'm2 · W3' }, '保留 CodeAgent 原模型与供应商');
   assert.deepEqual(routes.featurePreference(dataDir, 'forum'), { kind: 'codeagent-lite', model: '' });
   assert.deepEqual(routes.featurePreference(dataDir, 'help'), { kind: 'claude', model: '' }, '单次功能不动');
-  assert.equal(res.state.features.find(f => f.id === 'ppt').selected.kind, 'codeagent-lite');
+  assert.equal(res.state.features.find(f => f.id === 'text').selected.kind, 'codeagent-lite');
+  assert.equal(routes.featurePreference(dataDir, 'ppt'), null, 'PPT 页功能不切 Lite');
   // 再切一次：没有可切的
   const again = choice.applyPreset(dataDir, 'codeagent-lite', opts);
   assert.deepEqual(again.changed, []);
   assert.deepEqual(again.skipped, ['assistant']);
   // 还原：只把 Lite 恢复默认
   const reset = choice.applyPreset(dataDir, 'reset-lite', opts);
-  assert.equal(reset.changed.length, 7);
+  assert.equal(reset.changed.length, 4);
   assert.deepEqual(reset.skipped, []);
-  assert.equal(routes.featurePreference(dataDir, 'ppt'), null, '还原为默认（不是还原成 CodeAgent）');
+  assert.equal(routes.featurePreference(dataDir, 'text'), null, '还原为默认（不是还原成 CodeAgent）');
   assert.equal(routes.featurePreference(dataDir, 'forum'), null);
   assert.deepEqual(routes.featurePreference(dataDir, 'assistant'), { kind: 'api-gateway', model: 'g1' });
   assert.deepEqual(routes.featurePreference(dataDir, 'help'), { kind: 'claude', model: '' });

@@ -82,13 +82,42 @@ function encodeRoots(roots) { return Buffer.from(JSON.stringify(roots), 'utf8').
 // settings.hooks 片段。命令首词必须是裸命令名（见 core/hook-runner.js）；PowerShell 每台 Windows 都有。
 // member 为真：第二个参数写 member，脚本再问 Hub 成员守卫；只开成员守卫时第一个参数是空数组。
 // ppt 为真（且不是成员）：第二个参数写 ppt，脚本只在本地做 PowerPoint 检查；member 模式本身已含这项检查。
-function claudeHooks({ roots, scriptPath, member = false, ppt = false }) {
+// pptAll（普通会话挂的全会话检查，2026-12-05 复审 P0-1）：第二个参数写 pptall，「看不全就拦」不生效，只拦看得见的危险写法。
+function claudeHooks({ roots, scriptPath, member = false, ppt = false, pptAll = false, prefilter = null }) {
   const list = Array.isArray(roots) ? roots : [];
   if ((!list.length && !member && !ppt) || !scriptPath) return null;
-  const mode = member ? ' member' : ppt ? ' ppt' : '';
-  const command = `powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${scriptPath.replace(/\\/g, '/')}" ${encodeRoots(list)}${mode}`;
+  const mode = member ? ' member' : ppt ? (pptAll ? ' pptall' : ' ppt') : '';
+  const file = scriptPath.replace(/\\/g, '/');
+  // 两种外壳都可能执行 full，路径照原样放双引号里。
+  const full = `powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${file}" ${encodeRoots(list)}${mode}`;
+  // 只挂全会话 PowerPoint 检查时（不是 PPT 页会话、成员，也没勾工作目录限制），先在 CLI 自己起的外壳里做一道预筛（复审 P2-3 收窄）：
+  //   - 载荷里有 PowerPoint 相关、结束进程、编码执行、cmd /c 这类字样 → 转给 PowerShell 判定；
+  //   - 否则看命令点到的脚本文件（.py/.ps1/.js/.bat…）：读文件头 256 KB，有 PowerPoint/POWERPNT/Presentations/win32com/comtypes/
+  //     ComObject 等字样才判定；文件找不到（cd 之后的相对路径、带空格的路径）也转去判定，宁可多起一次也不漏；
+  //   - Write/Edit 这类写文件工具只看写入内容本身。其余命令不起 PowerShell（原来每条 python/node 命令要多花约 0.45 秒）。
+  // 只有 bash 外壳预筛（负责人 #897 拍板）：PowerShell 外壳不预筛、每条都判——预筛写法万一被另一种外壳执行会语法出错、
+  // 以退出码 2 锁死全部工具；没装 Git 的机器每次工具调用多约 0.45 秒，换绝不锁死。
+  const command = prefilter === 'bash'
+    ? `IFS= read -r -d '' p; q=\${p#*'"tool_input"'}; shopt -s nocasematch; re='${PREFILTER}'; run=0; [[ $q =~ $re ]] && run=1; tw='"tool_name" *: *"(${WRITE_TOOLS})"'; `
+      + `if [ $run = 0 ] && ! [[ $p =~ $tw ]]; then fm='${FILE_MARKS}'; ds=(); mre='(^|[^a-z0-9_])-m([[:space:]]|[a-z_])'; [[ $q =~ $mre ]] && ds+=(.); `
+      + `while IFS= read -r f; do if [ -f "$f" ]; then ds+=("$(dirname -- "$(cygpath -u -- "$f" 2>/dev/null || printf '%s' "$f")")"); head -c 262144 -- "$f" | grep -qiE -- "$fm" && { run=1; break; }; else run=1; break; fi; done < <(printf '%s' "$q" | grep -oiE -- '${SCRIPT_FILE}'); `
+      // 复审 r4 P1 / r5 P3：被执行的脚本还会 import 同目录（含两层子包）的模块；python -m pkg、-mpkg、-m pkg.sub 跑的是包：这些 .py/.js
+      // 也看文件头，最多 40 个，超了直接转判定。边界：上级目录或 sys.path 里的模块不看；python -c 的内联代码本身就在载荷里，按字样判。
+      + `if [ $run = 0 ] && [ \${#ds[@]} -gt 0 ]; then n=0; for d in "\${ds[@]}"; do for g in "$d"/*.py "$d"/*.js "$d"/*/*.py "$d"/*/*/*.py; do [ -f "$g" ] || continue; n=$((n+1)); if [ $n -gt 40 ]; then run=1; break 2; fi; head -c 262144 -- "$g" | grep -qiE -- "$fm" && { run=1; break 2; }; done; done; fi; fi; `
+      + `[ $run = 1 ] || exit 0; printf '%s' "$p" | ${full}`
+    // 不预筛时两种外壳都可能执行：PowerShell 外壳里末尾不写 exit $LASTEXITCODE，脚本的退出码 2 会变成 1、拦不住（2026-12-05 实测）；
+    // bash 里 $LASTEXITCODE 为空，exit 返回上一条命令的退出码，同样是 2。
+    : `${full}; exit $LASTEXITCODE`;
   return { PreToolUse: [{ matcher: member || ppt ? MEMBER_MATCHER : MATCHER, hooks: [{ type: 'command', command, timeout: 20 }] }] };
 }
+// 预筛字样（大小写不敏感，只看载荷里 tool_input 之后的部分，工具名 PowerShell、会话路径不算）：bash 的 =~ 与 PowerShell 的
+// -match 都按这一条正则；不含单引号。只认 PowerPoint 相关、结束进程、编码执行与包装（cmd /c、Start-Process、mshta、iex），
+// 不再认 python / node / powershell / quit 这类普通字样（复审 P2-3）。
+const PREFILTER = 'powerpnt|powerpoint|pnt|point[.]app|presentations|activexobject|win32com|comtypes|comobject|getactiveobject|windowtitle|taskkill|stop-process|spps|pskill|wmic|(^|[^a-z])kill([^a-z]|$)|terminate|closemainwindow|encodedcommand|-e +[a-z0-9+/]{16,}|-(enc|ec)([^a-z]|$)|frombase64|b64decode|decodebytes|atob|(^|[^a-z])iex([^a-z]|$)|invoke-expression|cmd([.]exe)?( +/[a-z](:[a-z0-9]+)?)* +/[ck]|start-process|saps|mshta|[.](vbe|jse)([^a-z0-9]|$)';
+// 命令里点到的脚本文件（预筛读它的文件头）；文件头里出现 FILE_MARKS 的字样才转给 PowerShell 判定。
+const SCRIPT_FILE = '[^ "|&;<>()=*?,]+[.](py|pyw|ps1|psm1|vbs|js|cjs|mjs|bat|cmd|wsf|hta)\\b';
+const FILE_MARKS = 'powerpoint|powerpnt|pnt|point[.]app|presentations|win32com|comtypes|comobject|activexobject|taskkill|stop-process|wmic|encodedcommand|frombase64|b64decode';
+const WRITE_TOOLS = 'Write|Edit|MultiEdit|NotebookEdit';
 
 function scriptPath() {
   const scriptsDir = path.join(__dirname, '..', 'scripts').replace(/([\\/])app\.asar([\\/])/, '$1app.asar.unpacked$2');
@@ -114,13 +143,28 @@ function settingsOverlay(kind, opts, { cwd, addDirs, configDir, env, sessionId }
   if (!opts || !supports(kind)) return null;
   const workspace = opts.workspaceGuard === true;
   const member = isMember(opts, sessionId);
-  const ppt = pptGuard(opts, cwd || opts.cwd);
+  // PowerPoint 检查挂在所有能挂 hook 的会话上（2026-12-05 复审裁定）：普通会话里同样不许结束 POWERPNT、退出用户的实例。
+  // AI_HUB_PPT_HOOK=0 可退回只挂 PPT 页会话。
+  // 非 PPT 页会话只在预筛命中时才起 PowerShell（普通命令几乎零开销）。外壳拿不准（mixed：同一份设置两种外壳都会用到）时
+  // 不预筛、每条都判（终审：不能静默不挂；--settings 叠加文件本会话独占，powershell -File 两种外壳都能跑）。
+  const pptSession = pptGuard(opts, cwd || opts.cwd);
+  const globalPpt = !pptSession && String((env && env.AI_HUB_PPT_HOOK) ?? process.env.AI_HUB_PPT_HOOK ?? '') !== '0';
+  const shell = globalPpt && !workspace && !member ? shellOf(env) : null;
+  const ppt = pptSession || globalPpt;
   if (!workspace && !member && !ppt) return null;
-  const hooks = claudeHooks({ roots: workspace ? allowedRoots({ cwd, addDirs, configDir, env }) : [], scriptPath: scriptPath(), member, ppt });
+  const hooks = claudeHooks({ roots: workspace ? allowedRoots({ cwd, addDirs, configDir, env }) : [], scriptPath: scriptPath(), member, ppt, pptAll: !pptSession && globalPpt,
+    prefilter: !pptSession && !workspace && !member && shell === 'bash' ? 'bash' : null });
   return hooks ? { hooks } : null;
 }
 
 // 组队成员判定（main.js 接组队名册）：新建时 opts.memberGuard，恢复、原地重拉时按名册。没接上时只认 opts。
+function shellOf(env) {
+  // 会话 env 没写就看 Hub 自己的环境（AG 复核 P0-2）：外壳拿不准一律不预筛，走两种外壳都能跑的 powershell -File。
+  const forced = String((env && env.CLAUDE_HUB_HOOK_SHELL) || process.env.CLAUDE_HUB_HOOK_SHELL || '').trim().toLowerCase();
+  if (forced === 'mixed') return 'mixed';
+  try { return require('./hook-runner').hookShell({ ...process.env, ...(env || {}) }); } catch { return null; }
+}
+
 let memberPredicate = null;
 function setMemberPredicate(fn) { memberPredicate = typeof fn === 'function' ? fn : null; }
 function isMember(opts, sessionId) {
@@ -131,4 +175,4 @@ function isMember(opts, sessionId) {
   try { return !!memberPredicate(String(id)); } catch { return false; }
 }
 
-module.exports = { PPT_WORKSPACE_DIR, pptGuard, HINT_ONLY, GUARD_ON, GUARD_OFF, MATCHER, MEMBER_MATCHER, setMemberPredicate, isMember, GUARDED_KINDS, supports, note, allowedRoots, encodeRoots, claudeHooks, mergeHooks, scriptPath, settingsOverlay };
+module.exports = { PREFILTER, SCRIPT_FILE, FILE_MARKS, PPT_WORKSPACE_DIR, pptGuard, HINT_ONLY, GUARD_ON, GUARD_OFF, MATCHER, MEMBER_MATCHER, setMemberPredicate, isMember, GUARDED_KINDS, supports, note, allowedRoots, encodeRoots, claudeHooks, mergeHooks, scriptPath, settingsOverlay };

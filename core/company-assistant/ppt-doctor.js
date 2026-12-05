@@ -204,9 +204,11 @@ class PptDoctor {
     if (!child?.pid || child.exitCode != null) return Promise.resolve();
     if (this.deps.pptDoctorKill) return Promise.resolve(this.deps.pptDoctorKill(child));
     if (process.platform !== 'win32') { child.kill('SIGKILL'); return Promise.resolve(); }
-    return new Promise((resolve, reject) => execFile('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: 5000 }, error => {
+    // PPT Doctor 若自己拉起 PowerPoint（源码不在本仓库，无法排除），它就在这棵树里：有 Office 时跳过 Office 子树
+    // （core/office-safe-kill.js，按共用的进程快照）；没有 Office 照旧 taskkill /T。
+    return require('../office-safe-kill').killTreeSparingOffice(child.pid).then(spared => (spared === false ? void console.warn('[ppt-doctor] 跳过 Office 结束本次调用的进程树没确认成功', child.pid) : spared !== null ? undefined : new Promise((resolve, reject) => execFile('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: 5000 }, error => {
       if (error && child.exitCode == null) reject(error); else resolve();
-    }));
+    }))));
   }
   close() {
     this.closed = true; void this.server.close();

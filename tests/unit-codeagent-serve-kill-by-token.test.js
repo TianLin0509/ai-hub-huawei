@@ -41,7 +41,7 @@ test('killByTokenInBackground: hidden powershell, exact token, refuses bad token
   const spawnImpl = (file, args, opts) => { spawned.push({ file, args, opts }); return { unref() {} }; };
   assert.equal(serve.killByTokenInBackground(TOKEN, { spawnImpl }), true);
   assert.equal(spawned.length, 1);
-  assert.equal(spawned[0].file, 'powershell.exe');
+  assert.match(spawned[0].file, /powershell.exe$/i);
   assert.equal(spawned[0].opts.windowsHide, true);
   assert.ok(spawned[0].args.at(-1).includes(`--token ${TOKEN}`));
   assert.match(spawned[0].args.at(-1), /Name <> 'powershell\.exe'/);

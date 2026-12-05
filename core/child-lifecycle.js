@@ -41,9 +41,12 @@ function killTreeNonWin(pid) {
   try { process.kill(-pid, 'SIGKILL'); } catch { try { process.kill(pid, 'SIGKILL'); } catch { return false; } }
   return true;
 }
-function defaultKillTree(pid, { spawnFn = spawn, timeoutMs = KILL_TREE_TIMEOUT_MS } = {}) {
-  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return Promise.resolve(false);
-  if (process.platform !== 'win32') return Promise.resolve(killTreeNonWin(pid));
+// Office／WPS 在跑时改走 office-safe-kill（跳过 Office 及其子树）：AI 打开的 PowerPoint 可能就在这棵树里（2026-12-05）。
+async function defaultKillTree(pid, { spawnFn = spawn, timeoutMs = KILL_TREE_TIMEOUT_MS, sparing = require('./office-safe-kill').killTreeSparingOffice } = {}) {
+  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return false;
+  if (process.platform !== 'win32') return killTreeNonWin(pid);
+  // 调用方换了 spawnFn（测试注入）就照它的来，只在默认实现下先走跳过 Office 的结束。
+  if (spawnFn === spawn) { const spared = await sparing(pid); if (spared !== null) return spared; }
   return new Promise(resolve => {
     let child, settled = false;
     const done = ok => { if (settled) return; settled = true; clearTimeout(timer); resolve(ok); };
@@ -59,6 +62,8 @@ function defaultKillTree(pid, { spawnFn = spawn, timeoutMs = KILL_TREE_TIMEOUT_M
 function defaultKillTreeSync(pid) {
   if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return false;
   if (process.platform !== 'win32') return killTreeNonWin(pid);
+  const spared = require('./office-safe-kill').killTreeSparingOfficeSync(pid);
+  if (spared !== null) return spared;
   try {
     const r = spawnSync('taskkill.exe', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, timeout: KILL_TREE_TIMEOUT_MS, stdio: 'ignore' });
     return r.status === 0;

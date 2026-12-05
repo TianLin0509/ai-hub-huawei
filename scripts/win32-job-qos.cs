@@ -85,6 +85,9 @@ public static class HubWin32JobQos {
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool SetInformationJobObject(IntPtr job, int infoClass, ref JOBOBJECT_EXTENDED_LIMIT_INFORMATION info, uint length);
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool TerminateJobObject(IntPtr job, uint exitCode);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool TerminateProcess(IntPtr process, uint exitCode);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool QueryInformationJobObject(IntPtr job, int infoClass, out JOBOBJECT_EXTENDED_LIMIT_INFORMATION info, uint length, out uint returned);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageNameW(IntPtr process, uint flags, StringBuilder name, ref uint size);
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool QueryInformationJobObject(IntPtr job, int infoClass, IntPtr info, uint length, out uint returned);
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool QueryInformationJobObject(IntPtr job, int infoClass, out JOBOBJECT_BASIC_ACCOUNTING_INFORMATION info, uint length, out uint returned);
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool IsProcessInJob(IntPtr process, IntPtr job, out bool result);
@@ -194,7 +197,7 @@ public static class HubWin32JobQos {
     // Descendants of root that already exist (spawned before the root joined the job). A child must be born after its parent,
     // so a stale parent id left behind by a recycled PID is not followed. Returns pid + birth time; the caller re-checks both on the
     // handle it assigns, so a pid recycled between the snapshot and the assignment is not adopted.
-    static List<KeyValuePair<uint, long>> Descendants(uint root, long rootStartMs, long ownerPid) {
+    static List<KeyValuePair<uint, long>> Descendants(uint root, long rootStartMs, long ownerPid, HashSet<string> skip) {
         List<KeyValuePair<uint, long>> result = new List<KeyValuePair<uint, long>>();
         if (rootStartMs <= 0) return result;
         IntPtr snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -224,7 +227,9 @@ public static class HubWin32JobQos {
                 IntPtr h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, kid);
                 if (h == IntPtr.Zero) continue;
                 long born = StartMs(h);
+                string image = skip != null ? ImageName(h) : "";
                 CloseHandle(h);
+                if (skip != null && image.Length > 0 && skip.Contains(image)) continue; // Office / WPS: not adopted, nor anything under it
                 if (born <= 0 || born + 1 < parent.Value || born + 1 < rootStartMs) continue;
                 seen.Add(kid);
                 result.Add(new KeyValuePair<uint, long>(kid, born));
@@ -295,7 +300,7 @@ public static class HubWin32JobQos {
             }
             int adopted = 0;
             if (Flag(map, "descendants")) {
-                foreach (KeyValuePair<uint, long> kid in Descendants(pid, rootStart, ownerPid)) {
+                foreach (KeyValuePair<uint, long> kid in Descendants(pid, rootStart, ownerPid, SpareSet(map))) {
                     IntPtr h = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, false, kid.Key);
                     if (h == IntPtr.Zero) continue;
                     long born = StartMs(h);
@@ -310,14 +315,197 @@ public static class HubWin32JobQos {
             CloseHandle(target);
         }
     }
-    static string Terminate(Dictionary<string, string> map) {
-        IntPtr local = Borrow(Num(map, "ownerPid", 0), Num(map, "jobHandle", 0), true);
+    // Office / WPS programs are never ended with an AI session's job (r20). An AI that opens a deck with Start-Process /
+    // os.startfile starts POWERPNT as its own child, so it joins the job; the user's decks then open in that same single
+    // instance, and ending the job (session closed, Hub quit) or closing its last handle (KILL_ON_JOB_CLOSE, Hub killed)
+    // took the user's PowerPoint down with no event at all. "spare" in a request replaces the list (tests use PING).
+    static readonly string[] OfficeImages = { "POWERPNT", "WINWORD", "EXCEL", "ONENOTE", "MSACCESS", "VISIO", "OUTLOOK", "MSPUB", "wps", "wpp", "et" };
+    static HashSet<string> SpareSet(Dictionary<string, string> map) {
+        string list = Str(map, "spare");
+        HashSet<string> set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (list != null && list.Length > 0) { foreach (string n in list.Split(',')) if (n.Trim().Length > 0) set.Add(n.Trim()); }
+        else foreach (string n in OfficeImages) set.Add(n);
+        return set;
+    }
+    // The image name without folder and ".exe", "" when the process cannot be opened.
+    static string ImageName(IntPtr process) {
+        StringBuilder sb = new StringBuilder(1024);
+        uint size = (uint)sb.Capacity;
+        if (!QueryFullProcessImageNameW(process, 0, sb, ref size)) return "";
+        string name = Path.GetFileNameWithoutExtension(sb.ToString());
+        return name ?? "";
+    }
+    // pid -> parent pid for every process on the machine (empty when the snapshot fails).
+    static Dictionary<uint, uint> ParentMap() {
+        Dictionary<uint, uint> parents = new Dictionary<uint, uint>();
+        IntPtr snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if (snap == IntPtr.Zero || snap == new IntPtr(-1)) return parents;
         try {
-            int count = 0;
-            try { count = JobPids(local).Count; } catch (Failure) { count = -1; }
-            bool done = TerminateJobObject(local, (uint)Num(map, "exitCode", 1));
-            int error = done ? 0 : Marshal.GetLastWin32Error();
-            return string.Format(CultureInfo.InvariantCulture, "\"terminated\":{0},\"processes\":{1},\"terminateError\":{2}", done ? "true" : "false", count, error);
+            PROCESSENTRY32W entry = new PROCESSENTRY32W();
+            entry.dwSize = (uint)Marshal.SizeOf(typeof(PROCESSENTRY32W));
+            bool more = Process32FirstW(snap, ref entry);
+            while (more) { parents[entry.th32ProcessID] = entry.th32ParentProcessID; more = Process32NextW(snap, ref entry); }
+        } finally { CloseHandle(snap); }
+        return parents;
+    }
+    // One member of a job, opened once: identity (image name, birth time) and the kill go through the same handle,
+    // so a pid recycled between the check and the kill is never touched.
+    sealed class Member { public uint Pid; public IntPtr Handle; public string Name; public long Born; }
+    // Open every member that is still inside the job (re-checked with IsProcessInJob on the opened handle). unknown counts
+    // members that could not be opened or named: they are never ended one by one, and their presence stops the
+    // "end the whole job" shortcut, because we cannot tell whether they are Office.
+    static List<Member> OpenMembers(IntPtr job, out int unknown) {
+        unknown = 0;
+        List<Member> list = new List<Member>();
+        foreach (uint pid in JobPids(job)) {
+            IntPtr h = OpenProcess(PROCESS_TERMINATE | PROCESS_SET_INFORMATION | PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+            if (h == IntPtr.Zero) h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+            if (h == IntPtr.Zero) { unknown++; continue; }
+            bool inside;
+            if (!IsProcessInJob(h, job, out inside) || !inside) { CloseHandle(h); continue; }
+            Member m = new Member();
+            m.Pid = pid; m.Handle = h; m.Name = ImageName(h); m.Born = StartMs(h);
+            if (m.Name.Length == 0) unknown++;
+            list.Add(m);
+        }
+        return list;
+    }
+    static void CloseMembers(List<Member> members) { if (members != null) foreach (Member m in members) CloseHandle(m.Handle); }
+    // Office / WPS members plus members descended from them (splwow64, ai.exe, wpscloudsvr ...): the parent chain is followed
+    // only while each child was born after its parent, so a stale parent id left by a recycled pid is not followed.
+    static Dictionary<uint, string> SpareOf(List<Member> members, HashSet<string> spare) {
+        Dictionary<uint, string> found = new Dictionary<uint, string>();
+        Dictionary<uint, Member> byPid = new Dictionary<uint, Member>();
+        foreach (Member m in members) { byPid[m.Pid] = m; if (m.Name.Length > 0 && spare.Contains(m.Name)) found[m.Pid] = m.Name; }
+        if (found.Count == 0 || found.Count == members.Count) return found;
+        Dictionary<uint, uint> parents = ParentMap();
+        bool grew = true;
+        while (grew) {
+            grew = false;
+            foreach (Member m in members) {
+                uint parent;
+                if (found.ContainsKey(m.Pid) || !parents.TryGetValue(m.Pid, out parent) || !found.ContainsKey(parent)) continue;
+                long parentBorn = byPid[parent].Born;
+                if (m.Born <= 0 || parentBorn <= 0 || m.Born + 1 < parentBorn) continue;
+                found[m.Pid] = m.Name.Length > 0 ? m.Name : "?";
+                grew = true;
+            }
+        }
+        return found;
+    }
+    // Spared programs run at full speed: EcoQoS off and BELOW_NORMAL (set by us, or inherited from a lowered AI parent)
+    // lifted back to NORMAL, so the user's PowerPoint is never throttled. Returns how many were changed without error.
+    static bool RestoreHandle(IntPtr h) {
+        bool ok = true;
+        Throttle(h, false, ref ok);
+        if (GetPriorityClass(h) == BELOW_NORMAL_PRIORITY_CLASS && !SetPriorityClass(h, NORMAL_PRIORITY_CLASS)) ok = false;
+        return ok;
+    }
+    // Spared members of the job (pid -> name), each put back to full speed through the handle it was identified on.
+    static Dictionary<uint, string> SpareAndRestore(IntPtr job, HashSet<string> spare, out int restored) {
+        restored = 0;
+        int unknown;
+        List<Member> members = OpenMembers(job, out unknown);
+        try {
+            Dictionary<uint, string> found = SpareOf(members, spare);
+            foreach (Member m in members) if (found.ContainsKey(m.Pid) && RestoreHandle(m.Handle)) restored++;
+            return found;
+        } finally { CloseMembers(members); }
+    }
+    // Take KILL_ON_JOB_CLOSE off the job so that closing its last handle no longer ends what is inside.
+    static bool Disarm(IntPtr job) {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION info;
+        uint returned;
+        if (!QueryInformationJobObject(job, JobObjectExtendedLimitInformation, out info, (uint)Marshal.SizeOf(typeof(JOBOBJECT_EXTENDED_LIMIT_INFORMATION)), out returned)) return false;
+        if ((info.BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE) == 0) return true;
+        info.BasicLimitInformation.LimitFlags &= ~JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        return SetInformationJobObject(job, JobObjectExtendedLimitInformation, ref info, (uint)Marshal.SizeOf(typeof(JOBOBJECT_EXTENDED_LIMIT_INFORMATION)));
+    }
+    static string Names(Dictionary<uint, string> spared) {
+        StringBuilder sb = new StringBuilder();
+        foreach (KeyValuePair<uint, string> kv in spared) { if (sb.Length > 0) sb.Append(','); sb.Append(kv.Value).Append(':').Append(kv.Key.ToString(CultureInfo.InvariantCulture)); }
+        return Quote(sb.ToString());
+    }
+    // Drops the owner's (Hub's) copy of the job handle. Only called once nothing harmful can follow from the last close.
+    static void ReleaseOwner(long ownerPid, long jobHandle) {
+        try { IntPtr gone = Borrow(ownerPid, jobHandle, true); CloseHandle(gone); } catch (Failure) { }
+    }
+    static string Terminate(Dictionary<string, string> map) {
+        long ownerPid = Num(map, "ownerPid", 0), jobHandle = Num(map, "jobHandle", 0);
+        uint exitCode = (uint)Num(map, "exitCode", 1);
+        // Borrowed without closing the owner's copy: if KILL_ON_JOB_CLOSE cannot be taken off, the Hub keeps its handle and
+        // nothing is closed (closing it would end Office just the same).
+        IntPtr local = Borrow(ownerPid, jobHandle, false);
+        try {
+            HashSet<string> spareSet = SpareSet(map);
+            int unknown = 0;
+            List<Member> first = null;
+            try { first = OpenMembers(local, out unknown); } catch (Failure) { first = null; }
+            int count = first == null ? -1 : first.Count;
+            Dictionary<uint, string> spared = first == null ? new Dictionary<uint, string>() : SpareOf(first, spareSet);
+            CloseMembers(first);
+            // Ending the whole job at once only when every member is known and none is Office; a member list that cannot be
+            // read, or a member that cannot be opened / named, is never a reason to end everything.
+            // Remaining window (milliseconds): an Office program started by a member between the read above and
+            // TerminateJobObject below is ended with the job. The 30 s / 15 s spare checks do not cover that gap.
+            if (first != null && unknown == 0 && spared.Count == 0) {
+                bool done = TerminateJobObject(local, exitCode);
+                int error = done ? 0 : Marshal.GetLastWin32Error();
+                ReleaseOwner(ownerPid, jobHandle);
+                return string.Format(CultureInfo.InvariantCulture, "\"terminated\":{0},\"processes\":{1},\"terminateError\":{2},\"spared\":\"\"", done ? "true" : "false", count, error);
+            }
+            // If KILL_ON_JOB_CLOSE cannot be taken off, the other members are still ended one by one, but the owner keeps its
+            // handle (closing it would end Office): reported as disarmed=false, kept=true.
+            bool disarmed = Disarm(local);
+            int disarmError = disarmed ? 0 : Marshal.GetLastWin32Error();
+            // Office (or an unknown member) inside: closing is harmless now. End every other member one by one through the
+            // handle its name was checked on. A member can spawn a child while we are ending it, so the job is read again
+            // until only spared programs are left (at most 5 rounds); what is still there afterwards is reported in "left".
+            HashSet<string> killed = new HashSet<string>();
+            HashSet<uint> restoredPids = new HashSet<uint>();
+            int restored = 0;
+            int rounds = 0;
+            for (; rounds < 5; rounds++) {
+                List<Member> members;
+                int unk;
+                try { members = OpenMembers(local, out unk); } catch (Failure) { break; }
+                try {
+                    foreach (KeyValuePair<uint, string> kv in SpareOf(members, spareSet)) spared[kv.Key] = kv.Value;
+                    foreach (Member m in members) if (spared.ContainsKey(m.Pid) && restoredPids.Add(m.Pid) && RestoreHandle(m.Handle)) restored++;
+                    int todo = 0;
+                    foreach (Member m in members) {
+                        if (spared.ContainsKey(m.Pid) || killed.Contains(Tag(m.Pid, m.Born)) || m.Name.Length == 0 || spareSet.Contains(m.Name)) continue;
+                        todo++;
+                        if (TerminateProcess(m.Handle, exitCode)) killed.Add(Tag(m.Pid, m.Born));
+                    }
+                    if (todo == 0) break;
+                } finally { CloseMembers(members); }
+                System.Threading.Thread.Sleep(30);
+            }
+            List<string> left = new List<string>();
+            int unknownLeft = 0;
+            try {
+                int unkLeft;
+                List<Member> rest = OpenMembers(local, out unkLeft);
+                unknownLeft = unkLeft; // members that could not be opened are still there: counted as failed
+                foreach (Member m in rest) if (m.Name.Length == 0) unknownLeft--; // already listed in left
+                try { foreach (Member m in rest) if (!spared.ContainsKey(m.Pid) && !killed.Contains(Tag(m.Pid, m.Born))) left.Add(m.Pid.ToString(CultureInfo.InvariantCulture)); }
+                finally { CloseMembers(rest); }
+            } catch (Failure) { }
+            if (disarmed) ReleaseOwner(ownerPid, jobHandle);
+            return string.Format(CultureInfo.InvariantCulture, "\"terminated\":true,\"processes\":{0},\"terminateError\":0,\"ended\":{1},\"failed\":{2},\"disarmed\":{3},\"spared\":{4},\"rounds\":{5},\"left\":{6},\"restored\":{7},\"unknown\":{8},\"kept\":{9},\"disarmError\":{10}",
+                count, killed.Count, left.Count + unknownLeft, disarmed ? "true" : "false", Names(spared), rounds, Quote(string.Join(",", left.ToArray())), restored, unknown, disarmed ? "false" : "true", disarmError);
+        } finally { CloseHandle(local); }
+    }
+    // A job that now holds an Office program loses KILL_ON_JOB_CLOSE, so the Hub being killed no longer ends it.
+    static string Spare(Dictionary<string, string> map) {
+        IntPtr local = Borrow(Num(map, "ownerPid", 0), Num(map, "jobHandle", 0), false);
+        try {
+            int members = JobPids(local).Count;
+            int restored = 0;
+            Dictionary<uint, string> spared = members > 0 ? SpareAndRestore(local, SpareSet(map), out restored) : new Dictionary<uint, string>();
+            bool disarmed = spared.Count > 0 && Disarm(local);
+            return string.Format(CultureInfo.InvariantCulture, "\"spared\":{0},\"disarmed\":{1},\"members\":{2},\"restored\":{3}", Names(spared), disarmed ? "true" : "false", members, restored);
         } finally { CloseHandle(local); }
     }
     // On: optional CPU guard first (a job that used more than maxCpuPercent of one core over sampleMs is busy; nothing is changed),
@@ -342,8 +530,12 @@ public static class HubWin32JobQos {
             HashSet<string> restore = ParseLowered(Str(map, "lowered"));
             List<string> lowered = new List<string>();
             int applied = 0, total = 0, failed = 0;
+            // Office / WPS and their descendants are never slowed down: skipped, and put back to full speed in both directions.
+            Dictionary<uint, string> spared = new Dictionary<uint, string>();
+            int officeRestored = 0;
+            try { spared = SpareAndRestore(local, SpareSet(map), out officeRestored); } catch (Failure) { }
             foreach (uint pid in JobPids(local)) {
-                if (pid == ownerPid) continue;
+                if (pid == ownerPid || spared.ContainsKey(pid)) continue;
                 IntPtr process = OpenProcess(PROCESS_SET_INFORMATION | PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
                 if (process == IntPtr.Zero) continue; // exited (or never ours to change)
                 try {
@@ -362,8 +554,8 @@ public static class HubWin32JobQos {
                     if (ok) applied++; else failed++;
                 } finally { CloseHandle(process); }
             }
-            return string.Format(CultureInfo.InvariantCulture, "\"processes\":{0},\"applied\":{1},\"failed\":{2},\"lowered\":{3},\"cpuMs\":{4}",
-                total, applied, failed, Quote(string.Join(",", lowered.ToArray())), CpuMs(local));
+            return string.Format(CultureInfo.InvariantCulture, "\"processes\":{0},\"applied\":{1},\"failed\":{2},\"lowered\":{3},\"cpuMs\":{4},\"officeSpared\":{5},\"officeRestored\":{6}",
+                total, applied, failed, Quote(string.Join(",", lowered.ToArray())), CpuMs(local), Names(spared), officeRestored);
         } finally { CloseHandle(local); }
     }
     // Stand-alone process (search child). priority=false leaves its priority class alone; restorePriority=true lifts it back to NORMAL
@@ -415,6 +607,7 @@ public static class HubWin32JobQos {
             if (cmd == "ping") body = string.Format(CultureInfo.InvariantCulture, "\"pid\":{0}", System.Diagnostics.Process.GetCurrentProcess().Id);
             else if (cmd == "assign") body = Assign(map);
             else if (cmd == "terminate") body = Terminate(map);
+            else if (cmd == "spare") body = Spare(map);
             else if (cmd == "setJobEco") body = SetJobEco(map);
             else if (cmd == "setPidEco") body = SetPidEco(map);
             else if (cmd == "inspect") body = Inspect(map);

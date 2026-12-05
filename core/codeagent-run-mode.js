@@ -5,6 +5,7 @@
 // 只有启动中心新建的普通 CodeAgent 会话会带这个选项，组队、助理和其他自动会话默认走 PTY；
 // 用户在「功能使用的 Agent」里给某功能选了 CodeAgent-Lite 时，功能会话带 codeagentLiteFeature 显式放行 serve。
 const PTY = 'pty';
+const PPT_FEATURES = new Set(['ppt', 'pptMake', 'pptImgtext']);
 const SERVE = 'serve';
 const normalizeRunMode = value => (value === SERVE ? SERVE : PTY);
 const EXCLUDED_PURPOSES = new Set(['avatar-agent', 'company-assistant', 'company-forum', 'company-ai', 'hub-assistant', 'hub-photo-assistant']);
@@ -24,6 +25,10 @@ function usesServeRuntime(kind, opts = {}) {
   if (remoteAllowed(kind, opts)) return true;
   if (normalizeRunMode(opts.codeagentRunMode) !== SERVE) return false;
   if (opts.resumePicker || opts.meetingId || opts.teamId || opts.teamRole) return false;
+  // 组队成员和 PPT 页的会话不走共享 serve（2026-12-05）：serve 里挂不上 Hub 的 PreToolUse 守卫（成员危险动作、PowerPoint 检查），
+  // 恢复旧的 PPT Lite 会话、启动中心选 Lite 建出的成员也一样改走终端 CodeAgent。
+  if (opts.hubTeamMember === true || opts.memberGuard === true) return false;
+  if (PPT_FEATURES.has(opts.featureAgent) || require('./workspace-guard').pptGuard(opts, opts.cwd)) return false;
   if (opts.codeagentLiteFeature === true) return true;
   return !EXCLUDED_PURPOSES.has(opts.purpose);
 }

@@ -9,7 +9,8 @@ test('工具会话不提供未受控的后端，旧选择回默认且保留恢�
   for (const id of ids) for (const kind of ['claude', 'codex', 'deepseek-acp', 'qwen', 'glm']) {
     // 会话功能只开放 CodeAgent 及其省内存方式 CodeAgent-Lite（同一 CLI、同一受控 MCP，2026-11-23）。
     // 另有「部门 API key（网关）」（2026-11-24 起 8 项都可选）：Claude Code 只挂该功能自己的会话工具，见 core/assistant-gateway-route.js。
-    assert.deepEqual(choices.FEATURES.find(f => f.id === id).kinds, ['codeagent', 'codeagent-lite', 'api-gateway']);
+    // PPT 页的功能不提供 Lite（2026-12-05：Lite 挂不上 PowerPoint 守卫）。
+    assert.deepEqual(choices.FEATURES.find(f => f.id === id).kinds, id.startsWith('ppt') ? ['codeagent', 'api-gateway'] : ['codeagent', 'codeagent-lite', 'api-gateway']);
     assert.throws(() => choices.set(dir, id, { kind, model: '' }, { backends: [{ kind, available: true, models: [] }] }));
     routes.setFeaturePreference(dir, id, { kind, model: '' });
     const opts = { purpose: 'company-assistant', autonomous: true };

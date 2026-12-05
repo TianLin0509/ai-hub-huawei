@@ -8,6 +8,7 @@
 // 只按 PID + 启动时间认人，从不按命令行子串匹配（Windows 会复用 PID，启动时间对不上就跳过）。
 const { subtreePids } = require('./process-reclaim');
 const { buildChildrenMap } = require('./process-inspector');
+const { isOfficeImage } = require('./office-safe-kill');
 
 const START_TOLERANCE_MS = 2000;
 const DEFAULT_SWEEP_DELAY_MS = 8000;
@@ -62,6 +63,20 @@ function residualTargets(before, after, { protect = [] } = {}) {
       targets.set(p.pid, p); grew = true;
     }
   }
+  // Office／WPS 及其后代不补杀（2026-12-05，与 scripts/win32-job-qos.cs 同一份清单）：AI 用 Start-Process／os.startfile
+  // 打开文稿时 POWERPNT 是 AI 的子进程、在这棵树里；PowerPoint 单实例，用户之后打开的稿也在这个进程里。
+  const spared = new Set();
+  for (const p of targets.values()) if (isOfficeImage(p.name)) spared.add(p.pid);
+  for (let grewSpare = spared.size > 0; grewSpare;) {
+    grewSpare = false;
+    for (const p of targets.values()) {
+      if (spared.has(p.pid) || !spared.has(p.ppid)) continue;
+      const ps = Number(targets.get(p.ppid)?.startedAt) || 0, cs = Number(p.startedAt) || 0;
+      if (ps > 0 && cs > 0 && cs + START_TOLERANCE_MS < ps) continue;
+      spared.add(p.pid); grewSpare = true;
+    }
+  }
+  for (const pid of spared) targets.delete(pid);
   return [...targets.values()].map(p => ({ pid: p.pid, startedAt: Number(p.startedAt) || 0, name: String(p.name || '') }));
 }
 

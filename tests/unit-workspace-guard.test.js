@@ -1,4 +1,6 @@
 'use strict';
+// 这里测的是工作目录限制 / 成员守卫本身；全会话 PowerPoint 检查（默认开）另见 unit-ppt-powerpoint-guard.test.js。
+process.env.AI_HUB_PPT_HOOK = '0';
 // R34（2026-11-24 WeLink 反馈）：「只允许改工作目录内的文件」。工作目录本身只是启动目录，Claude / CodeAgent
 // 靠本次启动专用 --settings 里的 PreToolUse hook 拦下改工作区外文件的工具调用；Codex 拦不住，只提示。
 // 铁律：只写 Hub 数据目录里的叠加文件，不碰用户自己的 settings.json。
@@ -12,7 +14,7 @@ const { spawnSync } = require('node:child_process');
 const guard = require('../core/workspace-guard');
 
 function decodeRoots(command) {
-  const b64 = /\s([A-Za-z0-9+/=]+)$/.exec(command)[1];
+  const b64 = /\s([A-Za-z0-9+/=]+)(?:; exit \$LASTEXITCODE)?$/.exec(command)[1];
   return JSON.parse(Buffer.from(b64, 'base64').toString('utf8'));
 }
 

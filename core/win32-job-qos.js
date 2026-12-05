@@ -18,6 +18,19 @@
 // 口径：这是「内核级主兜底 + 既有进程树补杀双保险」。绑定是异步的（broker 冷启动约 0.5 秒），这段时间里已派生的子孙
 // 在绑定时一并收编，但绑定前就已退出的短命根留下的孤儿仍靠 session-close-sweep / child-lifecycle 原有补杀收。
 //
+// Office 例外（2026-12-05）：AI 用 Start-Process／os.startfile 打开文稿时，POWERPNT 是 AI 进程的子进程、会进盒；
+// PowerPoint 单实例，用户之后双击的稿也开在这个进程里。结束盒子（关会话、Hub 退出）或 Hub 被强杀（KILL_ON_JOB_CLOSE）
+// 都会把用户的 PowerPoint 连带结束、没有任何事件。所以：结束盒子时跳过 Office／WPS 进程（盒里有它们就先去掉
+// KILL_ON_JOB_CLOSE，再逐个结束其余进程）；由 Hub 自己定时查（这个模块内完成，不需要别的模块通知）：每个盒子绑定 30 秒后查一次进程映像名，
+// 之后每 15 秒再查，含 Office 的盒子立即去掉 KILL_ON_JOB_CLOSE，Hub 被强杀也不再带走它们；已去掉的、已结束的、盒里已空的不再查
+// 代价（实话）：去掉标记后 Hub 若被强杀，这种盒子里 AI 的其他进程（CodeAgent 会话树）会留下，下次启动的孤儿回收（child-lifecycle）
+// 只收它自己登记过的子进程，收不到这些——要等用户或系统结束。还有要查的盒子期间 broker 不空闲退出。
+// 剩余窗口：AI 起 Office 后到下一次检查前（最多 30 秒、之后最多 15 秒）Hub 被强杀，Office 仍会被内核带走；结束盒子时，在 broker
+// 读完成员到 TerminateJobObject 之间（毫秒级）新起的 Office 会随盒子结束。正常关会话、休眠、退出 Hub 不受这两个窗口影响。
+// r2：Office 的后代（父进程链、出生晚于父进程，如 splwow64、ai.exe、wpscloudsvr）一并放过；结束时反复枚举、逐个结束非 Office 成员，
+// 最多 5 轮，还剩的写日志交给关闭补杀与孤儿回收；EcoQoS 降速跳过 Office，已被降过（或从降速的 AI 进程继承了低优先级）的恢复正常；
+// 关闭／休眠补杀（session-tree-sweep.js）同样不碰 Office 及其后代；盒里已空不再查。AI 工具自建的内层 Job 解除不了，只记日志。
+//
 // 开关：AI_HUB_WIN32_JOB_OBJECT=0 关掉收纳盒，AI_HUB_WIN32_ECOQOS=0 关掉 EcoQoS，AI_HUB_WIN32_JOB_BREAKAWAY=1 应急允许
 // 子进程显式脱盒（默认不允许）；非 Windows、企业策略不让嵌套（拒绝访问）、broker 起不来时都只记一条警告、照常运行。
 const fs = require('node:fs');
@@ -35,9 +48,11 @@ const CPU_BUSY_HOLD_MS = 10 * 60_000;
 const ECO_CPU_PERCENT = 20;
 const ECO_CPU_SAMPLE_MS = 1000;
 const ERROR_ACCESS_DENIED = 5;
+const SPARE_FIRST_MS = 30_000;
+const SPARE_EVERY_MS = 15_000;
 // 这些命令重复执行结果相同，broker 中途退出时可直接重发；assign / terminate 只在确定没写出去时重发
 // （terminate 带 DUPLICATE_CLOSE_SOURCE：已执行过再拿同一个句柄值重发，可能关掉 Hub 里被复用的别的句柄）。
-const IDEMPOTENT = new Set(['ping', 'setJobEco', 'setPidEco', 'inspect', 'inJob', 'describe', 'cpu']);
+const IDEMPOTENT = new Set(['ping', 'setJobEco', 'setPidEco', 'inspect', 'inJob', 'describe', 'cpu', 'spare']);
 const TRANSIENT = new Set(['broker-exit', 'broker-write', 'broker-error']);
 const DEAD_TARGET = new Set(['open-process', 'start-mismatch', 'bad-pid']);
 
@@ -79,7 +94,10 @@ function createWin32JobQos({
   idleExitMs = IDLE_EXIT_MS, requestTimeoutMs = REQUEST_TIMEOUT_MS, startupTimeoutMs = null, spawnImpl = spawn,
   setPriority = os.setPriority, getPriority = os.getPriority, logger = console, now = Date.now,
   dirtyRetryMs = DIRTY_RETRY_MS, brokerRetryMs = BROKER_RETRY_MS, ecoCpuPercent = ECO_CPU_PERCENT, ecoCpuSampleMs = ECO_CPU_SAMPLE_MS,
+  spareImages = null, spareFirstMs = SPARE_FIRST_MS, spareEveryMs = SPARE_EVERY_MS,
 } = {}) {
+  // 结束盒子时放过的进程映像名（不带 .exe）；不传用 broker 里的 Office／WPS 默认清单。测试传 PING 代替 POWERPNT。
+  const spareField = Array.isArray(spareImages) && spareImages.length ? { spare: spareImages.join(',') } : {};
   const jobsOn = platform === 'win32' && String(env.AI_HUB_WIN32_JOB_OBJECT ?? '') !== '0';
   const ecoOn = platform === 'win32' && String(env.AI_HUB_WIN32_ECOQOS ?? '') !== '0';
   const breakaway = String(env.AI_HUB_WIN32_JOB_BREAKAWAY ?? '') === '1';
@@ -248,9 +266,46 @@ function createWin32JobQos({
     entry.state = 'active';
     stats.assigned += 1;
   }
+  // 盒里有 Office／WPS 进程的，去掉 KILL_ON_JOB_CLOSE（Hub 被强杀也不带走用户的 PowerPoint）。只查 active 的盒子。
+  function spareCheck(entry) {
+    if (shuttingDown || !entry || entry.state !== 'active' || entries.get(entry.key) !== entry) return Promise.resolve(null);
+    return request('spare', { jobHandle: entry.handle, ...spareField }).then(res => {
+      if (res && res.ok && Number(res.members) === 0) entry.spareEmpty = true; // 盒里已空：根退了也不会再有进程进来，不再查
+      if (res && res.ok && res.disarmed && !entry.spared) {
+        entry.spared = true;
+        // 嵌套：AI 工具自己若又建了带 KILL_ON_JOB_CLOSE 的内层 Job 并把 Office 放了进去，Hub 拿不到那个句柄、解除不了，
+        // 内层 Job 关闭时 Office 仍会被结束——只能记一条提示，便于事后排查。
+        try { logger?.info?.(`[win32-job-qos] ${entry.key} 里有 Office 进程（${res.spared}），已去掉 KILL_ON_JOB_CLOSE、恢复正常速度（${Number(res.restored) || 0} 个）；如果 AI 工具自建了内层 Job，Hub 解除不了它`); } catch { /* 日志失败不影响 */ }
+      }
+      return res;
+    }).catch(() => null);
+  }
+  function spareOffice() { return Promise.all([...entries.values()].filter(e => e.state === 'active' && !e.spared && !e.spareEmpty).map(spareCheck)); }
+  // Hub 正常退出前（main.js 收尾时调用）：先最多 releaseWaitMs（1 秒）等正在进行的选择性结束做完（不然 shutdownSync 关 broker、
+  // 内核关句柄时它们还没去掉 KILL_ON_JOB_CLOSE），再限时对所有还没查明的盒子查一次，含 Office 的去掉 KILL_ON_JOB_CLOSE；
+  // 超时就不等（合计最多 releaseWaitMs + timeoutMs）。
+  async function spareOfficeBeforeExit(timeoutMs = 2000, { releaseWaitMs = 1000 } = {}) {
+    const releasing = [...entries.values()].map(e => e.releasing).filter(Boolean);
+    if (releasing.length) await withTimeout(Promise.allSettled(releasing), releaseWaitMs).catch(() => null);
+    return withTimeout(spareOffice(), timeoutMs).catch(() => null);
+  }
+  // 每个盒子一条定时链：绑定后 spareFirstMs 查第一次，之后每 spareEveryMs 一次；盒子已去标记、已结束、盒里已空（members=0，
+  // 根进程退了也不会再有新进程进来）或 Hub 退出就停。每次只查这一个盒子（broker 一次调用），定时器 unref。
+  function scheduleSpare(entry, delay) {
+    if (!(delay > 0) || shuttingDown || entry.spareTimer) return; // 每个盒子同时只挂一条定时链
+    const live = () => !shuttingDown && entry.state === 'active' && entries.get(entry.key) === entry && !entry.spared && !entry.spareEmpty;
+    const t = setTimeout(() => {
+      entry.spareTimer = null;
+      if (!live()) return;
+      void spareCheck(entry).then(() => { if (live()) scheduleSpare(entry, spareEveryMs); });
+    }, delay);
+    t.unref?.();
+    entry.spareTimer = t;
+  }
   function onAssigned(entry, res) {
     if (res && res.ok && Number(res.jobHandle) > 0) {
       adopt(entry, res);
+      scheduleSpare(entry, spareFirstMs);
       // 绑定还没回来时就被要求结束：拿到句柄立刻补发结束，句柄不泄漏、进程不漏杀。
       if (entry.cancelRequested) return finishTerminate(entry);
       return res;
@@ -275,11 +330,12 @@ function createWin32JobQos({
     const tracked = entry && entries.get(entry.key) === entry && entry.state === 'lost';
     if (tracked) {
       adopt(entry, msg);
-      if (entry.cancelRequested && !shuttingDown) void finishTerminate(entry);
+      if (entry.cancelRequested && !shuttingDown) { void finishTerminate(entry); return; }
+      scheduleSpare(entry, spareFirstMs); // 晚到的绑定同样要定时查 Office
       return;
     }
     // 没人认领：只要不是在退出，就收回并结束这个盒子（Hub 退出时内核也会关掉它）。
-    if (!shuttingDown) void request('terminate', { jobHandle: handle });
+    if (!shuttingDown) void request('terminate', { jobHandle: handle, ...spareField });
   }
   function lostLate(waiter) {
     const entry = waiter.entry;
@@ -287,9 +343,21 @@ function createWin32JobQos({
   }
   function finishTerminate(entry) {
     entry.state = 'releasing';
-    entry.releasing = request('terminate', { jobHandle: entry.handle }).then(res => {
+    entry.releasing = request('terminate', { jobHandle: entry.handle, ...spareField }).then(res => {
+      if (res && res.ok && res.spared) {
+        try { logger?.info?.(`[win32-job-qos] 结束 ${entry.key} 时放过 Office 进程：${res.spared}（disarmed=${res.disarmed}，${res.rounds} 轮，结束 ${res.ended} 个）`); } catch { /* 日志失败不影响 */ }
+        // 5 轮后还剩的非 Office 进程：盒子已去掉 KILL_ON_JOB_CLOSE，内核不会再收；CodeAgent 会话的关闭补杀（session-close-sweep，
+        // 关前拍的整棵树）和下次启动的孤儿回收会再收一次。
+        if (Number(res.failed) > 0) { try { logger?.warn?.(`[win32-job-qos] 结束 ${entry.key} 后还剩 ${res.failed} 个非 Office 进程（${res.left}），交给关闭补杀与孤儿回收`); } catch { /* 日志失败不影响 */ } }
+      }
       const code = res && res.code;
-      if ((res && res.ok) || code === 'bad-handle' || code === 'duplicate-handle') {
+      if (res && res.ok && res.kept) {
+        // 盒里有 Office，但去不掉 KILL_ON_JOB_CLOSE：其他成员已逐个结束，句柄仍由 Hub 持有（关了照样带走 Office），留账不结束；
+        // Hub 退出时内核关句柄仍会结束 Office——只能记一条警告。
+        entry.state = 'active';
+        scheduleSpare(entry, spareEveryMs); // 之后的定时检查会再试着去掉标记（spare 命令）
+        warnOnce('terminate-kept', `结束 ${entry.key} 时去不掉 KILL_ON_JOB_CLOSE（win32Error=${res.disarmError}），其他进程已结束，为保住 Office 保留这个盒子`);
+      } else if ((res && res.ok) || code === 'bad-handle' || code === 'duplicate-handle') {
         entry.state = 'released';
         if (entries.get(entry.key) === entry) entries.delete(entry.key);
         if (res && res.ok) stats.terminated += 1;
@@ -300,6 +368,7 @@ function createWin32JobQos({
         warnOnce('terminate-uncertain', `结束进程盒子的结果不确定（${code}），交给原有补杀与 Hub 退出兜底`);
       } else {
         entry.state = 'active'; // 确定没执行（退出中、broker 不可用、没写出去）：留账，可再结束，Hub 退出时内核兜底
+        if (!entry.spared) scheduleSpare(entry, spareEveryMs); // 留账的盒子继续定时查 Office
       }
       entry.releasing = null;
       return res;
@@ -337,7 +406,7 @@ function createWin32JobQos({
     entry.dirty = true;
     entry.lastDirtyTry = now();
     stats.ecoCalls += 1;
-    const fields = { jobHandle: entry.handle, enabled: want, lowered: [...entry.lowered].join(',') };
+    const fields = { jobHandle: entry.handle, enabled: want, lowered: [...entry.lowered].join(','), ...spareField };
     // 第一次降速前先量 1 秒盒内 CPU：超过单核 20%（后台仿真、编译还在跑）就这轮不降。
     if (want && !entry.lowered.size && ecoCpuPercent > 0) Object.assign(fields, { maxCpuPercent: ecoCpuPercent, sampleMs: ecoCpuSampleMs });
     return request('setJobEco', fields).then(res => {
@@ -465,14 +534,14 @@ function createWin32JobQos({
   function get(key) {
     const e = entries.get(key);
     return e ? { key: e.key, layer: e.layer, pid: e.pid, state: e.state, eco: e.eco, dirty: e.dirty, handle: e.handle, startMs: e.startMs,
-      lowered: [...e.lowered], cancelRequested: e.cancelRequested, cpuBusyUntil: e.cpuBusyUntil } : null;
+      lowered: [...e.lowered], cancelRequested: e.cancelRequested, cpuBusyUntil: e.cpuBusyUntil, spared: e.spared === true } : null;
   }
   function list() { return [...entries.values()].map(e => ({ key: e.key, layer: e.layer, pid: e.pid, state: e.state, eco: e.eco, dirty: e.dirty, handle: e.handle })); }
   function brokerPid() { return broker?.proc?.pid || 0; }
 
   return {
     enabled: () => jobsOn, ecoAvailable: () => ecoOn,
-    assign, terminate, setJobEco, wake, setPidEco, wakePid, restoreAllEco, shutdownSync,
+    assign, terminate, setJobEco, wake, setPidEco, wakePid, restoreAllEco, shutdownSync, spareOffice, spareOfficeBeforeExit,
     get, list, brokerPid, isEco: key => entries.get(key)?.eco === true, pidEcoOn: key => pidEco.get(key)?.eco === true,
     pidEcoRecord: key => { const r = pidEco.get(key); return r ? { ...r } : null; },
     stats: () => ({ ...stats, jobs: entries.size, ecoJobs: [...entries.values()].filter(e => e.eco).length, broker: brokerPid(),
@@ -487,7 +556,7 @@ const INERT = Object.freeze({
   setJobEco: () => Promise.resolve({ ok: false, code: 'inert' }), wake: () => false,
   setPidEco: () => Promise.resolve({ ok: false, code: 'inert' }), wakePid: () => false, restoreAllEco: () => 0, shutdownSync: () => 0,
   get: () => null, list: () => [], brokerPid: () => 0, isEco: () => false, pidEcoOn: () => false, pidEcoRecord: () => null, stats: () => ({ jobs: 0 }),
-  request: () => Promise.resolve({ ok: false, code: 'inert' }),
+  request: () => Promise.resolve({ ok: false, code: 'inert' }), spareOffice: () => Promise.resolve([]), spareOfficeBeforeExit: () => Promise.resolve([]),
 });
 let shared = null;
 function initWin32JobQos(options = {}) { if (shared) shared.shutdownSync(); shared = createWin32JobQos(options); return shared; }

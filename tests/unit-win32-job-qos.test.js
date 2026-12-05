@@ -44,7 +44,7 @@ function spawnHolder(t) {
   return holder;
 }
 function makeQos(t, holder, options = {}) {
-  const qos = createWin32JobQos({ ownerPid: holder.pid, scriptPath: SCRIPT, logger: quietLogger, env: {}, ...options });
+  const qos = createWin32JobQos({ ownerPid: holder.pid, scriptPath: SCRIPT, logger: quietLogger, env: {}, spareFirstMs: 0, ...options });
   t.after(() => qos.shutdownSync());
   return qos;
 }
@@ -662,4 +662,213 @@ test('无头 Edge（同 main/edge-headless.js 的启动参数）在嵌套 KILL_O
   const res = await qos.terminate(key);
   assert.equal(res.ok, true);
   assert.ok(await until(() => !pids.some(alive), 10000), '结束盒子后 Edge 整组进程全部退出');
+});
+
+// Office 例外（2026-12-05）：AI 直接启动的 PowerPoint 落在 AI 会话的盒子里，结束盒子／Hub 被强杀都会连带结束它。
+// 用无窗口的 PING.EXE 代替 POWERPNT（放过清单传 PING），不碰真实 PowerPoint，也不弹窗口。
+const OFFICE_ROOT_CODE = `
+const { spawn } = require('child_process');
+const ping = spawn('ping', ['-n', '120', '127.0.0.1'], { detached: true, stdio: 'ignore', windowsHide: true }); ping.unref();
+const node = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], { detached: true, stdio: 'ignore', windowsHide: true }); node.unref();
+process.stdout.write('ping ' + ping.pid + '\\nnode ' + node.pid + '\\n');
+setInterval(() => {}, 1000);`;
+function spawnOfficeRoot(t) {
+  const proc = spawn(process.execPath, ['-e', OFFICE_ROOT_CODE], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
+  const pids = {};
+  let buf = '';
+  proc.stdout.setEncoding('utf8');
+  proc.stdout.on('data', chunk => { buf += chunk; let i; while ((i = buf.indexOf('\n')) >= 0) { const m = buf.slice(0, i).match(/^(ping|node) (\d+)/); buf = buf.slice(i + 1); if (m) pids[m[1]] = Number(m[2]); } });
+  t.after(() => { for (const pid of [proc.pid, pids.ping, pids.node]) { try { if (pid) process.kill(pid); } catch { /* 已结束 */ } } });
+  return { proc, pids, pid: proc.pid, startedAt: Date.now() };
+}
+
+test('Office 例外：结束盒子时放过 Office 进程（以 PING 代替），其余进程照常结束；关掉盒子句柄也不再连带结束它', { skip: !WIN }, async t => {
+  const holder = spawnHolder(t);
+  const qos = makeQos(t, holder, { spareImages: ['PING'], spareFirstMs: 0 });
+  const r = spawnOfficeRoot(t);
+  assert.ok(await until(() => r.pids.ping && r.pids.node), '根进程派生了 PING 和 node');
+  const key = qos.assign('pty:office', r.pid, { expectedStartMs: r.startedAt });
+  assert.equal((await settle(qos, key)).state, 'active');
+  assert.equal((await qos.request('inJob', { jobHandle: qos.get(key).handle, pid: r.pids.ping })).inJob, true, 'PING（代替 POWERPNT）在盒里');
+  const res = await qos.terminate(key);
+  assert.equal(res.ok, true);
+  assert.match(String(res.spared), /^PING:\d+$/i, '回报放过了 PING');
+  assert.equal(res.disarmed, true);
+  assert.ok(await until(() => !alive(r.pid) && !alive(r.pids.node)), '根和其他子进程已结束');
+  await sleep(500);
+  assert.ok(alive(r.pids.ping), 'PING 仍在（盒子句柄关了也没被内核连带结束）');
+  holder.kill();
+  await sleep(800);
+  assert.ok(alive(r.pids.ping), '持有者（代替 Hub）被杀后 PING 仍在');
+});
+
+test('Office 例外：spareOffice 让含 Office（PING）的盒子去掉 KILL_ON_JOB_CLOSE，Hub 被强杀时不带走它；不含的盒子照常清光', { skip: !WIN }, async t => {
+  const holder = spawnHolder(t);
+  const qos = makeQos(t, holder, { spareImages: ['PING'], spareFirstMs: 0 });
+  const office = spawnOfficeRoot(t), plain = spawnRoot(t);
+  assert.ok(await until(() => office.pids.ping && office.pids.node && plain.kids.length >= 1));
+  const k1 = qos.assign('pty:office', office.pid, { expectedStartMs: office.startedAt });
+  const k2 = qos.assign('pty:plain', plain.pid, { expectedStartMs: plain.startedAt });
+  assert.equal((await settle(qos, k1)).state, 'active');
+  assert.equal((await settle(qos, k2)).state, 'active');
+  const results = await qos.spareOffice();
+  assert.deepEqual(results.map(x => !!(x && x.disarmed)).sort(), [false, true], '只有含 PING 的盒子被去掉 KILL_ON_JOB_CLOSE');
+  holder.kill();
+  assert.ok(await until(() => ![plain.pid, ...plain.kids].some(alive), 10000), '不含 Office 的盒子：Hub 一死照常清光');
+  await sleep(500);
+  assert.ok(alive(office.pids.ping), '含 Office 的盒子：PING 仍在');
+});
+
+test('Office 例外：Hub 侧定时检查（不依赖 PowerPoint 守护）发现盒里有 Office（PING）就去掉 KILL_ON_JOB_CLOSE，Hub 被强杀不带走它', { skip: !WIN }, async t => {
+  const holder = spawnHolder(t);
+  const qos = makeQos(t, holder, { spareImages: ['PING'], spareFirstMs: 200, spareEveryMs: 200 });
+  const r = spawnOfficeRoot(t);
+  assert.ok(await until(() => r.pids.ping && r.pids.node));
+  const key = qos.assign('pty:office-poll', r.pid, { expectedStartMs: r.startedAt });
+  assert.equal((await settle(qos, key)).state, 'active');
+  assert.ok(await until(() => qos.get(key)?.spared === true, 15000), '定时检查把这个盒子标成已放过 Office');
+  holder.kill();
+  await sleep(800);
+  assert.ok(alive(r.pids.ping), 'PING（代替 POWERPNT）仍在');
+  // 代价（写在 core/win32-job-qos.js 开头）：这个盒子去掉了 KILL_ON_JOB_CLOSE，Hub 被强杀时盒里其他进程也留下，
+  // 由下次启动的孤儿回收兜底；正常关会话走选择性结束（上一条用例）。用例结束时 t.after 清掉它们。
+  assert.ok(alive(r.pid), '已去标记的盒子：Hub 被强杀时其他进程不再被内核连带结束');
+});
+
+// r2（2026-12-05）：AI 在盒子绑定很久之后才起 Office、结束时成员还在派生、Office 的子进程、EcoQoS 不碰 Office。
+// 「根进程」收到 stdin 的一个字母就派生对应进程：p=PING（代替 POWERPNT），c=cmd 再派生 PING（cmd 代替 Office、PING 是它的后代），
+// s=每 15 毫秒派生一个 node 子进程、持续 1.5 秒（结束盒子时还在派生）。每个子进程号打印一行。
+const LATE_ROOT_CODE = `
+const { spawn } = require('child_process');
+const say = (k, c) => process.stdout.write(k + ' ' + c.pid + '\\n');
+const run = (cmd, args, k) => { const c = spawn(cmd, args, { detached: true, stdio: 'ignore', windowsHide: true }); c.unref(); say(k, c); };
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', d => {
+  if (d.includes('p')) run('ping', ['-n', '120', '127.0.0.1'], 'ping');
+  if (d.includes('c')) run('cmd.exe', ['/d', '/c', 'ping -n 120 127.0.0.1'], 'cmd');
+  if (d.includes('s')) { const end = Date.now() + 1500; const h = setInterval(() => { if (Date.now() > end) return clearInterval(h); run(process.execPath, ['-e', 'setInterval(()=>{},1000)'], 'kid'); }, 15); }
+});
+setInterval(() => {}, 1000);`;
+function childrenOf(pid) {
+  const raw = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+    `(Get-CimInstance Win32_Process -Filter "ParentProcessId=${Number(pid)}" | ForEach-Object { [string]$_.ProcessId + ':' + $_.Name }) -join ','`],
+  { windowsHide: true, encoding: 'utf8' });
+  return String(raw).trim().split(',').filter(Boolean).map(x => { const [p, n] = x.split(':'); return { pid: Number(p), name: n }; });
+}
+function spawnLateRoot(t) {
+  const proc = spawn(process.execPath, ['-e', LATE_ROOT_CODE], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
+  const out = { ping: [], cmd: [], kid: [] };
+  let buf = '';
+  proc.stdout.setEncoding('utf8');
+  proc.stdout.on('data', chunk => { buf += chunk; let i; while ((i = buf.indexOf('\n')) >= 0) { const m = buf.slice(0, i).match(/^(ping|cmd|kid) (\d+)/); buf = buf.slice(i + 1); if (m) out[m[1]].push(Number(m[2])); } });
+  t.after(() => {
+    // cmd 派生的 PING 不在 out 里：按这个用例的 cmd 的父子关系收（不按名字成批杀）。
+    const grand = [];
+    for (const c of out.cmd) { try { grand.push(...childrenOf(c).map(x => x.pid)); } catch { /* 已结束 */ } }
+    for (const pid of [proc.pid, ...out.ping, ...out.cmd, ...out.kid, ...grand]) { try { process.kill(pid); } catch { /* 已结束 */ } }
+  });
+  return { proc, out, pid: proc.pid, startedAt: Date.now(), send: s => proc.stdin.write(s) };
+}
+
+test('Office 例外 r2：定时检查用非 0 间隔，AI 在绑定之后过了几轮才起 Office（PING）也能被发现并去掉 KILL_ON_JOB_CLOSE', { skip: !WIN }, async t => {
+  const holder = spawnHolder(t);
+  const qos = makeQos(t, holder, { spareImages: ['PING'], spareFirstMs: 250, spareEveryMs: 250 });
+  const r = spawnLateRoot(t);
+  const key = qos.assign('pty:late', r.pid, { expectedStartMs: r.startedAt });
+  assert.equal((await settle(qos, key)).state, 'active');
+  await sleep(1200); // 已轮询过几次，盒里还没有 Office
+  assert.equal(qos.get(key).spared, false, '起 Office 之前不去标记');
+  r.send('p');
+  assert.ok(await until(() => r.out.ping.length === 1));
+  assert.ok(await until(() => qos.get(key)?.spared === true, 10000), '之后的轮询发现了后来才起的 PING');
+  holder.kill();
+  await sleep(800);
+  assert.ok(alive(r.out.ping[0]), '持有者（代替 Hub）被杀后 PING 仍在');
+});
+
+test('Office 例外 r2：结束时成员还在不停派生——反复枚举直到只剩 Office，一个非 Office 进程都不漏', { skip: !WIN }, async t => {
+  const holder = spawnHolder(t);
+  const qos = makeQos(t, holder, { spareImages: ['PING'] });
+  const r = spawnLateRoot(t);
+  const key = qos.assign('pty:storm', r.pid, { expectedStartMs: r.startedAt });
+  assert.equal((await settle(qos, key)).state, 'active');
+  r.send('p');
+  assert.ok(await until(() => r.out.ping.length === 1));
+  r.send('s');
+  assert.ok(await until(() => r.out.kid.length >= 5), '根在持续派生 node 子进程');
+  const res = await qos.terminate(key);
+  assert.equal(res.ok, true);
+  assert.equal(res.failed, 0, `没有剩下的非 Office 进程（left=${res.left}）`);
+  assert.ok(res.rounds >= 1 && res.rounds <= 5);
+  assert.ok(await until(() => ![r.pid, ...r.out.kid].some(alive), 8000), `根和派生出的 ${r.out.kid.length} 个 node 全部结束`);
+  assert.ok(alive(r.out.ping[0]), 'PING 仍在');
+});
+
+test('Office 例外 r2：Office 的后代（cmd 代替 Office、它派生的 PING 代替 splwow64 等）一并放过，其余照常结束', { skip: !WIN }, async t => {
+  const holder = spawnHolder(t);
+  const qos = makeQos(t, holder, { spareImages: ['cmd'] });
+  const r = spawnLateRoot(t);
+  const key = qos.assign('pty:office-kids', r.pid, { expectedStartMs: r.startedAt });
+  assert.equal((await settle(qos, key)).state, 'active');
+  r.send('c');
+  assert.ok(await until(() => r.out.cmd.length === 1));
+  let grand = [];
+  assert.ok(await until(() => (grand = childrenOf(r.out.cmd[0]).filter(c => /^PING/i.test(c.name))).length === 1, 10000, 300), 'cmd 派生了 PING');
+  const res = await qos.terminate(key);
+  assert.equal(res.ok, true);
+  assert.match(String(res.spared), /cmd:\d+/i);
+  assert.match(String(res.spared), new RegExp(`PING:${grand[0].pid}`, 'i'), 'Office 的后代也在放过名单里');
+  assert.ok(await until(() => !alive(r.pid), 8000), '根已结束');
+  await sleep(500);
+  assert.ok(alive(r.out.cmd[0]) && alive(grand[0].pid), 'cmd（代替 Office）和它的子进程都还在');
+});
+
+test('Office 例外 r2：EcoQoS 降速跳过 Office（PING），之前被降过的也恢复成正常优先级、关掉节能；其余成员照常降', { skip: !WIN }, async t => {
+  const holder = spawnHolder(t);
+  const qos = makeQos(t, holder, { spareImages: ['PING'], ecoCpuPercent: 0 });
+  const r = spawnLateRoot(t);
+  const key = qos.assign('pty:eco-office', r.pid, { expectedStartMs: r.startedAt });
+  assert.equal((await settle(qos, key)).state, 'active');
+  r.send('p');
+  assert.ok(await until(() => r.out.ping.length === 1));
+  const ping = r.out.ping[0];
+  // 模拟「Office 起来之前盒子已降过速、它继承了低优先级」：先单独把 PING 降成低于正常 + EcoQoS。
+  assert.equal((await qos.request('setPidEco', { pid: ping, enabled: true })).lowered, true);
+  assert.equal((await qos.request('describe', { pid: ping })).process.priorityClass, 0x4000);
+  const res = await qos.setJobEco(key, true);
+  assert.equal(res.ok, true);
+  const p = (await qos.request('describe', { pid: ping })).process;
+  assert.equal(p.priorityClass, 0x20, 'PING 恢复正常优先级');
+  assert.equal(p.stateMask, 0, 'PING 关掉了节能（EcoQoS）');
+  assert.equal((await qos.request('describe', { pid: r.pid })).process.priorityClass, 0x4000, '根（AI 进程）照常降速');
+  assert.ok(!qos.get(key).lowered.some(tag => tag.startsWith(`${ping}:`)), 'PING 不记进「被我们降过」的名单');
+});
+
+// r3（2026-12-05）：绑定时不收编已在跑的 Office；Hub 退出前限时查一次。
+test('Office 例外 r3：绑定时收编已有子孙进程，但不收编已在跑的 Office（PING 代替）', { skip: !WIN }, async t => {
+  const holder = spawnHolder(t);
+  const qos = makeQos(t, holder);
+  const r = spawnOfficeRoot(t);
+  assert.ok(await until(() => r.pids.ping && r.pids.node));
+  const res = await qos.request('assign', { pid: r.pid, expectedStartMs: r.startedAt, descendants: true, spare: 'PING' });
+  assert.equal(res.ok, true);
+  assert.equal((await qos.request('inJob', { jobHandle: res.jobHandle, pid: r.pids.node })).inJob, true, 'node 子进程被收编');
+  assert.equal((await qos.request('inJob', { jobHandle: res.jobHandle, pid: r.pids.ping })).inJob, false, 'PING（代替 Office）不收编');
+});
+
+test('Office 例外 r3：Hub 退出前 spareOfficeBeforeExit 限时查一次，含 Office 的盒子去掉 KILL_ON_JOB_CLOSE', { skip: !WIN }, async t => {
+  const holder = spawnHolder(t);
+  const qos = makeQos(t, holder, { spareImages: ['PING'] });
+  const r = spawnOfficeRoot(t);
+  assert.ok(await until(() => r.pids.ping && r.pids.node));
+  const key = qos.assign('pty:exit', r.pid, { expectedStartMs: r.startedAt });
+  assert.equal((await settle(qos, key)).state, 'active');
+  assert.equal(qos.get(key).spared, false, '定时检查关掉时还没查过');
+  const t0 = Date.now();
+  await qos.spareOfficeBeforeExit(2000);
+  assert.ok(Date.now() - t0 < 2500, '不超过限时');
+  assert.equal(qos.get(key).spared, true);
+  holder.kill();
+  await sleep(800);
+  assert.ok(alive(r.pids.ping), '持有者（代替 Hub）退出后 PING 仍在');
 });

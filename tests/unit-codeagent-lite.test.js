@@ -80,10 +80,11 @@ test('运行方式：默认对后台功能仍排除 serve；codeagentLiteFeature
   assert.equal(runMode.usesServeRuntime('codeagent', {}), false);
 });
 
-test('功能选型：8 个会话功能都可选 Lite，单次功能不可选', () => {
+test('功能选型：PPT 页以外的会话功能都可选 Lite（PPT 页的不提供，2026-12-05），单次功能不可选', () => {
   for (const id of SESSION_FEATURES) {
     const f = choice.FEATURES.find(x => x.id === id);
-    assert.ok(f.kinds.includes('codeagent') && f.kinds.includes('codeagent-lite'), id);
+    const ppt = ['ppt', 'pptMake', 'pptImgtext'].includes(id);
+    assert.ok(f.kinds.includes('codeagent') && f.kinds.includes('codeagent-lite') === !ppt, id);
   }
   for (const id of ['help', 'pptMap', 'progress']) assert.ok(!choice.FEATURES.find(x => x.id === id).kinds.includes('codeagent-lite'), id);
   assert.equal(choice.LABELS['codeagent-lite'], 'CodeAgent-Lite（省内存）');
@@ -99,7 +100,7 @@ test('功能选型：没选时与原 CodeAgent 完全一致（同一 kind、同�
 
 test('功能选型：选 Lite 后建 codeagent + serve + Lite 标记，保留 codeagent* 字段、去掉思考强度，且后台走共享 serve', t => {
   const dir = temp(t);
-  for (const id of SESSION_FEATURES) {
+  for (const id of SESSION_FEATURES.filter(x => !['ppt', 'pptMake', 'pptImgtext'].includes(x))) {
     choice.set(dir, id, { kind: 'codeagent-lite', model: '' }, { backends });
     const opts = { id: 's-' + id, purpose: PURPOSE_OF[id], codeagentPoolPick: 'acc', codeagentAccount: 'pool', effort: 'high' };
     const r = choice.session(dir, id, 'codeagent', opts, { backends });

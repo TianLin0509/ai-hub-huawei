@@ -256,8 +256,13 @@ class CodexAppServerClient extends EventEmitter {
     this.killTimer = setTimeout(() => {
       if (proc.exitCode != null || proc.signalCode != null) return;
       if (process.platform === 'win32') {
-        const killer = spawn('taskkill.exe',['/pid',String(proc.pid),'/t','/f'],{windowsHide:true,stdio:'ignore'});
-        killer.on('error',error => this.emit('diagnostic',{type:'cleanup-error',message:error.message}));
+        // Office／WPS 在跑时按树结束但跳过 Office 子树（AI 打开的 PowerPoint，core/office-safe-kill.js）；没在跑照旧 taskkill /T。
+        void require('../core/office-safe-kill').killTreeSparingOffice(proc.pid).then(spared => {
+          if (spared === false) this.emit('diagnostic',{type:'cleanup-error',message:'跳过 Office 的进程树结束没成功'});
+          if (spared !== null) return;
+          const killer = spawn('taskkill.exe',['/pid',String(proc.pid),'/t','/f'],{windowsHide:true,stdio:'ignore'});
+          killer.on('error',error => this.emit('diagnostic',{type:'cleanup-error',message:error.message}));
+        });
       } else proc.kill('SIGTERM');
     },5000);
     this.killTimer.unref?.();

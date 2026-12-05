@@ -13,6 +13,9 @@
 // 本期不用 Job Object 兜底（见适配器合同「限制」一节）。
 const { execFile } = require('child_process');
 const fs = require('fs');
+// Office／WPS 不按树结束（2026-12-05）：清单与 core/office-safe-kill.js、scripts/win32-job-qos.cs 相同。
+const { isOfficeImage, OFFICE_IMAGES } = require('../office-safe-kill');
+const OFFICE_PS_RE = `^(?:${OFFICE_IMAGES.join('|')})$`;
 
 function hasPid(list, pid) {
   if (list instanceof Set) return list.has(pid);
@@ -105,7 +108,7 @@ function collect(rootPid, rows, rootBirth, options, { includeRoot = true, at = n
     for (const row of records(options.known)) {
       if (row.pid === rootPid || seen.has(row.pid) || (row.root != null && row.root !== rootPid)) continue;
       const live = byPid.get(row.pid);
-      if (!live || Number(live.birth) !== row.birth || isProtected(row.pid, options)) continue; // 已退出或 PID 被复用
+      if (!live || Number(live.birth) !== row.birth || isProtected(row.pid, options) || isOfficeImage(live.name)) continue; // 已退出、PID 被复用或是 Office
       if (row.birth < base.birth || row.birth > snapAt) continue;
       seen.add(row.pid);
       result.push({ pid: row.pid, birth: row.birth, root: rootPid });
@@ -119,6 +122,7 @@ function collect(rootPid, rows, rootBirth, options, { includeRoot = true, at = n
       if (seen.has(pid) || !validPid(pid)) continue;
       seen.add(pid);
       if (isProtected(pid, options)) continue;                      // 保护进程连同整棵子树剪掉
+      if (isOfficeImage(child.name)) continue;                     // Office／WPS（AI 打开的 PowerPoint，用户的稿也在里面）连同子树剪掉
       if (!Number.isSafeInteger(birth) || birth <= 0) continue;     // 出生时间读不到：跳过这棵子树
       if (birth < node.birth || birth < base.birth || birth > snapAt) continue;
       result.push({ pid, birth, root: rootPid });
@@ -140,9 +144,9 @@ async function listAll(options = {}) {
   const platform = options.platform || process.platform;
   if (platform === 'win32') {
     const rows = await psJson(`
-$all=@(Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,CreationDate)
+$all=@(Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,CreationDate,Name)
 $out=[Collections.ArrayList]::new()
-foreach($r in $all){$b=$null;if($r.CreationDate){$b=([DateTimeOffset]$r.CreationDate).ToUnixTimeMilliseconds()};[void]$out.Add(@{pid=[int]$r.ProcessId;ppid=[int]$r.ParentProcessId;birth=$b})}
+foreach($r in $all){$b=$null;if($r.CreationDate){$b=([DateTimeOffset]$r.CreationDate).ToUnixTimeMilliseconds()};[void]$out.Add(@{pid=[int]$r.ProcessId;ppid=[int]$r.ParentProcessId;birth=$b;name=[string]$r.Name})}
 ConvertTo-Json -InputObject @($out.ToArray()) -Compress`, options);
     return { rows: Array.isArray(rows) ? rows : [rows], at: Date.now() };
   }
@@ -186,6 +190,7 @@ $killed=[Collections.ArrayList]::new();$skipped=[Collections.ArrayList]::new();$
 foreach($row in @($rows)){
  $p=Get-Process -Id ([int]$row.pid) -ErrorAction SilentlyContinue
  if(-not $p){[void]$skipped.Add(@{pid=$row.pid;reason='exited'});continue}
+ if($p.ProcessName -match '${OFFICE_PS_RE}'){[void]$skipped.Add(@{pid=$row.pid;reason='office'});$p.Dispose();continue}
  try{
   $birth=$null
   try{$birth=([DateTimeOffset]$p.StartTime.ToUniversalTime()).ToUnixTimeMilliseconds()}catch{

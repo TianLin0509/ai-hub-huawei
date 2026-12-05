@@ -187,8 +187,13 @@ class AcpClient extends EventEmitter {
     // Only the exact child we spawned, never a name/command-line process scan.
     if (this.proc && this.proc.exitCode == null && !this.proc.killed) {
       if (process.platform === 'win32') {
-        const result = spawnSync('taskkill.exe',['/pid',String(this.proc.pid),'/t','/f'],{windowsHide:true,stdio:'ignore',timeout:7000});
-        if (result.error || result.status !== 0) this.emit('diagnostic','ACP 进程树清理未确认：'+(result.error?.message || result.status));
+        // Office／WPS 在跑时按树结束但跳过 Office 子树（AI 打开的 PowerPoint，core/office-safe-kill.js）；没在跑照旧 taskkill /T。
+        const spared = require('../core/office-safe-kill').killTreeSparingOfficeSync(this.proc.pid);
+        if (spared === false) this.emit('diagnostic','ACP 进程树清理未确认：跳过 Office 的结束没成功');
+        if (spared === null) {
+          const result = spawnSync('taskkill.exe',['/pid',String(this.proc.pid),'/t','/f'],{windowsHide:true,stdio:'ignore',timeout:7000});
+          if (result.error || result.status !== 0) this.emit('diagnostic','ACP 进程树清理未确认：'+(result.error?.message || result.status));
+        }
       } else this.proc.kill();
     }
     this.proc?.stdin?.destroy();

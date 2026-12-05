@@ -58,15 +58,22 @@ function run(file, args) {
   return new Promise(resolve => execFile(file, args, { windowsHide: true, timeout: 10000 }, (error, stdout) => resolve({ error, stdout: String(stdout || '') })));
 }
 
-// 这时不再加长等待（退出路径不能一直卡着），另起一个不限时的 taskkill 接着做：Windows 上它不随 Hub 退出。
+// 这时不再加长等待（退出路径不能一直卡着），另起一个后台 PowerShell 接着做：Windows 上它不随 Hub 退出。
+// 不用 taskkill /T：按树结束但跳过 Office／WPS 子树（AI 在 serve 里打开的 PowerPoint，core/office-safe-kill.js）。
 function killInBackground(pid) {
-  try { spawn('taskkill', ['/T', '/F', '/PID', String(pid)], { windowsHide: true, stdio: 'ignore' }).unref(); } catch { /* 起不来就算了 */ }
+  require('./office-safe-kill').killTreeSparingOfficeInBackground(pid);
 }
 const pidAlive = pid => { try { process.kill(pid, 0); return true; } catch (error) { return error.code === 'EPERM'; } };
 
 async function killTree(pid, { runner = run, background = killInBackground } = {}) {
   if (!pid) return;
   if (process.platform === 'win32') {
+    // AI 在 serve 里打开的 PowerPoint 是 serve 的子孙：Office／WPS 在跑时跳过它们（core/office-safe-kill.js）。
+    if (runner === run) {
+      const spared = await require('./office-safe-kill').killTreeSparingOffice(pid);
+      if (spared === true) return;
+      if (spared === false) { console.warn(`[codeagent-serve] 跳过 Office 结束进程树 ${pid} 没成功，后台再试一次`); background(pid); return; }
+    }
     const { error } = await runner('taskkill', ['/T', '/F', '/PID', String(pid)]);
     if (error?.killed) background(pid);
   } else { try { process.kill(pid, 'SIGKILL'); } catch { /* 已经退出 */ } }
@@ -86,8 +93,9 @@ async function killByToken(token, { runner = run, kill = killTree } = {}) {
 // 共享 serve 的外层 cmd 先断开时，进程树和端口两路都可能落空，退出后 serve 带着约 500 MB 常驻（2026-11-28 黄区 Lite）。
 function killByTokenInBackground(token, { spawnImpl = spawn } = {}) {
   if (process.platform !== 'win32' || !/^[a-f0-9]{32,}$/i.test(String(token || ''))) return false;
-  const script = `Get-CimInstance Win32_Process -Filter "CommandLine LIKE '%--token ${token}%' AND Name <> 'powershell.exe'" | ForEach-Object { taskkill /T /F /PID $_.ProcessId | Out-Null }`;
-  try { spawnImpl('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', script], { windowsHide: true, stdio: 'ignore', detached: false }).unref(); return true; } catch { return false; }
+  // 按树结束，但跳过 Office／WPS 子树（AI 在 serve 里打开的 PowerPoint，core/office-safe-kill.js）。
+  const script = require('./office-safe-kill').treeKillStatements(`Get-CimInstance Win32_Process -Filter "CommandLine LIKE '%--token ${token}%' AND Name <> 'powershell.exe'" | ForEach-Object { $_.ProcessId }`).join('; ');
+  try { spawnImpl(require('./windows-powershell').windowsPowerShellPath(), ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', script], { windowsHide: true, stdio: 'ignore', detached: false }).unref(); return true; } catch { return false; }
 }
 
 async function portOwner(port) {
@@ -374,7 +382,7 @@ function serveEnabled(dataDir, env = process.env) {
 
 // Hub 退出时调用：不再起新的，并同步结束正在跑的（进程脱离父进程时再按端口结束）。同步是因为退出流程不会等异步的清理。
 // 先查端口占用者再杀：外层 cmd 一死，进程树就断了，只能靠端口找到真正的 serve。每步最多等 5 秒，超时的交给后台接着杀，退出最多卡十几秒。
-function killServeSync(pid, port, { exec = execFileSync, background = killInBackground, timeoutMs = 5000 } = {}) {
+function killServeSync(pid, port, { exec = execFileSync, background = killInBackground, timeoutMs = 3000 } = {}) {
   const quiet = { windowsHide: true, timeout: timeoutMs, stdio: ['ignore', 'pipe', 'ignore'], encoding: 'utf8' };
   if (process.platform !== 'win32') { try { process.kill(pid, 'SIGKILL'); } catch { /* 已经退出 */ } return; }
   let owner = null;
@@ -384,6 +392,11 @@ function killServeSync(pid, port, { exec = execFileSync, background = killInBack
     if (Number.isFinite(found) && found > 0 && found !== pid) owner = found;
   } catch { /* netstat 超时或端口没人占，只杀进程树 */ }
   for (const target of owner ? [pid, owner] : [pid]) {
+    if (exec === execFileSync) { // 放过 Office 子树；没结束干净就后台再试（同样跳过 Office），不吞失败
+      const spared = require('./office-safe-kill').killTreeSparingOfficeSync(target);
+      if (spared === false) { console.warn(`[codeagent-serve] 跳过 Office 结束进程树 ${target} 没成功，后台再试一次`); background(target); }
+      if (spared !== null) continue;
+    }
     try { exec('taskkill', ['/T', '/F', '/PID', String(target)], quiet); }
     catch (error) { if (error.code === 'ETIMEDOUT' || error.signal || pidAlive(target)) background(target); }
   }

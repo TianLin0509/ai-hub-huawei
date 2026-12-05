@@ -11,15 +11,19 @@ const LITE = 'codeagent-lite';
 const gatewayRoute = () => require('./assistant-gateway-route');
 const GATEWAY = 'api-gateway';
 const SESSION_GW = [...SESSION, GATEWAY];
+// PPT 页的功能不提供 Lite（2026-12-05）：Lite 挂不上 PowerPoint 守卫，下拉里不再出现、一键全切 Lite 也跳过它们。
+const PPT_KINDS = SESSION_GW.filter(k => k !== LITE);
 // 「只统计（不调模型）」档（2026-11-28 蒸馏自己）：只给带 statsOnly 的功能，不进后端目录，选了就不调用任何模型。
 const STATS_ONLY = 'stats-only';
+// PPT 页的功能（找页、做页、图转字）不走 Lite：不论 cwd 有没有带上，都改走普通 CodeAgent，PowerPoint 守卫才挂得上。
+const PPT_FEATURES = new Set(['ppt', 'pptMake', 'pptImgtext']);
 const ALL_BACKENDS = ['codeagent', LITE, 'claude', 'codex', 'deepseek-acp', 'qwen', 'glm'];
 const FEATURES = [
   { id: 'help', label: '问问 Hub', kinds: ONESHOT, defaultText: '按发行版自动选用可用 CLI' },
   { id: 'pptMap', label: 'PPT 库地图', kinds: ONESHOT, defaultText: 'CodeAgent · DeepSeek Flash → GLM Auto' },
-  { id: 'ppt', label: 'PPT 找页', kinds: SESSION_GW, defaultText: 'CodeAgent · 助理模型与供应商' },
-  { id: 'pptMake', label: 'PPT 做页', kinds: SESSION_GW, defaultText: 'CodeAgent · 助理模型与供应商' },
-  { id: 'pptImgtext', label: 'PPT 图转字', kinds: SESSION_GW, defaultText: 'CodeAgent · 助理模型与供应商' },
+  { id: 'ppt', label: 'PPT 找页', kinds: PPT_KINDS, defaultText: 'CodeAgent · 助理模型与供应商' },
+  { id: 'pptMake', label: 'PPT 做页', kinds: PPT_KINDS, defaultText: 'CodeAgent · 助理模型与供应商' },
+  { id: 'pptImgtext', label: 'PPT 图转字', kinds: PPT_KINDS, defaultText: 'CodeAgent · 助理模型与供应商' },
   { id: 'assistant', label: '助理（电脑 / 手机 / 简报）', kinds: SESSION_GW, defaultText: 'CodeAgent · 助理模型与供应商' },
   { id: 'avatar', label: '分身', kinds: SESSION_GW, defaultText: 'CodeAgent · 分身指定或助理模型' },
   { id: 'forum', label: '论坛热帖汇总', kinds: SESSION_GW, defaultText: 'CodeAgent · 启动默认模型' },
@@ -190,7 +194,10 @@ function catalog(dataDir, { env = process.env, findCommand = require('./communit
   return rows;
 }
 function resolve(dataDir, id, options = {}) {
-  const f = feature(id), choice = routes.featurePreference(dataDir, id);
+  const f = feature(id);
+  let choice = routes.featurePreference(dataDir, id);
+  // 旧版存下的「PPT 功能 + Lite（+ 指定模型）」：PPT 页不再提供 Lite，按同账号同模型的普通 CodeAgent 用，保留原模型（终审 P2）。
+  if (choice && choice.kind === LITE && PPT_FEATURES.has(id)) choice = { ...choice, kind: 'codeagent' };
   if (!choice) {
     // 开箱即用（R49-2 扩到 8 项会话功能 + PPT 库地图；11-27 按「部门 API / 自有 API 用户与 CodeAgent 用户同样体验」细化）：
     // 没选过、本机没有可用的 CodeAgent（没装或没有模型权限，判定见 assistant-gateway-route codeagentMissing）时，
@@ -299,6 +306,13 @@ function session(dataDir, id, kind, opts, options) {
     Object.assign(out, require('./codeagent-model-choice').routeFields(selected));
   }
   if (selected.model) { out.model = selected.model; out.fixedModel = selected.model; if (codeagentFamily) out.codeagentRouteModel = selected.model; }
+  // PPT 页的会话（PPT 工作区）不走 Lite（2026-12-05，用户开着的 PPT 又被做页关掉）：Lite 的工具在共享 serve 进程里执行，
+  // 挂不上 Hub 的 PowerPoint 守卫（core/workspace-guard.js pptGuard）；改用同账号同模型的普通 CodeAgent，守卫照常生效。
+  if (selected.kind === LITE && (PPT_FEATURES.has(id) || require('./workspace-guard').pptGuard(out, out.cwd))) {
+    delete out.codeagentRunMode;
+    delete out.codeagentLiteFeature;
+    return { kind: 'codeagent', opts: out, warning: '' };
+  }
   if (selected.kind === LITE) {
     // 底层仍建 codeagent 会话；显式放行共享 serve（core/codeagent-run-mode.js），serve 不支持思考强度。
     out.codeagentRunMode = 'serve';

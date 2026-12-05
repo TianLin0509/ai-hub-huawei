@@ -1,4 +1,6 @@
 'use strict';
+// 这里测的是工作目录限制 / 成员守卫本身；全会话 PowerPoint 检查（默认开）另见 unit-ppt-powerpoint-guard.test.js。
+process.env.AI_HUB_PPT_HOOK = '0';
 // 组队成员危险动作硬拦的 Hub 侧判定、通知负责人、一次性放行，以及和「只允许改工作目录内的文件」合成的同一个 hook 入口
 // （main/team/member-guard.js、core/workspace-guard.js、scripts/hub-workspace-guard.ps1、main/team/service.js）。
 const test = require('node:test');
@@ -161,7 +163,7 @@ test('overlay: a member created with only hubTeamMember (no memberGuard) still g
   const cwd = path.join(os.tmpdir(), 'mg-ws');
   const entry = wg.settingsOverlay('codeagent', { hubTeamMember: true }, { cwd, env: {} }).hooks.PreToolUse[0];
   assert.strictEqual(entry.matcher, wg.MEMBER_MATCHER);
-  assert.match(entry.hooks[0].command, / member$/);
+  assert.match(entry.hooks[0].command, / member(; exit \$LASTEXITCODE)?$/);
   assert.ok(wg.isMember({ hubTeamMember: true }));
   assert.ok(!wg.isMember({ hubTeamMember: false }));
   assert.strictEqual(wg.settingsOverlay('codeagent', { hubTeamMember: 'yes' }, { cwd, env: {} }), null, 'only the boolean flag counts');
@@ -173,10 +175,10 @@ test('overlay: members get one combined entry with the command tools; roster dec
   const member = wg.settingsOverlay('codeagent', { memberGuard: true }, { cwd, env: {} });
   assert.strictEqual(member.hooks.PreToolUse.length, 1);
   assert.strictEqual(member.hooks.PreToolUse[0].matcher, wg.MEMBER_MATCHER);
-  assert.match(member.hooks.PreToolUse[0].hooks[0].command, /hub-workspace-guard\.ps1" W10= member$/);
+  assert.match(member.hooks.PreToolUse[0].hooks[0].command, /hub-workspace-guard\.ps1" W10= member(; exit \$LASTEXITCODE)?$/);
   const both = wg.settingsOverlay('codeagent', { memberGuard: true, workspaceGuard: true }, { cwd, env: {} });
   assert.strictEqual(both.hooks.PreToolUse.length, 1, 'one entry point, one PowerShell per call');
-  assert.match(both.hooks.PreToolUse[0].hooks[0].command, /\s[A-Za-z0-9+/=]{8,} member$/);
+  assert.match(both.hooks.PreToolUse[0].hooks[0].command, /\s[A-Za-z0-9+/=]{8,} member(; exit \$LASTEXITCODE)?$/);
   assert.strictEqual(wg.settingsOverlay('codex', { memberGuard: true }, { cwd }), null);
   wg.setMemberPredicate(id => id === 'resumed-member');
   try {
@@ -187,7 +189,7 @@ test('overlay: members get one combined entry with the command tools; roster dec
   // 只勾工作目录、不是成员：沿用原来的 matcher 与参数
   const ws = wg.settingsOverlay('claude', { workspaceGuard: true }, { cwd, env: {} });
   assert.strictEqual(ws.hooks.PreToolUse[0].matcher, wg.MATCHER);
-  assert.doesNotMatch(ws.hooks.PreToolUse[0].hooks[0].command, /member$/);
+  assert.doesNotMatch(ws.hooks.PreToolUse[0].hooks[0].command, /member(; exit \$LASTEXITCODE)?$/);
 });
 
 test('CodeAgent terminal launch of a member writes the combined hook into the launch settings', t => {
@@ -211,7 +213,7 @@ test('CodeAgent terminal launch of a member writes the combined hook into the la
   assert.ok(launch.cmd.includes(file), launch.cmd);
   const entry = JSON.parse(fs.readFileSync(file, 'utf8')).hooks.PreToolUse[0];
   assert.strictEqual(entry.matcher, wg.MEMBER_MATCHER);
-  assert.match(entry.hooks[0].command, / member$/);
+  assert.match(entry.hooks[0].command, / member(; exit \$LASTEXITCODE)?$/);
 });
 
 test('kickoff guidance names the five refused actions in company wording; read-only adds one line', () => {

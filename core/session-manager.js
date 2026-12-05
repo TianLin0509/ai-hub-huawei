@@ -4184,21 +4184,19 @@ class SessionManager extends EventEmitter {
       throw new Error('会话进程已替换，未强制结束进程');
     }
     // Recheck the exact generation inside the terminating process, holding an
-    // OS handle throughout taskkill so Windows cannot recycle the PID in between.
+    // OS handle throughout the tree kill so Windows cannot recycle the PID in between.
+    // Tree kill without taskkill /T (2026-12-05): Office / WPS and everything under them
+    // are skipped — a PowerPoint the AI opened is a descendant, and the user's decks live in it.
+    const treeKill = require('./office-safe-kill').treeKillStatements(String(pid)).join('\n');
     const script = String.raw`$ErrorActionPreference='Stop'
 $p=Get-Process -Id ${pid}
 try {
   $heldHandle=$p.Handle
   $birth=[DateTimeOffset]::new($p.StartTime.ToUniversalTime()).ToUnixTimeMilliseconds()
   if ($birth -ne ${birth}) { throw 'PTY process identity changed; termination refused' }
-  $killer=Start-Process -FilePath "$env:SystemRoot\System32\taskkill.exe" -ArgumentList '/pid ${pid} /t /f' -PassThru -WindowStyle Hidden
-  try {
-    if (-not $killer.WaitForExit(5000)) { $killer.Kill(); throw 'taskkill timed out' }
-    if ($killer.ExitCode -ne 0) { throw "taskkill failed with exit code $($killer.ExitCode)" }
-  } finally {
-    $killer.WaitForExit()
-    $killer.Dispose()
-  }
+${treeKill}
+  $ErrorActionPreference='Stop'
+  if (-not $p.WaitForExit(5000)) { throw 'PTY process tree kill did not end the root' }
 } finally { $p.Dispose() }`;
     await new Promise((resolve, reject) => {
       require('child_process').execFile(windowsPowerShellPath(),
