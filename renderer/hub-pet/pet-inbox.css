@@ -11,6 +11,20 @@
   --pet-error: #a13726;
 }
 
+body.dark {
+  color-scheme: dark;
+  --pet-paper: #1b2432;
+  --pet-tint: #232e40;
+  --pet-line: #364357;
+  --pet-ink: #edf2fa;
+  --pet-text: #d0daea;
+  --pet-muted: #b9c6da;
+  --pet-blue: #9cc1ff;
+  --pet-blue-soft: #263b5b;
+  --pet-scroll: #64728a;
+  --pet-error: #ffb2a8;
+}
+
 [hidden] { display: none !important; }
 * { box-sizing: border-box; }
 html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; }

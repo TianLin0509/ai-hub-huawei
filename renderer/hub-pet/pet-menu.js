@@ -30,6 +30,8 @@
     sound: '<path d="M4 8v4h3l4 3.5v-11L7 8z"/><path d="M13.5 7.5a3.5 3.5 0 0 1 0 5M15.5 5.5a6.3 6.3 0 0 1 0 9"/>',
     pin: '<path d="M7.5 3.5h5l-.8 5 2.8 2.5H5.5l2.8-2.5z"/><path d="M10 11v5.5"/>',
     check: '<rect x="3.5" y="3.5" width="13" height="13" rx="2.5"/><path d="M7 10.2l2.1 2.1L13.3 8"/>',
+    // 2026-12-05 今日小结（G10）：三根小柱
+    recap: '<path d="M4 16.5h12"/><path d="M6.5 13.5v-3M10 13.5V6.5M13.5 13.5v-5"/>',
     room: '<path d="M4 17V4.5A1.5 1.5 0 0 1 5.5 3h9A1.5 1.5 0 0 1 16 4.5V17M2.5 17h15"/><path d="M8 17v-3.5h4V17M7 6.5h1.5M11.5 6.5H13M7 9.5h1.5M11.5 9.5H13"/>',
   };
   const ACTION_ICON = { 'meetings-today': 'calendar', 'meeting-prep': 'prep', 'awaiting-reply': 'reply', 'group-summary': 'group', 'mail-triage': 'mail', 'weekly-report': 'report' };

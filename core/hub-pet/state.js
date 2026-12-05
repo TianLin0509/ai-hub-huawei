@@ -171,6 +171,7 @@ class SpeechQueue {
       if (count > 1) entry.count = Math.min(99, count);
       if (/^(?:(?:rank|badge)-\d{1,2}|evolve-[2-6])$/.test(String(item.art || ''))) entry.art = String(item.art);
       if (item.later === true) entry.later = true;   // 用户点过「10 分钟后」、这次是重新举起（2026-12-05）
+      if (item.direct === true) entry.direct = true;   // 用户当面点出来的卡片（右键「今日小结」）：安静档、静音、专注也照举
       // 第二轮：等你确认卡上的「允许一次 / 拒绝」。请求号只留在主进程，渲染端只拿要批的全文给悬停看。
       if (item.kind === 'session-wait' && item.approve && cleanText(item.approve.requestId, 160)) {
         entry.approve = { requestId: cleanText(item.approve.requestId, 160), epoch: Number(item.approve.epoch) || 0,
@@ -183,6 +184,14 @@ class SpeechQueue {
       this.pending.unshift(entry);
     } else if (entry.ack) this.pending.unshift(entry);   // 回应那句紧跟着用户的点击说，不排在别的闲聊后面
     else this.pending.push(entry);
+    return true;
+  }
+
+  // 锁屏期间气泡的倒计时不算（r2f 复审 P1-3）：解锁后把正在显示的那条往后顺延锁屏的时长，至少再留 2.5 秒。
+  postpone(ms) {
+    const cur = this.current;
+    if (!cur || cur.sticky || !Number.isFinite(cur.until) || !(ms > 0)) return false;
+    cur.until = Math.max(cur.until + ms, this.now() + 2500);
     return true;
   }
 

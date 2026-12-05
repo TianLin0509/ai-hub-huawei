@@ -5,7 +5,7 @@
   else root.HubPetNotices = factory();
 })(typeof window === 'object' ? window : globalThis, function () {
   const KIND = Object.freeze({ reminder: '重要提醒', digest: '定时汇总', brief: '简报', 'meeting-prep': '会前准备', 'awaiting-reply': '等你回复', 'commitment-due': '答应的事', overbooked: '会议太满', 'day-summary': '下班小结', keyword: '关注词',
-    session: '会话完成', 'session-wait': '等你确认', web: '网页会话', bridge: '联动消息', 'hub-reminder': '到点提醒', answer: '助理回答', room: '会议室', attendance: '考勤', 'welink-login': 'WeLink', 'pet-role': '形象', disk: '硬盘', update: '新版本', chatter: '', weekly: '周报', growth: '成长' });
+    session: '会话完成', 'session-wait': '等你确认', web: '网页会话', bridge: '联动消息', 'hub-reminder': '到点提醒', answer: '助理回答', room: '会议室', attendance: '考勤', 'welink-login': 'WeLink', 'pet-role': '形象', disk: '硬盘', update: '新版本', chatter: '', weekly: '周报', growth: '成长', recap: '今日小结' });
   function label(item = {}, fallback = '通知') { return item.err === true ? '出错了' : (KIND[item.kind] || fallback); }
   // 事件道具（2026-11-17 r27c）：正在说的这条配哪件道具。出错只认 err:true；警示色（磁盘、考勤等）不算出错。
   const DONE = { session: 1, web: 1, answer: 1 };

@@ -246,7 +246,10 @@ class Profile extends EventEmitter {
   // 给入口按钮和桌宠用的精简状态。
   brief() {
     const s = this.state, level = R.levelOf(s.xp), rank = R.rankOf(level);
-    return { name: s.nickname || s.identity?.name || '', level, rank: rank.n, rankName: rank.name, fresh: Object.keys(s.fresh).length, perks: R.perksOf(level), evolution: R.evolutionOf(level) };
+    // toNext：离下一级还差多少经验（满级 null）；todayTurns：今天 AI 答完了几轮（不封顶的计数）。2026-12-05 桌宠「今日小结」用。
+    const todayTurns = s.days[dayKey(this.now())]?.t || 0;
+    return { name: s.nickname || s.identity?.name || '', level, rank: rank.n, rankName: rank.name, fresh: Object.keys(s.fresh).length, perks: R.perksOf(level), evolution: R.evolutionOf(level),
+      toNext: level >= R.MAX_LEVEL ? null : Math.max(0, R.xpForLevel(level + 1) - s.xp), todayTurns };
   }
 
   snapshot() {

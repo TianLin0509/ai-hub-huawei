@@ -1,61 +1,108 @@
+:root {
+  --pet-paper: #fff;
+  --pet-ink: #1f2733;
+  --pet-text: #4a5568;
+  --pet-muted: #6b7686;
+  --pet-label: #8a94a6;
+  --pet-hint: #9aa3b2;
+  --pet-hover: #f0f5ff;
+  --pet-accent: #3478f6;
+  --pet-track-on: #3478f6;
+  --pet-thumb: #fff;
+  --pet-track: #dfe4ec;
+  --pet-separator: #edf0f5;
+  --pet-avatar: #f1f4f9;
+  --pet-segmented: #f1f3f7;
+  --pet-selected: #fff;
+  --pet-focus: #c9dafc;
+  --pet-shadow: 0 10px 30px rgba(20, 30, 50, .18), 0 2px 6px rgba(20, 30, 50, .08), 0 0 0 1px rgba(20, 30, 50, .06);
+  --pet-small-shadow: rgba(20, 30, 50, .25);
+  --pet-segment-shadow: rgba(20, 30, 50, .14);
+  --pet-avatar-edge: rgba(20, 30, 50, .06);
+}
+
+body.dark {
+  color-scheme: dark;
+  --pet-paper: #1b2432;
+  --pet-ink: #edf2fa;
+  --pet-text: #d0daea;
+  --pet-muted: #b9c6da;
+  --pet-label: #aebbd0;
+  --pet-hint: #aebbd0;
+  --pet-hover: #263b5b;
+  --pet-accent: #9cc1ff;
+  --pet-track-on: #427bd2;
+  --pet-thumb: #edf2fa;
+  --pet-track: #657893;
+  --pet-separator: #364357;
+  --pet-avatar: #303d51;
+  --pet-segmented: #232e40;
+  --pet-selected: #364966;
+  --pet-focus: #728ab1;
+  --pet-shadow: 0 10px 30px rgba(0, 0, 0, .42), 0 0 0 1px #49576b;
+  --pet-small-shadow: rgba(0, 0, 0, .4);
+  --pet-segment-shadow: rgba(0, 0, 0, .35);
+  --pet-avatar-edge: #49576b;
+}
+
 /* 桌宠右键菜单（2026-10-17）：替换系统原生菜单。浅色卡片、一种强调色，和 Hub 的冷灰白风格一致。
    窗口本身透明，卡片四周留 14px 给阴影。 */
 html, body { margin: 0; padding: 0; background: transparent; overflow: hidden;
-  font-family: "Microsoft YaHei UI", "Microsoft YaHei", sans-serif; font-size: 13px; color: #1f2733; user-select: none; -webkit-user-select: none; }
-.card { margin: 10px 14px 18px; width: 232px; box-sizing: border-box; background: #fff; border-radius: 12px; padding: 6px;
-  box-shadow: 0 10px 30px rgba(20, 30, 50, .18), 0 2px 6px rgba(20, 30, 50, .08), 0 0 0 1px rgba(20, 30, 50, .06);
+  font-family: "Microsoft YaHei UI", "Microsoft YaHei", sans-serif; font-size: 13px; color: var(--pet-ink); user-select: none; -webkit-user-select: none; }
+.card { margin: 10px 14px 18px; width: 232px; box-sizing: border-box; background: var(--pet-paper); border-radius: 12px; padding: 6px;
+  box-shadow: var(--pet-shadow);
   transform-origin: var(--ox, 0) var(--oy, 0);
   /* short screens (1080p at 150%): never cut off the bottom items, scroll inside the card instead */
-  max-height: calc(100vh - 28px); overflow-y: auto; overscroll-behavior: contain; --pet-menu-thumb: #dfe4ec; }
+  max-height: calc(100vh - 28px); overflow-y: auto; overscroll-behavior: contain; }
 .card::-webkit-scrollbar { width: 6px; }
-.card::-webkit-scrollbar-thumb { border-radius: 3px; background: var(--pet-menu-thumb); }
+.card::-webkit-scrollbar-thumb { border-radius: 3px; background: var(--pet-track); }
 .card.in { animation: menu-in 140ms cubic-bezier(.2, .9, .3, 1) both; }
 @keyframes menu-in { from { opacity: 0; transform: scale(.96) translateY(-3px); } to { opacity: 1; transform: none; } }
 
 .head { display: flex; align-items: center; gap: 10px; padding: 6px 8px 8px; }
-.avatar { width: 34px; height: 34px; border-radius: 50%; background: #f1f4f9; object-fit: contain; flex: 0 0 auto; }
+.avatar { width: 34px; height: 34px; border-radius: 50%; background: var(--pet-avatar); object-fit: contain; flex: 0 0 auto; }
 .who { display: flex; flex-direction: column; min-width: 0; }
 .who b { font-size: 13.5px; font-weight: 600; line-height: 1.3; }
 .head-sound { margin-left: auto; flex: 0 0 auto; width: 28px; height: 28px; border: 0; border-radius: 7px; background: none; padding: 0;
   display: inline-flex; align-items: center; justify-content: center; cursor: default;
-  --pet-sound-ico: #6b7686; --pet-sound-hover: #f0f5ff; --pet-sound-on: #3478f6; color: var(--pet-sound-ico); }
-.head-sound:hover, .head-sound:focus-visible { background: var(--pet-sound-hover); outline: none; }
-.head-sound.on { color: var(--pet-sound-on); }
+  color: var(--pet-muted); }
+.head-sound:hover, .head-sound:focus-visible { background: var(--pet-hover); outline: none; }
+.head-sound.on { color: var(--pet-accent); }
 .head-sound .ico { color: inherit; }
-.who span { font-size: 12px; color: #6b7686; line-height: 1.4; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; word-break: break-all; }   /* 状态行最多两行（躲边原因放得下），全文悬停看 */
+.who span { font-size: 12px; color: var(--pet-muted); line-height: 1.4; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; word-break: break-all; }   /* 状态行最多两行（躲边原因放得下），全文悬停看 */
 
-.label, .row-title { font-size: 11.5px; color: #8a94a6; padding: 6px 10px 3px; letter-spacing: .02em; }
-.sep { height: 1px; background: #edf0f5; margin: 5px 4px; }
+.label, .row-title { font-size: 11.5px; color: var(--pet-label); padding: 6px 10px 3px; letter-spacing: .02em; }
+.sep { height: 1px; background: var(--pet-separator); margin: 5px 4px; }
 
 .item { display: flex; align-items: center; gap: 9px; width: 100%; height: 30px; padding: 0 10px; box-sizing: border-box; border: 0; background: none;
   border-radius: 7px; font: inherit; color: inherit; text-align: left; cursor: default; }
-.item:hover, .item:focus-visible { background: #f0f5ff; outline: none; }
-.item:hover .ico, .item:focus-visible .ico { color: #3478f6; }
+.item:hover, .item:focus-visible { background: var(--pet-hover); outline: none; }
+.item:hover .ico, .item:focus-visible .ico { color: var(--pet-accent); }
 .item .txt { flex: 1 1 auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.item .hint { font-size: 11.5px; color: #9aa3b2; }
-.item.quiet .txt { color: #4a5568; }
-.ico { width: 16px; height: 16px; flex: 0 0 auto; color: #6b7686; display: inline-flex; }
+.item .hint { font-size: 11.5px; color: var(--pet-hint); }
+.item.quiet .txt { color: var(--pet-text); }
+.ico { width: 16px; height: 16px; flex: 0 0 auto; color: var(--pet-muted); display: inline-flex; }
 .ico svg { width: 16px; height: 16px; }
 
 /* 开关：右侧小拨钮 */
-.sw { width: 26px; height: 15px; border-radius: 8px; background: #dfe4ec; position: relative; flex: 0 0 auto; transition: background .15s; }
-.sw::after { content: ""; position: absolute; top: 2px; left: 2px; width: 11px; height: 11px; border-radius: 50%; background: #fff;
-  box-shadow: 0 1px 2px rgba(20, 30, 50, .25); transition: transform .15s; }
-.toggle.on .sw { background: #3478f6; }
+.sw { width: 26px; height: 15px; border-radius: 8px; background: var(--pet-track); position: relative; flex: 0 0 auto; transition: background .15s; }
+.sw::after { content: ""; position: absolute; top: 2px; left: 2px; width: 11px; height: 11px; border-radius: 50%; background: var(--pet-thumb);
+  box-shadow: 0 1px 2px var(--pet-small-shadow); transition: transform .15s; }
+.toggle.on .sw { background: var(--pet-track-on); }
 .toggle.on .sw::after { transform: translateX(11px); }
 
 /* 说话频率：分段按钮 */
-.seg { display: flex; gap: 2px; margin: 2px 8px 4px; padding: 2px; background: #f1f3f7; border-radius: 8px; }
-.seg button { flex: 1; border: 0; background: none; font: inherit; font-size: 12.5px; color: #4a5568; height: 24px; border-radius: 6px; cursor: default; }
-.seg button:hover { color: #1f2733; }
-.seg button.on { background: #fff; color: #1f2733; font-weight: 600; box-shadow: 0 1px 2px rgba(20, 30, 50, .14); }
+.seg { display: flex; gap: 2px; margin: 2px 8px 4px; padding: 2px; background: var(--pet-segmented); border-radius: 8px; }
+.seg button { flex: 1; border: 0; background: none; font: inherit; font-size: 12.5px; color: var(--pet-text); height: 24px; border-radius: 6px; cursor: default; }
+.seg button:hover { color: var(--pet-ink); }
+.seg button.on { background: var(--pet-selected); color: var(--pet-ink); font-weight: 600; box-shadow: 0 1px 2px var(--pet-segment-shadow); }
 
 /* 形象：已安装的小头像，当前的描蓝边 */
 .roles { display: flex; flex-wrap: wrap; gap: 5px; padding: 3px 8px 4px; align-items: center; }
-.roles button { width: 30px; height: 30px; border-radius: 50%; border: 0; padding: 0; background: #f1f4f9; cursor: default; position: relative;
-  box-shadow: 0 0 0 1px rgba(20, 30, 50, .06); }
+.roles button { width: 30px; height: 30px; border-radius: 50%; border: 0; padding: 0; background: var(--pet-avatar); cursor: default; position: relative;
+  box-shadow: 0 0 0 1px var(--pet-avatar-edge); }
 .roles button img { width: 100%; height: 100%; object-fit: contain; border-radius: 50%; }
-.roles button:hover { box-shadow: 0 0 0 2px #c9dafc; }
-.roles button.on { box-shadow: 0 0 0 2px #3478f6; }
-.roles .more { width: auto; padding: 0 10px; border-radius: 17px; font: inherit; font-size: 12px; color: #3478f6; background: #f0f5ff; height: 26px; }
-.roles .more:hover { box-shadow: 0 0 0 1px #c9dafc; }
+.roles button:hover { box-shadow: 0 0 0 2px var(--pet-focus); }
+.roles button.on { box-shadow: 0 0 0 2px var(--pet-accent); }
+.roles .more { width: auto; padding: 0 10px; border-radius: 17px; font: inherit; font-size: 12px; color: var(--pet-accent); background: var(--pet-hover); height: 26px; }
+.roles .more:hover { box-shadow: 0 0 0 1px var(--pet-focus); }

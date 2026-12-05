@@ -381,13 +381,18 @@
 
   function schedule(busy) {
     if (raf || timer || document.visibilityState === 'hidden') return;
+    // 锁屏、睡眠（2026-12-05 G13）：没人看得见，一帧都不排；被拎着、飞着、按住时照常（锁屏前一刻的交互收尾）。解锁时主进程推状态，wake() 再起。
+    if (locked() && !lifted && !flying && !pressing) return;
     if (busy) {
+      // 人走开了：待机小动作、打哈欠这类非交互的忙帧同样封顶 10 帧/秒；鼠标一回来主进程撤掉 away，当场恢复。
+      // 只管空闲类姿态：开心、打字的换姿态弹跳和欢呼连跳，以及走动，照常满帧（r2f 复审 P2-1）。
+      if (away() && restingPose() && !walking && !lifted && !flying && !pressing) { timer = setTimeout(() => { timer = 0; if (document.visibilityState !== 'hidden') raf = requestAnimationFrame(frame); }, Math.max(SOFT_BUSY_MS, 1000 / M.AWAY_FPS)); return; }
       // 软件渲染下，没被拎着、没在飞的「忙」帧（待机小动作、打哈欠、换姿态的压一下）封顶 20 帧/秒（2026-12-05）：
       // 离屏实测软件档待机原来 10–14 帧/秒（设计 6），多出来的全是小动作按 60 帧/秒排的帧；动画按真实时间推进，只是更省帧，速度不变。
       if (softGpu() && !lifted && !flying && !pressing) { timer = setTimeout(() => { timer = 0; if (document.visibilityState !== 'hidden') raf = requestAnimationFrame(frame); }, SOFT_BUSY_MS); return; }
       raf = requestAnimationFrame(frame); return;
     }
-    const delay = M.calmDelay({ pose, calmFps: CALM_FPS, soft: softGpu(), still: stillMode(), t: now(), nextGestureAt, nextYawnAt });
+    const delay = M.calmDelay({ pose, calmFps: CALM_FPS, soft: softGpu(), still: stillMode(), away: away(), t: now(), nextGestureAt, nextYawnAt });
     if (delay == null) return;   // 静止：等状态、动作或可见性变化时 wake() 再起
     timer = setTimeout(() => { timer = 0; if (document.visibilityState !== 'hidden') raf = requestAnimationFrame(frame); }, delay);
   }
@@ -395,6 +400,10 @@
   function softGpu() { return state.softGpu === true; }
   // 低开销模式（主进程 state.lowPower）与安静档同样静止：空闲不呼吸、不排帧；气泡、圆点、会话灯照常。
   function lowPower() { return state.lowPower === true; }
+  // 锁屏、睡眠与「人走开了」（主进程判断，2026-12-05 G13）：前者不排帧，后者待机降到 10 帧/秒。
+  function locked() { return state.locked === true; }
+  function away() { return state.away === true; }
+  function restingPose() { return pose === 'idle' || pose === 'tired' || pose === 'peek' || pose === 'sleep'; }
   function stillMode() { return state.mode === 'quiet' || reducedMotion.matches || lowPower(); }
   function breathStill() { return stillMode() || (softGpu() && pose === 'sleep'); }
 
@@ -443,7 +452,8 @@
       card.el.classList.toggle('bad', b.tone === 'bad');
       // 成长卡片（升级、成就）：金色点缀，右侧放段位或成就徽章
       const art = /^(?:(?:rank|badge)-\d{1,2}|evolve-[2-6])$/.test(b.art || '') ? b.art : '';
-      card.el.classList.toggle('growth', b.kind === 'growth');
+      card.el.classList.toggle('growth', b.kind === 'growth' || b.kind === 'recap');   // 今日小结（G10）同用成长的金色点缀
+      card.el.classList.toggle('recap', b.kind === 'recap');   // 小结正文放宽到 4 行：小缩放贴边时经验那行也看得到（复审 P2-5）
       card.el.classList.toggle('wait', b.kind === 'session-wait');
       card.el.classList.toggle('has-art', !!art);
       $('ncard-art').hidden = !art;
@@ -1635,6 +1645,7 @@
     // lowPower 按本条消息归一化：省略＝关，关掉低开销当场恢复
     state = M.mergeMainState(state, next);
     if (sound && !state.sound) sound.suspend();   // 声音开关都关了：已建的音频挂起，不占系统音频流（复审 P2-3）
+    if (sound && state.locked === true) sound.suspend();   // 锁屏、睡眠时也挂起（r2f 复审 P2-3）
     if (!wasInterrupted && (state.peeking || state.meeting) && !panelEl.hidden && !panelExpand.hidden) hidePanel();
     if (prevDock !== state.dock || roleChanged) {
       document.body.classList.toggle('dock-right', state.dock === 'right');
@@ -1662,6 +1673,8 @@
     showMute(state.mute);
     document.body.classList.toggle('meeting', state.meeting === true && !state.peeking);
     document.body.classList.toggle('soft-gpu', M.decorStill({ softGpu: softGpu(), lowPower: lowPower() }));   // pet.css：软件渲染或低开销时停掉无限循环的装饰动画
+    if (locked()) document.body.classList.add('soft-gpu');   // 锁屏时同样停掉装饰循环动画，解锁后下一条状态按上一行复原
+    document.body.classList.toggle('locked', locked());   // pet.css：锁屏时卡片倒计时条停住，和主进程暂停倒数对齐
     updateProp();
     showGrowth(state.growth);
     layoutOverlays();
@@ -1672,7 +1685,8 @@
     { const k = motionSound(m); if (k) beep(k); }
     if (m.phase === 'lift') { swingPeak = 0; lifted = true; bodyEl.classList.add('dragging'); script = null; walking = null; sitting = false; hugging = false; swingVx = drag.vx; }
     else if (m.phase === 'drag') { drag.vx = M.approach(drag.vx, m.vx || 0, 16, 30); drag.vy = M.approach(drag.vy, m.vy || 0, 16, 30); }
-    else if (m.phase === 'release') { lifted = false; bodyEl.classList.remove('dragging'); }
+    // 主进程替用户松手（按着时锁屏，r2f 复审 P1-2）：鼠标抬起的事件可能永远不来，按住状态一并清掉，免得锁屏时还在排帧、解锁后悬停失灵。
+    else if (m.phase === 'release') { lifted = false; bodyEl.classList.remove('dragging'); if (m.forced) pressing = false; }
     // 甩出去（r27f）：飞的时候身子继续晃，落地压扁回弹；摔得重压得更扁。
     else if (m.phase === 'fly') { flying = { start: now(), dur: Number(m.durationMs) || 600 }; }
     else if (m.phase === 'land') { flying = null; squash = { start: now(), power: 0.06 + 0.1 * M.clamp(m.impact || 0, 0, 1) }; }

@@ -140,8 +140,15 @@
   // - 软件渲染（关了硬件加速）：透明窗每帧都由 CPU 合成，空闲、犯困、躲边降到 6 帧/秒，打盹停在静止帧；
   // - 安静档或系统「减少动态效果」：不再呼吸。待机只在下一次小动作、犯困只在下一次哈欠时醒一次，躲边、打盹直接停下。
   // 打字、开心等姿态不受影响（打字的爪子循环靠这个定时器推进）。
+  // - 人走开了（away：系统 60 秒没键鼠、光标不在桌宠附近，主进程判断）：空闲类姿态封顶 10 帧/秒，鼠标一动主进程就撤掉（2026-12-05 G13）。
   const SOFT_GPU_FPS = 6;
-  function calmDelay({ pose, calmFps = {}, soft = false, still = false, t = 0, nextGestureAt = 0, nextYawnAt = 0 }) {
+  const AWAY_FPS = 10;
+  function calmDelay({ pose, calmFps = {}, soft = false, still = false, away = false, t = 0, nextGestureAt = 0, nextYawnAt = 0 }) {
+    const base = calmBase({ pose, calmFps, soft, still, t, nextGestureAt, nextYawnAt });
+    const resting = pose === 'idle' || pose === 'tired' || pose === 'peek' || pose === 'sleep';
+    return away && resting && base != null ? Math.max(base, 1000 / AWAY_FPS) : base;
+  }
+  function calmBase({ pose, calmFps, soft, still, t, nextGestureAt, nextYawnAt }) {
     const resting = pose === 'idle' || pose === 'tired' || pose === 'peek' || pose === 'sleep';
     if (still && resting) {
       const due = pose === 'idle' ? nextGestureAt : pose === 'tired' ? nextYawnAt : 0;
@@ -165,7 +172,9 @@
       // sound（轻音效开关，2026-12-05 #162）同理：任一开关开着才带，省略＝都关，关掉后当场不再响。
       sound: incoming.sound && typeof incoming.sound === 'object' && (incoming.sound.touch === true || incoming.sound.alert === true) ? incoming.sound : null,
       // peekWhy（躲边原因）同理：只在躲着时带，省略＝清空（复审 P2-3）。
-      peekWhy: typeof incoming.peekWhy === 'string' ? incoming.peekWhy : '' };
+      peekWhy: typeof incoming.peekWhy === 'string' ? incoming.peekWhy : '',
+      // locked（锁屏、睡眠）与 away（人走开了）同理：只在为真时带，省略＝没有（2026-12-05 G13）。
+      locked: incoming.locked === true, away: incoming.away === true };
   }
   // 多会话忙碌节奏（2026-12-05）：同时在跑的会话 ≥3 个时敲键盘快一点（每帧 110ms → 75ms）；
   // 安静档、低开销、软件渲染、减少动态效果（still / soft）时照旧 110ms。
@@ -174,7 +183,7 @@
   // 低开销与软件渲染一样停掉无限循环的装饰动画（pet.css 的 body.soft-gpu）。
   const decorStill = ({ softGpu = false, lowPower = false } = {}) => softGpu === true || lowPower === true;
 
-  const api = { BUSY_SESSIONS, IDLE_MOVES, SOFT_GPU_FPS, typingFrameMs, approach, breathStep, calmDelay, decorStill, mergeMainState, clamp, crouchAt, easeInOut, easeOutBack, easeOutCubic, frameRange, gesturePlaylist, hopAt, pendulumStep, pingPong, pivotOffset, playlistFrame, sheetPosition, squashAt, walkGait };
+  const api = { AWAY_FPS, BUSY_SESSIONS, IDLE_MOVES, SOFT_GPU_FPS, typingFrameMs, approach, breathStep, calmDelay, decorStill, mergeMainState, clamp, crouchAt, easeInOut, easeOutBack, easeOutCubic, frameRange, gesturePlaylist, hopAt, pendulumStep, pingPong, pivotOffset, playlistFrame, sheetPosition, squashAt, walkGait };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.HubPetMotion = api;
 })(typeof window !== 'undefined' ? window : globalThis);

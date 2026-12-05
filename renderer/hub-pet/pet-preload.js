@@ -2,6 +2,10 @@
 // 桌宠窗口的 preload：只开放桌宠自己用的几条 IPC。
 const { contextBridge, ipcRenderer } = require('electron');
 
+ipcRenderer.on('hub-pet:theme', (_event, state) => {
+  document.body?.classList.toggle('dark', state?.dark === true);
+});
+
 function on(channel, fn) {
   if (typeof fn !== 'function') return;
   ipcRenderer.on(channel, (_event, payload) => fn(payload));

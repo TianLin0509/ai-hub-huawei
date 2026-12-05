@@ -2,6 +2,10 @@
 
 const { contextBridge, ipcRenderer } = require('electron');
 
+ipcRenderer.on('hub-pet:theme', (_event, state) => {
+  document.body?.classList.toggle('dark', state?.dark === true);
+});
+
 contextBridge.exposeInMainWorld('hubPetInbox', {
   close: () => ipcRenderer.send('hub-pet-inbox:close'),
   open: id => ipcRenderer.invoke('hub-pet-inbox:act', { type: 'open', id }),

@@ -29,7 +29,7 @@ function beside(body, area, { width, height }) {
   };
 }
 
-function createInboxCard({ BrowserWindow, ipcMain, rendererDir, ensureOwner, petBody, petWorkArea, screen,
+function createInboxCard({ BrowserWindow, ipcMain, themeState = () => ({}), rendererDir, ensureOwner, petBody, petWorkArea, screen,
   getSavedBounds, saveBounds, getItems, act, onStatus, wantTop, canShow, logger }) {
   let win = null, shown = false, previousItems = null;
   let emptyTimer = null, boundsTimer = null, areaUsed = null, appliedBounds = null;
@@ -91,6 +91,10 @@ function createInboxCard({ BrowserWindow, ipcMain, rendererDir, ensureOwner, pet
     if (!sameBounds(area, areaUsed)) setBounds(bounds, area);
   }
 
+  function updateTheme() {
+    if (shown) win.webContents.send('hub-pet:theme', themeState());
+  }
+
   function update(items) {
     if (!shown) return;
     if (previousItems && items.length === previousItems.length && items.every((item, i) => item === previousItems[i])) return;
@@ -144,6 +148,7 @@ function createInboxCard({ BrowserWindow, ipcMain, rendererDir, ensureOwner, pet
       const placement = openingBounds();
       setBounds(placement.bounds, placement.area);
       shown = true;
+      if (themeState().dark) updateTheme();
       update(getItems());
       card.showInactive();
       onStatus('open');
@@ -157,7 +162,7 @@ function createInboxCard({ BrowserWindow, ipcMain, rendererDir, ensureOwner, pet
   ipcMain.handle('hub-pet-inbox:act', onAction);
 
   return {
-    open, close, refit, update, setTop, getWindow: () => win,
+    open, close, refit, update, updateTheme, setTop, getWindow: () => win,
     dispose() {
       close();
       ipcMain.removeListener?.('hub-pet-inbox:close', onClose);

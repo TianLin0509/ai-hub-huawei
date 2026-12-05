@@ -6,6 +6,7 @@ const fs = require('fs');
 const path = require('path');
 const { MODES, ROLES } = require('./state');
 const { cleanName, normalizePrefs, normalizeRecent } = require('./talk');
+const { normalizeCounts } = require('./recap');
 
 const FILE = 'hub-pet.json';
 const SCALE_MIN = 0.6, SCALE_MAX = 1.6;
@@ -33,7 +34,9 @@ function defaults() {
     // 2026-12-04：总在最前（默认开）。关掉后桌宠是普通窗口，会被别的程序盖住。
     alwaysTop: true,
     // 2026-12-05 轻音效（#162）：办公室友好，两个开关都默认关。摸它时有声音 / 等你确认时响一声 / 音量。
-    soundTouch: false, soundAlert: false, soundVolume: 'mid', inboxBounds: null };
+    soundTouch: false, soundAlert: false, soundVolume: 'mid', inboxBounds: null,
+    // 2026-12-05 今日小结（G10）：今天自动举过的日期；在桌宠上批准、勾掉待办的当天计数 { date, approve, todo }（日期变了按 0 算）。
+    recapDate: '', recapCounts: null };
 }
 
 // 大小（2026-10-18）：身体是原大小的 0.6–1.6 倍，按 0.01 取整。认数字和「数字样子的字符串」（手改文件时常见），
@@ -93,6 +96,9 @@ function normalize(raw, base, roleOk = builtinRole) {
   if (Number.isFinite(raw.quietUntil) && raw.quietUntil >= 0) out.quietUntil = raw.quietUntil;
   if (Number.isFinite(raw.focusUntil) && raw.focusUntil >= 0) out.focusUntil = raw.focusUntil;   // 专注 25 分钟（2026-12-05），0＝没在专注
   if (raw.silentDate === '' || (typeof raw.silentDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.silentDate))) out.silentDate = raw.silentDate;
+  if (raw.recapDate === '' || (typeof raw.recapDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.recapDate))) out.recapDate = raw.recapDate;
+  if (raw.recapCounts === null) out.recapCounts = null;
+  else if (raw.recapCounts !== undefined) { const c = normalizeCounts(raw.recapCounts); if (c) out.recapCounts = c; }
   if (raw.bodyBoxes && typeof raw.bodyBoxes === 'object' && !Array.isArray(raw.bodyBoxes)) {
     const boxes = { ...(base.bodyBoxes || {}) };
     for (const [id, b] of Object.entries(raw.bodyBoxes)) {
@@ -136,7 +142,7 @@ function createSettingsStore({ dataDir, company = false, logger = console, roleO
   if (migrate) save();
   return {
     file,
-    get: () => ({ ...value, inboxBounds: value.inboxBounds && { ...value.inboxBounds }, bodyBoxes: { ...value.bodyBoxes }, talkPrefs: normalizePrefs(value.talkPrefs), talkRecent: value.talkRecent.slice() }),
+    get: () => ({ ...value, inboxBounds: value.inboxBounds && { ...value.inboxBounds }, bodyBoxes: { ...value.bodyBoxes }, talkPrefs: normalizePrefs(value.talkPrefs), talkRecent: value.talkRecent.slice(), recapCounts: value.recapCounts && { ...value.recapCounts } }),
     // 不合法的字段保留原值；position 传 null、quietUntil 传 0、silentDate 传空串表示清掉。
     // persist:false 只改内存（拖大小滑块的过程中），之后由 flush() 或下一次普通 update 一起写盘。
     update(patch, { persist = true } = {}) {

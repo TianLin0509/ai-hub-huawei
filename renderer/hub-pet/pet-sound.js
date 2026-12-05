@@ -40,6 +40,7 @@
     // 全屏：躲到屏幕边（peeking），或关了「全屏时躲边」/ 全屏中被拖出来（主进程在 sound 里带 fullscreen）
     if (s.peeking === true || sound.fullscreen === true) return 'fullscreen';
     if (s.lowPower === true) return 'low-power';
+    if (s.locked === true) return 'locked';   // 锁屏、睡眠：没人在电脑前（r2f 复审 P2-3）
     return '';
   }
 

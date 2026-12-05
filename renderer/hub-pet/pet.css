@@ -1,3 +1,163 @@
+:root {
+  --pet-paper: #fff;
+  --pet-ink: #1f2733;
+  --pet-text: #4a5568;
+  --pet-muted: #8a94a6;
+  --pet-faint: #a3acba;
+  --pet-muted2: #6b7686;
+  --pet-blue: #3478f6;
+  --pet-blue-text: #2f6ad9;
+  --pet-blue-soft: #eef4ff;
+  --pet-action-bg: #3478f6;
+  --pet-action-fg: #fff;
+  --pet-line: #edf0f5;
+  --pet-hover: #f1f3f7;
+  --pet-scroll: #d9dee7;
+  --pet-card-shadow: 0 10px 28px rgba(20, 30, 50, .18), 0 2px 6px rgba(20, 30, 50, .08), 0 0 0 1px rgba(20, 30, 50, .06);
+  --pet-chip-line: #d5dfef;
+  --pet-chip-bg: #f5f8fd;
+  --pet-chip-hover: #e8f0fd;
+  --pet-chip-hover-line: #b9cdf0;
+  --pet-name-bg: #f1f3f6;
+  --pet-raised-bg: rgba(255, 255, 255, .94);
+  --pet-bubble-shadow: 0 6px 18px rgba(20, 30, 50, .16), 0 0 0 1px rgba(20, 30, 50, .05);
+  --pet-card-hover-shadow: 0 12px 30px rgba(20, 30, 50, .22), 0 2px 6px rgba(20, 30, 50, .08), 0 0 0 1px rgba(52, 120, 246, .35);
+  --pet-small-shadow: 0 2px 8px rgba(20, 30, 50, .14);
+  --pet-edge-soft: rgba(20, 30, 50, .05);
+  --pet-edge-strong: rgba(20, 30, 50, .06);
+  --pet-blue-halo: rgba(52, 120, 246, .35);
+  --pet-blue-edge: rgba(52, 120, 246, .18);
+  --pet-spinner-track: rgba(52, 120, 246, .25);
+  --pet-spinner-active: #3478f6;
+  --pet-input-bg: Field;
+  --pet-input-focus: rgba(52, 120, 246, .14);
+  --pet-input-line: #d9dee7;
+  --pet-input-error: #c0392b;
+  --pet-card-alert: #d9822b;
+  --pet-card-growth: #d99a12;
+  --pet-ask: #8b5cf6;
+  --pet-ask-ring: rgba(139, 92, 246, .55);
+  --pet-ask-clear: rgba(139, 92, 246, 0);
+  --pet-ask-label: #8b5cf6;
+  --pet-ask-button: #8b5cf6;
+  --pet-ask-text: #7c4ddb;
+  --pet-err-text: #c46a12;
+  --pet-done-text: #1b8a4d;
+  --pet-lamp-done: #22a45d;
+  --pet-lamp-error: #e08a2b;
+  --pet-pop-hover: #f1f5fd;
+  --pet-tip-bg: #1f2733;
+  --pet-tip-shadow: rgba(20, 30, 50, .22);
+  --pet-level-bg: #2f6ad9;
+  --pet-mute-fg: #56627a;
+  --pet-mute-bg: rgba(255, 255, 255, .9);
+  --pet-mute-ring: rgba(20, 40, 90, .22);
+  --pet-size-bg: rgba(31, 39, 51, .82);
+  --pet-plus-fg: #e8496a;
+  --pet-plus-halo: rgba(255, 255, 255, .9);
+  --pet-star: #ffc83d;
+  --pet-star-edge: #e8a100;
+  --pet-sprite-edge: rgba(255, 255, 255, .38);
+  --pet-ground-shadow: rgba(40, 52, 80, .22);
+  --pet-ground-shadow-clear: rgba(40, 52, 80, 0);
+  --pet-level-shadow: rgba(20, 40, 90, .25);
+  --pet-wing-glow: rgba(255, 222, 125, .75);
+  --pet-evolution-glow: #fff;
+  --pet-halo-clear: rgba(255, 205, 80, 0);
+  --pet-halo-gold: rgba(255, 196, 60, .55);
+  --pet-halo-blue: rgba(90, 150, 255, .28);
+  --pet-halo-blue-clear: rgba(90, 150, 255, 0);
+  --pet-heart: #ff5d7a;
+  --pet-prop-wood: #c8a47e;
+  --pet-prop-white: #fff;
+  --pet-prop-blue: #3478f6;
+  --pet-prop-warning: #e08a2b;
+  --pet-prop-water: #6bb6ff;
+  --pet-prop-headband: #4a5568;
+  --pet-prop-gift-blue: #5b93f8;
+  --pet-prop-ribbon: #ffd166;
+  --pet-prop-battery-edge: #8a94a6;
+  --pet-prop-battery-low: #e0603f;
+  --pet-prop-meter-edge: #d6deeb;
+  --pet-prop-meter-track: #eceff4;
+  --pet-ask-shadow: rgba(20, 30, 50, .2);
+  --pet-close-shadow: rgba(20, 30, 50, .08);
+  --pet-ask-edge: rgba(52, 120, 246, .3);
+  --pet-dot-shadow: rgba(20, 30, 50, .16);
+  --pet-quick-shadow: rgba(20, 30, 50, .18);
+  --pet-quick-edge: rgba(52, 120, 246, .22);
+}
+
+body.dark {
+  color-scheme: dark;
+  --pet-paper: #1b2432;
+  --pet-ink: #edf2fa;
+  --pet-text: #d0daea;
+  --pet-muted: #aebbd0;
+  --pet-faint: #aebbd0;
+  --pet-muted2: #b9c6da;
+  --pet-blue: #9cc1ff;
+  --pet-blue-text: #9cc1ff;
+  --pet-blue-soft: #263b5b;
+  --pet-action-bg: #2857a5;
+  --pet-line: #364357;
+  --pet-hover: #303d51;
+  --pet-scroll: #64728a;
+  --pet-card-shadow: 0 10px 28px rgba(0, 0, 0, .42), 0 0 0 1px #49576b;
+  --pet-chip-line: #4a6081;
+  --pet-chip-bg: #263b5b;
+  --pet-chip-hover: #304a70;
+  --pet-chip-hover-line: #728ab1;
+  --pet-name-bg: #303d51;
+  --pet-raised-bg: #263244;
+  --pet-bubble-shadow: 0 6px 18px rgba(0, 0, 0, .4), 0 0 0 1px #49576b;
+  --pet-card-hover-shadow: 0 12px 30px rgba(0, 0, 0, .45), 0 0 0 1px #627798;
+  --pet-small-shadow: 0 2px 8px rgba(0, 0, 0, .35);
+  --pet-edge-soft: #49576b;
+  --pet-edge-strong: #49576b;
+  --pet-blue-halo: rgba(156, 193, 255, .42);
+  --pet-blue-edge: rgba(156, 193, 255, .36);
+  --pet-spinner-track: rgba(156, 193, 255, .3);
+  --pet-spinner-active: #9cc1ff;
+  --pet-input-bg: #232e40;
+  --pet-input-focus: rgba(156, 193, 255, .22);
+  --pet-input-line: #5b6d89;
+  --pet-input-placeholder: #aebbd0;
+  --pet-input-error: #ffb2a8;
+  --pet-card-alert: #ffc58c;
+  --pet-card-growth: #f5cc75;
+  --pet-ask: #ad96ff;
+  --pet-ask-ring: rgba(173, 150, 255, .55);
+  --pet-ask-clear: rgba(173, 150, 255, 0);
+  --pet-ask-label: #ccbaff;
+  --pet-ask-button: #6134c4;
+  --pet-ask-text: #ccbaff;
+  --pet-err-text: #ffc58c;
+  --pet-done-text: #87dfaa;
+  --pet-lamp-done: #61c58b;
+  --pet-lamp-error: #ffb666;
+  --pet-pop-hover: #303d51;
+  --pet-tip-bg: #28364b;
+  --pet-tip-shadow: rgba(0, 0, 0, .5);
+  --pet-level-bg: #2857a5;
+  --pet-mute-fg: #d0daea;
+  --pet-mute-bg: #263244;
+  --pet-mute-ring: #74839a;
+  --pet-size-bg: #263244;
+  --pet-plus-fg: #ff9db1;
+  --pet-plus-halo: #1b2432;
+  --pet-level-shadow: rgba(0, 0, 0, .4);
+  --pet-ask-shadow: rgba(0, 0, 0, .35);
+  --pet-close-shadow: rgba(0, 0, 0, .35);
+  --pet-ask-edge: #627798;
+  --pet-dot-shadow: rgba(0, 0, 0, .35);
+  --pet-quick-shadow: rgba(0, 0, 0, .35);
+  --pet-prop-battery-edge: #aebbd0;
+  --pet-prop-meter-edge: #657893;
+  --pet-prop-meter-track: #364357;
+  --pet-quick-edge: #627798;
+}
+
 /* 下面几个元素自己设了 display，hidden 属性要显式压过它 */
 [hidden] { display: none !important; }
 html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; width: 100%; height: 100%;
@@ -11,33 +171,33 @@ html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; w
 #body { position: absolute; left: calc((280px - var(--body)) / 2); bottom: calc(6px - var(--feet)); width: var(--body); height: var(--body); transform-origin: 50% 92%;
   will-change: transform; cursor: grab; }
 #body.dragging { cursor: grabbing; }
-#layers { position: absolute; inset: 0; filter: drop-shadow(0 0 1px rgba(255, 255, 255, .38)); }
+#layers { position: absolute; inset: 0; filter: drop-shadow(0 0 1px var(--pet-sprite-edge)); }
 .layer { position: absolute; inset: 0; will-change: opacity; }
 .cel { position: absolute; inset: 0; background-repeat: no-repeat; background-size: contain; background-position: center; }
 .cel.sheet { background-size: 500% 500%; }
 .cel.next { opacity: 0; }
 
 #shadow { position: absolute; left: calc((280px - var(--body) * 0.64) / 2); bottom: 7px; width: calc(var(--body) * 0.64); height: calc(var(--body) * 0.093); border-radius: 50%;
-  background: radial-gradient(closest-side, rgba(40, 52, 80, .22), rgba(40, 52, 80, 0)); will-change: transform, opacity; }
+  background: radial-gradient(closest-side, var(--pet-ground-shadow), var(--pet-ground-shadow-clear)); will-change: transform, opacity; }
 
 /* 气泡：一次一句，8 秒后收进小圆点。
    水平位置由 pet.js 的 layoutOverlays 写入（2026-10-18 审核）：对着看得见的身体居中，贴边时只放在屏幕里看得见的那一段，
    --tail-x 是小尾巴离气泡左边的距离（指着身体），--to-dot-x 是收进小圆点时往哪边飞。 */
 .bubble { position: absolute; z-index: 2; bottom: calc(var(--body) - var(--feet) + 12px); left: 22px; max-width: 236px; box-sizing: border-box;
-  background: #fff; color: #1f2733; border-radius: 14px; padding: 9px 13px; font-size: 13.5px; line-height: 1.55;
-  box-shadow: 0 6px 18px rgba(20, 30, 50, .16), 0 0 0 1px rgba(20, 30, 50, .05); cursor: pointer; transform-origin: var(--tail-x, 50%) 100%;
+  background: var(--pet-paper); color: var(--pet-ink); border-radius: 14px; padding: 9px 13px; font-size: 13.5px; line-height: 1.55;
+  box-shadow: var(--pet-bubble-shadow); cursor: pointer; transform-origin: var(--tail-x, 50%) 100%;
   }
 .bubble-line { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .bubble.sticky .bubble-line { -webkit-line-clamp: 4; }
 /* 回应按钮（2026-11-17 r27g）：气泡下一两个小按钮，点完它记住你的选择。 */
 .bubble-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
-.bubble-chips .chip { font: inherit; font-size: 12px; line-height: 20px; padding: 1px 10px; border-radius: 11px; border: 1px solid #d5dfef; background: #f5f8fd; color: #2f6ad9; cursor: pointer; }
-.bubble-chips .chip:hover { background: #e8f0fd; border-color: #b9cdf0; }
+.bubble-chips .chip { font: inherit; font-size: 12px; line-height: 20px; padding: 1px 10px; border-radius: 11px; border: 1px solid var(--pet-chip-line); background: var(--pet-chip-bg); color: var(--pet-blue-text); cursor: pointer; }
+.bubble-chips .chip:hover { background: var(--pet-chip-hover); border-color: var(--pet-chip-hover-line); }
 .bubble-chips .chip:disabled { cursor: default; opacity: .55; }
-.bubble-chips .chip.picked { opacity: 1; background: #3478f6; border-color: #3478f6; color: #fff; }
-.bubble-kind.name { background: #f1f3f6; color: #4a5568; }
+.bubble-chips .chip.picked { opacity: 1; background: var(--pet-action-bg); border-color: var(--pet-action-bg); color: var(--pet-action-fg); }
+.bubble-kind.name { background: var(--pet-name-bg); color: var(--pet-text); }
 .bubble::after { content: ""; position: absolute; left: var(--tail-x, 50%); bottom: -6px; margin-left: -6px; border: 6px solid transparent;
-  border-top-color: #fff; border-bottom: 0; }
+  border-top-color: var(--pet-paper); border-bottom: 0; }
 .bubble.in { animation: bubble-in 260ms cubic-bezier(.2, 1.4, .4, 1) both; }
 .bubble.out { animation: bubble-out 320ms cubic-bezier(.5, 0, .8, .4) both; }
 @keyframes bubble-in { from { opacity: 0; transform: translateY(8px) scale(.82); } to { opacity: 1; transform: none; } }
@@ -45,33 +205,33 @@ html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; w
 @keyframes panel-in { from { opacity: 0; transform: translateY(8px) scale(.82); } to { opacity: 1; transform: none; } }
 
 /* 小圆点：身体右上角；left 由 pet.js 写入，贴边时挪回屏幕里看得见的那一段。 */
-.dot { position: absolute; bottom: calc(var(--body) * 0.933 - var(--feet)); left: calc((280px - var(--body)) / 2 + var(--body) * 0.807); min-width: 20px; height: 20px; border-radius: 10px; border: 2px solid #fff;
+.dot { position: absolute; bottom: calc(var(--body) * 0.933 - var(--feet)); left: calc((280px - var(--body)) / 2 + var(--body) * 0.807); min-width: 20px; height: 20px; border-radius: 10px; border: 2px solid var(--pet-paper);
   z-index: 2; /* 压在身体方框（含透明边）上面，不然贴边挪进来后会被身体那层挡住、点不到 */
-  background: #3478f6; color: #fff; font-size: 11px; font-weight: 700; padding: 0 5px; box-sizing: border-box; cursor: pointer;
-  box-shadow: 0 2px 6px rgba(52, 120, 246, .35); font-family: inherit; line-height: 16px; }
+  background: var(--pet-action-bg); color: var(--pet-action-fg); font-size: 11px; font-weight: 700; padding: 0 5px; box-sizing: border-box; cursor: pointer;
+  box-shadow: 0 2px 6px var(--pet-blue-halo); font-family: inherit; line-height: 16px; }
 .dot.bump { animation: dot-bump 420ms cubic-bezier(.2, 1.6, .4, 1); }
 @keyframes dot-bump { from { transform: scale(.4); } to { transform: scale(1); } }
 
 /* 展开面板：点气泡或小圆点后显示完整内容。2026-10-17 打磨：标题行 + 类别小标签 + 右对齐的「在助理里打开」。
    left / right 由 pet.js 写入：贴边时让出伸出屏幕的那一截，「在助理里打开 ›」和 × 都点得到。 */
-.panel { position: absolute; z-index: 3; left: 10px; right: 10px; bottom: calc(var(--body) - var(--feet) + 12px); max-height: 172px; box-sizing: border-box; background: #fff;
-  color: #1f2733; border-radius: 12px; padding: 8px 4px 8px 12px; box-shadow: 0 10px 28px rgba(20, 30, 50, .18), 0 2px 6px rgba(20, 30, 50, .08), 0 0 0 1px rgba(20, 30, 50, .06);
+.panel { position: absolute; z-index: 3; left: 10px; right: 10px; bottom: calc(var(--body) - var(--feet) + 12px); max-height: 172px; box-sizing: border-box; background: var(--pet-paper);
+  color: var(--pet-ink); border-radius: 12px; padding: 8px 4px 8px 12px; box-shadow: var(--pet-card-shadow);
   display: flex; flex-direction: column; container-type: inline-size; animation: panel-in 200ms cubic-bezier(.2, 1.2, .4, 1) both; }
 .panel[hidden] { display: none; }
-.panel-head { display: flex; align-items: center; gap: 6px; padding: 0 6px 6px 0; border-bottom: 1px solid #edf0f5; margin-bottom: 6px; }
-.panel-head b { font-size: 12.5px; color: #4a5568; font-weight: 600; }
-.panel-head span { font-size: 11.5px; color: #8a94a6; }
-.panel-close { margin-left: auto; width: 22px; height: 22px; border: 0; border-radius: 50%; background: none; font-size: 16px; color: #8a94a6; cursor: pointer; line-height: 1; padding: 0; }
-.panel-close:hover { background: #f1f3f7; color: #1f2733; }
+.panel-head { display: flex; align-items: center; gap: 6px; padding: 0 6px 6px 0; border-bottom: 1px solid var(--pet-line); margin-bottom: 6px; }
+.panel-head b { font-size: 12.5px; color: var(--pet-text); font-weight: 600; }
+.panel-head span { font-size: 11.5px; color: var(--pet-muted); }
+.panel-close { margin-left: auto; width: 22px; height: 22px; border: 0; border-radius: 50%; background: none; font-size: 16px; color: var(--pet-muted); cursor: pointer; line-height: 1; padding: 0; }
+.panel-close:hover { background: var(--pet-hover); color: var(--pet-ink); }
 .panel-list { overflow-y: auto; padding-right: 8px; user-select: text; -webkit-user-select: text; }
 .panel-list::-webkit-scrollbar { width: 6px; }
-.panel-list::-webkit-scrollbar-thumb { background: #d9dee7; border-radius: 3px; }
-.panel-item + .panel-item { border-top: 1px solid #f1f3f7; margin-top: 8px; padding-top: 8px; }
-.panel-item .kind, .bubble-kind { display: inline-block; font-size: 11px; line-height: 16px; padding: 0 6px; border-radius: 4px; background: #eef4ff; color: #2f6ad9; margin-right: 6px; vertical-align: 1px; font-weight: 500; }
+.panel-list::-webkit-scrollbar-thumb { background: var(--pet-scroll); border-radius: 3px; }
+.panel-item + .panel-item { border-top: 1px solid var(--pet-hover); margin-top: 8px; padding-top: 8px; }
+.panel-item .kind, .bubble-kind { display: inline-block; font-size: 11px; line-height: 16px; padding: 0 6px; border-radius: 4px; background: var(--pet-blue-soft); color: var(--pet-blue-text); margin-right: 6px; vertical-align: 1px; font-weight: 500; }
 .panel-item b { font-size: 13px; line-height: 1.5; font-weight: 600; }
-.panel-item p { margin: 3px 0 4px; font-size: 12.5px; line-height: 1.6; color: #4a5568; white-space: pre-wrap;
+.panel-item p { margin: 3px 0 4px; font-size: 12.5px; line-height: 1.6; color: var(--pet-text); white-space: pre-wrap;
   display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
-.panel-item .open { display: block; margin-left: auto; border: 0; background: none; color: #3478f6; font-size: 12.5px; padding: 2px 0; cursor: pointer; font-family: inherit; }
+.panel-item .open { display: block; margin-left: auto; border: 0; background: none; color: var(--pet-blue); font-size: 12.5px; padding: 2px 0; cursor: pointer; font-family: inherit; }
 .panel-item .open:hover { text-decoration: underline; }
 /* 2026-12-05 inbox: per-row read (x) and "mark all read" */
 .panel-item { position: relative; }
@@ -97,27 +257,27 @@ html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; w
    原来右下角那张通知卡，开着桌宠时改由桌宠举着说：白底、一种强调色，和桌宠气泡一套。
    left / --tail-x 由 pet.js 的 layoutOverlays 写入；底部细条是倒计时，鼠标停在卡片上时暂停。 */
 .ncard { position: absolute; z-index: 3; bottom: calc(var(--body) - var(--feet) + 12px); left: 10px; width: 260px; max-width: 260px; box-sizing: border-box;
-  background: #fff; color: #1f2733; border-radius: 14px; padding: 10px 12px 13px 13px; cursor: pointer;
-  box-shadow: 0 10px 28px rgba(20, 30, 50, .18), 0 2px 6px rgba(20, 30, 50, .08), 0 0 0 1px rgba(20, 30, 50, .06);
-  transform-origin: var(--tail-x, 50%) 100%; --accent: #3478f6; }
-.ncard.bad { --accent: #d9822b; }
+  background: var(--pet-paper); color: var(--pet-ink); border-radius: 14px; padding: 10px 12px 13px 13px; cursor: pointer;
+  box-shadow: var(--pet-card-shadow);
+  transform-origin: var(--tail-x, 50%) 100%; --accent: var(--pet-blue); }
+.ncard.bad { --accent: var(--pet-card-alert); }
 .ncard.in { animation: bubble-in 280ms cubic-bezier(.2, 1.4, .4, 1) both; }
 .ncard.out { animation: bubble-out 320ms cubic-bezier(.5, 0, .8, .4) both; }
-.ncard:hover { box-shadow: 0 12px 30px rgba(20, 30, 50, .22), 0 2px 6px rgba(20, 30, 50, .08), 0 0 0 1px rgba(52, 120, 246, .35); }
-.ncard-head { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: #6b7686; line-height: 18px; }
+.ncard:hover { box-shadow: var(--pet-card-hover-shadow); }
+.ncard-head { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--pet-muted2); line-height: 18px; }
 .ncard-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent); flex: 0 0 auto; }
 #ncard-kind { font-weight: 600; color: var(--accent); }
-#ncard-time { color: #8a94a6; }
-.ncard-close { margin-left: auto; width: 20px; height: 20px; border: 0; border-radius: 50%; background: none; font-size: 15px; color: #8a94a6; cursor: pointer; line-height: 1; padding: 0; font-family: inherit; }
-.ncard-close:hover { background: #f1f3f7; color: #1f2733; }
+#ncard-time { color: var(--pet-muted); }
+.ncard-close { margin-left: auto; width: 20px; height: 20px; border: 0; border-radius: 50%; background: none; font-size: 15px; color: var(--pet-muted); cursor: pointer; line-height: 1; padding: 0; font-family: inherit; }
+.ncard-close:hover { background: var(--pet-hover); color: var(--pet-ink); }
 .ncard b { display: block; margin-top: 4px; font-size: 14px; line-height: 1.45; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ncard p { margin: 3px 0 0; font-size: 12.5px; line-height: 1.55; color: #4a5568; white-space: pre-wrap; word-break: break-word;
+.ncard p { margin: 3px 0 0; font-size: 12.5px; line-height: 1.55; color: var(--pet-text); white-space: pre-wrap; word-break: break-word;
   display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .ncard p:empty { display: none; }
 .ncard-foot { display: flex; flex-wrap: wrap; row-gap: 4px; align-items: baseline; gap: 8px; margin-top: 7px; font-size: 12px; }
 #ncard-cta { color: var(--accent); font-weight: 600; }
 #ncard-cta, .ncard-later, .ncard-count { white-space: nowrap; }   /* narrow docked card: wrap whole items, never break inside */
-#ncard-count { margin-left: auto; color: #8a94a6; font-size: 11.5px; }
+#ncard-count { margin-left: auto; color: var(--pet-muted); font-size: 11.5px; }
 /* 2026-12-05: "N more" is clickable; "in 10 min" fades in on hover without taking space otherwise */
 .ncard-count, .ncard-later { border: 0; background: none; font-family: inherit; padding: 0 4px; line-height: inherit; border-radius: 4px; cursor: pointer; }
 .ncard-count[hidden] { display: none; }
@@ -129,57 +289,58 @@ html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; w
 @keyframes later-in { from { opacity: 0; } to { opacity: 1; } }
 .ncard-bar { position: absolute; left: 13px; right: 12px; bottom: 5px; height: 2px; border-radius: 1px; background: var(--accent); opacity: .45; transform-origin: 0 50%; }
 .ncard-bar.run { animation: ncard-countdown var(--ms, 9000ms) linear both; }
-.ncard.held .ncard-bar { animation-play-state: paused; }
+.ncard.held .ncard-bar, body.locked .ncard-bar { animation-play-state: paused; }
 @keyframes ncard-countdown { from { transform: scaleX(1); } to { transform: scaleX(0); } }
 /* 卡片的小尾巴，指着身体 */
-.ncard::after { content: ""; position: absolute; left: var(--tail-x, 50%); bottom: -6px; margin-left: -6px; border: 6px solid transparent; border-top-color: #fff; border-bottom: 0; }
+.ncard::after { content: ""; position: absolute; left: var(--tail-x, 50%); bottom: -6px; margin-left: -6px; border: 6px solid transparent; border-top-color: var(--pet-paper); border-bottom: 0; }
 
 /* ---------- 正在跑的会话：由 layoutOverlays 放到身体外侧，给头饰和耳朵留出空间 ---------- */
 .busy { position: absolute; z-index: 1; bottom: calc(var(--body) + 18px - var(--feet)); left: 6px; height: 20px; padding: 0 8px 0 6px; box-sizing: border-box;
-  display: flex; align-items: center; gap: 5px; border-radius: 10px; background: rgba(255, 255, 255, .94); color: #2f6ad9; font-size: 11.5px; font-weight: 600;
-  box-shadow: 0 2px 8px rgba(20, 30, 50, .14), 0 0 0 1px rgba(52, 120, 246, .18); pointer-events: none; white-space: nowrap; }
-.busy i { width: 8px; height: 8px; border-radius: 50%; border: 2px solid rgba(52, 120, 246, .25); border-top-color: #3478f6; animation: busy-spin 1s linear infinite; }
+  display: flex; align-items: center; gap: 5px; border-radius: 10px; background: var(--pet-raised-bg); color: var(--pet-blue-text); font-size: 11.5px; font-weight: 600;
+  box-shadow: var(--pet-small-shadow), 0 0 0 1px var(--pet-blue-edge); pointer-events: none; white-space: nowrap; }
+.busy i { width: 8px; height: 8px; border-radius: 50%; border: 2px solid var(--pet-spinner-track); border-top-color: var(--pet-spinner-active); animation: busy-spin 1s linear infinite; }
 @keyframes busy-spin { to { transform: rotate(360deg); } }
 
 /* ---------- 问助理（2026-11-09） ---------- */
 .ask { position: absolute; z-index: 4; left: 10px; right: 10px; bottom: calc(var(--body) - var(--feet) + 12px); box-sizing: border-box; margin: 0;
-  background: #fff; color: #1f2733; border-radius: 14px; padding: 10px 12px 10px;
-  box-shadow: 0 10px 28px rgba(20, 30, 50, .2), 0 2px 6px rgba(20, 30, 50, .08), 0 0 0 1px rgba(52, 120, 246, .3);
+  background: var(--pet-paper); color: var(--pet-ink); border-radius: 14px; padding: 10px 12px 10px;
+  box-shadow: 0 10px 28px var(--pet-ask-shadow), 0 2px 6px var(--pet-close-shadow), 0 0 0 1px var(--pet-ask-edge);
   animation: panel-in 200ms cubic-bezier(.2, 1.2, .4, 1) both; }
 .ask-head { display: flex; align-items: baseline; gap: 8px; }
 .ask-head b { font-size: 13px; }
-.ask-head span { margin-left: auto; font-size: 11px; color: #8a94a6; }
-.ask-head span.bad { color: #c0392b; }
-.ask textarea { display: block; width: 100%; box-sizing: border-box; margin-top: 7px; resize: none; border: 1px solid #d9dee7; border-radius: 9px; padding: 7px 9px;
-  font: 13px/1.5 "Microsoft YaHei UI", "Microsoft YaHei", sans-serif; color: #1f2733; outline: none; user-select: text; -webkit-user-select: text; }
-.ask textarea:focus { border-color: #3478f6; box-shadow: 0 0 0 3px rgba(52, 120, 246, .14); }
+.ask-head span { margin-left: auto; font-size: 11px; color: var(--pet-muted); }
+.ask-head span.bad { color: var(--pet-input-error); }
+.ask textarea { display: block; width: 100%; box-sizing: border-box; margin-top: 7px; resize: none; border: 1px solid var(--pet-input-line); border-radius: 9px; padding: 7px 9px;
+  font: 13px/1.5 "Microsoft YaHei UI", "Microsoft YaHei", sans-serif; color: var(--pet-ink); background: var(--pet-input-bg); outline: none; user-select: text; -webkit-user-select: text; }
+body.dark .ask textarea::placeholder { color: var(--pet-input-placeholder); }
+.ask textarea:focus { border-color: var(--pet-blue); box-shadow: 0 0 0 3px var(--pet-input-focus); }
 .ask-foot { display: flex; justify-content: flex-end; gap: 6px; margin-top: 8px; }
-.ask-btn { height: 26px; padding: 0 12px; border-radius: 7px; border: 1px solid #d9dee7; background: #fff; color: #4a5568; font: 12.5px "Microsoft YaHei UI", "Microsoft YaHei", sans-serif; cursor: pointer; }
-.ask-btn.primary { background: #3478f6; border-color: #3478f6; color: #fff; font-weight: 600; }
+.ask-btn { height: 26px; padding: 0 12px; border-radius: 7px; border: 1px solid var(--pet-input-line); background: var(--pet-paper); color: var(--pet-text); font: 12.5px "Microsoft YaHei UI", "Microsoft YaHei", sans-serif; cursor: pointer; }
+.ask-btn.primary { background: var(--pet-action-bg); border-color: var(--pet-action-bg); color: var(--pet-action-fg); font-weight: 600; }
 .ask-btn:disabled { opacity: .55; cursor: default; }
-.panel-item .when { margin-left: 6px; font-size: 11px; color: #8a94a6; }
+.panel-item .when { margin-left: 6px; font-size: 11px; color: var(--pet-muted); }
 
 /* ---------- 等级联动（2026-11-12）：装饰只用 transform / opacity 动，不触发排版 ---------- */
 /* 等级角标：脚边右侧的小标签 */
 .lv { position: absolute; z-index: 2; bottom: 9px; left: calc((280px - var(--body)) / 2 + var(--body) * 0.66); height: 17px; padding: 0 7px; box-sizing: border-box; border-radius: 9px;
-  background: #2f6ad9; color: #fff; font: 700 10.5px/17px "Segoe UI", "Microsoft YaHei UI", sans-serif; letter-spacing: .2px; white-space: nowrap; pointer-events: none;
-  box-shadow: 0 2px 6px rgba(20, 40, 90, .25), 0 0 0 1.5px #fff; }
+  background: var(--pet-level-bg); color: var(--pet-action-fg); font: 700 10.5px/17px "Segoe UI", "Microsoft YaHei UI", sans-serif; letter-spacing: .2px; white-space: nowrap; pointer-events: none;
+  box-shadow: 0 2px 6px var(--pet-level-shadow), 0 0 0 1.5px var(--pet-paper); }
 /* 底边压进头部 18%，不漂浮；翅膀先画，身体居中，头饰最后画。 */
 #evolve-head, #evolve-wings { position: absolute; display: block; height: auto; pointer-events: none; }
 #evolve-head { z-index: 1; transform: translate(-50%, -82%); }
 #evolve-wings { transform: translate(-50%, -35%); animation: wing-breathe 3.2s ease-in-out infinite; }
-#evolve-wings.royal { filter: drop-shadow(0 0 4px rgba(255, 222, 125, .75)); }
+#evolve-wings.royal { filter: drop-shadow(0 0 4px var(--pet-wing-glow)); }
 @keyframes wing-breathe { 0%, 100% { transform: translate(-50%, -35%) scaleY(.97); } 50% { transform: translate(-50%, -35%) scaleY(1.03); } }
 /* 叠当前帧的白色轮廓，黑色身体也能泛白；单用 brightness 会让深色形象几乎不变。 */
 #body.evolving .cel::after { content: ""; position: absolute; inset: 0; background: inherit;
-  filter: brightness(0) invert(1) drop-shadow(0 0 8px #fff); animation: evolution-glow 1.2s ease-in both; }
+  filter: brightness(0) invert(1) drop-shadow(0 0 8px var(--pet-evolution-glow)); animation: evolution-glow 1.2s ease-in both; }
 @keyframes evolution-glow { 0% { opacity: 0; } 85% { opacity: .88; } 96%, 100% { opacity: 1; } }
 #evolve-head.evolve-pop { animation: evolution-wear 420ms cubic-bezier(.2, 1.5, .4, 1) both; }
 @keyframes evolution-wear { from { transform: translate(-50%, -115%) scale(.7); } to { transform: translate(-50%, -82%) scale(1); } }
 body.peeking #sparks, body.peeking #halo, body.peeking .lv { display: none; }
 /* 星光：身边三颗小星星轮流闪 */
 #sparks { position: absolute; inset: 0; pointer-events: none; }
-#sparks i { position: absolute; width: 11px; height: 11px; background: #ffc83d; opacity: 0;
+#sparks i { position: absolute; width: 11px; height: 11px; background: var(--pet-star); opacity: 0;
   clip-path: polygon(50% 0, 62% 38%, 100% 50%, 62% 62%, 50% 100%, 38% 62%, 0 50%, 38% 38%); animation: spark 4.8s ease-in-out infinite; }
 #sparks i:nth-child(1) { left: 10%; top: 26%; }
 #sparks i:nth-child(2) { right: 8%; top: 40%; width: 8px; height: 8px; animation-delay: 1.6s; }
@@ -187,18 +348,17 @@ body.peeking #sparks, body.peeking #halo, body.peeking .lv { display: none; }
 @keyframes spark { 0%, 62%, 100% { opacity: 0; transform: scale(.3) rotate(0deg); } 74% { opacity: 1; transform: scale(1) rotate(40deg); } 88% { opacity: 0; transform: scale(.5) rotate(90deg); } }
 /* 光环：脚下一圈柔光，慢慢呼吸 */
 #halo { position: absolute; left: calc((280px - var(--body) * 0.9) / 2); bottom: 1px; width: calc(var(--body) * 0.9); height: calc(var(--body) * 0.2); border-radius: 50%; pointer-events: none;
-  background: radial-gradient(closest-side, rgba(255, 205, 80, 0) 52%, rgba(255, 196, 60, .55) 66%, rgba(90, 150, 255, .28) 80%, rgba(90, 150, 255, 0) 100%); animation: halo-breathe 3.6s ease-in-out infinite; }
+  background: radial-gradient(closest-side, var(--pet-halo-clear) 52%, var(--pet-halo-gold) 66%, var(--pet-halo-blue) 80%, var(--pet-halo-blue-clear) 100%); animation: halo-breathe 3.6s ease-in-out infinite; }
 @keyframes halo-breathe { 0%, 100% { opacity: .65; transform: scale(.96); } 50% { opacity: 1; transform: scale(1.04); } }
 /* 撒花与爱心 */
 #fx { position: absolute; inset: 0; pointer-events: none; z-index: 3; overflow: hidden; }
 #fx i { position: absolute; left: var(--x); bottom: var(--y); width: 7px; height: 10px; border-radius: 2px; background: var(--c); opacity: 0;
   animation: confetti var(--d, 1.5s) cubic-bezier(.15, .7, .3, 1) var(--delay, 0s) both; }
 @keyframes confetti { 0% { opacity: 1; transform: translate(0, 0) rotate(0deg); } 45% { opacity: 1; transform: translate(calc(var(--dx) * .8), calc(var(--up) * -1)) rotate(260deg); } 100% { opacity: 0; transform: translate(var(--dx), calc(var(--up) * -0.2)) rotate(620deg); } }
-#fx b { position: absolute; left: var(--x); bottom: var(--y); width: 14px; height: 13px; opacity: 0; background: #ff5d7a;
+#fx b { position: absolute; left: var(--x); bottom: var(--y); width: 14px; height: 13px; opacity: 0; background: var(--pet-heart);
   clip-path: path("M7 13 C7 13 0 8.2 0 3.8 C0 1.6 1.7 0 3.7 0 C5.1 0 6.3 .8 7 2 C7.7 .8 8.9 0 10.3 0 C12.3 0 14 1.6 14 3.8 C14 8.2 7 13 7 13 Z");
   animation: heart-up 1.3s ease-out var(--delay, 0s) both; }
 /* Pet +1 (2026-12-05): a small "+1" next to the hearts when intimacy really goes up; fades out in 0.9s */
-:root { --pet-plus-fg: #e8496a; --pet-plus-halo: rgba(255, 255, 255, .9); }
 #fx .plus-one { position: absolute; left: var(--x); bottom: var(--y); opacity: 0; color: var(--pet-plus-fg); font: 800 12px/14px "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
   text-shadow: 0 0 3px var(--pet-plus-halo), 0 0 1px var(--pet-plus-halo); pointer-events: none; animation: plus-up .9s ease-out .1s both; }
 @keyframes plus-up { 0% { opacity: 0; transform: translateY(4px) scale(.7); } 25% { opacity: 1; transform: translateY(0) scale(1); } 100% { opacity: 0; transform: translateY(-22px) scale(1); } }
@@ -208,13 +368,14 @@ body.peeking #sparks, body.peeking #halo, body.peeking .lv { display: none; }
 /* 软件渲染（关了硬件加速）：透明窗每帧都由 CPU 合成，停掉无限循环的装饰动画（翅膀、星光、光环），一次性的动画照旧。 */
 body.soft-gpu #evolve-wings, body.soft-gpu #sparks i, body.soft-gpu #halo { animation: none !important; }
 /* 成长卡片：金色点缀，右侧一枚徽章 */
-.ncard.growth { --accent: #d99a12; }
-.ncard.wait { --accent: var(--pet-ask); }
+.ncard.growth { --accent: var(--pet-card-growth); }
+.ncard.wait { --accent: var(--pet-ask-label); }
+.ncard.recap p { -webkit-line-clamp: 4; }
 /* round 2: allow-once / deny right on the waiting card (native Claude tool approvals only) */
 .ncard-approve { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin-top: 6px; }
 .ncard-approve[hidden] { display: none; }
 .ncard-approve button { border: 0; border-radius: 6px; padding: 0 11px; height: 24px; font: 600 12.5px/24px "Microsoft YaHei UI", "Microsoft YaHei", sans-serif; cursor: pointer; }
-.ncard-allow { background: var(--pet-ask); color: var(--pet-white); }
+.ncard-allow { background: var(--pet-ask-button); color: var(--pet-action-fg); }
 .ncard-allow:hover { filter: brightness(1.08); }
 .ncard-deny { background: var(--pet-hover); color: var(--pet-ink); }
 .ncard-deny:hover { background: var(--pet-blue-soft); }
@@ -249,26 +410,26 @@ body.soft-gpu #evolve-wings, body.soft-gpu #sparks i, body.soft-gpu #halo { anim
 body.meeting #layers { opacity: .72; }
 
 /* ---------- 小圆点分色计数（2026-11-17 r27c）：绿=答完、橙=出错或要注意、蓝=其他 ---------- */
-.dot.typed { background: #fff; border: 0; height: 22px; padding: 0 7px; display: flex; align-items: center; gap: 6px; color: #4a5568; font-weight: 600;
-  box-shadow: 0 2px 8px rgba(20, 30, 50, .16), 0 0 0 1px rgba(20, 30, 50, .06); line-height: 22px; }
+.dot.typed { background: var(--pet-paper); border: 0; height: 22px; padding: 0 7px; display: flex; align-items: center; gap: 6px; color: var(--pet-text); font-weight: 600;
+  box-shadow: 0 2px 8px var(--pet-dot-shadow), 0 0 0 1px var(--pet-edge-strong); line-height: 22px; }
 .dot.typed span { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }
 .dot.typed i { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
-.tone-ok { background: #22a45d; } .tone-bad { background: #e08a2b; } .tone-info { background: #3478f6; }
+.tone-ok { background: var(--pet-lamp-done); } .tone-bad { background: var(--pet-lamp-error); } .tone-info { background: var(--pet-spinner-active); }
 
 /* ---------- 会话状态灯（2026-11-17 r27c） ---------- */
 /* 展开的灯排成网格（r27d）：竖排按窗口高度自动换列，横排按可见宽度换行，30 盏也都点得到；行列数由 pet.js 算好写进 grid-template。 */
 .lamps { position: absolute; z-index: 1; left: 6px; bottom: 40px; display: grid; grid-auto-flow: column; grid-auto-rows: 12px; grid-auto-columns: 12px; gap: 5px; padding: 5px; border-radius: 10px;
-  background: rgba(255, 255, 255, .94); box-shadow: 0 2px 8px rgba(20, 30, 50, .14), 0 0 0 1px rgba(20, 30, 50, .05); cursor: pointer; }
+  background: var(--pet-raised-bg); box-shadow: var(--pet-small-shadow), 0 0 0 1px var(--pet-edge-soft); cursor: pointer; }
 .lamps.row { grid-auto-flow: row; }
-.lamps.merged { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 6px 4px; font-size: 11.5px; font-weight: 700; color: #4a5568; line-height: 1; }
+.lamps.merged { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 6px 4px; font-size: 11.5px; font-weight: 700; color: var(--pet-text); line-height: 1; }
 .lamps.merged span { display: flex; flex-direction: column; align-items: center; gap: 3px; }
 .lamps.merged.row { flex-direction: row; padding: 4px 7px; }
 .lamps.merged.row span { flex-direction: row; }
 .lamp { width: 12px; height: 12px; box-sizing: border-box; border-radius: 50%; border: 2px solid; display: block; flex: none; }
 .lamps.merged .lamp { width: 10px; height: 10px; }
-.lamp.run { border-color: rgba(52, 120, 246, .25); border-top-color: #3478f6; animation: busy-spin 1s linear infinite; }
-.lamp.done { border-color: #22a45d; background: #22a45d; }
-.lamp.err { border-color: #e08a2b; background: #e08a2b; }
+.lamp.run { border-color: var(--pet-spinner-track); border-top-color: var(--pet-spinner-active); animation: busy-spin 1s linear infinite; }
+.lamp.done { border-color: var(--pet-lamp-done); background: var(--pet-lamp-done); }
+.lamp.err { border-color: var(--pet-lamp-error); background: var(--pet-lamp-error); }
 /* Waiting for the user (approval / question): purple, breathing ring; distinct from run/done/err. */
 .lamp.asking { border-color: var(--pet-ask); background: var(--pet-ask); box-shadow: 0 0 0 0 var(--pet-ask-ring); animation: lamp-ask 1.6s ease-out infinite; }
 @keyframes lamp-ask { 0% { box-shadow: 0 0 0 0 var(--pet-ask-ring); } 70%, 100% { box-shadow: 0 0 0 6px var(--pet-ask-clear); } }
@@ -277,7 +438,7 @@ body.soft-gpu .lamp.asking { animation: none; }
 body.soft-gpu .lamp.run, body.soft-gpu .busy i { animation: none; }
 .lamp.lit { animation: lamp-lit 500ms cubic-bezier(.2, 1.6, .4, 1); }
 @keyframes lamp-lit { 0% { transform: scale(1); } 40% { transform: scale(1.9); } 100% { transform: scale(1); } }
-.lamps:hover { box-shadow: 0 2px 10px rgba(20, 30, 50, .2), 0 0 0 1px rgba(52, 120, 246, .35); }
+.lamps:hover { box-shadow: 0 2px 10px var(--pet-ask-shadow), 0 0 0 1px var(--pet-blue-halo); }
 body.peeking .lamps { display: none; }
 @media (prefers-reduced-motion: reduce) { #props *, .lamp.lit { animation: none !important; } }
 
@@ -285,8 +446,8 @@ body.peeking .lamps { display: none; }
    鼠标在身上停半秒，头顶冒出三个圆钮：问＝问助理、信＝没看的消息（右上角小数字）、摸＝摸摸它。left / bottom 由 pet.js 写入。 */
 .quick { position: absolute; z-index: 3; left: 87px; bottom: 170px; display: flex; gap: 8px; }
 .quick.col { flex-direction: column; }   /* r27f3：头顶被展开的灯列占满时竖成一列，贴着灯列另一侧 */
-.quick button { position: relative; width: 30px; height: 30px; border-radius: 50%; border: 0; padding: 0; background: #fff; color: #2f6ad9; cursor: pointer;
-  font: 600 13px/30px "Microsoft YaHei UI", "Microsoft YaHei", sans-serif; box-shadow: 0 3px 10px rgba(20, 30, 50, .18), 0 0 0 1px rgba(52, 120, 246, .22);
+.quick button { position: relative; width: 30px; height: 30px; border-radius: 50%; border: 0; padding: 0; background: var(--pet-paper); color: var(--pet-blue-text); cursor: pointer;
+  font: 600 13px/30px "Microsoft YaHei UI", "Microsoft YaHei", sans-serif; box-shadow: 0 3px 10px var(--pet-quick-shadow), 0 0 0 1px var(--pet-quick-edge);
   animation: quick-in 240ms cubic-bezier(.2, 1.5, .4, 1) both; }
 .quick button:nth-child(2) { animation-delay: 40ms; }
 .quick button:nth-child(3) { animation-delay: 80ms; }
@@ -295,45 +456,40 @@ body.peeking .lamps { display: none; }
 /* 2026-12-05: icon buttons (inline SVG, colored by class) and a CSS-drawn label next to the hovered button */
 .quick .qi { display: block; width: 18px; height: 18px; margin: 6px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
 .quick .qi-dot { stroke-width: 2.6; }
-.quick-tip { position: absolute; z-index: 4; padding: 3px 8px; border-radius: 6px; background: var(--pet-ink); color: var(--pet-white); white-space: nowrap; pointer-events: none;
+.quick-tip { position: absolute; z-index: 4; padding: 3px 8px; border-radius: 6px; background: var(--pet-tip-bg); color: var(--pet-action-fg); white-space: nowrap; pointer-events: none;
   font: 500 11.5px/16px "Microsoft YaHei UI", "Microsoft YaHei", sans-serif; box-shadow: 0 3px 10px var(--pet-tip-shadow); animation: tip-in 100ms ease-out both; }
 .quick-tip[hidden] { display: none; }
 @keyframes tip-in { from { opacity: 0; } to { opacity: 1; } }
-.quick button:hover { background: #3478f6; color: #fff; }
-.quick button.empty { color: #8a94a6; }
+.quick button:hover { background: var(--pet-action-bg); color: var(--pet-action-fg); }
+.quick button.empty { color: var(--pet-muted); }
 .quick button.nope { animation: quick-nope 360ms ease-in-out; }
-.quick i { position: absolute; top: -5px; right: -6px; min-width: 15px; height: 15px; border-radius: 8px; background: #3478f6; color: #fff; border: 1.5px solid #fff;
+.quick i { position: absolute; top: -5px; right: -6px; min-width: 15px; height: 15px; border-radius: 8px; background: var(--pet-action-bg); color: var(--pet-action-fg); border: 1.5px solid var(--pet-paper);
   font: 700 9.5px/12px "Microsoft YaHei UI", sans-serif; font-style: normal; padding: 0 3px; box-sizing: border-box; }
 @keyframes quick-in { from { opacity: 0; transform: translateY(10px) scale(.5); } to { opacity: 1; transform: none; } }
 @keyframes quick-nope { 25% { transform: translateX(-3px); } 75% { transform: translateX(3px); } }
 @media (prefers-reduced-motion: reduce) { .quick button, .quick button.nope { animation: none; } .ncard-later, .quick-tip { animation: none !important; } }
 
-/* Local color tokens for the 12-05 pet changes (pet window is not themed; tokens keep the hard-coded color ratchet flat). */
-:root { --pet-ink: #1f2733; --pet-blue: #3478f6; --pet-muted2: #6b7686; --pet-muted: #8a94a6; --pet-faint: #a3acba; --pet-blue-soft: #eef4ff; --pet-hover: #f1f3f7; --pet-white: #fff; --pet-tip-shadow: rgba(20, 30, 50, .22); }
 /* ---------- Session lamp hover popover (2026-12-05) ---------- */
-:root { --pet-ask: #8b5cf6; --pet-ask-ring: rgba(139, 92, 246, .55); --pet-ask-clear: rgba(139, 92, 246, 0); --pet-ask-text: #7c4ddb;
-  --pet-err-text: #c46a12; --pet-done-text: #1b8a4d; --pet-pop-bg: #fff; --pet-pop-fg: #1f2733; --pet-pop-hover: #f1f5fd; --pet-pop-muted: #8a94a6;
-  --pet-pop-shadow: 0 10px 28px rgba(20, 30, 50, .18), 0 2px 6px rgba(20, 30, 50, .08), 0 0 0 1px rgba(20, 30, 50, .06); }
-.lamp-pop { position: absolute; z-index: 4; left: 6px; bottom: 60px; box-sizing: border-box; padding: 5px; border-radius: 11px; background: var(--pet-pop-bg);
-  box-shadow: var(--pet-pop-shadow);
+.lamp-pop { position: absolute; z-index: 4; left: 6px; bottom: 60px; box-sizing: border-box; padding: 5px; border-radius: 11px; background: var(--pet-paper);
+  box-shadow: var(--pet-card-shadow);
   display: flex; flex-direction: column; gap: 1px; animation: panel-in 160ms cubic-bezier(.2, 1.2, .4, 1) both; }
 .lamp-pop::after { content: ""; position: absolute; left: 0; right: 0; bottom: -6px; height: 6px; }
 .lp-row { display: flex; align-items: center; gap: 7px; width: 100%; height: 26px; padding: 0 7px; box-sizing: border-box; border: 0; border-radius: 7px; background: none;
-  font: 12.5px/26px "Microsoft YaHei UI", "Microsoft YaHei", sans-serif; color: var(--pet-pop-fg); cursor: pointer; text-align: left; }
+  font: 12.5px/26px "Microsoft YaHei UI", "Microsoft YaHei", sans-serif; color: var(--pet-ink); cursor: pointer; text-align: left; }
 .lp-row:hover { background: var(--pet-pop-hover); }
 .lp-row .lamp { width: 10px; height: 10px; }
 .lp-row b { flex: 1 1 auto; min-width: 0; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.lp-st { flex: none; font-size: 11.5px; color: var(--pet-pop-muted); white-space: nowrap; }
+.lp-st { flex: none; font-size: 11.5px; color: var(--pet-muted); white-space: nowrap; }
 .lp-st.asking { color: var(--pet-ask-text); font-weight: 600; }
 .lp-st.err { color: var(--pet-err-text); }
 .lp-st.done { color: var(--pet-done-text); }
-.lp-more { font-size: 11px; color: var(--pet-pop-muted); padding: 3px 7px 1px; }
+.lp-more { font-size: 11px; color: var(--pet-muted); padding: 3px 7px 1px; }
 body.peeking .lamp-pop { display: none; }
 @media (prefers-reduced-motion: reduce) { .lamp-pop { animation: none; } .lamp.asking { animation: none; } }
 /* Click-combo easter egg (2026-12-05): three little stars orbit above the head for 1.2s */
-#dizzy { --star: #ffc83d; --star-edge: #e8a100; position: absolute; width: 0; height: 0; pointer-events: none; z-index: 2; }
-#dizzy i { position: absolute; left: -5px; top: -10px; width: 10px; height: 10px; background: var(--star); opacity: 0;
-  clip-path: polygon(50% 0, 62% 38%, 100% 50%, 62% 62%, 50% 100%, 38% 62%, 0 50%, 38% 38%); filter: drop-shadow(0 0 1px var(--star-edge)); }
+#dizzy { position: absolute; width: 0; height: 0; pointer-events: none; z-index: 2; }
+#dizzy i { position: absolute; left: -5px; top: -10px; width: 10px; height: 10px; background: var(--pet-star); opacity: 0;
+  clip-path: polygon(50% 0, 62% 38%, 100% 50%, 62% 62%, 50% 100%, 38% 62%, 0 50%, 38% 38%); filter: drop-shadow(0 0 1px var(--pet-star-edge)); }
 #dizzy.on i { opacity: 1; animation: dizzy-orbit .6s linear 2; }
 #dizzy.on i:nth-child(2) { animation-delay: -.2s; }
 #dizzy.on i:nth-child(3) { animation-delay: -.4s; }
@@ -345,22 +501,20 @@ body.peeking .lamp-pop { display: none; }
   #dizzy.on i:nth-child(1) { transform: translate(-18px, 0); } #dizzy.on i:nth-child(3) { transform: translate(18px, 0); } #dizzy.on i:nth-child(2) { transform: translate(0, -5px) scale(.8); } }
 body.peeking #dizzy { display: none; }
 /* Ctrl+wheel resize (2026-12-05): a small percentage tag beside the body, fades 1s after the last notch */
-.size-tag { --tag-bg: rgba(31, 39, 51, .82); --tag-fg: #fff; position: absolute; z-index: 4; height: 20px; padding: 0 8px; border-radius: 10px; box-sizing: border-box;
-  background: var(--tag-bg); color: var(--tag-fg); font: 600 11.5px/20px "Segoe UI", "Microsoft YaHei UI", sans-serif; white-space: nowrap; pointer-events: none;
+.size-tag { position: absolute; z-index: 4; height: 20px; padding: 0 8px; border-radius: 10px; box-sizing: border-box;
+  background: var(--pet-size-bg); color: var(--pet-action-fg); font: 600 11.5px/20px "Segoe UI", "Microsoft YaHei UI", sans-serif; white-space: nowrap; pointer-events: none;
   opacity: 0; transition: opacity .25s ease; }
 .size-tag.on { opacity: 1; transition-duration: .08s; }
 body.peeking .size-tag { display: none; }
 /* Mute badge (2026-12-05): a small translucent moon by the feet, opposite the level chip; click opens the menu */
-.mute { --mute-fg: #56627a; --mute-bg: rgba(255, 255, 255, .9); --mute-ring: rgba(20, 40, 90, .22); }
 .mute { position: absolute; z-index: 2; bottom: 10px; width: 16px; height: 16px; padding: 1px; margin: 0; border: 0; border-radius: 50%; box-sizing: border-box;
-  background: var(--mute-bg); color: var(--mute-fg); box-shadow: 0 0 0 1px var(--mute-ring); opacity: .62; cursor: pointer; transition: opacity .15s; }
+  background: var(--pet-mute-bg); color: var(--pet-mute-fg); box-shadow: 0 0 0 1px var(--pet-mute-ring); opacity: .62; cursor: pointer; transition: opacity .15s; }
 .mute:hover { opacity: 1; }
 .mute svg { display: block; width: 14px; height: 14px; }
 body.peeking .mute { display: none; }
 /* Focus 25 min (2026-12-05): a small pill replacing the moon while focusing; click opens the menu */
-:root { --pet-focus-fg: #2f6ad9; --pet-focus-bg: rgba(255, 255, 255, .94); --pet-focus-ring: rgba(52, 120, 246, .35); }
 .focus-pill { position: absolute; z-index: 2; bottom: 9px; height: 18px; padding: 0 7px 0 5px; margin: 0; border: 0; border-radius: 9px; box-sizing: border-box; display: inline-flex; align-items: center; gap: 3px;
-  background: var(--pet-focus-bg); color: var(--pet-focus-fg); box-shadow: 0 0 0 1px var(--pet-focus-ring); font: 600 11px/18px "Microsoft YaHei UI", "Microsoft YaHei", sans-serif; white-space: nowrap; cursor: pointer; }
+  background: var(--pet-raised-bg); color: var(--pet-blue-text); box-shadow: 0 0 0 1px var(--pet-blue-halo); font: 600 11px/18px "Microsoft YaHei UI", "Microsoft YaHei", sans-serif; white-space: nowrap; cursor: pointer; }
 .focus-pill[hidden] { display: none; }
 .focus-pill svg { width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 1.2; stroke-linecap: round; }
 body.peeking .focus-pill { display: none; }
