@@ -21,6 +21,7 @@
 
   const AROUSAL = { idle: 0.25, typing: 0.7, happy: 1, sleep: 0, peek: 0.15, tired: 0.08 };
   const CALM_FPS = { idle: 20, tired: 20, peek: 15, sleep: 12, typing: 30, happy: 30 };
+  const SOFT_BUSY_MS = 50;   // 软件渲染下非交互「忙」帧的间隔（20 帧/秒）
   const POP_MS = 80;
 
   let state = { pose: 'idle', role: '', sequences: [], clipped: {}, bubble: null, dots: 0, dock: null, peeking: false, edge: { left: 0, right: 0 } };
@@ -374,7 +375,12 @@
 
   function schedule(busy) {
     if (raf || timer || document.visibilityState === 'hidden') return;
-    if (busy) { raf = requestAnimationFrame(frame); return; }
+    if (busy) {
+      // 软件渲染下，没被拎着、没在飞的「忙」帧（待机小动作、打哈欠、换姿态的压一下）封顶 20 帧/秒（2026-12-05）：
+      // 离屏实测软件档待机原来 10–14 帧/秒（设计 6），多出来的全是小动作按 60 帧/秒排的帧；动画按真实时间推进，只是更省帧，速度不变。
+      if (softGpu() && !lifted && !flying && !pressing) { timer = setTimeout(() => { timer = 0; if (document.visibilityState !== 'hidden') raf = requestAnimationFrame(frame); }, SOFT_BUSY_MS); return; }
+      raf = requestAnimationFrame(frame); return;
+    }
     const delay = M.calmDelay({ pose, calmFps: CALM_FPS, soft: softGpu(), still: stillMode(), t: now(), nextGestureAt, nextYawnAt });
     if (delay == null) return;   // 静止：等状态、动作或可见性变化时 wake() 再起
     timer = setTimeout(() => { timer = 0; if (document.visibilityState !== 'hidden') raf = requestAnimationFrame(frame); }, delay);
@@ -424,6 +430,7 @@
       card.later.hidden = !LATER_KINDS.has(b.kind);
       card.later.disabled = false;
       card.later.textContent = '10 分钟后';
+      setApprove(b);
       card.el.classList.toggle('bad', b.tone === 'bad');
       // 成长卡片（升级、成就）：金色点缀，右侧放段位或成就徽章
       const art = /^(?:(?:rank|badge)-\d{1,2}|evolve-[2-6])$/.test(b.art || '') ? b.art : '';
@@ -466,6 +473,71 @@
     card.later.textContent = '…';
     card.later.dataset.for = cardId;
     api.cardLater?.(cardId);
+  });
+  // 第二轮：等你确认卡上的「允许一次 / 拒绝」（只有原生 Claude 的工具审批带 approve）。
+  // 点下立刻变「…」并锁住两个按钮；主进程批成了说「已允许 / 已拒绝」，请求已过期或失败就说原因，不假装成功。
+  const approveEl = { box: $('ncard-approve'), allow: $('ncard-allow'), deny: $('ncard-deny'), msg: $('ncard-approve-msg') };
+  let armTimer = 0;
+  function setApprove(b) {
+    const on = !!(b && b.kind === 'session-wait' && b.approve);
+    const note = !on && b && b.kind === 'session-wait' && b.approveNote ? String(b.approveNote) : '';
+    if (armTimer) { clearTimeout(armTimer); armTimer = 0; }
+    approveEl.box.hidden = !on && !note;
+    approveEl.allow.classList.remove('busy'); approveEl.deny.classList.remove('busy');
+    approveEl.allow.hidden = approveEl.deny.hidden = !on;
+    approveEl.allow.textContent = '允许一次';
+    approveEl.deny.textContent = '拒绝';
+    // 不能在这里批的（看不全、有风险）：原因单独一行，不会被正文的 3 行截断吃掉。
+    approveEl.msg.textContent = note;
+    approveEl.msg.className = 'ncard-approve-msg' + (note ? ' note' : '');
+    approveEl.msg.title = '';
+    delete approveEl.box.dataset.for;
+    card.text.title = on && b.approve.full ? b.approve.full : '';
+    if (!on) return;
+    // 新卡刚举起的 0.6 秒内按钮置灰不可点（复审 P1-2 / P1-5）：连着批时新卡出现在同一位置，防止顺手连点批掉没读过的那条；
+    // 置灰是看得见的，不会「点了没反应」。
+    approveEl.allow.disabled = approveEl.deny.disabled = true;
+    const forId = b.id;
+    armTimer = setTimeout(() => { armTimer = 0; if (cardId === forId && !approveEl.box.dataset.for) approveEl.allow.disabled = approveEl.deny.disabled = false; }, 600);
+    // 渲染后量一下：正文真被 3 行截断（窄卡、贴边）时收起按钮，改说去 Hub 看全（主进程按字数已挡一道，这里是第二道）。
+    requestAnimationFrame(() => {
+      if (cardId !== forId || approveEl.allow.hidden) return;
+      if (card.text.scrollHeight > card.text.clientHeight + 1) {
+        if (armTimer) { clearTimeout(armTimer); armTimer = 0; }
+        approveEl.allow.hidden = approveEl.deny.hidden = true;
+        approveEl.msg.textContent = '内容较长，请到 Hub 里看全再批';
+        approveEl.msg.className = 'ncard-approve-msg note';
+      }
+    });
+  }
+  function approveClick(action, e) {
+    e.stopPropagation();
+    if (!cardId || approveEl.box.hidden || approveEl.allow.hidden || approveEl.allow.disabled) return;
+    approveEl.allow.disabled = approveEl.deny.disabled = true;
+    (action === 'allow' ? approveEl.allow : approveEl.deny).classList.add('busy');
+    (action === 'allow' ? approveEl.allow : approveEl.deny).textContent = '…';
+    approveEl.box.dataset.for = cardId;
+    api.cardApprove?.(cardId, action);
+  }
+  approveEl.allow.addEventListener('click', e => approveClick('allow', e));
+  approveEl.deny.addEventListener('click', e => approveClick('deny', e));
+  api.onCardResult?.(r => {
+    if (!r || r.action !== 'approve' || r.id !== approveEl.box.dataset.for) return;
+    delete approveEl.box.dataset.for;
+    if (r.ok) {
+      approveEl.allow.hidden = approveEl.deny.hidden = true;
+      approveEl.msg.textContent = r.choice === 'allow' ? '✓ 已允许，它接着跑了' : '已拒绝这一次';
+      approveEl.msg.className = 'ncard-approve-msg ok';
+      return;
+    }
+    approveEl.msg.textContent = r.error || '没成功，去 Hub 里处理';
+    approveEl.msg.className = 'ncard-approve-msg bad';
+    approveEl.msg.title = approveEl.msg.textContent;
+    approveEl.allow.classList.remove('busy'); approveEl.deny.classList.remove('busy');
+    if (r.stale) { approveEl.allow.hidden = approveEl.deny.hidden = true; return; }
+    approveEl.allow.disabled = approveEl.deny.disabled = false;
+    approveEl.allow.textContent = '允许一次';
+    approveEl.deny.textContent = '拒绝';
   });
   api.onCardResult?.(r => {
     if (!r || r.action !== 'later' || r.id !== card.later.dataset.for) return;
@@ -1090,6 +1162,9 @@
     if (!g) finishEvolution(false);
     renderEvolution(now());
     document.body.classList.toggle('peeking', !!state.peeking);
+    // 躲边时悬停露出的那一截，系统提示写清为什么躲（2026-12-05）；不躲时清掉，平时悬停不冒提示。
+    const why = state.peeking && typeof state.peekWhy === 'string' ? state.peekWhy : '';
+    if (bodyEl.title !== why) bodyEl.title = why;
   }
   const FX_COLORS = ['#3478f6', '#ffc83d', '#ff5d7a', '#35c28a', '#9b6bff', '#ff9a3d'];
   function burst(tag, n, make) {

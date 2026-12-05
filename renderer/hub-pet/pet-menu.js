@@ -50,6 +50,7 @@
     $('avatar').src = s.role.preview || '';
     $('name').textContent = s.role.name || '桌宠';
     $('status').textContent = s.status || '';
+    $('status').title = s.status || '';
     const quick = $('quick'); quick.textContent = '';
     for (const q of s.quick || []) quick.appendChild(button('item', '<span class="ico">' + svg(q.icon || 'reply') + '</span><span class="txt">' + text(q.label) + '</span>' + (q.hint ? '<span class="hint">' + text(q.hint) + '</span>' : ''), () => api.act({ type: q.type, ...(q.page ? { page: q.page } : {}) }), { role: 'menuitem' }));
     $('quick-sep').hidden = !(s.quick || []).length;

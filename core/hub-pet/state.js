@@ -101,6 +101,9 @@ const focusPasses = item => !!(item && (item.ack === true || FOCUS_PASS_KINDS.ha
 // settings：{ mode, quietUntil, focusUntil, silentDate }；ctx：{ now, pose, fullscreen }
 function speakGate(settings = {}, ctx = {}, spokenAt = [], item = null) {
   const now = Number(ctx.now) || Date.now();
+  // 用户刚点完、当面回他的一句（direct，如切到「只在提醒时出现」时说去哪改回来）：人就在电脑前，安静档、静音、专注也照说；
+  // 全屏、开会时屏幕可能在放映或共享，照旧不说（2026-12-05 复审 P2-3）。
+  if (item?.direct && !ctx.fullscreen && !ctx.meeting) return { ok: true, reason: '' };
   if (settings.mode === 'quiet') return { ok: false, reason: 'quiet-mode' };
   if (Number(settings.quietUntil) > now) return { ok: false, reason: 'quiet-hour' };
   if (settings.silentDate && settings.silentDate === localDateKey(now)) return { ok: false, reason: 'silent-today' };
@@ -154,6 +157,7 @@ class SpeechQueue {
       if (item.talk && typeof item.talk === 'object') entry.talk = { line: cleanText(item.talk.line, 40), type: cleanText(item.talk.type, 12), ctx: cleanText(item.talk.ctx, 20) };
       if (item.named === true) entry.named = true;
       if (item.ack === true) entry.ack = true;
+      if (item.direct === true) entry.direct = true;
       const ms = Math.round(Number(item.ms) || 0);
       if (ms >= 1000 && ms <= 20000) entry.ms = ms;
     }
@@ -166,6 +170,14 @@ class SpeechQueue {
       if (count > 1) entry.count = Math.min(99, count);
       if (/^(?:(?:rank|badge)-\d{1,2}|evolve-[2-6])$/.test(String(item.art || ''))) entry.art = String(item.art);
       if (item.later === true) entry.later = true;   // 用户点过「10 分钟后」、这次是重新举起（2026-12-05）
+      // 第二轮：等你确认卡上的「允许一次 / 拒绝」。请求号只留在主进程，渲染端只拿要批的全文给悬停看。
+      if (item.kind === 'session-wait' && item.approve && cleanText(item.approve.requestId, 160)) {
+        entry.approve = { requestId: cleanText(item.approve.requestId, 160), epoch: Number(item.approve.epoch) || 0,
+          submissionId: item.approve.submissionId == null ? null : String(item.approve.submissionId).slice(0, 200),
+          key: String(item.approve.key || '').slice(0, 400), full: String(item.approve.full == null ? '' : item.approve.full).slice(0, 600) };
+      }
+      // 不能在桌宠上批的审批（看不全、有风险）：原因单独一行显示，不被正文的 3 行截断吃掉（复审 P1-5）。
+      if (item.kind === 'session-wait' && item.approveNote) entry.approveNote = cleanText(item.approveNote, 60);
       if (this.current) { if (!this.current.ack) this.toDot(this.current); this.current = null; this.held = null; }
       this.pending.unshift(entry);
     } else if (entry.ack) this.pending.unshift(entry);   // 回应那句紧跟着用户的点击说，不排在别的闲聊后面
@@ -230,7 +242,8 @@ class SpeechQueue {
 
   toDot(item) {
     if (this.held && this.held.id === item.id) this.held = null;
-    const { until, at, ...rest } = item;
+    // 卡片上的审批按钮只在举着时有效：进小圆点时去掉请求信息，面板里只能「打开」（复审 P2-1：请求号不出主进程）。
+    const { until, at, approve: _approve, ...rest } = item;
     this.dots.push(item.notify ? { ...rest, at } : rest);   // 通知卡片收进小圆点后，面板里要显示几点到的
     if (item.kind !== 'chatter') this.unseen.add(item.id);
     while (this.dots.filter(item => item.kind !== 'reminder').length > this.keepDots) this.dots.splice(this.dots.findIndex(item => item.kind !== 'reminder'), 1);
@@ -314,6 +327,17 @@ class SpeechQueue {
 
   // 等你确认已处理（2026-12-05）：只撤这个会话的「在等你确认」卡片（正在说的、排队的、小圆点里的），
   // 同一会话答完、出错的通知不动。
+  // 只撤这一张（按卡片 id）：批完或过期后收卡，不误伤同一会话刚举起的下一张（复审 P1-2）。
+  dropId(id) {
+    const key = cleanText(id, 160);
+    if (!key) return false;
+    const before = this.pending.length + this.dots.length;
+    this.pending = this.pending.filter(item => item.id !== key);
+    this.dots = this.dots.filter(item => item.id !== key);
+    let changed = before !== this.pending.length + this.dots.length;
+    if (this.current && this.current.id === key) { this.current = null; this.held = null; changed = true; }
+    return changed;
+  }
   dropWait(sessionId) {
     const sid = cleanText(sessionId, 160);
     if (!sid) return false;
@@ -350,7 +374,7 @@ class SpeechQueue {
       bubble: this.current ? { id: this.current.id, kind: this.current.kind, title: this.current.title, until: Number.isFinite(this.current.until) ? this.current.until : null, sticky: this.current.sticky,
         ...(this.current.chips ? { chips: this.current.chips.map(c => ({ ...c })), held: !!this.held } : {}), ...(this.current.named ? { named: true } : {}),
         ...(this.current.notify ? { notify: true, text: this.current.text.slice(0, 400), tone: this.current.tone || '', cta: this.current.cta || '', count: this.current.count || 0, sessionId: this.current.sessionId,
-          held: !!this.held, ms: Number(this.current.dur) || this.notifyMs, at: this.current.at, ...(this.current.err === true ? { err: true } : {}), ...(this.current.art ? { art: String(this.current.art) } : {}), ...(this.current.later ? { later: true } : {}) } : {}) } : null,
+          held: !!this.held, ms: Number(this.current.dur) || this.notifyMs, at: this.current.at, ...(this.current.err === true ? { err: true } : {}), ...(this.current.art ? { art: String(this.current.art) } : {}), ...(this.current.later ? { later: true } : {}), ...(this.current.approve ? { approve: { full: this.current.approve.full } } : {}), ...(this.current.approveNote ? { approveNote: this.current.approveNote } : {}) } : {}) } : null,
       dots: this.dots.length,
       dotTones: dotTones(this.dots),
       finished: finishedSessions(this.current ? [...this.dots, this.current] : this.dots),

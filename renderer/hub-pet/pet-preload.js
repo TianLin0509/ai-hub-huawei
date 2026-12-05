@@ -29,6 +29,8 @@ contextBridge.exposeInMainWorld('hubPet', {
   dotReadAll: (ids) => ipcRenderer.send('hub-pet:dot-read-all', Array.isArray(ids) ? ids.slice(0, 200).map(id => String(id || '').slice(0, 160)) : []),
   cardMore: (id) => ipcRenderer.send('hub-pet:card-more', String(id || '').slice(0, 160)),
   cardLater: (id) => ipcRenderer.send('hub-pet:card-later', String(id || '').slice(0, 160)),
+  // 第二轮：等你确认卡上的「允许一次 / 拒绝」，action 只认 allow / deny，主进程核对后经 onCardResult 回报。
+  cardApprove: (id, action) => ipcRenderer.send('hub-pet:card-approve', { id: String(id || '').slice(0, 160), action: action === 'allow' || action === 'deny' ? action : '' }),
   onCardResult: (fn) => on('hub-pet:card-result', fn),
   // 2026-11-17：闲聊气泡下的回应按钮（up 喜欢 / down 少说 / snooze 久坐提醒晚 20 分钟）。
   reply: (id, choice) => ipcRenderer.send('hub-pet:reply', { id: String(id || '').slice(0, 160), choice: String(choice || '').slice(0, 12) }),

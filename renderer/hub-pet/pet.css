@@ -200,6 +200,20 @@ body.soft-gpu #evolve-wings, body.soft-gpu #sparks i, body.soft-gpu #halo { anim
 /* 成长卡片：金色点缀，右侧一枚徽章 */
 .ncard.growth { --accent: #d99a12; }
 .ncard.wait { --accent: var(--pet-ask); }
+/* round 2: allow-once / deny right on the waiting card (native Claude tool approvals only) */
+.ncard-approve { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin-top: 6px; }
+.ncard-approve[hidden] { display: none; }
+.ncard-approve button { border: 0; border-radius: 6px; padding: 0 11px; height: 24px; font: 600 12.5px/24px "Microsoft YaHei UI", "Microsoft YaHei", sans-serif; cursor: pointer; }
+.ncard-allow { background: var(--pet-ask); color: var(--pet-white); }
+.ncard-allow:hover { filter: brightness(1.08); }
+.ncard-deny { background: var(--pet-hover); color: var(--pet-ink); }
+.ncard-deny:hover { background: var(--pet-blue-soft); }
+.ncard-approve button:disabled { cursor: default; filter: none; opacity: .75; }
+.ncard-approve-msg { font-size: 12px; color: var(--pet-muted2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.ncard-approve-msg.ok { color: var(--pet-done-text); font-weight: 600; }
+.ncard-approve-msg.bad { color: var(--pet-err-text); flex-basis: 100%; white-space: normal; }
+.ncard-approve-msg.note { color: var(--pet-ask-text); flex-basis: 100%; white-space: normal; }
+.ncard-approve button:disabled:not(.busy) { opacity: .55; }
 .ncard-art { position: absolute; right: 12px; top: 30px; width: 46px; height: 46px; background: center / contain no-repeat; pointer-events: none; animation: art-pop 520ms cubic-bezier(.2, 1.5, .4, 1) 120ms both; }
 .ncard.has-art b, .ncard.has-art p { padding-right: 54px; }
 @keyframes art-pop { from { opacity: 0; transform: scale(.4) rotate(-18deg); } to { opacity: 1; transform: none; } }
@@ -249,6 +263,8 @@ body.meeting #layers { opacity: .72; }
 .lamp.asking { border-color: var(--pet-ask); background: var(--pet-ask); box-shadow: 0 0 0 0 var(--pet-ask-ring); animation: lamp-ask 1.6s ease-out infinite; }
 @keyframes lamp-ask { 0% { box-shadow: 0 0 0 0 var(--pet-ask-ring); } 70%, 100% { box-shadow: 0 0 0 6px var(--pet-ask-clear); } }
 body.soft-gpu .lamp.asking { animation: none; }
+/* Software compositing or low-overhead: running lamps and the busy ring stay still (each spin frame repaints the whole transparent window on the CPU, measured 60 paints/s). The blue top arc still reads as running. */
+body.soft-gpu .lamp.run, body.soft-gpu .busy i { animation: none; }
 .lamp.lit { animation: lamp-lit 500ms cubic-bezier(.2, 1.6, .4, 1); }
 @keyframes lamp-lit { 0% { transform: scale(1); } 40% { transform: scale(1.9); } 100% { transform: scale(1); } }
 .lamps:hover { box-shadow: 0 2px 10px rgba(20, 30, 50, .2), 0 0 0 1px rgba(52, 120, 246, .35); }

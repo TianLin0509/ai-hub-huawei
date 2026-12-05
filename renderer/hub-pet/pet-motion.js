@@ -161,7 +161,9 @@
     return { ...(prev || {}), ...incoming, lowPower: incoming.lowPower === true, waiting: Math.max(0, Number(incoming.waiting) || 0),
       mute: incoming.mute && typeof incoming.mute === 'object' && incoming.mute.title ? incoming.mute : null,
       // focus（专注 25 分钟，2026-12-05）同理：只在专注中带，省略＝没在专注。
-      focus: incoming.focus && typeof incoming.focus === 'object' && Number(incoming.focus.until) > 0 ? incoming.focus : null };
+      focus: incoming.focus && typeof incoming.focus === 'object' && Number(incoming.focus.until) > 0 ? incoming.focus : null,
+      // peekWhy（躲边原因）同理：只在躲着时带，省略＝清空（复审 P2-3）。
+      peekWhy: typeof incoming.peekWhy === 'string' ? incoming.peekWhy : '' };
   }
   // 多会话忙碌节奏（2026-12-05）：同时在跑的会话 ≥3 个时敲键盘快一点（每帧 110ms → 75ms）；
   // 安静档、低开销、软件渲染、减少动态效果（still / soft）时照旧 110ms。

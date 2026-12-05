@@ -6,7 +6,7 @@ const fs = require('fs');
 const path = require('path');
 const { ASSISTANT_ACTIONS, MODES, ROLES, SpeechQueue, chatterFor, decidePose, localDateKey, speakGate, weeklyNudge } = require('../core/hub-pet/state');
 const { applyReply, cleanName, noteSpoken, normalizePrefs, pickLine } = require('../core/hub-pet/talk');
-const { allowedRange, clampRest, clampTo, restRange, cubicOut, dockOf, flingPlan, flyAt, releasePlan, walkIntervals, walkPlan } = require('../core/hub-pet/motion');
+const { allowedRange, clampRest, clampTo, restRange, cubicOut, dockOf, flingPlan, flyAt, isThrow, releasePlan, walkIntervals, walkPlan } = require('../core/hub-pet/motion');
 const { CLICK_MODES, DBL_MODES, NOTIFY_MODES, SHOW_MODES, SCALE_MAX, SCALE_MIN, createSettingsStore, isUrgentNotice, parseBox, parseScale } = require('../core/hub-pet/settings');
 const { DEFAULT_ROLE, createRolePackStore } = require('../core/hub-pet/role-packs');
 const { createFullscreenWatch } = require('../core/hub-pet/fullscreen-watch');
@@ -24,6 +24,9 @@ const HEAD_ROOM = WIN_H - BODY;          // 身体上方留给气泡、提醒列
 const MARGIN = 24;
 const EDGE_CUT_MAX = 120;                // 告诉渲染端「窗口伸出屏幕」的宽度上限，见 edgeCut
 const PEEK_VISIBLE = 0.42;               // 躲边时露出身体的比例
+// 躲边时告诉用户为什么躲（2026-12-05 同事反馈「有时候出现，有时候又不见了」，以前看不出原因）：悬停露出的那一截、右键菜单状态行都写这句。
+const PEEK_WHY = '检测到全屏，先躲在边上（拖出来这次就不躲）';
+const PEEK_MENU = '全屏中先躲着，拖出来就不躲';   // 右键菜单状态行（宽 160px、最多两行）用短句，悬停露出的那一截仍用完整一句
 const NOTICE_LINGER_MS = 6000;           // 「只在提醒时出现」：提醒说完、处理完后再待 6 秒才躲回去（Issue #32）
 const DOT_LINGER_MS = 12000;             // 躲着时没开口、直接收进小圆点的提醒：等用户在电脑前时出来亮 12 秒角标
 const PRESENT_IDLE_SEC = 120;            // 键鼠 2 分钟内动过才算人在电脑前
@@ -47,6 +50,20 @@ const WALK_EVERY = [480000, 900000];
 const WALK_RETRY = [60000, 120000];
 const between = ([lo, hi]) => Math.round(lo + Math.random() * (hi - lo));
 
+// Chromium 自己退到软件合成时（显卡驱动被拉黑、远程桌面、虚拟机），没开兼容模式也一样是 CPU 在画每一帧（2026-12-05 同事反馈「桌宠好卡」）。
+// 以前只认「启动时关了硬件加速」，这种电脑上桌宠照显卡档排帧。刚启动那几秒显卡进程还没起来，状态会先报 software
+// （本机实测：ready 时 disabled_software，1.5 秒后 enabled），所以启动 SOFT_GRACE_MS 内不认；之后每次巡视按当时状态算。
+const SOFT_GRACE_MS = 10000;
+const MODULE_AT = Date.now();
+function softCompositing(app, t = Date.now(), since = MODULE_AT) {
+  if (t - since < SOFT_GRACE_MS) return false;
+  try {
+    const v = app && typeof app.getGPUFeatureStatus === 'function' ? app.getGPUFeatureStatus()?.gpu_compositing : '';
+    // 只认明确的软件或关闭状态；以后出现不认识的新状态时不降级（复审 P2-2）。
+    return typeof v === 'string' && /^(?:disabled|unavailable)_/.test(v);
+  } catch (_) { return false; }
+}
+
 function createHubPetController({
   BrowserWindow, BaseWindow = null, screen, ipcMain, Menu, powerMonitor, app,
   htmlPath, preloadPath, assetsDir, dataDir,
@@ -64,12 +81,15 @@ function createHubPetController({
   inMeeting = () => false,
   // r27d：isQuotaLow() → 当前账号额度是否快用完（main.js 按账号用量读数判断，每次轮询都问，切号/重置后自动熄）。
   isQuotaLow = () => false,
-  // softGpu() → 本次启动是否关了硬件加速（core/gpu-mode.js 判定，main-bootstrap 记在 process 上）。
-  softGpu = () => !!process.__hubGpuDisabledReason,
+  // softGpu() → 本次是否软件渲染：启动时关了硬件加速（core/gpu-mode.js 判定，main-bootstrap 记在 process 上），
+  // 或 Chromium 自己退到了软件合成（显卡驱动被拉黑、远程桌面、虚拟机，见 softCompositing）。
+  softGpu = () => !!process.__hubGpuDisabledReason || softCompositing(app),
   // lowOverhead() → 低开销模式是否开着（2026-11-23 P1 L3）：开着时渲染端静默省电，提醒气泡照常。
   lowOverhead = () => false,
   // getSelfLike() → 蒸馏自己的画像应用到桌宠时的精简内容 { catchphrases, examples, habits }，没勾「应用到桌宠」时 null（2026-11-28）。
   getSelfLike = () => null,
+  // respondApproval(sessionId, requestId, 'allow'|'deny') → { ok, error?, stale? }：卡片上直接批原生 Claude 的工具审批（第二轮）。
+  respondApproval = null,
   canShow = () => true, debug = false, watchFullscreen = true,
   logger = console, now = () => Date.now(),
   fetchImpl = globalThis.fetch, roleSources = null, autoRoleDelayMs = 2500,
@@ -263,13 +283,15 @@ function createHubPetController({
       if (!wantTop()) { if (win.isAlwaysOnTop?.() !== false) win.setAlwaysOnTop(false); return; }
       if (topBlocked() || !win.isVisible()) return;
       win.setAlwaysOnTop(true, TOP_LEVEL);
-      if (raise && !excursion) win.moveTop?.();
+      // 只在任务栏上走着（出去、回家）时不抬；走到窗口边上坐着那 5–40 秒照常抬（2026-12-05：以前整段走动都不抬，
+      // 坐下时被会议悬浮条之类的置顶窗盖住就一直在下面，直到走回家）。
+      if (raise && !(excursion && excursion.phase !== 'dwell')) win.moveTop?.();
     } catch (error) { topError = String(error && error.message || error); }
   }
   // 显示器变化、解锁 / 醒来：1.5 秒后抬一次；短时间内连着来的事件合成一次。
   const reTop = () => {
     if (reTopTimer) clearTimeout(reTopTimer);
-    reTopTimer = setTimeout(() => { reTopTimer = null; applyTop(true); }, RETOP_DELAY_MS);
+    reTopTimer = setTimeout(() => { reTopTimer = null; fitDisplays(); applyTop(true); }, RETOP_DELAY_MS);
     reTopTimer.unref?.();
   };
   // 置顶标记被系统或别的程序摘掉：按 1→2→4…→30 秒退避补回，不和对方来回抢成死循环；标记稳住后（复查时看到还在）退避归零。
@@ -284,7 +306,9 @@ function createHubPetController({
     applyTop(true);
   }
   function startTopWatch() {
-    stopTopWatch();
+    // 只重置复查定时器：换屏后 1.5 秒内切「总在最前」时，待执行的那次重摆、抬回不能被一起取消（2026-12-05 复审 P2-2）。
+    if (topTimer) clearInterval(topTimer);
+    topTimer = null;
     if (!wantTop()) return;
     topTimer = setInterval(topTick, TOP_RECHECK_MS);
     topTimer.unref?.();
@@ -296,6 +320,28 @@ function createHubPetController({
     topTimer = reTopTimer = restoreTimer = null; restoreDelay = RESTORE_MIN_MS;
   }
   const DISPLAY_EVENTS = ['display-added', 'display-removed', 'display-metrics-changed'];
+  // 拔副屏、改分辨率或缩放、任务栏挪位置之后（和抬回最前同一个 1.5 秒合并）：按现在的屏幕重新摆一次（2026-12-05）。
+  // 以前只抬层级不挪位置，桌宠可能留在已经没有的屏上或压在任务栏下，看起来就是「不见了」。
+  // 目标是存下的位置收进现有屏幕：副屏拔了就落到最近的屏上（不覆盖存的副屏位置，副屏插回来时回到原处）；没存过的回默认位置。
+  // 拖着、走动、躲边、动画中不动，等下一次事件或下次打开时再按存的位置摆。
+  // 拖着、走动、躲边、动画中来的显示器事件先记成「待补」，忙完后下一次巡视（evaluate）再补摆（2026-12-05 复审 P1、P2-1：
+  // 以前直接丢掉，全屏躲边时拔掉投影或远程桌面改分辨率，全屏结束就回到已经没有的屏上）。
+  let fitPending = false;
+  function fitDisplays() {
+    if (!alive()) return false;
+    if (drag || excursion || fullscreen || moveTimer) { fitPending = true; return false; }
+    fitPending = false;
+    const saved = settings.get().position;
+    const want = saved ? clampHome(saved) : defaultPosition();
+    savedDetached = !!saved && (want.x !== saved.x || want.y !== saved.y);
+    const cur = currentPos();
+    if (want.x === cur.x && want.y === cur.y) return false;
+    place(want);
+    dock = dockOf({ position: want, ...restCtx(want) });
+    lastSent = '';
+    evaluate();
+    return true;
+  }
   function ensureWindow() {
     if (alive()) return win;
     // 关着时换过形象：用新形象量过的透明边摆位置。
@@ -382,6 +428,7 @@ function createHubPetController({
   }
   function evaluateOnce() {
     if (!alive()) return;
+    if (fitPending && !drag && !excursion && !fullscreen && !moveTimer) { if (fitDisplays()) return; }   // 挪了的话 fitDisplays 已经重新 evaluate 过
     if (excursion) guardExcursion({ quiet: true });
     // 换了形象：量过的就直接用它的透明边（refit 里会再进 evaluate，boxRole 先改掉，不会绕圈）。
     if (boxRole !== currentRole()) {
@@ -413,7 +460,9 @@ function createHubPetController({
     const chatter = noticeMode ? null : chatterFor(talkMode, { now: t, idleSec, meeting: meetingNow(), doneAt: chatterTrack.doneAt }, chatterTrack, { name: s0.petName, prefs: s0.talkPrefs, recent: s0.talkRecent, ...(me ? { self: me } : {}) });
     if (chatter && speech.push(chatter)) settings.update({ talkRecent: noteSpoken(s0.talkRecent, chatter.talk.line) });
     if (!noticeMode && typeof askAssistant === 'function') { let pages = {}; try { pages = getPages?.() || {}; } catch (_) {} if (pages.assistant) { const nudge = weeklyNudge(talkMode, { now: t, idleSec }, chatterTrack); if (nudge) { remember(nudge); speech.push(nudge); } } }
+    if (noticeHintWanted) { if (!noticeOnly()) noticeHintWanted = false; else pushNoticeHint(); }
     speech.tick(gate);
+    if (noticeHintWanted && isNoticeHint(speech.current)) noticeHintWanted = false;   // 说出来了：照常说完再待几秒才躲
     const snap = speech.snapshot();
     pose = decidePose({ ...ctxBase, speaking: !!snap.bubble, speakingTone: snap.bubble && snap.bubble.tone, speakingKind: snap.bubble && snap.bubble.kind });
     const s = settings.get();
@@ -421,6 +470,8 @@ function createHubPetController({
     const state = {
       growth: growthView(),
       pose, role, roleVersion: (typeof roles.version === 'function' && roles.version(role)) || null, assetBase: roles.assetBase(role), mode: s.mode, dock: fullscreen ? 'right' : excursion ? null : dock, peeking: fullscreen, scale: scaleNow(),
+      // 躲边原因（2026-12-05）：只在躲着时带，平时状态逐字节不变。
+      ...(fullscreen ? { peekWhy: PEEK_WHY } : {}),
       // r27f：悬停快捷钮里「问」能不能就地提问（没接助理时改为打开助理页）；单击是逗它还是打开；正在走动。
       // 2026-12-05：悬停快捷钮里的「记待办」只在待办可用时出现。
       quickAsk: canAsk(), quickTodo: todoCard.available(), clickMode: s.clickMode === 'open' ? 'open' : 'play', walking: !!excursion,
@@ -455,6 +506,22 @@ function createHubPetController({
   // 「只在提醒时出现」：平时把窗口藏起来；有提醒、通知卡片（或用户正在拖、开着菜单和输入框）时放出来，
   // 说完、处理完再待 NOTICE_LINGER_MS 就躲回去。默认「一直在桌面」时什么都不做，和以前一样。
   const noticeOnly = () => settings.get().showMode === 'notice';
+  // 刚切到「只在提醒时出现」时说一句再躲（2026-12-05）：以前从右键菜单一切，几秒后桌宠就不见了，像是丢了；躲起来后右键菜单也够不着，
+  // 所以指到设置页。用 ack 句：不算开口次数、算「有话要说」（说完再待 6 秒才躲）。只在从「一直在」切过来时说。
+  // 这句没说出来之前桌宠不躲（复审 P2-3）：全屏、开会时说不了，或前面有句常驻的挡着被丢掉，就留在外面，每次巡视再排一次，说出来为止；
+  // 切回「一直在」就作罢。安静档、静音、专注不挡它（direct，见 state.js speakGate）。
+  let noticeHintWanted = false, noticeHintSeq = 0;
+  const NOTICE_HINT = '好，平时我先躲起来，有提醒再出来。想让我一直在，到「助理 → 设置 → 桌宠」改回来';
+  const isNoticeHint = item => !!item && String(item.id || '').startsWith('notice-mode-');
+  function pushNoticeHint() {
+    if (isNoticeHint(speech.current) || (speech.pending || []).some(isNoticeHint)) return;
+    speech.push({ id: 'notice-mode-' + now() + '-' + (++noticeHintSeq), kind: 'chatter', ack: true, direct: true, ms: 6000, title: NOTICE_HINT });
+  }
+  function hintNoticeMode(prevMode) {
+    if (prevMode === 'notice' || !noticeOnly() || !alive()) return;
+    noticeHintWanted = true;
+    pushNoticeHint();
+  }
   let outTimer = null;
   function todoCardOpen() { try { return !!todoCard.visible(); } catch (_) { return false; } }
   function applyShowMode({ idleSec = 0 } = {}) {
@@ -481,7 +548,7 @@ function createHubPetController({
       else if (present) { speech.markDotsSeen(); outUntil = Math.max(outUntil, t + DOT_LINGER_MS); }
     }
     // 用户正在用（拖着、开着菜单或输入框、读着详情面板或待办卡片）算忙：忙完再从头倒数。
-    const busy = !!drag || askOpen || !!excursion || panelOpen || todoCardOpen() || (menuAlive() && menuWin.isVisible());
+    const busy = !!drag || askOpen || !!excursion || panelOpen || todoCardOpen() || (menuAlive() && menuWin.isVisible()) || noticeHintWanted;
     if (busy) outUntil = Math.max(outUntil, t + NOTICE_LINGER_MS);
     const want = busy || t < outUntil;
     if (want && hiddenByMode) { hiddenByMode = false; win.showInactive(); }
@@ -722,7 +789,9 @@ function createHubPetController({
       out.push({ id, title: String(title || '').slice(0, 40), st, ...(at > 0 ? { at } : {}), ...(hint ? { hint } : {}) });
     };
     // 等你确认（2026-12-05）：停在审批或提问上的会话排最前，亮「等你」灯，不再混在转圈灯里。
-    for (const w of sessionsWaiting() || []) { const wid = String((w && w.id) || ''); add(wid, live?.get(wid)?.title || (w && w.title), 'ask', { at: waitSince.get(wid.slice(0, 160))?.at, hint: w && w.hint }); }
+    // 第二轮「谁最需要我」：几个会话同时在等时，等得最久的排最前（第一盏灯就是该先处理的）。
+    const waitAt = w => { const r = waitSince.get(String((w && w.id) || '').slice(0, 160)); return r ? r.at : Infinity; };
+    for (const w of (sessionsWaiting() || []).slice().sort((a, b) => waitAt(a) - waitAt(b))) { const wid = String((w && w.id) || ''); add(wid, live?.get(wid)?.title || (w && w.title), 'ask', { at: waitSince.get(wid.slice(0, 160))?.at, hint: w && w.hint }); }
     for (const s of list) { const sid = String((s && s.id) || ''); add(sid, live?.get(sid)?.title || (s && s.title), 'run', { at: live?.get(sid)?.startedAt }); }
     for (const f of finished || []) {
       if (live) {
@@ -737,7 +806,13 @@ function createHubPetController({
   // 会话停在权限审批或提问上：灯变成「等你」；持续 WAIT_NUDGE_MS 还没人处理、且用户不在 Hub 窗口里时，
   // 桌宠举一张「在等你确认」的卡片（每次等待只说一次，点卡片直达）。处理掉以后卡片和小圆点里的这条自动撤下。
   const WAIT_NUDGE_MS = 15000;
-  const waitSince = new Map();   // 会话 id → { at: 开始等的时刻, nudged: 说过没有 }
+  const waitSince = new Map();   // 会话 id → { at: 开始等的时刻, nudged: 说过没有, key: 卡上那条审批的请求号 }
+  // 刚在桌宠卡片上批过这个会话的一条审批（1 分钟内）：它接着来的审批只等 1.2 秒就举卡，不再等 15 秒。
+  // 按会话记（复审 P2-4）：别的会话的新审批照常等 15 秒。1.2 秒让「✓ 已允许」那张先演完，新卡按钮渲染端另有防连点。
+  const approveStreak = new Map();   // 会话 id → 截止时刻
+  const APPROVE_STREAK_MS = 60000, APPROVE_NEXT_MS = 1200;
+  let waitSeq = 0;
+  const approveTimers = new Set();   // 批完 / 过期后收卡的定时器，桌宠关掉时一并取消（复审 P2-4）
   // 读不到会话列表（偶发抛错）时返回 null：这一轮不清记录、不撤卡片，免得下一轮又从头计 15 秒再弹一次。
   function sessionsWaiting() {
     if (Array.isArray(overrides.waiting)) return overrides.waiting;
@@ -768,15 +843,34 @@ function createHubPetController({
       if (!id) continue;
       ids.add(id);
       let rec = waitSince.get(id);
+      // 同一会话换了一条审批（上一条批完紧接着下一条）：按新的一条重新计时，旧卡片收掉，免得按钮还指着已结束的请求。
+      const approve = w && w.approve && w.approve.requestId ? w.approve : null;
+      // 记账键带上轮次和提交号：重连或换了一轮后同名的请求也算新的一条（复审 P1-1）。
+      const key = approve ? `${approve.requestId}#${Number(approve.epoch) || 0}#${approve.submissionId == null ? '' : approve.submissionId}` : '';
+      if (rec && rec.key !== key) { if (rec.nudged) speech.dropWait?.(id); rec = null; }
       // 终端会话的记账带着「从何时开始等」，桌宠重开或晚看到时按真实开始时刻算。
-      if (!rec) { const since = Number(w && w.since) || 0; rec = { at: since > 0 && since <= t ? since : t, nudged: false }; waitSince.set(id, rec); }
-      if (rec.nudged || t - rec.at < WAIT_NUDGE_MS || hubFocused()) continue;
+      if (!rec) { const since = Number(w && w.since) || 0; rec = { at: since > 0 && since <= t ? since : t, nudged: false, key }; waitSince.set(id, rec); }
+      // 刚在桌宠上批过一条：接着来的审批不再等 15 秒，人还在桌宠这儿。
+      const wait = approve && t < (approveStreak.get(id) || 0) ? APPROVE_NEXT_MS : WAIT_NUDGE_MS;
+      if (rec.nudged || t - rec.at < wait || hubFocused()) continue;
       // 回执选了右下角小卡时桌宠不说，也不再每轮重试。这里在 evaluate 里面：直接入队，不走 onNotice（它会重入 evaluate）。
       rec.nudged = true;
       const title = String((w && w.title) || '会话').slice(0, 40);
       const hint = String((w && w.hint) || '').slice(0, 80);
-      const item = { id: `wait:${id}:${rec.at}`, kind: 'session-wait', notify: true, sessionId: id, cta: '去处理', at: t,
+      // 卡片 id 带自增序号：同一毫秒换了一条请求也不会撞上「说过」被吞掉（复审 P1-3）。
+      const item = { id: `wait:${id}:${rec.at}:${++waitSeq}`, kind: 'session-wait', notify: true, sessionId: id, cta: '去处理', at: t,
         title: `「${title}」在等你确认`, text: hint ? `它在问：${hint}` : '它停在权限确认或提问上，你处理完它才会接着跑。' };
+      if (approve) {
+        const short = String(approve.short || '').slice(0, 170);
+        if (short) item.text = `它要${short}`;
+        // 看不全或有风险（删文件、强推、下载即执行、改密钥文件……）：说清原因，不给按钮，只留「去处理」。
+        if (approve.blocked) item.approveNote = String(approve.blocked).slice(0, 60);
+        else if (typeof respondApproval === 'function') {
+          item.approve = { requestId: String(approve.requestId).slice(0, 160), epoch: Number(approve.epoch) || 0,
+            submissionId: approve.submissionId == null ? null : String(approve.submissionId), key, full: String(approve.full || '').slice(0, 600) };
+          item.cta = '去 Hub 看';
+        }
+      }
       if (!petTakes(item)) continue;
       remember(item);
       if (speech.push(item)) pettedAt = clock();   // 打盹时也醒过来说
@@ -866,7 +960,8 @@ function createHubPetController({
         const to = peekTarget(pos);
         animateTo([{ from: pos, to, durationMs: 420 }], () => send('hub-pet:motion', { phase: 'land', impact: 0.2 }));
       } else if (peekFrom) {
-        const back = peekFrom;
+        // 躲边期间屏幕可能变了（拔投影、改分辨率）：回去的位置先收进现有屏幕。
+        const back = clampHome(peekFrom);
         peekFrom = null;
         animateTo([{ from: currentPos(), to: back, durationMs: 420 }], () => { send('hub-pet:motion', { phase: 'land', impact: 0.4 }); evaluate(); });
       }
@@ -919,6 +1014,8 @@ function createHubPetController({
     const near = !fullscreen && !drag && dx * dx + dy * dy < r * r;
     const key = near ? (dx >= 0 ? 'right' : 'left') : '';
     if (key === nearKey) return;
+    // 鼠标凑近桌宠时当场抬回最前（2026-12-05）：被别的置顶窗盖住时不用等每 6 秒一次的复查，伸手去找它就出来；只在进入时抬一次。
+    if (key && !nearKey) applyTop(true);
     nearKey = key;
     send('hub-pet:near', { near, side: dx >= 0 ? 1 : -1 });
   }
@@ -995,7 +1092,8 @@ function createHubPetController({
     const prev = drag.samples[drag.samples.length - 1];
     const lastWant = drag.lastWant || prev;
     drag.lastWant = want;
-    if (pos.x === prev.x && pos.y === prev.y && t - prev.t < 100) return;
+    // 手停住超过 40ms 就记一个静止点（2026-12-05 复审 P1-1：以前 100ms 才记，停手 60–99ms 后松开时，判断「甩」的最后 60ms 里没有静止点）。
+    if (pos.x === prev.x && pos.y === prev.y && t - prev.t < 40) return;
     // 多屏限位范围变了（比如拖过不等高屏的拐角）时窗口会被收一下，这一下比鼠标走得远，不能算成甩的速度：从这一帧重新计速。
     // 单屏限位范围固定，窗口位移不会超过鼠标位移，不受影响。
     if (Math.abs(pos.x - prev.x) > Math.abs(want.x - lastWant.x) + 1 || Math.abs(pos.y - prev.y) > Math.abs(want.y - lastWant.y) + 1) drag.samples = [];
@@ -1022,17 +1120,19 @@ function createHubPetController({
     }
     pettedAt = clock();
     const position = currentPos();
-    // 甩出去（够快）：沿抛物线落到任务栏上；慢慢放下：照旧原地停住（只滑一小段、离边近就贴边）。
+    // 甩出去（手还在动、一直很快、不是往上为主，见 motion.js isThrow）：沿抛物线落到任务栏上；
+    // 其余都是「放」：拖到哪停哪（只顺势滑一小段、离边 28 DIP 内贴边），不擅自掉回底边（2026-12-05 同事反馈）。
     const args = { samples: d.samples, position, ...restCtx(position) };
-    const plan = flingPlan(args) || releasePlan(args);
+    const plan = (isThrow(d.samples, Date.now(), { from: { x: d.start.x - d.offset.x, y: d.start.y - d.offset.y } }) && flingPlan(args)) || releasePlan(args);
     send('hub-pet:motion', { phase: 'release', speed: plan.speed, vx: plan.vx, vy: plan.vy });
     if (plan.fling) send('hub-pet:motion', { phase: 'fly', durationMs: plan.steps[0].durationMs, vx: plan.vx });
     lastRelease = { speed: Math.round(plan.speed), samples: d.samples.length, steps: plan.steps.map(st => st.kind), dock: plan.dock, fling: !!plan.fling, final: plan.final };
+    // 先存落点再播动画：滑行、贴边途中恰好进全屏躲边时动画会被打断，落点照样记住（复审 P2-3）。
+    settings.update({ position: plan.final });
+    savedDetached = false;
     animateTo(plan.steps, () => {
       place(plan.final); // 没有动画步骤但限位改了位置时，窗口也要落到保存的那个位置
       dock = plan.dock;
-      settings.update({ position: plan.final });
-      savedDetached = false;
       send('hub-pet:motion', { phase: 'land', impact: plan.fling ? plan.impact : Math.min(1, 0.35 + plan.speed / 2400) });
       lastSent = '';
       evaluate();
@@ -1104,6 +1204,42 @@ function createHubPetController({
     cardResult('more', id, true);
     handleClick('dot');
     return true;
+  }
+  // 卡片「允许一次 / 拒绝」（第二轮）：只认用户点的那张卡、卡上记的那条请求；主进程再核对请求还在，过期就说清楚不假装成功。
+  let approving = '';
+  async function cardApprove(id, action) {
+    const item = isCard(id) ? speech.current : null;
+    if (!item || item.kind !== 'session-wait' || !item.approve || (action !== 'allow' && action !== 'deny') || approving) {
+      return cardResult('approve', id, false);
+    }
+    approving = item.id;
+    let r;
+    try { r = await respondApproval(item.sessionId, item.approve.requestId, action, { epoch: item.approve.epoch, submissionId: item.approve.submissionId }); }
+    catch (e) { r = { ok: false, error: String((e && e.message) || e) }; }
+    finally { approving = ''; }
+    const ok = !!(r && r.ok);
+    send('hub-pet:card-result', { action: 'approve', id: String(id || '').slice(0, 160), ok, choice: action,
+      ...(ok ? {} : { error: String((r && r.error) || '没成功').slice(0, 80), stale: !!(r && r.stale) }) });
+    if (ok) {
+      approveStreak.set(item.sessionId, clock() + APPROVE_STREAK_MS);
+      if (approveStreak.size > 50) approveStreak.delete(approveStreak.keys().next().value);
+    }
+    // 批成了（让「✓ 已允许」留 0.7 秒）或请求已过期（让原因留 1.6 秒）：只撤这一张卡（含它被顶进小圆点的情况），
+    // 记账仍是这一条时清掉，同一会话还在等的按新的一次重新计时、重新举卡；同会话已经举起的下一张不受影响（复审 P1-2）。
+    if (ok || (r && r.stale)) {
+      const sid = item.sessionId, cardKey = item.approve.key;
+      item.ack = true;   // 这 0.7 / 1.6 秒里被别的通知顶掉，也不进小圆点
+      const timer = setTimeout(() => {
+        approveTimers.delete(timer);
+        if (!alive()) return;
+        const rec = waitSince.get(sid);
+        if (rec && rec.key === cardKey) waitSince.delete(sid);
+        if (speech.dropId?.(item.id)) evaluate();
+      }, ok ? 700 : 1600);
+      timer.unref?.();
+      approveTimers.add(timer);
+    }
+    return ok;
   }
   // 卡片「10 分钟后」（2026-12-05）：收起、不进小圆点，10 分钟后同一条重新举起，抬头带「稍后提醒」。
   // 只在内存里等，Hub 退出或桌宠关掉就算了；这期间在 Hub 里看过那个会话也不再举。
@@ -1409,7 +1545,7 @@ function createHubPetController({
     const dots = speech.snapshot().dots;
     const quietHour = s.quietUntil > t;
     const running = sessionsRunning();
-    const status = [running ? `${running} 个会话在跑` : (POSE_TEXT[pose] || ''), dots ? `${dots} 条没看` : '', s.mode === 'quiet' ? '只亮小圆点' : meetingNow() ? '开会中，只亮小圆点' : ''].filter(Boolean).join(' · ');
+    const status = [fullscreen ? PEEK_MENU : running ? `${running} 个会话在跑` : (POSE_TEXT[pose] || ''), dots ? `${dots} 条没看` : '', s.mode === 'quiet' ? '只亮小圆点' : meetingNow() ? '开会中，只亮小圆点' : ''].filter(Boolean).join(' · ');
     // 快捷入口（2026-11-09）：问助理、翻没看的通知、会议室。
     let pages = {};
     try { pages = getPages?.() || {}; } catch (_) {}
@@ -1526,7 +1662,7 @@ function createHubPetController({
     else if (a.type === 'quietHour') settings.update({ quietUntil: a.value ? t + 3600000 : 0 });
     else if (a.type === 'focus') startFocus(!!a.value);   // 手动结束专注不撒花、不提醒
     else if (a.type === 'silentToday') settings.update({ silentDate: a.value ? localDateKey(t) : '' });
-    else if (a.type === 'showMode') settings.update({ showMode: a.value ? 'notice' : 'always' });
+    else if (a.type === 'showMode') { const prev = settings.get().showMode; settings.update({ showMode: a.value ? 'notice' : 'always' }); hintNoticeMode(prev); }
     else if (a.type === 'alwaysTop') { settings.update({ alwaysTop: !!a.value }); topChanged(); }
     else if (a.type === 'role' && typeof a.role === 'string' && roles.installed(a.role)) settings.update({ role: a.role });
     else return;
@@ -1583,6 +1719,7 @@ function createHubPetController({
     'hub-pet:dot-read-all': (event, ids) => { if (fromPet(event) && readAllDots(ids)) evaluate(); },
     'hub-pet:card-more': (event, id) => { if (fromPet(event)) cardMore(id); },
     'hub-pet:card-later': (event, id) => { if (fromPet(event)) cardLater(id); },
+    'hub-pet:card-approve': (event, req) => { if (fromPet(event)) cardApprove(String((req && req.id) || '').slice(0, 160), String((req && req.action) || '')); },
     'hub-pet:dismiss': (event) => {
       if (!fromPet(event)) return;
       const item = speech.takeCurrent();
@@ -1747,7 +1884,9 @@ function createHubPetController({
       const saved = settings.get().position;
       if (saved && !('position' in clean)) clean.position = convertSaved(saved, g0, geom(scale));
     }
+    const prevShow = settings.get().showMode;
     settings.update(clean, { persist: !live });
+    if ('showMode' in clean) hintNoticeMode(prevShow);
     if (clean.position === null) savedDetached = false;
     if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
     if (live && settings.isDirty()) {
@@ -1886,6 +2025,9 @@ function createHubPetController({
     if (!started) return;
     started = false;
     waitSince.clear();   // 关掉再开：按那时的等待重新计时，不沿用旧的「说过」
+    approveStreak.clear();
+    for (const timer of approveTimers) clearTimeout(timer);
+    approveTimers.clear();
     if (introTimer) { clearTimeout(introTimer); introTimer = null; }
     abortExcursion();
     for (const [ev, fn] of POWER_EVENTS) { try { powerMonitor?.removeListener?.(ev, fn); } catch (_) {} }
@@ -1955,4 +2097,4 @@ function createHubPetController({
     _restoreRememberedRole: restoreRememberedRole, _autoRole: () => ({ ...autoRole }) };
 }
 
-module.exports = { BODY, INSET, SCALE_MAX, SCALE_MIN, WIN_H, WIN_W, createHubPetController };
+module.exports = { BODY, INSET, SCALE_MAX, SCALE_MIN, WIN_H, WIN_W, createHubPetController, softCompositing };

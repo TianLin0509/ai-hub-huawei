@@ -13,12 +13,12 @@ const SNAP_MS = 190;
 function cubicOut(t) { const u = 1 - Math.min(1, Math.max(0, t)); return 1 - u * u * u; }
 
 // samples：[{ t, x, y }]（窗口左上角，DIP），按时间顺序。
-function releaseVelocity(samples = []) {
+function releaseVelocity(samples = [], windowMs = SAMPLE_WINDOW_MS) {
   if (samples.length < 2) return { vx: 0, vy: 0, speed: 0 };
   const last = samples[samples.length - 1];
   let first = samples[samples.length - 2];
   for (let i = samples.length - 2; i >= 0; i--) {
-    if (last.t - samples[i].t > SAMPLE_WINDOW_MS) break;
+    if (last.t - samples[i].t > windowMs) break;
     first = samples[i];
   }
   const dt = Math.max(1, last.t - first.t) / 1000;
@@ -172,6 +172,37 @@ const GRAVITY = 2600;     // DIP/s²
 const AIR_DRAG = 1.6;     // 1/s
 const FLY_MAX_MS = 1400;
 
+// 「甩」还是「放」（2026-12-05 同事反馈「向上拖，松手后最后还是滑到下面」）：
+// 以前松手前 180ms 平均快过 900 DIP/s 就算甩，沿抛物线落回任务栏。正常拖一把（180ms 挪 162 DIP）就过线，
+// 往上拖到屏幕中间、手还没停稳就松开，桌宠先往上飞一下再掉回底边，看起来就是「拖上去又滑下来」。
+// 现在三条都满足才算甩：① 松手那一刻手还在动（最后一个采样离松手不超过 THROW_STALE_MS）；
+// ② 最后 180ms 和最后 60ms 都快过 THROW_SPEED（一直在加速甩出去，不是拖到位后减速放下）；
+// ③ 方向不是以往上为主（往上甩的人想把它放高处，不该掉回底边）。不算甩的交给 releasePlan：原地停（最多顺势滑 52 DIP）。
+const THROW_SPEED = 1600;
+const THROW_RECENT_MS = 60;
+const THROW_STALE_MS = 50;
+const THROW_SPAN_MS = 40;
+const THROW_RISE = 120;
+// from：这次拖动开始时窗口的位置（可选）。整次拖动往上抬了 THROW_RISE 以上的，也不算甩：用户是在把它往高处放（复审 P1-2）。
+function isThrow(samples = [], releasedAt = NaN, { from = null } = {}) {
+  if (!Array.isArray(samples) || samples.length < 2) return false;
+  const last = samples[samples.length - 1];
+  if (Number.isFinite(releasedAt) && (releasedAt < last.t || releasedAt - last.t > THROW_STALE_MS)) return false;
+  // 时间必须往前走（系统校时回拨时不算甩）。
+  for (let i = 1; i < samples.length; i++) if (!(samples[i].t >= samples[i - 1].t)) return false;
+  const all = releaseVelocity(samples);
+  if (all.speed < THROW_SPEED) return false;
+  // 最后 60ms 内的采样要跨够 THROW_SPAN_MS：停手后松开时的一两个像素微抖、两个只差 0–1ms 的采样，
+  // 会被算成上千 DIP/s 的假高速（2026-12-05 复审 P1-1：停手 64ms 加 2px 抖动被甩回底边）。拖动卡顿、采样稀疏时宁可不甩。
+  const recent = samples.filter(s => last.t - s.t <= THROW_RECENT_MS);
+  const tail = releaseVelocity(recent, THROW_RECENT_MS);
+  if (recent.length < 2 || last.t - recent[0].t < THROW_SPAN_MS || tail.speed < THROW_SPEED) return false;
+  if (from && Number.isFinite(from.y) && from.y - last.y > THROW_RISE) return false;
+  // 最后 180ms 和最后 60ms 都不能以往上为主：L 形收尾（先横拖、最后往上一提）也是在往高处放（复审 P1-2）。
+  const notUp = v => v.vy >= -0.5 * Math.abs(v.vx);
+  return notUp(all) && notUp(tail);
+}
+
 // 飞行中 tMs 时刻窗口左上角的位置。
 function flyAt(step, tMs) {
   const t = Math.min(step.durationMs, Math.max(0, tMs)) / 1000;
@@ -322,4 +353,4 @@ function dockOf({ position, area, size, inset, displays, body }) {
   return null;
 }
 
-module.exports = { EDGE_TOL, edgeInfo, relaxedRange, restRange, clampRest, FLING_SPEED, GRAVITY, MIN_SPEED, MAX_SLIDE, SNAP_DISTANCE, SNAP_MS, WALK_MAX, WALK_MIN, WALK_SPEED, allowedRange, clampTo, cubicOut, dockOf, flingPlan, flyAt, releasePlan, releaseVelocity, walkIntervals, walkPlan };
+module.exports = { THROW_SPEED, isThrow, EDGE_TOL, edgeInfo, relaxedRange, restRange, clampRest, FLING_SPEED, GRAVITY, MIN_SPEED, MAX_SLIDE, SNAP_DISTANCE, SNAP_MS, WALK_MAX, WALK_MIN, WALK_SPEED, allowedRange, clampTo, cubicOut, dockOf, flingPlan, flyAt, releasePlan, releaseVelocity, walkIntervals, walkPlan };

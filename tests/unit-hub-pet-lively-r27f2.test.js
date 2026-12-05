@@ -171,6 +171,8 @@ test('审查第 2 项：锁屏、睡眠期间不排下一次、也不能强行�
   assert.equal(r.power.listenerCount('resume'), 0);
 });
 
+// 2026-12-05 起控制器只在 isThrow 为真时才调 flingPlan：往上为主或慢于 1600 DIP/s 的组合实际走不到这里，
+// 这条保留为 flingPlan 抛物线本身的几何回归（落点、全程在屏内、最后一帧＝保存位置）。
 test('审查第 3 项：往上甩、高屏（4K 150%/200%、竖屏）最后一帧就在任务栏上沿，和保存的位置一致', () => {
   const size = h => ({ width: WIN_W, height: h });
   for (const height of [700, 1000, 1040, 1392, 2112, 2560, 3792]) {
@@ -204,7 +206,7 @@ test('审查第 3 项：往上甩、高屏（4K 150%/200%、竖屏）最后一�
   assert.equal(flyAt(p.steps[0], p.steps[0].durationMs).y, p.final.y);
 });
 
-test('审查第 3 项：真实控制器向上甩到高屏，窗口最后停的位置＝存下的位置', t => {
+test('审查第 3 项：真实控制器在高屏半空横着甩，窗口最后停的位置＝存下的位置', t => {
   // r40：拖动采样和落地动画都按 Date.now() 计时、由 setInterval 驱动。以前用真实 sleep 推光标，
   // Windows 计时器 15.6ms 一格、负载一高 sleep(20) 就被拉长，光标实际变慢（实测 882 < 900 DIP/s），单跑 3 次挂 2 次。
   // 改成模拟时钟：时间只按这里写的毫秒数走，每 1ms 推一步，计时器按各自到点的时刻触发，结果和机器快慢无关。
@@ -212,11 +214,17 @@ test('审查第 3 项：真实控制器向上甩到高屏，窗口最后停的�
   const advance = ms => { for (let i = 0; i < ms; i++) t.mock.timers.tick(1); };
   const r = rig(t, { area: { x: 0, y: 0, width: 2560, height: 2112 } });
   const home = r.c.getWindow().getBounds();
-  r.dbg({ op: 'cursor', pos: { x: home.x + 140, y: 900 } });
+  // 2026-12-05 起往上为主的甩、或这次拖动先往上抬过 120 DIP 再甩，都不落回任务栏（见 unit-hub-pet-bugs-1205）。
+  // 高屏落地这条改成两次：先慢慢拖到高处放下（不算甩，停在半空），再从那里横着快速一甩（2000 DIP/s，松手时手还在动）。
+  r.dbg({ op: 'cursor', pos: { x: home.x + 140, y: home.y + 250 } });
   r.ipcMain.emit('hub-pet:press', r.pet(), { target: 'pet' });
-  // 慢慢拖到 y≈760（窗口，500 DIP/s），再快速往上一甩（1500 DIP/s）
-  for (let y = 900; y >= 760; y -= 20) { r.dbg({ op: 'cursor', pos: { x: home.x + 140, y } }); advance(40); }
-  for (let y = 740; y >= 560; y -= 30) { r.dbg({ op: 'cursor', pos: { x: home.x + 140, y } }); advance(20); }
+  for (let y = home.y + 250; y >= 760; y -= 20) { r.dbg({ op: 'cursor', pos: { x: home.x + 140, y } }); advance(40); }
+  advance(200);
+  r.ipcMain.emit('hub-pet:release', r.pet());
+  advance(600);
+  assert.equal(r.dbg({ op: 'state' }).lastRelease.fling, false, '慢慢放下停在高处');
+  r.ipcMain.emit('hub-pet:press', r.pet(), { target: 'pet' });
+  for (let i = 1; i <= 8; i++) { r.dbg({ op: 'cursor', pos: { x: home.x + 140 - i * 40, y: 760 } }); advance(20); }
   r.ipcMain.emit('hub-pet:release', r.pet());
   const rel = r.dbg({ op: 'state' }).lastRelease;
   assert.equal(rel && rel.fling, true, '算甩：' + JSON.stringify(rel));

@@ -14,6 +14,8 @@ function buildScript(parentPid, intervalSec, { foreground = false } = {}) {
       '[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();',
       '[DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);',
       '[DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);',
+      '[DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);',
+      '[DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h, int i);',
       '[DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);',
       '[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder s, int n);',
       '[DllImport("user32.dll")] public static extern IntPtr MonitorFromWindow(IntPtr h, uint flags);',
@@ -31,9 +33,11 @@ function buildScript(parentPid, intervalSec, { foreground = false } = {}) {
     '    $h = [HubPet.Fg]::GetForegroundWindow()',
     '    if ($h -eq [IntPtr]::Zero -or [HubPet.Fg]::IsIconic($h) -or -not [HubPet.Fg]::IsWindowVisible($h)) { $f = "F desk"; $w = "W desk" }',
     '    else {',
-    '      $sb = New-Object System.Text.StringBuilder 64',
-    '      if ([HubPet.Fg]::GetClassName($h, $sb, 64) -le 0) { throw "window class unavailable" }',
+    '      $sb = New-Object System.Text.StringBuilder 256',
+    '      if ([HubPet.Fg]::GetClassName($h, $sb, 256) -le 0) { throw "window class unavailable" }',
     "      if ($sb.ToString() -in @('Progman', 'WorkerW', 'Shell_TrayWnd', 'Shell_SecondaryTrayWnd')) { $f = 'F desk'; $w = 'W desk' }",
+    // Win11 的 Alt+Tab 切换器、任务视图是铺满整屏的系统浮层，按下就成了前台：不算全屏（2026-12-05 同事反馈「时隐时现」）。
+    "      elseif ($sb.ToString() -in @('XamlExplorerHostIslandWindow', 'MultitaskingViewFrame', 'TaskSwitcherWnd', 'ForegroundStaging')) { $f = 'F shell'; $w = 'W unknown' }",
     '      else {',
     '        $r = New-Object HubPet.Fg+RECT',
     '        if (-not [HubPet.Fg]::GetWindowRect($h, [ref]$r)) { throw "window rect unavailable" }',
@@ -47,6 +51,11 @@ function buildScript(parentPid, intervalSec, { foreground = false } = {}) {
     // 用完整屏幕 Monitor，不用扣掉任务栏的 Work；普通最大化不算全屏。
     '        $m = $mi.Monitor',
     '        $f = "F win $($r.L) $($r.T) $($r.R) $($r.B) $($m.L) $($m.T) $($m.R) $($m.B)"',
+    // 普通最大化（带标题栏或可拉伸边框）不算全屏：任务栏设成自动隐藏时，最大化窗口的可见边界正好等于整块屏幕，
+    // 以前会被当成全屏，桌宠一切到最大化窗口就躲到边上、切走又回来（2026-12-05 同事反馈「时隐时现」）。
+    // 真全屏（浏览器 F11、PPT 放映、视频全屏）都去掉了标题栏和边框，照旧算。
+    '        $st = [HubPet.Fg]::GetWindowLong($h, -16)',
+    '        if ([HubPet.Fg]::IsZoomed($h) -and ((($st -band 0x00C00000) -eq 0x00C00000) -or (($st -band 0x00040000) -ne 0))) { $f = "F max $($r.L) $($r.T) $($r.R) $($r.B)" }',
     '      }',
     '      if ($h -ne [HubPet.Fg]::GetForegroundWindow()) { $f = "F unknown"; $w = "W unknown" }',
     '    }',
@@ -76,7 +85,7 @@ function encode(script) { return Buffer.from(script, 'utf16le').toString('base64
 
 function createFullscreenWatch({ onChange, onSample, platform = process.platform, spawnFn = spawn, intervalSec = 3, logger = console, foreground = false,
   setTimeoutFn = setTimeout, clearTimeoutFn = clearTimeout } = {}) {
-  let child = null, fullscreen = false, fg = null, stopped = true, staleTimer = null;
+  let child = null, fullscreen = false, fg = null, stopped = true, staleTimer = null, lastRect = null;
   function setFullscreen(next, monitorRect = null) {
     const changed = next !== fullscreen;
     fullscreen = next;
@@ -86,7 +95,7 @@ function createFullscreenWatch({ onChange, onSample, platform = process.platform
     } catch (error) { logger.warn?.('[hub-pet] fullscreen handler', error.message); }
   }
   function clearStale() { if (staleTimer !== null) clearTimeoutFn(staleTimer); staleTimer = null; }
-  function reset() { clearStale(); fg = null; setFullscreen(false); }
+  function reset() { clearStale(); fg = null; lastRect = null; setFullscreen(false); }
   function handleLine(line) {
     const text = String(line).trim();
     if (text.startsWith('W ')) {
@@ -97,8 +106,10 @@ function createFullscreenWatch({ onChange, onSample, platform = process.platform
       } else fg = { kind: p[1] === 'desk' ? 'desk' : 'unknown', at: Date.now() };
       return;
     }
-    const monitorRect = fullscreenMonitorRect(text);
-    setFullscreen(monitorRect !== null, monitorRect);
+    // Alt+Tab 切换器、任务视图当前台（F shell）：沿用上一次的全屏判断。真全屏里按 Alt+Tab 不让桌宠先弹出来再躲回去，
+    // 平时按 Alt+Tab 也不躲（2026-12-05 复审 P2-1）。
+    if (text === 'F shell') setFullscreen(fullscreen, fullscreen ? lastRect : null);
+    else { const monitorRect = fullscreenMonitorRect(text); lastRect = monitorRect; setFullscreen(monitorRect !== null, monitorRect); }
     if (child) {
       clearStale();
       staleTimer = setTimeoutFn(() => { staleTimer = null; fg = null; setFullscreen(false); }, Math.max(15000, intervalSec * 3000));

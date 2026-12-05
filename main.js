@@ -1999,14 +1999,18 @@ function createWindow() {
             const title = String(info.title || '').slice(0, 40);
             if (known.length < 500) known.push({ id: String(id), title, startedAt: Number(s.agentTurnStartedAt) || Number(s.serveTurnStartedAt) || 0 });
             // 三种来源：原生会话的结构化等待请求；终端会话钩子里的权限审批 / 提问工具；Codex 终端写的运行真值。
-            let needsInput = false, hint = '', since = 0;
+            let needsInput = false, hint = '', since = 0, approve = null;
             try {
               if (sessionNeedsUserInput(info) === true) {
                 needsInput = true;
                 const nar = require('./core/native-agent-runtime.js');
                 hint = info.waitingText || (nar.isNativeAgent(info) ? nar.nativeRuntimeTruth(info)?.evidence : '') || '';
+                // 第二轮：原生 Claude 的工具审批可在桌宠卡片上「允许一次 / 拒绝」，这里带上第一条请求的号和要做的事。
+                const native = sessionManager.getNativeClaude?.(id);
+                // 正在停止的会话（3 秒停止预算内）请求已作废，不给按钮（复审 P2-3）。
+                if (native && !native.cancellation && !native.runtime?.cancellation) approve = require('./core/hub-pet/approve').pendingApproval(native.runtime?.requests || info.nativeRuntime?.requests);
               }
-            } catch { needsInput = false; }
+            } catch { needsInput = needsInput === true; approve = null; }
             // 只在这一轮还没结束时算：中断、休眠恢复、进程退出后不留紫灯（AG 复审）。
             const ptyWait = needsInput || !s.agentTurnActive ? null : hubPetPtyWait.get(id);
             if (ptyWait && !/^(exited|error)$/.test(String(info.status || ''))) { needsInput = true; hint = ptyWait.text; since = ptyWait.at; }
@@ -2014,7 +2018,7 @@ function createWindow() {
             if (!needsInput && rt && rt.state === 'waiting' && /^codex-(permission-request|question)$/.test(String(rt.source || ''))) { needsInput = true; hint = rt.evidence || ''; }
             if (needsInput) {
               hint = String(hint || '').replace(/\s+/g, ' ').trim().slice(0, 80);
-              if (waiting.length < 30) waiting.push({ id: String(id), title, ...(hint ? { hint } : {}), ...(since ? { since } : {}) });
+              if (waiting.length < 30) waiting.push({ id: String(id), title, ...(hint ? { hint } : {}), ...(since ? { since } : {}), ...(approve ? { approve } : {}) });
               continue;
             }
             // CodeAgent Lite 等卡片会话没有终端钩子（agentTurnActive 恒为假）：在途回合按会话对象自己报的算在跑，
@@ -2027,6 +2031,21 @@ function createWindow() {
             }
           }
           return { running, sessions, known, waiting };
+        },
+        // 第二轮：桌宠卡片上的「允许一次 / 拒绝」。点击当下重新找这条请求：会话、请求号对得上，且仍是可在桌宠上批的那类，
+        respondApproval: async (sessionId, requestId, action, identity) => {
+          const approveLib = require('./core/hub-pet/approve');
+          const decision = approveLib.decisionFor(action);
+          if (!decision) return { ok: false, error: '未知操作' };
+          const native = sessionManager.getNativeClaude?.(sessionId);
+          if (!native) return { ok: false, error: '会话已不在 Hub 里' };
+          try {
+            if (sessionManager.isChannelManaged?.(sessionId)) {
+              const gate = sessionManager.getChannelController().inputGate(sessionId, 'structured');
+              if (gate && gate.ok === false) return { ok: false, error: gate.reason || '会话正在交接，请到 Hub 里处理' };
+            }
+          } catch { /* 与 claude-native:respond 一致：通道控制器读不到时放行 */ }
+          return approveLib.respondNative(native, requestId, action, identity);
         },
         // r27d：额度快用完 → 低电量道具。读当前 Claude 账号的用量读数（与侧栏同源），30 秒缓存一次，
         // 切号后读新账号、过了重置时间自动熄。

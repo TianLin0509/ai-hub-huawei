@@ -319,13 +319,13 @@ async function main() {
         if (k === 'foreground') await shot('93-走动中最大化-停下回原处', false);
         await undo(); await sleep(600);
       }
-      // 往上甩：从任务栏上方快速往上一甩，飞完窗口停的位置就是存下的位置（不在半空）
+      // 往上甩（2026-12-05 起）：往上为主的甩不再落回任务栏，拖到哪停哪；窗口停的位置就是存下的位置
       const s1 = await state();
       const bc = await toScreen(await bodyCenter());
       await dbg({ op: 'cursor', pos: bc });
       await dbg({ op: 'press', target: 'pet' });
       for (let i = 1; i <= 6; i++) { await dbg({ op: 'cursor', pos: { x: bc.x, y: bc.y - i * 25 } }); await sleep(40); }
-      // 最后几下每步挪 90 DIP、不额外等（CDP 一来一回约 20–40ms），松手前 180ms 的速度稳在「甩」的门槛 900 DIP/s 以上
+      // 最后几下每步挪 90 DIP、不额外等（CDP 一来一回约 20–40ms），松手前 180ms 的速度在 900 DIP/s 以上（2026-12-05 起往上为主的不算甩，这里验证它停在高处）
       for (let i = 1; i <= 4; i++) { await dbg({ op: 'cursor', pos: { x: bc.x + i * 15, y: bc.y - 150 - i * 90 } }); }
       await dbg({ op: 'release' });
       const rel = (await state()).lastRelease;
@@ -333,10 +333,11 @@ async function main() {
       const s2 = await state();
       const saved = await mainPage.eval(`ipcRenderer.invoke('hub-pet:get-settings').then(s => JSON.stringify(s.settings.position))`).then(JSON.parse);
       out.fling = { release: rel, bounds: { x: s2.bounds.x, y: s2.bounds.y }, saved, floorY: s1.bounds.y };
-      assert.equal(rel && rel.fling, true, '算甩 ' + JSON.stringify(rel));
+      assert.equal(rel && rel.fling, false, '往上甩不算甩 ' + JSON.stringify(rel));
+      assert.ok(rel.final.y < s1.bounds.y - 200, '停在高处，不掉回任务栏 ' + JSON.stringify(rel));
       assert.deepEqual({ x: s2.bounds.x, y: s2.bounds.y }, rel.final, '窗口停的位置＝计划的落点');
       assert.deepEqual(saved, rel.final, '存下的位置＝窗口停的位置');
-      await shot('94-往上甩落到任务栏', false);
+      await shot('94-往上甩停在高处', false);
       await settings({ resetPosition: true }); await sleep(800);
       await dbg({ op: 'override', foreground: 'real' });
       evidence.facts.r27f2 = out;
