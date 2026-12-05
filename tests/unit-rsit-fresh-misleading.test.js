@@ -222,7 +222,9 @@ test('#12 助理输入框按实际情况显示状态，不在什么都没接时�
   assert.match(pageSrc, /composerState\(data, \{ codeagentInstalled: codeagentPref\.detectedInstalled\(\) \}\)/);
   assert.match(pageSrc, /verb === 'install-codeagent'/);
   // 引导卡上「接通前也可以直接提问」在没装 CodeAgent 时改口，和输入框状态一致
-  assert.match(pageSrc, /codeagentPref\.detectedInstalled\(\) === false(?: && !data\.answerRoute)? \? '提问要靠本机 CodeAgent 回答/);
+  // 2026-12-06：有部门 API key / 公司模型接口可用（data.interfaceRoute）时同样不改口，见 unit-api-user-acceptance-fixes
+  assert.match(pageSrc, /codeagentPref\.detectedInstalled\(\) === false(?: && !data\.answerRoute)?(?: && !data\.interfaceRoute)? \? '提问要靠本机 CodeAgent 回答/);
+  assert.doesNotMatch(composerState({ ...offline, interfaceRoute: { source: 'gateway' } }, { codeagentInstalled: false }).text, /没找到 CodeAgent/, '只有部门 API key 的用户不提示装 CodeAgent');
 });
 
 test('#13 主页「连接你的 AI」不再让人去设置页，和下面的 API key 卡说法一致', () => {

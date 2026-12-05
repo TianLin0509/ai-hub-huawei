@@ -231,7 +231,10 @@ test('saved route survives restart metadata and grouped launches require the act
   const groupedLaunch = build({ model: ID, fixedModel: ID, codeagentModelPick: true, ...route });
   assert.equal(groupedLaunch.settingsModel, '');
   assert.equal(groupedLaunch.requiresMenu, true);
-  assert.doesNotMatch(groupedLaunch.cmd, /--settings/);
+  // 12-06：PPT 守卫给所有 CodeAgent 会话挂一份只含 hook 的 --settings（core/workspace-guard.js）；分组启动仍走原生菜单，
+  // 只要这份设置里没有 model 就不会绕过菜单所选的供应商。
+  const settingsArg = /--settings (\S+)/.exec(groupedLaunch.cmd);
+  if (settingsArg) assert.equal(JSON.parse(fs.readFileSync(settingsArg[1], 'utf8')).model, undefined, '分组启动的 --settings 不得带 model');
   const legacy = build({ model: ID, fixedModel: ID, codeagentModelPick: true });
   assert.equal(legacy.settingsModel, ID); assert.equal(legacy.requiresMenu, false);
 });

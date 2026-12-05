@@ -387,7 +387,7 @@
     },
     "onData": 4,
     "writes": [
-     "\" codeagent --disable-update --skip-safe-check --permission-mode bypassPermissions --mcp-config <TMP>\\\\data\\\\mcp-profiles\\\\claude-mcp-full-none.json --add-dir <TMP>\\\\data\\\\transcripts --add-dir <TMP>\\\\data\\\\orchestration\\\\project-briefs\\r\\n\""
+     "\" codeagent --disable-update --skip-safe-check --permission-mode bypassPermissions --mcp-config <TMP>\\\\data\\\\mcp-profiles\\\\claude-mcp-full-none.json --add-dir <TMP>\\\\data\\\\transcripts --add-dir <TMP>\\\\data\\\\orchestration\\\\project-briefs --settings <TMP>\\\\data\\\\codeagent-launch\\\\case-8.json\\r\\n\""
     ]
    }
   ],

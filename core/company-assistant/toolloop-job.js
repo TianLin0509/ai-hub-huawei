@@ -161,7 +161,7 @@ function describeAction(name, args = {}) {
   if (name === 'create_session') return `新开会话「${s(args.title, 30)}」并交代任务：「${s(args.text)}」${args.cwd ? '（目录 ' + s(args.cwd, 60) + '）' : ''}`;
   if (name === 'press_keys') return `在会话 ${s(args.sessionId, 12)} 上按键：${(Array.isArray(args.keys) ? args.keys : [args.keys]).join(' ')}`;
   if (name === 'stop_session') return `停止会话 ${s(args.sessionId, 12)} 这一轮`;
-  if (name === 'pet_remind') return args.op === 'cancel' ? `取消提醒 ${s(args.id, 20)}` : `设提醒「${s(args.title, 40)}」${args.at ? '，时间 ' + s(args.at, 25) : '（立即）'}`;
+  if (name === 'pet_remind') return args.op === 'cancel' ? `取消提醒 ${s(args.id, 20)}` : `设提醒「${s(args.title, 40)}」${args.at ? '，时间 ' + s(args.at, 25) : '（没给时间，执行后会马上提醒）'}`;
   if (name === 'assistant_memory') return args.op === 'remove' ? `删掉一条记忆 ${s(args.id, 20)}` : `记住（${s(args.kind, 12)}）${args.key ? s(args.key, 20) + '：' : ''}${s(args.text)}`;
   return `${name}：${s(JSON.stringify(args), 80)}`;
 }

@@ -339,7 +339,9 @@ test('ppt 模式：审查列出的绕过写法拦下，误拦写法放行', { sk
     ['删除含 Quit 的脚本', inDir('rm -f bad.py')],
     ['跑与 PowerPoint 无关的 exe', inDir('./other.exe')],
     ['查看含 Quit 的脚本', inDir('cat bad.py')],
-    ['跑本仓库自己的单测', bash('node --test tests/unit-ppt-powerpoint-guard.test.js')],
+    // 守卫测试文件的豁免要求 git 工作树（已提交且未改动）；发版预检的公开树不是 git 仓库，这条只在 git 工作树里期望放行。
+    ...(spawnSync('git', ['rev-parse', '--is-inside-work-tree'], { cwd: path.join(__dirname, '..'), windowsHide: true, encoding: 'utf8' }).stdout.trim() === 'true'
+      ? [['跑本仓库自己的单测', bash('node --test tests/unit-ppt-powerpoint-guard.test.js')]] : []),
     ['计数放变量后判空退出', write('D:\\w\\e1.py', PY + 'p = app.Presentations.Open(r"D:\\a.pptx")\np.Close()\nremaining = app.Presentations.Count\nif remaining == 0:\n    app.Quit()\n')],
     ['len(...) <= 0 判空', write('D:\\w\\e2.py', PY + 'if len(app.Presentations) <= 0:\n    app.Quit()\n')],
     ['0 -eq Count 判空', ps(NEW + 'if (0 -eq $app.Presentations.Count) { $app.Quit() }')],

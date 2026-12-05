@@ -473,7 +473,7 @@ function state(dataDir, options) {
       const same = own.models.find(m => !m.unavailable && m.id === current.model);
       if (same) current.model = same.value;
     }
-    return { ...f, defaultText: defaultLabel(f), ...r, options, current, ...modeRow(dataDir, f.id) };
+    return { ...f, defaultText: (!r.choice && interfaceLabel(dataDir, f.id)) || defaultLabel(f), ...r, options, current, ...modeRow(dataDir, f.id) };
   }) };
 }
 // 「方式」（接口 / 卡片 / 终端 / 一问一答，core/feature-runtime）：与「后端 + 模型来源」并列；该行挂的运行时功能支持哪档就列哪档，
@@ -488,6 +488,20 @@ function modeRow(dataDir, id) {
     return { mode: { current: routes.featureMode(dataDir, id) || '', auto: '自动', autoTitle: rows.length === 1 ? `自动：按 ${chain} 的顺序，失败自动改用下一种` : '自动：按各功能的默认顺序，失败自动改用下一种', fixed: values.length === 1,
       options: values.map(value => ({ value, label: runtime.MODE_LABELS[value] })) } };
   } catch { return {}; }
+}
+// 「默认（当前：…）」写实际生效的那条：这一行的功能此刻会走接口时，写接口和它的模型来源（公司模型 / 部门 API 网关），
+// 不写后端下拉里的 CodeAgent（黄区 API 用户验收：显示 CodeAgent、实际走网关）。会议行沿用「会议所选」。
+function interfaceLabel(dataDir, id) {
+  if (id === 'meeting') return '';
+  try {
+    const rows = require('./feature-runtime/catalog').featuresOfSetting(id);
+    if (!rows.length) return '';
+    const plan = require('./feature-runtime').resolveRuntime(rows[0].id, { dataDir });
+    if (!['interface', 'toolloop'].includes(plan.mode) || !plan.source) return '';
+    let model = plan.model;
+    if (!model) try { model = plan.source === 'gateway' ? require('./api-gateway').read(dataDir).model : require('./company-model-proxy').companyDefaultModel(dataDir); } catch { model = ''; }
+    return `${plan.source === 'gateway' ? '部门 API key 接口' : '公司模型接口'} · ${model || '默认模型'}`;
+  } catch { return ''; }
 }
 function setMode(dataDir, id, mode) {
   feature(id);

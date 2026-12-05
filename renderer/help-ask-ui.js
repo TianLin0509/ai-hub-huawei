@@ -147,6 +147,10 @@ function attachHelpAsk({ document: doc, ipcRenderer, openPath = p => doc.default
       const t = el('div', 't'); t.append(doc.createTextNode(item.cancelled ? '已取消' : '没答出来'), el('small', '', item.error));
       const actions = el('div', 'ha-actions');
       actions.append(btn('btn', '重试', () => void submit(item.q)));
+      // 登录或密钥失效：两种用户各给一个就地入口（CodeAgent 用户去账号页登录；部门 API 密钥用户去配置密钥）。
+      if (item.needLogin) actions.append(
+        btn('btn', '登录 CodeAgent', () => { close(); doc.getElementById('btn-rail-accounts')?.click(); }),
+        btn('btn', '配置部门 API 密钥', () => { close(); window.__companyApiOpen?.('claude', undefined, { mode: 'gateway' }); }));
       if (!item.cancelled) {
         const choose = btn('btn', '选模型', () => {});
         choose.dataset.featureAgent = 'help';
@@ -210,6 +214,7 @@ function attachHelpAsk({ document: doc, ipcRenderer, openPath = p => doc.default
     else {
       item.error = (r && r.error) || '没有响应';
       item.timedOut = !!r?.timedOut;
+      item.needLogin = !!r?.needLogin;
       if (r && r.needSetup) await refresh();
     }
     sending = false;

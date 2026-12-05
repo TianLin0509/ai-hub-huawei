@@ -38,7 +38,8 @@ function composerState(data = {}, { codeagentInstalled = null } = {}) {
     return { text, busy: true, tone: '', action: '', label: '' };
   }
   // 助理用部门 API key 作答时不靠 CodeAgent（core/assistant-gateway-route.js），没装 CodeAgent 也能问。
-  if (codeagentInstalled === false && !data.answerRoute) {
+  // 部门 API key 或公司模型接口此刻能用（data.interfaceRoute）时，没装 CodeAgent 也能提问。
+  if (codeagentInstalled === false && !data.answerRoute && !data.interfaceRoute) {
     return { text: '还不能提问：这台电脑没找到 CodeAgent，助理靠它回答', busy: false, tone: 'bad', action: 'install-codeagent', label: '安装 CodeAgent' };
   }
   const c = connectionState(data);

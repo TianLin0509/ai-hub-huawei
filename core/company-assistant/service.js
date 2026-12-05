@@ -1637,7 +1637,7 @@ class CompanyAssistant {
     }
     this.changed();
   }
-  replyReviewRunning() { const l = this.lanes.brief; return !!this.replyReviewInterface || [l.job, ...l.queue].some(j => j && j.type === 'reply-review'); }
+  replyReviewRunning() { const l = this.lanes.brief; return !!this.replyReviewInterface || !!this.replyReviewFetching || [l.job, ...l.queue].some(j => j && j.type === 'reply-review'); }
   // 2026-11-16：@所有人 只有 10 人以下小群才算等我回复。群人数按需查：每群 7 天查一次、每轮最多 3 个，30 天没再用到的清掉。
   async maybeSizeGroups(now = this.now()) {
     if (this.sizingGroups) return 0;
@@ -1672,7 +1672,7 @@ class CompanyAssistant {
   startReplyReview(slot = 'manual') {
     if (this.replyReviewRunning()) return { started: false, reason: '正在复核' };
     const now = this.now(), day = D.dayKey(now), snap = this.snapshot(day);
-    if (!snap || !snap.login?.ok) return { started: false, reason: '还没取到今天的 WeLink 消息' };
+    if (!snap || !snap.login?.ok) return this.fetchThenReview(slot);
     const cands = RR.candidates(snap, { now, myName: this.settings().myName, done: this.doneSet(), settings: this.judgeSettings() });
     const prevSlot = this.state().replyReviewSlot || '';
     this.saveState({ replyReviewSlot: slot, replyReviewError: '' });
@@ -1681,6 +1681,30 @@ class CompanyAssistant {
     if (this.paused || !this.deps.runtime) this.enqueue(job); else void this.reviewViaInterface(job); // 助理关着时照旧排队，由排队处统一按「已关」收尾；没接接口的照旧
     this.changed();
     return { started: true, count: cands.length };
+  }
+  // 当天还没取过 WeLink 消息：按需取一次（本人点的按用户优先级），取到后接着复核；不另起定时采样。
+  // 取数走已有的 refresh 串行入口（复用在途的定时 / 手动取数，不并发重复取）。取不到也记下本时段（带失败原因），
+  // 本时段不再自动重试，只有本人再点「立即复核」才会再取——否则 tick 每分钟都会触发一次后台采集。
+  fetchThenReview(slot) {
+    if (this.paused || typeof this.refresh !== 'function') return { started: false, reason: '还没取到今天的 WeLink 消息' };
+    if (slot !== 'manual' && this.state().replyReviewSlot === slot) return { started: false, reason: '本时段已试过取数' };
+    this.replyReviewFetching = true;
+    const priority = slot === 'manual' ? 'user' : 'background';
+    const fail = reason => { this.saveState({ replyReviewSlot: slot, replyReviewError: reason }); this.changed(); };
+    void Promise.resolve().then(() => this.refresh({ priority })).catch(() => null).then(() => {
+      this.replyReviewFetching = false;
+      try {
+        const snap = this.snapshot(D.dayKey(this.now()));
+        if (!snap || !snap.login?.ok) return fail('没取到今天的 WeLink 消息：请确认 WeLink 已登录后再点「立即复核」');
+        const r = this.startReplyReview(slot);
+        if (r && r.started === false && r.reason) fail(`复核没开始：${r.reason}`);
+      } catch (error) {
+        console.warn('[company-assistant] reply review after fetch', error?.message);
+        fail('取到消息后复核没开始，请稍后再点「立即复核」');
+      }
+    });
+    this.changed();
+    return { started: true, fetching: true, reason: '正在取今天的 WeLink 消息，取到后自动复核' };
   }
   // 接口优先（2026-12-05，core/interface-first.js）：候选会话 ≤30 个、提问本就写明不调工具，先经本机公司模型接口单轮作答，
   async reviewViaInterface(job) {
@@ -2868,6 +2892,21 @@ class CompanyAssistant {
     return value;
   }
 
+  // 助理提问此刻能不能走接口（部门 API 密钥或公司模型代理，core/feature-runtime）：引导页据此决定要不要提示「装好 CodeAgent 才能提问」。
+  // 只认主进程注入的运行时；30 秒缓存。
+  interfaceRoute() {
+    const now = this.now();
+    if (this.interfaceRouteCache && now - this.interfaceRouteCache.at < 30000) return this.interfaceRouteCache.value;
+    let value = null;
+    try {
+      const rt = this.featureRuntime?.();
+      const plan = rt ? rt.resolveRuntime('desk', { dataDir: this.deps.dataDir }) : null;
+      if (plan && ['interface', 'toolloop'].includes(plan.mode) && plan.source) value = { source: plan.source, label: plan.source === 'gateway' ? '部门 API key' : '公司模型' };
+    } catch { value = null; }
+    this.interfaceRouteCache = { at: now, value };
+    return value;
+  }
+
   status() {
     const s = this.settings(), now = this.now(), day = D.dayKey(now), snap = this.visibleSnapshot?.day === day ? this.visibleSnapshot : this.snapshot(day), st = this.state();
     const next = this.nextBriefAt(s, now);
@@ -2876,7 +2915,7 @@ class CompanyAssistant {
       workDir: this.userWorkDir(),
       dataDirectory: { current: this.dir, default: this.defaultDir, requested: s.dataRoot || this.defaultDir, restartRequired: path.resolve(s.dataRoot || this.defaultDir) !== path.resolve(this.dir), error: this.dataRootError },
       chips: [...BUILTIN_CHIPS, ...s.chips.map(c => ({ ...c, custom: true }))],
-      answerRoute: this.answerRoute(), cliFound: !!this.cli(), cliPath: this.cli() || '', cliVersion: this.cliVersion(), cliChoice: this.cliChoice(), cliSearch: this.cliSearch || { state: 'idle' }, cliInstall: this.cliInstaller.snapshot(), cliInstallAvailable: this.cliInstaller.available(), auth: this.auth.status(), login: this.auth.status().login || snap?.login || null, loginFlow: this.loginFlow, calendarNeedsSetup: !!snap?.calendarNeedsSetup, mailSetup: snap?.mailSetup || null,
+      answerRoute: this.answerRoute(), interfaceRoute: this.interfaceRoute(), cliFound: !!this.cli(), cliPath: this.cli() || '', cliVersion: this.cliVersion(), cliChoice: this.cliChoice(), cliSearch: this.cliSearch || { state: 'idle' }, cliInstall: this.cliInstaller.snapshot(), cliInstallAvailable: this.cliInstaller.available(), auth: this.auth.status(), login: this.auth.status().login || snap?.login || null, loginFlow: this.loginFlow, calendarNeedsSetup: !!snap?.calendarNeedsSetup, mailSetup: snap?.mailSetup || null,
       counts: snap ? { meetings: (snap.meetings || []).length, calendar: (snap.calendar || []).length, messages: Object.values(snap.messages || {}).reduce((n, l) => n + l.length, 0), mails: (snap.mails || []).length } : null,
       refreshedAt: snap?.at || null, refreshing: !!this.refreshing, updating: snap?.updating || [], errors: snap?.errors || [], conversations: (snap?.conversations || []).slice(0, CONVERSATION_LIMIT), scope: snap?.scope || null, nameResolution: snap?.nameResolution || null, meetingCoverage: snap?.meetingCoverage || null, calendarCoverage: snap?.calendarCoverage || null, mailCoverage: snap?.mailCoverage || null,
       brief: this.briefView(day), nextBriefAt: next, replyReview: this.replyReviewStatus(), chat: this.chat().filter(c => { if (c.entry === 'ppt') return false; try { this.verifyTeamOwner(c); return true; } catch { return false; } }).slice(-60), job: this.job ? { type: this.job.type, sentAt: this.job.sentAt || null } : null,

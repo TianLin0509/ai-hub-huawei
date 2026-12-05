@@ -149,8 +149,10 @@ test('复审 r4：守卫自己的脚本与测试放行；start / Start-Process /
       { input: JSON.stringify({ cwd: repo, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command } }), cwd: repo, windowsHide: true, encoding: 'utf8' });
     return r.status;
   };
+  const inGitTree = spawnSync('git', ['rev-parse', '--is-inside-work-tree'], { cwd: repo, windowsHide: true, encoding: 'utf8' }).stdout.trim() === 'true';
   for (const mode of ['ppt', 'pptall']) {
-    assert.equal(inRepo(mode, 'node tests/unit-ppt-powerpoint-guard.test.js'), 0, mode + ' 跑守卫自己的测试');
+    // 测试文件的自身豁免要求「在 git 工作树里、已提交且未改动」；发版预检的公开树（make-public 生成）不是 git 仓库，豁免按设计不成立，这里只在 git 工作树里断言。
+    if (inGitTree) assert.equal(inRepo(mode, 'node tests/unit-ppt-powerpoint-guard.test.js'), 0, mode + ' 跑守卫自己的测试');
     assert.equal(inRepo(mode, 'powershell -NoProfile -File scripts/hub-workspace-guard.ps1 W10= ppt'), 0, mode + ' 直接跑守卫脚本');
   }
   put('huge.pptx', Buffer.alloc(1100 * 1024, 3));

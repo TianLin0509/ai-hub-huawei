@@ -37,7 +37,7 @@ const TEXT = {
 };
 const authText = source => (source === 'gateway'
   ? '部门 API 网关密钥无效或已过期，请到「设置 → 自有 API → API 网关」检查密钥'
-  : 'CodeAgent 登录已失效，请重新登录 CodeAgent 后再试');
+  : 'CodeAgent 登录已失效：请重新登录 CodeAgent；如果你用的是部门 API 密钥，请到「设置 → 自有 API → API 网关」配置密钥');
 
 /**
  * @typedef {{kind:string, fallback:boolean, message:string, status?:number, code?:string, detail?:string}} Failure
