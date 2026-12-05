@@ -23,13 +23,17 @@ const CLICK_MODES = Object.freeze(['play', 'open']);
 const SHOW_MODES = Object.freeze(['always', 'notice']);
 // 2026-11-26：双击桌宠打开待办卡片（todo，默认）还是助理页（assistant）。没有待办来源（非公司版）时照旧打开助理。
 const DBL_MODES = Object.freeze(['todo', 'assistant']);
+// 轻音效（内源 #162，2026-12-05）：音量三档，默认中（35%）。
+const SOUND_VOLUMES = Object.freeze(['low', 'mid', 'high']);
 const OPT_IN_V = 1;
 function defaults() {
   return { enabled: false, role: '01-cat', mode: 'gentle', position: null, quietUntil: 0, focusUntil: 0, silentDate: '', peekOnFullscreen: true, notifyMode: 'pet', followSessions: true, showGrowth: true, introduced: false, scale: 1, bodyBoxes: {}, petName: '', talkPrefs: normalizePrefs(null), talkRecent: [],
     // 2026-11-17 r27f：单击＝逗它（play，双击才打开助理）或旧习惯单击打开（open）；第一次单击提示过没有；偶尔在任务栏上走动。
     clickMode: 'play', clickHinted: false, walk: true, dblClick: 'todo', showMode: 'always',
     // 2026-12-04：总在最前（默认开）。关掉后桌宠是普通窗口，会被别的程序盖住。
-    alwaysTop: true };
+    alwaysTop: true,
+    // 2026-12-05 轻音效（#162）：办公室友好，两个开关都默认关。摸它时有声音 / 等你确认时响一声 / 音量。
+    soundTouch: false, soundAlert: false, soundVolume: 'mid', inboxBounds: null };
 }
 
 // 大小（2026-10-18）：身体是原大小的 0.6–1.6 倍，按 0.01 取整。认数字和「数字样子的字符串」（手改文件时常见），
@@ -70,6 +74,9 @@ function normalize(raw, base, roleOk = builtinRole) {
   if (typeof raw.walk === 'boolean') out.walk = raw.walk;
   if (SHOW_MODES.includes(raw.showMode)) out.showMode = raw.showMode;
   if (typeof raw.alwaysTop === 'boolean') out.alwaysTop = raw.alwaysTop;
+  if (typeof raw.soundTouch === 'boolean') out.soundTouch = raw.soundTouch;
+  if (typeof raw.soundAlert === 'boolean') out.soundAlert = raw.soundAlert;
+  if (SOUND_VOLUMES.includes(raw.soundVolume)) out.soundVolume = raw.soundVolume;
   const scale = parseScale(raw.scale);
   if (scale != null) out.scale = scale;
   // 2026-11-17 r27g：桌宠的名字（空串＝不起名）、对各类闲聊的回应次数、最近说过的句子（短期内不重复）。
@@ -79,6 +86,10 @@ function normalize(raw, base, roleOk = builtinRole) {
   const p = raw.position;
   if (p === null) out.position = null;
   else if (p && Number.isFinite(p.x) && Number.isFinite(p.y)) out.position = { x: Math.round(p.x), y: Math.round(p.y) };
+  const b = raw.inboxBounds;
+  if (b && [b.x, b.y, b.width, b.height].every(Number.isFinite) && b.width >= 1 && b.height >= 1) {
+    out.inboxBounds = { x: Math.round(b.x), y: Math.round(b.y), width: Math.round(b.width), height: Math.round(b.height) };
+  }
   if (Number.isFinite(raw.quietUntil) && raw.quietUntil >= 0) out.quietUntil = raw.quietUntil;
   if (Number.isFinite(raw.focusUntil) && raw.focusUntil >= 0) out.focusUntil = raw.focusUntil;   // 专注 25 分钟（2026-12-05），0＝没在专注
   if (raw.silentDate === '' || (typeof raw.silentDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.silentDate))) out.silentDate = raw.silentDate;
@@ -125,7 +136,7 @@ function createSettingsStore({ dataDir, company = false, logger = console, roleO
   if (migrate) save();
   return {
     file,
-    get: () => ({ ...value, bodyBoxes: { ...value.bodyBoxes }, talkPrefs: normalizePrefs(value.talkPrefs), talkRecent: value.talkRecent.slice() }),
+    get: () => ({ ...value, inboxBounds: value.inboxBounds && { ...value.inboxBounds }, bodyBoxes: { ...value.bodyBoxes }, talkPrefs: normalizePrefs(value.talkPrefs), talkRecent: value.talkRecent.slice() }),
     // 不合法的字段保留原值；position 传 null、quietUntil 传 0、silentDate 传空串表示清掉。
     // persist:false 只改内存（拖大小滑块的过程中），之后由 flush() 或下一次普通 update 一起写盘。
     update(patch, { persist = true } = {}) {
@@ -140,4 +151,4 @@ function createSettingsStore({ dataDir, company = false, logger = console, roleO
   };
 }
 
-module.exports = { CLICK_MODES, DBL_MODES, FILE, NOTIFY_MODES, SHOW_MODES, SCALE_MAX, SCALE_MIN, createSettingsStore, defaults, isUrgentNotice, normalize, parseBox, parseScale };
+module.exports = { CLICK_MODES, DBL_MODES, FILE, NOTIFY_MODES, SHOW_MODES, SOUND_VOLUMES, SCALE_MAX, SCALE_MIN, createSettingsStore, defaults, isUrgentNotice, normalize, parseBox, parseScale };

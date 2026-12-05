@@ -326,7 +326,8 @@ test('v2 P1-1/P1-2/P2 渲染端与网页会话：全部已读的延时关闭存�
   const css = fs.readFileSync(path.join(__dirname, '../renderer/hub-pet/pet.css'), 'utf8');
   const web = fs.readFileSync(path.join(__dirname, '../renderer/web-sessions-ui.js'), 'utf8');
   const show = pet.slice(pet.indexOf('  function showPanel('), pet.indexOf('  function showPanel(') + 400);
-  assert.match(show, /clearTimeout\(panelAllTimer\); panelAllTimer = 0;\s+panelAll\.disabled = false; panelAll\.textContent = '全部已读';/);
+  assert.match(show, /resetPanelAll\(\);/);
+  assert.match(pet, /function resetPanelAll\(\) \{\s+clearTimeout\(panelAllTimer\);\s+panelAllTimer = 0;\s+panelAll\.disabled = false;\s+panelAll\.textContent = '全部已读';/);
   assert.match(pet, /panelAllTimer = setTimeout\(/);
   assert.match(web, /ipcRenderer\.send\('hub-pet:session-seen', 'web:' \+ id\)/);
   assert.match(css, /\.ncard-foot \{ display: flex; flex-wrap: wrap;/);

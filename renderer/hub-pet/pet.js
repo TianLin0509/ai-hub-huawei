@@ -25,6 +25,12 @@
   const POP_MS = 80;
 
   let state = { pose: 'idle', role: '', sequences: [], clipped: {}, bubble: null, dots: 0, dock: null, peeking: false, edge: { left: 0, right: 0 } };
+  // 轻音效（#162，2026-12-05）：默认关；开关、音量随状态推来（state.sound），安静、开会、全屏、专注、低开销、窗口不可见时不响。
+  const sound = window.HubPetSound ? window.HubPetSound.createPlayer({ getState: () => state, isHidden: () => document.visibilityState === 'hidden' }) : null;
+  const beep = (kind, opts) => { try { if (sound) sound.play(kind, opts); } catch (_) {} };
+  // 哪个动作配哪种音：摸头「呼噜」、戳肚「啵」、摸摸、+1「叮」、连点晕了、勾掉待办（单击打开、拖动等不响）。
+  const motionSound = m => (m.phase === 'poke' ? (m.play ? (m.zone === 'head' ? 'pat' : 'poke') : '') : m.phase === 'petted' ? (m.plus === true ? 'plus' : 'pet')
+    : m.phase === 'plus' ? 'plus' : m.phase === 'dizzy' ? 'combo' : m.phase === 'cheer' ? 'cheer' : '');
   let pose = null;
   let phase = 0;
   let arousal = 0.25;
@@ -400,10 +406,11 @@
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') {
       finishEvolution(false);
+      if (sound) sound.suspend();
       if (raf) cancelAnimationFrame(raf);
       if (timer) clearTimeout(timer);
       raf = 0; timer = 0;
-    } else { lastFrame = 0; wake(); }
+    } else { lastFrame = 0; wake(); try { if (sound) sound.onVisible(cardId); } catch (_) {} }   // 为提醒刚显出来：补响等你确认音
   });
 
   // ---------- 气泡、小圆点、展开面板 ----------
@@ -431,6 +438,8 @@
       card.later.disabled = false;
       card.later.textContent = '10 分钟后';
       setApprove(b);
+      // 等你确认的卡片举起来：响一声低双音（默认关；同一张卡片只响一次，每次等待的卡片 id 都不同）。
+      if (b.kind === 'session-wait') beep('alert', { cardId: b.id });
       card.el.classList.toggle('bad', b.tone === 'bad');
       // 成长卡片（升级、成就）：金色点缀，右侧放段位或成就徽章
       const art = /^(?:(?:rank|badge)-\d{1,2}|evolve-[2-6])$/.test(b.art || '') ? b.art : '';
@@ -770,10 +779,11 @@
   // 2026-12-05 小圆点面板（inbox）：打开不清空；每条「打开 ›」或右侧 × 只拿掉这一条，「全部已读」清空，关掉后剩下的仍在小圆点里。
   function showPanel(items, inbox) {
     // 上一次「全部已读」的延时关闭作废、按钮复原：确认失败重发面板、或 260ms 内重开时不被旧定时器关掉（v2 复审 P1-1）。
-    clearTimeout(panelAllTimer); panelAllTimer = 0;
-    panelAll.disabled = false; panelAll.textContent = '全部已读';
+    resetPanelAll();
     panelList.textContent = '';
     panelAll.hidden = !inbox;
+    panelExpand.hidden = !inbox;
+    panelExpandError.hidden = true;
     for (const item of items || []) {
       const row = document.createElement('div');
       row.className = 'panel-item';
@@ -796,7 +806,7 @@
       open.type = 'button';
       open.className = 'open';
       open.textContent = item.notify ? (item.cta || '打开') + ' ›' : '在助理里打开 ›';
-      open.addEventListener('click', () => { api.openNotice(item); row.remove(); hidePanel(); });
+      open.addEventListener('click', () => { api.openNotice(item, inbox); row.remove(); hidePanel(); });
       row.appendChild(open);
       panelList.appendChild(row);
     }
@@ -809,16 +819,69 @@
     api.panelOpen?.(true);
     layoutOverlays();
   }
-  function hidePanel() { const was = !panelEl.hidden; panelEl.hidden = true; setHit(false); if (was) api.panelOpen?.(false); }
+  function hidePanel() {
+    const was = !panelEl.hidden;
+    panelEl.hidden = true;
+    resetPanelAll();
+    setHit(false);
+    if (was) api.panelOpen?.(false);
+  }
   const panelAll = $('panel-all');
+  const panelExpand = $('panel-expand');
+  const panelExpandError = $('panel-expand-error');
+  let inboxStatus = 'closed';
   let panelAllTimer = 0;
+  function resetPanelAll() {
+    clearTimeout(panelAllTimer);
+    panelAllTimer = 0;
+    panelAll.disabled = false;
+    panelAll.textContent = '全部已读';
+  }
   const panelCount = () => { const n = panelList.children.length; $('panel-count').textContent = n > 1 ? n + ' 条' : ''; };
   function dropRow(row) { row.remove(); panelCount(); if (!panelList.children.length) hidePanel(); else layoutOverlays(); }
   $('panel-close').addEventListener('click', hidePanel);
-  panelAll.addEventListener('click', () => { panelAll.disabled = true; panelAll.textContent = '已清空'; api.dotReadAll?.(Array.from(panelList.children, row => row.dataset.id).filter(Boolean)); clearTimeout(panelAllTimer); panelAllTimer = setTimeout(() => { panelAllTimer = 0; hidePanel(); panelAll.disabled = false; panelAll.textContent = '全部已读'; }, 260); });
+  panelAll.addEventListener('click', () => {
+    panelAll.disabled = true;
+    panelAll.textContent = '已清空';
+    panelAllTimer = setTimeout(hidePanel, 260);
+    api.dotReadAll?.(Array.from(panelList.children, row => row.dataset.id).filter(Boolean));
+  });
+  function setInboxStatus(status) {
+    const wasExpanded = inboxStatus === 'open' || inboxStatus === 'opening';
+    inboxStatus = status;
+    panelExpand.disabled = status === 'opening';
+    panelExpand.textContent = status === 'opening' ? '…' : status === 'open' ? '⤡' : '⤢';
+    const label = status === 'opening' ? '正在放大' : status === 'open' ? '收起' : '放大';
+    panelExpand.title = label;
+    panelExpand.setAttribute('aria-label', label);
+    panelExpand.setAttribute('aria-expanded', String(status === 'open'));
+    panelExpandError.textContent = status === 'blocked' ? '全屏或开会时暂不放大' : '消息窗口没打开，点放大重试';
+    panelExpandError.hidden = (status !== 'error' && status !== 'blocked') || panelExpand.hidden;
+    if (status === 'closed' && wasExpanded && !panelEl.hidden && !panelExpand.hidden && !document.hasFocus()) hidePanel();
+    layoutOverlays();
+  }
+  panelExpand.addEventListener('click', () => {
+    if (inboxStatus === 'open') { api.inboxCollapse(); return; }
+    setInboxStatus('opening');
+    api.inboxExpand();
+  });
+  api.onInboxStatus?.(setInboxStatus);
+  api.onPanelRemove?.(ids => {
+    if (panelEl.hidden || panelExpand.hidden) return;
+    const removed = new Set(ids);
+    for (const row of Array.from(panelList.children)) if (removed.has(row.dataset.id)) row.remove();
+    panelCount();
+    if (!panelList.children.length && !panelAllTimer) hidePanel(); else layoutOverlays();
+  });
   // Esc、点到桌宠窗口外（窗口失焦）都关面板；没处理的留在小圆点里。
-  document.addEventListener('keydown', e => { if (e.key === 'Escape' && !panelEl.hidden) { e.preventDefault(); hidePanel(); } });
-  window.addEventListener('blur', () => { if (!panelEl.hidden) hidePanel(); });
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Escape') return;
+    if (inboxStatus === 'open' || inboxStatus === 'opening') { e.preventDefault(); api.inboxCollapse(); }
+    else if (!panelEl.hidden) { e.preventDefault(); hidePanel(); }
+  });
+  window.addEventListener('blur', () => {
+    if (!panelEl.hidden && (panelExpand.hidden || !['opening', 'open'].includes(inboxStatus))) hidePanel();
+  });
 
   // ---------- 正在跑的会话（2026-11-09） ----------
   const busyEl = $('busy');
@@ -1568,7 +1631,11 @@
     // 换形象，或同一形象更新到新版本，都按换形象处理：重新量轮廓、预载新图、重新摆姿态。
     const roleChanged = next.role !== state.role || (next.roleVersion || null) !== (state.roleVersion || null);
     const prevDock = state.dock;
-    state = M.mergeMainState(state, next);   // lowPower 按本条消息归一化：省略＝关，关掉低开销当场恢复
+    const wasInterrupted = state.peeking || state.meeting;
+    // lowPower 按本条消息归一化：省略＝关，关掉低开销当场恢复
+    state = M.mergeMainState(state, next);
+    if (sound && !state.sound) sound.suspend();   // 声音开关都关了：已建的音频挂起，不占系统音频流（复审 P2-3）
+    if (!wasInterrupted && (state.peeking || state.meeting) && !panelEl.hidden && !panelExpand.hidden) hidePanel();
     if (prevDock !== state.dock || roleChanged) {
       document.body.classList.toggle('dock-right', state.dock === 'right');
       document.body.classList.toggle('dock-left', state.dock === 'left');
@@ -1602,6 +1669,7 @@
   });
   api.onMotion(m => {
     if (!m) return;
+    { const k = motionSound(m); if (k) beep(k); }
     if (m.phase === 'lift') { swingPeak = 0; lifted = true; bodyEl.classList.add('dragging'); script = null; walking = null; sitting = false; hugging = false; swingVx = drag.vx; }
     else if (m.phase === 'drag') { drag.vx = M.approach(drag.vx, m.vx || 0, 16, 30); drag.vy = M.approach(drag.vy, m.vy || 0, 16, 30); }
     else if (m.phase === 'release') { lifted = false; bodyEl.classList.remove('dragging'); }

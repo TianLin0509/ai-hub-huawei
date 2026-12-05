@@ -77,6 +77,9 @@
 .pet-tab-half>div:first-child{flex:1 1 120px;min-width:120px}
 .pet-tab-half>.pet-tab-pair{flex:none}
 .pet-tab-half.pet-tab-wide{flex:1.5}
+/* sound volume column (2026-12-05 #162): short label, compact segment, so the 3-column row fits 700-900px without overflow */
+.pet-tab-half.pet-tab-vol>div:first-child{flex:1 1 48px;min-width:48px}
+.pet-tab-vol .pet-tab-seg button{padding:3px 9px}
 
 /* 形象来源与授权（2026-11-18 r49b）：卡片底部一行小字链接，点开是浮层，正文分节、协议全文在浮层里滚动 */
 .pet-tab-credit{margin-top:3px;padding:0;border:0;background:none;color:#3478f6;font-size:11px;line-height:16px;cursor:pointer}

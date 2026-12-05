@@ -26,6 +26,8 @@
     alarm: '<circle cx="10" cy="11" r="5.8"/><path d="M10 8v3.2l2 1.3M4 4.2 6 2.8M16 4.2 14 2.8"/>',
     // 2026-12-05 专注 25 分钟：小沙漏
     timer: '<path d="M6 3.5h8M6 16.5h8"/><path d="M7 3.5c0 3 6 3.5 6 6.5s-6 3.5-6 6.5M13 3.5c0 3-6 3.5-6 6.5s6 3.5 6 6.5"/>',
+    // 2026-12-05 轻音效（#162）：小喇叭
+    sound: '<path d="M4 8v4h3l4 3.5v-11L7 8z"/><path d="M13.5 7.5a3.5 3.5 0 0 1 0 5M15.5 5.5a6.3 6.3 0 0 1 0 9"/>',
     pin: '<path d="M7.5 3.5h5l-.8 5 2.8 2.5H5.5l2.8-2.5z"/><path d="M10 11v5.5"/>',
     check: '<rect x="3.5" y="3.5" width="13" height="13" rx="2.5"/><path d="M7 10.2l2.1 2.1L13.3 8"/>',
     room: '<path d="M4 17V4.5A1.5 1.5 0 0 1 5.5 3h9A1.5 1.5 0 0 1 16 4.5V17M2.5 17h15"/><path d="M8 17v-3.5h4V17M7 6.5h1.5M11.5 6.5H13M7 9.5h1.5M11.5 9.5H13"/>',
@@ -70,6 +72,11 @@
     $('notice-only').setAttribute('aria-checked', String(!!s.noticeOnly));
     $('always-top').classList.toggle('on', s.alwaysTop !== false);
     $('always-top').setAttribute('aria-checked', String(s.alwaysTop !== false));
+    // 摸它时有声音（#162）：放在头部右上角的小喇叭，开着是蓝色带声波、关着是灰色打叉，悬停写清现在开没开。
+    $('sound-touch').classList.toggle('on', s.soundTouch === true);
+    $('sound-touch').setAttribute('aria-checked', String(s.soundTouch === true));
+    $('sound-touch').title = s.soundTouch === true ? '摸它时有声音：已开（点一下关掉；安静、开会、全屏时自动不响）' : '摸它时有声音：已关（点一下打开）';
+    $('sound-touch').querySelector('.ico').innerHTML = svg(s.soundTouch === true ? 'sound' : 'mute');
     const roles = $('roles'); roles.textContent = '';
     for (const r of s.roles || []) {
       const b = button(r.id === s.role.id ? 'on' : '', '<img alt="">', () => api.act({ type: 'role', role: r.id }), { title: r.name, 'aria-label': '换成' + r.name });
@@ -77,7 +84,7 @@
       roles.appendChild(b);
     }
     if (s.moreRoles) roles.appendChild(button('more', '更多形象 ›', () => api.act({ type: 'settings', tab: 'pet' }), { title: '在助理设置里下载更多形象' }));
-    requestAnimationFrame(() => api.size({ width: Math.ceil(document.body.scrollWidth), height: Math.ceil(card.getBoundingClientRect().bottom + 18) }));
+    requestAnimationFrame(() => api.size({ width: Math.ceil(document.body.scrollWidth), height: Math.ceil(card.scrollHeight + 28) }));
   }
 
   $('focus').addEventListener('click', () => api.act({ type: 'focus', value: !(state && state.focus) }));
@@ -85,15 +92,16 @@
   $('silent-today').addEventListener('click', () => api.act({ type: 'silentToday', value: !(state && state.silentToday) }));
   $('notice-only').addEventListener('click', () => api.act({ type: 'showMode', value: !(state && state.noticeOnly) }));
   $('always-top').addEventListener('click', () => api.act({ type: 'alwaysTop', value: !(state && state.alwaysTop !== false) }));
+  $('sound-touch').addEventListener('click', () => api.act({ type: 'soundTouch', value: !(state && state.soundTouch === true) }));
   $('open-settings').addEventListener('click', () => api.act({ type: 'settings', tab: 'pet' }));
   $('hide-pet').addEventListener('click', () => api.act({ type: 'hide' }));
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape') { api.act({ type: 'close' }); return; }
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
-    const items = [...document.querySelectorAll('.item, .seg button, .roles button')];
+    const items = [...document.querySelectorAll('.head-sound, .item, .seg button, .roles button')];
     const i = items.indexOf(document.activeElement);
     const next = items[(i + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length];
-    if (next) { next.focus(); e.preventDefault(); }
+    if (next) { next.focus(); next.scrollIntoView?.({ block: 'nearest' }); e.preventDefault(); }
   });
 
   api.onState(s => { render(s); });
@@ -101,6 +109,9 @@
     card.style.setProperty('--ox', origin && origin.right ? '100%' : '0');
     card.style.setProperty('--oy', origin && origin.up ? '100%' : '0');
     card.classList.remove('in'); void card.offsetWidth; card.classList.add('in');
+    // 每次打开从顶部开始、不留上次的键盘焦点（菜单超高时内部会滚动）。
+    card.scrollTop = 0;
+    try { if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur(); } catch (_) {}
   });
   window.__hubPetMenuDebug = () => ({ state, height: card.getBoundingClientRect().height, items: document.querySelectorAll('.item').length });
   api.ready();

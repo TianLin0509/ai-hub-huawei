@@ -7,11 +7,12 @@ const path = require('path');
 const { ASSISTANT_ACTIONS, MODES, ROLES, SpeechQueue, chatterFor, decidePose, localDateKey, speakGate, weeklyNudge } = require('../core/hub-pet/state');
 const { applyReply, cleanName, noteSpoken, normalizePrefs, pickLine } = require('../core/hub-pet/talk');
 const { allowedRange, clampRest, clampTo, restRange, cubicOut, dockOf, flingPlan, flyAt, isThrow, releasePlan, walkIntervals, walkPlan } = require('../core/hub-pet/motion');
-const { CLICK_MODES, DBL_MODES, NOTIFY_MODES, SHOW_MODES, SCALE_MAX, SCALE_MIN, createSettingsStore, isUrgentNotice, parseBox, parseScale } = require('../core/hub-pet/settings');
+const { CLICK_MODES, DBL_MODES, NOTIFY_MODES, SHOW_MODES, SOUND_VOLUMES, SCALE_MAX, SCALE_MIN, createSettingsStore, isUrgentNotice, parseBox, parseScale } = require('../core/hub-pet/settings');
 const { DEFAULT_ROLE, createRolePackStore } = require('../core/hub-pet/role-packs');
 const { createFullscreenWatch } = require('../core/hub-pet/fullscreen-watch');
 const { createDiskWatch } = require('../core/hub-pet/disk-watch');
 const { createTodoCard } = require('./hub-pet-todo-card');
+const { createInboxCard } = require('./hub-pet-inbox-card');
 const { COMBO_WINDOW_MS, FOCUS_MS, comboTap, focusDueFresh, focusInfo, focusLabel, muteExpiry, muteInfo } = require('../core/hub-pet/feel');
 
 const WIN_W = 280;
@@ -136,7 +137,9 @@ function createHubPetController({
   let outUntil = 0;              // 出来后至少待到这个时刻
   let hadNotice = false;         // 上一次评估时有没有要人看的提醒（变成没有时从那一刻起倒数）
   let panelOpen = false;         // 桌宠窗口里的详情面板开着（点气泡、点小圆点后打开；用户正在读，不能躲）
+  let panelDotIds = null;        // 小面板当前显示的消息范围
   let screenFull = false;        // 桌宠所在屏是否有前台全屏（关了躲边也照样不说话）
+  let foregroundFullscreen = false; // 浮窗可以在另一块屏，因此它也要感知其它屏的前台全屏
   let peekFrom = null;           // 躲边前的位置，全屏结束后回去
   let dock = null;
   let pettedAt = 0;
@@ -275,7 +278,7 @@ function createHubPetController({
   const TOP_LEVEL = 'screen-saver', TOP_RECHECK_MS = 6000, RETOP_DELAY_MS = 1500, RESTORE_MIN_MS = 1000, RESTORE_MAX_MS = 30000;
   let topTimer = null, topError = '', reTopTimer = null, restoreTimer = null, restoreDelay = RESTORE_MIN_MS;
   const wantTop = () => settings.get().alwaysTop !== false;
-  const topBlocked = () => !!drag || askOpen || panelOpen || todoCardOpen() || (menuAlive() && menuWin.isVisible()) || screenFull || screenLocked;
+  const topBlocked = () => !!drag || askOpen || panelOpen || !!inboxCard.getWindow() || todoCardOpen() || (menuAlive() && menuWin.isVisible()) || screenFull || screenLocked;
   // raise：顺带抬到最前（复查、事件时）；false 只保证置顶标记（重复设置也会把窗口抬一下，所以让位时连标记也不碰）。
   function applyTop(raise) {
     if (!alive()) return;
@@ -342,6 +345,7 @@ function createHubPetController({
     evaluate();
     return true;
   }
+  const onDisplayChange = () => { reTop(); inboxCard.refit(); };
   function ensureWindow() {
     if (alive()) return win;
     // 关着时换过形象：用新形象量过的透明边摆位置。
@@ -364,7 +368,8 @@ function createHubPetController({
     const pos = initialPosition();
     place(pos);
     dock = dockOf({ position: pos, ...restCtx(pos) });
-    win.on('closed', () => { win = null; lastSent = ''; hiddenByMode = false; panelOpen = false; stopMove(); drag = null; if (muteTimer) clearTimeout(muteTimer); muteTimer = null; muteDue = null; if (focusTimer) clearTimeout(focusTimer); focusTimer = null; focusDue = 0; focusNow = false; });
+    win.on('hide', () => inboxCard.close());
+    win.on('closed', () => { win = null; inboxCard.close(); lastSent = ''; hiddenByMode = false; panelOpen = false; panelDotIds = null; stopMove(); drag = null; if (muteTimer) clearTimeout(muteTimer); muteTimer = null; muteDue = null; if (focusTimer) clearTimeout(focusTimer); focusTimer = null; focusDue = 0; focusNow = false; });
     win.webContents.once('did-finish-load', () => {
       if (!alive()) return;
       lastSent = '';
@@ -493,6 +498,8 @@ function createHubPetController({
       softGpu: softGpu() === true,
       // 低开销模式：空闲不排帧、停装饰循环动画；只有开着时才带这个字段，关闭时状态和原来逐字节一致。
       ...(lowOverhead() === true ? { lowPower: true } : {}),
+      // 轻音效（#162）：两个开关任一开着才带，都关（默认）时状态逐字节不变。能不能响、冷却由渲染端 pet-sound.js 判断。
+      ...(s.soundTouch || s.soundAlert ? { sound: { touch: s.soundTouch === true, alert: s.soundAlert === true, volume: s.soundVolume || 'mid', ...(screenFull && !fullscreen ? { fullscreen: true } : {}) } } : {}),
     };
     const key = JSON.stringify(state);
     if (key !== lastSent) { lastSent = key; send('hub-pet:state', state); }
@@ -500,6 +507,7 @@ function createHubPetController({
     scheduleMuteExpiry(s, t);
     scheduleFocusEnd(s, t);
     applyShowMode({ idleSec });
+    syncInboxViews();
   }
 
   // ---------- 出现方式（Issue #32） ----------
@@ -548,7 +556,7 @@ function createHubPetController({
       else if (present) { speech.markDotsSeen(); outUntil = Math.max(outUntil, t + DOT_LINGER_MS); }
     }
     // 用户正在用（拖着、开着菜单或输入框、读着详情面板或待办卡片）算忙：忙完再从头倒数。
-    const busy = !!drag || askOpen || !!excursion || panelOpen || todoCardOpen() || (menuAlive() && menuWin.isVisible()) || noticeHintWanted;
+    const busy = !!drag || askOpen || !!excursion || panelOpen || inboxCard.getWindow() || todoCardOpen() || (menuAlive() && menuWin.isVisible()) || noticeHintWanted;
     if (busy) outUntil = Math.max(outUntil, t + NOTICE_LINGER_MS);
     const want = busy || t < outUntil;
     if (want && hiddenByMode) { hiddenByMode = false; win.showInactive(); }
@@ -756,7 +764,7 @@ function createHubPetController({
     const kind = NOTIFY_KIND[payload.kind] || (sessionId.startsWith('web:') ? 'web' : 'session');
     const at = Number(payload.completedAt) || now();
     onNotice({
-      id: `notify:${sessionId}:${at}`, kind, notify: true, title: String(payload.title || 'AI 会话'), text: String(payload.body || ''),
+      id: `notify:${sessionId}:${at}`, kind, notify: true, title: String(payload.title || 'AI 会话'), text: String(payload.body || ''), at,
       sessionId: sessionId || null, count: Number(payload.readyCount) || 0, tone: payload.tone === 'bad' ? 'bad' : '', ...(payload.err === true ? { err: true } : {}),
       cta: kind === 'hub-reminder' ? '打开助理' : kind === 'bridge' ? '打开联动' : '打开会话',
     });
@@ -827,7 +835,7 @@ function createHubPetController({
     let now_ = false;
     try {
       const f = typeof BrowserWindow.getFocusedWindow === 'function' ? BrowserWindow.getFocusedWindow() : null;
-      if (f && !f.isDestroyed?.() && f !== win && f !== menuWin && !(todoCard.owns?.(f))) now_ = true;
+      if (f && !f.isDestroyed?.() && f !== win && f !== menuWin && f !== inboxCard.getWindow() && !(todoCard.owns?.(f))) now_ = true;
       else { const w = getMainWindow?.(); now_ = !!(w && !w.isDestroyed?.() && w.isFocused?.()); }
     } catch (_) { now_ = false; }
     const t = clock();
@@ -934,7 +942,8 @@ function createHubPetController({
     const display = value && monitorRect && alive() ? fullscreenDisplayFor(monitorRect) : null;
     // 躲边会让身体中心越过屏幕交界线，躲着时仍以原来的位置归属屏幕。
     const next = !!value && (!display || display.id === petDisplayFor(peekFrom || currentPos()).id);
-    const changed = screenFull !== next;
+    const changed = screenFull !== next || foregroundFullscreen !== !!value;
+    foregroundFullscreen = !!value;
     screenFull = next;
     if (!screenFull) peekPulledOut = false; // 全屏结束：下次再全屏照常躲边
     const shouldPeek = screenFull && settings.get().peekOnFullscreen !== false && !peekPulledOut;
@@ -1020,7 +1029,10 @@ function createHubPetController({
     send('hub-pet:near', { near, side: dx >= 0 ? 1 : -1 });
   }
   function hoverTick() {
-    if (!alive() || drag || !win.isVisible?.()) return;
+    if (!alive()) return;
+    // 录制开始后尽快收起已打开的全文，复用已有的光标巡视。
+    if (inboxCard.getWindow() && inboxInterrupted()) evaluate();
+    if (drag || !win.isVisible?.()) return;
     const c = cursor(), b = winBounds();
     nearTick(c, b);
     const inside = c.x >= b.x && c.x < b.x + b.width && c.y >= b.y && c.y < b.y + b.height;
@@ -1178,20 +1190,57 @@ function createHubPetController({
   // 小圆点面板逐条处理（2026-12-05）：打开 / 已读只拿掉这一条；提醒先确认成功再拿掉，确认失败就留着。
   // 确认失败（复审 P2-4）：渲染端已先删了行，重发一次面板，让面板和小圆点里的真实状态一致。
   function resyncPanel() { const items = speech.peekDots(); if (items.length) openPanel(items, true); }
-  function readDot(id) {
+  function readDot(id, onFailure = resyncPanel) {
     const item = speech.findDot(id);
     if (!item) return false;
-    if (!confirmReminders([item])) { resyncPanel(); return false; }
+    if (!confirmReminders([item])) { onFailure?.(); return false; }
     speech.takeDot(item.id);
     return true;
   }
   // 「全部已读」只处理面板里显示着的那些条（复审 P1-1）：面板打开后才进来的不算、不确认。
-  function readAllDots(ids) {
-    const items = (Array.isArray(ids) ? ids : []).slice(0, 200).map(id => speech.findDot(String(id || '').slice(0, 160))).filter(Boolean);
+  function readAllDots(ids, onFailure = resyncPanel) {
+    if (!Array.isArray(ids)) return false;
+    const selected = new Set(ids);
+    const items = inboxItems().filter(item => selected.has(item.id));
     if (!items.length) return false;
-    if (!confirmReminders(items)) { resyncPanel(); return false; }
+    if (!confirmReminders(items)) { onFailure?.(); return false; }
     for (const item of items) speech.takeDot(item.id);
     return true;
+  }
+  function openNoticeItem(item) {
+    // 「形象没下载下来」的提示直接打开桌宠设置。
+    if (/^pet-role-missing-/.test(String(item.id || ''))) openAssistant({ settingsTab: 'pet' });
+    else openItem(item);
+  }
+  function inboxAction(request) {
+    if (request?.type === 'all') {
+      const ok = readAllDots(request.ids, null);
+      if (ok) evaluate();
+      return { ok };
+    }
+    if (request?.type !== 'read' && request?.type !== 'open') return { ok: false };
+    const item = typeof request.id === 'string' ? speech.findDot(request.id) : null;
+    if (!item || (request.type === 'open' && item.kind === 'chatter') || !readDot(item.id, null)) return { ok: false };
+    if (request.type === 'open') openNoticeItem(item);
+    evaluate();
+    return { ok: true };
+  }
+  const inboxItems = () => speech.peekDots({ markSeen: false });
+  const inboxInterrupted = () => foregroundFullscreen || meetingNow();
+  const canShowInbox = () => alive() && win.isVisible() && canShow() && !inboxInterrupted();
+  function syncInboxViews() {
+    if (!inboxCard.getWindow()) return;
+    if (!canShowInbox()) { inboxCard.close(); return; }
+    const items = inboxItems();
+    inboxCard.update(items);
+    if (panelOpen && panelDotIds?.length) {
+      const currentIds = new Set(items.map(item => item.id));
+      const removed = panelDotIds.filter(id => !currentIds.has(id));
+      if (removed.length) {
+        panelDotIds = panelDotIds.filter(id => currentIds.has(id));
+        send('hub-pet:panel-remove', removed);
+      }
+    }
   }
   // 卡片按钮作用的必须是用户点的那张（复审 P1-2）：已换成下一张或已收起就不动，回报失败。
   const isCard = id => !!(id && speech.current && speech.current.notify && speech.current.id === String(id));
@@ -1277,7 +1326,13 @@ function createHubPetController({
   // 详情面板：主进程先记下「开着」，免得渲染端回报前就被「只在提醒时出现」藏掉；关掉由渲染端 hub-pet:panel-open 回报。
   // inbox：从小圆点打开的面板（每条带 ×、头部有「全部已读」）。
   // 面板只在用户点了入口后打开：给桌宠窗焦点，Esc 和点别处才关得掉（右键菜单点「看 N 条」时焦点本来不在桌宠窗，v2 复审 P2）。
-  function openPanel(items, inbox = false) { panelOpen = true; send('hub-pet:panel', { items, ...(inbox ? { inbox: true } : {}) }); try { win?.focus?.(); } catch (_) {} evaluate(); }
+  function openPanel(items, inbox = false) {
+    panelOpen = true;
+    panelDotIds = inbox ? items.map(item => item.id) : null;
+    send('hub-pet:panel', { items: items.map(item => ({ ...item, text: item.text.slice(0, 4000) })), ...(inbox ? { inbox: true } : {}) });
+    try { win?.focus?.(); } catch (_) {}
+    evaluate();
+  }
   function handleClick(target, zone) {
     pettedAt = clock();
     if (target === 'bubble') {
@@ -1397,7 +1452,7 @@ function createHubPetController({
     if (rendererPrefs.reducedMotion) return 'reduced-motion';
     if (screenLocked) return 'locked';
     if (drag || moveTimer || excursion) return 'moving';
-    if ((menuAlive() && menuWin.isVisible()) || askOpen) return 'menu';
+    if ((menuAlive() && menuWin.isVisible()) || askOpen || inboxCard.getWindow()) return 'menu';
     if (pose !== 'idle') return 'pose';
     if (speech.snapshot().bubble) return 'speaking';
     if (idleSeconds() > 120) return 'away';
@@ -1522,6 +1577,10 @@ function createHubPetController({
   let menuAnchor = null;
   let menuSize = { width: MENU_W, height: 420 };
   const menuAlive = () => !!(menuWin && !menuWin.isDestroyed());
+  function petBody() {
+    const w = win.getBounds(), g = geom();
+    return { x: w.x + (WIN_W - g.body) / 2, y: w.y + g.h - INSET.bottom - g.body, width: g.body, height: g.body };
+  }
   // 待办卡片（2026-11-26）：贴着桌宠身体弹出；身体框按窗口位置和当前大小算（屏幕坐标）。
   const todoCard = createTodoCard({ BrowserWindow, ipcMain, rendererDir: path.dirname(htmlPath || ''), noticeBus, ensureOwner, displayFor, logger, now,
     openAssistant: payload => openAssistant(payload),
@@ -1529,11 +1588,14 @@ function createHubPetController({
     onHidden: () => evaluate(),
     // 2026-12-05：卡片里勾掉一条，桌宠小跳一下、撒一小把彩纸（安静档、低开销、减少动态效果时渲染端只跳不撒）。
     onDone: () => { if (alive()) send('hub-pet:motion', { phase: 'cheer' }); },
-    petBody: () => {
-      if (!alive()) return null;
-      const w = win.getBounds(), g = geom();
-      return { x: w.x + (WIN_W - g.body) / 2, y: w.y + g.h - INSET.bottom - g.body, width: g.body, height: g.body };
-    } });
+    petBody: () => alive() ? petBody() : null });
+  const inboxCard = createInboxCard({ BrowserWindow, ipcMain, rendererDir: path.dirname(htmlPath || ''), ensureOwner, petBody, screen,
+    petWorkArea: () => areaAt(currentPos()), getSavedBounds: () => settings.get().inboxBounds,
+    saveBounds: inboxBounds => settings.update({ inboxBounds }), getItems: inboxItems, act: inboxAction, wantTop, canShow: canShowInbox,
+    onStatus: status => {
+      send('hub-pet:inbox-status', status);
+      if (status === 'closed' && started) evaluate();
+    }, logger });
   const POSE_TEXT = { idle: '在旁边陪着你', typing: '助理正在干活', happy: '有话要跟你说', sleep: '在打盹', peek: '躲在屏幕边上', tired: '有点累了' };
   const pad2 = n => String(n).padStart(2, '0');
 
@@ -1570,7 +1632,7 @@ function createHubPetController({
       modes: MODES.map(id => ({ id, label: MODE_LABELS[id], hint: MODE_HINTS[id] })),
       focus: !!focusInfo(s, t), focusText: focusLabel(s, t),
       quietHour, quietUntilText: quietHour ? `${pad2(new Date(s.quietUntil).getHours())}:${pad2(new Date(s.quietUntil).getMinutes())}` : '',
-      silentToday: s.silentDate === localDateKey(t), noticeOnly: s.showMode === 'notice', alwaysTop: s.alwaysTop !== false,
+      silentToday: s.silentDate === localDateKey(t), noticeOnly: s.showMode === 'notice', alwaysTop: s.alwaysTop !== false, soundTouch: s.soundTouch === true,
       actions: ASSISTANT_ACTIONS.map(a => ({ action: a.action, label: a.label })),
       roles: list.filter(r => r.installed).map(r => ({ id: r.id, name: r.name, preview: r.preview || '' })),
       moreRoles: list.some(r => !r.installed),
@@ -1629,6 +1691,7 @@ function createHubPetController({
   function topChanged() {
     if (!alive()) return;
     try { if (wantTop()) win.setAlwaysOnTop(true, TOP_LEVEL); else win.setAlwaysOnTop(false); } catch (_) {}
+    inboxCard.setTop(wantTop());
     try { if (menuAlive() && menuWin.isVisible()) menuWin.moveTop(); } catch (_) {}
     if (started) startTopWatch(); else stopTopWatch();
   }
@@ -1664,6 +1727,7 @@ function createHubPetController({
     else if (a.type === 'silentToday') settings.update({ silentDate: a.value ? localDateKey(t) : '' });
     else if (a.type === 'showMode') { const prev = settings.get().showMode; settings.update({ showMode: a.value ? 'notice' : 'always' }); hintNoticeMode(prev); }
     else if (a.type === 'alwaysTop') { settings.update({ alwaysTop: !!a.value }); topChanged(); }
+    else if (a.type === 'soundTouch') settings.update({ soundTouch: !!a.value });
     else if (a.type === 'role' && typeof a.role === 'string' && roles.installed(a.role)) settings.update({ role: a.role });
     else return;
     evaluate();
@@ -1705,18 +1769,17 @@ function createHubPetController({
       // 面板里打开的是小圆点里的一条：确认（提醒）并只拿掉这一条；不在小圆点里的（点气泡展开的）照旧。
       // 要不要确认按主进程记下的类别定，不信渲染端传来的 kind（复审 P2-6）。
       const dot = speech.findDot(item.id);
-      if (dot) { if (!readDot(dot.id)) return; evaluate(); }
-      else if (!confirmReminders([{ id: String(item.id || ''), kind: (opened.get(String(item.id || '')) || {}).kind || '' }])) return;
-      // 「形象没下载下来」的提示：直接打开「助理 → 设置 → 桌宠」。
-      if (/^pet-role-missing-/.test(String(item.id || ''))) { openAssistant({ settingsTab: 'pet' }); return; }
-      openItem(item);
+      if (dot) { if (!readDot(dot.id)) return; }
+      else if (item.inbox || !confirmReminders([{ id: String(item.id || ''), kind: (opened.get(String(item.id || '')) || {}).kind || '' }])) return;
+      openNoticeItem(dot || item);
+      if (dot) evaluate();
     },
     // 鼠标停在通知卡片上暂停倒计时；点卡片上的 × 收进小圆点。
     'hub-pet:hold': (event, on) => { if (fromPet(event) && speech.hold(on === true)) evaluate(); },
     'hub-pet:reply': (event, payload) => { if (fromPet(event) && payload) reply(payload.id, String(payload.choice || '')); },
     // 2026-12-05：面板里单条「×」、「全部已读」；卡片「另有 N 个 ›」「10 分钟后」。
     'hub-pet:dot-read': (event, id) => { if (fromPet(event) && readDot(String(id || '').slice(0, 160))) evaluate(); },
-    'hub-pet:dot-read-all': (event, ids) => { if (fromPet(event) && readAllDots(ids)) evaluate(); },
+    'hub-pet:dot-read-all': (event, ids) => { if (fromPet(event) && Array.isArray(ids) && readAllDots(ids.slice(0, 200))) evaluate(); },
     'hub-pet:card-more': (event, id) => { if (fromPet(event)) cardMore(id); },
     'hub-pet:card-later': (event, id) => { if (fromPet(event)) cardLater(id); },
     'hub-pet:card-approve': (event, req) => { if (fromPet(event)) cardApprove(String((req && req.id) || '').slice(0, 160), String((req && req.action) || '')); },
@@ -1737,7 +1800,26 @@ function createHubPetController({
     },
     'hub-pet:ask-close': (event) => { if (fromPet(event)) { askOpen = false; setIgnore(true); evaluate(); } },
     // 详情面板开/关（Issue #32）：开着时「只在提醒时出现」不躲，关了再倒数。
-    'hub-pet:panel-open': (event, on) => { if (fromPet(event)) { panelOpen = on === true; evaluate(); } },
+    'hub-pet:panel-open': (event, on) => {
+      if (!fromPet(event)) return;
+      panelOpen = on === true;
+      if (!panelOpen) panelDotIds = null;
+      evaluate();
+    },
+    'hub-pet:inbox-expand': event => {
+      if (!fromPet(event)) return;
+      if (!panelOpen || !panelDotIds?.length || !canShowInbox() || !inboxItems().length) {
+        send('hub-pet:inbox-status', inboxInterrupted() ? 'blocked' : 'closed');
+        return;
+      }
+      try { inboxCard.open(); } catch (error) {
+        inboxCard.close();
+        logger.warn?.('[hub-pet] inbox window failed:', error?.message);
+        send('hub-pet:inbox-status', 'error');
+      }
+      evaluate();
+    },
+    'hub-pet:inbox-collapse': event => { if (fromPet(event)) inboxCard.close(); },
     // r27f：悬停快捷钮（问 / 信 / 摸）；渲染端的系统偏好（减少动态效果时不走动）。
     'hub-pet:quick': (event, type) => { if (fromPet(event)) { quick(String(type || '')); evaluate(); } },
     'hub-pet:prefs': (event, prefs) => { if (fromPet(event) && prefs && typeof prefs === 'object') { rendererPrefs = { reducedMotion: prefs.reducedMotion === true }; if (excursion) guardExcursion(); } },
@@ -1868,6 +1950,9 @@ function createHubPetController({
     if (typeof patch.walk === 'boolean') clean.walk = patch.walk;
     if (SHOW_MODES.includes(patch.showMode)) clean.showMode = patch.showMode;
     if (typeof patch.alwaysTop === 'boolean') clean.alwaysTop = patch.alwaysTop;
+    if (typeof patch.soundTouch === 'boolean') clean.soundTouch = patch.soundTouch;
+    if (typeof patch.soundAlert === 'boolean') clean.soundAlert = patch.soundAlert;
+    if (SOUND_VOLUMES.includes(patch.soundVolume)) clean.soundVolume = patch.soundVolume;
     const t = clock();
     if (typeof patch.quietHour === 'boolean') clean.quietUntil = patch.quietHour ? t + 3600000 : 0;
     if (typeof patch.silentToday === 'boolean') clean.silentDate = patch.silentToday ? localDateKey(t) : '';
@@ -2013,7 +2098,7 @@ function createHubPetController({
     if (watchFullscreen && overrides.fullscreen == null) fsWatch.start();
     scheduleRoleRestore();
     for (const [ev, fn] of POWER_EVENTS) { try { powerMonitor?.on?.(ev, fn); } catch (_) {} }
-    for (const ev of DISPLAY_EVENTS) { try { screen?.on?.(ev, reTop); } catch (_) {} }
+    for (const ev of DISPLAY_EVENTS) { try { screen?.on?.(ev, onDisplayChange); } catch (_) {} }
     startTopWatch();
     scheduleWalk(WALK_FIRST);
     // 出来 6 秒后再自我介绍：先让用户看到它，再开口。
@@ -2031,7 +2116,7 @@ function createHubPetController({
     if (introTimer) { clearTimeout(introTimer); introTimer = null; }
     abortExcursion();
     for (const [ev, fn] of POWER_EVENTS) { try { powerMonitor?.removeListener?.(ev, fn); } catch (_) {} }
-    for (const ev of DISPLAY_EVENTS) { try { screen?.removeListener?.(ev, reTop); } catch (_) {} }
+    for (const ev of DISPLAY_EVENTS) { try { screen?.removeListener?.(ev, onDisplayChange); } catch (_) {} }
     stopTopWatch();
     screenLocked = false;
     if (walkTimer) clearTimeout(walkTimer);
@@ -2063,7 +2148,9 @@ function createHubPetController({
     outTimer = null; hiddenByMode = false; outUntil = 0; hadNotice = false; panelOpen = false;
     fullscreen = false;
     screenFull = false;
+    foregroundFullscreen = false;
     peekFrom = null;
+    inboxCard.close();
     if (alive()) win.destroy();
     win = null;
     placed = null;
@@ -2083,6 +2170,7 @@ function createHubPetController({
     roles.cancel();
     disposed = true;
     for (const [channel, fn] of Object.entries(handlers)) ipcMain.removeListener?.(channel, fn);
+    inboxCard.dispose();
     todoCard.dispose();
     ipcMain.removeHandler?.('hub-pet:get-settings');
     ipcMain.removeHandler?.('hub-pet:set-settings');
@@ -2093,7 +2181,7 @@ function createHubPetController({
   // 低开销模式切换后立即重发一次状态（没开桌宠或还没启动时什么都不做）。
   function refreshLowOverhead() { if (enabled() && started && alive()) evaluate(); }
 
-  return { _todoCard: todoCard, _top: { apply: applyTop, tick: topTick, blocked: topBlocked, watching: () => !!topTimer, pending: () => ({ reTop: !!reTopTimer, restore: !!restoreTimer, delay: restoreDelay }), setScreenFull }, selfLikeChanged, start, stop, dispose, refreshLowOverhead, setSignal, setSettings, setProfile, celebrate, petted, roleList, notify, routeDesktopNotice, canNotify, sessionSeen, announceUpdate, isActive: () => enabled() && started && alive(), getWindow: () => win, getWindows: () => [win, menuWin].filter(Boolean), getSettings: () => settings.get(), _evaluate: evaluate, _speech: speech, _roles: roles, _reply: reply, _menuAct: menuAct, _menuState: menuState, _chatterTrack: chatterTrack,
+  return { _todoCard: todoCard, _top: { apply: applyTop, tick: topTick, blocked: topBlocked, watching: () => !!topTimer, pending: () => ({ reTop: !!reTopTimer, restore: !!restoreTimer, delay: restoreDelay }), setScreenFull }, selfLikeChanged, start, stop, dispose, refreshLowOverhead, setSignal, setSettings, setProfile, celebrate, petted, roleList, notify, routeDesktopNotice, canNotify, sessionSeen, announceUpdate, isActive: () => enabled() && started && alive(), getWindow: () => win, getWindows: () => [win, menuWin, inboxCard.getWindow()].filter(Boolean), getSettings: () => settings.get(), _evaluate: evaluate, _speech: speech, _roles: roles, _reply: reply, _menuAct: menuAct, _menuState: menuState, _chatterTrack: chatterTrack,
     _restoreRememberedRole: restoreRememberedRole, _autoRole: () => ({ ...autoRole }) };
 }
 

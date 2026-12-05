@@ -9,7 +9,8 @@
 <body>
   <div id="stage">
     <div id="panel" class="panel" data-hit="panel" hidden>
-      <div class="panel-head"><b>消息</b><span id="panel-count"></span><button type="button" class="panel-all" id="panel-all" title="全部标为已读，小圆点清空">全部已读</button><button type="button" class="panel-close" id="panel-close" aria-label="关闭" title="关闭，没处理的还留在小圆点里">×</button></div>
+      <div class="panel-head"><b>消息</b><span id="panel-count"></span><button type="button" class="panel-all" id="panel-all" title="全部标为已读，小圆点清空">全部已读</button><button type="button" class="panel-close panel-expand" id="panel-expand" aria-label="放大" title="放大" aria-expanded="false" hidden>⤢</button><button type="button" class="panel-close" id="panel-close" aria-label="关闭" title="关闭，没处理的还留在小圆点里">×</button></div>
+      <span id="panel-expand-error" class="panel-expand-error" role="status" hidden>消息窗口没打开，点放大重试</span>
       <div class="panel-list" id="panel-list"></div>
     </div>
     <!-- 通知卡片（2026-11-09）：原来右下角的通知卡，开着桌宠时由桌宠举着说 -->
@@ -69,6 +70,7 @@
   <script src="pet-evolution.js"></script>
   <script src="pet-notices.js"></script>
   <script src="pet-props.js"></script>
+  <script src="pet-sound.js"></script>
   <script src="pet-feel.js"></script>
   <script src="pet.js"></script>
 </body>

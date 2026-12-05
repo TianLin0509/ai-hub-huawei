@@ -162,6 +162,8 @@
       mute: incoming.mute && typeof incoming.mute === 'object' && incoming.mute.title ? incoming.mute : null,
       // focus（专注 25 分钟，2026-12-05）同理：只在专注中带，省略＝没在专注。
       focus: incoming.focus && typeof incoming.focus === 'object' && Number(incoming.focus.until) > 0 ? incoming.focus : null,
+      // sound（轻音效开关，2026-12-05 #162）同理：任一开关开着才带，省略＝都关，关掉后当场不再响。
+      sound: incoming.sound && typeof incoming.sound === 'object' && (incoming.sound.touch === true || incoming.sound.alert === true) ? incoming.sound : null,
       // peekWhy（躲边原因）同理：只在躲着时带，省略＝清空（复审 P2-3）。
       peekWhy: typeof incoming.peekWhy === 'string' ? incoming.peekWhy : '' };
   }

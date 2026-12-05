@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'">
+  <title>AI Hub 桌宠消息</title>
+  <link rel="stylesheet" href="pet-inbox.css">
+</head>
+<body>
+  <header class="top">
+    <h1>消息</h1>
+    <span id="count" class="count" aria-live="polite"></span>
+    <button type="button" id="read-all" class="read-all" disabled>全部已读</button>
+    <button type="button" id="collapse" class="collapse" title="收起（Esc）">⤡ 收起</button>
+  </header>
+  <div id="feedback" class="feedback" role="status" hidden></div>
+  <main id="messages" class="messages" aria-label="未读消息" tabindex="0" hidden></main>
+  <p id="empty" class="empty" role="status" hidden>都处理完了</p>
+  <span class="resize-corner" aria-hidden="true"></span>
+  <script src="pet-notices.js"></script>
+  <script src="pet-inbox.js"></script>
+</body>
+</html>

@@ -19,7 +19,7 @@ contextBridge.exposeInMainWorld('hubPet', {
   scale: (value, final) => ipcRenderer.send('hub-pet:scale', { scale: Number(value), final: final === true }),
   // 2026-11-12：鼠标在身上来回蹭 = 摸摸。
   pet: () => ipcRenderer.send('hub-pet:pet'),
-  openNotice: (item) => ipcRenderer.send('hub-pet:open-notice', { id: String(item && item.id || ''), sessionId: item && item.sessionId ? String(item.sessionId) : '' }),
+  openNotice: (item, inbox = false) => ipcRenderer.send('hub-pet:open-notice', { id: String(item && item.id || ''), sessionId: item && item.sessionId ? String(item.sessionId) : '', inbox: inbox === true }),
   // 2026-11-09：通知卡片（停留、收起）、问助理输入框。
   hold: (on) => ipcRenderer.send('hub-pet:hold', on === true),
   dismiss: () => ipcRenderer.send('hub-pet:dismiss'),
@@ -38,6 +38,8 @@ contextBridge.exposeInMainWorld('hubPet', {
   askClose: () => ipcRenderer.send('hub-pet:ask-close'),
   // Issue #32：详情面板开着时「只在提醒时出现」不躲。
   panelOpen: (on) => ipcRenderer.send('hub-pet:panel-open', on === true),
+  inboxExpand: () => ipcRenderer.send('hub-pet:inbox-expand'),
+  inboxCollapse: () => ipcRenderer.send('hub-pet:inbox-collapse'),
   // 2026-11-17 r27c：点会话状态灯直达那个会话。
   openSession: (id) => ipcRenderer.send('hub-pet:open-session', String(id || '').slice(0, 160)),
   // 2026-11-17 r27f：悬停快捷钮（问 / 信 / 摸）、系统偏好（减少动态效果）、鼠标靠近。
@@ -49,5 +51,7 @@ contextBridge.exposeInMainWorld('hubPet', {
   onState: (fn) => on('hub-pet:state', fn),
   onMotion: (fn) => on('hub-pet:motion', fn),
   onPanel: (fn) => on('hub-pet:panel', fn),
+  onPanelRemove: (fn) => on('hub-pet:panel-remove', fn),
+  onInboxStatus: (fn) => on('hub-pet:inbox-status', fn),
   onProbe: (fn) => on('hub-pet:probe', fn),
 });

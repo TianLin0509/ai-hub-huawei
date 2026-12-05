@@ -6,6 +6,8 @@
 const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ESC[c]);
 const kb = n => (n >= 1024 * 1024 ? (n / 1024 / 1024).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB');
+// 轻音效音量三档（2026-12-05 #162），默认中。
+const SOUND_OPTIONS = [{ id: 'low', label: '轻' }, { id: 'mid', label: '中' }, { id: 'high', label: '响' }];
 // 桌面回执三档（2026-11-11），与 Hub 配置里的「桌面回执」是同一个设置。
 const NOTIFY_OPTIONS = [{ id: 'pet', label: '交给桌宠' }, { id: 'popup', label: '右下角小卡' }, { id: 'off', label: '关闭' }];
 const NOTIFY_NOTES = { pet: '会话答完、联动消息由桌宠举卡片告诉你，点卡片直接打开；桌宠没开时用右下角小卡', popup: '一律弹右下角小卡，桌宠不举卡片', off: '都不弹，只留到点提醒、出错这类要紧的；左栏未读照常标' };
@@ -38,6 +40,7 @@ function mountPetSettingsTab(container, { ipcRenderer, window, document }) {
     if (!data) return;
     if (!data.available) { container.innerHTML = '<p class="pet-tab-note">这个版本没有桌宠。</p>'; return; }
     const s = data.settings;
+    const vol = SOUND_OPTIONS.some(m => m.id === s.soundVolume) ? s.soundVolume : 'mid';
     const st = (packs && packs.state) || {};
     const roles = (packs && packs.roles) || data.roles || [];
     const activeId = st.phase === 'downloading' ? st.activeId : null;
@@ -141,6 +144,21 @@ function mountPetSettingsTab(container, { ipcRenderer, window, document }) {
           <div><b>偶尔在任务栏上走走</b><small>十来分钟踱几步，只走桌面空白处。</small></div>
           <label class="pet-tab-switch"><input type="checkbox" data-pet="walk"${s.walk !== false ? ' checked' : ''}><span></span></label>
         </div>
+      </div>
+      <!-- 2026-12-05 sound effects (#162): off by default, office friendly -->
+      <div class="pet-tab-row pet-tab-duo">
+        <div class="pet-tab-half">
+          <div><b>摸它时有声音</b><small>很轻的一声；安静、开会、全屏时不响。</small></div>
+          <label class="pet-tab-switch"><input type="checkbox" data-pet="soundTouch"${s.soundTouch === true ? ' checked' : ''}><span></span></label>
+        </div>
+        <div class="pet-tab-half">
+          <div><b>等你确认时响一声</b><small>会话停下等你点允许时，低低响一下。</small></div>
+          <label class="pet-tab-switch"><input type="checkbox" data-pet="soundAlert"${s.soundAlert === true ? ' checked' : ''}><span></span></label>
+        </div>
+        <div class="pet-tab-half pet-tab-vol">
+          <div><b>音量</b><small>默认「中」。</small></div>
+          <div class="pet-tab-seg" role="radiogroup" aria-label="音量">${SOUND_OPTIONS.map(m => `<button type="button" role="radio" aria-checked="${m.id === vol}" data-pet="soundVolume" data-id="${esc(m.id)}"${m.id === vol ? ' class="on"' : ''}>${esc(m.label)}</button>`).join('')}</div>
+        </div>
       </div>`;
     if (container.querySelector('[data-dl-source]')) void sourceView.fill(container, { ipcRenderer }).catch(() => {});
     if (typing) {
@@ -206,6 +224,7 @@ function mountPetSettingsTab(container, { ipcRenderer, window, document }) {
       if (kind === 'mode') return void save({ mode: btn.dataset.id }, at);
       if (kind === 'notifyMode') return void save({ notifyMode: btn.dataset.id }, at);
       if (kind === 'showMode') return void save({ showMode: btn.dataset.id }, at);
+      if (kind === 'soundVolume') return void save({ soundVolume: btn.dataset.id }, at);
       if (kind === 'quietHour') return void save({ quietHour: !data.quietHour }, at);
       if (kind === 'silentToday') return void save({ silentToday: !data.silentToday }, at);
       if (kind === 'resetPosition') return void save({ resetPosition: true }, at);
