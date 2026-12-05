@@ -164,7 +164,8 @@ function commandProbeText(status, now = Date.now()) {
 
 async function openTerminalCommand({ session, state, text, openTerminal, send, notify }) {
   if (!isCodeAgentKind(session?.kind) || !/^\s*\/\S+/.test(text)) return { ok: false };
-  if (['starting', 'running', 'waiting'].includes(state)) { notify('请等当前回答结束后再执行终端命令', 'warning'); return { ok: false }; }
+  // 回答还在跑：不再弹提示拦下，交回输入框排队，这一轮结束后自动在终端执行（提示盘点 S11，renderer/composer-deferred-send.js）。
+  if (['starting', 'running', 'waiting'].includes(state)) return { ok: false, deferred: 'answering' };
   try {
     await openTerminal();
     const result = await send(text);

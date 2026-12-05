@@ -371,8 +371,10 @@ class AcpSession extends EventEmitter {
     options=this._planAttachments(text,options);
     if(this.closed || this.runtime.connection!=='connected')throw new Error('ACP 未连接');
     if(this.storageError)throw new Error('ACP 历史保存失败：'+this.storageError.message);
-    if(this.active?.cancelling)throw new Error('正在停止，请等待原生会话确认');
-    if(this.configuring || this.runtime.configurationError)throw new Error('原生配置尚未确认');
+    // 正在停止 / 配置正在确认是几秒内自己结束的过渡态：标 busy-transient，输入框据此排队、就绪后自动发（提示盘点 S28）。
+    if(this.active?.cancelling)throw Object.assign(new Error('正在停止，请等待原生会话确认'),{ notSent: true, code: 'busy-transient' });
+    if(this.configuring)throw Object.assign(new Error('原生配置尚未确认'),{ notSent: true, code: 'busy-transient' });
+    if(this.runtime.configurationError)throw new Error('原生配置尚未确认');
     // 上一条结果不明时只防它被重发（同一提交 ID 再来一律拒）；用户新打的消息照常发，旧轮可能还在跑就按排队机制排在它后面。
     if(options.clientSubmissionId && unknownSubmissionIds(this.runtime.submission).includes(options.clientSubmissionId))
       throw new Error(UNKNOWN_RESEND_REFUSED);
@@ -417,7 +419,7 @@ class AcpSession extends EventEmitter {
       throw new Error('原生 Harness 当前轮次尚未结束');
     }
     if (this.closed || this.runtime.connection !== 'connected') throw new Error('ACP 未连接');
-    if(this.configuring)throw new Error('原生配置正在确认，请稍后发送');
+    if(this.configuring)throw Object.assign(new Error('原生配置正在确认，请稍后发送'),{ notSent: true, code: 'busy-transient' });
     if(this.runtime.configurationError)throw new Error(this.runtime.configurationError);
     // 结果不明的那条不重发；别的新消息照常发出，旧的那条记进新提交的 priorUnknown，
     // 卡片上「结果不明，请核对」的标记和「已核对」按钮仍指向它（reviewUnknownSubmission 认这个 ID）。

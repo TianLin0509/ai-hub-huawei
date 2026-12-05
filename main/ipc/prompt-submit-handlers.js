@@ -597,7 +597,9 @@ function registerPromptSubmitIpc(ipcMain, deps) {
       const storedResult = { ...result };
       if (require('../../core/ai-kinds').isCodeAgentKind(session.kind)) delete storedResult.input;
       // CodeAgent-Lite 的斜杠命令明确没执行（拼错、被拦、/undo 待确认）：原文已放回输入框，不在卡片上留「发过」的气泡。
-      if (result && result.ok === false && result.notSent === true && session.codeagentRunMode === 'serve' && typeof store.discard === 'function') store.discard(request.sessionId, id);
+      // 暂时状态拒收（正在停止、配置确认中）的斜杠命令会排队自动重发：同样不落「失败命令」气泡，免得每次重试都留一条（审查 r3 P1-2）。
+      const transientRefusal = result && result.ok === false && result.notSent === true && [result.error, result.code].some(code => ['busy-transient', 'CLAUDE_CANCELLING'].includes(code));
+      if (result && result.ok === false && result.notSent === true && (session.codeagentRunMode === 'serve' || transientRefusal) && typeof store.discard === 'function') store.discard(request.sessionId, id);
       else store.finish(request.sessionId, id, storedResult);
     }
     catch (error) { result = { ...result, ok: false, message: '命令已提交，但结果保存失败；请核对后再操作：' + error.message }; }

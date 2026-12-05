@@ -415,7 +415,8 @@ class ClaudeNativeSession extends EventEmitter {
   }
 
   async submit(text, options = {}) {
-    if (this.cancellation) throw protocolError('正在停止，请等待原生会话确认后发送', 'CLAUDE_CANCELLING');
+    // 正在停止且还在等确认：几秒内自己结束，标 notSent 让输入框排队（提示盘点 S28）；停止超时、结果不明的不会自己解除，不标、照旧报错（审查 r3 P1-1）。
+    if (this.cancellation) throw Object.assign(protocolError('正在停止，请等待原生会话确认后发送', 'CLAUDE_CANCELLING'), this.cancellation.unresolved ? {} : { notSent: true });
     const content = contentBlocks(text, options.attachments);
     await this.start();
     if (this.runtime.configurationChange?.status === 'unknown') {

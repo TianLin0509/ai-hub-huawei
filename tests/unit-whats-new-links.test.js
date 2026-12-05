@@ -6,7 +6,6 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { featureFor, askQuestion, subjectOf } = require('../renderer/whats-new-links');
 const items = require('../core/help-ask/feature-index.json').items;
-const history = require('../core/app-update/release-history.json').entries;
 
 test('只看说明的主语（冒号前标题或开头几个字），「会议室」不被「会议」抢走', () => {
   assert.equal(featureFor('一键反馈默认直通公司内源项目 Issue', items)?.name, '一键反馈');
@@ -33,10 +32,12 @@ test('泛词、英文前缀不拿来匹配；没提到功能时不硬配', () =>
   assert.equal(featureFor('一键反馈', []), null);
 });
 
-test('v5.6.154–v5.6.178（复审时最近 25 版）逐条的「去看看」映射（改匹配规则或功能索引时这里会变，逐条核对过再更新）', () => {
-  // 固定版本段，不用「最近 N 条」：发版往日志里加新版本时这条不跟着变。
-  const { compareVersions } = require('../core/app-update/manifest');
-  const fixed = history.filter(e => compareVersions(e.version, '5.6.154') >= 0 && compareVersions(e.version, '5.6.178') <= 0);
+// 原文含成员版条目，公开版按 public-target.json drop 掉这份数据，这条随之跳过（公开版日志本就过滤过）。
+const FROZEN_NOTES = path.join(__dirname, 'fixtures', 'whats-new-links-5.6.154-178.json');
+test('v5.6.154–v5.6.178（复审时最近 25 版）逐条的「去看看」映射（改匹配规则或功能索引时这里会变，逐条核对过再更新）', { skip: !fs.existsSync(FROZEN_NOTES) && '公开版不带成员版更新日志原文' }, () => {
+  // 固定版本段，不用「最近 N 条」。12-05：更新日志只留最近 60 版（release-history.js MAX_ENTRIES），这段会被轮换掉，
+  // 所以原文冻结在 fixtures 里（取自 v5.6.178 发版时的 release-history.json），映射规则照旧逐条核对。
+  const fixed = require(FROZEN_NOTES).entries;
   assert.equal(fixed.length, 25);
   const got = fixed.flatMap(e => e.notes.map((n, i) => [`${e.version}#${i}`, featureFor(n, items)?.name || null])).filter(([, name]) => name);
   assert.deepEqual(got, [

@@ -15,7 +15,12 @@ function queuedNoteSlot(inputBox) {
   return { find: () => parent.querySelector('.composer-queued-note'), put: note => parent.append(note) };
 }
 
-function showQueuedNote({ document, inputBox, setTimer = setTimeout, clearTimer = clearTimeout }) {
+function findQueuedNote(inputBox) {
+  return queuedNoteSlot(inputBox)?.find() || null;
+}
+
+// 同一个位置也给「发送拦截改排队」的常驻灰字用（renderer/composer-deferred-send.js）。
+function ensureQueuedNote({ document, inputBox }) {
   const slot = queuedNoteSlot(inputBox);
   if (!slot) return null;
   let note = slot.find();
@@ -25,6 +30,14 @@ function showQueuedNote({ document, inputBox, setTimer = setTimeout, clearTimer 
     note.setAttribute('role', 'status');
     slot.put(note);
   }
+  return note;
+}
+
+function showQueuedNote({ document, inputBox, setTimer = setTimeout, clearTimer = clearTimeout }) {
+  const note = ensureQueuedNote({ document, inputBox });
+  if (!note) return null;
+  // 这一格正挂着常驻的排队说明（带取消按钮）：不拿几秒就收起的提示盖掉它。
+  if (note.classList?.contains('is-deferred') && !note.hidden) return note;
   note.textContent = '排队中 · 上一条结束后执行';
   note.title = '这条已排在终端里，上一条结束后执行；没执行的话会放回输入框提醒你';
   note.hidden = false;
@@ -33,4 +46,4 @@ function showQueuedNote({ document, inputBox, setTimer = setTimeout, clearTimer 
   return note;
 }
 
-module.exports = { showQueuedNote, HIDE_MS };
+module.exports = { showQueuedNote, ensureQueuedNote, findQueuedNote, HIDE_MS };

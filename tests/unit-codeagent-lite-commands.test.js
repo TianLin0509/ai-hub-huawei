@@ -416,7 +416,8 @@ test('命令记录：明确没执行的 Lite 命令可以删掉，卡片不留�
   assert.deepEqual(store.read('s1').map(r => r.text), ['/context']);
   store.close();
   const source = fs.readFileSync(path.join(__dirname, '../main/ipc/prompt-submit-handlers.js'), 'utf8');
-  assert.match(source, /result\.notSent === true && session\.codeagentRunMode === 'serve'[^\n]*store\.discard\(/);
+  // 另加：暂时状态拒收（busy-transient / CLAUDE_CANCELLING）的命令会排队重发，也不留失败气泡（提示盘点 S28）。
+  assert.match(source, /result\.notSent === true && \(session\.codeagentRunMode === 'serve' \|\| transientRefusal\)[^\n]*store\.discard\(/);
 });
 
 // ---- 审查第 2 轮（r2）----
@@ -467,8 +468,9 @@ test('终端里的命令在跑（serve 忙）时 /compact /undo 不执行（审�
   const { serve, session } = await setup(t);
   serve.busy();
   await until(() => session.client.busyWithoutPrompt, 'serve 忙');
-  await assert.rejects(session.send('/compact'), error => error.notSent === true && /正在执行别的操作/.test(error.message));
-  await assert.rejects(session.send('/undo'), /正在执行别的操作/);
+  // /compact 忙时带 lite-busy：输入框据此排队、空闲后自动执行（S22）；/undo 会回退文件，忙时照旧拦下、不排队。
+  await assert.rejects(session.send('/compact'), error => error.notSent === true && error.code === 'lite-busy' && /正在执行别的操作/.test(error.message));
+  await assert.rejects(session.send('/undo'), error => /正在执行别的操作/.test(error.message) && error.code !== 'lite-busy');
   assert.equal(serve.calls.some(c => c.path.endsWith('/summarize') || c.path.endsWith('/revert')), false);
 });
 
@@ -476,7 +478,7 @@ test('终端代输入加锁：等终端就绪时再来一条，不交错写进�
   const { session, terminals } = await setup(t);
   const first = session.send('/init');
   await wait(5);
-  await assert.rejects(session.send('/memory'), error => error.notSent === true && /上一条终端命令还在代输入/.test(error.message));
+  await assert.rejects(session.send('/memory'), error => error.notSent === true && error.code === 'lite-busy' && /上一条终端命令还在代输入/.test(error.message));
   await first;
   assert.deepEqual(terminals[0].written, ['/init', '\r']);
 });

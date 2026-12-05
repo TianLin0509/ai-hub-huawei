@@ -27,6 +27,11 @@
 .composer-queued-note[hidden] { display: none; }
 .composer-rail > .composer-queued-note { flex: 1 1 0; min-width: 0; text-align: right; }
 .composer-rail:has(> .composer-queued-note:not([hidden])) > .composer-rail-spacer { display: none; }
+.composer-queued-note.is-deferred:not([hidden]) { display: inline-flex; align-items: center; justify-content: flex-end; gap: 6px; }
+.composer-queued-note.is-deferred .composer-queued-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.composer-queued-note.is-stuck .composer-queued-text { color: var(--status-warning, #b7791f); }
+.composer-queued-action { flex: none; border: 0; background: none; padding: 0 2px; font: inherit; font-size: 12px; color: var(--brand-text, #3478f6); cursor: pointer; }
+.composer-queued-action:hover { text-decoration: underline; }
 /* 在底栏里：占掉 spacer 的空白，一行放不下就省略号，全文在悬停提示里 */
 .composer-rail > .native-draft-error { flex: 1 1 0; min-width: 0; padding: 0 8px; justify-content: flex-end; }
 .composer-rail:has(> .native-draft-error:not([hidden])) > .composer-rail-spacer { display: none; }
@@ -127,3 +132,8 @@
 body.hub-window-hidden *,
 body.hub-window-hidden *::before,
 body.hub-window-hidden *::after { animation-play-state: paused !important; }
+/* 排队的那条所在会话已删：右下角常驻小卡，带「复制原文」「关闭」，不自动收起（renderer/composer-deferred-send.js） */
+.deferred-lost-notice { position: fixed; right: 16px; bottom: 72px; z-index: 100001; max-width: min(380px, 60vw); padding: 8px 12px; border-radius: 8px; border: 1px solid var(--border-subtle, rgba(24,36,49,.14)); border-left: 2px solid var(--status-warning, #b7791f); background: var(--hw-surface, #fff); color: var(--fg-default, #1f2937); font: 12px/1.5 "Microsoft YaHei", "Segoe UI", sans-serif; box-shadow: 0 2px 8px rgba(0,0,0,.1); }
+.deferred-lost-text { word-break: break-all; }
+.deferred-lost-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 6px; }
+.deferred-lost-actions button { border: 0; background: none; padding: 0; font: inherit; color: var(--brand-text, #3478f6); cursor: pointer; }

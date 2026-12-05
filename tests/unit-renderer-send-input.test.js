@@ -88,7 +88,7 @@ function sendFixture({ code = source, kind = 'codeagent', text = '普通消息',
     console: { warn: (...args) => calls.warnings.push(args) },
   });
   // Execute the actual imports and sendInput source, not a duplicate of its classification/receipt expressions.
-  const helpers = ['isTranscriptCliKind', 'isDshCliSession', 'isLegacyDeepSeekSession', 'isClaudeRuntimeSession']
+  const helpers = ['isTranscriptCliKind', 'isDshCliSession', 'isLegacyDeepSeekSession', 'isClaudeRuntimeSession', 'unmarkCardResent']
     .map(name => functionSource(code, name)).join('\n');
   const nativeImport = code.match(/^const \{ isNativeAgent \} = require\('\.\.\/core\/native-agent-runtime\.js'\);/m);
   assert.ok(nativeImport);

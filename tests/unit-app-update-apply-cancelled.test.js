@@ -132,7 +132,10 @@ test('界面：退出被取消时重新打开更新窗口并说明；上次自�
   assert.match(src, /s\.applyCancelled\) body \+= .*data-au-cancelled/);
   assert.match(src, /c\.at !== cancelSeen\) \{ cancelSeen = c\.at; openDialog\(\); \}/);
   const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
-  assert.match(main, /function restoreWindowAfterFailedShutdown\(reason = ''\) \{[\s\S]{0,400}appUpdateControllerRef\?\.applyCancelled\?\.\(reason\)/);
+  // 按整个函数体查（12-05：会议 #148 在函数开头加了几行后，固定 400 字符窗口误报）
+  const restoreBody = main.match(/^function restoreWindowAfterFailedShutdown\(reason = ''\) \{[\s\S]*?^\}/m);
+  assert.ok(restoreBody, 'missing restoreWindowAfterFailedShutdown');
+  assert.match(restoreBody[0], /appUpdateControllerRef\?\.applyCancelled\?\.\(reason\)/);
 });
 
 // 用真实 renderer 源码和最小 DOM / IPC 替身，数后台检查查到小版本时自动弹了几次更新窗口（r43 返工，按审查复现）。

@@ -369,8 +369,8 @@ class CodeAgentServeSession extends AcpSession {
       }
       case 'compact': {
         await this.start();
-        if (this.active) return refuse('这一轮还没结束，等它答完再压缩');
-        if (this.client?.busyWithoutPrompt || this.terminalCommandBusy) return refuse('CodeAgent 正在执行别的操作（可能是后台终端里的命令），等它结束再压缩');
+        if (this.active) return refuse('这一轮还没结束，等它答完再压缩', 'lite-busy');
+        if (this.client?.busyWithoutPrompt || this.terminalCommandBusy) return refuse('CodeAgent 正在执行别的操作（可能是后台终端里的命令），等它结束再压缩', 'lite-busy');
         if (!this.threadId) return refuse('会话还没有内容，不需要压缩');
         const startedAt = Date.now();
         const before = await this.client.readContext(this.threadId).catch(() => null);
@@ -409,7 +409,7 @@ class CodeAgentServeSession extends AcpSession {
   // 只在终端界面里有的命令：开后台终端（同一个 serve 会话），等界面画完再代输入；结果在「后台」里看。
   async runInTerminal(route) {
     // 同一时间只代输入一条：等终端就绪的几秒里再来一条，两条会交错写进终端（审查 r2-3）。
-    if (this.terminalCommandBusy) throw Object.assign(new Error(`上一条终端命令还在代输入，等它进了终端再执行 /${route.name}`), { notSent: true });
+    if (this.terminalCommandBusy) throw Object.assign(new Error(`上一条终端命令还在代输入，等它进了终端再执行 /${route.name}`), { notSent: true, code: 'lite-busy' });
     this.terminalCommandBusy = true;
     try { return await this._runInTerminal(route); }
     finally { this.terminalCommandBusy = false; }
@@ -417,7 +417,7 @@ class CodeAgentServeSession extends AcpSession {
   async _runInTerminal(route) {
     const busy = () => this.active ? `这一轮还没结束，等它答完再执行 /${route.name}`
       : this.client?.busyWithoutPrompt ? `CodeAgent 正在执行别的操作（可能是后台终端里的命令），等它结束再执行 /${route.name}` : '';
-    if (busy()) throw Object.assign(new Error(busy()), { notSent: true });
+    if (busy()) throw Object.assign(new Error(busy()), { notSent: true, code: 'lite-busy' });
     let lastData = 0, sawData = false;
     const onData = () => { sawData = true; lastData = Date.now(); };
     this.on('data', onData);
@@ -431,7 +431,7 @@ class CodeAgentServeSession extends AcpSession {
     } finally { this.off('data', onData); }
     if (!this.terminal) throw new Error('后台终端没能打开，命令没有执行');
     // 等终端就绪的这几秒里卡片可能已经发出新一轮：再核一次，不和它并发（审查 P1-5）。
-    if (busy()) { if (!opened?.reused) this.detachTerminal(); throw Object.assign(new Error(busy()), { notSent: true }); }
+    if (busy()) { if (!opened?.reused) this.detachTerminal(); throw Object.assign(new Error(busy()), { notSent: true, code: 'lite-busy' }); }
     const term = this.terminal;
     // 复用的终端输入框里可能有残留字：先清当前行；正文和回车分两次写，回车不会被当成粘贴的一部分吞掉。
     if (opened?.reused) term.write('\x15');

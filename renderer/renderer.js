@@ -673,6 +673,93 @@ function restoreStopReturnedText(sessionId, oldRuntime, nextRuntime) {
   showToast(`已停止，排队的 ${picked.count} 条话放回输入框了`, 'info', { sessionId });
 }
 
+// 发送遇上暂时状态时排队、就绪后自动发（renderer/composer-deferred-send.js，提示盘点 S09/S11/S22/S23/S28/S41）。
+function liveFloatingBar(sessionId) {
+  return [...document.querySelectorAll('.floating-input-bar')].find(bar => bar.dataset.sessionId === sessionId && bar.isConnected) || null;
+}
+const DEFERRED_RETURNED_PREFIX = 'hub.deferred-returned.v1:';
+// 排队的原文交回：输入栏在页面上就放进输入框（带技能标签的照原样恢复）；会话还在但输入栏不在（休眠、切走），
+//   写进内存草稿并落 localStorage，下次挂输入栏时放回；会话已删，弹带「复制原文」的常驻卡（审查 r2 P1-1）。
+function restoreDeferredText(sessionId, text, _why, skill = null) {
+  const session = sessions.get(sessionId);
+  if (!session) {
+    require('./composer-deferred-send').showLostTextNotice({ document, text, copy: value => clipboard.writeText(value) });
+    return;
+  }
+  const live = liveFloatingBar(sessionId)?.querySelector('.floating-input-box') || null;
+  // 只有用户亲手点「取消」时才把光标放回这个输入框；后台交回（休眠、发送失败）不抢焦点。
+  const focusBack = () => { if (_why === 'cancelled' && activeSessionId === sessionId) live.focus(); };
+  if (live && skill) {
+    require('./composer-codeagent-input').restoreRecoveredPrompt(live, { text, skill }, { document, window, session, onChange: () => saveFloatingInputDraft(sessionId, live) });
+    focusBack();
+    return;
+  }
+  const existing = live ? readContenteditablePlainText(live) : (floatingInputDrafts.get(sessionId) || '');
+  const merged = require('./stop-returned-text').mergeComposerText(existing, text);
+  if (live) { pasteChips.renderComposerValue(live, merged, { document }); saveFloatingInputDraft(sessionId, live); focusBack(); return; }
+  // 不写内存草稿：休眠后重开时原生草稿控制器会拿内存稿和库里的空稿比对，判成冲突锁死草稿（审查 r3 P0-2）。
+  //   只落 localStorage，挂输入栏时由 reclaimDeferredText 经 saveFloatingInputDraft 正常存进草稿库。
+  try {
+    const kept = localStorage.getItem(DEFERRED_RETURNED_PREFIX + sessionId) || '';
+    localStorage.setItem(DEFERRED_RETURNED_PREFIX + sessionId, require('./stop-returned-text').mergeComposerText(kept, text));
+  } catch (error) { console.warn('[deferred-send] keep returned text failed:', error.message); }
+}
+// 输入栏挂上时：上次排队没来得及发的（界面重新载入、Hub 重启）和交回给不在页面上的会话的原文，放回输入框；已在框里的不重复放。
+function reclaimDeferredText(sessionId, inputBox) {
+  const pieces = [];
+  if (!_deferredSendQueue || !_deferredSendQueue.has(sessionId)) {
+    const queued = require('./composer-deferred-send').takeStoredDeferred(localStorage, sessionId);
+    if (queued) pieces.push({ text: queued.text, skill: queued.skill || null, reload: queued.state === 'sending' ? 'uncertain' : 'queued' });
+  }
+  try {
+    const returned = localStorage.getItem(DEFERRED_RETURNED_PREFIX + sessionId);
+    if (returned) { localStorage.removeItem(DEFERRED_RETURNED_PREFIX + sessionId); pieces.push({ text: returned, skill: null }); }
+  } catch (error) { console.warn('[deferred-send] read returned text failed:', error.message); }
+  // 挂输入栏时放回原文：不走 replaceContenteditableText（它会 focus），不抢用户正在别处打字的焦点（审查 r2 复核 P2）。
+  let reloaded = '';
+  for (const piece of pieces) {
+    const current = readContenteditablePlainText(inputBox);
+    if (current.includes(piece.text)) { saveFloatingInputDraft(sessionId, inputBox); continue; }
+    if (piece.skill) require('./composer-codeagent-input').restoreRecoveredPrompt(inputBox, { text: piece.text, skill: piece.skill }, { document, window, session: sessions.get(sessionId), onChange: () => saveFloatingInputDraft(sessionId, inputBox) });
+    else { pasteChips.renderComposerValue(inputBox, require('./stop-returned-text').mergeComposerText(current, piece.text), { document }); saveFloatingInputDraft(sessionId, inputBox); }
+    if (piece.reload === 'uncertain' || (piece.reload && !reloaded)) reloaded = piece.reload;
+  }
+  if (reloaded === 'uncertain') showToast('上次排队的这条可能已经发出，原文放回了输入框，请核对后再发', 'info', { sessionId });
+  else if (reloaded) showToast('上次排队的消息还没发出，原文已放回输入框', 'info', { sessionId });
+}
+// 排队的这条到点了：输入栏在页面上就交回它的发送闭环；不在页面上（切到别的会话）的普通消息直接提交，
+//   终端命令要开真实终端，等回到这个会话再执行。
+function fireDeferredSend(sessionId, text, mode, skill = null, reason = '', attempt = null) {
+  const bar = liveFloatingBar(sessionId);
+  if (bar?._deferredFire) { bar._deferredFire(text, mode, skill, reason, attempt); return true; }
+  if (mode === 'terminal-command') return false;
+  const queue = deferredSendQueue();
+  const giveBack = message => { if (!queue.settle(sessionId, attempt)) return; restoreDeferredText(sessionId, text, 'failed', skill); showToast(message, 'error', { sessionId }); };
+  // 切走时直发：结构化会话带上来源视图（卡片），与输入框发的一致（审查 r3 P2-2）。
+  const viewOrigin = sessions.get(sessionId)?.channelPrimary === 'structured' ? { viewOrigin: 'card' } : {};
+  ipcRenderer.invoke('session:send-prompt', { sessionId, text, clientSubmissionId: require('node:crypto').randomUUID(), memoryIndex: true, fromComposer: true,
+    ...(skill ? { codeagentSkill: skill } : {}), ...viewOrigin }).then(result => {
+    const reason = require('./composer-deferred-send').reasonFromResult(result);
+    if (reason) { queue.enqueue({ sessionId, text, reason, attempt }); return; }
+    if (result?.ok || result?.unconfirmed) { queue.settle(sessionId, attempt); return; }
+    giveBack(`排队的消息没发出：${result?.message || result?.error || '发送失败'}。原文已放回这个会话的输入框`);
+  }, error => giveBack(`排队的消息没发出：${error.message}。原文已放回这个会话的输入框`));
+  return true;
+}
+let _deferredSendQueue = null;
+function deferredSendQueue() {
+  if (!_deferredSendQueue) _deferredSendQueue = require('./composer-deferred-send').createDeferredSendQueue({
+    document,
+    getSession: id => sessions.get(id),
+    findInputBox: id => liveFloatingBar(id)?.querySelector('.floating-input-box') || null,
+    restoreText: restoreDeferredText,
+    storage: localStorage,
+    notify: (message, type, sessionId) => showToast(message, type, sessionId ? { sessionId } : undefined),
+    openBackstage: async id => { if (activeSessionId !== id) await selectSession(id); applyViewMode('pty'); },
+  });
+  return _deferredSendQueue;
+}
+
 function saveFloatingInputDraft(sessionId, inputBox) {
   if (!sessionId || !inputBox) return;
   const raw = readContenteditableRawText(inputBox);
@@ -6124,6 +6211,11 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
   if (floatingInputDrafts.has(sessionId)) {
     restoreComposerText(sessionId, inputBox, floatingInputDrafts.get(sessionId));
   }
+  // 先接上原生草稿库、等它读完库里的稿，再把上次排队的原文合进来：读完前就改框会被判成「另一份草稿」冲突锁死（审查 r4 P1-3）。
+  { const reclaim = () => { if (inputBox.isConnected === false) return; try { reclaimDeferredText(sessionId, inputBox); } catch (error) { console.warn('[deferred-send] reclaim failed:', error.message); } };
+    let draftCtl = null;
+    try { draftCtl = attachNativeDraft(sessionId, inputBox); } catch (error) { console.warn('[deferred-send] draft attach failed:', error.message); }
+    if (draftCtl?.ready) Promise.resolve(draftCtl.ready).catch(() => {}).finally(reclaim); else reclaim(); }
   bar._resendStrip.refresh();
   function ensureCodeAgentInputRecovery() {
     if (bar._codeagentInputRecovery) return bar._codeagentInputRecovery;
@@ -6836,6 +6928,8 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
   const panel = termContainer.closest('.terminal-panel');
   if (panel) panel.appendChild(bar);
   else termContainer.appendChild(bar);
+  // 切回来 / 重挂输入栏时，这个会话还有排队的那条：把底栏灰字重新画上。
+  if (_deferredSendQueue?.has(sessionId)) _deferredSendQueue.attach(sessionId);
 
   // The external composer is not part of the CLI terminal. Lock its flex
   // footprint at the collapsed height, then let multiline/preset content grow
@@ -6867,13 +6961,38 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
   //   与群聊派发同一条实现；渲染进程只负责清 UI 和展示"没提交"这件事。
 
   // overrideText：重发条直接发某条原文（rsi-q 返工）。不读、不清输入框，用户正在写的新草稿原样保留。
-  function sendInput(overrideText) {
+  // 发送遇上暂时状态时排队（renderer/composer-deferred-send.js）：每会话最多一条，排上了才清输入框；
+  //   排不上（已有一条在排队）就把原文留在 / 放回输入框并说一句，一条都不丢。
+  const answeringBusy = current => ['starting', 'running', 'waiting'].includes(getSessionRuntimeTruth(current).state);
+  const transientBusy = current => current?.nativeRuntime?.cancellation?.status === 'pending';
+  // skill：选中的技能标签随这条一起排队，自动发和放回输入框时都带上（审查 r2 P2）。
+  function deferSend(text, reason, isBlocked, { mode = 'message', clearBox = false, inputCleared = false, skill = null, attempt = null } = {}) {
+    const queued = deferredSendQueue().enqueue({ sessionId, text, reason, isBlocked, skill, attempt,
+      fire: entry => fireDeferredSend(sessionId, text, mode, skill, entry?.reason, entry?.attempt) });
+    if (queued.ok) {
+      if (clearBox) { replaceContenteditableText(inputBox, ''); clearFloatingInputDraft(sessionId); }
+      return true;
+    }
+    if (queued.code === 'stale-attempt') return false;
+    if (inputCleared) restoreDeferredText(sessionId, text, 'already-queued', skill);
+    showToast(queued.message, 'info', { sessionId });
+    return false;
+  }
+  // opts.fromQueue：排队的这条到点自动发（renderer/composer-deferred-send.js）——不抢焦点、不重复进历史。
+  function sendInput(overrideText, opts = {}) {
     const override = typeof overrideText === 'string' && overrideText.trim() ? overrideText : null;
+    const fromQueue = opts?.fromQueue === true;
+    const queueAttempt = fromQueue ? opts.queueAttempt : null;
     { const current = sessions.get(sessionId);
-      if (require('./session-background-tasks').isBackgroundPurpose(current?.purpose) && isSessionCardWorking(current)) { showToast(require('./session-background-tasks').BUSY_NOTICE, 'info'); return; } }
+      if (require('./session-background-tasks').isBackgroundPurpose(current?.purpose) && isSessionCardWorking(current)) {
+        // 排队的那条到点时会话刚好进了后台任务：不干等 5 分钟兜底，当场收尾、原文放回（审查 r4 P2）。
+        if (fromQueue && deferredSendQueue().settle(sessionId, queueAttempt)) restoreDeferredText(sessionId, override, 'failed', opts?.skill || null);
+        showToast(require('./session-background-tasks').BUSY_NOTICE, 'info'); return;
+      } }
     const skillComposer = require('./composer-codeagent-skills');
     const userText = override ?? skillComposer.skillPrompt(inputBox, readContenteditablePlainText(inputBox), sessions.get(sessionId));
-    const submittedSkill = override ? null : skillComposer.selectedSkill(inputBox);
+    // 排队自动发的那条带着排队时选中的技能（opts.skill）；重发条的 override 不带技能，照旧。
+    const submittedSkill = override ? (opts?.skill || null) : skillComposer.selectedSkill(inputBox);
     const skillAccount = { kind: sessions.get(sessionId)?.kind, codeagentPoolAccount: sessions.get(sessionId)?.codeagentPoolAccount };
     if (!userText || !userText.trim()) return;
     if (!override && !skillComposer.selectedSkill(inputBox)
@@ -6882,6 +7001,8 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
         && require('../core/codeagent-lite-commands').legacyMenuAllowed(sessions.get(sessionId), userText)) {
       const command = '/' + (bar._codeagentSkills?.isCommand(userText) || userText.trim().split(/\s/)[0].slice(1)).toLowerCase();
       void openCodeAgentSkillsMenu(sessionId, { ...pane, composer: bar }, command === '/skills' || command === '/model' ? command : userText).then(result => {
+        // 回答还在跑时的终端命令（S11）：排队到这一轮结束后自动在终端执行。
+        if (result?.deferred) { deferSend(userText, result.deferred, answeringBusy, { mode: 'terminal-command', clearBox: readContenteditablePlainText(inputBox) === userText }); return; }
         if (result?.ok && readContenteditablePlainText(inputBox) === userText) { replaceContenteditableText(inputBox, ''); clearFloatingInputDraft(sessionId); }
       });
       return;
@@ -6970,7 +7091,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
         && optimisticCard.dataset.sessionId === String(sessionId)) optimisticCard.remove();
     };
     try {
-      if (inputHistory) {
+      if (inputHistory && !fromQueue) {
         inputHistory.push(sessionId, userText);
         historyCursor.reset();
       }
@@ -6981,7 +7102,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
       terminal.scrollToBottom();
       session = (typeof sessions !== 'undefined' && sessions && typeof sessions.get === 'function')
         ? sessions.get(sessionId) : null;
-      focusAfterSend();
+      if (!fromQueue) focusAfterSend();
       kind = session && session.kind ? session.kind : null;
       wasRunning = session && getSessionRuntimeTruth(session).state === RUNTIME_RUNNING;
       // PTY 的已知本地斜杠命令（/compact、/model…）不一定开新的一轮，
@@ -7018,7 +7139,8 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
         || (session?.purpose === 'hub-assistant' && !nativeCommand && !ptyCommand)
         || session?.channelPrimary === 'structured'
         ? { clientSubmissionId } : {};
-      if ((pane.isCard ? pane.isCard() : currentView === 'card') && cardCapableKind && !acpQueueing && typeof mountOptimisticUserCard === 'function') {
+      // 看不到就绪信号、只能重试的排队重发（opts.quiet）不先出临时气泡：被挡回时不会一闪一闪（审查 r2 P1-2）。
+      if ((pane.isCard ? pane.isCard() : currentView === 'card') && cardCapableKind && !acpQueueing && !opts?.quiet && typeof mountOptimisticUserCard === 'function') {
         try {
           if (pane.optimistic) optimisticCard = pane.optimistic(text, kind, optimisticReceipt);
           else optimisticCard = mountOptimisticUserCard(sessionId, text, kind, optimisticReceipt);
@@ -7040,6 +7162,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
       stopCommandTicker();
       discardUnsentOptimisticCard();
       console.warn('[floating-input] preparation failed before dispatch:', error);
+      if (fromQueue) deferredSendQueue().settle(sessionId, queueAttempt);
       if (!readContenteditablePlainText(inputBox)) {
         floatingInputDrafts.set(sessionId, text);
         try { replaceContenteditableText(inputBox, text); saveFloatingInputDraft(sessionId, inputBox); }
@@ -7089,6 +7212,39 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
       const { inputBox, bar, session } = liveComposerFor(sessionId, inputBoxAtSend, barAtSend, sessionAtSend);
       // 结果回来了（含唤醒失败提前返回）：不论走哪个分支，命令计时都停。
       stopCommandTicker();
+      // 暂时状态拒收（S22/S23/S28/S41：回答中 /compact、正在停止、配置待确认、助理上一条在提交）：
+      //   主进程明确没发出，不放回输入框让用户重按，改成排队，就绪后自动发。
+      const deferReason = !returnedByStop && require('./composer-deferred-send').reasonFromResult(result);
+      // 排队的那条已被 5 分钟兜底清掉、原文已放回：迟到的结果（成功、失败、暂时拒收）一律不再处理，
+      //   不重排、不弹报错、不挂重发条（审查 r4 P1-1）。按本次在途代号认，兜底后新排的那条不受影响。
+      if (fromQueue && !deferredSendQueue().inFlight(sessionId, queueAttempt)) {
+        if (result?.notSent) discardUnsentOptimisticCard();
+        if (delivery) { delivery.dismissed = true; if (floatingPromptDeliveries.get(sessionId) === delivery) floatingPromptDeliveries.delete(sessionId); }
+        if (nativeCommand && feedbackSequence === commandFeedbackSequence) commandFeedback.clear();
+        return;
+      }
+      if (deferReason && !result?.wakeAborted) {
+        discardUnsentOptimisticCard();
+        if (delivery) { delivery.dismissed = true; if (floatingPromptDeliveries.get(sessionId) === delivery) floatingPromptDeliveries.delete(sessionId); }
+        if (!wasRunning && session && session.runtimeTruth === optimisticRuntimeTruth && session.runtimeTruth?.state === RUNTIME_STARTING) session.runtimeTruth = previousRuntimeTruth;
+        if (nativeCommand && feedbackSequence === commandFeedbackSequence) commandFeedback.clear();
+        clearFloatingInputStuck(bar);
+        bar?._deferSend?.(userText, deferReason, deferReason === 'answering' ? answeringBusy : transientBusy, { inputCleared: !override, skill: submittedSkill, attempt: queueAttempt });
+        return;
+      }
+      if (fromQueue) {
+        const owned = deferredSendQueue().settle(sessionId, queueAttempt);
+        // 排队的这条自动发出却明确失败：原文接回输入框（框里已有新写的字就接在后面，不覆盖、不丢），说一句原因；
+        //   不走下面那些按「刚从输入框发出」设计的放回分支（它们见框里有字就不放回）（审查 r3 P1-2）。
+        if (owned && result && result.ok === false && !result.unconfirmed && !result.wakeAborted && !returnedByStop) {
+          discardUnsentOptimisticCard();
+          if (delivery) { delivery.dismissed = true; if (floatingPromptDeliveries.get(sessionId) === delivery) floatingPromptDeliveries.delete(sessionId); }
+          if (nativeCommand && feedbackSequence === commandFeedbackSequence) commandFeedback.clear();
+          restoreDeferredText(sessionId, userText, 'failed', submittedSkill);
+          showToast(`排队的消息没发出：${require('./composer-resend-strip').reasonText(result.message || result.error, '发送失败')}。原文已放回输入框`, 'error', { sessionId });
+          return;
+        }
+      }
       if (result?.wakeAborted) {
         discardUnsentOptimisticCard();
         if (delivery) { delivery.dismissed = true; if (floatingPromptDeliveries.get(sessionId) === delivery) floatingPromptDeliveries.delete(sessionId); }
@@ -7258,6 +7414,8 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
         return;
       }
     }).catch((err) => {
+      // 已被 5 分钟兜底清掉的那次（原文早已放回）：迟到的抛错不再走下面的报错 / 重发分支（审查 r4 P1-1）。
+      if (fromQueue && !deferredSendQueue().settle(sessionId, queueAttempt)) return;
       const { inputBox, session } = liveComposerFor(sessionId, inputBoxAtSend, barAtSend, sessionAtSend);
       if (nativeCommand) {
         stopCommandTicker();
@@ -7364,6 +7522,15 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
     e.stopPropagation();
     sendInput();
   });
+  // 排队的这条到点：普通消息走 sendInput 闭环；终端命令（S11）再走一次开终端代输入。
+  bar._deferredFire = (text, mode, skill = null, reason = '', attempt = null) => {
+    if (mode !== 'terminal-command') { sendInput(text, { fromQueue: true, queueAttempt: attempt, skill, quiet: !!require('./composer-deferred-send').REASONS[reason]?.blind }); return; }
+    void openCodeAgentSkillsMenu(sessionId, { ...pane, composer: bar }, text).then(result => {
+      if (result?.deferred) deferredSendQueue().enqueue({ sessionId, text, reason: result.deferred, attempt });
+      else if (deferredSendQueue().settle(sessionId, attempt) && !result?.ok) restoreDeferredText(sessionId, text, 'failed');
+    }, () => { if (deferredSendQueue().settle(sessionId, attempt)) restoreDeferredText(sessionId, text, 'failed'); });
+  };
+  bar._deferSend = deferSend;
 
   bar.addEventListener('wheel', (e) => {
     if (e.ctrlKey || e.metaKey) return;

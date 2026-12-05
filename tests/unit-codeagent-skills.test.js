@@ -872,7 +872,7 @@ test('recent groups appear before alphabetic remaining skills and never show an 
 
 
 
-test('terminal command success is silent while failures and busy refusals remain visible', async () => {
+test('terminal command success is silent, failures stay visible, busy turns hand back for queueing', async () => {
   const calls = [];
   const options = { session, state: 'idle', text: '/synthetic',
     openTerminal: async () => calls.push('terminal'), send: async text => { calls.push(text); return { ok: true }; },
@@ -880,8 +880,9 @@ test('terminal command success is silent while failures and busy refusals remain
   assert.equal((await skills.openTerminalCommand(options)).ok, true);
   assert.deepEqual(calls, ['terminal', '/synthetic']);
   calls.length = 0;
-  assert.equal((await skills.openTerminalCommand({ ...options, state: 'running' })).ok, false);
-  assert.deepEqual(calls, ['请等当前回答结束后再执行终端命令']);
+  // 回答中（S11）：不弹提示、不开终端，交回输入框排队。
+  assert.deepEqual(await skills.openTerminalCommand({ ...options, state: 'running' }), { ok: false, deferred: 'answering' });
+  assert.deepEqual(calls, []);
   calls.length = 0;
   assert.equal((await skills.openTerminalCommand({ ...options, send: async () => ({ ok: false, error: 'synthetic failure' }) })).ok, false);
   assert.match(calls.at(-1), /终端命令未发送：synthetic failure/);
