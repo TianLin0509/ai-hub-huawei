@@ -424,9 +424,35 @@ class CompanyForum {
     this.saveState({ sessionId: id, primed: null });
     return id;
   }
+  // 接口优先（2026-12-05，core/interface-first.js）：帖子摘录本就由 Hub 拼进提问，先经本机公司模型接口单轮作答，
+  // 不开常驻整理会话；运行时不在、「方式」不是接口或接口不可用时，回到下面的整理会话（每个任务只试一次接口）。
+  async tryInterface(job) {
+    let fellBack = null;
+    job.viaInterface = true; job.sentAt = this.now();
+    this.changed();
+    try {
+      const text = await require('../interface-first').interfaceFirst({
+        feature: 'forum', system: INSTRUCTIONS, prompt: job.prompt, timeoutMs: 180000, runtime: this.deps.runtime ?? null,
+        legacyLabel: '整理会话', legacy: note => { fellBack = note || { text: '' }; return null; },
+        onFallback: note => console.warn('[company-forum] ' + note.text),
+      });
+      if (text === null) { job.viaInterface = false; job.sentAt = null; job.fallbackNote = fellBack?.text || ''; return false; }
+      this.finishSummary(job, text, null);
+    } catch (error) {
+      this.finishSummary(job, '', error.message);
+    }
+    return true;
+  }
   async pump() {
     const job = this.job;
     if (!job || job.sentAt || this.pumping) return;
+    if (!job.interfaceTried) {
+      job.interfaceTried = true;
+      this.pumping = true;
+      let handled = false;
+      try { handled = await this.tryInterface(job); } finally { this.pumping = false; }
+      if (handled) return;
+    }
     this.pumping = true;
     try {
       const id = await this.ensureSession();
@@ -450,7 +476,7 @@ class CompanyForum {
   }
   async collectJob() {
     const job = this.job;
-    if (!job) return;
+    if (!job || job.viaInterface) return; // 接口作答自己收尾
     if (!job.sentAt) { void this.pump(); return; }
     const final = this.lastFinal(job.sessionId);
     const fresh = final && final.id !== job.baseline && String(final.text || '').trim();

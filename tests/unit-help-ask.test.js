@@ -24,7 +24,7 @@ function engineWith(t, { found = {}, run, edition = 'member', env = {}, totalMs,
   if (models.length) require('../core/codeagent-models').recordMenu(dataDir, models, { complete: true });
   const calls = [];
   const engine = createHelpAskEngine({
-    dataDir, edition, env: { ...env, AI_HUB_CODEAGENT_CONFIG_DIR: personal }, totalMs, getConfig: () => config,
+    dataDir, edition, env: { ...env, AI_HUB_CODEAGENT_CONFIG_DIR: personal }, totalMs, getConfig: () => config, runtime: null, // 本文件只测原一问一答路径；接口路径见 unit-help-ask-interface.test.js
     findCommand: id => found[id] || null,
     resolveCodeAgent: () => ({ command: found.codeagent, configDir: personal }),
     codexMcpNames: () => ['wireless', 'bad name'],

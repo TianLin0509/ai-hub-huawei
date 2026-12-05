@@ -14,7 +14,7 @@
     .fa-group-tabs .fa-presets button { color:var(--brand,#3478f6); font:12px 'Microsoft YaHei',sans-serif; padding:5px 8px; }
     .fa-group-tabs .fa-presets button:disabled { color:var(--text-secondary,#5b6573); opacity:.6; cursor:default; }
     #config-modal:has(#cfg-tab-agents[aria-selected=true]) .config-modal-content { max-width:1000px; width:calc(100vw - 80px); }
-    .fa-row { display:grid; grid-template-columns:minmax(155px,1fr) 192px minmax(0,1.6fr) 66px; align-items:center; gap:8px; padding:6px 0; border-bottom:1px solid var(--border-subtle,#dfe3ea); }
+    .fa-row { display:grid; grid-template-columns:minmax(150px,1fr) 96px 186px minmax(0,1.5fr) 66px; align-items:center; gap:8px; padding:4px 0; border-bottom:1px solid var(--border-subtle,#dfe3ea); }
     .fa-row label { font-size:13px; margin:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
     .fa-row select { width:100%; min-width:0; height:32px; padding:0 7px; color:var(--text-primary,#242a33); background:var(--bg-input,#fff); border:1px solid var(--border-subtle,#dfe3ea); border-radius:6px; font:12px 'Microsoft YaHei',sans-serif; }
     .fa-reset,.fa-entry { border:0; border-radius:5px; color:var(--brand,#3478f6); background:transparent; padding:5px 6px; cursor:pointer; white-space:nowrap; font:12px 'Microsoft YaHei',sans-serif; }
@@ -23,10 +23,10 @@
     .fa-inline-warning { display:flex; align-items:center; gap:4px; margin:0 16px 6px; min-width:0; font:12px 'Microsoft YaHei',sans-serif; color:var(--hw-amber,#966019); }
     .fa-inline-warning span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
     .fa-inline-warning button { flex:none; }
-    .fa-popup { position:fixed; z-index:10020; width:min(720px,calc(100vw - 32px)); padding:16px; border:1px solid var(--border-subtle,#dfe3ea); border-radius:10px; background:var(--bg-primary,#fff); color:var(--text-primary,#242a33); box-shadow:0 8px 32px #0002; }
+    .fa-popup { position:fixed; z-index:10020; width:min(820px,calc(100vw - 32px)); padding:16px; border:1px solid var(--border-subtle,#dfe3ea); border-radius:10px; background:var(--bg-primary,#fff); color:var(--text-primary,#242a33); box-shadow:0 8px 32px #0002; }
     .fa-popup header { display:flex; justify-content:space-between; align-items:center; }
     .fa-popup header button { border:0; background:transparent; color:inherit; cursor:pointer; }
-    .fa-popup .fa-row { grid-template-columns:120px 192px minmax(180px,1fr) 66px; }
+    .fa-popup .fa-row { grid-template-columns:110px 96px 180px minmax(160px,1fr) 66px; }
     #cfg-feature-agents [role=status] { font-size:12px; min-height:18px; }
     .fa-foot { display:flex; align-items:center; gap:12px; min-height:18px; min-width:0; padding-top:6px; font-size:12px; }
     .fa-foot .fa-gw { flex:0 1 auto; min-width:0; display:flex; align-items:center; gap:4px; color:var(--text-secondary,#5b6573); }
@@ -61,7 +61,7 @@
       const stale = cur.model && !models.some(m => m.value === cur.model);
       const staleLabel = selected?.model ? `${selected.model}（${f.legacy ? '公司里用不了' : '不可用'}）` : '本机默认模型（公司里用不了）';
       return `<div class="fa-row" data-fa-row="${f.id}"><label for="fa-backend-${host.id}-${f.id}">${esc(f.label)}${!selected && f.auto ? `<span class="fa-auto" data-fa-auto title="${esc(f.defaultText)}">默认：${esc(f.defaultText)}（未检测到可用的 CodeAgent）</span>` : ''}</label>
-        <select data-fa-backend id="fa-backend-${host.id}-${f.id}" aria-label="${esc(f.label)}后端" title="${esc(backendTitle)}"><option value="" title="${esc(f.defaultText)}">${esc(defaultBackend)}</option>${backendOptions.map(b => `<option value="${esc(b.value)}"${b.value === cur.backend ? ' selected' : ''}${b.available ? '' : ' disabled'} title="${esc(b.reason || b.label)}">${esc(b.label)}${b.available ? '' : `（${esc(b.reason || '不可用')}）`}</option>`).join('')}</select>
+        ${modeSelect(f)}<select data-fa-backend id="fa-backend-${host.id}-${f.id}" aria-label="${esc(f.label)}后端" title="${esc(backendTitle)}"><option value="" title="${esc(f.defaultText)}">${esc(defaultBackend)}</option>${backendOptions.map(b => `<option value="${esc(b.value)}"${b.value === cur.backend ? ' selected' : ''}${b.available ? '' : ' disabled'} title="${esc(b.reason || b.label)}">${esc(b.label)}${b.available ? '' : `（${esc(b.reason || '不可用')}）`}</option>`).join('')}</select>
         ${cur.backend === 'stats-only' ? `<select data-fa-model aria-label="${esc(f.label)}模型" disabled><option value="">不调模型</option></select>` : `<select data-fa-model aria-label="${esc(f.label)}模型"${selected && backend?.available ? '' : ' disabled'}><option value="">默认（当前：${esc(backend?.defaultModel || f.defaultText)}）</option>${stale || (f.legacy && !cur.model) ? `<option selected value="${esc(cur.model)}">${esc(staleLabel)}</option>` : ''}${models.map(m => `<option value="${esc(m.value)}"${m.value === cur.model ? ' selected' : ''}${m.unavailable ? ' disabled' : ''}>${esc(m.label || m.id)}</option>`).join('')}${backend?.allowCustom ? '<option value="__custom__">手填模型名…</option>' : ''}</select>`}
         ${selected ? '<button class="fa-reset" data-fa-reset type="button">恢复默认</button>' : ''}${f.warning ? `<span class="fa-warning" role="status">${esc(f.warning)}</span>` : ''}${gatewayExtras(f, backend, features.length)}${customBox(backend)}</div>`;
     }).join('') + footer(features, host);
@@ -71,6 +71,30 @@
         const note = document.createElement('p'); note.className = 'fa-legacy-override'; note.setAttribute('role', 'status');
         note.textContent = `${overridden.join('、')}正在使用功能选型，下方供应商默认设置暂不生效。`; host.append(note);
       }
+    }
+  }
+  // 「方式」：接口（不起 Agent，直接调模型）/ 卡片 / 终端 / 一问一答；自动 = 按功能默认顺序，失败自动改用下一种。没有可选项的行留空占位。
+  const MODE_INFO = '接口：不起 Agent，直接把文字发给模型，最快最省；卡片：共享 CodeAgent 后台；终端：每次开 CodeAgent 终端；一问一答：起一次 CodeAgent 答完退出。'
+    + '选「自动」时按功能默认顺序，失败会自动改用下一种并提示；手动指定的方式失败时不自动换。';
+  function modeSelect(f) {
+    const m = f.mode;
+    if (!m) return '<span aria-hidden="true"></span>';
+    return `<select data-fa-mode aria-label="${esc(f.label)}方式" title="${esc((m.current ? '' : (m.autoTitle || '') + '。') + MODE_INFO)}"${m.fixed && !m.current ? ' disabled' : ''}><option value="" title="${esc(m.autoTitle || '')}">${esc(m.auto)}</option>${m.options.map(o => `<option value="${esc(o.value)}"${o.value === m.current ? ' selected' : ''}>${esc(o.label)}</option>`).join('')}</select>`;
+  }
+  async function saveMode(row, mode) {
+    presetNote = '';
+    const host = row.parentElement;
+    row.querySelectorAll('select,button').forEach(el => { el.disabled = true; });
+    try {
+      const result = await ipcRenderer.invoke('feature-agents:set-mode', { feature: row.dataset.faRow, mode });
+      if (!result?.ok) throw new Error(result?.error || '保存失败');
+      state = result; refresh();
+      presetNote = '已保存方式，下次任务生效';
+      const note = (document.getElementById(host.id) || host).querySelector('[data-fa-message]');
+      if (note) note.textContent = presetNote;
+    } catch (error) {
+      const note = host.querySelector('[data-fa-message]'); if (note) { note.textContent = error.message; note.title = error.message; }
+      row.querySelectorAll('select,button').forEach(el => { el.disabled = false; });
     }
   }
   // 一键预设：和分类标签同一行靠右，不占额外高度（一个 Tab 一屏）。
@@ -192,7 +216,9 @@
   }
   document.addEventListener('change', event => {
     const row = event.target.closest('[data-fa-row]'); if (!row) return;
-    if (event.target.matches('[data-fa-backend]')) {
+    if (event.target.matches('[data-fa-mode]')) {
+      void saveMode(row, event.target.value);
+    } else if (event.target.matches('[data-fa-backend]')) {
       void save(row, { backend: event.target.value, model: '' });
     } else if (event.target.matches('[data-fa-model]') && event.target.value === '__custom__') {
       const box = row.querySelector('[data-fa-custom]');
@@ -293,6 +319,35 @@
   }).observe(modal, { attributes: true, attributeFilter: ['class'] });
   // 一键预设自己触发的变更保留回执；别处（单项修改、其他窗口）改了选型就清掉，免得旧回执误导。
   ipcRenderer.on('feature-agents:changed', (_event, detail = {}) => { if (!detail?.preset && !detail?.checked) presetNote = ''; void load().then(refresh).catch(() => {}); });
+  // 接口方式自动降级提示：右下角一行「已改用 X，原因 Y」+「改回」，12 秒后自动收起；同一功能只留最新一条。
+  const fallbackStyle = document.createElement('style');
+  fallbackStyle.textContent = `.fr-notices{position:fixed;right:16px;bottom:44px;z-index:10030;display:flex;flex-direction:column;gap:6px;max-width:min(560px,calc(100vw - 32px));}
+    .fr-notice{display:flex;align-items:center;gap:8px;padding:8px 10px;border:1px solid var(--border-subtle,#dfe3ea);border-radius:8px;background:var(--bg-primary,#fff);color:var(--text-primary,#242a33);box-shadow:0 4px 16px rgba(var(--rgb-overlay), .16);font:12px 'Microsoft YaHei',sans-serif;}
+    .fr-notice span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+    .fr-notice button{flex:none;border:0;background:transparent;color:var(--brand,#3478f6);cursor:pointer;font:12px 'Microsoft YaHei',sans-serif;padding:2px 4px;}`;
+  document.head.append(fallbackStyle);
+  ipcRenderer.on('feature-runtime:notice', (_event, note = {}) => {
+    if (!note?.text) return;
+    let box = document.querySelector('.fr-notices');
+    if (!box) { box = document.createElement('div'); box.className = 'fr-notices'; box.setAttribute('role', 'status'); document.body.append(box); }
+    const feature = String(note.feature || '');
+    box.querySelector(`[data-fr-feature="${CSS.escape(feature)}"]`)?.remove();
+    const row = document.createElement('div'); row.className = 'fr-notice'; row.dataset.frFeature = feature;
+    const text = document.createElement('span'); text.textContent = note.text; text.title = note.text; row.append(text);
+    if (note.revert !== false && !note.manual) {
+      const back = document.createElement('button'); back.type = 'button'; back.textContent = '改回'; back.title = '下次重新先用接口方式';
+      back.onclick = async () => {
+        back.disabled = true; back.textContent = '改回中…';
+        const r = await ipcRenderer.invoke('feature-runtime:revert', { feature }).catch(error => ({ ok: false, error: error.message }));
+        text.textContent = r?.ok ? '已改回，下次先用接口方式' : (r?.error || '改回失败'); back.remove();
+        setTimeout(() => row.remove(), 3000);
+      };
+      row.append(back);
+    }
+    const close = document.createElement('button'); close.type = 'button'; close.textContent = '✕'; close.setAttribute('aria-label', '关闭'); close.onclick = () => row.remove(); row.append(close);
+    box.append(row);
+    setTimeout(() => { if (!row.matches(':hover')) row.remove(); }, 12000);
+  });
   window.__featureAgents = { open, refresh: () => load().then(refresh) };
   mount();
   void load().then(refresh).catch(() => {});

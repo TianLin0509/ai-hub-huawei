@@ -1,16 +1,14 @@
 'use strict';
 // main/ipc/memory-handlers.js
 //
-// 记忆面板 + 梦境系统的 IPC。只读数据走 memory-inspector；
-// 手动跑一轮沉淀走 dream-consolidation.runConsolidation（与定时调度同一入口）。
+// 记忆面板的旧 IPC。只读数据走 memory-inspector。
+// 旧的定时沉淀（consolidation:*）已于 2026-12-05 随造梦一起下线；config.json 里的 consolidation 段原样保留、不再读取。
 
 const fs = require('fs');
 const os = require('os');
 
 const { getHubDataDir } = require('../../core/data-dir.js');
-const { getConfig, clearConfigCache, saveConfig, getConfigPath } = require('../../core/hub-config.js');
 const memoryInspector = require('../../core/memory-inspector.js');
-const dream = require('../../core/dream-consolidation.js');
 const { mergeIslandBucket } = require('../../core/claude-memory-link.js');
 
 function appendChangelog(hubDataDir, record) {
@@ -18,8 +16,6 @@ function appendChangelog(hubDataDir, record) {
   fs.mkdirSync(dir, { recursive: true });
   fs.appendFileSync(require('path').join(dir, 'changelog.jsonl'), JSON.stringify({ ts: new Date().toISOString(), ...record }) + '\n', 'utf8');
 }
-
-const PROVIDERS = new Set(['deepseek-api', 'claude-cli', 'codex-cli', 'kimi-cli', 'gemini-cli']);
 
 function registerMemoryIpc(ipcMain, deps) {
   const { workspaceService, logger = console } = deps;
@@ -41,10 +37,7 @@ function registerMemoryIpc(ipcMain, deps) {
   });
 
   ipcMain.handle('memory:get-overview', () => {
-    return memoryInspector.getOverview({
-      ...ctx(),
-      consolidationConfig: getConfig().consolidation,
-    });
+    return memoryInspector.getOverview(ctx());
   });
 
   ipcMain.handle('memory:get-session-files', (_e, payload) => {
@@ -82,53 +75,6 @@ function registerMemoryIpc(ipcMain, deps) {
     return memoryInspector.readChangelog(getHubDataDir(), Math.max(1, Math.min(500, parseInt(limit, 10) || 200)));
   });
 
-  ipcMain.handle('consolidation:get-config', () => {
-    return dream.normalizeConsolidationConfig(getConfig().consolidation);
-  });
-
-  ipcMain.handle('consolidation:save-config', (_e, patch) => {
-    const current = dream.normalizeConsolidationConfig(getConfig().consolidation);
-    const next = { ...current };
-    const H = (k) => Object.prototype.hasOwnProperty.call(patch || {}, k);
-    if (H('enabled')) next.enabled = !!patch.enabled;
-    if (H('autoApply')) next.autoApply = !!patch.autoApply;
-    if (H('schedule') && /^\d{1,2}:\d{2}$/.test(String(patch.schedule))) next.schedule = String(patch.schedule);
-    if (H('provider') && PROVIDERS.has(String(patch.provider))) next.provider = String(patch.provider);
-    if (H('model')) next.model = String(patch.model || '').trim() || next.model;
-    if (H('maxCandidatesPerRun')) next.maxCandidatesPerRun = parseInt(patch.maxCandidatesPerRun, 10);
-    if (H('maxInputCharsPerCandidate')) next.maxInputCharsPerCandidate = parseInt(patch.maxInputCharsPerCandidate, 10);
-    const normalized = dream.normalizeConsolidationConfig(next);
-
-    // 只动 consolidation 段，其余配置原样保留——读不出原配置时中止，不静默覆盖。
-    let existing = {};
-    try {
-      existing = JSON.parse(fs.readFileSync(getConfigPath(), 'utf8').replace(new RegExp('^\\uFEFF'), ''));
-    } catch (e) {
-      if (!e || e.code !== 'ENOENT') {
-        return { success: false, error: 'config_read_failed' };
-      }
-    }
-    existing.consolidation = normalized;
-    saveConfig(existing);
-    clearConfigCache();
-    logger.log?.(`[dream] 配置已保存：provider=${normalized.provider} enabled=${normalized.enabled} schedule=${normalized.schedule} autoApply=${normalized.autoApply}`);
-    return { success: true, config: normalized };
-  });
-
-  ipcMain.handle('consolidation:run-now', async () => {
-    try {
-      const summary = await dream.runConsolidation({
-        ...ctx(),
-        getHubConfig: getConfig,
-        logger,
-        trigger: 'manual',
-      });
-      return { success: true, summary };
-    } catch (error) {
-      logger.warn?.('[dream] 手动沉淀失败:', error && error.message);
-      return { success: false, error: String(error && error.message || error) };
-    }
-  });
 }
 
 module.exports = { registerMemoryIpc };

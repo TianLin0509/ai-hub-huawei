@@ -11,7 +11,7 @@ const ICONS = {
   x: '<path d="M6 6l12 12M18 6L6 18"/>',
   warn: '<path d="M12 3.5l9 16H3z"/><path d="M12 10v4M12 17h.01"/>',
 };
-const ENGINE_WAIT = { codeagent: '20–30 秒', claude: '10–20 秒', codex: '20–40 秒' };
+const ENGINE_WAIT = { interface: '5–15 秒', codeagent: '20–30 秒', claude: '10–20 秒', codex: '20–40 秒' };
 const state = { open: false };
 
 const STYLE = `

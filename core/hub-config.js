@@ -12,7 +12,6 @@ const path = require('path');
 const os = require('os');
 const { getHubDataDir } = require('./data-dir');
 const { DEFAULT_MODEL_BY_KIND } = require('./model-options.js');
-const { normalizeConsolidationConfig } = require('./dream-consolidation.js');
 const { normalizeNotificationConfig } = require('./completion-notifier.js');
 const { normalizeOperationsConfig } = require('./operations-config.js');
 const {
@@ -218,8 +217,6 @@ function getConfig() {
       'providers.claude.quota_auto_resume', DEFAULTS.claude_quota_auto_resume)) !== 'false',
     // 回答完成通知；飞书接收对象可由 config.json 或 HUB_NOTIFY_FEISHU_TARGET 提供。
     notifications: normalizeNotificationConfig(rawConfig.notifications),
-    // 梦境系统（dream-consolidation）配置段，config.json 的 consolidation 键。
-    consolidation: normalizeConsolidationConfig(rawConfig.consolidation),
     // 工作台运维：服务器健康检查和安全恢复 worktree 根目录。
     operations: normalizeOperationsConfig(rawConfig.operations),
     // 负责人组队（main/team/service.js）：autoApproveLeads（默认开，false 关回人工批准）。

@@ -36,15 +36,22 @@
     return { apply, clear, list: () => cues.slice() };
   }
 
-  // 状态点：只有 busy/error 显示，悬停一行原因。
+  // 状态点：只有 busy/error/paused 显示，悬停一行原因。
   function statusDot(status) {
     const state = status && status.state;
-    if (state !== 'busy' && state !== 'error') return { hidden: true, state: '', title: '' };
-    const fallback = state === 'busy' ? '翻译变慢了，部分句子可能只显示英文' : '字幕暂时出错，英文照常显示';
+    if (state !== 'busy' && state !== 'error' && state !== 'paused') return { hidden: true, state: '', title: '' };
+    const fallback = state === 'busy' ? '翻译变慢了，部分句子可能只显示英文' : '字幕暂停：翻译出错，英文照常显示';
     return { hidden: false, state, title: String(status.message || fallback).slice(0, 120) };
   }
+  // 字幕条上直接看得见的一行「字幕暂停 + 原因」：error / paused 时显示，恢复（on）或关掉时收起。
+  function pauseLine(status) {
+    const state = status && status.state;
+    if (state !== 'error' && state !== 'paused') return { hidden: true, text: '' };
+    const text = String(status.message || '字幕暂停：翻译出错，英文照常显示').slice(0, 120);
+    return { hidden: false, text: text.startsWith('字幕暂停') ? text : '字幕暂停：' + text };
+  }
 
-  const api = { createCueList, statusDot, KEEP, SKIP_HOLD_MS };
+  const api = { createCueList, statusDot, pauseLine, KEEP, SKIP_HOLD_MS };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.CaptionView = api;
 })(typeof window !== 'undefined' ? window : globalThis);

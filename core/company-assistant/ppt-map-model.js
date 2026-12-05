@@ -64,7 +64,11 @@ function replyText(stdout) {
 // 先去掉终端控制码、边框字符再截断（Issue #132 返工：先截后清会把报错正文截没，只剩一串控制码）。
 const short = (s, n = 160) => require('../ansi-utils').cleanReason(s, n + 1);
 
-function createCodeAgentChannel({ dataDir, choiceDataDir = dataDir, cwdRoot = dataDir, models = [], env = process.env, timeoutMs = BATCH_TIMEOUT_MS, spawnImpl = spawn, findCommand = null, resolveConfig = null } = {}) {
+// runtime：接口优先（2026-12-05，core/interface-first.js）。每批页面正文已在提问里拼好，先经本机公司模型接口单轮判一批
+// （批量任务按低优先级排队，让字幕、对话先走）；没注入运行时、「方式」不是接口或接口不可用时走下面的 codeagent -p。
+function createCodeAgentChannel({ dataDir, choiceDataDir = dataDir, cwdRoot = dataDir, models = [], env = process.env, timeoutMs = BATCH_TIMEOUT_MS, spawnImpl = spawn, findCommand = null, resolveConfig = null, runtime = null } = {}) {
+  const IF = require('../interface-first');
+  let interfaceModel = '';
   const wanted = [...new Set([...models.filter(Boolean), ...DEFAULT_MODELS])];
   let selectedFailure = null;
   let help = null, picked = '', tried = new Set(), lastReason = '';
@@ -93,6 +97,7 @@ function createCodeAgentChannel({ dataDir, choiceDataDir = dataDir, cwdRoot = da
   }
   async function probe({ signal } = {}) {
     selectedFailure = null; // 用户再次启动库地图更新时才重新检测，不在每一批里重试坏线路。
+    if (runtime && await IF.willUseInterface('pptMap', { runtime })) return { available: true, model: interfaceModel || '公司模型接口', reason: '' };
     const selected = require('../feature-agent-choice').resolve(choiceDataDir, 'pptMap').selected;
     if (selected) return { available: true, model: selected.model || selected.kind, reason: '' };
     const l = launch();
@@ -107,7 +112,22 @@ function createCodeAgentChannel({ dataDir, choiceDataDir = dataDir, cwdRoot = da
     }
     return { available: true, model: picked || wanted[0], reason: '' };
   }
-  async function run(prompt, { signal, onAttempt } = {}) {
+  async function run(prompt, opts = {}) {
+    if (!runtime) return runLegacy(prompt, opts);
+    try {
+      return await IF.interfaceFirst({
+        feature: 'pptMap', prompt, timeoutMs, signal: opts.signal, runtime, priority: 'low',
+        legacyLabel: 'CodeAgent 一问一答', legacy: note => { if (note) { interfaceModel = ''; lastReason = note.text; } return runLegacy(prompt, opts); },
+        onMetric: m => { if (m.mode === 'interface') opts.onAttempt?.(); },
+        wrap: (text, info) => { interfaceModel = info.model || '公司模型接口'; return text; },
+      });
+    } catch (error) {
+      // 登录失效：换 codeagent -p 也是同一个登录，本次直接改用规则分类（channelDown），不连环重试
+      if (error?.kind === 'auth') { lastReason = error.message; throw Object.assign(error, { channelDown: true }); }
+      throw error;
+    }
+  }
+  async function runLegacy(prompt, { signal, onAttempt } = {}) {
     const selected = require('../feature-agent-choice').resolve(choiceDataDir, 'pptMap').selected;
     if (selected) {
       const key = JSON.stringify(selected);
@@ -147,6 +167,7 @@ function createCodeAgentChannel({ dataDir, choiceDataDir = dataDir, cwdRoot = da
     throw Object.assign(new Error(lastReason), { channelDown: true });
   }
   return { probe, run, model: () => {
+    if (interfaceModel) return interfaceModel;
     const selected = require('../feature-agent-choice').resolve(choiceDataDir, 'pptMap').selected;
     return selected ? selected.model || selected.kind : picked;
   }, reason: () => lastReason };

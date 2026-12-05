@@ -11900,11 +11900,6 @@ ipcRenderer.on('session-created', async (_e, { session }) => {
     void assistantPanel.refresh();
     return;
   }
-  if (session.purpose === 'memory-dream' && !wasDormant) {
-    scheduleSessionListRender();
-    void savePreviewState({ nonBlocking: true });
-    return;
-  }
   // Meeting room no longer mounts embedded xterms. Keep only the lightweight
   // session metadata here; an xterm is created and hydrated on explicit shell
   // selection, otherwise dozens of invisible 10k-line buffers accumulate.

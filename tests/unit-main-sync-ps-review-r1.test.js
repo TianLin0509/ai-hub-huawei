@@ -56,9 +56,8 @@ test('P1-4 建会话登记遇到核对中：等后台查完再试，成功就照
     e => e.code === 'BIRTH_PENDING' && /请稍后重试/.test(e.message));
   assert.equal(n, 3, '最多再试 2 次');
   assert.equal(retryWhenOwnershipBusy(() => 'sync'), 'sync', '没出错时仍同步返回');
-  // 其余同步入口：造梦 assertOwner、群聊交付工作流的占用都给可重试提示；PowerShell 重启走 retryWhenOwnershipBusy。
+  // 其余同步入口：群聊交付工作流的占用给可重试提示（造梦已于 2026-12-05 下线）；PowerShell 重启走 retryWhenOwnershipBusy。
   const read = rel => fs.readFileSync(path.join(__dirname, '..', rel), 'utf8');
-  assert.match(read('core/hub-memory-service.js'), /error\?\.code === 'BIRTH_PENDING'\) throw new Error\("正在核对造梦 session 的占用状态，请稍后重试"\)/);
   assert.match(read('main/groupchat/delivery-engine.js'), /error\?\.code==='BIRTH_PENDING'\)throw new Error\('正在核对工作流占用状态，请稍后重试'\)/);
   // 关旧建新抽成 createFresh（远程会话要先等旧对象退出再建）：仍由 retryWhenOwnershipBusy 包 createSession；非远程照旧立即建，远程先 waitForSessionGone。
   const handlersSrc = read('main/ipc/session-handlers.js');

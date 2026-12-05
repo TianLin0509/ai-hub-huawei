@@ -1,4 +1,6 @@
 'use strict';
+// 工具循环（接口 + 工具）这一问没有 CodeAgent 会话：内部调用方编号不给页面，免得出现打不开的「查看会话」。
+const visibleChat = c => (c && String(c.sessionId || '').startsWith('toolloop-') ? { ...c, sessionId: '' } : c);
 const path = require('node:path');
 
 function createPptHandlers(service) {
@@ -29,7 +31,7 @@ function createPptHandlers(service) {
       return service.ppt.execute('search', { query: String(request?.query || ''), ...(folder ? { roots: [folder] } : {}), limit: 30 });
     },
     'ppt-ask': request => ({ ok: true, item: service.ask(String(request?.question || ''), { entry: 'ppt' }) }),
-    'ppt-page-state': request => ({ ok: true, ppt: service.ppt.status(), chat: request?.chatId ? service.chat().find(c => c.id === request.chatId) : null,
+    'ppt-page-state': request => ({ ok: true, ppt: service.ppt.status(), chat: request?.chatId ? visibleChat(service.chat().find(c => c.id === request.chatId)) : null,
       trace: request?.chatId ? service.ppt.trace?.(request.chatId) || null : null }),
     'ppt-preview': async request => {
       try { return await service.ppt.preview(request?.id); }

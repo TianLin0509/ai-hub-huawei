@@ -13,7 +13,7 @@ function runPrompt(prompt,{env,profileId,timeoutMs=90000,spawnImpl=spawn}={}){
     env=cliEnv(profiles.applyProfileEnv(base,profile));
   }
   return new Promise((resolve,reject)=>{
-    // Unattended (dream consolidation): never open a Google sign-in tab, never start the updater.
+    // Unattended background prompt: never open a Google sign-in tab, never start the updater.
     try{env=backgroundEnv(env);}catch(error){return reject(Error('Antigravity 后台调用无法准备免弹窗环境：'+error.message));}
     const child=spawnImpl(resolveCommand(env),['--input-format','stream-json','--output-format','stream-json'],{env,windowsHide:true,stdio:['pipe','pipe','pipe']});
     let done=false,buffer='',stderr='',result=null;

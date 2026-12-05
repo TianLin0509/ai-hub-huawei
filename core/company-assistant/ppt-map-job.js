@@ -52,7 +52,7 @@ class PptMap {
     if (this.deps.pptMapChannel) return this.deps.pptMapChannel;
     if (!this.defaultChannel) {
       const models = [this.lib.config().mapModel].filter(Boolean);
-      this.defaultChannel = require('./ppt-map-model').createCodeAgentChannel({ dataDir: this.lib.a.dir, cwdRoot: path.dirname(this.dir), choiceDataDir: this.lib.a.deps?.dataDir, models });
+      this.defaultChannel = require('./ppt-map-model').createCodeAgentChannel({ dataDir: this.lib.a.dir, cwdRoot: path.dirname(this.dir), choiceDataDir: this.lib.a.deps?.dataDir, models, runtime: this.lib.a.deps?.runtime ?? null });
     }
     return this.defaultChannel;
   }

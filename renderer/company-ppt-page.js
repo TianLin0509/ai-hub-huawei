@@ -237,7 +237,7 @@ function createCompanyPptPage({ document, window, ipcRenderer, openSession, hasS
     const started = chat.state === 'running' && !!chat.answeringAt;
     const stage = ai.state === 'done' ? 4 : report ? 3 : reads.length ? 2 : finds.length || started ? 1 : 0;
     const steps = [
-      ['唤起 CodeAgent', stage > 0 ? '已就绪' : ai.phase ? require('./wait-progress').waitText(ai.phase) : '开会话并送入你的需求，通常 10–20 秒'],
+      [chat.runtime === 'toolloop' ? '接上公司模型' : '唤起 CodeAgent', stage > 0 ? (chat.toolStep || '已就绪') : ai.phase ? require('./wait-progress').waitText(ai.phase) : '开会话并送入你的需求，通常 10–20 秒'],
       ['换说法多路检索', queries.length ? `试了 ${queries.length} 种说法 · 初筛 ${hits} 页` : '把需求改写成同义词、中英文、缩写'],
       ['逐页读原文', readPages.length ? `已读 ${readPages.length} 页，核对用途、数值和年份` : '读排在前面的页，确认真的讲了这件事'],
       ['核验并推荐', report ? `核对 ${report.checked} 页引用 · 推荐 ${report.recommended} 页` : '只推荐读过且原文对得上的页'],
@@ -252,12 +252,14 @@ function createCompanyPptPage({ document, window, ipcRenderer, openSession, hasS
     const flow = `<ol class="pptw-ai-steps">${steps.map(([t, d], k) => `<li class="${k < stage || ai.state === 'done' ? 'done' : k === stage && running ? 'now' : ''}"><b>${t}</b><small>${esc(d)}</small></li>`).join('')}</ol>`;
     const chips = queries.length ? `<div class="pptw-ai-queries" aria-label="AI 用过的检索说法"><small>AI 换的说法</small>${queries.slice(0, 12).map(q => `<span>${esc(q)}</span>`).join('')}</div>` : '';
     const peek = running && readPages.length ? `<div class="pptw-ai-peek"><small>AI 刚读过的页</small><div>${readPages.slice(-6).map(p => `<span class="pptw-preview" data-ppt-thumb="${esc(p.id)}" title="${esc(p.name)} · 第 ${esc(p.page)} 页">${previewHtml(p, '')}</span>`).join('')}</div></div>` : '';
+    // 降级提示（AG 审查）：已改用 X，原因 Y，旁边「改回」；下一次先用接口 + 工具。
+    const runtimeNote = ai.chat?.runtimeNotice ? `<p class="pptw-ai-runtime"><small>${esc(ai.chat.runtimeNotice)}</small> <button type="button" class="pptw-btn ghost sm" data-ppt="revert-runtime">改回接口 + 工具</button></p>` : '';
     const sessionLink = ai.chat?.sessionId ? `<div class="pptw-ai-session">${backstage.backstageButtonHtml({ sessionId: ai.chat.sessionId, from: 'ppt' })}<button type="button" class="pptw-btn sec sm" data-ppt="ai-session">查看会话</button></div>` : '';
     if (ai.state === 'done') {
       const grid = picks.length ? `<div class="pptw-grid">${picks.map(c => card(c, true)).join('')}</div>` : '<p class="pptw-empty">读过的页里没有原文对得上的，原因见核验报告；可以换个说法再找，或先看下面的关键词命中。</p>';
-      return head + sessionLink + grid + `<details class="pptw-ai-how"><summary>AI 是怎么找的</summary>${flow}${chips}</details>`;
+      return head + runtimeNote + sessionLink + grid + `<details class="pptw-ai-how"><summary>AI 是怎么找的</summary>${flow}${chips}</details>`;
     }
-    return head + sessionLink + (ai.state === 'error' ? flow : `<div class="pptw-ai-live${running ? ' pptw-thinking' : ''}">${flow}${chips}${peek}</div>`);
+    return head + runtimeNote + sessionLink + (ai.state === 'error' ? flow : `<div class="pptw-ai-live${running ? ' pptw-thinking' : ''}">${flow}${chips}${peek}</div>`);
   }
   function detail(c) {
     const panel = page.querySelector('[data-ppt-detail]');
@@ -389,6 +391,7 @@ function createCompanyPptPage({ document, window, ipcRenderer, openSession, hasS
     }
     if (name === 'refresh') return renderStatus((await call('ppt-status')).ppt);
     if (name === 'ask' || name === 'ai-retry') return search(true);
+    if (name === 'revert-runtime') { try { await call('revert-runtime', { feature: ai?.chat?.runtimeFeature || 'pptFind' }); notice('已改回：下次先用接口 + 工具'); } catch (error) { notice(error.message); } return; }
     if (name === 'ai-session') { const id = ai?.chat?.sessionId; if (!id) return; if (!hasSession(id)) { notice('这次的会话已经关闭，没有可回看的记录；再找一次会开新的会话。'); return; } close(); return openSession?.(id); }
     if (name === 'keyword') return search(false);
     if (name === 'example') { const q = page.querySelector('[data-ppt-query]'); q.value = button.dataset.q || ''; q.focus(); return search(true); }

@@ -24,7 +24,7 @@ const PHONE_NOTE = '（这句是我在手机 WeLink 上发的，你的回答会�
 const PHONE_NOTE_FULL = '（这句是我在手机 WeLink 上发的，你的回答会由 Hub 发回我手机：先说结论，再把理由和细节完整讲清楚，分段写，不用表格。）';
 const NON_TEXT_HINT = '现在只看得懂文字消息，图片和文件请在电脑上处理。';
 // 手机上的斜杠命令（借鉴 CodeAgent /welink）：没识别的斜杠开头的话照常当问题交给助理。
-const COMMANDS_HELP = ['可用命令：', '/new 开始新话题（不再带前面的对话）', '/model 看助理用的模型，/model 2 改用第 2 个', '/dir 看工作目录', '/session 列出 Hub 里的会话，/session 2 接着做XX 把话交给第 2 个会话', '/help 看这份说明'].join('\n');
+const COMMANDS_HELP = ['可用命令：', '/new 开始新话题（不再带前面的对话）', '/model 看助理用的模型，/model 2 改用第 2 个', '/dir 看工作目录', '/session 列出 Hub 里的会话，/session 2 接着做XX 把话交给第 2 个会话', '/ok、/no 确认或拒绝助理要执行的动作', '/help 看这份说明'].join('\n');
 const WELCOME = '手机对话已接通。在这个群里直接跟我说话就行，例如「现在有哪些会话在跑？」「让某某会话接着做，做完告诉我」。会话做完或卡住时我也会在这里提醒你。';
 
 function normalizeExtraIds(value) {
@@ -273,10 +273,16 @@ class PhoneChannel {
   // ---- 斜杠命令 ----
   // 认出就回一行并返回 true；不是命令（或不认识的斜杠命令）返回 false，照常交给助理。
   command(text, reply, { group = '', route = null } = {}) {
-    const m = /^\/(new|clear|model|dir|session|sessions|help)(?:\s+([\s\S]*))?$/i.exec(String(text || '').trim());
+    const m = /^\/(new|clear|model|dir|session|sessions|help|ok|no)(?:\s+([\s\S]*))?$/i.exec(String(text || '').trim());
     if (!m) return false;
     const name = m[1].toLowerCase(), arg = String(m[2] || '').trim();
     try {
+      // 助理要执行的动作在等确认（工具循环里读过外部材料后的建会话、发话、提醒等）：/ok 执行，/no 不执行。
+      if (name === 'ok' || name === 'no') {
+        const done = this.a.confirmPhoneAction?.(name === 'ok');
+        void reply(done ? (name === 'ok' ? '好，执行。' : '好，不执行。') : '现在没有等你确认的动作。');
+        return true;
+      }
       if (name === 'help') { void reply(COMMANDS_HELP); return true; }
       if (name === 'new' || name === 'clear') {
         this.save({ resetAt: this.now() });

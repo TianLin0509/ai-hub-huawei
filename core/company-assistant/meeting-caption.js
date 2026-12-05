@@ -13,7 +13,10 @@ const { randomUUID } = require('node:crypto');
 const TIMEOUT_MS = 6000;          // 一句翻译最多等 6 秒，超时就只显示英文
 const PER_MINUTE = 20;            // 自限速：每分钟最多 20 次翻译请求
 const CONTEXT = 2;                // 带前 2 句英文做上下文
-const FAIL_TO_ERROR = 3;          // 连续失败 3 句，状态改成 error（字幕仍开着，下一句照常试）
+const FAIL_TO_ERROR = 3;          // 连续失败 3 句，状态改成 error（字幕条显示「字幕暂停 + 原因」，下一句照常换模型再试）
+// 失败只在接口内换备选模型，不降到卡片或终端（每句 4–7 秒，字幕已失去意义）。
+// 登录失效（401/403）换模型、换方式都一样失败：直接暂停翻译，显示原因，等用户重新登录后关掉再开。
+const AUTH_CODES = new Set(['HTTP_401', 'HTTP_403']);
 // 只在录制中工作：暂停即收（会议页暂停时也会关开关）。
 const ACTIVE = new Set(['recording']);
 // 同一路线里的备选快模型（黄区实测关思考后单句 0.5–1.2 秒）：当前模型超时或报错，下一句换下一个。
@@ -75,6 +78,13 @@ function prompt(en, history, terms) {
   return lines.join('\n');
 }
 
+// 错误帧的状态码：与功能运行时同一套认法（core/feature-runtime/client.js errorFrameStatus）；模块不在时按字段与类型粗认。
+function frameStatus(err = {}) {
+  try { return require('../feature-runtime/client').errorFrameStatus(err); } catch { /* 旧包没有运行时 */ }
+  for (const v of [err.status, err.code, err.http_status, err.statusCode]) { const n = Number(v); if (Number.isInteger(n) && n >= 400 && n < 600) return n; }
+  const tag = `${err.type || ''} ${typeof err.code === 'string' ? err.code : ''}`.toLowerCase();
+  return /authentication|unauthori[sz]ed|invalid_api_key|login_needed|token_expired/.test(tag) ? 401 : /permission|forbidden/.test(tag) ? 403 : 0;
+}
 // 流式读 OpenAI chat SSE，只收正文（不收 reasoning_content）。
 async function readText(response) {
   const reader = response.body.getReader(), dec = new TextDecoder();
@@ -89,13 +99,25 @@ async function readText(response) {
       if (!line.startsWith('data:')) continue;
       const data = line.slice(5).trim(); if (!data || data === '[DONE]') continue;
       let j; try { j = JSON.parse(data); } catch { continue; }
-      if (j.error) throw Object.assign(new Error('upstream'), { code: 'UPSTREAM_ERROR' });
+      // 流里的错误帧：按状态码 / 错误类型认出 401、403（登录失效）→ HTTP_401/403，字幕直接暂停并提示重新登录或检查密钥；其他照旧当上游错误。
+      if (j.error) { const status = frameStatus(j.error); throw Object.assign(new Error('upstream'), { code: status ? 'HTTP_' + status : 'UPSTREAM_ERROR' }); }
       const piece = j.choices?.[0]?.delta?.content; if (typeof piece === 'string') out += piece;
     }
   }
   return out;
 }
 // 模型偶尔带「中文：」前缀、引号或多行，只留第一行正文。
+// 字幕条上「字幕暂停」后面那半句原因：人话，不带原文。
+function pauseReason(code, { gateway = false, tried = [] } = {}) {
+  if (AUTH_CODES.has(code)) return gateway ? '字幕暂停：部门 API 网关密钥失效（' + code.slice(5) + '），请到「设置 → 自有 API → API 网关」检查后关掉再开字幕'
+    : '字幕暂停：CodeAgent 登录失效（' + code.slice(5) + '），请重新登录 CodeAgent 后关掉再开字幕';
+  const models = tried.length > 1 ? `（已换过 ${tried.join('、')}）` : '';
+  if (code === 'TIMEOUT') return `字幕暂停：翻译连续超时${models}，只显示英文，下一句自动再试`;
+  if (code === 'HTTP_429') return `字幕暂停：模型限流${models}，只显示英文，下一句自动再试`;
+  if (code === 'NETWORK') return `字幕暂停：连不上本机模型代理${models}，只显示英文，下一句自动再试`;
+  return `字幕暂停：翻译连续失败（${code}）${models}，只显示英文，下一句自动再试`;
+}
+
 function cleanZh(text) {
   const line = String(text || '').replace(/<think>[\s\S]*?<\/think>/g, '').split(/\r?\n/).map(s => s.trim()).find(Boolean) || '';
   return line.replace(/^(中文|译文|字幕)[:：]\s*/, '').replace(/^["“「](.*)["”」]$/, '$1').trim();
@@ -151,7 +173,7 @@ class MeetingCaption {
     const route = this.route(picked, { dataDir: this.dataDir() });
     if (!route.ok) return fail(route.reason);
     const prev = this.live.get(id);
-    this.live.set(id, { route, idx: 0, history: prev?.history || [], inflight: prev?.inflight || new Set(), fails: 0 });
+    this.live.set(id, { route, idx: 0, history: prev?.history || [], inflight: prev?.inflight || new Set(), fails: 0, tried: [], paused: '' });
     this.status('on', `翻译走${route.label} · ${route.models[0]}`);
     return { ok: true, route: { gateway: route.gateway, model: route.models[0], label: route.label } };
   }
@@ -199,6 +221,7 @@ class MeetingCaption {
   async translate(meetingId, s, line) {
     const skip = (code, ms) => { if (this.live.get(meetingId) === s) this.send('meeting-caption:line', { ...line, state: 'skip', reason: code, ...(ms != null ? { ms } : {}) }); };
     const history = s.history.slice(-CONTEXT); s.history = [...s.history, line.en].slice(-CONTEXT);
+    if (s.paused) return skip('paused'); // 登录失效：不再发请求，等用户重新登录后关掉再开
     if (!this.allow()) { this.log('caption translate RATE_LIMITED'); return skip('rate'); }
     const model = s.route.models[s.idx % s.route.models.length], ctrl = new AbortController(), started = this.now();
     s.inflight.add(ctrl);
@@ -222,18 +245,24 @@ class MeetingCaption {
       if (this.live.get(meetingId) !== s) return;
       // 连续失败或识别忙过之后第一次译成功：状态回 on，字幕条上的黄/红点消失。
       if (s.fails >= FAIL_TO_ERROR || s.busy) this.status('on', `翻译走${s.route.label} · ${model}`);
-      s.fails = 0; s.busy = false;
+      s.fails = 0; s.busy = false; s.tried = [];
       this.send('meeting-caption:line', { ...line, zh, state: 'zh', ms });
     } catch (e) {
       const ms = this.now() - started, code = ctrl.timedOut ? 'TIMEOUT' : e.name === 'AbortError' ? 'OFF' : e.code || 'NETWORK';
       this.log(`caption translate ${code} ${ms}ms`);
       if (code === 'OFF' || this.live.get(meetingId) !== s) return;
+      if (AUTH_CODES.has(code)) {
+        s.paused = pauseReason(code, { gateway: s.route.gateway });
+        this.status('paused', s.paused);
+        return skip('auth', ms);
+      }
       s.fails += 1;
-      if (s.route.models.length > 1) s.idx += 1; // 下一句换备选模型
-      if (s.fails === FAIL_TO_ERROR) this.status('error', code === 'TIMEOUT' ? '翻译连续超时，只显示英文；稍后会自动再试' : `翻译连续失败（${code}），只显示英文；稍后会自动再试`);
+      if (!s.tried.includes(model)) s.tried.push(model);
+      if (s.route.models.length > 1) s.idx += 1; // 下一句换备选模型（只在接口内换，不降卡片或终端）
+      if (s.fails === FAIL_TO_ERROR) this.status('error', pauseReason(code, { tried: s.tried }));
       skip(code === 'TIMEOUT' ? 'timeout' : 'error', ms);
     } finally { clearTimeout(timer); s.inflight.delete(ctrl); }
   }
 }
 
-module.exports = { activeCount, routeSource, setBroadcast, MeetingCaption, isEnglish, routeFor, cleanZh, prompt, SYSTEM, TIMEOUT_MS, PER_MINUTE };
+module.exports = { activeCount, routeSource, pauseReason, setBroadcast, MeetingCaption, isEnglish, routeFor, cleanZh, prompt, SYSTEM, TIMEOUT_MS, PER_MINUTE };

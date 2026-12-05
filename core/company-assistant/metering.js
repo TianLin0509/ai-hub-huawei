@@ -140,6 +140,15 @@ class TaskMetering {
       }).catch(() => null),
     ]).then(([usage, rows]) => ({ file, identity, size, empty, error, usage, model: usage?.model || model, context: parseCodeAgentContext(rows), credit: parseCodeAgentCredit(rows), hints: rows ? countCompactHints(rows) : null }));
   }
+  writeDirect(job, result, endedAt) {
+    const stats = job.toolLoopStats || {};
+    const record = { version: 1, taskId: job.id, type: job.type, sessionId: null, runtime: 'toolloop',
+      startedAt: job.meterStart || endedAt, endedAt, result, model: stats.model || null, steps: stats.steps ?? null,
+      tokens: stats.usage || null, actions: (stats.actions || []).length, reasons: { tokens: stats.usage ? null : 'usage-unavailable' } };
+    return fs.promises.mkdir(this.dir, { recursive: true })
+      .then(() => fs.promises.appendFile(path.join(this.dir, `metering-${dayKey(endedAt)}.jsonl`), JSON.stringify(record) + '\n', 'utf8'))
+      .then(() => cleanup(this.dir, endedAt)).catch(() => this.warn());
+  }
   begin(job) {
     try { job.meterStart ??= this.now(); job.meterBefore = this.snapshot(job.sessionId); } catch { this.warn(); }
   }
@@ -147,6 +156,8 @@ class TaskMetering {
     if (job.meterFinished) return;
     job.meterFinished = true;
     const endedAt = this.now();
+    // 工具循环（接口 + 工具）没有会话记录可读：用量直接取自模型接口返回的 usage。
+    if (job.runtime === 'toolloop') return this.writeDirect(job, result, endedAt);
     try {
       const after = this.snapshot(job.sessionId);
       return Promise.all([job.meterBefore || null, after]).then(async ([b, a]) => {

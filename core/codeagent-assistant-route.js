@@ -111,4 +111,11 @@ function setFeaturePreference(dataDir, feature, choice) {
   if (choice) choices[feature] = choice; else delete choices[feature];
   write(dataDir, 'personal', { featureChoices: choices });
 }
-module.exports = { choose, preference, setPreference, lastSuccessful, rememberSuccess, connection, modelOptions, matchesSession, routeKey, deferredModel, repairAction, featurePreference, setFeaturePreference };
+// 功能的「方式」（接口 / 卡片 / 终端 / 一问一答，core/feature-runtime）：按设置行存，空 = 自动（按功能默认兜底链）。
+function featureMode(dataDir, settingId) { return read(dataDir).featureModes?.[settingId] || ''; }
+function setFeatureMode(dataDir, settingId, mode) {
+  const modes = { ...read(dataDir).featureModes };
+  if (mode) modes[settingId] = mode; else delete modes[settingId];
+  write(dataDir, 'personal', { featureModes: modes });
+}
+module.exports = { choose, preference, setPreference, lastSuccessful, rememberSuccess, connection, modelOptions, matchesSession, routeKey, deferredModel, repairAction, featurePreference, setFeaturePreference, featureMode, setFeatureMode };

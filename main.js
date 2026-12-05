@@ -2765,6 +2765,7 @@ let progressCards = null;
 try {
   progressCards = require('./main/progress-card-service.js').createProgressCardService({
     getSessions: () => sessionManager.getAllSessions(), sendToRenderer, logger: console,
+    summarize: require('./main/progress-card-service.js').haikuSummarizer({ runtime: require('./core/interface-first').loadRuntime }),
     // 只供端到端测试压低时限（真等 40 分钟不现实）；不设时用默认值。
     ...(Number(process.env.CLAUDE_HUB_PROGRESS_STALE_MS) > 0 ? { staleMs: Number(process.env.CLAUDE_HUB_PROGRESS_STALE_MS) } : {}),
     ...(Number(process.env.CLAUDE_HUB_PROGRESS_POLL_MS) > 0 ? { pollMs: Number(process.env.CLAUDE_HUB_PROGRESS_POLL_MS) } : {}),
@@ -3122,6 +3123,8 @@ const companyProxyService = new (require('./main/company-proxy-service').Company
     && (getHubConfig().companyProxyEnabled === true || require('./core/lan-pool').read(getHubDataDir()).host?.enabled === true))))
     || require('./core/assistant-gateway-route').inUse(getHubDataDir())
     || require('./core/feature-agent-choice').harnessInUse(getHubDataDir())
+    // 接口方式（core/feature-runtime）正在调或 10 分钟内调过：纯 CodeAgent / 纯网关用户首次被接口拉起的反代不被配置同步收掉。
+    || require('./core/feature-runtime').inUse()
     // 员工助手接了 HUB-H 公司模型（core/weclaw-link.js）：代理要常驻，员工助手随时会来调。
     || (getHubConfig().companyCli === true && require('./core/weclaw-link').readState(getHubDataDir()).enabled)
     // 会议实时字幕开着：翻译每句都经本机反代，开着期间不停反代（字幕开时已按来源拉起，见 meeting-caption.js set）。
@@ -3719,6 +3722,9 @@ try {
     };
     companyAssistantService = new CompanyAssistant({
       getMeetingAskAside: () => askAsideService,
+      runtime: require('./core/interface-first').loadRuntime, // 接口优先的纯文字任务（如待回复复核）用本机公司模型接口
+      // 功能运行时（接口 / 工具循环 / 兜底链，core/feature-runtime）：会议理解、简报等接口化功能经它调模型；模块不在时走原路径。
+      getFeatureRuntime: () => { try { return require('./core/feature-runtime'); } catch { return null; } },
       // 按电脑配置分档（2026-12-04）：轻载不预开、标准预开空闲 1 分钟回收；高配 null = 原来的 5 分钟。
       getPrewarmTtlMs: () => currentTierPolicy().assistantPrewarmTtlMs ?? null,
       toolDiscovery,
@@ -3863,6 +3869,9 @@ if (require('./core/company-ai-policy').companyOnly()) {
     readTerminalScreen:id=>({text:sessionManager.getSessionBuffer(id)||''}),
     closeSession:id=>require('./core/company-ai-tasks').closeOwnedSession(sessionManager,id),
     onChanged:state=>sendToRenderer('company-ai:changed',state),
+    // 接口优先（core/interface-first.js）：地基运行时在就先走本机公司模型接口，降级时记一行原因
+    runtime:require('./core/interface-first').loadRuntime,
+    onFallback:note=>console.warn('[company-ai] '+note.label+'：'+note.text),
   });
   const earlierPlan=sessionManager.extraMcpProvider;
   sessionManager.setExtraMcpProvider(request=>companyAiTasks.sessionPlan(request)||(earlierPlan?earlierPlan(request):null));
@@ -3901,6 +3910,8 @@ try {
     const avatarHistory = new (require('./core/hub-assistant/live-history').LiveHistory)();
     avatarService = new (require('./core/avatar/fleet').FleetService)({
       getIdleMs: () => currentTierPolicy().avatarIdleMs || 0,
+      // 分身起草默认走公司模型接口 / 只读工具循环（core/feature-runtime）；模块不在时照旧用分身会话。
+      getFeatureRuntime: () => { try { return require('./core/feature-runtime'); } catch { return null; } },
       isViewing: id => { try { return (sessionManager.getFocusedSessionState?.().id || sessionManager.focusedSessionId) === id; } catch { return false; } },
       dataDir: getHubDataDir(), getAssistant: () => new Proxy(companyAssistantService, { get(target, key) { const value = target[key]; return key === 'welink' ? (args, opts = {}) => target.welink(args, { ...opts, caller: 'avatar' }) : typeof value === 'function' ? value.bind(target) : value; } }), runAi: runCompanyAi,
       createSession: (kind, opts) => sessionOperations.createSession({ kind, opts }),
@@ -3924,7 +3935,8 @@ try {
 // 蒸馏自己（2026-11-28）：分身页一键把本人 WeLink 消息蒸馏成本机画像，本人勾选后供助理、分身、桌宠、社区、PPT 使用。
 let selfDistillService = null;
 try {
-  selfDistillService = require('./main/self-distill-service').createSelfDistillService({ dataDir: getHubDataDir(), getAssistant: () => companyAssistantService, sendToRenderer });
+  selfDistillService = require('./main/self-distill-service').createSelfDistillService({ dataDir: getHubDataDir(), getAssistant: () => companyAssistantService, sendToRenderer,
+    interfaceRuntime: require('./core/interface-first').loadRuntime }); // 蒸馏先走本机公司模型接口
   selfDistillService.registerIpc(ipcMain);
   // 画像保存、开关、删除后桌宠立即换话，不等 5 分钟缓存过期。
   require('./main/self-distill-service').onChanged(() => { try { hubPetController?.selfLikeChanged?.(); } catch { /* 桌宠没开 */ } });
@@ -4000,6 +4012,7 @@ try {
       onChanged: () => sendToRenderer('company-forum:changed', {}),
       readTerminalScreen: id => ({ text: sessionManager.getSessionBuffer(id) || '' }),
       closeSession: id => require('./core/company-ai-tasks').closeOwnedSession(sessionManager, id),
+      runtime: require('./core/interface-first').loadRuntime, // 摘要先走本机公司模型接口，不行再开整理会话
     });
     if (optionalFeatures.get('forum')) companyForumService.start();
     require('./main/ipc/company-forum-handlers').registerCompanyForumIpc(ipcMain, companyForumService, { shell, browser: companyForumBrowser });
@@ -4099,6 +4112,7 @@ try {
 if (require('./core/distribution').featureEnabled('btwAsk')) try {
   const { createAskAsideService, registerAskAsideIpc } = require('./main/ask-aside/service');
   askAsideService = createAskAsideService({ sessionManager, getHubDataDir, sendToRenderer,
+    featureRuntime: require('./core/interface-first').loadRuntime, // 会中插问先走本机公司模型接口（只认这里的注入）
     getSessionMetadata: id => require('./core/session-store').loadSessionFile(id, { strict: true }) });
   registerAskAsideIpc(ipcMain, askAsideService);
   app.on('will-quit', () => { void askAsideService.dispose(); });
@@ -4106,7 +4120,7 @@ if (require('./core/distribution').featureEnabled('btwAsk')) try {
 // 问问 Hub（2026-11-19）：底栏答疑面板，照随包的《使用说明书》一次性后台问答，只读、不建会话（main/help-ask-service.js）。
 try {
   const { createHelpAskService, registerHelpAskIpc } = require('./main/help-ask-service');
-  const helpAskService = createHelpAskService({ getHubDataDir });
+  const helpAskService = createHelpAskService({ getHubDataDir, runtime: require('./core/interface-first').loadRuntime }); // 答疑先走本机公司模型接口（只认这里的注入）
   registerHelpAskIpc(ipcMain, helpAskService);
   app.on('will-quit', () => { helpAskService.dispose(); });
 } catch (error) { console.error('[help-ask] service unavailable:', error.message); }
@@ -5721,11 +5735,10 @@ require('./main/ipc/voice-input-handlers').registerVoiceInputIpc(ipcMain, {
 });
 require('./main/ipc/prompt-polish-handlers').registerPromptPolishIpc(ipcMain, { getConfig: getHubConfig, runCompanyAi });
 
-// --- 梦境系统（Dream Consolidation）+ 记忆面板 ---
-// 保留旧 IPC 兼容入口，但不再启动向原生规则写入的旧沉淀调度器。
+// --- 记忆面板 ---
+// 造梦与旧的定时沉淀已于 2026-12-05 下线；记忆文件库、注入记录与已有项目记忆索引照常可用。
 const { registerMemoryIpc } = require('./main/ipc/memory-handlers.js');
 registerMemoryIpc(ipcMain, { workspaceService, logger: console });
-// New dreams write independent project memory, never the legacy rule sections.
 const { HubMemoryService } = require('./core/hub-memory-service');
 const hubMemoryService = new HubMemoryService({
   dataDir:getHubDataDir(), workspaceService, sessionManager, transcriptTap,
@@ -5930,6 +5943,7 @@ require('./main/ipc/boot-splash-handlers').registerBootSplashIpc(ipcMain, { data
       if (distribution.target === 'company') try {
         const { createCommunityCrewMain } = require('./main/community-crew-service');
         const crew = createCommunityCrewMain({ dataDir: getHubDataDir(), isEnabled: () => optionalFeatures.get('community'),
+          interfaceRuntime: require('./core/interface-first').loadRuntime, // 来信作答先走本机公司模型接口
           communityService: () => communityServiceRef, sendToRenderer, selfDistill: () => selfDistillService,
           taskSessionDeps: {
             createSession: req => sessionOperations.createSession(req),

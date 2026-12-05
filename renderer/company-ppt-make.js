@@ -8,6 +8,8 @@ function createPptMake({ root, ipcRenderer, notice, openSession = null, hasSessi
   const SHOW_MAX = 5;
   let skeletons = [], selected = '', category = '', listPage = 0, listSize = 6, job = null, svg = '', svgKey = '', busy = null, failure = null, editing = false, shown = false, pollTimer = null, clock = null;
   let group = []; // 「自动选骨架」的一组方案：每个都是一个普通做页任务，这里只管切换和刷新状态
+  // 降级提示一行：已改用 X，原因 Y，旁边「改回」（下一次先用接口 + 工具）。
+  const runtimeLine = j => (j?.runtimeNotice ? `<p class="pptk-runtime"><small>${esc(j.runtimeNotice)}</small> <button type="button" class="pptw-btn ghost sm" data-pptk="revert-runtime">改回接口 + 工具</button></p>` : '');
   const call = async (action, args) => {
     const r = await ipcRenderer.invoke('company-assistant:' + action, args);
     if (r?.ok === false) throw new Error(r.error || '这一步没有完成');
@@ -55,9 +57,9 @@ function createPptMake({ root, ipcRenderer, notice, openSession = null, hasSessi
       return;
     }
     const slide = svg ? `<div class="pptk-slide${running ? ' dim' : ''}">${svg}</div>` : '';
-    const wait = running ? `<div class="pptk-busy" role="status"><i class="pptk-spin" aria-hidden="true"></i><b>${esc(running.text)}</b><span data-pptk-clock>已用 ${seconds(running.from)} 秒</span>${job?.waiting ? `<small>${esc(job.waiting)}</small>` : ''}${job?.state === 'waiting_agent' ? `<small>${job.groupId ? '三版一起写，通常 3–6 分钟，写好一版就能先看一版' : '通常 1–3 分钟'}，可以先去做别的，回来还在这里。</small>` : ''}${!busy && job && ACTIVE.includes(job.state) ? `<div class="pptk-actions">${job.sessionId ? require('./backstage-jump').backstageButtonHtml({ sessionId: job.sessionId, from: 'ppt-make' }) : ''}${job.sessionId && openSession ? '<button type="button" class="pptw-btn sec sm" data-pptk="watch">看助理在做什么</button>' : ''}<button type="button" class="pptw-btn ghost sm" data-pptk="stop">停止</button></div>` : ''}</div>` : '';
+    const wait = running ? `<div class="pptk-busy" role="status"><i class="pptk-spin" aria-hidden="true"></i><b>${esc(running.text)}</b><span data-pptk-clock>已用 ${seconds(running.from)} 秒</span>${job?.toolStep ? `<small>${esc(job.toolStep)}</small>` : ''}${job?.waiting ? `<small>${esc(job.waiting)}</small>` : ''}${runtimeLine(job)}${job?.state === 'waiting_agent' ? `<small>${job.groupId ? '三版一起写，通常 3–6 分钟，写好一版就能先看一版' : '通常 1–3 分钟'}，可以先去做别的，回来还在这里。</small>` : ''}${!busy && job && ACTIVE.includes(job.state) ? `<div class="pptk-actions">${job.sessionId ? require('./backstage-jump').backstageButtonHtml({ sessionId: job.sessionId, from: 'ppt-make' }) : ''}${job.sessionId && openSession ? '<button type="button" class="pptw-btn sec sm" data-pptk="watch">看助理在做什么</button>' : ''}<button type="button" class="pptw-btn ghost sm" data-pptk="stop">停止</button></div>` : ''}</div>` : '';
     const failed = failure ? `<div class="pptk-fail" role="alert"><strong>这一页没有生成出来</strong><p>${esc(failure)}</p><p>下一步：点「重试」再生成一次；想先看版式，点「先看骨架样子」。</p><div class="pptk-actions"><button type="button" class="pptw-btn pri" data-pptk="start">重试</button><button type="button" class="pptw-btn sec" data-pptk="example">先看骨架样子</button></div></div>` : '';
-    stage.innerHTML = failed || (slide + wait) || '<p class="pptw-empty">选一个骨架，点「先看骨架样子」。</p>';
+    stage.innerHTML = (failed ? failed + runtimeLine(job) : '') || (slide + wait + (running ? '' : runtimeLine(job))) || '<p class="pptw-empty">选一个骨架，点「先看骨架样子」。</p>';
     clearInterval(clock); clock = null;
     if (running) clock = setInterval(() => { const el = root.querySelector('[data-pptk-clock]'); if (el) el.textContent = `已用 ${seconds(running.from)} 秒`; }, 1000);
   }
@@ -178,6 +180,7 @@ function createPptMake({ root, ipcRenderer, notice, openSession = null, hasSessi
     }
     // 写得久或卡住时：就地打开助理会话看过程，或停下这一问再重试（2026-11-22 F7）。
     if (name === 'watch') { if (!job?.sessionId || !openSession) return; if (!hasSession(job.sessionId)) { notice('助理会话已经关闭了，点「停止」后重试。'); return; } return openSession(job.sessionId); }
+    if (name === 'revert-runtime') { try { await call('revert-runtime', { feature: job?.runtimeFeature || 'pptMake' }); notice('已改回：下次先用接口 + 工具'); } catch (error) { notice(error.message); } return; }
     if (name === 'stop') {
       if (!job || !ACTIVE.includes(job.state)) return;
       b.disabled = true;

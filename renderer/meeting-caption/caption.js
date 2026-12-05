@@ -3,7 +3,7 @@
 (function () {
   const bridge = window.meetingCaption, view = window.CaptionView;
   const lines = document.getElementById('lines'), hint = document.getElementById('hint');
-  const dot = document.getElementById('dot'), sizeButton = document.getElementById('size');
+  const dot = document.getElementById('dot'), pause = document.getElementById('pause'), sizeButton = document.getElementById('size');
 
   function cueNode(cue) {
     let node = lines.querySelector(`.cue[data-id="${CSS.escape(cue.id)}"]`);
@@ -38,6 +38,8 @@
   bridge.onStatus(status => {
     const d = view.statusDot(status);
     dot.hidden = d.hidden; dot.dataset.state = d.state; dot.title = d.title;
+    const p = view.pauseLine(status);
+    pause.hidden = p.hidden; pause.textContent = p.text; pause.title = p.text;
     if (status && status.state === 'off') list.clear();
   });
   bridge.onPrefs(prefs => {

@@ -390,3 +390,58 @@ test('暂停即收字幕：IPC 的 pause 调 off；暂停中的会议打不开',
   const s = service(t, { state: 'paused' });
   assert.equal((await s.cap.set({ meetingId: 'meet-0001', enabled: true })).ok, false);
 });
+
+// ---------- 接口化：失败只在接口内换模型，显示「字幕暂停 + 原因」，不降卡片 / 终端 ----------
+test('服务：连续失败 3 句显示「字幕暂停」并列出换过的模型；下一句照常再试', async t => {
+  const s = service(t, { fetchImpl: () => new Response('no', { status: 503 }) });
+  await s.cap.set({ meetingId: 'meet-0001', enabled: true });
+  for (let k = 0; k < 3; k++) { await s.cap.audio(clip); await until(() => s.lines().filter(l => l.state === 'skip').length === k + 1); }
+  const st = s.statuses().at(-1);
+  assert.equal(st.state, 'error'); assert.match(st.message, /^字幕暂停：/); assert.match(st.message, /qwen3\.8-27b、deepseek-v4\.1-flash/);
+  assert.deepEqual(s.calls.map(c => c.body.model), ['qwen3.8-27b', 'deepseek-v4.1-flash', 'qwen3.8-27b'], '只在接口内轮换备选模型');
+});
+test('服务：401 登录失效直接暂停，不再发请求、不换模型硬试', async t => {
+  const s = service(t, { fetchImpl: () => new Response('no', { status: 401 }) });
+  await s.cap.set({ meetingId: 'meet-0001', enabled: true });
+  await s.cap.audio(clip); await until(() => s.lines().some(l => l.state === 'skip'));
+  assert.equal(s.lines().find(l => l.state === 'skip').reason, 'auth');
+  const st = s.statuses().at(-1); assert.equal(st.state, 'paused'); assert.match(st.message, /^字幕暂停：部门 API 网关密钥失效（401）/);
+  await s.cap.audio(clip); await until(() => s.lines().filter(l => l.state === 'skip').length === 2);
+  assert.equal(s.lines().filter(l => l.state === 'skip')[1].reason, 'paused');
+  assert.equal(s.calls.length, 1, '暂停后不再请求');
+  const { pauseReason } = require('../core/company-assistant/meeting-caption');
+  assert.match(pauseReason('HTTP_403'), /重新登录 CodeAgent/);
+});
+test('字幕条：error / paused 显示一行「字幕暂停 + 原因」，on 时收起', () => {
+  const view = require('../renderer/meeting-caption/caption-view.js');
+  assert.deepEqual(view.pauseLine({ state: 'on' }), { hidden: true, text: '' });
+  assert.equal(view.pauseLine({ state: 'paused', message: '字幕暂停：CodeAgent 登录失效（401）' }).text, '字幕暂停：CodeAgent 登录失效（401）');
+  assert.equal(view.pauseLine({ state: 'error', message: '连不上' }).text, '字幕暂停：连不上');
+  assert.equal(view.statusDot({ state: 'paused', message: 'x' }).hidden, false);
+  const html = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'meeting-caption', 'caption.html'), 'utf8');
+  assert.match(html, /id="pause"/);
+});
+
+// 发布前审查（AG ⑤）：流里的 401 / 403 错误帧也要直停，不当普通上游错误轮换模型硬试。
+const errorFrame = error => new Response(new ReadableStream({ start(c) {
+  c.enqueue(enc('data: ' + JSON.stringify({ error }) + '\n\n')); c.close();
+} }), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+test('服务：SSE 里的 401 错误帧 → 字幕暂停、提示重新登录或检查密钥、不再请求', async t => {
+  const s = service(t, { fetchImpl: () => errorFrame({ message: 'unauthorized', type: 'authentication_error', code: 401 }) });
+  await s.cap.set({ meetingId: 'meet-0001', enabled: true });
+  await s.cap.audio(clip); await until(() => s.lines().some(l => l.state === 'skip'));
+  assert.equal(s.lines().find(l => l.state === 'skip').reason, 'auth');
+  const st = s.statuses().at(-1); assert.equal(st.state, 'paused'); assert.match(st.message, /^字幕暂停：.*(密钥|重新登录)/);
+  await s.cap.audio(clip); await until(() => s.lines().filter(l => l.state === 'skip').length === 2);
+  assert.equal(s.calls.length, 1, '暂停后不再请求');
+});
+test('服务：SSE 里按类型标的 403（无数字码）也直停；普通错误帧仍按上游错误轮换', async t => {
+  const s = service(t, { fetchImpl: () => errorFrame({ message: 'no', type: 'permission_denied' }) });
+  await s.cap.set({ meetingId: 'meet-0001', enabled: true });
+  await s.cap.audio(clip); await until(() => s.statuses().at(-1).state === 'paused');
+  const u = service(t, { fetchImpl: () => errorFrame({ message: 'boom', type: 'server_error' }) });
+  await u.cap.set({ meetingId: 'meet-0001', enabled: true });
+  await u.cap.audio(clip); await until(() => u.lines().some(l => l.state === 'skip'));
+  assert.equal(u.lines().find(l => l.state === 'skip').reason, 'error');
+  assert.notEqual(u.statuses().at(-1).state, 'paused');
+});

@@ -284,7 +284,7 @@ test('Claude custom-model confirmation matches the exact requested model before 
   assert.equal(parseClaudeModelSwitchConfirmation('Switch model?\n1. Yes, switch to deepseek-v4.1-flash-1017\n2. No, go back', 'deepseek-v4.1-flash-1017'), null);
 });
 
-test('external single-session tools do not become company dream runtimes but can be group members', () => {
+test('external single-session tools do not become company task runtimes but can be group members', () => {
   for (const kind of [...api.KINDS, 'powershell']) {
     assert.doesNotThrow(() => policy.assertKind(kind));
     assert.equal(policy.taskKindAllowed(kind), false);
@@ -303,21 +303,6 @@ test('external single-session tools do not become company dream runtimes but can
   assert.equal(policy.groupKindAllowed('powershell'), false);
   assert.throws(() => policy.assertGroupKind('powershell'), /群聊成员可选/);
   assert.throws(() => policy.assertGroupKind('gemini'), /不支持/);
-  assert.deepEqual(require('../renderer/memory-panel').dreamKinds(), ['codeagent']);
-});
-
-test('dream backend rejects company external runtimes before accessing source history or creating a job', async () => {
-  const { HubMemoryService } = require('../core/hub-memory-service');
-  let reads = 0;
-  const service = { sourceFor: async () => { reads++; throw Error('reached-source'); } };
-  for (const kind of [...api.KINDS, 'codex-resume', 'claude-resume']) {
-    await assert.rejects(HubMemoryService.prototype.start.call(service, { kind }), /只使用 CodeAgent/);
-  }
-  assert.equal(reads, 0);
-  for (const request of [{ kind: 'codeagent' }, {}]) {
-    await assert.rejects(HubMemoryService.prototype.start.call(service, request), /reached-source/);
-  }
-  assert.equal(reads, 2);
 });
 
 function meetingBoundary() {
@@ -369,7 +354,7 @@ test('group members save the model source the same way the launch center does', 
   assert.throws(() => cards.memberSaveRequests([{ kind: 'codex', model: 'GLM-5.2-WX' }, { kind: 'codex' }], proxied), /Codex 成员不能一部分用公司模型/);
 });
 
-test('non-company policy keeps allowed external dream and group runtimes', () => {
+test('non-company policy keeps allowed external task and group runtimes', () => {
   const vm = require('node:vm');
   const module = { exports: {} };
   const file = path.resolve(__dirname, '../core/company-ai-policy.js');
@@ -379,8 +364,6 @@ test('non-company policy keeps allowed external dream and group runtimes', () =>
     assert.equal(module.exports.taskKindAllowed(kind), true);
     assert.doesNotThrow(() => module.exports.assertTaskKind(kind));
   }
-  const kinds = require('../renderer/memory-panel').dreamKinds(module.exports.taskKindAllowed);
-  assert.equal(kinds[0], 'codex'); assert.ok(kinds.includes('claude'));
 });
 
 function sessionHelpers() {

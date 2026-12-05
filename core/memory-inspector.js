@@ -2,19 +2,39 @@
 // core/memory-inspector.js
 //
 // 记忆面板的只读数据源：汇总各 CLI 的记忆/规则文件现状、seed 副本健康度、
-// 梦境系统的配置与运行状态。只读不写——写的路在 dream-consolidation.js。
+// 只读不写。旧的定时沉淀（梦境）已于 2026-12-05 下线，其托管区标记仍照常识别。
 
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
 
+const crypto = require('crypto');
 const { projectSlug } = require('./claude-transcript-locator.js');
-const {
-  DEFAULT_CONSOLIDATION_CONFIG,
-  normalizeConsolidationConfig,
-  seedCopyStatus,
-  DREAM_BEGIN,
-} = require('./dream-consolidation.js');
+
+// 旧沉淀写入的托管区起始标记：只用来在文件列表里标出「含托管区」。
+const DREAM_BEGIN = '<!-- dream:begin -->';
+
+// seed 副本状态判定（与 workspace-service 的 seed-sha256 机制对齐）。
+function splitSeedHeader(content) {
+  const m = String(content).match(/^<!--[\s\S]*?-->\r?\n\r?\n/);
+  if (!m || !/由 AI Hub/.test(m[0])) return { header: null, body: String(content) };
+  return { header: m[0], body: String(content).slice(m[0].length) };
+}
+
+// 返回 'synced'（原样副本）| 'modified'（本地被改）| 'own'（非 Hub 托管）| null（无文件）
+function seedCopyStatus(agentsPath) {
+  let content;
+  try {
+    if (!fs.statSync(agentsPath).isFile()) return null;
+    content = fs.readFileSync(agentsPath, 'utf8');
+  } catch { return null; }
+  const { header, body } = splitSeedHeader(content);
+  if (!header) return 'own';
+  const marked = header.match(/seed-sha256:\s*([0-9a-f]{16})/);
+  if (!marked) return 'own';
+  const digest = crypto.createHash('sha256').update(body, 'utf8').digest('hex').slice(0, 16);
+  return marked[1] === digest ? 'synced' : 'modified';
+}
 
 function statFile(p) {
   try {
@@ -311,27 +331,6 @@ function inspectSeedCopies(workspaceRoot) {
   return { scratchRoot, copies, modifiedCount: copies.filter(c => c.status === 'modified').length };
 }
 
-function readConsolidationState(hubDataDir) {
-  const dir = path.join(hubDataDir, 'consolidation');
-  let state = {};
-  try { state = JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8')); } catch {}
-  let changelogCount = 0;
-  let lastEntries = [];
-  try {
-    const lines = fs.readFileSync(path.join(dir, 'changelog.jsonl'), 'utf8').split(/\r?\n/).filter(Boolean);
-    changelogCount = lines.length;
-    lastEntries = lines.slice(-50).map(l => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
-  } catch {}
-  const staging = statFile(path.join(dir, 'staging.md'));
-  return {
-    dir,
-    state,
-    changelogCount,
-    lastEntries: lastEntries.reverse(),
-    staging,
-  };
-}
-
 function readChangelog(hubDataDir, limit = 200) {
   const file = path.join(hubDataDir, 'consolidation', 'changelog.jsonl');
   try {
@@ -342,11 +341,10 @@ function readChangelog(hubDataDir, limit = 200) {
   }
 }
 
-function getOverview({ homeDir = os.homedir(), workspaceRoot, flatRoot = false, hubDataDir, consolidationConfig }) {
+function getOverview({ homeDir = os.homedir(), workspaceRoot, flatRoot = false }) {
   const claudeMemory = inspectClaudeMemory(homeDir);
   const codexMemory = inspectCodexMemory(path.join(homeDir, '.codex'));
   const seedCopies = inspectSeedCopies(workspaceRoot);
-  const consolidation = readConsolidationState(hubDataDir);
   return {
     generatedAt: new Date().toISOString(),
     workspaceRoot,
@@ -372,16 +370,6 @@ function getOverview({ homeDir = os.homedir(), workspaceRoot, flatRoot = false, 
     claudeMemory,
     codexMemory,
     seedCopies,
-    consolidation: {
-      ...consolidation,
-      config: normalizeConsolidationConfig(consolidationConfig),
-      defaultConfig: DEFAULT_CONSOLIDATION_CONFIG,
-      coverage: {
-        label: 'seed / memory 孤岛整理器',
-        sourceKinds: ['modified-seed-agents', 'claude-memory-island'],
-        includesNormalSessions: false,
-      },
-    },
   };
 }
 

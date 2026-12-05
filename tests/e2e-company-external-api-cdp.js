@@ -197,20 +197,16 @@ async function main() {
       if (kind === 'claude') check('Claude 留空启动没有注入地址、Key或模型环境', !trace.baseURL && !trace.tokenMatches && !trace.envModel);
       else check('Codex 留空启动使用原本机目录', path.resolve(trace.codexHome) === path.join(root, 'codex'));
     }
-    // External single-session availability must not widen company dreams. Group members may use the
+    // Dream jobs were taken offline on 2026-12-05: the IPC is gone for every runtime. Group members may use the
     // launch-center tools since 2026-11-12 (tests/e2e-company-group-harness-cdp.js covers the real launches).
     // The empty group is a local fixture; no CodeAgent process or inference starts.
     const boundaryWorkspace = path.join(root, 'workspaces', 'runtime-boundary');
     fs.mkdirSync(boundaryWorkspace, { recursive: true });
     await cdp.eval(`(async()=>{window.__apiBoundaryGroup = await require('electron').ipcRenderer.invoke('create-meeting',
       {title:'Runtime boundary fixture',workspace:${JSON.stringify(boundaryWorkspace)},slots:[]});})()`);
-    for (const kind of ['claude', 'codex', 'deepseek-acp']) {
-      const refused = await cdp.eval(`(async()=>{
-        const ipc=require('electron').ipcRenderer;
-        const dream=await ipc.invoke('memory:start-dream',{kind:${JSON.stringify(kind)}});
-        return {dream:!!dream.error&&/只使用 CodeAgent/.test(dream.error)};
-      })()`);
-      check(kind + ' 真实造梦IPC拒绝外部工具', refused.dream);
+    for (const kind of ['codeagent', 'claude']) {
+      const gone = await cdp.eval(`require('electron').ipcRenderer.invoke('memory:start-dream',{kind:${JSON.stringify(kind)}}).then(()=>false,e=>/No handler registered/.test(String(e&&e.message||e)))`);
+      check(kind + ' 造梦IPC已下线', gone);
     }
     for (const width of [1440, 1280]) {
       await viewport(width);
@@ -219,11 +215,8 @@ async function main() {
       await click('#btn-rail-capabilities');
       await until('!!document.querySelector("[data-hw-tab=memory]")', 'resource tabs');
       await click('[data-hw-tab="memory"]');
-      await until('!!document.querySelector("#memory-page [data-tab=dream]")', 'memory tabs');
-      await click('#memory-page [data-tab="dream"]');
-      await until('!!document.querySelector("#mp-kind")', 'dream runtime selector');
-      check(width + ' 造梦仅列CodeAgent并默认选中', await cdp.eval('document.querySelector("#mp-kind").value==="codeagent" && [...document.querySelectorAll("#mp-kind option")].every(o=>o.value==="codeagent")'));
-      await shot('20261104-api-dream-codeagent-' + width + '-m1');
+      await until('!!document.querySelector("#memory-page [data-tab=library]")', 'memory tabs');
+      check(width + ' 记忆面板不再有造梦入口', await cdp.eval('!document.querySelector("#memory-page [data-tab=dream]") && !document.querySelector("#memory-page [data-action-mp=dream]")'));
       await click('[data-hw-close]');
       await cdp.eval('window.openMeetingCreateModal("group")');
       await until('!!document.querySelector(".mcm-overlay .mcm-ai-select")', 'group runtime selectors');

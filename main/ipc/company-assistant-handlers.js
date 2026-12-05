@@ -11,6 +11,9 @@ function registerCompanyAssistantIpc(ipcMain, service) {
     'retry-chat': request => ({ ok: true, item: service.retryChat(String(request?.id || '')) }),
     // 「停止这一问」（审计 A3-17）：只结束这一问，其他队列照常。
     'stop-chat': async request => ({ ok: true, item: await service.stopChat(String(request?.id || '')) }),
+    // 工具循环里要用户确认的动作（读过外部材料后的会话控制、提醒、记忆写入）：「执行 / 不执行」。
+    'confirm-action': request => service.confirmAction({ chatId: String(request?.chatId || ''), actionId: String(request?.actionId || ''), ok: request?.ok === true }),
+    'revert-runtime': request => service.revertRuntime(String(request?.feature || '')),
     'mark-done': request => service.markDone(String(request?.source || ''), request?.done !== false),
     // 2026-11-16：「等你回复」全部处理了 / 撤销放回 / 立即 AI 复核
     'mark-awaiting-done': () => service.markAwaitingDone(),

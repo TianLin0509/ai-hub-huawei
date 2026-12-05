@@ -237,6 +237,6 @@ test('8 桌宠提示开启后复用按钮，点确认才开启并发送原问题
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(replies[1].ok, true); assert.equal(enabled, true);
   let api, payload;
-  vm.runInNewContext(source('renderer/hub-pet/pet-preload.js'), { require: () => ({ contextBridge: { exposeInMainWorld(_name, value) { api = value; } }, ipcRenderer: { send(_channel, value) { payload = value; } } }) });
+  vm.runInNewContext(source('renderer/hub-pet/pet-preload.js'), { require: () => ({ contextBridge: { exposeInMainWorld(_name, value) { api = value; } }, ipcRenderer: { send(_channel, value) { payload = value; }, on() {} } }) });
   api.ask('原问题', true); assert.equal(payload.text, '原问题'); assert.equal(payload.enableAssistant, true);
 });

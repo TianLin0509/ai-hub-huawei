@@ -7,7 +7,15 @@ const { createCrewService, crewOutboundGuard } = require('../core/community-crew
 const { createLocalKnowledge } = require('../core/community-crew/local-knowledge');
 const { createCrewTaskRunner } = require('./community-crew-task-runner');
 
-function createCommunityCrewMain({ dataDir, isEnabled, communityService, sendToRenderer = () => {}, publishNotice = () => {}, logger = console, selfDistill = () => null, transport, shareTools, httpHost, httpPort, ipCandidates, taskRunner = null, taskSessionDeps = null, localKnowledge = null, localKnowledgeDeps = null } = {}) {
+// 来信作答的接口优先包装（单独导出便于单测）：返回 prompt → 回答正文。
+function interfaceRunModel({ interfaceRuntime = null, legacy, logger = console } = {}) {
+  return prompt => require('../core/interface-first').interfaceFirst({
+    feature: 'crewAnswer', prompt, timeoutMs: 90000, runtime: interfaceRuntime,
+    legacyLabel: '一问一答', legacy: () => legacy(prompt),
+    onFallback: note => logger.warn?.('[crew] 作答' + note.text),
+  });
+}
+function createCommunityCrewMain({ dataDir, isEnabled, communityService, sendToRenderer = () => {}, publishNotice = () => {}, logger = console, selfDistill = () => null, transport, shareTools, httpHost, httpPort, ipCandidates, taskRunner = null, taskSessionDeps = null, localKnowledge = null, localKnowledgeDeps = null, interfaceRuntime = null } = {}) {
   const profile = () => {
     let pet = '01-cat', petName = '';
     try { const p = JSON.parse(fs.readFileSync(path.join(dataDir, 'hub-pet.json'), 'utf8')); pet = String(p.role || pet); petName = String(p.petName || ''); } catch { /* 没设过桌宠 */ }
@@ -23,7 +31,10 @@ function createCommunityCrewMain({ dataDir, isEnabled, communityService, sendToR
   };
   // 回信与草稿：用「设置 › 功能模型」里为本功能选的后端；没选过时用 CodeAgent（有就用），都没有就不调模型（来信只等本人回）。
   // 公司版按后端放行 CodeAgent（2026-12-01 修复：原 assertExternalAiAllowed 在公司版无条件抛错，把 CodeAgent 也一并拦死）。
-  const runModel = async prompt => {
+  // 接口优先（2026-12-05，core/interface-first.js）：来信、资料和同线程历史已在提问里拼好，先经本机公司模型接口单轮作答
+  // （零工具，天然满足「能关闭全部工具」）；没注入运行时、「方式」不是接口或接口不可用时走下面原来的一问一答。
+  const runModel = interfaceRunModel({ interfaceRuntime, legacy: prompt => runModelLegacy(prompt), logger });
+  const runModelLegacy = async prompt => {
     const choice = require('../core/feature-agent-choice');
     let selected = null;
     try { selected = choice.resolve(dataDir, 'crew').selected; } catch { selected = null; }
@@ -115,4 +126,4 @@ function createCommunityCrewMain({ dataDir, isEnabled, communityService, sendToR
   return { ...svc, registerIpc };
 }
 
-module.exports = { createCommunityCrewMain };
+module.exports = { createCommunityCrewMain, interfaceRunModel };

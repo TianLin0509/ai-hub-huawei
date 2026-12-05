@@ -58,6 +58,7 @@ const NOTES = {
 const noteOf = (code, n) => (code && NOTES[code] ? NOTES[code](n) : '');
 // 按报错的固定前缀与标记归类；认不出的只记「其他错误」和错误类型名。
 const FAIL_REASONS = [
+  [e => e.kind === 'auth', '公司模型登录已失效，请重新登录 CodeAgent（或检查部门 API 密钥）'],
   [e => /只使用 CodeAgent|不支持此会话类型/.test(e.message), '公司版策略拦下了所选后端'],
   [e => /当前不可用|未找到|ENOENT/.test(e.message) || e.code === 'ENOENT', '没找到所选模型的命令行程序'],
   [e => /不能关闭工具|不支持团队来信的精简隔离|不支持单次指定供应商|模型来源不可用/.test(e.message), '当前 CodeAgent 版本不支持所需参数'],

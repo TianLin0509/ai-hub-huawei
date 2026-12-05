@@ -443,7 +443,7 @@ function state(dataDir, options) {
       return kind ? `${LABELS[kind]} · ${model || 'CLI 当前模型'}` : '暂无可用 CLI';
     }
     // 进展卡摘要的默认是 Claude Haiku，公司版不调用外部 AI（company-ai-policy），默认等于不自动代写。
-    if (f.id === 'progress' && companyEdition()) return '不自动代写 · 选一个后端即开启';
+    if (f.id === 'progress' && companyEdition()) return '不自动代写 · 选一个后端或方式即开启';
     return f.defaultText;
   };
   return { ok: true, company: companyEdition(), backends, features: FEATURES.map(f => {
@@ -459,8 +459,26 @@ function state(dataDir, options) {
       const same = own.models.find(m => !m.unavailable && m.id === current.model);
       if (same) current.model = same.value;
     }
-    return { ...f, defaultText: defaultLabel(f), ...r, options, current };
+    return { ...f, defaultText: defaultLabel(f), ...r, options, current, ...modeRow(dataDir, f.id) };
   }) };
+}
+// 「方式」（接口 / 卡片 / 终端 / 一问一答，core/feature-runtime）：与「后端 + 模型来源」并列；该行挂的运行时功能支持哪档就列哪档，
+// 空 = 自动（按各功能默认兜底链，失败自动降级）。手动指定的档失败不自动换。
+function modeRow(dataDir, id) {
+  try {
+    const runtime = require('./feature-runtime');
+    const values = runtime.userModesOf(id);
+    if (!values.length) return {};
+    const rows = require('./feature-runtime/catalog').featuresOfSetting(id);
+    const chain = rows.length === 1 ? rows[0].modes.map(m => runtime.MODE_LABELS[m === 'toolloop' ? 'interface' : m]).filter((v, i, a) => a.indexOf(v) === i).join(' → ') : '按功能';
+    return { mode: { current: routes.featureMode(dataDir, id) || '', auto: '自动', autoTitle: rows.length === 1 ? `自动：按 ${chain} 的顺序，失败自动改用下一种` : '自动：按各功能的默认顺序，失败自动改用下一种', fixed: values.length === 1,
+      options: values.map(value => ({ value, label: runtime.MODE_LABELS[value] })) } };
+  } catch { return {}; }
+}
+function setMode(dataDir, id, mode) {
+  feature(id);
+  require('./feature-runtime').setMode(dataDir, id, mode || '');
+  return state(dataDir);
 }
 // 会话的功能选型是否仍继承助理设置（assistantChoice）的模型与供应商：没有功能选型，或只把后端选成 CodeAgent / Lite、
 // 没单独指定模型和供应商（一键全切 Lite 写的就是这种）。选了别的后端或具体模型的，以功能选型为准。
@@ -530,6 +548,6 @@ async function customCodeAgentModel(dataDir, id, model, { run = require('./featu
   set(dataDir, id, choice, { backends: rows });
   return { ok: true, model: choice.model, firstMs: now() - started, already: !!listed };
 }
-module.exports = { FEATURES, LABELS, GATEWAY, STATS_ONLY, HARNESS, HARNESS_SOURCES, SESSION_KINDS: SESSION, PRESETS, catalog, resolve, set, setFromUi, choiceFromUi, session, stale, state,
+module.exports = { setMode, FEATURES, LABELS, GATEWAY, STATS_ONLY, HARNESS, HARNESS_SOURCES, SESSION_KINDS: SESSION, PRESETS, catalog, resolve, set, setFromUi, choiceFromUi, session, stale, state,
   assertSessionKind, applyPreset, inheritsAssistantChoice, setRuntime, ensureProxy, harnessInUse, harnessDefault, featureOptions, workKind, customCodeAgentModel,
   bumpBackends, backendsVersion: backendsVersionNow };

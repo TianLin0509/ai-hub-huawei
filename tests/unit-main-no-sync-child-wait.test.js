@@ -24,7 +24,7 @@ test('静态：按进程树结束的默认实现是异步 spawn；同步 taskkil
   assert.doesNotMatch(asyncFn, /spawnSync/);
   // 运行期回收（看门狗超时）走异步回收
   assert.match(code, /void reclaimAsync\(e\.id, '超过最长运行时间，强制回收'\)/);
-  for (const rel of ['main/auto-title-manager.js', 'core/dream-consolidation.js', 'core/hub-assistant/podcast/script.js']) {
+  for (const rel of ['main/auto-title-manager.js', 'core/hub-assistant/podcast/script.js']) {
     assert.match(src(rel), /defaultKillTree\([^)]*\)\.then\(ok =>/, rel + '：异步结束、结束不了再 child.kill()');
   }
 });

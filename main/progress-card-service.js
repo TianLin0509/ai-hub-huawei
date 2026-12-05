@@ -121,7 +121,32 @@ ${String(dialogue || '（没有）').slice(-8000)}`;
 
 // 嵌套在 Hub 里启动 CLI 时，去掉会让它误以为是子会话、或把 hook 投回 Hub 的变量（同 core/hub-assistant/podcast/script.js）。
 const STRIP = ['CLAUDECODE', 'CLAUDE_CODE_CHILD_SESSION', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_HUB_PORT', 'CLAUDE_HUB_TOKEN', 'CLAUDE_HUB_SESSION_ID', 'CODEAGENT_HUB_PORT', 'CODEAGENT_HUB_TOKEN', 'CODEAGENT_HUB_SESSION_ID'];
-function haikuSummarizer({ model = 'haiku', timeoutMs = 90000, spawnImpl = spawn } = {}) {
+// runtime：接口优先（2026-12-05，core/interface-first.js）。进展卡与对话已在提问里拼好，先经本机公司模型接口单轮写一句，
+// 不起命令行进程；运行时不在、「方式」不是接口或接口不可用时走下面原来的路径。不传 runtime 时与原来完全一致。
+function haikuSummarizer({ model = 'haiku', timeoutMs = 90000, spawnImpl = spawn, runtime = null } = {}) {
+  const legacy = legacySummarizer({ model, timeoutMs, spawnImpl });
+  if (!runtime) return legacy;
+  return prompt => {
+    // 公司版默认「不自动代写」：本人在「功能使用的 Agent › 进展卡自动摘要」里选了后端或方式才算开启，之前不调接口（照旧走原路径，按公司策略不代写）。
+    if (!explicitlyEnabled()) return legacy(prompt);
+    return require('../core/interface-first').interfaceFirst({
+    feature: 'progress', prompt, timeoutMs: 60000, runtime, priority: 'low',
+    legacyLabel: '一问一答', legacy: () => legacy(prompt),
+    onFallback: note => console.warn('[progress-cards] 代写' + note.text),
+  });
+  };
+}
+function explicitlyEnabled() {
+  let company = false;
+  try { company = require('../core/company-api-config').isCompany(); } catch { company = false; }
+  if (!company) return true;
+  try {
+    const dataDir = require('../core/data-dir').getHubDataDir();
+    const routes = require('../core/codeagent-assistant-route');
+    return !!(routes.featurePreference(dataDir, 'progress') || routes.featureMode(dataDir, 'progress'));
+  } catch { return false; }
+}
+function legacySummarizer({ model, timeoutMs, spawnImpl }) {
   return prompt => {
     const dataDir = require('../core/data-dir').getHubDataDir();
     const selected = require('../core/feature-agent-choice').resolve(dataDir, 'progress').selected;

@@ -469,13 +469,14 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
       if (c.state === 'done') {
         const { body: text, coverage } = answerCoverage(c);
         const pptLinks = (c.pptResults || []).map(p => `<div class="ca-ppt-reference"><span>${esc(p.name)} · 第 ${esc(p.page)} 页</span><button type="button" class="ca-link" data-ca="ppt-open:${esc(p.id)}">打开到第 ${esc(p.page)} 页</button></div>`).join('');
-        answer = `<div class="ca-answer">${tagSources(body(text, false), labelOf)}</div>${pptLinks}${coverageLine(coverage, id)}`;
+        answer = `<div class="ca-answer">${tagSources(body(text, false), labelOf)}</div>${pptLinks}${coverageLine(coverage, id)}${runtimeLine(c)}`;
         // 先判了没答上、后来会话里补出回答的（core/company-assistant/service.js collectLateAnswers）：注明是后台稍后答完补回的。
         meta = `${c.lateAnswer ? `<span class="ca-late-answer" title="${esc(c.lateAnswer.failedWith ? '先前提示：' + c.lateAnswer.failedWith : '')}">后台稍后答完，已补回</span>` : ''}${c.answeredAt ? `<time>${when(c.answeredAt)}</time>` : ''}${c.answeredAt && (c.startedAt || c.askedAt) ? `<span>用时 ${secondsText(c.answeredAt - (c.startedAt || c.askedAt))}${c.startedAt && c.answeringAt ? `（准备 ${secondsText(c.answeringAt - c.startedAt)} · 回答 ${secondsText(c.answeredAt - c.answeringAt)}）` : ''}</span>` : ''}`;
       } else if (c.state === 'error') {
         // 部门 API key（网关）报错另给「打开网关设置 / 换个模型」（core/assistant-gateway-route.js 的 actions），不套 CodeAgent 修复卡。
         const why = c.stopped ? esc(c.error || '已停止这一问') : `没答上：${esc(c.error || '原因未知')}`; // 关助理停下的写明原因（R66）
         answer = `<div class="ca-turn-error${c.stopped ? ' is-stopped' : ''}"><span>${why}</span>${c.providerRepair ? c.providerRepair.canUseManual ? `<button type="button" class="ca-btn small" data-ca="repair-provider:${esc(id)}">改用手动会话在用的供应商</button>` : '<button type="button" class="ca-btn small" data-ca="settings-tab:model">选择模型与供应商</button>' : ''}${(c.gatewayError?.actions || []).includes('gateway-settings') ? '<button type="button" class="ca-btn small" data-ca="gateway-settings">打开网关设置</button>' : ''}${(c.gatewayError?.actions || []).includes('model') ? '<button type="button" class="ca-btn small" data-ca="gateway-model">换个模型</button>' : ''}<button type="button" class="ca-btn small" data-ca="retry:${esc(id)}">重问</button>${c.stopped ? '' : backstage.backstageLinkHtml({ sessionId: data.session?.id || '', from: 'assistant' })}</div>${!c.stopped && !c.gatewayError && window.HubErrorCard ? window.HubErrorCard.knownHtml({ area: 'codeagent', title: c.error || '助理没答上', details: c.error || '' }) : ''}`;
+        answer += runtimeLine(c);
         meta = c.askedAt ? `<time>${when(c.askedAt)}</time>` : '';
       } else {
         // 三段：排队 → CodeAgent 准备中（开会话、送入问题，通常 10–20 秒）→ 正在查（问题已送进去）。
@@ -485,13 +486,26 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
         const since = from ? `<span>${phase.verb} <span data-since="${Number(from)}">${secondsText(Date.now() - from)}</span>${phase.hint && !noEngine() ? `<span class="ca-wait-hint">（${phase.hint}）</span>` : ''}</span>` : '';
         const label = guide && phase.label === '正在查…' ? esc(guide) : phase.label;
         // 审计 A3-17：等着的问题可以停下（只结束这一问，其他队列照常）。
-        answer = `<div class="ca-think"><span class="ca-dots"><i></i><i></i><i></i></span>${label}${c.notReadySince != null && !c.answeringAt ? (noEngine() ? NEEDS_SETUP_HTML : '<button type="button" class="ca-btn small" data-ca="open-session">打开助理会话</button>') : ''}<button type="button" class="ca-btn small ca-stop" data-ca="stop:${esc(id)}">停止这一问</button></div>`;
+        answer = `${actionCard(c)}<div class="ca-think"><span class="ca-dots"><i></i><i></i><i></i></span>${label}${c.toolStep ? `<span class="ca-wait-hint">（${esc(c.toolStep)}）</span>` : ''}${c.notReadySince != null && !c.answeringAt ? (noEngine() ? NEEDS_SETUP_HTML : '<button type="button" class="ca-btn small" data-ca="open-session">打开助理会话</button>') : ''}<button type="button" class="ca-btn small ca-stop" data-ca="stop:${esc(id)}">停止这一问</button></div>`;
         meta = since;
       }
       const assistant = `<div class="ca-turn assistant${c.state === 'done' || c.state === 'error' ? '' : ' is-thinking'}"><span class="ca-turn-avatar"><img src="${ASSISTANT_AVATAR_SRC}" alt=""></span><div class="ca-turn-content">
           <div class="ca-turn-head"><b class="ca-turn-who">助理</b>${meta}</div>${answer}</div></div><div class="ca-turn-sep" aria-hidden="true"></div>`;
       return divider + user + assistant;
     }).join('');
+  }
+  // 工具循环（接口 + 工具）里等确认的动作：读过外部材料后要建会话、发话、设提醒等，用户点「执行」才做。
+  function actionCard(c) {
+    const p = c.pendingAction;
+    if (!p) return '';
+    return `<div class="ca-turn-error ca-action-confirm"><span>助理要执行：${esc(p.text)}<br><small>${esc(p.reason || '')}</small></span><button type="button" class="ca-btn small" data-ca="action-ok:${esc(c.id)}:${esc(p.id)}">执行</button><button type="button" class="ca-btn small" data-ca="action-no:${esc(c.id)}:${esc(p.id)}">不执行</button></div>`;
+  }
+  // 方式提示一行：改用了别的方式（已改用 X，原因 Y）、被拒绝的动作。
+  function runtimeLine(c) {
+    const parts = [];
+    if (c.runtimeNotice) parts.push(esc(c.runtimeNotice) + (c.runtimeFeature ? ` <button type="button" class="ca-link" data-ca="revert-runtime:${esc(c.runtimeFeature)}">改回接口 + 工具</button>` : ''));
+    if (c.declinedAction) parts.push(`没有执行：${esc(c.declinedAction.text)}${c.declinedAction.why === 'timeout' ? '（5 分钟内没确认）' : ''}`);
+    return parts.length ? `<div class="ca-cov"><span>${parts.join('；')}</span></div>` : '';
   }
   // 进行中的已用秒数每秒刷新（只改数字，不重画）。
   function tickElapsed() {
@@ -687,6 +701,17 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     }
     if (verb === 'source') return openSource(arg, button.dataset.sourceDay);
     if (verb === 'retry') { await call('retry-chat', { id: arg }); await load(); return; }
+    if (verb === 'revert-runtime') {
+      try { await call('revert-runtime', { feature: arg }); showMessage?.('已改回：下一问先用接口 + 工具'); } catch (error) { showMessage?.(error.message); }
+      return;
+    }
+    if (verb === 'action-ok' || verb === 'action-no') {
+      const [chatId, actionId] = String(arg).split(':');
+      button.disabled = true; button.textContent = verb === 'action-ok' ? '执行中…' : '已取消';
+      try { await call('confirm-action', { chatId, actionId, ok: verb === 'action-ok' }); }
+      catch (error) { showMessage?.(error.message); }
+      await load(); return;
+    }
     if (verb === 'gateway-settings') { window.__companyApiOpen?.('claude'); return; }
     if (verb === 'gateway-model') { void window.__featureAgents?.open(['assistant'], button); return; }
     if (verb === 'repair-provider') {

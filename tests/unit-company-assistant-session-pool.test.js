@@ -46,6 +46,8 @@ function fixture(t, { prewarm = true } = {}) {
     sendPrompt: async (id, text) => { prompts.push({ id, text }); return { ok: true }; },
     readFinals: meta => finals.get(meta.id) || [],
     isAgentTurnActive: () => false,
+    // 本文件测的是 CodeAgent 会话路径；工具循环（接口 + 工具）另见 unit-company-assistant-toolloop.test.js。
+    featureRuntime: { resolveRuntime: () => ({ mode: 'pty', chain: [] }) },
   };
   const a = new CompanyAssistant(deps);
   // Task metering intentionally writes in the background. Event-loop turns do not

@@ -134,9 +134,9 @@ async function main() {
     await until(`require('electron').ipcRenderer.invoke('get-meetings').then(list => list.at(-1).subSessions.length === 3)`, 'third member registered');
     check('群里追加的 Claude Code 成员真实启动', true);
 
-    // 6. 造梦仍只用 CodeAgent。
-    const dream = await cdp.eval(`require('electron').ipcRenderer.invoke('memory:start-dream',{kind:'claude'})`);
-    check('造梦仍拒绝外部工具', !!dream.error && /只使用 CodeAgent/.test(dream.error));
+    // 6. 造梦已于 2026-12-05 下线，入口 IPC 不再注册。
+    const dreamGone = await cdp.eval(`require('electron').ipcRenderer.invoke('memory:start-dream',{kind:'claude'}).then(()=>false,e=>/No handler registered/.test(String(e&&e.message||e)))`);
+    check('造梦IPC已下线', dreamGone);
     report.ok = true;
   } catch (error) {
     report.error = error && error.stack || String(error);

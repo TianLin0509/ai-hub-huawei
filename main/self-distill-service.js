@@ -23,7 +23,7 @@ const listeners = new Set();
 function onChanged(fn) { if (typeof fn === 'function') listeners.add(fn); return () => listeners.delete(fn); }
 
 function createSelfDistillService({ dataDir, getAssistant = () => null, sendToRenderer = () => {}, runModel = null, resolveBackend = null,
-  findCommand = null, runFeature = null, companyOnly, now = Date.now, logger = console, home = null } = {}) {
+  findCommand = null, runFeature = null, companyOnly, now = Date.now, logger = console, home = null, interfaceRuntime = null } = {}) {
   const store = SD.createStore({ dataDir, now });
   let running = false, epoch = 0, lastEmpty = null, backfill = null;
   // 0 条原因按账号记：换了账号不显示上一个账号的原因；发给界面时去掉账号字段。
@@ -64,6 +64,8 @@ function createSelfDistillService({ dataDir, getAssistant = () => null, sendToRe
       try { has = !!(findCommand || require('../core/community-setup').findCommand)('codeagent'); } catch { has = false; }
       if (has) run = { kind: 'codeagent', model: '' };
     }
+    // 本机没有 CodeAgent，但接口方式可用（如只配了部门 API 网关密钥）：直接走接口，不判成「没找到可用的模型后端」。
+    if (!run && !sel && interfacePlan()) return { kind: 'interface', model: '', label: '公司模型接口', run: { kind: 'interface', model: '' } };
     if (!run) return { kind: 'stats-only', model: '', label: '只统计（没找到可用的模型后端）', none: true };
     // 默认 CodeAgent、没单独指定模型：沿用助理设置的模型与供应商（和设置页「CodeAgent · 助理模型与供应商」一致）。
     if (run.kind === 'codeagent' && !run.model) {
@@ -76,8 +78,25 @@ function createSelfDistillService({ dataDir, getAssistant = () => null, sendToRe
     // pinned：本人在「设置 › 功能模型 › 蒸馏自己」里亲手选了模型。亲手选的不擅自换（Issue #48 复审 P1），只在界面给「改用默认模型重试」。
     return { kind: sel?.kind || run.kind, model: run.model || '', label: run.model ? `${label} · ${run.model}` : label, run, pinned: !!sel?.model };
   }
+  // 接口优先（2026-12-05，core/interface-first.js）：规则与样本已在提问里拼好，先经本机公司模型接口单轮作答，
+  // 不起命令行进程；没注入运行时、「方式」不是接口或接口不可用时走原来的一问一答（含沿用模型失败后的默认模型重试）。
   async function callModel(b, prompt) {
     if (runModel) return runModel(prompt, b);
+    return require('../core/interface-first').interfaceFirst({
+      feature: 'distill', prompt, timeoutMs: 180000, runtime: interfaceRuntime,
+      legacyLabel: b.label || 'CodeAgent', legacy: () => callModelLegacy(b, prompt),
+      onFallback: note => emit({ step: 'model', text: note.text }),
+      wrap: (text, info) => { Object.assign(b, { label: info.model ? `公司模型接口 · ${info.model}` : '公司模型接口', model: info.model || b.model }); return text; },
+    });
+  }
+  function interfacePlan() {
+    let rt = null;
+    try { rt = typeof interfaceRuntime === 'function' ? interfaceRuntime() : interfaceRuntime; } catch { rt = null; }
+    if (!rt || typeof rt.resolveRuntime !== 'function') return null;
+    try { const plan = rt.resolveRuntime('distill', { dataDir }); return plan?.mode === 'interface' ? plan : null; } catch { return null; }
+  }
+  async function callModelLegacy(b, prompt) {
+    if (b.run?.kind === 'interface') throw new Error('公司模型接口这次没调通，本机也没有 CodeAgent 可以兜底；请稍后重试，或到「设置 › 自有 API › API 网关」检查密钥');
     // 公司版只放行 CodeAgent（原来不分后端一律拦，黄区点「蒸馏自己」秒回 model-failed）。companyOnly 只给测试注入。
     require('../core/company-ai-policy').assertFeatureKindAllowed(b.run?.kind, companyOnly);
     const call = run => (runFeature || require('../core/feature-agent-run').run)(run, prompt, { dataDir, timeoutMs: 300000, crew: true });

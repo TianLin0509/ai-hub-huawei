@@ -13,6 +13,8 @@ function rig(t) {
   const sessions = new Map(), finals = new Map(), sent = [], background = [];
   let svc;
   svc = new CompanyAssistant({
+    // 本文件测 CodeAgent 会话路径；工具循环另见 unit-company-assistant-toolloop.test.js。
+    featureRuntime: { resolveRuntime: () => ({ mode: 'pty', chain: [] }) },
     dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'ppt-runtime-m1-')), toolsStartDelayMs: 30,
     welinkRun: async () => { background.push('welink'); throw new Error('本测试不能调用 WeLink'); },
     getSession: id => sessions.get(id), getSessionMetadata: id => sessions.get(id),

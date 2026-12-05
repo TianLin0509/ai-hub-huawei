@@ -23,6 +23,30 @@ const MAX_QUESTION = 2000;
 const MAX_HISTORY = 3;
 const MAX_ANSWER = 20000;
 const modelChoice = require('./model-choice');
+const sectionPick = require('./section-pick');
+// 接口化（2026-12-05）：默认先走「接口」——本地选章（≤15k 字）后经本机公司模型代理一次作答，零工具、不起进程；
+// 接口失败按兜底链降到原来的「一问一答」（整本说明书 + CLI -p），登录失效直停。运行时模块不在（旧包）时直接走原路径。
+const INTERFACE_MS = 40000;
+// 运行时只认调用方注入（主进程传 loadRuntime 函数）；不传 = 旧路径，不自行加载新模块。
+function pickRuntime(runtime) { if (typeof runtime === 'function') { try { return runtime() || null; } catch { return null; } } return runtime || null; }
+
+// 接口模式的提问：系统提示 = 答疑规则；用户消息 = 选出的章节 + 相关界面入口 + 之前的问答 + 问题。
+function buildInterfaceMessages({ manual, question, history = [], indexItems } = {}) {
+  const q = String(question || '').trim().slice(0, MAX_QUESTION);
+  const sel = sectionPick.pick(manual, q, { history });
+  const hints = sectionPick.indexHints(q, indexItems ? { items: indexItems } : {});
+  const messages = [];
+  for (const h of (Array.isArray(history) ? history : []).filter(h => h && h.q && h.a).slice(-MAX_HISTORY)) {
+    messages.push({ role: 'user', content: String(h.q).slice(0, 500) }, { role: 'assistant', content: String(h.a).slice(0, 1500) });
+  }
+  const rules = RULES.replace('只根据下面的《使用说明书》', '只根据下面的《使用说明书》节选')
+    + '\n7. 下面是按问题挑出的说明书节选；节选里没有的，同样说「说明书里没有写这个」。';
+  const user = `【使用说明书节选开始】\n${sel.text}\n【使用说明书节选结束】\n\n`
+    + (hints.length ? `【可能相关的界面入口（名称｜位置｜说明）】\n${hints.join('\n')}\n\n` : '')
+    + `【用户问题】\n${q}\n`;
+  messages.push({ role: 'user', content: user });
+  return { system: rules, messages, picked: sel.picked, chars: sel.chars };
+}
 
 function manualFile(edition, dir = __dirname) {
   const own = path.join(dir, edition === 'member' ? 'manual-member.md' : 'manual-public.md');
@@ -121,7 +145,7 @@ function createHelpAskEngine({ dataDir, edition = 'public', env = process.env, g
   replyText = require('../company-assistant/ppt-map-model').replyText,
   codexMcpNames = e => require('../ask-aside-codex').configuredMcpNames([path.join(e.CODEX_HOME || path.join(os.homedir(), '.codex'), 'config.toml')]),
   readManual = file => fs.readFileSync(file, 'utf8'), manualPath = () => manualFile(edition),
-  now = Date.now, totalMs = TOTAL_MS, idleMs = IDLE_MS } = {}) {
+  now = Date.now, totalMs = TOTAL_MS, idleMs = IDLE_MS, runtime = undefined } = {}) {
   const cwd = require('../work-file-root').directory('help-workspace', path.join(dataDir, 'help-ask', 'cwd'));
   const helpCache = new Map(); // 引擎 → --help 文本（看支持哪些参数）
   const defaultModel = kind => modelChoice.defaultModel(dataDir, kind, { config: getConfig(), env, resolveCodeAgent });
@@ -139,8 +163,13 @@ function createHelpAskEngine({ dataDir, edition = 'public', env = process.env, g
     const first = engines.find(e => e.available);
     const file = manualPath();
     const selection = require('../feature-agent-choice').resolve(dataDir, 'help');
-    return { selection, engines: engines.map(({ id, label, available }) => ({ id, label, available })), engine: selection.selected?.kind || (first ? first.id : null),
+    const base = { selection, engines: engines.map(({ id, label, available }) => ({ id, label, available })), engine: selection.selected?.kind || (first ? first.id : null),
       engineLabel: selection.selected ? LABEL[selection.selected.kind] : first ? first.label : '', manual: !!file, manualPath: file, edition, totalSeconds: Math.round(totalMs / 1000), idleSeconds: Math.round(idleMs / 1000) };
+    const rt = pickRuntime(runtime);
+    let plan = null;
+    try { plan = rt ? rt.resolveRuntime('help', { dataDir }) : null; } catch { plan = null; }
+    // 接口模式：界面「正在查说明书…」显示用接口、一般几秒；失败降一问一答时再按原时限。
+    return plan && plan.mode === 'interface' ? { ...base, mode: 'interface', engine: 'interface', engineLabel: '公司模型接口' } : base;
   }
 
   // 每次子进程的时限 = 剩下的总时间（再多给 2 秒，让总时限的取消先到，统一按「超时」收尾）。
@@ -215,8 +244,41 @@ function createHelpAskEngine({ dataDir, edition = 'public', env = process.env, g
     } finally { try { fs.unlinkSync(out); } catch { /* 没有 */ } }
   }
 
-  // 返回 { ok, answer, engine, engineLabel, model, ms, tried }；失败时 ok:false，并标 needSetup / timedOut / cancelled。
+  // 接口化入口：按运行时（接口 → 一问一答）兜底链作答。返回结构同 legacyAsk，另带 mode（interface / print）与 notice。
   async function ask({ question, history = [], signal = null } = {}) {
+    const rt = pickRuntime(runtime);
+    const q = String(question || '').trim();
+    const file = q ? manualPath() : null;
+    if (!rt || !q || !file) return legacyAsk({ question, history, signal });
+    let plan;
+    try { plan = rt.resolveRuntime('help', { dataDir }); } catch { plan = null; }
+    if (!plan || plan.mode !== 'interface') return legacyAsk({ question, history, signal });
+    const t0 = now();
+    let legacy = null, picked = [];
+    const notices = [];
+    const runners = {
+      interface: async ctx => {
+        const built = buildInterfaceMessages({ manual: readManual(file), question: q, history });
+        picked = built.picked;
+        return rt.runInterface({ feature: 'help', system: built.system, messages: built.messages, model: ctx?.model || plan.model || undefined,
+          source: ctx?.source || plan.source || undefined, timeoutMs: INTERFACE_MS, maxTokens: 1200, signal });
+      },
+      print: async () => { legacy = await legacyAsk({ question, history, signal }); return legacy.ok ? { ok: true, text: legacy.answer } : { ok: false, failure: { kind: 'other', fallback: false, message: legacy.error } }; },
+    };
+    let r;
+    try { r = await rt.runFeature({ feature: 'help', runners, signal, onNotice: n => notices.push(n) }); }
+    catch (error) { r = { ok: false, failure: { message: String(error && error.message || error) } }; }
+    const notice = (r.notices || notices).map(n => n.text || `已改用${n.mode}，原因：${n.reason}`).filter(Boolean).join('；');
+    if (legacy) return { ...legacy, mode: 'print', ...(notice ? { warning: [notice, legacy.warning].filter(Boolean).join('；'), notice } : {}) };
+    if (r.ok) return { ok: true, answer: cleanAnswer(r.text), engine: 'interface', engineLabel: '接口', model: r.model || plan.model || '',
+      mode: 'interface', picked, ms: now() - t0, tried: [], ...(notice ? { warning: notice, notice } : {}) };
+    const f = r.failure || {};
+    return { ok: false, mode: r.mode || 'interface', error: f.message || '这次没答上来', ...(f.kind === 'auth' ? { needLogin: true } : {}),
+      timedOut: f.kind === 'timeout', cancelled: !!signal?.aborted || f.kind === 'aborted', ms: now() - t0, tried: [] };
+  }
+
+  // 返回 { ok, answer, engine, engineLabel, model, ms, tried }；失败时 ok:false，并标 needSetup / timedOut / cancelled。
+  async function legacyAsk({ question, history = [], signal = null } = {}) {
     const q = String(question || '').trim();
     if (!q) return { ok: false, error: '先写一句想问的问题' };
     const file = manualPath();
@@ -290,8 +352,8 @@ function createHelpAskEngine({ dataDir, edition = 'public', env = process.env, g
     }
   }
 
-  return { state, ask, detect, _cwd: cwd };
+  return { state, ask, legacyAsk, detect, _cwd: cwd };
 }
 
-module.exports = { ENGINES, LABEL, RULES, TOTAL_MS, manualFile, buildPrompt, cleanAnswer, childEnv, preferredOrder, readOnlyCapable,
+module.exports = { ENGINES, LABEL, RULES, TOTAL_MS, INTERFACE_MS, manualFile, buildPrompt, buildInterfaceMessages, cleanAnswer, childEnv, preferredOrder, readOnlyCapable,
   codeAgentArgs, claudeArgs, codexArgs, createHelpAskEngine };

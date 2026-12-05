@@ -54,7 +54,6 @@ body.writing-open #writing-panel { z-index:890; }
 #hub-workspace .mp-file-path { font-size:11px; }
 #hub-workspace .mp-error { background:var(--status-danger-tint); color:var(--status-danger); }
 #hub-workspace input[type=checkbox] { accent-color:var(--brand); }
-#hub-workspace .mp-link { color:var(--brand); }
 #hub-workspace .mp-library { grid-template-columns:minmax(260px,.8fr) minmax(0,1.4fr); }
 
 /* Memo uses the same DOM, file and listeners for full-page and quick-note views. */
@@ -148,7 +147,7 @@ body.writing-open #writing-panel { --wr-paper:var(--surface-raised); --wr-paper-
 @media(max-width:900px) {
   .hw-head { padding:22px 20px 16px; } .hw-tabs { margin:0 20px; }
   #hub-workspace :is(.mp-content,.cp-scroll) { padding:16px 20px; }
-  #hub-workspace :is(.cp-content,.mp-library,.mp-two,.mp-dream-grid) { grid-template-columns:minmax(0,1fr); }
+  #hub-workspace :is(.cp-content,.mp-library,.mp-two) { grid-template-columns:minmax(0,1fr); }
   #hub-workspace .cp-detail { position:static; max-height:none; border-left:0; border-top:1px solid var(--border-subtle); }
   #hub-workspace .memo-list { grid-template-columns:1fr; }
   #hub-workspace .session-search-command { margin:0 20px; width:calc(100% - 40px); }

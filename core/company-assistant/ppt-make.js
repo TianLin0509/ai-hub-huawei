@@ -300,8 +300,12 @@ class PptMake {
         else { job.state = 'error'; job.error = chat.state === 'error' ? (chat.error || '助理这一轮没有完成') : '助理这一轮没有提交页面内容'; }
       }
     }
-    const sessionId = ACTIVE.includes(job.state) ? this.a.chat().find(c => c.id === (job.turnChatId || job.chatId))?.sessionId || '' : '';
-    return { ...job, ...(ACTIVE.includes(job.state) && waiting ? { waiting } : {}), ...(sessionId ? { sessionId } : {}) };
+    let sessionId = ACTIVE.includes(job.state) ? this.a.chat().find(c => c.id === (job.turnChatId || job.chatId))?.sessionId || '' : '';
+    if (sessionId.startsWith('toolloop-')) sessionId = ''; // 工具循环没有可打开的会话
+    // 这一问的方式提示（工具循环进行到哪一步、降级到了哪种方式）给做页页面显示「已改用 X，原因 Y」与「改回」。
+    const owner = this.a.chat().find(c => c.id === (job.turnChatId || job.chatId));
+    const runtime = owner ? { ...(owner.toolStep && ACTIVE.includes(job.state) ? { toolStep: owner.toolStep } : {}), ...(owner.runtimeNotice ? { runtimeNotice: owner.runtimeNotice, runtimeFeature: owner.runtimeFeature || '' } : {}) } : {};
+    return { ...job, ...(ACTIVE.includes(job.state) && waiting ? { waiting } : {}), ...(sessionId ? { sessionId } : {}), ...runtime };
   }
   // 「停止」：助理写得太久或卡住时，用户就地停下这一问（同一组方案共用一问，一起停），之后可以直接重试。
   async stop(jobId) {

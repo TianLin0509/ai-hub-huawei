@@ -105,12 +105,8 @@
   opacity: 0.5;
   cursor: not-allowed;
 }
-.mp-wide {
-  width: 100%;
-}
 .mp-two,
-.mp-library,
-.mp-dream-grid {
+.mp-library {
   display: grid;
   grid-template-columns: minmax(290px, 0.9fr) minmax(320px, 1.3fr);
   gap: 18px;
@@ -122,9 +118,6 @@
   border: 1px solid var(--border-color, #353944);
   border-radius: 10px;
   overflow: hidden;
-}
-.mp-dream-grid {
-  grid-template-columns: minmax(330px, 1.2fr) minmax(300px, 1fr);
 }
 .mp-card,
 .mp-preview {
@@ -254,25 +247,6 @@
   border: 0;
   border-radius: 0;
 }
-.mp-settings {
-  padding: 20px;
-}
-.mp-settings h3,
-.mp-job h3 {
-  margin: 0 0 14px;
-  font-size: 15px;
-}
-.mp-settings label {
-  display: block;
-  color: var(--text-secondary, #9ba4b7);
-  font-size: 12px;
-  margin: 13px 0;
-}
-.mp-settings select {
-  display: block;
-  width: 100%;
-  margin-top: 7px;
-}
 .mp-overlay input,
 .mp-overlay select {
   border: 1px solid var(--border-color, #353944);
@@ -283,92 +257,6 @@
   font:
     12px "Microsoft YaHei",
     sans-serif;
-}
-.mp-overlay input[type="checkbox"] {
-  accent-color: #78d9b1;
-  width: 16px;
-  height: 16px;
-  flex: none;
-}
-.mp-source {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-  padding: 16px;
-  border-top: 1px solid var(--border-color, #353944);
-}
-.mp-source span {
-  flex: 1;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.mp-source strong {
-  font-size: 12px;
-  font-weight: 500;
-}
-.mp-source small {
-  font-size: 11px;
-  color: var(--text-secondary, #9ba4b7);
-  display: block;
-  margin-top: 5px;
-}
-.mp-source input {
-  margin-top: 3px;
-}
-.mp-link {
-  color: #84c8ad;
-  background: none;
-  border: 0;
-  cursor: pointer;
-  padding: 0;
-  font-size: 11px;
-}
-.mp-sources {
-  max-height: 440px;
-  overflow: auto;
-}
-.mp-selection {
-  padding: 14px 16px;
-  border-top: 1px solid var(--border-color, #353944);
-  font-size: 12px;
-  color: var(--text-secondary, #9ba4b7);
-}
-.mp-job {
-  padding: 20px;
-  margin-top: 18px;
-}
-.mp-job p {
-  font-size: 12px;
-  overflow-wrap: anywhere;
-  color: var(--text-secondary, #9ba4b7);
-}
-.mp-job details {
-  margin-top: 16px;
-}
-.mp-job summary {
-  cursor: pointer;
-  font-size: 12px;
-}
-.mp-job pre {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  font:
-    11px/1.8 Consolas,
-    "Microsoft YaHei",
-    monospace;
-  max-height: 280px;
-  overflow: auto;
-}
-.mp-source-preview {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  padding: 14px;
-  max-height: 280px;
-  overflow: auto;
-  font:
-    12px/1.7 Consolas,
-    "Microsoft YaHei",
-    monospace;
 }
 .mp-error {
   background: rgba(220, 90, 70, 0.12);
@@ -392,8 +280,7 @@
   outline-offset: 2px;
 }
 @media (max-width: 1000px) {
-  .mp-two,
-  .mp-dream-grid {
+  .mp-two {
     grid-template-columns: minmax(0, 1fr);
   }
   .mp-library {

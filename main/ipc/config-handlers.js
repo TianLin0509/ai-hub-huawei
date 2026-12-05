@@ -478,6 +478,20 @@ function registerConfigIpc(ipcMain, deps) {
       return featureAgents.state(featureDataDir());
     } catch (error) { return { ok: false, error: error.message }; }
   });
+  // 接口方式自动降级的一行提示：转给界面（「已改用 X，原因 Y」+「改回」）；改回 = 清掉降级记忆，下次从默认档起。
+  const featureRuntime = require('../../core/feature-runtime');
+  featureRuntime.onNotice(note => deps.sendToRenderer?.('feature-runtime:notice', note));
+  ipcMain.handle('feature-runtime:revert', (_event, request = {}) => {
+    try { featureRuntime.revert(String(request.feature || '')); return { ok: true }; } catch (error) { return { ok: false, error: error.message }; }
+  });
+  // 「方式」：接口 / 卡片 / 终端 / 一问一答（core/feature-runtime），空 = 自动。
+  ipcMain.handle('feature-agents:set-mode', (_event, request = {}) => {
+    try {
+      const res = featureAgents.setMode(featureDataDir(), request.feature, request.mode || '');
+      deps.sendToRenderer?.('feature-agents:changed', { feature: request.feature });
+      return res;
+    } catch (error) { return { ok: false, error: error.message }; }
+  });
   // 一键预设：8 项会话类功能一键切 CodeAgent-Lite（省内存）或把 Lite 还原为默认（core/feature-agent-choice.js applyPreset）。
   ipcMain.handle('feature-agents:preset', (_event, request = {}) => {
     try {

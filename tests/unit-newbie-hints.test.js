@@ -243,7 +243,8 @@ test('提示②只认用户本人从输入框发的话：输入框发送带 from
   assert.match(rend, /invoke\('session:send-prompt', \{ sessionId, text, clientSubmissionId, memoryIndex: true, fromComposer: true,/);
   const main = fs.readFileSync(path.join(__dirname, '..', 'main', 'ipc', 'prompt-submit-handlers.js'), 'utf8');
   assert.match(main, /if \(request\?\.fromComposer === true\) \{ try \{ event\?\.sender\?\.send\?\.\('newbie-hints:prompt-sent'/);
-  assert.equal((rend.match(/fromComposer: true/g) || []).length, 1, '续跑、重发、助理等程序化发送不带');
+  // 2 处：输入框直接发送，以及输入框里排队、就绪后补发的那条（仍是用户本人写的话）；续跑、重发、助理等程序化发送不带。
+  assert.equal((rend.match(/fromComposer: true/g) || []).length, 2, '续跑、重发、助理等程序化发送不带');
 });
 
 test('提示②：默认 CodeAgent 终端会话调工具（hook-event）算有输出，等批准不算；切到后台终端时隐藏', async () => {

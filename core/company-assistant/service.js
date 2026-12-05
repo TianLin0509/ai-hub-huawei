@@ -32,6 +32,7 @@ const { AssistantQuery } = require('./query-tool');
 const { PPT_INSTRUCTIONS, PPT_MAKE_INSTRUCTIONS, POWERPOINT_RULE } = require('./ppt-instructions');
 const { PetReminders } = require('./pet-reminders');
 const AC = require('./answer-context');
+const TL = require('./toolloop-job');
 const { AssistantDigest, DIGEST_HOURS, visibleDigest, SOURCE_KEEP_MS } = require('./digest');
 const { prepareDataRoot, validateDataRoot } = require('./data-root');
 const isDirectory = dir => { try { return fs.statSync(dir).isDirectory(); } catch { return false; } };
@@ -95,6 +96,25 @@ const INSTRUCTIONS = DESK_RULES;
 const { TITLES } = require('./session-titles');
 const HISTORY_IDLE_MS = 30 * 60000;
 const DIGEST_CHARS = 4000;
+// 工具循环里等用户确认动作最多 5 分钟，过时按「不执行」。
+const CONFIRM_ACTION_MS = 5 * 60000;
+// 页面「正在查」后面的一行：这一步在调什么工具。
+const TOOL_STEP_LABELS = Object.freeze({ welink_find: '找消息', welink_inbox: '现场取消息', welink_history: '查长期档案', welink_message: '读消息全文', welink_meetings: '查会议日程',
+  welink_mail: '查邮件', meeting_search: '搜会议记录', portal_todo: '看门户待办', assistant_memory: '记忆', pet_remind: '提醒', running_overview: '看在跑一览', list_sessions: '列会话',
+  read_session: '看会话', send_session: '给会话发话', create_session: '新开会话', watch_session: '盯会话', press_keys: '按键', stop_session: '停会话',
+  ppt_find: '检索 PPT', ppt_read: '读页', ppt_library: '核对引用', ppt_materials: '查素材库', ppt_make: '生成页面', ppt_make_skeleton: '取骨架',
+  list_dir: '看目录', read_file: '读文件', search_files: '搜文件' });
+// 工具循环各步的用量合计（代理给了 usage 才有）。
+function sumUsage(steps = []) {
+  const out = { input: 0, output: 0, cached: 0 }; let seen = false;
+  for (const s of steps || []) {
+    const u = s && s.usage; if (!u) continue; seen = true;
+    out.input += Number(u.prompt_tokens || u.input_tokens || 0);
+    out.output += Number(u.completion_tokens || u.output_tokens || 0);
+    out.cached += Number(u.prompt_tokens_details?.cached_tokens || u.cache_read_input_tokens || 0);
+  }
+  return seen ? out : null;
+}
 const JOB_TIMEOUT_MS = 12 * 60000;
 const PPT_TIMEOUT_MS = 25 * 60000;
 const CLI_NOT_READY_RETRY_MS = 15000;
@@ -746,6 +766,11 @@ class CompanyAssistant {
   pausable(job) { return !!job && !job.teamOwner && job.entry !== 'ppt' && (job.lane || this.laneOf(job)) !== 'ppt'; }
   lanesIdle() { return Object.values(this.lanes).every(lane => !lane.job && !lane.queue.length); }
   stopPausableJobs() {
+    // 接口方式的简报和待回复复核不在队列里（发布前审查 4）：标成已停并取消在途请求，回来按「已停」收尾。
+    for (const job of [...(this.briefInterfaceJobs?.values() || []), this.replyReviewInterface].filter(Boolean)) {
+      job.stopped = true;
+      try { job.abort?.abort(); } catch { /* 已结束 */ }
+    }
     for (const lane of [this.lanes.chat, this.lanes.brief]) {
       const queued = lane.queue.filter(job => this.pausable(job));
       lane.queue = lane.queue.filter(job => !this.pausable(job));
@@ -753,6 +778,8 @@ class CompanyAssistant {
       const job = lane.job;
       if (!this.pausable(job)) continue;
       job.stopped = true;
+      // 工具循环：取消在途请求，等确认的动作按不执行结束。
+      if (job.toolLoopAbort) { try { job.toolLoopAbort.abort(); } catch { /* 已结束 */ } this.settleToolActions(job.chatId, false); }
       if (job.sessionId && this.sessionBusy(job.sessionId)) Promise.resolve().then(() => this.deps.interruptSession?.(job.sessionId)).catch(() => {});
       this.failJob(job, PAUSED_TEXT, { stopped: true });
     }
@@ -934,7 +961,7 @@ class CompanyAssistant {
     this.remind();
     void this.pump();
   }
-  briefRunning(day) { const l = this.lanes.brief; return [l.job, ...l.queue].some(j => j && j.type === 'brief' && j.day === day); }
+  briefRunning(day) { const l = this.lanes.brief; return this.briefInterfaceJobs?.has(day) || [l.job, ...l.queue].some(j => j && j.type === 'brief' && j.day === day); }
 
   // ---- 取数 ----
   refresh({ force = false, priority = 'background', trigger = priority === 'user' ? 'manual' : 'timer' } = {}) {
@@ -1517,10 +1544,60 @@ class CompanyAssistant {
     this.write(`brief-${day}.json`, brief);
     this.changed();
     this.lanes.brief.queue = this.lanes.brief.queue.filter(j => !(j.type === 'brief' && j.day === day));
-    // 全部消息原文写进助理工作目录，提问里只列重要的那部分（brief.js 的 inlineMessages）。
-    try { fs.mkdirSync(path.join(this.workspace, 'data'), { recursive: true }); fs.writeFileSync(path.join(this.workspace, B.inputFileName(day)), B.briefInputFile(snap, { day, now, settings: s }), 'utf8'); } catch { /* 写不了就只靠提问里的部分 */ }
-    this.enqueue({ type: 'brief', day, prompt: B.briefPrompt(snap, { day, now, settings: s, commitments: st.commitments, memory: this.memory.active() }) });
+    if (this.briefByRuntime({ day, now, snap, settings: s, commitments: st.commitments })) return brief;
+    this.enqueueBriefAgent({ day, now, snap, settings: s, commitments: st.commitments });
     return brief;
+  }
+  // 原路径：请助理会话（卡片 / 终端）整理；全部消息原文写进助理工作目录，提问里只列重要的那部分（brief.js 的 inlineMessages）。
+  enqueueBriefAgent({ day, now, snap, settings: s, commitments, notice = '' }) {
+    try { fs.mkdirSync(path.join(this.workspace, 'data'), { recursive: true }); fs.writeFileSync(path.join(this.workspace, B.inputFileName(day)), B.briefInputFile(snap, { day, now, settings: s }), 'utf8'); } catch { /* 写不了就只靠提问里的部分 */ }
+    this.enqueue({ type: 'brief', day, ...(notice ? { notice } : {}), prompt: B.briefPrompt(snap, { day, now, settings: s, commitments, memory: this.memory.active() }) });
+  }
+  // 接口化（2026-12-05）：生成简报时（点「生成」或定时点到才会走到这里）按功能运行时的兜底链整理：
+  // 接口（预览放大到整个回看窗口，零工具）→ 接口 + 3 个只读查询工具 → 原来的助理会话（卡片 / 终端）。
+  // 运行时只由生产接线注入；没注入（单测、旧包）或用户手选了卡片 / 终端时返回 false，走原路径。
+  featureRuntime() { return this.deps.featureRuntime !== undefined ? this.deps.featureRuntime : this.deps.getFeatureRuntime?.() ?? null; }
+  briefByRuntime({ day, now, snap, settings: s, commitments }) {
+    const rt = this.featureRuntime(); if (!rt) return false;
+    let plan; try { plan = rt.resolveRuntime('brief', { dataDir: this.deps.dataDir }); } catch { return false; }
+    if (!plan || !['interface', 'toolloop'].includes(plan.mode)) return false;
+    const job = { type: 'brief', day, id: randomUUID(), via: plan.mode, meterFinished: true, abort: new AbortController() };
+    const signal = job.abort.signal;
+    this.briefInterfaceJobs ||= new Map(); this.briefInterfaceJobs.set(day, job);
+    const memory = this.memory.active(), base = { day, now, settings: s, commitments, memory };
+    const sourceOf = ctx => (ctx?.source || plan.source ? { source: ctx?.source || plan.source } : {});
+    let handedOff = false;
+    const runners = {
+      interface: ctx => rt.runInterface({ feature: 'brief', system: B.BRIEF_SYSTEM, messages: [{ role: 'user', content: B.briefPrompt(snap, { ...base, mode: 'interface' }) }],
+        ...(ctx?.model || plan.model ? { model: ctx?.model || plan.model } : {}), ...sourceOf(ctx), timeoutMs: 120000, maxTokens: 3000, signal }),
+      toolloop: ctx => rt.runToolLoop({ feature: 'brief', system: B.BRIEF_SYSTEM, messages: [{ role: 'user', content: B.briefPrompt(snap, { ...base, mode: 'toolloop' }) }],
+        tools: this.briefTools(job.id), maxSteps: 6, maxActions: 0, readOnly: true /* 只读：调到别的工具判越权、可降级到助理会话 */, timeoutMs: 120000, signal, ...(ctx?.model || plan.model ? { model: ctx?.model || plan.model } : {}), ...sourceOf(ctx) }),
+      // 卡片 / 终端：交回原来的助理会话队列，结果照旧由 finishBrief 收。
+      card: async () => { handedOff = true; return { ok: true, text: '' }; },
+      pty: async () => { handedOff = true; return { ok: true, text: '' }; },
+    };
+    const notices = [];
+    void (async () => {
+      let r;
+      try { r = await rt.runFeature({ feature: 'brief', runners, signal, onNotice: n => notices.push(n) }); }
+      catch (error) { r = { ok: false, failure: { message: String(error && error.message || error) } }; }
+      if (this.briefInterfaceJobs?.get(day) !== job) return; // 期间又点了一次生成：以新的为准
+      this.briefInterfaceJobs.delete(day);
+      const notice = (r.notices?.length ? r.notices : notices).map(n => n.text || `已改用${n.mode}，原因：${n.reason}`).filter(Boolean).join('；');
+      // 关助理时停下的：按「已停」收尾（不写承诺、不推通知，重开后自动补跑），也不再交回会话队列。
+      if (job.stopped) { this.finishBrief(job, '', null); return; }
+      if (handedOff) { this.enqueueBriefAgent({ day, now, snap, settings: s, commitments, notice }); return; }
+      job.notice = notice;
+      this.finishBrief(job, r.ok ? String(r.text || '') : '', r.ok ? null : (r.failure?.message || '接口调用失败'));
+    })();
+    return true;
+  }
+  // 简报工具循环的 3 个只读查询工具（与助理会话 brief 工具集同名同参），在 Hub 进程内直接执行。
+  briefTools(runId) {
+    const defs = require('./mcp').toolsFor('brief'), ctx = { sessionId: 'brief-loop-' + runId };
+    const impl = { welink_inbox: args => this.query.inbox(args, ctx), welink_message: args => this.query.message(args), welink_meetings: args => this.query.meetings(args, ctx) };
+    return defs.filter(d => Object.hasOwn(impl, d.name)).map(d => ({ name: d.name, description: d.description, parameters: d.inputSchema, sideEffect: 'none', readsExternal: true,
+      ...(d.name === 'welink_inbox' ? { timeoutMs: 45000 } : {}), run: args => impl[d.name](args || {}) }));
   }
   // 门户待办开着时给简报的两三行；没开、没数据或出错都返回空。
   portalLines() { try { return require('../company-w3/shared').portal()?.briefLines() || []; } catch { return []; } }
@@ -1543,6 +1620,7 @@ class CompanyAssistant {
       brief = { ...prev, organizing: false, note: error ? `AI 整理没完成（${D.short(error, 80)}），下面是按规则排的清单。` : 'AI 的整理结果读不出来，下面是按规则排的清单。' };
     }
     brief.organizing = false;
+    if (job.notice) brief.note = [job.notice, brief.note].filter(Boolean).join('；');
     brief = B.withPortal(brief, this.portalLines());
     this.write(`brief-${day}.json`, brief);
     if (brief.total) {
@@ -1551,7 +1629,7 @@ class CompanyAssistant {
     }
     this.changed();
   }
-  replyReviewRunning() { const l = this.lanes.brief; return [l.job, ...l.queue].some(j => j && j.type === 'reply-review'); }
+  replyReviewRunning() { const l = this.lanes.brief; return !!this.replyReviewInterface || [l.job, ...l.queue].some(j => j && j.type === 'reply-review'); }
   // 2026-11-16：@所有人 只有 10 人以下小群才算等我回复。群人数按需查：每群 7 天查一次、每轮最多 3 个，30 天没再用到的清掉。
   async maybeSizeGroups(now = this.now()) {
     if (this.sizingGroups) return 0;
@@ -1591,9 +1669,31 @@ class CompanyAssistant {
     const prevSlot = this.state().replyReviewSlot || '';
     this.saveState({ replyReviewSlot: slot, replyReviewError: '' });
     if (!cands.length) { this.saveState({ replyReview: { at: now, slot, items: {} } }); this.changed(); return { started: true, count: 0 }; }
-    this.enqueue({ type: 'reply-review', day, slot, prevSlot, candidates: cands.map(({ c, conv, lastKey }) => ({ c, conv, lastKey })), prompt: RR.prompt(cands, { now }) });
+    const job = { type: 'reply-review', day, slot, prevSlot, candidates: cands.map(({ c, conv, lastKey }) => ({ c, conv, lastKey })), prompt: RR.prompt(cands, { now }) };
+    if (this.paused || !this.deps.runtime) this.enqueue(job); else void this.reviewViaInterface(job); // 助理关着时照旧排队，由排队处统一按「已关」收尾；没接接口的照旧
     this.changed();
     return { started: true, count: cands.length };
+  }
+  // 接口优先（2026-12-05，core/interface-first.js）：候选会话 ≤30 个、提问本就写明不调工具，先经本机公司模型接口单轮作答，
+  async reviewViaInterface(job) {
+    this.replyReviewInterface = job; // 同步置位：startReplyReview 返回前 replyReviewRunning() 就为真
+    job.abort = new AbortController();
+    let legacy = false;
+    try {
+      const text = await require('../interface-first').interfaceFirst({
+        feature: 'replyReview', prompt: job.prompt, timeoutMs: 120000, runtime: this.deps.runtime ?? null, signal: job.abort.signal,
+        legacyLabel: '助理会话', legacy: () => { legacy = true; return null; },
+        onFallback: note => console.warn('[company-assistant] 待回复复核：' + note.text),
+      });
+      this.replyReviewInterface = null;
+      if (this.closed) return;
+      if (job.stopped) { this.finishReplyReview(job, '', null); return; } // 关助理停下的：退回时段记号，重开后补跑
+      if (legacy) { this.enqueue(job); this.changed(); return; }
+      this.finishReplyReview(job, text, null);
+    } catch (error) {
+      this.replyReviewInterface = null;
+      if (!this.closed) this.finishReplyReview(job, '', job.stopped ? null : error.message);
+    }
   }
   finishReplyReview(job, text, error) {
     // 关助理打断的复核（R66 审查 P1-2）：时段记号退回原样、不记错误，重开后 tick 的 maybeReviewReplies 按时段自动补跑。
@@ -1840,6 +1940,8 @@ class CompanyAssistant {
       const job = lane.job;
       if (job && job.type === 'chat' && job.chatId === id) {
         job.stopped = true;
+        // 工具循环：取消在途的模型请求和工具，等确认的动作按「不执行」结束。
+        if (job.toolLoopAbort) { try { job.toolLoopAbort.abort(); } catch { /* 已结束 */ } this.settleToolActions(id, false); }
         // 中断结果如实带回（审查 P2）：这一问照样结束，但中断抛错或会话几秒内仍在跑，要让调用方知道「没确认停下」。
         let interruptError = '', sessionStillBusy = false;
         if (job.sessionId && this.sessionBusy(job.sessionId)) {
@@ -2089,24 +2191,33 @@ class CompanyAssistant {
       ...picked.map(c => `问（${D.clock(c.askedAt)}）：${D.short(c.q, 300)}\n答：${D.short(answer(c), 400)}${c.coverage?.line ? '\n查询范围：' + c.coverage.line : ''}`)].join('\n');
   }
   // 新版提问：固定规则 + 手册「通用」在最前（每问相同，能命中缓存）；按问题类型的手册节、时间、记忆、Hub 备好的材料、最近两轮在后。
-  composeGuided(job, toolset) {
+  // toolloop（工具循环）：今天摘要和材料只在问题命中今天、会议、等我回、邮件、待办这类意图时内联，其余让模型按需调工具；返回 { system, user }。
+  composeGuided(job, toolset, { toolloop = false, workDir = '', feature = toolset } = {}) {
     try { this.memory.seedDefaults?.(); } catch { /* 记忆文件写不了不影响回答 */ }
     const now = this.now(), day = D.dayKey(now), snap = this.snapshot(day), s = this.settings();
     const digest = this.todayDigest();
     job.digest = digest.coverage;
-    let material = { intents: [], text: digest.text };
+    let material = { intents: [], text: toolloop ? '' : digest.text };
     if (snap?.login?.ok) {
       try {
         const intents = AC.classify(job.prompt, { snapshot: snap }).intents;
+        if (toolloop && !TL.inlineIntents(job.prompt, q => AC.classify(q, { snapshot: snap }).intents).length) throw Object.assign(new Error('no-inline'), { inline: false, intents: [] });
         const days = intents.includes('weekly') ? this.snapshotDays().slice(0, 7).map(d => ({ day: d, snapshot: d === day ? snap : this.snapshot(d), brief: this.briefView(d) })).filter(x => x.snapshot?.login?.uid === snap.login.uid) : [];
-        material = AC.buildMaterial(job.prompt, snap, { now, settings: this.judgeSettings(s), memory: this.memory.active(), commitments: this.state().commitments, digest: digest.text, days });
-      } catch (error) { console.warn('[company-assistant] material', error.message); }
+        material = AC.buildMaterial(toolloop ? TL.gateText(job.prompt) : job.prompt, snap, { now, settings: this.judgeSettings(s), memory: this.memory.active(), commitments: this.state().commitments, digest: digest.text, days });
+      } catch (error) { if (error.inline === false) material = { intents: error.intents, text: '' }; else console.warn('[company-assistant] material', error.message); }
     }
+    if (toolloop && !material.text) job.digest = null;
+    // 提问里带了 WeLink 摘要或材料：这一问一开始就算「读过外部内容」，之后的动作要用户确认。
+    job.inlinedExternal = !!material.text;
     job.intents = material.intents;
     job.materialItems = (String(material.text || '').match(/\[(?:msg|mail|mtg|meeting|cal):/g) || []).length;
     const book = AC.playbook(material.intents), cut = book.indexOf('\n\n作答手册 · ');
     const general = cut < 0 ? book : book.slice(0, cut), specific = cut < 0 ? '' : book.slice(cut + 2);
-    const parts = [specific, `当前时间（${D.ZONE_WORD}）：${D.displayTime(now)}`, this.workDirLine(), job.teamOwner ? '' : this.selfStyle(), this.memory.context(job.prompt), material.text, this.sessionsBlock(job.prompt), this.recentHistory(job)].filter(Boolean);
+    const sessions = this.sessionsBlock(job.prompt);
+    // 内联的会话现状含会话标题和等待文本（别的会话写的），同样算外部内容（发布前审查 2）。
+    if (sessions) job.inlinedExternal = true;
+    const parts = [specific, `当前时间（${D.ZONE_WORD}）：${D.displayTime(now)}`, toolloop ? '' : this.workDirLine(), job.teamOwner ? '' : this.selfStyle(), this.memory.context(job.prompt), material.text, sessions, this.recentHistory(job)].filter(Boolean);
+    if (toolloop) return { system: [TL.systemFor(feature, { instructions: this.instructions(toolset), workDir }), general].join('\n\n'), user: [...parts, '---', job.prompt].join('\n\n') };
     return [this.instructions(toolset), general, '---', ...parts, '---', job.prompt].join('\n\n');
   }
   // 「我的工作目录」（2026-11-19，管家 r38d 方案 A）：助理会话的当前目录仍是助理自己的 workspace（data/ 等相对路径照旧），
@@ -2212,6 +2323,9 @@ class CompanyAssistant {
       this.verifyTeamOwner(job);
       if (job.type === 'chat') { this.patchChat(job.chatId, { state: 'running', startedAt: this.now() }); this.changed(); }
       if (!job.teamOwner) await this.ensureToolsReady();
+      // 「接口 + 工具」（2026-12-05）：助理、PPT 找页、做页先走 Hub 自写的工具循环，不开 CodeAgent 会话；
+      // 失败且没做过动作时按兜底链落回下面原来的会话路径（卡片或终端，由「功能使用的 Agent」决定）。
+      if (TL.featureOf(job) && !job.noToolLoop && (await this.tryToolLoop(job, lane, laneName, TL.featureOf(job))) === 'done') return;
       const toolset = job.teamOwner ? null : this.toolsetOf(job);
       const id = job.teamOwner ? await this.ensureTeamSession(job.teamOwner) : await this.takeSession(toolset, job.featureAgent);
       if (this.closed) throw new Error('Hub 正在关闭，请重新打开后重试');
@@ -2265,6 +2379,149 @@ class CompanyAssistant {
       if (!job.stopped) this.failJob(job, error.message); else setTimeout(() => { void this.pump(laneName); }, 0);
     } finally { lane.pumping = false; this.changed(); }
   }
+  // ---- 接口 + 工具（工具循环，2026-12-05） ----
+  // 返回 'done'：这一问已在这里收答或判失败；'legacy'：没走或可以降级，接着走原来的会话路径。
+  async tryToolLoop(job, lane, laneName, feature) {
+    let FR, rt;
+    // 只认主进程注入的运行时（deps.featureRuntime / getFeatureRuntime）；没注入 = 走旧路径，不自行加载新模块。
+    FR = this.featureRuntime(); if (!FR) return 'legacy';
+    try { rt = FR.resolveRuntime(feature, { dataDir: this.deps.dataDir }); } catch { return 'legacy'; }
+    if (!rt || rt.mode !== 'toolloop' || !this.tools) return 'legacy';
+    if (TL.SESSION_FIRST.has(feature) && !rt.manual) return 'legacy';
+    if ((feature === 'desk' || feature === 'phone') && TL.needsWrite(job.prompt)) {
+      this.patchChat(job.chatId, { runtimeNotice: '这一问要写文件，改用 CodeAgent 会话' });
+      return 'legacy';
+    }
+    const toolset = this.toolsetOf(job), callerId = 'toolloop-' + randomUUID();
+    const workDir = feature === 'desk' || feature === 'phone' ? this.userWorkDir().path || '' : '';
+    // 临时登记一个调用方：只绑这个功能的工具组，这一问结束就注销（HubTools 的身份核对照常生效）。
+    this.pool.set(callerId, { toolset: TL.TOOLSET_OF[feature], featureAgent: job.featureAgent || (toolset === 'ppt' ? 'ppt' : 'assistant'), toolloop: true, createdAt: this.now() });
+    const abort = new AbortController();
+    Object.assign(job, { sessionId: callerId, toolset, runtime: 'toolloop', toolLoopAbort: abort, toolLoopSubmitted: 0 });
+    try {
+      if (toolset === 'ppt') { this.patchChat(job.chatId, { sessionId: callerId }); this.ppt.beginTask?.(job.id, job.chatId); }
+      this.query.beginTask(job.id, callerId);
+      const { system, user } = this.composeToolLoop(job, toolset, feature, workDir);
+      const tools = TL.buildTools({ feature, hubTools: this.tools, callerId, workDir }).map(t => (t.name !== 'ppt_make' ? t : {
+        ...t, run: async (args, ctx) => { const r = await t.run(args, ctx); if (r && r.path) job.toolLoopSubmitted += 1; return r; } }));
+      job.sentAt = this.now();
+      this.patchChat(job.chatId, { runtime: 'toolloop', answeringAt: this.now(), toolStep: '', runtimeNotice: null,
+        ...(job.intents?.length ? { guide: { kinds: job.intents.map(k => AC.TITLES[k]).filter(Boolean), items: job.materialItems || 0 } } : {}) });
+      this.changed();
+      const started = this.now();
+      const r = await FR.runToolLoop({ feature, system, messages: [{ role: 'user', content: user }], tools,
+        maxSteps: TL.MAX_STEPS[feature], maxActions: 2, tainted: !!job.inlinedExternal, timeoutMs: TL.TIMEOUT_MS[feature], signal: abort.signal,
+        ...(rt.model ? { model: rt.model } : {}), ...(rt.source ? { source: rt.source } : {}),
+        confirmAction: call => this.confirmToolAction(job, call),
+        onStep: step => this.toolLoopStep(job, step) }) || {};
+      const stats = { steps: (r.steps || []).length, ms: this.now() - started, usage: sumUsage(r.steps), actions: (r.actions || []).map(a => TL.describeAction(a.name, a.args)) };
+      job.toolLoopStats = stats;
+      if (job.stopped || lane.job !== job) { setTimeout(() => { void this.pump(laneName); }, 0); return 'done'; }
+      if (r.ok && String(r.text || '').trim()) {
+        await this.deliverAnswer(job, laneName, String(r.text).trim(), { toolStep: '', pendingAction: null, toolLoop: stats });
+        return 'done';
+      }
+      const failure = r.ok ? { kind: 'protocol', fallback: true, message: '模型没有给出回答' } : (r.failure || { kind: 'other', fallback: true, message: '调用失败' });
+      const did = stats.actions;
+      // 失败分类留在这一问上（类别、状态码、前 200 字说明），反馈和排查用；不含提问与回答原文。
+      this.patchChat(job.chatId, { toolStep: '', pendingAction: null, toolLoop: { ...stats, failure: { kind: failure.kind, status: failure.status || null, detail: String(failure.detail || '').slice(0, 200) } } });
+      // 已经做过动作（建了会话、设了提醒……）或已经交了做页：不自动重问，免得重复执行；列出已做的，由用户决定。
+      if (did.length || job.toolLoopSubmitted) {
+        this.failJob(job, `${failure.message}，这一问没答完。${did.length ? '已经执行了：' + did.join('；') + '。' : '页面已经生成过一版。'}为免重复执行，没有自动重问`);
+        return 'done';
+      }
+      const legacy = (rt.chain || []).find(m => ['card', 'pty', 'print'].includes(m));
+      if (!failure.fallback || rt.manual || !legacy) {
+        this.failJob(job, failure.message + (rt.manual ? '（设置里指定了「接口 + 工具」，没有自动换方式；可在「功能使用的 Agent」里改）' : ''));
+        return 'done';
+      }
+      // 降级：落回原来的会话路径；页面一行写明改用了什么、为什么。
+      this.query.finishAnswer(job.id, '', callerId);
+      if (toolset === 'ppt') { this.ppt.takeTaskReport?.(job.id); this.ppt.takeTaskResult?.(job.id); this.patchChat(job.chatId, { sessionId: null }); }
+      // 和兜底链同一口径：降级记住 30 分钟（免得每问先撞一遍同样的失败），页面「改回」清掉。
+      try { FR.noteDowngrade?.(feature, legacy, 'toolloop', failure.message); } catch { /* 记不住只影响下一问先再试一次 */ }
+      // 不写死 CodeAgent：部门 API 网关用户落回的是 Claude Code 等外壳，只说方式（卡片 / 终端）。
+      const notice = { feature, from: '接口 + 工具', to: legacy, reason: failure.message, text: `已改用${FR.MODE_LABELS?.[legacy] || legacy}，原因：${failure.message}` };
+      try { FR.noteFallback?.(notice); } catch { /* 提示出口不可用只影响全局提示 */ }
+      this.patchChat(job.chatId, { runtime: legacy, runtimeFeature: feature, answeringAt: null, runtimeNotice: notice.text });
+      Object.assign(job, { sessionId: null, sentAt: null, runtime: legacy });
+      this.changed();
+      return 'legacy';
+    } catch (error) {
+      if (job.stopped) { setTimeout(() => { void this.pump(laneName); }, 0); return 'done'; }
+      this.failJob(job, error.message);
+      return 'done';
+    } finally {
+      this.pool.delete(callerId);
+      job.toolLoopAbort = null;
+      this.settleToolActions(job.chatId, false);
+    }
+  }
+  // 工具循环的提问：系统提示放规则（每问相同，能命中缓存），提问放时间、记忆、按意图内联的材料和最近两轮。
+  composeToolLoop(job, toolset, feature, workDir) {
+    const time = `当前时间（${D.ZONE_WORD}）：${D.displayTime(this.now())}`;
+    if (feature === 'pptFind' || feature === 'pptMake') {
+      job.inlinedExternal = false;
+      return { system: TL.systemFor(feature), user: [time, '---', job.prompt].join('\n\n') };
+    }
+    return this.composeGuided(job, toolset, { toolloop: true, workDir, feature });
+  }
+  // 每一步给页面一行「在做什么」：第几步、调了哪些工具（绝不没有响应）。
+  toolLoopStep(job, step = {}) {
+    const names = (step.toolCalls || step.tools || []).map(c => c.name || c.function?.name || c).filter(x => typeof x === 'string');
+    const label = names.length ? names.map(n => TOOL_STEP_LABELS[n] || n).join('、') : '整理回答';
+    this.patchChat(job.chatId, { toolStep: `第 ${(Number(step.step) || 0) + 1} 步 · ${label}` });
+    this.changed();
+  }
+  // 动作确认：同一问里读过外部内容后要执行会话控制、提醒、记忆写入，先在页面（手机问的同时推到手机）请用户点「执行」。
+  confirmToolAction(job, call = {}) {
+    if (job.stopped || this.closed) return Promise.resolve(false);
+    const id = randomUUID(), text = TL.describeAction(call.name, call.args || {});
+    this.pendingActions ||= new Map();
+    return new Promise(resolve => {
+      const timer = setTimeout(() => this.resolveToolAction(id, false, 'timeout'), CONFIRM_ACTION_MS);
+      timer.unref?.();
+      this.pendingActions.set(id, { chatId: job.chatId, resolve, timer, text });
+      this.patchChat(job.chatId, { pendingAction: { id, text, reason: call.reason || '这一问读过消息、邮件等外部材料，动作要你确认', at: this.now(), expiresAt: this.now() + CONFIRM_ACTION_MS } });
+      if (job.via === 'phone') void Promise.resolve(this.phone?.send?.(`助理要执行：${text}\n回复 /ok 执行，/no 不执行（${Math.round(CONFIRM_ACTION_MS / 60000)} 分钟内有效）`, 'info')).catch(() => {});
+      this.changed();
+    });
+  }
+  // 用户点了「执行 / 不执行」，或超时、停止：结束等待并清掉确认卡。
+  resolveToolAction(id, ok, why = '') {
+    const p = this.pendingActions?.get(id);
+    if (!p) return false;
+    this.pendingActions.delete(id);
+    clearTimeout(p.timer);
+    const item = this.chat().find(c => c.id === p.chatId);
+    if (item?.pendingAction?.id === id) this.patchChat(p.chatId, { pendingAction: null, ...(ok ? {} : { declinedAction: { text: p.text, why: why || 'declined' } }) });
+    p.resolve(!!ok);
+    this.changed();
+    return true;
+  }
+  confirmAction({ chatId = '', actionId = '', ok = false } = {}) {
+    const entries = [...(this.pendingActions?.entries() || [])];
+    const hit = entries.find(([id, v]) => (actionId ? id === actionId : true) && (!chatId || v.chatId === chatId));
+    if (!hit) throw new Error('这个确认已经过期或处理过了');
+    this.resolveToolAction(hit[0], !!ok);
+    return { ok: true };
+  }
+  // 「改回」：清掉自动降级记忆，下一问重新先走接口 + 工具。
+  revertRuntime(feature) {
+    if (!Object.keys(TL.FEATURE_TOOLS).includes(feature)) throw new Error('这个功能没有可改回的方式');
+    const FR = this.featureRuntime();
+    FR?.revert?.(feature);
+    return { ok: true };
+  }
+  // 手机上回 /ok、/no：处理最近一条来自手机的待确认动作。
+  confirmPhoneAction(ok) {
+    const phoneChats = new Set(this.chat().filter(c => c.via === 'phone').map(c => c.id));
+    const last = [...(this.pendingActions?.entries() || [])].reverse().find(([, v]) => phoneChats.has(v.chatId));
+    return last ? this.resolveToolAction(last[0], !!ok) : false;
+  }
+  settleToolActions(chatId, ok) {
+    for (const [id, p] of [...(this.pendingActions?.entries() || [])]) if (p.chatId === chatId) this.resolveToolAction(id, ok, 'ended');
+  }
   // 会话没了或过了上限才算这一问失败。用户点了「停止这一问」就不再发。
   async sendWhenReady(job, id, prompt) {
     const since = this.now();
@@ -2292,6 +2549,8 @@ class CompanyAssistant {
     if (!laneName) { this.collectLateAnswers(); for (const name of Object.keys(this.lanes)) await this.collectJob(name); return; }
     const lane = this.lanes[laneName], job = lane?.job;
     if (!job || !job.sentAt) { if (!job) void this.pump(laneName); return; }
+    // 工具循环这一问没有会话可收：由 tryToolLoop 自己收答或判失败，收答器不碰它。
+    if (job.runtime === 'toolloop') return;
     try { this.verifyTeamOwner(job); } catch (error) {
       if (job.ownerStopPending) return;
       job.ownerStopPending = true;
@@ -2341,34 +2600,41 @@ class CompanyAssistant {
     if (fresh) {
       const final = { ...fresh, text: stripReceiptMark(fresh.text, job.token) };
       if (!final.text) { this.failJob(job, '助理会话只回了回执标记、没有正文，可以重问'); return; }
-      lane.job = null;
-      if (!job.teamOwner) this.memory.touch(final.text);
-      const isPpt = job.toolset === 'ppt';
-      const pptReport = isPpt ? this.ppt.takeTaskReport?.(job.id) || '' : '';
-      let text = pptReport || final.text;
-      // PPT 页的回答：模型没走 report 时，Hub 按索引里的文稿与页数核对回答里写的出处（v3.1.2）；核对不了就什么都不加。
-      if (job.type === 'chat' && isPpt && !pptReport) {
-        try { const note = await this.ppt.citationNote?.(final.text); if (note) text += '\n\n' + note; } catch { /* 核对失败不影响回答 */ }
-      }
-      try { this.verifyTeamOwner(job); } catch (error) { this.failJob(job, error.message); return; }
-      const answer = this.query.finishAnswer(job.id, text, job.sessionId);
-      if (job.type === 'chat') {
-        const sources = this.sourceLabels(answer.text);
-        // 没调工具、直接用今天摘要答的：引用了出处就显示摘要的范围（数据几点的快照、有没有没取全）。
-        const coverage = answer.coverage || (job.digest && Object.keys(sources).length ? job.digest : null);
-        const phoneText = job.via === 'phone' && coverage ? `${answer.text}\n\n（查询范围：${coverage.ok ? '' : '⚠ '}${coverage.line}）` : undefined;
-        this.patchChat(job.chatId, { state: 'done', a: answer.text, agentText: final.text, coverage, queryCoverage: answer.lines, sources, ...(phoneText ? { phoneText } : {}),
-          answeredAt: this.now(), pptResults: isPpt ? this.ppt.takeTaskResult?.(job.id, pptReport ? '' : final.text) || [] : [] });
-      } else if (job.type === 'reply-review') this.finishReplyReview(job, final.text, null);
-      else this.finishBrief(job, final.text, null);
-      if (job.type === 'chat') this.metering.finish(job, 'success');
-      if (!job.teamOwner) this.keepLast(laneName, job.sessionId);
-      this.changed();
-      void this.pump(laneName);
+      await this.deliverAnswer(job, laneName, final.text);
       return;
     }
     if (this.undelivered(job)) { this.resendOrFail(job, lane, laneName); return; }
     if (this.now() - job.sentAt > limit) this.failJob(job, `助理会话 ${Math.round(limit / 60000)} 分钟没给出回答`);
+  }
+  // 收下一问的回答（会话路径和工具循环共用）：PPT 报告与出处核对、查询范围、手机/桌宠回送、计量，然后派下一问。
+  async deliverAnswer(job, laneName, finalText, extra = {}) {
+    const lane = this.lanes[laneName];
+    const final = { text: finalText };
+    lane.job = null;
+    if (!job.teamOwner) this.memory.touch(final.text);
+    const isPpt = job.toolset === 'ppt';
+    const pptReport = isPpt ? this.ppt.takeTaskReport?.(job.id) || '' : '';
+    let text = pptReport || final.text;
+    // PPT 页的回答：模型没走 report 时，Hub 按索引里的文稿与页数核对回答里写的出处（v3.1.2）；核对不了就什么都不加。
+    if (job.type === 'chat' && isPpt && !pptReport) {
+      try { const note = await this.ppt.citationNote?.(final.text); if (note) text += '\n\n' + note; } catch { /* 核对失败不影响回答 */ }
+    }
+    try { this.verifyTeamOwner(job); } catch (error) { this.failJob(job, error.message); return; }
+    const answer = this.query.finishAnswer(job.id, text, job.sessionId);
+    if (job.type === 'chat') {
+      const sources = this.sourceLabels(answer.text);
+      // 没调工具、直接用今天摘要答的：引用了出处就显示摘要的范围（数据几点的快照、有没有没取全）。
+      const coverage = answer.coverage || (job.digest && Object.keys(sources).length ? job.digest : null);
+      const phoneText = job.via === 'phone' && coverage ? `${answer.text}\n\n（查询范围：${coverage.ok ? '' : '⚠ '}${coverage.line}）` : undefined;
+      this.patchChat(job.chatId, { state: 'done', a: answer.text, agentText: final.text, coverage, queryCoverage: answer.lines, sources, ...(phoneText ? { phoneText } : {}),
+        answeredAt: this.now(), pptResults: isPpt ? this.ppt.takeTaskResult?.(job.id, pptReport ? '' : final.text) || [] : [], ...extra });
+    } else if (job.type === 'reply-review') this.finishReplyReview(job, final.text, null);
+    else this.finishBrief(job, final.text, null);
+    if (job.type === 'chat') this.metering.finish(job, 'success');
+    if (!job.teamOwner && job.runtime !== 'toolloop') this.keepLast(laneName, job.sessionId);
+    this.changed();
+    // 工具循环在 pump 里直接收答：这时队列还占着「派发中」，下一问要等本轮 pump 结束再派。
+    if (job.runtime === 'toolloop') setTimeout(() => { void this.pump(laneName); }, 0); else void this.pump(laneName);
   }
   // 判了「没答上」的提问，回答后来才写进会话记录（超时、接口报错后 CLI 自己重试成功、会话状态没及时报空闲等）：
   // 按收回答的同一套规则（新回答、带本问回执标记，或会话空闲且稳定 8 秒）补回前台并标完成，卡片上注明是后来补上的。
@@ -2428,7 +2694,7 @@ class CompanyAssistant {
     this.query.finishAnswer(job.id, '', job.sessionId);
     const lane = this.lanes[job.lane || this.laneOf(job)];
     if (lane && lane.job === job) lane.job = null;
-    if (job.sessionId && !job.teamOwner && this.pool.has(job.sessionId)) this.keepLast(job.lane || this.laneOf(job), job.sessionId);
+    if (job.sessionId && !job.teamOwner && job.runtime !== 'toolloop' && this.pool.has(job.sessionId)) this.keepLast(job.lane || this.laneOf(job), job.sessionId);
     const gatewayError = !stopped && (job.gatewayError || (String(message || '').startsWith(require('../assistant-gateway-route').LABEL + '：')
       ? require('../assistant-gateway-route').failure(require('../api-gateway-errors').ERROR_PREFIX + String(message).slice(require('../assistant-gateway-route').LABEL.length + 1)) : null));
     if (job.type === 'chat') this.patchChat(job.chatId, { state: 'error', error: message, ...(job.providerRepair ? { providerRepair: job.providerRepair } : {}),

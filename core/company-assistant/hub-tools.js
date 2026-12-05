@@ -79,7 +79,9 @@ class HubTools {
   }
   seenFor(sessionId) { return (sessionId && this.seen?.get(sessionId)) || null; }
 
-  async invoke({ name, arguments: args = {}, callerSessionId }) {
+  async invoke({ name, arguments: args = {}, callerSessionId, signal }) {
+    // 工具循环这一轮已取消（用户停止、关助理）：不再开始执行（发布前审查 3）。下游取数暂不支持中途中断。
+    if (signal?.aborted) throw Object.assign(new Error('已取消，这个工具没有执行'), { name: 'AbortError' });
     if (name === 'pet_remind_create') {
       const session = this.deps.getSession?.(callerSessionId);
       if (!callerSessionId || !ordinaryCodeAgent(session) || (session.id || session.hubId) !== callerSessionId

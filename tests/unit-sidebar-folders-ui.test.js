@@ -95,7 +95,8 @@ test('real creation callbacks reveal the containing folder and section and scrol
       selectionViewModeForSession: () => 'card', applyViewMode() {}, showTerminal() {}, restorePreviewForContext: async () => {},
     };
     const event = kind === 'meeting' ? 'meeting-created' : 'session-created';
-    const start = source.indexOf("ipcRenderer.on('" + event + "',");
+    // renderer.js 里有两个 session-created 监听（前一个只负责补放挂起的会话提示）；这里要的是建会话后刷新列表、揭示目录的那一个。
+    const start = kind === 'meeting' ? source.indexOf("ipcRenderer.on('meeting-created',") : source.indexOf("ipcRenderer.on('session-created', async (_e, { session }) => {");
     const end = kind === 'meeting' ? source.indexOf("ipcRenderer.on('meeting-updated',", start) : source.indexOf('// Spec 3 · W12', start);
     vm.runInNewContext(source.slice(start, end), context, { filename });
     if (kind === 'meeting') Object.assign(created, { groupChat: true, subSessions: [], participants: [] });
