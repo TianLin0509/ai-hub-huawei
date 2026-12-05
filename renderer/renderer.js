@@ -4632,8 +4632,10 @@ document.addEventListener('click', async (e) => {
     ipcRenderer.invoke('session:send-prompt', { sessionId: sid, text: promptText, clientSubmissionId: require('node:crypto').randomUUID() })
       .then(result => {
         if (!result?.ok || result?.notSent) throw new Error(result?.message || '消息未能发送，请查看终端后重试');
+        // 重发成功：收掉这张卡片上的「重发失败」红字，不挂到下次再点才消失（别的卡片的失败各自保留）。
+        error.remove();
       })
-      .catch(problem => { error.textContent = problem.message; })
+      .catch(problem => { error.textContent = problem.message; if (!error.isConnected) card.append(error); })
       .finally(() => { btn.disabled = false; btn.textContent = original; });
     return;
   }
@@ -10298,10 +10300,31 @@ ipcRenderer.on('session-create-followup', (_event, payload = {}) => {
     } });
 });
 
-ipcRenderer.on('session-notice', (_event, payload = {}) => {
+ipcRenderer.on('session-notice', (_event, payload) => handleSessionNotice(_event, payload));
+function handleSessionNotice(_event, payload = {}) {
+  // dismissKey：后台状态已恢复（如号池内网共享自动恢复），收掉先前同 key 的提示条，再照常处理本条。
+  // 同时让提示闸门忘掉这一类（reasonKey 即 noticeKey），故障恢复后 30 分钟内复发也能再提示。
+  if (payload && payload.dismissKey) {
+    require('./sticky-notice.js').dismissStickyNotice(document, payload.dismissKey);
+    if (typeof noticeGate !== 'undefined') { noticeGate.forget(undefined, payload.dismissKey); noticeGate.forget(undefined, payload.dismissKey + ':'); }
+  }
   if (!payload || !payload.message) return;
   const session = payload.sessionId ? sessions.get(payload.sessionId) : null;
   const infoNotes = require('./session-info-notes');
+  // 会话刚启动时主进程的说明（如 Claude PTY 连接说明）比 session-created 先到，界面还没有这个会话：
+  // 先挂起，等该会话的 session-created 登记完再归类进 ⓘ，免得因为「找不到会话」每次启动都出右上角浮条。
+  // 兜底：30 秒内一直没等到（会话已关闭、创建失败）就照旧走浮条，说明不丢。
+  if (!session && payload.sessionId && payload.persistent === true && !payload._waitedForSession
+    && !infoNotes.needsUserAction(payload) && !require('../core/notice-gate').keepVisible(payload)) {
+    const pending = handleSessionNotice.pending || (handleSessionNotice.pending = new Map());
+    const list = pending.get(payload.sessionId) || [];
+    list.push(payload);
+    pending.set(payload.sessionId, list);
+    if (list.length === 1) setTimeout(() => replayPendingSessionNotices(payload.sessionId), 30000);
+    return;
+  }
+  // 兜底到点仍没有会话：先按会话记进 ⓘ 的说明列表（会话之后出现时 ⓘ 里能看到），再照常走浮条；浮条若被闸门判为重复，说明也不丢。
+  if (!session && payload._waitedForSession && payload.sessionId) infoNotes.addSessionInfoNote(payload.sessionId, payload);
   // 收进 ⓘ 的纯说明不打扰人，不过「要不要打扰」的闸门（否则按文案被归成 info / auto 就整条丢了，ⓘ 里也看不到）；
   // 发出方显式标了静默类 noticeKind（auto、recovered……）的仍照闸门只进日志。
   const toInfo = payload.persistent === true && infoNotes.routeSessionNotice(payload, session) === 'info'
@@ -10330,7 +10353,7 @@ ipcRenderer.on('session-notice', (_event, payload = {}) => {
   const mustSee = payload.action === 'codeagent-login' || payload.noticeKind === 'blocking' || !!payload.noticeType || payload.level === 'error';
   if (payload.persistent === true) {
     const notices = require('./sticky-notice.js');
-    const notice = notices.showStickyNotice(document, text, payload.level, { sessionId: mustSee ? undefined : payload.sessionId, key: payload.sessionId ? `${payload.sessionId}:${text}` : undefined,
+    const notice = notices.showStickyNotice(document, text, payload.level, { sessionId: mustSee ? undefined : payload.sessionId, key: payload.noticeKey ? String(payload.noticeKey) : payload.sessionId ? `${payload.sessionId}:${text}` : undefined,
       keepVisible: mustSee, needsAction: !!payload.action, anchor: noticeAnchor });
     if (notice && payload.action && !notice.dataset.action) {
       notice.dataset.action = payload.action;
@@ -10343,7 +10366,19 @@ ipcRenderer.on('session-notice', (_event, payload = {}) => {
     }
   }
   else showToast(text, payload.level, { noticeKind: 'user-action', sessionId: payload.sessionId });
+}
+function replayPendingSessionNotices(sessionId) {
+  const list = handleSessionNotice.pending?.get(sessionId);
+  if (!list) return;
+  handleSessionNotice.pending.delete(sessionId);
+  for (const payload of list) handleSessionNotice(null, { ...payload, _waitedForSession: true });
+}
+// 主进程的 session-created 处理（下文）同步登记 sessions；这里排到微任务里，等它登记完再放行挂起的说明。
+ipcRenderer.on('session-created', (_e, data) => {
+  const id = data && data.session && data.session.id;
+  if (id && handleSessionNotice.pending?.has(id)) Promise.resolve().then(() => replayPendingSessionNotices(id));
 });
+// ---- session-notice 处理结束（单测按这行截取上面整段）----
 
 // PermissionRequest 不带工具参数（hook 边界的既有约定）；同一次调用的 PreToolUse
 // 刚刚把有界参数带了过来，从那条运行中的活动里取「批的是什么」。

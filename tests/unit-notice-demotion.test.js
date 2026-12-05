@@ -222,7 +222,7 @@ test('B01 主进程推来的纯告知不进常驻浮条、记到会话 ⓘ；带
     require: name => require('../renderer/' + name.replace(/^\.\//, '')), selectSession: async () => {}, applyViewMode: () => {},
     showToast: () => assert.fail('persistent 提示不该走轻提示'), scheduleFloatingBarState: () => { repaints += 1; },
     noticeGateAllows: () => true };
-  vm.runInNewContext(read('renderer/renderer.js').match(/ipcRenderer.on\('session-notice',[\s\S]*?\n}\);/)[0], context);
+  vm.runInNewContext(read('renderer/renderer.js').match(/ipcRenderer.on\('session-notice',[\s\S]*?\n\/\/ ---- session-notice 处理结束/)[0], context);
   const notify = listeners.get('session-notice');
   notify(null, { sessionId: 'b01', persistent: true, level: 'warning', message: '检测到 Claude 配置中的连接设置与 Hub 冲突（演示），本会话优先使用 Hub 选择的连接设置；原配置文件未修改。' });
   assert.equal(document.getElementById(sticky.STACK_ID), null, '纯说明不再常驻');
@@ -247,7 +247,7 @@ test('B01 收进 ⓘ 的纯说明不被「要不要打扰」闸门丢掉；发�
     ipcRenderer: { on: (name, fn) => listeners.set(name, fn), invoke: async () => ({ ok: true }) },
     require: name => require('../renderer/' + name.replace(/^\.\//, '')), selectSession: async () => {}, applyViewMode: () => {},
     showToast: () => {}, scheduleFloatingBarState: () => {}, noticeGateAllows: () => false };
-  vm.runInNewContext(read('renderer/renderer.js').match(/ipcRenderer.on\('session-notice',[\s\S]*?\n}\);/)[0], context);
+  vm.runInNewContext(read('renderer/renderer.js').match(/ipcRenderer.on\('session-notice',[\s\S]*?\n\/\/ ---- session-notice 处理结束/)[0], context);
   const notify = listeners.get('session-notice');
   notify(null, { sessionId: 'b01-gate', persistent: true, level: 'warning', message: '纯说明 A' });
   notify(null, { sessionId: 'b01-gate', persistent: true, level: 'warning', noticeKind: 'auto', message: '已自动处理 B' });
@@ -352,7 +352,7 @@ test('只在该会话里才能处理的提示按会话显隐；登录失效、�
     ipcRenderer: { on: (name, fn) => listeners.set(name, fn), invoke: async () => ({ ok: true }) },
     require: name => require('../renderer/' + name.replace(/^\.\//, '')), selectSession: async () => {}, applyViewMode: () => {},
     showToast: () => {}, scheduleFloatingBarState: () => {}, noticeGateAllows: () => true };
-  vm.runInNewContext(read('renderer/renderer.js').match(/ipcRenderer.on\('session-notice',[\s\S]*?\n}\);/)[0], context);
+  vm.runInNewContext(read('renderer/renderer.js').match(/ipcRenderer.on\('session-notice',[\s\S]*?\n\/\/ ---- session-notice 处理结束/)[0], context);
   const notify = listeners.get('session-notice');
   const scopeOf = message => document.getElementById(sticky.STACK_ID).children.find(item => item.dataset.text.endsWith(message)).dataset.sessionId;
   notify(null, { sessionId: 'b02', persistent: true, requiresAction: true, level: 'warning', action: 'open-backstage', message: '请打开后台手动选模型' });
@@ -457,7 +457,7 @@ test('去重按会话区分：两个会话的同名提示各显示一条；同�
     ipcRenderer: { on: (name, fn) => listeners.set(name, fn), invoke: async () => ({ ok: true }) },
     require: name => require('../renderer/' + name.replace(/^\.\//, '')), selectSession: async () => {}, applyViewMode: () => {},
     showToast: () => {}, scheduleFloatingBarState: () => {}, noticeGateAllows: () => true };
-  vm.runInNewContext(read('renderer/renderer.js').match(/ipcRenderer.on\('session-notice',[\s\S]*?\n}\);/)[0], context);
+  vm.runInNewContext(read('renderer/renderer.js').match(/ipcRenderer.on\('session-notice',[\s\S]*?\n\/\/ ---- session-notice 处理结束/)[0], context);
   const notify = listeners.get('session-notice');
   const p = sid => ({ sessionId: sid, persistent: true, level: 'warning', action: 'open-backstage', message: '请打开后台手动选模型' });
   notify(null, p('s1')); notify(null, p('s2')); notify(null, p('s1'));

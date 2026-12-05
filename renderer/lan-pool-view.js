@@ -81,7 +81,8 @@ function clientPanel(settings, snapshot, now = Date.now()) {
 // ---- 设置弹窗：主机端 ----
 function hostPanel(settings, { oneTime = null, invite = '', confirmRevoke = '', now = Date.now(), dashboard = false } = {}) {
   const v = hostSummary(settings), host = v.host;
-  const changed = v.health.addressChanged ? `<div class="lp-banner lp-warn">本机地址从 <code>${esc(v.health.addressChanged.from)}</code> 变成了 <code>${esc(v.health.addressChanged.to)}</code>，共享已跟着换过去。请把新地址发给同事；长期使用建议请 IT 给这台电脑固定 IP。</div>` : '';
+  // 地址变化：右上角提示条只在第一次出现；这里只留一行小字（不再是醒目横条），随下次状态刷新保持可查。
+  const changed = v.health.addressChanged ? `<p class="lp-sub" data-lan-address-changed>本机地址从 <code>${esc(v.health.addressChanged.from)}</code> 变成了 <code>${esc(v.health.addressChanged.to)}</code>，共享已跟着换过去。请把新地址发给同事；长期使用建议请 IT 给这台电脑固定 IP。</p>` : '';
   const error = v.health.error && host.enabled ? `<div class="lp-banner lp-${v.health.phase === 'error' ? 'bad' : 'warn'}">${esc(v.health.error)}${v.health.phase === 'error' ? ` · 每 ${v.health.retrySeconds || 30} 秒自动重试` : ''}</div>` : '';
   const options = [...(host.interfaces || []), '127.0.0.1'].map(a => `<option value="${esc(a)}" ${a === host.bindAddress ? 'selected' : ''}>${esc(a)}${a === '127.0.0.1' ? '（仅本机验证）' : ''}</option>`).join('');
   const status = `<section class="lp-status lp-${v.state.tone}" data-lan-host-state="${esc(v.health.phase)}">
@@ -116,7 +117,7 @@ function accountCard(settings, snapshot, now = Date.now(), { dashboard = false }
   if (settings.host?.enabled) {
     const v = hostSummary(settings), top = v.active.slice().sort((a, b) => (v.usage.get(b.id)?.lastAt || 0) - (v.usage.get(a.id)?.lastAt || 0)).slice(0, 6);
     return `<section class="lp-card" aria-label="内网共享"><header><span class="lp-card-title">${dot(v.state.tone)}内网共享</span><span class="lp-tag">${esc(v.state.label)}</span><span class="lp-card-sub">同事地址 <code class="lp-mono">${esc(v.address)}</code>${btn(`data-lan-copy="${esc(v.address)}"`, '复制', 'lp-link')}</span><span class="lp-grow"></span>${dashboard ? btn('data-lan-card="dashboard"', '号池视图', 'primary lp-sm') : ''}${btn('data-lan-card="open"', '管理共享', 'lp-quiet lp-sm')}</header>
-      ${v.health.addressChanged ? `<div class="lp-banner lp-warn">地址已从 ${esc(v.health.addressChanged.from)} 变为 ${esc(v.health.addressChanged.to)}，请把新地址发给同事。</div>` : ''}
+      ${v.health.addressChanged ? `<p class="lp-sub" data-lan-address-changed>地址已从 ${esc(v.health.addressChanged.from)} 变为 ${esc(v.health.addressChanged.to)}，请把新地址发给同事。</p>` : ''}
       ${v.health.error ? `<div class="lp-banner lp-${v.health.phase === 'error' ? 'bad' : 'warn'}">${esc(v.health.error)}${v.health.phase === 'error' ? ' · 自动重试中' : ''}</div>` : ''}
       <div class="lp-card-body"><div class="lp-card-stat"><b>${v.active.length}</b><span> 位同事</span><p>${v.totals.online != null ? `${v.totals.online} 位在线 · ` : ''}今天共 ${v.totals.requests} 次请求，${v.totals.active} 个进行中。下方号池同时服务你和同事，「会话数」含同事的会话。</p></div>
       ${top.length ? `<ul class="lp-people">${top.map(m => { const u = v.usage.get(m.id) || {}; return `<li><span class="lp-avatar">${esc([...m.name][0] || '同')}</span><span class="lp-q-name">${u.online != null ? dot(u.online ? 'ok' : 'mute') : ''}${esc(m.name)}</span><span class="lp-muted">${u.online ? '在线' : ''}${u.online && u.lastAt ? ' · ' : ''}${u.lastAt || !u.online ? esc(ago(u.lastAt, now)) : ''}</span><b>${u.requests || 0} 次${u.active ? ` · <span class="lp-live">${u.active} 进行中</span>` : ''}</b></li>`; }).join('')}</ul>` : '<p class="lp-muted">还没有同事。点「管理共享」生成口令。</p>'}</div></section>`;

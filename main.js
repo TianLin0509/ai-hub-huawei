@@ -3140,7 +3140,7 @@ const lanPoolService = new (require('./main/lan-pool-service').LanPoolService)({
       ? { ...lanPoolService.clientProxyStatus(), gateway: companyProxyService.status().gateway } : companyProxyService.status()); },
   // 共享停摆、地址变化、主机掉线或恢复：用会话提示条告诉用户，不让共享悄悄失效。
   onNotice: notice => sendToRenderer('session-notice', { message: notice.text, level: notice.persistent ? 'warning' : 'info', persistent: notice.persistent === true,
-    noticeKind: notice.noticeKind || 'auto' }),
+    noticeKind: notice.noticeKind || 'auto', ...(notice.noticeKey ? { noticeKey: notice.noticeKey, reasonKey: notice.noticeKey } : {}), ...(notice.dismissKey ? { dismissKey: notice.dismissKey } : {}) }),
 });
 // 后台功能选外壳（Claude Code / Codex + 部门 key 或公司模型）：模型卡状态点读反代状态，单次任务用前按来源拉起反代（同 ensureSessionLaunchAuth）。
 require('./core/feature-agent-choice').setRuntime({

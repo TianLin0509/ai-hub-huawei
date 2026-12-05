@@ -47,7 +47,7 @@ function renderImageAttachments(attachments, { escapeHtml: esc, cwd } = {}) {
 function createCardDetailControls({ document: doc, window: win, clipboard, resolveTurn, resolveResult, openAttachment, root = null }) {
   const listeners = [];
   function listen(element, type, handler, opts) { element.addEventListener(type, handler, opts); listeners.push([element, type, handler, opts]); }
-  const message = (owner, text) => {
+  const message = (owner, text, op = '') => {
     const root = owner?.isConnected === false ? doc.body : owner.closest('.tc-result-wrap, .turn-content') || owner;
     let notice = root.querySelector(root === doc.body ? ':scope > .card-detail-global-error' : '.card-detail-error');
     if (!notice) {
@@ -56,6 +56,7 @@ function createCardDetailControls({ document: doc, window: win, clipboard, resol
     }
     if (root === doc.body) notice.classList.add('card-detail-global-error');
     notice.textContent = text;
+    if (op) notice.dataset.op = op; else delete notice.dataset?.op;
     if (root === doc.body) {
       const close = doc.createElement('button'); close.type = 'button'; close.textContent = '关闭';
       close.addEventListener('click', () => notice.remove()); notice.appendChild(close);
@@ -63,13 +64,28 @@ function createCardDetailControls({ document: doc, window: win, clipboard, resol
   };
   // A stream update may replace the original button while an operation awaits.
   // Resolve the live message by identity when showing an asynchronous failure.
-  function errorReporter(owner) {
+  // 同类操作（op：copy 复制、open-full 查看全文、image 看图）下次成功后，只收掉同一位置（同一条工具结果 / 同一条消息正文）
+  // 同类操作留下的红字，定位方式和报错时一致；别的工具行、别的操作的失败、卡片已卸载时的全局那条（带「关闭」）都不动。
+  function errorHost(owner) {
+    const ownCard = owner?.closest?.('.turn-card');
+    const turnId = ownCard?.dataset.turnId;
+    const activityId = owner?.closest?.('[data-activity-id]')?.dataset.activityId;
+    // 按钮还在树上就用它自己的卡片（分屏、群聊里同一 turnId 的另一份不串）；流式重绘后按钮离树，才按 turnId 找现存的那张。
+    const card = ownCard && ownCard.isConnected !== false ? ownCard : turnId && [...doc.querySelectorAll('.turn-card')].find(e => e.dataset.turnId === turnId);
+    const row = card && activityId && [...card.querySelectorAll('[data-activity-id]')].find(e => e.dataset.activityId === activityId);
+    return row?.querySelector('.tc-result-wrap') || (activityId ? null : card?.querySelector('.turn-content')) || null;
+  }
+  function clearErrors(owner, op) {
+    const host = errorHost(owner);
+    for (const el of host ? host.querySelectorAll('.card-detail-error') : []) if (el.dataset?.op === op) el.remove();
+  }
+  function errorReporter(owner, op) {
     const turnId = owner.closest('.turn-card')?.dataset.turnId;
     const activityId = owner.closest('[data-activity-id]')?.dataset.activityId;
     return text => {
       const card = turnId && [...doc.querySelectorAll('.turn-card')].find(e => e.dataset.turnId === turnId);
       const row = card && activityId && [...card.querySelectorAll('[data-activity-id]')].find(e => e.dataset.activityId === activityId);
-      message(row?.querySelector('.tc-result-wrap') || card?.querySelector('.turn-content') || owner, text);
+      message(row?.querySelector('.tc-result-wrap') || card?.querySelector('.turn-content') || owner, text, op);
     };
   }
   function dialog(title) {
@@ -84,15 +100,16 @@ function createCardDetailControls({ document: doc, window: win, clipboard, resol
     return modal;
   }
   async function copyResult(button) {
-    const reportError = errorReporter(button);
+    const reportError = errorReporter(button, 'copy');
     try {
       const full = await resolveResult(button);
       await clipboard.writeText(full);
       button.textContent = '已复制全文';
+      clearErrors(button, 'copy');
     } catch (error) { reportError(`复制失败：${error.message}`); }
   }
   async function openResult(button) {
-    const reportError = errorReporter(button);
+    const reportError = errorReporter(button, 'open-full');
     if (button.disabled) return;
     button.disabled = true;
     try {
@@ -127,11 +144,12 @@ function createCardDetailControls({ document: doc, window: win, clipboard, resol
       });
       toolbar.append(label, prev, next, copy, download); modal.append(toolbar, pre);
       paint(); modal.showModal();
+      clearErrors(button, 'open-full');
     } catch (error) { reportError(`无法查看全文：${error.message}`); }
     finally { button.disabled = false; }
   }
   async function openImage(button) {
-    const reportError = errorReporter(button);
+    const reportError = errorReporter(button, 'image');
     try {
       const card = button.closest('.turn-card'), turn = resolveTurn(card);
       const embedded = button.dataset.imageSrc;
@@ -147,6 +165,7 @@ function createCardDetailControls({ document: doc, window: win, clipboard, resol
       if (a.path && typeof openAttachment === 'function') {
         const result = await openAttachment(info.target, { cwd: turn.attachmentCwd, requireExistsForRel: false, fullscreen: true, throwOnError: true });
         if (result?.ok === false) throw new Error(result.error || '图片预览失败');
+        clearErrors(button, 'image');
         return;
       }
       const modal = dialog(info.name), img = doc.createElement('img'), source = doc.createElement('p');
@@ -154,6 +173,8 @@ function createCardDetailControls({ document: doc, window: win, clipboard, resol
       img.addEventListener('error', () => { img.hidden = true; message(modal, '图片暂不可用；附件引用仍保留。'); });
       img.src = info.src; source.className = 'card-detail-image-source';
       source.textContent = info.src.startsWith('data:') ? '本条消息的内嵌图片' : info.target;
+      // 图片真正加载出来才算成功，再收掉上次看图失败的红字。
+      img.addEventListener('load', () => clearErrors(button, 'image'), { once: true });
       modal.append(img, source); modal.showModal();
     } catch (error) { reportError(`图片预览失败：${error.message}`); }
   }

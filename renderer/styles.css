@@ -20,7 +20,7 @@
 :where(button, [role="button"], a[href], summary):focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
 
 /* Native interaction cards sit above the composer; they do not resize xterm. */
-.native-card-send-error { color: #f28b82; padding: 6px 10px; font-size: 12px; }
+.native-card-send-error { color: var(--status-danger); padding: 6px 10px; font-size: 12px; }
 .native-draft-error { color: var(--text-secondary, #8b949e); padding: 6px 10px; font-size: 12px; display: flex; align-items: center; gap: 8px; }
 .native-draft-error[hidden] { display: none; }
 .composer-queued-note { color: var(--text-secondary, #8b949e); font-size: 12px; padding: 0 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

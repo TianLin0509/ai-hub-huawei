@@ -121,7 +121,7 @@ test('常驻提示里的登录和后台按钮可操作，重复提示不重复�
     require: name => require('../renderer/' + name.replace(/^\.\//, '')), selectSession: async (sid, opts) => calls.push([sid, opts.splitBypass]),
     applyViewMode: mode => calls.push(mode), showToast: () => assert.fail('应为常驻提示'),
     noticeGateAllows: (() => { const g = require('../core/notice-gate').createNoticeGate(); return n => g.decide(n).show; })() };
-  const handler = read('renderer/renderer.js').match(/ipcRenderer.on\('session-notice',[\s\S]*?\n}\);/)[0];
+  const handler = read('renderer/renderer.js').match(/ipcRenderer.on\('session-notice',[\s\S]*?\n\/\/ ---- session-notice 处理结束/)[0];
   vm.runInNewContext(handler, context);
   const login = { message: '请先登录', sessionId: 'sid', persistent: true, action: 'codeagent-login' };
   listeners.get('session-notice')(null, login);

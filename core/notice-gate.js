@@ -111,10 +111,11 @@ function createNoticeGate({ log = () => {}, now = () => Date.now(), dedupeMs = D
     record({ message: key }, 'recovered');
     return true;
   }
-  // 原因解除（例如重新登录成功）后，同一原因再次发生要能再提示一次。
+  // 原因解除（例如重新登录成功）后，同一原因再次发生要能再提示一次。reason 以「:」结尾时按前缀匹配（同一类的各个错误码）。
   function forget(sessionId, reason) {
     const prefix = `${sessionId || '-'}|`;
-    for (const key of [...shown.keys()]) if (key.startsWith(prefix) && (!reason || key === prefix + reason)) shown.delete(key);
+    const byPrefix = typeof reason === 'string' && reason.endsWith(':');
+    for (const key of [...shown.keys()]) if (key.startsWith(prefix) && (!reason || key === prefix + reason || (byPrefix && key.startsWith(prefix + reason)))) shown.delete(key);
   }
 
   return { decide, defer, resolve, forget, recentMuted: () => muted.slice() };

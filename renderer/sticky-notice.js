@@ -156,6 +156,12 @@ function showStickyNotice(document, message, level = 'warning', options = {}) {
   const key = options.key || text;
   for (const item of root.children) {
     if ((item.dataset.noticeKey || item.dataset.text) !== key) continue;
+    // 同一个 key 来了新文字（例如同类故障的原因细节变了）：就地换成新文字，不留过期内容。
+    if (item.dataset.text !== text) {
+      item.dataset.text = text; item.title = text;
+      const line = item.querySelector?.('.hub-sticky-notice-line') || item.children?.[0]?.children?.[0];
+      if (line) line.textContent = text.split(/\r?\n/)[0];
+    }
     // 同一条提示升级为必须看到的（登录失效、阻断、错误等）：取消按会话显隐，立刻常显。
     if (options.keepVisible && item.dataset.sessionId) {
       delete item.dataset.sessionId; item.style.display = 'flex'; item._stickyAutoClose?.resume();
@@ -235,6 +241,19 @@ function showStickyNotice(document, message, level = 'warning', options = {}) {
     watchSessionScopedNotices(document);
   }
   return item;
+}
+
+// 按 key 收掉提示条（后台状态已恢复时用）；key 也按前缀匹配（'lan-pool:host-error' 收掉 'lan-pool:host-error:EADDRINUSE'）。返回收掉的条数。
+function dismissStickyNotice(document, key) {
+  const root = document.getElementById(STACK_ID);
+  if (!root || !key) return 0;
+  let removed = 0;
+  for (const item of [...root.children]) {
+    const itemKey = item.dataset.noticeKey || item.dataset.text;
+    if (itemKey !== String(key) && !String(itemKey).startsWith(String(key) + ':')) continue;
+    item._stickyAutoClose?.pause(); item.remove(); removed += 1;
+  }
+  return removed;
 }
 
 // 「原模型不可用，换一个继续」卡片（2026-11-12 重做版式）：标题一句话说清要做什么，原模型和原因单列，
@@ -374,4 +393,4 @@ function registerModelCreationConfirmation(ipcRenderer, document) {
   });
 }
 
-module.exports = { appendActionButton, appendCodeAgentLoginButton, showStickyNotice, syncSessionScopedNotices, removeSessionNotices, showUnavailableModelNotice, registerModelCreationConfirmation, STACK_ID };
+module.exports = { appendActionButton, appendCodeAgentLoginButton, showStickyNotice, dismissStickyNotice, syncSessionScopedNotices, removeSessionNotices, showUnavailableModelNotice, registerModelCreationConfirmation, STACK_ID };

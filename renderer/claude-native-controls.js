@@ -37,7 +37,7 @@ function createClaudeNativeControls({ sessionId, ipcRenderer, onHistory, onResto
   }
   const requests = document.createElement('div');
   const error = document.createElement('div'); error.className = 'claude-native-error';
-  error.style.color = '#e88'; error.setAttribute('role', 'alert');
+  error.style.color = 'var(--status-danger)'; error.setAttribute('role', 'alert');
   const errorRow = document.createElement('div'); errorRow.className = 'native-dismissible-notice';
   const dismiss = document.createElement('button'); dismiss.type = 'button'; dismiss.textContent = '忽略本次';
   dismiss.className = 'native-notice-dismiss';

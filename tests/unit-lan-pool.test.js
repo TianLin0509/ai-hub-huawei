@@ -316,7 +316,59 @@ test('host sharing recovers by itself after a failed start, and follows a change
   await s.gateway.stop();
   await s.sync().catch(() => {}); // 10.9.8.7 does not exist on the test machine; the switch itself is what is checked
   assert.equal(pool.read(dir).host.bindAddress, '10.9.8.7'); assert.deepEqual([s.addressChanged.from, s.addressChanged.to], ['10.1.1.1', '10.9.8.7']);
-  assert.ok(notices.some(n => n.includes('10.9.8.7')));
+  assert.equal(pool.read(dir).host.addressChange.to, '10.9.8.7', '地址变化记进设置文件；右上角提示等新地址监听成功后再出（见后面的测试）');
+});
+
+test('host error notice is dismissed only after real recovery, and manual off dismisses it too', async t => {
+  const dir = temp(t), notices = [];
+  const proxy = { state: 'not-ready', code: 'UPSTREAM', ensureRunning: async () => ({ state: proxy.state, code: proxy.code, message: '签名缓存不在' }), syncWithConfig: async () => {} };
+  pool.write(dir, { host: { enabled: true, port: 0, bindAddress: '127.0.0.1', members: [] } });
+  const s = new LanPoolService({ dataDir: dir, proxyService: proxy, onNotice: n => notices.push(n) });
+  t.after(() => s.stop());
+  await s.sync().catch(() => {});
+  const errorKey = notices[0].noticeKey;
+  assert.ok(notices[0].persistent && /^lan-pool:host-error:/.test(errorKey), 'key 带错误码');
+  assert.ok(errorKey.startsWith(notices[0].dismissKey + ':'), '换原因时先按前缀收掉旧的那条');
+  proxy.code = 'INITIALIZING'; await s.tick();
+  assert.equal(notices.filter(n => /自动恢复/.test(n.text || '') || (n.dismissKey && !n.text)).length, 0, '模型服务还在初始化不算恢复');
+  proxy.state = 'running'; proxy.code = null; await s.tick();
+  assert.ok(/自动恢复/.test(notices.at(-1).text) && errorKey.startsWith(notices.at(-1).dismissKey + ':'), '真正就绪才收掉暂停提示条');
+  proxy.state = 'not-ready'; proxy.code = 'UPSTREAM'; await s.gateway.stop(); await s.sync().catch(() => {});
+  const before = notices.length;
+  await s.configureHost({ enabled: false });
+  assert.equal(notices.length, before + 1);
+  assert.equal(notices.at(-1).dismissKey, 'lan-pool:host-error');
+  assert.equal(notices.at(-1).text, undefined, '手动关共享只收条，不出新提示');
+});
+
+test('address-change banner: once per new address, only after the new address is listening, record survives restart', async t => {
+  const dir = temp(t), notices = [];
+  const proxy = { state: 'running', ensureRunning: async () => ({ state: 'running' }), syncWithConfig: async () => {} };
+  pool.write(dir, { host: { enabled: true, port: 0, bindAddress: '127.0.0.1', members: [] } });
+  const s = new LanPoolService({ dataDir: dir, proxyService: proxy, onNotice: n => notices.push(n) });
+  t.after(() => s.stop());
+  let startFails = false;
+  s.gateway.start = async () => { if (startFails) throw Object.assign(new Error('bind failed'), { code: 'EADDRNOTAVAIL' }); };
+  const original = pool.localAddresses; t.after(() => { pool.localAddresses = original; });
+  const banners = () => notices.filter(n => /变成了/.test(n.text || '')).map(n => n.text.match(/变成了 (\S+)，/)[1]);
+  const move = async (from, to) => {
+    pool.localAddresses = () => [to];
+    pool.write(dir, { ...pool.read(dir), host: { ...pool.read(dir).host, bindAddress: from } });
+    await s.sync().catch(() => {});
+  };
+  startFails = true; await move('10.1.1.1', '10.9.8.7');
+  assert.deepEqual(banners(), [], '新地址没监听起来前不提示，也不标记已提示');
+  startFails = false; await s.sync();
+  assert.deepEqual(banners(), ['10.9.8.7'], '起来后补发');
+  await move('10.9.8.7', '10.9.8.8');
+  await move('10.9.8.7', '10.9.8.8');
+  assert.deepEqual(banners(), ['10.9.8.7', '10.9.8.8'], '每变到一个新地址提示一次，同一目标地址不重复');
+  const keys = notices.filter(n => /变成了/.test(n.text || '')).map(n => [n.noticeKey, n.dismissKey]);
+  assert.deepEqual(keys, [['lan-pool:address:10.9.8.7', 'lan-pool:address'], ['lan-pool:address:10.9.8.8', 'lan-pool:address']], 'key 带目标地址，闸门不把第二次变化当重复；新条先收旧条');
+  const restarted = new LanPoolService({ dataDir: dir, proxyService: proxy }); t.after(() => restarted.stop());
+  assert.deepEqual([restarted.hostHealth().addressChanged.from, restarted.hostHealth().addressChanged.to], ['10.9.8.7', '10.9.8.8'], '重启后设置页仍能看到');
+  await s.configureHost({ enabled: false });
+  assert.equal(pool.read(dir).host.addressChange, null, '关共享后旧记录作废');
 });
 
 test('concurrent sync requests share one start', async t => {

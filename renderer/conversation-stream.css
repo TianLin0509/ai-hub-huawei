@@ -191,7 +191,7 @@
 .conversation-image-error { margin-right: 6px; color: #d9b882; }
 .conversation-images-more { margin-top: 7px; }
 .conversation-images-more > summary { font-size: 11px; margin-bottom: 7px; }
-.card-detail-error { padding: 6px 0; font-size: 11px; color: #e4a79b; white-space: pre-wrap; overflow-wrap: anywhere; }
+.card-detail-error { padding: 6px 0; font-size: 11px; color: var(--status-danger); white-space: pre-wrap; overflow-wrap: anywhere; }
 .card-detail-global-error { position: fixed; top: 48px; right: 18px; z-index: 10000; max-width: 460px; padding: 10px 14px; background: var(--bg-card, #1b232c); border: 1px solid #85544b; border-radius: 6px; }
 .card-detail-dialog {
   width: min(800px, calc(100vw - 40px)); max-height: 85vh; padding: 18px;
