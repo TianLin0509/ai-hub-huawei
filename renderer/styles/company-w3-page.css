@@ -87,3 +87,6 @@
 .w3p-alert b{flex:none;color:var(--hw-red);font-weight:600;font-size:var(--hw-fs-13)}
 .w3p-alert>span:not(.w3p-alert-acts){flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .w3p-alert-acts{flex:none;display:flex;gap:6px}
+/* 卡在哪一步与步骤码（#194）：小号弱色，不抢标题。 */
+.w3p-step { font-size: 12px; color: var(--fg-muted); }
+.w3p-step-code { font-size: 11px; color: var(--fg-muted); font-family: Consolas, monospace; margin: 0 6px; }

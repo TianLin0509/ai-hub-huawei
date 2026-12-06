@@ -100,11 +100,13 @@ async function launchHeadlessEdge({ purpose, owner = '', tag = 'hub-edge', env =
   const releaseOnce = () => { if (!released) { released = true; release(); } };
   const launcherAlive = () => !!(proc && proc.pid && !proc.spawnError && proc.exitCode === null && proc.signalCode == null);
   const procAlive = () => (browserPid && browserPid !== proc?.pid ? isAlive(browserPid) : launcherAlive());
-  function closeSync() {
-    if (released) return;
-    closed = true;
-    // 按 PID 结束整棵树 + 删目录 + 注销；进程已自己退出并注销过时只删目录。
-    const reclaimed = !!regId && lifecycle.reclaim(regId, '用完已关');
+  const cleanupDirAsync = async () => {
+    if (!tmp) return;
+    try { await fs.promises.rm(tmp, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }); }
+    catch (e) { logger.warn?.(`[${tag}] Edge 临时目录未删净，下次启动时再清`, e.code || e.message); }
+  };
+  // 结束进程之后的收尾（两种关闭共用）：reclaimed＝登记的进程树已结束并删了目录。
+  function afterReclaim(reclaimed) {
     // 改认了浏览器进程、启动进程却还没走：它不在登记里，顺手按它自己的 PID 结束，不留残余。
     if (browserPid && browserPid !== proc?.pid && launcherAlive()) { try { proc.kill(); } catch { /* 已退 */ } }
     if (!reclaimed && procAlive()) {
@@ -112,22 +114,41 @@ async function launchHeadlessEdge({ purpose, owner = '', tag = 'hub-edge', env =
       // 登记仍在，看门狗会接着收；进程真正退出时再删目录、交还名额。调用方再 close 一次也会重试结束。
       if (!waitingExit) {
         waitingExit = true;
-        const done = () => { cleanupDir(); releaseOnce(); };
+        const done = () => { void cleanupDirAsync(); releaseOnce(); };
         if (browserPid && browserPid !== proc.pid) { const t = setInterval(() => { if (!isAlive(browserPid)) { clearInterval(t); done(); } }, 1000); t.unref?.(); }
         else proc.once('exit', done);
       }
       logger.warn?.(`[${tag}] 无头 Edge 结束失败，名额先不交还，等它退出（pid=${browserPid || proc.pid}）`);
-      return;
+      return false;
     }
+    return true;
+  }
+  // 同步关闭只留给 Hub 退出这类必须当场收完的收尾。
+  function closeSync() {
+    if (released) return;
+    closed = true;
+    // 按 PID 结束整棵树 + 删目录 + 注销；进程已自己退出并注销过时只删目录。
+    const reclaimed = !!regId && lifecycle.reclaim(regId, '用完已关');
+    if (!afterReclaim(reclaimed)) return;
     if (!reclaimed) cleanupDir();
     releaseOnce();
   }
+  // 运行中用完关闭走异步（2026-12-06 压测）：同步版要在主线程上起 PowerShell 取两次进程快照、再同步 taskkill、同步删资料副本，
+  // 每关一次无头 Edge（帖子、门户待办、考勤、内网取数）整个 Hub 就停 1–6 秒。
   async function close() {
     if (released) return;
-    closeSync();
-    if (!released) return;
+    closed = true;
+    let reclaimed = false;
+    if (regId) {
+      try { reclaimed = lifecycle.reclaimAsync ? !!(await lifecycle.reclaimAsync(regId, '用完已关')) : !!lifecycle.reclaim(regId, '用完已关'); }
+      catch { reclaimed = false; }
+    }
+    if (released) return; // 等待期间 Hub 退出时已同步收完
+    if (!afterReclaim(reclaimed)) return;
+    if (!reclaimed) await cleanupDirAsync();
+    releaseOnce();
     await delay(300);
-    if (tmp && fs.existsSync(tmp)) { await delay(800); cleanupDir(); }
+    if (tmp && fs.existsSync(tmp)) { await delay(800); await cleanupDirAsync(); }
   }
   try {
     tmp = fs.mkdtempSync(path.join(os.tmpdir(), tag + '-'));

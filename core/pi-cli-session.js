@@ -139,12 +139,12 @@ class PiCliSession extends EventEmitter {
   bind(row) {
     if (this.options.resumeId && !this.threadId && row.sessionId !== this.options.resumeId) throw new Error('pi 恢复身份不一致，消息未发送');
     this.threadId = row.sessionId; this.sessionFile = row.sessionFile || null;
-    this.records = []; this.seq = 0; this._trimmedRecords = false;
+    this.records = []; this.seq = 0; this._trimmedRecords = false; this._idCounts = new Map();
     if (modelName(row.model)) this.currentModel = modelName(row.model);
     if (row.thinking) this.currentEffort = row.thinking;
     // 恢复的会话：把 pi 会话文件里已有的消息补进卡片。
     if (this.sessionFile && fs.existsSync(this.sessionFile)) {
-      try { for (const item of readPiSessionMessages(this.sessionFile).messages) capturePiMessage(this, item.message, item.uuid); }
+      try { for (const item of readPiSessionMessages(this.sessionFile).messages) capturePiMessage(this, item.message, this.stableId(item.message) || item.uuid); }
       catch (error) { console.warn('[pi] 读取会话文件失败:', error.message); }
       for (const record of this.records) if (record.status === 'running') record.status = 'completed';
     }
@@ -169,7 +169,8 @@ class PiCliSession extends EventEmitter {
     if (!this.closed) throw new Error('pi 输入界面尚未就绪，消息未发送');
   }
   message(message) {
-    const uuid = 'm' + (++this.seq) + '-' + (Number(message.timestamp) || Date.now());
+    ++this.seq;
+    const uuid = this.stableId(message) || 'm' + this.seq + '-' + Date.now();
     if (message.role === 'user') {
       const text = userText(message.content);
       const pending = this.pending?.text === text ? this.pending : null;
@@ -251,6 +252,16 @@ class PiCliSession extends EventEmitter {
       threadId: this.threadId, turnId: this.runtime.turnId, clientSubmissionId: id, message: '已插话，pi 会在当前步骤结束后收到' };
     return receipt;
   }
+  // 消息身份按「角色 + 时间戳（同一毫秒再加序号）」定：实时收到的和重新 bind 时从会话文件读回的是同一个 id，
+  // 卡片增量合并不会把同一条消息显示两遍（审查 P2：以前实时用 m<序号>、重读用文件里的 id，重新 bind 后重复）。
+  stableId(message) {
+    const at = Number(message?.timestamp);
+    if (!at) return '';
+    this._idCounts ||= new Map();
+    const base = `pi-${message.role || "x"}-${at}`, n = (this._idCounts.get(base) || 0) + 1;
+    this._idCounts.set(base, n);
+    return n > 1 ? `${base}-${n}` : base;
+  }
   readTranscript(options = {}) {
     let source = this.records;
     if (this._trimmedRecords && this.sessionFile && !options.latestTurn && fs.existsSync(this.sessionFile)) {
@@ -267,6 +278,8 @@ class PiCliSession extends EventEmitter {
     }
     let records = options.turnId ? source.filter(r => r.turnId === options.turnId) : source;
     if (options.latestTurn) records = records.slice(-1);
+    // 只要尾部几张卡（实时刷新每次 limit=4）：先截尾部同样多的轮次再投影，不每 1.2 秒把全部轮次重算一遍（一轮至少一张卡，够用）。
+    else if (!options.turnId && Number.isFinite(options.limit) && options.limit > 0 && options.fromTail !== false) records = records.slice(-options.limit);
     // 流式中的半截回复：pi 每 250ms 报一次全文，放成一条临时的 assistant 消息。
     for (const record of records) {
       record.streams ||= new Map();
@@ -326,7 +339,8 @@ function readPiCliRecords(file) {
   const view = Object.create(PiCliSession.prototype);
   EventEmitter.call(view);
   Object.assign(view, { options: {}, records: [], runtime: {}, pendingSteers: [], currentModel: '', _noTrim: true, usageTotals: { input: 0, output: 0, cached: 0, total: 0 } });
-  for (const item of readPiSessionMessages(file).messages) capturePiMessage(view, item.message, item.uuid);
+  // 与实时、重新 bind 用同一套消息 id（stableId），休眠读历史与活会话的卡片 id 一致（第三轮审查 P2）。
+  for (const item of readPiSessionMessages(file).messages) capturePiMessage(view, item.message, view.stableId(item.message) || item.uuid);
   for (const record of view.records) if (record.status === 'running') record.status = 'completed';
   return view;
 }

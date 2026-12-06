@@ -2,6 +2,7 @@
 
 const path = require('path');
 const { isGroupChatMemberRunning } = require('../core/groupchat-running-state.js');
+const { isAiKind } = require('../core/ai-kinds.js');
 const { supportsForkSession } = require('../core/session-capabilities.js');
 const {
   sessionHasCompletedUnread,
@@ -454,7 +455,14 @@ function buildHomeLanes(options = {}) {
     .sort((a, b) => b.lastMessageTime - a.lastMessageTime);
 
   const waiting = items.filter(item => item.waiting && !item.dormant);
-  const running = items.filter(item => item.running && !item.waiting && !item.dormant);
+  // 子任务（Issue #181）：不进侧栏的隐藏会话（如组队派出的 [Team] 成员）正在跑时也算「运行中」，标 subTask，
+  // 与退出前「还有任务在跑」的提醒同一口径；它们只进运行中这一栏，不进「等你」「刚交付」。
+  const subTasks = Array.from(sessionMap.values())
+    .filter(session => session && session.hiddenFromSidebar && !session.meetingId && session.kind !== 'xresearch-run' && session.purpose !== 'xresearch-research'
+      && isAiKind(String(session.kind || '').replace(/-resume$/, '')))
+    .map(session => ({ ...makeSessionItem(session, now), subTask: true }))
+    .filter(item => item.id && item.running && !item.waiting && !item.dormant);
+  const running = items.filter(item => item.running && !item.waiting && !item.dormant).concat(subTasks);
   const delivered = items.filter((item) => {
     if (item.waiting || item.running || item.dormant) return false;
     return item.completedUnread || (item.lastMessageTime > 0 && now - item.lastMessageTime <= RECENT_WINDOW_MS);
@@ -627,7 +635,7 @@ function buildWorklist(snapshot, { tab = null, now = Date.now(), limit = WORKLIS
     tab: active,
     defaultTab: defaultWorklistTab(counts),
     tabs: WORKLIST_TABS.map(t => ({ ...t, count: counts[t.id] })),
-    rows: list.slice(0, limit).map(item => worklistRow(item, active, now)),
+    rows: list.slice(0, limit).map(item => (item.subTask ? { ...worklistRow(item, active, now), subTask: true } : worklistRow(item, active, now))),
     more: Math.max(0, list.length - limit),
   };
 }
@@ -653,12 +661,17 @@ function worklistHtml(worklist) {
   const esc = escapeText;
   const tabs = worklist.tabs.map(t => `<button type="button" role="tab" class="home-worklist-tab" data-home-tab="${t.id}" aria-selected="${t.id === worklist.tab}" tabindex="${t.id === worklist.tab ? 0 : -1}">${esc(t.label)} <span class="home-worklist-count">${t.count}</span></button>`).join('');
   const rows = worklist.rows.length
-    ? worklist.rows.map(row => `<li><button type="button" class="home-worklist-row" data-home-open="${esc(row.id)}" data-home-type="${esc(row.type)}" data-lane="${row.lane}"${row.unread ? ' data-unread="1"' : ''}>`
-      + '<span class="home-worklist-dot" aria-hidden="true"></span>'
-      + `<span class="home-worklist-title">${esc(row.title)}</span>`
-      + (row.folder ? `<span class="home-worklist-folder">${esc(row.folder)}</span>` : '')
-      + `<span class="home-worklist-state">${esc(row.statusText)}</span>`
-      + `<span class="home-worklist-action">${esc(row.action)}</span></button></li>`).join('')
+    ? worklist.rows.map(row => {
+      const inner = '<span class="home-worklist-dot" aria-hidden="true"></span>'
+        + `<span class="home-worklist-title">${esc(row.title)}</span>`
+        + (row.folder ? `<span class="home-worklist-folder">${esc(row.folder)}</span>` : '')
+        + `<span class="home-worklist-state">${esc(row.statusText)}</span>`;
+      // 子任务（Issue #181）：不在侧栏列出的隐藏会话，只计数、悬停看名字，不给「查看」（打开会跳到侧栏里找不到的会话）。
+      if (row.subTask) return `<li><div class="home-worklist-row home-worklist-subtask" data-lane="${row.lane}" title="${esc(`子任务：${row.title}（不在侧栏列出，到派出它的会话里查看）`)}">`
+        + inner + `<span class="home-worklist-action">${esc('子任务')}</span></div></li>`;
+      return `<li><button type="button" class="home-worklist-row" data-home-open="${esc(row.id)}" data-home-type="${esc(row.type)}" data-lane="${row.lane}"${row.unread ? ' data-unread="1"' : ''}>`
+        + inner + `<span class="home-worklist-action">${esc(row.action)}</span></button></li>`;
+    }).join('')
     : `<li class="home-worklist-empty">${esc(EMPTY_TAB_TEXT[worklist.tab] || '')}</li>`;
   return `<div class="home-worklist-head"><div class="home-worklist-tabs" role="tablist" aria-label="工作清单">${tabs}</div>`
     + '<button type="button" class="home-worklist-all" data-home-all>全部会话 ›</button></div>'

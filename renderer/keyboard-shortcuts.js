@@ -190,6 +190,14 @@ function createKeyboardShortcuts({
       void forkActiveSession();
       return;
     }
+    // Ctrl+Shift+M：显示并固定 / 收起功能导航（#159，收起后一键找回）。与 Ctrl+Shift+B 同一口径：捕获阶段、终端与输入框聚焦时也生效。
+    if (e.shiftKey && !e.altKey && (e.key === 'm' || e.key === 'M' || e.code === 'KeyM') && document?.hubNavigation) {
+      e.preventDefault();
+      if (typeof e.stopPropagation === 'function') e.stopPropagation();
+      if (e.repeat) return; // 长按不反复切换
+      document.hubNavigation.toggle();
+      return;
+    }
 
     if (e.key === 'Tab') {
       e.preventDefault();
@@ -337,6 +345,7 @@ function createKeyboardShortcuts({
         ? [{ label: '预览文件或路径', sub: 'Ctrl+O', run: () => openPreviewQuickOpen() }]
         : []),
       { label: '创建当前会话分支', sub: 'Ctrl+Shift+B', run: () => { void forkActiveSession(); } },
+      ...(document.hubNavigation ? [{ label: '显示 / 隐藏功能导航', sub: 'Ctrl+Shift+M', run: () => document.hubNavigation.toggle() }] : []),
       { label: '新建 Claude 会话', sub: 'new', kind: 'claude', run: () => createSession('claude') },
       { label: '新建 Antigravity 会话', sub: 'new', kind: 'gemini', run: () => createSession('gemini') },
       { label: '新建 Codex 会话', sub: 'new', kind: 'codex', run: () => createSession('codex') },

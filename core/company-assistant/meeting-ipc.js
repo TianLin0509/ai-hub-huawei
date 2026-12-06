@@ -1,4 +1,6 @@
 'use strict';
+let desktopSourcesReader = null;
+const desktopSources = () => desktopSourcesReader || (desktopSourcesReader = require('./desktop-sources').createDesktopSourcesReader());
 function createMeetingHandlers(service) {
   const m = service.meetings;
   // 实时字幕服务（core/company-assistant/meeting-caption.js）：第一次用到才加载。
@@ -50,9 +52,11 @@ function createMeetingHandlers(service) {
     'meeting-export': async r => { const file = m.export(r.id); require('electron').shell.showItemInFolder(file); return { ok: true, file }; },
     // 画面被占用时的提示：只读进程名，认出常见录屏、投屏、远程控制软件；从不结束任何进程。
     'meeting-device-holders': async () => ({ ok: true, holders: await require('./meeting-device-holders').listHolders() }),
+    // 在独立小进程里取，不让 desktopCapturer 把整个 Hub 卡住 1–6 秒（core/company-assistant/desktop-sources.js）。
     'meeting-sources': async () => {
-      const sources = await require('electron').desktopCapturer.getSources({ types: ['window', 'screen'], thumbnailSize: { width: 320, height: 180 } });
-      return { ok: true, sources: sources.map(s => ({ id: s.id, name: s.name, thumbnail: s.thumbnail.toDataURL() })) };
+      const { sources, via, helperError } = await desktopSources().read({ types: ['window', 'screen'], thumbnailSize: { width: 320, height: 180 } });
+      if (helperError) console.warn('[meeting] 独立进程取窗口列表失败，改在主进程取：' + helperError);
+      return { ok: true, sources, via };
     },
   };
 }

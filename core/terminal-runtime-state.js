@@ -223,4 +223,5 @@ module.exports = {
   advanceRunningAnimationCandidate,
   classifyTerminalRuntime,
   normalizeLines,
+  CODEAGENT_LIVE_BELOW_MENU_RE,
 };

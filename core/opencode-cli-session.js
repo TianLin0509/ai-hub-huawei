@@ -97,6 +97,8 @@ function buildRecords(messages, { runningId = null } = {}) {
 function cardsFrom(records, options = {}, currentModel = '') {
   let list = options.turnId ? records.filter(r => r.turnId === options.turnId) : records;
   if (options.latestTurn) list = list.slice(-1);
+  // 尾部取卡先截同样多的轮次再投影（实时刷新每次 limit=4，审查 P2：以前每次全量投影、没有上限）。
+  else if (!options.turnId && Number.isFinite(options.limit) && options.limit > 0 && options.fromTail !== false) list = list.slice(-options.limit);
   const cards = claudeTranscriptTurns(list).map(card => {
     const record = list.find(r => r.userMessageId === (card.userMessageId || card.id));
     const identity = { providerTurnId: record?.turnId || null, clientSubmissionId: record?.submissionId || null };

@@ -107,7 +107,15 @@ if (args[0] === 'serve') {
   return;
 }
 const out = text => process.stdout.write(text);
-const prompt = () => out('\x1b[2J\x1b[H  CodeAgent (fake)\r\n\r\n> Anything I can assist you with?\r\n');
+// CODEAGENT_POOL_FAKE_SCREEN_EXTRA_FILE：输入框上方多画几行（模拟上一轮回答里恰好写着「切换模型」「Select model」之类的字样）；
+// CODEAGENT_POOL_FAKE_STATUS_LINE=1：输入框下画公司实录那样的状态栏「… (Cycle shift+tab) | <当前模型>      @  ✲  ↵  ▷」。
+const screenExtra = () => { try { return fs.readFileSync(process.env.CODEAGENT_POOL_FAKE_SCREEN_EXTRA_FILE, 'utf8').split(/\r?\n/).filter(Boolean).map(line => line + '\r\n').join(''); } catch { return ''; } };
+const statusLine = () => {
+  if (process.env.CODEAGENT_POOL_FAKE_STATUS_LINE !== '1') return '';
+  let model = ''; try { model = sessionModel; } catch { model = ''; } // 启动时第一次画还没定义
+  return `  Bypass (Cycle shift+tab) | ${model || 'fixture'}      @  ✲  ↵  ▷\r\n`;
+};
+const prompt = () => out('\x1b[2J\x1b[H  CodeAgent (fake)\r\n\r\n' + screenExtra() + '> Anything I can assist you with?\r\n' + statusLine());
 function menu() {
   const models = accountModels(true);
   out('\x1b[2J\x1b[H  Select model    ✕\r\n\r\n  Built-in\r\n');
@@ -151,6 +159,8 @@ function launchSettingsModel() {
   try { return String(JSON.parse(fs.readFileSync(args[settingsAt + 1], 'utf8')).model || '').trim(); } catch { return ''; }
 }
 let sessionModel = launchSettingsModel(), menuOpen = false, menuCursor = 0, pendingEsc = null, pendingKeys = '';
+const stuckPickMs = Number(process.env.CODEAGENT_POOL_FAKE_STUCK_PICK_MS || 0);
+let stuckUntil = 0;
 function drawMenu() {
   const models = accountModels(true);
   out('\x1b[2J\x1b[H  Select model    ✕\r\n\r\n  Built-in\r\n');
@@ -169,13 +179,20 @@ function handleKeys(chunk) {
     const partial = /\x1b\[?$/.exec(keys);
     if (partial) {
       pendingKeys = partial[0]; keys = keys.slice(0, partial.index);
-      pendingEsc = setTimeout(() => { pendingEsc = null; pendingKeys = ''; menuOpen = false; prompt(); }, 150);
+      pendingEsc = setTimeout(() => { pendingEsc = null; pendingKeys = '';
+        if (Date.now() < stuckUntil) { if (process.env.CODEAGENT_POOL_FAKE_KEYLOG) fs.appendFileSync(process.env.CODEAGENT_POOL_FAKE_KEYLOG, JSON.stringify({ swallowedEsc: true }) + '\n'); return; }
+        menuOpen = false; prompt(); }, 150);
     }
     const models = accountModels(true);
     for (const key of keys.match(/\x1b\[[AB]|\x1b|\r|\n|./gs) || []) {
       if (key === '\x1b[B') { menuCursor = Math.min(models.length - 1, menuCursor + 1); drawMenu(); }
       else if (key === '\x1b[A') { menuCursor = Math.max(0, menuCursor - 1); drawMenu(); }
+      else if ((key === '\r' || key === '\n') && stuckPickMs > 0) {
+        // CODEAGENT_POOL_FAKE_STUCK_PICK_MS（Issue #176）：回车后 CLI 迟迟不回输入框，菜单一直画着，这段时间里的 Esc 被吞掉；过了这段再按 Esc 才关。
+        sessionModel = models[menuCursor]; stuckUntil = Date.now() + stuckPickMs; drawMenu();
+      }
       else if (key === '\r' || key === '\n') { sessionModel = models[menuCursor]; menuOpen = false; prompt(); out(`  ⎿  Set model to ${sessionModel}\r\n`); }
+      else if (key === '\x1b' && Date.now() < stuckUntil) { if (process.env.CODEAGENT_POOL_FAKE_KEYLOG) fs.appendFileSync(process.env.CODEAGENT_POOL_FAKE_KEYLOG, JSON.stringify({ swallowedEsc: true }) + '\n'); }
       else if (key === '\x1b') { menuOpen = false; prompt(); }
     }
     return;

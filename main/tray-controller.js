@@ -8,7 +8,9 @@
 //   { pending(): bool, ask(win): 'tray' | 'quit' | 'cancel', remember(tray: bool) }
 // busyClose（Issue #24，2026-12-01）：没开「最小化到托盘」时点关闭，若有会话正在回答，先问一次
 // 「最小化到托盘，任务继续（推荐）/ 仍然退出 / 取消」；没有会话在回答照旧直接关（与以前一致，不多弹窗）。
-//   busyClose.list() → 正在回答的会话 [{ title }]；busyClose.ask(win, list) → 'tray' | 'quit' | 'cancel'。
+//   busyClose.list() → 正在回答的会话 [{ title }]；busyClose.ask(win, list, { allowTray }) → 'tray' | 'quit' | 'cancel' | 'wait'。
+// Issue #181（2026-12-06）：多一个「等它们答完再退出」（'wait' → busyClose.wait('quit')，见 main/quit-guard.js）；
+// 托盘「退出」以前直接退，现在也先问（没有在跑的照旧直接退）。
 function createTrayController({ Tray, Menu, getIcon, getMainWindow, focusWindow, quit, isEnabled, canNotify = () => true, closeChoice = null, busyClose = null, logger = console, title = 'AI Hub' }) {
   let tray = null;
   let quitting = false;
@@ -20,7 +22,7 @@ function createTrayController({ Tray, Menu, getIcon, getMainWindow, focusWindow,
     tray.setContextMenu(Menu.buildFromTemplate([
       { label: `打开 ${title}`, click: () => focusWindow() },
       { type: 'separator' },
-      { label: `退出 ${title}`, click: () => { quitting = true; quit(); } },
+      { label: `退出 ${title}`, click: () => requestQuit() },
     ]));
     tray.on('click', () => focusWindow());
     tray.on('double-click', () => focusWindow());
@@ -60,14 +62,41 @@ function createTrayController({ Tray, Menu, getIcon, getMainWindow, focusWindow,
     return choice === 'tray' ? 'tray' : 'quit';
   }
 
-  // 有会话正在回答时退出前问一次。返回 'tray'（只这一次藏到托盘，不改设置）、'quit' 或 'cancel'。
-  function askBusyClose(win) {
+  // 有会话正在回答时退出前问一次。返回 'tray'（只这一次藏到托盘，不改设置）、'quit'、'wait'（等答完再退）或 'cancel'。
+  function askBusyClose(win, { allowTray = true } = {}) {
     if (!busyClose) return 'quit';
     let list = [];
     try { list = busyClose.list() || []; } catch (_) { list = []; }
     if (!list.length) return 'quit';
-    try { return busyClose.ask(win, list) || 'cancel'; }
+    let choice;
+    try { choice = busyClose.ask(win, list, { allowTray }) || 'cancel'; }
     catch (error) { logger.warn?.('[tray] 会话在回答的关窗确认没弹出来，按原样退出：', error && error.message); return 'quit'; }
+    // 等待器没接上（老调用方）：不能假装在等，按取消处理，让用户再选。
+    // 除了「等」以外的选择（取消、最小化到托盘、仍然退出）都把已在进行的等待停掉：
+    // 否则藏到托盘后任务答完会静默退出，或「取消」了却到点照样退。
+    if (choice !== 'wait') { try { busyClose.cancelWait?.(); } catch (_) { /* 没在等就没什么可取消 */ } }
+    if (choice === 'wait') {
+      if (typeof busyClose.wait !== 'function') return 'cancel';
+      try { busyClose.wait('quit'); } catch (error) { logger.warn?.('[tray] 等答完再退出没开始：', error && error.message); return 'cancel'; }
+    }
+    return choice;
+  }
+
+  // 托盘「退出」：没有在跑的直接退；有就把窗口叫出来再问（等待进度显示在窗口里）。
+  function requestQuit() {
+    if (quitting) { quit(); return 'quit'; }
+    const win = getMainWindow();
+    let busy = 'quit';
+    if (busyClose) {
+      let list = [];
+      try { list = busyClose.list() || []; } catch (_) { list = []; }
+      if (list.length) {
+        try { focusWindow(); } catch (_) { /* 叫不出窗口也照样问 */ }
+        busy = askBusyClose(win && !win.isDestroyed() ? win : null, { allowTray: false });
+      }
+    }
+    if (busy === 'quit') { quitting = true; quit(); }
+    return busy;
   }
 
   // 主窗口 close 事件里先问它：返回 true 表示已藏到托盘（或用户取消了关闭），调用方别再走退出流程。
@@ -81,7 +110,7 @@ function createTrayController({ Tray, Menu, getIcon, getMainWindow, focusWindow,
       if (choice === 'cancel') return true;
       if (choice !== 'tray' || !isEnabled()) {
         const busy = askBusyClose(win);
-        if (busy === 'cancel') { event.preventDefault(); return true; }
+        if (busy === 'cancel' || busy === 'wait') { event.preventDefault(); return true; }
         if (busy !== 'tray') return false;
         once = true;
       }
@@ -100,6 +129,7 @@ function createTrayController({ Tray, Menu, getIcon, getMainWindow, focusWindow,
     sync,
     refresh,
     interceptClose,
+    requestQuit,
     markQuitting() { quitting = true; },
     resetQuitting() { quitting = false; },
     dispose: destroyTray,

@@ -573,6 +573,124 @@ async function closeModelMenu({ readLines, write, pause = sleep, now = Date.now,
   return { ok: false, reason: 'menu-close-unconfirmed' };
 }
 
+// 第一轮关菜单没确认时的补救（Issue #176，2026-12-05 同事：选了 GLM 之后 CodeAgent 迟迟没回到输入框，Hub 只按过一次 Esc 就放弃，
+// 让用户自己去后台终端退菜单）。CLI 换模型后可能还在重画、弹「Switch model?」确认，或第一下 Esc 被吞：
+// 画面上认得出带标题的模型菜单或「Switch model?」确认框（与 beforePrompt 同口径 modelDialogVisible，不认散落的菜单字样）且画面已停住时，
+// 每隔一段再按一次 Esc（最多 maxEsc 次）；底部 8 行像在回答中（esc to interrupt）或弹着权限确认时一个 Esc 都不按
+// （审查 P1：正文恰好提到「切换模型」或权限框带 ↑↓ 时，Esc 会中断回合或取消确认）；
+// 菜单关了但输入行留着「/model」就退格清掉；认不出、也没有菜单痕迹的画面只等不按（免得在普通输入框上连按 Esc 触发别的功能）。
+// 普通输入框稳定出现就算恢复。返回 { ok, escs, lines }。
+const MODEL_RECOVER_MS = 20000;
+const BEFORE_PROMPT_RECOVER_MS = 10000;
+const MENU_HANDS_OFF_MS = 5000;
+// 退菜单补救的进度：主进程把它并进 CodeAgent 准备进度条（main/ipc/session-handlers.js sendLaunchPhase 的 menu 一步）。
+function menuPhase(manager, sid, phase) { try { manager.emit?.('codeagent-launch-phase', { sessionId: sid, phase }); } catch { /* 只是进度显示 */ } }
+// 同一会话的发送前补救只跑一份：连点两次发送时第二次等第一次补救完再看屏幕，不并发按 Esc（审查 P2）。
+const menuRecoveries = new Map();
+// 运行态与执行代次（审查 P1-2）：会话在回答中（主进程回合登记或终端画面判成 running），或会话已被重拉/关闭，Hub 不按 Esc。
+// 回合标记在 Stop 之后最长约 30 秒才收口（core/stop-pending-settle.js），刚答完就切模型时它还亮着（绿区实测：补救因此一直不按，切换拖到 70 秒）。
+// 所以画面明确判成「停在模型菜单」（菜单占着输入区，CLI 不可能同时在回答）时以画面为准；判不出时回合标记亮着就不按。
+// allowStaleTurn：只给 pickModel 刚由 Hub 敲了 /model 的那次收尾补救用——那时回合标记亮着只可能是 Stop 后未收口的残留；
+// 发送前检查（用户可能在回合中插话）一律回合标记亮着就不按（第三轮审查）。
+function canPressEsc(manager, sid, kind, lines, execution, { allowStaleTurn = false } = {}) {
+  // 拿不到执行代次（会话对象不在）就不按（第三轮审查）。
+  if (!execution) return false;
+  let runtime = null;
+  try { runtime = require('./terminal-runtime-state').classifyTerminalRuntime(kind || manager.getSession?.(sid)?.kind || 'codeagent', lines); } catch { runtime = null; }
+  if (runtime?.state === 'running') return false;
+  // 只有菜单真在底部实时区域（strictModelMenu 已含底部判定）才以画面为准、不看回合标记（第三轮审查：classifyCodeAgent
+  // 用的是宽松的 modelDialogVisible，正文里的伪菜单块也会被判成 waiting）。
+  const menuOnScreen = runtime?.state === 'waiting' && runtime?.reason === 'codeagent-model-menu' && strictModelMenu(lines);
+  if (manager.isAgentTurnActive?.(sid) === true && !(allowStaleTurn && menuOnScreen)) return false;
+  return sameExecution(execution, manager, sid);
+}
+// CLI 正在回答（底栏「esc to interrupt」）或弹着权限/工具确认框：这时按 Esc 会中断回合或取消确认。
+const BUSY_OR_PERMISSION = /补充指令|^\s*(?:[│┃]\s*)?(?:[⠀-⣿✻✶✳✢·*]\s*)?Running\b|Proceed with|\bApprove\b|是否继续|是否同意|\[(?:y\/N|Y\/n|y\/n)\]|\(y\/n\)|esc to (?:interrupt|cancel)|ctrl\+c to interrupt|按\s*esc\s*(?:中断|打断|取消)|Do you want to (?:proceed|make this edit|allow|create|run)|\bAllow\b[^\n]*\?|是否允许|允许.*执行/im;
+// 只认「认真的」模型菜单：带标题且能解析出选项的菜单、「Switch model?」确认框，或同屏既有菜单标题行又有菜单底栏；
+// 正文里单独一行「Select model」、散落的「切换模型」「↑↓」都不算（审查 P1-2）。
+// 菜单必须在终端底部的实时区域（第三轮审查：回答正文里可能有完整的「伪菜单块」——标题、编号模型行、底栏一应俱全，
+// 例如 CodeAgent 讲解菜单或 cat 测试夹具）：菜单底栏（或确认框的最后一个选项）落在最后 4 个非空行内，
+// 它下面至多再有 1 行、且不是输入框、Running 行、状态栏或权限确认；标题在底栏之前。
+const PROMPT_OR_STATUS_LINE = /^\s*(?:[│┃]\s*)?[─\s]*[❯›>]\s|\(Cycle shift\+tab\)|\|\s*[^|@│]+?\s{2,}@\s|\? for shortcuts/;
+// 菜单底栏：窄终端会把「Navigate ↑ ↓ | … | Select enter |」和「Back esc」折成两行（终审复现画面）；返回底栏最后一行的下标。
+const FOOTER_START = /Navigate\s*↑\s*↓/;
+function footerEnd(rows) {
+  for (let i = rows.length - 1; i >= 0; i -= 1) {
+    if (CODEAGENT_MENU_FOOTER.test(rows[i])) return i;
+    if (i > 0 && FOOTER_START.test(rows[i - 1]) && !CODEAGENT_MENU_FOOTER.test(rows[i - 1]) && CODEAGENT_MENU_FOOTER.test(rows[i - 1] + ' ' + rows[i])) return i;
+  }
+  return -1;
+}
+// 菜单里的编号行、光标行（「❯ 1. GLM…」）：不是输入框，判断「菜单下面是不是活的输入区」时跳过。
+const MENU_ROW = /^\s*(?:[│┃]\s*)?[❯›>]?\s*\d+\.\s/;
+function menuAtBottom(screen, endPattern, titlePattern) {
+  const rows = screen.filter(line => line.trim());
+  const endAt = typeof endPattern === 'function' ? endPattern(rows) : rows.findLastIndex(line => endPattern.test(line));
+  if (endAt < 0 || endAt < rows.length - 4) return false;
+  const below = rows.slice(endAt + 1);
+  const live = require('./terminal-runtime-state').CODEAGENT_LIVE_BELOW_MENU_RE;
+  if (below.length > 1 || below.some(line => live.test(line) || PROMPT_OR_STATUS_LINE.test(line) || BUSY_OR_PERMISSION.test(line))) return false;
+  const titleAt = rows.findLastIndex(line => titlePattern.test(line));
+  return titleAt >= 0 && titleAt < endAt;
+}
+// 菜单字样埋在输出里：宽松判定认它是菜单，但它不在底部，而且它下面已经是活的输入框、运行行或状态栏
+// （回答正文里讲解菜单、cat 测试夹具）。发送前检查不把这种画面当「仍在模型菜单」拦下（第三轮审查反例 b）。
+function menuBuriedInOutput(lines) {
+  const screen = Array.isArray(lines) ? lines : String(lines || '').split(/\r?\n/);
+  if (!modelDialogVisible(screen) || strictModelMenu(screen)) return false;
+  const rows = screen.filter(line => line.trim());
+  // 只拿底栏当锚点（终审：以前底栏认不出就退到标题，标题下的光标行「❯ 1. …」被当成输入框，真菜单被判成「埋在输出里」）。
+  // 认不出底栏就不算埋住（按菜单拦下，宁可不发也不把正文打进菜单）；底栏的折行续行、菜单编号行都跳过。
+  const start = rows.findLastIndex(line => FOOTER_START.test(line));
+  if (start < 0) return false;
+  const live = require('./terminal-runtime-state').CODEAGENT_LIVE_BELOW_MENU_RE;
+  const below = rows.slice(start + 1).filter((line, index) => !MENU_ROW.test(line)
+    && !(index === 0 && /\b(?:esc|enter)\b/i.test(line) && !/^\s*(?:[│┃]\s*)?[❯›>]/.test(line)));
+  return below.some(line => live.test(line) || PROMPT_OR_STATUS_LINE.test(line));
+}
+function strictModelMenu(lines) {
+  const screen = Array.isArray(lines) ? lines : String(lines || '').split(/\r?\n/);
+  const confirmAtBottom = !!require('./cli-model-command').parseClaudeModelSwitchConfirmation(screen.join('\n'))
+    && menuAtBottom(screen, /\d+\.\s*No, go back/, /Switch model\?/);
+  if (confirmAtBottom) return true;
+  if (!menuAtBottom(screen, footerEnd, CODEAGENT_MENU_TITLE)) return false;
+  return !!parsePicker(screen, { requireTitle: true, allowNoCursor: true }) || screen.some(line => CODEAGENT_MENU_TITLE.test(line));
+}
+// 按 Esc 前的统一守卫：认真的模型菜单 + 底部不像在回答或权限确认 + 调用方的运行态与执行代次检查（canPress）。
+function escAllowed(lines, canPress) {
+  if (!strictModelMenu(lines)) return false;
+  if (BUSY_OR_PERMISSION.test(lines.filter(line => line.trim()).slice(-8).join('\n'))) return false;
+  return typeof canPress === 'function' ? !!canPress(lines) : true;
+}
+async function recoverModelMenu({ readLines, write, pause = sleep, now = Date.now, timeoutMs = MODEL_RECOVER_MS, escEveryMs = 2000, settleMs = 600, maxEsc = 4, canPress = null, giveUpMs = 4000 }) {
+  const deadline = now() + timeoutMs;
+  let lastKeyAt = -Infinity, previous = null, changedAt = now(), readySince = null, escs = 0, cleared = false, lines = [];
+  while (now() < deadline) {
+    lines = await readLines();
+    const text = withoutAnnouncement(lines).join('\n');
+    if (text !== previous) { previous = text; changedAt = now(); }
+    if (promptInputReady(lines)) {
+      if (readySince === null) readySince = now();
+      if (now() - readySince >= MODEL_FRAME_STABLE_MS) return { ok: true, escs, lines };
+    } else {
+      readySince = null;
+      const menu = escAllowed(lines, canPress);
+      // 提前收尾（审查 P2）：Esc 已按满还没回来，或按过 Esc 后菜单已不在、却迟迟认不出输入框，不再干等到超时。
+      if (escs >= maxEsc && now() - lastKeyAt >= giveUpMs) return { ok: false, escs, lines, reason: 'esc-exhausted' };
+      if (escs > 0 && !modelDialogVisible(lines) && now() - lastKeyAt >= giveUpMs + 1000) return { ok: false, escs, lines, reason: 'menu-gone' };
+      const settled = now() - changedAt >= settleMs && now() - lastKeyAt >= escEveryMs;
+      if (!menu && !cleared && modelCommandLeftInInput(lines)) {
+        for (let i = 0; i < 12; i += 1) { write('\x7f'); await pause(30); }
+        cleared = true; lastKeyAt = now();
+      } else if (menu && settled && escs < maxEsc) {
+        write('\x1b'); escs += 1; lastKeyAt = now();
+      }
+    }
+    await pause(120);
+  }
+  return { ok: false, escs, lines };
+}
+
 // Only the hidden background probe may promote a traversed list to complete.
 async function collectModelMenu({ lines, readLines, write, revision, pause = sleep, now = Date.now, timeoutMs = MODEL_COLLECT_TIMEOUT_MS }) {
   let picker = parsePicker(lines, { allowNoCursor: true });
@@ -807,7 +925,7 @@ async function pickModel({ manager, sid, kind, modelId, provider = '', providerL
   const nameMatch = require('./model-name-match');
   const accountKey = () => manager.getSession?.(sid)?.codeagentPoolAccount || 'personal';
   const log = fields => require('./codeagent-models').appendModelLog(dataDir, { session: String(sid).slice(0, 8), model: modelId, ...fields });
-  let substituted = null, catalogCache = null;
+  let substituted = null, catalogCache = null, routeDisambiguated = false;
   // 已知目录：账号 serve 清单里的 id ↔ 菜单显示名；读不到就当空目录。
   const catalogRows = () => {
     if (catalogCache) return catalogCache;
@@ -944,14 +1062,14 @@ async function pickModel({ manager, sid, kind, modelId, provider = '', providerL
         // 完整清单已知同名多供应商，即使当前屏只露出一组，也不能取它。
         const group = defaultGroup(picker);
         if (!group) return { ...(await fail(`多个供应商都有 ${modelId}，请在助理设置或模型列表中选择供应商`)), requiresGroupSelection: true };
-        route.provider = group;
+        route.provider = group; routeDisambiguated = true;
         target = findTarget(picker, label, route);
       }
     }
     if (!provider && picker.rows.filter(row => exactLabel(row.label, label)).length > 1) {
       target = findTarget(picker, label, route);
       if (target < 0) return { ...(await fail(`多个分组都有 ${modelId}，无法确认账号默认分组，请在模型列表中重新选择带分组的项`)), requiresGroupSelection: true };
-      route.provider = picker.rows[target].group;
+      route.provider = picker.rows[target].group; routeDisambiguated = true;
     }
     const searchOffscreen = () => findOffscreenTarget({ picker, screen, manager: keys, sid, label, route, relaxUnique,
         reopenMenu: async () => {
@@ -1073,7 +1191,10 @@ async function pickModel({ manager, sid, kind, modelId, provider = '', providerL
   // 只有同一个会话、开始以来没有用户按键、输入行是空的，才由 Hub 重开菜单再选；否则一个键都不再写。
   const startedAt = Date.now();
   const execution = sessionExecution(manager, sid);
-  const modelBefore = statusModel(await screen.lines().catch(() => []));
+  const linesAtStart = await screen.lines().catch(() => []);
+  const modelBefore = statusModel(linesAtStart);
+  // Hub 敲 /model 之前输入框是空闲的普通输入框：只有这样，收尾时亮着的回合标记才能当成 Stop 后的残留（终审：回答末尾恰好是伪菜单块时不能放宽）。
+  const idleBeforeModel = promptInputReady(linesAtStart);
   let handsOff = false;
   // 每次实际按键前、以及收尾时都核一次：用户在终端里按过键，或会话被重拉/关闭，Hub 就不再写任何键。
   const seqAtStart = userInputSeq(sid);
@@ -1139,6 +1260,30 @@ async function pickModel({ manager, sid, kind, modelId, provider = '', providerL
           for (let i = 0; i < 12; i += 1) { keys.writeToSession(sid, '\x7f'); await sleep(30); }
           ready = await waitForInput(screen);
         }
+        // 还没回到输入框：再耐心补救一轮（隔一会儿重按 Esc、清残留），不让用户去后台终端退菜单（Issue #176）。
+        if (!ready.value && attempted) {
+          // 补救最长约 20 秒：输入框上方的准备进度条写「退出模型菜单…」和已用秒数（绝不「没有响应」，审查 P2）。
+          menuPhase(manager, sid, 'menu-recovering');
+          let recovered;
+          try { recovered = await recoverModelMenu({ readLines: () => screen.lines(), write: key => keys.writeToSession(sid, key), canPress: lines => canPressEsc(manager, sid, kind, lines, execution, { allowStaleTurn: idleBeforeModel }) }); }
+          finally { menuPhase(manager, sid, 'menu-recovered'); }
+          log({ event: 'pick-recover', ok: recovered.ok, escs: recovered.escs });
+          if (recovered.ok) ready = { value: true };
+        }
+        // 回到输入框后看状态栏的当前模型：选中后只是没等到输入框、而状态栏已经是目标模型，就是切成了（只认这一种失败，别的照旧算失败）。
+        const after = await screen.lines().catch(() => []);
+        const cliModel = statusModel(after);
+        // 只用于点名了具体模型、没指定供应商的选择（审查 P1-3）：「菜单第一个」没有名字可比；状态栏只显示裸名，同名多供应商分不清，不当成切成。
+        // 多供应商消歧时 Hub 自己定的分组（routeDisambiguated）同样排除；相近替代（substituted）按替代后的名字比，并带回替代信息，
+        // 否则调用方丢掉替代提示、把不存在的原模型记成当前模型（第三轮审查 P1-3）。
+        if (ready.value && cliModel && !first && !provider && !providerLabel && !routeDisambiguated && !result?.ok && /^选中后未确认恢复普通输入框/.test(String(result?.message || ''))
+          && [substituted ? substituted.to : modelId, label].some(name => squash(name) && squash(cliModel) === squash(name))) {
+          result = { ...result, ok: true, mode: result?.mode || 'session', confirmed: 'status-line', message: '', provider: '',
+            ...(keepDefault ? { keptDefault: true } : {}),
+            ...(substituted ? { substituted: { ...substituted, id: idForLabel(substituted.to) } } : {}) };
+          log({ event: 'pick-confirmed-by-status', cliModel });
+        }
+        if (cliModel) result = { ...result, cliModel };
         // inputUsable：认不出普通输入框（旧版 CodeAgent 画面不同，见 screenHasContent），但菜单已关、输入行没留着「/model」。
         // 自动会话据此照常把问题发出去（main/ipc/session-handlers.js runCodeAgentPick）；用户会话仍按 inputReady 处理。
         result = { ...result, inputReady: !!ready.value, inputUsable: !!ready.value || inputUsableAfterPick(await screen.lines(), manager.getSession?.(sid)) };
@@ -1164,7 +1309,7 @@ async function pickModel({ manager, sid, kind, modelId, provider = '', providerL
     require('./codeagent-models').appendModelLog(dataDir, { event: 'pick-menu-failed', session: String(sid).slice(0, 8), model: modelId, error: result.message });
     const pickFailure = pickFailureKind(result);
     result = { ...result, technicalReason: result.message, pickFailure,
-      message: result.requiresGroupSelection ? result.message : result.nameFallback || pickFailureMessage(pickFailure, modelId) };
+      message: result.requiresGroupSelection ? result.message : result.nameFallback || pickFailureMessage(pickFailure, modelId, result) };
   }
   return menu ? { ...result, menu } : result;
 }
@@ -1182,8 +1327,10 @@ function pickFailureKind(result) {
   if (/^选中后未确认恢复普通输入框|^CodeAgent 回显选中的不是|^CodeAgent 把默认模型改成了/.test(reason)) return 'unconfirmed';
   return 'mismatch';
 }
-function pickFailureMessage(kind, modelId) {
+function pickFailureMessage(kind, modelId, result = {}) {
   if (kind === 'absent') return `CodeAgent 模型菜单里没有 ${modelId}，这个账号可能没开通它；请换一个菜单里有的模型`;
+  // 菜单已退出、输入框可用（Issue #176 修后多数情况）：不再叫用户去后台，说清现在用的是哪个模型、可以直接发。
+  if (kind === 'unconfirmed' && result.inputReady) return `已在 CodeAgent 模型菜单里选了 ${modelId}，但没看到它确认切换；菜单已退出，现在用的是 ${result.cliModel || 'CodeAgent 当前的模型'}，可以直接发消息`;
   if (kind === 'unconfirmed') return `已在 CodeAgent 模型菜单里选了 ${modelId}，但没等到它回到输入框；请点「打开后台」看一眼终端`;
   return `Hub 没能在 CodeAgent 模型菜单里自动选中 ${modelId}（菜单没对上，不一定是账号没有这个模型）；请点「打开后台」在菜单里手动选一次`;
 }
@@ -1195,12 +1342,18 @@ let queue = Promise.resolve();
 function notSent(message, code = 'codeagent-model-pick-failed') {
   return Object.assign(new Error(message), { notSent: true, code });
 }
-function failureMessage(result, inputReady) {
+// 发送前已经替用户退过菜单、没成功：说清按了几次，请他去后台看，不再劝「重发」（审查 P2：别循环劝重发）。
+function recoveryFailedMessage(recovered) {
+  const tried = recovered?.escs ? `Hub 已替你按了 ${recovered.escs} 次 Esc，` : '';
+  return `CodeAgent 终端还停在模型菜单里，${tried}没能退出，本条消息未发送；请点“后台”看一眼终端，退出菜单后再发送。`;
+}
+function failureMessage(result, inputReady, { resend = true } = {}) {
   if (result?.loginRequired) return result.message;
   const reason = require('./message-text').reasonText(result?.message, '所选模型未完成切换');
   return inputReady
     ? `${reason}。普通输入框已恢复，本条消息未发送；再次发送将沿用 CodeAgent 当前模型，也可以先重新选择模型。`
-    : `${reason}。本条消息未发送；请点“后台”退出模型菜单，恢复普通输入框后再发送，或重新选择模型。`;
+    : resend ? `${reason}。本条消息未发送；直接点「重发」，Hub 会先退出模型菜单再发（沿用 CodeAgent 当前模型）；仍不行再点“后台”看一眼终端。`
+      : `${reason}。本条消息未发送；请点“后台”看一眼终端，退出模型菜单后再发送，或重新选择模型。`;
 }
 // 同一时间只做一次：回车方式会改写共用的默认模型，几个会话并发选会互相覆盖快照。
 function schedulePick(sid, task) {
@@ -1279,8 +1432,30 @@ async function beforePrompt(manager, sid, { allowUnready = false, isChoiceDialog
     rejectPending();
     // 真实 SessionManager 都有屏幕快照；精简替身仍可用当前输出检查已知菜单。
     screen = typeof manager.getSessionBufferSnapshot === 'function' ? await openSessionScreen(manager, sid) : null;
-    const lines = screen ? await screen.lines() : String(manager.getSessionBuffer?.(sid) || '').split(/\r?\n/);
+    let lines = screen ? await screen.lines() : String(manager.getSessionBuffer?.(sid) || '').split(/\r?\n/);
     rejectPending();
+    // 用户点了发送（或「重发」），终端却还停在模型菜单里（上次选模型没收好尾，Issue #176）：Hub 先替他按 Esc 退出菜单、
+    // 确认回到普通输入框再照发这条，不让他去后台终端。最近几秒用户自己在终端里按过键（可能正在菜单里挑）就不动。
+    let recoveredMenu = null;
+    if (screen && menuRecoveries.has(sid)) {
+      await menuRecoveries.get(sid).catch(() => {});
+      lines = await screen.lines();
+    }
+    if (screen && strictModelMenu(lines) && !userInputSince(sid, Date.now() - MENU_HANDS_OFF_MS) && typeof manager.writeToSession === 'function') {
+      const seq = userInputSeq(sid), execution = sessionExecution(manager, sid);
+      menuPhase(manager, sid, 'menu-recovering');
+      const run = recoverModelMenu({ readLines: () => screen.lines(), timeoutMs: BEFORE_PROMPT_RECOVER_MS,
+        canPress: frame => canPressEsc(manager, sid, '', frame, execution), write: key => {
+        if (userInputSeq(sid) !== seq) throw Object.assign(new Error('user-took-over'), { tookOver: true });
+        manager.writeToSession(sid, key);
+      } }).catch(error => ({ ok: false, escs: 0, error }));
+      menuRecoveries.set(sid, run);
+      try { recoveredMenu = await run; }
+      finally { if (menuRecoveries.get(sid) === run) menuRecoveries.delete(sid); menuPhase(manager, sid, 'menu-recovered'); }
+      rejectPending();
+      lines = await screen.lines();
+      try { require('./codeagent-models').appendModelLog(require('./data-dir').getHubDataDir(), { event: 'menu-recover-before-send', session: String(sid).slice(0, 8), ok: !!recoveredMenu.ok, escs: recoveredMenu.escs }); } catch { /* 只是日志 */ }
+    }
     if (loginRequired(lines, manager.getSession?.(sid))) {
       const message = 'CodeAgent 尚未登录或登录已过期，本条消息未发送。请点击「登录」，完成后再发送。';
       manager.emit?.('session-notice', { sessionId: sid, level: 'warning', persistent: true, action: 'codeagent-login', message });
@@ -1288,7 +1463,8 @@ async function beforePrompt(manager, sid, { allowUnready = false, isChoiceDialog
     }
     const failure = failures.get(sid);
     const inputReady = promptInputAvailable(lines);
-    const menuOpen = modelDialogVisible(lines);
+    const buried = menuBuriedInOutput(lines);
+    const menuOpen = modelDialogVisible(lines) && !buried;
     // 选择框只看当前屏幕：整段历史里启动时出现过的框不算（旧版启动弹过一次框，之后会一直被当成还开着）。
     const choiceOpen = !inputReady && typeof isChoiceDialog === 'function' && !!isChoiceDialog(lines.join('\n'));
     const usable = inputReady || (!menuOpen && !choiceOpen && screenHasContent(lines));
@@ -1300,11 +1476,16 @@ async function beforePrompt(manager, sid, { allowUnready = false, isChoiceDialog
           message: `${require('./message-text').reasonText(failure.result?.message, '自动选择模型没成功')}。输入框已恢复，本条消息将沿用 CodeAgent 当前模型发送；也可以重新选择模型。` });
       } else {
         failure.reported = true;
-        throw notSent(failureMessage(failure.result, usable));
+        throw notSent(recoveredMenu && !recoveredMenu.ok ? recoveryFailedMessage(recoveredMenu) : failureMessage(failure.result, usable, { resend: false }));
       }
     }
-    if (menuOpen) throw notSent(
-      'CodeAgent 当前仍在模型选择界面，本条消息未发送；请点“后台”退出菜单，恢复普通输入框后再发送。', 'codeagent-model-menu-open');
+    if (recoveredMenu?.ok && !failure) {
+      const cliModel = statusModel(lines);
+      manager.emit?.('session-notice', { sessionId: sid, level: 'info',
+        message: `CodeAgent 终端还停在模型菜单里，Hub 已替你退出菜单，这条照常发送${cliModel ? `（现在用的是 ${cliModel}）` : ''}。` });
+    }
+    if (menuOpen) throw notSent(recoveredMenu && !recoveredMenu.ok ? recoveryFailedMessage(recoveredMenu)
+      : 'CodeAgent 当前仍在模型选择界面，本条消息未发送；请点“后台”退出菜单，恢复普通输入框后再发送。', 'codeagent-model-menu-open');
     if (choiceOpen) throw notSent(
       'CodeAgent 正在等你在终端里做选择，本条消息未发送；请点“后台”处理完后再发送。', 'cli-choice-pending');
     if (!usable && !allowUnready) throw notSent(
@@ -1322,6 +1503,9 @@ module.exports = {
   waitQuiet,
   waitForInput,
   noteUserInput,
+  userInputSince,
+  strictModelMenu,
+  menuBuriedInOutput,
   statusModel,
   FIRST_MENU_MODEL,
   isFirstMenuModel,
@@ -1329,6 +1513,7 @@ module.exports = {
   pickFailureKind,
   modelMenuLines,
   closeModelMenu,
+  recoverModelMenu,
   collectModelMenu,
   modelDialogVisible,
   modelCommandLeftInInput,

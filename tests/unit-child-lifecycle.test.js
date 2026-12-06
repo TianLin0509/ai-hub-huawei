@@ -61,7 +61,8 @@ test('超过最长运行时间：按 PID 结束整棵树并删临时目录', asy
   assert.deepEqual(killed, []);
   clock += 6000;
   lc.watchTick();
-  await new Promise(resolve => setImmediate(resolve)); // 看门狗走异步回收，不在主线程上同步等 taskkill
+  // 看门狗走异步回收（结束进程、删目录都不在主线程上同步等），等它收完
+  for (let i = 0; i < 200 && lc.status().active.length; i++) await new Promise(resolve => setTimeout(resolve, 5));
   assert.deepEqual(killed, [process.pid]);
   assert.equal(fs.existsSync(ud), false);
   assert.equal(lc.status().active.length, 0);
@@ -217,6 +218,7 @@ test('审查 P2-3：Edge 结束失败时名额不交还，进程退出后才交�
   assert.ok(fs.existsSync(tmp), '目录留给退出后再删');
   proc.exitCode = 1; proc.emit('exit', 1);
   assert.equal(calls.released, 1, '真正退出后交还一次');
+  for (let i = 0; i < 200 && fs.existsSync(tmp); i++) await new Promise(resolve => setTimeout(resolve, 5)); // 目录异步删，不卡主线程
   assert.equal(fs.existsSync(tmp), false);
   proc.emit('exit', 1);
   assert.equal(calls.released, 1, '不重复交还');

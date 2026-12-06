@@ -113,7 +113,7 @@ function createCodeAgentInputGuard(manager, {
         screen = await openScreen(sid); reason = 'screen-read-failed';
         if (expired) { screen.dispose(); throw new Error('input-read-timeout'); }
         const lines = await screen.lines(); reason = 'frame-inspection-failed'; const input = inputSnapshot(lines);
-        return inspectScreen ? { ...input, menu: choiceMenuOpen(lines), bypass: require('./claude-trust-dialog').detectBypassWarningInLines(lines),
+        return inspectScreen ? { ...input, menu: choiceMenuOpen(lines), modelMenu: require('./codeagent-model-picker').modelDialogVisible(lines), bypass: require('./claude-trust-dialog').detectBypassWarningInLines(lines),
           screenState: require('./terminal-runtime-state').classifyTerminalRuntime(session(sid).kind, lines).state } : input;
       })();
       const snapshot = await Promise.race([operation, new Promise((_, reject) => {
@@ -194,9 +194,17 @@ function createCodeAgentInputGuard(manager, {
       let snapshot;
       if (!options.skipMenuClose) {
         const frame = await read(sid, CODEAGENT_INPUT_READ_WAIT_MS, true, 'check');
-        const closed = await closeMenu(sid, frame);
-        if (!closed.ok) return closed;
-        snapshot = closed.snapshot;
+        // 模型菜单（含「Switch model?」）交给发送前检查（codeagent-model-picker beforePrompt）统一处理：那里有
+        // 「用户 5 秒内按过键不碰」、运行态与代次守卫、多次 Esc 补救和进度显示（审查 P1-1：这里先按一下 Esc、1 秒没关就拒发，截胡了它）。
+        if (frame.menu && frame.modelMenu && !frame.bypass) snapshot = frame;
+        else {
+          // 其余菜单：用户刚在终端里按过键（可能正在里面选）就不替他按 Esc，直接说明（审查 P1-1）。
+          if (frame.menu && !frame.bypass && require('./codeagent-model-picker').userInputSince(sid, now() - 5000))
+            return { ok: false, notSent: true, code: 'codeagent-menu-open', message: '终端里有你正在操作的菜单，本条消息未发送；处理完再发送' };
+          const closed = await closeMenu(sid, frame);
+          if (!closed.ok) return closed;
+          snapshot = closed.snapshot;
+        }
       } else snapshot = await read(sid, CODEAGENT_INPUT_READ_WAIT_MS, false, 'check');
       if (snapshot.state === 'unknown' && !snapshot.readFailed) {
         readFailed(sid, { reason: 'frame-unrecognized', stage: 'check', sendBlocked: false }); snapshot = { state: 'unknown', text: '', readFailed: true };

@@ -57,6 +57,7 @@
   "搜会话、功能、设置、最近文件…（考勤、回车、工作目录）": "Search sessions, features, settings, recent files… (attendance, Enter, working directory)",
   "预览文件或路径": "Preview file or path",
   "创建当前会话分支": "Branch current session",
+  "显示 / 隐藏功能导航": "Show / hide navigation",
   "新建 Claude 会话": "New Claude session",
   "新建 Antigravity 会话": "New Antigravity session",
   "新建 Codex 会话": "New Codex session",
@@ -1124,5 +1125,9 @@
   "会话已关闭，排队的这条没有发出：「{0}」": "The session was closed. The queued message wasn't sent: \"{0}\"",
   "复制失败，请重试": "Copy failed, please retry",
   "排队的这条：{0}": "Queued message: {0}",
-  "这条结果不明，请到会话里核对；原文已放回输入框": "This message's result is unknown; check the session. The original text is back in the input box"
+  "这条结果不明，请到会话里核对；原文已放回输入框": "This message's result is unknown; check the session. The original text is back in the input box",
+  "运行中含 {0} 个子任务（组队成员等不在侧栏列出的会话）": "Running includes {0} sub-tasks (team members and other sessions not listed in the sidebar)",
+  "子任务": "Sub-task",
+  "子任务：{0}（不在侧栏列出，到派出它的会话里查看）": "Sub-task: {0} (not listed in the sidebar; view it from the session that started it)",
+  "（另有子任务 {0}）": " (plus {0} sub-tasks)"
 }

@@ -1517,7 +1517,9 @@ sessionListEl.addEventListener('keydown', event => {
     const need = doc.createElement('div');
     need.className = 'sidebar-need' + (waiting.length ? '' : ' is-empty');
     need.dataset.sidebarRenderKey = 'need'; need.dataset.sidebarRenderTree = 'true';
-    const run = '<button type="button" class="sidebar-need-run" data-need-action="running" title="在跑一览：在等你、卡住嫌疑、运行中、刚完成的会话">'
+    const subTaskCount = lanes.running.filter(item => item.subTask).length;
+    const runTitle = '在跑一览：在等你、卡住嫌疑、运行中、刚完成的会话' + (subTaskCount ? `\n运行中含 ${subTaskCount} 个子任务（组队成员等不在侧栏列出的会话）` : '');
+    const run = '<button type="button" class="sidebar-need-run" data-need-action="running" title="' + runTitle + '">'
       + (runningCount ? '<i class="sidebar-need-dot run"></i>' : '') + '运行中 ' + runningCount + ' ›</button>';
     const cap = doc.createElement('div'); cap.className = 'sidebar-need-cap'; cap.dataset.sidebarRenderKey = 'need-cap';
     cap.innerHTML = waiting.length ? '<i class="sidebar-need-dot wait"></i><b>' + `等你处理 ${waiting.length}` + '</b>' + run : '<span>没有等你处理的事</span>' + run;

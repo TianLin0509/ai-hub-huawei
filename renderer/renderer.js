@@ -3342,6 +3342,7 @@ function syncTurnPresentationToSession(sessionId, presentation, turn) {
     // A full-history refresh also visits old completed turns. Do not let one of
     // those cards erase the in-flight activity that belongs to the new turn.
     if (!runtimeActive || ownsLivePresentation) {
+      liveHookRerenders().cancel(turn.id); // 完成路径已整卡画过，排队的 hook 重画不必再画一次大卡
       if (!session.currentCardActivity || !session.currentCardActivity.turnId
           || session.currentCardActivity.turnId === turn.id) session.currentCardActivity = null;
       session.liveToolActivities = [];
@@ -3359,7 +3360,7 @@ function syncTurnPresentationToSession(sessionId, presentation, turn) {
   if (sessionId !== activeSessionId) return;
   const target = toolbarCrumbEl && toolbarCrumbEl.querySelector('.terminal-crumb-dot');
   if (target) paintTerminalRuntimeStatus(target, session);
-  if (adoptedLiveActivities) queueMicrotask(() => rerenderTurn(turn.id));
+  if (adoptedLiveActivities) queueMicrotask(() => liveHookRerenders().schedule(turn.id, { group: sessionId }));
 }
 const { createCardFollowScroll } = require('./card-follow-scroll');
 // 卡片刚挂好时目录还没刷新（它等下一帧），所以这里当场现找，不读目录的缓存。设置里关掉后照旧滚到底。
@@ -8024,6 +8025,8 @@ ipcRenderer.on('session-persistence-error', (_event, error) => {
   require('./ui-feedback').showHubAlert('会话信息未保存：' + error.message);
 });
 async function selectSession(id, opts = {}) {
+  // 切走前先把当前会话排队的卡片重画做完（它的卡还挂在页面上）；目标会话的卡这时还没挂上，打开流程会整卡画最新的。
+  if (activeSessionId && activeSessionId !== id) liveHookRerenders().flushGroup(activeSessionId);
   // 点开了这个会话：桌宠小圆点里它的「已完成」就拿掉（2026-11-09）。
   try { ipcRenderer.send('hub-pet:session-seen', String(id || '')); } catch (_) {}
   for (const bar of document.querySelectorAll('.floating-input-bar')) { bar._codeagentSkills?.close(); bar._slashPicker?.close(); }
@@ -9508,9 +9511,12 @@ const nativeLocalHealth = require('./hub-feedback-health').start({
 });
 window.addEventListener('unload', () => nativeLocalHealth.dispose(), {once:true});
 
+// pi、opencode 这类供应商 CLI 在终端里跑（不是原生运行时），但主进程照样从它们的事件流推「内容更新」（core/pi-cli-session.js → codex-content-updated）。
+// 以前这里不认它们，进行中的工作状态、工具进度和半截回答全被丢掉，切走再切回才看到（Issue #189，2026-12-05）。
 function cardSessionSupportsLiveRefresh(session) {
   if (!session) return false;
-  return session.channelPrimary === 'structured' || isNativeSession(session) || isClaudeFamily(session.kind) || isCodexKind(session.kind) || isKimiCliKind(session.kind);
+  return session.channelPrimary === 'structured' || isNativeSession(session) || isClaudeFamily(session.kind) || isCodexKind(session.kind) || isKimiCliKind(session.kind)
+    || require('../core/acp-profiles').PROVIDER_CLI_KINDS.includes(String(session.kind || '').replace(/-resume$/, ''));
 }
 
 function clearCardSettleRefresh(sessionId) {
@@ -10118,6 +10124,15 @@ function _latestAssistantCardForSession(sessionId) {
   return cards.length ? cards[cards.length - 1] : null;
 }
 
+// 工具活动 hook 触发的整卡重画按卡合并（2026-12-06 压测，见 renderer/render-throttle.js）：一轮几百次工具调用时
+// 每个 hook 都同步整卡重画，界面进程被占满、点什么都没反应，最后被判定挂死而重载。空闲时第一下照旧立即画。
+// 用 var + 函数声明：选会话、卡片呈现等更早定义的函数也会调用它，不能有 const 的暂时性死区。
+var liveHookRerenderCoalescer; // 不写初值：这一行执行时不把更早建好的合并器清掉
+function liveHookRerenders() {
+  if (!liveHookRerenderCoalescer) liveHookRerenderCoalescer = require('./render-throttle').createRerenderCoalescer(turnId => rerenderTurn(turnId));
+  return liveHookRerenderCoalescer;
+}
+
 function _upsertLiveHookActivity(session, payload) {
   if (!session || !payload) return null;
   const event = String(payload.event || '');
@@ -10192,7 +10207,7 @@ function _upsertLiveHookActivity(session, payload) {
   const card = _latestAssistantCardForSession(session.id);
   if (card && card.dataset.turnId) {
     session.livePresentationCardId = card.dataset.turnId;
-    rerenderTurn(card.dataset.turnId);
+    liveHookRerenders().schedule(card.dataset.turnId, { group: session.id });
   }
   const stored = session.liveToolActivities[index >= 0 ? index : session.liveToolActivities.length - 1];
   const normalized = normalizeToolActivity(stored);
@@ -10301,6 +10316,8 @@ ipcRenderer.on('hook-event', (_e, payload = {}) => {
       }
     }
   }
+  // 回合结束 / 出错：先把排队的工具活动重画做掉，最后一条工具不会停在「进行中」。
+  if (event === 'stop' || event === 'stop-failure') liveHookRerenders().flushGroup(sessionId);
   if (event === 'stop') {
     const outcome = onReplyCompleteFromHook(sessionId, eventAt, {
       backgroundTasks,
@@ -10579,6 +10596,7 @@ function onPromptSubmittedFromHook(sessionId, submittedAt = Date.now(), options 
   const injected = options.injected === true;
   const transition = applyPromptSubmitted(session, { submittedAt, turnId: options.turnId, acknowledgesReply: !injected && options.programMessage !== true });
   if (!transition.applied) return;
+  liveHookRerenders().cancelGroup(sessionId); // 新回合开始：上一张卡排队的重画不再反刷
   session.currentCardActivity = null;
   session.liveToolActivities = [];
   session.livePresentationCardId = null;
@@ -10766,6 +10784,7 @@ function onPromptSubmittedFromTranscriptEvent(payload) {
 
   const transition = applyPromptSubmitted(session, { submittedAt, turnId, acknowledgesReply: !isProgramMessagePrompt(text) });
   if (!transition.applied) return;
+  liveHookRerenders().cancelGroup(hubSessionId); // 新回合开始：上一张卡排队的重画不再反刷
   session.currentCardActivity = null;
   session.liveToolActivities = [];
   session.livePresentationCardId = null;
@@ -12677,6 +12696,8 @@ ipcRenderer.on('hub:flush-workscene', (_event, { requestId } = {}) => {
   finally { ipcRenderer.send('hub:flush-workscene:done', requestId); }
 });
 
+// 等任务答完再退出 / 重启的等待条（Issue #181）
+try { require('./quit-guard-banner').createQuitGuardBanner({ document, ipcRenderer }); } catch (error) { console.warn('[quit-guard] 等待条没建起来：', error && error.message); }
 const restartController = require('./hub-restart-controller').createHubRestartController({document,ipcRenderer,
   flush:async () => {
     // 单个会话草稿存不下不拖垮重启：各自 flush，失败的记一笔，其余照常。

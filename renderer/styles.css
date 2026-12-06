@@ -123,6 +123,18 @@
   box-shadow: 0 8px 30px #0006; font-size: 13px;
 }
 #hub-restart-panel[hidden] { display: none; }
+/* 等任务答完再退出 / 重启（Issue #181）：标题栏下方居中一条，显示还剩几个、已等多久，可取消或现在就执行 */
+#quit-guard-banner {
+  position: fixed; z-index: 10001; top: 52px; left: 50%; transform: translateX(-50%);
+  display: flex; align-items: center; gap: 12px; max-width: min(760px, calc(100vw - 120px));
+  padding: 10px 14px; border: 1px solid var(--border-mid); border-radius: 10px;
+  background: var(--surface-raised); color: var(--fg-default); box-shadow: var(--shadow-md); font-size: 13px;
+}
+#quit-guard-banner[hidden] { display: none; }
+#quit-guard-banner .qg-text { flex: 1; min-width: 0; line-height: 1.5; overflow-wrap: anywhere; }
+#quit-guard-banner .qg-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--brand); flex: none; animation: qg-pulse 1.2s ease-in-out infinite; }
+#quit-guard-banner button { padding: 4px 12px; cursor: pointer; white-space: nowrap; }
+@keyframes qg-pulse { 50% { opacity: .35; } }
 #hub-restart-panel p { line-height: 1.6; margin: 10px 0; }
 #hub-restart-panel ul { padding-left: 18px; }
 #hub-restart-panel li { margin: 8px 0; overflow-wrap: anywhere; }

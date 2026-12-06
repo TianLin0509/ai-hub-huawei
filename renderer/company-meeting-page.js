@@ -611,7 +611,12 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
   async function action(op, { retry = false } = {}) {
     if (op === 'live') { evidenceRequest++; view('live'); return; }
     if (op === 'new') { if (capture?.running) throw new Error('请先点「结束会议」，没存完的内容会留在这一场里。'); selectMeeting(''); el('title').value = ''; el('title').focus({ preventScroll: true }); await action('sources'); return; }
-    if (op === 'sources') { const r = await call('meeting-sources'), select = root.querySelector('[data-m="source"]'); sourceList = rankSources(r.sources); select.innerHTML = sourceList.map(s => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join(''); select.value = initialSource(sourceList, pickedSource); renderSourceGrid(); preview(); return; }
+    if (op === 'sources') {
+      // 列表在独立小进程里取，第一次要 2–3 秒：网格还空着时先给一句进行中，失败时清掉（错误照常由外层提示）。
+      const grid = el('source-grid'), firstLoad = !sourceList.length && grid && !grid.children.length;
+      if (firstLoad) grid.innerHTML = '<p class="meeting-source-loading" role="status">正在列出可共享的窗口…</p>';
+      let r; try { r = await call('meeting-sources'); } catch (error) { if (firstLoad && grid.querySelector('.meeting-source-loading')) grid.innerHTML = ''; throw error; }
+      const select = root.querySelector('[data-m="source"]'); sourceList = rankSources(r.sources); select.innerHTML = sourceList.map(s => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join(''); select.value = initialSource(sourceList, pickedSource); renderSourceGrid(); preview(); return; }
     if (op === 'install') { await call('meeting-asr-install'); await refresh(); return; }
     if (op === 'autoname') {
       message('正在补名…');

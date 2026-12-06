@@ -42,11 +42,33 @@ function installSessionFirstNavigation(doc = globalThis.document) {
     trigger.setAttribute('aria-expanded', String(open));
     if (wasOpen !== open) doc.dispatchEvent(new win.Event('hub:navigation-layout'));
   };
-  const setPinned = value => {
+  // 收起导航后的找回（Issue #159，2026-12-06：「菜单栏被隐藏之后，很难找到再次打开的方式」）：
+  // 只靠窗口最左边一条 3px 的淡线，同事看不出来。现在收起时第一次给一行轻提示（只出一次，8 秒自动消失），
+  // 写清三种找回方式；另加快捷键 Ctrl+Shift+M 和命令面板（Ctrl+K）里的「显示 / 隐藏功能导航」。
+  const HINT_KEY = 'hub.navigationHideHintShown';
+  const showHideHint = () => {
+    try { if (storage?.getItem(HINT_KEY) === '1') return; storage?.setItem(HINT_KEY, '1'); } catch { return; }
+    if (typeof doc.createElement !== 'function' || !doc.body) return;
+    const hint = doc.createElement('div');
+    hint.className = 'rail-hide-hint';
+    hint.setAttribute('role', 'status');
+    hint.textContent = '功能导航已收起：鼠标移到窗口最左边会出现，点那条竖线可固定；也可以按 Ctrl+Shift+M。';
+    const ok = doc.createElement('button');
+    ok.type = 'button'; ok.className = 'rail-hide-hint-ok'; ok.textContent = '知道了';
+    const close = () => { win.clearTimeout(timer); hint.remove?.(); };
+    ok.addEventListener('click', close);
+    hint.appendChild(ok);
+    doc.body.appendChild(hint);
+    const timer = win.setTimeout(close, 8000);
+  };
+  const setPinned = (value, { byUser = false } = {}) => {
     clearClose(); pinned = value; preview = false; suppressed = !value && inside;
     try { storage?.setItem(key, String(value)); } catch {}
     render();
+    if (!value && byUser) showHideHint();
   };
+  // 供全局快捷键 Ctrl+Shift+M（renderer/keyboard-shortcuts.js，捕获阶段，与其他全局快捷键同口径）与命令面板调用：显示并固定 / 收起。
+  doc.hubNavigation = { toggle: () => setPinned(!(pinned || preview), { byUser: true }), isOpen: () => pinned || preview };
   const showPreview = () => {
     clearClose();
     if (!pinned && !suppressed) { preview = true; render(); }
@@ -78,8 +100,8 @@ function installSessionFirstNavigation(doc = globalThis.document) {
   rail.addEventListener('pointerleave', () => { inside = false; scheduleClose(); });
   rail.addEventListener('focusout', scheduleClose);
   trigger.addEventListener('blur', scheduleClose);
-  pin.addEventListener('click', () => setPinned(!pinned));
-  toggle?.addEventListener('click', () => setPinned(!(pinned || preview)));
+  pin.addEventListener('click', () => setPinned(!pinned, { byUser: true }));
+  toggle?.addEventListener('click', () => setPinned(!(pinned || preview), { byUser: true }));
   doc.addEventListener('pointermove', event => {
     if (suppressed && !rail.contains(event.target) && !trigger.contains(event.target)) suppressed = false;
   });

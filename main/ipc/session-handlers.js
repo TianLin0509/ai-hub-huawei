@@ -1571,7 +1571,10 @@ function registerSessionIpc(ipcMain, deps) {
     }
     // 回退的一行提示统一由启动选模型的调用方发（见下面 codeagent-model-pick 的处理）；这里已就固定模型改动发过提示时带回 fallbackNoticed，调用方不再重复。
     if (!result.ok && automatic && !fallback) {
-      result = { ...result, message: `自动选模型没成功，模型菜单也没能关掉，为了不把问题打进菜单，这一轮没有发出去（原因：${result.message || '未知'}）` };
+      // 输入框其实已恢复（例如切换或修正模型没切成）就别说「菜单没能关掉」，免得用户去后台找一个并不存在的菜单。
+      result = { ...result, message: result.inputReady || result.inputUsable
+        ? `自动选模型没成功${result.cliModel ? `（现在用的是 ${result.cliModel}）` : ''}，这一轮没有发出去（原因：${result.message || '未知'}）`
+        : `自动选模型没成功，模型菜单也没能关掉，为了不把问题打进菜单，这一轮没有发出去（原因：${result.message || '未知'}）` };
     }
     if (result.defaults) {
       guard.recordChange(dataDir, { account, session: String(sessionId).slice(0, 8), before: result.defaults.before || '', after: result.defaults.after || '',
@@ -1713,14 +1716,18 @@ function registerSessionIpc(ipcMain, deps) {
     const parts = [];
     if (state.trust) parts.push(state.trust === 'done' ? '确认目录信任 ✓' : state.trust === 'stuck' ? '确认目录信任（需要你在「后台」点一下 Yes）' : '确认目录信任…');
     if (state.model) parts.push(state.model === 'done' ? '选好模型 ✓' : state.model === 'reading' ? '读取可用模型…' : '选择模型…');
-    const finished = (!state.trust || state.trust === 'done') && (!state.model || state.model === 'done');
+    // 终端停在模型菜单、Hub 正替用户退出（Issue #176 补救，最长约 20 秒）。
+    if (state.menu) parts.push(state.menu === 'done' ? '退出模型菜单 ✓' : '退出模型菜单…');
+    const finished = (!state.trust || state.trust === 'done') && (!state.model || state.model === 'done') && (!state.menu || state.menu === 'done');
     if (finished) codeagentLaunchPhases.delete(sessionId);
-    const hint = state.trust === 'stuck' ? '' : state.model === 'reading' ? '首次约 5 秒' : state.model === 'picking' ? '通常 10–30 秒' : '';
+    const hint = state.trust === 'stuck' ? '' : state.menu === 'closing' ? '最多约 20 秒' : state.model === 'reading' ? '首次约 5 秒' : state.model === 'picking' ? '通常 10–30 秒' : '';
     sendToRenderer('codeagent-launch-phase', { sessionId, clear: finished, label: parts.length ? `准备 CodeAgent：${parts.join(' → ')} → 发送你的消息` : '', hint });
   }
   if (typeof sessionManager.on === 'function') sessionManager.on('codeagent-launch-phase', ({ sessionId, phase } = {}) => {
     if (phase === 'trust-detected') sendLaunchPhase(sessionId, { trust: 'detected' });
     else if (phase === 'trust-done') sendLaunchPhase(sessionId, { trust: 'done' });
+    else if (phase === 'menu-recovering') sendLaunchPhase(sessionId, { menu: 'closing' });
+    else if (phase === 'menu-recovered') sendLaunchPhase(sessionId, { menu: 'done' });
     else if (phase === 'trust-stuck') {
       sendLaunchPhase(sessionId, { trust: 'stuck' });
       sendToRenderer('session-notice', { sessionId, level: 'warning', persistent: true, action: 'open-backstage',
@@ -1808,8 +1815,12 @@ function registerSessionIpc(ipcMain, deps) {
         // 真失败（菜单没关掉、输入框不能用）：第一条消息被退回，常驻提示讲清原因和下一步，不用一闪而过的提示。
         const why = result.technicalReason && result.technicalReason !== result.message ? `（${result.technicalReason}）` : '';
         // 菜单没对上或选了没确认：提示条带「打开后台」按钮，一步到终端里手动选（R53）。
-        sendToRenderer('session-notice', { sessionId, level: 'warning', persistent: true, requiresAction: true, ...(result.pickFailure && result.pickFailure !== 'absent' ? { action: 'open-backstage' } : {}),
-          message: `${result.message || `没能选中 ${modelId}`}${why}。第一条消息还没发出；请到会话的终端里按 Esc 关掉模型菜单，或用 /model 手动选一次，再重新发送。` });
+        // 文案跟按钮一致（审查 P2）：输入框已恢复就说「再发一次即可」；菜单还在就给「打开后台」按钮并说明再发时 Hub 会先试着退菜单。
+        const recovered = result.inputReady || result.inputUsable;
+        sendToRenderer('session-notice', { sessionId, level: 'warning', persistent: true, requiresAction: true, ...(result.pickFailure && result.pickFailure !== 'absent' || !recovered ? { action: 'open-backstage' } : {}),
+          message: recovered
+            ? `${result.message || `没能选中 ${modelId}`}${why}。第一条消息还没发出；输入框已恢复，再发一次即可（沿用 CodeAgent 当前模型）。`
+            : `${result.message || `没能选中 ${modelId}`}${why}。第一条消息还没发出；再发一次时 Hub 会先试着退出模型菜单；仍不行请点「打开后台」，在终端按 Esc 退出菜单或用 /model 手动选一次。` });
       }
       return result;
     });

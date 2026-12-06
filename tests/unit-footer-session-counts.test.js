@@ -32,17 +32,21 @@ test('三个数与主页概览（buildHomeSnapshot）一致', () => {
   const { sessions, meetings } = fixture();
   const snap = buildHomeSnapshot({ sessions, meetings, now: NOW });
   const c = footerSessionCounts({ sessions, meetings, now: NOW });
-  assert.equal(c.running, snap.lanes.running.length);
+  // 主页「运行中」含隐藏子任务；底栏「运行」不含（只写进悬停），两者相加一致（Issue #181）
+  assert.equal(c.running + c.runningSubTasks, snap.lanes.running.length);
   assert.equal(c.waiting, snap.lanes.waiting.length);
   assert.equal(c.unread, snap.metrics.unread);
   assert.equal(c.total, snap.items.filter(item => !item.dormant).length);
 });
 
-test('休眠、隐藏、投研席位不算运行中；群聊成员并到群聊那一条', () => {
+test('休眠、隐藏、投研席位不算底栏「运行」（与会话数同一口径）；隐藏子任务只写进悬停（Issue #181）；群聊成员并到群聊那一条', () => {
   const { sessions, meetings } = fixture();
   const c = footerSessionCounts({ sessions, meetings, now: NOW });
-  // run-a、run-b，以及成员在跑的群聊 g1
+  // run-a、run-b，以及成员在跑的群聊 g1；隐藏的 hidden-run 只算子任务
   assert.equal(c.running, 3);
+  assert.equal(c.runningSubTasks, 1);
+  assert.match(capsuleTitles(c).running, /另有子任务 1/);
+  assert.ok(c.running <= c.total, '运行数不超过会话数');
   assert.equal(c.waiting, 1);
   assert.equal(c.unread, 1);
   // 不含休眠：run-a run-b wait unread idle g1

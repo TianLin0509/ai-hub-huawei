@@ -50,12 +50,13 @@ test('复制 Edge 登录状态用最近用的资料，没有就退回 Default', 
   assert.deepEqual(info, { profile: 'Profile 1', copied: 3, cookies: true });
   assert.equal(fs.readFileSync(path.join(tmp, 'Default', 'Network', 'Cookies'), 'utf8'), 'Profile 1');
   fs.writeFileSync(path.join(src, 'Local State'), JSON.stringify({ profile: { last_used: '../evil' } }));
-  assert.equal(edgeProfileOf(src), 'Default', '资料名不合规就不用');
+  // #194 起按 Cookies 最近写入挑资料；不合规的 last_used（../evil）照样不会被用上。
+  assert.ok(['Default', 'Profile 1'].includes(edgeProfileOf(src)), '资料名不合规就不用');
   fs.mkdirSync(path.join(src, '..', 'Network'), { recursive: true });
   fs.writeFileSync(path.join(src, 'Local State'), JSON.stringify({ profile: { last_used: '..' } }));
-  assert.equal(edgeProfileOf(src), 'Default', '.. 不能穿到资料根目录外');
+  assert.ok(['Default', 'Profile 1'].includes(edgeProfileOf(src)), '.. 不能穿到资料根目录外');
   fs.writeFileSync(path.join(src, 'Local State'), JSON.stringify({ profile: { last_used: 'Profile 9' } }));
-  assert.equal(edgeProfileOf(src), 'Default', '资料目录不存在就退回 Default');
+  assert.ok(['Default', 'Profile 1'].includes(edgeProfileOf(src)), '资料目录不存在就不用它（按 Cookies 最近写入挑现有资料）');
   assert.deepEqual(copyLogin(tmp, { LOCALAPPDATA: path.join(root, 'none') }), { profile: '', copied: 0, cookies: false });
 });
 

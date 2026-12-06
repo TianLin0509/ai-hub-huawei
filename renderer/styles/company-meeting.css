@@ -195,6 +195,7 @@
 .meeting-source span{font-size:var(--hw-fs-12);color:var(--hw-text-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .meeting-source.is-on span{color:var(--hw-brand)}
 .meeting-source-tag{display:inline-block;margin-right:4px;padding:0 4px;border-radius:var(--hw-r-xs);background:var(--hw-brand);color:var(--hw-text-on);font-style:normal;font-size:var(--hw-fs-12);line-height:16px}
+.meeting-source-loading{grid-column:1/-1;margin:0;padding:24px 0;text-align:center;color:var(--hw-text-2);font-size:var(--hw-fs-13)}
 .meeting-source-grid:empty::before{content:"还没有可共享的窗口，点「刷新」再找一次";display:block;padding:14px;border-radius:var(--hw-r-item);background:var(--hw-surface-2);font-size:var(--hw-fs-13);color:var(--hw-text-3)}
 
 /* 共享画面区：左画面、右说明，下方一行记重点；会后变回放器 */

@@ -29,6 +29,21 @@ function netWhy(r = {}) {
   return '后台浏览器打不开门户，停在 Edge 的「无法访问此页面」' + tail + '，多半是公司网络、VPN 或代理这会儿连不上门户。';
 }
 // 2026-12-02：不再提供「在 Hub 里登录一次门户」（公司 xGate 免密在 Hub 窗口里不生效），登录一律走后台 Edge 免密。
+// 卡在哪一步（#194）：把主进程给的步骤码翻成一句人话，页面和一键反馈都带上（步骤码本身不含账号、路径）。
+function stepText(r = {}) {
+  const code = String(r.step || '');
+  if (!code) return '';
+  const bits = [];
+  const copy = /(?:^|-)C0(?::([A-Z_]+))?/.exec(code);
+  if (copy) bits.push(copy[1] === 'EBUSY' ? '没复制到本机 Edge 的登录状态（Edge 开着，Cookie 文件被占用）' : '没复制到本机 Edge 的登录状态');
+  else if (/(?:^|-)C1/.test(code)) bits.push('已借到本机 Edge 的登录状态');
+  if (/(?:^|-)L1/.test(code)) bits.push('门户停在登录页');
+  if (/(?:^|-)L2/.test(code)) bits.push('进了门户，但账号接口没返回账号');
+  const blank = /(?:^|-)B0(?::([A-Z]\d))?/.exec(code);
+  if (blank) bits.push('换空白配置（只靠 xGate 免密）再试也没成' + ({ L1: '，仍停在登录页', L2: '，进了门户但没拿到账号', N1: '，门户页面没打开', T1: '，查询超时', E1: '，后台 Edge 没起来' }[blank[1]] || ''));
+  if (/(?:^|-)B1/.test(code)) bits.push('换空白配置后免密成功');
+  return bits.length ? '卡在：' + bits.join(' → ') + '（步骤码 ' + code + '）' : '步骤码 ' + code;
+}
 function failureOf(r = {}) { return FAILURES[r.kind] || (r.needsDomain ? FAILURES.domain : r.needsLogin ? FAILURES.login : FAILURES.other); }
 
 function createCompanyW3Page({ document, window, ipcRenderer, closeOtherPanels = () => {}, showMessage }) {
@@ -93,7 +108,7 @@ function createCompanyW3Page({ document, window, ipcRenderer, closeOtherPanels =
 
   function statusHtml() {
     const s = status;
-    if (loggingIn) return `<span class="w3p-chip run">正在用 Edge 免密登录门户… <span data-w3-elapsed>已用 ${Math.round((Date.now() - loggingIn) / 1000)} 秒</span></span>`;
+    if (loggingIn) return `<span class="w3p-chip run">正在用 Edge 免密登录门户…（停在登录页时会换空白配置再试一次，最长约 2 分 45 秒） <span data-w3-elapsed>已用 ${Math.round((Date.now() - loggingIn) / 1000)} 秒</span></span>`;
     if (s.syncing) return '<span class="w3p-chip run">正在读取门户…</span>';
     if (s.lastResult && !s.lastResult.ok) return `<span class="w3p-chip bad" title="${esc(s.lastResult.error)}">${esc(failureOf(s.lastResult, s).title)} · ${when(s.lastResult.at)}</span>`;
     if (s.lastSuccessAt) return `<span class="w3p-chip ok">${when(s.lastSuccessAt)} 读取</span>`;
@@ -157,8 +172,10 @@ function createCompanyW3Page({ document, window, ipcRenderer, closeOtherPanels =
       feedback: canFeedback ? `<button type="button" class="w3p-btn${compact ? ' sm' : ''}" data-w3="feedback">一键反馈（带门户日志）</button>` : '',
       domain: `<span class="w3p-domain"><input type="text" data-w3-domain placeholder="公司邮箱或域名" aria-label="公司邮箱或域名"><button type="button" class="w3p-btn primary${compact ? ' sm' : ''}" data-w3="save-domain">保存并重试</button></span>` };
     const acts = f.acts.map(a => btn[a]).join('');
-    if (compact) return `<b>${esc(f.title)}</b><span title="${esc(f.why(r) + f.next)}">${esc(f.next)}</span><span class="w3p-alert-acts">${acts}</span>`;
-    return `<b>${esc(f.title)}</b><p>${esc(f.why(r))}</p><p class="w3p-next">下一步：${esc(f.next)}</p><div class="w3p-acts">${acts}</div>`;
+    // 横幅（compact）也带步骤码（审查 P2）：悬停提示里写全「卡在哪一步」。
+    if (compact) return `<b>${esc(f.title)}</b><span title="${esc(f.why(r) + f.next + (stepText(r) ? '\n' + stepText(r) : ''))}">${esc(f.next)}</span>${r.step ? `<span class="w3p-step-code">${esc(r.step)}</span>` : ''}<span class="w3p-alert-acts">${acts}</span>`;
+    const step = stepText(r);
+    return `<b>${esc(f.title)}</b><p>${esc(f.why(r))}</p>${step ? `<p class="w3p-step">${esc(step)}</p>` : ''}<p class="w3p-next">下一步：${esc(f.next)}</p><div class="w3p-acts">${acts}</div>`;
   }
   function render() {
     if (!page || !status) return;
@@ -201,7 +218,7 @@ function createCompanyW3Page({ document, window, ipcRenderer, closeOtherPanels =
     if (name === 'open') { const url = el.dataset.url; if (url) await ipcRenderer.invoke('open-external-url', url); return; }
     if (name === 'feedback') {
       const r = status?.lastResult || {};
-      window.__hubFeedback?.open?.({ description: `门户读取不到：${failureOf(r).title}（${r.error || '无详细原因'}${r.finalHost && !String(r.error || '').includes(r.finalHost) ? '，停在 ' + r.finalHost : ''}，${when(r.at)}）
+      window.__hubFeedback?.open?.({ description: `门户读取不到：${failureOf(r).title}（${r.error || '无详细原因'}${r.finalHost && !String(r.error || '').includes(r.finalHost) ? '，停在 ' + r.finalHost : ''}，${when(r.at)}）${r.step ? '\n' + stepText(r) : ''}
 日志附在下面的 company-w3.log 里。` });
       return;
     }
@@ -259,4 +276,4 @@ function createCompanyW3Page({ document, window, ipcRenderer, closeOtherPanels =
   return { open, close, isOpen: () => !!page && !page.hidden };
 }
 
-module.exports = { createCompanyW3Page, failureOf, netWhy };
+module.exports = { createCompanyW3Page, failureOf, netWhy, stepText };

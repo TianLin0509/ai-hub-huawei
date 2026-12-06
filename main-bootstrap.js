@@ -8,6 +8,13 @@
 const { app, BrowserWindow } = require('electron');
 const path = require('path');
 
+// 「只取可共享窗口列表」的小进程（core/company-assistant/desktop-sources.js）：Hub 用自己的程序加这个参数起它，
+// 它不建窗口、不加载 Hub，取完列表就退出，所以必须在这里、在任何 Hub 初始化之前分流。
+if (process.argv.some(arg => typeof arg === 'string' && arg.startsWith('--hub-desktop-sources='))) {
+  require('./core/company-assistant/desktop-sources.js').runHelper();
+  return;
+}
+
 const configuredDataDir = String(process.env.CLAUDE_HUB_DATA_DIR || '').trim();
 if (configuredDataDir) {
   app.setPath('userData', path.join(configuredDataDir, 'electron-userdata'));

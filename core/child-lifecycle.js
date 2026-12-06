@@ -93,6 +93,15 @@ function removeDir(dir) {
   if (!dir) return true;
   try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 4, retryDelay: 250 }); return !fs.existsSync(dir); } catch { return false; }
 }
+// 运行中回收用异步删（2026-12-06 压测）：无头 Edge 的资料副本有几百个文件，rmSync 加重试会在主线程上同步等。
+async function removeDirAsync(dir, logger = console) {
+  if (!dir) return true;
+  try { await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 4, retryDelay: 250 }); }
+  catch (error) { logger.warn?.(`[child-lifecycle] 临时目录没删掉：${dir}（${error && (error.code || error.message)}）`); return false; }
+  try { await fs.promises.access(dir); logger.warn?.(`[child-lifecycle] 临时目录删后仍在：${dir}`); return false; } catch { return true; }
+}
+// 资料副本里有登录 Cookie：第一次没删掉（Edge 刚退、文件还被占着）时过一会儿再删一次，不等 6 小时后的孤儿清理。
+const DIR_RETRY_MS = 30000;
 
 function createChildLifecycle({ dataDir = '', env = process.env, limits = {}, now = () => Date.now(), killTree = defaultKillTree, killTreeSync = null, probeStarts = defaultProbeStarts,
   freeMem = () => os.freemem(), totalMem = () => os.totalmem(), watchMs = DEFAULT_WATCH_MS, logger = console, hubPid = process.pid,
@@ -198,27 +207,34 @@ function createChildLifecycle({ dataDir = '', env = process.env, limits = {}, no
     e.reclaiming = (async () => {
       let killed = false;
       try { killed = pidAlive(e.pid) ? !!(await killTree(e.pid)) : false; } catch { killed = false; }
-      return entries.get(id) === e ? afterKill(id, e, reason, killed) : true;
+      const cleaned = pidAlive(e.pid) && !killed ? undefined : await removeDirAsync(e.userDataDir, logger);
+      if (cleaned === false && e.userDataDir) retryRemoveLater(e.userDataDir);
+      return entries.get(id) === e ? afterKill(id, e, reason, killed, cleaned) : true;
     })().finally(() => { delete e.reclaiming; });
     return e.reclaiming;
   }
-  function afterKill(id, e, reason, killed) {
+  function afterKill(id, e, reason, killed, cleanedAlready) {
     if (pidAlive(e.pid) && !killed) {
       e.failedAt = now(); e.deadlineAt = e.deadlineAt || now();
       note(e, reason + '（结束失败，稍后再试）', { killed: false });
       persist();
       return false;
     }
-    const cleaned = removeDir(e.userDataDir);
+    const cleaned = cleanedAlready === undefined ? removeDir(e.userDataDir) : cleanedAlready;
     entries.delete(id);
     note(e, reason, { killed, cleaned });
     persist();
     logger.info?.(`[child-lifecycle] ${reason}：${e.purpose || e.kind} pid=${e.pid}${killed ? ' 已结束进程树' : ''}`);
     return true;
   }
+  function retryRemoveLater(dir) {
+    const timer = setTimeout(() => { void removeDirAsync(dir, logger).then(ok => { if (ok) logger.info?.(`[child-lifecycle] 补删临时目录成功：${dir}`); }); }, DIR_RETRY_MS);
+    timer.unref?.();
+  }
   function watchTick() {
     const t = now();
     for (const e of [...entries.values()]) {
+      if (e.reclaiming) continue; // 正在异步回收：别和它抢着删目录、重复结束
       if (!pidAlive(e.pid)) { removeDir(e.userDataDir); unregister(e.id, '进程已自行退出'); continue; }
       if (e.deadlineAt && t > e.deadlineAt) void reclaimAsync(e.id, '超过最长运行时间，强制回收');
     }
@@ -364,4 +380,4 @@ let shared = null;
 function initChildLifecycle(opts = {}) { if (shared) shared.shutdownSync(); shared = createChildLifecycle(opts); return shared; }
 function getChildLifecycle() { if (!shared) shared = createChildLifecycle({}); return shared; }
 
-module.exports = { createChildLifecycle, initChildLifecycle, getChildLifecycle, defaultKillTree, defaultKillTreeSync, pidAlive, START_TOLERANCE_MS };
+module.exports = { createChildLifecycle, removeDirAsync, initChildLifecycle, getChildLifecycle, defaultKillTree, defaultKillTreeSync, pidAlive, START_TOLERANCE_MS };

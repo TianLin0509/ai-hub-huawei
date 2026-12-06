@@ -35,6 +35,23 @@ function readyUrlOf(url) {
 // 读不到门户时归成几类（2026-11-19 反馈 3b80a678、群里「刷新多次、免密已开仍打不开」）：页面按类写清原因和下一步。
 //   domain 没找到公司域名 · no-edge 本机没有 Edge · edge 后台浏览器没起来或中途断开 · login 停在登录页、没拿到账号
 //   unreachable 门户页面没打开（网络 / 代理）· timeout 打开了但查询超时 · query 查询出错 · other 其他
+// 卡在哪一步（#194，2026-12-06）：脱敏的步骤码写进日志、页面和一键反馈，下次同事一点反馈就能定位。
+//   P<资料>  用了哪个 Edge 用户资料（D=Default、1..N=Profile N、-=没读到）
+//   C1 复制到了 Cookies · C0:<错误码> 没复制到（EBUSY = Edge 开着占用）
+//   L1 停在登录页（finalHost）· L2 进了门户但账号接口没返回账号 · N1 门户页面没打开 · T1 查询超时 · E1 后台 Edge 没起来 · Q1 查询出错 · X 其他
+//   +B1 / +B0:<第二次的类型码> 空白配置（不带本机登录状态、靠 xGate / Windows 单点登录）再试的一次成功 / 也没成（如 B0:L1 仍停在登录页、B0:N1 页面没打开）
+function stepCode(entry = {}) {
+  const copy = entry.loginCopy || null;
+  const profile = copy ? (copy.profile === 'Default' ? 'D' : /^Profile (\d+)$/.test(copy.profile || '') ? copy.profile.replace(/^Profile /, '') : '-') : '';
+  const parts = [];
+  if (copy) parts.push('P' + profile, copy.cookies ? 'C1' : 'C0' + (copy.cookiesError ? ':' + copy.cookiesError : ''));
+  const kind = entry.kind || failureKind(entry);
+  parts.push(({ login: entry.needsLogin ? 'L1' : 'L2', unreachable: 'N1', timeout: 'T1', edge: 'E1', 'no-edge': 'E0', query: 'Q1', domain: 'D0' })[kind] || 'X');
+  // （B 段的类型码见下）
+  const kindCode = (k, needsLogin) => ({ login: needsLogin ? 'L1' : 'L2', unreachable: 'N1', timeout: 'T1', edge: 'E1', 'no-edge': 'E0', query: 'Q1', domain: 'D0' })[k] || 'X';
+  if (entry.blankTried) parts.push(entry.blankTried === 'ok' ? 'B1' : 'B0' + (entry.blankKind ? ':' + kindCode(entry.blankKind, entry.blankNeedsLogin) : ''));
+  return parts.join('-');
+}
 function failureKind(r = {}) {
   if (r.needsDomain) return 'domain';
   const e = String(r.error || '');
@@ -153,6 +170,14 @@ class CompanyW3 {
         if (!r) {
         this.abort = new AbortController();
         try { r = await this.deps.edgeRun({ url, readyUrl: readyUrlOf(url), script: collectScript(), accept: (v) => !!v?.login, signal: this.abort.signal, tag: 'hub-w3' }); } catch (e) { r = { ok: false, error: e.message }; }
+        // 带本机登录状态那一趟停在登录页（#194）：复制过来的旧 Cookie 可能把单点登录带进死循环、或资料不对。
+        // 再用全新空白配置试一次，只靠 xGate / Windows 单点登录（同 OpenX 借登录的第二趟，main/openx-credential.js）。
+        if (!r.ok && !this.closed && !this.abort.signal.aborted && r.needsLogin) {
+          let b;
+          try { b = await this.deps.edgeRun({ url, readyUrl: readyUrlOf(url), script: collectScript(), accept: (v) => !!v?.login, signal: this.abort.signal, tag: 'hub-w3-blank', copyLoginState: false }); } catch (e) { b = { ok: false, error: e.message }; }
+          if (b?.ok) r = { ...b, blankTried: 'ok', loginCopy: r.loginCopy || null };
+          else r = { ...r, blankTried: 'failed', blankKind: failureKind(b || {}), blankNeedsLogin: !!b?.needsLogin, tookMs: (r.tookMs || 0) + (b?.tookMs || 0) };
+        }
         }
         if (this.closed) return { at, reason, ok: false, error: '功能已关闭，这次结果不保存' };
         const cur = r.ok ? model.normalize(r.value, at) : null;
@@ -165,12 +190,13 @@ class CompanyW3 {
           const complete = !cur.partial.some((p) => /^(todo|apply)(:|$)/.test(p));
           entry = { at, reason, ok: true, complete, tookMs: r.tookMs || 0, todo: snap.todo.length, apply: snap.apply.length, added: snap.added.todo.length, done: snap.done.todo.length, newDocs: snap.added.docs.length, partial: snap.partial, notices: notices.length };
           if (r.via === 'hub') entry.via = 'hub';
+          if (r.blankTried) { entry.blankTried = r.blankTried; entry.via = 'edge-blank'; }
           if (complete) st.lastSuccessAt = at;
           else st.lastPartialAt = at;
-        } else entry = { at, reason, ok: false, needsLogin: !!r.needsLogin, tookMs: r.tookMs || 0, error: r.error || '门户没有返回账号信息', finalHost: r.finalHost || '', netError: r.netError || '', loginCopy: r.loginCopy || null };
+        } else entry = { at, reason, ok: false, needsLogin: !!r.needsLogin, tookMs: r.tookMs || 0, error: r.error || '门户没有返回账号信息', finalHost: r.finalHost || '', netError: r.netError || '', loginCopy: r.loginCopy || null, ...(r.blankTried ? { blankTried: r.blankTried } : {}), ...(r.blankKind ? { blankKind: r.blankKind, blankNeedsLogin: r.blankNeedsLogin } : {}) };
         if (hubTried && entry) entry.hubTried = hubTried;
       }
-      if (!entry.ok) entry.kind = failureKind(entry);
+      if (!entry.ok) { entry.kind = failureKind(entry); entry.step = stepCode(entry); }
       // 停在登录页：体检本机 xGate，提醒是没运行还是没打开 w3 免密登录（core/company-xgate.js）。
       if (!entry.ok && entry.kind === 'login') { try { entry.loginHint = await (this.deps.diagnoseLogin || require('../company-xgate').diagnoseLogin)(); } catch { /* 体检失败不影响 */ } }
       this.logLine(entry);
@@ -188,12 +214,12 @@ class CompanyW3 {
       const dir = path.join(this.deps.dataDir, 'logs'), file = path.join(dir, LOG_FILE);
       fs.mkdirSync(dir, { recursive: true });
       try { if (fs.statSync(file).size > LOG_MAX_BYTES) fs.writeFileSync(file, fs.readFileSync(file, 'utf8').slice(-LOG_MAX_BYTES / 2).replace(/^[^\n]*\n/, ''), 'utf8'); } catch { /* 还没有日志 */ }
-      const { at, reason, ok, kind, complete, tookMs, finalHost, loginCopy, needsLogin, via } = entry;
+      const { at, reason, ok, kind, complete, tookMs, finalHost, loginCopy, needsLogin, via, step, blankTried, blankKind } = entry;
       const netError = entry.netError || undefined;
       const hubTried = entry.hubTried ? scrubPaths(entry.hubTried).slice(0, 120) : undefined;
       // 异常文字里可能带本机路径（含用户名），落盘前换成占位并截短。
       const error = entry.error ? scrubPaths(entry.error).slice(0, 200) : entry.error;
-      fs.appendFileSync(file, JSON.stringify({ at, reason, ok, kind, complete, tookMs, error, finalHost, netError, needsLogin, loginCopy, via, hubTried, domainFrom: this.settings().domainFrom }) + '\n', 'utf8');
+      fs.appendFileSync(file, JSON.stringify({ at, reason, ok, kind, step, blankTried, blankKind, complete, tookMs, error, finalHost, netError, needsLogin, loginCopy, via, hubTried, domainFrom: this.settings().domainFrom }) + '\n', 'utf8');
     } catch { /* 日志写不进不影响取数 */ }
   }
   snapshot() { return this.read('snapshot', null); }
@@ -229,4 +255,4 @@ class CompanyW3 {
   changed() { try { this.deps.onChanged?.(); } catch { /* 界面没开 */ } }
 }
 
-module.exports = { CompanyW3, portalUrl, readyUrlOf, failureKind, scrubPaths, DAY_START_HOUR, LOGIN_DONE_SCRIPT };
+module.exports = { CompanyW3, portalUrl, readyUrlOf, failureKind, stepCode, scrubPaths, DAY_START_HOUR, LOGIN_DONE_SCRIPT };

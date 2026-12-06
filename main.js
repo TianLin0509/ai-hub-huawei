@@ -3453,22 +3453,61 @@ try {
     },
     // 有会话正在回答时点关闭先问一次（Issue #24）。隔离测试实例默认不问（关窗口要直接走退出），
     // 专测时设 CLAUDE_HUB_BUSY_CLOSE_ANSWER（tray / quit / cancel，逗号分隔依次用）代替原生框作答。
+    // Issue #181：同一份确认也用于托盘「退出」；多一个「等它们答完再退出」（main/quit-guard.js）。
     busyClose: {
-      list: () => (isIsolatedTestInstance() && !process.env.CLAUDE_HUB_BUSY_CLOSE_ANSWER ? [] : answeringHubSessions()),
-      ask: (win, list) => {
-        const tc = require('./main/tray-controller');
-        if (isIsolatedTestInstance()) {
-          const answers = String(process.env.CLAUDE_HUB_BUSY_CLOSE_ANSWER || '').split(',');
-          process.env.CLAUDE_HUB_BUSY_CLOSE_ANSWER = answers.slice(1).join(',');
-          console.log(`[busy-close] (测试自动作答 ${answers[0]}) ${list.length} 个会话在回答`);
-          return ['tray', 'quit', 'cancel'].includes(answers[0]) ? answers[0] : 'cancel';
-        }
-        return tc.closeChoiceFromButton(dialog.showMessageBoxSync(win, tc.busyCloseDialogOptions(list)));
-      },
+      list: () => busyForQuit(),
+      ask: (win, list, { allowTray = true } = {}) => askBusyQuit(win, list, { action: 'quit', allowTray }),
+      wait: action => getQuitWaiter().start(action),
+      // 已在等待时再关窗选「取消」：等待一并取消（等待条消失），与按钮文字一致。
+      cancelWait: () => { quitWaiter?.cancel(); },
     },
     title: 'AI Hub',
   });
 } catch (error) { console.warn('[tray] setup failed:', error && error.message); }
+// 退出 / 重启前要等的：正在回答的会话（含组队成员、隐藏的子任务会话）+ 后台单次任务（Issue #181）。
+// 隔离测试实例默认不问（关窗口要直接走退出），专测时设 CLAUDE_HUB_BUSY_CLOSE_ANSWER 代替原生框作答。
+// 是否脚本作答在启动时定一次：答案逐个用掉后变量会变空，不能因此在等待中途改判「不判忙」而提前退出。
+const BUSY_CLOSE_SCRIPTED = !!(process.env && process.env.CLAUDE_HUB_BUSY_CLOSE_ANSWER);
+function busyForQuit() {
+  if (isIsolatedTestInstance() && !BUSY_CLOSE_SCRIPTED) return [];
+  let background = [];
+  try { background = require('./main/quit-guard').backgroundJobs(require('./core/child-lifecycle').getChildLifecycle().status()); } catch { background = []; }
+  return [...answeringHubSessions(), ...background];
+}
+// 返回 'wait' | 'tray' | 'quit' | 'cancel'。测试实例按 CLAUDE_HUB_BUSY_CLOSE_ANSWER（逗号分隔，依次用）作答。
+function askBusyQuit(win, list, { action = 'quit', allowTray = false } = {}) {
+  const qg = require('./main/quit-guard');
+  if (isIsolatedTestInstance()) {
+    const answers = String(process.env.CLAUDE_HUB_BUSY_CLOSE_ANSWER || '').split(',');
+    process.env.CLAUDE_HUB_BUSY_CLOSE_ANSWER = answers.slice(1).join(',');
+    console.log(`[busy-close] (测试自动作答 ${answers[0]}) ${list.length} 个任务在回答`);
+    return ['tray', 'quit', 'cancel', 'wait'].includes(answers[0]) ? answers[0] : 'cancel';
+  }
+  const options = qg.busyQuitDialogOptions(list, { action, allowTray });
+  const index = win ? dialog.showMessageBoxSync(win, options) : dialog.showMessageBoxSync(options);
+  const choice = qg.busyQuitChoiceFromButton(index, { allowTray });
+  return choice === 'now' ? 'quit' : choice;
+}
+let quitWaiter = null;
+app.on('will-quit', () => { try { quitWaiter?.dispose(); } catch { /* 没建过 */ } });
+function getQuitWaiter() {
+  if (quitWaiter) return quitWaiter;
+  quitWaiter = require('./main/quit-guard').createQuitWaiter({
+    list: () => busyForQuit(),
+    onChange: view => sendToRenderer('quit-guard:changed', view),
+    onIdle: action => {
+      console.log('[quit-guard] 在跑的任务都答完了，按用户选择退出');
+      try { trayController?.markQuitting?.(); } catch { /* 照样退出 */ }
+      app.quit();
+    },
+  });
+  return quitWaiter;
+}
+ipcMain.handle('quit-guard:state', () => (quitWaiter ? quitWaiter.view() : null));
+// 只认主窗口主页面发来的（同 hub:quit-after-meeting 的口径）：别的窗口、内嵌页不能替用户取消或立即退出。
+const fromMainWindowFrame = event => { try { const contents = mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null; return !!contents && event?.sender === contents && !!event.senderFrame && event.senderFrame === contents.mainFrame; } catch { return false; } };
+ipcMain.handle('quit-guard:cancel', event => { if (!fromMainWindowFrame(event)) return { ok: false, error: '只有主窗口能取消' }; quitWaiter?.cancel(); return { ok: true }; });
+ipcMain.handle('quit-guard:now', event => { if (!fromMainWindowFrame(event)) return { ok: false, error: '只有主窗口能执行' }; quitWaiter?.runNow(); return { ok: true }; });
 function optionalFeatureList() {
   const { CATALOG } = require('./core/optional-features');
   const out = [];
@@ -6990,6 +7029,8 @@ function isIsolatedTestInstance() {
 }
 
 function beginGracefulHubShutdown(reason, { beforeQuit } = {}) {
+  // 已经在退出了：停掉「等答完再退出」的等待器，免得会议拦退等情况下残留的定时器再触发一次退出（Issue #181）。
+  try { quitWaiter?.dispose(); } catch { /* 没建过 */ }
   if (shutdownDrainPromise) return shutdownDrainPromise;
 
   shutdownDrainState = 'draining';

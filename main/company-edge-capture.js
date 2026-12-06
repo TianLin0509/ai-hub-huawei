@@ -29,11 +29,27 @@ const netCode = (t) => String(t || '').replace(/^net::/, '').trim();
 
 // 复制本机 Edge 的登录状态。用 Edge 最近用的那个用户资料（Local State 里的 profile.last_used，公司账号常在「Profile 1」），
 // 找不到再用 Default；复制进临时目录的 Default。返回复制了哪个资料、Cookies 拿没拿到（Edge 开着时 Cookies 可能被占用），写进诊断。
-function edgeProfileOf(src) {
-  try {
-    const last = JSON.parse(fs.readFileSync(path.join(src, 'Local State'), 'utf8'))?.profile?.last_used;
-    if (typeof last === 'string' && /^(Default|Profile \d{1,4})$/.test(last) && fs.existsSync(path.join(src, last, 'Network', 'Cookies'))) return last;
-  } catch { /* 读不到就用 Default */ }
+// Issue #194（2026-12-05：「按流程在浏览器登录后，门户免密登录失败，多次重试失败」）：Edge 有多个用户资料时，
+// last_used 不一定是刚登录门户的那个。最近约 10 分钟内写过 Cookies（含 -wal）的资料优先——刚在浏览器里登录，写的就是它；
+// 都不是最近写的就仍按 last_used（避免用户在公司资料登录后又切到个人资料浏览，被个人资料抢走），最后 Default。
+const PROFILE_DIR = /^(Default|Profile \d{1,4})$/;
+function cookiesMtime(dir) {
+  let at = 0;
+  for (const name of ['Cookies', 'Cookies-wal']) {
+    try { at = Math.max(at, fs.statSync(path.join(dir, 'Network', name)).mtimeMs); } catch { /* 没有这个文件 */ }
+  }
+  return at;
+}
+const RECENT_LOGIN_MS = 10 * 60 * 1000;
+function edgeProfileOf(src, now = Date.now()) {
+  let last = '';
+  try { last = JSON.parse(fs.readFileSync(path.join(src, 'Local State'), 'utf8'))?.profile?.last_used || ''; } catch { /* 读不到就不参考 */ }
+  let names = [];
+  try { names = fs.readdirSync(src).filter(name => PROFILE_DIR.test(name)); } catch { /* 读不到目录 */ }
+  const ranked = names.map(name => ({ name, at: cookiesMtime(path.join(src, name)) })).filter(p => p.at > 0 && now - p.at <= RECENT_LOGIN_MS)
+    .sort((a, b) => b.at - a.at || (b.name === last) - (a.name === last));
+  if (ranked.length) return ranked[0].name;
+  if (typeof last === 'string' && PROFILE_DIR.test(last) && fs.existsSync(path.join(src, last, 'Network', 'Cookies'))) return last;
   return 'Default';
 }
 function copyLogin(tmp, env = process.env) {
@@ -41,13 +57,22 @@ function copyLogin(tmp, env = process.env) {
   const info = { profile: '', copied: 0, cookies: false };
   if (!fs.existsSync(src)) return info;
   info.profile = edgeProfileOf(src);
-  for (const [from, to] of [['Local State', 'Local State'], [info.profile + '/Network/Cookies', 'Default/Network/Cookies'], [info.profile + '/Preferences', 'Default/Preferences']]) {
+  // 只在库用 WAL 模式时带上 -wal（WAL 里存的是还没合并进主库的新页）。不复制 -journal：回滚日志存的是改动前的旧页，
+  // 和主库分两次复制、前后不一致时会把副本回滚坏（#194 审查）。
+  const pairs = [['Local State', 'Local State'], [info.profile + '/Network/Cookies', 'Default/Network/Cookies'],
+    [info.profile + '/Network/Cookies-wal', 'Default/Network/Cookies-wal'], [info.profile + '/Preferences', 'Default/Preferences']];
+  for (const [from, to] of pairs) {
+    // 主库没复制到（EBUSY 等）就不复制 -wal：孤立的 WAL 没有用，还会把复制计数算多（审查 P1）。
+    if (/Cookies-wal$/.test(from) && (!info.cookies || !fs.existsSync(path.join(src, from)))) continue;
     try {
       fs.mkdirSync(path.dirname(path.join(tmp, to)), { recursive: true });
       fs.copyFileSync(path.join(src, from), path.join(tmp, to));
       info.copied += 1;
       if (/Cookies$/.test(to)) info.cookies = true;
-    } catch { /* 复制不到就靠安全客户端登录 */ }
+    } catch (error) {
+      // 复制不到就靠安全客户端登录；记下错误码（EBUSY = Edge 开着占用了文件），反馈里能看出是哪一步没拿到（#194）。
+      if (/Cookies$/.test(to)) info.cookiesError = String(error?.code || 'copy-failed').slice(0, 20);
+    }
   }
   return info;
 }
@@ -73,7 +98,7 @@ async function runInEdge({ url, readyUrl, script, writeScript = '', minWriteWind
     if (signal?.aborted) throw new Error('已取消');
     emitStage('launching-edge');
     // 起 Edge 最多等 45 秒（默认 20 秒）：公司真机上全新资料第一次冷启动，调试端口 36 秒才出来（2026-11-24 探针）。
-    edge = await launchHeadlessEdge({ startWaitMs: START_WAIT_MS, purpose: tag === 'hub-w3' ? '门户待办取数' : '内网页面取数', tag, env, logger, signal, maxLifeMs: timeoutMs + 60000, prepare: tmp => { result.loginCopy = copyLoginState ? copyLogin(tmp, env) : { profile: '', copied: 0, cookies: false, blank: true }; } });
+    edge = await launchHeadlessEdge({ startWaitMs: START_WAIT_MS, purpose: String(tag).startsWith('hub-w3') ? '门户待办取数' : '内网页面取数', tag, env, logger, signal, maxLifeMs: timeoutMs + 60000, prepare: tmp => { result.loginCopy = copyLoginState ? copyLogin(tmp, env) : { profile: '', copied: 0, cookies: false, blank: true }; } });
     running.add(edge);
     deadline = Date.now() + timeoutMs; // 排队等名额的时间不算进取数期限（审查 #4）
     let page = null;
@@ -105,7 +130,7 @@ async function runInEdge({ url, readyUrl, script, writeScript = '', minWriteWind
       for (const r of pending.values()) r({ closed: true });
       pending.clear();
       try { ws?.close(); } catch { /* 已关 */ }
-      try { edge?.closeSync(); } catch { /* 已关 */ }
+      void edge?.close().catch(() => {}); // 运行中取消：异步收，不在主线程上同步等结束进程树
     };
     if (signal) {
       if (signal.aborted) { onAbort(); throw new Error('已取消'); }

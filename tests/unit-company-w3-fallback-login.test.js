@@ -61,7 +61,8 @@ test('点「重试免密登录」：走无头 Edge 重读，不弹 Hub 登录窗
   const r = await svc.login();
   assert.equal(r.ok, false); assert.equal(r.needsLogin, true);
   assert.match(r.error, /w3 免密登录/);
-  assert.equal(calls.edge.length, 1); assert.equal(calls.hubLogin.length, 0); assert.equal(calls.hubRun.length, 0);
+  // #194（2026-12-06）：停在登录页时再用空白配置试一次，所以后台 Edge 跑两趟（第二趟 copyLoginState=false）。
+  assert.equal(calls.edge.length, 2); assert.equal(calls.hubLogin.length, 0); assert.equal(calls.hubRun.length, 0);
   assert.match(svc.status().lastResult.loginHint.text, /xGate/);
   const { svc: ok, calls: c2 } = make(t);
   assert.equal((await ok.login()).ok, true);
@@ -81,7 +82,7 @@ test('Hub 里的登录失效 → 作废、回到原路线；原路线也不行�
   seedHubLogin(svc);
   const e = await svc.sync({ reason: 'auto' });
   assert.equal(e.ok, false); assert.equal(e.kind, 'login'); assert.match(e.hubTried, /需要登录/);
-  assert.equal(calls.edge.length, 1);
+  assert.equal(calls.edge.length, 2, '原路线停在登录页，再用空白配置试一次（#194）');
   const h = svc.status().hubLogin;
   assert.equal(h.at, null); assert.ok(h.expiredAt);
   await svc.sync({ reason: 'auto' });

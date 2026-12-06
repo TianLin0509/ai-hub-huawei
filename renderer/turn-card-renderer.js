@@ -189,7 +189,12 @@ function createTurnCardRenderer(options = {}) {
   const bridgeThreads = { act: async () => {}, schedule: () => {} };
   if (!options.root) win._bridgeThreads = bridgeThreads;
 
-  function renderMarkdownPreservingLocalPaths(text) {
+  // 同一段文字的渲染结果缓存（2026-12-06 压测，见 renderer/render-throttle.js）：工作中的卡片每来一次工具活动就整卡重画，
+  // 一轮几百次工具调用时每次都把几百条进展重新过 Markdown + DOMPurify。渲染只取决于文字本身，按文字缓存，只算新增的几条。
+  // 改了 renderMarkdownUncached 里的解析或净化配置（marked 选项、DOMPurify 参数或 hook）时，必须让缓存失效（markdownCache.clear()）。
+  const markdownCache = require('./render-throttle').createTextRenderCache(text => renderMarkdownUncached(text));
+  function renderMarkdownPreservingLocalPaths(text) { return markdownCache(text); }
+  function renderMarkdownUncached(text) {
     const mathGuard = guardMarkdownMath(normalizeMarkdownPathBreaks(text));
     const guard = guardMarkdownLocalPaths(mathGuard.text);
     const rawHtml = parseCardMarkdown(marked, guard.text);
@@ -1722,7 +1727,7 @@ listen('click', (e) => {
       postProcessCardMath(root);
       return root;
     },
-    dispose() { disposed = true; clearModelLoadTimeout(modelLoadTimer); for (const [type, handler] of listeners) root.removeEventListener(type, handler); detailControls.dispose(); reconciledUserIds.clear(); optimisticUserAliases.clear(); },
+    dispose() { disposed = true; markdownCache.clear(); clearModelLoadTimeout(modelLoadTimer); for (const [type, handler] of listeners) root.removeEventListener(type, handler); detailControls.dispose(); reconciledUserIds.clear(); optimisticUserAliases.clear(); },
     refreshModelLoads,
     latestUserCard,
     markUserStopped,
