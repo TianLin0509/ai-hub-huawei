@@ -527,7 +527,8 @@ function interfaceLabel(dataDir, id) {
     const rows = require('./feature-runtime/catalog').featuresOfSetting(id);
     if (!rows.length) return null;
     // 公司版进展卡没在设置里选方式时不代写（main/progress-card-service.js explicitlyEnabled），不显示成接口。
-    if (id === 'progress' && companyEdition() && !routes.featureMode(dataDir, id)) return null;
+    // 存过后端（含外壳）或方式都算已开启，和 progress-card-service 的 explicitlyEnabled 同一口径。
+    if (id === 'progress' && companyEdition() && !routes.featureMode(dataDir, id) && !routes.featurePreference(dataDir, id)) return null;
     const plan = require('./feature-runtime').resolveRuntime(rows[0].id, { dataDir });
     if (plan.detecting) return { detecting: true, text: DETECTING };
     if (!['interface', 'toolloop'].includes(plan.mode) || !plan.source) return null;

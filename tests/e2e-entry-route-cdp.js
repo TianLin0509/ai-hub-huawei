@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const { launchIsolatedHub, gracefulQuit } = require('./helpers/hub-launcher');
 const { connectFirstPage } = require('./helpers/cdp-client');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-// [截图名, 打开方式, 入口 data-feature-agent, 预期入口文字（null = 按主进程 route；'keep' = 会议行保持所选后端写法）]
+// [截图名, 打开方式, 入口 data-feature-agent, 预期入口文字（null = 按主进程 route；'keep' = 会议行由会议页写这场会议的实际引擎）]
 const PAGES = [
   ['ppt', '#btn-company-ppt', 'ppt,pptMap,pptMake,pptImgtext', '⚙ 公司模型接口'],
   ['assistant', '#btn-company-assistant', 'assistant', '⚙ 公司模型接口'],
@@ -55,7 +55,7 @@ async function main() {
       const box = await waitFor(`(() => { const b=[...document.querySelectorAll(${JSON.stringify(sel)})].find(e => { const r=e.getBoundingClientRect(); if(!r.width) return false; const hit=document.elementFromPoint(r.x+r.width/2, r.y+r.height/2); return hit===e||e.contains(hit); }); if(!b) return null; const r=b.getBoundingClientRect(); return { x:r.x, y:r.y, w:r.width, h:r.height, text:b.textContent, title:b.title, cut:b.scrollWidth>b.clientWidth+3, sw:b.scrollWidth, cw:b.clientWidth }; })()`, 50);
       if (!box) { result.skipped.push(`${name}：页面上没出现「⚙」入口（此画像下该页未显示标题栏入口）`); continue; }
       const route = state.features.find(f => f.id === entryId.split(',')[0])?.route;
-      if (want === 'keep') assert.ok(!route, '会议行不算路线');
+      if (want === 'keep') { assert.ok(!route, '会议行不在主进程算路线'); assert.notEqual(box.text, '⚙ Agent', '会议入口写会议实际引擎或「会议所选」，不写泛称'); }
       else assert.equal(box.text, want, `${name} 入口文字`);
       if (want !== 'keep' && /接口/.test(want)) assert.match(box.title, /先用.+；失败时改用 /, `${name} 悬停写失败时改用谁`);
       result.checks.push(`${name}：${box.text}（悬停：${box.title}）`); result.boxes = { ...(result.boxes || {}), [name]: [Math.round(box.x), Math.round(box.y), Math.round(box.w)] };
@@ -75,6 +75,13 @@ async function main() {
       await require('sharp')(Buffer.from(shot.data, 'base64')).extract({ left: x, top: y, width: Math.min(1440 - x, 760), height: Math.min(900 - y, 80) }).toFile(file);
       result.shots.push(file);
       assert.equal(box.cut, false, `${name} 入口文字不截断 ${box.sw}/${box.cw}`);
+      if (name === 'meeting') {
+        // 会议切换引擎：会议页改了自己报的路线后调用入口模块的 applyRoute（和会议页同一调用），按钮文字与悬停提示同时变。
+        const switched = await c.eval(`(() => { const head=document.querySelector('.meeting-topbar .meeting-actions'); head.dataset.routeLabel='部门 API key 接口'; head.dataset.routeTitle='这场会议的理解引擎：部门 API key 接口'; window.__featureAgents.applyRoute(head,'meeting'); const b=head.querySelector('[data-feature-agent="meeting"]'); return { text:b.textContent, title:b.title }; })()`);
+        assert.equal(switched.text, '⚙ 部门 API key 接口');
+        assert.match(switched.title, /^这场会议的理解引擎：部门 API key 接口/);
+        result.checks.push(`meeting 切换引擎后：${switched.text}（悬停：${switched.title}）`);
+      }
       if (process.env.ENTRY_ROUTE_FULL) fs.writeFileSync(path.join(out, `20261206-entry-route-${name}-full-1440x900.png`), Buffer.from((await c.send('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
       if (nav === 'help') await c.eval('window.__hubHelpAsk.close()');
     }

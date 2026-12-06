@@ -483,6 +483,19 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
       const route = routeView(state);
       renderRoute(route);
       const aiName = route?.interface ? route.who : String(m?.engineLabel || state.engineCurrent || 'CodeAgent').split(' · ')[0];
+      // 右上角「⚙」入口写这场会议实际用的理解引擎（没开会时写「会议所选」），不写泛称「⚙ Agent」；
+      // 经 data-route-label 交给入口模块（renderer/feature-agent-settings.js），重挂时也不丢。
+      const actions = root.querySelector('.meeting-topbar .meeting-actions');
+      if (actions) {
+        const { label: routeLabel, title: routeTitle } = meetingEntryRoute({ route, meeting: m, engineCurrent: state.engineCurrent, aiName });
+        actions.dataset.routeLabel = routeLabel;
+        actions.dataset.routeTitle = routeTitle;
+        // 按钮文字和悬停提示由入口模块在同一处一起算（切换引擎后两者同时变，不会一个新一个旧）；入口模块没装上时就地写同样的两样。
+        if (!window.__featureAgents?.applyRoute?.(actions, 'meeting')) {
+          const entry = actions.querySelector('[data-feature-agent="meeting"]');
+          if (entry) { entry.textContent = '⚙ ' + routeLabel; entry.title = `${actions.dataset.routeTitle} · 点开选择 Agent 与模型`; }
+        }
+      }
       // 理解线此刻在哪一步（契约 7.1 understandingStage.text，已是白话、引擎名取实际）；老后端退回原来的写法。
       const stageText = understandingView.stageLine(state);
       const jobText = stageText || (!m?.job ? '' : m.job.state === 'error' ? (m.job.kind === 'question' ? '回答失败，可重试' : '理解失败，可重试')
@@ -1008,4 +1021,12 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
   const unwireQuit = wireMeetingQuit({ ipcRenderer, window, guard: quitGuard, holdsUnload, message });
   return { open, close: () => { if (root) { if (!root.hidden) rememberScroll(); root.hidden = true; el('player').pause(); el('evidence').querySelector('audio')?.pause(); } }, dispose: () => { unwireQuit(); window.removeEventListener('pagehide', onPageHide); captionToggle?.dispose(); modelSync.dispose(); clearInterval(poll); clearInterval(chatTimer); if (pushBound) ipcRenderer?.removeListener('company-assistant:meeting-question', onQuestionPush); clearInterval(meterTimer); thumbsObserver?.disconnect(); void capture?.dispose().catch(e => message(e.message)); releaseStale([capture?.running && capture]); }, currentMeeting: () => state?.meeting || null, currentState: () => state || null };
 }
-module.exports = { createCompanyMeetingPage };
+// 会议右上角「⚙」入口的文字和悬停提示：同一个来源算出，两者永远一致。走接口时两者都写接口来源，
+// 不取 m.engineLabel——那是之前用 CLI 跑理解时落盘的旧值，切到接口后它还停在「CodeAgent」（审查发现的矛盾）。
+function meetingEntryRoute({ route, meeting, engineCurrent, aiName } = {}) {
+  const engine = route?.interface ? route.who : meeting?.engineLabel || engineCurrent ? (meeting?.engineLabel || engineCurrent) : '';
+  const label = route?.interface ? route.who : engine ? (aiName || String(engine).split(' · ')[0]) : '会议所选';
+  return { label, title: `这场会议的理解引擎：${engine || label}` };
+}
+
+module.exports = { createCompanyMeetingPage, meetingEntryRoute };

@@ -306,6 +306,28 @@
   // 功能页面按需加载、重绘后重挂入口；只监听结构变化，不轮询。
   const entries = [['#help-ask-panel .ha-tools', 'help'], ['.company-ppt-page .pptw-head-right', 'ppt,pptMap,pptMake,pptImgtext'],
     ['#company-assistant-page .ca-head-right', 'assistant'], ['.avx-head .avx-right', 'avatar'], ['.cf-head', 'forum'], ['.pg-head', 'progress'], ['.meeting-topbar .meeting-actions', 'meeting'], ['.prompt-polish-tools', 'text']];
+  // 入口按钮的文字和悬停提示（同一处算，一起更新）。入口写实际路线（5.6.241 用户反馈：写存下的兜底外壳会误导）。
+  // 页面自己报的路线（data-route-label：问问 Hub 面板含一问一答实际用的引擎、会议页写这场会议的理解引擎）优先，
+  function entryText(head, id) {
+    const f = state?.features.find(f => f.id === id.split(',')[0]);
+    const shown = !f?.choice ? '' : (f.choice.kind === 'api-gateway' || f.choice.source === 'gateway') ? '部门 API key'
+      : (f.options || []).find(o => o.value === f.current?.backend)?.label || state.backends.find(b => b.kind === f.choice.kind)?.label || f.choice.kind;
+    const route = head.dataset.routeLabel ? { label: head.dataset.routeLabel, title: head.dataset.routeTitle || head.dataset.routeLabel, panel: true } : f?.route || null;
+    const label = route ? `⚙ ${route.label}` : f?.choice ? `⚙ ${shown}` : '⚙ Agent';
+    // 窄处（如会议准备页右上角）按钮文字可能被省略，悬停时看全名。
+    const tip = route ? `${route.title || route.label}${f?.choice ? ` · 所选：${shown}` : ''} · 点开选择 Agent 与模型`
+      : `${label.replace(/^⚙\s*/, '')} · 选择这个功能使用的 Agent 与模型`;
+    return { route, label, tip };
+  }
+  // 页面改了自己报的路线（如会议切换引擎）时调用：按钮文字和悬停提示一起刷新，不等入口重挂。
+  function applyRoute(head, id) {
+    const b = head?.querySelector?.(`[data-feature-agent="${id}"]`);
+    if (!b) return null;
+    const { label, tip } = entryText(head, id);
+    if (b.textContent !== label) b.textContent = label;
+    if (b.title !== tip) b.title = tip;
+    return { label, tip };
+  }
   function mount() {
     const view = document.getElementById('config-main-view');
     if (view && !document.getElementById('cfg-feature-agents')) {
@@ -320,16 +342,8 @@
         reloadSoon(); // 页面刚打开：路线可能已变（降级到期、模型目录到了），取一次新的
         watchVisible(b);
       }
-      const f = state?.features.find(f => f.id === id.split(',')[0]);
-      const shown = !f?.choice ? '' : (f.choice.kind === 'api-gateway' || f.choice.source === 'gateway') ? '部门 API key'
-        : (f.options || []).find(o => o.value === f.current?.backend)?.label || state.backends.find(b => b.kind === f.choice.kind)?.label || f.choice.kind;
-      // 入口写实际路线（5.6.241 用户反馈：写存下的兜底外壳会误导）。问问 Hub 面板自己报的路线（data-route-label，含一问一答实际用的引擎）优先，
-      const route = head.dataset.routeLabel ? { label: head.dataset.routeLabel, title: head.dataset.routeTitle || head.dataset.routeLabel, panel: true } : f?.route || null;
-      const label = route ? `⚙ ${route.label}` : f?.choice ? `⚙ ${shown}` : '⚙ Agent';
+      const { route, label, tip } = entryText(head, id);
       if (b.textContent !== label) b.textContent = label;
-      // 窄处（如会议准备页右上角）按钮文字可能被省略，悬停时看全名。
-      const tip = route ? `${route.title || route.label}${f?.choice ? ` · 所选：${shown}` : ''} · 点开选择 Agent 与模型`
-        : `${label.replace(/^⚙\s*/, '')} · 选择这个功能使用的 Agent 与模型`;
       if (b.title !== tip) b.title = tip;
       // 已降级：入口旁「改回」（问问 Hub 面板自己有，不重复）。
       let back = head.querySelector(`[data-fa-revert="${id}"]`);
@@ -533,7 +547,7 @@
     watchFallbackSpace(); placeFallbackBox();
     setTimeout(() => { if (!row.matches(':hover')) removeFallbackRow(row); }, 12000);
   });
-  window.__featureAgents = { open, refresh: () => load().then(refresh) };
+  window.__featureAgents = { open, refresh: () => load().then(refresh), applyRoute, entryText };
   mount();
   void load().then(refresh).catch(() => {});
 })();

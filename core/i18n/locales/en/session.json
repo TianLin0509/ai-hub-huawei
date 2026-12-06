@@ -617,5 +617,7 @@
   "▸ 工具 {0} 条{1}": "▸ Tools ({0}){1}",
   "▸ 工具 {0} 条": "▸ Tools ({0})",
   "本轮时间": "Time of this turn",
-  "会话工具：添加附件、引用会话、分支": "Session tools: add attachment, reference a session, branch"
+  "会话工具：添加附件、引用会话、分支": "Session tools: add attachment, reference a session, branch",
+  "会议所选": "Chosen for the meeting",
+  "这场会议的理解引擎：{0}": "This meeting's understanding engine: {0}"
 }

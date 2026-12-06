@@ -89,3 +89,44 @@ test('账号模型目录还没落盘时，设置行写「默认模型」，不�
   assert.match(help.defaultText, /^接口 · 公司模型 · 默认模型；/);
   assert.doesNotMatch(help.defaultText, /GLM-5\.2-WX/);
 });
+
+test('公司版进展卡：存过后端（含 Claude Code 外壳）就算已开启，设置行写实际路线；没存过仍写不自动代写', t => {
+  const dir = env(t, { company: true, gateway: false });
+  const routes = require('../core/codeagent-assistant-route');
+  let f = choice.state(dir, { backends: CA }).features.find(x => x.id === 'progress');
+  assert.equal(f.route.label, '未开启自动代写');
+  routes.setFeaturePreference(dir, 'progress', { kind: 'claude', source: 'company', model: 'Glm-5.3' });
+  f = choice.state(dir, { backends: CA }).features.find(x => x.id === 'progress');
+  assert.equal(f.route.label, '公司模型接口');
+  assert.match(f.routeText, /^接口 · 公司模型 · /);
+});
+
+test('会议入口写这场会议实际用的理解引擎（没开会时写「会议所选」），不写泛称「⚙ Agent」', () => {
+  const src = read('renderer/company-meeting-page.js');
+  assert.match(src, /meetingEntryRoute\(\{ route, meeting: m, engineCurrent: state\.engineCurrent, aiName \}\)/);
+  assert.match(src, /actions\.dataset\.routeLabel = routeLabel;/);
+  assert.equal(require('../renderer/company-meeting-page.js').meetingEntryRoute({}).label, '会议所选');
+});
+
+test('会议切换引擎：按钮文字和悬停提示在同一处一起更新（入口模块 applyRoute），不会一个新一个旧', () => {
+  const page = read('renderer/company-meeting-page.js');
+  assert.match(page, /actions\.dataset\.routeLabel = routeLabel;\s*actions\.dataset\.routeTitle = routeTitle;[\s\S]{0,300}window\.__featureAgents\?\.applyRoute\?\.\(actions, 'meeting'\)/);
+  assert.match(page, /entry\.textContent = '⚙ ' \+ routeLabel; entry\.title = /, '入口模块没装上时也同时写两样');
+  const fa = read('renderer/feature-agent-settings.js');
+  assert.match(fa, /function applyRoute\(head, id\) \{[\s\S]{0,200}const \{ label, tip \} = entryText\(head, id\);\s*if \(b\.textContent !== label\) b\.textContent = label;\s*if \(b\.title !== tip\) b\.title = tip;/);
+  assert.match(fa, /const \{ route, label, tip \} = entryText\(head, id\);/, '挂入口时与 applyRoute 同一个计算');
+  const en = JSON.parse(read('core/i18n/locales/en/session.json'));
+  assert.ok(en['会议所选'] && en['这场会议的理解引擎：{0}']);
+});
+
+test('会议入口：CLI 跑过理解（落盘 engineLabel=CodeAgent）后切到接口，按钮和悬停都写接口，不再一个写接口一个写 CodeAgent', () => {
+  const { meetingEntryRoute } = require('../renderer/company-meeting-page.js');
+  const meeting = { engineLabel: 'CodeAgent · glm-5.3' };
+  const cli = meetingEntryRoute({ route: { interface: false }, meeting, aiName: 'CodeAgent' });
+  assert.deepEqual(cli, { label: 'CodeAgent', title: '这场会议的理解引擎：CodeAgent · glm-5.3' });
+  const iface = meetingEntryRoute({ route: { interface: true, who: '公司模型接口' }, meeting, aiName: '公司模型接口' });
+  assert.deepEqual(iface, { label: '公司模型接口', title: '这场会议的理解引擎：公司模型接口' });
+  assert.doesNotMatch(iface.title, /CodeAgent/);
+  assert.deepEqual(meetingEntryRoute({ route: null, meeting: null }), { label: '会议所选', title: '这场会议的理解引擎：会议所选' });
+  assert.match(read('renderer/company-meeting-page.js'), /const \{ label: routeLabel, title: routeTitle \} = meetingEntryRoute\(\{ route, meeting: m, engineCurrent: state\.engineCurrent, aiName \}\);\s*actions\.dataset\.routeLabel = routeLabel;\s*actions\.dataset\.routeTitle = routeTitle;/, '会议页渲染用的就是这个函数');
+});
