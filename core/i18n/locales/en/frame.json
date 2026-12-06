@@ -1148,5 +1148,15 @@
   "个运行中": " running",
   "其他功能走卡片或终端时，会话会出现在这里。": "Sessions from other features appear here when they run in card or terminal mode.",
   "上一页": "Previous",
-  "下一页": "Next"
+  "下一页": "Next",
+  "不带 Hub 给会话挂的 MCP（只用你自己全局配置的 MCP）；/mcp、/permissions 等只能在「后台」终端里用": "No MCP servers attached by Hub to the session (only your own global MCP config); /mcp, /permissions etc. only in the backstage terminal",
+  "「只允许改工作目录内的文件」不生效": "\"Edit files inside the workspace only\" has no effect",
+  "不能分支（fork、/branch）；/exit 不可用；/new、/clear、/resume 请用 Hub 的会话菜单": "No branching (fork, /branch); /exit is unavailable; use the Hub session menu for /new, /clear, /resume",
+  "正在用终端模式新建 CodeAgent 会话…": "Creating a terminal-mode CodeAgent session…",
+  "卡片模式不支持：": "Not supported in card mode:",
+  "卡片模式：多个会话共用一个后台进程，省内存、启动快，点「后台」可打开终端；对话、工具调用和组队与终端模式相同。": "Card mode: sessions share one background process, saving memory and starting fast; click \"Backstage\" for a terminal. Chat, tool use and teams work as in terminal mode.",
+  "改用终端模式新建": "Create in terminal mode",
+  "需要卡片模式不支持的功能时，用同一工作目录、账号和思考强度新建一个终端模式会话。": "When you need a feature card mode lacks: create a terminal-mode session with the same folder, account and thinking effort.",
+  "没能用终端模式新建 CodeAgent 会话：{0}。可以在启动中心把运行方式选成「终端模式」再新建。": "Could not create a terminal-mode CodeAgent session: {0}. You can set the run mode to \"Terminal\" in the launch center and create it there.",
+  "原因未知": "unknown reason"
 }

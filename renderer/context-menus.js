@@ -115,6 +115,21 @@ function createSessionContextMenuController({
       const btn = contextMenuEl.querySelector(`[data-action="${action}"]`);
       if (btn) btn.style.display = canExport ? '' : 'none';
     }
+    // CodeAgent 卡片模式与终端模式的差异（#157）：本机卡片模式会话多一项「改用终端模式新建」，悬停看卡片模式不支持的功能。
+    // 是否显示、点了做什么由 renderer.js 挂在 window.__liteToTerminal；新建进行中显示禁用的「正在…」。
+    const liteBtn = contextMenuEl.querySelector('[data-action="lite-to-terminal"]');
+    if (liteBtn) {
+      const liteApi = typeof window !== 'undefined' ? window.__liteToTerminal : null;
+      const show = !!session && !meeting && !!liteApi && liteApi.eligible(sessionId);
+      liteBtn.style.display = show ? '' : 'none';
+      if (show) {
+        const limits = require('../core/codeagent-lite-limits');
+        const busy = !!liteApi.busy();
+        liteBtn.disabled = busy;
+        liteBtn.textContent = busy ? limits.MENU_BUSY : limits.MENU_LABEL;
+        liteBtn.title = limits.MENU_TIP + '\n\n' + limits.liteDiffText();
+      }
+    }
     if (restartBtn) {
       const restartAllowed = !!(session && session.purpose !== 'xresearch-research');
       restartBtn.style.display = restartAllowed ? '' : 'none';
@@ -206,6 +221,11 @@ function createSessionContextMenuController({
 
         if (action === 'export-md' || action === 'export-html') {
           if (session && typeof window !== 'undefined') window.__exportSession?.(sid, action === 'export-html' ? 'html' : 'md');
+          return;
+        }
+
+        if (action === 'lite-to-terminal') {
+          if (session && !meeting && typeof window !== 'undefined') await window.__liteToTerminal?.run?.(sid);
           return;
         }
 

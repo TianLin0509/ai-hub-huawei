@@ -1527,8 +1527,9 @@
       return;
     }
     select.value = runMode;
+    // 卡片模式与终端模式的差异（#157）：一句定位接上不支持清单，进运行方式标签旁的 ⓘ 悬停看，不弹窗、不加横幅。
     fieldHint.setFieldHint(note, teamMember ? '组队成员使用终端模式，以启用成员操作守卫。' : runMode === 'serve'
-      ? '卡片模式：多个会话共用一个后台进程，点「后台」可打开终端。'
+      ? require('../core/codeagent-lite-limits').liteDiffText()
       : '终端模式：每个会话使用独立终端。', { label: fieldHint.fieldLabel(field) });
   }
 

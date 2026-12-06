@@ -241,7 +241,8 @@ test('显示名：卡片和终端模式都有中英文名称', () => {
   assert.equal(english['卡片模式'], 'Card mode');
   assert.equal(english['终端模式（PTY）'], 'Terminal mode (PTY)');
   const js = read('renderer/workspace-controller.js');
-  assert.match(js, /'卡片模式：多个会话共用一个后台进程/);
+  // #157 起卡片模式的定位句和差异清单放在 core/codeagent-lite-limits.js，启动中心说明直接用它。
+  assert.match(js + read('core/codeagent-lite-limits.js'), /'卡片模式：多个会话共用一个后台进程/);
   assert.match(js, /\? `ACP 试点：平时看卡片，点「后台」时同一会话切到真实终端/);
   assert.equal((js.match(/ACP 试点/g) || []).length, 1);
   assert.match(js, /if \(codeagentCardMode\(\)\) lines\.push\(modelTouchedByUser/);

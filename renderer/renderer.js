@@ -2335,6 +2335,33 @@ function exportSessionHtml(sessionId) {
 // 显示预设和卡片宽度在左下「主题」弹层里。
 window.__exportSession = (sessionId, format) => (sessions.has(sessionId)
   ? (format === 'html' ? exportSessionHtml(sessionId) : exportSessionMarkdown(sessionId)) : null);
+// #157：本机 CodeAgent 卡片模式会话的右键菜单里给「改用终端模式新建」（renderer/context-menus.js 调这里）。
+// 沿用原会话的工作目录、账号（号池号或个人账号）和思考强度；启动中心记住了「只允许改工作目录内的文件」时带上守卫。
+// 防重入：进行中再右键看到的是禁用的「正在…」，连点只建一个；结束（成功或失败）恢复。
+let liteToTerminalBusy = false;
+window.__liteToTerminal = {
+  eligible: sessionId => require('../core/codeagent-lite-limits').isLocalCardSession(sessions.get(sessionId)),
+  busy: () => liteToTerminalBusy,
+  run: async sessionId => {
+    const limits = require('../core/codeagent-lite-limits');
+    const s = sessions.get(sessionId);
+    if (liteToTerminalBusy || !limits.isLocalCardSession(s)) return null;
+    liteToTerminalBusy = true;
+    showToast(limits.MENU_BUSY, 'info');
+    const tr = require('../core/i18n').t;
+    try {
+      let guardOn = false;
+      try { guardOn = localStorage.getItem('hub.launch.workspaceGuard.v1') === '1'; } catch { /* 读不到按未开 */ }
+      const created = await ipcRenderer.invoke('create-session', { kind: 'codeagent', opts: limits.terminalSessionOpts(s, { guardOn }) });
+      if (created && created.id) { if (typeof selectSession === 'function') selectSession(created.id); return created; }
+      showToast(tr(limits.MENU_FAIL, created?.message || created?.error || tr('原因未知')), 'error');
+      return null;
+    } catch (error) {
+      showToast(tr(limits.MENU_FAIL, error?.message || String(error)), 'error');
+      return null;
+    } finally { liteToTerminalBusy = false; }
+  },
+};
 require('./toolbar-more').initToolbarMore({
   document,
   zoom: delta => applyZoom(delta === 0 ? 0 : currentZoom + delta),
@@ -12630,6 +12657,8 @@ function persistWorkscene(flush = false, forceFull = false) {
         ...(s.codeagentPrefixFork ? { codeagentPrefixFork: s.codeagentPrefixFork } : {}),
         ...(s.codeagentConfigDir ? { codeagentConfigDir: s.codeagentConfigDir } : {}),
         ...(s.codeagentRunMode ? { codeagentRunMode: s.codeagentRunMode } : {}),
+        // 远程会话的服务器设置随会话落盘：否则重启后只剩 codeagentRunMode:'serve'，会被当成本机卡片模式会话（#157 右键菜单据此判断）。
+        ...(s.codeagentRemote ? { codeagentRemote: s.codeagentRemote } : {}),
         // 功能选了 CodeAgent-Lite 的后台会话：Lite 标记与功能选型随会话落盘，重启后仍走共享 serve、不被当成选型已变。
         ...(s.codeagentLiteFeature === true ? { codeagentLiteFeature: true } : {}),
         ...(s.channelPrimary === 'structured' ? { channelPrimary: 'structured', channel: s.channel || null, channelFence: s.channelFence || null, ...(s.channelManual === true ? { channelManual: true } : {}) } : {}),
@@ -13204,6 +13233,7 @@ sessionImmersive = require('./session-immersive').createSessionImmersiveControll
         ...(meta.codeagentPrefixFork ? { codeagentPrefixFork: meta.codeagentPrefixFork } : {}),
         ...(meta.codeagentConfigDir ? { codeagentConfigDir: meta.codeagentConfigDir } : {}),
         ...(meta.codeagentRunMode ? { codeagentRunMode: meta.codeagentRunMode } : {}),
+        ...(meta.codeagentRemote ? { codeagentRemote: meta.codeagentRemote } : {}),
         ...(meta.codeagentLiteFeature === true ? { codeagentLiteFeature: true } : {}),
         ...(meta.channelPrimary === 'structured' ? { channelPrimary: 'structured', channel: meta.channel || null, channelFence: meta.channelFence || null, ...(meta.channelManual === true ? { channelManual: true } : {}) } : {}),
         ...(meta.featureAgent ? { featureAgent: meta.featureAgent, featureAgentChoice: meta.featureAgentChoice || '' } : {}),
