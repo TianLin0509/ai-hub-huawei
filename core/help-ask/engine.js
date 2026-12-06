@@ -89,8 +89,9 @@ function childEnv(env) {
   return out;
 }
 
-function preferredOrder({ preferred = '', env = process.env, edition = 'member' } = {}) {
-  const base = edition === 'member' ? ['codeagent', 'claude', 'codex'] : ['claude', 'codex', 'codeagent'];
+// company：公司发行目标（统一包里成员与公开版是同一个包，edition 只区分说明书和能否升级）。公司侧 AI 功能默认走 CodeAgent
+function preferredOrder({ preferred = '', env = process.env, edition = 'member', company = false } = {}) {
+  const base = edition === 'member' || company ? ['codeagent', 'claude', 'codex'] : ['claude', 'codex', 'codeagent'];
   const want = [env.AI_HUB_HELP_ASK_ENGINE, preferred].map(v => String(v || '').trim().toLowerCase()).find(v => ENGINES.includes(v));
   return want ? [want, ...base.filter(e => e !== want)] : base;
 }
@@ -137,7 +138,7 @@ function codexArgs(outputFile, mcpNames = []) {
   return a;
 }
 
-function createHelpAskEngine({ dataDir, edition = 'public', env = process.env, getPreferred = () => '',
+function createHelpAskEngine({ dataDir, edition = 'public', company = false, env = process.env, getPreferred = () => '',
   getConfig = () => require('../hub-config').getConfig(),
   findCommand = (cmd, e) => require('../community-setup').findCommand(cmd, e),
   resolveCodeAgent = e => require('../codeagent-config').resolveCodeAgentConfig(e),
@@ -151,7 +152,7 @@ function createHelpAskEngine({ dataDir, edition = 'public', env = process.env, g
   const defaultModel = kind => modelChoice.defaultModel(dataDir, kind, { config: getConfig(), env, resolveCodeAgent });
 
   function detect() {
-    return preferredOrder({ preferred: getPreferred(), env, edition }).map(id => {
+    return preferredOrder({ preferred: getPreferred(), env, edition, company }).map(id => {
       let command = null;
       try { command = findCommand(id, env); } catch { command = null; }
       return { id, label: LABEL[id], available: !!command, command };

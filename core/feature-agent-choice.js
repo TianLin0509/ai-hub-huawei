@@ -443,8 +443,10 @@ function state(dataDir, options) {
     if (['assistant', 'ppt', 'pptMake', 'pptImgtext', 'distill'].includes(f.id)) return `CodeAgent · ${codeagentModel}`;
     if (f.id === 'forum' || f.id === 'text') return `CodeAgent · ${config.defaultModels?.codeagent || cliModel || 'CLI 当前模型'}`;
     if (f.id === 'help') {
+      // 和问问 Hub 主进程同一口径（main/help-ask-service.js）：公司目标一律 CodeAgent 优先，memberUpgrade 只区分说明书。
+      const dist = require('./distribution');
       const order = require('./help-ask/engine').preferredOrder({ preferred: config.helpAsk?.engine,
-        edition: require('./distribution').featureEnabled('memberUpgrade') ? 'public' : 'member' });
+        edition: dist.target === 'company' && !dist.featureEnabled('memberUpgrade') ? 'member' : 'public', company: dist.target === 'company' });
       // 公司版外壳：CLI 在就算可用（默认链会先走部门 key / 公司模型，没有再沿用本机 CLI 配置，见 core/help-ask/engine.js）。
       const usable = b => b.available || (companyEdition() && b.harness && b.reason !== `本机没有 ${b.label}`);
       const kind = order.find(k => backends.some(b => b.kind === k && usable(b)));
@@ -473,7 +475,11 @@ function state(dataDir, options) {
       const same = own.models.find(m => !m.unavailable && m.id === current.model);
       if (same) current.model = same.value;
     }
-    return { ...f, defaultText: (!r.choice && interfaceLabel(dataDir, f.id)) || defaultLabel(f), ...r, options, current, ...modeRow(dataDir, f.id) };
+    // 此刻首选是接口时写「接口 · 来源 · 模型；失败时改用 原来的默认」，兜底那条不当成默认显示。
+    const iface = !r.choice && interfaceLabel(dataDir, f.id);
+    const legacy = defaultLabel(f);
+    const defaultText = iface ? (iface.fallback ? `${iface.text}；失败时改用 ${legacy}` : iface.text) : legacy;
+    return { ...f, defaultText, ...r, options, current, ...modeRow(dataDir, f.id) };
   }) };
 }
 // 「方式」（接口 / 卡片 / 终端 / 一问一答，core/feature-runtime）：与「后端 + 模型来源」并列；该行挂的运行时功能支持哪档就列哪档，
@@ -491,17 +497,20 @@ function modeRow(dataDir, id) {
 }
 // 「默认（当前：…）」写实际生效的那条：这一行的功能此刻会走接口时，写接口和它的模型来源（公司模型 / 部门 API 网关），
 // 不写后端下拉里的 CodeAgent（黄区 API 用户验收：显示 CodeAgent、实际走网关）。会议行沿用「会议所选」。
+// 返回 { text, fallback }：fallback = 失败时还会自动改用别的方式（手动指定了方式时没有）。
 function interfaceLabel(dataDir, id) {
-  if (id === 'meeting') return '';
+  if (id === 'meeting') return null;
   try {
     const rows = require('./feature-runtime/catalog').featuresOfSetting(id);
-    if (!rows.length) return '';
+    if (!rows.length) return null;
+    // 公司版进展卡没在设置里选方式时不代写（main/progress-card-service.js explicitlyEnabled），不显示成接口。
+    if (id === 'progress' && companyEdition() && !routes.featureMode(dataDir, id)) return null;
     const plan = require('./feature-runtime').resolveRuntime(rows[0].id, { dataDir });
-    if (!['interface', 'toolloop'].includes(plan.mode) || !plan.source) return '';
+    if (!['interface', 'toolloop'].includes(plan.mode) || !plan.source) return null;
     let model = plan.model;
     if (!model) try { model = plan.source === 'gateway' ? require('./api-gateway').read(dataDir).model : require('./company-model-proxy').companyDefaultModel(dataDir); } catch { model = ''; }
-    return `${plan.source === 'gateway' ? '部门 API key 接口' : '公司模型接口'} · ${model || '默认模型'}`;
-  } catch { return ''; }
+    return { text: `接口 · ${plan.source === 'gateway' ? '部门 API key' : '公司模型'} · ${model || '默认模型'}`, fallback: (plan.chain || []).length > 0 };
+  } catch { return null; }
 }
 function setMode(dataDir, id, mode) {
   feature(id);

@@ -39,10 +39,10 @@
     "sources": []
   },
   "releaseNotes": [
-    "【内存】Hub 里显示的剩余内存一律按「总内存 ×（1 − 占用率）」算，和任务管理器、左下角对得上；不再误报「系统可分配内存只剩几 GB」，也不会因此自动休眠会话；释放内存面板和自动休眠提示里的百分比与左下角一致。",
-    "【功能与体验】问题修复与稳定性优化"
+    "问问 Hub 等功能在接口不可用时，公司用户的备用顺序改为 CodeAgent 优先（此前未解锁成员口令的同事会优先用 Claude Code）",
+    "设置「功能使用的 Agent」的默认文案如实显示首选方式与备用方式，例如「接口 · 公司模型 · 模型；失败时改用 CodeAgent」"
   ],
-  "version": "5.6.241",
+  "version": "5.6.242",
   "upstreamVersion": "1.6.738",
   "upstreamCommit": "1762c396eee7fbfddee828a786db8ed2fba76004",
   "upstreamDirty": false

@@ -19,7 +19,7 @@ function createHelpAskService({ getHubDataDir, distribution = require('../core/d
   createEngine = options => require('../core/help-ask/engine').createHelpAskEngine(options), env = process.env, logger = console, runtime = null } = {}) {
   const dataDir = getHubDataDir();
   const edition = editionOf(distribution);
-  const engine = createEngine({ dataDir, edition, env, getConfig, getPreferred: () => getConfig()?.helpAsk?.engine || '', runtime });
+  const engine = createEngine({ dataDir, edition, company: !!(distribution && distribution.target === 'company'), env, getConfig, getPreferred: () => getConfig()?.helpAsk?.engine || '', runtime });
   const dir = path.join(dataDir, 'help-ask');
   let running = null;
 

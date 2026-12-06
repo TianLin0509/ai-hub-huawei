@@ -49,7 +49,7 @@ test('没装 CodeAgent + 部门 key：8 项会话功能都默认部门 key，PPT
   const st = choice.state(dir, { backends: b });
   for (const id of [...SESSION_FEATURES, 'pptMap']) {
     const f = st.features.find(x => x.id === id);
-    assert.equal(f.auto, true, id); assert.match(f.defaultText, /^部门 API key/, id);
+    assert.equal(f.auto, true, id); assert.match(f.defaultText, /^(接口 · )?部门 API key/, id); // 首选是接口时写「接口 · 部门 API key · …；失败时改用 …」
   }
   // 单次功能「问问 Hub」不在这次范围里，默认不变
   assert.equal(choice.resolve(dir, 'help', { backends: b }).selected, null);

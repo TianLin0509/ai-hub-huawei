@@ -74,7 +74,7 @@ test('设置页「当前」：功能此刻走接口时写接口与来源（部�
   try {
     rt.resolveRuntime = () => ({ mode: 'interface', source: 'gateway', model: 'qwen3.8-27b', chain: [] });
     const row = choice.state('X', { backends: [] }).features.find(f => f.id === 'help');
-    assert.equal(row.defaultText, '部门 API key 接口 · qwen3.8-27b');
+    assert.equal(row.defaultText, '接口 · 部门 API key · qwen3.8-27b', '手动指定了方式（没有兜底链）只写接口');
     rt.resolveRuntime = () => ({ mode: 'print', source: 'company', model: '', chain: [] });
     assert.doesNotMatch(choice.state('X', { backends: [] }).features.find(f => f.id === 'help').defaultText, /接口/);
   } finally { rt.resolveRuntime = orig; }
@@ -98,4 +98,27 @@ test('助理引导页：有部门 API key、没装 CodeAgent 时不提示「装�
   const page = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'company-assistant-page.js'), 'utf8');
   assert.match(page, /const noEngine = \(\) => codeagentPref\.detectedInstalled\(\) === false && !data\?\.answerRoute && !data\?\.interfaceRoute;/);
   assert.match(page, /<p class="ca-note">\$\{codeagentPref\.detectedInstalled\(\) === false && !data\.answerRoute && !data\.interfaceRoute \?/);
+});
+
+test('5.6.241 用户反馈：问问 Hub 默认写真实首选「接口 · 来源 · 模型；失败时改用 X」；公司目标兜底 CodeAgent 优先', () => {
+  const choice = require('../core/feature-agent-choice');
+  const rt = require('../core/feature-runtime');
+  const dist = require('../core/distribution');
+  const { preferredOrder } = require('../core/help-ask/engine');
+  assert.deepEqual(preferredOrder({ env: {}, edition: 'public', company: true }), ['codeagent', 'claude', 'codex']);
+  assert.deepEqual(preferredOrder({ env: {}, edition: 'public' }), ['claude', 'codex', 'codeagent']);
+  assert.deepEqual(preferredOrder({ env: {}, edition: 'public', company: true, preferred: 'claude' }), ['claude', 'codeagent', 'codex'], '用户选过的照旧');
+  const orig = rt.resolveRuntime;
+  const backends = [{ kind: 'codeagent', label: 'CodeAgent', available: true, models: [] }, { kind: 'claude', label: 'Claude Code', available: true, harness: true, models: [] }];
+  try {
+    rt.resolveRuntime = () => ({ mode: 'interface', source: 'company', model: 'Glm-5.3', chain: ['print'] });
+    const help = choice.state('X', { backends }).features.find(f => f.id === 'help').defaultText;
+    assert.match(help, /^接口 · 公司模型 · Glm-5\.3；失败时改用 /);
+    if (dist.target === 'company') assert.match(help, /失败时改用 CodeAgent/, '公司目标兜底写 CodeAgent，不写 Claude Code');
+    // 其他行（写死「CodeAgent · 模型」的助理 / 文字任务）接口为首选时同样如实显示
+    rt.resolveRuntime = () => ({ mode: 'toolloop', source: 'gateway', model: 'qwen3.8-27b', chain: ['card', 'pty'] });
+    for (const id of ['assistant', 'text', 'ppt', 'forum']) assert.match(choice.state('X', { backends }).features.find(f => f.id === id).defaultText, /^接口 · 部门 API key · qwen3\.8-27b；失败时改用 CodeAgent/, id);
+  } finally { rt.resolveRuntime = orig; }
+  const svc = require('fs').readFileSync(require('path').join(__dirname, '..', 'main', 'help-ask-service.js'), 'utf8');
+  assert.match(svc, /company: !!\(distribution && distribution\.target === 'company'\)/);
 });
