@@ -1,4 +1,5 @@
 'use strict';
+const { readPhysicalMemory } = require('../core/physical-memory');
 // 内存紧张就地提示（R59 方案 A，2026-11-27）主进程侧：
 //   - 每分钟读一次整机内存（os.freemem，开销可忽略）和会话清单；紧张与否、闲着几个、在跑几个有变化才推给界面；
 //   - 紧张时才量一次「闲着的会话」进程树占多少内存（进程枚举约 0.8 秒，最多 3 分钟一次，闲置名单变了才重量）；
@@ -49,10 +50,6 @@ function createMemoryPressureWatch(options = {}) {
     // 组队负责人与成员、WeLink 连线、会议录制理解、联赛、学习 Tab 等受保护会话：不计入「闲着」、一键休眠不碰。
     getProtectedSessionIds = () => new Set(),
     delay = ms => new Promise(resolve => setTimeout(resolve, ms)),
-    // 新建会话预估用的「可用内存」（2026-12-03）：主进程传入「物理与提交量剩余取小」；不给就是 os.freemem。
-    getFreeBytes = null,
-    // 提交量读数（2026-12-03）：{ commitFreeBytes, commitTotalBytes }，读不到给 null；不给就不看提交量（老行为）。
-    readCommit = null,
     setIntervalFn = setInterval,
     clearIntervalFn = clearInterval,
     logger = console,
@@ -61,20 +58,17 @@ function createMemoryPressureWatch(options = {}) {
   let inspector = null;
   const inspect = async () => { inspector = inspector || createInspector(); return inspector.snapshot(); };
   let wasTight = false;
-  let wasCommitTight = false;
   let lastSent = '';
   let last = null;
   let measured = { key: '', at: 0, bytes: null };
   let allMem = null;
   let allMemPending = null;
 
+  // 只看物理内存，和左下角「内存 X%」同一个函数算（core/physical-memory.js，2026-12-06）。
   function memory() {
-    const total = Number(osApi.totalmem()) || 0;
-    const free = Number(osApi.freemem()) || 0;
-    let commit = {};
-    if (typeof readCommit === 'function') { try { commit = readCommit() || {}; } catch { commit = {}; } }
-    return { totalBytes: total, freeBytes: free, usage: total > 0 ? 1 - free / total : 0,
-      commitFreeBytes: commit.commitFreeBytes ?? null, commitTotalBytes: commit.commitTotalBytes ?? null };
+    const m = readPhysicalMemory(osApi);
+    // 读不到空闲内存：freeBytes 给 null、占用按 0，判紧跳过这一轮，不当成剩 0 去提示。
+    return { totalBytes: m.totalBytes || 0, freeBytes: m.freeBytes, usage: m.usage == null ? 0 : m.usage };
   }
   function rows() {
     const sm = getSessionManager();
@@ -109,13 +103,12 @@ function createMemoryPressureWatch(options = {}) {
   async function check({ measure = false, forceMeasure = false } = {}) {
     const mem = memory();
     const list = rows();
-    let summary = hint.summarize({ ...mem, rows: list, wasTight, wasCommitTight, lowOverheadOn: lowOn() });
+    let summary = hint.summarize({ ...mem, rows: list, wasTight, lowOverheadOn: lowOn() });
     if (summary.tight && (measure || summary.idleCount > 0)) {
       const bytes = await measureIdle(list, forceMeasure);
       summary = { ...summary, idleBytes: bytes };
     }
-    wasTight = summary.physTight === true;
-    wasCommitTight = summary.commitTight === true;
+    wasTight = summary.tight === true;
     last = summary;
     const sig = hint.signature(summary);
     if (sig !== lastSent) {
@@ -148,8 +141,7 @@ function createMemoryPressureWatch(options = {}) {
   // 预估：有实测的会话进程树均值（一键反馈那份缓存，1 分钟内）就用实测，否则按 core/hardware-tier.js 的经验值。
   function preflight({ kind = '', runMode = '', floorBytes = 0 } = {}) {
     const tierLib = require('../core/hardware-tier');
-    let freeBytes = Number(osApi.freemem()) || 0;
-    if (typeof getFreeBytes === 'function') { try { const f = Number(getFreeBytes()); if (Number.isFinite(f) && f >= 0) freeBytes = f; } catch { /* 用物理内存 */ } }
+    const freeBytes = readPhysicalMemory(osApi).freeBytes; // 读不到为 null：预估不提示（preflightAdvice 遇非数字返回不警告）
     const list = rows();
     const idle = list.filter(r => r && r.suspendable === true);
     const fresh = allMem && !allMem.error && now() - allMem.at <= ALL_MEM_TTL_MS && allMem.sessions > 0 ? allMem : null;
@@ -158,7 +150,7 @@ function createMemoryPressureWatch(options = {}) {
     // 量过的闲置合计只在闲置名单没变时可用（审查 P2）。
     const idleKey = idle.filter(r => Number(r.ptyPid) > 0).map(r => r.id).sort().join(',');
     const perSessionBytes = measured.bytes > 0 && idle.length && measured.key === idleKey ? measured.bytes / idle.length : avgBytes;
-    const advice = tierLib.preflightAdvice({ freeBytes, estimateBytes, floorBytes, idleCount: idle.length, perSessionBytes });
+    const advice = freeBytes == null ? { warn: false, suggest: 0 } : tierLib.preflightAdvice({ freeBytes, estimateBytes, floorBytes, idleCount: idle.length, perSessionBytes });
     if (!fresh) void refreshAllMem();
     return { ok: true, ...advice, freeBytes, estimateBytes, floorBytes: Number(floorBytes) || 0, idleCount: idle.length, measured: !!avgBytes };
   }

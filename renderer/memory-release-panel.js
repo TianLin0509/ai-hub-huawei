@@ -152,11 +152,13 @@ function attachMemoryReleasePanel({ document: doc, request, execute, escapeHtml,
 
   function renderResult() {
     const r = lastResult;
-    const pct = bytes => (r.totalBytes ? Math.round((1 - bytes / r.totalBytes) * 100) : null);
+    // 占用率用主进程同一函数算好的（截断取整，同左下角）；老结果没有时按同一口径现算，读不到给「—」。
+    const pct = (given, bytes) => (Number.isFinite(given) ? given
+      : r.totalBytes && bytes != null && Number.isFinite(Number(bytes)) ? Math.min(100, Math.max(0, Math.floor((1 - bytes / r.totalBytes) * 100))) : null);
     const okCount = r.results.filter(x => x.ok).length;
     const rows = r.results.map(x => `<div class="mr-confirm-row ${x.ok ? 'ok' : 'fail'}"><span>${x.ok ? '✓' : '✕'} ${esc(x.title || x.key)}${x.message ? `<small>${esc(x.message)}</small>` : ''}</span><b>${x.ok ? formatGB(x.wsBytes) : '未处理'}</b></div>`).join('');
-    panel.innerHTML = `${head()}<div class="mr-scroll"><div class="mr-result"><span class="mr-result-big">腾出 ${formatGB(r.freedBytes)}</span>`
-      + `<span>内存 ${pct(r.freeBefore) ?? '—'}% → ${pct(r.freeAfter) ?? '—'}% · 成功 ${okCount}/${r.results.length} 项</span></div>`
+    panel.innerHTML = `${head()}<div class="mr-scroll"><div class="mr-result"><span class="mr-result-big">腾出 ${r.freedBytes == null ? '—' : formatGB(r.freedBytes)}</span>`
+      + `<span>内存 ${pct(r.usagePctBefore, r.freeBefore) ?? '—'}% → ${pct(r.usagePctAfter, r.freeAfter) ?? '—'}% · 成功 ${okCount}/${r.results.length} 项</span></div>`
       + `<section class="mr-section">${rows}</section><p class="mr-lead">「腾出」按执行前后系统可用内存的差值计算，期间其他程序的变化也会算进去。</p></div>`
       + '<div class="mr-footer"><span></span><button type="button" class="mr-primary" data-mr-rescan="true">重新扫描</button></div>';
   }

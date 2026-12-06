@@ -70,7 +70,8 @@ function registerMemoryReleaseIpc(ipcMain, deps = {}) {
     manifests.set(processRef.pid, exchange.snapshot());
     return buildMemoryReleasePlan({
       snapshot, reclaimReport, manifests, selfPid: processRef.pid, now: now(),
-      memory: { totalBytes: osApi.totalmem(), freeBytes: osApi.freemem() },
+      // 和左下角「内存 X%」同一个函数算（core/physical-memory.js）。
+      memory: (({ totalBytes, freeBytes }) => ({ totalBytes, freeBytes }))(require('../../core/physical-memory').readPhysicalMemory(osApi)),
     });
   }
 
@@ -86,7 +87,9 @@ function registerMemoryReleaseIpc(ipcMain, deps = {}) {
 
   async function execute(requested) {
     const wanted = new Set((requested || []).map(String));
-    const freeBefore = osApi.freemem();
+    const physical = () => require('../../core/physical-memory').readPhysicalMemory(osApi);
+    const before = physical();
+    const freeBefore = before.freeBytes;
     const plan = await scan();
     const snapshot = await inspector.snapshot();
     const results = [];
@@ -106,14 +109,18 @@ function registerMemoryReleaseIpc(ipcMain, deps = {}) {
       });
     }
     await delay(SETTLE_MS);
-    const freeAfter = osApi.freemem();
+    const after = physical();
+    const freeAfter = after.freeBytes;
+    // 前后两次都读到才给差值和占用率；读不到给 null，界面显示「—」，不当成剩 0。
     return {
       ok: true,
       results,
       freeBefore,
       freeAfter,
-      freedBytes: Math.max(0, freeAfter - freeBefore),
-      totalBytes: osApi.totalmem(),
+      freedBytes: freeBefore != null && freeAfter != null ? Math.max(0, freeAfter - freeBefore) : null,
+      usagePctBefore: before.usagePct,
+      usagePctAfter: after.usagePct,
+      totalBytes: after.totalBytes || before.totalBytes || 0,
     };
   }
 

@@ -271,12 +271,15 @@ function buildMemoryReleasePlan(input = {}) {
 
   items.sort((a, b) => (TIER_ORDER[a.tier] - TIER_ORDER[b.tier]) || (b.wsBytes - a.wsBytes));
   const totalBytes = Number(memory.totalBytes) || 0;
-  const freeBytes = Number(memory.freeBytes) || 0;
+  // 读不到空闲内存（null）时显示「—」，不当成剩 0（2026-12-06）。占用率与左下角同一截断口径（core/physical-memory.js）。
+  const freeKnown = memory.freeBytes != null && Number.isFinite(Number(memory.freeBytes)) && Number(memory.freeBytes) >= 0;
+  const freeBytes = freeKnown ? Number(memory.freeBytes) : null;
   const sumTier = tier => items.filter(i => i.tier === tier).reduce((s, i) => s + i.wsBytes, 0);
   return {
     ok: true,
     sampledAt: snapshot.sampledAt || now,
-    memory: { totalBytes, freeBytes, usedBytes: Math.max(0, totalBytes - freeBytes), usedPct: totalBytes ? Math.round((1 - freeBytes / totalBytes) * 100) : null },
+    memory: { totalBytes, freeBytes, usedBytes: totalBytes && freeKnown ? Math.max(0, totalBytes - freeBytes) : null,
+      usedPct: totalBytes && freeKnown ? Math.min(100, Math.max(0, Math.floor((1 - freeBytes / totalBytes) * 100))) : null },
     totals: {
       safeBytes: sumTier('safe'),
       suspendBytes: sumTier('suspend'),

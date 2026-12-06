@@ -66,12 +66,11 @@ function createSystemResourceSampler(osApi = systemOs, options = {}) {
     if (cpuPct != null) lastCpu = { cpuPct, cpuSource };
     lastCpuMode = utility ? utility.mode : null;
 
-    const totalMemory = osApi.totalmem();
-    const freeMemory = osApi.freemem();
-    const memoryPct = totalMemory > 0
-      // 任务管理器的内存百分比是截断取整（公司实测 57 次里 53 次与截断一致、四舍五入只 28 次）。
-      ? clampPercent(Math.floor((1 - freeMemory / totalMemory) * 100))
-      : null;
+    // 左下角「内存 X%」：和内存提示、自动休眠同一个函数算（core/physical-memory.js；截断取整，同任务管理器）。
+    const mem = require('../../core/physical-memory').readPhysicalMemory(osApi);
+    const totalMemory = mem.totalBytes || 0;
+    const freeMemory = mem.freeBytes;
+    const memoryPct = mem.usagePct;
 
     return {
       cpuPct, cpuSource, cpuWindowMs: windowMs, memoryPct,

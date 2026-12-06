@@ -9,16 +9,15 @@ const GB = 1024 ** 3;
 const SNOOZE_MS = 30 * 60 * 1000;
 const RESULT_MS = 8000;
 
-const pctOf = usage => Math.round((Number(usage) || 0) * 100);
+// 截断取整：和左下角「内存 X%」、任务管理器一致（core/physical-memory.js）。
+const pctOf = usage => Math.min(100, Math.max(0, Math.floor((Number(usage) || 0) * 100)));
 const gbOf = bytes => (Number(bytes) / GB).toFixed(1);
 
 // 纯函数：一行文字 + 可用按钮。place：'sidebar' | 'launch'；liteAvailable：启动中心当前选的是 CodeAgent（非 Lite）。
 function hintModel(state, { place = 'sidebar', liteAvailable = false } = {}) {
   if (!state || state.tight !== true) return null;
-  const free = Number(state.freeBytes);
+  const free = state.freeBytes == null ? NaN : Number(state.freeBytes); // 读不到不写「剩 0 GB」
   let head = Number.isFinite(free) && free >= 0 ? `内存 ${pctOf(state.usage)}%，剩 ${gbOf(free)} GB` : `内存 ${pctOf(state.usage)}%`;
-  // 系统可分配内存（提交量，已算上页面文件还能自动扩的部分）见底：物理内存可能还有余，说清是这一项；不吓人（2026-12-04 急修）。
-  if (state.commitTight && Number(state.commitTotalBytes) > 0) head = `系统可分配内存只剩 ${gbOf(state.commitFreeBytes)} GB，建议休眠几个闲置会话`;
   let detail;
   if (state.idleCount > 0) {
     detail = state.idleBytes > 0

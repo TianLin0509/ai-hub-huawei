@@ -66,96 +66,8 @@ const TABLE = Object.freeze({
 });
 // 内存紧张自救：降到阈值以下开始收，回到「阈值 + 1.5 GB」以上才停（免得在门槛上来回）。
 const RESCUE_HYSTERESIS_BYTES = 1.5 * GB;
-// 内存紧张看两样（2026-12-03 Windows 真机实测：提交量 94–95% 时进程私有内存只占 45%，只看可用物理内存会漏判）：
-// 可用物理内存，和 Windows 提交量剩余（Commit Charge 上限 − 已提交）。Electron 主进程 process.getSystemMemoryInfo()
-// 在 Windows 上 swapTotal = 提交上限、swapFree = 剩余可提交（KB，与 Win32_OperatingSystem 逐项吻合），不起任何进程。
-// 两者取小；读不到提交量就只看物理内存。
-//
-// 页面文件能扩的余量（2026-12-04 急修：同事反馈「提交量剩 6.4 GB（上限 101.7 GB），再开会话可能卡死」误报）：
-// 页面文件由系统自动管理（多数公司电脑）时，「提交上限」只是当前值——快满时 Windows 自动扩大页面文件，
-// 上限最多到约 3 倍物理内存，受系统盘空间限制。所以只看「当前剩余 / 当前上限」会把正常机器判成紧张，
-// 轻载、标准档的内存自救还会因此误休眠会话。
-// 可扩余量 = min(物理内存 × 3 − 当前上限, 页面文件所在盘剩余 − 保留 max(10 GB, 该盘 10%))，下限 0；
-// 设了最大值时再不超过「物理内存 + 最大值 − 当前上限」（按实时上限算：自定义范围的页面文件运行中扩过、缓存的当前分配
-// 已过时也不会算出假余量）。读不到页面文件信息 = 不可扩（保持原判据）。
-// 有效提交剩余 = 当前剩余 + 可扩余量；判紧分母 = 当前上限 + 可扩余量。
-const DISK_RESERVE_BYTES = 10 * GB, DISK_RESERVE_RATIO = 0.10, MAX_COMMIT_PHYS_RATIO = 3, PAGEFILE_CACHE_MAX_MS = 24 * 60 * 60 * 1000;
-let pagefileInfo = null;   // { auto, maxMB: number|null（各页面文件最大值之和；任一为 0 = 系统管理 → null）, allocMB, drives: ['C:', …] }
-function setPagefileInfo(info) { pagefileInfo = normalizePagefile(info); }
-function getPagefileInfo() { return pagefileInfo ? { ...pagefileInfo } : null; }
-function normalizePagefile(info) {
-  if (!info || typeof info !== 'object') return null;
-  const auto = info.auto === true;
-  const settings = Array.isArray(info.settings) ? info.settings : [];
-  const anySystemManaged = settings.some(s => Number(s && s.max) === 0);
-  const maxMB = auto || anySystemManaged || !settings.length ? null : settings.reduce((n, s) => n + (Number(s && s.max) || 0), 0);
-  const allocMB = Number(info.allocMB ?? info.alloc);
-  // 页面文件所在的盘（Win32_PageFileSetting / PageFileUsage 的 Name，如 D:\pagefile.sys）；读不到按系统盘。
-  const drives = [...new Set([].concat(info.drives || [], settings.map(s => s && s.name))
-    .map(n => (/^([A-Za-z]):/.exec(String(n || '')) || [])[1]).filter(Boolean).map(l => l.toUpperCase() + ':'))];
-  if (!auto && !settings.length) return { auto: false, maxMB: 0, allocMB: Number.isFinite(allocMB) ? allocMB : 0, drives };   // 没有页面文件：不可扩
-  return { auto, maxMB, allocMB: Number.isFinite(allocMB) && allocMB >= 0 ? allocMB : 0, drives };
-}
-// 盘上能给页面文件扩的空间：剩余 − 保留 max(10 GB, 该盘 10%)；多块盘各自算再相加。
-function diskRoom(disk) {
-  const one = d => (d && Number(d.totalBytes) > 0 && Number.isFinite(Number(d.freeBytes))
-    ? Math.max(0, Number(d.freeBytes) - Math.max(DISK_RESERVE_BYTES, Number(d.totalBytes) * DISK_RESERVE_RATIO)) : null);
-  if (Array.isArray(disk)) { const rooms = disk.map(one).filter(r => r != null); return rooms.length ? rooms.reduce((a, b) => a + b, 0) : null; }
-  return one(disk);
-}
-function commitHeadroom({ pagefile, physTotalBytes, commitTotalBytes, disk } = {}) {
-  if (!pagefile || !(Number(physTotalBytes) > 0) || !(Number(commitTotalBytes) > 0)) return 0;
-  const onDisk = diskRoom(disk);
-  if (onDisk == null) return 0;
-  let room = Math.min(Number(physTotalBytes) * MAX_COMMIT_PHYS_RATIO - Number(commitTotalBytes), onDisk);
-  if (pagefile.maxMB != null) {
-    const MB = 1024 * 1024;
-    // 审查 P1：缓存的当前分配可能已过时（自定义范围的页面文件运行中扩过），再与按实时上限算的「物理 + 最大值 − 当前上限」取小。
-    room = Math.min(room, (pagefile.maxMB - pagefile.allocMB) * MB, Number(physTotalBytes) + pagefile.maxMB * MB - Number(commitTotalBytes));
-  }
-  return Number.isFinite(room) && room > 0 ? room : 0;
-}
-function memoryReading({ physFreeBytes, systemInfo, platform = process.platform, physTotalBytes = null, pagefile = null, disk = null } = {}) {
-  const phys = Number(physFreeBytes);
-  let commitFree = null, commitTotal = null, commitFreeNow = null, commitTotalNow = null, headroom = 0;
-  if (platform === 'win32' && systemInfo && Number(systemInfo.swapTotal) > 0 && Number.isFinite(Number(systemInfo.swapFree)) && Number(systemInfo.swapFree) >= 0) {
-    commitFreeNow = Number(systemInfo.swapFree) * 1024;
-    commitTotalNow = Number(systemInfo.swapTotal) * 1024;
-    headroom = commitHeadroom({ pagefile, physTotalBytes, commitTotalBytes: commitTotalNow, disk });
-    commitFree = commitFreeNow + headroom;
-    commitTotal = commitTotalNow + headroom;
-  }
-  const effective = commitFree != null && Number.isFinite(phys) ? Math.min(phys, commitFree) : (Number.isFinite(phys) ? phys : commitFree);
-  return { physFreeBytes: Number.isFinite(phys) ? phys : null, commitFreeBytes: commitFree, commitTotalBytes: commitTotal,
-    commitFreeNowBytes: commitFreeNow, commitTotalNowBytes: commitTotalNow, commitHeadroomBytes: commitFree != null ? headroom : null,
-    effectiveFreeBytes: effective, limitedBy: commitFree != null && commitFree < phys ? 'commit' : 'physical' };
-}
-// 盘剩余：fs.statfsSync，一次系统调用、不起进程，每次读都现取。drive 缺省为系统盘。
-function systemDiskSpace({ fsApi = fs, env = process.env, platform = process.platform, drive = null } = {}) {
-  if (platform !== 'win32' || typeof fsApi.statfsSync !== 'function') return null;
-  try {
-    const s = fsApi.statfsSync(((drive || env.SystemDrive || 'C:').replace(/\\?$/, '')) + '\\');
-    const block = Number(s.bsize) || 0;
-    return { freeBytes: Number(s.bavail) * block, totalBytes: Number(s.blocks) * block };
-  } catch { return null; }
-}
-// 页面文件所在的各块盘（审查 P2-2：不固定看系统盘）。
-function pagefileDisks(pagefile, readDisk = systemDiskSpace) {
-  const drives = pagefile && pagefile.drives && pagefile.drives.length ? pagefile.drives : [null];
-  const list = drives.map(drive => readDisk({ drive })).filter(Boolean);
-  return list.length ? list : null;
-}
-function readMemory({ osApi = require('os'), getSystemMemoryInfo = typeof process.getSystemMemoryInfo === 'function' ? () => process.getSystemMemoryInfo() : null,
-  pagefile = pagefileInfo, readDisk = systemDiskSpace } = {}) {
-  let info = null;
-  try { info = getSystemMemoryInfo ? getSystemMemoryInfo() : null; } catch { info = null; }
-  let phys = null, total = null;
-  try { phys = Number(osApi.freemem()); } catch { phys = null; }
-  try { total = Number(osApi.totalmem()); } catch { total = null; }
-  // 页面文件信息没读到（启动前 15 秒、隔离实例、读失败）就不看盘，按不可扩。
-  const disk = pagefile ? pagefileDisks(pagefile, readDisk) : null;
-  return memoryReading({ physFreeBytes: phys, systemInfo: info, physTotalBytes: total, pagefile, disk });
-}
+// 可用内存只看物理内存（2026-12-06 定）：读数统一在 core/physical-memory.js，与任务管理器、Hub 左下角同一口径；
+// 不再看 Windows 提交量与页面文件余量（曾在物理内存还剩 38% 时提示「系统可分配内存只剩 5.1 GB」并据此休眠会话）。
 
 // 新建会话预估占用（没有实测均值时）：CodeAgent 终端、卡片模式（共享后台）、其他。
 const ESTIMATE_BYTES = Object.freeze({ codeagentPty: 1.8 * GB, serve: 0.5 * GB, other: 0.6 * GB });
@@ -295,28 +207,8 @@ function probeDiskKind({ execFile = require('child_process').execFile, platform 
   });
 }
 
-// 页面文件设置：后台 PowerShell 一次，隐藏窗口、8 秒超时。auto = 系统自动管理；settings[].max（MB，0 = 系统管理）；allocMB = 当前分配。
-const PAGEFILE_SCRIPT = "$ErrorActionPreference='Stop';$cs=Get-CimInstance Win32_ComputerSystem;"
-  + "$s=@(Get-CimInstance Win32_PageFileSetting -ErrorAction SilentlyContinue);$u=@(Get-CimInstance Win32_PageFileUsage -ErrorAction SilentlyContinue);"
-  + "$a=0;foreach($x in $u){$a+=[int64]$x.AllocatedBaseSize};"
-  + "[pscustomobject]@{auto=[bool]$cs.AutomaticManagedPagefile;settings=@($s|ForEach-Object{[pscustomobject]@{max=[int64]$_.MaximumSize;name=[string]$_.Name}});"
-  + "drives=@($u|ForEach-Object{[string]$_.Name});allocMB=$a}|ConvertTo-Json -Compress -Depth 3";
-function probePagefile({ execFile = require('child_process').execFile, platform = process.platform, timeoutMs = 8000 } = {}) {
-  if (platform !== 'win32') return Promise.resolve(null);
-  return new Promise(resolve => {
-    try {
-      execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', PAGEFILE_SCRIPT],
-        { encoding: 'utf8', windowsHide: true, timeout: timeoutMs }, (error, stdout) => {
-          if (error) return resolve(null);
-          try { const raw = JSON.parse(String(stdout).trim()); resolve({ auto: raw.auto === true, settings: [].concat(raw.settings || []), drives: [].concat(raw.drives || []), allocMB: Number(raw.allocMB) || 0 }); }
-          catch { resolve(null); }
-        });
-    } catch { resolve(null); }
-  });
-}
-
 function createHardwareTier({
-  dataDir, osApi = require('os'), getGPUInfo = null, probeDisk = probeDiskKind, probePagefileInfo = probePagefile,
+  dataDir, osApi = require('os'), getGPUInfo = null, probeDisk = probeDiskKind,
   getSetting = () => 'auto', env = process.env, isolated = false, logger = console,
 } = {}) {
   const cacheFile = dataDir ? path.join(dataDir, CACHE_FILE) : null;
@@ -327,9 +219,6 @@ function createHardwareTier({
   const hardware = { memGB: nominalGB(totalBytes), cores, gpu: cache.gpu || 'unknown', disk: cache.disk || 'unknown' };
   const detected = classify({ totalBytes, cores });
   const listeners = new Set();
-  // 页面文件设置：上次读到的先用（启动早期就有），本次启动后台再读一次刷新。超过 1 天没读成功过的不用（审查 P2-1）。
-  const pagefileFresh = () => cache.pagefile && Number(cache.pagefileAt) > 0 && Date.now() - Number(cache.pagefileAt) < PAGEFILE_CACHE_MAX_MS;
-  if (pagefileFresh()) setPagefileInfo(cache.pagefile);
 
   function info() {
     // 隔离测试实例没指定 AI_HUB_HW_TIER 时识别结果一律按高配（= 现状），测试结果不随跑测试的机器变；设置里手动选的照常生效。
@@ -351,20 +240,12 @@ function createHardwareTier({
       cache.diskProbedAt = Date.now();
       changed = true;
     }
-    // 页面文件设置每次启动读一次（用户可能改过）；读不到保留上次的。
-    // 读成功就覆盖；读失败保留上次（不超过 1 天），更旧的按不可扩。
-    let pf = null;
-    try { pf = await probe.pagefile(); } catch { pf = null; }
-    if (pf) { cache.pagefile = pf; cache.pagefileAt = Date.now(); setPagefileInfo(pf); changed = true; }
-    else if (!pagefileFresh()) setPagefileInfo(null);
-    if (changed && cacheFile) writeCache(cacheFile, { gpu: hardware.gpu, disk: hardware.disk, diskProbedAt: cache.diskProbedAt, memGB: hardware.memGB, cores: hardware.cores,
-      ...(cache.pagefile ? { pagefile: cache.pagefile, pagefileAt: cache.pagefileAt || 0 } : {}) });
+    if (changed && cacheFile) writeCache(cacheFile, { gpu: hardware.gpu, disk: hardware.disk, diskProbedAt: cache.diskProbedAt, memGB: hardware.memGB, cores: hardware.cores });
     if (changed) emit();
     logger?.log?.(`[hardware-tier] ${describe(info())} 档位=${info().tier} 来源=${info().source}`);
     return info();
   }
   probe.disk = () => probeDisk();
-  probe.pagefile = () => probePagefileInfo();
 
   return {
     info,
@@ -379,7 +260,6 @@ function createHardwareTier({
 module.exports = {
   GB, TIERS, TIER_CHOICES, TIER_LABEL, SOURCE_LABEL, HIGH_POLICY, TABLE, RESCUE_HYSTERESIS_BYTES, ESTIMATE_BYTES, CACHE_FILE,
   normalizeTier, normalizeChoice, nominalGB, classify, gpuKindFromInfo, diskKindFromMediaType, resolveTier,
-  effectivePolicy, effectiveKeepAlive, shouldAutoEnable, rescueActive, estimateNewSessionBytes, preflightAdvice, memoryReading, readMemory,
-  commitHeadroom, setPagefileInfo, getPagefileInfo, systemDiskSpace, pagefileDisks, probePagefile, DISK_RESERVE_BYTES, PAGEFILE_CACHE_MAX_MS,
+  effectivePolicy, effectiveKeepAlive, shouldAutoEnable, rescueActive, estimateNewSessionBytes, preflightAdvice,
   describe, probeDiskKind, createHardwareTier,
 };

@@ -2890,12 +2890,11 @@ sessionAutoSuspendScheduler = createSessionAutoSuspendScheduler({
     const visible = requested.filter(r => !HUB_PET_ASSISTANT_PURPOSES.has(r.purpose)).map(r => r.title || '未命名会话');
     const assistants = requested.length - visible.length;
     const names = [...visible.map(t => `「${t}」`), ...(assistants ? [`${assistants} 个助理后台会话`] : [])].join('、');
-    sendToRenderer('session-notice', { level: 'warning', message: `内存占用 ${Math.round(usage * 100)}%，已自动休眠早已答完的 ${names}，点会话即可唤醒、记录都在。` });
+    sendToRenderer('session-notice', { level: 'warning', message: `内存占用 ${Math.floor(usage * 100)}%，已自动休眠早已答完的 ${names}，点会话即可唤醒、记录都在。` });
   },
   // 按电脑配置分档（2026-12-03）：轻载 / 标准档的闲置时长、群聊成员、可用内存绝对值自救；高配档 = 现状。
   getTierPolicy: () => currentTierPolicy(),
-  // 可用内存 = 物理可用与 Windows 提交量剩余取小（process.getSystemMemoryInfo，不起进程）；读不到提交量只看物理内存。
-  getFreeBytes: () => require('./core/hardware-tier').readMemory().effectiveFreeBytes,
+  // 可用内存只看物理内存（2026-12-06）：用 main/session-auto-suspend.js 的默认读数（core/physical-memory.js，与左下角同口径）。
   isMeetingMemberBusy: (sessionId, info) => meetingMemberBusy(sessionId, info),
   onMemoryRescue: ({ requested }) => {
     const visible = requested.filter(r => !HUB_PET_ASSISTANT_PURPOSES.has(r.purpose));
@@ -3534,10 +3533,10 @@ function tierSnapshotText(liveEntries = []) {
     const t = hardwareTier ? hardwareTier.info() : null;
     const live = liveEntries.filter(e => !/^(dormant|closed)$/.test(String(e?.info?.status || ''))).length;
     const dormant = (lastPersistedSessions || []).filter(x => x && x.status === 'dormant').length;
-    const m = require('./core/hardware-tier').readMemory();
+    const m = require('./core/physical-memory').readPhysicalMemory();
     const gb = b => (Number(b) / 1024 ** 3).toFixed(1);
-    const commit = m.commitFreeBytes != null ? ` · 提交量剩余 ${gb(m.commitFreeBytes)}/${gb(m.commitTotalBytes)} GB` : '';
-    return `档位 ${t ? `${t.label} · 来源 ${t.sourceLabel || t.source}` : '未知'} · 保活 ${effectiveKeepAliveNow()} 个 · 活会话 ${live} 个 · 休眠会话 ${dormant} 个${commit}`;
+    const mem = m.totalBytes ? ` · 内存 ${m.usagePct}%，剩 ${gb(m.freeBytes)}/${gb(m.totalBytes)} GB` : '';
+    return `档位 ${t ? `${t.label} · 来源 ${t.sourceLabel || t.source}` : '未知'} · 保活 ${effectiveKeepAliveNow()} 个 · 活会话 ${live} 个 · 休眠会话 ${dormant} 个${mem}`;
   } catch { return '档位读取失败'; }
 }
 function lowOverheadState() {
@@ -4780,10 +4779,6 @@ const memoryPressureWatch = require('./main/memory-pressure-watch').createMemory
   getSessionManager: () => sessionManager,
   isLowOverheadOn: () => { try { return optionalFeatures.lowOverhead() === true; } catch { return false; } },
   send: payload => sendToRenderer('memory-pressure:changed', payload),
-  // 只给轻载 / 标准档的新建预估用：物理可用与提交量剩余取小（高配档不调预估）。
-  getFreeBytes: () => require('./core/hardware-tier').readMemory().effectiveFreeBytes,
-  // 提交量只提示（所有档位，含高配档唯一的新增行为）：剩余低于上限 8% 时走现有内存紧张提示，不自动休眠。
-  readCommit: () => require('./core/hardware-tier').readMemory(),
   // 受保护会话（同自动休眠与低开销软上限）+ 组队负责人与成员（组队流程自己休眠和唤醒）。
   getProtectedSessionIds: () => {
     const ids = collectProtectedSessionIds({
@@ -5943,8 +5938,9 @@ require('./main/ipc/boot-splash-handlers').registerBootSplashIpc(ipcMain, { data
             runtime: (() => { try {
               const list = [...(sessionManager?.sessions?.values?.() || [])];
               const kinds = {}; for (const e of list) { const k = e?.info?.kind || e?.kind || '?'; kinds[k] = (kinds[k] || 0) + 1; }
-              const os = require('os'), mb = n => Math.round(n / 1048576);
-              return `${fallbackMessage(hookBinding)} · 会话 ${list.length} 个（${Object.entries(kinds).map(([k, n]) => `${k} ${n}`).join('、') || '无'}）· 主进程内存 ${mb(process.memoryUsage().rss)} MB · 系统剩余 ${mb(os.freemem())}/${mb(os.totalmem())} MB · 已运行 ${Math.round(process.uptime() / 60)} 分钟`
+              const mem = require('./core/physical-memory').readPhysicalMemory(), mb = n => Math.round(n / 1048576);
+              const sysMem = mem.freeBytes != null && mem.totalBytes ? `系统内存 ${mem.usagePct}%，剩 ${mb(mem.freeBytes)}/${mb(mem.totalBytes)} MB` : '系统内存读不到';
+              return `${fallbackMessage(hookBinding)} · 会话 ${list.length} 个（${Object.entries(kinds).map(([k, n]) => `${k} ${n}`).join('、') || '无'}）· 主进程内存 ${mb(process.memoryUsage().rss)} MB · ${sysMem} · 已运行 ${Math.round(process.uptime() / 60)} 分钟`
                 // R59：低开销模式开没开、各会话进程树合计占多少（缓存 1 分钟，打开反馈窗口时顺手刷新，提交时一般已量好）。
                 + ` · ${require('./main/memory-pressure-watch').runtimeText({ lowOverheadOn: optionalFeatures?.lowOverhead?.() === true, allMem: memoryPressureWatch.allMemCached() })}`
                 // 按电脑配置分档（2026-12-03）：档位、来源、保活数、活会话与休眠会话数（只进一键反馈，不进心跳）。

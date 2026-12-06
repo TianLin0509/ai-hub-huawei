@@ -78,7 +78,8 @@ function createTeamService(deps) {
     // 运行表里没有的会话，侧栏是否登记为可恢复（休眠）；用户主动关闭的返回 false。未接入时一律按不在运行处理。
     isResumable = () => false,
     getSessionMetadata = () => null,
-    memInfo = () => { const os = require('node:os'); return { free: os.freemem(), total: os.totalmem() }; },
+    // 和左下角「内存 X%」同一个函数算（core/physical-memory.js）；读不到时 free 为 null，提醒跳过。
+    memInfo = () => { const m = require('../../core/physical-memory').readPhysicalMemory(); return { free: m.freeBytes, total: m.totalBytes }; },
   } = deps;
   // 主进程传 autoApproveLeadsDefault=true（默认开）；单测等未传时保持人工批准。
   const prepareWorktree = deps.prepareWorktree || MemberWorktree.prepareMemberWorktree;

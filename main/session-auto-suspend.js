@@ -21,16 +21,16 @@ const ASSISTANT_PURPOSES = new Set(['company-assistant', 'hub-assistant']);
 const RESCUE_MIN_IDLE_MS = 5 * 60 * 1000;
 const RESCUE_REASON = 'memory-pressure';
 
-function defaultFreeBytes() { return Number(require('os').freemem()) || 0; }
+// 物理内存剩余与占用率：和左下角「内存 X%」同一个函数算（core/physical-memory.js）。
+// 读不到时返回 NaN：自救按「不知道」跳过这一轮，不当成剩 0 去休眠会话。
+function defaultFreeBytes() { const f = require('../core/physical-memory').readPhysicalMemory().freeBytes; return f == null ? NaN : Number(f); }
 
 function memoryTier(usage) {
   return MEMORY_TIERS.find(tier => usage >= tier.usage) || null;
 }
 
 function defaultMemoryUsage() {
-  const os = require('os');
-  const total = os.totalmem();
-  return total > 0 ? 1 - os.freemem() / total : 0;
+  return Number(require('../core/physical-memory').readPhysicalMemory().usage) || 0;
 }
 
 // 纯函数：从预演结果里挑出这一分钟要休眠的会话。
