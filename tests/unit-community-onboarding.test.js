@@ -77,7 +77,7 @@ test('public audit runs from a source ZIP without Git and rejects account files'
   const script = path.join(root, 'scripts', 'audit-public.js');
   fs.copyFileSync(path.resolve(__dirname, '../scripts/audit-public.js'), script);
   fs.writeFileSync(path.join(root, 'README.md'), 'Install to C:\\Users\\you\\ai-hub-community\n');
-  const run = () => spawnSync(process.execPath, [script], { encoding: 'utf8', env: { ...process.env, PATH: '' } });
+  const run = () => spawnSync(process.execPath, [script], { encoding: 'utf8', windowsHide: true, env: { ...process.env, PATH: '' } });
   const clean = run();
   assert.equal(clean.status, 0, clean.stdout + clean.stderr);
   fs.writeFileSync(path.join(root, 'auth.json'), '{}');

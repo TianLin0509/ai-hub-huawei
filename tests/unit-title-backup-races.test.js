@@ -34,7 +34,7 @@ if (process.argv[2] === 'writer') {
     sessionStore.saveSessionFile(rows.session.id, rows.session); meetingStore.saveMeetingFile(rows.meeting.id, rows.meeting);
     await stateStore.saveForRestart({ version: 1, sessions: saved, meetings: groups });
     for (const type of ['meeting', 'session']) for (const mode of ['prepared', 'rename', 'rename-aged', 'rename-crashed']) await t.test(`${type}: delayed ${mode} cannot overwrite the confirmed newer title`, async () => {
-      const child = fork(__filename, ['writer', type, mode], { env: { ...process.env }, stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
+      const child = fork(__filename, ['writer', type, mode], { env: { ...process.env }, stdio: ['ignore', 'ignore', 'pipe', 'ipc'], windowsHide: true });
       const messages = new Map(), waiting = new Map(); let errorText = '';
       child.stderr.on('data', chunk => { errorText += chunk; });
       const exited = new Promise((resolve, reject) => { child.on('exit', code => code ? reject(Error(errorText || 'writer exit ' + code)) : resolve()); child.on('error', reject); });
@@ -59,7 +59,7 @@ if (process.argv[2] === 'writer') {
         try {
           const core = name => JSON.stringify(path.resolve(__dirname, '..', 'core', name));
           const code = `const s=require(${core('state-store')}),a=require(${core('session-store')}),b=require(${core('meeting-store')});const v=s.loadAndSelfHeal({sessionStore:a,meetingStore:b});console.log(JSON.stringify(v));`;
-          const boot = JSON.parse(execFileSync(process.execPath, ['-e', code], { cwd: path.resolve(__dirname, '..'), env: { ...process.env }, encoding: 'utf8' }).trim().split('\n').at(-1));
+          const boot = JSON.parse(execFileSync(process.execPath, ['-e', code], { cwd: path.resolve(__dirname, '..'), env: { ...process.env }, encoding: 'utf8', windowsHide: true }).trim().split('\n').at(-1));
           assert.equal((type === 'meeting' ? boot.meetings.find(row => row.id === id) : boot.sessions.find(row => row.hubId === id)).title, title);
         } finally { fs.renameSync(stateStore.STATE_FILE + '.held', stateStore.STATE_FILE); }
       } finally { if (child.connected) { child.kill(); await exited.catch(() => {}); } }

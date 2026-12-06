@@ -6,7 +6,7 @@ const owned = require('../core/owned-process');
 
 async function fixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'title-lock-identity-'));
-  const child = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], { stdio: 'ignore' });
+  const child = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], { stdio: 'ignore', windowsHide: true });
   await new Promise((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject); });
   t.after(async () => { await new Promise(resolve => { child.once('exit', resolve); child.kill(); }); fs.rmSync(dir, { recursive: true, force: true }); });
   const file = path.join(dir, 'record.json'), lock = file + '.title.lock';

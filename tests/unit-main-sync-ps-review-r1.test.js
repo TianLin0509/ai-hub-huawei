@@ -17,7 +17,7 @@ test('P1-1 无头 Edge 兜底清理：等异步 killTree 真正结束后才交�
   const keep = setInterval(() => {}, 1000); t.after(() => clearInterval(keep));
   const env = { ...process.env }; delete env.NODE_TEST_CONTEXT;
   // 启动进程立刻以非 0 退出；专用目录下「还有一个接手的浏览器」（假 PID），兜底清理要结束它。
-  const spawnFn = (exe, args, opts) => spawn(process.execPath, ['-e', 'process.exit(21)'], { ...opts, env });
+  const spawnFn = (exe, args, opts) => spawn(process.execPath, ['-e', 'process.exit(21)'], { ...opts, env, windowsHide: true });
   let checks = 0;
   const findByDir = async () => (++checks <= 3 ? [{ pid: 999991, ppid: 1 }] : []);
   const order = [];

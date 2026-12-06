@@ -70,7 +70,7 @@ function controller(f, overrides = {}) {
 
 test('pet_remind is exposed by the real MCP schema with explicit-user-only instructions', () => {
   const child = spawnSync(process.execPath, [path.join(__dirname, '../core/company-assistant/mcp.js')], {
-    input: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) + '\n', encoding: 'utf8', timeout: 10000,
+    input: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) + '\n', encoding: 'utf8', timeout: 10000, windowsHide: true,
     env: { ...process.env, HUB_COMPANY_TOOLS_ENDPOINT: '', HUB_COMPANY_ASSISTANT_SESSION_ID: '' } });
   assert.equal(child.status, 0, child.stderr);
   const tool = JSON.parse(child.stdout.trim().split('\n')[0]).result.tools.find(tool => tool.name === 'pet_remind');
@@ -427,7 +427,7 @@ function ordinaryFixture(t) {
 
 test('ordinary stdio MCP advertises exactly one create-only tool and rejects list/cancel and other tools', async () => {
   const child = spawnSync(process.execPath, [path.join(__dirname, '../core/company-assistant/pet-mcp.js')], {
-    input: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) + '\n', encoding: 'utf8', timeout: 10000 });
+    input: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) + '\n', encoding: 'utf8', timeout: 10000, windowsHide: true });
   assert.equal(child.status, 0, child.stderr);
   const tools = JSON.parse(child.stdout.trim()).result.tools;
   assert.deepEqual(tools.map(tool => tool.name), ['pet_remind']);
@@ -584,7 +584,7 @@ test('independent bridge works with the assistant disabled and verifies token pl
   assert.equal((await send(endpoint.token, 'code-1', { name: 'pet_remind', arguments: { op: 'list' } })).status, 400);
   const { spawn } = require('node:child_process');
   const child = spawn(process.execPath, [path.join(__dirname, '../core/company-assistant/pet-mcp.js')], {
-    env: { ...process.env, HUB_COMPANY_TOOLS_ENDPOINT: f.tools.endpointFile, HUB_PET_SESSION_ID: 'code-1' }, stdio: ['pipe', 'pipe', 'pipe'] });
+    env: { ...process.env, HUB_COMPANY_TOOLS_ENDPOINT: f.tools.endpointFile, HUB_PET_SESSION_ID: 'code-1' }, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
   let stdout = '', stderr = '';
   child.stdout.on('data', data => { stdout += data; }); child.stderr.on('data', data => { stderr += data; });
   const closed = new Promise((resolve, reject) => { child.on('error', reject); child.on('close', resolve); });

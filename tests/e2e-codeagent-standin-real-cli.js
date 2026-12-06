@@ -32,7 +32,7 @@ async function main() {
   const result = { checks: [], passed: false };
   if (shortCwd) {
     const short = require('child_process').execFileSync('cmd.exe', ['/d', '/s', '/c', `"for %I in ("${cwd}") do @echo %~sI"`],
-      { encoding: 'utf8', windowsVerbatimArguments: true }).trim();
+      { encoding: 'utf8', windowsVerbatimArguments: true, windowsHide: true }).trim();
     assert.ok(short && short.toLowerCase() !== cwd.toLowerCase() && fs.existsSync(short), 'no 8.3 short name for ' + cwd + ' -> ' + short);
     result.cwdLong = cwd; result.cwdShort = short; cwd = short;
   }

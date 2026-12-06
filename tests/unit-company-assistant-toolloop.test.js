@@ -226,7 +226,8 @@ test('PPT 找页走 4 个找页工具，PPT 做页走 3 个做页工具；做页
   const find = f.a.ask('找讲 SRS 周期配置的页', { entry: 'ppt' }); await f.settle();
   assert.deepEqual(f.calls[0].tools.map(x => x.name).sort(), [...TL.FEATURE_TOOLS.pptFind].sort());
   assert.equal(f.calls[0].feature, 'pptFind');
-  assert.match(f.calls[0].system, /PPT 素材检索/);
+  assert.match(f.calls[0].system, /找页流程/);
+  assert.equal(f.calls[0].maxSteps, 4);
   assert.equal(f.chat(find.id).state, 'done');
   let submitter;
   const g = fixture(t, { script: async o => { submitter = g.chat(g.calls.length && make.id)?.sessionId; return { ok: true, text: '做好了', steps: [], actions: [] }; } });

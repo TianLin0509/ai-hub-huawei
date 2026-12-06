@@ -2,11 +2,17 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
-const { scanSource, scanTree } = require('../scripts/check-windows-hide');
+const { scanSource, scanTree, scanUnitTestSource, scanUnitTests } = require('../scripts/check-windows-hide');
 const cp = "const { spawn, execFile: execute } = require('node:child_process');\n";
 
 test('运行时 child_process 调用隐藏终端；主动打开的 GUI 有精确登记', () => {
   assert.deepEqual(scanTree(path.resolve(__dirname, '..')), []);
+});
+test('单元测试直接启动命令行子进程也必须显式隐藏终端窗口', () => {
+  assert.deepEqual(scanUnitTests(path.resolve(__dirname, '..')), []);
+  assert.equal(scanUnitTestSource(cp + "spawn(process.execPath, ['-e', '1'], { stdio: 'ignore' });", 't.js').length, 1);
+  assert.equal(scanUnitTestSource(cp + "spawn(process.execPath, ['-e', '1'], { stdio: 'ignore', windowsHide: true });", 't.js').length, 0);
+  assert.equal(scanUnitTestSource("const { fork } = require('node:child_process'); fork(__filename, ['w'], { env: {} });", 't.js').length, 1);
 });
 test('扫描器逐次检查调用，识别别名、单独的选项和展开；注释中的开关无效', () => {
   assert.equal(scanSource(cp + "spawn('cmd.exe', [], {}); // windowsHide: true").length, 1);

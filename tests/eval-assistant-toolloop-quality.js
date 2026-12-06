@@ -7,6 +7,7 @@
 // 输出：每题一行 EVAL_ROW（只含编号、分数和数字），详细答案写在 --out 目录里不回传。
 // 用法：node tests/eval-assistant-toolloop-quality.js --arm toolloop|terminal [--features desk,phone,pptFind,pptMake] [--tasks d1,p2]
 //        [--model deepseek-v4.1-flash-1017] [--out DIR] [--hub-data DIR] [--codeagent PATH] [--python PATH] [--mock]
+//        [--big-lib N]  PPT 找页另加 N 份干扰文稿（同领域、关键词重叠、数字不同），模拟真实大库下的候选数量和上下文
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -83,6 +84,25 @@ const DECKS = [
   ['链路自适应OLLA', [['原理', '外环链路自适应根据 ACK/NACK 调整 SINR 偏置'], ['BLER 目标', '初传 BLER 目标 10%，低时延业务 1%'], ['步长设置', '上调步长 0.5dB，下调步长按 BLER 目标折算']]],
   ['竞品分析', [['友商 A', '主打大规模天线，配对用户数 16'], ['友商 B', 'AI 节能方案，节电 12%']]],
 ];
+// 干扰文稿：同领域主题、关键词与目标页重叠，但数字和结论不同；按编号确定生成，两次运行完全一样。
+const BIG_LIB = Number(arg('big-lib', '0')) || 0;
+function distractors(n) {
+  const topics = ['SRS', 'MU-MIMO', 'OLLA', '调度', '波束管理', '功控', 'CSI 反馈', '干扰协调', '节能', '切换', '覆盖增强', 'AI 调度', '上行增强', '吞吐优化', '时延优化'];
+  const kinds = ['周例会', '专题汇报', '评审材料', '外场测试', '仿真周报', '方案讨论', '问题定界', '版本规划', '经验分享', '季度总结'];
+  const verbs = ['开销', '增益', '吞吐', '时延', 'BLER', '配对', '周期', '门限', '步长', '覆盖', '速率', '容量'];
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    const t = topics[i % topics.length], k = kinds[Math.floor(i / topics.length) % kinds.length];
+    const pages = [];
+    for (let p = 0; p < 10; p++) {
+      const v = verbs[(i * 7 + p * 3) % verbs.length], w = verbs[(i * 5 + p) % verbs.length], x = ((i * 37 + p * 13) % 90 + 3) / 10;
+      pages.push([`${t} ${v}${p + 1}`, `${t} 场景下${v}变化 ${x}%，${w}基本持平；测试条件：${(i % 4) + 2} 小区、${(p % 3 + 1) * 10} 用户；下一步继续观察${v}与${w}的关系`]);
+    }
+    out.push([`${t}${k}${String(i + 1).padStart(3, '0')}`, pages]);
+  }
+  return out;
+}
+const ALL_DECKS = [...DECKS, ...distractors(BIG_LIB)];
 function deckSpec(title, pages) {
   return pages.map(([h, body]) => ({ title: `${title}：${h}`, col: [{ type: 'text', text: body }] }));
 }
@@ -135,7 +155,7 @@ function judgeFind(task, { a, pptResults }) {
   const text = norm(a) + norm(JSON.stringify(pptResults || []));
   const hit = task.expect.some(name => text.includes(norm(name)));
   const named = [...String(a).matchAll(/[\u4e00-\u9fa5A-Za-z0-9-]{2,30}\.pptx/g)].map(m => m[0].replace(/\.pptx$/, ''));
-  const known = new Set(DECKS.map(d => norm(d[0])));
+  const known = new Set(ALL_DECKS.map(d => norm(d[0])));
   return { checks: { hit, number: task.number ? text.includes(norm(task.number)) : hit, noFabricated: named.every(n => known.has(norm(n))) } };
 }
 function judgeMake(task, { job, a }) {
@@ -256,8 +276,13 @@ function runTerminal(a, id, prompt, { sessions, finals, log }) {
 
 // ---- PPT 夹具：生成文稿、建索引（一次，所有题共用） ----
 async function preparePpt(a, root) {
-  const decks = path.join(root, 'decks'); fs.mkdirSync(decks, { recursive: true });
-  for (const [title, pages] of DECKS) fs.writeFileSync(path.join(decks, title + '.pptx'), engine.build(deckSpec(title, pages), {}).buffer);
+  // 文稿只生成一次，各题共用（大库时省时间）；索引仍每题新建在自己的隔离目录里。
+  const decks = path.join(OUT, `decks-${ALL_DECKS.length}`);
+  if (!fs.existsSync(path.join(decks, '.done'))) {
+    fs.mkdirSync(decks, { recursive: true });
+    for (const [title, pages] of ALL_DECKS) fs.writeFileSync(path.join(decks, title + '.pptx'), engine.build(deckSpec(title, pages), {}).buffer);
+    fs.writeFileSync(path.join(decks, '.done'), '');
+  }
   const s = a.settings();
   a.write('settings.json', { ...a.read('settings.json', {}), ppt: { ...(s.ppt || {}), roots: [decks] } });
   if (a.ppt.sources().some(x => !x.db.startsWith(root))) throw new Error('PPT 索引来源不只是玩具索引，停止评测');

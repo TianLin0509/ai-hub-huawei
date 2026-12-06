@@ -7,12 +7,14 @@
 // 某个站没能自动登录时，在它那一页显示「重试免密登录」按钮（用后台 Edge 免密再读一次，不弹窗口；2026-12-02 改）和 xGate 提醒。
 // 写法同助理页：盖在主区域上的一层，点左侧其他按钮自动关闭。左侧按钮只在公司版（gate.js）插入。
 const backstage = require('./backstage-jump');
-// 页脚「摘要由谁写成」如实显示（2026-12-06）：已有摘要按那次实际写的（snapshot.summaryBy）；还没写过按当前路线（status.aiRoute）。
-// 接口刚降级时路线叫「已改用 CodeAgent」，这里的主语仍写 CodeAgent。
+// 页脚「摘要由谁写成」如实显示（2026-12-06）：已有摘要按那次实际写的（snapshot.summaryBy）；
+// 还没有摘要时只在当前路线是接口时写接口名（与同页「⚙」入口一致），其余情况（路线未知、未取到状态、走原路径）不写由谁写，
+// 免得在还没写过摘要时就和「⚙」的说法打架。
 function footText(data) {
   const route = data && data.aiRoute;
-  const by = (data && data.snapshot && data.snapshot.summaryBy) || (route && route.via === 'interface' ? route.label : 'CodeAgent');
-  return `数据只留在这台电脑 · 点标题用系统浏览器打开原文 · 摘要由${by === 'CodeAgent' ? ' CodeAgent ' : by}依据标题和正文摘录写成，每条都对过出处`;
+  const by = (data && data.snapshot && data.snapshot.summaryBy) || (route && route.via === 'interface' ? route.label : '');
+  const who = !by ? '摘要依据' : by === 'CodeAgent' ? '摘要由 CodeAgent 依据' : `摘要由${by}依据`;
+  return `数据只留在这台电脑 · 点标题用系统浏览器打开原文 · ${who}标题和正文摘录写成，每条都对过出处`;
 }
 function createCompanyForumPage({ document, window, ipcRenderer, closeOtherPanels = () => {}, showMessage }) {
   let page = null, data = null, timer = null, panelOpen = false, gate = null;

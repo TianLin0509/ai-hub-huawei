@@ -108,9 +108,55 @@ function scanTree(root) {
   return files.flatMap(file => scanSource(fs.readFileSync(file, 'utf8'), path.relative(root, file).replace(/\\/g, '/')));
 }
 
+function scanUnitTestSource(source, file = '') {
+  if (!/require\s*\(\s*['"](?:node:)?child_process['"]\s*\)/.test(source)) return [];
+  const code = mask(source);
+  const cpNames = new Set();
+  for (const m of source.matchAll(/\b(?:const|let|var)\s+(\w+)\s*=\s*require\s*\(\s*['"](?:node:)?child_process['"]\s*\)/g)) cpNames.add(m[1]);
+  const issues = [];
+  const direct = /\b(?:spawn|spawnSync|execFile|execFileSync|fork)\s*\(/g;
+  const cmdTarget = /^(?:process\.execPath|__filename|['"](?:cmd(?:\.exe)?|powershell(?:\.exe)?|pwsh(?:\.exe)?|node(?:\.exe)?|git(?:\.exe)?|python(?:\.exe)?|taskkill(?:\.exe)?)['"])/;
+  for (const m of code.matchAll(direct)) {
+    const before = code.slice(Math.max(0, m.index - 40), m.index);
+    if (/\.\s*$/.test(before)) {
+      const recv = /(\w+)\s*\.\s*$/.exec(before)?.[1];
+      const isDirectReq = /require\s*\(\s*['"](?:node:)?child_process['"]\s*\)\s*\.\s*$/.test(before);
+      if (!isDirectReq && (!recv || !cpNames.has(recv))) continue;
+    }
+    if (/\b(?:function|async)\s*$/.test(before)) continue;
+    const args = argumentsAt(code, m.index + m[0].lastIndexOf('('));
+    if (!args.length) continue;
+    if (/^\s*\{/.test(code.slice(args.at(-1)[1] + 1))) continue;
+    const rawFirst = source.slice(args[0][0], args[0][1]).trim();
+    if (!cmdTarget.test(rawFirst)) continue;
+    const optArgs = args.slice(1, 4).map(([a, b]) => code.slice(a, b).trim());
+    // Skip pure pass-through wrappers like spawn(exe, args, opts); inspect literal option objects or omitted options.
+    const hasNonLiteralOpt = optArgs.some(a => a && !a.startsWith('[') && !a.startsWith('{'));
+    const literalOpt = optArgs.find(a => a.startsWith('{'));
+    if (hasNonLiteralOpt && !literalOpt) continue;
+    if (!literalOpt || !/\bwindowsHide\s*:\s*true\b/.test(literalOpt)) {
+      issues.push({ file, line: source.slice(0, m.index).split('\n').length, call: m[0].slice(0, -1).trim() });
+    }
+  }
+  return issues;
+}
+
+function scanUnitTests(root) {
+  const dir = path.join(root, 'tests');
+  if (!fs.existsSync(dir)) return [];
+  const issues = [];
+  for (const name of fs.readdirSync(dir).sort()) {
+    if (!/^unit-.*\.test\.js$/.test(name) || name === 'unit-windows-hide-guard.test.js') continue;
+    const full = path.join(dir, name);
+    issues.push(...scanUnitTestSource(fs.readFileSync(full, 'utf8'), 'tests/' + name));
+  }
+  return issues;
+}
+
 if (require.main === module) {
-  const issues = scanTree(path.resolve(__dirname, '..'));
+  const root = path.resolve(__dirname, '..');
+  const issues = [...scanTree(root), ...scanUnitTests(root)];
   console.log(JSON.stringify(issues, null, 2));
   process.exitCode = issues.length ? 1 : 0;
 }
-module.exports = { scanSource, scanTree };
+module.exports = { scanSource, scanTree, scanUnitTestSource, scanUnitTests };

@@ -143,7 +143,7 @@ test('同一轮里参数相同的动作只执行一次：第二次不弹确认�
 // ---- 全新用户验收：PPT 找页在真实大库上超时 ----
 test('PPT 找页工具各自限时；同一轮同样的检索与读页只调一次；一次最多读 10 页', async () => {
   const calls = [];
-  const tools = TL.buildTools({ feature: 'pptFind', hubTools: { invoke: async r => { calls.push(r); return { ok: true, pages: (r.arguments.ids || []).map(id => ({ id })) }; } }, callerId: 'c' });
+  const tools = TL.buildTools({ feature: 'pptFind', hubTools: { invoke: async r => { calls.push(r); return r.name === 'ppt_find' ? { ok: true, candidates: [] } : { ok: true, pages: (r.arguments.ids || []).map(id => ({ id })) }; } }, callerId: 'c' });
   const t = n => tools.find(x => x.name === n);
   for (const n of ['ppt_find', 'ppt_read', 'ppt_library']) assert.equal(t(n).timeoutMs, 40000, n);
   const ids = Array.from({ length: 14 }, (_, i) => 's:1:' + i);
@@ -152,7 +152,7 @@ test('PPT 找页工具各自限时；同一轮同样的检索与读页只调一�
   assert.match(r1.note, /最多读 10 页/);
   const r2 = await t('ppt_read').run({ ids }, {});
   assert.equal(calls.length, 1, '同样的读页不再调');
-  assert.equal(r2.cached, true);
+  assert.equal(r2.already_given.length, 10, '已给过原文的页不重复回喂');
   await t('ppt_find').run({ question: 'q', queries: ['a', 'b', 'c'] }, {});
   await t('ppt_find').run({ question: 'q', queries: ['a', 'b', 'c'] }, {});
   assert.equal(calls.length, 2);
@@ -184,4 +184,32 @@ test('PPT 找页整轮超时：已读到的页直接交给用户（标明没核�
   const tf = c.toolLoop.tools.find(x => x.name === 'ppt_find');
   assert.equal(tf.count, 1);
   assert.ok(tf.totalMs >= 0);
+});
+
+test('PPT 找页最后一步才交上核验报告、没步数作答：直接交核验结果，不当超时；没报告时写「步数用完」', async t => {
+  const rt = { MODE_LABELS: { card: '卡片' }, resolveRuntime: f => ({ feature: f, mode: 'toolloop', chain: ['card'], manual: false, source: 'company', model: '' }),
+    noteFallback: () => {}, noteDowngrade: () => {},
+    runToolLoop: async () => {
+      a.ppt.taskEvidence.set('s:7:3', { id: 's:7:3', ref: { name: 'SRS周期自适应方案.pptx', path: 'D:/p/SRS周期自适应方案.pptx', page: 3 }, text: '上行开销降低 30%' });
+      if (withReport) {
+        a.ppt.taskReports.set(a.ppt.activeTask, '核验报告：推荐 1 页');
+        a.ppt.taskResults.set(a.ppt.activeTask, [{ id: 's:7:3', name: 'SRS周期自适应方案.pptx', path: 'D:/p/SRS周期自适应方案.pptx', page: 3, reason: '直接适用' }]);
+      }
+      return { ok: false, failure: { kind: 'steps', fallback: true, message: '超过 4 步' }, steps: [{}, {}, {}, {}], actions: [] };
+    } };
+  let withReport = true;
+  const { a, sessions } = assistant(t, { featureRuntime: rt });
+  a.tools = new HubTools(a, {});
+  const wait = async id => { for (let i = 0; i < 500 && a.chat().find(x => x.id === id).state !== 'done'; i++) await new Promise(r => setTimeout(r, 20)); return a.chat().find(x => x.id === id); };
+  const c = await wait(a.ask('找讲 SRS 周期开销的页', { entry: 'ppt' }).id);
+  assert.equal(c.a, '核验报告：推荐 1 页');
+  assert.equal(c.pptResults.length, 1);
+  assert.equal(c.pptResults[0].unverified, undefined, '核验过的结果原样保留');
+  assert.equal(c.pptPartial ?? null, null, '不挂「找页超时」');
+  withReport = false;
+  const d = await wait(a.ask('再找讲 SRS 周期开销的页', { entry: 'ppt' }).id);
+  assert.match(d.a, /步数用完/);
+  assert.match(d.pptPartial, /找页步数用完/);
+  assert.doesNotMatch(d.pptPartial, /超时/);
+  assert.equal(sessions.size, 0);
 });

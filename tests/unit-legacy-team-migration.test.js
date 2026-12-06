@@ -26,7 +26,7 @@ test('legacy background titles migrate once on boot into state and backups; expl
 test('boot migration uses the production object callback and does not write another process owned backup',async t=>{
  const {spawn}=require('node:child_process'),vm=require('node:vm');
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'team-owner-migration-'));const previous=process.env.CLAUDE_HUB_DATA_DIR;process.env.CLAUDE_HUB_DATA_DIR=dir;
- const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});await new Promise((resolve,reject)=>{child.once('spawn',resolve);child.once('error',reject);});
+ const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore',windowsHide:true});await new Promise((resolve,reject)=>{child.once('spawn',resolve);child.once('error',reject);});
  const {SessionOpenOwnership}=require('../core/session-open-ownership');const owners=new SessionOpenOwnership({directory:dir}),claimant=new SessionOpenOwnership({directory:dir,pid:child.pid});const lease=claimant.claim('owned-background');
  t.after(async()=>{claimant.release(lease);claimant.close();owners.close();await new Promise(resolve=>{child.once('exit',resolve);child.kill();});if(previous===undefined)delete process.env.CLAUDE_HUB_DATA_DIR;else process.env.CLAUDE_HUB_DATA_DIR=previous;fs.rmSync(dir,{recursive:true,force:true});});
  const store=require('../core/session-store');const raw={schemaVersion:1,hubId:'owned-background',kind:'codeagent',title:'[Team] Owned',updatedAt:1};fs.mkdirSync(path.join(dir,'sessions'));const file=path.join(dir,'sessions',raw.hubId+'.json');fs.writeFileSync(file,JSON.stringify(raw));

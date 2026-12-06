@@ -2496,6 +2496,11 @@ class CompanyAssistant {
         return 'done';
       }
       // PPT 找页没在限时内答完：已经检索、读过的页先交给用户（标明没走完核验），不整个重来一遍卡片（实机：降级后拉起 9 个 CodeAgent 进程、217 秒仍未答完）。
+      // PPT 找页：核验报告已经成功（最后一步才交的报告，之后没步数作答）就直接交核验结果，不当超时处理。
+      if (feature === 'pptFind' && this.ppt.taskReports?.has?.(job.id)) {
+        await this.deliverAnswer(job, laneName, '', { toolStep: '', pendingAction: null, toolLoop: stats });
+        return 'done';
+      }
       if (feature === 'pptFind' && ['timeout', 'steps'].includes(failure.kind)) {
         const partial = this.pptPartialAnswer(job, failure, stats.tools);
         if (partial) { await this.deliverAnswer(job, laneName, partial.text, { toolStep: '', pendingAction: null, toolLoop: stats, pptPartial: partial.notice }, { pptResults: partial.pages }); return 'done'; }
@@ -2603,9 +2608,10 @@ class CompanyAssistant {
     if (!pages.length) for (const c of found) { if (seen.has(c.id) || pages.length >= 8) continue; seen.add(c.id); pages.push({ id: c.id, name: c.name || '', page: c.page, thumbnail: c.thumbnail || null, reason: '检索排在前面的候选，还没读原文核对', unverified: true }); }
     if (!pages.length) return null;
     const slow = (tools || []).filter(x => x.abandoned || x.maxMs >= 20000).map(x => `${x.name} ${x.count} 次共 ${Math.round(x.totalMs / 1000)} 秒${x.abandoned ? `（${x.abandoned} 次超时放弃）` : ''}`).join('，');
-    const text = [`这次找页没在限时内核验完（${failure.message}${slow ? '；慢在 ' + slow : ''}），先给出已经${read.length ? '读到原文' : '检索到'}的 ${pages.length} 页，没走核验报告，请对照原文确认：`,
+    const why = failure.kind === 'steps' ? '这次找页步数用完了，没核验完' : '这次找页没在限时内核验完';
+    const text = [`${why}（${failure.message}${slow ? '；慢在 ' + slow : ''}），先给出已经${read.length ? '读到原文' : '检索到'}的 ${pages.length} 页，没走核验报告，请对照原文确认：`,
       ...pages.map((p, i) => `${i + 1}. ${p.name} 第 ${p.page} 页`)].join('\n');
-    return { text, pages, notice: `找页超时，先给出已${read.length ? '读到' : '检索到'}的页` };
+    return { text, pages, notice: `${failure.kind === 'steps' ? '找页步数用完' : '找页超时'}，先给出已${read.length ? '读到' : '检索到'}的页` };
   }
   // 动作确认：同一问里读过外部内容后要执行会话控制、提醒、记忆写入，先在页面（手机问的同时推到手机）请用户点「执行」。
   confirmToolAction(job, call = {}) {

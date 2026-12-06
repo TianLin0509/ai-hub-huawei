@@ -55,7 +55,7 @@ function spawnFake(d, mode) {
     const ud = args.find(a => a.startsWith('--user-data-dir=')).slice('--user-data-dir='.length);
     // 去掉测试运行器的环境变量：带着它的 node 子进程会被当成测试子进程。
     const env = { ...process.env }; delete env.NODE_TEST_CONTEXT;
-    return spawn(process.execPath, [path.join(d, 'launcher.js'), mode, path.join(d, 'browser.js'), ud], { ...opts, env });
+    return spawn(process.execPath, [path.join(d, 'launcher.js'), mode, path.join(d, 'browser.js'), ud], { ...opts, env, windowsHide: true });
   };
 }
 const pidOfFake = async port => (await (await fetch(`http://127.0.0.1:${port}/pid`)).json()).pid;
