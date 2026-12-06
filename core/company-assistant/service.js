@@ -2454,7 +2454,7 @@ class CompanyAssistant {
       if (toolset === 'ppt') { this.patchChat(job.chatId, { sessionId: callerId }); this.ppt.beginTask?.(job.id, job.chatId); }
       this.query.beginTask(job.id, callerId);
       const { system, user } = this.composeToolLoop(job, toolset, feature, workDir);
-      const tools = TL.buildTools({ feature, hubTools: this.tools, callerId, workDir, question: job.prompt, nowText: `${D.displayTime(this.now())}（${D.ZONE_WORD}）`,
+      const tools = TL.buildTools({ feature, hubTools: this.tools, callerId, workDir, question: job.prompt, now: this.now(), nowText: `${D.displayTime(this.now())}（${D.ZONE_WORD}）`,
         onMissingTime: r => { job.missingTimeReminder = r; } }).map(t => (t.name !== 'ppt_make' ? t : {
         ...t, run: async (args, ctx) => { const r = await t.run(args, ctx); if (r && r.path) job.toolLoopSubmitted += 1; return r; } })).map(t => this.timedTool(job, t));
       job.sentAt = this.now();
@@ -2463,7 +2463,7 @@ class CompanyAssistant {
       this.changed();
       const started = this.now();
       const loop = (messages, { maxSteps = TL.MAX_STEPS[feature], timeoutMs = TL.TIMEOUT_MS[feature] } = {}) => FR.runToolLoop({ feature, system, messages, tools,
-        maxSteps, maxActions: 2, tainted: !!job.inlinedExternal, timeoutMs, signal: abort.signal,
+        maxSteps, maxActions: 2, tainted: !!job.inlinedExternal, timeoutMs, signal: abort.signal, ...(TL.MAX_TOKENS[feature] ? { maxTokens: TL.MAX_TOKENS[feature] } : {}), ...(feature in TL.THINKING ? { thinking: TL.THINKING[feature] } : {}),
         ...(rt.model ? { model: rt.model } : {}), ...(rt.source ? { source: rt.source } : {}),
         confirmAction: call => this.confirmToolAction(job, call),
         onStep: step => this.toolLoopStep(job, step) });
@@ -2474,7 +2474,10 @@ class CompanyAssistant {
         const r2 = (await loop(again.messages, again.limits)) || {};
         r = { ...r2, steps: [...(r.steps || []), ...(r2.steps || [])], actions: [...(r.actions || []), ...(r2.actions || [])] };
       }
-      const stats = { steps: (r.steps || []).length, ms: this.now() - started, usage: sumUsage(r.steps), actions: (r.actions || []).map(a => TL.describeAction(a.name, a.args)), tools: toolTimingSummary(job.toolTimings) };
+      // 已做动作只记真正执行了的（失败的尝试不算；超时或中途取消的可能已生效，照算）；另记每一步模型耗时与输出量，排查「卡在哪一步」。
+      const doneActions = (r.actions || []).filter(a => a.ok !== false || a.timedOut || a.aborted);
+      const stats = { steps: (r.steps || []).length, ms: this.now() - started, usage: sumUsage(r.steps), actions: doneActions.map(a => TL.describeAction(a.name, a.args)), tools: toolTimingSummary(job.toolTimings),
+        stepMs: (r.steps || []).filter(x => x && Number.isFinite(x.ms)).map(x => x.ms), stepOut: (r.steps || []).filter(x => x && Number.isFinite(x.ms)).map(x => x.usage?.completion_tokens ?? x.usage?.output_tokens ?? null) };
       job.toolLoopStats = stats;
       if (job.stopped || lane.job !== job) { setTimeout(() => { void this.pump(laneName); }, 0); return 'done'; }
       if (r.ok && String(r.text || '').trim()) {
@@ -2493,6 +2496,12 @@ class CompanyAssistant {
       // 已经做过动作（建了会话、设了提醒……）或已经交了做页：不自动重问，免得重复执行；列出已做的，由用户决定。
       if (did.length || job.toolLoopSubmitted) {
         this.failJob(job, `${failure.message}，这一问没答完。${did.length ? '已经执行了：' + did.join('；') + '。' : '页面已经生成过一版。'}为免重复执行，没有自动重问`);
+        return 'done';
+      }
+      // PPT 做页一版都没交上就失败：不降级拉起卡片（实机：降级后又等 300 秒两版都没交），直接给终态，页面上点「重试」再做一次。
+      if (feature === 'pptMake' && ['timeout', 'steps', 'protocol', 'stream', 'upstream'].includes(failure.kind)) {
+        const slow = stats.stepMs.length ? `；模型走了 ${stats.steps} 步，每步 ${stats.stepMs.map(x => Math.round(x / 1000)).join('/')} 秒` : '';
+        this.failJob(job, `${failure.message}，这次没做出页面${slow}。点「重试」再做一次`);
         return 'done';
       }
       // PPT 找页没在限时内答完：已经检索、读过的页先交给用户（标明没走完核验），不整个重来一遍卡片（实机：降级后拉起 9 个 CodeAgent 进程、217 秒仍未答完）。
@@ -2551,7 +2560,8 @@ class CompanyAssistant {
   toolLoopFollowUp(job, feature, r, user, elapsed) {
     if (job.followedUp || (r.actions || []).length) return null;
     const left = (TL.TIMEOUT_MS[feature] || 120000) - elapsed;
-    if (left < 30000) return null;
+    // 做页一步要写整页说明，常要几十秒：剩不到 60 秒就不追问（实机：追问只剩 94 秒，又超时）。
+    if (left < (feature === 'pptMake' ? 60000 : 30000)) return null;
     const empty = r.ok && !String(r.text || '').trim();
     const missing = feature === 'pptMake' ? this.pptMakeMissing(job) : [];
     const modelStopped = r.ok || ['protocol', 'steps'].includes(r.failure?.kind);

@@ -1,4 +1,5 @@
 'use strict';
+const { parseTimeCN } = require('./time-cn');
 // 「接口 + 工具」（工具循环）：电脑助理、手机助理、PPT 找页、PPT 做页不开 CodeAgent 会话，
 // Hub 直接调模型（core/feature-runtime 的 runToolLoop），工具就是助理 MCP 那一套，在 Hub 进程内经 HubTools.invoke 执行。
 // 这里只管「给哪些工具、怎么包装、系统提示怎么写」；排队、收答、兜底由 service.js 负责。
@@ -24,6 +25,10 @@ const SESSION_FIRST = new Set(['phone']);
 const MAX_STEPS = Object.freeze({ desk: 8, phone: 8, pptFind: 4, pptMake: 16 });
 // 整问时限（不含等用户确认的时间）：WeLink 实时取一次就要 20–30 秒，助理给 2 分钟；找页读页多给到 3 分钟；做页按版数。
 const TIMEOUT_MS = Object.freeze({ desk: 120000, phone: 120000, pptFind: 120000, pptMake: 300000 });
+// 单步输出上限：做页一步要写整页说明，两版并行提交时会顶到默认的 4096（实测 Glm-5.3 两次正好 4096、说明被截断、那一版没交上）。
+const MAX_TOKENS = Object.freeze({ pptMake: 8192 });
+// 做页关掉模型的思考段：Glm-5.3 约 40 字/秒，两版页面说明加思考一步要写 4000 字上下、近 100 秒，整轮 300 秒装不下。
+const THINKING = Object.freeze({ pptMake: false });
 
 // 读外部内容的工具：调用后本问进入「已读外部」，之后的动作要用户确认（防材料里夹带的指令借刀执行）。
 const READS_EXTERNAL = new Set(['welink_find', 'welink_inbox', 'welink_history', 'welink_message', 'welink_meetings', 'welink_mail',
@@ -244,7 +249,7 @@ function abortedGuard(ctx) { if (ctx?.signal?.aborted) throw Object.assign(new E
  * @param {string} o.callerId   本问临时登记的调用方编号（只绑这一组工具，用完注销）
  * @param {string} [o.workDir]  用户工作目录：有就加 3 个只读文件工具（只给助理）
  */
-function buildTools({ feature, hubTools, callerId, workDir = '', question = '', nowText = '', onMissingTime = null }) {
+function buildTools({ feature, hubTools, callerId, workDir = '', question = '', nowText = '', now = null, onMissingTime = null }) {
   const names = FEATURE_TOOLS[feature];
   if (!names) throw new Error('这个功能不走工具循环：' + feature);
   const defs = allTools.filter(t => names.includes(t.name));
@@ -256,24 +261,61 @@ function buildTools({ feature, hubTools, callerId, workDir = '', question = '', 
     run: (args, ctx) => { abortedGuard(ctx); return hubTools.invoke({ name: t.name, arguments: args || {}, callerSessionId: callerId, signal: ctx?.signal }); },
   }));
   // 同一轮里参数相同的动作只执行一次（实机：模型第 2 步把同一条提醒又设了一遍）：第二次不弹确认、不占名额，直接回「已执行过」。
-  const done = new Set();
+  // 提醒按「内容 + 时间」去重（实机：同一句话模型设了两条，参数只差 detail 或时区写法；标题去掉空白标点后须完全相同）；本轮已设过带时间的提醒，
+  // 再来不带时间的那条也不执行（它会马上弹出）。
+  const done = new Set(), reminders = [];
   const keyOf = (name, args) => name + ' ' + stableJson(args || {});
+  const sameReminder = args => {
+    if (args?.op === 'list' || args?.op === 'cancel') return null;
+    const title = normTitle(args?.title), minute = minuteOf(args?.at);
+    if (minute == null && reminders.some(r => r.minute != null)) return '这一轮已经设了带时间的提醒，不带时间的这条没有执行（会马上弹出）；直接告诉用户已经办好。';
+    return reminders.some(r => r.minute === minute && r.title && title && r.title === title)
+      ? '这一轮里已经设过同样内容、同样时间的提醒，没有重复设置；直接告诉用户已经办好。' : null;
+  };
   for (const t of tools) {
     if (!SIDE_EFFECT[t.name]) continue;
     const effect = t.sideEffect, run = t.run;
-    t.sideEffect = args => (done.has(keyOf(t.name, args)) ? 'none' : effect(args));
+    const dupOf = args => (done.has(keyOf(t.name, args)) ? '这一轮里已经执行过同样的操作，没有重复执行；直接告诉用户已经办好。' : t.name === 'pet_remind' ? sameReminder(args) : null);
+    t.sideEffect = args => (dupOf(args) ? 'none' : effect(args));
     t.run = async (args, ctx) => {
-      const key = keyOf(t.name, args);
-      if (done.has(key)) return { ok: true, duplicate: true, note: '这一轮里已经执行过同样的操作，没有重复执行；直接告诉用户已经办好。' };
+      const dup = dupOf(args);
+      if (dup) return { ok: true, duplicate: true, note: dup };
       const out = await run(args, ctx);
-      if (sideEffectOf(t.name, args) === 'action' && !(out && (out.notExecuted || out.ok === false))) done.add(key);
+      if (sideEffectOf(t.name, args) === 'action' && !(out && (out.notExecuted || out.ok === false))) {
+        done.add(keyOf(t.name, args));
+        if (t.name === 'pet_remind') reminders.push({ title: normTitle(args?.title), minute: minuteOf(args?.at) });
+      }
       return out;
     };
   }
   // PPT 找页：检索一次给足候选并顺带读出前几页原文；回喂只给精简字段和截断正文；同一轮已给过的页、做过的检索不重复回喂。
   if (feature === 'pptFind') pptFindTools(tools);
   const remind = tools.find(t => t.name === 'pet_remind');
-  if (remind) guardReminderTime(remind, { question, nowText, onMissingTime });
+  if (remind) guardReminderTime(remind, { question, nowText, now, onMissingTime });
+  // 最外层整理提醒参数（去重、时间拦截都看整理后的）：提醒漏写 op（实机 Glm-5.3 常见）：带标题或时间的按 add 处理，不让模型为一个必填字段多来回一次。
+  const remindTool = tools.find(t => t.name === 'pet_remind');
+  if (remindTool) {
+    // 时间写在别的字段名里（time、datetime、remind_at、when……，或任何值像「YYYY-MM-DD HH:mm」的字段）也认作 at。
+    const ALIASES = ['time', 'datetime', 'date_time', 'remind_at', 'remindAt', 'remind_time', 'remindTime', 'when', 'due', 'due_at', 'trigger_at', 'triggerAt', 'schedule', 'scheduled_at', 'time_at', 'start'];
+    const LOOKS = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/;
+    const withAt = a => {
+      if (!a || typeof a !== 'object' || String(a.at || '').trim()) return a;
+      const key = ALIASES.find(k => typeof a[k] === 'string' && a[k].trim()) || Object.keys(a).find(k => k !== 'at' && typeof a[k] === 'string' && LOOKS.test(a[k].trim()));
+      return key ? { ...a, at: a[key].trim() } : a;
+    };
+    // 模型把操作名写成了字段（{ add: …, title }，实机 Glm-5.3 常见）：取作 op；值是对象就展开，值像时间就当 at。
+    const opKey = a => {
+      if (!a || typeof a !== 'object' || a.op) return a;
+      const k = ['add', 'list', 'cancel'].find(x => x in a);
+      if (!k) return a;
+      const { [k]: v, ...rest } = a;
+      return { ...(v && typeof v === 'object' ? v : {}), ...rest, op: k, ...(typeof v === 'string' && LOOKS.test(v.trim()) && !rest.at ? { at: v.trim() } : {}) };
+    };
+    const withOp = raw => { const a = withAt(opKey(raw)); return a && typeof a === 'object' && !a.op && (a.title || a.at) ? { ...a, op: 'add' } : a; };
+    const baseRun = remindTool.run, baseEffect = remindTool.sideEffect;
+    remindTool.run = (args, ctx) => baseRun(withOp(args), ctx);
+    remindTool.sideEffect = args => baseEffect(withOp(args));
+  }
   if (workDir && (feature === 'desk' || feature === 'phone')) {
     const impl = fileTools(workDir);
     for (const t of FILE_TOOLS) tools.push({ name: t.name, description: t.description, parameters: t.inputSchema, sideEffect: 'none', readsExternal: true, run: async (args, ctx) => { abortedGuard(ctx); return impl[t.name](args || {}); } });
@@ -283,19 +325,34 @@ function buildTools({ feature, hubTools, callerId, workDir = '', question = '', 
 
 // ---- 提醒丢时间（实机诊断）：用户原话带了时间，模型却没把它换算进 at ----
 // 原话里的时间词：明早、下午 3 点、半小时后、周五、10:30 等。
-const TIME_WORDS = /明[早天晚]|后天|今[天晚早]|早上|上午|中午|下午|傍晚|晚上|凌晨|半小时|一刻钟|[0-9零一二两三四五六七八九十]+\s*(?:点|:|：|时|分钟|小时|个?钟头)|(?:下|这|本)?(?:周|星期|礼拜)[一二三四五六日天]|几点|待会|一会儿|过会/;
+// 时间词：相对日（明早、后天、大后天）、时段（上午、晚上）、钟点（9点、九点、十点半、三点一刻、9:30）、星期（周五、下周一）、
+// 日期（12月8日、8号）、相对时长（半小时后、10分钟后、两天后）、口语（待会、一会儿、稍后）。
+const TIME_WORDS = /明[早天晚儿]|大?后天|今[天晚早儿]|早上|早晨|上午|中午|下午|傍晚|晚上|夜里|凌晨|半夜|半小时|一刻钟|[0-9零〇一二两三四五六七八九十百]+\s*(?:点|:|：|时|分钟|小时|个?钟头|天后|周后|个?星期后|号|日)|[0-9零〇一二两三四五六七八九十]+\s*月|(?:下下?|这|本|上)?(?:周|星期|礼拜)[一二三四五六日天末]|下(?:个)?(?:周|星期|礼拜|月)|几点|待会|一会儿?|过会|稍后|晚点|月底|月初|年底/;
 const hasTimeWords = text => TIME_WORDS.test(String(text || ''));
-const missingTime = args => args?.op === 'add' && !String(args.at || '').trim();
+// 不是 list / cancel 的都按「设提醒」看（实机：模型漏写 op 时这条没被拦下，却记进了已做动作）。
+const missingTime = args => !['list', 'cancel'].includes(args?.op) && !String(args?.at || '').trim();
+// 提醒去重用：标题去掉空白和标点；时间折算到分钟（没写时区按北京时间）。
+const normTitle = v => String(v || '').replace(/[\s\p{P}\p{S}]/gu, '').toLowerCase();
+const minuteOf = at => {
+  const s = String(at || '').trim();
+  if (!s) return null;
+  const t = Date.parse(/(?:Z|[+-]\d{2}:?\d{2})$/i.test(s) ? s : s.replace(' ', 'T') + '+08:00');
+  return Number.isFinite(t) ? Math.floor(t / 60000) : s;
+};
 // 包一层提醒工具：原话带时间而 at 为空时不执行、不弹确认卡（不会「马上提醒」）。第一次回喂模型补齐；
 // 第二次仍为空就交给页面，请用户在卡片上填时间（onMissingTime）。工具说明里带上当前时间，方便模型换算。
-function guardReminderTime(tool, { question = '', nowText = '', onMissingTime = null } = {}) {
+function guardReminderTime(tool, { question = '', nowText = '', now = null, onMissingTime = null } = {}) {
   if (nowText) tool.description += ` 现在是 ${nowText}，相对时间（明早、下午 3 点、半小时后）按它换算。`;
   if (!hasTimeWords(question)) return tool;
   let asked = 0;
   const baseEffect = tool.sideEffect, baseRun = tool.run;
-  tool.sideEffect = args => (missingTime(args) ? 'none' : baseEffect(args));
+  // 模型没给时间时，先按原话自己换算（明天上午九点 → 次日 09:00）；换算得出就直接用，换算不了才回喂模型、再请用户填。
+  const fromQuestion = () => (Number.isFinite(now) ? parseTimeCN(question, now) : null);
+  tool.sideEffect = args => (missingTime(args) && !fromQuestion() ? 'none' : baseEffect(args));
   tool.run = async (args, ctx) => {
     if (!missingTime(args)) return baseRun(args, ctx);
+    const at = fromQuestion();
+    if (at) { const out = await baseRun({ ...args, op: args.op || 'add', at }, ctx); return out && typeof out === 'object' ? { ...out, note: `提醒时间按原话换算为 ${at}` } : out; }
     asked += 1;
     if (asked === 1) return { ok: false, notExecuted: true, error: `用户说了提醒时间，但这次没填 at，提醒没有设置。请把用户原话里的时间${nowText ? '按现在（' + nowText + '）' : ''}换算成 YYYY-MM-DDTHH:mm:ss 填进 at，再调用一次 pet_remind。` };
     try { onMissingTime?.({ title: String(args.title || ''), detail: String(args.detail || '') }); } catch { /* 页面卡片出不来只影响补填 */ }
@@ -339,10 +396,11 @@ function systemFor(feature, { instructions = '', workDir = '' } = {}) {
   }
   if (feature === 'pptMake') {
     return ['你是我在公司电脑上的 PPT 做页助理。提问是「做页任务」：按提问里的骨架、材料和写法规则写页面说明，只通过 ppt_make 提交，Hub 生成可编辑 PPT；不找页，不改其他文件。',
-      'ppt_make 返回的 warnings 非空时按提醒修改页面说明再提交一次，每版最多修改两轮；之后用两三句话说明这页怎么论证，并列出待补的数字和待贴图位。', TOOLLOOP_NOTE].join('\n');
+      'ppt_make 返回的 warnings 非空时按提醒修改页面说明再提交一次，每版最多修改两轮；之后用两三句话说明这页怎么论证，并列出待补的数字和待贴图位。',
+      '要做多版时，同一步里并行调用：先一次取齐要用的骨架（多个 ppt_make_skeleton），再一次提交各版（多个 ppt_make），少走来回。', TOOLLOOP_NOTE].join('\n');
   }
   const files = workDir ? `\n要看我工作目录（${workDir}）里的文件时用 list_dir、search_files、read_file（只读）；这种方式不能写文件，需要写文件时告诉我改用 CodeAgent 会话。` : '';
   return instructions + '\n' + TOOLLOOP_NOTE + files;
 }
 
-module.exports = { hasTimeWords, guardReminderTime, SESSION_FIRST, inlineIntents, gateText, FEATURE_TOOLS, TOOLSET_OF, MAX_STEPS, TIMEOUT_MS, READS_EXTERNAL, sideEffectOf, featureOf, needsWrite, buildTools, describeAction, systemFor, fileTools, FILE_TOOLS };
+module.exports = { MAX_TOKENS, THINKING, hasTimeWords, guardReminderTime, SESSION_FIRST, inlineIntents, gateText, FEATURE_TOOLS, TOOLSET_OF, MAX_STEPS, TIMEOUT_MS, READS_EXTERNAL, sideEffectOf, featureOf, needsWrite, buildTools, describeAction, systemFor, fileTools, FILE_TOOLS };

@@ -67,7 +67,7 @@ test('两次都没填时间：不设提醒、不出确认卡；回答下面给�
     await remind.run({ op: 'add', title: '提交 BP 初稿' }, {});
     return { ok: true, text: '没听清提醒时间，请在卡片上改一下', steps: [{}, {}], actions: [] };
   });
-  const item = a.ask('明早9点提醒我提交 BP 初稿'); await settle();
+  const item = a.ask('下个月提醒我提交 BP 初稿'); await settle();
   const c = a.chat().find(x => x.id === item.id);
   assert.equal(c.state, 'done');
   assert.equal(c.pendingAction ?? null, null, '没有「执行后会马上提醒」的确认卡');
