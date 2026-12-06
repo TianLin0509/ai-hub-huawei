@@ -133,6 +133,7 @@ function createCardQuestionNavigator(options = {}) {
       updateActive();
     });
   }
+  function olderNotLoaded() { return !!overlay?.querySelector?.(':scope > .card-history-more'); }
   function directoryKey() { return 'hub.questionDirectoryPinned.v2.' + String(getActiveSessionId() || ''); }
   function storedExpanded() {
     try { return win.localStorage.getItem(preferenceKey) === 'expanded'; }
@@ -262,7 +263,7 @@ function createCardQuestionNavigator(options = {}) {
 
   function showTooltip(entry, button) {
     if (!tooltip || !entry || !button || !root) return;
-    if (tooltipIndex) tooltipIndex.textContent = `问题 ${entry.index + 1} / ${entries.length}`;
+    if (tooltipIndex) tooltipIndex.textContent = `问题 ${entry.index + 1} / ${entries.length}${olderNotLoaded() ? '+' : ''}`;
     if (tooltipSummary) tooltipSummary.textContent = entry.summary;
     const rootRect = root.getBoundingClientRect();
     const buttonRect = button.getBoundingClientRect();
@@ -319,10 +320,14 @@ function createCardQuestionNavigator(options = {}) {
       else if (entry.button.hasAttribute('aria-current')) entry.button.removeAttribute('aria-current');
     });
     const counter = root.querySelector('.question-directory-count');
-    const count = `${activeIndex + 1}/${entries.length}`;
+    // 只加载了最近几张卡、更早的还没读时，总数后加「+」，免得「4/4」看着像全部问题（2026-12-06 压测）。
+    const total = `${entries.length}${olderNotLoaded() ? '+' : ''}`;
+    const count = `${activeIndex + 1}/${total}`;
     if (counter && counter.textContent !== count) counter.textContent = count;
+    const countTitle = olderNotLoaded() ? '更早的问题还没加载，往上滚或点「↑ 加载更早对话」' : '';
+    if (counter && counter.title !== countTitle) counter.title = countTitle;
     const foldCount = root.querySelector('.question-directory-fold-count');
-    if (foldCount && foldCount.textContent !== String(entries.length)) foldCount.textContent = String(entries.length);
+    if (foldCount && foldCount.textContent !== total) foldCount.textContent = total;
     // 新目录还在沿用旧状态（消息区没滚回原位）时，底栏按钮也沿用旧目录的可用状态，不按还没还原的位置先算一遍。
     const heldActions = heldActive !== null ? carried.get(directoryKey())?.actions : null;
     const actions = {};

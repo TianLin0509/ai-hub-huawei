@@ -6,7 +6,7 @@ const IMAGE_PATH_RE = /[A-Za-z]:[\\/](?:[^\\/:*?"<>|\r\n\s]+[\\/])*[^\\/:*?"<>|\
 // xterm sends capability/color replies through onData too. These bytes must
 // reach the PTY, but are not edits to the user's draft or approval answers.
 function isTerminalProtocolReply(data) {
-  return typeof data === 'string' && /^(?:\x1b\](?:10|11|12);rgb:[0-9a-f/]+(?:\x07|\x1b\\)|\x1b\[[?>]?[\d;]*c|\x1b\[\d+;\d+R|\x1b\[[IO])+$/.test(data);
+  return typeof data === 'string' && /^(?:\x1b\](?:10|11|12);rgb:[0-9a-f/]+(?:\x07|\x1b\\)|\x1b\[[?>]?[\d;]*c|\x1b\[\d+;\d+R|\x1b\[\??\d+;\d+\$y|\x1b\[0n|\x1b\[[IO])+$/.test(data);
 }
 
 function isCodexOwnedTranscript(session, terminal) {

@@ -7,6 +7,8 @@
   <script src="sealed-boot.js"></script>
   <!-- 网络用量与上传限制（2026-11-23）：其余脚本之前装好（普通安装什么都不做） -->
   <script src="net-guard-boot.js"></script>
+  <!-- 报错只给原因：去掉 ipcRenderer.invoke 失败时 Electron 加的英文前缀（2026-12-06） -->
+  <script src="ipc-error-boot.js"></script>
   <!-- 主题引导：必须在样式表之前同步执行，先把 <html data-theme> 打上，避免首帧闪深色 -->
   <script src="theme-bootstrap.js"></script>
   <!-- 界面语言（2026-11-20）：只有设置里选了 English 才启用整页翻译；中文模式不做任何事 -->

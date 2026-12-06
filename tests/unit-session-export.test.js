@@ -156,3 +156,12 @@ test('只有隔离实例才能跳过对话框', async () => {
     assert.equal(dialogs, 1);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('「文档」文件夹取不到（重定向失效、隔离环境）时导出的默认位置逐级退到下载、用户目录，不再整个失败', () => {
+  const { fallbackDirectory } = require('../main/ipc/session-export-handlers');
+  const throwing = name => { throw new Error(`Failed to get '${name}' path`); };
+  assert.equal(fallbackDirectory(name => name === 'documents' ? 'D:\Docs' : ''), 'D:\Docs');
+  assert.equal(fallbackDirectory(name => { if (name === 'documents') throw new Error("Failed to get 'documents' path"); return name === 'downloads' ? 'D:\Down' : ''; }), 'D:\Down');
+  assert.equal(fallbackDirectory(name => { if (name !== 'home') throw new Error('x'); return 'D:\Home'; }), 'D:\Home');
+  assert.equal(fallbackDirectory(throwing, () => 'D:\Fallback'), 'D:\Fallback');
+});

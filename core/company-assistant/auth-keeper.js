@@ -135,6 +135,9 @@ class AuthKeeper {
     let login;
     try {
       let result = known || await this.a.rawWelink(['auth', 'status']);
+      // 能跑 auth status 就说明 welink-cli 已经装上：清掉之前「没找到 welink-cli」的记录，否则处在退出态或十分钟冷却里时
+      // 下面会提前返回，界面一直停在「先装命令行工具」，装好了也扫不了码。
+      if (this.current.login?.reason === 'missing') this.set({ error: '', login: { ok: false, reason: 'error', checkedAt: now } });
       if (this.sharedState()?.state === 'signed_out') return this.status();
       if (this.closed) return this.status();
       let text = result.stdout + '\n' + result.stderr;

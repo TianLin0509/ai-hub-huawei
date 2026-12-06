@@ -40,7 +40,7 @@ function createGroupMemberSplit({ document: doc, host, before, services: s }) {
     resume.addEventListener('click', async () => {
       const sid = room?.ids[index]; if (!sid) return;
       resume.disabled = true; error.hidden = true;
-      try { await s.resume(sid); } catch (e) { error.textContent = '恢复失败：' + e.message; error.hidden = false; }
+      try { await s.resume(sid); } catch (e) { error.textContent = '恢复失败：' + require('./ipc-error-text').cleanIpcError(e); error.hidden = false; }
       finally { resume.disabled = false; paint(); }
     });
     return { el, logo, select, status, backstage, stop, body, error, empty, emptyText, resume };

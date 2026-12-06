@@ -11,7 +11,8 @@ const INTENT_COPY = Object.freeze({
 // 公司版面向不熟悉命令行的同事，副标题不提提供方、原生历史这些词。
 const PLAIN_INTENT_COPY = require('../core/distribution').featureEnabled('launchEffort') ? null : Object.freeze({
   group: '选择成员、模型与工作目录',
-  resume: '接着聊以前的 CodeAgent 会话',
+  // 这一页也列 Claude、Codex 的历史，不只 CodeAgent。
+  resume: '接着聊以前的会话',
 });
 
 // 启动中心之上又弹了一层模态窗（如「安装 Codex」，挂在 body 上的 <dialog>）：Esc 和点遮罩只该关上面那层。
@@ -174,7 +175,8 @@ function createLaunchCenterController({
         await resumeSession(kind);
       } catch (error) {
         open('resume');
-        setError(`恢复失败：${error && error.message ? error.message : String(error)}`);
+        // 只留原因：去掉 Electron 的「Error invoking remote method …」前缀（renderer/ipc-error-text.js）。
+        setError(`恢复失败：${require('./ipc-error-text').cleanIpcError(error)}`);
       } finally {
         button.disabled = false;
         button.removeAttribute('aria-busy');

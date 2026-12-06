@@ -159,6 +159,8 @@ textarea.cc-in{height:auto;min-height:60px;padding:6px 8px;line-height:1.5;resiz
 .cc-prog i{display:block;height:100%;width:0;background:var(--hw-brand);transition:width .4s}
 .cc-setup{position:absolute;inset:0;z-index:970;display:flex;align-items:center;justify-content:center;background:rgba(var(--rgb-overlay),.06)}
 .cc-setup[hidden]{display:none}
+.cc-setup[data-passthrough="1"]{pointer-events:none;background:transparent}
+.cc-setup[data-passthrough="1"] .box{pointer-events:auto}
 .cc-setup .box{width:460px;max-width:calc(100% - 32px);background:var(--hw-surface);border-radius:18px;box-shadow:var(--hw-e3);padding:20px 22px}
 .cc-setup h3{margin:0 0 6px;font-size:16px}
 .cc-setup p{margin:0 0 12px;color:var(--hw-text-2);font-size:12.5px;line-height:1.7}

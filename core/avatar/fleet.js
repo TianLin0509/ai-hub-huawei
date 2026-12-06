@@ -171,7 +171,8 @@ class FleetService {
     const knownUnauth = (!owner || !login.ok) && !!(auth?.lastCheckAt || auth?.error || auth?.login?.ok === false || ['needs-scan', 'signed-out', 'expired'].includes(auth?.state));
     const checking = !knownUnauth && !!(this.authCheck || this.assistant()?.auth?.pending);
     const welinkState = owner && login.ok ? 'online' : checking ? 'checking' : 'expired';
-    return { welink: { ok: !!owner && login.ok, state: welinkState, detail: login.reason || (!owner ? checking ? '正在确认 WeLink 登录身份' : '未能确认 WeLink 登录，请扫码登录' : '') },
+    // cliMissing：电脑上没有 welink-cli（界面据此给一键安装，不让人去扫一个扫不了的码）。
+    return { welink: { ok: !!owner && login.ok, state: welinkState, cliMissing: !!login.cliMissing, detail: login.reason || (!owner ? checking ? '正在确认 WeLink 登录身份' : '未能确认 WeLink 登录，请扫码登录' : '') },
       agent, groupsCount: owned ? (snap?.conversations || []).filter(c => c.group).length : 0, checkedAt: auth?.lastCheckAt || (Number.isFinite(this.authCheckAt) ? this.authCheckAt : 0) };
   }
   // 30 秒巡检（2026-11-23 开销优化）：一个分身都没有时巡检自己停下，不再每 30 秒读一遍配置；
@@ -1189,7 +1190,7 @@ class FleetService {
   login() {
     const a = this.assistant(), auth = a?.auth?.status?.(), snap = this.snapshot();
     const ok = auth ? auth.state === 'online' && auth.login?.ok === true : !!snap?.login?.ok;
-    return { ok, reason: ok ? '' : auth?.error || 'WeLink 没有登录，分身暂时读不到消息' };
+    return { ok, reason: ok ? '' : auth?.error || 'WeLink 没有登录，分身暂时读不到消息', cliMissing: !ok && auth?.login?.reason === 'missing' };
   }
   status({ autoCheck = false } = {}) {
     const a = this.assistant(); if (!a) return { ok: true, available: false, reason: '公司助理还没准备好', preflight: { welink: { ok: false, state: 'offline', detail: '公司助理还没准备好' }, agent: { ok: false, source: 'none', label: '尚未检测模型账号', configured: false, selected: false }, groupsCount: 0, checkedAt: 0 }, stages: this.stages, inProgress: [], activeFailure: this.activeFailure };

@@ -134,6 +134,38 @@ function createAvatarPage({ document, window, ipcRenderer, closeOtherPanels = ()
   const typing = () => { const el = document.activeElement; return !!el && page?.contains(el) && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) && el.type !== 'checkbox'; };
   const pf = () => data?.preflight || null;
   // WeLink 需要人去登录：自检明说过期 / 未连接，或当前失败就是 WeLink 登录过期；旧主进程没有自检时按原因文字判断。
+  // 电脑上压根没有 welink-cli：扫码也登不上，先给一键安装（以前只给「就地扫码登录」，扫码弹窗又让人去点页面上不存在的「一键安装」）。
+  // 主进程给的 cliMissing 标记为准（auth-keeper 记的 WELINK_MISSING）；老主进程没有这个字段时才按原因文字认。
+  const welinkCliMissing = () => {
+    const w = pf()?.welink;
+    if (w && typeof w.cliMissing === 'boolean') return w.cliMissing;
+    return /没找到 welink-cli/.test(`${w?.detail || ''}
+${data?.reason || ''}`);
+  };
+  // 安装进度条的宿主只建一个：整页重画时把它挪进新位置，进度和「已用 X 秒」不被擦掉；页面关掉时退订，再打开时回显最近进度。
+  let cliInstall = null, cliInstallOff = null, dlpHost = null;
+  function mountCliInstallProgress() {
+    if (!cliInstall?.busy || cliInstallOff) return;
+    dlpHost ||= document.createElement('div');
+    cliInstallOff = require('./download-progress-view').mount(dlpHost, 'welink', { title: '安装 welink-cli', ipcRenderer, replay: true });
+  }
+  function unmountCliInstallProgress() { if (cliInstallOff) { cliInstallOff(); cliInstallOff = null; } }
+  function placeCliInstallProgress() {
+    const slot = root?.querySelector('[data-av-dlp]');
+    if (slot && dlpHost && cliInstall?.busy) slot.replaceWith(dlpHost);
+  }
+  async function installWelinkCli() {
+    if (cliInstall?.busy) return;
+    cliInstall = { busy: true }; error = ''; mountCliInstallProgress(); render();
+    let r;
+    try { r = await ipcRenderer.invoke('company-assistant:install-cli'); }
+    catch (e) { r = { ok: false, error: /No handler registered/i.test(String(e?.message)) ? '这个版本还不能一键安装 welink-cli，请到助理页按安装步骤手动安装' : require('./ipc-error-text').cleanIpcError(e) }; }
+    unmountCliInstallProgress();
+    if (!r || r.ok === false) { cliInstall = { error: (r && r.error) || '安装没有完成' }; render(); return; }
+    cliInstall = null;
+    flash(r.already ? '这台电脑已经装了 welink-cli，接着扫码登录' : 'welink-cli 装好了，接着扫码登录');
+    await runAny('正在检查', RECHECK);
+  }
   const welinkNeedsLogin = () => {
     const w = pf()?.welink;
     // 只要自检没说在线、也不是正在检查，就稳定给扫码入口（过期 / 未连接 / 续期没成功的未知状态都算）。
@@ -260,6 +292,7 @@ function createAvatarPage({ document, window, ipcRenderer, closeOtherPanels = ()
     if (nextAct) { const html = nextAct.outerHTML; if (prevAct && prevAct.__avxHtml === html) nextAct.replaceWith(prevAct); else nextAct.__avxHtml = html; }
     root.querySelectorAll('[data-sc]').forEach(e => { if (keep[e.dataset.sc]) e.scrollTop = keep[e.dataset.sc]; });
     applyFocus();
+    placeCliInstallProgress();
   }
   // 顶栏的模型徽标只认自检里「实际生效」的那一项（和 R45 账号卡的 selected 同源）：不可用时写「模型不可用」，不亮绿灯。
   function modelChip() {
@@ -358,8 +391,8 @@ function createAvatarPage({ document, window, ipcRenderer, closeOtherPanels = ()
     const p = pf();
     if (!p) return '';
     const w = p.welink || {}, g = p.agent || {};
-    const wl = { online: ['已登录', 'g'], checking: ['正在检查…', ''], expired: ['登录已过期', 'w'], offline: ['未连接', 'w'] }[w.state] || ['未连接', 'w'];
-    const rows = [['WeLink', wl[0] + (w.detail && w.state !== 'online' && w.detail !== wl[0] ? `：${w.detail}` : ''), wl[1]],
+    const wl = welinkCliMissing() ? ['未安装 welink-cli', 'w'] : { online: ['已登录', 'g'], checking: ['正在检查…', ''], expired: ['登录已过期', 'w'], offline: ['未连接', 'w'] }[w.state] || ['未连接', 'w'];
+    const rows = [['WeLink', wl[0] + (w.detail && w.state !== 'online' && w.detail !== wl[0] && !welinkCliMissing() ? `：${w.detail}` : ''), wl[1]],
       ['模型账号', g.ok ? g.label || '已就绪' : `未就绪${g.label ? `：${g.label}` : ''}`, g.ok ? 'g' : 'r'],
       ['群名单', Number.isFinite(p.groupsCount) ? (p.groupsCount ? `已读到 ${p.groupsCount} 个群` : '还没读到群') : '还没读到', p.groupsCount ? 'g' : 'w']];
     // 模型没就绪时，修复按钮就放在这一行旁边（开箱即用：不让用户自己去找设置）。
@@ -373,6 +406,12 @@ function createAvatarPage({ document, window, ipcRenderer, closeOtherPanels = ()
     if (!data || (checking && !data.avatars?.length)) return '<div class="avx-empty"><p class="avx-m">正在检查 WeLink 与模型环境…</p></div>';
     if (!data.available) {
       if (data.missing) return `<div class="avx-empty"><h2>分身暂时用不了</h2><p>${esc(data.reason)}</p></div>`;
+      if (welinkCliMissing()) {
+        const inst = cliInstall?.busy ? '<button class="avx-btn p" disabled>正在安装…</button>' : `<button class="avx-btn p" data-av="install-cli">${cliInstall?.error ? '重试安装' : '一键安装 welink-cli'}</button>`;
+        const note = cliInstall?.busy ? '先在本机找一遍已装的（最多约 2 分钟），没有再从公司内部软件源安装，需要连着公司网络。'
+          : cliInstall?.error ? `安装没成功：${cliInstall.error}` : '分身靠 WeLink 命令行工具读消息。一键安装装进 Hub 自己的目录，需要连着公司网络；装好后扫码登录。';
+        return `<div class="avx-empty"><h2>先装 WeLink 命令行工具，再扫码登录</h2><p${cliInstall?.error ? ' role="alert"' : ''}>${esc(note)}</p>${preflightList()}<div data-av-dlp></div><div class="avx-line">${inst}<button class="avx-btn" data-av="relogin"${cliInstall?.busy ? ' disabled' : ''}>重新检查</button></div><p class="avx-m">${CAN}</p></div>`;
+      }
       const login = welinkNeedsLogin();
       return `<div class="avx-empty"><h2>${login ? 'WeLink 需要登录，扫一下码就能用' : '分身还没准备好'}</h2><p>${esc(data.reason)}</p>${preflightList()}<div class="avx-line">${login ? '<button class="avx-btn p" data-av="scan">就地扫码登录</button>' : ''}<button class="avx-btn" data-av="relogin">重新检查</button></div><p class="avx-m">${CAN}</p></div>`;
     }
@@ -1023,6 +1062,7 @@ function createAvatarPage({ document, window, ipcRenderer, closeOtherPanels = ()
     if (op === 'pause-all') { await run('正在处理', 'pause-all', { paused: !data.paused }); return; }
     if (op === 'relogin') { await runAny('正在检查', RECHECK); return; }
     if (op === 'retry-tick') { await retryTick(); return; }
+    if (op === 'install-cli') { await installWelinkCli(); return; }
     if (op === 'scan') { void openScan(); return; }
     if (op === 'scan-restart') { void openScan(true); return; }
     if (op === 'scan-clean') { void openScan(false, true); return; }
@@ -1190,15 +1230,16 @@ function createAvatarPage({ document, window, ipcRenderer, closeOtherPanels = ()
   function open() {
     build(); closeOtherPanels(); page.hidden = false; document.body.classList.add('avatar-page-open');
     window.setShellNavActive?.('avatar'); place();
-    checking = true; autoRechecked = false; render(); void load({ first: true }); void loadTargets();
+    checking = true; autoRechecked = false; mountCliInstallProgress(); render(); void load({ first: true }); void loadTargets();
     clearInterval(clockTimer); clockTimer = setInterval(tickClock, 1000); clockTimer.unref?.();
   }
-  function close() { stopTargets(); clearInterval(clockTimer); clockTimer = null; closeScan(); if (!page || page.hidden) return; page.hidden = true; document.body.classList.remove('avatar-page-open'); }
-  const onChanged = () => { if (isOpen() && !busy) void load({ soft: true }); };
+  function close() { stopTargets(); clearInterval(clockTimer); clockTimer = null; closeScan(); unmountCliInstallProgress(); if (!page || page.hidden) return; page.hidden = true; document.body.classList.remove('avatar-page-open'); }
+  // 正在装 welink-cli 时不跟着通知重查重画（装的过程会连发状态变化，重画会打断进度显示）；装完自己会重查一次。
+  const onChanged = () => { if (isOpen() && !busy && !cliInstall?.busy) void load({ soft: true }); };
   // 助理那边登录状态变了（扫码成功、自动续期恢复）：分身页以前收不到这条通知，登录早好了页面还挂着「用不了」（B1）。
   // 现在跟着刷新：扫码弹层开着就更新二维码；登录状态不对的时候自动重新检查一次。
   const onAssistantChanged = () => {
-    if (!isOpen()) return;
+    if (!isOpen() || cliInstall?.busy) return;
     if (scan) { void refreshScan(); return; }
     if (!busy && data && !data.missing && (!data.available || welinkNeedsLogin())) void runAny('', RECHECK).catch(() => {});
   };

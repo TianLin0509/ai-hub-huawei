@@ -297,6 +297,12 @@
 :root[data-hw-shell] body #app-toolbar #toolbar-crumb[data-mode="view"],
 :root[data-hw-shell] body #app-toolbar:has(#toolbar-crumb[data-mode="view"]) #toolbar-more-wrap { display: none !important; }
 :root[data-hw-shell] body #app-toolbar #toolbar-crumb:not([data-mode="view"]) { max-width: calc(50% - 160px); overflow: hidden; }
+/* 整页功能（助理、PPT、社区、账号、会议等，body 带 *-page-open）盖在会话上：各页只藏了面包屑和 #toolbar-actions，
+   标题栏右侧的会话控件（⋯、卡片宽度、上轮速度、后台、单屏/分屏、全屏）还露着，点了作用在看不见的会话上。这里统一藏掉。
+   用 display:none 而不是 visibility:hidden：它们带 -webkit-app-region:no-drag，只是看不见时那块标题栏仍拖不动窗口。 */
+:root[data-hw-shell] body[class*="-page-open"] #app-toolbar :is(#toolbar-more-wrap, #display-preset-settings, #btn-card-width, .session-turn-speed, #backstage-control, #session-layout-buttons, #btn-session-immersive),
+/* 不用 *-page-open 命名的整页（规则、资源、回顾、账号中心）：HUB-H 里这几页目前把标题栏盖住了，这里照样藏一遍，免得以后改版露出来。 */
+:root[data-hw-shell] body:is(.rules-open, .capabilities-open, .hub-workspace-open, .accounts-open) #app-toolbar :is(#toolbar-more-wrap, #display-preset-settings, #btn-card-width, .session-turn-speed, #backstage-control, #session-layout-buttons, #btn-session-immersive) { display: none !important; }
 /* 标题居中后不再占流式空间：会话动作区靠右排；窗口太窄放不下时会话视图里先让出居中标题。 */
 :root[data-hw-shell] body #app-toolbar #toolbar-actions { margin-left: auto; }
 @media (max-width: 1279px) {

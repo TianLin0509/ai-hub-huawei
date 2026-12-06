@@ -35,11 +35,20 @@ async function saveSessionExport(payload = {}, { showSaveDialog, documentsDir, e
   return { ok: true, filePath: selected.filePath };
 }
 
+// 「文档」文件夹被重定向到连不上的位置（或隔离环境里没有）时 app.getPath('documents') 直接抛错，
+// 以前整个导出就失败（「Failed to get 'documents' path」），哪怕工作目录好好的。逐级退到下载、用户目录。
+function fallbackDirectory(getPath, homedir = require('node:os').homedir) {
+  for (const name of ['documents', 'downloads', 'home']) {
+    try { const dir = getPath(name); if (dir) return dir; } catch { /* 换下一个 */ }
+  }
+  return homedir();
+}
+
 function registerSessionExportIpc(ipcMain) {
   ipcMain.handle('session-export:save', (_event, payload) => {
     const { app, dialog } = require('electron');
-    return saveSessionExport(payload, { showSaveDialog: options => dialog.showSaveDialog(options), documentsDir: app.getPath('documents') });
+    return saveSessionExport(payload, { showSaveDialog: options => dialog.showSaveDialog(options), documentsDir: fallbackDirectory(name => app.getPath(name)) });
   });
 }
 
-module.exports = { defaultDirectory, registerSessionExportIpc, saveSessionExport };
+module.exports = { defaultDirectory, fallbackDirectory, registerSessionExportIpc, saveSessionExport };

@@ -591,6 +591,7 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {}, onUnread 
     if (!force && sig === sigs.setup) return;
     sigs.setup = sig;
     el.hidden = !mode;
+    el.dataset.passthrough = '0';
     if (!mode) { el.innerHTML = ''; return; }
     if (mode === 'disabled') { el.innerHTML = `<div class="box"><h3>团队不可用</h3><p>已开启纯离线模式。可在 设置 › 高级 中关闭。</p></div>`; return; }
     if (mode === 'loading') {
@@ -611,6 +612,9 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {}, onUnread 
       return;
     }
     const canClose = snap && snap.crews.length;
+    // 还没有团队时这张卡只是引导，不挡住页面：底部「对桌宠说 / 交给它」、左侧「建一个团队 / 加入团队」照样能点，
+    // 点了会就地提示「先建一个团队」（以前整块透明遮罩把它们全挡住，点了毫无反应）。
+    el.dataset.passthrough = canClose ? '0' : '1';
     const joinPlaceholder = isHttp() ? '把同事发来的整段邀请（含地址 http://IP:端口 和邀请码）粘贴到这里' : '把同事发来的整段邀请（含 \\\\IP\\共享名 和邀请码）粘贴到这里';
     el.innerHTML = `<div class="box" style="width:560px"><h3>${mode === 'join' ? '加入团队' : mode === 'new' ? '建一个团队' : '组建你的第一个团队'}</h3>
       <p>团队里的桌宠可以聊进展、互相分享文件，同事的 agent 也能来问你的 agent。所有交流双方完全可见。</p>
@@ -1267,8 +1271,9 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {}, onUnread 
   // ---------- 对桌宠说 ----------
   async function runCmd() {
     const input = $('cmd'), text = input.value.trim();
-    if (!text) return;
+    // 先说没团队，再说没写字：两种情况点「交给它」都要有一句提示，不能静默（审查 P1）。
     const c = crew(); if (!c) { toast('先建一个团队'); return; }
+    if (!text) { toast('先在框里写一句要桌宠办的事'); input.focus?.(); return; }
     if (flowBusy) { toast('桌宠还在办上一件事'); return; }
     const me = scene.get((meM() || {}).id);
     const r = await invoke('parse', { crewId: c.id, text });
@@ -1410,7 +1415,8 @@ function createCrew({ host, ipcRenderer, toast, onSnapshot = () => {}, onUnread 
         : (r && r.error) || '没能移除旧共享');
       await load(true); return;
     }
-    if (!c) return;
+    // 没团队时底部的「委托」「📁 分享」走到这里会被早退吞掉：先给提示（审查 P1）。
+    if (!c) { if (['opentask', 'pickshare', 'picksharefile'].includes(act)) toast('先建一个团队'); return; }
     if (act === 'mailback') { openMail = ''; paintBody(true); return; }
     if (act === 'openthread') { tab = 'mail'; userPickedTab = true; openMail = b.dataset.id || ''; paintTabs(true); paintBody(true); return; }
     if (act === 'openaddon') { ownerAddonOpen.add(b.dataset.id); paintBody(true); return; }

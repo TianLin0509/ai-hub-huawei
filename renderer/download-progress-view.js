@@ -129,7 +129,8 @@ const lastOf = point => merged.get(point) || null;
 // 把某个下载点的进度条挂到 host 上（没有自己界面状态的入口用：新建会话装 pi、首启准备、错误卡里的一键安装…）。
 // 完成后 doneMs 毫秒收起；出错收起（错误由调用方照常提示）。返回取消订阅函数。
 // 进行中每秒重画一次「已用 X 秒」：主进程长时间不发新进度（静默安装、npm、等管理员确认）时也看得出没卡住。
-function mount(host, point, { title = '', doneMs = 6000, ipcRenderer } = {}) {
+// replay：挂上时先画一次这个下载点最近的进度（页面关了又开、宿主换了的时候不从空白和 0 秒重新开始）。
+function mount(host, point, { title = '', doneMs = 6000, ipcRenderer, replay = false } = {}) {
   if (!host) return () => {};
   let timer = null, ticker = null, startedAt = 0, last = null;
   const stopTicker = () => { clearInterval(ticker); ticker = null; };
@@ -144,12 +145,13 @@ function mount(host, point, { title = '', doneMs = 6000, ipcRenderer } = {}) {
     host.hidden = false;
     last = state;
     if (state.phase === 'error' || state.phase === 'cancelled' || state.phase === 'idle') { stopTicker(); startedAt = 0; host.innerHTML = ''; return; }
-    if (BUSY.has(state.phase)) { if (!startedAt) startedAt = Date.now(); if (!ticker) ticker = setInterval(draw, 1000); }
+    if (BUSY.has(state.phase)) { if (!startedAt) startedAt = (replay && Number(state.startedAt)) || Date.now(); if (!ticker) ticker = setInterval(draw, 1000); }
     else stopTicker();
     draw();
     if (state.phase === 'done') { startedAt = 0; timer = setTimeout(() => { host.innerHTML = ''; }, doneMs); }
   };
   const off = subscribe(point, paint, ipcRenderer || require('electron').ipcRenderer);
+  if (replay) { const recent = merged.get(point); if (recent && BUSY.has(recent.phase)) paint(recent); }
   return () => { stopTicker(); clearTimeout(timer); off(); };
 }
 

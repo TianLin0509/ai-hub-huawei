@@ -197,3 +197,13 @@ test('启动中心 opencode、Hermes 卡片也标「未安装」，打开启动�
   assert.match(src, /if \(!opencodeStatus && selectedKind !== 'opencode'[^\n]*loadModelCatalog\('opencode'\)\.then\(paint\)/);
   assert.match(src, /if \(!hermesStatus && selectedKind !== 'hermes'[^\n]*loadModelCatalog\('hermes'\)\.then\(paint\)/);
 });
+
+test('恢复历史会话失败：只显示原因，不带「Error invoking remote method」前缀；副标题不只说 CodeAgent', () => {
+  const lc = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'launch-center-controller.js'), 'utf8');
+  assert.match(lc, /setError\(`恢复失败：\$\{require\('\.\/ipc-error-text'\)\.cleanIpcError\(error\)\}`\)/);
+  assert.match(lc, /resume: '接着聊以前的会话',/);
+  const gm = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'group-member-split.js'), 'utf8');
+  assert.match(gm, /'恢复失败：' \+ require\('\.\/ipc-error-text'\)\.cleanIpcError\(e\)/);
+  const { cleanIpcError } = require('../renderer/ipc-error-text');
+  assert.equal(cleanIpcError(new Error("Error invoking remote method 'create-session': Error: 未找到 Codex CLI。")), '未找到 Codex CLI。');
+});

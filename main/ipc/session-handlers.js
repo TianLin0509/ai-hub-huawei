@@ -1257,8 +1257,17 @@ function registerSessionIpc(ipcMain, deps) {
         codeagentProbeFailures.delete(id);
         return result.models;
       } catch (error) {
-        codeagentProbeFailures.set(id, require('../../core/codeagent-quota').redactSnippet(error.message).slice(0, 200));
-        throw error;
+        // 根本没装 CodeAgent 时，读清单会报「serve 启动后退出了（退出码 1）」这类让人以为装坏了的话；先说清是没装、去哪装。
+        let failure = error;
+        // 只在像是「程序没起来」的失败时才查（启动后退出 / 启动失败 / 找不到命令），菜单读不全之类照原样报。
+        if (/启动后退出了|启动 CodeAgent serve 失败|ENOENT|不是内部或外部命令|not recognized/i.test(error.message)) try {
+          const cfg = require('../../core/codeagent-config').resolveCodeAgentConfig(process.env);
+          if (!require('../../core/community-setup').findCommand('codeagent', { ...process.env, AI_HUB_CODEAGENT_COMMAND: cfg.command || process.env.AI_HUB_CODEAGENT_COMMAND })) {
+            failure = new Error('这台电脑上没找到 CodeAgent，先到「账号」页的「连接与安装」安装');
+          }
+        } catch { /* 查不了就沿用原来的原因 */ }
+        codeagentProbeFailures.set(id, require('../../core/codeagent-quota').redactSnippet(failure.message).slice(0, 200));
+        throw failure;
       } finally { codeagentProbing.delete(id); }
     };
     const tracked = Promise.resolve().then(run).finally(() => { codeagentProbePending.delete(id); });

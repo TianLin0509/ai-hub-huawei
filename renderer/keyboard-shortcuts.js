@@ -119,6 +119,14 @@ function createKeyboardShortcuts({
     return forkSession(getActiveSessionId());
   }
 
+  // 整页功能（助理、PPT、社区、账号、规则等）盖住会话时，作用在「当前会话」上的快捷键不生效：
+  // 以前 Ctrl+W 会关掉被盖住看不见的会话，Ctrl+Shift+B 给它开分支，Ctrl+F 在它的终端里搜（2026-12-06 压测）。
+  function fullPageOpen() {
+    const body = typeof document !== 'undefined' && document && document.body;
+    if (!body || !body.classList) return false;
+    return [...body.classList].some(c => /-page-open$/.test(c) || ['rules-open', 'capabilities-open', 'hub-workspace-open', 'accounts-open'].includes(c));
+  }
+
   function handleKeydown(e) {
     if (!(e.ctrlKey || e.metaKey)) return;
     const commandPaletteOpen = document && typeof document.getElementById === 'function'
@@ -173,6 +181,7 @@ function createKeyboardShortcuts({
 
     if (!e.shiftKey && !e.altKey && (e.key === 'w' || e.key === 'W')) {
       e.preventDefault();
+      if (fullPageOpen()) return;
       const activeSessionId = getActiveSessionId();
       if (activeSessionId) void closeSessionRequest(activeSessionId);
       return;
@@ -186,6 +195,7 @@ function createKeyboardShortcuts({
 
     if (e.shiftKey && !e.altKey && (e.key === 'b' || e.key === 'B' || e.code === 'KeyB')) {
       e.preventDefault();
+      if (fullPageOpen()) return;
       if (typeof e.stopPropagation === 'function') e.stopPropagation();
       void forkActiveSession();
       return;
@@ -201,23 +211,27 @@ function createKeyboardShortcuts({
 
     if (e.key === 'Tab') {
       e.preventDefault();
+      if (fullPageOpen()) return;
       cycleSession(e.shiftKey ? -1 : 1);
       return;
     }
 
     if (!e.shiftKey && !e.altKey && /^[1-9]$/.test(e.key)) {
       e.preventDefault();
+      if (fullPageOpen()) return;
       jumpToSessionByIndex(parseInt(e.key, 10) - 1);
       return;
     }
 
     if (!e.shiftKey && !e.altKey && (e.key === 'f' || e.key === 'F')) {
       e.preventDefault();
+      if (fullPageOpen()) return;
       openTerminalSearch();
       return;
     }
 
     if (e.shiftKey && !e.altKey && (e.key === 'c' || e.key === 'C' || e.code === 'KeyC')) {
+      if (fullPageOpen()) return; // 整页上不复制被盖住的终端里的选区，交给页面自己的复制
       const cached = terminalCache.get(getActiveSessionId());
       const sel = cached && cached.terminal.getSelection();
       if (sel) {
@@ -229,6 +243,7 @@ function createKeyboardShortcuts({
     }
 
     if (!e.shiftKey && !e.altKey && e.key === 'End') {
+      if (fullPageOpen()) return;
       const c = terminalCache.get(getActiveSessionId());
       if (isCodexOwnedTranscript(sessions.get(getActiveSessionId()), c?.terminal)) {
         if (!e.defaultPrevented) navigateCodexTranscript(sessions.get(getActiveSessionId()), c.terminal, 'bottom');
@@ -241,6 +256,7 @@ function createKeyboardShortcuts({
     }
 
     if (!e.shiftKey && !e.altKey && e.key === 'Home') {
+      if (fullPageOpen()) return;
       const c = terminalCache.get(getActiveSessionId());
       if (isCodexOwnedTranscript(sessions.get(getActiveSessionId()), c?.terminal)) {
         if (!e.defaultPrevented) navigateCodexTranscript(sessions.get(getActiveSessionId()), c.terminal, 'top');
@@ -253,6 +269,7 @@ function createKeyboardShortcuts({
     }
 
     if (!e.shiftKey && !e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+      if (fullPageOpen()) return;
       if (e.defaultPrevented) return;
       const c = terminalCache.get(getActiveSessionId());
       if (!c || !c._minimap) return;

@@ -243,3 +243,18 @@ test('问题全部清空时不残留沿用的第几问；新目录沿用期间�
   assert.equal(second.count.textContent, '1/1', '清空后再来的问题按真实位置算，不沿用清空前的第 24 问');
   second.nav.dispose();
 });
+
+test('只加载了最近几张卡（顶上还有「加载更早对话」）时总数带「+」，全部加载后去掉（2026-12-06 压测：只加载 8 张卡时显示 4/4 像是全部）', () => {
+  const p = mount({ sid: 'card:older', questions: 4 });
+  p.overlay.parts = { ':scope > .card-history-more': new El('button') };
+  p.nav.refresh();
+  assert.equal(p.count.textContent, '4/4+');
+  assert.equal(p.foldCount.textContent, '4+');
+  assert.match(p.count.title, /更早的问题还没加载/);
+  p.overlay.parts = {};
+  p.cards.unshift(Object.assign(new El('card'), { _text: '更早的问题' }));
+  p.nav.refresh();
+  assert.equal(p.count.textContent, '5/5');
+  assert.equal(p.foldCount.textContent, '5');
+  assert.equal(p.count.title, '');
+});

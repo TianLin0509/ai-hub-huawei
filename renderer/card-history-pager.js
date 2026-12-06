@@ -1,6 +1,8 @@
 'use strict';
 const INITIAL_CARDS = 8, PAGE_CARDS = 24;
-function createCardHistoryPager({ document: doc, activeId, load }) {
+// onUserOlder：用户亲手要更早对话（点按钮）时先通知跟随滚动停下，加载收尾才会按看着的那张卡回位；
+// 否则拖滚动条/程序滚到顶时跟随状态仍是「贴底」，加载完被拉回最底部（2026-12-06 压测）。
+function createCardHistoryPager({ document: doc, activeId, load, onUserOlder = () => {} }) {
   const states = new Map();
   const get = id => { if (!states.has(id)) states.set(id, { limit: INITIAL_CARDS, more: false, busy: false }); return states.get(id); };
   function render(id, container) {
@@ -10,7 +12,7 @@ function createCardHistoryPager({ document: doc, activeId, load }) {
     if (!state.more) { button?.remove(); return; }
     if (!button) {
       button = doc.createElement('button'); button.type = 'button'; button.className = 'card-history-more';
-      button.addEventListener('click', () => { void more(id, container); });
+      button.addEventListener('click', () => { const s = get(id); if (s.more && !s.busy) onUserOlder(id); void more(id, container); });
       container.prepend(button);
     }
     button.disabled = state.busy;

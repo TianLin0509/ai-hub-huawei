@@ -2012,6 +2012,9 @@ function getOrCreateTerminal(sessionId) {
 
   terminal.onData((data) => {
     if (!terminalKeysAllowed(sessionId)) return;
+    // 回灌历史快照时 xterm 会对快照里的旧查询（DA1 ESC[c、光标位置 ESC[6n…）再答一遍；这些回答早就答过了，
+    // 再写进 CLI 会变成输入框里的「[?1;2c」，前面的 ESC 还可能打断正在跑的一轮（界面崩溃自动重载后实测）。
+    if (terminalCache.get(sessionId)?._replayingSnapshot && isTerminalProtocolReply(data)) return;
     if (!isTerminalProtocolReply(data)) {
       if (data) clearSessionWaitingState(sessionId);
       trackPtyPromptInput(sessionId, data);
@@ -4154,6 +4157,7 @@ function cardContentSkip() {
 window._cardContentSkip = cardContentSkip;
 const cardHistoryPager = require('./card-history-pager').createCardHistoryPager({
   document, activeId: () => activeSessionId, load: loadSessionHistoryToOverlay,
+  onUserOlder: id => { if (id === activeSessionId) cardFollowScroll.pause(); },
 });
 cardHistoryPager.bind(document.getElementById('msg-overlay'));
 
@@ -9448,7 +9452,8 @@ async function hydrateTerminalFromSnapshot(sessionId, cached) {
   }
   if (terminalCache.get(sessionId) !== cached) return;
   const snapshotSeq = snapshot && Number.isFinite(Number(snapshot.seq)) ? Number(snapshot.seq) : 0;
-  await replayTerminalSnapshot(cached, snapshot);
+  cached._replayingSnapshot = true;
+  try { await replayTerminalSnapshot(cached, snapshot); } finally { cached._replayingSnapshot = false; }
   if (terminalCache.get(sessionId) !== cached) return;
   cached._hydratedSeq = snapshotSeq;
 
