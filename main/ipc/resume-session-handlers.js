@@ -434,6 +434,9 @@ function createResumeSessionHandler(deps) {
       // 启动中心选的权限模式：休眠恢复、重启、切号重启都带回，不悄悄变回完全放开（主进程按 kind 白名单再核一次）。
       ...(meta.permissionMode && meta.autonomous !== true ? { permissionMode: meta.permissionMode } : {}),
       ...(meta.workspaceGuard === true && meta.autonomous !== true ? { workspaceGuard: true } : {}),
+      // 队友来访会话的权限档：休眠恢复带回（取不到时按只读，见 core/teammates/visitor-guard.js）。
+      ...(meta.visitorAccess ? { visitorAccess: meta.visitorAccess } : {}),
+      ...(meta.visitorFp ? { visitorFp: meta.visitorFp } : {}),
       ...(meta.codexSpeedTier ? { codexSpeedTier: meta.codexSpeedTier } : {}),
       geminiChatId: isGemini ? (meta.geminiChatId || null) : null,
       ...(isGemini ? {antigravityProfile:meta.antigravityProfile || null,

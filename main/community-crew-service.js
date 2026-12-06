@@ -15,7 +15,7 @@ function interfaceRunModel({ interfaceRuntime = null, legacy, logger = console }
     onFallback: note => logger.warn?.('[crew] 作答' + note.text),
   });
 }
-function createCommunityCrewMain({ dataDir, isEnabled, communityService, sendToRenderer = () => {}, publishNotice = () => {}, logger = console, selfDistill = () => null, transport, shareTools, httpHost, httpPort, ipCandidates, taskRunner = null, taskSessionDeps = null, localKnowledge = null, localKnowledgeDeps = null, interfaceRuntime = null } = {}) {
+function createCommunityCrewMain({ dataDir, isEnabled, communityService, sendToRenderer = () => {}, publishNotice = () => {}, logger = console, selfDistill = () => null, transport, shareTools, httpHost, httpPort, ipCandidates, taskRunner = null, taskSessionDeps = null, localKnowledge = null, localKnowledgeDeps = null, interfaceRuntime = null, mateHandler = null, mateWantsListen = () => false, legacyPassive = false } = {}) {
   const profile = () => {
     let pet = '01-cat', petName = '';
     try { const p = JSON.parse(fs.readFileSync(path.join(dataDir, 'hub-pet.json'), 'utf8')); pet = String(p.role || pet); petName = String(p.petName || ''); } catch { /* 没设过桌宠 */ }
@@ -83,10 +83,12 @@ function createCommunityCrewMain({ dataDir, isEnabled, communityService, sendToR
       if (Number.isInteger(p) && p >= 0 && p <= 65535) extra.httpPort = p;
     }
     if (process.env.AI_HUB_CREW_HTTP_HOST) extra.httpHost = String(process.env.AI_HUB_CREW_HTTP_HOST).trim();
+    // 同机双实例体验（团队 tab v2）：只监听回环时本机对外地址也报回环，免得报网卡地址却连不上、也不触发防火墙弹窗。
+    if (extra.httpHost === '127.0.0.1' && !extra.ipCandidates) extra.ipCandidates = () => ['127.0.0.1'];
     if (process.env.AI_HUB_CREW_NO_MODEL === '1') extra.runModel = null;
   }
   const svc = createCrewService({
-    dataDir, isEnabled, profile, runModel, logger, ...extra,
+    dataDir, isEnabled, profile, runModel, logger, ...extra, mateHandler, mateWantsListen, legacyPassive,
     // 蒸馏自己：本人打开「应用到社区」时团队代答用本人口吻，发出前过出口拦截（拦下就退回通用回答，审计记在画像目录）。
     selfStyle: () => selfDistill()?.forTarget?.('community') || null,
     selfGuard: async text => { const s = selfDistill(); return s ? s.guard(text, { where: 'crew-answer' }) : { ok: false, hit: 'unavailable' }; },
@@ -123,7 +125,7 @@ function createCommunityCrewMain({ dataDir, isEnabled, communityService, sendToR
       return r.canceled || !r.filePaths[0] ? { ok: false } : { ok: true, path: r.filePaths[0] };
     });
   }
-  return { ...svc, registerIpc };
+  return { ...svc, registerIpc, profile };
 }
 
 module.exports = { createCommunityCrewMain, interfaceRunModel };

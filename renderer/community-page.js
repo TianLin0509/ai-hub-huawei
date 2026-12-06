@@ -201,7 +201,9 @@ function pageHtml(vm) {
 }
 
 // 子页（2026-11-28）：广场（所有人的桌宠，只带公开名片）、我的团队（按 IP 组队的小屋）、排行榜（原来的整页）。
-const SUBS = [{ id: 'square', name: '广场' }, { id: 'crew', name: '我的团队' }, { id: 'board', name: '排行榜' }];
+// 团队 tab v2（2026-12-06）：「我的团队」子页从社区下掉，队友的添加、邀请、移除与来往都搬到左栏「团队」页；旧团队成员自动出现在新的队友列表。
+const SUBS = [{ id: 'square', name: '广场' }, { id: 'board', name: '排行榜' }];
+const goTeammates = window => { try { window.__communityHide?.(); window.__teammatesShow?.(); } catch { /* 团队页没启动 */ } };
 
 function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels = () => {} }) {
   let page = null, data = null, board = 'level', summary = null, square = null, crew = null, myPet = null, localNick = '', crewUnreadCount = 0;
@@ -217,7 +219,7 @@ function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels =
     if (!anchor && !list) return null;
     btn = document.createElement('button');
     btn.type = 'button'; btn.className = 'btn-shell-nav'; btn.id = 'btn-community';
-    btn.title = '社区 Beta · 广场、我的团队与排行榜'; btn.setAttribute('aria-label', '社区 Beta'); btn.setAttribute('aria-controls', 'community-page');
+    btn.title = '社区 Beta · 广场与排行榜'; btn.setAttribute('aria-label', '社区 Beta'); btn.setAttribute('aria-controls', 'community-page');
     btn.innerHTML = '<span class="btn-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M7 21V11M12 21V5M17 21v-7"/><path d="M4 21h16"/></svg></span><span class="btn-label">社区</span><em class="cmy-live" hidden></em><em class="cmy-unread" hidden></em>';
     btn.insertAdjacentHTML('afterbegin', '<i class="rail-beta" aria-hidden="true">Beta</i>');
     if (anchor) anchor.after(btn); else list.append(btn);
@@ -225,7 +227,8 @@ function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels =
     return btn;
   }
   function paintUnread(count) {
-    crewUnreadCount = Math.max(0, Number(count) || 0);
+    // 「我的团队」已搬到「团队」页，社区入口不再显示旧团队的未读角标。
+    crewUnreadCount = 0; void count;
     const badgeEl = nav()?.querySelector('.cmy-unread');
     if (badgeEl) { badgeEl.hidden = !crewUnreadCount; badgeEl.textContent = crewUnreadCount > 99 ? '99+' : String(crewUnreadCount); }
     const tabDot = page?.querySelector('[data-slot="crew-dot"]');
@@ -280,7 +283,7 @@ function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels =
         getBoard: () => data,
         getCrew,
         getCrewSnapshot: () => crew?.snapshot?.() || null,
-        goCrew: mode => { setSub('crew', mode); },
+        goCrew: () => goTeammates(window),
         goAppPage: name => {
           close();
           const btnId = name === 'rules' ? 'btn-rules' : 'btn-skill-plaza';
@@ -407,7 +410,7 @@ function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels =
   async function open(crewTarget = null) {
     const myOpen = ++openSeq;
     build(); closeOtherPanels();
-    for (const name of ['__teamHide', '__avatarHide', '__weclawHide', '__skillPlazaHide', '__cloudHide', '__webSessionHide', '__webRoundtableHide', '__welinkBlackboardHide', '__profileHide', '__companyRoomsHide', '__companyMeetingHide', '__assistantHide', '__wirelessHide', '__companyAssistantHide', '__companyForumHide', '__companyPptHide', '__companyAttendanceHide', '__companyW3Hide', '__rulesHide', '__writingHide', '__xresearchHide', '__studyHide', '__ranHide']) window[name]?.();
+    for (const name of ['__teamHide', '__avatarHide', '__teammatesHide', '__weclawHide', '__skillPlazaHide', '__cloudHide', '__webSessionHide', '__webRoundtableHide', '__welinkBlackboardHide', '__profileHide', '__companyRoomsHide', '__companyMeetingHide', '__assistantHide', '__wirelessHide', '__companyAssistantHide', '__companyForumHide', '__companyPptHide', '__companyAttendanceHide', '__companyW3Hide', '__rulesHide', '__writingHide', '__xresearchHide', '__studyHide', '__ranHide']) window[name]?.();
     page.hidden = false; document.body.classList.add('community-page-open'); place();
     nav()?.classList.add('active');
     window.addEventListener('resize', onResize);
@@ -420,21 +423,16 @@ function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels =
       }).catch(() => { /* 没有本地快照就继续显示加载中 */ });
     }
     // 先把子页画出来，再在后台读团队数据（2026-12-04）：原来先 await 桌宠设置和团队数据再显示，主进程一忙整页就空白。
-    if (crewTarget) sub = 'crew';
-    const subAtOpen = sub;
+    if (crewTarget) { goTeammates(window); return; }
+    if (sub === 'crew') sub = 'board';
     setSub(sub);
     const mySub = subSeq;
     const stale = () => myOpen !== openSeq || !page || page.hidden;
-    if (crew && sub !== 'crew') {
-      const p = crew.load();
-      // 没选过子页、又已经有团队：数据回来后切到「我的团队」（期间用户自己点了别的子页就不动）。
-      if (!savedSub && !crewTarget) void p.then(() => { if (!stale() && subSeq === mySub && sub === subAtOpen && crew.snapshot()?.crews?.length) setSub('crew'); });
-    }
+    if (crew) void crew.load();
     try { const r = await ipcRenderer.invoke('hub-pet:get-settings'); myPet = (r && r.settings) || {}; } catch { myPet = myPet || {}; }
     try { const s = await invoke('get-settings'); if (s && s.nick) localNick = s.nick; } catch { /* 旧版无此字段 */ }
     if (stale()) return;
-    if (crewTarget && crew && crew.focusTarget && subSeq === mySub && sub === 'crew') await crew.focusTarget(crewTarget);
-    if (stale()) return;
+    void mySub;
     await load();
     if (stale()) return;
     if (data && data.state === 'disabled') setSub('board');
@@ -493,12 +491,7 @@ function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels =
   // 点团队来信的桌面小卡或桌宠气泡：打开社区并直达对应团队与来信（支持 community-crew:<crewId>:<tab>:<itemId>）。
   ipcRenderer.on?.('desktop-notification:open-session', (_e, p) => {
     const sid = p && typeof p.sessionId === 'string' ? p.sessionId : '';
-    if (sid === 'community-crew') { sub = 'crew'; void open(); return; }
-    if (sid.startsWith('community-crew:')) {
-      const [, crewId = '', tab = 'mail', itemId = ''] = sid.split(':');
-      sub = 'crew';
-      void open({ crewId, tab, itemId });
-    }
+    if (sid === 'community-crew' || sid.startsWith('community-crew:')) goTeammates(window);
   });
   void Promise.resolve().then(() => invoke('get-board', { cachedOnly: true })).then(r => { if (r && r.state) paintSummary({ state: r.state, online: r.online, at: r.at, stale: r.stale }); }).catch(() => {});
   void syncCrewUnread();

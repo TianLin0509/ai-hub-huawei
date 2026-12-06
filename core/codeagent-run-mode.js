@@ -16,7 +16,7 @@ const EXCLUDED_PURPOSES = new Set(['avatar-agent', 'company-assistant', 'company
 function remoteAllowed(kind, opts = {}) {
   if (String(kind || '').replace(/-resume$/, '') !== 'codeagent') return false;
   if (!opts.codeagentRemote || typeof opts.codeagentRemote !== 'object') return false;
-  if (opts.resumePicker || opts.meetingId || opts.teamId || opts.teamRole || opts.workspaceGuard === true
+  if (opts.resumePicker || opts.meetingId || opts.teamId || opts.teamRole || opts.workspaceGuard === true || require('./teammates/visitor-guard').isVisitor(opts)
       || require('./workspace-guard').isMember(opts) || opts.codeagentLiteFeature === true) return false;
   if (opts.purpose && EXCLUDED_PURPOSES.has(opts.purpose)) return false;
   return require('./codeagent-remote-host').normalizeRemote(opts.codeagentRemote).ok;
@@ -30,7 +30,8 @@ function usesServeRuntime(kind, opts = {}) {
   // 组队成员和 PPT 页的会话不走共享 serve（2026-12-05）：serve 里挂不上 Hub 的 PreToolUse 守卫（成员危险动作、PowerPoint 检查），
   // 恢复旧的 PPT Lite 会话、启动中心选 Lite 建出的成员也一样改走终端 CodeAgent。
   const guard = require('./workspace-guard');
-  if (opts.workspaceGuard === true || guard.isMember(opts)) return false;
+  // 队友来访会话（只读、全开都算）只走每会话独立进程，不进共享 serve：撤销时能按它自己的进程号当场停掉，不存在「已交给 serve、本地撤不回」。
+  if (opts.workspaceGuard === true || guard.isMember(opts) || require('./teammates/visitor-guard').isVisitor(opts)) return false;
   if (PPT_FEATURES.has(opts.featureAgent) || guard.pptGuard(opts, opts.cwd)) return false;
   if (opts.codeagentLiteFeature === true) return true;
   return !EXCLUDED_PURPOSES.has(opts.purpose);

@@ -269,3 +269,38 @@ test('/api/hub uses the same per-session identity check as the team command', as
   const off = await handleTeamRequest({ parsed: { sessionId: 'lead-0001', token: 'h', teamToken: tokenFor('lead-0001') }, hookToken: 'h', teamTokenFor: tokenFor, service: null, unavailable: 'hub 命令服务没有启动' });
   assert.deepEqual(off, { statusCode: 503, body: { error: 'hub 命令服务没有启动' } });
 });
+
+// 团队 tab v2：队友子命令、来访会话一律拒、队友回复送回发问会话（忙时排队、有效期 7 天）。
+test('teammates: visitor sessions are refused; mates / mate-ask / mate-status go to the teammates service; replies are delivered or queued', async t => {
+  const h = harness(t);
+  h.add('visit-0009', { purpose: 'teammate-visitor', title: '队友 → 默认分身' });
+  const calls = [];
+  h.deps.teammates = () => ({
+    directory: () => ({ ok: true, mates: [{ id: 'abcdef0123456789', name: '队友甲' }] }),
+    send: async req => { calls.push(req); return { ok: true, mid: 'm'.repeat(24), state: 'delivered' }; },
+    status: req => ({ ok: true, records: [], req }),
+  });
+  for (const action of ['mates', 'mate-ask', 'mate-status', 'sessions', 'session-send']) {
+    await assert.rejects(h.svc.invoke('visit-0009', action, { to: 'x', text: 'y', message: 'y' }), /队友来访会话不能使用 hub 命令/);
+  }
+  assert.equal((await h.svc.invoke('lead-0001', 'mates')).mates.length, 1);
+  const r = await h.svc.invoke('lead-0001', 'mate-ask', { to: '队友甲', text: '问一下', operationKey: 'k1' });
+  assert.equal(r.state, 'delivered');
+  const again = await h.svc.invoke('lead-0001', 'mate-ask', { to: '队友甲', text: '问一下', operationKey: 'k1' });
+  assert.equal(again.repeated, true, '同一操作键只发一次');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].fromSessionId, 'lead-0001');
+  await h.svc.invoke('lead-0001', 'mate-tell', { to: '队友甲', text: '告知' });
+  assert.equal(calls[1].type, 'tell');
+  assert.equal((await h.svc.invoke('lead-0001', 'mate-status', {})).req.fromSessionId, 'lead-0001');
+  // 送回：空闲直接送；忙时排队，7 天内空闲再送
+  const d1 = await h.svc.deliver({ sessionId: 'lead-0001', text: '【队友回复】甲' });
+  assert.equal(d1.state, 'sent');
+  h.busy.add('worker-0002');
+  const d2 = await h.svc.deliver({ sessionId: 'worker-0002', text: '【队友回复】乙' });
+  assert.equal(d2.state, 'queued');
+  h.advance(25 * 3600 * 1000);
+  h.busy.delete('worker-0002');
+  await h.svc.tick();
+  assert.ok(h.sent.some(x => x.id === 'worker-0002' && x.text === '【队友回复】乙'), '超过 24 小时仍按 7 天有效期送达');
+});

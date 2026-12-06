@@ -17,6 +17,7 @@ const DEFAULT_PORT = 18768;
 const PORT_TRY_SPAN = 10;
 const MAX_SMALL_BYTES = 16 * 1024 * 1024;
 const MAX_HELLO_BYTES = 16 * 1024;
+const MAX_MATE_BYTES = 256 * 1024;
 const INVITE_RPM = 20;
 const AUTH_FAIL_RPM = 30;
 const GLOBAL_AUTH_FAIL_RPM = 120;
@@ -81,6 +82,8 @@ function createCrewHttpServer({
   authLookup,
   inviteLookup,
   onHello = async () => ({ ok: true }),
+  // 团队 tab v2（2026-12-06）：/mate/v1/* 交给队友层处理，同一端口、同一套内网来源与限流闸门；没有队友层时这些路径一律 404（旧版行为）。
+  mateHandler = null,
   host = '0.0.0.0',
   port = DEFAULT_PORT,
   preferredPort = () => 0,
@@ -158,6 +161,38 @@ function createCrewHttpServer({
     let pathname = '';
     try { pathname = new URL(req.url, 'http://crew').pathname; } catch { req.resume(); return sendJson(res, 400, { error: 'bad-url' }); }
     const token = bearerOf(req);
+
+    if (pathname.startsWith('/mate/v1/')) {
+      const handler = typeof mateHandler === 'function' ? mateHandler() : null;
+      if (!handler) { req.resume(); return sendJson(res, 404, { error: 'not-found' }); }
+      const scopeKey = `${ip}:mate`;
+      if (authFailLim.over(scopeKey)) { req.resume(); return sendJson(res, 429, { error: 'rate-limited' }); }
+      if (req.method !== 'POST') { req.resume(); return sendJson(res, 405, { error: 'method-not-allowed' }); }
+      const declared = Number(req.headers['content-length']);
+      if (Number.isFinite(declared) && declared > MAX_MATE_BYTES) { req.resume(); return sendJson(res, 413, { error: 'too-large' }); }
+      const chunks = []; let size = 0, over = false;
+      for await (const c of req) {
+        size += c.length;
+        if (size > MAX_MATE_BYTES) { over = true; break; }
+        chunks.push(c);
+      }
+      if (over) return sendJson(res, 413, { error: 'too-large' });
+      let r;
+      try {
+        r = await handler({ pathname, headers: req.headers || {}, body: Buffer.concat(chunks), remoteIp: ip, token });
+      } catch { r = null; }
+      if (!r || r.status === 403) {
+        authFailLim.hit(scopeKey);
+        authFailGlobalLim.hit(ip);
+        return sendJson(res, 403, { error: 'forbidden' });
+      }
+      if (r.status === 429) return sendJson(res, 429, { error: 'rate-limited' });
+      if (res.destroyed || res.headersSent) return undefined;
+      const buf = Buffer.isBuffer(r.body) ? r.body : Buffer.from(JSON.stringify(r.body || {}));
+      res.writeHead(r.status || 200, { 'content-type': Buffer.isBuffer(r.body) ? 'application/octet-stream' : 'application/json; charset=utf-8', 'content-length': buf.length, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+      res.end(buf);
+      return undefined;
+    }
 
     // 1) 获取邀请包：GET /crew/v1/invites/:inviteId
     const inv = pathname.match(/^\/crew\/v1\/invites\/([0-9a-f]{8,64})$/);
@@ -319,11 +354,11 @@ function assertIntranetTarget(ip, port) {
   if (!portOk(port)) throw makeNetError('CREW_BAD_PORT', '端口号无效');
 }
 
-function httpRequest({ ip, port, reqPath, method = 'GET', token = '', etag = '', body = null, timeoutMs = 5000, maxBytes = MAX_SMALL_BYTES, signal = null, activeSet = null }) {
+function httpRequest({ ip, port, reqPath, method = 'GET', token = '', etag = '', body = null, timeoutMs = 5000, maxBytes = MAX_SMALL_BYTES, signal = null, activeSet = null, headers: extraHeaders = null }) {
   assertIntranetTarget(ip, port);
   return new Promise((resolve, reject) => {
     if (signal && signal.aborted) return reject(makeNetError('ABORT_ERR', '已取消'));
-    const headers = { 'cache-control': 'no-store' };
+    const headers = { 'cache-control': 'no-store', ...(extraHeaders || {}) };
     if (token) headers.authorization = `Bearer ${token}`;
     if (etag) headers['if-none-match'] = etag;
     if (body) {

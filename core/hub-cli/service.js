@@ -64,6 +64,8 @@ function createHubCliService({ dataDir, deps = {}, getConfig = () => ({}), now =
   function caller(sid) {
     const s = deps.getSession?.(sid);
     if (!s) throw Error('调用者不是本 Hub 打开的会话（缺 CLAUDE_HUB_SESSION_ID）');
+    // 队友来访会话（团队 tab v2）：来信是队友的资料，不能借它再去问别人、操作或读取本机其他会话。
+    if (s.purpose === 'teammate-visitor') throw Error('队友来访会话不能使用 hub 命令');
     if (!directory.isCodeAgentKind(s.kind)) throw Error('hub 命令只对 CodeAgent 会话开放');
     if (directory.SPECIAL.has(s.purpose) || s.meetingId) throw Error('助理、论坛、群聊成员这类会话不能使用 hub 命令');
     // 无人值守的后台会话（接外部消息代答的数字分身、后台 AI 任务等）不能调用：外部消息里的引导语会借它读走、操控别的会话（审查 m11 阻断 1）。
@@ -199,13 +201,13 @@ function createHubCliService({ dataDir, deps = {}, getConfig = () => ({}), now =
 
   // ---- 发话 ----
   function busy(row) { return row.state === 'running' || row.state === 'stuck' || !!deps.isAgentTurnActive?.(row.id); }
-  async function deliverNow(row, text) {
+  async function deliverNow(row, text, submissionId = '') {
     if (!row.open || !deps.getSession?.(row.id)) {
       if (!deps.resumeSession) throw Error('这个会话没打开，也没法自动恢复');
       await deps.resumeSession(row.id);
       if (!deps.getSession?.(row.id)) throw Error('这个会话没能恢复');
     }
-    const receipt = await deps.sendPrompt(row.id, text, crypto.randomUUID());
+    const receipt = await deps.sendPrompt(row.id, text, submissionId || crypto.randomUUID());
     if (notDelivered(receipt)) throw Error(receipt?.message || receipt?.error || '没有发进这个会话');
     return receipt;
   }
@@ -232,6 +234,49 @@ function createHubCliService({ dataDir, deps = {}, getConfig = () => ({}), now =
     const s = load();
     s.outbox.push({ id: crypto.randomUUID(), at: now(), tries: 0, state: 'queued', ...item });
     save(); arm();
+  }
+
+  // 回执状态分三类：原文逐字确认（confirmed）才算送达；content-mismatch 只说明去掉空白后相同、原文可能被改，单独报 mismatch；
+  // 其余（在途、未确认、提交结果不明被记成 failed）都是「结果未知」。
+  // attempted：调用方已经用这个编号提交过一次且结果未知——之后只按同一编号核对，绝不重写（审核第三轮①）。
+  // attempted：这条已经用同一编号提交过、结果未知——只核对本进程里的回执，绝不重写（重启后的处理由调用方定为「结果未知」终态）。
+  // beforeWrite：调用方在「真正写入之前」才做的事（团队 tab v2 在这里上防成环锁并把「已提交过」落盘）；只核对、没写时不调用。
+  async function deliverExact({ sessionId, text, submissionId, attempted = false, beforeWrite = null }) {
+    const sid = String(sessionId || '');
+    let meta;
+    try { meta = deps.getSession?.(sid) || deps.getSessionMetadata?.(sid) || null; }
+    catch (error) { return { ok: false, state: 'retry', error: error.message }; }
+    if (!meta) return { ok: false, state: 'gone', error: '找不到会话 ' + short8(sid) };
+    const verdict = st => st === 'confirmed' ? { ok: true, state: 'sent' }
+      : st === 'content-mismatch' ? { ok: false, state: 'mismatch', error: '写进会话的正文与原文不一致' } : null;
+    const before = submissionId ? deps.submissionStatus?.(sid, submissionId) || null : null;
+    if (before === 'content-mismatch') return verdict(before);
+    if (verdict(before)) return verdict(before);
+    if (attempted || ['pending', 'unconfirmed', 'delivered', 'queued'].includes(before)) return { ok: false, state: 'unconfirmed' };
+    const open = !!deps.getSession?.(sid);
+    if (open && deps.isAgentTurnActive?.(sid)) return { ok: false, state: 'busy' };
+    if (!open) {
+      // 恢复失败时还没提交：明确没发出，可以重试。
+      try {
+        if (!deps.resumeSession) throw Error('这个会话没打开，也没法自动恢复');
+        await deps.resumeSession(sid);
+        if (!deps.getSession?.(sid)) throw Error('这个会话没能恢复');
+      } catch (error) { return { ok: false, state: 'retry', error: error.message }; }
+    }
+    // 调用方写入前的记账（团队 tab v2：「已提交过」落盘）必须明确成功才写；返回 false 或抛错就本轮不写，按明确没发出处理。
+    if (beforeWrite) {
+      let ready;
+      try { ready = beforeWrite(); } catch { ready = false; }
+      if (ready === false) return { ok: false, state: 'retry', notSent: true, error: '写入前保存状态失败，本轮不写' };
+    }
+    let receipt;
+    try { receipt = await deps.sendPrompt(sid, text, submissionId || crypto.randomUUID()); }
+    catch (error) { return { ok: false, state: 'unconfirmed', wrote: true, error: error.message }; } // 提交途中出错：结果未知
+    if (receipt?.notSent === true) return { ok: false, state: 'retry', notSent: true, error: receipt.message || receipt.error || '没有发进这个会话' };
+    const st = receipt?.receipt?.status || (submissionId ? deps.submissionStatus?.(sid, submissionId) : null);
+    if (verdict(st)) return { ...verdict(st), wrote: true };
+    // 没有逐字确认（只排上队、没有逐条回执、未确认）一律算未确认，之后靠回执或持久记录里的回送编号核对。
+    return { ok: false, state: 'unconfirmed', wrote: true, error: receipt?.message || receipt?.error || '' };
   }
 
   // ---- 读进展 ----
@@ -288,7 +333,7 @@ function createHubCliService({ dataDir, deps = {}, getConfig = () => ({}), now =
       const s = load();
       for (const item of s.outbox.filter(x => x.state === 'queued')) {
         if (sending.has(item.id)) continue;
-        if (now() - item.at > QUEUE_TTL_MS) { item.state = 'expired'; notifySender(item, '排队超过 24 小时对方一直在忙'); continue; }
+        if (now() - item.at > (item.ttlMs || QUEUE_TTL_MS)) { item.state = 'expired'; notifySender(item, '排队超过 24 小时对方一直在忙'); continue; }
         let row;
         try { row = resolveTarget(item.to, null); } catch (error) { item.state = 'failed'; item.error = error.message; notifySender(item, '对方会话已不在或不收消息'); continue; }
         if (row.open && busy(row)) continue;
@@ -320,20 +365,63 @@ function createHubCliService({ dataDir, deps = {}, getConfig = () => ({}), now =
       case 'sessions': caller(sid); return sessions(args, sid);
       case 'accounts': caller(sid); return accounts();
       case 'models': caller(sid); return accounts();
-      case 'session-new': return sessionNew(sid, args);
+      case 'session-new': forwardGuard(sid); return sessionNew(sid, args);
       case 'session-send': {
+        forwardGuard(sid);
         // 回执带 Hub 实际收到的字数（未裁剪），发送端（scripts/hub.js）拿它和原文核对有没有被截断。
         const r = await sessionSend(sid, args);
         return r && typeof r === 'object' ? { ...r, receivedChars: String(args.message || '').length } : r;
       }
       case 'session-read': caller(sid); return sessionRead(args, sid);
-      default: throw Error('未知动作；可用：sessions / accounts / models / session-new / session-send / session-read');
+      // 团队 tab v2：队友通讯录与跨机发问（core/teammates/service.js）。
+      case 'mates': caller(sid); return mates().directory();
+      case 'mate-ask': case 'mate-tell': {
+        const me = caller(sid);
+        const text = String(args.text || '').trim();
+        if (!text || text.length > TEXT_MAX) throw Error(`内容为空或超过 ${TEXT_MAX} 字`);
+        return once(args.operationKey, () => mates().send({ fromSessionId: sid, fromTitle: me.title, to: args.to, avatar: args.avatar || '', text, type: action === 'mate-tell' ? 'tell' : 'ask' }), sid, action);
+      }
+      case 'mate-status': caller(sid); return mates().status({ fromSessionId: sid, mid: args.mid || '' });
+      default: throw Error('未知动作；可用：sessions / accounts / models / session-new / session-send / session-read / mates / mate-ask / mate-tell / mate-status');
+    }
+  }
+  // 防成环（审核第二轮⑦）：由队友回复触发、还没结束的那一回合，不能把内容转给本机别的会话（否则换个会话就能绕过「不能再问队友」）。
+  function forwardGuard(sid) {
+    let locked = false;
+    try { locked = !!deps.teammates?.()?.isLocked?.(sid); } catch { locked = false; }
+    if (locked) throw Error('这一回合是由队友的回复或状态通知触发的，不能把内容转给别的会话；需要用户本人发话后再操作');
+  }
+  function mates() {
+    const svc = deps.teammates?.();
+    if (!svc) throw Error('团队功能没有启动（仅公司版可用）');
+    return svc;
+  }
+  // 团队 tab v2：把队友回复送进发问会话。对方正忙就排队（这一轮结束再送，不打断），没打开的先恢复；排队有效期 7 天。
+  // noQueue：调用方自己持久重试（团队 tab v2 的送达队列），这里只做「现在能写进去就写」，忙返回 busy、会话不在返回 gone。
+  // noQueue + submissionId（稳定提交编号）：只有回执确认这一条真进了会话才回 sent；未确认、卡在确认回 unconfirmed，
+  // 调用方保留待送、过一会儿用同一编号再来核对，已确认就不再写第二遍（审核第二轮⑤）。会话按完整编号查持久元数据，查不到才算 gone（审核第二轮新阻断）。
+  async function deliver({ sessionId, text, noQueue = false, submissionId = '', attempted = false, beforeWrite = null }) {
+    if (noQueue) return deliverExact({ sessionId, text, submissionId, attempted, beforeWrite });
+    let row;
+    try { row = resolveTarget(sessionId, null); } catch (error) { return { ok: false, state: 'gone', error: error.message }; }
+    if (row.open && busy(row)) {
+      const s = load();
+      s.outbox.push({ id: crypto.randomUUID(), at: now(), tries: 0, state: 'queued', from: 'hub', to: row.id, toTitle: row.title, text, ttlMs: 7 * 24 * HOUR });
+      save(); arm();
+      return { ok: true, state: 'queued' };
+    }
+    try { await deliverNow(row, text); return { ok: true, state: 'sent' }; }
+    catch (error) {
+      const s = load();
+      s.outbox.push({ id: crypto.randomUUID(), at: now(), tries: 1, state: 'queued', from: 'hub', to: row.id, toTitle: row.title, text, ttlMs: 7 * 24 * HOUR, error: error.message });
+      save(); arm();
+      return { ok: true, state: 'queued' };
     }
   }
   function start() { if (active()) arm(); }
   function stop() { disarm(); }
 
-  return { invoke, start, stop, tick, _state: () => load() };
+  return { invoke, deliver, start, stop, tick, _state: () => load() };
 }
 
 module.exports = { createHubCliService, tagMessage, senderTag, DEFAULTS };

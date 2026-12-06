@@ -85,6 +85,14 @@ function _sanitizeConnectionIssueAck(value) {
 
 // existing：磁盘上的旧记录。同步保存时当场读；异步保存由调用方先用异步读取拿到再传进来，
 // 不在主进程里同步读刚被改名替换过的文件（2026-11-23：12 个会话同时干活时，这一处同步读单次卡主进程 0.9–1.7 秒）。
+function visitorFields(data, existing) {
+  const visitor = (data.purpose || (existing && existing.purpose)) === 'teammate-visitor';
+  const pick = (k, ok) => (visitor && ok(data[k]) ? data[k] : visitor && existing && ok(existing[k]) ? existing[k] : null);
+  return {
+    visitorAccess: pick('visitorAccess', v => v === 'readonly' || v === 'full'),
+    visitorFp: pick('visitorFp', v => typeof v === 'string' && !!v),
+  };
+}
 function _buildSessionPayload(hubId, data, existing = loadSessionFile(hubId)) {
   data = preserveTitleMetadata(data, existing);
   data = preserveActivity(hubId, data);
@@ -135,6 +143,9 @@ function _buildSessionPayload(hubId, data, existing = loadSessionFile(hubId)) {
     permissionMode: typeof data.permissionMode === 'string' ? data.permissionMode : null,
     // 「只允许改工作目录内的文件」（core/workspace-guard.js）：漏了它，重启恢复后拦截会悄悄消失。
     workspaceGuard: data.workspaceGuard === true ? true : null,
+    // 队友来访会话的权限档与分身配置指纹：漏了它们，重启后执行器认不出原会话（重复作答），全开分身恢复后还会被降成只读。
+    // 来访会话的这两项建会话时定下、之后不变（配置一变就新起会话）：别的写盘路径（重启恢复、界面列表）不带它们时沿用文件里已有的值。
+    ...visitorFields(data, existing),
     // Codex service_tier 档：'inherit' 等于没选，不落盘（null）。
     // inherit is an explicit choice. Dropping it would make a resumed Codex
     // session fall back to Hub's Standard default and silently change speed.

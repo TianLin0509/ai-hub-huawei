@@ -510,7 +510,7 @@ function registerSessionIpc(ipcMain, deps) {
   // 旧对象按休眠收尾，界面不收到「会话被删除」，草稿与侧栏位置保留、不抢焦点）。
   function relaunchServeAsPty(old, options = {}) {
     const base = options.launchOpts || {
-      cwd: old.cwd, title: old.title, model: sessionModelId(old), permissionMode: old.permissionMode, workspaceGuard: old.workspaceGuard === true, purpose: old.purpose,
+      cwd: old.cwd, title: old.title, model: sessionModelId(old), permissionMode: old.permissionMode, workspaceGuard: old.workspaceGuard === true, purpose: old.purpose, visitorAccess: old.visitorAccess, visitorFp: old.visitorFp,
       featureAgent: old.featureAgent, featureAgentChoice: old.featureAgentChoice, autonomous: old.autonomous, noInheritCursor: old.noInheritCursor,
       openInBackground: old.openInBackground, addDirs: old.addDirs, workspaceLabel: old.workspaceLabel, hubTeamMember: old.hubTeamMember === true, pinned: old.pinned, codeagentPoolAccount: old.codeagentPoolAccount,
       ...require('../../core/codeagent-model-choice').routeFields(old),

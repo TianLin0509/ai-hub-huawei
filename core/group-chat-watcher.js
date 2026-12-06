@@ -1312,8 +1312,18 @@ async function sendToPtyImpl(sid, prompt, kind, options = {}) {
         attempt += 1;
         recoveryAttempts += 1;
         enterAttempts += 1;
-        console.warn(`[group-chat] ${kind} prompt has no agent work-start acknowledgement for ${sid.slice(0, 8)}${pasteStillPending ? ' and pending text is still sitting in the input box' : ''}; sending late Enter recovery ${attempt}/${retryMax}`);
         assertCodeAgentSubmission(options);
+        // 补回车也过闸（队友来访：分身配置已改、旧会话已撤销）：不补，并清掉输入框里残留的原文。
+        if (options.shouldSubmit && !options.shouldSubmit()) {
+          let cleared = false;
+          try {
+            const guard = isCodeAgentKind(kind) && require('./codeagent-input-guard').codeAgentInputGuard(sessionManager);
+            const latest = guard ? await guard.inspect(sid) : null;
+            cleared = latest && latest.input ? !!(await guard.clear(sid, latest.input.token))?.ok : !!latest && !latest.readFailed;
+          } catch { cleared = false; }
+          return { ok: false, stopped: true, notSent: pasteStillPending, cleared, enterAttempts: enterAttempts - 1, sendStatus: 'stopped', reason: '提交条件已不满足，未补回车' };
+        }
+        console.warn(`[group-chat] ${kind} prompt has no agent work-start acknowledgement for ${sid.slice(0, 8)}${pasteStillPending ? ' and pending text is still sitting in the input box' : ''}; sending late Enter recovery ${attempt}/${retryMax}`);
         sessionManager.writeToSession(sid, '\r');
         acknowledgement = await awaitCodeAgentSubmission(waitForAgentWorkStart(turnStart, sessionManager, sid, kind, recoveryAckMs, probeState, livePtyObserver, { observerOnly: firstPromptUnready }), options);
       }

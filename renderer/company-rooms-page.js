@@ -591,7 +591,7 @@ function createCompanyRoomsPage({ document, window, ipcRenderer, closeOtherPanel
   }
   async function open() {
     build(); closeOtherPanels();
-    for (const key of ['__companyAssistantHide', '__companyMeetingHide', '__companyForumHide', '__companyAttendanceHide', '__companyW3Hide', '__profileHide', '__assistantHide', '__teamHide', '__avatarHide', '__cloudHide', '__wirelessHide', '__rulesHide', '__writingHide', '__xresearchHide', '__studyHide', '__ranHide']) window[key]?.();
+    for (const key of ['__companyAssistantHide', '__companyMeetingHide', '__companyForumHide', '__companyAttendanceHide', '__companyW3Hide', '__profileHide', '__assistantHide', '__teamHide', '__avatarHide', '__teammatesHide', '__cloudHide', '__wirelessHide', '__rulesHide', '__writingHide', '__xresearchHide', '__studyHide', '__ranHide']) window[key]?.();
     generation++; host.hidden = false; nav.classList.add('active'); window.setShellNavActive?.('company-rooms'); document.body.classList.add('company-rooms-page-open'); place(); render();
     window.addEventListener('resize', place); clearInterval(timer); clearInterval(clockTimer); timer = null; clockTimer = null;
     if (gate && !(await gate.check())) return;

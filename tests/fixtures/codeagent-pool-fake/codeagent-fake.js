@@ -151,6 +151,10 @@ function answer(text) {
     message: { id: 'msg_' + crypto.randomUUID().replace(/-/g, ''), role: 'assistant', model, content: [{ type: 'text', text: '夹具已收到：' + text }], stop_reason: 'end_turn',
       usage: { input_tokens: 10, output_tokens: 5 } } }) + '\n');
   fireHook('Stop', 'stop', { last_assistant_message: '夹具已收到：' + text });
+  // 照真机 CodeAgent：第一次在工作目录里作答后，自己写出 .cac/settings.local.json，只记所选模型与连接方式（绿区 run 20261207-051406）。
+  if (process.env.CODEAGENT_POOL_FAKE_WRITE_PROJECT_SETTINGS === '1') {
+    try { fs.mkdirSync(path.join(cwd, '.cac'), { recursive: true }); const f = path.join(cwd, '.cac', 'settings.local.json'); if (!fs.existsSync(f)) fs.writeFileSync(f, JSON.stringify({ model: 'deepseek-v4.1-flash-1017', provider: 'w3' })); } catch { /* 写不了就算了 */ }
+  }
 }
 const menuSelect = process.env.CODEAGENT_POOL_FAKE_MENU_SELECT === '1';
 const settingsAt = args.indexOf('--settings');

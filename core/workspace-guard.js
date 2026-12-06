@@ -137,9 +137,17 @@ function mergeHooks(base, extra) {
   return out;
 }
 
+// ---- 队友来访会话「只读」档（规格修订 5）：判定、目录校验、hook 与出口闸门都在 core/teammates/visitor-guard.js ----
+const visitorGuard = () => require('./teammates/visitor-guard');
+function visitorReadonly(opts) { return visitorGuard().visitorReadonly(opts); }
+
 // 会话选项 → 叠加进 --settings 的内容；没开或后端不支持时返回 null。
 // 工作目录限制（opts.workspaceGuard）和组队成员守卫合成一条 hook：一个判定入口。
 function settingsOverlay(kind, opts, { cwd, addDirs, configDir, env, sessionId } = {}) {
+  if (visitorReadonly(opts)) {
+    if (!visitorGuard().readonlyKindOk(kind)) throw new Error('只读来访会话只支持 CodeAgent，这个分身的种类挂不上只读守卫，不起会话');
+    return { hooks: visitorGuard().hooks({ cwd: cwd || opts.cwd, env, configDir }) };
+  }
   if (!opts || !supports(kind)) return null;
   const workspace = opts.workspaceGuard === true;
   const member = isMember(opts, sessionId);
@@ -175,4 +183,4 @@ function isMember(opts, sessionId) {
   try { return !!memberPredicate(String(id)); } catch { return false; }
 }
 
-module.exports = { PREFILTER, SCRIPT_FILE, FILE_MARKS, PPT_WORKSPACE_DIR, pptGuard, HINT_ONLY, GUARD_ON, GUARD_OFF, MATCHER, MEMBER_MATCHER, setMemberPredicate, isMember, GUARDED_KINDS, supports, note, allowedRoots, encodeRoots, claudeHooks, mergeHooks, scriptPath, settingsOverlay };
+module.exports = { visitorReadonly, PREFILTER, SCRIPT_FILE, FILE_MARKS, PPT_WORKSPACE_DIR, pptGuard, HINT_ONLY, GUARD_ON, GUARD_OFF, MATCHER, MEMBER_MATCHER, setMemberPredicate, isMember, GUARDED_KINDS, supports, note, allowedRoots, encodeRoots, claudeHooks, mergeHooks, scriptPath, settingsOverlay };

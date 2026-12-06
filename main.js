@@ -4312,6 +4312,7 @@ try {
     isAgentTurnActive: id => sessionManager.isAgentTurnActive(id),
     createSession: (kind, opts) => sessionOperations.createSession({ kind, opts }),
     sendPrompt: (sessionId, text, clientSubmissionId) => promptOperations.submitPrompt(null, { sessionId, text, clientSubmissionId, waitForCliReady: true, preserveInput: true }),
+    submissionStatus: (sessionId, clientSubmissionId) => promptOperations.submissionStatus?.(sessionId, clientSubmissionId) || null,
     resumeSession: async id => { const meta = require('./core/session-store').loadSessionFile(id, { strict: true }); return meta ? resumeSession({ ...meta, hubId: id }) : null; },
     readFinals: hubCliReadFinals,
     lastFinal: id => { const list = hubCliReadFinals(id); return list.length ? list[list.length - 1] : null; },
@@ -4319,6 +4320,7 @@ try {
     teamOfMember: id => global.__teamService?.teamOfMember?.(id) || null,
     teamOfLead: id => global.__teamService?.teamOfLead?.(id) || null,
     getCards: () => progressCards?.snapshot() || [],
+    teammates: () => global.__teammates || null,
   } });
   const hubCliCommand = path.join(getHubDataDir(), 'team', process.platform === 'win32' ? 'hub.cmd' : 'hub.sh');
   const hubShim = { nodeExecutable: process.versions.electron ? process.execPath : 'node', runAsNode: !!process.versions.electron,
@@ -6057,7 +6059,13 @@ require('./main/ipc/boot-splash-handlers').registerBootSplashIpc(ipcMain, { data
       } catch (e) { console.warn('[community] 初始化失败：', e && e.message); }
       if (distribution.target === 'company') try {
         const { createCommunityCrewMain } = require('./main/community-crew-service');
+        let teammatesRef = null;
         const crew = createCommunityCrewMain({ dataDir: getHubDataDir(), isEnabled: () => optionalFeatures.get('community'),
+          // 团队 tab v2：队友层挂在同一内网端口上（/mate/v1/*），有队友或有效邀请时即使没有旧团队也监听。
+          mateHandler: () => (teammatesRef ? req => teammatesRef.handle(req) : null),
+          mateWantsListen: () => !!(teammatesRef && teammatesRef.wantsListen()),
+          // 旧团队整体停用：不收信、不代答、不执行委托（只读旧名册给「团队」页展示「需要重新邀请」）。
+          legacyPassive: true,
           interfaceRuntime: require('./core/interface-first').loadRuntime, // 来信作答先走本机公司模型接口
           communityService: () => communityServiceRef, sendToRenderer, selfDistill: () => selfDistillService,
           taskSessionDeps: {
@@ -6101,6 +6109,40 @@ require('./main/ipc/boot-splash-handlers').registerBootSplashIpc(ipcMain, { data
         crew.registerIpc(ipcMain);
         app.whenReady().then(() => crew.start()).catch(() => {});
         app.on('will-quit', () => crew.stop());
+        // 团队 tab v2（2026-12-06）：跨机会话间对话。队友来问时按分身配置起来访会话作答，回复自动送回发问会话。
+        try {
+          const finalsCache = new (require('./core/hub-assistant/live-history').LiveHistory)();
+          const metaOf = id => sessionManager.getSession(id) || (() => {
+            if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,160}$/.test(id)) return null;
+            const saved = require('./core/session-store').loadSessionFile(id, { strict: true });
+            return saved ? { ...saved, id: saved.hubId || id } : null;
+          })();
+          const lastFinal = id => { const meta = metaOf(id); try { const list = meta ? require('./core/feature-agent-finals').read(meta, sessionManager, finalsCache) || [] : []; return list.length ? list[list.length - 1] : null; } catch { return null; } };
+          teammatesRef = require('./main/teammates-service').createTeammatesMain({
+            dataDir: getHubDataDir(), crew: () => crew, isEnabled: () => optionalFeatures.get('community'),
+            appVersion: app.getVersion(), profile: () => crew.profile(), getConfig: getHubConfig, sendToRenderer, sidebarFolderStore,
+            hubCli: () => global.__hubCli || null,
+            sessionDeps: {
+              createSession: (kind, opts) => sessionOperations.createSession({ kind, opts }),
+              // 来访提问：发送层在真正写入回车前调 shouldSubmit（会话没被撤销且分身指纹未变），不满足就不提交。
+              sendPrompt: (sessionId, text, clientSubmissionId, extra = {}) => promptOperations.submitPrompt(null, { sessionId, text, clientSubmissionId, waitForCliReady: true, preserveInput: true, ...(typeof extra.shouldSubmit === 'function' ? { shouldSubmit: extra.shouldSubmit } : {}) }),
+              getSession: id => sessionManager.getSession(id),
+              getSessionMetadata: metaOf,
+              resumeSession: async id => { const meta = require('./core/session-store').loadSessionFile(id, { strict: true }); return meta ? resumeSession({ ...meta, hubId: id }) : null; },
+              isAgentTurnActive: id => sessionManager.isAgentTurnActive(id),
+              lastFinal,
+              closeSession: id => require('./core/company-ai-tasks').closeOwnedSession(sessionManager, id),
+              // 撤销即硬停：同步发起结束该会话自己的进程树（session-manager closeSession → _terminateWithTreeSweep，按 PID）。
+              stopSessionNow: id => sessionManager.closeSession(id, { reason: 'teammate-revoked' }),
+              // 重启续答认领：读落盘的会话记录，只认紧跟本问之后的最终回复。
+              answerAfter: (id, needle) => { const saved = require('./core/session-store').loadSessionFile(id, { strict: true }); const live = sessionManager.getSession(id); return require('./core/teammates/answer-after').answerAfter((saved && saved.transcriptPath) || (live && live.transcriptPath) || '', needle); },
+            },
+          });
+          global.__teammates = teammatesRef;
+          teammatesRef.registerIpc(ipcMain);
+          app.whenReady().then(() => teammatesRef.start()).catch(() => {});
+          app.on('will-quit', () => teammatesRef?.stop());
+        } catch (e) { console.warn('[teammates] 初始化失败：', e && e.message); }
       } catch (e) { console.warn('[community-crew] 初始化失败：', e && e.message); }
       // 扩展功能：界面问「本机是否开通过、是否已解锁」。
       const sealedModules = require('./core/sealed-modules');
@@ -7120,6 +7162,8 @@ function beginGracefulHubShutdown(reason, { beforeQuit } = {}) {
   shutdownDrainState = 'draining';
   global.__deliveryEngine?.freeze(); global.__squadEngine?.freeze();
   global.__orchestrationService?.freeze(); global.__teamService?.freeze();
+  // 队友服务先停：会话被关时，在答的来问保持「作答中」，下次启动按续答规则回送或明确回告（不当成没答完悄悄失败）。
+  try { global.__teammates?.stop?.(); } catch { /* 没启用团队 */ }
   console.log(`[shutdown] draining PTYs before Electron teardown (${reason})`);
   shutdownForRestart = typeof beforeQuit === 'function';
   try { meetingQuitGate.disarm(); } catch { /* 切片单测里没有 gate */ }
@@ -7141,6 +7185,7 @@ function beginGracefulHubShutdown(reason, { beforeQuit } = {}) {
         console.error('[shutdown] PTY drain did not reach a safe state; close was cancelled and may be retried', result);
         restoreWindowAfterFailedShutdown('有会话没能安全收尾');
         global.__deliveryEngine?.startWatching(); global.__orchestrationService?.unfreeze(); global.__teamService?.unfreeze();
+        try { global.__teammates?.resume?.(); } catch { /* 没启用团队 */ } // 退出取消：队友服务恢复收发（不重排在途来问）
         return result;
       }
       closeHookServerForShutdown();
@@ -7176,6 +7221,7 @@ function beginGracefulHubShutdown(reason, { beforeQuit } = {}) {
       console.error('[shutdown] PTY drain failed; refusing unsafe Electron teardown:', error && error.stack || error);
       restoreWindowAfterFailedShutdown(error && error.message ? error.message : '');
       global.__deliveryEngine?.startWatching(); global.__orchestrationService?.unfreeze(); global.__teamService?.unfreeze();
+      try { global.__teammates?.resume?.(); } catch { /* 没启用团队 */ } // 退出取消（含窗口拒绝关闭）：队友服务恢复收发（不重排在途来问）
       return { safeToQuit: false, error: error && error.message ? error.message : String(error) };
     });
   return shutdownDrainPromise;

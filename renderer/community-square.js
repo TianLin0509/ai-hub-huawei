@@ -222,10 +222,9 @@ function createSquare({
   function crewChipText() {
     const cs = getCrewSnapshot();
     const crews = cs && Array.isArray(cs.crews) ? cs.crews : [];
-    if (!crews.length) return '🏠 <span>组建或加入我的团队</span> ›';
-    const first = crews[0];
-    const online = (first.members || []).filter(m => m.online).length;
-    return `🏠 <b data-i18n-skip>${esc(first.name)}</b> · <span>${online}/${(first.members || []).length} 在线</span> ›`;
+    // 团队 tab v2：队友搬到左栏「团队」页，这里只给入口。
+    void crews;
+    return '👥 <span>队友在「团队」页</span> ›';
   }
 
   function paintBazaarChrome() {

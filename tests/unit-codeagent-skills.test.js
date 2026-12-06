@@ -1659,3 +1659,17 @@ test('restoring skill B preserves a draft and its skill A, and moves the caret t
     assert.equal(f.window.getSelection().getRangeAt(0).root, f.input);
   }
 });
+
+test('队友来访：补回车也过闸——第一次回车后提交条件不再满足（分身已改、旧会话已撤销），不补回车并清掉输入框残留', async () => {
+  const f = stopSenderFixture({ phase: 'ack' });
+  f.context.ack = async () => null; // 一直等不到开工确认：原本会补回车
+  f.setRunning(false);
+  let valid = true;
+  const write = f.manager.writeToSession;
+  f.manager.writeToSession = (sid, data) => { write(sid, data); if (data === '\r') { valid = false; f.setText('残留的原问题'); } };
+  const result = await f.sender.sendToPty('test', 'teammate question body', 'codeagent', { requireReady: true, shouldSubmit: () => valid });
+  assert.equal(f.writes.filter(row => row.data === '\r').length, 1, '只有第一次回车，没有补回车');
+  assert.equal(result.stopped, true);
+  assert.equal(result.cleared, true, '清掉了输入框残留');
+  assert.ok(f.writes.some(row => row.data === '\x15'), '用 Ctrl+U 清空输入框');
+});

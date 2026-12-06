@@ -372,7 +372,12 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
   // 委托任务本地执行器（PR3，2026-12-03）：由主进程注入，与 askQueue 完全隔离，仅在本人显式审批后拉起可见本地 CodeAgent 会话。
   taskRunner = null,
   // 本机知识检索器（PR A，2026-12-03）：由主进程注入，复用 session-search 与 hub-memory，只读受控超时与强脱敏。
-  localKnowledge = null } = {}) {
+  localKnowledge = null,
+  // 团队 tab v2（2026-12-06）：队友层挂在同一 HTTP 端口上；mateHandler() 返回 /mate/v1/* 的处理函数，mateWantsListen() 为真时没有旧团队也要监听。
+  mateHandler = null, mateWantsListen = () => false,
+  // 团队 tab v2：旧团队整体停用（负责人定）——不收信、不自动代答、不执行委托、不对外提供旧名片与动态、不响应旧邀请，
+  // 只保留本机旧名册供「团队」页展示「需要重新邀请」，以及给队友层承载同一个内网端口。
+  legacyPassive = false } = {}) {
   const quietEmit = (type, data) => { if (type !== 'event') emit(type, data); };
   const quietNotify = () => {};
   const useHttp = transport ? transport === 'http' : !shareTools;
@@ -403,7 +408,7 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
   const clearLeaveGrace = () => {
     if (leaveGraceTimer) { timers.clearTimeout(leaveGraceTimer); leaveGraceTimer = null; }
   };
-  const shouldListen = () => useHttp && isEnabled() && !load().listenPaused && load().crews.length > 0;
+  const shouldListen = () => useHttp && isEnabled() && !load().listenPaused && ((!legacyPassive && load().crews.length > 0) || !!mateWantsListen());
 
   function validId(id) {
     if (idOk(id)) return true;
@@ -632,6 +637,7 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
     now,
     logger,
     authLookup: crewId => {
+      if (legacyPassive) return null;
       const c = crewOf(crewId);
       if (c) return { token: seal.crewAuthToken(c.key), dir: myDir(crewId) };
       const leftTok = leftTokenOf(crewId);
@@ -639,13 +645,15 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
       return null;
     },
     inviteLookup: inviteId => {
+      if (legacyPassive) return null;
       for (const c of load().crews) {
         const hit = (c.invites || []).find(v => v && v.inviteId === inviteId && v.authToken && liveInvite(v));
         if (hit) return { token: hit.authToken, file: path.join(privateMailbox, 'invites', inviteId + '.bin') };
       }
       return null;
     },
-    onHello: req => handleHello(req),
+    onHello: req => (legacyPassive ? Promise.resolve({ ok: false, error: 'disabled' }) : handleHello(req)),
+    mateHandler,
   }) : null;
   const myPort = () => (httpServer ? (httpServer.status().port || (lanHttp.portOk(httpPort) ? Number(httpPort) : 0)) : 0);
   async function ensureHttpListening() {
@@ -2013,6 +2021,7 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
 
   // ---------- 轮询 ----------
   async function pollOnce({ manual = false } = {}) {
+    if (legacyPassive) return;
     if (polling || !isEnabled() || !box()) return;
     polling = true;
     try {
@@ -2277,6 +2286,7 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
   function start() {
     if (started) return;
     started = true;
+    if (legacyPassive) { if (shouldListen()) ensureHttpListening().catch(() => {}); return; }
     const s = load();
     pruneLeftTokens(s);
     recoverTasksOnStart();
@@ -3403,7 +3413,7 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
   }
 
   let firewallRun = null;
-  const handlers = {
+  const allHandlers = {
     snapshot: () => snapshot(),
     'material-info': () => loadMaterialIndex(true).then(() => ({ ok: true, info: materialInfoNow() })),
     'detect-share': req => detectShare(req),
@@ -3464,7 +3474,21 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
       return pollOnce({ manual: true }).then(() => ({ ok: true }));
     },
   };
-  return { start, stop, setEnabled, ready, handlers, snapshot, pollOnce, publishAll, _state: () => load() };
+  // 队友层用到的旧团队信息（只读）：本机地址、端口、旧团队名册与钥匙（旧成员迁移握手用）。
+  const mateBridge = {
+    ready: (force = false) => ((force || shouldListen()) ? ensureHttpListening() : Promise.resolve(httpServer ? httpServer.status() : { listening: false, port: 0 })),
+    listening: () => !!(httpServer && httpServer.status().listening),
+    meId, myIp, myPort, useHttp, activeHttpReqs,
+    crews: () => load().crews.filter(c => c && validId(c.id) && !c.left).map(c => ({
+      id: c.id, name: c.name, key: c.key,
+      members: (c.members || []).filter(m => m && validId(m.id) && !m.left).map(m => ({ id: m.id, nick: m.nick || '', ip: m.ip || '', port: peerPort(m), caps: Array.isArray(m.caps) ? m.caps.slice() : null, ver: m.ver || '', joinedAt: Number(m.joinedAt) || 0 })),
+    })),
+  };
+  // 团队 tab v2：旧团队停用后，本地界面入口只留只读快照；拉旧信、代答、委托、改名册等一律拒绝（审核第二轮）。
+  const handlers = legacyPassive
+    ? Object.fromEntries(Object.keys(allHandlers).map(k => [k, k === 'snapshot' ? allHandlers[k] : () => ({ ok: false, state: 'legacy-off', error: '旧团队已停用，请在「团队」页用邀请加队友' })]))
+    : allHandlers;
+  return { start, stop, setEnabled, ready, handlers, snapshot, pollOnce, publishAll, mateBridge, _state: () => load() };
 }
 
 module.exports = { createCrewService, classify, parseCommand, strictest, insideRoot, crewOutboundGuard, normalizeBlockedTerms, isDangerousAnswerDir, crewIpRank, INTENT_LABEL, DEFAULT_RULES, RULES_VERSION, LOCAL_CAPS };

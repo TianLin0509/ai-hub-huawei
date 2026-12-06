@@ -348,8 +348,10 @@ function claudePermissionModeArg(opts = {}) {
 // 它在工作目录之外，默认权限模式下每次都会弹 Read 审批（2026-09-26 真实 haiku 实测）。
 // --add-dir 只让读取免审批，写入仍按原权限模式；恢复时会带回已持久化的 addDirs，所以去重。
 // PTY（默认）、原生（回退）和 PTY 内重启三条启动路径都要带上。
-function claudeNativeAddDirs(requested) {
+function claudeNativeAddDirs(requested, { hubDirs = true } = {}) {
   const dirs = Array.isArray(requested) ? requested.filter(Boolean).map(String) : [];
+  // 队友来访会话（团队 tab v2）不附加本机聊天记录与项目档案目录：来信是队友的资料，不该顺手读到本机其他会话。
+  if (!hubDirs) return dirs;
   const transcriptDir = require('./data-dir').getHubTranscriptDir();
   // 负责人群的项目档案（2026-10-23）同在工作目录之外，负责人与成员都要读。
   const briefDir = path.join(require('./data-dir').getHubDataDir(), 'orchestration', 'project-briefs');
@@ -415,7 +417,7 @@ function createNativeClaudeDriver(id, kind, opts, cwd, env, legacy) {
   // 「只允许改工作目录内的文件」（core/workspace-guard.js）：hook 只写进本次启动的叠加文件。
   const shared = require('./agent-user-context').claudeSharedConfig(env, hubDataDir);
   const guard = require('./workspace-guard').settingsOverlay(kind, opts, { sessionId: id, cwd, configDir: env.CLAUDE_CONFIG_DIR, env,
-    addDirs: [...claudeNativeAddDirs(opts.addDirs), ...(shared.autoMemoryDirectory ? [String(shared.autoMemoryDirectory)] : [])] });
+    addDirs: [...claudeNativeAddDirs(opts.addDirs, { hubDirs: opts.purpose !== 'teammate-visitor' }), ...(shared.autoMemoryDirectory ? [String(shared.autoMemoryDirectory)] : [])] });
   const settingsFile = prepareClaudeSettingsOverlay(settings, {
     directory: path.join(hubDataDir, 'native-agent-settings'), sessionId: id + '-' + require('crypto').randomUUID(),
     overrides: { ...shared, ...(guard ? { hooks: require('./workspace-guard').mergeHooks(shared.hooks, guard.hooks) } : {}),fastMode: !legacy && shouldUseClaudeFastSettings(cv, opts),
@@ -432,7 +434,7 @@ function createNativeClaudeDriver(id, kind, opts, cwd, env, legacy) {
     permissionMode: (opts.autonomous === true ? null : claudeSessionPermission(opts)) || 'bypassPermissions',
     appendSystemPromptFile: opts.appendSystemPromptFile, systemPromptFile: opts.systemPromptFile,
     disableSlashCommands: opts.disableSlashCommands === true, noChrome: opts.claudeNoChrome === true, tools: opts.claudeTools, settingsFile,
-    addDirs: claudeNativeAddDirs(opts.addDirs), settingSources: opts.settingSources,
+    addDirs: claudeNativeAddDirs(opts.addDirs, { hubDirs: opts.purpose !== 'teammate-visitor' }), settingSources: opts.settingSources,
     mcpConfigPaths: mcp.configPaths || [], strictMcpConfig: mcp.profile !== 'full' });
   const journal = new NativeAgentJournal({ directory: path.join(hubDataDir, 'native-agent-submissions'), sessionId: id });
   const fixture = process.env.CLAUDE_HUB_CLAUDE_STREAM_FIXTURE;
@@ -525,7 +527,7 @@ function buildClaudePtyLaunch(id, kind, opts, cwd, env, cv) {
   try { cliTheme = require('./cli-coldwhite-theme').ensureClaudeTheme(env, opts.hubUiTheme); }
   catch (error) { console.warn('[CLI theme] Claude:', error.message); }
   const connection = require('./claude-connection-settings').connectionSettings({ values: cv, env, model: opts.model, cwd });
-  const guard = require('./workspace-guard').settingsOverlay(kind, opts, { sessionId: id, cwd, addDirs: claudeNativeAddDirs(opts.addDirs), configDir: env.CLAUDE_CONFIG_DIR, env });
+  const guard = require('./workspace-guard').settingsOverlay(kind, opts, { sessionId: id, cwd, addDirs: claudeNativeAddDirs(opts.addDirs, { hubDirs: opts.purpose !== 'teammate-visitor' }), configDir: env.CLAUDE_CONFIG_DIR, env });
   const settingsFile = prepareClaudeSettingsOverlay(settings, {
     directory: path.join(hubDataDir, 'native-agent-settings'), sessionId: id + '-' + require('crypto').randomUUID(),
     overrides: { ...(guard || {}), fastMode: fast, skipDangerousModePermissionPrompt: true, ...(cliTheme ? { theme: cliTheme } : {}),
@@ -538,7 +540,7 @@ function buildClaudePtyLaunch(id, kind, opts, cwd, env, cv) {
     permissionMode: claudeSessionPermission(opts) || 'bypassPermissions',
     appendSystemPromptFile: opts.appendSystemPromptFile, systemPromptFile: opts.systemPromptFile,
     disableSlashCommands: opts.disableSlashCommands === true, noChrome: opts.claudeNoChrome === true, tools: opts.claudeTools, settingsFile,
-    addDirs: claudeNativeAddDirs(opts.addDirs), settingSources: opts.settingSources,
+    addDirs: claudeNativeAddDirs(opts.addDirs, { hubDirs: opts.purpose !== 'teammate-visitor' }), settingSources: opts.settingSources,
     mcpConfigPaths: mcp.configPaths || [], strictMcpConfig: mcp.profile !== 'full' });
   const { findNativeClaudeHistory } = require('./claude-native-history');
   const isUuid = value => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(value || ''));
@@ -777,7 +779,10 @@ function buildCodeAgentPtyLaunch(id, kind, opts, cwd, env, config, auth = null, 
     }
   }
   if (EFFORTS.includes(opts.effort)) args.push('--effort', opts.effort);
-  const permissionMode = require('./permission-modes').normalize('codeagent', opts.permissionMode) || 'bypassPermissions';
+  // 队友来访会话只读档（规格修订 5）：第二层用 CLI 自带的计划模式（不能写文件、不能执行命令），不读分身或主页的权限档。
+  const visitorRo = require('./teammates/visitor-guard').visitorReadonly(opts);
+  const permissionMode = visitorRo ? require('./teammates/visitor-guard').READONLY_PERMISSION
+    : require('./permission-modes').normalize('codeagent', opts.permissionMode) || 'bypassPermissions';
   args.push('--permission-mode', permissionMode);
   if (opts.appendSystemPromptFile) args.push('--append-system-prompt-file', String(opts.appendSystemPromptFile));
   // ~/.cac.json、工作目录 .mcp.json、local 作用域里登记的，只读收集后写一份到 Hub 数据目录交给 --mcp-config，不改成员的配置文件。
@@ -790,7 +795,8 @@ function buildCodeAgentPtyLaunch(id, kind, opts, cwd, env, config, auth = null, 
   if (mcpPaths.length) args.push('--mcp-config', ...mcpPaths);
   if (mcp.profile !== 'full') args.push('--strict-mcp-config');
   syncCodeAgentProjectMcp(cwd, opts.purpose === 'company-assistant' ? mcpPaths[0] : bridge && !extraOnly ? null : opts.mcpConfigFile, hubDataDir);
-  const launchAddDirs = claudeNativeAddDirs(bridgeSettings ? [...claudeNativeAddDirs(opts.addDirs), ...(bridgeSettings.codeRoots || [])] : opts.addDirs);
+  const launchAddDirs = opts.purpose === 'teammate-visitor' ? claudeNativeAddDirs(opts.addDirs, { hubDirs: false })
+    : claudeNativeAddDirs(bridgeSettings ? [...claudeNativeAddDirs(opts.addDirs, { hubDirs: opts.purpose !== 'teammate-visitor' }), ...(bridgeSettings.codeRoots || [])] : opts.addDirs);
   for (const dir of launchAddDirs) args.push('--add-dir', dir);
   // 「只允许改工作目录内的文件」（core/workspace-guard.js）：拦截 hook 写进本会话的启动设置文件（Hub 数据目录），
   // 不碰号的配置目录。有模型设置时同一份文件里一起写；没有时单独带一个只含 hook 的 --settings。
@@ -799,7 +805,11 @@ function buildCodeAgentPtyLaunch(id, kind, opts, cwd, env, config, auth = null, 
   try {
     if (settingsFile) writeCodeAgentLaunchSettings(hubDataDir, id, settingsModel, guard ? guard.hooks : null);
     else if (guard) { args.push('--settings', writeCodeAgentLaunchSettings(hubDataDir, id, '', guard.hooks)); guardSettings = true; }
-  } catch (error) { console.warn('[codeagent] 写工作目录限制失败：' + error.message); }
+  } catch (error) {
+    // 只读来访会话的守卫写不进去就不起会话（规格修订 5：挂不上守卫绝不回落到不设防）。
+    if (require('./workspace-guard').visitorReadonly(opts)) throw new Error('只读来访会话的守卫没能写入，不起会话：' + error.message);
+    console.warn('[codeagent] 写工作目录限制失败：' + error.message);
+  }
   let sessionId = null;
   let identity = [];
   if (opts.forkCCSessionId) {
@@ -823,6 +833,8 @@ function buildCodeAgentPtyLaunch(id, kind, opts, cwd, env, config, auth = null, 
     ({ args: launchArgs, dropped: droppedFlags } = caps.filterArgs(launchArgs, caps.readHelp(config.command)));
     if (droppedFlags.length) console.warn(`[codeagent] ${String(id || '').slice(0, 8)} 本机 CodeAgent 不认这些参数，已不传：${droppedFlags.join(' ')}`);
   } catch (error) { console.warn('[codeagent] 参数兼容检查出错，原样启动：' + error.message); launchArgs = [...identity, ...args]; droppedFlags = []; }
+  // 出口闸门（规格修订 5）：首次创建、休眠恢复、原地重拉都走到这里，兼容过滤之后再断言一次只读守卫仍在、能跑、目录合格；不满足就不起进程。
+  if (visitorRo) require('./teammates/visitor-guard').assertLaunch({ kind, opts, args: launchArgs, cwd, env, configDir: config.configDir, dataDir: hubDataDir });
   if (opts.codeagentPrefixFork?.newSessionId && launchArgs[launchArgs.indexOf('--resume') + 1] !== opts.codeagentPrefixFork.newSessionId) {
     throw Object.assign(new Error('当前 CodeAgent 未保留截断分支的恢复参数，未启动会话'), { code: 'CODEAGENT_PREFIX_RESUME_UNSUPPORTED' });
   }
@@ -894,6 +906,8 @@ function buildCodeAgentPtyLaunch(id, kind, opts, cwd, env, config, auth = null, 
   } catch { cliStartsWithIt = false; }
   const hasActiveSettings = !!(settingsFile && launchArgs.includes('--settings')) && !workspaceSanitizeFailed;
   return { cmd, sessionId, ...pin, requiresMenu: !!requestedModel && !hasActiveSettings && !cliStartsWithIt,
+    // 只读来访会话：真正把启动命令写进 PTY 的前一刻再过一遍同样的出口闸门（缩小检查与启动之间的时间差）。
+    ...(visitorRo ? { visitorRecheck: () => require('./teammates/visitor-guard').assertLaunch({ kind, opts, args: launchArgs, cwd, env, configDir: config.configDir, dataDir: hubDataDir }) } : {}),
     ...(cliStartsWithIt && !hasActiveSettings ? { menuSkippedSameAsCli: true } : {}),
     ...(resumeHistoryMissing ? { resumeHistoryMissing: true } : {}), ...(resumeWithoutIdentity ? { resumeWithoutIdentity: true } : {}), ...(marketMcpNotice ? { marketMcpNotice } : {}), model: requestedModel,
     // 按 bypass 档启动：第一次用这个档的配置目录会弹「Bypass Permissions mode」确认框，启动后自动选 Yes（见 _createSession）。
@@ -1903,6 +1917,8 @@ class SessionManager extends EventEmitter {
     if (opts?.id && this._deletedSessionIds?.has(opts.id)) {
       throw Object.assign(new Error('会话已删除，不再启动'), { code: 'session-deleted' });
     }
+    // 只读来访会话只能是挂得上只读守卫的种类（CodeAgent）：codex / gemini / kimi / deepseek 等后端不走守卫与出口闸门，在入口统一拦下。
+    { const vg = require('./teammates/visitor-guard'); if (vg.visitorReadonly(opts) && !vg.readonlyKindOk(kind)) throw Object.assign(new Error('只读来访会话只支持 CodeAgent，没有起会话'), { code: 'VISITOR_READONLY_GATE' }); }
     require('./feature-agent-choice').assertSessionKind(kind, opts);
     require('./company-ai-policy').assertKind(kind);
     // 群聊成员没有人盯着终端：权限模式只给用户自己开的会话，群聊（含从普通会话分支到群聊）一律走缺省旁路。
@@ -3297,6 +3313,9 @@ class SessionManager extends EventEmitter {
         ? { permissionMode: opts.permissionMode } : {}),
       // 「只允许改工作目录内的文件」（core/workspace-guard.js）：落盘后恢复、重启、原地重拉都沿用。
       ...(opts.workspaceGuard === true && require('./workspace-guard').supports(kind) ? { workspaceGuard: true } : {}),
+      // 队友来访会话的权限档：恢复、重启、原地重拉都沿用（只读档每次启动都重新挂守卫）。
+      ...(opts.purpose === 'teammate-visitor' && ['readonly', 'full'].includes(opts.visitorAccess) ? { visitorAccess: opts.visitorAccess } : {}),
+      ...(opts.purpose === 'teammate-visitor' && typeof opts.visitorFp === 'string' && opts.visitorFp ? { visitorFp: opts.visitorFp } : {}),
       // 记录经过 runtime 白名单归一化的 effort，让 resume / fork / relaunch
       // 沿用同一档位。不要直接存 opts.effort：否则非法 IPC 值虽然首次启动会
       // 回落，却会污染元数据并在后续恢复时再次扩散。
@@ -3777,7 +3796,17 @@ class SessionManager extends EventEmitter {
         watcher.dispose();
         if (debounceTimer) clearTimeout(debounceTimer);
         const s = this.sessions.get(id);
-        if (s && s.pty === ptyProcess) s.pty.write(cmd);
+        if (!s || s.pty !== ptyProcess) return;
+        if (agentPtyLaunch.visitorRecheck) {
+          try { agentPtyLaunch.visitorRecheck(); } catch (error) {
+            // 不通过就不启动：不写命令、关掉这个壳，原因留在本机提示与日志。
+            console.warn('[teammates] ' + error.message);
+            this.emit('session-notice', { sessionId: id, message: error.message, level: 'error' });
+            try { ptyProcess.kill(); } catch { /* 已退出 */ }
+            return;
+          }
+        }
+        s.pty.write(cmd);
       };
       const watcher = ptyProcess.onData(() => {
         if (sent) return;
@@ -5328,6 +5357,7 @@ ${treeKill}
     let isolation = isClaudeCli && !isCodeAgentKind(baseKind) ? buildGroupChatIsolationFlags(meetingId || autonomous) : '';
     let cmd;
     let relaunchBypass = false;
+    let visitorRecheck = null;
     if (isCodeAgentKind(runtimeKind)) {
       // 原地重拉开一个新的 CLI 进程（同 Claude）。它不认 --session-id，新身份要等 hook 上报：
       // 先清掉旧绑定并标记待绑定，否则新进程的 hook 会因 id 不同被当成外来会话丢弃。
@@ -5347,6 +5377,9 @@ ${treeKill}
         purpose: s.info && s.info.purpose,
         ...(s.info && s.info.permissionMode ? { permissionMode: s.info.permissionMode } : {}),
         ...(s.info && s.info.workspaceGuard === true ? { workspaceGuard: true } : {}),
+        // 来访会话的权限档随原地重拉带回；取不到时 visitor-guard 按只读处理。
+        ...(s.info && s.info.visitorAccess ? { visitorAccess: s.info.visitorAccess } : {}),
+        ...(s.info && s.info.visitorFp ? { visitorFp: s.info.visitorFp } : {}),
         codeagentModelPick: false,
       }, s.info && s.info.cwd, s.pty.options?.env || process.env, config, null, pool);
       s.codeagentSettingsActive = !!launch.settingsModel;
@@ -5361,6 +5394,7 @@ ${treeKill}
       }
       s.codeagentRelaunchNeedsMenu = launch.requiresMenu;
       relaunchBypass = launch.bypassLaunch === true;
+      visitorRecheck = launch.visitorRecheck || null;
       if (launch.permissionModeDropped) this.emit('session-notice', { sessionId, level: 'warning', persistent: true, noticeKind: 'blocking',
         message: codeAgentPermissionDroppedMessage(launch.permissionModeDropped) });
       if (launch.marketMcpNotice) this.emit('session-notice', { sessionId, level: 'warning', persistent: true, message: launch.marketMcpNotice });
@@ -5460,7 +5494,7 @@ ${treeKill}
         try { return scenes.applySceneLaunch('claude', { purpose: s.info.purpose }, { dataDir: getHubDataDir() }).addDirs || []; } catch { return []; }
       })();
       const guard = require('./workspace-guard').settingsOverlay(kind, s.info || {}, { sessionId, cwd: s.info && s.info.cwd,
-        addDirs: [...claudeNativeAddDirs(s.info && s.info.addDirs), ...sceneAddDirs], configDir: relaunchEnv.CLAUDE_CONFIG_DIR, env: relaunchEnv });
+        addDirs: [...claudeNativeAddDirs(s.info && s.info.addDirs, { hubDirs: !(s.purpose === 'teammate-visitor' || (s.info && s.info.purpose === 'teammate-visitor')) }), ...sceneAddDirs], configDir: relaunchEnv.CLAUDE_CONFIG_DIR, env: relaunchEnv });
       if (connection.env) {
         require('./claude-connection-settings').assertSettingsSupport(connection, require('./cli-capabilities').filterArgs('claude', ['--settings', 'overlay.json']).args);
         if (connection.notice) this.emit('session-notice', { sessionId, message: connection.notice, level: 'warning', persistent: true });
@@ -5500,7 +5534,7 @@ ${treeKill}
       const relaunchRules = this.hubRulesSystemPrompt(SessionManager.teamGuideOpts(s.info), s.info && s.info.purpose);
       if (s.info) s.info.hubRulesSystem = SessionManager.hubRulesRecord(relaunchRules);
       const rulesFlag = relaunchRules ? supportedClaudeFragment('--append-system-prompt-file', ` --append-system-prompt-file "${relaunchRules.file}"`) : '';
-      const addDirFlag = supportedClaudeFragment('--add-dir', claudeNativeAddDirs(s.info && s.info.addDirs).map(dir => ` --add-dir "${dir}"`).join(''));
+      const addDirFlag = supportedClaudeFragment('--add-dir', claudeNativeAddDirs(s.info && s.info.addDirs, { hubDirs: !(s.purpose === 'teammate-visitor' || (s.info && s.info.purpose === 'teammate-visitor')) }).map(dir => ` --add-dir "${dir}"`).join(''));
       const claudeModel = resolveClaudeLaunchModel(relaunchValues(), modelId);
       cmd = ` claude${claudeModel ? supportedClaudeFragment('--model', ' --model ' + quotePowerShellLiteral(claudeModel)) : ''}${effortFlag}${relaunchPermissionFlag}${supportedClaudeFragment('--settings', fastFlag)}${mcpFlag}${addDirFlag}${rulesFlag}${this._sceneRelaunchFlags(s, 'claude')}${supportedClaudeFragment('--settings', isolation)}\r\n`;
     } else if (deepseekClaude.isDeepSeekClaudeKind(kind)) {
@@ -5526,7 +5560,7 @@ ${treeKill}
           hubDataDir: getHubDataDir(),
         });
       const mcpFlag = compatibleClaudeMcpArgs(mcpPlan);
-      const addDirFlag = supportedClaudeFragment('--add-dir', claudeNativeAddDirs([]).map(dir => ` --add-dir "${dir}"`).join(''));
+      const addDirFlag = supportedClaudeFragment('--add-dir', claudeNativeAddDirs([], { hubDirs: !(s.purpose === 'teammate-visitor' || (s.info && s.info.purpose === 'teammate-visitor')) }).map(dir => ` --add-dir "${dir}"`).join(''));
       cmd = ` claude${supportedClaudeFragment('--model', ' --model ' + wire)}${effortFlag}${supportedClaudeFragment('--permission-mode', claudePermissionModeArg({ permissionMode: 'bypassPermissions' }))}${mcpFlag}${addDirFlag}${rulesFlag}${this._sceneRelaunchFlags(s, 'claude')}${supportedClaudeFragment('--settings', isolation)}\r\n`;
     } else if (kind === 'deepseek' || kind === 'deepseek-resume') {
       const mcpPlan = meetingId ? buildClaudeMeetingMcpArgs({
@@ -5547,6 +5581,14 @@ ${treeKill}
       ? require('./cli-capabilities').effortNotice(s.info?.effort || (deepseekClaude.isDeepSeekClaudeKind(kind) ? DEEPSEEK_CLAUDE_DEFAULT_EFFORT : 'max')) : '';
     const compatibilityMessage = [cliState.compatibilityNotice, effortMessage].filter(Boolean).join('；');
     if (compatibilityMessage) this.emit('session-notice', { sessionId, message: compatibilityMessage, level: 'warning' });
+    // 只读来访会话：原地重拉同样在写入启动命令前一刻再过一遍出口闸门，不通过就不启动（与构造阶段的检查一样抛出）。
+    if (visitorRecheck) {
+      try { visitorRecheck(); } catch (error) {
+        console.warn('[teammates] ' + error.message);
+        this.emit('session-notice', { sessionId, message: error.message, level: 'error' });
+        throw error;
+      }
+    }
     s.pty.write(cmd);
     // 原地重拉是新的 CLI 进程：记下启动时刻，旧进程留下的子任务据此显示「已中断」（R46 审查 P2-1）。
     // The relaunched CLI is a new process: record its start so subagents left by the old one show as interrupted.
@@ -5649,6 +5691,9 @@ ${treeKill}
       ...(info.autonomous !== undefined ? { autonomous: info.autonomous } : {}),
       ...(info.permissionMode ? { permissionMode: info.permissionMode } : {}),
       ...(info.workspaceGuard === true ? { workspaceGuard: true } : {}),
+      // 队友来访会话的权限档与分身指纹：执行器复用前核对、落盘后恢复与重启都靠它（getSession 返回的就是这份平铺对象）。
+      ...(info.visitorAccess ? { visitorAccess: info.visitorAccess } : {}),
+      ...(info.visitorFp ? { visitorFp: info.visitorFp } : {}),
       ...(info.effort !== undefined ? { effort: info.effort } : {}),
       ...(info.codexSpeedTier !== undefined ? { codexSpeedTier: info.codexSpeedTier } : {}),
       ...(info.geminiChatId !== undefined ? { geminiChatId: info.geminiChatId } : {}),

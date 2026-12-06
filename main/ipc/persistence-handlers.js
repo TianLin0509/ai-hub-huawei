@@ -37,6 +37,8 @@ const RESUME_META_FIELDS = [
   'autonomous',
   'permissionMode',
   'workspaceGuard',
+  'visitorAccess',
+  'visitorFp',
   'codexSpeedTier',
   'geminiChatId',
   'antigravityProfile',

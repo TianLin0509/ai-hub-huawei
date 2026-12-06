@@ -18,7 +18,9 @@ const MINE_LIMIT = 32 * 1024;
 const KEEP_VERSIONS = 5;
 const FETCH_TIMEOUT_MS = 10000;
 // 有自己固定人设和回复格式的内部会话不带通用规则。
-const SKIP_PURPOSES = new Set(['memory-dream', 'writing', 'hub-assistant', 'hub-photo-assistant', 'xresearch-research']);
+const SKIP_PURPOSES = new Set(['memory-dream', 'writing', 'hub-assistant', 'hub-photo-assistant', 'xresearch-research',
+  // 队友来访会话（团队 tab v2 规格修订 5）：不带本机用户的规则页内容，免得用户自己的规则被说给队友。
+  'teammate-visitor']);
 // 会话场景（scene-<id>，core/session-scenes.js）的系统提示自成一套，也不带通用规则
 const skipsHubRules = purpose => SKIP_PURPOSES.has(purpose) || /^scene-./.test(String(purpose || ''));
 const PREAMBLE = label => `以下是 AI Hub 默认带上的规则（${label}，可在 Hub 左侧「规则」页查看或关闭），作为默认工作方式，不覆盖用户本次的明确要求和项目规则。`;

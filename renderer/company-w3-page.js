@@ -272,7 +272,7 @@ function createCompanyW3Page({ document, window, ipcRenderer, closeOtherPanels =
   const onResize = () => place();
   async function open() {
     build(); closeOtherPanels();
-    for (const name of ['__companyRoomsHide', '__companyMeetingHide', '__assistantHide', '__wirelessHide', '__companyAssistantHide', '__companyForumHide', '__companyPptHide', '__companyAttendanceHide', '__profileHide', '__avatarHide',
+    for (const name of ['__companyRoomsHide', '__companyMeetingHide', '__assistantHide', '__wirelessHide', '__companyAssistantHide', '__companyForumHide', '__companyPptHide', '__companyAttendanceHide', '__profileHide', '__avatarHide', '__teammatesHide',
       '__rulesHide', '__writingHide', '__xresearchHide', '__studyHide', '__ranHide']) window[name]?.();
     window.setShellNavActive?.('company-w3');
     page.hidden = false; document.body.classList.add('company-w3-page-open'); place();

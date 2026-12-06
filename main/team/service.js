@@ -1280,6 +1280,14 @@ function createTeamService(deps) {
 
   async function invoke(callerSid, action, args = {}) {
     if (!safeSid(callerSid) || !sessionManager.getSession(callerSid)) throw Error('调用者不是本 Hub 的会话（缺 CLAUDE_HUB_SESSION_ID）');
+    // 队友来访会话（团队 tab v2）：来信是队友的资料，不能借它组队、发话或建会话（与 hub 命令同一条规则）。
+    if (sessionManager.getSession(callerSid)?.purpose === 'teammate-visitor') throw Error('队友来访会话不能使用组队命令');
+    // 防成环（审核第三轮②）：由队友回复触发、还没结束的那一回合，组队入口与 hub 命令共用同一限制——不能建会话、派任务、发话。
+    if (['propose', 'send', 'restart'].includes(action)) {
+      let locked = false;
+      try { locked = !!(deps.teammates ? deps.teammates() : global.__teammates)?.isLocked?.(callerSid); } catch { locked = false; }
+      if (locked) throw Error('这一回合是由队友的回复或状态通知触发的，不能组队、派任务或给别的会话发话；需要用户本人发话后再操作');
+    }
     switch (action) {
       case 'status': return status(callerSid);
       case 'accounts': return accounts();

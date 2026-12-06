@@ -228,7 +228,25 @@ function registerPromptSubmitIpc(ipcMain, deps) {
     logger,
     ...(deps.busyQueuedOptions || {}),
   });
+  // 每条提交（按 clientSubmissionId）的最新回执状态：给按稳定编号重试的内部投递（团队 tab v2 回送）核对「到底进没进去」。
+  const receiptStatus = new Map();
+  // 团队 tab v2：用户本人从输入框发的那一句，等它逐字确认开始（confirmed）才解除「队友回复触发的回合不能再问队友 / 转送」（审核第三轮②）。
+  const pendingUnlock = new Map();
+  // 值是提交那一刻会话上那把锁的代次：确认开始时只解开这一代，之后新上的锁不受影响（审核第四轮②）。
+  const unlockIfMine = (key, sid) => {
+    if (!pendingUnlock.has(key)) return;
+    const gen = pendingUnlock.get(key);
+    pendingUnlock.delete(key);
+    try { global.__teammates?.userSpoke?.(sid, gen); } catch { /* 团队功能没启动 */ }
+  };
   const receipts = new PromptSubmissionReceipts(payload => {
+    if (payload?.sessionId && payload.clientSubmissionId) {
+      const key = payload.sessionId + '|' + payload.clientSubmissionId;
+      receiptStatus.delete(key); receiptStatus.set(key, payload.status);
+      if (receiptStatus.size > 2000) receiptStatus.delete(receiptStatus.keys().next().value);
+      if (payload.status === 'confirmed') unlockIfMine(key, payload.sessionId);
+      else if (['failed', 'stopped', 'content-mismatch'].includes(payload.status)) pendingUnlock.delete(key);
+    }
     if (['confirmed', 'content-mismatch'].includes(payload?.status)) busyQueued.resolve(payload.sessionId, payload.clientSubmissionId);
     try { sendToRenderer('session:prompt-receipt', payload); }
     catch (error) { logger.warn('[prompt-submit] receipt broadcast failed:', error && error.message); }
@@ -611,6 +629,13 @@ function registerPromptSubmitIpc(ipcMain, deps) {
     const session = sessionManager.getSession(request?.sessionId);
     // 续跑类发送（错误提示「重启并重发」等，2-2 统一认领）：带 resumeLease 的先取会话短租约，
     const claims = request?.resumeLease ? require('../../core/auto-resume/claims') : null;
+    const unlockKey = request?.fromComposer === true && !request.resumeLease && request.clientSubmissionId
+      ? request.sessionId + '|' + String(request.clientSubmissionId).slice(0, 160) : '';
+    if (unlockKey) {
+      let gen = null;
+      try { gen = global.__teammates?.lockGen?.(request.sessionId) ?? null; } catch { gen = null; }
+      if (gen !== null) { pendingUnlock.set(unlockKey, gen); if (pendingUnlock.size > 200) pendingUnlock.delete(pendingUnlock.keys().next().value); }
+    }
     let lease = null;
     if (claims) {
       lease = claims.claimSession(require('../../core/data-dir').getHubDataDir(), request.sessionId, String(request.resumeLease), { note: 'send-prompt' });
@@ -627,6 +652,9 @@ function registerPromptSubmitIpc(ipcMain, deps) {
       // 只认用户本人从输入框发的（fromComposer）；助理、续跑、重发这类程序化发送不算。
       if (request?.fromComposer === true) { try { event?.sender?.send?.('newbie-hints:prompt-sent', { hubSessionId: request.sessionId, kind: session?.kind || '' }); } catch { /* 只影响新用户提示 */ } }
     }
+    // 团队 tab v2：只有用户本人从输入框发出的这一句（fromComposer，且已提交）才解除「队友回复触发的那一回合不能再问队友」；
+    // 改名同步、续跑重发、助理等程序化发送都不算（审核第二轮⑦）。
+    if (unlockKey && result?.notSent) pendingUnlock.delete(unlockKey);
     return result;
   });
   function startScreenNote(sessionId) {
@@ -765,6 +793,7 @@ function registerPromptSubmitIpc(ipcMain, deps) {
   return {
     submitPrompt,
     resendAfterModelSwitch,
+    submissionStatus: (sessionId, clientSubmissionId) => receiptStatus.get(sessionId + '|' + clientSubmissionId) || null,
     isAssistantSubmissionPending:sessionId=>assistantSubmissions.has(sessionId),
     dispose() {
       drafts.closeSharedDraftStore();

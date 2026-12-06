@@ -1,6 +1,6 @@
 {
   "name": "ai-hub-community",
-  "version": "5.6.250",
+  "version": "5.6.251",
   "description": "Local multi-agent desktop workspace using your own AI accounts",
   "main": "main-bootstrap.js",
   "scripts": {
@@ -97,6 +97,7 @@
       "core/dsh-card-reminder.mjs",
       "scripts/ppt-doctor-extract.ps1",
       "scripts/hub-workspace-guard.ps1",
+      "scripts/hub-visitor-guard.ps1",
       "claude-wx.ico",
       "core/claude-fast-settings.json",
       "core/claude-subscription-fast-settings.json",

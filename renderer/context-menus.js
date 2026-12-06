@@ -73,6 +73,13 @@ function createSessionContextMenuController({
       && !SPECIAL_SESSIONS.has(session.purpose)
       && isAiKind(String(session.kind || '').replace(/-resume$/, ''));
   const canReference = session => typeof copyText === 'function' && referenceableRows([session]).length > 0;
+  // 团队 tab v2「设为团队分身」：团队功能可用（左栏「团队」按钮已显示）且是 AI 会话才给，终端不给。
+  const teammatesAvailable = () => {
+    const btn = typeof document?.getElementById === 'function' ? document.getElementById('btn-teammates') : null;
+    return !!btn && !btn.hidden && btn.style?.display !== 'none';
+  };
+  const canBeMateAvatar = session => !!session && !session.readOnly && !isBackgroundPurpose(session.purpose)
+    && isAiKind(String(session.kind || '').replace(/-resume$/, '')) && teammatesAvailable();
 
   function open(sessionId, x, y) {
     contextMenuSessionId = sessionId;
@@ -169,6 +176,8 @@ function createSessionContextMenuController({
     const childBtn = contextMenuEl.querySelector('[data-action="create-child"]');
     // 休眠的负责人不给这一项：挂成员要负责人醒着收通知，先点开它叫醒再来。
     if (childBtn) childBtn.style.display = session && !meeting && session.status !== 'dormant' && typeof window !== 'undefined' && window.__teamUi?.isLead?.(sessionId) ? '' : 'none';
+    const mateAvatarBtn = contextMenuEl.querySelector('[data-action="mate-avatar"]');
+    if (mateAvatarBtn) mateAvatarBtn.style.display = !meeting && canBeMateAvatar(session) ? '' : 'none';
     const joinGroupBtn = contextMenuEl.querySelector('[data-action="join-group"]');
     if (joinGroupBtn) {
       joinGroupBtn.style.display = session && !meeting && forkUi && session.purpose !== 'xresearch-research' ? '' : 'none';
@@ -203,6 +212,20 @@ function createSessionContextMenuController({
 
         if (action === 'create-child') {
           window.LaunchCenter?.openSubSession?.(sid);
+          return;
+        }
+
+        if (action === 'mate-avatar') {
+          if (meeting || !canBeMateAvatar(session)) return;
+          showForkToast(document, '正在设为团队分身…');
+          try {
+            const result = await ipcRenderer.invoke('teammates:avatar-from-session', { sessionId: sid });
+            if (!result?.ok) { showNotice('设为团队分身失败：' + (result?.error || result?.message || '请稍后重试')); return; }
+            const name = result.avatar?.name || session.title || '分身';
+            showForkToast(document, `已设为团队分身「${name}」，可在「团队」页修改说明`);
+          } catch (error) {
+            showNotice('设为团队分身失败：' + (error?.message || String(error)));
+          }
           return;
         }
 
