@@ -140,6 +140,8 @@
   color: var(--turn-meta-fg);
   font: 9px/1.7 Consolas, ui-monospace, monospace;
 }
+/* 中文词不从中间断开、末行不留孤字：不再出现「Esc 关 / 闭」两行（2026-12-06） */
+.launch-center-shortcuts { word-break: keep-all; text-wrap: pretty; }
 .launch-center-pages { min-width: 0; min-height: 0; display: flex; }
 .launch-center-panel { min-width: 0; min-height: 0; flex: 1; flex-direction: column; }
 .launch-center-panel:not([hidden]) { display: flex; }

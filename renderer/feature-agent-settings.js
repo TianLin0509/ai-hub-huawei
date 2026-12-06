@@ -17,10 +17,10 @@
     .fa-row { display:grid; grid-template-columns:minmax(150px,1fr) 96px 186px minmax(0,1.5fr) 66px; align-items:center; gap:8px; padding:4px 0; border-bottom:1px solid var(--border-subtle,#dfe3ea); }
     .fa-row label { font-size:13px; margin:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
     .fa-row select { width:100%; min-width:0; height:32px; padding:0 7px; color:var(--text-primary,#242a33); background:var(--bg-input,#fff); border:1px solid var(--border-subtle,#dfe3ea); border-radius:6px; font:12px 'Microsoft YaHei',sans-serif; }
-    .fa-revert { border:0; background:transparent; color:var(--brand,#3478f6); cursor:pointer; padding:2px 2px; white-space:nowrap; font:12px 'Microsoft YaHei',sans-serif; }
+    .fa-revert { border:0; background:transparent; color:var(--brand-text,var(--brand,#3478f6)); cursor:pointer; padding:2px 2px; white-space:nowrap; font:12px 'Microsoft YaHei',sans-serif; }
     .fa-revert:disabled { color:var(--text-secondary); cursor:default; }
     .fa-entry { flex:none; max-width:220px; overflow:hidden; text-overflow:ellipsis; }
-    .fa-reset,.fa-entry { border:0; border-radius:5px; color:var(--brand,#3478f6); background:transparent; padding:5px 6px; cursor:pointer; white-space:nowrap; font:12px 'Microsoft YaHei',sans-serif; }
+    .fa-reset,.fa-entry { border:0; border-radius:5px; color:var(--brand-text,var(--brand,#3478f6)); background:transparent; padding:5px 6px; cursor:pointer; white-space:nowrap; font:12px 'Microsoft YaHei',sans-serif; }
     .fa-row .fa-auto { display:block; font-size:11px; line-height:14px; color:var(--text-secondary,#5b6573); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
     .fa-row .fa-warning { grid-column:1/-1; color:var(--hw-amber,#966019); font-size:12px; }
     .fa-inline-warning { display:flex; align-items:center; gap:4px; margin:0 16px 6px; min-width:0; font:12px 'Microsoft YaHei',sans-serif; color:var(--hw-amber,#966019); }
@@ -60,11 +60,13 @@
       const models = backend?.models || [];
       const backendOptions = options.filter(o => o.available || o.value === cur.backend || o.reason);
       const defaultBackend = f.id === 'meeting' ? '默认·会议所选' : `默认（当前：${f.defaultText.split(' · ')[0]}）`;
-      const backendTitle = selected ? backend?.label || selected.kind : `默认（当前：${f.defaultText}）`;
+      // 公司版里部门 key 经 Claude Code 外壳跑（下拉值是 claude）：选中项如实写「部门 API key」，不只写外壳名（全新用户验收第 3 项）。
+      const viaKey = !!selected && (selected.kind === 'api-gateway' || selected.source === 'gateway');
+      const backendTitle = selected ? (viaKey ? `部门 API key（${backend?.label || 'Claude Code'} 外壳）` : backend?.label || selected.kind) : `默认（当前：${f.defaultText}）`;
       const stale = cur.model && !models.some(m => m.value === cur.model);
       const staleLabel = selected?.model ? `${selected.model}（${f.legacy ? '公司里用不了' : '不可用'}）` : '本机默认模型（公司里用不了）';
       return `<div class="fa-row" data-fa-row="${f.id}"><label for="fa-backend-${host.id}-${f.id}">${esc(f.label)}${!selected && f.auto ? `<span class="fa-auto" data-fa-auto title="${esc(f.defaultText)}">默认：${esc(f.defaultText)}（未检测到可用的 CodeAgent）</span>` : ''}${selected && f.routeText ? `<span class="fa-auto" data-fa-actual title="${esc(f.routeText)}">实际：${esc(f.routeText)}</span>` : ''}</label>
-        ${modeSelect(f)}<select data-fa-backend id="fa-backend-${host.id}-${f.id}" aria-label="${esc(f.label)}后端" title="${esc(backendTitle)}"><option value="" title="${esc(f.defaultText)}">${esc(defaultBackend)}</option>${backendOptions.map(b => `<option value="${esc(b.value)}"${b.value === cur.backend ? ' selected' : ''}${b.available ? '' : ' disabled'} title="${esc(b.reason || b.label)}">${esc(b.label)}${b.available ? '' : `（${esc(b.reason || '不可用')}）`}</option>`).join('')}</select>
+        ${modeSelect(f)}<select data-fa-backend id="fa-backend-${host.id}-${f.id}" aria-label="${esc(f.label)}后端" title="${esc(backendTitle)}"><option value="" title="${esc(f.defaultText)}">${esc(defaultBackend)}</option>${backendOptions.map(b => `<option value="${esc(b.value)}"${b.value === cur.backend ? ' selected' : ''}${b.available ? '' : ' disabled'} title="${esc(b.reason || b.label)}">${esc(viaKey && b.value === cur.backend ? `部门 API key（${b.label} 外壳）` : b.label)}${b.available ? '' : `（${esc(b.reason || '不可用')}）`}</option>`).join('')}</select>
         ${cur.backend === 'stats-only' ? `<select data-fa-model aria-label="${esc(f.label)}模型" disabled><option value="">不调模型</option></select>` : `<select data-fa-model aria-label="${esc(f.label)}模型"${selected && backend?.available ? '' : ' disabled'}><option value="">默认（当前：${esc(backend?.defaultModel || f.defaultText)}）</option>${stale || (f.legacy && !cur.model) ? `<option selected value="${esc(cur.model)}">${esc(staleLabel)}</option>` : ''}${models.map(m => `<option value="${esc(m.value)}"${m.value === cur.model ? ' selected' : ''}${m.unavailable ? ' disabled' : ''}>${esc(m.label || m.id)}</option>`).join('')}${backend?.allowCustom ? '<option value="__custom__">手填模型名…</option>' : ''}</select>`}
         ${selected ? '<button class="fa-reset" data-fa-reset type="button">恢复默认</button>' : ''}${f.warning ? `<span class="fa-warning" role="status">${esc(f.warning)}</span>` : ''}${gatewayExtras(f, backend, features.length)}${customBox(backend)}</div>`;
     }).join('') + footer(features, host);
@@ -190,6 +192,18 @@
     } catch (error) { msg.textContent = error.message; }
     finally { btn.disabled = false; }
   }
+  // 预热：某个功能的「⚙」入口第一次露出来（用户打开了这个页面或面板）时，请主进程在后台拉起模型代理、等模型目录，
+  // 首问就不用多等 8–18 秒；同一行 5 分钟内只预热一次。入口一直藏着（页面没打开）时不预热，Hub 启动时也不预热。
+  const warmedAt = new Map();
+  const warm = id => {
+    const feature = String(id || '').split(',')[0];
+    if (!feature || Date.now() - (warmedAt.get(feature) || 0) < 5 * 60 * 1000) return;
+    warmedAt.set(feature, Date.now());
+    void ipcRenderer.invoke('feature-runtime:warm', { feature }).catch(() => {});
+  };
+  const visibility = typeof IntersectionObserver === 'function'
+    ? new IntersectionObserver(list => { for (const e of list) if (e.isIntersecting) warm(e.target.dataset.featureAgent); }) : null;
+  const watchVisible = b => { try { visibility?.observe(b); } catch { /* 老环境没有 IntersectionObserver：不预热 */ } };
   // 合并短时间内的多次重取（多个入口同时挂上）；至少隔 5 秒。
   let reloadTimer = null, reloadedAt = 0;
   function reloadSoon() {
@@ -282,9 +296,11 @@
         b = document.createElement('button'); b.type = 'button'; b.className = 'fa-entry'; b.dataset.featureAgent = id;
         b.title = '选择这个功能使用的 Agent 与模型'; head.append(b);
         reloadSoon(); // 页面刚打开：路线可能已变（降级到期、模型目录到了），取一次新的
+        watchVisible(b);
       }
       const f = state?.features.find(f => f.id === id.split(',')[0]);
-      const shown = f?.choice ? (f.options || []).find(o => o.value === f.current?.backend)?.label || state.backends.find(b => b.kind === f.choice.kind)?.label || f.choice.kind : '';
+      const shown = !f?.choice ? '' : (f.choice.kind === 'api-gateway' || f.choice.source === 'gateway') ? '部门 API key'
+        : (f.options || []).find(o => o.value === f.current?.backend)?.label || state.backends.find(b => b.kind === f.choice.kind)?.label || f.choice.kind;
       // 入口写实际路线（5.6.241 用户反馈：写存下的兜底外壳会误导）。问问 Hub 面板自己报的路线（data-route-label，含一问一答实际用的引擎）优先，
       const route = head.dataset.routeLabel ? { label: head.dataset.routeLabel, title: head.dataset.routeTitle || head.dataset.routeLabel, panel: true } : f?.route || null;
       const label = route ? `⚙ ${route.label}` : f?.choice ? `⚙ ${shown}` : '⚙ Agent';

@@ -19,7 +19,7 @@ function createConciseView({ document, storage, getSession, isRelevant = () => t
     // 只作用于打开了「简洁」的会话的卡片（带 data-session-id）；一个都没开时第一条是不命中任何卡片的占位规则。
     const sel = [...on].flatMap(id => [`.turn-card[data-session-id="${quote(id)}"].team-notice`, `.turn-card[data-session-id="${quote(id)}"].no-update`]).join(',');
     style.textContent = `${sel || '.turn-card.concise-view-none'}{display:none}`
-      + '.concise-toggle{white-space:nowrap;flex:none;width:auto;padding:0 8px}.concise-toggle[aria-pressed="true"]{color:var(--hw-brand,#3478f6);border-color:var(--hw-brand,#3478f6)}';
+      + '.concise-toggle{white-space:nowrap;flex:none;width:auto;padding:0 8px;color:var(--hw-text-1,var(--fg-strong))}.concise-toggle[aria-pressed="true"]{color:var(--hw-brand,#3478f6);border-color:var(--hw-brand,#3478f6)}';
   }
   function sync(visible, area) {
     const session = getSession();

@@ -55,7 +55,24 @@
     if (controls) controls.before(link); else document.head.append(link);
   }
 
-  function hideNotice() { clearTimeout(noticeTimer); notice?.remove(); notice = null; }
+  function hideNotice() { clearTimeout(noticeTimer); notice?.remove(); notice = null; watchNoticeSpace(false); }
+
+  // 右下角提示避开右侧号池额度栏（2026-12-06）：原先固定离窗口右边 24px，正好压住额度栏底部的「打开账号页」。
+  // 额度栏显示时贴在它左边 12px；栏收起、展开或窗口变化时跟着挪。
+  let spaceObserver = null;
+  function placeNotice() {
+    if (!notice) return;
+    const panel = document.getElementById('account-quota-panel');
+    const rect = panel && !panel.hidden && panel.getClientRects?.().length ? panel.getBoundingClientRect() : null;
+    const right = rect && rect.width > 0 && rect.left < window.innerWidth ? Math.round(window.innerWidth - rect.left + 12) : 24;
+    notice.style.right = `${right}px`;
+  }
+  function watchNoticeSpace(on) {
+    if (!on) { window.removeEventListener?.('resize', placeNotice); spaceObserver?.disconnect(); spaceObserver = null; return; }
+    window.addEventListener?.('resize', placeNotice);
+    const panel = document.getElementById('account-quota-panel');
+    if (panel && typeof window.ResizeObserver === 'function') { spaceObserver = new window.ResizeObserver(placeNotice); spaceObserver.observe(panel); }
+  }
 
   function clearUnread() {
     write(current);
@@ -179,6 +196,7 @@
     notice.addEventListener('mouseenter', () => clearTimeout(noticeTimer));
     notice.addEventListener('mouseleave', () => { noticeTimer = setTimeout(hideNotice, NOTICE_MS); });
     document.body.appendChild(notice);
+    placeNotice(); watchNoticeSpace(true);
   }
 
   function showBanner() {

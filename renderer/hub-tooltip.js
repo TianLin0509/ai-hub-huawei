@@ -7,7 +7,10 @@
 // 用 registerRich(selector, el => Node|null) 提供卡片节点（比如账号卡片的「测到 Claude」按钮）。
 
 const SHOW_DELAY = 350;
-const HIDE_DELAY = 150;
+// 2026-12-06：收起宽限 150ms → 220ms（移向卡片途中不消失）；卡片已开着时移到相邻按钮，60ms 后直接换内容，
+// 中间不先收起再等 350ms，避免一闪一闪。
+const HIDE_DELAY = 220;
+const WARM_DELAY = 60;
 const KV = /^([^：:\n]{1,8})[：:]\s*(.+)$/;
 
 // 纯函数，单测直接测：把多行提示拆成 标题 / 两列 / 普通行。
@@ -76,7 +79,7 @@ function installHubTooltip(doc = globalThis.document, { win = globalThis.window,
     card.hidden = true;
     card.classList.remove('is-on');
   }
-  const scheduleHide = () => { clearTimeoutFn(hideTimer); hideTimer = setTimeoutFn(hideNow, HIDE_DELAY); };
+  const scheduleHide = () => { clearTimeoutFn(showTimer); clearTimeoutFn(hideTimer); hideTimer = setTimeoutFn(hideNow, HIDE_DELAY); };
 
   function fill(el) {
     card.textContent = '';
@@ -111,12 +114,15 @@ function installHubTooltip(doc = globalThis.document, { win = globalThis.window,
   }
 
   function show(el) {
-    if (!el.isConnected) return;
-    if (!fill(el)) return;
+    if (!el.isConnected) return false;
+    if (!fill(el)) return false;
     card.hidden = false;
     card.classList.remove('is-on');
     card.classList.toggle('is-hint', !!el.dataset?.hubTipFocus);
     const view = { width: doc.documentElement.clientWidth, height: doc.documentElement.clientHeight };
+    // 先回到左上角再量尺寸：上一次贴着右边缘时，残留的 left 会把卡片挤窄、量出来的宽度偏小，文字被迫多折行。
+    card.style.left = '0px';
+    card.style.top = '0px';
     const box = card.getBoundingClientRect();
     const pos = placement(el.getBoundingClientRect(), { width: box.width, height: box.height }, view, el.dataset?.tipSide || '');
     card.dataset.side = pos.side;
@@ -126,6 +132,7 @@ function installHubTooltip(doc = globalThis.document, { win = globalThis.window,
     el.setAttribute('aria-describedby', 'hub-tip');
     card.id = 'hub-tip';
     win?.requestAnimationFrame ? win.requestAnimationFrame(() => card.classList.add('is-on')) : card.classList.add('is-on');
+    return true;
   }
 
   function target(node) {
@@ -142,15 +149,20 @@ function installHubTooltip(doc = globalThis.document, { win = globalThis.window,
     const el = target(event.target);
     if (el === anchor) { clearTimeoutFn(hideTimer); return; }
     if (!el) { if (anchor) scheduleHide(); return; }
-    hideNow();
+    const warm = !card.hidden && !!anchor;
+    if (warm) {
+      // 卡片保持显示，只把上一个锚点还原，等新内容填进来。
+      clearTimeoutFn(showTimer); clearTimeoutFn(hideTimer);
+      anchor.removeAttribute('aria-describedby'); restore(anchor); anchor = null;
+    } else hideNow();
     if (el.hasAttribute('title')) {
       const text = el.getAttribute('title');
-      if (!text) return;
+      if (!text) { if (warm) hideNow(); return; }
       el.setAttribute('data-hub-tip', text);
       el.removeAttribute('title');
     }
     anchor = el;
-    showTimer = setTimeoutFn(() => { if (anchor === el) show(el); }, SHOW_DELAY);
+    showTimer = setTimeoutFn(() => { if (anchor === el && !show(el) && warm) { card.hidden = true; card.classList.remove('is-on'); } }, warm ? WARM_DELAY : SHOW_DELAY);
   }, true);
   doc.addEventListener('mouseout', event => {
     if (!anchor) return;

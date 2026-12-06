@@ -66,7 +66,7 @@ function createCodeAgentCardHint({ document, storage, isCodeAgentKind, channelCl
 #${HINT_ID} .cch-box { pointer-events: auto; display: flex; align-items: center; gap: 10px; padding: 6px 12px; border: 1px solid var(--border-subtle, #dfe3ea); border-radius: 8px;
   background: var(--surface-raised, #fff); color: var(--fg-muted, #5b6577); font-size: 12.5px; line-height: 1.5; }
 #${HINT_ID} .cch-text { flex: 1; min-width: 0; }
-#${HINT_ID} .cch-link { padding: 0 2px; border: 0; background: none; color: var(--brand, #3478f6); font: inherit; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+#${HINT_ID} .cch-link { padding: 0 2px; border: 0; background: none; color: var(--brand-text, var(--brand, #3478f6)); font: inherit; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
 #${HINT_ID} .cch-ack { flex: none; padding: 2px 10px; border: 1px solid var(--border-subtle, #dcd9e6); border-radius: 6px; background: transparent; color: inherit; font: inherit; cursor: pointer; }
 #${HINT_ID} .cch-ack:hover { background: var(--surface-sunken, #f3f4f7); }
 #terminal-panel.card-view-active:has(> #${HINT_ID}:not([hidden])) > #msg-overlay,

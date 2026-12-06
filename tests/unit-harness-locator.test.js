@@ -1348,3 +1348,21 @@ test('返工 r3：findCommand 的旧查找（定位中心不可用时）只有 I
   assert.equal(setup.findCommand('codeagent', env, 'linux'), null, '旧查找：IDE 壳不算');
   assert.equal(setup.findCommand('codeagent', env, 'win32'), null, '定位中心：IDE 壳不算');
 });
+
+test('启动时沿用上次存盘的结论：文件没动、1 小时内试跑过的候选不再起 --version（全新用户验收第 7 项）', async t => {
+  const sb = sandbox(t);
+  const exe = sb.native(path.join(sb.home, '.local', 'bin', 'kimi.exe'), '0.27.0');
+  const dataDir = sb.p('hub-data');
+  fs.mkdirSync(dataDir, { recursive: true });
+  const first = sb.locator({ dataDir });
+  assert.equal((await first.locate('kimi', { fresh: true, reason: 'startup' })).chosen.path, exe);
+  first.stop();
+  const before = sb.calls.length;
+  const second = sb.locator({ dataDir });
+  const r = await second.locate('kimi', { fresh: true, reason: 'startup' });
+  assert.equal(r.verdict, 'ok'); assert.equal(r.chosen.path, exe);
+  assert.equal(sb.calls.length, before, '重启后启动试跑沿用存盘结论');
+  const third = sb.locator({ dataDir });
+  await third.locate('kimi', { fresh: true, reason: 'open' });
+  assert.ok(sb.calls.length > before, '用户主动打开检测时照样真跑');
+});

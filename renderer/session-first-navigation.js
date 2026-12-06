@@ -73,6 +73,11 @@ function installSessionFirstNavigation(doc = globalThis.document) {
     clearClose();
     if (!pinned && !suppressed) { preview = true; render(); }
   };
+  // 悬停时序（2026-12-06）：鼠标只是从窗口左缘掠过时不弹出导航——在左缘停 120ms 才展开（离开即取消）；
+  // 点击、键盘聚焦仍立即展开。收起宽限从 180ms 放到 280ms，从导航移去分组展开条或弹层时不会半路收起。
+  const OPEN_INTENT_MS = 120, CLOSE_DELAY_MS = 280;
+  let openTimer = null;
+  const clearOpen = () => { win.clearTimeout(openTimer); openTimer = null; };
   const scheduleClose = () => {
     clearClose();
     if (pinned || !preview) return;
@@ -85,17 +90,20 @@ function installSessionFirstNavigation(doc = globalThis.document) {
       const groupOpen = !!rail.querySelector('.rail-group-menu:not([hidden])');
       if (inside || keyboardFocus || popoverOpen || groupOpen || rail.classList.contains('rail-editing')) return;
       preview = false; render();
-    }, 180);
+    }, CLOSE_DELAY_MS);
   };
   render();
-  trigger.addEventListener('pointerenter', () => { inside = true; showPreview(); });
-  trigger.addEventListener('pointerleave', () => { inside = false; scheduleClose(); });
+  trigger.addEventListener('pointerenter', () => {
+    inside = true; clearClose(); clearOpen();
+    openTimer = win.setTimeout(() => { openTimer = null; if (inside) showPreview(); }, OPEN_INTENT_MS);
+  });
+  trigger.addEventListener('pointerleave', () => { inside = false; clearOpen(); scheduleClose(); });
   trigger.addEventListener('focus', () => {
     if (returningFocus) return;
     suppressed = false; showPreview();
     if (trigger.matches(':focus-visible')) pin.focus({ preventScroll:true });
   });
-  trigger.addEventListener('click', () => setPinned(true));
+  trigger.addEventListener('click', () => { clearOpen(); setPinned(true); });
   rail.addEventListener('pointerenter', () => { inside = true; clearClose(); });
   rail.addEventListener('pointerleave', () => { inside = false; scheduleClose(); });
   rail.addEventListener('focusout', scheduleClose);

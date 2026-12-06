@@ -210,6 +210,8 @@ function resolve(dataDir, id, options = {}) {
   if (!kindAllowed(f, choice.kind)) return { choice, selected: null, warning: '此功能尚不支持该后端的受控只读执行，本次沿用默认。' };
   if (choice.kind === STATS_ONLY) return { choice, selected: { kind: STATS_ONLY, model: '' }, warning: '' };
   const backends = options.backends || catalog(dataDir, options);
+  if (companyEdition() && oneshot(f) && choice.kind === 'claude' && choice.source === 'gateway' && hasInterface(f.id)
+    && !backends.find(b => b.kind === 'claude' && b.available) && backends.find(b => b.kind === GATEWAY && b.available)) return { choice, selected: choice, warning: '' };
   const backend = backends.find(b => b.kind === choice.kind && b.available);
   const hit = backend?.models.find(m => !m.unavailable && (choice.source ? sameModel(m, choice) : m.id === choice.model) && (!choice.codeagentModelProvider || (m.provider || m.codeagentModelProvider) === choice.codeagentModelProvider));
   if (!backend || ((choice.model || choice.source) && !hit && !customCodeAgent(f, choice))) return { choice, selected: null, warning: '所选后端或模型当前不可用，本次沿用默认。' };
@@ -253,6 +255,12 @@ function backendsVersionNow() { return backendsVersion; }
 function set(dataDir, id, choice, options) {
   bumpBackends();
   const f = feature(id);
+  // 单次任务行（问问 Hub / 进展卡 / 来信 / 库地图）在公司版也能选部门 key（全新用户验收第 8 项）：和会话行一样传 api-gateway 时，
+  // 存成「Claude Code · 部门 API key · 模型」（库地图自动默认就是这种，兜底的一问一答照它跑）；接口方式按来源直接走部门 key。
+  if (choice && choice.kind === GATEWAY && oneshot(f) && companyEdition()) {
+    const gw = (options?.backends || catalog(dataDir, options)).find(b => b.kind === GATEWAY);
+    choice = { kind: 'claude', source: 'gateway', model: choice.model || gw?.defaultModel || '' };
+  }
   if (choice) {
     if (!kindAllowed(f, choice.kind) || (choice.model && !require('./model-id').isSafeModelId(choice.model))) throw new Error('请选择可用的后端和模型');
     if (choice.kind === STATS_ONLY) { routes.setFeaturePreference(dataDir, id, { kind: STATS_ONLY, model: '' }); return resolve(dataDir, id, options); }
@@ -265,7 +273,12 @@ function set(dataDir, id, choice, options) {
     const normalized = { kind: choice.kind, model: choice.model || '', ...(harness ? { source: choice.source, ...(choice.source === 'api' ? { profileId: choice.profileId } : {}) } : {}),
       ...require('./codeagent-model-choice').routeFields(choice), ...(custom ? { custom: true } : {}) };
     const backends = options?.backends || catalog(dataDir, options);
-    const b = backends.find(b => b.kind === normalized.kind && b.available);
+    // 单次任务行选「Claude Code · 部门 API key」：先走接口，不需要本机装 Claude Code；部门 key 可用、模型在它的清单里就收下。
+    const keyOnly = harness && oneshot(f) && normalized.kind === 'claude' && normalized.source === 'gateway' && hasInterface(f.id);
+    const gwRow = keyOnly && backends.find(r => r.kind === GATEWAY && r.available);
+    const claudeRow = keyOnly && backends.find(r => r.kind === 'claude');
+    const b = backends.find(b => b.kind === normalized.kind && b.available)
+      || (gwRow && claudeRow && (claudeRow.models || []).some(m => m.source === 'gateway' && !m.unavailable) ? claudeRow : null);
     if (normalized.kind === GATEWAY && !b) throw new Error(backends.find(r => r.kind === GATEWAY)?.reason || '部门 API key 暂时用不了');
     if (harness && !b) throw new Error(backends.find(r => r.kind === normalized.kind)?.reason || '所选外壳暂时用不了');
     // 自有接口 / 自有 API 账号可以不写模型名（用接口自己的默认模型），其余来源要选具体模型。
@@ -334,6 +347,7 @@ function stale(dataDir, id, meta, options) {
 // 后台功能能跑哪种外壳 + 来源：单次任务（问问 Hub / PPT 库地图 / 进展卡摘要）Claude Code、Codex 都能走部门 key 或公司模型；
 // 会话功能要受控工具（none 档 MCP + 只读边界），只有 Claude Code 经部门 key 那条线做到了（存成 api-gateway，和以前同一条线路）。
 const oneshot = f => f.kinds === ONESHOT;
+const hasInterface = id => { try { return require('./feature-runtime/catalog').featuresOfSetting(id).some(x => x.modes.some(m => m === 'interface' || m === 'toolloop')); } catch { return false; } };
 function harnessSupport(f, kind) {
   // DSH 单次任务经 ACP 只读作答（core/dsh-oneshot.js）；DSH 没有自有 API 账号表，模型卡里本来就没有这种来源。
   if (oneshot(f)) return { ok: true, sources: HARNESS_SOURCES };
@@ -374,12 +388,15 @@ function featureOptionsRaw(f, backends) {
     if (!HARNESS.includes(b.kind)) { if (f.kinds.includes(b.kind)) out.push(plain(b, dedupe(b, b.models || []))); continue; }
     const sup = harnessSupport(f, b.kind);
     if (!sup.ok) { out.push({ value: b.kind, label: b.label, available: false, reason: sup.reason, models: [], defaultModel: '' }); continue; }
-    const models = (b.models || []).filter(m => sup.sources.includes(m.source));
+    let models = (b.models || []).filter(m => sup.sources.includes(m.source));
+    // 单次任务行先走接口（不需要 Claude Code）：本机没装 Claude Code 时，部门 key 这一来源照样能选，只列部门 key 的模型。
+    const keyOnly = oneshot(f) && b.kind === 'claude' && !b.available && hasInterface(f.id) && models.some(m => m.source === 'gateway' && !m.unavailable);
+    if (keyOnly) models = models.filter(m => m.source === 'gateway');
     const preferred = models.find(m => !m.unavailable && m.source === b.defaultSource && m.id === b.defaultModel && (m.source !== 'api' || m.profileId === b.defaultProfileId))
       || models.find(m => !m.unavailable);
     // 部门 key 可以手填模型（会话功能那条线以前就有）：只在部门 key 已配好时给。
     const gatewayReady = models.some(m => m.source === 'gateway' && !m.unavailable);
-    out.push({ value: b.kind, label: b.label, available: !!b.available && !!preferred, reason: b.available && !preferred ? NO_SOURCE : b.reason || '',
+    out.push({ value: b.kind, label: b.label, available: (!!b.available || keyOnly) && !!preferred, reason: keyOnly ? '本机没装 Claude Code：先走部门 API key 接口；接口不通时的兜底需要 Claude Code' : b.available && !preferred ? NO_SOURCE : b.reason || '',
       setup: b.setup || '', defaultModel: preferred ? preferred.label : '', allowCustom: !!sup.store && gatewayReady, ...(sup.store ? { store: sup.store } : {}),
       models: models.map(m => ({ value: sourceValueOf(m), id: m.id, source: m.source, ...(m.profileId ? { profileId: m.profileId } : {}), label: m.label, ...(m.unavailable ? { unavailable: true } : {}) })) });
   }
@@ -478,11 +495,11 @@ function state(dataDir, options) {
     // 此刻首选是接口时写「接口 · 来源 · 模型；失败时改用 原来的默认」，兜底那条不当成默认显示。
     const iface = interfaceLabel(dataDir, f.id);
     const legacy = defaultLabel(f);
-    const defaultText = iface && !r.choice ? (iface.fallback ? `${iface.text}；失败时改用 ${legacy}` : iface.text) : legacy;
+    const defaultText = iface?.detecting ? DETECTING : iface && !r.choice ? (iface.fallback ? `${iface.text}；失败时改用 ${legacy}` : iface.text) : legacy;
     // 存过外壳 / 后端选择、但「方式」仍先走接口时：行里另写一行实际路线，兜底写所选的那个（不可用时写默认）。
     let routeText = '';
-    if (iface && r.choice) {
-      const sel = r.selected, shown = sel ? (sel.kind === GATEWAY ? '部门 API key' : HARNESS_LABELS[sel.kind] || LABELS[sel.kind] || sel.kind) : legacy;
+    if (iface && !iface.detecting && r.choice) {
+      const sel = r.selected, shown = sel ? (sel.kind === GATEWAY || sel.source === 'gateway' ? '部门 API key' : HARNESS_LABELS[sel.kind] || LABELS[sel.kind] || sel.kind) : legacy;
       routeText = iface.fallback ? `${iface.text}；失败时改用 ${shown}` : iface.text;
     }
     return { ...f, defaultText, routeText, ...r, options, current, ...modeRow(dataDir, f.id), route: routeOf(dataDir, f.id, r) };
@@ -512,9 +529,10 @@ function interfaceLabel(dataDir, id) {
     // 公司版进展卡没在设置里选方式时不代写（main/progress-card-service.js explicitlyEnabled），不显示成接口。
     if (id === 'progress' && companyEdition() && !routes.featureMode(dataDir, id)) return null;
     const plan = require('./feature-runtime').resolveRuntime(rows[0].id, { dataDir });
+    if (plan.detecting) return { detecting: true, text: DETECTING };
     if (!['interface', 'toolloop'].includes(plan.mode) || !plan.source) return null;
     let model = plan.model;
-    if (!model) try { model = plan.source === 'gateway' ? require('./api-gateway').read(dataDir).model : require('./company-model-proxy').companyDefaultModel(dataDir); } catch { model = ''; }
+    if (!model) try { model = plan.source === 'gateway' ? require('./api-gateway').read(dataDir).model : companyModelShown(dataDir); } catch { model = ''; }
     return { text: `接口 · ${plan.source === 'gateway' ? '部门 API key' : '公司模型'} · ${model || '默认模型'}`, fallback: (plan.chain || []).length > 0 };
   } catch { return null; }
 }
@@ -522,6 +540,13 @@ function interfaceLabel(dataDir, id) {
 //   首选接口 →「公司模型接口」/「部门 API key 接口」，悬停写先用哪个模型、失败时改用谁（手动指定的方式不写）；
 //   接口刚失败、30 分钟内改用原路径 →「已改用 X」+ revert（入口旁给「改回」，features 是要清掉降级标记的运行时功能）；
 //   走卡片 / 终端 / 一问一答 →「外壳 · 方式」；公司版进展卡没开启 →「未开启自动代写」。
+// 全新实例刚启动、还没检测完本机 CodeAgent 时写这句，不按「没有 CodeAgent」去猜（检测完主进程推 feature-agents:changed 刷新）。
+const DETECTING = '正在检测…';
+// 公司模型默认写哪个：账号模型目录还没落盘时不写内置兜底名（可能是这个账号没有的模型，全新用户验收第 6 项），写「默认模型」。
+function companyModelShown(dataDir) {
+  try { if (!require('./company-proxy/model-catalog.cjs').readCache(dataDir)) return ''; } catch { return ''; }
+  return require('./company-model-proxy').companyDefaultModel(dataDir);
+}
 const ROUTE_PRIMARY = { assistant: 'desk', ppt: 'pptFind' };
 function routeOf(dataDir, id, r) {
   if (id === 'meeting' || !companyEdition()) return null;
@@ -532,13 +557,14 @@ function routeOf(dataDir, id, r) {
     if (id === 'progress' && !r?.choice && !routes.featureMode(dataDir, id)) return { label: '未开启自动代写', title: '公司版默认不自动代写进展卡摘要；点开选一个后端或方式即开启' };
     const fid = ROUTE_PRIMARY[id] || rows[0].id;
     const plan = runtime.resolveRuntime(fid, { dataDir });
+    if (plan.detecting) return { label: DETECTING, title: '正在检测本机的 CodeAgent 和部门 API key，检测完自动更新' };
     const sel = r?.selected;
-    const shell = sel ? (sel.kind === GATEWAY ? '部门 API key' : HARNESS_LABELS[sel.kind] || LABELS[sel.kind] || sel.kind) : 'CodeAgent';
+    const shell = sel ? (sel.kind === GATEWAY || sel.source === 'gateway' ? '部门 API key' : HARNESS_LABELS[sel.kind] || LABELS[sel.kind] || sel.kind) : 'CodeAgent';
     const legacy = mode => `${shell} · ${runtime.MODE_LABELS[mode] || mode}`;
     if (cat.PROXY_MODES.includes(plan.mode) && plan.source) {
       const label = plan.source === 'gateway' ? '部门 API key 接口' : '公司模型接口';
       let model = plan.model;
-      if (!model) try { model = plan.source === 'gateway' ? require('./api-gateway').read(dataDir).model : require('./company-model-proxy').companyDefaultModel(dataDir); } catch { model = ''; }
+      if (!model) try { model = plan.source === 'gateway' ? require('./api-gateway').read(dataDir).model : companyModelShown(dataDir); } catch { model = ''; }
       const next = (plan.chain || []).find(m => !cat.PROXY_MODES.includes(m));
       return { label, title: `先用${label}${model ? `（${model}）` : ''}${!plan.manual && next ? `；失败时改用 ${legacy(next)}` : ''}` };
     }

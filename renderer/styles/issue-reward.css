@@ -39,14 +39,16 @@
 }
 .ir-title { display: block; margin: 6px 0 4px; font-size: 16px; font-weight: 700; letter-spacing: .2px; color: var(--fg-strong); }
 .ir-text { margin: 0; font-size: 13px; line-height: 1.65; color: var(--fg-muted); }
+/* 末行不留孤字：不让「你。」单独落在最后一行（2026-12-06） */
+.ir-text { text-wrap: pretty; }
 .ir-actions { display: flex; align-items: center; gap: 14px; margin-top: 10px; }
 .ir-go {
   padding: 5px 14px; border: 0; border-radius: 999px; cursor: pointer;
   font: inherit; font-size: 13px; font-weight: 600;
-  color: var(--brand-ink); background: var(--brand);
+  color: var(--hw-text-on, var(--brand-ink)); background: var(--hw-brand, var(--brand));
   transition: background .15s, transform .15s;
 }
-.ir-go:hover:not(:disabled) { background: var(--brand-hover); transform: translateY(-1px); }
+.ir-go:hover:not(:disabled) { background: var(--hw-brand-hover, var(--brand-hover)); transform: translateY(-1px); }
 /* 活动结束等不可点时置灰，不再像可点的主按钮 */
 .ir-go:disabled { cursor: default; color: var(--fg-muted); background: rgba(var(--rgb-overlay), .08); transform: none; }
 .ir-rules {

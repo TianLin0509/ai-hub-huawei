@@ -24,7 +24,10 @@ const deps = {
     let company = true, gateway = false;
     try { company = !require('../assistant-gateway-route').codeagentMissing(dataDir); } catch { company = true; }
     try { gateway = !!require('../api-gateway').configured(dataDir); } catch { gateway = false; }
-    return { company, gateway };
+    // 全新实例刚启动、定位中心还没读完注册表：「没找到 CodeAgent」还不算数，标成检测中（界面写「正在检测…」，不猜）。
+    let pending = false;
+    if (!company) { try { pending = !require('../harness-locator').settled('codeagent'); } catch { pending = false; } }
+    return pending ? { company, gateway, pending } : { company, gateway };
   },
 };
 let detectCache = { at: 0, dataDir: null, value: null };
@@ -33,7 +36,8 @@ function available(dataDir) {
   const now = deps.now();
   if (detectCache.value && detectCache.dataDir === dataDir && now - detectCache.at < 30000) return detectCache.value;
   const value = deps.detect(dataDir);
-  detectCache = { at: now, dataDir, value };
+  // 检测中的结论只缓存 2 秒（定位中心读完会主动清缓存，见 main.js）。
+  detectCache = { at: value.pending ? now - 28000 : now, dataDir, value };
   return value;
 }
 
@@ -94,7 +98,7 @@ function resolveRuntime(feature, opts = {}) {
       reasons.push(`此前已改用${catalog.MODE_LABELS[s.mode]}（原因：${s.reason}）`);
     } else if (s) sticky.delete(f.id);
   }
-  return { feature: f.id, mode: order[0] || null, source, model, chain: order.slice(1), manual, reason: reasons.join('；') };
+  return { feature: f.id, mode: order[0] || null, source, model, chain: order.slice(1), manual, reason: reasons.join('；'), ...(avail.pending && !source ? { detecting: true } : {}) };
 }
 
 // 兜底链降级后记住 30 分钟，免得每次都先撞一遍失败；「改回」清掉。

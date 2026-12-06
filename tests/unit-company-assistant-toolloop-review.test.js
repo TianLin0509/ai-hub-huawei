@@ -121,3 +121,67 @@ test('PPT 做页降级：做页状态带「已改用 X，原因 Y」与改回所
   assert.equal(notes[0].to, 'pty');
   assert.doesNotMatch(st.runtimeNotice, /CodeAgent/, '网关用户落回的不是 CodeAgent，不写死');
 });
+
+test('同一轮里参数相同的动作只执行一次：第二次不弹确认、不占名额，回「已执行过」', async () => {
+  const calls = [];
+  const tools = TL.buildTools({ feature: 'desk', hubTools: { invoke: async r => { calls.push(r); return { ok: true }; } }, callerId: 'c', question: '明天早上 9 点提醒我看周报' });
+  const remind = tools.find(x => x.name === 'pet_remind');
+  const args = { op: 'add', title: '看周报', at: '2026-11-06T09:00:00' };
+  assert.equal(remind.sideEffect(args), 'action');
+  await remind.run(args, {});
+  assert.equal(remind.sideEffect({ ...args, title: '看周报 ' }), 'none', '同一条（多个空格也算）不再算动作');
+  const second = await remind.run({ at: '2026-11-06T09:00:00', title: '看周报', op: 'add' }, {});
+  assert.equal(second.duplicate, true);
+  assert.equal(calls.length, 1, '只设了一次');
+  await remind.run({ ...args, at: '2026-11-06T10:00:00' }, {});
+  assert.equal(calls.length, 2, '时间不同是另一条提醒，照常执行');
+  const list = { op: 'list' };
+  await remind.run(list, {}); await remind.run(list, {});
+  assert.equal(calls.length, 4, '只读的列出不去重');
+});
+
+// ---- 全新用户验收：PPT 找页在真实大库上超时 ----
+test('PPT 找页工具各自限时；同一轮同样的检索与读页只调一次；一次最多读 10 页', async () => {
+  const calls = [];
+  const tools = TL.buildTools({ feature: 'pptFind', hubTools: { invoke: async r => { calls.push(r); return { ok: true, pages: (r.arguments.ids || []).map(id => ({ id })) }; } }, callerId: 'c' });
+  const t = n => tools.find(x => x.name === n);
+  for (const n of ['ppt_find', 'ppt_read', 'ppt_library']) assert.equal(t(n).timeoutMs, 40000, n);
+  const ids = Array.from({ length: 14 }, (_, i) => 's:1:' + i);
+  const r1 = await t('ppt_read').run({ ids }, {});
+  assert.equal(calls[0].arguments.ids.length, 10);
+  assert.match(r1.note, /最多读 10 页/);
+  const r2 = await t('ppt_read').run({ ids }, {});
+  assert.equal(calls.length, 1, '同样的读页不再调');
+  assert.equal(r2.cached, true);
+  await t('ppt_find').run({ question: 'q', queries: ['a', 'b', 'c'] }, {});
+  await t('ppt_find').run({ question: 'q', queries: ['a', 'b', 'c'] }, {});
+  assert.equal(calls.length, 2);
+});
+
+test('PPT 找页整轮超时：已读到的页直接交给用户（标明没核验），不降级到卡片；工具耗时记在这一问上', async t => {
+  const rt = { MODE_LABELS: { card: '卡片' }, resolveRuntime: f => ({ feature: f, mode: 'toolloop', chain: ['card'], manual: false, source: 'company', model: '' }),
+    noteFallback: () => {}, noteDowngrade: () => {},
+    runToolLoop: async o => {
+      const find = o.tools.find(x => x.name === 'ppt_find');
+      await find.run({ question: 'SRS', queries: ['SRS', '周期', 'overhead'] }, {}).catch(() => {});
+      a.ppt.taskEvidence.set('s:7:3', { id: 's:7:3', ref: { name: 'SRS周期自适应方案.pptx', path: 'D:/p/SRS周期自适应方案.pptx', page: 3 }, text: '上行开销降低 30%' });
+      return { ok: false, failure: { kind: 'timeout', fallback: true, message: '模型响应超时' }, steps: [{}, {}, {}, {}, {}], actions: [] };
+    } };
+  const { a, sessions } = assistant(t, { featureRuntime: rt });
+  a.tools = new HubTools(a, {});
+  a.ppt.find = async () => { await new Promise(r => setTimeout(r, 30)); return { candidates: [] }; };
+  const item = a.ask('找讲 SRS 周期开销的页', { entry: 'ppt' });
+  for (let i = 0; i < 500 && a.chat().find(x => x.id === item.id).state !== 'done'; i++) await new Promise(r => setTimeout(r, 20));
+  const c = a.chat().find(x => x.id === item.id);
+  assert.equal(c.state, 'done');
+  assert.equal(sessions.size, 0, '没有降级去开 CodeAgent 会话');
+  assert.match(c.a, /没在限时内核验完/);
+  assert.match(c.a, /SRS周期自适应方案\.pptx 第 3 页/);
+  assert.equal(c.pptResults.length, 1);
+  assert.equal(c.pptResults[0].unverified, true);
+  assert.match(c.pptPartial, /找页超时/);
+  assert.equal(c.runtimeNotice ?? null, null, '没换方式，不出「改回」');
+  const tf = c.toolLoop.tools.find(x => x.name === 'ppt_find');
+  assert.equal(tf.count, 1);
+  assert.ok(tf.totalMs >= 0);
+});

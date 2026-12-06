@@ -9,6 +9,7 @@ const { questionQueue, questionStatus, cardVersion, chatCardHtml, applyQuestionP
 const { backstageHtml, fallbackLog, logText, isMissingHandler } = require('./company-meeting-backstage');
 const { tickWait } = require('./wait-progress');
 const understandingView = require('./company-meeting-understanding');
+const { routeView } = require('./company-meeting-route');
 const replay = require('./company-meeting-replay');
 const meetingSpeakers = require('../core/company-assistant/meeting-speakers');
 // 男女是按声音高低（基频）推测的，名字旁悬停说明（core/company-assistant/meeting-speakers.js）。
@@ -478,7 +479,10 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
       for (const op of ['open-full', 'save-video']) root.querySelector(`[data-act="${op}"]`).title = repair;
       el('gaps').textContent = [...(rec?.gaps || []), ...(rec?.openGap ? [{...rec.openGap,end:null}] : [])].map(g => `${time(g.at)}—${g.end==null || g.open ? '未恢复' : time(g.end)} ${g.reason}`).join('；');
       const waited = m?.job?.sentAt ? Math.max(0, Math.round((Date.now() - m.job.sentAt) / 1000)) : 0;
-      const aiName = String(m?.engineLabel || state.engineCurrent || 'CodeAgent').split(' · ')[0];
+      // 按实际路线写（走接口时是「公司模型接口」「部门 API key 接口」，不写 CodeAgent）。
+      const route = routeView(state);
+      renderRoute(route);
+      const aiName = route?.interface ? route.who : String(m?.engineLabel || state.engineCurrent || 'CodeAgent').split(' · ')[0];
       // 理解线此刻在哪一步（契约 7.1 understandingStage.text，已是白话、引擎名取实际）；老后端退回原来的写法。
       const stageText = understandingView.stageLine(state);
       const jobText = stageText || (!m?.job ? '' : m.job.state === 'error' ? (m.job.kind === 'question' ? '回答失败，可重试' : '理解失败，可重试')
@@ -492,7 +496,7 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
       const agent = m?.agent?.state || (m?.sessionId ? 'ready' : 'none');
       const agentBox = el('agent-state'); agentBox.dataset.state = m?.job && m.job.state !== 'error' && m.job.kind !== 'prime' ? 'busy' : agent;
       const who = aiName; /* 底栏也用实际引擎名（engineLabel → engineCurrent），不硬写 CodeAgent */
-      agentBox.querySelector('span').textContent = !m ? `${who} 未启动` : agent === 'starting' ? `${who} 预热中` : agent === 'error' ? `${who} 启动异常` : m.job && m.job.state !== 'error' ? `${who} 工作中` : `${who} 已就绪`;
+      agentBox.querySelector('span').textContent = route?.interface ? route.footer(m, !!(m?.job && m.job.state !== 'error')) : !m ? `${who} 未启动` : agent === 'starting' ? `${who} 预热中` : agent === 'error' ? `${who} 启动异常` : m.job && m.job.state !== 'error' ? `${who} 工作中` : `${who} 已就绪`;
       agentBox.title = m?.engineLabel ? '会议 AI：' + m.engineLabel : '';
       // 跳转后台（renderer/backstage-jump.js）：底栏 AI 状态旁的「后台」看会议理解会话；状态点读会话表，不新增 IPC 和定时器。
       const bsSlot = el('bs-slot'), bsId = m?.sessionId || '';
@@ -503,7 +507,8 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
       root.querySelector('[data-act-local="open-agent"]').disabled = !m?.sessionId || !openSession;
       // 会议 AI（2026-11-08）：本机装了、接上了模型的终端都列出来，自动 = 按评测排出的推荐；能选时旧的「快速档模型」收起来。
       const engines = state.engines || [], engineSelect = el('engine');
-      el('engine-field').hidden = !engines.length; el('fast-model-field').hidden = engines.length > 0;
+      // 走接口：终端和 CodeAgent 模型的选择不起作用，收起来，改看上面那行路线说明。
+      el('engine-field').hidden = !engines.length || !!route?.interface; el('fast-model-field').hidden = engines.length > 0 || !!route?.interface;
       const recommended = engines.find(x => x.id === state.recommendedEngine);
       const engineHtml = `<option value="">自动${recommended ? ' · ' + esc(recommended.label) : ''}</option>` + engines.map(x => `<option value="${esc(x.id)}">${esc(x.label)}</option>`).join('');
       if (engineSelect.dataset.html !== engineHtml) { engineSelect.innerHTML = engineHtml; engineSelect.dataset.html = engineHtml; }
@@ -826,7 +831,8 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
       el('speakers').addEventListener('change', e => { const sid = e.target.dataset?.speaker; if (id && sid) void call('meeting-control', { id, op: 'speaker-name', value: { id: Number(sid), name: e.target.value } }).then(() => refresh()).catch(err => message(err.message)); });
       el('interval').addEventListener('change', e => { if (id) void call('meeting-control', { id, op: 'interval', value: Number(e.target.value) }).then(() => refresh()).catch(err => message(err.message)); });
       el('engine').addEventListener('change', e => { if (id) void call('meeting-control', { id, op: 'engine', value: e.target.value }).then(() => refresh()).catch(err => message(err.message)); });
-      el('engine').addEventListener('focus', () => { void modelSync.read(); });
+      el('engine').addEventListener('focus', () => { readCatalog(); });
+      el('install-codeagent').addEventListener('click', () => { try { window.__hubAccountsOpenSetup?.(); } catch (e) { message(e.message); } });
       el('model-catalog-retry').addEventListener('click', () => { void modelSync.retry(); });
       el('fast-model').addEventListener('change', e => { if (id) void call('meeting-control', { id, op: 'fast-model', value: e.target.value }).then(() => refresh()).catch(err => message(err.message)); });
       el('note').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); root.querySelector('[data-act="mark"]').click(); } });
@@ -845,7 +851,7 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
         lastPollAt = now; void refresh().catch(e => message(e.message, { fromPoll: true }));
       }, POLL_MS);
     }
-    if (!root.isConnected) parent.append(root); root.hidden = false; puller.markFull(); void modelSync.read(); restoreScroll(); await refresh(); if (!sourceList.length) await action('sources');
+    if (!root.isConnected) parent.append(root); root.hidden = false; puller.markFull(); restoreScroll(); await refresh(); readCatalog(); if (!sourceList.length) await action('sources');
   }
   const SCROLLERS = ['timeline', 'summary-scroll', 'chat-list'];
   const scroller = name => name === 'summary-scroll' ? root.querySelector('.meeting-summary-scroll') : el(name);
@@ -927,11 +933,26 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
     if(box.dataset.key===key||box.contains(document.activeElement))return; box.dataset.key=key; box.hidden=!list.length;
     box.innerHTML=list.length?`<p>发言人（按声音自动区分；改名后时间流和纪要都用新名字，同一人被分成两位时改成同一个名字）</p>`+list.map(s=>`<label><span>${esc(s.track==='mic'?'麦克风':'系统声音')} · ${s.n} 句${speakerGuessed(s)?` <i class="meeting-speaker-hint" title="${GUESS_HINT}">ⓘ</i>`:''}</span><input data-speaker="${s.id}" maxlength="40" value="${esc(s.name)}" placeholder="${esc(meetingSpeakers.autoLabel(s))}"${speakerGuessed(s)?` title="${GUESS_HINT}"`:''}></label>`).join(''):'';
   }
+  // 路线说明行、CodeAgent 安装提示（只有确实要用 CodeAgent 会话且缺它时才出，按钮就地打开「账号 → 连接与安装」）、准备卡说明。
+  function renderRoute(route) {
+    const line = el('route-line');
+    if (line) { line.hidden = !route?.line; line.textContent = route?.line || ''; }
+    if (route?.setupText && el('setup-text')) el('setup-text').textContent = route.setupText;
+    const install = el('install-codeagent');
+    if (!install) return;
+    if (route?.installHint) {
+      el('model-catalog').hidden = false; el('model-catalog-status').textContent = route.installHint; el('model-catalog-retry').hidden = true; install.hidden = false;
+    } else if (!install.hidden) { install.hidden = true; el('model-catalog').hidden = true; }
+    if (route?.interface) el('model-catalog').hidden = true;
+  }
+  // 只有走 CodeAgent 会话时才去读 CodeAgent 的模型清单（走接口时读它只会报「没找到 CodeAgent」）。
+  function readCatalog() { const route = routeView(state); if (route && !route.needCodeAgentCatalog) return; void modelSync.read(); }
   const ipcRenderer = (() => { try { return require('electron').ipcRenderer; } catch { return null; } })();
   const modelSync = require('./company-meeting-models').createMeetingModelSync({ ipcRenderer,
     onUpdate: () => refresh(),
     onCatalog: catalog => {
       if (!root) return;
+      const route = routeView(state); if (route && (route.interface || route.installHint)) return; // 走接口或正提示安装：不显示清单读取状态
       const loading = catalog.state === 'loading', failed = catalog.state === 'failed';
       el('model-catalog').hidden = !loading && !failed;
       el('model-catalog-status').textContent = loading ? '正在读取账号可用模型，通常几秒，最久约 3 分钟；现有选项仍可使用。'

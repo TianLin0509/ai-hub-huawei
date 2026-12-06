@@ -14,7 +14,8 @@
 .wn-tag { display: inline-flex; align-items: center; padding: 1px 8px; border-radius: 999px; font-size: 12px; line-height: 18px; white-space: nowrap; color: var(--brand); background: var(--brand-tint); }
 .wn-empty { color: var(--fg-muted); font-size: 13px; }
 
-.wn-notice { position: fixed; right: 24px; bottom: 44px; z-index: 900; width: 360px; padding: 14px 16px 12px; border: 1px solid var(--border-subtle); border-radius: 16px; background: var(--surface-raised); color: var(--fg-strong); box-shadow: 0 8px 24px rgba(24, 36, 49, .16); font-size: 13px; }
+/* right 由脚本按右侧号池额度栏的位置改写（避开「打开账号页」）；bottom 跟着底栏高度走，不贴住底栏 */
+.wn-notice { position: fixed; right: 24px; bottom: calc(var(--hub-footer-height, 36px) + 8px); z-index: 900; width: 360px; padding: 14px 16px 12px; border: 1px solid var(--border-subtle); border-radius: 16px; background: var(--surface-raised); color: var(--fg-strong); box-shadow: 0 8px 24px rgba(24, 36, 49, .16); font-size: 13px; }
 .wn-notice > strong { display: block; font-size: 14px; margin-bottom: 6px; }
 .wn-notice ul { margin: 0 0 8px; padding: 0; list-style: none; color: var(--fg-muted); }
 .wn-notice li { margin: 4px 0; line-height: 1.5; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }

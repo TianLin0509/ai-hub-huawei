@@ -3745,6 +3745,13 @@ try {
     try { toolDiscovery.store.setChoice('codeagent', file); require('./core/codeagent-config').setDiscoveredCommand(file || ''); } catch (_) {}
   };
   require('./main/ipc/harness-locator-handlers').registerHarnessLocatorIpc(ipcMain, { locator, send: sendToRenderer, installTool: harness.installTool, portDiagnosis: () => fallbackMessage(hookBinding) });
+  // CodeAgent 检测有了结论（全新实例启动后第一次读完注册表、或装上 / 卸掉）：清掉接口路线的探测缓存，
+  // 推 feature-agents:changed，让已打开的设置页和各功能「⚙」入口按实际路线刷新（不再停在启动时的旧标签）。
+  locator.onChange(id => {
+    if (id !== 'codeagent') return;
+    try { require('./core/feature-runtime').configure({}); } catch (_) {}
+    sendToRenderer('feature-agents:changed', { detected: true });
+  });
   locator.start();
 } catch (error) { console.error('[harness-locator] 定位中心未启动：', error.message); }
 // CodeAgent 一键安装 / 升级（2026-11-16）：没装或太旧时，界面上的「一键安装 / 一键升级」都走这里。

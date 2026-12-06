@@ -9,7 +9,12 @@ function attachResourceProcessTooltip({ document: doc, request, escapeHtml }) {
   panel.setAttribute('role', 'tooltip');
   panel.hidden = true;
   doc.body.appendChild(panel);
-  let anchor = null; let timer = null; let refresh = null; let epoch = 0;
+  let anchor = null; let timer = null; let refresh = null; let epoch = 0; let hideTimer = null;
+  // 关闭宽限（2026-12-06）：鼠标离开读数后 180ms 才收起，期间移进提示卡本身就保持展开（卡上能停下来看完进程列表）；
+  // 点击、Esc、失焦仍立即收起。
+  const HIDE_GRACE_MS = 180;
+  const cancelHide = () => { clearTimeout(hideTimer); hideTimer = null; };
+  const hideSoon = () => { cancelHide(); hideTimer = setTimeout(() => { hideTimer = null; hide(); }, HIDE_GRACE_MS); };
   const position = () => {
     if (!anchor) return;
     const rect = anchor.getBoundingClientRect();
@@ -17,6 +22,7 @@ function attachResourceProcessTooltip({ document: doc, request, escapeHtml }) {
     panel.style.top = `${Math.max(8, rect.top - panel.offsetHeight - 10)}px`;
   };
   function hide() {
+    cancelHide();
     epoch++;
     clearTimeout(timer); clearTimeout(refresh);
     anchor?.removeAttribute('aria-describedby');
@@ -45,6 +51,7 @@ function attachResourceProcessTooltip({ document: doc, request, escapeHtml }) {
     refresh = setTimeout(() => load(token), 5000);
   }
   function show(target) {
+    if (target && anchor === target) cancelHide();
     if (!target || anchor === target) return;
     // 「释放内存」弹层打开时不再叠一层悬停提示。
     if (doc.body.classList.contains('memory-release-open')) return;
@@ -59,8 +66,12 @@ function attachResourceProcessTooltip({ document: doc, request, escapeHtml }) {
   }
   strip.addEventListener('pointerover', event => show(event.target.closest('[data-resource-kind]')));
   strip.addEventListener('pointerout', event => {
-    if (anchor && !anchor.contains(event.relatedTarget)) hide();
+    if (anchor && !anchor.contains(event.relatedTarget) && !panel.contains(event.relatedTarget)) hideSoon();
   });
+  panel.addEventListener('pointerenter', cancelHide);
+  panel.addEventListener('pointerleave', event => { if (anchor && !anchor.contains(event.relatedTarget)) hideSoon(); });
+  strip.addEventListener('click', hide);
+  panel.addEventListener('click', hide);
   strip.addEventListener('focusin', event => show(event.target.closest('[data-resource-kind]')));
   strip.addEventListener('focusout', hide);
   doc.addEventListener('keydown', event => { if (event.key === 'Escape') hide(); });

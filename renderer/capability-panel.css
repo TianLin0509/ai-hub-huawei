@@ -29,3 +29,8 @@
 @media(min-width:901px){#hub-workspace .cp-fit-mode .cp-tabs{margin:4px 0 10px}#hub-workspace .cp-fit-mode .cp-row{padding-top:12px;padding-bottom:12px}#hub-workspace .cp-fit-mode .cp-scroll{padding-bottom:12px}}
 .cp-fold{margin:10px 0}.cp-fold>summary{cursor:pointer;font-weight:600;font-size:13px;padding:4px 0}.cp-fold[open]>summary{margin-bottom:6px}
 @media(min-width:901px){.cp-fit-mode .cp-detail{padding:18px 22px}}
+/* light themes: accent text (agent dots, selected tab) uses the darker brand text tone so small glyphs stay >= 4.5 */
+:root:not([data-theme='dark']):not([data-theme='frost']) #hub-workspace .cp-page.cp-page{--cp-accent:var(--brand-text)}
+:root:not([data-theme='dark']):not([data-theme='frost']) .cp-agent-dot.claude{color:color-mix(in srgb,#b16d49 62%,var(--fg-strong))}
+:root:not([data-theme='dark']):not([data-theme='frost']) .cp-agent-dot.gemini{color:color-mix(in srgb,#3f6fd8 70%,var(--fg-strong))}
+:root:not([data-theme='dark']):not([data-theme='frost']) .cp-agent-dot.kimi{color:color-mix(in srgb,#3f8a6c 65%,var(--fg-strong))}

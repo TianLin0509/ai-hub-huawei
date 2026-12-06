@@ -127,7 +127,7 @@
 .session-search-result-body {min-width:0;}
 .session-search-result-title {color:#40374f;font-size:14px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 .session-search-result-question,.session-search-result-snippet {margin-top:7px;font-size:11px;color:#978a9f;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.5;}
-.session-search-result-project {color:#877592;}
+.session-search-result-project {color:var(--fg-muted);}
 .session-search-result-snippet {margin-top:3px;color:#7d748a;}
 .session-search-result-line {display:flex;flex-direction:column;align-items:flex-end;gap:9px;min-width:0;}
 .session-search-result-provider {display:flex;align-items:center;gap:5px;color:#8a7f97;font-size:10px;}

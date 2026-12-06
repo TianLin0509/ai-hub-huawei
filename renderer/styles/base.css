@@ -303,7 +303,7 @@
   --link-hover: #7e3416;
 
   --status-success: #3f7d54;
-  --status-warning: #a8672b;
+  --status-warning: #8a4f1a; /* 2026-12-06: deepened so warning text on warning tints (badges, source tags, reward notes) reaches 4.5 */
   --status-danger: #b3352c;
   --status-info: #1b5fa8;
 
@@ -471,7 +471,7 @@
   --link-hover: #5b21b6;
 
   --status-success: #15803d;
-  --status-warning: #b45309;
+  --status-warning: #92400e; /* 2026-12-06: deepened so warning text on warning tints (badges, source tags, reward notes) reaches 4.5 */
   --status-danger: #b91c1c;
   --status-info: #2563eb;
 
@@ -550,7 +550,7 @@
   --link-hover: #1b3f80;
 
   --status-success: #1a7f37;
-  --status-warning: #9a6700;
+  --status-warning: #7d5200; /* 2026-12-06: deepened so warning text on warning tints (badges, source tags, reward notes) reaches 4.5 */
   --status-danger: #b3352c;
   --status-info: #24509e;
 

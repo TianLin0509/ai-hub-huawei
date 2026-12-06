@@ -26,7 +26,13 @@ function createCodeAgentQuotaPanel({ document, root, window = document.defaultVi
   placeholder.className = 'qp-ph'; placeholder.hidden = true; root.before(placeholder);
   root.classList.add('qp'); root.setAttribute('aria-label', '号池额度');
   const save = () => { try { storage?.setItem(STORAGE_KEY, JSON.stringify(saved)); } catch {} };
-  const clearTip = () => { tip?.remove(); tip = null; };
+  // 悬停时序（2026-12-06）：鼠标停 220ms 才弹卡（键盘聚焦立即弹）；在同一行 / 圆环的子节点间移动不重建；
+  // 离开后 180ms 宽限，期间移进卡片本身保持展开。卡片已开着时移到相邻一行直接换内容，不再等。
+  let tipFor = null, tipShowTimer = null, tipHideTimer = null;
+  const TIP_SHOW_MS = 220, TIP_HIDE_MS = 180;
+  const cancelTipHide = () => { clearTimeout(tipHideTimer); tipHideTimer = null; };
+  const clearTip = () => { clearTimeout(tipShowTimer); tipShowTimer = null; cancelTipHide(); tip?.remove(); tip = null; tipFor = null; };
+  const hideTipSoon = () => { cancelTipHide(); tipHideTimer = setTimeout(clearTip, TIP_HIDE_MS); };
   const fullView = () => quotaView(snapshot, { now: now(), currentAccountId: getCurrentAccountId(), currentModel: getCurrentModel(), loadingKeys, installed: setup.current?.installed });
   const view = () => {
     const current = fullView(), rows = current.rows.filter(row => !hidden.includes(row.id));
@@ -173,17 +179,33 @@ function createCodeAgentQuotaPanel({ document, root, window = document.defaultVi
   function showTip(event) {
     const target = event.target.closest('.qp-ring, .qp-row');
     if (!target || !root.contains(target)) return;
+    cancelTipHide();
+    if (tip && tipFor === target) return;
+    clearTimeout(tipShowTimer); tipShowTimer = null;
+    if (event.type === 'focusin' || tip) { renderTip(target); return; }
+    tipShowTimer = setTimeout(() => { tipShowTimer = null; if (target.isConnected) renderTip(target); }, TIP_SHOW_MS);
+  }
+  function renderTip(target) {
     clearTip();
     const row = view().rows.find(item => item.id === target.dataset.qpAccount);
     if (!row) return;
     tip = document.createElement('div'); tip.className = 'qp-tip'; tip.setAttribute('role', 'tooltip');
     tip.innerHTML = tipHtml(row, now());
+    tipFor = target;
+    tip.style.pointerEvents = 'auto';
+    tip.addEventListener('pointerenter', cancelTipHide);
+    tip.addEventListener('pointerleave', event => { if (!tipFor?.contains(event.relatedTarget)) hideTipSoon(); });
     document.body.append(tip);
     const rect = target.getBoundingClientRect(), panel = root.getBoundingClientRect();
     Object.assign(tip.style, { position: 'fixed', right: 'auto', left: Math.max(8, panel.left - tip.offsetWidth - 8) + 'px',
       top: Math.max(8, Math.min(rect.top, window.innerHeight - tip.offsetHeight - 8)) + 'px' });
   }
-  function leaveTip(event) { if (!event.relatedTarget || !event.target.closest('.qp-ring, .qp-row')?.contains(event.relatedTarget)) clearTip(); }
+  function leaveTip(event) {
+    const from = event.target.closest('.qp-ring, .qp-row'), to = event.relatedTarget;
+    if (to && (from?.contains(to) || tip?.contains(to))) return;
+    clearTimeout(tipShowTimer); tipShowTimer = null;
+    if (tip) hideTipSoon();
+  }
   function contextMenu(event) {
     const account = event.target.closest('.qp-row, .qp-ring');
     if (account && root.contains(account)) {

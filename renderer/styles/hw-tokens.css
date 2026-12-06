@@ -26,7 +26,7 @@
   --hw-brand-soft: #E7EFFE;    /* 选中底、轻提示 */
   --hw-red: #CF0A2C;           /* 品牌红：只给录制、未读角标、关键告警 */
   --hw-red-soft: #FCE8EB;
-  --hw-green: #3A9E42;  --hw-green-soft: #E6F4E7;
+  --hw-green: #1F7A34;  --hw-green-soft: #E6F4E7; /* 2026-12-06: #3A9E42 as text was only 3.0-3.4 on white / green tint; deepened to 4.7+ */
   --hw-amber: #A85000;  --hw-amber-soft: #FDF0E3; /* 2026-11-24：#E8780C 作字色在白底 / 琥珀浅底上只有 2.6–3.0，压深到 4.9+ */
   /* 流光两端色（问一下 / 卡片工作中）：蓝→红，各主题在文件末尾转引 */
   --hw-sweep-a: rgba(10,89,247,.55); --hw-sweep-b: rgba(207,10,44,.35);

@@ -115,3 +115,41 @@
 @media (max-width: 1279px) {
   :root[data-hw-shell] body #app-container #app-toolbar #toolbar-crumb :is(.crumb-workspace, .crumb-sep, .crumb-agent) { display: none; }
 }
+
+/* ---------- 左栏防遮挡（2026-12-06）：
+   1) 固定钉比栏头高，压住第一个入口 3px：钉子改成比栏头矮 4px，上下各留 2px；
+   2) 矮窗（≤760px 高，如 1280×720、1024×700）：公司版 14 个入口 + Beta 组放不下，入口压到 32px、底部三项压到 32/36px，
+      保证全部入口一屏放下、与底部「我的 / 主题 / 设置」零重叠；入口再多时导航区自己滚动，底部三项始终是独立实底；
+   3) Beta 框里「员工助手」四个字离边框留出空隙；WeLink 未读点收进图标右上角；等级徽章挪到头像右下外缘，不挡脸。 ---------- */
+:root[data-hw-shell][data-hw-rail="narrow"] body #app-body #scene-rail .rail-drawer-head { display: flex; align-items: center; }
+:root[data-hw-shell][data-hw-rail="narrow"] body #app-body #scene-rail .rail-pin { width: 20px; height: 20px; min-height: 0; flex: none; }
+:root[data-hw-shell][data-hw-rail="narrow"] body #app-body #scene-rail .rail-utilities { flex: 0 0 auto; position: relative; z-index: 1; background-color: var(--hw-surface); }
+:root[data-hw-shell][data-hw-rail="narrow"] body #app-body #scene-rail .rail-navigation > .btn-shell-nav.rail-beta-member,
+:root[data-hw-shell][data-hw-rail="narrow"] body #app-body #scene-rail .rail-navigation > .btn-shell-nav.rail-beta-member.rail-beta-last { margin-left: 1px; margin-right: 1px; width: calc(100% - 2px); }
+:root[data-hw-shell][data-hw-rail="narrow"] body #app-body #scene-rail #btn-weclaw.rail-beta-member > .btn-label { padding: 0 2px; font-size: 8.5px; letter-spacing: -0.3px; }
+:root[data-hw-shell][data-hw-rail="narrow"] body #app-body #scene-rail #btn-welink-blackboard .wbb-dot { top: 2px; right: auto; left: calc(50% + 4px); width: 6px; height: 6px; box-shadow: 0 0 0 1.5px var(--hw-surface); }
+:root[data-hw-shell][data-hw-rail="narrow"] body #app-body #scene-rail .pf-entry-lv { left: calc(50% + 6px); transform: none; padding: 0 2px; font-size: 7.5px; box-shadow: 0 0 0 1px var(--hw-surface); }
+@media (max-height: 940px) {
+  :root[data-hw-shell][data-hw-rail="narrow"] body #app-body #scene-rail .rail-pin { height: 16px; }
+  :root[data-hw-shell][data-hw-rail="narrow"] body #app-body #scene-rail .rail-pin svg { width: 13px; height: 13px; }
+}
+@media (max-height: 840px) {
+  :root[data-hw-shell][data-hw-rail="narrow"] body #app-body #scene-rail .rail-pin { height: 14px; }
+}
+@media (max-height: 760px) {
+  :root[data-hw-shell][data-hw-rail="narrow"] body #app-body #scene-rail .rail-drawer-head { height: 22px; }
+  :root[data-hw-shell][data-hw-rail="narrow"] body #app-body #scene-rail .rail-pin { height: 18px; }
+  :root[data-hw-shell][data-hw-rail="narrow"] body #app-body #scene-rail .rail-navigation { flex: 1 1 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+  :root[data-hw-shell][data-hw-rail="narrow"] body #app-body #scene-rail :is(.rail-navigation > .btn-shell-nav, .rail-group-trigger, .rail-utilities #btn-theme, .rail-utilities #btn-options) { height: 32px; min-height: 32px; padding: 2px 0 0; gap: 0; }
+  :root[data-hw-shell][data-hw-rail="narrow"] body #app-body #scene-rail .btn-shell-nav .btn-icon { width: 17px; height: 17px; }
+  :root[data-hw-shell][data-hw-rail="narrow"] body #app-body #scene-rail .btn-shell-nav .btn-icon::before { width: 16px; height: 16px; }
+  :root[data-hw-shell][data-hw-rail="narrow"] body #app-body #scene-rail :is(.rail-navigation > .btn-shell-nav, .rail-group-trigger) > .btn-label,
+  :root[data-hw-shell][data-hw-rail="narrow"] body #app-body #scene-rail .rail-utilities :is(#btn-theme,#btn-options) > .rail-utility-label { font-size: 10.5px; line-height: 13px; }
+  :root[data-hw-shell][data-hw-rail="narrow"] body #app-body #scene-rail :is(.rail-navigation > .btn-shell-nav.cw-current, .rail-group-trigger.rail-group-current)::before { top: 7px; height: 16px; }
+  :root[data-hw-shell][data-hw-rail="narrow"] body #app-body #scene-rail .rail-utilities :is(#btn-theme,#btn-options) { padding: 0 0 1px; }
+  :root[data-hw-shell][data-hw-rail="narrow"] body #app-body #scene-rail .rail-utilities :is(#btn-theme,#btn-options)::after { top: 2px; width: 16px; height: 16px; margin: 0 0 0 -8px; }
+  :root[data-hw-shell][data-hw-rail="narrow"] body #app-body #scene-rail .btn-profile-entry { height: 36px; padding: 1px 0 0; gap: 1px; }
+  :root[data-hw-shell][data-hw-rail="narrow"] body #app-body #scene-rail :is(.pf-entry-avatar, .pf-entry-avatar .pf-avatar) { width: 20px; height: 20px; }
+  :root[data-hw-shell][data-hw-rail="narrow"] body #app-body #scene-rail .pf-entry-name { font-size: 10.5px; line-height: 13px; }
+  :root[data-hw-shell][data-hw-rail="narrow"] body #app-body #scene-rail .pf-entry-lv { top: 13px; height: 10px; line-height: 10px; font-size: 7px; }
+}

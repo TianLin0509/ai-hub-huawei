@@ -44,7 +44,8 @@ function meetingTemplate() {
         <div class="meeting-video-usage"><span data-m="video-total"></span><button class="ca-btn" data-act="delete-video" disabled>删除这场的录像</button><button class="ca-btn meeting-delete-btn" data-act="delete-meeting" disabled title="删除这场会议的全部记录，删除前会再确认一次">删除这场会议</button></div>
         <label class="meeting-menu-field">自动更新理解<select data-m="interval" aria-label="自动更新间隔">${[[0,'关闭'],[1,'每 1 分钟'],[3,'每 3 分钟'],[5,'每 5 分钟'],[10,'每 10 分钟']].map(([v,l]) => `<option value="${v}">${l}</option>`).join('')}</select></label>
         <label class="meeting-menu-field" data-m="engine-field" hidden>会议 AI（终端 · 模型）<select data-m="engine" aria-label="会议 AI"></select></label>
-        <div data-m="model-catalog" hidden><span data-m="model-catalog-status" role="status"></span> <button class="ca-btn" data-m="model-catalog-retry" type="button" hidden>重新获取模型</button></div>
+        <p class="meeting-route-line" data-m="route-line" role="status" hidden></p>
+        <div data-m="model-catalog" hidden><span data-m="model-catalog-status" role="status"></span> <button class="ca-btn" data-m="model-catalog-retry" type="button" hidden>重新获取模型</button><button class="ca-btn" data-m="install-codeagent" type="button" hidden>去安装 CodeAgent</button></div>
         <label class="meeting-menu-field" data-m="fast-model-field">快速档模型<select data-m="fast-model" aria-label="快速档模型"></select></label>
         <details class="meeting-advanced"><summary>截图区域</summary><div class="meeting-region-row"><img data-m="preview" alt="所选窗口预览"><p>精选截图使用指定区域，原始录像保留完整共享窗口。</p><div class="meeting-crop">${[['x','左',0],['y','上',0],['w','宽',100],['h','高',100]].map(([k,l,v]) => `<label>${l}<input type="number" min="0" max="100" value="${v}" data-crop="${k}" aria-label="截图区域${l}">%</label>`).join('')}</div></div></details>
         <details class="meeting-advanced"><summary>本地转写</summary><p class="meeting-asr" data-m="asr"></p><div class="meeting-asr-dlp" data-asr-dlp></div><p data-dl-source="meeting-asr"></p><div class="meeting-tools"><button class="ca-btn" data-act="install">安装 / 修复本地转写</button><button class="ca-btn" data-act="retry-asr">重试失败转写</button></div></details>
@@ -58,7 +59,7 @@ function meetingTemplate() {
   <div class="meeting-columns">
     <nav class="meeting-topic-pane" aria-label="会议议题与时间定位"><h3 data-m="topics-label">议题</h3><p class="meeting-topic-hint" data-m="topics-hint">有出处的议题会显示在这里</p><div data-m="topics"></div></nav>
     <main class="meeting-evidence-pane">
-      <section class="meeting-setup-card" data-m="setup"><div class="meeting-setup-main"><div class="meeting-setup-fields"><h3>准备开始一场会议</h3><p>选好共享窗口和声音来源。录像和声音只留在本机，CodeAgent 只读取提炼后的图文。</p><div class="meeting-setup">
+      <section class="meeting-setup-card" data-m="setup"><div class="meeting-setup-main"><div class="meeting-setup-fields"><h3>准备开始一场会议</h3><p data-m="setup-text">选好共享窗口和声音来源。录像和声音只留在本机，会议 AI 只读取提炼后的图文。</p><div class="meeting-setup">
         <label class="meeting-field"><span>会议名称</span><input data-m="title" aria-label="会议名称" placeholder="可选；不填会按 WeLink 会议主题或会议内容自动起名"></label>
         <div class="meeting-field"><span>采集声音</span><span class="meeting-inline"><label class="meeting-chip"><input type="checkbox" data-m="system" checked>${icon(ICONS.speaker,15)}系统声音</label><label class="meeting-chip"><input type="checkbox" data-m="mic" checked>${icon(ICONS.mic,15)}麦克风</label></span></div>
         <div class="meeting-field"><span>录制画面</span><span class="meeting-inline"><label class="meeting-chip"><input type="checkbox" data-m="low-overhead">低开销</label>${iconHintHtml(LOW_OVERHEAD_HINT)}</span></div>
@@ -97,6 +98,6 @@ function meetingTemplate() {
       <div class="meeting-backstage" data-m="backstage" role="dialog" aria-label="这题的后台记录" hidden></div>
     </aside>
   </div>
-  <footer class="meeting-footer"><span class="meeting-footer-state"><i data-m="footer-dot"></i><span data-m="progress">尚未开始采集</span></span><span class="meeting-agent-state" data-m="agent-state"><i></i><span>CodeAgent 未启动</span></span><span class="hub-bs-slot meeting-bs-slot" data-m="bs-slot"></span><span data-m="recording-status">材料仅保存到本机</span></footer>`;
+  <footer class="meeting-footer"><span class="meeting-footer-state"><i data-m="footer-dot"></i><span data-m="progress">尚未开始采集</span></span><span class="meeting-agent-state" data-m="agent-state"><i></i><span>会议 AI 待命</span></span><span class="hub-bs-slot meeting-bs-slot" data-m="bs-slot"></span><span data-m="recording-status">材料仅保存到本机</span></footer>`;
 }
 module.exports = { meetingTemplate };

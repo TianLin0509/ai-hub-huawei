@@ -416,7 +416,7 @@ function createCardQuestionNavigator(options = {}) {
     button.tabIndex = -1;
     button.dataset.questionIndex = String(index);
     button.setAttribute('aria-label', `跳转到问题 ${index + 1}：${summary}`);
-    button.title = `问题 ${index + 1}：${summary}`;
+    // 不再设 title（2026-12-06）：悬停时浏览器原生的黑底提示会和下面的自定义提示同时出现；读屏靠 aria-label，悬停与聚焦用自定义提示。
     const dot = doc.createElement('span');
     dot.className = 'card-question-nav-dot';
     dot.setAttribute('aria-hidden', 'true');

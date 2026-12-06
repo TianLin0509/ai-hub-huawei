@@ -421,7 +421,8 @@ class HarnessLocator {
     const { candidates, checked } = this.discover(spec, ctx);
     const prev = this.cache.get(spec.id) || null;
     // 定时复查：上次试跑能用、文件和所用 Node 都没动过的候选直接沿用上次结论，不再起 --version（每满 1 小时仍真跑一次）。
-    const reuse = reason === 'poll' && manualOverride === undefined ? prev : null;
+    // 启动时也一样：上次（含存盘的）结论里文件没动过、1 小时内试跑过的候选直接沿用，不在每次打开 Hub 时都起一遍 --version。
+    const reuse = (reason === 'poll' || reason === 'startup') && manualOverride === undefined ? prev : null;
     const verified = await Promise.all(candidates.slice(0, MAX_VERIFY).map(c => this.verify(spec, c, ctx, reuse)));
     for (const c of candidates.slice(MAX_VERIFY)) verified.push(this.decorate(spec, c, { verdict: 'unavailable', reasonCode: null, reason: `排在第 ${c.order + 1} 位，前面已有 ${MAX_VERIFY} 份，这次没有试跑` }));
     const chosen = this.choose(spec, verified, prev);

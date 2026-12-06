@@ -112,6 +112,18 @@ const TOOL_STEP_LABELS = Object.freeze({ welink_find: '找消息', welink_inbox:
   read_session: '看会话', send_session: '给会话发话', create_session: '新开会话', watch_session: '盯会话', press_keys: '按键', stop_session: '停会话',
   ppt_find: '检索 PPT', ppt_read: '读页', ppt_library: '核对引用', ppt_materials: '查素材库', ppt_make: '生成页面', ppt_make_skeleton: '取骨架',
   list_dir: '看目录', read_file: '读文件', search_files: '搜文件' });
+// 工具计时汇总：每个工具调了几次、总耗时、最长一次、被放弃（超时或取消）几次、还没返回几次。只含工具名与数字。
+function toolTimingSummary(list = []) {
+  const by = new Map();
+  for (const r of list || []) {
+    const x = by.get(r.name) || { name: r.name, count: 0, totalMs: 0, maxMs: 0, abandoned: 0, pending: 0 };
+    x.count += 1;
+    if (r.ms == null) x.pending += 1; else { x.totalMs += r.ms; x.maxMs = Math.max(x.maxMs, r.ms); }
+    if (r.abandoned) x.abandoned += 1;
+    by.set(r.name, x);
+  }
+  return [...by.values()];
+}
 // 工具循环各步的用量合计（代理给了 usage 才有）。
 function sumUsage(steps = []) {
   const out = { input: 0, output: 0, cached: 0 }; let seen = false;
@@ -2444,22 +2456,34 @@ class CompanyAssistant {
       const { system, user } = this.composeToolLoop(job, toolset, feature, workDir);
       const tools = TL.buildTools({ feature, hubTools: this.tools, callerId, workDir, question: job.prompt, nowText: `${D.displayTime(this.now())}（${D.ZONE_WORD}）`,
         onMissingTime: r => { job.missingTimeReminder = r; } }).map(t => (t.name !== 'ppt_make' ? t : {
-        ...t, run: async (args, ctx) => { const r = await t.run(args, ctx); if (r && r.path) job.toolLoopSubmitted += 1; return r; } }));
+        ...t, run: async (args, ctx) => { const r = await t.run(args, ctx); if (r && r.path) job.toolLoopSubmitted += 1; return r; } })).map(t => this.timedTool(job, t));
       job.sentAt = this.now();
       this.patchChat(job.chatId, { runtime: 'toolloop', answeringAt: this.now(), toolStep: '', runtimeNotice: null,
         ...(job.intents?.length ? { guide: { kinds: job.intents.map(k => AC.TITLES[k]).filter(Boolean), items: job.materialItems || 0 } } : {}) });
       this.changed();
       const started = this.now();
-      const r = await FR.runToolLoop({ feature, system, messages: [{ role: 'user', content: user }], tools,
-        maxSteps: TL.MAX_STEPS[feature], maxActions: 2, tainted: !!job.inlinedExternal, timeoutMs: TL.TIMEOUT_MS[feature], signal: abort.signal,
+      const loop = (messages, { maxSteps = TL.MAX_STEPS[feature], timeoutMs = TL.TIMEOUT_MS[feature] } = {}) => FR.runToolLoop({ feature, system, messages, tools,
+        maxSteps, maxActions: 2, tainted: !!job.inlinedExternal, timeoutMs, signal: abort.signal,
         ...(rt.model ? { model: rt.model } : {}), ...(rt.source ? { source: rt.source } : {}),
         confirmAction: call => this.confirmToolAction(job, call),
-        onStep: step => this.toolLoopStep(job, step) }) || {};
-      const stats = { steps: (r.steps || []).length, ms: this.now() - started, usage: sumUsage(r.steps), actions: (r.actions || []).map(a => TL.describeAction(a.name, a.args)) };
+        onStep: step => this.toolLoopStep(job, step) });
+      let r = (await loop([{ role: 'user', content: user }])) || {};
+      // 模型中途收尾（最后一步空回答，或做页只交了一部分版本）：接着同一段对话追问一次，只补缺的那部分。
+      const again = this.toolLoopFollowUp(job, feature, r, user, this.now() - started);
+      if (again && !job.stopped && lane.job === job) {
+        const r2 = (await loop(again.messages, again.limits)) || {};
+        r = { ...r2, steps: [...(r.steps || []), ...(r2.steps || [])], actions: [...(r.actions || []), ...(r2.actions || [])] };
+      }
+      const stats = { steps: (r.steps || []).length, ms: this.now() - started, usage: sumUsage(r.steps), actions: (r.actions || []).map(a => TL.describeAction(a.name, a.args)), tools: toolTimingSummary(job.toolTimings) };
       job.toolLoopStats = stats;
       if (job.stopped || lane.job !== job) { setTimeout(() => { void this.pump(laneName); }, 0); return 'done'; }
       if (r.ok && String(r.text || '').trim()) {
-        await this.deliverAnswer(job, laneName, String(r.text).trim(), { toolStep: '', pendingAction: null, toolLoop: stats, ...(job.missingTimeReminder ? { pendingReminder: job.missingTimeReminder } : {}) });
+        await this.deliverAnswer(job, laneName, this.pptMakeNote(job, String(r.text).trim()), { toolStep: '', pendingAction: null, toolLoop: stats, ...(job.missingTimeReminder ? { pendingReminder: job.missingTimeReminder } : {}) });
+        return 'done';
+      }
+      // 做页已经交了页面：不因为最后一步没写说明（或补交时出错）把整问判失败——交了的版本照常交付，没交的写明。
+      if (feature === 'pptMake' && job.toolLoopSubmitted && !stats.actions.length && (r.ok || ['protocol', 'steps', 'timeout', 'stream', 'upstream'].includes(r.failure?.kind))) {
+        await this.deliverAnswer(job, laneName, this.pptMakeNote(job, ''), { toolStep: '', pendingAction: null, toolLoop: { ...stats, ...(r.ok ? {} : { failure: { kind: r.failure.kind, status: r.failure.status || null, detail: String(r.failure.detail || '').slice(0, 200) } }) } });
         return 'done';
       }
       const failure = r.ok ? { kind: 'protocol', fallback: true, message: '模型没有给出回答' } : (r.failure || { kind: 'other', fallback: true, message: '调用失败' });
@@ -2470,6 +2494,11 @@ class CompanyAssistant {
       if (did.length || job.toolLoopSubmitted) {
         this.failJob(job, `${failure.message}，这一问没答完。${did.length ? '已经执行了：' + did.join('；') + '。' : '页面已经生成过一版。'}为免重复执行，没有自动重问`);
         return 'done';
+      }
+      // PPT 找页没在限时内答完：已经检索、读过的页先交给用户（标明没走完核验），不整个重来一遍卡片（实机：降级后拉起 9 个 CodeAgent 进程、217 秒仍未答完）。
+      if (feature === 'pptFind' && ['timeout', 'steps'].includes(failure.kind)) {
+        const partial = this.pptPartialAnswer(job, failure, stats.tools);
+        if (partial) { await this.deliverAnswer(job, laneName, partial.text, { toolStep: '', pendingAction: null, toolLoop: stats, pptPartial: partial.notice }, { pptResults: partial.pages }); return 'done'; }
       }
       const legacy = (rt.chain || []).find(m => ['card', 'pty', 'print'].includes(m));
       if (!failure.fallback || rt.manual || !legacy) {
@@ -2498,6 +2527,43 @@ class CompanyAssistant {
       this.settleToolActions(job.chatId, false);
     }
   }
+  // 这一问还没提交的做页版本（同一问里自动选骨架会一次要多版）。
+  pptMakeMissing(job) {
+    const jobs = [...(this.ppt?.make?.jobs?.values?.() || [])];
+    return jobs.filter(j => j.kind === 'make' && (j.turnChatId || j.chatId) === job.chatId && !j.submits && ['waiting_agent', 'revising'].includes(j.state));
+  }
+  // 做页的收尾说明：模型没写说明时补一句；还有版本没交时写明哪几版（那几版页面上会显示没提交）。
+  pptMakeNote(job, text) {
+    const all = [...(this.ppt?.make?.jobs?.values?.() || [])].filter(j => j.kind === 'make' && (j.turnChatId || j.chatId) === job.chatId);
+    if (!all.length) return text || '页面已生成，请直接看页面。';
+    const missing = this.pptMakeMissing(job), made = all.filter(j => j.submits);
+    const lines = [text || `已生成 ${made.map(j => j.variant || '这一版').join('、')}，模型没有另写说明，请直接看页面。`];
+    if (missing.length) lines.push(`${missing.map(j => j.variant || '这一版').join('、')} 这次没有生成出来，可以单独再做一次。`);
+    return lines.join('\n\n');
+  }
+  // 工具循环提前收尾时要不要接着追问一次：返回 { messages, limits } 或 null。
+  // 只在模型自己停下（空回答、做页少交了版本、把调用写进正文、步数用完）且没执行过动作时追问；代理、鉴权、超时类失败不追问。
+  toolLoopFollowUp(job, feature, r, user, elapsed) {
+    if (job.followedUp || (r.actions || []).length) return null;
+    const left = (TL.TIMEOUT_MS[feature] || 120000) - elapsed;
+    if (left < 30000) return null;
+    const empty = r.ok && !String(r.text || '').trim();
+    const missing = feature === 'pptMake' ? this.pptMakeMissing(job) : [];
+    const modelStopped = r.ok || ['protocol', 'steps'].includes(r.failure?.kind);
+    if (!modelStopped) return null;
+    let nudge;
+    if (missing.length && (r.ok || job.toolLoopSubmitted)) {
+      nudge = `还有 ${missing.map(j => `${j.variant || '一版'}（jobId ${j.id}）`).join('、')} 没有提交页面说明。请接着为它们各调用一次 ppt_make 提交（已交的版本不要重交），全部提交后再用几句话说明各版。`;
+    } else if (empty) {
+      nudge = '上一步没有给出回答。请根据已经拿到的工具结果，直接用中文给出回答；确实还缺信息就再调用工具。';
+    } else return null;
+    job.followedUp = true;
+    // 空回答且对话可续：在原对话后追问（带上已拿到的工具结果）；否则（失败时拿不到原对话）从头带上原提问重来，只补缺的版本。
+    const history = r.ok && Array.isArray(r.messages) ? r.messages.filter(m => m.role !== 'system') : [{ role: 'user', content: user }];
+    while (history.length && history[history.length - 1].role === 'assistant' && !String(history[history.length - 1].content || '').trim() && !history[history.length - 1].tool_calls?.length) history.pop();
+    const used = (r.steps || []).length;
+    return { messages: [...history, { role: 'user', content: nudge }], limits: { maxSteps: Math.max(4, (TL.MAX_STEPS[feature] || 8) - used), timeoutMs: left } };
+  }
   // 工具循环的提问：系统提示放规则（每问相同，能命中缓存），提问放时间、记忆、按意图内联的材料和最近两轮。
   composeToolLoop(job, toolset, feature, workDir) {
     const time = `当前时间（${D.ZONE_WORD}）：${D.displayTime(this.now())}`;
@@ -2511,8 +2577,35 @@ class CompanyAssistant {
   toolLoopStep(job, step = {}) {
     const names = (step.toolCalls || step.tools || []).map(c => c.name || c.function?.name || c).filter(x => typeof x === 'string');
     const label = names.length ? names.map(n => TOOL_STEP_LABELS[n] || n).join('、') : '整理回答';
-    this.patchChat(job.chatId, { toolStep: `第 ${(Number(step.step) || 0) + 1} 步 · ${label}` });
+    // answeringAt 只表示「已送进模型」（0.1–0.3 秒就写入）；模型第一次回话的真实时刻另记 firstReplyAt，界面和统计要「首字」用它。
+    const first = job.firstReplyAt ? {} : { firstReplyAt: (job.firstReplyAt = this.now()) };
+    this.patchChat(job.chatId, { toolStep: `第 ${(Number(step.step) || 0) + 1} 步 · ${label}`, ...first });
     this.changed();
+  }
+  // 每个工具调用计时（实机排查「慢在哪」）：开始、结束或被放弃（单工具超时、整轮取消）都记一笔，汇总进这一问的 toolLoop.tools。
+  timedTool(job, t) {
+    return { ...t, run: async (args, ctx) => {
+      const rec = { name: t.name, start: this.now(), ms: null, ok: null };
+      (job.toolTimings ||= []).push(rec);
+      const onAbort = () => { if (rec.ms == null) { rec.ms = this.now() - rec.start; rec.ok = false; rec.abandoned = true; } };
+      ctx?.signal?.addEventListener?.('abort', onAbort, { once: true });
+      try { const out = await t.run(args, ctx); if (rec.ms == null) { rec.ms = this.now() - rec.start; rec.ok = !(out && out.ok === false); } return out; }
+      catch (error) { if (rec.ms == null) { rec.ms = this.now() - rec.start; rec.ok = false; } throw error; }
+      finally { ctx?.signal?.removeEventListener?.('abort', onAbort); if (this.deps.logToolTiming !== false) console.log(`[toolloop] ${t.name} ${rec.ms ?? this.now() - rec.start}ms${rec.abandoned ? ' abandoned' : rec.ok === false ? ' fail' : ''}`); }
+    } };
+  }
+  // PPT 找页超时的兜底答案：本问读过的页（原文已拿到）优先，没读到就用检索排在前面的候选；都没有返回 null，照常降级。
+  pptPartialAnswer(job, failure, tools) {
+    const read = [...(this.ppt.taskEvidence?.values?.() || [])].filter(p => !p.neighbor_of).slice(0, 10);
+    const trace = this.ppt.trace?.(job.chatId), found = (trace?.events || []).filter(e => e.kind === 'find').flatMap(e => e.top || []);
+    const seen = new Set(), pages = [];
+    for (const p of read) { if (seen.has(p.id)) continue; seen.add(p.id); pages.push({ id: p.id, name: p.ref?.name || '', path: p.ref?.path || '', page: p.ref?.page, thumbnail: p.thumbnail || null, reason: '已读到原文，但这次没在限时内核验完，请自己对照原文确认', sourceState: p.source_state, unverified: true }); }
+    if (!pages.length) for (const c of found) { if (seen.has(c.id) || pages.length >= 8) continue; seen.add(c.id); pages.push({ id: c.id, name: c.name || '', page: c.page, thumbnail: c.thumbnail || null, reason: '检索排在前面的候选，还没读原文核对', unverified: true }); }
+    if (!pages.length) return null;
+    const slow = (tools || []).filter(x => x.abandoned || x.maxMs >= 20000).map(x => `${x.name} ${x.count} 次共 ${Math.round(x.totalMs / 1000)} 秒${x.abandoned ? `（${x.abandoned} 次超时放弃）` : ''}`).join('，');
+    const text = [`这次找页没在限时内核验完（${failure.message}${slow ? '；慢在 ' + slow : ''}），先给出已经${read.length ? '读到原文' : '检索到'}的 ${pages.length} 页，没走核验报告，请对照原文确认：`,
+      ...pages.map((p, i) => `${i + 1}. ${p.name} 第 ${p.page} 页`)].join('\n');
+    return { text, pages, notice: `找页超时，先给出已${read.length ? '读到' : '检索到'}的页` };
   }
   // 动作确认：同一问里读过外部内容后要执行会话控制、提醒、记忆写入，先在页面（手机问的同时推到手机）请用户点「执行」。
   confirmToolAction(job, call = {}) {
@@ -2663,7 +2756,7 @@ class CompanyAssistant {
     if (this.now() - job.sentAt > limit) this.failJob(job, `助理会话 ${Math.round(limit / 60000)} 分钟没给出回答`);
   }
   // 收下一问的回答（会话路径和工具循环共用）：PPT 报告与出处核对、查询范围、手机/桌宠回送、计量，然后派下一问。
-  async deliverAnswer(job, laneName, finalText, extra = {}) {
+  async deliverAnswer(job, laneName, finalText, extra = {}, { pptResults: givenPptResults = null } = {}) {
     const lane = this.lanes[laneName];
     const final = { text: finalText };
     lane.job = null;
@@ -2683,7 +2776,7 @@ class CompanyAssistant {
       const coverage = answer.coverage || (job.digest && Object.keys(sources).length ? job.digest : null);
       const phoneText = job.via === 'phone' && coverage ? `${answer.text}\n\n（查询范围：${coverage.ok ? '' : '⚠ '}${coverage.line}）` : undefined;
       this.patchChat(job.chatId, { state: 'done', a: answer.text, agentText: final.text, coverage, queryCoverage: answer.lines, sources, ...(phoneText ? { phoneText } : {}),
-        answeredAt: this.now(), pptResults: isPpt ? this.ppt.takeTaskResult?.(job.id, pptReport ? '' : final.text) || [] : [], ...extra });
+        answeredAt: this.now(), pptResults: isPpt ? (givenPptResults ? (this.ppt.takeTaskResult?.(job.id), givenPptResults) : this.ppt.takeTaskResult?.(job.id, pptReport ? '' : final.text) || []) : [], ...extra });
     } else if (job.type === 'reply-review') this.finishReplyReview(job, final.text, null);
     else this.finishBrief(job, final.text, null);
     if (job.type === 'chat') this.metering.finish(job, 'success');
@@ -2917,7 +3010,8 @@ class CompanyAssistant {
     try {
       const rt = this.featureRuntime?.();
       const plan = rt ? rt.resolveRuntime('desk', { dataDir: this.deps.dataDir }) : null;
-      if (plan && ['interface', 'toolloop'].includes(plan.mode) && plan.source) value = { source: plan.source, label: plan.source === 'gateway' ? '部门 API key' : '公司模型' };
+      // 有模型来源（CodeAgent 登录或部门 API key）就能走接口作答，不看本问默认方式是不是接口（手机助理默认走会话，但接口照样可用）。
+      if (plan && plan.source) value = { source: plan.source, label: plan.source === 'gateway' ? '部门 API key' : '公司模型' };
     } catch { value = null; }
     this.interfaceRouteCache = { at: now, value };
     return value;

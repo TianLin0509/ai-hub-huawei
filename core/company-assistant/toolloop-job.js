@@ -41,7 +41,11 @@ const SIDE_EFFECT = Object.freeze({
 });
 const sideEffectOf = (name, args) => (SIDE_EFFECT[name] ? SIDE_EFFECT[name](args) : 'none');
 // welink_inbox 现场取最慢 20–30 秒，给 45 秒；其余 30 秒。
-const TOOL_TIMEOUT_MS = Object.freeze({ welink_inbox: 45000 });
+// PPT 找页的三个工具各自限时（实机：真实大库上一轮 180 秒全耗在工具里）：单个工具超时就把「超时」回喂模型，
+// 让它用已拿到的结果作答，不把整轮拖到超时。
+const TOOL_TIMEOUT_MS = Object.freeze({ welink_inbox: 45000, ppt_find: 40000, ppt_read: 40000, ppt_library: 40000 });
+// 一次最多读 10 页（规则本来就是「读前列至多 10 页」）；多给的截掉并告诉模型。
+const PPT_READ_MAX = 10;
 
 // 哪一问走哪个功能：团队分析、简报、复核不归这里；PPT 图转字要看图，不走工具循环。
 function featureOf(job) {
@@ -147,6 +151,35 @@ function buildTools({ feature, hubTools, callerId, workDir = '', question = '', 
     ...(TOOL_TIMEOUT_MS[t.name] ? { timeoutMs: TOOL_TIMEOUT_MS[t.name] } : {}),
     run: (args, ctx) => { abortedGuard(ctx); return hubTools.invoke({ name: t.name, arguments: args || {}, callerSessionId: callerId, signal: ctx?.signal }); },
   }));
+  // 同一轮里参数相同的动作只执行一次（实机：模型第 2 步把同一条提醒又设了一遍）：第二次不弹确认、不占名额，直接回「已执行过」。
+  const done = new Set();
+  const keyOf = (name, args) => name + ' ' + stableJson(args || {});
+  for (const t of tools) {
+    if (!SIDE_EFFECT[t.name]) continue;
+    const effect = t.sideEffect, run = t.run;
+    t.sideEffect = args => (done.has(keyOf(t.name, args)) ? 'none' : effect(args));
+    t.run = async (args, ctx) => {
+      const key = keyOf(t.name, args);
+      if (done.has(key)) return { ok: true, duplicate: true, note: '这一轮里已经执行过同样的操作，没有重复执行；直接告诉用户已经办好。' };
+      const out = await run(args, ctx);
+      if (sideEffectOf(t.name, args) === 'action' && !(out && (out.notExecuted || out.ok === false))) done.add(key);
+      return out;
+    };
+  }
+  // PPT 找页：同一轮里同样的检索、同样的读页直接用上次结果，不再调一次 PPT Doctor；读页一次最多 10 页。
+  for (const t of tools) {
+    if (!['ppt_find', 'ppt_read'].includes(t.name)) continue;
+    const run = t.run, cache = new Map();
+    t.run = async (args, ctx) => {
+      let a = args || {}, note = '';
+      if (t.name === 'ppt_read' && Array.isArray(a.ids) && a.ids.length > PPT_READ_MAX) { note = `一次最多读 ${PPT_READ_MAX} 页，只读了前 ${PPT_READ_MAX} 个`; a = { ...a, ids: a.ids.slice(0, PPT_READ_MAX) }; }
+      const key = stableJson(a);
+      if (cache.has(key)) return { ...cache.get(key), cached: true, note: '同样的请求这一轮已经做过，这是上次的结果' };
+      const out = await run(a, ctx);
+      if (out && out.ok !== false) cache.set(key, out);
+      return note && out && typeof out === 'object' ? { ...out, note } : out;
+    };
+  }
   const remind = tools.find(t => t.name === 'pet_remind');
   if (remind) guardReminderTime(remind, { question, nowText, onMissingTime });
   if (workDir && (feature === 'desk' || feature === 'phone')) {
@@ -177,6 +210,13 @@ function guardReminderTime(tool, { question = '', nowText = '', onMissingTime = 
     return { ok: false, notExecuted: true, error: '仍然没有时间，提醒没有设置。页面已请用户填写时间，不要再调用 pet_remind；在回答里说明「没听清提醒时间，请在卡片上改一下」。' };
   };
   return tool;
+}
+
+// 参数比较用：键排序后的 JSON，字符串去掉首尾空白（同一条提醒多一个空格也算同一条）。
+function stableJson(v) {
+  if (Array.isArray(v)) return '[' + v.map(stableJson).join(',') + ']';
+  if (v && typeof v === 'object') return '{' + Object.keys(v).sort().map(k => JSON.stringify(k) + ':' + stableJson(v[k])).join(',') + '}';
+  return JSON.stringify(typeof v === 'string' ? v.trim() : v);
 }
 
 // 确认卡和手机上显示的一句人话：要做什么、对谁。

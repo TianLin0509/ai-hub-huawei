@@ -197,13 +197,15 @@
 :root body .composer .composer-chip[data-account-risk="1"],
 :root body .composer .composer-chip[data-account-risk="1"]:hover,
 :root body .terminal-panel .composer .composer-chip[data-account-risk="1"],
-:root body .terminal-panel .composer .composer-chip[data-account-risk="1"]:hover { color: #b45309; font-weight: 600; background: #fff6e8; border-color: #f0c48a; }
-:root[data-theme='dark'] body .terminal-panel .composer .composer-chip[data-account-risk="1"],
-:root[data-theme='dark'] body .terminal-panel .composer .composer-chip[data-account-risk="1"]:hover { color: #f5b35a; background: rgba(245, 179, 90, .12); border-color: rgba(245, 179, 90, .4); }
-#new-session-account-note[data-account-risk="1"] { color: #b45309; font-weight: 600; }
-:root[data-theme='dark'] #new-session-account-note[data-account-risk="1"] { color: #f5b35a; }
+:root body .terminal-panel .composer .composer-chip[data-account-risk="1"]:hover { color: var(--hw-amber); font-weight: 600; background: var(--hw-amber-soft); border-color: rgba(var(--rgb-warning), .45); }
+:root:is([data-theme='dark'], [data-theme='frost']) body .terminal-panel .composer .composer-chip[data-account-risk="1"],
+:root:is([data-theme='dark'], [data-theme='frost']) body .terminal-panel .composer .composer-chip[data-account-risk="1"]:hover { color: #f5b35a; background: rgba(245, 179, 90, .12); border-color: rgba(245, 179, 90, .4); }
+#new-session-account-note[data-account-risk="1"] { color: var(--hw-amber); font-weight: 600; }
+:root:is([data-theme='dark'], [data-theme='frost']) #new-session-account-note[data-account-risk="1"] { color: #f5b35a; }
 .composer-chip svg { width: 13px; height: 13px; }
 .composer-chip-icon { width: 26px; padding: 0; justify-content: center; }
+/* attach / expand icons match the mic and polish icons (16px) */
+.composer-chip.composer-chip-icon svg { width: 16px; height: 16px; flex: none; }
 .composer-chip-caret { opacity: .6; }
 
 /* 输入框下方的 Agent 标识（renderer.js composerAgentTag）：宽窗口顶栏已有，只在顶栏面包屑被挤没的窄窗口显示。 */

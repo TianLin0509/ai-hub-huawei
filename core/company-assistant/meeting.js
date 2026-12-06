@@ -779,7 +779,30 @@ class MeetingCompanion {
     const storageError = this.storageError(id), recordingError = [this.recording.errors.get(id), storageError].filter(Boolean).join('；');
     return { ok: true, meetings: this.list(), lastInterrupted: this.lastInterrupted(), storage: { ...this.storage(), ...(id && meeting ? { current: this.dir(id), copies: this.copiesOf(id) } : {}) }, meeting: delta ? null : meeting, ...(delta ? { meetingDelta: delta } : {}), ...(meetingRev ? { meetingRev } : {}), ...(meetingError ? { meetingError } : {}), asr: this.asr.status(), models, defaultFastModel: fastModel(models),
       engines: engines.map(({ id, label }) => ({ id, label })), recommendedEngine: engines[0]?.id || '', recordingError, ...(storageError ? { storageError } : {}), questionSpeed: meeting?.questionSpeed || 'fast', questionLaneError: meeting?.questionLaneError || null,
-      ...(meeting ? { ...this.laneHealth(meeting), ...this.engineInfo(meeting) } : {}) };
+      ...(meeting ? { ...this.laneHealth(meeting), ...this.engineInfo(meeting) } : {}), ...((r => (r ? { route: r } : {}))(this.routeInfo(meeting))) };
+  }
+  // 会议页按实际路线写模型清单、状态行和说明（全新用户验收：走接口时页面仍写「没找到 CodeAgent」「CodeAgent 未启动」）。
+  // 返回 { mode:'interface'|'session', label, source, models, needsCodeAgent, manual }；运行时没注入（旧包、单测）返回 null，页面照旧。
+  // label 与「⚙ 功能使用的 Agent」入口同一叫法：公司模型接口 / 部门 API key 接口。
+  routeInfo(meeting) {
+    const rt = this.featureRuntime !== undefined ? this.featureRuntime : (this.deps.featureRuntime ?? this.deps.getFeatureRuntime?.() ?? null);
+    if (!rt) return null;
+    const dataDir = this.a?.deps?.dataDir;
+    let plan; try { plan = rt.resolveRuntime('meetingUnderstand', { dataDir }); } catch { return null; }
+    if (!plan) return null;
+    const m = meeting || { speed: 'normal', minutesProtocol: 2 };
+    const iface = plan.mode === 'interface' || (!plan.manual && !!plan.source && this.sessionUnusable(m, plan));
+    if (iface) {
+      let models = [];
+      try { models = plan.source === 'gateway' ? require('../api-gateway').allModels(dataDir) : require('../company-model-proxy').companyModelIds(dataDir); } catch { models = []; }
+      return { mode: 'interface', source: plan.source, label: plan.source === 'gateway' ? '部门 API key 接口' : '公司模型接口', model: plan.model || '',
+        models: (Array.isArray(models) ? models : []).map(x => (typeof x === 'string' ? x : x?.id)).filter(Boolean).slice(0, 50), needsCodeAgent: false, manual: !!plan.manual };
+    }
+    // 走会议会话：用的是 CodeAgent 而本机没有可用的 CodeAgent 时，才提示安装（手动指定会话、或两种接口来源都没有）。
+    let harness = 'codeagent'; try { harness = this.engineFor(m)?.harness || 'codeagent'; } catch { /* 按 CodeAgent */ }
+    let missing = false;
+    if (['codeagent', 'codeagent-lite'].includes(harness)) { try { missing = !!require('../assistant-gateway-route').codeagentMissing(dataDir); } catch { missing = false; } }
+    return { mode: 'session', source: plan.source || null, label: '', model: '', models: [], needsCodeAgent: missing, manual: !!plan.manual };
   }
   // 增量：只在页面那一版对得上时给。问题卡总带上排队/在答的几题（它们的 live 进度不经保存也会变）。
   delta(e, view, since) {

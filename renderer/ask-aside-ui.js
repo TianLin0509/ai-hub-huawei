@@ -32,7 +32,7 @@ function createAskAsideUi({ document, ipcRenderer, getSession, getTitle = s => s
 
   const button = el('button', 'ask-entry'); button.type = 'button'; button.hidden = true; button.setAttribute('aria-pressed', 'false');
   button.append(icon('ask'), document.createTextNode('问一下'));
-  const drawer = el('section', 'ask'); drawer.hidden = true; drawer.setAttribute('aria-label', '问一下');
+  const drawer = el('section', 'ask ask-aside'); drawer.hidden = true; drawer.setAttribute('aria-label', '问一下');
   const head = el('header', 'ask-h');
   const ttl = el('div', 'ask-ttl'); const subtitle = el('p');
   ttl.append(el('h3', '', '问一下'), subtitle);
@@ -56,15 +56,35 @@ function createAskAsideUi({ document, ipcRenderer, getSession, getTitle = s => s
   const call = async (method, args) => { const r = await ipcRenderer.invoke('ask-aside:' + method, args); if (!r || !r.ok) throw new Error(r?.error || '问一下没有响应'); return r.result; };
 
   // 位置贴着会话区：上沿与会话区对齐，下沿在状态栏之上，右侧留 12px。
+  // 让位（2026-12-06）：抽屉原先直接盖在会话区右半边，挡住发送、展开输入框、问题目录和顶部提示条。
+  // 会话区放得下「抽屉 + 至少 RESERVE_MIN_CHAT 宽的对话列」时，给会话区右侧让出抽屉宽度，两边都完整可见；放不下时仍浮在上面。
+  // 判断用「让位前」的会话区宽度（当前宽度 + 已让出的宽度），让位本身引起的尺寸变化不会让结果来回翻转。
+  const RESERVE_MIN_CHAT = 360;
+  let reserved = 0, reservedPanel = null;
+  function setReserve(panel, width) {
+    if (reservedPanel && (reservedPanel !== panel || !width)) {
+      reservedPanel.classList.remove('ask-reserved'); reservedPanel.style.removeProperty('--ask-reserve-w');
+      reservedPanel = null; reserved = 0;
+    }
+    if (!panel || !width || width === reserved) return;
+    panel.style.setProperty('--ask-reserve-w', `${width}px`); panel.classList.add('ask-reserved');
+    reservedPanel = panel; reserved = width;
+  }
   function place() {
     const panel = document.getElementById('terminal-panel');
     const win = document.defaultView;
     if (!panel || !win || typeof panel.getBoundingClientRect !== 'function') return;
     const r = panel.getBoundingClientRect();
     if (!r.width || !r.height) return;
+    const own = panel === reservedPanel ? reserved : 0;
+    const right = r.right + own;
     drawer.style.setProperty('--ask-top', `${Math.round(r.top)}px`);
-    drawer.style.setProperty('--ask-right', `${Math.round(win.innerWidth - r.right + 12)}px`);
+    drawer.style.setProperty('--ask-right', `${Math.round(win.innerWidth - right + 12)}px`);
     drawer.style.setProperty('--ask-bottom', `${Math.round(win.innerHeight - r.bottom + 12)}px`);
+    if (drawer.hidden) return;
+    const drawerWidth = Math.round(drawer.getBoundingClientRect?.().width || 0);
+    const fits = drawerWidth > 0 && r.width + own - drawerWidth - 24 >= RESERVE_MIN_CHAT;
+    setReserve(panel, fits ? drawerWidth + 24 : 0);
   }
 
   let ticks = 0;
@@ -206,15 +226,15 @@ function createAskAsideUi({ document, ipcRenderer, getSession, getTitle = s => s
   function open() {
     const session = getSession(); if (!session) return;
     if (sessionId !== session.id) { sessionId = session.id; state = null; input.value = ''; expanded.clear(); refilled.clear(); dismissed.clear(); body.replaceChildren(); }
-    place();
     drawer.hidden = false; button.classList.add('on'); button.setAttribute('aria-pressed', 'true');
+    place();
     if (!panelObserver && typeof document.defaultView?.ResizeObserver === 'function') {
       const panel = document.getElementById('terminal-panel');
       if (panel) { panelObserver = new document.defaultView.ResizeObserver(() => { place(); if (stick) toBottom(); }); panelObserver.observe(panel); panelObserver.observe(body); }
     }
     refresh().then(() => input.focus()).catch(error => { hint.className = 'warn'; hint.textContent = error.message; });
   }
-  function hide() { drawer.hidden = true; button.classList.remove('on'); button.setAttribute('aria-pressed', 'false'); syncTimer(false); }
+  function hide() { drawer.hidden = true; setReserve(null, 0); button.classList.remove('on'); button.setAttribute('aria-pressed', 'false'); syncTimer(false); }
 
   button.onclick = () => (drawer.hidden ? open() : hide());
   close.onclick = hide;

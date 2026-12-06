@@ -501,6 +501,10 @@ function registerConfigIpc(ipcMain, deps) {
   // 接口方式自动降级的一行提示：转给界面（「已改用 X，原因 Y」+「改回」）；改回 = 清掉降级记忆，下次从默认档起。
   const featureRuntime = require('../../core/feature-runtime');
   featureRuntime.onNotice(note => deps.sendToRenderer?.('feature-runtime:notice', note));
+  // 预热：打开接口化功能的页面或面板时，后台拉起本机模型代理并等模型目录（只在这一行会走接口时）。
+  ipcMain.handle('feature-runtime:warm', (_event, request = {}) => {
+    try { return featureRuntime.warm(String(request.feature || ''), { dataDir: featureDataDir() }); } catch (error) { return { ok: false, error: error.message }; }
+  });
   ipcMain.handle('feature-runtime:revert', (_event, request = {}) => {
     try { featureRuntime.revert(String(request.feature || '')); return { ok: true }; } catch (error) { return { ok: false, error: error.message }; }
   });

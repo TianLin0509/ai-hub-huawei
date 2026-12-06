@@ -181,8 +181,8 @@ const CSS = `
 .fi-skill-chip[data-late] { border-color:var(--status-warning); }
 .fi-skill-remove { border:0; background:none; color:var(--fg-muted); cursor:pointer; padding:0 2px; }
 .fi-skill-remove::after { content:'×'; }
-.fi-skill-picker { position:fixed; z-index:10020; width:min(520px,calc(100vw - 24px)); max-height:380px; display:flex; flex-direction:column; border:1px solid var(--border-mid); border-radius:12px; background:var(--surface-raised); color:var(--fg-default); box-shadow:0 14px 36px rgba(24,39,75,.13),0 2px 6px rgba(24,39,75,.06); padding:6px; font-size:12.5px; }
-:root[data-theme='dark'] .fi-skill-picker { box-shadow:0 16px 40px rgba(0,0,0,.5); }
+.fi-skill-picker { position:fixed; z-index:10020; width:min(520px,calc(100vw - 24px)); max-height:380px; display:flex; flex-direction:column; border:1px solid var(--border-mid); border-radius:12px; background:var(--surface-raised); color:var(--fg-default); box-shadow:var(--hw-e2); padding:6px; font-size:12.5px; }
+:root:is([data-theme='dark'], [data-theme='frost']) .fi-skill-picker { box-shadow:0 16px 40px rgba(0,0,0,.5); }
 .fi-skill-picker[hidden] { display:none; }
 .fi-skill-search { width:100%; box-sizing:border-box; padding:7px; color:inherit; background:var(--surface-sunken); border:1px solid var(--border-subtle); border-radius:5px; flex-shrink:0; }
 .fi-skill-list { overflow-y:auto; min-height:30px; flex:1 1 auto; }

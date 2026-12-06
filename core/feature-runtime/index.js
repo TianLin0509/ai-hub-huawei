@@ -93,6 +93,17 @@ module.exports = {
   noteDowngrade: resolver.noteDowngrade, noteFallback: chain.noteFallback, onNotice: chain.onNotice,
   // 设置页「方式」：某设置行可选的用户档、保存。
   USER_MODES: resolver.USER_MODES, userModesOf: resolver.userModesOf, setMode: resolver.setMode,
+  // 预热（全新用户验收第 4 项：每个新实例首次用模型要多等 8–18 秒）：用户打开某个接口化功能的页面或面板时调用，
+  // 在后台拉起本机模型代理、等模型目录，首问就不用再等。只在这一行此刻会走接口时做；不在 Hub 启动时做。
+  warm(settingId, { dataDir } = {}) {
+    const rows = catalog.featuresOfSetting(settingId);
+    if (!rows.length) return { ok: false, warmed: false };
+    const primary = ({ assistant: 'desk', ppt: 'pptFind' })[settingId] || rows[0].id;
+    const plan = resolver.resolveRuntime(primary, dataDir ? { dataDir } : {});
+    if (!catalog.PROXY_MODES.includes(plan.mode) || !plan.source) return { ok: true, warmed: false };
+    client.routeFor({ source: plan.source, model: plan.model || '', feature: primary }).catch(() => {});
+    return { ok: true, warmed: true, source: plan.source };
+  },
   // 注入（单测、隔离冒烟）：fetchImpl / route / ensureProxy / dataDir；detect / routes / now。
   configure(next = {}) { client.configure(next); resolver.configure(next); },
 };

@@ -349,3 +349,6 @@
   :root[data-theme='dark']:not([data-hw-shell]) body.accounts-open .scene-rail #btn-rail-accounts::before { display: none; }
   :root[data-theme='dark']:not([data-hw-shell]) body.accounts-open .scene-rail #btn-rail-accounts { background: #e8f0ff; color: #1764e9; }
 }
+
+/* dark & frost: version label in the company toolbar one step brighter (readable, still quieter than the title) */
+:root:is([data-theme='dark'], [data-theme='frost'])[data-hw-shell] body #app-container #app-toolbar #hub-version { color: var(--hw-text-2); }

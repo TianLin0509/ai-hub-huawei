@@ -2107,10 +2107,18 @@ function registerSessionIpc(ipcMain, deps) {
     let command = null;
     try { ({ command } = config.resolveCodeAgentConfig()); } catch { /* 命令不合法时按没装处理 */ }
     const installed = !!command && config.isCodeAgentInstalled();
+    // 版本先用定位中心已经试跑出来的结论（启动时它已经跑过 --version），没有才自己读；--help 能力探测改为建会话前按需做
+    // （prepareForKind），不在启动 12 秒时额外拉起 CodeAgent（全新用户验收第 7 项：启动时短暂多出 2 个 codeagentcli，460–930 MB）。
+    const known = () => {
+      try {
+        const r = require('../../core/harness-locator').peek('codeagent');
+        return r && r.verdict === 'ok' && r.chosen && r.chosen.version ? String(r.chosen.version) : '';
+      } catch { return ''; }
+    };
     return Promise.resolve(require('../../core/codeagent-version-check').check({
       installed,
-      probe: () => require('../../core/codeagent-version-probe').codeagentVersion(command),
-    })).finally(() => { if (installed) void require('../../core/codeagent-capabilities').prepare(command); });
+      probe: async () => known() || require('../../core/codeagent-version-probe').codeagentVersion(command),
+    }));
   });
   // 「一键升级」2026-11-16 起改由 main/ipc/codeagent-install-handlers.js 后台隐藏运行（codeagent-install:start），不再开可见 PowerShell 窗口。
 

@@ -322,6 +322,11 @@ function renderImagePreview(el, chip, entry) {
   return requestThumb(entry.imagePath).then(result => { if (!result.ok) failed = result; fill(); });
 }
 function cancelHide() { if (hideTimer) { clearTimeout(hideTimer); hideTimer = null; } }
+// 悬停时序（2026-12-06）：鼠标在块上停 220ms 才弹预览（掠过输入框时不闪一下），离开即取消；点击仍立即打开。
+// 图片缩略图在悬停那一刻就开始预取，弹出时多半已经就绪。收起宽限 240ms，移进预览滚动查看更从容。
+const PREVIEW_SHOW_MS = 220, PREVIEW_HIDE_MS = 240;
+let showTimer = null;
+function cancelShow() { if (showTimer) { clearTimeout(showTimer); showTimer = null; } }
 function popover(document) {
   let el = document.querySelector('.fi-paste-preview');
   if (el) return el;
@@ -359,7 +364,7 @@ function popover(document) {
 }
 let watchTimer = null;
 function hide(document) {
-  cancelHide();
+  cancelHide(); cancelShow();
   if (watchTimer) { clearInterval(watchTimer); watchTimer = null; }
   activeChip = null;
   activeInput = null;
@@ -368,7 +373,7 @@ function hide(document) {
 }
 function scheduleHide(document) {
   cancelHide();
-  hideTimer = setTimeout(() => hide(document), 180);
+  hideTimer = setTimeout(() => hide(document), PREVIEW_HIDE_MS);
 }
 function show(chip, { document, window, inputEl = null }) {
   cancelHide();
@@ -470,7 +475,16 @@ function attachPasteChipBehaviors(inputEl, { document, window }) {
 
   inputEl.addEventListener('mouseover', (event) => {
     const chip = event.target && event.target.closest ? event.target.closest('.fi-paste-chip') : null;
-    if (chip && inputEl.contains(chip)) show(chip, { document, window, inputEl });
+    if (!chip || !inputEl.contains(chip)) return;
+    cancelHide();
+    if (activeChip === chip) return;
+    const entry = pasteEntry(chip.dataset.pasteId);
+    if (entry && entry.imagePath && !cachedThumb(entry.imagePath)) void requestThumb(entry.imagePath);
+    cancelShow();
+    // 预览已经开着、移到相邻的块：直接换内容，不再等。
+    const open = document.querySelector('.fi-paste-preview');
+    if (activeChip && open && !open.hidden) { show(chip, { document, window, inputEl }); return; }
+    showTimer = setTimeout(() => { showTimer = null; if (chip.isConnected) show(chip, { document, window, inputEl }); }, PREVIEW_SHOW_MS);
   });
   // 点一下图片块也能看缩略图（悬停不方便时）；点块右端的 × 整块删除。
   inputEl.addEventListener('mousedown', (event) => {
@@ -481,6 +495,7 @@ function attachPasteChipBehaviors(inputEl, { document, window }) {
   inputEl.addEventListener('click', (event) => {
     const chip = event.target && event.target.closest ? event.target.closest('.fi-paste-chip') : null;
     if (!chip || !inputEl.contains(chip) || chip.dataset.kind !== 'image') return;
+    cancelShow();
     if (pasteEntry(chip.dataset.pasteId)?.imagePath && event.clientX >= chip.getBoundingClientRect().right - CHIP_REMOVE_HIT_PX) {
       event.preventDefault();
       show(chip, { document, window, inputEl });
@@ -503,6 +518,7 @@ function attachPasteChipBehaviors(inputEl, { document, window }) {
     if (!chip) return;
     const to = event.relatedTarget;
     if (to && (chip.contains(to) || (to.closest && to.closest('.fi-paste-preview')))) return;
+    cancelShow();
     scheduleHide(document);
   });
   // 块被删掉、输入框被清空或发送后，别留一个悬空的预览。

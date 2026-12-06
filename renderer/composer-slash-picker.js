@@ -74,8 +74,8 @@ function recordRecent(storage, fam, insert) {
 const CSS = `
 .hub-slash-pop, .hub-slash-pop * { -webkit-app-region:no-drag; box-sizing:border-box; }
 .hub-slash-pop { position:fixed; z-index:10020; display:flex; flex-direction:column; overflow:hidden; background:var(--surface-raised,#fff); color:var(--fg-default,#303b4b);
-  border:1px solid var(--border-mid,#d8dfe8); border-radius:12px; box-shadow:0 14px 36px rgba(24,39,75,.13),0 2px 6px rgba(24,39,75,.06); font-size:13px; animation:hub-slash-in .12s ease-out; }
-:root[data-theme='dark'] .hub-slash-pop { box-shadow:0 16px 40px rgba(0,0,0,.5); }
+  border:1px solid var(--border-mid,#d8dfe8); border-radius:12px; box-shadow:var(--hw-e2); font-size:13px; animation:hub-slash-in .12s ease-out; }
+:root:is([data-theme='dark'], [data-theme='frost']) .hub-slash-pop { box-shadow:0 16px 40px rgba(0,0,0,.5); }
 .hub-slash-pop[hidden] { display:none; }
 @keyframes hub-slash-in { from { opacity:0; transform:translateY(4px); } to { opacity:1; transform:none; } }
 .hub-slash-head { display:flex; align-items:center; gap:8px; padding:9px 14px 7px; font-size:12px; color:var(--fg-muted,#637084); border-bottom:1px solid var(--border-subtle,#e5e9ee); }

@@ -77,8 +77,8 @@
 .field-hint-icon[hidden] { display: none; }
 .field-hint-icon:hover, .field-hint-icon:focus-visible { opacity: 1; color: var(--brand-text, #3478f6); outline: none; }
 .field-hint-icon:focus-visible { box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand, #3478f6) 35%, transparent); }
-.field-hint-icon[data-tone="risk"] { color: #b45309; opacity: .8; }
-:root[data-theme='dark'] .field-hint-icon[data-tone="risk"] { color: #f5b35a; }
+.field-hint-icon[data-tone="risk"] { color: var(--hw-amber); opacity: .8; }
+:root:is([data-theme='dark'], [data-theme='frost']) .field-hint-icon[data-tone="risk"] { color: #f5b35a; }
 .session-tuning-field > span:has(> .field-hint-icon:not([hidden])) { display: inline-flex; align-items: center; }
 .new-session-menu .session-tuning-note[data-hint-level],
 .new-session-menu .session-model-cards-note,
@@ -86,9 +86,9 @@
 .new-session-menu :is(.session-tuning-note, .session-model-cards-note)[data-hint-level="warn"],
 .new-session-menu .session-model-cards-note:not([data-state="error"]),
 .new-session-menu #new-session-tuning-warning,
-.new-session-menu #new-session-account-note[data-account-risk="1"] { color: #b45309; }
-.new-session-menu :is(.session-tuning-note, .session-model-cards-note):is([data-hint-level="error"], [data-state="error"]) { color: #c2410c; }
-:root[data-theme='dark'] .new-session-menu :is(.session-tuning-note, .session-model-cards-note, #new-session-tuning-warning):is([data-hint-level="warn"], [data-state="needs"], [data-state="busy"], #new-session-tuning-warning) { color: #f5b35a; }
+.new-session-menu #new-session-account-note[data-account-risk="1"] { color: var(--hw-amber); }
+.new-session-menu :is(.session-tuning-note, .session-model-cards-note):is([data-hint-level="error"], [data-state="error"]) { color: var(--hw-red); }
+:root:is([data-theme='dark'], [data-theme='frost']) .new-session-menu :is(.session-tuning-note, .session-model-cards-note, #new-session-tuning-warning):is([data-hint-level="warn"], [data-state="needs"], [data-state="busy"], #new-session-tuning-warning) { color: #f5b35a; }
 .new-session-menu .session-tuning-note[data-hint-level] button { margin-left: 8px; min-height: 22px; padding: 1px 10px; border: 1px solid var(--border-mid); border-radius: 6px; background: var(--surface-card); color: var(--fg-strong); font: inherit; font-size: 11px; vertical-align: baseline; cursor: pointer; }
 .new-session-menu .session-tuning-note[data-hint-level] button:hover:not(:disabled) { border-color: var(--brand, #3478f6); color: var(--brand-text, #3478f6); }
 /* 权限模式：说明进了 ⓘ，下面只在需要时留一个「恢复默认」小按钮。 */

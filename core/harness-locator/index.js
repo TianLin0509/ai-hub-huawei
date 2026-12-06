@@ -5,14 +5,15 @@ const { HarnessLocator } = require('./locator');
 const { IDS, SPECS } = require('./specs');
 const { sanitizeText } = require('./sanitize');
 
-let instance = null;
+let instance = null, configured = false;
 function configure(options = {}) {
   if (instance) instance.stop();
   instance = new HarnessLocator(options);
+  configured = true;
   return instance;
 }
 function get() { return instance || (instance = new HarnessLocator({})); }
-function reset() { if (instance) instance.stop(); instance = null; }
+function reset() { if (instance) instance.stop(); instance = null; configured = false; }
 // 一键安装器（core/cli-tools/installer.js）比定位中心晚建好，建好后登记进来，「一键补齐」经它装。
 let installer = null;
 function setInstaller(fn) { installer = fn; }
@@ -56,4 +57,7 @@ module.exports = {
   onChange: listener => get().onChange(listener),
   quick: (id, opts) => get().quick(id, opts),
   quickAll: (id, opts) => get().quickAll(id, opts),
+  // 这个 CLI 有没有过结论（本次启动试跑完，或上次存盘的）：没有 = 全新实例刚启动、注册表还没读，「没找到」还不能算数。
+  // 只认主进程 configure 过的共享实例；脚本和单测里没有实例时按「有结论」处理，不改变原行为。
+  settled: id => !configured || !instance || instance.platform !== 'win32' || instance.cache.has(id),
 };

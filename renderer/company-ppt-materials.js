@@ -15,7 +15,7 @@ function createPptMaterials({ root, ipcRenderer, notice, doctorState = () => '' 
   };
 
   root.innerHTML = `<nav class="pptm-cats" data-pptm-cats aria-label="素材分类"></nav>
-    <div class="pptm-main"><div class="pptm-bar"><div class="pptw-bar pptm-search"><svg class="pptw-bar-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg><label class="pptw-sr" for="company-ppt-material-query">按名称筛选素材</label><input id="company-ppt-material-query" data-pptm-query autocomplete="off" placeholder="按名称筛选，例如：栏头、箭头、光带"></div><span class="pptm-count" data-pptm-count></span><button type="button" class="pptw-btn ghost sm" data-pptm="team-pack" data-pptm-team hidden></button><span data-dl-source="ppt-materials" data-pptm-team-src hidden></span><button type="button" class="pptw-btn ghost sm" data-pptm="pack" title="直接打开团队素材包（.pptx），不导入 Doctor 也能用">打开素材包…</button><button type="button" class="pptw-btn ghost sm" data-pptm="refresh">刷新</button></div>
+    <div class="pptm-main"><div class="pptm-bar"><div class="pptw-bar pptm-search"><svg class="pptw-bar-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg><label class="pptw-sr" for="company-ppt-material-query">按名称筛选素材</label><input id="company-ppt-material-query" data-pptm-query autocomplete="off" placeholder="按名称筛选，例如：栏头、箭头、光带"></div><span class="pptm-count" data-pptm-count></span><button type="button" class="pptw-btn ghost sm" data-pptm="team-pack" data-pptm-team hidden></button><button type="button" class="pptw-btn ghost sm" data-pptm="pack" title="直接打开团队素材包（.pptx），不导入 Doctor 也能用">打开素材包…</button><button type="button" class="pptw-btn ghost sm" data-pptm="refresh">刷新</button></div><div class="pptm-src-row" data-dl-source="ppt-materials" data-pptm-team-src hidden></div>
     <div class="pptm-dlp" data-pptm-dlp></div>
     <div class="pptm-grid" data-pptm-grid></div><div class="pptm-pager" data-pptm-pager></div></div>
     <aside class="pptm-detail" data-pptm-detail aria-label="选中素材"></aside>`;
@@ -55,7 +55,10 @@ function createPptMaterials({ root, ipcRenderer, notice, doctorState = () => '' 
   // ---- 一屏分页：网格可用高宽决定每页几张，窗口变了重算
   function measure() {
     const grid = $('[data-pptm-grid]');
-    const w = grid.clientWidth, h = grid.clientHeight;
+    const cs = typeof window.getComputedStyle === 'function' ? window.getComputedStyle(grid) : null;
+    const padX = (parseFloat(cs?.paddingLeft) || 0) + (parseFloat(cs?.paddingRight) || 0);
+    const padY = (parseFloat(cs?.paddingTop) || 0) + (parseFloat(cs?.paddingBottom) || 0);
+    const w = Math.max(0, grid.clientWidth - padX), h = Math.max(0, grid.clientHeight - padY);
     if (!w || !h) return pageSize;
     const cols = Math.max(1, Math.floor((w + 12) / (168 + 12))), rows = Math.max(1, Math.floor((h + 12) / (128 + 12)));
     return cols * rows;
@@ -153,16 +156,23 @@ function createPptMaterials({ root, ipcRenderer, notice, doctorState = () => '' 
     if (!/\.pptx$/i.test(filePath)) { notice('请拖入团队素材包（.pptx）'); return; }
     void call('ppt-material-pick-pack', { file: filePath }).then(r => { notice(`已打开素材包，读到 ${r.added} 个素材。`); category = ''; pageNo = 0; return load({ force: true }); }).catch(err => notice(err.message));
   });
-  let resizeTimer = null;
+  let resizeTimer = null, gridObserver = null;
   const onResize = () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => { if (shown && data && measure() !== pageSize) draw(); }, 120); };
+  // 网格可用高度不只随窗口变：顶栏下的内源状态条是异步填上的，填完网格变矮。按网格自身尺寸重算每页张数，
+  // 最后一行卡片不会被分页条拦腰切断（2026-12-06）。
+  const watchGrid = on => {
+    if (!on) { gridObserver?.disconnect(); gridObserver = null; return; }
+    const grid = $('[data-pptm-grid]'), RO = window.ResizeObserver;
+    if (!gridObserver && grid && typeof RO === 'function') { gridObserver = new RO(onResize); gridObserver.observe(grid); }
+  };
   return {
     async show() {
-      shown = true; window.addEventListener('resize', onResize);
+      shown = true; window.addEventListener('resize', onResize); watchGrid(true);
       try { await load({ force: !data }); } catch (error) { notice(error.message); }
       // 每次运行查一次新版；有更新时顶栏出现「更新团队素材包」。
       if (!checked) { checked = true; void ipcRenderer.invoke('company-assistant:ppt-team-pack-check').then(r => { if (r?.update && shown) return load({ force: true }); }).catch(() => {}); }
     },
-    hide() { shown = false; clearTimeout(emptyTimer); window.removeEventListener('resize', onResize); },
+    hide() { shown = false; clearTimeout(emptyTimer); window.removeEventListener('resize', onResize); watchGrid(false); },
   };
 }
 module.exports = { createPptMaterials };

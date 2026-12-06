@@ -10,8 +10,10 @@
 // #scene-rail 自己也可能 overflow:hidden；只有 fixed 不被这两层裁剪。坐标每次
 // 展开时按入口的 rect 现算，rail 滚动或窗口变化时重算。
 
-const OPEN_DELAY_MS = 70;
-const CLOSE_DELAY_MS = 180;
+// 悬停意图（2026-12-06）：70ms 时鼠标上下滑过左栏就会误弹整条分组栏，放到 180ms；
+// 收起宽限 260ms，斜着移进展开条时不会半路收起。点击、键盘打开不走这两个延时，立即响应。
+const OPEN_DELAY_MS = 180;
+const CLOSE_DELAY_MS = 260;
 const RAIL_GAP_PX = 4;
 
 function installRailGroups(doc = globalThis.document) {
@@ -116,6 +118,7 @@ function installRailGroups(doc = globalThis.document) {
 
     trigger.addEventListener('click', event => {
       event.preventDefault();
+      if (openTimer !== null) { win.clearTimeout(openTimer); openTimer = null; }
       if (state.open) { close(state); return; }
       open(state);
       // 键盘（Enter / 空格）打开时直接把焦点送进 dock，鼠标点击则保持原位。

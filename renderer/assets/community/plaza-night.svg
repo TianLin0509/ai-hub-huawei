@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 640" preserveAspectRatio="xMidYMid slice">
+          <defs>
+            <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#0b1527"/><stop offset="1" stop-color="#1c2740"/></linearGradient>
+            <pattern id="tile" width="40" height="40" patternUnits="userSpaceOnUse" patternTransform="skewX(-20)"><rect width="40" height="40" fill="#2a2e38"/><path d="M0 0H40M0 0V40" stroke="#353a46" stroke-width="1.4"/></pattern>
+            <radialGradient id="water" cx=".5" cy=".45" r=".6"><stop offset="0" stop-color="#3b6d8c"/><stop offset="1" stop-color="#1f425c"/></radialGradient>
+            <radialGradient id="glow" cx=".5" cy=".5" r=".5"><stop offset="0" stop-color="#ffd98a" stop-opacity=".45"/><stop offset="1" stop-color="#ffd98a" stop-opacity="0"/></radialGradient>
+          </defs>
+          <rect width="1000" height="640" fill="url(#sky)"/>
+          <!-- stars and moon -->
+          <g fill="#dfe6f5" opacity=".8"><circle cx="380" cy="40" r="1.4"/><circle cx="455" cy="88" r="1.1"/><circle cx="530" cy="30" r="1.5"/><circle cx="600" cy="70" r="1.2"/><circle cx="420" cy="128" r="1"/><circle cx="560" cy="122" r="1.1"/><circle cx="625" cy="24" r="1"/></g>
+          <circle cx="585" cy="58" r="13" fill="#f2e2b0" opacity=".9"/>
+          <!-- buildings -->
+          <g fill="#1e2a42">
+            <rect x="40" y="70" width="90" height="120" rx="4"/><rect x="140" y="40" width="70" height="150" rx="4"/><rect x="225" y="95" width="110" height="95" rx="4"/>
+            <rect x="660" y="55" width="80" height="135" rx="4"/><rect x="752" y="85" width="120" height="105" rx="4"/><rect x="884" y="30" width="80" height="160" rx="4"/>
+          </g>
+          <g fill="#f0c978" opacity=".75">
+            <rect x="55" y="88" width="14" height="10"/><rect x="80" y="88" width="14" height="10"/><rect x="105" y="88" width="14" height="10"/><rect x="55" y="110" width="14" height="10"/><rect x="105" y="110" width="14" height="10"/>
+            <rect x="152" y="60" width="12" height="10"/><rect x="176" y="60" width="12" height="10"/><rect x="152" y="84" width="12" height="10"/><rect x="176" y="108" width="12" height="10"/>
+            <rect x="675" y="75" width="12" height="10"/><rect x="700" y="75" width="12" height="10"/><rect x="675" y="100" width="12" height="10"/><rect x="700" y="125" width="12" height="10"/>
+            <rect x="898" y="50" width="12" height="10"/><rect x="925" y="50" width="12" height="10"/><rect x="898" y="76" width="12" height="10"/><rect x="925" y="102" width="12" height="10"/>
+          </g>
+          <!-- grass and plaza -->
+          <path d="M0 190 H1000 V640 H0 Z" fill="#1a2d26"/>
+          <path d="M0 214 Q500 186 1000 214 V640 H0Z" fill="#1e3329"/>
+          <ellipse cx="500" cy="440" rx="470" ry="200" fill="url(#tile)" stroke="#3a3f4b" stroke-width="3"/>
+          <ellipse cx="500" cy="440" rx="470" ry="200" fill="none" stroke="#8a93a6" stroke-opacity=".35" stroke-width="1" stroke-dasharray="2 10"/>
+          <!-- fountain -->
+          <ellipse cx="500" cy="372" rx="92" ry="34" fill="#3a3f4b"/>
+          <ellipse cx="500" cy="366" rx="80" ry="28" fill="url(#water)"/>
+          <ellipse cx="500" cy="366" rx="40" ry="12" fill="none" stroke="#bfe0f4" stroke-opacity=".6"><animate attributeName="rx" values="20;78" dur="3s" repeatCount="indefinite"/><animate attributeName="ry" values="6;27" dur="3s" repeatCount="indefinite"/><animate attributeName="stroke-opacity" values=".7;0" dur="3s" repeatCount="indefinite"/></ellipse>
+          <rect x="492" y="318" width="16" height="48" rx="6" fill="#4a4f5c"/>
+          <path d="M500 318 q-22 -22 -36 6 M500 318 q22 -22 36 6" stroke="#7fb3d1" stroke-width="3" fill="none" stroke-linecap="round"><animate attributeName="stroke-opacity" values=".4;.9;.4" dur="1.6s" repeatCount="indefinite"/></path>
+          <!-- trees -->
+          <g><rect x="92" y="250" width="10" height="38" rx="3" fill="#4a3a2c"/><circle cx="97" cy="236" r="30" fill="#2f5a3a"/><circle cx="78" cy="250" r="20" fill="#284f33"/><circle cx="116" cy="248" r="18" fill="#356340"/></g>
+          <g><rect x="892" y="246" width="10" height="40" rx="3" fill="#4a3a2c"/><circle cx="897" cy="230" r="32" fill="#2f5a3a"/><circle cx="876" cy="246" r="20" fill="#284f33"/><circle cx="918" cy="244" r="19" fill="#356340"/></g>
+          <g><rect x="36" y="520" width="12" height="44" rx="3" fill="#4a3a2c"/><circle cx="42" cy="500" r="36" fill="#2c5537"/><circle cx="66" cy="516" r="20" fill="#356340"/></g>
+          <g><rect x="952" y="520" width="12" height="44" rx="3" fill="#4a3a2c"/><circle cx="958" cy="500" r="36" fill="#2c5537"/><circle cx="934" cy="516" r="20" fill="#356340"/></g>
+          <!-- benches -->
+          <g fill="#6b5240"><rect x="214" y="300" width="74" height="9" rx="3"/><rect x="214" y="288" width="74" height="7" rx="3" fill="#7a5f4a"/><rect x="220" y="309" width="5" height="14"/><rect x="277" y="309" width="5" height="14"/></g>
+          <g fill="#6b5240"><rect x="712" y="300" width="74" height="9" rx="3"/><rect x="712" y="288" width="74" height="7" rx="3" fill="#7a5f4a"/><rect x="718" y="309" width="5" height="14"/><rect x="775" y="309" width="5" height="14"/></g>
+          <!-- street lamps -->
+          <circle cx="352" cy="230" r="70" fill="url(#glow)"/><circle cx="647" cy="230" r="70" fill="url(#glow)"/>
+          <g><rect x="350" y="220" width="5" height="82" fill="#5a6378"/><circle cx="352" cy="216" r="9" fill="#ffe3a0" stroke="#5a6378" stroke-width="2"/></g>
+          <g><rect x="645" y="220" width="5" height="82" fill="#5a6378"/><circle cx="647" cy="216" r="9" fill="#ffe3a0" stroke="#5a6378" stroke-width="2"/></g>
+          <!-- flower beds -->
+          <g><ellipse cx="170" cy="600" rx="70" ry="16" fill="#24402e"/><circle cx="140" cy="594" r="5" fill="#b77786"/><circle cx="162" cy="598" r="5" fill="#c9a650"/><circle cx="184" cy="592" r="5" fill="#9077b8"/><circle cx="204" cy="600" r="5" fill="#b77786"/></g>
+          <g><ellipse cx="830" cy="600" rx="70" ry="16" fill="#24402e"/><circle cx="800" cy="594" r="5" fill="#9077b8"/><circle cx="822" cy="600" r="5" fill="#b77786"/><circle cx="846" cy="592" r="5" fill="#c9a650"/><circle cx="866" cy="598" r="5" fill="#9077b8"/></g>
+          <!-- signpost -->
+          <g><rect x="934" y="330" width="5" height="70" fill="#6b5240"/><path d="M890 330 h70 l12 11 -12 11 h-70z" fill="#e9d8bb" stroke="#a88c68"/><text x="922" y="345.5" font-size="11.5" text-anchor="middle" fill="#3b2c1c" font-family="Microsoft YaHei, sans-serif">团队小屋 →</text></g>
+          <!-- flag -->
+          <g><rect x="497" y="160" width="3" height="60" fill="#5a6378"/><path d="M500 162 h44 l-8 10 8 10 h-44z" fill="#6b4aa0"/><text x="519" y="176" font-size="10" text-anchor="middle" fill="#fff" font-family="Microsoft YaHei, sans-serif">广场</text></g>
+        </svg>

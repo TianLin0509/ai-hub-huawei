@@ -394,9 +394,17 @@ function createAccountUsageController({
     if (hoverTimer !== null) clearTimeoutFn(hoverTimer);
     hoverTimer = null;
   }
+  // 悬停意图（2026-12-06）：鼠标掠过用量按钮不再立刻弹明细，停 180ms 才打开；点击仍立即固定打开；
+  // 已在明细卡里移回按钮不再等。离开后 240ms 才收起，斜着移进卡片不会半路收起。
+  let hoverOpenTimer = null;
+  const HOVER_OPEN_MS = 180, HOVER_CLOSE_MS = 240;
+  function cancelHoverOpen() {
+    if (hoverOpenTimer !== null) clearTimeoutFn(hoverOpenTimer);
+    hoverOpenTimer = null;
+  }
 
   function setPopoverOpen(open, returnFocus = false) {
-    cancelHoverClose();
+    cancelHoverClose(); cancelHoverOpen();
     if (!ui) return;
     const wasHidden = ui.popover.hidden;
     ui.popover.hidden = !open;
@@ -445,14 +453,20 @@ function createAccountUsageController({
     notice.setAttribute('role', 'status');
     ui = { root, button, ring, value, popover, rows, age, refresh, memo, home, notice, sidebar };
     const enter = () => { cancelHoverClose(); setPopoverOpen(true); };
-    const leave = () => {
+    const enterButton = () => {
       cancelHoverClose();
-      if (!popoverPinned) hoverTimer = setTimeoutFn(() => {
+      if (!popover.hidden) return;
+      cancelHoverOpen();
+      hoverOpenTimer = setTimeoutFn(() => { hoverOpenTimer = null; setPopoverOpen(true); }, HOVER_OPEN_MS);
+    };
+    const leave = () => {
+      cancelHoverClose(); cancelHoverOpen();
+      if (!popoverPinned && !popover.hidden) hoverTimer = setTimeoutFn(() => {
         hoverTimer = null;
         if (!root.matches(':hover') && !popover.contains(document.activeElement)) setPopoverOpen(false);
-      }, 180);
+      }, HOVER_CLOSE_MS);
     };
-    button.addEventListener('pointerenter', enter);
+    button.addEventListener('pointerenter', enterButton);
     popover.addEventListener('pointerenter', enter);
     button.addEventListener('pointerleave', leave);
     popover.addEventListener('pointerleave', leave);

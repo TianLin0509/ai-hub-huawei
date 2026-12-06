@@ -237,7 +237,8 @@ function createCompanyPptPage({ document, window, ipcRenderer, openSession, hasS
     const started = chat.state === 'running' && !!chat.answeringAt;
     const stage = ai.state === 'done' ? 4 : report ? 3 : reads.length ? 2 : finds.length || started ? 1 : 0;
     const steps = [
-      [chat.runtime === 'toolloop' ? '接上公司模型' : '唤起 CodeAgent', stage > 0 ? (chat.toolStep || '已就绪') : ai.phase ? require('./wait-progress').waitText(ai.phase) : '开会话并送入你的需求，通常 10–20 秒'],
+      // 方式没回来之前不猜：先写中性的「正在准备」，拿到实际路线（接口 + 工具 / 会话）再按路线写。
+      [!chat.runtime ? '正在准备' : chat.runtime === 'toolloop' ? '接上公司模型' : '唤起 CodeAgent', stage > 0 ? (chat.toolStep || '已就绪') : !chat.runtime ? '正在准备…' : ai.phase ? require('./wait-progress').waitText(ai.phase) : '开会话并送入你的需求，通常 10–20 秒'],
       ['换说法多路检索', queries.length ? `试了 ${queries.length} 种说法 · 初筛 ${hits} 页` : '把需求改写成同义词、中英文、缩写'],
       ['逐页读原文', readPages.length ? `已读 ${readPages.length} 页，核对用途、数值和年份` : '读排在前面的页，确认真的讲了这件事'],
       ['核验并推荐', report ? `核对 ${report.checked} 页引用 · 推荐 ${report.recommended} 页` : '只推荐读过且原文对得上的页'],

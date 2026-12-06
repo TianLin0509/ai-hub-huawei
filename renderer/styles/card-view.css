@@ -41,6 +41,8 @@
 .pty-jump-latest { bottom: 14px; }
 .pty-jump-latest[hidden], .terminal-panel.card-view-active .pty-jump-latest,
 .codex-backstage-enabled:not(.codex-backstage-legacy) > .pty-jump-latest { display: none; }
+/* Card view covers the terminal: its prompt jump buttons are unusable there and sat under the question directory's "back to latest" (2026-12-06). */
+.terminal-panel.card-view-active .prompt-nav-buttons { display: none; }
 #card-jump-latest[hidden], .terminal-panel:not(.card-view-active) #card-jump-latest { display: none; }
 #card-jump-latest:focus-visible, .pty-jump-latest:focus-visible { outline: 2px solid var(--accent-blue); outline-offset: 3px; }
 .msg-overlay.question-nav-visible { padding-right: 48px; }
