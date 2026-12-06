@@ -152,7 +152,7 @@ test('工具栏卡片宽度按钮（Issue #142）：只在会话卡片视图、�
   assert.equal(quickButtonVisible({ sessionView: true, split: false, mode: 'wide', available: 600 }), true, '已经调宽过：窄屏也要能调回来');
   assert.equal(quickButtonVisible({ sessionView: true, split: true, mode: 'standard', available: 2000 }), false, '后台分屏：不出现');
   assert.equal(quickButtonVisible({ sessionView: false, split: false, mode: 'standard', available: 2000 }), false, '非会话页：不出现');
-  assert.equal(quickButtonTitle('standard'), '卡片宽度：标准（点一下切到「宽」；「⋯ 更多操作」里也能选）');
+  assert.equal(quickButtonTitle('standard'), '卡片宽度：标准（点一下切到「宽」；左下「主题」里也能选）');
   assert.match(quickButtonTitle('wide'), /宽（点一下切到「铺满」/);
   assert.match(quickButtonTitle('fill'), /铺满（点一下切到「标准」/);
   assert.match(quickButtonTitle('???'), /标准/);

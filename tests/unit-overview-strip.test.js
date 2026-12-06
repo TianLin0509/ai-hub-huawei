@@ -25,10 +25,10 @@ test('nothing to act on hides the whole strip; collapsed strip shows the total',
   assert.doesNotMatch(c, /等你|卡住/);
 });
 
-test('strip reads the running overview over IPC and opens the existing dialog; mounted with the sidebar', () => {
+test('strip reads the running overview over IPC and opens the existing dialog; no longer mounted (sidebar counters replace it)', () => {
   const src = fs.readFileSync(path.join(__dirname, '../renderer/overview-strip.js'), 'utf8');
   assert.match(src, /invoke\('running-overview:get'\)/);
   assert.match(src, /__runningOverview\?\.open\(\)/);
-  assert.match(fs.readFileSync(path.join(__dirname, '../renderer/session-list-renderer.js'), 'utf8'), /require\('\.\/overview-strip\.js'\)\.mountOverviewStripUi\(window\)/);
+  assert.doesNotMatch(fs.readFileSync(path.join(__dirname, '../renderer/session-list-renderer.js'), 'utf8'), /require\('\.\/overview-strip\.js'\)\.mountOverviewStripUi\(window\)/);
   assert.match(fs.readFileSync(path.join(__dirname, '../renderer/running-overview.css'), 'utf8'), /\.ov-strip\[hidden\] \{ display: none; \}/);
 });

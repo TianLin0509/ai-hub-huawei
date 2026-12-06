@@ -69,6 +69,14 @@ textarea.turn-perm-note { display: block; width: 100%; box-sizing: border-box; m
 .turn-foot-meta .sep { opacity: .55; }
 .turn-foot-meta .good { color: var(--status-success); }
 .turn-foot-meta .bad { color: var(--status-danger); }
+/* Per-turn stats row: cache hit, thinking, speed, tools toggle */
+.turn-foot-meta { align-items: center; }
+.turn-foot-meta .turn-foot-cache { color: var(--status-success); cursor: help; }
+.turn-foot-meta .turn-foot-think,
+.turn-foot-meta .turn-foot-speed { cursor: help; }
+.turn-foot-tools { border: 0; background: transparent; padding: 0; font: inherit; line-height: inherit; color: inherit; cursor: pointer; }
+.turn-foot-tools:hover { color: var(--brand, #3478f6); }
+.turn-foot-tools:focus-visible { outline: 2px solid var(--brand, #3478f6); outline-offset: 1px; border-radius: 3px; }
 
 /* 流式光标：正在逐字输出的回答末尾闪一个竖条 */
 .chat-message-bubble.is-streaming .turn-body > :last-child::after,

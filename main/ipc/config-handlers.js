@@ -101,7 +101,9 @@ function toMaskedConfig(config) {
     // 新建会话面板要靠它决定预选哪个模型，不含敏感信息，原样透出。
     defaultModels: config.defaultModels || {},
     launchDefaults: config.launchDefaults || {},
-    codeagentRunMode: config.codeagentRunMode || 'pty',
+    codeagentRunMode: require('../../core/codeagent-run-mode').configuredRunMode(config.codeagentRunMode),
+    codeagentRunModeExplicit: config.codeagentRunModeExplicit === true,
+    codeagentCardEffort: config.liteParity?.effort !== false,
     cardRunModes: config.cardRunModes || {},
     ...structuredPrimaryForm(config),
     notificationEnabled: notifications.enabled,
@@ -1010,6 +1012,7 @@ function registerConfigIpc(ipcMain, deps) {
   ipcMain.handle('session:set-codeagent-run-mode', (_e, payload = {}) => {
     try {
       const runMode = require('../../core/codeagent-run-mode');
+      if (!runMode.hasRunModePreference(payload.mode)) return { ok: false, error: '运行方式无效' };
       saveConfig(runMode.withRunModeInJson(readConfigJsonForUpdate(), payload.mode));
       clearSessionManagerConfigCache();
       return { ok: true, mode: runMode.normalizeRunMode(payload.mode) };

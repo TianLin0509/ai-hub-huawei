@@ -90,7 +90,9 @@ test('a bound assistant model follows GLM and updates the launch pin only after 
   assert.equal(f.current.currentModel.id, GLM);
   assert.equal(f.current.actualModel.id, GLM);
   assert.deepEqual(JSON.parse(fs.readFileSync(f.file, 'utf8')), { model: GLM });
-  const status = require('../core/session-actual-model').actualModelStatus(f.current);
+  // 选择框已跟到 GLM，实际也是 GLM：一致时不再单独写「实际在用」。
+  assert.equal(require('../core/session-actual-model').actualModelStatus(f.current), '');
+  const status = require('../core/session-actual-model').actualModelStatus({ ...f.current, currentModel: { id: DS } });
   assert.ok(status.includes(GLM));
   assert.ok(status.includes('终端里已切到'));
   await obs.refresh();

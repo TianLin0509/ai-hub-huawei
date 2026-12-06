@@ -9,6 +9,26 @@ const { TranscriptTap } = require('../core/transcript-tap');
 const { createTurnCompletionWatcher } = require('../core/turn-completion-watcher');
 const { createGroupChatProviderAdapter } = require('../core/groupchat-provider-adapter');
 
+test('卡片模式的群聊只用绑定到本轮的 ACP 终态', () => {
+  const adapter = createGroupChatProviderAdapter('codeagent', { nativeOnly: true, codeagentCard: true });
+  const attempt = { sid: 'session', kind: 'codeagent', providerTurnId: 'current' };
+  const event = { hubSessionId: 'session', turnId: 'current', signalSource: 'acp', text: '成员回答' };
+  assert.equal(adapter.completion(attempt, event).status, 'completed');
+  assert.equal(adapter.completion(attempt, { ...event, turnId: 'previous' }).reason, 'provider_turn_mismatch');
+  assert.equal(adapter.completion(attempt, { ...event, signalSource: 'stop_hook' }).reason, 'native_lifecycle_required');
+});
+
+test('卡片模式群聊的未知提交保留为待核对', () => {
+  const { nativeUnknownOutcome } = require('../core/native-groupchat-outcome');
+  const failure = { status: 'errored', promptDelivered: false };
+  const acp = { runtime: { submission: { id: 'current', status: 'unknown' } } };
+  const result = nativeUnknownOutcome(failure, { acp, submissionId: 'current' });
+  assert.equal(result.signalSource, 'acp');
+  assert.equal(result.promptDelivered, null);
+  assert.equal(result.failure.autoRetry, false);
+  assert.equal(nativeUnknownOutcome(failure, { acp, submissionId: 'another' }), failure);
+});
+
 const user = (id, text, at) => ({type:'user', uuid:id, timestamp:new Date(at).toISOString(), message:{content:text}});
 const answer = (id, parent, text, at, stop = 'end_turn') => ({type:'assistant',uuid:id,parentUuid:parent,
   timestamp:new Date(at).toISOString(),message:{id,content:text ? [{type:'text',text}] : [],stop_reason:stop}});

@@ -79,6 +79,26 @@ function transcriptTurnOutcome(lines, { startedAt, promptText, adopted = false }
   return { status: 'completed', id: last.uuid || message.id || '', stopReason, blocks };
 }
 
+// 回答用量：assistant 的 message.updated 带 tokens{input,output,reasoning,cache{read,write}}（真机 2026-12-04 探测确认）。
+// input 按 opencode 系口径不含缓存（与 Claude usage 的 input_tokens 同口径，缓存读写另列）；没有这个字段、或整轮全为 0 时返回 null，卡片不显示 token 与缓存（不显示 0 或估算值）。
+// Per-message token snapshot from serve; absent or all-zero usage yields null so the card shows nothing.
+function messageTokens(info) {
+  const t = info?.tokens;
+  if (!t || typeof t !== 'object') return null;
+  const ok = v => Number.isSafeInteger(v) && v >= 0;
+  const n = v => (ok(v) ? v : 0);
+  // hasCache：serve 真的报了缓存读写才算（缺字段不等于 0，卡片整项不显示缓存）。
+  const hasCache = t.cache && typeof t.cache === 'object' && (ok(t.cache.read) || ok(t.cache.write)) ? 1 : 0;
+  return { input: n(t.input), output: n(t.output), reasoning: n(t.reasoning), cacheRead: n(t.cache?.read), cacheWrite: n(t.cache?.write), hasCache };
+}
+function turnTokenUsage(byMessage) {
+  const sum = { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, hasCache: 0 };
+  for (const t of byMessage?.values?.() || []) for (const k of Object.keys(sum)) sum[k] += t[k] || 0;
+  if (![sum.input, sum.output, sum.reasoning, sum.cacheRead, sum.cacheWrite].some(Boolean)) return null;
+  return { inputTokens: sum.input, outputTokens: sum.output, reasoningTokens: sum.reasoning,
+    ...(sum.hasCache ? { cacheReadTokens: sum.cacheRead, cacheWriteTokens: sum.cacheWrite } : {}) };
+}
+
 function userText(info) {
   const content = info?.payload?.message?.content;
   if (typeof content === 'string') return content;
@@ -437,7 +457,7 @@ class CodeAgentServeClient extends EventEmitter {
     if (this.pending) return Promise.reject(new Error('上一轮结果尚未确认，请在后台终端查看。'));
     return new Promise((resolve, reject) => {
       const pending = { resolve, reject, round: ++this.round, sawBusy: false, error: null, cancelled: false, knownMessages: new Set(this.messageIds),
-        startedAt: Date.now(), promptText: '', lastLiveAt: 0 };
+        startedAt: Date.now(), promptText: '', lastLiveAt: 0, tokens: new Map() };
       this.pending = pending;
       this.snapshotRequired = false;
       this.lastDeltaField = '';
@@ -681,6 +701,14 @@ class CodeAgentServeClient extends EventEmitter {
   }
   onMessage(info) {
     if (info?.id) this.messageIds.add(info.id);
+    // 本轮每条回答的用量快照（同一条回答会多次更新，取各字段最大值），整轮结束时合计交给卡片统计行。
+    if (info?.role === 'assistant' && info.id && this.pending) {
+      const tokens = messageTokens(info);
+      if (tokens) {
+        const prior = this.pending.tokens.get(info.id);
+        this.pending.tokens.set(info.id, prior ? Object.fromEntries(Object.entries(tokens).map(([k, v]) => [k, Math.max(v, prior[k])])) : tokens);
+      }
+    }
     if (info?.role !== 'user' || !info.id || this.userMessages.has(info.id)) return;
     this.userMessages.add(info.id);
     if (this.pending) return;
@@ -813,9 +841,10 @@ class CodeAgentServeClient extends EventEmitter {
     clearTimeout(pending.timer);
     clearTimeout(pending.recoveryTimer);
     clearInterval(pending.transcriptTimer);
-    if (pending.cancelled) pending.resolve({ stopReason: 'cancelled' });
+    const usage = turnTokenUsage(pending.tokens);
+    if (pending.cancelled) pending.resolve({ stopReason: 'cancelled', ...(usage ? { usage } : {}) });
     else if (pending.error) pending.reject(new Error(pending.error));
-    else pending.resolve({ stopReason: pending.stopReason || 'end_turn' });
+    else pending.resolve({ stopReason: pending.stopReason || 'end_turn', ...(usage ? { usage } : {}) });
   }
   fail(error) {
     if (this.closed) return;
@@ -834,4 +863,4 @@ class CodeAgentServeClient extends EventEmitter {
   close() { this.fail(new Error('CodeAgent serve 连接已关闭')); }
 }
 
-module.exports = { CodeAgentServeClient, PERMISSION_OPTIONS, canonicalDir, transcriptTurnOutcome, normalizeTool };
+module.exports = { CodeAgentServeClient, PERMISSION_OPTIONS, canonicalDir, transcriptTurnOutcome, normalizeTool, messageTokens, turnTokenUsage };

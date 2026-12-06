@@ -103,7 +103,7 @@ test('结束后：头部「✓ 已完成 · 22s」，底部 token · 上下文 �
   assert.equal(live.renderLiveStrip(m, esc, ''), '');
   assert.match(live.renderDoneChip(m, esc), />✓ 已完成 · 22s</);
   const foot = live.renderFootMeta(m, esc);
-  for (const part of ['⇡ 18.2k ⇣ 1.1k token', '上下文 34%', '改 1 个文件', '测试 46 通过 · 0 失败', '$0.03']) assert.ok(foot.includes(part), part + ' in ' + foot);
+  for (const part of ['⇡ 18.2k ⇣ 1.1k', '上下文 34%', '改 1 个文件', '测试 46 通过 · 0 失败', '$0.03']) assert.ok(foot.includes(part), part + ' in ' + foot);
   const stopped = live.liveCardModel({ ...turn, stopReason: 'interrupted', durationMs: 8_000 }, session({ state: 'interrupted' }), NOW);
   assert.match(live.renderDoneChip(stopped, esc), /■ 已中断 · 8s/);
 });

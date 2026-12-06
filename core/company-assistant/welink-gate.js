@@ -11,6 +11,15 @@ const PRIORITY = Object.freeze({ phone: 0, user: 1, background: 2 });
 const context = new AsyncLocalStorage();
 const withWelinkPriority = (priority, run) => context.run({ ...context.getStore(), priority }, run);
 const withWelinkCaller = (caller, run) => context.run({ ...context.getStore(), caller }, run);
+// 失败流水的一句话原因（没装 / 超时 / 网络不通）；认不出就留空，界面仍写「调用未完成」。
+function failureReason(value) {
+  const code = String(value?.code || '');
+  const text = `${code} ${value?.message || ''} ${value?.stderr || ''}`;
+  if (code === 'ENOENT' || /ENOENT|not recognized|不是内部或外部命令|command not found/i.test(text)) return '本机没装 WeLink 命令行工具';
+  if (code === 'ETIMEDOUT' || value?.killed || /timed? ?out|超时/i.test(text)) return '超时';
+  if (/ECONN|ENOTFOUND|EAI_AGAIN|ENETUNREACH|network/i.test(text)) return '网络不通';
+  return '';
+}
 function rateLimited(result) {
   if ([result?.code, result?.status, result?.statusCode].some(code => String(code) === '429')) return true;
   const business = value => value && typeof value === 'object' && ([value.code, value.resultCode, value.status, value.statusCode, value.error_code, value.error?.code, value.error?.error_code].some(code => String(code) === '429') || business(value.error));
@@ -117,11 +126,11 @@ class WelinkGate {
         try {
           const result = await job.execute();
           const status = rateLimited(result) ? 'rate_limited' : authFailed(String(result?.stdout || '') + '\n' + String(result?.stderr || '')) ? 'auth_error' : Number(result?.code || 0) ? 'error' : 'ok';
-          if (!skipStats) this.blackboard?.record({ caller: job.caller, args: job.args, durationMs: this.now() - started, status });
+          if (!skipStats) this.blackboard?.record({ caller: job.caller, args: job.args, durationMs: this.now() - started, status, ...(status === 'error' ? { reason: failureReason(result) } : {}) });
           if (auth && job.args[1] === 'logout' && status === 'ok') this.blackboard?.setAuth({ state: 'signed_out' });
           return { result };
         } catch (error) {
-          if (!skipStats) this.blackboard?.record({ caller: job.caller, args: job.args, durationMs: this.now() - started, status: rateLimited(error) ? 'rate_limited' : 'error' });
+          if (!skipStats) this.blackboard?.record({ caller: job.caller, args: job.args, durationMs: this.now() - started, status: rateLimited(error) ? 'rate_limited' : 'error', reason: failureReason(error) });
           throw error;
         } finally { if (auth) this.blackboard?.clearAuthBusy(); }
       };

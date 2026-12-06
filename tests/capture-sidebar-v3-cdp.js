@@ -137,7 +137,7 @@ async function main() {
     check('全部目录归档入口打开归档', await c.eval(`(() => { const w = document.getElementById('hub-workspace'); return !!(w && !w.hidden && getComputedStyle(w).display !== 'none'); })()`));
     await c.eval(`window.hubWorkspaces?.close?.()`); await escape(); await sleep(400);
     await click('.sidebar-seg [data-side-tab="assistant"]'); await sleep(1500);
-    check('切到助理页：显示助理入口卡，会话列表收起', await shown('.sidebar-assistant-card') && !(await shown('#session-list')));
+    check('切到助理页：只露公司助理与功能会话一段，普通会话收起', await shown('#session-list .sidebar-bg-section') && !(await shown('#session-list .sidebar-need')));
     for (const t of THEMES) { await theme(t); await shot(`20261128-侧栏A-${t}-助理页.png`); }
     await theme('codex');
     await click('.sidebar-seg [data-side-tab="session"]'); await sleep(600);

@@ -56,7 +56,7 @@ function quickButtonVisible({ sessionView, split, mode, available }) {
 }
 function quickButtonTitle(mode) {
   const m = normalizeCardWidth(mode);
-  return `卡片宽度：${LABELS[m]}（点一下切到「${LABELS[NEXT[m]]}」；「⋯ 更多操作」里也能选）`;
+  return `卡片宽度：${LABELS[m]}（点一下切到「${LABELS[NEXT[m]]}」；左下「主题」里也能选）`;
 }
 const QUICK_ICON = '<svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4v12M17 4v12"/><path d="M6.5 10h7M8.5 7.5 6 10l2.5 2.5M11.5 7.5 14 10l-2.5 2.5"/></svg>';
 
@@ -101,7 +101,7 @@ function createQuickButton(doc, { get, set }) {
   return { element: btn, sync };
 }
 
-// 在「⋯ 更多操作」里、显示预设那一行下面插一行分段按钮；工具栏再放一个就近的快捷按钮（见上）。
+// 在左下「主题」弹层里、显示预设那一行下面插一行分段按钮（2026-12-06 前在「⋯ 更多操作」里）；工具栏再放一个就近的快捷按钮（见上）。
 function createCardWidthControl({ document: doc, storage, onChange = () => {} }) {
   const root = doc.documentElement;
   let mode = applyCardWidth(root, loadCardWidth(storage));

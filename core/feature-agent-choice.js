@@ -33,7 +33,7 @@ const FEATURES = [
   { id: 'crew', label: '社区团队来信（自动作答 / 起草回信）', kinds: ONESHOT, exclude: ['codex', 'deepseek-acp'], defaultText: 'CodeAgent · 启动默认模型' },
   { id: 'distill', label: '蒸馏自己', kinds: SESSION_GW, statsOnly: true, noPreset: true, defaultText: 'CodeAgent · 助理模型与供应商' },
 ];
-const LABELS = { codeagent: 'CodeAgent', [LITE]: 'CodeAgent-Lite（省内存）', claude: 'Claude', codex: 'Codex', 'deepseek-acp': 'DSH', qwen: 'Qwen Code', glm: 'ZCode', [GATEWAY]: '部门 API key（网关）', [STATS_ONLY]: '只统计（不调模型）' };
+const LABELS = { codeagent: 'CodeAgent', [LITE]: '卡片模式', claude: 'Claude', codex: 'Codex', 'deepseek-acp': 'DSH', qwen: 'Qwen Code', glm: 'ZCode', [GATEWAY]: '部门 API key（网关）', [STATS_ONLY]: '只统计（不调模型）' };
 // 网关这一行：模型 = key 的对话模型表（附一键体检的说明）+ 手填检测通过的；allowCustom 让界面给出「手填模型」。
 function gatewayRow(dataDir, { env, findCommand }) {
   const gw = require('./api-gateway');
@@ -602,7 +602,7 @@ function applyPreset(dataDir, preset, options = {}) {
   if (preset === 'codeagent-lite') {
     backends = options.backends || catalog(dataDir, options);
     const lite = backends.find(b => b.kind === LITE);
-    if (!lite?.available) throw new Error('本机 CodeAgent-Lite 暂不可用（未检测到可用的 CodeAgent），未做任何修改');
+    if (!lite?.available) throw new Error('本机卡片模式暂不可用（未检测到可用的 CodeAgent），未做任何修改');
   }
   const plan = [], changed = [], skipped = [];
   for (const f of targets) {

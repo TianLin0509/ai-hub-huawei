@@ -25,7 +25,7 @@ const RESUME_TAIL_BYTES = 4 * 1024 * 1024;
 const TERMINAL_KEEP_MS = 3 * 60_000;
 const SERVE_HANDOVER = 'SERVE_FALLBACK_HANDOVER';
 function serveHandoverError(reason, cause) {
-  return Object.assign(new Error('CodeAgent 轻享服务暂不可用，正在改用终端方式，本条消息未发送' + (reason ? `（${reason}）` : '')),
+  return Object.assign(new Error('卡片模式暂不可用，正在改用终端方式，本条消息未发送' + (reason ? `（${reason}）` : '')),
     { code: SERVE_HANDOVER, notSent: true, ...(cause ? { cause } : {}) });
 } // 回到卡片后终端再留 3 分钟，来回看不用反复等连接。
 const RECOVER_DELAY_MS = 1200;
@@ -36,6 +36,8 @@ const RECOVER_MAX = 3;
 const RECONNECTED_NOTICE = '和 CodeAgent 的连接断了一下，已自动接上；这一轮还在后台进行，答完会自动显示在这里。';
 
 class CodeAgentServeSession extends AcpSession {
+  // serve 每轮报缓存与思考 token（卡片统计行用）；其他 ACP 会话（DSH 等）的用量照旧只记输入输出。
+  get reportsTokenDetails() { return true; }
   constructor(options) {
     super(options);
     // serve 断线后会自己重连并核对这一轮（recover），不按「后端已退出」直接收尾。
@@ -334,7 +336,8 @@ class CodeAgentServeSession extends AcpSession {
     try { usage = await client.readContext(); } catch { return null; }
     if (this.closed || this.client !== client || usage.used == null || !usage.size) return null;
     const turn = [...(this.history?.values?.() || [])].at(-1);
-    if (turn) { turn.contextUsage = { used: usage.used, size: usage.size }; try { this.persist(); } catch { /* 记录保存失败另有提示 */ } }
+    // 写完让卡片重读一次：这一轮的统计行要立刻带上上下文百分比，不等下一次刷新。
+    if (turn) { turn.contextUsage = { used: usage.used, size: usage.size }; try { this.changed(); } catch { /* 记录保存失败另有提示 */ } }
     this.emit('usage', { last: { totalTokens: usage.used }, modelContextWindow: usage.size });
     return usage;
   }
@@ -483,7 +486,7 @@ class CodeAgentServeSession extends AcpSession {
     if (!starting) await this.start();
     if (model && this.active) throw new Error('请等待当前轮次结束后修改模型');
     if (effort && !this.liteParity?.effort) {
-      if (!starting) throw new Error('CodeAgent-Lite 暂不支持切换思考强度，请用 PTY 方式');
+      if (!starting) throw new Error('卡片模式暂不支持切换思考强度，请用终端模式');
     } else if (effort) {
       // 思考强度随每条消息走（thinking_config），本轮进行中改也只影响下一条，不用等。
       const value = String(effort).toLowerCase();

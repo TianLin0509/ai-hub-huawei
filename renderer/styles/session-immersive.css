@@ -61,7 +61,6 @@ body.session-immersive-active #app-toolbar { visibility: hidden; }
 .mr-group-composer.voice-enabled:has(.prompt-polish-tools) > .mr-send-actions { grid-column: 5; }
 .mr-group-composer:has(#mr-input-tuning.models-on-own-row) > .mr-send-actions { grid-row: 4; }
 :root body .composer-is-collapsed > :not(.composer-expand):not(.codex-native-controls:has(form.codex-native-request[data-request-id])) { display: none !important; }
-:root body .floating-input-bar.visible.composer-is-collapsed,
 :root body #mr-input-row.composer-is-collapsed,
 :root body .ap-composer.composer-is-collapsed,
 :root body .wb-basket.composer-is-collapsed {
@@ -75,7 +74,6 @@ body.session-immersive-active #app-toolbar { visibility: hidden; }
   border: 0 !important;
   overflow: visible !important;
 }
-.floating-input-bar > .composer-expand,
 #mr-input-row > .composer-expand,
 .ap-composer > .composer-expand,
 .wb-basket > .composer-expand { position: absolute; bottom: 10px; right: 14px; z-index: 75; }

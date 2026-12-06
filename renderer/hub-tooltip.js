@@ -175,6 +175,8 @@ function installHubTooltip(doc = globalThis.document, { win = globalThis.window,
   doc.addEventListener('keydown', () => hideNow(), true);
   doc.addEventListener('scroll', event => { if (!card.contains(event.target)) hideNow(); }, true);
   win?.addEventListener?.('blur', hideNow);
+  // 窗口缩放后锚点（如会话栏拖拽边）会挪走却收不到 mouseout，提示会一直留在原位压住标题栏：缩放即收起并清掉挂起的计时。
+  win?.addEventListener?.('resize', hideNow);
   // 键盘可达（data-hub-tip-focus，如启动中心的 ⓘ 说明图标）：Tab 聚焦即显示，失焦收起。
   doc.addEventListener('focusin', event => {
     const el = event.target?.closest?.('[data-hub-tip-focus]');

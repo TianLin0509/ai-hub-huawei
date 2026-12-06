@@ -51,7 +51,7 @@ function routeAroundCooldown(opts = {}, configDir, options = {}) {
   const next = { ...opts, codeagentRunMode: 'pty' };
   delete next.codeagentLiteFeature;
   delete next.lowOverheadServe;
-  return { opts: next, reason: cooling.reason || 'CodeAgent 轻享服务近期启动失败', source };
+  return { opts: next, reason: cooling.reason || '卡片模式近期启动失败', source };
 }
 
 module.exports = { COOLDOWN_MS, keyOf, recordFailure, isCoolingDown, clearCooldown, status, resetForTest, routeAroundCooldown };

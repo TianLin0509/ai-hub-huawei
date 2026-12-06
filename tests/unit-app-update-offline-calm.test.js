@@ -148,6 +148,31 @@ test('更新窗 offline：灰色一句话 + 旁边一个不高亮的「重试」
   assert.match(html, /data-au-offline[^>]*>.*<button class="au-btn" data-au="retry">重试<\/button><\/div>/);
   assert.equal(count(html, 'data-au="retry"'), 1);
   assert.doesNotMatch(html, /au-msg bad|data-source=|class="au-btn primary"/);
+  // 不显示矛盾的「自动更新暂时不通」卡片；连接重置/关闭类保留非高亮条件入口，避免内网浏览器可达时无路可走。
+  assert.doesNotMatch(html, /data-au-manual-help/);
+  assert.match(html, /data-au-offline-fallback[\s\S]*data-au="manual-page"/);
+
+  // 明确断网 / DNS 解析失败：连条件入口也不显示。
+  const dnsRow = row({ reason: '内源连不上：net::ERR_NAME_NOT_RESOLVED', offline: true });
+  const dnsHtml = await render({ phase: 'error', errorKind: 'offline', error: openx.OFFLINE_TEXT, current: '5.6.112', checks: [dnsRow],
+    internalSource: { id: 'openx', status: 'failed', reason: dnsRow.reason }, attempts: [] });
+  assert.doesNotMatch(dnsHtml, /data-au-manual-help|data-au-offline-fallback|data-au="manual-page"/);
+
+  // 接入 VPN 引发的 ERR_NETWORK_CHANGED（即使残留上次下载失败的 ENOTFOUND/ERR_NAME_NOT_RESOLVED attempts）：仍保留克制的条件入口。
+  const netChangedRow = row({ reason: '内源连不上：net::ERR_NETWORK_CHANGED', offline: true });
+  const netChangedHtml = await render({ phase: 'error', errorKind: 'offline', error: openx.OFFLINE_TEXT, current: '5.6.112', checks: [netChangedRow],
+    internalSource: { id: 'openx', status: 'failed', reason: netChangedRow.reason },
+    attempts: [{ id: 'openx', reason: 'net::ERR_NAME_NOT_RESOLVED' }] });
+  assert.doesNotMatch(netChangedHtml, /data-au-manual-help/);
+  assert.match(netChangedHtml, /data-au-offline-fallback[\s\S]*data-au="manual-page"/);
+
+  // 后台静默离线失败（phase=idle, silentFailure=true, errorKind=offline）：同样不显示手动下载卡片。
+  const silentHtml = await render({ phase: 'idle', silentFailure: true, errorKind: 'offline', error: openx.OFFLINE_TEXT, current: '5.6.112', checks: [r], attempts: [] });
+  assert.doesNotMatch(silentHtml, /data-au-manual-help|data-au-offline-fallback|data-au="manual-page"/);
+
+  // 后台离线后手动重新检查中（phase=checking，旧 silentFailure 仍在）：不闪出手动下载卡片。
+  const checkingHtml = await render({ phase: 'checking', silentFailure: true, errorKind: null, current: '5.6.112', checks: [r], attempts: [] });
+  assert.doesNotMatch(checkingHtml, /data-au-manual-help|data-au-offline-fallback|data-au="manual-page"/);
 });
 
 test('代理类错误（ERR_PROXY_* / ERR_TUNNEL_* / ECONNREFUSED）：仍按不在公司网络，提示补「或本机代理没放行公司内网」', async () => {

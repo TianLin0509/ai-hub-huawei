@@ -47,10 +47,14 @@ function escapeText(value) {
 
 function hintHtml(hint, { busy = false, error = '', draft = '', collapsed = false, failed = false } = {}) {
   const esc = escapeText;
-  // 主页 v3：平时只是两张卡下方一行淡字，点「去连接」才就地展开输入框。
+  // 没连上 AI 时这是主页的第一件事（2026-12-06 Wave 3b）：升格为一张主引导卡（标题 + 一句说明 + 主按钮「去连接」），
+  // 点「去连接」就地展开输入框；同时主页活动卡先收起（样式见 styles/issue-reward.css），连上后提示消失、活动卡自动回来。
   if (collapsed) {
-    return '<span class="home-connect-dot" aria-hidden="true"></span><span class="home-connect-text">还没连上 AI</span>'
-      + `<span class="home-connect-sep" aria-hidden="true">·</span><button type="button" class="home-connect-go" data-home-connect="expand" title="${esc(hint.detail)}">去连接 ›</button>`;
+    const sub = hint.mode === 'api-key' ? '还没连上 AI。粘贴部门发的 API key，或在「账号」里登录，就能新建会话。' : `还没连上 AI。${hint.detail || '点「去连接」看看还差哪一步。'}`;
+    return '<span class="home-connect-dot" aria-hidden="true"></span>'
+      + '<span class="home-connect-copy"><strong class="home-connect-title">先连上 AI，很快就能开始</strong>'
+      + `<span class="home-connect-text">${esc(sub)}</span></span>`
+      + `<button type="button" class="home-connect-go" data-home-connect="expand" title="${esc(hint.detail)}">去连接 ›</button>`;
   }
   let html = `<span class="home-connect-text">${esc(hint.text)}</span>`;
   if (hint.mode === 'api-key') {

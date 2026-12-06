@@ -36,8 +36,24 @@
   z-index: 67; padding: 9px 15px; min-height: 36px;
   border: 1px solid var(--border-color); border-radius: 20px;
   background: var(--bg-secondary); color: var(--text-primary);
-  box-shadow: 0 3px 14px #0003; cursor: pointer; font: 12px/1.4 system-ui, sans-serif;
+  box-shadow: var(--shadow-md); cursor: pointer; font: 12px/1.4 system-ui, sans-serif;
 }
+/* 卡片视图的「↓ 回到最新」（2026-12-06 Wave 3b）：原来是居中 36px 大胶囊，往上翻时正好压住正文、表格和代码块中段。
+   改成贴输入栏上沿、靠右（让开右侧问题目录）的 26px 紧凑胶囊，底色略透，遮挡面积约为原来的三分之一。 */
+#card-jump-latest {
+  left: auto; right: 52px; transform: none;
+  z-index: 64;
+  bottom: calc(var(--fi-bar-h, 60px) + var(--card-session-status-h, 0px) + 8px);
+  min-height: 26px; padding: 3px 11px; border-radius: 13px;
+  border-color: var(--hw-line-strong, var(--border-mid, var(--border-subtle, var(--border-color))));
+  background: color-mix(in srgb, var(--hw-surface, var(--surface-raised, var(--bg-secondary))) 94%, transparent);
+  color: var(--hw-text-1, var(--fg-default, var(--text-primary)));
+  box-shadow: var(--shadow-sm); font-size: 12px; line-height: 18px; white-space: nowrap;
+}
+/* Yield space when the question directory is open (hovered or pinned) so the pill stays clear of its footer buttons. */
+.terminal-panel:has(.card-question-nav:not([hidden]):not(.directory-collapsed)) #card-jump-latest { right: 264px; }
+.terminal-panel:has(.card-question-nav.directory-pinned:not([hidden])) #card-jump-latest { right: calc(var(--question-directory-space, 252px) + 12px); }
+#card-jump-latest:hover { background: var(--hw-surface, var(--surface-raised, var(--bg-secondary))); box-shadow: var(--shadow-md); }
 .pty-jump-latest { bottom: 14px; }
 .pty-jump-latest[hidden], .terminal-panel.card-view-active .pty-jump-latest,
 .codex-backstage-enabled:not(.codex-backstage-legacy) > .pty-jump-latest { display: none; }

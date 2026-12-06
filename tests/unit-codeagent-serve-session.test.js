@@ -9,7 +9,7 @@ const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 const { CodeAgentServeSession } = require('../core/codeagent-serve-session');
-const { usesServeRuntime, normalizeRunMode, withRunModeInJson } = require('../core/codeagent-run-mode');
+const { usesServeRuntime, normalizeRunMode, withRunModeInJson, configuredRunMode, hasRunModePreference } = require('../core/codeagent-run-mode');
 
 const SID = '73ef6af8-c06d-4619-988b-ea0f99968c2f';
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -655,16 +655,32 @@ test('未知轮次提供可点击的后台查看入口，默认用户不出现�
   assert.equal(controls.element.childElementCount, 0);
 });
 
-test('运行方式：默认 PTY，组队、会议和自动会话不走 serve', () => {
+test('运行方式：没有偏好时默认卡片，沿用旧版保存的选择', () => {
+  assert.equal(configuredRunMode(undefined), 'serve');
+  assert.equal(configuredRunMode('unknown'), 'serve');
+  assert.equal(hasRunModePreference(undefined), false);
+  assert.equal(hasRunModePreference('unknown'), false);
+  for (const mode of ['pty', 'serve']) {
+    const saved = withRunModeInJson({ runtime: { agent: 'pty' }, x: 1 }, mode);
+    assert.equal(saved.runtime.agent, 'pty');
+    assert.equal(saved.x, 1);
+    assert.equal(configuredRunMode(saved.runtime.codeagentRunMode), mode);
+    assert.equal(hasRunModePreference(saved.runtime.codeagentRunMode), true);
+  }
+});
+
+test('运行方式：会议成员可走卡片，受守卫保护的成员使用终端', () => {
   assert.equal(normalizeRunMode(undefined), 'pty');
   assert.equal(normalizeRunMode('乱写'), 'pty');
   assert.equal(usesServeRuntime('codeagent', {}), false);
   assert.equal(usesServeRuntime('claude', { codeagentRunMode: 'serve' }), false);
   assert.equal(usesServeRuntime('codeagent', { codeagentRunMode: 'serve' }), true);
-  for (const extra of [{ meetingId: 'm' }, { teamId: 't' }, { purpose: 'avatar-agent' }, { purpose: 'hub-assistant' }, { resumePicker: true }]) {
+  assert.equal(usesServeRuntime('codeagent', { meetingId: 'm', codeagentRunMode: configuredRunMode() }), true);
+  assert.equal(usesServeRuntime('codeagent', { meetingId: 'm', codeagentRunMode: configuredRunMode('pty') }), false);
+  for (const extra of [{ teamId: 't' }, { hubTeamMember: true }, { memberGuard: true }, { workspaceGuard: true },
+    { purpose: 'avatar-agent' }, { purpose: 'hub-assistant' }, { resumePicker: true }]) {
     assert.equal(usesServeRuntime('codeagent', { codeagentRunMode: 'serve', ...extra }), false);
   }
-  assert.deepEqual(withRunModeInJson({ runtime: { agent: 'pty' }, x: 1 }, 'serve'), { runtime: { agent: 'pty', codeagentRunMode: 'serve' }, x: 1 });
 });
 
 // R61（2026-11-27 反馈：前台一直「等待终态」或显示结果不明，后台其实已经答完）：事件流断开的空档里 serve 正好答完，
@@ -1393,4 +1409,41 @@ test('S14 撤回：CodeAgent /clear、/new 不执行、不换会话，给出说�
   const before = session.threadId;
   for (const cmd of ['/clear', '/new']) await assert.rejects(session.send(cmd), /会话菜单/);
   assert.equal(session.threadId, before);
+});
+
+// 卡片统计行的数据来源：assistant 的 message.updated 带 tokens{input,output,reasoning,cache{read,write}}（真机探测确认）。
+test('统计行用量：回答的 tokens 按消息取最新、跨消息合计，写进本轮记录并带到卡片（含缓存与思考 token）', async t => {
+  const { serve, session } = await setup(t);
+  const tokens = (input, output, reasoning, read, write) => ({ input, output, reasoning, cache: { read, write } });
+  serve.onPrompt = () => {
+    serve.busy();
+    serve.send('message.updated', { info: { id: 'msg_a1', role: 'assistant', tokens: tokens(100, 10, 5, 0, 0) } });
+    serve.send('message.updated', { info: { id: 'msg_a1', role: 'assistant', tokens: tokens(200, 40, 20, 3000, 500) } });
+    serve.send('message.updated', { info: { id: 'msg_a2', role: 'assistant', tokens: tokens(300, 60, 0, 6000, 0) } });
+    serve.reply('好了', 'msg_a2');
+    serve.idle();
+  };
+  await session.send('算一下');
+  await until(() => session.runtime.state === 'completed', '本轮完成');
+  assert.deepEqual(lastTurn(session).hubUsage, { input_tokens: 500, output_tokens: 120, cache_read_input_tokens: 9000,
+    cache_creation_input_tokens: 500, reasoning_output_tokens: 20, context_tokens: null });
+  const card = session.readTranscript().find(c => c.role === 'assistant');
+  assert.equal(card.usage.cache_read_input_tokens, 9000);
+  assert.equal(card.usage.context_tokens, null, '跨调用合计的输入不能当上下文占用');
+  assert.equal(card.turnSpeed?.includesReasoning, true, '速度按输出加思考 token 算，并标明含推理');
+});
+
+test('统计行用量：serve 没报 tokens 或全为 0 时，本轮不记用量（卡片不显示 0）', async t => {
+  const { serve, session } = await setup(t);
+  serve.onPrompt = () => {
+    serve.busy();
+    serve.send('message.updated', { info: { id: 'msg_z1', role: 'assistant', tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } } } });
+    serve.send('message.updated', { info: { id: 'msg_z2', role: 'assistant' } });
+    serve.reply('好', 'msg_z2');
+    serve.idle();
+  };
+  await session.send('不报用量');
+  await until(() => session.runtime.state === 'completed', '本轮完成');
+  assert.equal(lastTurn(session).hubUsage, undefined);
+  assert.equal(session.readTranscript().find(c => c.role === 'assistant').usage, undefined);
 });

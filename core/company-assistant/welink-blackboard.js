@@ -227,13 +227,13 @@ class WelinkBlackboard {
   }
   setAuthBusy(owner, op) { return this.update(s => { s.authBusy = { pid: process.pid, owner: normalizeCaller(owner), op: commandName(op), acquiredAt: this.now(), expiresAt: this.now() + 360000 }; }); }
   clearAuthBusy() { return this.update(s => { if (s.authBusy?.pid === process.pid) s.authBusy = null; }); }
-  record({ caller, args, durationMs, status = 'ok', cooldownMs = 30000 }) {
+  record({ caller, args, durationMs, status = 'ok', cooldownMs = 30000, reason = '' }) {
     caller = normalizeCaller(caller); if (!Object.hasOwn(statusSummary, status)) status = 'error';
     return this.update(s => {
       s.samples.push([this.now(), caller, status]);
       const row = s.callers[caller]; row.calls1h++; row.lastAt = this.now(); row.lastStatus = status;
       if (status === 'ok') row.ok1h++; else if (status === 'rate_limited') row.rateLimited1h++; else row.errors1h++;
-      s.events.unshift({ id: 'ev-' + randomUUID(), at: this.now(), caller, callerLabel: CALLERS[caller][0], command: commandName(args), durationMs: Math.max(0, Math.round(durationMs || 0)), status, summary: statusSummary[status] });
+      s.events.unshift({ id: 'ev-' + randomUUID(), at: this.now(), caller, callerLabel: CALLERS[caller][0], command: commandName(args), durationMs: Math.max(0, Math.round(durationMs || 0)), status, summary: status === 'error' && reason ? `${statusSummary.error}：${String(reason).slice(0, 40)}` : statusSummary[status] });
       s.events = s.events.slice(0, 30);
       if (status === 'ok') s.lastSuccessAt = this.now();
       if (status === 'rate_limited') s.cooldown = { until: this.now() + cooldownMs, reason: REASONS.rate_limited, caller, consecutive: s.cooldown.consecutive + 1 };

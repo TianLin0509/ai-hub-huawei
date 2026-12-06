@@ -59,3 +59,35 @@ test('task titles say which feature the session is doing and what it is about', 
   assert.equal(titleFor('长提示词', 'ppt', { taskTitle: 'PPT 看图修正 · a.png' }), 'PPT 看图修正 · a.png');
   assert.equal(CompanyAssistant.prototype.taskTitleFor.call({ chat: () => [] }, { type: 'brief' }, 'brief'), '');
 });
+
+test('assistant tab lists feature sessions: background purposes, other feature purposes and team members; ordinary sessions stay out', () => {
+  const member = new Set(['m1']);
+  const isTeamMember = x => member.has(x.id);
+  const r = bg.selectFeatureSessions([
+    item('resident', 'company-assistant', '助理问答 · a'),
+    item('ppt', 'company-assistant', 'PPT 找页 · SRS'),
+    item('crew', 'community-crew-task', '委托·小王·对齐'),
+    item('photo', 'hub-photo-assistant', '拍图助理'),
+    item('m1', undefined, '前端改版'),
+    item('lead', 'hub-orchestrator', '负责人'),
+    item('mine', undefined, '我的会话'),
+  ], { residentId: 'resident', isTeamMember });
+  assert.deepEqual(r.items.map(x => x.id).sort(), ['crew', 'm1', 'photo', 'ppt']);
+  assert.equal(bg.featureTitle(item('m1', undefined, '前端改版'), { isTeamMember }), '组队成员 · 前端改版');
+  assert.equal(bg.featureTitle(item('ppt', 'company-assistant', 'PPT 找页 · SRS')), 'PPT 找页 · SRS');
+  assert.equal(bg.featureTitle(item('photo', 'hub-photo-assistant', '拍图助理')), '拍图助理');
+  assert.equal(bg.isFeatureSession(item('mine', undefined, 'x')), false);
+});
+
+test('feature pages clamp to the last page', () => {
+  const list = Array.from({ length: 20 }, (_, i) => i);
+  assert.deepEqual(bg.featurePage(list, 0, 9).rows, [0, 1, 2, 3, 4, 5, 6, 7, 8]);
+  assert.deepEqual(bg.featurePage(list, 5, 9), { rows: [18, 19], page: 2, pages: 3 });
+  assert.deepEqual(bg.featurePage([], 3, 9), { rows: [], page: 0, pages: 1 });
+});
+
+test('the resident row always reads as the company assistant', () => {
+  assert.equal(bg.residentTitle({ title: '助理问答 · 今天有什么会' }), '公司助理 · 今天有什么会');
+  assert.equal(bg.residentTitle({ title: '公司助理 · 手机' }), '公司助理 · 手机');
+  assert.equal(bg.residentTitle({ title: '公司助理' }), '公司助理');
+});

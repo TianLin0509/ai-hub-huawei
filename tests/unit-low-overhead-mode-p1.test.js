@@ -265,18 +265,13 @@ test('L1 巡检时机：开启或调小保活数立即巡检一次，调大不�
 });
 
 // ---------- L2 ----------
-test('L2：关闭时运行方式就是保存的值；开启默认 serve、亲手选 PTY 听他的；保存失败一并回滚「亲手选过」；低开销变化时重画', () => {
-  assert.equal(policy.codeagentRunModeFor('pty', { on: false }), 'pty');
-  assert.equal(policy.codeagentRunModeFor('serve', { on: false }), 'serve');
-  assert.equal(policy.codeagentRunModeFor(undefined, null), 'pty');
-  assert.equal(policy.codeagentRunModeFor('pty', { on: true }), 'serve');
-  assert.equal(policy.codeagentRunModeFor('pty', { on: true }, { explicit: true }), 'pty');
+test('L2：启动中心沿用用户选择，低开销切换不覆盖已保存的运行方式', () => {
   const js = read('renderer/workspace-controller.js');
-  assert.match(js, /effectiveCodeagentRunMode\(\) === 'serve'\) opts\.codeagentRunMode = 'serve'/);
+  assert.match(js, /opts\.codeagentRunMode = effectiveCodeagentRunMode\(\)/);
+  assert.match(js, /codeagentRunModeExplicit = config\?\.codeagentRunModeExplicit === true/);
   assert.match(js, /const previousExplicit = codeagentRunModeExplicit;/);
-  assert.match(js, /if \(!result\?\.ok\) \{ codeagentRunMode = previous; codeagentRunModeExplicit = previousExplicit;/, 'Gemini P2-1 ①');
-  assert.match(js, /window\.__hubLowOverhead\?\.onChange\?\.\(\(\) => \{ try \{ paintRunMode\(\);[^}]*\}/, 'Gemini P2-1 ②');   // R34 起回调里还会重画工作目录限制
-  assert.match(js, /document\.addEventListener\('DOMContentLoaded', subscribeLowOverhead, \{ once: true \}\)/, '本文件先于 renderer.js 加载，等共享状态建好再订阅');
+  assert.match(js, /if \(!result\?\.ok\) \{\s*codeagentRunMode = previous;\s*codeagentRunModeExplicit = previousExplicit;/);
+  assert.doesNotMatch(js, /codeagentRunModeFor\(/);
   const policySrc = read('core/low-overhead-policy.js') + read('main/low-overhead-controller.js') + read('renderer/low-overhead-ui.js');
   assert.doesNotMatch(policySrc, /USERPROFILE|HOMEDRIVE|shadow.?home/i, '低开销模式不碰 HOME');
 });
@@ -409,7 +404,7 @@ test('内存面板顶部横条：开关 + ⓘ（后台可选功能 + 六项会�
   assert.match(off, /data-mr-lo-toggle="true">/);
   assert.doesNotMatch(off, /checked|data-mr-lo-keep/);
   const hint = policy.strategyHint();
-  for (const word of ['后台可选功能全部关掉', '恢复老版本的行为', '自动休眠', '共用一个后台进程', '桌宠静默', '空闲 10 分钟退出', '3000 行', '放慢 4 倍', '老用户升级不改任何开关']) {
+  for (const word of ['后台可选功能全部关掉', '恢复老版本的行为', '自动休眠', '桌宠静默', '空闲 10 分钟退出', '3000 行', '放慢 4 倍', '老用户升级不改任何开关']) {
     assert.ok(hint.includes(word), word);
   }
   const on = ui.panelRowHtml({ on: true, keepAlive: 3 });

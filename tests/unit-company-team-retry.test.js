@@ -73,8 +73,8 @@ test('missing identity gives an actionable PTY diagnosis without exposing creden
   for (const env of [{}, { CLAUDE_HUB_PORT: '1234', CLAUDE_HUB_SESSION_ID: 'fixture', CLAUDE_HUB_TOKEN: 'private-fixture' },
     { CLAUDE_HUB_PORT: 'bad', CLAUDE_HUB_SESSION_ID: 'fixture', CLAUDE_HUB_TOKEN: 'private-fixture', CLAUDE_HUB_TEAM_TOKEN: 'team-fixture' }]) {
     await assert.rejects(post({ action: 'status' }, env), error => {
-      assert.match(error.message, /CodeAgent PTY/);
-      assert.match(error.message, /CodeAgent-Lite/);
+      assert.match(error.message, /--hub-session/, '结构化会话给出补身份的办法，不再让用户重开会话');
+      assert.match(error.message, /终端模式会话/);
       assert.match(error.message, /DSH/);
       assert.match(error.message, /无需重启整个 Hub/);
       assert.doesNotMatch(error.message, /private-fixture|team-fixture/);

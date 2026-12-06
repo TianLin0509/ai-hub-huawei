@@ -172,6 +172,29 @@ function contextPct(turn, session) {
   return null;
 }
 
+// 统计行的输入与缓存，按 Claude usage 口径：input_tokens 是新输入，缓存读写另列；本轮输入 = 三者之和。
+// 引擎没报缓存就不显示缓存。
+function inputTotal(usage) {
+  return (Number(usage?.input_tokens) || 0) + (Number(usage?.cache_read_input_tokens) || 0) + (Number(usage?.cache_creation_input_tokens) || 0);
+}
+function cacheStat(usage) {
+  if (!usage || (!Object.hasOwn(usage, 'cache_read_input_tokens') && !Object.hasOwn(usage, 'cache_creation_input_tokens'))) return null;
+  const total = inputTotal(usage);
+  if (!(total > 0)) return null;
+  const read = Number(usage.cache_read_input_tokens) || 0, write = Number(usage.cache_creation_input_tokens) || 0;
+  return { read, write, fresh: Math.max(0, total - read - write), hitPct: Math.round(read / total * 100) };
+}
+// 统计行的思考：时长取思考块流式输出首尾之差（Hub 实测），token 取引擎报告；两样都没有就不显示。
+function thinkingStat(turn) {
+  const ms = Number(turn?.thinkingMs) > 0 ? Number(turn.thinkingMs) : 0;
+  const tokens = Number(turn?.usage?.reasoning_output_tokens) > 0 ? Number(turn.usage.reasoning_output_tokens) : 0;
+  return ms || tokens ? { ms, tokens } : null;
+}
+function fmtSeconds(ms) {
+  const s = ms / 1000;
+  return s < 10 ? s.toFixed(1) + 's' : fmtElapsed(ms);
+}
+
 // 卡片用的整份模型；signature 不含计时（计时由卡片渲染器每秒原地刷新，不重画整卡）。
 // 三家共用一份：Claude 来自 stream-json，CodeAgent 来自共享服务的事件流（含 origin:'terminal' 的他端回合），DSH 来自 ACP。
 // 卡片里能直接批的只有 Claude 的工具审批；CodeAgent / DSH 的批准在输入框上方的原生请求面板里答，卡片只显示「等你批准」。
@@ -219,6 +242,8 @@ function liveCardModel(turn, session, now = Date.now()) {
     : (turn.tsEnd > turn.ts ? turn.tsEnd - turn.ts : null);
   return { live: false, outcome, durationMs, files, tests: testSummary(turn.toolCalls), ctx: contextPct(turn, session),
     usage: turn.usage || null, costUsd: Number(turn.costUsd) > 0 ? Number(turn.costUsd) : null,
+    cache: cacheStat(turn.usage), thinking: thinkingStat(turn),
+    speed: require('./turn-speed-display').speedDisplay(turn.turnSpeed),
     fromTerminal: turn.origin === 'terminal', turnId: turn.id || '' };
 }
 
@@ -227,6 +252,7 @@ function liveCardSignature(model) {
   return JSON.stringify([model.live, model.phase, model.action, model.counts, model.streaming, model.viewer, model.fromTerminal,
     (model.requests || []).map(r => [r.id, r.epoch]), (model.files || []).map(f => [f.path, f.added, f.removed, f.running]),
     model.outcome, model.durationMs, model.tests?.text, model.ctx, model.costUsd,
+    model.usage ? [inputTotal(model.usage), model.usage.output_tokens] : null, model.cache?.hitPct, model.thinking ? [model.thinking.ms, model.thinking.tokens] : null, model.speed?.rate,
     model.todo ? [model.todo.done, model.todo.total, model.todo.current] : null]);
 }
 
@@ -359,18 +385,33 @@ function renderDoneChip(model, esc) {
   const time = Number.isFinite(model.durationMs) ? ' · ' + fmtElapsed(model.durationMs) : '';
   return `<span class="turn-done-chip ${esc(model.outcome)}">${esc(label + time)}</span>`;
 }
-function renderFootMeta(model, esc) {
+// 结束后卡片底部的统计行（版式同结构化 Claude 卡片）：上下文 · ⇡输入 ⇣输出 缓存 · 思考 · 改文件 · 测试 · 费用 · ≈速度 · ▸ 工具 N 条 · 时间。
+// 每项只在引擎或 Hub 真实拿到数据时出现，拿不到整项不写。extra：{ toolCount, failures, time }，由卡片渲染器给
+// （toolCount 只在卡片头画了「工具 N 条」明细时给，底部按钮点了展开那份明细）。
+function renderFootMeta(model, esc, extra = {}) {
   if (!model || model.live || !model.outcome) return '';
   const parts = [];
   if (model.fromTerminal) parts.push('<span>来自真实终端</span>');
-  if (model.usage && (model.usage.input_tokens || model.usage.output_tokens)) {
-    parts.push(`<span title="本轮输入 / 输出 token">⇡ ${esc(fmtTokens(model.usage.input_tokens))} ⇣ ${esc(fmtTokens(model.usage.output_tokens))} token</span>`);
-  }
   if (model.ctx !== null && model.ctx !== undefined) parts.push(`<span title="本轮结束时上下文占用">上下文 ${esc(model.ctx)}%</span>`);
+  if (model.usage && (inputTotal(model.usage) || model.usage.output_tokens)) {
+    const c = model.cache;
+    const cache = c ? ` <span class="turn-foot-cache" title="${esc(`缓存命中率 = 缓存读取 / 本轮输入\n缓存读取 ${c.read.toLocaleString()} · 缓存写入 ${c.write.toLocaleString()} · 新输入 ${c.fresh.toLocaleString()}`)}">缓存 ${esc(c.hitPct)}%</span>` : '';
+    parts.push(`<span title="本轮输入 / 输出 token（一轮内多次调用模型时为合计）">⇡ ${esc(fmtTokens(inputTotal(model.usage)))} ⇣ ${esc(fmtTokens(model.usage.output_tokens))}</span>${cache}`);
+  }
+  const t = model.thinking;
+  if (t) {
+    const text = '思考' + (t.ms ? ' ' + fmtSeconds(t.ms) : '') + (t.tokens ? (t.ms ? ' · ' : ' ') + fmtTokens(t.tokens) : '');
+    const tip = [t.ms ? `思考内容流式输出用时约 ${fmtSeconds(t.ms)}` : '', t.tokens ? `引擎报告的思考 token ${t.tokens.toLocaleString()}` : ''].filter(Boolean).join('\n');
+    parts.push(`<span class="turn-foot-think" title="${esc(tip)}">${esc(text)}</span>`);
+  }
   if (model.files?.length) parts.push(`<span>改 ${esc(model.files.length)} 个文件</span>`);
   if (model.tests) parts.push(`<span class="${model.tests.failed ? 'bad' : 'good'}">${esc(model.tests.text)}</span>`);
   if (model.costUsd) parts.push(`<span class="turn-info-cost" title="本轮费用（引擎报告）">$${esc(model.costUsd < 0.01 ? model.costUsd.toFixed(4) : model.costUsd.toFixed(2))}</span>`);
+  if (model.speed) parts.push(`<span class="turn-foot-speed" title="${esc(model.speed.title)}">≈${esc(model.speed.rate)} tok/s</span>`);
+  if (extra.toolCount > 0) parts.push(`<button type="button" class="turn-foot-tools" data-foot-tools aria-expanded="false" title="展开 / 收起本轮工具明细">▸ 工具 ${esc(extra.toolCount)} 条${extra.failures ? `<span class="chat-process-warning"> · ${esc(extra.failures)} 项失败</span>` : ''}</button>`);
+  // 只有时间一项时不另起一行（卡片头已经有了）。
   if (!parts.length) return '';
+  if (extra.time) parts.push(`<span title="本轮时间">${esc(extra.time)}</span>`);
   return `<div class="turn-foot-meta" data-copy-exclude>${parts.join('<span class="sep">·</span>')}</div>`;
 }
 

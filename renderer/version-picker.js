@@ -7,6 +7,7 @@
   const distribution = require('../core/distribution');
   if (!distribution.updateConfig) return;
   const { ipcRenderer } = require('electron');
+  const { netErrorText, humanizeNetError } = require('../core/net-error-text');
   const esc = s => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   const mb = n => `${(n / 1048576).toFixed(1)} MB`;
   const day = s => (String(s || '').match(/^\d{4}-\d{2}-\d{2}/) || [''])[0];
@@ -58,13 +59,19 @@
   const current = () => (upd && upd.current) || (list && list.current) || '';
   const rollbackPhase = () => upd && upd.latest && upd.latest.rollback ? upd.phase : '';
 
+  // 原始网络错误码（net::ERR_CONNECTION_CLOSED 等）换成人话；其他原因原样显示。
+  function listErrorText() {
+    const raw = (list && list.error) || '读不到版本列表';
+    const plain = netErrorText(raw);
+    return plain ? `读不到版本列表：${plain}` : raw;
+  }
   function itemsPage() { const items = (list && list.items) || []; return items.slice(page * PAGE, page * PAGE + PAGE); }
   function selItem() { return ((list && list.items) || []).find(i => i.version === selected) || null; }
 
   function listHtml() {
     if (loading && !list) return '<div class="vp-empty">正在从公司内源读取版本列表并校验签名…</div>';
     // 内源拿不到清单：一行说明原因和下一步（不改去外网），给「重试」。
-    if (list && !list.ok) return `<div class="vp-empty" data-vp-error>${esc(list.error || '读不到版本列表')}<br><button class="vp-btn primary" data-vp="reload">重试</button></div>`;
+    if (list && !list.ok) return `<div class="vp-empty" data-vp-error>${esc(listErrorText())}<br><button class="vp-btn primary" data-vp="reload">重试</button></div>`;
     const items = (list && list.items) || [];
     if (!items.length) return `<div class="vp-empty">公司内源上暂时没有和本机运行时一致的旧版本${skippedHtml()}</div>`;
     const pages = Math.ceil(items.length / PAGE);
@@ -85,6 +92,10 @@
 
   function detailHtml() {
     const i = selItem();
+    // 左栏没读到版本（失败或为空）时，不叫用户「在左边选」。
+    if (!i && list && !list.ok) return '<div class="vp-empty" data-vp-detail-offline>连上公司网络后，这里会列出可回退的版本和它们的更新说明</div>';
+    if (!i && list && !(list.items || []).length) return '<div class="vp-empty">暂时没有可回退的版本；内源上有新的旧版本包时会出现在左边</div>';
+    if (!i && loading) return '<div class="vp-empty">读到版本列表后，这里显示所选版本的更新说明</div>';
     if (!i) return '<div class="vp-empty">在左边选一个版本，查看它的更新说明</div>';
     const later = i.laterFixes || [];
     const laterHtml = later.length ? later.slice(0, 6).map(x => `<div><b>v${esc(x.version)}</b><ul class="vp-notes">${(x.notes || []).slice(0, 4).map(n => `<li>${esc(n)}</li>`).join('')}</ul></div>`).join('')
@@ -104,7 +115,7 @@
     if (upd && upd.phase === 'ready' && !pinned()) return `<span class="vp-msg">最新版 v${esc(upd.latest?.version)} 已下载好</span><button class="vp-btn primary" data-vp="apply">${upd.plan && upd.plan.kind === 'full' ? '立即安装最新版' : '立即重启到最新版'}</button>`;
     if (upd && upd.phase === 'downloading' && !pinned()) return bar(`下载最新版${upd.latest && upd.latest.version ? ' v' + upd.latest.version : ''}`);
     const canRoll = i && !i.current && !newer(i) && !busy;
-    return `<span class="vp-msg">${esc(message || (upd && upd.phase === 'error' && upd.error) || '')}</span>`
+    return `<span class="vp-msg">${esc(humanizeNetError(message || (upd && upd.phase === 'error' && upd.error) || ''))}</span>`
       + (retry && message ? `<button class="vp-btn" data-vp="retry" ${busy ? 'disabled' : ''}>重试</button>` : '')
       + (pinned() ? `<button class="vp-btn" data-vp="latest" ${busy ? 'disabled' : ''}>回到最新版</button>` : '')
       + `<button class="vp-btn primary" data-vp="ask" ${canRoll ? '' : 'disabled'}>${i && i.current ? '这就是当前版本' : newer(i) ? '比当前新，请用「检查更新」升级' : i ? `回退到 v${esc(i.version)}` : '回退到此版本'}</button>`;

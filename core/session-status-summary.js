@@ -178,10 +178,45 @@ function composerModelChip(session) {
 //     PTY 会话没有这条通路，只显示不可点，不新造一条写 PTY 的路径。
 //   - DeepSeek 走的是 Codex 运行时但另一套模型目录，本轮按只读处理，不假装能改。
 //   - Gemini / Kimi / PowerShell：没有这个概念，直接不渲染。
+// 网关里声明支持 anthropic 接口（原样直通 /v1/messages）的模型。每秒重画都会问，缓存 60 秒；读不到返回 null（不据此隐藏）。
+let _gatewayNative = { at: 0, ids: null };
+function gatewayNativeModels(now = Date.now()) {
+  if (now - _gatewayNative.at < 60000) return _gatewayNative.ids;
+  let ids = null;
+  try { ids = require('./api-gateway').nativeMessages(require('./data-dir').getHubDataDir()); } catch (_) { ids = null; }
+  _gatewayNative = { at: now, ids: Array.isArray(ids) ? ids : null };
+  return _gatewayNative.ids;
+}
+
+// 推理档选了也进不了模型请求的线路（2026-12-06 逐后端核对），返回原因；这些线路不显示推理选择框。
+//   - Codex 走公司模型 / 部门 API 网关：本机代理给 Codex 的请求把推理档写死成 high（company-proxy/adapters.mjs createCodexAdapter），
+//     网关还要再转 chat 接口；
+//   - Claude Code、DSH 走部门 API 网关且要转 chat 接口：转换时 thinking / reasoning_effort 字段被删掉（company-proxy/gateway-provider.mjs）。
+//     Claude Code 用网关里支持 anthropic 接口的模型时原样直通，推理档照传，不隐藏。
+function effortIgnoredReason(session, options = {}) {
+  const kind = baseKind(session);
+  const gateway = session?.companyRoute === 'proxy' && session?.companyUpstream === 'gateway';
+  if (kind === 'codex' && (session?.companyRoute === 'proxy' || /[\\/]codex-(?:company-proxy|api-gateway)[\\/]sessions[\\/]?$/.test(session?.codexSessionsRoot || ''))) {
+    return 'Codex 走公司模型或部门 API 网关时，本机代理固定按 high 推理，选择不生效';
+  }
+  // Claude Code 对 Haiku 4.5 不发推理档，只发固定思考预算（2026-12-06 本机抓 Claude Code 2.1.322 请求体实测）。
+  if (kind === 'claude' && /haiku/i.test(String(session?.currentModel?.id || ''))) return 'Haiku 不支持推理档，Claude Code 不会把它发给模型';
+  if (!gateway) return '';
+  if (kind === 'deepseek-acp') return 'DSH 走部门 API 网关时请求转成 chat 接口，推理档会被去掉';
+  if (kind === 'claude') {
+    const native = Array.isArray(options.gatewayNativeModels) ? options.gatewayNativeModels : gatewayNativeModels();
+    const model = String(session?.currentModel?.id || '').trim().toLowerCase();
+    if (native && model && !native.some(id => String(id).toLowerCase() === model)) return '这个模型经部门 API 网关转成 chat 接口，推理档会被去掉';
+  }
+  return '';
+}
+
 function composerThinkingChip(session, options = {}) {
   const kind = baseKind(session);
   const label = sessionEffortLabel(session);
   const hidden = { visible: false, label: '', interactive: false, options: [] };
+  const ignored = effortIgnoredReason(session, options);
+  if (ignored) return { ...hidden, ignoredReason: ignored };
   if (session?.runtimeBackend === 'acp' || session?.agentRuntime === 'pty' && kind === 'deepseek-acp') {
     const choices = require('./acp-model-catalog').acpThoughtChoices(session);
     return choices.length ? { visible: true, label: label || '模型默认', interactive: true, options: choices.map(o => o.value) } : hidden;
@@ -193,6 +228,12 @@ function composerThinkingChip(session, options = {}) {
       ? options.supportedEfforts.map(value => String(value || '').trim().toLowerCase()).filter(Boolean)
       : [];
     if (!supported.length) return hidden;
+    // Claude Code 走公司模型（本机代理转 chat）：代理只认 low / medium，其余一律按 high（company-proxy/adapters.mjs upstreamEffort），
+    // 只给这三档，免得 xhigh、max 看着能选、实际和 high 一样。网关直通的模型原样转发，不收窄。
+    if (kind === 'claude' && session?.companyRoute === 'proxy' && session?.companyUpstream !== 'gateway') {
+      const proxied = supported.filter(value => ['low', 'medium', 'high'].includes(value));
+      return proxied.length ? { visible: true, label, interactive: true, options: proxied } : hidden;
+    }
     return { visible: true, label, interactive: true, options: supported };
   }
   return { visible: true, label, interactive: false, options: [] };
@@ -533,6 +574,7 @@ module.exports = {
   composerModelChip,
   composerStateFor,
   composerThinkingChip,
+  effortIgnoredReason,
   formatRuntimeSeconds,
   parseQuickReplyOptions,
   sessionContextLeft,

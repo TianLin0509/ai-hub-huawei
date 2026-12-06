@@ -61,9 +61,9 @@ v0.7.0 · 随 AI Hub 安装。成员可用 CodeAgent 以外的后端（Claude Co
   ```
 - **`.cmd` 批处理会截断换行后的正文；多行内容一律先写 UTF-8 文件，消息用 `--message-file`，计划用 `--plan-file`。** 不混用 PowerShell 的 `$env:`、Bash 的 `$VAR` 和 cmd 的 `%VAR%`。
 - 可用动作只有：`status`、`accounts`、`propose`、`send`、`read`、`allow`、`restart`、`dismiss`。
-- 身份由当前会话的环境变量自动提供。不要让用户复制任何令牌，不在消息、日志、文件里打印令牌，也不借用别的会话的身份。
+- 终端会话的身份由环境变量自动提供；卡片模式会话按下一条加 `--hub-session`。不要让用户复制任何令牌，不在消息、日志、文件里打印令牌，也不借用别的会话的身份。
 - 先跑一次 `status`，看到团队信息或「你还不在任何团队里」才算可用；无输出、超时、报错都不算。不可用就告诉用户，改为单会话继续。只改说明、讨论方案或做只读检查时，不必招人。
-- 负责人只能是 Hub 内 CodeAgent PTY 会话。成员是 Hub 建的 CodeAgent、Claude Code、Codex、DSH 会话时身份自动注入；CodeAgent-Lite serve、外部终端尚未接通此入口。旧会话缺身份就重新打开该会话，不必重启整个 Hub，不复制其他会话令牌。
+- 负责人可以是 Hub 内的 CodeAgent 终端模式会话或卡片模式（结构化）会话。卡片模式会话的命令行里没有身份变量：系统提示「AI HUB 会话身份」一节给了本会话会话号，每条组队命令末尾加 `--hub-session <会话号>`（如 `& $teamCommand status --hub-session <会话号>`），Hub 核对命令确实出自本会话后放行，不要因此让用户重开会话。成员是 Hub 建的 CodeAgent、Claude Code、Codex、DSH 会话时身份自动注入；外部终端尚未接通此入口。终端模式会话缺身份才重新打开该会话，不必重启整个 Hub，不复制其他会话令牌。
 
 ## 1. 值不值得组队
 

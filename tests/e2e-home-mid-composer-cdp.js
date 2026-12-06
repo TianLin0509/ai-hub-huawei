@@ -90,6 +90,12 @@ async function run() {
     await wait(`(()=>{const b=document.querySelector('#terminal-panel .floating-input-box');return b&&b.offsetParent!==null})()`, 'composer visible');
     await sleep(1500);
 
+    // 工具条右侧只留发送 / 停止：语音、整理 Prompt 及其 Agent 入口、收起、展开大输入框都不挂。
+    const REMOVED = ['.voice-mic', '.prompt-polish-tools', '.fa-entry', '.composer-collapse', '.composer-expand-editor'];
+    const removedPresent = () => c.eval(`${JSON.stringify(REMOVED)}.filter(s=>document.querySelector('#terminal-panel .floating-input-bar '+s))`);
+    const leftover = await removedPresent();
+    check('会话输入框不再挂语音、整理、Agent 入口、收起、展开：' + leftover.join(','), leftover.length === 0);
+
     // 真实鼠标拖动上边沿；输入增高时消息区让位，整页仍保持一屏。
     const inputHeight = () => c.eval(`document.querySelector('#terminal-panel .floating-input-box').getBoundingClientRect().height`);
     const beforeHeight = await inputHeight();
@@ -109,24 +115,10 @@ async function run() {
     check('新会话恢复已保存的输入高度', true);
     await c.eval(`selectSession(${JSON.stringify(created.id)})`);
     await wait(`document.querySelector('#terminal-panel .floating-input-bar')?.dataset.sessionId===${JSON.stringify(created.id)}`, 'original composer');
-    await type('#terminal-panel .floating-input-box', '保留草稿');
-    await click('#terminal-panel .composer-expand-editor');
-    check('大输入框带入原草稿', await c.eval(`document.querySelector('#mr-input-editor-textarea').value==='保留草稿'`));
-    await type('#mr-input-editor-textarea', '取消的修改');
-    await click('#mr-input-editor-overlay [data-action="cancel"]');
-    check('取消后原草稿保留', await c.eval(`document.querySelector('#terminal-panel .floating-input-box').textContent==='保留草稿'`));
-    await click('#terminal-panel .composer-expand-editor');
-    await c.eval(`document.querySelector('#mr-input-editor-textarea').select()`);
-    await c.send('Input.insertText', { text: '多行草稿\n第二行' });
-    const sentBeforeApply = await c.eval('__sent.length');
-    await click('#mr-input-editor-overlay [data-action="apply"]');
-    check('应用长消息只回填，不自动发送', await c.eval(`readContenteditablePlainText(document.querySelector('#terminal-panel .floating-input-box'))==='多行草稿\\n第二行' && __sent.length===${sentBeforeApply}`));
-    await click('#terminal-panel .composer-expand-editor');
-    await c.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
-    await c.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
-    check('Esc 关闭编辑器并保留草稿', await c.eval(`!document.querySelector('#mr-input-editor-overlay') && readContenteditablePlainText(document.querySelector('#terminal-panel .floating-input-box')).includes('第二行')`));
-    await c.eval(`document.querySelector('#terminal-panel .floating-input-box').textContent=''`);
-
+    // 附件、引用会话都收在「工具」菜单里，工具条上不再单独出现。
+    check('工具条上没有单独的附件、引用会话按钮', await c.eval(`![...document.querySelectorAll('#terminal-panel .composer-tuning-controls .composer-attach, #terminal-panel .composer-tuning-controls .fi-bridge-reference')].some(e=>e.getClientRects().length)`));
+    await click('#terminal-panel .composer-tools-toggle');
+    check('「工具」菜单里有添加附件、引用会话', await c.eval(`(()=>{const m=document.querySelector('#terminal-panel .composer-tools-popover');return !!m&&!m.hidden&&!!m.querySelector('.composer-attach')&&!!m.querySelector('.fi-bridge-reference')})()`));
     await click('#terminal-panel .fi-bridge-reference');
     await wait(`document.querySelector('.modal-overlay [data-gc-picker-row]')`, 'reference picker');
     check('引用会话 opens the conversation picker', true);
@@ -138,8 +130,7 @@ async function run() {
     await c.eval(`document.querySelector('#terminal-panel .floating-input-box').textContent=''`);
 
     await type('#terminal-panel .floating-input-box', '单会话回归：发一句');
-    await click('#terminal-panel .composer-expand-editor');
-    await click('#mr-input-editor-overlay [data-action="send"]');
+    await click('#terminal-panel .floating-input-send');
     await wait(`__sent.some(p=>p&&p.sessionId===${JSON.stringify(created.id)}&&String(p.data).includes('单会话回归：发一句'))`, 'send carries the text', 20000);
     check('single session: send delivers the typed text to the session', true);
     await wait(`!document.querySelector('#terminal-panel .floating-input-box').textContent.trim()`, 'input cleared');
@@ -152,17 +143,14 @@ async function run() {
     const shot = Buffer.from((await c.send('Page.captureScreenshot', { format: 'png' })).data, 'base64');
     fs.writeFileSync(path.join(options.out, 'composer-stop-1280.png'), shot);
     await c.eval(`document.querySelector('#terminal-panel .floating-input-stop').classList.remove('visible')`);
-    const ordinary = await c.eval(`ipcRenderer.invoke('create-session',${JSON.stringify({ kind: 'claude', opts: { cwd: work, title: '普通会话大输入框回归' } })})`);
+    const ordinary = await c.eval(`ipcRenderer.invoke('create-session',${JSON.stringify({ kind: 'claude', opts: { cwd: work, title: '普通会话输入框回归' } })})`);
     assert(ordinary?.id, JSON.stringify(ordinary));
     await c.eval(`selectSession(${JSON.stringify(ordinary.id)})`);
     await wait(`document.querySelector('#terminal-panel .floating-input-bar')?.dataset.sessionId===${JSON.stringify(ordinary.id)} && document.querySelector('#terminal-panel .floating-input-box')?.getClientRects().length`, 'ordinary composer');
     await wait(`document.querySelector('#terminal-panel .floating-input-box').getBoundingClientRect().height>=${resizedHeight - 1}`, 'ordinary saved height');
     check('普通会话也恢复已保存的高度', true);
-    await type('#terminal-panel .floating-input-box', '普通会话长消息');
-    await click('#terminal-panel .composer-expand-editor');
-    check('普通会话可展开大输入框', await c.eval(`document.querySelector('#mr-input-editor-textarea').value==='普通会话长消息'`));
-    await click('#mr-input-editor-overlay [data-action="apply"]');
-    check('普通会话应用后草稿完整保留', await c.eval(`readContenteditablePlainText(document.querySelector('#terminal-panel .floating-input-box'))==='普通会话长消息'`));
+    const ordinaryLeftover = await removedPresent();
+    check('普通会话输入框同样不挂这些控件：' + ordinaryLeftover.join(','), ordinaryLeftover.length === 0);
     check('no renderer errors', evidence.rendererErrors.length === 0);
     evidence.ok = true;
   } catch (error) { failure = error; evidence.ok = false; evidence.error = error.stack; try { fs.writeFileSync(path.join(options.out, 'failure.png'), Buffer.from((await c.send('Page.captureScreenshot', { format: 'png' })).data, 'base64')); } catch { /* best effort */ } }

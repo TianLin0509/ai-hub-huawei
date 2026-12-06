@@ -771,16 +771,19 @@ function renderTurnCardContent(turn, context = {}) {
   }
 
   // 负责人「无新进展」暗号（core/team-silent-reply.js）：卡片本来就不占位置（renderer/team-ui.css）；万一样式没加载，也只写一句「无新进展」，不露暗号原文。
-  const emptyNative = noUpdate ? '无新进展' : !String(turn.text || '').trim() && (({completed:'本轮已完成，没有回答正文',interrupted:'本轮已中断',failed:'本轮执行失败'})[turn.nativeOutcome]
-    || (!turn.toolCalls?.length && !turn.attachments?.length && !turn.replySegments?.length
-      && !(typeof turn.thinking === 'string' && turn.thinking.trim()) && !turn.presentation?.activities?.length
-      // 这一轮还在跑（只出了思考、正文未到）：说「正在生成…」，不说「没有正文」，免得被当成答完了。
-      // 只认「回合没收尾 + 会话此刻确实在跑」：重启或崩溃后停在 inProgress 的旧回合照旧给原占位。
-      && (liveEmptyTurn(turn, context.sessionId)
-        ? '正在生成…' : '这条消息没有正文，可切到后台终端查看。')));
+  // 空回答卡的占位（用户反馈：流式期间误报「这条消息没有正文」，会被当成答完了或出错了）：
+  // 会话此刻在跑、这张卡属于本次运行时，一律写「正在生成…」（Claude Code 的 jsonl 流式期间 stop_reason 是 null，
+  // 上一版只认 inProgress / running，正好漏了它）；中断、失败照实写；停了且确实没有文字时写「这一轮没有输出文字」。
+  const emptyText = !String(turn.text || '').trim();
+  const bare = !turn.toolCalls?.length && !turn.attachments?.length && !turn.replySegments?.length
+    && !hasThinkingContent(turn.thinking) && !turn.presentation?.activities?.length;
+  const liveEmptyNow = emptyText && !noUpdate && !isUser && liveEmptyTurn(turn, context.sessionId);
+  // 在跑：只有思考 / 什么都还没有 → 「正在生成…」；已经有工具或过程 → 不占位（过程行自己会显示）。
+  const emptyNative = noUpdate ? '无新进展' : liveEmptyNow ? (bare && turn.nativeOutcome !== 'completed' ? '正在生成…' : '') : emptyText && (({completed:'本轮已完成，没有回答正文',interrupted:'本轮已中断',failed:'本轮执行失败'})[turn.nativeOutcome]
+    || (bare && NO_TEXT));
   // 回答卡读不到正文（答完了却没正文 / 整条没内容）且是 CodeAgent 会话：留一个就地提示位，
   // 本机 CodeAgent 版本过旧时在这里写原因和「升级 CodeAgent」（renderer/codeagent-version-inline.js）。
-  const answerMissing = !isUser && !noUpdate && (emptyNative === '本轮已完成，没有回答正文' || emptyNative === '这条消息没有正文，可切到后台终端查看。')
+  const answerMissing = !isUser && !noUpdate && (emptyNative === '本轮已完成，没有回答正文' || emptyNative === NO_TEXT)
     && isCodeAgentKind(getSessionContext(context.sessionId)?.kind || turn.kind);
   const versionSlot = answerMissing ? require('./codeagent-version-inline').slotHtml() : '';
   // An engine-initiated turn (channel input, scheduled task) that could not
@@ -845,7 +848,6 @@ function renderTurnCardContent(turn, context = {}) {
       (turn.toolCalls || []).length ? `<div class="tc-cluster-list" data-turn="${escapeHtml(turn.id || '')}">${turn.toolCalls.map(_renderToolRow).join('')}</div>` : '') : '';
   const permHtml = live ? liveView.renderPermBoxes(live, escapeHtml, { renderMarkdown: renderMarkdownPreservingLocalPaths }) : '';
   const filesHtml = live ? liveView.renderFileChips(live, escapeHtml) : '';
-  const footHtml = live ? liveView.renderFootMeta(live, escapeHtml) : '';
   const doneChip = live ? liveView.renderDoneChip(live, escapeHtml) : '';
   const progressMessages = turn.chatProcessMessages || [];
   const progressHtml = isSimple && progressMessages.length
@@ -856,6 +858,8 @@ function renderTurnCardContent(turn, context = {}) {
   const processFailures = (turn.toolCalls || []).map(normalizeToolActivity).filter(a => a.status === 'failed' || a.isError === true).length;
   const processHtml = isSimple && (toolHtml || (!isUser && _renderMetaPills(turn)))
     ? `<details class="chat-process" data-copy-exclude><summary title="展开本轮工具结果与用量">工具${processCount ? ` ${processCount} 条` : ''}${processFailures ? `<span class="chat-process-warning"> · ${processFailures} 项失败</span>` : ''}</summary><div class="chat-process-body">${toolHtml}${_renderMetaPills(turn)}</div></details>` : '';
+  // 结束后的统计行（renderer/turn-live-status.js renderFootMeta）：卡片头画了「工具 N 条」明细时，底部给可点的「▸ 工具 N 条」，点了展开那份明细。
+  const footHtml = live ? liveView.renderFootMeta(live, escapeHtml, { toolCount: processHtml && toolHtml ? processCount : 0, failures: processFailures, time: ts }) : '';
 
   return `<div class="${cls}"${isSimple ? ' data-chat-style="message"' : ''}${isUser && turn.promptReceipt ? ` data-submission-id="${escapeHtml(turn.clientSubmissionId)}" data-receipt-authoritative="${turn.receiptAuthoritative === true}" data-delivery-status="${escapeHtml(turn.deliveryStatus || '')}"` : ''} data-turn-id="${escapeHtml(turn.id || '')}" data-response-id="${escapeHtml(turn.logicalTurnId || '')}" data-response-agent="${escapeHtml(turn.kind || '')}" data-phase="${escapeHtml(turn.phase || 'message')}"${teamFold ? ` data-notice-kind="${escapeHtml(teamFold.kind)}" data-notice-from="${escapeHtml(who)}" data-notice-line="${escapeHtml(teamFold.summary)}"` : ''} data-presentation-source="${escapeHtml(presentation.source || 'deterministic')}"${turn.inherited ? ' data-inherited="1"' : ''}>
     ${avatarHtml}
@@ -867,7 +871,7 @@ function renderTurnCardContent(turn, context = {}) {
         ${turn.inherited ? '<span class="turn-branch-chip" title="分支前的对话，继承自父会话">分支前</span>' : ''}${nativeChip}${isUser && turn.steer ? '<span class="turn-branch-chip turn-steer-chip" title="这条消息是在执行中插话，DSH 在当前步骤结束后收到">插话</span>' : ''}${isUser && turn.phoneOrigin ? '<span class="turn-branch-chip turn-phone-chip" title="这句话是从手机 App 发给会话的">手机</span>' : ''}
         <span class="turn-meta">${escapeHtml(ts)}</span>${doneChip}${receiptHtml}
         ${isUser ? `<button class="ta-btn turn-compose-btn" data-action="prompt-composition" title="查看这条消息发出去的组成：系统提示、规则、记忆和你输入的正文">发送内容${turn.hubAttached?.length ? `<span class="turn-compose-count"> +${turn.hubAttached.length}</span>` : ''}</button>` : ''}
-        ${!isUser ? renderTurnSpeed(turn) : ''}
+        ${!isUser && !(footHtml && live?.speed) ? renderTurnSpeed(turn) : ''}
         ${isSimple && isUser ? _renderMetaPills(turn, true) : ''}
         ${processHtml}
         <div class="turn-actions">
@@ -1332,11 +1336,30 @@ function mountOptimisticUserCard(sessionId, text, kind, options = {}) {
 }
 if (!options.root) win._mountOptimisticUserCard = mountOptimisticUserCard;
 
-// 回合没收尾、会话此刻确实在跑、且这张卡属于本次运行（不是重启前遗留的旧回合）：空正文时显示「正在生成…」。
+// 会话此刻在跑、且这张卡属于本次运行（不是重启前遗留的旧回合）：空正文时显示「正在生成…」，不显示任何「没有正文 / 已完成」占位。
+// 回合是否收尾只作参考：Claude Code 流式期间 stop_reason 为 null、Codex 为 inProgress，都算没收尾；
+// 已收尾（end_turn 等）但会话仍在跑的空卡，多半是正文还在路上，同样写「正在生成…」，会话停下后再按实际给占位。
+// 「在跑」看多个信号：运行时真相、会话状态（running / busy / streaming）、最近 8 秒有输出，任一成立即算。
+// 会话停了、这一轮确实没有任何文字时的如实占位（不再说「可切到后台终端查看」：卡片拿不到也说不清终端里有没有）。
+const NO_TEXT = '这一轮没有输出文字';
+// 思考内容：字符串非空，或数组 / 对象里有东西，都算有内容。
+function hasThinkingContent(thinking) {
+  if (typeof thinking === 'string') return !!thinking.trim();
+  if (Array.isArray(thinking)) return thinking.some(hasThinkingContent);
+  if (thinking && typeof thinking === 'object') return Object.values(thinking).some(v => typeof v === 'string' ? !!v.trim() : hasThinkingContent(v));
+  return false;
+}
+function sessionLooksRunning(session) {
+  if (!session) return false;
+  try { if (require('../core/session-runtime-truth').sessionRuntimeIsActive(session)) return true; } catch { /* 读不到运行时真相时看其他信号 */ }
+  if (['running', 'busy', 'streaming', 'working', 'thinking'].includes(String(session.status || session.state || '').toLowerCase())) return true;
+  const last = Math.max(Number(session.lastOutputAt) || 0, Number(session.nativeFeedback?.receivedAt) || 0, Number(session.lastActivityAt) || 0);
+  return Number.isFinite(last) && last > 0 && Date.now() - last < 8000;
+}
 function liveEmptyTurn(turn, sessionId) {
-  if (!turn || turn.nativeOutcome || !['inProgress', 'running'].includes(turn.stopReason)) return false;
+  if (!turn || ['interrupted', 'failed'].includes(turn.nativeOutcome)) return false;
   const session = getSessionContext(sessionId);
-  if (!require('../core/session-runtime-truth').sessionRuntimeIsActive(session)) return false;
+  if (!sessionLooksRunning(session)) return false;
   const startedAt = session?.runStartedAt || session?.runtimeTruth?.startedAt;
   return !(Number.isFinite(startedAt) && Number.isFinite(turn.ts) && turn.ts < startedAt);
 }
@@ -1674,6 +1697,20 @@ listen('click', (e) => {
     const field = e.target.closest?.('.turn-perm .turn-perm-note');
     if (!field) return;
     require('./turn-live-status').setPermNote(field.closest('.turn-perm').dataset.requestId, field.value);
+  });
+  // 统计行「▸ 工具 N 条」：展开卡片头的工具明细并滚过去（明细只有卡头一份，不在底部再画一遍）。
+  listen('click', (e) => {
+    const btn = e.target.closest?.('[data-foot-tools]');
+    if (!btn) return;
+    e.preventDefault(); e.stopPropagation();
+    const details = btn.closest('.turn-card')?.querySelector('.turn-head details.chat-process');
+    if (!details) return;
+    // 再点一次收起；按钮箭头跟着变（▸ 收起 / ▾ 展开）。
+    details.open = !details.open;
+    btn.setAttribute('aria-expanded', String(details.open));
+    const arrow = btn.firstChild;
+    if (arrow && arrow.nodeType === 3) arrow.nodeValue = arrow.nodeValue.replace(/^[▸▾]/, details.open ? '▾' : '▸');
+    if (details.open) try { details.scrollIntoView({ block: 'nearest' }); } catch { /* 卡片已不在视图 */ }
   });
   // 实况条的计时每秒原地走，不为它重画整张卡。
   let liveTicker = null;

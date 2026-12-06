@@ -1579,6 +1579,12 @@ test('status line: unverified switch says when it will be checked, reason goes t
   assert.equal(actual.actualModelStatus({ modelSwitchMismatch: { requested: 'GLM-5.3-CodeAgent-Auto', actual: 'deepseek-v4.1-flash-1017' } }), '模型切换没有生效，实际仍是 deepseek-v4.1-flash-1017');
   assert.equal(actual.actualModelStatus({}), '');
   assert.equal(actual.actualModelHint({}), '');
+  // 「实际在用」只在和所选模型不一致时写；大小写和 [1m] 后缀不算不一致。
+  const ds = 'deepseek-v4.1-flash-1017';
+  assert.equal(actual.actualModelStatus({ currentModel: { id: ds }, actualModel: { id: ds } }), '');
+  assert.equal(actual.actualModelStatus({ currentModel: { id: 'claude-opus-5[1m]' }, actualModel: { id: 'claude-opus-5' } }), '');
+  assert.equal(actual.actualModelStatus({ currentModel: { id: 'GLM-5.2-WX-Auto' }, actualModel: { id: ds } }), `实际在用：${ds}`);
+  assert.equal(actual.actualModelStatus({ actualModel: { id: ds } }), `实际在用：${ds}`);
 });
 
 test('serve is enabled without an unlock record and can still be explicitly disabled', t => {

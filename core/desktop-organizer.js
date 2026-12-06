@@ -30,28 +30,92 @@ const MODES = { 'keep-launchers': item => item.kind !== '启动入口', all: () 
 const localStamp = (date = new Date()) => { const p = n => String(n).padStart(2, '0'); return `${date.getFullYear()}-${p(date.getMonth() + 1)}-${p(date.getDate())}_${p(date.getHours())}${p(date.getMinutes())}${p(date.getSeconds())}`; };
 const inside = (root, value) => { const rel = path.relative(root, value); return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel); };
 async function exists(file) { try { await fs.lstat(file); return true; } catch (e) { if (e.code === 'ENOENT') return false; throw e; } }
+// PowerShell failures come back as "Command failed: powershell.exe ... -EncodedCommand <base64>" plus a
+// CLIXML progress/error stream. Users must never see that: keep only a short human reason.
+function shortDesktopReason(raw) {
+  const text = String(raw || '');
+  const clixml = [...text.matchAll(/<S S="Error">([^<]*)<\/S>/g)].map(m => m[1].replace(/_x000D__x000A_/g, ' ')).join(' ');
+  const plain = (clixml || text)
+    .replace(/Command failed:[^\n]*/g, '')
+    .replace(/#<\s*CLIXML[\s\S]*/g, '')
+    .replace(/-EncodedCommand\s+\S+/g, '')
+    .replace(/\s+/g, ' ').trim();
+  if (/access|denied|拒绝/i.test(plain)) return '没有权限读取桌面文件夹';
+  if (/not find|cannot find|no desktop|找不到|不存在/i.test(plain)) return '桌面文件夹不存在或已被移走';
+  if (/timed? ?out|超时/i.test(plain)) return '读取桌面超时';
+  return plain && plain.length <= 80 && !/[A-Za-z0-9+/=]{60,}/.test(plain) ? plain : '系统没有返回可读的原因';
+}
+function desktopReadError(raw) {
+  const error = new Error('暂时读不到桌面文件：' + shortDesktopReason(raw));
+  error.detail = String(raw || '').slice(0, 4000);
+  return error;
+}
 async function windowsDesktopEntries() {
-  const script = `$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new(); $roots=@([Environment]::GetFolderPath('Desktop'),[Environment]::GetFolderPath('CommonDesktopDirectory') | Select-Object -Unique); $items=@($roots | ForEach-Object { $root=$_; Get-ChildItem -LiteralPath $root -Force | ForEach-Object { [pscustomobject]@{root=$root; name=$_.Name; hidden=[bool]($_.Attributes -band ([IO.FileAttributes]::Hidden -bor [IO.FileAttributes]::System)); link=[bool]($_.Attributes -band [IO.FileAttributes]::ReparsePoint)} } }); [pscustomobject]@{roots=$roots;items=$items} | ConvertTo-Json -Depth 4 -Compress`;
-  const { stdout } = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], { windowsHide: true, encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 });
-  return JSON.parse(stdout.trim() || '[]');
+  // Keep both configured root identities (personal vs public) even when one is missing or unreadable,
+  // so partial scans cannot misclassify public items or break undo path validation for past batches.
+  const script = `$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new(); $opt=[Environment+SpecialFolderOption]::DoNotVerify; $personal=[Environment]::GetFolderPath('Desktop',$opt); $public=[Environment]::GetFolderPath('CommonDesktopDirectory',$opt); $defs=@(); if ($personal) { $defs+=[pscustomobject]@{kind='personal';root=$personal} } else { $defs+=[pscustomobject]@{kind='personal';root=''} }; if ($public -and (-not $personal -or $public.ToLowerInvariant() -ne $personal.ToLowerInvariant())) { $defs+=[pscustomobject]@{kind='public';root=$public} }; $known=@($defs | Where-Object { $_.root } | ForEach-Object { $_.root }); $okRoots=@(); $failed=@(); $items=@(); foreach ($d in $defs) { if (-not $d.root -or -not (Test-Path -LiteralPath $d.root)) { $failed+=[pscustomobject]@{kind=$d.kind;root=$d.root;missing=$true;error='no desktop folder found'}; continue }; try { $rows=@(Get-ChildItem -LiteralPath $d.root -Force -ErrorAction Stop); $okRoots+=$d.root; foreach ($r in $rows) { $items+=[pscustomobject]@{kind=$d.kind;root=$d.root;name=$r.Name;hidden=[bool]($r.Attributes -band ([IO.FileAttributes]::Hidden -bor [IO.FileAttributes]::System));link=[bool]($r.Attributes -band [IO.FileAttributes]::ReparsePoint)} } } catch { $failed+=[pscustomobject]@{kind=$d.kind;root=$d.root;missing=$false;error=$_.Exception.Message} } }; [pscustomobject]@{ok=$true;personalRoot=$personal;publicRoot=$public;knownRoots=@($known);roots=@($okRoots);failedRoots=@($failed);items=@($items)} | ConvertTo-Json -Depth 4 -Compress`;
+  let stdout;
+  try {
+    ({ stdout } = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], { windowsHide: true, encoding: 'utf8', maxBuffer: 4 * 1024 * 1024, timeout: 30000 }));
+  } catch (e) { throw desktopReadError(e && (e.stderr || e.message)); }
+  let data;
+  try { data = JSON.parse(String(stdout || '').trim() || '{}'); } catch { throw desktopReadError(stdout); }
+  if (!data || data.ok === false) throw desktopReadError(data && data.error);
+  const okRoots = [].concat(data.roots || []).filter(Boolean);
+  const knownRoots = [].concat(data.knownRoots || [data.personalRoot, data.publicRoot]).filter(Boolean);
+  const failedRoots = [].concat(data.failedRoots || []).filter(Boolean);
+  return {
+    personalRoot: String(data.personalRoot || ''),
+    publicRoot: String(data.publicRoot || ''),
+    knownRoots: [...new Map(knownRoots.map(r => [String(r).toLowerCase(), String(r)])).values()],
+    roots: okRoots,
+    failedRoots,
+    items: [].concat(data.items || []),
+  };
 }
 // 归档与历史产物都落在产物根（AI_HUB_ARTIFACTS_ROOT，默认 ~/AI-Artifacts）下；它可能与桌面不在同一盘。
-function createDesktopOrganizer({ home = os.homedir(), testRoot, artifactsRoot } = {}) {
+function createDesktopOrganizer({ home = os.homedir(), testRoot, artifactsRoot, windowsEntries = windowsDesktopEntries } = {}) {
   const artifacts = testRoot ? path.join(testRoot, 'AI-Artifacts') : path.resolve(artifactsRoot || storageRoots.artifactsRoot({ home }));
   const archive = testRoot ? path.join(testRoot, 'Desktop-Archive') : path.join(artifacts, 'Desktop-Archive');
   const roots = testRoot ? [path.join(testRoot, 'Desktop'), path.join(testRoot, 'PublicDesktop')] : null;
-  let plan = null, desktopRoots = roots;
-  async function entries() {
-    if (!roots) { const data = await windowsDesktopEntries(); desktopRoots = data.roots; return data.items; }
-    const rows = [];
-    for (const root of roots) {
-      await fs.mkdir(root, { recursive: true });
-      for (const name of await fs.readdir(root)) rows.push({ root, name, hidden: name.startsWith('.') || name === 'desktop.ini' });
+  let plan = null, desktopRoots = roots, knownDesktopRoots = roots;
+  function mergeKnownRoots(list) {
+    const map = new Map();
+    for (const r of [...(knownDesktopRoots || []), ...(list || [])]) {
+      if (r) map.set(String(r).toLowerCase(), String(r));
     }
-    return rows;
+    knownDesktopRoots = [...map.values()];
+  }
+  async function entries() {
+    if (!roots) {
+      const data = await windowsEntries();
+      desktopRoots = [].concat(data.roots || []).filter(Boolean);
+      const known = [].concat(data.knownRoots || [], [data.personalRoot, data.publicRoot], desktopRoots).filter(Boolean);
+      mergeKnownRoots(known);
+      return {
+        items: [].concat(data.items || []),
+        roots: desktopRoots,
+        knownRoots: knownDesktopRoots,
+        failedRoots: [].concat(data.failedRoots || []).filter(Boolean),
+        personalRoot: String(data.personalRoot || ''),
+        publicRoot: String(data.publicRoot || ''),
+      };
+    }
+    const rows = [];
+    for (let i = 0; i < roots.length; i++) {
+      const root = roots[i];
+      const kind = i === 0 ? 'personal' : 'public';
+      await fs.mkdir(root, { recursive: true });
+      for (const name of await fs.readdir(root)) rows.push({ kind, root, name, hidden: name.startsWith('.') || name === 'desktop.ini' });
+    }
+    return { items: rows, roots, knownRoots: roots, failedRoots: [], personalRoot: roots[0], publicRoot: roots[1] || '' };
   }
   async function scan() {
-    const rows = await entries();
+    const data = await entries();
+    const blockingFailure = data.failedRoots.find(f => f.kind === 'personal' || !f.missing);
+    if (blockingFailure) throw desktopReadError(blockingFailure.error || 'no desktop folder found');
+    if (!data.roots.length) throw desktopReadError('no desktop folder found');
+    const rows = data.items;
     const id = randomUUID();
     // 归档里一眼看得懂的批次名：本地时间 + 短编号（仍以年份开头，撤销按此找记录）。
     const batch = `${localStamp()}_${id.slice(0, 8)}`;
@@ -61,15 +125,17 @@ function createDesktopOrganizer({ home = os.homedir(), testRoot, artifactsRoot }
       if (row.hidden || row.link || stat.isSymbolicLink() || row.name.startsWith('.')) { retained.push(row.name); continue; }
       const isLauncher = launcher(row.name);
       const category = categoryOf(row.name, stat.isDirectory());
-      // 公共桌面（所有用户共用）的项目单独放一层，和自己桌面上的同名文件不冲突。
-      const publicDesktop = desktopRoots && desktopRoots.length > 1 && row.root.toLowerCase() !== String(desktopRoots[0]).toLowerCase();
+      // 公共桌面（所有用户共用）的项目单独放一层，按显式根身份区分，避免单根扫描时误归入个人桌面。
+      const publicDesktop = row.kind
+        ? row.kind === 'public'
+        : Boolean(data.publicRoot && row.root.toLowerCase() === data.publicRoot.toLowerCase() && row.root.toLowerCase() !== data.personalRoot.toLowerCase());
       const target = row.name === 'claude-artifacts' && stat.isDirectory()
         ? path.join(artifacts, '历史桌面产物', batch, row.name)
         : path.join(archive, batch, category, ...(publicDesktop ? ['公共桌面'] : []), row.name);
       items.push({ key: randomUUID(), name: row.name, source, target, category, kind: isLauncher ? '启动入口' : stat.isDirectory() ? '文件夹' : '文件', selected: !isLauncher,
         fingerprint: [stat.dev, stat.ino, stat.size, stat.mtimeMs].join(':') });
     }
-    plan = { ok: true, id, batch, archive, artifacts, items, retained };
+    plan = { ok: true, id, batch, archive, artifacts, items, retained, failedRoots: data.failedRoots, partial: data.failedRoots.some(f => f.kind === 'personal' || !f.missing) };
     return plan;
   }
   async function lock(action) {
@@ -105,6 +171,7 @@ function createDesktopOrganizer({ home = os.homedir(), testRoot, artifactsRoot }
   }
   async function execute({ id, keys, mode } = {}) {
     if (!plan || id !== plan.id) throw new Error('预览已过期，请重新扫描');
+    if (plan.partial) throw new Error('部分桌面目录读取失败，为避免遗漏暂不支持一键收纳，请重试');
     // 一键收纳：按模式选（保留快捷方式 / 全部收走），不需要逐项勾选。
     if (mode !== undefined) {
       if (!MODES[mode]) throw new Error('未知的收纳方式');
@@ -142,8 +209,11 @@ function createDesktopOrganizer({ home = os.homedir(), testRoot, artifactsRoot }
         if (candidate.rows.some(row => row.status === 'moved' || row.status === 'pending')) { receipt = candidate; file = path.join(archive, name); break; }
       }
       if (!receipt) throw new Error('没有可以撤销的整理记录');
-      if (!desktopRoots) await entries();
-      const allowed = desktopRoots;
+      if (!roots) {
+        try { await entries(); } catch (e) { if (!knownDesktopRoots || !knownDesktopRoots.length) throw e; }
+      }
+      const allowed = knownDesktopRoots || [];
+      if (!allowed.length) throw desktopReadError('no desktop folder found');
       let restored = 0;
       for (const row of receipt.rows) {
         if (!['moved', 'pending'].includes(row.status)) continue;
@@ -160,4 +230,4 @@ function createDesktopOrganizer({ home = os.homedir(), testRoot, artifactsRoot }
   }
   return { scan, execute, undo, archive, artifacts };
 }
-module.exports = { createDesktopOrganizer, inside, categoryOf };
+module.exports = { createDesktopOrganizer, inside, categoryOf, shortDesktopReason };

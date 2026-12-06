@@ -106,3 +106,4 @@ html, body { margin: 0; padding: 0; background: transparent; overflow: hidden;
 .roles button.on { box-shadow: 0 0 0 2px var(--pet-accent); }
 .roles .more { width: auto; padding: 0 10px; border-radius: 17px; font: inherit; font-size: 12px; color: var(--pet-accent); background: var(--pet-hover); height: 26px; }
 .roles .more:hover { box-shadow: 0 0 0 1px var(--pet-focus); }
+.roles:empty::before { content: '暂无可用形象，可在桌宠设置里下载'; font-size: 12px; color: var(--pet-muted); line-height: 26px; }

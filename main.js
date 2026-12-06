@@ -583,6 +583,9 @@ let hookBinding = { port: null, failures: [] };
 const HOOK_TOKEN = crypto.randomBytes(16).toString('hex');
 const TEAM_SECRET = crypto.randomBytes(32);
 const teamTokenFor = hubSessionId => crypto.createHmac('sha256', TEAM_SECRET).update(hubSessionId).digest('hex');
+// 结构化 CodeAgent 会话的组队 / hub 命令认领：按这条连接的发起进程血缘核对（main/team/serve-claim.js）。
+const serveClaimFor = req => claimedSid => require('./main/team/serve-claim').resolveServeClaim({ claimedSid,
+  clientPort: req.socket?.remotePort, hubPort: req.socket?.localPort, remoteAddress: req.socket?.remoteAddress, candidates: sessionManager.serveClaimCandidates() });
 
 let hookPort = null;  // set after listen() succeeds
 let claudeHookWatchdog = null;
@@ -4958,12 +4961,12 @@ const hookServer = http.createServer((req, res) => {
       try { parsed = JSON.parse(body || '{}'); } catch { parsed = {}; }
     }
     if (isHubCli) {
-      const response = await require('./main/team/route').handleTeamRequest({ parsed, hookToken: HOOK_TOKEN, teamTokenFor, service: global.__hubCli, unavailable: 'hub 命令服务没有启动' });
+      const response = await require('./main/team/route').handleTeamRequest({ parsed, hookToken: HOOK_TOKEN, teamTokenFor, service: global.__hubCli, unavailable: 'hub 命令服务没有启动', serveClaim: serveClaimFor(req) });
       res.writeHead(response.statusCode); res.end(JSON.stringify(response.body));
       return;
     }
     if (isTeam) {
-      const response = await require('./main/team/route').handleTeamRequest({ parsed, hookToken: HOOK_TOKEN, teamTokenFor, service: global.__teamService });
+      const response = await require('./main/team/route').handleTeamRequest({ parsed, hookToken: HOOK_TOKEN, teamTokenFor, service: global.__teamService, serveClaim: serveClaimFor(req) });
       res.writeHead(response.statusCode); res.end(JSON.stringify(response.body));
       return;
     }
@@ -6727,6 +6730,7 @@ app.whenReady().then(async () => {
   if (hookPort) {
     console.log(`[群聊] hook server listening on 127.0.0.1:${hookPort}`);
     sessionManager.hookPort = hookPort;
+    try { require('./scripts/hub-identity').writeEndpoint(process.env, hookPort); } catch (error) { console.warn('[hub-identity] 登记端口失败：' + error.message); }
   } else {
     console.warn('[群聊] hook server failed to bind — falling back to silence detection');
   }

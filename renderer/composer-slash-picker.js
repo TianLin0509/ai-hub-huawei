@@ -85,7 +85,7 @@ const CSS = `
 .hub-slash-list { max-height:296px; overflow-y:auto; padding:4px 6px 6px; scrollbar-width:thin; }
 .hub-slash-group { position:sticky; top:-4px; z-index:1; display:flex; gap:6px; padding:8px 8px 4px; background:var(--surface-raised,#fff); color:var(--fg-faint,#778395); font-size:11.5px; }
 .hub-slash-group b { font-weight:400; color:var(--fg-muted,#637084); }
-.hub-slash-row { position:relative; display:grid; grid-template-columns:20px minmax(110px,max-content) minmax(0,1fr) auto; align-items:center; gap:10px; height:34px; padding:0 10px 0 8px; border-radius:7px; cursor:pointer; }
+.hub-slash-row { position:relative; display:grid; grid-template-columns:20px var(--hub-slash-name-w,150px) minmax(0,1fr) auto; align-items:center; gap:10px; height:34px; padding:0 10px 0 8px; border-radius:7px; cursor:pointer; }
 .hub-slash-row:hover { background:var(--surface-hover,#edf1f6); }
 .hub-slash-row[aria-selected=true] { background:var(--brand-tint,#e7eefb); }
 .hub-slash-row[aria-selected=true]::before { content:""; position:absolute; left:0; top:8px; bottom:8px; width:2px; border-radius:2px; background:var(--brand,#3065bd); }
@@ -93,7 +93,7 @@ const CSS = `
 .hub-slash-row[aria-selected=true] .hub-slash-ic { color:var(--brand-text,#3065bd); }
 .hub-slash-name { max-width:280px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-family:var(--font-mono,"Cascadia Mono",Consolas,monospace); font-size:13px; color:var(--fg-strong,#222a36); }
 .hub-slash-name mark { background:none; color:var(--brand-text,#3065bd); font-weight:700; }
-.hub-slash-name i { margin-left:6px; font-style:normal; font-size:12px; color:var(--fg-faint,#778395); }
+.hub-slash-arg { margin-right:6px; font-style:normal; font-family:var(--font-mono,"Cascadia Mono",Consolas,monospace); font-size:12px; color:var(--fg-faint,#778395); }
 .hub-slash-desc { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12.5px; color:var(--fg-muted,#637084); }
 .hub-slash-tags { display:flex; gap:4px; }
 .hub-slash-tag { padding:0 6px; line-height:18px; white-space:nowrap; border:1px solid var(--border-subtle,#e5e9ee); border-radius:5px; font-size:11px; color:var(--fg-muted,#637084); }
@@ -154,14 +154,18 @@ function mountSlashPicker({ document, window, input, anchor, sessionId, getSessi
       const name = at >= 0 ? esc(shown.slice(0, at)) + '<mark>' + esc(shown.slice(at, at + query.length)) + '</mark>' + esc(shown.slice(at + query.length)) : esc(shown);
       html += '<div class="hub-slash-row" role="option" data-i="' + i + '" data-group="' + item.group + '" data-insert="' + esc(item.insert) + '" aria-selected="' + (i === index) + '" title="' + esc(item.description) + '">'
         + '<span class="hub-slash-ic">' + ICONS[item.group] + '</span>'
-        + '<span class="hub-slash-name">' + name + (item.argumentHint ? '<i>' + esc(item.argumentHint) + '</i>' : '') + '</span>'
-        + '<span class="hub-slash-desc">' + esc(item.description) + '</span>'
+        + '<span class="hub-slash-name" title="' + esc(item.insert) + '">' + name + '</span>'
+        + '<span class="hub-slash-desc">' + (item.argumentHint ? '<i class="hub-slash-arg">' + esc(item.argumentHint) + '</i>' : '') + esc(item.description) + '</span>'
         + '<span class="hub-slash-tags">' + (item.terminal ? '<span class="hub-slash-tag term" title="会在终端里打开菜单或面板">终端</span>' : '')
         + (item.source && item.source !== '内置' ? '<span class="hub-slash-tag">' + esc(item.source) + '</span>' : '') + '</span></div>';
     });
     if (!choices.length) html = '<div class="hub-slash-empty">' + (loading && !catalog ? '正在读取命令与技能…'
       : error ? esc(error) : query ? `没有匹配「${esc(query)}」的命令或技能 · 按 Enter 原样发送` : '没有可列出的命令或技能') + '</div>';
     list.innerHTML = html;
+    // 命令列按本次列表里最长的命令统一定宽（110–220px，中日韩字符按两格算），每行说明从同一条竖线开始，参数提示放在说明前面。
+    const cells = text => [...String(text || '')].reduce((n, ch) => n + (ch.codePointAt(0) >= 0x2e80 ? 2 : 1), 0);
+    const longest = choices.reduce((m, it) => Math.max(m, cells(it.insert)), 0);
+    list.style?.setProperty?.('--hub-slash-name-w', `${Math.min(220, Math.max(110, Math.ceil(longest * 7.6) + 8))}px`);
     list.querySelector('[aria-selected=true]')?.scrollIntoView?.({ block: 'nearest' });
     position();
   }

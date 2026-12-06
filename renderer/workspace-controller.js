@@ -57,8 +57,6 @@
     'deepseek-claude': 'DeepSeek · Claude Code',
     kimi: 'Kimi Code · K3',
     codeagent: 'CodeAgent · 公司内网',
-    // CodeAgent-Lite：启动中心的独立入口，底层仍建 codeagent 会话、固定走共享 serve（core/codeagent-run-mode.js）。
-    'codeagent-lite': 'CodeAgent-Lite · 省内存',
     powershell: 'PowerShell',
   };
 
@@ -197,19 +195,14 @@
   let deepseekRouteTouched = false;
   function panelKind(kind) {
     if (DEEPSEEK_PANEL_KINDS.has(kind)) return 'deepseek-acp';
+    if (kind === 'codeagent-lite') return 'codeagent';
     return KIND_LABELS[kind] ? kind : null;
   }
-  // CodeAgent-Lite 与 CodeAgent 共用账号、号池、模型目录、权限与安装检测：选中 Lite 时 selectedKind 仍是 'codeagent'，
-  // 只用 codeagentLite 标出入口；于是所有 CodeAgent 分支原样生效，差别只在运行方式固定 serve、不带思考强度。
-  const isCodeagentPanelKind = kind => kind === 'codeagent' || kind === 'codeagent-lite';
   function applyLaunchKind(kind) {
-    const key = panelKind(kind);
-    codeagentLite = key === 'codeagent-lite';
-    selectedKind = codeagentLite ? 'codeagent' : key;
+    selectedKind = panelKind(kind);
+    codeagentCardOnce = false;
     return selectedKind;
   }
-  // 启动中心按钮与「记住上次类型」用的键：Lite 入口单独记，其余同 selectedKind。
-  const launchKindKey = () => (codeagentLite && selectedKind === 'codeagent' ? 'codeagent-lite' : selectedKind);
   // 缺 Key 的一条：置灰并写原因。读不到配置时不预判（创建时主进程会如实报错）。
   function deepseekRouteStatus(route) {
     const entry = deepseekRoutes && deepseekRoutes[route];
@@ -325,16 +318,27 @@
   // 本轮面板里用户有没有亲手调过配置。异步回读配置后靠它决定能不能覆盖
   // 当前选择，避免把用户刚选的值改掉。
   let tuningTouchedByUser = false;
-  let codeagentRunMode = 'pty';
-  let codeagentLite = false;
-  // 低开销模式（2026-11-23 P1 L2）：开着时 CodeAgent 新会话默认走 serve（卡片、共享进程）；
-  // 这次打开面板里用户亲手改过运行方式就听他的。关闭时就是保存的值，和原来一样。
+  let codeagentRunMode = 'serve';
+  let codeagentCardOnce = false;
+  let codeagentCardSelectedThisTime = false;
   let codeagentRunModeExplicit = false;
+  let codeagentRunModeSaving = false;
+  let codeagentCardEffort = true;
   // 远程 CodeAgent（SSH 试点）：用户在运行方式里亲手选「远程」才开，只管这一次面板，不存成默认运行方式。
   let codeagentRemoteOn = false;
   const remotePanel = require('./codeagent-remote-panel').createRemotePanel({ document, ipcRenderer, onChange: () => paintRunMode() });
-  const effectiveCodeagentRunMode = () => require('../core/low-overhead-policy')
-    .codeagentRunModeFor(codeagentRunMode, window.__hubLowOverhead?.get?.(), { explicit: codeagentRunModeExplicit });
+  const codeagentTeamMember = () => !!document.getElementById('new-session-lead')?.value;
+  const effectiveCodeagentRunMode = () => {
+    if (codeagentTeamMember()) return 'pty';
+    if (codeagentCardOnce) return 'serve';
+    if (!codeagentRunModeExplicit && guardRemembered()) return 'pty';
+    return codeagentRunMode;
+  };
+  const codeagentRemoteSelected = () => selectedKind === 'codeagent' && codeagentRemoteOn && !codeagentTeamMember();
+  const codeagentCardMode = () => selectedKind === 'codeagent' && (effectiveCodeagentRunMode() === 'serve' || codeagentRemoteSelected());
+  const codeagentEffortAvailable = () => !codeagentCardMode() || (!codeagentRemoteSelected() && codeagentCardEffort);
+  const canUseCodeagentCardOnce = () => selectedKind === 'codeagent' && !codeagentCardMode() && !codeagentTeamMember()
+    && !guardChecked() && codeagentSetup.current?.installed !== false && !structuredLaunchReady.codeagent;
   // Claude Code、DSH 的卡片试点：只给经本机反代的公司模型和 API 网关线路。
   let cardRunModes = {};
   let structuredSwitches = {};
@@ -358,7 +362,11 @@
       if (revision !== configReadRevision) return hubDefaultModels;
       hubDefaultModels = (config && config.defaultModels) || {};
       hubLaunchDefaults = readLaunchDefaults(config);
-      codeagentRunMode = config?.codeagentRunMode === 'serve' ? 'serve' : 'pty';
+      if (!codeagentRunModeSaving) {
+        codeagentRunMode = config?.codeagentRunMode === 'pty' ? 'pty' : 'serve';
+        codeagentRunModeExplicit = config?.codeagentRunModeExplicit === true;
+      }
+      codeagentCardEffort = config?.codeagentCardEffort !== false;
       cardRunModes = config?.cardRunModes || {};
       structuredSwitches = config?.structuredPrimaryByKind && typeof config.structuredPrimaryByKind === 'object' ? config.structuredPrimaryByKind : {};
       // 主进程按「已放开 + 适配器已接入 + 新建准入」算好的每家结论；没有这个字段（旧主进程）就当都不会走结构化。
@@ -1397,7 +1405,7 @@
   function guardRemembered() { try { return localStorage.getItem(GUARD_STORAGE_KEY) === '1'; } catch { return false; } }
   function guardAvailable() {
     if (!workspaceGuard.supports(selectedKind)) return false;
-    return !(selectedKind === 'codeagent' && (codeagentLite || effectiveCodeagentRunMode() === 'serve'));
+    return !codeagentCardMode();
   }
   function guardChecked() { return guardAvailable() && (guardPick === null ? guardRemembered() : guardPick); }
   function paintWorkspaceGuard() {
@@ -1464,15 +1472,6 @@
     if (note) { note.dataset.hintLevel = 'status'; note.hidden = (!reset || reset.hidden) && (!makeDefault || makeDefault.hidden); }
   }
 
-  // 低开销模式在别处切了（含启动时主进程推来的真值）：启动中心开着就当场重画运行方式（Gemini P2-1）。
-  // 本文件比 renderer.js 先加载，共享状态（window.__hubLowOverhead）要等页面解析完才有。
-  const subscribeLowOverhead = () => { try { window.__hubLowOverhead?.onChange?.(() => { try { paintRunMode(); paintWorkspaceGuard(); } catch { /* 启动中心还没建好 */ } }); } catch { /* 没有低开销模块 */ } };
-  if (window.__hubLowOverhead) subscribeLowOverhead();
-  else document.addEventListener('DOMContentLoaded', subscribeLowOverhead, { once: true });
-
-  // 一行放得下（1024 宽也不折行）；完整说明放在悬停提示里。
-  const LITE_NOTE = '轻量共享模式：与 CodeAgent 共用账号与权限，多会话共用一个后台进程，省内存。';
-  const LITE_NOTE_FULL = '轻量共享模式：与 CodeAgent 共用同一账号与权限，多会话共用一个后台进程，大幅省内存；点「后台」可按需打开终端，暂不支持思考强度。';
   const STRUCTURED_RUN_NOTE = '运行方式：结构化主通道（实验）';
   function structuredRunNoteFull(kind) {
     const name = { claude: 'Claude Code', codeagent: 'CodeAgent', 'deepseek-acp': 'DSH' }[kind] || '这一家';
@@ -1484,15 +1483,15 @@
     const select = document.getElementById('new-session-run-mode');
     const note = document.getElementById('new-session-run-mode-note');
     if (!field || !select) return;
-    // 远程（SSH 试点）只给普通 CodeAgent 会话：其他分支（结构化、Lite、Claude/DSH 卡片）一律收起填写区、藏起这一项。
+    // 远程（SSH 试点）只给普通 CodeAgent 会话。
     const remoteOption = select.querySelector('option[value="remote"]');
-    const remotePossible = selectedKind === 'codeagent' && !codeagentLite;
+    const teamMember = codeagentTeamMember();
+    const remotePossible = selectedKind === 'codeagent' && !teamMember;
     if (remoteOption) remoteOption.hidden = !remotePossible;
     remotePanel.mount(document.getElementById('new-session-tuning'));
     remotePanel.show(false);
     const structuredFamily = { claude: 'claude', codeagent: 'codeagent', 'deepseek-acp': 'dsh' }[selectedKind];
-    if (structuredFamily && structuredSwitches[structuredFamily] === true && structuredLaunchReady[structuredFamily] === true
-        && !(selectedKind === 'codeagent' && codeagentLite)) {
+    if (structuredFamily && structuredSwitches[structuredFamily] === true && structuredLaunchReady[structuredFamily] === true && !teamMember) {
       // 只读一行：不给下拉，说明原位显示（下拉隐藏后标签看不见，说明不进 ⓘ），完整说明放悬停。
       field.hidden = true;
       if (note) {
@@ -1505,24 +1504,12 @@
     }
     if (note && note.dataset.structuredRun) delete note.dataset.structuredRun;
     const cardKind = cardRunEligible();
-    if (selectedKind === 'codeagent' && codeagentLite) {
-      // Lite 本身就是轻量共享方式：不给运行方式下拉，只留一句说明。
-      field.hidden = true;
-      select.value = 'serve';
-      if (note) {
-        note.hidden = false;
-        // 运行方式下拉已隐藏，说明不进 ⓘ（标签看不见），直接留在原位显示。
-        fieldHint.setFieldHint(note, LITE_NOTE, { level: 'status', label: fieldHint.fieldLabel(field) });
-        note.title = LITE_NOTE_FULL;
-      }
-      return;
-    }
     if (note) note.removeAttribute('title');
     const show = selectedKind === 'codeagent' || cardKind;
     field.hidden = !show;
     if (note) note.hidden = !show;
     if (!show) return;
-    select.disabled = submitting;
+    select.disabled = submitting || codeagentRunModeSaving || (selectedKind === 'codeagent' && teamMember);
     if (cardKind) {
       const card = cardRunModes[selectedKind] === 'card';
       const name = selectedKind === 'claude' ? 'Claude Code' : 'DSH';
@@ -1539,11 +1526,10 @@
       fieldHint.setFieldHint(note, '远程（SSH，试点）：CodeAgent 在服务器上运行、改服务器上的文件，卡片照常看；只这一次，不改默认运行方式。', { label: fieldHint.fieldLabel(field) });
       return;
     }
-    const lowOverheadNote = runMode !== codeagentRunMode ? '低开销模式开着：这次默认用卡片（多个会话共用一个后台进程）。' : '';
     select.value = runMode;
-    fieldHint.setFieldHint(note, lowOverheadNote + (runMode === 'serve'
-      ? '轻量共享（CodeAgent-Lite）：平时看卡片，点「后台」才打开真实终端，关掉终端 AI 继续跑。之后新建的 CodeAgent 会话都用它。暂不支持思考强度，需要时请用 PTY。'
-      : 'PTY：一直开着真实终端，和现在一样。之后新建的 CodeAgent 会话都用它。'), { label: fieldHint.fieldLabel(field) });
+    fieldHint.setFieldHint(note, teamMember ? '组队成员使用终端模式，以启用成员操作守卫。' : runMode === 'serve'
+      ? '卡片模式：多个会话共用一个后台进程，点「后台」可打开终端。'
+      : '终端模式：每个会话使用独立终端。', { label: fieldHint.fieldLabel(field) });
   }
 
   function paintTuning() {
@@ -1685,8 +1671,7 @@
     const codexTierField = document.getElementById('new-session-codex-tier-field');
     const codexTierSelect = document.getElementById('new-session-codex-tier');
 
-    // EFFORT_KINDS 不含 codeagent-lite：Lite 的共享 serve 不支持思考强度，不给无效档位。
-    const showEffort = EFFORT_KINDS.has(selectedKind) && EFFORT_PICKER && !(selectedKind === 'codeagent' && codeagentLite);
+    const showEffort = EFFORT_KINDS.has(selectedKind) && EFFORT_PICKER && codeagentEffortAvailable();
     const showMcp = MCP_KINDS.has(selectedKind);
     const showFast = FAST_KINDS.has(selectedKind);
     const showCodexTier = CODEX_TIER_KINDS.has(selectedKind);
@@ -1729,8 +1714,8 @@
 
     if (note) {
       const lines = [];
-      // Lite 走共享 serve：模型随建会话直接指定，不经过 CLI 的模型菜单。
-      if (selectedKind === 'codeagent' && codeagentLite) lines.push(modelTouchedByUser
+      // 卡片模式的模型由后端直接选用。
+      if (codeagentCardMode()) lines.push(modelTouchedByUser
         ? '新会话直接用所选模型，不经过模型菜单。'
         : codeagentDefaultModel ? `用这个号的默认模型 ${codeagentModelLabel(codeagentDefaultModel)}。` : '用这个号的默认模型。');
       else if (selectedKind === 'codeagent') lines.push(modelTouchedByUser
@@ -1988,10 +1973,10 @@
   function paint() {
     if (!menuEl) return;
     menuEl.querySelectorAll('.new-session-option').forEach(button => {
-      const selected = button.dataset.kind === (DEEPSEEK_PANEL_KINDS.has(selectedKind) ? 'deepseek' : launchKindKey());
+      const selected = button.dataset.kind === (DEEPSEEK_PANEL_KINDS.has(selectedKind) ? 'deepseek' : selectedKind);
       button.classList.toggle('selected', selected);
       button.setAttribute('aria-pressed', selected ? 'true' : 'false');
-      if (isCodeagentPanelKind(button.dataset.kind) && codeagentSetup.current) {
+      if (button.dataset.kind === 'codeagent' && codeagentSetup.current) {
         let badge = button.querySelector('.company-cli-status');
         if (!badge) { badge = document.createElement('small'); badge.className = 'company-cli-status'; button.append(badge); }
         badge.textContent = codeagentSetup.current.installed ? '' : '未安装'; badge.hidden = codeagentSetup.current.installed;
@@ -2070,7 +2055,7 @@
     }
     paintRootFooter();
     const submit = document.getElementById('new-session-submit');
-    if (submit) submit.disabled = submitting || accountSaving || (selectedKind === 'codex' && !!accountReadError)
+    if (submit) submit.disabled = submitting || accountSaving || codeagentRunModeSaving || (selectedKind === 'codex' && !!accountReadError)
       || codeagentSelectionUnavailable()
       || (DEEPSEEK_ROUTE_KINDS.has(selectedKind) && !companyApiKind(selectedKind) && !routeStatus.available)
       || (workspaceMode === 'existing' && !existingWorkspace);
@@ -2091,8 +2076,7 @@
   function tuningTag() {
     const options = launchModelOptions(selectedKind);
     if (options.length === 0) return '';
-    // Lite 不带思考强度，摘要里也不写。
-    const effortTag = EFFORT_PICKER && !(selectedKind === 'codeagent' && codeagentLite) ? ` · ${selectedEffort}` : '';
+    const effortTag = EFFORT_PICKER && codeagentEffortAvailable() ? ` · ${selectedEffort}` : '';
     // 显示的是 Hub 默认模型时，摘要也写它（和下拉、启动同一口径）。
     const hubTag = selectedKind === 'codeagent' && !modelTouchedByUser && !codeagentFollowCli ? codeagentHubDefaultOption(options) : null;
     if (hubTag) return `${hubTag.label}${effortTag}`;
@@ -2107,7 +2091,7 @@
   }
 
   function summaryText() {
-    const parts = [KIND_LABELS[launchKindKey()] || selectedKind];
+    const parts = [KIND_LABELS[selectedKind] || selectedKind];
     if (selectedKind === 'gemini') {const p=antigravityAccounts.find(x=>x.id===antigravityAccountId);parts.push(p?(p.email||p.label||p.id):'读取账号中');}
     if (selectedKind === 'codex' && !companyApiKind(selectedKind) && codexBackend !== 'api') {const p=codexAccounts.find(x=>x.id===codexAccountId);parts.push(p?(p.email||p.label||p.id):'读取账号中');}
     if (selectedKind === 'codeagent' && codeagentUsesPool()) {
@@ -2259,7 +2243,7 @@
     for (const kind of Object.keys(companyPick)) delete companyPick[kind];
     accountNotice = '';
     tuningTouchedByUser = false;
-    codeagentRunModeExplicit = false;
+    codeagentCardSelectedThisTime = false;
     // 远程（SSH 试点）只管这一次：重开面板回到本机运行方式，不沿用上次选的远程。
     codeagentRemoteOn = false;
     modelTouchedByUser = false;
@@ -2327,7 +2311,7 @@
     // this controller without going through the unified launcher. Always reset
     // the shell to the session intent before focusing the selected provider.
     window.dispatchEvent(new CustomEvent('launch-center:session-opened'));
-    const selected = menuEl.querySelector(`.new-session-option[data-kind="${DEEPSEEK_PANEL_KINDS.has(selectedKind) ? 'deepseek' : launchKindKey()}"]`);
+    const selected = menuEl.querySelector(`.new-session-option[data-kind="${DEEPSEEK_PANEL_KINDS.has(selectedKind) ? 'deepseek' : selectedKind}"]`);
     if (selected) selected.focus();
     void loadRecent().then(paint);
     // 每次打开都向当前 CLI 目录服务取一次（main 有短 TTL），不把模型表冻结到 Hub 启动时。
@@ -2574,21 +2558,20 @@
     if (selectedKind === 'codeagent' && !modelTouchedByUser && codeagentFollowCli) opts.codeagentFollowCli = true;
     if (permissionModes.supportsSwitch(selectedKind)) opts.permissionMode = currentPermissionMode();
     if (guardChecked()) opts.workspaceGuard = true;
-    if (selectedKind === 'codeagent' && effectiveCodeagentRunMode() === 'serve') opts.codeagentRunMode = 'serve';
-    // 低开销模式隐式切来的 serve：账号的 serve 近期起不来时，主进程直接改走终端，不白等（core/codeagent-serve-fallback.js）。
-    if (selectedKind === 'codeagent' && opts.codeagentRunMode === 'serve' && !codeagentLite && codeagentRunMode !== 'serve') opts.lowOverheadServe = true;
-    // CodeAgent-Lite 入口：固定共享 serve，不带思考强度（serve 不支持）。
-    if (selectedKind === 'codeagent' && codeagentLite) { opts.codeagentRunMode = 'serve'; delete opts.effort; }
-    // 用户亲手点的 Lite：冷却期间也允许再试连一次。
-    if (selectedKind === 'codeagent' && codeagentLite) opts.explicitCodeagentLite = true;
+    if (selectedKind === 'codeagent') {
+      opts.codeagentRunMode = effectiveCodeagentRunMode();
+      if (!codeagentEffortAvailable()) delete opts.effort;
+      // 本次手动选卡片时允许试连。保存的默认方式仍遵守账号冷却。
+      if ((codeagentCardOnce || codeagentCardSelectedThisTime) && opts.codeagentRunMode === 'serve') opts.explicitCodeagentLite = true;
+    }
     if (cardRunEligible() && cardRunModes[selectedKind] === 'card') opts.cardRunMode = 'card';
     // 远程（SSH 试点）：带上检查通过的服务器与目录，主进程据此走远程 serve；不带低开销隐式标记。
     // 选了远程却没有检查通过的设置（检查后又改过输入等）：照样带上「必须远程」，主进程报错拦下，绝不悄悄建成本机会话。
-    if (selectedKind === 'codeagent' && !codeagentLite && codeagentRemoteOn) {
+    if (codeagentRemoteSelected()) {
       opts.codeagentRemote = remotePanel.value() || { invalid: true };
       opts.codeagentRemoteRequired = true;
       opts.codeagentRunMode = 'serve';
-      delete opts.lowOverheadServe; delete opts.effort;
+      delete opts.explicitCodeagentLite; delete opts.effort;
       // 本机选的模型、模型菜单、供应商对服务器上的 CodeAgent 没意义：不带（主进程也会再清一次）。
       delete opts.model; delete opts.codeagentModelPick; delete opts.codeagentModelProvider; delete opts.codeagentUserModel;
     }
@@ -2613,7 +2596,7 @@
       finally { checkingCodeagent = false; }
       if (selectedKind !== 'codeagent') return null;
       // 远程会话用的是服务器上的 CodeAgent：本机没装也能建（「后台」终端才需要本机 CodeAgent）。
-      if (codeagentSetup.current?.installed === false && !(codeagentRemoteOn && !codeagentLite)) { codeagentSetup.showGuide(); return null; }
+      if (codeagentSetup.current?.installed === false && !codeagentRemoteSelected()) { codeagentSetup.showGuide(); return null; }
     }
     if (DEEPSEEK_ROUTE_KINDS.has(selectedKind) && !companyApiKind(selectedKind) && !deepseekRouteStatus(deepseekRoute).available) {
       setError(`${deepseekProfile.ROUTES[deepseekRoute].label}不可用：${deepseekRouteStatus(deepseekRoute).reason}`);
@@ -2621,7 +2604,7 @@
     }
     setError('');
     // 远程（SSH 试点）：没检查过连接（或改过地址）就先检查；不通就停在面板上，原因和下一步已显示在那里。
-    if (selectedKind === 'codeagent' && !codeagentLite && codeagentRemoteOn) {
+    if (codeagentRemoteSelected()) {
       // 防重入：检查期间再点「创建」不起第二次。
       if (remoteSubmitChecking) return null;
       remoteSubmitChecking = true;
@@ -2645,7 +2628,7 @@
       if (submitEl) { submitEl.textContent = '检查内存…'; submitEl.disabled = true; }
       let choice = null;
       try {
-        choice = await preflight({ kind: selectedKind, runMode: selectedKind === 'codeagent' ? (codeagentLite ? 'serve' : effectiveCodeagentRunMode()) : '' }).catch(() => ({ proceed: true }));
+        choice = await preflight({ kind: selectedKind, runMode: selectedKind === 'codeagent' ? effectiveCodeagentRunMode() : '' }).catch(() => ({ proceed: true }));
       } finally {
         memoryPreflighting = false;
         if (submitEl) { submitEl.textContent = before; submitEl.disabled = beforeDisabled; }
@@ -2704,7 +2687,7 @@
         followup = { step: 'launch', error };
       } finally { ipcRenderer.removeListener('session-created', onCreated); }
       try {
-        require('./codeagent-preference').rememberKind(launchKindKey());
+        require('./codeagent-preference').rememberKind(selectedKind);
         require('./launch-last-workspace').remember(localStorage, { mode: workspaceMode, workspace });
         // 模型那一组、权限模式也沿用上次（2026-12-02 同事需求：启动中心每个可选点都默认记住上次的选择）。
         persistLastTuning(selectedKind);
@@ -2794,9 +2777,6 @@
       const grid = menuEl.querySelector('.session-kind-grid');
       const button = grid && grid.querySelector('.new-session-option[data-kind="codeagent"]');
       if (grid && button && grid.firstElementChild !== button) grid.insertBefore(button, grid.firstElementChild);
-      // Lite 紧跟在 CodeAgent 后面；默认选中的仍是 CodeAgent（preferredKind 只在用户用过 Lite 后才回到它）。
-      const lite = grid && grid.querySelector('.new-session-option[data-kind="codeagent-lite"]');
-      if (button && lite && button.nextElementSibling !== lite) button.after(lite);
     });
 
     document.getElementById('new-session-account')?.addEventListener('change', async event => {
@@ -3016,6 +2996,9 @@
         paint();
       });
     }
+    document.addEventListener('change', event => {
+      if (event.target.id === 'new-session-lead') paint();
+    });
     const runModeSelect = document.getElementById('new-session-run-mode');
     if (runModeSelect) {
       runModeSelect.addEventListener('change', async () => {
@@ -3030,15 +3013,33 @@
         }
         // 远程：只在这次面板里生效，不保存为默认运行方式。
         if (runModeSelect.value === 'remote') { codeagentRemoteOn = true; paint(); return; }
-        if (codeagentRemoteOn) { codeagentRemoteOn = false; if ((runModeSelect.value === 'serve' ? 'serve' : 'pty') === codeagentRunMode) { paint(); return; } }
+        if (codeagentRemoteOn) {
+          codeagentRemoteOn = false;
+          if (runModeSelect.value === effectiveCodeagentRunMode()) {
+            codeagentCardSelectedThisTime = runModeSelect.value === 'serve';
+            paint();
+            return;
+          }
+        }
         const previous = codeagentRunMode;
         const previousExplicit = codeagentRunModeExplicit;
+        const previousOnce = codeagentCardOnce;
+        codeagentCardOnce = false;
+        codeagentRunModeSaving = true;
         codeagentRunModeExplicit = true;
         codeagentRunMode = runModeSelect.value === 'serve' ? 'serve' : 'pty';
         paint();
         const result = await ipcRenderer.invoke('session:set-codeagent-run-mode', { mode: codeagentRunMode }).catch(error => ({ ok: false, error: error.message }));
-        // 保存失败：保存值和「这次亲手选过」一起回滚，下拉框回到真正会生效的方式（Gemini P2-1）。
-        if (!result?.ok) { codeagentRunMode = previous; codeagentRunModeExplicit = previousExplicit; setError(`保存运行方式失败：${result?.error || '未知错误'}`); paint(); }
+        codeagentRunModeSaving = false;
+        if (!result?.ok) {
+          codeagentRunMode = previous;
+          codeagentRunModeExplicit = previousExplicit;
+          codeagentCardOnce = previousOnce;
+          setError(`保存运行方式失败：${result?.error || '未知错误'}`);
+        } else {
+          codeagentCardSelectedThisTime = codeagentRunMode === 'serve';
+        }
+        paint();
       });
     }
     const permissionSelect = document.getElementById('new-session-permission');
@@ -3124,6 +3125,13 @@
     createDefaultWorkspace,
     createSession,
     openNewSessionModal,
+    canUseCodeagentCardOnce,
+    useCodeagentCardOnce: () => {
+      if (!canUseCodeagentCardOnce()) return;
+      codeagentCardOnce = true;
+      codeagentRemoteOn = false;
+      paint();
+    },
     maybePromptMeetingArchive: meetingId => maybePromptArchive('meeting', meetingId),
     maybePromptSessionArchive: sessionId => maybePromptArchive('session', sessionId),
     // 归档建议：由 UI（workspace chip / 会话 header 的 📁 路径）主动查询并显示轻提示，

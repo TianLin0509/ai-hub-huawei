@@ -44,6 +44,10 @@ function actualModelFields(session, id, target = id) {
   return fields;
 }
 
+// 大小写、Claude 的上下文后缀（如 [1m]）不算不一致。
+const modelKey = id => String(id || '').trim().toLowerCase().replace(/\[[^\]]*\]$/, '');
+function sameModelId(a, b) { return !!modelKey(a) && modelKey(a) === modelKey(b); }
+
 function actualModelStatus(session) {
   // CodeAgent 换模型的核对状态（2026-11-29）：没生效时照实写；只改了设置文件时提示下一条回答时核对。都在状态行，不弹条、不用手动关。
   const mismatch = session?.modelSwitchMismatch;
@@ -51,6 +55,8 @@ function actualModelStatus(session) {
   if (session?.modelSwitchUnverified) return '已改设置，下一条回答时核对实际模型';
   const actual = session?.actualModel;
   if (!models.isSafeModelId(actual?.id)) return '';
+  // 和模型选择框里的所选模型一致时不写（选择框已经说明了，2026-12-06 用户要求只在不一致时显示）。
+  if (sameModelId(actual.id, session?.currentModel?.id)) return '';
   return actual.terminalSwitch ? `实际在用：${actual.id} · 终端里已切到 ${actual.id}` : `实际在用：${actual.id}`;
 }
 

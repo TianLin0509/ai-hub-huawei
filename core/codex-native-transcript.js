@@ -62,6 +62,9 @@ function nativeTranscriptTurns(threadId, turns) {
       startedAt:ts,...(i.status==='completed'?{completedAt:tsEnd}:{}),
     }));
     const thinking=displayMessages.filter(m=>m.fromThinking).map(m=>m.text).join('\n');
+    // Thinking time = first to last streamed chunk of each reasoning item.
+    const thinkingMs=items.filter(i=>i.type==='reasoning' && Number.isFinite(i.hubStartedAt) && i.hubLastAt>i.hubStartedAt)
+      .reduce((sum,i)=>sum+i.hubLastAt-i.hubStartedAt,0);
     if(text || tools.length || thinking || TERMINAL.has(turn.status))cards.push({id:threadId+':'+turn.id+':assistant',
       role:'assistant',kind:'codex',text,ts,tsEnd,thinking,toolCalls:tools,source:BACKEND,displayMessages,
       stopReason:turn.status,nativeOutcome:TERMINAL.has(turn.status)?turn.status:null,
@@ -70,6 +73,7 @@ function nativeTranscriptTurns(threadId, turns) {
       ...(turn.hubUsage ? { usage: turn.hubUsage } : {}),
       generation:nativeGeneration(turn,items,ts,tsEnd),
       speedTier: turn.hubSpeedTier,
+      ...(thinkingMs>0 ? {thinkingMs} : {}),
       durationMs:ts && tsEnd ? tsEnd-ts : undefined});
   }
   return cards.map(require('./turn-speed-metrics').withTurnSpeed);

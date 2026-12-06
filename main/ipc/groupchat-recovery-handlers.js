@@ -232,7 +232,7 @@ function registerGroupchatRecoveryIpc(ipcMain, deps) {
     //   orch 存在但 currentTurn 无效（如投委会 internal 阶段 currentTurn=0）时，带 turnNum
     //   的请求不放行 watcher（internal watcher 不属于任何编号轮），走 patch 路径。
     const watcher = getActiveWatchers().get(sid);
-    const pendingConfirmation = isClaudeFamily(runtimeKind) && !isNativeClaude
+    const pendingConfirmation = isClaudeFamily(runtimeKind) && !isNativeClaude && !isNativeCodex
       && extracted.extractMode !== 'final_answer';
     const freshCurrentTurn = readCurrentTurn();
     const watcherOwnsRequestedTurn = requestedTurn === null

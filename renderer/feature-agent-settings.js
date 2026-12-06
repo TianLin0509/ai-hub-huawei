@@ -13,7 +13,13 @@
     .fa-group-tabs .fa-presets { margin-left:auto; display:flex; gap:4px; align-items:center; }
     .fa-group-tabs .fa-presets button { color:var(--brand,#3478f6); font:12px 'Microsoft YaHei',sans-serif; padding:5px 8px; }
     .fa-group-tabs .fa-presets button:disabled { color:var(--text-secondary,#5b6573); opacity:.6; cursor:default; }
-    #config-modal:has(#cfg-tab-agents[aria-selected=true]) .config-modal-content { max-width:1000px; width:calc(100vw - 80px); }
+    #cfg-feature-agents .fa-row { grid-template-columns:minmax(96px,1fr) 88px minmax(124px,176px) minmax(0,1.3fr) 60px; gap:6px; }
+    #cfg-feature-agents .fa-group-tabs { flex-wrap:wrap; row-gap:4px; }
+    .fa-loading { display:inline-flex; align-items:center; gap:8px; color:var(--text-secondary); font-size:13px; }
+    .fa-loading em { font-style:normal; font-variant-numeric:tabular-nums; }
+    .fa-spin { width:14px; height:14px; flex:none; box-sizing:border-box; border:2px solid var(--border-subtle); border-top-color:var(--brand); border-radius:50%; animation:fa-spin .8s linear infinite; }
+    @keyframes fa-spin { to { transform:rotate(360deg); } }
+    @media (prefers-reduced-motion: reduce) { .fa-spin { animation-duration:2.4s; } }
     .fa-row { display:grid; grid-template-columns:minmax(150px,1fr) 96px 186px minmax(0,1.5fr) 66px; align-items:center; gap:8px; padding:4px 0; border-bottom:1px solid var(--border-subtle,#dfe3ea); }
     .fa-row label { font-size:13px; margin:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
     .fa-row select { width:100%; min-width:0; height:32px; padding:0 7px; color:var(--text-primary,#242a33); background:var(--bg-input,#fff); border:1px solid var(--border-subtle,#dfe3ea); border-radius:6px; font:12px 'Microsoft YaHei',sans-serif; }
@@ -44,6 +50,22 @@
     .fa-row .fa-custom [role=status] { font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
   `;
   document.head.append(style);
+  // 读取模型清单时的等待态（2026-12-06 Wave 3b）：转圈 + 实时「已用 N 秒」，不再只有一行静态字。
+  // 计时器只有一个；页面上不再有可见的计时文字（读完被行内容替换、读失败换成原因、弹窗关闭或设置页收起）时自己停掉。
+  let loadingTicker = null;
+  function showLoading(host) {
+    if (!host) return;
+    host.innerHTML = `<span class="fa-loading" role="status"><i class="fa-spin" aria-hidden="true"></i>正在读取模型…<em data-fa-elapsed data-fa-started="${Date.now()}">已用 0 秒</em></span>`;
+    ensureLoadingTicker();
+  }
+  function ensureLoadingTicker() {
+    if (loadingTicker || !document.querySelector('[data-fa-elapsed]')) return;
+    loadingTicker = setInterval(() => {
+      const live = [...document.querySelectorAll('[data-fa-elapsed]')].filter(el => el.isConnected && el.getClientRects().length);
+      if (!live.length) { clearInterval(loadingTicker); loadingTicker = null; return; }
+      for (const el of live) el.textContent = `已用 ${Math.max(0, Math.round((Date.now() - Number(el.dataset.faStarted)) / 1000))} 秒`;
+    }, 1000);
+  }
   function rows(host, ids) {
     if (host.id === 'cfg-feature-agents' && !ids) {
       host.innerHTML = `<div class="fa-group-tabs" role="tablist" aria-label="功能分类"><button type="button" data-fa-group="common" aria-selected="${group === 'common'}">日常功能</button><button type="button" data-fa-group="ppt" aria-selected="${group === 'ppt'}">PPT</button>${presetButtons()}</div><div id="fa-settings-page" data-fa-page></div>`;
@@ -103,8 +125,7 @@
     }
   }
   // 一键预设：和分类标签同一行靠右，不占额外高度（一个 Tab 一屏）。
-  const LITE_PRESET_INFO = '把「默认」或选了 CodeAgent 的互动功能切到 CodeAgent-Lite：多个功能共用一个后台进程，省内存；'
-    + '原来选好的模型保留，已选部门 API key 等其他后端的项不改；Lite 启动失败会自动退回终端方式。';
+  const LITE_PRESET_INFO = '把「默认」或选了 CodeAgent 的互动功能切到卡片模式，多个功能共用一个后台进程，保留已选模型。卡片模式启动失败会自动切到终端模式。';
   function presetSummary() {
     const lite = state?.backends.find(b => b.kind === 'codeagent-lite');
     // 蒸馏自己这类一次性调用不参与一键 Lite（与 core/feature-agent-choice.js applyPreset 一致）。
@@ -115,9 +136,9 @@
   }
   function presetButtons() {
     const s = presetSummary();
-    const why = !s.available ? '本机 CodeAgent-Lite 暂不可用（未检测到可用的 CodeAgent）' : !s.convertible ? '可切换的功能都已是 CodeAgent-Lite' : LITE_PRESET_INFO;
-    const toLite = `<button type="button" data-fa-preset="codeagent-lite" title="${esc(why)}"${s.available && s.convertible ? '' : ' disabled'}>一键全切 Lite（省内存）</button>`;
-    const reset = s.liteCount ? `<button type="button" data-fa-preset="reset-lite" title="${esc(`把 ${s.liteCount} 项 CodeAgent-Lite 恢复默认（这些项原先单独指定的模型也一并恢复为默认），其他已选后端不动`)}">还原 Lite</button>` : '';
+    const why = !s.available ? '本机卡片模式暂不可用（未检测到可用的 CodeAgent）' : !s.convertible ? '可切换的功能都已使用卡片模式' : LITE_PRESET_INFO;
+    const toLite = `<button type="button" data-fa-preset="codeagent-lite" title="${esc(why)}"${s.available && s.convertible ? '' : ' disabled'}>一键切换到卡片模式</button>`;
+    const reset = s.liteCount ? `<button type="button" data-fa-preset="reset-lite" title="${esc(`将使用卡片模式的 ${s.liteCount} 项功能及其模型恢复为默认配置`)}">还原默认方式</button>` : '';
     return `<span class="fa-presets">${toLite}${reset}</span>`;
   }
   async function applyPreset(button) {
@@ -131,10 +152,10 @@
       state = r; refresh();
       const changed = r.changed?.length || 0, skipped = r.skipped?.length || 0;
       text = preset === 'reset-lite'
-        ? (changed ? `已将 ${changed} 项从 CodeAgent-Lite 还原为默认，下次任务生效` : '没有需要还原的 CodeAgent-Lite 项')
-        : !changed ? '没有可切换的功能（已是 Lite 或选了其他后端）'
-          : skipped ? `已将 ${changed} 项切换为 CodeAgent-Lite，保留已选其他后端的 ${skipped} 项，下次任务生效`
-            : `已将 ${changed} 项互动功能切换为 CodeAgent-Lite（省内存），下次任务生效`;
+        ? (changed ? `已将 ${changed} 项从卡片模式还原为默认，下次任务生效` : '没有需要还原的卡片模式功能')
+        : !changed ? '没有可切换的功能（已使用卡片模式或其他后端）'
+          : skipped ? `已将 ${changed} 项切换为卡片模式，保留已选其他后端的 ${skipped} 项，下次任务生效`
+            : `已将 ${changed} 项互动功能切换为卡片模式，下次任务生效`;
     } catch (error) { text = error.message; }
     // 回执记在模块里：随后到达的 feature-agents:changed 会重绘列表，不能把这句冲掉。
     presetNote = text; refresh();
@@ -256,8 +277,9 @@
     // 新开的弹窗不带上一次（设置页或别的弹窗）留下的回执。
     presetNote = '';
     popup = document.createElement('section'); popup.className = 'fa-popup'; popup.setAttribute('role', 'dialog'); popup.setAttribute('aria-label', '功能使用的 Agent');
-    popup.innerHTML = '<header><strong>功能使用的 Agent</strong><button type="button" data-fa-close aria-label="关闭">✕</button></header><div id="fa-popup-body" data-fa-body role="group">正在读取模型…</div>';
+    popup.innerHTML = '<header><strong>功能使用的 Agent</strong><button type="button" data-fa-close aria-label="关闭">✕</button></header><div id="fa-popup-body" data-fa-body role="group"></div>';
     popup._ids = ids; document.body.append(popup);
+    showLoading(popup.querySelector('[data-fa-body]'));
     const box = anchor?.getBoundingClientRect();
     popup.style.top = `${Math.min(box?.bottom || 100, window.innerHeight - 310)}px`;
     popup.style.left = `${Math.max(16, Math.min(box?.left || 300, window.innerWidth - 752))}px`;
@@ -288,7 +310,7 @@
     const view = document.getElementById('config-main-view');
     if (view && !document.getElementById('cfg-feature-agents')) {
       const host = document.createElement('div'); host.id = 'cfg-feature-agents'; host.setAttribute('aria-label', '功能使用的 Agent'); view.append(host);
-      host.textContent = '正在读取模型…';
+      showLoading(host);
     }
     for (const [selector, id] of entries) for (const head of document.querySelectorAll(selector)) {
       let b = head.querySelector(`[data-feature-agent="${id}"]`);
@@ -358,13 +380,40 @@
   const modal = document.getElementById('config-modal');
   // 只在弹窗由隐藏变为打开的那一下清回执；打开期间其他 class 抖动不清。
   let modalWasHidden = modal ? modal.classList.contains('hidden') : true;
-  if (modal) new MutationObserver(() => {
-    const hidden = modal.classList.contains('hidden');
-    const opened = modalWasHidden && !hidden;
-    modalWasHidden = hidden;
-    if (opened) presetNote = '';
-    if (!hidden) void load().then(refresh).catch(error => { document.getElementById('cfg-feature-agents').textContent = error.message; });
-  }).observe(modal, { attributes: true, attributeFilter: ['class'] });
+  let cfgTabObserved = false;
+  let loadFailed = false;
+  const watchCfgTab = () => {
+    if (cfgTabObserved) return;
+    const tab = document.getElementById('cfg-tab-agents');
+    if (!tab) return;
+    cfgTabObserved = true;
+    new MutationObserver(() => {
+      if (tab.getAttribute('aria-selected') === 'true') queueMicrotask(ensureLoadingTicker);
+    }).observe(tab, { attributes: true, attributeFilter: ['aria-selected'] });
+  };
+  if (modal) {
+    new MutationObserver(() => {
+      const hidden = modal.classList.contains('hidden');
+      const opened = modalWasHidden && !hidden;
+      modalWasHidden = hidden;
+      if (opened) {
+        presetNote = '';
+        watchCfgTab();
+        const host = document.getElementById('cfg-feature-agents');
+        if (host && (!state || loadFailed) && !host.querySelector('[data-fa-elapsed]')) showLoading(host);
+        ensureLoadingTicker(); // 读取中关掉又打开：计时接着走
+      }
+      if (!hidden) void load().then(() => { loadFailed = false; refresh(); }).catch(error => {
+        loadFailed = true;
+        const host = document.getElementById('cfg-feature-agents');
+        if (host) host.textContent = error.message;
+      });
+    }).observe(modal, { attributes: true, attributeFilter: ['class'] });
+    modal.addEventListener('click', event => {
+      if (event.target?.closest?.('#cfg-tab-agents')) queueMicrotask(ensureLoadingTicker);
+    });
+    watchCfgTab();
+  }
   // 一键预设自己触发的变更保留回执；别处（单项修改、其他窗口）改了选型就清掉，免得旧回执误导。
   ipcRenderer.on('feature-agents:changed', (_event, detail = {}) => { if (!detail?.preset && !detail?.checked) presetNote = ''; void load().then(refresh).catch(() => {}); });
   // 接口方式自动降级提示：右下角一行「已改用 X，原因 Y」+「改回」，12 秒后自动收起；同一功能只留最新一条。
@@ -374,6 +423,91 @@
     .fr-notice span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
     .fr-notice button{flex:none;border:0;background:transparent;color:var(--brand,#3478f6);cursor:pointer;font:12px 'Microsoft YaHei',sans-serif;padding:2px 4px;}`;
   document.head.append(fallbackStyle);
+  // 降级提示避开右侧号池额度栏与会话输入栏（2026-12-06 Wave 3b）：原先固定离窗口右边 16px，会盖住额度栏底部的「打开账号页」；
+  // 左移后若当前开着会话输入栏，再抬到输入栏上方 10px，避免盖住右下角发送按钮。只动位置，不碰提示内容。
+  const placeFallbackBox = () => {
+    const box = document.querySelector('.fr-notices');
+    if (!box || !box.childElementCount) return;
+    const panel = document.getElementById('account-quota-panel');
+    const rect = panel && !panel.hidden && panel.getClientRects?.().length ? panel.getBoundingClientRect() : null;
+    const right = rect && rect.width > 0 && rect.left < window.innerWidth ? Math.round(window.innerWidth - rect.left + 12) : 16;
+    box.style.right = `${right}px`;
+    box.style.maxWidth = `min(560px, calc(100vw - ${right + 16}px))`;
+    const visibleBars = [...document.querySelectorAll('.floating-input-bar.visible')]
+      .filter(el => !el.hidden && el.getClientRects?.().length && el.getBoundingClientRect().height > 0);
+    syncFallbackResizeTargets(panel, visibleBars);
+    const boxRight = window.innerWidth - right;
+    const boxLeft = boxRight - Math.min(560, box.offsetWidth || 360);
+    let highestTop = Infinity;
+    for (const bar of visibleBars) {
+      const bRect = bar.getBoundingClientRect();
+      if (bRect.right > boxLeft && bRect.left < boxRight && bRect.top < highestTop) highestTop = bRect.top;
+    }
+    const bottom = Number.isFinite(highestTop) ? Math.max(44, Math.min(window.innerHeight - 80, Math.round(window.innerHeight - highestTop + 10))) : 44;
+    box.style.bottom = `${bottom}px`;
+  };
+  let fallbackResizeWatched = false;
+  let fallbackRO = null;
+  let fallbackMO = null;
+  let fallbackPlaceQueued = false;
+  let watchedQuotaPanel = null;
+  const watchedComposerBars = new Set();
+  const scheduleFallbackPlace = () => {
+    if (fallbackPlaceQueued) return;
+    fallbackPlaceQueued = true;
+    queueMicrotask(() => { fallbackPlaceQueued = false; placeFallbackBox(); });
+  };
+  const syncFallbackResizeTargets = (panel, bars) => {
+    if (!fallbackRO) return;
+    if (watchedQuotaPanel !== panel) {
+      if (watchedQuotaPanel) fallbackRO.unobserve(watchedQuotaPanel);
+      watchedQuotaPanel = panel || null;
+      if (watchedQuotaPanel) fallbackRO.observe(watchedQuotaPanel);
+    }
+    const next = new Set(bars || []);
+    for (const old of [...watchedComposerBars]) {
+      if (!next.has(old)) { fallbackRO.unobserve(old); watchedComposerBars.delete(old); }
+    }
+    for (const bar of next) {
+      if (!watchedComposerBars.has(bar)) { fallbackRO.observe(bar); watchedComposerBars.add(bar); }
+    }
+  };
+  const stopFallbackWatch = () => {
+    if (fallbackResizeWatched) { window.removeEventListener('resize', placeFallbackBox); fallbackResizeWatched = false; }
+    if (fallbackRO) { fallbackRO.disconnect(); fallbackRO = null; }
+    if (fallbackMO) { fallbackMO.disconnect(); fallbackMO = null; }
+    watchedQuotaPanel = null; watchedComposerBars.clear();
+  };
+  const removeFallbackRow = row => {
+    if (!row || !row.isConnected) return;
+    const box = row.parentElement;
+    row.remove();
+    const cur = document.querySelector('.fr-notices');
+    if ((!box || !box.childElementCount) && (!cur || !cur.childElementCount)) stopFallbackWatch();
+  };
+  const watchFallbackSpace = () => {
+    if (!fallbackResizeWatched) {
+      fallbackResizeWatched = true;
+      window.addEventListener('resize', placeFallbackBox);
+    }
+    if (!fallbackRO && typeof window.ResizeObserver === 'function') {
+      fallbackRO = new window.ResizeObserver(placeFallbackBox);
+    }
+    if (!fallbackMO && typeof window.MutationObserver === 'function' && document.body) {
+      fallbackMO = new window.MutationObserver(records => {
+        for (const r of records) {
+          const t = r.target;
+          if (r.type === 'attributes' && t?.nodeType === 1 && (t.id === 'account-quota-panel' || t.classList?.contains('floating-input-bar'))) {
+            scheduleFallbackPlace(); return;
+          }
+          if (r.type === 'childList' && ([...r.addedNodes, ...r.removedNodes].some(n => n?.nodeType === 1 && (n.id === 'account-quota-panel' || n.classList?.contains('floating-input-bar') || n.querySelector?.('#account-quota-panel, .floating-input-bar'))))) {
+            scheduleFallbackPlace(); return;
+          }
+        }
+      });
+      fallbackMO.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'hidden'] });
+    }
+  };
   ipcRenderer.on('feature-runtime:notice', (_event, note = {}) => {
     if (!note?.text) return;
     reloadedAt = 0; reloadSoon(); // 刚降级：入口改写「已改用 X」+「改回」
@@ -390,13 +524,14 @@
         const r = await ipcRenderer.invoke('feature-runtime:revert', { feature }).catch(error => ({ ok: false, error: error.message }));
         text.textContent = r?.ok ? '已改回，下次先用接口方式' : (r?.error || '改回失败'); back.remove();
         if (r?.ok) { reloadedAt = 0; reloadSoon(); } // 入口按钮跟着改回
-        setTimeout(() => row.remove(), 3000);
+        setTimeout(() => removeFallbackRow(row), 3000);
       };
       row.append(back);
     }
-    const close = document.createElement('button'); close.type = 'button'; close.textContent = '✕'; close.setAttribute('aria-label', '关闭'); close.onclick = () => row.remove(); row.append(close);
+    const close = document.createElement('button'); close.type = 'button'; close.textContent = '✕'; close.setAttribute('aria-label', '关闭'); close.onclick = () => removeFallbackRow(row); row.append(close);
     box.append(row);
-    setTimeout(() => { if (!row.matches(':hover')) row.remove(); }, 12000);
+    watchFallbackSpace(); placeFallbackBox();
+    setTimeout(() => { if (!row.matches(':hover')) removeFallbackRow(row); }, 12000);
   });
   window.__featureAgents = { open, refresh: () => load().then(refresh) };
   mount();

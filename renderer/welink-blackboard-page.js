@@ -27,7 +27,6 @@ const FILTERS = [
 const LOGOUT_CONFIRM = '退出后：① 助理、分身、手机对话、入群等功能将暂停读写 WeLink；② WeLink 邮件和日历的登录配置也会一起清空，之后需重新扫码。确定退出吗？';
 const COOLDOWN_CONFIRM = '服务端可能仍在限流，立即重试可能再次被限，确定吗？';
 const RED_ZONE_NOTE = '红区无摄像头暂不支持扫码，请先在蓝区电脑完成登录或联系团队了解免扫码进展';
-const B2_PREVIEW = '本机消息检索与待回复中轴（数据仅留本机不出公司）敬请期待';
 const PRIVACY_BADGE = '仅记录本机脱敏操作，不含聊天正文';
 
 // 黑板里约定的调用方顺序；黑板里多出来的调用方排在后面。
@@ -162,6 +161,7 @@ function durationText(ms) {
   return v < 1000 ? `${Math.round(v)} ms` : `${(v / 1000).toFixed(v < 10000 ? 1 : 0)} s`;
 }
 
+// 失败流水只展示当时记录的摘要，不用当前的登录或安装状态去回填历史事件，避免误归因。
 function eventsOf(snap, filter, page) {
   const all = (Array.isArray(snap.events) ? snap.events : []).filter(e => e && typeof e === 'object');
   const match = e => filter === 'all' || (filter === 'ok' ? e.status === 'ok' : filter === 'rate_limited' ? e.status === 'rate_limited' : e.status === 'auth_error' || e.status === 'error');
@@ -219,7 +219,8 @@ function viewModel(snapshot, uiState = {}) {
     events: eventsOf(snap, filter, ui.page),
     policy: { mode: policy.groupReadMode === 'conservative_30s' ? 'conservative_30s' : 'hotspot_first', conservativeSec: Number(policy.conservativeIntervalSec) || 30, hotspotSec: Number(policy.hotspotIntervalSec) || 10 },
     paths: { blackboard: String((snap.paths && snap.paths.blackboardFile) || ''), lock: String((snap.paths && snap.paths.lockFile) || '') },
-    canLogout: auth.state !== 'signed_out' && auth.state !== 'cli_missing',
+    // 没装、没登录、还没检测时不露出「退出登录」（红色危险按钮只给真的登录着的人）。
+    canLogout: !cliMissing && !['signed_out', 'cli_missing', 'needs_scan', 'unknown'].includes(auth.state || 'unknown'),
   };
 }
 
@@ -241,7 +242,7 @@ function headHtml(vm) {
   const tabs = `<div class="wbb-tabs" role="tablist">${TABS.map(t => `<button type="button" role="tab" data-wbb-tab="${t.id}" aria-selected="${t.id === vm.tab}" class="${t.id === vm.tab ? 'on' : ''}">${esc(t.name)}${t.id === 'events' && vm.available && vm.events.counts.all ? `<em>${num(vm.events.counts.all)}</em>` : ''}</button>`).join('')}</div>`;
   return `<header class="wbb-head">
     <div class="wbb-title"><h1>WeLink 公共黑板<span class="wbb-beta">Beta</span></h1>${info('本机所有用到 WeLink 的功能共用这块黑板：同一时间只有一个调用方登录或扫码，遇到限流大家一起冷静，避免互相挤掉登录、刷爆额度。')}</div>
-    <div class="wbb-status ${tone}"><i aria-hidden="true"></i><span data-slot="headline">${esc(vm.headline)}</span></div>
+    ${vm.tab === 'overview' && vm.advice && vm.advice.title === vm.headline ? '' : `<div class="wbb-status ${tone}"><i aria-hidden="true"></i><span data-slot="headline">${esc(vm.headline)}</span></div>`}
     ${vm.available ? tabs : ''}
     <div class="wbb-actions">${btn(vm.busy === 'refresh' ? '检测中…' : '刷新状态', 'act:refresh', { cls: 'ghost', disabled: !!vm.busy })}${vm.available && !vm.isOnline ? btn('扫码登录', 'act:start-login', { cls: 'ghost', disabled: !!vm.busy || vm.installing }) : ''}${feedback}</div>
   </header>${errLine(vm, 'head')}`;
@@ -319,12 +320,11 @@ function policyHtml(vm) {
     <div class="wbb-tools">
       <div class="wbb-tool"><b>重新扫描命令行</b><span>在本机查找所有副本，选用最高的可用版本</span>${btn(vm.busy === 'find-cli' ? '扫描中…' : '重新扫描', 'act:find-cli', { cls: 's', disabled: !!vm.busy || vm.installing })}</div>
       <div class="wbb-tool"><b>升级到最新版</b><span>${vm.metrics.cli.missing ? '本机还没装，点一下直接安装' : `当前版本 ${esc(vm.metrics.cli.value)}`}</span>${btn(vm.installing ? '安装中…' : (vm.metrics.cli.missing ? '一键安装' : '一键升级'), 'act:' + (vm.metrics.cli.missing ? 'install-cli' : 'upgrade-cli'), { cls: 's', disabled: !!vm.busy || vm.installing })}</div>
-      <div class="wbb-tool"><b>安全退出登录</b><span>退出后各功能暂停读写 WeLink，扫码可恢复</span>${btn('退出登录', 'logout-ask', { cls: 's danger', disabled: !!vm.busy || !vm.canLogout })}</div>
+      ${vm.canLogout ? `<div class="wbb-tool"><b>安全退出登录</b><span>退出后各功能暂停读写 WeLink，扫码可恢复</span>${btn('退出登录', 'logout-ask', { cls: 's danger', disabled: !!vm.busy })}</div>` : ''}
     </div>${errLine(vm, 'tools')}</section>`;
   const local = `<section class="wbb-card"><h3><span>本机协作信息</span>${info('外部脚本或组件按约定读写这个文件即可加入公共黑板，共享登录、限流与锁。')}</h3>
     <div class="wbb-pathrow"><span class="k">黑板文件</span>${vm.paths.blackboard ? `<code data-i18n-skip title="${esc(vm.paths.blackboard)}">${esc(vm.paths.blackboard)}</code>` : '<code>主进程还没写出黑板文件</code>'}${btn(vm.copied ? '已复制' : '复制路径', 'copy-path', { cls: 's ghost', disabled: !vm.paths.blackboard })}</div>
-    ${vm.paths.lock ? `<div class="wbb-pathrow"><span class="k">锁文件</span><code data-i18n-skip title="${esc(vm.paths.lock)}">${esc(vm.paths.lock)}</code></div>` : ''}
-    <div class="wbb-b2"><span class="wbb-kind">下一步</span><span>${esc(B2_PREVIEW)}</span></div></section>`;
+    ${vm.paths.lock ? `<div class="wbb-pathrow"><span class="k">锁文件</span><code data-i18n-skip title="${esc(vm.paths.lock)}">${esc(vm.paths.lock)}</code></div>` : ''}</section>`;
   return `<div class="wbb-policy-grid">${policy}${tools}</div>${local}`;
 }
 

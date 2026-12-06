@@ -204,7 +204,7 @@
 :root:is([data-theme='dark'], [data-theme='frost']) #new-session-account-note[data-account-risk="1"] { color: #f5b35a; }
 .composer-chip svg { width: 13px; height: 13px; }
 .composer-chip-icon { width: 26px; padding: 0; justify-content: center; }
-/* attach / expand icons match the mic and polish icons (16px) */
+/* icon chips (attach) use 16px glyphs */
 .composer-chip.composer-chip-icon svg { width: 16px; height: 16px; flex: none; }
 .composer-chip-caret { opacity: .6; }
 
@@ -544,7 +544,6 @@
 .composer-resize-handle { position: absolute; top: -4px; left: 12px; right: 12px; height: 9px; z-index: 5; cursor: ns-resize; touch-action: none; }
 .composer-resize-handle::after { content: ''; position: absolute; top: 4px; left: 40%; right: 40%; height: 2px; background: var(--border-subtle); border-radius: 2px; }
 .composer-resize-handle:hover::after, .composer-resize-handle:focus-visible::after { background: var(--accent-blue, var(--link)); }
-.composer-expand-editor { flex: none; }
 
 .codeagent-trusted-repo-notice { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 10px 16px; color: var(--text-primary); font-size: 13px; }
 .codeagent-trusted-repo-notice button { border: 1px solid var(--border-subtle); border-radius: 4px; padding: 4px 8px; background: var(--bg-secondary); color: var(--link); cursor: pointer; }

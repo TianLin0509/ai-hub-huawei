@@ -26,6 +26,7 @@ const STYLE = `
 .help-ask-panel .ha-tools { display:flex; gap:2px; flex:none; align-items:center; }
 .help-ask-panel .ask-ttl p { white-space:normal; overflow:visible; } /* 右上角路线变长（已改用 X + 改回）时副标题换行，不截断 */
 .help-ask-panel .ha-tools .fa-entry { font-size:12px; padding:4px 4px; }
+.help-ask-panel .ha-tools [data-ha='close'] { order:99; } /* close button always sits at the far top-right, after manual / route / revert */
 .help-ask-panel .ha-revert { border:0; background:transparent; color:var(--brand,#3478f6); cursor:pointer; font:12px 'Microsoft YaHei',sans-serif; padding:2px 2px; white-space:nowrap; }
 .help-ask-panel .ha-revert:disabled { color:var(--hw-text-3); cursor:default; }
 .help-ask-panel .ha-link { padding:0; font-size:var(--hw-fs-12, 12px); color:var(--hw-brand, #3478f6); }

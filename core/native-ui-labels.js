@@ -4,7 +4,7 @@ function nativeUiLabel(session) {
   if (session?.cardRunMode === 'card' && session?.runtimeBackend === 'acp') return 'DSH · 卡片试点';
   if (session?.runtimeBackend === 'claude-stream-json') return 'Claude';
   if (session?.channelPrimary === 'structured') return require('./ai-kinds').getKindLabel(String(session.kind || '').replace(/-resume$/,'')) || '引擎';
-  if (session?.codeagentRunMode === 'serve') return 'CodeAgent-Lite';
+  if (session?.codeagentRunMode === 'serve') return '卡片模式';
   return session?.runtimeBackend==='acp'
     ? require('./ai-kinds').getKindLabel(String(session.kind || '').replace(/-resume$/,''))
     : 'Codex';

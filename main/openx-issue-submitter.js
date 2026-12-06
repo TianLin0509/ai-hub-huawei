@@ -378,7 +378,9 @@ function createOpenxIssueSubmitter({
         ? '连接公司内源超时（可能未连公司内网或 VPN）'
         : code === 'ENOTFOUND' || code === 'EAI_AGAIN'
           ? '当前未连上公司内源（请确认已连公司内网或 VPN）'
-          : `当前连不上公司内源（${code || String(error && error.message || '网络异常').slice(0, 50)}）`;
+          : require('../core/net-error-text').netErrorText(`${code} ${error && error.message || ''}`)
+            ? '当前未连上公司内源（请确认已连公司内网或 VPN）'
+            : `当前连不上公司内源（${code || String(error && error.message || '网络异常').slice(0, 50)}）`;
       probeCache = { at: now(), ok: false, reason };
       return { ...probeCache, enabled: true };
     } finally {

@@ -15,6 +15,10 @@
 :root[data-theme='codex'] .pty-welcome-compose { background:var(--surface-raised); color:var(--brand); border-color:var(--brand-tint-border); }
 :root[data-theme='codex'] .pty-welcome-compose:hover { background:var(--brand-tint); }
 :root[data-theme='codex'] .pty-surface .prompt-nav-btn { background:var(--surface-raised); color:var(--fg-muted); border-color:var(--border-mid); }
+/* 终端右上「▲ ▼」跳转钮（2026-12-06 Wave 3b）：外层整组 0.7 透明度把灰字压到 2.81:1。整组改为不透明，
+   正常态灰字回到约 5:1；不可点时只降到 0.5（原 0.25 几乎看不见），仍能认出按钮在那里。 */
+:root[data-theme='codex'] .pty-surface .prompt-nav-buttons { opacity:1; }
+:root[data-theme='codex'] .pty-surface .prompt-nav-btn:disabled { opacity:.5; }
 :root[data-theme='codex'] :is(.codex-backstage,.cb-detail-dialog) {
   --cb-bg:#fbfcfd; --cb-text:#303b4b; --cb-muted:#637084; --cb-line:#e5e9ee; --cb-green:#18704a;
   background:var(--cb-bg); color:var(--cb-text);

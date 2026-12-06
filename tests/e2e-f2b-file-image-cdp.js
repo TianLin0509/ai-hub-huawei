@@ -50,6 +50,8 @@ const out = path.join(repo, 'artifacts/f2b-file-image');
       if (mode === 'picker') {
         // CDP 截获原生文件选择器，真实点击附件按钮，再向实际 file input 提供文件。
         await c.send('Page.setInterceptFileChooserDialog', { enabled: true });
+        // 附件收在「工具」菜单里：先点开菜单再点「添加附件」。
+        await c.eval(`document.querySelector(${JSON.stringify(bar + ' .composer-tools-toggle')}).click()`);
         const p = await c.eval(`(()=>{const r=document.querySelector(${JSON.stringify(bar + ' .composer-attach')}).getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}})()`);
         for (const type of ['mousePressed', 'mouseReleased']) await c.send('Input.dispatchMouseEvent', { type, button: 'left', clickCount: 1, ...p });
         const picker = await c.send('DOM.querySelector', { nodeId: doc.root.nodeId, selector: bar + ' .composer-attachment-picker' });

@@ -238,13 +238,20 @@ test('新增提示有英文', () => {
 
 // 经真实群聊派发器（main/groupchat/dispatcher.js + 真实群聊编排状态）：派工写进 DSH 终端 → 回执带回本轮编号 →
 // 只靠补读 DSH 结局（不转 lifecycle）也能收尾。回执里没有本轮编号时补读查不到，这一轮会一直挂着（审查 P1-1）。
-test('真实派发器：DSH 回执带回本轮编号，补读结局收尾，群聊记录里是 DSH 的回答', async () => {
+async function checkNativeCliDispatch(kind, outcomeSource) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'r38-dispatch-'));
   const { s, delivered, cleanup } = fakeDsh();
+  if (outcomeSource) {
+    const readOutcome = s.readOutcome.bind(s);
+    s.readOutcome = async turnId => {
+      const outcome = await readOutcome(turnId);
+      return outcome && { ...outcome, signalSource: outcomeSource };
+    };
+  }
   const tap = new EventEmitter();          // 故意不转 DSH 的 lifecycle：只剩补读这一条路
   const tapProxy = new Proxy(tap, { get: (t, k) => (k in t ? (typeof t[k] === 'function' ? t[k].bind(t) : t[k]) : () => null) });
   const meeting = { id: 'g-r38', groupChat: true, subSessions: ['s2'], participants: [0] };
-  const session = { id: 's2', kind: 'deepseek-acp', title: '成员 2', status: 'idle' };
+  const session = { id: 's2', kind, title: '成员 2', status: 'idle' };
   const sessionManager = { getSession: sid => (sid === 's2' ? session : null), getNativeSession: sid => (sid === 's2' ? s : null), on() {}, removeListener() {} };
   const groupchat = require('../core/group-chat-orchestrator');
   const dispatcher = require('../main/groupchat/dispatcher').createGroupChatDispatcher({
@@ -260,18 +267,22 @@ test('真实派发器：DSH 回执带回本轮编号，补读结局收尾，群�
         workflowRun: { kind: 'squad', runId: 'squad-r38-1', stepIndex: 0, attempt: 1 } }),
       sleep(5000).then(() => null),
     ]);
-    assert.ok(res, '真实派发器这一轮没有收尾（补读没查到 DSH 的结局）');
+    assert.ok(res, '真实派发器这一轮没有收尾');
     assert.equal(delivered.length, 1);
     assert.match(delivered[0], /只回复三个水果的中文名/);
     const item = res.results.find(r => r.sid === 's2');
     assert.equal(item.status, 'completed');
     assert.match(item.text, /^结论：已完成。/);
     assert.equal(item.providerTurnId, '1');
+    assert.equal(item.signalSource, outcomeSource || 'provider-cli');
   } finally {
     try { groupchat.cleanup?.(meeting.id); } catch { /* 测试目录随后整体删除 */ }
     cleanup(); fs.rmSync(dir, { recursive: true, force: true });
   }
-});
+}
+
+test('真实派发器：DSH 回执带回本轮编号，补读结局收尾', () => checkNativeCliDispatch('deepseek-acp'));
+test('真实派发器：千问终端的 qwen-cli 终态可绑定到本轮', () => checkNativeCliDispatch('qwen', 'qwen-cli'));
 
 test('停止本轮：成员这一轮被中断时就地停下，不提示「没能交回」，也不交回负责人', async () => {
   const t = squadWith({ dshResult: { status: 'interrupted', text: '' }, interrupted: true });

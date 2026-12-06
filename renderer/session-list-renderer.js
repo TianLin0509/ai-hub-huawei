@@ -12,15 +12,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined' && !window.
   if (document.readyState === 'loading' && typeof document.addEventListener === 'function') document.addEventListener('DOMContentLoaded', mountAskAside, { once: true });
   else mountAskAside();
 }
-// 「简洁」开关（renderer/concise-view.js）与顶部常驻概览条（renderer/overview-strip.js）：和「问一下」一样随侧栏挂载。
-if (typeof window !== 'undefined' && typeof document !== 'undefined' && !window.__conciseView) {
-  const mountCardTools = () => {
-    try { require('./concise-view.js').mountConciseView(window); } catch (error) { console.warn('[concise-view] 未加载：', error && error.message); }
-    try { require('./overview-strip.js').mountOverviewStripUi(window); } catch (error) { console.warn('[overview-strip] 未加载：', error && error.message); }
-  };
-  if (document.readyState === 'loading' && typeof document.addEventListener === 'function') document.addEventListener('DOMContentLoaded', mountCardTools, { once: true });
-  else mountCardTools();
-}
+// 2026-12-06 标题栏改版：「简洁」开关（renderer/concise-view.js）与工具栏「续跑 N ‹」概览条（renderer/overview-strip.js）不再挂载；
+// 概览改由侧栏顶部「在跑 / 等你 / 待读 / 出错」计数胶囊承担（renderer/sidebar-radar-bar.js，见下方 paintRadarBar）。
 // 交卷 / 请拍板简述条（renderer/brief-bar.js）：和「问一下」一样随侧栏挂载。
 if (typeof window !== 'undefined' && typeof document !== 'undefined' && !window.__briefBar) {
   const mountBrief = () => { try { require('./brief-bar.js').mountBriefBar(window); } catch (error) { console.warn('[brief-bar] 未加载：', error && error.message); } };
@@ -41,6 +34,7 @@ const welinkUserGroups = require('./welink-user-groups.js');
 const { sessionDisplayTitle } = require('../core/session-title-guards.js');
 const {createSessionProjectionCache,createSidebarClassifier,compareSidebarPlacement,sortBySidebarPlacement,sidebarItemClassification,isPinnedToBottom,sidebarItemHasUnread,isSidebarMemberWorking,partitionSidebarSessions,_meetingRuntimeAggregate,buildSidebarView}=require('../core/session-sidebar-state');
 const {sidebarRelativeTime}=require('./sidebar-relative-time');
+const sidebarRadar=require('./sidebar-radar-bar');
 const {createSessionViewPublisher}=require('../core/hub-assistant/session-state');
 const {reconcileSidebarDom}=require('./sidebar-dom-reconciler');
 const {
@@ -230,6 +224,7 @@ function createSessionListRenderer(options = {}) {
   // 「专用」分组展开状态（默认折叠）：放在渲染签名里，点开 / 收起才会重画。
   const GROUPED_KEY = 'hubSidebarGroupedOpen';
   let groupedOpen = false;
+  let featurePageIndex = 0; // 会话栏「助理」页签功能会话的当前页（只在本次运行里记）
   try { groupedOpen = storage.getItem(GROUPED_KEY) === 'true'; } catch {}
   const setGroupedOpen = value => { groupedOpen = !!value; savePreference(GROUPED_KEY, String(groupedOpen)); };
   function savePreference(key, value) {
@@ -413,6 +408,42 @@ function createSessionListRenderer(options = {}) {
   const afterRender = typeof options.afterRender === 'function' ? options.afterRender : null;
   const renderStats = { renders: 0, slowRenders: 0, lastMs: 0, maxMs: 0 };
   let sidebarPhaseInitialized=false;
+  // 侧栏顶部状态计数（renderer/sidebar-radar-bar.js）：每次重画都数一遍，点某一格时列表平铺只列这一类，再点回到全部。
+  const radarBarEl = options.radarBarEl !== undefined ? options.radarBarEl : doc.getElementById?.('sidebar-radar') || null;
+  let radarFilter = null;
+  function radarPool(sessionMap) {
+    const teamUi = typeof window !== 'undefined' ? window.__teamUi : null;
+    return [...sessionMap.values()].filter(s => s && !s._isMeeting && !s.hiddenFromSidebar
+      && !(s.title && String(s.title).startsWith('[Team] ')) && s.kind !== 'powershell' && s.kind !== 'shell'
+      && (typeof isAiKind !== 'function' || isAiKind(String(s.kind || '').replace(/-resume$/, '')))
+      && !backgroundTasks.isBackgroundPurpose(s.purpose)
+      && (modelFilter === 'all' || familyOfKind(s.kind) === modelFilter))
+      .map(s => ({ s, member: !!teamUi?.memberInfo?.(s.id) }));
+  }
+  const radarState = (entry, classify) => {
+    const state = classify(entry.s).state;
+    return state === 'unread' && entry.member ? 'idle' : state;
+  };
+  function paintRadarBar(counts) {
+    if (!radarBarEl) return;
+    const html = sidebarRadar.radarBarHtml(counts, radarFilter, { escapeHtml });
+    if (radarBarEl.innerHTML !== html) radarBarEl.innerHTML = html;
+    radarBarEl.hidden = false;
+  }
+  radarBarEl?.addEventListener?.('click', event => {
+    const chip = event.target?.closest?.('[data-radar-filter]');
+    if (!chip) return;
+    const key = chip.dataset.radarFilter;
+    radarFilter = radarFilter === key ? null : key;
+    // 点下去立刻有反馈：先改按下态，再重画列表。
+    for (const el of radarBarEl.querySelectorAll?.('[data-radar-filter]') || []) el.setAttribute('aria-pressed', String(el.dataset.radarFilter === radarFilter));
+    renderSessionList();
+  });
+  sessionListEl?.addEventListener?.('click', event => {
+    if (!event.target?.closest?.('[data-radar-clear]')) return;
+    radarFilter = null;
+    renderSessionList();
+  });
   const nowMs = typeof options.nowMs === 'function'
     ? options.nowMs
     : () => (typeof performance !== 'undefined' && typeof performance.now === 'function'
@@ -1167,10 +1198,20 @@ sessionListEl.addEventListener('keydown', event => {
   const resident = assistantOn ? residentAssistant(sessionMap) : null;
   const background = backgroundTasks.selectBackgroundTasks(collectSidebarItems(sessionMap), {
     residentId: resident?.id, isRunning: item => { const c = classify(item); return c.working || c.waiting; }, activityTime: latestActivityTime });
+  // 会话栏 A 版「助理」页签（2026-12-06）：第一行公司助理，下面是各功能走卡片或终端时开的会话（含组队成员）。
+  const featureOn = layoutV3 && typeof options.backgroundInAssistant === 'function' && options.backgroundInAssistant();
+  const featureTeamIds = featureOn && typeof window !== 'undefined' ? (window.__teamUi?.memberIdSet(sessionMap, getMeetings()) || new Set()) : new Set();
+  const featureIsMember = item => featureTeamIds.has(item?.id);
+  const feature = featureOn ? backgroundTasks.selectFeatureSessions([...collectSidebarItems(sessionMap), ...[...featureTeamIds].map(id => sessionMap.get(id)).filter(Boolean)], {
+    residentId: resident?.id, isRunning: item => { const c = classify(item); return c.working || c.waiting; }, activityTime: latestActivityTime, isTeamMember: featureIsMember }) : null;
   if (backgroundOverride && backgroundOverride.anyRunning !== background.running.length > 0) backgroundOverride = null; // 手动折叠只管当前这一段，运行状态一变就回到自动
   const backgroundOpen = backgroundTasks.backgroundExpanded(background.running.length > 0, backgroundOverride);
   backgroundState = { anyRunning: background.running.length > 0, open: backgroundOpen }; // 列表刷新会沿用旧表头元素，点击时要读最新状态
   const unreadMemberIds = new Set(Object.values(getMeetings()).flatMap(m => [...getMeetingUnreadMemberIds(m, sessionMap)]));
+  const radarEntries = radarPool(sessionMap);
+  paintRadarBar(sidebarRadar.radarCounts(radarEntries, e => radarState(e, classify)));
+  const radarHits = radarFilter ? radarEntries.filter(e => sidebarRadar.bucketOfState(radarState(e, classify)) === radarFilter)
+    .map(e => e.s).sort((x, y) => latestActivityTime(y) - latestActivityTime(x)) : null;
   // Grouping is unchanged only if every session's runtime/recency projection
   // still matches. For the actual visible rows also compare *all* source
   // metadata, external badges and exact time labels. Opaque/circular terminal
@@ -1180,14 +1221,14 @@ sessionListEl.addEventListener('keydown', event => {
   let presentationUnchanged = false;
   const previous = previousPresentation;
   try {
-    const sources = new Set([...sections.failed, ...sections.active, ...sections.today, ...background.items, ...(resident ? [resident] : [])]);
+    const sources = new Set([...sections.failed, ...sections.active, ...sections.today, ...background.items, ...(feature ? feature.items : []), ...(resident ? [resident] : [])]);
     for (const item of [...sources]) {
       const ids = item._isMeeting ? item._meeting.subSessions || []
         : typeof window !== 'undefined' ? window.__teamUi?.membersOf(item.id, sessionMap, getMeetings()) || [] : [];
       for (const id of ids) if (sessionMap.has(id)) sources.add(sessionMap.get(id));
     }
     const context = JSON.stringify([getActiveSessionId(), getActiveMeetingId(), detailsEnabled, detailsUsage, modelFilter,
-      [...collapsedSections], [...collapsedDetailsMeetings], [..._expandedMeetings], assistantOn, backgroundOpen, sidebarFolders?.signature(), [...expandedFolders], groupedOpen]);
+      [...collapsedSections], [...collapsedDetailsMeetings], [..._expandedMeetings], assistantOn, backgroundOpen, sidebarFolders?.signature(), [...expandedFolders], featurePageIndex, groupedOpen, radarFilter, radarHits ? radarHits.map(x => x.id) : null]);
     const rows = [...sources].map(item => {
       const at = latestActivityTime(item);
       const external = JSON.stringify([formatTime?.(at), sidebarRelativeTime(at),
@@ -1506,6 +1547,56 @@ sessionListEl.addEventListener('keydown', event => {
     const body = doc.createElement('div'); body.className = 'sidebar-folder-body'; body.dataset.sidebarRenderKey = 'folder-body:' + key; body.dataset.sidebarRenderTree = 'true'; wrapper.appendChild(body);
     appendFolderRows(key, items, body);
   }
+  function appendFeatureSection() {
+    const bg = doc.createElement('div'); bg.className = 'sidebar-bg-section';
+    bg.dataset.sidebarRenderKey = 'bg-section'; bg.dataset.sidebarRenderTree = 'true';
+    renderTarget.appendChild(bg);
+    if (resident) { const title = backgroundTasks.residentTitle(resident); appendItem(title === resident.title ? resident : { ...resident, title }, false, bg); }
+    else {
+      const row = doc.createElement('div');
+      row.className = 'session-item slim resident-placeholder';
+      row.dataset.sidebarRenderKey = 'resident-placeholder';
+      row.tabIndex = 0;
+      row.innerHTML = '<span class="sl-title">公司助理</span><span class="sl-time">点击打开</span>';
+      row.title = '打开公司助理会话（没开着就恢复或新开一个）';
+      row.addEventListener('click', () => {
+        // 恢复或新开要几秒：先给可见变化，打开后列表重画会换成真正的会话行
+        const time = row.querySelector?.('.sl-time'); if (time) time.textContent = '打开中…';
+        void doc.defaultView?.__companyAssistantOpenSession?.();
+      });
+      bg.appendChild(row);
+    }
+    const cap = doc.createElement('div'); cap.className = 'sidebar-feature-cap'; cap.dataset.sidebarRenderKey = 'feature-cap';
+    cap.innerHTML = '<span>功能会话</span><span class="sec-count">' + feature.items.length + '</span>'
+      + (feature.running.length ? '<span class="sidebar-feature-run"><i class="sidebar-need-dot run"></i>' + feature.running.length + ' 个运行中</span>' : '');
+    bg.appendChild(cap);
+    if (!feature.items.length) {
+      const note = doc.createElement('p'); note.className = 'sidebar-feature-note'; note.dataset.sidebarRenderKey = 'feature-empty';
+      note.textContent = '其他功能走卡片或终端时，会话会出现在这里。';
+      bg.appendChild(note);
+      return;
+    }
+    const page = backgroundTasks.featurePage(feature.items, featurePageIndex);
+    featurePageIndex = page.page;
+    for (const item of page.rows) {
+      const title = backgroundTasks.featureTitle(item, { isTeamMember: featureIsMember });
+      appendItem(title === item.title ? item : { ...item, title }, false, bg);
+    }
+    if (page.pages > 1) {
+      const pager = doc.createElement('div'); pager.className = 'sidebar-feature-pager'; pager.dataset.sidebarRenderKey = 'feature-pager';
+      pager.innerHTML = '<button type="button" data-feature-page="-1"' + (page.page ? '' : ' disabled') + ' aria-label="' + '上一页' + '">‹</button>'
+        + '<span>' + (page.page + 1) + ' / ' + page.pages + '</span>'
+        + '<button type="button" data-feature-page="1"' + (page.page < page.pages - 1 ? '' : ' disabled') + ' aria-label="' + '下一页' + '">›</button>';
+      pager.addEventListener('click', event => {
+        const b = event.target?.closest?.('[data-feature-page]');
+        if (!b || b.disabled) return;
+        event.preventDefault(); event.stopPropagation();
+        featurePageIndex += Number(b.dataset.featurePage) || 0;
+        renderSessionList();
+      });
+      bg.appendChild(pager);
+    }
+  }
   function appendV3Body() {
     const lanes = require('./home-workbench').buildHomeSnapshot({ sessions: sessionMap, meetings: getMeetings(), now: renderNow, lanesOnly: true }).lanes;
     const listed = [...sections.failed, ...sections.active, ...sections.today];
@@ -1536,17 +1627,14 @@ sessionListEl.addEventListener('keydown', event => {
       doc.getElementById?.('btn-running-overview')?.click();
     });
     renderTarget.appendChild(need);
-    // 后台任务归到「助理」页（2026-11-29）：会话页只留人在用的会话。行仍画在会话列表里（点开、右键、样式都沿用），
-    // 外面包一层 .sidebar-bg-section，由 sidebar-v3.css 按页签切换显示；助理页没开时照旧显示在会话页。
+    // 「助理」页签（2026-12-06 改版）：第一行公司助理，下面列各功能走卡片或终端时开的会话，行样式同普通会话、点开就是那个会话。
+    // 外面包一层 .sidebar-bg-section，由 sidebar-v3.css 只在助理页签显示；助理页签没开时，后台任务照旧显示在会话页。
     const bgLabel = background.running.length ? `后台任务 · ${background.running.length} 个运行中` : '后台任务';
-    const bgInAssistant = typeof options.backgroundInAssistant === 'function' && options.backgroundInAssistant();
-    if (background.items.length && bgInAssistant) {
-      const bg = doc.createElement('div'); bg.className = 'sidebar-bg-section';
-      bg.dataset.sidebarRenderKey = 'bg-section'; bg.dataset.sidebarRenderTree = 'true';
-      renderTarget.appendChild(bg);
-      appendSecHeader(bgLabel, background.items, 'sec-background', null, null, bg);
-    } else if (background.items.length) appendSecHeader(bgLabel, background.items, 'sec-background');
-    options.onBackgroundSummary?.({ total: background.items.length, running: background.running.length, inAssistant: !!bgInAssistant });
+    if (feature) appendFeatureSection();
+    else if (background.items.length) appendSecHeader(bgLabel, background.items, 'sec-background');
+    options.onBackgroundSummary?.(feature
+      ? { total: feature.items.length, running: feature.running.length, inAssistant: true }
+      : { total: background.items.length, running: background.running.length, inAssistant: false });
     // 等你处理的会话只在上面的块里出现一次；没在跑的置顶会话排在目录上方，带图钉。
     const pinnedRows = sections.today.filter(item => item.pinned && !waitIds.has(item.id));
     for (const item of pinnedRows) appendItem(item);
@@ -1644,7 +1732,21 @@ sessionListEl.addEventListener('keydown', event => {
     }
     options.onSidebarSummary?.({ sessions: listed.length, waiting: waiting.length, running: runningCount });
   }
-  if (layoutV3) appendV3Body();
+  if (radarHits) {
+    const h = doc.createElement('div');
+    h.className = 'session-time-group-header sidebar-radar-filter-head';
+    h.dataset.sidebarRenderKey = 'radar-filter:' + radarFilter;
+    h.innerHTML = `<span>只看「${escapeHtml(sidebarRadar.radarLabel(radarFilter))}」· ${radarHits.length} 个</span><button type="button" class="sidebar-radar-clear" data-radar-clear="1" title="回到全部会话">看全部</button>`;
+    renderTarget.appendChild(h);
+    for (const item of radarHits) appendItem(item, false, renderTarget, true);
+    if (!radarHits.length) {
+      const empty = doc.createElement('div');
+      empty.className = 'sidebar-empty-hint';
+      empty.dataset.sidebarRenderKey = 'radar-empty';
+      empty.textContent = '现在没有这类会话';
+      renderTarget.appendChild(empty);
+    }
+  } else if (layoutV3) appendV3Body();
   else {
   // 「助理」一栏：常驻最上面，不受筛选影响；会话还没打开时放一行「点击打开」。
   if (assistantOn) {

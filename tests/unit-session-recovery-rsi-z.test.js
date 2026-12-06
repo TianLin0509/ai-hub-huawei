@@ -39,9 +39,9 @@ test('malformed card remains visible with escaped original text; the next card s
 });
 test('empty and whitespace messages have a placeholder; tool-only messages retain tools', () => {
   const r = cards();
-  for (const text of ['', '  \n ']) assert.match(r.renderTurnCard({ id: 'empty', role: 'assistant', text }), /这条消息没有正文/);
+  for (const text of ['', '  \n ']) assert.match(r.renderTurnCard({ id: 'empty', role: 'assistant', text }), /这一轮没有输出文字/);
   const tools = r.renderTurnCard({ id: 'tools', role: 'assistant', text: '', toolCalls: [{ name: 'Read', input: { file_path: 'test.txt' } }] });
-  assert.doesNotMatch(tools, /这条消息没有正文/);
+  assert.doesNotMatch(tools, /这一轮没有输出文字/);
   assert.match(tools, /Read|test.txt/);
 });
 test('group join recovers a dormant stale snapshot from its exact saved identity without mutating it', () => {

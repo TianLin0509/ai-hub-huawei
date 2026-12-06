@@ -75,15 +75,18 @@ async function main() {
     check('会话栏顶部出现内存紧张提示（闲着的会话与按钮）', /内存 91%/.test(sidebarText) && /一键休眠闲着的/.test(sidebarText) && /打开低开销模式/.test(sidebarText), sidebarText.replace(/\s+/g, ' '));
     await snap('20261127-r59-hint-1-sidebar');
     // 启动中心
+    await c.eval(`ipcRenderer.invoke('session:set-codeagent-run-mode', { mode: 'pty' })`);
     await click('#btn-new-more');
     await wait(`(()=>{const m=document.getElementById('new-session-menu');return m&&m.style.display!=='none'})()`, 'launch center open');
     await click('#new-session-menu .new-session-option[data-kind="codeagent"]');
-    const launchText = await wait(`(()=>{const e=document.getElementById('mp-bar-launch');return e&&!e.hidden&&/改用 Lite/.test(e.innerText)?e.innerText:''})()`, 'launch bar', 20000);
-    check('启动中心选 CodeAgent 时出现「改用 Lite 开新会话」', true, launchText.replace(/\s+/g, ' '));
+    const launchText = await wait(`(()=>{const e=document.getElementById('mp-bar-launch');return e&&!e.hidden&&/本次使用卡片模式/.test(e.innerText)?e.innerText:''})()`, 'launch bar', 20000);
+    check('启动中心选终端模式时出现「本次使用卡片模式」', true, launchText.replace(/\s+/g, ' '));
     await snap('20261127-r59-hint-2-launch');
     await click('#mp-bar-launch [data-mp-action="lite"]');
-    const liteSelected = await wait(`document.querySelector('#new-session-menu .new-session-option[data-kind="codeagent-lite"]')?.classList.contains('selected')`, 'lite selected', 5000).catch(() => false);
-    check('点「改用 Lite」后启动中心切到 CodeAgent-Lite', liteSelected);
+    const cardSelected = await wait(`document.getElementById('new-session-run-mode')?.value === 'serve'`, 'Card mode selected', 5000).catch(() => false);
+    check('点「本次使用卡片模式」后下拉切到卡片模式', cardSelected);
+    const savedMode = await c.eval(`ipcRenderer.invoke('get-hub-config').then(c=>c.codeagentRunMode)`);
+    check('单次切换保留已保存的终端偏好', savedMode === 'pty');
     await snap('20261127-r59-hint-3-launch-lite');
     await click('#new-session-close');
     // 一键休眠

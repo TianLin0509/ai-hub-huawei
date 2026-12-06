@@ -7,6 +7,7 @@ const teamCli = require('./hub-team');
 const cmdGuard = require('./cmd-argv-guard');
 
 const HELP = `hub —— Hub 会话命令（CodeAgent 会话可用；PowerShell 里前面加 &；找不到 hub 命令时用 "$CLAUDE_HUB_CLI"）
+【卡片模式（结构化）会话】命令行里没有 Hub 身份变量：每条命令末尾加 --hub-session <会话号>（系统提示「AI HUB 会话身份」给了会话号），Hub 核对命令出自本会话后放行。
 【同名命令】Hub 会话里的 hub 就是本命令（Hub 把它放在会话 PATH 最前）；要用 GitHub 的同名 hub 工具，请写它的完整路径或改用 gh。
 【多行消息】首选 --message-file / --task-file 文件。hub.cmd 是批处理，cmd 只读命令行第一行：
   直接把多行内容写进 --message "…" 时，Hub 会按原始命令行还原整条；还原不了就报错拦下、什么也不发，不会只送第一行。
@@ -62,6 +63,8 @@ function buildRequest(argv) {
 }
 
 async function main(argv, { env = process.env, out = s => process.stdout.write(s), err = s => process.stderr.write(s), post = teamCli.post } = {}) {
+  // 结构化会话（共享 serve）没有身份变量：按 --hub-session 会话号补齐（scripts/hub-identity.js）。
+  ({ argv, env } = require('./hub-identity').resolveEnv(argv, env));
   const req = buildRequest(argv);
   if (req.help) { out(HELP + '\n'); return; }
   const result = req.team ? await post(req.team, env)

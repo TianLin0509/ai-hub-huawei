@@ -191,3 +191,27 @@ test('级别变了才回调 onChange（输入栏高度偏好据此重算）', ()
   frames.shift()();
   assert.deepEqual(calls, ['1']);
 });
+
+test('会话输入框工具条不再挂语音、整理 Prompt、Agent 入口、收起、展开大输入框；顶边拖拽调高保留', () => {
+  const renderer = fs.readFileSync(path.join(ROOT, 'renderer/renderer.js'), 'utf8');
+  for (const re of [/require\('\.\/voice-input'\)/, /require\('\.\/prompt-polish'\)/, /require\('\.\/composer-collapse'\)/]) {
+    assert.doesNotMatch(renderer, re, `renderer.js 不应再挂 ${re.source}`);
+  }
+  assert.match(renderer, /require\('\.\/composer-size'\)\.mountComposerSize\(\{ document, window, storage: localStorage, host: bar, input: inputBox \}\)/);
+  const size = fs.readFileSync(path.join(ROOT, 'renderer/composer-size.js'), 'utf8');
+  assert.doesNotMatch(size, /composer-expand-editor|long-input-editor/, '展开大输入框已删');
+  assert.match(size, /composer-resize-handle/, '拖拽调高仍在');
+  assert.doesNotMatch(fs.readFileSync(path.join(ROOT, 'renderer/styles/composer.css'), 'utf8'), /composer-expand-editor/);
+  // 附件、引用会话收进「工具」菜单，和分支并列；工具条上只留「工具」入口。
+  assert.match(renderer, /mountComposerToolsMenu\(\{composer, tuningControls, bridgeToolbar, attach: attachBtn\}\)/);
+  assert.match(renderer, /tuningControls\.append\(secondaryActions, composerAgentTag, modelChip,/);
+  const tools = fs.readFileSync(path.join(ROOT, 'renderer/composer-tools-menu.js'), 'utf8');
+  assert.match(tools, /\['\.fi-bridge-reference','\.fi-bridge-fork','\.fi-bridge-pull'\]/);
+  // 拖拽、粘贴挂在整个输入框上，不依赖附件按钮在工具条上。
+  assert.match(renderer, /bindFileAttachments\(\{ document, target: composer, button: attachBtn,/);
+  // 群聊输入框照旧挂语音与整理；设置页「功能使用的 Agent」文字任务一行照旧。
+  const meeting = fs.readFileSync(path.join(ROOT, 'renderer/meeting-room.js'), 'utf8');
+  assert.match(meeting, /require\('\.\/voice-input'\)\.attachVoiceInput/);
+  assert.match(meeting, /require\('\.\/prompt-polish'\)\.attachPromptPolish/);
+  assert.match(fs.readFileSync(path.join(ROOT, 'renderer/feature-agent-settings.js'), 'utf8'), /\['\.prompt-polish-tools', 'text'\]/);
+});

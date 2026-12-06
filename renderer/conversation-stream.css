@@ -155,6 +155,14 @@
 .conversation-header-activity-panel .conversation-tool pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .conversation-header-activity-panel .conversation-tool { padding: 8px 0; }
 .conversation-header-activity-panel .turn-thinking { margin: 4px 0; }
+/* Thinking rows (model reasoning shown as timed progress): small label under the time + muted italic text.
+   The label is a pseudo element on the copy-excluded time column, so copying the row text is unaffected. */
+.conversation-progress-row[data-from-thinking] > .conversation-progress-time::after {
+  content: '思考'; display: block; width: max-content; margin-top: 2px; padding: 0 5px; border-radius: 4px;
+  font: 10px/16px var(--font-sans, 'Microsoft YaHei', sans-serif); color: var(--brand); background: var(--brand-tint);
+}
+.conversation-progress-row[data-from-thinking] > .conversation-progress-content { color: var(--conversation-muted); font-style: italic; }
+.conversation-header-activity-panel .turn-thinking > .turn-thinking-summary { font-style: normal; color: var(--brand); }
 .turn-delivery-summary > summary { min-height: 32px; gap: 8px; }
 .turn-delivery-summary > summary small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .turn-delivery-summary > summary > span:first-of-type { white-space: nowrap; }

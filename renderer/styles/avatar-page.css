@@ -201,3 +201,6 @@ button.avx-ch{border:0;cursor:pointer;font:inherit;font-size:12px}
 .sd-prog span.ok{color:var(--g)}.sd-prog span.ok i{background:var(--gs)}.sd-prog span.now{color:var(--hw-text-1);font-weight:600}.sd-prog span.now i{background:var(--b);color:var(--hw-text-on)}.sd-prog em{color:var(--t3);font-style:normal}
 .sd-note{max-width:420px;overflow:hidden;text-overflow:ellipsis}
 .avx-empty .sd-prog{border:0;background:none}.sd-hint{color:var(--w)}
+/* 首屏自检三枚状态胶囊（2026-12-06 Wave 3b）：原来三等分且总宽封顶 880px，宽屏两侧大片留白时「模型账号 8c1a****f9（…）」仍被截断。
+   改成按内容分配：短的胶囊只占自己的宽度，余下空间给长的；总宽放到 1120px，窄屏仍按省略号收缩、不溢出。 */
+.avx-pf{grid-template-columns:repeat(3,minmax(0,auto));max-width:min(1120px,100%)}

@@ -25,11 +25,22 @@ function unknownSubmissionIds(submission) {
 // Output tokens for the turn speed. DSH and ZCode return them with the prompt
 // result. Qwen does not; its own usage log in the isolated home records each
 // call's output and API duration, which is exactly the generation time.
-function acpTurnUsage(options, threadId, nativeResult, startedAt, completedAt) {
+function acpTurnUsage(options, threadId, nativeResult, startedAt, completedAt, { tokenDetails = false } = {}) {
   const reported = nativeResult?.usage;
-  if (Number.isSafeInteger(reported?.outputTokens) && reported.outputTokens >= 0)
-    return { hubUsage: { input_tokens: Number.isSafeInteger(reported.inputTokens) ? reported.inputTokens : 0,
-      output_tokens: reported.outputTokens } };
+  if (Number.isSafeInteger(reported?.outputTokens) && reported.outputTokens >= 0) {
+    const input = Number.isSafeInteger(reported.inputTokens) ? reported.inputTokens : 0;
+    if (!tokenDetails) return { hubUsage: { input_tokens: input, output_tokens: reported.outputTokens } };
+    // CodeAgent serve only: cache and reasoning tokens in Claude usage shape.
+    // Output includes reasoning (reasoning_output_tokens is its subset), so the
+    // speed divides all generated tokens by the generation time. Usage is
+    // summed over every model call, so it is never the context occupancy.
+    const ok = v => Number.isSafeInteger(v) && v >= 0;
+    const reasoning = ok(reported.reasoningTokens) ? reported.reasoningTokens : 0;
+    return { hubUsage: { input_tokens: input, output_tokens: reported.outputTokens + reasoning,
+      ...(ok(reported.cacheReadTokens) ? { cache_read_input_tokens: reported.cacheReadTokens } : {}),
+      ...(ok(reported.cacheWriteTokens) ? { cache_creation_input_tokens: reported.cacheWriteTokens } : {}),
+      ...(reasoning ? { reasoning_output_tokens: reasoning } : {}), context_tokens: null } };
+  }
   if (options.kind !== 'qwen' || !options.home || !threadId) return {};
   let inputTokens = 0, outputTokens = 0, activeMs = 0, calls = 0;
   // Qwen names the log by local month.
@@ -300,7 +311,7 @@ class AcpSession extends EventEmitter {
       const id = this.active.turnId + ':' + (thought ? 'thought:' : 'message:') + key;
       const item = this.items.get(id) || { id, type: thought ? 'reasoning' : 'agentMessage', text: '', hubStartedAt: Date.now() };
       item.text += update.content.text;
-      if (thought) item.summary = [item.text];
+      if (thought) { item.summary = [item.text]; item.hubLastAt = Date.now(); }
       this.backstage.chunk(this.active.turnId,item,update.content.text);
       this.items.set(id, item);
       changedItem = item;
@@ -506,7 +517,7 @@ class AcpSession extends EventEmitter {
     if (this.runtime.turnId !== active.turnId) this.apply({ type: 'started', threadId: this.threadId, turn: { id: active.turnId } });
     const completedAt = Date.now();
     const turn = { ...this.history.get(active.turnId), status, items: [...this.items.values()], hubCompletedAt: completedAt, error,
-      ...acpTurnUsage(this.options, this.threadId, nativeResult, active.at, completedAt) };
+      ...acpTurnUsage(this.options, this.threadId, nativeResult, active.at, completedAt, { tokenDetails: this.reportsTokenDetails === true }) };
     this.history.set(active.turnId, turn);
     try { this.persist(); }
     catch (storageError) {

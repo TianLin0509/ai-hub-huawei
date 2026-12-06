@@ -109,6 +109,12 @@ function createSessionContextMenuController({
     if (scheduleBtn) scheduleBtn.style.display = openSchedule && schedulable(session, meeting) ? '' : 'none';
     const referenceBtn = contextMenuEl.querySelector('[data-action="reference"]');
     if (referenceBtn) referenceBtn.style.display = (canReference(session) || (meeting && typeof copyText === 'function')) ? '' : 'none';
+    // 导出（2026-12-06 标题栏去掉「⋯」后迁到这里）：只对单个会话，导出逻辑由 renderer.js 挂在 window.__exportSession。
+    const canExport = !!session && !meeting && typeof window !== 'undefined' && typeof window.__exportSession === 'function';
+    for (const action of ['export-md', 'export-html']) {
+      const btn = contextMenuEl.querySelector(`[data-action="${action}"]`);
+      if (btn) btn.style.display = canExport ? '' : 'none';
+    }
     if (restartBtn) {
       const restartAllowed = !!(session && session.purpose !== 'xresearch-research');
       restartBtn.style.display = restartAllowed ? '' : 'none';
@@ -195,6 +201,11 @@ function createSessionContextMenuController({
           if (openSchedule && schedulable(session, meeting)) openSchedule(meeting
             ? { type: 'meeting', id: sid, title: meeting.title || '群聊' }
             : { type: 'session', id: sid, title: session.title || session.name || '会话' });
+          return;
+        }
+
+        if (action === 'export-md' || action === 'export-html') {
+          if (session && typeof window !== 'undefined') window.__exportSession?.(sid, action === 'export-html' ? 'html' : 'md');
           return;
         }
 

@@ -258,7 +258,11 @@
       : ['写在这里的规则会和通用规则一起，随每个会话的第一条消息送给 AI。通用规则更新时不会覆盖这里。', '留空就是不加。'];
     const area = h('textarea', { class: 'rl-editor', id: 'rl-mine-editor', spellcheck: 'false', placeholder: '例如：回答一律用中文；代码注释写英文；提交前先跑测试……' });
     area.value = S.mineDraft;
-    const preview = renderMarkdown(h('div', { class: 'rl-doc rl-preview' }), S.mineDraft);
+    // 还没写内容时预览区给一句说明，不留整块空白。
+    const renderPreview = (el, text) => String(text || '').trim()
+      ? renderMarkdown(el, text)
+      : (el.replaceChildren(h('p', { class: 'rl-muted rl-preview-empty', text: '这里实时预览：在左边写下规则，右边马上显示排版后的样子。' })), el);
+    const preview = renderPreview(h('div', { class: 'rl-doc rl-preview' }), S.mineDraft);
     const status = h('span', { class: 'rl-muted', id: 'rl-mine-status' });
     const paintStatus = () => {
       const bytes = new TextEncoder().encode(area.value).length;
@@ -268,7 +272,7 @@
     let timer = null;
     area.addEventListener('input', () => {
       S.mineDraft = area.value; paintStatus();
-      clearTimeout(timer); timer = setTimeout(() => renderMarkdown(preview, area.value), 150);
+      clearTimeout(timer); timer = setTimeout(() => renderPreview(preview, area.value), 150);
     });
     area.addEventListener('keydown', e => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); saveMine(); } });
     paintStatus();

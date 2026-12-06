@@ -6,9 +6,8 @@
 // 那个总开关），保活会话数也记在同一个 optional-features.json（lowOverheadKeepAlive，1 | 2 | 3，默认 2）。
 // 这里只放纯策略；状态对象统一为 { on, enabled: on, keepAlive }，两种写法都认。
 //
-// 七项策略：
+// 会话节能策略：
 //   L1 活跃会话保活软上限（main/low-overhead-controller.js 定时巡检，挑人用 pickSoftCapVictims）
-//   L2 新建 CodeAgent 会话优先走共享 serve（卡片），真实 HOME 不变
 //   L3 桌宠静默省电：空闲不排帧、停装饰循环动画，提醒气泡照常
 //   L4 历史搜索子进程空闲 10 分钟退出，下次搜索自动拉起
 //   L5 终端回滚 10000→3000 行，非当前终端不闪光标
@@ -52,7 +51,6 @@ const ECO_BUSY_STATUSES = new Set([...BUSY_STATUSES, 'busy', 'dormant', 'closed'
 
 const STRATEGY_LINES = [
   '活跃会话按上限自动休眠（正在回答、待审批、置顶的不动，点开即恢复）',
-  'CodeAgent 新会话默认卡片模式，共用一个后台进程',
   '桌宠静默省电，提醒气泡照常',
   '历史搜索进程空闲 10 分钟退出，下次搜索自动拉起',
   '终端回滚收敛到 3000 行，后台终端不闪光标',
@@ -124,15 +122,6 @@ function pickSoftCapVictims(items, options = {}) {
     .filter(item => item.eligible !== false)
     .sort((a, b) => (Number(a.lastActivityAt) || 0) - (Number(b.lastActivityAt) || 0));
   return { victims, kept, exempt, reclaimableCount: reclaimable.length };
-}
-
-// ── L2 ──────────────────────────────────────────────────────────────
-// 启动中心里 CodeAgent 新会话用哪种运行方式。开启时优先 serve（共享进程），
-// 用户在这次面板里亲手选了 PTY 就尊重他的选择。
-function codeagentRunModeFor(savedMode, state, { explicit = false } = {}) {
-  const saved = savedMode === 'serve' ? 'serve' : 'pty';
-  if (!normalizeState(state).enabled || explicit) return saved;
-  return 'serve';
 }
 
 // ── L3 ──────────────────────────────────────────────────────────────
@@ -231,7 +220,6 @@ module.exports = {
   focusIdleMsOf,
   exemptReason,
   pickSoftCapVictims,
-  codeagentRunModeFor,
   petLowPower,
   searchIdleExitMs,
   terminalOptions,

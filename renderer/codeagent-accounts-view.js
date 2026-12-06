@@ -48,9 +48,12 @@ function row(a, state) {
   const title = personal ? '我的个人账号' : a.note || '未备注账号';
   const expiry = accountExpiry(a);
   const detail = status.detail || a.credentialsNote || expiry.text;
-  const primary = canStartAccount(a, { personal }) ? button('session', '用这个号新建会话', 'btn btn-soft', attrs, 'plus')
+  // 个人账号「需登录」：主按钮是登录（复用更多菜单里同一个登录动作）；仍可直接新建会话，CLI 会在会话里提示登录。
+  const personalNeedsLogin = personal && !missingPersonalCli && a.state !== 'ready';
+  const primary = personalNeedsLogin ? button('login', '登录这个号', 'btn btn-primary', attrs, 'login') + button('session', '直接新建', 'btn btn-ghost', `${attrs} title="不登录也能新建会话，CodeAgent 会在会话里提示登录"`)
+    : canStartAccount(a, { personal }) ? button('session', '用这个号新建会话', 'btn btn-soft', attrs, 'plus')
     : a.state === 'ready' && a.avoid ? button('resume', '恢复使用', 'btn btn-secondary', attrs, 'play')
-    : a.state !== 'ready' ? button('login', '重新登录', 'btn btn-primary', attrs, 'login')
+    : a.state !== 'ready' ? button('login', a.accountLabel ? '重新登录' : '登录这个号', 'btn btn-primary', attrs, 'login')
     : button('session', '不参与选号', 'btn btn-secondary', `${attrs} disabled`);
   return `<div class="row${status.usable ? '' : ' is-dim'}${a.avoid || a.state !== 'ready' ? ' has-warning' : ''}${opened ? ' menu-open' : ''}" data-ca-account="${esc(a.id)}"><div class="who"><span class="avatar${personal ? ' me' : ''}">${personal ? '我' : esc([...title][0])}</span><div class="who-text"><div class="who-name">${esc(title)}${personal ? '<span class="tag accent">默认</span>' : ''}</div><div class="who-id" title="${esc(a.accountLabel)}">${a.accountLabel ? `<span class="mono">${esc(a.accountLabel)}</span> · ${personal ? '自动挑号时最后才用' : esc(method(a))}` : missingPersonalCli ? '安装检测尚未通过' : '还没登录'}</div></div></div><div class="cell status-cell"><span class="pill ${status.tone === 'muted' ? 'mute' : status.tone}">${esc(status.label)}</span><div class="cell-sub${a.sameAsPersonal ? ' full' : ''}${!status.detail && !a.credentialsNote && expiry.warning ? ' warn' : ''}" title="${esc(detail)}">${esc(detail)}</div></div>${state.showQuota ? quotaCell(a, state) : ''}${modelsCell(a, state)}<div class="sessions${a.activeSessions ? '' : ' zero'}">${Number(a.activeSessions) || 0}</div><div class="actions">${primary}${button('menu', icon('more'), 'btn btn-icon' + (opened ? ' on' : ''), `${attrs} aria-label="更多操作" aria-haspopup="menu" aria-expanded="${opened}"`)}${opened ? menu(a, state.sub) : ''}</div></div>`;
 }

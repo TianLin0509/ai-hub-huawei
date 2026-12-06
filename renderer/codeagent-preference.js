@@ -36,6 +36,7 @@ function rememberKind(kind) {
 function preferredKind(validKinds = []) {
   let last = null;
   try { last = localStorage.getItem(LAST_KIND_KEY); } catch {}
+  if (last === 'codeagent-lite') last = 'codeagent';
   if (last && validKinds.includes(last)) return last;
   // 实测没装 CodeAgent（多半是 API 用户）就默认 Claude，让他第一眼看到「用部门 API key」；只剩 CodeAgent 可选时仍是它。
   const useCodeagent = installed === false ? !validKinds.includes('claude') : isInstalled();

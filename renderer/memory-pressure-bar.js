@@ -33,7 +33,7 @@ function hintModel(state, { place = 'sidebar', liteAvailable = false } = {}) {
   }
   const actions = [];
   if (state.idleCount > 0) actions.push({ id: 'suspend', label: '一键休眠闲着的', primary: true });
-  if (place === 'launch' && liteAvailable) actions.push({ id: 'lite', label: '改用 Lite 开新会话', primary: !actions.length });
+  if (place === 'launch' && liteAvailable) actions.push({ id: 'lite', label: '本次使用卡片模式', primary: !actions.length });
   if (!state.lowOverheadOn) actions.push({ id: 'lowOverhead', label: '打开低开销模式', primary: !actions.length });
   if (place === 'sidebar') actions.push({ id: 'snooze', label: '稍后', quiet: true });
   return { head, detail, actions };
@@ -116,9 +116,7 @@ function mountMemoryPressureBar({ document: doc, window: win, ipcRenderer, escap
   }
 
   function liteAvailable() {
-    const lite = doc.querySelector('#new-session-menu .new-session-option[data-kind="codeagent-lite"]');
-    const plain = doc.querySelector('#new-session-menu .new-session-option[data-kind="codeagent"]');
-    return !!(lite && !lite.hidden && plain && plain.classList.contains('selected'));
+    return win?.WorkspaceController?.canUseCodeagentCardOnce?.() === true;
   }
 
   function paint(place) {
@@ -158,8 +156,7 @@ function mountMemoryPressureBar({ document: doc, window: win, ipcRenderer, escap
   async function act(action, place) {
     if (action === 'snooze') { snoozedUntil = now() + SNOOZE_MS; paintAll(); return; }
     if (action === 'lite') {
-      const lite = doc.querySelector('#new-session-menu .new-session-option[data-kind="codeagent-lite"]');
-      if (lite) lite.click();
+      win?.WorkspaceController?.useCodeagentCardOnce?.();
       win?.setTimeout?.(paintAll, 0);
       return;
     }
@@ -175,7 +172,7 @@ function mountMemoryPressureBar({ document: doc, window: win, ipcRenderer, escap
           : await ipcRenderer.invoke('low-overhead:set', { on: true });
         if (result && result.ok === false) showResult(place, `低开销模式没打开：${result.error || result.message || '未知原因'}`);
         else if (result && result.partial) showResult(place, result.message || '低开销模式只部分生效');
-        else showResult(place, '低开销模式已打开：闲着的会话会按上限自动休眠，CodeAgent 新会话默认用 Lite');
+        else showResult(place, '低开销模式已打开：闲着的会话会按上限自动休眠');
         await refresh();
       }
     } catch (error) {
@@ -207,6 +204,11 @@ function mountMemoryPressureBar({ document: doc, window: win, ipcRenderer, escap
     }).observe(menu, { attributes: true, attributeFilter: ['style', 'hidden'] });
     menu.addEventListener('click', event => {
       if (event.target.closest('.new-session-option')) win.setTimeout(() => paint('launch'), 0);
+    });
+    menu.addEventListener('change', event => {
+      if (event.target.matches('#new-session-run-mode, #new-session-workspace-guard-input, #new-session-lead')) {
+        win.setTimeout(() => paint('launch'), 0);
+      }
     });
   }
 

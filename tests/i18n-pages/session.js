@@ -83,7 +83,6 @@ module.exports = {
     close: `(() => { const box = document.querySelector('.composer .floating-input-box'); if (box) { box.textContent = ''; box.dispatchEvent(new InputEvent('input', { bubbles: true })); } ${esc}; })()`,
   },
   'session-tools': { open: click('.composer-tools-toggle'), wait: 800, close: click('.composer-tools-toggle') },
-  'session-collapsed': { open: click('.composer-collapse'), wait: 800, close: click('.composer-expand') },
   'session-gallery': { open: gallery, wait: 1200, close: `document.getElementById('i18n-session-gallery')?.remove()` },
   'session-details': { open: click('#btn-session-details'), wait: 1200, close: click('#btn-session-details') },
 };

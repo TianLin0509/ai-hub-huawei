@@ -91,7 +91,18 @@ function createDisplayPresets({document,storage,fontSize,zoomLevel,applyFont,app
     row.append(input,output); panel.querySelector('.display-preset-fields').appendChild(row);
     input.addEventListener('input',()=>{state[state.mode][key]=Number(input.value);apply();});
   }
-  settings.addEventListener('click',()=>{panel.hidden=!panel.hidden;settings.setAttribute('aria-expanded',String(!panel.hidden));paint();});
+  // 从左下「主题」弹层打开时，面板贴在弹层右侧、底边对齐，不压住弹层。
+  const placePanel = () => {
+    const host = settings.closest && settings.closest('#theme-menu');
+    const win = document.defaultView;
+    if (!host || !win || panel.hidden) return;
+    const r = host.getBoundingClientRect();
+    if (!r.width) return;
+    panel.style.left = Math.max(8, Math.min(r.right + 8, win.innerWidth - 316)) + 'px';
+    panel.style.right = 'auto'; panel.style.top = 'auto';
+    panel.style.bottom = Math.max(8, win.innerHeight - r.bottom) + 'px';
+  };
+  settings.addEventListener('click',()=>{panel.hidden=!panel.hidden;settings.setAttribute('aria-expanded',String(!panel.hidden));paint();placePanel();});
   document.addEventListener('click',event=>{if(!panel.hidden&&!switcher.contains(event.target)&&!panel.contains(event.target))close();});
   document.addEventListener('keydown',event=>{if(event.key==='Escape')close();});
   // 窗口缩放、左侧导航变宽变窄时重新套一次会话栏宽度（每帧最多一次）。

@@ -1,7 +1,7 @@
 'use strict';
 // CodeAgent-Lite 体验补齐真实界面验收（2026-12-04）：隔离数据目录 + 空 HOME + 隐藏窗口的真实 AI Hub，
 // CodeAgent 用替身：serve 走 tests/fixtures/codeagent-serve-fake 的脚本会话（SERVE_FAKE_SESSION=1），其他命令走号池替身。
-// 用户路径：启动中心点「CodeAgent-Lite · 省内存」→ 创建会话 → 在输入框键入并回车：
+// 用户路径：启动中心用默认卡片模式创建 CodeAgent 会话，在输入框键入并回车：
 //   1) 「改文件」：卡片出现 Edit 的 diff / 改动文件标签与待办进度
 //   2) 「沉默」：15 秒「正在工作 · 最近一步」，90 秒「可能卡住」+「看后台」「停止」；输入框按 Esc 停止本轮
 //   3) 忙时再发一句：「排队中 · 第 1 条」，点「撤回」原文回到输入框
@@ -12,6 +12,7 @@ const fs = require('fs');
 const os = require('os');
 const net = require('net');
 const path = require('path');
+const assert = require('node:assert/strict');
 const { launchIsolatedHub, gracefulQuit } = require('./helpers/hub-launcher');
 const { connectFirstPage } = require('./helpers/cdp-client');
 
@@ -124,9 +125,8 @@ async function main() {
     await cdp.eval('window.WorkspaceController?.openNewSessionModal?.({})');
     await until('document.querySelector("#new-session-submit")?.getBoundingClientRect().width > 0', 'launcher', 20000);
     await sleep(800);
-    await until('!!document.querySelector(".new-session-option[data-kind=\\"codeagent-lite\\"]")', 'lite button');
-    await click('.new-session-option[data-kind="codeagent-lite"]');
-    await until(`document.querySelector('.new-session-option[data-kind="codeagent-lite"]')?.getAttribute('aria-pressed')==='true'`, 'lite pressed');
+    await until(`document.querySelector('.new-session-option[data-kind="codeagent"]')?.getAttribute('aria-pressed')==='true'
+      && document.getElementById('new-session-run-mode')?.value === 'serve'`, 'default Card mode');
     await sleep(600);
     // 工作目录：有输入框就填隔离目录（真实用户是浏览选择，这里直接填，不是被测点）。
     await cdp.eval(`(()=>{const i=document.querySelector('#new-session-cwd, #new-session-menu input[name="cwd"], #new-session-menu .new-session-cwd input');if(i){i.value=${JSON.stringify(work)};i.dispatchEvent(new Event('input',{bubbles:true}));i.dispatchEvent(new Event('change',{bubbles:true}));}return !!i;})()`);
@@ -145,6 +145,25 @@ async function main() {
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
     await until('!!window.WorkspaceController?.openNewSessionModal', 'renderer ready', 60000);
     await sleep(1500);
+    if (PHASES.includes('group')) {
+      const result = await cdp.eval(`(async()=>{
+        const ipc = require('electron').ipcRenderer;
+        const group = await ipc.invoke('create-meeting', { title: '卡片模式群聊', groupChat: true,
+          workspace: ${JSON.stringify(work)}, slots: [{kind:'codeagent'}, {kind:'codeagent'}] });
+        if (group?.subSessions?.length !== 2) return { group };
+        const raw = await ipc.invoke('get-sessions');
+        const sessions = (Array.isArray(raw)?raw:raw.sessions).filter(s=>group.subSessions.includes(s.id))
+          .map(s=>({id:s.id, mode:s.codeagentRunMode, backend:s.runtimeBackend}));
+        const turn = await ipc.invoke('groupchat:turn', { meetingId:group.id, userInput:'群聊卡片模式', turnTimeoutMs:15000 });
+        return { sessions, turn };
+      })()`);
+      record('group', 1, result.sessions?.length === 2 && result.turn?.results?.length === 2, result);
+      assert.equal(result.sessions?.length, 2, JSON.stringify(result));
+      assert.ok(result.sessions.every(s => s.mode === 'serve' && s.backend === 'acp'), JSON.stringify(result.sessions));
+      assert.equal(result.turn?.status, 'completed');
+      assert.equal(result.turn?.results?.length, 2);
+      assert.ok(result.turn.results.every(r => r.status === 'completed' && r.text.includes('收到：')), JSON.stringify(result.turn));
+    }
     const sid = await createLiteSession();
     const info = await cdp.eval(`(async()=>{const l=await require('electron').ipcRenderer.invoke('get-sessions');const s=(Array.isArray(l)?l:l.sessions||[]).find(x=>x.id===${JSON.stringify(sid)});return s?{kind:s.kind,mode:s.codeagentRunMode,backend:s.runtimeBackend,cwd:s.cwd,state:s.nativeRuntime?.state,conn:s.nativeRuntime?.connection}:null;})()`);
     report.session = info;

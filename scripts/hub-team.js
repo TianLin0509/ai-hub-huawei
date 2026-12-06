@@ -67,13 +67,15 @@ function post(body, env = process.env, { path: apiPath = '/api/team', timeoutMs 
   // DSH 成员的终端会去掉名字带 TOKEN 的变量，Hub 另给了别名 CLAUDE_HUB_HOOK_AUTH / CLAUDE_HUB_TEAM_AUTH（core/acp-profiles.js）。
   const token = env.CLAUDE_HUB_TOKEN || env.CLAUDE_HUB_HOOK_AUTH, teamToken = env.CLAUDE_HUB_TEAM_TOKEN || env.CLAUDE_HUB_TEAM_AUTH;
   const port = Number(env.CLAUDE_HUB_PORT), sessionId = env.CLAUDE_HUB_SESSION_ID;
-  const missing = [['CLAUDE_HUB_PORT', env.CLAUDE_HUB_PORT], ['CLAUDE_HUB_TOKEN', token], ['CLAUDE_HUB_SESSION_ID', sessionId], ['CLAUDE_HUB_TEAM_TOKEN', teamToken]]
+  const claim = env.CLAUDE_HUB_SERVE_CLAIM === '1' && Number.isInteger(port) && port > 0 && port < 65536;
+  const missing = claim ? [] : [['CLAUDE_HUB_PORT', env.CLAUDE_HUB_PORT], ['CLAUDE_HUB_TOKEN', token], ['CLAUDE_HUB_SESSION_ID', sessionId], ['CLAUDE_HUB_TEAM_TOKEN', teamToken]]
     .filter(([, value]) => !value).map(([key]) => key);
   if (missing.length || !Number.isInteger(port) || port < 1 || port > 65535) return Promise.reject(Error(
     `组队身份不可用：${missing.length ? '缺少 ' + missing.join(' / ') : 'CLAUDE_HUB_PORT 不是有效端口'}。` +
-    '请在 Hub 左侧栏新建或重新打开 CodeAgent PTY 会话后运行 status；Hub 招来的成员（CodeAgent、Claude Code、Codex、DSH）启动时自动带身份，CodeAgent-Lite（serve）与外部终端目前未接通此组队入口。' +
+    '卡片模式（结构化）会话：在命令参数末尾加 --hub-session <本会话会话号>（会话号写在系统提示「AI HUB 会话身份」一节），Hub 核对命令出自本会话后放行，无需重开会话。' +
+    '终端模式会话：在 Hub 左侧栏重新打开该会话后运行 status；Hub 招来的成员（CodeAgent、Claude Code、Codex、DSH）启动时自动带身份；外部终端未接通此组队入口。' +
     '若旧会话只缺 CLAUDE_HUB_TEAM_TOKEN，请重开该会话以注入身份。不要复制、打印或手工补写其他会话的令牌，无需重启整个 Hub。'));
-  const data = Buffer.from(JSON.stringify({ ...body, token, sessionId, teamToken }), 'utf8');
+  const data = Buffer.from(JSON.stringify(claim ? { ...body, serveClaim: true, ...(sessionId ? { sessionId } : {}) } : { ...body, token, sessionId, teamToken }), 'utf8');
   return new Promise((resolve, reject) => {
     const req = http.request({ host: '127.0.0.1', port, path: apiPath, method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Content-Length': data.length } }, res => {
@@ -97,10 +99,12 @@ function post(body, env = process.env, { path: apiPath = '/api/team', timeoutMs 
   });
 }
 
-async function main(argv) {
+async function main(argv, env = process.env) {
   const cmdGuard = require('./cmd-argv-guard');
-  const req = buildRequest(argv);
-  const result = await post(req);
+  // 结构化会话（共享 serve）没有身份变量：按 --hub-session 会话号补齐（scripts/hub-identity.js）。
+  const id = require('./hub-identity').resolveEnv(argv, env);
+  const req = buildRequest(id.argv);
+  const result = await post(req, id.env);
   const warning = cmdGuard.annotateReceipt(result, req.args?.message);
   process.stdout.write(JSON.stringify(result, null, 2) + '\n');
   if (warning) process.stderr.write(cmdGuard.red(warning) + '\n');
@@ -108,4 +112,4 @@ async function main(argv) {
 
 // hub-team.cmd 启动时先按原始命令行核对参数（cmd 会把多行参数截成第一行），见 scripts/cmd-argv-guard.js。
 if (require.main === module) Promise.resolve().then(() => main(require('./cmd-argv-guard').guardCmdArgv(process.argv.slice(2), process.env, 'hub-team').argv)).catch(error => { process.stderr.write(error.message + '\n'); process.exitCode = 1; });
-module.exports = { buildRequest, post, parse };
+module.exports = { buildRequest, post, parse, main };

@@ -1017,5 +1017,12 @@
   "取消中…": "Cancelling…",
   "没能执行：{0}": "Did not go through: {0}",
   "只有主窗口能取消": "Only the main window can cancel",
-  "只有主窗口能执行": "Only the main window can do this"
+  "只有主窗口能执行": "Only the main window can do this",
+  "内源": "the internal source",
+  "维护人电脑": "the maintainer's computer",
+  "收件服务": "the inbox service",
+  "连上公司网络后，这里会列出可回退的版本和它们的更新说明": "Once you are on the corporate network, versions you can roll back to and their release notes appear here",
+  "暂时没有可回退的版本；内源上有新的旧版本包时会出现在左边": "No versions to roll back to yet; they appear on the left once older packages are available on the internal source",
+  "读到版本列表后，这里显示所选版本的更新说明": "Release notes for the selected version appear here once the version list loads",
+  "若你已在公司内网且浏览器能打开内源，也可手动下载。": "If you are already on the corporate network and can open the internal source in your browser, you can also download manually."
 }

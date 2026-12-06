@@ -281,8 +281,10 @@ function createAskAsideUi({ document, ipcRenderer, getSession, getTitle = s => s
       const area = document.getElementById('toolbar-actions');
       const askable = !!session && (require('../core/ai-kinds').isCodeAgentKind(session.kind) || ASK_KIND.test(session.kind || ''));
       button.hidden = !visible || !askable;
-      // 放在顶栏操作区最前（「文件管理」之前）；顶栏重绘后补回来。
-      if (area && (!button.isConnected || area.firstChild !== button)) area.insertBefore(button, area.firstChild);
+      // 2026-12-06 起放在当前会话输入框下方的工具行（renderer.js dockSessionControls 搬进 .composer-session-actions）；
+      // 那一行还没建好时才暂放顶栏操作区，输入框建好后会被搬过去。
+      const dock = button.closest && button.closest('.composer-session-actions');
+      if (!(dock && dock.isConnected) && area && (!button.isConnected || area.firstChild !== button)) area.insertBefore(button, area.firstChild);
       if (sessionId && session?.id !== sessionId) hide();
       if (button.hidden) return;
       const version = ++capabilityVersion;

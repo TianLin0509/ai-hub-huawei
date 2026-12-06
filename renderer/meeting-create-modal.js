@@ -213,7 +213,15 @@ function _aiLogo(kind) {
 
 // opts 用成员调参算出的清单（和启动中心同一份）：公司版 Claude Code / Codex 多一项空值的「沿用本机 CLI 配置」，
 // modelOptionsFor 的清单里没有它。
-function _modelOptions(opts, selected) {
+// 清单还没读到时不留空白下拉：先给一个禁用的「正在读取模型…」；重试用尽仍读不到，改成可选的「沿用 CLI 当前模型」（值为空，即不指定模型）。
+let _modelsGaveUp = false;
+function _modelOptions(opts, selected, kind = '') {
+  if (!opts || !opts.length) {
+    // 只有 CodeAgent 的清单要向账号现读；其他 AI 没有清单时直接沿用 CLI 当前模型，不显示「正在读取」。
+    return _modelsGaveUp || !/^codeagent/.test(String(kind))
+      ? '<option value="" data-model-placeholder="1" selected>沿用 CLI 当前模型</option>'
+      : '<option value="" data-model-placeholder="1" disabled selected>正在读取模型…</option>';
+  }
   const chosen = opts.some(option => option.id === selected) ? selected : opts[0]?.id;
   return opts.map(option =>
     `<option value="${_escapeHtml(option.id)}"${option.id === chosen ? ' selected' : ''}>${_escapeHtml(option.label || option.id)}</option>`
@@ -318,6 +326,7 @@ function _resetMembers() {
   _membersMissing = false;
   _restoredMembers = null;
   _groupSlots = [];
+  _modelsGaveUp = false;
   _renderSlots();
   _paintMembersNote();
   const input = _modalEl.querySelector('#mcm-title-input');
@@ -362,16 +371,19 @@ async function _loadCodeAgentModels() {
 }
 function _retryCodeAgentModels(load, left = 6) {
   setTimeout(async () => {
-    if (load !== _membersLoad || left <= 0) return;
+    if (load !== _membersLoad) return;
+    if (left <= 0) { _modelsGaveUp = true; _refillEmptyModelSelects(); return; }
     const ok = await _loadCodeAgentModels();
     if (load !== _membersLoad) return;
     if (!ok) { _retryCodeAgentModels(load, left - 1); return; }
     _refillEmptyModelSelects();
+    // 读到了清单但某个成员仍没有可选模型（该 AI 不提供清单）：直接落到「沿用 CLI 当前模型」，不留永远的「正在读取」。
+    if (_modalEl && _modalEl.querySelector('.mcm-model-select [data-model-placeholder][disabled]')) { _modelsGaveUp = true; _refillEmptyModelSelects(); }
   }, 5000);
 }
 // 只在有下拉还空着时重画：先从界面读回用户已选的成员和 AI，再按新清单重画。
 function _refillEmptyModelSelects() {
-  if (!_modalEl || ![..._modalEl.querySelectorAll('.mcm-model-select')].some(select => !select.options.length)) return;
+  if (!_modalEl || ![..._modalEl.querySelectorAll('.mcm-model-select')].some(select => !select.options.length || select.querySelector('[data-model-placeholder]'))) return;
   if (_restoredMembers && !_membersEdited) _groupSlots = _cloneSlots(_restoredMembers);
   else _syncGroupSlotsFromDom({ strict: false });
   _renderSlots();
@@ -420,7 +432,7 @@ function _slotHtml(i, spec, isGroup) {
       <div class="mcm-slot-fields">
         <label${(aiOptions.match(/<option/g) || []).length <= 1 ? ' style="display:none"' : ''}><span class="mcm-slot-field-name">AI</span><select class="mcm-ai-select">${aiOptions}</select></label>
         ${def.kind === 'deepseek-claude' ? _deepseekRouteHtml(def.deepseekRoute) : ''}
-        <label><span class="mcm-slot-field-name">模型</span><select class="mcm-model-select">${_modelOptions(tuning.modelOptions, def.model)}</select></label>
+        <label><span class="mcm-slot-field-name">模型</span><select class="mcm-model-select">${_modelOptions(tuning.modelOptions, def.model, def.kind)}</select></label>
         ${effortField}
         ${mcpField}
         ${fastField}

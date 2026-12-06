@@ -328,13 +328,25 @@
           body += '<div class="au-msg info">这一版要装完整安装包</div>';
           foot = '<button class="au-btn" data-au="close">稍后</button><button class="au-btn primary" data-au="manual-page">去内源下载</button>';
         } else foot = '<button class="au-btn" data-au="close">稍后</button><button class="au-btn primary" data-au="manual-install">安装并重启</button>';
-      } else if (s.phase === 'error' || s.pending || s.silentFailure) {
-        body += '<div class="au-msg info" data-au-manual-help>自动更新暂时不通。点「去内源下载」，在打开的下载页点「手动更新包」，不用登录，下载完 Hub 会自己认出来。</div>';
-        if (s.phase === 'error' && s.errorKind === 'auth') {
-          foot = '<button class="au-btn" data-au="close">关闭</button><button class="au-btn primary" data-au="manual-page">去内源下载</button>';
-        } else {
-          // 普通错误继续用原来的重试/完整包操作；手动下载只作为说明旁的备选入口。
-          body += '<button class="au-btn" data-au="manual-page">去内源下载</button>';
+      } else {
+        const isOffline = s.errorKind === 'offline';
+        // Classify confirmed offline strictly from the current manifest check (never stale download attempts),
+        // and only when every non-empty check reason is a definitive DNS/no-network error.
+        const checkReasons = [s.internalSource && s.internalSource.reason, ...(s.checks || []).map(c => c && c.reason)].filter(Boolean);
+        const confirmedOffline = isOffline && checkReasons.length > 0 && checkReasons.every(r => /ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|ERR_NAME_NOT_RESOLVED|ERR_NAME_RESOLUTION_FAILED|ERR_INTERNET_DISCONNECTED|ERR_ADDRESS_UNREACHABLE/i.test(r));
+        if (isOffline && !s.pending) {
+          // 离线态（含后台静默离线）不再显示「自动更新暂时不通」的矛盾卡片；若只是连接被重置/网络切换/代理未放行而非明确断网，保留一条克制的条件入口，避免内网浏览器可达时无路可走。
+          if (s.phase === 'error' && !confirmedOffline) {
+            body += '<div class="au-msg info" data-au-offline-fallback style="display:flex;align-items:center;gap:10px"><span style="flex:1">若你已在公司内网且浏览器能打开内源，也可手动下载。</span><button class="au-btn" data-au="manual-page">去内源下载</button></div>';
+          }
+        } else if (s.phase !== 'checking' && (s.phase === 'error' || s.pending || s.silentFailure)) {
+          body += '<div class="au-msg info" data-au-manual-help>自动更新暂时不通。点「去内源下载」，在打开的下载页点「手动更新包」，不用登录，下载完 Hub 会自己认出来。</div>';
+          if (s.phase === 'error' && s.errorKind === 'auth') {
+            foot = '<button class="au-btn" data-au="close">关闭</button><button class="au-btn primary" data-au="manual-page">去内源下载</button>';
+          } else {
+            // 普通错误继续用原来的重试/完整包操作；手动下载只作为说明旁的备选入口。
+            body += '<button class="au-btn" data-au="manual-page">去内源下载</button>';
+          }
         }
       }
     }

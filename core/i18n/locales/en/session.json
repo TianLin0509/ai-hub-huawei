@@ -601,5 +601,21 @@
   "CodeAgent 后台服务中途退出，这一轮已按会话记录补齐；已重新接上，可以直接继续发送。": "The CodeAgent background service exited mid-turn; this turn was completed from its session log. Reconnected, you can keep sending.",
   "这条消息上次结果不明，不会自动重发；请先在卡片上核对": "This message's last result is unknown, so it will not be resent automatically; please check it on the card first",
   "重新连接失败：旧连接迟迟没有关闭，请稍后再点「核对连接」": "Reconnect failed: the old connection did not close in time. Click \"Check connection\" again in a moment.",
-  "重新连接失败：{0}": "Reconnect failed: {0}"
+  "重新连接失败：{0}": "Reconnect failed: {0}",
+  "来自真实终端": "From the real terminal",
+  "本轮结束时上下文占用": "Context used at the end of this turn",
+  "缓存命中率 = 缓存读取 / 本轮输入": "Cache hit rate = cache reads / turn input",
+  "缓存读取 {0} · 缓存写入 {1} · 新输入 {2}": "Cache reads {0} · cache writes {1} · new input {2}",
+  "缓存 {0}%": "Cache {0}%",
+  "本轮输入 / 输出 token（一轮内多次调用模型时为合计）": "Input / output tokens for this turn (summed over all model calls in the turn)",
+  "思考": "Thinking",
+  "思考内容流式输出用时约 {0}": "Thinking streamed for about {0}",
+  "引擎报告的思考 token {0}": "Thinking tokens reported by the engine: {0}",
+  "改 {0} 个文件": "Changed {0} files",
+  "本轮费用（引擎报告）": "Cost of this turn (reported by the engine)",
+  "展开 / 收起本轮工具明细": "Expand / collapse this turn's tool details",
+  "▸ 工具 {0} 条{1}": "▸ Tools ({0}){1}",
+  "▸ 工具 {0} 条": "▸ Tools ({0})",
+  "本轮时间": "Time of this turn",
+  "会话工具：添加附件、引用会话、分支": "Session tools: add attachment, reference a session, branch"
 }

@@ -110,7 +110,8 @@ function serveEnv(env, { configDirEnv, configDir }) {
   const childEnv = { ...env };
   require('./codeagent-launch-env').applyAccountEnv(childEnv, { configDirEnv, configDir });
   // 不让这个临时进程的 hook 冒充 Hub 会话（同 codeagent-model-probe.js）
-  for (const key of Object.keys(childEnv)) if (/^CLAUDE_HUB_(?:SESSION_ID|PORT|TOKEN)$|^CODEAGENT_HUB_/.test(key)) delete childEnv[key];
+  // 共享 serve 由第一个结构化会话的环境拉起，它的组队令牌也要清掉，否则同账号其他会话的命令都顶着它的令牌（2026-12-06）。
+  for (const key of Object.keys(childEnv)) if (/^CLAUDE_HUB_(?:SESSION_ID|PORT|TOKEN|TEAM_TOKEN|HOOK_AUTH|TEAM_AUTH)$|^CODEAGENT_HUB_/.test(key)) delete childEnv[key];
   return childEnv;
 }
 

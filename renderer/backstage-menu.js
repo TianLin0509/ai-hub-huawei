@@ -56,8 +56,24 @@ function createBackstageMenu({ document: doc, isSplit, onSingle, onSplit, onErro
     root.dataset.realTerminal = terminal.length ? '1' : '';
     if (!visible) close();
   }
+  // 2026-12-06 起「后台」在输入框下方工具行里（renderer.js dockSessionControls）：那一行可横向滚动、会裁掉绝对定位的子元素，
+  // 菜单改为按触发按钮位置固定定位、向上弹出；还在顶栏时沿用样式表里的位置。
+  function place() {
+    const win = doc.defaultView;
+    const docked = !!root.closest?.('.composer-session-actions');
+    if (!docked || !win || typeof trigger.getBoundingClientRect !== 'function') {
+      for (const key of ['position', 'left', 'right', 'top', 'bottom']) menu.style?.removeProperty?.(key);
+      return;
+    }
+    const r = trigger.getBoundingClientRect();
+    menu.style.position = 'fixed';
+    menu.style.left = `${Math.max(8, Math.min(r.left - 40, win.innerWidth - 300))}px`;
+    menu.style.right = 'auto';
+    menu.style.top = 'auto';
+    menu.style.bottom = `${Math.max(8, win.innerHeight - r.top + 6)}px`;
+  }
   function open(focus = false) {
-    sync(!root.hidden); menu.hidden = false; trigger.setAttribute('aria-expanded', 'true');
+    sync(!root.hidden); place(); menu.hidden = false; trigger.setAttribute('aria-expanded', 'true');
     if (focus) items.find(item => item.getAttribute('aria-checked') === 'true')?.focus();
   }
   trigger.addEventListener('click', () => { if (menu.hidden) open(); else close(); });
@@ -87,8 +103,8 @@ function createBackstageMenu({ document: doc, isSplit, onSingle, onSplit, onErro
     } catch (error) { onError(error); }
     finally { sync(!root.hidden); }
   });
-  // HUB-H 的「⋯」在顶部工具栏里（不在输入框条），沿用冒泡阶段的点外部收起。
-  doc.addEventListener('click', event => { if ((!root.contains(event.target) && !menu.contains(event.target)) || button.contains(event.target)) close(); });
+  // 点外部收起：用捕获阶段——输入框条会拦下冒泡的点击，「后台」挪进输入框工具行后，点输入框别处也要能收起。
+  doc.addEventListener('click', event => { if ((!root.contains(event.target) && !menu.contains(event.target)) || button.contains(event.target)) close(); }, true);
   doc.addEventListener('keydown', event => {
     if (event.key === 'Escape' && !menu.hidden) { event.preventDefault(); event.stopPropagation(); close(); trigger.focus(); }
     if (event.key === 'Tab') close();

@@ -13,14 +13,14 @@
 .home-recent-row[data-state="waiting"] .home-recent-state { color: var(--warning, #e8780c); }
 .home-recent-meta { flex: none; max-width: 40%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 12px; color: var(--fg-muted); }
 
-.shortcut-help-dialog { width: min(720px, calc(100vw - 48px)); }
+dialog.app-update-dialog.shortcut-help-dialog { width: min(860px, calc(100vw - 48px)); }
 .shortcut-help-dialog .sh-body { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 28px; padding-bottom: 18px; }
 .sh-group h3 { margin: 10px 0 6px; font-size: 13px; font-weight: 600; color: var(--fg-muted); }
 .sh-group dl { margin: 0; }
-.sh-group dl > div { display: flex; flex-direction: column; gap: 3px; padding: 6px 0; border-top: 1px solid var(--border-subtle); }
-.sh-group dt { display: flex; align-items: center; flex-wrap: wrap; gap: 3px; }
+.sh-group dl > div { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 5px 0; border-top: 1px solid var(--border-subtle); }
+.sh-group dt { display: flex; align-items: center; flex-wrap: wrap; gap: 3px; flex: none; max-width: 60%; }
 .sh-group dt i { font-style: normal; font-size: 12px; color: var(--fg-muted); }
-.sh-group dd { margin: 0; font-size: 13px; color: var(--fg-strong); }
+.sh-group dd { margin: 0; font-size: 13px; color: var(--fg-strong); text-align: right; min-width: 0; }
 .sh-group kbd { padding: 1px 6px; border: 1px solid var(--border-subtle); border-radius: 5px; background: var(--surface-canvas); color: var(--fg-strong); font: inherit; font-size: 12px; }
 .attention-jump { margin-left: 8px; padding: 1px 10px; border: 0; border-radius: 999px; background: var(--brand-tint); color: var(--brand); font: inherit; font-size: 12px; line-height: 20px; cursor: pointer; white-space: nowrap; }
 .attention-jump:hover { background: var(--brand); color: var(--brand-ink, #fff); }

@@ -70,8 +70,8 @@ test('运行方式：默认对后台功能仍排除 serve；codeagentLiteFeature
     // 只有标记、没选 serve：仍是 PTY。
     assert.equal(runMode.usesServeRuntime('codeagent', { purpose, codeagentLiteFeature: true }), false, purpose);
   }
-  // 恢复选择器、组队、会议室会话不受 Lite 标记影响。
-  for (const extra of [{ resumePicker: true }, { teamId: 't' }, { teamRole: 'member' }, { meetingId: 'm' }]) {
+  // 恢复选择器和带守卫的组队成员使用终端。
+  for (const extra of [{ resumePicker: true }, { teamId: 't' }, { teamRole: 'member' }]) {
     assert.equal(runMode.usesServeRuntime('codeagent', { purpose: 'company-assistant', codeagentRunMode: 'serve', codeagentLiteFeature: true, ...extra }), false);
   }
   assert.equal(runMode.usesServeRuntime('claude', { codeagentRunMode: 'serve', codeagentLiteFeature: true }), false);
@@ -87,7 +87,7 @@ test('功能选型：PPT 页以外的会话功能都可选 Lite（PPT 页的不�
     assert.ok(f.kinds.includes('codeagent') && f.kinds.includes('codeagent-lite') === !ppt, id);
   }
   for (const id of ['help', 'pptMap', 'progress']) assert.ok(!choice.FEATURES.find(x => x.id === id).kinds.includes('codeagent-lite'), id);
-  assert.equal(choice.LABELS['codeagent-lite'], 'CodeAgent-Lite（省内存）');
+  assert.equal(choice.LABELS['codeagent-lite'], '卡片模式');
 });
 
 test('功能选型：没选时与原 CodeAgent 完全一致（同一 kind、同一 opts 对象）', t => {
@@ -158,7 +158,7 @@ test('模型目录：Lite 紧跟 CodeAgent，可用性、默认模型与模型�
   assert.equal(lite.available, base.available);
   assert.equal(lite.defaultModel, base.defaultModel);
   assert.deepEqual(lite.models, base.models);
-  assert.equal(lite.label, 'CodeAgent-Lite（省内存）');
+  assert.equal(lite.label, '卡片模式');
 });
 
 test('会议：选 Lite 时引擎标签为 CodeAgent-Lite，建的是 codeagent + serve 会话', t => {
@@ -169,7 +169,7 @@ test('会议：选 Lite 时引擎标签为 CodeAgent-Lite，建的是 codeagent 
   choice.resolve = (d, id, o) => original(d, id, { ...o, backends });
   t.after(() => { choice.resolve = original; });
   const picked = MeetingCompanion.prototype.engineFor.call({ a: { deps: { dataDir: dir } }, deps: {} }, { id: 'm' });
-  assert.equal(picked.label, 'CodeAgent-Lite');
+  assert.equal(picked.label, '卡片模式');
   assert.equal(picked.harness, 'codeagent-lite');
   const chosen = choice.session(dir, 'meeting', picked.harness, { id: 'x', purpose: 'company-assistant' }, { backends });
   assert.equal(chosen.kind, 'codeagent');
@@ -231,51 +231,43 @@ test('会话构建、持久化与恢复：Lite 标记随 serve 会话保存，�
   assert.equal('codeagentLiteFeature' in plain, false);
 });
 
-test('显示名：serve 会话显示 CodeAgent-Lite，不再出现旧试点名', () => {
+test('显示名：卡片和终端模式都有中英文名称', () => {
   const { nativeUiLabel } = require('../core/native-ui-labels');
-  assert.equal(nativeUiLabel({ kind: 'codeagent', runtimeBackend: 'acp', codeagentRunMode: 'serve' }), 'CodeAgent-Lite');
+  assert.equal(nativeUiLabel({ kind: 'codeagent', runtimeBackend: 'acp', codeagentRunMode: 'serve' }), '卡片模式');
   const html = read('renderer/index.html');
-  assert.match(html, /<option value="serve">轻量共享（CodeAgent-Lite）<\/option>/);
+  assert.match(html, /<option value="serve">卡片模式<\/option>/);
+  assert.match(html, /<option value="pty">终端模式（PTY）<\/option>/);
+  const english = JSON.parse(read('core/i18n/locales/en/shell.json'));
+  assert.equal(english['卡片模式'], 'Card mode');
+  assert.equal(english['终端模式（PTY）'], 'Terminal mode (PTY)');
   const js = read('renderer/workspace-controller.js');
-  // CodeAgent 的运行方式说明改叫轻量共享；Claude / DSH 卡片试点保持原「ACP 试点」说明。
-  assert.match(js, /'轻量共享（CodeAgent-Lite）：平时看卡片/);
+  assert.match(js, /'卡片模式：多个会话共用一个后台进程/);
   assert.match(js, /\? `ACP 试点：平时看卡片，点「后台」时同一会话切到真实终端/);
   assert.equal((js.match(/ACP 试点/g) || []).length, 1);
-  // Lite 的底栏摘要不拼思考强度，配置说明不提模型菜单。
-  assert.match(js, /const effortTag = EFFORT_PICKER && !\(selectedKind === 'codeagent' && codeagentLite\)/);
-  assert.match(js, /if \(selectedKind === 'codeagent' && codeagentLite\) lines\.push\(modelTouchedByUser\r?\n\s*\? '新会话直接用所选模型，不经过模型菜单。'/);
+  assert.match(js, /if \(codeagentCardMode\(\)\) lines\.push\(modelTouchedByUser/);
 });
 
-test('启动中心：Lite 按钮紧跟 CodeAgent；选中时提交 codeagent + serve、不带思考强度、隐藏运行方式、单独记住入口', () => {
+test('启动中心：只有一个 CodeAgent 入口，默认卡片并允许切换运行方式', () => {
   const html = read('renderer/index.html');
-  const ca = html.indexOf('data-kind="codeagent"'), lite = html.indexOf('data-kind="codeagent-lite"');
-  assert.ok(ca > 0 && lite > ca, 'Lite 按钮在 CodeAgent 之后');
-  assert.match(html, /data-kind="codeagent-lite"[^>]*>.*CodeAgent-Lite · 省内存<\/button>/);
+  assert.equal((html.match(/class="new-session-option" data-kind="codeagent"/g) || []).length, 1);
+  assert.doesNotMatch(html, /class="new-session-option" data-kind="codeagent-lite"/);
   const js = read('renderer/workspace-controller.js');
-  assert.match(js, /'codeagent-lite': 'CodeAgent-Lite · 省内存'/);
-  assert.match(js, /const isCodeagentPanelKind = kind => kind === 'codeagent' \|\| kind === 'codeagent-lite';/);
-  // 选中 Lite 时 selectedKind 仍为 codeagent：账号、号池、模型目录、权限、安装检测全部共用同一套分支。
-  assert.match(js, /selectedKind = codeagentLite \? 'codeagent' : key;/);
-  assert.match(js, /if \(selectedKind === 'codeagent' && codeagentLite\) \{ opts\.codeagentRunMode = 'serve'; delete opts\.effort; \}/);
-  assert.match(js, /showEffort = EFFORT_KINDS\.has\(selectedKind\) && EFFORT_PICKER && !\(selectedKind === 'codeagent' && codeagentLite\)/);
-  assert.match(js, /if \(selectedKind === 'codeagent' && codeagentLite\) \{\r?\n\s*\/\/[^\n]*\r?\n\s*field\.hidden = true;/);
-  assert.match(js, /rememberKind\(launchKindKey\(\)\)/);
-  assert.match(js, /const EFFORT_KINDS = new Set\(\['claude', 'codex', 'deepseek', 'codeagent', 'deepseek-claude'\]\);/);
-  assert.match(js, /if \(button && lite && button\.nextElementSibling !== lite\) button\.after\(lite\);/);
-  assert.match(read('renderer/launch-config-layout.js'), /lastCtx\?\.kind === 'codeagent' \|\| lastCtx\?\.kind === 'codeagent-lite'/);
+  assert.match(js, /let codeagentRunMode = 'serve'/);
+  assert.match(js, /opts\.codeagentRunMode = effectiveCodeagentRunMode\(\)/);
+  assert.match(js, /rememberKind\(selectedKind\)/);
 });
 
-test('启动中心默认：没有记住过 Lite 时默认仍是 CodeAgent；用过 Lite 后回到 Lite', () => {
+test('启动中心默认：旧的卡片磁贴记录映射到统一的 CodeAgent 入口', () => {
   const store = new Map();
   global.localStorage = { getItem: k => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)) };
   try {
     delete require.cache[require.resolve('../renderer/codeagent-preference')];
     const pref = require('../renderer/codeagent-preference');
-    const valid = ['claude', 'codeagent', 'codeagent-lite'];
+    const valid = ['claude', 'codeagent'];
     const first = pref.preferredKind(valid);
     assert.notEqual(first, 'codeagent-lite');
     pref.rememberKind('codeagent-lite');
-    assert.equal(pref.preferredKind(valid), 'codeagent-lite');
+    assert.equal(pref.preferredKind(valid), 'codeagent');
     pref.rememberKind('codeagent');
     assert.equal(pref.preferredKind(valid), 'codeagent');
   } finally { delete global.localStorage; }

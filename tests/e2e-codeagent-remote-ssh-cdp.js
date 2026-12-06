@@ -199,7 +199,8 @@ async function main() {
         await cdp.eval('window.WorkspaceController?.openNewSessionModal?.({})');
         await until('document.querySelector("#new-session-submit")?.getBoundingClientRect().width > 0', 'launcher', 20000);
         await sleep(800);
-        await click('.new-session-option[data-kind="codeagent-lite"]');
+        await click('.new-session-option[data-kind="codeagent"]');
+        await until('document.getElementById("new-session-run-mode")?.value === "serve"', 'default Card mode');
         await sleep(600);
         const ids = await cdp.eval(`(async()=>{const l=await require('electron').ipcRenderer.invoke('get-sessions');return (Array.isArray(l)?l:l.sessions||[]).map(s=>s.id);})()`);
         await click('#new-session-submit');
@@ -323,7 +324,8 @@ async function main() {
     await cdp.eval('window.WorkspaceController?.openNewSessionModal?.({})');
     await until('document.querySelector("#new-session-submit")?.getBoundingClientRect().width > 0', 'launcher', 20000);
     await sleep(800);
-    await click('.new-session-option[data-kind="codeagent-lite"]');
+    await click('.new-session-option[data-kind="codeagent"]');
+    await until('document.getElementById("new-session-run-mode")?.value === "serve"', 'default Card mode');
     await sleep(600);
     const before = await cdp.eval(`(async()=>{const l=await require('electron').ipcRenderer.invoke('get-sessions');return (Array.isArray(l)?l:l.sessions||[]).map(s=>s.id);})()`);
     await click('#new-session-submit');

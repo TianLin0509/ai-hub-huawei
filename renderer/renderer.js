@@ -1230,7 +1230,7 @@ const lowOverheadStore = lowOverheadUi.createLowOverheadStore({
   subscribe: fn => ipcRenderer.on('low-overhead:changed', (_event, payload) => fn(payload)),
 });
 const lowOverheadTerminalTuner = lowOverheadUi.createTerminalTuner({ getTierPolicy: () => lowOverheadStore.tierPolicy() });
-window.__hubLowOverhead = lowOverheadStore;   // 启动中心（workspace-controller.js，L2）读它决定 CodeAgent 新会话默认走卡片
+window.__hubLowOverhead = lowOverheadStore;
 // 会话侧栏 A 版只在公司版外壳里开（非公司版、单测仍是原侧栏）。
 const sidebarV3On = require('../core/distribution').target === 'company';
 // 手动归档（2026-11-28）：默认不自动归档；侧栏底部「一键归档」按时长和准则归。
@@ -1673,7 +1673,7 @@ function showDormantResumePlaceholder(session, error = null, { checking = false,
   title.textContent = timedOut ? '唤醒没有完成' : error ? '会话唤醒失败' : switching ? '正在切换到终端方式…' : checking ? '正在检查会话…' : '正在唤醒会话…';
   const detail = document.createElement('span');
   detail.textContent = error || timedOut ? 'ⓘ'
-    : `${session.title || 'Session'} · ${switching ? 'CodeAgent 轻享服务暂不可用，正在改用终端方式继续' : checking ? '正在确认会话可用' : '正在恢复原生 CLI 与历史上下文'}`;
+    : `${session.title || 'Session'} · ${switching ? '卡片模式暂不可用，正在改用终端方式继续' : checking ? '正在确认会话可用' : '正在恢复原生 CLI 与历史上下文'}`;
   if (error || timedOut) {
     detail.title = error ? String(error.message || error)
       : '原唤醒可能仍在进行，结束前不能重试。可以先查看历史，或在原目录新建会话（不继承对话内容）。';
@@ -2308,17 +2308,14 @@ let _sessionExportStatus = null;
 const sessionExportStatus = () => _sessionExportStatus || (_sessionExportStatus = require('./session-export-status').createSessionExportStatus({
   document, openFolder: filePath => ipcRenderer.invoke('show-in-folder', filePath),
 }));
-require('./toolbar-more').initToolbarMore({
-  document,
-  zoom: delta => applyZoom(delta === 0 ? 0 : currentZoom + delta),
-  exportConversation: {
-    available: () => !currentAppToolbarView() && !!activeSessionId && sessions.has(activeSessionId),
-    run: () => require('./session-export').createSessionExporter({
-      invoke: (channel, payload) => ipcRenderer.invoke(channel, payload),
-      getSession: id => sessions.get(id), toast: showToast,
-    }).run(activeSessionId),
-    // 导出为离线网页（renderer/session-export-html.js）：带思考与工具过程、顶部居中显示进度，完成可打开所在文件夹。
-    runHtml: () => {
+function exportSessionMarkdown(sessionId) {
+  return require('./session-export').createSessionExporter({
+    invoke: (channel, payload) => ipcRenderer.invoke(channel, payload),
+    getSession: id => sessions.get(id), toast: showToast,
+  }).run(sessionId);
+}
+// 导出为离线网页（renderer/session-export-html.js）：带思考与工具过程、顶部居中显示进度，完成可打开所在文件夹。
+function exportSessionHtml(sessionId) {
       const exportStatus = sessionExportStatus();
       // 上一次还在导出：进度条本来就在显示，不再覆写它的文字。
       if (exportStatus.busy) return null;
@@ -2331,8 +2328,20 @@ require('./toolbar-more').initToolbarMore({
           session.claudeProfile, session.claudeProfileLabel, session.codexProfile, session.codexProfileLabel, require('os').userInfo().username]
           .filter(value => typeof value === 'string'),
         homeDirs: [require('os').homedir()],
-      }).run(activeSessionId, { format: 'html' });
-    },
+      }).run(sessionId, { format: 'html' });
+}
+// 2026-12-06 会话标题栏去掉「⋯」后，导出入口在侧栏会话右键菜单里（renderer/context-menus.js 调这里）。
+// 「⋯ 更多操作」在 HUB-H 里所有页面都不再显示（非会话页本来就由 hw-shell.css 隐藏）；放大 / 缩小 / 重置缩放用 Ctrl + = / − / 0 或 Ctrl + 滚轮，
+// 显示预设和卡片宽度在左下「主题」弹层里。
+window.__exportSession = (sessionId, format) => (sessions.has(sessionId)
+  ? (format === 'html' ? exportSessionHtml(sessionId) : exportSessionMarkdown(sessionId)) : null);
+require('./toolbar-more').initToolbarMore({
+  document,
+  zoom: delta => applyZoom(delta === 0 ? 0 : currentZoom + delta),
+  exportConversation: {
+    available: () => !currentAppToolbarView() && !!activeSessionId && sessions.has(activeSessionId),
+    run: () => exportSessionMarkdown(activeSessionId),
+    runHtml: () => exportSessionHtml(activeSessionId),
   },
 });
 const backstageButton = document.getElementById('btn-backstage');
@@ -2701,31 +2710,87 @@ function paintAppToolbarForSession(sessionId, session, cached) {
   paintCrumbModelRoute(session);
   paintCrumbBridge(sessionId);
 
-  const closeBtn = document.createElement('button');
-  closeBtn.className = 'btn-close-session';
-  const closeLabel = supportsRecoverableSessionKind(session) ? '关闭并休眠' : '关闭';
-  closeBtn.title = `${closeLabel}（Ctrl+W）`;
-  closeBtn.setAttribute('aria-label', closeLabel);
-  closeBtn.innerHTML = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none"/></svg>';
-  closeBtn.addEventListener('click', () => { void closeSessionAsSleep(sessionId); });
-
+  // 「问一下」「后台」「文件夹」挪到输入框下方工具行（dockSessionControls）。动作区留给其他模块按需挂按钮。
   const headerActions = toolbarActionsEl;
   headerActions.replaceChildren();
   headerActions.hidden = false;
-
-  const filesBtn = document.createElement('button');
-  filesBtn.className = 'btn-zoom btn-header-tool btn-file-manager-toggle';
-  filesBtn.dataset.root = session.cwd || '';
-  filesBtn.disabled = !session.cwd;
-  filesBtn.setAttribute('aria-pressed', String(!!(fileManagerPanel && fileManagerPanel.isOpenFor(session.cwd))));
-  filesBtn.setAttribute('aria-label', '打开当前工作目录的文件管理');
-  filesBtn.title = session.cwd ? `文件管理 · ${session.cwd}` : '当前会话没有工作目录';
-  // 图标按钮：文字标签 T2 去掉（面包屑已经把「在哪」说清楚了），只留 28px 图标。
-  filesBtn.innerHTML = '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.8 4.4A1.4 1.4 0 0 1 3.2 3h3l1.3 1.4h5.3a1.4 1.4 0 0 1 1.4 1.4v6a1.4 1.4 0 0 1-1.4 1.4H3.2a1.4 1.4 0 0 1-1.4-1.4Z"/><path d="M5 7.2h6M5 9.5h4"/></svg>';
-  filesBtn.addEventListener('click', () => openSessionFilePanel(session));
-
-  headerActions.append(filesBtn, closeBtn);
   window.__assistantSync?.(session);
+  dockSessionControls(sessionId);
+}
+
+// 「问一下」「后台 ⌄」「文件夹」全局各一个，切会话时搬进当前会话输入框的工具行（「技能」后面），行为不变。
+const composerSessionActions = document.createElement('div');
+composerSessionActions.className = 'composer-session-actions';
+const composerFilesBtn = document.createElement('button');
+composerFilesBtn.type = 'button';
+composerFilesBtn.className = 'btn-zoom composer-files-btn btn-file-manager-toggle';
+composerFilesBtn.innerHTML = '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.8 4.4A1.4 1.4 0 0 1 3.2 3h3l1.3 1.4h5.3a1.4 1.4 0 0 1 1.4 1.4v6a1.4 1.4 0 0 1-1.4 1.4H3.2a1.4 1.4 0 0 1-1.4-1.4Z"/><path d="M5 7.2h6M5 9.5h4"/></svg>';
+function paintComposerFilesBtn(session) {
+  const cwd = String(session && session.cwd || '');
+  composerFilesBtn.dataset.sessionId = session ? session.id : '';
+  composerFilesBtn.dataset.root = cwd;
+  composerFilesBtn.disabled = !cwd;
+  composerFilesBtn.title = cwd ? `文件管理 · ${cwd}` : '当前会话没有工作目录';
+  composerFilesBtn.setAttribute('aria-label', cwd ? '打开当前工作目录的文件管理' : '当前会话没有工作目录');
+  const open = !!(cwd && fileManagerPanel && fileManagerPanel.isOpenFor(cwd));
+  composerFilesBtn.classList.toggle('active', open);
+  composerFilesBtn.setAttribute('aria-pressed', String(open));
+}
+composerFilesBtn.addEventListener('click', () => {
+  const session = sessions.get(composerFilesBtn.dataset.sessionId || '');
+  if (!session || !session.cwd) return;
+  // 点下去先有可见变化；面板打开或收起后由文件管理的 syncToggleButtons 落到最终按下态。
+  composerFilesBtn.classList.add('is-busy');
+  Promise.resolve().then(() => openSessionFilePanel(session))
+    .catch(error => showToast(`文件管理打开失败：${String(error && error.message || error)}`, 'error'))
+    .finally(() => { composerFilesBtn.classList.remove('is-busy'); paintComposerFilesBtn(sessions.get(session.id) || session); });
+});
+// 工具行放不下时（如文件管理一开主区变窄），「问一下」「后台」收成只有图标，免得挤出横向滚动。
+function fitComposerSessionActions() {
+  const row = composerSessionActions.parentNode;
+  if (!row || !row.isConnected) return;
+  composerSessionActions.classList.remove('is-compact');
+  if (row.scrollWidth > row.clientWidth + 1) composerSessionActions.classList.add('is-compact');
+}
+const composerRowObserver = typeof ResizeObserver === 'function' ? new ResizeObserver(() => fitComposerSessionActions()) : null;
+let composerObservedRow = null;
+const dockedControls = new Map();
+function dockedControl(key, selector) {
+  const found = document.querySelector(selector);
+  if (found) dockedControls.set(key, found);
+  return dockedControls.get(key) || null;
+}
+// 「后台」原来在顶栏的位置：聚焦的窗格没有输入框（只读、群聊成员等）时放回这里，不让它跟着别的窗格的输入框走。
+const backstageHome = (() => { const el = document.getElementById('backstage-control'); return el ? { parent: el.parentNode, next: el.nextSibling } : null; })();
+// 「问一下」「排障反馈」各自只在顶栏动作区有子节点增减时才重新判断显隐；动作区现在常是空的，清空它不产生变化记录，
+// 所以切会话、搬按钮后主动让它们按当前聚焦的会话再判断一次（显隐、旧会话的抽屉收起）。
+function syncSessionActionModules() {
+  const visible = !!(sessionSplit?.focusedId() || activeSessionId) && !currentAppToolbarView();
+  try { window.__askAsideUi?.sync(visible); } catch (error) { console.warn('[ask-aside] sync failed:', error && error.message); }
+  try { window.__troubleshootFeedbackUi?.sync(visible); } catch (error) { console.warn('[troubleshoot-feedback] sync failed:', error && error.message); }
+}
+function dockSessionControls(sessionId) {
+  const bar = [...document.querySelectorAll('.floating-input-bar')].find(el => el.dataset.sessionId === sessionId && el.isConnected);
+  const tuning = bar && bar.querySelector('.composer-tuning-controls');
+  if (!tuning) {
+    // 聚焦的会话没有输入框：工具行整组摘下（文件夹不能再指向别的会话），「后台」回顶栏原位，「问一下」由它自己的模块挂回顶栏。
+    const backstage = dockedControl('backstage', '#backstage-control');
+    if (backstage && backstageHome?.parent && backstage.parentNode !== backstageHome.parent) {
+      backstageHome.parent.insertBefore(backstage, backstageHome.next && backstageHome.next.parentNode === backstageHome.parent ? backstageHome.next : null);
+    }
+    composerSessionActions.remove();
+    paintComposerFilesBtn(null);
+    syncSessionActionModules();
+    return;
+  }
+  if (composerSessionActions.parentNode !== tuning) tuning.append(composerSessionActions);
+  // 记住元素本身：切会话时旧输入框整块被清掉，元素跟着脱离文档，再用 querySelector 就找不到了。
+  const controls = [window.__askAsideUi?.button || dockedControl('ask', '.ask-entry'), dockedControl('backstage', '#backstage-control'), composerFilesBtn].filter(Boolean);
+  controls.forEach((el, i) => { if (composerSessionActions.children[i] !== el) composerSessionActions.insertBefore(el, composerSessionActions.children[i] || null); });
+  paintComposerFilesBtn(sessions.get(sessionId));
+  if (composerRowObserver && composerObservedRow !== tuning) { composerRowObserver.disconnect(); composerRowObserver.observe(tuning); composerObservedRow = tuning; }
+  syncSessionActionModules();
+  fitComposerSessionActions();
 }
 
 // 公司版：标题栏写这个会话的模型、线路和号（renderer/company-route-view.js），例如「GLM-5.2-WX · 公司模型 · 号 2」。
@@ -4787,9 +4852,19 @@ function rememberBackstageLayoutForSession(sessionId, layout) {
     backstageLayoutMemory.writeBackstageLayouts(localStorage, backstageLayoutBySession);
   }
 }
+// 公司助理和各功能开的会话（会话栏「助理」页签里列的那些，2026-12-06）：从任何入口点进来都先是卡片视图。
+// 用户这次切到后台只管这一次查看，不像普通会话那样记成下次的默认（「查看后台」跳转会记一笔，以前因此每次都进后台）。
+function isFeatureSessionForView(session) {
+  if (!session) return false;
+  const teamIds = window.__teamUi?.memberIdSet?.(sessions, meetings);
+  return require('./session-background-tasks').isFeatureSession(session, { isTeamMember: item => !!teamIds?.has?.(item.id) });
+}
+function rememberedBackstageLayout(sessionId) {
+  return isFeatureSessionForView(sessions.get(sessionId)) ? 'card' : backstageLayoutMemory.backstageLayoutFor(backstageLayoutBySession, sessionId);
+}
 function selectionViewModeForSession(sessionId, session) {
   const cardCapable = !!session && session.kind !== 'powershell';
-  if (cardCapable && backstageLayoutMemory.backstageLayoutFor(backstageLayoutBySession, sessionId) === 'pty') return 'pty';
+  if (cardCapable && rememberedBackstageLayout(sessionId) === 'pty') return 'pty';
   return selectionViewModeFor(cardViewSessions, sessionId, { cardCapable });
 }
 // 切回一个上次停在「左右并排」的会话：等它的终端就绪后重新并排（最多等约 6 秒；期间用户切走或改了布局就不动）。
@@ -4799,7 +4874,7 @@ let _backstageRestorePending = null;
 function restoreBackstageLayout(sessionId, attempt = 0) {
   clearTimeout(_backstageRestoreTimer); _backstageRestoreTimer = null;
   if (_backstageRestorePending && _backstageRestorePending !== sessionId) _backstageRestorePending = null;
-  if (backstageLayoutMemory.backstageLayoutFor(backstageLayoutBySession, sessionId) !== 'split') { _backstageRestorePending = null; return; }
+  if (rememberedBackstageLayout(sessionId) !== 'split') { _backstageRestorePending = null; return; }
   if (!sessionSplit || activeSessionId !== sessionId || currentAppToolbarView() || sessionSplit.isBackstage() || sessionSplit.layout?.() === 'two') return;
   const session = sessions.get(sessionId);
   const ready = session && session.status !== 'dormant' && terminalCache.has(sessionId);
@@ -5340,8 +5415,9 @@ function sessionStageCovered() {
   const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
   return !!hit && !stage.contains(hit) && !!hit.closest('[class*="-page"]');
 }
+// 捕获阶段：「后台」2026-12-06 起在输入框下方工具行里，输入框条在冒泡阶段拦下了点击（stopPropagation），冒泡监听收不到。
 document.addEventListener('click', (e) => {
-  const btn = e.target.closest('#btn-backstage');
+  const btn = e.target.closest?.('#btn-backstage');
   if (btn && !btn.hidden && sessionSplit?.isBackstage()) {
     sessionSplit.leaveBackstage(); syncBackstageButton(); rememberBackstageLayoutForSession(activeSessionId, 'card'); return;
   }
@@ -5366,7 +5442,7 @@ document.addEventListener('click', (e) => {
   } else if (btn) {
     noteBackstageOpen(activeSessionId, { ignored: btn.hidden ? 'button-hidden' : !activeSessionId ? 'no-session' : `page:${currentAppToolbarView()}` });
   }
-});
+}, true);
 // 点「后台」的回执（2026-10-19 用户公司真机 v2.1.15：后台打不开，隔离实例复现不出）：写进窗口事件日志
 // （<数据目录>/logs/window-events.log，远程直查能读到），1.5 秒后记终端层是不是真的在屏幕上、有没有内容。
 // 只在用户点「后台」时记，不含终端里的文字。
@@ -5417,7 +5493,7 @@ document.addEventListener('click', (e) => {
 // 详见 styles/card-view.css 里 .msg-overlay 的注释。
 const FLOATING_BAR_OVERLAY_STRIPS = ['wake-status-strip'];
 function measureFloatingBarVisualHeight(bar) {
-  if (!bar || bar.classList.contains('composer-is-collapsed')) return 0;
+  if (!bar) return 0;
   const barRect = bar.getBoundingClientRect();
   let top = barRect.top;
   let bottom = barRect.bottom;
@@ -6590,7 +6666,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
   const composerRail = document.createElement('div');
   composerRail.className = 'composer-rail';
   composerRail.append(
-    attachBtn, modelChip, thinkingChip, speedChip,
+    modelChip, thinkingChip, speedChip,
     railSpacer, contextBudget.element, sendHint, stopBtn, sendBtn,
   );
 
@@ -6606,7 +6682,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
   secondaryActions.append(bridgeToolbar);
   const tuningControls = document.createElement('div');
   tuningControls.className = 'composer-tuning-controls';
-  tuningControls.append(attachBtn, secondaryActions, composerAgentTag, modelChip, actualModelLabel, thinkingChip, speedChip);
+  tuningControls.append(secondaryActions, composerAgentTag, modelChip, actualModelLabel, thinkingChip, speedChip);
   const codeagentSkills = require('./composer-codeagent-skills').mountCodeAgentSkillPicker({
     document, window, input: inputBox, host: tuningControls, before: speedChip, sessionId,
     getSession: () => sessions.get(sessionId), ipcRenderer,
@@ -6657,25 +6733,12 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
   // 工具条放不下时按级别让位（先收「Enter 发送」提示，再收紧，最后换行），不出横向滚动条、不截字。
   // 级别变了让输入框高度偏好（composer-size，下方挂载）按新级别重算整栏高度；回调在下一帧才跑，那时它已挂好。
   bar._composerFit = require('./composer-fit').mountComposerFit({ window, composer, tuningControls, rail: composerRail, onChange: () => composerSize.apply() });
-  const composerTools = require('./composer-tools-menu').mountComposerToolsMenu({composer, tuningControls, bridgeToolbar});
+  const composerTools = require('./composer-tools-menu').mountComposerToolsMenu({composer, tuningControls, bridgeToolbar, attach: attachBtn});
   const composerScene = require('./composer-scene').mountComposerSceneChip({ composer, tuningControls, before: modelChip,
     sessionId, getSession: () => sessions.get(sessionId), ipcRenderer,
     onSwitch: (sceneId, { fresh }) => switchSessionScene(sessionId, sceneId, inputBox, { fresh }) });
-  const voiceInput = require('./voice-input').attachVoiceInput({
-    input: inputBox, rail: composerRail, getStatusHost: () => statusRow,
-    getTarget: () => ({ id: sessionId, project: sessions.get(sessionId)?.cwd || '' }),
-    isActive: () => (sessionSplit?.focusedId() || activeSessionId) === sessionId,
-  });
-  const promptPolish = require('./prompt-polish').attachPromptPolish({
-    input: inputBox, rail: composerRail, before: sendBtn, ipcRenderer,
-    getTarget: () => ({ id: sessionId }),
-    isActive: () => (sessionSplit?.focusedId() || activeSessionId) === sessionId && inputBox.getClientRects().length > 0,
-    writeText: text => {
-      restoreComposerText(sessionId, inputBox, text);
-      saveFloatingInputDraft(sessionId, inputBox);
-      placeCaretAtContenteditableEnd(inputBox);
-    },
-  });
+  // 会话输入框工具条右侧只留发送 / 停止（照本地 AI Hub）：语音输入、整理 Prompt 及其 Agent 入口、
+  // 收起输入框都不挂；展开大输入框也已从 composer-size 去掉（2026-12-06 用户要求）。群聊输入框仍挂语音与整理（meeting-room.js）。
 
   // 拖拽落区：拖进来的文件按绝对路径写进文本框。走的是粘贴文件那条
   // 多文件换行分隔，缩放附件的标签在发送时展开成副本路径。
@@ -6720,8 +6783,6 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
   contentStack.append(nativeControls.element, ptyAttention.element, composer);
   bar.append(contentStack);
   bar.classList.add('visible');
-  require('./composer-collapse').mountComposerCollapse({ document, host: bar, before: sendBtn, input: inputBox,
-    onResize: () => { refitActiveTerminalFromPreview(); sessionSplit?.secondary()?.resize(); } });
 
   // composer 上所有随会话状态变化的东西都在这里画完一遍：状态行、快捷答复、
   // 底栏三个 chip、预算环、发送/停止。updateFloatingBarState 与每秒一次的
@@ -6946,16 +7007,8 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
   // header 和输入栏让位。这两个值以前写死 43px/60px，而输入栏随任务预设 chips、
   // 预设预览、输入框增高能长到 220px —— 超出 60px 的部分就被卡片层盖住且点不到，
   // 用户看到的就是"卡片视图下输入框只剩两行"。这里把实测高度写回 CSS 变量。
-  const composerSize = require('./composer-size').mountComposerSize({ document, window, storage: localStorage,
-    host: bar, input: inputBox, before: sendBtn,
-    readText: () => readContenteditablePlainText(inputBox),
-    writeText: text => {
-      restoreComposerText(sessionId, inputBox, text);
-      saveFloatingInputDraft(sessionId, inputBox);
-      inputBox.dispatchEvent(new Event('input', { bubbles: true }));
-    },
-    onSend: () => sendBtn.click(),
-  });
+  // 顶边拖拽调高输入框：输入框固定高度、内部滚动，这是唯一的调高入口，所以保留。
+  const composerSize = require('./composer-size').mountComposerSize({ document, window, storage: localStorage, host: bar, input: inputBox });
   const chromeObserver = observeTerminalPanelChrome(panel, bar);
 
   // paste-sensitive TUI（claude/gemini/codex 等 9 家 AI CLI）会把紧贴到达的字符
@@ -7575,6 +7628,8 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
     updateCodexFollowBottomFromUserScroll(sessionId, cached);
   }, { passive: false });
 
+  // 输入框建好后把「问一下」「后台」「文件夹」搬进来（只给当前聚焦的会话；顶栏先画、输入框后建）。
+  queueMicrotask(() => { if ((sessionSplit?.focusedId() || activeSessionId) === sessionId && !currentAppToolbarView()) dockSessionControls(sessionId); });
   bar.addEventListener('click', (e) => e.stopPropagation());
   bar.addEventListener('mousedown', (e) => e.stopPropagation());
 
@@ -7586,7 +7641,6 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
       if (inputBox.getClientRects().length) saveFloatingInputDraft(sessionId, inputBox);
       composerSize.dispose();
       bar._composerFit?.dispose();
-      voiceInput.dispose();
       composerTools.dispose();
       composerScene.dispose();
       codexControls.dispose?.();
@@ -7594,7 +7648,6 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
       slashPicker?.dispose();
       claudeAccountChip.dispose();
       codexAccountChip.dispose();
-      promptPolish.dispose();
       ptyAttention.dispose();
       if (chromeObserver) chromeObserver.disconnect();
       // 输入栏拆掉后变量必须归零，否则卡片层会一直给一条不存在的栏留空白。

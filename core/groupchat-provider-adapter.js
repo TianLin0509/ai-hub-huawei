@@ -13,9 +13,10 @@ class GroupChatProviderAdapter {
     this.kind = kind || 'unknown';
     this.nativeOnly = options.nativeOnly === true;
     this.family = normalizeProviderFamily(kind);
-    this.nativeSource = require('./acp-profiles').isAcpKind(kind) ? 'acp' : 'codex-app-server';
+    this.codeagentCard = this.nativeOnly && options.codeagentCard === true;
+    this.nativeSource = this.codeagentCard || require('./acp-profiles').isAcpKind(kind) ? 'acp' : 'codex-app-server';
     // ACP 类 kind 跑在终端里（DSH CLI、千问 CLI 等）时，回合事件来源是 provider-cli / qwen-cli，同样是权威信号。
-    this.nativeSources = this.nativeSource === 'acp' ? ACP_FINAL_SOURCES : new Set([this.nativeSource]);
+    this.nativeSources = this.nativeSource === 'acp' && !this.codeagentCard ? ACP_FINAL_SOURCES : new Set([this.nativeSource]);
   }
 
   match(attempt, event, options = {}) {
@@ -35,7 +36,7 @@ class GroupChatProviderAdapter {
     const identity = this.match(attempt, event);
     if (!identity.ok) return { accepted: false, reason: identity.reason, identity };
     const source = event.signalSource || '';
-    if (attempt && !isAuthoritativeFinalSignal(this.kind, source)) {
+    if (attempt && !this.codeagentCard && !isAuthoritativeFinalSignal(this.kind, source)) {
       return { accepted: false, reason: 'non_final_signal', identity };
     }
     const text = String(event.text || '').trim();

@@ -71,7 +71,7 @@ async function main() {
     })()`);
     await until("!!document.querySelector('.turn-render-error')", 'render fallback');
     const rendered = await c.eval("document.querySelector('#msg-overlay').textContent");
-    assert.match(rendered, /原始记录仍保留/); assert.match(rendered, /这条消息没有正文/); assert.match(rendered, /下一条回答继续显示/);
+    assert.match(rendered, /原始记录仍保留/); assert.match(rendered, /这一轮没有输出文字/); assert.match(rendered, /下一条回答继续显示/);
     await shot('03-card-fallback');
     await c.eval(`(() => { marked.parse = window.__zMarkedParse;
       mountSessionTurnCard('rsi-z-history', { id: 'z-broken', role: 'assistant', text: '渲染异常示例：这段原文仍然可见。', kind: 'codeagent' }); return true; })()`);

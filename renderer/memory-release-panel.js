@@ -68,7 +68,11 @@ function attachMemoryReleasePanel({ document: doc, request, execute, escapeHtml,
     if (panel.hidden) return;
     const anchor = strip.querySelector('.strip-resources') || strip;
     const rect = anchor.getBoundingClientRect();
-    panel.style.left = `${Math.max(8, Math.min(rect.left, doc.documentElement.clientWidth - panel.offsetWidth - 8))}px`;
+    // 不压住左栏底部的头像、主题、设置：左边至少从左栏可见右边缘 + 8px 开始，同时不超出视口右边。
+    const rail = doc.getElementById('scene-rail')?.getBoundingClientRect?.();
+    const minLeft = rail && rail.width > 0 && rail.height > 0 ? Math.max(8, rail.right + 8) : 8;
+    const maxLeft = Math.max(minLeft, doc.documentElement.clientWidth - panel.offsetWidth - 8);
+    panel.style.left = `${Math.min(maxLeft, Math.max(minLeft, rect.left))}px`;
     panel.style.bottom = `${Math.max(8, doc.documentElement.clientHeight - rect.top + 8)}px`;
   }
 

@@ -117,6 +117,7 @@
   <link rel="stylesheet" href="styles/hw-type.css">
   <link rel="stylesheet" href="styles/hw-sweep.css">
   <link rel="stylesheet" href="styles/ask-aside.css">
+  <link rel="stylesheet" href="styles/session-titlebar.css">
   <link rel="stylesheet" href="styles/turn-error-help.css">
   <link rel="stylesheet" href="styles/hub-error-card.css">
   <link rel="stylesheet" href="styles/home-recent.css">
@@ -161,15 +162,9 @@
       <div class="header-overflow-wrap" id="toolbar-more-wrap">
         <button type="button" class="btn-zoom" id="btn-toolbar-more" title="更多操作" aria-label="更多操作" aria-haspopup="true" aria-expanded="false" aria-controls="toolbar-more-menu">⋯</button>
         <div class="header-overflow-menu" id="toolbar-more-menu" hidden>
-          <div id="display-preset-switch" role="group" aria-label="显示预设">
-            <button type="button" data-display-mode="desktop" aria-pressed="true" title="电脑显示预设">电脑</button>
-            <button type="button" data-display-mode="phone" aria-pressed="false" title="手机显示预设 · A 均衡清晰">手机</button>
-            <button type="button" id="btn-display-settings" aria-expanded="false" aria-controls="display-preset-settings" title="调整当前预设的显示参数" aria-label="显示参数">⚙</button>
-          </div>
           <div id="toolbar-more-actions"></div>
         </div>
       </div>
-      <aside id="display-preset-settings" hidden aria-label="显示参数"><strong>电脑显示参数</strong><div class="display-preset-fields"></div><p>两套参数分别保存；切换不改变会话和草稿。</p></aside>
       <div class="backstage-control" id="backstage-control" hidden>
         <button type="button" class="backstage-toggle" id="btn-backstage" aria-pressed="false" title="查看后台输出" hidden><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="3.5" width="15" height="13" rx="2"/><path d="m6 7 3 3-3 3m5 0h3"/></svg><span>后台</span></button>
         <button type="button" id="btn-backstage-menu" aria-label="后台显示方式" aria-haspopup="menu" aria-expanded="false" aria-controls="backstage-menu"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg><span class="backstage-more-dots" aria-hidden="true">⋯</span></button>
@@ -190,6 +185,8 @@
            env(titlebar-area-*)，取不到时回落到 138px 常量。 -->
       <div class="toolbar-window-controls" id="toolbar-window-controls" aria-hidden="true"></div>
     </header>
+    <!-- 显示参数面板：2026-12-06 起由左下「主题」弹层里的 ⚙ 打开，放在工具栏外面，应用页隐藏工具栏子元素时也能打开。 -->
+    <aside id="display-preset-settings" hidden aria-label="显示参数"><strong>电脑显示参数</strong><div class="display-preset-fields"></div><p>两套参数分别保存；切换不改变会话和草稿。</p></aside>
     <!-- 2026-07-19 maintainer · 方案C：全局配额 ticker 常驻顶部（原侧栏 account-usage 面板迁移） -->
     <div id="quota-ticker" class="quota-ticker" style="display:none"></div>
     <div class="app-body" id="app-body">
@@ -235,6 +232,12 @@
           <!-- 内容由 theme-controller.js 按 core/theme-config.js 的清单生成 -->
           <div class="options-theme-picker" id="options-theme-picker" role="radiogroup" aria-label="选择主题"></div>
           <div class="options-theme-note">默认冷白工作室；CLI 终端随冷白主题适配浅色。手动选择会保存。</div>
+          <div class="options-section-label">显示</div>
+          <div id="display-preset-switch" role="group" aria-label="显示预设">
+            <button type="button" data-display-mode="desktop" aria-pressed="true" title="电脑显示预设">电脑</button>
+            <button type="button" data-display-mode="phone" aria-pressed="false" title="手机显示预设 · A 均衡清晰">手机</button>
+            <button type="button" id="btn-display-settings" aria-expanded="false" aria-controls="display-preset-settings" title="调整当前预设的显示参数" aria-label="显示参数">⚙</button>
+          </div>
           <button type="button" id="options-appearance">AI 头像与图标 →</button>
           <button type="button" id="options-boot-splash">开场动画 →</button>
           <button type="button" id="options-home-bg">主页背景 →</button>
@@ -287,7 +290,6 @@
                       <button class="new-session-option" data-kind="opencode" aria-pressed="false" title="开源终端编码 Agent opencode：用 Hub 已有的公司模型 / DeepSeek / 套餐钥匙，或 opencode 自己的配置"><span class="ai-logo logo-opencode"></span>opencode · 终端 Agent</button>
                       <button class="new-session-option" data-kind="hermes" aria-pressed="false" title="NousResearch 开源 Agent 框架 Hermes：用 Hub 已有的公司模型 / DeepSeek / 套餐钥匙，在卡片里对话"><span class="ai-logo logo-hermes"></span>Hermes · Agent 框架</button>
                       <button class="new-session-option" data-kind="codeagent" aria-pressed="false"><span class="ai-logo logo-codeagent"></span>CodeAgent · 公司内网</button>
-                      <button class="new-session-option" data-kind="codeagent-lite" aria-pressed="false" title="轻量共享模式：与 CodeAgent 共用账号与权限，多会话共用一个后台进程，大幅降低内存占用"><span class="ai-logo logo-codeagent"></span>CodeAgent-Lite · 省内存</button>
                       <button class="new-session-option" data-kind="gemini" aria-pressed="false"><span class="ai-logo logo-gemini"></span>Antigravity CLI</button>
                       <button class="new-session-option" data-kind="powershell" aria-pressed="false"><span class="ai-logo logo-powershell"></span>PowerShell</button>
                     </div>
@@ -306,7 +308,7 @@
                       <label class="session-tuning-field caa-account-field" id="new-session-company-account-field" for="new-session-company-account" hidden><span>账号</span><select id="new-session-company-account" data-account-list="1" aria-describedby="new-session-company-account-note" hidden></select><button id="new-session-company-account-choice" class="caa-account-control" type="button" data-select-for="new-session-company-account" aria-label="公司模型账号" aria-haspopup="listbox" aria-expanded="false" aria-describedby="new-session-company-account-note"></button></label>
                       <label class="session-tuning-field session-model-field" id="new-session-model-field" for="new-session-model"><span>模型</span><select id="new-session-model"></select></label>
                       <label class="session-tuning-field" id="new-session-effort-field" for="new-session-effort"><span id="new-session-effort-label">思考强度</span><select id="new-session-effort"></select></label>
-                      <label class="session-tuning-field" id="new-session-run-mode-field" for="new-session-run-mode" hidden><span>运行方式</span><select id="new-session-run-mode" aria-describedby="new-session-run-mode-note"><option value="pty">PTY（默认）</option><option value="serve">轻量共享（CodeAgent-Lite）</option><option value="remote" hidden>远程（SSH，试点）</option></select></label>
+                      <label class="session-tuning-field" id="new-session-run-mode-field" for="new-session-run-mode" hidden><span>运行方式</span><select id="new-session-run-mode" aria-describedby="new-session-run-mode-note"><option value="serve">卡片模式</option><option value="pty">终端模式（PTY）</option><option value="remote" hidden>远程（SSH，试点）</option></select></label>
                       <div class="session-tuning-note" id="new-session-run-mode-note" role="status" hidden></div>
                       <label class="session-tuning-field" id="new-session-codex-tier-field" for="new-session-codex-tier" hidden><span>速度通道</span><select id="new-session-codex-tier"></select></label>
                       <label class="session-tuning-field" id="new-session-mcp-field" for="new-session-mcp" hidden><span>MCP 工具</span><select id="new-session-mcp"></select></label>
@@ -374,6 +376,7 @@
       </div>
       <div class="session-detail-bar"><button type="button" id="btn-session-details" aria-pressed="false">详细信息</button><button type="button" id="btn-running-overview" aria-haspopup="dialog" aria-expanded="false" title="在跑一览：在等你回复、卡住嫌疑、运行中、刚完成的会话（不经过模型）"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h10M4 12h16M4 18h7"/></svg>在跑一览</button><label class="session-model-filter"><select id="session-model-filter" aria-label="侧栏模型" title="按模型筛选"><option value="all">模型</option></select></label><label class="session-project-filter"><select id="session-project-filter" aria-label="侧栏项目" title="按项目筛选"><option value="random">随机</option><option value="all" selected>项目</option></select></label></div><div id="session-project-filter-note" class="session-project-filter-note" role="status" hidden></div>
       <div class="session-range-tabs" role="group" aria-label="会话范围"><button type="button" data-session-days="pinned" aria-pressed="false" title="只显示置顶的会话与群聊">置顶</button><button type="button" data-session-days="all" aria-pressed="true" title="所有未归档的会话；不会自动归档，要收起旧会话请点底部「一键归档」">全部</button><button type="button" data-session-days="web" aria-pressed="false" title="只看 AI 网页会话（ChatGPT、Gemini 等官网）">网页</button><button type="button" id="btn-sidebar-wireless" aria-pressed="false" title="显示无线协作会话">无线</button></div>
+      <div class="sidebar-radar" id="sidebar-radar" role="toolbar" aria-label="会话状态计数（点一下只看这一类）" hidden></div>
       <div class="session-list" id="session-list"></div>
       <div class="web-session-list" id="web-session-list" aria-label="AI 网页会话"></div>
       <section class="sidebar-insights" id="sidebar-insights" aria-label="用量与系统状态">
@@ -394,6 +397,8 @@
         <button class="context-menu-item" data-action="folder-move">移动到目录…</button>
         <button class="context-menu-item" data-action="pin">置顶</button>
         <button class="context-menu-item" data-action="reference" title="复制聊天记录引用，可粘贴到其他会话">引用会话</button>
+        <button class="context-menu-item" data-action="export-md" title="把这段对话导出成 Markdown 文件">导出这段对话</button>
+        <button class="context-menu-item" data-action="export-html" title="导出成离线可看的网页，带思考与工具过程">导出为网页（离线可看）</button>
         <button class="context-menu-item" data-action="schedule" title="到点自动给它发一条预设指令">定时发送…</button>
         <button class="context-menu-item" data-action="restart">重启</button>
         <button class="context-menu-item" data-action="create-child" title="新建一个会话，作为这位负责人的成员">创建子会话…</button>
@@ -941,7 +946,7 @@
       </div>
       <div class="config-modal-body">
         <div id="config-main-view">
-          <p class="config-hint">配置全局代理、通知与显示；账号登录和 AI 接入方式已统一移至左侧「权限」。</p>
+          <p class="config-hint">配置全局代理、通知与显示；账号登录和 AI 接入方式已统一移至左侧「账号」页。</p>
           <div class="config-field config-language-field" data-i18n-skip>
             <label for="cfg-ui-language">界面语言 / Language</label>
             <select id="cfg-ui-language">
@@ -977,7 +982,7 @@
             </div>
             <div class="config-reading-grid">
               <div class="config-field"><label for="cfg-aliyun-metrics-url">指标 URL <span class="config-label-hint">（可选）</span></label><input type="url" id="cfg-aliyun-metrics-url" placeholder="https://server.example.com/metrics" spellcheck="false"></div>
-              <span class="config-reading-note">Bearer Token 已移至「权限 → 服务器监控授权」。</span>
+              <span class="config-reading-note">Bearer Token 已移至左侧「账号」页的「服务器监控授权」。</span>
             </div>
             <div class="config-field"><label for="cfg-operations-restore-root">Checkpoint 恢复目录 <span class="config-label-hint">（可选）</span></label><input type="text" id="cfg-operations-restore-root" placeholder="C:\Workspace\Worktrees" spellcheck="false"></div>
             <p class="config-reading-note">指标 JSON 可返回 <code>storage.totalBytes</code> / <code>usedBytes</code> / <code>usagePct</code>；保存后回到工作台刷新即可验证。</p>
@@ -1003,7 +1008,7 @@
               <label for="cfg-notification-include-preview"><input type="checkbox" id="cfg-notification-include-preview"> 附带回答与成果快递（Card 2.0、HTML 预览及原文件；默认关闭）</label>
             </div>
             <p class="config-notification-status" id="config-notification-status" aria-live="polite"></p>
-            <p class="config-reading-note">首次使用：在「权限 → 飞书 CLI」完成授权，并确保机器人已加入目标会话。测试通知可在保存前直接发送。</p>
+            <p class="config-reading-note">首次使用：在左侧「账号」页的「飞书 CLI」完成授权，并确保机器人已加入目标会话。测试通知可在保存前直接发送。</p>
           </div>
           <div id="cfg-fail-notice-field">
             <label class="config-toggle-row" for="cfg-fail-notice">
@@ -1117,7 +1122,7 @@
               <span><strong>纯离线模式：不向社区同步状态（同时停用社区页）</strong><small>默认关，即匿名参与社区。开启后立即停止同步、也不再拉取榜单，社区页锁定；关闭后恢复。切换立即生效。</small></span>
             </label>
           </details>
-          <button type="button" class="config-btn" id="btn-config-accounts">账号登录与接入配置 → 权限</button>
+          <button type="button" class="config-btn" id="btn-config-accounts">账号登录与接入配置 → 账号页</button>
         </div>
 
         <div class="config-modal-actions">

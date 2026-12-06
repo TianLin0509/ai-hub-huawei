@@ -7,6 +7,14 @@ const MODES = [
   { id: 'keep-launchers', label: '保留快捷方式', hint: '资料按类型收进归档，快捷方式留在桌面' },
   { id: 'all', label: '全部收走', hint: '快捷方式也一起收进归档，桌面清空' },
 ];
+// Raw PowerShell output (base64 -EncodedCommand, CLIXML streams, long stderr) is never shown as-is.
+const RAW_ERROR = /CLIXML|EncodedCommand|<Objs|Command failed:/i;
+function humanizeError(message) {
+  const text = String(message || '').trim();
+  if (!text) return '操作失败，请重试';
+  if (RAW_ERROR.test(text) || text.length > 160) return '暂时读不到桌面文件：系统没有返回可读的原因';
+  return text;
+}
 const ORDER = ['文件夹', '文档', '表格', '演示', 'PDF', '图片', '音视频', '压缩包', '安装包', '代码', '其他', '快捷方式'];
 
 function attachDesktopOrganizerPanel({ document: doc, invoke, escapeHtml: esc, storage = globalThis.localStorage }) {
@@ -16,7 +24,7 @@ function attachDesktopOrganizerPanel({ document: doc, invoke, escapeHtml: esc, s
   panel.id = 'desktop-organizer-panel'; panel.className = 'desktop-organizer-panel'; panel.hidden = true;
   panel.setAttribute('role', 'dialog'); panel.setAttribute('aria-label', '整理电脑桌面');
   doc.body.appendChild(panel);
-  let plan = null, busy = false, done = null, note = '', error = '', arranged = null;
+  let plan = null, busy = false, done = null, note = '', error = '', errorDetail = '', copyState = '', arranged = null;
   let mode = (() => { try { const v = storage && storage.getItem(MODE_KEY); return MODES.some(m => m.id === v) ? v : 'keep-launchers'; } catch { return 'keep-launchers'; } })();
 
   const pickedBy = id => item => id === 'all' || item.kind !== '启动入口';
@@ -39,7 +47,19 @@ function attachDesktopOrganizerPanel({ document: doc, invoke, escapeHtml: esc, s
         + (failed.length ? `<div class="do-line warn">没有收走 ${failed.length} 项：${esc(failed.map(row => `${row.name}（${row.error}）`).join('；'))}</div>` : '')
         + '</div>';
     }
-    if (!plan) return `<div class="do-empty">${busy ? '正在读取桌面…' : esc(error || '')}</div>`;
+    if (!plan && !busy && error) {
+      const cut = error.indexOf('：');
+      const title = cut > 0 ? error.slice(0, cut) : '这一步没有完成';
+      const reason = cut > 0 ? error.slice(cut + 1) : error;
+      return `<div class="do-error" role="alert"><div class="do-error-title">${esc(title)}</div>`
+        + `<div class="do-line">原因：${esc(reason)}</div>`
+        + '<div class="do-line">可以先点「重试」；仍然不行，点「复制详情」发给维护者排查。</div>'
+        + `<div class="do-error-actions"><button type="button" class="do-primary" data-do="scan">重试</button>`
+        + `<button type="button" class="do-secondary" data-do="copy-detail">${copyState === 'ok' ? '已复制' : copyState === 'fail' ? '复制失败' : '复制详情'}</button></div>`
+        + (copyState === 'fail' ? '<div class="do-line warn" role="status">无法写入剪贴板，请重试或直接截图反馈。</div>' : '')
+        + '</div>';
+    }
+    if (!plan) return `<div class="do-empty">${busy ? '正在读取桌面…' : ''}</div>`;
     const picked = plan.items.filter(pickedBy(mode));
     const kept = plan.items.filter(item => !pickedBy(mode)(item));
     const tabs = `<div class="do-modes" role="tablist" aria-label="收纳方式">${MODES.map(m => `<button type="button" role="tab" data-mode="${m.id}" aria-selected="${m.id === mode}" title="${esc(m.hint)}"${busy ? ' disabled' : ''}>${esc(m.label)}</button>`).join('')}</div>`;
@@ -73,7 +93,7 @@ function attachDesktopOrganizerPanel({ document: doc, invoke, escapeHtml: esc, s
 
   async function action(kind) {
     if (busy) return;
-    busy = true; error = '';
+    busy = true; error = ''; errorDetail = ''; copyState = '';
     note = kind === 'execute' ? '正在收纳…' : kind === 'undo' ? '正在撤销…' : kind === 'arrange' ? '正在排齐…' : '';
     if (kind === 'scan') { plan = null; done = null; }
     if (kind !== 'arrange') arranged = null;
@@ -81,7 +101,7 @@ function attachDesktopOrganizerPanel({ document: doc, invoke, escapeHtml: esc, s
     try {
       const payload = kind === 'execute' ? { id: plan.id, mode } : {};
       const result = await invoke('desktop-organizer:' + kind, payload);
-      if (!result.ok) throw new Error(result.error || '操作失败');
+      if (!result.ok) { const failure = new Error(result.error || '操作失败'); failure.detail = result.detail || result.error || ''; throw failure; }
       if (kind === 'scan') plan = result;
       else if (kind === 'execute') {
         const moved = (result.rows || []).filter(row => row.status === 'moved');
@@ -93,8 +113,16 @@ function attachDesktopOrganizerPanel({ document: doc, invoke, escapeHtml: esc, s
       } else if (kind === 'arrange') {
         if (done) done = { ...done, layout: result }; else arranged = result;
       }
-    } catch (e) { error = e.message; }
+    } catch (e) { error = humanizeError(e.message); errorDetail = String(e.detail || e.message || ''); }
     finally { busy = false; note = ''; render(); }
+  }
+
+  async function copyDetail() {
+    const text = `整理桌面失败：${error}
+${errorDetail}`.trim();
+    try { await globalThis.navigator.clipboard.writeText(text); copyState = 'ok'; }
+    catch { copyState = 'fail'; }
+    render();
   }
 
   trigger.addEventListener('click', () => { panel.hidden = false; trigger.setAttribute('aria-expanded', 'true'); void action('scan'); });
@@ -103,9 +131,12 @@ function attachDesktopOrganizerPanel({ document: doc, invoke, escapeHtml: esc, s
     const tab = event.target.closest('[data-mode]');
     if (tab && !busy) { mode = tab.dataset.mode; try { storage && storage.setItem(MODE_KEY, mode); } catch {} render(); return; }
     const button = event.target.closest('[data-do]');
-    if (button) button.dataset.do === 'close' ? close() : void action(button.dataset.do);
+    if (!button) return;
+    if (button.dataset.do === 'close') return close();
+    if (button.dataset.do === 'copy-detail') return void copyDetail();
+    void action(button.dataset.do);
   });
   doc.addEventListener('keydown', event => { if (event.key === 'Escape' && !panel.hidden) close(); });
   return { close };
 }
-module.exports = { attachDesktopOrganizerPanel };
+module.exports = { attachDesktopOrganizerPanel, humanizeError };

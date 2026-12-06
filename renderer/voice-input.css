@@ -17,7 +17,6 @@
 .voice-settings-note{overflow-wrap:anywhere;opacity:.8}
 
 .voice-mic{flex:none;min-width:36px}
-.composer-rail.voice-enabled{flex-wrap:wrap}
 .mr-input-row.mr-group-composer.voice-enabled{grid-template-columns:minmax(0,1fr) auto auto auto}
 .mr-group-composer.voice-enabled .voice-mic{grid-column:2;grid-row:3;align-self:end}
 .mr-group-composer.voice-enabled .mr-workflow-btn{grid-column:3}

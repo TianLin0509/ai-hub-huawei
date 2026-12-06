@@ -151,7 +151,7 @@ test('策略页：默认热点优先选中、路径与复制按钮、B2 预告�
   assert.match(html, /data-wbb-policy="conservative_30s" role="radio" aria-checked="false"/);
   assert.match(html, /welink-blackboard\.json/);
   assert.match(html, /data-wbb="copy-path"/);
-  assert.match(html, /敬请期待/);
+  assert.doesNotMatch(html, /敬请期待/); // 产品界面不放路线图预告
   assert.match(html, /data-wbb="logout-ask"/);
   assert.doesNotMatch(html, /wbb-dialog/); // 没点之前不出确认框
   html = P.pageHtml(P.viewModel(fx.online(), { now: NOW, tab: 'policy', confirmLogout: true }));
@@ -163,9 +163,10 @@ test('策略页：默认热点优先选中、路径与复制按钮、B2 预告�
   const coolHtml = P.pageHtml(P.viewModel(fx.rateLimited(), { now: NOW, confirmCooldown: true }));
   assert.match(coolHtml, /role="alertdialog"[\s\S]*data-wbb="cooldown-confirm"/);
   assert.ok(coolHtml.includes(P.COOLDOWN_CONFIRM));
-  // 已退出登录时退出按钮禁用
+  // 已退出、没登录时不露出「退出登录」
   const out = fx.needsScan(); out.auth.state = 'signed_out';
-  assert.match(P.pageHtml(P.viewModel(out, { now: NOW, tab: 'policy' })), /data-wbb="logout-ask" disabled/);
+  assert.doesNotMatch(P.pageHtml(P.viewModel(out, { now: NOW, tab: 'policy' })), /data-wbb="logout-ask"/);
+  assert.doesNotMatch(P.pageHtml(P.viewModel(fx.needsScan(), { now: NOW, tab: 'policy' })), /data-wbb="logout-ask"/);
 });
 
 test('C01/C02/P1 回归：支持 base64 SVG 二维码、在线主动扫码独立展示、收起与顶栏按钮克制', () => {
@@ -310,4 +311,14 @@ test('P2-6：其他 *-page-open 打开时黑板页自动收起，且 renderer.js
     }
   }
   assert.deepEqual(missing, [], 'renderer.js 仍有遗漏 __welinkBlackboardHide 的行：' + missing.join(', '));
+});
+
+test('调用流水：原样显示记录的失败原因，不用当前登录/安装状态回填历史事件', () => {
+  const ev = { id: 'e1', at: NOW, caller: 'assistant', command: 'auth status', status: 'error', summary: '调用未完成' };
+  const missing = fx.needsScan(); missing.cli = { source: 'missing' }; missing.events = [ev];
+  assert.equal(P.viewModel(missing, { now: NOW, tab: 'events' }).events.rows[0].summary, '调用未完成');
+  const signedOut = fx.needsScan(); signedOut.auth.state = 'signed_out'; signedOut.events = [ev];
+  assert.equal(P.viewModel(signedOut, { now: NOW, tab: 'events' }).events.rows[0].summary, '调用未完成');
+  const specific = fx.online(); specific.events = [{ ...ev, summary: '调用未完成：超时' }];
+  assert.equal(P.viewModel(specific, { now: NOW, tab: 'events' }).events.rows[0].summary, '调用未完成：超时');
 });

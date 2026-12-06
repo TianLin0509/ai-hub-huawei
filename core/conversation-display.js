@@ -20,7 +20,9 @@ function displayTurns(turns) {
     }));
     // Tools and reasoning have their own stable, collapsed activity row. They
     // must never migrate between progress and final messages as items arrive.
-    if (turn.thinking || turn.toolCalls?.length || !cards.length) cards.push({
+    // 思考已经单独成了带时间的一行、又没有工具时，不再补一张空的活动卡（它没东西可显示，只会落成「没有正文」占位）。
+    const thinkingShown = cards.some(m => m.fromThinking);
+    if ((turn.thinking && !thinkingShown) || turn.toolCalls?.length || !cards.length) cards.push({
       ...base, id: `${turn.id}:activity`, logicalTurnId: turn.id,
       text: '', phase: 'activity',
       // Claude thinking summaries are already their own timed rows.

@@ -1,13 +1,14 @@
 'use strict';
-// CodeAgent 普通会话的运行方式（2026-11-22 试点）：
-//   pty   —— 现有方式，终端里跑真实 CLI，出厂默认；
+// CodeAgent 普通会话的运行方式：
+//   pty   —— 终端里跑真实 CLI；
 //   serve —— 卡片走 CodeAgent serve 接口，点「后台」才把真实终端接到同一会话。
-// 只有启动中心新建的普通 CodeAgent 会话会带这个选项，组队、助理和其他自动会话默认走 PTY；
-// 用户在「功能使用的 Agent」里给某功能选了 CodeAgent-Lite 时，功能会话带 codeagentLiteFeature 显式放行 serve。
+// 普通会话与群聊用启动偏好。各功能的运行方式另由功能配置决定。
 const PTY = 'pty';
 const PPT_FEATURES = new Set(['ppt', 'pptMake', 'pptImgtext']);
 const SERVE = 'serve';
 const normalizeRunMode = value => (value === SERVE ? SERVE : PTY);
+const hasRunModePreference = value => value === SERVE || value === PTY;
+const configuredRunMode = value => hasRunModePreference(value) ? value : SERVE;
 const EXCLUDED_PURPOSES = new Set(['avatar-agent', 'company-assistant', 'company-forum', 'company-ai', 'hub-assistant', 'hub-photo-assistant']);
 
 // 远程 CodeAgent（SSH 试点，core/codeagent-remote-host.js）：只给启动中心手动新建的普通 CodeAgent 会话；
@@ -15,7 +16,8 @@ const EXCLUDED_PURPOSES = new Set(['avatar-agent', 'company-assistant', 'company
 function remoteAllowed(kind, opts = {}) {
   if (String(kind || '').replace(/-resume$/, '') !== 'codeagent') return false;
   if (!opts.codeagentRemote || typeof opts.codeagentRemote !== 'object') return false;
-  if (opts.resumePicker || opts.meetingId || opts.teamId || opts.teamRole || opts.hubTeamMember || opts.codeagentLiteFeature === true) return false;
+  if (opts.resumePicker || opts.meetingId || opts.teamId || opts.teamRole || opts.workspaceGuard === true
+      || require('./workspace-guard').isMember(opts) || opts.codeagentLiteFeature === true) return false;
   if (opts.purpose && EXCLUDED_PURPOSES.has(opts.purpose)) return false;
   return require('./codeagent-remote-host').normalizeRemote(opts.codeagentRemote).ok;
 }
@@ -24,11 +26,12 @@ function usesServeRuntime(kind, opts = {}) {
   if (String(kind || '').replace(/-resume$/, '') !== 'codeagent') return false;
   if (remoteAllowed(kind, opts)) return true;
   if (normalizeRunMode(opts.codeagentRunMode) !== SERVE) return false;
-  if (opts.resumePicker || opts.meetingId || opts.teamId || opts.teamRole) return false;
+  if (opts.resumePicker || opts.teamId || opts.teamRole) return false;
   // 组队成员和 PPT 页的会话不走共享 serve（2026-12-05）：serve 里挂不上 Hub 的 PreToolUse 守卫（成员危险动作、PowerPoint 检查），
   // 恢复旧的 PPT Lite 会话、启动中心选 Lite 建出的成员也一样改走终端 CodeAgent。
-  if (opts.hubTeamMember === true || opts.memberGuard === true) return false;
-  if (PPT_FEATURES.has(opts.featureAgent) || require('./workspace-guard').pptGuard(opts, opts.cwd)) return false;
+  const guard = require('./workspace-guard');
+  if (opts.workspaceGuard === true || guard.isMember(opts)) return false;
+  if (PPT_FEATURES.has(opts.featureAgent) || guard.pptGuard(opts, opts.cwd)) return false;
   if (opts.codeagentLiteFeature === true) return true;
   return !EXCLUDED_PURPOSES.has(opts.purpose);
 }
@@ -53,4 +56,4 @@ function remoteRelaunchOpts(old = {}) {
   return old && old.codeagentRemote ? { codeagentRemote: old.codeagentRemote, codeagentRemoteRequired: true, codeagentRunMode: SERVE } : {};
 }
 
-module.exports = { PTY, SERVE, EXCLUDED_PURPOSES, normalizeRunMode, usesServeRuntime, remoteAllowed, resolveRemote, remoteRelaunchOpts, REMOTE_INVALID_MESSAGE, withRunModeInJson };
+module.exports = { PTY, SERVE, EXCLUDED_PURPOSES, normalizeRunMode, hasRunModePreference, configuredRunMode, usesServeRuntime, remoteAllowed, resolveRemote, remoteRelaunchOpts, REMOTE_INVALID_MESSAGE, withRunModeInJson };

@@ -280,8 +280,8 @@ test('EcoQoS 策略：只挑答完、非焦点、非忙碌、非待审批、空�
   assert.equal(policy.ecoQosSearchTarget({ pid: 5, lastRequestAt: now - 60001 }, { now }), true);
   assert.equal(policy.ecoQosSearchTarget({ pid: 5, lastRequestAt: now - 59000 }, { now }), false);
   assert.equal(policy.ecoQosSearchTarget({ pid: 5, lastRequestAt: now - 90000, busy: true }, { now }), false);
-  assert.equal(policy.STRATEGY_LINES.length, 7);
-  assert.match(policy.strategyHint(), /会话节能 7：.*节能调度/);
+  assert.equal(policy.STRATEGY_LINES.length, 6);
+  assert.match(policy.strategyHint(), /会话节能 6：.*节能调度/);
 });
 
 function controllerFixture({ on = false, eco = true } = {}) {

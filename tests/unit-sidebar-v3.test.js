@@ -4,7 +4,7 @@
 // 假 DOM 与目录控制器沿用 tests/unit-sidebar-folders-ui.test.js 的写法。
 const test = require('node:test'), assert = require('node:assert/strict');
 const { createSessionListRenderer } = require('../renderer/session-list-renderer');
-const { assistantTodos, recentQuestions, readTab, TAB_KEY } = require('../renderer/sidebar-v3');
+const { readTab, TAB_KEY } = require('../renderer/sidebar-v3');
 function el(tagName = 'div') {
   const listeners = new Map();
   const node = { tagName: tagName.toUpperCase(), children: [], dataset: {}, style: { setProperty() {} }, className: '', attributes: [],
@@ -134,36 +134,52 @@ test('未分类不写名字：会话直接列在目录最上面（仍是拖放�
   assert.equal(find(after, n => n.className === 'sidebar-folder-more').textContent, '收起');
 });
 
-test('后台任务归到助理页：助理页开着时包进 .sidebar-bg-section（会话页由样式藏起）；助理页没开时照旧在会话页', async () => {
-  const sessions = new Map([['b1', running('b1', { purpose: 'company-ai' })], ['n1', base('n1')]]);
+test('助理页签：公司助理一行在最前，下面是功能会话（运行中在前），普通会话不进；助理页没开时后台任务照旧在会话页', async () => {
+  const sessions = new Map([['b1', running('b1', { purpose: 'company-ai', title: '公司 AI · 周报' })],
+    ['p1', base('p1', { purpose: 'company-assistant', title: 'PPT 找页 · SRS', lastCompletedAt: NOW - 9 * MIN })],
+    ['c1', base('c1', { purpose: 'community-crew-task', title: '委托·小王·对齐', lastCompletedAt: NOW - 20 * MIN })],
+    ['n1', base('n1')]]);
   const summaries = [];
   const on = setup({ state: state(), sessions, extraOptions: { layoutV3: true, getArchiveHost: () => el(), backgroundInAssistant: () => true, onBackgroundSummary: s => summaries.push(s) } });
   await on.folders.refresh();
   const section = find(on.root, n => n.className === 'sidebar-bg-section');
-  assert.ok(section); assert.deepEqual(rowsIn(section), ['b1']);
-  assert.equal(summaries.at(-1).running, 1); assert.equal(summaries.at(-1).inAssistant, true);
+  assert.ok(section);
+  assert.match(section.children[0].className, /resident-placeholder/, '还没有助理会话时第一行是「公司助理 · 点击打开」');
+  assert.deepEqual(rowsIn(section), ['b1', 'p1', 'c1']);
+  assert.match(html(section), /功能会话/);
+  assert.doesNotMatch(html(section), /待办|最近提问/);
+  assert.equal(summaries.at(-1).running, 1); assert.equal(summaries.at(-1).total, 3); assert.equal(summaries.at(-1).inAssistant, true);
+  assert.ok(row(on.root, 'c1') && rowsIn(on.root).filter(id => id === 'c1').length === 2, '团队委托这类功能会话照旧也在会话页');
   const off = setup({ state: state(), sessions, extraOptions: { layoutV3: true, getArchiveHost: () => el() } });
   await off.folders.refresh();
   assert.equal(find(off.root, n => n.className === 'sidebar-bg-section'), null);
   assert.ok(row(off.root, 'b1'), '助理页没开时后台任务仍在会话页');
 });
 
+test('助理页签空态：只有公司助理一行，加一句白话说明', async () => {
+  const on = setup({ state: state(), sessions: new Map([['n1', base('n1')]]), extraOptions: { layoutV3: true, getArchiveHost: () => el(), backgroundInAssistant: () => true } });
+  await on.folders.refresh();
+  const section = find(on.root, n => n.className === 'sidebar-bg-section');
+  assert.deepEqual(rowsIn(section), []);
+  assert.match(html(section), /其他功能走卡片或终端时，会话会出现在这里/);
+});
+
+test('助理页签功能会话超过一屏：分页显示，翻页后列下一页', async () => {
+  const sessions = new Map(Array.from({ length: 12 }, (_, i) => ['f' + i, base('f' + i, { purpose: 'company-ai', title: '公司 AI · ' + i, lastCompletedAt: NOW - i * MIN, lastMessageTime: NOW - i * MIN })]));
+  const on = setup({ state: state(), sessions, extraOptions: { layoutV3: true, getArchiveHost: () => el(), backgroundInAssistant: () => true } });
+  await on.folders.refresh();
+  const section = () => find(on.root, n => n.className === 'sidebar-bg-section');
+  assert.equal(rowsIn(section()).length, 9);
+  const pager = find(section(), n => n.className === 'sidebar-feature-pager');
+  assert.match(pager.html, /1 \/ 2/);
+  pager.emit('click', { target: { closest: () => ({ dataset: { featurePage: '1' }, disabled: false }) }, preventDefault() {}, stopPropagation() {} });
+  assert.deepEqual(rowsIn(section()), ['f9', 'f10', 'f11']);
+});
+
 test('原版侧栏（不开 layoutV3）不受影响：仍有列表内归档、没有等你块', async () => {
   const h = setup({ state: state(), sessions: new Map([['d1', base('d1')]]) }); await h.folders.refresh();
   assert.ok(find(h.root, n => n.dataset.sidebarRenderKey === 'archive'));
   assert.equal(find(h.root, n => n.dataset.sidebarRenderKey === 'need'), null);
-});
-
-test('助理页数据：待办取「等你回复」「答应别人的事」，最近提问按时间倒序，取不到时为空', () => {
-  const status = { brief: { sections: [
-    { key: 'meetings', items: [{ text: '周会' }] },
-    { key: 'awaiting', items: [{ text: '确认考勤异常', due: '今天截止' }, { text: '' }] },
-    { key: 'commitments', items: [{ text: '差旅报销审批', waited: '周五' }] },
-  ] }, chat: [{ q: '年假怎么折算', askedAt: 3 }, { q: 'VPN 申请', askedAt: 9 }, { q: ' ', askedAt: 10 }] };
-  assert.deepEqual(assistantTodos(status), { total: 2, items: [{ text: '确认考勤异常', meta: '今天截止', key: 'awaiting' }, { text: '差旅报销审批', meta: '周五', key: 'commitments' }] });
-  assert.deepEqual(recentQuestions(status).map(q => q.q), ['VPN 申请', '年假怎么折算']);
-  assert.deepEqual(assistantTodos(null), { total: 0, items: [] });
-  assert.deepEqual(recentQuestions({}), []);
 });
 
 test('会话 / 助理切换记在本机，默认会话页', () => {

@@ -85,3 +85,6 @@
 .ir-row { display: flex; flex-wrap: wrap; align-items: stretch; gap: 14px; margin-top: 22px; max-width: calc(100% - 24px); }
 .ir-row:empty { display: none; }
 .ir-row > .ir-card { margin-top: 0; width: 440px; max-width: 100%; }
+
+/* 没连上 AI 时主页先只做一件事（2026-12-06 Wave 3b）：「先连上 AI」主引导卡出现期间收起活动卡，连上后提示消失、活动卡自动回来。 */
+.home-welcome-body:has(#home-connect-hint) #hub-activity-row { display: none; }

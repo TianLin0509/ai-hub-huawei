@@ -914,6 +914,9 @@ function createCodeAgentServeDriver({ id, opts, cwd, env, config, launch, ptyMod
   let systemPrompt = '';
   try { if (opts.appendSystemPromptFile) systemPrompt = fs.readFileSync(opts.appendSystemPromptFile, 'utf8'); }
   catch (error) { console.warn('[codeagent-serve] 读取 Hub 规则失败：' + error.message); }
+  // 共享 serve 的命令子进程拿不到本会话的 Hub 身份（serveEnv 会清掉）：系统提示告诉 AI 会话号，hub-team / hub 命令带上它发认领请求，
+  // Hub 按发起进程血缘核对（scripts/hub-identity.js、main/team/serve-claim.js）。远程会话的命令跑在服务器上、连不到本机 Hub，不加。
+  if (!remote && /^[\w-]{4,80}$/.test(String(id || ''))) systemPrompt += require('../scripts/hub-identity').promptSection(id);
   const terminalEnv = serve.serveEnv(env, { configDirEnv: config.configDirEnv, configDir: config.configDir });
   const head = /^[A-Za-z0-9_.-]+$/.test(config.command) ? config.command : `"${path.normalize(String(config.command).replace(/"/g, ''))}"`;
   const quote = value => (/^[A-Za-z0-9_.:\\/=-]+$/.test(value) ? value : `"${String(value).replace(/"/g, '')}"`);
@@ -1769,6 +1772,18 @@ class SessionManager extends EventEmitter {
     return env;
   }
 
+  // 本机结构化 CodeAgent 会话与它所在 serve 的进程号（组队 / hub 命令认领用，main/team/serve-claim.js）。
+  serveClaimCandidates() {
+    const out = [];
+    for (const [id, entry] of this.sessions) {
+      const drv = entry?.pty, host = drv?.host;
+      if (!drv || drv.closed || drv.profileId !== 'codeagent-serve' && drv.options?.profileId !== 'codeagent-serve') continue;
+      if (!host || host.remote || !(Number(host.pid) > 0)) continue;
+      out.push({ id, hostPid: Number(host.pid), port: Number(host.port) || 0 });
+    }
+    return out;
+  }
+
   _applyHubSessionEnv(sessionEnv, id) {
     sessionEnv.CLAUDE_HUB_SESSION_ID = id;
     const teamToken = this.teamTokenFor?.(id);
@@ -1892,6 +1907,11 @@ class SessionManager extends EventEmitter {
     require('./company-ai-policy').assertKind(kind);
     // 群聊成员没有人盯着终端：权限模式只给用户自己开的会话，群聊（含从普通会话分支到群聊）一律走缺省旁路。
     if (opts && opts.meetingId && opts.permissionMode) { opts = { ...opts }; delete opts.permissionMode; }
+    // 恢复或重启带已有会话 ID，沿用原运行方式。全新会话和群聊新成员才读默认偏好。
+    if (kind === 'codeagent' && !opts.id && opts.codeagentRunMode == null && (opts.meetingId || (!opts.purpose && !opts.featureAgent))
+        && require('./session-history-state').isFreshLaunch(kind, opts)) {
+      opts = { ...opts, codeagentRunMode: getConfig().codeagentRunMode };
+    }
     const id = opts.id || uuid();
     const swapping = !!this.sessions?.get(id)?.channelDetached;
     if (opts._openLeaseNonce) {
@@ -2169,7 +2189,7 @@ class SessionManager extends EventEmitter {
       opts = { ...opts, channelPrimary: channelPlan.primary, cardRunMode: 'pty', codeagentRunMode: 'pty' };
       delete opts.cardTerminal; delete opts.lowOverheadServe;
     }
-    // CodeAgent ACP 试点（core/codeagent-run-mode.js）：只有明确选了才走 serve；选择历史的恢复入口仍走 PTY。
+    // CodeAgent 本机运行方式由新建偏好或恢复元数据决定；选择历史的恢复入口仍走 PTY。
     // 账号目录与号池在决定走不走 serve 之前就定下来：冷却账本按最终生效的账号目录读写（号池号 A 坏了只拦 A）。
     // 重复会话先拦：号池选号会登记占用计数，失败的重复创建不能白记一笔。
     if (isCodeAgentKind(kind) && this.sessions.has(id) && !this.sessions.get(id).channelDetached) throw new Error('该 Hub 会话仍然存在，请返回原会话；不能重复接管');
@@ -3640,7 +3660,7 @@ class SessionManager extends EventEmitter {
     // AI 可能改到工作目录外，是数据风险：显式 blocking，走常驻浮条，不收进 ⓘ。
     if (opts.workspaceGuard === true && (isCodeAgentServe || codeagentLaunch?.workspaceGuard === 'dropped')) {
       setTimeout(() => this.emit('session-notice', { sessionId: id, level: 'warning', persistent: true, noticeKind: 'blocking',
-        message: isCodeAgentServe ? '这个 CodeAgent 会话是 Lite 模式，「只允许改工作目录内的文件」没有生效：AI 仍可能改到工作目录外的文件，重要代码请先提交或备份。'
+        message: isCodeAgentServe ? '这个 CodeAgent 会话使用卡片模式，「只允许改工作目录内的文件」没有生效：AI 仍可能改到工作目录外的文件，重要代码请先提交或备份。'
           : '本机 CodeAgent 版本不认启动参数 --settings，「只允许改工作目录内的文件」没有生效：AI 仍可能改到工作目录外的文件，重要代码请先提交或备份。' }), 0);
     }
     if (codeagentLaunch && codeagentLaunch.marketMcpNotice) {
@@ -4316,7 +4336,7 @@ ${treeKill}
       && (options.serveFallback === true || LITE_USER_RELEASE_REASONS.has(options.reason))
       && typeof session.pty.turnStuck === 'function' && session.pty.turnStuck() === true;
     if (isLite && !liteUserRelease && session.pty.turnInFlight() === true) {
-      return { ok: false, error: 'codeagent-lite-turn', message: 'CodeAgent Lite 这一轮还在执行，不会被休眠' };
+      return { ok: false, error: 'codeagent-lite-turn', message: '卡片模式会话这一轮还在执行，不会被休眠' };
     }
     if (options.requireSettledCodeAgent && Number(options.minIdleMs) > 0 && isCodeAgentKind(session.info.kind)
         && (session.agentTurnActive === true || !['idle', 'completed', 'interrupted', 'failed'].includes(session.info.status)
@@ -4360,7 +4380,7 @@ ${treeKill}
       return { ok: false, error: 'focused', message: '当前会话不会被批量休眠' };
     }
     if (options.excludeServe && session.info && session.info.codeagentRunMode === 'serve') {
-      return { ok: false, error: 'codeagent-lite', message: 'CodeAgent-Lite 共用后台进程，单独休眠腾不出内存' };
+      return { ok: false, error: 'codeagent-lite', message: '卡片模式会话共用后台进程，单独休眠腾不出内存' };
     }
     if (options.excludeNeedsInput && session.info && (session.info.modelConfirmationRequired === true
         || require('./session-attention-state').sessionNeedsUserInput(session.info) === true)) {
@@ -4991,7 +5011,7 @@ ${treeKill}
     try { this._terminateWithTreeSweep(sessionId, entry, { mode: 'suspend' }); } catch (error) { unmark(); throw error; }
     const deadline = Date.now() + timeoutMs;
     while (this.sessions.get(sessionId) === entry) {
-      if (Date.now() > deadline) { unmark(); throw new Error('旧的轻享会话迟迟未退出'); }
+      if (Date.now() > deadline) { unmark(); throw new Error('原卡片模式会话迟迟未退出'); }
       await new Promise(r => setTimeout(r, 30));
     }
     const createOpts = { ...opts, id: sessionId };

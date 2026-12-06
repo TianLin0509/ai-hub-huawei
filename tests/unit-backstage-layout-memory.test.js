@@ -43,7 +43,10 @@ test('界面接线：后台按钮、菜单两项都记；切回会话时停后�
   assert.match(src, /onSingle: \(\) => \{[^\n]*rememberBackstageLayoutForSession\(activeSessionId, currentView === 'pty' \? 'pty' : 'card'\)/);
   assert.match(src, /if \(sessionSplit\.isBackstage\(\)\) rememberBackstageLayoutForSession\(activeSessionId, 'split'\)/);
   assert.match(src, /sessionSplit\.leaveBackstage\(\); syncBackstageButton\(\); rememberBackstageLayoutForSession\(activeSessionId, 'card'\); return;/);
-  assert.match(src, /backstageLayoutFor\(backstageLayoutBySession, sessionId\) === 'pty'\) return 'pty'/);
+  assert.match(src, /rememberedBackstageLayout\(sessionId\) === 'pty'\) return 'pty'/);
+  // 公司助理和各功能开的会话不吃这份记忆：从任何入口点进来都先是卡片（2026-12-06）
+  assert.match(src, /return isFeatureSessionForView\(sessions\.get\(sessionId\)\) \? 'card' : backstageLayoutMemory\.backstageLayoutFor\(backstageLayoutBySession, sessionId\);/);
+  assert.match(src, /if \(rememberedBackstageLayout\(sessionId\) !== 'split'\)/);
   assert.match(src, /if \(!opts\.inspectOnly\) setTimeout\(\(\) => restoreBackstageLayout\(id\), 0\);/);
   const split = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'session-split.js'), 'utf8');
   assert.match(split, /layout: \(\) => backstage \? 'backstage' : enabled \? 'two' : 'single'/);

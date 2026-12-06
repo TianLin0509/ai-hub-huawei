@@ -44,9 +44,9 @@ async function main() {
     assert.ok(result.layoutBefore.scrollHeight <= result.layoutBefore.height + 2, '设置页一屏不滚动');
     result.checks.push('按钮与「日常功能 / PPT」同一行靠右，1440×900 一屏'); await shot('before');
     await click('[data-fa-preset="codeagent-lite"]');
-    await wait(`document.querySelector('#cfg-feature-agents [data-fa-message]')?.textContent.includes('CodeAgent-Lite')`);
+    await wait(`document.querySelector('#cfg-feature-agents [data-fa-message]')?.textContent.includes('卡片模式')`);
     result.receipt = await c.eval(`document.querySelector('#cfg-feature-agents [data-fa-message]').textContent`);
-    assert.match(result.receipt, /已将 8 项互动功能切换为 CodeAgent-Lite（省内存），下次任务生效/);
+    assert.match(result.receipt, /已将 8 项互动功能切换为 卡片模式，下次任务生效/);
     assert.deepEqual(await kinds(), Array(8).fill('codeagent-lite'));
     assert.equal(await c.eval(`document.querySelector('[data-fa-preset="codeagent-lite"]').disabled`), true, '全是 Lite 后置灰');
     result.layoutAfter = await layout();

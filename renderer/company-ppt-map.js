@@ -93,6 +93,10 @@ function createPptMap({ root, ipcRenderer, notice, openPage, doctorState = () =>
     $('[data-pptg="cancel"]').hidden = !busy; $('[data-pptg="cancel"]').disabled = j.state === 'canceling';
     $('[data-pptg="update"]').disabled = busy || !!state?.needsIndex;
     $('[data-pptg="review"]').disabled = busy || !state?.pages;
+    if (!selected) {
+      const sub = $('[data-pptg-head] > small'); if (sub) sub.textContent = idleHeadText();
+      if (!list?.items?.length) { const empty = $('[data-pptg-list] > .pptw-empty'); if (empty) empty.textContent = idleListText(); }
+    }
   }
   // 没有索引 / 正在建索引：就地引导，按钮就在说明旁边
   function drawGuide() {
@@ -147,6 +151,36 @@ function createPptMap({ root, ipcRenderer, notice, openPage, doctorState = () =>
     $('[data-pptg-tree-pager]').innerHTML = pages > 1 ? `<button type="button" class="pptw-btn ghost sm" data-pptg="tree-prev"${treePage ? '' : ' disabled'} aria-label="目录上一页">‹</button><span>${treePage + 1} / ${pages}</span><button type="button" class="pptw-btn ghost sm" data-pptg="tree-next"${treePage < pages - 1 ? '' : ' disabled'} aria-label="目录下一页">›</button>` : '';
     const input = $('[data-pptg-rename]'); if (input) { input.focus(); input.select(); }
   }
+  // 左侧还没有节点可点时，中栏表头与正文统一按真实任务状态和树是否为空驱动（进度在上方状态栏，不另写预计时间）。
+  function mapBuilding() { const j = state?.job?.state; return !(tree?.nodes || []).length && !state?.needsIndex && (j === 'running' || j === 'canceling'); }
+  function idleStateKind() {
+    if ((tree?.nodes || []).length || state?.needsIndex) return 'ready';
+    const j = state?.job?.state;
+    if (j === 'canceling') return 'canceling';
+    if (j === 'running') return 'running';
+    if (state?.built) return 'empty';
+    if (j === 'canceled') return 'canceled';
+    if (j !== 'error') return 'unbuilt';
+    return 'error';
+  }
+  function idleHeadText() {
+    const k = idleStateKind();
+    if (k === 'running') return '正在生成，完成后可在左侧选择';
+    if (k === 'canceling') return '正在停止生成';
+    if (k === 'empty') return '当前没有可显示的节点';
+    if (k === 'canceled') return '已取消，可重新更新';
+    if (k === 'unbuilt') return '尚未生成库地图';
+    return '左侧选一个主题、材料类型或文件';
+  }
+  function idleListText() {
+    const k = idleStateKind();
+    if (k === 'canceling') return '正在停止生成库地图，稍候可重新更新。';
+    if (k === 'running') return '正在生成库地图，完成后可点左侧节点查看。进度见上方状态栏。';
+    if (k === 'empty') return '库地图已生成，但没有可显示的节点。';
+    if (k === 'canceled') return '库地图生成已取消，点上方「更新库地图」可继续。';
+    if (k === 'unbuilt') return '还没生成库地图，点上方「更新库地图」开始。';
+    return '选一个节点，看它下面的页。';
+  }
   function findNode(id, nodes = tree?.nodes || []) { for (const n of nodes) { if (n.id === id) return n; const c = n.children && findNode(id, n.children); if (c) return c; } return null; }
   function parentsOf(id, nodes = tree?.nodes || [], trail = []) { for (const n of nodes) { if (n.id === id) return trail; const r = n.children && parentsOf(id, n.children, [...trail, n]); if (r) return r; } return null; }
 
@@ -165,13 +199,13 @@ function createPptMap({ root, ipcRenderer, notice, openPage, doctorState = () =>
   function drawList() {
     const node = findNode(selected), head = $('[data-pptg-head]');
     const trail = (parentsOf(selected) || []).map(n => n.label);
-    head.innerHTML = node ? `<div class="pptg-crumb">${trail.map(t => `<span>${esc(t)}</span>`).join('<i>›</i>')}${trail.length ? '<i>›</i>' : ''}<b title="${esc(node.label)}">${esc(node.label)}</b></div><small>${list ? `${list.total} 页${node.kind === 'file' ? '' : '（不含封面目录页）'}` : ''}${node.kind === 'file' ? ' · 双击一页直接打开原稿' : ''}</small>` : '<div class="pptg-crumb"><b>库地图</b></div><small>左侧选一个主题、材料类型或文件</small>';
+    head.innerHTML = node ? `<div class="pptg-crumb">${trail.map(t => `<span>${esc(t)}</span>`).join('<i>›</i>')}${trail.length ? '<i>›</i>' : ''}<b title="${esc(node.label)}">${esc(node.label)}</b></div><small>${list ? `${list.total} 页${node.kind === 'file' ? '' : '（不含封面目录页）'}` : ''}${node.kind === 'file' ? ' · 双击一页直接打开原稿' : ''}</small>` : `<div class="pptg-crumb"><b>库地图</b></div><small>${esc(idleHeadText())}</small>`;
     const items = list?.items || [];
     $('[data-pptg-list]').innerHTML = items.length ? items.map(p => `<button type="button" class="pptg-item${p.id === pickedPage ? ' on' : ''}" data-pptg="pick" data-id="${esc(p.id)}" title="${esc(p.name)} 第 ${p.page} 页">`
       + `<span class="pptg-no">P${p.page}</span><span class="pptg-thumb" data-pptg-thumb="${esc(p.id)}">${thumbHtml(p)}</span>`
       + `<span class="pptg-copy"><strong>${esc(p.title || '（这页没有标题）')}</strong><small>${node?.kind === 'file' ? esc(p.topicLabels.join('、') || '没有主题') : esc(p.name)}</small></span>`
       + `<span class="pptg-type${p.uncertain || p.needsHuman ? ' warn' : ''}">${esc(p.pageTypeLabel)}</span><span class="pptg-src">${esc(SOURCE[p.by] || p.by)}${p.uncertain ? ' · 拿不准' : p.needsHuman ? ' · 待人工' : ''}</span></button>`).join('')
-      : `<p class="pptw-empty">${selected ? '这个节点下没有页。' : '选一个节点，看它下面的页。'}</p>`;
+      : `<p class="pptw-empty">${selected ? '这个节点下没有页。' : idleListText()}</p>`;
     const pages = list ? Math.max(1, Math.ceil(list.total / listSize)) : 1;
     $('[data-pptg-pager]').innerHTML = list && list.total > listSize ? `<button type="button" class="pptw-btn ghost sm" data-pptg="prev"${listPage ? '' : ' disabled'} aria-label="上一页">‹ 上一页</button><span>${listPage + 1} / ${pages}</span><button type="button" class="pptw-btn ghost sm" data-pptg="next"${listPage < pages - 1 ? '' : ' disabled'} aria-label="下一页">下一页 ›</button>` : '';
     drawDetail();

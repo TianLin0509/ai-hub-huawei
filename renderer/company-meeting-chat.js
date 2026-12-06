@@ -6,7 +6,7 @@
 
 const SPEEDS = [['fast', '快速'], ['normal', '中等'], ['deep', '深入']];
 const SPEED_LABEL = Object.fromEntries(SPEEDS);
-const ENGINE_LABEL = { codeagent: 'CodeAgent', 'codeagent-lite': 'CodeAgent-Lite', claude: 'Claude Code', codex: 'Codex', 'api-gateway': '部门 API key（网关）' };
+const ENGINE_LABEL = { codeagent: 'CodeAgent', 'codeagent-lite': '卡片模式', claude: 'Claude Code', codex: 'Codex', 'api-gateway': '部门 API key（网关）' };
 const QUEUED_PHASES = ['queued', 'waiting-context', 'waiting-slot'];
 const RUNNING_PHASES = ['starting', 'thinking', 'streaming'];
 const IN_FLIGHT = ['queued', 'running'];

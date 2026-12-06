@@ -86,15 +86,8 @@ async function main() {
     await cdp.eval('window.WorkspaceController?.openNewSessionModal?.({})');
     await until('document.querySelector("#new-session-submit")?.getBoundingClientRect().width > 0', 'launcher', 20000);
     await sleep(800);
-    await until('!!document.querySelector(".new-session-option[data-kind=\\"codeagent-lite\\"]")', 'lite button');
-    const pressed = `[...document.querySelectorAll('.new-session-option[data-kind="codeagent-lite"]')].some(e=>e.getAttribute('aria-pressed')==='true'||e.classList.contains('selected')||e.classList.contains('active'))`;
-    // 省资源模式下启动中心可能已默认选中 Lite：已选中就不再点（再点可能切走）。
-    // 启动中心刚弹出时偶尔吞掉第一下点击：没选中就再点，最多 3 次。
-    for (let i = 0; i < 3 && !(await cdp.eval(pressed)); i++) { await click('.new-session-option[data-kind="codeagent-lite"]'); await sleep(1200); }
-    await until(pressed, 'lite pressed', 10000).catch(async () => {
-      report.notes = (report.notes || []).concat(await cdp.eval(`[...document.querySelectorAll('.new-session-option')].map(e=>e.dataset.kind+':'+e.getAttribute('aria-pressed')+':'+e.className).join(' | ')`));
-      throw new Error('lite not selectable');
-    });
+    await until(`document.querySelector('.new-session-option[data-kind="codeagent"]')?.getAttribute('aria-pressed')==='true'
+      && document.getElementById('new-session-run-mode')?.value === 'serve'`, 'default Card mode');
     await sleep(600);
     const before = (await sessions()).map(s => s.id);
     await click('#new-session-submit');

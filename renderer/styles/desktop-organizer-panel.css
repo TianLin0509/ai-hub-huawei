@@ -36,3 +36,8 @@
 .do-links button:hover:not(:disabled) { background:var(--surface-sunken, rgba(0,0,0,.05)); color:var(--fg-default); }
 .desktop-organizer-panel .do-primary { border:0; padding:9px 22px; border-radius:8px; background:var(--brand); color:var(--brand-ink, #fff); font-weight:600; font-size:13.5px; }
 .do-location { font-size:11px; color:var(--fg-muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+/* Read failure: plain-language reason, left aligned, retry + copy details */
+.do-error { padding:16px; border-radius:12px; background:var(--surface-sunken); display:flex; flex-direction:column; gap:8px; text-align:left; }
+.do-error-title { font-size:15px; font-weight:600; color:var(--status-warning); }
+.do-error-actions { display:flex; gap:8px; margin-top:4px; }
+.desktop-organizer-panel .do-secondary { border:1px solid var(--border-subtle); background:var(--surface-overlay); padding:8px 16px; border-radius:8px; font-size:13px; }

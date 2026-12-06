@@ -117,6 +117,10 @@ function scriptedSessions() {
     const m = 'msg_' + (++seq);
     busy(sid);
     if (text.includes('改文件')) {
+      // 思考分片与回答用量（形状照真机：assistant 的 message.updated 带 tokens{input,output,reasoning,cache{read,write}}），卡片统计行用。
+      later(sid, 60, () => emit(sid, 'message.part.delta', { messageID: m, partID: m + '_r', field: 'thinking', delta: '先读代码，' }));
+      later(sid, 260, () => emit(sid, 'message.part.delta', { messageID: m, partID: m + '_r', field: 'thinking', delta: '再改 a 的值。' }));
+      later(sid, 1300, () => emit(sid, 'message.updated', { info: { id: m, role: 'assistant', tokens: { input: 2400, output: 1300, reasoning: 210, cache: { read: 36800, write: 800 } } } }));
       later(sid, 300, () => part(sid, { id: m + '_e', messageID: m, type: 'tool', tool: 'edit', callID: m + '-edit', state: { status: 'running', input: { file_path: 'src/app.js', old_string: 'const a = 1;', new_string: 'const a = 2;' } } }));
       later(sid, 700, () => part(sid, { id: m + '_e', messageID: m, type: 'tool', tool: 'edit', callID: m + '-edit', state: { status: 'completed', input: { file_path: 'src/app.js', old_string: 'const a = 1;', new_string: 'const a = 2;' }, output: 'ok' } }));
       later(sid, 1000, () => part(sid, { id: m + '_d', messageID: m, type: 'tool', tool: 'todowrite', callID: m + '-todo', state: { status: 'completed', output: 'ok',

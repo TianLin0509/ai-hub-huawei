@@ -205,7 +205,9 @@ function getConfig() {
     workFileRootHistory: Array.isArray(rawConfig.work_files?.history) ? rawConfig.work_files.history : [],
     // Claude / Codex 的会话后端。默认 pty（真实 CLI + 卡片旁读）；native 只是回退开关。
     agentRuntime: getConfigValue('agentRuntime', 'CLAUDE_HUB_AGENT_RUNTIME', 'runtime.agent', 'pty'),
-    codeagentRunMode: require('./codeagent-run-mode').normalizeRunMode(rawConfig.runtime?.codeagentRunMode),
+    // The selector has always written this key only on change. Old configs with no key use the new default.
+    codeagentRunMode: require('./codeagent-run-mode').configuredRunMode(rawConfig.runtime?.codeagentRunMode),
+    codeagentRunModeExplicit: require('./codeagent-run-mode').hasRunModePreference(rawConfig.runtime?.codeagentRunMode),
     cardRunModes: require('./card-run-mode').cardModesFrom(rawConfig.runtime?.cardRunModes),
     // CodeAgent-Lite 体验补齐的退路开关（core/codeagent-lite-parity.js）：runtime.liteParity.<开关> = false 退回旧行为。
     liteParity: require('./codeagent-lite-parity').normalizeLiteParity(rawConfig.runtime?.liteParity),

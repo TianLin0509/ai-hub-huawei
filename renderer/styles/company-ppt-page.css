@@ -501,3 +501,9 @@
 .pptg-rv-done li b{font-size:var(--hw-fs-13);font-weight:500;color:var(--hw-text-3)}
 .pptg-rv-done li small,.pptg-rv-done p{font-size:var(--hw-fs-13);color:var(--hw-text-2)}
 @media (max-width:1280px){.pptg-body{grid-template-columns:240px minmax(0,1fr) 280px}.company-ppt-page .pptg-item{grid-template-columns:30px 88px minmax(0,1fr) auto}.pptg-src{display:none}}
+/* 库地图搜索框（2026-12-06 Wave 3b）：PPT 页处于首页视图时 .pptw-bar 被放大成 60px 的首页大搜索条，库地图顶栏跟着变成 58px 高，
+   与旁边 32px 的筛选、分段胶囊不协调。这里压回 36px 的普通搜索框。 */
+.company-ppt-page .pptg-top .pptw-bar.pptg-search{height:36px;padding:0 6px 0 12px;gap:8px;border-radius:var(--hw-r-pill);background:var(--hw-surface-2);box-shadow:none}
+.company-ppt-page .pptg-top .pptw-bar.pptg-search:focus-within{box-shadow:0 0 0 3px var(--hw-brand-soft)}
+.company-ppt-page .pptg-top .pptw-bar.pptg-search .pptw-bar-ico{width:16px;height:16px}
+.company-ppt-page .pptg-top .pptw-bar.pptg-search input{font-size:var(--hw-fs-13)}

@@ -423,7 +423,7 @@ ${data?.reason || ''}`);
     const total = data.items.length + extList().length;
     return `<aside class="avx-list" aria-label="分身列表"><button class="avx-row ${!selfView && sel === 'all' ? 'on' : ''}" data-av="sel" data-id="all"><div class="n"><span>全部待确认</span>${total ? `<b>${total}</b>` : ''}</div><small>所有分身交给你的事</small></button><button class="avx-row ${selfView ? 'on' : ''}" data-av="self-open"><div class="n"><span>我的画像</span></div><small>蒸馏自己：说话、习性、应用到</small></button><hr>
       <div class="avx-rows" data-sc="av">${data.avatars.map(a => `<button class="avx-row ${!selfView && sel === a.id ? 'on' : ''}" data-av="sel" data-id="${esc(a.id)}"><div class="n"><i class="avx-dot ${dotOf(a)}" title="${esc(a.state.text)}"></i><span>${esc(a.name)}</span>${a.pending ? `<b>${a.pending}</b>` : ''}</div><small>${esc(scopeText(a))}</small><small>${esc(modeText(a))} · 今日处理 ${a.stats.model} 条</small></button>`).join('')}</div>
-      <p class="avx-foot">每个分身是一个独立会话，在左侧「后台任务」里也能看到。</p></aside>`;
+      <p class="avx-foot">每个分身是一个独立会话，在会话栏「助理」页签里也能看到。</p></aside>`;
   }
   const dotOf = a => ({ on: 'g', waiting: 'w', error: 'r', paused: 'r' }[a.state.code] || '');
   function detail() {

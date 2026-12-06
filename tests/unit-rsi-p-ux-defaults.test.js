@@ -183,7 +183,7 @@ test('检查更新旁的状态：已是最新 / 有新版本 / 正在下载 / �
 test('窄窗口：输入框下方有 Agent 标识，宽窗口隐藏（顶栏已有）', () => {
   const renderer = read('renderer/renderer.js');
   assert.match(renderer, /composerAgentTag\.className = 'composer-agent-tag';[\s\S]{0,400}getAgentLabel\(require\('\.\.\/core\/session-capabilities'\)\.runtimeKindForSession\(s\) \|\| s\.kind\)/);
-  assert.match(renderer, /tuningControls\.append\(attachBtn, secondaryActions, composerAgentTag, modelChip,/);
+  assert.match(renderer, /tuningControls\.append\(secondaryActions, composerAgentTag, modelChip,/);
   const css = read('renderer/styles/composer.css');
   assert.match(css, /\.composer-agent-tag \{ display: none; \}\s*@media \(max-width: 1240px\) \{\s*\.composer-agent-tag:not\(\[hidden\]\) \{\s*display: inline-flex;/);
 });

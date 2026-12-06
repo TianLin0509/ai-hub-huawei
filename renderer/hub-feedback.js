@@ -25,6 +25,8 @@
   const diagnosis = () => harness.diagnosisText().catch(() => '');
 
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const { humanizeNetError } = require('../core/net-error-text');
+  const why = (value, target = '内源') => humanizeNetError(value, { target });
   const safeExternalUrl = url => (/^https:\/\//i.test(String(url || '').trim()) ? String(url).trim() : '');
   const openExternal = url => {
     const safe = safeExternalUrl(url);
@@ -452,13 +454,13 @@
       const webHint = issueUnavailable && issueSt && issueSt.newIssueUrl
         ? `<div class="hf-msg-actions"><button type="button" class="au-btn small" data-hf-issue-copyopen>去网页提交内源 Issue（内容已复制）</button></div>`
         : '';
-      const issueWhy = issueUnavailable && issueSt && issueSt.reason ? `${esc(issueSt.reason)}；` : '';
+      const issueWhy = issueUnavailable && issueSt && issueSt.reason ? `${esc(why(issueSt.reason))}；` : '';
       message('info', `${issueWhy}这台电脑没装 welink-cli，点「复制并打开 WeLink」：内容会复制好并打开 WeLink，搜 <b>${esc(wl.to)}</b> 粘贴（Ctrl+V）发送即可。${webHint}`);
       return;
     }
     if (!sending && issueUnavailable && issueSt && issueSt.reason) {
       const webLink = issueSt.newIssueUrl ? ` <a href="#" data-hf-issue-copyopen>去网页提交内源 Issue</a>` : '';
-      message('info', `${esc(issueSt.reason)}，已自动改走维护人 WeLink。<a href="#" data-hf-retry-issue>重试内源</a>${webLink}`);
+      message('info', `${esc(why(issueSt.reason))}，已自动改走维护人 WeLink。<a href="#" data-hf-retry-issue>重试内源</a>${webLink}`);
     } else if (!sending) {
       message('', '');
     }
@@ -634,7 +636,7 @@
         ? `<button type="button" class="au-btn small" data-hf-fallback-welink>手动改发维护人 WeLink</button>`
         : '';
       const retryBtn = `<button type="button" class="au-btn small" data-hf-issue-force-retry>已确认未创建，再试一次</button>`;
-      message('warn', `提交请求已发出，但未收到内源确认回执（${esc(r.reason || '响应超时')}）。为避免重复未自动改发，请先确认是否已创建。<div class="hf-msg-actions">${listBtn}${wlBtn}${retryBtn}</div>${savedLine(r)}`);
+      message('warn', `提交请求已发出，但未收到内源确认回执（${esc(why(r.reason || '响应超时'))}）。为避免重复未自动改发，请先确认是否已创建。<div class="hf-msg-actions">${listBtn}${wlBtn}${retryBtn}</div>${savedLine(r)}`);
       return;
     }
 
@@ -655,7 +657,7 @@
     }
     const webBtn = `<button type="button" class="au-btn small" data-hf-issue-copyopen>去网页提交内源 Issue（内容已复制）</button>`;
     const copyLink = lastText ? ' <a href="#" data-hf-copy>仅复制内容</a>' : '';
-    message('bad', `没能提交到内源 Issue：${esc((r && r.reason) || '未知原因')}${wfNote}<div class="hf-msg-actions">${wlBtn}${reloginBtn}${webBtn}${copyLink}</div>${savedLine(r)}`);
+    message('bad', `没能提交到内源 Issue：${esc(why((r && r.reason) || '未知原因'))}${wfNote}<div class="hf-msg-actions">${wlBtn}${reloginBtn}${webBtn}${copyLink}</div>${savedLine(r)}`);
   }
 
   async function copyOpenIssue(snapshot = null) {
@@ -787,7 +789,7 @@
     if (r && r.queued) {
       const where = r.savedTo ? `<br>同样的内容也存到了：<span class="hf-path">${esc(r.savedTo)}</span> <a href="#" data-hf-open="${esc(r.savedTo)}">打开所在文件夹</a>` : '';
       void refreshOutbox();
-      message('warn', `这次没送到维护人电脑，已存好，会自动补发（每 10 分钟试一次，最多保留 30 天）。${where}<br>着急的话可以${copy || '把上面的文件'}贴到 WeLink 发给维护人。<br><small>原因：${esc(r.reason || '未知')}</small> <button type="button" class="au-btn small" data-hf-new>再提一条</button>`);
+      message('warn', `这次没送到维护人电脑，已存好，会自动补发（每 10 分钟试一次，最多保留 30 天）。${where}<br>着急的话可以${copy || '把上面的文件'}贴到 WeLink 发给维护人。<br><small>原因：${esc(why(r.reason || '未知', '维护人电脑'))}</small> <button type="button" class="au-btn small" data-hf-new>再提一条</button>`);
       dialog.querySelector('[data-hf="desc"]').value = '';
       markSubmitted('send', '已存好');
       return;
@@ -804,6 +806,7 @@
   #hub-feedback-mine{width:min(880px,calc(100vw - 48px));max-width:880px}
   #hub-feedback-mine .hfm-sum{color:var(--fg-muted,#6b7080);font-size:12px;margin-bottom:10px}
   #hub-feedback-mine .hfm-list{height:min(56vh,calc(100vh - 230px));overflow:hidden}
+  #hub-feedback-mine .hfm-list[data-empty]{height:auto}
   #hub-feedback-mine .hfm-row{height:58px;box-sizing:border-box;padding:7px 2px;border-bottom:1px solid var(--border-subtle,#e3e7ee);overflow:hidden}
   #hub-feedback-mine .hfm-top{display:flex;gap:10px;align-items:center;font-size:13px;white-space:nowrap}
   #hub-feedback-mine .hfm-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
@@ -812,7 +815,8 @@
   #hub-feedback-mine .hfm-tag.fix{color:var(--brand,#3478f6)}
   #hub-feedback-mine .hfm-issue-link{cursor:pointer} #hub-feedback-mine .hfm-issue-link:hover{background:var(--brand-tint)}
   #hub-feedback-mine .hfm-sub{font-size:11px;color:var(--fg-muted,#6b7080);margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  #hub-feedback-mine .hfm-pages{display:flex;justify-content:space-between;align-items:center;margin-top:10px;font-size:12px}`;
+  #hub-feedback-mine .hfm-pages{display:flex;justify-content:space-between;align-items:center;margin-top:10px;font-size:12px}
+  #hub-feedback-mine .hfm-pages[hidden]{display:none}`;
   function ensureMine() {
     if (mineDialog) return mineDialog;
     const style = document.createElement('style'); style.textContent = mineCss; document.head.appendChild(style);
@@ -846,6 +850,7 @@
   }
   async function loadMine(page = 1) {
     const m = name => mineDialog.querySelector(`[data-hfm="${name}"]`);
+    m('list').removeAttribute('data-empty');
     const size = Math.max(1, Math.floor(m('list').clientHeight / 58) || 6);
     let r = null;
     try { r = await ipcRenderer.invoke('hub-feedback:mine', { page, pageSize: size }); } catch (error) { r = { ok: false, error: error.message }; }
@@ -868,13 +873,16 @@
           ? `${whenText} · ${x.receiptId === 'WeLink' ? '已发到维护人 WeLink' : x.receiptId}`
           : x.status === 'delivered'
             ? `${whenText} · 收件编号 ${x.receiptId}${x.via === 'aliyun' ? '（阿里云）' : ''}`
-            : `${whenText}${x.reason ? ' · ' + x.reason : ''}`;
+            : `${whenText}${x.reason ? ' · ' + why(x.reason, '收件服务') : ''}`;
       return `<div class="hfm-row"><div class="hfm-top"><span class="hfm-title">${esc(x.summary || '（没有描述）')}</span>`
         + `${issueBadge}${x.fixedIn ? `<span class="hfm-tag fix">已修于 v${esc(x.fixedIn)}</span>` : ''}<span class="hfm-tag ${tone}">${label}</span></div>`
         + `<div class="hfm-sub" title="${esc(sub)}">${esc(sub)}</div></div>`;
     }).join('');
     m('page').textContent = `第 ${r.page} / ${Math.max(1, Math.ceil(r.total / r.pageSize))} 页`;
     m('prev').disabled = r.page <= 1; m('next').disabled = r.page * r.pageSize >= r.total;
+    // 空列表收起高度；只有一页时不显示置灰的翻页条。
+    m('list').toggleAttribute('data-empty', !r.total);
+    mineDialog.querySelector('.hfm-pages').hidden = r.total <= r.pageSize;
   }
   async function openMine() { ensureMine(); if (!mineDialog.open) mineDialog.showModal(); await loadMine(1); }
 
@@ -937,7 +945,7 @@
     box.innerHTML = pending
       ? `<div class="au-msg warn hf-outbox">还有 <b>${pending}</b> 条反馈没送到维护人电脑${st.oldestQueuedAt ? `（最早一条 ${esc(when(st.oldestQueuedAt))} 存的）` : ''}，`
         + `每 ${Number(st.retryEveryMin) || 10} 分钟自动补发，最多保留 ${Number(st.maxAgeDays) || 30} 天。`
-        + `${st.reason ? `<br>原因：${esc(st.reason)}` : ''}${note ? `<br>${esc(note)}` : ''}`
+        + `${st.reason ? `<br>原因：${esc(why(st.reason, '维护人电脑'))}` : ''}${note ? `<br>${esc(note)}` : ''}`
         + `<button type="button" class="au-btn" data-hf="retry"${retrying ? ' disabled' : ''}>${retrying ? '正在重试…' : '立即重试'}</button></div>`
       : `<div class="au-msg ok hf-outbox">${esc(note)}</div>`;
     const btn = box.querySelector('[data-hf="retry"]');

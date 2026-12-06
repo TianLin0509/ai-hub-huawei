@@ -109,9 +109,14 @@ function createGroupChatDispatcher(deps) {
     return groupchat.getOrchestrator(getHubDataDir(), meetingId);
   }
 
+  function isCodeAgentCard(session) {
+    return session?.runtimeBackend === 'acp' && session.codeagentRunMode === 'serve';
+  }
+
   function projectNativeOutcome(result, target) {
+    const acp = isCodeAgentCard(sessionManager.getSession(target.sid)) ? sessionManager.getNativeSession?.(target.sid) : null;
     return nativeUnknownOutcome(result, { claude: sessionManager.getNativeClaude?.(target.sid),
-      codex: sessionManager.getNativeCodex?.(target.sid), submissionId: target.attemptId,
+      codex: sessionManager.getNativeCodex?.(target.sid), acp, submissionId: target.attemptId,
       providerTurnId: target.providerTurnId || target.attempt?.providerTurnId });
   }
 
@@ -347,6 +352,8 @@ function createGroupChatDispatcher(deps) {
     const startTs = Date.now();
     const waitSession = sessionManager.getSession(sid);
     const native = (sessionManager.getNativeSession?.(sid) || sessionManager.getNativeCodex?.(sid));
+    const codeagentCard = !!native && !native.isCliProvider && isCodeAgentCard(waitSession);
+    const nativeSource = codeagentCard ? 'acp' : 'codex-app-server';
     const waitKind = waitSession?.transcriptKind || opts.kind || waitSession?.kind || 'unknown';
     const orch = meetingId ? orchestratorFor(meetingId) : null;
     const attempt = opts.attempt || (orch && opts.attemptId ? orch.getAttempt(opts.attemptId) : null);
@@ -373,6 +380,7 @@ function createGroupChatDispatcher(deps) {
       label,
       kind: waitKind,
       nativeOnly: !!native,
+      codeagentCard,
       attempt,
       onSoftAlert: (level) => {
         try {
@@ -821,7 +829,7 @@ function createGroupChatDispatcher(deps) {
           const key = [runtime.epoch, expectedTurnId, runtime.state].join(':');
           if (key !== lastProgress && orch && opts.attemptId) {
             const progress = orch.updateAttempt(opts.attemptId, { status: runtime.state,
-              providerTurnId: expectedTurnId, signalSource: 'codex-app-server',
+              providerTurnId: expectedTurnId, signalSource: nativeSource,
               nativeEpoch: runtime.epoch, nativeRevision: runtime.revision }, 'native_attempt_progress');
             if (!silent) publishAttempt(meetingId, orch, progress);
             lastProgress = key;
@@ -832,7 +840,7 @@ function createGroupChatDispatcher(deps) {
             if (output.text || output.blocks.length) onPartial({ sid, label,
               status: runtime.state === 'waiting' ? 'waiting' : 'streaming',
               attemptId: opts.attemptId, runId: opts.runId, providerTurnId: expectedTurnId,
-              source: 'codex-app-server', text: output.text, blocks: output.blocks,
+              source: nativeSource, text: output.text, blocks: output.blocks,
               cleanBufLen: output.text.length });
           }
         } catch (error) {

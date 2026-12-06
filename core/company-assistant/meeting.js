@@ -903,7 +903,7 @@ class MeetingCompanion {
       if (!m.engine) { const model = selectedModel(m, this.deps); return { harness: 'codeagent', model, key: model, label: `CodeAgent · ${model}`, source: 'meeting' }; }
     }
     const choice = require('../feature-agent-choice'), global = MeetingCompanion.prototype.globalChoice.call(this), selected = global.selected;
-    if (selected) return { harness: selected.kind, model: selected.model, key: JSON.stringify(selected), label: selected.kind === 'codeagent-lite' ? 'CodeAgent-Lite' : choice.LABELS[selected.kind], choice: selected, source: 'global' };
+    if (selected) return { harness: selected.kind, model: selected.model, key: JSON.stringify(selected), label: choice.LABELS[selected.kind], choice: selected, source: 'global' };
     const note = global.warning ? `设置里选的会议 AI ${global.warning}` : '';
     if (!terminals) { const model = selectedModel(m, this.deps); return { harness: 'codeagent', model, key: model, label: 'CodeAgent', source: 'auto', note }; }
     const e = engine.choose({ ...m, engine: '', fastModel: '' }, terminals, speed, this.deps.meetingDefaultEngine?.() || '');

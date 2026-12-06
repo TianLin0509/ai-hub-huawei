@@ -81,9 +81,16 @@ function detailHtml(a) {
 function heatHtml(heat, cls = '') {
   const cols = [];
   for (let i = 0; i < heat.length; i += 7) cols.push(heat.slice(i, i + 7));
-  const month = c => { const d = c[0].day; return Number(d.slice(8, 10)) <= 7 ? `${Number(d.slice(5, 7))}月` : ''; };
+  const labelOf = c => { const d = c[0].day; return Number(d.slice(8, 10)) <= 7 ? `${Number(d.slice(5, 7))}月` : ''; };
+  const labels = cols.map(labelOf);
+  // 当月还没走到第一个完整周时（例如月初），最右一列补上当月标签；若该月已有标签则不重复补。
+  const last = cols[cols.length - 1], lastDay = last && last[last.length - 1] && last[last.length - 1].day;
+  const lastMonth = lastDay ? `${Number(lastDay.slice(5, 7))}月` : '';
+  const prevLabel = [...labels].reverse().find(Boolean) || '';
+  if (lastMonth && lastMonth !== prevLabel && !labels.slice(-2).some(Boolean)) labels[labels.length - 1] = lastMonth;
+  const month = (_c, i) => labels[i];
   return `<div class="pf-heat-wrap ${cls}"><div class="pf-heat-days"><span>一</span><span></span><span>三</span><span></span><span>五</span><span></span><span>日</span></div>
-    <div class="pf-heat-grid" style="--cols:${cols.length}">${cols.map(c => `<div class="pf-heat-col"><i class="pf-heat-m">${month(c)}</i>${c.map(h => `<span class="l${h.lv}" title="${h.day} · ${h.xp ? '+' + h.xp + ' 经验' : '没用'}"></span>`).join('')}</div>`).join('')}</div></div>`;
+    <div class="pf-heat-grid" style="--cols:${cols.length}">${cols.map((c, i) => `<div class="pf-heat-col"><i class="pf-heat-m">${month(c, i)}</i>${c.map(h => `<span class="l${h.lv}" title="${h.day} · ${h.xp ? '+' + h.xp + ' 经验' : '没用'}"></span>`).join('')}</div>`).join('')}</div></div>`;
 }
 const legend = '<span class="pf-legend">少<i class="l1"></i><i class="l2"></i><i class="l3"></i><i class="l4"></i>多</span>';
 function avatarHtml(vm, cls = '') {

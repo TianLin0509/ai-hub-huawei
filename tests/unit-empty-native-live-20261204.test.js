@@ -15,12 +15,12 @@ test('进行中、只有思考（正文被挪进过程框后为空）：显示�
     const html = r.renderTurnCard({ id: 'live', role: 'assistant', kind: 'codeagent', text: '', thinking: null, stopReason, nativeOutcome: null,
       chatProcessMessages: [{ id: 'p', phase: 'commentary', fromThinking: true, text: 'User says continue searching.' }] }, BUSY);
     assert.match(html, /正在生成…/);
-    assert.doesNotMatch(html, /这条消息没有正文/);
+    assert.doesNotMatch(html, /这一轮没有输出文字/);
   }
 });
 test('已结束仍没有正文：照旧给结果说明；没有任何状态的旧记录：照旧占位', () => {
   assert.match(r.renderTurnCard({ id: 'done', role: 'assistant', text: '', stopReason: 'completed', nativeOutcome: 'completed' }), /本轮已完成，没有回答正文/);
-  assert.match(r.renderTurnCard({ id: 'old', role: 'assistant', text: '' }), /这条消息没有正文/);
+  assert.match(r.renderTurnCard({ id: 'old', role: 'assistant', text: '' }), /这一轮没有输出文字/);
   assert.doesNotMatch(r.renderTurnCard({ id: 'old2', role: 'assistant', text: '', stopReason: 'completed' }), /正在生成…/);
 });
 test('进行中已有工具调用或正文：不出任何占位', () => {
@@ -43,14 +43,14 @@ test('真实链路：原生记录只有思考、回合进行中 → 普通对话
   };
   const live = render('inProgress');
   assert.match(live, /正在生成…/);
-  assert.doesNotMatch(live, /这条消息没有正文/);
+  assert.doesNotMatch(live, /这一轮没有输出文字/);
   assert.doesNotMatch(render('completed'), /正在生成…/);
 });
 test('回合停在 inProgress 但会话已空闲或未知（Hub 重启、进程崩溃后）：不显示「正在生成…」，照旧原占位', () => {
   for (const ctx of [IDLE, {}, { sessionId: 'gone' }]) {
     const html = r.renderTurnCard({ id: 'stale', role: 'assistant', text: '', stopReason: 'inProgress', nativeOutcome: null }, ctx);
     assert.doesNotMatch(html, /正在生成…/);
-    assert.match(html, /这条消息没有正文/);
+    assert.match(html, /这一轮没有输出文字/);
   }
 });
 test('会话在跑但这张卡是本次运行之前遗留的旧回合（停在 inProgress）：不显示「正在生成…」', () => {

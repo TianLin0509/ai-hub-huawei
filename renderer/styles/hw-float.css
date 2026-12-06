@@ -153,3 +153,54 @@
   :root[data-hw-shell][data-hw-rail="narrow"] body #app-body #scene-rail .pf-entry-name { font-size: 10.5px; line-height: 13px; }
   :root[data-hw-shell][data-hw-rail="narrow"] body #app-body #scene-rail .pf-entry-lv { top: 13px; height: 10px; line-height: 10px; font-size: 7px; }
 }
+
+/* ---------- 宽导航不藏入口（2026-12-06 Wave 3b）：
+   1) 宽版导航区恢复细滚动条：放不下时用户能看到下面还有入口（原来滚动条被整体隐藏，1280×720 藏掉 6 个入口却毫无提示）；
+      窄版只在真溢出时出现 4px 细条，平时不占宽度；
+   2) 矮窗按高度分两档压行高、分组标题间距和底部三项，尽量一屏放全；
+   3) Beta 框：成员之间抵掉导航区 2px 行距，左右框线连成一整条，不再断节。 ---------- */
+:root[data-hw-shell][data-hw-rail] body #app-body #scene-rail .rail-navigation { scrollbar-width: auto; overflow-y: auto; overscroll-behavior: contain; }
+:root[data-hw-shell][data-hw-rail] body #app-body #scene-rail .rail-navigation::-webkit-scrollbar { display: block; width: 4px; height: 0; }
+:root[data-hw-shell][data-hw-rail="wide"] body #app-body #scene-rail .rail-navigation::-webkit-scrollbar { width: 6px; }
+:root[data-hw-shell][data-hw-rail] body #app-body #scene-rail .rail-navigation::-webkit-scrollbar-track { background: transparent; }
+:root[data-hw-shell][data-hw-rail] body #app-body #scene-rail .rail-navigation::-webkit-scrollbar-thumb { border-radius: 3px; background: var(--hw-line-strong, var(--hw-line)); }
+:root[data-hw-shell][data-hw-rail] body #app-body #scene-rail .rail-navigation::-webkit-scrollbar-thumb:hover { background: var(--hw-text-3); }
+:root[data-hw-shell][data-hw-rail="wide"] body #app-body #scene-rail .rail-navigation { margin-right: -6px; padding-right: 6px; scrollbar-gutter: stable; }
+:root[data-hw-shell][data-hw-rail="wide"] body #app-body #scene-rail .rail-navigation > .btn-shell-nav.rail-beta-member:not(.rail-beta-first) { margin-top: -2px; }
+:root[data-hw-shell][data-hw-rail="wide"] body #app-body #scene-rail .rail-navigation > .btn-shell-nav.rail-beta-member { box-sizing: border-box; width: calc(100% - 8px); }
+@media (max-height: 940px) {
+  :root[data-hw-shell][data-hw-rail="wide"] body #app-body #scene-rail :is(.rail-navigation > .btn-shell-nav, .rail-group-trigger) { height: 36px; min-height: 36px; }
+  :root[data-hw-shell][data-hw-rail="wide"] body #app-body #scene-rail .hw-nav-cap { padding: 6px 10px 2px; }
+  :root[data-hw-shell][data-hw-rail="wide"] body #app-body #scene-rail .rail-utilities :is(#btn-theme,#btn-options) { height: 36px; min-height: 36px; }
+}
+@media (max-height: 820px) {
+  :root[data-hw-shell][data-hw-rail="wide"] body #app-body #scene-rail .rail-drawer-head { height: 22px; }
+  :root[data-hw-shell][data-hw-rail="wide"] body #app-body #scene-rail .rail-pin { height: 20px; }
+  :root[data-hw-shell][data-hw-rail="wide"] body #app-body #scene-rail :is(.rail-navigation > .btn-shell-nav, .rail-group-trigger) { height: 32px; min-height: 32px; }
+  :root[data-hw-shell][data-hw-rail="wide"] body #app-body #scene-rail .btn-shell-nav .btn-icon { width: 22px; height: 22px; }
+  :root[data-hw-shell][data-hw-rail="wide"] body #app-body #scene-rail .hw-nav-cap { padding: 4px 10px 0; font-size: 11px; line-height: 14px; }
+  :root[data-hw-shell][data-hw-rail="wide"] body #app-body #scene-rail .rail-utilities { gap: 0; padding-top: 4px; }
+  :root[data-hw-shell][data-hw-rail="wide"] body #app-body #scene-rail .rail-utilities :is(#btn-theme,#btn-options) { height: 32px; min-height: 32px; }
+  :root[data-hw-shell][data-hw-rail="wide"] body #app-body #scene-rail .btn-profile-entry { height: 36px; min-height: 36px; }
+}
+/* ≤760px 高（1280×720、1024×700）：分组标题收成一条细分隔线（文字仍留给读屏），行高再压到 30px */
+@media (max-height: 760px) {
+  :root[data-hw-shell][data-hw-rail="wide"] body #app-body #scene-rail :is(.rail-navigation > .btn-shell-nav, .rail-group-trigger) { height: 30px; min-height: 30px; }
+  :root[data-hw-shell][data-hw-rail="wide"] body #app-body #scene-rail .hw-nav-cap { height: 1px; margin: 4px 10px; padding: 0; overflow: hidden; font-size: 0; line-height: 0; background: var(--hw-line); }
+  :root[data-hw-shell][data-hw-rail="wide"] body #app-body #scene-rail .hw-nav-cap[data-cap="work"] { display: none; }
+  :root[data-hw-shell][data-hw-rail="wide"] body #app-body #scene-rail .rail-utilities :is(#btn-theme,#btn-options) { height: 30px; min-height: 30px; }
+  :root[data-hw-shell][data-hw-rail="wide"] body #app-body #scene-rail .btn-profile-entry { height: 34px; min-height: 34px; }
+}
+@media (max-height: 719px) {
+  :root[data-hw-shell][data-hw-rail="wide"] body #app-body #scene-rail :is(.rail-navigation > .btn-shell-nav, .rail-group-trigger) { height: 29px; min-height: 29px; }
+}
+
+/* ---------- 宽导航下面包屑不再被挤成 0（2026-12-06 Wave 3b）：
+   左侧品牌区平时与「左栏 + 会话栏」对齐，空间不够时先收缩到自身内容宽度，把位置让给会话标题；
+   面包屑保底 140px，窄时先藏工作目录段和分隔符，只留会话名并省略号截断。右侧按钮区不动。 ---------- */
+:root[data-hw-shell] body #app-container #app-toolbar:has(#toolbar-crumb:not([data-mode="view"])) #hub-identity { flex: 0 1 auto; min-width: max-content; }
+:root[data-hw-shell] body #app-container #app-toolbar:has(#toolbar-crumb:not([data-mode="view"])) #hub-identity > * { flex: none; }
+:root[data-hw-shell] body #app-container #app-toolbar #toolbar-crumb:not([data-mode="view"]) { max-width: none; min-width: 140px; flex: 0 1 auto; }
+@media (max-width: 1439px) {
+  :root[data-hw-shell][data-hw-rail="wide"] body #app-container #app-toolbar #toolbar-crumb :is(.crumb-workspace, .crumb-sep, .crumb-agent) { display: none; }
+}

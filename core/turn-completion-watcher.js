@@ -43,6 +43,7 @@ function createTurnCompletionWatcher(opts) {
     attempt = null,
     kind = null,
     nativeOnly = false,
+    codeagentCard = false,
     onAttemptEvent = () => {},
     onEventRejected = () => {},
     onAwaitingFinalText = () => {},
@@ -59,7 +60,7 @@ function createTurnCompletionWatcher(opts) {
   let onTurnError = null;
   let onTurnAborted = null;
   let onTurnPending = null;
-  const providerAdapter = createGroupChatProviderAdapter(kind || (attempt && attempt.kind), {nativeOnly});
+  const providerAdapter = createGroupChatProviderAdapter(kind || (attempt && attempt.kind), { nativeOnly, codeagentCard });
 
   // patch-after-settle 状态（2026-05-03）
   let patchListener = null;

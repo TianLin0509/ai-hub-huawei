@@ -1034,7 +1034,7 @@ function createModelUiController({
       renderEffortPicker(menu, anchorEl, sessionId, efforts, { text: `正在切换到 ${effort}…`, state: 'pending' });
       try {
         const response = await ipcRenderer.invoke('codex:native-action', { sessionId, action: 'configure', effort });
-        if (!response?.ok) throw new Error(response?.message || 'CodeAgent-Lite 未确认思考强度');
+        if (!response?.ok) throw new Error(response?.message || '卡片模式未确认思考强度');
         session.effort = response.result?.effort || effort;
         delete session._modelSwitchPending;
         updateActiveModelChip();

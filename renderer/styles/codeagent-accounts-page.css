@@ -118,3 +118,9 @@ svg.caa-i.caa-sm{width:14px;height:14px}svg.caa-i.caa-lg{width:20px;height:20px}
   outline-offset: -2px;
 }
 .caa-status-cell>.caa-cell-sub.caa-full { white-space:normal; overflow:visible; text-overflow:clip; line-height:1.4; }
+/* 1440×900 一屏放下 4 个账号（2026-12-06 Wave 3b）：原来第 4 行被视口底边腰斩。概览卡和「全部账号」表头的上下留白合计收紧约 56px，
+   字号与行高不变：概览卡内边距 22→14、块间距 14→8、大数字 44→38；分组标题上下 16/14→8/6；页头下边距 10→6。 */
+.caa-page-head{padding-bottom:6px}
+.caa-stat-value{font-size:38px}
+.caa-pool-hero{padding:14px 22px;gap:8px}
+.caa-group{padding-top:8px;padding-bottom:6px}

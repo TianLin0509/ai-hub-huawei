@@ -162,7 +162,7 @@ class FleetService {
       const label = backends.codeagentAvailable === false ? '未找到 CodeAgent，请先安装'
         : choice?.choice && !choice.selected ? choice.warning || '所选模型或供应商不可用'
           : unusable ? `分身「${unusable.name}」的账号或模型不可用`
-            : usable ? `${choice?.selected?.kind === 'codeagent-lite' ? 'CodeAgent-Lite' : usable.label} · ${choice?.selected?.model || usable.defaultModel || '账号默认模型'}（配置已确认，运行结果待核验）` : '尚未找到可用的模型账号';
+            : usable ? `${choice?.selected?.kind === 'codeagent-lite' ? '卡片模式' : usable.label} · ${choice?.selected?.model || usable.defaultModel || '账号默认模型'}（配置已确认，运行结果待核验）` : '尚未找到可用的模型账号';
       agent = { ok, source: usable ? 'codeagent' : 'none', label, configured: !!choice?.choice, selected: ok, ...(unusable ? { avatarId: unusable.id } : {}) };
     }
     let snap = this.snapshot();

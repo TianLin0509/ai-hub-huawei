@@ -126,9 +126,8 @@ async function main() {
     await cdp.eval('window.WorkspaceController?.openNewSessionModal?.({})');
     await until('document.querySelector("#new-session-submit")?.getBoundingClientRect().width > 0', 'launcher', 20000);
     await sleep(800);
-    await until('!!document.querySelector(".new-session-option[data-kind=\\"codeagent-lite\\"]")', 'lite button');
-    await click('.new-session-option[data-kind="codeagent-lite"]');
-    await until(`document.querySelector('.new-session-option[data-kind="codeagent-lite"]')?.getAttribute('aria-pressed')==='true'`, 'lite pressed');
+    await until(`document.querySelector('.new-session-option[data-kind="codeagent"]')?.getAttribute('aria-pressed')==='true'
+      && document.getElementById('new-session-run-mode')?.value === 'serve'`, 'default Card mode');
     await sleep(600);
     // 工作目录：有输入框就填隔离目录（真实用户是浏览选择，这里直接填，不是被测点）。
     await cdp.eval(`(()=>{const i=document.querySelector('#new-session-cwd, #new-session-menu input[name="cwd"], #new-session-menu .new-session-cwd input');if(i){i.value=${JSON.stringify(work)};i.dispatchEvent(new Event('input',{bubbles:true}));i.dispatchEvent(new Event('change',{bubbles:true}));}return !!i;})()`);

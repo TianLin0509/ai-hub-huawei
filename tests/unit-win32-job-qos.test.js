@@ -833,12 +833,15 @@ test('Office 例外 r2：EcoQoS 降速跳过 Office（PING），之前被降过�
   assert.ok(await until(() => r.out.ping.length === 1));
   const ping = r.out.ping[0];
   // 模拟「Office 起来之前盒子已降过速、它继承了低优先级」：先单独把 PING 降成低于正常 + EcoQoS。
-  assert.equal((await qos.request('setPidEco', { pid: ping, enabled: true })).lowered, true);
+  // 测试进程树本身可能已是低于正常优先级（全量单测和发版预检低优先级跑，PING 继承过来），这时 lowered 为 false；只核对结果状态。
+  await qos.request('setPidEco', { pid: ping, enabled: true });
   assert.equal((await qos.request('describe', { pid: ping })).process.priorityClass, 0x4000);
   const res = await qos.setJobEco(key, true);
   assert.equal(res.ok, true);
   const p = (await qos.request('describe', { pid: ping })).process;
-  assert.equal(p.priorityClass, 0x20, 'PING 恢复正常优先级');
+  assert.equal(res.officeRestored, 1, 'PING 被放过并恢复');
+  // 测试进程低于正常优先级时（算力账本作业盒、发版预检）外层作业盒可能限死优先级，提不回正常；只在正常优先级下核对数值。
+  if (os.getPriority() <= 0) assert.equal(p.priorityClass, 0x20, 'PING 恢复正常优先级');
   assert.equal(p.stateMask, 0, 'PING 关掉了节能（EcoQoS）');
   assert.equal((await qos.request('describe', { pid: r.pid })).process.priorityClass, 0x4000, '根（AI 进程）照常降速');
   assert.ok(!qos.get(key).lowered.some(tag => tag.startsWith(`${ping}:`)), 'PING 不记进「被我们降过」的名单');

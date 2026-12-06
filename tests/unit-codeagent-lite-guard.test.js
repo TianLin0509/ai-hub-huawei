@@ -80,10 +80,10 @@ test('session-manager 接线：冷却短路在选号之后、决定走不走 ser
   assert.match(src, /\.\.\.\(isCodeAgentServe \? \{ serveLaunchOpts \} : \{\}\)/);
 });
 
-test('启动中心：低开销 L2 隐式 serve 带 lowOverheadServe，点 Lite 入口带 explicitCodeagentLite', () => {
+test('启动中心：默认卡片遵守冷却，本次手动选卡片允许试连', () => {
   const src = read('renderer/workspace-controller.js');
-  assert.match(src, /opts\.codeagentRunMode === 'serve' && !codeagentLite && codeagentRunMode !== 'serve'\) opts\.lowOverheadServe = true;/);
-  assert.match(src, /if \(selectedKind === 'codeagent' && codeagentLite\) opts\.explicitCodeagentLite = true;/);
+  assert.match(src, /\(codeagentCardOnce \|\| codeagentCardSelectedThisTime\) && opts\.codeagentRunMode === 'serve'\) opts\.explicitCodeagentLite = true;/);
+  assert.match(src, /else \{\s*codeagentCardSelectedThisTime = codeagentRunMode === 'serve';/);
 });
 
 // ---------------------------------------------------------------- serve 会话：启动失败 / 运行中断线
@@ -247,7 +247,7 @@ test('首轮未建原生会话就回退：不报 native-session-id-missing；同
   assert.ok(sent.some(s => s.channel === 'session-created' && s.payload.session.id === 'lite-1'));
   assert.equal(sent.some(s => s.channel === 'session-closed'), false, '不广播销毁');
   const notice = sent.find(s => s.channel === 'session-notice').payload;
-  assert.equal(notice.message, 'CodeAgent 轻享服务暂不可用，已自动改用终端方式继续');
+  assert.equal(notice.message, '卡片模式暂不可用，已自动改用终端方式继续');
   assert.equal(notice.persistent, false);
   assert.equal(notice.noticeKind, 'auto', '隐式改道按提示闸门静默（只进日志）');
   assert.equal(manager.serveFallbackPending('lite-1'), false, '收尾后过渡态清掉');
@@ -262,7 +262,7 @@ test('用户亲手点的 Lite 回退给一行回执；运行中回退有待发�
   await untilTrue(() => sent.some(s => s.channel === 'session-notice'), '回执');
   const notice = sent.find(s => s.channel === 'session-notice').payload;
   assert.equal(notice.noticeKind, 'user-action');
-  assert.equal(notice.message, 'CodeAgent 轻享服务暂不可用，已自动改用终端方式继续');
+  assert.equal(notice.message, '卡片模式暂不可用，已自动改用终端方式继续');
 });
 
 test('已绑定原生会话 ID 的运行中回退：按原历史休眠后恢复成 PTY，清掉 Lite 标记，待发消息如实报数', async () => {
@@ -461,7 +461,7 @@ test('一键全切 Lite：Lite 不可用时报明确错误且一项不写；未�
   const dataDir = presetEnv(t);
   const choice = require('../core/feature-agent-choice');
   const routes = require('../core/codeagent-assistant-route');
-  assert.throws(() => choice.applyPreset(dataDir, 'codeagent-lite', { backends: backends(false) }), /CodeAgent-Lite 暂不可用/);
+  assert.throws(() => choice.applyPreset(dataDir, 'codeagent-lite', { backends: backends(false) }), /卡片模式暂不可用/);
   for (const f of choice.FEATURES) assert.equal(routes.featurePreference(dataDir, f.id), null, f.id);
   assert.throws(() => choice.applyPreset(dataDir, 'everything'), /未知/);
 });
@@ -500,18 +500,18 @@ test('设置页：一键按钮和分类标签同一行，不可用 / 全是 Lite
   assert.match(src, /\.fa-group-tabs \.fa-presets \{ margin-left:auto;/);
   assert.match(src, /data-fa-preset="codeagent-lite"/);
   assert.match(src, /data-fa-preset="reset-lite"/);
-  assert.match(src, /一键全切 Lite（省内存）/);
-  assert.match(src, /还原 Lite/);
+  assert.match(src, /一键切换到卡片模式/);
+  assert.match(src, /还原默认方式/);
   assert.match(src, /ipcRenderer\.invoke\('feature-agents:preset', \{ preset \}\)/);
-  assert.match(src, /已将 \$\{changed\} 项互动功能切换为 CodeAgent-Lite（省内存），下次任务生效/);
+  assert.match(src, /已将 \$\{changed\} 项互动功能切换为卡片模式，下次任务生效/);
   assert.match(src, /保留已选其他后端的 \$\{skipped\} 项/);
-  assert.match(src, /本机 CodeAgent-Lite 暂不可用/);
-  assert.match(src, /原先单独指定的模型也一并恢复为默认/);
+  assert.match(src, /本机卡片模式暂不可用/);
+  assert.match(src, /功能及其模型恢复为默认配置/);
   assert.match(src, /if \(tab\) \{ group = tab\.dataset\.faGroup; presetNote = '';/);
   // 手填模型检测结果的广播（checked）同样不冲掉回执（R53）。
   assert.match(src, /if \(!detail\?\.preset && !detail\?\.checked\) presetNote = '';/);
   assert.match(src, /presetNote = '';\n    if \(!model\)/);
-  assert.match(src, /可切换的功能都已是 CodeAgent-Lite/);
+  assert.match(src, /可切换的功能都已使用卡片模式/);
 });
 
 // ---------------------------------------------------------------- R2 收尾：唤醒判活、界面原地保持、提交入口、梦境索引、回执确认
@@ -616,7 +616,7 @@ test('界面：serve-fallback 休眠时正看着的会话原地保持并显示�
   assert.ok(sm.indexOf("if (isCodeAgentKind(kind) && this.sessions.has(id)) throw") < sm.indexOf('const launchAccount = this._resolveCodeAgentLaunchAccount('), '重复会话先拦，再选号计数');
   const fa = read('renderer/feature-agent-settings.js');
   assert.match(fa, /const opened = modalWasHidden && !hidden;/);
-  assert.match(fa, /if \(opened\) presetNote = '';/);
+  assert.match(fa, /if \(opened\) \{\n\s*presetNote = '';/);
 });
 
 test('重复会话检查早于号池选号：重复 id 不白记号池计数', () => {

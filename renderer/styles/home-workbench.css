@@ -228,3 +228,21 @@
   .home-entry { transition: none; }
   .home-entry:hover { transform: none; }
 }
+
+/* 没连上 AI 的主引导卡（2026-12-06 Wave 3b）：收起态不再是一行 12px 淡字，而是一张与入口卡同宽的卡片，
+   标题 + 一句说明 + 主按钮「去连接」；展开后仍是原来的就地粘 key 输入行。 */
+.home-connect-hint[data-expanded="0"] {
+  display: flex; flex-wrap: nowrap; align-items: center; gap: 14px; box-sizing: border-box;
+  width: 100%; max-width: 560px; padding: 16px 18px; border-radius: 14px;
+  color: var(--fg-strong); background: var(--surface-raised);
+  box-shadow: 0 0 0 1px var(--border-subtle), var(--shadow-sm);
+}
+.home-connect-hint[data-expanded="0"] .home-connect-dot { flex: none; width: 10px; height: 10px; box-shadow: 0 0 0 4px color-mix(in srgb, var(--status-warning) 22%, transparent); }
+.home-connect-copy { display: flex; flex-direction: column; gap: 4px; flex: 1 1 auto; min-width: 0; }
+.home-connect-title { font-size: 18px; font-weight: 600; line-height: 26px; color: var(--fg-strong); }
+.home-connect-hint[data-expanded="0"] .home-connect-text { font-size: 13px; line-height: 20px; color: var(--fg-muted); }
+.home-connect-hint[data-expanded="0"] .home-connect-go {
+  flex: none; height: 36px; padding: 0 18px; border-radius: 8px; font-size: 14px; font-weight: 600;
+  background: var(--brand); color: var(--brand-ink);
+}
+.home-connect-hint[data-expanded="0"] .home-connect-go:hover { text-decoration: none; filter: brightness(1.06); }

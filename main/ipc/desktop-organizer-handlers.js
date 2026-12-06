@@ -17,7 +17,7 @@ function registerDesktopOrganizerIpc(ipcMain, { dataDir, shell, layoutService } 
     }
     return result;
   };
-  const guard = callback => async (_event, options) => { try { return await callback(options || {}); } catch (e) { return { ok: false, error: e.message }; } };
+  const guard = callback => async (_event, options) => { try { return await callback(options || {}); } catch (e) { return { ok: false, error: e.message, ...(e.detail ? { detail: e.detail } : {}) }; } };
   ipcMain.handle('desktop-organizer:scan', guard(() => service.scan()));
   ipcMain.handle('desktop-organizer:execute', guard(async options => { const result = await service.execute(options); return arrangeAfter(result, result.moved); }));
   ipcMain.handle('desktop-organizer:undo', guard(async () => { const result = await service.undo(); return arrangeAfter(result, result.restored); }));

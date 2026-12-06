@@ -94,7 +94,7 @@ test('D24 版本够新或还没查到：不出提示；非 CodeAgent 会话：�
   for (const info of [NEW, null]) {
     inline.setVersionInfo(info);
     const html = r.renderTurnCard({ id: 'e', role: 'assistant', text: '' }, { sessionId: 'ca' });
-    assert.match(html, /这条消息没有正文/);
+    assert.match(html, /这一轮没有输出文字/);
     assert.doesNotMatch(html, /class="cav-inline"/);
   }
   inline.setVersionInfo(OLD);
@@ -162,7 +162,7 @@ test('D24 一键升级成功：卡片上「版本较旧」的就地提示全部�
 test('B01 按字段分流：带按钮 / requiresAction / 报错 / 模型降级 / 退回个人号仍常驻，纯说明进 ⓘ', () => {
   const s = { id: 's' };
   assert.equal(infoNotes.routeSessionNotice({ sessionId: 's', persistent: true, level: 'warning', message: '检测到 Claude 配置中的连接设置与 Hub 冲突（演示），本会话优先使用 Hub 选择的连接设置；原配置文件未修改。' }, s), 'info');
-  assert.equal(infoNotes.routeSessionNotice({ sessionId: 's', persistent: true, level: 'warning', noticeKind: 'blocking', message: '这个 CodeAgent 会话是 Lite 模式，「只允许改工作目录内的文件」没有生效（演示）' }, s), 'sticky', 'noticeKind blocking 一律常驻');
+  assert.equal(infoNotes.routeSessionNotice({ sessionId: 's', persistent: true, level: 'warning', noticeKind: 'blocking', message: '这个 CodeAgent 会话是 使用卡片模式，「只允许改工作目录内的文件」没有生效（演示）' }, s), 'sticky', 'noticeKind blocking 一律常驻');
   // 不按文案猜：同一句「已换成」不带字段仍算说明，带 noticeType 才算降级。
   assert.equal(infoNotes.routeSessionNotice({ sessionId: 's', persistent: true, level: 'warning', message: '原模型 X 不可用，已换成 Y' }, s), 'info');
   assert.equal(infoNotes.routeSessionNotice({ sessionId: 's', persistent: true, level: 'warning', noticeType: 'model-downgrade', message: '原模型 X 不可用，已换成 Y' }, s), 'sticky', '模型降级常驻');
@@ -185,9 +185,9 @@ test('B01 触发源：要用户动手但没按钮的两处带 requiresAction；�
   assert.match(handlers, /persistent: true, level: 'warning', noticeKind: 'blocking', message: failure\.message, requiresAction: true/);
   const manager = read('core/session-manager.js');
   assert.doesNotMatch(manager, /requiresAction/);
-  assert.doesNotMatch(manager.match(/Lite 模式，「只允许改工作目录内的文件」没有生效[^\n]*/)[0], /action/);
+  assert.doesNotMatch(manager.match(/使用卡片模式，「只允许改工作目录内的文件」没有生效[^\n]*/)[0], /action/);
   assert.equal((manager.match(/noticeType: 'model-downgrade'/g) || []).length, 3, '主进程三处换模型提示都带降级字段');
-  assert.doesNotMatch(manager.match(/Lite 模式，「只允许改工作目录内的文件」没有生效[^\n]*/)[0], /noticeType/);
+  assert.doesNotMatch(manager.match(/使用卡片模式，「只允许改工作目录内的文件」没有生效[^\n]*/)[0], /noticeType/);
   // 工作目录限制没生效：AI 可能改到工作目录外，是数据风险，显式 blocking 走常驻浮条。
   assert.match(manager, /workspaceGuard === 'dropped'\)\) \{\r?\n\s*setTimeout\(\(\) => this\.emit\('session-notice', \{ sessionId: id, level: 'warning', persistent: true, noticeKind: 'blocking',/);
   assert.match(read('main.js'), /notice\.type === 'fallback_personal' \? \{ noticeType: 'account-fallback' \}/);
@@ -235,7 +235,7 @@ test('B01 主进程推来的纯告知不进常驻浮条、记到会话 ⓘ；带
   notify(null, { sessionId: 'b01', persistent: true, level: 'warning', noticeType: 'account-fallback', message: '已改用你的个人 CodeAgent 账号。' });
   assert.equal(document.getElementById(sticky.STACK_ID).children.length, 3, '退回个人号常驻浮条');
   assert.equal(infoNotes.getSessionInfoNotes('b01').length, 1, '降级、换号不进 ⓘ');
-  notify(null, { sessionId: 'b01', persistent: true, level: 'warning', noticeKind: 'blocking', message: '这个 CodeAgent 会话是 Lite 模式，「只允许改工作目录内的文件」没有生效（演示）' });
+  notify(null, { sessionId: 'b01', persistent: true, level: 'warning', noticeKind: 'blocking', message: '这个 CodeAgent 会话是 使用卡片模式，「只允许改工作目录内的文件」没有生效（演示）' });
   assert.equal(document.getElementById(sticky.STACK_ID).children.length, 4, 'blocking 的工作目录限制告警常驻浮条');
   assert.equal(infoNotes.getSessionInfoNotes('b01').length, 1);
   infoNotes.clearSessionInfoNotes('b01');

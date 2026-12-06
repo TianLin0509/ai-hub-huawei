@@ -7,7 +7,7 @@ function clampHeight(value, panelHeight) {
 }
 
 // 只在用户拖动或已有偏好时改尺寸，默认两行布局沿用现有样式。
-function mountComposerSize({ document, window, storage, host, input, before, readText, writeText, onSend }) {
+function mountComposerSize({ document, window, storage, host, input }) {
   const panel = host.closest('.terminal-panel');
   const handle = document.createElement('div');
   handle.className = 'composer-resize-handle';
@@ -17,14 +17,7 @@ function mountComposerSize({ document, window, storage, host, input, before, rea
   handle.setAttribute('aria-orientation', 'horizontal');
   handle.tabIndex = 0;
   host.prepend(handle);
-  const expand = document.createElement('button');
-  expand.type = 'button';
-  expand.className = 'composer-expand-editor composer-chip composer-chip-icon';
-  expand.title = '展开大输入框';
-  expand.setAttribute('aria-label', '展开大输入框');
-  expand.innerHTML = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5M3 3l6 6m12-6-6 6M3 21l6-6m12 6-6-6"/></svg>';
-  before.parentNode.insertBefore(expand, before);
-  let editor, wanted = 0, drag;
+  let wanted = 0, drag;
   // 单排工具条时输入栏除输入框外的高度（状态行、工具条、内边距）。从 3 级（整栏 height:auto）退回时，
   // 栏高已塌回样式表的 164px，不能再按「栏高 - 输入框」现量，用这里缓存的值（2026-12-05 审查）。
   let baseChrome = 0;
@@ -75,16 +68,11 @@ function mountComposerSize({ document, window, storage, host, input, before, rea
     wanted = clampHeight(input.getBoundingClientRect().height + (event.key === 'ArrowUp' ? 20 : -20), panel.clientHeight);
     apply(); save();
   });
-  expand.addEventListener('click', event => {
-    event.preventDefault(); event.stopPropagation();
-    editor = require('./long-input-editor').openLongInputEditor({ document, text: readText(),
-      onApply: writeText, onSend, onClose: () => { editor = null; } });
-  });
   const observer = new window.ResizeObserver(apply);
   observer.observe(panel);
   observer.observe(host);
   apply();
-  return { apply, dispose() { observer.disconnect(); editor?.close(); } };
+  return { apply, dispose() { observer.disconnect(); } };
 }
 
 module.exports = { mountComposerSize, clampHeight, HEIGHT_KEY };

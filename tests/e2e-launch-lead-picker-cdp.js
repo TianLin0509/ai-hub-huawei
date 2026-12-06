@@ -80,7 +80,7 @@ async function main() {
         note:!document.getElementById('new-session-lead-note').hidden}})()`);
     let k = await kinds();
     ok('选了负责人：自动切到 CodeAgent，其他 AI 置灰，下拉旁有说明：' + j(k), k.selected === 'codeagent' && k.note && k.disabled.includes('claude') && k.disabled.includes('codex')
-      && k.enabled.every(x => x === 'codeagent' || x === 'codeagent-lite') && k.enabled.includes('codeagent-lite'));
+      && k.enabled.length === 1 && k.enabled[0] === 'codeagent');
     // 置灰的选项真实鼠标点不动。
     await mouse('#new-session-menu .new-session-option[data-kind="claude"]');
     ok('点置灰的 Claude Code 不会切过去', (await kinds()).selected === 'codeagent');

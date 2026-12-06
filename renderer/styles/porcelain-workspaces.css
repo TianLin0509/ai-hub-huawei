@@ -25,7 +25,7 @@ body.writing-open #writing-panel { z-index:890; }
 #hub-workspace :is(.mp-header,.cp-header)>.mp-actions, #hub-workspace .cp-header>.cp-actions { margin-left:auto; }
 #hub-workspace [data-action-mp=close], #hub-workspace [data-cp-action=close] { display:none; }
 #hub-workspace .mp-tabs { margin:5px 32px 0; }
-#hub-workspace[data-section=memory] .mp-tabs [data-tab=context],
+#hub-workspace[data-section=memory] .mp-tabs,
 #hub-workspace[data-section=context] .mp-tabs,
 #hub-workspace .cp-tabs [data-cp-tab=runtime],
 #hub-workspace[data-section=context] .cp-tabs { display:none; }

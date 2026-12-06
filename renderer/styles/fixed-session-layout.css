@@ -68,8 +68,17 @@
 :root body :is(#terminal-panel, .split-secondary, .gms-member-view, .terminal-panel) .composer:is([data-fit='2'], [data-fit='3']) .composer-tuning-controls { gap: 2px; }
 :root body :is(#terminal-panel, .split-secondary, .gms-member-view, .terminal-panel) .composer:is([data-fit='2'], [data-fit='3']) .composer-tuning-controls :is(.composer-chip, .fi-bridge-reference) { padding: 0 5px; }
 :root body :is(#terminal-panel, .split-secondary, .gms-member-view, .terminal-panel) .composer:is([data-fit='2'], [data-fit='3']) :is(.composer-thinking > svg, .composer-chip-caret) { display: none; }
-:root body :is(#terminal-panel, .split-secondary, .gms-member-view, .terminal-panel) .composer[data-fit='3'] .composer-rail { flex-wrap: wrap; row-gap: 2px; }
-:root body :is(#terminal-panel, .split-secondary, .gms-member-view, .terminal-panel) .composer[data-fit='3'] .composer-tuning-controls { flex-wrap: wrap; overflow-x: visible; row-gap: 2px; }
+/* 发送键始终在右下角（2026-12-06 Wave 3b）：0–2 级底栏单行不折；3 级（聊天区很窄：宽导航、≤1280 宽、分屏）时
+   左侧工具组独占第一排（排不下在组内换行），其余按钮整排靠右排在第二排，发送键固定在最右，不再掉到第二、三排的左边。
+   以后新增的按钮放进工具组或底栏都自动参与这套排法。 */
+:root body :is(#terminal-panel, .split-secondary, .gms-member-view, .terminal-panel) .composer .composer-rail { flex-wrap: nowrap; }
+:root body :is(#terminal-panel, .split-secondary, .gms-member-view, .terminal-panel) .composer .composer-rail > :not(.composer-tuning-controls):not(.composer-rail-spacer) { flex-shrink: 0; }
+:root body :is(#terminal-panel, .split-secondary, .gms-member-view, .terminal-panel) .composer[data-fit='3'] .composer-rail { flex-wrap: wrap; justify-content: flex-end; row-gap: 2px; }
+:root body :is(#terminal-panel, .split-secondary, .gms-member-view, .terminal-panel) .composer[data-fit='3'] .composer-rail-spacer { display: none; }
+:root body :is(#terminal-panel, .split-secondary, .gms-member-view, .terminal-panel) .composer[data-fit='3'] .composer-tuning-controls { flex-wrap: wrap; overflow-x: visible; row-gap: 2px; flex: 1 1 100%; min-width: 0; }
+/* 占位文字：一行高的输入框（3 级）里只占一行、末尾省略；常规输入框最多两行，不露出被裁掉半截的第三行。 */
+:root body :is(#terminal-panel, .split-secondary, .gms-member-view, .terminal-panel) .composer .floating-input-box:empty::before { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+:root body :is(#terminal-panel, .split-secondary, .gms-member-view, .terminal-panel) .composer[data-fit='3'] .floating-input-box:empty::before { display: block; white-space: nowrap; text-overflow: ellipsis; }
 /* 3 级：输入栏解开 164px 定高向上长（最多 240px），换几排都不裁掉发送键；输入框仍让出一行，少长一点。 */
 :root body :is(#terminal-panel, .split-secondary, .gms-member-view, .terminal-panel) .composer[data-fit='3'] .floating-input-box { height: calc(1lh + 18px); min-height: calc(1lh + 18px); max-height: calc(1lh + 18px); }
 :root body .terminal-panel .floating-input-bar.visible:has(.composer[data-fit='3']) { flex-basis: auto; height: auto; min-height: 164px; max-height: 240px; }

@@ -133,6 +133,45 @@ test('Top2：提取失败的提示不再指向已下线的「进 shell」', () =
   assert.doesNotMatch(src, /进 shell/);
 });
 
+test('CodeAgent 卡片模式手动同步按本轮原生回执结算，历史轮只更新原轮', async () => {
+  const sid = 'card-member';
+  const answer = '本轮的最终回答';
+  const patches = [], settled = [];
+  const orch = {
+    state: {
+      currentTurn: 2,
+      messages: [{ id: 'u2', turnNum: 2, role: 'user', createdAt: Date.now() - 1000 }],
+      turns: [{ n: 2, attemptIdBy: { [sid]: 'attempt-2' }, providerTurnIdBy: { [sid]: 'turn-2' } }],
+    },
+    patchTurnResult(n, member, patch) { patches.push({ n, member, patch }); return true; },
+  };
+  const card = { runtime: { epoch: 1 }, threadId: 'thread', receipts: new Map(),
+    async readOutcome(turnId) {
+      assert.equal(turnId, 'turn-2');
+      return { turnId, threadId: 'thread', status: 'completed', text: answer };
+    },
+  };
+  const handlers = {};
+  require('../main/ipc/groupchat-recovery-handlers').registerGroupchatRecoveryIpc({ handle: (name, fn) => { handlers[name] = fn; } }, {
+    getHubDataDir: () => os.tmpdir(),
+    meetingManager: { getMeeting: () => ({ id: 'room', groupChat: true }) },
+    groupchat: { getOrchestrator: () => orch },
+    sessionManager: { getSession: () => ({ kind: 'codeagent', runtimeBackend: 'acp', codeagentRunMode: 'serve' }), getNativeSession: () => card },
+    getActiveWatchers: () => new Map([[sid, { manualExtract: text => settled.push(text) }]]),
+    sendToRenderer() {},
+  });
+  const extract = () => handlers['groupchat-manual-extract']({}, { meetingId: 'room', sid, turnNum: 2 });
+  assert.deepEqual(await extract(), { ok: true, text: answer, source: 'acp', mode: 'watcher_settle', extractMode: 'native_submission' });
+  assert.deepEqual(settled, [answer]);
+  assert.deepEqual(patches, []);
+  orch.state.currentTurn = 3;
+  assert.equal((await extract()).mode, 'patch_groupchat_turn');
+  assert.deepEqual(settled, [answer]);
+  assert.deepEqual(patches, [{ n: 2, member: sid, patch: {
+    text: answer, status: 'manual_extracted', attemptId: 'attempt-2', providerTurnId: 'turn-2', signalSource: 'manual',
+  } }]);
+});
+
 const runningState = extra => ({ currentTurn: 1, currentMode: 'parallel', turns: [], _partialBy: {}, ...extra });
 
 test('Top3：成员还在思考、没有正文时显示「思考中」，不显示「还没交」，也不给提取 / 重新发送', () => {

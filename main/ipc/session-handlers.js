@@ -437,7 +437,7 @@ function registerSessionIpc(ipcMain, deps) {
   ipcMain.handle('codeagent-serve:terminal', async (_event, { sessionId, action, cols, rows } = {}) => {
     if (structuredPrimary(sessionId)) return STRUCTURED_REFUSED;
     const driver = sessionManager.getNativeSession?.(sessionId);
-    if (!driver?.attachTerminal) return { ok: false, message: '这个会话没有可接的后台终端（只有 CodeAgent-Lite 与卡片会话支持）' };
+    if (!driver?.attachTerminal) return { ok: false, message: '当前会话无法打开后台终端' };
     try {
       if (action === 'attach') return await driver.attachTerminal({ cols, rows });
       driver.detachTerminal();
@@ -484,7 +484,7 @@ function registerSessionIpc(ipcMain, deps) {
   // 已有原生会话 ID 的按原历史恢复；首轮就没连上（还没有 ID）的用同一会话 ID、原启动参数原地改建终端会话。
   // （core/group-chat-watcher.js sendToPty），这里不另行补发，避免规则回执错位或重复。
   // 提示按提示闸门口径（core/notice-gate.js）：自动改道成功的不打扰（只进日志），用户亲手点 Lite 的给一行；改道失败才算真失败。
-  const SERVE_FALLBACK_NOTICE = 'CodeAgent 轻享服务暂不可用，已自动改用终端方式继续';
+  const SERVE_FALLBACK_NOTICE = '卡片模式暂不可用，已自动改用终端方式继续';
   const serveFallbackNoticeKey = 'codeagent-serve-fallback';
   sessionManager.on?.('codeagent-serve-fallback', (event = {}) => {
     const { sessionId, reason } = event;
@@ -501,7 +501,7 @@ function registerSessionIpc(ipcMain, deps) {
       const left = ok && pending > 0 ? `；有 ${pending} 条待发消息未自动发送，请重新发送` : '';
       sendToRenderer('session-notice', { sessionId: result?.id || sessionId, level: ok ? 'info' : 'error', persistent: !ok, reasonKey: serveFallbackNoticeKey,
         noticeKind: ok ? (explicit || left ? 'user-action' : 'auto') : 'blocking',
-        message: ok ? SERVE_FALLBACK_NOTICE + left : `CodeAgent 轻享服务暂不可用，自动改用终端方式失败：${result?.message || '未知错误'}，可新建会话重试` });
+        message: ok ? SERVE_FALLBACK_NOTICE + left : `卡片模式暂不可用，自动改用终端方式失败：${result?.message || '未知错误'}，可新建会话重试` });
     }).catch(error => console.warn('[codeagent-serve] 改回 PTY 失败：', error.message))
       .finally(() => sessionManager.endServeFallback?.(sessionId, ok));
   });
