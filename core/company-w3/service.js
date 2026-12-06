@@ -44,7 +44,8 @@ function stepCode(entry = {}) {
   const copy = entry.loginCopy || null;
   const profile = copy ? (copy.profile === 'Default' ? 'D' : /^Profile (\d+)$/.test(copy.profile || '') ? copy.profile.replace(/^Profile /, '') : '-') : '';
   const parts = [];
-  if (copy) parts.push('P' + profile, copy.cookies ? 'C1' : 'C0' + (copy.cookiesError ? ':' + copy.cookiesError : ''));
+  if (copy?.shared) parts.push('W3');
+  else if (copy) parts.push('P' + profile, copy.cookies ? 'C1' : 'C0' + (copy.cookiesError ? ':' + copy.cookiesError : ''));
   const kind = entry.kind || failureKind(entry);
   parts.push(({ login: entry.needsLogin ? 'L1' : 'L2', unreachable: 'N1', timeout: 'T1', edge: 'E1', 'no-edge': 'E0', query: 'Q1', domain: 'D0' })[kind] || 'X');
   // （B 段的类型码见下）
@@ -68,6 +69,9 @@ function scrubPaths(text) {
   // 先把 Users\用户名（含空格）整段换掉，再把剩下的路径换成占位。
   return String(text).replace(/(Users|用户)[\\/][^\\/'"）)，。\r\n]+/gi, '$1\\<用户>')
     .replace(/(?<![A-Za-z])[A-Za-z]:[\\/][^\s'"）)，。]*/g, '<路径>').replace(/\\\\[^\s'"）)，。]+/g, '<路径>');
+}
+function safeDiagnostic(value) {
+  return scrubPaths(value).replace(/(\bhttps?:\/\/[^\s?#"'<>]+)[?#][^\s"'<>]*/gi, '$1');
 }
 // 登录窗口里判断「登录好了」：门户自己的账号查询返回了账号（同取数脚本的第一步）。
 const LOGIN_DONE_SCRIPT = `fetch('/next/service/rest/my/w3account/v1/account/zh?profile=1&version=1&usergroup=1', { headers: { 'X-Requested-With': 'XMLHttpRequest' }, credentials: 'include' })
@@ -168,16 +172,20 @@ class CompanyW3 {
           if (h.ok) r = h; else hubTried = h.error;
         }
         if (!r) {
-        this.abort = new AbortController();
-        try { r = await this.deps.edgeRun({ url, readyUrl: readyUrlOf(url), script: collectScript(), accept: (v) => !!v?.login, signal: this.abort.signal, tag: 'hub-w3' }); } catch (e) { r = { ok: false, error: e.message }; }
-        // 带本机登录状态那一趟停在登录页（#194）：复制过来的旧 Cookie 可能把单点登录带进死循环、或资料不对。
-        // 再用全新空白配置试一次，只靠 xGate / Windows 单点登录（同 OpenX 借登录的第二趟，main/openx-credential.js）。
-        if (!r.ok && !this.closed && !this.abort.signal.aborted && r.needsLogin) {
-          let b;
-          try { b = await this.deps.edgeRun({ url, readyUrl: readyUrlOf(url), script: collectScript(), accept: (v) => !!v?.login, signal: this.abort.signal, tag: 'hub-w3-blank', copyLoginState: false }); } catch (e) { b = { ok: false, error: e.message }; }
-          if (b?.ok) r = { ...b, blankTried: 'ok', loginCopy: r.loginCopy || null };
-          else r = { ...r, blankTried: 'failed', blankKind: failureKind(b || {}), blankNeedsLogin: !!b?.needsLogin, tookMs: (r.tookMs || 0) + (b?.tookMs || 0) };
-        }
+          this.abort = new AbortController();
+          const edgeOptions = { url, readyUrl: readyUrlOf(url), script: collectScript(), accept: v => !!v?.login, signal: this.abort.signal };
+          const runEdge = async options => {
+            try { return await this.deps.edgeRun({ ...edgeOptions, ...options }); }
+            catch (e) { return { ok: false, error: e.message }; }
+          };
+          r = await runEdge({ tag: 'hub-w3' });
+          // 已授权的 Edge 路线仍停在登录页时，试一次全新资料，让 xGate 独立完成单点登录。
+          if (!r.ok && r.needsLogin && !r.paused && !this.closed && !this.abort.signal.aborted) {
+            const blank = await runEdge({ tag: 'hub-w3-blank', copyLoginState: false });
+            if (blank?.paused) r = blank;
+            else if (blank?.ok) r = { ...blank, blankTried: 'ok', loginCopy: r.loginCopy || null };
+            else r = { ...r, blankTried: 'failed', blankKind: failureKind(blank || {}), blankNeedsLogin: !!blank?.needsLogin, tookMs: (r.tookMs || 0) + (blank?.tookMs || 0) };
+          }
         }
         if (this.closed) return { at, reason, ok: false, error: '功能已关闭，这次结果不保存' };
         const cur = r.ok ? model.normalize(r.value, at) : null;
@@ -193,8 +201,10 @@ class CompanyW3 {
           if (r.blankTried) { entry.blankTried = r.blankTried; entry.via = 'edge-blank'; }
           if (complete) st.lastSuccessAt = at;
           else st.lastPartialAt = at;
-        } else entry = { at, reason, ok: false, needsLogin: !!r.needsLogin, tookMs: r.tookMs || 0, error: r.error || '门户没有返回账号信息', finalHost: r.finalHost || '', netError: r.netError || '', loginCopy: r.loginCopy || null, ...(r.blankTried ? { blankTried: r.blankTried } : {}), ...(r.blankKind ? { blankKind: r.blankKind, blankNeedsLogin: r.blankNeedsLogin } : {}) };
-        if (hubTried && entry) entry.hubTried = hubTried;
+        } else entry = { at, reason, ok: false, needsLogin: !!r.needsLogin, tookMs: r.tookMs || 0, error: safeDiagnostic(r.error || '门户没有返回账号信息'),
+          finalHost: safeDiagnostic(r.finalHost || ''), netError: safeDiagnostic(r.netError || ''), loginCopy: r.loginCopy || null,
+          ...(r.blankTried ? { blankTried: r.blankTried } : {}), ...(r.blankKind ? { blankKind: r.blankKind, blankNeedsLogin: r.blankNeedsLogin } : {}) };
+        if (hubTried && entry) entry.hubTried = safeDiagnostic(hubTried);
       }
       if (!entry.ok) { entry.kind = failureKind(entry); entry.step = stepCode(entry); }
       // 停在登录页：体检本机 xGate，提醒是没运行还是没打开 w3 免密登录（core/company-xgate.js）。
@@ -214,11 +224,12 @@ class CompanyW3 {
       const dir = path.join(this.deps.dataDir, 'logs'), file = path.join(dir, LOG_FILE);
       fs.mkdirSync(dir, { recursive: true });
       try { if (fs.statSync(file).size > LOG_MAX_BYTES) fs.writeFileSync(file, fs.readFileSync(file, 'utf8').slice(-LOG_MAX_BYTES / 2).replace(/^[^\n]*\n/, ''), 'utf8'); } catch { /* 还没有日志 */ }
-      const { at, reason, ok, kind, complete, tookMs, finalHost, loginCopy, needsLogin, via, step, blankTried, blankKind } = entry;
-      const netError = entry.netError || undefined;
-      const hubTried = entry.hubTried ? scrubPaths(entry.hubTried).slice(0, 120) : undefined;
-      // 异常文字里可能带本机路径（含用户名），落盘前换成占位并截短。
-      const error = entry.error ? scrubPaths(entry.error).slice(0, 200) : entry.error;
+      const { at, reason, ok, kind, complete, tookMs, loginCopy, needsLogin, via, step, blankTried, blankKind } = entry;
+      const logText = (value, limit) => value ? safeDiagnostic(value).slice(0, limit) : undefined;
+      const finalHost = logText(entry.finalHost, 120);
+      const netError = logText(entry.netError, 120);
+      const hubTried = logText(entry.hubTried, 120);
+      const error = logText(entry.error, 200);
       fs.appendFileSync(file, JSON.stringify({ at, reason, ok, kind, step, blankTried, blankKind, complete, tookMs, error, finalHost, netError, needsLogin, loginCopy, via, hubTried, domainFrom: this.settings().domainFrom }) + '\n', 'utf8');
     } catch { /* 日志写不进不影响取数 */ }
   }

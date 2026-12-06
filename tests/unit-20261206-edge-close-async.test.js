@@ -66,6 +66,25 @@ test('Hub 退出用的 closeSync()：仍同步回收；异步关闭进行中被�
   assert.equal(env2.calls.released, 1);
 });
 
+test('persistent Edge closes gracefully before async reclaim and retains its profile', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'edge-async-persistent-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const marker = path.join(dir, 'profile-marker');
+  fs.writeFileSync(marker, 'fixture');
+  const env = fakeEnv();
+  const phases = [];
+  env.opts.userDataDir = dir;
+  env.opts.gracefulMs = 100;
+  env.opts.closeViaCdp = async () => { phases.push('graceful'); env.proc.exitCode = 0; };
+  env.opts.lifecycle.reclaimAsync = async () => { phases.push('reclaim'); return false; };
+  const edge = await launched(env);
+  await edge.close();
+  assert.deepEqual(phases, ['graceful', 'reclaim']);
+  assert.equal(env.calls.reclaim, 0);
+  assert.equal(env.calls.released, 1);
+  assert.equal(fs.readFileSync(marker, 'utf8'), 'fixture');
+});
+
 // 看门狗与异步回收（2026-12-06 复核）：正在异步回收的条目看门狗跳过；删目录失败写日志，并过一会儿补删一次。
 const os = require('node:os');
 const { createChildLifecycle, removeDirAsync } = require('../core/child-lifecycle');

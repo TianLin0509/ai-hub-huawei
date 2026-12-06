@@ -1,5 +1,23 @@
 # Secretary control component
 
+2026-12-06: current signed control package is **2.2.1**. Booking can use the
+HUB-H w3 login center's Edge profile: Hub writes `hub-control/shared-profile.json`
+(enabled, paused, generation, 45-minute lease, hubPid, profile/lock paths, no
+credentials). The component uses it only when enabled, not paused, the lease is
+valid, the writing Hub process is alive and the profile exists; Edge channel
+only, no certificate bypass. It takes the same cross-process lock as Hub
+(`core/w3-login/profile-lock.js`, guard-protected takeover), re-reads the
+generation after locking, and falls back to its own `browser_profile` when the
+lock is busy (3 s at opening time), Edge fails to start or a certificate error
+occurs. `LoginRequired` reports `reason` (password-page / timeout / net-error)
+and `profileKind`; status adds `loginProfileKind`, `loginReason`,
+`loginFailedAt`, `sharedGeneration`, `sharedInUse` and capability
+`shared-w3-profile`. It also reports a retry snapshot only for an immediate
+booking that stopped at the sign-in page before any submission. The
+component's own login window never uses the shared
+profile. Tests: `python tests/room-shared-profile-test.py` (set
+`ROOM_SHARED_EDGE=1` for the real-Edge case).
+
 2026-12-04: current signed control package is **2.1.9**. The login window no
 longer closes when opening the room URL fails (interrupted sign-in redirect,
 network error); the reason is logged and the window stays open for manual

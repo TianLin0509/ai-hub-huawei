@@ -40,6 +40,18 @@ const loginPage = args => ({ finalUrl: args.url, text: '请输入账号', textLe
 const normalPage = args => ({ finalUrl: landed(args), text: '论坛正常内容 '.repeat(20), textLength: 140, needsLogin: false, json: [], sections: [], links: [] });
 function loginState(forum, id) { return forum.status().sites.find(s => s.id === id); }
 
+test('Edge start failure from the sign-in center falls back to the Hub window', async t => {
+  const route = require('../main/w3-login-route');
+  const { createEdgeBrowser } = require('../main/company-edge-browser');
+  const edge = createEdgeBrowser({ lifecycle: { onIdleClose() {} } });
+  route.setCenter({ enabled: () => true, status: () => ({}), closeIdle: async () => false,
+    withPage: async () => ({ unavailable: true, launchFailed: true, error: 'fixture Edge failed' }) });
+  const forum = service(t, { capture: async args => normalPage(args) });
+  forum.deps.edgeBrowser = edge;
+  try { assert.equal((await forum.open('capture', { base, url })).via, 'hub'); }
+  finally { route.setCenter(null); await edge.close(); }
+});
+
 for (const version of [undefined, 0, 1, 2]) {
   test(`打开页面重抽旧版本当天快照且只重抽一次，旧版本=${version}`, async t => {
     let captures = 0;

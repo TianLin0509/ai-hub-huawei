@@ -7,6 +7,7 @@ const component = require('./room-component');
 const { createRuntimeDownload } = require('./room-runtime-download');
 const S = require('./room-schedule');
 const { RoomOfflineRetry } = require('./room-offline-retry');
+const { RoomW3Retry, helperRules } = require('./room-w3-retry');
 
 const SOON_MS = 10 * 60000;   // 订到的会开始前 10 分钟，桌宠提醒一次
 const SEEN_KEEP = 200;
@@ -62,6 +63,50 @@ class RoomBooking {
     this.a = a; this.deps = deps; this.timer = null; this.starting = null; this.ticking = false;
     this.error = ''; this.preparationError = ''; this.lastStart = 0; this.child = null; this.runtime = null;
     this.offlineRetry = new RoomOfflineRetry(this);
+    // w3 登录中心（2026-12-06）：主进程注入 { status, enabled, login, reportNeedLogin, writeFlag }；没注入（个人版、测试）时一切照旧。
+    this.w3 = null; this.w3Told = 0;
+    this.w3Retry = new RoomW3Retry(this);
+  }
+  setW3(api) { this.w3 = api || null; }
+  // 会议室页 / 横幅用：预订是不是因为 HUB-H 的 w3 登录失效而没成功（组件 2.2.0 起报：共享资料 + 真停在登录页）。
+  w3View(helper) {
+    if (!this.w3) return null;
+    let center = null;
+    try { center = this.w3.status(); } catch { center = null; }
+    const shared = helper?.loginProfileKind === 'shared';
+    const needLogin = !!(shared && helper?.loginState === false && helper?.loginReason === 'password-page');
+    let retryable = false;
+    if (needLogin && center?.enabled && !center.paused) {
+      try { retryable = !!this.w3Retry.eligible(this.readHistory(), helper, this.a.now()); } catch { /* 历史不可用时只登录 */ }
+    }
+    return { on: !!center?.enabled, state: center?.state || 'unknown', paused: !!center?.paused, supported: Array.isArray(helper?.capabilities) && helper.capabilities.includes('shared-w3-profile'),
+      shared, needLogin, retryable, netIssue: !!(shared && helper?.loginState === false && ['timeout', 'net-error'].includes(helper?.loginReason)), retry: this.w3Retry.summary() };
+  }
+  // 「登录 w3 并重试」：能确认是同一件事时记下自动重试，然后打开 HUB-H 的 w3 登录小窗（立即返回，进度看右上角胶囊）。
+  loginW3({ retry = true } = {}) {
+    if (!this.w3?.status().enabled) throw new Error('w3 登录中心没有启用');
+    let armed = false;
+    if (retry && !this.w3.status().paused) {
+      try {
+        const helper = this.helper();
+        const history = this.readHistory();
+        armed = this.w3Retry.arm(history, helper, this.a.now());
+      } catch { armed = false; }
+    }
+    const center = this.w3.login();
+    this.wakeTimer();
+    this.a.changed();
+    return { ...this.status(), w3RetryArmed: armed, w3: center };
+  }
+  cancelW3Retry() {
+    this.w3Retry.cancel();
+    this.a.changed();
+    return this.status();
+  }
+  w3LoginFailed() {
+    if (this.w3Retry.task()?.phase !== 'login') return;
+    this.w3Retry.cancel('登录 w3 未完成，已取消自动重试');
+    this.a.changed();
   }
   saved() { const exe = this.settings().exePath; return !!(exe && fs.existsSync(exe)); }
   // 会议室运行时（77MB 的秘书终结者）第一次用时才下载：这里只做一次性的准备，不联网。
@@ -112,7 +157,7 @@ class RoomBooking {
       loginNeeded: !!helper?.loginNeeded, loginBusy: !!(live && helper.loginBusy), loginIssue: this.loginIssue || null, loginWatching: !!this.loginWatch, loginSince: this.loginWatch?.since || null,
       rules: helper?.rules || null, phases: live ? helper.phases : {}, nextOpen: helper?.nextOpen,
       error: this.preparationError || this.error, external: this.blockedExternal ? (this.external || []) : [], home: this.home(), enabled: !!this.settings().enabled,
-      ...this.scheduleState(helper), events: (this.a.state().roomEvents || []).map(e => ({ ...e, record: this.offlineRetry.decorate(e.record), slot: slotText(e.record) })) };
+      ...this.scheduleState(helper), w3: this.w3View(helper), events: (this.a.state().roomEvents || []).map(e => ({ ...e, record: this.offlineRetry.decorate(e.record), slot: slotText(e.record) })) };
   }
   // 会议室名称与近期日程地点用来推断园区；日程快照每 10 分钟最多读一次。
   meetingLocations() {
@@ -152,6 +197,7 @@ class RoomBooking {
     const days = Number(advanceDays), open = S.normalizeOpenTime(openTime);
     if (!S.validDays(days)) throw new Error(`提前天数请填 ${S.MIN_DAYS}–${S.MAX_DAYS} 的整数`);
     if (!open) throw new Error('开放时刻请填 00:00–23:59 的时间');
+    this.w3Retry.cancel();
     this.a.setSettings({ rooms: { schedule: { advanceDays: days, openTime: open, confirmed: true, at: this.a.now() } } });
     this.a.changed();
     return this.status();
@@ -225,7 +271,7 @@ class RoomBooking {
   // 自动抢订开着、正在准备组件、或有补抢在等。都没有时（没用过会议室的人）不再每 15 秒读写状态、刷新界面；
   // 之后一旦装组件、开抢、打开会议室页看状态，就由 wakeTimer() 按需拉起。
   needsTimer() {
-    if (this.starting || this.child || this.settings().enabled || this.offlineRetry.active() || this.saved()) return true;
+    if (this.starting || this.child || this.settings().enabled || this.offlineRetry.active() || this.w3Retry?.active() || this.saved()) return true;
     try { return fs.existsSync(this.file('hub-control', 'status.json')) || fs.existsSync(this.file('booking_history.json')); }
     catch { return false; }
   }
@@ -349,6 +395,7 @@ class RoomBooking {
       }
       if (this.status().connected) { this.baselineHistory(); this.error = ''; this.preparationError = ''; return { ...this.status(), preparing: false }; }
       component.initializeHome(this.home());
+      try { this.w3?.writeFlag?.(); } catch { /* 写不了就按组件自己的登录 */ }
       if (runtime) {
         await component.stage(this.a, runtime.exe, this.home(), { baseline: runtime.baseline, bundle: this.deps.roomBundle });
         this.a.setSettings({ rooms: { exePath: runtime.exe, home: this.home(), enabled: !!this.settings().enabled } });
@@ -460,14 +507,20 @@ class RoomBooking {
       throw new Error(`目标日期按抢订节奏自动算（每天 ${s.openTime.slice(0, 5)} 放号，抢 ${s.advanceDays} 天后），不支持指定某一天；请提供主题、时段、会议室和星期`);
     }
     if (op === 'status') return this.status();
+    if (!internal) this.w3Retry.cancel();
     if (op === 'login' && !internal) return this.login(args, { user });
     if (!internal && ['pause', 'once', 'test', 'configure', 'start'].includes(op)) this.offlineRetry.cancel();
     if (!internal) this.checkSchedule(op);
     if (!internal) await this.ensure({ user });
     if (!internal && ['start', 'once', 'test'].includes(op)) await this.applySchedule();
+    if (['start', 'once', 'test', 'read-rooms'].includes(op)) {
+      // 组件最多短等资料锁。先发起关闭闲置 Edge，组件可在等待期复用共享登录资料。
+      void this.w3?.releaseIdle?.().catch(() => {});
+    }
     const id = randomUUID(), req = this.file('hub-control', 'requests', id + '.json'), reply = this.file('hub-control', 'replies', id + '.json');
     fs.mkdirSync(path.dirname(req), { recursive: true });
-    const tmp = req + '.tmp'; fs.writeFileSync(tmp, JSON.stringify({ id, op, args, at: this.a.now() }), 'utf8'); fs.renameSync(tmp, req);
+    const commandArgs = op === 'once' ? { ...args, w3Manual: user && !internal } : args;
+    const tmp = req + '.tmp'; fs.writeFileSync(tmp, JSON.stringify({ id, op, args: commandArgs, at: this.a.now() }), 'utf8'); fs.renameSync(tmp, req);
     const end = Date.now() + 25000;
     while (Date.now() < end) {
       const result = readJson(reply, null);
@@ -551,8 +604,10 @@ class RoomBooking {
     const needLogin = !!(live && live.loginNeeded);
     if (needLogin && !this.loginTold) {
       const day = new Date(now).toISOString().slice(0, 10);
+      const w3 = live.w3?.needLogin;
       bus.publish({ id: 'room-login:' + day, kind: 'room', notify: true, page: 'rooms', tone: 'bad', cta: '打开会议室',
-        title: '会议室助手要重新登录', text: '登录过期后自动抢订会落空；打开会议室页扫码登录一次就好。' });
+        title: w3 ? 'w3 未登录，会议室预订没成功' : '会议室助手要重新登录',
+        text: w3 ? '打开会议室页点「登录 w3 并重试」，登上后会自动再订一次。' : '登录过期后自动抢订会落空；打开会议室页扫码登录一次就好。' });
     }
     this.loginTold = needLogin;
   }
@@ -571,7 +626,7 @@ class RoomBooking {
         live = this.status();
       }
       // 返工 r2：为登录临时暂停的守护（loginPending / loginWatch）不算「在原界面停掉了」，不抹掉「自动抢订」开关。
-      if (this.settings().enabled && live.connected && !live.running && !this.offlineRetry.active() && !live.loginBusy && !this.loginBusyHere()) this.a.setSettings({ rooms: { enabled: false } });
+      if (this.settings().enabled && live.connected && !live.running && !this.offlineRetry.active() && !this.w3Retry.active() && !live.loginBusy && !this.loginBusyHere()) this.a.setSettings({ rooms: { enabled: false } });
       const win = S.autoStartWindow(live.schedule?.openTime);
       if (this.settings().enabled && minute >= win.from && minute < win.to && !live.connected && now - this.lastStart >= 10 * 60000) {
         this.lastStart = now; await this.command('start');
@@ -597,6 +652,22 @@ class RoomBooking {
       const nextSeen = [...new Set([...(prior || []).filter(id => !recentSet.has(id)), ...recent])].slice(-SEEN_KEEP);
       if (added.length || !prior || nextSeen.length !== prior.length || nextSeen.some((id, i) => id !== prior[i])) this.a.saveState({ roomSeen: nextSeen, roomEvents: events });
       await this.offlineRetry.tick(history, live, now);
+      if (this.w3) {
+        const helper = this.helper();
+        let center = null;
+        try { center = this.w3.status(); } catch { center = null; }
+        // 组件报「共享资料停在登录页」：胶囊闪一下并复核一次（每次失败只报一次）。
+        if (live.w3?.needLogin && helper?.loginFailedAt && helper.loginFailedAt !== this.w3Told) {
+          this.w3Told = helper.loginFailedAt;
+          // Helper 更新状态比登录中心慢一拍。登录前的失败已经由本次登录处理。
+          if (helper.loginFailedAt > (center?.lastConfirmedAt || 0)) {
+            try { this.w3.reportNeedLogin('rooms'); } catch { /* 中心没起来 */ }
+          }
+        }
+        const t = this.w3Retry.task();
+        const loginOk = !!(center && center.state === 'ok' && t && (center.lastConfirmedAt || 0) >= t.at);
+        await this.w3Retry.tick(history, live, now, { loginOk, rules: helperRules(helper), generation: helper?.sharedGeneration, paused: center?.paused });
+      }
       this.tellPet(added, history, live, now);
       for (const event of events.filter(e => !e.phoneSent).slice(0, 3)) {
         if (!this.a.phone?.active()) break;

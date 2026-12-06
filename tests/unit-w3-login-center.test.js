@@ -1,0 +1,908 @@
+'use strict';
+// w3 登录中心（主进程，设计 v2）：用假浏览器、假调试协议跑完整流程（2026-12-06）。
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { createW3LoginCenter } = require('../main/w3-login-center');
+const { reasonText } = require('../core/w3-login/state');
+
+const PORTAL = 'https://portal.example/';
+const delay = ms => new Promise(r => setTimeout(r, ms));
+
+// 页面剧本：按调用次数返回采样；超出后停在最后一个。账号接口按剧本项的 account 字段回答。
+function harness({ script = [], xgate = 'running', launchFail = 0, failCode = '', env = {}, testHooks = false, cookies = [], navError = '', noInitialTarget = false, attachRace = false, beforeSend, beforeClose, centerOpts = {} } = {}) {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'w3center-'));
+  const rec = { launches: [], sent: [], sendTo: [], navigations: [], browsers: [], contexts: [], disposed: [], setCookies: [] };
+  let failLeft = launchFail, step = 0, last = null, ctxN = 0, tgtN = 1;
+  const launchBrowser = async opts => {
+    rec.launches.push(opts);
+    if (failLeft > 0) { failLeft -= 1; throw Object.assign(new Error('Edge 启动失败（EFAKE）'), failCode ? { code: failCode } : {}); }
+    const listeners = new Set();
+    const emit = m => { for (const f of listeners) f(m); };
+    const conn = {
+      closed: false,
+      on: f => listeners.add(f), off: f => listeners.delete(f),
+      async send(method, params = {}, _ms, sid) {
+        rec.sent.push(method);
+        if (sid) rec.sendTo.push({ method, sid, params });
+        await beforeSend?.(method, params, sid);
+        if (method === 'Target.getTargets') return { result: { targetInfos: noInitialTarget ? [] : [{ targetId: 'T1', type: 'page', attached: false, browserContextId: 'D' }] } };
+        if (method === 'Target.attachToTarget') {
+          if (attachRace) emit({ method: 'Target.attachedToTarget', params: {
+            sessionId: 'auto', targetInfo: { targetId: 'T1', type: 'page', browserContextId: 'D' }, waitingForDebugger: true,
+          } });
+          return { result: { sessionId: 'S1' } };
+        }
+        if (method === 'Target.closeTarget' && params.targetId === 'T1') conn.closed = true;
+        if (method === 'Target.createBrowserContext') { ctxN += 1; rec.contexts.push('C' + ctxN); return { result: { browserContextId: 'C' + ctxN } }; }
+        if (method === 'Target.disposeBrowserContext') { rec.disposed.push(params.browserContextId); return { result: {} }; }
+        if (method === 'Storage.getCookies') return { result: { cookies } };
+        if (method === 'Storage.setCookies') { rec.setCookies.push(params); return { result: {} }; }
+        if (method === 'Target.createTarget') {
+          tgtN += 1; const targetId = 'T' + tgtN;
+          setTimeout(() => emit({ method: 'Target.attachedToTarget', params: { sessionId: 'S' + tgtN, targetInfo: { targetId, type: 'page', browserContextId: params.browserContextId || 'D' }, waitingForDebugger: !!params.browserContextId } }), 5);
+          return { result: { targetId } };
+        }
+        if (method === 'Page.navigate') { rec.navigations.push(params.url); return { result: { errorText: navError } }; }
+        if (method === 'Runtime.evaluate') {
+          if (params.awaitPromise) return { result: { result: { value: !!(last && last.account) } } };
+          const s = script[Math.min(step, script.length - 1)] || { href: 'about:blank' };
+          step += 1; last = s;
+          s.onSample?.();
+          if (s.input) emit({ method: 'Runtime.bindingCalled', sessionId: sid, params: { name: 'hubW3UserInteraction' } });
+          if (s.xgateResult) {
+            const url = 'http://127.0.0.1:18080/ticket', requestId = 'test';
+            emit({ method: 'Network.requestWillBeSent', sessionId: sid, params: { requestId, type: 'Fetch', request: { url, method: 'GET' }, documentURL: s.xgateOrigin || 'https://login.example/sso' } });
+            emit({ method: 'Network.responseReceived', sessionId: sid, params: { requestId, response: { url, status: s.xgateResult } } });
+            emit({ method: 'Network.loadingFinished', sessionId: sid, params: { requestId } });
+          }
+          return { result: { result: { value: JSON.stringify({ pwd: !!s.pwd, xgateTrying: !!s.xgateTrying, textLen: s.textLen || 0, href: s.href }) } } };
+        }
+        return { result: {} };
+      },
+      close() { conn.closed = true; },
+    };
+    const browser = { conn, closedFlag: false, mode: 'pipe',
+      async close() { await beforeClose?.(opts); browser.closedFlag = true; conn.closed = true; return true; },
+      get closed() { return browser.closedFlag; } };
+    rec.browsers.push(browser);
+    return browser;
+  };
+  const sent = [];
+  const center = createW3LoginCenter({
+    dataDir, env, testHooks, sendToRenderer: (ch, data) => sent.push({ ch, data }), logger: { info() {}, warn() {} },
+    portalUrl: () => PORTAL, launchBrowser, probeXgate: async () => xgate, browserHolds: () => false, lifecycle: {},
+    pollMs: 5, judgeOpts: { pwdMs: 60, okMs: 30, strayMs: 200, budgetMs: 300 }, ...centerOpts,
+  });
+  return { center, rec, sent, dataDir, cleanup: () => fs.rmSync(dataDir, { recursive: true, force: true }) };
+}
+const LOGIN_PAGE = { href: 'https://login.example/sso', pwd: true };
+const LOGIN_TYPED = { href: 'https://login.example/sso', pwd: true, input: true };
+const XGATE_PAGE = { href: 'https://login.example/sso', pwd: false, xgateTrying: true, textLen: 20 };
+const PORTAL_PAGE = { href: 'https://portal.example/next/index.html', textLen: 400, account: true };
+const PORTAL_SHELL = { href: 'https://portal.example/next/index.html', textLen: 400, account: false };
+
+const lowMemory = () => Object.assign(new Error('low memory'), { code: 'CHILD_LOW_MEMORY', freeMB: 3584 });
+
+test('cold login keeps the only Edge tab when auto and manual attachment overlap', async () => {
+  const h = harness({ script: [PORTAL_PAGE], attachRace: true });
+  try {
+    h.center.login();
+    const result = await h.center._loginPromise();
+    assert.deepEqual([result.state, result.reason], ['ok', '']);
+    assert.ok(!h.rec.sent.includes('Target.closeTarget'), 'two sessions on a single tab are not two tabs');
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('a late silent-check failure cannot replace sign-in while the old Edge closes', { timeout: 2000 }, async () => {
+  let startedClosing, finishClose;
+  const closing = new Promise(resolve => { startedClosing = resolve; });
+  const closed = new Promise(resolve => { finishClose = resolve; });
+  let h;
+  h = harness({
+    script: [{ ...PORTAL_PAGE, account: false, onSample() { h.rec.browsers[0].conn.closed = true; } }, PORTAL_PAGE],
+    beforeClose: ({ visible }) => { if (!visible) { startedClosing(); return closed; } },
+  });
+  try {
+    const check = h.center.check({ reason: 'silent' });
+    await closing;
+    assert.equal(h.center.login().state, 'logging-in');
+    finishClose();
+    assert.equal((await check).state, 'logging-in');
+    assert.equal((await h.center._loginPromise()).state, 'ok');
+    assert.deepStrictEqual(h.sent.map(x => x.data.state).filter(s => s === 'error' || s === 'need-login'), []);
+  } finally { finishClose(); await h.center.stop(); h.cleanup(); }
+});
+
+test('内存不足时手动登录和确认立即进入可重试终态，释放内存后可重试', async () => {
+  let low = true;
+  const h = harness({ script: [PORTAL_PAGE], centerOpts: { lifecycle: { lowMemoryError: () => low ? lowMemory() : null } } });
+  let failed = 0;
+  h.center.on('login-failed', () => { failed += 1; });
+  try {
+    for (const [retryAction, run] of [['login', () => h.center.login()], ['check', () => h.center.check()]]) {
+      const s = await run();
+      assert.deepStrictEqual([s.state, s.reason, s.freeMB, s.retryAction, s.busySince, s.bgChecking],
+        ['error', 'low-memory', 3584, retryAction, 0, false]);
+      assert.notEqual(s.tone, 'busy');
+      assert.match(reasonText(s.reason, s), /3\.5 GB.*关掉占内存的程序后点重试/);
+    }
+    assert.equal(failed, 1);
+    assert.equal(h.rec.launches.length, 0);
+    low = false;
+    const s = await h.center.check();
+    assert.deepStrictEqual([s.state, s.freeMB, s.retryAction], ['ok', undefined, undefined]);
+    assert.equal(h.rec.launches.length, 1);
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('Edge 启动时才检测到内存不足，登录、确认和功能仍得到具体原因', async () => {
+  const h = harness({ centerOpts: { launchBrowser: async () => { throw lowMemory(); } } });
+  try {
+    assert.equal(h.center.login().reason, 'opening-edge');
+    const login = await h.center._loginPromise();
+    assert.deepStrictEqual([login.state, login.reason, login.retryAction], ['error', 'low-memory', 'login']);
+    const check = await h.center.check();
+    assert.deepStrictEqual([check.state, check.reason, check.retryAction], ['error', 'low-memory', 'check']);
+    const { routeW3 } = require('../main/w3-login-route');
+    const page = await routeW3({ center: h.center, feature: 'attendance', readOnly: true,
+      shared: () => h.center.withPage({}, () => assert.fail('没有浏览器就不能进入页面')),
+      legacy: () => assert.fail('低内存时不应再等旧浏览器启动'),
+    });
+    assert.deepStrictEqual(page, { ok: false, unavailable: true, writePhaseEntered: false, error: reasonText('low-memory', lowMemory()) });
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('静默确认遇到低内存安静延后，一分钟只安排一次重试', async () => {
+  let low = false;
+  const retryTimers = new Map();
+  const timers = { setTimeout(fn, ms) {
+    if (ms !== 60000) return setTimeout(fn, ms);
+    const id = {};
+    retryTimers.set(id, fn);
+    return id;
+  }, clearTimeout(id) { if (!retryTimers.delete(id)) clearTimeout(id); }, setInterval, clearInterval };
+  const h = harness({ script: [PORTAL_PAGE], centerOpts: { timers, lifecycle: { lowMemoryError: () => low ? lowMemory() : null } } });
+  try {
+    await h.center.check();
+    await h.center.closeIdle();
+    const updates = h.sent.length;
+    low = true;
+    for (const reason of ['silent', 'feature', 'panel']) {
+      const s = await h.center.check({ reason });
+      assert.deepStrictEqual([s.state, s.bgChecking], ['ok', false]);
+    }
+    assert.equal(h.sent.length, updates);
+    assert.equal(h.rec.launches.length, 1);
+    assert.equal(retryTimers.size, 1);
+    low = false;
+    const [id, fire] = retryTimers.entries().next().value;
+    retryTimers.delete(id);
+    const confirmed = new Promise(resolve => h.center.on('state', s => {
+      if (s.state === 'ok' && !s.bgChecking) resolve();
+    }));
+    fire();
+    await confirmed;
+    assert.equal(h.rec.launches.length, 2);
+    assert.equal(h.center.status().bgChecking, false);
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('静默确认启动 Edge 时才检测到低内存，后台状态会收尾且不切换为错误', async () => {
+  const h = harness({ centerOpts: { launchBrowser: async () => { throw lowMemory(); } } });
+  try {
+    const check = h.center.check({ reason: 'silent' });
+    assert.equal(h.center.status().bgChecking, true);
+    const s = await check;
+    assert.deepStrictEqual([s.state, s.reason, s.bgChecking], ['unknown', '', false]);
+    assert.ok(h.sent.every(({ data }) => data.state === 'unknown'));
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('first sign-in reaches a retryable terminal state even if Edge stays blank', async () => {
+  const h = harness({ centerOpts: { loginAutomaticMs: 25 } });
+  try {
+    h.center.login();
+    await h.center._loginPromise();
+    assert.deepStrictEqual([h.center.status().state, h.center.status().reason], ['error', 'login-no-progress']);
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('first sign-in includes browser startup in its deadline', async () => {
+  const h = harness({ centerOpts: {
+    loginAutomaticMs: 25,
+    launchBrowser: ({ signal }) => new Promise((_, reject) => {
+      signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { code: 'ABORT_ERR' })), { once: true });
+    }),
+  } });
+  try {
+    assert.equal(h.center.login().reason, 'opening-edge');
+    await h.center._loginPromise();
+    assert.deepStrictEqual([h.center.status().state, h.center.status().reason], ['error', 'login-no-progress']);
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('cold Edge with no initial tab observes the newly created default-context tab', async () => {
+  const h = harness({ noInitialTarget: true, script: [{ ...XGATE_PAGE, xgateResult: 200 }, PORTAL_PAGE], centerOpts: { loginAutomaticMs: 400 } });
+  try {
+    h.center.login();
+    await h.center._loginPromise();
+    assert.deepStrictEqual([h.center.status().state, h.center.status().xgate], ['ok', 'on']);
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('visible sign-in keeps a navigation error open for refresh and reports expiry as timeout', async () => {
+  const h = harness({ navError: 'net::ERR_CONNECTION_RESET', centerOpts: { loginMaxMs: 100, loginAutomaticMs: 20 } });
+  try {
+    h.center.login();
+    const pending = h.center._loginPromise();
+    await delay(35);
+    assert.deepStrictEqual([h.center.status().state, h.center.status().reason], ['logging-in', 'network']);
+    assert.strictEqual(h.rec.browsers[0].closed, false);
+    await pending;
+    assert.deepStrictEqual([h.center.status().state, h.center.status().reason], ['need-login', 'timeout']);
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('免密用户：后台确认经过登录站自动登上 → 已登录、免密已开启；资料在数据目录且开「继续上次浏览」', async () => {
+  const h = harness({ script: [XGATE_PAGE, { ...XGATE_PAGE, xgateResult: 200 }, PORTAL_PAGE] });
+  const s = await h.center.check({ reason: 'user' });
+  assert.strictEqual(s.state, 'ok');
+  assert.strictEqual(s.xgate, 'on');
+  const opts = h.rec.launches[0];
+  assert.strictEqual(opts.visible, false);
+  assert.strictEqual(opts.userDataDir, path.join(h.dataDir, 'w3-login', 'edge-profile'));
+  assert.ok(opts.extraArgs.includes('--restore-last-session'));
+  assert.strictEqual(opts.startWaitMs, 45000, '冷启动按真机 36 秒留余量');
+  const pref = JSON.parse(fs.readFileSync(path.join(opts.userDataDir, 'Default', 'Preferences'), 'utf8'));
+  assert.strictEqual(pref.session.restore_on_startup, 1);
+  const persisted = fs.readFileSync(path.join(h.dataDir, 'w3-login', 'state.json'), 'utf8');
+  assert.ok(!/cookie|token|ticket/i.test(persisted));
+  await h.center.stop();
+  assert.ok(h.rec.browsers[0].closed, '停止时关掉 Edge');
+  assert.ok(!fs.existsSync(path.join(h.dataDir, 'w3-login', 'profile.lock')), '关掉之后才解锁');
+  h.cleanup();
+});
+
+test('门户壳页有正文但账号接口没返回账号：不算已登录（不再靠正文长度误判）', async () => {
+  const h = harness({ script: [PORTAL_SHELL] });
+  h.center; // eslint
+  const s = await h.center.check({ reason: 'user' });
+  assert.notStrictEqual(s.state, 'ok');
+  await h.center.stop(); h.cleanup();
+});
+
+test('没开免密：可交互密码框持续 → 未登录；18080 通判「没打开免密」，不通判「没有 xGate」；xGate 尝试态不计时', async () => {
+  for (const [port, want] of [['running', 'off'], ['absent', 'no-xgate']]) {
+    const h = harness({ script: [LOGIN_PAGE], xgate: port });
+    const s = await h.center.check({ reason: 'user' });
+    assert.deepStrictEqual([s.state, s.reason, s.xgate], ['need-login', 'not-logged-in', want]);
+    await h.center.stop(); h.cleanup();
+  }
+  let clock = Date.now();
+  const attempting = { ...XGATE_PAGE, pwd: true, onSample: () => { clock += 80; } };
+  const k = harness({ script: [attempting, attempting, PORTAL_PAGE], centerOpts: { now: () => clock } });
+  assert.strictEqual((await k.center.check({ reason: 'user' })).state, 'ok', '免密跳转慢也不误判未登录');
+  await k.center.stop(); k.cleanup();
+});
+
+test('静默确认不转圈：检查期间状态不变、只带 bgChecking；结果出来再更新', async () => {
+  const h = harness({ script: [PORTAL_PAGE] });
+  const p = h.center.check({ reason: 'silent' });
+  assert.strictEqual(h.center.status().state, 'unknown');
+  assert.strictEqual(h.center.status().bgChecking, true);
+  assert.notStrictEqual(h.center.status().tone, 'busy');
+  const s = await p;
+  assert.deepStrictEqual([s.state, s.bgChecking], ['ok', false]);
+  await h.center.stop(); h.cleanup();
+});
+
+test('并发 5 次确认只起 1 次 Edge（排队复用）；面板自检 60 秒冷却', async () => {
+  const h = harness({ script: [PORTAL_PAGE] });
+  const all = await Promise.all([1, 2, 3, 4, 5].map(() => h.center.check({ reason: 'user' })));
+  assert.ok(all.every(s => s.state === 'ok'));
+  assert.strictEqual(h.rec.launches.length, 1);
+  await h.center.check({ reason: 'panel' });
+  const n = h.rec.sent.filter(m => m === 'Page.navigate').length;
+  await h.center.check({ reason: 'panel' });
+  assert.strictEqual(h.rec.sent.filter(m => m === 'Page.navigate').length, n, '60 秒内第二次面板自检不跑');
+  await h.center.stop(); h.cleanup();
+});
+
+test('点登录：出现用户输入时即使 xGate 请求成功也保持未确认，窗口自动关；点登录会中止在跑的确认', async () => {
+  const h = harness({ script: [LOGIN_PAGE, { ...LOGIN_TYPED, xgateResult: 200 }, PORTAL_PAGE] });
+  const first = h.center.login();
+  assert.strictEqual(first.state, 'logging-in', '点下立刻进入登录中');
+  assert.strictEqual(h.center.login().state, 'logging-in', '重复点不另起');
+  await h.center._loginPromise();
+  const s = h.center.status();
+  assert.deepStrictEqual([s.state, s.xgate], ['ok', 'unknown']);
+  assert.strictEqual(h.rec.launches[0].visible, true);
+  assert.ok(h.rec.browsers[0].closed);
+  h.cleanup();
+
+  const k = harness({ script: [XGATE_PAGE] });
+  const checking = k.center.check({ reason: 'user' });
+  await delay(30);
+  k.center.login();
+  await checking;
+  assert.strictEqual(k.center.status().state, 'logging-in', '确认让路给登录');
+  k.center.cancel();
+  await k.center._loginPromise?.();
+  k.cleanup();
+});
+
+test('直接登录、未成功的 xGate 请求和无关站点的 xGate 请求均保持未确认', async () => {
+  for (const script of [[PORTAL_PAGE], [{ ...XGATE_PAGE, xgateResult: 403 }, PORTAL_PAGE], [{ ...XGATE_PAGE, xgateResult: 200, xgateOrigin: 'https://login.other/' }, PORTAL_PAGE]]) {
+    const h = harness({ script });
+    assert.deepStrictEqual([(await h.center.check()).state, h.center.status().xgate], ['ok', 'unknown']);
+    await h.center.stop(); h.cleanup();
+  }
+});
+
+test('功能页成功不会顺延门户账号接口的验证时间', async () => {
+  let clock = Date.now();
+  const h = harness({ script: [PORTAL_PAGE], centerOpts: { now: () => clock } });
+  try {
+    const first = await h.center.check();
+    clock += 1000;
+    await h.center.withPage({}, async () => ({ ok: true }));
+    assert.equal(h.center.status().lastConfirmedAt, first.lastConfirmedAt);
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('登录终态：取消、用户关窗都落「已取消」', async () => {
+  const h = harness({ script: [LOGIN_PAGE] });
+  h.center.login();
+  await delay(40);
+  h.center.cancel();
+  await h.center._loginPromise();
+  assert.deepStrictEqual([h.center.status().state, h.center.status().reason], ['need-login', 'cancelled']);
+  h.cleanup();
+
+  const k = harness({ script: [LOGIN_PAGE] });
+  k.center.login();
+  await delay(40);
+  k.rec.browsers[0].closedFlag = true; // 用户关掉了小窗
+  await k.center._loginPromise();
+  assert.deepStrictEqual([k.center.status().state, k.center.status().reason], ['need-login', 'cancelled']);
+  k.cleanup();
+});
+
+test('退出：暂停自动登录、通知会议室并等确认、删资料；暂停期间确认与功能页都不起 Edge', async () => {
+  const h = harness({ script: [PORTAL_PAGE] });
+  const room = [];
+  h.center.setRoomBridge({ write: () => room.push(h.center.status().paused), ack: async () => room.push('ack') });
+  await h.center.check({ reason: 'user' });
+  const profile = h.center.paths.profile;
+  const previousSignOut = h.center.signOutSignal();
+  assert.equal(previousSignOut.aborted, false);
+  const s = await h.center.logout();
+  assert.equal(previousSignOut.aborted, true);
+  assert.strictEqual(s.removed, true);
+  assert.ok(!fs.existsSync(profile));
+  assert.deepStrictEqual([s.state, s.paused, s.reason], ['need-login', true, 'signed-out']);
+  assert.ok(room.includes(true) && room.includes('ack'), '先写 paused 再等组件确认');
+  const n = h.rec.launches.length;
+  await h.center.check({ reason: 'user' });
+  const r = await h.center.withPage({ feature: 'openx' }, async () => ({ ok: true }));
+  assert.deepStrictEqual([r.needsLogin, r.paused, h.rec.launches.length], [true, true, n]);
+  h.center.login();
+  assert.strictEqual(h.center.status().paused, false);
+  assert.equal(h.center.signOutSignal().aborted, false);
+  assert.equal(previousSignOut.aborted, true, 'an in-flight task remains cancelled after another sign-in');
+  await h.center._loginPromise();
+  assert.strictEqual(h.center.status().state, 'ok');
+  h.cleanup();
+});
+
+test('资料损坏：只认损坏的 JSON，连续启动错误不触发重建', async () => {
+  const slow = harness({ script: [PORTAL_PAGE], launchFail: 5, failCode: 'W3_EDGE_START_TIMEOUT' });
+  for (let i = 0; i < 4; i += 1) assert.strictEqual((await slow.center.check({ reason: 'user' })).reason, 'edge-failed');
+  slow.cleanup();
+  const h = harness({ script: [PORTAL_PAGE], launchFail: 3 });
+  for (let i = 0; i < 3; i += 1) assert.strictEqual((await h.center.check({ reason: 'user' })).reason, 'edge-failed');
+  fs.writeFileSync(path.join(h.center.paths.profile, 'Local State'), '{truncated');
+  const c = await h.center.check({ reason: 'user' });
+  assert.deepStrictEqual([c.state, c.reason], ['need-login', 'profile-reset']);
+  assert.strictEqual((await h.center.check({ reason: 'user' })).state, 'ok');
+  await h.center.stop(); h.cleanup();
+});
+
+test('logout keeps profile and lock while Edge still holds them, then permits retry', async () => {
+  let held = false;
+  const callbacks = [];
+  const h = harness({ script: [PORTAL_PAGE], centerOpts: {
+    browserHolds: () => held,
+    timers: { setTimeout(fn, ms) { if (ms === 5000) { callbacks.push(fn); return null; } return setTimeout(fn, ms); }, clearTimeout, setInterval, clearInterval },
+  } });
+  try {
+    await h.center.check();
+    held = true;
+    const r = await h.center.logout();
+    assert.deepStrictEqual([r.removed, r.paused, r.logoutIncomplete], [false, true, true]);
+    assert.ok(fs.existsSync(h.center.paths.profile));
+    assert.ok(fs.existsSync(h.center.paths.lock));
+    held = false;
+    callbacks.shift()();
+    assert.strictEqual((await h.center.logout()).removed, true);
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('logout waits for room acknowledgement and leaves a failed wipe retryable', async () => {
+  const h = harness({ script: [PORTAL_PAGE] });
+  try {
+    await h.center.check();
+    h.center.setRoomBridge({ ack: async () => false });
+    assert.strictEqual((await h.center.logout()).removed, false);
+    assert.ok(fs.existsSync(h.center.paths.profile));
+    h.center.setRoomBridge({ ack: async () => true });
+    assert.strictEqual((await h.center.logout()).removed, true);
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('logout reports incomplete when a renamed profile cannot be removed, and retries the renamed directory', async t => {
+  const { PROFILE_NAME } = require('../core/w3-login/profile');
+  const h = harness({ script: [PORTAL_PAGE] });
+  const rm = fs.rmSync;
+  let refuse = true;
+  t.mock.method(fs, 'rmSync', (file, options) => {
+    if (refuse && String(file).startsWith(path.join(h.center.paths.root, `${PROFILE_NAME}.broken-wipe`))) {
+      throw Object.assign(Error('fixture denies removal'), { code: 'EPERM' });
+    }
+    return rm(file, options);
+  });
+  try {
+    await h.center.check();
+    const first = await h.center.logout();
+    assert.deepEqual([first.removed, first.logoutIncomplete], [false, true]);
+    assert.equal(fs.existsSync(h.center.paths.profile), false);
+    assert.ok(fs.readdirSync(h.center.paths.root).some(n => n.startsWith(`${PROFILE_NAME}.broken-wipe`)));
+    refuse = false;
+    const second = await h.center.logout();
+    assert.deepEqual([second.removed, second.logoutIncomplete], [true, false]);
+    assert.ok(!fs.readdirSync(h.center.paths.root).some(n => n.startsWith(`${PROFILE_NAME}.broken-`)));
+  } finally { refuse = false; await h.center.stop(); h.cleanup(); }
+});
+
+test('stop aborts queued and active work and closes Edge before waiting for an unresponsive feature', { timeout: 2000 }, async () => {
+  const h = harness({ script: [PORTAL_PAGE] });
+  let running, finish;
+  const started = new Promise(resolve => { running = resolve; });
+  const work = new Promise(resolve => { finish = resolve; });
+  try {
+    let page;
+    const active = h.center.withPage({ writes: true }, p => { page = p; running(); return work; });
+    await started;
+    const queued = h.center.withPage({}, () => assert.fail('queued work ran'));
+    const stopping = h.center.stop();
+    const late = await h.center.withPage({}, () => assert.fail('new work ran'));
+    assert.strictEqual(late.ok, false);
+    assert.strictEqual((await active).uncertain, true, 'a started write is held for confirmation');
+    assert.strictEqual((await queued).aborted, true);
+    assert.strictEqual(page.signal.aborted, true);
+    assert.strictEqual(await stopping, true);
+    assert.ok(h.rec.browsers[0].closed);
+    assert.deepStrictEqual(await page.send('Runtime.evaluate'), { closed: true });
+  } finally { finish({ ok: true }); await h.center.stop(); h.cleanup(); }
+});
+
+test('queued feature cancellation settles before the page ahead of it finishes', { timeout: 2000 }, async () => {
+  const h = harness();
+  let running, finish;
+  const started = new Promise(resolve => { running = resolve; });
+  const work = new Promise(resolve => { finish = resolve; });
+  const ac = new AbortController();
+  try {
+    const active = h.center.withPage({}, () => { running(); return work; });
+    await started;
+    const queued = h.center.withPage({ signal: ac.signal }, () => assert.fail('cancelled page started'));
+    ac.abort();
+    assert.equal((await queued).aborted, true);
+    assert.equal(h.rec.contexts.length, 1);
+    finish({ ok: false });
+    await active;
+    await h.center.withPage({}, async () => ({ ok: false }));
+    assert.equal(h.rec.contexts.length, 2, 'the cancelled queue item is skipped');
+  } finally { finish({ ok: false }); await h.center.stop(); h.cleanup(); }
+});
+
+test('shutdown starts graceful Edge close while temporary context disposal is still unanswered', { timeout: 1800 }, async () => {
+  let startDispose, finishDispose;
+  const disposing = new Promise(resolve => { startDispose = resolve; });
+  const pending = new Promise(resolve => { finishDispose = resolve; });
+  const h = harness({ beforeSend: async method => {
+    if (method === 'Target.disposeBrowserContext') { startDispose(); await pending; }
+  } });
+  try {
+    const result = h.center.withPage({ writes: true }, async () => ({ ok: true }));
+    await disposing;
+    assert.equal(await h.center.stop(), true);
+    assert.equal((await result).ok, true, 'confirmed result survives shutdown');
+    assert.equal(h.rec.browsers[0].closed, true);
+    assert.deepEqual(h.rec.disposed, [], 'graceful browser close did not wait for the disposal reply');
+    assert.equal(fs.existsSync(h.center.paths.lock), false);
+  } finally { finishDispose(); await h.center.stop(); h.cleanup(); }
+});
+
+test('a read during sign-in reaches the bounded original route before the login completes', { timeout: 2000 }, async () => {
+  const { routeW3 } = require('../main/w3-login-route');
+  const h = harness({ script: [LOGIN_PAGE] });
+  try {
+    h.center.login();
+    const login = h.center._loginPromise();
+    const result = await routeW3({ center: h.center, feature: 'portal', readOnly: true,
+      shared: () => h.center.withPage({}, () => assert.fail('read entered active login queue')),
+      legacy: async opts => { assert.deepEqual(opts, { edgeWaitMs: 4000 }); return { ok: false }; } });
+    assert.equal(result.busy, true);
+    assert.equal(h.center._loginPromise(), login);
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('known login expiry and recent check errors bypass shared feature pages, and only expiry signals attention', async () => {
+  const { routeW3 } = require('../main/w3-login-route');
+  for (const [script, navError, state] of [[[LOGIN_PAGE], '', 'need-login'], [[], 'net::ERR_NAME_NOT_RESOLVED', 'error']]) {
+    const h = harness({ script, navError });
+    try {
+      assert.equal((await h.center.check()).state, state);
+      const result = await routeW3({ center: h.center, feature: 'portal', readOnly: true,
+        shared: () => h.center.withPage({}, () => assert.fail('known failure started another feature page')),
+        legacy: async () => ({ ok: true, via: 'legacy' }) });
+      assert.equal(result.via, 'legacy');
+      assert.equal(h.rec.contexts.length, 0);
+      assert.equal(h.rec.launches.length, 1);
+      assert.equal(h.sent.some(x => x.ch === 'w3-login:attention'), state === 'need-login');
+    } finally { await h.center.stop(); h.cleanup(); }
+  }
+});
+
+test('a feature falls back immediately while a quiet confirmation can recover expired sign-in', async () => {
+  const hScript = [LOGIN_PAGE];
+  let ready;
+  const h = harness({ script: hScript, centerOpts: { timers: { clearTimeout, setInterval, clearInterval,
+    setTimeout(fn, ms) { if (ms === 5000) { ready = fn; return {}; } return setTimeout(fn, ms); },
+  } } });
+  try {
+    assert.equal((await h.center.check()).state, 'need-login');
+    const r = await h.center.withPage({}, () => assert.fail('expired feature waited for recovery'));
+    assert.equal(r.needsLogin, true);
+    assert.equal(h.rec.contexts.length, 0);
+    hScript.push(PORTAL_PAGE);
+    await ready();
+    assert.equal(h.center.status().state, 'ok');
+    assert.equal((await h.center.withPage({}, async () => ({ ok: true }))).ok, true);
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('shutdown interrupts an in-flight sign-out waiting for the room helper', { timeout: 2000 }, async () => {
+  const h = harness({ script: [PORTAL_PAGE] });
+  let waiting;
+  const inAck = new Promise(resolve => { waiting = resolve; });
+  h.center.setRoomBridge({ ack: () => { waiting(); return new Promise(() => {}); } });
+  try {
+    await h.center.check();
+    const logout = h.center.logout();
+    await inAck;
+    assert.equal(await h.center.stop(), true);
+    assert.equal((await logout).removed, false);
+    assert.ok(fs.existsSync(h.center.paths.profile));
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('business pages wait for debugger release and leave response buffering to the caller', { timeout: 2000 }, async () => {
+  let finish, ready, called = false;
+  const wait = new Promise(resolve => { finish = resolve; });
+  const blocked = new Promise(resolve => { ready = resolve; });
+  const h = harness({ beforeSend: async (method, _params, sid) => {
+    if (method === 'Runtime.runIfWaitingForDebugger' && sid !== 'S1') { ready(); await wait; }
+  } });
+  try {
+    const res = h.center.withPage({}, async page => { called = true; await page.send('Network.enable'); return { ok: true }; });
+    await blocked;
+    assert.equal(called, false);
+    finish();
+    assert.equal((await res).ok, true);
+    const enablers = h.rec.sendTo.filter(x => x.method === 'Network.enable' && x.sid !== 'S1');
+    assert.equal(enablers.length, 1);
+    assert.deepEqual(enablers[0].params, {});
+  } finally { finish(); await h.center.stop(); h.cleanup(); }
+});
+
+test('a check exception schedules graceful idle close and unlocks the profile', async () => {
+  let idleClose;
+  const h = harness({ centerOpts: { portalUrl() { throw Error('probe failed'); }, timers: {
+    setInterval, clearInterval, clearTimeout,
+    setTimeout(fn, ms) { if (ms === 10000) { idleClose = fn; return {}; } return setTimeout(fn, ms); },
+  } } });
+  try {
+    assert.equal((await h.center.check()).state, 'error');
+    assert.ok(fs.existsSync(h.center.paths.lock));
+    await idleClose();
+    assert.equal(h.rec.browsers[0].closed, true);
+    assert.equal(fs.existsSync(h.center.paths.lock), false);
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('room booking can reclaim an idle center immediately without closing a login window', async () => {
+  const h = harness({ script: [LOGIN_PAGE] });
+  try {
+    assert.equal((await h.center.check()).state, 'need-login');
+    assert.equal(await h.center.releaseIdle(), true);
+    assert.equal(h.rec.browsers[0].closed, true);
+    assert.equal(fs.existsSync(h.center.paths.lock), false);
+    h.center.login();
+    assert.equal(await h.center.releaseIdle(), false);
+    assert.ok(h.center._loginPromise());
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+test('网络不通不误判未登录', async () => {
+  const h = harness({ script: [{ href: 'chrome-error://chromewebdata/' }] });
+  const s = await h.center.check({ reason: 'user' });
+  assert.deepStrictEqual([s.state, s.reason], ['error', 'network']);
+  await h.center.stop(); h.cleanup();
+});
+
+test('功能页走临时上下文：只在内存搬 Cookie，用完销毁；未登录判失效并闪胶囊', async () => {
+  const cookies = [{ name: 'sso', value: 'v', domain: '.portal.example', path: '/', secure: true, httpOnly: true, expires: -1 }];
+  const h = harness({ script: [PORTAL_PAGE], cookies });
+  await h.center.check();
+  let pageSeen = null;
+  const r = await h.center.withPage({ feature: 'openx' }, async page => { pageSeen = page; await page.send('Page.navigate', { url: 'https://src.example/' }); return { ok: true, value: 1 }; });
+  assert.strictEqual(r.ok, true);
+  assert.strictEqual(h.rec.contexts.length, 1);
+  assert.deepStrictEqual(h.rec.disposed, h.rec.contexts, '临时上下文已销毁');
+  assert.strictEqual(h.rec.setCookies[0].browserContextId, pageSeen.contextId);
+  assert.ok(h.rec.sent.includes('Browser.setDownloadBehavior'));
+  assert.strictEqual(h.rec.setCookies[0].cookies[0].expires, undefined, '会话 Cookie 不加过期时间');
+  assert.ok(h.rec.sendTo.some(x => x.method === 'Page.navigate' && x.sid === pageSeen.sessionId), '命令只发到临时页面');
+  assert.strictEqual(h.center.status().state, 'ok');
+  const confirmedAt = h.center.status().lastConfirmedAt;
+  const r3 = await h.center.withPage({ feature: 'x' }, async () => ({ ok: true, uncertain: true }));
+  assert.ok(r3.uncertain);
+  assert.strictEqual(h.center.status().lastConfirmedAt, confirmedAt, '写结果未知不算确认');
+  const r2 = await h.center.withPage({ feature: 'room' }, async () => ({ ok: false, needsLogin: true }));
+  assert.strictEqual(r2.needsLogin, true);
+  assert.deepStrictEqual([h.center.status().state, h.center.status().reason], ['need-login', 'expired']);
+  assert.ok(h.sent.some(x => x.ch === 'w3-login:attention' && x.data.feature === 'room'));
+  await h.center.stop();
+  assert.ok(!fs.existsSync(path.join(h.dataDir, 'w3-login', 'profile.lock')));
+  h.cleanup();
+});
+
+test('关闭后磁盘令牌自检：站点存储里出现令牌形态就删掉存储目录，Cookie 不动', () => {
+  const h = harness({});
+  const base = path.join(h.center.paths.profile, 'Default');
+  fs.mkdirSync(path.join(base, 'Local Storage', 'leveldb'), { recursive: true });
+  fs.mkdirSync(path.join(base, 'Network'), { recursive: true });
+  fs.writeFileSync(path.join(base, 'Network', 'Cookies'), 'c');
+  fs.writeFileSync(path.join(base, 'Local Storage', 'leveldb', '000003.log'), 'xx token eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijk yy');
+  assert.strictEqual(h.center._scrubStorage(), true);
+  assert.ok(!fs.existsSync(path.join(base, 'Local Storage')));
+  assert.ok(fs.existsSync(path.join(base, 'Network', 'Cookies')));
+  assert.strictEqual(h.center._scrubStorage(), false);
+  h.cleanup();
+});
+
+test('测试钩子：只有测试实例才拦 18080（含 ::1）；生产实例设了环境变量也拒绝并记日志', async () => {
+  const on = harness({ script: [PORTAL_PAGE], env: { AI_HUB_W3_TEST_BLOCK_XGATE: '1' }, testHooks: true });
+  await on.center.check({ reason: 'user' });
+  const fe = on.rec.sendTo.find(x => x.method === 'Fetch.enable');
+  assert.ok(fe && fe.params.patterns.some(p => p.urlPattern.includes('[::1]:18080')));
+  await on.center.stop(); on.cleanup();
+  const off = harness({ script: [PORTAL_PAGE], env: { AI_HUB_W3_TEST_BLOCK_XGATE: '1' }, testHooks: false });
+  await off.center.check({ reason: 'user' });
+  assert.ok(!off.rec.sent.includes('Fetch.enable'));
+  assert.match(fs.readFileSync(path.join(off.dataDir, 'logs', 'w3-login.log'), 'utf8'), /refused/);
+  await off.center.stop(); off.cleanup();
+});
+
+test('test hooks require an explicit isolated instance with a canonical temp directory', t => {
+  const { w3TestHooksEnabled } = require('../core/w3-login/test-isolation');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'w3-hooks-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const tempDir = path.join(root, 'temp'), home = path.join(root, 'home'), dataDir = path.join(tempDir, 'run'), prod = path.join(home, '.ai-hub-community');
+  for (const dir of [dataDir, prod]) fs.mkdirSync(dir, { recursive: true });
+  const env = { CLAUDE_HUB_E2E: '1', CLAUDE_HUB_E2E_WINDOW_MODE: 'hidden' };
+  const opts = { env, dataDir, home, tempDir };
+  assert.equal(w3TestHooksEnabled(opts), true);
+  assert.equal(w3TestHooksEnabled({ ...opts, env: { AI_HUB_W3_TEST_BLOCK_XGATE: '1' } }), false);
+  assert.equal(w3TestHooksEnabled({ ...opts, dataDir: prod }), false);
+  assert.equal(w3TestHooksEnabled({ ...opts, dataDir: tempDir }), false);
+  const alias = path.join(tempDir, 'production-alias');
+  fs.symlinkSync(prod, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  assert.equal(w3TestHooksEnabled({ ...opts, dataDir: alias }), false);
+});
+
+test('one broken pipe uses the original path during cooldown and recovers on the next attempt', async () => {
+  const { routeW3 } = require('../main/w3-login-route');
+  let now = Date.now();
+  const h = harness({ launchFail: 1, failCode: 'W3_PIPE_UNSUPPORTED', centerOpts: { now: () => now } });
+  let fallback = 0;
+  try {
+    const run = () => routeW3({ center: h.center, feature: 'test', shared: () => h.center.withPage({}, async () => ({ ok: true, via: 'center' })),
+      legacy: async () => { fallback += 1; return { ok: true }; } });
+    assert.equal((await run()).ok, true);
+    assert.deepEqual([h.center.status().enabled, h.center.status().reason], [true, 'pipe-retry']);
+    assert.equal((await run()).ok, true);
+    assert.equal(h.rec.launches.length, 1);
+    assert.equal(fallback, 2);
+    now += 60000;
+    assert.equal((await run()).via, 'center');
+    assert.equal(h.rec.launches.length, 2);
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('two consecutive broken pipe launches disable the center for this run', async () => {
+  let now = Date.now();
+  const h = harness({ launchFail: 2, failCode: 'W3_PIPE_UNSUPPORTED', centerOpts: { now: () => now } });
+  try {
+    assert.equal((await h.center.check()).reason, 'pipe-retry');
+    now += 59999;
+    assert.equal((await h.center.check()).enabled, true);
+    assert.equal(h.rec.launches.length, 1, 'a second failure cannot occur within one minute');
+    now += 1;
+    const failure = await h.center.check();
+    assert.deepEqual([failure.enabled, failure.reason], [false, 'pipe-unsupported']);
+    now += 60000;
+    await h.center.check();
+    assert.equal(h.rec.launches.length, 2);
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('总开关与静默确认开关；功能报未登录时胶囊闪', async () => {
+  const h = harness({ script: [PORTAL_PAGE], env: { AI_HUB_W3_CENTER: '0' } });
+  const s = await h.center.check({ reason: 'user' });
+  assert.strictEqual(s.enabled, false);
+  assert.strictEqual(h.rec.launches.length, 0);
+  h.cleanup();
+  const k = harness({ script: [PORTAL_PAGE] });
+  assert.strictEqual(k.center.setSilent(false).silentCheck, false);
+  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(k.dataDir, 'w3-login', 'settings.json'), 'utf8')).silentCheck, false);
+  await k.center.reportNeedLogin('room');
+  assert.ok(k.sent.some(x => x.ch === 'w3-login:attention'));
+  await k.center.stop(); k.cleanup();
+});
+
+test('路由：首选登录中心，失败静默走旧路；都失败返回需要登录；退出后不走旧路；计数只记次数', async () => {
+  const { routeW3 } = require('../main/w3-login-route');
+  const h = harness({ script: [PORTAL_PAGE] });
+  const calls = [];
+  const shared = ok => async () => { calls.push('shared'); return ok ? { ok: true, via: 'center' } : { ok: false, needsLogin: true, writePhaseEntered: false }; };
+  const legacy = ok => async () => { calls.push('legacy'); return ok ? { ok: true, via: 'legacy' } : { ok: false, error: 'x' }; };
+  assert.strictEqual((await routeW3({ center: h.center, feature: 'w3', shared: shared(true), legacy: legacy(true) })).via, 'center');
+  assert.strictEqual((await routeW3({ center: h.center, feature: 'w3', shared: shared(false), legacy: legacy(true) })).via, 'legacy');
+  const both = await routeW3({ center: h.center, feature: 'w3', shared: shared(false), legacy: legacy(false) });
+  assert.strictEqual(both.needsLogin, true);
+  const stats = JSON.parse(fs.readFileSync(path.join(h.dataDir, 'w3-login', 'route-stats.json'), 'utf8'));
+  assert.deepStrictEqual([stats.w3.center, stats.w3.legacy, stats.w3.failed], [1, 1, 1]);
+  // 写结果未知、写阶段已进入、网络错误：不兜底重发
+  calls.length = 0;
+  for (const bad of [{ ok: false, writePhaseEntered: true }, { ok: false, evalInterrupted: true, needsLogin: true },
+    { ok: false, needsLogin: true }, { ok: false, unavailable: true }, { ok: false, needsLogin: true, writePhaseEntered: false, netError: 'ERR_X' }]) {
+    const r = await routeW3({ center: h.center, feature: 'issue', shared: async () => bad, legacy: legacy(true) });
+    assert.notStrictEqual(r.via, 'legacy');
+  }
+  const threw = await routeW3({ center: h.center, feature: 'issue', shared: async () => { throw Error('interrupted'); }, legacy: legacy(true) });
+  assert.strictEqual(threw.uncertain, true);
+  assert.ok(!calls.includes('legacy'));
+  await h.center.logout();
+  calls.length = 0;
+  const p = await routeW3({ center: h.center, feature: 'w3', shared: shared(true), legacy: legacy(true) });
+  assert.deepStrictEqual([p.paused, calls.length], [true, 0]);
+  assert.strictEqual((await routeW3({ center: null, feature: 'w3', shared: shared(true), legacy: legacy(true) })).via, 'legacy', '没有登录中心只走旧路');
+  h.cleanup();
+});
+
+test('内源口令：有登录中心时先在临时页面里取，取不到再复制登录态；退出（暂停）时不取', async () => {
+  const { createOpenxCredential } = require('../main/openx-credential');
+  const calls = [];
+  const center = { enabled: () => true, status: () => ({ paused: false }), closeIdle: async () => calls.push('closeIdle'),
+    withPage: async (_o, fn) => { calls.push('center'); return fn({ send: async () => ({}), closed: false }); } };
+  const runInEdge = async o => { calls.push(o.page ? 'run-page' : o.copyLoginState ? 'run-copy' : 'run-blank'); return o.page ? { ok: true, value: { token: 'eyJmake.token.value1' } } : { ok: false }; };
+  const cred = createOpenxCredential({ env: {}, logger: { info() {} }, runInEdge, findEdgeFn: () => 'msedge.exe', pageUrl: () => 'https://src.example/x', enabled: () => true, w3Center: () => center });
+  const tok = await cred.getToken({ reason: 't' });
+  assert.ok(tok);
+  assert.deepStrictEqual(calls, ['center', 'run-page']);
+  assert.strictEqual(cred.diagnostics().last.via, 'w3-center');
+  cred.invalidate();
+  const paused = { ...center, status: () => ({ paused: true }) };
+  calls.length = 0;
+  const cred2 = createOpenxCredential({ env: {}, logger: { info() {} }, runInEdge, findEdgeFn: () => 'msedge.exe', pageUrl: () => 'https://src.example/x', enabled: () => true, w3Center: () => paused });
+  assert.strictEqual(await cred2.getToken({ reason: 't', interactive: true }), null);
+  assert.deepStrictEqual(calls, []);
+  const fail = { ...center, withPage: async () => { calls.push('center'); return { ok: false, needsLogin: true }; } };
+  const cred3 = createOpenxCredential({ env: {}, logger: { info() {} }, runInEdge, findEdgeFn: () => 'msedge.exe', pageUrl: () => 'https://src.example/y', enabled: () => true, w3Center: () => fail });
+  await cred3.getToken({ reason: 't', interactive: true });
+  assert.deepStrictEqual(calls, ['center', 'closeIdle', 'run-copy'], '中心没取到 → 让出名额 → 复制登录态兜底，不再叠加空白一趟');
+});
+
+test('sign-out blocks original browser paths even with the center disabled or sign-out during fallback', async () => {
+  const route = require('../main/w3-login-route');
+  let paused = true;
+  const center = { enabled: () => !paused, status: () => ({ paused }), closeIdle: async () => { paused = true; return true; } };
+  const legacy = async () => assert.fail('launched an original browser after sign-out');
+  const shared = async () => ({ ok: false, needsLogin: true, writePhaseEntered: false });
+  assert.equal((await route.routeW3({ center, shared, legacy })).paused, true);
+  paused = false;
+  assert.equal((await route.routeW3({ center, shared, legacy })).paused, true);
+  const capture = require('../main/company-edge-capture');
+  const original = capture.runInEdge;
+  capture.runInEdge = legacy;
+  route.setCenter(center);
+  try {
+    assert.equal((await route.centerRunInEdge('issue')({ copyLoginState: true, writeScript: 'x' })).paused, true);
+    paused = false;
+    assert.equal((await route.centerRunInEdge('issue')({ copyLoginState: true, writeScript: 'x' })).paused, true);
+  } finally { capture.runInEdge = original; route.setCenter(null); }
+});
+
+test('sign-out clears and gates the shared credential cache and blocks a concurrent fallback', async () => {
+  const { createOpenxCredential, setW3Center } = require('../main/openx-credential');
+  const cache = require('../main/openx-token-cache');
+  const h = harness();
+  const opts = { env: {}, logger: { info() {} }, findEdgeFn: () => 'msedge.exe', pageUrl: () => 'https://src.example/x', enabled: () => true };
+  setW3Center(h.center);
+  try {
+    assert.equal(cache.remember('fixture'), true);
+    const cred = createOpenxCredential(opts);
+    assert.equal(await cred.getToken(), 'fixture');
+    await h.center.logout();
+    h.center.setEnabled(false);
+    assert.equal(cred.peek(), '');
+    assert.equal(await cred.getToken({ interactive: true }), null);
+    assert.equal(cache.remember('new-fixture'), false);
+    await cache.getJsonWithToken(() => assert.fail('signed-out cache used over network'), 'https://src.example/x');
+  } finally { setW3Center(null); cache.clear(); await h.center.stop(); h.cleanup(); }
+  let paused = false;
+  const racing = { enabled: () => true, status: () => ({ paused }), withPage: async () => ({ needsLogin: true }),
+    closeIdle: async () => { paused = true; return true; } };
+  const cred = createOpenxCredential({ ...opts, w3Center: () => racing, runInEdge: () => assert.fail('signed-out fallback started') });
+  assert.equal(await cred.getToken({ interactive: true }), null);
+  assert.equal(paused, true);
+});
+
+test('老模块替身：空白配置那一趟进登录中心临时页面，复制登录态那一趟照旧；中心关着时完全照旧', async () => {
+  const route = require('../main/w3-login-route');
+  const capture = require('../main/company-edge-capture');
+  const orig = capture.runInEdge;
+  const seen = [];
+  capture.runInEdge = async o => { seen.push(o.page ? 'page' : o.copyLoginState ? 'copy' : 'blank'); return { ok: true, writePhaseTracked: !!o.writeScript }; };
+  try {
+    const center = { enabled: () => true, closeIdle: async () => seen.push('closeIdle'), withPage: async (_o, fn) => fn({ send: async () => ({}) }) };
+    route.setCenter(center);
+    const run = route.centerRunInEdge('issue');
+    const r = await run({ copyLoginState: false, writeScript: 'x' });
+    assert.strictEqual(r.writePhaseTracked, true, '两阶段字段原样返回');
+    await run({ copyLoginState: true });
+    assert.deepStrictEqual(seen, ['page', 'closeIdle', 'copy']);
+    route.setCenter({ enabled: () => false });
+    seen.length = 0;
+    await run({ copyLoginState: false });
+    assert.deepStrictEqual(seen, ['blank']);
+  } finally { capture.runInEdge = orig; route.setCenter(null); }
+});
+
+test('考勤专用通道经 pageAsEdge 在临时页面里跑：截到打卡接口即成功，不起自己的 Edge', async () => {
+  const route = require('../main/w3-login-route');
+  const { captureWithEdge } = require('../main/company-attendance-edge');
+  const listeners = new Set();
+  let evalN = 0;
+  const page = {
+    closed: false, on: f => listeners.add(f), off: f => listeners.delete(f),
+    send: async (method) => {
+      if (method === 'Page.navigate') {
+        setTimeout(() => { for (const f of listeners) { f({ method: 'Network.responseReceived', params: { requestId: 'r1', response: { url: 'https://hr.example/attendanceCompanion/queryCardRecord', mimeType: 'application/json' } } }); f({ method: 'Network.loadingFinished', params: { requestId: 'r1' } }); } }, 5);
+        return { result: {} };
+      }
+      if (method === 'Network.getResponseBody') return { result: { body: JSON.stringify({ data: [{ t: 1 }] }), base64Encoded: false } };
+      if (method === 'Runtime.evaluate') { evalN += 1; return { result: { result: { value: { host: 'hr.example', hasCardTab: false } } } }; }
+      return { result: {} };
+    },
+  };
+  const r = await captureWithEdge({ url: 'https://hr.example/x', pollMs: 10, timeoutMs: 3000, env: {}, ...route.pageAsEdge(page) });
+  assert.strictEqual(r.ok, true);
+  assert.deepStrictEqual(r.records, [{ t: 1 }]);
+  assert.strictEqual(listeners.size, 0, '用完摘掉事件监听');
+});

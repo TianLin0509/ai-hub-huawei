@@ -24,7 +24,7 @@ async function run() {
     hub = await launchIsolatedHub({ entryPath: REPO, cwd: REPO, dataDir: data, port: await freePort(), windowMode: 'hidden', label: 'w3-edge-login',
       ...(arg('--electron') ? { executablePath: arg('--electron') } : {}),
       extraEnv: {
-        CLAUDE_HUB_COMPANY_W3: '1', CLAUDE_HUB_W3_TIMER: '0', CLAUDE_HUB_W3_URL: `http://127.0.0.1:${srv.address().port}/`, CLAUDE_HUB_W3_LOGIN_GRACE_MS: '8000',
+        CLAUDE_HUB_COMPANY_W3: '1', CLAUDE_HUB_W3_TIMER: '0', AI_HUB_W3_CENTER: '0', CLAUDE_HUB_W3_URL: `http://127.0.0.1:${srv.address().port}/`, CLAUDE_HUB_W3_LOGIN_GRACE_MS: '8000',
         CLAUDE_HUB_ASSISTANT_TIMER: '0', CLAUDE_HUB_FORUM_TIMER: '0', CLAUDE_HUB_ATTENDANCE_TIMER: '0', HUB_SESSION_SEARCH_DISABLE_NATIVE: '1',
       } });
     c = await connectFirstPage(hub);

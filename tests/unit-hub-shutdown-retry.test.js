@@ -67,6 +67,15 @@ function setup(t, { veto = false, drainSafe = true, overlays = false } = {}) {
     sessionModelCreationConfirmation: { cancelAll: () => stop('model-confirmation') },
     lanPoolService: { stop: async () => { await Promise.resolve(); stop('lan-pool'); } },
     companyProxyService: { stop: async () => { await Promise.resolve(); stop('proxy'); } },
+    w3RoomBridge: { stop: () => {
+      assert.equal(main.destroyed, true, '拒绝关窗时不能停止会议室桥接');
+      stop('w3-room-bridge');
+    } },
+    w3LoginCenter: { stop: async () => {
+      assert.equal(stopped['w3-room-bridge'], 1, '先通知会议室停用共享资料，再关 Edge');
+      await Promise.resolve();
+      stop('w3-login-center');
+    } },
     companyForumEdge: { close: async () => { await Promise.resolve(); stop('forum-edge'); } },
     // 考勤自建的无头 Edge（没开帖子时才有；2026-12-02 免密登录审查 P1-3 起退出时收掉）。
     companyAttendanceEdge: { close: async () => { await Promise.resolve(); stop('attendance-edge'); } },
@@ -107,6 +116,7 @@ test('录音拒绝关窗后更新可重试：数据库和会话仍可用，第�
   assert.equal(f.counts.drain, 0, '尚未中断会话');
   assert.equal(f.counts.handoff, 0, '尚未交接正在执行的任务');
   assert.equal(f.counts.cleanup, 0);
+  assert.equal(f.stopped['w3-login-center'], undefined, '拒绝关窗时 w3 登录中心保持运行');
   assert.equal(f.counts.restore, 1);
   assert.equal(f.counts.resume, 1, '恢复派发');
   assert.equal(f.db.prepare('SELECT value FROM retry_probe').get().value, 'ready', '更新 gate 仍可读通道数据库');
@@ -116,7 +126,8 @@ test('录音拒绝关窗后更新可重试：数据库和会话仍可用，第�
   f.main.veto = false;
   const result = await f.shutdown();
   assert.equal(result.safeToQuit, true);
-  assert.equal(result.cleanup.clean, true);
+  assert.equal(result.cleanup.clean, true, JSON.stringify(result.cleanup.errors));
+  assert.equal(f.stopped['w3-login-center'], 1);
   assert.equal(f.counts.drain, 1);
   assert.equal(f.counts.handoff, 1);
   assert.equal(f.counts.cleanup, 1);
@@ -157,7 +168,7 @@ test('实际 app.quit 入口拒绝关闭时，代理、账号、心跳及桌宠�
   f.app.quit();
   const result = await f.context.shutdownDrainPromise;
   assert.equal(result.safeToQuit, true);
-  for (const name of ['model-confirmation', 'lan-pool', 'proxy', 'forum-edge', 'attendance-edge', 'account-pump', 'account-adapter', 'hub-accounts', 'pet-dispose', 'notification-dispose']) {
+  for (const name of ['model-confirmation', 'lan-pool', 'proxy', 'w3-room-bridge', 'w3-login-center', 'forum-edge', 'attendance-edge', 'account-pump', 'account-adapter', 'hub-accounts', 'pet-dispose', 'notification-dispose']) {
     assert.equal(f.stopped[name], 1, `${name} 仅在最终退出时清理一次`);
   }
   assert.equal(f.stopped['pet-close'], undefined, '桌宠没有被通用关窗确认提前关闭');

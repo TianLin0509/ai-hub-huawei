@@ -1,0 +1,90 @@
+/* w3 login pill and panel (2026-12-06, mock A). Light surface, one accent, no gradients. */
+.w3-pill {
+  display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px 0 9px; margin: 0 6px 0 0;
+  border: 0; border-radius: 999px; background: var(--hw-surface, #fff); color: var(--hw-text-2, rgba(24,36,49,.74));
+  box-shadow: 0 1px 2px rgba(24,36,49,.06), 0 2px 8px rgba(24,36,49,.06);
+  font-size: 12px; white-space: nowrap; cursor: pointer; -webkit-app-region: no-drag; flex: none;
+}
+/* 整页视图隐藏会话操作区，由胶囊占用剩余空间；会话视图沿用工具栏动作区的右对齐。 */
+:root:not([data-hw-shell]) .w3-pill,
+#app-toolbar:has(> #toolbar-actions[hidden]) > .w3-pill { margin-left: auto; }
+.w3-pill:hover { background: var(--hw-surface-2, #f7f8fa); }
+.w3-pill:focus-visible { outline: 2px solid var(--hw-brand, #0a59f7); outline-offset: 2px; }
+.w3-pill-dot { width: 7px; height: 7px; border-radius: 50%; background: #b7c0ca; flex: none; }
+.w3-pill-car { font-size: 9px; color: var(--hw-text-3, rgba(24,36,49,.64)); }
+.w3-pill[data-tone="ok"] { color: var(--hw-text-1, #182431); }
+.w3-pill[data-tone="ok"] .w3-pill-dot { background: #3a9e42; }
+.w3-pill[data-tone="pending"] { background: #fdf0e3; color: #a85000; }
+.w3-pill[data-tone="pending"] .w3-pill-dot { background: #a85000; }
+.w3-pill[data-tone="expired"] { background: #fdf0e3; color: #a85000; }
+.w3-pill[data-tone="expired"] .w3-pill-dot { background: #a85000; }
+.w3-pill[data-tone="busy"] .w3-pill-dot { background: transparent; border: 1.5px solid var(--hw-brand, #0a59f7); border-right-color: transparent; animation: w3-spin .8s linear infinite; }
+.w3-pill.w3-flash { animation: w3-flash .7s ease-in-out var(--w3-flash-n, 1); }
+@keyframes w3-flash { 50% { box-shadow: 0 0 0 4px rgba(10,89,247,.28); } }
+@keyframes w3-spin { to { transform: rotate(360deg); } }
+
+.w3-panel {
+  position: fixed; z-index: 950; width: 420px; max-height: calc(100vh - 60px); overflow: hidden;
+  background: var(--hw-surface, #fff); color: var(--hw-text-1, #182431); border-radius: 16px;
+  box-shadow: 0 4px 12px rgba(24,36,49,.08), 0 24px 56px rgba(24,36,49,.18); font-size: 13px; line-height: 1.5;
+}
+.w3-head { display: flex; gap: 8px; align-items: flex-start; padding: 16px 16px 10px 20px; border-bottom: 1px solid rgba(24,36,49,.08); }
+.w3-head h2 { margin: 0; font-size: 16px; font-weight: 600; }
+.w3-head p { margin: 2px 0 0; color: var(--hw-text-3, rgba(24,36,49,.64)); font-size: 12px; }
+.w3-grow { flex: 1; min-width: 0; }
+.w3-x { width: 26px; height: 26px; border: 0; border-radius: 50%; background: none; color: var(--hw-text-3, rgba(24,36,49,.64)); font-size: 18px; line-height: 1; cursor: pointer; }
+.w3-x:hover { background: #edeff2; color: var(--hw-text-1, #182431); }
+.w3-row { display: grid; grid-template-columns: 32px 1fr auto; gap: 12px; align-items: center; padding: 11px 16px 11px 20px; border-bottom: 1px solid rgba(24,36,49,.08); }
+.w3-ico { width: 32px; height: 32px; border-radius: 10px; display: grid; place-items: center; color: #fff; font-size: 12px; font-weight: 700; }
+.w3-ico.w3 { background: #0a59f7; }
+.w3-ico.src { background: #e8780c; }
+.w3-ico.wl { background: #0a9c8e; }
+.w3-ico.ca { background: #5b5bd6; }
+.w3-row-title { font-weight: 600; display: flex; align-items: center; gap: 8px; }
+.w3-st { display: inline-flex; align-items: center; gap: 4px; padding: 0 7px; border-radius: 999px; background: #edeff2; color: var(--hw-text-2, rgba(24,36,49,.74)); font-size: 11px; font-weight: 500; }
+.w3-st.ok { background: #e6f4e7; color: #3a9e42; }
+.w3-st.warn { background: #fdf0e3; color: #a85000; }
+.w3-st.run { background: #e7effe; color: #0a59f7; }
+.w3-row-detail { color: var(--hw-text-3, rgba(24,36,49,.64)); font-size: 12px; }
+.w3-row-detail.warn { color: #a85000; }
+.w3-row-act { display: flex; gap: 6px; }
+.w3-btn { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 12px; border: 0; border-radius: 999px; font-size: 12px; font-weight: 500; white-space: nowrap; cursor: pointer; background: none; }
+.w3-btn.pri { background: #0a59f7; color: #fff; }
+.w3-btn.pri:hover { background: #0047d9; }
+.w3-btn.sec { background: #edeff2; color: var(--hw-text-1, #182431); }
+.w3-btn.ghost { color: #0a59f7; padding: 0 8px; }
+.w3-btn.ghost:hover { background: #e7effe; }
+.w3-btn.danger { color: #cf0a2c; padding: 0 8px; }
+.w3-btn.danger:hover { background: #fce8eb; }
+.w3-btn:disabled { cursor: default; opacity: .85; }
+.w3-spin { width: 10px; height: 10px; border-radius: 50%; border: 1.5px solid currentColor; border-right-color: transparent; animation: w3-spin .8s linear infinite; display: inline-block; }
+.w3-bottom { padding: 10px 16px 14px 20px; background: #f7f8fa; }
+.w3-toggle { display: flex; align-items: center; gap: 10px; }
+.w3-toggle small { display: block; color: var(--hw-text-3, rgba(24,36,49,.64)); font-size: 11px; }
+.w3-switch { width: 36px; height: 20px; border: 0; border-radius: 999px; background: #b7c0ca; position: relative; cursor: pointer; flex: none; }
+.w3-switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: left .15s; }
+.w3-switch[aria-checked="true"] { background: #0a59f7; }
+.w3-switch[aria-checked="true"]::after { left: 18px; }
+.w3-xgate { margin-top: 8px; font-size: 12px; color: var(--hw-text-2, rgba(24,36,49,.74)); }
+.w3-xgate.ok { color: #3a9e42; }
+.w3-howto { border: 0; background: none; padding: 2px 0; color: #0a59f7; font-size: 12px; cursor: pointer; }
+.w3-steps { margin: 4px 0 0; padding-left: 20px; color: var(--hw-text-2, rgba(24,36,49,.74)); }
+.w3-steps li { margin: 1px 0; }
+.w3-foot { display: flex; align-items: center; gap: 6px; margin-top: 8px; color: var(--hw-text-3, rgba(24,36,49,.64)); font-size: 11px; }
+.w3-lock { font-size: 11px; }
+
+/* Narrow windows: keep the pill to dot + "w3" so it never collides with the centered title. */
+@media (max-width: 1360px) {
+  .w3-pill .w3-pill-text, .w3-pill .w3-pill-car { display: none; }
+  .w3-pill::after { content: attr(data-short); }
+}
+/* Terminal card under the pill: success auto-hides, failure stays until closed. */
+.w3-card {
+  position: fixed; z-index: 950; display: flex; align-items: center; gap: 8px; max-width: 420px; padding: 10px 10px 10px 14px;
+  border-radius: 12px; background: var(--hw-surface, #fff); color: var(--hw-text-1, #182431); font-size: 13px;
+  box-shadow: 0 4px 12px rgba(24,36,49,.08), 0 16px 40px rgba(24,36,49,.16); -webkit-app-region: no-drag;
+}
+.w3-card.ok { border-left: 3px solid #3a9e42; }
+.w3-card.fail { border-left: 3px solid #a85000; }
+.w3-card-text { flex: 1; min-width: 0; }
+.w3-panel { -webkit-app-region: no-drag; }

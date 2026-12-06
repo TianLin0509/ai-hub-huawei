@@ -9,13 +9,14 @@ const { CompanyAttendance, attendanceUrl, holidaysFrom } = require('../core/comp
 function tmpDir() { return fs.mkdtempSync(path.join(os.tmpdir(), 'att-svc-')); }
 const card = (d, a, b) => ({ attendanceDate: d, earlyClockInTime: a, lateClockInTime: b, earlyClockTag: '智,S', lateClockTag: '智,S' });
 
-function make({ hub, edge, now = '2026-11-07T09:00:00', email = 'someone@corp.example' } = {}) {
+function make({ hub, edge, w3Paused, now = '2026-11-07T09:00:00', email = 'someone@corp.example' } = {}) {
   const dataDir = tmpDir();
   let t = new Date(now);
   const svc = new CompanyAttendance({
     dataDir, noTimer: true, now: () => t, accountEmail: () => email,
     browser: hub ? { capture: async (req) => hub(req), login: async () => ({ ok: true }) } : null,
     edgeCapture: edge || null,
+    w3Paused,
   });
   return { svc, dataDir, setNow: (v) => { t = new Date(v); } };
 }
@@ -23,6 +24,18 @@ function make({ hub, edge, now = '2026-11-07T09:00:00', email = 'someone@corp.ex
 test('网址由公司邮箱域名拼出，不写死', () => {
   assert.equal(attendanceUrl('corp.example', {}), 'https://hr.corp.example/apps/attendanceflow/#/myAttendance');
   assert.equal(attendanceUrl('', {}), '');
+});
+
+test('attendance cannot fall back to a remembered Hub login after w3 sign-out', async t => {
+  let paused = false;
+  const { svc, dataDir } = make({ w3Paused: () => paused,
+    edge: async () => { paused = true; return { ok: false, needsLogin: true }; },
+    hub: async () => assert.fail('signed-out attendance tried the old Hub window'),
+  });
+  t.after(() => { svc.close(); fs.rmSync(dataDir, { recursive: true, force: true }); });
+  const url = attendanceUrl('corp.example', {});
+  assert.equal((await svc.capture(url, 'attendance', { hubKnown: true })).paused, true);
+  assert.equal((await svc.capture(url, 'servicetime', { hubKnown: true })).paused, true);
 });
 
 test('Hub 窗口截到打卡记录：写入记录与假期，当天不再访问', async () => {

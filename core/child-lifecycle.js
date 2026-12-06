@@ -253,6 +253,13 @@ function createChildLifecycle({ dataDir = '', env = process.env, limits = {}, no
     return { freeMB: Math.round(free / 1048576), totalMB: Math.round(total / 1048576), thresholdMB: Math.round(threshold / 1048576), low: total > 0 && free < threshold };
   }
   function memoryLow() { return memory().low; }
+  function lowMemoryError() {
+    const { low, freeMB } = memory();
+    return low ? Object.assign(
+      new Error(`电脑可用内存只剩 ${(freeMB / 1024).toFixed(1)} GB，这次先不开后台浏览器，稍后自动重试`),
+      { code: 'CHILD_LOW_MEMORY', freeMB },
+    ) : null;
+  }
   function onIdleClose(fn) { idleClosers.add(fn); return () => idleClosers.delete(fn); }
   function closeIdle(reason) { for (const fn of idleClosers) { try { fn(reason); } catch { /* 下一轮再收 */ } } }
 
@@ -260,6 +267,14 @@ function createChildLifecycle({ dataDir = '', env = process.env, limits = {}, no
   // 申请一个名额：拿到返回 release()；排队超过 waitMs 或内存一直紧张时抛错（带 code，功能侧照常记一次失败、稍后自动重试）。
   async function acquire(kind, { purpose = '', waitMs = 10 * 60000, memWaitMs = 120000, signal = null } = {}) {
     const s = slot(kind), limit = lim[kind] || Infinity;
+    const rejectLowMemory = error => {
+      note({ pid: 0, kind, purpose }, '内存紧张，这次没开', { freeMB: error.freeMB });
+      throw error;
+    };
+    if (kind === 'edge' && memWaitMs === 0) {
+      const error = lowMemoryError();
+      if (error) rejectLowMemory(error);
+    }
     if (s.used >= limit) {
       const queued = new Promise((resolve, reject) => {
         const waiter = { resolve, purpose, at: now() };
@@ -278,11 +293,10 @@ function createChildLifecycle({ dataDir = '', env = process.env, limits = {}, no
       closeIdle('内存紧张');
       const until = now() + memWaitMs;
       while (memoryLow() && now() < until && !signal?.aborted) await new Promise(r => { const t = setTimeout(r, 5000); t.unref?.(); });
-      if (memoryLow()) {
-        const m = memory();
+      const error = lowMemoryError();
+      if (error) {
         release(kind);
-        note({ pid: 0, kind, purpose }, '内存紧张，这次没开', { freeMB: m.freeMB });
-        throw Object.assign(new Error(`电脑可用内存只剩 ${(m.freeMB / 1024).toFixed(1)} GB，这次先不开后台浏览器，稍后自动重试`), { code: 'CHILD_LOW_MEMORY' });
+        rejectLowMemory(error);
       }
     }
     let released = false;
@@ -373,7 +387,7 @@ function createChildLifecycle({ dataDir = '', env = process.env, limits = {}, no
     return { ok: true, limits: { ...lim }, used, queued, active, recent: recent.slice(0, 10), memory: memory() };
   }
 
-  return { register, unregister, reclaim, reclaimAsync, acquire, onIdleClose, closeIdle, memory, reclaimOrphans, startOrphanSweep, shutdownSync, status, watchTick, file, dir };
+  return { register, unregister, reclaim, reclaimAsync, acquire, onIdleClose, closeIdle, memory, lowMemoryError, reclaimOrphans, startOrphanSweep, shutdownSync, status, watchTick, file, dir };
 }
 
 let shared = null;

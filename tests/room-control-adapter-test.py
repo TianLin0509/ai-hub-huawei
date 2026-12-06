@@ -1,21 +1,34 @@
 """Behavioral tests against the signed Python package shipped by Hub."""
 import copy
+import json
+import os
 import queue
 from datetime import datetime, timedelta
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 from types import SimpleNamespace
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'core/company-assistant/room-component/msz-code-2.1.3.zip'))
+BUNDLE = Path(__file__).resolve().parents[1] / 'core/company-assistant/room-component'
+ASSET = json.loads((BUNDLE / 'control.json').read_text(encoding='utf-8'))['code']['file']
+sys.path.insert(0, str(BUNDLE / ASSET))
 from msz import config as C
-from msz.hub_control import HubControl, validate_patch
+from msz.engine import SHARED_STATE
+from msz.hub_control import HubControl, ensure_area, validate_patch
 
 
 class AdapterTests(unittest.TestCase):
+    def setUp(self):
+        root = tempfile.TemporaryDirectory(prefix='w3-room-adapter-')
+        self.addCleanup(root.cleanup)
+        env = patch.dict(os.environ, {'MSZ_HOME': root.name})
+        env.start()
+        self.addCleanup(env.stop)
+
     def control(self, busy=False):
-        w = SimpleNamespace(cfg=copy.deepcopy(C.DEFAULTS), _busy=lambda: busy,
+        w = SimpleNamespace(cfg=ensure_area(copy.deepcopy(C.DEFAULTS)), _busy=lambda: busy,
                             btn_login=SimpleNamespace(isEnabled=lambda: True),
                             _load_into_ui=lambda: None, refresh_all=lambda: None)
         c = HubControl.__new__(HubControl)
@@ -92,7 +105,7 @@ class AdapterTests(unittest.TestCase):
 
     def test_once_after_open_uses_today_plus_seven_not_next_open_day(self):
         now = datetime(2026, 11, 2, 15, 0)
-        w = SimpleNamespace(cfg=copy.deepcopy(C.DEFAULTS), _busy=lambda: True, job='once',
+        w = SimpleNamespace(cfg=ensure_area(copy.deepcopy(C.DEFAULTS)), _busy=lambda: True, job='once',
                             btn_login=SimpleNamespace(isEnabled=lambda: True), login_state=None,
                             login_checked_at=None, phases={}, next_open=None,
                             clock=SimpleNamespace(now=lambda: now), log_view=SimpleNamespace(toPlainText=lambda: ''),
@@ -105,6 +118,21 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(status['targetDate'], '2026-11-09')
         self.assertEqual(status['nextOpen'], '2026-11-02T12:00:00')
         self.assertEqual(status['preferences']['抢订设置']['提前天数'], 7)
+
+    def test_w3_success_refreshes_only_a_shared_failed_login(self):
+        c, w = self.control()
+        state_dir = Path(C.path('hub-control'))
+        state_dir.mkdir()
+        (state_dir / 'shared-profile.json').write_text(json.dumps({'lastLoginOkAt': 20}), encoding='utf-8')
+        w.log = lambda *_: None
+        refreshed = []
+        w.refresh_all = lambda: refreshed.append(True)
+        for kind, expected in [('own', False), ('shared', None)]:
+            w.login_state = False
+            with patch.dict(SHARED_STATE, {'last': {'profileKind': kind, 'reason': 'password-page', 'at': 10}}):
+                c.shared_info()
+            self.assertIs(w.login_state, expected)
+        self.assertEqual(refreshed, [True])
 
 
 if __name__ == '__main__':

@@ -734,6 +734,8 @@ test('评审 #6（11-30 改）：内存口令没发出去就失败（登录确�
         assert.equal(first.status, 'failed');
         await recorder.resumePending({ delayMs: 0 });
         assert.equal(edge, 0);
+        assert.equal(counter.d1, 1, '写入后收到 500 时，启动补记也不能重发');
+        assert.equal(recorder.statusFor(item).status, 'ambiguous');
       }
       recorder.dispose();
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
@@ -742,18 +744,29 @@ test('评审 #6（11-30 改）：内存口令没发出去就失败（登录确�
 
 test('评审 #7：补记队列在真正开始时才取快照（用最新的尝试次数）', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-rec-snap-'));
-  const counter = { d1: 0 };
+  const profiles = [];
+  const firstStarted = Promise.withResolvers();
+  const finishFirst = Promise.withResolvers();
   try {
-    const recorder = createOpenxDownloadRecorder({ dataDir: dir, env: ENV, logger: {}, getToken: () => 'TKN', clearToken: () => {},
-      credential: mkCred(fakeEdge({ copyOk: true })),
-      tokenFetchImpl: async url => (/is_login_w3/.test(url) ? json({ code: '0', data: true }) : (counter.d1 += 1, new Response('err', { status: 500 }))),
-      runSession: async () => { throw new Error('不该开 Edge'); } });
+    const recorder = createOpenxDownloadRecorder({ dataDir: dir, env: ENV, logger: {},
+      runSession: async (_target, { blankProfile }) => {
+        profiles.push(blankProfile);
+        if (profiles.length === 1) {
+          firstStarted.resolve();
+          await finishFirst.promise;
+        }
+        // 浏览器在发送写请求前失败，可以留在待补队列。写入后收到 500 的待核验分支由上一用例覆盖。
+        return { ok: false, sent: false, transient: true, reason: 'Edge 启动超时' };
+      } });
     const item = { version: '5.6.151', releaseId: 12892, packageId: 34813, pageUrl: SITE.origin + '/x/download' };
     const p1 = recorder.record(item);
-    const p2 = recorder.resumePending({ delayMs: 0 });   // 在第一次记账还没结束时排进来
+    await firstStarted.promise;
+    const p2 = recorder.resumePending({ delayMs: 0 });
+    await new Promise(resolve => setTimeout(resolve, 0)); // 补记已排队，首次尝试还未结算。
+    finishFirst.resolve();
     await p1; await p2;
     // 第一次失败后 attempts=1；补记读到最新的 1，再失败到 2（11-30 起上限 3 次，仍留队）。旧做法用快照里的 0 重跑，会停在 1。
-    assert.equal(counter.d1, 2);
+    assert.deepEqual(profiles, [false, true], '补记读到第一次失败后的次数，改用空白资料重试');
     assert.equal(recorder.diagnostics().pending.attempts, 2);
     recorder.dispose();
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }

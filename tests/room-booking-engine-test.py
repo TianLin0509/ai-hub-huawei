@@ -95,6 +95,19 @@ class BookingTests(unittest.TestCase):
         result, _, _ = self.run_booking([('taken', 'taken')])
         self.assertEqual((result['status'], result['note']), ('满员', '优先列表全部被占'))
 
+    def test_w3_retry_cannot_submit_after_midnight_or_on_a_different_profile_generation(self):
+        b, runner, _, _ = self.rig([('free', 'free')])
+        b.prepare = Mock(side_effect=AssertionError('stale retry reached preparation'))
+        runner.w3_retry = {'target': '2026-11-20', 'generation': 7, 'rules': jobs.booking_rules(runner.cfg)}
+        runner.clock.now = lambda: datetime(2026, 11, 14, 0, 1)
+        with patch.object(jobs, 'Booker', return_value=b), patch.object(C, 'add_history'):
+            result = runner.run_once()
+            self.assertEqual((result['date'], result['status']), ('2026-11-20', '取消'))
+            b.profile_kind, b.shared_generation = 'shared', 8
+            result = runner.grab(None, date(2026, 11, 20))
+            self.assertEqual(result['status'], '取消')
+        b.prepare.assert_not_called()
+
     def test_free_alternative_keeps_priority_order(self):
         result, _, _ = self.run_booking([('taken', 'free')])
         self.assertEqual((result['status'], result['room']), ('测试', ROOMS[1]))

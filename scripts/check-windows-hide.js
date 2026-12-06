@@ -82,7 +82,10 @@ function scanSource(source, file = '') {
       || (file === 'core/company-assistant/ppt-ipc.js' && m[1] === 'spawn' && /^spawn\(exe,\s*\[\]/.test(rawCall) && /windowsHide\s*:\s*false/.test(rawCall))
       || (file === 'core/personal-chrome.js' && m[1] === 'spawn' && /windowsHide\s*:\s*false/.test(rawCall) && /launchArgs\(identityId/.test(rawCall))
       || (file === 'core/hub-chrome.js' && m[1] === 'spawn' && /windowsHide\s*:\s*!options\?\.visible/.test(rawCall))
-      || (file === 'core/aliyun-console.js' && m[1] === 'spawn' && /windowsHide\s*:\s*!visible\s*\|\|\s*this\.parkVisible\(\)/.test(rawCall));
+      || (file === 'core/aliyun-console.js' && m[1] === 'spawn' && /windowsHide\s*:\s*!visible\s*\|\|\s*this\.parkVisible\(\)/.test(rawCall))
+      // w3 login center: Edge (a GUI program) is visible only for the user-clicked sign-in window; headless runs stay hidden.
+      || (file === 'main/edge-headless.js' && m[1] === 'spawnFn' && /windowsHide\s*:\s*headless\s*,/.test(rawCall))
+      || (file === 'main/w3-edge-pipe.js' && m[1] === 'spawnFn' && /windowsHide\s*:\s*!visible\s*,/.test(rawCall));
     if (!gui && (!option || !/\bwindowsHide\s*:\s*true\b/.test(option))) {
       issues.push({ file, line: source.slice(0, m.index).split('\n').length, call: m[1] });
     }

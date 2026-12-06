@@ -593,6 +593,43 @@ test('审查回归 1：批量成功逐条落盘 + dispose 同步落盘，记成 
   rec2.dispose();
 });
 
+test('w3 sign-out stops a running token batch and leaves unsent items pending', async t => {
+  const route = require('../main/w3-login-route');
+  for (const stopDuring of ['login probe', 'first write']) {
+    const dir = tmp('ox-batch-signout-');
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const session = new AbortController();
+    route.setCenter({ enabled: () => true, isPaused: () => session.signal.aborted, signOutSignal: () => session.signal });
+    const items = [mkItem('5.6.191', 2002), mkItem('5.6.192', 2003)];
+    let probes = 0, writes = 0;
+    const rec = createOpenxDownloadRecorder({
+      dataDir: dir, env: ENV, logger: {}, batchSpacingMs: 0, getToken: () => 'fixture',
+      runBatchSession: () => assert.fail('sign-out must not launch a fallback browser'),
+      tokenFetchImpl: async (url, opts) => {
+        if (/is_login_w3/.test(url)) {
+          probes += 1;
+          if (stopDuring === 'login probe') session.abort();
+          return json({ code: '0', data: true });
+        }
+        writes += 1;
+        session.abort();
+        assert.ok(opts.signal.aborted, 'in-flight token request receives cancellation');
+        return new Response(null, { status: 302 });
+      },
+    });
+    try {
+      const result = await rec.recordBatch(items);
+      const recorded = stopDuring === 'first write' ? 1 : 0;
+      assert.equal(probes, 1);
+      assert.equal(writes, recorded);
+      assert.equal(result.recorded, recorded);
+      assert.equal(rec.diagnostics().pendingCount, 2 - recorded);
+      assert.equal(rec.diagnostics().pending.attempts, 0);
+      assert.equal(rec.statusFor(items[1]).status, 'pending');
+    } finally { rec.dispose(); route.setCenter(null); }
+  }
+});
+
 test('审查回归 2：Edge 与内存口令的 sent(5xx) 项写入 ambiguous，跨启动历史补记绝不重发', async t => {
   const dir = tmp('ox-rev2-');
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

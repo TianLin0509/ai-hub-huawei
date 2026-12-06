@@ -44,13 +44,25 @@ function defaultEnabled(env = process.env, versions = process.versions) {
   return !!(versions && versions.electron);
 }
 
+// 取不到再走一次复制本机 Edge 登录态的老路；用户退出 w3 登录（暂停）时不再自动取。
+let w3CenterRef = null;
+const { pausedResult, canFallback, BUSY_EDGE_WAIT_MS } = require('./w3-login-route');
+function setW3Center(c) {
+  w3CenterRef?.off?.('logout', tokenCache.clear);
+  w3CenterRef = c || null;
+  w3CenterRef?.on?.('logout', tokenCache.clear);
+  tokenCache.setPauseCheck(() => !!pausedResult(w3CenterRef));
+}
+
 function createOpenxCredential({ env = process.env, logger = console, runInEdge = capture.runInEdge, findEdgeFn = findEdge,
-  pageUrl = () => openxSource.downloadPageUrl(), enabled = () => defaultEnabled(env), now = Date.now, budgetMs = openxSource.LOGIN_BUDGET_MS } = {}) {
+  pageUrl = () => openxSource.downloadPageUrl(), enabled = () => defaultEnabled(env), now = Date.now, budgetMs = openxSource.LOGIN_BUDGET_MS,
+  w3Center = () => w3CenterRef } = {}) {
   let inflight = null, cooldownUntil = 0;
   let last = { ok: false, reason: '', permanent: false, at: 0, via: '', tookMs: 0, reasons: [] };
   const listeners = new Set();
 
-  const peek = () => tokenCache.get(now());
+  const paused = () => pausedResult(w3Center());
+  const peek = () => paused() ? '' : tokenCache.get(now());
   function failure() { return { reason: last.reason || '还没拿到内源登录口令', permanent: !!last.permanent }; }
 
   async function acquire(reason) {
@@ -63,25 +75,42 @@ function createOpenxCredential({ env = process.env, logger = console, runInEdge 
     if (!host) { done(false, { reason: '没有内源页面地址', permanent: true }); return null; }
     const budget = Math.max(1000, Number(env.AI_HUB_OPENX_LOGIN_MS) || budgetMs);
     const reasons = [];
-    for (const copyLoginState of [true, false]) {
+    const center = (() => { try { const c = w3Center(); return c && c.enabled() ? c : null; } catch { return null; } })();
+    // 有登录中心：先在它的临时页面里取（等同于原来的「空白配置」，但带着 w3 单点登录），再兜底复制登录态；没有就照旧两趟。
+    const passes = center ? ['center', 'copy'] : ['copy', 'blank'];
+    let centerBusy = false;
+    for (const pass of passes) {
+      const copyLoginState = pass === 'copy';
       let r;
       const pageMs = copyLoginState ? Math.min(COPY_PAGE_MS, Math.max(1000, budget - 2000)) : Math.max(1000, budget - 2000);
+      const opts = { url, readyUrl: new RegExp('^https://' + escapeRe(host) + '/', 'i'), script: TOKEN_SCRIPT, accept: v => !!(v && v.token),
+        signal: AbortSignal.timeout(budget), timeoutMs: pageMs, loginGraceMs: Math.max(1000, pageMs - 2000),
+        tag: 'hub-edge-openx-token', logger, env, copyLoginState };
       try {
-        r = await runInEdge({ url, readyUrl: new RegExp('^https://' + escapeRe(host) + '/', 'i'), script: TOKEN_SCRIPT, accept: v => !!(v && v.token),
-          signal: AbortSignal.timeout(budget), timeoutMs: pageMs, loginGraceMs: Math.max(1000, pageMs - 2000),
-          tag: 'hub-edge-openx-token', logger, env, copyLoginState });
+        if (pass === 'center') r = await center.withPage({ feature: 'openx-token', signal: opts.signal }, page => runInEdge({ ...opts, page, signal: page.signal || opts.signal }));
+        else {
+          if (center && !centerBusy && await center.closeIdle() === false) break;
+          if (paused()) break;
+          r = await runInEdge(centerBusy ? { ...opts, edgeWaitMs: BUSY_EDGE_WAIT_MS } : opts);
+        }
       } catch (error) { r = { ok: false, error: String((error && error.message) || error) }; }
+      const signOut = paused();
+      if (signOut) { done(false, { reason: signOut.error }); return null; }
       const token = r && r.ok && r.value ? r.value.token : '';
       if (token && tokenCache.isRejected(token)) { reasons.push('复制登录态：带回的是刚被内源拒绝的旧口令'); continue; }
       if (token && tokenCache.remember(token, now())) {
-        done(true, { reason: '', via: copyLoginState ? 'edge-copy' : 'edge-blank' });
+        done(true, { reason: '', via: pass === 'center' ? 'w3-center' : copyLoginState ? 'edge-copy' : 'edge-blank' });
         cooldownUntil = 0;
-        logger.info?.(`[openx-credential] 已拿到内源登录口令（${copyLoginState ? '复制 Edge 登录态' : '全新空白配置'}，${now() - startedAt} ms，用途 ${reason || '-'}）`);
+        logger.info?.(`[openx-credential] 已拿到内源登录口令（${pass === 'center' ? 'w3 登录中心' : copyLoginState ? '复制 Edge 登录态' : '全新空白配置'}，${now() - startedAt} ms，用途 ${reason || '-'}）`);
         for (const fn of listeners) { try { fn(); } catch (_) {} }
         return token;
       }
       const why = r && r.needsLogin ? 'Edge 里没登录上内源' : String((r && r.error) || '没拿到口令').slice(0, 80);
-      reasons.push(`${copyLoginState ? '复制登录态' : '空白配置'}：${why}`);
+      reasons.push(`${pass === 'center' ? 'w3 登录中心' : copyLoginState ? '复制登录态' : '空白配置'}：${why}`);
+      if (pass === 'center') {
+        if (!canFallback(r, { readOnly: true })) break;
+        centerBusy = r.busy === true;
+      }
       if (HOPELESS_RE.test(String((r && r.error) || ''))) break;
     }
     done(false, { reason: reasons.join('；'), reasons });
@@ -91,6 +120,11 @@ function createOpenxCredential({ env = process.env, logger = console, runInEdge 
   }
 
   function getToken({ reason = '', interactive = false, force = false, exclude = '' } = {}) {
+    const signOut = paused();
+    if (signOut) {
+      last = { ...last, ok: false, reason: signOut.error, permanent: false };
+      return Promise.resolve(null);
+    }
     if (exclude) tokenCache.reject(exclude);
     const t = peek();
     if (t) return Promise.resolve(t);
@@ -126,4 +160,4 @@ let shared = null;
 function sharedCredential() { if (!shared) shared = createOpenxCredential(); return shared; }
 function _setShared(c) { shared = c || null; }
 
-module.exports = { createOpenxCredential, sharedCredential, _setShared, TOKEN_SCRIPT, COOLDOWN_MS, defaultEnabled };
+module.exports = { createOpenxCredential, sharedCredential, _setShared, setW3Center, TOKEN_SCRIPT, COOLDOWN_MS, defaultEnabled };

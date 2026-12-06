@@ -61,6 +61,27 @@ function spawnFake(d, mode) {
 const pidOfFake = async port => (await (await fetch(`http://127.0.0.1:${port}/pid`)).json()).pid;
 const closeFake = async port => { try { await fetch(`http://127.0.0.1:${port}/close`); return true; } catch { return false; } };
 
+test('persistent Edge clears its stale port file before spawn and uses the requested window mode', async t => {
+  const dir = fixture(t);
+  const file = path.join(dir, 'DevToolsActivePort');
+  for (const headless of [true, false]) {
+    let released = false;
+    fs.writeFileSync(file, '12345');
+    await assert.rejects(launchHeadlessEdge({
+      edgePath: 'fake', userDataDir: dir, headless, logger: quiet,
+      lifecycle: { acquire: async () => () => { released = true; } },
+      spawnFn: (_exe, args, opts) => {
+        assert.equal(fs.existsSync(file), false);
+        assert.equal(opts.windowsHide, headless);
+        assert.equal(args.includes('--headless=new'), headless);
+        throw new Error('stop before launch');
+      },
+    }), /stop before launch/);
+    assert.equal(released, true);
+    assert.equal(fs.existsSync(dir), true);
+  }
+});
+
 test('启动进程先退出、浏览器由别的进程接着跑：能起来，并改按真正的浏览器进程登记、结束', async t => {
   const d = fixture(t);
   const lc = createChildLifecycle({ watchMs: 0, ...plenty, env: {}, logger: quiet });

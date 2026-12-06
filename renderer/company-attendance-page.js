@@ -27,6 +27,12 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
   let drawer = { open: false, ym: '', view: 'time', focus: '' };
   // 正在免密登录 / 读取：点下去就记下开始时间，每秒刷新「已用 X 秒」（绝不「没有响应」）。
   let busySince = 0;
+  // w3 登录中心（2026-12-06）：开着时登录走右上角那份共享登录，失效细横幅可关闭；关掉后同一次失败不再弹出，新的失败才重新出现。
+  let w3 = null, dismissedAt = '';
+  const w3On = () => !!w3?.enabled;
+  const w3Busy = () => w3?.state === 'logging-in';
+  let w3Asked = false;
+  const w3Fail = () => { let t = ''; try { t = require('../core/w3-login/state').reasonText(w3?.reason); } catch { t = ''; } return 'w3 没有登录上' + (t ? '：' + t : '，可点右上角 w3 查看原因'); };
   const elapsed = () => Math.max(0, Math.round((Date.now() - (busySince || Date.parse(status?.lastAttemptAt || '') || Date.now())) / 1000));
   // 每次重画后对一下：在读就走秒（包括打开页面时已经在读），读完或页面关掉就停（审查 P1-5）。
   const ticker = require('./elapsed-ticker').createElapsedTicker({
@@ -38,6 +44,13 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
   function loginHintHtml(compact) {
     const r = status?.lastResult;
     if (!r || r.ok || !r.needsLogin || status.syncing || busySince) return '';
+    if (w3On() && !r.edgeUnavailable) {
+      const b = `<button type="button" class="att-btn primary" data-att="w3login"${w3Busy() ? ' disabled aria-busy="true"' : ''}>${w3Busy() ? '正在登录 w3…' : '登录 w3'}</button>`;
+      if (!compact) return '';
+      if (dismissedAt && dismissedAt === r.at) return '';
+      const head = status.lastSuccessAt ? `w3 登录已失效，数据停在 ${when(status.lastSuccessAt)}` : 'w3 未登录，考勤没读到';
+      return `<div class="att-alert warn att-w3-stale" data-att-w3-stale><b>${esc(head)}</b>登录 w3 后自动重新读取。<div class="att-row">${b}<button type="button" class="att-btn" data-att="dismiss-w3" aria-label="关闭提示" title="关闭提示">×</button></div></div>`;
+    }
     // 本机 Edge 用不了（没装、没用过）：「登录」退回 Hub 登录窗口（审查 P1-1），提示照实说。
     if (r.edgeUnavailable) return `<div class="att-alert warn"><b>需要登录考勤</b>本机的 Edge 用不了（没装或没用过），没法免密登录。点「${loginLabel()}」，在弹出的窗口里登录一次，以后自动读取。${compact ? `<div class="att-row"><button type="button" class="att-btn primary" data-att="login">${loginLabel()}</button></div>` : ''}</div>`;
     const text = r.loginHint?.text || '后台 Edge 停在公司登录页，没能免密登录。确认 xGate 里打开了「w3 免密登录」，再点「重试免密登录」。';
@@ -194,7 +207,7 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
         ${(status.lastResult?.needsDomain && !status.settings?.domain) || status.lastResult?.dnsFail ? domainRow() : ''}
         ${status.lastResult?.triedPages || (status.lastResult && !status.lastResult.ok && status.settings?.page && status.settings.page !== 'auto') ? `<div class="att-row"><span>考勤页</span>${pageSelect(status.settings?.page, 'quickPage')}<button type="button" class="att-btn primary" data-att="quick-page">保存并读取</button></div>` : ''}
         ${status.lastResult?.needsLogin && status.lastResult?.weclawHint === 'open' ? require('./weclaw-hint').hintHtml('data-att', 'att-btn', 'attendance') : ''}
-        <div class="att-row">${status.lastResult?.needsLogin ? `<button type="button" class="att-btn primary" data-att="login"${status.syncing || busySince ? ' disabled aria-busy="true"' : ''}>${status.syncing || busySince ? '登录中…' : loginLabel()}</button>` + require('./launch-field-hint').iconHintHtml(require('./credential-hints').attendanceLogin()) : `<button type="button" class="att-btn primary" data-att="sync"${status.syncing || busySince ? ' disabled aria-busy="true"' : ''}>${status.syncing || busySince ? '读取中…' : '现在读取'}</button>`}</div></div>`;
+        <div class="att-row">${status.lastResult?.needsLogin && w3On() && !status.lastResult?.edgeUnavailable ? `<button type="button" class="att-btn primary" data-att="w3login"${w3Busy() ? ' disabled aria-busy="true"' : ''}>${w3Busy() ? '正在登录 w3…' : '登录 w3'}</button>` : status.lastResult?.needsLogin ? `<button type="button" class="att-btn primary" data-att="login"${status.syncing || busySince ? ' disabled aria-busy="true"' : ''}>${status.syncing || busySince ? '登录中…' : loginLabel()}</button>` + require('./launch-field-hint').iconHintHtml(require('./credential-hints').attendanceLogin()) : `<button type="button" class="att-btn primary" data-att="sync"${status.syncing || busySince ? ' disabled aria-busy="true"' : ''}>${status.syncing || busySince ? '读取中…' : '现在读取'}</button>`}</div></div>`;
     }
     const m = vm.month;
     const hero = `<section class="att-card att-hero"><div class="att-hero-num"><div class="l">${Number(vm.ym.slice(5))} 月净加班 · 统计至昨日</div>
@@ -357,6 +370,19 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
     }
     if (name === 'open-weclaw') { try { await require('./weclaw-hint').openWeclaw(); showMessage?.('已打开员工助手；登录后再点「现在读取」'); } catch (e) { showMessage?.(e.message); } return; }
     // 免密登录：用无头 Edge 免密读一次（不弹窗口）；点下去立刻显示进行中和已用时间，结束必有结论。
+    if (name === 'dismiss-w3') { dismissedAt = status?.lastResult?.at || 'x'; render(); return; }
+    // 登录中心开着：点「登录 w3」走右上角同一份登录（弹公司官方登录小窗），登好后主进程自动重读考勤。
+    if (name === 'w3login') {
+      el.disabled = true; el.textContent = '正在登录 w3…';
+      showMessage?.('正在打开公司官方登录页，登好后考勤自动重新读取');
+      let r = null;
+      try { r = await ipcRenderer.invoke('w3-login:login'); } catch (e) { r = { state: 'error', reason: e.message }; }
+      if (r) w3 = r;
+      w3Asked = true;
+      if (w3?.state !== 'ok' && w3?.state !== 'logging-in') { w3Asked = false; showMessage?.(w3Fail()); }
+      render();
+      return;
+    }
     if (name === 'login') {
       if (busySince) return;
       busySince = Date.now(); el.disabled = true; el.textContent = status?.lastResult?.edgeUnavailable ? '登录中…' : '免密登录中…';
@@ -395,6 +421,7 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
   }
   async function startData() {
     if (!page || page.hidden) return;
+    try { w3 = await ipcRenderer.invoke('w3-login:status'); } catch { w3 = null; }
     clearInterval(timer); timer = setInterval(() => { void load().catch(() => {}); }, 30000);
     try { status = await call('ensure-today'); render(); } catch (error) { showMessage?.('考勤状态读取失败：' + error.message); }
   }
@@ -408,6 +435,12 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
   }
   nav();
   document.addEventListener('click', e => { if (page && !page.hidden && e.target.closest('#scene-rail button:not(#btn-company-attendance)')) close(); });
+  // 点过「登录 w3」：登录结束必给一句结论（成功由主进程自动重读考勤，失败说原因）。
+  ipcRenderer.on('w3-login:state', (_e, x) => {
+    w3 = x;
+    if (w3Asked && x?.state !== 'logging-in') { w3Asked = false; showMessage?.(x?.state === 'ok' ? 'w3 已登录，正在重新读取考勤' : w3Fail()); }
+    if (page && !page.hidden && status) render();
+  });
   ipcRenderer.on('company-attendance:changed', () => { if (page && !page.hidden && status) void load().catch(() => {}); });
   return { open, close, isOpen: () => !!page && !page.hidden };
 }

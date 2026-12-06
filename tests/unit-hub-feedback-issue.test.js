@@ -919,6 +919,20 @@ test('自适应登录顺序与 Edge 路径缓存：空白单点登录成功后�
   assert.equal(findCalls, 1, '60 秒内 findEdge 只扫描一次');
 });
 
+test('known no-issue outcomes allow WeLink even when another Edge pass was disallowed', async t => {
+  const outcomes = [
+    { code: 'forbidden', status: 403 }, { code: 'needs-login', status: 401 },
+    { code: 'needs-login', paused: true }, { code: 'network', writePhaseEntered: false },
+    { code: 'uncertain', uncertain: true },
+  ];
+  const f = makeServiceFixture(t, { welinkCli: true, issueSubmit: async () => ({ ok: false, w3FallbackAllowed: false, ...outcomes.shift() }) });
+  for (const text of ['权限不足', '会话失效', '退出后提交', '只读网络失败']) {
+    assert.equal((await f.svc.submitIssue({ description: `反馈送达回归 ${text}`, category: 'bug' })).via, 'welink-fallback');
+  }
+  assert.equal((await f.svc.submitIssue({ description: '反馈送达回归 写阶段响应丢失', category: 'bug' })).uncertain, true);
+  assert.equal(f.calls.welinkRun.length, 4);
+});
+
 test('本机隐私安全统计 feedback-stats.json：严格枚举白名单（Codex P1）、并发共享不重计且双方均收进度（Codex P2）、零用户文本落盘', async t => {
   const outcomes = [
     { ok: true, iid: 101, webUrl: 'https://codehub.example.invalid/g/r/issues/101', via: 'edge-copy', tookMs: 4200, readPhaseRetries: 1 },

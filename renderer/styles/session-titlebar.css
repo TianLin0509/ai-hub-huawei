@@ -78,15 +78,15 @@
   transition: border-color .15s ease, background .15s ease;
 }
 #session-sidebar .sidebar-radar-chip b { font: 700 13px/22px "Segoe UI", var(--font-sans, sans-serif); font-variant-numeric: tabular-nums; color: var(--fg-strong, var(--fg-default, #1f2937)); }
-#session-sidebar .sidebar-radar-chip[data-count="0"] { opacity: .55; }
+#session-sidebar .sidebar-radar-chip[data-count="0"]:not([aria-pressed="true"]) b { color: var(--fg-muted, #6b7280); font-weight: 600; }
 #session-sidebar .sidebar-radar-chip[data-radar-filter="run"]:not([data-count="0"]) b { color: var(--status-info, #3478f6); }
 #session-sidebar .sidebar-radar-chip[data-radar-filter="wait"]:not([data-count="0"]) b { color: var(--status-warning, #b7791f); }
 #session-sidebar .sidebar-radar-chip[data-radar-filter="unread"]:not([data-count="0"]) b { color: var(--status-success, #2f9e5b); }
 #session-sidebar .sidebar-radar-chip[data-radar-filter="error"]:not([data-count="0"]) b { color: var(--status-danger, #d14343); }
-:root[data-theme='dark'] #session-sidebar .sidebar-radar-chip[data-radar-filter="run"]:not([data-count="0"]) b { color: #7fb0ff; }
-:root[data-theme='dark'] #session-sidebar .sidebar-radar-chip[data-radar-filter="wait"]:not([data-count="0"]) b { color: #f5c46b; }
-:root[data-theme='dark'] #session-sidebar .sidebar-radar-chip[data-radar-filter="unread"]:not([data-count="0"]) b { color: #6fd39a; }
-:root[data-theme='dark'] #session-sidebar .sidebar-radar-chip[data-radar-filter="error"]:not([data-count="0"]) b { color: #ff8a7a; }
+:root:is([data-theme='dark'], [data-theme='frost']) #session-sidebar .sidebar-radar-chip[data-radar-filter="run"]:not([data-count="0"]) b { color: #7fb0ff; }
+:root:is([data-theme='dark'], [data-theme='frost']) #session-sidebar .sidebar-radar-chip[data-radar-filter="wait"]:not([data-count="0"]) b { color: #f5c46b; }
+:root:is([data-theme='dark'], [data-theme='frost']) #session-sidebar .sidebar-radar-chip[data-radar-filter="unread"]:not([data-count="0"]) b { color: #6fd39a; }
+:root:is([data-theme='dark'], [data-theme='frost']) #session-sidebar .sidebar-radar-chip[data-radar-filter="error"]:not([data-count="0"]) b { color: #ff8a7a; }
 #session-sidebar .sidebar-radar-chip:hover { border-color: var(--accent-blue, #3478f6); }
 #session-sidebar .sidebar-radar-chip:active { transform: translateY(1px); }
 #session-sidebar .sidebar-radar-chip[aria-pressed="true"] { border-color: var(--accent-blue, #3478f6); background: var(--brand-tint); color: var(--accent-blue, #3478f6); opacity: 1; }

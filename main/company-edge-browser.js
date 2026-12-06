@@ -57,10 +57,10 @@ function createEdgeBrowser({ logger = console, env = process.env, idleMs = 20000
   let inst = null, idleTimer = null, busy = Promise.resolve(), inPage = 0, starting = null;
 
   // 起 Edge 走统一层：先拿名额（和门户待办、考勤共用，默认同时 1 个），登记 PID，最长 20 分钟后强收。
-  async function start() {
+  async function start(waitMs) {
     sweepStale({ logger });
-    return launchHeadlessEdge({ purpose: '帖子取数', tag: 'hub-posts', env, logger, lifecycle, maxLifeMs,
-      prepare: tmp => { const prof = copyProfile(tmp, env); if (!prof.copied) throw new Error(prof.error || '复制 Edge 登录状态失败'); } });
+    return launchHeadlessEdge({ purpose: '帖子取数', tag: 'hub-posts', env, logger, lifecycle, maxLifeMs, waitMs,
+      prepare: tmp => { copyProfile(tmp, env); } }); // 拷不到就用空白资料，靠单点登录与免密（2026-12-06 修：以前直接放弃）
   }
   // 按进程号结束整棵 Edge 进程树（只动自己启动的这一个），再删临时目录（登录状态副本），交还名额。
   async function kill(cur) { if (cur) await cur.close(); }
@@ -74,14 +74,53 @@ function createEdgeBrowser({ logger = console, env = process.env, idleMs = 20000
   // 别的功能在排队、或内存紧张时：闲着（没有页面在用）就立刻收掉，不等 20 秒闲置。
   lifecycle.onIdleClose?.(() => { if (inst && !inPage) void stop(); });
 
-  // 开一个新标签页，接上调试协议；api 匹配的 JSON 响应收进 out。
+  // 2026-12-06 w3 登录中心：开着时先在它的临时页面里跑（带 w3 单点登录、令牌不落盘）；它起不来就用自己的 Edge；
+  // 它判「需要登录」时再用自己的 Edge（复制本机登录态）试一次；用户已退出 w3 登录（暂停）时不再自动登录。
   async function withPage(api, fn) {
+    const { getCenter, canFallback, pausedResult, BUSY_EDGE_WAIT_MS } = require('./w3-login-route');
+    const center = getCenter();
+    if (!center) return withOwnPage(api, fn);
+    const r = await center.withPage({ feature: 'edge-page' }, page => onCenterPage(page, api, fn));
+    const closed = canFallback(r, { readOnly: true }) && (r.busy || await center.closeIdle() !== false);
+    if (r?.paused || pausedResult(center)) return { finalUrl: '', textLength: 0, text: '', links: [], sections: [], needsLogin: true, paused: true, json: [], via: 'edge' };
+    if (closed) {
+      return withOwnPage(api, fn, r.busy ? BUSY_EDGE_WAIT_MS : undefined);
+    }
+    if (r?.unavailable || r?.launchFailed || r?.aborted || r?.busy) throw new Error(r.error || 'Edge 没有打开页面');
+    return r;
+  }
+  async function onCenterPage(page, api, fn) {
+    const watch = new Map(), out = [];
+    const send = (method, params = {}) => within(page.send(method, params, 8000), 8000, null);
+    const onEv = async m => {
+      if (m.method === 'Network.responseReceived') {
+        const r = m.params.response || {};
+        if (/json/i.test(r.mimeType || '') && (!api || api.test(r.url || ''))) watch.set(m.params.requestId, { url: r.url, status: r.status });
+      } else if (m.method === 'Network.loadingFinished' && watch.has(m.params.requestId)) {
+        const meta = watch.get(m.params.requestId); watch.delete(m.params.requestId);
+        if (m.params.encodedDataLength > 3e6) return;
+        const b = await send('Network.getResponseBody', { requestId: m.params.requestId });
+        try {
+          const text = b.result.base64Encoded ? Buffer.from(b.result.body, 'base64').toString('utf8') : b.result.body;
+          out.push({ ...meta, json: JSON.parse(text) });
+        } catch { /* 不是 JSON */ }
+      }
+    };
+    page.on(onEv);
+    try {
+      const run = async script => (await send('Runtime.evaluate', { expression: script, returnByValue: true }))?.result?.result?.value ?? null;
+      await send('Network.enable'); await send('Page.enable');
+      return await fn({ send, run, out });
+    } finally { page.off(onEv); }
+  }
+  // 开一个新标签页，接上调试协议；api 匹配的 JSON 响应收进 out。
+  async function withOwnPage(api, fn, waitMs) {
     clearTimeout(idleTimer); idleTimer = null;
     inPage += 1;
     let target = null, ws = null, port = 0;
     try {
       if (inst && inst.closed) { await kill(inst); inst = null; }
-      if (!inst) { starting = starting || start(); try { inst = await starting; } finally { starting = null; } }
+      if (!inst) { starting = starting || start(waitMs); try { inst = await starting; } finally { starting = null; } }
       port = inst.port;
       target = await (await fetch(`http://127.0.0.1:${port}/json/new?about:blank`, { method: 'PUT', signal: AbortSignal.timeout(10000) })).json();
       ws = new WebSocket(target.webSocketDebuggerUrl);

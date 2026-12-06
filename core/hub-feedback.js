@@ -31,7 +31,7 @@ const SCENE_LOGS = {
   dsh: /acp|dsh|company-model-proxy|company-proxy/i,
   codex: /codex/i,
   codeagent: /codeagent/i,
-  w3: /company-w3/i,
+  w3: /company-w3|w3-login\.log/i,
   pet: /pet/i,
   // 助理（WeLink 消息、公司桥）：查询、执行、公司桥、文件这些非轮询日志
   assistant: /company-(?:assistant-query|act|bridge|session-care|files|diag|gate)|net-unblock/i,
@@ -95,6 +95,15 @@ const PRIVATE_LOG = /^codeagent-model-picker/i;
 function feedbackContext({ view = '', kind = '' } = {}) { const v = String(view || ''); return { view: v, kind: v ? '' : String(kind || '') }; }
 
 const SECRET_RULES = [
+  // 2026-12-06 w3 登录中心复审（运行期日志脱敏补漏，放在通用规则之前）：Cookie / Set-Cookie 整行头、
+  // PRIVATE-TOKEN 与 CSRF 令牌、登录站跳转地址里的一次性票据（只留域名和路径，参数整段隐去）。
+  [/\b(set-cookie|cookie)(\s*:\s*)[^\r\n]+/gi, '$1$2<已隐去>'],
+  [/\b(private[-_]token|x[-_]login[-_]csrf[-_]token|x[-_]csrf[-_]token|csrf[-_]?token)((?:\\*["'])?\s*[:=]\s*(?:\\*["'])?)[^\s"',;]{4,}/gi, '$1$2<已隐去>'],
+  [/(\bhttps?:\/\/(?:login|sso|uniportal)\.[^\s?#"']+)[?#][^\s"']*/gi, '$1?<参数已隐去>'],
+  [/(\bhttps?:\/\/[^\s?#"'<>]+)[?#][^\s"'<>]*/gi, (url, base) => {
+    const tail = url.slice(base.length);
+    return /(?:[?&#;]|%3f|%26|%23)(?:ticket|code|access[-_]?token|refresh[-_]?token)(?:=|%3d)/i.test(tail) ? base + '?<参数已隐去>' : url;
+  }],
   [/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, '$1 <已隐去>'],
   [/\b(sk|pk|rk|ghp|gho|github_pat|xox[abp])[-_][A-Za-z0-9_-]{12,}/g, '<密钥已隐去>'],
   [/\b(api[-_]?key|apikey|access[-_]?token|refresh[-_]?token|xauth[-_]?token|mtoken|token|secret|password|passwd|pwd|cookie|authorization|口令|密码)((?:\\*["'])?\s*[:=]\s*(?:\\*["'])?)[^\s"',;]{4,}/gi, '$1$2<已隐去>'],

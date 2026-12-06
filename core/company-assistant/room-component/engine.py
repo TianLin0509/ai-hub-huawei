@@ -11,6 +11,7 @@ import json
 import math
 import os
 import re
+import tempfile
 import threading
 import time
 from urllib.parse import urlparse
@@ -20,6 +21,274 @@ from . import config as C
 from .clock import wait_until
 
 PROFILE_LOCK = threading.Lock()  # 浏览器资料夹同一时刻只能被一个浏览器用
+
+# ---------- HUB-H w3 登录中心共享资料（2026-12-06，组件 2.2.0） ----------
+# HUB-H 把它那份「登录一次、各功能共用」的 Edge 资料写进 hub-control/shared-profile.json；满足条件时预订用这份资料，
+# 省得再单独登录会议室。条件：enabled、未暂停（用户没点「退出 w3 登录」）、租约没过期（HUB-H 回退到旧版后 2 小时内自动停用）、目录存在。
+# 跨进程锁与 HUB-H 主进程同一协议（core/w3-login/profile-lock.js）：O_EXCL 建锁文件 {owner, token, pid, since}；
+# 续租只改修改时间；超过 90 秒且资料里 Edge 的 lockfile 没被占用才可接管，接管先改名再新建；释放核对 token。
+# 拿不到锁、启动失败、遇到证书错误：本次退回组件自己的 browser_profile，预订照常（到点抢订不等锁）。
+SHARED_STALE_S = 90
+SHARED_BEAT_S = 30
+SHARED_STATE = {"inUse": 0, "generation": 0, "last": None}  # last：最近一次未登录的 {profileKind, reason, at}
+
+
+def _pid_alive(pid):
+    """HUB-H 主进程还在不在（Windows 用 OpenProcess 查，不发任何信号）；查不了时返回 None（只靠租约）。"""
+    try:
+        pid = int(pid or 0)
+    except Exception:
+        return False
+    if pid <= 0:
+        return False
+    if os.name != "nt":
+        try:
+            os.kill(pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+        except Exception:
+            return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+        k = ctypes.windll.kernel32
+        k.OpenProcess.restype = wintypes.HANDLE
+        h = k.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return ctypes.GetLastError() == 5  # 拒绝访问 = 进程在（别的会话）
+        try:
+            code = wintypes.DWORD()
+            if not k.GetExitCodeProcess(h, ctypes.byref(code)):
+                return None
+            return code.value == 259  # STILL_ACTIVE
+        finally:
+            k.CloseHandle(h)
+    except Exception:
+        return None
+
+
+def shared_profile_config():
+    """读 HUB-H 写的共享资料配置；返回 dict（带 usable / paused）或 None（没有、读不懂、关着、租约过期、写它的 HUB-H 已不在）。
+    hubPid 不在 = HUB-H 退出过或换成了不认识共享资料的旧版：立即停用，不等租约（复审 Codex ④）。"""
+    try:
+        with open(C.path("hub-control", "shared-profile.json"), encoding="utf-8") as f:
+            cfg = json.load(f)
+    except Exception:
+        return None
+    if not isinstance(cfg, dict) or not cfg.get("enabled"):
+        return None
+    try:
+        SHARED_STATE["generation"] = int(cfg.get("generation") or 0)
+    except Exception:
+        pass
+    if float(cfg.get("leaseUntil") or 0) < time.time() * 1000:
+        return None
+    hub_alive = _pid_alive(cfg.get("hubPid"))
+    if hub_alive is False:
+        return None
+    d = str(cfg.get("profileDir") or "")
+    cfg["paused"] = bool(cfg.get("paused"))
+    cfg["usable"] = bool(d) and os.path.isdir(d) and not cfg["paused"]
+    if cfg.get("testBlockXgate"):
+        cfg["testBlockXgate"] = hub_alive is True and _isolated_test_profile(cfg.get("testDataDir"), d)
+    return cfg
+
+
+def _isolated_test_profile(root, profile):
+    def canonical(directory):
+        if not directory or not os.path.isabs(directory):
+            raise ValueError("isolated test paths must be absolute")
+        return os.path.normcase(os.path.realpath(directory, strict=True))
+
+    def inside(parent, child):
+        return parent != child and os.path.commonpath([parent, child]) == parent
+
+    try:
+        test_root = canonical(root)
+        return (inside(canonical(tempfile.gettempdir()), test_root)
+                and inside(test_root, canonical(profile))
+                and inside(test_root, canonical(C.app_dir())))
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def _browser_holds(profile_dir):
+    f = os.path.join(profile_dir, "lockfile")
+    try:
+        fd = os.open(f, os.O_RDWR)
+        os.close(fd)
+        return False
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+
+
+def _release_shared_when_closed(lock, on_release=None):
+    def wait_then_release():
+        while _browser_holds(lock.profile_dir):
+            time.sleep(1)
+        lock.release()
+        if on_release:
+            on_release()
+
+    if _browser_holds(lock.profile_dir):
+        threading.Thread(target=wait_then_release, daemon=True).start()
+    else:
+        wait_then_release()
+
+
+GUARD_STALE_S = 15
+
+
+def _mtime(path):
+    """读不到返回 None（当作刚续过，不接管）；不存在返回 -1。"""
+    try:
+        return os.path.getmtime(path)
+    except FileNotFoundError:
+        return -1
+    except OSError:
+        return None
+
+
+def _take_guard(file):
+    """接管、释放用的极短守卫锁（与 core/w3-login/profile-lock.js 同一协议）；拿不到返回 None。"""
+    guard = file + ".guard"
+    try:
+        fd = os.open(guard, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        try:
+            os.write(fd, str(os.getpid()).encode())
+        finally:
+            os.close(fd)
+
+        def un():
+            try:
+                os.remove(guard)
+            except OSError:
+                pass
+        return un
+    except OSError:
+        m = _mtime(guard)
+        if m is not None and m >= 0 and time.time() - m > GUARD_STALE_S:
+            try:
+                os.remove(guard)
+            except OSError:
+                pass
+        return None
+
+
+def _read_lock(file):
+    try:
+        with open(file, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return None
+
+
+class SharedLock:
+    def __init__(self, file, profile_dir, owner="room"):
+        self.file, self.profile_dir, self.owner = file, profile_dir, owner
+        self.token = os.urandom(12).hex()
+        self._stop = threading.Event()
+        self._beat = None
+
+    def _create(self):
+        os.makedirs(os.path.dirname(self.file), exist_ok=True)
+        try:
+            fd = os.open(self.file, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except OSError:
+            return False
+        try:
+            os.write(fd, json.dumps({"owner": self.owner, "token": self.token, "pid": os.getpid(), "since": int(time.time() * 1000)}).encode("utf-8"))
+        finally:
+            os.close(fd)
+        return True
+
+    def _takeover(self):
+        """旧锁超时 90 秒且浏览器没占用：在守卫里重读，确认仍是判定时那一份才删掉新建（复审 Codex ①）。"""
+        seen = _read_lock(self.file) or {}
+        m = _mtime(self.file)
+        if m is None or m < 0 or time.time() - m <= SHARED_STALE_S or _browser_holds(self.profile_dir):
+            return False
+        un = _take_guard(self.file)
+        if not un:
+            return False
+        try:
+            cur = _read_lock(self.file) or {}
+            m2 = _mtime(self.file)
+            same = m2 == -1 or (m2 is not None and time.time() - m2 > SHARED_STALE_S
+                                and cur.get("token", "") == seen.get("token", "") and not _browser_holds(self.profile_dir))
+            if not same:
+                return False
+            if m2 != -1:
+                os.remove(self.file)
+            return self._create()
+        except OSError:
+            return False
+        finally:
+            un()
+
+    def acquire(self, wait_s, stop=None):
+        end = time.time() + max(0.0, wait_s)
+        while True:
+            if self._create() or self._takeover():
+                break
+            if time.time() >= end or (stop is not None and stop.is_set()):
+                return False
+            time.sleep(0.3)
+
+        def beat():
+            while not self._stop.wait(SHARED_BEAT_S):
+                try:
+                    if self._mine():
+                        os.utime(self.file, None)
+                except OSError:
+                    pass
+        self._beat = threading.Thread(target=beat, daemon=True)
+        self._beat.start()
+        return True
+
+    def _mine(self):
+        return (_read_lock(self.file) or {}).get("token") == self.token
+
+    def release(self):
+        self._stop.set()
+        for attempt in range(6):
+            un = _take_guard(self.file)
+            if un:
+                try:
+                    if self._mine():
+                        os.remove(self.file)
+                except OSError:
+                    pass
+                finally:
+                    un()
+                return
+            if not self._mine():
+                return
+            if attempt < 5:
+                time.sleep(0.04)
+
+
+def _fix_prefs(profile_dir):
+    """继续上次浏览（会话 Cookie 跨重启保留）+ 上次按正常退出记（强杀过也不出恢复提示）。"""
+    p = os.path.join(profile_dir, "Default", "Preferences")
+    try:
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        try:
+            with open(p, encoding="utf-8") as f:
+                prefs = json.load(f)
+        except Exception:
+            prefs = {}
+        prefs.setdefault("session", {})["restore_on_startup"] = 1
+        prof = prefs.setdefault("profile", {})
+        prof["exit_type"] = "Normal"
+        prof["exited_cleanly"] = True
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump(prefs, f)
+    except Exception:
+        pass
 
 TAKEN_WORDS = ("冲突", "已被预定", "已被预订", "已被占用")
 ROOM_LIST_WAIT = 25.0  # 弹窗里等会议室列表出现的上限（秒）
@@ -395,7 +664,13 @@ class StopRequested(Exception):
 
 
 class LoginRequired(Exception):
-    pass
+    """reason：password-page（真停在登录页）/ timeout / net-error / paused；profile_kind：shared（HUB-H w3 资料）/ own。"""
+
+    def __init__(self, msg="", reason="password-page", profile_kind="own"):
+        super().__init__(msg)
+        self.reason = reason
+        self.profile_kind = profile_kind
+        SHARED_STATE["last"] = {"profileKind": profile_kind, "reason": reason, "at": int(time.time() * 1000)}
 
 
 class BackupLate(Exception):
@@ -426,6 +701,12 @@ class Booker:
         self.page = None
         self._locked = False
         self.warnings = []
+        # 共享资料：use_shared=False 时只用自己的资料（组件自己的登录窗口）；短暂等锁后可用自己的资料继续。
+        self.use_shared = True
+        self.lock_wait_s = 4.0
+        self.profile_kind = "own"
+        self._shared_lock = None
+        self._force_own = False
         os.makedirs(C.path("screenshots"), exist_ok=True)
 
     # ---------- 基础 ----------
@@ -470,11 +751,75 @@ class Booker:
         except Exception:
             return None
 
+    def _launch_shared(self, sh, headless):
+        """用 HUB-H 的 w3 资料起 Edge；成功返回 True，任何问题返回 False（调用方退回自己的资料）。"""
+        d = sh["profileDir"]
+        lock = SharedLock(sh.get("lockFile") or os.path.join(os.path.dirname(d), "profile.lock"), d)
+        if not lock.acquire(self.lock_wait_s, self.stop):
+            self.log("HUB-H 的 w3 登录资料正被占用，本次用组件自己的登录", "warn")
+            return False
+        # 拿到锁后再读一次：等锁期间用户可能在 HUB-H 里退出了 w3 登录（代际变了 / 暂停 / 关掉 / 资料已删），
+        # 这时不用共享资料（复审 Codex ④）；组件从不自己新建这份资料。
+        again = shared_profile_config()
+        if (not again or not again.get("usable") or again.get("profileDir") != d
+                or int(again.get("generation") or 0) != int(sh.get("generation") or 0)):
+            lock.release()
+            self.log("HUB-H 的 w3 登录在等待期间有变化，本次用组件自己的登录", "warn")
+            return False
+        try:
+            if _browser_holds(d):
+                raise RuntimeError("Edge 正在使用共享登录资料")
+            _fix_prefs(d)
+            # 只用 Edge 内核打开 Edge 资料；不忽略证书错误（不把关闭证书校验的会话混进 w3 资料）。
+            self.ctx = self.pw.chromium.launch_persistent_context(user_data_dir=d, channel="msedge", headless=headless,
+                                                                 viewport={"width": 1400, "height": 900}, args=["--restore-last-session"])
+            if sh.get("testBlockXgate"):
+                for pat in ("**://localhost:18080/**", "**://127.0.0.1:18080/**", "**://[::1]:18080/**"):
+                    self.ctx.route(pat, lambda route: route.abort())
+            self._shared_lock = lock
+            self.profile_kind = "shared"
+            self.shared_generation = int(again.get("generation") or 0)
+            SHARED_STATE["inUse"] += 1
+            self.log("已用 HUB-H 的 w3 登录（Edge）打开")
+            return True
+        except Exception as e:
+            self.log(f"用 HUB-H 的 w3 登录启动 Edge 没成功（{_short(e)}），本次用组件自己的登录", "warn")
+            try:
+                if self.ctx:
+                    self.ctx.close()
+            except Exception:
+                pass
+            self.ctx = None
+            _release_shared_when_closed(lock)
+            return False
+
     def launch(self, headless=None):
         if not PROFILE_LOCK.acquire(timeout=120):
             raise RuntimeError("浏览器资料夹一直被占用：请先关掉本程序打开的登录浏览器窗口")
         self._locked = True
         from playwright.sync_api import sync_playwright
+        sh = shared_profile_config() if self.use_shared and not self._force_own else None
+        if sh and sh.get("paused"):
+            self.log("HUB-H 里已退出 w3 登录：本次用组件自己的登录")
+        if sh and sh.get("usable"):
+            if headless is None:
+                headless = bool(self.cfg["高级"].get("无界面", False))
+            self.pw = sync_playwright().start()
+            if self._launch_shared(sh, headless):
+                self.page = self.ctx.pages[0] if self.ctx.pages else self.ctx.new_page()
+                for extra in list(self.ctx.pages[1:]):
+                    try:
+                        extra.close()
+                    except Exception:
+                        pass
+                self.page.set_default_timeout(15000)
+                self.watch_booking_api(self.page)
+                return
+            try:
+                self.pw.stop()
+            except Exception:
+                pass
+            self.pw = None
 
         adv = self.cfg["高级"]
         if headless is None:
@@ -516,12 +861,25 @@ class Booker:
         self.watch_booking_api(self.page)
 
     def close(self):
+        if self.profile_kind == "shared" and self.ctx:
+            # 共享资料：先把所有标签（含预备候选页）带到空白页，下次「继续上次浏览」只恢复空白页。
+            for p in list(self.ctx.pages):
+                try:
+                    p.goto("about:blank", timeout=2000)
+                except Exception:
+                    pass
         for fn in (lambda: self.ctx and self.ctx.close(), lambda: self.pw and self.pw.stop()):
             try:
                 fn()
             except Exception:
                 pass
         self.ctx = self.pw = self.page = None
+        if self._shared_lock:
+            def mark_closed():
+                SHARED_STATE["inUse"] = max(0, SHARED_STATE["inUse"] - 1)
+            _release_shared_when_closed(self._shared_lock, mark_closed)
+            self._shared_lock = None
+        self.profile_kind = "own" if not self._shared_lock else self.profile_kind
         if self._locked:
             self._locked = False
             PROFILE_LOCK.release()
@@ -543,10 +901,12 @@ class Booker:
             if st and st["pwd"]:
                 pwd_since = pwd_since or time.time()
                 if time.time() - pwd_since > 6:
+                    self._why_kind = "password-page"
                     return False, "页面停在了登录页"
             else:
                 pwd_since = None
             time.sleep(0.5)
+        self._why_kind = "timeout"
         return False, f"等了 {timeout} 秒仍没看到预定表单（可能登录已失效，或内网/VPN 没连上）"
 
     def open_page(self, retry=False):
@@ -559,17 +919,33 @@ class Booker:
             self.calibrated = False
             ok, why = self.wait_for_form(timeout=15)
         else:
-            self.page.goto(self.url, wait_until="domcontentloaded", timeout=self._cap(60000))
+            self.goto_main(timeout=self._cap(60000))
             ok, why = self.wait_for_form(timeout=self._cap(45000) / 1000)
         if not ok:
             self.shot("login_required")
-            raise LoginRequired(why)
+            raise LoginRequired(why, reason=getattr(self, "_why_kind", "password-page"), profile_kind=self.profile_kind)
         if retry:
             return
         # 旧版固定等 8 秒让页面数据加载完，这里保留这个下限
         rest = 8 - (time.time() - t0) / self.factor
         if rest > 0:
             self.sleep(rest)
+
+    def goto_main(self, timeout=60000):
+        """打开会议室页；共享资料遇到证书错误时关掉、本次改用自己的资料（原来的参数）重开再打开一次。"""
+        try:
+            self.page.goto(self.url, wait_until="domcontentloaded", timeout=timeout)
+        except Exception as e:
+            if self.profile_kind == "shared" and "ERR_CERT" in str(e):
+                self.log("用 HUB-H 的 w3 登录打开会议室遇到证书错误，本次改用组件自己的登录", "warn")
+                self.close()
+                self._force_own = True
+                self.launch()
+                self.page.goto(self.url, wait_until="domcontentloaded", timeout=timeout)
+            elif any(k in str(e) for k in ("ERR_NAME", "ERR_CONNECTION", "ERR_INTERNET", "ERR_TIMED_OUT", "ERR_PROXY", "ERR_ADDRESS")):
+                raise LoginRequired(f"会议室页面没有打开（{_no_query(_short(e))}）", reason="net-error", profile_kind=self.profile_kind)
+            else:
+                raise
 
     # ---------- 表单 ----------
     def fill_form(self, topic, date_slash, start, hours, minutes):
@@ -1127,6 +1503,7 @@ def interactive_login(cfg, log, stop_event, timeout=600):
     timeout 从打开网址算起、含打开网址的时间（Hub 侧盯梢上限按「浏览器资料夹最多等 2 分钟 + 10 分钟 + 收尾」留了余量）。
     """
     b = Booker(cfg, log, stop_event, None)
+    b.use_shared = False  # 组件自己的登录窗口只登自己的资料；共享资料由 HUB-H 右上角登录
     gone = {"closed": False}
     try:
         b.launch(headless=False)

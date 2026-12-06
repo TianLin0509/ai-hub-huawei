@@ -346,7 +346,18 @@ function createCompanyRoomsPage({ document, window, ipcRenderer, closeOtherPanel
     // Issue #22：登录浏览器没打开 / 没登成时，原因就地写在这条横幅里，按钮改「重试登录」；正在登录时说清窗口在哪。
     const loginIssue = state.connected && state.loginIssue && !state.loginBusy ? state.loginIssue : null;
     const loginOpen = !!(state.connected && state.loginBusy);
-    connection.hidden = !!state.connected && !state.error && !state.loginNeeded && !loginIssue && !loginOpen && state.capabilities?.includes('full-ui');
+    // w3 登录中心（2026-12-06）：预订用的是 HUB-H 的 w3 登录且停在登录页时，就地说「w3 未登录」并给「登录 w3 并重试」；
+    // 登录、重试的进度也写在这条横幅里（登录小窗的进度同时在右上角胶囊）。
+    const w3 = state.connected && state.w3?.on ? state.w3 : null, w3Retry = w3?.retry, retryLive = w3Retry && w3Retry.phase !== 'done';
+    const cancelRetry = retryLive && w3Retry.phase !== 'booking' ? button('cancel-w3-retry', '取消自动重试', 'sec', 'cr-btn-sm') : '';
+    const w3Recent = w3Retry && w3Retry.phase === 'done' && w3Retry.result && Date.now() - (w3Retry.at || 0) < 30 * 60000;
+    const w3Line = !w3 ? null
+      : w3.state === 'logging-in' ? { text: retryLive ? '正在登录 w3（右上角的登录小窗）；登上后会自动再订一次。' : '正在登录 w3（右上角的登录小窗）。', tone: 'info', btn: cancelRetry }
+        : retryLive ? { text: w3Retry.phase === 'booking' ? '已登录 w3，正在重试预订…' : w3Retry.phase === 'login' ? '等 w3 登录完成后自动再订一次（右上角胶囊可看登录进度）。' : '已登录 w3，正在准备重试预订…', tone: 'info', btn: cancelRetry }
+          : w3.needLogin ? { text: w3.paused ? 'w3 未登录（你在 HUB-H 里退出过），预订没成功。' : 'w3 未登录，预订没成功。', tone: 'warn', btn: button('login-w3', w3.retryable ? '登录 w3 并重试' : '登录 w3', 'pri', 'cr-btn-sm') }
+            : w3.netIssue && state.loginNeeded ? { text: '会议室网页没打开（内网或网络问题），不是登录问题；连上公司内网后再试。', tone: 'warn', btn: '' }
+              : w3Recent ? { text: w3Retry.result + '。', tone: /成功/.test(w3Retry.result) ? 'info' : 'warn', btn: '' } : null;
+    connection.hidden = !w3Line && !!state.connected && !state.error && !state.loginNeeded && !loginIssue && !loginOpen && state.capabilities?.includes('full-ui');
     if (!connection.hidden) {
       const available = state.available || d.installed;
       // r59：统一进度条（进度、速度、剩余时间、来源）。
@@ -354,10 +365,11 @@ function createCompanyRoomsPage({ document, window, ipcRenderer, closeOtherPanel
       const message = state.error || d.error || (loginIssue ? `${loginIssue.reason}。${loginIssue.hint}。`
         : loginOpen ? '登录浏览器已打开（Edge 窗口）：用工号密码或扫码登录，登好后窗口自动关闭。没看到窗口就点任务栏里的 Edge。'
         : state.loginNeeded ? '会议室网页登录已失效，请重新登录。' : state.connected ? '控制组件需要更新，请停止任务后重新接通。' : state.preparing ? '正在准备组件，首次可能需要约 2 分钟。' : available ? '会议室组件已就绪，接通后即可操作。' : '首次使用需下载约 77 MB 的会议室组件，无需另外安装秘书终结者。');
-      connection.dataset.tone = state.error || d.error || state.loginNeeded || loginIssue ? 'warn' : 'info';
+      connection.dataset.tone = w3Line && !state.error ? w3Line.tone : state.error || d.error || state.loginNeeded || loginIssue ? 'warn' : 'info';
       // 2026-11-27 R51：被别的秘书终结者进程拦下时，就地给「重新检测」和「帮我结束它」。
       const blocked = (state.external || []).length ? button('recheck', '我已退出，重新检测', 'sec', 'cr-btn-sm') + button('stop-external', '帮我结束它', 'ghost', 'cr-btn-sm') : '';
-      connection.innerHTML = `<span>${escape(message)}${loginOpen ? `<span data-cr-slot="login-waited">${loginWaited(state.loginSince)}</span>` : ''}${progress}</span>${blocked ? blocked : loginIssue ? button('login', '重试登录', 'sec', 'cr-btn-sm') : loginOpen ? '' : state.loginNeeded ? button('login', '打开登录', 'sec', 'cr-btn-sm') : available ? button('connect', '重新接通', 'sec', 'cr-btn-sm') : button('install', d.error ? '重新下载会议室组件' : '下载会议室组件', 'sec', 'cr-btn-sm')}`;
+      if (w3Line && !state.error) connection.innerHTML = `<span>${escape(w3Line.text)}</span>${w3Line.btn}`;
+      else connection.innerHTML = `<span>${escape(message)}${loginOpen ? `<span data-cr-slot="login-waited">${loginWaited(state.loginSince)}</span>` : ''}${progress}</span>${blocked ? blocked : loginIssue ? button('login', '重试登录', 'sec', 'cr-btn-sm') : loginOpen ? '' : state.loginNeeded ? button('login', '打开登录', 'sec', 'cr-btn-sm') : available ? button('connect', '重新接通', 'sec', 'cr-btn-sm') : button('install', d.error ? '重新下载会议室组件' : '下载会议室组件', 'sec', 'cr-btn-sm')}`;
       // r58：会议室组件还要下载时，旁边显示公司内源状态。
       if (!d.installed) { connection.insertAdjacentHTML('beforeend', require('./download-source-view').slotHtml('room-runtime', 'span')); void require('./download-source-view').fill(connection, { ipcRenderer }); }
     }
@@ -490,6 +502,9 @@ function createCompanyRoomsPage({ document, window, ipcRenderer, closeOtherPanel
     finally { busy = false; await refresh(); updateControls(); }
   }
   async function act(op, b) {
+    // w3 登录中心（2026-12-06）：预订用的是 HUB-H 的 w3 登录且它停在登录页时，页面上的「登录 / 检查登录」也走 w3 登录（登上后自动重试一次），不再开组件自己的登录窗。
+    if (op === 'login' && state.connected && state.w3?.on && state.w3.needLogin) op = 'login-w3';
+    if (op === 'cancel-w3-retry') { await call('room-w3-login', { cancel: true }); await refresh(); return; }
     if (op === 'plan') { tab = 'plan'; render(); host.querySelector('[data-cr-new-room]')?.focus(); return; }
     if (busy && !['folder-data', 'folder-logs', 'folder-screenshots', 'clear-log'].includes(op)) return;
     if (op === 'find-cli') { await findCli(); return; }
@@ -519,11 +534,12 @@ function createCompanyRoomsPage({ document, window, ipcRenderer, closeOtherPanel
       if (!ok) return;
     }
     let result = null;
-    busy = true; slot('message').textContent = op === 'install' ? '正在下载组件…可以切页，下载会继续。' : op === 'connect' ? '正在接通，首次可能需要约 2 分钟…' : op === 'recheck' ? '正在重新检测…' : op === 'stop-external' ? '正在结束旧程序并重新接通…' : '正在处理…'; updateControls();
+    busy = true; slot('message').textContent = op === 'install' ? '正在下载组件…可以切页，下载会继续。' : op === 'connect' ? '正在接通，首次可能需要约 2 分钟…' : op === 'recheck' ? '正在重新检测…' : op === 'stop-external' ? '正在结束旧程序并重新接通…' : op === 'login-w3' ? '正在打开 w3 登录…' : '正在处理…'; updateControls();
     try {
       if (op === 'refresh') await refresh();
       else if (op === 'connect' || op === 'install') { await call(op === 'connect' ? 'room-reconnect' : 'room-install'); }
       else if (op === 'recheck') await call('room-recheck');
+      else if (op === 'login-w3') result = await call('room-w3-login', { retry: true });
       else if (op === 'stop-external') await call('room-stop-external');
       else {
         if (['start', 'test', 'once'].includes(op)) {
@@ -533,7 +549,8 @@ function createCompanyRoomsPage({ document, window, ipcRenderer, closeOtherPanel
         if (op === 'save' || dirty && ['start', 'test', 'once', 'test-message', 'read-rooms'].includes(op)) await save();
         if (op !== 'save') result = await call('room-command', { op, rules: op === 'remove-pending' ? { id: b.dataset.id } : {} });
       }
-      slot('message').textContent = op === 'login' && result?.pausedForLogin ? '已先暂停守护并打开登录浏览器（Edge 窗口），登好后守护自动恢复；没看到窗口就点任务栏里的 Edge'
+      slot('message').textContent = op === 'login-w3' ? (result?.rooms?.w3RetryArmed ? '已打开 w3 登录小窗（右上角）；登上后自动再订一次' : '已打开 w3 登录小窗（右上角）；登上后下次预订会用这份登录')
+        : op === 'login' && result?.pausedForLogin ? '已先暂停守护并打开登录浏览器（Edge 窗口），登好后守护自动恢复；没看到窗口就点任务栏里的 Edge'
         : op === 'login' ? '已打开登录浏览器（Edge 窗口），用工号密码或扫码登录即可；没看到窗口就点任务栏里的 Edge' : ({ save: '设置已保存', pause: '已请求停止，待浏览器退出后即可修改', start: '已启动守护', once: '已启动本次抢订，请在流程和记录中查看结果', test: '正在测试填表，不会提交预订', login: '请在打开的浏览器中完成登录', 'read-rooms': '正在读取会议室，通常约 20 秒', 'test-message': '正在发送测试消息，请查看下方发送结果', recheck: '已重新检测并接通', 'stop-external': '旧程序已结束，已重新接通' })[op] || '操作已完成';
     } catch (error) { slot('message').textContent = '操作未完成：' + error.message; if (error.focusPlan) host.dataset.focusPlan = '1'; }
     finally { busy = false; await refresh(); updateControls(); if (host.dataset.focusPlan) { delete host.dataset.focusPlan; host.querySelector('[data-cr-new-room]')?.focus(); } }

@@ -161,7 +161,12 @@ function sleepAbortable(ms, signal, timers) {
 }
 
 function createCloudDocsTransport({
-  runInEdge = capture.runInEdge,
+  // 2026-12-06：默认经 w3 登录中心（开着时在它的临时页面里取 JWT，令牌只在内存）；关着时与原来一样。
+  runInEdge = require('./w3-login-route').centerRunInEdge('clouddocs'),
+  w3Paused = () => {
+    const route = require('./w3-login-route');
+    return !!route.pausedResult(route.getCenter());
+  },
   findEdgeFn = findEdge,
   httpsGet = defaultHttpsGet,
   WebSocketCtor = null,
@@ -184,6 +189,7 @@ function createCloudDocsTransport({
   const cooldowns = new Map();    // cacheKey -> untilMs
   const authInFlight = new Map(); // cacheKey -> { promise, waiters, ctl }
   const nextClockFloor = new Map(); // `${key}|${clientId}` -> 至少从此 clock 起跳，防重投复用同 (clientId, clock)
+  let writes = new AbortController();
 
   const keyOf = cfg => `${cfg.host}|${cfg.docId}|${cfg.code || ''}`;
   const cleanCfg = raw => cleanPulseCloudDoc(raw, allowedHost !== undefined ? { allowedHost } : {});
@@ -197,9 +203,14 @@ function createCloudDocsTransport({
   function clearCache() {
     tokenCache.clear();
     cooldowns.clear();
+    for (const entry of authInFlight.values()) entry.ctl.abort();
+    authInFlight.clear();
+    writes.abort();
+    writes = new AbortController();
   }
 
   async function acquireAuth(cfg, { signal = null } = {}) {
+    if (w3Paused()) return { ok: false, paused: true, reason: '已退出 w3 登录，自动登录已暂停' };
     if (signal && signal.aborted) return { ok: false, aborted: true, reason: '已取消' };
     const key = keyOf(cfg);
     const cached = tokenCache.get(key);
@@ -287,6 +298,7 @@ function createCloudDocsTransport({
   }
 
   async function fetchWorksheetOnce(cfg, auth, { signal = null } = {}) {
+    if (w3Paused()) return { ok: false, paused: true, reason: '已退出 w3 登录，自动登录已暂停' };
     if (!cfg.appId) return { ok: false, reason: 'missing-app-id' };
     const url = `https://${cfg.host}/kootable/v1/table/api/workbook/${encodeURIComponent(cfg.docId)}/worksheets/${encodeURIComponent(cfg.sheetId)}`;
     const headers = {
@@ -338,6 +350,7 @@ function createCloudDocsTransport({
   }
 
   function sendCellUpdateViaWs(cfg, auth, { baseStateBuf, httpState, buildForState, clientIdHint, signal = null }) {
+    if (w3Paused()) return Promise.resolve({ ok: false, paused: true, reason: '已退出 w3 登录，自动登录已暂停' });
     return new Promise(resolve => {
       if (signal && signal.aborted) return resolve({ ok: false, aborted: true, reason: '已取消' });
       const WS = WebSocketCtor || defaultLoadWs();
@@ -390,6 +403,11 @@ function createCloudDocsTransport({
       };
       const onAbort = () => finish({ ok: false, aborted: true, reason: '已取消' });
       if (signal) signal.addEventListener('abort', onAbort, { once: true });
+      const send = frame => {
+        signal?.throwIfAborted();
+        ws.send(frame);
+        signal?.throwIfAborted();
+      };
 
       let totalTimer = timers.setTimeout(() => {
         finish({ ok: false, reason: sentUpdate ? 'ws-ack-timeout' : 'ws-timeout', acks, expectedAcks });
@@ -398,7 +416,7 @@ function createCloudDocsTransport({
 
       ws.on('open', () => {
         if (done) return;
-        try { ws.send(encodeAuthFrame(targetId, auth.token)); }
+        try { send(encodeAuthFrame(targetId, auth.token)); }
         catch (e) { finish({ ok: false, reason: `ws-send-auth:${String(e && e.message || e).slice(0, 60)}` }); }
       });
 
@@ -415,8 +433,8 @@ function createCloudDocsTransport({
           if (frame.sub === 2 && !sentSwitch) {
             sentSwitch = true;
             try {
-              ws.send(encodeSyncStep1Frame(targetId));
-              ws.send(encodeStatelessFrame(targetId, JSON.stringify({
+              send(encodeSyncStep1Frame(targetId));
+              send(encodeStatelessFrame(targetId, JSON.stringify({
                 messageType: 'MODEL_CHANGE',
                 message: { editable: true },
                 clientId: clientIdHint,
@@ -448,11 +466,11 @@ function createCloudDocsTransport({
             chosenBuilt = builtRes.built;
             try {
               if (isCold && baseStateBuf && baseStateBuf.length > 10) {
-                ws.send(encodeSyncUpdateFrame(targetId, baseStateBuf));
+                send(encodeSyncUpdateFrame(targetId, baseStateBuf));
                 expectedAcks += 1;
                 hydrated = true;
               }
-              ws.send(encodeSyncUpdateFrame(targetId, chosenBuilt.update));
+              send(encodeSyncUpdateFrame(targetId, chosenBuilt.update));
               expectedAcks += 1;
               sentUpdate = true;
               ackTimer = timers.setTimeout(() => {
@@ -494,10 +512,12 @@ function createCloudDocsTransport({
       ws.on('error', e => {
         finish({ ok: false, reason: `ws-err:${String((e && e.code) || (e && e.message) || e).slice(0, 80)}` });
       });
+      if (signal?.aborted) onAbort();
     });
   }
 
   async function writePulse(pulse, rawCloudDoc, { signal = null, now: nowFn = now } = {}) {
+    signal = signal ? AbortSignal.any([signal, writes.signal]) : writes.signal;
     const cfg = cleanCfg(rawCloudDoc);
     if (!cfg) return { ok: false, reason: 'bad-clouddoc-config' };
     if (!cfg.appId) return { ok: false, reason: 'missing-app-id' };

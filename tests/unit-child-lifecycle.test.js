@@ -52,6 +52,18 @@ test('内存紧张：等不到就这次不开，名额交还', async () => {
   assert.match(lc.status().recent[0].reason, /内存紧张/);
 });
 
+test('低内存不排队的 Edge 请求立即给出可用内存，已有名额不受影响', async () => {
+  let freeGB = 8;
+  const lc = createChildLifecycle({ watchMs: 0, env: {}, freeMem: () => freeGB * 1024 ** 3, totalMem: () => 64 * 1024 ** 3 });
+  const release = await lc.acquire('edge');
+  freeGB = 3.5;
+  try {
+    await assert.rejects(lc.acquire('edge', { waitMs: 100, memWaitMs: 0 }), { code: 'CHILD_LOW_MEMORY', freeMB: 3584 });
+    assert.equal(lc.status().queued.edge, 0);
+    assert.equal(lc.status().used.edge, 1);
+  } finally { release(); }
+});
+
 test('超过最长运行时间：按 PID 结束整棵树并删临时目录', async t => {
   const dir = tmpDir(t), ud = path.join(dir, 'hub-posts-x'); fs.mkdirSync(ud);
   let clock = 1000; const killed = [];

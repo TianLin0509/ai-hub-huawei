@@ -9,7 +9,13 @@ from datetime import datetime, timedelta
 
 from . import config as C
 from .clock import Clock, measure_offset, wait_until
-from .engine import Booker, LoginRequired, StopRequested, _short
+from .engine import Booker, LoginRequired, StopRequested, SHARED_STATE, _short
+
+W3_RETRY_RULES = ("主题", "开始时间", "时长小时", "时长分钟", "优先会议室", "抢订日", "地域")
+
+
+def booking_rules(cfg):
+    return {k: cfg[k] for k in W3_RETRY_RULES if k in cfg}
 
 
 def parse_hms(s):
@@ -25,6 +31,8 @@ class Runner:
         self.stop = stop_event
         self.clock = clock or Clock()
         self.login_ok = None  # None 未检查 / True / False
+        self.manual_once = SHARED_STATE.get("hubOnceManual", True)
+        self.w3_retry = SHARED_STATE.get("hubOnceRetry")
 
     # ---------- 时间 ----------
     def open_time_on(self, day):
@@ -56,16 +64,26 @@ class Runner:
     def precheck(self):
         self.phase("precheck", "run", "正在打开页面检查登录状态…")
         b = Booker(self.cfg, self.log, self.stop, self.clock)
+        kind, why_kind = "own", "password-page"
         try:
             b.launch()
-            b.page.goto(b.url, wait_until="domcontentloaded", timeout=60000)
+            kind = b.profile_kind
+            b.goto_main(timeout=60000)
+            kind = b.profile_kind
             ok, why = b.wait_for_form()
+            why_kind = getattr(b, "_why_kind", "password-page")
         except StopRequested:
             raise
         except Exception as e:
             ok, why = False, _short(e)
+            why_kind = getattr(e, "reason", "net-error")
+            kind = getattr(e, "profile_kind", kind)
         finally:
             b.close()
+        if not ok:
+            # 2.2.0：记下这次没登上用的是哪份资料、什么原因（HUB-H 只在「w3 资料 + 真停在登录页」时提示登录 w3）。
+            from .engine import SHARED_STATE
+            SHARED_STATE["last"] = {"profileKind": kind, "reason": why_kind, "at": int(time.time() * 1000)}
         self.login_ok = ok
         if ok:
             self.phase("precheck", "ok", "登录有效")
@@ -77,7 +95,7 @@ class Runner:
         return ok
 
     # ---------- 一次完整抢订 ----------
-    def grab(self, open_at, target_date, test=False):
+    def grab(self, open_at, target_date, test=False, manual=False):
         """open_at 为 None 表示不等开放时刻（已过点）。返回结果 dict。"""
         cfg = self.cfg
         s = cfg["抢订设置"]
@@ -85,13 +103,21 @@ class Runner:
         date_slash = target_date.strftime("%Y/%m/%d")
         td = C.time_desc(cfg)
         res = {"date": date_str, "status": "错误", "room": None, "note": "", "test": test}
+        SHARED_STATE["retryable"] = None
+        write_entered = False
         if self.clock.measured_at is None:
             self.calibrate_clock()
         self.phase("prepare", "run", f"正在填表、挑会议室（目标 {date_slash}）")
         b = Booker(cfg, self.log, self.stop, self.clock)
+        # 到点抢订：共享资料的锁只等 3 秒，拿不到立刻用组件自己的资料，不让等锁吃掉放号前的准备时间（设计审 Codex ③）。
+        if open_at is not None and not test:
+            b.lock_wait_s = 3.0
         notes = []
         try:
             b.launch()
+            if self.w3_retry and (b.profile_kind != "shared" or b.shared_generation != self.w3_retry["generation"]):
+                res.update(status="取消", note="共享登录资料已变，没有自动重试")
+                return self._finish(res, td)
             t0 = time.time()
             room = b.prepare(date_slash)
             prep_s = time.time() - t0
@@ -129,6 +155,7 @@ class Runner:
             while True:
                 rounds += 1
                 self.phase("submit", "run", f"提交中：{room}")
+                write_entered = True
                 outcome, text = b.submit(open_at if rounds == 1 else None, s["最大重试次数"], s["重试间隔毫秒"], f"{date_str}_{rounds}")
                 if outcome == "success":
                     if tried:
@@ -168,17 +195,19 @@ class Runner:
             res["note"] = "；".join(notes)
             return self._finish(res, td)
         except StopRequested:
-            res.update(status="取消", note="手动停止")
+            res.update(status="待核验" if write_entered else "取消", note="提交结果尚未确认" if write_entered else "手动停止")
             self.phase("submit", "skip", "已停止")
             return self._finish(res, td)
         except LoginRequired as e:
             self.login_ok = False
-            res.update(status="错误", note=f"登录失效：{e}")
+            res.update(status="待核验" if write_entered else "错误", note="提交结果尚未确认" if write_entered else f"登录失效：{e}")
+            if manual and not test and not write_entered and e.profile_kind == "shared" and e.reason == "password-page":
+                res["retryable"] = {"generation": b.shared_generation, "rules": booking_rules(cfg)}
             self.phase("prepare", "bad", f"登录失效：{e}")
             return self._finish(res, td)
         except Exception as e:
             b.shot("error")
-            res.update(status="错误", note=_short(e))
+            res.update(status="待核验" if write_entered else "错误", note="提交结果尚未确认" if write_entered else _short(e))
             self.log(f"抢订出错：{_short(e)}", "bad")
             self.phase("prepare", "bad", f"出错：{_short(e)}")
             return self._finish(res, td)
@@ -220,7 +249,9 @@ class Runner:
         return armed
 
     def _finish(self, res, td):
-        C.add_history(res["date"], td, res["status"], res["room"], res.get("note", ""))
+        record = C.add_history(res["date"], td, res["status"], res["room"], res.get("note", ""))
+        if res.get("retryable"):
+            SHARED_STATE["retryable"] = dict(res["retryable"], record=record)
         level = "ok" if res["status"] in ("成功", "测试") else "bad"
         self.log(f"结果：{res['status']}  {res['room'] or ''}  {res.get('note', '')}", level)
         return res
@@ -230,10 +261,13 @@ class Runner:
         now = self.clock.now()
         open_today = self.open_time_on(now.date())
         target = now.date() + timedelta(weeks=1)
+        if self.w3_retry and (target.isoformat() != self.w3_retry["target"] or booking_rules(self.cfg) != self.w3_retry["rules"]):
+            result = {"date": self.w3_retry["target"], "status": "取消", "room": None, "note": "重试时目标日期或规则已变"}
+            return self._finish(result, C.time_desc(self.cfg))
         open_at = open_today if (now < open_today and not test) else None
         if open_at:
             self.log(f"立即抢一次：现在开始准备，到 {open_at:%H:%M:%S} 再提交")
-        return self.grab(open_at, target, test=test)
+        return self.grab(open_at, target, test=test, manual=self.manual_once and not test)
 
     def run_daemon(self, on_result=None, on_login_bad=None, on_schedule=None):
         s = self.cfg["抢订设置"]

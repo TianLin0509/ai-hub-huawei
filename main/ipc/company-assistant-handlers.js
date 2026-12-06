@@ -92,6 +92,8 @@ function registerCompanyAssistantIpc(ipcMain, service) {
       return { ok: true };
     },
     'room-command': request => service.rooms.command(request?.op, request?.rules || {}, { user: true }),
+    // w3 登录中心（2026-12-06）：「登录 w3 并重试」——打开 HUB-H 的 w3 登录小窗，登上后（能确认是同一件事时）自动重试一次预订。
+    'room-w3-login': request => ({ ok: true, rooms: request?.cancel === true ? service.rooms.cancelW3Retry() : service.rooms.loginW3({ retry: request?.retry !== false }) }),
     'room-schedule': request => ({ ok: true, rooms: service.rooms.saveSchedule(request || {}) }),
     'room-connect': async () => ({ ok: true, rooms: await service.rooms.ensure({ user: true }) }),
     'room-reconnect': async () => ({ ok: true, rooms: await service.rooms.reconnect() }),

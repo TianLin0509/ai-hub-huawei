@@ -157,6 +157,7 @@ class CompanyForum {
     let login = null, edgeError = '';
     const errors = [];
     for (const [name, browser] of this.routes()) {
+      if (this.deps.w3Paused?.()) return { needsLogin: true, paused: true, via: name };
       if (typeof browser[kind] !== 'function') continue;
       // Edge 已停在登录页：不再试 Hub 窗口（xGate 免密在 Hub 窗口里不生效，只会再白等半分钟以上，2026-12-02）。
       if (name === 'hub' && login?.via === 'edge') continue;

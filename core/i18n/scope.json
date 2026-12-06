@@ -49,7 +49,8 @@
    "renderer/session-export-status.js",
    "renderer/ui-labels.js",
    "renderer/overview-strip.js",
-   "renderer/brief-bar.js"
+   "renderer/brief-bar.js",
+   "renderer/w3-login-pill.js"
   ],
   "launch": [
    "core/feature-readiness.js",

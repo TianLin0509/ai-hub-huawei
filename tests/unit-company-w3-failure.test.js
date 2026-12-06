@@ -60,6 +60,34 @@ test('复制 Edge 登录状态用最近用的资料，没有就退回 Default', 
   assert.deepEqual(copyLogin(tmp, { LOCALAPPDATA: path.join(root, 'none') }), { profile: '', copied: 0, cookies: false });
 });
 
+test('portal preserves shared-profile diagnostics and skips the blank Edge retry when signed out', async t => {
+  const { stepText } = require('../renderer/company-w3-page');
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'w3-diag-route-'));
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  let paused = false;
+  const calls = [];
+  const svc = new CompanyW3({ dataDir, noTimer: true, diagnoseLogin: async () => null, edgeRun: async opts => {
+    calls.push(opts.tag);
+    if (paused) return { ok: false, needsLogin: true, paused: true, error: '已退出 w3 登录' };
+    if (opts.copyLoginState === false) return { ok: false, error: '页面没有打开' };
+    return { ok: false, needsLogin: true, error: '登录 https://login.example.com/?ticket=fixture', loginCopy: { profile: 'w3-login', shared: true } };
+  } });
+  svc.setSettings({ domain: 'example.com' });
+  const first = await svc.sync({ reason: 'manual' });
+  assert.deepEqual(calls, ['hub-w3', 'hub-w3-blank']);
+  assert.equal(first.step, 'W3-L1-B0:N1');
+  assert.match(stepText(first), /共享资料.*空白配置/);
+  const log = fs.readFileSync(path.join(dataDir, 'logs', 'company-w3.log'), 'utf8');
+  assert.match(log, /W3-L1-B0:N1/);
+  assert.doesNotMatch(log, /ticket=fixture/);
+  paused = true;
+  calls.length = 0;
+  const second = await svc.sync({ reason: 'manual' });
+  assert.deepEqual(calls, ['hub-w3']);
+  assert.equal(second.kind, 'login');
+  assert.equal(second.blankTried, undefined);
+});
+
 test('诊断日志里的本机路径换成占位，资料名只认 Default / Profile N', () => {
   const { scrubPaths } = require('../core/company-w3/service');
   const bs = String.fromCharCode(92);

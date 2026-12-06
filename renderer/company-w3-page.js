@@ -28,12 +28,16 @@ function netWhy(r = {}) {
   if (/^ERR_INTERNET_DISCONNECTED/.test(c)) return '这台电脑现在没有网络' + tail + '。';
   return '后台浏览器打不开门户，停在 Edge 的「无法访问此页面」' + tail + '，多半是公司网络、VPN 或代理这会儿连不上门户。';
 }
+// 2026-12-06 w3 登录中心开着时，「没登录」改为引导右上角同一个 w3 登录（登一次门户、会议室、考勤、内源共用），
+// 没开免密的人也能在官方登录页手动登一次；按钮「登录 w3」，登好后门户自动刷新。
+const W3_CENTER_LOGIN = { title: '门户需要先登录 w3', why: r => (r.loginHint?.text ? r.loginHint.text + ' ' : '') + 'w3 登录一次，门户、会议室、考勤、内源共用。', next: '点「登录 w3」，在弹出的公司官方登录页完成（开了 xGate 免密会自动登好），登好后这里自动刷新。', acts: ['w3login', 'portal', 'feedback'] };
 // 2026-12-02：不再提供「在 Hub 里登录一次门户」（公司 xGate 免密在 Hub 窗口里不生效），登录一律走后台 Edge 免密。
 // 卡在哪一步（#194）：把主进程给的步骤码翻成一句人话，页面和一键反馈都带上（步骤码本身不含账号、路径）。
 function stepText(r = {}) {
   const code = String(r.step || '');
   if (!code) return '';
   const bits = [];
+  if (/(?:^|-)W3(?:-|$)/.test(code)) bits.push('已使用 w3 登录中心的共享资料');
   const copy = /(?:^|-)C0(?::([A-Z_]+))?/.exec(code);
   if (copy) bits.push(copy[1] === 'EBUSY' ? '没复制到本机 Edge 的登录状态（Edge 开着，Cookie 文件被占用）' : '没复制到本机 Edge 的登录状态');
   else if (/(?:^|-)C1/.test(code)) bits.push('已借到本机 Edge 的登录状态');
@@ -44,10 +48,13 @@ function stepText(r = {}) {
   if (/(?:^|-)B1/.test(code)) bits.push('换空白配置后免密成功');
   return bits.length ? '卡在：' + bits.join(' → ') + '（步骤码 ' + code + '）' : '步骤码 ' + code;
 }
-function failureOf(r = {}) { return FAILURES[r.kind] || (r.needsDomain ? FAILURES.domain : r.needsLogin ? FAILURES.login : FAILURES.other); }
+function failureOf(r = {}, _status, w3 = null) {
+  const f = FAILURES[r.kind] || (r.needsDomain ? FAILURES.domain : r.needsLogin ? FAILURES.login : FAILURES.other);
+  return f === FAILURES.login && w3?.enabled ? W3_CENTER_LOGIN : f;
+}
 
 function createCompanyW3Page({ document, window, ipcRenderer, closeOtherPanels = () => {}, showMessage }) {
-  let page = null, status = null, timer = null, gate = null, tab = 'todo', detail = null, loggingIn = 0;
+  let page = null, status = null, timer = null, gate = null, tab = 'todo', detail = null, loggingIn = 0, w3 = null, dismissedAt = '';
   // 「已用 X 秒」：登录进行中才走秒，结束或页面关掉就停（审查 P1-5）。
   const ticker = require('./elapsed-ticker').createElapsedTicker({
     active: () => page && !page.hidden && !!loggingIn,
@@ -164,17 +171,20 @@ function createCompanyW3Page({ document, window, ipcRenderer, closeOtherPanels =
     return `<div class="w3p-blank" data-fail-kind="${esc(r.kind || '')}">${failHtml(r)}</div>`;
   }
   function failHtml(r, compact = false) {
-    const f = failureOf(r, status);
+    const f = failureOf(r, status, w3);
+    const w3Busy = w3?.state === 'logging-in';
     const canFeedback = !!window.__hubFeedback?.open;
     const btn = { relogin: `<button type="button" class="w3p-btn primary${compact ? ' sm' : ''}" data-w3="relogin"${loggingIn ? ' disabled aria-busy="true"' : ''}>${loggingIn ? '免密登录中…' : '重试免密登录'}</button>`,
+      w3login: `<button type="button" class="w3p-btn primary${compact ? ' sm' : ''}" data-w3="w3login"${w3Busy ? ' disabled aria-busy="true"' : ''}>${w3Busy ? '正在登录 w3…' : '登录 w3'}</button>`,
       retry: `<button type="button" class="w3p-btn primary${compact ? ' sm' : ''}" data-w3="sync">重试</button>`,
       portal: status?.url ? `<button type="button" class="w3p-btn${compact ? ' sm' : ''}" data-w3="open" data-url="${esc(status.url)}">在浏览器打开门户</button>` : '',
       feedback: canFeedback ? `<button type="button" class="w3p-btn${compact ? ' sm' : ''}" data-w3="feedback">一键反馈（带门户日志）</button>` : '',
       domain: `<span class="w3p-domain"><input type="text" data-w3-domain placeholder="公司邮箱或域名" aria-label="公司邮箱或域名"><button type="button" class="w3p-btn primary${compact ? ' sm' : ''}" data-w3="save-domain">保存并重试</button></span>` };
     const acts = f.acts.map(a => btn[a]).join('');
-    // 横幅（compact）也带步骤码（审查 P2）：悬停提示里写全「卡在哪一步」。
-    if (compact) return `<b>${esc(f.title)}</b><span title="${esc(f.why(r) + f.next + (stepText(r) ? '\n' + stepText(r) : ''))}">${esc(f.next)}</span>${r.step ? `<span class="w3p-step-code">${esc(r.step)}</span>` : ''}<span class="w3p-alert-acts">${acts}</span>`;
     const step = stepText(r);
+    // 细横幅可关闭，保留步骤码与悬停诊断，登录失效时标注数据停留时间。
+    const stale = f === W3_CENTER_LOGIN && status?.lastSuccessAt ? `w3 登录已失效，数据停在 ${when(status.lastSuccessAt)}` : f.title;
+    if (compact) return `<b>${esc(stale)}</b><span title="${esc(f.why(r) + f.next + (step ? '\n' + step : ''))}">${esc(f.next)}</span>${r.step ? `<span class="w3p-step-code">${esc(r.step)}</span>` : ''}<span class="w3p-alert-acts">${acts}<button type="button" class="w3p-btn sm" data-w3="dismiss" aria-label="关闭提示" title="关闭提示">×</button></span>`;
     return `<b>${esc(f.title)}</b><p>${esc(f.why(r))}</p>${step ? `<p class="w3p-step">${esc(step)}</p>` : ''}<p class="w3p-next">下一步：${esc(f.next)}</p><div class="w3p-acts">${acts}</div>`;
   }
   function render() {
@@ -182,7 +192,8 @@ function createCompanyW3Page({ document, window, ipcRenderer, closeOtherPanels =
     page.querySelector('[data-slot="status"]').innerHTML = statusHtml();
     // 以前读到过、这次失败：照常显示旧数据，上面一条细横幅写原因和下一步。
     const alert = page.querySelector('[data-slot="alert"]'), last = status.lastResult;
-    const showAlert = !!(status.lastSuccessAt && last && !last.ok && !status.syncing);
+    const quietRetry = last && ['auto', 'w3-login-ok'].includes(last.reason);
+    const showAlert = !!(status.lastSuccessAt && last && !last.ok && !status.syncing) && !(dismissedAt && (dismissedAt === last.at || quietRetry));
     alert.hidden = !showAlert; alert.innerHTML = showAlert ? failHtml(last, true) : '';
     page.querySelector('[data-slot="tabs"]').innerHTML = tabsHtml();
     const btn = page.querySelector('[data-w3="sync"]'); if (btn) btn.disabled = !!status.syncing;
@@ -210,11 +221,23 @@ function createCompanyW3Page({ document, window, ipcRenderer, closeOtherPanels =
       <p class="w3p-note">Hub 只读门户，不替你审批；处理请在打开的页面里完成。</p></div>`;
   }
 
-  async function load() { status = await call('status'); render(); }
+  async function load() {
+    status = await call('status');
+    try { w3 = await ipcRenderer.invoke('w3-login:status'); } catch { w3 = null; }
+    render();
+  }
   async function action(name, el) {
     if (name === 'tab') { tab = el.dataset.tab; detail = null; render(); return; }
     if (name === 'detail') { detail = { kind: el.dataset.kind, i: Number(el.dataset.i) }; renderDrawer(); return; }
     if (name === 'close') { detail = null; renderDrawer(); return; }
+    if (name === 'dismiss') { dismissedAt = status?.lastResult?.at || 'x'; render(); return; }
+    // 登录 w3：交给右上角的 w3 登录中心（主进程），登好后主进程会让门户自动重读；这里只显示进行中。
+    if (name === 'w3login') {
+      w3 = { ...(w3 || {}), state: 'logging-in' }; render();
+      try { w3 = await ipcRenderer.invoke('w3-login:login'); } catch { /* 结果以推送为准 */ }
+      render();
+      return;
+    }
     if (name === 'open') { const url = el.dataset.url; if (url) await ipcRenderer.invoke('open-external-url', url); return; }
     if (name === 'feedback') {
       const r = status?.lastResult || {};
@@ -239,6 +262,7 @@ function createCompanyW3Page({ document, window, ipcRenderer, closeOtherPanels =
       name = 'sync';
     }
     if (name === 'sync') {
+      dismissedAt = '';
       status = { ...(status || {}), syncing: true }; render();
       try { status = await call('sync'); } finally { await load().catch(() => {}); }
       if (status.lastResult && !status.lastResult.ok) showMessage?.('门户读取失败：' + status.lastResult.error);
@@ -273,6 +297,8 @@ function createCompanyW3Page({ document, window, ipcRenderer, closeOtherPanels =
   nav();
   document.addEventListener('click', e => { if (page && !page.hidden && e.target.closest('#scene-rail button:not(#btn-company-w3)')) close(); });
   ipcRenderer.on('company-w3:changed', () => { if (page && !page.hidden && status) void load().catch(() => {}); });
+  // w3 登录状态变化（登录中 / 登好了）：按钮跟着变，不等门户重读。
+  ipcRenderer.on('w3-login:state', (_e, s) => { w3 = s; if (page && !page.hidden && status) render(); });
   return { open, close, isOpen: () => !!page && !page.hidden };
 }
 

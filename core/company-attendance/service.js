@@ -288,6 +288,9 @@ class CompanyAttendance {
   //   - Edge 是断网、没连内网这类网络失败时，不再试 Hub 窗口（同一个网络，只会再白等），原样报网络原因；
   //     Hub 窗口停在登录页时不算「要登录」，同步才会接着换 OD 考勤页试，网络失败也不会被说成「要登录」。
   async capture(url, page = 'attendance', { hubKnown = false } = {}) {
+    const paused = () => this.deps.w3Paused?.() ? { ok: false, paused: true, needsLogin: true, error: '已退出 w3 登录，自动登录已暂停' } : null;
+    const signedOut = paused();
+    if (signedOut) return signedOut;
     const tries = [];
     const od = page === 'servicetime';
     const pick = (r) => (r ? (Array.isArray(r.json) ? r.json : r.json?.data) : null);
@@ -305,6 +308,7 @@ class CompanyAttendance {
     if (this.deps.edgeCapture && !od) {
       let r;
       try { r = await this.deps.edgeCapture({ url }); } catch (e) { r = { ok: false, error: e.message, unavailable: true }; }
+      if (r.paused || r.busy) return r;
       if (r.ok) return r;
       tries.push({ via: 'edge', needsLogin: !!r.needsLogin, unavailable: !!r.unavailable, transient: !!r.unavailable && transientEdgeError(r.error), error: r.error || (r.needsLogin ? '需要登录' : '失败') });
     } else if (this.deps.edgeBrowser && od) {
@@ -313,6 +317,8 @@ class CompanyAttendance {
       try { got = fromCap(await this.deps.edgeBrowser.capture(browserOpts), 'edge'); } catch (e) { tries.push({ via: 'edge', needsLogin: false, unavailable: true, transient: transientEdgeError(e.message), error: e.message }); }
       if (got) return got;
     }
+    const pausedAfterEdge = paused();
+    if (pausedAfterEdge) return pausedAfterEdge;
     const edge = tries.find((t) => t.via === 'edge');
     const edgeNetFail = !!edge && !edge.needsLogin && (DNS_FAIL.test(edge.error) || NET_FAIL.test(edge.error));
     let hubAtLogin = false;
@@ -354,7 +360,7 @@ class CompanyAttendance {
           try { r = await this.capture(attendanceUrl(domain, process.env, page), page, { hubKnown }); } catch (e) { r = { ok: false, error: e.message }; }
           if (r.hubAtLogin) hubAtLogin = true;
           // 要登录、或连不上网（断网、没连内网）时不换页：各页是同一个登录、同一个网络，换页只会再白等（审查 P0/P1-2）。
-          if (r.ok || r.needsLogin || DNS_FAIL.test(String(r.error || '')) || NET_FAIL.test(String(r.error || ''))) break;
+          if (r.ok || r.needsLogin || r.busy || DNS_FAIL.test(String(r.error || '')) || NET_FAIL.test(String(r.error || ''))) break;
           fails.push(`${PAGES[page].label}：${r.error || '失败'}`);
         }
         if (!r.ok && !r.needsLogin && fails.length > 1) r = { ...r, error: fails.join('；'), triedPages: true };

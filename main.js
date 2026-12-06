@@ -4019,6 +4019,7 @@ function companyWeclawFetch(testEnvKey) {
 // 公司版「帖子」（原「论坛」，2026-10-18；2026-11-12 加公司发文）：每天同步公司发文、稼先社区、心声社区并附 AI 摘要，数据只留在本机 Hub 数据目录。
 // 只在公司版启用（core/company-forum/gate.js）。取数用 Hub 自己的隐藏浏览器窗口（main/company-forum-browser.js）。
 let companyForumService = null, companyForumBrowser = null, companyForumEdge = null;
+let w3LoginCenter = null, w3RoomBridge = null;
 // 论坛、考勤、门户共用的登录体检（R60，2026-11-27）：登好、要登录时各记一行 cookie 个数与剩余有效期（不记名字和值），进一键反馈。
 let companyLoginCheckInst = null;
 function companyLoginCheck() { return (companyLoginCheckInst ||= require('./core/company-forum/cookie-health').createLoginCheck({ dataDir: getHubDataDir() })); }
@@ -4040,6 +4041,7 @@ try {
     if (companyForumEdge) app.on('will-quit', () => { try { companyForumEdge.closeSync(); } catch (_) {} });
     companyForumService = new CompanyForum({
       dataDir: getHubDataDir(),
+      w3Paused: () => w3LoginCenter?.isPaused(),
       noTimer: process.env.CLAUDE_HUB_FORUM_TIMER === '0',
       browser: companyForumBrowser,
       edgeBrowser: companyForumEdge,
@@ -4077,10 +4079,17 @@ try {
     companyAttendanceBrowser = companyForumBrowser || require('./main/company-forum-browser').createForumBrowser({ BrowserWindow, BaseWindow, session: require('electron').session, loginCheck: companyLoginCheck() });
     companyAttendanceService = new CompanyAttendance({
       dataDir: getHubDataDir(),
+      w3Paused: () => w3LoginCenter?.isPaused(),
       noTimer: process.env.CLAUDE_HUB_ATTENDANCE_TIMER === '0',
       browser: companyAttendanceBrowser,
       weclaw: companyWeclawFetch('CLAUDE_HUB_ATTENDANCE_URL'),
-      edgeCapture: process.env.CLAUDE_HUB_ATTENDANCE_EDGE === '0' ? null : opts => require('./main/company-attendance-edge').captureWithEdge(opts),
+      edgeCapture: process.env.CLAUDE_HUB_ATTENDANCE_EDGE === '0' ? null : opts => {
+        const { captureWithEdge } = require('./main/company-attendance-edge');
+        const route = require('./main/w3-login-route');
+        return route.routeW3({ center: w3LoginCenter, feature: 'attendance', readOnly: true,
+          shared: () => w3LoginCenter.withPage({ feature: 'attendance', signal: opts.signal }, page => captureWithEdge({ ...opts, ...route.pageAsEdge(page), signal: page.signal })),
+          legacy: edgeOpts => captureWithEdge({ ...opts, ...edgeOpts }) });
+      },
       // OD 考勤页也走无头 Edge（通用取数，收下页面全部 JSON 再按内容认）：和帖子共用一个 Edge 实例；没开帖子时用到才起。
       // 自己建的实例记在 companyAttendanceEdge 上，退出时和帖子的一样收掉（审查 P1-3：以前是匿名实例，Hub 退出时 Edge 进程和临时目录没人收）。
       edgeBrowser: process.env.CLAUDE_HUB_ATTENDANCE_EDGE === '0' ? null : (companyForumEdge || (companyAttendanceEdge = require('./main/company-edge-browser').createEdgeBrowser({ logger: console }))),
@@ -4109,6 +4118,45 @@ try {
   if (require('./core/distribution').featureEnabled('hubPet')) profileController.profile.registerFeature('pet');
   profileController.start();
 } catch (error) { console.error('[profile] 个人页未启动：', error.message); }
+// w3 登录中心（2026-12-06）：右上角登录状态胶囊 + HUB-H 自己的一份持久 Edge 登录资料，门户、会议室、考勤、内源等功能共用。
+// 只在公司版启用；测试钩子（屏蔽 xGate、无头登录窗）只在非生产数据目录的隔离实例里生效。
+try {
+  if (require('./core/distribution').target === 'company') {
+    const { w3TestHooksEnabled } = require('./core/w3-login/test-isolation');
+    const w3DataDir = getHubDataDir();
+    const w3TestHooks = w3TestHooksEnabled({ dataDir: w3DataDir });
+    w3LoginCenter = require('./main/w3-login-center').createW3LoginCenter({
+      dataDir: w3DataDir, sendToRenderer, logger: console,
+      // 测试钩子（屏蔽 xGate、无头登录窗、模拟 18080 不通）只在隔离数据目录、且显式声明测试的实例里生效；生产实例一律拒绝（设计审 Codex ⑦）。
+      testHooks: w3TestHooks,
+      portalUrl: () => require('./core/company-w3/service').portalUrl(require('./core/company-domain').knownDomain(w3DataDir).domain, w3TestHooks ? process.env : {}),
+      // 面板内源行：待补记数与是否正在补记（只读记账器诊断，不改口径）。
+      openxPending: () => { const d = appUpdateControllerRef?.openxRecorder?.diagnostics?.(); return d ? { count: d.pendingCount, reconciling: !!d.reconciling } : null; },
+    });
+    w3LoginCenter.on('login-ok', () => {
+      try { require('./main/openx-credential').sharedCredential().resetCooldown(); } catch { /* 无内源 */ }
+      try {
+        const rec = appUpdateControllerRef?.openxRecorder;
+        if (rec && (rec.diagnostics?.().pendingCount || 0) > 0) { rec.resetEdgeCooldown?.(); void rec.resumePending({ delayMs: 0, acquire: true }); }
+      } catch { /* 下一轮定时会再补 */ }
+    });
+    w3LoginCenter.on('logout', () => communityServiceRef?.cloudDocsTransport?.clearCache());
+    w3LoginCenter.registerIpc(ipcMain);
+    if (companyAssistantService?.rooms) {
+      const center = w3LoginCenter, rooms = companyAssistantService.rooms;
+      const bridge = require('./main/w3-room-bridge').createRoomBridge({ center, rooms, dataDir: getHubDataDir() });
+      w3RoomBridge = bridge;
+      rooms.setW3({ status: () => center.status(), login: () => center.login(), reportNeedLogin: f => center.reportNeedLogin(f), writeFlag: () => bridge.write(), releaseIdle: center.releaseIdle });
+      center.on('login-ok', () => { try { rooms.wakeTimer(); void rooms.tick().catch(() => {}); } catch { /* 下一拍再看 */ } });
+      center.on('login-failed', () => rooms.w3LoginFailed());
+      center.on('logout', () => rooms.cancelW3Retry());
+      bridge.start();
+    }
+    require('./main/w3-login-route').setCenter(w3LoginCenter);
+    require('./main/openx-credential').setW3Center(w3LoginCenter);
+    w3LoginCenter.start();
+  }
+} catch (error) { console.error('[w3-login] 登录中心未启动：', error.message); }
 // 公司版「门户待办」（2026-11-12）：每天 3 次在后台用无头 Edge 读公司门户首页上自己的待办、申请和公司文件，
 // 新待办和久拖的事交给提醒总线（桌宠或通知卡），助理经 portal_todo 工具查本机快照。默认关闭（可选功能 w3），关着时不访问门户。
 let companyW3Service = null, companyW3Browser = null;
@@ -4124,15 +4172,36 @@ try {
     companyW3Service = new CompanyW3({
       dataDir: getHubDataDir(),
       noTimer: process.env.CLAUDE_HUB_W3_TIMER === '0',
-      edgeRun: opts => require('./main/company-edge-capture').runInEdge(W3_TEST_GRACE_MS ? { ...opts, loginGraceMs: W3_TEST_GRACE_MS } : opts),
+      // 2026-12-06 w3 登录中心：首选登录中心那份 w3 登录（临时页面里读，令牌不落盘）；没登上或中心起不来再走原来的复制登录态路线。
+      edgeRun: async opts => {
+        const o = W3_TEST_GRACE_MS ? { ...opts, loginGraceMs: W3_TEST_GRACE_MS } : opts;
+        const { runInEdge } = require('./main/company-edge-capture');
+        const signOut = w3LoginCenter?.signOutSignal();
+        const signal = signOut && o.signal ? AbortSignal.any([signOut, o.signal]) : (signOut || o.signal);
+        let legacyCopy;
+        const r = await require('./main/w3-login-route').routeW3({ center: w3LoginCenter, feature: 'portal', readOnly: true,
+          // #194 的空白资料重试直接走旧 Edge，避免再次使用同一个共享资料。
+          shared: o.copyLoginState === false ? null : () => w3LoginCenter.withPage({ feature: 'portal', signal }, page => runInEdge({ ...o, page, signal: page.signal })),
+          legacy: async edgeOpts => {
+            const result = await runInEdge({ ...o, ...edgeOpts, signal });
+            legacyCopy = result.loginCopy;
+            return result;
+          } });
+        return !r.ok && legacyCopy ? { ...r, loginCopy: legacyCopy } : r;
+      },
       // 备用路线：以前在 Hub 窗口里登录过门户的用户，先用那份登录在隐藏窗口里读（失效后自动作废）。
       // 2026-12-02 起不再提供 Hub 登录窗口（hubLogin），登录一律走无头 Edge 免密。
-      hubRun: opts => companyW3HubBrowser().evaluate(opts),
+      // 用户点了「退出 w3 登录」（暂停）时，这条旧的 Hub 窗口登录路线也不用（设计审 Antigravity P1-4）。
+      hubRun: opts => (w3LoginCenter?.status().paused ? Promise.resolve({ ok: false, error: '已退出 w3 登录' }) : companyW3HubBrowser().evaluate(opts)),
       ...(W3_TEST_GRACE_MS ? { hubLoginGraceMs: W3_TEST_GRACE_MS } : {}),
       onChanged: () => sendToRenderer('company-w3:changed', {}),
       publish: notice => require('./core/company-assistant/notice-bus').noticeBus().publish(notice),
     });
     require('./core/company-w3/shared').setPortal(() => (optionalFeatures.get('w3') ? companyW3Service : null));
+    // w3 登录成功后，门户待办自动刷新一次（只在门户功能开着、且上次是因为没登录而失败时）。
+    w3LoginCenter?.on('login-ok', () => { try { if (optionalFeatures.get('w3') && companyW3Service.status?.()?.lastResult?.kind === 'login') companyW3Service.sync({ reason: 'w3-login-ok' }); } catch { /* 下一轮定时会再读 */ } });
+    // 考勤同理（压测 m7 B3 缺口）：上次因没登录而失败时，w3 登好后自动重读一次。
+    w3LoginCenter?.on('login-ok', () => { try { if (optionalFeatures.get('attendance') && companyAttendanceService?.status?.()?.lastResult?.needsLogin) void companyAttendanceService.freshSync('w3-login-ok').catch(() => {}); } catch { /* 下一轮定时会再读 */ } });
     if (optionalFeatures.get('w3')) companyW3Service.start();
   }
 } catch (error) { console.error('[company-w3] 门户待办未启动：', error.message); }
@@ -6832,6 +6901,14 @@ async function runFinalShutdownCleanup() {
   capture('model-creation-confirmation', () => sessionModelCreationConfirmation.cancelAll());
   await captureAsync('lan-pool', () => lanPoolService.stop());
   await captureAsync('company-proxy', () => companyProxyService.stop());
+  // w3 登录中心：先正常关 Edge（会话 Cookie 才会存盘），再轮到后面的强杀兜底（设计审 Antigravity P0-1.2）。
+  capture('w3-room-bridge', () => w3RoomBridge?.stop());
+  await captureAsync('w3-login-center', async () => {
+    if (!w3LoginCenter) return;
+    let limit;
+    try { await Promise.race([w3LoginCenter.stop(), new Promise(resolve => { limit = setTimeout(resolve, 12000); })]); }
+    finally { clearTimeout(limit); }
+  });
   await captureAsync('company-forum-edge', () => companyForumEdge?.close());
   await captureAsync('company-attendance-edge', () => companyAttendanceEdge?.close());
   capture('account-center-pump', () => accountCenter.stopPump());

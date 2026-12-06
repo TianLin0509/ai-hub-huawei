@@ -33,9 +33,9 @@ function rig(t) {
   return { root, now, assistant, rooms, write };
 }
 
-test('signed room adapter is version 2.1.9 and the shipped payload matches its hash', () => {
+test('signed room adapter is version 2.2.1 and the shipped payload matches its hash', () => {
   const manifest = component.manifest(path.join(bundle, 'control.json'));
-  assert.equal(manifest.version, '2.1.9');
+  assert.equal(manifest.version, '2.2.1');
   assert.ok(component.verified(path.join(bundle, manifest.code.file), manifest.code));
 });
 
@@ -125,7 +125,7 @@ test('busy helpers are never terminated during reconnect', async () => {
 
 test('a newer connected helper is preserved instead of being downgraded', async t => {
   const f = rig(t); let started = false;
-  f.write('hub-control/status.json', { protocol: 1, at: f.now, version: '2.2.0', running: false });
+  f.write('hub-control/status.json', { protocol: 1, at: f.now, version: '2.3.0', running: false });
   f.rooms.ensure = async () => { started = true; };
   await assert.rejects(f.rooms.reconnect(), /较新/);
   assert.equal(started, false);

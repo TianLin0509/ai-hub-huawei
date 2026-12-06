@@ -308,7 +308,8 @@ function createOpenxIssueSubmitter({
   versions = process.versions,
   logger = console,
   config = openxConfig.codehubIssue,
-  runInEdge = capture.runInEdge,
+  // 2026-12-06：默认经 w3 登录中心（「空白配置」那一趟在它的临时页面里跑）；关着时与原来一样。
+  runInEdge = require('./w3-login-route').centerRunInEdge('issue'),
   findEdgeFn = findEdge,
   fetchImpl = defaultFetch(),
   now = Date.now,
@@ -318,7 +319,8 @@ function createOpenxIssueSubmitter({
 } = {}) {
   let probeCache = null; // { at, ok, reason }
   let edgeCache = null; // { at, ok }
-  let preferredCopyLoginState = true;
+  // w3 登录中心开着时先走它（不碰用户自己的 Edge 资料），复制登录态作兜底。
+  let preferredCopyLoginState = !require('./w3-login-route').centerEnabled();
   const recentSubmits = new Map(); // fingerprint -> { at, promise, result }
 
   function pruneRecent() {
@@ -462,7 +464,7 @@ function createOpenxIssueSubmitter({
     const reasons = [];
     let lastCode = 'needs-login';
     let totalReadPhaseRetries = 0;
-    const passOrder = preferredCopyLoginState ? [true, false] : [false, true];
+    const passOrder = preferredCopyLoginState && !require('./w3-login-route').centerEnabled() ? [true, false] : [false, true];
 
     for (let passIdx = 0; passIdx < passOrder.length; passIdx += 1) {
       const copyLoginState = passOrder[passIdx];
@@ -518,7 +520,7 @@ function createOpenxIssueSubmitter({
           return { ok: true, iid: val.iid, webUrl, via: copyLoginState ? 'edge-copy' : 'edge-blank', tookMs, readPhaseRetries: totalReadPhaseRetries };
         }
         // 已进入提交阶段：若是 401 且还有下一趟登录方式（明确未建单），继续试另一种登录方式；否则立即返回，绝不重跑第二趟。
-        if (val.code === 'needs-login' && hasNextPass && !val.uncertain) {
+        if (val.code === 'needs-login' && hasNextPass && !val.uncertain && !r.w3Center) {
           reasons.push(`${copyLoginState ? '复制登录态' : '空白登录'}：` + (val.reason || '内源登录态已过期'));
           lastCode = 'needs-login';
           continue;
@@ -543,7 +545,8 @@ function createOpenxIssueSubmitter({
       //       * writePhaseEntered === false：中断发生在只读 /user 或登录跳转期间，确定零 POST 发出，安全允许第二趟与自动回退 WeLink；
       const writeTracked = !!(r && r.writePhaseTracked === true);
       const writeEntered = !!(r && r.writePhaseEntered === true);
-      const isEvalUncertain = writeEntered || (!writeTracked && ((r && r.evalInterrupted === true) || ((r == null || r.evalInterrupted === undefined) && UNCERTAIN_EDGE_RE.test(errText))));
+      const isEvalUncertain = r?.uncertain || writeEntered || (r?.w3Center && r.writePhaseEntered !== false)
+        || (!writeTracked && ((r && r.evalInterrupted === true) || ((r == null || r.evalInterrupted === undefined) && UNCERTAIN_EDGE_RE.test(errText))));
       if (isEvalUncertain) {
         const tookMs = now() - started;
         const reason = `提交过程发生中断（${errText.slice(0, 60)}），无法确认内源是否已创建`;
@@ -573,6 +576,7 @@ function createOpenxIssueSubmitter({
         lastCode = /超时/.test(errText) ? 'timeout' : 'edge-error';
         reasons.push(`${copyLoginState ? '复制登录态' : '空白登录'}：${errText.slice(0, 80)}`);
       }
+      if (r?.w3Center && !require('./w3-login-route').canFallback(r)) break;
       if (HOPELESS_RE.test(errText)) break;
     }
 

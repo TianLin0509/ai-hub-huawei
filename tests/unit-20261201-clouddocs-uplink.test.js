@@ -80,6 +80,62 @@ function makeServerFrame(targetId, type, ...rest) {
 }
 
 describe('clouddocs-uplink 与 transport', () => {
+  it('sign-out closes an in-flight WebSocket and prevents authentication or further writes', { timeout: 2000 }, async () => {
+    const tid = `${DOC_CFG.docId}_${DOC_CFG.sheetId}`;
+    const state = zlib.gzipSync(makeMinimalSheetBuf()).toString('base64');
+    for (const stopDuring of ['handshake', 'first update']) {
+      let transport, paused = false, socket;
+      const sent = [];
+      const logout = () => { paused = true; transport.clearCache(); };
+      class FakeWs extends EventEmitter {
+        constructor() {
+          super();
+          socket = this;
+          setImmediate(() => {
+            if (stopDuring === 'handshake') logout();
+            this.emit('open');
+          });
+        }
+        send(buf) {
+          const f = decodeHocuspocusFrame(buf);
+          sent.push(f);
+          if (f.type === 2) setImmediate(() => this.emit('message', makeServerFrame(tid, 2, 2, 'readonly')));
+          if (f.type === 0 && f.syncType === 0) setImmediate(() => this.emit('message', makeServerFrame(tid, 0, 1, Buffer.from([0, 0]))));
+          if (f.type === 0 && f.syncType === 2) logout();
+        }
+        close() { this.closed = true; }
+      }
+      transport = createCloudDocsTransport({ allowedHost: HOST, w3Paused: () => paused, findEdgeFn: () => 'fixture-edge',
+        runInEdge: async () => ({ ok: true, value: { ready: true, ok: true, userId: 'fixture', token: makeJwt(Math.floor(Date.now() / 1000) + 7200) } }),
+        httpsGet: async () => ({ status: 200, body: JSON.stringify({ statusCode: 200, data: { state } }) }),
+        WebSocketCtor: FakeWs, modelChangeWaitMs: 5, verifyWrite: false,
+        timers: { setTimeout: (fn, ms) => ({ timer: setTimeout(fn, ms) }), clearTimeout: handle => clearTimeout(handle.timer) },
+      });
+      assert.equal((await transport.writePulse(PULSE, DOC_CFG)).aborted, true);
+      assert.ok(socket.closed);
+      if (stopDuring === 'handshake') assert.deepEqual(sent, []);
+      else assert.equal(sent.filter(f => f.type === 0 && f.syncType === 2).length, 1);
+    }
+  });
+
+  it('w3 sign-out invalidates cached document login and blocks further automatic access', async () => {
+    let paused = false, calls = 0;
+    const auth = { ready: true, ok: true, userId: 'fixture-user', token: makeJwt(Math.floor(Date.now() / 1000) + 7200) };
+    const transport = createCloudDocsTransport({ allowedHost: HOST, w3Paused: () => paused, findEdgeFn: () => 'fixture-edge',
+      runInEdge: async () => { calls += 1; return { ok: true, value: auth }; },
+      httpsGet: () => assert.fail('signed-out transport used a cached document login'),
+    });
+    assert.equal((await transport.acquireAuth(DOC_CFG)).ok, true);
+    paused = true;
+    assert.equal((await transport.acquireAuth(DOC_CFG)).paused, true);
+    assert.equal((await transport.readSheet(DOC_CFG)).ok, false);
+    transport.clearCache();
+    assert.equal(transport._cacheSize(), 0);
+    paused = false;
+    assert.equal((await transport.acquireAuth(DOC_CFG)).ok, true);
+    assert.equal(calls, 2);
+  });
+
   it('clouddocs-uplink 遵守随机首发、周期节流、失败指数退避、状态文件不含敏感字段与 abort', async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-cd-up-'));
     try {

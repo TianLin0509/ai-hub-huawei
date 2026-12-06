@@ -140,15 +140,18 @@ class HubControl(base.HubControl):
             else:
                 self.test_result = {'state': 'error' if error else 'done', 'error': error}
             self.w.log(error or ('会议室列表已读取' if op == 'read-rooms' else '测试消息已发送'), 'bad' if error else 'ok')
-        s = super().status()
         w = self.w
+        shared = self.shared_info()
+        s = super().status()
         opened, target = w._calc_next()
         if w.job in ('once', 'test'):
             now = w.clock.now()
             h, m, sec = map(int, w.cfg['抢订设置']['开放时间'].split(':'))
             opened = now.replace(hour=h, minute=m, second=sec, microsecond=0)
             target = now.date() + timedelta(days=advance_days(w.cfg))
-        s.update(capabilities=['full-ui', 'advance-days', 'area'], advanceDaysMax=ADVANCE_DAYS_MAX,
+        s.update(capabilities=['full-ui', 'advance-days', 'area', 'shared-w3-profile'], advanceDaysMax=ADVANCE_DAYS_MAX,
+                 loginProfileKind=shared['kind'], loginReason=shared['reason'], sharedGeneration=shared['generation'], sharedInUse=shared['inUse'], loginFailedAt=shared['failedAt'],
+                 sharedManualRetry=shared['retryable'],
                  targetOffsetDays=advance_days(w.cfg), loginState=w.login_state,
                  loginCheckedAt=w.login_checked_at.isoformat() if w.login_checked_at else None,
                  nextOpen=opened.isoformat(), targetDate=target.isoformat(),
@@ -160,6 +163,31 @@ class HubControl(base.HubControl):
                  roomRead=self.read_result, messageTest=self.test_result,
                  cliAvailable=bool(welink.find_cli(w.cfg['高级'].get('welink-cli路径', ''))))
         return s
+
+    def shared_info(self):
+        """2.2.0：HUB-H w3 共享资料的使用情况；HUB-H 登录 w3 成功后（lastLoginOkAt 晚于上次共享资料登录失败），把「登录失效」复位为未检查。"""
+        import sys
+        eng = sys.modules.get(__package__ + '.engine') if __package__ else None
+        st = getattr(eng, 'SHARED_STATE', None) or {"inUse": 0, "generation": 0, "last": None}
+        cfg = {}
+        try:
+            with open(C.path('hub-control', 'shared-profile.json'), encoding='utf-8') as f:
+                cfg = json.load(f)
+        except Exception:
+            cfg = {}
+        last = st.get('last') or {}
+        ok_at = float((cfg or {}).get('lastLoginOkAt') or 0)
+        if self.w.login_state is False and last.get('profileKind') == 'shared' and ok_at > max(float(last.get('at') or 0), float(last.get('resetAt') or 0)):
+            self.w.login_state = None
+            last['resetAt'] = ok_at  # 只复位一次
+            self.w.log('HUB-H 已重新登录 w3，会议室登录状态改为「未检查」，下次预订前会自动检查', 'ok')
+            self.w.refresh_all()
+        try:
+            gen = int((cfg or {}).get('generation') or 0)
+        except Exception:
+            gen = 0
+        return {'kind': last.get('profileKind'), 'reason': last.get('reason'), 'generation': gen, 'inUse': int(st.get('inUse') or 0) > 0,
+                'failedAt': int(last.get('at') or 0), 'retryable': st.get('retryable')}
 
     def background(self, op, fn):
         self.work = op
@@ -210,7 +238,21 @@ class HubControl(base.HubControl):
         elif op == 'once':
             if not w.cfg['优先会议室']:
                 raise ValueError('请先填写优先会议室')
-            w.start_job('once')
+            from .engine import SHARED_STATE
+            retry = args.get('w3Retry')
+            if retry is not None:
+                from .jobs import booking_rules
+                if (not isinstance(retry, dict) or retry.get('rules') != booking_rules(w.cfg)
+                        or type(retry.get('generation')) is not int
+                        or retry.get('target') != (w.clock.now().date() + timedelta(days=advance_days(w.cfg))).isoformat()):
+                    raise ValueError('原预订日期或规则已变，没有自动重试')
+                SHARED_STATE['hubOnceRetry'] = retry
+            SHARED_STATE['hubOnceManual'] = args.get('w3Manual') is True
+            try:
+                w.start_job('once')
+            finally:
+                SHARED_STATE.pop('hubOnceManual', None)
+                SHARED_STATE.pop('hubOnceRetry', None)
         elif op == 'read-rooms':
             from .engine import read_rooms
             cfg = ensure_area(copy.deepcopy(w.cfg))

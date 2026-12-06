@@ -6,6 +6,7 @@ const NO_EXP_TTL_MS = 60 * 60 * 1000;  // 解析不出 exp 时最多用 1 小时
 const MAX_TTL_MS = 24 * 60 * 60 * 1000;
 
 let cached = null;   // { token, until }
+let isPaused = () => false;
 // 记在这里的不再收，凭证会接着试全新空白配置。只在内存、最多记 8 枚。
 const rejected = [];
 const MAX_REJECTED = 8;
@@ -21,6 +22,7 @@ function jwtExpMs(token) {
 }
 
 function remember(token, now = Date.now()) {
+  if (isPaused()) return false;
   const t = String(token || '').trim();
   if (!t || t.length > 8192 || /\s/.test(t) || rejected.includes(t)) return false;
   const exp = jwtExpMs(t);
@@ -30,12 +32,13 @@ function remember(token, now = Date.now()) {
   return true;
 }
 function get(now = Date.now()) {
-  if (!cached) return '';
+  if (isPaused() || !cached) return '';
   if (now >= cached.until) { cached = null; return ''; }
   return cached.token;
 }
 function has(now = Date.now()) { return !!get(now); }
 function clear() { cached = null; }
+function setPauseCheck(check) { isPaused = check; if (isPaused()) clear(); }
 function reject(token) {
   const t = String(token || '').trim();
   if (!t) return;
@@ -72,4 +75,4 @@ async function getJsonWithToken(fetchImpl, url, { signal = null, timeoutMs = 800
   }
 }
 
-module.exports = { remember, get, has, clear, reject, isRejected, _resetRejected, jwtExpMs, getJsonWithToken, isUnauth, SKEW_MS, NO_EXP_TTL_MS };
+module.exports = { remember, get, has, clear, setPauseCheck, reject, isRejected, _resetRejected, jwtExpMs, getJsonWithToken, isUnauth, SKEW_MS, NO_EXP_TTL_MS };

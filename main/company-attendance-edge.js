@@ -13,19 +13,14 @@ const HOLIDAY_API = /queryHolidayCalendarDetails/;
 const KEEP_API = /attendanceCompanion|attendanceDocument/;
 
 // findEdge / markOwner 统一放在 edge-headless.js（2026-11-19 生命周期层），这里转出给老调用方。
+// 复制本机 Edge 的登录状态到临时资料（考勤、帖子共用）。2026-12-06 修：以前写死只拷 Default、一个都没拷到就直接报错放弃，
+// 公司账号在「Profile 1」或 Edge 开着锁住 Cookies 的人就此用不了无头 Edge。现在按 Local State 的 profile.last_used 选资料
+// （与门户待办、内源同一套 copyLogin），拷不到也照样用空白资料起 Edge，靠公司单点登录与 xGate 免密登录。
 function copyProfile(tmp, env = process.env) {
   const src = path.join(env.LOCALAPPDATA || '', 'Microsoft', 'Edge', 'User Data');
-  if (!fs.existsSync(src)) return { copied: 0, error: '本机没有 Edge 用户资料' };
-  let copied = 0;
-  const failed = [];
-  for (const f of ['Local State', 'Default/Network/Cookies', 'Default/Preferences']) {
-    try {
-      fs.mkdirSync(path.dirname(path.join(tmp, f)), { recursive: true });
-      fs.copyFileSync(path.join(src, f), path.join(tmp, f));
-      copied += 1;
-    } catch (e) { failed.push(`${f}:${e.code || e.message}`); }
-  }
-  return { copied, failed };
+  if (!fs.existsSync(src)) return { copied: 0, blank: true, error: '本机没有 Edge 用户资料' };
+  const info = require('./company-edge-capture').copyLogin(tmp, env);
+  return { copied: info.copied, profile: info.profile, cookies: info.cookies, blank: !info.copied };
 }
 
 async function getJson(url) { const r = await fetch(url, { signal: AbortSignal.timeout(3000) }); return r.json(); }
@@ -44,6 +39,8 @@ const netCode = (t) => String(t || '').replace(/^net::/, '').trim();
 // 不能用时，「登录」按钮退回原来的 Hub 登录窗口（审查 P1-1：没用过 Edge 的人不能因此登不上）。
 function edgeReady(env = process.env, find = findEdge) {
   if (!find(env)) return { ok: false, reason: '本机没有找到 Edge' };
+  // 2026-12-06：w3 登录中心开着时用它自己的资料，不需要本机 Edge 用户资料（设计审 Antigravity P1-5）。
+  if (require('./w3-login-route').centerEnabled()) return { ok: true };
   const src = path.join(env.LOCALAPPDATA || '', 'Microsoft', 'Edge', 'User Data');
   if (!['Local State', 'Default/Network/Cookies', 'Default/Preferences'].some((f) => fs.existsSync(path.join(src, f)))) return { ok: false, reason: '本机没有 Edge 用户资料' };
   return { ok: true };
@@ -55,14 +52,14 @@ const CLICK_CARD = `(() => { const els = [...document.querySelectorAll('a,button
    unavailable：Edge 根本没用上（没装、没资料、没起来），页面没打开过——调用方据此决定退到 Hub 窗口，且不把这次算成「停在登录页」或「页面失败」。
    launch / connect / fetchJson 只给测试替换，正式调用用默认值。 */
 async function captureWithEdge({ url, timeoutMs = 90000, loginGraceMs = LOGIN_GRACE_MS, pollMs = 2000, errorPageMs = ERROR_PAGE_MS, logger = console, env = process.env, signal = null,
-  launch = launchHeadlessEdge, connect = connectCdp, fetchJson = getJson, find = findEdge } = {}) {
+  launch = launchHeadlessEdge, connect = connectCdp, fetchJson = getJson, find = findEdge, edgeWaitMs } = {}) {
   const result = { ok: false, via: 'edge', records: null, holidays: null, needsLogin: false, error: '', unavailable: false };
   if (!find(env)) { result.error = '本机没有找到 Edge'; result.unavailable = true; return result; }
   let edge = null, cdp = null, navigated = false;
   try {
     // 最长运行时间 = 取数期限 + 1 分钟余量：页面卡死、调试协议没回应时由登记层按 PID 收掉整棵 Edge（2026-11-19 压测：以前会一直挂到 Hub 退出）。
-    edge = await launch({ purpose: '考勤取数', tag: 'hub-attendance', env, logger, signal, maxLifeMs: timeoutMs + 60000,
-      prepare: tmp => { const prof = copyProfile(tmp, env); if (!prof.copied) throw new Error(prof.error || '复制 Edge 登录状态失败'); } });
+    edge = await launch({ purpose: '考勤取数', tag: 'hub-attendance', env, logger, signal, waitMs: edgeWaitMs, maxLifeMs: timeoutMs + 60000,
+      prepare: tmp => { copyProfile(tmp, env); } }); // 拷不到就用空白资料，靠单点登录与免密（不再直接放弃）
     const deadline = Date.now() + timeoutMs;
     let page = null;
     for (let i = 0; i < 20 && !page; i += 1) {

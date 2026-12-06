@@ -21,6 +21,7 @@ const { createAppUpdateController, registerAppUpdateIpc } = require('../main/app
 const { registerDownloadSourceIpc } = require('../main/download-source-ipc.js');
 const {
   createOpenxDownloadRecorder,
+  defaultRunSession,
   buildApiRecordScript,
   buildLocateScript,
   sanitizeApiPath,
@@ -521,6 +522,101 @@ test('组件去重与多条待补记队列：同版本号不同组件互不冲�
   assert.deepEqual(resumed, ['cli-dsh-1.2.3', 'cli-node-22.0.0']);
   assert.equal(next.diagnostics().pendingCount, 0);
   next.dispose();
+});
+
+test('legacy Edge does not issue a single record after sign-out during the login probe', async t => {
+  const dir = tmp('oxrec-edge-signout-');
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const signOut = new AbortController();
+  let completeProbe, writes = 0, closed = false;
+  const result = defaultRunSession({ releaseId: 123, packageId: 456, pageUrl: `https://${SITE}/Demo-Hub-Project/download` }, {
+    signal: signOut.signal, pollMs: 1, findEdgeFn: () => 'fixture-edge',
+    launchEdge: async () => ({ tmp: dir, close: async () => { closed = true; } }),
+    listPages: async () => [{ type: 'page', webSocketDebuggerUrl: 'fixture' }],
+    connect: async () => ({
+      close() {},
+      async send(method, params) {
+        if (method !== 'Runtime.evaluate') return { result: {} };
+        if (params.expression.includes('/openxApi/index/admin/info')) {
+          return new Promise(resolve => { completeProbe = resolve; });
+        }
+        writes += 1;
+        return { result: { result: { value: { ok: true } } } };
+      },
+    }),
+  });
+  assert.ok(await settle(() => completeProbe), 'reached the login probe');
+  signOut.abort();
+  completeProbe({ result: { result: { value: { host: SITE, ready: 'complete', authOk: true } } } });
+  const outcome = await result;
+  assert.equal(writes, 0);
+  assert.equal(outcome.ok, false);
+  assert.equal(outcome.reason, '已取消');
+  assert.ok(closed);
+});
+
+test('单条记账已发出但无回执：关闭后仍可识别待核验，既不切 Edge 也不重记', async t => {
+  const dataDir = tmp('oxrec-uncertain-');
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  const target = { kind: 'component', version: '1.2.3', releaseVersion: 'test-1.2.3', file: 'test.zip',
+    releaseId: 123, packageId: 456, pageUrl: `https://${SITE}/Demo-Hub-Project/download` };
+  const logger = { info() {}, warn() {} };
+  let writes = 0;
+  const recorder = createOpenxDownloadRecorder({
+    dataDir, env: ENV, logger, getToken: () => 'fixture', runSession: () => assert.fail('fallback after write'),
+    tokenFetchImpl: async url => {
+      if (url.endsWith('/is_login_w3')) return jsonResp({ code: '0', data: true });
+      writes += 1;
+      recorder.dispose();
+      throw new Error('disconnected after write');
+    },
+  });
+  const result = await recorder.record(target);
+  assert.equal(result.sent, true);
+  assert.equal(writes, 1);
+  const restarted = createOpenxDownloadRecorder({ dataDir, env: ENV, logger, runSession: () => assert.fail('replay after restart') });
+  try {
+    assert.equal(restarted.statusFor(target).status, 'ambiguous');
+    assert.equal((await restarted.record(target)).status, 'ambiguous');
+    assert.equal(restarted.diagnostics().pendingCount, 0);
+  } finally { restarted.dispose(); }
+});
+
+test('two queued single requests with the same unresolved key send one write', async t => {
+  const dataDir = tmp('oxrec-queued-uncertain-');
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  let writes = 0;
+  const recorder = createOpenxDownloadRecorder({ dataDir, env: ENV, logger: { info() {}, warn() {} },
+    runSession: async () => { writes += 1; return { ok: false, sent: true, transient: false, reason: 'response lost' }; } });
+  const target = { version: '5.6.900', file: 'fixture.zip', pageUrl: `https://${SITE}/Demo-Hub-Project/download` };
+  try {
+    const [first, second] = await Promise.all([recorder.record(target), recorder.record(target)]);
+    assert.equal(first.sent, true);
+    assert.equal(second.status, 'ambiguous');
+    assert.equal((await recorder.record(target)).status, 'ambiguous');
+    assert.equal(writes, 1);
+    assert.equal(recorder.diagnostics().pendingCount, 0);
+  } finally { recorder.dispose(); }
+});
+
+test('single endpoint throttling never falls through to Edge or spends a pending attempt', async t => {
+  const dataDir = tmp('oxrec-single-429-');
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  const target = { version: '5.6.901', releaseId: 234, packageId: 567, pageUrl: `https://${SITE}/Demo-Hub-Project/download` };
+  let limited = 0;
+  const recorder = createOpenxDownloadRecorder({ dataDir, env: ENV, logger: { info() {}, warn() {} }, getToken: () => 'fixture',
+    runSession: () => assert.fail('HTTP 429 must not switch to browser'), tokenFetchImpl: async url => {
+      if (url.endsWith('/is_login_w3')) return jsonResp({ code: '0', data: true });
+      limited += 1;
+      return new Response('', { status: 429 });
+    } });
+  try {
+    for (let i = 0; i < 3; i += 1) assert.equal((await recorder.record(target)).rateLimited, true);
+    assert.equal(limited, 3);
+    assert.equal(recorder.diagnostics().pendingCount, 1);
+    assert.equal(recorder.diagnostics().pending.attempts, 0);
+    assert.equal(recorder.statusFor(target).status, 'pending');
+  } finally { recorder.dispose(); }
 });
 
 test('PPT 团队素材包（teamPackFromOpenx）校验通过后触发组件记账钩子', async () => {

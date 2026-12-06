@@ -87,46 +87,64 @@ async function getJson(url) { const r = await fetch(url, { signal: AbortSignal.t
 // 只有 accept(value) 确认已登录且剩余预算 >= minWriteWindowMs 后，才由主进程先置 writePhaseEntered=true 再下发 writeScript。
 // 从而在物理上杜绝「只读阶段中断误锁 uncertain」以及「绑定缺失/竞态导致漏判重复 POST」。
 // allowInteractive：为 true 时页面 readyState 到达 interactive 即可先做只读探测（跳过重型静态资源等待，缩短首检等待）。
-async function runInEdge({ url, readyUrl, script, writeScript = '', minWriteWindowMs = 0, accept = null, signal = null, timeoutMs = 120000, loginGraceMs = LOGIN_GRACE_MS, pollMs = 700, firstPollMs = null, tag = 'hub-edge', logger = console, env = process.env, copyLoginState = true, stopOnEvalFailure = false, allowInteractive = false, onStage = null } = {}) {
+async function runInEdge({ url, readyUrl, script, writeScript = '', minWriteWindowMs = 0, accept = null, signal = null, timeoutMs = 120000, loginGraceMs = LOGIN_GRACE_MS, pollMs = 700, firstPollMs = null, tag = 'hub-edge', logger = console, env = process.env, copyLoginState = true, stopOnEvalFailure = false, allowInteractive = false, onStage = null, page = null, edgeWaitMs } = {}) {
+  // 传入时不起 Edge、不复制资料、不连端口，直接在这个页面里跑；其余流程、参数与返回字段完全不变。取消只断开本页，不关浏览器（由登录中心收尾）。
   const started = Date.now();
   const twoPhase = typeof writeScript === 'string' && writeScript.length > 0;
   const result = { ok: false, via: 'edge', value: null, needsLogin: false, error: '', finalHost: '', netError: '', tookMs: 0, loginCopy: null, evalInterrupted: false, writePhaseTracked: twoPhase, writePhaseEntered: false, readPhaseRetries: 0 };
   const emitStage = (stage, detail = null) => { if (typeof onStage === 'function') { try { onStage(stage, detail); } catch { /* 进度通知失败不影响主流程 */ } } };
-  if (!findEdge(env)) { result.error = '本机没有找到 Edge'; return result; }
+  const sharedPage = page;
+  if (!sharedPage && !findEdge(env)) { result.error = '本机没有找到 Edge'; return result; }
   let edge = null, ws = null, deadline = started + timeoutMs, onAbort = null;
   try {
     if (signal?.aborted) throw new Error('已取消');
     emitStage('launching-edge');
     // 起 Edge 最多等 45 秒（默认 20 秒）：公司真机上全新资料第一次冷启动，调试端口 36 秒才出来（2026-11-24 探针）。
-    edge = await launchHeadlessEdge({ startWaitMs: START_WAIT_MS, purpose: String(tag).startsWith('hub-w3') ? '门户待办取数' : '内网页面取数', tag, env, logger, signal, maxLifeMs: timeoutMs + 60000, prepare: tmp => { result.loginCopy = copyLoginState ? copyLogin(tmp, env) : { profile: '', copied: 0, cookies: false, blank: true }; } });
-    running.add(edge);
+    if (sharedPage) {
+      result.loginCopy = { profile: 'w3-login', copied: 0, cookies: false, blank: false, shared: true };
+      edge = { get closed() { return !!sharedPage.closed; }, closeSync() {}, async close() {}, shared: true };
+    } else {
+      edge = await launchHeadlessEdge({ startWaitMs: START_WAIT_MS, waitMs: edgeWaitMs, purpose: String(tag).startsWith('hub-w3') ? '门户待办取数' : '内网页面取数', tag, env, logger, signal, maxLifeMs: timeoutMs + 60000,
+        prepare: tmp => { result.loginCopy = copyLoginState ? copyLogin(tmp, env) : { profile: '', copied: 0, cookies: false, blank: true }; } });
+      running.add(edge);
+    }
     deadline = Date.now() + timeoutMs; // 排队等名额的时间不算进取数期限（审查 #4）
-    let page = null;
-    for (let i = 0; i < 20 && !page; i += 1) {
+    let target = null;
+    for (let i = 0; i < 20 && !target && !sharedPage; i += 1) {
       if (signal?.aborted) throw new Error('已取消');
-      try { page = (await getJson(`http://127.0.0.1:${edge.port}/json/list`)).find((t) => t.type === 'page'); } catch { /* 还没起来 */ }
-      if (!page) await delay(300);
+      try { target = (await getJson(`http://127.0.0.1:${edge.port}/json/list`)).find((t) => t.type === 'page'); } catch { /* 还没起来 */ }
+      if (!target) await delay(300);
     }
     if (signal?.aborted) throw new Error('已取消');
-    if (!page) throw new Error('无头 Edge 没有启动');
-    ws = new WebSocket(page.webSocketDebuggerUrl);
-    await new Promise((resolve, reject) => {
-      const t = setTimeout(() => reject(new Error('连接无头 Edge 超时')), 10000);
-      ws.onopen = () => { clearTimeout(t); resolve(); }; ws.onerror = () => { clearTimeout(t); reject(new Error('连接无头 Edge 失败')); };
-    });
+    if (!target && !sharedPage) throw new Error('无头 Edge 没有启动');
+    if (!sharedPage) {
+      ws = new WebSocket(target.webSocketDebuggerUrl);
+      await new Promise((resolve, reject) => {
+        const t = setTimeout(() => reject(new Error('连接无头 Edge 超时')), 10000);
+        ws.onopen = () => { clearTimeout(t); resolve(); }; ws.onerror = () => { clearTimeout(t); reject(new Error('连接无头 Edge 失败')); };
+      });
+    }
     let id = 0;
     const pending = new Map();
     // 每个请求最多等到总期限；连接断开时，所有在等的请求立刻以 closed 收尾。
     let closed = false;
     const send = (method, params = {}) => {
       if (closed || signal?.aborted) return Promise.resolve({ closed: true });
+      if (sharedPage) {
+        const left = Math.max(1000, deadline - Date.now());
+        let stop = null;
+        const cut = new Promise(r => { stop = () => r({ closed: true }); sharedWaiters.add(stop); });
+        return Promise.race([sharedPage.send(method, params, left), cut]).finally(() => sharedWaiters.delete(stop));
+      }
       id += 1; const n = id;
       const p = new Promise((resolve) => { pending.set(n, resolve); try { ws.send(JSON.stringify({ id: n, method, params })); } catch { pending.delete(n); resolve({ closed: true }); } });
       return Promise.race([p, delay(Math.max(1000, deadline - Date.now())).then(() => { pending.delete(n); return { timeout: true }; })]);
     };
-    ws.onclose = () => { closed = true; for (const r of pending.values()) r({ closed: true }); pending.clear(); };
+    const sharedWaiters = new Set(); // 取消时让在等的共享页命令立刻以 closed 收尾
+    if (ws) ws.onclose = () => { closed = true; for (const r of pending.values()) r({ closed: true }); pending.clear(); };
     onAbort = () => {
       closed = true;
+      for (const stop of [...sharedWaiters]) stop();
       for (const r of pending.values()) r({ closed: true });
       pending.clear();
       try { ws?.close(); } catch { /* 已关 */ }
@@ -136,7 +154,7 @@ async function runInEdge({ url, readyUrl, script, writeScript = '', minWriteWind
       if (signal.aborted) { onAbort(); throw new Error('已取消'); }
       signal.addEventListener('abort', onAbort, { once: true });
     }
-    ws.onmessage = (ev) => {
+    if (ws) ws.onmessage = (ev) => {
       let m; try { m = JSON.parse(ev.data); } catch { return; }
       if (m.id && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); }
     };
