@@ -2442,7 +2442,8 @@ class CompanyAssistant {
       if (toolset === 'ppt') { this.patchChat(job.chatId, { sessionId: callerId }); this.ppt.beginTask?.(job.id, job.chatId); }
       this.query.beginTask(job.id, callerId);
       const { system, user } = this.composeToolLoop(job, toolset, feature, workDir);
-      const tools = TL.buildTools({ feature, hubTools: this.tools, callerId, workDir }).map(t => (t.name !== 'ppt_make' ? t : {
+      const tools = TL.buildTools({ feature, hubTools: this.tools, callerId, workDir, question: job.prompt, nowText: `${D.displayTime(this.now())}（${D.ZONE_WORD}）`,
+        onMissingTime: r => { job.missingTimeReminder = r; } }).map(t => (t.name !== 'ppt_make' ? t : {
         ...t, run: async (args, ctx) => { const r = await t.run(args, ctx); if (r && r.path) job.toolLoopSubmitted += 1; return r; } }));
       job.sentAt = this.now();
       this.patchChat(job.chatId, { runtime: 'toolloop', answeringAt: this.now(), toolStep: '', runtimeNotice: null,
@@ -2458,13 +2459,13 @@ class CompanyAssistant {
       job.toolLoopStats = stats;
       if (job.stopped || lane.job !== job) { setTimeout(() => { void this.pump(laneName); }, 0); return 'done'; }
       if (r.ok && String(r.text || '').trim()) {
-        await this.deliverAnswer(job, laneName, String(r.text).trim(), { toolStep: '', pendingAction: null, toolLoop: stats });
+        await this.deliverAnswer(job, laneName, String(r.text).trim(), { toolStep: '', pendingAction: null, toolLoop: stats, ...(job.missingTimeReminder ? { pendingReminder: job.missingTimeReminder } : {}) });
         return 'done';
       }
       const failure = r.ok ? { kind: 'protocol', fallback: true, message: '模型没有给出回答' } : (r.failure || { kind: 'other', fallback: true, message: '调用失败' });
       const did = stats.actions;
       // 失败分类留在这一问上（类别、状态码、前 200 字说明），反馈和排查用；不含提问与回答原文。
-      this.patchChat(job.chatId, { toolStep: '', pendingAction: null, toolLoop: { ...stats, failure: { kind: failure.kind, status: failure.status || null, detail: String(failure.detail || '').slice(0, 200) } } });
+      this.patchChat(job.chatId, { toolStep: '', pendingAction: null, ...(job.missingTimeReminder ? { pendingReminder: job.missingTimeReminder } : {}), toolLoop: { ...stats, failure: { kind: failure.kind, status: failure.status || null, detail: String(failure.detail || '').slice(0, 200) } } });
       // 已经做过动作（建了会话、设了提醒……）或已经交了做页：不自动重问，免得重复执行；列出已做的，由用户决定。
       if (did.length || job.toolLoopSubmitted) {
         this.failJob(job, `${failure.message}，这一问没答完。${did.length ? '已经执行了：' + did.join('；') + '。' : '页面已经生成过一版。'}为免重复执行，没有自动重问`);
@@ -2552,6 +2553,21 @@ class CompanyAssistant {
     const FR = this.featureRuntime();
     FR?.revert?.(feature);
     return { ok: true };
+  }
+  // 没听清提醒时间：用户在卡片上填好时间点「设提醒」，或点「不设了」。时间必须是将来的，不默认马上提醒。
+  remindWithTime({ chatId = '', at = '', cancel = false } = {}) {
+    const item = this.chat().find(c => c.id === chatId);
+    const r = item?.pendingReminder;
+    if (!r) throw new Error('这条提醒已经处理过了');
+    if (cancel) { this.patchChat(chatId, { pendingReminder: null }); this.changed(); return { ok: true }; }
+    const m = /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})/.exec(String(at || ''));
+    if (!m) throw new Error('请选一个提醒时间');
+    const when = `${m[1]}T${m[2]}:${m[3]}:00`;
+    if (D.zonedAt(m[1], `${m[2]}:${m[3]}:00`) <= this.now()) throw new Error('这个时间已经过了，请选一个将来的时间');
+    const res = this.petReminders.execute({ op: 'add', title: r.title || '提醒', ...(r.detail ? { detail: r.detail } : {}), at: when });
+    this.patchChat(chatId, { pendingReminder: null, reminderSet: { title: r.title || '提醒', at: when } });
+    this.changed();
+    return { ok: true, result: res };
   }
   // 手机上回 /ok、/no：处理最近一条来自手机的待确认动作。
   confirmPhoneAction(ok) {

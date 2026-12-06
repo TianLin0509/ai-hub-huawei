@@ -476,10 +476,16 @@ function state(dataDir, options) {
       if (same) current.model = same.value;
     }
     // 此刻首选是接口时写「接口 · 来源 · 模型；失败时改用 原来的默认」，兜底那条不当成默认显示。
-    const iface = !r.choice && interfaceLabel(dataDir, f.id);
+    const iface = interfaceLabel(dataDir, f.id);
     const legacy = defaultLabel(f);
-    const defaultText = iface ? (iface.fallback ? `${iface.text}；失败时改用 ${legacy}` : iface.text) : legacy;
-    return { ...f, defaultText, ...r, options, current, ...modeRow(dataDir, f.id) };
+    const defaultText = iface && !r.choice ? (iface.fallback ? `${iface.text}；失败时改用 ${legacy}` : iface.text) : legacy;
+    // 存过外壳 / 后端选择、但「方式」仍先走接口时：行里另写一行实际路线，兜底写所选的那个（不可用时写默认）。
+    let routeText = '';
+    if (iface && r.choice) {
+      const sel = r.selected, shown = sel ? (sel.kind === GATEWAY ? '部门 API key' : HARNESS_LABELS[sel.kind] || LABELS[sel.kind] || sel.kind) : legacy;
+      routeText = iface.fallback ? `${iface.text}；失败时改用 ${shown}` : iface.text;
+    }
+    return { ...f, defaultText, routeText, ...r, options, current, ...modeRow(dataDir, f.id), route: routeOf(dataDir, f.id, r) };
   }) };
 }
 // 「方式」（接口 / 卡片 / 终端 / 一问一答，core/feature-runtime）：与「后端 + 模型来源」并列；该行挂的运行时功能支持哪档就列哪档，
@@ -510,6 +516,38 @@ function interfaceLabel(dataDir, id) {
     let model = plan.model;
     if (!model) try { model = plan.source === 'gateway' ? require('./api-gateway').read(dataDir).model : require('./company-model-proxy').companyDefaultModel(dataDir); } catch { model = ''; }
     return { text: `接口 · ${plan.source === 'gateway' ? '部门 API key' : '公司模型'} · ${model || '默认模型'}`, fallback: (plan.chain || []).length > 0 };
+  } catch { return null; }
+}
+// 各功能「⚙」入口按钮写的实际路线（与问问 Hub 面板的 route 同结构）：
+//   首选接口 →「公司模型接口」/「部门 API key 接口」，悬停写先用哪个模型、失败时改用谁（手动指定的方式不写）；
+//   接口刚失败、30 分钟内改用原路径 →「已改用 X」+ revert（入口旁给「改回」，features 是要清掉降级标记的运行时功能）；
+//   走卡片 / 终端 / 一问一答 →「外壳 · 方式」；公司版进展卡没开启 →「未开启自动代写」。
+const ROUTE_PRIMARY = { assistant: 'desk', ppt: 'pptFind' };
+function routeOf(dataDir, id, r) {
+  if (id === 'meeting' || !companyEdition()) return null;
+  try {
+    const runtime = require('./feature-runtime'), cat = require('./feature-runtime/catalog');
+    const rows = cat.featuresOfSetting(id);
+    if (!rows.length) return null;
+    if (id === 'progress' && !r?.choice && !routes.featureMode(dataDir, id)) return { label: '未开启自动代写', title: '公司版默认不自动代写进展卡摘要；点开选一个后端或方式即开启' };
+    const fid = ROUTE_PRIMARY[id] || rows[0].id;
+    const plan = runtime.resolveRuntime(fid, { dataDir });
+    const sel = r?.selected;
+    const shell = sel ? (sel.kind === GATEWAY ? '部门 API key' : HARNESS_LABELS[sel.kind] || LABELS[sel.kind] || sel.kind) : 'CodeAgent';
+    const legacy = mode => `${shell} · ${runtime.MODE_LABELS[mode] || mode}`;
+    if (cat.PROXY_MODES.includes(plan.mode) && plan.source) {
+      const label = plan.source === 'gateway' ? '部门 API key 接口' : '公司模型接口';
+      let model = plan.model;
+      if (!model) try { model = plan.source === 'gateway' ? require('./api-gateway').read(dataDir).model : require('./company-model-proxy').companyDefaultModel(dataDir); } catch { model = ''; }
+      const next = (plan.chain || []).find(m => !cat.PROXY_MODES.includes(m));
+      return { label, title: `先用${label}${model ? `（${model}）` : ''}${!plan.manual && next ? `；失败时改用 ${legacy(next)}` : ''}` };
+    }
+    if (!plan.mode) return null;
+    const downs = rows.map(x => ({ id: x.id, d: runtime.downgraded(x.id) })).filter(x => x.d);
+    const own = downs.find(x => x.id === fid) || (plan.manual ? null : downs[0]);
+    if (own && !plan.manual) return { label: `已改用 ${legacy(plan.mode)}`, revert: true, features: downs.map(x => x.id),
+      title: `接口刚才没成功（${own.d.reason || '原因未知'}），30 分钟内先用 ${legacy(plan.mode)}；点「改回」下次先用接口` };
+    return { label: legacy(plan.mode), title: plan.manual ? `按你选的方式：${legacy(plan.mode)}` : plan.reason ? `${legacy(plan.mode)}（${plan.reason}）` : legacy(plan.mode) };
   } catch { return null; }
 }
 function setMode(dataDir, id, mode) {

@@ -136,7 +136,7 @@ function abortedGuard(ctx) { if (ctx?.signal?.aborted) throw Object.assign(new E
  * @param {string} o.callerId   本问临时登记的调用方编号（只绑这一组工具，用完注销）
  * @param {string} [o.workDir]  用户工作目录：有就加 3 个只读文件工具（只给助理）
  */
-function buildTools({ feature, hubTools, callerId, workDir = '' }) {
+function buildTools({ feature, hubTools, callerId, workDir = '', question = '', nowText = '', onMissingTime = null }) {
   const names = FEATURE_TOOLS[feature];
   if (!names) throw new Error('这个功能不走工具循环：' + feature);
   const defs = allTools.filter(t => names.includes(t.name));
@@ -147,11 +147,36 @@ function buildTools({ feature, hubTools, callerId, workDir = '' }) {
     ...(TOOL_TIMEOUT_MS[t.name] ? { timeoutMs: TOOL_TIMEOUT_MS[t.name] } : {}),
     run: (args, ctx) => { abortedGuard(ctx); return hubTools.invoke({ name: t.name, arguments: args || {}, callerSessionId: callerId, signal: ctx?.signal }); },
   }));
+  const remind = tools.find(t => t.name === 'pet_remind');
+  if (remind) guardReminderTime(remind, { question, nowText, onMissingTime });
   if (workDir && (feature === 'desk' || feature === 'phone')) {
     const impl = fileTools(workDir);
     for (const t of FILE_TOOLS) tools.push({ name: t.name, description: t.description, parameters: t.inputSchema, sideEffect: 'none', readsExternal: true, run: async (args, ctx) => { abortedGuard(ctx); return impl[t.name](args || {}); } });
   }
   return tools;
+}
+
+// ---- 提醒丢时间（实机诊断）：用户原话带了时间，模型却没把它换算进 at ----
+// 原话里的时间词：明早、下午 3 点、半小时后、周五、10:30 等。
+const TIME_WORDS = /明[早天晚]|后天|今[天晚早]|早上|上午|中午|下午|傍晚|晚上|凌晨|半小时|一刻钟|[0-9零一二两三四五六七八九十]+\s*(?:点|:|：|时|分钟|小时|个?钟头)|(?:下|这|本)?(?:周|星期|礼拜)[一二三四五六日天]|几点|待会|一会儿|过会/;
+const hasTimeWords = text => TIME_WORDS.test(String(text || ''));
+const missingTime = args => args?.op === 'add' && !String(args.at || '').trim();
+// 包一层提醒工具：原话带时间而 at 为空时不执行、不弹确认卡（不会「马上提醒」）。第一次回喂模型补齐；
+// 第二次仍为空就交给页面，请用户在卡片上填时间（onMissingTime）。工具说明里带上当前时间，方便模型换算。
+function guardReminderTime(tool, { question = '', nowText = '', onMissingTime = null } = {}) {
+  if (nowText) tool.description += ` 现在是 ${nowText}，相对时间（明早、下午 3 点、半小时后）按它换算。`;
+  if (!hasTimeWords(question)) return tool;
+  let asked = 0;
+  const baseEffect = tool.sideEffect, baseRun = tool.run;
+  tool.sideEffect = args => (missingTime(args) ? 'none' : baseEffect(args));
+  tool.run = async (args, ctx) => {
+    if (!missingTime(args)) return baseRun(args, ctx);
+    asked += 1;
+    if (asked === 1) return { ok: false, notExecuted: true, error: `用户说了提醒时间，但这次没填 at，提醒没有设置。请把用户原话里的时间${nowText ? '按现在（' + nowText + '）' : ''}换算成 YYYY-MM-DDTHH:mm:ss 填进 at，再调用一次 pet_remind。` };
+    try { onMissingTime?.({ title: String(args.title || ''), detail: String(args.detail || '') }); } catch { /* 页面卡片出不来只影响补填 */ }
+    return { ok: false, notExecuted: true, error: '仍然没有时间，提醒没有设置。页面已请用户填写时间，不要再调用 pet_remind；在回答里说明「没听清提醒时间，请在卡片上改一下」。' };
+  };
+  return tool;
 }
 
 // 确认卡和手机上显示的一句人话：要做什么、对谁。
@@ -183,4 +208,4 @@ function systemFor(feature, { instructions = '', workDir = '' } = {}) {
   return instructions + '\n' + TOOLLOOP_NOTE + files;
 }
 
-module.exports = { SESSION_FIRST, inlineIntents, gateText, FEATURE_TOOLS, TOOLSET_OF, MAX_STEPS, TIMEOUT_MS, READS_EXTERNAL, sideEffectOf, featureOf, needsWrite, buildTools, describeAction, systemFor, fileTools, FILE_TOOLS };
+module.exports = { hasTimeWords, guardReminderTime, SESSION_FIRST, inlineIntents, gateText, FEATURE_TOOLS, TOOLSET_OF, MAX_STEPS, TIMEOUT_MS, READS_EXTERNAL, sideEffectOf, featureOf, needsWrite, buildTools, describeAction, systemFor, fileTools, FILE_TOOLS };

@@ -15,6 +15,7 @@ const POLL_MS = 5_000;
 // Even when nothing changed, the polled status is re-broadcast at least this often.
 const POLL_REPUBLISH_MS = 60_000;
 const READY_TIMEOUT_MS = 15_000;
+const RETRYABLE_UPSTREAM = new Set(['SIGNER_NATIVE_FILES_MISSING', 'SIGNER_INIT_TIMEOUT', 'SIGNER_INIT_NO_STAMP', 'SIGNER_INIT_CLI_FAILED', 'STARTUP_FAILED']);
 const READY_WAIT_MS = 90_000; // 新建会话时最多等上游准备 90 秒（首次签名初始化实测约 11 秒）
 const DRAIN_POLL_MS = 2_000;
 const DRAIN_MAX_MS = 10 * 60_000;
@@ -181,9 +182,18 @@ class CompanyProxyService {
   // 新建公司模型会话前用：反代刚启动、还在准备上游（含首次签名初始化，约 10–20 秒）时等它准备好，
   // 而不是直接报「创建失败」（2026-11-07 公司真机：首次用公司模型点「创建会话」就失败）。
   // 只等「准备中」；区域未知、登录缺失这类要用户处理的情况立即返回，由调用方报原因。
-  async ensureReady({ timeoutMs = READY_WAIT_MS, stepMs = 500 } = {}) {
+  async ensureReady({ timeoutMs = READY_WAIT_MS, stepMs = 500, retryGapMs = 60_000 } = {}) {
     let status = await this.ensureRunning();
     const deadline = Date.now() + timeoutMs;
+    // 首次签名初始化暂时性失败（反代停在「未就绪」）：下一个调用方来时请反代重做一次（每分钟最多一次，反代自己限 2 次），
+    // 接着照「准备中」等，不让第一次失败把之后所有功能都卡死（2026-12-06 全新用户验收）。
+    if (status.state === 'not-ready' && RETRYABLE_UPSTREAM.has(status.code) && Date.now() - (this.upstreamRetryAt || 0) >= retryGapMs) {
+      this.upstreamRetryAt = Date.now();
+      try {
+        const r = await this.request('/admin/retry-upstream', { method: 'POST' });
+        if (r?.retrying) { await this.poll(); status = this.status(); }
+      } catch { /* 旧版反代没有这个入口：照原样返回 */ }
+    }
     const preparing = s => s.state === 'starting' || (s.state === 'not-ready' && (!s.code || s.code === 'INITIALIZING'));
     while (preparing(status) && Date.now() < deadline) {
       await new Promise(resolve => setTimeout(resolve, stepMs));

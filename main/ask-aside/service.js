@@ -379,8 +379,9 @@ function createAskAsideService({ sessionManager, getHubDataDir, sendToRenderer =
   // 接口作答：成功写回 item 并收尾（返回 true）；可降级的失败记一行「已改用…原因…」后返回 false 交给原进程；不可降级（登录失效、取消）抛出。
   async function answerByInterface({ iface, runtime, item, sid, q, context, responseHint, signal, canFallback }) {
     const model = iface.plan.model || '';
-    Object.assign(item, { status: 'running', startedAt: now(), mode: 'interface', engine: 'interface', ...(model ? { model } : {}) });
-    runtime.phase('starting', `用公司模型接口回答${model ? ' · ' + model : ''}（纪要与原话已由 Hub 拼好，不启动 CodeAgent）。`, { startedAt: item.startedAt, mode: 'interface', engine: 'interface' });
+    // 模型名先清掉兜底进程那份猜测值（入队时按 CLI 会话记的），回答完再写代理实际调用的模型（r.model）。
+    Object.assign(item, { status: 'running', startedAt: now(), mode: 'interface', engine: 'interface', model });
+    runtime.phase('starting', `用公司模型接口回答${model ? ' · ' + model : ''}（纪要与原话已由 Hub 拼好，不启动 CodeAgent）。`, { startedAt: item.startedAt, mode: 'interface', engine: 'interface', model });
     publish(sid);
     let partial = '';
     const r = await iface.rt.runInterface({ feature: 'meetingAsk', system: MEETING_IFACE_SYSTEM,
@@ -389,8 +390,9 @@ function createAskAsideService({ sessionManager, getHubDataDir, sendToRenderer =
       onText: piece => { partial += piece; runtime.chunk(partial); } });
     if (r && r.ok && String(r.text || '').trim()) {
       const answer = String(r.text).slice(0, MAX_ANSWER);
-      Object.assign(item, { a: answer, truncated: String(r.text).length > MAX_ANSWER, status: 'done', error: '', ...(r.model ? { model: r.model } : {}) });
-      runtime.chunk(answer); runtime.finish('done', '回答完成（公司模型接口）。');
+      const actual = String(r.model || '');
+      Object.assign(item, { a: answer, truncated: String(r.text).length > MAX_ANSWER, status: 'done', error: '', model: actual });
+      runtime.chunk(answer); runtime.finish('done', `回答完成（公司模型接口${actual ? ' · ' + actual : ''}）。`, { model: actual });
       return true;
     }
     const failure = (r && r.failure) || { kind: 'other', fallback: true, message: '接口返回了空回复' };

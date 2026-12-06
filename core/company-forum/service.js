@@ -435,6 +435,7 @@ class CompanyForum {
         feature: 'forum', system: INSTRUCTIONS, prompt: job.prompt, timeoutMs: 180000, runtime: this.deps.runtime ?? null,
         legacyLabel: '整理会话', legacy: note => { fellBack = note || { text: '' }; return null; },
         onFallback: note => console.warn('[company-forum] ' + note.text),
+        wrap: (answer, info) => { job.viaLabel = require('../feature-route-label').ifaceLabel(info.source); return answer; },
       });
       if (text === null) { job.viaInterface = false; job.sentAt = null; job.fallbackNote = fellBack?.text || ''; return false; }
       this.finishSummary(job, text, null);
@@ -500,6 +501,7 @@ class CompanyForum {
       }
       next.overview = parsed.overview.map(o => ({ text: o.text, refs: o.sources.map(src => bySource.get(src)).filter(Boolean).map(x => ({ site: x.site, title: x.title })) }));
       next.summaryAt = this.now();
+      next.summaryBy = job.viaInterface ? (job.viaLabel || '公司模型接口') : 'CodeAgent';
       next.summaryNote = parsed.dropped ? `AI 写的内容里有 ${parsed.dropped} 条对不上帖子，已删掉。` : '';
     } else {
       next.summaryNote = error ? `AI 摘要没写完（${short(error, 80)}），下面是热帖列表。` : 'AI 的回答读不出来，下面是热帖列表。';
@@ -574,12 +576,17 @@ class CompanyForum {
     return { ok: true, state: 'waiting', viaWindow: true };
   }
 
+  // 摘要由谁写（界面如实显示）：先走接口时写接口名，否则写 CodeAgent；路线从运行时取，只读不发请求。
+  aiRoute() {
+    try { return require('../feature-route-label').describe('forum', { runtime: this.deps.runtime ?? null, legacy: 'CodeAgent' }); }
+    catch { return { via: 'legacy', label: 'CodeAgent' }; }
+  }
   status() {
     const s = this.settings(), snap = this.latest(), dom = this.domain();
     return { ok: true, now: this.now(), day: dayKey(this.now()), settings: s, domain: dom.domain, domainFrom: dom.from,
       sites: S.SITES.map(x => ({ id: x.id, name: x.name, short: x.short, base: this.bases()[x.id] || '', login: this.logins[x.id] || null, loginSince: this.loginSince?.[x.id] || 0, loginWindow: !!this.loginWindow?.[x.id], loginError: this.loginErrors[x.id] || '' })),
       snapshot: snap, today: !!(snap && snap.day === dayKey(this.now())), needsRefresh: !!(snap && snap.day === dayKey(this.now()) && snap.extractionVersion !== X.EXTRACTION_VERSION), syncing: !!this.syncing, progress: this.progress, syncError: this.syncError,
-      route: this.state().route || '', job: this.job ? { sentAt: this.job.sentAt || null } : null, nextSyncAt: this.nextSyncAt(s), session: this.state().sessionId || null,
+      route: this.state().route || '', aiRoute: this.aiRoute(), job: this.job ? { sentAt: this.job.sentAt || null } : null, nextSyncAt: this.nextSyncAt(s), session: this.state().sessionId || null,
       weclaw: (() => { try { return this.deps.weclaw ? this.deps.weclaw.status() : null; } catch { return null; } })() };
   }
 }

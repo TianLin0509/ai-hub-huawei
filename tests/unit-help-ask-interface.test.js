@@ -125,3 +125,34 @@ test('运行时选了一问一答（用户手动指定）或运行时模块不�
   const r = await engine.ask({ question: 'Hub 日志在哪' });
   assert.equal(r.ok, true); assert.equal(r.answer, '旧路径答案'); assert.equal(rt.calls.length, 0); assert.ok(spawned.length > 0);
 });
+
+test('面板右上角路线（5.6.241 用户反馈）：首选接口写「公司模型接口」悬停写失败时改用谁；降级后写「已改用 X」并给改回；没接口写引擎名', async t => {
+  const rt = fakeRuntime({ interfaceResult: { ok: true, text: '答', model: 'GLM-5.2-WX' } });
+  let { engine } = engineWith(t, rt);
+  let st = engine.state();
+  assert.equal(st.route.label, '公司模型接口'); assert.match(st.route.title, /失败时改用 CodeAgent/); assert.ok(!st.route.revert);
+  const r = await engine.ask({ question: 'Hub 日志在哪' });
+  assert.equal(r.engineLabel, '公司模型接口', '每条回答下的小字写接口来源');
+  // 接口刚失败、30 分钟内先用一问一答
+  const down = { ...fakeRuntime({ mode: 'print' }), downgraded: () => ({ mode: 'print', reason: '本机模型代理暂时连不上' }) };
+  ({ engine } = engineWith(t, down));
+  st = engine.state();
+  assert.equal(st.route.label, '已改用 CodeAgent'); assert.equal(st.route.revert, true); assert.match(st.route.title, /代理暂时连不上/);
+  // 手动选了一问一答（没有降级标记）
+  ({ engine } = engineWith(t, { ...fakeRuntime({ mode: 'print' }), downgraded: () => null }));
+  st = engine.state();
+  assert.equal(st.route.label, 'CodeAgent'); assert.ok(!st.route.revert);
+  // 部门 API key 来源
+  ({ engine } = engineWith(t, { ...rt, resolveRuntime: () => ({ feature: 'help', mode: 'interface', source: 'gateway', model: 'q', chain: ['print'] }) }));
+  assert.equal(engine.state().route.label, '部门 API key 接口');
+});
+
+test('面板：副标题固定短句不拼引擎名；路线交给 ⚙ 入口按钮显示；降级时「改回」点了立刻变「改回中…」再刷新', async () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'help-ask-ui.js'), 'utf8');
+  assert.match(src, /subtitle\.textContent = '照说明书回答 · 只读'/);
+  assert.doesNotMatch(src, /照《使用说明书》回答 · 用 \$\{/);
+  assert.match(src, /revertBtn\.textContent = '改回中…'/);
+  assert.match(src, /invoke\('feature-runtime:revert', \{ feature: 'help' \}\)/);
+  const fa = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'feature-agent-settings.js'), 'utf8');
+  assert.match(fa, /head\.dataset\.routeLabel \? \{ label: head\.dataset\.routeLabel/);
+});

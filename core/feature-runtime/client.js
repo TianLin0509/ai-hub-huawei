@@ -111,6 +111,8 @@ async function chat({ baseURL, key, model, messages, tools, maxTokens = 4096, te
       throw Object.assign(new Error(msg || `HTTP ${res.status}`), { status: res.status });
     }
     const ctype = String(res.headers?.get?.('content-type') || '').toLowerCase();
+    // 实际调用的模型：代理响应头最准（代理日志里记的就是它），其次上游流里自报的 model，都没有才用请求时的名字。
+    let actualModel = String(res.headers?.get?.('x-company-proxy-model') || '').trim();
     if (!ctype.includes('event-stream')) {
       let j;
       try { j = await res.json(); } catch (e) { throw mapError(e); }
@@ -119,7 +121,8 @@ async function chat({ baseURL, key, model, messages, tools, maxTokens = 4096, te
       const m = j.choices?.[0]?.message || {};
       const content = stripThink(m.content || '');
       if (content && onText) { emitted = true; onText(content); }
-      return { content, reasoning: m.reasoning_content || '', toolCalls: (m.tool_calls || []).map(normCall), finish: j.choices?.[0]?.finish_reason || null, usage: j.usage || null, ms: Date.now() - started, firstByteMs: firstMs };
+      if (!actualModel && typeof j.model === 'string') actualModel = j.model;
+      return { content, reasoning: m.reasoning_content || '', toolCalls: (m.tool_calls || []).map(normCall), finish: j.choices?.[0]?.finish_reason || null, usage: j.usage || null, ms: Date.now() - started, firstByteMs: firstMs, model: actualModel || model };
     }
     const dec = new TextDecoder();
     let buf = '', content = '', reasoning = '', finish = null, usage = null;
@@ -131,6 +134,7 @@ async function chat({ baseURL, key, model, messages, tools, maxTokens = 4096, te
         throw Object.assign(new Error(String(j.error.message || 'stream error').slice(0, 300)), status ? { status } : { code: 'STREAM_BROKEN' });
       }
       if (j.usage) usage = j.usage;
+      if (!actualModel && typeof j.model === 'string' && j.model) actualModel = j.model;
       const ch = j.choices?.[0]; if (!ch) return;
       const d = ch.delta || ch.message || {};
       if (typeof d.content === 'string' && d.content) { content += d.content; if (onText) { emitted = true; onText(d.content); } }
@@ -166,7 +170,7 @@ async function chat({ baseURL, key, model, messages, tools, maxTokens = 4096, te
     }
     if (why) throw mapError(new Error(why));
     const toolCalls = calls.filter(Boolean).map((c, i) => normCall({ id: c.id || `call_${i}_${started}`, type: 'function', function: { name: c.name, arguments: c.args || '{}' } }));
-    return { content: stripThink(content), reasoning, toolCalls, finish, usage, ms: Date.now() - started, firstByteMs: firstMs };
+    return { content: stripThink(content), reasoning, toolCalls, finish, usage, ms: Date.now() - started, firstByteMs: firstMs, model: actualModel || model };
   } finally {
     clearTimeout(timer); if (firstTimer) clearTimeout(firstTimer);
     if (signal) signal.removeEventListener('abort', onAbort);
@@ -249,7 +253,7 @@ async function runInterface(o = {}) {
         route = again; r = await send(route);
       }
       deps.log(`feature-runtime interface ${f.id} ${route.model} ok ${r.ms}ms`);
-      return { ok: true, text: r.content.trim(), model: route.model, source, usage: r.usage || undefined, ms: Date.now() - started };
+      return { ok: true, text: r.content.trim(), model: r.model || route.model, source, usage: r.usage || undefined, ms: Date.now() - started };
     } catch (e) {
       last = failure.classify(e, { source });
       deps.log(`feature-runtime interface ${f.id} ${want || 'default'} fail ${last.kind}${last.status ? ' ' + last.status : ''}`);

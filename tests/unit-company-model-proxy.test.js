@@ -1339,6 +1339,28 @@ test('first-time signer init: one native CLI run writes the cache, the signer it
   assert.ok(!JSON.stringify(first.firstInit).includes('1730000000123'), 'the stamp is not in the status');
 });
 
+test('first-time signer init: the stamp arrived but the CLI exited before its runtime pair was kept -> one more probe run, then ready', { skip: process.platform !== 'win32', timeout: 60000 }, async t => {
+  const { loadSigner } = await load('upstream-profile.mjs');
+  const f = await firstInitFixture(t);
+  f.profile.personalCredential = path.join(f.root, 'home', '.cac', '.credentials.json');
+  const probes = [];
+  const delegate = () => fakeCliChild({ temp: f.temp });
+  let n = 0;
+  const probe = async options => (n++ === 0 ? fakeProbe(probes, { ok: false, report: { stampParsed: true, logExists: true, error: 'SIGNER_NATIVE_FILES_MISSING' } })(options) : fakeProbe(probes)(options));
+  const r = await loadSigner(f.profile, { workDir: f.workDir, testOnlySpawnDelegate: delegate, stampProbe: probe });
+  assert.equal(probes.length, 2, 'one extra probe run');
+  assert.deepEqual(r.firstInit.probe.nativeRetry, { ok: true, error: null });
+});
+
+test('first-time signer init: other probe failures (no log) are not run again here', { skip: process.platform !== 'win32', timeout: 60000 }, async t => {
+  const { loadSigner } = await load('upstream-profile.mjs');
+  const f = await firstInitFixture(t);
+  f.profile.personalCredential = path.join(f.root, 'home', '.cac', '.credentials.json');
+  const once = [];
+  await assert.rejects(loadSigner(f.profile, { workDir: f.workDir, testOnlySpawnDelegate: () => fakeCliChild({ temp: f.temp }), stampProbe: fakeProbe(once, { ok: false }) }));
+  assert.equal(once.length, 1);
+});
+
 test('first-time signer init is refused outside its scope: no CLI run when the cache is fine, a second CLI run is blocked', { skip: process.platform !== 'win32', timeout: 60000 }, async () => {
   const { initializeCacheOnlySigner } = await load('signer-init.mjs');
   const codeagentDir = 'C:\\Fake\\CodeAgentCLI', cli = codeagentDir + '\\bin\\codeagentcli.exe';
@@ -2331,6 +2353,37 @@ test('new session waits while the proxy prepares the upstream (first-time signer
   const slow = await c.service.ensureReady({ timeoutMs: 80, stepMs: 10 });
   assert.equal(slow.code, 'INITIALIZING');
   assert.ok(Date.now() - started < 1000);
+});
+
+test('first-time signer init failed (retryable): the next caller asks the proxy to redo it once and waits; user-fix codes are not retried', async () => {
+  const { CompanyProxyService } = require('../main/company-proxy-service');
+  const service = new CompanyProxyService({ dataDir: os.tmpdir(), isEnabled: () => true, logger: { warn() {} } });
+  service.child = { pid: 1 }; service.state = 'not-ready';
+  const calls = [];
+  let phase = 'failed';
+  service.request = async (p, o = {}) => {
+    calls.push(`${o.method || 'GET'} ${p}`);
+    if (p === '/admin/retry-upstream') { phase = 'init'; return { ok: true, retrying: true }; }
+    if (phase === 'failed') return { ready: false, code: 'SIGNER_NATIVE_FILES_MISSING', message: 'native missing' };
+    if (phase === 'init') { phase = 'ready'; return { ready: false, code: 'INITIALIZING' }; }
+    return { ready: true };
+  };
+  service.ensureRunning = async () => { await service.poll(); return service.status(); };
+  const r = await service.ensureReady({ timeoutMs: 5000, stepMs: 10 });
+  assert.equal(r.state, 'running');
+  assert.ok(calls.includes('POST /admin/retry-upstream'));
+  // within the gap: no second retry
+  phase = 'failed'; calls.length = 0;
+  const again = await service.ensureReady({ timeoutMs: 200, stepMs: 10 });
+  assert.equal(again.code, 'SIGNER_NATIVE_FILES_MISSING'); assert.ok(!calls.includes('POST /admin/retry-upstream'));
+  // a code the user must fix: never retried
+  const other = new CompanyProxyService({ dataDir: os.tmpdir(), isEnabled: () => true, logger: { warn() {} } });
+  other.child = { pid: 1 }; other.state = 'not-ready';
+  const seen = [];
+  other.request = async (p, o = {}) => { seen.push(`${o.method || 'GET'} ${p}`); return { ready: false, code: 'ZONE_UNKNOWN' }; };
+  other.ensureRunning = async () => { await other.poll(); return other.status(); };
+  await other.ensureReady({ timeoutMs: 200, stepMs: 10 });
+  assert.ok(!seen.includes('POST /admin/retry-upstream'));
 });
 
 test('DSH runtime: a global npm install is found when no runtime folder is configured', () => {

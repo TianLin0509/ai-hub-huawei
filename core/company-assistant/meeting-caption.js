@@ -173,7 +173,7 @@ class MeetingCaption {
     const route = this.route(picked, { dataDir: this.dataDir() });
     if (!route.ok) return fail(route.reason);
     const prev = this.live.get(id);
-    this.live.set(id, { route, idx: 0, history: prev?.history || [], inflight: prev?.inflight || new Set(), fails: 0, tried: [], paused: '' });
+    this.live.set(id, { route, idx: 0, history: prev?.history || [], inflight: prev?.inflight || new Set(), fails: 0, tried: [], paused: '', shown: route.models[0] });
     this.status('on', `翻译走${route.label} · ${route.models[0]}`);
     return { ok: true, route: { gateway: route.gateway, model: route.models[0], label: route.label } };
   }
@@ -244,7 +244,10 @@ class MeetingCaption {
       this.log(`caption translate ok ${ms}ms`);
       if (this.live.get(meetingId) !== s) return;
       // 连续失败或识别忙过之后第一次译成功：状态回 on，字幕条上的黄/红点消失。
-      if (s.fails >= FAIL_TO_ERROR || s.busy) this.status('on', `翻译走${s.route.label} · ${model}`);
+      // 状态行写代理实际调用的模型（响应头 x-company-proxy-model），不写请求名；和上次显示的不同才更新。
+      const actual = String(response.headers?.get?.('x-company-proxy-model') || '') || model;
+      if (s.fails >= FAIL_TO_ERROR || s.busy || (s.shown && s.shown !== actual)) this.status('on', `翻译走${s.route.label} · ${actual}`);
+      s.shown = actual;
       s.fails = 0; s.busy = false; s.tried = [];
       this.send('meeting-caption:line', { ...line, zh, state: 'zh', ms });
     } catch (e) {

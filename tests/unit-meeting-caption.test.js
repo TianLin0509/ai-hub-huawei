@@ -445,3 +445,12 @@ test('服务：SSE 里按类型标的 403（无数字码）也直停；普通错
   assert.equal(u.lines().find(l => l.state === 'skip').reason, 'error');
   assert.notEqual(u.statuses().at(-1).state, 'paused');
 });
+
+// 状态行写代理实际调用的模型（2026-12-06 全新用户验收：显示名与代理日志不一致）。
+test('服务：代理响应头给出实际模型与请求名不同时，状态行改写成实际模型', async t => {
+  const s = service(t, { fetchImpl: () => { const r = sseReply('好的'); r.headers.set('x-company-proxy-model', 'Glm-5.3'); return r; } });
+  await s.cap.set({ meetingId: 'meet-0001', enabled: true });
+  assert.match(s.statuses().at(-1).message, /qwen3\.8-27b/);
+  await s.cap.audio(clip); await until(() => s.lines().some(l => l.state === 'zh'));
+  assert.equal(s.statuses().at(-1).state, 'on'); assert.match(s.statuses().at(-1).message, /· Glm-5\.3$/);
+});

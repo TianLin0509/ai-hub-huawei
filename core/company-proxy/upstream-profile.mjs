@@ -780,16 +780,28 @@ export async function loadSigner(profile, { workDir, timeoutMs = SIGNER_INIT_TIM
     await mkdir(workRoot, { recursive: true });
     let result;
     const probeModels = stampProbeModels(profile, { dataDir: dirname(workDir), ...(modelReaders || {}) });
-    try {
-      result = await stampProbe({ cliExe: join(profile.codeagentDir, 'bin', 'codeagentcli.exe'), configDir: configDirOf(profile.personalCredential),
-        expectedVersion: profile.codeagentVersion, workRoot, timeoutMs: probeTimeoutMs, model: probeModels.models[0] || '',
-        fallbackModel: probeModels.models[1] || '', ...(native ? { nativeRuntimeDir: runtimeDir } : {}) });
-    } catch (error) {
-      const code = /^[A-Z0-9_]{1,40}$/.test(error?.code || '') ? error.code : 'unknown';
-      result = { ok: false, report: { ran: true, cliStarted: false, cliExitCode: null, stoppedBy: 'start-failed',
-        consoleMode: 'unknown', logExists: false, logBytes: 0, elapsedMs: Date.now() - started, stderrPreview: [], error: 'PROBE_FAILED:' + code } };
+    const runProbe = async left => {
+      try {
+        return await stampProbe({ cliExe: join(profile.codeagentDir, 'bin', 'codeagentcli.exe'), configDir: configDirOf(profile.personalCredential),
+          expectedVersion: profile.codeagentVersion, workRoot, timeoutMs: left, model: probeModels.models[0] || '',
+          fallbackModel: probeModels.models[1] || '', ...(native ? { nativeRuntimeDir: runtimeDir } : {}) });
+      } catch (error) {
+        const code = /^[A-Z0-9_]{1,40}$/.test(error?.code || '') ? error.code : 'unknown';
+        return { ok: false, report: { ran: true, cliStarted: false, cliExitCode: null, stoppedBy: 'start-failed',
+          consoleMode: 'unknown', logExists: false, logBytes: 0, elapsedMs: Date.now() - started, stderrPreview: [], error: 'PROBE_FAILED:' + code } };
+      }
+    };
+    result = await runProbe(probeTimeoutMs);
+    // 签名信息拿到了、但 CodeAgent 退出得太快，解出的签名运行库在保留前就被它清掉了（机器忙时更容易发生；
+    // 2026-12-06 全新用户验收：第一个用到模型的功能因此失败、整个反代停在「未就绪」）。时间还够就再跑一次探测。
+    const left = probeTimeoutMs - (Date.now() - started);
+    let nativeRetry = null;
+    if (!result.ok && result.report?.error === 'SIGNER_NATIVE_FILES_MISSING' && left > 20_000) {
+      const again = await runProbe(left);
+      nativeRetry = { ok: !!again.ok, error: again.report?.error || null };
+      if (again.ok) result = again;
     }
-    probe = { ...result.report, modelSource: probeModels.source || null };
+    probe = { ...result.report, modelSource: probeModels.source || null, ...(nativeRetry ? { nativeRetry } : {}) };
     if (!result.ok) {
       const code = probe.error === 'SIGNER_NATIVE_FILES_MISSING' ? 'SIGNER_NATIVE_FILES_MISSING'
         : probe.error === 'CLI_TIMEOUT' ? 'SIGNER_INIT_TIMEOUT' : probe.cliStarted ? 'SIGNER_INIT_NO_STAMP' : 'SIGNER_INIT_CLI_FAILED';

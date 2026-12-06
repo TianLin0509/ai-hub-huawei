@@ -28,6 +28,7 @@ const sectionPick = require('./section-pick');
 // 接口失败按兜底链降到原来的「一问一答」（整本说明书 + CLI -p），登录失效直停。运行时模块不在（旧包）时直接走原路径。
 const INTERFACE_MS = 40000;
 // 运行时只认调用方注入（主进程传 loadRuntime 函数）；不传 = 旧路径，不自行加载新模块。
+const ifaceLabel = source => (source === 'gateway' ? '部门 API key 接口' : '公司模型接口');
 function pickRuntime(runtime) { if (typeof runtime === 'function') { try { return runtime() || null; } catch { return null; } } return runtime || null; }
 
 // 接口模式的提问：系统提示 = 答疑规则；用户消息 = 选出的章节 + 相关界面入口 + 之前的问答 + 问题。
@@ -169,8 +170,20 @@ function createHelpAskEngine({ dataDir, edition = 'public', company = false, env
     const rt = pickRuntime(runtime);
     let plan = null;
     try { plan = rt ? rt.resolveRuntime('help', { dataDir }) : null; } catch { plan = null; }
+    // 面板右上角写当前路线（route）：首选接口时写接口与来源，悬停写失败时改用谁；接口刚失败、30 分钟内先用一问一答时
+    // 写「已改用 X」并给「改回」；没有接口时写一问一答用的引擎。
     // 接口模式：界面「正在查说明书…」显示用接口、一般几秒；失败降一问一答时再按原时限。
-    return plan && plan.mode === 'interface' ? { ...base, mode: 'interface', engine: 'interface', engineLabel: '公司模型接口' } : base;
+    const legacyLabel = base.engineLabel || '一问一答';
+    if (plan && plan.mode === 'interface') {
+      const label = ifaceLabel(plan.source);
+      return { ...base, mode: 'interface', engine: 'interface', engineLabel: label,
+        route: { label, title: `先用${label}${plan.model ? `（${plan.model}）` : ''}作答，一般几秒；失败时改用 ${legacyLabel}`, fallback: legacyLabel } };
+    }
+    let down = null;
+    try { down = plan && rt.downgraded ? rt.downgraded('help') : null; } catch { down = null; }
+    if (down && base.engine) return { ...base, route: { label: `已改用 ${legacyLabel}`, revert: true,
+      title: `接口刚才没答上来（${down.reason || '原因未知'}），30 分钟内先用 ${legacyLabel}；点「改回」下次先用接口` } };
+    return base.engine ? { ...base, route: { label: legacyLabel, title: `用 ${legacyLabel} 作答` } } : base;
   }
 
   // 每次子进程的时限 = 剩下的总时间（再多给 2 秒，让总时限的取消先到，统一按「超时」收尾）。
@@ -271,7 +284,7 @@ function createHelpAskEngine({ dataDir, edition = 'public', company = false, env
     catch (error) { r = { ok: false, failure: { message: String(error && error.message || error) } }; }
     const notice = (r.notices || notices).map(n => n.text || `已改用${n.mode}，原因：${n.reason}`).filter(Boolean).join('；');
     if (legacy) return { ...legacy, mode: 'print', ...(notice ? { warning: [notice, legacy.warning].filter(Boolean).join('；'), notice } : {}) };
-    if (r.ok) return { ok: true, answer: cleanAnswer(r.text), engine: 'interface', engineLabel: '接口', model: r.model || plan.model || '',
+    if (r.ok) return { ok: true, answer: cleanAnswer(r.text), engine: 'interface', engineLabel: ifaceLabel(r.source || plan.source), model: r.model || plan.model || '',
       mode: 'interface', picked, ms: now() - t0, tried: [], ...(notice ? { warning: notice, notice } : {}) };
     const f = r.failure || {};
     return { ok: false, mode: r.mode || 'interface', error: f.message || '这次没答上来', ...(f.kind === 'auth' ? { needLogin: true } : {}),

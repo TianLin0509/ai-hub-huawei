@@ -114,7 +114,7 @@ async function runToolLoop(o = {}) {
         if (looksLikeTextToolCall(r.content, names)) { step(rec); throw failure.fail('protocol', '模型把工具调用写在了正文里'); }
         step(rec);
         messages.push({ role: 'assistant', content: r.content });
-        return done({ ok: true, text: r.content.trim(), model: route.model, source, messages });
+        return done({ ok: true, text: r.content.trim(), model: r.model || route.model, source, messages });
       }
       step(rec);
       messages.push({ role: 'assistant', content: r.content || '', tool_calls: r.toolCalls, ...(r.reasoning ? { reasoning_content: r.reasoning } : {}) });

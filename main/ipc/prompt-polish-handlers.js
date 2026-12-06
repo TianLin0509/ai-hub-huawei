@@ -2,7 +2,9 @@
 
 const { createPromptPolisher } = require('../../core/prompt-polish');
 
-function registerPromptPolishIpc(ipcMain, { getConfig, runCompanyAi, polish = createPromptPolisher({ getConfig, runCompanyAi }) }) {
+// describeRoute：整理按钮上写的实际路线（core/feature-route-label.js，只读运行时、不发请求）。
+const defaultRoute = () => require('../../core/feature-route-label').describe('text', { runtime: require('../../core/interface-first').loadRuntime, legacy: 'CodeAgent' });
+function registerPromptPolishIpc(ipcMain, { getConfig, runCompanyAi, polish = createPromptPolisher({ getConfig, runCompanyAi }), describeRoute = defaultRoute }) {
   const pending = new Map();
   const watched = new WeakSet();
   ipcMain.handle('prompt:polish', async ({ sender }, { id, text } = {}) => {
@@ -22,6 +24,9 @@ function registerPromptPolishIpc(ipcMain, { getConfig, runCompanyAi, polish = cr
     try { return { ok: true, ...await polish(text, { signal: controller.signal }) }; }
     catch (error) { return { ok: false, message: error.message || '整理失败，原稿已保留' }; }
     finally { pending.delete(key); }
+  });
+  ipcMain.handle('prompt:polish-route', () => {
+    try { return describeRoute(); } catch { return { via: 'legacy', label: 'CodeAgent' }; }
   });
   ipcMain.handle('prompt:polish-cancel', ({ sender }, id) => {
     const item = pending.get(`${sender.id}:${id}`);

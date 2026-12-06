@@ -140,7 +140,7 @@ async function interfaceFirst({ feature, system = '', prompt, timeoutMs = 120000
     return fallback(reason);
   }
   const text = textOf(result).trim();
-  const info = { via: 'interface', model: result?.model || plan?.model || '', usage: result?.usage || null, ms: Date.now() - started };
+  const info = { via: 'interface', source: result?.source || plan?.source || 'company', model: result?.model || plan?.model || '', usage: result?.usage || null, ms: Date.now() - started };
   metric({ ok: true, model: info.model, usage: info.usage });
   return wrap ? wrap(text, info) : text;
 }

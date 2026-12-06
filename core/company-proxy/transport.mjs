@@ -268,6 +268,8 @@ export function createProxy({ provider, accessKey, maxBodyBytes = 4 * 1024 * 102
         passthrough = upstream === original && pathname === '/v1/chat/completions';
       }
       const headers = { 'content-type': upstream.headers.get('content-type') || type, 'cache-control': 'no-store', 'x-accel-buffering': 'no' };
+      // 实际调用的模型（请求里的名字可能被解析成别的，如不在目录里时换成默认模型）：调用方据此显示真实模型名，不用请求时的猜测。
+      if (typeof body.model === 'string' && /^[\w.:/@+-]{1,128}$/.test(body.model)) headers['x-company-proxy-model'] = body.model;
       for (const name of ['retry-after', 'x-request-id']) {
         const value = upstream.headers.get(name);
         if (value) headers[name] = value;

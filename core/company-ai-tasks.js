@@ -32,7 +32,7 @@ class CompanyAiTasks {
       timeoutMs:Math.min(Number.isFinite(timeoutMs)?timeoutMs:600000,180000),
       legacyLabel:'CodeAgent 会话', legacy:()=>this.runSession(request,options),
       onFallback:note=>this.d.onFallback?.({...note,label:String(request.label||'AI 任务').slice(0,80)}),
-      wrap:(answer,info)=>({text:answer,model:info.model||'公司模型接口',via:'interface',jobId:null,sessionId:null}),
+      wrap:(answer,info)=>({text:answer,model:info.model||require('./feature-route-label').ifaceLabel(info.source),via:'interface',source:info.source,jobId:null,sessionId:null}),
     });
   }
   runSession({system='',text='',label='AI 任务',timeoutMs=600000,cleanup=false}={}, {signal}={}) {

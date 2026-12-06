@@ -17,6 +17,9 @@
     .fa-row { display:grid; grid-template-columns:minmax(150px,1fr) 96px 186px minmax(0,1.5fr) 66px; align-items:center; gap:8px; padding:4px 0; border-bottom:1px solid var(--border-subtle,#dfe3ea); }
     .fa-row label { font-size:13px; margin:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
     .fa-row select { width:100%; min-width:0; height:32px; padding:0 7px; color:var(--text-primary,#242a33); background:var(--bg-input,#fff); border:1px solid var(--border-subtle,#dfe3ea); border-radius:6px; font:12px 'Microsoft YaHei',sans-serif; }
+    .fa-revert { border:0; background:transparent; color:var(--brand,#3478f6); cursor:pointer; padding:2px 2px; white-space:nowrap; font:12px 'Microsoft YaHei',sans-serif; }
+    .fa-revert:disabled { color:var(--text-secondary); cursor:default; }
+    .fa-entry { flex:none; max-width:220px; overflow:hidden; text-overflow:ellipsis; }
     .fa-reset,.fa-entry { border:0; border-radius:5px; color:var(--brand,#3478f6); background:transparent; padding:5px 6px; cursor:pointer; white-space:nowrap; font:12px 'Microsoft YaHei',sans-serif; }
     .fa-row .fa-auto { display:block; font-size:11px; line-height:14px; color:var(--text-secondary,#5b6573); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
     .fa-row .fa-warning { grid-column:1/-1; color:var(--hw-amber,#966019); font-size:12px; }
@@ -60,7 +63,7 @@
       const backendTitle = selected ? backend?.label || selected.kind : `默认（当前：${f.defaultText}）`;
       const stale = cur.model && !models.some(m => m.value === cur.model);
       const staleLabel = selected?.model ? `${selected.model}（${f.legacy ? '公司里用不了' : '不可用'}）` : '本机默认模型（公司里用不了）';
-      return `<div class="fa-row" data-fa-row="${f.id}"><label for="fa-backend-${host.id}-${f.id}">${esc(f.label)}${!selected && f.auto ? `<span class="fa-auto" data-fa-auto title="${esc(f.defaultText)}">默认：${esc(f.defaultText)}（未检测到可用的 CodeAgent）</span>` : ''}</label>
+      return `<div class="fa-row" data-fa-row="${f.id}"><label for="fa-backend-${host.id}-${f.id}">${esc(f.label)}${!selected && f.auto ? `<span class="fa-auto" data-fa-auto title="${esc(f.defaultText)}">默认：${esc(f.defaultText)}（未检测到可用的 CodeAgent）</span>` : ''}${selected && f.routeText ? `<span class="fa-auto" data-fa-actual title="${esc(f.routeText)}">实际：${esc(f.routeText)}</span>` : ''}</label>
         ${modeSelect(f)}<select data-fa-backend id="fa-backend-${host.id}-${f.id}" aria-label="${esc(f.label)}后端" title="${esc(backendTitle)}"><option value="" title="${esc(f.defaultText)}">${esc(defaultBackend)}</option>${backendOptions.map(b => `<option value="${esc(b.value)}"${b.value === cur.backend ? ' selected' : ''}${b.available ? '' : ' disabled'} title="${esc(b.reason || b.label)}">${esc(b.label)}${b.available ? '' : `（${esc(b.reason || '不可用')}）`}</option>`).join('')}</select>
         ${cur.backend === 'stats-only' ? `<select data-fa-model aria-label="${esc(f.label)}模型" disabled><option value="">不调模型</option></select>` : `<select data-fa-model aria-label="${esc(f.label)}模型"${selected && backend?.available ? '' : ' disabled'}><option value="">默认（当前：${esc(backend?.defaultModel || f.defaultText)}）</option>${stale || (f.legacy && !cur.model) ? `<option selected value="${esc(cur.model)}">${esc(staleLabel)}</option>` : ''}${models.map(m => `<option value="${esc(m.value)}"${m.value === cur.model ? ' selected' : ''}${m.unavailable ? ' disabled' : ''}>${esc(m.label || m.id)}</option>`).join('')}${backend?.allowCustom ? '<option value="__custom__">手填模型名…</option>' : ''}</select>`}
         ${selected ? '<button class="fa-reset" data-fa-reset type="button">恢复默认</button>' : ''}${f.warning ? `<span class="fa-warning" role="status">${esc(f.warning)}</span>` : ''}${gatewayExtras(f, backend, features.length)}${customBox(backend)}</div>`;
@@ -187,6 +190,12 @@
     } catch (error) { msg.textContent = error.message; }
     finally { btn.disabled = false; }
   }
+  // 合并短时间内的多次重取（多个入口同时挂上）；至少隔 5 秒。
+  let reloadTimer = null, reloadedAt = 0;
+  function reloadSoon() {
+    if (reloadTimer || Date.now() - reloadedAt < 5000) return;
+    reloadTimer = setTimeout(() => { reloadTimer = null; reloadedAt = Date.now(); void load().then(refresh).catch(() => {}); }, 300);
+  }
   async function load() {
     const result = await ipcRenderer.invoke('feature-agents:get');
     if (!result?.ok) throw new Error(result?.error || '模型清单读取失败');
@@ -272,14 +281,37 @@
       if (!b) {
         b = document.createElement('button'); b.type = 'button'; b.className = 'fa-entry'; b.dataset.featureAgent = id;
         b.title = '选择这个功能使用的 Agent 与模型'; head.append(b);
+        reloadSoon(); // 页面刚打开：路线可能已变（降级到期、模型目录到了），取一次新的
       }
       const f = state?.features.find(f => f.id === id.split(',')[0]);
       const shown = f?.choice ? (f.options || []).find(o => o.value === f.current?.backend)?.label || state.backends.find(b => b.kind === f.choice.kind)?.label || f.choice.kind : '';
-      const label = f?.choice ? `⚙ ${shown}` : '⚙ Agent';
+      // 入口写实际路线（5.6.241 用户反馈：写存下的兜底外壳会误导）。问问 Hub 面板自己报的路线（data-route-label，含一问一答实际用的引擎）优先，
+      const route = head.dataset.routeLabel ? { label: head.dataset.routeLabel, title: head.dataset.routeTitle || head.dataset.routeLabel, panel: true } : f?.route || null;
+      const label = route ? `⚙ ${route.label}` : f?.choice ? `⚙ ${shown}` : '⚙ Agent';
       if (b.textContent !== label) b.textContent = label;
       // 窄处（如会议准备页右上角）按钮文字可能被省略，悬停时看全名。
-      const tip = `${label.replace(/^⚙\s*/, '')} · 选择这个功能使用的 Agent 与模型`;
+      const tip = route ? `${route.title || route.label}${f?.choice ? ` · 所选：${shown}` : ''} · 点开选择 Agent 与模型`
+        : `${label.replace(/^⚙\s*/, '')} · 选择这个功能使用的 Agent 与模型`;
       if (b.title !== tip) b.title = tip;
+      // 已降级：入口旁「改回」（问问 Hub 面板自己有，不重复）。
+      let back = head.querySelector(`[data-fa-revert="${id}"]`);
+      if (route && !route.panel && route.revert) {
+        if (!back) {
+          back = document.createElement('button'); back.type = 'button'; back.className = 'fa-revert'; back.dataset.faRevert = id; back.textContent = '改回'; back.title = '下次先用接口';
+          back.onclick = async event => {
+            event.stopPropagation();
+            back.disabled = true; back.textContent = '改回中…';
+            // 点击时读最新的路线（按钮创建后降级的功能集合可能变了）
+            const latest = state?.features.find(x => x.id === id.split(',')[0])?.route;
+            const list = latest?.features?.length ? latest.features : [id.split(',')[0]];
+            const results = await Promise.all(list.map(feature => ipcRenderer.invoke('feature-runtime:revert', { feature }).catch(error => ({ ok: false, error: error.message }))));
+            const bad = results.find(r => !r?.ok);
+            if (bad) { back.disabled = false; back.textContent = '重试改回'; back.title = bad?.error || '改回失败'; return; }
+            await load().catch(() => {}); refresh();
+          };
+        }
+        if (back.previousElementSibling !== b) b.after(back);
+      } else back?.remove();
       for (const f of state?.features.filter(f => id.split(',').includes(f.id)) || []) {
         const header = head.closest('header') || head;
         let hint = header.parentElement.querySelector(`[data-fa-unavailable="${f.id}"]`);
@@ -328,6 +360,7 @@
   document.head.append(fallbackStyle);
   ipcRenderer.on('feature-runtime:notice', (_event, note = {}) => {
     if (!note?.text) return;
+    reloadedAt = 0; reloadSoon(); // 刚降级：入口改写「已改用 X」+「改回」
     let box = document.querySelector('.fr-notices');
     if (!box) { box = document.createElement('div'); box.className = 'fr-notices'; box.setAttribute('role', 'status'); document.body.append(box); }
     const feature = String(note.feature || '');
@@ -340,6 +373,7 @@
         back.disabled = true; back.textContent = '改回中…';
         const r = await ipcRenderer.invoke('feature-runtime:revert', { feature }).catch(error => ({ ok: false, error: error.message }));
         text.textContent = r?.ok ? '已改回，下次先用接口方式' : (r?.error || '改回失败'); back.remove();
+        if (r?.ok) { reloadedAt = 0; reloadSoon(); } // 入口按钮跟着改回
         setTimeout(() => row.remove(), 3000);
       };
       row.append(back);

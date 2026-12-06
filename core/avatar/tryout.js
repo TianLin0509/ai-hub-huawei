@@ -101,6 +101,12 @@ class Tryouts {
       fs.writeFileSync(path.join(dir, 'memory.md'), related.join('\n'), 'utf8');
       fs.writeFileSync(path.join(dir, 'examples.md'), related.join('\n'), 'utf8');
       const file = 'task-' + token + '.json'; fs.writeFileSync(path.join(dir, file), JSON.stringify(material, null, 1), 'utf8');
+      // 先走正式起草同一条运行时分支（无资料纯接口 / 有资料只读两工具）；不走或可降级失败才开分身会话，并把原因写进路线。
+      let started = f.now(), raw = null, route = '', notice = '';
+      if (typeof f.draftRoute === 'function') {
+        const viaRt = await f.draftRoute(owner, av, [item], dir, { material, quiet: true });
+        check(); raw = viaRt.raw; route = viaRt.route; notice = viaRt.notice;
+      }
       const deps = f.sessions.d;
       runner = new AgentSessions({ ...deps, createSession: (kind, options) => { sessionId = options.id; return deps.createSession(kind, options); } });
       const askOnce = async () => {
@@ -108,12 +114,13 @@ class Tryouts {
         check();
         return runner.ask(session, file, { isCurrent: current, dir });
       };
-      let started = f.now(), raw;
       // 新建后先试答、巡检还没被拦过时，试答也可能先撞上外部模型管控：和巡检一样沿用主页的代码仓库，换目录重答一次（R64 审查 P1）。
-      try { raw = await askOnce(); } catch (e) {
-        if (e.code !== 'AVATAR_DIR_POLICY' || e.inRepo || !f.adoptTrustedCwd(owner)) throw e;
-        if (sessionId) { const old = sessionId; sessionId = ''; await runner.close(old); }
-        check(); started = f.now(); raw = await askOnce();
+      if (raw == null) {
+        try { raw = await askOnce(); } catch (e) {
+          if (e.code !== 'AVATAR_DIR_POLICY' || e.inRepo || !f.adoptTrustedCwd(owner)) throw e;
+          if (sessionId) { const old = sessionId; sessionId = ''; await runner.close(old); }
+          check(); raw = await askOnce();
+        }
       }
       check();
       if ((f.find(owner, av.id).av.rulesVersion || 0) !== (av.rulesVersion || 0)) throw invalid('纠错口径已更新，请用新口径再试答一次');
@@ -123,11 +130,12 @@ class Tryouts {
       const applied = F.applyResult(item, { ...result, basis: basis.join('；') }, av);
       if (applied.confidence <= 0 && !basis.length) Object.assign(applied, { state: 'remind', draft: '', lowConfidenceFallback: true, why: '依据不足，转你处理' });
       if (R.sensitiveHit(applied.draft)) Object.assign(applied, { state: 'remind', draft: '', why: '试答涉及敏感内容，请本人处理' });
-      const meta = f.d.getSession?.(session.id) || {}, model = meta.currentModel?.id || meta.featureAgentChoice?.model || meta.fixedModel || av.backend?.model;
-      const modelLabel = model ? `${require('../assistant-gateway-route').isGatewaySession(meta) ? '部门 API key（网关）' : meta.apiGatewayRoute ? 'Claude Code' : meta.kind === 'codeagent-lite' ? 'CodeAgent-Lite' : 'CodeAgent'} · ${model}` : agent.label;
+      const meta = (session && f.d.getSession?.(session.id)) || {}, model = meta.currentModel?.id || meta.featureAgentChoice?.model || meta.fixedModel || av.backend?.model;
+      if (!route) route = `分身会话（${meta.kind === 'codeagent-lite' ? 'CodeAgent-Lite' : require('../assistant-gateway-route').isGatewaySession(meta) ? '部门 API key 网关' : 'CodeAgent'}）${notice ? '，' + notice : ''}`;
+      const modelLabel = !session ? route : model ? `${require('../assistant-gateway-route').isGatewaySession(meta) ? '部门 API key（网关）' : meta.apiGatewayRoute ? 'Claude Code' : meta.kind === 'codeagent-lite' ? 'CodeAgent-Lite' : 'CodeAgent'} · ${model}` : agent.label;
       const entry = { id: 'tr-' + token, at: f.now(), question: safe(question), answer: safe(applied.draft || '', 800),
         action: applied.state === 'ready' ? 'draft' : applied.state === 'skipped' ? 'skip' : 'remind', confidence: applied.confidence, basis,
-        why: safe(applied.why || '', 300), durationMs: Math.max(0, f.now() - started), modelLabel,
+        why: safe(applied.why || '', 300), durationMs: Math.max(0, f.now() - started), modelLabel, route,
         lowConfidenceFallback: !!applied.lowConfidenceFallback, verdict: '', note: '' };
       check(); this.save(owner, av.id, [...this.history(owner, av.id), entry]);
       return { ok: true, result: entry };

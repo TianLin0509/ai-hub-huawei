@@ -351,7 +351,23 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
     if (error?.firstInit) startup.firstInit = error.firstInit;
     log(`upstream not ready: ${startup.code}${startup.missing.length ? ' missing=' + startup.missing.join(',') : ''}${error?.diagnostics ? ' diagnostics=' + JSON.stringify(error.diagnostics) : ''}${error?.firstInit ? ' first-init=' + JSON.stringify(error.firstInit) : ''}`);
   } };
-  const upstreamReady = prepareUpstream();
+  let upstreamReady = prepareUpstream();
+  // 首次签名初始化这类暂时性失败（CodeAgent 命令行起得慢、退出太快、超时）：Hub 在下一个调用方到来时可以要求重做一次
+  // （POST /admin/retry-upstream），不让整个反代一直停在「未就绪」、之后所有功能都立刻失败（2026-12-06 全新用户验收）。
+  // 要用户处理的（区域、登录、版本）不重做。
+  const RETRYABLE = new Set(['SIGNER_NATIVE_FILES_MISSING', 'SIGNER_INIT_TIMEOUT', 'SIGNER_INIT_NO_STAMP', 'SIGNER_INIT_CLI_FAILED', 'STARTUP_FAILED']);
+  let preparingAgain = null, upstreamRetries = 0;
+  const retryUpstream = () => {
+    if (startup.ready) return { ok: true, ready: true };
+    if (preparingAgain) return { ok: true, retrying: true };
+    if (!RETRYABLE.has(startup.code) || upstreamRetries >= 2) return { ok: false, code: startup.code, retries: upstreamRetries };
+    upstreamRetries++;
+    log(`upstream retry ${upstreamRetries} after ${startup.code}`);
+    Object.assign(startup, { code: 'INITIALIZING', message: '公司模型反代正在重新做首次签名初始化（后台运行 CodeAgent 命令行，不弹窗）…', missing: [] });
+    preparingAgain = upstreamReady = prepareUpstream().finally(() => { preparingAgain = null; });
+    afterUpstream(upstreamReady);
+    return { ok: true, retrying: true, retries: upstreamRetries };
+  };
   if (opts.mock) await upstreamReady; // the mock is instant; tests see ready as soon as the port is open
 
   // ---------- company model catalog ----------
@@ -412,10 +428,15 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
       .finally(() => { catalog.running = null; });
     return catalog.running;
   };
-  upstreamReady.then(() => {
+  // 上游准备好（首次或重做后）：拉一次模型目录，并把 proxy-state.json 的 ready 回写成 true（之前只在开端口时写一次，
+  // 一直是 false，排障时会被误导）。
+  let writeState = async () => {};
+  const afterUpstream = promise => promise.then(() => {
     if (!startup.ready) return;
     refreshCatalog('start');
+    void writeState().catch(() => {});
   });
+  afterUpstream(upstreamReady);
   // 客户端给的模型名 → 上游模型名（规则见 model-catalog.cjs resolveModel）。
   const resolveCompanyModel = name => {
     try {
@@ -641,6 +662,7 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
         if (!opts.mock && catalog.lastOk === null) return json(res, 200, { ok: false, error: catalog.lastError || '这次没取成', modelCatalog: status().modelCatalog });
         return json(res, 200, { ok: true, changed, modelCatalog: status().modelCatalog });
       }
+      if (req.method === 'POST' && path === '/admin/retry-upstream') return json(res, 200, retryUpstream());
       if (req.method === 'POST' && path === '/admin/shutdown') { json(res, 200, { ok: true, stopping: true }); log('shutdown requested'); setTimeout(() => stop('shutdown'), 50); return; }
       if (req.method === 'POST' && path === '/v1/messages/count_tokens') {
         const body = await readJson(req);
@@ -688,7 +710,8 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
   if (binding.fallback) log(binding.message);
   opts.port = address.port;
   const statePath = join(workDir, 'proxy-state.json');
-  await writeFile(statePath, JSON.stringify({ version: VERSION, pid: process.pid, port: address.port, mock: opts.mock, ready: startup.ready, started: stats.started }, null, 2), 'utf8');
+  writeState = () => writeFile(statePath, JSON.stringify({ version: VERSION, pid: process.pid, port: address.port, mock: opts.mock, ready: startup.ready, started: stats.started }, null, 2), 'utf8');
+  await writeState();
   log(`listening on http://127.0.0.1:${address.port} (ready=${startup.ready}; max ${opts.maxConcurrent} concurrent)`);
   process.once('SIGINT', () => stop('SIGINT')); process.once('SIGTERM', () => stop('SIGTERM'));
   const forgetTimer = setInterval(() => router.forget(), 10 * 60_000); forgetTimer.unref();

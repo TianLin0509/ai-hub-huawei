@@ -13,6 +13,8 @@ function registerCompanyAssistantIpc(ipcMain, service) {
     'stop-chat': async request => ({ ok: true, item: await service.stopChat(String(request?.id || '')) }),
     // 工具循环里要用户确认的动作（读过外部材料后的会话控制、提醒、记忆写入）：「执行 / 不执行」。
     'confirm-action': request => service.confirmAction({ chatId: String(request?.chatId || ''), actionId: String(request?.actionId || ''), ok: request?.ok === true }),
+    // 没听清提醒时间的卡片：填时间后设提醒，或不设了。
+    'remind-with-time': request => service.remindWithTime({ chatId: String(request?.chatId || ''), at: String(request?.at || ''), cancel: request?.cancel === true }),
     'revert-runtime': request => service.revertRuntime(String(request?.feature || '')),
     'mark-done': request => service.markDone(String(request?.source || ''), request?.done !== false),
     // 2026-11-16：「等你回复」全部处理了 / 撤销放回 / 立即 AI 复核

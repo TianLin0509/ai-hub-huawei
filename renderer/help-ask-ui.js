@@ -23,7 +23,11 @@ const STYLE = `
 #sidebar-strip .strip-help-ask:hover, #sidebar-strip .strip-help-ask[aria-expanded='true'] { background:var(--brand-tint, #eaf2ff); border-color:var(--brand, #3478f6); }
 #sidebar-strip .strip-help-ask:focus-visible { outline:2px solid var(--brand, #3478f6); outline-offset:1px; }
 #hub-system-footer[data-density='minimal'] #sidebar-strip .strip-help-ask-label { display:none; }
-.help-ask-panel .ha-tools { display:flex; gap:2px; flex:none; }
+.help-ask-panel .ha-tools { display:flex; gap:2px; flex:none; align-items:center; }
+.help-ask-panel .ask-ttl p { white-space:normal; overflow:visible; } /* 右上角路线变长（已改用 X + 改回）时副标题换行，不截断 */
+.help-ask-panel .ha-tools .fa-entry { font-size:12px; padding:4px 4px; }
+.help-ask-panel .ha-revert { border:0; background:transparent; color:var(--brand,#3478f6); cursor:pointer; font:12px 'Microsoft YaHei',sans-serif; padding:2px 2px; white-space:nowrap; }
+.help-ask-panel .ha-revert:disabled { color:var(--hw-text-3); cursor:default; }
 .help-ask-panel .ha-link { padding:0; font-size:var(--hw-fs-12, 12px); color:var(--hw-brand, #3478f6); }
 .help-ask-panel .ha-link:hover { text-decoration:underline; }
 .help-ask-panel .ask-meta .ha-link { margin-left:auto; }
@@ -192,8 +196,37 @@ function attachHelpAsk({ document: doc, ipcRenderer, openPath = p => doc.default
 
   async function refresh() {
     try { info = await ipcRenderer.invoke('help-ask:state'); } catch { info = null; }
-    subtitle.textContent = info?.engine ? `照《使用说明书》回答 · 用 ${info.engineLabel}` : '照《使用说明书》回答';
+    // 副标题固定短句（不再拼引擎名，窄面板里会被截断）；当前路线写在右上角 ⚙ 按钮上（见 showRoute）。
+    subtitle.textContent = '照说明书回答 · 只读';
+    showRoute();
     render();
+  }
+
+  // 右上角 ⚙ 按钮（feature-agent-settings 挂进 .ha-tools）写当前路线：「公司模型接口」/「已改用 CodeAgent」/ 引擎名；
+  // 已降级时旁边给「改回」。按钮由设置模块挂载，路线经 data-route-label 交给它，重挂时也不丢。
+  let revertBtn = null;
+  function showRoute() {
+    const route = info?.route || null;
+    if (route) { tools.dataset.routeLabel = route.label; tools.dataset.routeTitle = route.title || route.label; }
+    else { delete tools.dataset.routeLabel; delete tools.dataset.routeTitle; }
+    const entry = tools.querySelector?.('[data-feature-agent="help"]');
+    if (entry && route) { const label = `⚙ ${route.label}`; if (entry.textContent !== label) entry.textContent = label; entry.title = `${route.title || route.label} · 点开选择 Agent 与模型`; }
+    if (route?.revert) {
+      if (!revertBtn) {
+        revertBtn = btn('ha-revert', '改回', () => void revert(), '下次先用接口作答'); revertBtn.dataset.ha = 'revert';
+      }
+      revertBtn.disabled = false; revertBtn.textContent = '改回';
+      // 紧跟在路线按钮后面（「⚙ 已改用 CodeAgent 改回」）。
+      if (!revertBtn.isConnected || revertBtn.previousElementSibling !== entry) { if (entry?.after) entry.after(revertBtn); else tools.append(revertBtn); }
+    } else revertBtn?.remove?.();
+  }
+  async function revert() {
+    if (!revertBtn) return;
+    revertBtn.disabled = true; revertBtn.textContent = '改回中…';
+    let r;
+    try { r = await ipcRenderer.invoke('feature-runtime:revert', { feature: 'help' }); } catch (error) { r = { ok: false, error: error.message }; }
+    if (!r?.ok) { revertBtn.disabled = false; revertBtn.textContent = '重试改回'; revertBtn.title = r?.error || '改回失败'; return; }
+    await refresh();
   }
 
   async function submit(text) {
@@ -219,6 +252,8 @@ function attachHelpAsk({ document: doc, ipcRenderer, openPath = p => doc.default
     }
     sending = false;
     render();
+    // 这次可能刚因接口失败改用了一问一答：右上角路线跟着刷新（出现「改回」）。
+    if (r?.mode === 'print' || r?.notice || info?.route?.revert) void refresh();
   }
 
   // 取消：结束后台问答进程树，当前这题标「已取消」，马上可以问下一题。

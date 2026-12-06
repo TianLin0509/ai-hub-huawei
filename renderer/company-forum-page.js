@@ -7,6 +7,13 @@
 // 某个站没能自动登录时，在它那一页显示「重试免密登录」按钮（用后台 Edge 免密再读一次，不弹窗口；2026-12-02 改）和 xGate 提醒。
 // 写法同助理页：盖在主区域上的一层，点左侧其他按钮自动关闭。左侧按钮只在公司版（gate.js）插入。
 const backstage = require('./backstage-jump');
+// 页脚「摘要由谁写成」如实显示（2026-12-06）：已有摘要按那次实际写的（snapshot.summaryBy）；还没写过按当前路线（status.aiRoute）。
+// 接口刚降级时路线叫「已改用 CodeAgent」，这里的主语仍写 CodeAgent。
+function footText(data) {
+  const route = data && data.aiRoute;
+  const by = (data && data.snapshot && data.snapshot.summaryBy) || (route && route.via === 'interface' ? route.label : 'CodeAgent');
+  return `数据只留在这台电脑 · 点标题用系统浏览器打开原文 · 摘要由${by === 'CodeAgent' ? ' CodeAgent ' : by}依据标题和正文摘录写成，每条都对过出处`;
+}
 function createCompanyForumPage({ document, window, ipcRenderer, closeOtherPanels = () => {}, showMessage }) {
   let page = null, data = null, timer = null, panelOpen = false, gate = null;
   // 「已用 X 秒」：有站在登录中才走秒，登录结束或页面关掉就停；一个页面一个计时器（审查 P1-5）。
@@ -63,7 +70,7 @@ function createCompanyForumPage({ document, window, ipcRenderer, closeOtherPanel
       <div class="cf-sheet">
         <div class="cf-sources" role="tablist" data-slot="sources"></div>
         <div class="cf-pane" data-slot="pane"></div>
-        <p class="cf-foot">数据只留在这台电脑 · 点标题用系统浏览器打开原文 · 摘要由 CodeAgent 依据标题和正文摘录写成，每条都对过出处</p>
+        <p class="cf-foot" data-slot="foot">${footText(null)}</p>
       </div>`;
     document.body.append(page);
     // 可选功能（默认关，renderer/optional-feature-gate.js）：关着时整页提示开启，开着时标题栏有「已开启 · 关闭」。
@@ -203,6 +210,8 @@ function createCompanyForumPage({ document, window, ipcRenderer, closeOtherPanel
     if (!page || !data) return;
     if (source !== 'overview' && !data.sites.some(s => s.id === source)) source = sites()[0]?.id || 'overview';
     page.querySelector('[data-slot="status"]').innerHTML = statusHtml();
+    const foot = page.querySelector('[data-slot="foot"]'), footLine = footText(data);
+    if (foot && foot.textContent !== footLine) foot.textContent = footLine;
     // 跳转后台：写摘要用的整理会话（还没整理过就是灰点，点了就地说明）。
     const bsSlot = page.querySelector('[data-slot="backstage"]'), bsId = data.session || '';
     if (bsSlot && bsSlot.dataset.sid !== bsId) { bsSlot.dataset.sid = bsId; bsSlot.innerHTML = backstage.backstageButtonHtml({ sessionId: bsId, from: 'forum' }); }
@@ -297,4 +306,4 @@ function createCompanyForumPage({ document, window, ipcRenderer, closeOtherPanel
   ipcRenderer.on('company-forum:changed', () => { if (page && !page.hidden) void load().catch(() => {}); });
   return { open, close, isOpen: () => !!page && !page.hidden };
 }
-module.exports = { createCompanyForumPage };
+module.exports = { createCompanyForumPage, footText };

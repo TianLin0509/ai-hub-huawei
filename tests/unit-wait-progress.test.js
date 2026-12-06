@@ -46,5 +46,5 @@ test('各功能已接上：组队批准、建群、PPT 检索、润色', () => {
   assert.match(read('renderer/meeting-create-modal.js'), /finally \{ stopCreateTick\(\); \}/);
   assert.match(read('renderer/company-ppt-page.js'), /assistantChatPhase\(r\.chat\)/);
   const polish = read('renderer/prompt-polish.js');
-  assert.match(polish, /CodeAgent 整理中/); assert.match(polish, /clearInterval\(waitTick\)/);
+  assert.match(polish, /整理中/); assert.match(polish, /polishWait\(route\)/); assert.match(polish, /clearInterval\(waitTick\)/);
 });

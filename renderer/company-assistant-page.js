@@ -469,7 +469,7 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
       if (c.state === 'done') {
         const { body: text, coverage } = answerCoverage(c);
         const pptLinks = (c.pptResults || []).map(p => `<div class="ca-ppt-reference"><span>${esc(p.name)} · 第 ${esc(p.page)} 页</span><button type="button" class="ca-link" data-ca="ppt-open:${esc(p.id)}">打开到第 ${esc(p.page)} 页</button></div>`).join('');
-        answer = `<div class="ca-answer">${tagSources(body(text, false), labelOf)}</div>${pptLinks}${coverageLine(coverage, id)}${runtimeLine(c)}`;
+        answer = `<div class="ca-answer">${tagSources(body(text, false), labelOf)}</div>${pptLinks}${coverageLine(coverage, id)}${reminderCard(c)}${runtimeLine(c)}`;
         // 先判了没答上、后来会话里补出回答的（core/company-assistant/service.js collectLateAnswers）：注明是后台稍后答完补回的。
         meta = `${c.lateAnswer ? `<span class="ca-late-answer" title="${esc(c.lateAnswer.failedWith ? '先前提示：' + c.lateAnswer.failedWith : '')}">后台稍后答完，已补回</span>` : ''}${c.answeredAt ? `<time>${when(c.answeredAt)}</time>` : ''}${c.answeredAt && (c.startedAt || c.askedAt) ? `<span>用时 ${secondsText(c.answeredAt - (c.startedAt || c.askedAt))}${c.startedAt && c.answeringAt ? `（准备 ${secondsText(c.answeringAt - c.startedAt)} · 回答 ${secondsText(c.answeredAt - c.answeringAt)}）` : ''}</span>` : ''}`;
       } else if (c.state === 'error') {
@@ -500,10 +500,17 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     if (!p) return '';
     return `<div class="ca-turn-error ca-action-confirm"><span>助理要执行：${esc(p.text)}<br><small>${esc(p.reason || '')}</small></span><button type="button" class="ca-btn small" data-ca="action-ok:${esc(c.id)}:${esc(p.id)}">执行</button><button type="button" class="ca-btn small" data-ca="action-no:${esc(c.id)}:${esc(p.id)}">不执行</button></div>`;
   }
+  // 没听清提醒时间：给时间框，用户填好再设；不默认马上提醒。
+  function reminderCard(c) {
+    const r = c.pendingReminder;
+    if (!r) return '';
+    return `<div class="ca-turn-error ca-remind-time"><span>没听清提醒时间，请改一下：「${esc(r.title || '提醒')}」</span><input type="datetime-local" class="ca-input" data-remind-at="${esc(c.id)}" aria-label="提醒时间"><button type="button" class="ca-btn small" data-ca="remind-at:${esc(c.id)}">设提醒</button><button type="button" class="ca-btn small" data-ca="remind-skip:${esc(c.id)}">不设了</button></div>`;
+  }
   // 方式提示一行：改用了别的方式（已改用 X，原因 Y）、被拒绝的动作。
   function runtimeLine(c) {
     const parts = [];
     if (c.runtimeNotice) parts.push(esc(c.runtimeNotice) + (c.runtimeFeature ? ` <button type="button" class="ca-link" data-ca="revert-runtime:${esc(c.runtimeFeature)}">改回接口 + 工具</button>` : ''));
+    if (c.reminderSet) parts.push(`已设提醒「${esc(c.reminderSet.title)}」：${esc(String(c.reminderSet.at).replace('T', ' ').slice(0, 16))}`);
     if (c.declinedAction) parts.push(`没有执行：${esc(c.declinedAction.text)}${c.declinedAction.why === 'timeout' ? '（5 分钟内没确认）' : ''}`);
     return parts.length ? `<div class="ca-cov"><span>${parts.join('；')}</span></div>` : '';
   }
@@ -701,6 +708,14 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     }
     if (verb === 'source') return openSource(arg, button.dataset.sourceDay);
     if (verb === 'retry') { await call('retry-chat', { id: arg }); await load(); return; }
+    if (verb === 'remind-at' || verb === 'remind-skip') {
+      const input = page.querySelector(`[data-remind-at="${CSS.escape(arg)}"]`);
+      if (verb === 'remind-at' && !input?.value) { showMessage?.('先选一个提醒时间'); input?.focus(); return; }
+      button.disabled = true; button.textContent = verb === 'remind-at' ? '设置中…' : '已取消';
+      try { await call('remind-with-time', { chatId: arg, at: input?.value || '', cancel: verb === 'remind-skip' }); }
+      catch (error) { showMessage?.(error.message); button.disabled = false; button.textContent = verb === 'remind-at' ? '设提醒' : '不设了'; return; }
+      await load(); return;
+    }
     if (verb === 'revert-runtime') {
       try { await call('revert-runtime', { feature: arg }); showMessage?.('已改回：下一问先用接口 + 工具'); } catch (error) { showMessage?.(error.message); }
       return;
