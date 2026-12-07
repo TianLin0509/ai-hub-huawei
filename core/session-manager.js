@@ -4502,6 +4502,10 @@ ${treeKill}
     if (isLite && !liteUserRelease && session.pty.turnInFlight() === true) {
       return { ok: false, error: 'codeagent-lite-turn', message: '卡片模式会话这一轮还在执行，不会被休眠' };
     }
+    // 后台终端里发起的一轮（不是卡片发的）：自动收会话的路径（带闲置门槛）同样算忙（#139 审查 P2）。
+    if (isLite && Number(options.minIdleMs) > 0 && typeof session.pty.backgroundBusy === 'function' && session.pty.backgroundBusy() === true) {
+      return { ok: false, error: 'codeagent-background-busy', message: '卡片模式会话后台还在执行，不会被自动休眠' };
+    }
     if (options.requireSettledCodeAgent && Number(options.minIdleMs) > 0 && isCodeAgentKind(session.info.kind)
         && (session.agentTurnActive === true || !['idle', 'completed', 'interrupted', 'failed'].includes(session.info.status)
           || !(Number(session.agentTurnFinishedAt) > 0) || Number(session.lastInputAt || 0) > session.agentTurnFinishedAt)) {
@@ -4683,11 +4687,44 @@ ${treeKill}
     return rows;
   }
 
+  // 休眠留痕（#139，2026-12-08）：回收了谁、为什么、当时 Lite 这一轮在不在跑，统一从这里发 'suspend-audit'，
+  // 用户事后查日志找不到「是谁收的」。被「回答中不收」挡下的 Lite 也记一笔（同一会话 10 分钟最多一条），证明闸门在起作用。
+  // 只记会话号前 8 位，不记标题（标题取自首条提问，属聊天内容；审查 P2）。
+  _auditSuspend(event, sessionId, session, options, extra = {}) {
+    if (!session) return;
+    const info = session.info || {};
+    const reason = typeof options.reason === 'string' && options.reason.trim() ? options.reason.trim() : 'manual';
+    if (event === 'suspend-refused') {
+      const key = `${sessionId}|${extra.error || ''}`;
+      const at = Date.now();
+      this._suspendAuditRefusedAt = this._suspendAuditRefusedAt || new Map();
+      if (at - (this._suspendAuditRefusedAt.get(key) || 0) < 10 * 60 * 1000) return;
+      this._suspendAuditRefusedAt.set(key, at);
+    }
+    let liteTurnInFlight = null;
+    try { if (typeof session.pty?.turnInFlight === 'function') liteTurnInFlight = session.pty.turnInFlight() === true; } catch { liteTurnInFlight = null; }
+    const host = session.pty?.host;
+    try {
+      this.emit('suspend-audit', {
+        event, session: String(sessionId).slice(0, 8), kind: info.kind || '',
+        lite: info.codeagentRunMode === 'serve', reason, minIdleMin: Number(options.minIdleMs) > 0 ? Math.round(options.minIdleMs / 60000) : 0,
+        idleMin: Math.round(Math.max(0, Date.now() - suspendActivityAt(session)) / 60000),
+        ...(liteTurnInFlight === null ? {} : { liteTurnInFlight }),
+        ...(host && typeof host.refs === 'number' ? { serveRefs: host.refs, servePid: Number(host.pid) || null } : {}),
+        ...extra,
+      });
+    } catch { /* 留痕失败不影响休眠 */ }
+  }
+
   suspendSession(sessionId, options = {}) {
     const verdict = this._evaluateSuspendEligibility(sessionId, options);
-    if (!verdict.ok) return { ok: false, error: verdict.error, message: verdict.message };
+    if (!verdict.ok) {
+      if (verdict.error === 'codeagent-lite-turn' || verdict.error === 'codeagent-background-busy') this._auditSuspend('suspend-refused', sessionId, this.sessions.get(sessionId), options, { error: verdict.error });
+      return { ok: false, error: verdict.error, message: verdict.message };
+    }
 
     const { session, now, lastActivityAt } = verdict;
+    this._auditSuspend('suspended', sessionId, session, options);
 
     for (const timer of session.pendingTimers || []) clearTimeout(timer);
     session.suspendRequestedAt = now;
@@ -4720,6 +4757,7 @@ ${treeKill}
       session.suspendReason = null;
       session.info.status = 'idle';
       if (liteMark && session.pty) session.pty.closeReason = null;   // 没休眠成：之后用户关闭照常中断（审查 P2）
+      this._auditSuspend('suspend-failed', sessionId, session, options, { error: 'kill-failed' });
       return { ok: false, error: 'kill-failed', message: error && error.message ? error.message : String(error) };
     }
   }

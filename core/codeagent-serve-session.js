@@ -42,6 +42,9 @@ const RECOVER_MAX = 3;
 // 文案与「告知 / 报错」判别统一在 core/native-action-notice.js（2026-12-07：告知类不再显示成「出错了」）。
 const { RECONNECTED_NOTICE, thinkingRejectedNotice, remoteReconnectingNotice } = require('./native-action-notice');
 
+// 后台忙标记最长安静多久仍算忙（#139 审查 P1）。
+const BACKGROUND_BUSY_MAX_QUIET_MS = 30 * 60 * 1000;
+
 class CodeAgentServeSession extends AcpSession {
   // serve 每轮报缓存与思考 token（卡片统计行用）；其他 ACP 会话（DSH 等）的用量照旧只记输入输出。
   get reportsTokenDetails() { return true; }
@@ -933,6 +936,21 @@ class CodeAgentServeSession extends AcpSession {
     const serveGone = !!this.host && 'running' in this.host && !this.host.running;
     return !!(this.active || client.pending) && !serveGone;
   }
+  // 共享 serve 里这个会话在跑不是卡片发起的活（后台终端里打的提问、斜杠命令）：服务端报忙、还没回到空闲（#139 审查 P2）。
+  // 只给自动收会话的路径当「忙」用；用户亲手休眠 / 关闭不看它，免得服务端状态卡住时会话收不掉。
+  // 上限（审查 P1）：服务端报忙的标记只靠空闲事件复位，断线重订后可能漏掉空闲而永久为真——距本会话最后一次事件
+  // （或标记置位）超过 30 分钟就不再算忙，自动回收不会因此对这个会话永久失效。
+  backgroundBusy(now = Date.now()) {
+    if (this.closed) return false;
+    const client = this.client;
+    if (!client || client.closed) return false;
+    const serveGone = !!this.host && 'running' in this.host && !this.host.running;
+    if (serveGone) return false;
+    if (this.terminalCommandBusy) return true;
+    if (!client.busyWithoutPrompt) return false;
+    const last = Math.max(Number(client.lastEventAt) || 0, Number(client.busySetAt) || 0);
+    return last > 0 && now - last < BACKGROUND_BUSY_MAX_QUIET_MS;
+  }
   // 这一轮卡住了：连接已断、结果不明或运行状态没连上。用户亲手关闭、休眠、重启、改回终端时据此放行（自动路径照样拒）。
   turnStuck() {
     const client = this.client;
@@ -971,4 +989,4 @@ function liteSubtasksView(list = []) {
   return { running: running.length, items: [...running, ...done].slice(0, 8).map(({ id, title, step, done: finished, error }) => ({ id, title, step, done: !!finished, ...(error ? { error } : {}) })) };
 }
 
-module.exports = { CodeAgentServeSession, TERMINAL_KEEP_MS, SERVE_HANDOVER, RECONNECTED_NOTICE, RESUME_INTERRUPTED, SERVE_EXIT_INTERRUPTED, liteSubtasksView };
+module.exports = { CodeAgentServeSession, BACKGROUND_BUSY_MAX_QUIET_MS, TERMINAL_KEEP_MS, SERVE_HANDOVER, RECONNECTED_NOTICE, RESUME_INTERRUPTED, SERVE_EXIT_INTERRUPTED, liteSubtasksView };

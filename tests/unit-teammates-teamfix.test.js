@@ -218,6 +218,26 @@ test('旧进程停不下来：到上限照常返回并带 stopPending，配置�
   } finally { await pair.cleanup(); }
 });
 
+test('查不到旧进程存活状态（sessionAlive 抛错）：按仍在运行处理，等到上限并带 stopPending', async () => {
+  const run = controlledRunner();
+  const pair = await makePair({ runVisitor: run.runVisitor, stopSessionNow: () => {}, sessionAlive: () => { throw new Error('查询失败'); }, stopWaitMs: 300 });
+  try {
+    const dir = path.join(pair.B.env.root, 'full-dir'); fs.mkdirSync(dir);
+    const av = pair.B.svc.handlers['avatar-save']({ name: '全开', desc: '测', cwd: dir, kind: 'codeagent', access: 'full' }).avatar;
+    await pair.A.svc.helloAll();
+    const bId = pair.A.svc.snapshot().mates[0].id;
+    await pair.A.svc.send({ fromSessionId: 's-a1', to: bId, avatar: av.id, text: '问' });
+    assert.ok(await until(() => run.calls.length === 1));
+    const t0 = Date.now();
+    const r = await pair.B.svc.handlers['avatar-save']({ id: av.id, name: '全开', desc: '测', cwd: dir, access: 'readonly' });
+    const took = Date.now() - t0;
+    assert.equal(r.ok, true);
+    assert.equal(r.stopPending, 1, '查不到状态时不能当成已退出');
+    assert.ok(took >= 250 && took < 2000, '应等到上限再返回（实际 ' + took + ' ms）');
+    run.calls[0].release('迟到');
+  } finally { await pair.cleanup(); }
+});
+
 test('删分身与移除队友：返回前等旧进程退出；迟到的答复不送出、不再给已移除的队友发任何东西', async () => {
   const alive = new Set();
   const run = controlledRunner();

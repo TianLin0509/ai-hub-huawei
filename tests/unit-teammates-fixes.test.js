@@ -12,7 +12,7 @@ const { createTeammatesService } = require('../core/teammates/service');
 const { pickAvatar } = require('../core/teammates/picker');
 const { createHubCliService } = require('../core/hub-cli/service');
 const hubScript = require('../scripts/hub');
-const { stateChip, configLine, OUT_STATE } = require('../renderer/teammates-page');
+const { stateChip, configLine, stopPendingText, OUT_STATE } = require('../renderer/teammates-page');
 const matePicker = require('../renderer/composer-mate-picker');
 const vguard = require('../core/teammates/visitor-guard');
 
@@ -268,4 +268,25 @@ test('Bug 6 + 截断提示: @队友限定 CodeAgent、picker 同分优先默认�
     assert.ok(rec.replyText.length <= 20000);
     assert.match(rec.replyText, /超过 20000 字，后半段已截断/);
   } finally { await pair.cleanup(); }
+});
+
+// P2 小修（2026-12-08）：删分身、移除队友与保存分身一样，旧来访会话还没停下（stopPending）时要提示，不能把返回值丢掉。
+test('stopPendingText：有 stopPending 时在成功文字后补「旧来访会话还在停止」，没有就原样', () => {
+  const NOTE = '旧来访会话还在停止，它的答复不会再发给队友';
+  assert.equal(stopPendingText({ ok: true }, '已删除分身'), '已删除分身');
+  assert.equal(stopPendingText(undefined, '已删除分身'), '已删除分身');
+  assert.equal(stopPendingText({ ok: true, stopPending: 0 }, ''), '');
+  assert.equal(stopPendingText({ ok: true, stopPending: 1 }, '已删除分身'), '已删除分身；' + NOTE);
+  assert.equal(stopPendingText({ ok: true, stopPending: 2 }, '已移除队友'), '已移除队友；' + NOTE);
+  assert.equal(stopPendingText({ ok: true, stopPending: 1 }, '已保存'), '已保存；' + NOTE);
+  assert.equal(stopPendingText({ ok: true, stopPending: 1 }), NOTE);
+});
+test('团队页：删分身、移除队友、保存分身三处都把返回结果交给 stopPendingText（不丢 stopPending）', () => {
+  const src = fs.readFileSync(path.join(__dirname, '../renderer/teammates-page.js'), 'utf8');
+  assert.match(src, /call\('avatar-delete', \{ id \}\), '', r => stopPendingText\(r, '已删除分身'\)/);
+  assert.match(src, /call\('remove', \{ id \}\), '', r => \(r && r\.stopPending \? stopPendingText\(r, '已移除队友'\) : ''\)/);
+  assert.match(src, /showMessage\(stopPendingText\(r, '已保存'\)\)/);
+  // act() 要把 fn 的返回值交给 okText 回调
+  assert.match(src, /res = await fn\(\)/);
+  assert.match(src, /typeof okText === 'function' \? okText\(res\) : okText/);
 });

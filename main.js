@@ -2886,6 +2886,10 @@ transcriptTap.on('progress-update', event => {
   } catch (error) { console.warn('[dev-workbench] progress message could not be saved:', error.message); }
 });
 
+// 回收了谁、为什么、Lite 这一轮在不在跑，以及 Lite 共享后台的起停与意外退出，都写进同一个 logs/session-suspend.log。
+const sessionSuspendLogWrite = require('./core/window-keep-rendering.js').createWindowEventLog(path.join(getHubDataDir(), 'logs', 'session-suspend.log'), { logger: {} });
+sessionManager.on('suspend-audit', row => { const { event, ...detail } = row || {}; sessionSuspendLogWrite(event || 'suspend-audit', detail); });
+require('./core/codeagent-serve-host').setLifecycleLog((event, detail) => sessionSuspendLogWrite(event, detail));
 sessionAutoSuspendScheduler = createSessionAutoSuspendScheduler({
   sessionManager,
   // 内存紧张提前休眠（2026-11-12）：休眠了哪些会话用提示告诉用户；助理的后台会话不列名字。
@@ -2918,7 +2922,7 @@ sessionAutoSuspendScheduler = createSessionAutoSuspendScheduler({
   },
   // 休眠记录同时写进日志文件（2026-10-16）：以前只打在控制台，公司那边查日志以为 Hub 没有自动休眠。
   logger: (() => {
-    const write = require('./core/window-keep-rendering.js').createWindowEventLog(path.join(getHubDataDir(), 'logs', 'session-suspend.log'), { logger: {} });
+    const write = sessionSuspendLogWrite;
     return {
       log: (...args) => { console.log(...args); write('auto-suspend', { message: args.join(' ') }); },
       warn: (...args) => { console.warn(...args); write('auto-suspend-warn', { message: args.join(' ') }); },

@@ -137,5 +137,11 @@
   "用 {0} 提炼口吻和仿写例句（送去敏后的 {1} 条）": "Using {0} to extract tone and sample lines (sending {1} scrubbed messages)",
   "{0} 详情：{1}": "{0} Details: {1}",
   "诊断（只含账号形状、不含账号本身；仍认不出请把这一行发给维护者）：发送人账号形状 {0}；本人账号形状 {1}；私聊 {2} 个": "Diagnostics (account shapes only, no actual accounts; if it still fails, send this line to the maintainers): sender account shapes {0}; your account shapes {1}; {2} private chats",
+  "诊断（只含账号形状、不含账号本身；仍认不出请把这一行发给维护者）：发送人账号形状 {0}；本人账号形状 {1}；私聊 {2} 个；私聊非对方发言账号 {3} 个，最多见于 {4} 个私聊（形状 {5}）": "Diagnostics (account shapes only, no actual accounts; if it still fails, send this line to the maintainers): sender account shapes {0}; your account shapes {1}; {2} private chats; {3} non-peer text senders in private chats, the top one seen in {4} private chats (shape {5})",
+  "诊断（只含账号形状、不含账号本身；仍认不出请把这一行发给维护者）：发送人账号形状 {0}；本人账号形状 {1}；私聊 {2} 个；私聊非对方发言账号 {3} 个，最多见于 {4} 个私聊（形状 {5}，数字部分与本人账号相同）": "Diagnostics (account shapes only, no actual accounts; if it still fails, send this line to the maintainers): sender account shapes {0}; your account shapes {1}; {2} private chats; {3} non-peer text senders in private chats, the top one seen in {4} private chats (shape {5}, same digits as your account)",
+  "诊断（只含账号形状、不含账号本身；仍认不出请把这一行发给维护者）：发送人账号形状 {0}；本人账号形状 {1}；私聊 {2} 个；私聊里没有非对方的文字发言": "Diagnostics (account shapes only, no actual accounts; if it still fails, send this line to the maintainers): sender account shapes {0}; your account shapes {1}; {2} private chats; no text from anyone but the peer in private chats",
+  "取到你自己发的消息 {0} 条（长期档案）": "Got {0} of your own messages (long-term archive)",
+  "取到你自己发的消息 {0} 条（最近 36 小时）": "Got {0} of your own messages (last 36 hours)",
+  "取到你自己发的消息 {0} 条（最近 36 小时没有，已放宽到近 {1} 天）": "Got {0} of your own messages (none in the last 36 hours, widened to the last {1} days)",
   "诊断（只含账号形状、不含账号本身；仍认不出请把这一行发给维护者）：{0}": "Diagnostics (account shapes only, no actual accounts; if it still fails, send this line to the maintainers): {0}"
 }

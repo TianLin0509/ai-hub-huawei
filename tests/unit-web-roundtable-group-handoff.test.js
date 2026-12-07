@@ -597,3 +597,36 @@ for (const [name, input] of REVIEW_KEEP) {
     assert.equal(hits.pathsOrIds, 0);
   });
 }
+
+// P2 小修（2026-12-08）：姓名与 8 位工号之间用中文逗号、英文逗号、斜杠分隔也要替换；同样分隔下的日期、金额、小区号、计数不动。
+const SEP_REDACT = [
+  ['姓名，号码', `张三，${ID30}`, `张三，<STAFF_ID>`],
+  ['姓名,号码', `张三,${ID30}`, `张三,<STAFF_ID>`],
+  ['姓名 / 号码', `张三 / ${ID30}`, `张三 / <STAFF_ID>`],
+  ['姓名/号码', `张三/${ID30}`, `张三/<STAFF_ID>`],
+  ['姓名／号码（全角斜杠）', `张三／${ID30}`, `张三／<STAFF_ID>`],
+];
+for (const [name, input, expected] of SEP_REDACT) {
+  test(`去网页深聊分隔符·替换：${name}`, () => {
+    const { text, hits } = sanitizeForExternalWeb(input);
+    assert.equal(text, expected);
+    assert.equal(hits.pathsOrIds, 1);
+  });
+}
+const SEP_KEEP = [
+  ['日期，', '排期，20261207'],
+  ['人名，日期', '张三，20261207 交材料'],
+  ['人名 / 日期', '张三 / 20261207'],
+  ['金额，', '金额，12345678'],
+  ['预算,', '预算,30000000'],
+  ['小区号 /', '小区 / 12345678'],
+  ['计数，后跟计量字', '张三，12345678 条'],
+  ['拉取，计数', '拉取，12345678'],
+];
+for (const [name, input] of SEP_KEEP) {
+  test(`去网页深聊分隔符·不动：${name}`, () => {
+    const { text, hits } = sanitizeForExternalWeb(input);
+    assert.equal(text, input);
+    assert.equal(hits.pathsOrIds, 0);
+  });
+}

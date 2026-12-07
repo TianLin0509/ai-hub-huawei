@@ -131,4 +131,36 @@ function shapeCounter() {
 }
 function shapeLine(rows, ids) { const s = shapeCounter(); for (const r of rows) s.add(r); return s.line(ids); }
 
-module.exports = { forms, valid, sameAccount, sameStrict, isSelf, localSelfIds, shapeOf, shapeCounter, shapeLine };
+// 私聊非对方发言统计（Issue #529，2026-12-08；r3 按审查只做诊断）：私聊会话号就是对方账号（data.conversations：target_account），
+// 私聊里「不是对方、发了文字」的账号做脱敏统计，写进 0 条时的诊断行（只给形状、是否与本人同号），不含原值。
+// 只做诊断，不参与认本人：转发原文的作者、同号不同前缀的同事、共享电脑换号后的前一个人都可能出现在这里，拿它认本人会违反「宁可认不出」。
+// 卡片、文件、图片等非文字消息不计；与任一私聊对方是同一账号（含写法互认）的不计。
+const NON_TEXT = /^\[(?:卡片|文件|图片|语音|非文字消息)\]/;
+function privateSenders({ cap = 2000 } = {}) {
+  const by = new Map(), peers = [];
+  const peerKeys = new Set();
+  return {
+    add({ c, g, a, t, ct }) {
+      if (g || !c) return;
+      const peer = String(c);
+      if (!peerKeys.has(clean(peer))) { peerKeys.add(clean(peer)); peers.push(peer); }
+      const text = String(t ?? '').trim();
+      if (!valid(a) || !text || NON_TEXT.test(text) || (ct && !/TEXT/i.test(String(ct)))) return;
+      const k = clean(a);
+      let e = by.get(k);
+      if (!e) { if (by.size >= cap) return; e = { raw: String(a).trim(), convs: new Set() }; by.set(k, e); }
+      e.convs.add(peer);
+    },
+    line(ids) {
+      const isPeer = a => peers.some(p => WA.same(a, p) || sameAccount(a, p));
+      const list = [...by.values()].filter(e => !isPeer(e.raw)).sort((x, y) => y.convs.size - x.convs.size);
+      const top = list[0];
+      if (!top) return '私聊里没有非对方的文字发言';
+      const num = v => { const m = EMP.exec(parts(v)?.base || ''); return m ? m[2].replace(/^0+/, '') : ''; };
+      const n = num(top.raw), sameNum = !!n && [ids?.owner, ...(ids?.extra || [])].some(x => num(x) === n);
+      return `私聊非对方发言账号 ${list.length} 个，最多见于 ${top.convs.size} 个私聊（形状 ${shapeOf(top.raw)}${sameNum ? '，数字部分与本人账号相同' : ''}）`;
+    },
+  };
+}
+
+module.exports = { forms, valid, sameAccount, sameStrict, isSelf, localSelfIds, shapeOf, shapeCounter, shapeLine, privateSenders };

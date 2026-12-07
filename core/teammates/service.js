@@ -1009,7 +1009,8 @@ function createTeammatesService({
     let r, sids;
     try { r = fn(); } finally { sids = stopBatch; stopBatch = null; }
     if (!sids.length || !sessionAlive) return r;
-    const alive = () => sids.filter(sid => { try { return !!sessionAlive(sid); } catch { return false; } });
+    // 查不到存活状态（抛错）时按「还活着」算，偏保守：最多多等 stopWaitMs，并带上 stopPending 提示。
+    const alive = () => sids.filter(sid => { try { return !!sessionAlive(sid); } catch { return true; } });
     return (async () => {
       for (let waited = 0; waited < stopWaitMs && alive().length; waited += 100) await new Promise(res => timers.setTimeout(res, 100));
       const left = alive().length;

@@ -151,14 +151,16 @@ function createSelfDistillService({ dataDir, getAssistant = () => null, sendToRe
     };
     let snap = null; try { snap = a?.snapshot?.() || null; } catch { snap = null; }
     const tally = () => {
-      const list = [], shapes = IDS.shapeCounter();
+      // Issue #529：私聊非对方发言只做脱敏统计、写进诊断行，不参与认本人。
+      const list = [], shapes = IDS.shapeCounter(), priv = IDS.privateSenders();
       let hit1 = false;
       return {
-        list, shapes, get hit1() { return hit1; },
+        list, shapes, priv, get hit1() { return hit1; },
         add(at, c, g, acc, m, t, ct) {
           const j = judge(acc), h1 = !!(m || j.one), h2 = h1 || j.two;
           if (h1) hit1 = true;
           shapes.add({ a: acc, c, g });
+          if (!h2) priv.add({ c, g, a: acc, t, ct });
           list.push(h2 ? { at, c, g, h1, h2, t, ct } : { at, c, g });
         },
       };
@@ -167,7 +169,7 @@ function createSelfDistillService({ dataDir, getAssistant = () => null, sendToRe
     const finish = (tl, extra) => {
       const key = tl.hit1 ? 'h1' : 'h2';
       const rows = tl.list.map(r => (r[key] ? { at: r.at, c: r.c, g: r.g, m: 1, t: r.t, ct: r.ct } : { at: r.at, c: r.c, g: r.g }));
-      const diag = rows.some(r => r.m) ? '' : tl.shapes.line(wide2);
+      const diag = rows.some(r => r.m) ? '' : `${tl.shapes.line(wide2)}；${tl.priv.line(wide2)}`;
       return { ...extra, rows, diag };
     };
     if (archiveReady(o)) {

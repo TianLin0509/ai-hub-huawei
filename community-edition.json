@@ -39,9 +39,10 @@
     "sources": []
   },
   "releaseNotes": [
-    "【稳定性】多会话协作命令补齐能力，安全守卫规则收严"
+    "【会话】后台终端正在跑命令时不会被自动回收，回收留下记录；【去网页深聊】更多工号写法会被脱敏",
+    "【功能与体验】问题修复与稳定性优化"
   ],
-  "version": "5.6.261",
+  "version": "5.6.262",
   "upstreamVersion": "1.6.738",
   "upstreamCommit": "1762c396eee7fbfddee828a786db8ed2fba76004",
   "upstreamDirty": false

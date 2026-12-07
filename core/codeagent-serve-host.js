@@ -12,6 +12,14 @@ const serve = require('./codeagent-serve');
 const defaultJobQos = () => require('./win32-job-qos').getWin32JobQos();
 
 const IDLE_CLOSE_MS = 60_000;
+// 共享后台生死留痕（#139，2026-12-08）：起、空闲关、意外退出各记一行（main.js 接到 logs/session-suspend.log）。
+// Lite 回答到一半断掉时，用户和维护者能据此分清是 Hub 收的会话，还是共享后台自己退出了。
+let lifecycleLog = null;
+function setLifecycleLog(fn) { lifecycleLog = typeof fn === 'function' ? fn : null; }
+function logLifecycle(event, host, extra = {}) {
+  if (!lifecycleLog) return;
+  try { lifecycleLog(event, { account: path.basename(String(host.configDir || '')).slice(0, 24), pid: Number(host.pid) || null, refs: host.refs, ...extra }); } catch { /* 留痕失败不影响后台 */ }
+}
 const READY_TIMEOUT_MS = 45_000;
 const JOB_END_WAIT_MS = 3000;
 
@@ -60,6 +68,7 @@ class ServeHost extends EventEmitter {
       // 根进程退出：结束这一代的盒子，收掉脱离父进程的 bun / MCP 子进程（stop/restart 已结束过则不再重复调）。
       if (jobKey && this.jobKey === jobKey) this._endJob(jobKey);
       if (this.proc !== proc) return;
+      if (!this.stopped) logLifecycle('serve-exit-unexpected', this, { pid: proc.pid, uptimeSec: Math.round((Date.now() - spawnedFrom) / 1000) });
       this.proc = null;
       if (!this.stopped) this.emit('exit', new Error('CodeAgent serve 已退出'));
     });
@@ -67,7 +76,7 @@ class ServeHost extends EventEmitter {
     const deadline = Date.now() + this.readyTimeoutMs;
     while (Date.now() < deadline && !exited) {
       const res = await serve.request(port, token, serve.HEALTH_PATH, { timeoutMs: 2000 });
-      if (res.status && res.status < 500) return this;
+      if (res.status && res.status < 500) { logLifecycle('serve-started', this); return this; }
       await new Promise(resolve => setTimeout(resolve, 250));
     }
     if (this.proc === proc) this.proc = null;
@@ -100,11 +109,12 @@ class ServeHost extends EventEmitter {
     this.refs = Math.max(0, this.refs - 1);
     if (this.refs || this.stopped) return;
     clearTimeout(this.idleTimer);
-    this.idleTimer = setTimeout(() => { if (!this.refs) this.stop().catch(() => {}); }, this.idleCloseMs);
+    this.idleTimer = setTimeout(() => { if (!this.refs) this.stop('idle-close').catch(() => {}); }, this.idleCloseMs);
     this.idleTimer.unref?.();
   }
   // 故障恢复时用：只结束自己这个进程树，按记录的 pid 和端口找，不按命令行匹配。
   async restart() {
+    if (this.proc) logLifecycle('serve-stopped', this, { reason: 'restart' });
     const proc = this.proc, port = this.port, token = this.token;
     this.proc = null;
     await this._endJob(this.jobKey, JOB_END_WAIT_MS);
@@ -112,7 +122,8 @@ class ServeHost extends EventEmitter {
     if (proc && token) await serve.killByToken(token).catch(() => []);
     return this.ensure();
   }
-  async stop() {
+  async stop(reason = 'stop') {
+    if (!this.stopped && this.proc) logLifecycle('serve-stopped', this, { reason });
     this.stopped = true;
     clearTimeout(this.idleTimer);
     hosts.delete(hostKey(this.configDir));
@@ -127,6 +138,7 @@ class ServeHost extends EventEmitter {
     if (token) await serve.killByToken(token).catch(() => []);
   }
   stopSync() {
+    if (!this.stopped && this.proc) logLifecycle('serve-stopped', this, { reason: 'hub-exit' });
     this.stopped = true;
     clearTimeout(this.idleTimer);
     const proc = this.proc, port = this.port, token = this.token;
@@ -175,4 +187,4 @@ function shutdownHosts() {
   return running.length;
 }
 
-module.exports = { ServeHost, acquireHost, runningHost, livePids, listHosts, hostKey, shutdownHosts, IDLE_CLOSE_MS };
+module.exports = { ServeHost, acquireHost, runningHost, livePids, listHosts, hostKey, shutdownHosts, setLifecycleLog, IDLE_CLOSE_MS };

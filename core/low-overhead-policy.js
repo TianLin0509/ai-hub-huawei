@@ -31,7 +31,7 @@ const BUSY_STATUSES = new Set(['running', 'waiting', 'starting', 'suspending']);
 const PROTECTED_REASONS = new Set(['pinned', 'meeting-member', 'active-task', 'protected-session',
   'suspend-pending', 'pty-turn-unfinished', 'native-turn-unfinished', 'codeagent-not-settled', 'native-session-id-missing',
   // CodeAgent Lite 不归保活上限管（不占名额、不挤走别的会话）；在途回合同样不碰（审查 P1-1）。
-  'codeagent-lite', 'codeagent-lite-turn']);
+  'codeagent-lite', 'codeagent-lite-turn', 'codeagent-background-busy']);
 // 助理、分身等后台用途沿用 CodeAgent 试点的排除表（成员版/公开版各自一份），再加自动起名与编排会话。
 const ASSISTANT_PURPOSES = new Set([...require('./codeagent-run-mode').EXCLUDED_PURPOSES, 'auto-title', 'hub-orchestrator']);
 

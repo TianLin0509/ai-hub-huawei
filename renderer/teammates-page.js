@@ -29,6 +29,12 @@ function paginate(list, page, size) {
   return { rows: list.slice(at * size, at * size + size), at, pages };
 }
 const KIND_LABEL = { codeagent: 'CodeAgent', claude: 'Claude', codex: 'Codex' };
+// 删分身、移除队友、保存分身后，旧来访会话到等待上限仍没退出（stopPending）时补一句提示；没有就只给原来的成功文字。
+const STOP_PENDING_NOTE = '旧来访会话还在停止，它的答复不会再发给队友';
+function stopPendingText(r, okText = '') {
+  if (!(r && r.stopPending)) return okText;
+  return okText ? `${okText}；${STOP_PENDING_NOTE}` : STOP_PENDING_NOTE;
+}
 function configLine(a) {
   const isFull = a && a.access === 'full';
   const bits = [KIND_LABEL[a.kind] || a.kind || 'CodeAgent'];
@@ -368,9 +374,10 @@ function createTeammatesPage({ document, window, ipcRenderer, closeOtherPanels =
   async function act(fn, label, okText = '') {
     if (busy) return;
     busy = label || '处理中';
-    let ok = false;
-    try { await fn(); ok = true; } catch (e) { showMessage(e.message || String(e)); } finally { busy = ''; }
-    if (ok && okText) showMessage(okText);
+    let ok = false, res;
+    try { res = await fn(); ok = true; } catch (e) { showMessage(e.message || String(e)); } finally { busy = ''; }
+    const text = ok ? (typeof okText === 'function' ? okText(res) : okText) : '';
+    if (text) showMessage(text);
     await refresh({ force: true });
   }
   async function makeInvite() {
@@ -432,7 +439,7 @@ function createTeammatesPage({ document, window, ipcRenderer, closeOtherPanels =
         try {
           const r = await call('avatar-save', req);
           if (modal === cur) modal = null;
-          if (r && r.stopPending) showMessage('已保存；旧来访会话还在停止，它的答复不会再发给队友');
+          if (r && r.stopPending) showMessage(stopPendingText(r, '已保存'));
         } catch (err) {
           if (modal === cur) modal = { ...cur, busy: false, error: err.message };
           else showMessage(err.message || '保存分身失败');
@@ -447,9 +454,9 @@ function createTeammatesPage({ document, window, ipcRenderer, closeOtherPanels =
         return undefined;
       }
       if (a === 'av-del') { const av = (data.me.avatars || []).find(x => x.id === id); modal = { kind: 'av-del', id, name: av ? av.name : '分身' }; return render(); }
-      if (a === 'av-del-go') { modal = null; return act(() => call('avatar-delete', { id }), '', '已删除分身'); }
+      if (a === 'av-del-go') { modal = null; return act(() => call('avatar-delete', { id }), '', r => stopPendingText(r, '已删除分身')); }
       if (a === 'remove') { const p = people().find(x => x.id === id); modal = { kind: 'remove', id, name: p ? p.name : '队友' }; return render(); }
-      if (a === 'remove-go') { modal = null; sel = data?.me?.id || ''; return act(() => call('remove', { id })); }
+      if (a === 'remove-go') { modal = null; sel = data?.me?.id || ''; return act(() => call('remove', { id }), '', r => (r && r.stopPending ? stopPendingText(r, '已移除队友') : '')); }
       if (a === 'ask-open') { modal = { kind: 'ask', mateId: id, avatarId: btn.dataset.avatar || '', text: '' }; return render({ capture: false }); }
       if (a === 'ask-go') {
         const text = (root.querySelector('[data-slot="ask-text"]')?.value || '').trim();
@@ -552,4 +559,4 @@ function createTeammatesPage({ document, window, ipcRenderer, closeOtherPanels =
   return { open, close, refresh, init, isOpen };
 }
 
-module.exports = { createTeammatesPage, stateChip, configLine, OUT_STATE, IN_STATE };
+module.exports = { createTeammatesPage, stateChip, configLine, stopPendingText, OUT_STATE, IN_STATE };

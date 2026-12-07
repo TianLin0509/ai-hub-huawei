@@ -887,6 +887,8 @@ class CodeAgentServeClient extends EventEmitter {
       if (this.pending.knownMessages.has(messageId)) { this.pending.staleTail = true; return; }
       this.pending.staleTail = false;
     }
+    // 本会话最近一次收到事件的时刻：后台忙标记的上限据此计算（#139 审查 P1：只靠空闲事件复位，断线漏掉空闲会永久为真）。
+    this.lastEventAt = Date.now();
     if (!this.pending && !['message.updated', 'session.status', 'session.idle'].includes(event.type)) return;
     if (this.pending && ['message.part.delta', 'message.part.updated', 'permission.asked', 'question.asked'].includes(event.type)) {
       // 按会话记录跟进了一阵、实时内容又来了：告诉卡片换回「已自动接上」，「正在等 X」也不再按记录里的旧工具算（审查 r1：状态行会定格）。
@@ -912,6 +914,7 @@ class CodeAgentServeClient extends EventEmitter {
           if (this.pending) { this.pending.sawBusy = true; if (this.pending.submitted) this.emit('turn-busy'); }
           else {
             this.busyWithoutPrompt = true;
+            this.busySetAt = Date.now();
             if (this.unclaimedUser) { const text = this.unclaimedUser; this.unclaimedUser = ''; this.adopt(text, this.unclaimedUserAt); }
           }
         } else if (p.status?.type === 'idle') this.onIdle();

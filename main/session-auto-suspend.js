@@ -254,6 +254,14 @@ function createSessionAutoSuspendScheduler(options = {}) {
     const liteOpts = tier.usage < 0.90 ? { excludeServe: true } : {};
     const preview = sessionManager.previewIdleSuspend({ ...base, idleMs: tier.minIdleMs, ...liteOpts });
     const picks = rankMemoryPressureCandidates(preview && preview.items, tier.perTick);
+    // ≥90% 可收 Lite：被「回答中不收」挡下的也留一笔（预演里挡下的不会走到 suspendSession；#139 审查 P2）。
+    if (!liteOpts.excludeServe && typeof sessionManager._auditSuspend === 'function') {
+      for (const item of (preview && preview.items) || []) {
+        if (item && (item.reason === 'codeagent-lite-turn' || item.reason === 'codeagent-background-busy')) {
+          try { sessionManager._auditSuspend('suspend-refused', item.sessionId, sessionManager.sessions?.get?.(item.sessionId), { reason: MEMORY_PRESSURE_REASON, minIdleMs: tier.minIdleMs }, { error: item.reason }); } catch { /* 留痕失败不影响休眠 */ }
+        }
+      }
+    }
     const requested = [];
     for (const item of picks) {
       const result = sessionManager.suspendSession(item.sessionId, {
