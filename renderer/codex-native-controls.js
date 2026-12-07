@@ -32,20 +32,30 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
   // CodeAgent-Lite 的计时文字（「已 N 秒」）：有计时行时每秒只改这几个文字节点，不重画整块。
   let liteTicker = null;
   const liteClocks = () => (element.querySelectorAll ? [...element.querySelectorAll('[data-lite-since]')] : []);
+  // 时长写成「45 秒 / 2 分 45 秒 / 1 小时 5 分」，按当前语言取词（2026-12-07：以前一律写秒数，「165 秒」不直观）。
+  const liteSpan = seconds => {
+    const t = require('../core/i18n').t;
+    if (seconds < 60) return t('{0} 秒', seconds);
+    const minutes = Math.floor(seconds / 60), rest = seconds % 60;
+    if (minutes < 60) return rest ? t('{0} 分 {1} 秒', minutes, rest) : t('{0} 分钟', minutes);
+    return t('{0} 小时 {1} 分', Math.floor(minutes / 60), minutes % 60);
+  };
   const tickLiteClocks = () => {
     const clocks = liteClocks();
     // 节点已离开文档（会话关闭、栏被拆）或没有计时行：停表，不空转。
     if (!clocks.length || element.isConnected === false) { clearInterval(liteTicker); liteTicker = null; return; }
     for (const clock of clocks) {
       const seconds = Math.max(0, Math.round((Date.now() - Number(clock.dataset.liteSince)) / 1000));
-      clock.textContent = require('../core/i18n').t(clock.dataset.liteFormat || '已 {0} 秒', seconds);
+      const value = clock.dataset.liteSpan ? liteSpan(seconds) : seconds;
+      clock.textContent = require('../core/i18n').t(clock.dataset.liteFormat || '已 {0} 秒', value);
     }
   };
-  const liteClock = (since, format) => {
+  const liteClock = (since, format, { span = false } = {}) => {
     const clock = node('span', '', 'lite-clock');
     clock.dataset.i18nSkip = ''; // 每秒自己按当前语言取词
     clock.dataset.liteSince = String(since || Date.now());
     if (format) clock.dataset.liteFormat = format;
+    if (span) clock.dataset.liteSpan = '1';
     return clock;
   };
   const liteOn = (session, key) => session?.codeagentRunMode === 'serve' && session?.nativeRuntime?.liteParity?.[key] !== false;
@@ -464,13 +474,16 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
     if (watch && watch.phase === 'stuck' && !isClosed(stuckKey)) {
       const bar = strip({ kind: 'lite-stuck', legacy: 'lite-watch lite-watch-stuck', tone: 'warn', tag: '可能卡住',
         actions: [
-          { label: '看后台', onClick: async () => { try { await openBackstage?.(); } catch (err) { bar.error.textContent = err.message; } } },
-          { label: '停止', onClick: (event, stop) => { stop.textContent = '正在停止…'; action({ action: 'interrupt' }, bar.element, bar.error); } },
+          // 「看后台」只在拿得到后台入口时给：会议成员卡没有后台入口，给了也点不动（12-07 卡片断线修复 r1 审查）。
+          ...(openBackstage ? [{ label: '看后台', onClick: async () => { try { await openBackstage(); } catch (err) { bar.error.textContent = err.message; } } }] : []),
+          // 停止没发出去（报错）就把按钮改回「停止」，不留一个永远的「正在停止…」（同上）。
+          { label: '停止', onClick: async (event, stop) => { stop.textContent = '正在停止…'; await action({ action: 'interrupt' }, bar.element, bar.error); if (bar.error.textContent) stop.textContent = '停止'; } },
         ],
         closeTitle: '收起这条（不会停止任务）', onClose: () => { closedKeys.add(stuckKey); repaint(); } });
       bar.element.setAttribute('role', 'status');
       bar.textEl.textContent = '';
-      bar.textEl.append(liteClock(watch.since, '{0} 秒没有任何动静'));
+      // 时长写成「1 分 35 秒」：「95 秒」不直观（12-07 卡片断线修复）。
+      bar.textEl.append(liteClock(watch.since, '{0}没有新动静', { span: true }));
       if (watch.step) { const value = node('span', watch.step); value.dataset.i18nSkip = ''; bar.textEl.append(node('span', ' · 最近一步：'), value); }
       children.push(bar.element);
     }

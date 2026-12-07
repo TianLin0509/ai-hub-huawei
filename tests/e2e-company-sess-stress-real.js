@@ -10,6 +10,7 @@
 //     隔离数据目录写 providers.claude.backend=proxy（隔离 Hub 自起反代，账号用上面复制的 CodeAgent 账号）；Claude 配置目录放临时目录；
 //     --claude-tools 指向一份 Hub 组件目录（含 installed.json）的副本，隔离 Hub 默认只认自己数据目录下的组件。
 //   --case paths --kind claude [--structured] [--paths p1,...]：设计 v2 §7 的 7 条真实路径（见 casePaths）。
+//   --case backstop [--rounds 2] [--tool-secs 100] [--baseline]：卡片模式长任务里在后台终端按停止，卡片不断流、不误报（见 caseBackstop）。
 const fs = require('fs'), path = require('path'), os = require('os'), crypto = require('crypto');
 const { execFileSync } = require('child_process');
 const { launchIsolatedHub, gracefulQuit } = require('./helpers/hub-launcher');
@@ -1443,6 +1444,190 @@ async function caseMulti() {
   }
 }
 
+// ================= 后台终端里停止长任务（2026-12-07） =================
+//   --case backstop [--rounds 2] [--tool-secs 100] [--baseline]
+//   现场（v5.6.251）：卡片模式长任务里点「后台」，在后台终端里按停止，卡片 30 秒后报「连接中断，服务端结果未知」。
+//   根因：终端停止时顺带请求 serve 拆掉共享实例（POST /api/v2/instance/dispose），卡片的事件流被切断，断线计时又没撤。
+//   每轮：前台发一个要跑约 tool-secs 秒命令的任务 → 命令在跑时点顶栏「后台」→ 在终端里按 Esc 停止 →
+//   切回卡片看 45 秒（越过旧版断线后 30 秒判「结果未知」的计时）→ 再问一句。
+//   判定（修复后）：终端的停止请求经过 Hub 转发口、拆实例请求一律拦下没到 serve；卡片事件流没断；卡片不出现「结果未知 / 结果待核对 / 连接中断」；
+//   这一轮已结束；下一句照常答。
+//   --baseline：在修复前的代码上跑同一流程，判定改为「问题复现了」（拆实例请求到了 serve、卡片断流），证明用例分得清修复前后。
+const BACKSTOP_BAD = /结果未知|结果不明|结果待核对|连接中断/; // 「结果不明」是主线 12-07 一行细条的标签
+function filesUnder(dir, re, depth = 0, acc = []) {
+  let ents = []; try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return acc; }
+  for (const e of ents) { const p = path.join(dir, e.name); if (e.isDirectory() && depth < 6) filesUnder(p, re, depth + 1, acc); else if (re.test(e.name)) acc.push(p); }
+  return acc;
+}
+// serve 自己的访问记录（<账号配置目录>/server/access/access-*.jsonl）：只取时刻、方法、路径（会话号打码）、状态、发起方。
+function serveRequests(sinceMs) {
+  const rows = [];
+  for (const f of filesUnder(path.join(cac, 'server'), /^access-.*\.jsonl$/i)) {
+    let text = ''; try { text = fs.readFileSync(f, 'utf8'); } catch { continue; }
+    for (const line of text.split(/\r?\n/)) {
+      if (!line.includes('/api/')) continue;
+      try {
+        const r = JSON.parse(line); const at = Date.parse(r.started_at || r.ended_at || r.ts || '');
+        if (at >= sinceMs) rows.push({ at, method: r.method, path: String(r.path || '').replace(/\/session\/[^/?]+/, '/session/S'), status: r.status, ua: String(r.user_agent || '').slice(0, 24) });
+      } catch { /* 半行 */ }
+    }
+  }
+  return rows.sort((a, b) => a.at - b.at);
+}
+// Hub 侧卡片与 serve 的连接事件（修复后才有：<数据目录>/logs/codeagent-serve-events.log）。
+function serveEvents(sinceMs) {
+  let text = ''; try { text = fs.readFileSync(path.join(dataDir, 'logs', 'codeagent-serve-events.log'), 'utf8'); } catch { return []; }
+  return text.split(/\r?\n/).map(l => { try { return JSON.parse(l); } catch { return null; } })
+    .filter(r => r && Date.parse(r.ts) >= sinceMs).map(({ ts, session: _s, serve: _v, ...rest }) => ({ t: String(ts).slice(11, 23), at: Date.parse(ts), ...rest }));
+}
+const hubLogCount = (from, re) => { try { return hub.log().slice(from).filter(l => re.test(l)).length; } catch { return -1; } };
+async function caseBackstop() {
+  const baseline = flag('--baseline');
+  const rounds = Math.max(1, Number(arg('--rounds', baseline ? '1' : '2')));
+  const toolSecs = Math.max(60, Number(arg('--tool-secs', '150')));
+  report.baseline = baseline;
+  await bootHub('backstop');
+  const { sid, info } = await createSession('codeagent', null);
+  report.sid = sid; report.info = info;
+  if (!check('会话走卡片模式（共享 serve）', info && info.runMode === 'serve', info)) return;
+  await sendText(sid, '请只回复 7 乘以 6 的结果数字，不要任何其它内容');
+  check('热身：前台卡片出回答', await waitOverlay(sid, /(^|\D)42(\D|$)/));
+  const bar = `.floating-input-bar[data-session-id="${sid}"]`;
+  const barText = () => c.eval(`(document.querySelector(${j(bar)})?.innerText || '')`).catch(() => '');
+  const runtimeOf = () => c.eval(`(() => { const r = sessions.get(${j(sid)})?.nativeRuntime; return r ? { state: r.state || null, sub: r.submission?.status || null,
+    link: r.liteLink?.state || null, watch: r.liteWatch?.phase || null, tool: r.liteWatch?.tool || null } : null; })()`).catch(() => null);
+  const backstageShown = () => c.eval(`(() => { const b = document.querySelector('#btn-backstage'); const vis = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility !== 'hidden'; };
+    return b?.getAttribute('aria-pressed') === 'true' && [...document.querySelectorAll('.xterm')].some(vis); })()`).catch(() => false);
+  // 卡片上弹出工具授权就批准（权限档不是完全放开时命令要先批准才会跑）：优先「本会话都允许」，之后几轮不再问。
+  const approveIfAsked = () => c.eval(`(() => { const all = [...document.querySelectorAll(${j(bar + ' .native-quiet-option, #msg-overlay .codex-native-request button')})].filter(e => e.getBoundingClientRect().width > 0);
+    const b = all.find(e => e.dataset.kind === 'allow_always' || /本会话都允许|始终允许/.test(e.innerText)) || all.find(e => e.dataset.kind === 'allow_once' || /^允许/.test(e.innerText.trim()));
+    if (!b) return false; b.click(); return true; })()`).catch(() => false);
+  const permissionPending = () => c.eval(`!!document.querySelector(${j(bar + ' .native-quiet-option')})`).catch(() => false);
+  // 命令真的在跑：输入框状态行写着「执行 · Bash」或「正在等命令」，且没有待批准的授权（提问里也有命令原文，不能按原文判断）。
+  const toolRunning = async () => !(await permissionPending()) && /执行 · Bash|正在等命令/.test(await barText());
+  // 先在空闲时把后台终端打开一次再切回（终端切回后保温 3 分钟）：会话里第一次打开的终端常对注入的停止键没反应
+  // （12-07 绿区第五、六次第 1 轮与修复前对照第 1 轮都是这样，打开过的终端第 2 轮都有反应），这样第 1 轮也测得到终端的停止。
+  await click('#btn-backstage');
+  for (const end = Date.now() + 90000; Date.now() < end; await sleep(1500)) { if (await backstageShown() && (await screenText(sid)).length > 80) break; }
+  report.backstageWarm = await backstageShown();
+  await sleep(15000);
+  if (await backstagePressed()) await click('#btn-backstage');
+  await sleep(1500);
+  report.backstop = [];
+  for (let round = 1; round <= rounds; round++) {
+    const row = { round }; report.backstop.push(row);
+    const mark = 'BS' + round + '-' + (1000 + Math.floor(Math.random() * 8999));
+    const t0r = Date.now(); let log0 = 0; try { log0 = hub.log().length; } catch { /* 读不到日志就从头数 */ }
+    await sendText(sid, `请用 Bash 工具在前台执行命令 ping -n ${toolSecs} 127.0.0.1 （大约 ${toolSecs} 秒，不要放到后台运行，超时设成 ${toolSecs + 60} 秒），等它结束后只回复：完成 ${mark}`);
+    // 等命令真的在跑（要授权就先批准）
+    row.approved = false; row.toolSeen = false;
+    for (const end = Date.now() + 150000; Date.now() < end; await sleep(1500)) {
+      if (await approveIfAsked()) { row.approved = true; await sleep(1500); }
+      if (await toolRunning()) { row.toolSeen = true; break; }
+    }
+    await sleep(5000);
+    row.beforeOpen = await runtimeOf();
+    // 点顶栏「后台」：整屏切到后台终端
+    const tOpen = Date.now();
+    await click('#btn-backstage');
+    let term = '';
+    for (const end = Date.now() + 90000; Date.now() < end; await sleep(1500)) { term = await screenText(sid); if (await backstageShown() && term.length > 80) break; }
+    row.backstageShown = await backstageShown();
+    await sleep(5000); // 等终端连上 serve、把这一轮的进展画出来
+    // 刚起的终端要先连上 serve、拉到这一轮才画出正在跑的命令；没画出来就按键，可能落在启动界面上把终端关掉（12-07 第四次绿区第 1 轮疑似如此）。
+    for (const end = Date.now() + 30000; Date.now() < end && !/ping/i.test(await screenText(sid)); await sleep(1500)) { /* 等终端画出本轮命令 */ }
+    row.termReady = /ping/i.test(await screenText(sid));
+    // 本轮才起的终端（serve 记录里有终端的登录校验）再多等 10 秒：12-07 第五次第 1 轮终端起来 6 秒就按键，三种键都没反应。
+    row.termFresh = serveRequests(tOpen - 1000).some(r => /\/auth\/validate$/.test(r.path) && /TUI/.test(r.ua));
+    if (row.termFresh) await sleep(10000);
+    row.termTail = (await screenText(sid)).replace(/[ \t]+\n/g, '\n').slice(-300);
+    await shot(`backstop-${round}-terminal`);
+    // 在终端里按 Esc（用户的真实操作）。终端的停止请求经 serve 访问记录核对；没停下再连按两下（有的版本要连按）。
+    const tEsc = Date.now(); row.esc = 0;
+    // 停止键直接送进后台终端进程（终端里按键也走 terminal-input 这条路）：无头窗口里模拟键盘不一定落到终端上（12-07 15:3x 绿区实测按 5 次都没到）。
+    // 报告里每条细节只留 300 字：时刻写成「分:秒.十分之一秒」，按键记成 E（Esc）/ C（Ctrl+C）。
+    const mmss = ms => new Date(ms).toISOString().slice(14, 21);
+    row.keys = [];
+    const sendTerm = data => { row.keys.push(mmss(Date.now()) + (data === '\x03' ? 'C' : 'E')); return c.eval(`require('electron').ipcRenderer.send('terminal-input', { sessionId: ${j(sid)}, data: ${j(data)} })`).catch(() => {}); };
+    const pressEsc = async () => { await sendTerm('\x1b'); row.esc++; };
+    const aborted = () => serveRequests(tEsc - 2000).some(r => r.method === 'POST' && /\/abort$/.test(r.path)) || serveEvents(tEsc - 2000).some(e => e.event === 'tui-abort');
+    await pressEsc(); await sleep(2000);
+    if (aborted()) row.stopKey = 'Esc';
+    else { await pressEsc(); await sleep(300); await pressEsc(); await sleep(3000); if (aborted()) row.stopKey = 'Esc×2'; }
+    if (!row.stopKey) { await sendTerm('\x03'); await sleep(3000); if (aborted()) row.stopKey = 'Ctrl+C'; }
+    await sleep(3000);
+    row.abortSent = aborted();
+    row.aborts = serveRequests(tEsc - 2000).filter(r => r.method === 'POST' && /\/abort$/.test(r.path)).slice(0, 3).map(r => `${mmss(r.at)} ${/TUI/.test(r.ua) ? 'TUI' : 'card'}`);
+    // 终端对停止键的反应（12-07 绿区实测三种都有）：发停止（经转发口）；发拆实例后自己退出、不发停止（之后的 Ctrl+C 落到卡片自己的停止）；没反应。
+    // 前两种都会触发原事故的拆实例，才算这一轮测到了：修复后看转发口记下的停止/拦截，修复前看 serve 收到的拆实例或终端发的停止。
+    row.termActed = baseline
+      ? serveRequests(tEsc - 2000).some(r => r.method === 'POST' && (/\/instance\/dispose$/.test(r.path) || (/\/abort$/.test(r.path) && /TUI/.test(r.ua))))
+      : serveEvents(tEsc - 2000).some(e => e.event === 'tui-abort' || e.event === 'tui-dispose-blocked');
+    await shot(`backstop-${round}-after-esc`);
+    // 切回卡片，看 45 秒（越过旧版断线后 30 秒判「结果未知」的计时）
+    if (await backstagePressed()) await click('#btn-backstage');
+    await sleep(1000);
+    row.backToCard = !(await backstageShown());
+    // 终端没反应、这一轮还在跑：像用户一样点卡片的停止，后面的「这一轮结束」「下一句」照常可测（12-07 第五次第 1 轮没停下，模型重试命令卡在授权上）。
+    if (!row.abortSent && await stopShown(sid)) {
+      row.cardStop = await c.eval(`(() => { const b = document.querySelector(${j(`.floating-input-bar[data-session-id="${sid}"] .floating-input-stop`)}); if (!b) return false; b.click(); return true; })()`).catch(() => false);
+    }
+    const bad = [], samples = [];
+    for (const end = Date.now() + 45000; Date.now() < end; await sleep(3000)) {
+      const txt = (await barText()) + '\n' + (await overlayText()).slice(-800);
+      const rt = await runtimeOf();
+      const s = Math.round((Date.now() - tEsc) / 1000);
+      if (BACKSTOP_BAD.test(txt) || rt?.sub === 'unknown') bad.push({ s, text: (txt.match(BACKSTOP_BAD) || [''])[0], sub: rt?.sub || null });
+      samples.push({ s, ...(rt || {}) });
+    }
+    await shot(`backstop-${round}-card-45s`);
+    row.samples = samples.filter((x, i) => i % 3 === 0 || i === samples.length - 1);
+    row.badSeen = bad.slice(0, 5);
+    row.stopGone = !(await stopShown(sid));
+    row.cardTail = (await overlayText()).slice(-240);
+    row.statusLine = (await barText()).replace(/\s+/g, ' ').slice(0, 200);
+    const reqs = serveRequests(t0r);
+    row.disposeAtServe = reqs.filter(r => r.method === 'POST' && /\/instance\/dispose$/.test(r.path)).length;
+    const allEvents = serveEvents(t0r);
+    row.serveReqs = reqs.filter(r => r.method !== 'GET' || /\/event$/.test(r.path)).slice(0, 30)
+      .map(r => `${new Date(r.at).toISOString().slice(11, 23)} ${r.method} ${r.path} ${r.status} ${r.ua}`);
+    row.events = allEvents.slice(0, 30).map(({ at: _a, ...rest }) => rest);
+    row.recoverStarts = hubLogCount(log0, /recover start/);
+    row.viaGuard = row.events.some(e => e.event === 'tui-abort');
+    row.disposeBlocked = row.events.filter(e => e.event === 'tui-dispose-blocked').length;
+    row.disconnects = row.events.filter(e => e.event === 'transport-disconnect').length;
+    log(`第 ${round} 轮`, { abortSent: row.abortSent, esc: row.esc, disposeAtServe: row.disposeAtServe, disposeBlocked: row.disposeBlocked, recoverStarts: row.recoverStarts, bad: bad.length, stopGone: row.stopGone });
+    check(`第 ${round} 轮前提：命令在跑时打开了后台终端，按停止键后终端发出了停止或拆实例请求`, row.toolSeen && row.backstageShown && row.termActed,
+      { termActed: !!row.termActed, stopKey: row.stopKey || null, termFresh: !!row.termFresh, termReady: row.termReady, aborts: row.aborts, cardStop: !!row.cardStop, toolSeen: !!row.toolSeen, approved: row.approved, backstageShown: row.backstageShown, abortSent: row.abortSent, esc: row.esc, termTail: row.termTail.slice(-160) });
+    if (baseline) {
+      check(`修复前第 ${round} 轮：拆实例请求到了 serve（复现根因）`, row.disposeAtServe > 0, { disposeAtServe: row.disposeAtServe, serveReqs: row.serveReqs });
+      check(`修复前第 ${round} 轮：卡片事件流被切断`, row.recoverStarts > 0, { recoverStarts: row.recoverStarts });
+      log(`修复前第 ${round} 轮：卡片上是否出现结果未知`, { seen: bad.length > 0, first: bad.slice(0, 3), status: row.statusLine });
+    } else {
+      check(`第 ${round} 轮：终端的请求经过 Hub 转发口（停止或拆实例），拆实例请求没有到 serve`, (row.viaGuard || row.disposeBlocked > 0) && row.disposeAtServe === 0,
+        { viaGuard: row.viaGuard, disposeAtServe: row.disposeAtServe, disposeBlocked: row.disposeBlocked, stopKey: row.stopKey || null, termReady: row.termReady, aborts: row.aborts, keys: row.keys,
+          evs: row.events.slice(0, 6).map(e => `${String(e.t).slice(3, 10)} ${String(e.event).replace('tui-dispose-blocked', 'disp').replace(/^tui-/, '')}${e.afterStop ? '*' : ''}`), serveReqs: row.serveReqs });
+      check(`第 ${round} 轮：卡片事件流没断`, row.disconnects === 0 && row.recoverStarts === 0, { disconnects: row.disconnects, recoverStarts: row.recoverStarts, events: row.events });
+      check(`第 ${round} 轮：45 秒内卡片没出现「结果未知 / 结果待核对 / 连接中断」`, !bad.length, bad.slice(0, 3));
+      check(`第 ${round} 轮：这一轮已结束（停止键消失）`, row.stopGone, { status: row.statusLine, tail: row.cardTail.slice(-120) });
+    }
+    const a = 11 + round, b = 13;
+    const t = Date.now();
+    await sendText(sid, `请只回复 ${a} 乘以 ${b} 的结果数字，不要任何其它内容`);
+    const answered = await waitOverlay(sid, new RegExp(`(^|\\D)${a * b}(\\D|$)`), 180000);
+    row.nextAnswered = answered; row.nextMs = Date.now() - t;
+    if (baseline) log(`修复前第 ${round} 轮：停止后下一句`, { answered, ms: row.nextMs });
+    else check(`第 ${round} 轮：停止后下一句照常回答`, answered, { ms: row.nextMs, sentAt: new Date(t).toISOString().slice(11, 19) });
+  }
+  if (!baseline) {
+    // 只记数（这台 CodeAgent 的终端停止时发不发拆实例请求，各版本可能不同）：拦下几次、其中几次紧跟在停止之后。
+    const blocked = serveEvents(t0).filter(e => e.event === 'tui-dispose-blocked');
+    report.disposeSummary = { blocked: blocked.length, afterStop: blocked.filter(e => e.afterStop).length };
+    log('拆实例请求拦截统计', report.disposeSummary);
+  }
+  report.passed = report.checks.every(x => x.ok);
+}
+
 async function main() {
   if (caseName === 'selftest') fs.mkdirSync(out, { recursive: true }); else prepare();
   log('准备完成', { case: caseName });
@@ -1471,6 +1656,7 @@ async function main() {
   else if (caseName === 'multiline') await caseMultiline();
   else if (caseName === 'groupml') await caseGroupMultiline();
   else if (caseName === 'roundtrip') await caseRoundTrip();
+  else if (caseName === 'backstop') await caseBackstop();
   else throw Error('未知用例 ' + caseName);
 }
 

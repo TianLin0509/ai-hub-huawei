@@ -45,11 +45,27 @@ test('Lite 界面：15 秒无可见内容时，「最近一步」进状态行，
   assert.equal(require('../renderer/channel-status').liteStepNotice({ ...session, nativeRuntime: { ...session.nativeRuntime, liteWatch: { phase: 'stuck', since: 0 } } }), '', '可能卡住时不在状态行重复');
 });
 
+// 12-07（卡片断线修复）：工具在跑时不报「可能卡住」，状态行写「正在等 X · 已 N 分 N 秒」；断线后自动接上 / 按会话记录同步也补在状态行。
+test('Lite 界面（12-07）：工具在跑写「正在等 X · 已 N 分 N 秒」进状态行、不报「可能卡住」；断线自动接上 / 按会话记录同步也写在状态行', t => {
+  const { controls } = make();
+  t.after(() => controls.update({ runtimeBackend: 'acp', nativeRuntime: {} }));
+  const notice = require('../renderer/channel-status').liteStepNotice;
+  const session = lite({ liteWatch: { phase: 'tool', since: Date.now() - 190_000, tool: 'TaskOutput', step: 'TaskOutput', turnId: 't' }, liteLink: { state: 'transcript', since: Date.now() - 5000 } });
+  controls.update(session);
+  assert.doesNotMatch(text(controls.element), /可能卡住/, '工具在自己时限内跑着：浮层不出「可能卡住」');
+  assert.match(notice(session), /^正在等后台任务（TaskOutput） · 已 3 分 1\d 秒 · 按会话记录同步进度$/);
+  assert.match(notice(lite({ liteWatch: { phase: 'tool', since: Date.now() - 20_000, tool: 'Bash', step: '', turnId: 't' } })), /^正在等命令（Bash） · 已 2\d 秒$/);
+  const relinked = lite({ liteLink: { state: 'reconnected', since: Date.now() } });
+  assert.match(notice(relinked), /^连接断过一次，已自动接上$/, '没有 liteWatch 时只写接上');
+  assert.doesNotMatch(notice(relinked), /服务端结果未知/);
+  assert.equal(notice(lite({ liteWatch: { phase: 'tool', since: 0, tool: 'Bash' }, cancellation: { status: 'pending', requestedAt: Date.now() } })), '', '正在停止时让给「正在停止」');
+});
+
 test('Lite 界面：90 秒无事件提示「可能卡住」，给「看后台」「停止」，点停止立刻显示正在停止', async t => {
   const { controls, calls } = make();
   t.after(() => controls.update({ runtimeBackend: 'acp', nativeRuntime: {} }));
   controls.update(lite({ liteWatch: { phase: 'stuck', since: Date.now() - 95_000, step: '', turnId: 't' } }));
-  assert.match(text(controls.element), /可能卡住.*9\d 秒没有任何动静/);
+  assert.match(text(controls.element), /可能卡住.*1 分 3\d 秒没有新动静/, '时长写成「1 分 35 秒」');
   const buttons = controls.element.querySelectorAll('button');
   assert.deepEqual(buttons.map(b => b.textContent), ['看后台', '停止', '×'], '一行细条：看后台、停止、×');
   await buttons[0].handlers.click();
@@ -57,6 +73,37 @@ test('Lite 界面：90 秒无事件提示「可能卡住」，给「看后台」
   assert.equal(buttons[1].textContent, '正在停止…', '点下去立刻有变化');
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(calls, ['backstage', ['codex:native-action', 'interrupt']]);
+});
+
+test('Lite 界面 r1 审查：没有后台入口的卡片（会议成员卡）不给点不动的「看后台」；停止照常给', t => {
+  const controls = createCodexNativeControls({ sessionId: 's1', document: doc, invoke: async () => ({ ok: true }) });
+  t.after(() => controls.update({ runtimeBackend: 'acp', nativeRuntime: {} }));
+  controls.update(lite({ liteWatch: { phase: 'tool', since: Date.now() - 5000, tool: 'Bash', step: 'Bash', turnId: 't' } }));
+  assert.ok(!controls.element.querySelectorAll('button').some(b => b.textContent === '看后台'));
+  controls.update(lite({ liteWatch: { phase: 'stuck', since: Date.now() - 100_000, step: 'Read', turnId: 't' } }));
+  const labels = controls.element.querySelectorAll('button').map(b => b.textContent);
+  assert.ok(!labels.includes('看后台'));
+  assert.ok(labels.includes('停止'));
+});
+
+test('Lite 界面 r1 审查：英文界面下「可能卡住」的计时、状态行的工具名和连接状态句都按当前语言取词', t => {
+  const i18n = require('../core/i18n');
+  const before = i18n.getLanguage();
+  i18n.setLanguage('en');
+  t.after(() => i18n.setLanguage(before));
+  const { controls } = make();
+  t.after(() => controls.update({ runtimeBackend: 'acp', nativeRuntime: {} }));
+  controls.update(lite({ liteWatch: { phase: 'stuck', since: Date.now() - 100_000, step: 'Read · C:\\w\\a.ps1', turnId: 't' } }));
+  const row = text(controls.element.children[0]);
+  assert.match(row, /no activity for 1 min 4\d s/, '计时按当前语言取词（细条其余文字由界面翻译层翻）');
+  assert.match(row, /Read · C:\\w\\a\.ps1/, '最近一步原样，路径不翻');
+  const notice = require('../renderer/channel-status').liteStepNotice;
+  assert.match(notice(lite({ liteWatch: { phase: 'tool', since: Date.now() - 5000, tool: 'TaskOutput', step: 'TaskOutput', turnId: 't' } })), /^Waiting for .+ \(TaskOutput\) · \d+ s so far$/);
+  assert.equal(notice(lite({ liteLink: { state: 'reconnected', since: Date.now() } })), 'connection dropped once, reconnected automatically');
+  const whole = notice(lite({ liteWatch: { phase: 'tool', since: Date.now() - 200_000, tool: 'Bash', turnId: 't' }, liteLink: { state: 'transcript', since: Date.now() } }));
+  assert.ok(!/[\u4e00-\u9fff]/.test(whole), '状态行整句没有中文：' + whole);
+  const step = notice(lite({ liteWatch: { phase: 'working', since: Date.now() - 20_000, step: 'Bash · npm test', turnId: 't' }, liteLink: { state: 'reconnected', since: Date.now() } }));
+  assert.match(step, /^Last step: Bash · npm test \(2\d s ago\) · connection dropped once, reconnected automatically$/, '「最近一步」也按当前语言取词：' + step);
 });
 
 test('Lite 界面：子任务归到卡片——几个在跑、各自最近一步', t => {

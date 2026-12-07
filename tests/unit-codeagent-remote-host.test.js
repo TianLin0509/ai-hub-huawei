@@ -257,7 +257,11 @@ test('会话层：远程目录原样给 serve，卡片收发一轮，「后台�
 
   await session.attachTerminal({ cols: 100, rows: 30 });
   const args = terminals[0].options.args;
-  assert.equal(args[args.indexOf('--server-url') + 1], host.url);
+  // 12-07 起「后台」终端经本机转发口连 serve（拦下 TUI 拆实例的请求），转发口指向的仍是这台远程主机的本地转发口。
+  const tuiUrl = args[args.indexOf('--server-url') + 1];
+  assert.match(tuiUrl, /^http:\/\/127\.0\.0\.1:\d+$/);
+  assert.equal(session.tuiGuard.url, tuiUrl);
+  assert.equal(session.tuiGuard.target, new URL(host.url).origin);
   assert.equal(args[args.indexOf('--server-dir') + 1], '/srv/my proj');
   assert.equal(terminals[0].options.cwd, storeDir);
 

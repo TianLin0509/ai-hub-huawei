@@ -49,5 +49,7 @@
   "排队中 · 唤醒后自动发送": "Queued · sends once awake",
   "会话正在唤醒；这句话唤醒完成后按顺序自动发出，不会丢、不会重复发": "The session is waking up; this message is sent in order once it's awake — never lost or sent twice",
   "已结束 {0} 个遗留的后台进程（之前的 Hub 留下、无人使用，最久的已运行 {1}），释放内存": "Ended {0} leftover background processes (left by an earlier Hub and unused; the oldest had run for {1}) to free memory",
-  "这一轮没有输出文字": "No text was output in this turn"
+  "这一轮没有输出文字": "No text was output in this turn",
+  "这一轮被中途停止了。": "This turn was stopped midway.",
+  "这一轮在后台终端里被停止了。": "This turn was stopped in the background terminal."
 }

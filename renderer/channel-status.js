@@ -446,15 +446,43 @@ function nativeStatusNotice(session, { now = Date.now() } = {}) {
   return null;
 }
 
+// CodeAgent-Lite 工具在自己时限内跑着（等后台任务、长命令）时写「正在等 X · 已 N 分 N 秒」，不报「可能卡住」（2026-12-07 卡片断线修复）。
+const LITE_TOOL_LABEL = { TaskOutput: '后台任务', BashOutput: '后台任务', Bash: '命令', Read: '读文件', Grep: '搜索', Glob: '搜索',
+  Edit: '改文件', MultiEdit: '改文件', Write: '写文件', WebFetch: '网页', WebSearch: '搜索网页', Task: '子任务' };
+// 断线后卡片自己恢复了（已自动接上 / 按会话记录同步）：只在状态行补半句，不当报错（同上）。
+const LITE_LINK_NOTE = { reconnected: '连接断过一次，已自动接上', transcript: '按会话记录同步进度' };
+// 时长写成「45 秒 / 2 分 45 秒 / 1 小时 5 分」，按当前语言取词。
+function liteSpan(seconds) {
+  const { t } = require('../core/i18n');
+  if (seconds < 60) return t('{0} 秒', seconds);
+  const minutes = Math.floor(seconds / 60), rest = seconds % 60;
+  if (minutes < 60) return rest ? t('{0} 分 {1} 秒', minutes, rest) : t('{0} 分钟', minutes);
+  return t('{0} 小时 {1} 分', Math.floor(minutes / 60), minutes % 60);
+}
+
 // CodeAgent-Lite 每轮静默 15 秒后的「最近一步」：不再在输入框上方另起一行，并进状态行（2026-12-07）。
-// 「可能卡住」仍在输入框上方给「看后台」「停止」。
+// 「可能卡住」仍在输入框上方给「看后台」「停止」。工具在跑、连接自动恢复这两种状态句也在这里（卡片断线修复），按当前语言取词。
 function liteStepNotice(session, { now = Date.now() } = {}) {
   if (session?.codeagentRunMode !== 'serve') return '';
   const r = session.nativeRuntime || {};
+  if (r.cancellation?.status === 'pending') return '';
+  const { t } = require('../core/i18n');
+  const link = LITE_LINK_NOTE[r.liteLink?.state] ? t(LITE_LINK_NOTE[r.liteLink.state]) : '';
   const watch = r.liteWatch;
-  if (!watch || watch.phase === 'stuck' || r.cancellation?.status === 'pending') return '';
+  if (!watch) return link;
+  if (watch.phase === 'stuck') return '';
   const seconds = Math.max(0, Math.round((now - (Number(watch.since) || now)) / 1000));
-  return watch.step ? `最近一步：${watch.step}（${seconds} 秒前）` : `${seconds} 秒没有新内容`;
+  let text;
+  if (watch.phase === 'tool') {
+    const name = String(watch.tool || '');
+    const tool = LITE_TOOL_LABEL[name] ? t('{0}（{1}）', LITE_TOOL_LABEL[name], name) : (name || t('工具'));
+    text = t('正在等{0}', tool) + ' · ' + t('已 {0}', liteSpan(seconds));
+  } else {
+    // 只取句式再填值：最近一步里夹着命令、路径，不送去翻译（英文界面整句是英文，不和连接状态句中英混排）。
+    const fill = (template, values) => template.replace(/\{(\d)\}/g, (m, i) => String(values[Number(i)] ?? m));
+    text = watch.step ? fill(t('最近一步：{0}（{1} 秒前）'), [watch.step, seconds]) : fill(t('{0} 秒没有新内容'), [seconds]);
+  }
+  return link ? text + ' · ' + link : text;
 }
 
 // 对话流里需要用户决定的卡片（第 3 层）。done 非空时卡片变灰并留一行已处理记录。

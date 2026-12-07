@@ -6407,9 +6407,12 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
   const codexControls = createCodexNativeControls({
     sessionId, invoke: (channel, payload) => ipcRenderer.invoke(channel, payload),
     openExternal: url => shell.openExternal(url),
+    // 输入框上方细条里的「看后台」「在后台终端查看」：和顶栏「后台」按钮一样整屏切到后台终端（2026-12-07 用户：点后台要跳转后台，不要两列并行）。
+    // 左右并排仍可在「后台显示方式」菜单里选。分屏右侧会话的输入栏也挂这一行：__hubOpenBackstage 会先把它切到主区再开后台，
+    // 不能因为它不是主区会话就什么都不做（2026-12-07 审查 P1）。
     openBackstage: async () => {
-      if (activeSessionId !== sessionId) return;
-      await sessionSplit.showBackstage(); syncBackstageButton(); noteBackstageOpen(sessionId);
+      const result = await window.__hubOpenBackstage?.(sessionId);
+      if (!result?.ok) throw new Error('没能切到后台终端，请点顶栏的「后台」');
     },
     // CodeAgent-Lite 排队消息「撤回」：原文放回输入框（已有草稿就接在后面），光标放到末尾。
     restoreDraft: text => {

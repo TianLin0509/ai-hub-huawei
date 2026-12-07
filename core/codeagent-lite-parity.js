@@ -15,6 +15,7 @@ const SWITCHES = Object.freeze({
   slashRoute: '斜杠命令分流：/compact /context /effort /help 在卡片里办，终端专用命令自动开后台终端代输入，拼错拦下',
   effort: '思考强度按会话所选档位传给 serve（thinking_config）',
   contextUsage: '每轮结束读 serve 的上下文用量，卡片状态行显示百分比',
+  tuiDisposeGuard: '后台终端（CodeAgent TUI）经本机转发口连 serve，拦下它拆实例的请求，卡片事件流不被切断',
 });
 
 function normalizeLiteParity(raw) {

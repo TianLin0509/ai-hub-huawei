@@ -257,7 +257,9 @@ test('R-03：仅事件流断线不清当前轮次，重连后的最终输出完�
   const terminal = await session.attachTerminal({});
   assert.equal(terminal.ok, true);
   serve.crash();
-  await until(() => notices.some(text => text.includes('已自动接上')), '自动恢复', 5000);
+  // 12-07 起「已自动接上」只写在状态行（runtime.liteLink），不再当报错弹出。
+  await until(() => session.runtime.liteLink?.state === 'reconnected', '自动恢复', 5000);
+  assert.ok(notices.every(text => !text.includes('已自动接上')), '不再当报错弹出');
   assert.equal(session.runtime.connection, 'connected');
   assert.equal(session.active, active);
   assert.equal(session.client, client);
@@ -307,7 +309,8 @@ test('历史消息和旧错误不能结算恢复中的新轮次', async t => {
   await session.send('新一轮');
   const previousStream = session.client.sse;
   serve.crash();
-  await until(() => session.client.sse && session.client.sse !== previousStream, '恢复仍在执行的新一轮', 10000);
+  // 等假 serve 那头也登记上新订阅再发事件：只看客户端换了连接，机器忙时事件会先于订阅到达而丢掉（12-07 并发压测 16 次里 3 次，改前就有）。
+  await until(() => session.client.sse && session.client.sse !== previousStream && serve.streams.size, '恢复仍在执行的新一轮', 10000);
   assert.ok(session.active);
   assert.equal(lastTurn(session).status, 'inProgress');
   serve.reply('新轮前缀与结果', 'new'); serve.idle();
@@ -635,7 +638,7 @@ test('R-07：晚 attach、保温重接和关闭后重开均注册真实 bypass �
 test('未知轮次提供可点击的后台查看入口，默认用户不出现入口', async () => {
   const { createCodexNativeControls } = require('../renderer/codex-native-controls');
   class Element {
-    constructor(tag) { this.tag = tag; this.children = []; this.handlers = {}; }
+    constructor(tag) { this.tag = tag; this.children = []; this.handlers = {}; this.dataset = {}; }
     setAttribute() {}
     append(...children) { for (const c of children) { c.parent = this; this.children.push(c); } }
     insertBefore(child, next) { child.parent = this; const i = this.children.indexOf(next); this.children.splice(i < 0 ? this.children.length : i, 0, child); }
@@ -703,8 +706,8 @@ function transcriptFixture(t, serve, cwd) {
 const userRow = (text, extra = {}) => ({ type: 'user', uuid: 'u-' + text, message: { role: 'user', content: text }, ...extra });
 const answerRow = (text, stop = 'end_turn', extra = {}) => ({ type: 'assistant', uuid: 'a-' + text.slice(0, 8),
   message: { id: 'm-' + text.slice(0, 8), role: 'assistant', model: 'deepseek-v4.1-flash-1017', content: [{ type: 'text', text }], stop_reason: stop }, ...extra });
-async function gapSetup(t) {
-  const ctx = await setup(t);
+async function gapSetup(t, extra = {}) {
+  const ctx = await setup(t, extra);
   const notices = [], cleared = [];
   ctx.session.on('action-error', message => notices.push(message));
   ctx.session.on('action-error-cleared', message => cleared.push(message));
@@ -718,7 +721,8 @@ test('R61：断线空档里答完、终态丢失：按会话记录补齐正文�
   const { serve, session, notices, cleared, transcript } = await gapSetup(t);
   serve.onPrompt = () => { serve.busy(); serve.reply('前半段'); setTimeout(() => serve.crash(), 10); };
   await session.send('断线任务').catch(() => {});
-  await until(() => notices.includes(RECONNECTED_NOTICE), '自动接上');
+  await until(() => session.runtime.liteLink?.state === 'reconnected', '自动接上');
+  assert.ok(!notices.includes(RECONNECTED_NOTICE), '已自动接上只写状态行，不当报错弹出');
   assert.equal(lastTurn(session).status, 'inProgress');
   // 空档里 serve 写完了回答（会话记录里有），事件流上什么都没再来。
   transcript.write([userRow('断线任务'), answerRow('前半段，后半段也写完了。')]);
@@ -726,7 +730,7 @@ test('R61：断线空档里答完、终态丢失：按会话记录补齐正文�
   assert.equal(lastTurn(session).status, 'completed');
   assert.equal(agentText(session), '前半段，后半段也写完了。', '断开期间丢的正文补在原来那段后面，不重复');
   assert.notEqual(session.runtime.submission.status, 'unknown');
-  assert.ok(cleared.includes(RECONNECTED_NOTICE), '答完后收起断线提示');
+  assert.equal(session.runtime.liteLink ?? null, null, '答完后收起断线提示');
   assert.equal(serve.promptCount, 1, '不自动重发');
   serve.onPrompt = () => { serve.busy(); serve.reply('下一轮正常'); serve.idle(); };
   await session.send('继续');
@@ -778,6 +782,9 @@ test('R61：事件流正常在出字时不按会话记录抢先收尾', async t 
   serve.crash();
   await until(() => session.client.sse && session.client.sse !== previous && serve.streams.size, '重订');
   serve.reply('第一段，第二段'); // 重订后的事件流在送内容
+  // 先等这条出字真的到了卡片再写会话记录：否则机器忙时 20 毫秒一次的记录核对可能抢在出字之前读到终态，
+  // 那测的就成了「事件流没在送内容」的情形（12-07 并发跑时偶发，修复前后的代码都是这条时序）。
+  await until(() => agentText(session) === '第一段，第二段', '重订后的出字先到');
   transcript.write([userRow('正常任务'), answerRow('第一段，第二段，第三段')]);
   await wait(150);
   assert.equal(lastTurn(session).status, 'inProgress');
@@ -794,7 +801,8 @@ test('R61：会话记录判定：一条回答拆成多行时收齐正文块；ma
     { type: 'assistant', uuid: 'x2', message: { id: 'm1', content: [{ type: 'text', text: '第一块' }], stop_reason: null } },
     { type: 'assistant', uuid: 'x3', message: { id: 'm1', content: [{ type: 'text', text: '第二块' }], stop_reason: 'end_turn' } },
   ].map(row => JSON.stringify(row));
-  assert.deepEqual(transcriptTurnOutcome(rows, { startedAt: at, promptText: '问题 A' }), { status: 'completed', id: 'x3', stopReason: 'end_turn', blocks: ['第一块', '第二块'] });
+  // 回答是最后一行：先记下（tentative），下一次核对记录没变才收尾（2026-12-07 审查 r2：Stop hook 可能还在跑）
+  assert.deepEqual(transcriptTurnOutcome(rows, { startedAt: at, promptText: '问题 A' }), { status: 'completed', id: 'x3', stopReason: 'end_turn', blocks: ['第一块', '第二块'], tentative: true });
   assert.equal(transcriptTurnOutcome(rows, { startedAt: at, promptText: '别的问题' }), null, '正文对不上不认');
   const cut = [rows[0], JSON.stringify({ type: 'assistant', uuid: 'y', message: { id: 'm2', content: [{ type: 'text', text: '太长被截断' }], stop_reason: 'max_tokens' } })];
   assert.equal(transcriptTurnOutcome(cut, { startedAt: at, promptText: '问题 A' }).stopReason, 'max_tokens');
@@ -1016,20 +1024,36 @@ test('Lite 补齐：「已核对，继续」一并发出被暂停的排队消息
   assert.equal(agentText(session), '第二句的回答');
 });
 
-test('Lite 补齐：无可见内容显示正在工作 + 最近一步，无事件提示可能卡住，答完收起', async t => {
+test('Lite 补齐：无可见内容显示正在工作，没有工具在跑又无事件才提示可能卡住，答完收起', async t => {
   const { serve, session } = await setup(t, { liteWorkingMs: 40, liteStuckMs: 150, liteWatchTickMs: 10 });
-  serve.onPrompt = () => { serve.busy(); serve.send('message.part.updated', { part: { id: 'prt_t', messageID: 'msg_1', type: 'tool', tool: 'Bash', callID: 'c-1', state: { status: 'running', input: { command: 'npm test' } } } }); };
-  await session.send('跑测试');
-  const working = await until(() => session.runtime.liteWatch?.phase === 'working' && session.runtime.liteWatch, '正在工作');
-  assert.match(working.step, /npm test/);
+  serve.onPrompt = () => { serve.busy(); };
+  await session.send('想一想');
+  await until(() => session.runtime.liteWatch?.phase === 'working' && session.runtime.liteWatch, '正在工作');
   const stuck = await until(() => session.runtime.liteWatch?.phase === 'stuck' && session.runtime.liteWatch, '可能卡住');
   assert.ok(stuck.since > 0);
-  serve.reply('测试通过');
+  serve.reply('想好了');
   await until(() => !session.runtime.liteWatch, '有新内容就收起');
   serve.idle();
   await until(() => session.runtime.state === 'completed', '收尾');
   await wait(30);
   assert.equal(session.runtime.liteWatch ?? null, null);
+});
+
+test('Lite 补齐（12-07）：工具在跑且没超出它自己的时限时写「正在等 X」，不报可能卡住；超出时限仍没动静才报', async t => {
+  const { serve, session } = await setup(t, { liteWorkingMs: 40, liteStuckMs: 150, liteWatchTickMs: 10, liteToolGraceMs: 200 });
+  serve.onPrompt = () => { serve.busy(); serve.send('message.part.updated', { part: { id: 'prt_t', messageID: 'msg_1', type: 'tool', tool: 'TaskOutput', callID: 'c-1', state: { status: 'running', input: { task_id: 'b1', block: true, timeout: 1000 } } } }); };
+  await session.send('等后台任务');
+  const waiting = await until(() => session.runtime.liteWatch?.phase === 'tool' && session.runtime.liteWatch, '正在等工具');
+  assert.equal(waiting.tool, 'TaskOutput');
+  await wait(400);
+  assert.equal(session.runtime.liteWatch?.phase, 'tool', '工具时限（1 秒 + 余量）内不报可能卡住');
+  const stuck = await until(() => session.runtime.liteWatch?.phase === 'stuck' && session.runtime.liteWatch, '超出时限才报可能卡住', 5000);
+  assert.equal(stuck.tool, 'TaskOutput');
+  serve.send('message.part.updated', { part: { id: 'prt_t', messageID: 'msg_1', type: 'tool', tool: 'TaskOutput', callID: 'c-1', state: { status: 'completed', input: { task_id: 'b1' }, output: 'done' } } });
+  serve.reply('任务结束');
+  await until(() => !session.runtime.liteWatch, '有新内容就收起');
+  serve.idle();
+  await until(() => session.runtime.state === 'completed', '收尾');
 });
 
 test('Lite 补齐：沉默提示可用退路关掉', async t => {
@@ -1448,4 +1472,531 @@ test('统计行用量：serve 没报 tokens 或全为 0 时，本轮不记用量
   await until(() => session.runtime.state === 'completed', '本轮完成');
   assert.equal(lastTurn(session).hubUsage, undefined);
   assert.equal(session.readTranscript().find(c => c.role === 'assistant').usage, undefined);
+});
+
+// ---- 2026-12-07 黄区实证：后台终端拆实例 → 卡片事件流断 → 30 秒后误报「结果未知」、续跑轮永远「进行中」 ----
+const endMark = () => ({ type: 'system', subtype: 'stop_hook_summary' });
+const toolUseRow = (id, name, input = {}) => ({ type: 'assistant', uuid: 'a-' + id, message: { id: 'm-' + id, role: 'assistant', content: [{ type: 'tool_use', id, name, input }], stop_reason: 'tool_use' } });
+
+const toolResultRow = id => ({ type: 'user', uuid: 'u-r-' + id, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: 'ok' }] } });
+const interruptRow = () => ({ type: 'user', uuid: 'u-int-' + Math.random().toString(36).slice(2, 6), isMeta: true, message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user for tool use]' }] } });
+
+test('12-07：断线后会话记录还在长：过了断线计时也不判「结果不明」，之后按记录收尾', async t => {
+  const { serve, session, transcript } = await gapSetup(t);
+  session.client.recoveryResultMs = 200;
+  serve.onPrompt = () => { serve.busy(); serve.reply('先看看'); transcript.write([userRow('长任务A')]); setTimeout(() => serve.crash(), 10); };
+  await session.send('长任务A').catch(() => {});
+  await until(() => session.runtime.liteLink, '自动接上');
+  // 断线之后这一轮还在往会话记录里写（每 50 毫秒一组，工具都已有结果，比断线计时 200 毫秒密）
+  for (let i = 0; i < 8; i++) { transcript.write([toolUseRow('g' + i, 'Read', { file_path: 'a' + i }), toolResultRow('g' + i)]); await wait(50); }
+  assert.notEqual(session.runtime.submission.status, 'unknown', '断线后会话记录还在长：这一轮还在跑，不误报结果未知');
+  assert.equal(lastTurn(session).status, 'inProgress');
+  transcript.write([answerRow('先看看，做完了。'), endMark()]);
+  await until(() => session.runtime.state === 'completed', '按会话记录收尾');
+  assert.equal(agentText(session), '先看看，做完了。');
+  assert.equal(session.runtime.liteLink ?? null, null, '答完收起「已自动接上」');
+});
+
+// 审查 r1（2026-12-07）：只凭断线前写下的旧记录不撤计时；中断行是这一轮的终点；接管的一轮不认上一轮的同文提问；终端起不来时关掉转发口。
+test('r1 审查：断线后会话记录没再长、也没有在跑的工具：断线计时照旧，到点判「结果不明」', async t => {
+  const { serve, session, transcript } = await gapSetup(t);
+  serve.onPrompt = () => { serve.busy(); serve.reply('开个头'); transcript.write([userRow('只有提问')]); setTimeout(() => serve.crash(), 10); };
+  await session.send('只有提问').catch(() => {});
+  await until(() => session.runtime.submission.status === 'unknown', '没有新证据：照旧判结果不明', 3000);
+  assert.equal(lastTurn(session).status, 'inProgress', '结果不明不等于结束');
+});
+
+test('r1 审查：断线前开始的工具还在自己的时限内（阻塞等后台任务）：会话记录不长也不判结果不明；过了时限照旧判', async t => {
+  const { serve, session, transcript } = await gapSetup(t);
+  session.client.recoveryResultMs = 300; // 记录核对 20 毫秒一次：计时窗口里能核对十几次，机器忙时也不抢跑
+  serve.onPrompt = () => { serve.busy(); transcript.write([userRow('等后台任务'), toolUseRow('tw', 'TaskOutput', { task_id: 'b1', block: true, timeout: 600000 })]); setTimeout(() => serve.crash(), 10); };
+  await session.send('等后台任务').catch(() => {});
+  await until(() => session.runtime.liteLink, '自动接上');
+  await wait(400);
+  assert.notEqual(session.runtime.submission.status, 'unknown', '工具还在它的时限内：不误报结果未知');
+  transcript.write([toolResultRow('tw'), answerRow('后台任务做完了。'), endMark()]);
+  await until(() => session.runtime.state === 'completed', '按会话记录收尾');
+
+  const old = new Date(Date.now() - 12 * 60_000).toISOString();
+  serve.onPrompt = () => { serve.busy(); transcript.write([userRow('过时的工具'), toolUseRow('to', 'Bash', { command: 'scan' })].map((row, i) => (i ? { ...row, timestamp: old } : row))); setTimeout(() => serve.crash(), 10); };
+  await session.send('过时的工具').catch(() => {});
+  await until(() => session.runtime.submission.status === 'unknown', '工具早过了默认 10 分钟加 1 分钟宽限：照旧判结果不明', 3000);
+});
+
+test('r1 审查：断线后会话记录里本轮被中断（收不到 serve 的空闲）：按「已中断」收尾，下一句照常能发', async t => {
+  const { serve, session, transcript } = await gapSetup(t);
+  serve.onPrompt = () => { serve.busy(); serve.reply('开始扫'); setTimeout(() => serve.crash(), 10); };
+  await session.send('会被终端停下').catch(() => {});
+  await until(() => session.runtime.liteLink, '自动接上');
+  transcript.write([userRow('会被终端停下'), toolUseRow('ti', 'Bash', { command: 'ping -n 100 127.0.0.1' }), toolResultRow('ti'), interruptRow()]);
+  await until(() => lastTurn(session).status !== 'inProgress', '按会话记录收尾');
+  assert.equal(lastTurn(session).status, 'interrupted');
+  assert.notEqual(session.runtime.submission.status, 'unknown');
+  serve.onPrompt = () => { serve.busy(); serve.reply('下一句照常'); serve.idle(); };
+  await session.send('下一句');
+  await until(() => agentText(session) === '下一句照常' && session.runtime.state === 'completed', '下一句照常');
+});
+
+test('r1 审查：会话记录判定：本轮开始后出现中断行就是终点；中断之后的续跑不算进这一轮', () => {
+  const at = Date.now();
+  const iso = ms => new Date(ms).toISOString();
+  const rows = [
+    { type: 'user', timestamp: iso(at), message: { content: '扫一下' } },
+    { type: 'assistant', uuid: 'x1', timestamp: iso(at + 10), message: { id: 'm1', content: [{ type: 'tool_use', id: 'k1', name: 'Bash', input: {} }], stop_reason: 'tool_use' } },
+    { type: 'user', uuid: 'i1', isMeta: true, timestamp: iso(at + 20), message: { content: [{ type: 'text', text: '[Request interrupted by user]' }] } },
+    { type: 'user', timestamp: iso(at + 30), message: { content: '<task-notification><task-id>b9</task-id></task-notification>' } },
+    { type: 'assistant', uuid: 'x2', timestamp: iso(at + 40), message: { id: 'm2', content: [{ type: 'text', text: '续跑的回答' }], stop_reason: 'end_turn' } },
+  ].map(row => JSON.stringify(row));
+  assert.deepEqual(transcriptTurnOutcome(rows, { startedAt: at, promptText: '扫一下' }), { status: 'interrupted', id: 'i1' });
+  // 答完之后用户又按了一下停止：先答完的为准
+  const done = [rows[0], JSON.stringify({ type: 'assistant', uuid: 'x3', timestamp: iso(at + 10), message: { id: 'm3', content: [{ type: 'text', text: '答完了' }], stop_reason: 'end_turn' } }),
+    JSON.stringify({ type: 'system', subtype: 'stop_hook_summary' }), rows[2]];
+  assert.equal(transcriptTurnOutcome(done, { startedAt: at, promptText: '扫一下' }).status, 'completed');
+});
+
+for (const withCreated of [true, false]) {
+  test(`r1 审查：接管的一轮，上一轮刚答完同一句、本轮提问还没落盘：不拿上一轮的回答收尾（${withCreated ? '按 serve 给的创建时间' : 'serve 没给创建时间'}）`, async t => {
+    const { serve, session, transcript } = await gapSetup(t);
+    const prev = Date.now() - 8000;
+    transcript.write([userRow('继续', { timestamp: new Date(prev).toISOString() }), answerRow('上一轮的回答', 'end_turn', { timestamp: new Date(prev + 500).toISOString() }),
+      { ...endMark(), timestamp: new Date(prev + 600).toISOString() }]);
+    serve.busy();
+    serve.send('message.updated', { info: { id: 'u-now', role: 'user', ...(withCreated ? { time: { created: Date.now() } } : {}), payload: { message: { content: '继续' } } } });
+    await until(() => session.active, '接管终端里发的这一句');
+    serve.crash();
+    await until(() => session.runtime.liteLink, '自动接上');
+    await wait(150);
+    assert.equal(lastTurn(session)?.status ?? 'inProgress', 'inProgress', '没拿上一轮的回答收尾');
+    assert.notEqual(agentText(session), '上一轮的回答');
+    transcript.write([userRow('继续'), answerRow('这一轮的回答'), endMark()]);
+    await until(() => session.runtime.state === 'completed', '本轮落盘后按记录收尾');
+    assert.equal(agentText(session), '这一轮的回答');
+  });
+}
+
+test('r1 审查：会话记录判定：中断写在普通行或工具结果里也认；「答完」标记后紧跟 Stop hook 反馈不算终点；turn_duration 也算「答完」标记', () => {
+  const at = Date.now();
+  const iso = ms => new Date(ms).toISOString();
+  const ask = JSON.stringify({ type: 'user', timestamp: iso(at), message: { content: '跑一下' } });
+  const use = JSON.stringify({ type: 'assistant', uuid: 'u1', timestamp: iso(at + 5), message: { id: 'm1', content: [{ type: 'tool_use', id: 'k1', name: 'Bash', input: {} }], stop_reason: 'tool_use' } });
+  const plain = JSON.stringify({ type: 'user', uuid: 'p1', timestamp: iso(at + 9), message: { content: '[Request interrupted by user]' } });
+  assert.equal(transcriptTurnOutcome([ask, use, plain], { startedAt: at, promptText: '跑一下' }).status, 'interrupted', '普通行写的中断');
+  const inResult = JSON.stringify({ type: 'user', uuid: 'r1', timestamp: iso(at + 9), message: { content: [{ type: 'tool_result', tool_use_id: 'k1', content: '[Request interrupted by user for tool use]', is_error: true }] } });
+  assert.equal(transcriptTurnOutcome([ask, use, inResult], { startedAt: at, promptText: '跑一下' }).status, 'interrupted', '工具结果里写的中断');
+  const draft = JSON.stringify({ type: 'assistant', uuid: 'd1', timestamp: iso(at + 10), message: { id: 'md', content: [{ type: 'text', text: '初稿' }], stop_reason: 'end_turn' } });
+  const summary = JSON.stringify({ type: 'system', subtype: 'stop_hook_summary', timestamp: iso(at + 11) });
+  const feedback = JSON.stringify({ type: 'user', uuid: 'f1', isMeta: true, timestamp: iso(at + 12), message: { content: 'Stop hook feedback:\n还没跑测试' } });
+  const final = JSON.stringify({ type: 'assistant', uuid: 'd2', timestamp: iso(at + 20), message: { id: 'mf', content: [{ type: 'text', text: '测试也跑完了' }], stop_reason: 'end_turn' } });
+  const duration = JSON.stringify({ type: 'system', subtype: 'turn_duration', timestamp: iso(at + 21) });
+  assert.equal(transcriptTurnOutcome([ask, draft, summary, feedback], { startedAt: at, promptText: '跑一下' }).status, 'running', 'Stop hook 拦下了结束：初稿不算答完');
+  const done = transcriptTurnOutcome([ask, draft, summary, feedback, final, duration], { startedAt: at, promptText: '跑一下' });
+  assert.equal(done.status, 'completed');
+  assert.deepEqual(done.blocks, ['测试也跑完了']);
+});
+
+test('r1 审查：按会话记录跟进了一阵、实时内容又来了：状态行换回「已自动接上」，「正在等 X」不再沿用记录里的旧工具', async t => {
+  const { serve, session, transcript } = await gapSetup(t, { liteWorkingMs: 40, liteStuckMs: 5000, liteWatchTickMs: 10 });
+  session.client.recoveryResultMs = 2000;
+  serve.onPrompt = () => { serve.busy(); transcript.write([userRow('先等后台')]); setTimeout(() => serve.crash(), 10); };
+  await session.send('先等后台').catch(() => {});
+  await until(() => session.runtime.liteLink, '自动接上');
+  transcript.write([toolUseRow('tq', 'TaskOutput', { task_id: 'b1', block: true, timeout: 600000 })]);
+  await until(() => session.runtime.liteLink?.state === 'transcript' && session.runtime.liteWatch?.tool === 'TaskOutput', '按会话记录写正在等');
+  serve.reply('后台跑完了，接着写');
+  await until(() => session.runtime.liteLink?.state === 'reconnected', '实时内容又来了：换回已自动接上');
+  assert.equal(session.liteActivity.transcriptTool, null, '不再沿用会话记录里的旧工具');
+  serve.idle();
+  await until(() => session.runtime.state === 'completed', '收尾');
+});
+
+test('r1b 审查：会话记录判定——回答后紧跟后台任务通知（缺「答完」标记）就是终点；接管轮的短句不按包含命中通知 XML；只读发出后那段时正序找起点', () => {
+  const at = Date.now();
+  const iso = ms => new Date(ms).toISOString();
+  const row = obj => JSON.stringify(obj);
+  // ① 缺 stop_hook_summary：本轮回答之后紧跟通知续跑，不能越过去拿续跑的回答
+  const rows = [
+    row({ type: 'user', timestamp: iso(at), message: { content: '整理结果' } }),
+    row({ type: 'assistant', uuid: 'a1', timestamp: iso(at + 5), message: { id: 'm1', content: [{ type: 'text', text: '本轮的回答' }], stop_reason: 'end_turn' } }),
+    row({ type: 'user', timestamp: iso(at + 9), message: { content: '<task-notification><task-id>b1</task-id><status>completed</status></task-notification>' } }),
+    row({ type: 'assistant', uuid: 'a2', timestamp: iso(at + 20), message: { id: 'm2', content: [{ type: 'text', text: '续跑的回答' }], stop_reason: 'end_turn' } }),
+  ];
+  assert.deepEqual(transcriptTurnOutcome(rows, { startedAt: at, promptText: '整理结果' }).blocks, ['本轮的回答']);
+  // ② 接管轮正文是短句「1」：通知 XML 里有「1」也不算对上
+  const note = [row({ type: 'user', timestamp: iso(at + 1), message: { content: '<task-notification><task-id>1</task-id></task-notification>' } }),
+    row({ type: 'assistant', uuid: 'a3', timestamp: iso(at + 3), message: { id: 'm3', content: [{ type: 'text', text: '通知那一轮' }], stop_reason: 'end_turn' } })];
+  assert.equal(transcriptTurnOutcome(note, { startedAt: at, promptText: '1', adopted: true }), null);
+  // ③ 只读了发出之后新写的那段：断线期间终端里又发了一句，起点仍是本轮提问
+  const fresh = [
+    row({ type: 'user', timestamp: iso(at + 1), message: { content: '本轮提问' } }),
+    row({ type: 'assistant', uuid: 'a4', timestamp: iso(at + 4), message: { id: 'm4', content: [{ type: 'text', text: '本轮答完' }], stop_reason: 'end_turn' } }),
+    row({ type: 'system', subtype: 'stop_hook_summary', timestamp: iso(at + 5) }),
+    row({ type: 'user', timestamp: iso(at + 8), message: { content: '终端里又问了一句' } }),
+  ];
+  assert.equal(transcriptTurnOutcome(fresh, { startedAt: at, promptText: '本轮提问' }), null, '不正序找时只认最后一条提问，对不上');
+  assert.deepEqual(transcriptTurnOutcome(fresh, { startedAt: at, promptText: '本轮提问', forward: true }).blocks, ['本轮答完']);
+});
+
+test('r1b 审查：断线重订后只来了状态事件（不是本轮在推进）：不撤断线计时，到点照旧判结果不明', async t => {
+  const { serve, session } = await setup(t);
+  session.client.recoveryResultMs = 150;
+  serve.onPrompt = () => { serve.busy(); serve.reply('开个头'); setTimeout(() => serve.crash(), 10); };
+  await session.send('只来状态').catch(() => {});
+  await until(() => session.runtime.liteLink?.state === 'reconnected' && serve.streams.size, '自动接上');
+  serve.send('session.status', { status: { type: 'retry', attempt: 1 } });
+  await until(() => session.runtime.submission.status === 'unknown', '状态事件不算本轮还活着', 3000);
+});
+
+test('r1b 审查：serve 只报空闲、记录里还认不出终点：刚在后台终端按过停止且有工具停在进行中，即使已有正文也按已中断收尾', async t => {
+  const { serve, session } = await setup(t);
+  serve.onPrompt = () => {
+    serve.busy();
+    serve.reply('先说两句');
+    serve.send('message.part.updated', { part: { id: 'prt_t', messageID: 'msg_1', type: 'tool', tool: 'Bash', callID: 'c-ab', state: { status: 'running', input: { command: 'scan' } } } });
+    session.tuiAbortAt = Date.now() + 5;
+    setTimeout(() => serve.idle(), 20);
+  };
+  await session.send('有正文也被停').catch(() => {});
+  await until(() => lastTurn(session).status !== 'inProgress', '收尾');
+  assert.equal(lastTurn(session).status, 'interrupted');
+  assert.match(String(lastTurn(session).error || ''), /后台终端/);
+});
+
+test('r3 审查：中断标记只认整句——工具输出碰巧以「[Request interrupted」开头（不是报错）不算中断；报错的工具结果整句是中断标记才算', () => {
+  const at = Date.now();
+  const iso = ms => new Date(ms).toISOString();
+  const row = obj => JSON.stringify(obj);
+  const ask = row({ type: 'user', timestamp: iso(at), message: { content: '查一下记录' } });
+  const use = row({ type: 'assistant', uuid: 'g1', timestamp: iso(at + 3), message: { id: 'mg', content: [{ type: 'tool_use', id: 'kg', name: 'Bash', input: { command: 'grep -o ...' } }], stop_reason: 'tool_use' } });
+  const grepOut = row({ type: 'user', uuid: 'go', timestamp: iso(at + 5), message: { content: [{ type: 'tool_result', tool_use_id: 'kg', content: '[Request interrupted by user]\n[Request interrupted by user for tool use]' }] } });
+  const answer = row({ type: 'assistant', uuid: 'ga', timestamp: iso(at + 8), message: { id: 'mga', content: [{ type: 'text', text: '记录里有两处中断' }], stop_reason: 'end_turn' } });
+  const mark = row({ type: 'system', subtype: 'stop_hook_summary', timestamp: iso(at + 9) });
+  assert.equal(transcriptTurnOutcome([ask, use, grepOut, answer, mark], { startedAt: at, promptText: '查一下记录' }).status, 'completed');
+  const notError = row({ type: 'user', uuid: 'ne', timestamp: iso(at + 5), message: { content: [{ type: 'tool_result', tool_use_id: 'kg', content: '[Request interrupted by user for tool use]' }] } });
+  assert.equal(transcriptTurnOutcome([ask, use, notError], { startedAt: at, promptText: '查一下记录' }).status, 'running', '不是报错的工具结果不认');
+  const isError = row({ type: 'user', uuid: 'ie', timestamp: iso(at + 5), message: { content: [{ type: 'tool_result', tool_use_id: 'kg', is_error: true, content: '[Request interrupted by user for tool use]' }] } });
+  assert.equal(transcriptTurnOutcome([ask, use, isError], { startedAt: at, promptText: '查一下记录' }).status, 'interrupted');
+});
+
+test('r3 审查：按「最后一行」认出的终点先记下，下一次核对记录没变才收尾——Stop hook 反馈接着写进来时拿最终回答', async t => {
+  const { serve, session, transcript } = await gapSetup(t);
+  session.client.transcriptPollMs = 60_000; // 不自动轮询，下面手动一次次核对
+  serve.onPrompt = () => { serve.busy(); setTimeout(() => serve.crash(), 10); };
+  await session.send('跑测试再答').catch(() => {});
+  await until(() => session.runtime.liteLink, '自动接上');
+  const check = () => session.client.reconcileNow();
+  transcript.write([userRow('跑测试再答'), answerRow('初稿')]);
+  assert.equal(await check(), false, '第一次看到「最后一行」：先不收尾');
+  transcript.write([endMark(), { type: 'user', uuid: 'u-hook', message: { role: 'user', content: 'Stop hook feedback:\n还没跑测试' } }]);
+  assert.equal(await check(), false, 'Stop hook 拦下了：接着等');
+  transcript.write([answerRow('测试跑完了，结论如下'), endMark()]);
+  assert.equal(await check(), false);
+  assert.equal(await check(), true, '记录过了一个核对周期没变：收尾');
+  await until(() => !session.active, '收尾');
+  assert.match(agentText(session), /测试跑完了，结论如下$/);
+  assert.ok(!/初稿$/.test(agentText(session)));
+});
+
+test('Antigravity 复核 P1-1：等文件信息的空档里事件流又送来本轮内容、或等的那一轮已换掉，都不按旧草稿收尾', async t => {
+  const { serve, session, transcript } = await gapSetup(t);
+  const client = session.client;
+  client.transcriptPollMs = 60_000; // 不自动轮询，下面手动核对
+  serve.onPrompt = () => { serve.busy(); setTimeout(() => serve.crash(), 10); };
+  await session.send('跑测试再答').catch(() => {});
+  await until(() => session.runtime.liteLink, '自动接上');
+  transcript.write([userRow('跑测试再答'), answerRow('初稿')]);
+  assert.equal(await client.reconcileNow(), false, '先记下「最后一行」草稿');
+  const fsp = require('node:fs').promises;
+  const realStat = fsp.stat;
+  t.after(() => { fsp.stat = realStat; });
+  fsp.stat = async (...args) => { const st = await realStat(...args); if (client.pending) client.pending.lastLiveAt = Date.now(); return st; };
+  assert.equal(await client.reconcileNow(), false, '事件流又在送本轮内容：终态从事件流来，不按旧草稿收尾');
+  assert.ok(session.active, '这一轮没被提前结束');
+  fsp.stat = realStat;
+  client.pending.lastLiveAt = 0;
+  transcript.write([answerRow('第二版草稿')]);
+  assert.equal(await client.reconcileNow(), false, '记下新的草稿');
+  const mine = client.pending;
+  fsp.stat = async (...args) => { const st = await realStat(...args); client.pending = { ...mine }; return st; };
+  const settled = await client.reconcileNow();
+  fsp.stat = realStat;
+  client.pending = mine;
+  assert.equal(settled, false, '等的那一轮已换掉：不收尾，不把旧回答写进新一轮');
+  assert.ok(session.active);
+  assert.ok(!/第二版草稿$/.test(agentText(session)), '旧草稿没被写进来');
+});
+
+test('Antigravity 复核 P1-2：不带 isMeta 的 Stop hook 反馈行、不含 by user 的中断行都不算提问——接管轮、恢复时照样找到本轮起点', () => {
+  const at = Date.now();
+  const iso = ms => new Date(ms).toISOString();
+  const row = obj => JSON.stringify(obj);
+  const ask = row({ type: 'user', timestamp: iso(at), message: { content: '修一下登录' } });
+  const draft = row({ type: 'assistant', uuid: 'd1', timestamp: iso(at + 3), message: { id: 'md1', content: [{ type: 'text', text: '初稿' }], stop_reason: 'end_turn' } });
+  const summary = row({ type: 'system', subtype: 'stop_hook_summary', timestamp: iso(at + 4) });
+  const hook = row({ type: 'user', uuid: 'h1', timestamp: iso(at + 5), message: { content: 'Stop hook feedback:\n还没跑测试' } });
+  const final = row({ type: 'assistant', uuid: 'f1', timestamp: iso(at + 9), message: { id: 'mf1', content: [{ type: 'text', text: '测试跑完了' }], stop_reason: 'end_turn' } });
+  const mark = row({ type: 'system', subtype: 'stop_hook_summary', timestamp: iso(at + 10) });
+  const lines = [ask, draft, summary, hook, final, mark];
+  for (const opts of [{ adopted: true }, {}]) {
+    const out = transcriptTurnOutcome(lines, { startedAt: at, promptText: '修一下登录', ...opts });
+    assert.equal(out?.status, 'completed', '起点认得出、按最终回答收尾：' + JSON.stringify(opts));
+  }
+  const toolUse = row({ type: 'assistant', uuid: 't1', timestamp: iso(at + 3), message: { id: 'mt1', content: [{ type: 'tool_use', id: 'k1', name: 'Bash', input: { command: 'make' } }], stop_reason: 'tool_use' } });
+  const cut = row({ type: 'user', uuid: 'c1', timestamp: iso(at + 6), message: { content: '[Request interrupted for tool use]' } });
+  for (const opts of [{ adopted: true }, {}]) {
+    assert.equal(transcriptTurnOutcome([ask, toolUse, cut], { startedAt: at, promptText: '修一下登录', ...opts })?.status, 'interrupted', '中断行不挡起点：' + JSON.stringify(opts));
+  }
+});
+
+test('r3 审查：判定不再是「进行中」（遇到下一轮提问认不出）后不再按旧工具顺延断线计时', async t => {
+  const { serve, session, transcript } = await gapSetup(t);
+  session.client.recoveryResultMs = 300;
+  serve.onPrompt = () => { serve.busy(); setTimeout(() => serve.crash(), 10); };
+  await session.send('轮 A').catch(() => {});
+  await until(() => session.runtime.liteLink, '自动接上');
+  transcript.write([userRow('轮 A'), toolUseRow('ta', 'Bash', { command: 'scan' })]);
+  await wait(400);
+  assert.notEqual(session.runtime.submission.status, 'unknown', '工具在时限内：顺延');
+  transcript.write([toolResultRow('ta'), userRow('轮 B 的提问')]);
+  await until(() => session.runtime.submission.status === 'unknown', '认不出之后不再按旧工具顺延：照旧判结果不明', 3000);
+});
+
+test('r3 审查：已判结果不明后会话记录又在长：不再挂「按会话记录同步」，免得和「结果待核对」并排', async t => {
+  const { serve, session, transcript } = await gapSetup(t);
+  serve.onPrompt = () => { serve.busy(); setTimeout(() => serve.crash(), 10); };
+  await session.send('会结果不明的轮').catch(() => {});
+  await until(() => session.runtime.submission.status === 'unknown', '结果不明', 3000);
+  transcript.write([userRow('会结果不明的轮'), toolUseRow('tu', 'Read', { file_path: 'a' })]);
+  await wait(200);
+  assert.equal(session.runtime.liteLink ?? null, null);
+});
+
+test('r1 审查：后台终端进程起不来：这次开的转发口当场关掉，不留到会话关闭', async t => {
+  const guardModule = require('../core/codeagent-tui-guard');
+  const original = guardModule.startTuiGuard;
+  let made = null;
+  guardModule.startTuiGuard = async options => (made = await original(options));
+  t.after(() => { guardModule.startTuiGuard = original; });
+  const { serve, session } = await setup(t);
+  serve.onPrompt = () => { serve.busy(); serve.reply('好'); serve.idle(); };
+  await session.send('任务E');
+  await until(() => session.runtime.state === 'completed', '收尾');
+  session.options.spawnTerminal = () => { throw new Error('终端进程起不来'); };
+  await assert.rejects(session.attachTerminal({}), /终端进程起不来/);
+  assert.ok(made, '开过转发口');
+  assert.equal(session.tuiGuard ?? null, null);
+  await assert.rejects(fetch(made.url + `/api/v2/session/${SID}`), '转发口已关');
+});
+
+test('12-07：断线重订后事件流又送来本轮事件：不判「结果不明」', async t => {
+  const { serve, session } = await setup(t);
+  session.client.recoveryResultMs = 80;
+  serve.onPrompt = () => { serve.busy(); serve.reply('第一段'); setTimeout(() => serve.crash(), 10); };
+  await session.send('长任务B').catch(() => {});
+  await until(() => session.runtime.liteLink?.state === 'reconnected', '自动接上');
+  serve.send('message.part.updated', { part: { id: 'prt_x', messageID: 'msg_1b', type: 'tool', tool: 'Bash', callID: 'c-9', state: { status: 'running', input: { command: 'sleep 600' } } } });
+  await wait(250);
+  assert.notEqual(session.runtime.submission.status, 'unknown', '重订后事件又来了：这一轮还活着');
+  serve.send('message.part.updated', { part: { id: 'prt_x', messageID: 'msg_1b', type: 'tool', tool: 'Bash', callID: 'c-9', state: { status: 'completed', input: { command: 'sleep 600' }, output: 'ok' } } });
+  serve.reply('完成了', 'msg_1c');
+  serve.idle();
+  await until(() => session.runtime.state === 'completed', '收尾');
+  assert.equal(lastTurn(session).status, 'completed');
+});
+
+test('12-07：CodeAgent 收到后台任务通知自己续跑、卡片接管的那一轮：断线后按会话记录（系统插入的起点）收尾，不永远「进行中」', async t => {
+  const { serve, session, transcript } = await gapSetup(t);
+  const note = '<task-notification><task-id>b1</task-id><status>completed</status><summary>扫描完成</summary></task-notification>';
+  serve.busy();
+  serve.send('message.updated', { info: { id: 'u-tn', role: 'user', payload: { message: { content: note } } } });
+  await until(() => session.active, '接管成续跑这一轮');
+  transcript.write([{ type: 'user', uuid: 'u-tn', message: { role: 'user', content: note } }, toolUseRow('t1', 'Read', { file_path: 'C:\\w\\a.txt' })]);
+  serve.crash();
+  await until(() => session.runtime.liteLink, '自动接上');
+  await wait(200);
+  assert.notEqual(session.runtime.submission?.status, 'unknown', '续跑轮在会话记录里能认出来：不误报');
+  assert.equal(lastTurn(session).status, 'inProgress');
+  transcript.write([answerRow('扫描结果整理好了。'), endMark(), { type: 'user', uuid: 'u-tn2', message: { role: 'user', content: '<task-notification><task-id>b2</task-id></task-notification>' } }]);
+  await until(() => session.runtime.state === 'completed', '续跑这一轮按会话记录收尾');
+  assert.equal(agentText(session), '扫描结果整理好了。', '只收到第一个「答完」为止，下一次续跑不算进这一轮');
+});
+
+test('12-07：会话记录里答完但没有正文：有「答完」标记才收尾（不补正文），没有标记先不认', async t => {
+  const { serve, session, transcript } = await gapSetup(t);
+  serve.onPrompt = () => { serve.busy(); transcript.write([userRow('只改文件')]); setTimeout(() => serve.crash(), 10); };
+  await session.send('只改文件').catch(() => {});
+  await until(() => session.runtime.liteLink, '自动接上');
+  transcript.write([{ type: 'assistant', uuid: 'a-empty', message: { id: 'm-empty', role: 'assistant', content: [{ type: 'thinking', thinking: '改完了' }], stop_reason: 'end_turn' } }]);
+  await wait(150);
+  assert.equal(lastTurn(session).status, 'inProgress', '还没写答完标记：可能还在写，先不认');
+  transcript.write([endMark()]);
+  await until(() => session.runtime.state === 'completed', '有答完标记就收尾');
+  assert.equal(agentText(session), '');
+});
+
+test('12-07：事件流断开后一直收不到本轮事件（共享实例被拆）：按会话记录写「正在等 X」，不报可能卡住', async t => {
+  const { serve, session, transcript } = await gapSetup(t, { liteWorkingMs: 40, liteStuckMs: 150, liteWatchTickMs: 10, liteToolGraceMs: 60_000 });
+  session.client.recoveryResultMs = 2000; // 断线前只写了提问（不算新证据）：计时放长，等断线后写进来的工具行来顺延
+  serve.onPrompt = () => { serve.busy(); transcript.write([userRow('扫一下盘')]); setTimeout(() => serve.crash(), 10); };
+  await session.send('扫一下盘').catch(() => {});
+  await until(() => session.runtime.liteLink, '自动接上');
+  transcript.write([toolUseRow('tk-1', 'TaskOutput', { task_id: 'b1', block: true, timeout: 600000 })]);
+  const waiting = await until(() => session.runtime.liteWatch?.phase === 'tool' && session.runtime.liteWatch, '按会话记录写正在等');
+  assert.equal(waiting.tool, 'TaskOutput');
+  assert.equal(session.runtime.liteLink.state, 'transcript');
+  await wait(300);
+  assert.notEqual(session.runtime.liteWatch?.phase, 'stuck', '工具在它的时限内：不报可能卡住');
+  transcript.write([{ type: 'user', uuid: 'u-r1', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tk-1', content: 'ok' }] } }, answerRow('扫完了，结果如下。'), endMark()]);
+  await until(() => session.runtime.state === 'completed', '收尾');
+  assert.equal(agentText(session), '扫完了，结果如下。');
+});
+
+test('12-07：serve 只报空闲、会话记录里本轮被中断：按「已中断」收尾，停在进行中的工具标成已中断，不写「本轮已完成」', async t => {
+  const { serve, session, transcript } = await gapSetup(t);
+  serve.onPrompt = () => {
+    serve.busy();
+    serve.send('message.part.updated', { part: { id: 'prt_t', messageID: 'msg_1', type: 'tool', tool: 'TaskOutput', callID: 'c-int', state: { status: 'running', input: { task_id: 'b1', block: true } } } });
+    transcript.write([userRow('会被停的任务'), toolUseRow('c-int', 'TaskOutput', { task_id: 'b1' }), { type: 'user', uuid: 'u-int', isMeta: true, message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user]' }] } }]);
+    setTimeout(() => serve.idle(), 20);
+  };
+  await session.send('会被停的任务').catch(() => {});
+  await until(() => ['interrupted', 'completed', 'failed'].includes(lastTurn(session).status), '收尾');
+  assert.equal(lastTurn(session).status, 'interrupted');
+  assert.match(String(lastTurn(session).error || ''), /被中途停止|后台终端/);
+  const tool = lastTurn(session).items.find(item => item.type === 'acpTool');
+  assert.equal(tool.status, 'interrupted', '不留转圈');
+});
+
+test('12-07：会话记录读不到时，没有正文、还有工具停在进行中也按已中断收尾；有正文照常算答完', async t => {
+  const { serve, session } = await setup(t);
+  serve.onPrompt = () => {
+    serve.busy();
+    serve.send('message.part.updated', { part: { id: 'prt_t', messageID: 'msg_1', type: 'tool', tool: 'Bash', callID: 'c-x', state: { status: 'running', input: { command: 'scan' } } } });
+    setTimeout(() => serve.idle(), 20);
+  };
+  session.tuiAbortAt = Date.now() + 5;
+  await session.send('扫描').catch(() => {});
+  await until(() => lastTurn(session).status !== 'inProgress', '收尾');
+  assert.equal(lastTurn(session).status, 'interrupted');
+  assert.match(String(lastTurn(session).error || ''), /后台终端/);
+  serve.onPrompt = () => { serve.busy(); serve.reply('正常答完'); serve.idle(); };
+  await session.send('再来');
+  await until(() => agentText(session) === '正常答完' && session.runtime.state === 'completed', '正常一轮');
+  assert.equal(lastTurn(session).status, 'completed');
+});
+
+test('12-07：后台终端经转发口连 serve：拆实例请求被拦下、卡片事件流不断；关终端时转发口一并关掉', async t => {
+  const { serve, session, terminals } = await setup(t);
+  serve.onPrompt = () => { serve.busy(); serve.reply('在跑'); };
+  await session.send('长任务C').catch(() => {});
+  await until(() => agentText(session), '开始输出');
+  await session.attachTerminal({});
+  const args = terminals[0].options.args;
+  const url = args[args.indexOf('--server-url') + 1];
+  assert.notEqual(url, serve.url, '终端改连转发口');
+  const streamsBefore = serve.streams.size;
+  const res = await fetch(url + '/api/v2/instance/dispose?directory=x', { method: 'POST', headers: { Authorization: 'Bearer fake-token' } });
+  assert.equal(res.status, 200);
+  assert.equal(await res.text(), 'true');
+  assert.ok(!serve.calls.some(c => c.path === '/api/v2/instance/dispose'), '拆实例请求没有转给 serve');
+  assert.equal(serve.streams.size, streamsBefore, '卡片事件流没断');
+  const ok = await fetch(url + `/api/v2/session/${SID}`, { headers: { Authorization: 'Bearer fake-token' } });
+  assert.equal(ok.status, 200, '其余请求原样转给 serve');
+  serve.idle();
+  await until(() => session.runtime.state === 'completed', '收尾');
+  session.closeTerminal();
+  await assert.rejects(fetch(url + `/api/v2/session/${SID}`));
+});
+
+test('r2 审查：后台终端的拆实例请求一律拦下、不补发——有一轮在跑时、空闲时都不转给 serve，卡片事件流不断', async t => {
+  const { serve, session } = await setup(t);
+  serve.onPrompt = () => { serve.busy(); serve.reply('在跑'); };
+  await session.send('任务F').catch(() => {});
+  await until(() => agentText(session) === '在跑', '开始输出');
+  await session.attachTerminal({});
+  const url = session.tuiGuard.url;
+  const disposes = () => serve.calls.filter(c => c.path === '/api/v2/instance/dispose').length;
+  const streams = serve.streams.size;
+  const held = await fetch(url + '/api/v2/instance/dispose?directory=x', { method: 'POST', headers: { Authorization: 'Bearer fake-token' } });
+  assert.equal(await held.text(), 'true');
+  assert.equal(serve.streams.size, streams, '有一轮在跑：卡片事件流没断');
+  serve.idle();
+  await until(() => session.runtime.state === 'completed', '这一轮收尾');
+  await fetch(url + '/api/v2/instance/dispose?directory=x', { method: 'POST', headers: { Authorization: 'Bearer fake-token' } });
+  await wait(200);
+  assert.equal(disposes(), 0, '空闲时也不转发，之后也不补发');
+  const ok = await fetch(url + `/api/v2/session/${SID}`, { headers: { Authorization: 'Bearer fake-token' } });
+  assert.equal(ok.status, 200, '其余请求照常转发');
+});
+
+test('r2 审查：接管的一轮，上一轮刚答完同一句（相隔不到 2 秒）、本轮提问还没落盘：只在上一轮结束后新写的记录里找起点，不拿上一轮的回答', async t => {
+  const { serve, session, transcript } = await gapSetup(t);
+  serve.onPrompt = () => { serve.busy(); serve.reply('上一轮的回答'); transcript.write([userRow('继续'), answerRow('上一轮的回答'), endMark()]); serve.idle(); };
+  await session.send('继续');
+  await until(() => session.runtime.state === 'completed', '上一轮答完');
+  serve.busy();
+  serve.send('message.updated', { info: { id: 'u-again', role: 'user', time: { created: Date.now() }, payload: { message: { content: '继续' } } } });
+  await until(() => session.active, '接管终端里又发的同一句');
+  serve.crash();
+  await until(() => session.runtime.liteLink, '自动接上');
+  await wait(150);
+  assert.equal(session.active ? 'inProgress' : lastTurn(session).status, 'inProgress', '没拿上一轮的回答收尾');
+  transcript.write([userRow('继续'), answerRow('这一轮的回答'), endMark()]);
+  await until(() => !session.active && session.runtime.state === 'completed', '本轮落盘后按记录收尾');
+  assert.equal(agentText(session), '这一轮的回答');
+});
+
+test('r2 审查：会话记录判定——本轮只写了工具行就出现下一轮的提问：认不出，不拿下一轮的回答或中断结算本轮', () => {
+  const at = Date.now();
+  const iso = ms => new Date(ms).toISOString();
+  const row = obj => JSON.stringify(obj);
+  const base = [
+    row({ type: 'user', timestamp: iso(at), message: { content: '轮 A 的提问' } }),
+    row({ type: 'assistant', uuid: 'a1', timestamp: iso(at + 5), message: { id: 'm1', content: [{ type: 'tool_use', id: 'k1', name: 'Bash', input: {} }], stop_reason: 'tool_use' } }),
+    row({ type: 'user', timestamp: iso(at + 9), message: { content: '轮 B 的提问' } }),
+  ];
+  const withAnswer = [...base, row({ type: 'assistant', uuid: 'b1', timestamp: iso(at + 12), message: { id: 'mb', content: [{ type: 'text', text: '轮 B 的回答' }], stop_reason: 'end_turn' } })];
+  const withStop = [...base, row({ type: 'user', uuid: 'bi', isMeta: true, timestamp: iso(at + 12), message: { content: '[Request interrupted by user]' } })];
+  for (const rows of [withAnswer, withStop]) {
+    assert.equal(transcriptTurnOutcome(rows, { startedAt: at, promptText: '轮 A 的提问', forward: true }), null);
+  }
+  // Stop hook 反馈不是新提问（即使不是元信息行）：照常接着认
+  const hook = [
+    row({ type: 'user', timestamp: iso(at), message: { content: '跑测试' } }),
+    row({ type: 'assistant', uuid: 'h1', timestamp: iso(at + 5), message: { id: 'mh1', content: [{ type: 'text', text: '初稿' }], stop_reason: 'end_turn' } }),
+    row({ type: 'system', subtype: 'stop_hook_summary', timestamp: iso(at + 6) }),
+    row({ type: 'user', uuid: 'hf', timestamp: iso(at + 7), message: { content: 'Stop hook feedback:\n还没跑测试' } }),
+    row({ type: 'assistant', uuid: 'h2', timestamp: iso(at + 15), message: { id: 'mh2', content: [{ type: 'text', text: '测试跑完了' }], stop_reason: 'end_turn' } }),
+  ];
+  assert.deepEqual(transcriptTurnOutcome(hook, { startedAt: at, promptText: '跑测试', forward: true }).blocks, ['测试跑完了']);
+});
+
+test('r2 审查：按会话记录收尾成「答完」的一轮，不再倒序重扫改判成后来同一句话那一轮的「已中断」', async t => {
+  const { serve, session, transcript } = await gapSetup(t);
+  serve.onPrompt = () => { serve.busy(); serve.reply('开始'); setTimeout(() => serve.crash(), 10); };
+  await session.send('同一句').catch(() => {});
+  await until(() => session.runtime.liteLink, '自动接上');
+  transcript.write([userRow('同一句'), answerRow('开始，本轮答完了'), endMark(), userRow('同一句', { uuid: 'u-later' }), interruptRow()]);
+  await until(() => !session.active, '按会话记录收尾');
+  assert.equal(lastTurn(session).status, 'completed');
+  assert.equal(agentText(session), '开始，本轮答完了');
+});
+
+test('r2 审查：已判「结果不明」时收起「已自动接上」，不和「结果待核对」并排', async t => {
+  const { serve, session } = await setup(t);
+  session.client.recoveryResultMs = 80;
+  serve.onPrompt = () => { serve.busy(); serve.reply('开个头'); setTimeout(() => serve.crash(), 10); };
+  await session.send('会结果不明').catch(() => {});
+  await until(() => session.runtime.liteLink?.state === 'reconnected', '自动接上');
+  await until(() => session.runtime.submission.status === 'unknown', '结果不明', 3000);
+  assert.equal(session.runtime.liteLink ?? null, null);
+});
+
+test('12-07：退路开关 tuiDisposeGuard=false：后台终端直连 serve（旧行为）', async t => {
+  const { serve, session, terminals } = await setup(t, { liteParity: { tuiDisposeGuard: false } });
+  serve.onPrompt = () => { serve.busy(); serve.reply('在跑'); serve.idle(); };
+  await session.send('任务D');
+  await until(() => session.runtime.state === 'completed', '收尾');
+  await session.attachTerminal({});
+  const args = terminals[0].options.args;
+  assert.equal(args[args.indexOf('--server-url') + 1], serve.url);
 });

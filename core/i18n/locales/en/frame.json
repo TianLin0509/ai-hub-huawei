@@ -1192,5 +1192,6 @@
   "新的圆桌": "New roundtable",
   "权限没有切换": "Permission mode was not changed",
   "权限没有切换": "Permission mode was not changed",
-  "这个会话没有这一档权限": "This session has no such permission mode"
+  "这个会话没有这一档权限": "This session has no such permission mode",
+  "没能切到后台终端，请点顶栏的「后台」": "Could not switch to the console. Click \"Console\" in the toolbar."
 }

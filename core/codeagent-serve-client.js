@@ -35,48 +35,195 @@ const TRANSCRIPT_LIVE_QUIET_MS = 3000;
 // 卡片自己发的提问：记录里的提问时间不会早于发出前一刻，只留 2 秒时钟余量；终端里自己发、卡片接管的提问会先落盘，放宽到 30 秒。
 const PROMPT_CLOCK_SLACK_MS = 2000;
 const ADOPTED_CLOCK_SLACK_MS = 30_000;
+// 接管的那一轮：serve 事件里这条用户消息的创建时间和会话记录里同一行的时间同出一个进程，相差不过几百毫秒；按它认起点，
+// 不会认成前几轮的同文提问（2026-12-07 审查：只按 30 秒窗口和正文找，会命中上一轮刚答完的同一句）。
+const ADOPTED_MATCH_MS = 5000;
+// 工具在自己的时限内还没结果不算卡住：工具自带时限（如 Bash 的 timeout 参数）加 1 分钟宽限，没带按 10 分钟，最长 6 小时。
+const TOOL_WAIT_DEFAULT_MS = 10 * 60_000;
+const TOOL_WAIT_GRACE_MS = 60_000;
+const TOOL_WAIT_MAX_MS = 6 * 60 * 60_000;
+// 中断标记是方括号括起来的一整句（「[Request interrupted by user]」「…for tool use]」）；只认整句，工具输出里碰巧以它开头的不算
+// （2026-12-07 审查 r2：用 grep 查会话记录这类工具输出会被误判成中断，把答完的一轮改判成「已中断」并暂停排队）。
+const INTERRUPTED_ROW = /^\s*\[Request interrupted[^\]\n]*\]\s*$/;
+// 中途被停下的标记：中断整句的用户行（元信息行、普通行都认），或停在工具上时写进工具结果的同一句（只认报错的工具结果）。
+function isInterruptRow(entry) {
+  if (entry?.type !== 'user' || entry.isSidechain) return false;
+  const content = entry.message?.content;
+  if (typeof content === 'string') return INTERRUPTED_ROW.test(content);
+  if (!Array.isArray(content)) return false;
+  return content.some(block => {
+    if (block?.type === 'text') return INTERRUPTED_ROW.test(block.text || '');
+    if (block?.type !== 'tool_result' || block.is_error !== true) return false;
+    const inner = block.content;
+    return INTERRUPTED_ROW.test(typeof inner === 'string' ? inner : Array.isArray(inner) ? inner.map(part => part?.text || '').join('') : '');
+  });
+}
+// serve 消息的创建时间：毫秒数或时间串；看着像秒的按秒换算。
+function messageCreatedAt(info) {
+  const t = info?.time?.created;
+  const n = typeof t === 'number' ? t : Date.parse(t);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return n < 1e12 ? n * 1000 : n;
+}
 const squash = text => String(text || '').replace(/\s+/g, '');
+// 会话记录里一条用户行的原文（不管是不是系统插入的）；工具结果行返回空。
+function transcriptUserText(entry) {
+  if (entry?.type !== 'user' || entry.isSidechain) return '';
+  const content = entry.message?.content;
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content) || content.some(block => block?.type === 'tool_result')) return '';
+  return content.filter(block => block?.type === 'text').map(block => block.text || '').join('\n');
+}
 // 会话记录里一条用户提问的正文；工具结果、系统插入的元信息不算提问。
 function transcriptPromptText(entry) {
   if (entry?.type !== 'user' || entry.isMeta || entry.isSidechain) return '';
-  const content = entry.message?.content;
-  if (typeof content === 'string') return isSyntheticUserEntry(entry, content) ? '' : content;
-  if (!Array.isArray(content) || content.some(block => block?.type === 'tool_result')) return '';
-  const text = content.filter(block => block?.type === 'text').map(block => block.text || '').join('\n');
+  // Stop hook 反馈行（有的版本不带 isMeta）、中断标记行（不一定含 by user）也不是提问：不然接管轮、恢复时倒着找起点会
+  // 把它当成「对不上的新提问」停下，答完的一轮认不出（Antigravity 复核 P1-2，活体探针复现）。
+  if (isStopHookFeedback(entry) || isInterruptRow(entry)) return '';
+  const text = transcriptUserText(entry);
   // 后台任务通知、斜杠命令回显等 CLI 自己写的 user 行不是提问，不能挡住本轮提问的匹配。
-  return isSyntheticUserEntry(entry, text) ? '' : text;
+  return text && isSyntheticUserEntry(entry, text) ? '' : text;
 }
-// 从会话记录尾部判断「这一轮」是否已经结束：最后一条真实提问必须是本轮发的（时间、正文都对得上），
-// 它之后的最后一条记录是带终态 stop_reason 且有正文的回答，或模型接口报错。认不出就返回 null，继续按原来的「结果未知」处理。
-// Returns null unless the last real prompt is this turn's and is followed by a terminal answer or an API error row.
-function transcriptTurnOutcome(lines, { startedAt, promptText, adopted = false }) {
+// CodeAgent 每答完一轮都在会话记录里写一行 {type:'system', subtype:'stop_hook_summary'}（公司真机 1.2615.02.05，2026-12-07 黄区实测）。
+// 它是「这一轮答完了」的标记：之后若马上出现后台任务通知、再跑一轮，那是 CodeAgent 自己续跑的下一轮。
+// 新版本还会在轮末写 {type:'system', subtype:'turn_duration'}，同样当「答完」标记认。
+const isTurnEndMark = entry => entry?.type === 'system' && (entry.subtype === 'stop_hook_summary' || entry.subtype === 'turn_duration');
+// Stop hook 拦下了结束：CodeAgent 写一条「Stop hook feedback」用户行，接着往下答——前面那个「答完」标记不算这一轮的终点。
+const isStopHookFeedback = entry => entry?.type === 'user' && /^\s*Stop hook feedback/i.test(transcriptUserText(entry));
+// 回答之后紧跟一条新的用户行（新提问、后台任务通知；不是工具结果、Stop hook 反馈、中断标记）：这一轮到此为止，后面是下一轮
+// （2026-12-07 审查：缺「答完」标记时会越过去拿下一轮的回答收尾）。
+const isNewTurnRow = entry => entry?.type === 'user' && !entry.isMeta && !!transcriptUserText(entry) && !isStopHookFeedback(entry) && !isInterruptRow(entry);
+// 接管轮的正文比对：短句（「继续」「1」）要从头对上，长句才按包含算——短词按包含会命中后台任务通知里的 XML。
+const promptMatches = (text, want) => { const have = squash(text); return want.length >= 12 ? have.includes(want) : have.startsWith(want); };
+const isApiErrorRow = (entry, text) => entry.isApiErrorMessage || (entry.message?.model === '<synthetic>' && /^\s*API Error/i.test(text));
+function transcriptEntries(lines) {
   const entries = [];
   for (const line of lines) {
-    if (!line || (!line.includes('"user"') && !line.includes('"assistant"'))) continue;
+    if (!line || (!line.includes('"user"') && !line.includes('"assistant"') && !line.includes('stop_hook_summary') && !line.includes('turn_duration'))) continue;
     let entry; try { entry = JSON.parse(line); } catch { continue; }
-    if ((entry?.type === 'user' || entry?.type === 'assistant') && !entry.isSidechain) entries.push(entry);
+    if (entry?.isSidechain) continue;
+    if (entry?.type === 'user' || entry?.type === 'assistant' || isTurnEndMark(entry)) entries.push(entry);
+  }
+  return entries;
+}
+// 这一轮在会话记录里的起点。卡片自己发的：最后一条真实提问，时间、正文都对得上。
+// 卡片接管的（终端里用户自己发的话、CodeAgent 收到后台任务通知后自己续跑）：起点可能是一条系统插入的用户行（<task-notification>），
+// 按正文找最近一条对得上的（2026-12-07：以前只认真实提问，续跑那一轮永远收不了尾，卡片一直「进行中」）。
+// 认的时候守两条边界（2026-12-07 审查）：有 serve 给的消息创建时间就按它对时间；往前找的路上遇到一条对不上的真实提问就停——
+// 再往前对得上的都是更早几轮的，宁可认不出（照原来的「结果未知」处理）也不拿上一轮的回答收尾。
+function transcriptTurnStart(entries, { startedAt, promptText, adopted = false, adoptedAt = 0, forward = false }) {
+  const want = squash(promptText).slice(0, 200);
+  if (adopted) {
+    if (!want) return -1;
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const entry = entries[i];
+      if (entry.type !== 'user' || entry.isMeta) continue;
+      const text = transcriptUserText(entry);
+      if (!text) continue;
+      const at = Date.parse(entry.timestamp);
+      if (!promptMatches(text, want)) {
+        if (transcriptPromptText(entry).trim()) return -1;
+        continue;
+      }
+      if (adoptedAt) {
+        if (Math.abs(at - adoptedAt) <= ADOPTED_MATCH_MS) return i;
+        if (at < adoptedAt - ADOPTED_MATCH_MS) return -1;
+        continue;
+      }
+      return at >= startedAt - ADOPTED_CLOCK_SLACK_MS ? i : -1;
+    }
+    return -1;
+  }
+  // 只读了发出之后新写的那段（forward）：正序找第一条对得上的提问——断线期间终端里又发了新提问，也不会把它当成本轮起点。
+  if (forward && want) {
+    for (let i = 0; i < entries.length; i++) {
+      const text = transcriptPromptText(entries[i]).trim();
+      if (text && squash(text).includes(want) && Date.parse(entries[i].timestamp) >= startedAt - PROMPT_CLOCK_SLACK_MS) return i;
+    }
+    return -1;
   }
   let start = -1;
   for (let i = entries.length - 1; i >= 0; i--) { if (transcriptPromptText(entries[i]).trim()) { start = i; break; } }
-  if (start < 0) return null;
+  if (start < 0) return -1;
   const asked = Date.parse(entries[start].timestamp);
-  if (!(asked >= startedAt - (adopted ? ADOPTED_CLOCK_SLACK_MS : PROMPT_CLOCK_SLACK_MS))) return null;
-  const want = squash(promptText).slice(0, 200);
-  if (want && !squash(transcriptPromptText(entries[start])).includes(want)) return null;
-  const tail = entries.slice(start + 1), last = tail.at(-1);
-  if (!last || last.type !== 'assistant') return null;
-  const message = last.message || {};
-  const lastText = parseAssistantContent(message.content).text || '';
-  if (last.isApiErrorMessage || (message.model === '<synthetic>' && /^\s*API Error/i.test(lastText))) {
-    return { status: 'failed', id: last.uuid || '', error: lastText.trim().slice(0, 300) || 'CodeAgent 模型接口报错' };
+  if (!(asked >= startedAt - PROMPT_CLOCK_SLACK_MS)) return -1;
+  if (want && !squash(transcriptPromptText(entries[start])).includes(want)) return -1;
+  return start;
+}
+// 会话记录里这一轮最近在跑的工具（按会话记录跟进时给「正在等 X」提示用）：最后一个还没有结果的 tool_use。
+function transcriptRunningTool(tail) {
+  const done = new Set();
+  for (const entry of tail) {
+    if (entry.type !== 'user' || !Array.isArray(entry.message?.content)) continue;
+    for (const block of entry.message.content) if (block?.type === 'tool_result' && block.tool_use_id) done.add(block.tool_use_id);
   }
-  if (!isClaudeTurnStopReasonTerminal(message.stop_reason) || !lastText.trim()) return null;
-  // 同一条回答可能拆成几行（每个内容块一行），按 message.id 收齐正文块。
-  const rows = message.id ? tail.filter(entry => entry.type === 'assistant' && entry.message?.id === message.id) : [last];
-  const blocks = rows.flatMap(entry => (Array.isArray(entry.message?.content) ? entry.message.content : [{ type: 'text', text: entry.message?.content }])
-    .filter(block => block?.type === 'text' && typeof block.text === 'string' && block.text.trim()).map(block => block.text.replace(/\r\n/g, '\n')));
-  const stopReason = ['end_turn', 'stop_sequence'].includes(message.stop_reason) ? 'end_turn' : message.stop_reason;
-  return { status: 'completed', id: last.uuid || message.id || '', stopReason, blocks };
+  for (let i = tail.length - 1; i >= 0; i--) {
+    const entry = tail[i];
+    if (entry.type !== 'assistant' || !Array.isArray(entry.message?.content)) continue;
+    const uses = entry.message.content.filter(block => block?.type === 'tool_use' && block.id);
+    for (let j = uses.length - 1; j >= 0; j--) {
+      const use = uses[j];
+      if (done.has(use.id)) continue;
+      const timeout = Number(use.input?.timeout);
+      return { id: use.id, name: String(use.name || '工具').slice(0, 40), startedAt: Date.parse(entry.timestamp) || 0,
+        ...(Number.isFinite(timeout) && timeout >= 1000 ? { timeoutMs: Math.min(timeout, TOOL_WAIT_MAX_MS) } : {}) };
+    }
+  }
+  return null;
+}
+// 从会话记录判断「这一轮」到哪了。起点认不出返回 null（照原来的「结果未知」处理）。
+// 起点之后第一条带终态 stop_reason 的回答，若紧跟「答完」标记、或就是最后一行，就是这一轮的终点：
+//   有正文 → completed（按 message.id 收齐正文块）；没有正文但有「答完」标记 → completed（不补正文）；模型接口报错 → failed。
+// 中途被停下（后台终端里按停止、别处中断）：CodeAgent 写一条「[Request interrupted…」元信息行，这一轮到此为止 → interrupted
+// （2026-12-07 审查 P0：以前不认这一行，断线时收不到 serve 的空闲事件，卡片就一直「进行中」，排队的消息也发不出去）。
+// 还没到终点 → { status: 'running' }：说明会话记录确实在记这一轮，卡片可以接着按它跟进。
+// 接管的那一轮，终点早于卡片接管前一刻的，是更早一轮的，不认。
+// Returns null unless this turn's start is found; 'running' while it is still in progress.
+function transcriptTurnOutcome(lines, { startedAt, promptText, adopted = false, adoptedAt = 0, forward = false }) {
+  const entries = transcriptEntries(lines);
+  const start = transcriptTurnStart(entries, { startedAt, promptText, adopted, adoptedAt, forward });
+  if (start < 0) return null;
+  const tail = entries.slice(start + 1);
+  const older = entry => adopted && Date.parse(entry.timestamp) < startedAt - PROMPT_CLOCK_SLACK_MS;
+  for (let i = 0; i < tail.length; i++) {
+    const entry = tail[i];
+    if (entry.type === 'user') {
+      if (isInterruptRow(entry)) return older(entry) ? null : { status: 'interrupted', id: entry.uuid || '' };
+      // 还没认到本轮终点，就出现了一条新的真实提问：本轮其实已经结束、只是记录里没写终点（或这段没读全）。
+      // 认不出就不收尾，不能越过去拿下一轮的回答或中断来结算本轮（2026-12-07 审查 r2）。
+      if (!isStopHookFeedback(entry) && transcriptPromptText(entry).trim()) return null;
+      continue;
+    }
+    if (entry.type !== 'assistant') continue;
+    const message = entry.message || {};
+    const text = parseAssistantContent(message.content).text || '';
+    // 同一条回答拆成的几行之后的第一行（不切数组：长轮里每条回答都切一次，核对一次能占主进程上百毫秒）。
+    let j = i + 1;
+    while (j < tail.length && message.id && tail[j].type === 'assistant' && tail[j].message?.id === message.id) j++;
+    const next = tail[j];
+    const lastRow = !next;
+    // 回答后面只剩「答完」标记或什么都没有：Stop hook 可能还在跑、反馈行还没写进来——先记下，下一次核对记录没变才按它收尾。
+    const tentative = !isNewTurnRow(next) && !tail.slice(j).some(row => !isTurnEndMark(row));
+    // 「答完」标记后面紧跟 Stop hook 的反馈：被拦下接着答，不是终点。
+    const marked = (isTurnEndMark(next) && !isStopHookFeedback(tail.slice(j + 1).find(row => !isTurnEndMark(row)))) || isNewTurnRow(next);
+    if (isApiErrorRow(entry, text)) {
+      if (marked || lastRow) return older(entry) ? null : { status: 'failed', id: entry.uuid || '', error: text.trim().slice(0, 300) || 'CodeAgent 模型接口报错', ...(tentative ? { tentative } : {}) };
+      continue;
+    }
+    if (!isClaudeTurnStopReasonTerminal(message.stop_reason)) continue;
+    if (!(marked || lastRow)) continue;
+    if (older(entry)) return null;
+    // 同一条回答可能拆成几行（每个内容块一行），按 message.id 收齐正文块。
+    const rows = message.id ? tail.filter(row => row.type === 'assistant' && row.message?.id === message.id) : [entry];
+    const blocks = rows.flatMap(row => (Array.isArray(row.message?.content) ? row.message.content : [{ type: 'text', text: row.message?.content }])
+      .filter(block => block?.type === 'text' && typeof block.text === 'string' && block.text.trim()).map(block => block.text.replace(/\r\n/g, '\n')));
+    // 最后一行、还没写「答完」标记、又没有正文：可能还在写，先不认。
+    if (!blocks.length && !marked) continue;
+    const stopReason = ['end_turn', 'stop_sequence'].includes(message.stop_reason) ? 'end_turn' : message.stop_reason;
+    return { status: 'completed', id: entry.uuid || message.id || '', stopReason, blocks, ...(tentative ? { tentative } : {}) };
+  }
+  const lastAt = tail.reduce((max, row) => Math.max(max, Date.parse(row.timestamp) || 0), 0);
+  return { status: 'running', tool: transcriptRunningTool(tail), lastAt, rows: tail.length };
 }
 
 // 回答用量：assistant 的 message.updated 带 tokens{input,output,reasoning,cache{read,write}}（真机 2026-12-04 探测确认）。
@@ -251,23 +398,49 @@ class CodeAgentServeClient extends EventEmitter {
     // 缺口后的 delta 没有位置，只能等已证实的 SSE 全文事件重新建立起点。
     this.snapshotRequired = true;
     this.deltaReady.clear();
-    if (this.pending && !this.pending.recoveryTimer) {
-      const pending = this.pending;
-      // 远程主机还在按退避重拨 ssh（最长约 2 分钟）：重连有结果前不先判「结果不明」，到点再看一次。
-      const arm = () => {
-        pending.recoveryTimer = setTimeout(() => {
-          if (this.pending !== pending) return;
-          if (this.host?.remote && this.host.starting && !this.closed) { arm(); return; }
-          this.markUnknown();
-        }, this.recoveryResultMs);
-        pending.recoveryTimer.unref?.();
-      };
-      arm();
+    if (this.pending && !this.pending.recoveryTimer) this.armRecovery(this.pending);
+    if (this.pending) {
+      // 断开前的出字不能证明新订阅在送内容：只认重订之后的。会话记录也只认断线之后新写的部分（aliveSize 起算）。
+      this.pending.lastLiveAt = 0;
+      this.pending.aliveNoted = false;
+      this.pending.cutAt = Date.now();
+      const size = this.transcriptSize();
+      this.pending.aliveSize = Number.isFinite(size) ? size : null;
+      this.watchTranscript(this.pending);
     }
-    // 断开前的出字不能证明新订阅在送内容：只认重订之后的。
-    if (this.pending) { this.pending.lastLiveAt = 0; this.watchTranscript(this.pending); }
     req.destroy();
     this.emit('transport-disconnect', error);
+  }
+  // 断线后「结果不明」计时：到点仍没有任何新证据就判结果不明。远程主机还在按退避重拨 ssh（最长约 2 分钟）时，到点再看一次。
+  armRecovery(pending) {
+    pending.recoveryTimer = setTimeout(() => {
+      if (this.pending !== pending) return;
+      if (this.host?.remote && this.host.starting && !this.closed) { this.armRecovery(pending); return; }
+      pending.recoveryTimer = null;
+      this.markUnknown();
+    }, this.recoveryResultMs);
+    pending.recoveryTimer.unref?.();
+  }
+
+  // 断线之后重订的事件流又送来本轮事件：事件流对这一轮是通的，撤掉断线时起的「结果不明」计时（之后照常按 30 分钟无动静判超时）。
+  // 以前重订成功也不撤，只要断线后 30 秒内没答完，就一定误报「连接中断，服务端结果未知」
+  // （2026-12-07 黄区实证：长任务里后台终端拆实例，卡片 1.2 秒后已重订上，30 秒后照样报）。
+  confirmAlive(pending, source) {
+    if (!pending || this.pending !== pending || !pending.recoveryTimer) return;
+    clearTimeout(pending.recoveryTimer);
+    pending.recoveryTimer = null;
+    pending.aliveNoted = true;
+    this.emit('turn-alive', { source });
+  }
+  // 会话记录给出的证据只把计时往后推一个周期（不撤）：断线后记录又长了，或这一轮有工具还在自己的时限内跑着。
+  // 证据不再来，到点照旧判「结果不明」；只凭断线前写下的旧记录不推（2026-12-07 审查 P1）。
+  extendRecovery(pending, source) {
+    if (!pending || this.pending !== pending || !pending.recoveryTimer) return;
+    clearTimeout(pending.recoveryTimer);
+    this.armRecovery(pending);
+    if (pending.aliveNoted) return;
+    pending.aliveNoted = true;
+    this.emit('turn-alive', { source });
   }
 
   markUnknown(message = UNKNOWN_RESULT) {
@@ -316,8 +489,23 @@ class CodeAgentServeClient extends EventEmitter {
     pending.checking = true;
     try {
       const stat = await fs.promises.stat(file);
+      // 等文件信息这一下的空档里，这一轮可能已结束、下一轮已开始或连接已关，事件流也可能又送来了本轮内容：这时不按记录收尾，
+      // 免得把上一轮的回答串进下一轮、提前结束下一轮，或抢在事件流前面按旧草稿收尾（Antigravity 复核 P1-1，活体探针复现）。
+      if (this.pending !== pending || this.closed) return false;
+      const liveNow = () => !!pending.lastLiveAt && Date.now() - pending.lastLiveAt < this.liveQuietMs;
       const stamp = `${stat.size}:${stat.mtimeMs}`;
-      if (pending.transcriptStamp === stamp) return false;
+      if (pending.transcriptStamp === stamp) {
+        // 上次按「最后一行」认出的终点，过了一个核对周期记录都没再变：这才按它收尾。
+        const held = pending.tentative;
+        if (held && held.stamp === stamp) {
+          pending.tentative = null;
+          if (liveNow()) return false;
+          this.settleFromTranscript(pending, held.outcome);
+          return true;
+        }
+        this.keepAliveByTool(pending);
+        return false;
+      }
       const base = Number.isFinite(pending.transcriptBase) && pending.transcriptBase <= stat.size ? pending.transcriptBase : null;
       const start = Math.max(stat.size - TRANSCRIPT_TAIL_BYTES, base ?? 0), length = stat.size - start;
       const handle = await fs.promises.open(file, 'r');
@@ -327,15 +515,48 @@ class CodeAgentServeClient extends EventEmitter {
       const lines = text.split(/\r?\n/);
       // 从行中间开始读的，第一行不完整，丢掉；从发出前的文件末尾开始读的，正好在行首。
       if (start > 0 && start !== base) lines.shift();
-      const outcome = transcriptTurnOutcome(lines, pending);
+      const outcome = transcriptTurnOutcome(lines, start === base ? { ...pending, forward: true } : pending);
       pending.transcriptStamp = stamp;
+      pending.tentative = null;
+      // 不再是「进行中」（认不出、或已到终点）：清掉记下的在跑工具，不再按它顺延计时（审查 r2）。
+      if (!outcome || outcome.status !== 'running') pending.runningTool = null;
       if (!outcome || this.pending !== pending || this.closed) return false;
+      if (outcome.status === 'running') { this.followTranscript(pending, outcome, stat.size); return false; }
+      if (outcome.tentative) { pending.tentative = { stamp, outcome }; return false; }
+      if (liveNow()) return false;
       this.settleFromTranscript(pending, outcome);
       return true;
     } catch { return false; } finally { pending.checking = false; }
   }
-  // 按记录补齐卡片上缺的正文（断开期间丢掉的增量），再按记录里的终态结束这一轮。
+  // 会话记录里这一轮还在进行：断线后记录又长了，或有工具还在自己的时限内跑着，就把「结果不明」计时往后推；
+  // 断线后事件流一直没再送来本轮内容时（共享实例被拆掉后，在跑的那一轮的事件到不了新订阅），按会话记录报进度——
+  // 有新记录就算有动静，卡片据此显示「正在等 X」而不是「可能卡住」。
+  followTranscript(pending, outcome, size = 0) {
+    pending.runningTool = outcome.tool || null;
+    if (Number.isFinite(pending.aliveSize) && size > pending.aliveSize) { pending.aliveSize = size; this.extendRecovery(pending, 'transcript'); }
+    else this.keepAliveByTool(pending);
+    if (pending.lastLiveAt) return;
+    // 只把断线之后写下的记录算进展：第一次按记录跟进时读到的是断线前的旧行，不能当成新动静把「可能卡住」的计时清零（审查 r1）。
+    const progressed = !!outcome.lastAt && outcome.lastAt > Math.max(pending.transcriptLastAt || 0, pending.cutAt || 0);
+    pending.followingTranscript = true;
+    if (progressed) {
+      pending.transcriptLastAt = outcome.lastAt;
+      // 按会话记录看到的进度也算活动：不因事件流长时间没事件而在 30 分钟后误判「等待结果超时」。
+      pending.lastEventAt = Date.now();
+      pending.quietExtended = false;
+    }
+    this.emit('transcript-progress', { tool: outcome.tool || null, lastAt: outcome.lastAt || 0, progressed });
+  }
+  // 这一轮有工具还在自己的时限内跑着（长命令、阻塞等后台任务）：这段时间会话记录本来就不长，照样把计时往后推；过了时限不推。
+  keepAliveByTool(pending) {
+    const tool = pending.runningTool;
+    if (!tool?.startedAt) return;
+    if (Date.now() < tool.startedAt + (tool.timeoutMs || TOOL_WAIT_DEFAULT_MS) + TOOL_WAIT_GRACE_MS) this.extendRecovery(pending, 'tool');
+  }
+  // 按记录补齐卡片上缺的正文（断开期间丢掉的增量），再按记录里的终态结束这一轮（中途被停下的按「已中断」收尾）。
   settleFromTranscript(pending, outcome) {
+    // 只给还在等的这一轮收尾（Antigravity 复核 P1-1）。
+    if (this.pending !== pending || this.closed) return;
     if (outcome.status === 'completed') {
       const used = new Set();
       outcome.blocks.forEach((full, index) => {
@@ -358,7 +579,8 @@ class CodeAgentServeClient extends EventEmitter {
         this.chunk(true, key, full);
       });
       if (outcome.stopReason !== 'end_turn') pending.stopReason = outcome.stopReason;
-    } else pending.error = outcome.error;
+    } else if (outcome.status === 'interrupted') pending.cancelled = true;
+    else pending.error = outcome.error;
     pending.sawBusy = true;
     pending.staleTail = false;
     this.emit('transcript-settled', { status: outcome.status });
@@ -492,6 +714,9 @@ class CodeAgentServeClient extends EventEmitter {
         this.round -= 1;
         pending.round = this.round;
         pending.adopted = true;
+        pending.adoptedAt = adopting.at || 0;
+        // 起点只在上一轮结束之后新写的那段里找：前几轮的同文提问读都读不到。
+        if (Number.isFinite(this.idleSize)) pending.transcriptBase = this.idleSize;
         if (adopting.idle) setImmediate(() => this.finishTurn());
         return;
       }
@@ -528,6 +753,7 @@ class CodeAgentServeClient extends EventEmitter {
         this.pending = null;
         clearTimeout(pending.timer);
         clearTimeout(pending.recoveryTimer);
+        clearInterval(pending.transcriptTimer);
         const error = new Error(res.status ? `CodeAgent 拒绝了这条消息：${res.status} ${res.text.slice(0, 160)}` : `发送失败：${res.text}`);
         if (!res.status) error.uncertain = true;
         reject(error);
@@ -662,8 +888,16 @@ class CodeAgentServeClient extends EventEmitter {
       this.pending.staleTail = false;
     }
     if (!this.pending && !['message.updated', 'session.status', 'session.idle'].includes(event.type)) return;
-    if (this.pending && ['message.part.delta', 'message.part.updated', 'permission.asked', 'question.asked'].includes(event.type)) this.pending.lastLiveAt = Date.now();
+    if (this.pending && ['message.part.delta', 'message.part.updated', 'permission.asked', 'question.asked'].includes(event.type)) {
+      // 按会话记录跟进了一阵、实时内容又来了：告诉卡片换回「已自动接上」，「正在等 X」也不再按记录里的旧工具算（审查 r1：状态行会定格）。
+      if (!this.pending.lastLiveAt && this.pending.followingTranscript) { this.pending.followingTranscript = false; this.emit('turn-alive', { source: 'events' }); }
+      this.pending.lastLiveAt = Date.now();
+    }
     if (this.pending) { this.pending.lastEventAt = Date.now(); this.pending.quietExtended = false; }
+    // 断线重订后事件流又送来本轮的事件：这一轮还活着，撤掉「结果不明」计时。
+    // 只认本轮在推进的事件（出字、工具、回答更新、要审批、转忙碌）；空闲之类的状态事件不算（审查 r1：会把丢了忙碌的那一轮挂到超时）。
+    if (this.pending?.recoveryTimer && (['message.part.delta', 'message.part.updated', 'message.updated', 'permission.asked', 'question.asked'].includes(event.type)
+      || (event.type === 'session.status' && p.status?.type === 'busy'))) this.confirmAlive(this.pending, 'events');
     // 给卡片的「正在工作 / 可能卡住」提示用：每个事件报一次活动（只更新时间戳，不触发界面刷新）。
     this.emit('activity', { visible: ['message.part.delta', 'message.part.updated', 'permission.asked', 'question.asked'].includes(event.type) });
     // 低开销模式 L7：转忙碌、要审批、要回答时唤醒共享 serve；其余事件（输出、答完）只刷新活动时间，2 分钟空闲从这时算起。
@@ -678,7 +912,7 @@ class CodeAgentServeClient extends EventEmitter {
           if (this.pending) { this.pending.sawBusy = true; if (this.pending.submitted) this.emit('turn-busy'); }
           else {
             this.busyWithoutPrompt = true;
-            if (this.unclaimedUser) { const text = this.unclaimedUser; this.unclaimedUser = ''; this.adopt(text); }
+            if (this.unclaimedUser) { const text = this.unclaimedUser; this.unclaimedUser = ''; this.adopt(text, this.unclaimedUserAt); }
           }
         } else if (p.status?.type === 'idle') this.onIdle();
         break;
@@ -715,17 +949,19 @@ class CodeAgentServeClient extends EventEmitter {
     const text = userText(info).trim();
     if (!text) return;
     // 事件顺序不保证：用户消息先到时记下来，等 busy 到了再接管。
-    if (!this.busyWithoutPrompt) { this.unclaimedUser = text; return; }
-    this.adopt(text);
+    if (!this.busyWithoutPrompt) { this.unclaimedUser = text; this.unclaimedUserAt = messageCreatedAt(info); return; }
+    this.adopt(text, messageCreatedAt(info));
   }
   // 用户在后台真实终端里自己发的话：卡片接成新一轮，内容照常显示。斜杠命令是终端本地操作，不进卡片。
-  adopt(text) {
+  adopt(text, at = 0) {
     if (this.adopting || text.startsWith('/')) return;
-    this.adopting = { text, idle: false };
+    this.adopting = { text, idle: false, at };
     this.emit('external-prompt', text);
   }
   cancelAdopt(text) { if (this.adopting?.text === text) this.adopting = null; }
   onIdle() {
+    // 上一轮结束时会话记录有多长：之后接管的一轮只在这之后新写的部分里找起点（审查 r2：同一句话连发，旧轮离得很近时会认错）。
+    this.idleSize = this.transcriptSize();
     this.busyWithoutPrompt = false;
     this.unclaimedUser = '';
     if (this.adopting) this.adopting.idle = true;
@@ -834,6 +1070,7 @@ class CodeAgentServeClient extends EventEmitter {
     const pending = this.pending;
     if (!pending || !pending.sawBusy || pending.staleTail) return;
     this.pending = null;
+    this.idleSize = this.transcriptSize();
     // 主轮结束时还没收到结束信号的子任务一并收起，进度不一直挂着。
     let settledChildren = false;
     for (const [id, child] of this.children) if (!child.done) { this.children.set(id, { ...child, done: true, step: child.step || '随主任务结束' }); settledChildren = true; }
@@ -863,4 +1100,5 @@ class CodeAgentServeClient extends EventEmitter {
   close() { this.fail(new Error('CodeAgent serve 连接已关闭')); }
 }
 
-module.exports = { CodeAgentServeClient, PERMISSION_OPTIONS, canonicalDir, transcriptTurnOutcome, normalizeTool, messageTokens, turnTokenUsage };
+module.exports = { CodeAgentServeClient, PERMISSION_OPTIONS, canonicalDir, transcriptTurnOutcome, normalizeTool, messageTokens, turnTokenUsage,
+  TOOL_WAIT_DEFAULT_MS, TOOL_WAIT_GRACE_MS, TOOL_WAIT_MAX_MS };

@@ -984,7 +984,7 @@ function createCodeAgentServeDriver({ id, opts, cwd, env, config, launch, ptyMod
     ...(remote ? { model: '', provider: '' } : {}),
     permissionMode: require('./permission-modes').normalize('codeagent', opts.permissionMode) || 'bypassPermissions',
     title: opts.title || '', systemPrompt, profileId: 'codeagent-serve', effort: opts.effort || '', resumeId: opts.resumeCCSessionId || opts.acpSid || undefined,
-    restoredRuntime: opts.nativeRuntime, storeDir: path.join(dataDir, 'acp-history'), launch: { env: terminalEnv },
+    restoredRuntime: opts.nativeRuntime, storeDir: path.join(dataDir, 'acp-history'), logDir: path.join(dataDir, 'logs'), launch: { env: terminalEnv },
     liteParity: require('./codeagent-lite-parity').normalizeLiteParity(getConfig().liteParity),
     spawnTerminal: ({ args, cols, rows, cwd: terminalCwd }) => require('./pty-host').spawnPty(ptyModule, 'cmd.exe',
       `/d /s /c "call ${head} ${args.map(quote).join(' ')}"`, { name: 'xterm-256color', cols, rows, cwd: terminalCwd, env: terminalEnv, useConpty: true, conptyInheritCursor: false }),

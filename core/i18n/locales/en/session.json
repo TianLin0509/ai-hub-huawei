@@ -712,5 +712,16 @@
   "Codex WebSocket 连接已关闭": "Codex WebSocket connection closed",
   "Codex 启动已取消": "Codex start was cancelled",
   "原 Codex 进程尚未退出，暂不重复恢复会话": "The previous Codex process has not exited yet; not resuming again",
-  "无法确认 Codex 版本，改用 stdio：{0}": "Could not confirm the Codex version, using stdio: {0}"
+  "无法确认 Codex 版本，改用 stdio：{0}": "Could not confirm the Codex version, using stdio: {0}",
+  "{0}没有新动静": "no activity for {0}",
+  "正在等{0}": "Waiting for {0}",
+  "{0}（{1}）": "{0} ({1})",
+  "已 {0}": "{0} so far",
+  "读文件": "file read",
+  "写文件": "file write",
+  "搜索": "search",
+  "搜索网页": "web search",
+  "改文件": "file edit",
+  "连接断过一次，已自动接上": "connection dropped once, reconnected automatically",
+  "按会话记录同步进度": "syncing progress from the session log"
 }
