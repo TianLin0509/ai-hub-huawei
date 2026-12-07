@@ -33,9 +33,10 @@ function scrub(text, opts) {
 const LEAK_RULES = [
   ['用户目录路径', /[A-Za-z]:(?:\\\\|\\|\/)+Users(?:\\\\|\\|\/)+(?!<)[^\\/\s"'<>]+/i],
   ['Bearer 令牌', /\bBearer\s+(?!<)[A-Za-z0-9._~+/=-]{8,}/i],
-  ['API 密钥', /\b(?:sk|pk|rk|ghp|gho|github_pat|xox[abp])[-_][A-Za-z0-9_-]{12,}/],
+  ['API 密钥', /\b(?:sk|pk|rk|ghp|gho|github_pat|xox[abp]|glpat)[-_][A-Za-z0-9_-]{12,}|\bAIza[0-9A-Za-z_-]{30,}|\bAKIA[0-9A-Z]{16}\b/],
+  ['私钥', /-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----/],
   ['JWT 令牌', /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\./],
-  ['口令或令牌字段', /\b(?:api[-_]?key|access[-_]?token|refresh[-_]?token|token|secret|password|passwd|cookie|authorization)["']?\s*[:=]\s*["']?(?!<)[^\s"',;<]{6,}/i],
+  ['口令或令牌字段', /\b(?:api[-_]?key|access[-_]?token|refresh[-_]?token|token|secret|password|passwd|cookie|authorization)["']?\s*[:=]\s*["']?(?!<)[\x21-\x7e](?:[^\s"',;<\u3000-\u9fff\uff00-\uffef]){5,}/i],
   ['邮箱', /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/],
 ];
 function leakCheck(text, { home = os.homedir(), user = safeUser() } = {}) {
@@ -279,4 +280,4 @@ function safeSummary(user, opts) {
   return leakCheck(line, opts || {}).length ? '' : line;
 }
 
-module.exports = { slimFeedback, keyErrors, lifecycleSummary, updateSummary, cliSummary, splitDescription, parseLine, errorKey, leakCheck, scrub, MAX_CHARS };
+module.exports = { slimFeedback, keyErrors, lifecycleSummary, updateSummary, cliSummary, splitDescription, parseLine, errorKey, leakCheck, scrub, MAX_CHARS, LEAK_RULES };

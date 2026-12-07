@@ -107,6 +107,7 @@
    "renderer/hub-feedback.js",
    "renderer/issue-reward.js",
    "renderer/feature-survey.js",
+   "core/survey-answer-rules.js",
    "renderer/hub-restart-controller.js",
    "renderer/troubleshoot-feedback.js",
    "renderer/turn-error-help.js",

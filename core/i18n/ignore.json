@@ -81,9 +81,17 @@
     "推荐：": "frame：brief-bar.js 简述卡里与进展卡原文拼在一起的行，整行标了 data-i18n-skip，不翻",
     "到会话里回复": "frame：brief-bar.js 简述卡里与进展卡原文拼在一起的行，整行标了 data-i18n-skip，不翻",
     "任务已完成": "frame：brief-bar.js 简述卡里与进展卡原文拼在一起的行，整行标了 data-i18n-skip，不翻",
-    "【调研·分身】": "update 组：feature-survey.js 的调研标题前缀，原样写进内源 Issue 标题供后台按功能筛选，两种语言都不翻",
-    "【调研·社区】": "update 组：feature-survey.js 的调研标题前缀，原样写进内源 Issue 标题供后台按功能筛选，两种语言都不翻",
-    "【调研·PPT】": "update 组：feature-survey.js 的调研标题前缀，原样写进内源 Issue 标题供后台按功能筛选，两种语言都不翻",
-    "{0} —— 来自「{1}」· {2} ——": "update 组：feature-survey.js 附在 Issue 正文末尾的来源标记，只进 Issue 不上界面"
+    "【调研·最好用】": "update 组：AI HUB 用户调研 5 题版（core/survey-answer-rules.js）的 Issue 标题前缀，原样写进内源 Issue 标题供后台与开奖脚本认题，两种语言都不翻",
+    "【调研·问题】": "update 组：AI HUB 用户调研 5 题版（core/survey-answer-rules.js）的 Issue 标题前缀，原样写进内源 Issue 标题供后台与开奖脚本认题，两种语言都不翻",
+    "【调研·新功能】": "update 组：AI HUB 用户调研 5 题版（core/survey-answer-rules.js）的 Issue 标题前缀，原样写进内源 Issue 标题供后台与开奖脚本认题，两种语言都不翻",
+    "【调研·渠道】": "update 组：AI HUB 用户调研 5 题版（core/survey-answer-rules.js）的 Issue 标题前缀，原样写进内源 Issue 标题供后台与开奖脚本认题，两种语言都不翻",
+    "【调研·寄语】": "update 组：AI HUB 用户调研 5 题版（core/survey-answer-rules.js）的 Issue 标题前缀，原样写进内源 Issue 标题供后台与开奖脚本认题，两种语言都不翻",
+    "—— 来自「{0}」· 第 {1} 题：{2} ——": "update 组：core/survey-answer-rules.js 附在 Issue 正文末尾的来源标记，只进 Issue 不上界面；开奖脚本按它切出回答",
+    "—— 来自「": "update 组：core/survey-answer-rules.js 开奖时按这段来源标记切出回答，不上界面",
+    "种子不是数字：{0}": "update 组：scripts/survey-draw.js 开奖命令行的报错，不上界面",
+    "【调研】{0} · {1} 题回答": "update 组：feature-survey.js 转一键反馈时的标题，只进反馈正文不上界面",
+    "第 {0} 题 {1}{2} {3}": "update 组：feature-survey.js 转一键反馈时拼进正文的题面与回答，只进反馈正文不上界面",
+    "{0} {1} —— 来自「{2}」——": "update 组：feature-survey.js 转一键反馈时的正文模板，只进反馈正文不上界面",
+    "—— 来自「{0}」· 第 {1} 题：": "update 组：core/survey-answer-rules.js 开奖认题时核对的正文来源标记，不上界面"
   }
 }

@@ -10,7 +10,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { keyErrors, updateSummary, splitDescription, scrub, leakCheck } = require('./hub-feedback-slim');
+const { keyErrors, updateSummary, splitDescription, scrub, leakCheck, LEAK_RULES } = require('./hub-feedback-slim');
 
 const MAX_TITLE_CHARS = 60;
 const AUTO_TITLE_CHARS = 45;
@@ -54,8 +54,10 @@ const WIN_DRIVE_PATH = /(?<![A-Za-z0-9_])[A-Za-z]:(?:\\\\|\\|\/)[^\s"'<>|:*?\r\n
 const POSIX_HOME_PATH = /(?:^|[\s([{"':=])\/(?:Users|home)\/[A-Za-z0-9._-]+(?:\/[^\s"'<>|:*?\r\n，。！？；：、（）()[\]{}]*)?/g;
 // 8) 任何残留的 ~/ 或 ~\ 相对用户路径（防止泄露 Documents\客户项目 等子目录名）
 const TILDE_REL_PATH = /(?:^|[\s([{"':=])~(?:\\\\|\\|\/)[^\s"'<>|:*?\r\n，。！？；：、（）()[\]{}]+/g;
-// 9) 典型员工工号形态（单字母 + 8 位数字）
-const EMPLOYEE_ID = /(?<![A-Za-z0-9])[a-zA-Z]\d{8}(?!\d)/g;
+// 9) 员工工号形态：拼音首字母 + 8 位数字（拼音没有 v 开头，v20261207 这类版本号不算），或外包工号 1–3 个小写字母 + wx + 6–7 位数字；
+//    前后都不能紧挨字母数字（a12345678b、WX202612 不算）。脱敏（这里）与公开级自查（PUBLIC_EXTRA_LEAKS）共用同一份，命中就先脱敏成 <工号>。
+const EMPLOYEE_ID_SOURCE = '(?<![A-Za-z0-9])(?:[a-uw-zA-UW-Z]\\d{8}|[a-z]{1,3}wx\\d{6,7})(?![A-Za-z0-9])';
+const EMPLOYEE_ID = new RegExp(EMPLOYEE_ID_SOURCE, 'g');
 // 10) 私网 / CGNAT IPv4 地址（排除 v10.2.3.4 这类带 v 前缀的版本号）
 const PRIVATE_IP = /(?<![\d.vV])(?:10\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])|192\.168|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7]))\.\d{1,3}\.\d{1,3}(?::\d{1,5})?(?![\d.])/g;
 // 11) 中国大陆手机号形态
@@ -116,10 +118,24 @@ const PUBLIC_EXTRA_LEAKS = [
   ['残留路径尾段', /<路径>\s+[^\s"'<>|:*?\r\n，。！？；：、]+(?:\\\\|\\)/],
   ['残留文件名尾段', /<路径>\s+[^\s"'<>|:*?\r\n，。！？；：、]+\.(?:docx?|xlsx?|pptx?|pdf|txt|md|log|json|ya?ml|ini|cfg|exe|dll|zip|tar|gz|png|jpe?g|js|ts|py|cpp|h|csv|xml|html|bat|cmd|ps1|sh)(?![A-Za-z0-9_])/i],
   ['共享路径', /(?:\\\\\\\\|\\\\)[A-Za-z0-9._-]+(?:\\\\|\\)[^\s"'<>|:*?\r\n]+/],
-  ['员工工号', /(?<![A-Za-z0-9])[a-zA-Z]\d{8}(?!\d)/],
+  // 工号是拼音首字母 + 8 位数字；拼音没有 v 开头，v20261207 这类版本写法不算（2026-12-07 审查）
+  ['员工工号', new RegExp(EMPLOYEE_ID_SOURCE)],
   ['内网地址', /(?<![\d.vV])(?:10\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])|192\.168|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7]))\.\d{1,3}\.\d{1,3}(?![\d.])/],
   ['内部标识词', INTERNAL_LOG_NOISE],
 ];
+
+// 与 publicLeakCheck 同一套规则，额外给出命中的原文片段（界面就地告诉用户是哪个词，不静默）。
+function publicLeakHits(text, opts = {}) {
+  const s = String(text || '');
+  const names = publicLeakCheck(s, opts);
+  const rules = new Map([...LEAK_RULES, ...PUBLIC_EXTRA_LEAKS]);
+  return names.map(name => {
+    const re = rules.get(name);
+    const m = re ? s.match(re) : null;
+    const sample = m ? String(m[0]).trim().slice(0, 40) : '';
+    return { name, sample };
+  });
+}
 
 function publicLeakCheck(text, opts = {}) {
   const s = String(text || '');
@@ -445,6 +461,7 @@ function buildPublicIssue({
 }
 
 module.exports = {
+  publicLeakHits,
   ISSUE_CATEGORIES,
   MAX_TITLE_CHARS,
   AUTO_TITLE_CHARS,

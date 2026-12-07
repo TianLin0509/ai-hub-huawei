@@ -1,7 +1,10 @@
 {
-  "$comment": "「三大功能共创调研」活动配置（renderer/feature-survey.js 读取）。改活动时间、公布获奖名单只改这里：start/end 为含当天的起止日期；winners 填获奖昵称后，活动页会直接显示名单。",
-  "start": "2026-12-04",
-  "end": "2026-12-17",
-  "topN": 5,
-  "winners": []
+  "$comment": "「AI HUB 用户调研」5 题版活动配置（renderer/feature-survey.js 与 scripts/survey-draw.js 读取）。改活动只改这里：start/end 为含当天的起止日期；drawDate 开奖日；seats 车位名额；seedRule 随机种子的来源说明；winners 填中签昵称后，活动页直接显示名单。 voiceEnabled：是否在调研窗口显示「以合并方式收进《用户心声》」勾选（心声提交通道定下前保持 false）。",
+  "start": "2026-12-07",
+  "end": "2026-12-24",
+  "drawDate": "2026-12-25",
+  "seats": 5,
+  "seedRule": "12-24 上证指数收盘点数",
+  "winners": [],
+  "voiceEnabled": false
 }

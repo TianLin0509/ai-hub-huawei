@@ -1,5 +1,6 @@
 'use strict';
-// 「三大功能共创调研」活动页（renderer/feature-survey.js）：入口卡出现、标题前缀、细则就地展开、提交终态。
+// 「AI HUB 用户调研」5 题版（renderer/feature-survey.js + core/survey-answer-rules.js）：
+// 有效字数判定、标题与正文生成、提交计划（部分失败只重试失败项、已提交不重发）、主页卡、细则与活动阶段。
 // 用最小的假 DOM 跑脚本；真实点击路径见 tests/e2e-feature-survey-cdp.js。
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -8,6 +9,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const ROOT = path.join(__dirname, '..');
+const RULES = require('../core/survey-answer-rules.js');
 
 function fakeEl(tag) {
   const attrs = {};
@@ -22,9 +24,9 @@ function fakeEl(tag) {
   };
 }
 
-function load({ dismissed = false, withRow = true, now = null, config = null } = {}) {
+function load({ store = null, withRow = true, now = null, config = null } = {}) {
   const row = fakeEl('div');
-  const store = new Map(dismissed ? [['hub:featureSurvey:v1:dismissed', '1']] : []);
+  const kv = store || new Map();
   const window = { __issueReward: withRow ? { activityRow: () => row } : {} };
   const document = {
     readyState: 'complete', head: fakeEl('head'), body: fakeEl('body'),
@@ -33,137 +35,253 @@ function load({ dismissed = false, withRow = true, now = null, config = null } =
   };
   const baseConfig = require(path.join(ROOT, 'core/feature-survey-config.json'));
   const req = id => (id === '../core/feature-survey-config.json' ? { ...baseConfig, ...(config || {}) } : require(id));
-  // 固定「今天」：脚本里 new Date() 不带参数时取这个时刻
   const FixedDate = now ? class extends Date { constructor(...a) { super(...(a.length ? a : [now])); } } : Date;
   vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'renderer', 'feature-survey.js'), 'utf8'), {
     window, document, require: req, setTimeout, Date: FixedDate,
-    localStorage: { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) },
+    localStorage: { getItem: k => kv.get(k) ?? null, setItem: (k, v) => kv.set(k, v) },
   });
-  return { api: window.__featureSurvey, row };
+  return { api: window.__featureSurvey, row, store: kv };
 }
 
-test('主页入口：调研卡挂进活动行（与「提 issue 有奖」卡并排），带「去提建议」与细则', () => {
-  const { row } = load({ now: new Date(2026, 11, 5, 12) });
+const GOOD = {
+  1: '分身功能最好用，能帮我整理会议纪要，愿意推荐给组里同事',
+  2: '启动有点慢，希望首次打开时能显示进度并缩短到十秒以内',
+  3: '希望增加团队共享的提示词库，大家可以互相复用好的写法',
+  4: '是组长在周会上演示后推荐的，之后在内源首页又看到了介绍',
+  5: '感谢团队一直快速响应反馈，希望继续保持这样的迭代节奏',
+};
+
+test('题目：5 道题题面一字不改，前缀按题序对应', () => {
+  assert.deepEqual(RULES.QUESTIONS.map(q => q.text), [
+    '你觉得AI HUB最好用的功能是哪个？ 你愿意把AI HUB推荐给同事吗？',
+    '你觉得AI HUB最大的问题是什么？ 你希望如何改进？',
+    '你最希望AI HUB增加的功能或者优化的功能是哪个？',
+    '你是从什么渠道了解到AI HUB的？',
+    '你最想对AI HUB团队说的话',
+  ]);
+  assert.deepEqual(RULES.QUESTIONS.map(q => q.tag), ['【调研·最好用】', '【调研·问题】', '【调研·新功能】', '【调研·渠道】', '【调研·寄语】']);
+});
+
+test('有效字数：去空白后计数，≥15 字才有效；「无 / 挺好」类凑字不算', () => {
+  assert.equal(RULES.effectiveLength('  一二三 四五\n六  '), 6);
+  assert.equal(RULES.effectiveLength(null), 0);
+  assert.deepEqual({ ...RULES.answerState('') }, { len: 0, valid: false, reason: 'empty' });
+  assert.equal(RULES.answerState('十四个字十四个字十四个字十四').reason, 'short');
+  assert.equal(RULES.answerState('一二三四五六七八九十一二三四五').valid, true, '正好 15 字');
+  assert.equal(RULES.answerState('一 二 三 四 五 六 七 八 九 十 一 二 三 四 五').valid, true, '空格不计但不影响有效');
+  assert.equal(RULES.answerState('挺好的挺好的挺好的挺好的挺好的挺好的').reason, 'filler');
+  assert.equal(RULES.answerState('无无无无无无无无无无无无无无无无无').reason, 'filler');
+  assert.equal(RULES.answerState('没有没有没有，暂无暂无，都挺好的，很好很好很好').reason, 'filler');
+  assert.equal(RULES.answerState('哈哈哈哈哈哈哈哈哈哈哈哈哈哈哈哈').reason, 'filler');
+  for (const n of [1, 2, 3, 4, 5]) assert.equal(RULES.isValidAnswer(GOOD[n]), true, `样例第 ${n} 题有效`);
+});
+
+test('标题 = 前缀 + 回答首句，总长 ≤ 60；正文带来源标记与题面', () => {
+  assert.equal(RULES.titleFor(2, '启动慢。其他再说'), '【调研·问题】启动慢');
+  assert.equal(RULES.titleFor(3, '\n\n  团队提示词库  \n第二行'), '【调研·新功能】团队提示词库');
+  assert.equal(RULES.titleFor(5, '【调研·寄语】已经带了前缀'), '【调研·寄语】已经带了前缀', '不重复加前缀');
+  const long = RULES.titleFor(1, '长'.repeat(100));
+  assert.equal(Array.from(long).length, 60);
+  assert.ok(long.startsWith('【调研·最好用】') && long.endsWith('…'));
+  assert.equal(RULES.titleFor(9, 'x'), '');
+  assert.equal(RULES.descriptionFor(4, ' 组长推荐 '), '组长推荐\n\n—— 来自「AI HUB 用户调研」· 第 4 题：你是从什么渠道了解到AI HUB的？ ——');
+  // 开奖脚本能从 Issue 里认回题号和原回答
+  const it = RULES.parseIssue({ title: RULES.titleFor(4, GOOD[4]), description: RULES.descriptionFor(4, GOOD[4]), iid: 12, author: { username: 'a' } });
+  assert.deepEqual({ ...it }, { n: 4, author: 'a', iid: 12, answer: GOOD[4], createdAt: '' });
+  // 服务端会在正文后追加环境行，认题与切回答不受影响
+  const withEnv = RULES.parseIssue({ title: RULES.titleFor(4, GOOD[4]), description: RULES.descriptionFor(4, GOOD[4]) + '\n\n---\n> 环境：AI HUB-Huawei v5.6.253 · Windows 11 · 页面：AI HUB 用户调研\n', iid: 13, author: { username: 'a' } });
+  assert.equal(withEnv.answer, GOOD[4]);
+});
+
+test('提交计划：全部有效 → 提交 5 条；有无效题先拦下；空题跳过', () => {
+  const { api } = load();
+  const p = api.planOf(GOOD, {}, {});
+  assert.deepEqual([...p.todo], [1, 2, 3, 4, 5]);
+  assert.equal(p.button, '提交');
+  const bad = api.planOf({ ...GOOD, 2: '太慢了', 4: '' }, {}, {});
+  assert.deepEqual([...bad.todo], [1, 3, 5]);
+  assert.deepEqual([...bad.invalid.map(x => x.n)], [2]);
+  assert.equal(api.planOf({}, {}, {}).todo.length, 0);
+});
+
+test('部分失败只重试失败项：第 3 条失败后，按钮「重试失败的 1 条」，只发第 3 题', () => {
+  const { api } = load();
+  const done = { 1: { iid: 501 }, 2: { iid: 502 }, 4: { iid: 504 }, 5: { iid: 505 } };
+  const p = api.planOf(GOOD, done, { 3: { state: 'failed', reason: '网络断开' } });
+  assert.deepEqual([...p.todo], [3]);
+  assert.equal(p.button, '重试失败的 1 条');
+  assert.equal(p.doneCount, 4);
+  // 待核实的不自动重发
+  const u = api.planOf(GOOD, done, { 3: { state: 'uncertain' } });
+  assert.deepEqual([...u.todo], []);
+  assert.deepEqual([...u.uncertain], [3]);
+  // 只答了部分、已提交 2 条，再补答别的题 → 「提交剩下的 N 条」
+  assert.equal(api.planOf(GOOD, { 1: { iid: 1 }, 2: { iid: 2 } }, {}).button, '提交剩下的 3 条');
+});
+
+test('不重复提交：已提交的题不进计划；5 题都成功后按钮为「完成」并获得资格', () => {
+  const { api } = load();
+  const done = Object.fromEntries([1, 2, 3, 4, 5].map(n => [n, { iid: 600 + n, valid: true }]));
+  const p = api.planOf(GOOD, done, {});
+  assert.deepEqual([...p.todo], []);
+  assert.equal(p.button, '完成');
+  assert.equal(p.finished, true);
+  assert.equal(api.eligible(done), true);
+  assert.equal(api.eligible({ ...done, 5: { iid: 605, valid: false } }), false, '提交时无效的不算资格');
+  const { 4: _drop, ...four } = done;
+  assert.equal(api.eligible(four), false, '4 题不够');
+  // 已提交记录在本机，按版本号的键名存
+  assert.equal(api.keys.DONE_KEY, 'hub:userSurvey5:v2:submitted');
+});
+
+test('单条结果：成功给 #iid，改发维护人、待核实、失败各有状态', () => {
+  const { api } = load();
+  const ok = api.itemOutcome({ ok: true, iid: 301, webUrl: 'https://example.invalid/issues/301' });
+  assert.equal(ok.state, 'ok'); assert.equal(ok.chip, '已提交 #301'); assert.equal(ok.done.iid, 301);
+  assert.equal(api.itemOutcome({ ok: true, iid: 1, webUrl: 'javascript:alert(1)' }).done.url, '', '非 http 链接不保留');
+  assert.equal(api.itemOutcome({ ok: true, via: 'welink-fallback' }).chip, '已改发维护人');
+  assert.equal(api.itemOutcome({ ok: false, uncertain: true }).state, 'uncertain');
+  const f = api.itemOutcome({ ok: false, reason: '网络断开', code: 'api-error' });
+  assert.deepEqual([f.state, f.reason, f.code], ['failed', '网络断开', 'api-error']);
+});
+
+test('主页卡：标题「AI HUB 用户调研」、副标题含「答 5 题抽 Gemini Ultra 家庭组车位」，收起键换新版本号', () => {
+  const { row, api } = load({ now: new Date(2026, 11, 8, 12) });
   assert.equal(row.children.length, 1);
   const card = row.children[0];
   assert.equal(card.id, 'feature-survey-card');
-  assert.match(card.innerHTML, /<button type="button" class="ir-go" data-fs="go">/);
-  assert.equal(card.querySelector('[data-fs="go"]').textContent, '去提建议 ›');
-  assert.match(card.innerHTML, /数字分身 · 社区与团队 · PPT/);
-  assert.match(card.innerHTML, /Gemini Ultra/);
-  // 收起过的不再出现；活动行拿不到（主页还没渲染）时也不报错
-  assert.equal(load({ dismissed: true }).row.children.length, 0);
+  assert.match(card.innerHTML, /AI HUB 用户调研/);
+  assert.match(card.innerHTML, /答 5 题抽 Gemini Ultra 家庭组车位/);
+  assert.match(card.innerHTML, /data-fs="close"/);
+  assert.equal(card.querySelector('[data-fs="go"]').textContent, '去答题 ›');
+  assert.notEqual(api.keys.KEY, 'hub:featureSurvey:v1:dismissed');
+  // 旧版收起过的老用户照样看到；新版收起过的不再出现
+  assert.equal(load({ store: new Map([['hub:featureSurvey:v1:dismissed', '1']]), now: new Date(2026, 11, 8, 12) }).row.children.length, 1);
+  assert.equal(load({ store: new Map([[api.keys.KEY, '1']]), now: new Date(2026, 11, 8, 12) }).row.children.length, 0);
   assert.doesNotThrow(() => load({ withRow: false }));
 });
 
-test('入口仍和原活动卡共用一行：issue-reward.js 提供活动行且原卡照旧挂上', () => {
-  const src = fs.readFileSync(path.join(ROOT, 'renderer/issue-reward.js'), 'utf8');
-  assert.match(src, /function activityRow\(\)/);
-  assert.match(src, /window\.__issueReward = \{[^}]*activityRow/);
-  const html = fs.readFileSync(path.join(ROOT, 'renderer/index.html'), 'utf8');
-  assert.ok(html.indexOf('src="issue-reward.js"') < html.indexOf('src="feature-survey.js"'), '调研脚本在活动卡脚本之后加载');
-});
-
-test('标题前缀：三项功能各带【调研·…】，没填标题取正文第一句，超长截断到 60 字', () => {
-  const { api } = load();
-  assert.equal(api.titleFor('avatar', '', '希望分身能记住我的写作风格。其他'), '【调研·分身】希望分身能记住我的写作风格');
-  assert.equal(api.titleFor('community', '组队时看不到成员进度', '正文'), '【调研·社区】组队时看不到成员进度');
-  assert.equal(api.titleFor('ppt', '【调研·PPT】已经带了前缀', ''), '【调研·PPT】已经带了前缀', '不重复加前缀');
-  const long = api.titleFor('ppt', '长'.repeat(100), '');
-  assert.equal(long.length, 60);
-  assert.ok(long.startsWith('【调研·PPT】') && long.endsWith('…'));
-  assert.equal(api.titleFor('nope', 'x', 'y'), '');
-  assert.equal(api.titleFor('avatar', '', '最希望它新增什么本领？\n能自动起草周报'), '【调研·分身】能自动起草周报', '点进来的引导问题不当标题');
-  assert.match(api.descriptionFor('avatar', ' 正文 '), /^正文\n\n—— 来自「三大功能共创调研」· 数字分身 ——$/);
-});
-
-test('细则：沿用就地展开标记，写清时间、四个评分维度、Top 5 奖励与公布方式', () => {
-  const { api, row } = load({ now: new Date(2026, 11, 5, 12) });
+test('细则：时间、资格、奖品名额、上证指数种子与可复算；不再出现「AI 评分 Top N」', () => {
+  const { api, row } = load({ now: new Date(2026, 11, 8, 12) });
   const html = row.children[0].innerHTML;
-  assert.match(html, /<button type="button" class="ir-rules" data-ir="rules" aria-expanded="false">活动细则 ⓘ<\/button>/);
   assert.match(html, /<ol class="ir-rules-list" data-ir-rules hidden>(<li>[^<]+<\/li>){5}<\/ol>/);
-  assert.match(html, /class="ir-main" data-ir-box/);
   const rules = api.rulesItems().join('\n');
-  assert.match(rules, /12-04 至 12-17/);
-  for (const w of ['真实性', '具体程度', '可落地性', '影响面', 'Top 5', 'Gemini Ultra', '公布获奖昵称']) assert.ok(rules.includes(w), w);
+  assert.match(rules, /12-07 至 12-24（含当天）；12-25 开奖/);
+  for (const w of ['5 题均有效作答', '15 字', 'Gemini Ultra 家庭组车位，共 5 个', '上证指数收盘点数', '首条 Issue 编号', '复算']) assert.ok(rules.includes(w), w);
+  assert.doesNotMatch(rules, /Top|评分/);
+  assert.match(load({ config: { seats: 8 } }).api.rulesItems().join(''), /共 8 个/, '名额来自配置');
 });
 
-test('活动时间来自配置：进行中显示剩余天数（含当天），过期为已结束', () => {
+test('配置：start/end/drawDate/seats/seedRule/winners 齐全；活动阶段每次重算', () => {
+  const cfg = require('../core/feature-survey-config.json');
+  for (const k of ['start', 'end', 'drawDate', 'seats', 'seedRule', 'winners']) assert.ok(k in cfg, k);
+  const at = (y, m, d) => new Date(y, m - 1, d, 12);
   const { api } = load();
-  assert.equal(api.config.start, '2026-12-04');
-  assert.deepEqual({ ...api.period(new Date(2026, 11, 4, 10)) }, { phase: 'on', daysLeft: 14, daysSinceEnd: 0, start: '12-04', end: '12-17' });
-  assert.equal(api.period(new Date(2026, 11, 17, 23)).daysLeft, 1);
-  assert.equal(api.period(new Date(2026, 11, 18, 0)).phase, 'over');
-  assert.equal(api.period(new Date(2026, 11, 3)).phase, 'before');
+  assert.equal(api.phaseState(at(2026, 12, 7)).badge, '还剩 18 天');
+  assert.equal(api.phaseState(at(2026, 12, 24)).badge, '还剩 1 天');
+  const ended = api.phaseState(at(2026, 12, 25));
+  assert.deepEqual([ended.ended, ended.goDisabled], [true, true]);
+  assert.equal(api.phaseState(at(2027, 1, 2)).hideCard, true, '结束满 7 天隐藏');
+  const ww = load({ config: { winners: ['小明'] } }).api.phaseState(at(2027, 1, 20));
+  assert.deepEqual([ww.hideCard, ww.goDisabled, ww.goLabel], [false, false, '查看中签名单 ›']);
 });
 
-test('提交终态：成功、改发维护人、待核实、敏感拦截、失败各有一句人话和下一步按钮', () => {
-  const { api } = load();
-  const ok = api.outcomeOf({ ok: true, via: 'openx-issue', iid: 108, webUrl: 'https://example.invalid/issues/108' });
-  assert.equal(ok.kind, 'ok'); assert.equal(ok.button, '已提交 ✓'); assert.equal(ok.disabled, true); assert.equal(ok.clear, true);
-  assert.deepEqual([...ok.actions], ['again', 'url', 'mine']);
-  assert.match(ok.html, /#108/);
-  const wl = api.outcomeOf({ ok: true, via: 'welink-fallback', issueReason: '403' });
-  assert.match(wl.html, /改发维护人/); assert.ok(wl.actions.includes('again')); assert.ok(!wl.actions.includes('url'));
-  const unsure = api.outcomeOf({ ok: false, uncertain: true, reason: '超时' });
-  assert.deepEqual([...unsure.actions], ['force', 'mine'], '没有列表地址时给重试与我的反馈');
-  const unsure2 = api.outcomeOf({ ok: false, uncertain: true, issuesUrl: 'https://example.invalid/issues' });
-  assert.deepEqual([...unsure2.actions], ['issues', 'force', 'mine'], '有列表地址时先给「去内源看看」');
-  assert.equal(unsure2.url, 'https://example.invalid/issues');
-  assert.equal(unsure.button, '待核实，勿重复提交'); assert.equal(unsure.disabled, true); assert.equal(unsure.clear, false);
-  const risk = api.outcomeOf({ ok: false, code: 'public-risk', reason: '含工号' });
-  assert.equal(risk.disabled, false); assert.deepEqual([...risk.actions], ['handoff-private']);
-  const fail = api.outcomeOf({ ok: false, reason: '网络断开' });
-  assert.equal(fail.kind, 'error'); assert.equal(fail.button, '提交建议'); assert.deepEqual([...fail.actions], ['retry', 'handoff']);
-  assert.match(fail.html, /网络断开/);
-  assert.equal(api.outcomeOf({ ok: false, reason: '<b>x</b>' }).html.includes('<b>x'), false, '原因转义');
-});
-
-test('一键反馈窗口接受调研转过来的标题与类型（不另起通道）', () => {
-  const src = fs.readFileSync(path.join(ROOT, 'renderer/hub-feedback.js'), 'utf8');
-  assert.match(src, /if \(prefill && prefill\.category\) setCategory\(prefill\.category\);/);
-  assert.match(src, /prefill\.title\.trim\(\)\.slice\(0, 60\)/);
-  const survey = fs.readFileSync(path.join(ROOT, 'renderer/feature-survey.js'), 'utf8');
-  assert.match(survey, /ipc\.invoke\('hub-feedback:issue-submit'/);
-  // 对外不出现内部称呼（用转义写，免得本测试自己被公开版泄露扫描命中）
-  const internal = new RegExp('\u7279\u6218|\u516c\u53f8-\u5bb6\u91cc');
-  for (const f of ['renderer/feature-survey.js', 'core/i18n/locales/en/feature-survey.json', 'core/feature-survey-config.json']) {
+test('提交走现有一键反馈 IPC，不另起通道；终态有「完成 / 重试失败的 N 条」；对外不出现内部称呼', () => {
+  const src = fs.readFileSync(path.join(ROOT, 'renderer/feature-survey.js'), 'utf8');
+  assert.match(src, /ipc\.invoke\('hub-feedback:issue-submit'/);
+  assert.match(src, /ipc\.invoke\('hub-feedback:issue-state'\)/);
+  assert.match(src, /'hub-feedback:issue-progress'/);
+  assert.match(src, /正在提交第 \$\{k\}\/\$\{list\.length\} 条…/);
+  assert.match(src, /btn\.textContent = '提交中…'/);
+  assert.ok(src.includes('forceRetryAfterUncertain: !!force'));
+  const internal = new RegExp('\u7279\u6218|\u516c\u53f8-\u5bb6\u91cc'); // 用转义写，免得本测试自己被公开版泄露扫描命中
+  for (const f of ['renderer/feature-survey.js', 'core/survey-answer-rules.js', 'core/i18n/locales/en/feature-survey.json', 'core/feature-survey-config.json']) {
     assert.doesNotMatch(fs.readFileSync(path.join(ROOT, f), 'utf8'), internal, f);
   }
 });
 
-test('活动阶段每次重算：进行中显示剩余天数，结束后按钮置灰、提交也拦，满 7 天自动隐藏卡片', () => {
-  const at = (y, m, d) => new Date(y, m - 1, d, 12);
-  const { api } = load();
-  assert.equal(api.phaseState(at(2026, 12, 4)).badge, '还剩 14 天');
-  assert.equal(api.phaseState(at(2026, 12, 10)).badge, '还剩 8 天', '不是加载时算一次定死');
-  const ended = api.phaseState(at(2026, 12, 18));
-  assert.equal(ended.ended, true); assert.equal(ended.goDisabled, true); assert.equal(ended.goLabel, '活动已结束，感谢参与');
-  assert.equal(ended.hideCard, false);
-  assert.equal(api.phaseState(at(2026, 12, 24)).hideCard, false, '结束第 7 天仍显示');
-  assert.equal(api.phaseState(at(2026, 12, 25)).hideCard, true, '结束满 7 天后隐藏');
-  // 配了获奖名单：不隐藏，按钮改为查看名单
-  const withWinners = load({ config: { winners: ['小明'] } }).api.phaseState(at(2027, 1, 20));
-  assert.deepEqual([withWinners.hideCard, withWinners.goDisabled, withWinners.goLabel], [false, false, '查看获奖名单 ›']);
-  // 主页卡：进行中按钮可点；结束后置灰；满 7 天不再挂出
-  const live = load({ now: at(2026, 12, 5) }).row.children[0];
-  assert.equal(live.querySelector('[data-fs="go"]').textContent, '去提建议 ›');
-  assert.equal(live.querySelector('[data-fs="go"]').disabled, false);
-  assert.equal(live.querySelector('[data-fs="phase"]').textContent, '还剩 13 天');
-  const over = load({ now: at(2026, 12, 20) }).row.children[0];
-  assert.equal(over.querySelector('[data-fs="go"]').disabled, true);
-  assert.equal(load({ now: at(2026, 12, 26) }).row.children.length, 0);
-  // 提交入口自己也校验活动期
+test('心声勾选受 config.voiceEnabled 控制，默认关（提交通道定下前不显示）；隐私命中标黄与拦截照常', () => {
+  assert.equal(require('../core/feature-survey-config.json').voiceEnabled, false);
   const src = fs.readFileSync(path.join(ROOT, 'renderer/feature-survey.js'), 'utf8');
-  const body = src.slice(src.indexOf("async function submit("), src.indexOf("const input = currentInput();", src.indexOf("async function submit(")));
-  assert.ok(body.includes('if (phaseState().ended)'), '提交前校验活动期');
+  assert.ok(src.includes("CONFIG.voiceEnabled === true ? `<label class=\"fs-voice\">"), '只有显式打开才渲染勾选');
+  assert.ok(src.includes("el.classList.toggle('risk', risks.length > 0)"), '命中隐私规则的题标黄');
+  assert.ok(src.includes('这些内容会公开，请改掉后再提交（已标黄）'), '提交前拦下并提示');
 });
 
-test('Antigravity P2：待核实可强制重试、转一键反馈带上标题、不可点按钮置灰', () => {
-  const src = fs.readFileSync(path.join(ROOT, 'renderer/feature-survey.js'), 'utf8').replace(/\r\n/g, '\n');
-  assert.ok(src.includes('forceRetryAfterUncertain: !!force'), '强制重试交给内源通道跳过防重复锁');
-  assert.ok(src.includes("void open({ description: `${input.title}\n\n${input.description}`, title: input.title"), '标题进正文首行与标题框');
-  const css = fs.readFileSync(path.join(ROOT, 'renderer/styles/issue-reward.css'), 'utf8');
-  assert.match(css, /\.ir-go:disabled \{[^}]*cursor: default/);
-  assert.match(css, /\.ir-go:hover:not\(:disabled\)/);
+test('审查 P1：改发维护人的题不计入抽奖，可补提为 Issue；只认带 #iid 的题', () => {
+  const { api } = load();
+  const all = Object.fromEntries([1, 2, 3, 4, 5].map(n => [n, { iid: 700 + n, valid: true }]));
+  assert.equal(api.eligible(all), true);
+  const relayed = { ...all, 3: { via: 'welink', valid: true } };
+  assert.equal(api.eligible(relayed), false, '改发维护人的题没有 Issue，开奖脚本不认');
+  assert.equal(api.eligible({ ...all, 2: { iid: 0, valid: true } }), false);
+  const p = api.planOf(GOOD, relayed, {});
+  assert.deepEqual([...p.reissue], [3], '可补提的题');
+  assert.deepEqual([...p.todo], [], '不会自动重发');
+  const src = fs.readFileSync(path.join(ROOT, 'renderer/feature-survey.js'), 'utf8');
+  assert.ok(src.includes('已改发维护人，不计入抽奖'));
+  assert.ok(src.includes('data-fs-reissue>补提为 Issue</button>'));
+  assert.ok(src.includes('autoFallbackWelink: !relayedItem'), '补提时不再改发维护人');
+});
+
+test('审查 P2-1/2：待核实时不显示「完成」，重开按状态给重试入口；待核实题只读，强制重试前重跑隐私与字数检查', () => {
+  const { api } = load();
+  const done = { 1: { iid: 1 }, 2: { iid: 2 }, 4: { iid: 4 }, 5: { iid: 5 } };
+  const p = api.planOf(GOOD, done, { 3: { state: 'uncertain' } });
+  assert.equal(p.finished, false);
+  assert.equal(p.button, '核实待确认的 1 条');
+  // 待核实状态写进本机，重开、重启后读回
+  const store = new Map([['hub:userSurvey5:v2:uncertain', JSON.stringify({ 3: { state: 'uncertain', reason: '超时' } })]]);
+  assert.equal(load({ store }).api.keys.UNSURE_KEY, 'hub:userSurvey5:v2:uncertain');
+  const src = fs.readFileSync(path.join(ROOT, 'renderer/feature-survey.js'), 'utf8');
+  assert.ok(src.includes("el.readOnly = !!d || sending || status[x.n]?.state === 'uncertain'"), '待核实题只读');
+  assert.ok(src.includes('function restoreEntry()') && src.includes('if (!sending) restoreEntry();'), '重开重画入口');
+  assert.ok(src.includes('const badList = (force || reissue) ? list.filter(n => !RULES.isValidAnswer(a[n])) : [];'), '强制重试前重跑字数检查');
+  assert.ok(/const risky = \(force \|\| reissue\)/.test(src), '强制重试前重跑隐私检查');
+});
+
+test('审查 P2-6：提示里每句话、每个列表项单独成节点，英文模式能逐句翻译', () => {
+  const i18n = require('../core/i18n');
+  i18n.setLanguage('en');
+  try {
+    for (const [zh, en] of [
+      ['已提交 5 条', 'Submitted 5'],
+      ['第 3 题 #303', 'Q3 #303'],
+      ['核实待确认的 2 条', 'Check 2 unconfirmed'],
+      ['补提为 Issue', 'Resubmit as Issue'],
+      ['这些内容会公开，请改掉后再提交（已标黄）。', 'This will be public; please remove it before submitting (highlighted in yellow).'],
+    ]) assert.equal(i18n.translate(zh), en, zh);
+  } finally { i18n.setLanguage('zh'); }
+  const src = fs.readFileSync(path.join(ROOT, 'renderer/feature-survey.js'), 'utf8');
+  assert.ok(src.includes("${sp(`已提交 ${ok.length} 条`)}："), '「已提交 N 条」与题号列表分开');
+});
+
+test('Antigravity 复审：公布中签名单后主页卡不受「只显示 3 天」限制；改过回答清掉旧拦截提示；异常退出也重画按钮', () => {
+  const days = JSON.stringify(['2026-12-07', '2026-12-08', '2026-12-09']);
+  const at = new Date(2026, 11, 26, 12);
+  assert.equal(load({ store: new Map([['hub:userSurvey5:v2:shownDays', days]]), now: at }).row.children.length, 0, '没名单：3 天后不再显示');
+  const withW = load({ store: new Map([['hub:userSurvey5:v2:shownDays', days]]), now: at, config: { winners: ['小明'] } }).row.children;
+  assert.equal(withW.length, 1, '有名单：照常显示');
+  assert.equal(withW[0].querySelector('[data-fs="go"]').textContent, '查看中签名单 ›');
+  const src = fs.readFileSync(path.join(ROOT, 'renderer/feature-survey.js'), 'utf8');
+  assert.ok(src.includes("if (q('msg').dataset.kind === 'warn') { message('', ''); restoreEntry(); }"));
+  assert.ok(/sending = false;\n\s+paint\(\); \/\/ 异常退出时/.test(src.replace(/\r\n/g, '\n')));
+});
+
+test('AG 复审 r2：改发维护人的题补提后待核实，仍能强制重试；补提失败不算进「已提交」；强制重试已改发题不再改发', () => {
+  const { api } = load();
+  const done = { 1: { iid: 1 }, 2: { iid: 2 }, 3: { via: 'welink', valid: true }, 4: { iid: 4 }, 5: { iid: 5 } };
+  const p = api.planOf(GOOD, done, { 3: { state: 'uncertain' } });
+  assert.deepEqual([...p.uncertain], [3], '改发题补提待核实 → 进待核实列表');
+  assert.deepEqual([...p.reissue], [], '待核实时不再给补提');
+  assert.equal(p.button, '核实待确认的 1 条');
+  assert.equal(p.finished, false);
+  // 已有 #iid 的题即使残留待核实状态也不再进列表
+  assert.deepEqual([...api.planOf(GOOD, { ...done, 3: { iid: 3 } }, { 3: { state: 'uncertain' } }).uncertain], []);
+  const src = fs.readFileSync(path.join(ROOT, 'renderer/feature-survey.js'), 'utf8');
+  assert.ok(src.includes("const relayedItem = reissue || !!(loadDone()[n] && !loadDone()[n].iid);"));
+  assert.ok(src.includes('autoFallbackWelink: !relayedItem'));
+  assert.ok(src.includes("const ok = list.filter(n => done[n] && !['reissue-failed', 'uncertain'].includes(status[n]?.state));"), '补提失败不报「已提交」');
+  assert.ok(src.includes("const unsure = QUESTIONS.filter(x => !done[x.n]?.iid && status[x.n]?.state === 'uncertain')"), '重开时改发题的待核实也给重试入口');
+  assert.ok(src.includes("${why}，${sp('这些内容会公开") && src.includes("${why}。${sp('补充具体些"), '两段之间有标点');
 });
