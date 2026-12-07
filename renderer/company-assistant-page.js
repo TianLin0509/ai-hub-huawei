@@ -806,12 +806,18 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
       const fullWhen = at => at ? new Date(at).toLocaleString('zh-CN', { hour12: false }) : '时间未提供';
       let html;
       if (result.entry.kind === 'message') {
-        html = result.context.map(m => `<article class="ca-source-message${m.sourceId === source ? ' selected' : ''}">
-          <div class="ca-source-meta"><b>${esc(m.sender || m.account)}</b><span>${esc(m.account)}</span><time>${esc(fullWhen(m.at))}</time>${m.sourceId === source ? '<span class="ca-chip">这条出处</span>' : ''}</div>
+        const { findDuplicateNames } = require('../core/company-assistant/identity');
+        const dups = findDuplicateNames((result.context || []).filter(m => m && !m.mine).map(m => [m.account, m.sender]));
+        html = result.context.map(m => {
+          const label = m.sender || m.account;
+          const dup = !m.mine && m.account && label !== m.account && (m.nameDuplicate || dups.has(label));
+          return `<article class="ca-source-message${m.sourceId === source ? ' selected' : ''}">
+          <div class="ca-source-meta"><b${dup ? ` title="${esc(m.account)}"` : ''}>${esc(label)}</b><time>${esc(fullWhen(m.at))}</time>${m.sourceId === source ? '<span class="ca-chip">这条出处</span>' : ''}</div>
           ${m.nameStatus && m.nameStatus !== 'resolved' && !m.mine ? '<p class="ca-note">姓名尚未确认，账号已保留。</p>' : ''}
           ${m.contentComplete === false ? '<p class="ca-note bad">这是旧版留下的截断内容，刷新数据后会重新补取。</p>' : ''}
           <pre class="ca-source-text">${esc(m.text || m.preview || '消息正文为空')}</pre>
-          ${!m.text && m.content ? `<details><summary>原始消息内容</summary><pre class="ca-source-text">${esc(typeof m.content === 'string' ? m.content : JSON.stringify(m.content, null, 2))}</pre></details>` : ''}</article>`).join('');
+          ${!m.text && m.content ? `<details><summary>原始消息内容</summary><pre class="ca-source-text">${esc(typeof m.content === 'string' ? m.content : JSON.stringify(m.content, null, 2))}</pre></details>` : ''}</article>`;
+        }).join('');
       } else {
         const m = result.entry.item;
         html = `<article class="ca-source-message selected"><h3>${esc(m.subject || result.entry.label)}</h3><p>${esc(m.from || '')} ${esc(fullWhen(m.start || m.at))}${m.end ? ' — ' + esc(fullWhen(m.end)) : ''}</p><p>${esc(m.location || '')}</p>${m.preview ? `<p class="ca-note">以下为邮件预览，可让助理进一步查询完整邮件。</p><pre class="ca-source-text">${esc(m.preview)}</pre>` : ''}</article>`;
@@ -1041,10 +1047,10 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
   let ignoreDraft = null;
   function ignoreCandidates() {
     const s = data.settings, phoneGroup = s.phone?.groupId || '';
-    const list = (data.conversations || []).filter(c => c && c.id && c.id !== phoneGroup).map(c => ({ id: String(c.id), name: c.name || c.id, group: !!c.group }));
+    const list = (data.conversations || []).filter(c => c && c.id && c.id !== phoneGroup).map(c => ({ id: String(c.id), name: c.name || c.id, group: !!c.group, nameDuplicate: !!c.nameDuplicate }));
     const known = new Set(list.map(c => c.id));
     // 已忽略但不在最近会话里的，也列出来，方便取消。
-    for (const c of s.ignoreConversations || []) if (!known.has(String(c.id))) list.push({ id: String(c.id), name: c.name || c.id, group: !!c.group });
+    for (const c of s.ignoreConversations || []) if (!known.has(String(c.id))) list.push({ id: String(c.id), name: c.name || c.id, group: !!c.group, nameDuplicate: !!c.nameDuplicate });
     return list;
   }
   function ignoreTab() {
@@ -1067,11 +1073,17 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     const host = panel.querySelector('[data-slot="ignore-list"]');
     if (!host || !ignoreDraft) return;
     const q = ignoreDraft.query.trim().toLowerCase();
-    const rows = ignoreCandidates().filter(c => (ignoreDraft.kind === 'all' || (ignoreDraft.kind === 'group') === c.group) && (!q || String(c.name).toLowerCase().includes(q)));
+    const all = ignoreCandidates();
+    const { findDuplicateNames } = require('../core/company-assistant/identity');
+    const dups = findDuplicateNames(all.filter(c => !c.group).map(c => [c.id, c.name]));
+    const rows = all.filter(c => (ignoreDraft.kind === 'all' || (ignoreDraft.kind === 'group') === c.group) && (!q || String(c.name).toLowerCase().includes(q) || (!c.group && String(c.id).toLowerCase().includes(q))));
     const pages = Math.max(1, Math.ceil(rows.length / IGNORE_PAGE));
     ignoreDraft.page = Math.min(ignoreDraft.page, pages - 1);
     const shown = rows.slice(ignoreDraft.page * IGNORE_PAGE, (ignoreDraft.page + 1) * IGNORE_PAGE);
-    host.innerHTML = shown.length ? shown.map(c => `<label title="${esc(c.name)}"><input type="checkbox" data-ignore-id="${esc(c.id)}"${ignoreDraft.checked.has(c.id) ? ' checked' : ''}><span class="ca-tag">${c.group ? '群' : '私聊'}</span><span class="ca-ignore-name">${esc(c.name)}</span></label>`).join('')
+    host.innerHTML = shown.length ? shown.map(c => {
+      const tip = !c.group && c.name !== c.id && (c.nameDuplicate || dups.has(c.name)) ? `${c.name}（${c.id}）` : c.name;
+      return `<label title="${esc(tip)}"><input type="checkbox" data-ignore-id="${esc(c.id)}"${ignoreDraft.checked.has(c.id) ? ' checked' : ''}><span class="ca-tag">${c.group ? '群' : '私聊'}</span><span class="ca-ignore-name">${esc(c.name)}</span></label>`;
+    }).join('')
       : '<p class="ca-note">没有符合筛选的会话。</p>';
     panel.querySelector('[data-slot="ignore-count"]').textContent = `已勾选 ${ignoreDraft.checked.size} 个`;
     panel.querySelector('[data-slot="ignore-pager"]').innerHTML = pages > 1 ? `<button type="button" class="ca-btn small" data-ignore-page="-1"${ignoreDraft.page ? '' : ' disabled'}>上一页</button><span class="ca-note">第 ${ignoreDraft.page + 1} / ${pages} 页，共 ${rows.length} 个</span><button type="button" class="ca-btn small" data-ignore-page="1"${ignoreDraft.page < pages - 1 ? '' : ' disabled'}>下一页</button>` : '';

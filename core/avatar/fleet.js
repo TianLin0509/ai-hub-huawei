@@ -29,6 +29,7 @@ const { AvatarService } = require('./service');
 const { AgentSessions, IDLE_MS, normalizeFailure } = require('./agent-session');
 const welink = require('../company-assistant/welink');
 const D = require('../company-assistant/data');
+const Identity = require('../company-assistant/identity');
 const { WELINK_RATE_LIMITED } = require('../company-assistant/welink-gate');
 
 const WIDE_MS = 120000, WIDE_PER_TICK = 4, WIDE_LIST = 50, WIDE_PENDING_MAX = WIDE_LIST, WIDE_FAIL_MAX = 3;
@@ -54,7 +55,9 @@ class FleetService {
     this.d = deps; this.now = deps.now || (() => Date.now());
     this.legacy = new AvatarService({ dataDir: deps.dataDir, getAssistant: deps.getAssistant, runAi: deps.runAi, now: this.now, noTimer: true });
     this.sessions = new AgentSessions({ dataDir: deps.dataDir, createSession: deps.createSession, sendPrompt: deps.sendPrompt, lastFinal: deps.lastFinal, getSession: deps.getSession, closeSession: deps.closeSession, readTerminalScreen: deps.readTerminalScreen, screenError: deps.screenError, pollMs: deps.pollMs, now: this.now, pickAccount: model => this.pickAccount(model) });
-    this.timer = null; this.ticking = false; this.running = new Set(); this.sending = new Set(); this.live = new Map(); this.hotAt = 0; this.prep = null; this.readError = ''; this.lastError = ''; this.recovered = new Set();
+    this.timer = null; this.ticking = false; this.closed = false; this.nameResolveJob = null; this.nameCooldown = new Map();
+    this.archiveNamesMemo = null; this.nameMapMemo = null;
+    this.running = new Set(); this.sending = new Set(); this.live = new Map(); this.hotAt = 0; this.prep = null; this.readError = ''; this.lastError = ''; this.recovered = new Set();
     this.accountEpoch = 0; this.runtimeOwner = undefined; this.statusVersion = 0;
     this.authCheck = null; this.authCheckAt = -Infinity; this.authSignature = '';
     this.resetHealth();
@@ -92,6 +95,8 @@ class FleetService {
     this.wideConvs = null; this.wideOrder = null; this.widePinned = 0; this.widePinAt = -1;
     this.widePending = []; this.wideDead = new Map(); this.wideFails = new Map();
     this.targetSnapshot = null; this.targetFetch = null; this.targetFetchAt = -Infinity;
+    this.nameResolveJob = null; this.nameCooldown = new Map();
+    this.archiveNamesMemo = null; this.nameMapMemo = null;
     this.readFails = 0; this.readBackoffUntil = 0; this.readError = ''; this.lastError = '';
     this.resetHealth();
   }
@@ -177,7 +182,7 @@ class FleetService {
   }
   // 30 秒巡检（2026-11-23 开销优化）：一个分身都没有时巡检自己停下，不再每 30 秒读一遍配置；
   // 新建分身（任何写回 fleet.json 的操作）时由 saveFleet 重新拉起。没有分身本来就不列最近会话、不读群。
-  start() { this.started = true; this.armTimer(); }
+  start() { this.closed = false; this.started = true; this.armTimer(); }
   armTimer() { if (this.d.noTimer || this.timer || !this.started) return; this.timer = setInterval(() => this.timerTick(), TICK_MS); this.timer.unref?.(); }
   // 定时巡检受低开销模式管（2026-11-25 R40b）：开着时 30 秒一拍放慢到 2 分钟（盯指定群、看最近会话同比放慢）；
   // 用户在页面上的操作（新建、改配置、重新检查登录）照旧立即跑一拍。
@@ -188,7 +193,7 @@ class FleetService {
     void this.tick();
   }
   idleStop() { clearInterval(this.timer); this.timer = null; }
-  close() { this.started = false; this.idleStop(); }
+  close() { this.closed = true; this.started = false; this.idleStop(); }
   pickAccount(model) {
     const rows = this.backends().rows.filter(r => r.pool && r.usable && (!model || r.models.some(m => m.toLowerCase() === model.toLowerCase())));
     return rows.sort((a, b) => (a.activeSessions || 0) - (b.activeSessions || 0))[0]?.id || '';
@@ -284,8 +289,114 @@ class FleetService {
   today() { return D.dayKey(this.now()); }
   count(st, key, n = 1) { const day = this.today(); if (st.stats.day !== day) st.stats = { day, read: 0, model: 0, ready: 0, remind: 0, sent: 0 }; st.stats[key] = (st.stats[key] || 0) + n; }
   note(st, item, act, result, why = '') {
-    st.log.unshift({ at: this.now(), itemId: item.id, where: item.group ? item.convName : '私聊', who: item.who, text: short(item.text, 120), act, confidence: item.confidence || 0, result, why: short(why, 160) });
+    st.log.unshift({ at: this.now(), itemId: item.id, where: item.group ? item.convName : '私聊', group: !!item.group, conv: item.conv || '', account: item.account || '', who: item.who, text: short(item.text, 120), act, confidence: item.confidence || 0, result, why: short(why, 160) });
     st.log.length = Math.min(st.log.length, KEEP_LOG);
+  }
+  archiveNamesCached(owner) {
+    const arch = this.assistant()?.archive;
+    if (!arch?.loadIndex) return { names: null, key: 'none' };
+    try {
+      const file = typeof arch.root === 'function' ? path.join(arch.root(owner), 'index.json') : '';
+      if (file) {
+        let key = '';
+        try {
+          const st = fs.statSync(file, { bigint: true });
+          key = `${file}|${st.size}|${st.mtimeNs}`;
+        } catch (err) {
+          if (err?.code === 'ENOENT') {
+            this.archiveNamesMemo = { owner, key: 'enoent:' + file, names: null };
+            return { names: null, key: 'enoent:' + file };
+          }
+        }
+        if (key && this.archiveNamesMemo?.owner === owner && this.archiveNamesMemo.key === key) {
+          return { names: this.archiveNamesMemo.names, key };
+        }
+        const names = arch.loadIndex(owner)?.names || null;
+        if (key) this.archiveNamesMemo = { owner, key, names };
+        return { names, key: key || 'live' };
+      }
+      return { names: arch.loadIndex(owner)?.names || null, key: 'stub' };
+    } catch { return { names: null, key: 'err' }; }
+  }
+  nameMap(owner, snap = this.snapshot(), fleet = null, extra = null) {
+    const a = this.assistant();
+    const { names: archiveNames, key: archKey } = this.archiveNamesCached(owner);
+    const convs = fleet ? this.conversationsOf(snap, fleet) : (snap?.conversations || []);
+    if (!extra && archKey !== 'stub' && archKey !== 'live') {
+      const cacheVer = Identity.cacheVersion(a?.dir, owner);
+      let convSig = '';
+      for (const c of convs) if (c && !c.group && c.id) convSig += `${c.id}=${c.name || ''}\n`;
+      const memo = this.nameMapMemo;
+      if (memo && memo.owner === owner && memo.cacheVer === cacheVer && memo.archKey === archKey && memo.convSig === convSig) {
+        return memo.map;
+      }
+      const map = Identity.seedNamesMap({ cacheDir: a?.dir, identity: owner, conversations: convs, archiveNames });
+      this.nameMapMemo = { owner, cacheVer, archKey, convSig, map };
+      return map;
+    }
+    return Identity.seedNamesMap({ cacheDir: a?.dir, identity: owner, conversations: convs, archiveNames, extra });
+  }
+  ensureNames(owner, accounts, { groupIds = [], seeds = null, epoch = this.accountEpoch } = {}) {
+    const a = this.assistant();
+    if (this.closed || !owner || !this.current(owner, epoch) || this.nameResolveJob || typeof a?.welink !== 'function' || !this.login().ok) return Promise.resolve(false);
+    const now = this.now();
+    const cached = a.dir ? Identity.readCachedEntries(a.dir, owner) : {};
+    const seen = new Set(), todo = [];
+    for (const raw of accounts || []) {
+      const acct = typeof raw === 'string' ? raw.trim() : '';
+      if (!acct || seen.has(acct) || !Identity.safeAccount(acct)) continue;
+      seen.add(acct);
+      if (seeds && Identity.lookupName(seeds, acct)) continue;
+      if (a.dir) {
+        const hit = Identity.lookupEntry(cached, acct, { now, includeMiss: true });
+        if (hit && Number(hit.expiresAt) > now) continue;
+      } else if ((this.nameCooldown.get(acct) || 0) > now) {
+        continue;
+      }
+      todo.push(acct);
+    }
+    if (!todo.length) return Promise.resolve(false);
+    if (!a.dir) for (const acct of todo) this.nameCooldown.set(acct, now + Identity.MISS_TTL);
+    const job = Promise.resolve().then(async () => {
+      const applyLive = mapEntries => {
+        const box = { entries: mapEntries };
+        for (const [convId, map] of this.live.entries()) {
+          const rows = Identity.applyNames([...map.values()], box).map(m => {
+            if (m.group) return m;
+            const e = Identity.lookupEntry(mapEntries, convId);
+            return e?.name && e.name !== m.convName ? { ...m, convName: e.name } : m;
+          });
+          this.live.set(convId, new Map(rows.map(m => [m.key, m])));
+        }
+        if (this.targetSnapshot?.login?.uid === owner && Array.isArray(this.targetSnapshot.conversations)) {
+          this.targetSnapshot = { ...this.targetSnapshot, conversations: Identity.applyConversationNames(this.targetSnapshot.conversations, box) };
+        }
+      };
+      // WelinkGate 按 3 秒间隔节流；后台补查预算按 75 秒 / 16 次预留，且每查到一批立即写缓存并推送界面刷新。
+      const res = await Identity.resolveNames({
+        run: (args, opts) => a.welink(args, { ...opts, priority: 'background',
+          beforeRun: () => { if (this.closed || !this.current(owner, epoch)) throw new Error('登录账号已改变，已停止旧查询'); } }),
+        cacheDir: a.dir,
+        identity: owner,
+        accounts: todo,
+        seeds: seeds || new Map(),
+        groupIds,
+        now: this.now(),
+        maxCalls: 16,
+        budgetMs: 75000,
+        onProgress: mapEntries => {
+          if (this.closed || !this.current(owner, epoch)) return;
+          applyLive(mapEntries);
+          this.changed();
+        },
+      });
+      if (this.closed || !this.current(owner, epoch) || !res?.stats?.newlyResolved) return false;
+      applyLive(res.entries);
+      this.changed();
+      return true;
+    }).catch(() => false).finally(() => { if (this.nameResolveJob === job) this.nameResolveJob = null; });
+    this.nameResolveJob = job;
+    return job;
   }
 
   // ---- 读消息 ----
@@ -312,7 +423,25 @@ class FleetService {
   }
   merge(id, list) {
     const known = this.live.get(id) || new Map();
-    for (const m of list || []) known.set(m.key, m);
+    for (const m of list || []) {
+      const prev = known.get(m.key);
+      if (prev && !m.mine && !Identity.cleanSeedName(m.senderName || m.sender, m.account)) {
+        const prevName = Identity.cleanSeedName(prev.senderName || prev.sender, prev.account);
+        if (prevName) {
+          known.set(m.key, {
+            ...m,
+            sender: prevName,
+            senderName: prevName,
+            nameStatus: prev.nameStatus || 'resolved',
+            nameSource: prev.nameSource || '',
+            nameResolvedAt: prev.nameResolvedAt || null,
+            ...(prev.nameDuplicate ? { nameDuplicate: true } : {}),
+          });
+          continue;
+        }
+      }
+      known.set(m.key, m);
+    }
     const rows = [...known.values()].sort((a, b) => (a.at || 0) - (b.at || 0) || D.idCmp(a.key, b.key)).slice(-KEEP_LIVE);
     this.live.set(id, new Map(rows.map(m => [m.key, m])));
     return rows;
@@ -328,7 +457,7 @@ class FleetService {
     // 现在：单个群读不了只跳过它（不挡后面的群）；限流或命令本身出错就停在这一轮；
     // 一轮里一个都没读成才按连续失败轮数退避（1、2、4… 分钟，最长 10 分钟）；读成功一次就恢复。
     if (this.now() < (this.readBackoffUntil || 0)) return; // 退避期间保留上次的出错原因给页面看
-    const names = D.namesOf(convs), count = Math.min(hot.length, HOT_PER_TICK);
+    const names = typeof this.nameMap === 'function' ? this.nameMap(owner, typeof this.snapshot === 'function' ? this.snapshot() : null, fleet, D.namesOf(convs)) : D.namesOf(convs), count = Math.min(hot.length, HOT_PER_TICK);
     let tried = 0, ok = 0, done = 0;
     for (let i = 0; i < count; i += 1) {
       done = i + 1;
@@ -391,7 +520,7 @@ class FleetService {
     const pinAt = pins.length ? ((this.widePinAt ?? -1) + 1) % pins.length : -1, pin = pinAt >= 0 ? pins[pinAt] : null;
     const batch = this.widePending.slice(0, pin && !this.widePending.slice(0, WIDE_PER_TICK).some(x => x.id === pin) ? WIDE_PER_TICK - 1 : WIDE_PER_TICK).map(x => x.id);
     if (pin && !batch.includes(pin)) batch.push(pin);
-    const names = D.namesOf(list);
+    const names = typeof this.nameMap === 'function' ? this.nameMap(owner, typeof this.snapshot === 'function' ? this.snapshot() : null, fleet, D.namesOf(list)) : D.namesOf(list);
     for (const id of batch) {
       const got = await this.readOne(owner, this.wideConvs.get(id), names, 20);
       if (!this.current(owner, epoch)) return;
@@ -452,13 +581,22 @@ class FleetService {
       if (!this.current(owner, epoch)) return;
       fleet = this.fleet(owner); if (fleet.paused) return; // 读消息期间可能暂停或改了配置
       const roster = this.legacy.roster(owner), convs = this.conversationsOf(snap, fleet);
-      let accounts;
+      let accounts, groupIds;
       this.memo = new Map();
       try {
         for (const av of fleet.avatars.filter(v => v.enabled)) { this.recover(owner, av.id); this.absorb(owner, fleet, av, convs, roster); }
         this.pump(owner, fleet);
-        accounts = fleet.avatars.flatMap(v => Object.values(this.state(owner, v.id).items).filter(i => OPEN.has(i.state)).map(i => i.account));
+        const openItems = fleet.avatars.flatMap(v => Object.values(this.state(owner, v.id).items).filter(i => OPEN.has(i.state)));
+        accounts = openItems.map(i => i.account);
+        groupIds = [...new Set(openItems.filter(i => i.group && i.conv).map(i => i.conv))];
       } finally { this.memo = null; }
+      const nameTargets = [
+        ...accounts,
+        ...fleet.avatars.flatMap(v => [...(v.targets || []), ...(v.only || []), ...(v.skip || []), ...(v.authorities || []), ...(v.autoSend?.convs || [])].filter(x => x && x.type !== 'group' && x.id).map(x => x.id)),
+        ...[...this.live.values()].flatMap(map => [...map.values()].slice(-20).filter(m => m && !m.mine && m.account).map(m => m.account)),
+      ];
+      const seeds = this.nameMap(owner, snap, fleet);
+      void this.ensureNames(owner, nameTargets, { groupIds, seeds, epoch });
       void this.legacy.lookupTitles(owner, accounts, { isCurrent: () => this.current(owner, epoch) }).then(found => { if (found && this.current(owner, epoch)) this.changed(); }).catch(() => {});
       if (this.activeFailure?.code === 'tick_error') { this.activeFailure = null; this.lastError = ''; this.lastErrorAt = 0; this.stage('route', 'ok', '巡检已恢复'); this.changed(); }
       // 这一拍写过事项、配置，或读消息的出错状态变了才通知页面（原来每 30 秒无条件广播，页面开着时每次整页重读）。
@@ -538,9 +676,9 @@ class FleetService {
   }
   upsert(st, c, roster) {
     const old = this.claim(st, c);
-    if (old && D.sameMsgKey(old.lastKey, c.lastKey)) { if (old.id === c.id) Object.assign(old, contentOf(c)); return; }
+    if (old && D.sameMsgKey(old.lastKey, c.lastKey)) { if (old.id === c.id) Object.assign(old, contentOf(c, old)); return; }
     const g = F.gate(c, roster), item = { ...c, level: g.level, flags: g.flags, tries: 0, draft: '', why: '', createdAt: old?.createdAt || this.now(),
-      replyTarget: { sender: c.who, at: c.at || 0, snippet: short(c.text, 160) }, maybeAnswered: old?.maybeAnswered || null };
+      replyTarget: { account: c.account || '', sender: c.who, at: c.at || 0, snippet: short(c.text, 160) }, maybeAnswered: old?.maybeAnswered || null };
     if (g.level <= 1) { this.note(st, item, 'skip', '跳过', g.reason || '只看不处理'); return; }
     if (g.level === 2 && g.capped) { Object.assign(item, { state: 'remind', why: g.reason }); this.count(st, 'remind'); this.note(st, item, 'remind', '等你处理', g.reason); }
     else item.state = 'new';
@@ -569,7 +707,8 @@ class FleetService {
     const since = list.filter(m => (m.at || 0) >= (item.since || item.at || 0));
     const c = F.candidates(av, fleet.avatars, conv, list, since).find(x => D.sameMsgKey(x.firstKey, item.firstKey) || D.sameMsgKey(x.lastKey, item.lastKey));
     if (!c) { item.lastKey = list.find(m => D.sameMsgKey(m.key, item.lastKey)).key; return true; } // 已有人接了等情况：只把编号对齐，后面照常结案
-    Object.assign(this.rekey(st, item, c), contentOf(c));
+    const target = this.rekey(st, item, c);
+    Object.assign(target, contentOf(c, target));
     return true;
   }
 
@@ -590,8 +729,12 @@ class FleetService {
   }
   material(owner, av, items) {
     const lines = this.knowledge(owner, av), cards = this.correctionCards(owner, av.id);
-    return { avatar: av.name, items: items.map(item => ({ id: item.id, where: item.group ? `群「${item.convName}」` : '私聊', who: item.who, isLeader: (item.flags || []).includes('leader'), atMe: !!item.atMe, allowed: item.asked ? ['draft'] : item.level >= 3 ? ['draft', 'remind', 'skip'] : ['remind', 'skip'], ...(item.asked ? { ownerAsked: true } : {}),
-      incoming: F.safeText(item.text, 1200), history: this.messages(item.conv).slice(-20).map(m => `${m.displayTime || ''} ${m.sender}：${F.safeText(m.text || m.preview, 300)}`), related: [...C.relevant(cards, item.text), ...F.related(lines, item.text, 12)] })) };
+    const names = this.nameMap(owner, this.snapshot(), { avatars: [av] });
+    return { avatar: av.name, items: items.map(item => {
+      const who = Identity.formatContactName(item.account || (!item.group ? item.conv : ''), { seed: item.who, names }).text;
+      return { id: item.id, where: item.group ? `群「${item.convName}」` : '私聊', who, isLeader: (item.flags || []).includes('leader'), atMe: !!item.atMe, allowed: item.asked ? ['draft'] : item.level >= 3 ? ['draft', 'remind', 'skip'] : ['remind', 'skip'], ...(item.asked ? { ownerAsked: true } : {}),
+        incoming: F.safeText(item.text, 1200), history: this.messages(item.conv).slice(-20).map(m => `${m.displayTime || ''} ${Identity.formatContactName(m.account, { seed: m.senderName || m.sender, names, mine: !!m.mine }).text}：${F.safeText(m.text || m.preview, 300)}`), related: [...C.relevant(cards, item.text), ...F.related(lines, item.text, 12)] };
+    }) };
   }
   featureRuntime() { return this.d.featureRuntime !== undefined ? this.d.featureRuntime : this.d.getFeatureRuntime?.() ?? null; }
   // 接口 / 只读工具循环起草。返回模型原文（交 parseResults）；返回 null = 不走或已降级，用分身会话；登录失效抛错。
@@ -682,7 +825,7 @@ class FleetService {
         return rows.map(p => ({ ...p }));
       });
       if (!pending.length) return;
-      this.jobs.set(id, pending.map(p => ({ itemId: p.id, avatarId: id, convName: p.convName || '', question: short(p.text, 160), stage: 'context', since: this.now(), queuePos: 0 })));
+      this.jobs.set(id, pending.map(p => ({ itemId: p.id, avatarId: id, conv: p.conv || '', group: !!p.group, account: p.account || '', convName: p.convName || '', question: short(p.text, 160), stage: 'context', since: this.now(), queuePos: 0 })));
       this.stage('context', 'running', `准备 ${pending.length} 条消息的依据`);
       this.changed();
       const dir = this.work(owner, id), before = this.state(owner, id); this.writeRules(owner, av, before);
@@ -947,7 +1090,7 @@ class FleetService {
       const snap = this.snapshot(), recent = [...(snap?.login?.uid === owner ? snap.messages?.[item.conv] || [] : []), ...this.messages(item.conv)];
       const message = recent.find(m => targetMsgKey != null && targetMsgKey !== '' && D.sameMsgKey(m.key, targetMsgKey));
       if (!item.group || !message || message.mine || !message.text || message.contentType && !/TEXT/i.test(message.contentType)) throw new Error('请选择本群近期的一条文字消息');
-      Object.assign(item, { replyTarget: { key: message.key, msgKey: message.key, sender: message.sender || '', text: F.safeText(message.text, 1200), snippet: F.safeText(message.text, 120), at: message.at || 0 },
+      Object.assign(item, { replyTarget: { key: message.key, msgKey: message.key, account: message.account || '', sender: message.sender || '', text: F.safeText(message.text, 1200), snippet: F.safeText(message.text, 120), at: message.at || 0 },
         text: message.text.slice(0, 1200), firstKey: message.key, lastKey: message.key, messageKeys: [message.key], account: message.account, who: message.sender,
         at: message.at || 0, sensitive: R.sensitiveHit(message.text), oldDraftSnapshot: item.draft || '', draft: '', state: 'remind', basis: '', confidence: 0, asked: false, maybeAnswered: null });
       delete item.correctedCardId; delete item.failure;
@@ -956,13 +1099,21 @@ class FleetService {
     if (action === 'retarget' && redraft !== false) return this.redraft(id, itemId);
     return this.status();
   }
-  replyTargets(item, snap, owner) {
+  replyTargets(item, snap, owner, names = null, duplicates = null) {
     if (!item.group || item.externalTwin) return {};
     const rows = new Map();
     for (const m of [...(snap?.login?.uid === owner ? snap.messages?.[item.conv] || [] : []), ...this.messages(item.conv)]) if (m.key != null) rows.set(String(m.key), m);
     const target = [...rows.values()].find(m => D.sameMsgKey(m.key, item.lastKey));
-    const view = m => ({ key: m.key, msgKey: m.key, sender: m.sender || '', text: F.safeText(m.text || '', 1200), snippet: F.safeText(m.text || '', 120), at: m.at || 0 });
-    return { replyTarget: item.replyTarget || (target ? view(target) : { key: item.lastKey, msgKey: item.lastKey, sender: item.who || '', snippet: F.safeText(item.text, 120), at: item.at || 0 }),
+    const fmt = (acct, seed) => Identity.formatContactName(acct || '', { seed, names, duplicates });
+    const view = m => {
+      const f = fmt(m.account, m.senderName || m.sender || '');
+      return { key: m.key, msgKey: m.key, account: m.account || '', sender: f.text, ...(f.duplicate ? { senderDuplicate: true } : {}), text: F.safeText(m.text || '', 1200), snippet: F.safeText(m.text || '', 120), at: m.at || 0 };
+    };
+    const baseRt = item.replyTarget || (target ? view(target) : { key: item.lastKey, msgKey: item.lastKey, account: item.account || '', sender: item.who || '', snippet: F.safeText(item.text, 120), at: item.at || 0 });
+    const rtAcct = baseRt.account || target?.account || item.account || '';
+    const rtf = fmt(rtAcct, baseRt.sender || item.who || '');
+    const replyTarget = { ...baseRt, ...(rtAcct ? { account: rtAcct } : {}), sender: rtf.text, ...(rtf.duplicate ? { senderDuplicate: true } : {}) };
+    return { replyTarget,
       targetCandidates: [...rows.values()].filter(m => !m.mine && m.text && (!m.contentType || /TEXT/i.test(m.contentType)) && !D.sameMsgKey(m.key, item.lastKey) && !R.sensitiveHit(m.text)).sort((a, b) => (b.at || 0) - (a.at || 0)).slice(0, 8).map(view) };
   }
   feedbackContext(id, itemId) {
@@ -1092,7 +1243,7 @@ class FleetService {
           cur.autoSent = true; delete cur.autoHeld; this.count(st, 'auto');
           this.note(st, cur, 'auto-sent', '已自动发送', '免确认自动回复');
           // 本机记录：发给谁、对方说了什么、分身发了什么，「自动回复」页签可查。
-          st.autoLog = [{ at: this.now(), itemId, where: cur.group ? cur.convName : '私聊', who: cur.who || '', incoming: short(cur.text, 200), text: short(full, 400), group: !!cur.group, canRecall: !!cur.messageId }, ...(st.autoLog || [])].slice(0, KEEP_AUTO_LOG);
+          st.autoLog = [{ at: this.now(), itemId, where: cur.group ? cur.convName : '私聊', conv: cur.conv || '', account: cur.account || '', who: cur.who || '', incoming: short(cur.text, 200), text: short(full, 400), group: !!cur.group, canRecall: !!cur.messageId }, ...(st.autoLog || [])].slice(0, KEEP_AUTO_LOG);
         } else this.note(st, cur, 'sent', '你已发送', edited ? '你改过，已存为范例' : '原样发送');
         st.log[0].canRecall = !!cur.messageId;
         return { cur, edited };
@@ -1181,15 +1332,30 @@ class FleetService {
   }
   targetRows(owner, snap) {
     const roster = this.legacy.roster(owner), titles = this.legacy.read(owner, 'titles.json', {});
+    const names = this.nameMap(owner, snap);
     // atMe：快照里别人 @本人的条数，给「只盯几个」挑默认起点用（F.suggestTargets）。
-    const rows = (snap?.conversations || []).map(c => { const list = snap.messages?.[c.id] || [];
-      return { id: c.id, name: c.name || c.id, type: c.group ? 'group' : 'user', count: list.length, atMe: list.filter(m => m && m.atMe && !m.mine).length, title: titles[c.id]?.title || '', leader: !!roster.people?.[c.id]?.protected }; });
-    return { groups: rows.filter(r => r.type === 'group'), people: rows.filter(r => r.type === 'user') };
+    const rows = (snap?.conversations || []).map(c => {
+      const list = snap.messages?.[c.id] || [];
+      const type = c.group ? 'group' : 'user';
+      const name = type === 'user' ? Identity.formatContactName(c.id, { seed: c.name, names }).text : (c.name || c.id);
+      return { id: c.id, name, type, count: list.length, atMe: list.filter(m => m && m.atMe && !m.mine).length, title: titles[c.id]?.title || '', leader: !!roster.people?.[c.id]?.protected };
+    });
+    const rawPeople = rows.filter(r => r.type === 'user');
+    const dups = Identity.findDuplicateNames([...names.entries(), ...rawPeople.map(p => [p.id, p.name])]);
+    const people = rawPeople.map(p => (dups.has(p.name) ? { ...p, nameDuplicate: true } : p));
+    const missing = people.filter(p => !Identity.cleanSeedName(p.name, p.id)).map(p => p.id);
+    if (missing.length) void this.ensureNames(owner, missing, { seeds: names });
+    return { groups: rows.filter(r => r.type === 'group'), people };
   }
   cachedTargets(owner, hasRows) {
     try {
       const saved = this.legacy.read(owner, 'targets-cache.json', null);
-      if (saved && Array.isArray(saved.groups) && (saved.groups.length || saved.people?.length)) return { at: saved.at || 0, groups: saved.groups, people: saved.people || [] };
+      if (saved && Array.isArray(saved.groups) && (saved.groups.length || saved.people?.length)) {
+        const names = this.nameMap(owner, null);
+        const mapped = (saved.people || []).map(p => (p && p.id ? { ...p, name: Identity.formatContactName(p.id, { seed: p.name, names }).text } : p));
+        const dups = Identity.findDuplicateNames([...names.entries(), ...mapped.filter(p => p && p.id).map(p => [p.id, p.name])]);
+        return { at: saved.at || 0, groups: saved.groups, people: mapped.map(p => (p && dups.has(p.name) ? { ...p, nameDuplicate: true } : p)) };
+      }
     } catch { /* 缓存坏了就当没有 */ }
     try {
       const a = this.assistant();
@@ -1219,28 +1385,102 @@ class FleetService {
       preflight, health: this.health({ avatars: [], paused: false }, { ok: false }), stages: this.stages.map(s => ({ ...s })), inProgress: [], activeFailure: loginFailure || this.activeFailure, statusVersion: this.statusVersion };
     const fleet = this.fleet(owner), snap = this.snapshot(), login = this.login(), items = [], roster = this.legacy.roster(owner);
     if (fleet.avatars.length) this.armTimer();   // 换了登录账号、新账号下有分身：打开页面时巡检恢复
+    const names = this.nameMap(owner, snap, fleet);
+    const statesByAvatar = new Map(fleet.avatars.map(av => [av.id, this.state(owner, av.id)]));
+    const dupPairs = [...names.entries()];
+    const missingNames = [], missingGroups = new Set();
+    const trackAccount = (acct, seed, gid = '') => {
+      const a = typeof acct === 'string' ? acct.trim() : '';
+      if (!a) return;
+      const f = Identity.formatContactName(a, { seed, names });
+      if (f.resolved) dupPairs.push([a, f.name]);
+      else { missingNames.push(a); if (gid) missingGroups.add(gid); }
+    };
+    for (const av of fleet.avatars) {
+      const st = statesByAvatar.get(av.id);
+      for (const x of [...(av.targets || []), ...(av.only || []), ...(av.skip || []), ...(av.authorities || []), ...(av.autoSend?.convs || [])]) {
+        if (x && x.type !== 'group' && x.id) trackAccount(x.id, x.name);
+      }
+      for (const it of Object.values(st.items)) {
+        if (!OPEN.has(it.state)) continue;
+        trackAccount(it.account || (!it.group ? it.conv : ''), it.who, it.group ? it.conv : '');
+        if (!it.group && it.conv) trackAccount(it.conv, it.convName);
+      }
+      for (const r of (st.log || []).slice(0, 80)) {
+        const acct = r.account || (!r.group && r.conv) || (Identity.looksLikeAccount(r.who) ? r.who : '');
+        if (acct) trackAccount(acct, r.who);
+      }
+      for (const r of (st.autoLog || []).slice(0, 60)) {
+        const acct = r.account || (!r.group && r.conv) || (Identity.looksLikeAccount(r.who) ? r.who : '');
+        if (acct) trackAccount(acct, r.who);
+      }
+    }
+    const duplicates = Identity.findDuplicateNames(dupPairs);
+    const viewEntity = x => {
+      if (!x || x.type === 'group' || !x.id) return x;
+      const f = Identity.formatContactName(x.id, { seed: x.name, names, duplicates });
+      return { ...x, name: f.text, ...(f.duplicate ? { nameDuplicate: true } : {}) };
+    };
+    const viewLog = r => {
+      const acct = r.account || (!r.group && r.conv) || (Identity.looksLikeAccount(r.who) ? r.who : '');
+      if (!acct) return r;
+      const f = Identity.formatContactName(acct, { seed: r.who, names, duplicates });
+      return { ...r, ...(r.account ? {} : { account: acct }), who: f.text, ...(f.duplicate ? { whoDuplicate: true } : {}) };
+    };
     const avatars = fleet.avatars.map(av => {
-      const st = this.state(owner, av.id), stats = st.stats.day === this.today() ? st.stats : {}, open = Object.values(st.items).filter(i => INBOX.has(i.state));
-      for (const item of open) items.push({ ...item, ...this.replyTargets(item, snap, owner), avatarId: av.id, avatarName: av.name, prefixed: !!F.TEMPLATES[av.tpl]?.prefixed, prefix: av.prefix, flags: [...new Set([...(item.flags || []), ...R.decide(item, roster).flags])] });
+      const st = statesByAvatar.get(av.id), stats = st.stats.day === this.today() ? st.stats : {}, open = Object.values(st.items).filter(i => INBOX.has(i.state));
+      for (const item of open) {
+        const acct = item.account || (!item.group ? item.conv : '');
+        const wf = Identity.formatContactName(acct, { seed: item.who, names, duplicates });
+        const convName = !item.group && item.conv ? Identity.formatContactName(item.conv, { seed: item.convName, names, duplicates }).text : item.convName;
+        let maybeAnswered = item.maybeAnswered;
+        if (maybeAnswered && maybeAnswered.by && maybeAnswered.by !== 'me' && Identity.looksLikeAccount(maybeAnswered.by)) {
+          const mf = Identity.formatContactName(maybeAnswered.by, { names, duplicates });
+          maybeAnswered = { ...maybeAnswered, by: mf.text };
+        }
+        items.push({ ...item, who: wf.text, ...(wf.duplicate ? { whoDuplicate: true } : {}), convName, maybeAnswered, ...this.replyTargets(item, snap, owner, names, duplicates), avatarId: av.id, avatarName: av.name, prefixed: !!F.TEMPLATES[av.tpl]?.prefixed, prefix: av.prefix, flags: [...new Set([...(item.flags || []), ...R.decide(item, roster).flags])] });
+      }
       const working = Object.values(st.items).filter(i => ['new', 'drafting'].includes(i.state)).length;
       const code = fleet.paused ? 'paused' : !av.enabled ? 'off' : !login.ok ? 'waiting' : st.lastError ? 'error' : 'on';
-      return { ...av, state: { code, text: { paused: '已暂停', off: '已暂停', waiting: '等 WeLink 登录', error: '遇到问题', on: this.running.has(av.id) || working ? '处理中' : '运行中' }[code], error: st.lastError || '', providerRepair: st.providerRepair || null, failure: st.failure || null }, pending: open.length, working,
-        stats: { read: stats.read || 0, model: stats.model || 0, ready: stats.ready || 0, remind: stats.remind || 0, sent: stats.sent || 0, auto: stats.auto || 0 }, autoSend: F.autoSendOf(av), autoLog: (st.autoLog || []).slice(0, 60), memoryLines: st.memoryLines || 0, examples: exampleCount(path.join(this.home(owner, av.id), 'work', 'examples.md')),
-        session: { id: st.session?.id || '', alive: this.sessions.alive(st.session?.id), questions: st.session?.questions || 0, pickMiss: this.sessions.pickMiss(st.session?.id) }, log: st.log.slice(0, 80),
+      const autoSend0 = F.autoSendOf(av);
+      const autoSend = { ...autoSend0, convs: (autoSend0.convs || []).map(viewEntity) };
+      return { ...av, targets: (av.targets || []).map(viewEntity), only: (av.only || []).map(viewEntity), skip: (av.skip || []).map(viewEntity), authorities: (av.authorities || []).map(viewEntity),
+        state: { code, text: { paused: '已暂停', off: '已暂停', waiting: '等 WeLink 登录', error: '遇到问题', on: this.running.has(av.id) || working ? '处理中' : '运行中' }[code], error: st.lastError || '', providerRepair: st.providerRepair || null, failure: st.failure || null }, pending: open.length, working,
+        stats: { read: stats.read || 0, model: stats.model || 0, ready: stats.ready || 0, remind: stats.remind || 0, sent: stats.sent || 0, auto: stats.auto || 0 }, autoSend, autoLog: (st.autoLog || []).slice(0, 60).map(viewLog), memoryLines: st.memoryLines || 0, examples: exampleCount(path.join(this.home(owner, av.id), 'work', 'examples.md')),
+        session: { id: st.session?.id || '', alive: this.sessions.alive(st.session?.id), questions: st.session?.questions || 0, pickMiss: this.sessions.pickMiss(st.session?.id) }, log: st.log.slice(0, 80).map(viewLog),
         owners: Object.fromEntries((av.targets || []).map(t => [t.id, F.ownerOf(fleet.avatars, av, t)])) };
     });
-    const inProgress = [...this.jobs.values()].flat(), queued = [];
-    for (const av of fleet.avatars) for (const item of Object.values(this.state(owner, av.id).items)) if (item.state === 'new') queued.push({ itemId: item.id, avatarId: av.id, convName: item.convName || '', question: short(item.text, 160), stage: 'queued', since: item.createdAt || item.at || 0, queuePos: queued.length + 1 });
+    const inProgress = [...this.jobs.values()].flat().map(p => {
+      if (p.group) return p;
+      const acct = p.account || p.conv || (Identity.looksLikeAccount(p.convName) ? p.convName : '');
+      if (!acct) return p;
+      const f = Identity.formatContactName(acct, { seed: p.convName, names, duplicates });
+      return { ...p, account: acct, convName: f.text, ...(f.duplicate ? { nameDuplicate: true } : {}) };
+    }), queued = [];
+    for (const av of fleet.avatars) for (const item of Object.values(statesByAvatar.get(av.id).items)) if (item.state === 'new') {
+      const pf = !item.group && (item.conv || item.account) ? Identity.formatContactName(item.conv || item.account, { seed: item.convName || item.who, names, duplicates }) : null;
+      queued.push({ itemId: item.id, avatarId: av.id, conv: item.conv || '', group: !!item.group, account: item.account || '', convName: pf ? pf.text : (item.convName || ''), ...(pf?.duplicate ? { nameDuplicate: true } : {}), question: short(item.text, 160), stage: 'queued', since: item.createdAt || item.at || 0, queuePos: queued.length + 1 });
+    }
+    if (missingNames.length && login.ok) void this.ensureNames(owner, missingNames, { groupIds: [...missingGroups], seeds: names });
     const activeFailure = loginFailure || this.activeFailure || avatars.map(av => av.state.failure).find(Boolean) || null;
     const externalItems = this.externalItems(owner, fleet);
     return { ok: true, available: true, beta: true, paused: fleet.paused, workCwd: fleet.workCwd ? { ...fleet.workCwd, missing: !isDir(fleet.workCwd.path) } : null, login, snapAt: snap?.at || 0, readError: this.readError, lastError: this.lastError, prep: this.prep, avatars, externalItems, items: items.filter(i => !i.externalTwin).sort((x, y) => (y.at || 0) - (x.at || 0)), backends,
       preflight, health: this.health(fleet, login, activeFailure), stages: this.stages.map(s => ({ ...s, durationMs: s.state === 'running' ? Math.max(0, this.now() - s.at) : s.durationMs })), inProgress: [...inProgress, ...queued], activeFailure, statusVersion: this.statusVersion };
   }
 }
-// 事项里随消息变化的部分（不含状态、草稿、理由）。
-function contentOf(c) {
+// 事项里随消息变化的部分（不含状态、草稿、理由）；姓名解析补齐后同步更新，不把已解析姓名退回账号。
+function contentOf(c, old = null) {
   const { firstKey, lastKey, since, at, count, text, sensitive, auto, hasNonText, onlyNonText, senders, atMe, messageKeys } = c;
-  return { firstKey, lastKey, since, at, count, text, sensitive, auto, hasNonText, onlyNonText, senders, atMe, messageKeys };
+  const out = { firstKey, lastKey, since, at, count, text, sensitive, auto, hasNonText, onlyNonText, senders, atMe, messageKeys };
+  const nextWho = Identity.cleanSeedName(c.who, c.account);
+  if (nextWho && (!old || !Identity.cleanSeedName(old.who, old.account) || nextWho !== old.who)) out.who = nextWho;
+  if (!c.group) {
+    const nextConv = Identity.cleanSeedName(c.convName, c.conv);
+    if (nextConv && (!old || !Identity.cleanSeedName(old.convName, old.conv) || nextConv !== old.convName)) out.convName = nextConv;
+  } else if (c.convName && (!old || !old.convName || old.convName === old.conv)) {
+    out.convName = c.convName;
+  }
+  return out;
 }
 // 按原样编号找事项；找不到再认同会话、首条是同一条消息（四舍五入写法）的旧事项。
 function findItem(items, c) { return items[c.id] || Object.values(items).find(x => x.conv === c.conv && x.state !== 'moved' && D.sameMsgKey(x.firstKey, c.firstKey)) || null; }

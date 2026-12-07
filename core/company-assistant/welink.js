@@ -319,7 +319,7 @@ function groupMembers(text) {
   walk(data, 0);
   const pick = (m, keys) => { for (const k of keys) if (m[k] != null && m[k] !== '') return String(m[k]); return ''; };
   return list.map(m => ({ account: pick(m, ['account', 'userAccount', 'user_account', 'memberAccount', 'staffAccount', 'w3Account']),
-    name: pick(m, ['name', 'staffName', 'staff_name', 'nativeName', 'native_name', 'nickName', 'userName', 'account']) }));
+    name: pick(m, ['chineseName', 'name', 'staffName', 'staff_name', 'nativeName', 'native_name', 'nickName', 'userName']) }));
 }
 const calendarNeedsSetup =text => /Exchange server domain not found|mail autodiscover/i.test(String(text || ''));
 

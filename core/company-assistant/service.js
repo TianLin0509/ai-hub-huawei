@@ -18,6 +18,7 @@ const R = require('./reminders');
 const RR = require('./reply-review');
 const Q = require('./queries');
 const Identity = require('./identity');
+const WA = require('./welink-account');
 const { recordMessageRound } = require('./message-round-log');
 const { WelinkGate, sharedWelinkGate, withWelinkPriority, withWelinkCaller, WELINK_RATE_LIMITED, MESSAGE_ROUND_EXPIRED } = require('./welink-gate');
 const GATEWAY_REJECT = /proxy\s*failed|sign\/nonce\/timestamp/i;
@@ -410,14 +411,100 @@ class CompanyAssistant {
   // 读写都把「Hub 关闭打断」的 Electron 内部报错换成人话（chat-error-text.js），旧记录读出时也改过来。
   chat() { const list = this.read('chat.json', []); return Array.isArray(list) ? list.map(friendlyChatItem) : list; }
   saveChat(list) { this.write('chat.json', list.slice(-200).map(friendlyChatItem)); }
+  // 读快照时叠加共享姓名缓存（names-<hash>.json）：分身或 welink-ro 刚查到的人名无需重拉消息即可生效。
+  applyCachedNames(snap) {
+    const uid = snap?.login?.uid;
+    if (!uid) return { snap, patched: false };
+    const cached = Identity.readCachedEntries(this.dir, uid);
+    if (!cached || !Object.keys(cached).length) return { snap, patched: false };
+    let patched = false;
+    const conversations = (snap.conversations || []).map(c => {
+      if (!c || c.group || !c.id || Identity.cleanSeedName(c.name, c.id)) return c;
+      const name = Identity.lookupName(cached, c.id);
+      if (!name) return c;
+      patched = true;
+      return { ...c, name, nameStatus: 'resolved' };
+    });
+    const byId = new Map(conversations.map(c => [c.id, c.name]));
+    let messages = snap.messages;
+    for (const [id, rows] of Object.entries(snap.messages || {})) {
+      let rowDirty = false;
+      const convName = byId.get(id);
+      const nextRows = (rows || []).map(m => {
+        if (!m) return m;
+        let out = m;
+        if (!m.mine && m.account && !Identity.cleanSeedName(m.senderName || m.sender, m.account)) {
+          const name = Identity.lookupName(cached, m.account);
+          if (name) { out = { ...out, sender: name, senderName: name, nameStatus: 'resolved' }; rowDirty = true; }
+        }
+        if (!m.group && convName && out.convName !== convName && !Identity.cleanSeedName(out.convName, id)) {
+          out = { ...out, convName }; rowDirty = true;
+        }
+        return out;
+      });
+      if (rowDirty) {
+        if (messages === snap.messages) messages = { ...snap.messages };
+        messages[id] = nextRows;
+        patched = true;
+      }
+    }
+    if (!patched) return { snap, patched: false };
+    const scope = snap.scope && Array.isArray(snap.scope.conversations)
+      ? { ...snap.scope, conversations: snap.scope.conversations.map(c => { const cn = byId.get(c.id); return cn && cn !== c.name ? { ...c, name: cn } : c; }) }
+      : snap.scope;
+    return { snap: { ...snap, conversations, messages, scope }, patched: true };
+  }
+  // 补完人名后回写一次原始快照（以及规则生成的简报），避免每轮 status 轮询重复叠加和重算兜底简报。
+  persistPatchedNames(day, snap) {
+    if (this.closed || this.refreshing || !snap) return null;
+    try { this.write(`raw-${day}.json`, snap); } catch { /* 只读或并发时不挡读取 */ }
+    const s = this.settings();
+    if (this.visibleSnapshot?.day === day) this.visibleSnapshot = { ...D.withoutIgnored(snap, s), day };
+    const oldBrief = this.brief(day);
+    if (oldBrief?.by === 'list') {
+      const st = this.state();
+      // 落盘简报基于未按忽略名单裁剪的完整快照，取消忽略时可立即恢复（沿用 Issue #2 口径）。
+      const refreshed = B.fallbackBrief(snap, {
+        day, now: oldBrief.generatedAt || this.now(), settings: this.judgeSettings(s),
+        commitments: st.commitments, done: this.doneSet(), memory: this.memoryList?.() || [],
+      });
+      try { this.write(`brief-${day}.json`, refreshed); } catch { /* 同上 */ }
+      return refreshed;
+    }
+    return null;
+  }
   // 读快照时按当前设置去掉「汇总时忽略」的会话（Issue #2）：所有消费者（简报、定时汇总、提醒、提问取材、查询工具）都从这里读。
-  snapshot(day = D.dayKey(this.now())) { const snap = this.read(`raw-${day}.json`, null); return snap ? D.withoutIgnored(snap, this.settings()) : snap; }
+  snapshot(day = D.dayKey(this.now())) {
+    const raw = this.read(`raw-${day}.json`, null);
+    if (!raw) return raw;
+    const { snap, patched } = this.applyCachedNames(raw);
+    if (patched) this.persistPatchedNames(day, snap);
+    return D.withoutIgnored(snap, this.settings());
+  }
   brief(day = D.dayKey(this.now())) { return this.read(`brief-${day}.json`, null); }
   // 给提问取材、周报和页面显示用的简报：按当前忽略名单去掉被忽略会话的消息条目（Issue #2 返工）；写回简报的地方仍用 brief()。
   briefView(day = D.dayKey(this.now())) {
-    const brief = this.brief(day), s = this.settings();
+    let brief = this.brief(day);
+    const s = this.settings(), raw = this.read(`raw-${day}.json`, null);
+    let convs = raw?.conversations || [];
+    if (brief?.by === 'list' && raw) {
+      const { snap, patched } = this.applyCachedNames(raw);
+      if (patched) {
+        convs = snap.conversations || convs;
+        const saved = this.persistPatchedNames(day, snap);
+        if (saved) {
+          brief = saved;
+        } else {
+          const st = this.state();
+          brief = B.fallbackBrief(snap, {
+            day, now: brief.generatedAt || this.now(), settings: this.judgeSettings(s),
+            commitments: st.commitments, done: this.doneSet(), memory: this.memoryList?.() || [],
+          });
+        }
+      }
+    }
     if (!brief || !D.ignoreMatcher(s)) return brief;
-    return D.briefWithoutIgnored(brief, s, this.read(`raw-${day}.json`, null)?.conversations || []);
+    return D.briefWithoutIgnored(brief, s, convs);
   }
   changed() { this.blackboard?.notify(); try { this.deps.onChanged?.(); } catch { /* 界面没开 */ } }
   // 用户指定的路径还在就用它；不在了（被卸载 / 移动）或没指定，用自动发现选中的那份（多个版本时默认最新）；再不行走原来的快速查找。
@@ -1405,12 +1492,41 @@ class CompanyAssistant {
       } else next.fullCheckPending = fullPending.filter(id => !complete.has(id));
     }
     if (rateLimited) snap.errors.push({ label: '消息', text: `WeLink 限流，已取 ${complete.size} 个会话，其余下轮继续` });
-    for (const m of Object.values(snap.messages).flat()) if (!m.nameSource && !m.mine && m.sender && m.sender !== m.account) names.set(m.account, m.senderName || m.sender);
+    const allMessages = Object.values(snap.messages).flat();
+    for (const m of allMessages) if (!m.nameSource && !m.mine && m.sender && m.sender !== m.account) {
+      const seed = Identity.cleanSeedName(m.senderName || m.sender, m.account);
+      if (seed) names.set(m.account, seed);
+    }
+    const wantAccounts = [
+      ...allMessages.map(m => m.account),
+      ...allMessages.flatMap(m => m.mentionEvidence?.atAccountList || []),
+      ...snap.conversations.filter(c => !c.group).map(c => c.id),
+    ];
+    const missingGroups = [...new Set(
+      allMessages.filter(m => m.group && !m.mine && m.account && !names.has(m.account)).map(m => m.conv)
+    )];
     const resolution = await Identity.resolveNames({ run: (args, opts) => this.welink(args, { ...opts, deadline }), cacheDir: this.dir, identity: me, ...(round.yielded ? { maxCalls: 0 } : {}),
-      accounts: Object.values(snap.messages).flat().map(m => m.account), seeds: names, now });
-    // 沿用的旧缓存行也按当前本人账号重认一遍（以前存下时认错的不会一直错下去）。
-    for (const [id, rows] of Object.entries(snap.messages)) { snap.messages[id] = D.markSelf(Identity.applyNames(rows, resolution), selfIds); next.conversations[id].messages = snap.messages[id]; }
+      accounts: wantAccounts, seeds: names, groupIds: missingGroups, now });
+    snap.conversations = Identity.applyConversationNames(snap.conversations, resolution);
+    const convNameById = new Map(snap.conversations.map(c => [c.id, c.name]));
+    for (const row of coverage) {
+      const updated = convNameById.get(row.id);
+      if (updated) row.name = updated;
+    }
+    // 沿用的旧缓存行也按当前本人账号重认一遍（以前存下时认错的不会一直错下去）；私聊同步回写 convName。
+    for (const [id, rows] of Object.entries(snap.messages)) {
+      const named = Identity.applyNames(rows, resolution).map(m => {
+        const cn = !m.group && convNameById.get(id);
+        return cn && cn !== m.convName ? { ...m, convName: cn } : m;
+      });
+      snap.messages[id] = D.markSelf(named, selfIds);
+      next.conversations[id].messages = snap.messages[id];
+    }
     snap.nameResolution = resolution.stats;
+    if (options.persistCache !== false && resolution.stats.unresolved > 0 && (round.yielded || timedOut)) {
+      const pendingAccounts = [...resolution.entries.entries()].filter(([, e]) => e.status === 'pending').map(([a]) => a);
+      if (pendingAccounts.length) this.scheduleNameResolve(me, pendingAccounts, missingGroups);
+    }
     this.assertCollectionIdentity(snap);
     if (options.persistCache !== false) {
       this.write('conversation-catalog.json', { identity: me, conversations: snap.conversations });
@@ -1842,8 +1958,25 @@ class CompanyAssistant {
     if (!entry) throw new Error('本机资料中没有这条原文。可刷新数据后重试；较早的承诺可能已超出消息保留范围。');
     let context = [], coverage = null;
     if (entry.kind === 'message') {
-      const rows = snap.messages[entry.item.conv] || [], index = rows.findIndex(m => m.sourceId === source);
-      context = rows.slice(Math.max(0, index - 2), index + 3);
+      const cached = Identity.readCachedEntries(this.dir, login.uid);
+      const rows = (snap.messages[entry.item.conv] || []).map(m => {
+        if (!m || m.mine) return m;
+        const f = Identity.formatContactName(m.account, { seed: m.senderName || m.sender, names: cached });
+        if (!f.resolved && f.text === m.sender) return m;
+        return { ...m, sender: f.text, senderName: f.name, ...(f.resolved ? { nameStatus: 'resolved' } : {}) };
+      });
+      const dups = Identity.findDuplicateNames(rows.filter(m => m && !m.mine).map(m => [m.account, m.sender]));
+      const index = rows.findIndex(m => m.sourceId === source);
+      context = rows.slice(Math.max(0, index - 2), index + 3).map(m => (
+        m && !m.mine && m.senderName && dups.has(m.senderName) ? { ...m, nameDuplicate: true } : m
+      ));
+      const cur = index >= 0 ? rows[index] : null;
+      if (cur && cur.sender !== entry.item.sender) {
+        const cn = !cur.group ? Identity.formatContactName(cur.conv, { seed: cur.convName, names: cached }).text : cur.convName;
+        entry = { ...entry, item: { ...cur, convName: cn }, label: `${cur.group ? '群 ' + cn : '私聊'} · ${cur.sender}${cur.at ? ' ' + D.clock(cur.at) : ''}` + (historical ? (entry.label.endsWith('（汇总时记录）') ? '（汇总时记录）' : '（当时记录）') : '') };
+      }
+      const missing = context.filter(m => m && !m.mine && m.account && !Identity.cleanSeedName(m.senderName || m.sender, m.account)).map(m => m.account);
+      if (missing.length) this.scheduleNameResolve(login.uid, missing, entry.item.group ? [entry.item.conv] : []);
       coverage = snap.scope?.conversations?.find(c => c.id === entry.item.conv) || null;
     }
     const capturedAt = entry.kind === 'message' ? coverage?.capturedAt ?? (snap.scope?.stale ? snap.scope.capturedAt : snap.at) : snap.at;
@@ -3033,17 +3166,121 @@ class CompanyAssistant {
     return value;
   }
 
+  scheduleNameResolve(identity, accounts, groupIds = []) {
+    if (this.closed || !identity || this.nameResolveJob || typeof this.welink !== 'function') return;
+    if (this.auth?.status?.()?.state !== 'online') return;
+    const now = this.now();
+    const cached = Identity.readCachedEntries(this.dir, identity);
+    const todo = [...new Set((accounts || []).filter(a => Identity.safeAccount(a)))].filter(a => {
+      const hit = Identity.lookupEntry(cached, a, { now, includeMiss: true });
+      return !(hit && Number(hit.expiresAt) > now);
+    });
+    if (!todo.length) return;
+    const isCurrentOwner = () => {
+      if (this.closed) return false;
+      const st = this.auth?.status?.();
+      if (!st) return true;
+      // 启动默认与自动续期期间状态为 unknown / renewing：尚未确认换号，照常继续。
+      if (st.state === 'signed-out' || st.state === 'account-mismatch') return false;
+      const curUid = st.login?.uid;
+      if (curUid && !WA.same(curUid, identity)) return false;
+      const clientAcct = st.login?.clientAccount;
+      if (clientAcct && !WA.same(clientAcct, identity)) return false;
+      return true;
+    };
+    const job = Promise.resolve().then(async () => {
+      const res = await Identity.resolveNames({
+        run: (args, opts) => this.welink(args, {
+          ...opts,
+          priority: 'background',
+          beforeRun: () => {
+            if (!isCurrentOwner()) throw Object.assign(new Error('登录账号已改变，已停止旧查询'), { code: 'ACCOUNT_CHANGED' });
+          },
+        }),
+        cacheDir: this.dir,
+        identity,
+        accounts: todo,
+        groupIds,
+        now: this.now(),
+        maxCalls: 16,
+        budgetMs: 75000,
+        onProgress: () => {
+          if (isCurrentOwner()) this.changed();
+        },
+      });
+      if (!isCurrentOwner() || !res?.stats?.newlyResolved) return;
+      const day = D.dayKey(this.now());
+      const raw = this.read(`raw-${day}.json`, null);
+      if (raw?.login?.uid && WA.same(raw.login.uid, identity)) {
+        raw.conversations = Identity.applyConversationNames(raw.conversations || [], res);
+        const byId = new Map(raw.conversations.map(c => [c.id, c.name]));
+        const selfIds = D.snapshotSelfIds(raw, this.settings());
+        for (const [id, rows] of Object.entries(raw.messages || {})) {
+          const named = Identity.applyNames(rows, res).map(m => {
+            const cn = !m.group && byId.get(id);
+            return cn && cn !== m.convName ? { ...m, convName: cn } : m;
+          });
+          raw.messages[id] = D.markSelf(named, selfIds);
+        }
+        if (Array.isArray(raw.scope?.conversations)) {
+          raw.scope.conversations = raw.scope.conversations.map(c => {
+            const cn = byId.get(c.id);
+            return cn && cn !== c.name ? { ...c, name: cn } : c;
+          });
+        }
+        this.persistPatchedNames(day, raw);
+      }
+      this.changed();
+    }).catch(() => {}).finally(() => { if (this.nameResolveJob === job) this.nameResolveJob = null; });
+    this.nameResolveJob = job;
+  }
+
+  decorateConversations(list, cached) {
+    const mapped = (list || []).map(c => {
+      if (!c || c.group || !c.id) return c;
+      const f = Identity.formatContactName(c.id, { seed: c.name, names: cached });
+      return f.text !== c.name || f.resolved ? { ...c, name: f.text, ...(f.resolved ? { nameStatus: 'resolved' } : {}) } : c;
+    });
+    const dups = Identity.findDuplicateNames(mapped.filter(c => c && !c.group).map(c => [c.id, c.name]));
+    return mapped.map(c => (c && !c.group && dups.has(c.name) ? { ...c, nameDuplicate: true } : c));
+  }
+
   status() {
-    const s = this.settings(), now = this.now(), day = D.dayKey(now), snap = this.visibleSnapshot?.day === day ? this.visibleSnapshot : this.snapshot(day), st = this.state();
+    const s0 = this.settings(), now = this.now(), day = D.dayKey(now), snap = this.visibleSnapshot?.day === day ? this.visibleSnapshot : this.snapshot(day), st = this.state();
+    const auth = this.auth.status();
+    const uid = auth?.login?.uid || snap?.login?.uid || '';
+    const cached = uid ? Identity.readCachedEntries(this.dir, uid) : {};
+    const conversations = this.decorateConversations((snap?.conversations || []).slice(0, CONVERSATION_LIMIT), cached);
+    const byId = new Map(conversations.map(c => [c.id, c.name]));
+    const s = Array.isArray(s0.ignoreConversations) && s0.ignoreConversations.length
+      ? { ...s0, ignoreConversations: this.decorateConversations(s0.ignoreConversations, cached) }
+      : s0;
+    const scope = snap?.scope && Array.isArray(snap.scope.conversations)
+      ? { ...snap.scope, conversations: snap.scope.conversations.map(c => { const cn = byId.get(c.id); return cn && cn !== c.name ? { ...c, name: cn } : c; }) }
+      : (snap?.scope || null);
+    if (uid && auth?.state === 'online' && snap?.login?.uid === uid) {
+      const missing = [];
+      const missGroups = new Set();
+      for (const c of conversations) if (!c.group && c.id && !Identity.cleanSeedName(c.name, c.id)) missing.push(c.id);
+      for (const rows of Object.values(snap.messages || {})) {
+        for (const m of rows || []) {
+          if (m && !m.mine && m.account && !Identity.cleanSeedName(m.senderName || m.sender, m.account)) {
+            missing.push(m.account);
+            if (m.group && m.conv) missGroups.add(m.conv);
+          }
+        }
+      }
+      if (missing.length) this.scheduleNameResolve(uid, missing, [...missGroups]);
+    }
     const next = this.nextBriefAt(s, now);
     const sid = st.sessionId || null;
     return { ok: true, enabled: s.enabled, now, day, settings: s,
       workDir: this.userWorkDir(),
       dataDirectory: { current: this.dir, default: this.defaultDir, requested: s.dataRoot || this.defaultDir, restartRequired: path.resolve(s.dataRoot || this.defaultDir) !== path.resolve(this.dir), error: this.dataRootError },
       chips: [...BUILTIN_CHIPS, ...s.chips.map(c => ({ ...c, custom: true }))],
-      answerRoute: this.answerRoute(), interfaceRoute: this.interfaceRoute(), cliFound: !!this.cli(), cliPath: this.cli() || '', cliVersion: this.cliVersion(), cliChoice: this.cliChoice(), cliSearch: this.cliSearch || { state: 'idle' }, cliInstall: this.cliInstaller.snapshot(), cliInstallAvailable: this.cliInstaller.available(), auth: this.auth.status(), login: this.auth.status().login || snap?.login || null, loginFlow: this.loginFlow, calendarNeedsSetup: !!snap?.calendarNeedsSetup, mailSetup: snap?.mailSetup || null,
+      answerRoute: this.answerRoute(), interfaceRoute: this.interfaceRoute(), cliFound: !!this.cli(), cliPath: this.cli() || '', cliVersion: this.cliVersion(), cliChoice: this.cliChoice(), cliSearch: this.cliSearch || { state: 'idle' }, cliInstall: this.cliInstaller.snapshot(), cliInstallAvailable: this.cliInstaller.available(), auth, login: auth.login || snap?.login || null, loginFlow: this.loginFlow, calendarNeedsSetup: !!snap?.calendarNeedsSetup, mailSetup: snap?.mailSetup || null,
       counts: snap ? { meetings: (snap.meetings || []).length, calendar: (snap.calendar || []).length, messages: Object.values(snap.messages || {}).reduce((n, l) => n + l.length, 0), mails: (snap.mails || []).length } : null,
-      refreshedAt: snap?.at || null, refreshing: !!this.refreshing, updating: snap?.updating || [], errors: snap?.errors || [], conversations: (snap?.conversations || []).slice(0, CONVERSATION_LIMIT), scope: snap?.scope || null, nameResolution: snap?.nameResolution || null, meetingCoverage: snap?.meetingCoverage || null, calendarCoverage: snap?.calendarCoverage || null, mailCoverage: snap?.mailCoverage || null,
+      refreshedAt: snap?.at || null, refreshing: !!this.refreshing, updating: snap?.updating || [], errors: snap?.errors || [], conversations, scope, nameResolution: snap?.nameResolution || null, meetingCoverage: snap?.meetingCoverage || null, calendarCoverage: snap?.calendarCoverage || null, mailCoverage: snap?.mailCoverage || null,
       brief: this.briefView(day), nextBriefAt: next, replyReview: this.replyReviewStatus(), chat: this.chat().filter(c => { if (c.entry === 'ppt') return false; try { this.verifyTeamOwner(c); return true; } catch { return false; } }).slice(-60), job: this.job ? { type: this.job.type, sentAt: this.job.sentAt || null } : null,
       briefJob: this.lanes.brief.job ? { sentAt: this.lanes.brief.job.sentAt || null } : null, pptQueued: this.lanes.ppt.queue.length + (this.lanes.ppt.job ? 1 : 0),
       archive: (() => { try { return this.archive.status(); } catch { return null; } })(),

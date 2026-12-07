@@ -6,6 +6,7 @@
 const { createHash } = require('node:crypto');
 const RJ = require('../reply-judge');
 const WA = require('./welink-account');
+const Identity = require('./identity');
 const pad = n => String(n).padStart(2, '0');
 const { SHANGHAI_ZONE, DISPLAY_ZONE, IN_SHANGHAI, ZONE_WORD } = require('./display-zone');
 const formatters = new Map();
@@ -243,12 +244,22 @@ function conversations(raw) {
     const groupId = c.group_id != null && String(c.group_id) !== '0' ? String(c.group_id) : '';
     const group = c.recent_conversation_type !== 'CHAT_TYPE_P2P_MSG' && (c.recent_conversation_type === 'CHAT_TYPE_GROUP_MSG' || (!!groupId && !c.target_account));
     const id = String(group ? groupId : (c.target_account || ''));
-    return { id, group, name: String(first(c, group ? ['group_name', 'native_name'] : ['native_name', 'staff_name', 'target_account']) ?? id) };
+    if (group) return { id, group, name: String(first(c, ['group_name', 'native_name']) ?? id) };
+    const clean = Identity.cleanSeedName(c.native_name, id) || Identity.cleanSeedName(c.staff_name, id);
+    return { id, group, name: clean || String(c.target_account || id) };
   }).filter(c => c.id);
 }
 
-// 账号 → 姓名：私聊会话的对方（target_account → native_name）。
-function namesOf(conversations) { return new Map((conversations || []).filter(c => !c.group && c.name && c.name !== c.id).map(c => [c.id, c.name])); }
+// 账号 → 姓名：私聊会话的对方（target_account → 清洗后的中文/真名，排除纯账号和 staff_name）。
+function namesOf(conversations) {
+  const map = new Map();
+  for (const c of conversations || []) {
+    if (!c || c.group || !c.id) continue;
+    const clean = Identity.cleanSeedName(c.name, c.id);
+    if (clean) map.set(c.id, clean);
+  }
+  return map;
+}
 // 只认消息列表路径；未知结构返回 null，不能把接口变更误报为“没有消息”。
 function recordsAt(raw, keys) {
   if (Array.isArray(raw)) return raw.every(m => m && typeof m === 'object' && !Array.isArray(m)) ? raw : null;
@@ -336,7 +347,7 @@ function messages(raw, conv, me, { myName = '', names = null } = {}) {
     const named = first(m, ['sender_name', 'senderName', 'staff_name', 'native_name', 'nick_name', 'from_name']);
     const key = String(first(m, ['msgId', 'msg_id', 'message_id', 'messageId', 'id']) ?? `${at || 0}-${i}`);
     const mine = explicitBoolean(m.is_self) || explicitBoolean(m.isSelf) || m.direction === 'send' || isSelfAccount(account, ids);
-    const sender = mine ? '我' : String(named ?? (names && names.get(account)) ?? account);
+    const sender = mine ? '我' : Identity.formatContactName(account, { seed: named ?? '', names }).text;
     const content = first(m, ['content', 'msg_content', 'msgContent', 'text', 'message', 'body']) ?? '';
     const text = textOf(content);
     const contentType = String(first(m, ['contentType', 'content_type', 'msgType']) ?? '');

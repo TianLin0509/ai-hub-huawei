@@ -3,6 +3,7 @@
 const fs = require('node:fs'), path = require('node:path');
 const { randomUUID, createHash } = require('node:crypto');
 const F = require('./fleet-rules'), R = require('./rules');
+const Identity = require('../company-assistant/identity');
 const { AgentSessions, normalizeFailure } = require('./agent-session');
 const DAY = 86400000;
 const QUESTION = /[?？]|怎么|如何|哪里|哪个|能不能|可不可以|有没有|是否|报错|失败|打不开|用不了/;
@@ -35,11 +36,12 @@ class Tryouts {
     let snap = f.snapshot();
     if (snap?.login?.uid && snap.login.uid !== owner) snap = null;
     if (!snap?.conversations?.length && f.targetSnapshot?.login?.uid === owner) snap = f.targetSnapshot;
-    let names = {}; try { names = f.assistant()?.archive?.loadIndex?.(owner)?.names || {}; } catch { /* 无人物目录 */ }
+    const names = f.nameMap(owner, snap, { avatars: [av] });
     for (const conv of f.conversationsOf(snap, { avatars: [av] })) {
+      const convDisplay = conv.group ? (conv.name || '会话') : Identity.formatContactName(conv.id, { seed: conv.name, names, fallback: '会话' }).text;
       const messages = [...(snap?.login?.uid && snap.login.uid !== owner ? [] : snap?.messages?.[conv.id] || []), ...f.messages(conv.id)];
       try {
-        for (const r of f.assistant()?.archive?.read?.(owner, conv.id, { since: f.now() - 14 * DAY }) || []) messages.push({ key: r.id, at: r.at, account: r.a, sender: names[r.a], text: r.t, mine: !!r.m, contentType: r.ct, atMe: r.at2?.includes(owner) });
+        for (const r of f.assistant()?.archive?.read?.(owner, conv.id, { since: f.now() - 14 * DAY }) || []) messages.push({ key: r.id, at: r.at, account: r.a, sender: Identity.lookupName(names, r.a), text: r.t, mine: !!r.m, contentType: r.ct, atMe: r.at2?.includes(owner) });
       } catch { /* 无归档仍可使用近期快照 */ }
       for (const m of messages) {
         const question = String(m.text || '').trim(), fingerprint = conv.id + '|' + (m.key || m.at + '|' + question);
@@ -47,8 +49,10 @@ class Tryouts {
           || F.noise(question) || F.isOwnOutput(question) || R.sensitiveHit(question) || m.contentType && !/TEXT/i.test(m.contentType)) continue;
         if (!F.matchAvatar({ ...av, enabled: true }, { ...m, conv: conv.id, group: !!conv.group })) continue;
         seen.add(fingerprint);
+        const senderAcct = m.account || (!conv.group ? conv.id : '');
+        const senderDisplay = Identity.formatContactName(senderAcct, { seed: m.senderName || m.sender || (!conv.group ? conv.name : ''), names, fallback: conv.group ? '群成员' : '联系人' }).text;
         rows.push({ id: 's-' + createHash('sha256').update(owner + '|' + av.id + '|' + fingerprint).digest('hex').slice(0, 20),
-          kind: conv.group ? 'group' : 'dm', convId: conv.id, convName: conv.name || '会话', sender: m.sender || (conv.group ? '群成员' : conv.name || '联系人'),
+          kind: conv.group ? 'group' : 'dm', convId: conv.id, convName: convDisplay, sender: senderDisplay,
           at: m.at || 0, question: safe(question), requiresConsent: !conv.group, _account: m.account || conv.id, _atMe: !!m.atMe });
       }
     }

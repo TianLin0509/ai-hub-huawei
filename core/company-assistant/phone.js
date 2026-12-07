@@ -12,6 +12,7 @@
 const crypto = require('node:crypto');
 const welink = require('./welink');
 const D = require('./data');
+const Identity = require('./identity');
 const { FALLBACK_POLL_MS, OFFLINE_TEXT, RECOVERED_TEXT, quietGapMs } = require('../welink-native/fallback');
 const BOT_DOWN_MS = 2 * 60000, BOT_QUEUE_MAX = 20, BOT_QUEUE_TTL_MS = 2 * 3600000, SESSION_LIST_TTL_MS = 30 * 60000;
 
@@ -479,9 +480,30 @@ class PhoneChannel {
     const members = welink.groupMembers(r.stdout);
     if (!members.length && r.code !== 0) throw new Error(short(r.stderr || r.stdout || '没查到群成员', 160));
     let me = ''; try { me = await this.me(); } catch { /* 没登录也能看成员 */ }
+    if (!me && typeof this.a.currentUid === 'function') me = this.a.currentUid() || '';
+    const seeds = new Map();
+    for (const m of members) {
+      const clean = Identity.cleanSeedName(m.name, m.account);
+      if (m.account && clean) seeds.set(m.account, clean);
+    }
+    let resolvedEntries = null;
+    if (members.some(m => m.account && !seeds.has(m.account))) {
+      const res = await Identity.resolveNames({
+        run: (args, opts) => this.a.welink(args, { ...opts, priority: 'phone' }),
+        cacheDir: this.a.dir,
+        identity: me,
+        accounts: members.map(m => m.account).filter(Boolean),
+        seeds,
+        now: this.now(),
+        maxCalls: 8,
+        budgetMs: 25000,
+      }).catch(() => null);
+      resolvedEntries = res?.entries || null;
+    }
+    const labelOf = m => Identity.formatContactName(m.account, { seed: m.name, names: resolvedEntries }).text;
     const others = members.filter(m => !isOwnAccount(m.account, me, this.ownIds(me)));
-    const check = { at: this.now(), groupId: String(groupId), count: members.length, names: members.map(m => m.name || m.account).slice(0, 10), ok: members.length <= 2,
-      note: members.length <= 2 ? '群里只有你和' + (others[0]?.name || '小微助手') + '，可以用。' : `群里有 ${members.length} 个成员（${others.map(m => m.name || m.account).slice(0, 5).join('、')}）。别人也能看到 Hub 发的回答，建议先把同事移出群。` };
+    const check = { at: this.now(), groupId: String(groupId), count: members.length, names: members.map(labelOf).slice(0, 10), ok: members.length <= 2,
+      note: members.length <= 2 ? '群里只有你和' + ((others[0] && Identity.cleanSeedName(labelOf(others[0]), others[0].account)) || '小微助手') + '，可以用。' : `群里有 ${members.length} 个成员（${others.map(labelOf).slice(0, 5).join('、')}）。别人也能看到 Hub 发的回答，建议先把同事移出群。` };
     this.save({ groupCheck: check });
     return check;
   }

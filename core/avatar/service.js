@@ -10,6 +10,7 @@ const crypto = require('node:crypto');
 const R = require('./rules');
 const welink = require('../company-assistant/welink');
 const D = require('../company-assistant/data');
+const Identity = require('../company-assistant/identity');
 
 const LISTEN_DAYS = 5, TICK_MS = 30000, BATCH = 5, DAILY_DRAFTS = 80, KEEP_ITEMS = 400, KEEP_PAIRS = 300, KEEP_OUTCOMES = 30, ITEM_TTL_MS = 3 * 86400000;
 const OPEN = new Set(['new', 'drafting', 'ready', 'remind']);
@@ -97,6 +98,7 @@ class AvatarService {
     const todo = [...new Set([owner, ...accounts])].filter(a => a && !/^\d{6,}$/.test(a) && due(titles[a])).slice(0, 3);
     if (!todo.length) return false;
     const a = this.assistant(), digits = v => String(v || '').replace(/\D/g, '').replace(/^0+/, '');
+    const resolvedNames = Object.create(null);
     for (const account of todo) {
       if (!isCurrent()) return false;
       let title = '', failed = false;
@@ -109,15 +111,21 @@ class AvatarService {
         // 退出码不为 0、业务码报错、或输出里没有人员列表结构：都算查询失败，不当成「没有这个人」。
         if (r.code !== 0 || !data || code !== undefined && !['0', '200'].includes(String(code)) || !data.search_cli_person) throw new Error('通讯录查询失败');
         walk(data, 0);
-        // 工号对得上才算；只有一条结果且结果里没有工号时才采纳（工号对不上的一律不要）。
+        // 工号对得上才算；只有一条结果且结果里没有工号时才采纳职位（工号对不上的一律不要）。
         const hit = list.find(x => digits(x.employeeNumber) && digits(x.employeeNumber) === digits(account)) || (list.length === 1 && !digits(list[0].employeeNumber) ? list[0] : null);
         title = String(hit?.appointPos || '').slice(0, 80);
+        // 写入共享姓名缓存必须严格核对账号或工号数字，禁止把模糊搜索的无工号单条结果落盘 7 天。
+        const exactPerson = Identity.matchSearchPerson(list, account);
+        if (exactPerson) resolvedNames[account] = { name: exactPerson.name, source: 'search-person', workId: exactPerson.workId || '' };
       } catch { failed = true; }
       // 查询失败：保留之前查到的职位，一小时后再试；成功但没有结果：记空，7 天后再查。
       titles[account] = failed ? { ...(titles[account] || { title: '', at: 0 }), failAt: now } : { title, at: now };
     }
     if (!isCurrent()) return false;
     this.write(owner, 'titles.json', titles);
+    if (a?.dir && Object.keys(resolvedNames).length) {
+      await Identity.saveResolvedNames({ cacheDir: a.dir, identity: owner, updates: resolvedNames, now }).catch(() => {});
+    }
     return true;
   }
   state(owner) { return { lastSnapAt: 0, items: {}, pairs: [], outcomes: {}, listenDays: [], drafted: {}, ...this.read(owner, 'state.json', {}) }; }

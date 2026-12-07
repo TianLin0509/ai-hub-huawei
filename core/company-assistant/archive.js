@@ -10,6 +10,7 @@ const { createHash, randomUUID } = require('node:crypto');
 const D = require('./data');
 const { readJson } = require('./queries');
 const Identity = require('./identity');
+const WA = require('./welink-account');
 
 const DAY = 86400000, PAGE = 100;
 const BACKFILL_DAYS = 100;       // 服务器保留约 100 天，再往前取不到
@@ -240,13 +241,37 @@ class WelinkArchive {
       }
       job.phase = '认人名';
       const missing = new Set();
-      for (const conv of targets) {
-        if (!idx.convs[conv.id].group || !touched.has(conv.id)) continue;
-        for (const r of this.read(owner, conv.id)) if (r.a && !r.m && !idx.names[r.a]) missing.add(r.a);
+      const missingGroups = [];
+      const addMissing = acct => {
+        if (!acct || WA.same(acct, owner)) return;
+        if (!Identity.lookupName(idx.names, acct)) missing.add(acct);
+      };
+      // 先扫私聊缺中文名的会话，再扫本轮有新增的群（含被 @ 的账号），最后补扫少量此前未解析完的静默群。
+      for (const conv of Object.values(idx.convs)) {
+        if (!conv || conv.group) continue;
+        const clean = Identity.cleanSeedName(conv.name, conv.id);
+        if (clean) idx.names[conv.id] = clean;
+        else addMissing(conv.id);
+      }
+      const ordered = [...targets.filter(c => touched.has(c.id)), ...targets.filter(c => !touched.has(c.id))];
+      for (const conv of ordered) {
+        if (!idx.convs[conv.id]?.group) continue;
+        if (!touched.has(conv.id) && missing.size >= 160) break;
+        let groupMissing = false;
+        for (const r of this.read(owner, conv.id)) {
+          if (r.a && !r.m && !Identity.lookupName(idx.names, r.a)) { addMissing(r.a); groupMissing = true; }
+          for (const atAcct of r.at2 || []) if (!Identity.lookupName(idx.names, atAcct)) { addMissing(atAcct); groupMissing = true; }
+        }
+        if (groupMissing && touched.has(conv.id)) missingGroups.push(conv.id);
       }
       if (missing.size) {
-        const resolution = await Identity.resolveNames({ run: (args, opts) => this.run(args, opts), cacheDir: this.a.dir, identity: owner, accounts: [...missing], maxCalls: 16, budgetMs: 60000, now: this.now() }).catch(() => null);
-        for (const [account, entry] of resolution?.entries || []) if (entry.name) idx.names[account] = entry.name;
+        const seeds = new Map(Object.entries(idx.names || {}));
+        const resolution = await Identity.resolveNames({ run: (args, opts) => this.run(args, opts), cacheDir: this.a.dir, identity: owner, accounts: [...missing], seeds, groupIds: missingGroups, maxCalls: 16, budgetMs: 60000, now: this.now() }).catch(() => null);
+        for (const [account, entry] of resolution?.entries || []) {
+          if (!entry.name) continue;
+          idx.names[account] = entry.name;
+          if (idx.convs[account] && !idx.convs[account].group) idx.convs[account].name = entry.name;
+        }
       }
       // 有会话没取全：本归档日 30 分钟后再试，最多 3 次，之后等下一晚（免得一个坏会话整夜重试）。
       const day = this.archiveDay(started);
@@ -281,7 +306,14 @@ class WelinkArchive {
       oldestAt: convs.reduce((m, c) => (c.oldestAt && (!m || c.oldestAt < m) ? c.oldestAt : m), 0) || null,
       backfillPending: convs.filter(c => c.backfill !== 'done').length, lastRun: (idx.runs || []).slice(-1)[0] || null, job };
   }
-  nameOf(idx, account, owner) { return account === owner ? '我' : idx.names[account] || account; }
+  nameOf(idx, account, owner) {
+    if (account && owner && WA.same(account, owner)) return '我';
+    const cached = Identity.readCachedEntries(this.a?.dir, owner);
+    return Identity.formatContactName(account, {
+      seed: Identity.lookupName(idx?.names, account),
+      names: cached,
+    }).text;
+  }
   line(idx, owner, r, { withDate = true } = {}) {
     const p = D.dateParts(r.at), when = p ? `${withDate ? `${pad(p.month)}-${pad(p.day)} ` : ''}${pad(p.hour)}:${pad(p.minute)}` : '时间未知';
     const at = (r.at2 || []).slice(0, 4).map(a => this.nameOf(idx, a, owner));
@@ -291,7 +323,7 @@ class WelinkArchive {
   // 超长时私聊和群各自截尾、分别保留最近的部分（私聊占 55%）：2026-11-12 试点里整体只留末尾，把私聊整段截掉了。
   personMaterial(owner, { account, name = '', days = 60, maxChars = 90000 } = {}) {
     const idx = this.loadIndex(owner), since = this.now() - days * DAY;
-    const display = name || idx.names[account] || account, skip = this.ignored();
+    const display = name || this.nameOf(idx, account, owner), skip = this.ignored();
     const pm = idx.convs[account] && !idx.convs[account].group && !skip(account, idx.convs[account]) ? this.read(owner, account, { since }) : [];
     const pmLines = pm.map(r => this.line(idx, owner, r));
     // 群里相关的消息先跨群按时间挑最近的、塞进预算，再按群分组输出（每个群带标题），不让排在前面的群把别的群今天的新消息挤掉。
