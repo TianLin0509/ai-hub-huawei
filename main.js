@@ -4328,6 +4328,11 @@ try {
     teamOfLead: id => global.__teamService?.teamOfLead?.(id) || null,
     getCards: () => progressCards?.snapshot() || [],
     teammates: () => global.__teammates || null,
+    listBackends: () => require('./main/team/backends').listTeamBackends({ config: getHubConfig(), dataDir: getHubDataDir() }),
+    adoptHubChild: args => global.__teamService?.adoptHubChild?.(args) || { ok: false, reason: '组队服务没有启动' },
+    teamInvoke: (sid, action, args) => { if (!global.__teamService) throw Error('组队服务没有启动'); return global.__teamService.invoke(sid, action, args); },
+    closeSession: (id, opts) => sessionManager.closeSessionRecoverably(id, opts),
+    supportsRecoverable: s => require('./core/session-capabilities').supportsRecoverableSession(s),
   } });
   const hubCliCommand = path.join(getHubDataDir(), 'team', process.platform === 'win32' ? 'hub.cmd' : 'hub.sh');
   const hubShim = { nodeExecutable: process.versions.electron ? process.execPath : 'node', runAsNode: !!process.versions.electron,

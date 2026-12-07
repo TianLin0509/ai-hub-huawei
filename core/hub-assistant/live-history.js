@@ -83,8 +83,11 @@ function readFinals(meta,{cursor=null,tailBytes=1024*1024,maxReadBytes=8*1024*10
   const skipPartial=stats.pendingLineBytes>0&&((cursor?.skipPartial&&stats.nextLineIndex===0)||(lastFilter?.index===stats.nextLineIndex&&lastFilter.decision===false));
   if(meta.kind==='claude'&&!claudeIdentitySeen&&finals.length)return{...empty,issue:'Claude 记录身份未核实'};
   const seen=new Set(),records=[];
-  for(const entry of finals){const key=hash(JSON.stringify([identity,entry.turnId||entry.messageId,entry.text]));if(seen.has(key))continue;seen.add(key);
-    records.push({...entry,ref:'E'+key.slice(0,16),id:key,notificationKey:hash(JSON.stringify([identity,entry.turnId||entry.messageId])),sessionId:meta.id||meta.hubId,title:meta.title||meta.name||'未命名会话',provider:meta.kind,nativeSessionId:identity,transcriptPath:file,role:'assistant',sourceType:'bound-native-final',evidenceMeaning:'目标助手的最新原文自述，业务结果是否验收需另行核实'});
+  // Claude 的去重键带上这一行自己的 uuid：上游给的 message.id 可能每轮都一样（经本机反代转来的公司模型、模拟上游都见过），
+  // 只按 message.id + 正文去重时，两轮答出同样的话会被当成同一条，hub session read 少一条、--watch 永远等不到新回复（2026-12-07）。
+  // 通知键（助理「盯会话」用来判断是不是已通知过）同理带上 uuid：只按 message.id 时，上游重复编号会把之后每一轮都当成已通知。
+  for(const entry of finals){const key=hash(JSON.stringify(meta.kind==='claude'?[identity,entry.turnId||entry.messageId,entry.text,entry.messageId]:[identity,entry.turnId||entry.messageId,entry.text]));if(seen.has(key))continue;seen.add(key);
+    records.push({...entry,ref:'E'+key.slice(0,16),id:key,notificationKey:hash(JSON.stringify(meta.kind==='claude'?[identity,entry.turnId||entry.messageId,entry.messageId]:[identity,entry.turnId||entry.messageId])),sessionId:meta.id||meta.hubId,title:meta.title||meta.name||'未命名会话',provider:meta.kind,nativeSessionId:identity,transcriptPath:file,role:'assistant',sourceType:'bound-native-final',evidenceMeaning:'目标助手的最新原文自述，业务结果是否验收需另行核实'});
   }
   return{available:true,identity,records,cursor:{identity,path:file,offset:skipPartial?end:stats.safeOffset,turnId,clientSubmissionId,clientSubmissionIds,skipPartial},truncated:start>0&&!cursor||end<stat.size,backlog:end<stat.size,observedAt:Date.now()};
 }

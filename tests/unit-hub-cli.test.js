@@ -50,7 +50,7 @@ test('callers: only CodeAgent sessions; the assistant, group members and unknown
   const h = harness(t);
   await assert.rejects(h.svc.invoke('assist-0004', 'sessions'), /不能使用 hub 命令/);
   await assert.rejects(h.svc.invoke('room-0005', 'sessions'), /不能使用 hub 命令/);
-  await assert.rejects(h.svc.invoke('shell-0006', 'sessions'), /只对 CodeAgent 会话开放/);
+  await assert.rejects(h.svc.invoke('shell-0006', 'sessions'), /只对 CodeAgent 会话和组队成员开放/);
   await assert.rejects(h.svc.invoke('ghost', 'sessions'), /不是本 Hub 打开的会话/);
   await assert.rejects(h.svc.invoke('lead-0001', 'nope'), /未知动作/);
 });

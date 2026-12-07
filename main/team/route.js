@@ -27,7 +27,8 @@ async function invoke(service, sid, parsed, unavailable) {
     const result = await service.invoke(sid, String(parsed.action || ''), parsed.args && typeof parsed.args === 'object' ? parsed.args : {});
     return { statusCode: 200, body: { result } };
   } catch (error) {
-    return { statusCode: 400, body: { error: String(error?.message || error) } };
+    // 带错误码（foreign-member、cross-project-reason-required、no-front 等）一并回给命令行，调用方好按码处理。
+    return { statusCode: 400, body: { error: String(error?.message || error), ...(typeof error?.code === 'string' ? { code: error.code } : {}) } };
   }
 }
 

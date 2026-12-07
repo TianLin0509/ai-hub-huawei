@@ -53,6 +53,46 @@ const SUSPEND_RETRY_ERRORS = ['pty-turn-unfinished', 'native-turn-unfinished', '
 
 const newId = prefix => `${prefix}-${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`;
 
+// 交付自检（2026-12-06 从上游版本移植）：写权限 worktree 成员 --deliver 时，Hub 只读查一次 git 现状附在交付消息末尾，
+// 负责人不用再自己进 worktree 看 git status / log（起因：忘 commit、漏新文件、口述 HEAD 与磁盘不符）。
+// 最多 2 条 git（status 一次拿 HEAD、分支与脏文件；有基线再数提交），隐藏窗口、--no-optional-locks 不抢 index.lock；
+// 异步执行、每条 10 秒超时，不卡主进程。目录下没有 .git（不是 worktree 根，免得认成上层父仓）或出错返回 null，绝不阻断交卷。
+const WORKTREE_GIT_TIMEOUT_MS = 10_000;
+async function inspectWorktreeGit(worktree, { timeoutMs = WORKTREE_GIT_TIMEOUT_MS, logger = console } = {}) {
+  const { execFile } = require('node:child_process');
+  const git = args => new Promise((resolve, reject) => execFile('git', ['--no-optional-locks', ...args],
+    { cwd: worktree.path, windowsHide: true, timeout: timeoutMs, encoding: 'utf8' }, (error, stdout) => {
+      if (!error) return resolve(stdout);
+      if (error.killed || error.signal) logger.warn?.('[team] 交付自检 git 超时，这次不附自检', worktree.path, args[0], `${timeoutMs} ms`);
+      reject(error);
+    }));
+  try {
+    if (!worktree?.path || !fs.existsSync(path.join(worktree.path, '.git'))) return null;
+    const lines = (await git(['status', '--porcelain=v2', '--branch'])).split(/\r?\n/).filter(Boolean);
+    const header = key => (lines.find(l => l.startsWith(`# branch.${key} `)) || '').slice(`# branch.${key} `.length).trim();
+    const oid = header('oid');
+    if (!/^[0-9a-f]{7,}$/i.test(oid)) return null;
+    const dirtyCount = lines.filter(l => !l.startsWith('#')).length;
+    let ahead = null;
+    if (worktree.base) { try { const n = Number((await git(['rev-list', '--count', `${worktree.base}..HEAD`])).trim()); if (Number.isFinite(n)) ahead = n; } catch {} }
+    return { head: oid.slice(0, 8), branch: header('head'), dirtyCount, ahead };
+  } catch { return null; }
+}
+// 返回 { line, warnings }：line 附在交付消息末尾给负责人，warnings 回给成员本人。
+function deliveryCheck(info) {
+  if (!info || !info.head) return null;
+  const dirty = Number(info.dirtyCount) || 0, ahead = Number.isFinite(info.ahead) ? info.ahead : null;
+  const parts = [info.branch || '?'];
+  if (ahead !== null) parts.push(`相对基线 +${ahead} 提交`);
+  const warnings = [];
+  if (dirty > 0) warnings.push(`交付自检：worktree 还有 ${dirty} 项未提交改动（负责人看到的是 HEAD=${info.head}），请立即 git add / git commit，再补发一条说明新 SHA。`);
+  if (ahead === 0) warnings.push('交付自检：相对基线 0 个新提交，确认是否忘了 git commit。');
+  const line = warnings.length
+    ? `【交付自检⚠】worktree HEAD=${info.head}（${parts.join('，')}，未提交改动 ${dirty} 项 — 请确认是否漏提交）`
+    : `【交付自检】worktree HEAD=${info.head}（${parts.join('，')}，树净）`;
+  return { line, warnings };
+}
+
 function createTeamService(deps) {
   // 成员后端（R58b）：CodeAgent 走号池；其他后端按启动中心配好的线路启动，不点名账号。负责人仍只能是 CodeAgent。
   // Member kinds: CodeAgent uses the pool; other backends start on the launch-center route. The lead stays CodeAgent.
@@ -83,6 +123,7 @@ function createTeamService(deps) {
   } = deps;
   // 主进程传 autoApproveLeadsDefault=true（默认开）；单测等未传时保持人工批准。
   const prepareWorktree = deps.prepareWorktree || MemberWorktree.prepareMemberWorktree;
+  const inspectWorktree = deps.inspectWorktree || (worktree => inspectWorktreeGit(worktree, { timeoutMs: deps.worktreeGitTimeoutMs, logger }));
   const autoApproveLeads = () => (getConfig()?.team?.autoApproveLeads ?? deps.autoApproveLeadsDefault) === true;
   const antiStall = () => getConfig()?.team?.antiStall !== false;
   const teams = new Map();
@@ -263,6 +304,44 @@ function createTeamService(deps) {
     }
     return busy >= PERSONAL_MEMBER_LIMIT;
   }
+  // ---- 球在谁手里（2026-12-06 从上游版本移植，供【待验收】提醒用）----
+  // 派活（ask）：负责人发给该成员的正式消息（非 --note/passive、非抄送），以及 Hub 送的开工任务书；
+  // 回报（reply）：该成员发给负责人的交卷，或带结果/问题的消息。两者都按「最近一条」记在成员记录上
+  //（lastAsk / lastReply），消息列表会被裁剪，不能只靠它；记录指向的消息被撤回、失败时按现存消息重算。
+  const DEAD_STATES = new Set(['cancelled', 'failed', 'returned']);
+  const isAsk = (x, id) => x.to === id && !x.copy && !x.passive && !x.nudgeKey && (x.from === LEAD || (x.from === 'hub' && x.kickoff && !x.noAsk));
+  // 有效回报：交卷，或带结果/问题的消息；只回一句「收到 / 待命」不算，免得 20 分钟后叫醒负责人「待验收」。
+  const RESULT_HINT_RE = /结论|结果|完成|做完|做好|改好|修好|搞定|通过|失败|报错|已修|已改|提交|SHA|\b[0-9a-f]{7,40}\b|证据|路径|[A-Za-z]:[\\/]|\.(?:md|log|txt|json|html|png|js|py)\b|卡住|阻塞|[?？]/i;
+  const substantive = text => { const t = String(text || '').trim(); return t.length >= 30 || RESULT_HINT_RE.test(t); };
+  const isReply = (x, id) => x.from === id && x.to === LEAD && !x.copy && (x.deliver || substantive(x.text));
+  function trackConvo(team, item) {
+    const ask = item.to !== LEAD && isAsk(item, item.to);
+    const reply = item.to === LEAD && item.from !== 'hub' && item.from !== LEAD && isReply(item, item.from);
+    if (!ask && !reply) return;
+    const rec = (team.members || []).find(m => m.memberId === (ask ? item.to : item.from));
+    if (!rec) return;
+    if (ask) rec.lastAsk = { id: item.id, seq: item.seq, at: item.at };
+    else rec.lastReply = { id: item.id, seq: item.seq, at: item.at, ...(item.deliver ? { deliver: true } : {}) };
+  }
+  function convoPart(team, m, key) {
+    const pred = key === 'lastAsk' ? isAsk : isReply;
+    const rec = m[key];
+    const msgs = team.messages || [];
+    const msg = rec && msgs.find(x => x.id === rec.id);
+    const view = x => ({ id: x.id, seq: x.seq, at: Number(x.at) || 0, sentAt: Number(x.sentAt) || 0, state: x.state, deliver: !!x.deliver });
+    if (rec && !msg) return { ...rec, state: 'sent', sentAt: Number(rec.sentAt) || 0 }; // 已裁剪的只会是送达过的
+    if (msg && !DEAD_STATES.has(msg.state)) return view(msg);
+    let last = null;
+    for (const x of msgs) if (pred(x, m.memberId) && !DEAD_STATES.has(x.state) && (!last || (Number(x.at) || 0) >= (Number(last.at) || 0))) last = x;
+    return last ? view(last) : null;
+  }
+  // 返回 { ask, reply, askAt, replyAt }：askAt 取送达时刻（还没送到取入队时刻），replyAt 取成员发出时刻。
+  const askDelivered = ask => !!ask && ask.state === 'sent';
+  function convo(team, m) {
+    const ask = convoPart(team, m, 'lastAsk'), reply = convoPart(team, m, 'lastReply');
+    return { ask, reply, askAt: ask ? (ask.sentAt || ask.at) : 0, replyAt: reply ? reply.at : 0 };
+  }
+
   function publicView(team) {
     return {
       leadSid: team.leadSid, createdAt: team.createdAt, updatedAt: team.updatedAt,
@@ -389,6 +468,8 @@ function createTeamService(deps) {
   }
   async function propose(callerSid, args) {
     if(!/^codeagent(?:-resume)?$/.test(sessionManager.getSession(callerSid)?.kind || ''))throw Error('公司组队请从 CodeAgent 会话提交计划');
+    // hub 命令自动挂的席位（adoptHubChild）只管侧栏归属：它自己要招人时摘下席位、自成项目。
+    if (isHubSeat(callerSid)) releaseHubSeat(callerSid);
     if (teamOfMember(callerSid)) throw Error('成员不能招人；需要人手请向负责人提');
     let team = teamOfLead(callerSid);
     require('../../core/secret-guard').assertPlanFree(args);
@@ -621,6 +702,7 @@ function createTeamService(deps) {
   function attachMemberNow(args = {}) {
     if (frozen) throw Error('Hub 正在关闭');
     const leadSid = String(args.leadSid || ''), sid = String(args.sessionId || '');
+    if (safeSid(leadSid) && isHubSeat(leadSid)) releaseHubSeat(leadSid); // 被选为负责人：摘下它自己的 hub 席位
     const lead = safeSid(leadSid) && sessionManager.getSession(leadSid);
     const session = safeSid(sid) && sessionManager.getSession(sid);
     if (!lead) throw Error('负责人会话已不在 Hub 里');
@@ -632,6 +714,7 @@ function createTeamService(deps) {
     const label = TeamBackends.LABELS[kind] || kind;
     if (issue?.code === 'kind') throw Error(`组队成员只支持 ${memberKinds().map(k => k.label).join('、')} 会话，${label} 不能加入`);
     if (issue) throw Error(`${label} 在这台电脑上${issue.reason ? '还不能用：' + issue.reason : '不可用'}；改用 CodeAgent，或先在启动中心配好`);
+    if (isHubSeat(sid)) releaseHubSeat(sid); // 用户手动挂到别处：先摘下 hub 自动挂的席位
     if (teamOfMember(sid)) throw Error('这个会话已经是某个团队的成员');
     if (teamOfLead(sid)) throw Error('这个会话本身是负责人，不能再当成员');
     if (teamOfMember(leadSid)) throw Error('所选会话是别人团队的成员，不能当负责人');
@@ -649,10 +732,61 @@ function createTeamService(deps) {
     save(team);
     // 和招来的成员一样标成团队成员：休眠后恢复时系统提示不再带「组队指路」（core/team-guide.js），它不会再去招人。
     try { sessionManager.updateSessionMeta?.(sid, { hubTeamMember: true }); } catch (error) { logger.warn?.('[team] 标记成员失败', sid, error.message); }
-    enqueue(team, 'hub', member.memberId, manualKickoff(team, member, task), { kickoff: true });
+    enqueue(team, 'hub', member.memberId, manualKickoff(team, member, task), { kickoff: true, ...(task ? {} : { noAsk: true }) });
     enqueue(team, 'hub', LEAD, `${approver}手动加了成员 ${member.memberId}（${title}），任务是：${task || `${approver}会在它的会话里直接布置`}。`
       + `它是${approver}自己开的会话，不占同时干活名额；用 send --to ${member.memberId} 和它沟通，它交付后同样会离队休眠。它已收到组队说明（怎么向你汇报、交付）。`, { wake: true });
     return { ok: true, leadSid, memberId: member.memberId, sessionId: sid, team: publicView(team) };
+  }
+  // ---- hub 命令建的会话自动归属（2026-12-06 移植 adoptHubChild）----
+  // 经 hub session new 建出的会话静默挂成员席位（via:'hub'）：不发组队说明、不叫醒负责人（负责人自己建的，自己知道），
+  // 不占同时干活名额（manual，hub 命令有自己的小时名额和层数护栏）。
+  // 归属：调用方是负责人 → 挂它名下；调用方是某队成员 → 挂到该队负责人名下（侧栏只有一层）；普通会话 → 以它为负责人建一份团队记录。
+  // 返回 final=true 表示结论已定；会话暂时查不到返回 final=false。
+  function adoptHubChild(args = {}) {
+    if (frozen) return { ok: false, reason: 'frozen' };
+    load();
+    const parent = String(args.parentSid || ''), sid = String(args.sessionId || '');
+    if (!safeSid(parent) || !safeSid(sid) || parent === sid) return { ok: false, reason: 'bad-id', final: true };
+    for (const t of teams.values()) if ((t.members || []).some(m => m.sid === sid)) return { ok: true, already: true, leadSid: t.leadSid, final: true };
+    if (teams.has(sid)) return { ok: false, reason: 'child-is-lead', final: true };
+    let team = teamOfLead(parent), via = null;
+    if (!team) {
+      // 含已离队的成员：它返工时再建的会话仍属于原项目。
+      for (const t of teams.values()) { const m = (t.members || []).find(x => x.sid === parent); if (m) { team = t; via = m.memberId; break; } }
+    }
+    const session = sessionManager.getSession(sid);
+    if (!session) return { ok: false, reason: 'child-missing' };
+    if (!team) {
+      if (!sessionManager.getSession(parent)) return { ok: false, reason: 'parent-missing' };
+      team = { leadSid: parent, createdAt: now(), updatedAt: now(), plans: [], members: [], grants: [], messages: [] };
+      teams.set(parent, team);
+    }
+    const nextId = Math.max(0, ...team.members.map(m => Number(String(m.memberId).slice(1)) || 0)) + 1;
+    const kind = String(args.kind || session.kind || '').replace(/-resume$/, '') || 'codeagent';
+    const title = String(args.title || session.title || '').trim().slice(0, 40) || 'hub 新建会话';
+    const member = { memberId: 'm' + nextId, sid, role: via ? `${via} 用 hub 命令建` : '负责人用 hub 命令建', kind, title, status: 'active',
+      joinedAt: now(), manual: true, via: 'hub', account: kind === 'codeagent' ? session.codeagentPoolAccount || '' : '',
+      // 成员建的会话继承它的权限（审查 m68 P1-4 / AG P1-1）：只读成员建不了会话，这里只会是 write；守卫按名册的 access 判。
+      ...(args.access === 'read' || args.access === 'write' ? { access: args.access } : {}) };
+    team.members.push(member);
+    save(team);
+    return { ok: true, leadSid: team.leadSid, memberId: member.memberId, final: true };
+  }
+  // hub 自动归属的成员席位：只管侧栏归属。它自己要当负责人（招人、被选为负责人）或被用户手动挂到别处时摘下。
+  function isHubSeat(sid) { return teamOfMember(sid)?.member?.via === 'hub'; }
+  // 摘下不删记录：编号永不复用，否则排队给旧编号的消息会被送给之后接这个编号的新会话。
+  // 记录留作历史、去掉会话编号，没送出的消息作废，成员互通授权收回。
+  function releaseHubSeat(sid) {
+    for (const t of teams.values()) {
+      const m = (t.members || []).find(x => x.sid === sid && x.via === 'hub');
+      if (!m) continue;
+      if (m.status !== 'dismissed') Object.assign(m, { status: 'dismissed', dismissedAt: now(), dismissReason: 'became-lead' });
+      Object.assign(m, { releasedSid: sid, sid: null });
+      delete m.suspendPending;
+      for (const x of t.messages || []) if (x.to === m.memberId && (x.state === 'queued' || x.state === 'unconfirmed')) { x.state = 'failed'; x.error = '对方已自成项目、离开本队，未送达'; }
+      t.grants = (t.grants || []).filter(g => !g.split(':').includes(m.memberId));
+      save(t);
+    }
   }
   function manualKickoff(team, member, task) {
     const leadTitle = String(sessionManager.getSession(team.leadSid)?.title || '负责人').slice(0, 40);
@@ -696,12 +830,13 @@ function createTeamService(deps) {
     const item = { id: newId('msg'), from, to, text, state: 'queued', at: now(), ...extra };
     if (!item.seq) item.seq = nextSeq(team);
     team.messages.push(item);
+    trackConvo(team, item);
     if (team.messages.length > 500) team.messages = team.messages.filter(m => m.state !== 'sent').concat(team.messages.slice(-300)).filter((m, i, a) => a.indexOf(m) === i);
     save(team);
     setImmediate(() => flush(team).catch(error => logger.warn?.('[team] 投递失败', error.message)));
     return item;
   }
-  function send(callerSid, args) {
+  function send(callerSid, args, precheck = null) {
     const found = teamOfLead(callerSid) ? { team: teamOfLead(callerSid), member: { memberId: LEAD, sid: callerSid } } : teamOfMember(callerSid);
     if (!found) throw Error('你还不在任何团队里；负责人先用 propose 提交招人计划');
     const { team, member: caller } = found;
@@ -711,6 +846,12 @@ function createTeamService(deps) {
     const deliver = antiStall() && args.deliver === true;
     if (deliver && (caller.memberId === LEAD || toId !== LEAD)) throw Error('--deliver 只用于成员向负责人交付结果（send --to lead --deliver）');
     const rec = caller.memberId === LEAD ? (team.members || []).find(m => m.memberId === toId) : null;
+    if (args.note === true && !rec) throw Error(caller.memberId === LEAD ? 'to 写本队成员编号（m1、m2…）' : '--note 只用于负责人给成员留言');
+    // 负责人给成员留言（--note，或 wake:false）：只是知会，不算派活/返工——不叫醒、不清交卷标记、
+    // 不叫回已离队的成员，随下一条正式消息一起送。只有显式 --note 对已离队成员报错；wake:false 发给已离队成员保持旧行为（叫回送达）。
+    const leadNote = !!rec && (args.note === true || (args.wake === false && rec.status !== 'dismissed'));
+    if (leadNote && rec.status === 'dismissed') throw Error(`${toId} 已离队，留言（--note）不会叫回它；要返工就去掉 --note 正式发送`);
+    if (leadNote && args.interrupt === true) throw Error('--note 是留言，不能和 --interrupt 同用');
     // 交付后被 Hub 收工的成员：负责人再派活就叫回它（同一会话、上下文还在），不用重新招人。
     if (rec?.status === 'dismissed' && rec.dismissReason === 'delivered' && rec.sid) {
       if (sessionState(rec.sid) === 'missing') throw Error(`${toId} 的会话已被关闭，需要人手请重新提交计划`);
@@ -723,11 +864,11 @@ function createTeamService(deps) {
     if (!target || target.memberId === caller.memberId) throw Error('to 写本队另一位成员编号（负责人是 lead，成员是 m1、m2…）');
     const peer = caller.memberId !== LEAD && target.memberId !== LEAD;
     if (peer && !(team.grants || []).includes(pair(caller.memberId, target.memberId))) throw Error('成员之间直接交流要负责人先开放；请先发给 lead 说明原因');
-    const wake = target.memberId === LEAD ? (deliver || args.wake === true || (args.wake !== false && URGENT_RE.test(text))) : true;
+    const wake = target.memberId === LEAD ? (deliver || args.wake === true || (args.wake !== false && URGENT_RE.test(text))) : !leadNote;
     const interrupt = caller.memberId === LEAD && args.interrupt === true;
-    // 负责人给已交付的成员派新活：交付作废，它重新算在干活，不会被收工。
-    if (rec && rec.deliveredAt) for (const key of ['deliveredAt', 'deliverMsgId', 'deliverSentAt']) delete rec[key];
-    if (rec && rec.raceDeliveryPath && (team.plans || []).some(p => p.race && p.id === rec.planId && p.raceState !== 'done')) for (const key of ['raceDeliveryPath', 'raceDeliveredAt']) delete rec[key];
+    // 负责人给已交付的成员正式派新活：交付作废，它重新算在干活，不会被收工；留言（--note）不算。
+    if (rec && !leadNote && rec.deliveredAt) for (const key of ['deliveredAt', 'deliverMsgId', 'deliverSentAt']) delete rec[key];
+    if (rec && !leadNote && rec.raceDeliveryPath && (team.plans || []).some(p => p.race && p.id === rec.planId && p.raceState !== 'done')) for (const key of ['raceDeliveryPath', 'raceDeliveredAt']) delete rec[key];
     // 先完整落盘再排队；不能把只剩前半段的合同当成功投递。
     const id = newId('msg'), at = now(), seq = nextSeq(team);
     const archiveDir = path.join(dir(), 'messages', team.leadSid);
@@ -735,27 +876,68 @@ function createTeamService(deps) {
     const bodyPath = text.length > NOTICE_LIMIT ? path.join(archiveDir, id + '.md') : undefined;
     if (bodyPath) fs.writeFileSync(bodyPath, text, { encoding: 'utf8', flag: 'wx' });
     fs.writeFileSync(path.join(archiveDir, id + '.json'), JSON.stringify({ id, seq, from: caller.memberId, to: target.memberId, at, text, bodyPath }), { encoding: 'utf8', flag: 'wx' });
-    const notice = bodyPath ? `正文已完整保存（${text.length} 字符），执行前先读：${bodyPath}\n以下仅为预览：${text.slice(0, 240)}…` : text;
+    let notice = bodyPath ? `正文已完整保存（${text.length} 字符），执行前先读：${bodyPath}\n以下仅为预览：${text.slice(0, 240)}…` : text;
+    // 交付自检：只附在送给负责人的那条消息末尾，原文存档不动；自检失败当没查过。
+    const check = deliver && precheck?.line ? precheck : null;
+    if (check) notice += `\n${check.line}`;
+    const hints = r => (check?.warnings?.length ? { ...r, warnings: check.warnings } : r);
     const racePlan = deliver ? (team.plans || []).find(p => p.race && !p.raceState && p.id === (team.members || []).find(m => m.memberId === caller.memberId)?.planId) : null;
     if (racePlan) {
       const self = team.members.find(m => m.memberId === caller.memberId);
-      self.raceDeliveryPath = TeamRace.recordDelivery(raceDir(team, racePlan), self, text, id); self.raceDeliveredAt = at;
-      self.deliveredAt = at; self.deliverMsgId = id; delete self.deliverSentAt;
+      self.raceDeliveryPath = TeamRace.recordDelivery(raceDir(team, racePlan), self, check ? `${text}\n\n${check.line}` : text, id); self.raceDeliveredAt = at;
+      self.deliveredAt = at; self.deliverMsgId = id; self.deliverSeq = seq; delete self.deliverSentAt;
+      self.lastReply = { id, seq, at, deliver: true }; // 赛马交付不进消息队列，回报时刻直接记
       save(team); setImmediate(() => { try { checkRaces(team); } catch (error) { logger.warn?.('[team] 赛马巡检失败', error.message); } });
       const left = TeamRace.stragglers(team, racePlan).length;
-      return { messageId: id, seq, status: 'held', note: left ? `赛马交付已登记，还有 ${left} 位参赛者没交；全员交齐后 Hub 出成绩单统一交给负责人。` : '赛马交付已登记，你是最后一位；Hub 正在出成绩单交给负责人。' };
+      return hints({ messageId: id, seq, status: 'held', note: left ? `赛马交付已登记，还有 ${left} 位参赛者没交；全员交齐后 Hub 出成绩单统一交给负责人。` : '赛马交付已登记，你是最后一位；Hub 正在出成绩单交给负责人。' });
     }
     if (deliver) {
       // 交付消息送进负责人会话、负责人处理完后再离队休眠，见 releaseDelivered。
       const self = (team.members || []).find(m => m.memberId === caller.memberId);
       if (self) { self.deliveredAt = at; self.deliverMsgId = id; delete self.deliverSentAt; }
     }
-    const item = enqueue(team, caller.memberId, target.memberId, notice, { id, seq, at, wake, interrupt, bodyPath, ...(deliver ? { deliver: true } : {}) });
+    const item = enqueue(team, caller.memberId, target.memberId, notice, { id, seq, at, wake, interrupt, bodyPath, ...(leadNote ? { passive: true, leadNote: true } : {}), ...(deliver ? { deliver: true } : {}) });
     if (peer) enqueue(team, caller.memberId, LEAD, `（抄送）${caller.memberId} → ${target.memberId}：${text.slice(0, 160)}${text.length > 160 ? '…（摘要，原文见消息编号）' : ''}`, { wake: false, copy: true, sourceId: id, sourceSeq: seq, copyTo: target.memberId });
-    return { messageId: item.id, seq: item.seq, bodyPath, status: 'queued', note: target.memberId === LEAD
+    return hints({ messageId: item.id, seq: item.seq, bodyPath, status: 'queued', note: target.memberId === LEAD
       ? (deliver ? (antiStall() ? '已作为交付发给负责人（会叫醒它）。负责人收到并处理完后，Hub 让你离队休眠；要返工它会直接叫醒你。' : '已作为交付发给负责人（会叫醒它）。')
         : wake ? '已排队，负责人空闲时送达（会叫醒它）。' : '已留言，负责人下次被叫醒时一起送达。')
-      : (interrupt ? '对方忙时直接插进它当前的工作，空闲时作为新任务送达。' : '已排队，对方空闲时送达。') };
+      : leadNote ? `已留言给 ${target.memberId}：不叫醒它、不改它的交卷状态，随你下一条正式消息一起送达。`
+      : (interrupt ? '对方忙时直接插进它当前的工作，空闲时作为新任务送达。' : '已排队，对方空闲时送达。') });
+  }
+  // 撤回排队中的消息（hub-team cancel，2026-12-06 从上游版本移植）：原发件人或负责人可撤。判断与改状态之间没有 await——
+  // flush 在 await 发送之前就把要发的条目同步改成 sending，所以这里看到 queued 就一定还没交出去，撤回与投递只会有一个赢家。
+  function cancel(callerSid, args) {
+    const found = teamOfLead(callerSid) ? { team: teamOfLead(callerSid), member: { memberId: LEAD, sid: callerSid } } : teamOfMember(callerSid);
+    if (!found) throw Error('你还不在任何团队里');
+    const { team, member: caller } = found;
+    const raw = String(args.messageId ?? args.id ?? '').trim();
+    if (!raw) throw Error('用法：cancel --id <短号数字或 msg- 长编号>');
+    const seqHit = /^#?(\d{1,7})$/.exec(raw);
+    const item = (team.messages || []).find(m => seqHit ? m.seq === Number(seqHit[1]) : m.id === raw);
+    if (!item) {
+      // 赛马交付由 Hub 收着、不进消息队列：按交付编号认出来，明确说不支持。
+      const raced = (team.members || []).find(m => m.raceDeliveryPath && (seqHit ? m.deliverSeq === Number(seqHit[1]) : m.deliverMsgId === raw));
+      if (raced) throw Error('赛马暂存交付不支持撤回');
+      throw Error(seqHit ? `本团队没有排队中的 #${seqHit[1]}（只能撤回近期还在队列里的消息）` : '本团队没有这条消息（写 12 这样的短号或 msg- 开头的长编号）');
+    }
+    if (caller.memberId !== LEAD && item.from !== caller.memberId) throw Error('只有原发件人或负责人能撤回这条消息');
+    const base = { id: item.id, ...(item.seq ? { seq: item.seq } : {}) };
+    if (item.state === 'cancelled') return { ok: true, ...base, state: 'cancelled', alreadyCancelled: true };
+    if (item.state === 'sending' || item.state === 'waiting-model') throw Error('消息正在送出，无法撤回');
+    if (item.state === 'sent') throw Error('消息已送达，无法撤回');
+    if (item.state !== 'queued') throw Error(`消息当前状态为 ${item.state}，只能撤回还在排队的消息`);
+    const at = now();
+    Object.assign(item, { state: 'cancelled', cancelledAt: at, cancelledBy: caller.memberId });
+    delete item.retryAt;
+    let cancelledCopies = 0;
+    for (const m of team.messages || []) if (m.sourceId === item.id && m.state === 'queued') { Object.assign(m, { state: 'cancelled', cancelledAt: at, cancelledBy: caller.memberId }); cancelledCopies++; }
+    // 撤的是交付：成员身上「已交付」的标记一并清掉，否则它没交付成功，还会被当成交付后离队休眠。
+    if (item.deliver) {
+      const rec = (team.members || []).find(m => m.memberId === item.from);
+      if (rec && rec.deliverMsgId === item.id) for (const key of ['deliveredAt', 'deliverMsgId', 'deliverSentAt']) delete rec[key];
+    }
+    save(team);
+    return { ok: true, ...base, state: 'cancelled', cancelledCopies, note: `已撤回${cancelledCopies ? `（连同 ${cancelledCopies} 条抄送）` : ''}，对方不会再收到这条消息${item.deliver ? '；交付已撤回，需要时重新 --deliver' : ''}` };
   }
   function read(callerSid, args) {
     const found = teamOfLead(callerSid) ? { team: teamOfLead(callerSid), member: { memberId: LEAD } } : teamOfMember(callerSid);
@@ -801,9 +983,11 @@ function createTeamService(deps) {
       const reason = String(args.reason || '').trim();
       const text = args.allow ? `负责人开放了 ${a.memberId} 与 ${b.memberId} 的直接交流${reason ? '：' + reason : ''}。用 send --to <对方编号> 互发，消息会抄送负责人。`
         : `负责人收回了 ${a.memberId} 与 ${b.memberId} 的直接交流。之后经负责人沟通。`;
-      enqueue(team, LEAD, a.memberId, text); enqueue(team, LEAD, b.memberId, text);
+      // 开放/收回只是记录（status 的 grants 才是权威）：默认旁听留言，随下一批正式消息送达；要两人立刻对话加 --wake。
+      const quiet = args.wake === true ? {} : { wake: false, passive: true };
+      enqueue(team, LEAD, a.memberId, text, quiet); enqueue(team, LEAD, b.memberId, text, quiet);
     }
-    return { ok: true, grants: team.grants.slice() };
+    return { ok: true, grants: team.grants.slice(), ...(args.allow !== had ? { notified: args.wake === true ? 'wake' : 'note' } : {}) };
   }
 
   // 收件人空闲才送；发给负责人的消息只有「要叫醒」的那条到了，才连同攒着的留言一起送。
@@ -815,12 +999,23 @@ function createTeamService(deps) {
     for (const to of targets) {
       if (frozen) return;
       const target = memberById(team, to);
-      if (!target) { for (const m of queued.filter(x => x.to === to)) { m.state = 'failed'; m.error = '收件人已离队'; } save(team); continue; }
+      if (!target) {
+        // 交付后离队的成员可被叫回：负责人的留言（--note）留着，叫回后随第一条正式消息一起送；其余照旧作废。
+        const rec = (team.members || []).find(m => m.memberId === to);
+        const keepNotes = rec?.status === 'dismissed' && rec.dismissReason === 'delivered';
+        let changed = false;
+        for (const m of queued.filter(x => x.to === to)) {
+          if (keepNotes && m.leadNote) continue;
+          m.state = 'failed'; m.error = '收件人已离队'; changed = true;
+        }
+        if (changed) save(team);
+        continue;
+      }
       const lock = team.leadSid + ':' + to;
       if (sending.has(lock)) continue;
       // 重新取一遍：同时进行的另一轮投递可能已经送走了其中几条。
       const items = (team.messages || []).filter(m => ready(m) && m.to === to);
-      if (!items.length || (to === LEAD && !leadDue(items))) continue;
+      if (!items.length || (to === LEAD ? !leadDue(items) : !memberDue(items))) continue;
       if (target.kind === 'powershell' || sessionManager.getSession(target.sid)?.kind === 'powershell') {
         // 只在隔离测试里出现的非 AI 成员：消息记为已处理，不往终端里敲字。
         for (const m of items) { m.state = 'sent'; m.via = 'not-ai'; m.sentAt = now(); }
@@ -864,7 +1059,7 @@ function createTeamService(deps) {
         continue;
       }
       if (state === 'running') {
-        const urgent = items.find(m => m.interrupt);
+        const urgent = items.find(m => m.interrupt && !m.passive); // 留言不借正式消息插话
         if (urgent && typeof injectPrompt === 'function') { await interruptNow(team, urgent, target); continue; }
         if (typeof reconcileTurn !== 'function') continue;
         sending.add(lock);
@@ -890,7 +1085,9 @@ function createTeamService(deps) {
       if (personalSlotsFull(target)) continue;
       sending.add(lock);
       if (target.account === PERSONAL_ACCOUNT_ID) personalClaims.set(target.sid, now());
-      const batch = to === LEAD ? items : [items[0]];
+      // 成员侧：开工任务书单独送；其余每次送到第一条正式消息为止，前面攒着的旁听留言随它搭车。
+      const kick = to === LEAD ? null : items.find(m => m.kickoff);
+      const batch = to === LEAD ? items : kick ? [kick] : items.slice(0, items.findIndex(m => !m.passive) + 1);
       const submissionId = batch.map(item => item.id).join(':').slice(0, 160);
       let confirmedNotSent = false;
       try {
@@ -973,6 +1170,8 @@ function createTeamService(deps) {
       if (rec && rec.deliverMsgId === m.id) rec.deliverSentAt = m.sentAt;
     }
   }
+  // 成员侧：只剩 passive（负责人留言、开放/收回通知）时不单独叫醒、也不拉起成员，随下一批正式消息送达。
+  const memberDue = items => items.some(m => !m.passive);
   // Hub 的旁听通知（passive，如「m3 已交付、已离队休眠」）只是记录，自己不触发投递，跟着下一批正式消息一起送。
   function leadDue(all) {
     const items = all.filter(m => !m.passive);
@@ -1038,7 +1237,7 @@ function createTeamService(deps) {
           alerted.set(m.sid, { kind: 'stall', key });
           enqueue(team, 'hub', LEAD, `${m.memberId}（${m.title}）显示在运行中，但已 ${Math.round((t - last) / 60000)} 分钟没有任何终端输出，可能卡住；发给它的消息会一直排队。先看一眼它的会话，确认卡住再用 restart --member ${m.memberId}。`);
         } else if (state === 'missing' || state === 'dormant') {
-          const waiting = (team.messages || []).filter(x => x.to === m.memberId && x.state === 'queued');
+          const waiting = (team.messages || []).filter(x => x.to === m.memberId && x.state === 'queued' && !x.passive);
           if (!waiting.length || (state === 'dormant' && personalSlotsFull(m))) continue;
           const oldest = Math.min(...waiting.map(x => Number(x.at) || t));
           if (t - oldest < MISSING_ALERT_MS) continue;
@@ -1062,6 +1261,7 @@ function createTeamService(deps) {
         enqueue(team, 'hub', LEAD, `${offline.map(x => x.m.memberId).join('、')} 未能启动，Hub 已尝试自动拉起 ${tries} 次失败${reason ? '（' + reason.slice(0, 60) + '）' : ''}，${offline.reduce((n, x) => n + x.waiting, 0)} 条消息待送；之后每 10 分钟再试一次。可看侧栏或 restart --member <编号> 重试。`);
       }
       if (antiStall() && releaseDelivered(team, t)) changed = true;
+      if (antiStall() && watchPendingAccept(team, t)) changed = true;
       if (antiStall() && watchIdle(team, t)) changed = true;
       if (changed) save(team);
     }
@@ -1073,7 +1273,8 @@ function createTeamService(deps) {
     for (const m of team.members || []) {
       if (m.status !== 'active' || !m.deliveredAt || !m.deliverSentAt || t - m.deliverSentAt < RELEASE_AFTER_ACK_MS) continue;
       if (sessionState(team.leadSid) === 'running') continue;
-      if ((team.messages || []).some(x => x.to === m.memberId && ['queued', 'sending', 'waiting-model'].includes(x.state))) continue;
+      // 只看正式消息：旁听留言（负责人 --note、开放/收回通知）不挡离队。
+      if ((team.messages || []).some(x => x.to === m.memberId && !x.passive && ['queued', 'sending', 'waiting-model'].includes(x.state))) continue;
       if (sessionState(m.sid) === 'running') continue;
       m.status = 'dismissed'; m.dismissedAt = t; m.dismissReason = 'delivered'; m.suspendPending = true;
       for (const key of ['deliveredAt', 'deliverMsgId', 'deliverSentAt']) delete m[key];
@@ -1100,6 +1301,49 @@ function createTeamService(deps) {
     if (!SUSPEND_RETRY_ERRORS.includes(error)) delete m.suspendPending;
     save(team);
     return false;
+  }
+  // 【待验收】（2026-12-06 从上游版本移植）：成员已有效回报、负责人没再派活也没让它离队，成员停着、负责人空闲，
+  // 球停在负责人手里超过 20 分钟 → 叫醒负责人验收或返工。前提：负责人醒着空闲、24 小时内有过回合（负责人休眠、已关、
+  // 旧队一律不催，免得重启后叫醒一片）。按（派活编号|回报编号）落盘去重：同一份回报只提醒一次、Hub 重启不重报；
+  // 一个队第一次跑（升级后的首轮）只把已有证据登记进去重表、不发提醒（否则首轮会把历史欠账全催一遍）。
+  // 已 --deliver 的成员不在这里：负责人处理完 Hub 会让它离队休眠。提醒发出后同一段不再报「全队空转」。
+  const NUDGE_KEEP = 300;
+  const STALE_LEAD_MS = 24 * 60 * 60 * 1000;
+  function watchPendingAccept(team, t) {
+    // hub session new 建出的会话（via:'hub'）不参加：它的回复由 hub --watch 送回负责人，不走交卷验收。
+    const active = (team.members || []).filter(m => m.status === 'active' && m.sid && m.kind !== 'powershell' && m.via !== 'hub' && !m.deliveredAt);
+    const msgs = team.messages || [];
+    const nudged = new Set(team.acceptNudged || []);
+    const init = !team.acceptNudgeInit;
+    if (init) {
+      for (const m of active) { const c = convo(team, m); if (c.ask && c.reply) nudged.add(`${c.ask.id}|${c.reply.id}`); }
+      team.acceptNudgeInit = t; team.acceptNudged = [...nudged].slice(-NUDGE_KEEP);
+      return true;
+    }
+    if (!active.length || (team.plans || []).some(p => p.status === 'pending')) return false;
+    if (sessionState(team.leadSid) !== 'idle') return false;
+    const leadTurnAt = Math.max(lastOutputAt(team.leadSid), Number(team.createdAt) || 0, ...msgs.filter(x => x.from === LEAD).map(x => Number(x.at) || 0));
+    if (!leadTurnAt || t - leadTurnAt > STALE_LEAD_MS) return false;
+    const inFlight = x => !x.copy && !x.passive && ['queued', 'sending', 'waiting-model'].includes(x.state);
+    if (msgs.some(x => x.to === LEAD && inFlight(x) && x.wake !== false)) return false;
+    const rows = [];
+    for (const m of active) {
+      if (!['idle', 'dormant'].includes(sessionState(m.sid))) continue;
+      if (msgs.some(x => (x.to === m.memberId || (x.from === m.memberId && x.to === LEAD)) && inFlight(x))) continue;
+      const c = convo(team, m);
+      if (!askDelivered(c.ask) || !c.reply || c.replyAt < c.askAt) continue;
+      const since = Math.max(c.replyAt, lastOutputAt(team.leadSid));
+      const key = `${c.ask.id}|${c.reply.id}`;
+      if (t - since < IDLE_TEAM_MS || nudged.has(key)) continue;
+      rows.push({ m, c, key, minutes: Math.round((t - since) / 60000) });
+    }
+    if (!rows.length) return false;
+    for (const x of rows) nudged.add(x.key);
+    team.acceptNudged = [...nudged].slice(-NUDGE_KEEP);
+    team.idleAlertAt = t; // 同一段不再报「全队空转」
+    const text = rows.map(({ m, c, minutes }) => `${m.memberId}（${m.title || m.role}）的回报${c.reply.seq ? ' #' + c.reply.seq : ''} 已等你 ${minutes} 分钟`).join('；');
+    enqueue(team, 'hub', LEAD, `【待验收】${text}，成员都停着。验收通过就 dismiss --member <编号>；要返工就 send 具体要求；只知会不返工用 send --note。`, { wake: true, nudgeKey: rows.map(x => x.key).join(',') });
+    return true;
   }
   // 全队空转：负责人与所有在队成员都空闲（含已休眠）超过 20 分钟、没有排队消息、没有待批计划，提醒负责人一次。
   // 「同一段」以成员活动和非 Hub 消息为界：提醒后负责人自己的输出不算新的一段，避免每 20 分钟催一次。
@@ -1213,11 +1457,11 @@ function createTeamService(deps) {
       const state = target ? sessionState(target.sid) : 'missing';
       reason = ['idle', 'dormant'].includes(state) && personalSlotsFull(target) ? `个人账号上已有 ${PERSONAL_MEMBER_LIMIT} 位成员在干活，排队等空位`
         : state === 'running' ? (m.waitReason || '等待对方回合结束') : state === 'dormant' ? '等待唤醒会话' : state === 'missing' ? '目标会话不可用' :
-        m.to === LEAD && m.wake === false ? '留言等待负责人唤醒或批量送达' : '等待投递';
+        m.to === LEAD && m.wake === false ? '留言等待负责人唤醒或批量送达' : m.passive && m.to !== LEAD ? '留言，随下一条正式消息一起送达' : '等待投递';
     }
     if (wait) reason = wait.reason;
     return { id: m.id, ...(m.seq ? { seq: m.seq } : {}), from: m.from, to: m.to, targetSessionId: target?.sid || null, state: m.state, stage,
-      label: ({ 'waiting-model': '等待模型确认', queued: '排队', sending: '发送中', sent: '已送', failed: '提交失败', unconfirmed: '送达结果待核对' })[stage] || stage,
+      label: ({ 'waiting-model': '等待模型确认', queued: '排队', sending: '发送中', sent: '已送', failed: '提交失败', unconfirmed: '送达结果待核对', cancelled: '已撤回' })[stage] || stage,
       reason, ...(wait || m.notSent === true ? { notSent: true } : {}), at: m.at, sendingAt: m.sendingAt || null, sentAt: m.sentAt || null, waitedMs,
       retryAt: m.state === 'queued' && m.retryAt > now() ? m.retryAt : null };
   }
@@ -1278,12 +1522,20 @@ function createTeamService(deps) {
     return { ok: true, note: `已离队：不再收发团队消息，会话本身保留在侧栏，${approver}可以自己关闭。` };
   }
 
+  // 交付自检在发送事务之前异步做完：git 慢也只是这次交卷晚一点回，不卡主进程、不占着团队存档。
+  async function deliveryPrecheck(callerSid) {
+    if (!antiStall()) return null;
+    const caller = teamOfMember(callerSid)?.member;
+    if (!caller?.worktree?.path || caller.access === 'read') return null;
+    try { return deliveryCheck(await inspectWorktree(caller.worktree)); } catch { return null; }
+  }
   async function invoke(callerSid, action, args = {}) {
     if (!safeSid(callerSid) || !sessionManager.getSession(callerSid)) throw Error('调用者不是本 Hub 的会话（缺 CLAUDE_HUB_SESSION_ID）');
     // 队友来访会话（团队 tab v2）：来信是队友的资料，不能借它组队、发话或建会话（与 hub 命令同一条规则）。
     if (sessionManager.getSession(callerSid)?.purpose === 'teammate-visitor') throw Error('队友来访会话不能使用组队命令');
     // 防成环（审核第三轮②）：由队友回复触发、还没结束的那一回合，组队入口与 hub 命令共用同一限制——不能建会话、派任务、发话。
-    if (['propose', 'send', 'restart'].includes(action)) {
+    // 审查 AG P1-2：会传话、改成员权限或驱逐成员的动作都锁上（allow --wake 会叫醒两人、pass 放行守卫、dismiss 请离成员）。
+    if (['propose', 'send', 'restart', 'allow', 'pass', 'dismiss'].includes(action)) {
       let locked = false;
       try { locked = !!(deps.teammates ? deps.teammates() : global.__teammates)?.isLocked?.(callerSid); } catch { locked = false; }
       if (locked) throw Error('这一回合是由队友的回复或状态通知触发的，不能组队、派任务或给别的会话发话；需要用户本人发话后再操作');
@@ -1294,15 +1546,16 @@ function createTeamService(deps) {
       case 'propose': return propose(callerSid, args);
       case 'send': {
         // 回执带 Hub 实际收到的字数，发送端（scripts/hub-team.js）拿它和原文核对有没有被截断。
-        const r = await send(callerSid, args);
+        const r = await send(callerSid, args, args.deliver === true ? await deliveryPrecheck(callerSid) : null);
         return r && typeof r === 'object' ? { ...r, receivedChars: String(args.message || '').length } : r;
       }
       case 'read': return read(callerSid, args);
+      case 'cancel': return cancel(callerSid, args);
       case 'allow': return allow(callerSid, args);
       case 'restart': return restart(callerSid, args);
       case 'dismiss': return dismiss(callerSid, args);
       case 'pass': if (!memberGuard) throw Error('成员权限守卫没有启动'); return memberGuard.pass(callerSid, args);
-      default: throw Error('未知动作；可用：status / accounts / propose / send / read / allow / pass / restart / dismiss');
+      default: throw Error('未知动作；可用：status / accounts / propose / send / cancel / read / allow / pass / restart / dismiss');
     }
   }
 
@@ -1364,8 +1617,8 @@ function createTeamService(deps) {
     const target = team && memberById(team, String(memberId || ''));
     return target && target.memberId !== LEAD ? enqueue(team, 'hub', target.memberId, String(text || ''), { wake: true }) : null;
   }
-  return { start, stop, invoke, decide, accounts, listTeams, attachMember, leadOptions, memberKinds, teamOfLead, teamOfMember, setMemberGuard, notifyLead, notifyMember, flush: lead => { const t = teamOfLead(lead); return t ? flush(t) : null; },
+  return { start, stop, invoke, decide, accounts, listTeams, attachMember, adoptHubChild, isHubSeat, releaseHubSeat, leadOptions, memberKinds, teamOfLead, teamOfMember, setMemberGuard, notifyLead, notifyMember, flush: lead => { const t = teamOfLead(lead); return t ? flush(t) : null; },
     freeze: () => { frozen = true; }, unfreeze: () => { frozen = false; }, watch: () => { lastWatch = 0; watch(); } };
 }
 
-module.exports = { createTeamService, MAX_MEMBERS, NOTICE_LIMIT };
+module.exports = { createTeamService, MAX_MEMBERS, NOTICE_LIMIT, inspectWorktreeGit, deliveryCheck };

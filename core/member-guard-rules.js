@@ -209,11 +209,11 @@ function gitInvocation(tokens) {
 async function checkGit({ tokens }, ctx) {
   const g = gitInvocation(tokens);
   if (!g) {
-    if (tokens.some(t => /(^|[\\/])merge_task\.py$/i.test(t))) return { category: 'git', reason: '运行 merge_task.py（合入主干）' };
+    if (tokens.some(t => /(^|[\\/])merge_task\.py$/i.test(t))) return { category: 'git', reason: '运行 merge_task.py（合入主干）', scopeable: false };
     return null;
   }
   const { sub, args } = g;
-  if (sub === 'push') return { category: 'git', reason: 'git push（推送到远端）' };
+  if (sub === 'push') return { category: 'git', reason: 'git push（推送到远端）', scopeable: await pushScopeable(ctx) };
   const PROTECTED_BRANCH = ctx.protectedBranch || branchMatcher();
   const namesProtected = args.some(a => PROTECTED_BRANCH.test(a.replace(/^refs\/heads\//, '').replace(/^origin\//, '')));
   if (sub === 'branch' && namesProtected && args.some(a => /^-(f|D|M|C|-force|-delete)$/.test(a) || /^-[a-zA-Z]*[fDMC]/.test(a)))
@@ -243,6 +243,45 @@ async function checkGit({ tokens }, ctx) {
   if (isCommit) return [].concat(ctx.hubProgramDir || []).some(d => within(dir, d))
     ? { category: 'git', reason: `在生产 Hub 目录的 ${branch} 上直接提交` } : null;
   return { category: 'git', reason: `git ${sub}（当前在 ${branch} 分支，会改写主干）` };
+}
+
+// 负责人 pass --scope git 能覆盖的推送（2026-12-08 总负责人定，按审查 AG 窄复审 P0-2 / P0-3 / P1-2）：只认一种形状，不再在通用解析上补黑名单。
+// 整条命令（不是拆出来的某一段）必须精确是
+//   git push [-u|--set-upstream] [-f|--force-with-lease] <远端> <分支>:<同名分支>
+// 不许有任何分隔符、前缀命令、环境变量赋值、子 shell、命令替换、引号或转义——字符白名单外的一律逐条批。
+// 分支名只允许 [A-Za-z0-9._/-]，不能是受保护主干（大小写不敏感），本地 refs/heads 里要有、且没有同名标签。
+// 目的写成裸名时，git 会按远端已有的同名引用解析（远端有同名标签就推到标签上）：不强推时 git 自己会拒绝改标签，
+// 强推（-f / --force-with-lease）时目的必须写成 refs/heads/<同名分支>（审查 AG P1-2）。
+const SCOPE_PUSH_CHARS = /^[A-Za-z0-9._\/: -]+$/;
+const SCOPE_PUSH_FLAGS = new Map([['-u', 'u'], ['--set-upstream', 'u'], ['-f', 'f'], ['--force-with-lease', 'f']]);
+const BRANCH_NAME = /^(?!-)(?!.*\.\.)(?!.*\/\/)(?!.*\.lock$)(?!.*\/$)(?!.*\/\.)(?!\.)[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*$/;
+async function pushScopeable(ctx) {
+  const command = String(ctx.rawCommand || '').trim();
+  if (!SCOPE_PUSH_CHARS.test(command)) return false;
+  const words = command.split(/ +/);
+  if (words[0] !== 'git' || words[1] !== 'push') return false;
+  const seen = new Set();
+  let k = 2;
+  while (k < words.length && SCOPE_PUSH_FLAGS.has(words[k])) {
+    const kind = SCOPE_PUSH_FLAGS.get(words[k]);
+    if (seen.has(kind)) return false;
+    seen.add(kind); k++;
+  }
+  if (words.length !== k + 2) return false;
+  const [remote, refspec] = words.slice(k);
+  // 远端：普通的远端名；. / .. 是本地仓库自己（git push . a:main 会改本地主干），带 / 或 : 的是路径或地址，都不认。
+  if (!/^[A-Za-z0-9_][A-Za-z0-9._-]*$/.test(remote) || /^\.+$/.test(remote)) return false;
+  const m = /^([A-Za-z0-9._\/-]+):(refs\/heads\/)?([A-Za-z0-9._\/-]+)$/.exec(refspec);
+  if (!m || m[1] !== m[3]) return false;
+  if (seen.has('f') && !m[2]) return false;
+  const name = m[1];
+  const PROTECTED_BRANCH = ctx.protectedBranch || branchMatcher();
+  if (!BRANCH_NAME.test(name) || /^(HEAD|@)$/i.test(name) || /^(refs|heads|tags|remotes)\//i.test(name) || PROTECTED_BRANCH.test(name)) return false;
+  const dir = ctx.cwd ? norm(ctx.cwd) : null;
+  if (!dir || typeof ctx.refExists !== 'function') return false;
+  const refExists = async ref => { try { return (await ctx.refExists(dir, ref)) === true; } catch { return null; } };
+  const head = await refExists('refs/heads/' + name), tag = await refExists('refs/tags/' + name);
+  return head === true && tag === false;
 }
 
 // ---------- 规则 ② 杀进程 ----------
@@ -296,10 +335,13 @@ function deleteTargets(tokens) {
   for (let i = 1; i < tokens.length; i++) {
     const t = tokens[i];
     if (/^-(path|literalpath)$/i.test(t)) { if (tokens[i + 1]) out.push(tokens[++i]); continue; }
+    const colon = /^-(path|literalpath):(.+)$/i.exec(t); // PowerShell 冒号传参 -Path:目标（审查 AG P2-3）
+    if (colon) { out.push(colon[2]); continue; }
     if (/^(-|\/[a-zA-Z]$)/.test(t)) continue; // 选项：-rf、-Recurse、/s /q
     out.push(t);
   }
-  return out.map(t => t.replace(/,$/, ''));
+  // PowerShell 不加引号的 a,b 是两个路径的数组（审查 AG P1-3）：整词照旧查，拆开的每一段再各查一遍。只会多查，不会比原来少查。
+  return out.map(t => t.replace(/,$/, '')).flatMap(t => t.includes(',') ? [t, ...t.split(',').map(x => x.trim()).filter(Boolean)] : [t]);
 }
 async function checkDelete({ tokens }, ctx) {
   const targets = deleteTargets(tokens);
@@ -308,9 +350,27 @@ async function checkDelete({ tokens }, ctx) {
     const resolved = resolvePath(t.replace(/[*?].*$/, '') || '.', ctx.cwd, ctx.env);
     if (!resolved) continue; // 解析不了的放行
     if (await allowedForDelete(resolved, ctx)) continue;
-    return { category: 'del', reason: `删除 ${t}（在任务目录以外：${resolved}）` };
+    const hit = { category: 'del', reason: `删除 ${t}（在任务目录以外：${resolved}）`, scopeable: deleteScopeable(resolved, ctx) };
+    // 负责人开着 --scope del：可范围放行的目标记下来，接着查同一条里的其余目标。
+    if (hit.scopeable && ctx.scopes && ctx.scopes.has('del')) { ctx.onScoped?.(hit); continue; }
+    return hit;
   }
   return null;
+}
+// 负责人 pass --scope del 能覆盖的删除：工作根里至少第 2 层（不含工作根本身和一级项目目录；嵌套的工作根按每一层都算，含有工作根的上级也不算）、
+// 临时目录里（不含临时根本身）。一律不可范围放行：Hub 数据目录与程序目录本身、它们里面的、以及它们的上级目录（删上级等于连它们一起删）；
+// 含 .git 的目录（主仓库根或别人的 worktree 根，审查 m68 P2-1）；系统目录（不在工作根和临时目录里）。
+function deleteScopeable(resolved, ctx) {
+  const guarded = [].concat(ctx.hubDataDir || [], ctx.hubProgramDir || [], ctx.scopeProtectedDirs || []).filter(Boolean);
+  if (guarded.some(d => within(resolved, d) || within(d, resolved))) return false;
+  try { if ((typeof ctx.hasGitDir === 'function' ? ctx.hasGitDir : defaultHasGitDir)(resolved)) return false; } catch { return false; }
+  const roots = (ctx.workRoots || []).filter(root => within(resolved, root));
+  if (roots.length) return roots.every(root => path.win32.relative(norm(root), resolved).split('\\').filter(Boolean).length >= 2)
+    && !(ctx.workRoots || []).some(root => within(root, resolved));
+  return (ctx.tempRoots || []).some(r => within(resolved, r) && norm(resolved) !== norm(r));
+}
+function defaultHasGitDir(dir) {
+  try { return require('fs').existsSync(path.win32.join(dir, '.git')); } catch { return true; }
 }
 async function allowedForDelete(resolved, ctx) {
   if ((ctx.allowRoots || []).some(r => within(resolved, r))) return true;
@@ -413,8 +473,9 @@ function checkReadOnlyShell(cmd, ctx) {
 // ---------- 入口 ----------
 // input: { toolName, toolInput }
 // ctx: { cwd, access:'read'|'write', env, allowRoots[], tempRoots[], workRoots[], joinedAt, hubDataDir, hubProgramDir,
-//        protectedPids:Set<number>, protectedBranches[], branchOf(dir)→Promise<string>, dirBirth(dir)→Promise<ms|null> }
-// 返回 null 表示放行；否则 { category, label, reason, command }
+//        protectedPids:Set<number>, protectedBranches[], branchOf(dir)→Promise<string>, dirBirth(dir)→Promise<ms|null>,
+//        scopes?:Set<'git'|'del'>（负责人范围放行中的类别）, onScopePass?(list)（本条靠范围放行才通过时回调） }
+// 返回 null 表示放行；否则 { category, label, reason, command, scopeable }（scopeable：负责人可用 pass --scope 覆盖）
 async function classify(input, ctx0 = {}) {
   const ctx = { env: {}, allowRoots: [], tempRoots: [], workRoots: [], protectedPids: new Set(), ...ctx0 };
   if (!(ctx.protectedPids instanceof Set)) ctx.protectedPids = new Set(ctx.protectedPids || []);
@@ -440,11 +501,21 @@ async function classify(input, ctx0 = {}) {
   const pipe = checkKillPipeline(command);
   if (pipe) return finish(pipe, command);
   const cmds = allCommands(command, 0, ctx.cwd ? norm(ctx.cwd) : null, ctx.env);
+  ctx.rawCommand = command; // 范围放行 git 只看整条命令的形状
+  // ctx.scopes：负责人 pass --scope 开着的类别（只会是 git / del）。可范围放行的命中记下来继续往下查，
+  // 同一条命令里只要还有一处不可范围放行的命中，照样拦。
+  const scoped = [];
+  const onScoped = hit => scoped.push({ category: hit.category, reason: hit.reason });
   for (const cmd of cmds) {
-    const c = { ...ctx, cwd: cmd.cwd };
-    const hit = checkApiRequest(cmd) || (await checkGit(cmd, c)) || checkKill(cmd, c) || checkDataWrite(cmd, c) || (await checkDelete(cmd, c));
-    if (hit) return finish(hit, command);
+    const c = { ...ctx, cwd: cmd.cwd, onScoped };
+    for (const run of [checkApiRequest, checkGit, checkKill, checkDataWrite, checkDelete]) {
+      const hit = await run(cmd, c);
+      if (!hit) continue;
+      if (hit.scopeable && ctx.scopes && ctx.scopes.has(hit.category)) { onScoped(hit); continue; }
+      return finish(hit, command);
+    }
   }
+  if (scoped.length && typeof ctx.onScopePass === 'function') ctx.onScopePass(scoped);
   if (ctx.access === 'read') for (const cmd of cmds) {
     const hit = checkReadOnlyShell(cmd, { ...ctx, cwd: cmd.cwd });
     if (hit) return finish(hit, command);
@@ -453,4 +524,4 @@ async function classify(input, ctx0 = {}) {
 }
 
 
-module.exports = { classify, CATEGORY, DEFAULT_PROTECTED_BRANCHES, DATA_STATE_DIRS, splitSegments, tokenize, resolvePath, redirectTargets, isProtectedData, within, norm };
+module.exports = { classify, deleteScopeable, CATEGORY, DEFAULT_PROTECTED_BRANCHES, DATA_STATE_DIRS, splitSegments, tokenize, resolvePath, redirectTargets, isProtectedData, within, norm };

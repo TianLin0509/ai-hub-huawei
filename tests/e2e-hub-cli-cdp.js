@@ -92,7 +92,7 @@ async function run() {
     // 等 B 答完第一轮再发，避免判忙排队；排队另由单测覆盖。
     await wait(async () => (await hubCmd(A.id, ['sessions'])).sessions.find(s => s.id === B.sessionId)?.state !== 'running', 'B idle', 60000);
     const sent = await hubCmd(A.id, ['session', 'send', '--to', B.sessionId.slice(0, 8), '--message', '跨会话问候-e2e', '--watch']);
-    ok('hub session send 送达 B（编号前 8 位定位）', ['sent', 'queued'].includes(sent.status));
+    ok('hub session send 送达 B（编号前 8 位定位；B 已自动挂到 A 名下，走组队通道）', ['sent', 'queued', 'routed-team'].includes(sent.status));
     await wait(() => received(B.sessionId, '跨会话问候-e2e'), 'B got the message');
     ok('B 收到 A 的消息', true);
     await wait(() => received(A.id, '【hub 回报】'), 'A got the watch report', 120000);

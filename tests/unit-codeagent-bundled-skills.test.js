@@ -352,9 +352,9 @@ test('shipped instructions match current paths/CLI and contain no workstation or
   assert.match(text, /^---\r?\nname: company-team\r?\ndescription:/);
   assert.match(text, /CLAUDE_HUB_DATA_DIR/);
   assert.match(text, /\.ai-hub-community/);
-  assert.equal(bundled.TEAM_SKILL_VERSION, '0.8.0');
+  assert.equal(bundled.TEAM_SKILL_VERSION, '0.9.1');
   assert.match(text, /hub mate ask --to/);
-  assert.match(text, /v0\.8\.0/);
+  assert.match(text, /v0\.9\.1/);
   // R58b：成员可用 Claude Code、Codex；说明书讲清 kind 怎么写、混编配方在哪。
   assert.match(text, /recommendedMix/);
   assert.match(text, /\| `claude` \| Claude Code \|/);
