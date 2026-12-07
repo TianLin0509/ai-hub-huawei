@@ -54,8 +54,11 @@ function install({ platform = process.platform, retries = RETRIES, delayMs = DEL
   if (platform !== 'win32' || fs[INSTALLED]) return false;
   const originals = { renameSync: fs.renameSync, rename: fs.rename, promisesRename: fs.promises.rename };
   fs.renameSync = wrapSync(originals.renameSync, { retries, delayMs });
+  // 记下装上的包装本身：需要「只试一次」的调用方（如组队写盘）据此判断 fs.renameSync / fs.promises.rename 仍是这层包装、可取原始函数。
+  originals.wrappedRenameSync = fs.renameSync;
   fs.rename = wrapCallback(originals.rename, { retries, delayMs });
   fs.promises.rename = wrapAsync(originals.promisesRename, { retries, delayMs });
+  originals.wrappedPromisesRename = fs.promises.rename;
   Object.defineProperty(fs, INSTALLED, { value: originals, configurable: true });
   return true;
 }

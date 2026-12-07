@@ -39,10 +39,9 @@
     "sources": []
   },
   "releaseNotes": [
-    "【会话】后台终端正在跑命令时不会被自动回收，回收留下记录；【去网页深聊】更多工号写法会被脱敏",
-    "【功能与体验】问题修复与稳定性优化"
+    "【稳定性】团队文件被短暂占用时不再卡住界面，重启后不丢数据"
   ],
-  "version": "5.6.262",
+  "version": "5.6.263",
   "upstreamVersion": "1.6.738",
   "upstreamCommit": "1762c396eee7fbfddee828a786db8ed2fba76004",
   "upstreamDirty": false

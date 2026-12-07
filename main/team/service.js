@@ -177,7 +177,8 @@ function createTeamService(deps) {
         item.state = 'sending'; item.notSent = false; delete item.modelWait;
       }
       if (changed.length) {
-        try { save(team); }
+        // 先写盘再交出：这里必须确认落盘，失败照旧抛错交给上层退避重试（不走 save 的「留内存稍后补写」）。
+        try { saveStrict(team); }
         catch (error) {
           for (const before of changed) {
             before.item.state = before.state; before.item.notSent = before.notSent;
@@ -211,14 +212,29 @@ function createTeamService(deps) {
   function load() {
     if (loaded) return;
     loaded = true;
-    let names = [];
-    try { names = fs.readdirSync(dir()).filter(n => n.endsWith('.json')); } catch { return; }
-    for (const name of names) {
+    // 先按原始 updatedAt 在正式文件与 rescue（#596：上次关闭时团队文件被占用存下的快照）之间挑较新的一份，
+    // 再统一做重启归一。归一会 save、把 updatedAt 刷成现在，必须在比较之后做，否则较新的 rescue 会被误判成旧的删掉。
+    const raw = new Map(); // leadSid → { team, rescue }
+    const readDir = (folder, rescue) => {
+      let names = [];
+      try { names = fs.readdirSync(folder).filter(n => n.endsWith('.json')); } catch { return; }
+      for (const name of names) {
+        try {
+          const team = JSON.parse(fs.readFileSync(path.join(folder, name), 'utf8'));
+          if (!team || !safeSid(team.leadSid) || (rescue && name !== team.leadSid + '.json')) continue;
+          const cur = raw.get(team.leadSid);
+          if (rescue && cur && (Number(cur.team.updatedAt) || 0) >= (Number(team.updatedAt) || 0)) { fs.rmSync(path.join(folder, name), { force: true }); continue; }
+          raw.set(team.leadSid, { team, rescue });
+        } catch (error) { logger.warn?.(rescue ? '[team] 读取 rescue 失败' : '[team] 读取失败', name, error.message); }
+      }
+    };
+    readDir(dir(), false);
+    readDir(rescueDir(), true);
+    for (const { team, rescue } of raw.values()) {
       try {
-        const team = JSON.parse(fs.readFileSync(path.join(dir(), name), 'utf8'));
-        if (!team || !safeSid(team.leadSid)) continue;
         // Hub 重启时正在送的消息结果不明：保留内容，交给负责人决定是否重发，不自动重发。
         let changed = false;
+        if (rescue) logger.warn?.('[team] 从 rescue 读回团队登记', team.leadSid);
         for (const m of team.messages || []) if (m.state === 'waiting-model' && m.modelWait) {
           m.modelWait.recovered = true; m.notSent = true;
           const targetSid = m.to === LEAD ? team.leadSid : team.members?.find(member => member.memberId === m.to)?.sid;
@@ -241,16 +257,164 @@ function createTeamService(deps) {
           enqueue(team, 'hub', LEAD, `计划 ${plan.id} 有 ${interrupted.length} 人没建完（Hub 中途重启），请重新提交这几人的计划：${interrupted.map(m => m.title).join('、')}`, { wake: true });
           changed = true;
         }
-        if (changed) save(team);
-      } catch (error) { logger.warn?.('[team] 读取失败', name, error.message); }
+        // 有归一改动才刷新时间；只是从 rescue 读回则保留原 updatedAt 写回（不伪造新时间，免得盖过别的实例更新的写入）。
+        // 写进正式文件成功后会删掉不比它新的 rescue；写不进就留着，下次再比。
+        if (changed) save(team); else if (rescue) persist(team);
+      } catch (error) { logger.warn?.('[team] 读取失败', team.leadSid, error.message); }
     }
+  }
+  // #596：Windows 上团队文件被杀毒/索引短暂占住时改名会报 EPERM/EBUSY。旧代码直接抛错——新团队的登记可能根本没落盘，
+  // Hub 一重启团队就「被清空」；投递途中抛错还让消息卡在半路。现在的三条规矩：
+  // ① 不卡主线程：主线程上只试一次原始改名（绕开进程级的同步重试），失败不抛错，内存照常，记为待补写；
+  //    补写由心跳异步做（单次异步改名），按 3s→10s→30s→60s 退避（SAVE_BACKOFF_MS）。
+  // ② 同一团队同一时刻只有一个写在途：异步补写在途时，普通保存只记脏，严格写盘（换号交接）直接报「稍后重试」；
+  //    补写落地后发现期间有改动，立刻同步再试一次写最新的。
+  // ③ 只许新覆盖旧：补写与关闭时比磁盘上的 updatedAt（另一实例写过更新的就不覆盖）；
+  //    rescue 只在刚写下的快照不比它旧时才删。关闭时先标记停止，在途补写落地后什么都不再动。
+  //    关闭时还写不进就把快照原子写到 teams/rescue/，下次启动按原始 updatedAt 选较新的读回。
+  const LOCK_CODES = ['EPERM', 'EBUSY', 'EACCES'];
+  const SAVE_BACKOFF_MS = [3000, 10000, 30000, 60000];
+  const RENAME_RETRY_KEY = Symbol.for('hub.fsRenameRetry');
+  // 单次改名：进程装了全局改名重试（main.js 启动时装）就取它保存的原始函数；fs 上的函数若已被别处替换（如单测替身），就用当前的。
+  const rawRenameSync = () => { const o = fs[RENAME_RETRY_KEY]; return o && fs.renameSync === o.wrappedRenameSync ? o.renameSync : fs.renameSync; };
+  const rawRenameAsync = () => { const o = fs[RENAME_RETRY_KEY]; return o && fs.promises.rename === o.wrappedPromisesRename ? o.promisesRename : fs.promises.rename; };
+  const teamFs = deps.teamFs || {
+    renameSync: (a, b) => rawRenameSync().call(fs, a, b),
+    rename: (a, b) => rawRenameAsync().call(fs.promises, a, b),
+  };
+  const unsaved = new Map(); // leadSid → { attempts, nextAt, writing, dirty, code }
+  let tmpSeq = 0, stopped = false;
+  const rescueDir = () => path.join(dir(), 'rescue');
+  const rescueOf = sid => path.join(rescueDir(), sid + '.json');
+  const stamp = team => Number(team?.updatedAt) || 0;
+  function readStamp(file) {
+    try { return stamp(JSON.parse(fs.readFileSync(file, 'utf8'))); } catch { return 0; }
+  }
+  const diskUpdatedAt = sid => readStamp(fileOf(sid));
+  // 刚把 updatedAt=written 的快照写进正式文件：rescue 不比它新才删（关闭时存的更新快照不能被旧快照的落地删掉）。
+  function dropRescueIfNotNewer(sid, written) {
+    const file = rescueOf(sid);
+    if (!fs.existsSync(file)) return;
+    if (readStamp(file) <= written) { try { fs.rmSync(file, { force: true }); } catch {} }
+  }
+  function writeTmp(team, target) {
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    const tmp = `${target}.${process.pid}.${++tmpSeq}.tmp`;
+    try { fs.writeFileSync(tmp, JSON.stringify(team, null, 2), 'utf8'); }
+    catch (error) { try { fs.unlinkSync(tmp); } catch {} throw error; }
+    return tmp;
+  }
+  function writeTeamFile(team) {
+    const tmp = writeTmp(team, fileOf(team.leadSid)), written = stamp(team);
+    try { teamFs.renameSync(tmp, fileOf(team.leadSid)); }
+    catch (error) { try { fs.unlinkSync(tmp); } catch {} throw error; }
+    dropRescueIfNotNewer(team.leadSid, written);
+  }
+  function markUnsaved(team, error) {
+    let u = unsaved.get(team.leadSid);
+    if (!u) {
+      u = { attempts: 0, writing: false, dirty: false };
+      unsaved.set(team.leadSid, u);
+      logger.warn?.('[team] 团队登记写盘失败，先留在内存、稍后补写', team.leadSid, error.code || '', error.message);
+    }
+    u.code = error.code || error.message;
+    u.nextAt = now() + SAVE_BACKOFF_MS[Math.min(u.attempts, SAVE_BACKOFF_MS.length - 1)];
+    return u;
+  }
+  function persist(team) {
+    const u = unsaved.get(team.leadSid);
+    // 已在待补写：主线程不再同步尝试（文件多半仍被占着），只记脏，交给心跳异步补写最新内存态。
+    if (u) { u.dirty = true; return false; }
+    try { writeTeamFile(team); return true; }
+    catch (error) {
+      if (!LOCK_CODES.includes(error.code)) logger.warn?.('[team] 团队登记写盘异常', team.leadSid, error.code || '', error.message);
+      markUnsaved(team, error);
+      return false;
+    }
+  }
+  async function retryOne(sid) {
+    const u = unsaved.get(sid), team = teams.get(sid);
+    if (!u || u.writing || stopped) return;
+    if (!team) { unsaved.delete(sid); return; }
+    // 同一数据目录另有 Hub 实例写入了更新的团队文件：不拿自己的旧快照盲目覆盖。
+    if (diskUpdatedAt(sid) > stamp(team)) {
+      unsaved.delete(sid);
+      logger.warn?.('[team] 磁盘上的团队登记比内存新（另一实例写过），放弃补写', sid);
+      return;
+    }
+    u.writing = true; u.dirty = false; u.attempts++;
+    const snap = stamp(team);
+    let tmp = null;
+    try {
+      tmp = writeTmp(team, fileOf(sid));
+      await teamFs.rename(tmp, fileOf(sid));
+      tmp = null;
+    } catch (error) {
+      if (tmp) { try { fs.unlinkSync(tmp); } catch {} }
+      u.writing = false;
+      if (!stopped && unsaved.get(sid) === u) markUnsaved(team, error);
+      return;
+    }
+    u.writing = false;
+    dropRescueIfNotNewer(sid, snap);
+    // 关闭流程已经接手（存了 rescue、清了待补写）：这次落地的是旧快照也无妨，rescue 更新、下次启动会选它；别的不再动。
+    if (stopped || unsaved.get(sid) !== u) return;
+    if (u.dirty || stamp(team) > snap) {
+      // 补写期间又改过：盘上刚落地的是旧快照，立刻同步试一次写最新的（单次、不等待），不行再交给下一拍。
+      u.attempts = 0;
+      try { writeTeamFile(team); unsaved.delete(sid); } catch (error) { markUnsaved(team, error).nextAt = now(); }
+      return;
+    }
+    unsaved.delete(sid);
+    logger.info?.('[team] 团队登记补写成功', sid, `第 ${u.attempts} 次`);
+  }
+  function retryUnsaved() {
+    const at = now(), jobs = [];
+    for (const [sid, u] of unsaved) if (!u.writing && at >= u.nextAt) jobs.push(retryOne(sid).catch(error => logger.warn?.('[team] 补写失败', sid, error.message)));
+    return Promise.all(jobs);
+  }
+  // 原子写 rescue：已有的 rescue 更新就不覆盖。
+  function writeRescue(team) {
+    const file = rescueOf(team.leadSid);
+    if (readStamp(file) > stamp(team)) return;
+    const tmp = writeTmp(team, file);
+    try { rawRenameSync().call(fs, tmp, file); } catch (error) { try { fs.unlinkSync(tmp); } catch {} throw error; }
+  }
+  // 关闭前最后一次：先标记停止（在途补写落地后不再动任何东西），每队只同步试一次改名；
+  // 在途或仍写不进就把快照原子写进 rescue，下次启动读回。rescue 也写不进才抛错，让关闭流程如实报告「最终保存失败」。
+  function finalSave() {
+    stopped = true;
+    const lost = [];
+    for (const [sid, u] of [...unsaved]) {
+      const team = teams.get(sid);
+      unsaved.delete(sid);
+      if (!team) continue;
+      if (diskUpdatedAt(sid) > stamp(team)) { logger.warn?.('[team] 关闭时磁盘上的团队登记比内存新（另一实例写过），不覆盖', sid); continue; }
+      if (!u.writing) { try { writeTeamFile(team); continue; } catch {} }
+      try {
+        writeRescue(team);
+        logger.warn?.('[team] 关闭时团队登记仍写不进，已存到 rescue，下次启动读回', sid);
+      } catch (error) { lost.push(`${sid}（${error.code || error.message}）`); }
+    }
+    if (lost.length) {
+      logger.error?.('[team] 关闭时团队登记未能落盘', lost.join('、'));
+      throw Error(`团队登记未能落盘：${lost.join('、')}`);
+    }
+  }
+  // 严格写盘：一次写不进就抛错（调用方自带回滚与退避重试，如换号交接的「先写盘再交出」）。
+  // 异步补写在途时不并发写：直接报「稍后重试」，免得在途的旧快照晚落地、把刚交出的状态盖回去。
+  function saveStrict(team) {
+    if (unsaved.get(team.leadSid)?.writing) throw Object.assign(Error('团队登记正在补写，稍后重试'), { code: 'EBUSY' });
+    const prev = team.updatedAt;
+    team.updatedAt = now();
+    try { writeTeamFile(team); }
+    catch (error) { team.updatedAt = prev; throw error; }
+    unsaved.delete(team.leadSid);
+    sendToRenderer('team:changed', { leadSid: team.leadSid, team: publicView(team) });
   }
   function save(team) {
     team.updatedAt = now();
-    fs.mkdirSync(dir(), { recursive: true });
-    const file = fileOf(team.leadSid), tmp = `${file}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(team, null, 2), 'utf8');
-    fs.renameSync(tmp, file);
+    persist(team);
     sendToRenderer('team:changed', { leadSid: team.leadSid, team: publicView(team) });
   }
 
@@ -262,6 +426,61 @@ function createTeamService(deps) {
       if (member) return { team, member };
     }
     return null;
+  }
+  // #596：离队（交付后 Hub 自动收工、或负责人让它离队）的成员会话常常还在用，不能把它当成「不在任何团队」——
+  // 那样它交卷只能报错卡住。按最近一次离队找回它原来的团队。
+  function teamOfFormerMember(sid) {
+    load();
+    let best = null;
+    for (const team of teams.values()) for (const m of team.members || []) {
+      if (m.sid === sid && m.status === 'dismissed' && (!best || (Number(m.dismissedAt) || 0) > (Number(best.member.dismissedAt) || 0))) best = { team, member: m };
+    }
+    return best;
+  }
+  // 连原团队也找不到（负责人会话已关、团队记录丢失）时，交卷正文落盘到 teams/orphans，负责人 status 能看到并收回。
+  const orphanDir = () => path.join(dir(), 'orphans');
+  const ORPHAN_KEEP_MS = 7 * 24 * 3600 * 1000, ORPHAN_MAX_PER_SENDER = 20, ORPHAN_MAX_TOTAL = 200, ORPHAN_SCAN_MS = 30 * 1000;
+  let orphanCache = null; // { at, rows }：status 频繁调用，目录 30 秒内只扫一次；落盘新信时作废
+  function saveOrphan(callerSid, args, deliver, leadSid) {
+    const id = newId('msg'), at = now(), text = String(args.message || ''), to = String(args.to || '');
+    if (scanOrphans().filter(x => x.fromSid === callerSid).length >= ORPHAN_MAX_PER_SENDER) {
+      throw Error(`你已有 ${ORPHAN_MAX_PER_SENDER} 封找不到团队的来信在 ${orphanDir()} 里等负责人处理；先把已有的路径告诉负责人或${approver}，不要再重复发送`);
+    }
+    fs.mkdirSync(orphanDir(), { recursive: true });
+    const file = path.join(orphanDir(), `${id}.md`);
+    const title = sessionManager.getSession(callerSid)?.title || callerSid;
+    fs.writeFileSync(file, `# ${deliver ? '交付' : '留言'}（发信会话：${title}，会话号 ${callerSid}，发给 ${to}）\n\n${text}\n`, { encoding: 'utf8', flag: 'wx' });
+    try { fs.writeFileSync(path.join(orphanDir(), `${id}.json`), JSON.stringify({ id, at, fromSid: callerSid, title, to, deliver, path: file, ...(leadSid ? { leadSid } : {}) }), { encoding: 'utf8', flag: 'wx' }); }
+    catch (error) { try { fs.rmSync(file, { force: true }); } catch {} throw error; }
+    orphanCache = null;
+    return { messageId: id, status: 'saved', savedPath: file,
+      note: `Hub 找不到你所在的团队（负责人会话可能已关闭，或团队记录已不在）。这条${deliver ? '交付' : '留言'}已完整保存到 ${file}；负责人运行 status 时会在 orphanLetters 里看到它，你也可以把这个路径直接告诉负责人或${approver}。` };
+  }
+  // 扫一遍来信目录：超过 7 天的连同正文一起删（谁放谁淘汰），总数超上限删最旧的。
+  function scanOrphans() {
+    if (orphanCache && now() - orphanCache.at < ORPHAN_SCAN_MS) return orphanCache.rows;
+    const rows = [];
+    let names = [];
+    try { names = fs.readdirSync(orphanDir()); } catch { orphanCache = { at: now(), rows }; return rows; }
+    const drop = name => { for (const f of [name, name.replace(/\.json$/, '.md')]) { try { fs.rmSync(path.join(orphanDir(), f), { force: true }); } catch {} } };
+    for (const name of names) {
+      if (!/^msg-[\w-]+\.json$/.test(name)) continue;
+      let x = null;
+      try { x = JSON.parse(fs.readFileSync(path.join(orphanDir(), name), 'utf8')); }
+      catch { try { if (now() - fs.statSync(path.join(orphanDir(), name)).mtimeMs > ORPHAN_KEEP_MS) drop(name); } catch {} continue; }
+      if (now() - (Number(x.at) || 0) > ORPHAN_KEEP_MS) { drop(name); continue; }
+      rows.push({ name, path: x.path, from: x.title, fromSid: x.fromSid, at: x.at, deliver: !!x.deliver, ...(x.leadSid ? { leadSid: x.leadSid } : {}) });
+    }
+    rows.sort((a, b) => b.at - a.at);
+    for (const r of rows.splice(ORPHAN_MAX_TOTAL)) drop(r.name);
+    const out = rows.map(({ name, ...r }) => r);
+    orphanCache = { at: now(), rows: out };
+    return out;
+  }
+  // 无团队会话只看自己发的；负责人只看本队的：信上记着这个负责人，或发信会话曾是本队成员。
+  function orphanLetters(fromSid, team = null) {
+    const mine = x => team ? (x.leadSid === team.leadSid || (team.members || []).some(m => m.sid && m.sid === x.fromSid)) : x.fromSid === fromSid;
+    return scanOrphans().filter(mine).slice(0, 20);
   }
   function memberBySid(team, sid) {
     if (sid === team.leadSid) return { memberId: LEAD, sid, role: '负责人' };
@@ -836,13 +1055,43 @@ function createTeamService(deps) {
     setImmediate(() => flush(team).catch(error => logger.warn?.('[team] 投递失败', error.message)));
     return item;
   }
+  // 已收工的成员带 --deliver 再交卷会先被改回 active（自动归队）；后面的校验或落盘一旦抛错，要把它恢复成离队，免得半路归队。
   function send(callerSid, args, precheck = null) {
-    const found = teamOfLead(callerSid) ? { team: teamOfLead(callerSid), member: { memberId: LEAD, sid: callerSid } } : teamOfMember(callerSid);
-    if (!found) throw Error('你还不在任何团队里；负责人先用 propose 提交招人计划');
-    const { team, member: caller } = found;
+    const former = !teamOfLead(callerSid) && !teamOfMember(callerSid) ? teamOfFormerMember(callerSid) : null;
+    const before = former ? { ...former.member } : null;
+    try { return sendCore(callerSid, args, precheck); }
+    catch (error) {
+      if (before && former.member.status !== 'dismissed') {
+        for (const key of Object.keys(former.member)) delete former.member[key];
+        Object.assign(former.member, before);
+      }
+      throw error;
+    }
+  }
+  function sendCore(callerSid, args, precheck = null) {
+    let found = teamOfLead(callerSid) ? { team: teamOfLead(callerSid), member: { memberId: LEAD, sid: callerSid } } : teamOfMember(callerSid);
     const toId = String(args.to || '');
     const text = String(args.message || '');
     if (!text.trim()) throw Error('message 不能为空');
+    let rejoined = false;
+    if (!found) {
+      const former = teamOfFormerMember(callerSid);
+      if (toId !== LEAD) throw Error(former ? '你已离队，只能 send --to lead 把结果或留言交给负责人' : '你还不在任何团队里；负责人先用 propose 提交招人计划');
+      // 负责人会话已被关掉：送进团队队列也没人收，按「找不到团队」落盘。
+      if (!former || sessionState(former.team.leadSid) === 'missing') return saveOrphan(callerSid, args, args.deliver === true, former?.team.leadSid);
+      const { team: fTeam, member: fm } = former;
+      // 交付后被 Hub 自动收工的成员又交付：直接归队（与负责人叫回同一套），交付照常走、照常收工。
+      // 走到这里说明它既不是负责人、也不在别的队里干活（否则上面已找到），归队不会一人两队。
+      // 普通留言不归队（否则它没有交付标记，不会再被收工，负责人也不知道它回来了），作为来信转给负责人。
+      if (fm.dismissReason !== 'delivered' || args.deliver !== true || occupiedSlots(fTeam) >= MAX_MEMBERS) {
+        const why = fm.dismissReason !== 'delivered' ? 'lead' : args.deliver !== true ? 'note' : 'full';
+        return leftLetter(fTeam, fm, text, args.deliver === true, why, args.wake);
+      }
+      fm.status = 'active'; fm.recalledAt = now(); rejoined = true;
+      for (const key of ['dismissedAt', 'dismissReason', 'suspendPending', 'suspendError', 'suspendedAt']) delete fm[key];
+      found = former;
+    }
+    const { team, member: caller } = found;
     const deliver = antiStall() && args.deliver === true;
     if (deliver && (caller.memberId === LEAD || toId !== LEAD)) throw Error('--deliver 只用于成员向负责人交付结果（send --to lead --deliver）');
     const rec = caller.memberId === LEAD ? (team.members || []).find(m => m.memberId === toId) : null;
@@ -853,6 +1102,7 @@ function createTeamService(deps) {
     if (leadNote && rec.status === 'dismissed') throw Error(`${toId} 已离队，留言（--note）不会叫回它；要返工就去掉 --note 正式发送`);
     if (leadNote && args.interrupt === true) throw Error('--note 是留言，不能和 --interrupt 同用');
     // 交付后被 Hub 收工的成员：负责人再派活就叫回它（同一会话、上下文还在），不用重新招人。
+    if (rec?.status === 'dismissed' && rec.dismissReason !== 'delivered') throw Error(`${toId} 已被你让它离队，不再收团队消息；需要人手请重新提交计划（另一位成员编号见 status）`);
     if (rec?.status === 'dismissed' && rec.dismissReason === 'delivered' && rec.sid) {
       if (sessionState(rec.sid) === 'missing') throw Error(`${toId} 的会话已被关闭，需要人手请重新提交计划`);
       if (teamOfMember(rec.sid) || teamOfLead(rec.sid)) throw Error(`${toId} 的会话离队后已加入别的团队或成了负责人，不能叫回；需要人手请重新提交计划`);
@@ -869,14 +1119,9 @@ function createTeamService(deps) {
     // 负责人给已交付的成员正式派新活：交付作废，它重新算在干活，不会被收工；留言（--note）不算。
     if (rec && !leadNote && rec.deliveredAt) for (const key of ['deliveredAt', 'deliverMsgId', 'deliverSentAt']) delete rec[key];
     if (rec && !leadNote && rec.raceDeliveryPath && (team.plans || []).some(p => p.race && p.id === rec.planId && p.raceState !== 'done')) for (const key of ['raceDeliveryPath', 'raceDeliveredAt']) delete rec[key];
-    // 先完整落盘再排队；不能把只剩前半段的合同当成功投递。
-    const id = newId('msg'), at = now(), seq = nextSeq(team);
-    const archiveDir = path.join(dir(), 'messages', team.leadSid);
-    fs.mkdirSync(archiveDir, { recursive: true });
-    const bodyPath = text.length > NOTICE_LIMIT ? path.join(archiveDir, id + '.md') : undefined;
-    if (bodyPath) fs.writeFileSync(bodyPath, text, { encoding: 'utf8', flag: 'wx' });
-    fs.writeFileSync(path.join(archiveDir, id + '.json'), JSON.stringify({ id, seq, from: caller.memberId, to: target.memberId, at, text, bodyPath }), { encoding: 'utf8', flag: 'wx' });
-    let notice = bodyPath ? `正文已完整保存（${text.length} 字符），执行前先读：${bodyPath}\n以下仅为预览：${text.slice(0, 240)}…` : text;
+    const archived = archiveMessage(team, caller.memberId, target.memberId, text);
+    const { id, at, seq, bodyPath } = archived;
+    let notice = archived.notice;
     // 交付自检：只附在送给负责人的那条消息末尾，原文存档不动；自检失败当没查过。
     const check = deliver && precheck?.line ? precheck : null;
     if (check) notice += `\n${check.line}`;
@@ -898,11 +1143,12 @@ function createTeamService(deps) {
     }
     const item = enqueue(team, caller.memberId, target.memberId, notice, { id, seq, at, wake, interrupt, bodyPath, ...(leadNote ? { passive: true, leadNote: true } : {}), ...(deliver ? { deliver: true } : {}) });
     if (peer) enqueue(team, caller.memberId, LEAD, `（抄送）${caller.memberId} → ${target.memberId}：${text.slice(0, 160)}${text.length > 160 ? '…（摘要，原文见消息编号）' : ''}`, { wake: false, copy: true, sourceId: id, sourceSeq: seq, copyTo: target.memberId });
-    return hints({ messageId: item.id, seq: item.seq, bodyPath, status: 'queued', note: target.memberId === LEAD
+    const back = rejoined ? '你交付后曾被 Hub 收工，这次已自动重新归队。' : '';
+    return hints({ messageId: item.id, seq: item.seq, bodyPath, status: 'queued', note: back + (target.memberId === LEAD
       ? (deliver ? (antiStall() ? '已作为交付发给负责人（会叫醒它）。负责人收到并处理完后，Hub 让你离队休眠；要返工它会直接叫醒你。' : '已作为交付发给负责人（会叫醒它）。')
         : wake ? '已排队，负责人空闲时送达（会叫醒它）。' : '已留言，负责人下次被叫醒时一起送达。')
       : leadNote ? `已留言给 ${target.memberId}：不叫醒它、不改它的交卷状态，随你下一条正式消息一起送达。`
-      : (interrupt ? '对方忙时直接插进它当前的工作，空闲时作为新任务送达。' : '已排队，对方空闲时送达。') });
+      : (interrupt ? '对方忙时直接插进它当前的工作，空闲时作为新任务送达。' : '已排队，对方空闲时送达。')) });
   }
   // 撤回排队中的消息（hub-team cancel，2026-12-06 从上游版本移植）：原发件人或负责人可撤。判断与改状态之间没有 await——
   // flush 在 await 发送之前就把要发的条目同步改成 sending，所以这里看到 queued 就一定还没交出去，撤回与投递只会有一个赢家。
@@ -939,8 +1185,31 @@ function createTeamService(deps) {
     save(team);
     return { ok: true, ...base, state: 'cancelled', cancelledCopies, note: `已撤回${cancelledCopies ? `（连同 ${cancelledCopies} 条抄送）` : ''}，对方不会再收到这条消息${item.deliver ? '；交付已撤回，需要时重新 --deliver' : ''}` };
   }
+  // 先完整落盘再排队；不能把只剩前半段的合同当成功投递。
+  function archiveMessage(team, from, to, text) {
+    const id = newId('msg'), at = now(), seq = nextSeq(team);
+    const archiveDir = path.join(dir(), 'messages', team.leadSid);
+    fs.mkdirSync(archiveDir, { recursive: true });
+    const bodyPath = text.length > NOTICE_LIMIT ? path.join(archiveDir, id + '.md') : undefined;
+    if (bodyPath) fs.writeFileSync(bodyPath, text, { encoding: 'utf8', flag: 'wx' });
+    fs.writeFileSync(path.join(archiveDir, id + '.json'), JSON.stringify({ id, seq, from, to, at, text, bodyPath }), { encoding: 'utf8', flag: 'wx' });
+    const notice = bodyPath ? `正文已完整保存（${text.length} 字符），执行前先读：${bodyPath}\n以下仅为预览：${text.slice(0, 240)}…` : text;
+    return { id, at, seq, bodyPath, notice };
+  }
+  // 负责人让它离队的成员还有结果要交：不自动归队，原文落盘后作为来信送给负责人（交付会叫醒负责人），由负责人决定是否叫回。
+  // why：lead＝负责人让它离队；note＝交付后被收工、这次只是留言；full＝交付后被收工、想归队但队伍已满员。
+  function leftLetter(team, m, text, deliver, why = 'lead', wakeArg) {
+    const { id, at, seq, bodyPath, notice } = archiveMessage(team, m.memberId, LEAD, text);
+    const recall = why === 'lead' ? '要它继续干活请重新提交计划' : `要它继续干活直接 send --to ${m.memberId} 叫回`;
+    const head = `（已离队的 ${m.memberId} 来信${deliver ? '·交付' : ''}；它已不在队里，${recall}）`;
+    const wake = deliver || wakeArg === true || (wakeArg !== false && URGENT_RE.test(text));
+    const item = enqueue(team, m.memberId, LEAD, `${head}\n${notice}`, { id, seq, at, bodyPath, wake, fromFormer: true });
+    const reason = why === 'lead' ? '负责人让你离队的' : why === 'full' ? `你交付后已被收工，队伍现在满员（${MAX_MEMBERS} 人），没能自动归队` : '你交付后已被收工，普通留言不会让你自动归队';
+    return { messageId: item.id, seq: item.seq, bodyPath, status: 'queued',
+      note: `你已离队（${reason}），这条${deliver ? '交付' : '留言'}已完整保存并作为来信转给负责人${wake ? '（会叫醒它）' : ''}；要不要你继续由负责人决定。` };
+  }
   function read(callerSid, args) {
-    const found = teamOfLead(callerSid) ? { team: teamOfLead(callerSid), member: { memberId: LEAD } } : teamOfMember(callerSid);
+    const found = teamOfLead(callerSid) ? { team: teamOfLead(callerSid), member: { memberId: LEAD } } : (teamOfMember(callerSid) || teamOfFormerMember(callerSid));
     if (!found) throw Error('你还不在任何团队里');
     let id = String(args.messageId || '').trim();
     const { team, member } = found;
@@ -1467,7 +1736,23 @@ function createTeamService(deps) {
   }
   function status(callerSid) {
     const found = teamOfLead(callerSid) ? { team: teamOfLead(callerSid), member: { memberId: LEAD } } : teamOfMember(callerSid);
-    if (!found) return { team: null, note: `你还不在任何团队里。当负责人：先用 accounts 看可用账号，再用 propose 提交招人计划，等${approver}批准。` };
+    if (!found) {
+      const former = teamOfFormerMember(callerSid);
+      if (former && sessionState(former.team.leadSid) === 'missing') {
+        const orphans = orphanLetters(callerSid);
+        return { team: null, left: true, you: former.member.memberId, leadSid: former.team.leadSid, leadGone: true, ...(orphans.length ? { orphanLetters: orphans } : {}),
+          note: `原负责人会话已关闭。还有结果要交，照常 send --to lead：内容会完整保存到磁盘并告诉你路径，请把路径转告${approver}。${orphans.length ? `你已有 ${orphans.length} 封这样保存的来信，见 orphanLetters。` : ''}` };
+      }
+      if (former) {
+        const { team: fTeam, member: fm } = former;
+        const why = fm.dismissReason === 'delivered' ? '你交付后负责人已收到，Hub 让你离队休眠' : '负责人让你离队了';
+        return { team: null, left: true, you: fm.memberId, leadSid: fTeam.leadSid, dismissReason: fm.dismissReason || 'lead', dismissedAt: fm.dismissedAt || null,
+          note: `${why}。还有结果要交，照常 send --to lead：${fm.dismissReason === 'delivered' ? '加 --deliver 会自动重新归队并送达负责人；不加则作为来信转给负责人' : '原文落盘后作为来信转给负责人'}。` };
+      }
+      // 不在队里的会话只看得到自己落盘的来信，不把别人的来信路径广播出去。
+      const orphans = orphanLetters(callerSid);
+      return { team: null, ...(orphans.length ? { orphanLetters: orphans } : {}), note: `你还不在任何团队里。当负责人：先用 accounts 看可用账号，再用 propose 提交招人计划，等${approver}批准。${orphans.length ? `你有 ${orphans.length} 封找不到团队的来信已落盘，见 orphanLetters 里的路径。` : ''}` };
+    }
     const { team, member } = found;
     const mine = (team.messages || []).filter(m => m.to === member.memberId || m.from === member.memberId);
     return {
@@ -1478,6 +1763,7 @@ function createTeamService(deps) {
           ...memberExtras(m) }))),
       plans: member.memberId === LEAD ? (team.plans || []).map(p => ({ id: p.id, status: p.status, size: p.members.length, note: p.note || '' })) : undefined,
       grants: team.grants,
+      ...(member.memberId === LEAD ? { orphanLetters: orphanLetters(null, team) } : {}),
       messages: mine.map(m => deliveryView(team, m)),
       pendingForYou: mine.filter(m => m.to === member.memberId && ['queued', 'sending', 'waiting-model', 'unconfirmed'].includes(m.state)).map(m => ({ ...deliveryView(team, m), text: m.text, sourceId: m.sourceId, bodyPath: m.bodyPath, wake: m.wake !== false })),
       undelivered: mine.filter(m => m.from === member.memberId && ['queued', 'sending', 'waiting-model', 'failed', 'unconfirmed'].includes(m.state)).map(m => ({ ...deliveryView(team, m), text: m.text.slice(0, 200), error: m.error || '' })),
@@ -1514,9 +1800,11 @@ function createTeamService(deps) {
   function dismiss(callerSid, args) {
     const team = teamOfLead(callerSid);
     if (!team) throw Error('只有负责人能让成员离队');
-    const m = memberById(team, String(args.memberId || ''));
+    const id = String(args.memberId || '');
+    // 交付后已被 Hub 收工的成员也能再「让它离队」：升级成负责人移出，之后它不能再凭 --deliver 自己归队、也不会被叫回。
+    const m = memberById(team, id) || (team.members || []).find(x => x.memberId === id && x.status === 'dismissed' && x.dismissReason === 'delivered');
     if (!m || m.memberId === LEAD) throw Error('memberId 写成员编号');
-    m.status = 'dismissed'; m.dismissedAt = now();
+    m.status = 'dismissed'; m.dismissedAt = now(); m.dismissReason = 'lead';
     team.grants = team.grants.filter(g => !g.split(':').includes(m.memberId));
     save(team);
     return { ok: true, note: `已离队：不再收发团队消息，会话本身保留在侧栏，${approver}可以自己关闭。` };
@@ -1587,14 +1875,15 @@ function createTeamService(deps) {
   }
 
   function tick() {
+    retryUnsaved().catch(() => {});
     if (frozen) return;
     try { watch(); } catch (error) { logger.warn?.('[team] 心跳巡检失败', error.message); }
     { const stragglerOf = raceStragglerCtx();
       for (const team of teams.values()) { try { checkRaces(team, stragglerOf); } catch (error) { logger.warn?.('[team] 赛马巡检失败', error.message); } } }
     for (const team of teams.values()) flush(team).catch(error => logger.warn?.('[team] 投递失败', error.message));
   }
-  function start() { sessionManager.off?.('session-model-wait', onModelWait); sessionManager.on?.('session-model-wait', onModelWait); sessionManager.off?.('session-submission-handoff', onSubmissionHandoff); sessionManager.on?.('session-submission-handoff', onSubmissionHandoff); load(); if (!timer) { timer = setInterval(tick, TICK_MS); timer.unref?.(); } }
-  function stop() { raceAbort.abort(); raceAbort = new AbortController(); clearInterval(timer); timer = null; sessionManager.off?.('session-model-wait', onModelWait); sessionManager.off?.('session-submission-handoff', onSubmissionHandoff); }
+  function start() { stopped = false; sessionManager.off?.('session-model-wait', onModelWait); sessionManager.on?.('session-model-wait', onModelWait); sessionManager.off?.('session-submission-handoff', onSubmissionHandoff); sessionManager.on?.('session-submission-handoff', onSubmissionHandoff); load(); if (!timer) { timer = setInterval(tick, TICK_MS); timer.unref?.(); } }
+  function stop() { raceAbort.abort(); raceAbort = new AbortController(); clearInterval(timer); timer = null; sessionManager.off?.('session-model-wait', onModelWait); sessionManager.off?.('session-submission-handoff', onSubmissionHandoff); finalSave(); }
 
   function accounts() {
     const list = listAccounts();
@@ -1618,7 +1907,7 @@ function createTeamService(deps) {
     return target && target.memberId !== LEAD ? enqueue(team, 'hub', target.memberId, String(text || ''), { wake: true }) : null;
   }
   return { start, stop, invoke, decide, accounts, listTeams, attachMember, adoptHubChild, isHubSeat, releaseHubSeat, leadOptions, memberKinds, teamOfLead, teamOfMember, setMemberGuard, notifyLead, notifyMember, flush: lead => { const t = teamOfLead(lead); return t ? flush(t) : null; },
-    freeze: () => { frozen = true; }, unfreeze: () => { frozen = false; }, watch: () => { lastWatch = 0; watch(); } };
+    tick, freeze: () => { frozen = true; }, unfreeze: () => { frozen = false; }, watch: () => { lastWatch = 0; watch(); } };
 }
 
 module.exports = { createTeamService, MAX_MEMBERS, NOTICE_LIMIT, inspectWorktreeGit, deliveryCheck };
