@@ -89,7 +89,9 @@ function tokenPageHtml(data, { metric = 'total', accountName = (_provider, id) =
   const providerRows = list.map(p => { const v = a.providers[p.id]; return `<tr${v.month ? '' : ' class="atk-zero"'}><td><i class="atk-dot" style="background:${p.color}"></i>${esc(p.name)}</td><td>${esc(formatTokens(v.today))}</td><td>${esc(formatTokens(v.week))}</td><td>${esc(formatTokens(v.month))}</td><td>${v.month ? Math.round(v.month / a.totals.month * 100) + '%' : '—'}</td></tr>`; }).join('');
   const sorted = obj => Object.entries(obj).filter(([, v]) => v > 0).sort((x, y) => y[1] - x[1]);
   const modelRows = sorted(a.models).slice(0, 10).map(([key, v]) => { const [p, model] = key.split('\u0000'); return `<tr><td>${esc(model === 'unknown' ? '未分模型' : model)}</td><td>${esc(providerName(p))}</td><td>${esc(formatTokens(v))}</td></tr>`; }).join('');
-  const accountLabel = (p, id) => id ? accountName(p, id) : '未归属账号';
+  // API 账号在账本里记成「API·<编号>」，显示用户起的账号名（主进程 state.accountLabels 给出）；万一读不到名字也不露内部编号（#525 后续）。
+  const labels = data?.accountLabels || {};
+  const accountLabel = (p, id) => !id ? '未归属账号' : labels[id] || (String(id).startsWith('API·') ? 'API 账号' : accountName(p, id));
   const accountRows = sorted(a.accounts).slice(0, 12).map(([key, v]) => { const [p, id] = key.split('\u0000'); return `<tr><td>${esc(accountLabel(p, id))}</td><td>${esc(providerName(p))}</td><td>${esc(formatTokens(v))}</td></tr>`; }).join('');
   return head + problems + `<div class="atk-tool">${toggle}${legend}</div><div class="atk-stats">${stats}</div>${chartHtml(a, esc)}
     <div class="atk-tables"><table class="atk-table"><thead><tr><th>工具</th><th>今天</th><th>近 7 天</th><th>近 30 天</th><th>占比</th></tr></thead><tbody>${providerRows}</tbody></table>

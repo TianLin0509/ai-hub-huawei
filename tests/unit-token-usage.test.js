@@ -138,7 +138,7 @@ test('账本迁移：后台重扫 90 天，DSH 新结果更小也覆盖、为 0 
     assert.deepEqual(days['2026-11-30'].find(r => r[0] === 'dsh').slice(3), [30, 0, 0, 0], '漏计的天回填');
     const saved = ledgerFile(dir);
     assert.equal(saved.version, 1, '版本号不变，旧版程序照常读');
-    assert.deepEqual(saved.migrations, ['dsh-event-rows']);
+    assert.deepEqual(saved.migrations, ['dsh-event-rows', 'hub-codex-homes']);
     assert.ok(saved.days['2026-07-01'], '窗口外旧天保留');
     service.tick(); assert.equal(service.running, null, '同一时段不再重扫');
     const again = new TokenUsageService({ dataDir: dir, homeDir: dir, now: () => NOW, logger: { warn() {} }, runScan: async () => { throw Error('不该再扫'); } });
@@ -161,7 +161,7 @@ test('迁移时有读不了的文件：不覆盖 DSH、不记完成，等下一�
     assert.equal(service.running, null, '10 分钟后不重扫');
     errors = 0; now = new Date(2026, 11, 6, 23, 31).getTime(); service.tick(); await service.running;
     assert.equal(scans.length, 2, '到下一个统计整点再试');
-    assert.deepEqual(ledgerFile(dir).migrations, ['dsh-event-rows']);
+    assert.deepEqual(ledgerFile(dir).migrations, ['dsh-event-rows', 'hub-codex-homes']);
     assert.deepEqual(service.state().days['2026-10-25'].find(r => r[0] === 'dsh').slice(3), [60, 0, 0, 0]);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
@@ -179,7 +179,7 @@ test('迁移扫描整个失败：旧账本原样保留，等下一个统计整�
     now = NOW + 20 * 60 * 1000; service.tick(); assert.equal(service.running, null, '不每 10 分钟重试');
     fail = false; now = new Date(2026, 11, 6, 23, 31).getTime(); service.tick(); await service.running;
     assert.equal(scans.length, 2);
-    assert.deepEqual(ledgerFile(dir).migrations, ['dsh-event-rows']);
+    assert.deepEqual(ledgerFile(dir).migrations, ['dsh-event-rows', 'hub-codex-homes']);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 

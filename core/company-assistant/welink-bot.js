@@ -22,6 +22,9 @@ const RX_IDLE_MS = 5 * 60000, HEARTBEAT_MS = 30000, CONNECT_TIMEOUT_MS = 10000, 
 // 断线根治（2026-11-27 同事反馈「静置几小时自动断开」）：重连不设永久上限，退避 5 秒起翻倍、封顶 5 分钟；
 // 看门狗每 30 秒看一次——非就绪卡住超过 2 分钟、或既没连接也没排着重连，就立即重连；
 // 系统睡眠唤醒、锁屏解锁、网络恢复时立即重连（已就绪时解锁、网络恢复只先探一次心跳，15 秒没回音再重连）。
+// 系统加密连续这么多次没就绪（退避 5+10+20 秒，约 35 秒）就不再只显示「正在连接」，改报出错并给「立即重连」；后台照常按退避重试。
+const CRYPTO_MISS_LIMIT = 3;
+const CRYPTO_MISS_ERROR = '系统加密一直不可用，读不了助手凭据；后台会继续自动重试，也可点「立即重连」，仍不行请重启 Hub';
 const BACKOFF_MIN_MS = 5000, BACKOFF_MAX_MS = 5 * 60000, WATCHDOG_MS = 30000, STUCK_MS = 2 * 60000, PROBE_MS = 15000;
 // 唤醒时的「在途窗口」：发起连接后这么久之内不重复打断（连接超时 10 秒 + 余量）；同一助手被别处占用后等 1 分钟再抢。
 const IN_FLIGHT_MS = CONNECT_TIMEOUT_MS + 5000, DUPLICATE_HOLD_MS = 60000;
@@ -285,6 +288,8 @@ class WelinkBot {
   reconnectByUser() {
     if (!this.hasCred()) return false;
     this.credBroken = false; this.save({ lastError: '' });
+    // 用户主动点的：这次若加密仍不可用，立刻给出错终态，不让按钮点完又回到无尽的「正在连接」。
+    this.cryptoMiss = Math.max(this.cryptoMiss || 0, CRYPTO_MISS_LIMIT - 1);
     if (this.stopped) this.start(); else this.reconnectNow('user');
     this.a.changed();
     return true;
@@ -294,7 +299,14 @@ class WelinkBot {
   cryptoReady() { try { return !!this.safe(); } catch { return false; } }
   connect() {
     // 加密还没就绪是暂时的（Hub 刚启动）：不当成凭据坏了，按退避稍后再连；以前这里直接判「凭据读不出来」且看门狗不再重试，每次重启都断（#537）。
-    if (this.hasCred() && !this.cryptoReady()) { this.log('crypto-not-ready'); this.later(); return; }
+    // 但加密长期不可用时不能无限退避、界面一直停在「正在连接 WeLink…」：连续 CRYPTO_MISS_LIMIT 次未就绪就写出错原因（RSI r6 X3，#537 后续）。
+    if (this.hasCred() && !this.cryptoReady()) {
+      this.cryptoMiss = (this.cryptoMiss || 0) + 1;
+      this.log('crypto-not-ready', { kind: this.cryptoMiss >= CRYPTO_MISS_LIMIT ? 'limit' : 'wait' });
+      if (this.cryptoMiss >= CRYPTO_MISS_LIMIT && this.state().lastError !== CRYPTO_MISS_ERROR) { this.save({ lastError: CRYPTO_MISS_ERROR }); this.a.changed(); }
+      this.later(); return;
+    }
+    this.cryptoMiss = 0;
     const c = this.cred();
     if (!c) { this.credBroken = true; this.save({ lastError: '助手凭据读不出来，先点「立即重连」，仍不行再点「解除绑定并重新绑定」' }); this.log('cred-unreadable'); return; }
     this.credBroken = false;
@@ -433,4 +445,4 @@ function qrImage(text) {
   return qr.createDataURL(5, 4);
 }
 
-module.exports = { WelinkBot, qrImage, parseInbound, authProtocol, apiHost, CHANNEL, safeLogDetail, reasonKind, errorKind, BACKOFF_MIN_MS, BACKOFF_MAX_MS, STUCK_MS, RX_IDLE_MS };
+module.exports = { CRYPTO_MISS_LIMIT, CRYPTO_MISS_ERROR, WelinkBot, qrImage, parseInbound, authProtocol, apiHost, CHANNEL, safeLogDetail, reasonKind, errorKind, BACKOFF_MIN_MS, BACKOFF_MAX_MS, STUCK_MS, RX_IDLE_MS };

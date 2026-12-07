@@ -253,9 +253,16 @@ else console.log(JSON.stringify({ code: 0, data: { msgId: '1' } }));
     assert.equal(sendsAfter403.length, 1);
     assert.equal(sendsAfter403[0][3], MAINTAINER_WELINK);
     const hasSnapshotBtn = await cdp.eval('!!document.querySelector("[data-hf-issue-snapshot]")');
-    assert.equal(hasSnapshotBtn, true, '回退 WeLink 清空输入框后仍提供快照补提按钮');
+    assert.equal(hasSnapshotBtn, true, '回退 WeLink 后仍提供快照补提按钮');
+    // #521：Issue 没真正提交成功，标题与正文留在框里；按钮写「已改发 WeLink」。
+    const fbUi = await cdp.eval(`({ desc: document.querySelector("[data-hf=desc]").value, btn: document.querySelector("[data-hf=issue-submit]").textContent })`);
+    assert.match(fbUi.desc, /卡片不显示回答/, '#521 改发 WeLink 后正文保留');
+    assert.equal(fbUi.btn, '已改发 WeLink');
+    assert.match(await cdp.eval('document.querySelector("[data-hf=msg]").textContent'), /标题和正文已保留/);
     await shot('05-auto-welink-fallback-1440.png');
-    report.checks.push('内源返回 403 时自动无缝回退维护人 WeLink，反馈零丢失且保留快照补提入口');
+    await click('[data-hf="msg"] [data-hf-new]');
+    await until('document.querySelector("[data-hf=desc]").value === "" && document.querySelector("[data-hf=issue-title]").value === ""', '#521 再提一条清空');
+    report.checks.push('内源返回 403 时自动无缝回退维护人 WeLink，反馈零丢失、标题正文保留（#521）且保留快照补提入口；点「再提一条」才清空');
 
     // 5b. 公开风险硬拦截：正文含内部词时拦截公开提交并引导改发 WeLink 私聊
     mock.setMode('ok');

@@ -254,6 +254,25 @@ function createModelUiController({
   
   
   let openModelPicker = null; // { el, badge, onDocClick } while a picker is open
+
+  // 点页面其他地方或按 Esc 关下拉（#534）。监听放在捕获阶段的 pointerdown：终端、卡片等区域会在冒泡阶段
+  // 拦掉 click，旧的冒泡 click 监听收不到，下拉就关不掉。点下拉自身和触发它的按钮不算「其他地方」，交给它们自己的 click。
+  function armPickerDismiss(menu, anchorEl) {
+    const onDocClick = event => {
+      const t = event.target;
+      if (menu.contains(t) || (anchorEl && typeof anchorEl.contains === 'function' && anchorEl.contains(t))) return;
+      if (openModelPicker?.el === menu) closeModelPicker();
+    };
+    // Esc 只关下拉：拦住后续传播，免得同一下 Esc 顺带退出群聊聚焦、对比、时光机等模式
+    const onKey = event => { if (event.key === 'Escape' && openModelPicker?.el === menu) { event.preventDefault?.(); event.stopPropagation?.(); closeModelPicker(); anchorEl?.focus?.(); } };
+    // 推迟一拍再挂，免得触发这次打开的同一个事件把它立刻关掉
+    setTimeoutFn(() => {
+      if (openModelPicker?.el !== menu) return;
+      document.addEventListener('pointerdown', onDocClick, true);
+      document.addEventListener('keydown', onKey, true);
+    }, 0);
+    return { onDocClick, onKey };
+  }
   
   function attachModelPickerHandler(badgeEl, sessionId) {
     if (!badgeEl || badgeEl._modelPickerBound) return;
@@ -553,10 +572,8 @@ function createModelUiController({
     menu.className = 'model-picker-menu';
     document.body.appendChild(menu);
     placeMenu(menu, badgeEl);
-    const onDocClick = (e) => { if (!menu.contains(e.target)) closeModelPicker(); };
-    // defer so the triggering click doesn't immediately close the menu
-    setTimeoutFn(() => document.addEventListener('click', onDocClick), 0);
-    openModelPicker = { el: menu, badge: badgeEl, onDocClick, sessionId };
+    openModelPicker = { el: menu, badge: badgeEl, sessionId };
+    Object.assign(openModelPicker, armPickerDismiss(menu, badgeEl));
     menuNote(menu, '正在刷新当前账号的模型目录…', 'pending');
     const session = sessions.get(sessionId);
     try {
@@ -967,9 +984,8 @@ function createModelUiController({
     document.body.appendChild(menu);
     renderEffortPicker(menu, anchorEl, sessionId, list);
     placeMenu(menu, anchorEl);
-    const onDocClick = (e) => { if (!menu.contains(e.target)) closeModelPicker(); };
-    setTimeoutFn(() => document.addEventListener('click', onDocClick), 0);
-    openModelPicker = { el: menu, badge: anchorEl, onDocClick, kind: 'effort', efforts: list };
+    openModelPicker = { el: menu, badge: anchorEl, kind: 'effort', efforts: list };
+    Object.assign(openModelPicker, armPickerDismiss(menu, anchorEl));
     return menu;
   }
 
@@ -1119,7 +1135,8 @@ function createModelUiController({
     if (!openModelPicker) return;
     const session = sessions.get(openModelPicker.sessionId);
     if (session) delete session._codeagentModelRecovery;
-    document.removeEventListener('click', openModelPicker.onDocClick);
+    document.removeEventListener('pointerdown', openModelPicker.onDocClick, true);
+    document.removeEventListener('keydown', openModelPicker.onKey, true);
     openModelPicker.el.remove();
     openModelPicker = null;
   }
@@ -1130,9 +1147,8 @@ function createModelUiController({
     const menu = document.createElement('div');
     menu.className = 'model-picker-menu speed-picker-menu';
     document.body.appendChild(menu);
-    const onDocClick = event => { if (!menu.contains(event.target)) closeModelPicker(); };
-    openModelPicker = {el:menu,badge:anchorEl,onDocClick};
-    setTimeoutFn(()=>document.addEventListener('click',onDocClick),0);
+    openModelPicker = {el:menu,badge:anchorEl};
+    Object.assign(openModelPicker, armPickerDismiss(menu, anchorEl));
     const paint = (note, state) => {
       menu.replaceChildren();
       const session = sessions.get(sessionId);

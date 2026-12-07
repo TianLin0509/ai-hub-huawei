@@ -1,5 +1,6 @@
 'use strict';
 const {inspectPasteText,offerPasteRecovery,pasteDetectionEnabled} = require('./paste-text-encoding');
+const { placeMenuInViewport } = require('./menu-viewport.js');
 
 const IMAGE_PATH_RE = /[A-Za-z]:[\\/](?:[^\\/:*?"<>|\r\n\s]+[\\/])*[^\\/:*?"<>|\r\n\s]+\.(?:png|jpe?g|gif|webp|bmp)(?![A-Za-z0-9])/gi;
 
@@ -384,15 +385,7 @@ function createTerminalInputController({ document, window, ipcRenderer, clipboar
     previewTooltip.style.top = `${y + pad}px`;
   
     // Keep within viewport
-    requestAnimationFrameFn(() => {
-      const rect = previewTooltip.getBoundingClientRect();
-      if (rect.right > window.innerWidth) {
-        previewTooltip.style.left = `${x - rect.width - pad}px`;
-      }
-      if (rect.bottom > window.innerHeight) {
-        previewTooltip.style.top = `${y - rect.height - pad}px`;
-      }
-    });
+    requestAnimationFrameFn(() => placeMenuInViewport(previewTooltip, x, y, window, undefined, { gap: pad }));
   }
   
   function hidePreview() {

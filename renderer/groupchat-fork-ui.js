@@ -15,6 +15,8 @@
  * 不吞、不降级成"已提交"。
  */
 
+const { placeMenuInViewport } = require('./menu-viewport.js');
+
 const KIND_SHORT = {
   claude: 'Claude',
   'claude-resume': 'Claude',
@@ -78,9 +80,7 @@ function openFloatingMenu({ document, id, x, y, items, emptyLabel = '（没有�
     menu.appendChild(button);
   }
   document.body.appendChild(menu);
-  const rect = menu.getBoundingClientRect();
-  if (rect.right > window.innerWidth) menu.style.left = `${Math.max(4, x - rect.width)}px`;
-  if (rect.bottom > window.innerHeight) menu.style.top = `${Math.max(4, y - rect.height)}px`;
+  placeMenuInViewport(menu, x, y, document.defaultView || (typeof window !== 'undefined' ? window : null), undefined, { maxHeight: 320 });
   const dismiss = (event) => {
     if (!menu.contains(event.target)) {
       menu.remove();

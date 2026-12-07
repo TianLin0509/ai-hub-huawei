@@ -4,6 +4,7 @@
 // Local links can open the Hub file manager; remote URLs have no local directory.
 const { fileURLToPath } = require('url');
 const { classifyLocalPathHref } = require('./path-candidates');
+const { placeMenuInViewport } = require('./menu-viewport.js');
 
 function createPathLinkContextMenuController({
   document,
@@ -109,11 +110,7 @@ function createPathLinkContextMenuController({
     menuEl.style.display = 'block';
     menuEl.style.left = `${x}px`;
     menuEl.style.top = `${y}px`;
-    requestAnimationFrameFn(() => {
-      const rect = menuEl.getBoundingClientRect();
-      if (rect.right > window.innerWidth) menuEl.style.left = `${x - rect.width}px`;
-      if (rect.bottom > window.innerHeight) menuEl.style.top = `${y - rect.height}px`;
-    });
+    requestAnimationFrameFn(() => placeMenuInViewport(menuEl, x, y, window));
     return true;
   }
 

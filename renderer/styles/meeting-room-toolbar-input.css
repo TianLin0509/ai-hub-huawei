@@ -594,7 +594,8 @@
   border-radius: var(--radius-sm);
   padding: 4px 0;
   min-width: 160px;
-  z-index: 1000;
+  /* RSI r6 X3：与会话右键菜单一致高于底部状态栏 #hub-system-footer（1100），贴底时不被盖住（#574 同类） */
+  z-index: 1150;
   box-shadow: var(--shadow-md);
 }
 

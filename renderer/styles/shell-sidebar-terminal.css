@@ -1390,7 +1390,8 @@
   border-radius: var(--radius-md);
   padding: 4px;
   min-width: 160px;
-  z-index: 200;
+  /* #574：底部状态栏 #hub-system-footer 是 z-index 1100，菜单夹紧到窗口底部时会被它盖住、最后几项点不到 */
+  z-index: 1150;
   box-shadow: var(--shadow-md);
 }
 .context-menu-item {

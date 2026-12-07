@@ -10,8 +10,11 @@ const VERSION = 1;
 // dsh-event-rows（2026-12-06，#168）：DSH 用量改为读逐轮事件、按会话去重。没做过这次迁移的账本，后台按 90 天重扫一次：
 // 重扫到的天里 DSH 以新结果为准（可能变小：旧扫描器把续接会话重放的历史重复计了），新结果为 0 时保留旧值（原始日志可能已清理），
 // 其余工具照旧取大；窗口外旧天保留。扫描有读不了的文件就不覆盖、不记完成，等下一个统计整点再试。
+// hub-codex-homes（2026-12-08，#525 #168 #103）：Codex 用量补扫 Hub 数据目录下各会话目录。以前这部分整段漏计，
+// 只重扫最近 4 天补不回历史，所以同样按 90 天重扫一次；这项迁移只增不减，按日取大合并即可。
 const MIGRATION = 'dsh-event-rows';
 const MIGRATE_PROVIDER = 'dsh';
+const MIGRATIONS = [MIGRATION, 'hub-codex-homes'];
 const FIRST_DAYS = 90;   // 第一次把本机还留着的记录尽量算全
 const ROUTINE_DAYS = 4;  // 之后只重算最近几天
 const KEEP_DAYS = 400;
@@ -76,18 +79,22 @@ class TokenUsageService {
     for (const t of this.timers) t.unref?.();
   }
   dispose() { for (const t of this.timers) { clearTimeout(t); clearInterval(t); } this.timers = []; void this.worker?.terminate(); }
-  needsMigration() { return !(Array.isArray(this.ledger.migrations) && this.ledger.migrations.includes(MIGRATION)); }
+  pendingMigrations() { const done = Array.isArray(this.ledger.migrations) ? this.ledger.migrations : []; return MIGRATIONS.filter(m => !done.includes(m)); }
+  needsMigration() { return this.pendingMigrations().length > 0; }
   // 迁移没成功时不每 10 分钟重扫 90 天：等下一个统计整点（12:30 / 23:30）再试。
   tick() {
     const due = this.ledger.syncedAt < lastSlot(this.now());
     const migrate = this.needsMigration() && this.now() >= (this.migrateRetryAt || 0);
     if (due || migrate) void this.sync(migrate ? 'migrate' : 'auto');
   }
+  // API 账号的显示名（键是账本里的「API·<编号>」）；读不到就给空表，界面回落到通用名，不影响统计。
+  accountLabels() { try { return require('./scanner').apiAccountLabels(this.dataDir); } catch { return {}; } }
   state() {
     const cutoff = startOfDay(this.now()) - SHOW_DAYS * DAY_MS;
     const days = Object.fromEntries(Object.entries(this.ledger.days).filter(([d]) => dayStart(d) >= cutoff));
     return { days, syncedAt: this.ledger.syncedAt, trigger: this.ledger.trigger || '', files: this.ledger.files || 0, errors: this.ledger.errors || 0,
-      running: !!this.running, migrating: !!(this.running && this.migrating), stage: this.stage, error: this.error, nextAt: nextSlot(this.now()), now: this.now() };
+      running: !!this.running, migrating: !!(this.running && this.migrating), stage: this.stage, error: this.error, nextAt: nextSlot(this.now()), now: this.now(),
+      accountLabels: this.accountLabels() };
   }
   runWorker(opts) {
     return new Promise((resolve, reject) => {
@@ -107,29 +114,30 @@ class TokenUsageService {
   sync(trigger = 'manual') {
     if (this.running) return this.running;
     const first = !this.ledger.syncedAt;
-    const migrate = this.needsMigration();
-    const sinceMs = startOfDay(this.now()) - ((first || migrate ? FIRST_DAYS : ROUTINE_DAYS) - 1) * DAY_MS;
-    this.error = ''; this.stage = '准备'; this.migrating = migrate;
+    const migrate = this.pendingMigrations();
+    const sinceMs = startOfDay(this.now()) - ((first || migrate.length ? FIRST_DAYS : ROUTINE_DAYS) - 1) * DAY_MS;
+    this.error = ''; this.stage = '准备'; this.migrating = migrate.length > 0;
     this.running = this.perform(trigger, sinceMs, migrate);
     this.publish(this.state());
     return this.running;
   }
-  async perform(trigger, sinceMs, migrate = false) {
+  async perform(trigger, sinceMs, migrate = []) {
     try {
       const r = await this.runScan({ homeDir: this.homeDir, dataDir: this.dataDir, codeAgentDir: this.codeAgentDir(), sinceMs });
       // 迁移这次有读不了的文件：照旧取大合并，不覆盖 DSH、不记完成（被锁的那部分不能永久少算）
-      const migrated = migrate && !(r.errors > 0);
-      const days = migrated ? migrateDays(this.ledger.days, r.days) : mergeDays(this.ledger.days, r.days);
+      const migrated = migrate.length > 0 && !(r.errors > 0);
+      // 只有 DSH 口径迁移要用新结果覆盖 DSH；其余迁移（Codex 补扫）按日取大
+      const days = migrated && migrate.includes(MIGRATION) ? migrateDays(this.ledger.days, r.days) : mergeDays(this.ledger.days, r.days);
       const keepFrom = startOfDay(this.now()) - KEEP_DAYS * DAY_MS;
       for (const d of Object.keys(days)) if (dayStart(d) < keepFrom) delete days[d];
-      const migrations = [...new Set([...(Array.isArray(this.ledger.migrations) ? this.ledger.migrations : []), ...(migrated ? [MIGRATION] : [])])];
+      const migrations = [...new Set([...(Array.isArray(this.ledger.migrations) ? this.ledger.migrations : []), ...(migrated ? migrate : [])])];
       this.ledger = { version: VERSION, days, syncedAt: this.now(), trigger, files: r.files, errors: r.errors, ...(migrations.length ? { migrations } : {}) };
       this.save();
-      if (migrate && !migrated) this.migrateRetryAt = nextSlot(this.now());
+      if (migrate.length && !migrated) this.migrateRetryAt = nextSlot(this.now());
     } catch (e) {
       this.error = e.message || String(e);
       this.logger.warn('[token-usage] sync failed:', this.error);
-      if (migrate) this.migrateRetryAt = nextSlot(this.now());
+      if (migrate.length) this.migrateRetryAt = nextSlot(this.now());
     } finally {
       this.running = null; this.stage = ''; this.migrating = false;
       this.publish(this.state());
@@ -138,4 +146,4 @@ class TokenUsageService {
   }
 }
 
-module.exports = { TokenUsageService, mergeDays, migrateDays, lastSlot, nextSlot, VERSION, MIGRATION };
+module.exports = { TokenUsageService, mergeDays, migrateDays, lastSlot, nextSlot, VERSION, MIGRATION, MIGRATIONS };

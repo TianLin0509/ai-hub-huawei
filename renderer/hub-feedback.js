@@ -296,6 +296,11 @@
     const again = box.querySelector('[data-hf-new]');
     if (again) again.addEventListener('click', event => {
       event.preventDefault();
+      if (sending) return;
+      // #521：改发 WeLink 后输入保留在框里，点「再提一条」才清空开新表单。
+      dialog.querySelector('[data-hf="desc"]').value = '';
+      dialog.querySelector('[data-hf="issue-title"]').value = '';
+      lastIssueSnapshot = null;
       freshAfterSubmit({ clearMessage: true });
       dialog.querySelector('[data-hf="desc"]').focus();
     });
@@ -611,10 +616,9 @@
       const webLink = r.fallbackNewIssueUrl
         ? ` <button type="button" class="au-btn small" data-hf-issue-snapshot>去网页补提内源 Issue</button>`
         : '';
-      message('ok', `内源 Issue 暂未提交（${esc(r.issueReason || '内源暂不可用')}），已自动改发维护人 WeLink（${esc(r.to)}）${r.parts > 1 ? `，分 ${r.parts} 条` : ''}，反馈不会丢失。<div class="hf-msg-actions">${webLink}<button type="button" class="au-btn small" data-hf-new>再提一条</button></div>`);
-      dialog.querySelector('[data-hf="desc"]').value = '';
-      dialog.querySelector('[data-hf="issue-title"]').value = '';
-      markSubmitted();
+      message('ok', `内源 Issue 暂未提交（${esc(r.issueReason || '内源暂不可用')}），已自动改发维护人 WeLink（${esc(r.to)}）${r.parts > 1 ? `，分 ${r.parts} 条` : ''}，反馈不会丢失。标题和正文已保留，改动内容或重新打开后可再提交到内源。<div class="hf-msg-actions">${webLink}<button type="button" class="au-btn small" data-hf-new>再提一条</button></div>`);
+      // #521：Issue 没真正提交成功，标题与正文留在框里（只有 openx-issue 成功才清空）；按钮写「已改发 WeLink」不写「已提交」。
+      markSubmitted('issue-submit', '已改发 WeLink');
       joinAfterSend(input.wantGroup);
       return;
     }

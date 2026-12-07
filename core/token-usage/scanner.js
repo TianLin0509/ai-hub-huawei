@@ -61,6 +61,33 @@ async function eachLine(file, needle, onLine) {
   if (carry.length) take(Buffer.concat(carry));
 }
 
+// Hub 自己开的 Codex 会话不写 ~/.codex：公司模型代理、API 网关、自有 API、DeepSeek 各用数据目录下一个独立 CODEX_HOME，
+// 订阅号的每个会话也有自己的运行目录（codex-account-runtime/<会话>），API 账号按连接版本各一个目录，会话记录都在这些目录的 sessions 下（#525 #168 #103）。
+// 只看数据目录下名字带 codex 的目录本身和它的下一层，不扫全盘；同一次调用在多处出现由 scanCodex 的调用键去重。
+const HUB_CODEX_ACCOUNT = { 'codex-company-proxy': '公司模型', 'codex-api-gateway': 'API 网关', 'codex-api-profile': '自有 API', 'deepseek-codex-profile': 'DeepSeek' };
+function hubCodexHomes(hub) {
+  const out = [], has = dir => { try { return fs.statSync(path.join(dir, 'sessions')).isDirectory(); } catch { return false; } };
+  // API 账号会话：<数据目录>/cli-api-profiles/codex/<账号>/<连接版本>/sessions（core/cli-api-profiles.js）
+  const api = path.join(hub, 'cli-api-profiles', 'codex');
+  for (const id of subdirs(api)) for (const rev of subdirs(path.join(api, id))) {
+    const home = path.join(api, id, rev);
+    if (has(home)) out.push({ dir: path.join(home, 'sessions'), account: API_ACCOUNT_PREFIX + id, provider: 'codex' });
+  }
+  for (const name of subdirs(hub)) {
+    if (!/codex/i.test(name)) continue;
+    const top = path.join(hub, name);
+    if (has(top)) { out.push({ dir: path.join(top, 'sessions'), account: HUB_CODEX_ACCOUNT[name] || (name.startsWith('codex-api-gateway-') ? 'API 网关·' + name.slice(18) : name), provider: 'codex' }); continue; }
+    for (const id of subdirs(top)) {
+      const home = path.join(top, id);
+      if (!has(home)) continue;
+      // 订阅号运行目录的标记文件记着它属于哪个账号，和 ~/.codex-profiles/<账号> 记在一起
+      const marker = readJson(path.join(home, '.hub-codex-account-runtime.json'));
+      out.push({ dir: path.join(home, 'sessions'), account: marker ? (marker.profile || 'default') : id, provider: 'codex' });
+    }
+  }
+  return out;
+}
+
 function roots({ homeDir, dataDir: hub, codeAgentDir }) {
   const claude = [], codex = [];
   claude.push({ dir: path.join(codeAgentDir || path.join(homeDir, '.cac'), 'projects'), account: 'personal', provider: 'codeagent' });
@@ -69,6 +96,7 @@ function roots({ homeDir, dataDir: hub, codeAgentDir }) {
   for (const id of subdirs(path.join(homeDir, '.claude-profiles'))) claude.push({ dir: path.join(homeDir, '.claude-profiles', id, 'projects'), account: id, provider: 'claude' });
   codex.push({ dir: path.join(homeDir, '.codex', 'sessions'), account: 'default', provider: 'codex' });
   for (const id of subdirs(path.join(homeDir, '.codex-profiles'))) codex.push({ dir: path.join(homeDir, '.codex-profiles', id, 'sessions'), account: id, provider: 'codex' });
+  codex.push(...hubCodexHomes(hub));
   const acp = subdirs(path.join(hub, 'acp')).map(id => path.join(hub, 'acp', id, 'home'));
   return { claude, codex, acp };
 }
@@ -100,7 +128,8 @@ async function scanCodex(list, tally, ctx) {
     ctx.files++;
     let model = '';
     try {
-      await eachLine(file, '_', r => {
+      // 只解析带调用用量或模型的行：其余行（对话正文、工具输出）占绝大多数，按 '_' 预筛几乎每行都要解析
+      await eachLine(file, ['"token_count"', '"turn_context"'], r => {
         if (r?.type === 'turn_context') { model = r.payload?.model || model; return; }
         if (r?.type !== 'event_msg' || r.payload?.type !== 'token_count') return;
         const info = r.payload.info, last = info?.last_token_usage, at = parseTime(r.timestamp);
@@ -154,4 +183,35 @@ async function scanAll({ homeDir, dataDir, codeAgentDir, sinceMs, onStage = () =
   return { days: tally.byDay(), files: ctx.files, errors: ctx.errors };
 }
 
-module.exports = { dayKey, Tally, scanAll };
+// 账本里 API 账号记成「API·<编号>」（编号稳定，改名不拆历史），显示时换成用户起的账号名（#525 后续，RSI r6 X3）。
+// 名字先取各连接版本 connection.json 里存的 label（明文，Key 是另存的密文；越新的版本越优先，账号删了也还认得），
+// 再用设置里当前的账号名覆盖（改过名以最新为准）。只读名字，不碰 Key。
+const API_ACCOUNT_PREFIX = 'API·';
+function apiAccountLabels(hub) {
+  const out = {};
+  if (!hub) return out;
+  for (const kind of ['codex', 'claude']) {
+    const base = path.join(hub, 'cli-api-profiles', kind);
+    for (const id of subdirs(base)) {
+      let best = null;
+      for (const rev of subdirs(path.join(base, id))) {
+        const file = path.join(base, id, rev, 'connection.json');
+        let mtime = 0; try { mtime = fs.statSync(file).mtimeMs; } catch { continue; }
+        const label = String(readJson(file)?.label || '').trim();
+        if (label && (!best || mtime > best.mtime)) best = { label, mtime };
+      }
+      if (best) out[API_ACCOUNT_PREFIX + id] = best.label;
+    }
+  }
+  const raw = (() => { try { return JSON.parse(fs.readFileSync(path.join(hub, 'config.json'), 'utf8').replace(/^﻿/, '')); } catch { return null; } })();
+  for (const kind of ['codex', 'claude']) {
+    const list = raw?.providers?.[kind]?.api_profiles;
+    for (const p of Array.isArray(list) ? list : []) {
+      const label = String(p?.label || '').trim();
+      if (p?.id && label) out[API_ACCOUNT_PREFIX + p.id] = label;
+    }
+  }
+  return out;
+}
+
+module.exports = { dayKey, Tally, scanAll, apiAccountLabels, API_ACCOUNT_PREFIX };

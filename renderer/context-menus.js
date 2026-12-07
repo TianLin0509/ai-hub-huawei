@@ -11,6 +11,9 @@ function supportsRecoverableSessionKind(session) {
   return !!(session && session.purpose !== 'xresearch-research' && supportsRecoverableSession(session));
 }
 
+// #574 夹紧逻辑在 ./menu-viewport.js（RSI r6 X3 起与其余浮层菜单共用），这里沿用原导出名。
+const { placeMenuInViewport } = require('./menu-viewport.js');
+
 function createSessionContextMenuController({
   document,
   window,
@@ -87,11 +90,7 @@ function createSessionContextMenuController({
     contextMenuEl.style.display = 'block';
     contextMenuEl.style.left = `${x}px`;
     contextMenuEl.style.top = `${y}px`;
-    requestAnimationFrameFn(() => {
-      const rect = contextMenuEl.getBoundingClientRect();
-      if (rect.right > window.innerWidth) contextMenuEl.style.left = `${x - rect.width}px`;
-      if (rect.bottom > window.innerHeight) contextMenuEl.style.top = `${y - rect.height}px`;
-    });
+    requestAnimationFrameFn(() => placeMenuInViewport(contextMenuEl, x, y, window));
     const pinBtn = contextMenuEl.querySelector('[data-action="pin"]');
     const restartBtn = contextMenuEl.querySelector('[data-action="restart"]');
     const closeBtn = contextMenuEl.querySelector('[data-action="close"]');
@@ -469,11 +468,7 @@ function createTerminalContextMenuController({
     termCtxMenuEl.style.display = 'block';
     termCtxMenuEl.style.left = `${x}px`;
     termCtxMenuEl.style.top = `${y}px`;
-    requestAnimationFrameFn(() => {
-      const rect = termCtxMenuEl.getBoundingClientRect();
-      if (rect.right > window.innerWidth) termCtxMenuEl.style.left = `${x - rect.width}px`;
-      if (rect.bottom > window.innerHeight) termCtxMenuEl.style.top = `${y - rect.height}px`;
-    });
+    requestAnimationFrameFn(() => placeMenuInViewport(termCtxMenuEl, x, y, window));
   }
 
   function close() {
@@ -518,6 +513,7 @@ function createTerminalContextMenuController({
 }
 
 module.exports = {
+  placeMenuInViewport,
   createSessionContextMenuController,
   createTerminalContextMenuController,
   supportsRecoverableSessionKind,
