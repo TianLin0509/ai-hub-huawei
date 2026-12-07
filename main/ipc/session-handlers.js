@@ -259,7 +259,14 @@ function registerSessionIpc(ipcMain, deps) {
     await prepareLaunchAuth?.(request.kind, { launchProfile: request.launchProfile });
     return { ok: true };
   });
-  ipcMain.handle('create-session', (_e, arg) => createSession(arg));
+  // 卡片成员标记只由 Hub 建成员时加（组队、群聊），界面层传来的不认（终审 4 建议）。
+  ipcMain.handle('create-session', (_e, arg) => {
+    if (arg && typeof arg === 'object' && arg.opts && typeof arg.opts === 'object' && 'codeagentMemberCard' in arg.opts) {
+      arg = { ...arg, opts: { ...arg.opts } };
+      delete arg.opts.codeagentMemberCard;
+    }
+    return createSession(arg);
+  });
 
   function createResolvedSession(kind, opts) {
     const isResumePicker = typeof kind === 'string' && kind.endsWith('-resume');
@@ -495,18 +502,55 @@ function registerSessionIpc(ipcMain, deps) {
     console.warn('[codeagent-serve] 改回 PTY：', sessionId, event.phase || 'runtime', reason);
     const launchOpts = sessionManager.getServeLaunchOptions?.(sessionId) || null;
     const explicit = launchOpts?.explicitCodeagentLite === true;
-    sessionManager.updateSessionMeta(sessionId, { codeagentRunMode: 'pty', codeagentLiteFeature: false, codeagentServeFallbackReason: String(reason || '').slice(0, 300) });
+    // 卡片成员事件流在进行中断开（core/codeagent-serve-session.js recover）：叫醒负责人（守卫判出的越过已由守卫自己通知）。
+    if (event.guardBypass === true && event.guardReason === 'disconnect') {
+      try {
+        const team = global.__teamService, found = team?.teamOfMember?.(sessionId);
+        if (found?.member) team.notifyLead?.(found.team.leadSid, `【守卫存疑】${found.member.memberId}（${found.member.title || found.member.role || ''}）卡片方式这一轮进行中和后台断开，断开期间的操作没法确认都经过了守卫；已自动改用终端方式继续（终端方式有守卫），必要时核对它最近的改动。`, { wake: true });
+      } catch (error) { console.warn('[member-card-gate] 通知负责人失败：', error.message); }
+    }
+    // 恢复路径按会话元数据决定运行方式，所以先标成终端；终端没起来就按原样改回（界面、名册不报一个没起来的终端）。
+    const before = sessionManager.getSession?.(sessionId) || {};
+    const restore = { codeagentRunMode: before.codeagentRunMode || 'serve', codeagentLiteFeature: before.codeagentLiteFeature === true, codeagentMemberCard: before.codeagentMemberCard === true };
+    sessionManager.updateSessionMeta(sessionId, { codeagentRunMode: 'pty', codeagentLiteFeature: false, codeagentMemberCard: false, codeagentServeFallbackReason: String(reason || '').slice(0, 300) });
     // 留在 serve 待发队列里、等你确认的消息不自动重发，回执里如实报数。
     const pending = Array.isArray(event.pendingPrompts) ? event.pendingPrompts.length : 0;
     let ok = false;
-    Promise.resolve().then(() => restartAuthorizedSession(sessionId, null, { relaunch: true, serveFallback: true, launchOpts })).then(result => {
+    // 改建抛错（reject）与「没起来」同样处理：运行方式改回原样，并给一行出错提示（AG 审查 5a）。
+    Promise.resolve().then(() => restartAuthorizedSession(sessionId, null, { relaunch: true, serveFallback: true, launchOpts }))
+      .catch(error => { console.warn('[codeagent-serve] 改回 PTY 失败：', error?.message || error); return { ok: false, message: error?.message || String(error) }; })
+      .then(result => {
       ok = !!result && result.ok !== false;
+      // 终端没起来：运行方式记录改回原样。会话还在就改内存里的，已经休眠的改它落盘的那份（恢复时按它决定运行方式）。
+      // 改建期间有过渡态，getSession 可能仍有值：内存里的（若有）与落盘的两份都改，不按有没有内存条目二选一。
+      if (!ok) {
+        try { if (sessionManager.getSession?.(sessionId)) sessionManager.updateSessionMeta(sessionId, restore); }
+        catch (error) { console.warn('[codeagent-serve] 改回内存里的运行方式失败：', error.message); }
+        try {
+          const store = require('../../core/session-store');
+          const saved = store.loadSessionFile(sessionId);
+          if (saved) store.saveSessionFile(sessionId, { ...saved, ...restore });
+        } catch (error) { console.warn('[codeagent-serve] 改回落盘的运行方式失败：', error.message); }
+      }
       const left = ok && pending > 0 ? `；有 ${pending} 条待发消息未自动发送，请重新发送` : '';
       sendToRenderer('session-notice', { sessionId: result?.id || sessionId, level: ok ? 'info' : 'error', persistent: !ok, reasonKey: serveFallbackNoticeKey,
-        noticeKind: ok ? (explicit || left ? 'user-action' : 'auto') : 'blocking',
-        message: ok ? SERVE_FALLBACK_NOTICE + left : `卡片模式暂不可用，自动改用终端方式失败：${result?.message || '未知错误'}，可新建会话重试` });
-    }).catch(error => console.warn('[codeagent-serve] 改回 PTY 失败：', error.message))
+        noticeKind: ok ? (explicit || left || event.guardBypass === true ? 'user-action' : 'auto') : 'blocking',
+        // 卡片成员守卫失效（core/member-card-gate.js 安全网）：照实说原因，不说成服务不可用。
+        message: event.guardBypass === true
+          ? (ok ? (event.guardReason === 'deny-drift' ? '这一版 CodeAgent 的后台不认 Hub 的禁用规则，这个成员已改用终端方式继续（终端方式有守卫）' + left
+            : event.guardReason === 'member-mirror' ? String(event.reason || '这名成员的镜像用户目录没建起来，已改用终端方式运行') + left
+            : event.guardReason === 'guard-error' ? '这个成员的卡片方式守卫判定出错，已改用终端方式继续（终端方式有守卫）' + left
+            : '这个成员的卡片方式守卫没有拦住一步操作，已改用终端方式继续（终端方式有守卫）' + left) : `卡片方式守卫失效，自动改用终端方式失败：${result?.message || '未知错误'}，请负责人重开该成员`)
+          : ok ? SERVE_FALLBACK_NOTICE + left : `卡片模式暂不可用，自动改用终端方式失败：${result?.message || '未知错误'}，可新建会话重试` });
+    }).catch(error => console.warn('[codeagent-serve] 改回 PTY 收尾出错：', error?.message || error))
       .finally(() => sessionManager.endServeFallback?.(sessionId, ok));
+  });
+
+  // 卡片成员改回终端被挡住（serve 没确认停下）时卡片上的「重试 / 强制切换」。
+  ipcMain.handle('member-card:switch', (_event, { sessionId, force = false } = {}) => {
+    const native = sessionManager.getNativeSession?.(String(sessionId || ''));
+    if (!native || typeof native.retryGuardSwitch !== 'function') return { ok: false, message: '这个会话不是卡片成员，或已经切换过了' };
+    return native.retryGuardSwitch({ force: force === true });
   });
 
   // 首轮就没连上的 Lite 会话：按原启动参数、同一会话 ID 原地改建终端会话（session-manager replaceServeWithPty：
@@ -516,10 +560,14 @@ function registerSessionIpc(ipcMain, deps) {
       cwd: old.cwd, title: old.title, model: sessionModelId(old), permissionMode: old.permissionMode, workspaceGuard: old.workspaceGuard === true, purpose: old.purpose, visitorAccess: old.visitorAccess, visitorFp: old.visitorFp,
       featureAgent: old.featureAgent, featureAgentChoice: old.featureAgentChoice, autonomous: old.autonomous, noInheritCursor: old.noInheritCursor,
       openInBackground: old.openInBackground, addDirs: old.addDirs, workspaceLabel: old.workspaceLabel, hubTeamMember: old.hubTeamMember === true, pinned: old.pinned, codeagentPoolAccount: old.codeagentPoolAccount,
+      // 群聊卡片成员改回终端仍留在原群聊里（组队成员靠 hubTeamMember 与名册认回）。
+      ...(old.meetingId ? { meetingId: old.meetingId } : {}),
+      ...(old.memberReadOnly === true ? { memberReadOnly: true } : {}),
+      ...(old.memberMcpScope === 'full' ? { memberMcpScope: 'full' } : {}), ...(Array.isArray(old.memberMcpRoots) && old.memberMcpRoots.length ? { memberMcpRoots: old.memberMcpRoots.slice(0, 8).map(String) } : {}),
       ...require('../../core/codeagent-model-choice').routeFields(old),
     };
     const opts = { ...base, codeagentRunMode: 'pty' };
-    for (const key of ['codeagentLiteFeature', 'explicitCodeagentLite', 'lowOverheadServe', 'resumeCCSessionId', 'acpSid', 'nativeRuntime', '_openLeaseNonce', 'id']) delete opts[key];
+    for (const key of ['codeagentLiteFeature', 'codeagentMemberCard', 'explicitCodeagentLite', 'lowOverheadServe', 'resumeCCSessionId', 'acpSid', 'nativeRuntime', '_openLeaseNonce', 'id']) delete opts[key];
     for (const key of Object.keys(opts)) if (opts[key] === undefined) delete opts[key];
     // 号池会话回到原来那个号，不重新挑号。
     if (old.codeagentPoolAccount && !opts.codeagentPoolAccount) opts.codeagentPoolAccount = old.codeagentPoolAccount;

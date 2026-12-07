@@ -18,6 +18,11 @@ const { currentTurnModelLoad, patchTurnModelLoad } = require('./codeagent-turn-l
 
 // 回合没带 kind 时用会话的 kind。CodeAgent 落盘是 Claude 格式，解析出的回合带 kind:'claude'，
 // 头像和名字仍以会话本身（CodeAgent）为准。
+// 工具结果像是「授权等待超时」：同时提到授权/批准与超时。
+function isPermissionTimeout(result) {
+  const text = String(result || '').slice(0, 2000);
+  return /permission|approval|authoriz|授权|批准/i.test(text) && /timed?\s*out|time-out|超时|expired/i.test(text);
+}
 function turnWithSessionKind(turn, sessionKind) {
   if (!sessionKind) return turn;
   const borrowed = isCodeAgentKind(sessionKind) && (turn.kind === 'claude' || turn.kind === 'claude-resume');
@@ -865,9 +870,12 @@ function renderTurnCardContent(turn, context = {}) {
       { escapeHtml, renderMarkdown: renderMarkdownPreservingLocalPaths, foldLong: false })) : '';
   const processCount = Number(presentation.activityCount || 0);
   // The activity preview shows only the latest items; warnings count the full reply.
-  const processFailures = (turn.toolCalls || []).map(normalizeToolActivity).filter(a => a.status === 'failed' || a.isError === true).length;
+  const failedActivities = (turn.toolCalls || []).map(normalizeToolActivity).filter(a => a.status === 'failed' || a.isError === true);
+  // 授权提示没人点、CLI 等到超时报错的：单独说清「没人授权，已超时」，免得只看到「失败」当成故障。
+  const permissionTimeouts = failedActivities.filter(a => isPermissionTimeout(a.result)).length;
+  const processFailures = failedActivities.length - permissionTimeouts;
   const processHtml = isSimple && (toolHtml || (!isUser && _renderMetaPills(turn)))
-    ? `<details class="chat-process" data-copy-exclude><summary title="展开本轮工具结果与用量">工具${processCount ? ` ${processCount} 条` : ''}${processFailures ? `<span class="chat-process-warning"> · ${processFailures} 项失败</span>` : ''}</summary><div class="chat-process-body">${toolHtml}${_renderMetaPills(turn)}</div></details>` : '';
+    ? `<details class="chat-process" data-copy-exclude><summary title="展开本轮工具结果与用量">工具${processCount ? ` ${processCount} 条` : ''}${processFailures ? `<span class="chat-process-warning"> · ${processFailures} 项失败</span>` : ''}${permissionTimeouts ? `<span class="chat-process-warning"> · ${permissionTimeouts} 项没人授权，已超时</span>` : ''}</summary><div class="chat-process-body">${toolHtml}${_renderMetaPills(turn)}</div></details>` : '';
   // 结束后的统计行（renderer/turn-live-status.js renderFootMeta）：卡片头画了「工具 N 条」明细时，底部给可点的「▸ 工具 N 条」，点了展开那份明细。
   const footHtml = live ? liveView.renderFootMeta(live, escapeHtml, { toolCount: processHtml && toolHtml ? processCount : 0, failures: processFailures, time: ts }) : '';
 

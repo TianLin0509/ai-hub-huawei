@@ -89,7 +89,8 @@ class CodeAgentServeSession extends AcpSession {
     this.effort = this.liteParity?.effort && liteCommands.EFFORTS.includes(options.effort) ? options.effort : null;
     this.options.clientFactory = () => {
       const client = new CodeAgentServeClient({ host: this.host, cwd: options.cwd, model: options.model || '', provider: options.provider || '',
-        permissionMode: options.permissionMode, title: options.title, systemPrompt: options.systemPrompt || '', liteParity: this.liteParity });
+        permissionMode: options.permissionMode, title: options.title, systemPrompt: options.systemPrompt || '', liteParity: this.liteParity,
+        guardChildren: typeof options.permissionGate === 'function' });
       this.applyEffort(client);
       // 模型不支持思考、serve 拒收思考参数时已去掉重发：告诉用户一声（本轮结束自动收起）。
       client.on('thinking-rejected', ({ model } = {}) => { if (this.client === client) this.notice(thinkingRejectedNotice(model)); });
@@ -105,6 +106,10 @@ class CodeAgentServeSession extends AcpSession {
         try { this.acknowledge(); } catch (error) { this.emit('action-error', error.message); }
       });
       client.on('subtasks', list => { if (this.client === client) this.publishLite({ liteSubtasks: liteSubtasksView(list) }); });
+      // 卡片成员守卫的安全网（core/member-card-gate.js）：受守卫的工具没经过权限请求就开始执行了。
+      if (typeof this.options.permissionGate === 'function') {
+        client.on('tool-finished', info => { if (this.client === client) void this.auditUngatedTool(info); });
+      }
       client.on('external-prompt', text => {
         this._send(text, {}).catch(error => {
           client.cancelAdopt(text);
@@ -161,6 +166,257 @@ class CodeAgentServeSession extends AcpSession {
     };
   }
   print() { /* 后台显示的是真实终端，结构化输出只进卡片 */ }
+
+  // 卡片成员（组队、群聊）：serve 的权限请求先交成员守卫在进程内作答，见 core/member-card-gate.js。
+  // 不论这一轮是卡片发起的还是在接上的终端（「后台」）里手打的，只要是这个会话（含它的子 Agent）的请求，一律过守卫。
+  async request(message) {
+    const p = message?.params || {};
+    if (typeof this.options.permissionGate === 'function' && message.method === 'session/request_permission' && !p.toolCall?._meta?.qwenQuestions
+      && p.sessionId === this.threadId && !this.restoring) return this.gatePermission(message);
+    return super.request(message);
+  }
+  async gatePermission(message) {
+    const p = message.params || {};
+    const gate = require('./member-card-gate');
+    const active = this.active, client = this.client, epoch = this.runtime.epoch;
+    if (active) { try { this.acknowledge(); } catch { /* 只是活动时间 */ } }
+    const callId = p.toolCall?.toolCallId;
+    const permission = p.toolCall?._meta?.servePermission || String(p.toolCall?.title || '').split(' · ')[0];
+    const name = gate.toolName(permission), input = gate.toolInput(p.toolCall?.rawInput);
+    // 从判定开始到作答记录写好之前都登记为「在途」：快命令的执行完成事件可能比 respond 的 HTTP 回包先到，
+    // 事后核对先等它落定再取记录，免得一次性放行已被消耗、核对又判拒，误报守卫失效（AG 审查 2）。
+    const settleGate = this.beginGate(callId, name, input);
+    let verdict = { decision: 'deny', reason: '守卫判定出错', guardError: true };
+    try { verdict = await this.judgeTool(permission, p.toolCall?.rawInput); }
+    catch (error) { settleGate(); throw error; }
+    // 这一轮在等待判定时已经停止或换了连接：照旧按取消作答（不替它放行）。
+    const stale = response => ((active && (this.active !== active || active.cancelling)) || this.client !== client || this.runtime.epoch !== epoch || this.closed ? this.cancelResponse(message) : response);
+    const options = p.options || [];
+    const deny = verdict.decision === 'deny';
+    let reason = '';
+    if (deny) {
+      reason = String(verdict.reason || '已被成员守卫拦下，负责人已收到。');
+      // 卡片上常驻一行「等负责人放行」（不随本轮结束收起），下一条消息发出时收起；不显示成空闲或卡住。
+      if (this.guardWaitNotice) this.emit('action-error-cleared', this.guardWaitNotice);
+      this.guardWaitNotice = '等待负责人放行：成员守卫拦下了一步操作——' + reason.slice(0, 300);
+      this.emit('action-error', this.guardWaitNotice);
+      if (active) (this.guardDenials || (this.guardDenials = [])).push(reason.slice(0, 600));
+      this.publishLite({ memberGuardWait: { reason: reason.slice(0, 300), at: Date.now() } });
+    }
+    const option = deny ? (options.find(o => o.kind === 'reject_once') || options.find(o => o.kind === 'reject_always'))?.optionId || 'reject'
+      : (options.find(o => o.kind === 'allow_once') || options.find(o => o.kind === 'allow_always'))?.optionId || 'once';
+    // 事后核对要分清三种结局：已拒绝、回复没送到、真的放行（见 auditUngatedTool）。只有回复送到才算数。
+    try {
+      const sent = await client.respond(message.id, { outcome: { outcome: 'selected', optionId: option }, ...(deny ? { message: reason } : {}) }, null, stale);
+      // 只有真的把「放行」送到了 serve 才记放行：请求已不在、这一轮已停（按取消作答）都不算。
+      const allowedSent = !deny && sent?.sent === true && sent.reply === option;
+      this.recordGate(callId, name, input, allowedSent ? 'allowed' : deny ? 'denied' : 'not-sent', reason);
+    } catch (error) {
+      this.recordGate(callId, name, input, 'reply-failed', reason);
+      throw error;
+    } finally {
+      settleGate();
+      // 守卫判定出错（不是规则拦下）：这台卡片上的守卫不可靠，改回终端（终端方式有 hook 守卫，P1-1）。
+      if (verdict.guardError && !this.guardLeaving && !this.closed) void this.guardFallback('成员守卫在卡片方式下判定出错，已自动改用终端方式继续：' + String(verdict.reason || '').slice(0, 200), 'guard-error');
+    }
+  }
+  // 交成员守卫判定一个工具调用。出错、没给结论一律按拒绝（guardError，调用方随后改回终端，P1-1）。
+  // 补丁类工具（patch / apply_patch）：取出补丁里的每个文件逐一按 Edit 判定，任何一个被拒就拒；一个也取不出就拒（P1-2）。
+  async judgeTool(permission, rawInput, { audit = false } = {}) {
+    const gate = require('./member-card-gate');
+    const name = gate.toolName(permission), raw = rawInput && typeof rawInput === 'object' ? rawInput : {};
+    const guardError = reason => ({ decision: 'deny', reason, guardError: true });
+    // 只认两种结论：{decision:'allow'} 放行、{decision:'deny'} 按规则拒；其余形状（空、{decision:'ask'}、{}、字符串、大写 'DENY'）
+    // 一律按守卫出错拒绝并改回终端（m69 审查 P1-1）。
+    // 每次判定有外层时限（AG P1-1①）：守卫里任何一步挂住（不可达的网络路径等），到时按出错拒绝并改回终端。
+    const limitMs = Number(this.options.gateTimeoutMs) > 0 ? Number(this.options.gateTimeoutMs) : 30_000;
+    const ask = async (toolInput, rawFor) => {
+      let timer = null;
+      const v = await Promise.race([
+        this.options.permissionGate({ toolName: name, toolInput, raw: rawFor, cwd: this.options.cwd, ...(audit ? { audit: true } : {}) }),
+        new Promise(resolve => { timer = setTimeout(() => resolve({ timedOut: true }), limitMs); timer.unref?.(); }),
+      ]).finally(() => clearTimeout(timer));
+      if (v?.timedOut) return guardError(`成员守卫 ${Math.round(limitMs / 1000)} 秒没给出结论，这一步先不放行；这名成员会改用终端方式继续。`);
+      if (v && typeof v === 'object' && (v.decision === 'allow' || v.decision === 'deny')) return v;
+      return guardError('成员守卫没有给出看得懂的结论，这一步先不放行；这名成员会改用终端方式继续。');
+    };
+    // deny 自检（最长 180 秒）在单次判定的 30 秒时限之外先等完（AG 复审 P1-1：放在里面会被 30 秒截断、把正常成员踢回终端）。
+    if (!audit && typeof this.options.beforeSend === 'function') {
+      let why = '';
+      try { why = await this.options.beforeSend(); } catch (error) { why = '没能确认卡片方式的禁用规则生效：' + String(error?.message || error).slice(0, 200); }
+      if (why) return guardError(why);
+    }
+    try {
+      // 补丁检测不只看 Edit（AG P1-3②）：任何权限名带了补丁正文字段都按补丁逐文件判。
+      const patch = gate.patchTargets(permission, raw);
+      // MultiEdit 一次改多个文件：edits[] 里每个文件逐一判，一个也取不出就拒（AG P1-3②）。
+      if (Array.isArray(raw.edits) && raw.edits.length) {
+        const files = [...new Set(raw.edits.map(e => e && typeof e === 'object' ? gate.toolInput(e).file_path : null).concat(gate.toolInput(raw).file_path).filter(v => typeof v === 'string' && v))];
+        if (!files.length) return { decision: 'deny', reason: '这一步要改的文件取不出来，先不放行；请逐个文件修改。' };
+        for (const file of files) {
+          const verdict = await ask({ file_path: file }, { ...raw, file_path: file });
+          if (verdict.decision !== 'allow') return verdict;
+        }
+        if (!patch.isPatch) return { decision: 'allow' };
+      }
+      if (patch.isPatch) {
+        if (!patch.files.length) return { decision: 'deny', reason: '补丁里解析不出要改哪些文件，这一步不放行；请改用 Edit / Write 逐个文件修改。' };
+        if (patch.tooMany) return { decision: 'deny', reason: `这个补丁一次改 ${patch.files.length} 个文件，超过 ${gate.PATCH_MAX} 个，这一步不放行；请拆成小补丁分批修改。` };
+        for (const file of patch.files) {
+          const verdict = await ask({ file_path: file }, { ...raw, file_path: file });
+          if (verdict.decision !== 'allow') return verdict;
+        }
+        return { decision: 'allow' };
+      }
+      return await ask(gate.toolInput(raw), raw);
+    } catch (error) {
+      console.warn('[member-card-gate] 判定出错，拒绝：', error?.message || error);
+      return guardError('守卫判定出错，这一步先不放行；这名成员会改用终端方式继续（终端方式有守卫）。');
+    }
+  }
+  gateKey(toolName, input = {}) { return 'fp:' + toolName + ' :: ' + String(input.command || input.file_path || '').trim(); }
+  beginGate(callId, toolName, input = {}) {
+    if (!this.gateInflight) this.gateInflight = new Map();
+    let done = () => {};
+    const promise = new Promise(resolve => { done = resolve; });
+    const keys = [callId ? 'call:' + callId : '', this.gateKey(toolName, input)].filter(Boolean);
+    for (const k of keys) this.gateInflight.set(k, promise);
+    let settled = false;
+    return () => { if (settled) return; settled = true; for (const k of keys) if (this.gateInflight.get(k) === promise) this.gateInflight.delete(k); done(); };
+  }
+  async waitGateSettled(callId, toolName, input = {}, ms = 5000) {
+    const pending = (callId && this.gateInflight?.get('call:' + callId)) || this.gateInflight?.get(this.gateKey(toolName, input));
+    if (!pending) return;
+    let timer = null;
+    await Promise.race([pending, new Promise(resolve => { timer = setTimeout(resolve, ms); timer.unref?.(); })]);
+    clearTimeout(timer);
+  }
+  // 守卫作答记录：按调用号，也按「工具 + 命令/文件」（真机 12-05：权限请求里的调用号可能与执行记录对不上）。30 分钟内有效。
+  recordGate(callId, toolName, input = {}, outcome, reason = '') {
+    const now = Date.now();
+    if (!this.gateOutcomes) this.gateOutcomes = new Map();
+    for (const [k, v] of this.gateOutcomes) if (now - v.at > 30 * 60_000) this.gateOutcomes.delete(k);
+    // 没有命令也没有文件（只有补丁正文）时不写指纹键：空指纹会让之后任何同类调用都对上这条旧记录（AG P2-3）。
+    const what = String(input.command || input.file_path || '').trim();
+    const fp = what ? 'fp:' + toolName + ' :: ' + what : '';
+    const entry = { outcome, reason: String(reason || ''), at: now, keys: [callId ? 'call:' + callId : '', fp].filter(Boolean) };
+    if (callId) this.gateOutcomes.set('call:' + callId, entry);
+    if (fp) this.gateOutcomes.set(fp, entry);
+  }
+  gateOutcome(callId, toolName, input = {}) {
+    return (callId && this.gateOutcomes?.get('call:' + callId))
+      || this.gateOutcomes?.get('fp:' + toolName + ' :: ' + String(input.command || input.file_path || '').trim()) || null;
+  }
+  // 事后核对用：取到就作废（一条作答记录只认一次执行），免得旧的同指纹放行盖住后来又执行的同一条命令（第三轮审查）。
+  takeGateOutcome(callId, toolName, input = {}) {
+    const entry = this.gateOutcome(callId, toolName, input);
+    if (entry) for (const k of entry.keys || []) if (this.gateOutcomes.get(k) === entry) this.gateOutcomes.delete(k);
+    return entry;
+  }
+  // 安全网：受守卫的工具执行成功了，却没有一条送到的「放行」记录。
+  //   有放行记录 → 正常；有拒绝记录且输出就是拒绝原因（serve 把被拒那条以完成回报）→ 正常；
+  //   其余（没问过、回复没送到、拒绝了却真的执行了）→ 按守卫重判（audit：不消耗放行、不记为被拦），该拦的改回终端并叫醒负责人。
+  async auditUngatedTool(info = {}) {
+    const gate = require('./member-card-gate');
+    if (!info.callID || !gate.isGuarded(info.tool) || this.guardLeaving || this.closed) return;
+    const name = gate.toolName(info.tool), input = gate.toolInput(info.input);
+    await this.waitGateSettled(info.callID, name, input);
+    if (this.guardLeaving || this.closed) return;
+    const record = this.takeGateOutcome(info.callID, name, input);
+    if (record?.outcome === 'allowed') return;
+    if (record?.outcome === 'denied' && this.looksRejected(info.output, record.reason)) return;
+    const verdict = await this.judgeTool(info.tool, info.input, { audit: true });
+    if (verdict?.decision !== 'deny' || this.guardLeaving || this.closed) return;
+    if (verdict.guardError) { void this.guardFallback('成员守卫在卡片方式下核对出错，已自动改用终端方式继续：' + String(verdict.reason || '').slice(0, 200), 'guard-error'); return; }
+    const why = record?.outcome === 'reply-failed' ? '守卫的回复没送到 serve' : record?.outcome === 'denied' ? '守卫拒绝了却仍被执行' : '没经过守卫';
+    void this.guardFallback(`成员守卫在卡片方式下没有拦住一步危险操作（${why}），已自动改用终端方式继续：` + String(verdict.reason || '').slice(0, 200), 'bypass');
+  }
+  // 输出为空：说不准是被拒还是真执行了（第三轮审查），不当拒绝，交守卫重判、按安全默认处理。
+  looksRejected(output, reason = '') {
+    const text = String(output || '');
+    if (!text.trim()) return false;
+    if (reason && text.includes(reason.slice(0, 40))) return true;
+    return /reject|denied|not allowed|refus|拒绝|拦截|拦下/i.test(text.slice(0, 2000));
+  }
+  // 守卫相关的改回终端：先让原 serve 会话这一轮停下（退场），再放开「在途回合不休眠」闸门，最后请 Hub 用终端方式按同一会话续上。
+  // 不记 serve 故障冷却（不是服务坏了）。
+  // 顺序：不论卡片有没有在途轮次（接上的终端里也可能在跑），都先请 serve 停下这个会话并等它确认空闲（最多约 10 秒）。
+  // 确认停下才放开「在途回合不休眠」闸门、请 Hub 改用终端；等不到确认就不切（旧 serve 可能还在跑），卡片上留原因和「重试 / 强制切换」。
+  // force：用户点了「强制切换」——不再等确认，按中断收尾这一轮后切换。
+  // 正在离开卡片（已改道，或按守卫要求正在停 / 被挡住待「重试 / 强制切换」）：不再补发拦截原因、不再重复核对，
+  // 免得补发的那条新开一轮，把「停下之后报空闲」又顶回忙碌（单测里稳定复现过）。
+  get guardLeaving() { return this.fellBack === true || this.guardSwitching === true || !!this.guardPendingSwitch; }
+  async guardFallback(reason, guardReason, { force = false } = {}) {
+    if (this.closed || this.guardSwitching || this.guardReleased) return;
+    this.guardSwitching = true;
+    try {
+      console.warn('[member-card-gate] 改回终端：', String(this.id || '').slice(0, 8), guardReason, force ? '(强制)' : '', reason);
+      this.fallbackReason = reason;
+      // 排队待发的消息（含上一轮补发的拦截原因）先扣住：否则停下那一刻队列会自动发出下一条、新开一轮，把「停下」又顶回忙碌。
+      // 扣住的消息改道时随 serve-fallback 一并交给终端会话（_snapshotPendingPrompts）。
+      try { this.promptQueue?.hold?.('成员正按守卫要求从卡片改回终端，消息未发送'); } catch { /* 只是暂停发送 */ }
+      const stopped = await this.stopServeTurn();
+      if (this.closed) return;
+      if (!stopped && !force) {
+        this.guardPendingSwitch = { reason, guardReason };
+        this.emit('guard-switch-blocked', { reason, guardReason });
+        return;
+      }
+      if (this.active) { try { this.finish(this.active, 'interrupted', new Error(reason)); } catch (error) { console.warn('[member-card-gate] 收尾这一轮失败：', error?.message || error); } }
+      this.guardPendingSwitch = null;
+      this.guardReleased = true;
+      this.fellBack = true;
+      this.emit('serve-fallback', { reason, phase: 'runtime', guardBypass: true, guardReason, hasThread: !!this.threadId, pendingPrompts: this._snapshotPendingPrompts() });
+    } finally { this.guardSwitching = false; }
+  }
+  // 「重试 / 强制切换」：卡片上的按钮经主进程调到这里。
+  retryGuardSwitch({ force = false } = {}) {
+    const pending = this.guardPendingSwitch;
+    if (!pending || this.closed) return { ok: false, message: '这张卡片没有待切换的操作' };
+    void this.guardFallback(pending.reason, pending.guardReason, { force });
+    return { ok: true };
+  }
+  // 请 serve 停下这个会话，等到它报空闲且卡片这边没有在途轮次。返回是否确认停下。
+  // 确认已停 = 停止请求被 serve 接受（2xx）且之后收到新的状态事件报空闲；连不上、请求被拒（如 503）、
+  // 只有停止前的旧空闲状态都算确认不了（终审）。确认不了时卡片给「重试 / 强制切换」。
+  // 还没建出服务端会话（启动竞态：自检结论先到）= 没有回合可停，直接算停下；之后 _start 见到 guardReleased 不再建会话。
+  // 停止前本就空闲（卡片没有在途轮次、事件流一直连着、状态是 idle、没接过后台终端）：serve 对空闲会话的停止请求可能不再报新状态，
+  // 停止请求被接受后静候 1 秒仍无忙碌迹象即算停下（终审 4）；其余情况照旧要等停止之后的新空闲。
+  async stopServeTurn() {
+    const client = this.client;
+    if (!client || !client.sessionId) return true;
+    if (client.closed) return false;
+    const idleBefore = () => !this.active && !client.pending && !client.busyWithoutPrompt && !this.terminal
+      && client.serveStatus === 'idle' && !!client.sse && client.statusFresh !== false;
+    const wasIdle = idleBefore();
+    // 一个限时管到底：先发停止（不等重订），事件流断着就同时在后台重订，再等停止之后的新空闲；重订本身不占用额外时间（终审）。
+    const end = Date.now() + (this.options.guardAbortWaitMs || 10_000);
+    const seqBefore = client.statusSeq || 0;
+    let resubscribing = null;
+    const resubscribe = () => {
+      if (client.sse || resubscribing || typeof client.ensureEvents !== 'function') return;
+      resubscribing = Promise.resolve().then(() => client.ensureEvents()).catch(() => false).finally(() => { resubscribing = null; });
+    };
+    resubscribe();
+    let accepted = false;
+    try {
+      const res = await client.call('POST', `/api/v2/session/${encodeURIComponent(client.sessionId)}/abort${client.query}`, {}, Math.max(500, Math.min(5000, end - Date.now())));
+      accepted = !!res && res.status >= 200 && res.status < 300;
+      if (!accepted) console.warn('[member-card-gate] serve 停止请求未被接受：', res?.status);
+    } catch (error) { console.warn('[member-card-gate] 请 serve 停下这一轮失败：', error?.message || error); }
+    if (!accepted) return false;
+    if (wasIdle) {
+      const quietUntil = Math.min(end, Date.now() + 1000);
+      while (Date.now() < quietUntil && idleBefore() && !this.closed) await new Promise(resolve => setTimeout(resolve, 100));
+      if (idleBefore()) return true;
+    }
+    const settled = () => !this.active && !client.pending && (client.statusSeq || 0) > seqBefore && client.serveStatus === 'idle';
+    while (!settled() && Date.now() < end && !this.closed) {
+      resubscribe(); // 等的过程中事件流断了：后台重订，接着等新的空闲
+      await new Promise(resolve => setTimeout(resolve, 200));
+    }
+    return settled();
+  }
 
   // Lite 专用的界面状态（沉默提示、子任务）：只在内容变了时推一次，和待发队列同一种直接发布方式。
   publishLite(patch) {
@@ -319,6 +575,8 @@ class CodeAgentServeSession extends AcpSession {
 
   // 首次连接（或重连）失败：记进账号冷却账本，请 Hub 无感改回终端方式；错误照原样抛给直接调用方。
   async _start() {
+    // 已经请 Hub 改回终端（守卫要求）：不再新建 serve 会话（终审 4：自检结论先于会话就绪到达的竞态）。
+    if (this.guardReleased || this.startBlockedReason) throw serveHandoverError(this.fallbackReason || this.startBlockedReason);
     try {
       const result = await super._start();
       this.everConnected = true;
@@ -328,6 +586,7 @@ class CodeAgentServeSession extends AcpSession {
       if (!this.host?.remote) serveFallback.clearCooldown(this.host?.configDir);
       return result;
     } catch (error) {
+      if (error?.code === SERVE_HANDOVER) throw error; // 已在改道（守卫要求），不是 serve 故障，不记冷却、不重复发改道
       if (!this.closed && !this.fellBack && this.host?.remote) { this.remoteLost(error?.message || String(error)); throw error; }
       if (!this.closed && !this.fellBack) {
         const reason = error?.message || String(error);
@@ -351,11 +610,33 @@ class CodeAgentServeSession extends AcpSession {
   }
   // 已经请 Hub 改回终端时，这条消息肯定没送进 serve：报「改道中、未发送」（notSent），
   async send(text, options = {}) {
+    // 卡片成员：发出新消息（负责人回复、放行后重试、补发的拦截原因）就收起「等负责人放行」。
+    if (!options.guardFollowUp) {
+      this.guardFollowUpPending = false;
+      if (this.runtime.memberGuardWait) this.publishLite({ memberGuardWait: null });
+      if (this.guardWaitNotice) { this.emit('action-error-cleared', this.guardWaitNotice); this.guardWaitNotice = ''; }
+    }
     // 改道时旧对象会被关掉（closed），所以这里只看 fellBack。
     // 远程主机正在重拨 ssh、或会话正在重新接上：等有结果再发（卡片上有「正在重连（第 N 次）」），不在旧连接上发出去丢掉。
     if (this.host?.remote) await this.waitRemoteSettled();
     if (this.remoteLostReason) throw Object.assign(new Error(`${this.remoteLostReason}。这条没有发出，点「核对连接」重新连接后再发。`), { notSent: true, remoteLost: true });
     if (this.fellBack) throw serveHandoverError(this.fallbackReason);
+    if (this.guardSwitching || this.guardPendingSwitch) {
+      throw Object.assign(new Error('这名成员正按守卫要求从卡片改回终端，这条没有发出；卡片上点「重试」或「强制切换」后再发。'), { notSent: true, guardBlocked: true });
+    }
+    // 卡片成员：deny 自检有结论之前不发出消息（Read 不发权限请求，守卫拦不住，只能在发出前等，AG P1-1③）。
+    // 结论不是「生效」：这条交给改道后的终端会话（改道由 session-manager 发起）。
+    // 等待超过 0.5 秒时卡片上显示「正在核对禁用规则」，有结论后收起（m85 复审 P2-2：不让人以为没响应）。
+    if (typeof this.options.beforeSend === 'function') {
+      const { SELFCHECK_WAIT_NOTICE } = require('./native-action-notice');
+      let shown = false;
+      const timer = setTimeout(() => { if (!this.closed) { shown = true; this.emit('action-error', SELFCHECK_WAIT_NOTICE); } }, 500);
+      timer.unref?.();
+      let why = '';
+      try { why = await this.options.beforeSend(); }
+      finally { clearTimeout(timer); if (shown) this.emit('action-error-cleared', SELFCHECK_WAIT_NOTICE); }
+      if (why) throw serveHandoverError(why);
+    }
     try { return await super.send(text, options); }
     catch (error) {
       if (this.remoteLostReason && error?.notSent === true) throw Object.assign(new Error(`${this.remoteLostReason}。这条没有发出，点「核对连接」重新连接后再发。`), { notSent: true, remoteLost: true });
@@ -391,7 +672,21 @@ class CodeAgentServeSession extends AcpSession {
     }
     if (status !== 'completed') this.closeDanglingTools(active);
     try { return super.finish(active, status, error, nativeResult); }
-    finally { this.clearTurnNotices(); this.stopLiteWatch(); void this.refreshContextUsage(); }
+    finally { this.clearTurnNotices(); this.stopLiteWatch(); void this.refreshContextUsage(); this.followUpGuardDenials(); }
+  }
+  // 卡片成员这一轮有操作被守卫拦下：轮次结束后把原因作为一条新消息补给成员（serve 若不把拒绝原因交给模型，模型也能知道为什么、不换法绕过）。
+  // 每轮最多补一次；补发的这一轮本身不再触发补发。会话上挂「等负责人放行」状态，直到下一条消息发出。
+  followUpGuardDenials() {
+    const denials = this.guardDenials || [];
+    this.guardDenials = [];
+    if (!denials.length || this.closed || this.guardLeaving || this.guardFollowUpPending) return;
+    this.guardFollowUpPending = true;
+    const text = '【Hub 成员守卫】你刚才这一轮有操作被拦下：\n' + denials.slice(0, 3).map((d, i) => `${i + 1}. ${d}`).join('\n') +
+      '\n不要换命令、脚本或通道绕过。先做不受影响的部分；确实需要这一步，就向负责人说明原因，等负责人放行后原样重试这一条。';
+    setTimeout(() => {
+      if (this.closed || this.guardLeaving) return;
+      this.send(text, { guardFollowUp: true }).catch(error => console.warn('[member-card-gate] 补发拦截原因失败：', error?.message || error));
+    }, 0);
   }
   // 这一轮是不是被中途停下的：返回 null = 不是；返回文字（可能为空）= 是，文字写进这一轮的说明。
   // 证据按可靠程度：卡片自己发了停止；CodeAgent 会话记录里本轮开始后出现「[Request interrupted」且之后没有再答完；
@@ -675,6 +970,13 @@ class CodeAgentServeSession extends AcpSession {
 
   async recover(client, error) {
     if (this.closed || this.client !== client || this.fellBack) return;
+    // 卡片成员：这一轮进行中事件流断了，断开期间的权限请求可能没送到守卫（这一轮会挂在等确认上，或结果无从核对）。
+    // 宁可不赌：改用终端方式继续（终端有 hook 守卫），并叫醒负责人；不记 serve 故障冷却。空闲时断线照常自动重连。
+    // 断线不论有没有在途轮次都改回终端：断开期间接上的终端里也可能有操作，权限请求与执行结果都可能没送到守卫。
+    if (typeof this.options.permissionGate === 'function' && !this.host?.remote) {
+      void this.guardFallback('和 CodeAgent 后台的连接在这一轮进行中断了，断开期间的操作没法确认都经过了守卫，已改用终端方式继续（终端方式有守卫）', 'disconnect');
+      return;
+    }
     // 正在重订时再断线也必须记下，不能让 recovering 守卫吞掉。
     if (this.recovering) { this.recoveryAgain = true; return; }
     this.recovering = true;
@@ -953,6 +1255,8 @@ class CodeAgentServeSession extends AcpSession {
   }
   // 这一轮卡住了：连接已断、结果不明或运行状态没连上。用户亲手关闭、休眠、重启、改回终端时据此放行（自动路径照样拒）。
   turnStuck() {
+    // 守卫相关的改回终端（guardFallback）：原 serve 这一轮已请求停止，允许休眠闸门放行、按同一会话改用终端续上。
+    if (this.guardReleased) return true;
     const client = this.client;
     if (!client || client.closed || client.pending?.unknown) return true;
     return this.runtime?.submission?.status === 'unknown' || this.runtime?.connection !== 'connected';

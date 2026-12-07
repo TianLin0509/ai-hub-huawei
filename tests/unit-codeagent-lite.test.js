@@ -221,7 +221,7 @@ test('终态读取：serve 会话走原生记录（getNativeSession.readTranscri
 test('会话构建、持久化与恢复：Lite 标记随 serve 会话保存，恢复时仍走共享 serve', () => {
   const sm = read('core/session-manager.js');
   assert.match(sm, /model: launch\.fixedModel \|\| launch\.model \|\| opts\.codeagentRouteModel \|\| opts\.model \|\| ''/);
-  assert.match(sm, /isCodeAgentServe \? \{ codeagentRunMode: 'serve', \.\.\.\(opts\.codeagentLiteFeature === true \? \{ codeagentLiteFeature: true \} : \{\}\) \}/);
+  assert.match(sm, /isCodeAgentServe \? \{ codeagentRunMode: 'serve', \.\.\.\(opts\.codeagentLiteFeature === true \? \{ codeagentLiteFeature: true \} : \{\}\)(, \.\.\.\(opts\.codeagentMemberCard === true \? \{ codeagentMemberCard: true \} : \{\}\))? \}/);
   assert.match(read('core/session-store.js'), /data\.codeagentLiteFeature === true \? \{ codeagentLiteFeature: true \}/);
   assert.match(read('main/ipc/persistence-handlers.js'), /'codeagentLiteFeature',/);
   assert.match(read('main/ipc/resume-session-handlers.js'), /meta\.codeagentLiteFeature === true \? \{ codeagentLiteFeature: true \}/);

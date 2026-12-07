@@ -190,6 +190,15 @@ function createMeetingSubAdder(deps) {
     // room may never use.
     if (meeting?.groupChat && (meeting.mode === 'dev' || meeting.scene === 'dev')
         && ['codex', 'codex-resume', 'claude', 'claude-resume'].includes(kind)) sessionOpts.lazyStart = true;
+    // 群聊的 CodeAgent 成员走卡片还是终端看 runtime.memberRunMode（core/codeagent-run-mode.js memberCardOpts）。
+    if (meeting?.groupChat) {
+      let config = {};
+      try { config = require('../../core/hub-config').getConfig() || {}; } catch { /* 读不到按默认 */ }
+      const card = require('../../core/codeagent-run-mode').memberCardOpts(kind, config);
+      Object.assign(sessionOpts, card);
+      // 卡片成员在非开发类群聊里只读（只放行只读工具与本群聊回答文件，core/member-card-gate.js meetingReadOnly）；开发类群聊照旧可写。
+      if (card.codeagentMemberCard && !(meeting.mode === 'dev' || meeting.scene === 'dev')) sessionOpts.memberReadOnly = true;
+    }
     if (ensureLaunchAuth) await ensureLaunchAuth(kind,sessionOpts);
     await require('../../core/codeagent-capabilities').prepareForKind(kind);
     const session = await require('../session-model-creation').createSessionWithModelPolicy({ kind, opts: sessionOpts,

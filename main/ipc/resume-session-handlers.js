@@ -399,9 +399,17 @@ function createResumeSessionHandler(deps) {
       ...(meta.codeagentConfigDir && /^codeagent(?:-resume)?$/.test(meta.kind) ? { codeagentConfigDir: meta.codeagentConfigDir } : {}),
       // 远程 CodeAgent（SSH 试点）：恢复时照原服务器与目录重新连接（没聊过、没有对话号的也回远程，不落到本机）。
       ...(/^codeagent(?:-resume)?$/.test(meta.kind) ? require('../../core/codeagent-run-mode').remoteRelaunchOpts(meta) : {}),
-      ...(meta.codeagentRunMode === 'serve' && meta.ccSessionId && /^codeagent(?:-resume)?$/.test(meta.kind) ? { codeagentRunMode: 'serve',
+      // 群聊只读标记照原样带上（有意为之，偏安全）：曾以卡片方式建出的普通群聊成员，开关关掉后改走终端恢复，
+      // 仍按只读成员守卫（hook 问到 Hub 时按同一白名单判），不因换了运行方式悄悄变成可写。新建的终端群聊成员不带这个标记。
+      ...(meta.memberReadOnly === true ? { memberReadOnly: true } : {}),
+      ...(meta.memberMcpScope === 'full' ? { memberMcpScope: 'full' } : {}), ...(Array.isArray(meta.memberMcpRoots) && meta.memberMcpRoots.length ? { memberMcpRoots: meta.memberMcpRoots.slice(0, 8).map(String) } : {}),
+      // 成员运行方式开关（runtime.memberRunMode）关成 pty 时，已保存的卡片成员恢复时也走终端：开关一关，新建与恢复都走终端。
+      ...(meta.codeagentRunMode === 'serve' && meta.ccSessionId && /^codeagent(?:-resume)?$/.test(meta.kind)
+        && !(meta.codeagentMemberCard === true && require('../../core/codeagent-run-mode').normalizeMemberRunMode(require('../../core/hub-config').getConfig()?.memberRunMode) === 'pty') ? { codeagentRunMode: 'serve',
         // 功能选了 CodeAgent-Lite 的后台会话：恢复时仍走共享 serve。
-        ...(meta.codeagentLiteFeature === true ? { codeagentLiteFeature: true } : {}) } : {}),
+        ...(meta.codeagentLiteFeature === true ? { codeagentLiteFeature: true } : {}),
+        // 组队、群聊的卡片成员：恢复时仍回卡片（codeagent-run-mode.js memberCardOpts）。
+        ...(meta.codeagentMemberCard === true ? { codeagentMemberCard: true } : {}) } : {}),
       ...(meta.cardRunMode === 'card' && /^(?:claude|deepseek-acp)(?:-resume)?$/.test(meta.kind) ? { cardRunMode: 'card',
         ...(meta.cardTerminal === true ? { cardTerminal: true } : {}), ...(meta.cardScope ? { cardScope: meta.cardScope } : {}),
         ...(/^deepseek-acp/.test(meta.kind) && meta.transcriptPath ? { dshTerminalLog: meta.transcriptPath } : {}) } : {}),

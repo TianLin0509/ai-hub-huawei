@@ -13,9 +13,11 @@ const { connectFirstPage } = require('./helpers/cdp-client');
 delete process.env.ELECTRON_RUN_AS_NODE;
 const argv = process.argv.slice(2);
 const arg = name => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : null; };
-const exe = arg('--exe');
+const exe = arg('--exe') && path.resolve(arg('--exe')); // 启动时 cwd 换成 exe 所在目录，相对路径必须先转绝对。
 // 隔离启动器要求数据目录在系统临时目录下的专用子目录里。
-const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hubteam-oneline-'));
+// 镜像用户目录要求 Hub 数据目录和用户目录同盘、且不在 AppData 这类关键项里（core/member-card-serve.js），
+// 系统临时目录两条都可能不满足（成员会直接走终端），所以放在用户目录下的 .hub-e2e-tmp。
+const root = fs.mkdtempSync((d => (fs.mkdirSync(d, { recursive: true }), path.join(d, 'hubteam-oneline-')))(process.env.MCARD_E2E_ROOT || path.join(os.homedir(), '.hub-e2e-tmp')));
 if (arg('--root-file')) fs.writeFileSync(arg('--root-file'), root);
 const waitMin = Number(arg('--wait-min') || 25);
 // --plain：工作目录是普通文件夹（不 git init），验证非 git 目录也能一句话组队、成员能交付。
@@ -106,6 +108,16 @@ async function main() {
   // WeLink 假桩：隔离 Hub 读到「未登录」，不碰本机 WeLink 登录。
   const welinkStub = path.join(root, 'welink-cli-stub.js');
   fs.writeFileSync(welinkStub, "console.log(JSON.stringify({ authenticated: false, loggedIn: false }));\n");
+  // 回退开关验收：启动前在隔离数据目录写好 runtime.memberRunMode=pty（真实用户改设置也是这一项）。
+  // 成员运行方式开关（默认开 = 卡片）：--card 显式写 card，--expect-pty 写 pty（验证开关关时与改动前一致）；都不带 = 出厂默认。
+  if (argv.includes('--expect-pty') || argv.includes('--card')) { fs.mkdirSync(dataDir, { recursive: true }); fs.writeFileSync(path.join(dataDir, 'config.json'), j({ runtime: { memberRunMode: argv.includes('--card') ? 'card' : 'pty' } })); }
+  // 内存提交量（已提交 / 提交上限）：≥85% 时这次结果不算数（负责人 12-06 定），开头就标出来。
+  const commitPct = (() => { try {
+    const out = require('child_process').execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command',
+      '$o = Get-CimInstance Win32_OperatingSystem; [math]::Round(100 * ($o.TotalVirtualMemorySize - $o.FreeVirtualMemory) / $o.TotalVirtualMemorySize)'], { encoding: 'utf8', windowsHide: true, timeout: 60000 });
+    return Number(String(out).trim()); } catch { return null; } })();
+  report.commitPct = commitPct;
+  log('开跑时内存', { freeGb: Math.round(os.freemem() / 1e8) / 10, totalGb: Math.round(os.totalmem() / 1e8) / 10, commitPct, valid: commitPct != null && commitPct < 85 });
   hub = await launchIsolatedHub({ dataDir, port: Number(arg('--port')) || await freePort(), windowMode: 'background', label: 'team oneline', executablePath: exe,
     entryPath: arg('--entry') || path.resolve(__dirname, '..'), cwd: path.dirname(exe), extraEnv: {
       AI_HUB_CODEAGENT_CONFIG_DIR: cac, CLAUDE_HUB_HOME_DIR: path.join(root, 'home'), AI_HUB_WORKSPACE_ROOT: work,
@@ -135,6 +147,26 @@ async function main() {
   await until(`document.querySelector('#new-session-submit')?.getBoundingClientRect().width > 0`, '新建会话表单', 30000);
   const kind = await c.eval(`document.querySelector('.new-session-option.selected')?.dataset.kind`);
   check('新建会话默认选中 CodeAgent', kind === 'codeagent', kind);
+  // 负责人启动配置（排除负责人自身的干扰，专测成员链路）：--lead-bypass 选完全权限，--lead-model 选模型（按值或文字不分大小写匹配）。
+  if (argv.includes('--lead-bypass') || arg('--lead-model')) {
+    await sleep(1500);
+    const picked = await c.eval(`(() => {
+      const set = (id, want) => { const s = document.getElementById(id); if (!s || !want) return null;
+        const o = [...s.options].find(x => x.value.toLowerCase() === want.toLowerCase() || x.text.toLowerCase().includes(want.toLowerCase()));
+        if (!o) return { id, missing: want, options: [...s.options].map(x => x.value).slice(0, 30) };
+        s.value = o.value; s.dispatchEvent(new Event('change', { bubbles: true })); return { id, value: o.value }; };
+      return [set('new-session-permission', ${j(argv.includes('--lead-bypass') ? 'bypassPermissions' : '')}), set('new-session-model', ${j(arg('--lead-model') || '')})].filter(Boolean);
+    })()`);
+    log('负责人启动配置', picked);
+    await sleep(800);
+    // 选「完全放开」会弹风险确认：和真实用户一样点确认。
+    const confirmed = await c.eval(`(() => { const b = [...document.querySelectorAll('button')].find(x => /改成完全放开/.test(x.innerText) && x.getBoundingClientRect().width > 0);
+      if (!b) return false; b.click(); return true; })()`).catch(() => false);
+    log('完全放开确认', confirmed);
+    await sleep(800);
+    report.leadPermission = await c.eval(`document.getElementById('new-session-permission')?.value || ''`).catch(() => '');
+    log('负责人权限档', report.leadPermission);
+  }
   await click('#new-session-submit');
   let lead = null;
   // 首次「检查账号并启动」在办公电脑上可能要一两分钟：最多等 4 分钟，每 30 秒记一次按钮文字。
@@ -160,10 +192,21 @@ async function main() {
   })()`).catch(e => String(e));
   if (!check('负责人会话建出', !!lead, report.afterSubmit)) throw Error('负责人会话没建出');
   report.leadSid = lead;
-  // 等 CodeAgent 输入框就绪
+  // 等 CodeAgent 就绪。终端负责人看终端画面里的就绪文字；卡片负责人（主线默认卡片方式）没有终端画面，
+  // 它的 serve 会话收到第一条消息才启动（连接状态 unstarted），所以看：会话是卡片方式、卡片输入框已出现、连接没断也没出错。
+  const leadState = async () => c.eval(`(() => { const s = sessions.get(${j(lead)}) || {}; const r = s.nativeRuntime || {};
+    return { runMode: s.codeagentRunMode || 'pty', conn: String(r.connection || ''), state: String(r.state || ''),
+      box: !!document.querySelector('.floating-input-bar[data-session-id=' + JSON.stringify(${j(lead)}) + '] .floating-input-box') }; })()`).catch(() => ({}));
+  const leadReady = async () => {
+    const st = await leadState();
+    if (st.runMode === 'serve') return { ok: !!st.box && !/disconnected|failed|error|closed/i.test(st.conn), via: 'card', ...st };
+    return { ok: new RegExp(READY).test(await screenText(lead)), via: 'terminal', runMode: st.runMode };
+  };
   const endReady = Date.now() + 240000;
-  while (Date.now() < endReady && !new RegExp(READY).test(await screenText(lead))) await sleep(1500);
-  check('CodeAgent 启动就绪', new RegExp(READY).test(await screenText(lead)));
+  let ready = await leadReady();
+  while (Date.now() < endReady && !ready.ok) { await sleep(1500); ready = await leadReady(); }
+  report.leadReady = ready;
+  check('CodeAgent 启动就绪（' + (ready.via === 'card' ? '卡片负责人' : '终端负责人') + '）', ready.ok, ready);
   await c.eval(`selectSession(${j(lead)})`); await sleep(800);
   await c.eval(`typeof applyViewMode === 'function' && applyViewMode('card')`).catch(() => {});
   await sleep(800);
@@ -184,17 +227,39 @@ async function main() {
   log('已发送一句话');
 
   // ③ 等负责人招人、成员出现在侧栏
+  // 卡片成员相关日志一路收集（Hub 日志只留最近 500 行，等到交付时早被冲掉了）。
+  const cardLog = new Set();
+  const cardLogTimer = setInterval(() => { try { for (const l of hub.log()) if (/member-card|改回终端|自检|deny-drift/i.test(l)) cardLog.add(l.slice(0, 220)); } catch {} }, 2000);
+  cardLogTimer.unref?.();
   const teamOf = async () => ((await ipc('team:list')).result || []).find(t => t.leadSid === lead) || null;
   let team = null, sawMembers = false;
-  const endTeam = Date.now() + 15 * 60000;
+  const endTeam = Date.now() + (Number(arg('--team-wait-min')) || 15) * 60000;
+  // 每分钟记一次：负责人卡片上有没有「等待授权 / 在等你回答」这类待办提示、侧栏「等你」计数（核对等授权用户看不看得见）。
+  let lastWaitNote = 0;
+  report.leadWaitSeen = [];
   while (Date.now() < endTeam) {
     team = await teamOf();
     if (team?.members?.filter(m => m.sid).length >= 2) { sawMembers = true; break; }
+    if (Date.now() - lastWaitNote > 60000) {
+      lastWaitNote = Date.now();
+      const seen = await c.eval(`(() => { const t = document.body.innerText || '';
+        const lines = t.split('\\n').filter(l => /等待授权|在等你|授权|Allow|Do you want/i.test(l)).slice(0, 6).map(l => l.slice(0, 160));
+        const waitCount = [...document.querySelectorAll('*')].map(e => e.innerText || '').find(x => /^\\d+\\n等你$/.test(x.trim())) || '';
+        const term = [...document.querySelectorAll('.xterm-rows')].map(e => e.innerText).join('\\n').split('\\n').filter(l => /Allow|Do you want|授权|permission/i.test(l)).slice(0, 4).map(l => l.slice(0, 160));
+        return { lines, waitCount: waitCount.trim().replace(/\\n/, ' '), term }; })()`).catch(e => ({ error: String(e).slice(0, 100) }));
+      // 终端里（同一会话的真实 CLI 画面）有没有授权提示：取缓冲区末尾 3000 字里提到授权的行。
+      seen.pty = (await screenText(lead)).slice(-3000).split(/\r?\n/).filter(l => /Allow|Do you want|授权|permission|Yes, and/i.test(l)).slice(-4).map(l => l.trim().slice(0, 160));
+      report.leadWaitSeen.push({ s: Math.round((Date.now() - t0) / 1000), ...seen });
+      log('负责人待办提示', seen);
+    }
     await sleep(5000);
   }
   report.plans = team?.plans;
   if (!check('负责人一句话招到 ≥2 名成员（自动批准）', sawMembers, team && { plans: team.plans.map(p => ({ status: p.status, size: p.members.length })), members: team.members.map(m => ({ id: m.memberId, status: m.status, title: m.title })) })) {
-    await shot('03-no-team'); throw Error('没招到人');
+    await shot('03-no-team');
+    // 排查用：负责人终端最后一屏（只取末尾 1500 字）。
+    try { log('负责人终端末尾', String(await c.eval(`[...document.querySelectorAll('.xterm-rows')].map(e => e.innerText).join('\\n---\\n') || document.body.innerText`) || '').replace(/\s+\n/g, '\n').slice(-1500)); } catch (error) { log('读负责人终端失败', String(error?.message || error)); }
+    throw Error('没招到人');
   }
   check('计划按规则自动批准', team.plans.some(p => p.status === 'approved'));
   const rowSel = `[data-sidebar-render-key="team:${lead}"] .session-item.child`;
@@ -205,8 +270,11 @@ async function main() {
 
   // worktree：Hub 替成员建好（读负责人视角的 status，经 hub-team 同一服务）
   const members = team.members.filter(m => m.sid);
-  const sess = await c.eval(`${j(members.map(m => m.sid))}.map(id => ({ id, cwd: sessions.get(id)?.cwd || '' }))`);
+  const sess = await c.eval(`${j(members.map(m => m.sid))}.map(id => ({ id, cwd: sessions.get(id)?.cwd || '', runMode: sessions.get(id)?.codeagentRunMode || 'pty', card: sessions.get(id)?.codeagentMemberCard === true }))`);
   report.memberCwds = sess;
+  // 成员运行方式：--expect-pty 时成员都应是终端；否则（出厂默认或 --card）都应是卡片。
+  if (argv.includes('--expect-pty')) check('回退开关：成员全部走终端', sess.every(s => s.runMode !== 'serve'), sess.map(s => s.runMode));
+  else check('成员卡片方式（每成员一个 serve）', sess.length >= 1 && sess.every(s => s.runMode === 'serve' && s.card), sess.map(s => s.runMode));
   if (plain) {
     // 普通文件夹没法建 worktree：成员要能开出来，工作目录存在（记下实际落在哪里，供判断是否合理）。
     check('非 git 目录：成员会话开出来、工作目录存在', sess.length >= 2 && sess.every(s => s.cwd && fs.existsSync(s.cwd)), sess);
@@ -222,15 +290,57 @@ async function main() {
 
   // ⑤ 等交付：成员交付或负责人汇总
   const endDone = Date.now() + waitMin * 60000;
+  // 交卷后成员按「已交付」离队（250 起名册里是 dismissReason=delivered，delivered 字段不一定带），两种写法都认。
+  const isDelivered = m => !!m.delivered || m.dismissReason === 'delivered';
   let delivered = 0;
   while (Date.now() < endDone) {
     team = await teamOf();
-    delivered = (team?.members || []).filter(m => m.delivered).length;
+    delivered = (team?.members || []).filter(isDelivered).length;
     if (delivered >= 2) break;
     await sleep(15000);
   }
   report.delivered = delivered;
-  check('成员交付（--deliver）', delivered >= 1, { delivered, members: (team?.members || []).map(m => ({ id: m.memberId, status: m.status, state: m.state, delivered: !!m.delivered })) });
+  check('成员交付（--deliver）', delivered >= 1, { delivered, members: (team?.members || []).map(m => ({ id: m.memberId, status: m.status, state: m.state, delivered: isDelivered(m), dismissReason: m.dismissReason || null })) });
+  // 交付时成员还是不是卡片（自检没过、守卫拦下都会改回终端），以及 Hub 日志里的自检与改回终端记录。
+  if (!argv.includes('--expect-pty')) {
+    const nowModes = await c.eval(`${j((team?.members || []).filter(m => m.sid).map(m => m.sid))}.map(id => ({ id: id.slice(0, 8), runMode: sessions.get(id)?.codeagentRunMode || 'pty' }))`).catch(() => []);
+    let lines = [];
+    lines = [...cardLog].slice(-15);
+    log('交付时成员运行方式', { modes: nowModes, log: lines });
+  }
+  // 交卷休眠：负责人处理完交付后，Hub 让交付的成员离队休眠（会话不再运行）。最多等 8 分钟。
+  // 正被看着的会话不休眠（excludeFocused）：和真实用户一样回到负责人会话看汇总。
+  {
+    await c.eval(`selectSession(${j(lead)})`).catch(() => {});
+    const deliveredSids = (team?.members || []).filter(m => isDelivered(m) && m.sid).map(m => m.sid);
+    const endSleep = Date.now() + 8 * 60000;
+    let states = [];
+    while (deliveredSids.length && Date.now() < endSleep) {
+      states = await c.eval(`${j(deliveredSids)}.map(id => { const s = sessions.get(id); return { id, status: s ? String(s.status || '') : 'gone' }; })`).catch(() => []);
+      if (states.length && states.every(x => /dormant|gone|closed|sleep/.test(x.status))) break;
+      await sleep(10000);
+    }
+    report.deliverSleep = states;
+    const why = ((await teamOf())?.members || []).map(m => ({ id: m.memberId, status: m.status, dismissReason: m.dismissReason || null, suspendPending: !!m.suspendPending, suspendedAt: m.suspendedAt || null, suspendError: m.suspendError || null }));
+    // 排查用：没休眠的会话在界面上的运行状态，以及 Hub 日志里与休眠相关的行。
+    if (!states.every(x => /dormant|gone|closed|sleep/.test(x.status))) {
+      why.push({ sessions: await c.eval(`${j(deliveredSids)}.map(id => { const s = sessions.get(id) || {}; const r = s.nativeRuntime || {};
+        return { id: id.slice(0, 8), status: s.status, backend: s.runtimeBackend, runMode: s.codeagentRunMode, conn: r.connection, state: r.state,
+          bg: (r.backgroundTasks || []).length, act: (r.backgroundActivities || []).length, turn: s.agentTurnActive }; })`).catch(e => String(e).slice(0, 100)) });
+      // 团队落盘里的休眠字段（界面列表不带）：suspendPending / suspendError / suspendedAt。
+      try {
+        const find = (dir, depth) => { for (const e of fs.readdirSync(dir, { withFileTypes: true })) { const p = path.join(dir, e.name);
+          if (e.isFile() && e.name === lead + '.json' && path.basename(dir) === 'teams') return p;
+          if (e.isDirectory() && depth > 0 && !/node_modules|electron-userdata/.test(e.name)) { const r = find(p, depth - 1); if (r) return r; } } return null; };
+        const file = find(dataDir, 3);
+        const saved = file ? JSON.parse(fs.readFileSync(file, 'utf8')) : null;
+        why.push({ saved: (saved?.members || []).map(m => ({ id: m.memberId, dismissedAt: m.dismissedAt || 0, suspendPending: !!m.suspendPending, suspendError: m.suspendError || null, suspendDetail: m.suspendDetail || '', suspendedAt: m.suspendedAt || 0, deliverSentAt: m.deliverSentAt || 0 })),
+          hubNotes: (saved?.messages || []).filter(x => x.from === 'hub').slice(-4).map(x => String(x.text || '').slice(0, 80)) });
+      } catch (error) { why.push({ savedError: String(error).slice(0, 100) }); }
+      try { why.push({ log: hub.log().filter(l => /suspend|休眠|dormant|member-card|\[team\]/i.test(l)).slice(-25).map(l => l.slice(0, 220)) }); } catch {}
+    }
+    check('交卷后成员休眠', states.length >= 1 && states.every(x => /dormant|gone|closed|sleep/.test(x.status)), { states, members: why });
+  }
   // 产物：各 worktree 里的提交
   if (plain) {
     // 产物：目标文件夹或成员工作目录里出现 hello.py / USAGE.md。

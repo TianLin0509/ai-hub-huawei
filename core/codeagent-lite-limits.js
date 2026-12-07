@@ -30,10 +30,11 @@ function liteDiffText() {
   return tr(LITE_SUMMARY) + '\n' + tr(UNSUPPORTED_HEAD) + '\n' + LITE_LIMITS.map(line => '· ' + tr(line)).join('\n');
 }
 
-// 只有本机、手动新建、没在群聊里的 CodeAgent 卡片模式会话给这一项：远程会话（同样走卡片）、功能会话、群聊成员不算。
+// 只有本机、手动新建、没在群聊里的 CodeAgent 卡片模式会话给这一项：远程会话（同样走卡片）、功能会话、群聊成员、组队卡片成员不算
+//（组队成员另起一个不带成员守卫的普通终端会话就绕开了守卫，AG 审查 4）。
 function isLocalCardSession(s) {
   return !!s && /^codeagent(?:-resume)?$/.test(s.kind || '') && s.codeagentRunMode === 'serve'
-    && !s.codeagentRemote && !s.codeagentLiteFeature && !s.featureAgent && !s.meetingId;
+    && !s.codeagentRemote && !s.codeagentLiteFeature && !s.featureAgent && !s.meetingId && !s.codeagentMemberCard && !s.hubTeamMember;
 }
 
 // 「改用终端模式新建」的建会话参数：同一工作目录、同一账号、同一思考强度；

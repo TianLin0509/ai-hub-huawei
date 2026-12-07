@@ -106,18 +106,23 @@ async function portOwner(port) {
   return Number.isFinite(pid) && pid > 0 ? pid : null;
 }
 
-function serveEnv(env, { configDirEnv, configDir }) {
+// keepHubIdentity：卡片成员专用的 serve（每成员一个，core/member-card-serve.js）保留本成员的 Hub 身份变量，
+// 工具里跑的 hub-team / hub 就像终端成员一样认人；共享 serve 照旧去掉，不让它冒充某个 Hub 会话（同 codeagent-model-probe.js）。
+function serveEnv(env, { configDirEnv, configDir, keepHubIdentity = false }) {
   const childEnv = { ...env };
   require('./codeagent-launch-env').applyAccountEnv(childEnv, { configDirEnv, configDir });
-  // 不让这个临时进程的 hook 冒充 Hub 会话（同 codeagent-model-probe.js）
   // 共享 serve 由第一个结构化会话的环境拉起，它的组队令牌也要清掉，否则同账号其他会话的命令都顶着它的令牌（2026-12-06）。
-  for (const key of Object.keys(childEnv)) if (/^CLAUDE_HUB_(?:SESSION_ID|PORT|TOKEN|TEAM_TOKEN|HOOK_AUTH|TEAM_AUTH)$|^CODEAGENT_HUB_/.test(key)) delete childEnv[key];
+  for (const key of Object.keys(childEnv)) {
+    if (/^CODEAGENT_HUB_/.test(key) || (!keepHubIdentity && /^CLAUDE_HUB_(?:SESSION_ID|PORT|TOKEN|TEAM_TOKEN|HOOK_AUTH|TEAM_AUTH)$/.test(key))) delete childEnv[key];
+  }
   return childEnv;
 }
 
-function spawnServe({ command, port, token, configDir, cwd, env }) {
+// settingsFile：启动时叠加的设置文件（--settings；serve 帮助里不列但认，真机 12-05 核实 permissions.deny 生效）。
+function spawnServe({ command, port, token, configDir, cwd, env, settingsFile = '' }) {
   const head = /^[A-Za-z0-9_.-]+$/.test(command) ? command : `"${path.normalize(String(command).replace(/"/g, ''))}"`;
-  const args = `serve --host 127.0.0.1 --port ${port} --token ${token} --config-dir "${String(configDir).replace(/"/g, '')}"`;
+  const extra = settingsFile ? ` --settings "${String(settingsFile).replace(/"/g, '')}"` : '';
+  const args = `serve --host 127.0.0.1 --port ${port} --token ${token} --config-dir "${String(configDir).replace(/"/g, '')}"${extra}`;
   // 走 cmd 的 call：codeagent.cmd / .bat 包装会设证书和代理（和手动敲 codeagent serve 一致）。windowsHide：不弹任何窗口。
   if (process.platform === 'win32') {
     return spawn('cmd.exe', ['/d', '/s', '/c', `"call ${head} ${args}"`], { cwd, env, windowsHide: true, windowsVerbatimArguments: true, stdio: 'ignore' });
@@ -211,7 +216,7 @@ async function runTempServe({ command, configDirEnv, configDir, cwd, env = proce
   const spawnedFrom = Date.now();
   try { proc = spawnImpl({ command, port, token, configDir, cwd: cwd || configDir, env: applyShadowHome(serveEnv(env, { configDirEnv, configDir }), shadow) }); }
   catch (error) { return { ok: false, error: `启动 CodeAgent serve 失败：${error.message}` }; }
-  if (proc.pid) activeServes.set(proc.pid, port);
+  if (proc.pid) activeServes.set(proc.pid, token);
   const jobKey = proc.pid ? jobQos().assign(`temp-serve:${proc.pid}`, proc.pid, { minStartMs: spawnedFrom - 1000, maxStartMs: Date.now() + 2000, layer: 'temp-serve' }) : '';
   if (jobKey) tempServeJobs.set(proc.pid, jobKey);
   let exited = false, exitCode = null, spawnError = '', readyMsSeen = false;
@@ -242,9 +247,7 @@ async function runTempServe({ command, configDirEnv, configDir, cwd, env = proce
       await killTree(proc.pid);
       await Promise.race([exitPromise, new Promise(r => setTimeout(r, 5000))]);
     }
-    const owner = await portOwner(port);
-    if (owner) await killTree(owner);
-    // 没确认它自己退出（或根本没就绪）：再按 token 兜底找一遍。
+    // 不按端口找占用者杀（端口可能已被别的进程复用，第三轮审查）：没确认它自己退出（或根本没就绪）时按本次启动的随机 token 找。
     if (!exited || !readyMsSeen) await killByToken(token).catch(() => []);
   }
 }
@@ -383,11 +386,13 @@ function serveEnabled(dataDir, env = process.env) {
 
 // Hub 退出时调用：不再起新的，并同步结束正在跑的（进程脱离父进程时再按端口结束）。同步是因为退出流程不会等异步的清理。
 // 先查端口占用者再杀：外层 cmd 一死，进程树就断了，只能靠端口找到真正的 serve。每步最多等 5 秒，超时的交给后台接着杀，退出最多卡十几秒。
-function killServeSync(pid, port, { exec = execFileSync, background = killInBackground, timeoutMs = 3000 } = {}) {
+// token：有就不按端口找占用者（端口可能已被复用，会误杀别的进程），改由后台按 token 精确补杀（第三轮审查）。
+function killServeSync(pid, port, { exec = execFileSync, background = killInBackground, timeoutMs = 3000, token = '', byToken = killByTokenInBackground } = {}) {
   const quiet = { windowsHide: true, timeout: timeoutMs, stdio: ['ignore', 'pipe', 'ignore'], encoding: 'utf8' };
   if (process.platform !== 'win32') { try { process.kill(pid, 'SIGKILL'); } catch { /* 已经退出 */ } return; }
+  // 有 token：不按端口反查占用者（端口可能已被复用），只结束自己的进程树，再由后台按 token 补杀；结束进程树同样放过 Office（终审 4）。
   let owner = null;
-  try {
+  if (!token) try {
     const line = exec('netstat', ['-ano', '-p', 'TCP'], quiet).split(/\r?\n/).find(l => new RegExp(`127\\.0\\.0\\.1:${port}\\s+\\S+\\s+LISTENING\\s+\\d+`, 'i').test(l));
     const found = line && Number(line.trim().split(/\s+/).pop());
     if (Number.isFinite(found) && found > 0 && found !== pid) owner = found;
@@ -401,6 +406,7 @@ function killServeSync(pid, port, { exec = execFileSync, background = killInBack
     try { exec('taskkill', ['/T', '/F', '/PID', String(target)], quiet); }
     catch (error) { if (error.code === 'ETIMEDOUT' || error.signal || pidAlive(target)) background(target); }
   }
+  if (token) byToken(token);
 }
 function shutdownTempServes({ killSync = killServeSync } = {}) {
   shuttingDown = true;
@@ -409,7 +415,7 @@ function shutdownTempServes({ killSync = killServeSync } = {}) {
   // 盒子尽力结束（异步）；Hub 进程退出时内核关掉句柄同样会结束盒里进程。同步结束照旧。
   for (const key of tempServeJobs.values()) jobQos().terminate(key).catch(() => null);
   tempServeJobs.clear();
-  for (const [pid, port] of running) killSync(pid, port);
+  for (const [pid, token] of running) killSync(pid, 0, { token });
   return running.length;
 }
 // 只给测试用：同一进程里还要继续测别的。

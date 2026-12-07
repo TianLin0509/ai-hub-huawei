@@ -180,6 +180,9 @@ function buildSessionResumeMeta(session, overrides = {}) {
     ccSessionId: session.ccSessionId || null,
     ...(session.codeagentRunMode ? { codeagentRunMode: session.codeagentRunMode } : {}),
     ...(session.codeagentLiteFeature === true ? { codeagentLiteFeature: true } : {}),
+    ...(session.codeagentMemberCard === true ? { codeagentMemberCard: true } : {}),
+    ...(session.memberReadOnly === true ? { memberReadOnly: true } : {}),
+    ...(session.memberMcpScope === 'full' ? { memberMcpScope: 'full' } : {}), ...(Array.isArray(session.memberMcpRoots) && session.memberMcpRoots.length ? { memberMcpRoots: session.memberMcpRoots.slice(0, 8).map(String) } : {}),
     // 远程会话（SSH 试点）重启 / 恢复：带上远程目标，仍走远程，不落本机。
     ...(session.codeagentRemote ? { codeagentRemote: session.codeagentRemote } : {}),
     ...(session.featureAgent ? { featureAgent: session.featureAgent, featureAgentChoice: session.featureAgentChoice || '' } : {}),

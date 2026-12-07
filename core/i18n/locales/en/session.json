@@ -631,6 +631,7 @@
   "会话工具：添加附件、引用会话、分支": "Session tools: add attachment, reference a session, branch",
   "会议所选": "Chosen for the meeting",
   "这场会议的理解引擎：{0}": "This meeting's understanding engine: {0}",
+  "· {0} 项没人授权，已超时": "· {0} timed out waiting for approval",
   "来自 {0}：{1}": "From {0}: {1}",
   "原文": "Original text",
   "思考过程": "Thinking",

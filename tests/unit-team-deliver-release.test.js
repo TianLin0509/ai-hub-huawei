@@ -378,3 +378,36 @@ test('a team saved by the previous version loads unchanged', async t => {
   assert.equal(h.member('m1').status, 'active', '没交付过的老成员不会被收工');
   assert.equal(h.suspends.length, 0);
 });
+
+test('a delivered, still-online member dismissed by the lead is recorded as lead-dismissed: still suspended, but cannot rejoin with --deliver or be recalled', async t => {
+  let answer = { ok: false, error: 'codeagent-not-settled' };
+  const h = harness(t, { suspend: () => answer });
+  await oneMember(h);
+  await deliverAndAck(h);
+  h.busy.add('member-1xx');
+  const r = await h.service.invoke('lead-0001', 'dismiss', { memberId: 'm1' });
+  assert.match(r.note, /休眠/);
+  assert.equal(h.member('m1').status, 'dismissed');
+  assert.equal(h.member('m1').dismissReason, 'lead', '负责人显式移出一律记 lead，不按成员状态改记 delivered');
+  assert.equal(h.member('m1').suspendPending, true, '还在忙：心跳重试休眠');
+  assert.equal(h.suspends.length, 1);
+  // 休眠还没成：成员会话还在，用 --deliver 也不能自己归队
+  await h.service.invoke('member-1xx', 'send', { to: 'lead', message: '再交一版', deliver: true });
+  await h.settle();
+  assert.equal(h.member('m1').status, 'dismissed', '--deliver 不能自己归队');
+  assert.equal(h.member('m1').dismissReason, 'lead');
+  await assert.rejects(h.service.invoke('lead-0001', 'send', { to: 'm1', message: '返工' }), /已被你让它离队/, '负责人也不能把它叫回');
+  h.busy.delete('member-1xx'); answer = { ok: true };
+  h.clock.t += MIN; h.service.watch();
+  assert.ok(h.member('m1').suspendedAt, '心跳重试后真休眠');
+  assert.equal(h.sessions.has('member-1xx'), false);
+});
+
+test('dismissing a member that has not delivered keeps the old behaviour (no suspension)', async t => {
+  const h = harness(t);
+  await oneMember(h);
+  const r = await h.service.invoke('lead-0001', 'dismiss', { memberId: 'm1' });
+  assert.match(r.note, /可以自己关闭/);
+  assert.equal(h.suspends.length, 0);
+  assert.equal(h.member('m1').suspendPending, undefined);
+});

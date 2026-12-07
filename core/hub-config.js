@@ -208,6 +208,8 @@ function getConfig() {
     // The selector has always written this key only on change. Old configs with no key use the new default.
     codeagentRunMode: require('./codeagent-run-mode').configuredRunMode(rawConfig.runtime?.codeagentRunMode),
     codeagentRunModeExplicit: require('./codeagent-run-mode').hasRunModePreference(rawConfig.runtime?.codeagentRunMode),
+    // 组队与群聊 CodeAgent 成员的运行方式：card（卡片，每成员一个专用 serve，默认）/ pty（终端，全局关停）。
+    memberRunMode: require('./codeagent-run-mode').normalizeMemberRunMode(rawConfig.runtime?.memberRunMode),
     cardRunModes: require('./card-run-mode').cardModesFrom(rawConfig.runtime?.cardRunModes),
     // CodeAgent-Lite 体验补齐的退路开关（core/codeagent-lite-parity.js）：runtime.liteParity.<开关> = false 退回旧行为。
     liteParity: require('./codeagent-lite-parity').normalizeLiteParity(rawConfig.runtime?.liteParity),

@@ -24,10 +24,14 @@ const READY_TIMEOUT_MS = 45_000;
 const JOB_END_WAIT_MS = 3000;
 
 class ServeHost extends EventEmitter {
-  constructor({ command, configDir, configDirEnv, cwd, env, spawnImpl, idleCloseMs = IDLE_CLOSE_MS, readyTimeoutMs = READY_TIMEOUT_MS, jobQos = defaultJobQos }) {
+  // key：登记名（共享 serve 按账号配置目录；卡片成员专用 serve 按会话，core/member-card-serve.js）。
+  // settingsFile / keepHubIdentity：卡片成员专用 serve 的叠加设置与身份变量（core/codeagent-serve.js）。
+  constructor({ command, configDir, configDirEnv, cwd, env, spawnImpl, idleCloseMs = IDLE_CLOSE_MS, readyTimeoutMs = READY_TIMEOUT_MS, jobQos = defaultJobQos,
+    key = '', settingsFile = '', keepHubIdentity = false }) {
     super();
     this.setMaxListeners(0);
-    Object.assign(this, { command, configDir, configDirEnv, cwd, env, spawnImpl, idleCloseMs, readyTimeoutMs, jobQos });
+    Object.assign(this, { command, configDir, configDirEnv, cwd, env, spawnImpl, idleCloseMs, readyTimeoutMs, jobQos, settingsFile, keepHubIdentity });
+    this.key = key || hostKey(configDir);
     this.jobKey = '';
     this.lastActivityAt = Date.now();
     this.refs = 0;
@@ -55,12 +59,12 @@ class ServeHost extends EventEmitter {
     fs.mkdirSync(cwd, { recursive: true });
     const spawnServe = this.spawnImpl || serve.spawnServe;
     const spawnedFrom = Date.now();
-    const proc = spawnServe({ command: this.command, port, token, configDir: this.configDir, cwd,
-      env: serve.serveEnv(this.env || process.env, { configDirEnv: this.configDirEnv, configDir: this.configDir }) });
+    const proc = spawnServe({ command: this.command, port, token, configDir: this.configDir, cwd, ...(this.settingsFile ? { settingsFile: this.settingsFile } : {}),
+      env: serve.serveEnv(this.env || process.env, { configDirEnv: this.configDirEnv, configDir: this.configDir, keepHubIdentity: this.keepHubIdentity }) });
     let exited = false, spawnError = '';
     proc.once('error', error => { exited = true; spawnError = error?.message || String(error); });
     // 出生时间窗：spawn 前 1 秒到 spawn 返回后 2 秒，号码被复用的别的进程不会被认成它。
-    const jobKey = proc.pid ? (this._qos()?.assign(`serve:${hostKey(this.configDir)}`, proc.pid,
+    const jobKey = proc.pid ? (this._qos()?.assign(`serve:${this.key}`, proc.pid,
       { minStartMs: spawnedFrom - 1000, maxStartMs: Date.now() + 2000, layer: 'serve' }) || '') : '';
     if (jobKey) this.jobKey = jobKey;
     proc.once('exit', () => {
@@ -112,13 +116,13 @@ class ServeHost extends EventEmitter {
     this.idleTimer = setTimeout(() => { if (!this.refs) this.stop('idle-close').catch(() => {}); }, this.idleCloseMs);
     this.idleTimer.unref?.();
   }
-  // 故障恢复时用：只结束自己这个进程树，按记录的 pid 和端口找，不按命令行匹配。
+  // 故障恢复时用：只结束自己这个进程树（按记录的 pid）和带本次随机 token 的进程；不按端口找占用者（端口可能被复用，第三轮审查）。
   async restart() {
     if (this.proc) logLifecycle('serve-stopped', this, { reason: 'restart' });
     const proc = this.proc, port = this.port, token = this.token;
     this.proc = null;
     await this._endJob(this.jobKey, JOB_END_WAIT_MS);
-    if (proc) { await serve.killTree(proc.pid); const owner = await serve.portOwner(port); if (owner) await serve.killTree(owner); }
+    if (proc) await serve.killTree(proc.pid);
     if (proc && token) await serve.killByToken(token).catch(() => []);
     return this.ensure();
   }
@@ -126,15 +130,13 @@ class ServeHost extends EventEmitter {
     if (!this.stopped && this.proc) logLifecycle('serve-stopped', this, { reason });
     this.stopped = true;
     clearTimeout(this.idleTimer);
-    hosts.delete(hostKey(this.configDir));
+    if (hosts.get(this.key) === this) hosts.delete(this.key);
     const proc = this.proc, port = this.port, token = this.token;
     this.proc = null;
     await this._endJob(this.jobKey, JOB_END_WAIT_MS);
     if (!proc) return;
     await serve.killTree(proc.pid);
-    const owner = await serve.portOwner(port);
-    if (owner) await serve.killTree(owner);
-    // 外层 cmd 已断开时进程树和端口都可能落空：再按本次启动的随机 token 精确补一刀，不碰别的实例的 serve。
+    // 外层 cmd 已断开时进程树可能落空：按本次启动的随机 token 精确补一刀，不碰别的实例的 serve。
     if (token) await serve.killByToken(token).catch(() => []);
   }
   stopSync() {
@@ -145,8 +147,8 @@ class ServeHost extends EventEmitter {
     this.proc = null;
     // 盒子尽力结束（异步，Hub 退出时内核关句柄同样会结束），同步结束照旧兜底。
     void this._endJob();
-    if (proc) serve.killServeSync(proc.pid, port);
-    // 退出路径不能等：后台按 token 再查一次，进程树和端口都没找到时由它收尾。
+    // 退出路径不能等：进程树同步结束，后台按 token 再查一次收尾（不按端口找占用者）。
+    if (proc) serve.killServeSync(proc.pid, port, token ? { token, byToken: () => false } : {});
     if (proc && token) serve.killByTokenInBackground(token);
   }
 }
@@ -157,7 +159,15 @@ const hostKey = configDir => path.resolve(String(configDir || '')).toLowerCase()
 function acquireHost(options) {
   const key = hostKey(options.configDir);
   let host = hosts.get(key);
-  if (!host || host.stopped) { host = new ServeHost(options); hosts.set(key, host); }
+  if (!host || host.stopped) { host = new ServeHost({ ...options, key }); hosts.set(key, host); }
+  host.retain();
+  return host;
+}
+// 卡片成员专用 serve（每成员一个，core/member-card-serve.js）：按会话登记，不和共享 serve 混用；最后一个使用者放手即关（不留空闲期）。
+function acquireMemberHost(sid, options) {
+  const key = 'member:' + String(sid);
+  let host = hosts.get(key);
+  if (!host || host.stopped) { host = new ServeHost({ idleCloseMs: 0, ...options, key }); hosts.set(key, host); }
   host.retain();
   return host;
 }
@@ -176,7 +186,7 @@ function livePids() {
 
 // 低开销模式 EcoQoS 判断用的只读元数据。
 function listHosts() {
-  return [...hosts.values()].map(host => ({ key: hostKey(host.configDir), configDir: host.configDir, pid: host.pid, jobKey: host.jobKey,
+  return [...hosts.values()].map(host => ({ key: host.key, configDir: host.configDir, pid: host.pid, jobKey: host.jobKey,
     refs: host.refs, running: host.running, stopped: host.stopped, lastActivityAt: host.lastActivityAt, host }));
 }
 
@@ -187,4 +197,4 @@ function shutdownHosts() {
   return running.length;
 }
 
-module.exports = { ServeHost, acquireHost, runningHost, livePids, listHosts, hostKey, shutdownHosts, setLifecycleLog, IDLE_CLOSE_MS };
+module.exports = { ServeHost, acquireHost, acquireMemberHost, runningHost, livePids, listHosts, hostKey, shutdownHosts, setLifecycleLog, IDLE_CLOSE_MS };

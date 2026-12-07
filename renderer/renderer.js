@@ -10872,6 +10872,23 @@ function handleSessionNotice(_event, payload = {}) {
     if (notice && payload.action && !notice.dataset.action) {
       notice.dataset.action = payload.action;
       if (payload.action === 'codeagent-login') notices.appendCodeAgentLoginButton(document, notice.children[0], ipcRenderer);
+      else if (payload.action === 'member-card-switch') {
+        // 卡片成员改回终端被挡住：重试（再请后台停下、确认后切换）/ 强制切换（不等确认，按中断收尾这一轮后切换）。
+        const run = force => async () => {
+          const result = await ipcRenderer.invoke('member-card:switch', { sessionId: payload.sessionId, force });
+          if (!result || result.ok === false) throw new Error((result && result.message) || '没切换成功');
+          notice.remove?.();
+        };
+        notices.appendActionButton(document, notice.children[0], '重试', run(false));
+        notices.appendActionButton(document, notice.children[0], '强制切换', run(true));
+      }
+      else if (payload.action === 'memory-suspend-idle') notices.appendActionButton(document, notice.children[0], '休眠闲着的会话', async () => {
+        // 卡片成员启动时内存紧张（core/session-manager.js）：复用内存条的一键休眠。
+        const result = await ipcRenderer.invoke('memory-pressure:suspend-idle');
+        if (!result || result.ok === false) throw new Error((result && result.error) || '没休眠成功');
+        notice.remove?.();
+        showToast(result.requested ? `已休眠 ${result.requested} 个闲着的会话` : '现在没有可以休眠的闲置会话', 'info');
+      });
       else if (payload.action === 'open-backstage') notices.appendActionButton(document, notice.children[0], '打开后台', async () => {
         if (!sessions.has(payload.sessionId)) throw new Error('会话已关闭');
         await selectSession(payload.sessionId, { splitBypass: true });
@@ -10908,6 +10925,9 @@ function ptyPermissionText(toolName, toolInput) {
   if (!toolName) return '';
   let input = toolInput;
   if (typeof input === 'string') { try { input = JSON.parse(input); } catch { input = { command: input }; } }
+  // 调用技能（Skill）时写明是哪个技能，免得只看到「等待授权：Skill」不知道在批什么。
+  const skill = /^skill$/i.test(String(toolName)) && input ? String(input.skill || input.name || input.command || '').trim() : '';
+  if (skill) return `等待授权：使用技能「${skill.slice(0, 80)}」`;
   const target = input && (input.command || input.cmd || input.file_path || input.path || input.url || input.pattern);
   const detail = Array.isArray(target) ? target.join(' ') : String(target || '').trim();
   return `等待授权：${toolName}` + (detail ? '\n' + (detail.length > 400 ? detail.slice(0, 398) + '…' : detail) : '');
@@ -12945,6 +12965,9 @@ function persistWorkscene(flush = false, forceFull = false) {
         ...(s.codeagentRemote ? { codeagentRemote: s.codeagentRemote } : {}),
         // 功能选了 CodeAgent-Lite 的后台会话：Lite 标记与功能选型随会话落盘，重启后仍走共享 serve、不被当成选型已变。
         ...(s.codeagentLiteFeature === true ? { codeagentLiteFeature: true } : {}),
+        ...(s.codeagentMemberCard === true ? { codeagentMemberCard: true } : {}),
+        ...(s.memberReadOnly === true ? { memberReadOnly: true } : {}),
+        ...(s.memberMcpScope === 'full' ? { memberMcpScope: 'full' } : {}), ...(Array.isArray(s.memberMcpRoots) && s.memberMcpRoots.length ? { memberMcpRoots: s.memberMcpRoots.slice(0, 8).map(String) } : {}),
         ...(s.channelPrimary === 'structured' ? { channelPrimary: 'structured', channel: s.channel || null, channelFence: s.channelFence || null, ...(s.channelManual === true ? { channelManual: true } : {}) } : {}),
         ...(s.featureAgent ? { featureAgent: s.featureAgent, featureAgentChoice: s.featureAgentChoice || '' } : {}),
         ...(s.codeagentPoolAccount ? { codeagentPoolAccount: s.codeagentPoolAccount, codeagentPoolLabel: s.codeagentPoolLabel || '' } : {}),
@@ -13553,6 +13576,9 @@ sessionImmersive = require('./session-immersive').createSessionImmersiveControll
         ...(meta.codeagentRunMode ? { codeagentRunMode: meta.codeagentRunMode } : {}),
         ...(meta.codeagentRemote ? { codeagentRemote: meta.codeagentRemote } : {}),
         ...(meta.codeagentLiteFeature === true ? { codeagentLiteFeature: true } : {}),
+        ...(meta.codeagentMemberCard === true ? { codeagentMemberCard: true } : {}),
+        ...(meta.memberReadOnly === true ? { memberReadOnly: true } : {}),
+        ...(meta.memberMcpScope === 'full' ? { memberMcpScope: 'full' } : {}), ...(Array.isArray(meta.memberMcpRoots) && meta.memberMcpRoots.length ? { memberMcpRoots: meta.memberMcpRoots.slice(0, 8).map(String) } : {}),
         ...(meta.channelPrimary === 'structured' ? { channelPrimary: 'structured', channel: meta.channel || null, channelFence: meta.channelFence || null, ...(meta.channelManual === true ? { channelManual: true } : {}) } : {}),
         ...(meta.featureAgent ? { featureAgent: meta.featureAgent, featureAgentChoice: meta.featureAgentChoice || '' } : {}),
         ...(meta.codeagentPoolAccount ? { codeagentPoolAccount: meta.codeagentPoolAccount, codeagentPoolLabel: meta.codeagentPoolLabel || '' } : {}),

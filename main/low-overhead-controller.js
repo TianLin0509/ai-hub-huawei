@@ -176,7 +176,8 @@ function createLowOverheadController(options = {}) {
     let hosts = [];
     try { hosts = listServeHosts() || []; } catch { hosts = []; }
     const key = require('../core/codeagent-serve-host').hostKey(configDir);
-    return hosts.filter(h => h.key === key && h.jobKey).some(h => q.wake(h.jobKey));
+    // 同一账号的共享 serve 与各卡片成员 serve 一起唤醒。
+    return hosts.filter(h => (h.configDir ? require('../core/codeagent-serve-host').hostKey(h.configDir) : h.key) === key && h.jobKey).some(h => q.wake(h.jobKey));
   }
   function wakeSearch() { const q = qos(); return !!q && q.wakePid(SEARCH_ECO_KEY); }
   function restoreAllEco() {

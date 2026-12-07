@@ -213,3 +213,37 @@ test('HUB-H: the data dir state folders (team roster, account pool, launch setti
   for (const sub of ['transcripts/a.md', 'orchestration/x.md', 'task-docs/t.md', 'logs/x.log', 'diagnostics/d.json'])
     await expectAllow({ toolName: 'Write', toolInput: { file_path: `${root}/${sub}` } });
 });
+
+test('8.3 短名：路径先展开成真实长路径再比——短名写 Hub 数据目录、读网关密钥照拦；短名指向任务目录内照常放行；普通路径不受影响', async t => {
+  const rules = require('../core/member-guard-rules');
+  // 模拟文件系统：AI-HUB~1 = .ai-hub-community，WORK~1 = Work，20261~1 = 20261123-组队任务，DOCUME~1 = Documents。
+  const alias = [[/^c:\\users\\you\\ai-hub~1/i, 'C:\\Users\\you\\.ai-hub-community'], [/^d:\\work~1\\20261~1/i, 'D:\\Work\\20261123-组队任务'],
+    [/^d:\\work~1/i, 'D:\\Work'], [/^c:\\users\\you\\docume~1/i, 'C:\\Users\\you\\Documents']];
+  const existing = ['c:\\users\\you', 'c:\\users\\you\\.ai-hub-community', 'd:\\work', 'd:\\work\\20261123-组队任务', 'c:\\users\\you\\documents'];
+  const calls = [];
+  rules._setFsForTest({ realpathSync: { native: p => {
+    calls.push(p);
+    let v = String(p);
+    for (const [re, to] of alias) if (re.test(v)) { v = v.replace(re, to); break; }
+    if (!existing.includes(v.toLowerCase())) { const e = new Error('ENOENT'); e.code = 'ENOENT'; throw e; }
+    return v;
+  } } });
+  t.after(() => rules._setFsForTest(null));
+  await expectBlock({ toolName: 'Write', toolInput: { file_path: 'C:\\Users\\you\\AI-HUB~1\\config.json', content: '{}' } }, 'data');
+  await expectBlock('echo {} > C:/Users/you/AI-HUB~1/team/x.json', 'data');
+  await expectBlock(String.raw`type C:\Users\you\AI-HUB~1\API-GA~1\GATEWA~1.JSO`, 'api');
+  // 受保护前缀本身是短名，目标写长名：同样比得上。
+  await expectBlock({ toolName: 'Write', toolInput: { file_path: 'C:\\Users\\you\\.ai-hub-community\\config.json' } }, 'data', ctx({ hubDataDir: 'C:\\Users\\you\\AI-HUB~1' }));
+  // 删任务目录之外（短名写法）照拦；短名其实指向任务目录内的照常放行。
+  await expectBlock('rm -rf C:/Users/you/DOCUME~1/notes', 'del');
+  await expectAllow('rm -rf D:/WORK~1/20261~1/build');
+  // 普通路径不查文件系统（不多一次 I/O），HEAD~1 这类不是路径的也不查。
+  calls.length = 0;
+  await expectAllow('rm -rf build && git log --oneline HEAD~1 -3');
+  assert.deepStrictEqual(calls, [], '命令行里没有写目标、没有短名段时不查文件系统');
+  // 写目标要解真实路径（防 junction 指向 Hub 数据目录，AG P1-2），同一路径 1 分钟内走缓存。
+  await expectAllow({ toolName: 'Write', toolInput: { file_path: 'D:\\Work\\20261123-组队任务\\a.txt' } });
+  const n = calls.length;
+  await expectAllow({ toolName: 'Write', toolInput: { file_path: 'D:\\Work\\20261123-组队任务\\a.txt' } });
+  assert.equal(calls.length, n, '同一写目标走缓存');
+});

@@ -644,8 +644,15 @@ function createTeamService(deps) {
       if (cwd && !fs.existsSync(cwd)) throw Error(`第 ${i + 1} 人的工作目录不存在：${cwd}`);
       const access = raw?.access == null || raw.access === '' ? 'write' : String(raw.access).trim().toLowerCase();
       if (access !== 'read' && access !== 'write') throw Error(`第 ${i + 1} 人的 access 只能写 read 或 write`);
+      // 单个成员显式指定运行方式（card 卡片 / pty 终端），覆盖设置里的 runtime.memberRunMode（core/codeagent-run-mode.js memberCardOpts）。
+      const runMode = raw?.runMode == null || raw.runMode === '' ? '' : String(raw.runMode).trim().toLowerCase();
+      if (runMode && runMode !== 'card' && runMode !== 'pty') throw Error(`第 ${i + 1} 人的 runMode 只能写 card 或 pty`);
+      // 卡片成员默认只带与工作目录相关的 MCP 加 read-KIA；要完整用户 MCP 时写 "mcp": "full"（core/member-card-serve.js）。
+      const mcp = raw?.mcp == null || raw.mcp === '' ? '' : String(raw.mcp).trim().toLowerCase();
+      if (mcp && mcp !== 'full') throw Error(`第 ${i + 1} 人的 mcp 只能写 full`);
       return { role, task, kind, account, cwd, title: String(raw?.title || role).trim().slice(0, 40), model,
-        ...(raw?.fresh === true ? { fresh: true } : {}), ...(raw?.worktree === false ? { worktree: false } : {}), ...(access === 'read' ? { access } : {}) };
+        ...(raw?.fresh === true ? { fresh: true } : {}), ...(raw?.worktree === false ? { worktree: false } : {}), ...(access === 'read' ? { access } : {}),
+        ...(runMode ? { runMode } : {}), ...(mcp ? { mcp } : {}) };
     }) };
   }
   function memberPlanKey(spec, callerSid) {
@@ -819,6 +826,11 @@ function createTeamService(deps) {
         const codeagent = spec.kind === 'codeagent';
         const opts = { cwd: worktree?.path || baseCwd, title: spec.title, workspaceLabel: spec.title, openInBackground: true, hubTeamMember: true, memberGuard: true,
           ...(!codeagent ? {} : spec.account === PERSONAL_ACCOUNT_ID ? { codeagentAccount: 'personal' } : { codeagentAccount: 'pool', codeagentPoolPick: spec.account }),
+          // CodeAgent 成员走卡片还是终端：runtime.memberRunMode 与计划里的 runMode（core/codeagent-run-mode.js memberCardOpts）。
+          ...require('../../core/codeagent-run-mode').memberCardOpts(spec.kind, getConfig() || {}, { explicit: spec.runMode }),
+          ...(spec.mcp === 'full' ? { memberMcpScope: 'full' } : {}),
+          // 成员开在 worktree 里时，原仓库按目录登记的 MCP 一并算「相关」（卡片成员只带相关 MCP，core/member-card-serve.js）。
+          ...(worktree?.path && baseCwd && worktree.path !== baseCwd ? { memberMcpRoots: [baseCwd] } : {}),
           modelCreationContext: `负责人 ${lead?.title || leadSid} / 新成员 ${spec.title || spec.role}` };
         if (spec.model) { opts.model = spec.model; if (codeagent) opts.codeagentModelPick = true; }
         let session;
@@ -1108,7 +1120,7 @@ function createTeamService(deps) {
       if (teamOfMember(rec.sid) || teamOfLead(rec.sid)) throw Error(`${toId} 的会话离队后已加入别的团队或成了负责人，不能叫回；需要人手请重新提交计划`);
       if (occupiedSlots(team) >= MAX_MEMBERS) throw Error(`每位负责人最多 ${MAX_MEMBERS} 名成员，先让用不上的成员离队再叫回 ${toId}`);
       rec.status = 'active'; rec.recalledAt = now();
-      for (const key of ['dismissedAt', 'dismissReason', 'suspendPending', 'suspendError', 'suspendedAt']) delete rec[key];
+      for (const key of ['dismissedAt', 'dismissReason', 'suspendPending', 'suspendError', 'suspendDetail', 'suspendedAt']) delete rec[key];
     }
     const target = memberById(team, toId);
     if (!target || target.memberId === caller.memberId) throw Error('to 写本队另一位成员编号（负责人是 lead，成员是 m1、m2…）');
@@ -1564,9 +1576,10 @@ function createTeamService(deps) {
       result = sessionManager.suspendSession(m.sid, { reason: m.dismissReason === 'delivered' ? 'team-delivered' : 'team-dismissed',
         excludeFocused: true, excludePinned: true, requireSettledCodeAgent: true, minIdleMs: RELEASE_AFTER_ACK_MS });
     } catch (error) { logger.warn?.('[team] 离队休眠失败', m.sid, error.message); return false; }
-    if (result?.ok) { delete m.suspendPending; delete m.suspendError; m.suspendedAt = now(); save(team); return true; }
+    if (result?.ok) { delete m.suspendPending; delete m.suspendError; delete m.suspendDetail; m.suspendedAt = now(); save(team); return true; }
     const error = result?.error || 'unknown';
     m.suspendError = error;
+    m.suspendDetail = String(result?.message || '').slice(0, 160);
     if (!SUSPEND_RETRY_ERRORS.includes(error)) delete m.suspendPending;
     save(team);
     return false;
@@ -1783,6 +1796,8 @@ function createTeamService(deps) {
     const last = lastOutputAt(sid);
     return { source: 'Hub 会话登记值，未独立核验 CLI 实际生效配置',
       account: s.codeagentPoolAccount || null, model: s.currentModel?.id || s.model || null,
+      // 运行方式：card = 卡片（每成员一个 serve），pty = 终端。负责人据此判断能不能叫它去终端里看。
+      mode: s.codeagentRunMode === 'serve' ? 'card' : 'pty',
       cwd: s.cwd || null, lastOutputMinAgo: last ? Math.max(0, Math.floor((now() - last) / 60000)) : null };
   }
   async function restart(callerSid, args) {
@@ -1804,9 +1819,18 @@ function createTeamService(deps) {
     // 交付后已被 Hub 收工的成员也能再「让它离队」：升级成负责人移出，之后它不能再凭 --deliver 自己归队、也不会被叫回。
     const m = memberById(team, id) || (team.members || []).find(x => x.memberId === id && x.status === 'dismissed' && x.dismissReason === 'delivered');
     if (!m || m.memberId === LEAD) throw Error('memberId 写成员编号');
+    // 负责人显式移出一律记 'lead'（不管是否已交付、是否在线）：之后不能凭 --deliver 自己归队、不能被叫回。
+    // 只有 Hub 在交付后自动收工才记 'delivered'——按调用来源区分，不按成员当前状态区分。
+    // 已交付且仍在线的成员顺带休眠（还在忙的由心跳重试），免得一直开着占内存（真机 12-05 一句话组队 5 次里 2 次）。
+    const sleepAfter = antiStall() && m.status === 'active' && !!m.deliveredAt;
     m.status = 'dismissed'; m.dismissedAt = now(); m.dismissReason = 'lead';
+    if (sleepAfter) m.suspendPending = true;
     team.grants = team.grants.filter(g => !g.split(':').includes(m.memberId));
     save(team);
+    if (sleepAfter) {
+      suspendDismissed(team, m);
+      return { ok: true, note: `已离队：它已交付，Hub 让它休眠（会话保留在侧栏）；不再收发团队消息，需要返工请重新提交计划，${approver}也可以自己关闭会话。` };
+    }
     return { ok: true, note: `已离队：不再收发团队消息，会话本身保留在侧栏，${approver}可以自己关闭。` };
   }
 

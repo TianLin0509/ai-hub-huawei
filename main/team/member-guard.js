@@ -49,7 +49,7 @@ function defaultWorkRoots() {
 
 function createMemberGuard({ getTeamService, getSession, hubDataDir, isolated = false, logger = console, getConfig = () => ({}),
   now = () => Date.now(), branchOf = gitBranch, birthOf = dirBirth, env = process.env, workRoots = defaultWorkRoots,
-  refExists = gitRefExists, programDirs = [HUB_PROGRAM_DIR] } = {}) {
+  refExists = gitRefExists, programDirs = [HUB_PROGRAM_DIR], getMeeting = () => null } = {}) {
   const lastBlocked = new Map(); // sid -> { fingerprint, category, label, reason, command, at }
   const passes = new Map();      // sid -> { fingerprint, until }
   const scopes = new Map();      // sid -> { lead, cats: Map(category -> until) }：绑定开放行的负责人，换队后作废（审查 m68 P2-2）
@@ -90,7 +90,12 @@ function createMemberGuard({ getTeamService, getSession, hubDataDir, isolated = 
     try {
       const service = getTeamService && getTeamService();
       const found = service?.teamOfMember?.(sessionId);
-      if (!found || !found.member) return { decision: 'allow' };
+      if (!found || !found.member) {
+        // 群聊卡片成员改回终端后：hook 照样问到这里，按同一份只读白名单判（core/workspace-guard.js isMember 认 memberReadOnly）。
+        const info = sessionInfo(sessionId);
+        if (info?.memberReadOnly === true && info.meetingId && !isDevMeeting(info.meetingId)) return readOnlyMeetingVerdict({ sessionId, toolName, toolInput, cwd, meetingId: info.meetingId });
+        return { decision: 'allow' };
+      }
       const { team, member } = found;
       const session = getSession?.(sessionId);
       const sessionCwd = session?.info?.cwd || session?.cwd || '';
@@ -100,7 +105,7 @@ function createMemberGuard({ getTeamService, getSession, hubDataDir, isolated = 
         cwd: cwd || sessionCwd, access: member.access === 'read' ? 'read' : 'write', env,
         allowRoots: uniq([sessionCwd, cwd, member.cwd, member.worktree?.path, ...tempRoots]), tempRoots,
         workRoots: uniq(typeof workRoots === 'function' ? workRoots() : workRoots || []), joinedAt: Number(member.joinedAt) || 0,
-        hubDataDir: dataDirs, hubProgramDir: [], protectedPids, protectedBranches: protectedBranches(), branchOf, dirBirth: birthOf,
+        hubDataDir: dataDirs, hubProgramDir: [], protectedPids, protectedBranches: protectedBranches(), branchOf, dirBirth: birthOf, sessionId,
         // refExists / scopeProtectedDirs 只影响「能不能范围放行」的判定：没开放行时也要算，给负责人的拦截提示才知道该不该建议 --scope。
         refExists, scopeProtectedDirs: uniq(programDirs || []),
         ...(scopeSet ? { scopes: scopeSet, onScopePass: list => { scopedHits = list; } } : {}),
@@ -185,7 +190,91 @@ function createMemberGuard({ getTeamService, getSession, hubDataDir, isolated = 
       ...(lastOutside ? { note: `最近被拦的那一条不在范围内（${last.reason}），需不带 --scope 逐条放行` } : {}) };
   }
 
-  return { check, pass, _state: { lastBlocked, passes, scopes } };
+
+  // 卡片成员（组队、群聊的 CodeAgent 成员，每人一个 serve，core/member-card-serve.js）：serve 的权限请求在 Hub 进程内问这里。
+  //   组队成员 → 与终端 hook 同一套判定（check）；
+  //   群聊成员 → 只读：只能写本群聊的任务目录（回答文件在 <数据目录>/task-docs/<群聊号>/）与临时目录；开发类群聊（dev）按写成员判，
+  //              拦下只回原因给成员（群聊没有负责人可叫醒）；
+  //   audit=true（安全网：受守卫的工具没经过权限请求就执行了）→ 只判不记被拦、不消耗放行；该拦的叫醒负责人说明守卫失效。
+  // 群聊只读成员（卡片成员 memberReadOnly，改回终端后经 hook 同样问到这里）：只放行只读工具与本群聊回答目录的写入
+  // （core/member-card-gate.js meetingReadOnly 白名单）；开发类群聊按写成员的规则判。返回 null 表示放行。
+  function meetingAnswerRoots(meetingId) {
+    if (!hubDataDir || !/^[A-Za-z0-9_-]{1,255}$/.test(String(meetingId || ''))) return [];
+    const roots = [path.join(hubDataDir, 'task-docs', String(meetingId))];
+    try { roots.push(require('../../core/delivery-workflow').directory(hubDataDir, String(meetingId))); } catch { /* 没有交付流程目录 */ }
+    return uniq(roots);
+  }
+  function readOnlyMeetingVerdict({ sessionId, toolName, toolInput, cwd, meetingId }) {
+    const info = sessionInfo(sessionId);
+    const reason = require('../../core/member-card-gate').meetingReadOnly({ toolName, toolInput: toolInput || {}, cwd: cwd || info?.cwd || '',
+      answerRoots: meetingAnswerRoots(meetingId || info?.meetingId) });
+    if (!reason) return { decision: 'allow' };
+    log({ event: 'readonly-blocked', member: `群聊成员 ${String(sessionId).slice(0, 8)}`, sid: sessionId, meetingId, reason, command: String(toolInput?.command || toolInput?.file_path || '').slice(0, 300) });
+    return { decision: 'deny', reason: `已拦截：你是群聊只读成员——${reason}。请只读代码、跑查看类命令，把结论写进回答。` };
+  }
+  // Hub 的 getSession 给的是平铺的会话资料（cwd、meetingId 直接在顶层）；也兼容带 .info 的内部条目。
+  function sessionInfo(sessionId) {
+    const s = getSession?.(sessionId);
+    return s ? (s.info && typeof s.info === 'object' ? s.info : s) : null;
+  }
+  function isDevMeeting(meetingId) {
+    try { const meeting = getMeeting(meetingId); return !!meeting && (meeting.mode === 'dev' || meeting.scene === 'dev'); } catch { return false; }
+  }
+
+  async function checkCard({ sessionId, toolName, toolInput, cwd, meetingId = null, readOnly = false, audit = false } = {}) {
+    try {
+      const service = getTeamService && getTeamService();
+      // 组队服务都拿不到（还没起来或出错）：组队卡片成员没法判定，按出错拒并改回终端（AG P1-1②）。群聊成员不靠组队服务。
+      if (!service && !meetingId) return { decision: 'deny', reason: '组队服务暂时不可用，这一步先不放行；这名成员会改用终端方式继续。', guardError: true };
+      const found = service?.teamOfMember?.(sessionId);
+      if (!found?.member && meetingId && readOnly && !isDevMeeting(meetingId)) return readOnlyMeetingVerdict({ sessionId, toolName, toolInput, cwd, meetingId });
+      if (found?.member && !audit) {
+        // 卡片方式下判定出错一律拒（终端方式那条 hook 出错放行，是因为误拦一次的代价大；卡片没有 hook 兜底，见 P1-1）。
+        const verdict = await check({ sessionId, toolName, toolInput, cwd });
+        if (verdict?.error) return { decision: 'deny', reason: '守卫判定出错，这一步先不放行；这名成员会改用终端方式继续（终端方式有守卫）。', guardError: true, error: verdict.error };
+        return verdict;
+      }
+      const session = getSession?.(sessionId);
+      const sessionCwd = session?.info?.cwd || session?.cwd || '';
+      let access = 'write', extraRoots = [];
+      if (!found?.member) {
+        // 卡片成员却查不到名册（离队时没休眠成、名册已删）：按出错拒绝并改回终端，与「出错一律拒」同口径（m69 审查 P2-4）。
+        if (!meetingId) return { decision: 'deny', reason: '名册里查不到这名卡片成员（可能已离队），这一步先不放行；这名成员会改用终端方式继续。', guardError: true };
+        const meeting = (() => { try { return getMeeting(meetingId); } catch { return null; } })();
+        const dev = meeting && (meeting.mode === 'dev' || meeting.scene === 'dev');
+        access = dev ? 'write' : 'read';
+        if (hubDataDir && /^[A-Za-z0-9_-]{1,255}$/.test(String(meetingId))) extraRoots = [path.join(hubDataDir, 'task-docs', String(meetingId))];
+      } else access = found.member.access === 'read' ? 'read' : 'write';
+      const hit = await classify({ toolName, toolInput }, {
+        cwd: cwd || sessionCwd, access, env, allowRoots: uniq([sessionCwd, cwd, found?.member?.cwd, found?.member?.worktree?.path, ...extraRoots, ...tempRoots]),
+        tempRoots: uniq([...tempRoots, ...extraRoots]), workRoots: uniq(typeof workRoots === 'function' ? workRoots() : workRoots || []),
+        joinedAt: Number(found?.member?.joinedAt) || 0, hubDataDir: dataDirs, hubProgramDir: [], protectedPids, protectedBranches: protectedBranches(), branchOf, dirBirth: birthOf,
+        sessionId,
+      });
+      if (!hit) return { decision: 'allow' };
+      const who = found?.member ? found.member.memberId : `群聊成员 ${String(sessionId).slice(0, 8)}`;
+      log({ event: audit ? 'card-bypass' : 'card-blocked', member: who, sid: sessionId, meetingId, category: hit.category, reason: hit.reason, command: hit.command });
+      if (audit && found?.member) {
+        try {
+          service.notifyLead?.(found.team.leadSid, `【守卫失效】${found.member.memberId}（${found.member.title || found.member.role || ''}）卡片方式下有一步操作没经过守卫就执行了：${hit.label}。
+原因：${hit.reason}
+命令：${hit.command}
+` +
+            '这一步已执行、撤不回，请核对影响；该成员已自动改用终端方式继续（终端方式有守卫）。', { wake: true });
+        } catch (error) { logger.warn?.('[member-guard] 通知负责人失败', error.message); }
+      }
+      if (hit.category === 'read' || !found?.member) {
+        return { decision: 'deny', reason: `已拦截：你是只读成员，不能写文件或改仓库——${hit.reason}。请只读代码、跑只读检查，把结论写进回答。` };
+      }
+      return { decision: 'deny', reason: `已拦截：${hit.label}——${hit.reason}` };
+    } catch (error) {
+      // 卡片方式下出错一律拒，并由卡片改回终端（P1-1：组队服务、群聊信息一直读不出来时不能逐步放行）。
+      logger.warn?.('[member-guard] 卡片判定出错，拒绝', error && error.message);
+      return { decision: 'deny', reason: '守卫判定出错，这一步先不放行；这名成员会改用终端方式继续（终端方式有守卫）。', guardError: true, error: String(error && error.message || error) };
+    }
+  }
+
+  return { check, checkCard, pass, meetingAnswerRoots, _state: { lastBlocked, passes, scopes } };
 }
 
 // 会话是否按组队成员启动（决定叠加文件里要不要挂成员守卫）：新建时 opts.memberGuard，恢复、重拉时按名册。

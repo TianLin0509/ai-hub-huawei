@@ -177,7 +177,8 @@ let memberPredicate = null;
 function setMemberPredicate(fn) { memberPredicate = typeof fn === 'function' ? fn : null; }
 function isMember(opts, sessionId) {
   // 组队建成员时 opts 带 hubTeamMember（成员不带组队指路的标记）也算：两边改动谁先合入，新成员首次启动都挂得上守卫。
-  if (opts && (opts.memberGuard === true || opts.hubTeamMember === true)) return true;
+  // 群聊卡片成员（memberReadOnly）改回终端后同样挂成员守卫 hook，由 Hub 按只读白名单判定（main/team/member-guard.js）。
+  if (opts && (opts.memberGuard === true || opts.hubTeamMember === true || opts.memberReadOnly === true)) return true;
   const id = sessionId || (opts && opts.id);
   if (!memberPredicate || !id) return false;
   try { return !!memberPredicate(String(id)); } catch { return false; }

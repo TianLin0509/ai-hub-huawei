@@ -171,7 +171,9 @@ function _buildSessionPayload(hubId, data, existing = loadSessionFile(hubId)) {
     // 号池会话用的是号池里哪个号（core/codeagent-pool.js）；恢复时回到同一个号的配置目录。
     codeagentPoolAccount: typeof data.codeagentPoolAccount === 'string' ? data.codeagentPoolAccount : null,
     codeagentConfigDir: typeof data.codeagentConfigDir === 'string' ? data.codeagentConfigDir : null,
-    ...(data.codeagentRunMode === 'serve' && data.channelPrimary !== 'structured' ? { codeagentRunMode: 'serve', ...(data.codeagentLiteFeature === true ? { codeagentLiteFeature: true } : {}) } : {}),
+    ...(data.memberReadOnly === true ? { memberReadOnly: true } : {}),
+    ...(data.memberMcpScope === 'full' ? { memberMcpScope: 'full' } : {}), ...(Array.isArray(data.memberMcpRoots) && data.memberMcpRoots.length ? { memberMcpRoots: data.memberMcpRoots.slice(0, 8).map(String) } : {}),
+    ...(data.codeagentRunMode === 'serve' && data.channelPrimary !== 'structured' ? { codeagentRunMode: 'serve', ...(data.codeagentLiteFeature === true ? { codeagentLiteFeature: true } : {}), ...(data.codeagentMemberCard === true ? { codeagentMemberCard: true } : {}) } : {}),
     // 远程 CodeAgent（SSH 试点）：服务器地址与远端目录（不含密码），恢复时重新拨 ssh 接回原对话。
     ...(data.codeagentRunMode === 'serve' && data.codeagentRemote && require('./codeagent-remote-host').normalizeRemote(data.codeagentRemote).ok
       ? { codeagentRemote: require('./codeagent-remote-host').normalizeRemote(data.codeagentRemote).remote } : {}),

@@ -963,26 +963,35 @@ function buildCodeAgentPtyLaunch(id, kind, opts, cwd, env, config, auth = null, 
 }
 
 // CodeAgent ACP 试点的会话对象：账号和模型沿用 PTY 启动算好的结果，只是不再常驻终端。
-function createCodeAgentServeDriver({ id, opts, cwd, env, config, launch, ptyModule, dataDir }) {
+function createCodeAgentServeDriver({ id, opts, cwd, env, config, launch, ptyModule, dataDir, permissionGate = null, beforeSend = null }) {
   const serve = require('./codeagent-serve');
+  // 先算好终端环境再取 serve：取到之后到 try 之前抛错会让专用 serve 的引用计数漏掉、永不关闭。
+  const terminalEnv = serve.serveEnv(env, { configDirEnv: config.configDirEnv, configDir: config.configDir });
   // 远程会话（SSH 试点）：serve 跑在服务器上，经 ssh 转发口接入；每个会话一台主机，关会话即断开。卡片和后台终端照常复用。
+  // 卡片成员（有成员守卫）：每成员一个 serve，带本成员身份变量与 deny 叠加设置（core/member-card-serve.js）。
   const remote = opts.codeagentRemote || null;
   const host = remote ? require('./codeagent-remote-host').createRemoteHost({ ...remote, env })
+    : permissionGate ? require('./member-card-serve').acquireMemberCardHost({ sid: id, config, env, dataDir, readOnly: opts.memberReadOnly === true,
+      cwd, addDirs: [...(opts.addDirs || []), ...(Array.isArray(opts.memberMcpRoots) ? opts.memberMcpRoots : [])], fullMcp: opts.memberMcpScope === 'full' })
     : require('./codeagent-serve-host').acquireHost({ command: config.command, configDir: config.configDir, configDirEnv: config.configDirEnv, cwd: config.configDir, env });
   let systemPrompt = '';
   try { if (opts.appendSystemPromptFile) systemPrompt = fs.readFileSync(opts.appendSystemPromptFile, 'utf8'); }
   catch (error) { console.warn('[codeagent-serve] 读取 Hub 规则失败：' + error.message); }
   // 共享 serve 的命令子进程拿不到本会话的 Hub 身份（serveEnv 会清掉）：系统提示告诉 AI 会话号，hub-team / hub 命令带上它发认领请求，
   // Hub 按发起进程血缘核对（scripts/hub-identity.js、main/team/serve-claim.js）。远程会话的命令跑在服务器上、连不到本机 Hub，不加。
-  if (!remote && /^[\w-]{4,80}$/.test(String(id || ''))) systemPrompt += require('../scripts/hub-identity').promptSection(id);
-  const terminalEnv = serve.serveEnv(env, { configDirEnv: config.configDirEnv, configDir: config.configDir });
+  // 卡片成员（专用 serve）自带本成员的身份变量，不需要也不该收到「没有身份变量」的说明（终审 4 建议）。
+  if (!remote && !permissionGate && /^[\w-]{4,80}$/.test(String(id || ''))) systemPrompt += require('../scripts/hub-identity').promptSection(id);
   const head = /^[A-Za-z0-9_.-]+$/.test(config.command) ? config.command : `"${path.normalize(String(config.command).replace(/"/g, ''))}"`;
   const quote = value => (/^[A-Za-z0-9_.:\\/=-]+$/.test(value) ? value : `"${String(value).replace(/"/g, '')}"`);
   try { return new (require('./codeagent-serve-session').CodeAgentServeSession)({
     id, kind: 'codeagent', cwd: remote ? remote.dir : cwd, ...(remote ? { localCwd: cwd } : {}), host, model: launch.fixedModel || launch.model || opts.codeagentRouteModel || opts.model || '', provider: String(opts.codeagentModelProvider || '').split('/')[0],
     // 远程会话：模型清单在服务器那台的账号里，本机账号的默认模型不一定有；不指定，按远端 CodeAgent 自己的默认。
     ...(remote ? { model: '', provider: '' } : {}),
-    permissionMode: require('./permission-modes').normalize('codeagent', opts.permissionMode) || 'bypassPermissions',
+    // 组队、群聊的卡片成员：本成员专用 serve 上用「每步确认」，每次工具请求由 Hub 成员守卫在进程内作答（permissionGate，core/member-card-gate.js）。
+    permissionMode: permissionGate ? 'default' : require('./permission-modes').normalize('codeagent', opts.permissionMode) || 'bypassPermissions',
+    ...(permissionGate ? { permissionGate } : {}),
+    // 卡片成员：deny 自检落定前不发消息、不判工具（AG 复审 P1-1：此前没透传，发消息前等自检实际没生效）。
+    ...(permissionGate && typeof beforeSend === 'function' ? { beforeSend } : {}),
     title: opts.title || '', systemPrompt, profileId: 'codeagent-serve', effort: opts.effort || '', resumeId: opts.resumeCCSessionId || opts.acpSid || undefined,
     restoredRuntime: opts.nativeRuntime, storeDir: path.join(dataDir, 'acp-history'), logDir: path.join(dataDir, 'logs'), launch: { env: terminalEnv },
     liteParity: require('./codeagent-lite-parity').normalizeLiteParity(getConfig().liteParity),
@@ -1855,6 +1864,59 @@ class SessionManager extends EventEmitter {
     return env;
   }
 
+  // 卡片成员（组队、群聊的 CodeAgent 成员，每人一个 serve，core/member-card-serve.js；开关见 core/codeagent-run-mode.js memberCardOpts）：
+  // 工具权限请求交给 main 注入的成员守卫（memberCardChecker → main/team/member-guard.js checkCard）；没接上时拒（P1-1）。
+  memberCardChecker = null;
+  _memberCardGate(id, opts = {}) {
+    const meetingId = opts.meetingId || null;
+    const readOnly = opts.memberReadOnly === true;
+    const wg = require('./workspace-guard');
+    // 终端方式 hook 的本地判定在卡片下照样做：勾了「只允许改工作目录内的文件」时的目录限制、PowerPoint 防关（core/member-card-gate.js）。
+    const roots = opts.workspaceGuard === true ? wg.allowedRoots({ cwd: opts.cwd, addDirs: opts.addDirs || [], configDir: opts.codeagentConfigDir || '' }) : [];
+    return async (request = {}) => {
+      const { raw, ...rest } = request;
+      // deny 自检（core/member-card-selfcheck.js）有结论之前，所有发来权限请求的工具都先等着（AG P1-1③：读类也等）；
+      // 结论不是「生效」时一律按出错拒（guardError：这名成员随后改回终端）。
+      if (!rest.audit) {
+        const why = await this._memberCardSelfcheckSettled(id);
+        if (why) return { decision: 'deny', reason: why, guardError: true };
+      }
+      const local = await require('./member-card-gate').runLocalHook({ toolName: rest.toolName, raw, roots, cwd: rest.cwd || opts.cwd || '', scriptPath: wg.scriptPath() });
+      if (local.decision === 'deny') return local;
+      // 成员守卫没接上（main 还没注入）：卡片方式下一律拒并改回终端（P1-1）。
+      if (typeof this.memberCardChecker !== 'function') return { decision: 'deny', reason: '成员守卫还没接上，这一步先不放行；这名成员会改用终端方式继续。', guardError: true };
+      return await this.memberCardChecker({ ...rest, sessionId: id, ...(meetingId ? { meetingId } : {}), ...(readOnly ? { readOnly: true } : {}) });
+    };
+  }
+
+  // 等这名卡片成员的 deny 自检落定（最多 180 秒）：生效返回空串，其余返回原因。没在自检就直接空串。
+  async _memberCardSelfcheckSettled(id) {
+    const wait = this.memberCardSelfcheckWait?.get(id);
+    if (!wait) return '';
+    let timer = null;
+    const verdict = await Promise.race([wait, new Promise(resolve => { timer = setTimeout(() => resolve('timeout'), 180_000); timer.unref?.(); })])
+      .finally(() => clearTimeout(timer));
+    return verdict === 'ok' ? '' : 'Hub 还没确认卡片方式的禁用规则生效，这一步先不放行（这名成员会改用终端方式继续）。';
+  }
+
+  _mayHoldMemberMirror(session) {
+    return session?.info?.codeagentMemberCard === true || typeof session?.pty?.options?.permissionGate === 'function' || !!session?.info?.codeagentServeFallbackReason;
+  }
+  // 卡片成员休眠后摘镜像与叠加设置：先判活——同一会话号已被唤醒或重启（运行表里是新的会话对象、或正被打开）就不拆，
+  // 免得把新一轮刚建好的镜像拆空（AG 复核）；旧对象还没退干净就过一会儿再看，最多看 6 次，之后交给关会话或下次启动清。
+  _scheduleMemberCardCleanup(sessionId, session, { delayMs = 5000, tries = 6, remove = (dir, sid) => require('./member-card-serve').removeMemberSettings(dir, sid) } = {}) {
+    const attempt = left => {
+      const timer = setTimeout(() => {
+        const current = this.sessions.get(sessionId);
+        if ((current && current !== session) || this.openLeases?.has(sessionId)) return;
+        if (current === session) { if (left > 1) attempt(left - 1); return; }
+        try { remove(getHubDataDir(), sessionId); } catch { /* 下次启动再清 */ }
+      }, delayMs);
+      timer.unref?.();
+    };
+    attempt(tries);
+  }
+
   // 本机结构化 CodeAgent 会话与它所在 serve 的进程号（组队 / hub 命令认领用，main/team/serve-claim.js）。
   serveClaimCandidates() {
     const out = [];
@@ -1862,6 +1924,7 @@ class SessionManager extends EventEmitter {
       const drv = entry?.pty, host = drv?.host;
       if (!drv || drv.closed || drv.profileId !== 'codeagent-serve' && drv.options?.profileId !== 'codeagent-serve') continue;
       if (!host || host.remote || !(Number(host.pid) > 0)) continue;
+      if (entry?.info?.codeagentMemberCard === true) continue; // 卡片成员走身份变量，不参与按进程血缘的认领（纵深防御）
       out.push({ id, hostPid: Number(host.pid), port: Number(host.port) || 0 });
     }
     return out;
@@ -2149,9 +2212,63 @@ class SessionManager extends EventEmitter {
         console.warn('[codeagent-serve] 账号冷却中，这次直接用终端方式：', id, routed.source, routed.reason);
       }
     }
+    if (opts.codeagentMemberCard === true && opts.codeagentRunMode === 'serve') {
+      const checked = this._memberCardLaunchCheck(id, opts, codeagentConfig);
+      opts = checked.opts;
+      if (checked.reason) serveFallbackReason = checked.reason;
+    }
     return { opts, codeagentConfig, codeagentPool, serveLaunchOpts, serveFallbackReason };
   }
-
+  // 卡片成员启动前：这一版 CodeAgent 的 deny 已核对失效 → 走终端；否则按内存预估，紧张时提示（不限人数、不转终端）。
+  // 返回 { opts, reason }（reason 非空 = 改走终端的原因）。
+  _memberCardLaunchCheck(id, opts, codeagentConfig) {
+    let reason = '';
+    const sid = id;
+    let version = '';
+    try { version = require('./codeagent-capabilities').cachedVersion(codeagentConfig?.command) || ''; } catch { version = ''; }
+    if (require('./member-card-selfcheck').verdictFor(getHubDataDir(), version, { configDir: codeagentConfig?.configDir || '' }) === 'broken') {
+      // 这一版 CodeAgent 的 serve 不认 Hub 写的 deny 规则（core/member-card-selfcheck.js 核对过）：成员走终端（有 hook 守卫）。
+      reason = '这一版 CodeAgent 的后台不认 Hub 的禁用规则，这名成员改用终端方式运行（终端方式有守卫）';
+      opts = { ...opts, codeagentRunMode: 'pty' };
+      delete opts.codeagentMemberCard;
+      setTimeout(() => this.emit('session-notice', { sessionId: sid, level: 'info', message: reason + '。' }), 0);
+    } else {
+      // 不设人数上限（每成员一个 serve，约 0.55 GB，比终端轻）：按 Hub 新建会话的内存预估，紧张时提示并给一键休眠闲着的会话，成员照常启动。
+      let mem = null;
+      try { mem = typeof this.memberCardMemoryCheck === 'function' ? this.memberCardMemoryCheck() : null; } catch { mem = null; }
+      if (mem && mem.warn) {
+        const gb = bytes => (Math.max(0, Number(bytes) || 0) / 1073741824).toFixed(1);
+        const hint = mem.suggest > 0 ? `，可点「休眠闲着的会话」腾出内存（建议 ${mem.suggest} 个）` : '';
+        setTimeout(() => this.emit('session-notice', { sessionId: sid, level: 'warning', persistent: true, action: 'memory-suspend-idle',
+          noticeKey: `${sid}:member-card-memory`,
+          message: `电脑内存紧张（可用约 ${gb(mem.freeBytes)} GB），这名卡片成员（约 0.55 GB）照常启动${hint}。` }), 0);
+      }
+    }
+    return { opts, reason };
+  }
+  // 卡片成员 deny 自检（core/member-card-selfcheck.js）：每个 CodeAgent 版本核对一次；确认失效时把这名成员改回终端。
+  // 说不准（模型出错、临时 serve 没起来等）时再核对，最多三次；仍说不准按「没通过」处理：这名成员改回终端（终端方式有 hook 守卫），结论不落盘、下次再核对。
+  // 在有结论之前，写类工具的权限请求先等着（_memberCardGate）。
+  _memberCardSelfcheck(id, driver, { config, env, model, provider }) {
+    const selfcheck = require('./member-card-selfcheck');
+    const caps = require('./codeagent-capabilities');
+    if (!this.memberCardSelfcheckWait) this.memberCardSelfcheckWait = new Map();
+    const run = () => selfcheck.ensure({ dataDir: getHubDataDir(), version: caps.cachedVersion(config.command) || '', config, env, model, provider });
+    const checks = Promise.resolve(caps.prepare(config.command)).catch(() => {})
+      .then(run).then(v => (v === 'unknown' ? run() : v)).then(v => (v === 'unknown' ? run() : v)).catch(() => 'unknown');
+    // 总限时 180 秒：到点仍没结论按「没确认」处理，主动改回终端（m85 复审 P2-2：原先只拒这一条，没人发起改道，重发又要再等 180 秒）。
+    let limit = null;
+    const wait = Promise.race([checks, new Promise(resolve => { limit = setTimeout(() => resolve('timeout'), this.memberCardSelfcheckLimitMs ?? 180_000); limit.unref?.(); })])
+      .finally(() => clearTimeout(limit));
+    this.memberCardSelfcheckWait.set(id, wait);
+    wait.then(verdict => {
+      if (verdict === 'ok') { if (this.memberCardSelfcheckWait.get(id) === wait) this.memberCardSelfcheckWait.delete(id); return; }
+      console.warn('[member-card] deny 自检结论不是「生效」，这名成员改回终端：', String(id).slice(0, 8), verdict);
+      if (!driver || driver.closed || typeof driver.guardFallback !== 'function') return;
+      void driver.guardFallback(verdict === 'broken' ? '这一版 CodeAgent 的后台不认 Hub 的禁用规则'
+        : verdict === 'timeout' ? '3 分钟内没能确认卡片方式的禁用规则生效' : '没能确认卡片方式的禁用规则生效', 'deny-drift');
+    }).catch(error => console.warn('[member-card] deny 自检出错：', error?.message || error));
+  }
   _resolveCodeAgentPool(opts, personalConfig) {
     const pool = require('./codeagent-pool');
     const dataDir = getHubDataDir();
@@ -3145,7 +3262,9 @@ class SessionManager extends EventEmitter {
     if (isCodex && opts.codexAccountAttempt) sessionEnv.CLAUDE_HUB_CODEX_ACCOUNT_ATTEMPT = opts.codexAccountAttempt;
     let ptyProcess;
     try { ptyProcess = isCodeAgentServe
-      ? createCodeAgentServeDriver({ id, opts, cwd: spawnCwd, env: sessionEnv, config: codeagentConfig, launch: codeagentLaunch, ptyModule: pty, dataDir: getHubDataDir() })
+      ? createCodeAgentServeDriver({ id, opts, cwd: spawnCwd, env: sessionEnv, config: codeagentConfig, launch: codeagentLaunch, ptyModule: pty, dataDir: getHubDataDir(),
+        permissionGate: opts.codeagentMemberCard === true ? this._memberCardGate(id, { ...opts, cwd: spawnCwd }) : null,
+        beforeSend: opts.codeagentMemberCard === true ? () => this._memberCardSelfcheckSettled(id) : null })
       : isOpencodeCli
       ? new (require('./opencode-cli-session').OpencodeCliSession)(require('./opencode-cli-profile').buildOpencodeCliOptions(kind,
         {...opts,id,cwd:spawnCwd},getConfig(),getHubDataDir(),sessionEnv))
@@ -3207,6 +3326,20 @@ class SessionManager extends EventEmitter {
       conptyInheritCursor: (isCodexRuntime || isKimi || isCodeAgent) ? false : !opts.noInheritCursor,
     });
     } catch (error) { codexEditorInput?.dispose(); antigravityForkCleanup?.(); throw error; }
+    if (isCodeAgentServe && opts.codeagentMemberCard === true) {
+      // 镜像用户目录没建起来：带全部用户 MCP 的专用后台每人约 1.6 GB，比终端还重，直接改走终端（P2）。
+      // 后台还没启动：先挡住启动（不起这个重的 serve），再按守卫改道流程请 Hub 用终端方式接上。
+      const homeIssue = ptyProcess?.host?.memberHomeIssue || ptyProcess?.options?.host?.memberHomeIssue || '';
+      if (homeIssue && typeof ptyProcess?.guardFallback === 'function') {
+        const why = `镜像用户目录没建起来（${String(homeIssue).slice(0, 120)}），这名成员改用终端方式运行（终端方式有守卫）`;
+        ptyProcess.startBlockedReason = why;
+        setTimeout(() => { void ptyProcess.guardFallback(why, 'member-mirror'); }, 0);
+      } else {
+        // 自检另起自己的镜像用户目录（core/member-card-selfcheck.js），这里给真实环境，不借成员的。
+        this._memberCardSelfcheck(id, ptyProcess, { config: codeagentConfig, env: sessionEnv,
+          model: codeagentLaunch?.fixedModel || codeagentLaunch?.model || opts.codeagentRouteModel || opts.model || '', provider: opts.codeagentModelProvider || '' });
+      }
+    }
     if (structuredClaude && opts.channelRuntime === 'structured' && opts.autonomous !== true
         && ptyProcess?.options?.permissionMode && ptyProcess.options.permissionMode !== opts.permissionMode) {
       opts = { ...opts, permissionMode: ptyProcess.options.permissionMode };
@@ -3318,7 +3451,7 @@ class SessionManager extends EventEmitter {
       status: 'idle',
       ...(isNativeCodex ? {runtimeBackend:'codex-app-server',nativeRuntime:ptyProcess.runtime,
         codexApprovalPolicy:opts.approvalPolicy || codexNativePermission(kind, opts).approval,codexSandbox:opts.sandbox || codexNativePermission(kind, opts).sandbox} : {}),
-      ...(isCodeAgentServe ? { codeagentRunMode: 'serve', ...(opts.codeagentLiteFeature === true ? { codeagentLiteFeature: true } : {}) } : {}),
+      ...(isCodeAgentServe ? { codeagentRunMode: 'serve', ...(opts.codeagentLiteFeature === true ? { codeagentLiteFeature: true } : {}), ...(opts.codeagentMemberCard === true ? { codeagentMemberCard: true } : {}) } : {}),
       ...(isCodeAgentServe && remoteCodeAgent ? { codeagentRemote: remoteCodeAgent } : {}),
       ...(codeagentServeFallbackReason ? { codeagentServeFallbackReason } : {}),
       ...(isCardSession ? { cardRunMode: 'card', cardTerminal: opts.cardTerminal === true, ...(dshCardScope ? { cardScope: dshCardScope } : {}) } : {}),
@@ -3350,6 +3483,9 @@ class SessionManager extends EventEmitter {
       ...(!opts.workspaceLabel && isCodeAgentServe && remoteCodeAgent ? { workspaceLabel: `远程 ${remoteCodeAgent.target}:${remoteCodeAgent.dir}` } : {}),
       // Hub 招来的团队成员：重拉 CLI 时系统提示同样不带组队指路。Team member: relaunch also skips the team guide.
       ...(opts.hubTeamMember ? { hubTeamMember: true } : {}),
+      // 群聊卡片成员只读（core/member-card-gate.js meetingReadOnly）：改回终端、恢复后同样挂只读守卫。
+      ...(opts.memberReadOnly === true ? { memberReadOnly: true } : {}),
+      ...(opts.memberMcpScope === 'full' ? { memberMcpScope: 'full' } : {}), ...(Array.isArray(opts.memberMcpRoots) && opts.memberMcpRoots.length ? { memberMcpRoots: opts.memberMcpRoots.slice(0, 8).map(String) } : {}),
       meetingId: opts.meetingId || null,
       // Delivery is opt-in per conversation. Never inherit the former global
       // switch into a newly-created session.
@@ -3713,11 +3849,17 @@ class SessionManager extends EventEmitter {
         if (bound.codexSpeedTier) info.codexSpeedTier = bound.codexSpeedTier;
         publish();
       });
+      // 卡片成员改回终端时 serve 没确认停下：不切换，卡片上给原因与「重试 / 强制切换」（renderer/renderer.js action member-card-switch）。
+      if (isCodeAgentServe) ptyProcess.on('guard-switch-blocked', (event = {}) => {
+        this.emit('session-notice', { sessionId: id, level: 'error', persistent: true, noticeKind: 'blocking', action: 'member-card-switch',
+          message: `需要改用终端方式继续，但 CodeAgent 后台没有确认停下这一轮，为免两边同时在跑，暂未切换：${String(event.reason || '').slice(0, 200)}` });
+      });
       if (isCodeAgentServe) ptyProcess.on('serve-fallback', (event = {}) => {
         // 先挂上过渡态（同步）：从这一刻到终端会话建好，getSession 不断档，新消息等改建完成再发（core/group-chat-watcher.js sendToPty）。
         if (this.sessions.get(id)?.pty === ptyProcess) this._beginServeFallback(id, info);
         this.emit('codeagent-serve-fallback', { sessionId: id, reason: event.reason,
           phase: event.phase || 'runtime', hasThread: !!event.hasThread, pendingPrompts: Array.isArray(event.pendingPrompts) ? event.pendingPrompts : [],
+          ...(event.guardBypass === true ? { guardBypass: true, guardReason: String(event.guardReason || 'bypass') } : {}),
           configDir: codeagentConfig?.configDir || '' });
       });
       if (isDshCard) ptyProcess.on('card-fallback', event => this.emit('card-run-fallback', { sessionId: id, reason: event.reason }));
@@ -3805,7 +3947,7 @@ class SessionManager extends EventEmitter {
     }
     // 勾了「只允许改工作目录内的文件」却没挂上拦截：Lite 模式（工具在 serve 进程里跑）或本机 CodeAgent 不认 --settings。
     // AI 可能改到工作目录外，是数据风险：显式 blocking，走常驻浮条，不收进 ⓘ。
-    if (opts.workspaceGuard === true && (isCodeAgentServe || codeagentLaunch?.workspaceGuard === 'dropped')) {
+    if (opts.workspaceGuard === true && ((isCodeAgentServe && opts.codeagentMemberCard !== true) || codeagentLaunch?.workspaceGuard === 'dropped')) {
       setTimeout(() => this.emit('session-notice', { sessionId: id, level: 'warning', persistent: true, noticeKind: 'blocking',
         message: isCodeAgentServe ? '这个 CodeAgent 会话使用卡片模式，「只允许改工作目录内的文件」没有生效：AI 仍可能改到工作目录外的文件，重要代码请先提交或备份。'
           : '本机 CodeAgent 版本不认启动参数 --settings，「只允许改工作目录内的文件」没有生效：AI 仍可能改到工作目录外的文件，重要代码请先提交或备份。' }), 0);
@@ -4410,6 +4552,9 @@ ${treeKill}
     // 渲染层收到的“会话关闭了”在这四种情况下一模一样，只能把崩掉的会话
     // 当成用户主动删的一起抹掉——用户看到的就是界面凭空回到空状态。
     session.closeRequestedAt = Date.now();
+    // 卡片成员的叠加设置文件随会话关闭删除（重开时重写）；改回过终端的成员已没有卡片标记，不看标记一律清（没有就什么也不做）。
+    require('./member-card-serve').removeMemberSettings(getHubDataDir(), sessionId);
+    this.memberCardSelfcheckWait?.delete(sessionId);
     for (const t of session.pendingTimers) clearTimeout(t);
     if (!session.pty) {
       if (session.terminalSnapshot) session.terminalSnapshot.dispose();
@@ -4509,7 +4654,10 @@ ${treeKill}
     if (options.requireSettledCodeAgent && Number(options.minIdleMs) > 0 && isCodeAgentKind(session.info.kind)
         && (session.agentTurnActive === true || !['idle', 'completed', 'interrupted', 'failed'].includes(session.info.status)
           || !(Number(session.agentTurnFinishedAt) > 0) || Number(session.lastInputAt || 0) > session.agentTurnFinishedAt)) {
-      return { ok: false, error: 'codeagent-not-settled', message: 'CodeAgent 尚未确认完成，或完成后仍有输入，已跳过自动休眠' };
+      // 记下是哪一条没满足（排查「交付后终端成员一直不休眠」用）。
+      const why = session.agentTurnActive === true ? '这一轮还在跑' : !['idle', 'completed', 'interrupted', 'failed'].includes(session.info.status) ? `状态是 ${session.info.status}`
+        : !(Number(session.agentTurnFinishedAt) > 0) ? '没记到这一轮的完成时间' : '完成后又有输入';
+      return { ok: false, error: 'codeagent-not-settled', message: `CodeAgent 尚未确认完成，或完成后仍有输入，已跳过自动休眠（${why}）` };
     }
     if (session.info.agentRuntime === 'pty' && session.agentTurnActive
         && (options.reason === 'meeting-room-complete' || Number(options.minIdleMs) > 0)) {
@@ -4547,7 +4695,8 @@ ${treeKill}
     if (options.excludeFocused && this.focusedSessionId === sessionId) {
       return { ok: false, error: 'focused', message: '当前会话不会被批量休眠' };
     }
-    if (options.excludeServe && session.info && session.info.codeagentRunMode === 'serve') {
+    // 卡片成员每人一个专用 serve（core/member-card-serve.js），单独休眠能腾出内存，不按共享 serve 排除。
+    if (options.excludeServe && session.info && session.info.codeagentRunMode === 'serve' && session.info.codeagentMemberCard !== true) {
       return { ok: false, error: 'codeagent-lite', message: '卡片模式会话共用后台进程，单独休眠腾不出内存' };
     }
     if (options.excludeNeedsInput && session.info && (session.info.modelConfirmationRequired === true
@@ -4749,6 +4898,11 @@ ${treeKill}
         this.onSessionSuspended(sessionId, session.info.meetingId || null, dormantInfo, { noPty: true });
       } else {
         this._terminateWithTreeSweep(sessionId, session, { mode: 'suspend', arranged: !!options.treeSweepArranged });
+        // 卡片成员休眠：专用 serve 随之结束，镜像用户目录与叠加设置一并摘掉（恢复时重建），不等关会话或下次启动才清（终审 4 建议）。
+        // 改道途中元数据已先改成终端（main/ipc/session-handlers.js），所以同时看实际驱动有没有权限闸门、有没有改道记录（AG 审查 5a）；
+        // 没镜像时摘除什么也不做。
+        if (this._mayHoldMemberMirror(session)) this._scheduleMemberCardCleanup(sessionId, session);
+        this.memberCardSelfcheckWait?.delete(sessionId);
         this._armSuspendExitWatchdog(sessionId, session);
       }
       return { ok: true, sessionId, lastActivityAt, reason: session.suspendReason };
@@ -5807,6 +5961,9 @@ ${treeKill}
         // 用户手动 /welink 连上了 WeLink 个人助手：卡片显示小标、免闲置休眠。显式给 false，断开后 renderer 合并才会清掉。
         welinkLinked: !!(this.welinkLinkedLookup && this.welinkLinkedLookup(info.id)) } : {}),
       ...(info.codeagentLiteFeature === true ? { codeagentLiteFeature: true } : {}),
+      ...(info.codeagentMemberCard === true ? { codeagentMemberCard: true } : {}),
+      ...(info.memberReadOnly === true ? { memberReadOnly: true } : {}),
+      ...(info.memberMcpScope === 'full' ? { memberMcpScope: 'full' } : {}), ...(Array.isArray(info.memberMcpRoots) && info.memberMcpRoots.length ? { memberMcpRoots: info.memberMcpRoots.slice(0, 8).map(String) } : {}),
       ...(info.codeagentRemote ? { codeagentRemote: info.codeagentRemote } : {}),
       ...(require('./card-run-mode').supportsCardKind(info.kind) ? { cardRunMode: info.cardRunMode === 'card' ? 'card' : 'pty', cardTerminal: info.cardTerminal === true } : {}),
       ...(isAcpKind(info.kind) || info.codeagentRunMode === 'serve' ? {acpSid:info.acpSid,acpProfileId:info.acpProfileId,

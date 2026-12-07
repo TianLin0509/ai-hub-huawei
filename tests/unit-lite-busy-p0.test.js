@@ -233,3 +233,11 @@ test('审查 P2-3：休眠失败清掉 closeReason；用户点 × 关闭不标�
   await assert.rejects(sm3.replaceServeWithPty('r', 'codeagent', {}, { timeoutMs: 50 }), /迟迟未退出/);
   assert.equal(e3.pty.closeReason, null);
 });
+
+test('卡片成员（每人一个专用 serve）不按共享 serve 排除：闲置时可单独休眠腾内存；普通 Lite 照旧排除', () => {
+  const { sm } = idleLiteManager(['lite-a', 'card-m']);
+  sm.sessions.get('card-m').info.codeagentMemberCard = true;
+  assert.equal(sm._evaluateSuspendEligibility('lite-a', { excludeServe: true, now: FAR }).error, 'codeagent-lite');
+  const r = sm._evaluateSuspendEligibility('card-m', { excludeServe: true, now: FAR });
+  assert.notEqual(r.error, 'codeagent-lite', JSON.stringify(r));
+});

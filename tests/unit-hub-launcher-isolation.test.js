@@ -24,3 +24,15 @@ test('未知窄例外明确拒绝，空白名单不放开，原true专项仍保�
   const legacy = buildIsolatedHubEnv(data, { CLAUDE_HUB_DATA_DIR: external, CODEX_HOME: external }, {}, { allowExternalState: true });
   assert.equal(legacy.CLAUDE_HUB_DATA_DIR, external); assert.equal(legacy.CODEX_HOME, external);
 });
+test('卡片真机：数据目录可放在 e2e 专用根（~/.hub-e2e-tmp 或 HUB_E2E_ROOT / MCARD_E2E_ROOT）下；根本身、用户目录、盘根不放行', () => {
+  const { _e2eRoots } = require('./helpers/hub-launcher');
+  const home = os.homedir();
+  const def = path.join(home, '.hub-e2e-tmp', 'mcard-x', 'data');
+  assert.equal(buildIsolatedHubEnv(def, {}, {}).CLAUDE_HUB_DATA_DIR, def);
+  assert.throws(() => buildIsolatedHubEnv(path.join(home, '.hub-e2e-tmp'), {}, {}), /OS temp/, '根本身不行');
+  const custom = path.join(path.parse(home).root, 'e2e-root-fixture');
+  assert.equal(buildIsolatedHubEnv(path.join(custom, 'r1', 'data'), {}, { HUB_E2E_ROOT: custom }).CLAUDE_HUB_DATA_DIR, path.join(custom, 'r1', 'data'));
+  assert.throws(() => buildIsolatedHubEnv(path.join(custom, 'r1', 'data'), {}, {}), /OS temp/, '没指定就不放行');
+  assert.deepEqual(_e2eRoots({ HUB_E2E_ROOT: home, MCARD_E2E_ROOT: path.parse(home).root }), [path.join(home, '.hub-e2e-tmp')], '用户目录、盘根不能当专用根');
+  assert.throws(() => buildIsolatedHubEnv(path.join(home, 'Documents', 'data'), {}, { HUB_E2E_ROOT: home }), /OS temp/);
+});

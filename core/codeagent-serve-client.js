@@ -292,8 +292,9 @@ function toolTitle(part) {
 }
 
 class CodeAgentServeClient extends EventEmitter {
-  constructor({ host, cwd, model = '', provider = '', permissionMode = 'bypassPermissions', title = '', systemPrompt = '', liteParity = null }) {
+  constructor({ host, cwd, model = '', provider = '', permissionMode = 'bypassPermissions', title = '', systemPrompt = '', liteParity = null, guardChildren = false }) {
     super();
+    this.guardChildren = guardChildren === true;
     this.liteParity = require('./codeagent-lite-parity').normalizeLiteParity(liteParity);
     this.children = new Map();
     // 供应商可能带分组后缀（providerId/group）：serve 只认 providerId。
@@ -305,6 +306,7 @@ class CodeAgentServeClient extends EventEmitter {
     this.pending = null;
     this.parts = new Map();
     this.toolsSeen = new Set();
+    this.toolsRunning = new Set();
     this.userMessages = new Set();
     this.sse = null;
     this.closed = false;
@@ -351,6 +353,11 @@ class CodeAgentServeClient extends EventEmitter {
       req.end();
     });
   }
+  // 事件流断开了就按当前代次重订（停止确认要等新状态事件，断着收不到）。
+  ensureEvents() {
+    if (this.closed || this.sse) return Promise.resolve(true);
+    return this._subscribe(this.round).then(() => true, () => false);
+  }
   _subscribe(round = this.round) {
     if (this.closed) return Promise.reject(new Error('CodeAgent serve 连接已关闭'));
     const previous = this.sse;
@@ -395,6 +402,7 @@ class CodeAgentServeClient extends EventEmitter {
   transportLost(req, error) {
     if (this.closed || this.sse !== req) return;
     this.sse = null;
+    this.statusFresh = false; // 断开期间的状态变化收不到，空闲不再可信（停止确认用）
     // 缺口后的 delta 没有位置，只能等已证实的 SSE 全文事件重新建立起点。
     this.snapshotRequired = true;
     this.deltaReady.clear();
@@ -602,6 +610,8 @@ class CodeAgentServeClient extends EventEmitter {
     const res = await this.call('POST', '/api/v2/session' + this.query, body);
     if (res.status >= 300 || !res.json?.id) throw new Error(`新建 CodeAgent 会话失败：${res.status} ${res.text.slice(0, 160)}`);
     this.sessionId = res.json.id;
+    // 刚新建的会话：确定是空闲（卡片成员改回终端前据此确认 serve 已停，core/codeagent-serve-session.js stopServeTurn）。
+    this.serveStatus = 'idle';
     if (!this.model && res.json.model?.id) { this.model = res.json.model.id; this.provider = res.json.model.providerID || this.provider; }
     return { sessionId: res.json.id, configOptions: this.extraConfigOptions || [], models: null, modes: null };
   }
@@ -847,17 +857,20 @@ class CodeAgentServeClient extends EventEmitter {
     const res = await this.call('POST', `/api/v2/session/${encodeURIComponent(params.sessionId)}/abort${this.query}`, {});
     if (res.status >= 300 || !res.status) throw new Error(`停止失败：${res.status} ${res.text.slice(0, 120)}`);
   }
+  // 返回实际送出的结果（卡片成员守卫据此记「真的放行了」）：没有这条请求、留给终端时返回 { sent: false }。
   async respond(id, result, error, beforeWrite) {
     const asked = this.incoming.get(id);
-    if (!asked) return;
+    if (!asked) return { sent: false };
     // 卡片这边没有对应的轮次：留给真实终端回答，不替用户拒绝。
-    if (error) { this.incoming.delete(id); return; }
+    if (error) { this.incoming.delete(id); return { sent: false }; }
     const value = beforeWrite ? beforeWrite(result) : result;
     this.incoming.delete(id);
     let res;
     if (asked.kind === 'permission') {
       const option = value?.outcome?.outcome === 'selected' ? value.outcome.optionId : 'reject';
-      res = await this.call('POST', `/api/v1/permission/${encodeURIComponent(asked.requestId)}/reply${this.query}`, { reply: option });
+      // 拒绝时附原因（卡片成员守卫，core/member-card-gate.js）：serve 认 message 就交给模型，不认也不影响拒绝本身。
+      const message = option === 'reject' && typeof value?.message === 'string' && value.message ? { message: value.message.slice(0, 2000) } : {};
+      res = await this.call('POST', `/api/v1/permission/${encodeURIComponent(asked.requestId)}/reply${this.query}`, { reply: option, ...message });
     } else if (value?.outcome?.outcome === 'selected' && value.answers) {
       const answers = asked.questions.map((question, index) => {
         const answer = String(value.answers[String(index)] || '').trim();
@@ -868,6 +881,7 @@ class CodeAgentServeClient extends EventEmitter {
       res = await this.call('POST', `/api/v1/question/${encodeURIComponent(asked.requestId)}/reject${this.query}`, {});
     }
     if (res.status >= 300 || !res.status) throw new Error(`回复 CodeAgent 失败：${res.status} ${res.text.slice(0, 120)}`);
+    return { sent: true, reply: asked.kind === 'permission' ? (value?.outcome?.outcome === 'selected' ? value.outcome.optionId : 'reject') : 'answer' };
   }
 
   update(update) { this.emit('notification', { method: 'session/update', params: { sessionId: this.sessionId, update } }); }
@@ -875,9 +889,16 @@ class CodeAgentServeClient extends EventEmitter {
   handleEvent(event, round = this.round) {
     const p = event.properties || {};
     if (round !== this.round || !this.sessionId) return;
+    // statusSeq：本会话收到过几条状态事件（停止确认只认停止请求之后的新状态，core/codeagent-serve-session.js stopServeTurn）。
+    // 缺状态类型的 session.status 不算新状态（不推进序号、不改旧状态）。
+    if (p.sessionID === this.sessionId && event.type === 'session.status' && p.status?.type) { this.serveStatus = p.status.type; this.statusSeq = (this.statusSeq || 0) + 1; this.statusFresh = true; }
+    if (p.sessionID === this.sessionId && event.type === 'session.idle') { this.serveStatus = 'idle'; this.statusSeq = (this.statusSeq || 0) + 1; this.statusFresh = true; }
     if (p.sessionID !== this.sessionId) {
       // 子任务（子 Agent）的事件不混进主对话正文，只归到父卡片的进度里（Lite 体验补齐 subtasks）。
-      if (this.liteParity.subtasks) this.onChildEvent(event, p);
+      if (this.liteParity.subtasks || this.guardChildren) this.onChildEvent(event, p);
+      // 卡片成员（core/member-card-serve.js）：这台 serve 只给这一名成员用，上面别的会话都是它派出的子 Agent（含孙一级）。
+      // 子 Agent 的权限请求同样交守卫作答、工具执行同样进安全网，免得派个子任务就绕开守卫；不用再查归属。
+      if (this.guardChildren && (p.sessionID || p.part?.sessionID)) this.onGuardedChildEvent(event, p);
       return;
     }
     if (p.backgroundQuery === true) return;
@@ -889,6 +910,9 @@ class CodeAgentServeClient extends EventEmitter {
     }
     // 本会话最近一次收到事件的时刻：后台忙标记的上限据此计算（#139 审查 P1：只靠空闲事件复位，断线漏掉空闲会永久为真）。
     this.lastEventAt = Date.now();
+    // 卡片成员：接上的终端里手打触发的权限请求、工具执行结果（卡片没有在途轮次）同样交守卫作答、进事后核对，不留给终端里的人直接放行。
+    if (!this.pending && this.guardChildren && event.type === 'permission.asked') { this.onPermission(p); return; }
+    if (!this.pending && this.guardChildren && event.type === 'message.part.updated' && p.part?.type === 'tool') { this.onGuardedChildEvent(event, p); return; }
     if (!this.pending && !['message.updated', 'session.status', 'session.idle'].includes(event.type)) return;
     if (this.pending && ['message.part.delta', 'message.part.updated', 'permission.asked', 'question.asked'].includes(event.type)) {
       // 按会话记录跟进了一阵、实时内容又来了：告诉卡片换回「已自动接上」，「正在等 X」也不再按记录里的旧工具算（审查 r1：状态行会定格）。
@@ -1007,6 +1031,12 @@ class CodeAgentServeClient extends EventEmitter {
     const output = state.output ?? state.error;
     const first = !this.toolsSeen.has(part.callID);
     this.toolsSeen.add(part.callID);
+    // 工具执行成功（每个调用只报一次）：卡片成员守卫据此核对「受守卫的工具是否都经过了权限请求」。serve 是在工具开始执行之后才发权限请求的
+    //（真机 12-05：工具先进 running 再问），所以按「执行成功」核对；被拒的工具以出错收尾，不会被当成越过守卫。
+    if (state.status === 'completed' && !this.toolsRunning.has(part.callID)) {
+      this.toolsRunning.add(part.callID);
+      this.emit('tool-finished', { callID: part.callID, tool: String(part.tool || ''), input: state.input || {}, output: String(state.output ?? '').slice(0, 4000) });
+    }
     const tool = this.liteParity.toolDisplay ? normalizeTool(part) : null;
     // 派出子任务的工具：serve 在 metadata 里报子会话号时记下，子会话的事件按它归到这张卡（字段待真机样本确认）。
     const childId = state.metadata?.sessionId || state.metadata?.sessionID;
@@ -1032,7 +1062,8 @@ class CodeAgentServeClient extends EventEmitter {
   }
   onChildEvent(event, p) {
     const info = p.info;
-    if ((event.type === 'session.created' || event.type === 'session.updated') && info?.id && info.parentID === this.sessionId) {
+    // 孙一级（子 Agent 再派子 Agent）同样归到本卡片。
+    if ((event.type === 'session.created' || event.type === 'session.updated') && info?.id && (info.parentID === this.sessionId || (info.parentID && this.children.has(info.parentID)))) {
       this.trackChild(info.id, { title: String(info.title || this.children.get(info.id)?.title || '子任务').slice(0, 80) });
       return;
     }
@@ -1046,6 +1077,13 @@ class CodeAgentServeClient extends EventEmitter {
     else if (event.type === 'message.part.updated' && p.part?.type === 'tool') this.trackChild(sid, { step: toolTitle(p.part).slice(0, 120), done: false });
     else if ((event.type === 'message.part.delta' && p.field === 'text') || (event.type === 'message.part.updated' && p.part?.type === 'text')) this.trackChild(sid, { step: '正在写回答', done: false });
   }
+  onGuardedChildEvent(event, p) {
+    if (event.type === 'permission.asked') this.onPermission(p);
+    else if (event.type === 'message.part.updated' && p.part?.type === 'tool' && p.part.callID && p.part.state?.status === 'completed' && !this.toolsRunning.has(p.part.callID)) {
+      this.toolsRunning.add(p.part.callID);
+      this.emit('tool-finished', { callID: p.part.callID, tool: String(p.part.tool || ''), input: p.part.state?.input || {}, output: String(p.part.state?.output ?? '').slice(0, 4000), child: true });
+    }
+  }
   // 新一轮开始时清掉上一轮已结束的子任务，进行中的保留。
   resetChildren() {
     let changed = false;
@@ -1057,7 +1095,8 @@ class CodeAgentServeClient extends EventEmitter {
     this.incoming.set(id, { kind: 'permission', requestId: p.id });
     const file = p.metadata?.filepath || p.metadata?.command || '';
     this.emit('request', { id, method: 'session/request_permission', params: { sessionId: this.sessionId,
-      toolCall: { toolCallId: p.tool?.callID || p.id, title: file ? `${p.permission} · ${file}` : String(p.permission || '工具'), rawInput: p.metadata || {} },
+      toolCall: { toolCallId: p.tool?.callID || p.id, title: file ? `${p.permission} · ${file}` : String(p.permission || '工具'), rawInput: { ...(p.metadata || {}), ...(Array.isArray(p.patterns) && p.patterns.length && !(p.metadata || {}).patterns ? { patterns: p.patterns } : {}) },
+        _meta: { servePermission: String(p.permission || '') } },
       options: PERMISSION_OPTIONS } });
   }
   onQuestion(p) {

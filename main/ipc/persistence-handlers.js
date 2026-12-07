@@ -13,6 +13,10 @@ const RESUME_META_FIELDS = [
   'acpSid',
   'codeagentRunMode',
   'codeagentLiteFeature',
+  'codeagentMemberCard',
+  'memberReadOnly',
+  'memberMcpScope',
+  'memberMcpRoots',
   'codeagentRemote',
   'featureAgent',
   'featureAgentChoice',
@@ -414,6 +418,11 @@ function handlePersistSessions(list, meetingList, deps, { deferStateSave = false
     // 运行方式、Lite 标记与功能选型以主进程为准（渲染层漏带时 Hub 重启后会被当成 PTY 会话或选型已变）。
     if (authoritative?.codeagentRunMode === 'serve') session.codeagentRunMode = 'serve';
     if (authoritative?.codeagentLiteFeature === true) session.codeagentLiteFeature = true;
+    if (authoritative?.codeagentMemberCard === true) session.codeagentMemberCard = true;
+    else if (authoritative) delete session.codeagentMemberCard; // 主进程那边已不是卡片成员（改回终端等）：渲染层残留的标记不落盘（AG P1-7）
+    if (authoritative?.memberReadOnly === true) session.memberReadOnly = true;
+    if (authoritative?.memberMcpScope === 'full') session.memberMcpScope = 'full';
+    if (Array.isArray(authoritative?.memberMcpRoots) && authoritative.memberMcpRoots.length) session.memberMcpRoots = authoritative.memberMcpRoots.slice(0, 8).map(String);
     // 远程 CodeAgent（SSH 试点）的目标与目录以主进程为准：漏带时 Hub 重启后会被当成本机会话。
     if (authoritative?.codeagentRemote) session.codeagentRemote = authoritative.codeagentRemote;
     // 团队成员标记只在主进程定（招人时写入），渲染层自动保存漏带时以主进程为准。

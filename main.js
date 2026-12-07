@@ -4290,8 +4290,11 @@ if (require('./core/distribution').featureEnabled('leadTeam')) try {
   // hook 经 /api/member-guard 问这里；负责人用 hub-team pass 放行。
   const memberGuardModule = require('./main/team/member-guard');
   global.__memberGuard = memberGuardModule.createMemberGuard({ getTeamService: () => global.__teamService,
-    getSession: id => sessionManager.getSession(id), hubDataDir: getHubDataDir(), isolated: isIsolatedHub(), getConfig: getHubConfig, logger: console });
+    getSession: id => sessionManager.getSession(id), hubDataDir: getHubDataDir(), isolated: isIsolatedHub(), getConfig: getHubConfig, logger: console,
+    getMeeting: id => meetingManager.getMeeting(id) });
   global.__teamService.setMemberGuard?.(global.__memberGuard);
+  // 卡片成员（组队、群聊的 CodeAgent 成员，每人一个 serve）：serve 的工具权限请求在进程内交守卫判定（core/member-card-gate.js）。
+  sessionManager.memberCardChecker = request => global.__memberGuard.checkCard(request);
   require('./core/workspace-guard').setMemberPredicate(id => !!memberGuardModule.memberLaunchInfo(global.__teamService, id));
   require('./main/ipc/team-handlers').registerTeamIpc(ipcMain, () => global.__teamService);
   global.__teamService.start();
@@ -4893,6 +4896,8 @@ const memoryPressureWatch = require('./main/memory-pressure-watch').createMemory
     ? { osApi: { totalmem: () => require('os').totalmem(), freemem: () => require('os').totalmem() * (1 - Number(process.env.AI_HUB_E2E_MEMORY_USAGE)) } } : {}),
 });
 memoryPressureWatch.start();
+// 卡片成员（每人一个 serve）不设人数上限：新建时按启动中心同一口径的内存预估，紧张就提示并给一键休眠（core/session-manager.js）。
+sessionManager.memberCardMemoryCheck = () => memoryPressureWatch.preflight({ kind: 'codeagent', runMode: 'serve', floorBytes: currentTierPolicy().memoryFloorBytes });
 ipcMain.handle('memory-pressure:state', async () => {
   try { return { ok: true, ...(await memoryPressureWatch.check({ measure: true })) }; } catch (error) { return { ok: false, error: error && error.message }; }
 });

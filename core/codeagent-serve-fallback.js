@@ -50,6 +50,7 @@ function routeAroundCooldown(opts = {}, configDir, options = {}) {
   const source = opts.lowOverheadServe === true ? 'low-overhead' : opts.codeagentLiteFeature === true ? 'feature' : 'saved';
   const next = { ...opts, codeagentRunMode: 'pty' };
   delete next.codeagentLiteFeature;
+  delete next.codeagentMemberCard;
   delete next.lowOverheadServe;
   return { opts: next, reason: cooling.reason || '卡片模式近期启动失败', source };
 }

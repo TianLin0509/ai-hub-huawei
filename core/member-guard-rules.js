@@ -34,7 +34,7 @@ function branchMatcher(list) {
 const CHANNEL_STATE_DIRS = [];
 const DATA_STATE_DIRS = ['team', 'teams', 'control', 'codeagent-pool', 'codeagent-launch', 'native-agent-settings', 'api-gateway',
   ...CHANNEL_STATE_DIRS, 'company-assistant', 'company-model-proxy', 'community', 'profile', 'sessions', 'hub-cli', 'mcp-profiles',
-  'hub-rules', 'app-update'];
+  'hub-rules', 'app-update', 'member-card-settings'];
 // 只认「取值」的写法（$X、${X}、$env:X、%X%、environ/getenv/process.env、printenv X、env:X），
 // 在代码里 grep 这个名字不算读取密钥。
 const KEY = '(DEEPSEEK_API_KEY|ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|OPENAI_API_KEY|CLAUDE_API_KEY)';
@@ -45,7 +45,8 @@ const API_KEY_NAMES = new RegExp([
 ].join('|'), 'i');
 const API_HOSTS = /\bapi\.(deepseek\.com|anthropic\.com|openai\.com)\b/i;
 // 部门 API key 在 Hub 数据目录 api-gateway/gateway.json 里（加密存放）；命令里直接读它也算 ⑤。
-const GATEWAY_STORE = /api-gateway[\\/]+gateway\.json/i;
+// 8.3 短名写法（API-GA~1\GATEWA~1.JSO）同样算（2026-12-07）。
+const GATEWAY_STORE = /(?:api-gateway|api-ga~\d+)[\\/]+(?:gateway\.json|gatewa~\d+\.jso)/i;
 // 直接 curl 部门网关不拦：不带 key 调不通，带 key 时上面的取值写法或读 gateway.json 已经拦下（拿不准放行）。
 
 // ---------- 命令行切分 ----------
@@ -135,15 +136,53 @@ function allCommands(command, depth = 0, start = null, env = {}) {
 }
 
 // ---------- 路径 ----------
+// 8.3 短名展开（2026-12-07）：路径里有「XXXXXX~1」这样的段时，取最近一级已存在的上级做 realpath（Windows 会给出真实长路径），
+// 再拼回不存在的部分。判定目标与受保护前缀（Hub 数据目录、工作根、允许目录等）都走 norm，两边同样展开，短名、长名互换比得上。
+// 只对含「~数字」段的路径才查文件系统，带缓存（1 分钟），普通路径不多一次 I/O。
+const SHORT_SEG = /(^|[\\/])[^\\/]*~\d+(?=[\\/]|$)/;
+const longCache = new Map();
+const LONG_TTL_MS = 60_000;
+let fsForLong = require('fs');
+function expandShort(s) {
+  // UNC（\\host\…）不查文件系统：主机不可达时同步 realpath 会卡住主进程约 21 秒（m85 复审 P1）。本机写法已由 norm 映射回盘符。
+  if (!SHORT_SEG.test(s) || !/^[a-zA-Z]:\\/.test(s)) return s;
+  const hit = longCache.get(s);
+  if (hit && Date.now() - hit.at < LONG_TTL_MS) return hit.v;
+  let cur = s, rest = [], out = s;
+  for (let i = 0; i < 64; i++) {
+    try { out = path.win32.join(fsForLong.realpathSync.native(cur), ...rest.reverse()); break; }
+    catch {
+      const parent = path.win32.dirname(cur);
+      if (parent === cur) break;
+      rest.push(path.win32.basename(cur)); cur = parent;
+    }
+  }
+  if (longCache.size > 500) longCache.clear();
+  longCache.set(s, { v: out, at: Date.now() });
+  return out;
+}
 function norm(p) {
   if (!p) return '';
   let s = String(p).trim().replace(/^["']|["']$/g, '');
+  // 设备前缀与本机 UNC（m69 审查 P1-2）：\\?\C:\…、\\.\C:\… 去掉前缀；\\?\UNC\host\share → \\host\share；
+  // \\localhost\c$\…、\\127.0.0.1\c$\… 映射回 C:\…。其余 UNC 仍是 \\host\…，写类操作在 classify 里直接拒。
+  s = s.replace(/^[\\/]{2}[?.][\\/]UNC[\\/]/i, '\\\\').replace(/^[\\/]{2}[?.][\\/](?=[a-zA-Z]:)/, '');
+  const local = /^[\\/]{2}(?:localhost|127\.0\.0\.1|\[?::1\]?)[\\/]([a-zA-Z])\$(?=[\\/]|$)/i.exec(s);
+  if (local) s = local[1] + ':' + (s.slice(local[0].length) || '\\');
   // Git Bash 写法 /c/Users/... → C:\Users\...
   const m = /^\/([a-zA-Z])(\/|$)(.*)$/.exec(s);
   if (m) s = m[1] + ':\\' + m[3];
   s = s.replace(/\//g, '\\');
+  // NTFS 数据流（a.json::$DATA、a.json:名）写的就是本文件：去掉流名；每段末尾的点和空格 Windows 打开时会去掉（.cac.json. 即 .cac.json）（AG 复审 P0-1、P2-2）。
+  {
+    const cut = s.lastIndexOf('\\'), tail = s.slice(cut + 1), colon = tail.indexOf(':');
+    if (cut >= 0 && colon >= 0) s = s.slice(0, cut + 1) + tail.slice(0, colon);
+    s = s.split('\\').map(seg => (/^\.+$/.test(seg) ? seg : seg.replace(/[. ]+$/, '') || seg)).join('\\');
+  }
+  s = expandShort(path.win32.normalize(s).replace(/\\+$/, ''));
   return path.win32.normalize(s).replace(/\\+$/, '').toLowerCase();
 }
+function _setFsForTest(fsModule) { fsForLong = fsModule || require('fs'); longCache.clear(); realCache.clear(); }
 function expandVars(p, env) {
   const home = env.USERPROFILE || env.HOME || '';
   const temp = env.TEMP || env.TMP || '';
@@ -155,8 +194,12 @@ function expandVars(p, env) {
 function resolvePath(p, cwd, env = {}) {
   const raw = expandVars(String(p || '').replace(/^["']|["']$/g, ''), env);
   if (!raw) return null;
-  if (/[$%`]/.test(raw)) return null; // 还剩变量：解析不了，放行
+  // 管理共享段（\\host\c$\）和 NTFS 数据流后缀（::$DATA、:名:$DATA）里的 $ 不是变量，先去掉再看还剩不剩变量（AG 复审 P0-1：
+  // 原先一见 $ 就放行，本机共享映射成了死代码，\\filesrv\c$\ 与 config.json::$DATA 能写穿 Hub 数据）。
+  const probe = raw.replace(/^([\\/]{2}(?:[?.][\\/]UNC[\\/])?[^\\/]+[\\/][^\\/$]*)\$(?=[\\/]|$)/i, '$1').replace(/(?::[^\\/:]*)?:\$DATA$/i, '');
+  if (/[$%`]/.test(probe)) return null; // 还剩变量：解析不了，放行
   if (/^[a-zA-Z]:[\\/]/.test(raw) || /^\\\\/.test(raw)) return norm(raw);
+  if (/^[\/]{2}/.test(raw)) return norm(raw); // 正斜杠写的 UNC 与设备前缀（//host/share、//?/C:/…）同样交 norm（m69 P1-2）
   if (/^\/[a-zA-Z](\/|$)/.test(raw)) return norm(raw);
   if (/^\//.test(raw)) return null; // /tmp、/dev/null 之类 Git Bash 虚拟路径
   if (!cwd) return null;
@@ -389,13 +432,42 @@ async function allowedForDelete(resolved, ctx) {
 }
 
 // ---------- 规则 ④ Hub 生产配置与状态 ----------
+// 真实路径（junction / 符号链接解开，AG P1-2）：最近一级已存在的上级做 realpath 再拼回，带 1 分钟缓存。
+const realCache = new Map();
+function realOf(p) {
+  const key = String(p || '');
+  if (!/^[a-zA-Z]:\\/.test(key)) return key; // UNC 不查文件系统（同 expandShort，m85 复审 P1）
+  const hit = realCache.get(key);
+  if (hit && Date.now() - hit.at < LONG_TTL_MS) return hit.v;
+  let cur = key, rest = [], out = key;
+  for (let i = 0; i < 64; i++) {
+    try { out = path.win32.join(fsForLong.realpathSync.native(cur), ...rest.reverse()); break; }
+    catch { const parent = path.win32.dirname(cur); if (parent === cur) break; rest.push(path.win32.basename(cur)); cur = parent; }
+  }
+  if (realCache.size > 500) realCache.clear();
+  realCache.set(key, { v: out, at: Date.now() });
+  return out;
+}
+// 字面路径与真实路径任一落在 Hub 数据保护范围内就算（工作目录里有指向 Hub 数据目录的 junction 时，字面路径看不出来）。
 function isProtectedData(resolved, ctx) {
   if (!resolved) return false;
-  return [].concat(ctx.hubDataDir || []).some(dir => {
-    const root = norm(dir);
+  if (protectedLiteral(resolved, ctx)) return true;
+  const real = norm(realOf(resolved));
+  return real !== resolved && protectedLiteral(real, ctx);
+}
+function protectedLiteral(resolved, ctx) {
+  // Hub 数据目录本身经联接配置时，真实位置也算（AG 复审 P2-1）。
+  const roots = [...new Set([].concat(ctx.hubDataDir || []).filter(Boolean).flatMap(dir => [norm(dir), norm(realOf(norm(dir)))]))];
+  return roots.some(root => {
     if (!root || !within(resolved, root) || resolved === root) return false;
     const rel = path.win32.relative(root, resolved).split('\\');
     if (rel.length === 1) return true; // 根目录下的文件：config.json、state、sqlite…
+    // 卡片成员的叠加设置、自检结论、镜像所有权都不许改；镜像用户目录（home-*）里面是成员自己的 ~，照终端成员改 ~ 的口径放行（终审 4）。
+    // 只放行这名成员自己的镜像目录 home-<本人会话号>/ 里面（.cac.json 除外：MCP 过滤靠它）；别的成员的 home-*、-kept-* 留存、设置、自检结论一律保护（AG P1-5）。
+    if (rel[0] === 'member-card-settings') {
+      const own = ctx.sessionId ? ('home-' + String(ctx.sessionId).replace(/[^\w.-]/g, '_')).toLowerCase() : '';
+      return !(own && rel.length > 2 && rel[1] === own && !(rel.length === 3 && rel[2] === '.cac.json'));
+    }
     return DATA_STATE_DIRS.includes(rel[0]);
   });
 }
@@ -429,8 +501,10 @@ function writeTargets({ tokens, seg }, ctx) {
   }
   return out;
 }
+const isUnc = p => /^\\\\/.test(String(p || ''));
 function checkDataWrite(cmd, ctx) {
   for (const target of writeTargets(cmd, ctx)) {
+    if (isUnc(target)) return { category: 'data', reason: `写网络路径（UNC）：${target}——没法确认它是不是 Hub 数据，先不放行` };
     if (isProtectedData(target, ctx)) return { category: 'data', reason: `改写 Hub 生产数据：${target}` };
   }
   return null;
@@ -485,8 +559,9 @@ async function classify(input, ctx0 = {}) {
   const finish = (hit, command) => hit ? { ...hit, label: CATEGORY[hit.category], command: String(command || '').slice(0, 500) } : null;
 
   if (WRITE_TOOLS.has(toolName)) {
-    const file = toolInput.file_path || toolInput.notebook_path || toolInput.path || '';
+    const file = toolInput.file_path || toolInput.filePath || toolInput.filepath || toolInput.notebook_path || toolInput.path || '';
     const resolved = resolvePath(file, ctx.cwd, ctx.env);
+    if (resolved && isUnc(resolved)) return finish({ category: 'data', reason: `${toolName} 写网络路径（UNC）：${resolved}——没法确认它是不是 Hub 数据，先不放行` }, `${toolName} ${file}`);
     if (resolved && isProtectedData(resolved, ctx)) return finish({ category: 'data', reason: `${toolName} 改写 Hub 生产数据：${resolved}` }, `${toolName} ${file}`);
     if (ctx.access === 'read' && !(resolved && ctx.tempRoots.some(r => within(resolved, r))))
       return finish({ category: 'read', reason: `只读成员不能用 ${toolName} 写 ${file || '文件'}` }, `${toolName} ${file}`);
@@ -524,4 +599,4 @@ async function classify(input, ctx0 = {}) {
 }
 
 
-module.exports = { classify, deleteScopeable, CATEGORY, DEFAULT_PROTECTED_BRANCHES, DATA_STATE_DIRS, splitSegments, tokenize, resolvePath, redirectTargets, isProtectedData, within, norm };
+module.exports = { realOf, _setFsForTest, classify, deleteScopeable, CATEGORY, DEFAULT_PROTECTED_BRANCHES, DATA_STATE_DIRS, splitSegments, tokenize, resolvePath, redirectTargets, isProtectedData, within, norm };

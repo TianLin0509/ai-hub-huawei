@@ -94,6 +94,13 @@ function effectiveWindowMode(windowMode, env = process.env) {
   return windowMode === 'visible' && env.HUB_E2E_SHOW_WINDOWS !== '1' ? 'background' : windowMode;
 }
 
+function _e2eRoots(baseEnv = process.env) {
+  const home = path.resolve(os.homedir());
+  const roots = [baseEnv.HUB_E2E_ROOT, baseEnv.MCARD_E2E_ROOT, path.join(home, '.hub-e2e-tmp')]
+    .filter(v => typeof v === 'string' && v.trim()).map(v => path.resolve(v));
+  return [...new Set(roots)].filter(root => root !== path.parse(root).root && root !== home && !_isPathInside(root, home));
+}
+
 function buildIsolatedHubEnv(dataDir, extraEnv = {}, baseEnv = process.env, {
   allowExternalState = false,
   windowMode = 'background',
@@ -121,8 +128,14 @@ function buildIsolatedHubEnv(dataDir, extraEnv = {}, baseEnv = process.env, {
   const requestedKey = extraEnv.DEEPSEEK_API_KEY;
   if (!allExternal) {
     const tempRoot = path.resolve(os.tmpdir());
-    if (resolvedDataDir === tempRoot || !_isPathInside(tempRoot, resolvedDataDir)) {
-      throw new Error('isolated Hub requires dataDir inside a dedicated OS temp subdirectory');
+    // 卡片成员的镜像用户目录要求 Hub 数据目录与用户目录同盘、且不在 AppData 里（core/member-card-serve.js），
+    // 系统临时目录（%USERPROFILE%\AppData\Local\Temp 或别的盘）两条都可能不满足，真机测卡片时数据目录要放在 e2e 专用根下。
+    // 专用根：HUB_E2E_ROOT / MCARD_E2E_ROOT 指定的目录，或默认的 ~/.hub-e2e-tmp；根本身不能是用户目录、盘根或其上级（防误把整个用户目录当测试区）。
+    const e2eRoots = _e2eRoots(baseEnv);
+    const inTemp = resolvedDataDir !== tempRoot && _isPathInside(tempRoot, resolvedDataDir);
+    const inE2e = e2eRoots.some(root => resolvedDataDir !== root && _isPathInside(root, resolvedDataDir));
+    if (!inTemp && !inE2e) {
+      throw new Error('isolated Hub requires dataDir inside a dedicated OS temp subdirectory (or the e2e root ~/.hub-e2e-tmp / HUB_E2E_ROOT)');
     }
     if (requestedDataDir && path.resolve(requestedDataDir) !== resolvedDataDir) {
       throw new Error('isolated Hub forbids overriding CLAUDE_HUB_DATA_DIR');
@@ -616,6 +629,7 @@ async function listCdpTargets(hub) {
 
 module.exports = {
   buildIsolatedHubEnv,
+  _e2eRoots,
   scrubParentControlEnv,
   launchIsolatedHub,
   gracefulQuit,

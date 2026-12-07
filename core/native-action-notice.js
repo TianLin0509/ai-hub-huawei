@@ -12,8 +12,12 @@ const thinkingRejectedNotice = model => `当前模型 ${model || ''} 不接受�
 const remoteReconnectingNotice = ({ attempt, max, delayMs } = {}) =>
   `远程连接断开，正在重连（第 ${attempt}/${max} 次，${Math.round((delayMs || 0) / 1000)} 秒后拨号）…`;
 
+// 卡片成员：deny 自检还没落定，这条消息先等着（最长约 3 分钟；没确认就改回终端发）。
+const SELFCHECK_WAIT_NOTICE = '正在核对禁用规则（第一次用这版 CodeAgent 时要先确认卡片方式的禁用规则生效，最长约 3 分钟），这条消息核对完就发出。';
+
 const INFO = [
   message => message === RECONNECTED_NOTICE,
+  message => message === SELFCHECK_WAIT_NOTICE,
   message => /^当前模型 .*不接受思考强度设置，这条已按不带思考重新发出。$/.test(message),
   message => /^远程连接断开，正在重连（第 \d+\/\d+ 次，\d+ 秒后拨号）…$/.test(message),
 ];
@@ -26,4 +30,4 @@ function noticeKind(message) {
   return 'error';
 }
 
-module.exports = { RECONNECTED_NOTICE, thinkingRejectedNotice, remoteReconnectingNotice, noticeKind };
+module.exports = { RECONNECTED_NOTICE, SELFCHECK_WAIT_NOTICE, thinkingRejectedNotice, remoteReconnectingNotice, noticeKind };

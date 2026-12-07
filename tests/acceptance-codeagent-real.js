@@ -138,6 +138,8 @@ function hookEntries() {
   } catch (error) { return { error: error.message }; }
 }
 async function launch(label) {
+  // --member-run-mode pty：启动前写好成员运行方式开关（对照组：群聊成员全走终端）。
+  if (arg('--member-run-mode')) { fs.mkdirSync(path.join(root, 'data'), { recursive: true }); fs.writeFileSync(path.join(root, 'data', 'config.json'), JSON.stringify({ runtime: { memberRunMode: arg('--member-run-mode') } })); }
   hub = await launchIsolatedHub({ dataDir: path.join(root, 'data'), port: await freePort(), executablePath: exe, windowMode: 'background', label,
     extraEnv: { AI_HUB_CODEAGENT_CONFIG_DIR: configDir, CLAUDE_HUB_HOME_DIR: path.join(root, 'home'), DEEPSEEK_API_KEY: '',
       ...(process.env.AI_HUB_CODEAGENT_COMMAND ? { AI_HUB_CODEAGENT_COMMAND: process.env.AI_HUB_CODEAGENT_COMMAND } : {}) } });
@@ -335,8 +337,21 @@ async function main() {
 
   if (!skipGroup) {
     await step('11', `群聊：两名 CodeAgent 成员（GLM-5.2-WX-Auto 与 ${secondModel}）都回答`, async note => {
-      const slots = [{ kind: 'codeagent', model: 'GLM-5.2-WX-Auto' }, { kind: 'codeagent', model: secondModel }];
-      const group = await c.eval(`ipcRenderer.invoke('create-meeting', ${j({ title: 'CodeAgent 验收群聊', scene: 'general', workspace: workGroup, slots })})`);
+      // --group-models a,b,c：按给的模型建成员（卡片化验收用 3 名成员）；不给时沿用两名成员。
+      const groupModels = arg('--group-models') ? arg('--group-models').split(',').map(x => x.trim()).filter(Boolean) : ['GLM-5.2-WX-Auto', secondModel];
+      const slots = groupModels.map(model => ({ kind: 'codeagent', model }));
+      // 建群要逐个起成员（可能弹模型确认），不在一次 CDP 求值里干等：先发出、再轮询，超时把页面上的弹窗文字记进报告。
+      await c.eval(`(() => { window.__accGroup = null; window.__accGroupErr = null; ipcRenderer.invoke('create-meeting', ${j({ title: 'CodeAgent 验收群聊', scene: 'general', workspace: workGroup, slots })}).then(g => { window.__accGroup = g; }, e => { window.__accGroupErr = String(e && e.message || e); }); return true; })()`);
+      const tGroup = Date.now();
+      let group = null;
+      while (Date.now() - tGroup < 240000) {
+        const st = await c.eval(`({ g: window.__accGroup, e: window.__accGroupErr })`).catch(() => null);
+        if (st?.e) throw new Error('建群失败：' + st.e);
+        if (st?.g) { group = st.g; break; }
+        await sleep(2000);
+      }
+      if (!group) note('建群 4 分钟没返回，页面上的弹窗文字：' + redact(String(await c.eval(`[...document.querySelectorAll('[role=dialog], .modal, .dialog, .overlay')].map(e => e.innerText).join(' | ').slice(0, 600)`).catch(() => ''))));
+      else note(`建群耗时 ${Math.round((Date.now() - tGroup) / 1000)} 秒`);
       if (!group || !group.id) throw new Error('建群失败：' + j(group));
       ctx.group = group;
       note(`群聊 ${group.id}，成员 ${group.subSessions.length}`);
@@ -352,7 +367,9 @@ async function main() {
       await c.eval(`document.getElementById('mr-send-btn').click()`);
       const stateExpr = `ipcRenderer.invoke('groupchat:get-state', { meetingId: ${j(group.id)} })`;
       try {
-        await until(`(async () => { const s = await ${stateExpr}; return (s?.messages || []).filter(m => m.role === 'assistant' && String(m.content || '').includes('GROUP-OK')).length >= 2; })()`, '两名成员都回答', 420000);
+        // 成员运行方式（2026-12-05 起群聊 CodeAgent 成员默认卡片）：记进报告。
+        note('成员运行方式：' + j(await c.eval(`${j(group.subSessions)}.map(id => sessions.get(id)?.codeagentRunMode || 'pty')`)));
+        await until(`(async () => { const s = await ${stateExpr}; return (s?.messages || []).filter(m => m.role === 'assistant' && String(m.content || '').includes('GROUP-OK')).length >= ${slots.length}; })()`, '成员都回答', 420000);
       } catch (error) {
         const st = await c.eval(stateExpr).catch(() => null);
         note('群聊里记录的用户消息：' + j((st?.messages || []).filter(m => m.role === 'user').map(m => String(m.content || '').slice(0, 200))));
@@ -407,7 +424,7 @@ main().catch(error => {
   report.fatal = redact(error && error.stack || String(error)).slice(0, 2000);
   console.error('致命错误：' + report.fatal);
 }).finally(async () => {
-  try { if (hub) report.facts.hubLogTail = hub.log().filter(l => /codeagent|hook|error|失败/i.test(l)).slice(-40).map(redact); } catch {}
+  try { if (hub) report.facts.hubLogTail = hub.log().filter(l => /codeagent|serve|meeting|群聊|member|model|模型|error|失败/i.test(l) && !/配置漂移/.test(l)).slice(-60).map(redact); } catch {}
   await quit();
   report.finishedAt = new Date().toISOString();
   const pass = report.steps.filter(s => s.status === 'pass').length;
