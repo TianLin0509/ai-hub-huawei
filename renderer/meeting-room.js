@@ -3044,14 +3044,19 @@ if (typeof document !== 'undefined') (function () {
     if (!el) return null;
     const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
     const bottomGap = Math.max(0, maxTop - el.scrollTop);
+    // #210：成员栏（群成员 + 临时职责帽）超过一屏时可以滚动；选完一顶职责帽整块重绘，要留在原位置。
+    const side = panel.querySelector('.mr-gc-side');
     return {
       scrollTop: el.scrollTop,
       stickToBottom: el._cardFollowController ? el._cardFollowController.isFollowing() : bottomGap <= 48,
+      sideScrollTop: side ? side.scrollTop : 0,
     };
   }
 
   function _restoreGroupChatScroll(panel, snapshot, opts = {}) {
     if (!panel || !snapshot) return;
+    const side = panel.querySelector('.mr-gc-side');
+    if (side && snapshot.sideScrollTop > 0) side.scrollTop = snapshot.sideScrollTop;
     const el = panel.querySelector('.mr-gc-messages');
     if (!el) return;
     const follow = el._cardFollowController;

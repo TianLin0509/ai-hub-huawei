@@ -15,6 +15,11 @@
 :root body #scene-rail.rail-editing .btn-shell-nav { position:relative; outline:1px dashed var(--brand-tint-border); outline-offset:-2px; cursor:grab; touch-action:none; user-select:none; }
 #scene-rail.rail-editing .btn-shell-nav::after { content:''; position:absolute; top:6px; right:5px; width:6px; height:10px; background:radial-gradient(circle,var(--fg-faint) 1px,transparent 1px) 0 0/3px 4px; }
 :root body #scene-rail.rail-editing .nav-dragging { background:var(--brand-tint)!important; cursor:grabbing; outline-color:var(--brand); }
+/* #71：用户自己排过导航顺序后，分组小标题（工作/工具/社区）不再对应实际分组，隐藏 */
+#scene-rail .rail-navigation.nav-custom-order > .hw-nav-cap { display:none !important; }
+/* Beta 入口固定在末尾、不参与排序：编辑时不画拖动框和抓手，鼠标提示不可拖 */
+:root body #scene-rail.rail-editing .btn-shell-nav.rail-beta-member { outline:none; cursor:not-allowed; opacity:.6; }
+#scene-rail.rail-editing .btn-shell-nav.rail-beta-member::after { content:none; }
 .session-range-tabs { display:flex; align-items:center; gap:4px; flex:none; padding:4px 12px 8px; border-bottom:1px solid var(--border-subtle); }
 .session-range-tabs button { border:0; border-radius:6px; background:transparent; color:var(--fg-muted); padding:6px 9px; font:12px var(--font-sans); cursor:pointer; white-space:nowrap; }
 #btn-sidebar-wireless { margin-left:auto; }

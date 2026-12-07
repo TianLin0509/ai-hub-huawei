@@ -15,6 +15,9 @@
   --mr-gc-panel-shadow: rgba(var(--rgb-scrim), 0.22);
   display: grid;
   grid-template-columns: minmax(0, 1fr) 248px;
+  /* #210：行高钉在外壳高度内。原来是 auto 行，成员栏内容（展开的临时职责帽）一高就把整行撑出外壳，
+     被外层 overflow:hidden 裁掉，下面的职责帽既看不到也滚不动。 */
+  grid-template-rows: minmax(0, 1fr);
   min-height: 0;
   height: 100%;
   background: var(--mr-gc-bg);
@@ -595,6 +598,10 @@
 }
 .mr-gc-side {
   min-width: 0;
+  /* #210：成员栏内容超过一屏时自己滚动（成员多、职责帽展开、窗口矮），不再被裁掉 */
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   gap: 12px;

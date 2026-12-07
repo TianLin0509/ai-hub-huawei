@@ -1478,26 +1478,34 @@ function sessionShownNow(id) {
   }
   catch { return false; }
 }
+// Hub 窗口在前台（聚焦且可见，最小化时不可见）、近 2 分钟有键鼠操作、对话区没被全屏预览遮住，
+// 且正看着这个会话（主屏或分屏聚焦的那一屏，不在应用页、工作区、会议室）（renderer/viewing-state.js）。
+function isViewingSessionNow(id) {
+  try {
+    return require('./viewing-state').isViewingSession(id, {
+      hasFocus: document.hasFocus(), visible: document.visibilityState === 'visible', recentlyActive: userActivity.recentlyActive(),
+      pageOpen: !!(window.__hubPageOpen?.() || window.hubWorkspaces?.isOpen?.() || activeMeetingId),
+      conversationHidden: terminalPanelEl.style.display === 'none',
+      activeSessionId, focusedSplitId: sessionSplit?.focusedId?.(),
+    });
+  } catch { return false; }
+}
 const sessionReadyNotifier = createSessionReadyNotifier({
   ipcRenderer,
   getSessions: () => sessions,
   // 顶部已有这个会话的交卷/请拍板简述卡时，回执和桌宠不再重复说（renderer/brief-bar.js）。
   isCovered: id => !!window.__briefBar?.covers(id),
-  // Hub 窗口在前台（聚焦且可见，最小化时不可见）、近 2 分钟有键鼠操作、对话区没被全屏预览遮住，
-  // 且正看着这个会话（主屏或分屏聚焦的那一屏，不在应用页、工作区、会议室）时不弹桌面小卡（renderer/viewing-state.js）。
-  isViewing: id => {
-    try {
-      return require('./viewing-state').isViewingSession(id, {
-        hasFocus: document.hasFocus(), visible: document.visibilityState === 'visible', recentlyActive: userActivity.recentlyActive(),
-        pageOpen: !!(window.__hubPageOpen?.() || window.hubWorkspaces?.isOpen?.() || activeMeetingId),
-        conversationHidden: terminalPanelEl.style.display === 'none',
-        activeSessionId, focusedSplitId: sessionSplit?.focusedId?.(),
-      });
-    } catch { return false; }
-  },
+  // 正看着这个会话时不弹桌面小卡。
+  isViewing: id => isViewingSessionNow(id),
+});
+// 等你确认时的提示音（Issue #206，默认关）：会话刚停到审批、选择处时响一声；正看着这个会话时不响（renderer/approval-chime.js）。
+const approvalChime = require('./approval-chime.js').createApprovalChime({
+  getSessions: () => sessions,
+  isViewing: id => isViewingSessionNow(id),
 });
 function renderSessionSurfacesNow() {
   sessionReadyNotifier.scan();
+  approvalChime.scan();
   renderSessionListNow();
   if (homeWorkbench) homeWorkbench.render();
   if (claudeQuotaPanel) claudeQuotaPanel.render();
@@ -9165,8 +9173,23 @@ document.addEventListener('click', (e) => {
     }
     return;
   }
+  // Ctrl/Cmd + 点击：直接用系统默认浏览器打开（Issue #526），普通点击仍走内置预览。
+  const webLinkOpen = require('./web-link-open.js');
+  if (webLinkOpen.wantsExternalBrowser(e)) {
+    void openWebLinkExternally(href, webLinkOpen);
+    return;
+  }
   openPreviewPanel(href, { preview: true });
 }, true);
+
+function openWebLinkExternally(href, webLinkOpen = require('./web-link-open.js')) {
+  return webLinkOpen.openInExternalBrowser(href, {
+    shell,
+    onOpened: () => showToast('已用默认浏览器打开', 'info'),
+    onError: (error) => showToast(`默认浏览器打开失败：${String(error && error.message || error)}`, 'error'),
+  });
+}
+window.__hubOpenWebLinkExternally = openWebLinkExternally;
 
 // --- Terminal buffer reading and activity monitor ---
 function classifySessionRuntimeFrame(session, lines) {
@@ -13645,6 +13668,7 @@ sessionImmersive = require('./session-immersive').createSessionImmersiveControll
   // Existing unread sessions belong to a previous app lifetime. Prime them as
   // the baseline so boot never replays a wall of stale desktop notifications.
   sessionReadyNotifier.prime();
+  approvalChime.prime();
   renderSessionList();
   if (homeWorkbench) homeWorkbench.render();
   refreshSystemResourceUsage();
@@ -14050,6 +14074,10 @@ if (process && process.env && process.env.CLAUDE_HUB_E2E === '1') {
     desktopNotifications: {
       state: () => sessionReadyNotifier.getState(),
       scan: () => sessionReadyNotifier.scan(),
+    },
+    approvalChime: {
+      state: () => approvalChime.getState(),
+      scan: () => approvalChime.scan(),
     },
     cardLiveRefresh: {
       noteOutput: sessionId => noteCardTerminalOutput(sessionId),

@@ -1194,7 +1194,10 @@
   "◎ 圆桌 · ": "◎ Roundtable · ",
   "新的圆桌": "New roundtable",
   "权限没有切换": "Permission mode was not changed",
-  "权限没有切换": "Permission mode was not changed",
   "这个会话没有这一档权限": "This session has no such permission mode",
-  "没能切到后台终端，请点顶栏的「后台」": "Could not switch to the console. Click \"Console\" in the toolbar."
+  "没能切到后台终端，请点顶栏的「后台」": "Could not switch to the console. Click \"Console\" in the toolbar.",
+  "Ctrl + 点击网页链接": "Ctrl + click a web link",
+  "用默认浏览器打开（不点 Ctrl 则在内置预览打开）": "Open in the default browser (without Ctrl it opens in the built-in preview)",
+  "已用默认浏览器打开": "Opened in the default browser",
+  "默认浏览器打开失败：{0}": "Could not open in the default browser: {0}"
 }

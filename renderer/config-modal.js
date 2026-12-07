@@ -467,6 +467,7 @@ function createConfigModalController({
       if (configEl('cfg-team-auto-approve')) configEl('cfg-team-auto-approve').checked = cfg.teamAutoApproveLeads !== false;
       require('./config-structured-primary').paintStructuredPrimaryForm(document, cfg);
       if (configEl('cfg-fail-notice')) configEl('cfg-fail-notice').checked = require('./fail-notice-pref').failNoticeEnabled();
+      if (configEl('cfg-approval-chime')) configEl('cfg-approval-chime').checked = require('./approval-chime').approvalChimeEnabled();
       updateClaudeBackendControls();
       updateConfigSummaries();
       configEl('config-save').disabled=false;
@@ -610,6 +611,18 @@ function createConfigModalController({
       require('./fail-notice-pref').setFailNoticeEnabled(!!event.target.checked);
       const win = document.defaultView;
       if (win && typeof win.updateFloatingBarState === 'function') win.updateFloatingBarState();
+    });
+    // 「等你确认时响提示音」同样是本机偏好，切换立即生效；打开时顺带响一声，让人知道是什么声音（renderer/approval-chime.js）。
+    configEl('cfg-approval-chime')?.addEventListener('change', (event) => {
+      const chime = require('./approval-chime');
+      chime.setApprovalChimeEnabled(!!event.target.checked);
+      if (event.target.checked) chime.playChime(document.defaultView);
+    });
+    configEl('cfg-approval-chime-test')?.addEventListener('click', (event) => {
+      const button = event.currentTarget;
+      const played = require('./approval-chime').playChime(document.defaultView);
+      button.textContent = played ? '已播放' : '播放失败';
+      setTimeout(() => { button.textContent = '试听'; }, 1500);
     });
     // 点遮罩才关，按下也得在遮罩上：在输入框里拖选、拖到框外松开不算（同事反馈「点 API 输入框设置就退出」，2026-11-22 隔离 Hub 复现）。
     require('./backdrop-dismiss.js').bindBackdropDismiss(modal, { onDismiss: closeConfigModal });

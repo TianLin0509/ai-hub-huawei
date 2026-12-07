@@ -1757,7 +1757,17 @@ function createPreviewPanelController({
     const withoutHash = hashIndex >= 0 ? rawHref.slice(0, hashIndex) : rawHref;
     let href;
     try { href = decodeURIComponent(withoutHash); } catch (_) { href = withoutHash; }
-    if (/^https?:\/\//i.test(href)) { await openPreviewPanel(href, { preview: true }); return; }
+    if (/^https?:\/\//i.test(href)) {
+      // Ctrl/Cmd + 点击预览里的网页链接，同样直接交给默认浏览器（Issue #526）。
+      const webLinkOpen = require('./web-link-open.js');
+      // rawHref 是原文（可能把协议编码成 %68ttps:），交出去前再核一次是真的 http(s)，不是就按普通点击走预览。
+      if (webLinkOpen.wantsExternalBrowser(event) && webLinkOpen.isWebHref(rawHref) && typeof window.__hubOpenWebLinkExternally === 'function') {
+        await window.__hubOpenWebLinkExternally(rawHref);
+        return;
+      }
+      await openPreviewPanel(href, { preview: true });
+      return;
+    }
     let target = href;
     if (/^file:/i.test(href)) {
       try { target = fileURLToPath(href); } catch (_) { target = href.replace(/^file:\/+/i, ''); }

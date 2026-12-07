@@ -1,5 +1,6 @@
 'use strict';
 const STORAGE_KEY = 'hub.navigationOrder.v1';
+const HW_STORAGE_KEY = 'hub.navigationOrder.hw.v1';
 
 // 用户保存过的顺序优先；后来新增的按钮（如 2026-10-12 的「规则」）插到它在默认顺序里
 // 的后一个按钮前面，默认排在最后的新按钮仍然接在末尾。
@@ -29,41 +30,98 @@ function installNavigationOrder(doc = globalThis.document) {
   const entryOf = el => (el && (el.classList.contains('btn-shell-nav') || el.classList.contains('rail-group')) ? el : null);
   const titleNode = el => (el && el.classList.contains('rail-group') ? el.querySelector('.rail-group-trigger') : el);
   const entryId = el => (el && el.classList.contains('rail-group') ? titleNode(el)?.id : el?.id) || '';
-  const buttons = [...list.children].map(entryOf).filter(e => e && !e.hidden);
-  const ids = buttons.map(entryId), byId = new Map(buttons.map(e => [entryId(e), e]));
-  let storage, saved;
-  try { storage = win.localStorage; saved = JSON.parse(storage.getItem(STORAGE_KEY)); } catch {}
-  for (const id of normalizeNavigationOrder(saved, ids)) list.append(byId.get(id));
-  for (const button of buttons) {
+  // 2026-12-08 #71：HUB-H 的大部分入口（助理、会议、论坛、考勤、PPT、会议室……）是各页面模块在这之后
+  // 才插进导航的。原来只登记安装那一刻已有的入口，后插的既拖不动、也不能当落点，看起来就是「有框线拖不动」，
+  // 顺序也存不下。现在入口一律按导航里的实时内容判断，后插的入口按已保存的顺序归位。
+  // Beta 入口（社区、WeLink、分身、员工助手……）由 rail-beta-group.js 统一归拢到导航末尾、加一圈框，
+  // 它是这几个入口位置的唯一主人：这里不排、不拖、不写它们的 order，也不当落点。两边都挪同一批节点、
+  // 又都观察 childList，会互相挪动到渲染进程卡死（r7 审查 P0）。
+  const isBeta = el => !!(el && (el.classList.contains('rail-beta-member') || el.classList.contains('rail-beta-label') || el.querySelector?.(':scope > .rail-beta')));
+  const isEntry = el => !!(entryOf(el) && entryId(el) && !isBeta(el));
+  const entries = () => [...list.children].filter(isEntry);
+  // 公司版外壳（hw-shell）用 CSS order 把每个入口钉在固定位置，挪 DOM 看不出变化——这是 #71「拖不动」的主因。
+  // 用户排过序后，给每个子节点写上和 DOM 位置一致的内联 order，屏幕顺序才跟着变；分组小标题此时不再有意义，隐藏。
+  // 公司版用单独的键：旧版里长按过的人存下过一份当时看不见的顺序，不能升级后突然把导航打乱。
+  let editing = false, pending = null, dragging = null, timer = null, suppressUntil = 0;
+  // 公司版判断不能只看 data-hw-shell：导航排序比外壳先安装，首帧还没打上这个标记。
+  let companyTarget = false;
+  try { companyTarget = require('../core/distribution').target === 'company'; } catch {}
+  const hwShell = () => companyTarget || !!doc.documentElement?.dataset?.hwShell;
+  const key = () => (hwShell() ? HW_STORAGE_KEY : STORAGE_KEY);
+  let storage;
+  try { storage = win.localStorage; } catch {}
+  const readSaved = () => { try { const v = JSON.parse(storage.getItem(key())); return Array.isArray(v) ? v : null; } catch { return null; } };
+  const paint = () => {
+    const custom = !!readSaved() || editing;
+    list.classList.toggle('nav-custom-order', custom);
+    // 只动自己写过的 order（dataset.navOrder 记号），值没变就不写，免得触发别人的样式观察器。
+    [...list.children].forEach((el, i) => {
+      if (!el.style) return;
+      if (custom && !isBeta(el)) {
+        if (el.style.getPropertyValue?.('order') !== String(i) || !el.dataset.navOrder) { el.style.setProperty('order', String(i), 'important'); el.dataset.navOrder = '1'; }
+      } else if (el.dataset.navOrder) { el.style.removeProperty('order'); delete el.dataset.navOrder; }
+    });
+  };
+  // 进入编辑前先把 DOM 顺序对齐到屏幕上看到的顺序，拖动从眼前的样子开始。
+  const adoptVisualOrder = () => {
+    const kids = [...list.children];
+    const rank = el => { const v = Number(win.getComputedStyle?.(el)?.order); return Number.isFinite(v) ? v : 0; };
+    const sorted = kids.map((el, i) => ({ el, i, r: rank(el) })).sort((a, b) => a.r - b.r || a.i - b.i).map(x => x.el);
+    if (sorted.some((el, i) => el !== kids[i])) list.append(...sorted);
+  };
+  const decorate = button => {
     // 分组的标题由 rail-groups.js 动态生成（会带上「当前：xxx」），这里只登记后缀，
     // 由它拼进 title；普通入口照旧直接追加。
     const node = titleNode(button);
-    if (!node) continue;
+    if (!node || node.dataset.titleSuffix) return;
+    if (isBeta(button)) {
+      // 界面上写明：Beta 入口固定排在导航末尾，不参与长按调整顺序。
+      node.dataset.titleSuffix = ' · Beta 入口固定在末尾，不参与调整顺序';
+      node.title += node.dataset.titleSuffix;
+      return;
+    }
     node.dataset.orderHint = node.title;
     node.dataset.titleSuffix = ' · 长按调整顺序';
     if (!node.classList.contains('rail-group-trigger')) node.title += ' · 长按调整顺序';
     node.setAttribute('aria-keyshortcuts', 'F2');
     node.querySelectorAll('img').forEach(e => e.draggable = false);
-  }
+  };
+  const applySaved = () => {
+    const current = entries();
+    [...list.children].filter(el => entryOf(el) && entryId(el)).forEach(decorate);
+    const saved = readSaved();
+    if (!saved) return paint();
+    const byId = new Map(current.map(e => [entryId(e), e]));
+    if (byId.size !== current.length) return; // 有重复 id 时不排，免得每次都对不上、反复挪动
+    const wanted = normalizeNavigationOrder(saved, current.map(entryId));
+    if (!wanted.every((id, i) => entryId(current[i]) === id)) list.append(...wanted.map(id => byId.get(id)));
+    paint(); // 已就位时不动 DOM，观察器也就不会再触发
+  };
   const done = doc.createElement('button');
   done.type = 'button'; done.id = 'nav-edit-done'; done.textContent = '完成'; done.hidden = true;
   done.title = '保存顺序并结束编辑 (Escape)';
   rail.querySelector('.rail-drawer-head').append(done);
-  let editing = false, pending = null, dragging = null, timer = null, suppressUntil = 0;
+  let snapshot = '';
+  const orderNow = () => JSON.stringify(entries().map(entryId));
+  // 只在顺序真的变了（或之前就排过）时保存；长按了又没挪，不留下自定义顺序。
   const persist = () => {
-    try { storage?.setItem(STORAGE_KEY, JSON.stringify([...list.children].map(entryOf).filter(e => e && ids.includes(entryId(e))).map(entryId))); } catch {}
+    const now = orderNow();
+    if (!readSaved() && now === snapshot) return;
+    try { storage?.setItem(key(), now); } catch {}
   };
   const cancelTimer = () => { if (timer !== null) win.clearTimeout(timer); timer = null; };
   const setEditing = value => {
+    if (value && !editing) { if (!readSaved()) adoptVisualOrder(); snapshot = orderNow(); }
     editing = value; rail.classList.toggle('rail-editing', value); done.hidden = !value;
     if (!value) { cancelTimer(); dragging?.classList.remove('nav-dragging'); dragging = null; pending = null; persist(); suppressUntil = Date.now() + 350; }
+    paint();
   };
   const beginDrag = button => { dragging = button; button.classList.add('nav-dragging'); };
   const buttonAt = target => {
     const hit = target?.closest?.('.rail-group-trigger, .btn-shell-nav');
     if (!hit) return null;
     const entry = entryOf(hit.classList.contains('rail-group-trigger') ? hit.closest('.rail-group') : hit);
-    return entry && byId.has(entryId(entry)) && list.contains(entry) ? entry : null;
+    return entry && entry.parentNode === list && isEntry(entry) ? entry : null;
   };
   list.addEventListener('pointerdown', e => {
     const button = buttonAt(e.target);
@@ -93,6 +151,7 @@ function installNavigationOrder(doc = globalThis.document) {
     if (!target || target===dragging) return;
     const box=target.getBoundingClientRect();
     list.insertBefore(dragging, e.clientY < box.top+box.height/2 ? target : target.nextSibling);
+    paint();
   }, {passive:false});
   const endDrag = () => { cancelTimer(); pending=null; dragging?.classList.remove('nav-dragging'); if(dragging) persist(); dragging=null; };
   doc.addEventListener('pointerup',endDrag);
@@ -110,14 +169,17 @@ function installNavigationOrder(doc = globalThis.document) {
     if(e.key==='Escape'){e.preventDefault();e.stopImmediatePropagation();setEditing(false);return;}
     if(!button||!e.altKey||!['ArrowUp','ArrowDown'].includes(e.key))return;
     e.preventDefault();
-    const order=[...list.children].map(entryOf).filter(el=>el&&ids.includes(entryId(el))),i=order.indexOf(button);
+    const order=entries(),i=order.indexOf(button);
     if(e.key==='ArrowUp'&&i>0)list.insertBefore(button,order[i-1]);
     if(e.key==='ArrowDown'&&i>=0&&i<order.length-1)list.insertBefore(button,order[i+1].nextSibling);
-    titleNode(button)?.focus();persist();
+    paint();titleNode(button)?.focus();persist();
   },true);
   done.addEventListener('click',()=>setEditing(false));
   doc.addEventListener('hub:navigation-layout',()=>{if(editing)setEditing(false);});
+  // 后插进导航的入口：补上提示并按保存的顺序归位（拖动中不动，免得和手上的拖动打架）。
+  applySaved();
+  if (win.MutationObserver) new win.MutationObserver(() => { if (!dragging) applySaved(); }).observe(list, { childList:true });
   return { finish:()=>setEditing(false) };
 }
 
-module.exports = { STORAGE_KEY, normalizeNavigationOrder, installNavigationOrder };
+module.exports = { STORAGE_KEY, HW_STORAGE_KEY, normalizeNavigationOrder, installNavigationOrder };

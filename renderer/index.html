@@ -1029,6 +1029,13 @@
               <span><strong>显示执行失败提示</strong><small>默认开：上一轮没跑完（如 CLI 已退出）时，输入框上方显示一行细提示，带「重连」和「详情」。关掉后不再显示，失败仍记在侧栏状态和诊断日志里。切换立即生效。</small></span>
             </label>
           </div>
+          <div id="cfg-approval-chime-field">
+            <label class="config-toggle-row" for="cfg-approval-chime">
+              <input type="checkbox" id="cfg-approval-chime">
+              <span><strong>等你确认时响提示音</strong><small>默认关：会话停在审批、选择这类要你点一下的地方时，响一声短促的提示音，挂在后台也能听到；你正看着这个会话时不响。切换立即生效。</small></span>
+            </label>
+            <button type="button" class="config-test-btn" id="cfg-approval-chime-test">试听</button>
+          </div>
           <div class="config-field" id="cfg-boot-splash-field">
             <label for="cfg-boot-splash-frequency" id="cfg-boot-splash-label">启动动画</label>
             <div class="cfg-boot-splash-row">

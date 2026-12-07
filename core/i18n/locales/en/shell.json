@@ -606,5 +606,10 @@
   "库地图生成已取消，点上方「更新库地图」可继续。": "Library map build was canceled. Click Update map above to continue.",
   "还没生成库地图，点上方「更新库地图」开始。": "Library map has not been built yet. Click Update map above to start.",
   "去网页深聊 ↗": "Continue in Web AI ↗",
-  "拼装问答纯文字并做基础密钥/工号替换后复制（代码和姓名不会脱敏，粘贴前请自行检查）": "Assemble plain-text Q&A with basic secret/ID masking and copy (code and names are NOT redacted; please check before pasting)"
+  "拼装问答纯文字并做基础密钥/工号替换后复制（代码和姓名不会脱敏，粘贴前请自行检查）": "Assemble plain-text Q&A with basic secret/ID masking and copy (code and names are NOT redacted; please check before pasting)",
+  "等你确认时响提示音": "Play a sound when a session needs your confirmation",
+  "默认关：会话停在审批、选择这类要你点一下的地方时，响一声短促的提示音，挂在后台也能听到；你正看着这个会话时不响。切换立即生效。": "Off by default. When a session stops for an approval or a choice that needs your click, a short sound plays, even while Hub is in the background. It stays silent when you are already viewing that session. Takes effect immediately.",
+  "试听": "Preview",
+  "已播放": "Played",
+  "播放失败": "Playback failed"
 }

@@ -39,9 +39,9 @@
     "sources": []
   },
   "releaseNotes": [
-    "【稳定性】团队文件被短暂占用时不再卡住界面，重启后不丢数据"
+    "【导航】长按拖动排序可以保存；【链接】Ctrl+点击网页链接用默认浏览器打开；【通知】等待确认时可选提示音"
   ],
-  "version": "5.6.263",
+  "version": "5.6.264",
   "upstreamVersion": "1.6.738",
   "upstreamCommit": "1762c396eee7fbfddee828a786db8ed2fba76004",
   "upstreamDirty": false

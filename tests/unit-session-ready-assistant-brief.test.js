@@ -64,7 +64,8 @@ test('桌面小卡：前台且正看着这个会话不弹；前台看别的会�
   assert.equal(mixed.newCount, 1);
   assert.deepEqual(sent, ['b', 'c', 'a', 'e']);
   const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '../renderer/renderer.js'), 'utf8');
-  assert.match(src, /isViewing: id => \{/);
+  // 在看判断抽成 isViewingSessionNow，桌面小卡与等你确认提示音（#206）共用。
+  assert.match(src, /isViewing: id => isViewingSessionNow\(id\)/);
   assert.match(src, /isViewingSession\(id, \{/);
   assert.match(src, /hasFocus: document\.hasFocus\(\), visible: document\.visibilityState === 'visible', recentlyActive: userActivity\.recentlyActive\(\)/);
   assert.match(src, /conversationHidden: terminalPanelEl\.style\.display === 'none'/);
