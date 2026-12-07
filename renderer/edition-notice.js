@@ -47,6 +47,8 @@
 
   function show(sealed = false) {
     addStyle();
+    const prev = document.getElementById('edition-switch-notice');
+    if (prev && prev.tagName !== 'DIALOG') prev.id = '';
     const dialog = document.createElement('dialog');
     dialog.className = 'edn-dialog'; dialog.id = 'edition-switch-notice';
     dialog.innerHTML = '<div class="edn-head">' + (sealed ? '启用扩展功能' : '升级到完整版') + '</div><div class="edn-body">'
@@ -119,7 +121,7 @@
   }
 
   function showNotice(sealed = false) {
-    return require('./ui-feedback').showHubNotice({
+    const notice = require('./ui-feedback').showHubNotice({
       key: 'edition-switch', dismissKey: 'edition-switch', timeoutMs: 30000,
       title: sealed ? '可以启用扩展功能' : '可以升级到完整版',
       text: '这台电脑以前开通过扩展功能，输入一次口令即可继续使用。',
@@ -128,6 +130,8 @@
         { label: '以后再说', onClick: () => { try { localStorage.setItem(SNOOZE_KEY, String(Date.now() + SNOOZE_MS)); } catch {} } },
       ],
     });
+    if (notice?.element && !document.getElementById('edition-switch-notice')) notice.element.id = 'edition-switch-notice';
+    return notice;
   }
 
   window.__editionNotice = { show, showSealedDone, showNotice };

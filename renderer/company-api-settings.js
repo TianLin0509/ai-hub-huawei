@@ -247,8 +247,195 @@
   const gwHealth = require('./api-gateway-health');
   let gwExtra = { health: null, catalog: null, loaded: false, running: false };
   let gwProgressBound = false;
+  // ---------- 多个命名 API 源（2026-12-07 R2，renderer/api-source-models.js） ----------
+  // 源列表条在网关页最上面；选中默认源 +「连接设置」时下面是原来的网关表单，其余（其他源、模型勾选、添加源）由这里画。
+  const srcView = require('./api-source-models');
+  const gwSrc = { id: 'default', tab: 'connect', adding: false, query: '', page: 0, showHidden: false, sources: null, detail: null, loading: false, testing: false, removeArmed: '' };
+  const srcStatus = target => target.querySelector('[data-src-panel] [role="status"]') || target.querySelector('form [role="status"]');
+  function adoptSources(r) {
+    if (Array.isArray(r?.sources)) gwSrc.sources = r.sources;
+    if (r?.source) gwSrc.detail = { source: r.source, choices: r.choices || [] };
+  }
+  async function loadSourceDetail(kind) {
+    gwSrc.loading = true;
+    try { const r = await ipcRenderer.invoke('api-sources:get', { sourceId: gwSrc.id }); adoptSources(r); }
+    catch { /* 读不到时面板提示重试 */ }
+    finally { gwSrc.loading = false; }
+    if (dialog) render(kind);
+  }
+  function renderSources(target, kind) {
+    if (!gwSrc.sources) {
+      void ipcRenderer.invoke('api-sources:list').then(r => { adoptSources(r); if (dialog) render(kind); }).catch(() => { gwSrc.sources = []; });
+    }
+    const sources = gwSrc.sources || [];
+    if (gwSrc.id !== 'default' && !sources.some(x => x.id === gwSrc.id)) gwSrc.id = 'default';
+    target.insertAdjacentHTML('beforeend', `<div class="api-src-head" data-src-head>${srcView.barHtml(sources, gwSrc.id, gwSrc.adding)}`
+      + (gwSrc.adding ? '' : `<div class="api-src-tabs" role="tablist"><button type="button" role="tab" data-src-tab="connect" aria-selected="${gwSrc.tab === 'connect'}">连接设置</button><button type="button" role="tab" data-src-tab="models" aria-selected="${gwSrc.tab === 'models'}">模型勾选</button></div>`)
+      + '</div>');
+    target.querySelectorAll('[data-src-select]').forEach(button => { button.onclick = () => {
+      Object.assign(gwSrc, { id: button.dataset.srcSelect, adding: false, page: 0, query: '', showHidden: false, detail: null, removeArmed: '' });
+      render(kind);
+    }; });
+    target.querySelectorAll('[data-src-enable]').forEach(box => { box.onchange = async () => {
+      box.disabled = true;
+      const r = await ipcRenderer.invoke('api-sources:update', { sourceId: box.dataset.srcEnable, enabled: box.checked }).catch(error => ({ ok: false, error: error.message }));
+      adoptSources(r);
+      if (!r?.ok) { box.checked = !box.checked; const st = srcStatus(target); if (st) st.textContent = '没改成：' + (r?.error || '未知原因'); }
+      render(kind);
+    }; });
+    target.querySelector('[data-src-action="add"]').onclick = () => { gwSrc.adding = !gwSrc.adding; render(kind); };
+    target.querySelectorAll('[data-src-tab]').forEach(button => { button.onclick = () => { gwSrc.tab = button.dataset.srcTab; gwSrc.page = 0; render(kind); }; });
+    if (gwSrc.adding) { renderAddSource(target, kind); return true; }
+    if (gwSrc.id === 'default' && gwSrc.tab === 'connect') return false;
+    const detail = gwSrc.detail?.source?.id === gwSrc.id ? gwSrc.detail : null;
+    if (!detail) {
+      target.insertAdjacentHTML('beforeend', '<div data-src-panel><p class="company-api-note">正在读取这个源的模型表…</p><p class="company-api-message" role="status"></p></div>');
+      if (!gwSrc.loading) void loadSourceDetail(kind);
+      return true;
+    }
+    if (gwSrc.tab === 'models') renderPicker(target, kind, detail);
+    else renderConnect(target, kind, detail);
+    return true;
+  }
+  function renderAddSource(target, kind) {
+    target.insertAdjacentHTML('beforeend', `<div data-src-panel>${srcView.addFormHtml()}</div>`);
+    const form = target.querySelector('[data-src-add-form]');
+    target.querySelector('[data-src-action="cancel-add"]').onclick = () => { gwSrc.adding = false; render(kind); };
+    form.onsubmit = async event => {
+      event.preventDefault();
+      const submit = form.querySelector('[type="submit"]'), status = form.querySelector('[role="status"]');
+      submit.disabled = true; submit.textContent = '验证中…';
+      status.textContent = '正在验证：请求一次模型列表（通常 1 秒内），不跑测速、不耗额度…';
+      try {
+        const r = await ipcRenderer.invoke('api-sources:add', { label: form.elements.label.value, baseURL: form.elements.baseURL.value, apiKey: form.elements.apiKey.value });
+        adoptSources(r);
+        if (!r?.ok) { status.textContent = '没加上：' + (r?.error || '未知原因'); return; }
+        Object.assign(gwSrc, { id: r.sourceId || 'default', adding: false, tab: 'models', page: 0, query: '' });
+        render(kind);
+        const st = srcStatus(dialog);
+        const src = gwSrc.detail?.source;
+        if (st && src) st.textContent = `已添加「${src.label}」：共拉到 ${(src.models || []).length} 个对话模型，已勾选 ${(src.enabledModels || []).length} 个${(src.nonChatModels || []).length ? `，${src.nonChatModels.length} 个非对话模型已自动隐藏` : ''}。可随时增减勾选。`;
+        void refreshInstall().catch(() => {});
+      } catch (error) { status.textContent = '没加上：' + error.message; }
+      finally { if (submit.isConnected) { submit.disabled = false; submit.textContent = '验证并添加'; } }
+    };
+    form.elements.label.focus();
+  }
+  function renderConnect(target, kind, detail) {
+    target.insertAdjacentHTML('beforeend', `<div data-src-panel>${srcView.connectHtml(detail.source)}</div>`);
+    const form = target.querySelector('[data-src-connect]'), status = () => form.querySelector('[role="status"]');
+    form.elements.supportsAnthropic.onchange = async () => {
+      const r = await ipcRenderer.invoke('api-sources:update', { sourceId: gwSrc.id, supportsAnthropic: form.elements.supportsAnthropic.checked }).catch(error => ({ ok: false, error: error.message }));
+      adoptSources(r);
+      status().textContent = r?.ok ? (form.elements.supportsAnthropic.checked ? '已标记：Claude Code 会话对这个源原样直通 /v1/messages。' : '已取消直通：Claude Code 会话改转成 chat 协议。') : '没改成：' + (r?.error || '未知原因');
+    };
+    form.querySelector('[data-src-action="refresh"]').onclick = async event => {
+      const button = event.currentTarget; button.disabled = true; status().textContent = '正在重新拉取模型表（只拉列表，不跑测速）…';
+      const r = await ipcRenderer.invoke('api-sources:refresh', { sourceId: gwSrc.id }).catch(error => ({ ok: false, error: error.message }));
+      adoptSources(r); render(kind);
+      const st = srcStatus(dialog); if (st) st.textContent = r?.ok ? `已刷新：共 ${(gwSrc.detail?.source?.models || []).length} 个对话模型。新出的模型不会自动勾选，到「模型勾选」里加。` : '没刷新成：' + (r?.error || '未知原因');
+    };
+    form.querySelector('[data-src-action="remove"]').onclick = async event => {
+      const button = event.currentTarget;
+      if (gwSrc.removeArmed !== gwSrc.id) { gwSrc.removeArmed = gwSrc.id; button.textContent = '再点一次确认删除'; status().textContent = '删除后这个源的 Key 和勾选都会清掉；已经开着的这个源的会话之后发消息会提示源已删除。'; return; }
+      button.disabled = true;
+      const r = await ipcRenderer.invoke('api-sources:remove', { sourceId: gwSrc.id }).catch(error => ({ ok: false, error: error.message }));
+      adoptSources(r);
+      if (!r?.ok) { button.disabled = false; status().textContent = '没删成：' + (r?.error || '未知原因'); return; }
+      Object.assign(gwSrc, { id: 'default', tab: 'connect', detail: null, removeArmed: '' });
+      render(kind);
+      void refreshInstall().catch(() => {});
+    };
+    form.onsubmit = async event => {
+      event.preventDefault();
+      const submit = form.querySelector('[type="submit"]'); submit.disabled = true;
+      status().textContent = '正在验证并保存…（请求一次模型列表，通常 1 秒内）';
+      try {
+        const r = await ipcRenderer.invoke('api-sources:save', { sourceId: gwSrc.id, label: form.elements.label.value, baseURL: form.elements.baseURL.value,
+          apiKey: form.elements.apiKey.value, model: form.elements.model.value });
+        adoptSources(r);
+        if (!r?.ok) { status().textContent = r?.error || '保存没成功'; return; }
+        render(kind);
+        const st = srcStatus(dialog); if (st) st.textContent = '已保存。新建会话点这个源的模型卡就会用新设置；进行中的会话不受影响。';
+        void refreshInstall().catch(() => {});
+      } catch (error) { status().textContent = '保存没成功：' + error.message; }
+      finally { if (submit.isConnected) submit.disabled = false; }
+    };
+  }
+  function renderPicker(target, kind, detail) {
+    target.insertAdjacentHTML('beforeend', `<div data-src-panel>${srcView.pickerHtml(detail.source, detail.choices, gwSrc)}</div>`);
+    const panel = target.querySelector('[data-src-panel]'), status = () => panel.querySelector('[role="status"]');
+    const save = async (models, note) => {
+      const r = await ipcRenderer.invoke('api-sources:set-enabled-models', { sourceId: gwSrc.id, models }).catch(error => ({ ok: false, error: error.message }));
+      adoptSources(r);
+      if (!r?.ok) { status().textContent = '没保存上：' + (r?.error || '未知原因'); return; }
+      render(kind);
+      const st = srcStatus(dialog); if (st) st.textContent = note || `已保存勾选：启动中心现在展示这个源的 ${(gwSrc.detail?.source?.enabledModels || []).length} 个模型。`;
+    };
+    const search = panel.querySelector('[data-src-search]');
+    search.oninput = () => {
+      gwSrc.query = search.value; gwSrc.page = 0;
+      const caret = search.selectionStart;
+      render(kind);
+      const again = dialog?.querySelector('[data-src-search]');
+      if (again) { again.focus(); try { again.setSelectionRange(caret, caret); } catch { /* 搜索框不支持选区时忽略 */ } }
+    };
+    panel.querySelectorAll('[data-src-model]').forEach(box => { box.onchange = () => void save(srcView.nextEnabled('toggle', detail.source, detail.choices, { id: box.dataset.srcModel, checked: box.checked })); });
+    for (const action of ['check-all', 'check-none', 'drop-failed']) {
+      const button = panel.querySelector(`[data-src-action="${action}"]`);
+      if (button) button.onclick = () => void save(srcView.nextEnabled(action, detail.source, detail.choices),
+        action === 'check-none' ? '已清空勾选：启动中心不再展示这个源的模型（源本身仍可用，勾回即恢复）。' : undefined);
+    }
+    panel.querySelector('[data-src-action="toggle-hidden"]').onclick = () => { gwSrc.showHidden = !gwSrc.showHidden; gwSrc.page = 0; render(kind); };
+    panel.querySelectorAll('[data-src-page]').forEach(button => { button.onclick = () => { gwSrc.page = Number(button.dataset.srcPage) || 0; render(kind); }; });
+    panel.querySelector('[data-src-fast]').onchange = async event => {
+      const r = await ipcRenderer.invoke('api-sources:set-fast-model', { sourceId: gwSrc.id, model: event.target.value }).catch(error => ({ ok: false, error: error.message }));
+      adoptSources(r);
+      status().textContent = r?.ok ? (event.target.value ? `后台起标题等不带工具的小请求改用 ${event.target.value}。` : '后台小请求不改道，用会话当前模型。') : '没改成：' + (r?.error || '未知原因');
+    };
+    const customInput = panel.querySelector('[data-src-custom]'), customButton = panel.querySelector('[data-src-action="add-custom"]');
+    customInput.onkeydown = event => { if (event.key === 'Enter') { event.preventDefault(); customButton.click(); } };
+    customButton.onclick = async () => {
+      const name = customInput.value.trim();
+      if (!name) { status().textContent = '先填模型名。'; customInput.focus(); return; }
+      customButton.disabled = true; customButton.textContent = '检测中…';
+      status().textContent = `正在检测 ${name}：发一句极短的话，接口排队时可能要等十几秒…`;
+      const r = await ipcRenderer.invoke('api-sources:add-model', { sourceId: gwSrc.id, model: name }).catch(error => ({ ok: false, error: error.message }));
+      adoptSources(r);
+      if (!r?.ok) { customButton.disabled = false; customButton.textContent = '检测并加入'; status().textContent = '没加上：' + (r?.error || '未知原因'); return; }
+      render(kind);
+      const st = srcStatus(dialog); if (st) st.textContent = `${r.already ? '模型表里已经有' : '已测通并加入'} ${r.model}，已勾选展示。`;
+    };
+    const testButton = panel.querySelector('[data-src-action="test"]');
+    if (gwSrc.testing) { testButton.disabled = true; testButton.textContent = '测速中…'; }
+    testButton.onclick = async () => {
+      const count = (detail.source.enabledModels || []).length;
+      if (!count) { status().textContent = '还没勾选模型：先勾几个常用的，再测速。'; return; }
+      gwSrc.testing = true; testButton.disabled = true; testButton.textContent = '测速中…';
+      status().textContent = `正在测速已勾选的 ${count} 个模型：每个发一句极短的话，约 10–60 秒…`;
+      const started = Date.now();
+      try {
+        const r = await ipcRenderer.invoke('api-sources:healthcheck', { sourceId: gwSrc.id });
+        gwSrc.testing = false;
+        if (r?.ok) await loadSourceDetail(kind); else if (dialog) render(kind);
+        const st = srcStatus(dialog);
+        const rows = (gwSrc.detail?.choices || []).filter(c => (r?.tested || []).includes(c.id));
+        const ok = rows.filter(c => c.ok).length;
+        if (st) st.textContent = r?.ok ? `测速完成（${Math.round((Date.now() - started) / 1000)} 秒）：${rows.length} 个里 ${ok} 个能用${ok < rows.length ? '；失败的可点「剔除体检失败」' : ''}。` : '测速没完成：' + (r?.message || r?.error || '未知原因');
+      } catch (error) { gwSrc.testing = false; render(kind); const st = srcStatus(dialog); if (st) st.textContent = '测速没完成：' + error.message; }
+    };
+  }
+  // 测速进度：只更新当前打开的这个源的那一行标签。
+  ipcRenderer.on('api-gateway:health-progress', (_event, row) => {
+    if (!row?.id || (row.sourceId || 'default') !== gwSrc.id) return;
+    const tag = dialog?.querySelector(`[data-src-picker] [data-src-row="${CSS.escape(row.id)}"] .api-src-tag`);
+    if (!tag) return;
+    const t = srcView.healthTag(row);
+    tag.dataset.state = t.state; tag.textContent = t.text;
+  });
   function renderGateway(target, kind, value) {
     gwHealth.ensureStyle();
+    if (renderSources(target, kind)) return;
     if (gwExtra.for !== dialog) gwExtra = { ...gwExtra, loaded: false, for: dialog }; // 每次打开设置都刷新一次目录
     const g = snapshot?.gateway || { baseURL: '', keySet: false, choices: [], model: '' };
     const current = value.backend === 'proxy' && value.upstream === 'gateway' ? value.model : g.model;
@@ -269,9 +456,9 @@
       + '<div class="api-gw-custom" data-gw-custom hidden><input data-gw-custom-input maxlength="128" placeholder="模型名，例如 deepseek-v4.1-flash-1017" aria-label="手填模型名" spellcheck="false" autocomplete="off"><button type="button" data-api-action="gw-custom-check">检测并加入</button></div>'
       + (others.length ? `<label class="company-api-check"><input type="checkbox" name="alsoOthers"${g.keySet ? '' : ' checked'}> ${others.map(k => esc(LABELS[k])).join('、')} 也用网关</label>` : '')
       + `<div class="company-proxy-state" data-proxy-state="${g.keySet ? 'running' : 'stopped'}"><div><span class="company-proxy-dot" aria-hidden="true"></span><strong>${g.keySet ? `网关：key 已保存 · ${(g.models || []).length} 个对话模型${g.group ? ` · ${esc(g.group)} 分组` : ''}` : '网关：还没保存 key'}</strong></div>`
-      + '<p>Key 只存在本机，用 Windows 账户加密。保存时先请求一次模型列表验证，再自动体检一次（每个模型发一句极短的话，free 分组几乎不耗额度）。</p></div>'
+      + '<p>Key 只存在本机，用 Windows 账户加密。保存时只请求一次模型列表验证，不自动测速；要看各模型首字快慢，点「测速已勾选模型」（只测已勾选的，免得被限流）。</p></div>'
       + '<p class="company-api-message" role="status" aria-live="polite"></p><footer>'
-      + `<button type="button" data-api-action="gw-health"${g.keySet ? '' : ' disabled'}>一键体检</button>`
+      + `<button type="button" data-api-action="gw-health"${g.keySet ? '' : ' disabled'}>测速已勾选模型</button>`
       + (g.keySet ? '<button type="button" data-api-action="gw-clear">删除 key</button>' : '')
       + '<button type="button" data-api-action="close">取消</button><button type="submit" class="primary">保存配置</button></footer></form>'
       + `<div data-api-gw-slot>${gwHealth.asideHtml({ gateway: g, ...gwExtra }, gwExtra.running)}</div></div>`);
@@ -317,14 +504,15 @@
       const button = target.querySelector('[data-api-action="gw-health"]');
       if (button) button.disabled = true;
       gwExtra.running = true; paintAside();
-      status().textContent = '正在体检：每个模型发一句极短的话，测首字时间、工具调用和思考，约 10–60 秒…';
+      status().textContent = '正在测速：已勾选的模型各发一句极短的话，测首字时间、工具调用和思考，约 10–60 秒…';
       try {
         const r = await ipcRenderer.invoke('api-gateway:healthcheck');
         gwExtra.running = false; adopt(r); paintAside();
         if (!r?.ok) { status().textContent = '体检没完成：' + (r?.message || r?.error || '未知原因'); return; }
         const rows = gwExtra.health?.rows || [];
         const ok = rows.filter(x => x.ok), tools = ok.filter(x => x.tools === true);
-        status().textContent = `体检完成：${rows.length} 个对话模型里 ${ok.length} 个能用${tools.length ? `，${tools.length} 个会调用工具` : ''}${ok.length < rows.length ? '；不能用的看右边原因和按钮' : ''}。`;
+        const tested = rows.filter(x => !x.pending);
+        status().textContent = `测速完成：测了 ${tested.length} 个已勾选模型，${tested.filter(x => x.ok).length} 个能用${tools.length ? `，${tools.length} 个会调用工具` : ''}${ok.length < tested.length ? '；不能用的看右边原因和按钮' : ''}。`;
       } catch (error) { gwExtra.running = false; paintAside(); status().textContent = '体检没完成：' + error.message; }
       finally { const b = target.querySelector('[data-api-action="gw-health"]'); if (b && snapshot?.gateway?.keySet) b.disabled = false; }
     }
@@ -332,7 +520,8 @@
       gwProgressBound = true;
       ipcRenderer.on('api-gateway:health-progress', (_event, row) => {
         const slot = dialog?.querySelector('[data-api-gw-slot]');
-        if (!slot || !row?.id) return;
+        // 这张能力表是默认源的：其他源的测速进度不画进来（R2）。
+        if (!slot || !row?.id || (row.sourceId || 'default') !== 'default') return;
         gwHealth.updateRow(slot, row);
       });
     }
@@ -368,12 +557,11 @@
       } catch (error) { status().textContent = '没加上：' + error.message; }
       finally { customCheck.disabled = false; }
     };
-    // 打开时：刷新公开目录；已存 key 但还没体检过 → 自动体检一次。
+    // 打开时：只刷新公开目录（不用 key、不耗额度）。不再自动体检（R2：几十个模型连发请求会被限流），要测速由用户点按钮。
     if (!gwExtra.loaded) {
       void ipcRenderer.invoke('api-gateway:catalog').then(r => {
         if (!form.isConnected) return;
         adopt(r); paintAside();
-        if (snapshot?.gateway?.keySet && !gwExtra.health && !gwExtra.running) void runHealth();
       }).catch(() => {});
     }
     const clearButton = target.querySelector('[data-api-action="gw-clear"]');
@@ -398,11 +586,13 @@
         if (!r?.ok) { status().textContent = r?.error || '保存没成功'; return; }
         const fresh = await ipcRenderer.invoke('company-api:get');
         if (fresh?.ok) snapshot = fresh;
+        gwSrc.sources = null; // 源列表（已勾 K / M）跟着刷新
         gwExtra = { health: r.health ?? gwExtra.health, catalog: r.catalog ?? gwExtra.catalog, loaded: true, running: false, for: dialog };
         render(kind);
         dialog.querySelector('form [role="status"]').textContent = `已保存。新建 ${kinds.map(k => LABELS[k]).join('、')} 会话走网关（${snapshot?.gateway?.model || form.elements.model.value}）；进行中的会话保持原线路。`;
-        // 新填的 key：主进程已在后台开始体检，这里接上它显示进度（同一轮，不会重复发请求）。
-        if (typedKey || r.healthRunning) dialog.querySelector('[data-api-action="gw-health"]')?.click();
+        // 保存只拉模型表，不自动测速（R2）；主进程还在跑上一轮测速时接上显示进度。
+        if (r.healthRunning) dialog.querySelector('[data-api-action="gw-health"]')?.click();
+        else if (typedKey) dialog.querySelector('form [role="status"]').textContent += ' 要看各模型快慢，到「模型勾选」挑常用的，再点「测速已勾选模型」。';
         void refreshInstall().catch(() => {});
       } catch (error) { status().textContent = '保存没成功：' + error.message; }
       finally { save.disabled = false; }

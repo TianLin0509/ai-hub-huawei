@@ -155,11 +155,22 @@ function registerPromptSubmitIpc(ipcMain, deps) {
 
   // Plan-mode banner: the same "切回默认模式" Codex offers, over Claude's own
   // permission-mode control frame.
-  handleGated('claude-native:set-permission-mode', async (_event, request = {}) => {
+  // 与输入框「权限」选择框（session:set-permission-mode）同一套核对：受约束会话（组队成员、群聊、来访、专用会话等）不能改，
+  // 只认这个工具白名单里的档；引擎确认后写回会话信息并广播，休眠恢复不退回启动档（/permissions <档位> 也走这里）。
+  handleGated('claude-native:set-permission-mode', async (_event, rawRequest) => {
+    const request = rawRequest && typeof rawRequest === 'object' ? rawRequest : {};
+    const session = sessionManager.getSession?.(request.sessionId);
     const native = sessionManager.getNativeClaude?.(request.sessionId);
-    if (!native) return { ok: false, error: 'Claude 原生连接不存在' };
-    try { return { ok: true, result: await native.setPermissionMode(request.mode) }; }
-    catch (error) { return { ok: false, error: error.message }; }
+    if (!native || !session) return { ok: false, error: 'Claude 原生连接不存在' };
+    const plan = require('../../core/session-permission-switch').checkRequest(session, request.mode, {
+      isMember: s => require('../../core/workspace-guard').isMember(s, request.sessionId), nativeClaude: true });
+    if (!plan.ok) return { ok: false, error: plan.message };
+    try {
+      const result = await native.setPermissionMode(plan.mode);
+      const updated = sessionManager.updateSessionMeta?.(request.sessionId, { permissionMode: result?.permissionMode || plan.mode });
+      if (updated) sendToRenderer('session-updated', { session: updated });
+      return { ok: true, result };
+    } catch (error) { return { ok: false, error: error.message }; }
   });
 
   handleGated('claude-native:steer-action', async (_event, request = {}) => {

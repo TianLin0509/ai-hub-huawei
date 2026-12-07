@@ -60,7 +60,22 @@ body.session-immersive-active #app-toolbar { visibility: hidden; }
 .mr-group-composer.voice-enabled > .mr-send-actions { grid-column: 4; }
 .mr-group-composer.voice-enabled:has(.prompt-polish-tools) > .mr-send-actions { grid-column: 5; }
 .mr-group-composer:has(#mr-input-tuning.models-on-own-row) > .mr-send-actions { grid-row: 4; }
-:root body .composer-is-collapsed > :not(.composer-expand):not(.codex-native-controls:has(form.codex-native-request[data-request-id], form.native-quiet-request[data-request-id], [data-strip="threads-folded"], [data-strip="request-folded"], [data-strip="unknown-result"], [data-strip="unknown-folded"], .codex-native-threads)) { display: none !important; }
+:root body .composer-is-collapsed > :not(.composer-expand):not(.fi-content-stack):not(.codex-native-controls:has(form.codex-native-request[data-request-id], form.native-quiet-request[data-request-id], [data-strip="threads-folded"], [data-strip="request-folded"], [data-strip="unknown-result"], [data-strip="unknown-folded"], .codex-native-threads)) { display: none !important; }
+/* 会话输入框收起（全局偏好）：只藏输入区本身；AI 的提问、权限确认（fi-content-stack 里的其他块）照常露出，
+   收起后剩一条矮栏，右侧是明显的「展开输入框」。几何锁、拖拽调高写的行内高度都让位。 */
+:root body .floating-input-bar.visible.composer-is-collapsed {
+  flex: 0 0 auto !important;
+  height: auto !important;
+  min-height: 0 !important;
+  max-height: none !important;
+  flex-direction: row;
+  align-items: center;
+  padding-top: 5px;
+  padding-bottom: 5px;
+}
+:root body .floating-input-bar.composer-is-collapsed > .fi-content-stack { position: static !important; flex: 1 1 auto; background: transparent; }
+:root body .floating-input-bar.composer-is-collapsed > .fi-content-stack > .composer { display: none !important; }
+.floating-input-bar > .composer-expand { margin-left: auto; flex: none; }
 :root body #mr-input-row.composer-is-collapsed,
 :root body .ap-composer.composer-is-collapsed,
 :root body .wb-basket.composer-is-collapsed {

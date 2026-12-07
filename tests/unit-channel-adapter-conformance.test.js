@@ -173,8 +173,9 @@ for (const family of FAMILIES) {
   });
 }
 
-test('注册表：三家都能取到适配器，非结构化种类（含 Codex / Antigravity）不受管', () => {
+test('注册表：各家都能取到适配器（R3 起含 Codex），非结构化种类（含 Antigravity）不受管', () => {
   for (const family of FAMILIES) assert.equal(registry.supportsStructured(fake.FAMILY_KIND[family]), true, family);
   assert.equal(registry.channelFamily('deepseek-acp'), 'dsh');
-  for (const kind of ['powershell', 'deepseek-claude', 'codex', 'gemini']) assert.equal(registry.supportsStructured(kind), false, kind);
+  assert.equal(registry.supportsStructured('codex'), true, 'R3 起 Codex app-server 进结构化家族');
+  for (const kind of ['powershell', 'deepseek-claude', 'gemini']) assert.equal(registry.supportsStructured(kind), false, kind);
 });

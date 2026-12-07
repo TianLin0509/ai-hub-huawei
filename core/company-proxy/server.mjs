@@ -37,18 +37,23 @@ const SAFE_CODE = /^[A-Za-z0-9_ .:\-]{1,120}$/;
 const TAG = /^[A-Za-z0-9_-]{1,64}$/;
 const PIN_SUFFIX = /^(.+?)__pin_([a-z0-9]{6,16}|personal)$/;
 // API 网关会话（部门 API key）：会话标识末尾带 "__gw"，请求转给网关，不经 CodeAgent 账号（gateway-provider.mjs）。
+// 多个命名 API 源（R2）：默认源仍是 "__gw"（老会话、老测试不变），其他源是 "__gw_<源 id>"（id 只含 [a-z0-9_]）。
 const GATEWAY_SUFFIX = '__gw';
+const GATEWAY_SOURCE_SUFFIX = /^(.+?)__gw_([a-z0-9_]{1,24})$/;
+export const DEFAULT_GATEWAY_ID = 'default';
 
-// "<session tag>[__pin_<id>|__gw]" -> { sessionTag, pin, gateway } (pin '' = automatic), or null when malformed.
+// "<session tag>[__pin_<id>|__gw|__gw_<source>]" -> { sessionTag, pin, gateway, gatewayId } (pin '' = automatic), or null when malformed.
 // Sticky assignments and the session card alias stay keyed by the plain session tag.
 export function parseTag(raw) {
   let value = String(raw ?? '');
+  const source = GATEWAY_SOURCE_SUFFIX.exec(value);
+  if (source) return TAG.test(source[1]) ? { sessionTag: source[1], pin: '', gateway: true, gatewayId: source[2] } : null;
   const gateway = value.endsWith(GATEWAY_SUFFIX) && value.length > GATEWAY_SUFFIX.length;
   if (gateway) value = value.slice(0, -GATEWAY_SUFFIX.length);
   const match = gateway ? null : PIN_SUFFIX.exec(value);
   const sessionTag = match ? match[1] : value;
   if (!TAG.test(sessionTag)) return null;
-  return gateway ? { sessionTag, pin: '', gateway: true } : { sessionTag, pin: match ? match[2] : '' };
+  return gateway ? { sessionTag, pin: '', gateway: true, gatewayId: DEFAULT_GATEWAY_ID } : { sessionTag, pin: match ? match[2] : '' };
 }
 
 // 网关配置来自 Hub（main/company-proxy-service.js 启动反代时经环境变量给；Key 只在内存）。
@@ -74,7 +79,43 @@ export function gatewayFromEnv(env = process.env) {
   const noThinking = String(env.AI_HUB_API_GATEWAY_NO_THINK || '').split(',').map(x => x.trim()).filter(x => /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/.test(x));
   // 网关目录里声明支持 anthropic 接口的模型（Hub 从目录算好给）：Claude 会话对它们原样直通 /v1/messages（gateway-provider.mjs NATIVE_MESSAGES）。
   const nativeMessages = String(env.AI_HUB_API_GATEWAY_NATIVE || '').split(',').map(x => x.trim()).filter(x => /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/.test(x));
-  return { baseURL, apiKey, models, defaultModel, headerTimeoutMs, firstTokenMs, group, noThinking, nativeMessages };
+  // 后台轻任务快模型（R2）：不带工具的后台小请求（起标题等）改用它；不在模型表里就不用。
+  const fast = String(env.AI_HUB_API_GATEWAY_FAST || '').trim();
+  const fastModel = fast && (models.includes(fast) || !models.length) && /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/.test(fast) ? fast : '';
+  return { baseURL, apiKey, models, defaultModel, headerTimeoutMs, firstTokenMs, group, noThinking, nativeMessages, fastModel };
+}
+// Hub 给的一个源（对象形式：POST /admin/gateway 的载荷、环境变量 AI_HUB_API_GATEWAY_SOURCES 里的一项）→ 反代内部配置。
+export function gatewayFromSource(b, headerTimeoutEnv) {
+  if (!b || typeof b !== 'object' || !b.baseURL) return null;
+  return gatewayFromEnv({ AI_HUB_API_GATEWAY_URL: b.baseURL, AI_HUB_API_GATEWAY_KEY: b.apiKey,
+    AI_HUB_API_GATEWAY_MODELS: Array.isArray(b.models) ? b.models.join(',') : '', AI_HUB_API_GATEWAY_MODEL: b.model,
+    AI_HUB_API_GATEWAY_FIRST_MS: b.firstTokenMs && typeof b.firstTokenMs === 'object' ? JSON.stringify(b.firstTokenMs) : '', AI_HUB_API_GATEWAY_GROUP: b.group || '',
+    AI_HUB_API_GATEWAY_NO_THINK: Array.isArray(b.noThinking) ? b.noThinking.join(',') : '',
+    AI_HUB_API_GATEWAY_NATIVE: Array.isArray(b.nativeMessages) ? b.nativeMessages.join(',') : '',
+    AI_HUB_API_GATEWAY_FAST: typeof b.fastModel === 'string' ? b.fastModel : '',
+    AI_HUB_API_GATEWAY_HEADER_TIMEOUT_MS: headerTimeoutEnv });
+}
+// 环境变量里的其他源（JSON 数组，每项带 id）→ [[id, config]]。坏的项跳过。
+export function gatewaySourcesFromEnv(env = process.env) {
+  let list = [];
+  try { list = JSON.parse(String(env.AI_HUB_API_GATEWAY_SOURCES || '[]')); } catch { list = []; }
+  return (Array.isArray(list) ? list : []).filter(x => x && /^[a-z0-9_]{1,24}$/.test(String(x.id || '')) && x.id !== DEFAULT_GATEWAY_ID)
+    .map(x => [x.id, gatewayFromSource(x, env.AI_HUB_API_GATEWAY_HEADER_TIMEOUT_MS)]).filter(([, c]) => c);
+}
+// 后台轻任务改道（R2）：只认 Claude Code 后台的轻量小请求（起标题、判断话题）——不带工具、输出上限不超过 4096、
+// 消息总长不到 32000 字符、不是会议字幕。/compact 上下文压缩同样不带工具，但消息动辄十几万 token，长度这一条把它挡在外面。
+// 在 Claude 请求转换之前改模型名，直通判定（nativeMessages）和思考参数都按实际发出的快模型算。
+export const FAST_MAX_TOKENS = 4096;
+export const FAST_MAX_CHARS = 32000;
+export function fastRoute(config, body, { kind = 'claude', sessionTag = '' } = {}) {
+  if (kind !== 'claude' || !config?.fastModel || !body || body.model === config.fastModel) return null;
+  if (Array.isArray(body.tools) && body.tools.length) return null;
+  if (sessionTag === 'meeting-caption') return null;
+  if (body.max_tokens != null && !(Number(body.max_tokens) > 0 && Number(body.max_tokens) <= FAST_MAX_TOKENS)) return null;
+  let size = Infinity;
+  try { size = JSON.stringify({ s: body.system, m: body.messages }).length; } catch { size = Infinity; }
+  if (size >= FAST_MAX_CHARS) return null;
+  return config.fastModel;
 }
 // 网关会话的模型名：网关表里有就原样用；别的名字（Claude Code 后台的 haiku 名、旧的公司模型名）落到默认模型。
 export function gatewayModel(gateway, name) {
@@ -482,22 +523,34 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
     for (const w of gatewayWaiting.values()) { const cur = out[w.tag];
       if (!cur || Date.now() - w.since > cur.waitedMs) out[w.tag] = { waitedMs: Date.now() - w.since, attempt: Math.max(w.attempt, cur?.attempt || 1) }; }
     return out; };
-  let gatewayConfig = null, gatewayProvider = null;
+  // 多个命名 API 源（R2）：id → { config, provider }。默认源 'default' 即原来唯一的网关。
+  const gateways = new Map();
+  // 当前请求所属源的配置 / provider（会话标识里的 __gw / __gw_<id> 决定，见 parseTag）。
+  const gatewayEntry = () => { const s = als.getStore(); return s?.gateway ? gateways.get(s.gatewayId || DEFAULT_GATEWAY_ID) || null : null; };
+  const gatewayConfigNow = () => gatewayEntry()?.config || null;
   // 换 key / 模型 / 地址时 Hub 经 POST /admin/gateway 热更新，不重启反代：同一反代上的公司会话和正在回答的网关请求都不受影响
   // （在途请求继续用旧的 provider 跑完）。11-19 换模型审查发现原来的「重启反代」会打断别的会话。
-  const configureGateway = (config, why = 'start') => {
-    gatewayConfig = config;
-    gatewayProvider = config ? createGatewayProvider({ baseURL: config.baseURL, apiKey: config.apiKey, headerTimeoutMs: config.headerTimeoutMs,
+  const configureGateway = (config, why = 'start', id = DEFAULT_GATEWAY_ID) => {
+    if (!config) { if (gateways.delete(id) && why !== 'start') log(`API gateway ${id} cleared (${why})`); return; }
+    const provider = createGatewayProvider({ baseURL: config.baseURL, apiKey: config.apiKey, headerTimeoutMs: config.headerTimeoutMs,
       firstTokenMs: config.firstTokenMs, models: config.models, group: config.group, noThinking: config.noThinking,
       ownError: (...args) => errorResponse(...args), log,
-      onWait: ({ request, sessionTag, waiting, since, attempt }) => { if (waiting) gatewayWaiting.set(request, { tag: sessionTag, since, attempt }); else gatewayWaiting.delete(request); } }) : null;
-    if (config) log(`API gateway configured (${config.models.length} models, default ${config.defaultModel}, ${why})`);
-    else if (why !== 'start') log(`API gateway cleared (${why})`);
+      onWait: ({ request, sessionTag, waiting, since, attempt }) => { if (waiting) gatewayWaiting.set(request, { tag: sessionTag, since, attempt }); else gatewayWaiting.delete(request); } });
+    gateways.set(id, { config, provider });
+    log(`API gateway ${id} configured (${config.models.length} models, default ${config.defaultModel}${config.fastModel ? ', fast ' + config.fastModel : ''}, ${why})`);
+  };
+  // 整组更新：载荷里没有的源（Hub 那边已删）从反代里去掉。
+  const configureSources = (entries, why) => {
+    const keep = new Set([DEFAULT_GATEWAY_ID, ...entries.map(([id]) => id)]);
+    for (const id of [...gateways.keys()]) if (!keep.has(id)) configureGateway(null, why, id);
+    for (const [id, config] of entries) configureGateway(config, why, id);
   };
   const gatewayTimeoutEnv = env.AI_HUB_API_GATEWAY_HEADER_TIMEOUT_MS;
   configureGateway(gatewayFromEnv(env));
+  configureSources(gatewaySourcesFromEnv(env), 'start');
   // Key 读进内存后就从环境里删掉，之后反代再起的子进程（如签名初始化用的 CodeAgent CLI）不会继承它。
   delete env.AI_HUB_API_GATEWAY_KEY; delete process.env.AI_HUB_API_GATEWAY_KEY;
+  delete env.AI_HUB_API_GATEWAY_SOURCES; delete process.env.AI_HUB_API_GATEWAY_SOURCES;
   const stats = { started: stamp(), requests: 0, ok: 0, failed: 0, retries: 0, inFlight: 0, queued: 0, byKind: { claude: 0, codex: 0, dsh: 0 }, byModel: {}, lastError: null,
     gateway: { requests: 0, ok: 0, failed: 0, inFlight: 0, lastFirstMs: null } };
   let active = 0; const waiters = [];
@@ -513,7 +566,14 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
       if (als.getStore()?.gateway) {
         // 网关会话：不占公司上游的并发名额（网关自己排队），也不受公司上游是否准备好影响。
         stats.gateway.requests++;
-        if (!gatewayProvider) { stats.failed++; stats.lastError = 'GATEWAY_NOT_CONFIGURED'; return errorResponse(503, 'API 网关还没配置好：请到「设置 → 自有 API → API 网关」粘贴 key 并保存。'); }
+        const entry = gatewayEntry();
+        if (!entry) {
+          stats.failed++; stats.lastError = 'GATEWAY_NOT_CONFIGURED';
+          const id = als.getStore()?.gatewayId || DEFAULT_GATEWAY_ID;
+          return errorResponse(503, id === DEFAULT_GATEWAY_ID ? 'API 网关还没配置好：请到「设置 → 自有 API → API 网关」粘贴 key 并保存。'
+            : '这个会话用的 API 源已被删除或 Key 已清空：请到「设置 → 自有 API → API 网关」重新添加，或新建会话换一个源。');
+        }
+        const { provider: gatewayProvider } = entry;
         // 在途计数：Hub 停反代前（最后一个工具不再用反代）等它们回答完。
         stats.gateway.inFlight++;
         let handed = false;
@@ -574,12 +634,17 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
 
   // ---------- HTTP ----------
   const common = { maxTokensCap: opts.maxTokensCap, defaultModel: modelCatalog.defaultModel(catalog.models).id,
-    resolve: name => als.getStore()?.gateway && gatewayConfig ? gatewayModel(gatewayConfig, name) : resolveCompanyModel(name) };
-  const claude = createClaudeAdapter(common), codex = createCodexAdapter(common), dsh = createDshAdapter({ ...common, keepTemplateKwargs: () => !!(als.getStore()?.gateway && gatewayConfig) });
+    // 网关会话但源不在（已删、没配 key）：模型名原样放过去，到 gated.complete 再说人话，不当成公司模型名校验失败。
+    resolve: name => { if (!als.getStore()?.gateway) return resolveCompanyModel(name); const g = gatewayConfigNow(); return g ? gatewayModel(g, name) : (String(name || '').trim() || 'unknown'); } };
+  const claude = createClaudeAdapter(common), codex = createCodexAdapter(common), dsh = createDshAdapter({ ...common, keepTemplateKwargs: () => !!gatewayConfigNow() });
   // Claude 会话 + 网关目录声明支持 anthropic 的模型：请求体只改模型名和输出上限，原样直通网关 /v1/messages，回包也原样交回。
   const claudeRoute = adapter => ({
     convertRequest(body) {
-      if (!als.getStore()?.gateway || !gatewayConfig) return adapter.convertRequest(body);
+      const gatewayConfig = gatewayConfigNow();
+      if (!gatewayConfig) return adapter.convertRequest(body);
+      // 后台轻任务改用源配的快模型（R2）：在转换之前改，后面的直通与思考判断都按快模型算。
+      const fast = fastRoute(gatewayConfig, body, { kind: 'claude', sessionTag: als.getStore()?.sessionTag || '' });
+      if (fast) { log(`claude background request ${body.model} -> fast model ${fast}`); body = { ...body, model: fast }; }
       const model = gatewayModel(gatewayConfig, body.model);
       if (!gatewayConfig.nativeMessages.includes(model)) return adapter.convertRequest(body);
       const out = { ...body, model, stream: true };
@@ -588,7 +653,11 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
       // 关思考用「小预算」写法：11-27 黄区实测 glm-5.3-flash 的 /v1/messages 对 disabled、不传、chat_template_kwargs 都照样思考（12/12），
       // 只有 enabled + budget_tokens 1024 不出思考（3/3，首答快约一半）；网关以后改语义也只是少量思考，不会报错。
       // 协议要求思考预算 ≥1024 且小于输出上限：上限不超过 1024 的小请求（后台起标题等）不带思考参数。
-      if (out.max_tokens <= 1024) delete out.thinking;
+      // 2026-12-07：上限不超过 1024 的后台小请求（不带工具，或这个模型被关了思考）只删思考参数时，GLM 的 /v1/messages 照样长思考，
+      // 起个标题要等几十秒；改成把上限抬到 2048、带 1024 的小预算（上面实测这样不出思考）。
+      if (out.max_tokens <= 1024 && opts.maxTokensCap >= 2048 && (!(Array.isArray(body.tools) && body.tools.length) || gatewayConfig.noThinking.includes(model))) {
+        out.max_tokens = 2048; out.thinking = { type: 'enabled', budget_tokens: 1024 };
+      } else if (out.max_tokens <= 1024) delete out.thinking;
       else if (gatewayConfig.noThinking.includes(model)) out.thinking = { type: 'enabled', budget_tokens: 1024 };
       else if (out.thinking && Number(out.thinking.budget_tokens) >= out.max_tokens) out.thinking = { ...out.thinking, budget_tokens: Math.max(1024, Math.floor(out.max_tokens / 2)) };
       Object.defineProperty(out, KIND, { value: 'claude', enumerable: false });
@@ -625,8 +694,11 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
     zone: startup.zone, firstInit: startup.firstInit,
     version: VERSION, mock: opts.mock, pid: process.pid, port: opts.port, models: catalog.models.map(m => m.id),
     modelCatalog: { source: catalog.source, refreshedAt: catalog.refreshedAt, lastError: catalog.lastError, models: catalog.models.map(m => ({ id: m.id, label: m.label })) }, systemCa, stats, router: router.snapshot(),
-    gateway: gatewayConfig ? { configured: true, models: gatewayConfig.models, defaultModel: gatewayConfig.defaultModel,
-      waiting: waitingByTag() } : { configured: false, waiting: {} },
+    gateway: (() => {
+      const def = gateways.get(DEFAULT_GATEWAY_ID)?.config;
+      const sources = Object.fromEntries([...gateways].map(([id, { config }]) => [id, { models: config.models, defaultModel: config.defaultModel, fastModel: config.fastModel || '' }]));
+      return gateways.size ? { configured: true, models: def?.models || [], defaultModel: def?.defaultModel || '', sources, waiting: waitingByTag() } : { configured: false, sources: {}, waiting: {} };
+    })(),
     ...(mock ? { mockUpstream: mock.stats } : {}) });
   let stop; const stopped = new Promise(r => { stop = r; });
   const inner = proxy.server.listeners('request')[0];
@@ -644,12 +716,15 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
       if (req.method === 'GET' && path === '/admin/status') return json(res, 200, status());
       if (req.method === 'POST' && path === '/admin/gateway') {
         const b = await readJson(req);
-        configureGateway(b?.baseURL ? gatewayFromEnv({ AI_HUB_API_GATEWAY_URL: b.baseURL, AI_HUB_API_GATEWAY_KEY: b.apiKey,
-          AI_HUB_API_GATEWAY_MODELS: Array.isArray(b.models) ? b.models.join(',') : '', AI_HUB_API_GATEWAY_MODEL: b.model,
-          AI_HUB_API_GATEWAY_FIRST_MS: b.firstTokenMs && typeof b.firstTokenMs === 'object' ? JSON.stringify(b.firstTokenMs) : '', AI_HUB_API_GATEWAY_GROUP: b.group || '',
-          AI_HUB_API_GATEWAY_NO_THINK: Array.isArray(b.noThinking) ? b.noThinking.join(',') : '',
-          AI_HUB_API_GATEWAY_NATIVE: Array.isArray(b.nativeMessages) ? b.nativeMessages.join(',') : '',
-          AI_HUB_API_GATEWAY_HEADER_TIMEOUT_MS: gatewayTimeoutEnv }) : null, 'updated by Hub');
+        // 兼容原单源载荷（顶层 baseURL / apiKey = 默认源）；多源载荷 sources: [{ id, … }] 一次性整组更新。
+        if (Array.isArray(b?.sources)) {
+          const entries = b.sources.filter(x => x && /^[a-z0-9_]{1,24}$/.test(String(x.id || ''))).map(x => [x.id, gatewayFromSource(x, gatewayTimeoutEnv)]).filter(([, c]) => c);
+          if (!entries.some(([id]) => id === DEFAULT_GATEWAY_ID)) configureGateway(b?.baseURL ? gatewayFromSource(b, gatewayTimeoutEnv) : null, 'updated by Hub');
+          configureSources(entries, 'updated by Hub');
+        } else {
+          configureGateway(b?.baseURL ? gatewayFromSource(b, gatewayTimeoutEnv) : null, 'updated by Hub');
+          if (!b?.baseURL) configureSources([], 'updated by Hub');
+        }
         return json(res, 200, { ok: true, gateway: status().gateway });
       }
       if (req.method === 'POST' && path === '/admin/refresh-models') {

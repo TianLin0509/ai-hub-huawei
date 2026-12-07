@@ -1,6 +1,7 @@
 import childProcess from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import { win32 } from 'node:path';
+import { restoreInheritedProxyEnv } from './inherited-proxy-env.mjs';
 
 const publicErrors = new WeakSet();
 let active = null;
@@ -61,6 +62,7 @@ function stampProbeSpawn(scope, command, args, options) {
   const base = options !== null && typeof options === 'object' ? options : {};
   const env = { ...(base.env && typeof base.env === 'object' ? base.env : process.env) };
   for (const name of CLI_ENV_DROP) delete env[name];
+  restoreInheritedProxyEnv(env);
   scope.cliAllowed++;
   let child;
   try { child = Reflect.apply(scope.delegate, childProcess, [command, [...args], { ...base, env, windowsHide: true, shell: false, detached: false }]); }

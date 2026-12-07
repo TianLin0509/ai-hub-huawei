@@ -77,9 +77,15 @@ export function convertResponsesRequest(body, { mapReasoning, mapText, resolveRe
     messages.push({ role: 'user', content: [{ type: 'text', text: 'Image(s) returned by the tool call above:' }, ...toolImages] });
     toolImages = [];
   };
-  for (const item of input) {
+  // 旧轮次的思考不再回放（2026-12-07）：只有最后一条用户消息之后（当前还没答完的工具链）的思考带回上游；
+  // 更早轮次的思考只保留「它开启了新一段回答」这个分段作用，正文不再塞进历史。
+  let lastUserIdx = -1;
+  input.forEach((item, idx) => { if ((!item?.type || item.type === 'message') && item?.role === 'user') lastUserIdx = idx; });
+  for (const [idx, item] of input.entries()) {
     if (item.type !== 'function_call_output' && item.type !== 'custom_tool_call_output') flushToolImages();
-    if (item.type === 'reasoning') {
+    if (item.type === 'reasoning' && idx < lastUserIdx) {
+      if (turn && (turn.tool_calls || turn.content !== null)) turn = null;
+    } else if (item.type === 'reasoning') {
       const value = resolveReasoning?.(item);
       if (typeof value !== 'string') throw error('Reasoning item needs a verified replay mapping');
       if (!value) throw error('Reasoning item could not be replayed (its thinking text is missing)');
@@ -147,6 +153,47 @@ export function convertResponsesRequest(body, { mapReasoning, mapText, resolveRe
   return result;
 }
 
+// custom 工具参数 {"input":"..."} 的流式解码：只认「开头就是 input 这个键」的标准写法，逐段吐出已经完整解码的字符串内容。
+// 转义写到一半（\u 只来了几位、代理对只来了高半）先留着等下一段；遇到任何别的写法就停发，剩下的由结尾的整体解析补齐。
+const JSON_ESCAPES = { '"': '"', '\\': '\\', '/': '/', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' };
+export function customInputDecoder() {
+  let buf = '', stage = 'prefix', stopped = false, carry = '';
+  return {
+    push(piece) {
+      if (stopped) return '';
+      buf += piece;
+      if (stage === 'prefix') {
+        const m = /^\s*\{\s*"input"\s*:\s*"/.exec(buf);
+        if (!m) { if (!'{"input":"'.startsWith(buf.replace(/\s+/g, ''))) stopped = true; return ''; }
+        buf = buf.slice(m[0].length); stage = 'string';
+      }
+      if (stage !== 'string') return '';
+      let out = carry, i = 0;
+      carry = '';
+      while (i < buf.length) {
+        const ch = buf[i];
+        if (ch === '"') { stage = 'end'; break; }
+        if (ch !== '\\') { out += ch; i++; continue; }
+        if (i + 1 >= buf.length) break;
+        const e = buf[i + 1];
+        if (e === 'u') {
+          if (i + 6 > buf.length) break;
+          const hex = buf.slice(i + 2, i + 6);
+          if (!/^[0-9a-fA-F]{4}$/.test(hex)) { stopped = true; break; }
+          out += String.fromCharCode(parseInt(hex, 16)); i += 6; continue;
+        }
+        if (!(e in JSON_ESCAPES)) { stopped = true; break; }
+        out += JSON_ESCAPES[e]; i += 2;
+      }
+      buf = stage === 'string' && !stopped ? buf.slice(i) : '';
+      // 高半代理单独发出去会变成非法 UTF-16，留到下一段和低半一起发。
+      const last = out.charCodeAt(out.length - 1);
+      if (stage === 'string' && !stopped && last >= 0xd800 && last <= 0xdbff) { carry = out.slice(-1); out = out.slice(0, -1); }
+      return out;
+    },
+  };
+}
+
 export async function convertChatToResponses(response, { signal, request, rememberReasoning, rememberToolArguments, requireUpstreamModel = false, failureWho = '' } = {}) {
   if (typeof requireUpstreamModel !== 'boolean') throw error('Invalid upstream model verification option');
   if (!response.ok) return response;
@@ -170,6 +217,24 @@ export async function convertChatToResponses(response, { signal, request, rememb
       let message = null, messageIndex = null, reasoning = '', reasoningItem = null, reasoningIndex = null;
       const calls = new Map();
       const emit = (type, data) => { if (cancelled) throw signal?.reason || error('Response cancelled', 499); controller.enqueue(encoder.encode(`event: ${type}\ndata: ${JSON.stringify({ type, ...data, sequence_number: sequence++ })}\n\n`)); };
+      const openCall = state => {
+        const definition = tools.get(state.name);
+        const custom = definition.tool.type === 'custom';
+        state.custom = custom;
+        state.item = { id: `${custom ? 'ctc' : 'fc'}_${randomUUID()}`, type: custom ? 'custom_tool_call' : 'function_call', status: 'in_progress', call_id: state.id, name: definition.tool.name, ...(definition.namespace ? { namespace: definition.namespace } : {}), ...(custom ? { input: '' } : { arguments: '' }) };
+        if (custom) state.decoder = customInputDecoder();
+        state.outputIndex = output.length; output.push(state.item);
+        emit('response.output_item.added', { output_index: state.outputIndex, item: { ...state.item } });
+      };
+      // 普通工具：参数原文逐段转发；custom 工具（apply_patch 等）：从 {"input":"..."} 里边解边发字符串内容，结尾仍整体校验。
+      const streamCall = state => {
+        if (state.args.length <= state.emittedLen) return;
+        const piece = state.args.slice(state.emittedLen);
+        state.emittedLen = state.args.length;
+        if (!state.custom) { emit('response.function_call_arguments.delta', { item_id: state.item.id, output_index: state.outputIndex, delta: piece }); return; }
+        const text = state.decoder.push(piece);
+        if (text) { state.item.input += text; emit('response.custom_tool_call_input.delta', { item_id: state.item.id, output_index: state.outputIndex, delta: text }); }
+      };
       const accept = raw => {
         if (raw === '[DONE]') { done = true; return; }
         const chunk = JSON.parse(raw);
@@ -207,11 +272,15 @@ export async function convertChatToResponses(response, { signal, request, rememb
           emit('response.output_text.delta', { item_id: message.id, output_index: messageIndex, content_index: 0, delta: delta.content, logprobs: [] });
         }
         for (const call of delta.tool_calls || []) {
-          const state = calls.get(call.index) || { id: '', name: '', args: '' };
+          const state = calls.get(call.index) || { id: '', name: '', args: '', item: null, outputIndex: null, emittedLen: 0, decoder: null };
           if (call.id) state.id += call.id;
           if (call.function?.name) state.name += call.function.name;
           if (call.function?.arguments) state.args += call.function.arguments;
           calls.set(call.index, state);
+          // 工具调用边收边发（2026-12-07）：以前憋到上游 [DONE] 才发，写大文件时界面 15–40 秒没动静。
+          // 名字可能分几段到，所以等到参数开始到（或下一段不再带名字）才认定名字完整、开工具卡片。
+          if (!state.item && state.id && state.name && tools.has(state.name) && (!call.function?.name || call.function?.arguments)) openCall(state);
+          if (state.item) streamCall(state);
         }
         if (choice.finish_reason) finish = choice.finish_reason;
       };
@@ -252,23 +321,29 @@ export async function convertChatToResponses(response, { signal, request, rememb
         }
         for (const state of calls.values()) {
           if (!state.id || !state.name || !tools.has(state.name)) throw error('Unknown or incomplete tool identity', 502);
+          if (!state.item) openCall(state);
           // An upstream tool call without arguments ("") means no arguments.
-          if (!state.args.trim()) state.args = '{}';
+          if (!state.args.trim()) {
+            if (!state.custom) emit('response.function_call_arguments.delta', { item_id: state.item.id, output_index: state.outputIndex, delta: '{}' });
+            state.args = '{}'; state.emittedLen = state.args.length;
+          } else streamCall(state);
           let parsed;
           try { parsed = JSON.parse(state.args); } catch { throw error('Invalid upstream tool arguments JSON', 502); }
           if (!object(parsed)) throw error('Tool arguments must be a JSON object', 502);
-          const definition = tools.get(state.name);
-          const custom = definition.tool.type === 'custom';
+          const { item, outputIndex: output_index, custom } = state;
           if (custom && (typeof parsed.input !== 'string' || Object.keys(parsed).some(key => key !== 'input'))) throw error('Custom tool input must use one string field', 502);
-          const item = { id: `${custom ? 'ctc' : 'fc'}_${randomUUID()}`, type: custom ? 'custom_tool_call' : 'function_call', status: 'completed', call_id: state.id, name: definition.tool.name, ...(definition.namespace ? { namespace: definition.namespace } : {}), ...(custom ? { input: parsed.input } : { arguments: state.args }) };
-          if (custom) rememberToolArguments?.(state.id, state.args);
-          const output_index = output.length; output.push(item);
-          emit('response.output_item.added', { output_index, item: { ...item, status: 'in_progress', ...(custom ? { input: '' } : { arguments: '' }) } });
           if (custom) {
-            emit('response.custom_tool_call_input.delta', { item_id: item.id, output_index, delta: item.input });
+            // 边解边发的部分只会是完整值的前缀（解码器遇到看不懂的写法就停发），这里补发剩下的。
+            if (!parsed.input.startsWith(item.input)) throw error('Custom tool input stream mismatch', 502);
+            const rest = parsed.input.slice(item.input.length);
+            if (rest) emit('response.custom_tool_call_input.delta', { item_id: item.id, output_index, delta: rest });
+            item.input = parsed.input;
+            rememberToolArguments?.(state.id, state.args);
+            item.status = 'completed';
             emit('response.custom_tool_call_input.done', { item_id: item.id, output_index, input: item.input });
           } else {
-            emit('response.function_call_arguments.delta', { item_id: item.id, output_index, delta: item.arguments });
+            item.arguments = state.args;
+            item.status = 'completed';
             emit('response.function_call_arguments.done', { item_id: item.id, output_index, arguments: item.arguments });
           }
           emit('response.output_item.done', { output_index, item });

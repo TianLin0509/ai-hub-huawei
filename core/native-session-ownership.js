@@ -126,6 +126,11 @@ async function prefetchThreadOwner(options,threadId){
   catch{return;}
   if(row)await require('./owned-process').prefetch([row.hub_pid,row.server_pid]);
 }
+// 异步版登记：先把旧持有者的进程启动时间查好（不在事务里同步等 powershell），再同步登记。
+async function claimThreadAsync(options,threadId,serverPid){
+  await prefetchThreadOwner(options,threadId);
+  return claimThread(options,threadId,serverPid);
+}
 async function assertNoOtherHubOwner(options,threadId,readSessions=readOtherHubSessions){
   await prefetchThreadOwner(options,threadId);
   const checkedPids=[];
@@ -151,4 +156,4 @@ async function assertNoOtherHubOwner(options,threadId,readSessions=readOtherHubS
   }
   return {checkedPids};
 }
-module.exports={claimThread,releaseThread,bindServerPid,assertNoOtherHubOwner,prefetchThreadOwner,readOtherHubSessions,alive};
+module.exports={claimThread,claimThreadAsync,releaseThread,bindServerPid,assertNoOtherHubOwner,prefetchThreadOwner,readOtherHubSessions,alive};

@@ -292,8 +292,9 @@ function withStructuredPrimaryInJson(raw, family, enabled) {
   const registry = require('./channel/registry');
   if (!registry.FAMILIES.includes(family)) throw new Error('未知的结构化家族：' + family);
   const runtime = raw && typeof raw.runtime === 'object' && !Array.isArray(raw.runtime) ? raw.runtime : {};
-  const current = registry.normalizeStructuredSwitches(runtime.structuredPrimaryByKind);
-  return { ...raw, runtime: { ...runtime, structuredPrimaryByKind: { ...current, [family]: enabled === true } } };
+  // 只写这一家：其余没存过的家继续跟随默认值（不把当下的默认值冻结进配置）。
+  const current = registry.savedStructuredSwitches(runtime.structuredPrimaryByKind);
+  return { ...raw, runtime: { ...runtime, structuredPrimaryByKind: { ...current, [family]: enabled === true, defaultsRev: registry.STRUCTURED_DEFAULTS_REV } } };
 }
 
 module.exports = {

@@ -51,7 +51,8 @@ async function probeOwnApi(request = {}, { raw, fetchImpl = globalThis.fetch, ch
   const finalBase = chat.baseURL || listBase;
   const baseChange = finalBase === base ? '' : finalBase === base + '/v1' ? 'added-v1' : 'removed-v1';
   const { baseURL: _chatBase, ...chatView } = chat;
-  return { ok: true, models: result.models, model, chat: chatView, ...(replaced ? { replacedModel: replaced } : {}),
+  // models 只含对话模型；向量 / 重排 / 语音 / 生图 / 审核等按名字识别出的单独列出（界面默认隐藏，可手动勾回）。不截断。
+  return { ok: true, models: result.models, nonChatModels: result.nonChatModels || [], model, chat: chatView, ...(replaced ? { replacedModel: replaced } : {}),
     ...(baseChange ? { baseURL: finalBase, baseChange } : {}), keyUsed: apiKey ? (request.apiKey ? 'typed' : 'saved') : 'none' };
 }
 

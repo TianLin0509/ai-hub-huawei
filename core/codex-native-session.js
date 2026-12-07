@@ -1,10 +1,11 @@
 'use strict';
+const fs = require('fs');
 const { EventEmitter } = require('events');
 const { createHash, randomUUID } = require('crypto');
 const { CodexAppServerClient } = require('../main/codex-app-server-client');
 const { BACKEND, TERMINAL, createNativeRuntime, reduceNativeRuntime, isUnstartedRuntime } = require('./codex-native-runtime');
 const startJournal = require('./codex-start-journal');
-const { claimThread, releaseThread, assertNoOtherHubOwner } = require('./codex-thread-ownership');
+const { claimThreadAsync: claimThread, releaseThread, assertNoOtherHubOwner } = require('./codex-thread-ownership');
 const { CodexTerminalPresentation } = require('./codex-terminal-presentation');
 const pool = new Map();
 const threadOwners = new Map();
@@ -32,7 +33,8 @@ function acquire(options) {
   let entry = pool.get(key);
   if (!entry || entry.client.closed) {
     const client = options.clientFactory ? options.clientFactory(options)
-      : new CodexAppServerClient({cwd:options.cwd,env:options.env,args:options.processArgs});
+      : new CodexAppServerClient({cwd:options.cwd,env:options.env,args:options.processArgs,
+        transport:options.transport || 'stdio'});
     entry = {client,refs:0,key,owners:new Map()};
     pool.set(key,entry);
   }
@@ -72,7 +74,7 @@ class CodexNativeSession extends EventEmitter {
       ...createNativeRuntime(),...options.restoredRuntime,epoch:(Number(options.restoredRuntime.epoch)||0)+1,
       revision:Number(options.restoredRuntime.revision)||0,
       endedTurns:Array.isArray(options.restoredRuntime.endedTurns) ? options.restoredRuntime.endedTurns.slice(-128) : [],
-      requests:[],waitingFlags:[],connection:'connecting',
+      requests:[],waitingFlags:[],terminalApprovalPending:false,terminalTurnDraining:false,connection:'connecting',
       state:TERMINAL.has(options.restoredRuntime.state) ? options.restoredRuntime.state : 'unknown',
       reason:'正在核对上次 Codex 会话',
       submission: options.restoredRuntime.submission?.status === 'submitting'
@@ -98,6 +100,9 @@ class CodexNativeSession extends EventEmitter {
     this.sendController = new AbortController();
     this.requestReplies = new Set();
     this.completed = new Map();
+    // Turns started by the card through app-server. While a terminal is hot-attached,
+    // their approvals stay on the card; terminal-started turns are approved in the terminal.
+    this.cardTurns = new Set();
     this.receipts = new Map();
     this.buffered = [];
   }
@@ -167,6 +172,7 @@ class CodexNativeSession extends EventEmitter {
         return;
       }
       if (msg.params?.threadId !== this.threadId) return;
+      if(this.terminalAttached && !this.cardOwnsTurn(msg.params?.turnId)){this.apply({type:'terminal-approval',pending:true});return;}
       msg.claimed = true;
       if (TERMINAL.has(this.runtime.state) || (msg.params?.turnId && msg.params.turnId !== this.runtime.turnId)) {
         const message='Codex 交互属于已结束或旧轮次，未恢复等待';
@@ -213,6 +219,7 @@ class CodexNativeSession extends EventEmitter {
     try {
       await client.start();
       if (this.closed) return;
+      this.apply({type:'transport',transport:client.activeTransport || 'stdio',fallback:client.transportFallback || null});
       const o = this.options;
       if (o.picker) {
         const threads = await this.listThreads();
@@ -257,6 +264,24 @@ class CodexNativeSession extends EventEmitter {
   hasNoTurnEvidence() {
     const r = this.runtime;
     return !r.turnId && !r.startedAt && !r.completedAt && !r.submission && !r.endedTurns.length && !this.history.size;
+  }
+  canStartFreshThread(historyPath = this.options.resumePath) {
+    if (!this.hasNoTurnEvidence() || this.receipts.size) return false;
+    if (!this.threadId) return isUnstartedRuntime(this.runtime);
+    if (this.freshThreadId !== this.threadId) return false;
+    if (this.runtime.lazyStart && !startJournal.provesUnsubmitted(this.options, this.threadId)) return false;
+    if (historyPath) {
+      try {
+        const lines = fs.readFileSync(historyPath, 'utf8').split(/\r?\n/).filter(line => line.trim());
+        // A flushed session_meta alone is still not a materialized conversation.
+        // Any other record, partial JSON, or foreign identity blocks replacement.
+        if (!lines.length || !lines.every(line => {
+          const record = JSON.parse(line);
+          return record.type === 'session_meta' && record.payload?.id === this.threadId;
+        })) return false;
+      } catch (error) { if (error.code !== 'ENOENT') return false; }
+    }
+    return true;
   }
   resetEmptyIdentity(previousThreadId) {
     if (!this.hasNoTurnEvidence()) throw new Error('Codex 已有执行或提交记录，不能替换为空会话');
@@ -311,15 +336,28 @@ class CodexNativeSession extends EventEmitter {
     if (method === 'thread/resume') {
       // The durable SQLite lease below remains authoritative against an older live writer.
       await assertNoOtherHubOwner(this.options,id);
-      this.ownershipLease = claimThread(this.options,id,this.pid);
+      this.ownershipLease = await claimThread(this.options,id,this.pid);
     }
     if (method === 'thread/resume') { entry.owners.set(id,this); threadOwners.set(ownerKey,this); }
     let result;
     try {
-      result = await this.requestNative(entry.client,method,{
+      const params = {
         ...this.options.threadParams, ...(id ? {threadId:id} : {}),
         ...(['thread/resume','thread/fork'].includes(method) && this.options.resumePath ? {path:this.options.resumePath} : {}),
-      });
+      };
+      // A terminal that just released the thread may still hold the writer for a
+      // moment; retry resume briefly instead of failing the handoff.
+      const deadline = Date.now()+8000;
+      for (;;) {
+        try { result = await this.requestNative(entry.client,method,params,
+          method === 'thread/resume' ? Math.max(1,deadline-Date.now()) : undefined); break; }
+        catch (error) {
+          if (method !== 'thread/resume' || error.code !== -32600 || !/active writer/i.test(error.message)
+              || Date.now()+500 > deadline || this.closed) throw error;
+          await new Promise(resolve=>setTimeout(resolve,500));
+          if (this.closed) throw new Error('Codex 会话已关闭，取消恢复');
+        }
+      }
     } catch (error) {
       if (entry.owners.get(id) === this) entry.owners.delete(id);
       if (threadOwners.get(ownerKey) === this) threadOwners.delete(ownerKey);
@@ -339,7 +377,7 @@ class CodexNativeSession extends EventEmitter {
       throw new Error('Codex 返回了已被其他会话接管的 thread');
     }
     if (!this.ownershipLease) {
-      try { this.ownershipLease = claimThread(this.options,result.thread.id,this.pid); }
+      try { this.ownershipLease = await claimThread(this.options,result.thread.id,this.pid); }
       catch (error) {
         // Only retire the new thread opened by this request, never another owner.
         if (method !== 'thread/resume') {
@@ -355,6 +393,9 @@ class CodexNativeSession extends EventEmitter {
     entry.owners.set(result.thread.id,this);
     threadOwners.set(ownershipKey(this.options,result.thread.id),this);
     this.unsubscribed = false;
+    // Only this instance's thread/start proves the allocation is unused. Resume
+    // and fork never acquire this permission; a write attempt retires it.
+    this.freshThreadId = method === 'thread/start' && !result.thread.turns?.length ? result.thread.id : null;
     this.threadId = result.thread.id;
     if (result.thread.path) this.options.resumePath = result.thread.path;
     this.backstage.bind();
@@ -367,7 +408,10 @@ class CodexNativeSession extends EventEmitter {
     const requestedModel=this.options.threadParams.model,requestedEffort=this.options.threadParams.config?.model_reasoning_effort;
     const expectedSandbox={'read-only':'readOnly','workspace-write':'workspaceWrite','danger-full-access':'dangerFullAccess'}[this.options.threadParams.sandbox];
     const policyMismatch=this.options.threadParams.approvalPolicy && !require('util').isDeepStrictEqual(result.approvalPolicy,this.options.threadParams.approvalPolicy);
-    const configError=(requestedModel && result.model!==requestedModel) || (requestedEffort && result.reasoningEffort!==requestedEffort)
+    // Own API, gateway and other non-official providers may map or ignore the requested
+    // effort; the effective value is reported (bound event) and never locks sending.
+    const effortStrict=this.options.effortAdvisory!==true;
+    const configError=(requestedModel && result.model!==requestedModel) || (effortStrict && requestedEffort && result.reasoningEffort!==requestedEffort)
       || policyMismatch || (expectedSandbox && result.sandbox?.type!==expectedSandbox)
       ? 'Codex 未确认请求的模型、思考档或权限范围；发送已暂停，请重新核对配置' : null;
     this.confirmedThreadPolicy = {approvalPolicy:result.approvalPolicy,sandbox:result.sandbox};
@@ -402,6 +446,7 @@ class CodexNativeSession extends EventEmitter {
     }
     if (p.threadId !== this.threadId) return;
     const type = msg.method;
+    if (['turn/started','turn/completed'].includes(type) && p.turn?.id) this.freshThreadId = null;
     // Record only this thread/current turn. Late old-turn events cannot repaint
     // or contaminate the active task, and capture never owns runtime state.
     if ((!p.turnId || p.turnId === this.runtime.turnId)
@@ -438,11 +483,16 @@ class CodexNativeSession extends EventEmitter {
       this.terminalPresentation.finish(p.turn.status);
     } else if (type === 'thread/status/changed') {
       this.apply({type:'status',threadId:this.threadId,status:p.status});
+      if(this.terminalAttached && !this.cardOwnsTurn(this.runtime.turnId)){
+        this.apply({type:'terminal-approval',pending:p.status?.type==='active'
+          && (p.status.activeFlags || []).some(flag=>/waitingOnApproval|waitingOnUserInput/.test(flag))});
+      }
       if ((p.status?.type === 'idle' && ['running','waiting'].includes(this.runtime.state))
           || (p.status?.type === 'active' && this.runtime.state === 'unknown')) {
         this.reconcile().catch(error => this.emit('diagnostic',error.message));
       }
     } else if (type === 'serverRequest/resolved') {
+      if(this.terminalAttached)this.apply({type:'terminal-approval',pending:false});
       this.requestReplies.delete(p.requestId);
       this.apply({type:'resolved',threadId:this.threadId,requestId:p.requestId});
     } else if (p.turnId && p.turnId !== this.runtime.turnId) {
@@ -564,9 +614,28 @@ class CodexNativeSession extends EventEmitter {
     if (!this.threadId || this.entry.client.closed) throw new Error('Codex 连接不可核对');
     const epoch = this.runtime.epoch;
     const revision = this.runtime.revision;
-    this.reconciling = this.requestNative(this.entry.client,'thread/read',{threadId:this.threadId,includeTurns:true})
+    const threadId = this.threadId, client = this.entry.client;
+    let metadataOnly = false;
+    this.reconciling = this.requestNative(client,'thread/read',{threadId,includeTurns:true})
+      .catch(async error => {
+        const current = () => !this.closed && this.entry?.client === client && !client.closed
+          && this.threadId === threadId && this.runtime.epoch === epoch && this.runtime.revision === revision;
+        const emptyHistoryError = !error.uncertain && (this.isMissingRollout(error, threadId)
+          || /\blist_turns is not supported\b/i.test(String(error.message)));
+        if (!current() || !emptyHistoryError || !this.canStartFreshThread()) throw error;
+        // An allocated, unused thread may not have a rollout until its first
+        // user turn. Verify its live identity/status without listing disk turns.
+        const result = await this.requestNative(client,'thread/read',{threadId,includeTurns:false});
+        if (!current()) throw error;
+        if (!result.thread || result.thread.id !== threadId) throw new Error('Codex 回查返回了不同会话');
+        if ((result.thread.status?.type || result.thread.status) !== 'idle'
+            || result.thread.turns?.length || !this.canStartFreshThread(result.thread.path)) throw error;
+        metadataOnly = true;
+        return { ...result, thread: { ...result.thread, turns: [] } };
+      })
       .then(result => {
-        if (this.runtime.epoch !== epoch || this.runtime.revision !== revision) return this.runtime;
+        if (this.entry?.client !== client || this.threadId !== threadId
+            || this.runtime.epoch !== epoch || this.runtime.revision !== revision) return this.runtime;
         if (!result.thread || result.thread.id !== this.threadId) throw new Error('Codex 回查返回了不同会话');
         const last = (result.thread.turns || []).find(t => t.id === this.runtime.turnId);
         if (last && TERMINAL.has(last.status) && !TERMINAL.has(this.runtime.state)) {
@@ -576,6 +645,7 @@ class CodexNativeSession extends EventEmitter {
         for (const turn of result.thread.turns || []) this.history.set(turn.id,turn);
         const current = this.history.get(this.runtime.turnId);
         if (current) this.items = new Map((current.items || []).map(i=>[i.id,i]));
+        if (metadataOnly) { this.lastRecoveryRead = null; return this.runtime; }
         this.recoverSubmission(result.thread);
         this.lastRecoveryRead = { epoch, revision:this.runtime.revision, threadId:this.threadId,
           client:this.entry.client, matchedUnknown:this.runtime.submission?.status === 'unknown'
@@ -661,7 +731,7 @@ class CodexNativeSession extends EventEmitter {
     intent.threadId ||= this.threadId;
     if (!options.resolvedCommand && String(text).trimStart().startsWith('/')) return this.slash(String(text).trim(),intent,options);
     this.checkSendable(intent);
-    if (options.requireReady !== false) await this.idle(0,intent.signal);
+    if (options.requireReady !== false || this.runtime.terminalTurnDraining) await this.idle(0,intent.signal);
     if (require('./chatgpt-web-models').isChatgptWebModel(this.options.turnParams?.model)) {
       await require('./chatgpt-web-startup').ensureWebReady(this.options.turnParams.model, this.options.env);
     }
@@ -685,11 +755,16 @@ class CodexNativeSession extends EventEmitter {
     this.receipts.set(id,receipt);
     while (this.receipts.size > 100) this.receipts.delete(this.receipts.keys().next().value);
     const submission = {id,status:'submitting',digest,inputDigest:payloadDigest,submittedAt};
+    intent.submissionId=id;
     this.apply({type:'submission',submission});
     const method = active ? 'turn/steer' : 'turn/start';
     const params = {threadId:this.threadId,input,clientUserMessageId:id,
       ...(active ? {expectedTurnId:this.runtime.turnId}
         : {...this.options.turnParams,...modeParams})};
+    // While the card's turn/start is in flight, status and approvals belong to the card.
+    let starting = !active;
+    const startSettled = () => { if (starting) { starting = false; this.cardTurnStarting = Math.max(0, (this.cardTurnStarting || 1) - 1); } };
+    if (starting) this.cardTurnStarting = (this.cardTurnStarting || 0) + 1;
     try {
       this.terminalPresentation.prompt(text, { reset: !active });
       const result = await this.requestNative(client,method,params,undefined,{beforeWrite:()=>{
@@ -697,6 +772,7 @@ class CodexNativeSession extends EventEmitter {
         if (active ? this.runtime.turnId !== params.expectedTurnId : !TERMINAL.has(this.runtime.state) && this.runtime.state !== 'idle') {
           throw new Error('Codex 活跃轮次已变化，未发送排队消息');
         }
+        this.freshThreadId = null;
         if (this.runtime.lazyStart) startJournal.write(this.options, threadId, true, {submissionId:id});
         intent.sent = true;
       }});
@@ -705,6 +781,7 @@ class CodexNativeSession extends EventEmitter {
       }
       const turn = active ? {id:result.turnId || this.runtime.turnId,status:'inProgress'} : result.turn;
       if (!turn || !turn.id) throw Object.assign(new Error('Codex 提交响应缺少轮次 ID'),{uncertain:true});
+      if (!active) { this.noteCardTurn(turn.id); startSettled(); }
       if (!active) {
         if (TERMINAL.has(turn.status)) {
           if (this.runtime.turnId !== turn.id) this.notification({method:'turn/started',params:{threadId:this.threadId,turn}});
@@ -714,6 +791,7 @@ class CodexNativeSession extends EventEmitter {
       }
       return this.acceptSubmission(submission,turn.id,text);
     } catch (error) {
+      startSettled();
       this.apply({type:'submission',epoch,submission:{...submission,status:error.uncertain ? 'unknown' : 'rejected',
         error:error.message}});
       throw error;
@@ -782,7 +860,45 @@ class CodexNativeSession extends EventEmitter {
     this.apply({type:'submission',submission:{...r.submission,status:'reviewed',reviewedAt:Date.now(),reviewSource:source}});
     return {ok:true,resent:false};
   }
+  // Whether this turn was started by the card (Hub) through app-server.
+  cardOwnsTurn(turnId) {
+    if (!turnId) return false;
+    if (this.cardTurns.has(turnId)) return true;
+    if (this.cardTurnStarting > 0) { this.noteCardTurn(turnId); return true; }
+    return false;
+  }
+  noteCardTurn(turnId) {
+    if (!turnId) return;
+    this.cardTurns.add(turnId);
+    while (this.cardTurns.size > 64) this.cardTurns.delete(this.cardTurns.values().next().value);
+  }
+  // Hot attach: a TUI joins the same app-server via --remote. Approvals of
+  // terminal-started turns stay in the terminal; detaching drains its turn.
+  setTerminalAttached(attached) {
+    const wasAttached=this.terminalAttached;
+    this.terminalAttached=!!attached;
+    if(!attached && wasAttached && ['running','waiting'].includes(this.runtime.state)){
+      this.apply({type:'terminal-draining',pending:true});
+    }
+    const client=this.entry?.client;
+    if(client)client.terminalAttached=!!attached;
+    if(attached && [...(client?.serverRequests?.values() || [])].some(message=>message.params?.threadId===this.threadId
+      && !this.cardOwnsTurn(message.params?.turnId))){
+      this.apply({type:'terminal-approval',pending:true});
+    }
+    if(!attached){
+      this.apply({type:'terminal-approval',pending:false});
+      for(const message of client?.serverRequests?.values() || []){
+        if(message.params?.threadId===this.threadId)this.onRequest(message);
+      }
+      client?.rejectOrphans();
+    }
+  }
   async reply(requestId, result, epoch) {
+    if(this.terminalAttached){
+      const pending=this.runtime.requests.find(r=>r.id === requestId);
+      if(!pending || !this.cardOwnsTurn(pending.params?.turnId))throw new Error('终端里有待确认，请在终端处理');
+    }
     if (epoch !== this.runtime.epoch) throw new Error('审批来自旧连接，请刷新');
     const request = this.runtime.requests.find(r=>r.id === requestId);
     if (!request || this.requestReplies.has(requestId)) throw new Error('该请求已处理或已经失效');
@@ -937,8 +1053,9 @@ class CodexNativeSession extends EventEmitter {
         this.checkSendable(intent);
         if (!TERMINAL.has(this.runtime.state) && this.runtime.state !== 'idle') throw new Error('Codex 已开始新轮次，未发送排队命令');
       }
-      if (this.runtime.lazyStart && !['mcpServerStatus/list','thread/goal/get'].includes(method)) {
-        startJournal.write(this.options, this.threadId, true, {command:method});
+      if (!['mcpServerStatus/list','thread/goal/get'].includes(method)) {
+        this.freshThreadId = null;
+        if (this.runtime.lazyStart) startJournal.write(this.options, this.threadId, true, {command:method});
       }
       intent.sent = true;
     }});

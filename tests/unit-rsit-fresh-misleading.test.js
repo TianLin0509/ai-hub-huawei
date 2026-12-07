@@ -14,7 +14,7 @@ test('#6 没有 CodeAgent 时启动中心不默认选公司模型，也不因此
   assert.ok(!req || req.backend !== 'proxy', '创建时不能把设置写成公司模型');
   // 配过部门 API key：按能用的网关选
   const withGw = { ...fresh, gatewayModels: [{ id: 'glm-5', label: 'glm-5' }] };
-  assert.deepEqual(cards.defaultPick('claude', withGw, { codeagentInstalled: false }), { source: 'gateway', model: 'glm-5' });
+  assert.deepEqual(cards.defaultPick('claude', withGw, { codeagentInstalled: false }), { source: 'gateway', gatewayId: 'default', model: 'glm-5' });
   assert.equal(cards.defaultPick('deepseek-acp', withGw, { codeagentInstalled: false }).source, 'gateway');
   // 装了 CodeAgent / 还没测完：行为不变，仍默认公司模型
   assert.equal(cards.defaultPick('claude', fresh, { codeagentInstalled: true }).source, 'company');

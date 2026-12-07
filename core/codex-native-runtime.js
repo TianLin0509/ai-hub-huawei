@@ -139,6 +139,7 @@ function reduceNativeRuntime(previous, event, label = 'Codex') {
     if (n.cancellation) n.cancellation = null;
     n.completedAt = Number.isFinite(turn.completedAt) ? turn.completedAt * 1000 : now;
     n.requests = []; n.waitingFlags = [];
+    n.terminalApprovalPending=false;
     n.reason = turn.error && turn.error.message || null;
     remember(turn.id);
     return true;
@@ -159,6 +160,14 @@ function reduceNativeRuntime(previous, event, label = 'Codex') {
     n.reason = event.reason || label+' 连接已断开，状态待核对';
     if (!TERMINAL.has(n.state)) n.state = 'unknown';
     n.requests = []; n.waitingFlags = [];
+  } else if (event.type === 'transport') {
+    n.transport=event.transport;n.transportFallback=event.fallback;n.hotAttachAvailable=event.transport==='ws';
+  } else if (event.type === 'terminal-approval') {
+    n.terminalApprovalPending=!!event.pending;
+    if(event.pending){n.reason='终端里有待确认';n.requests=[];}
+    else if(p.terminalApprovalPending)n.reason=null;
+  } else if (event.type === 'terminal-draining') {
+    n.terminalTurnDraining=!!event.pending;
   } else if (event.type === 'history-storage') {
     n.sqliteHome = event.sqliteHome;
   } else if (event.type === 'submission') {
@@ -254,7 +263,9 @@ function reduceNativeRuntime(previous, event, label = 'Codex') {
   if (n.cancellation?.status === 'pending' && n.connection === 'connected' && !TERMINAL.has(n.state)) {
     n.state = 'running'; n.requests = []; n.waitingFlags = [];
     n.reason = '正在停止，等待原生 Harness 确认';
-  }
+  }else if(n.terminalApprovalPending)n.reason='终端里有待确认';
+  else if(n.terminalTurnDraining && ['running','waiting'].includes(n.state))n.reason='终端那一轮还在收尾';
+  if(TERMINAL.has(n.state) || n.state==='idle')n.terminalTurnDraining=false;
   if (same({ ...n, observedAt:p.observedAt, revision:p.revision }, p)) return p;
   n.observedAt = now;
   n.revision = p.revision + 1;

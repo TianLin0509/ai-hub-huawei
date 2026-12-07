@@ -13,6 +13,15 @@ let shared = false;
 let gatewayWaiting = {};
 let gatewayWaitingAt = 0;
 const listeners = new Set();
+// 多个命名 API 源（R2）：源 id → 显示名，会话卡片和标题栏写「哪个源」。没收到时一律叫「API 网关」。
+let sourceLabels = {};
+function setSourceLabels(map) {
+  const next = map && typeof map === 'object' ? Object.fromEntries(Object.entries(map).filter(([id, label]) => /^[a-z0-9_]{1,24}$/.test(id) && typeof label === 'string' && label.trim())) : {};
+  if (JSON.stringify(next) === JSON.stringify(sourceLabels)) return;
+  sourceLabels = next;
+  for (const fn of listeners) { try { fn(); } catch { /* UI only */ } }
+}
+const sourceLabelOf = session => sourceLabels[session?.companyGatewayId || 'default'] || 'API 网关';
 
 // 和 core/company-model-proxy.js sessionTag 同一规则：会话 ID 只留字母数字、下划线和连字符，最多 64 位。
 function tagOf(sessionId) {
@@ -37,10 +46,11 @@ function routeInfo(session) {
     const wait = gatewayWaiting[tagOf(session.id)];
     const waited = wait ? Math.max(0, Math.round((wait.waitedMs + Date.now() - gatewayWaitingAt) / 1000)) : 0;
     const queue = wait ? `网关排队中 ${waited} 秒${wait.attempt > 1 ? '（已自动重试）' : ''}` : '';
-    return { route: 'proxy', model, alias: '', source: 'API 网关', gateway: true, waiting: !!wait, waited,
+    const label = sourceLabelOf(session);
+    return { route: 'proxy', model, alias: '', source: label, gateway: true, gatewayId: session.companyGatewayId || 'default', waiting: !!wait, waited,
       chip: [shortModel(model), queue ? '排队' : ''].filter(Boolean).join(' · '),
-      text: [model, 'API 网关', queue].filter(Boolean).join(' · '),
-      title: `API 网关 ${model}（用部门 API key，不走 CodeAgent 账号）${queue ? '。' + queue + '：这个网关首字通常要 10–30 秒，之后会逐字出来；150 秒还没开始会自动重试一次。' : ''}` };
+      text: [model, label, queue].filter(Boolean).join(' · '),
+      title: `${label} ${model}（用你保存的 API key，不走 CodeAgent 账号）${queue ? '。' + queue + '：这个网关首字通常要 10–30 秒，之后会逐字出来；150 秒还没开始会自动重试一次。' : ''}` };
   }
   if (session.companyRoute === 'proxy') {
     const pinned = !shared && session.companyProxyAccount ? (session.companyProxyLabel || (session.companyProxyAccount === 'personal' ? '个人' : '')) : '';
@@ -89,4 +99,4 @@ function onChange(fn) { listeners.add(fn); return () => listeners.delete(fn); }
 // 有会话在网关排队时，每秒刷新一次标题栏的已等秒数（反代状态每 5 秒才来一次）。
 function anyGatewayWaiting() { return Object.keys(gatewayWaiting).length > 0; }
 
-module.exports = { routeInfo, quotaTarget, updateStatus, onChange, tagOf, shortModel, anyGatewayWaiting };
+module.exports = { routeInfo, quotaTarget, updateStatus, onChange, tagOf, shortModel, anyGatewayWaiting, setSourceLabels };

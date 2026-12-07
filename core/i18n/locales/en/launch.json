@@ -843,5 +843,10 @@
   "准备已完成，还有 {0} 项提醒、跳过 {1} 项；可先进入 Hub，用到时再处理。": "Setup finished with {0} reminders and {1} skipped; you can enter the Hub now and handle them when needed.",
   "已完成 {0} / {1} · 已用 {2} 秒，已发现 {3} 项需要处理": "Done {0} / {1} · {2} s elapsed, {3} need attention so far",
   "已完成 {0} / {1} · 已用 {2} 秒": "Done {0} / {1} · {2} s elapsed",
-  "已自动找到 CodeAgent，可以关闭说明，到账号页登录或直接新建会话。": "Found CodeAgent automatically. You can close this guide, sign in on the Accounts page, or create a session."
+  "已自动找到 CodeAgent，可以关闭说明，到账号页登录或直接新建会话。": "Found CodeAgent automatically. You can close this guide, sign in on the Accounts page, or create a session.",
+  "用你保存的 API Key": "Uses the API key you saved",
+  "经本机反代转给「{0}」，用这个源保存的 Key，不走 CodeAgent 账号。": "Sent to \"{0}\" through the local proxy with the key saved for this source, not a CodeAgent account.",
+  "卡片模式：逐字流式显示回答，点「后台」可开真实终端接着聊。之后新建的 {0} 单独会话都用它。": "Card mode: answers stream word by word; press Background to continue in a real terminal. New standalone {0} sessions will use it.",
+  "终端模式（PTY）：一直开着真实终端。之后新建的 {0} 会话都用它。": "Terminal mode (PTY): keeps a real terminal open. New {0} sessions will use it.",
+  "保存运行方式失败：{0}": "Could not save the run mode: {0}"
 }

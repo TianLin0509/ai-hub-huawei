@@ -29,6 +29,10 @@ const LABEL = '公司模型（经本机反代，用 CodeAgent 账号）';
 const GATEWAY_LABEL = 'API 网关（经本机反代）';
 const GATEWAY_SUFFIX = '__gw';
 const gatewayConfig = () => require('./api-gateway');
+// 多个命名 API 源（R2）：会话属于哪个源。'default' 或空 = 原来唯一的网关（gateway.json）；其他源 id 只含 [a-z0-9_]。
+const GATEWAY_ID = /^[a-z0-9_]{1,24}$/;
+const gatewayIdOf = id => (GATEWAY_ID.test(String(id || '')) ? String(id) : 'default');
+const gwScope = (dataDir, gatewayId) => gatewayConfig().scope(dataDir, gatewayIdOf(gatewayId));
 // Codex 在 Windows 上的沙箱，必须和下面的 sandbox_mode = "danger-full-access" 成对使用。
 // 公司电脑实测（Q-1106-04 r7，2026-11-06）：默认的 mxc 沙箱会让 apply_patch / exec_command 实际执行失败；
 // unelevated + workspace-write 不可用（Codex 报 unelevated restricted-token sandbox cannot enforce split
@@ -94,8 +98,12 @@ function normalizePin(account) { const value = String(account || '').trim(); ret
 // 固定了号的会话，Key 的会话标识后面带「__pin_<号>」，反代只用这个号（core/company-proxy/server.mjs parseTag）；
 // 粘号和卡片上的号仍按不带后缀的会话标识记。走团队共享主机时号由主机分配，不带后缀。
 // API 网关会话（部门 API key，2026-11-19）：会话标识后面带「__gw」，反代把它转给网关、不经 CodeAgent 账号，也不固定号。
-function sessionKey(endpoint, sessionId, account = '', { gateway = false } = {}) {
-  if (gateway) return `${endpoint.key}.${sessionTag(sessionId)}${GATEWAY_SUFFIX}`;
+// 多源（R2）：默认源仍是「__gw」（老会话不变），其他源是「__gw_<源 id>」，反代按它挑对应的源。
+function sessionKey(endpoint, sessionId, account = '', { gateway = false, gatewayId = '' } = {}) {
+  if (gateway) {
+    const id = gatewayIdOf(gatewayId);
+    return `${endpoint.key}.${sessionTag(sessionId)}${GATEWAY_SUFFIX}${id === 'default' ? '' : '_' + id}`;
+  }
   const pin = endpoint.origin ? '' : normalizePin(account);
   return `${endpoint.key}.${sessionTag(sessionId)}${pin ? '__pin_' + pin : ''}`;
 }
@@ -122,17 +130,23 @@ function normalizeModel(model, dataDir) {
 
 // 会话启动时用：不认识的名字（例如别处带来的默认模型）落到默认的公司模型，不报错。
 // 网关会话：网关模型表里有就原样用，没有落到网关的默认模型（core/api-gateway.js）。
-function launchModel(model, { gateway = false, dataDir = '' } = {}) {
-  if (gateway) return gatewayConfig().resolveModel(dataDir, model);
+function launchModel(model, { gateway = false, dataDir = '', gatewayId = '' } = {}) {
+  if (gateway) return gatewayConfig().resolveModel(gwScope(dataDir, gatewayId), model);
   try { return normalizeModel(model, dataDir || undefined); } catch { return companyDefaultModel(dataDir || undefined); }
 }
 // 网关模型表含手填测通的模型（R45-3 审查 P1-1）：DSH / Codex 走网关选手填模型时，模型定义里要有它，会话内也能切到它。
-function gatewayModelIds(dataDir) {
-  const all = gatewayConfig().allModels(dataDir);
-  return all.length ? all : [gatewayConfig().read(dataDir).model];
+function gatewayModelIds(dataDir, gatewayId = '') {
+  const scope = gwScope(dataDir, gatewayId);
+  const all = gatewayConfig().allModels(scope);
+  return all.length ? all : [gatewayConfig().read(scope).model];
+}
+// 会话内切模型、Codex / DSH 模型表里列的：这个源已勾选展示的模型（R2）；一个都没勾时退回全部。
+function gatewayShownIds(dataDir, gatewayId = '') {
+  const shown = gatewayConfig().shownModels(gwScope(dataDir, gatewayId));
+  return shown.length ? shown : gatewayModelIds(dataDir, gatewayId);
 }
 // 网关模型的上下文上限：网关目录里的真实值（如 256K），取不到用保守默认 128000（core/api-gateway-catalog.js）。
-function gatewayModels(dataDir) { return gatewayModelIds(dataDir).map(id => ({ id, input: gatewayConfig().contextOf(dataDir, id) })); }
+function gatewayModels(dataDir, gatewayId = '') { return gatewayModelIds(dataDir, gatewayId).map(id => ({ id, input: gatewayConfig().contextOf(gwScope(dataDir, gatewayId), id) })); }
 
 // 发往 127.0.0.1 的请求不能被系统代理或代理环境变量带走（公司电脑实测：Codex 因此一次请求都没发出去）。
 function applyNoProxy(env) {
@@ -166,10 +180,10 @@ function companyInputOf(dataDir, model) {
   const m = id ? companyModels(dataDir).find(x => x.id.toLowerCase() === id) : null;
   return m && Number.isInteger(m.input) && m.input > 0 ? m.input : 0;
 }
-function claudeContextOf(dataDir, model, gateway) {
+function claudeContextOf(dataDir, model, gateway, gatewayId = '') {
   let input = companyInputOf(dataDir, model);
   if (gateway && !input) {
-    const c = gatewayConfig().contextOf(dataDir, model);
+    const c = gatewayConfig().contextOf(gwScope(dataDir, gatewayId), model);
     const total = c === require('./api-gateway-catalog').DEFAULT_CONTEXT ? 0 : c;
     input = total > 0 ? total - outputReserve(total) : 0;
   }
@@ -177,20 +191,20 @@ function claudeContextOf(dataDir, model, gateway) {
   return Number.isInteger(value) && value >= 32000 ? value : 0;
 }
 
-function applyClaudeEnv(env, { dataDir, sessionId, model, account, gateway = false }) {
+function applyClaudeEnv(env, { dataDir, sessionId, model, account, gateway = false, gatewayId = '' }) {
   const endpoint = requireEndpoint(dataDir, { gateway });
-  const chosen = launchModel(model, { gateway, dataDir });
+  const chosen = launchModel(model, { gateway, dataDir, gatewayId });
   for (const key of ['ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR', 'CLAUDE_CODE_SESSION_ACCESS_TOKEN', 'ANTHROPIC_API_BASE_URL']) delete env[key];
   Object.assign(env, {
     ANTHROPIC_BASE_URL: origin(endpoint),
-    ANTHROPIC_AUTH_TOKEN: sessionKey(endpoint, sessionId, account, { gateway }),
+    ANTHROPIC_AUTH_TOKEN: sessionKey(endpoint, sessionId, account, { gateway, gatewayId }),
     ANTHROPIC_MODEL: chosen,
     ANTHROPIC_DEFAULT_OPUS_MODEL: chosen, ANTHROPIC_DEFAULT_SONNET_MODEL: chosen, ANTHROPIC_DEFAULT_HAIKU_MODEL: chosen,
     ANTHROPIC_SMALL_FAST_MODEL: chosen, CLAUDE_CODE_SUBAGENT_MODEL: chosen,
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_AUTOUPDATER: '1', DISABLE_TELEMETRY: '1', DISABLE_ERROR_REPORTING: '1',
     CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: '1', API_TIMEOUT_MS: '900000',
   });
-  const window = claudeContextOf(dataDir, chosen, gateway);
+  const window = claudeContextOf(dataDir, chosen, gateway, gatewayId);
   if (window) env.CLAUDE_CODE_MAX_CONTEXT_TOKENS = String(window); else delete env.CLAUDE_CODE_MAX_CONTEXT_TOKENS;
   applyEndpointNoProxy(env, endpoint);
   return chosen;
@@ -207,7 +221,11 @@ function codexCatalog(ids = companyModelIds(), description = 'Company model via 
   // 封在 128K 会让 Codex 提前压缩、改写历史，前缀缓存随之作废；与 DSH 11-25 的做法一致）。读不到输入上限时仍用 128000。
   const windowOf = slug => { const m = known.find(x => x.id === slug); return m && m.input ? Math.min(m.input, cap) : 128000; };
   const entry = slug => ({ slug, display_name: slug, description,
-    default_reasoning_level: 'medium', supported_reasoning_levels: [{ effort: 'medium', description: 'Mapped to upstream thinking (high)' }],
+    // 默认 low（2026-12-07，最快出字）；三档都列出来，用户在 Codex 里能调档（以前只有 medium 一档，调不了）。
+    default_reasoning_level: 'low', supported_reasoning_levels: [
+      { effort: 'low', description: 'Fastest: upstream thinking low' },
+      { effort: 'medium', description: 'Balanced: upstream thinking medium' },
+      { effort: 'high', description: 'Deepest: upstream thinking high' }],
     shell_type: 'unified_exec', visibility: 'list', supported_in_api: true, priority: 1, base_instructions: CODEX_INSTRUCTIONS, model_messages: null,
     default_reasoning_summary: 'auto', support_verbosity: false, default_verbosity: null, apply_patch_tool_type: 'freeform', web_search_tool_type: 'text',
     truncation_policy: { mode: 'bytes', limit: 10000 }, supports_image_detail_original: false, context_window: windowOf(slug), max_context_window: windowOf(slug), effective_context_window_percent: 90,
@@ -218,20 +236,31 @@ function codexCatalog(ids = companyModelIds(), description = 'Company model via 
 const tomlString = value => JSON.stringify(String(value || ''));
 
 // 网关会话用独立的 Codex home，免得和同时开着的公司模型会话互相改写 config.toml。
-function codexHome(dataDir, { gateway = false } = {}) { return path.join(dataDir, gateway ? 'codex-api-gateway' : 'codex-company-proxy'); }
-function ensureCodexHome(dataDir, { model, projectDir, gateway = false }) {
+// 多源（R2）：默认源仍是 codex-api-gateway，其他源各用 codex-api-gateway-<源 id>，同时开着的不同源会话互不覆盖。
+function codexHome(dataDir, { gateway = false, gatewayId = '' } = {}) {
+  if (!gateway) return path.join(dataDir, 'codex-company-proxy');
+  const id = gatewayIdOf(gatewayId);
+  return path.join(dataDir, id === 'default' ? 'codex-api-gateway' : 'codex-api-gateway-' + id);
+}
+function gatewayLabelOf(dataDir, gatewayId) {
+  const id = gatewayIdOf(gatewayId);
+  if (id === 'default') return GATEWAY_LABEL;
+  try { return `${require('./api-sources').labelOf(dataDir, id)}（经本机反代）`; } catch { return GATEWAY_LABEL; }
+}
+const CODEX_EFFORTS = new Set(['low', 'medium', 'high']);
+function ensureCodexHome(dataDir, { model, projectDir, gateway = false, gatewayId = '', effort = 'low' }) {
   const endpoint = requireEndpoint(dataDir, { gateway });
-  const home = codexHome(dataDir, { gateway });
+  const home = codexHome(dataDir, { gateway, gatewayId });
   fs.mkdirSync(home, { recursive: true });
   const catalog = path.join(home, 'company-model-catalog.json');
-  fs.writeFileSync(catalog, JSON.stringify(gateway ? codexCatalog(gatewayModelIds(dataDir), 'API gateway model via local proxy', gatewayModels(dataDir), { cap: Infinity }) : codexCatalog(companyModelIds(dataDir), undefined, companyModels(dataDir), { cap: Infinity }), null, 2), 'utf8');
+  fs.writeFileSync(catalog, JSON.stringify(gateway ? codexCatalog(gatewayModelIds(dataDir, gatewayId), 'API gateway model via local proxy', gatewayModels(dataDir, gatewayId), { cap: Infinity }) : codexCatalog(companyModelIds(dataDir), undefined, companyModels(dataDir), { cap: Infinity }), null, 2), 'utf8');
   const projectKey = path.resolve(projectDir || require('node:os').homedir());
   require('./codex-managed-config').writeHubManagedCodexConfig(path.join(home, 'config.toml'), [
     'disable_response_storage = true',
-    `model = ${tomlString(launchModel(model, { gateway, dataDir }))}`,
+    `model = ${tomlString(launchModel(model, { gateway, dataDir, gatewayId }))}`,
     `model_provider = ${tomlString(PROVIDER_ID)}`,
     `model_catalog_json = ${tomlString(catalog.replace(/\\/g, '/'))}`,
-    'model_reasoning_effort = "medium"',
+    `model_reasoning_effort = ${tomlString(CODEX_EFFORTS.has(effort) ? effort : 'low')}`,
     'model_reasoning_summary = "auto"',
     'approval_policy = "never"',
     'sandbox_mode = "danger-full-access"',
@@ -246,7 +275,7 @@ function ensureCodexHome(dataDir, { model, projectDir, gateway = false }) {
     `sandbox = ${tomlString(codexWindowsSandbox())}`,
     '',
     `[model_providers.${PROVIDER_ID}]`,
-    `name = ${tomlString(gateway ? GATEWAY_LABEL : LABEL)}`,
+    `name = ${tomlString(gateway ? gatewayLabelOf(dataDir, gatewayId) : LABEL)}`,
     `base_url = ${tomlString(origin(endpoint) + '/v1')}`,
     `env_key = ${tomlString(KEY_ENV)}`,
     'wire_api = "responses"',
@@ -270,10 +299,10 @@ function ensureCodexHome(dataDir, { model, projectDir, gateway = false }) {
 // 部门 API 网关线路同样 2 次：11-28 黄区夜测网关中途断流是 Codex·GLM 失败的主因之一，实测重发能接上。
 // Mid-reply upstream drops can only be reported as response.failed by the proxy; let Codex re-run the request twice.
 const CODEX_STREAM_RETRIES = 2;
-function applyCodexEnv(env, { dataDir, sessionId, model, projectDir, account, gateway = false }) {
+function applyCodexEnv(env, { dataDir, sessionId, model, projectDir, account, gateway = false, gatewayId = '', effort }) {
   const endpoint = requireEndpoint(dataDir, { gateway });
-  env.CODEX_HOME = ensureCodexHome(dataDir, { model, projectDir, gateway });
-  env[KEY_ENV] = sessionKey(endpoint, sessionId, account, { gateway });
+  env.CODEX_HOME = ensureCodexHome(dataDir, { model, projectDir, gateway, gatewayId, effort });
+  env[KEY_ENV] = sessionKey(endpoint, sessionId, account, { gateway, gatewayId });
   for (const key of ['OPENAI_API_KEY', 'OPENAI_BASE_URL', 'CODEX_API_KEY']) delete env[key];
   applyEndpointNoProxy(env, endpoint);
   return env.CODEX_HOME;
@@ -298,23 +327,23 @@ function dshContextOf(models, id) {
   const value = m ? m.input : 0;
   return Number.isInteger(value) && value > DSH_CONTEXT_FALLBACK ? value : DSH_CONTEXT_FALLBACK;
 }
-function dshRoute({ dataDir, sessionId, model, account, gateway = false, midStreamRetry = false }) {
+function dshRoute({ dataDir, sessionId, model, account, gateway = false, gatewayId = '', midStreamRetry = false }) {
   const endpoint = requireEndpoint(dataDir, { gateway });
-  const ids = gateway ? gatewayModelIds(dataDir) : companyModelIds(dataDir);
+  const ids = gateway ? gatewayModelIds(dataDir, gatewayId) : companyModelIds(dataDir);
   const known = gateway ? null : companyModels(dataDir);
-  const contextOf = id => (gateway ? gatewayConfig().contextOf(dataDir, id) : dshContextOf(known, id));
+  const contextOf = id => (gateway ? gatewayConfig().contextOf(gwScope(dataDir, gatewayId), id) : dshContextOf(known, id));
   return {
-    providerId: PROVIDER_ID, keyEnv: KEY_ENV, key: sessionKey(endpoint, sessionId, account, { gateway }), baseURL: origin(endpoint) + '/v1',
-    model: launchModel(model, { gateway, dataDir }),
+    providerId: PROVIDER_ID, keyEnv: KEY_ENV, key: sessionKey(endpoint, sessionId, account, { gateway, gatewayId }), baseURL: origin(endpoint) + '/v1',
+    model: launchModel(model, { gateway, dataDir, gatewayId }),
     // 重试分两层（2026-11-24）：还没出字前的短暂失败只由反代自己重试（core/company-proxy/upstream-retry.mjs），
     // 用完仍失败时反代回 DSH 不会再重试的状态码；已经出字后中途断流 / 超时，反代的错误帧带英文标记，
     // 由 DSH 自带重试在同一轮里重跑这一步，最多 2 次。以前这里是 0 次：公司上游偶发一次断流就直接变成一轮报错。
     // 只有终端模式（midStreamRetry）打开：它按每次尝试分开显示，失败那次的半截文字会被丢掉；卡片模式的 ACP 桥按
     // 「轮次 + 步骤」给文字编号，重试时编号不变，Hub 卡片会把两次的半截文字拼在一起，所以保持 0 次。
     // 网关路线也是 0 次：网关自己有长首包等待和重试，再叠 DSH 的重试最坏要等十几分钟。
-    // 思考档位 low / medium / high 都给 DSH 选（反代照传给公司上游，2026-11-27 黄区实测上游接受 low）；默认仍是 high。
+    // 思考档位 low / medium / high 都给 DSH 选（反代照传给公司上游，2026-11-27 黄区实测上游接受 low）；默认 low（2026-12-07，最快出字）。
     providerConfig: { api: 'openai-completions', baseURL: origin(endpoint) + '/v1', apiKeyEnv: KEY_ENV,
-      retryPolicy: { mode: 'normal', maxRetries: !gateway && midStreamRetry ? 2 : 0 }, reasoning: 'high',
+      retryPolicy: { mode: 'normal', maxRetries: !gateway && midStreamRetry ? 2 : 0 }, reasoning: 'low',
       // 单步输出上限：网关的 GLM 想得多，16384 常常想到一半就被截断，DSH 把它当成「本轮完成」直接停下（11-28 黄区夜测 12 轮失败里 9 轮）。
       // 网关路线放到反代的全局上限 32768（Claude Code 走网关一直发 32000，网关接受）。
       // 公司上游也放到 32768（11-28 白天复测：公司上游同样截断过 5 次——DeepSeek 写长 HTML 报告 3 次、GLM-5.3 / GLM-5.2 各 1 次；
@@ -329,16 +358,25 @@ function dshRoute({ dataDir, sessionId, model, account, gateway = false, midStre
 // OpenAI 兼容地址、Key、模型直连，不经本机反代、不用 CodeAgent 账号。和公司模型一样关掉 DeepSeek 自家账号、联网等插件。
 const OWN_PROVIDER_ID = 'hub-own-api';
 const OWN_KEY_ENV = 'AI_HUB_DSH_OWN_KEY';
-function dshOwnRoute({ baseURL, apiKey, model }) {
+// 2026-12-07：同一接口的其他模型（modelList，设置里测试连接时拿到的列表）也一起给 DSH，会话里能切换；
+// 思考档 low / medium / high 都可选，默认 low；上下文窗口有目录探测值就按探测值，未知模型保持保守默认 128000（防 128K 模型不及时压缩导致 400）。
+function dshOwnRoute({ dataDir = '', baseURL, apiKey, model, modelList = [] }) {
   const base = String(baseURL || '').trim().replace(/\/+$/, '');
   if (!/^https?:\/\//i.test(base)) throw new Error('DSH 自有接口还没填接口地址：请到「设置 → 自有 API → DSH → 自有接口」填写 OpenAI 兼容地址（通常以 /v1 结尾），或改选「API 网关」。');
   const id = String(model || '').trim();
   if (!id) throw new Error('DSH 自有接口还没填模型名：请到「设置 → 自有 API → DSH → 自有接口」点「测试连接」选一个模型后保存。');
+  const ids = [...new Set([id, ...(Array.isArray(modelList) ? modelList : []).map(x => String(x || '').trim()).filter(Boolean)])];
+  const known = dataDir ? companyModels(dataDir) : null;
+  const contextOf = mid => {
+    if (!dataDir) return DSH_CONTEXT_FALLBACK;
+    const c = dshContextOf(known, mid);
+    return c > DSH_CONTEXT_FALLBACK ? c : gatewayConfig().contextOf(dataDir, mid);
+  };
   return {
     providerId: OWN_PROVIDER_ID, keyEnv: OWN_KEY_ENV, key: String(apiKey || '').trim() || 'none', baseURL: base, model: id, own: true,
-    providerConfig: { api: 'openai-completions', baseURL: base, apiKeyEnv: OWN_KEY_ENV, retryPolicy: { mode: 'normal', maxRetries: 1 }, reasoning: 'high',
-      models: [{ id, contextWindow: 128000, maxTokens: 16384, reasoningEfforts: { high: 'high' },
-        compat: { supportsDeveloperRole: false, thinkingFormat: 'deepseek', supportsStore: false, maxTokensField: 'max_tokens' } }] },
+    providerConfig: { api: 'openai-completions', baseURL: base, apiKeyEnv: OWN_KEY_ENV, retryPolicy: { mode: 'normal', maxRetries: 1 }, reasoning: 'low',
+      models: ids.map(mid => ({ id: mid, contextWindow: contextOf(mid), maxTokens: 32768, reasoningEfforts: { low: 'low', medium: 'medium', high: 'high' },
+        compat: { supportsDeveloperRole: false, thinkingFormat: 'deepseek', supportsStore: false, maxTokensField: 'max_tokens' } })) },
     disabledPatches: DSH_DISABLED.map(name => ({ id: name, disabled: true })),
   };
 }
@@ -400,7 +438,7 @@ function chosenZone(dataDir) {
 
 module.exports = {
   ZONE_CHOICES, upstreamFile, readUpstreamConfig, setUpstreamZone, chosenZone,
-  companyModels, companyModelIds, companyDefaultModel, DEFAULT_PORT, KEY_ENV, PROVIDER_ID, LABEL, GATEWAY_LABEL, GATEWAY_SUFFIX, usesGateway, gatewayModelIds, CODEX_WINDOWS_SANDBOX_DEFAULT, codexWindowsSandbox,
+  companyModels, companyModelIds, companyDefaultModel, DEFAULT_PORT, KEY_ENV, PROVIDER_ID, LABEL, GATEWAY_LABEL, GATEWAY_SUFFIX, usesGateway, gatewayModelIds, gatewayShownIds, gatewayIdOf, CODEX_WINDOWS_SANDBOX_DEFAULT, codexWindowsSandbox,
   proxyDir, endpointFile, readEndpoint, noteLiveEndpoint, ensureEndpoint, setEndpointPort, sessionTag, sessionKey, normalizePin, normalizeModel, launchModel,
   applyNoProxy, applyEndpointNoProxy, usesProxy, applyClaudeEnv, claudeContextOf, codexCatalog, codexHome, ensureCodexHome, applyCodexEnv, dshRoute, dshContextOf, dshOwnRoute, findNodeOnPath,
 };

@@ -8,19 +8,26 @@ const { composerThinkingChip, effortIgnoredReason } = require('../core/session-s
 
 const CLAUDE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 
-test('Codex 走公司模型或部门 API 网关：不显示推理选择框（代理把推理档写死为 high）', () => {
+test('Codex 走公司模型：显示 low / medium / high 三档（R1 代理透传）；走部门 API 网关转 chat 接口仍不显示', () => {
   for (const session of [
-    { kind: 'codex', effort: 'high', companyRoute: 'proxy', currentModel: { id: 'glm-5.3' } },
-    { kind: 'codex', effort: 'high', companyRoute: 'proxy', companyUpstream: 'gateway', currentModel: { id: 'glm-5.3' } },
-    { kind: 'codex-resume', effort: 'high', codexSessionsRoot: 'C:\\x\\codex-company-proxy\\sessions', currentModel: { id: 'glm-5.3' } },
+    { kind: 'codex', effort: 'low', companyRoute: 'proxy', currentModel: { id: 'glm-5.3' } },
+    { kind: 'codex-resume', effort: 'low', codexSessionsRoot: 'C:\\x\\codex-company-proxy\\sessions', currentModel: { id: 'glm-5.3' } },
   ]) {
-    const chip = composerThinkingChip(session, { supportedEfforts: ['low', 'medium', 'high'] });
-    assert.equal(chip.visible, false);
-    assert.match(chip.ignoredReason, /固定按 high/);
+    const chip = composerThinkingChip(session, { supportedEfforts: ['low', 'medium', 'high', 'xhigh'] });
+    assert.equal(chip.visible, true);
+    assert.equal(chip.interactive, true);
+    assert.deepEqual(chip.options, ['low', 'medium', 'high']);
   }
-  // 证据：代理对 Codex 请求确实写死了 high。
+  for (const gwSession of [
+    { kind: 'codex', effort: 'low', companyRoute: 'proxy', companyUpstream: 'gateway', currentModel: { id: 'glm-5.3' } },
+    { kind: 'codex-resume', effort: 'low', codexSessionsRoot: 'C:\\x\\codex-api-gateway\\sessions', currentModel: { id: 'glm-5.3' } },
+  ]) {
+    const chip = composerThinkingChip(gwSession, { supportedEfforts: ['low', 'medium', 'high'] });
+    assert.equal(chip.visible, false);
+    assert.match(chip.ignoredReason, /chat 接口/);
+  }
   const adapters = fs.readFileSync(path.join(__dirname, '..', 'core/company-proxy/adapters.mjs'), 'utf8');
-  assert.match(adapters, /clean\.reasoning=\{effort:'high'\}/);
+  assert.match(adapters, /clean\.reasoning=\{effort\}/);
 });
 
 test('Codex 订阅照常显示并可点', () => {

@@ -3008,6 +3008,8 @@ registerTranscriptIpc(ipcMain, transcriptIpcDeps);
 // 函数声明会提升；里面用到的 companyProxyService / lanPoolService / claudeAccountBroker 在调用时才读，届时都已初始化。
 async function ensureSessionLaunchAuth(kind, opts = {}) {
   const featureGateway = require('./core/assistant-gateway-route').allowedSession(kind, opts || {});
+  // 点名了某个 API 源的会话（R2）：和网关会话一样只要本机反代在跑，不等公司上游（CodeAgent）就绪。
+  const apiSource = !featureGateway && require('./core/api-source-route').sessionSource(kind, opts || {}, !!getHubConfig().companyCli);
   // 功能固定线路（2026-11-27）：按选型里的来源检查——部门 key 只要反代在跑，公司模型要上游就绪，自有接口 / 账号不经反代。
   const featureSource = featureGateway ? require('./core/assistant-gateway-route').routeOf(opts.featureAgentChoice)?.source : '';
   if (featureSource === 'company') {
@@ -3020,7 +3022,7 @@ async function ensureSessionLaunchAuth(kind, opts = {}) {
     }
   } else if (featureGateway && featureSource !== 'gateway') {
     // 自有接口 / 自有 API 账号：直连，不用拉起反代。
-  } else if (featureGateway || require('./core/company-model-proxy').usesGateway(kind, getHubConfig())) {
+  } else if (featureGateway || apiSource || require('./core/company-model-proxy').usesGateway(kind, getHubConfig())) {
     // API 网关会话只要本机反代在跑；公司上游（CodeAgent）准备没准备好与它无关。网关自身的问题在对话里用白话报。
     const status = await companyProxyService.ensureRunning();
     if (status.state === 'failed' || status.state === 'stopped') throw new Error(status.message || '本机反代没有启动，API 网关会话暂时开不了');
@@ -3117,13 +3119,17 @@ const usesCompanyUpstream = () => { const c = getHubConfig();
 // 有没有会话种类走 API 网关：网关只走本机反代，共享主机的同事端也要在本机起反代（11-19 审查发现）。
 const usesGatewayRoute = () => { const c = getHubConfig();
   return (c.claudeBackend === 'proxy' && c.claudeUpstream === 'gateway') || (c.codexBackend === 'proxy' && c.codexUpstream === 'gateway')
-    || (c.dshBackend === 'proxy' && c.dshUpstream === 'gateway'); };
+    || (c.dshBackend === 'proxy' && c.dshUpstream === 'gateway')
+    // 有任一配好 Key 的命名 API 源（R2，含暂时停用的源，以免关掉开关就把已开会话正在用的反代收掉）：同样只在本机反代里。
+    || (c.companyCli === true && (() => { try { return require('./core/api-sources').list(getHubDataDir()).some(s => s.keySet); } catch { return false; } })()); };
 const companyProxyService = new (require('./main/company-proxy-service').CompanyProxyService)({
   dataDir: getHubDataDir(), safeStorage: require('electron').safeStorage,
   // 助理用部门 API key 时（core/assistant-gateway-route.js）也要本机反代常驻：网关上游只在本机反代里。
   isEnabled: () => (getHubConfig().companyCli === true && (usesGatewayRoute() || (!require('./core/lan-pool').read(getHubDataDir()).client?.enabled
     && (getHubConfig().companyProxyEnabled === true || require('./core/lan-pool').read(getHubDataDir()).host?.enabled === true))))
     || require('./core/assistant-gateway-route').inUse(getHubDataDir())
+    // 有任一配好 Key 的 API 源（R2）：反代常驻，不因某个源停用或改接入方式就停掉、打断已经开着的 API 源会话。
+    || (getHubConfig().companyCli === true && (() => { try { return require('./core/api-sources').list(getHubDataDir()).some(s => s.keySet); } catch { return false; } })())
     || require('./core/feature-agent-choice').harnessInUse(getHubDataDir())
     // 接口方式（core/feature-runtime）正在调或 10 分钟内调过：纯 CodeAgent / 纯网关用户首次被接口拉起的反代不被配置同步收掉。
     || require('./core/feature-runtime').inUse()

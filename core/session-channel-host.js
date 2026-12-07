@@ -19,7 +19,7 @@ function clearTerminalSendNotice(info) {
 }
 
 // （发送路由、状态行、换号、问一下、键盘），交接后元数据对了它们就都对。
-const STRUCTURED_BACKEND = Object.freeze({ claude: 'claude-stream-json', codeagent: 'acp', dsh: 'acp' });
+const STRUCTURED_BACKEND = Object.freeze({ claude: 'claude-stream-json', codeagent: 'acp', dsh: 'acp', codex: 'codex-app-server' });
 function followChannelMeta(info, channel) {
   if (channel === 'pty' || channel === 'pty-attached') {
     if (info.agentRuntime === 'pty' && !info.runtimeBackend) return false;
@@ -44,7 +44,7 @@ function followChannelMeta(info, channel) {
 // 适配器冷接时给的最新 model / effort 也带上（终端里改过模型，交回后不退回旧值）。
 function channelLaunchOverrides(channel, options = {}) {
   const { manual = false, sameIdFallback, channelHandoffId, model, effort, newThread, resumeId,
-    args, command, env } = options;
+    args, command, env, dsh } = options;
   const sqliteHome=options.sqliteHome || env?.CODEX_SQLITE_HOME;
   return {
     channelRuntime: channel,
@@ -60,6 +60,8 @@ function channelLaunchOverrides(channel, options = {}) {
     channelManual: channel === 'pty' && manual === true,
     ...(sameIdFallback !== undefined ? { sameIdFallback } : {}),
     ...(channelHandoffId ? { channelHandoffId: String(channelHandoffId) } : {}),
+    // DSH 适配器给的会话参数（managedByChannel、终端事件日志、就绪参数）：只随这次启动传入，不落盘。
+    ...(dsh && typeof dsh === 'object' ? { channelDsh: { ...dsh } } : {}),
     ...(channel === 'pty' ? { runtimeBackend: null, nativeRuntime: null, nativeConfig: null } : { agentRuntime: null }),
   };
 }

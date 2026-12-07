@@ -24,7 +24,42 @@ const GROUP_FALLBACK = Object.freeze({
 // 非对话模型：生图、生视频、语音、向量、重排。按接口类型、标签、名字三路判断，命中任一就不进对话模型表。
 const NON_CHAT_ENDPOINTS = /^(image-generation|images?|embeddings?|rerank|audio|speech|tts|video|moderation)/i;
 const NON_CHAT_TAGS = /文生图|图生图|文生视频|图生视频|生图|生视频|语音合成|语音识别|配音|向量|嵌入|重排|TTS|ASR|embedding|rerank/i;
-const NON_CHAT_NAME = /(^|[-_.])(tts|asr|whisper|speech|audio|image|img|video|embed|embedding|rerank|reranker|dall-?e|sora|flux|sd\d?)([-_.\d]|$)/i;
+// 名字判断（2026-12-07 R2）：模型名常带命名空间前缀（BAAI/bge-m3、openai/whisper-large-v3、black-forest-labs/FLUX.1-dev），
+// 左边界含 / 和 :。按四类分开写，界面据此说明「为什么隐藏」。strict 要求词两侧都是分隔符或数字；prefix 是专有品牌名，
+// 后面直接跟字母也算（SenseVoiceSmall、CogVideoX、Qwen3Guard）。
+const L = '(?:^|[-_./:])';
+const R = '(?:[-_./:\\d]|$)';
+// 不收数字的右边界：e5、sd3 这类本身以数字结尾的词，后面再跟数字就不是它了（model-e500、sd-chat 不误杀）。
+const RN = '(?:[-_./:]|$)';
+// 名字里带 instruct / chat / gpt-4o 的「audio」是能对话的多模态模型（qwen2-audio-instruct、gpt-4o-audio-preview），不算语音专用。
+const AUDIO_CHAT_EXEMPT = '^(?!.*(?:instruct|chat|gpt-4o))';
+const NAME_RULES = Object.freeze([
+  { kind: 'embedding', label: '向量/重排',
+    strict: 'embed|embeddings?|embedding|rerank|reranker|bce|gte|m3e|voyage', strictNoDigit: 'e5',
+    prefix: 'bge|jina-(?:embed|rerank|clip)|multilingual-e5' },
+  { kind: 'audio', label: '语音',
+    strict: 'tts|asr|stt|speech|whisper',
+    prefix: 'chattts|cosyvoice|sensevoice|paraformer|kokoro|gpt-sovits|fish-speech|whisper|funasr',
+    extra: `${AUDIO_CHAT_EXEMPT}.*${L}audio${R}` },
+  { kind: 'image', label: '生图/视频',
+    strict: 'image|img|video|dall-?e|sora|flux|sdxl|t2v|i2v|t2i|clip|vace|kling', strictNoDigit: 'sd\\d+',
+    prefix: 'dall-?e|stable-diffusion|sdxl|kolors|cogview|cogvideo|wan\\d*(?:\\.\\d+)?[-_](?:t2v|i2v|vace)|hunyuan-?dit|hunyuanvideo|seedream|seedance|midjourney|image-gen|img2img|text2img|siglip|paddleocr|got-ocr' },
+  { kind: 'moderation', label: '审核/其他',
+    strict: 'moderation|reward|guard',
+    prefix: 'llama-?guard|qwen\\d*(?:\\.\\d+)?-?guard|shieldgemma|reward-model' },
+].map(rule => {
+  const parts = [`${L}(?:(?:${rule.strict})${R}|(?:${rule.prefix}))`];
+  if (rule.strictNoDigit) parts.push(`${L}(?:${rule.strictNoDigit})${RN}`);
+  if (rule.extra) parts.push(rule.extra);
+  return Object.freeze({ ...rule, re: new RegExp(parts.map(x => `(?:${x})`).join('|'), 'i') });
+}));
+const NON_CHAT_NAME = new RegExp(NAME_RULES.map(r => `(?:${r.re.source})`).join('|'), 'i');
+// 名字 → 非对话类别（{ kind, label }），对话模型返回 null。
+function nonChatKind(id) {
+  const name = String(id || '');
+  const hit = NAME_RULES.find(rule => rule.re.test(name));
+  return hit ? { kind: hit.kind, label: hit.label } : null;
+}
 
 function asList(value) {
   if (Array.isArray(value)) return value.map(v => String(v || '').trim()).filter(Boolean);
@@ -44,11 +79,37 @@ function parseContext(text) {
   return 0;
 }
 
-function isChatModel({ id, endpoints, tags }) {
+function isChatModel({ id, endpoints = [], tags = [] }) {
   if (endpoints.some(e => NON_CHAT_ENDPOINTS.test(e))) return false;
   if (tags.some(t => NON_CHAT_TAGS.test(t))) return false;
   if (NON_CHAT_NAME.test(id)) return false;
   return true;
+}
+// 接口类型 / 标签命中时的类别（目录给了才有）。
+function kindFromMeta(endpoints = [], tags = []) {
+  const text = [...endpoints, ...tags].join(' ');
+  if (/embed|rerank|向量|嵌入|重排/i.test(text)) return NAME_RULES[0];
+  if (/audio|speech|tts|asr|语音|配音/i.test(text)) return NAME_RULES[1];
+  if (/image|video|生图|生视频|文生|图生/i.test(text)) return NAME_RULES[2];
+  return NAME_RULES[3];
+}
+// 一组模型名 → 对话模型与非对话模型（带类别与白话原因）。目录里有这个模型就按目录判断，没有只按名字。
+// 不截断：原始列表多长都先分完类，界面再按勾选展示。
+function partitionChatModels(ids, catalog = null) {
+  const byId = new Map((catalog?.models || []).map(m => [m.id, m]));
+  const chatModels = [], nonChatModels = [];
+  const seen = new Set();
+  for (const raw of Array.isArray(ids) ? ids : []) {
+    const id = String(raw || '').trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const known = byId.get(id);
+    const endpoints = known?.endpoints || [], tags = known?.tags || [];
+    if (known ? known.chat : isChatModel({ id, endpoints, tags })) { chatModels.push(id); continue; }
+    const rule = nonChatKind(id) || kindFromMeta(endpoints, tags);
+    nonChatModels.push({ id, kind: rule.kind, reason: rule.label });
+  }
+  return { chatModels, nonChatModels };
 }
 
 // /api/pricing 的 JSON → { groups: { name: { desc, ratio } }, models: [...] }。不认识的字段忽略，坏条目跳过。
@@ -169,5 +230,5 @@ function cached(dataDir, baseURL) {
   try { return !baseURL || value.origin === originOf(baseURL) ? value : null; } catch { return null; }
 }
 
-module.exports = { DEFAULT_CONTEXT, GROUP_FALLBACK, parseContext, parsePricing, isChatModel, inferGroup, summarize, contextOf,
+module.exports = { DEFAULT_CONTEXT, GROUP_FALLBACK, NAME_RULES, parseContext, parsePricing, isChatModel, nonChatKind, partitionChatModels, inferGroup, summarize, contextOf,
   cacheFile, readCache, writeCache, fetchPricing, refresh, cached };

@@ -215,7 +215,7 @@ function _aiLogo(kind) {
 // modelOptionsFor 的清单里没有它。
 // 清单还没读到时不留空白下拉：先给一个禁用的「正在读取模型…」；重试用尽仍读不到，改成可选的「沿用 CLI 当前模型」（值为空，即不指定模型）。
 let _modelsGaveUp = false;
-function _modelOptions(opts, selected, kind = '') {
+function _modelOptions(opts, selected, kind = '', selectedGatewayId = '') {
   if (!opts || !opts.length) {
     // 只有 CodeAgent 的清单要向账号现读；其他 AI 没有清单时直接沿用 CLI 当前模型，不显示「正在读取」。
     return _modelsGaveUp || !/^codeagent/.test(String(kind))
@@ -223,9 +223,14 @@ function _modelOptions(opts, selected, kind = '') {
       : '<option value="" data-model-placeholder="1" disabled selected>正在读取模型…</option>';
   }
   const chosen = opts.some(option => option.id === selected) ? selected : opts[0]?.id;
-  return opts.map(option =>
-    `<option value="${_escapeHtml(option.id)}"${option.id === chosen ? ' selected' : ''}>${_escapeHtml(option.label || option.id)}</option>`
-  ).join('');
+  // 多个 API 源（R2）：同名模型可能出现在不同源，选项上记着源 id（默认源也记），选中项按「模型名 + 源」对上，读成员设置时按实际选中的那一项取。
+  const sameSource = option => !selectedGatewayId || (option.gatewayId || '') === selectedGatewayId;
+  const exact = opts.find(option => option.id === chosen && sameSource(option)) || opts.find(option => option.id === chosen);
+  return opts.map(option => {
+    const pick = option === exact;
+    const source = option.route === 'gateway' && option.gatewayId ? ` data-gateway-id="${_escapeHtml(option.gatewayId)}"` : '';
+    return `<option value="${_escapeHtml(option.id)}"${source}${pick ? ' selected' : ''}>${_escapeHtml(option.label || option.id)}</option>`;
+  }).join('');
 }
 
 function _selectOptions(entries, selected) {
@@ -258,6 +263,7 @@ function _normalizeSlotSpec(spec = {}) {
     fastMode: tuning.fastMode,
     codexSpeedTier: tuning.codexSpeedTier,
     contextMax: tuning.contextMax,
+    ...(spec.companyGatewayId && /^[a-z0-9_]{1,24}$/.test(String(spec.companyGatewayId)) ? { companyGatewayId: String(spec.companyGatewayId) } : {}),
   };
 }
 
@@ -432,7 +438,7 @@ function _slotHtml(i, spec, isGroup) {
       <div class="mcm-slot-fields">
         <label${(aiOptions.match(/<option/g) || []).length <= 1 ? ' style="display:none"' : ''}><span class="mcm-slot-field-name">AI</span><select class="mcm-ai-select">${aiOptions}</select></label>
         ${def.kind === 'deepseek-claude' ? _deepseekRouteHtml(def.deepseekRoute) : ''}
-        <label><span class="mcm-slot-field-name">模型</span><select class="mcm-model-select">${_modelOptions(tuning.modelOptions, def.model, def.kind)}</select></label>
+        <label><span class="mcm-slot-field-name">模型</span><select class="mcm-model-select">${_modelOptions(tuning.modelOptions, def.model, def.kind, def.companyGatewayId)}</select></label>
         ${effortField}
         ${mcpField}
         ${fastField}
@@ -463,9 +469,11 @@ function _readSlotSpec(el, i, { strict = true } = {}) {
     if (strict) throw new Error(`成员 ${i + 1} 未选择 AI`);
     return _groupSlots[i] ? _normalizeSlotSpec(_groupSlots[i]) : null;
   }
+  const gatewayId = modelSelect?.selectedOptions?.[0]?.dataset?.gatewayId || '';
   const spec = {
     kind: aiSelect.value,
     model: modelSelect ? modelSelect.value : '',
+    ...(gatewayId ? { companyGatewayId: gatewayId } : {}),
     ...(aiSelect.value === 'deepseek-claude'
       ? { deepseekRoute: el.querySelector('.mcm-deepseek-route')?.value || _groupSlots[i]?.deepseekRoute } : {}),
     followDefault: _groupSlots[i]?.followDefault ?? !_groupSlots[i]?.model,

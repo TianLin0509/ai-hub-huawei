@@ -123,7 +123,30 @@ function menu() {
   out('\r\n  Navigate ↑ ↓ | Select enter | Back esc\r\n');
 }
 if (process.stdin.isTTY) process.stdin.setRawMode(true);
-prompt();
+// CODEAGENT_POOL_FAKE_BYPASS_WARNING=1：照真机，配置目录第一次按 bypass 档启动时先弹「Bypass Permissions mode」确认框
+// （默认高亮「1. No, exit」；选 No 或 Esc 退出到命令行，Down+Enter 选「2. Yes, I accept」后记下、画出输入框）。
+const bypassMarker = configDir ? path.join(configDir, '.fake-bypass-accepted') : '';
+let warningOpen = process.env.CODEAGENT_POOL_FAKE_BYPASS_WARNING === '1' && args.includes('--permission-mode')
+  && args[args.indexOf('--permission-mode') + 1] === 'bypassPermissions' && !!bypassMarker && !fs.existsSync(bypassMarker);
+let warningCursor = 0;
+const drawWarning = () => out('\x1b[2J\x1b[H\r\n  WARNING: CodeAgent running in Bypass Permissions mode\r\n\r\n'
+  + '  In Bypass Permissions mode, CodeAgent will not ask for your approval before running potentially dangerous commands.\r\n\r\n'
+  + `  ${warningCursor === 0 ? '❯' : ' '} 1. No, exit\r\n  ${warningCursor === 1 ? '❯' : ' '} 2. Yes, I accept\r\n\r\n  Enter to confirm · Esc to exit\r\n`);
+function warningKeys(chunk) {
+  const text = chunk.toString('utf8');
+  if (text.includes('\x1b[B')) warningCursor = 1;
+  if (text.includes('\x1b[A')) warningCursor = 0;
+  const enter = text.includes('\r') || text.includes('\n');
+  if (text === '\x1b' || (enter && warningCursor === 0)) { out('\r\n'); process.exit(1); }
+  if (enter && warningCursor === 1) {
+    warningOpen = false;
+    try { fs.writeFileSync(bypassMarker, '1'); } catch { /* 记不下就下次再问 */ }
+    prompt();
+    return;
+  }
+  drawWarning();
+}
+if (warningOpen) drawWarning(); else prompt();
 // Company team UI test: the fixture inherits the real Hub session identity and
 // executes the production CLI. No identity is forged or exposed to the driver.
 // Ordinary prompts are acknowledged through the same native hooks/JSONL path.
@@ -140,6 +163,12 @@ function answer(text) {
   const uuid = crypto.randomUUID();
   fs.appendFileSync(transcript, JSON.stringify({ type: 'user', sessionId, cwd, uuid, timestamp: new Date().toISOString(), message: { role: 'user', content: text } }) + '\n');
   fireHook('UserPromptSubmit', 'prompt', { prompt: text, prompt_id: uuid });
+  // CODEAGENT_POOL_FAKE_ANSWER_DELAY_MS：开工后过这么久才答完（模拟长回答，测「回答中」的状态与拦截）。
+  const delay = Number(process.env.CODEAGENT_POOL_FAKE_ANSWER_DELAY_MS) || 0;
+  if (delay > 0) { setTimeout(() => finishAnswer(text, uuid), delay); return; }
+  finishAnswer(text, uuid);
+}
+function finishAnswer(text, uuid) {
   let model = 'fixture-no-model';
   try { model = fs.readFileSync(answerModelFile, 'utf8').trim() || model; } catch { /* 没写就用占位 */ }
   // CLI 1.2615.02.03 真机：--settings 只在启动时定模型，活着时 /model 的选择优先。
@@ -173,6 +202,7 @@ function drawMenu() {
 }
 let pasteBuffer = null;
 function handleKeys(chunk) {
+  if (warningOpen) return warningKeys(chunk);
   if (menuSelect && process.env.CODEAGENT_POOL_FAKE_KEYLOG) fs.appendFileSync(process.env.CODEAGENT_POOL_FAKE_KEYLOG, JSON.stringify({ menuOpen, chunk: chunk.toString('utf8') }) + '\n');
   if (menuSelect && menuOpen) {
     // 菜单里：上下键移光标（每次重画），回车选中并回显「Set model to …」，Esc 关菜单。
@@ -222,6 +252,7 @@ function handleKeys(chunk) {
 }
 if (answerModelFile) process.stdin.on('data', handleKeys);
 else process.stdin.on('data', chunk => {
+  if (warningOpen) return warningKeys(chunk);
   const text = chunk.toString('utf8');
   if (text.includes('\x1b')) { typed = ''; prompt(); return; }
   for (const ch of text) {

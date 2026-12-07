@@ -24,6 +24,23 @@ function hubModule(name) {
 }
 const gatewayErrors = hubModule('../api-gateway-errors.js');
 const { firstTokenTimeoutMs } = hubModule('../api-gateway-healthcheck.js');
+// 共享长连接池（2026-12-07）：Node 自带 fetch 的默认连接空闲 4 秒就断，Agent 两轮请求之间常隔十几秒，每轮都要重新握手。
+// 优先用 Node 自带 fetch 内部同版本的 Agent（安装版不带 undici 包；版本一致才不会出握手接口不兼容），其次用 undici 包；
+// 都拿不到就照旧用默认连接，不影响功能。第一次真正发请求时才创建。
+const POOL_OPTIONS = { keepAliveTimeout: 60_000, keepAliveMaxTimeout: 300_000, connections: 32 };
+let poolReady = null;
+export function sharedDispatcher() {
+  poolReady ||= (async () => {
+    try {
+      await globalThis.fetch('data:,');
+      const Agent = globalThis[Symbol.for('undici.globalDispatcher.1')]?.constructor;
+      const agent = typeof Agent === 'function' ? new Agent(POOL_OPTIONS) : null;
+      if (typeof agent?.dispatch === 'function') return agent;
+    } catch { /* fall through */ }
+    try { const { Agent } = hubModule('undici'); return new Agent(POOL_OPTIONS); } catch { return null; }
+  })();
+  return poolReady;
+}
 
 const STRIP_FIELDS = new Set(['thinking', 'reasoning_effort']); // 公司上游专用的思考开关；网关的推理模型默认就思考
 // Claude 请求原样直通网关 /v1/messages（server.mjs 给请求体打这个标记；只对网关目录里声明支持 anthropic 接口的模型）。
@@ -32,33 +49,58 @@ const STRIP_FIELDS = new Set(['thinking', 'reasoning_effort']); // 公司上游�
 export const NATIVE_MESSAGES = Symbol('gateway-native-messages');
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
-// 所有 system 合并成一条放最前面（R49，11-26 反馈「网关原话：System message must be at the beginning.」）。
+// system 只能出现在第一条（R49，11-26 反馈「网关原话：System message must be at the beginning.」）。
 // Qwen 等模型的对话模板只认开头那一条 system，第二条 system（哪怕紧挨着）就报这个 400。实测会出现多条 / 中间 system 的：
 // Claude Code 2.1.32x 把环境说明作为对话中间的一条 system 发出（system, user, system）；Codex 的 instructions 加 developer
-// 消息转成两条 system（system, system, user…）；DSH 的 developer 消息同理。合并时按原顺序用空行拼接，正文一字不丢。
+// 消息转成两条 system（system, system, user…）；DSH 的 developer 消息同理。
+// 2026-12-07 改为保前缀：只把开头连续的 system / developer 并成第一条；对话开始后再出现的 system / developer 留在原位，
+// 原地改成一条 <system-reminder> 包着的 user 消息。以前把它们抽回第一条末尾，每插一条提醒，第一条就变一次，
+// 后面几万 token 的历史在推理服务（vLLM / SGLang 等）的前缀 KV 缓存里整段作废重算；现在前面的历史字节不变。
 const systemText = content => (typeof content === 'string' ? content : Array.isArray(content)
   ? content.map(part => (typeof part === 'string' ? part : typeof part?.text === 'string' ? part.text : '')).filter(Boolean).join('\n')
   : content == null ? '' : String(content));
 const SERVER_RETRIES = 3; // 网关偶发 5xx / 429 的自动重试次数
+const isSystem = m => object(m) && (m.role === 'system' || m.role === 'developer');
 
 export function systemFirst(messages) {
-  const system = [], rest = [];
-  for (const m of messages) (object(m) && (m.role === 'system' || m.role === 'developer') ? system : rest).push(m);
-  if (!system.length || (system.length === 1 && messages[0] === system[0] && system[0].role === 'system')) return messages;
-  const text = system.map(m => systemText(m.content)).filter(t => t.trim()).join('\n\n');
-  return text ? [{ role: 'system', content: text }, ...rest] : rest;
+  let lead = 0;
+  while (lead < messages.length && isSystem(messages[lead])) lead++;
+  const later = messages.slice(lead).some(isSystem);
+  if (!later && (lead === 0 || (lead === 1 && messages[0].role === 'system'))) return messages;
+  const out = [];
+  const text = messages.slice(0, lead).map(m => systemText(m.content)).filter(t => t.trim()).join('\n\n');
+  if (text) out.push({ role: 'system', content: text });
+  for (const m of messages.slice(lead)) {
+    if (!isSystem(m)) { out.push(m); continue; }
+    const t = systemText(m.content).trim();
+    if (t) out.push({ role: 'user', content: '<system-reminder>\n' + t + '\n</system-reminder>' });
+  }
+  return out;
 }
 // noThinking：用户对这个模型关了思考，注入 chat_template_kwargs.enable_thinking=false（网关透传给 vLLM；11-20 黄区实测
 // qwen-aw-35b 关思考后首正文从 9.5 秒 / 不出正文变成 0.23 秒）。
-export function gatewayBody(body, { noThinking = false } = {}) {
+// noTemplateKwargs：这个网关不认 chat_template_kwargs（严格校验字段的兼容网关会 400），整个字段不发。
+export function gatewayBody(body, { noThinking = false, noTemplateKwargs = false } = {}) {
   const out = {};
   for (const [key, value] of Object.entries(body)) if (!STRIP_FIELDS.has(key)) out[key] = value;
   if (Array.isArray(out.messages)) out.messages = systemFirst(out.messages);
   out.stream = true;
   out.stream_options = { include_usage: true };
   if (noThinking) out.chat_template_kwargs = { ...(object(out.chat_template_kwargs) ? out.chat_template_kwargs : {}), enable_thinking: false };
+  if (noTemplateKwargs) delete out.chat_template_kwargs;
   return out;
 }
+// 后台小请求（2026-12-07）：不带工具、输出上限不超过 1024 的（起标题、判话题、摘要），或调用方标了 track=false 的，
+// 自动关思考——这类请求思考几十秒才出一个标题，用户只看到「卡住」。
+// 请求显式开了思考、输出上限又大于 1024（例如不带工具的纯问答特意开思考）：照用户的意思，不关。
+export function autoNoThinking(body, track = true) {
+  if (body?.thinking?.type === 'enabled' && Number(body?.max_tokens) > 1024) return false;
+  if (track === false) return true;
+  const max = Number(body?.max_tokens);
+  return !(Array.isArray(body?.tools) && body.tools.length) && max > 0 && max <= 1024;
+}
+// 网关拒收 chat_template_kwargs 的报错特征（严格的 OpenAI 兼容网关：extra_forbidden / unknown field 等）。
+const TEMPLATE_KWARGS_REJECTED = /chat_template_kwargs|enable_thinking|extra_forbidden|unknown field|unrecognized/i;
 // 只出了思考、到输出上限也没正文：在结束帧前补一句人话正文，告诉用户怎么办（否则界面上就是「没反应」）。
 export function thinkOnlyHint(model) {
   return `（网关：「${model}」想了太久，到输出上限还没开始回答。可以重发，或到「设置 → 自有 API → API 网关」的能力表里对这个模型点「关闭思考」，它就会直接回答。）`;
@@ -128,7 +170,7 @@ export function explainGatewayError(status, text = '', ctx = {}) {
 // headerTimeoutMs：给了就固定用它（测试、或 Hub 用环境变量强制）；不给按模型自适应。
 // firstTokenMs：{ 模型名: 体检测到的首字毫秒 }；models / group：这把 key 能用的模型和所在分组，报错时说具体。
 export function createGatewayProvider({ baseURL, apiKey, fetchImpl = globalThis.fetch, headerTimeoutMs = 0, retries = 1,
-  firstTokenMs = {}, models = [], group = '', noThinking = [], ownError, onWait = () => {}, log = () => {} } = {}) {
+  firstTokenMs = {}, models = [], group = '', noThinking = [], ownError, onWait = () => {}, log = () => {}, dispatcher } = {}) {
   if (typeof baseURL !== 'string' || !/^https?:\/\//.test(baseURL)) throw new Error('gateway baseURL is required');
   if (typeof apiKey !== 'string' || !apiKey) throw new Error('gateway apiKey is required');
   if (typeof ownError !== 'function') throw new Error('ownError is required');
@@ -140,6 +182,11 @@ export function createGatewayProvider({ baseURL, apiKey, fetchImpl = globalThis.
   const live = new Map();
   const observe = (model, ms) => { const prev = live.get(model); live.set(model, prev ? Math.round(prev * 0.7 + ms * 0.3) : ms); };
   const timeoutFor = model => (headerTimeoutMs > 0 ? headerTimeoutMs : firstTokenTimeoutMs(live.get(model) ?? firstTokenMs?.[model]));
+  // 只有用默认 fetch 时才挂长连接池；测试传入的假 fetch 不受影响。
+  const usePool = dispatcher !== undefined || fetchImpl === globalThis.fetch;
+  const poolFor = async () => (dispatcher !== undefined ? dispatcher : usePool ? sharedDispatcher() : null);
+  // 这个网关不认 chat_template_kwargs：第一次被 400 拒后记住，之后不再发（当场去掉字段重发一次，用户无感）。
+  let templateKwargsUnsupported = false;
 
   // 一次请求：首包超时由 headerTimer 控制，「首包」指正文的第一块数据——网关可能先回响应头、排队时正文才卡住
   // （11-19 换模型审查发现）。读到第一块就清掉计时，之后由客户端自己的超时管；还没给下游输出任何东西，重试才不会重复。
@@ -151,7 +198,8 @@ export function createGatewayProvider({ baseURL, apiKey, fetchImpl = globalThis.
     const headerTimer = setTimeout(() => { timedOut = true; controller.abort(); }, waitMs);
     const sent = Date.now();
     try {
-      const response = await fetchImpl(url, { method: 'POST', headers, body: serialized, signal: controller.signal, redirect: 'error' });
+      const pool = await poolFor();
+      const response = await fetchImpl(url, { method: 'POST', headers, body: serialized, signal: controller.signal, redirect: 'error', ...(pool ? { dispatcher: pool } : {}) });
       if (!response.ok || !response.body) return { response };
       const reader = response.body.getReader();
       const first = await reader.read();
@@ -171,11 +219,14 @@ export function createGatewayProvider({ baseURL, apiKey, fetchImpl = globalThis.
   return {
     async listModels() { return []; },
     // track=false：后台请求（Claude Code 起标题等，server.mjs 按「Claude 请求不带工具」判断）——不计入排队提示，也不补「想太久」那句。
-    async complete(body, { signal, sessionTag = 'default', track = true } = {}) {
+    // stripTemplateKwargs：内部重发用，这一次不带 chat_template_kwargs。
+    async complete(body, { signal, sessionTag = 'default', track = true, stripTemplateKwargs = false } = {}) {
       const requestedModel = body.model;
       const native = body[NATIVE_MESSAGES] === true;
       const target = native ? messagesTarget : chatTarget;
-      const serialized = JSON.stringify(native ? body : gatewayBody(body, { noThinking: noThinking.includes(requestedModel) }));
+      const upstreamBody = native ? body : gatewayBody(body, { noThinking: noThinking.includes(requestedModel) || autoNoThinking(body, track), noTemplateKwargs: templateKwargsUnsupported || stripTemplateKwargs });
+      const sentTemplateKwargs = !native && 'chat_template_kwargs' in upstreamBody;
+      const serialized = JSON.stringify(upstreamBody);
       const started = Date.now();
       const waitMs = timeoutFor(requestedModel);
       const request = {}; // 同一会话可能同时有几个请求（Claude Code 主回答 + 后台起标题），按请求记排队，不按会话
@@ -222,6 +273,14 @@ export function createGatewayProvider({ baseURL, apiKey, fetchImpl = globalThis.
         const { response } = result;
         if (!response.ok) {
           const text = await response.text().catch(() => '');
+          // 去掉字段重发一次；只有重发成功才记住「这个网关不认」，别的原因的 400（模型名错、不支持图片等）不会误关关思考能力。
+          // 并发的几条请求各自重发，不因别人先撞到就不重发。
+          if (sentTemplateKwargs && (response.status === 400 || response.status === 422) && TEMPLATE_KWARGS_REJECTED.test(text)) {
+            log(`gateway HTTP ${response.status}: chat_template_kwargs not accepted, resending without it`);
+            const retry = await this.complete(body, { signal, sessionTag, track, stripTemplateKwargs: true });
+            if (retry.ok) templateKwargsUnsupported = true;
+            return retry;
+          }
           const e = explainGatewayError(response.status, text, { model: requestedModel, usable: models, group });
           log(`gateway HTTP ${response.status} -> ${e.code}`);
           return ownError(e.status, e.message, e.status === 429 ? { 'retry-after': String(Math.min(30, Number(response.headers.get('retry-after')) || 30)) } : {});

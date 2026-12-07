@@ -7,10 +7,16 @@ const DEFAULT_EFFORT_BY_KIND = { claude: 'high', codex: 'high', codeagent: 'high
 // Code Agent 默认沿用使用者自己配好的 MCP（公司代码检索等），所以是 full。
 const DEFAULT_MCP_BY_KIND = { claude: 'none', codex: 'none', deepseek: 'none', 'deepseek-claude': 'none', codeagent: 'full' };
 const DEFAULT_CODEX_SPEED_BY_KIND = { codex: 'standard', deepseek: 'inherit' };
-function defaultEffortFor(kind) { return DEFAULT_EFFORT_BY_KIND[kind] || DEFAULT_EFFORT; }
+// 公司版走自有 API / 反代的 Claude、Codex 默认 low（2026-12-07）：自有模型高档思考常常几十秒才出第一个字；用户选了别的档照选的走。
+const COMPANY_API_DEFAULT_EFFORT = 'low';
+const COMPANY_API_EFFORT_KINDS = new Set(['claude', 'codex']);
+function defaultEffortFor(kind, { companyApi = false } = {}) {
+  if (companyApi && COMPANY_API_EFFORT_KINDS.has(kind)) return COMPANY_API_DEFAULT_EFFORT;
+  return DEFAULT_EFFORT_BY_KIND[kind] || DEFAULT_EFFORT;
+}
 function creationDefaults(kind, config = {}) {
   const model = require('./default-model-preference').resolveDefaultModel(kind, config);
-  const opts = { model, effort: defaultEffortFor(kind), mcpProfile: DEFAULT_MCP_BY_KIND[kind] || 'none' };
+  const opts = { model, effort: defaultEffortFor(kind, { companyApi: !!config.companyCli }), mcpProfile: DEFAULT_MCP_BY_KIND[kind] || 'none' };
   if (DEFAULT_CODEX_SPEED_BY_KIND[kind]) opts.codexSpeedTier = DEFAULT_CODEX_SPEED_BY_KIND[kind];
   const saved = require('./launch-defaults').readLaunchDefaults(config)[kind] || {};
   Object.assign(opts, saved);
@@ -21,4 +27,4 @@ function creationDefaults(kind, config = {}) {
   }
   return opts;
 }
-module.exports = { DEFAULT_EFFORT, DEFAULT_EFFORT_BY_KIND, DEFAULT_MCP_BY_KIND, DEFAULT_CODEX_SPEED_BY_KIND, defaultEffortFor, creationDefaults };
+module.exports = { DEFAULT_EFFORT, DEFAULT_EFFORT_BY_KIND, COMPANY_API_DEFAULT_EFFORT, DEFAULT_MCP_BY_KIND, DEFAULT_CODEX_SPEED_BY_KIND, defaultEffortFor, creationDefaults };

@@ -57,6 +57,10 @@ function sanitizeMeetingSlot(slot = {}, fallbackIndex = null) {
     const contextMax = normalizeCodexContextWindow(slot.contextMax);
     if (contextMax) safe.contextMax = contextMax;
   }
+  // 成员点名了某个 API 源（R2）：这个成员会话走该源，群里不同成员可以混用不同的源。
+  if (['claude', 'codex', 'deepseek-acp'].includes(kind) && /^[a-z0-9_]{1,24}$/.test(String(slot.companyGatewayId || ''))) {
+    Object.assign(safe, { companyRoute: 'proxy', companyUpstream: 'gateway', companyGatewayId: String(slot.companyGatewayId) });
+  }
   return safe;
 }
 
@@ -226,6 +230,7 @@ function createMeetingSubAdder(deps) {
           codexSpeedTier: opts.codexSpeedTier,
           contextMax: opts.contextMax,
           deepseekRoute: session.deepseekRoute || opts.deepseekRoute,
+          companyGatewayId: session.companyGatewayId || opts.companyGatewayId,
         });
         delete slotSpecs[addedIndex].index;
         meetingManager.setSlotSpecs(meetingId, slotSpecs);

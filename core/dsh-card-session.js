@@ -239,6 +239,9 @@ class DshCardSession extends AcpSession {
     } finally { this.recovering = false; }
   }
 
+  // 宿主 PID 合同：本会话的 pid 是共享 ACP 宿主，只做归属核对，永不按进程树结束（core/session-channel-wiring channelPids）。
+  get sharedHostPid() { return this.host?.pid || null; }
+
   // 先把写入锁放开再报告退出，紧接着启动的真实终端才不会被拒绝。
   kill() {
     if (this.closed || this.killing) return;

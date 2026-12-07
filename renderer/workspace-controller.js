@@ -26,6 +26,11 @@
     return own && own.backend === 'api' ? own.model || '' : '';
   };
   const launchModelOptions = kind => companyApiKind(kind) ? (companyApiModels[kind] || []) : modelOptionsFor(kind);
+  // 选中的 API 源卡在摘要里显示源的名字（R2）。
+  const gatewaySourceLabel = (kind, pick) => {
+    if (!pick?.gatewayId || pick.gatewayId === 'default') return companyProvider[kind]?.gatewayLabel || 'API 网关';
+    return modelCards.apiSources(companyProvider[kind]).find(s => s.id === pick.gatewayId)?.label || 'API 网关';
+  };
   // 打开启动中心时默认选的卡（R49 审查 P1-2）：「设为默认」存下的模型在当前卡里就选它，否则用保存的来源和模型（上次选的）。
   const companyDefaultPick = (kind, codeagentInstalled = require('./codeagent-preference').detectedInstalled()) =>
     modelCards.defaultPick(kind, companyProvider[kind], { codeagentInstalled, preferred: tuningMemory.has(kind) ? '' : (hubDefaultModels[kind] || ''), status: companyProxyStatus });
@@ -343,7 +348,14 @@
   let cardRunModes = {};
   let structuredSwitches = {};
   let structuredLaunchReady = {};
-  const cardRunEligible = (kind = selectedKind) => ['claude', 'deepseek-acp'].includes(kind) && companyApiKind(kind)
+  let structuredSaving = false;
+  // 按当前选中的模型卡实时判断（不等点「创建」后才写盘），运行方式下拉直接读写 structuredSwitches[家]。
+  const STRUCTURED_KIND_FAMILY = Object.freeze({ claude: 'claude', 'deepseek-acp': 'dsh', codex: 'codex' });
+  // DSH 没配接口（本机配置）时没有可用线路，不显示运行方式。
+  const structuredRunEligible = (kind = selectedKind) => !!STRUCTURED_KIND_FAMILY[kind] && companyApiKind(kind)
+    && (companyPick[kind] ? (kind === 'deepseek-acp' ? ['company', 'gateway', 'own', 'api'] : ['company', 'gateway', 'own', 'api', 'local']).includes(companyPick[kind].source)
+      : (kind === 'deepseek-acp' ? ['proxy', 'api'] : ['proxy', 'api', 'local']).includes(companyApiBackend[kind] || 'local'));
+  const cardRunEligible = (kind = selectedKind) => !structuredRunEligible(kind) && ['claude', 'deepseek-acp'].includes(kind) && companyApiKind(kind)
     && (companyPick[kind] ? ['company', 'gateway'].includes(companyPick[kind].source) : companyApiBackend[kind] === 'proxy');
   // CodeAgent 只有本次明确选了具体模型才打开原生 /model 菜单；
   // 调思考强度或 MCP 不表示选过模型，切换 AI 类型时这份意图也分别记忆。
@@ -410,7 +422,7 @@
       ? modelId
       : resolveDefaultModel(kind, defaultModelConfig(), modelOptions.map(option => option.id));
     const effortOptions = EFFORT_KINDS.has(kind) ? effortOptionsFor(kind, model) : [];
-    const kindDefaultEffort = defaultEffortFor(kind);
+    const kindDefaultEffort = defaultEffortFor(kind, { companyApi: companyApiKind(kind) });
     const fallbackEffort = effortOptions.some(([value]) => value === kindDefaultEffort)
       ? kindDefaultEffort
       : (effortOptions[0] ? effortOptions[0][0] : kindDefaultEffort);
@@ -495,6 +507,10 @@
       return { model: route.id, effort: route.effort, mcpProfile: 'none', codexSpeedTier: 'inherit' };
     }
     if (tuning.modelOptions.length > 0 && tuning.model) opts.model = tuning.model;
+    // 群聊成员选了某个 API 源的模型（R2）：成员会话直接带源标识，不改写全局接入方式。
+    if (companyApiKind(kind) && /^[a-z0-9_]{1,24}$/.test(String(selection.companyGatewayId || ''))) {
+      Object.assign(opts, modelCards.sourceLaunchOpts({ source: 'gateway', gatewayId: selection.companyGatewayId, model: opts.model || modelId }));
+    }
     // 群聊/写作/造梦提交的具体型号是本次配置选择；解析出的默认型号本身不是选型请求。
     if (kind === 'codeagent') opts.codeagentModelPick = typeof selection.codeagentModelPick === 'boolean'
       ? selection.codeagentModelPick : !!modelId && selection.followDefault !== true;
@@ -539,7 +555,7 @@
   let selectedCodeagentRoute = {};
   const modelChoice = require('../core/codeagent-model-choice');
   const lastTuning = require('./launch-last-tuning');
-  let selectedEffort = defaultEffortFor('claude');
+  let selectedEffort = defaultEffortFor('claude', { companyApi: companyApiKind('claude') });
   let selectedMcpProfile = 'lean';
   let selectedFastMode = DEFAULT_FAST_MODE;
   let selectedCodexTier = 'inherit';
@@ -1380,7 +1396,8 @@
       return;
     }
     companyPick[kind] = apiProfile ? { source: 'api', profileId: apiProfile.id, model: parsed.model || apiProfile.model }
-      : parsed.base === 'own' ? { source: 'own', model: parsed.model } : id.startsWith('gw:') ? { source: 'gateway', model: id.slice(3) } : { source: 'company', model: id };
+      : parsed.base === 'own' ? { source: 'own', model: parsed.model }
+        : modelCards.parseGatewayCardId(id) ? { source: 'gateway', ...modelCards.parseGatewayCardId(id) } : { source: 'company', model: id };
     selectedModel = companyPickModel(kind);
     modelTouchedByUser = true;
     tuningTouchedByUser = true;
@@ -1490,7 +1507,22 @@
     if (remoteOption) remoteOption.hidden = !remotePossible;
     remotePanel.mount(document.getElementById('new-session-tuning'));
     remotePanel.show(false);
-    const structuredFamily = { claude: 'claude', codeagent: 'codeagent', 'deepseek-acp': 'dsh' }[selectedKind];
+    if (structuredRunEligible() && !teamMember) {
+      const family = STRUCTURED_KIND_FAMILY[selectedKind];
+      const card = structuredSwitches[family] === true;
+      const name = { claude: 'Claude Code', dsh: 'DSH', codex: 'Codex' }[family];
+      if (note && note.dataset.structuredRun) delete note.dataset.structuredRun;
+      if (note) note.removeAttribute('title');
+      field.hidden = false;
+      if (note) note.hidden = false;
+      select.disabled = submitting || structuredSaving;
+      select.value = card ? 'serve' : 'pty';
+      fieldHint.setFieldHint(note, card
+        ? `卡片模式：逐字流式显示回答，点「后台」可开真实终端接着聊。之后新建的 ${name} 单独会话都用它。`
+        : `终端模式（PTY）：一直开着真实终端。之后新建的 ${name} 会话都用它。`, { label: fieldHint.fieldLabel(field) });
+      return;
+    }
+    const structuredFamily = { codeagent: 'codeagent' }[selectedKind];
     if (structuredFamily && structuredSwitches[structuredFamily] === true && structuredLaunchReady[structuredFamily] === true && !teamMember) {
       // 只读一行：不给下拉，说明原位显示（下拉隐藏后标签看不见，说明不进 ⓘ），完整说明放悬停。
       field.hidden = true;
@@ -1685,7 +1717,7 @@
       // 切 kind / 切模型之后旧档位可能不在新枚举里（gpt-5.6-sol 的 ultra → 5.5 没有），
       // 回落而不是把非法值送进命令行。回落到该模型支持的最高档，不硬套 max。
       if (!effortOptions.some(([value]) => value === selectedEffort)) {
-        const kindDefaultEffort = defaultEffortFor(selectedKind);
+        const kindDefaultEffort = defaultEffortFor(selectedKind, { companyApi: companyApiKind(selectedKind) });
         selectedEffort = effortOptions.some(([value]) => value === kindDefaultEffort)
           ? kindDefaultEffort
           : (effortOptions[0] ? effortOptions[0][0] : kindDefaultEffort);
@@ -2106,7 +2138,7 @@
       const own = companyProvider[selectedKind]?.apiProfiles?.length ? { backend: 'local' } : companyProvider[selectedKind]?.own;
       const companySource = companyProxyStatus?.shared ? '共享号池' : '公司模型';
       const apiProfile = companyProvider[selectedKind]?.apiProfiles?.find(profile => profile.id === pick?.profileId);
-      parts.push(apiProfile ? apiProfile.label : !pick ? (companyApiBackend[selectedKind] === 'proxy' ? companySource : '') : pick.source === 'company' ? companySource : pick.source === 'gateway' ? 'API 网关' : own?.backend === 'api' ? '自有接口' : 'CLI 默认');
+      parts.push(apiProfile ? apiProfile.label : !pick ? (companyApiBackend[selectedKind] === 'proxy' ? companySource : '') : pick.source === 'company' ? companySource : pick.source === 'gateway' ? gatewaySourceLabel(selectedKind, pick) : own?.backend === 'api' ? '自有接口' : 'CLI 默认');
       if (companyAccountShown() && companyProxyChoice !== 'auto') {
         const account = (codeagentPool.accounts || []).find(a => a.id === companyProxyChoice);
         parts.push(companyProxyChoice === 'personal' ? '个人账号' : account ? `指定账号 · ${account.note || account.accountLabel || '未备注账号'}` : '指定账号');
@@ -2383,6 +2415,11 @@
     const provider = result.providers?.[kind] || {};
     companyApiBackend[kind] = provider.backend || 'local';
     companyProvider[kind] = provider;
+    // 会话卡片、标题栏上的 API 源名字（R2）跟着最新设置走。
+    try {
+      require('./company-route-view').setSourceLabels(Object.fromEntries([['default', provider?.gatewayLabel || 'API 网关'],
+        ...modelCards.apiSources(provider).map(s => [s.id, s.label])]));
+    } catch { /* 名字更新失败只影响显示 */ }
     if (result.proxy !== undefined) companyProxyStatus = result.proxy;
     // 默认卡、模型清单都要看本机有没有 CodeAgent（没有就不默认公司模型），先等这次检测出结果（已测过时立即返回）。
     const codeagentInstalled = await require('./codeagent-preference').refresh(ipcRenderer).catch(() => null);
@@ -2565,7 +2602,7 @@
       // 本次手动选卡片时允许试连。保存的默认方式仍遵守账号冷却。
       if ((codeagentCardOnce || codeagentCardSelectedThisTime) && opts.codeagentRunMode === 'serve') opts.explicitCodeagentLite = true;
     }
-    if (cardRunEligible() && cardRunModes[selectedKind] === 'card') opts.cardRunMode = 'card';
+    if (!structuredRunEligible() && cardRunEligible() && cardRunModes[selectedKind] === 'card') opts.cardRunMode = 'card';
     // 远程（SSH 试点）：带上检查通过的服务器与目录，主进程据此走远程 serve；不带低开销隐式标记。
     // 选了远程却没有检查通过的设置（检查后又改过输入等）：照样带上「必须远程」，主进程报错拦下，绝不悄悄建成本机会话。
     if (codeagentRemoteSelected()) {
@@ -2583,6 +2620,8 @@
     }
     if (companyAccountShown()) Object.assign(opts, companyProxyAccountView.launchOpts(companyProxyChoice));
     if (companyPick[selectedKind]?.source === 'api') opts.cliApiProfileId = companyPick[selectedKind].profileId;
+    // 选的是某个 API 源的模型卡（R2）：建会话参数里直接带源标识，这个会话走该源，不改写全局接入方式。
+    if (companyApiKind(selectedKind) && companyPick[selectedKind]?.source === 'gateway') Object.assign(opts, modelCards.sourceLaunchOpts(companyPick[selectedKind]));
     return opts;
   }
 
@@ -3003,6 +3042,20 @@
     const runModeSelect = document.getElementById('new-session-run-mode');
     if (runModeSelect) {
       runModeSelect.addEventListener('change', async () => {
+        if (structuredRunEligible()) {
+          const family = STRUCTURED_KIND_FAMILY[selectedKind];
+          const before = structuredSwitches[family] === true;
+          const enabled = runModeSelect.value === 'serve';
+          structuredSwitches = { ...structuredSwitches, [family]: enabled };
+          structuredSaving = true;
+          paint();
+          const saved = await ipcRenderer.invoke('session:set-structured-primary', { family, enabled }).catch(error => ({ ok: false, error: error.message }));
+          structuredSaving = false;
+          if (saved?.ok && saved.structuredPrimaryByKind && typeof saved.structuredPrimaryByKind === 'object') structuredSwitches = { ...saved.structuredPrimaryByKind };
+          else if (!saved?.ok) { structuredSwitches = { ...structuredSwitches, [family]: before }; setError(`保存运行方式失败：${saved?.error || '未知错误'}`); }
+          paint();
+          return;
+        }
         if (cardRunEligible()) {
           const kind = selectedKind;
           const before = cardRunModes[kind] || 'pty';

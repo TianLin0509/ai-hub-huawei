@@ -53,11 +53,11 @@ test('P1-1：自有接口 / 沿用本机配置 / API 账号会话，会话内切
 test('P1-2：「设为默认」存下的模型在当前卡里时，打开启动中心默认选它；不在就用保存的来源和模型', () => {
   const provider = { backend: 'proxy', upstream: 'gateway', model: 'deepseek-v4.1-flash', companyModels: COMPANY, gatewayModels: GATEWAY,
     own: { backend: 'api', model: 'ma-1', models: ['ma-1', 'ma-2'] }, companyDefault: false };
-  assert.deepEqual(cards.defaultPick('claude', provider, { codeagentInstalled: false }), { source: 'gateway', model: 'deepseek-v4.1-flash' }, '没设默认：上次选的');
-  assert.deepEqual(cards.defaultPick('claude', provider, { codeagentInstalled: false, preferred: 'qwen-aw-35b' }), { source: 'gateway', model: 'qwen-aw-35b' });
+  assert.deepEqual(cards.defaultPick('claude', provider, { codeagentInstalled: false }), { source: 'gateway', gatewayId: 'default', model: 'deepseek-v4.1-flash' }, '没设默认：上次选的');
+  assert.deepEqual(cards.defaultPick('claude', provider, { codeagentInstalled: false, preferred: 'qwen-aw-35b' }), { source: 'gateway', gatewayId: 'default', model: 'qwen-aw-35b' });
   assert.deepEqual(cards.defaultPick('claude', provider, { codeagentInstalled: false, preferred: 'ma-2' }), { source: 'own', model: 'ma-2' }, '默认模型在自有接口卡里');
-  assert.deepEqual(cards.defaultPick('claude', provider, { codeagentInstalled: false, preferred: 'claude-opus-5[1m]' }), { source: 'gateway', model: 'deepseek-v4.1-flash' }, '不在卡里：回到保存的');
-  assert.deepEqual(cards.defaultPick('claude', provider, { codeagentInstalled: false, preferred: 'GLM-5.2-WX' }), { source: 'gateway', model: 'deepseek-v4.1-flash' }, '没有 CodeAgent：不默认选公司模型');
+  assert.deepEqual(cards.defaultPick('claude', provider, { codeagentInstalled: false, preferred: 'claude-opus-5[1m]' }), { source: 'gateway', gatewayId: 'default', model: 'deepseek-v4.1-flash' }, '不在卡里：回到保存的');
+  assert.deepEqual(cards.defaultPick('claude', provider, { codeagentInstalled: false, preferred: 'GLM-5.2-WX' }), { source: 'gateway', gatewayId: 'default', model: 'deepseek-v4.1-flash' }, '没有 CodeAgent：不默认选公司模型');
 });
 
 test('P1-3：没装 CodeAgent 时，自有接口用户和全新用户的模型清单里没有用不了的公司模型', () => {

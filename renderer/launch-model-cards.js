@@ -60,10 +60,31 @@ function proxyBadge(status, model = '') {
   return { state: 'ready', text: '可用', tip: '经本机反代，用 CodeAgent 账号。' };
 }
 
-// API 网关（部门 API key，2026-11-19）的模型：网关配好了才有。
+// API 网关（部门 API key，2026-11-19）的模型：网关配好了才有。R2 起只含用户勾选展示的模型。
 function gatewayModels(provider) {
   return (Array.isArray(provider?.gatewayModels) ? provider.gatewayModels : []).filter(m => m && typeof m.id === 'string' && m.id)
-    .map(m => ({ id: m.id, label: m.label || m.id, note: m.note || '' }));
+    .map(m => ({ id: m.id, label: m.label || m.id, note: m.note || '', ...(m.ok === false ? { ok: false } : {}) }));
+}
+// 其他已启用的命名 API 源（R2）：[{ id, label, models }]，每个源只带勾选展示的模型。
+const SOURCE_ID = /^[a-z0-9_]{1,24}$/;
+function apiSources(provider) {
+  return (Array.isArray(provider?.apiSources) ? provider.apiSources : []).filter(s => s && SOURCE_ID.test(String(s.id || '')) && s.id !== 'default')
+    .map(s => ({ id: s.id, label: String(s.label || s.id), models: gatewayModels({ gatewayModels: s.models }) })).filter(s => s.models.length);
+}
+// 网关卡编号：默认源沿用老编号 gw:<模型>，其他源 gw@<源 id>:<模型>。
+const gatewayCardId = (gatewayId, model) => (!gatewayId || gatewayId === 'default' ? 'gw:' + model : `gw@${gatewayId}:${model}`);
+function parseGatewayCardId(id) {
+  const text = String(id || '');
+  if (text.startsWith('gw:')) return { gatewayId: 'default', model: text.slice(3) };
+  const m = /^gw@([a-z0-9_]{1,24}):(.+)$/.exec(text);
+  return m ? { gatewayId: m[1], model: m[2] } : null;
+}
+const sameSource = (pick, gatewayId) => (pick?.gatewayId || 'default') === (gatewayId || 'default');
+// 建会话直接带上 API 源（R2）：这一个会话走该源，不改写全局「自有 API」接入方式；返回要并进建会话参数的字段。
+function sourceLaunchOpts(pick) {
+  if (!pick || pick.source !== 'gateway') return {};
+  return { companyRoute: 'proxy', companyUpstream: 'gateway', companyGatewayId: SOURCE_ID.test(String(pick.gatewayId || '')) ? pick.gatewayId : 'default',
+    ...(pick.model ? { model: pick.model } : {}) };
 }
 const onGateway = provider => provider?.backend === 'proxy' && provider.upstream === 'gateway';
 // 自有接口 / API 账号的模型表（R45：一个接口可配多个模型）：默认模型排第一；老配置只有默认模型这一个。
@@ -99,6 +120,7 @@ function defaultPick(kind, provider, { codeagentInstalled = null, preferred = ''
     && ['gateway', 'own', 'api', 'company'].includes(c.source) && !(c.source === 'company' && codeagentInstalled === false));
   if (!card) return base;
   if (card.source === 'api') return { source: 'api', profileId: card.profileId, model: card.model };
+  if (card.source === 'gateway') return { source: 'gateway', gatewayId: card.gatewayId || 'default', model: want };
   return { source: card.source, model: want };
 }
 function savedPick(kind, provider, { codeagentInstalled = null } = {}) {
@@ -106,7 +128,10 @@ function savedPick(kind, provider, { codeagentInstalled = null } = {}) {
   const untouched = provider.companyDefault === true && provider.backend === 'local';
   if (untouched && codeagentInstalled === false) {
     const gateway = gatewayModels(provider);
-    if (gateway.length) return { source: 'gateway', model: gateway[0].id };
+    if (gateway.length) return { source: 'gateway', gatewayId: 'default', model: gateway[0].id };
+    // 默认源没配、但有别的已启用 API 源（R2）：默认选第一个源的第一个模型。
+    const other = apiSources(provider)[0];
+    if (other) return { source: 'gateway', gatewayId: other.id, model: other.models[0].id };
     if (kind !== 'deepseek-acp') return { source: 'own', model: provider.own?.model || provider.model || '' };
   }
   if (provider.backend === 'api' && provider.selectedProfileId) {
@@ -115,7 +140,7 @@ function savedPick(kind, provider, { codeagentInstalled = null } = {}) {
   }
   if (onGateway(provider)) {
     const models = gatewayModels(provider);
-    return { source: 'gateway', model: models.some(m => m.id === provider.model) ? provider.model : models[0]?.id || provider.model || '' };
+    return { source: 'gateway', gatewayId: 'default', model: models.some(m => m.id === provider.model) ? provider.model : models[0]?.id || provider.model || '' };
   }
   // DSH 存的是自有接口（2026-11-20 起可用）：默认选自有卡，不再悄悄切到公司模型。
   if (kind === 'deepseek-acp' && provider.backend === 'api') return { source: 'own', model: provider.model || '' };
@@ -136,6 +161,8 @@ function saveRequest(kind, provider, pick) {
     return { kind, profileAction: 'select', profileId: pick.profileId, ...(pick.model && profile && pick.model !== profile.model ? { model: pick.model } : {}) };
   }
   if (pick.source === 'gateway') {
+    // 其他 API 源：会话参数里直接带源标识，不改写全局设置（R2）。默认源仍记成这个工具的默认来源，下次打开默认选它。
+    if (!sameSource(pick, 'default')) return null;
     return onGateway(provider) && provider.model === pick.model ? null : { kind, backend: 'gateway', model: pick.model };
   }
   if (pick.source === 'company') {
@@ -158,7 +185,8 @@ function saveRequest(kind, provider, pick) {
 function memberSaveRequests(slots, providers) {
   const requests = [];
   for (const kind of COMPANY_KINDS) {
-    const models = (slots || []).filter(slot => slot && slot.kind === kind).map(slot => slot.model || '');
+    // 点名了 API 源的成员（R2，含默认源）：会话参数里已带源标识，不参与全局来源的保存。
+    const models = (slots || []).filter(slot => slot && slot.kind === kind && !slot.companyGatewayId).map(slot => slot.model || '');
     const provider = providers && providers[kind];
     if (!models.length || !provider) continue;
     const companyIds = new Set(companyModels(provider).map(m => m.id));
@@ -188,9 +216,15 @@ function memberSaveRequests(slots, providers) {
 
 function cardsFor(kind, provider, status, pick, { codeagentInstalled = null } = {}) {
   if (!COMPANY_KINDS.has(kind) || !provider) return [];
-  const gatewayCards = gatewayModels(provider).map(m => ({ id: 'gw:' + m.id, model: m.id, name: m.id, detail: '', source: 'gateway', sourceText: 'API 网关',
-    state: 'ready', statusText: m.note || '用部门 API key', tip: '经本机反代转给 API 网关，用你保存的部门 API key，不走 CodeAgent 账号。网关排队时首字可能要等 10–30 秒。',
-    checked: pick?.source === 'gateway' && pick.model === m.id }));
+  const gatewayCards = gatewayModels(provider).map(m => ({ id: 'gw:' + m.id, model: m.id, name: m.id, detail: '', source: 'gateway', sourceText: provider.gatewayLabel || 'API 网关',
+    gatewayId: 'default', state: 'ready', statusText: m.note || '用部门 API key', tip: '经本机反代转给 API 网关，用你保存的部门 API key，不走 CodeAgent 账号。网关排队时首字可能要等 10–30 秒。',
+    checked: pick?.source === 'gateway' && sameSource(pick, 'default') && pick.model === m.id }));
+  // 其他已启用的 API 源（R2）：并排各出一组卡，卡上的来源名是源的名字。
+  for (const s of apiSources(provider)) {
+    for (const m of s.models) gatewayCards.push({ id: gatewayCardId(s.id, m.id), model: m.id, name: m.id, detail: '', source: 'gateway', sourceText: s.label,
+      gatewayId: s.id, state: 'ready', statusText: m.note || '用你保存的 API Key', tip: `经本机反代转给「${s.label}」，用这个源保存的 Key，不走 CodeAgent 账号。`,
+      checked: pick?.source === 'gateway' && sameSource(pick, s.id) && pick.model === m.id });
+  }
   const cards = companyModels(provider).map(m => {
     const badge = proxyBadge(status, m.id);
     return { id: m.id, name: m.label === m.id ? m.id : m.label, detail: m.label === m.id ? '' : m.id, source: 'company', sourceText: status?.shared ? '共享号池' : '公司模型',
@@ -245,7 +279,7 @@ function modelOptions(kind, provider, status, { codeagentInstalled = null } = {}
   for (const c of cardsFor(kind, provider, status, null, { codeagentInstalled })) {
     // 本机没有 CodeAgent 时公司模型用不了：没就绪的不进清单（R49 审查 P1-3；卡片上仍显示并写明原因）。
     if (c.source === 'company') { if (codeagentInstalled !== false || c.state === 'ready') out.push({ id: c.id, label: company.get(c.id)?.label || c.id, route: 'company' }); }
-    else if (c.source === 'gateway') out.push({ id: c.model, label: c.model + '（API 网关）', route: 'gateway' });
+    else if (c.source === 'gateway') out.push({ id: c.model, label: `${c.model}（${c.sourceText || 'API 网关'}）`, route: 'gateway', gatewayId: c.gatewayId || 'default' });
     else if (c.source === 'api') out.push({ id: c.model, label: c.name + ' · ' + c.model, route: 'api' });
     else if (c.source === 'own' && c.sourceText === 'CLI 默认') out.push({ id: '', label: '沿用本机 CLI 配置', route: 'local' });
     else if (c.source === 'own') out.push({ id: c.model || '', label: c.model ? c.model + '（自有接口）' : '自有接口默认模型', route: 'own' });
@@ -265,11 +299,13 @@ function sessionLine(session) {
   if (session?.companyRoute === 'local') return 'local';
   return sessionRoute(session);
 }
+// 多源（R2）：API 源会话只列它所属那个源的模型（没有 companyGatewayId 的老会话 = 默认源）。
 function optionsForSession(options, session) {
   const list = Array.isArray(options) ? options : [];
   const route = sessionRoute(session);
   if (!route || !list.some(o => o && o.route)) return list;
-  return list.filter(o => o && o.route === route);
+  const gatewayId = session?.companyGatewayId || 'default';
+  return list.filter(o => o && o.route === route && (route !== 'gateway' || (o.gatewayId || 'default') === gatewayId));
 }
 
 // 选了 CodeAgent、部门 key 已配好、而 CodeAgent 实时读不到任何可用模型（R45，v5.6.100「连上了对话不生效」）：
@@ -316,5 +352,5 @@ function renderCards(cards, escapeHtml) {
     + '</button>').join('');
 }
 
-module.exports = { COMPANY_KINDS, proxyBadge, companyModels, gatewayModels, ownModelList, profileModels, parseCardId, defaultPick, saveRequest, memberSaveRequests, cardsFor, renderCards, codeagentGatewayHint, gatewayLaunchTarget, foldCards,
+module.exports = { COMPANY_KINDS, proxyBadge, companyModels, gatewayModels, apiSources, gatewayCardId, parseGatewayCardId, sourceLaunchOpts, ownModelList, profileModels, parseCardId, defaultPick, saveRequest, memberSaveRequests, cardsFor, renderCards, codeagentGatewayHint, gatewayLaunchTarget, foldCards,
   modelOptions, sessionRoute, sessionLine, optionsForSession };

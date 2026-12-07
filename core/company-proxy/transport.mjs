@@ -312,6 +312,9 @@ export function createProxy({ provider, accessKey, maxBodyBytes = 4 * 1024 * 102
     } finally { clearTimeout(timer); clearTimeout(hardTimer); }
   });
   server.requestTimeout = timeoutMs;
+  // 客户端（Claude Code / Codex）两轮请求之间常隔十几秒：Node 默认 5 秒就断开空闲连接，每轮都要重连。保持 65 秒。
+  server.keepAliveTimeout = 65_000;
+  server.headersTimeout = 70_000;
   return {
     server,
     listen(port = 0) {

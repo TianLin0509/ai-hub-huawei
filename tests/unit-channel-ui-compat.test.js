@@ -130,21 +130,21 @@ test('设置开关：没放开的那家置灰标「验收中」、保存时不�
   assert.equal(readStructuredPrimaryForm(doc), null, '一家都不可勾时不提交，配置里已有的值不动');
 });
 
-test('设置开关保存：只盖提交的几家，非 true 一律 false，runtime 其他键保留；不提交时不动', () => {
+test('设置开关保存：只写这次真正改动的几家并记默认值版本，非 true 一律 false，runtime 其他键保留；不提交时不动', () => {
   const { buildConfigJsonUpdate } = require('../main/ipc/config-handlers.js');
   const existing = { runtime: { other: 1, structuredPrimaryByKind: { claude: true, dsh: 'yes' } } };
   const merged = buildConfigJsonUpdate(existing, { structuredPrimaryByKind: { codeagent: true, dsh: 'true' } });
-  assert.deepEqual(merged.runtime, { other: 1, structuredPrimaryByKind: { claude: true, codeagent: true, dsh: false } });
+  assert.deepEqual(merged.runtime, { other: 1, structuredPrimaryByKind: { claude: true, codeagent: true, dsh: false, defaultsRev: 2 } });
   const untouched = buildConfigJsonUpdate(existing, { teamAutoApproveLeads: true });
   assert.deepEqual(untouched.runtime, existing.runtime);
 });
 
-test('设置开关读取：get-hub-config / -raw 都带三家开关（归一化）与可勾名单（来自 registry）', () => {
+test('设置开关读取：get-hub-config / -raw 都带四家开关（归一化，没存过按默认值）与可勾名单（来自 registry）', () => {
   const { toEditableConfig, toMaskedConfig } = require('../main/ipc/config-handlers.js');
   const registry = require('../core/channel/registry.js');
   for (const fn of [toEditableConfig, toMaskedConfig]) {
     const out = fn({ structuredPrimaryByKind: { claude: true, codeagent: 'true' } });
-    assert.deepEqual(out.structuredPrimaryByKind, { claude: true, codeagent: false, dsh: false });
+    assert.deepEqual(out.structuredPrimaryByKind, { claude: true, codeagent: false, dsh: true, codex: true });
     assert.deepEqual(out.structuredPrimaryAvailable, { ...registry.STRUCTURED_AVAILABLE });
   }
 });
@@ -152,8 +152,8 @@ test('设置开关读取：get-hub-config / -raw 都带三家开关（归一化�
 test('页面骨架：设置字段在「高级」页签、说明进 ⓘ；「⋯」两个条目与样式表都已挂上', () => {
   const html = read('renderer/index.html');
   assert.match(html, /id="cfg-structured-primary-field"/);
-  for (const kind of ['claude', 'codeagent', 'dsh']) assert.match(html, new RegExp(`id="cfg-structured-primary-${kind}"`));
-  assert.match(html, /默认关；只影响之后新建的会话；出问题自动回终端；CodeAgent 在真实终端里发的话按终端自身的权限档（完全放开）；DSH 结构化会话降版到旧版 HUB-H 后可能无法续接/);
+  for (const kind of ['claude', 'codeagent', 'dsh', 'codex']) assert.match(html, new RegExp(`id="cfg-structured-primary-${kind}"`));
+  assert.match(html, /Claude Code、DSH、Codex 默认开（卡片里逐字流式，点「后台」可开真实终端）；只影响之后新建的会话；出问题自动回终端；CodeAgent 在真实终端里发的话按终端自身的权限档（完全放开）；DSH 结构化会话降版到旧版 HUB-H 后可能无法续接/);
   assert.match(html, /data-backstage-action="force-pty" hidden/);
   assert.match(html, /data-backstage-action="terminal-alt" hidden/);
   assert.match(html, /href="styles\/channel-status\.css"/);

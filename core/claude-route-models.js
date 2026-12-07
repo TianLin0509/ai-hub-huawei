@@ -16,7 +16,7 @@ function routeModelIds(kind, session = {}) {
     let ids = [];
     if (route === 'proxy') {
       const proxy = require('./company-model-proxy');
-      ids = session.companyUpstream === 'gateway' ? proxy.gatewayModelIds(dataDir()) : proxy.MODEL_IDS;
+      ids = session.companyUpstream === 'gateway' ? proxy.gatewayShownIds(dataDir(), session.companyGatewayId) : proxy.MODEL_IDS;
     } else if (session.cliApiProfileId) {
       const profiles = require('./cli-api-profiles');
       const profile = profiles.readConnection(base, session, dataDir());

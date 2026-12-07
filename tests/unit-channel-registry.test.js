@@ -1,5 +1,5 @@
 'use strict';
-// 注册表：家族表、开关归一化（非 true 一律 false）、准入 structuredEligibility（设计 v2 §2.1、§2.2）。
+// 注册表：家族表、开关归一化（显式布尔为准，没存过按默认值）、准入 structuredEligibility（设计 v2 §2.1、§2.2）。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -7,29 +7,35 @@ const path = require('node:path');
 const registry = require('../core/channel/registry');
 const { EXCLUDED_PURPOSES } = require('../core/codeagent-run-mode');
 
-const ON = { claude: true, codeagent: true, dsh: true };
-const PROXY = { companyCli: true, claudeBackend: 'proxy', dshBackend: 'proxy' };
+const ON = { claude: true, codeagent: true, dsh: true, codex: true };
+const PROXY = { companyCli: true, claudeBackend: 'proxy', dshBackend: 'proxy', codexBackend: 'proxy' };
 const env = (extra = {}) => ({ switches: ON, config: PROXY, cooldown: () => ({ cooling: false }), ...extra });
 
-test('家族表：claude / codeagent / dsh（deepseek-acp），不含 Codex 与 Antigravity', () => {
-  assert.deepEqual(registry.FAMILIES, ['claude', 'codeagent', 'dsh']);
+test('家族表：claude / codeagent / dsh（deepseek-acp）/ codex，不含 Antigravity', () => {
+  assert.deepEqual(registry.FAMILIES, ['claude', 'codeagent', 'dsh', 'codex']);
   assert.equal(registry.channelFamily('claude-resume'), 'claude');
   assert.equal(registry.channelFamily('codeagent'), 'codeagent');
   assert.equal(registry.channelFamily('deepseek-acp'), 'dsh');
-  for (const k of ['codex', 'gemini', 'deepseek-claude', 'powershell', '', null]) assert.equal(registry.channelFamily(k), null, String(k));
-  assert.deepEqual(registry.ADAPTER_FILE, { claude: 'claude', codeagent: 'codeagent', dsh: 'dsh' });
+  assert.equal(registry.channelFamily('codex-resume'), 'codex');
+  for (const k of ['gemini', 'deepseek-claude', 'powershell', '', null]) assert.equal(registry.channelFamily(k), null, String(k));
+  assert.deepEqual(registry.ADAPTER_FILE, { claude: 'claude', codeagent: 'codeagent', dsh: 'dsh', codex: 'codex' });
 });
 
-test('开关：默认全关；只有严格 true 才算开（字符串、1、旧全局布尔一律 false）', () => {
-  assert.deepEqual(registry.STRUCTURED_DEFAULTS, { claude: false, codeagent: false, dsh: false });
-  assert.deepEqual(registry.normalizeStructuredSwitches(undefined), { claude: false, codeagent: false, dsh: false });
-  assert.deepEqual(registry.normalizeStructuredSwitches({ claude: 'true', codeagent: 1, dsh: true, codex: true }), { claude: false, codeagent: false, dsh: true });
-  assert.deepEqual(registry.normalizeStructuredSwitches(true), { claude: false, codeagent: false, dsh: false });
-  assert.equal(registry.structuredEnabledFor('claude', true), false, '不搬旧全局布尔');
-  assert.equal(registry.structuredEnabledFor('claude', { claude: 'yes' }), false);
-  assert.equal(registry.structuredEnabledFor('claude', { claude: true }), true);
+test('开关：Claude / DSH / Codex 默认开、CodeAgent 默认关；显式布尔为准（手动关掉的 false 生效），非布尔按默认值', () => {
+  const DEF = { claude: true, codeagent: false, dsh: true, codex: true };
+  assert.deepEqual(registry.STRUCTURED_DEFAULTS, DEF);
+  assert.deepEqual(registry.normalizeStructuredSwitches(undefined), DEF);
+  assert.deepEqual(registry.normalizeStructuredSwitches({}), DEF);
+  assert.deepEqual(registry.normalizeStructuredSwitches({ claude: 'true', codeagent: 1, dsh: false, codex: false }), { claude: true, codeagent: false, dsh: false, codex: false });
+  assert.deepEqual(registry.normalizeStructuredSwitches({ claude: false, codeagent: true }), { claude: false, codeagent: true, dsh: true, codex: true });
+  assert.deepEqual(registry.normalizeStructuredSwitches(true), DEF, '旧全局布尔不搬，按默认值');
+  assert.equal(registry.structuredEnabledFor('claude', true), true, '不搬旧全局布尔：按默认值');
+  assert.equal(registry.structuredEnabledFor('claude', { claude: 'yes' }), true, '非布尔按默认值');
+  assert.equal(registry.structuredEnabledFor('claude', { claude: false }), false, '用户手动关掉');
+  assert.equal(registry.structuredEnabledFor('codeagent', {}), false);
   assert.equal(registry.structuredEnabledFor('deepseek-acp', { dsh: true }), true);
-  assert.equal(registry.structuredEnabledFor('codex', { codex: true }), false);
+  assert.equal(registry.structuredEnabledFor('codex', {}), true);
+  assert.equal(registry.structuredEnabledFor('codex', { codex: false }), false);
 });
 
 test('不搬全局 structuredPrimary 开关与 HUB_STRUCTURED_PRIMARY 环境变量', () => {
@@ -38,7 +44,7 @@ test('不搬全局 structuredPrimary 开关与 HUB_STRUCTURED_PRIMARY 环境变�
   assert.ok(!/runtime\.structuredPrimary\b(?!ByKind)/.test(src));
   const prev = process.env.HUB_STRUCTURED_PRIMARY;
   process.env.HUB_STRUCTURED_PRIMARY = '1';
-  try { assert.equal(registry.structuredEligibility('claude', {}, env({ switches: {} })).ok, false); }
+  try { assert.equal(registry.structuredEligibility('claude', {}, env({ switches: { claude: false } })).ok, false); }
   finally { if (prev === undefined) delete process.env.HUB_STRUCTURED_PRIMARY; else process.env.HUB_STRUCTURED_PRIMARY = prev; }
 });
 
@@ -50,8 +56,11 @@ test('准入：新建、单独、开关开、线路对 → 可以', () => {
 
 test('准入：开关关 / 不支持的种类 / 恢复已有会话', () => {
   assert.equal(registry.structuredEligibility('claude', {}, env({ switches: { claude: false } })).reason, 'switch-off');
-  assert.equal(registry.structuredEligibility('claude', {}, {}).reason, 'switch-off', '没给开关 = 全关');
-  assert.equal(registry.structuredEligibility('codex', {}, env()).reason, 'not-supported');
+  assert.equal(registry.structuredEligibility('deepseek-acp', {}, env({ switches: { dsh: false } })).reason, 'switch-off');
+  assert.equal(registry.structuredEligibility('codex', {}, env({ switches: { codex: false } })).reason, 'switch-off');
+  assert.equal(registry.structuredEligibility('codeagent', {}, {}).reason, 'switch-off', '没给开关 = 按默认值（CodeAgent 默认关）');
+  assert.equal(registry.structuredEligibility('claude', {}, {}).reason, 'route', '没给开关 = 按默认值（Claude 默认开），没有公司线路配置 → 线路不准入');
+  assert.equal(registry.structuredEligibility('gemini', {}, env()).reason, 'not-supported');
   assert.equal(registry.structuredEligibility('claude-resume', {}, env()).reason, 'not-new');
   assert.equal(registry.structuredEligibility('claude', { resumeCCSessionId: 'x' }, env()).reason, 'not-new');
   assert.equal(registry.structuredEligibility('deepseek-acp', { acpSid: 'x' }, env()).reason, 'not-new');
@@ -82,11 +91,20 @@ test('准入：功能会话选了 CodeAgent-Lite（codeagentLiteFeature）留给
   assert.equal(runMode.usesServeRuntime('codeagent', { codeagentRunMode: 'serve', codeagentLiteFeature: true, purpose: 'company-ai' }), true, 'Lite 放行不受影响');
 });
 
-test('准入：Claude / DSH 线路规则引用 card-run-mode（要 companyCli、反代线路，带 API 配置排除）', () => {
-  assert.equal(registry.structuredEligibility('claude', {}, env({ config: { ...PROXY, companyCli: false } })).reason, 'route');
-  assert.equal(registry.structuredEligibility('claude', {}, env({ config: { ...PROXY, claudeBackend: 'direct' } })).reason, 'route');
-  assert.equal(registry.structuredEligibility('deepseek-acp', {}, env({ config: { ...PROXY, dshBackend: 'api' } })).reason, 'route');
-  assert.equal(registry.structuredEligibility('claude', { cliApiProfileId: 'p1' }, env()).reason, 'route');
+test('准入：Claude / DSH / Codex 线路规则 structuredRouteAllowed（公司版下反代、网关、自有接口、命名 API 账号、本机配置都放行）', () => {
+  assert.equal(registry.structuredEligibility('claude', {}, env({ config: { ...PROXY, companyCli: false } })).reason, 'route', '非公司版不走结构化');
+  assert.equal(registry.structuredEligibility('codex', {}, env({ config: { ...PROXY, companyCli: false } })).reason, 'route');
+  assert.equal(registry.structuredEligibility('claude', {}, env({ config: { ...PROXY, claudeBackend: 'direct' } })).reason, 'route', '未知线路不放行');
+  for (const backend of ['proxy', 'api', 'local']) {
+    assert.ok(registry.structuredEligibility('claude', {}, env({ config: { ...PROXY, claudeBackend: backend } })).ok, 'claude ' + backend);
+    if (backend !== 'local') assert.ok(registry.structuredEligibility('deepseek-acp', {}, env({ config: { ...PROXY, dshBackend: backend } })).ok, 'dsh ' + backend);
+    assert.ok(registry.structuredEligibility('codex', {}, env({ config: { ...PROXY, codexBackend: backend } })).ok, 'codex ' + backend);
+  }
+  assert.equal(registry.structuredEligibility('deepseek-acp', {}, env({ config: { ...PROXY, dshBackend: 'local' } })).reason, 'route', 'DSH 没配接口不放行');
+  assert.ok(registry.structuredEligibility('claude', { cliApiProfileId: 'p1' }, env()).ok, '命名 API 账号放行');
+  assert.ok(registry.structuredEligibility('codex', { cliApiProfileId: 'p1', companyGatewayId: 'g2' }, env({ config: { ...PROXY, codexBackend: 'direct' } })).ok);
+  assert.equal(registry.structuredEligibility('codex', { webRoute: true }, env()).reason, 'route', '网页容器线路不放行');
+  assert.equal(registry.structuredRouteAllowed('codeagent', PROXY, {}), false, 'CodeAgent 不走这套线路规则');
   assert.ok(registry.structuredEligibility('codeagent', {}, env({ config: {} })).ok, 'CodeAgent 不走卡片线路规则');
 });
 

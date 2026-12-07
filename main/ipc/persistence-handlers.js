@@ -18,6 +18,9 @@ const RESUME_META_FIELDS = [
   'featureAgentChoice',
   'cardRunMode',
   'cardScope',
+  // DSH 结构化会话（core/dsh-scope.js）：家目录范围与终端事件日志。
+  'dshScope',
+  'dshTerminalLog',
   ...require('../../core/channel/persist-fields').CHANNEL_FIELDS,
   'acpProfileId',
   'acpCapabilities',
@@ -71,6 +74,12 @@ const RESUME_META_FIELDS = [
   'companyProxyAccount',
   'companyProxyLabel',
   'companyUpstream',
+  'companyGatewayId',
+  // 线路与命名 API 账号（R3）：界面存档缺字段时继承旧值，交接、恢复不退回默认线路。
+  'companyRoute',
+  'cliApiProfileId',
+  'cliApiProfileLabel',
+  'cliApiRevision',
   'effort',
   'contextPct',
   'contextUsed',
@@ -226,6 +235,17 @@ function buildMeetingsForState(meetingList, meetingManager) {
   });
 }
 
+// 线路、命名 API 账号、DSH 家目录范围由主进程决定：界面存档里的旧值或缺值不覆盖主进程的权威值。
+function routeMetadata(authoritative) {
+  return {
+    ...require('../../core/dsh-scope').sanitizeDshStructuredFields(authoritative),
+    ...require('../../core/cli-api-profiles').metadata(authoritative),
+    ...(['proxy', 'api', 'local'].includes(authoritative.companyRoute) ? { companyRoute: authoritative.companyRoute } : {}),
+    ...(authoritative.companyUpstream === 'gateway' ? { companyUpstream: 'gateway' } : {}),
+    ...(authoritative.companyGatewayId ? { companyGatewayId: authoritative.companyGatewayId } : {}),
+  };
+}
+
 function handlePersistSessions(list, meetingList, deps, { deferStateSave = false } = {}) {
   if (!Array.isArray(list)) return false;
 
@@ -266,7 +286,7 @@ function handlePersistSessions(list, meetingList, deps, { deferStateSave = false
   const { titleMetadata } = require('../../core/title-metadata');
   list = list.map(row => {
     const authoritative = deps.sessionManager?.getSession(row?.hubId) || previousSessionsById.get(row?.hubId);
-    return authoritative ? { ...row, ...titleMetadata(authoritative) } : row;
+    return authoritative ? { ...row, ...titleMetadata(authoritative), ...routeMetadata(authoritative) } : row;
   });
   // Closed copies in another Hub are navigation entries, not writers.
   // Keep unchanged entries without disk polling. Explicit edits and resume read

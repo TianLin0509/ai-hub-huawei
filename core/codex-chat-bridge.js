@@ -47,6 +47,7 @@ function ensure() {
   starting = new Promise((resolve, reject) => {
     const s = http.createServer((req, res) => { handle(req, res).catch(error => fail(res, 502, `Hub 的 chat 协议转换出错：${scrub(error?.message || error)}`)); });
     s.keepAliveTimeout = 65_000;
+    s.headersTimeout = 70_000;
     s.requestTimeout = 0; // 长回答不按 Node 默认的 5 分钟切断
     s.once('error', error => { starting = null; reject(error); });
     s.listen(0, HOST, () => { server = s; origin = `http://${HOST}:${s.address().port}`; s.unref(); resolve(origin); });
@@ -175,15 +176,27 @@ async function handle(req, res, { fetchImpl = upstreamFetch } = {}) {
   let converted;
   try { converted = adapter.convertRequest(body); }
   catch (error) { return fail(res, error.status || 422, `这条请求无法转成 chat 协议：${scrub(error.message)}`); }
-  // 公司反代那边上游认思考开关；自有接口未必认（OpenAI 等会因未知字段报 400），这里不发。上游自己给的思考内容照常回放。
-  delete converted.thinking; delete converted.reasoning_effort;
+  // 思考档（2026-12-07）：标准字段 reasoning_effort 照发，用户在 Codex 里调的档位才生效；公司上游专用的 thinking 开关不发。
+  // 接口不认 reasoning_effort（回 400 / 422 说未知字段）时记住这个接口，当场去掉重发一次，之后都不再发。上游自己给的思考内容照常回放。
+  delete converted.thinking;
+  if (noEffortRoutes.has(route.baseURL)) delete converted.reasoning_effort;
   // 没有工具时不发工具开关（部分接口见到 tool_choice 却没有 tools 会回 400）。
   if (!Array.isArray(converted.tools) || !converted.tools.length) { delete converted.tools; delete converted.tool_choice; delete converted.parallel_tool_calls; }
   // Codex 的 instructions 加 developer 消息会转成多条 system：Qwen 等模板只认开头一条，合并成一条放最前。
   const upstream = { ...converted, messages: systemFirst(converted.messages), stream: true };
   let response;
+  const post = payload => fetchImpl(route.baseURL + '/chat/completions', { method: 'POST', headers: forwardHeaders(req, 'text/event-stream'), body: JSON.stringify(payload), signal: controller.signal });
   try {
-    response = await fetchImpl(route.baseURL + '/chat/completions', { method: 'POST', headers: forwardHeaders(req, 'text/event-stream'), body: JSON.stringify(upstream), signal: controller.signal });
+    response = await post(upstream);
+    if (!response.ok && 'reasoning_effort' in upstream && (response.status === 400 || response.status === 422)) {
+      const text = await response.text().catch(() => '');
+      if (EFFORT_REJECTED.test(text)) {
+        delete upstream.reasoning_effort;
+        response = await post(upstream);
+        // 去掉后成功才记住这个接口不认 reasoning_effort；别的原因的 400 不会永久关掉调档。
+        if (response.ok) noEffortRoutes.add(route.baseURL);
+      } else response = new Response(text, { status: response.status, headers: response.headers });
+    }
   } catch (error) {
     if (controller.signal.aborted) return undefined;
     return fail(res, 502, `自有接口连不上：${route.baseURL}/chat/completions（${scrub(error?.cause?.code || error?.message || error)}）`);
@@ -202,6 +215,10 @@ async function handle(req, res, { fetchImpl = upstreamFetch } = {}) {
   const normalized = new Response(normalizeStream(response.body, body.model, { thinkHint: false }), { status: response.status, headers: response.headers });
   return send(res, await adapter.convertResponse(normalized, { signal: controller.signal, request: body }));
 }
+
+// 不认 reasoning_effort 的接口（按接口地址记，Hub 运行期间有效）与这类报错的特征。
+const noEffortRoutes = new Set();
+const EFFORT_REJECTED = /reasoning_effort|unknown (?:field|parameter)|unrecognized|extra_forbidden|not (?:permitted|supported)|additional properties/i;
 
 function stop() {
   const s = server; server = null; origin = ''; starting = null; routes.clear(); idOf.clear();

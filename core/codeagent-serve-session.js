@@ -480,6 +480,23 @@ class CodeAgentServeSession extends AcpSession {
     for (const message of notices) this.emit('action-error-cleared', message);
   }
 
+  // 会话中途换权限档（输入框「权限」选择框，2026-12-07）：serve 按每条消息带的 permission_mode 执行（见 codeagent-serve-client.js
+  // prompt_async），所以改连接上的值，下一条消息起生效；启动参数一起改，重建连接、接终端时沿用新档。
+  // 后台终端开着时不切：终端里的 CLI 按它启动时的档执行，切了卡片也管不到终端里发的话。
+  async setPermissionMode(mode) {
+    const value = require('./permission-modes').normalize('codeagent', mode);
+    if (!value) throw new Error('CodeAgent 没有这一档权限');
+    if (this.terminal || this.terminalStarting) throw new Error('后台终端开着时不能换权限档：先关掉后台终端再切');
+    if (!this.client) {
+      await this.start();
+      // 等连接期间可能接上了后台终端：再核一次。
+      if (this.terminal || this.terminalStarting) throw new Error('后台终端开着时不能换权限档：先关掉后台终端再切');
+    }
+    this.options.permissionMode = value;
+    if (this.client) this.client.permissionMode = value;
+    return { permissionMode: value, appliesOn: 'next-turn' };
+  }
+
   // serve 的模型与思考强度都跟着每条消息走（thinking_config）；关掉 effort 开关时照旧明确报「暂不支持」，不假装切换成功。
   async configure({ model, effort, provider = '', configId, value } = {}, starting = false) {
     // 恢复会话时 AcpSession 按保存的配置项回放 { configId:'effort', value }（acp-session.js 恢复 thought_level）：当作思考强度处理（审查 P1-2）。

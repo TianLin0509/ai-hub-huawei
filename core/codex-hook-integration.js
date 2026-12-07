@@ -29,10 +29,20 @@ const childProcess = require('child_process');
 const { scanTomlStatements, tomlKey, simpleStringValue, samePath, isPrefix } = require('./toml-statements');
 const hookRunnerModule = require('./hook-runner');
 const { hookCommand } = hookRunnerModule;
-// Codex 的 hooks.json 仍用 .ps1：它经 COMSPEC 执行时带引号路径开头的处理没有实测过（core/hook-runner.js）。
-function hookRunner() {
-  const runner = hookRunnerModule.hookRunner();
-  return runner.name === 'electron' ? hookRunnerModule.hookRunner({ CLAUDE_HUB_HOOK_RUNNER: 'powershell' }) : runner;
+// Codex 的 hook 改用 Hub 自带 Electron 的 .cmd 入口（2026-12-07）：以前每个事件冷起一个 powershell.exe，一轮十来次 hook 白耗 4–10 秒。
+// Codex 用 COMSPEC /C 执行命令，不经 Git Bash，所以不看 Git Bash 外壳判断（shell 固定 'cmd'，命令写法见 core/hook-runner.js hookCommand）。
+// .cmd 入口失效（Electron 换了目录等）时自己落回同目录的 .ps1；hub-scripts 目录含 cmd 会改写的字符时整条退回 powershell。
+const CMD_UNSAFE_DIR = /[&%^!<>|"`\r\n]/;
+// 路径没有空白却含 ( ) , ; 时，直接写法、call 写法、^ 转义在真实 Codex 0.171 里都启动失败（2026-12-07 实测）；有空白时走 call 写法、整段加引号，没问题。
+const cmdUnsafeDir = dir => CMD_UNSAFE_DIR.test(dir) || (!/\s/.test(dir) && /[(),;]/.test(dir));
+function hookRunner(env = process.env) {
+  const runner = hookRunnerModule.hookRunner(env, { gitBash: () => 'standard' });
+  return runner.name === 'electron' ? { ...runner, shell: 'cmd' } : runner;
+}
+const POWERSHELL_RUNNER = () => hookRunnerModule.hookRunner({ CLAUDE_HUB_HOOK_RUNNER: 'powershell' });
+// 这个 CODEX_HOME 实际用哪种执行方式：部署、写 hooks.json、个人规则同步三处共用同一判断，含 % 等字符的目录不会先写 .cmd 再改回 .ps1。
+function runnerForHome(codexHome, runner = hookRunner()) {
+  return runner.name === 'electron' && cmdUnsafeDir(path.join(codexHome, 'hub-scripts')) ? POWERSHELL_RUNNER() : runner;
 }
 
 const MARKER = 'session-hub-hook';
@@ -78,7 +88,7 @@ function codexHookTrustHash(eventLabel, matcher, handler) {
 }
 
 function hookArg(command) {
-  const match = /session-hub-hook(?:\.(?:py|ps1))?"?\s+([a-z-]+)\s*$/i.exec(String(command || ''));
+  const match = /session-hub-hook(?:\.(?:py|ps1|cmd))?"?\s+([a-z-]+)\s*$/i.exec(String(command || ''));
   return match ? match[1] : null;
 }
 
@@ -126,26 +136,47 @@ function copyHookScript(codexHome, sourceScript, runner) {
   return target;
 }
 
-function hubHookScriptPath(codexHome, runner = hookRunner()) {
+function hubHookScriptPath(codexHome, runner = runnerForHome(codexHome)) {
   return path.join(codexHome, 'hub-scripts', runner.script);
+}
+
+// electron 入口：.cmd 由 Hub 生成（写死当前 Electron 路径），旁边放它调用的 session-hub-hook.js 和兜底用的 .ps1。
+// sourceScript 是 session-hub-hook.js 的源路径；写不成时抛给调用方，调用方整条退回 powershell。
+function deployElectronHook(codexHome, sourceScript) {
+  const dir = path.join(codexHome, 'hub-scripts');
+  const sourceDir = path.dirname(sourceScript);
+  copyHookScript(codexHome, sourceScript, { script: 'session-hub-hook.js' });
+  const ps1 = path.join(sourceDir, 'session-hub-hook.ps1');
+  if (fs.existsSync(ps1)) copyHookScript(codexHome, ps1, { script: 'session-hub-hook.ps1' });
+  hookRunnerModule.writeHookLauncher(dir);
+  return path.join(dir, hookRunnerModule.RUNNERS.electron.script);
 }
 
 // 在一份 hooks.json 内容上补齐 Hub 的事件，原有条目（包括别处已部署的
 // session-hub-hook 同名事件）原样保留、不重复。纯函数：个人规则同步
 // （agent-user-context）写 hooks.json 时也用它，两边的期望内容才会一致。
-function mergeHubCodexHooks(hooksFile, targetScript, runner = hookRunner()) {
+function mergeHubCodexHooks(hooksFile, targetScript, runner = runnerForHome(path.dirname(path.dirname(String(targetScript))))) {
   const next = hooksFile && typeof hooksFile === 'object' && !Array.isArray(hooksFile)
     ? JSON.parse(JSON.stringify(hooksFile)) : {};
   if (!next.hooks || typeof next.hooks !== 'object' || Array.isArray(next.hooks)) next.hooks = {};
   const hooks = next.hooks;
   let changed = false;
+  // 本目录 hub-scripts 下 Hub 自己部署的条目（换了执行方式，例如 .ps1 → .cmd）就地改成新写法；别处部署的同名条目原样保留。
+  const ownDir = path.dirname(String(targetScript)).toLowerCase();
+  const ownEntry = command => String(command || '').toLowerCase().replace(/\^(.)/g, '$1').replace(/\\\\/g, '\\').includes(ownDir + path.sep);
   for (const [eventName, , arg, asyncHook] of HUB_CODEX_HOOKS) {
     if (!Array.isArray(hooks[eventName])) hooks[eventName] = [];
-    const present = hooks[eventName].some(group => Array.isArray(group && group.hooks)
-      && group.hooks.some(handler => String(handler && handler.command || '').includes(MARKER)
-        && hookArg(handler.command) === arg));
+    const wanted = hookCommand(runner, targetScript, arg);
+    let present = false;
+    for (const group of hooks[eventName]) {
+      for (const handler of group && Array.isArray(group.hooks) ? group.hooks : []) {
+        if (!handler || !String(handler.command || '').includes(MARKER) || hookArg(handler.command) !== arg) continue;
+        present = true;
+        if (handler.command !== wanted && ownEntry(handler.command)) { handler.command = wanted; changed = true; }
+      }
+    }
     if (present) continue;
-    hooks[eventName].push({ hooks: [{ type: 'command', command: hookCommand(runner, targetScript, arg),
+    hooks[eventName].push({ hooks: [{ type: 'command', command: wanted,
       timeout: TIMEOUT_SEC, ...(asyncHook ? { async: true } : {}) }] });
     changed = true;
   }
@@ -335,14 +366,26 @@ function policyHandlerIdentities(trustedHooks) {
 function ensureCodexHookIntegration({ codexHome = null, sourceScript = null, logger = console, parseToml = null,
   runner = hookRunner(), trustedHooks = null } = {}) {
   const home = canonicalCodexHome(codexHome || defaultCodexHome());
-  const parse = parseToml || defaultParseToml(runner);
+  runner = runnerForHome(home, runner);
   const result = { codexHome: home, hooksChanged: false, trustChanged: false, trusted: [], untrusted: [], errors: [],
-    policyTrusted: 0 };
-  const script = sourceScript || defaultHookSource(runner);
+    policyTrusted: 0, runner: runner.name };
   const hooksPath = path.join(home, 'hooks.json');
   const configPath = path.join(home, 'config.toml');
   try {
-    const target = copyHookScript(home, script, runner);
+    let target;
+    if (runner.name === 'electron') {
+      try { target = deployElectronHook(home, sourceScript || defaultHookSource({ script: 'session-hub-hook.js' })); }
+      catch (error) {
+        result.errors.push(`session-hub-hook.cmd 部署失败（hook 改用 powershell）：${error.message}`);
+        runner = POWERSHELL_RUNNER(); result.runner = runner.name;
+      }
+    }
+    if (!target) {
+      const script = runner.name === 'powershell' && sourceScript && /\.js$/i.test(sourceScript)
+        ? path.join(path.dirname(sourceScript), runner.script) : sourceScript || defaultHookSource(runner);
+      target = copyHookScript(home, script, runner);
+    }
+    const parse = parseToml || defaultParseToml(runner);
     const merged = mergeHubCodexHooks(readJson(hooksPath), target, runner);
     const hooksFile = merged.hooksFile;
     const hooks = hooksFile.hooks;

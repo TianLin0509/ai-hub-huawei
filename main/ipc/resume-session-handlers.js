@@ -1,5 +1,9 @@
 'use strict';
 
+// 恢复时启动覆盖不得改的身份 / 守卫字段（见下方 launchOverrides 合并处）。
+const PROTECTED_OVERRIDE_KEYS = new Set(['purpose', 'visitorAccess', 'visitorFp', 'hubTeamMember', 'memberGuard', 'teamId', 'teamRole',
+  'meetingId', 'workspaceGuard', 'autonomous', 'featureAgent', 'pptGuard', 'readOnly', 'nativeSharedControl']);
+
 const { isStableSessionTitle } = require('../../core/session-title-guards.js');
 const { isKimiCliKind } = require('../../core/ai-kinds.js');
 const { lookupKimiSession: defaultLookupKimiSession } = require('../../core/kimi-session-migrator.js');
@@ -112,7 +116,8 @@ function createResumeSessionHandler(deps) {
     if (saved) meta = {...meta, ...saved, hubId:meta.hubId};
     // 显式的启动覆盖（助理切换模型/深度）在磁盘记录之后生效，否则会被旧记录里的型号盖回去。
     if (launchOverrides) {
-      const { model, ...rest } = launchOverrides;
+      // 身份与守卫字段只认磁盘记录：启动覆盖（换模型、换号、换权限档）不能借恢复改掉来访、组队成员、群聊、PPT 等约束。
+      const { model, ...rest } = Object.fromEntries(Object.entries(launchOverrides).filter(([key]) => !PROTECTED_OVERRIDE_KEYS.has(key)));
       // 和在线切换使用同一确认时刻屏障，创建时就带上，防止 tap 读到旧回答撤销本次选择。
       meta = { ...meta, ...rest, ...(model ? { model, fixedModel: model, modelPinSource: 'user', modelSwitchConfirmedAt: Date.now(), modelChange: null, modelConfirmationRequired: false, modelUnavailableReason: '', currentModel: { id: model, displayName: model } } : {}) };
       if (model && /^codeagent(?:-resume)?$/.test(meta.kind)) {
@@ -121,8 +126,17 @@ function createResumeSessionHandler(deps) {
       }
     }
     delete meta.launchOverrides;
-    if (runtimeOptions.channelSwap === true && typeof launchOverrides?.channelResumeId === 'string' && launchOverrides.channelResumeId
-        && /^claude(?:-resume)?$/.test(String(meta.kind || ''))) meta.ccSessionId = launchOverrides.channelResumeId;
+    // 适配器明确说「没有原生历史、新开线程」（channelNewThread）时清掉旧的原生 id，免得把一次新开变成恢复或选择历史。
+    const freshChannel = runtimeOptions.channelSwap === true && launchOverrides?.channelNewThread === true;
+    if (freshChannel) meta = { ...meta, kind: String(meta.kind || 'claude').replace(/-resume$/, ''),
+      codexSid: null, ccSessionId: null, acpSid: null,
+      transcriptPath: null, codexTranscriptPath: null, nativeRuntime: null,
+      lastRunStartedAt: null, lastCompletedAt: null };
+    else if (runtimeOptions.channelSwap === true && typeof launchOverrides?.channelResumeId === 'string' && launchOverrides.channelResumeId) {
+      const base = String(meta.kind || '').replace(/-resume$/, '');
+      const key = base === 'claude' ? 'ccSessionId' : base === 'codex' ? 'codexSid' : base === 'deepseek-acp' ? 'acpSid' : null;
+      if (key) meta[key] = launchOverrides.channelResumeId;
+    }
     // 网关标记不从磁盘或渲染层继承，只按磁盘记录重新推出（和登录检查用的是同一份记录规则）。
     delete meta.apiGatewayRoute;
     const gatewayResume = gatewayResumeAuthority(saved, hubDataDir);
@@ -297,7 +311,8 @@ function createResumeSessionHandler(deps) {
     const antigravityNeverRan = isGemini && meta.kind === 'gemini'
       && meta.geminiProjectHash === 'antigravity' && !meta.geminiChatId
       && !meta.transcriptPath && !meta.lastRunStartedAt && !meta.lastCompletedAt;
-    const freshUnboundAgentLeague = unstartedCodex || codexNeverRan || antigravityNeverRan || (isAgentLeague || isFileFlowMember) && (
+    const channelFreshThread = launchOverrides?.channelFreshThread === true;
+    const freshUnboundAgentLeague = freshChannel || channelFreshThread || unstartedCodex || codexNeverRan || antigravityNeverRan || (isAgentLeague || isFileFlowMember) && (
       codexMissingSid
       || (isClaudeCliResumable && !meta.ccSessionId)
       || (isGemini && !meta.geminiChatId)
@@ -392,6 +407,10 @@ function createResumeSessionHandler(deps) {
         ...(/^deepseek-acp/.test(meta.kind) && meta.transcriptPath ? { dshTerminalLog: meta.transcriptPath } : {}) } : {}),
       // 公司模型会话固定用的号：恢复后还是这个号（session-manager 不再核对，号后来不能用时由反代说明）。
       ...(meta.companyProxyAccount && /^(?:claude|codex|deepseek-acp)(?:-resume)?$/.test(meta.kind) ? { companyProxyAccount: meta.companyProxyAccount } : {}),
+      // 点名了 API 源的会话（R2）：恢复后仍走同一个源，不看当时的全局接入方式。
+      // 没有源 id 的老网关会话 = 默认源，同样固定在网关线路上恢复，不随当时的全局接入方式漂走。
+      ...(meta.companyRoute === 'proxy' && meta.companyUpstream === 'gateway' && /^(?:claude|codex|deepseek-acp)(?:-resume)?$/.test(meta.kind)
+        ? { companyRoute: 'proxy', companyUpstream: 'gateway', companyGatewayId: meta.companyGatewayId || 'default' } : {}),
       ...(meta.codeagentRouteModel && /^codeagent(?:-resume)?$/.test(meta.kind) ? { codeagentRouteModel: meta.codeagentRouteModel } : {}),
       // 上一轮回答里的实际模型：恢复后第一轮回答前就按它显示（session-manager codeAgentExpectedModel），不显示占位。
       ...(meta.codeagentActualModel && /^codeagent(?:-resume)?$/.test(meta.kind) ? { codeagentActualModel: meta.codeagentActualModel } : {}),
@@ -419,6 +438,13 @@ function createResumeSessionHandler(deps) {
       codexProfile: isCodexRuntime ? (meta.codexProfile || null) : null,
       ...claudeSessionAccountMeta(meta),
       ...require('../../core/session-capabilities').codexSessionAccountMeta(meta),
+      // 本机配置线路与命名 API 账号：结构化 ↔ 终端交接、休眠恢复后线路与账号身份不丢。
+      ...(meta.companyRoute === 'local' ? { companyRoute: 'local' } : {}),
+      ...require('../../core/cli-api-profiles').metadata(meta),
+      // DSH 结构化会话：共享宿主与交接终端用同一个家目录范围（core/dsh-scope.js）；交接时带上适配器给的会话参数。
+      ...(meta.channelPrimary === 'structured' && /^deepseek-acp(?:-resume)?$/.test(String(meta.kind || ''))
+        ? require('../../core/dsh-scope').dshLaunchOpts(meta, require('../../core/hub-config').getConfig()) : {}),
+      ...(runtimeOptions.channelSwap === true && meta.channelDsh && typeof meta.channelDsh === 'object' ? { channelDsh: meta.channelDsh } : {}),
       ...(launchOverrides?.codexAccountAttempt ? {codexAccountAttempt:launchOverrides.codexAccountAttempt,
         codexAccountExpectedTranscript:launchOverrides.codexAccountExpectedTranscript,
         codexSwitchStatus:launchOverrides.codexSwitchStatus} : {}),
@@ -486,6 +512,14 @@ function createResumeSessionHandler(deps) {
       ...(runtimeOptions.channelSwap === true && ['structured', 'pty'].includes(meta.channelRuntime) ? { channelRuntime: meta.channelRuntime } : {}),
       ...(runtimeOptions.channelSwap === true && meta.sameIdFallback !== undefined ? { sameIdFallback: meta.sameIdFallback } : {}),
       ...(runtimeOptions.channelSwap === true && meta.channelHandoffId ? { channelHandoffId: meta.channelHandoffId } : {}),
+      // 交接专用（只随本次启动传入，不落盘）：Codex 热附着的终端命令 / 参数 / 环境、历史库目录、新开线程。
+      ...(runtimeOptions.channelSwap === true ? {
+        ...(launchOverrides?.channelLaunchEnv ? { channelLaunchEnv: launchOverrides.channelLaunchEnv } : {}),
+        ...(Array.isArray(launchOverrides?.channelPtyArgs) ? { channelPtyArgs: launchOverrides.channelPtyArgs } : {}),
+        ...(launchOverrides?.channelPtyCommand ? { channelPtyCommand: launchOverrides.channelPtyCommand } : {}),
+        ...(launchOverrides?.channelSqliteHome ? { channelSqliteHome: launchOverrides.channelSqliteHome } : {}),
+        ...(freshChannel ? { channelNewThread: true } : {}),
+      } : {}),
       ...resumeOpts,
       // 部门 API key 的功能会话：权威字段最后写，none 档 MCP 与网关标记不被任何恢复配置盖掉。
       ...(gatewayResume || {}),

@@ -192,11 +192,13 @@ test('级别变了才回调 onChange（输入栏高度偏好据此重算）', ()
   assert.deepEqual(calls, ['1']);
 });
 
-test('会话输入框工具条不再挂语音、整理 Prompt、Agent 入口、收起、展开大输入框；顶边拖拽调高保留', () => {
+test('会话输入框工具条不再挂语音、整理 Prompt、Agent 入口、展开大输入框；收起按钮已恢复；顶边拖拽调高保留', () => {
   const renderer = fs.readFileSync(path.join(ROOT, 'renderer/renderer.js'), 'utf8');
-  for (const re of [/require\('\.\/voice-input'\)/, /require\('\.\/prompt-polish'\)/, /require\('\.\/composer-collapse'\)/]) {
+  for (const re of [/require\('\.\/voice-input'\)/, /require\('\.\/prompt-polish'\)/]) {
     assert.doesNotMatch(renderer, re, `renderer.js 不应再挂 ${re.source}`);
   }
+  // 收起输入框 2026-12-07 恢复：全局偏好 + 别处写字时临时展开。
+  assert.match(renderer, /mountComposerCollapse\(\{ document, window, host: bar, before: sendBtn, input: inputBox,\s+storage: localStorage, persistKey: require\('\.\/composer-collapse'\)\.SESSION_COMPOSER_KEY, revealOnInput: true,/);
   assert.match(renderer, /require\('\.\/composer-size'\)\.mountComposerSize\(\{ document, window, storage: localStorage, host: bar, input: inputBox \}\)/);
   const size = fs.readFileSync(path.join(ROOT, 'renderer/composer-size.js'), 'utf8');
   assert.doesNotMatch(size, /composer-expand-editor|long-input-editor/, '展开大输入框已删');

@@ -33,6 +33,11 @@ function connectionEnv(values = {}, env = {}, model = '') {
     if (values.CLAUDE_API_KEY) Object.assign(selected, { ANTHROPIC_AUTH_TOKEN: String(env.ANTHROPIC_AUTH_TOKEN || values.CLAUDE_API_KEY),
       ANTHROPIC_API_KEY: '', CLAUDE_CODE_OAUTH_TOKEN: '', CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR: '', CLAUDE_CODE_SESSION_ACCESS_TOKEN: '' });
     if (model || values.CLAUDE_API_MODEL) selected.ANTHROPIC_MODEL = String(model || env.ANTHROPIC_MODEL || values.CLAUDE_API_MODEL);
+    // 自有接口直连（2026-12-07）：后台小模型、子任务也用选定的模型，一并写进覆盖层，免得用户 settings.json 里的旧值
+    // 让 Claude Code 把 claude-haiku-* 发给自有接口、被拒后退避重试。会话环境里已有的值（含用户预设）优先。
+    if ((values.CLAUDE_API_BASE_URL || values.CLAUDE_API_KEY) && selected.ANTHROPIC_MODEL) {
+      for (const key of ['ANTHROPIC_DEFAULT_HAIKU_MODEL', 'ANTHROPIC_SMALL_FAST_MODEL', 'CLAUDE_CODE_SUBAGENT_MODEL']) selected[key] = String(env[key] || selected.ANTHROPIC_MODEL);
+    }
     return selected;
   }
   const result = Object.fromEntries(CONNECTION_KEYS.map(key => [key, String(env[key] || '')]));

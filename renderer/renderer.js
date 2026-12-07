@@ -537,9 +537,15 @@ function contenteditableHasText(el) {
 // 撤销栈当场清空 —— 按 Ctrl+Z 什么也回不来。误发 / 发完想改的时候只能重打一遍。
 // 走 selectAll + insertText/delete 就能让原生 Ctrl+Z / Ctrl+Y 正常工作，
 // 不用自己维护一套 undo 栈（自己写的那套还得处理 IME、粘贴、拼写纠正）。
+// 收起的会话输入框里被放回了文字：只展开这一个（renderer/composer-collapse.js reveal）。输入栏还没挂好收起控件时什么也不做。
+function revealCollapsedComposer(inputBox) {
+  try { inputBox?.closest?.('.floating-input-bar')?._composerCollapse?.reveal(); } catch { /* 展开失败不挡写字 */ }
+}
 function replaceContenteditableText(el, text) {
   if (!el) return;
   const next = String(text == null ? '' : text);
+  // 输入框收起时程序把原文放回来（发送失败退回、撤回排队、恢复草稿等）：临时展开这一个，让人看得见；全局偏好不变。
+  if (next) revealCollapsedComposer(el);
   let applied = false;
   try {
     el.focus();
@@ -728,6 +734,7 @@ function reclaimDeferredText(sessionId, inputBox) {
     else { pasteChips.renderComposerValue(inputBox, require('./stop-returned-text').mergeComposerText(current, piece.text), { document }); saveFloatingInputDraft(sessionId, inputBox); }
     if (piece.reload === 'uncertain' || (piece.reload && !reloaded)) reloaded = piece.reload;
   }
+  if (pieces.length) revealCollapsedComposer(inputBox);
   if (reloaded === 'uncertain') showToast('上次排队的这条可能已经发出，原文放回了输入框，请核对后再发', 'info', { sessionId });
   else if (reloaded) showToast('上次排队的消息还没发出，原文已放回输入框', 'info', { sessionId });
 }
@@ -6011,6 +6018,31 @@ async function restartSessionInPlace(sessionId) {
   if (result && result.ok === false) restartInPlaceFailed(sessionId, result.message || '会话重启失败');
   return result;
 }
+// 输入框「权限」选择框里的「用新权限新建会话」（CodeAgent 终端中途换不了档）：同一工作目录、同一账号、同一思考强度，
+// 权限用所选的；建好就切过去，原会话保留在左侧。
+async function newSessionWithPermission(sessionId, mode) {
+  const s = sessions.get(sessionId);
+  const opts = s && require('../core/session-permission-switch').newSessionOpts(s, mode);
+  if (!opts) return { ok: false, message: '这个会话没有这一档权限' };
+  try {
+    const created = await ipcRenderer.invoke('create-session', { kind: String(s.kind || 'codeagent').replace(/-resume$/, ''), opts });
+    if (!created?.id) return { ok: false, message: created?.message || created?.error || '原因未知' };
+    if (typeof selectSession === 'function') selectSession(created.id);
+    return { ok: true, id: created.id };
+  } catch (error) { return { ok: false, message: error?.message || String(error) }; }
+}
+// 输入框「权限」选择框：终端会话按新档重启时和「原地重启」一样保持画面（显示正在唤醒，恢复后挂回），失败落到可唤醒的占位。
+async function switchSessionPermission(sessionId, request) {
+  const keepOpen = activeSessionId === sessionId && !activeMeetingId;
+  if (keepOpen) _restartKeepOpen.add(sessionId);
+  let result;
+  try { result = await ipcRenderer.invoke('session:set-permission-mode', request); }
+  catch (error) { result = { ok: false, message: error?.message || String(error) }; }
+  finally { _restartKeepOpen.delete(sessionId); }
+  if (result && result.ok === false) restartInPlaceFailed(sessionId, result.message || '权限没有切换');
+  window.__hubLastPermissionSwitch = { sessionId, at: Date.now(), ...result };
+  return result;
+}
 // 报错卡「重启会话」一键修（renderer/hub-error-card.js）走同一条路。
 window.__hubRestartSessionInPlace = restartSessionInPlace;
 // 报错卡（renderer/turn-error-help.js）按会话类型决定给不给「压缩后继续」、新开会话沿用哪种类型和目录；只给这几个字段。
@@ -6855,6 +6887,12 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
     saveDraft: () => saveFloatingInputDraft(sessionId, inputBox), isOtherOpen: () => !!(slashPicker?.isOpen() || codeagentSkills?.isOpen?.()),
   });
   inputBox._matePicker = matePicker;
+  // 「权限」选择框（2026-12-07）：放在模型选择框旁边，会话进行中随时换档；能否切、怎么切见 core/session-permission-switch.js。
+  const permissionChip = require('./composer-permission').mountPermissionChip({ composer, tuningControls, before: thinkingChip,
+    sessionId, getSession: () => sessions.get(sessionId), ipcRenderer, storage: localStorage, notify: showToast,
+    isMember: id => !!window.__teamUi?.memberInfo?.(id), invokeSwitch: request => switchSessionPermission(sessionId, request),
+    newSession: mode => newSessionWithPermission(sessionId, mode) });
+  bar._permissionChip = permissionChip;
   const claudeAccountChip = require('./composer-claude-account').mountClaudeAccountChip({
     document, tuningControls, sessionId, getSession: () => sessions.get(sessionId), ipcRenderer,
   });
@@ -6894,8 +6932,8 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
   const composerScene = require('./composer-scene').mountComposerSceneChip({ composer, tuningControls, before: modelChip,
     sessionId, getSession: () => sessions.get(sessionId), ipcRenderer,
     onSwitch: (sceneId, { fresh }) => switchSessionScene(sessionId, sceneId, inputBox, { fresh }) });
-  // 会话输入框工具条右侧只留发送 / 停止（照本地 AI Hub）：语音输入、整理 Prompt 及其 Agent 入口、
-  // 收起输入框都不挂；展开大输入框也已从 composer-size 去掉（2026-12-06 用户要求）。群聊输入框仍挂语音与整理（meeting-room.js）。
+  // 会话输入框工具条右侧：收起 + 发送 / 停止。语音输入、整理 Prompt 及其 Agent 入口不挂；
+  // 展开大输入框也已从 composer-size 去掉（2026-12-06 用户要求）。群聊输入框仍挂语音与整理（meeting-room.js）。
 
   // 拖拽落区：拖进来的文件按绝对路径写进文本框。走的是粘贴文件那条
   // 多文件换行分隔，缩放附件的标签在发送时展开成副本路径。
@@ -6940,6 +6978,12 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
   contentStack.append(nativeControls.element, ptyAttention.element, composer);
   bar.append(contentStack);
   bar.classList.add('visible');
+  // 收起输入框（2026-12-07 用户要求恢复）：收起是全局偏好，切会话、新建会话、重启 Hub 都保持；
+  // 别处往输入框里写字（引用、回复、继续）时只把这个输入框临时展开。语音、整理 Prompt、大输入框不恢复。
+  const composerCollapse = require('./composer-collapse').mountComposerCollapse({ document, window, host: bar, before: sendBtn, input: inputBox,
+    storage: localStorage, persistKey: require('./composer-collapse').SESSION_COMPOSER_KEY, revealOnInput: true,
+    onResize: () => { composerSize.apply(); refitActiveTerminalFromPreview(); sessionSplit?.secondary()?.resize(); } });
+  bar._composerCollapse = composerCollapse;
 
   // composer 上所有随会话状态变化的东西都在这里画完一遍：状态行、快捷答复、
   // 底栏三个 chip、预算环、发送/停止。updateFloatingBarState 与每秒一次的
@@ -7151,6 +7195,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
     claudeAccountChip.update();
     bar._paintAntigravityAccount();
     codexAccountChip.update();
+    permissionChip.update();
     if (sessionId === (sessionSplit?.focusedId() || activeSessionId)) turnSpeedDisplay.paint();
 
     contextBudget.update(rail.context);
@@ -7830,6 +7875,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
       if (inputBox.getClientRects().length) saveFloatingInputDraft(sessionId, inputBox);
       composerSize.dispose();
       bar._composerFit?.dispose();
+      composerCollapse?.dispose();
       composerTools.dispose();
       composerScene.dispose();
       codexControls.dispose?.();
@@ -7838,6 +7884,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
       matePicker?.dispose();
       claudeAccountChip.dispose();
       codexAccountChip.dispose();
+      permissionChip.dispose();
       ptyAttention.dispose();
       if (chromeObserver) chromeObserver.disconnect();
       // 输入栏拆掉后变量必须归零，否则卡片层会一直给一条不存在的栏留空白。
@@ -12696,6 +12743,7 @@ ipcRenderer.on('session-updated', (_e, { session }) => {
   if (session.codeagentPoolAccount) { local.codeagentPoolAccount = session.codeagentPoolAccount; local.codeagentPoolLabel = session.codeagentPoolLabel || ''; }
   if (session.companyRoute) local.companyRoute = session.companyRoute;
   if (session.companyUpstream) local.companyUpstream = session.companyUpstream;
+  if (session.companyGatewayId) local.companyGatewayId = session.companyGatewayId;
   Object.assign(local, require('../core/cli-api-profiles').metadata(session));
   if (session.companyProxyAccount) { local.companyProxyAccount = session.companyProxyAccount; local.companyProxyLabel = session.companyProxyLabel || ''; }
   let persistModel = false;
@@ -12870,6 +12918,7 @@ function persistWorkscene(flush = false, forceFull = false) {
         ...(s.codeagentPoolAccount ? { codeagentPoolAccount: s.codeagentPoolAccount, codeagentPoolLabel: s.codeagentPoolLabel || '' } : {}),
         ...(s.companyRoute ? { companyRoute: s.companyRoute } : {}),
         ...(s.companyUpstream ? { companyUpstream: s.companyUpstream } : {}),
+        ...(s.companyGatewayId ? { companyGatewayId: s.companyGatewayId } : {}),
         ...require('../core/cli-api-profiles').metadata(s),
         ...(s.companyProxyAccount ? { companyProxyAccount: s.companyProxyAccount, companyProxyLabel: s.companyProxyLabel || '' } : {}),
         effort: s.effort || null,
@@ -13477,6 +13526,7 @@ sessionImmersive = require('./session-immersive').createSessionImmersiveControll
         ...(meta.codeagentPoolAccount ? { codeagentPoolAccount: meta.codeagentPoolAccount, codeagentPoolLabel: meta.codeagentPoolLabel || '' } : {}),
         ...(meta.companyRoute ? { companyRoute: meta.companyRoute } : {}),
         ...(meta.companyUpstream ? { companyUpstream: meta.companyUpstream } : {}),
+        ...(meta.companyGatewayId ? { companyGatewayId: meta.companyGatewayId } : {}),
         ...require('../core/cli-api-profiles').metadata(meta),
         ...(meta.companyProxyAccount ? { companyProxyAccount: meta.companyProxyAccount, companyProxyLabel: meta.companyProxyLabel || '' } : {}),
         effort: meta.effort || null,

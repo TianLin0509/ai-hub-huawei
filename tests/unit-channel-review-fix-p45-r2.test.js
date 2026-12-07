@@ -112,8 +112,8 @@ test('3: a hand-edited switch never opens the structured path for a family whose
   const real = { noop: false, kind: 'test' };
   t.mock.method(registry, 'adapterFor', () => real);
   const m = bareManager();
-  assert.equal(m._channelPlan('claude', {}, true).primary, 'structured', 'Claude (wired) still opens');
-  for (const kind of ['deepseek-acp', 'codeagent']) {
+  for (const kind of ['claude', 'deepseek-acp', 'codex']) assert.equal(m._channelPlan(kind, {}, true).primary, 'structured', kind + ' (wired) opens');
+  for (const kind of ['codeagent']) {
     assert.equal(m._channelPlan(kind, {}, true).primary, null, kind + ' new launch stays on the old path');
     assert.equal(m._channelPlan(kind, { channelPrimary: 'structured' }, false).primary, 'structured', kind + ' restore by record is unaffected');
   }

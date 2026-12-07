@@ -66,8 +66,23 @@ function writeJson(file, object) {
 function dshRuntimeFile(name, baseDir = __dirname) {
   return path.join(baseDir, name).replace(/([\\/])app\.asar([\\/])/, '$1app.asar.unpacked$2');
 }
+// DSH 自有接口同一地址下的其他模型（设置里测试连接拿到的列表），会话里可切换。
+function dshOwnModelList(config) {
+  const list = Array.isArray(config.dshApiModels) ? config.dshApiModels : config.acp?.companyApi?.modelList;
+  return Array.isArray(list) ? list.filter(id => typeof id === 'string' && id.trim()) : [];
+}
+// DSH 自有接口直连（2026-12-07）：接口主机加进 NO_PROXY / no_proxy，绕开外网代理直连（保留会话里的 HTTP(S)_PROXY 供 pip/npm/git 使用）。
+function clearOwnRouteProxy(env, baseURL) {
+  let origin = '';
+  try { origin = new URL(baseURL).origin; } catch { origin = ''; }
+  require('./company-model-proxy').applyEndpointNoProxy(env, { origin });
+}
+
 function buildAcpOptions(kind, opts, config, dataDir, baseEnv = process.env) {
   kind = kind.replace(/-resume$/, '');
+  // 点名了某个 API 源的 DSH 会话（R2，core/api-source-route.js）：只对这一个会话改成「经本机反代 → 该源」。
+  const apiSource = kind === 'deepseek-acp' ? require('./api-source-route').sessionSource(kind, opts, !!config.companyCli) : null;
+  if (apiSource) config = require('./api-source-route').dshConfig(config);
   if (!isAcpKind(kind)) throw new Error('未知 ACP Harness');
   const profile = config.acp || {};
   const entry = profile.providers?.[kind];
@@ -75,9 +90,9 @@ function buildAcpOptions(kind, opts, config, dataDir, baseEnv = process.env) {
   // 选了「自有接口」：用户自己的 OpenAI 兼容地址直连（2026-11-20），其余启动步骤与公司模型相同。
   const companyRoute = kind === 'deepseek-acp' && config.companyCli && config.dshBackend === 'proxy'
     ? require('./company-model-proxy').dshRoute({ dataDir, sessionId: opts.dshCardKeyTag || opts.id, model: opts.model || config.dshApiModel, account: opts.companyProxyAccount,
-      gateway: config.dshUpstream === 'gateway', midStreamRetry: !!(opts.dshCliRuntime && !opts.dshCardAcp) })
+      gateway: config.dshUpstream === 'gateway', gatewayId: apiSource ? apiSource.gatewayId : '', midStreamRetry: !!(opts.dshCliRuntime && !opts.dshCardAcp) })
     : kind === 'deepseek-acp' && config.companyCli && config.dshBackend === 'api'
-      ? require('./company-model-proxy').dshOwnRoute({ baseURL: config.dshApiBaseUrl, apiKey: config.dshApiKey, model: opts.model || config.dshApiModel }) : null;
+      ? require('./company-model-proxy').dshOwnRoute({ dataDir, baseURL: config.dshApiBaseUrl, apiKey: config.dshApiKey, model: opts.model || config.dshApiModel, modelList: dshOwnModelList(config) }) : null;
   // 套餐额度用完且配了 DeepSeek Key 时，DeepSeek 旧 Harness 整条会话改走 DeepSeek 官方 API；千问 / GLM 等重置（core/token-plan-fallback.js）。
   const fallback = require('./token-plan-fallback');
   const requestedRoute = kind === 'deepseek-acp' ? opts.deepseekRoute : undefined;
@@ -113,7 +128,7 @@ function buildAcpOptions(kind, opts, config, dataDir, baseEnv = process.env) {
     const back = fallback.tokenPlanModel(model);
     model = catalog.acpModelOptions(kind).some(m => m.id === back) ? back : entry.model;
   }
-  const models = companyRoute ? (companyRoute.own ? [{ id: model, label: model, source: 'own-api' }] : config.dshUpstream === 'gateway'
+  const models = companyRoute ? (companyRoute.own ? companyRoute.providerConfig.models.map(m => ({ id: m.id, label: m.id, source: 'own-api' })) : config.dshUpstream === 'gateway'
       ? require('./company-model-proxy').gatewayModelIds(dataDir).map(id => ({ id, label: id, source: 'company-proxy' }))
       : require('./company-model-proxy').MODELS.map(m => ({ ...m, source: 'company-proxy' })))
     : deepseekRoute ? fallback.FALLBACK_MODELS.map(id => ({ id, label: id, source: 'deepseek-api' }))
@@ -189,8 +204,9 @@ function buildAcpOptions(kind, opts, config, dataDir, baseEnv = process.env) {
     const providerId = companyRoute ? companyRoute.providerId : 'bailian-tpp';
     if (companyRoute) {
       env[companyRoute.keyEnv] = key;
-      // 自有接口沿用系统代理设置（和 Claude Code / Codex 的自有接口一致）；只有本机反代必须绕开代理。
+      // 本机反代必须绕开代理；自有接口直连也清掉外网代理（2026-12-07，和 Claude Code / Codex 的自有接口直连一致）。
       if (!companyRoute.own) require('./company-model-proxy').applyEndpointNoProxy(env, { origin: companyRoute.baseURL });
+      else clearOwnRouteProxy(env, companyRoute.baseURL);
     } else env.BAILIAN_API_KEY = key;
     // authenticate persists the native provider credential in this isolated
     // profile. DSH rejects that write if the same key is injected read-only
@@ -312,4 +328,4 @@ function buildAcpOptions(kind, opts, config, dataDir, baseEnv = process.env) {
     storeDir: path.join(dataDir, 'acp-history'), home, authMethod, authMeta,
     launch: { command: nodePath, args, cwd: opts.cwd, env, secrets: [key] } };
 }
-module.exports = { dshRuntimeFile, ACP_KINDS, PROVIDER_CLI_KINDS, NATIVE_ACP_KINDS, LABELS, PLAN_BASE_URL, isAcpKind, isPiKind, buildAcpOptions, linkWithRetry, dshModelNameOk };
+module.exports = { dshRuntimeFile, ACP_KINDS, PROVIDER_CLI_KINDS, NATIVE_ACP_KINDS, LABELS, PLAN_BASE_URL, isAcpKind, isPiKind, buildAcpOptions, linkWithRetry, dshModelNameOk, dshOwnModelList, clearOwnRouteProxy };

@@ -190,8 +190,8 @@ test('执行方式的选择：私人版 python；社区版在 Electron 主进程
   assert.equal(hookRunnerName({}, { community: true, gitBash: () => true }), process.versions.electron && process.platform === 'win32' ? 'electron' : 'powershell');
   assert.equal(hookRunnerName({ CLAUDE_HUB_HOOK_RUNNER: 'powershell' }, { community: true }), 'powershell');
   assert.equal(hookRunnerName({ CLAUDE_HUB_HOOK_RUNNER: ' Electron ' }, { community: true, gitBash: () => true }), 'electron');
-  // Codex 的 hooks.json 不跟着换（它经 COMSPEC 执行的引号处理没实测）。
-  assert.match(fs.readFileSync(path.join(ROOT, 'core', 'codex-hook-integration.js'), 'utf8'), /runner\.name === 'electron' \? hookRunnerModule\.hookRunner\(\{ CLAUDE_HUB_HOOK_RUNNER: 'powershell' \}\)/);
+  // Codex 的 hooks.json 2026-12-07 起也用 .cmd 入口，按 cmd /C 的写法（真实 cmd.exe 执行见 tests/unit-codex-hook-cmd-runner.test.js）。
+  assert.match(fs.readFileSync(path.join(ROOT, 'core', 'codex-hook-integration.js'), 'utf8'), /runner\.name === 'electron' \? \{ \.\.\.runner, shell: 'cmd' \}/);
 });
 
 // ── 审查 r1 ──────────────────────────────────────────────

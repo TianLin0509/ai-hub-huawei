@@ -74,15 +74,18 @@ const LIVE_SWITCH = Object.freeze({
 
 function baseKind(kind) { return String(kind || '').replace(/-resume$/, ''); }
 
-function modesFor(kind) { return SUPPORTED[baseKind(kind)] || [DEFAULT_MODE]; }
+// 只认表里自己的键（'__proto__' 之类不会摸到原型）。
+function supportedList(kind) { const key = baseKind(kind); return Object.hasOwn(SUPPORTED, key) ? SUPPORTED[key] : null; }
 
-function supportsSwitch(kind) { return !!SUPPORTED[baseKind(kind)]; }
+function modesFor(kind) { return supportedList(kind) || [DEFAULT_MODE]; }
+
+function supportsSwitch(kind) { return !!supportedList(kind); }
 
 function launchDefault(kind) { const list = modesFor(kind); return CONSERVATIVE.find(mode => list.includes(mode)) || DEFAULT_MODE; }
 
 // 只认白名单值：IPC 字符串会拼进命令行。不认的返回 null，由调用方落回默认。
 function normalize(kind, mode) {
-  const list = SUPPORTED[baseKind(kind)];
+  const list = supportedList(kind);
   return list && typeof mode === 'string' && list.includes(mode) ? mode : null;
 }
 
@@ -99,7 +102,8 @@ function describe(kind, mode) { return DESC_BY_KIND[baseKind(kind)]?.[mode] || M
 
 function unsupportedReason(kind, mode) {
   if (modesFor(kind).includes(mode)) return '';
-  const own = REASONS[baseKind(kind)]?.[mode];
+  const table = Object.hasOwn(REASONS, baseKind(kind)) ? REASONS[baseKind(kind)] : null;
+  const own = table && Object.hasOwn(table, mode) ? table[mode] : '';
   if (own) return own;
   if (!supportsSwitch(kind)) return `这个工具${UNSUPPORTED_NOTE}权限模式，始终完全放开。`;
   return mode === 'auto' ? GENERIC_AUTO : '这个工具没有这一档。';

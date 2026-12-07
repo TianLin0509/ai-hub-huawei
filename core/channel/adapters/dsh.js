@@ -102,7 +102,11 @@ async function startStructured(ctx, { resumeId } = {}) {
   throw lastError;
 }
 
-function safeKill(handle) { try { handle?.kill?.(); } catch {} }
+// 适配器主动结束句柄时先打标记：宿主据此把随后的 exit 当成移交，而不是会话崩溃或用户关闭（HOST_CONTRACT 第 3 条）。
+function safeKill(handle) {
+  try { if (handle && typeof handle === 'object') handle.channelHandoffStop = true; } catch {}
+  try { handle?.kill?.(); } catch {}
+}
 function stillBound(handle, id) {
   return !!handle && !handle.closed && !handle.killing && handle.threadId === id && handle.runtime?.connection === 'connected'
     && handle.client && !handle.client.closed && handle.host?.members?.get(id) === handle.client;

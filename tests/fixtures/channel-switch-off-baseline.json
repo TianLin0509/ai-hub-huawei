@@ -76,7 +76,7 @@
     },
     "onData": 3,
     "writes": [
-     "\" claude --session-id <UUID> --effort max --permission-mode bypassPermissions --settings <TMP>\\\\data\\\\native-agent-settings\\\\case-2-<UUID>.json --mcp-config <TMP>\\\\data\\\\mcp-profiles\\\\claude-mcp-full-none.json --add-dir <TMP>\\\\data\\\\transcripts --add-dir <TMP>\\\\data\\\\orchestration\\\\project-briefs\\r\\n\""
+     "\" claude --session-id <UUID> --effort low --permission-mode bypassPermissions --settings <TMP>\\\\data\\\\native-agent-settings\\\\case-2-<UUID>.json --mcp-config <TMP>\\\\data\\\\mcp-profiles\\\\claude-mcp-full-none.json --add-dir <TMP>\\\\data\\\\transcripts --add-dir <TMP>\\\\data\\\\orchestration\\\\project-briefs\\r\\n\""
     ]
    }
   ],
@@ -126,7 +126,7 @@
     },
     "onData": 3,
     "writes": [
-     "\" claude --session-id <UUID> --effort max --permission-mode bypassPermissions --settings <TMP>\\\\data\\\\native-agent-settings\\\\case-3-<UUID>.json --mcp-config <TMP>\\\\data\\\\mcp-profiles\\\\claude-mcp-full-none.json --add-dir <TMP>\\\\data\\\\transcripts --add-dir <TMP>\\\\data\\\\orchestration\\\\project-briefs\\r\\n\""
+     "\" claude --session-id <UUID> --effort low --permission-mode bypassPermissions --settings <TMP>\\\\data\\\\native-agent-settings\\\\case-3-<UUID>.json --mcp-config <TMP>\\\\data\\\\mcp-profiles\\\\claude-mcp-full-none.json --add-dir <TMP>\\\\data\\\\transcripts --add-dir <TMP>\\\\data\\\\orchestration\\\\project-briefs\\r\\n\""
     ]
    }
   ],
@@ -176,7 +176,7 @@
     },
     "onData": 3,
     "writes": [
-     "\" claude --resume <UUID> --effort max --permission-mode bypassPermissions --settings <TMP>\\\\data\\\\native-agent-settings\\\\case-4-<UUID>.json --mcp-config <TMP>\\\\data\\\\mcp-profiles\\\\claude-mcp-full-none.json --add-dir <TMP>\\\\data\\\\transcripts --add-dir <TMP>\\\\data\\\\orchestration\\\\project-briefs\\r\\n\""
+     "\" claude --resume <UUID> --effort low --permission-mode bypassPermissions --settings <TMP>\\\\data\\\\native-agent-settings\\\\case-4-<UUID>.json --mcp-config <TMP>\\\\data\\\\mcp-profiles\\\\claude-mcp-full-none.json --add-dir <TMP>\\\\data\\\\transcripts --add-dir <TMP>\\\\data\\\\orchestration\\\\project-briefs\\r\\n\""
     ]
    }
   ],
@@ -281,7 +281,7 @@
     },
     "onData": 3,
     "writes": [
-     "\" claude --session-id <UUID> --effort max --permission-mode bypassPermissions --settings <TMP>\\\\data\\\\native-agent-settings\\\\case-6-<UUID>.json --mcp-config <TMP>\\\\data\\\\mcp-profiles\\\\claude-mcp-full-none.json --add-dir <TMP>\\\\data\\\\transcripts --add-dir <TMP>\\\\data\\\\orchestration\\\\project-briefs\\r\\n\""
+     "\" claude --session-id <UUID> --effort low --permission-mode bypassPermissions --settings <TMP>\\\\data\\\\native-agent-settings\\\\case-6-<UUID>.json --mcp-config <TMP>\\\\data\\\\mcp-profiles\\\\claude-mcp-full-none.json --add-dir <TMP>\\\\data\\\\transcripts --add-dir <TMP>\\\\data\\\\orchestration\\\\project-briefs\\r\\n\""
     ]
    }
   ],
@@ -335,7 +335,7 @@
     },
     "onData": 2,
     "writes": [
-     "\" codex --dangerously-bypass-approvals-and-sandbox -c 'model_reasoning_effort=\\\"max\\\"' -c 'approval_policy=\\\"never\\\"' -c 'sandbox_mode=\\\"danger-full-access\\\"' -c 'windows.sandbox=\\\"unelevated\\\"' -c 'notice.hide_full_access_warning=true' -c 'notice.hide_rate_limit_model_nudge=true' -c 'check_for_update_on_startup=false' -c \\\"tui.status_line=['model-with-reasoning', 'context-remaining', 'current-dir']\\\" -c 'features.fast_mode=true' -c 'service_tier=\\\"fast\\\"' -c features.hooks=true -c tui.theme=ai-hub-coldwhite-v1\\r\\n\""
+     "\" codex --dangerously-bypass-approvals-and-sandbox -c 'model_reasoning_effort=\\\"low\\\"' -c 'approval_policy=\\\"never\\\"' -c 'sandbox_mode=\\\"danger-full-access\\\"' -c 'windows.sandbox=\\\"unelevated\\\"' -c 'notice.hide_full_access_warning=true' -c 'notice.hide_rate_limit_model_nudge=true' -c 'check_for_update_on_startup=false' -c \\\"tui.status_line=['model-with-reasoning', 'context-remaining', 'current-dir']\\\" -c 'features.fast_mode=true' -c 'service_tier=\\\"fast\\\"' -c features.hooks=true -c tui.theme=ai-hub-coldwhite-v1\\r\\n\""
     ]
    }
   ],

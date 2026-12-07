@@ -14,7 +14,7 @@ const GOOD_KEY = 'sk-test-gateway-key';
 const MODELS = ['qwen-aw-35b', 'deepseek-v4.1-flash', 'glm-5.3-flash'];
 
 test('会话标识：__gw 标记网关会话，不影响原有 __pin_ 解析', () => {
-  assert.deepEqual(parseTag('abc__gw'), { sessionTag: 'abc', pin: '', gateway: true });
+  assert.deepEqual(parseTag('abc__gw'), { sessionTag: 'abc', pin: '', gateway: true, gatewayId: 'default' });
   assert.deepEqual(parseTag('abc__pin_personal'), { sessionTag: 'abc', pin: 'personal' });
   assert.deepEqual(parseTag('abc'), { sessionTag: 'abc', pin: '' });
   assert.equal(parseTag('__gw').gateway, undefined, '只有标记、没有会话标识时按普通会话处理');

@@ -63,6 +63,9 @@ function registerSessionIpc(ipcMain, deps) {
     codeagentQuotaNow = Date.now,
     // 开 Hub 后多久在后台补读模型清单（单测可缩短）
     codeagentStartupProbeMs = 20000,
+    // 终端会话换权限档冷重启后，等新 CLI 真正能接收输入（单测可替换；缺省用首句发送同一套就绪判定）。
+    permissionRestartReady = (sessionId, kind, maxMs) => require('../../core/group-chat-watcher').waitCliReady(sessionId, kind, maxMs),
+    permissionRestartReadyMs = 45000,
   } = deps;
   require('./codex-backstage-handlers').registerCodexBackstageIpc(ipcMain, { sessionManager });
   require('./session-export-handlers').registerSessionExportIpc(ipcMain);
@@ -585,8 +588,9 @@ function registerSessionIpc(ipcMain, deps) {
   });
 
   // 经本机反代的会话可切的模型：API 网关会话按网关模型表（2026-11-19），公司模型会话按公司模型表。
+  // 多源（R2）：只列这个会话所属 API 源已勾选展示的模型（没有 companyGatewayId 的老会话 = 默认源）。
   const proxyModelIds = session => session?.companyUpstream === 'gateway'
-    ? require('../../core/company-model-proxy').gatewayModelIds(require('../../core/data-dir').getHubDataDir())
+    ? require('../../core/company-model-proxy').gatewayShownIds(require('../../core/data-dir').getHubDataDir(), session.companyGatewayId)
     : require('../../core/company-model-proxy').MODEL_IDS;
 
   // 自有接口（公司版 providers.<kind>.backend = api）的模型表：默认模型 + 可选模型（R45 起一个接口可配多个）。
@@ -2141,6 +2145,98 @@ function registerSessionIpc(ipcMain, deps) {
   ipcMain.handle('debug:get-terminal-output-batch-stats', () => getTerminalOutputBatchStats());
 
   ipcMain.handle('restart-session', (_e, sessionId) => restartSession(sessionId));
+
+  // 输入框「权限」选择框：会话进行中换权限档（core/session-permission-switch.js 定路径与守卫）。
+  // 受守卫约束的会话（组队成员、群聊、来访、PPT、专用会话）在这里再拦一次，界面绕不过去。
+  // 结果只在后端确认后才报成功：Claude 结构化以引擎回执为准；CodeAgent 卡片改连接上的档；终端会话按新档冷重启并核对恢复结果。
+  const permissionSwitching = new Set();
+  ipcMain.handle('session:set-permission-mode', async (_event, rawRequest) => {
+    const request = rawRequest && typeof rawRequest === 'object' ? rawRequest : {};
+    const sessionId = String(request.sessionId || '');
+    const session = sessionManager.getSession(sessionId);
+    if (!session) return { ok: false, error: 'session-not-found', message: '会话不存在或已经休眠，唤醒后再切' };
+    if (permissionSwitching.has(sessionId)) return { ok: false, error: 'busy', message: '上一次切换还没结束，请稍候' };
+    const plan = require('../../core/session-permission-switch').checkRequest(session, request.mode, {
+      isMember: s => require('../../core/workspace-guard').isMember(s, sessionId),
+      nativeClaude: session.runtimeBackend === 'claude-stream-json' ? !!sessionManager.getNativeClaude?.(sessionId) : undefined,
+      serve: session.codeagentRunMode === 'serve' || session.acpProfileId === 'codeagent-serve' ? !!sessionManager.getNativeSession?.(sessionId)?.setPermissionMode : undefined,
+    });
+    if (!plan.ok || plan.unchanged) return plan;
+    // 终端会话的「正在回答」：主进程里会话信息的 status 不跟回合走（绿区 r3 与隔离实测：回答中仍是空闲，会被按新档重启打断这一轮），
+    // 以 hook 记下的当前回合（agentTurnActive）和当前生效的运行态为准（core/session-permission-switch.js turnBusy）。
+    const turnActive = require('../../core/session-permission-switch').turnBusy(session, { turnActive: sessionManager.isAgentTurnActive?.(sessionId) === true });
+    if (plan.route !== 'live-serve' && (turnActive || require('../../core/session-runtime-truth').sessionRuntimeIsActive(session) || session.status === 'running')) {
+      return { ok: false, error: 'busy', message: 'AI 正在回答，等这一轮结束再切权限' };
+    }
+    permissionSwitching.add(sessionId);
+    const saved = mode => {
+      const updated = sessionManager.updateSessionMeta(sessionId, { permissionMode: mode });
+      if (updated) sendToRenderer('session-updated', { session: updated });
+      return updated;
+    };
+    try {
+      if (plan.route === 'live-claude') {
+        const result = await sessionManager.getNativeClaude(sessionId).setPermissionMode(plan.mode);
+        const applied = result?.permissionMode || plan.mode;
+        // 记进会话信息：休眠恢复、重启后按切换后的档启动，不退回启动时的档。
+        saved(applied);
+        if (applied !== plan.mode) return { ok: false, error: 'engine-mismatch', message: `引擎回报的权限档是「${applied}」，没切到所选的档`, mode: applied };
+        return { ok: true, mode: applied, route: plan.route, appliesOn: 'now' };
+      }
+      if (plan.route === 'live-serve') {
+        const result = await sessionManager.getNativeSession(sessionId).setPermissionMode(plan.mode);
+        saved(result.permissionMode);
+        return { ok: true, mode: result.permissionMode, route: plan.route, appliesOn: 'next-turn' };
+      }
+      // 终端会话：按新档冷重启，恢复后核对新进程真的带着新档。
+      const fresh = await restartSession(sessionId, { permissionMode: plan.mode }, { reason: 'permission-switch' });
+      if (!fresh || fresh.ok === false) return { ok: false, error: fresh?.error || 'restart-failed', message: fresh?.message || '会话重启失败，权限档没有改' };
+      const current = sessionManager.getSession(sessionId);
+      // 旧版 CLI 不认 --permission-mode：参数被去掉，新进程按 CLI 自己的配置跑。报失败，记录退回原档，选择框不显示新档。
+      if (current?.permissionModeDropped) {
+        const previous = require('../../core/session-permission-switch').currentMode(session);
+        saved(previous);
+        return { ok: false, error: 'flag-dropped', mode: previous,
+          message: '会话已重启，但本机这个 AI 工具的版本不认权限参数，所选的档没生效（按工具自己的配置在跑）；请先升级这个工具再切' };
+      }
+      if (current?.permissionMode !== plan.mode) {
+        return { ok: false, error: 'restart-mismatch', message: '会话已重启，但新进程没带上所选的权限档，请再试一次或新建会话', mode: current?.permissionMode };
+      }
+      // 新进程画出界面不等于能接收输入（续接加载、启动提示框都可能挡着）：等到与首句发送同一套就绪判定成立才报成功，
+      // 期间输入框的权限芯片一直显示「切换中…」，用户不会在 CLI 没准备好时把第一句话发进去被吞掉（绿区 r3 实测）。
+      // 就绪等待有三个出口：就绪；新进程退出了（例如在终端提示上选了退出）——当场报，不空等；总时长兜底（部分后端的启动等待自身不限时）。
+      let stopWatch = false;
+      const exited = new Promise(resolve => {
+        const tick = () => {
+          if (stopWatch) return;
+          const live = sessionManager.getSession(sessionId);
+          if (!live || live.status === 'dormant') { resolve('exited'); return; }
+          const timer = setTimeout(tick, 500); timer.unref?.();
+        };
+        const first = setTimeout(tick, 500); first.unref?.();
+      });
+      let capTimer = null;
+      const cap = new Promise(resolve => { capTimer = setTimeout(() => resolve('timeout'), permissionRestartReadyMs + 1000); capTimer.unref?.(); });
+      let outcome = 'timeout';
+      try {
+        const value = await Promise.race([Promise.resolve(permissionRestartReady(sessionId, current.kind, permissionRestartReadyMs)).catch(() => false), exited, cap]);
+        outcome = value === true ? 'ready' : value === 'exited' ? 'exited' : 'timeout';
+      } finally { stopWatch = true; clearTimeout(capTimer); }
+      if (outcome === 'exited') {
+        return { ok: false, error: 'exited', mode: plan.mode, route: plan.route,
+          message: '会话按新档重启后，AI 进程又退出了（可能在终端里的提示上选了退出）：点会话里的「唤醒」重新打开；要换档请唤醒后再切' };
+      }
+      const ready = outcome === 'ready';
+      if (!ready) {
+        return { ok: false, error: 'not-ready', mode: plan.mode, route: plan.route,
+          message: `会话已按「${require('../../core/permission-modes').MODES[plan.mode]?.label || plan.mode}」重启，但 AI ${Math.round(permissionRestartReadyMs / 1000)} 秒内还没准备好接收输入（可能卡在终端里的提示上）：请点「后台」看一眼终端，处理好再发消息` };
+      }
+      sessionManager.setGroupChatReady?.(sessionId, true);
+      return { ok: true, mode: plan.mode, route: plan.route, appliesOn: 'now' };
+    } catch (error) {
+      return { ok: false, error: 'switch-failed', message: error?.message || String(error) };
+    } finally { permissionSwitching.delete(sessionId); }
+  });
 
   // overrides 只用于 PTY 原生会话的「按新模型/深度重启并接着原会话历史」（助理切换模型）。
   // options.relaunch：ACP 会话不原地重连，而是休眠后按原会话重新启动，让启动参数重新计算

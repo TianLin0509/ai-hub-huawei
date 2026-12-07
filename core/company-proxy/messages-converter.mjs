@@ -11,7 +11,12 @@ export function convertMessagesRequest(body,{mapThinking,mapOutputConfig}={}){
  if(!body||typeof body.model!=='string'||!Array.isArray(body.messages))throw fail('model and messages are required',400);
  const messages=[];
  if(body.system)messages.push({role:'system',content:textContent(body.system)});
- for(const msg of body.messages){
+ // 旧轮次的思考不再回放（2026-12-07）：只有最后一条真实用户提问之后（当前还没答完的工具链）的思考要带回上游，
+ // 更早轮次的思考模型用不上，却每轮多占几千到几万 token。只含 tool_result 的 user 消息是工具回传，不算新提问。
+ let lastRealUserIdx=-1;
+ // 凡含 tool_result 的 user 消息都是工具回传（Claude Code 常在同一条里附带 <system-reminder> 文字块），与 core/claude-transcript-parser.js 同口径。
+ body.messages.forEach((msg,idx)=>{if(msg?.role==='user'&&(typeof msg.content==='string'||(Array.isArray(msg.content)&&msg.content.length>0&&!msg.content.some(b=>b?.type==='tool_result'))))lastRealUserIdx=idx;});
+ for(const [idx,msg] of body.messages.entries()){
   if(!['user','assistant','system'].includes(msg.role))throw fail(`Unsupported role: ${msg.role}`);
   if(typeof msg.content==='string'){messages.push({role:msg.role,content:msg.content});continue;}
   if(!Array.isArray(msg.content))throw fail('Message content must be a string or blocks',400);
@@ -21,7 +26,7 @@ export function convertMessagesRequest(body,{mapThinking,mapOutputConfig}={}){
    if(b.type==='text')text.push(b.text);
    else if(b.type==='tool_use'&&msg.role==='assistant')calls.push({id:b.id,type:'function',function:{name:b.name,arguments:JSON.stringify(b.input)}});
    else if(b.type==='tool_result'&&msg.role==='user'){flush();messages.push({role:'tool',tool_call_id:b.tool_use_id,content:(b.is_error?'[Tool execution error]\n':'')+textContent(b.content??'')});}
-   else if(b.type==='thinking'&&msg.role==='assistant'&&b.signature===replayMarker)reasoning.push(b.thinking);
+   else if(b.type==='thinking'&&msg.role==='assistant'&&b.signature===replayMarker){if(idx>lastRealUserIdx)reasoning.push(b.thinking);}
    else throw fail(`Unsupported ${msg.role} content block: ${b.type}; refusing silent loss`);
   }
   flush();
@@ -80,14 +85,19 @@ export async function convertChatResponse(response,{signal,onUsage}={}){
     if(d.content){if(textIndex===null)textIndex=start('text',{type:'text',text:''});emit('content_block_delta',{type:'content_block_delta',index:textIndex,delta:{type:'text_delta',text:d.content}});}
     for(const t of d.tool_calls||[]){
      if(!Number.isInteger(t.index)||t.index<0)throw fail('Upstream tool index must be a nonnegative integer',502);
-     let state=tools.get(t.index);if(!state){state={id:'',name:'',args:''};tools.set(t.index,state);}
+     let state=tools.get(t.index);if(!state){state={id:'',name:'',args:'',blockIndex:null,emittedLen:0};tools.set(t.index,state);}
      if(t.id)state.id+=t.id;if(t.function?.name)state.name+=t.function.name;
      const fragment=t.function?.arguments||'';state.args+=fragment;
+     // 工具参数边收边发（2026-12-07）：以前憋到上游 [DONE] 才整块发，写大文件时界面 15–40 秒没动静。
+     // 拿到 id 和名字就开块，之后每段参数立刻转发；参数是否合法仍在结尾整体校验。
+     // 名字可能分几帧到：等参数开始到（或这一帧不再带 id / 名字）才认定名字完整再开块；0 参数单帧工具由结尾兜底开块。
+     if(state.blockIndex===null&&state.id&&state.name&&((!t.id&&!t.function?.name)||fragment))state.blockIndex=start('tool_use',{type:'tool_use',id:state.id,name:state.name,input:{}});
+     if(state.blockIndex!==null&&state.args.length>state.emittedLen){emit('content_block_delta',{type:'content_block_delta',index:state.blockIndex,delta:{type:'input_json_delta',partial_json:state.args.slice(state.emittedLen)}});state.emittedLen=state.args.length;}
     }
     if(c.finish_reason!==null&&c.finish_reason!==undefined)finish=c.finish_reason;
    }
    if(!done||!started||finish===null)throw fail('Upstream stream ended without DONE and finish_reason',502);
-   for(const state of tools.values()){if(!state.id||!state.name)throw fail('Incomplete upstream tool identity',502);if(!state.args.trim())state.args='{}';let input;try{input=JSON.parse(state.args);}catch{throw fail('Invalid upstream tool arguments',502);}if(!input||Array.isArray(input)||typeof input!=='object')throw fail('Upstream tool input must be an object',502);const index=start('tool_use',{type:'tool_use',id:state.id,name:state.name,input:{}});emit('content_block_delta',{type:'content_block_delta',index,delta:{type:'input_json_delta',partial_json:state.args}});}
+   for(const state of tools.values()){if(!state.id||!state.name)throw fail('Incomplete upstream tool identity',502);if(state.blockIndex===null)state.blockIndex=start('tool_use',{type:'tool_use',id:state.id,name:state.name,input:{}});if(!state.args.trim()){state.args='{}';emit('content_block_delta',{type:'content_block_delta',index:state.blockIndex,delta:{type:'input_json_delta',partial_json:'{}'}});state.emittedLen=state.args.length;}else if(state.args.length>state.emittedLen){emit('content_block_delta',{type:'content_block_delta',index:state.blockIndex,delta:{type:'input_json_delta',partial_json:state.args.slice(state.emittedLen)}});state.emittedLen=state.args.length;}let input;try{input=JSON.parse(state.args);}catch{throw fail('Invalid upstream tool arguments',502);}if(!input||Array.isArray(input)||typeof input!=='object')throw fail('Upstream tool input must be an object',502);}
    if(thinkingIndex!==null)emit('content_block_delta',{type:'content_block_delta',index:thinkingIndex,delta:{type:'signature_delta',signature:replayMarker}});
    for(const index of blocks.keys())emit('content_block_stop',{type:'content_block_stop',index});
    reportUsage(onUsage,{known:use.prompt_tokens!==undefined&&use.completion_tokens!==undefined,upstream:Object.keys(use).length?use:null});

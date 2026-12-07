@@ -1,8 +1,20 @@
 'use strict';
 const { EventEmitter } = require('events');
-const { spawn } = require('child_process');
+const { spawn, execFile } = require('child_process');
 const { StringDecoder } = require('string_decoder');
 const { JsonImageFilter } = require('../core/json-image-filter');
+const { randomBytes, createHash } = require('crypto');
+
+async function loopbackEndpoint() {
+  const server = require('net').createServer();
+  await new Promise((resolve,reject) => {
+    server.once('error',reject);
+    server.listen(0,'127.0.0.1',resolve);
+  });
+  const port = server.address().port;
+  await new Promise((resolve,reject) => server.close(error => error ? reject(error) : resolve()));
+  return 'ws://127.0.0.1:'+port;
+}
 
 function resolveNativeCommand(env = process.env) {
   // A test fixture is an explicit executable/script in an isolated Hub only.
@@ -12,6 +24,33 @@ function resolveNativeCommand(env = process.env) {
   }
   if (process.platform !== 'win32') return { command:'codex', args:[], env };
   return require('./codex-windows-command').resolveWindowsCodex(env);
+}
+function websocketVersionSupported(version) {
+  const match=String(version).match(/\b(\d+)\.(\d+)\.(\d+)\b/);
+  return !!match && (Number(match[1])>0 || Number(match[2])>=171);
+}
+async function probeVersion(launch,options) {
+  if(options.versionProbe)return options.versionProbe(launch);
+  if(launch.env?.CLAUDE_HUB_DATA_DIR && launch.env?.CLAUDE_HUB_CODEX_APP_SERVER_FIXTURE)return '0.171.0';
+  return new Promise((resolve,reject)=>execFile(launch.command,[...launch.args,'--version'],
+    {env:launch.env,windowsHide:true,timeout:8000},(error,stdout)=>error ? reject(error) : resolve(stdout.trim())));
+}
+
+function transportSafeArgs(args = []) {
+  if (!Array.isArray(args) || args.some(arg => typeof arg !== 'string')) {
+    throw Object.assign(new Error('Codex 附加参数必须是字符串数组'), {notSent:true});
+  }
+  for (const arg of args) {
+    const flag = arg.split('=', 1)[0].toLowerCase().replace(/_/g, '-');
+    if (/^--(?:listen(?:-|$)|ws-(?:auth|token)(?:-|$)|(?:auth-)?token(?:-|$)|remote-auth-token-env$)/.test(flag)) {
+      // Endpoint and authentication are owned by this transport. Never include
+      // the supplied value in diagnostics: it can itself be a credential.
+      throw Object.assign(new Error('Codex 附加参数不能覆盖连接或鉴权参数：'+flag), {
+        code:'CODEX_TRANSPORT_ARGS_CONFLICT', notSent:true,
+      });
+    }
+  }
+  return args.slice();
 }
 
 class CodexAppServerClient extends EventEmitter {
@@ -38,12 +77,67 @@ class CodexAppServerClient extends EventEmitter {
   }
   async _start() {
     const opts = this.options;
+    // Validate before version probes or any child spawn, and retain a copy
+    // across async setup/retries so caller mutation cannot bypass the check.
+    const additionalArgs = transportSafeArgs(opts.args);
     const launch = opts.launch || resolveNativeCommand(opts.env || process.env);
     this.started = true;
+    this.starting = true;
+    // The local app-server listens on 127.0.0.1. A corporate HTTP(S)_PROXY must never
+    // intercept that WebSocket handshake (it answers 502), so loopback is always exempt.
+    const accountEnv = require('../core/company-model-proxy').applyNoProxy({...(launch.env || opts.env || process.env)});
+    let websocket = opts.transport === 'ws';
+    if(websocket){
+      try {this.codexVersion=await probeVersion(launch,opts);}
+      catch(error){this.transportFallback='无法确认 Codex 版本，改用 stdio：'+error.message;websocket=false;}
+      if(websocket && !websocketVersionSupported(this.codexVersion)){
+        this.transportFallback='Codex 版本低于 0.171，当前使用 stdio；终端需要冷接';websocket=false;
+      }
+    }
     try {
+      for(let attempt=0;;attempt++){
+        try {
+          const initialized=await this.startTransport(launch,accountEnv,websocket,additionalArgs);
+          this.starting=false;
+          if(this.transportFallback)this.emit('diagnostic',{type:'transport-fallback',message:this.transportFallback});
+          return initialized;
+        }catch(error){
+          // Cleanup can itself time out. Keep the transport failure visible
+          // without exposing the capability token or account environment.
+          this.emit('diagnostic',{type:'transport-start-failed',message:this.redactDiagnostic(error.message)});
+          this.close({internal:true});await this.waitForExit();
+          if(!websocket || this.cancelled)throw error;
+          const bindFailure=/address.*(?:in use|already)|10048|EADDRINUSE/i.test(error.message+' '+this.stderr);
+          this.resetTransport();
+          if(bindFailure && attempt<2)continue; // New random port after a bind race.
+          websocket=false;
+          this.transportFallback='Codex WebSocket 不可用，当前使用 stdio；终端需要冷接';
+        }
+      }
+    }catch(error){this.starting=false;this.emit('disconnect',{message:error.message});throw error;}
+  }
+  resetTransport() {
+    this.socket?.removeAllListeners();this.socket=null;
+    this.proc?.removeAllListeners();
+    for(const stream of [this.proc?.stdin,this.proc?.stdout,this.proc?.stderr])stream?.removeAllListeners();
+    this.proc=null;this.closed=false;this.closeRequested=false;this.killTimer=null;
+    this.connectionToken=null;this._diagnosticSecrets=null;
+    this.stderr='';this.stderrPending='';this.buffer='';
+    this.decoder=new StringDecoder('utf8');this.stderrDecoder=new StringDecoder('utf8');
+    this.imageFilter=new JsonImageFilter();this.writeTail=Promise.resolve();
+  }
+  async startTransport(launch,accountEnv,websocket,additionalArgs = transportSafeArgs(this.options.args)) {
+    const opts=this.options;
+    try {
+      this.activeTransport=websocket ? 'ws' : 'stdio';
+      this.endpoint = websocket ? await loopbackEndpoint() : 'stdio://';
+      if (websocket) this.connectionToken = randomBytes(32).toString('hex');
+      if (this.closed) throw new Error('Codex 启动已取消，未创建进程');
       this.proc = (opts.spawn || spawn)(launch.command,
-        [...launch.args, 'app-server', '--listen', 'stdio://', ...(opts.args || [])], {
-          cwd:opts.cwd, env:launch.env || opts.env || process.env,
+        [...launch.args, 'app-server', '--listen', this.endpoint,
+          ...(websocket ? ['--ws-auth','capability-token','--ws-token-sha256',
+            createHash('sha256').update(this.connectionToken).digest('hex')] : []), ...additionalArgs], {
+          cwd:opts.cwd, env:accountEnv,
           windowsHide:true, stdio:['pipe','pipe','pipe'],
         });
       this.proc.on('error', e => this.fail(e));
@@ -52,12 +146,13 @@ class CodexAppServerClient extends EventEmitter {
         this.fail(new Error('Codex App Server 退出：' + code + (signal ? ' / ' + signal : '')));
       });
       this.proc.stdin.on('error', e => this.fail(e));
-      this.proc.stdout.on('data', bytes => this.feed(bytes));
+      this.proc.stdout.on('data', bytes => { if (!websocket) this.feed(bytes); });
       this.proc.stdout.on('error', e => this.fail(e));
-      this.proc.stdout.once('end', () => this.fail(new Error('Codex App Server 输出连接已关闭')));
+      this.proc.stdout.once('end', () => { if (!websocket) this.fail(new Error('Codex App Server 输出连接已关闭')); });
       this.proc.stderr.on('data', bytes => this.feedStderr(this.stderrDecoder.write(bytes)));
       this.proc.stderr.once('end', () => { this.feedStderr(this.stderrDecoder.end()); this.flushStderr(); });
       this.proc.stderr.on('error', e => this.emit('diagnostic', { type:'stderr-error', message:e.message }));
+      if (websocket) await this.connectWebSocket();
       const initialized = await this.request('initialize', {
         clientInfo:{name:'ai_hub',title:'AI Hub',version:'1'},
         capabilities:{experimentalApi:true},
@@ -67,9 +162,49 @@ class CodexAppServerClient extends EventEmitter {
       return initialized;
     } catch (error) {
       this.fail(error);
-      this.close();
+      this.close({internal:true});
       throw error;
     }
+  }
+  async connectWebSocket() {
+    const WebSocket = this.options.WebSocket || require('ws');
+    const deadline = Date.now() + (this.options.connectTimeoutMs || 8000);
+    while (!this.closed) {
+      let socket;
+      try {
+        await new Promise((resolve,reject) => {
+          socket = new WebSocket(this.endpoint, {headers:{Authorization:'Bearer '+this.connectionToken},
+            maxPayload:32*1024*1024,handshakeTimeout:Math.max(1,deadline-Date.now())});
+          socket.once('error',reject);
+          socket.once('open',resolve);
+        });
+        if (this.closed) { socket.terminate(); throw new Error('Codex 启动已取消'); }
+        this.socket = socket;
+        socket.removeAllListeners('error');
+        socket.on('error',error=>this.fail(error));
+        socket.on('message',(bytes,isBinary)=>{
+          if (isBinary) { this.fail(new Error('Codex WebSocket 收到非文本协议消息')); return; }
+          // Every WebSocket text frame is one complete JSON-RPC message.
+          this.feed(Buffer.from(String(bytes)+'\n'));
+        });
+        socket.once('close',()=>this.fail(new Error('Codex WebSocket 连接已关闭')));
+        return;
+      } catch (error) {
+        socket?.terminate();
+        if (this.closed || Date.now() >= deadline || !['ECONNREFUSED','ECONNRESET'].includes(error.code)) throw error;
+        await new Promise(resolve=>setTimeout(resolve,50));
+      }
+    }
+    throw new Error('Codex 启动已取消');
+  }
+  remoteAttachment() {
+    if (this.closed || !this.socket) throw new Error('Codex WebSocket 尚未就绪，需冷接终端');
+    // The attached TUI also dials 127.0.0.1; keep it off any configured proxy.
+    // Session-level NO_PROXY (own API hosts) wins over the process default; then add loopback.
+    const source=this.options.env || this.options.launch?.env || process.env;
+    const env=require('../core/company-model-proxy').applyNoProxy({NO_PROXY:source.NO_PROXY || source.no_proxy || ''});
+    return {url:this.endpoint,env:{...env,AI_HUB_CODEX_REMOTE_TOKEN:this.connectionToken},
+      args:['--remote',this.endpoint,'--remote-auth-token-env','AI_HUB_CODEX_REMOTE_TOKEN']};
   }
   feed(bytes) {
     if (this.closed) return;
@@ -117,6 +252,7 @@ class CodexAppServerClient extends EventEmitter {
   diagnosticSecrets() {
     if (this._diagnosticSecrets) return this._diagnosticSecrets;
     const secrets = [];
+    if (this.connectionToken) secrets.push(this.connectionToken);
     for (const [key,value] of Object.entries(this.options.env || this.options.launch?.env || {})) {
       if (/token|secret|password|api.?key/i.test(key) && typeof value === 'string' && value.length > 6) secrets.push(value);
     }
@@ -172,7 +308,8 @@ class CodexAppServerClient extends EventEmitter {
       // write. Reject that unsent intention without failing the other threads.
       try { beforeWrite?.(); }
       catch (error) { error.notSent = true; reject(error); return; }
-      this.proc.stdin.write(bytes, 'utf8', error => error ? reject(error) : resolve());
+      if (this.socket) this.socket.send(bytes.trimEnd(), error => error ? reject(error) : resolve());
+      else this.proc.stdin.write(bytes, 'utf8', error => error ? reject(error) : resolve());
     }));
     this.writeTail = next.catch(error => { if (!error.notSent) this.fail(error); });
     return next;
@@ -208,7 +345,7 @@ class CodexAppServerClient extends EventEmitter {
   respond(id,result) { this.serverRequests.delete(id); return this.send({id,result}); }
   rejectRequest(id,message) { this.serverRequests.delete(id); return this.send({id,error:{code:-32601,message}}); }
   rejectOrphans() {
-    if (this.closed || [...this.pending.values()].some(p=>/^thread\/(start|resume|fork)$/.test(p.method))) return;
+    if (this.closed || this.terminalAttached || [...this.pending.values()].some(p=>/^thread\/(start|resume|fork)$/.test(p.method))) return;
     for (const [id,msg] of this.serverRequests) {
       if (msg.claimed) continue;
       const message = 'Codex 交互无法匹配受管会话：'+msg.method;
@@ -242,19 +379,28 @@ class CodexAppServerClient extends EventEmitter {
     }
     this.pending.clear();
     this.serverRequests.clear();
-    this.emit('disconnect',{message:error.message});
+    if(!this.starting)this.emit('disconnect',{message:error.message});
     // A broken pipe is unusable even if the child has not exited. Retire only
     // this owned process so a reconnect cannot leak the abandoned server.
-    this.close();
+    this.close({internal:true});
   }
-  close() {
+  close({internal=false, force=false} = {}) {
+    if(!internal)this.cancelled=true;
     const proc = this.proc;
     this.fail(new Error('Codex 连接已关闭'));
-    if (!proc || this.closeRequested) return;
-    this.closeRequested = true;
-    proc.stdin.end();
-    this.killTimer = setTimeout(() => {
+    if (!proc) return;
+    const kill = () => {
+      if (this.killTimer) { clearTimeout(this.killTimer); this.killTimer = null; }
       if (proc.exitCode != null || proc.signalCode != null) return;
+      if (this.starting) {
+        // No thread RPC has been sent before initialization completes. Retire
+        // our held child directly; Windows /t enumeration can exceed the exit
+        // barrier under load and mask the original startup error. The caller
+        // still waits for this child's actual exit before starting a fallback.
+        try { proc.kill('SIGTERM'); }
+        catch (error) { this.emit('diagnostic',{type:'cleanup-error',message:this.redactDiagnostic(error.message)}); }
+        return;
+      }
       if (process.platform === 'win32') {
         // Office／WPS 在跑时按树结束但跳过 Office 子树（AI 打开的 PowerPoint，core/office-safe-kill.js）；没在跑照旧 taskkill /T。
         void require('../core/office-safe-kill').killTreeSparingOffice(proc.pid).then(spared => {
@@ -264,17 +410,27 @@ class CodexAppServerClient extends EventEmitter {
           killer.on('error',error => this.emit('diagnostic',{type:'cleanup-error',message:error.message}));
         });
       } else proc.kill('SIGTERM');
-    },5000);
-    this.killTimer.unref?.();
+    };
+    if (this.closeRequested) {
+      if (force) kill();
+      return;
+    }
+    this.closeRequested = true;
+    this.socket?.terminate();
+    proc.stdin.end();
+    // A WS listener does not exit on stdin EOF. Retire this owned writer tree
+    // immediately so a cold handoff never waits for the retained thread lock.
+    if (force || this.activeTransport === 'ws') kill();
+    else { this.killTimer = setTimeout(kill,5000); this.killTimer.unref?.(); }
   }
   async waitForExit() {
     const p=this.proc;
-    if(!p || p.exitCode!==null || p.signalCode!==null)return;
+    if(!p || !p.pid || p.exitCode!==null || p.signalCode!==null)return;
     await new Promise((resolve,reject)=>{
       const done=()=>{clearTimeout(timer);resolve();};
-      const timer=setTimeout(()=>{p.off('exit',done);reject(new Error('原 Codex 进程尚未退出，暂不重复恢复会话'));},7000);
+      const timer=setTimeout(()=>{p.off('exit',done);reject(new Error('原 Codex 进程尚未退出，暂不重复恢复会话'));},this.options.exitTimeoutMs || 7000);
       p.once('exit',done);
     });
   }
 }
-module.exports = { CodexAppServerClient, resolveNativeCommand };
+module.exports = { CodexAppServerClient, resolveNativeCommand, websocketVersionSupported };

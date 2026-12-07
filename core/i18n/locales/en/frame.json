@@ -1189,5 +1189,8 @@
   "命令行代问": "CLI delegated query",
   "◎ 圆桌 ·": "◎ Roundtable ·",
   "◎ 圆桌 · ": "◎ Roundtable · ",
-  "新的圆桌": "New roundtable"
+  "新的圆桌": "New roundtable",
+  "权限没有切换": "Permission mode was not changed",
+  "权限没有切换": "Permission mode was not changed",
+  "这个会话没有这一档权限": "This session has no such permission mode"
 }

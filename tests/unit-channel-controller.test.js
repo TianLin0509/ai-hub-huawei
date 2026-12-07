@@ -272,7 +272,7 @@ process.on('exit', code => { if (code === 0 && !allPassed) { console.error('测�
     assert.ok(registry.supportsStructured('claude-resume') && registry.supportsStructured('deepseek-acp') && registry.supportsStructured('codeagent'));
     assert.strictEqual(registry.channelFamily('deepseek-claude'), null);
     assert.strictEqual(registry.channelFamily('deepseek-acp-resume'), 'dsh');
-    assert.strictEqual(registry.supportsStructured('codex'), false, 'HUB-H 不搬 Codex 家族');
+    assert.strictEqual(registry.supportsStructured('codex'), true, 'R3 起 HUB-H 接入 Codex app-server 结构化通道');
     assert.strictEqual(registry.supportsStructured('gemini'), false, 'HUB-H 不搬 Antigravity 家族');
     const a = registry.adapterFor('codeagent');
     assert.strictEqual(typeof a.transcriptTail, 'function');

@@ -16,7 +16,7 @@
 // Git Bash 执行、替身与 cmd /d /s /c 执行，两种 shell 下（含带空格路径、stdin、退出码 2）实测一致；
 // 不往会话 PATH 里塞启动器，是因为这份 settings.json 同事自己在终端里开的 CodeAgent 也在用，
 // 那里没有 Hub 的 PATH，裸命令名会找不到、每个事件报一次 hook 错误。
-// Codex 的 hooks.json 仍用 .ps1（它经 COMSPEC 执行时的引号处理没有实测，不在本次范围）。
+// Codex 的 hooks.json（2026-12-07 起）同样用 .cmd 入口，写法见 hookCommand 的 shell === 'cmd' 分支（core/codex-hook-integration.js）。
 // CLAUDE_HUB_HOOK_RUNNER=powershell 一键回退；=python / =electron 用于测试两条路径。
 //
 // 外壳（2026-12-04 无 Git 环境真机实测，CodeAgent 1.2615.02.05）：Claude Code 与 CodeAgent 执行 hook 都是「有 Git Bash 用 bash，
@@ -105,7 +105,20 @@ function hookRunner(env = process.env, options = {}) {
 }
 
 // scriptPath 是写进 JSON 前已把 \ 双写的路径（bash 双引号里照用）；PowerShell 单引号里反斜杠不转义，还原成单写。
+// shell === 'cmd'：Codex 的 hooks.json（不经 Git Bash）。scriptPath 是原样路径（写 JSON 时再转义）。
+// 2026-12-07 用真实 Codex 0.171 探针实测它的执行方式：把命令按引号规则拆成「程序 + 参数」直接启动，.cmd 程序再由
+// cmd.exe /c ""程序" 参数" 执行。程序这一段只能是不带引号的路径——带引号的 .cmd 路径（有没有空格都一样）、^ 转义的空格
+// 都启动失败（SessionStart Failed）；参数里带引号的路径没问题（以前的 powershell -File "…" 就是这样跑通的）。所以：
+//   - 路径没有空白：直接写 <路径> <事件>（一个 cmd.exe，最省）；
+//   - 路径有空白：写 cmd /d /c call "<路径>" <事件>，程序是 cmd，.cmd 路径作为带引号的参数（多一个 cmd.exe，仍比 powershell 快一个数量级）。
+//   - 路径没有空白、但含 ( ) , ;：直接写法、call 写法、^ 转义在真实 Codex 里都启动失败（实测），这种目录由
+//     core/codex-hook-integration.js 整条退回原来的 powershell 写法（= 不受影响，实测直接写法可用）。
+// 两种写法退出码都原样交回。
 function hookCommand(runner, scriptPath, arg) {
+  if (runner && runner.name === 'electron' && runner.shell === 'cmd') {
+    const p = String(scriptPath);
+    return /\s/.test(p) ? `cmd /d /c call "${p}" ${arg}` : `${p} ${arg}`;
+  }
   if (runner && runner.name === 'electron') {
     if (runner.shell === 'powershell') {
       const p = String(scriptPath).replace(/\\\\/g, '\\').replace(/'/g, "''");

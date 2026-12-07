@@ -20,6 +20,17 @@ const READY_WAIT_MS = 90_000; // 新建会话时最多等上游准备 90 秒（�
 const DRAIN_POLL_MS = 2_000;
 const DRAIN_MAX_MS = 10 * 60_000;
 
+// 反代进程不走外网代理（2026-12-07）：它只连内网网关和公司上游，继承的代理变量（配合 NODE_USE_ENV_PROXY）会让请求绕到外网代理。
+// 原值放进 AI_HUB_INHERITED_PROXY_ENV：反代首次签名时起的 CodeAgent 命令行照旧拿回这些变量（core/company-proxy/signer-init.mjs），行为不变。
+const PROXY_ENV_NAMES = ['HTTP_PROXY', 'http_proxy', 'HTTPS_PROXY', 'https_proxy', 'ALL_PROXY', 'all_proxy', 'NODE_USE_ENV_PROXY'];
+function stripProxyEnv(env) {
+  const kept = {};
+  for (const name of PROXY_ENV_NAMES) if (env[name] !== undefined) { kept[name] = env[name]; delete env[name]; }
+  delete env.AI_HUB_INHERITED_PROXY_ENV;
+  if (Object.keys(kept).length) env.AI_HUB_INHERITED_PROXY_ENV = JSON.stringify(kept);
+  return env;
+}
+
 function serverScript() {
   const file = path.join(__dirname, '..', 'core', 'company-proxy', 'server.mjs');
   // 打包后 ESM 模块放在 app.asar.unpacked（package.json asarUnpack），子进程直接从磁盘加载。
@@ -238,16 +249,24 @@ class CompanyProxyService {
     }
     if (process.versions.electron) env.ELECTRON_RUN_AS_NODE = '1';
     delete env.NODE_OPTIONS;
+    stripProxyEnv(env);
     this.proxy().applyNoProxy(env);
     // API 网关（部门 API key）：地址、模型表和解密后的 Key 只经环境变量交给反代进程，不写文件、不进日志。
     for (const name of ['AI_HUB_API_GATEWAY_URL', 'AI_HUB_API_GATEWAY_KEY', 'AI_HUB_API_GATEWAY_MODELS', 'AI_HUB_API_GATEWAY_MODEL',
-      'AI_HUB_API_GATEWAY_FIRST_MS', 'AI_HUB_API_GATEWAY_GROUP', 'AI_HUB_API_GATEWAY_NO_THINK', 'AI_HUB_API_GATEWAY_NATIVE']) delete env[name];
+      'AI_HUB_API_GATEWAY_FIRST_MS', 'AI_HUB_API_GATEWAY_GROUP', 'AI_HUB_API_GATEWAY_NO_THINK', 'AI_HUB_API_GATEWAY_NATIVE', 'AI_HUB_API_GATEWAY_FAST',
+      'AI_HUB_API_GATEWAY_SOURCES']) delete env[name];
     const g = this.gatewaySettings();
     // 首字时间（一键体检测的）与分组：反代据此定各模型的首包等待上限、把「分组下没有渠道」讲成人话。
-    if (g) Object.assign(env, { AI_HUB_API_GATEWAY_URL: g.baseURL, AI_HUB_API_GATEWAY_KEY: g.apiKey,
+    if (g?.baseURL) Object.assign(env, { AI_HUB_API_GATEWAY_URL: g.baseURL, AI_HUB_API_GATEWAY_KEY: g.apiKey,
       AI_HUB_API_GATEWAY_MODELS: g.models.join(','), AI_HUB_API_GATEWAY_MODEL: g.model,
       AI_HUB_API_GATEWAY_FIRST_MS: JSON.stringify(g.firstTokenMs || {}), AI_HUB_API_GATEWAY_GROUP: g.group || '',
-      AI_HUB_API_GATEWAY_NO_THINK: (g.noThinking || []).join(','), AI_HUB_API_GATEWAY_NATIVE: (g.nativeMessages || []).join(',') });
+      AI_HUB_API_GATEWAY_NO_THINK: (g.noThinking || []).join(','), AI_HUB_API_GATEWAY_NATIVE: (g.nativeMessages || []).join(','),
+      AI_HUB_API_GATEWAY_FAST: g.fastModel || '' });
+    // 其他命名 API 源（R2）：一并经环境变量交给反代（含解密后的 Key，反代读进内存后立刻从环境里删掉）。
+    const allSources = g?.sources || this.gatewaySources();
+    this._activeSourceIds = new Set(allSources.map(x => x.id));
+    const extra = allSources.filter(x => x.id !== 'default');
+    if (extra.length) env.AI_HUB_API_GATEWAY_SOURCES = JSON.stringify(extra);
     const args = [...systemCaArgs(), serverScript(), '--data-dir', this.dataDir, '--port', String(endpoint.port || 0), '--parent-pid', String(process.pid)];
     if (this.mock) args.push('--mock-upstream');
     this.setState('starting', '公司模型反代正在启动…');
@@ -372,16 +391,33 @@ class CompanyProxyService {
     }
   }
 
-  // 解密后的网关设置（没配 key 时为 null）；只在内存里交给反代进程。
+  // 解密后的网关设置（默认源没配 key 时顶层字段为空）；只在内存里交给反代进程。
+  // sources：全部配好 Key 的命名 API 源（R2，含默认源）。停用的源也交给反代：停用只是启动中心不再展示，已经开着的会话照常能答。
   gatewaySettings() {
     try {
-      const gateway = require('../core/api-gateway');
-      const view = gateway.read(this.dataDir);
-      const apiKey = view.keySet ? gateway.decryptKey(this.dataDir, this.safeStorage) : '';
-      return apiKey ? { baseURL: view.baseURL, apiKey, models: gateway.allModels(this.dataDir), model: view.model,
-        firstTokenMs: gateway.firstTokenMs(this.dataDir), group: view.group || '', noThinking: view.noThinking || [],
-        nativeMessages: gateway.nativeMessages(this.dataDir) } : null;
+      const sources = this.gatewaySources();
+      const def = sources.find(x => x.id === 'default');
+      if (!sources.length) return null;
+      return def ? { ...def, sources } : { sources };
     } catch (error) { this.logger.warn?.('[company-proxy] API gateway config unreadable: ' + error.message); return null; }
+  }
+  gatewaySources() {
+    const gateway = require('../core/api-gateway');
+    let ids = ['default'];
+    try { ids = require('../core/api-sources').ids(this.dataDir); } catch { /* 读不到 sources.json 时只有默认源 */ }
+    const out = [];
+    for (const id of ids) {
+      try {
+        const scope = gateway.scope(this.dataDir, id);
+        const view = gateway.read(scope);
+        const apiKey = view.keySet && view.baseURL ? gateway.decryptKey(scope, this.safeStorage) : '';
+        if (!apiKey) continue;
+        out.push({ id, baseURL: view.baseURL, apiKey, models: gateway.allModels(scope), model: view.model,
+          firstTokenMs: gateway.firstTokenMs(scope), group: view.group || '', noThinking: view.noThinking || [],
+          nativeMessages: gateway.nativeMessages(scope), fastModel: view.fastModel || '' });
+      } catch (error) { this.logger.warn?.(`[company-proxy] API source ${id} unreadable: ` + error.message); }
+    }
+    return out;
   }
 
   // 启动中心「刷新模型」：让反代马上重拉各账号的 CodeAgent 模型目录（5 个号顺序拉，通常几秒；单号最长 30 秒）。
@@ -402,10 +438,14 @@ class CompanyProxyService {
       // 失败（极少见：本机反代正忙到 3 秒不响应）时：换 key / 模型不重启反代，免得打断别的会话，新设置在反代下次启动时生效；
       // 删除 key 则必须立刻生效，重启反代，不让它继续用已删的 key。
       const settings = this.gatewaySettings();
-      try { await this.request('/admin/gateway', { method: 'POST', body: settings || {} }); }
-      catch (error) {
+      const nextIds = new Set((settings?.sources || []).map(x => x.id));
+      const removedAny = !!(this._activeSourceIds && [...this._activeSourceIds].some(id => !nextIds.has(id)));
+      try {
+        await this.request('/admin/gateway', { method: 'POST', body: settings || {} });
+        this._activeSourceIds = nextIds;
+      } catch (error) {
         this.logger.warn?.('[company-proxy] gateway hot update failed: ' + error.message);
-        if (!settings) await this.restart(); else gatewayStale = true;
+        if (!settings || removedAny) await this.restart(); else gatewayStale = true;
       }
     }
     const status = await this.syncWithConfig();
@@ -442,4 +482,4 @@ class CompanyProxyService {
   }
 }
 
-module.exports = { CompanyProxyService, serverScript, systemCaArgs, noticeKey, noticeKindFor, NOTICE };
+module.exports = { stripProxyEnv, CompanyProxyService, serverScript, systemCaArgs, noticeKey, noticeKindFor, NOTICE };

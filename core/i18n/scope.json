@@ -151,6 +151,9 @@
    "renderer/wait-progress.js",
    "renderer/concise-view.js",
    "renderer/notice-groups.js"
+  ],
+  "apiSources": [
+   "renderer/api-source-models.js"
   ]
  },
  "allowMissing": {
@@ -158,6 +161,7 @@
   "frame": 0,
   "launch": 0,
   "update": 0,
-  "session": 0
+  "session": 0,
+  "apiSources": 0
  }
 }

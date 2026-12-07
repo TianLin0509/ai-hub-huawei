@@ -38,7 +38,7 @@ function structuredPrimaryForm(config) {
 // 新建会话的准入（路由、冷却等）通过。开关关着的家不加载适配器（全关零影响）。
 function structuredLaunchReady(registry, switches, config) {
   const ready = {};
-  for (const [family, kind] of [['claude', 'claude'], ['codeagent', 'codeagent'], ['dsh', 'deepseek-acp']]) {
+  for (const [family, kind] of [['claude', 'claude'], ['codeagent', 'codeagent'], ['dsh', 'deepseek-acp'], ['codex', 'codex']]) {
     let ok = false;
     if (switches[family] === true && registry.STRUCTURED_AVAILABLE[family] === true) {
       try {
@@ -464,7 +464,12 @@ function buildConfigJsonUpdate(existing, newConfig) {
         const base = existing.runtime && typeof existing.runtime === 'object' && !Array.isArray(existing.runtime) ? existing.runtime : {};
         const submitted = newConfig.structuredPrimaryByKind && typeof newConfig.structuredPrimaryByKind === 'object' ? newConfig.structuredPrimaryByKind : {};
         const picked = Object.fromEntries(registry.FAMILIES.filter(f => Object.prototype.hasOwnProperty.call(submitted, f)).map(f => [f, submitted[f] === true]));
-        return { ...base, structuredPrimaryByKind: { ...registry.normalizeStructuredSwitches(base.structuredPrimaryByKind), ...picked } };
+        // 只写这次提交的几家：没提交、也没存过的家继续跟随 STRUCTURED_DEFAULTS（手动关掉的 false 原样保留）。
+        // 只改与当前生效值不同的家（用户这次真正改动的），并记下默认值版本；旧版冻结的整表不带进来。
+        const saved = registry.savedStructuredSwitches(base.structuredPrimaryByKind);
+        const effective = registry.normalizeStructuredSwitches(base.structuredPrimaryByKind);
+        const changed = Object.fromEntries(Object.entries(picked).filter(([f, v]) => effective[f] !== v || typeof saved[f] === 'boolean'));
+        return { ...base, structuredPrimaryByKind: { ...saved, ...changed, defaultsRev: registry.STRUCTURED_DEFAULTS_REV } };
       })(),
     } : {}),
     ...(H('teamAutoApproveLeads') ? {
@@ -583,6 +588,9 @@ function registerConfigIpc(ipcMain, deps) {
       changed: () => backendsChanged({}),
     });
     ipcMain.handle('company-api:get', () => {
+      // 老用户升级后不进设置页、直接开启动中心：也要先把老配置合成成命名 API 源（R2），启动中心才看得到它们。
+      try { require('../../core/api-sources').migrate(require('../../core/data-dir').getHubDataDir(), { config: readConfigJsonForUpdate(), safeStorage: require('electron').safeStorage }); }
+      catch { /* 合成失败不挡启动中心 */ }
       const raw = readConfigJsonForUpdate();
       const files = [raw.acp?.nodePath, raw.acp?.providers?.['deepseek-acp']?.entryPath];
       const dshRuntimeInstalled = files.every(file => {
@@ -640,8 +648,22 @@ function registerConfigIpc(ipcMain, deps) {
     const gateway = require('../../core/api-gateway');
     const gatewayDir = () => require('../../core/data-dir').getHubDataDir();
     const safe = () => require('electron').safeStorage;
+    // 多个命名 API 源（R2，core/api-sources.js）：第一次用到时从老的 gateway.json 与各工具的自有接口无损合成一次。
+    const apiSources = require('../../core/api-sources');
+    const migrateSources = () => { try { apiSources.migrate(gatewayDir(), { config: readConfigJsonForUpdate(), safeStorage: safe() }); } catch { /* 合成失败不挡设置页，照常只显示默认源 */ } };
+    // 源 id 不合法直接报错（core/api-gateway.js scope），不悄悄改去默认源。
+    const sourceScope = id => gateway.scope(gatewayDir(), id == null || id === '' ? apiSources.DEFAULT_ID : String(id));
+    const sourcesView = () => { try { return apiSources.list(gatewayDir()); } catch { return []; } };
     const gatewayPayload = () => ({ gateway: companyApi.gatewayView(), proxyGateway: proxyStatus()?.gateway || null, providers: companyApi.settings(readConfigJsonForUpdate()),
-      health: gateway.healthView(gatewayDir()), catalog: gateway.catalogSummary(gatewayDir()) });
+      health: gateway.healthView(gatewayDir()), catalog: gateway.catalogSummary(gatewayDir()), sources: sourcesView() });
+    // 某个源的详情（设置页右侧勾选面板用）：全部对话模型带体检结果、被隐藏的非对话模型、勾选。
+    const sourcePayload = id => {
+      let scope;
+      try { scope = sourceScope(id); } catch { return { source: null, choices: [], health: null, catalog: null, sources: sourcesView() }; }
+      const source = apiSources.get(gatewayDir(), gateway.sourceIdOf(scope));
+      return { source, choices: source ? gateway.modelChoices(scope, { all: true }) : [], health: source ? gateway.healthView(scope) : null,
+        catalog: source ? gateway.catalogSummary(scope) : null, sources: sourcesView() };
+    };
     // 把指定的工具切到「API 网关」线路（首次使用时三种一起切，之后在设置里逐个改）。
     const routeKindsToGateway = (kinds, model) => {
       let raw = readConfigJsonForUpdate();
@@ -654,40 +676,50 @@ function registerConfigIpc(ipcMain, deps) {
       if (switched.length) { saveConfig(raw); clearSessionManagerConfigCache(); backendsChanged({ kinds: switched }); }
       return switched;
     };
-    ipcMain.handle('api-gateway:get', () => ({ ok: true, ...gatewayPayload() }));
+    ipcMain.handle('api-gateway:get', () => { migrateSources(); return { ok: true, ...gatewayPayload() }; });
     // 「检测到你在别的工具里用过 API 网关 key」：只回来源和打码样子，key 留在主进程（core/api-gateway-detect.js）。
     const detector = require('../../core/api-gateway-detect');
     ipcMain.handle('api-gateway:detect', () => {
       try { return { ok: true, found: detector.detect(gateway.read(gatewayDir()).baseURL) }; }
       catch (error) { return { ok: false, found: [], error: error.message }; }
     });
-    // 一键体检：逐个对话模型流式试跑一句，每测完一个推一次进度。同一时间只跑一轮，重复点直接等这一轮的结果。
-    // 跑完把首字时间交给反代，首包等待上限随之自适应。开箱即用：新填的 key 保存成功后在后台自动跑一次（不管从哪个入口保存）。
-    let healthRun = null;
-    const startHealthcheck = () => {
-      if (healthRun) return healthRun;
-      healthRun = (async () => {
+    // 测速（一键体检）：逐个模型流式试跑一句，每测完一个推一次进度。同一个源同一时间只跑一轮，重复点直接等这一轮的结果。
+    // 跑完把首字时间交给反代，首包等待上限随之自适应。
+    // R2：只在用户点按钮时跑，且默认只测这个源已勾选的模型；保存 key、打开设置页都不再自动全量体检（对几十个模型连发请求会触发限流）。
+    const healthRuns = new Map();
+    const startHealthcheck = (sourceId = apiSources.DEFAULT_ID, { all = false, models } = {}) => {
+      let scope;
+      try { scope = sourceScope(sourceId); } catch (error) { return Promise.resolve({ ok: false, error: error.message, sources: sourcesView() }); }
+      const id = gateway.sourceIdOf(scope);
+      if (healthRuns.has(id)) return healthRuns.get(id);
+      const run = (async () => {
         try {
-          const r = await gateway.healthcheck(gatewayDir(), { safeStorage: safe(), onProgress: row => sendToRenderer('api-gateway:health-progress', row) });
+          const r = await gateway.healthcheck(scope, { safeStorage: safe(), all, models, onProgress: row => sendToRenderer('api-gateway:health-progress', { ...row, sourceId: id }) });
           if (r.ok && companyProxyService) await companyProxyService.applyGatewayChange().catch(() => {});
           const { health, choices, catalog, ...rest } = r;
-          return { ...rest, ...gatewayPayload() };
+          return id === apiSources.DEFAULT_ID ? { ...rest, ...gatewayPayload() } : { ...rest, ...sourcePayload(id) };
         } catch (error) { return { ok: false, error: error.message, ...gatewayPayload() }; }
-        finally { healthRun = null; require('../../core/feature-agent-choice').bumpBackends(); sendToRenderer('api-gateway:health-done', {}); }
+        finally { healthRuns.delete(id); require('../../core/feature-agent-choice').bumpBackends(); sendToRenderer('api-gateway:health-done', { sourceId: id }); }
       })();
-      return healthRun;
+      healthRuns.set(id, run);
+      return run;
     };
     const saveGateway = async (request, apiKey) => {
       try {
+        // 地址改了却没重新粘贴 Key：已保存的 Key 只发往原地址（和其他 API 源同一条规则）。
+        const before = gateway.read(gatewayDir());
+        if (!apiKey && before.keySet && request.baseURL && gateway.normalizeBaseUrl(request.baseURL) !== before.baseURL) {
+          return { ok: false, code: 'key_needed', error: '网关地址改了：已保存的 key 只会发往原来的地址，请重新粘贴 key 再保存。', ...gatewayPayload() };
+        }
         const result = await gateway.save(gatewayDir(), { baseURL: request.baseURL, apiKey, model: request.model }, { safeStorage: safe() });
         if (!result.ok) return { ok: false, code: result.code, error: result.message, ...gatewayPayload() };
         const kinds = Array.isArray(request.useFor) ? request.useFor.filter(k => companyApi.KINDS.includes(k)) : [];
         const switched = kinds.length ? routeKindsToGateway(kinds, result.model) : [];
         if (companyProxyService) await companyProxyService.applyGatewayChange().catch(() => {});
-        if (apiKey) void startHealthcheck();
+        // 不再在保存后自动全量体检（R2）：只拉了模型表和公开目录；要测速由用户点「测速已勾选模型」。
         // 网关模型表变了，启动中心等处要跟着刷新（审查 P2：useFor 为空时 routeKindsToGateway 不会广播）。
         if (!switched.length) backendsChanged({});
-        return { ok: true, switched, healthRunning: !!healthRun, ...gatewayPayload() };
+        return { ok: true, switched, healthRunning: healthRuns.has(apiSources.DEFAULT_ID), ...gatewayPayload() };
       } catch (error) { return { ok: false, error: error.message, ...gatewayPayload() }; }
     };
     ipcMain.handle('api-gateway:save', (_event, request = {}) => saveGateway(request, request.apiKey));
@@ -742,7 +774,7 @@ function registerConfigIpc(ipcMain, deps) {
       }
       catch (error) { return { ok: false, error: error.message, ...gatewayPayload() }; }
     });
-    ipcMain.handle('api-gateway:healthcheck', () => startHealthcheck());
+    ipcMain.handle('api-gateway:healthcheck', (_event, request = {}) => startHealthcheck(apiSources.DEFAULT_ID, { all: request?.all === true }));
     // 能力表里「关闭思考 / 恢复思考」：按模型存，立即热更新给反代（新请求生效，在途的不受影响）。
     ipcMain.handle('api-gateway:set-thinking', async (_event, request = {}) => {
       try {
@@ -751,6 +783,79 @@ function registerConfigIpc(ipcMain, deps) {
         return { ok: true, ...gatewayPayload() };
       } catch (error) { return { ok: false, error: error.message, ...gatewayPayload() }; }
     });
+    // ---------- 多个命名 API 源（R2） ----------
+    // 源有变化（加、删、启停、勾选、快模型）：热更新给反代（不重启、不打断在途会话），启动中心跟着刷新。
+    const sourcesChanged = async () => {
+      if (companyProxyService) await companyProxyService.applyGatewayChange().catch(() => {});
+      backendsChanged({});
+    };
+    const guard = fn => async (_event, request = {}) => {
+      try { return await fn(request || {}); }
+      catch (error) { return { ok: false, error: error.message, ...sourcePayload(request?.sourceId) }; }
+    };
+    ipcMain.handle('api-sources:list', guard(async () => { migrateSources(); return { ok: true, sources: sourcesView(), proxyGateway: proxyStatus()?.gateway || null }; }));
+    ipcMain.handle('api-sources:get', guard(async request => ({ ok: true, ...sourcePayload(request.sourceId) })));
+    ipcMain.handle('api-sources:add', guard(async request => {
+      migrateSources();
+      const r = await apiSources.add(gatewayDir(), { label: request.label, baseURL: request.baseURL, apiKey: request.apiKey, model: request.model }, { safeStorage: safe() });
+      if (!r.ok) return { ok: false, code: r.code, error: r.message, sources: sourcesView() };
+      await sourcesChanged();
+      return { ok: true, sourceId: r.id, ...sourcePayload(r.id) };
+    }));
+    // 改名、换地址或 Key（Key 留空沿用原来的）：先验证再存；地址变了必须重新粘贴 Key（已存的 Key 只发往原地址）。
+    ipcMain.handle('api-sources:save', guard(async request => {
+      const scope = sourceScope(request.sourceId);
+      const before = gateway.read(scope);
+      if (!request.apiKey && request.baseURL && gateway.normalizeBaseUrl(request.baseURL) !== before.baseURL) {
+        return { ok: false, code: 'key_needed', error: '接口地址改了：已保存的 Key 只会发往原来的地址，请重新粘贴 Key 再保存。', ...sourcePayload(request.sourceId) };
+      }
+      const r = await gateway.save(scope, { baseURL: request.baseURL || before.baseURL, apiKey: request.apiKey, model: request.model, label: request.label }, { safeStorage: safe() });
+      if (!r.ok) return { ok: false, code: r.code, error: r.message, ...sourcePayload(request.sourceId) };
+      await sourcesChanged();
+      return { ok: true, ...sourcePayload(request.sourceId) };
+    }));
+    ipcMain.handle('api-sources:update', guard(async request => {
+      apiSources.update(gatewayDir(), request.sourceId, { label: request.label, enabled: request.enabled, supportsAnthropic: request.supportsAnthropic });
+      await sourcesChanged();
+      return { ok: true, ...sourcePayload(request.sourceId) };
+    }));
+    ipcMain.handle('api-sources:remove', guard(async request => {
+      apiSources.remove(gatewayDir(), request.sourceId);
+      await sourcesChanged();
+      return { ok: true, sources: sourcesView() };
+    }));
+    ipcMain.handle('api-sources:set-enabled-models', guard(async request => {
+      gateway.setEnabledModels(sourceScope(request.sourceId), Array.isArray(request.models) ? request.models : []);
+      await sourcesChanged();
+      return { ok: true, ...sourcePayload(request.sourceId) };
+    }));
+    ipcMain.handle('api-sources:set-fast-model', guard(async request => {
+      gateway.setFastModel(sourceScope(request.sourceId), request.model || '');
+      await sourcesChanged();
+      return { ok: true, ...sourcePayload(request.sourceId) };
+    }));
+    ipcMain.handle('api-sources:set-default-model', guard(async request => {
+      gateway.setModel(sourceScope(request.sourceId), String(request.model || ''));
+      await sourcesChanged();
+      return { ok: true, ...sourcePayload(request.sourceId) };
+    }));
+    // 手填模型：先试跑一句测通才记下，记下即视同已勾选。
+    ipcMain.handle('api-sources:add-model', guard(async request => {
+      const r = await gateway.addCustomModel(sourceScope(request.sourceId), request.model, { safeStorage: safe() });
+      if (!r.ok) return { ok: false, code: r.code, error: r.message, actions: r.actions || [], ...sourcePayload(request.sourceId) };
+      await sourcesChanged();
+      return { ok: true, model: r.model, already: !!r.already, firstMs: r.firstMs || null, ...sourcePayload(request.sourceId) };
+    }));
+    // 重新拉模型表（只拉 /models 与公开目录，不跑体检）。
+    ipcMain.handle('api-sources:refresh', guard(async request => {
+      const scope = sourceScope(request.sourceId);
+      const r = await gateway.save(scope, { baseURL: gateway.read(scope).baseURL }, { safeStorage: safe() });
+      if (!r.ok) return { ok: false, code: r.code, error: r.message, ...sourcePayload(request.sourceId) };
+      await sourcesChanged();
+      return { ok: true, ...sourcePayload(request.sourceId) };
+    }));
+    // 测速：默认只测这个源已勾选的模型；models 给了就只测这几个，all=true 测全部对话模型。
+    ipcMain.handle('api-sources:healthcheck', (_event, request = {}) => startHealthcheck(request?.sourceId, { all: request?.all === true, models: request?.models }));
     ipcMain.handle('api-gateway:clear', async () => {
       gateway.clear(gatewayDir());
       if (companyProxyService) await companyProxyService.applyGatewayChange().catch(() => {});
@@ -998,6 +1103,7 @@ function registerConfigIpc(ipcMain, deps) {
     }
   });
 
+  // 设置「高级」页与启动中心「运行方式」：某家开或关（payload = {family: 'claude'|'codeagent'|'dsh'|'codex', enabled: boolean}）。
   ipcMain.handle('session:set-structured-primary', (_e, payload = {}) => {
     try {
       const hubConfig = require('../../core/hub-config');

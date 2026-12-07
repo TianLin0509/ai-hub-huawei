@@ -11,8 +11,8 @@ const okPid = pid => Number.isSafeInteger(pid) && pid > 0 && pid !== process.pid
 // 出生时间与「首次看到」时刻比较的容差（系统时钟取整）。
 const BIRTH_SLACK_MS = 500;
 // 已接好主进程接线的家族：只有它们能「新建」进结构化（手改配置打开别家开关也不进未接线路径）。
-// 按记录恢复的结构化会话不受此限。CodeAgent / DSH 接线完成时由各自任务加入。
-const WIRED_FAMILIES = new Set(['claude']);
+// 按记录恢复的结构化会话不受此限。CodeAgent 接线完成时由它的任务加入。
+const WIRED_FAMILIES = new Set(['claude', 'dsh', 'codex']);
 const getConfigSafe = () => { try { return require('./hub-config').getConfig() || {}; } catch { return {}; } };
 
 /** 对外视图：写入方在终端时呈现为终端会话（内部 info 不改，见 session-channel-host followChannelMeta 的说明）。 */
@@ -82,7 +82,7 @@ const methods = {
     try {
       const keys = require('./session-open-ownership').nativeKeys(String(kind || '').replace(/-resume$/, ''), {
         resumeCCSessionId: info.ccSessionId || undefined, codexSid: info.codexSid || undefined,
-        codexSessionsRoot: info.codexSessionsRoot || undefined,
+        codexSessionsRoot: info.codexSessionsRoot || undefined, acpSid: info.acpSid || undefined,
       }, { ...process.env, ...(info.claudeConfigDir ? { CLAUDE_CONFIG_DIR: info.claudeConfigDir } : {}) });
       if (keys[0]) return keys[0];
     } catch { /* 键算不出时退到 hub:<id> */ }
@@ -357,7 +357,8 @@ const methods = {
     let exitedCleanly = false;
     const exited = new Promise(resolve => { s.channelSwitch = { at: Date.now(), resolve: () => { exitedCleanly = true; resolve(); } }; });
     s.outputDelivery?.flush?.();
-    if (s.confirmedExit) this._detachForChannel(sessionId, s);
+    // DSH 适配器已自己 closeStrict()+kill() 的托管句柄：不再按进程结束（它的 pid 是共享宿主），直接移交。
+    if (s.confirmedExit || (s.pty?.managedByChannel === true && (s.pty.closed || s.pty.killing))) this._detachForChannel(sessionId, s);
     else {
       try { this._terminatePty(s); }
       catch (error) { delete s.channelSwitch; throw Object.assign(new Error('停止原通道失败：' + error.message), { code: 'channel-stop-failed' }); }
@@ -398,6 +399,16 @@ const methods = {
     if (stuck.length) throw Object.assign(new Error(`原通道进程 ${stuck.join('、')} 未在 ${Math.round(timeoutMs / 1000)} 秒内退出`), { code: 'channel-stop-timeout' });
     if (!s.channelDetached) this._detachForChannel(sessionId, s);
     return true;
+  },
+
+  // 用户关会话 / 休眠（closeRequestedAt、suspendRequestedAt）不算；控制器不认识的会话不算。
+  _channelHandoffExit(sessionId, entry, handle) {
+    if (!entry || entry.closeRequestedAt || entry.suspendRequestedAt || handle?.managedByChannel !== true) return false;
+    const controller = this._channelController;
+    if (!controller?.has(sessionId)) return false;
+    let st = null;
+    try { st = controller.getState(sessionId); } catch { return false; }
+    return !!st && (st.phase === 'handing-off' || !!st.forcing || !!st.restarting || handle.channelHandoffStop === true);
   },
 
   _detachForChannel(sessionId, entry, exitInfo = null) {

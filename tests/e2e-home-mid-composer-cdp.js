@@ -90,8 +90,8 @@ async function run() {
     await wait(`(()=>{const b=document.querySelector('#terminal-panel .floating-input-box');return b&&b.offsetParent!==null})()`, 'composer visible');
     await sleep(1500);
 
-    // 工具条右侧只留发送 / 停止：语音、整理 Prompt 及其 Agent 入口、收起、展开大输入框都不挂。
-    const REMOVED = ['.voice-mic', '.prompt-polish-tools', '.fa-entry', '.composer-collapse', '.composer-expand-editor'];
+    // 工具条右侧只留发送 / 停止：语音、整理 Prompt 及其 Agent 入口、展开大输入框都不挂（收起 12-07 恢复）。
+    const REMOVED = ['.voice-mic', '.prompt-polish-tools', '.fa-entry', '.composer-expand-editor'];
     const removedPresent = () => c.eval(`${JSON.stringify(REMOVED)}.filter(s=>document.querySelector('#terminal-panel .floating-input-bar '+s))`);
     const leftover = await removedPresent();
     check('会话输入框不再挂语音、整理、Agent 入口、收起、展开：' + leftover.join(','), leftover.length === 0);

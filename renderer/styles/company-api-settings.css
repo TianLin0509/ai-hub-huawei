@@ -76,3 +76,38 @@
 /* 测试连接的修复按钮（改用 API 网关接入 / 改用 chat 协议）放在底栏左侧，原因写在状态行 */
 #company-api-dialog [data-api-form] footer [data-own-fix]{margin-right:auto}
 #company-api-dialog [data-api-form] footer:has([data-own-fix]) button{white-space:nowrap;padding-inline:12px}
+/* Named API sources (R2): source bar, sub tabs and the model picker. One screen at 1440 wide: the list pages instead of scrolling. */
+.company-api-dialog .api-src-head{display:flex;flex-direction:column;gap:var(--hw-sp-2,8px);margin:0 0 var(--hw-sp-3,12px)}
+.company-api-dialog .api-src-bar{display:flex;flex-wrap:wrap;gap:var(--hw-sp-2,8px);align-items:center}
+.company-api-dialog .api-src-chip{display:flex;align-items:center;gap:4px;padding:2px 8px 2px 2px;border:1px solid var(--hw-line,rgba(24,36,49,.08));border-radius:var(--hw-r-pill,999px);background:var(--hw-surface-2,#f7f8fa)}
+.company-api-dialog .api-src-chip[aria-current=true]{border-color:var(--hw-brand,#0a59f7);background:var(--hw-brand-soft,#e7effe)}
+.company-api-dialog .api-src-pick{display:flex;align-items:center;gap:6px;border:0;background:transparent;padding:6px 10px}
+.company-api-dialog .api-src-pick small{color:var(--hw-text-3,#7a838c);font-size:var(--hw-fs-12,12px)}
+.company-api-dialog .api-src-dot{width:8px;height:8px;border-radius:50%;background:var(--hw-text-3,#7a838c);display:inline-block}
+.company-api-dialog .api-src-dot[data-state=on]{background:var(--status-success)}
+.company-api-dialog .api-src-dot[data-state=nokey]{background:var(--hw-amber,#e8780c)}
+.company-api-dialog .api-src-switch{display:flex;align-items:center;gap:4px;margin:0;font-size:var(--hw-fs-12,12px);color:var(--hw-text-2,#58626d)}
+.company-api-dialog .api-src-switch input,.company-api-dialog .api-src-list input[type=checkbox]{display:inline-block;width:auto;height:auto;margin:0}
+.company-api-dialog .api-src-add[aria-pressed=true]{background:var(--hw-brand-soft,#e7effe);color:var(--hw-brand,#0a59f7)}
+.company-api-dialog .api-src-tabs{display:flex;gap:var(--hw-sp-2,8px)}
+.company-api-dialog .api-src-tabs [aria-selected=true]{background:var(--hw-brand-soft,#e7effe);color:var(--hw-brand,#0a59f7);border-color:var(--hw-brand,#0a59f7)}
+.company-api-dialog .api-src-add-form,.company-api-dialog .api-src-connect{max-width:560px}
+.company-api-dialog .api-src-add-form label,.company-api-dialog .api-src-connect label{margin:var(--hw-sp-3,12px) 0}
+.company-api-dialog .api-src-tools{display:flex;flex-wrap:wrap;gap:var(--hw-sp-2,8px);align-items:center}
+.company-api-dialog .api-src-tools input[type=search]{flex:1 1 220px;width:auto;margin:0;height:38px}
+.company-api-dialog .api-src-count{margin:var(--hw-sp-2,8px) 0;font-size:var(--hw-fs-12,12px)}
+.company-api-dialog .api-src-list{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px var(--hw-sp-3,12px)}
+.company-api-dialog .api-src-list label{display:flex;align-items:center;gap:6px;margin:0;padding:4px 6px;border-radius:var(--hw-r-sm,10px)}
+.company-api-dialog .api-src-list label:hover{background:var(--hw-surface-2,#f7f8fa)}
+.company-api-dialog .api-src-model{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.company-api-dialog .api-src-tag{font-size:11px;color:var(--hw-text-3,#7a838c);white-space:nowrap}
+.company-api-dialog .api-src-tag[data-state=ok]{color:var(--status-success)}
+.company-api-dialog .api-src-tag[data-state=failed]{color:var(--status-danger)}
+.company-api-dialog .api-src-tag[data-state=hidden]{color:var(--hw-amber,#e8780c)}
+.company-api-dialog .api-src-pager{display:flex;justify-content:center;align-items:center;gap:var(--hw-sp-3,12px);margin:var(--hw-sp-2,8px) 0}
+.company-api-dialog .api-src-foot{display:flex;flex-wrap:wrap;align-items:flex-end;gap:var(--hw-sp-3,12px);margin-top:var(--hw-sp-3,12px)}
+.company-api-dialog .api-src-fast{margin:0;flex:0 1 280px}
+.company-api-dialog .api-src-fast select{height:38px}
+.company-api-dialog .api-src-custom{display:flex;gap:var(--hw-sp-2,8px);flex:1 1 260px}
+.company-api-dialog .api-src-custom input{margin:0;height:38px}
+.company-api-dialog .api-src-custom button,.company-api-dialog .api-src-foot button{white-space:nowrap;flex-shrink:0}

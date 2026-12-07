@@ -925,6 +925,12 @@ async function sendToPtyImpl(sid, prompt, kind, options = {}) {
     // engine's own output so the composer can show the result.
     const literal = options.literal === true && !!sessionManager.isChannelManaged?.(sid);
     if (String(prompt).trimStart().startsWith('/') && !(options.attachments || []).length && !literal) {
+      // 「/plan off」会把结构化 Claude 切回默认档：受约束会话（组队成员、群聊、来访、专用会话）不许经命令放宽权限，
+      // 与输入框「权限」选择框同一套判断（core/session-permission-switch.js）。「/plan」是收紧，照常放行。
+      if (/^\/plan\s+off\s*$/i.test(String(prompt).trim())) {
+        const guard = require('./session-permission-switch').guardReason(session, { isMember: s => require('./workspace-guard').isMember(s, sid) });
+        if (guard) throw Object.assign(new Error(guard), { notSent: true });
+      }
       return nativeClaude.slash(prompt, options);
     }
     const { claudeNativeReceipt } = require('./claude-native-binding');

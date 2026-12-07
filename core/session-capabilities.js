@@ -99,8 +99,8 @@ function sessionModelId(session) {
     }
     // 公司模型（经本机反代）的 Codex 会话用 GLM / DeepSeek：按 GPT 目录归一会被换成默认 GPT，分支就换了模型。
     // API 网关会话（2026-11-19）：模型名按网关模型表，不换成公司模型。
-    if (session.companyUpstream === 'gateway' || /[\\/]codex-api-gateway[\\/]sessions[\\/]?$/.test(session.codexSessionsRoot || '')) {
-      return require('./company-model-proxy').launchModel(candidate, { gateway: true, dataDir: require('./data-dir').getHubDataDir() });
+    if (session.companyUpstream === 'gateway' || /[\\/]codex-api-gateway(?:-[a-z0-9_]{1,24})?[\\/]sessions[\\/]?$/.test(session.codexSessionsRoot || '')) {
+      return require('./company-model-proxy').launchModel(candidate, { gateway: true, dataDir: require('./data-dir').getHubDataDir(), gatewayId: session.companyGatewayId || '' });
     }
     if (session.companyRoute === 'proxy' || /[\\/]codex-company-proxy[\\/]sessions[\\/]?$/.test(session.codexSessionsRoot || '')) {
       return require('./company-model-proxy').launchModel(candidate);
@@ -189,13 +189,17 @@ function buildSessionResumeMeta(session, overrides = {}) {
     } : {}),
     ...require('./channel/persist-fields').persistChannelFields(session),
     ...(session.channelPrimary === 'structured' && session.cardScope ? { cardScope: session.cardScope } : {}),
+    ...require('./dsh-scope').sanitizeDshStructuredFields(session),
     transcriptPath: session.transcriptPath || null,
     meetingId: session.meetingId || null,
     completionNotificationEnabled: session.completionNotificationEnabled === true,
     lastMessageTime: session.lastMessageTime,
     lastOutputPreview: session.lastOutputPreview || '',
     model: sessionModelId(session),
-    ...(session.companyRoute === 'local' ? { companyRoute: 'local' } : {}),
+    // 线路元数据（R2 / R3）：卡片 ⇄ 终端冷接走内存里的这份 meta，命名 API 源的网关 id 不能丢。
+    ...(['proxy', 'api', 'local'].includes(session.companyRoute) ? { companyRoute: session.companyRoute } : {}),
+    ...(session.companyRoute === 'proxy' && session.companyUpstream === 'gateway'
+      ? { companyUpstream: 'gateway', ...(session.companyGatewayId ? { companyGatewayId: session.companyGatewayId } : {}) } : {}),
     ...require('./cli-api-profiles').metadata(session),
     ...(/^codeagent(?:-resume)?$/.test(session.kind) ? { codeagentModelPick: session.codeagentModelPick === true } : {}),
     ...(session.codeagentForkSourceSessionId ? { codeagentForkSourceSessionId: session.codeagentForkSourceSessionId } : {}),

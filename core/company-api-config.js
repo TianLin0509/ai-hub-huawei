@@ -88,12 +88,26 @@ function ownSource(raw, kind) {
   const o = p.backend === 'proxy' ? ownStash(raw, kind) || {} : p;
   return { backend: (o.baseURL || o.apiKey || o.model) ? 'api' : 'local', model: o.model || '', ...(o.modelList?.length > 1 ? { models: o.modelList } : {}) };
 }
+// 已启用、配好 Key 的非默认 API 源（R2，core/api-sources.js）：每个源的勾选模型（含手填测通的），带体检结论。
+// 从 Claude 自有接口迁来的纯 Anthropic 源只给 Claude 出卡，避免在 Codex / DSH 上启动后首句 404。
+function apiSourceCards(kind = '') {
+  try {
+    const dir = dataDir(), store = gatewayStore();
+    return require('./api-sources').enabledSources(dir).filter(s => s.id !== 'default' && (!s.anthropicOnly || !kind || kind === 'claude')).map(s => {
+      const scope = store.scope(dir, s.id);
+      const choices = [...store.modelChoices(scope), ...(s.customModels || []).map(id => ({ id, label: id, note: '手填 · 已测通' }))];
+      return { id: s.id, label: s.label, models: choices.map(c => ({ id: c.id, label: c.label, note: c.note, ...(c.ok === false ? { ok: false } : {}) })) };
+    }).filter(s => s.models.length);
+  } catch { return []; }
+}
 // 网关的界面视图（不含 Key）：各工具共用一份地址、Key 和模型表。
 function gatewayView() {
   // 手填测通的模型（11-24 起可加）也进可选表，启动中心和设置里都能选到（R45，11-23 反馈「只会检测搜索到的，不能完全自定义」）。
   try {
     const dir = dataDir(), view = gatewayStore().read(dir);
-    return { ...view, choices: [...gatewayStore().modelChoices(dir), ...(view.customModels || []).map(id => ({ id, label: id, note: '手填 · 已测通' }))] };
+    const raw = gatewayStore().readRaw(dir);
+    return { ...view, ...(raw.label ? { label: String(raw.label) } : {}), enabled: raw.enabled !== false,
+      choices: [...gatewayStore().modelChoices(dir), ...(view.customModels || []).map(id => ({ id, label: id, note: '手填 · 已测通' }))] };
   }
   catch { return { baseURL: gatewayStore().DEFAULT_BASE_URL, keySet: false, models: [], model: gatewayStore().PREFERRED_MODEL, choices: [] }; }
 }
@@ -105,8 +119,11 @@ function settings(raw = {}) {
     const own = p.backend === 'proxy' ? ownStash(raw, kind) : p;
     const common = { ...(own?.apiKeyNeedsInput ? { apiKeyNeedsInput: true,
       ownConnection: { baseURL: own.baseURL, model: own.model, wireApi: own.wireApi, apiKeyNeedsInput: true, ...(own.modelList?.length > 1 ? { ownModels: own.modelList } : {}) } } : {}), companyModels: proxyModels().MODELS.map(m => ({ ...m })), own: ownSource(raw, kind),
-      // 网关配好了才带：启动中心据此显示「API 网关」模型卡（2026-11-19）。
-      ...(gw.keySet ? { gatewayModels: gw.choices.map(c => ({ id: c.id, label: c.label, note: c.note })) } : {}),
+      // 网关配好了才带：启动中心据此显示「API 网关」模型卡（2026-11-19）。R2：只带勾选展示的模型；默认源停用时不带。
+      ...(gw.keySet && gw.enabled !== false ? { gatewayModels: gw.choices.map(c => ({ id: c.id, label: c.label, note: c.note, ...(c.ok === false ? { ok: false } : {}) })),
+        ...(gw.label ? { gatewayLabel: gw.label } : {}) } : {}),
+      // 其他已启用的命名 API 源（R2）：启动中心和默认源并排各出一组模型卡。
+      ...(() => { const extra = apiSourceCards(kind); return extra.length ? { apiSources: extra } : {}; })(),
       ...(raw.providers?.[kind]?.api_profiles?.length ? { apiProfiles: require('./cli-api-profiles').publicProfiles(raw, kind),
         selectedProfileId: raw.providers[kind].selected_api_profile || '' } : {}),
       companyDefault: isCompany() && !raw.providers?.[kind]?.backend && !sessions.some(session => baseKind(session.kind) === kind) };
@@ -211,6 +228,8 @@ function applyCompanyConfig(config, raw) {
     config[kind + 'ApiKeyNeedsInput'] = !!p.apiKeyNeedsInput;
     config[kind + 'ApiBaseUrl'] = p.baseURL || '';
     config[kind + 'ApiModel'] = p.model || '';
+    // 自有接口填的多个模型（Codex 写进模型目录，卡片里可切换）。
+    if (kind === 'codex') config.codexApiModels = Array.isArray(p.modelList) ? p.modelList : [];
     config[kind + 'SubscriptionProfiles'] = [];
   }
   config.codexApiWireApi = connection(raw, 'codex').wireApi || 'responses';
@@ -241,6 +260,14 @@ function assertLaunchConfigured(kind, config, opts = {}) {
   }
   kind = baseKind(kind);
   if (!isCompany() || !KINDS.includes(kind)) return;
+  // 点名了某个 API 源的会话（R2）：不看全局接入方式，只看这个源有没有 Key。
+  const apiSource = require('./api-source-route').sessionSource(kind, opts || {}, true);
+  if (apiSource) {
+    let ready = false;
+    try { ready = gatewayStore().configured(gatewayStore().scope(dataDir(), apiSource.gatewayId)); } catch { ready = false; }
+    if (!ready) throw Object.assign(new Error('这个会话用的 API 源已被删除或还没保存 Key：请到「设置 → 自有 API → API 网关」重新添加或补填 Key，或换一个源新建会话。'), { code: 'API_SOURCE_KEY_MISSING', notSent: true });
+    return;
+  }
   const gatewayReady = () => { if (!gatewayStore().configured(dataDir())) throw new Error('API 网关还没配置好：请到「设置 → 自有 API → API 网关」粘贴 key 并保存。'); };
   if (kind === 'deepseek-acp') {
     if (config.dshBackend === 'proxy') { if (config.dshUpstream === 'gateway') gatewayReady(); return; }

@@ -23,6 +23,7 @@ import { join, dirname } from 'node:path';
 import { homedir, userInfo } from 'node:os';
 import { randomBytes } from 'node:crypto';
 import { retainNativeRuntime } from './native-signer.mjs';
+import { restoreInheritedProxyEnv } from './inherited-proxy-env.mjs';
 
 export const STAMP_LOG = 'codeagent_signer.log';
 export const STAMP_FILE = 'codeagent-version-stamp';
@@ -146,7 +147,7 @@ const DROP_PREFIX = /^(CLAUDE_HUB_|CODEAGENT_HUB_|AI_HUB_|[A-Z]+_BRIDGE_)/; // H
 
 export function cliEnvironment(base, { temp, configDir }) {
   const env = {}; let dropped = 0;
-  for (const [key, value] of Object.entries(base || {})) {
+  for (const [key, value] of Object.entries(restoreInheritedProxyEnv({ ...(base || {}) }))) {
     const name = key.toUpperCase();
     if (DROP_EXACT.has(name) || DROP_PREFIX.test(name)) { dropped++; continue; }
     if (typeof value === 'string') env[key] = value;

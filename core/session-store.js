@@ -178,11 +178,18 @@ function _buildSessionPayload(hubId, data, existing = loadSessionFile(hubId)) {
     // 卡片试点：Hub 重启后回到卡片方式，不记「当时开着终端」。
     ...(data.cardRunMode === 'card' && data.channelPrimary !== 'structured' ? { cardRunMode: 'card', ...(typeof data.cardScope === 'string' && /^[a-f0-9]{24}$/.test(data.cardScope) ? { cardScope: data.cardScope } : {}) } : {}),
     ...(data.channelPrimary === 'structured' && typeof data.cardScope === 'string' && /^[a-f0-9]{24}$/.test(data.cardScope) ? { cardScope: data.cardScope } : {}),
+    // DSH 结构化会话的家目录范围与终端事件日志（core/dsh-scope.js）：交接、休眠恢复都按它接回同一份会话记录。
+    ...require('./dsh-scope').sanitizeDshStructuredFields(data),
+    // 命名 API 账号（core/cli-api-profiles.js）：结构化 ↔ 终端交接、休眠恢复后仍用同一个账号与版本。
+    ...require('./cli-api-profiles').metadata(data),
     codeagentPoolLabel: typeof data.codeagentPoolLabel === 'string' ? data.codeagentPoolLabel : null,
     // 公司版：这个会话的模型走哪条线路（proxy 公司模型 / api 自有接口 / local CLI 默认），卡片和标题栏显示。
     companyRoute: ['proxy', 'api', 'local'].includes(data.companyRoute) ? data.companyRoute : null,
     // 经反代的会话走的是 API 网关（部门 API key，2026-11-19）；卡片和标题栏显示「API 网关」。
     ...(data.companyRoute === 'proxy' && data.companyUpstream === 'gateway' ? { companyUpstream: 'gateway' } : {}),
+    // 点名的 API 源（R2，core/api-sources.js）：没有这一项的老网关会话 = 默认源，照旧恢复。
+    ...(data.companyRoute === 'proxy' && data.companyUpstream === 'gateway' && typeof data.companyGatewayId === 'string' && /^[a-z0-9_]{1,24}$/.test(data.companyGatewayId)
+      ? { companyGatewayId: data.companyGatewayId } : {}),
     // 公司模型会话固定用的号（core/company-proxy-account.js）；恢复、分支沿用。
     ...(typeof data.companyProxyAccount === 'string' && /^(?:[a-z0-9]{6,16}|personal)$/.test(data.companyProxyAccount)
       ? { companyProxyAccount: data.companyProxyAccount, companyProxyLabel: typeof data.companyProxyLabel === 'string' ? data.companyProxyLabel : '' } : {}),

@@ -20,6 +20,7 @@ function mockChatUpstream() {
       }
       if (req.method === 'GET' && req.url === '/v1/models') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end('{"data":[{"id":"m"}]}'); }
       if (req.method === 'POST' && req.url === '/v1/chat/completions') {
+        if (body.model === 'stricteffort' && 'reasoning_effort' in body) { res.writeHead(400, { 'content-type': 'application/json' }); return res.end('{"error":{"message":"Unrecognized request argument supplied: reasoning_effort"}}'); }
         if (body.model === 'broken') { res.writeHead(400, { 'content-type': 'application/json' }); return res.end('{"error":{"message":"model broken not found"}}'); }
         if (body.model === 'html504') { res.writeHead(504, { 'content-type': 'text/html' }); return res.end('<!doctype html><title>504 Gateway Timeout</title> key sk-abcdefghijklmnop'); }
         res.writeHead(200, { 'content-type': 'text/event-stream' });
@@ -62,10 +63,29 @@ test('Codex 的 responses 请求经转换口发成 chat：文字、Key、去掉�
   assert.equal(sent.auth, 'Bearer sk-fixture-1');
   assert.equal(sent.body.model, 'qwen-own', '模型名按用户填的原样发');
   assert.equal(sent.body.stream, true);
-  assert.equal('thinking' in sent.body, false); assert.equal('reasoning_effort' in sent.body, false);
+  // 2026-12-07：公司上游专用的 thinking 开关不发；标准字段 reasoning_effort 照发，用户在 Codex 里调的档位生效。
+  assert.equal('thinking' in sent.body, false); assert.equal(sent.body.reasoning_effort, 'medium');
   assert.deepEqual(sent.body.messages.map(m => m.role), ['system', 'user']);
   assert.equal(sent.body.messages[1].content, '说一句话');
   assert.equal(up.seen.some(x => x.url === '/v1/responses'), false);
+});
+
+test('接口不认 reasoning_effort（400 未知字段）：当场去掉重发一次，之后对这个接口不再发', async t => {
+  const up = await mockChatUpstream();
+  t.after(() => { up.server.close(); return bridge.stop(); });
+  await bridge.ensure();
+  const base = bridge.baseUrlFor(up.base);
+  const ask = () => post(base + '/responses', { model: 'stricteffort', stream: true, input: 'hi', reasoning: { effort: 'low' } });
+  const first = await ask();
+  assert.equal(first.status, 200, first.text);
+  assert.match(first.text, /response.completed/);
+  const posts = () => up.seen.filter(x => x.url === '/v1/chat/completions');
+  assert.equal(posts().length, 2);
+  assert.equal(posts()[0].body.reasoning_effort, 'low');
+  assert.equal('reasoning_effort' in posts()[1].body, false);
+  assert.equal((await ask()).status, 200);
+  assert.equal(posts().length, 3, '记住了，不再先撞一次 400');
+  assert.equal('reasoning_effort' in posts()[2].body, false);
 });
 
 test('发图：用户消息里的图片按 chat 的 image_url 发给自有接口（Issue #191）', async t => {

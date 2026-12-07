@@ -14,15 +14,16 @@ import { gatewayBody, systemFirst } from '../core/company-proxy/gateway-provider
 const KEY = 'sk-r49-gateway';
 const MODELS = ['qwen-aw-35b', 'deepseek-v4.1-flash'];
 
-test('合并：中间的 system、开头连着的两条 system、developer 都并成第一条，顺序与正文不丢', () => {
+test('合并：开头连着的 system / developer 并成第一条；对话中间的 system / developer 原地改成 system-reminder 用户消息', () => {
   const claudeShape = gatewayBody({ model: 'm', messages: [
     { role: 'system', content: 'base prompt' },
     { role: 'user', content: 'hi' },
     { role: 'system', content: '# Environment\ncwd=D:/x' },
   ] });
-  assert.deepEqual(claudeShape.messages.map(m => m.role), ['system', 'user']);
-  assert.equal(claudeShape.messages[0].content, 'base prompt\n\n# Environment\ncwd=D:/x');
+  assert.deepEqual(claudeShape.messages.map(m => m.role), ['system', 'user', 'user']);
+  assert.equal(claudeShape.messages[0].content, 'base prompt');
   assert.equal(claudeShape.messages[1].content, 'hi');
+  assert.equal(claudeShape.messages[2].content, '<system-reminder>\n# Environment\ncwd=D:/x\n</system-reminder>');
 
   const codexShape = gatewayBody({ model: 'm', messages: [
     { role: 'system', content: 'instructions' },
@@ -32,9 +33,29 @@ test('合并：中间的 system、开头连着的两条 system、developer 都�
     { role: 'assistant', content: null, tool_calls: [{ id: 'c1', type: 'function', function: { name: 'shell', arguments: '{}' } }] },
     { role: 'tool', tool_call_id: 'c1', content: 'ok' },
   ] });
-  assert.deepEqual(codexShape.messages.map(m => m.role), ['system', 'user', 'assistant', 'tool']);
-  assert.equal(codexShape.messages[0].content, 'instructions\n\n<permissions>\n\nmodel switched');
-  assert.equal(codexShape.messages[3].tool_call_id, 'c1');
+  assert.deepEqual(codexShape.messages.map(m => m.role), ['system', 'user', 'user', 'assistant', 'tool']);
+  assert.equal(codexShape.messages[0].content, 'instructions\n\n<permissions>');
+  assert.equal(codexShape.messages[2].content, '<system-reminder>\nmodel switched\n</system-reminder>');
+  assert.equal(codexShape.messages[4].tool_call_id, 'c1');
+});
+
+test('保前缀：对话中途再插 system / developer，之前已发过的消息逐字节不变（推理服务的前缀缓存不作废）', () => {
+  const history = [
+    { role: 'system', content: 'base prompt' },
+    { role: 'developer', content: 'dev rules' },
+    { role: 'user', content: 'q1' },
+    { role: 'assistant', content: 'a1' },
+  ];
+  const round1 = JSON.stringify(systemFirst(history));
+  const round2 = systemFirst([...history, { role: 'system', content: 'env changed' }, { role: 'user', content: 'q2' }]);
+  const round3 = systemFirst([...history, { role: 'system', content: 'env changed' }, { role: 'user', content: 'q2' },
+    { role: 'assistant', content: 'a2' }, { role: 'developer', content: [{ type: 'text', text: 'model switched' }] }, { role: 'user', content: 'q3' }]);
+  const prefix1 = round1.slice(0, -1); // 去掉数组结尾的 ]
+  assert.ok(JSON.stringify(round2).startsWith(prefix1), '第 2 轮以第 1 轮的全部消息为前缀');
+  assert.ok(JSON.stringify(round3).startsWith(JSON.stringify(round2).slice(0, -1)), '第 3 轮以第 2 轮的全部消息为前缀');
+  assert.deepEqual(round3.map(m => m.role), ['system', 'user', 'assistant', 'user', 'user', 'assistant', 'user', 'user']);
+  assert.equal(round3.filter(m => m.role === 'system').length, 1, 'system 只出现在第一条');
+  assert.equal(round3[6].content, '<system-reminder>\nmodel switched\n</system-reminder>');
 });
 
 test('只有开头一条 system、或没有 system：原样不动', () => {
@@ -93,7 +114,7 @@ test('真实反代：Claude Code 2.1.322 的 system, user, system 形态经网�
       messages: [{ role: 'user', content: 'say ok' }, { role: 'system', content: '# Environment\nPrimary working directory: D:/w' }] }) });
   assert.equal(res.status, 200, await res.clone().text());
   assert.equal((await res.json()).content.find(b => b.type === 'text').text, 'OK');
-  assert.deepEqual(gw.seen, ['system,user']);
+  assert.deepEqual(gw.seen, ['system,user,user']);
 });
 
 test('真实反代：Codex 的 instructions + developer（两条 system）经网关不再 400', async t => {

@@ -155,11 +155,13 @@ export function createCodexAdapter({defaultModel,resolve=null,maxTokensCap=32768
         if(item.type==='function_call_output'||item.type==='custom_tool_call_output')return {...item,output:responsesText(item.output,keepImages)};
         return item;
       });
-      clean.reasoning={effort:'high'};
+      // 思考档按 Codex 请求里的 reasoning.effort 走（以前硬写 high，用户在 Codex 里调低档不生效）；没给时仍是 high。
+      const effort=upstreamEffort(object(body.reasoning)?body.reasoning.effort:body.reasoning_effort);
+      clean.reasoning={effort};
       // Reasoning replay: this process's store first; after a restart or eviction, the full thinking text
       // the client echoes back in the item's summary (Hub sends the whole thinking there). Tool history
       // without any reasoning item is normal when the model did not think (DeepSeek often does not).
-      const converted=convertResponsesRequest(clean,{mapReasoning:()=>({thinking:{type:'enabled'},reasoning_effort:'high'}),
+      const converted=convertResponsesRequest(clean,{mapReasoning:()=>({thinking:{type:'enabled'},reasoning_effort:effort}),
         resolveReasoning:item=>store.get(item.id)??summaryText(item),resolveToolArguments:id=>toolArgs.get(id),images:keepImages});
       // The verified Codex upstream contract requires exactly these controls.
       converted.tool_choice='auto';converted.parallel_tool_calls=true;delete converted.top_p;

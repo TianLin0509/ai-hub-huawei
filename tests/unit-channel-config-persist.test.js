@@ -14,23 +14,24 @@ const { CHANNEL_FIELDS } = require('../core/channel/persist-fields');
 
 function writeConfig(obj) { fs.writeFileSync(path.join(dataDir, 'config.json'), JSON.stringify(obj)); hubConfig.clearConfigCache(); }
 
-test('开关：默认全关；只有严格 true 才算开；不读旧全局布尔与环境变量', () => {
+test('开关：Claude / DSH / Codex 默认开、CodeAgent 默认关；显式布尔为准；不读旧全局布尔与环境变量', () => {
   writeConfig({});
-  assert.deepEqual(hubConfig.getConfig().structuredPrimaryByKind, { claude: false, codeagent: false, dsh: false });
-  writeConfig({ runtime: { structuredPrimary: true, structuredPrimaryByKind: { claude: 'true', codeagent: 1, dsh: true } } });
+  assert.deepEqual(hubConfig.getConfig().structuredPrimaryByKind, { claude: true, codeagent: false, dsh: true, codex: true });
+  writeConfig({ runtime: { structuredPrimary: true, structuredPrimaryByKind: { claude: false, codeagent: 1, dsh: true } } });
   const prev = process.env.HUB_STRUCTURED_PRIMARY; process.env.HUB_STRUCTURED_PRIMARY = '1';
   try {
     hubConfig.clearConfigCache();
-    assert.deepEqual(hubConfig.getConfig().structuredPrimaryByKind, { claude: false, codeagent: false, dsh: true });
+    assert.deepEqual(hubConfig.getConfig().structuredPrimaryByKind, { claude: false, codeagent: false, dsh: true, codex: true });
     assert.equal(hubConfig.structuredPrimaryFor(hubConfig.getConfig(), 'claude'), false);
     assert.equal(hubConfig.structuredPrimaryFor(hubConfig.getConfig(), 'deepseek-acp'), true);
   } finally { if (prev === undefined) delete process.env.HUB_STRUCTURED_PRIMARY; else process.env.HUB_STRUCTURED_PRIMARY = prev; }
 });
 
-test('withStructuredPrimaryInJson 只改一家、保留其他 runtime 字段；未知家族报错', () => {
-  const next = hubConfig.withStructuredPrimaryInJson({ runtime: { codeagentRunMode: 'serve', structuredPrimaryByKind: { dsh: true } } }, 'claude', true);
-  assert.deepEqual(next.runtime, { codeagentRunMode: 'serve', structuredPrimaryByKind: { claude: true, codeagent: false, dsh: true } });
-  assert.throws(() => hubConfig.withStructuredPrimaryInJson({}, 'codex', true), /未知/);
+test('withStructuredPrimaryInJson 只改一家、保留其他 runtime 字段（没存过的家不冻结默认值）；未知家族报错', () => {
+  const next = hubConfig.withStructuredPrimaryInJson({ runtime: { codeagentRunMode: 'serve', structuredPrimaryByKind: { dsh: true } } }, 'claude', false);
+  assert.deepEqual(next.runtime, { codeagentRunMode: 'serve', structuredPrimaryByKind: { dsh: true, claude: false, defaultsRev: 2 } });
+  assert.deepEqual(hubConfig.withStructuredPrimaryInJson({}, 'codex', false).runtime.structuredPrimaryByKind, { codex: false, defaultsRev: 2 });
+  assert.throws(() => hubConfig.withStructuredPrimaryInJson({}, 'gemini', true), /未知/);
 });
 
 test('claudeQuotaAutoResume：缺省、乱值都是开；只有显式 false 才关（合并锁定）', () => {
@@ -50,12 +51,12 @@ test('设置 IPC session:set-structured-primary：写盘并回读归一化后的
   try { registerConfigIpc(ipcMain, { sessionManager: { clearConfigCache() {} }, sendToRenderer() {}, clearSessionManagerConfigCache() { hubConfig.clearConfigCache(); } }); } catch { /* 其他处理器依赖可缺 */ }
   const fn = handlers.get('session:set-structured-primary');
   assert.equal(typeof fn, 'function');
-  const r = await fn({}, { family: 'claude', enabled: true });
+  const r = await fn({}, { family: 'claude', enabled: false });
   assert.equal(r.ok, true, JSON.stringify(r));
-  assert.deepEqual(r.structuredPrimaryByKind, { claude: true, codeagent: false, dsh: false });
+  assert.deepEqual(r.structuredPrimaryByKind, { claude: false, codeagent: false, dsh: true, codex: true }, '手动关掉的 false 持久化生效');
   const raw = JSON.parse(fs.readFileSync(path.join(dataDir, 'config.json'), 'utf8'));
   assert.equal(raw.runtime.cardRunModes.claude, 'card', '其他 runtime 字段保留');
-  const bad = await fn({}, { family: 'codex', enabled: true });
+  const bad = await fn({}, { family: 'gemini', enabled: true });
   assert.equal(bad.ok, false);
 });
 

@@ -31,8 +31,9 @@ test('W2 _channelPlan：Claude 新建结构化；旧会话、非结构化家族�
   const pick = p => ({ primary: p.primary, runtime: p.runtime });
   assert.deepEqual(pick(sm._channelPlan('claude', {}, true)), { primary: 'structured', runtime: 'structured' });
   assert.equal(sm._channelPlan('claude', { memberGuard: true }, true).primary, 'structured', '组队成员守卫不影响 Claude');
-  // 本期只有 Claude 有真实适配器：Codex / Antigravity 不属结构化家族，CodeAgent / DSH 适配器是 noop
-  assert.equal(sm._channelPlan('codex', {}, true).primary, null);
+  // R3：Codex（app-server）与 DSH 也接上了真实适配器；Antigravity 不属结构化家族，CodeAgent 适配器是 noop
+  assert.equal(sm._channelPlan('codex', {}, true).primary, 'structured', 'Codex 公司版本机配置线路默认走结构化');
+  assert.equal(sm._channelPlan('codex', {}, true, { webRoute: true }).primary, null, '网页容器线路不走结构化');
   assert.equal(sm._channelPlan('gemini', {}, true).primary, null);
   assert.equal(sm._channelPlan('codeagent', { channelPrimary: 'structured' }, false).primary, null, 'noop 适配器的家族一律走原路');
   assert.equal(sm._channelPlan('claude-resume', {}, false).primary, null, '已有会话保持原来的模式');

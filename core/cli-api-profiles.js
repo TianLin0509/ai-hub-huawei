@@ -144,9 +144,14 @@ function prepareLaunch(kind, opts, { raw, dataDir, values }) {
   if (!ID.test(id)) throw new Error('API 账号编号无效');
   let profile, revision = opts.cliApiRevision;
   const root = path.join(dataDir, 'cli-api-profiles', kind, id);
+  // 模型清单不进版本哈希（改清单不另起会话版本），单独从当前账号取：恢复时只认同 id、同接口地址的账号。
+  const current = (() => { try { return profiles(raw, kind).find(item => item.id === id) || null; } catch { return null; } })();
+  let models = [];
   if (revision) {
     profile = readConnection(kind, { cliApiProfileId: id, cliApiRevision: revision }, dataDir);
+    if (current && current.baseURL === profile.baseURL) models = listOf(current.modelList, profile.model);
   } else {
+    models = listOf(current?.modelList, current?.model);
     profile = profiles(raw, kind).find(item => item.id === id);
     if (!profile) throw new Error('API 账号已不存在，未切换到其他账号');
     secrets.assertReadable(profile);
@@ -169,7 +174,8 @@ function prepareLaunch(kind, opts, { raw, dataDir, values }) {
   return { home, profile, meta: { cliApiProfileId: id, cliApiProfileLabel: profile.label, cliApiRevision: revision },
     values: { ...values, COMPANY_CLI: true, [prefix + '_BACKEND']: 'api', [prefix + '_API_BASE_URL']: profile.baseURL,
       [prefix + '_API_KEY']: profile.apiKey, [prefix + '_API_MODEL']: profile.model,
-      ...(kind === 'codex' ? { CODEX_API_WIRE_API: profile.wireApi, CODEX_API_PROVIDER: 'hub-api', CODEX_API_HOME: home } : {}) } };
+      ...(kind === 'codex' ? { CODEX_API_WIRE_API: profile.wireApi, CODEX_API_PROVIDER: 'hub-api', CODEX_API_HOME: home,
+        CODEX_API_MODEL_LIST: models } : {}) } };
 }
 
 module.exports = { profiles, publicProfiles, withProfile, prepareLaunch, metadata, readConnection };

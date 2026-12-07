@@ -162,7 +162,13 @@ test('审查修复：关闭思考在直通里照办；思考预算超过截后�
   assert.deepEqual(gw.seen.at(-1).body.thinking, { type: 'enabled', budget_tokens: 1024 }, '网关只认小预算写法关思考');
   const r3 = await claudeAsk(p, 'n1', { model: 'glm-5.3-flash', max_tokens: 512, stream: true, thinking: { type: 'enabled', budget_tokens: 1024 }, messages: [{ role: 'user', content: 'hi' }] });
   await r3.text();
-  assert.equal('thinking' in gw.seen.at(-1).body, false, '输出上限不到 1024 不带思考参数');
+  // 2026-12-07：不带工具的后台小请求只删思考参数时 GLM 照样长思考；改成上限 2048 + 1024 小预算（实测这样不出思考）。
+  assert.deepEqual(gw.seen.at(-1).body.thinking, { type: 'enabled', budget_tokens: 1024 }, '后台小请求压住思考');
+  assert.equal(gw.seen.at(-1).body.max_tokens, 2048);
+  const r4 = await claudeAsk(p, 'n1', { model: 'glm-5.3-flash', max_tokens: 512, stream: true, tools: [{ name: 'Read', input_schema: { type: 'object' } }], messages: [{ role: 'user', content: 'hi' }] });
+  await r4.text();
+  assert.equal('thinking' in gw.seen.at(-1).body, false, '带工具、输出上限不到 1024 的仍不带思考参数');
+  assert.equal(gw.seen.at(-1).body.max_tokens, 512);
 });
 
 test('审查修复：非流式收包合并用量、认 \r\n 分帧和 [DONE]；网关 200 回 HTML 不当成功', async t => {

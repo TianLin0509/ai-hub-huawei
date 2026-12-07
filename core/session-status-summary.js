@@ -188,20 +188,17 @@ function gatewayNativeModels(now = Date.now()) {
   return _gatewayNative.ids;
 }
 
-// 推理档选了也进不了模型请求的线路（2026-12-06 逐后端核对），返回原因；这些线路不显示推理选择框。
-//   - Codex 走公司模型 / 部门 API 网关：本机代理给 Codex 的请求把推理档写死成 high（company-proxy/adapters.mjs createCodexAdapter），
-//     网关还要再转 chat 接口；
-//   - Claude Code、DSH 走部门 API 网关且要转 chat 接口：转换时 thinking / reasoning_effort 字段被删掉（company-proxy/gateway-provider.mjs）。
+// 推理档选了也进不了模型请求的线路（2026-12-06 逐后端核对；12-07 R1 放开 Codex 公司模型透传 low/medium/high），返回原因；这些线路不显示推理选择框。
+//   - Codex / Claude Code / DSH 走部门 API 网关且要转 chat 接口：转换时 thinking / reasoning_effort 字段被删掉（company-proxy/gateway-provider.mjs）。
 //     Claude Code 用网关里支持 anthropic 接口的模型时原样直通，推理档照传，不隐藏。
 function effortIgnoredReason(session, options = {}) {
   const kind = baseKind(session);
-  const gateway = session?.companyRoute === 'proxy' && session?.companyUpstream === 'gateway';
-  if (kind === 'codex' && (session?.companyRoute === 'proxy' || /[\\/]codex-(?:company-proxy|api-gateway)[\\/]sessions[\\/]?$/.test(session?.codexSessionsRoot || ''))) {
-    return 'Codex 走公司模型或部门 API 网关时，本机代理固定按 high 推理，选择不生效';
-  }
+  const gateway = (session?.companyRoute === 'proxy' && session?.companyUpstream === 'gateway')
+    || (kind === 'codex' && /[\\/]codex-api-gateway(?:-[a-z0-9_]+)?[\\/]sessions[\\/]?$/.test(session?.codexSessionsRoot || ''));
   // Claude Code 对 Haiku 4.5 不发推理档，只发固定思考预算（2026-12-06 本机抓 Claude Code 2.1.322 请求体实测）。
   if (kind === 'claude' && /haiku/i.test(String(session?.currentModel?.id || ''))) return 'Haiku 不支持推理档，Claude Code 不会把它发给模型';
   if (!gateway) return '';
+  if (kind === 'codex') return 'Codex 走部门 API 网关时请求转成 chat 接口，推理档会被去掉';
   if (kind === 'deepseek-acp') return 'DSH 走部门 API 网关时请求转成 chat 接口，推理档会被去掉';
   if (kind === 'claude') {
     const native = Array.isArray(options.gatewayNativeModels) ? options.gatewayNativeModels : gatewayNativeModels();
@@ -228,9 +225,11 @@ function composerThinkingChip(session, options = {}) {
       ? options.supportedEfforts.map(value => String(value || '').trim().toLowerCase()).filter(Boolean)
       : [];
     if (!supported.length) return hidden;
-    // Claude Code 走公司模型（本机代理转 chat）：代理只认 low / medium，其余一律按 high（company-proxy/adapters.mjs upstreamEffort），
+    // Claude Code / Codex 走公司模型（本机代理转 chat）：代理只认 low / medium，其余一律按 high（company-proxy/adapters.mjs），
     // 只给这三档，免得 xhigh、max 看着能选、实际和 high 一样。网关直通的模型原样转发，不收窄。
-    if (kind === 'claude' && session?.companyRoute === 'proxy' && session?.companyUpstream !== 'gateway') {
+    const codexCompanyProxy = kind === 'codex' && ((session?.companyRoute === 'proxy' && session?.companyUpstream !== 'gateway')
+      || /[\\/]codex-company-proxy[\\/]sessions[\\/]?$/.test(session?.codexSessionsRoot || ''));
+    if ((kind === 'claude' && session?.companyRoute === 'proxy' && session?.companyUpstream !== 'gateway') || codexCompanyProxy) {
       const proxied = supported.filter(value => ['low', 'medium', 'high'].includes(value));
       return proxied.length ? { visible: true, label, interactive: true, options: proxied } : hidden;
     }

@@ -72,9 +72,12 @@ test('不受管的旧会话不动：主通道不是结构化时交回不造后�
   assert.equal(followChannelMeta(pty, 'pty'), false);
   const plain = { id: 'x', kind: 'powershell', channelPrimary: 'structured', agentRuntime: 'pty', runtimeBackend: null };
   assert.equal(followChannelMeta(plain, 'structured'), false, '不支持结构化的 kind 不造后端');
+  const gemini = { id: 'gm', kind: 'gemini', channelPrimary: 'structured', agentRuntime: 'pty', runtimeBackend: null };
+  assert.equal(followChannelMeta(gemini, 'structured'), false, '没有结构化通道的家族不造后端');
+  assert.equal(gemini.runtimeBackend, null);
   const codex = { id: 'cx', kind: 'codex', channelPrimary: 'structured', agentRuntime: 'pty', runtimeBackend: null };
-  assert.equal(followChannelMeta(codex, 'structured'), false, '本期没有结构化通道的家族不造后端');
-  assert.equal(codex.runtimeBackend, null);
+  assert.equal(followChannelMeta(codex, 'structured'), true, 'R3 起 Codex 交回结构化时用 app-server 后端');
+  assert.equal(codex.runtimeBackend, 'codex-app-server');
 });
 
 test('持久化：写盘的是内部原始信息加通道字段，重启按记录里的 channel 回终端；交回后仍是结构化后端', () => {

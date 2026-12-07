@@ -8,6 +8,7 @@
 //      NODE_PATH=<本仓库>/node_modules node tests/fixtures/channel-switch-off-capture.js <临时目录> tests/fixtures/channel-switch-off-baseline.json
 //    以后主线有意改了启动参数，按同样方法在新基线上重生成。
 //    每个 PTY 只有启动时敲入的那一条（主进程主动写 PTY 的次数 = 0）。
+// 3. 配置缺省：Claude / DSH / Codex 结构化默认开、CodeAgent 默认关（R3），额度自动续跑缺省开；
 // 4. 既有专项（Lite 后台挂接 / 摘除、卡片后台交接、发送回执与重发、旧会话重开、低开销默认 Lite、原生 Claude）
 //    见下面 SUITES 清单；本文件只校验它们在，跑法见交卷（逐个 node --test）。
 const test = require('node:test');
@@ -54,7 +55,7 @@ test('runtime: no controller, no channel fields, main process never answers term
   }
 });
 
-test('config defaults: structured switches off, quota auto-resume on', () => {
+test('config defaults: Claude / DSH / Codex structured on, CodeAgent off, explicit false honoured; quota auto-resume on', () => {
   const hubConfig = require('../core/hub-config');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hubh-switch-off-cfg-'));
   const prev = process.env.CLAUDE_HUB_DATA_DIR;
@@ -62,9 +63,12 @@ test('config defaults: structured switches off, quota auto-resume on', () => {
   try {
     hubConfig.clearConfigCache();
     const config = hubConfig.getConfig();
-    for (const kind of ['claude', 'codeagent', 'dsh']) assert.equal(hubConfig.structuredPrimaryFor(config, kind), false, kind);
-    assert.ok(Object.values(config.structuredPrimaryByKind || {}).every(v => v === false));
+    for (const kind of ['claude', 'deepseek-acp', 'codex']) assert.equal(hubConfig.structuredPrimaryFor(config, kind), true, kind);
+    assert.equal(hubConfig.structuredPrimaryFor(config, 'codeagent'), false);
     assert.equal(config.claudeQuotaAutoResume, true);
+    fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ runtime: { structuredPrimaryByKind: { claude: false, codeagent: false, dsh: false, codex: false } } }));
+    hubConfig.clearConfigCache();
+    assert.ok(Object.values(hubConfig.getConfig().structuredPrimaryByKind || {}).every(v => v === false), '显式关掉的四家都关');
   } finally {
     if (prev === undefined) delete process.env.CLAUDE_HUB_DATA_DIR; else process.env.CLAUDE_HUB_DATA_DIR = prev;
     hubConfig.clearConfigCache();
@@ -74,6 +78,7 @@ test('config defaults: structured switches off, quota auto-resume on', () => {
 
 test('channel plan is {primary:null, runtime:null} for every kind and loads no adapter', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hubh-switch-off-plan-'));
+  fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ runtime: { structuredPrimaryByKind: { claude: false, codeagent: false, dsh: false, codex: false } } }));
   const prev = process.env.CLAUDE_HUB_DATA_DIR;
   process.env.CLAUDE_HUB_DATA_DIR = dir;
   const hubConfig = require('../core/hub-config');
@@ -94,9 +99,11 @@ test('channel plan is {primary:null, runtime:null} for every kind and loads no a
     }
     assert.deepEqual(Object.keys(require.cache).filter(k => /[\\/]core[\\/]channel[\\/]adapters[\\/]/.test(k)), [], 'no adapter loaded');
     assert.equal(manager._channelController, undefined, 'no controller created');
-    const recorded = manager._channelPlan('claude', { channelPrimary: 'structured', channel: 'structured' }, false);
-    assert.deepEqual([recorded.primary, recorded.runtime, recorded.reason, recorded.manual], ['structured', 'pty', 'switch-off', false]);
-    for (const kind of ['codeagent', 'dsh', 'codex', 'powershell']) {
+    for (const kind of ['claude', 'deepseek-acp', 'codex']) {
+      const recorded = manager._channelPlan(kind, { channelPrimary: 'structured', channel: 'structured' }, false);
+      assert.deepEqual([recorded.primary, recorded.runtime, recorded.reason, recorded.manual], ['structured', 'pty', 'switch-off', false], kind);
+    }
+    for (const kind of ['codeagent', 'dsh', 'powershell']) {
       const plan = manager._channelPlan(kind, { channelPrimary: 'structured', channel: 'structured' }, false);
       assert.deepEqual([plan.primary, plan.runtime], [null, null], kind);
     }

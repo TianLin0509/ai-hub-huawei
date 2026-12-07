@@ -1,0 +1,138 @@
+'use strict';
+// 会话进行中切换权限档（输入框下方「权限」选择框，2026-12-07）。主进程（核对、下发）和输入框（画菜单）共用这一张判断。
+// 原则：哪个后端能真切就真切；切不了的灰掉并写一句人话原因；绝不「显示切了、实际没切」。
+//   live-claude  Claude 结构化 / 卡片（stream-json）：引擎的 set_permission_mode 控制帧，引擎回执后才算切成，当场生效；
+//   live-serve   CodeAgent 卡片（serve）：权限档随每条消息的 permission_mode 发给 serve，下一条消息起生效；
+//   restart      终端（PTY）会话：CLI 只认启动参数，按新档「休眠 → 按原会话恢复」冷重启（几秒，聊天记录接着用）；
+//   unsupported  其余（Codex 原生、DSH / Hermes 卡片等）：说明原因，请新建会话。
+// 受守卫约束的会话（组队成员、群聊成员、队友来访、PPT 页、助理等专用会话、自动运行、旁观）一律不提供切换：
+// 它们的权限档由守卫和后台流程决定（成员和后台会话改成要确认会卡住没人点；来访只读必须保持只读），界面和主进程两头都拦。
+const modes = require('./permission-modes');
+
+const PPT_FEATURES = new Set(['ppt', 'pptMake', 'pptImgtext']);
+// 助理等专用会话：沿用 core/codeagent-run-mode.js 的 EXCLUDED_PURPOSES，再加来访与扩展投研。
+// community-crew-task：只读同事委托（plan + 工作目录守卫，绝不回落 bypass）；hub-orchestrator：Hub 总控后台会话。
+const GUARDED_PURPOSES = new Set([...require('./codeagent-run-mode').EXCLUDED_PURPOSES, 'teammate-visitor', 'xresearch-research',
+  'community-crew-task', 'hub-orchestrator']);
+
+// 返回不能切换的原因；空串表示不受守卫约束。isMember：主进程传组队成员的判断（会话 id 也算），界面传 team-ui 的判断。
+function guardReason(session, { isMember = null } = {}) {
+  if (!session) return '会话不存在或已经关闭。';
+  if (session.purpose === 'teammate-visitor' || session.visitorAccess) return '队友来访会话的权限由来访设置决定，不能在这里改。';
+  if (session.hubTeamMember === true || session.memberGuard === true || session.teamId || session.teamRole
+      || (typeof isMember === 'function' && isMember(session))) {
+    return '组队成员的权限由组队守卫管着，不能在这里改；要调整请找负责人。';
+  }
+  if (session.meetingId) return '群聊成员的权限由群聊统一管理，不能在这里改。';
+  if (PPT_FEATURES.has(session.featureAgent) || session.pptGuard) return 'PPT 页的会话由 PPT 守卫管着，不能在这里改。';
+  if (session.purpose && GUARDED_PURPOSES.has(session.purpose)) return '这个专用会话的权限由它所属的功能决定，不能在这里改。';
+  if (session.autonomous === true) return '自动运行的会话没人确认，权限固定，不能在这里改。';
+  if (session.nativeSharedControl?.role === 'viewer') return '你在旁观这个会话，不能改它的权限。';
+  if (session.readOnly) return '只读会话不能改权限。';
+  return '';
+}
+
+function baseKind(session) { return modes.baseKind(session?.kind); }
+
+// 会话此刻实际生效的档：结构化 Claude 以引擎回报为准，其余以会话记录（启动档或上次切换后的档）为准；没记过 = 完全放开（主进程缺省）。
+function currentMode(session) {
+  // 只读来访：命令行强制 plan（与 visitor-guard.visitorReadonly 同口径），旧记录里没写也照实显示。
+  if (session?.purpose === 'teammate-visitor' && session?.visitorAccess !== 'full') return 'plan';
+  const engine = session?.runtimeBackend === 'claude-stream-json' ? session?.nativeRuntime?.permissionMode : null;
+  return engine || session?.permissionMode || modes.DEFAULT_MODE;
+}
+
+const CODEAGENT_TERMINAL_REASON = 'CodeAgent 终端会话续接后仍按开会话时的权限执行，要换权限请新建会话（卡片方式可以当场切换）。';
+
+// 这个会话走哪条切换路径。nativeClaude / serve：主进程传「引擎连接在不在」，界面不传（按会话字段推断）。
+function routeFor(session, { nativeClaude, serve } = {}) {
+  const kind = baseKind(session);
+  if (!modes.supportsSwitch(kind)) return { route: 'unsupported', reason: '这个工具没有可切换的权限档。' };
+  if (session.runtimeBackend === 'claude-stream-json') {
+    if (nativeClaude === false) return { route: 'unsupported', reason: 'Claude 引擎连接还没就绪，稍后再试。' };
+    return { route: 'live-claude' };
+  }
+  if (kind === 'codeagent' && session.codeagentRemote) return { route: 'unsupported', reason: '远程 CodeAgent 会话暂不支持中途换权限档，请新建会话。' };
+  if (kind === 'codeagent' && (session.codeagentRunMode === 'serve' || session.acpProfileId === 'codeagent-serve')) {
+    if (serve === false) return { route: 'unsupported', reason: 'CodeAgent 卡片连接还没就绪，稍后再试。' };
+    return { route: 'live-serve' };
+  }
+  // CodeAgent 终端：CLI 续接旧会话时沿用开会话时的权限（底栏显示新档、实际仍按旧档执行，绿区 r4 实测 b3），
+  // 按新档重启续接不能真正生效：不提供中途换档，改为「用新权限新建会话」（同一工作目录、同一账号）。
+  if (kind === 'codeagent' && !session.runtimeBackend) return { route: 'new-session', reason: CODEAGENT_TERMINAL_REASON };
+  if (session.runtimeBackend === 'codex-app-server') return { route: 'unsupported', reason: 'Codex 原生会话的审批与沙箱在建会话时定死，中途换不了；请新建一个会话。' };
+  if (session.runtimeBackend) return { route: 'unsupported', reason: '卡片方式的这个工具中途换不了权限档；请新建一个会话，或改用终端方式。' };
+  return { route: 'restart' };
+}
+
+// 下拉菜单数据：五档全列，不支持的灰掉带原因；受守卫约束的整体灰掉。
+function menuFor(session, { isMember = null } = {}) {
+  const guard = guardReason(session, { isMember });
+  const route = guard ? { route: 'guarded', reason: guard } : routeFor(session);
+  const kind = baseKind(session);
+  const current = currentMode(session);
+  const supported = modes.modesFor(kind);
+  const options = modes.ORDER.map(id => {
+    const ok = supported.includes(id);
+    return { id, label: modes.MODES[id].label + (id === 'bypassPermissions' ? '（bypass）' : ''),
+      desc: ok ? modes.describe(kind, id) : modes.unsupportedReason(kind, id), supported: ok, current: id === current };
+  });
+  const note = route.route === 'live-claude' ? '选了当场生效（AI 正在回答时要等这轮结束再切）。'
+    : route.route === 'live-serve' ? '选了从下一条消息起生效。'
+      : route.route === 'restart' ? '终端里的 AI 只认启动参数：选了会按新档重启这个会话，几秒钟，聊天记录接着用。'
+        : route.route === 'new-session' ? route.reason + '点下面的档位，可用新权限新建一个会话（同一工作目录、同一账号，原会话保留）。'
+          : route.reason || '';
+  // enabled：能在这个会话里换档；newSession：不能换档、但可以用所选档新建一个同设置的会话。
+  return { current, currentLabel: modes.MODES[current]?.label || current, route: route.route,
+    enabled: !['guarded', 'unsupported', 'new-session'].includes(route.route), newSession: route.route === 'new-session',
+    reason: route.reason || '', note, options };
+}
+
+// 「正在回答」：只认真正在跑的证据——hook 记下的当前回合、当前生效的运行态在连接中 / 在跑 / 等确认、或有后台任务。
+// 连接没起（懒启动 unstarted）、断开（交接到终端的结构化 Claude 固定是 disconnected、DSH / opencode 断连）都不算忙：
+const IDLE_RUNTIME_STATES = new Set(['idle', 'completed', 'interrupted', 'failed']);
+function turnBusy(session, { turnActive = false } = {}) {
+  if (turnActive) return true;
+  if (!session) return false;
+  const runtime = session.runtimeBackend === 'claude-stream-json' ? session.nativeRuntime : session.cliRuntime;
+  if (!runtime) return false;
+  if (runtime.connection === 'connecting') return true;
+  if (runtime.state && !IDLE_RUNTIME_STATES.has(runtime.state)) return true;
+  return !!(runtime.backgroundTasks?.length || runtime.backgroundActivities?.length);
+}
+
+// 主进程核对：白名单 + 守卫 + 路径。返回 { ok, mode, route } 或 { ok:false, message }。
+function checkRequest(session, mode, { isMember = null, nativeClaude, serve } = {}) {
+  const guard = guardReason(session, { isMember });
+  if (guard) return { ok: false, error: 'guarded', message: guard };
+  const kind = baseKind(session);
+  const value = modes.normalize(kind, mode);
+  if (!value) return { ok: false, error: 'unsupported-mode', message: modes.unsupportedReason(kind, mode) || '这个工具没有这一档。' };
+  const route = routeFor(session, { nativeClaude, serve });
+  if (route.route === 'unsupported' || route.route === 'new-session') return { ok: false, error: 'unsupported', message: route.reason };
+  if (value === currentMode(session)) return { ok: true, unchanged: true, mode: value, route: route.route };
+  return { ok: true, mode: value, route: route.route };
+}
+
+// 「用新权限新建会话」的建会话参数：同一工作目录、同一账号、同一思考强度（core/codeagent-lite-limits.js terminalSessionOpts），
+// 原会话开着「只允许改工作目录内的文件」就带上，权限档用所选的（只认白名单）。
+function newSessionOpts(session, mode) {
+  const value = modes.normalize(baseKind(session), mode);
+  if (!value) return null;
+  const base = require('./codeagent-lite-limits').terminalSessionOpts(session, { guardOn: session?.workspaceGuard === true });
+  return { ...base, permissionMode: value, ...(session?.title ? { title: titleWithMode(session.title, value) } : {}) };
+}
+
+// 新会话标题加档位后缀（「… · 完全放开」），侧栏里和原会话分得清；原标题已带某一档的后缀就换掉，不叠加。
+function titleWithMode(title, mode) {
+  const labels = Object.values(modes.MODES).map(m => m.label);
+  let base = String(title || '').trim();
+  for (const label of labels) {
+    const suffix = ' · ' + label;
+    if (base.endsWith(suffix)) { base = base.slice(0, -suffix.length).trimEnd(); break; }
+  }
+  const label = modes.MODES[mode]?.label;
+  return label ? `${base} · ${label}` : base;
+}
+
+module.exports = { CODEAGENT_TERMINAL_REASON, newSessionOpts, titleWithMode, guardReason, currentMode, routeFor, menuFor, checkRequest, turnBusy, PPT_FEATURES, GUARDED_PURPOSES };

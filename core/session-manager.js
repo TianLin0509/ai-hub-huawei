@@ -196,10 +196,21 @@ function _loadConfigValues() {
     CODEX_API_MODEL: config.codexApiModel,
     CODEX_API_PROVIDER: config.codexApiProvider || 'openai-api',
     CODEX_API_WIRE_API: config.codexApiWireApi || 'responses',
+    // 自有接口的模型清单（公司版设置里填的多个模型）：写进 Codex 模型目录，卡片里可切换。
+    CODEX_API_MODEL_LIST: Array.isArray(config.codexApiModels) ? config.codexApiModels : [],
   };
 }
 // 惰性求值：首次使用时加载，之后缓存
 let _configValues = null;
+// 固定本机配置线路：只改这一家的接入方式，清掉全局的自有接口地址、Key 与模型。其他家原样。
+function pinLocalRoute(kind) {
+  const base = String(kind || '').replace(/-resume$/, '');
+  const key = base === 'claude' ? 'CLAUDE' : base === 'codex' ? 'CODEX' : null;
+  if (!key) return null;
+  return values => ({ ...values, [key + '_BACKEND']: 'local', [key + '_UPSTREAM']: '', [key + '_API_BASE_URL']: '', [key + '_API_KEY']: '', [key + '_API_MODEL']: '',
+    ...(key === 'CODEX' ? { CODEX_API_MODEL_LIST: [] } : {}) });
+}
+
 function getConfigValues() {
   if (!_configValues) _configValues = _loadConfigValues();
   return _configValues;
@@ -377,7 +388,7 @@ function compatibleClaudeMcpArgs(plan) {
 
 // 「/model 名字」核对用的线路字段：会话信息优先（建会话时才算出 companyRoute），启动参数兜底。
 function claudeRouteFields(opts = {}, info = null) {
-  const pick = source => source ? { companyRoute: source.companyRoute, companyUpstream: source.companyUpstream,
+  const pick = source => source ? { companyRoute: source.companyRoute, companyUpstream: source.companyUpstream, companyGatewayId: source.companyGatewayId,
     cliApiProfileId: source.cliApiProfileId, cliApiRevision: source.cliApiRevision,
     claudeConfigDir: source.claudeConfigDir, claudeRuntimeHome: source.claudeRuntimeHome } : {};
   const merged = { ...pick(opts) };
@@ -406,7 +417,8 @@ function createNativeClaudeDriver(id, kind, opts, cwd, env, legacy) {
       }
     } catch (error) { console.warn('[channel] 读取终端里的模型与权限失败，按会话设置启动：' + error.message); }
   }
-  const cv = getConfigValues();
+  // 会话级线路（命名 API 账号、点名的 API 源、固定本机配置）优先于全局配置：--settings 覆盖层按这次会话的线路写，不串凭证。
+  const cv = opts.claudeConnectionValues || getConfigValues();
   const hubDataDir = getHubDataDir();
   const mcp = buildClaudeMeetingMcpArgs({ cwd, hubDataDir, mcpConfigFile: opts.mcpConfigFile,
     mcpProfile: opts.mcpProfile || (legacy ? 'lean' : 'full'), failClosed: opts.apiGatewayRoute === true });
@@ -429,6 +441,8 @@ function createNativeClaudeDriver(id, kind, opts, cwd, env, legacy) {
       ...(['hub-assistant','hub-photo-assistant'].includes(opts.purpose) && opts.autonomous === true ? {skipDangerousModePermissionPrompt:true} : {}) },
   });
   const launchArgs = buildClaudeNativeArgs({ model: legacy ? normalizeLegacyDeepSeekClaudeModel(opts.model) : opts.model,
+    // 公司版本机配置线路没选模型：不带 --model，沿用 Claude Code 自己的默认模型（同 PTY 路径）。
+    omitModel: !legacy && Boolean(cv.COMPANY_CLI && !opts.model),
     effort: legacy || process.env.CLAUDE_HUB_NO_EFFORT_MAX === '1' ? null
       : require('./cli-capabilities').claudeEffort(opts.effort || 'max'),
     permissionMode: (opts.autonomous === true ? null : claudeSessionPermission(opts)) || 'bypassPermissions',
@@ -514,6 +528,33 @@ function claudePtyExecutable(env, platform = process.platform) {
   } catch { return null; }
 }
 
+function canDirectLaunchStructured(kind, opts = {}, baseEnv = process.env) {
+  const base = String(kind || '').replace(/-resume$/, '');
+  if (base !== 'claude' && base !== 'codex') return true;
+  const probeEnv = { ...baseEnv };
+  for (const [key, value] of Object.entries(opts.channelLaunchEnv || {})) {
+    const prior = process.platform === 'win32' ? Object.keys(probeEnv).find(k => k.toLowerCase() === key.toLowerCase()) : null;
+    probeEnv[prior || key] = value;
+  }
+  try { require('./cli-tools/registry').applySessionPath(probeEnv); } catch {}
+  if (base === 'claude') {
+    if (probeEnv.CLAUDE_HUB_CLAUDE_STREAM_FIXTURE) return true;
+    try {
+      require('./card-run-mode').claudeCardLaunch(probeEnv);
+      return true;
+    } catch { return false; }
+  }
+  if (base === 'codex') {
+    if (probeEnv.CLAUDE_HUB_DATA_DIR && probeEnv.CLAUDE_HUB_CODEX_APP_SERVER_FIXTURE) return true;
+    if (process.platform !== 'win32') return true;
+    try {
+      require('../main/codex-windows-command').resolveWindowsCodex(probeEnv);
+      return true;
+    } catch { return false; }
+  }
+  return true;
+}
+
 function buildClaudePtyLaunch(id, kind, opts, cwd, env, cv) {
   const hubDataDir = getHubDataDir();
   const mcp = buildClaudeMeetingMcpArgs({ cwd, hubDataDir, mcpConfigFile: opts.mcpConfigFile,
@@ -576,12 +617,15 @@ function buildClaudePtyLaunch(id, kind, opts, cwd, env, cv) {
   const quote = value => /^[A-Za-z0-9_.:=\/\\-]+$/.test(String(value)) ? String(value) : quotePowerShellLiteral(value);
   const compatibleArgs = require('./cli-capabilities').filterArgs('claude', args).args;
   require('./claude-connection-settings').assertSettingsSupport(connection, compatibleArgs);
+  // 旧版 Claude 不认 --permission-mode 时参数被去掉（同 CodeAgent 的 permissionModeDropped）。
+  const permissionIndex = args.indexOf('--permission-mode');
+  const permissionModeDropped = permissionIndex >= 0 && !compatibleArgs.includes('--permission-mode') ? args[permissionIndex + 1] : null;
   // 用 Hub 已探测到的绝对路径启动（反馈 08441c2e，2026-11-19）：官方安装器装在 ~\.local\bin、npm 全局目录不在 PATH 上时，
   // 首页检测说「已安装」，PTY 里的裸命令 claude 却报「无法将“claude”项识别」退回 PowerShell。找不到时照旧用裸命令。
   const exe = claudePtyExecutable(env);
   const head = exe ? ' & ' + quotePowerShellLiteral(exe) + ' ' : ' claude ';
   const cmd = head + [...identity, ...compatibleArgs].map(quote).join(' ') + '\r\n';
-  return { cmd, sessionId, fast, connectionNotice: connection.notice };
+  return { cmd, sessionId, fast, connectionNotice: connection.notice, ...(permissionModeDropped ? { permissionModeDropped } : {}) };
 }
 
 // 公司 Code Agent 的启动命令（core/codeagent-config.js 说明了它与 Claude 的差异）。
@@ -979,12 +1023,32 @@ function createDshCardDriver({ id, kind, opts, cwd, env, scope }) {
   } catch (error) { host.release(); throw error; }
 }
 
+// 公司版 Claude 直连自有接口（2026-12-07）：
+// - 后台小模型（起标题、子任务）也用选定的模型：否则 Claude Code 裸发 claude-haiku-* 给自有网关，被拒后指数退避重试，拖慢整轮；
+// - 关掉遥测、自动更新、报错上报、实验特性等外网流量（自有网关不认，内网里只会超时）；
+// - 直连接口：把接口主机加进 NO_PROXY / no_proxy，直连不经外网代理（保留会话里的 HTTP(S)_PROXY 供 Bash 子进程 pip/npm/git 上外网）。
+// 用户自己在环境里预设了的模型变量不覆盖。
+function applyCompanyOwnApiEnv(sessionEnv, cv, chosen) {
+  if (chosen) {
+    for (const key of ['ANTHROPIC_DEFAULT_HAIKU_MODEL', 'ANTHROPIC_SMALL_FAST_MODEL', 'CLAUDE_CODE_SUBAGENT_MODEL']) if (!sessionEnv[key]) sessionEnv[key] = chosen;
+  }
+  Object.assign(sessionEnv, {
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', CLAUDE_CODE_DISABLE_TERMINAL_TITLE: '1', DISABLE_AUTOUPDATER: '1', DISABLE_TELEMETRY: '1',
+    DISABLE_ERROR_REPORTING: '1', CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: '1', ENABLE_CLAUDEAI_MCP_SERVERS: 'false',
+  });
+  if (cv.CLAUDE_API_BASE_URL) {
+    let origin = '';
+    try { origin = new URL(cv.CLAUDE_API_BASE_URL).origin; } catch { origin = ''; }
+    require('./company-model-proxy').applyEndpointNoProxy(sessionEnv, { origin });
+  }
+}
+
 function applyClaudeSessionEnv(sessionEnv, cv, launch = {}) {
   if (cv.COMPANY_CLI && cv.CLAUDE_BACKEND === 'proxy') {
     // 公司模型：经本机反代用 CodeAgent 账号（core/company-model-proxy.js），会话 Key 带会话标识以便粘号。
     // 上游是 API 网关（部门 API key）时，会话 Key 带网关标记，反代转给网关（2026-11-19）。
     require('./company-model-proxy').applyClaudeEnv(sessionEnv, { dataDir: getHubDataDir(), sessionId: launch.sessionId, model: launch.model || cv.CLAUDE_API_MODEL, account: launch.companyProxyAccount,
-      gateway: cv.CLAUDE_UPSTREAM === 'gateway' });
+      gateway: cv.CLAUDE_UPSTREAM === 'gateway', gatewayId: launch.companyGatewayId || '' });
     return 'proxy';
   }
   if (cv.COMPANY_CLI) {
@@ -997,6 +1061,7 @@ function applyClaudeSessionEnv(sessionEnv, cv, launch = {}) {
       sessionEnv.ANTHROPIC_AUTH_TOKEN = cv.CLAUDE_API_KEY;
       for (const key of ['ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR', 'CLAUDE_CODE_SESSION_ACCESS_TOKEN']) delete sessionEnv[key];
     }
+    if (cv.CLAUDE_API_BASE_URL || cv.CLAUDE_API_KEY) applyCompanyOwnApiEnv(sessionEnv, cv, launch.model || cv.CLAUDE_API_MODEL);
     return cv.CLAUDE_BACKEND;
   }
   if (isClaudeApiBackend(cv)) {
@@ -1039,9 +1104,9 @@ function applyClaudeSessionEnv(sessionEnv, cv, launch = {}) {
   return 'subscription';
 }
 
-function resolveClaudeLaunchModel(cv, requestedModel) {
+function resolveClaudeLaunchModel(cv, requestedModel, gatewayId = '') {
   if (cv.COMPANY_CLI && cv.CLAUDE_BACKEND === 'proxy') return require('./company-model-proxy').launchModel(requestedModel || cv.CLAUDE_API_MODEL,
-    { gateway: cv.CLAUDE_UPSTREAM === 'gateway', dataDir: getHubDataDir() });
+    { gateway: cv.CLAUDE_UPSTREAM === 'gateway', dataDir: getHubDataDir(), gatewayId });
   if (cv.COMPANY_CLI) return requestedModel || cv.CLAUDE_API_MODEL || '';
   // The meeting creator always submits the subscription default model even
   // when the user never touched its model picker. Treat that value as an
@@ -1408,7 +1473,9 @@ function ensureCodexApiProfile(cv, projectDir) {
     provider: cv.CODEX_API_PROVIDER || 'openai-api', baseUrl,
     model: cv.CODEX_API_MODEL || (cv.COMPANY_CLI ? '' : DEFAULT_MODEL_BY_KIND.codex),
     apiKey: cv.CODEX_API_KEY || '', wireApi: cv.CODEX_API_WIRE_API || 'responses', projectDir,
-    requiresAuth: !!(cv.CODEX_API_KEY || !cv.COMPANY_CLI), reasoningEffort: CODEX_REASONING_EFFORT,
+    requiresAuth: !!(cv.CODEX_API_KEY || !cv.COMPANY_CLI), reasoningEffort: cv.COMPANY_CLI ? require('./session-creation-defaults').COMPANY_API_DEFAULT_EFFORT : CODEX_REASONING_EFFORT,
+    // 自有接口 / API 账号：写模型目录，卡片里可切该账号的全部模型与思考档（官方 OpenAI Key 沿用 Codex 自带目录）。
+    ...(cv.COMPANY_CLI ? { modelList: Array.isArray(cv.CODEX_API_MODEL_LIST) ? cv.CODEX_API_MODEL_LIST : [] } : {}),
   });
 }
 
@@ -1416,9 +1483,9 @@ function isCodexApiBackend(cv) {
   return cv.CODEX_BACKEND === 'api' && !!(cv.COMPANY_CLI ? cv.CODEX_API_BASE_URL : cv.CODEX_API_KEY);
 }
 
-function resolveCodexLaunchModel(cv, requestedModel) {
+function resolveCodexLaunchModel(cv, requestedModel, gatewayId = '') {
   if (cv.COMPANY_CLI && cv.CODEX_BACKEND === 'proxy') return require('./company-model-proxy').launchModel(requestedModel || cv.CODEX_API_MODEL,
-    { gateway: cv.CODEX_UPSTREAM === 'gateway', dataDir: getHubDataDir() });
+    { gateway: cv.CODEX_UPSTREAM === 'gateway', dataDir: getHubDataDir(), gatewayId });
   if (cv.COMPANY_CLI) return require('./company-api-config').optionalText(requestedModel || cv.CODEX_API_MODEL, '模型名称');
   return normalizeCodexSessionModel(requestedModel || resolveDefaultCodexModel(cv));
 }
@@ -1713,11 +1780,13 @@ function buildNativeCodexOptions(info, opts, env) {
   const nativePermission = codexNativePermission(info && info.kind, opts);
   const approvalPolicy = opts.approvalPolicy || nativePermission.approval;
   const sandbox = opts.sandbox || nativePermission.sandbox;
+  const modelId = info.currentModel?.id || undefined;
   return {
     mcpProfile:profile,
     processArgs:Object.entries(config).flatMap(([key,value]) => ['-c',key+'='+require('./agent-user-context').codexTomlValue(value)]),
-    threadParams:{cwd:info.cwd,model:info.currentModel.id,approvalPolicy,sandbox,config:threadConfig},
-    turnParams:{model:info.currentModel.id,effort:normalizeCodexEffort(info.effort),
+    // 公司版本机配置线路没选模型时 currentModel 为空：不传 model，沿用 Codex 自己 config.toml 的默认模型，启动后由 bound 回填。
+    threadParams:{cwd:info.cwd,...(modelId ? {model:modelId} : {}),approvalPolicy,sandbox,config:threadConfig},
+    turnParams:{...(modelId ? {model:modelId} : {}),effort:normalizeCodexEffort(info.effort),
       ...(tier && tier !== 'inherit' ? {serviceTier:tier === 'standard' ? 'default' : tier} : {})},
     resumeId:(opts.useResume || info.kind === 'codex-resume') ? opts.codexSid : null,
     resumePath:opts.resumeTranscriptPath || null,
@@ -2168,11 +2237,22 @@ class SessionManager extends EventEmitter {
     }
     // 助理走部门 API key（core/assistant-gateway-route.js）：这一个会话的 Claude Code 指向本机反代的网关上游，不读「自有 API」账号。
     const gatewayRoute = require('./assistant-gateway-route').allowedSession(kind, opts);
-    const apiLaunch = !gatewayRoute && /^(?:claude|codex)(?:-resume)?$/.test(kind) ? require('./cli-api-profiles').prepareLaunch(kind, opts, {
+    // 启动中心 / 群聊点名了某个 API 源（R2，core/api-source-route.js）：这一个会话走本机反代上的该源，不看全局接入方式。
+    const apiSource = !gatewayRoute ? require('./api-source-route').sessionSource(kind, opts, !!getConfigValues().COMPANY_CLI) : null;
+    const apiSourceId = apiSource ? apiSource.gatewayId : '';
+    const apiLaunch = !gatewayRoute && !apiSource && /^(?:claude|codex)(?:-resume)?$/.test(kind) ? require('./cli-api-profiles').prepareLaunch(kind, opts, {
       raw: require('./hub-config').readConfigJsonForUpdate(), dataDir: getHubDataDir(), values: getConfigValues(),
     }) : null;
-    const getLaunchValues = () => gatewayRoute ? require('./assistant-gateway-route').launchValues(getConfigValues(), opts.featureAgentChoice) : apiLaunch ? apiLaunch.values : getConfigValues();
+    // 建会话时是本机配置线路（companyRoute=local）的会话：交接、恢复时固定按本机配置，不随全局线路改动串到别的接口。
+    const localPinned = !gatewayRoute && !apiLaunch && !apiSource && opts.companyRoute === 'local' ? pinLocalRoute(kind) : null;
+    const getLaunchValues = () => gatewayRoute ? require('./assistant-gateway-route').launchValues(getConfigValues(), opts.featureAgentChoice) : apiLaunch ? apiLaunch.values
+      : apiSource ? require('./api-source-route').launchValues(getConfigValues(), kind) : localPinned ? localPinned(getConfigValues()) : getConfigValues();
     if (apiLaunch) opts = { ...opts, ...apiLaunch.meta, model: opts.model || apiLaunch.profile.model };
+    // 公司版（自有 API / 反代路线）没指定思考档时默认 low（2026-12-07）：自有模型高档思考常常几十秒才出第一个字。
+    // 用户在启动中心或命令里选了档位就照选的走。
+    if (!opts.effort && /^(?:claude|codex)(?:-resume)?$/.test(kind) && getLaunchValues().COMPANY_CLI) {
+      opts = { ...opts, effort: require('./session-creation-defaults').COMPANY_API_DEFAULT_EFFORT };
+    }
     let antigravityProfile = null;
     if (kind === 'gemini' || kind === 'gemini-resume') {
       const profileTools = require('./antigravity-subscription-profiles');
@@ -2200,7 +2280,13 @@ class SessionManager extends EventEmitter {
     const id = opts.id || uuid();
     const freshLaunch = require('./session-history-state').isFreshLaunch(kind, opts);
     // 下面一切照原逻辑。结构化会话不带旧试点标记（卡片接力 / Lite），免得旧处理器接手它的「后台」与回退。
-    const channelPlan = this._channelPlan(kind, opts, freshLaunch);
+    // 新建会话在默认打开结构化开关时，若当前环境里的 Claude / Codex 只是自定义 .cmd/.ps1 外壳脚本（无法不经 shell 直接拉起），
+    // 自动退回真实终端启动，不让新建普通会话直接报错。
+    let channelPlan = this._channelPlan(kind, opts, freshLaunch);
+    if (freshLaunch && channelPlan.primary === 'structured' && channelPlan.runtime === 'structured'
+        && opts.channelPrimary !== 'structured' && !canDirectLaunchStructured(kind, opts)) {
+      channelPlan = require('./session-channel-wiring').NONE;
+    }
     if (channelPlan.primary) {
       opts = { ...opts, channelPrimary: channelPlan.primary, cardRunMode: 'pty', codeagentRunMode: 'pty' };
       delete opts.cardTerminal; delete opts.lowOverheadServe;
@@ -2232,14 +2318,20 @@ class SessionManager extends EventEmitter {
     const isCardSession = cardRunMode.isCardSession(kind, opts, getConfig());
     const usesCardDriver = cardRunMode.usesCardDriver(kind, opts, getConfig());
     const isDshCard = usesCardDriver && isDshCli;
-    const dshCardScope = isCardSession && isDshCli ? (opts.cardScope || cardRunMode.dshCardScope(getConfig(), opts)) : null;
+    // DSH 家目录范围要用最终固定的号（companyProxyAccount）算：选号解析之后才赋值（见下方 companyProxyPin 之后）。
+    let dshCardScope = null;
+    // 终端侧 = 交接拉起的 dsh-tui。两侧共用同一个落盘的家目录范围 dshScope（core/dsh-scope.js），换模型、换权限档也不变。
+    const structuredDsh = isDshCli && !!channelPlan.primary;
+    const structuredDshCard = structuredDsh && channelPlan.runtime === 'structured';
+    let dshScopeLaunch = null;
+    let dshTerminalLog = null;
     // pi（r39）：终端里的 pi + Hub 观察扩展，和 DSH 同属 provider CLI（core/pi-cli-session.js）。
     const isPiCli = kind.replace(/-resume$/, '') === 'pi';
     // opencode（2026-11-26）：终端里的 opencode + 它自带的本机服务（core/opencode-cli-session.js）。
     const isOpencodeCli = kind.replace(/-resume$/, '') === 'opencode';
     // Hermes（2026-11-28）：官方 ACP 服务 + 卡片会话（core/hermes-cli-profile.js）。
     const isHermes = kind.replace(/-resume$/, '') === 'hermes';
-    const isProviderCli = (isDshCli && !isDshCard) || isPiCli || isOpencodeCli || (['qwen','glm'].includes(kind.replace(/-resume$/, '')) && require('./agent-runtime-mode').agentRuntimeMode() !== 'native');
+    const isProviderCli = (isDshCli && !isDshCard && !structuredDshCard) || isPiCli || isOpencodeCli || (['qwen','glm'].includes(kind.replace(/-resume$/, '')) && require('./agent-runtime-mode').agentRuntimeMode() !== 'native');
     const isClaude = kind === 'claude' || kind === 'claude-resume';
     const isGemini = kind === 'gemini' || kind === 'gemini-resume';
     const isDeepSeek = kind === 'deepseek' || kind === 'deepseek-resume';
@@ -2255,7 +2347,8 @@ class SessionManager extends EventEmitter {
     const isCodeAgent = isCodeAgentKind(kind);
     // Claude / Codex 默认跑 PTY 里的真实 CLI；原生后端只在回退开关打开时使用。
     const structuredClaude = isClaude && channelPlan.runtime === 'structured';
-    const nativeAgentRuntime = channelPlan.primary ? structuredClaude
+    const structuredCodex = isCodex && channelPlan.runtime === 'structured';
+    const nativeAgentRuntime = channelPlan.primary ? (structuredClaude || structuredCodex)
       : require('./agent-runtime-mode').usesNativeAgentRuntime(kind) || (isClaude && usesCardDriver);
     const isNativeCodex = isCodex && nativeAgentRuntime;
     const isPtyAgent = isProviderCli || (isCodeAgent && !isCodeAgentServe) || isDeepSeekClaude || ((isClaude || isCodex) && !nativeAgentRuntime) || (isDeepSeek && !isDeepSeekLegacy);
@@ -2275,7 +2368,7 @@ class SessionManager extends EventEmitter {
       opts = { ...opts, effort: webRoute.effort, codexSpeedTier: 'inherit' };
     }
     if (isCodex) {
-      if (getLaunchValues().COMPANY_CLI) resolveCodexLaunchModel(getLaunchValues(), opts.model);
+      if (getLaunchValues().COMPANY_CLI) resolveCodexLaunchModel(getLaunchValues(), opts.model, apiSourceId);
       else if (opts.model && !isCodexConversationModelId(opts.model)) throw new Error('Codex 模型名称无效，未替换成默认模型');
       if (opts.effort && !CODEX_EFFORT_LEVELS.has(opts.effort)) throw new Error('Codex 思考档无效，未降低精度');
       if (opts.mcpProfile && !CODEX_MCP_PROFILES.has(opts.mcpProfile)) throw new Error('Codex MCP 配置档无效');
@@ -2299,6 +2392,10 @@ class SessionManager extends EventEmitter {
     const title = require('./session-default-title').defaultSessionTitle(this, kind, opts, isAgent || !!webRoute);
 
     const sessionEnv = { ...process.env };
+    for (const [key, value] of Object.entries(opts.channelLaunchEnv || {})) {
+      const prior = process.platform === 'win32' ? Object.keys(sessionEnv).find(k => k.toLowerCase() === key.toLowerCase()) : null;
+      sessionEnv[prior || key] = value;
+    }
     delete sessionEnv.CLAUDE_HUB_CLAUDE_PROFILE;
     delete sessionEnv.CLAUDE_HUB_CLAUDE_SCOPE;
     // Hub 自己的进程环境里若带着（例如从某个会话里启动了测试 Hub），不能原样传给每个新会话，否则新会话会顶着别人的身份（2026-10-20）。
@@ -2341,7 +2438,7 @@ class SessionManager extends EventEmitter {
     if (isClaude || isCodex || isDshCli) {
       const cv = getLaunchValues();
       // API 网关会话不用 CodeAgent 账号，没有「选号」。
-      const viaGateway = isClaude ? cv.CLAUDE_UPSTREAM === 'gateway' : isCodex ? cv.CODEX_UPSTREAM === 'gateway' : isDshCli ? getConfig().dshUpstream === 'gateway' : false;
+      const viaGateway = !!apiSource || (isClaude ? cv.CLAUDE_UPSTREAM === 'gateway' : isCodex ? cv.CODEX_UPSTREAM === 'gateway' : isDshCli ? getConfig().dshUpstream === 'gateway' : false);
       const viaProxy = !viaGateway && cv.COMPANY_CLI && (isClaude ? cv.CLAUDE_BACKEND === 'proxy' : isCodex ? cv.CODEX_BACKEND === 'proxy' : isDshCli ? getConfig().dshBackend === 'proxy' : false);
       if (viaProxy && (opts.companyProxyPick || opts.companyProxyAccount)) {
         const model = isClaude ? resolveClaudeLaunchModel(cv, opts.model) : isCodex ? resolveCodexLaunchModel(cv, opts.model)
@@ -2350,6 +2447,12 @@ class SessionManager extends EventEmitter {
           pick: opts.companyProxyPick, stored: opts.companyProxyAccount, model });
       }
       opts = { ...opts, companyProxyPick: undefined, companyProxyAccount: companyProxyPin ? companyProxyPin.id : undefined };
+    }
+    // DSH 家目录范围：号已固定，按它算（指定不同 CodeAgent 账号的会话不串同一个共享宿主）。
+    if (isCardSession && isDshCli) dshCardScope = opts.cardScope || cardRunMode.dshCardScope(getConfig(), opts);
+    if (structuredDsh) {
+      dshScopeLaunch = require('./dsh-scope').dshLaunchOpts(opts, getConfig());
+      dshTerminalLog = opts.channelDsh?.terminalLog || dshScopeLaunch.dshTerminalLog || null;
     }
     // 自动会话按真人在启动中心选好模型那样开（2026-10-20 用户：「直接模拟真人用户从启动中心点开创建」）：开起来后在 /model 菜单里
     // 选中这个号该用的模型（指定的模型 → 号池号同步定下的模型 → 个人账号纠正后的默认模型），第一条消息等选完再发。
@@ -2476,7 +2579,7 @@ class SessionManager extends EventEmitter {
 
     if (isClaude) {
       const cv = getLaunchValues();
-      applyClaudeSessionEnv(sessionEnv, cv, { sessionId: id, model: opts.model, companyProxyAccount: opts.companyProxyAccount });
+      applyClaudeSessionEnv(sessionEnv, cv, { sessionId: id, model: opts.model, companyProxyAccount: opts.companyProxyAccount, companyGatewayId: apiSourceId });
       // 助理走部门 key：Claude Code 默认把 401 也重试 10 次（假网关实测约 4 分钟才报出来），key 错时助理一直转圈。
       // 只重试 2 次（同一实测 1 次重试 7 秒就报出），首字慢的重试仍由本机反代自己做。
       if (gatewayRoute && !sessionEnv.CLAUDE_CODE_MAX_RETRIES) sessionEnv.CLAUDE_CODE_MAX_RETRIES = '2';
@@ -2789,7 +2892,7 @@ class SessionManager extends EventEmitter {
       if (cv.COMPANY_CLI && cv.CODEX_BACKEND === 'proxy') {
         // 公司模型：独立的 Codex home，提供方指向本机反代；Key 放在会话环境变量里，按会话粘号。
         require('./company-model-proxy').applyCodexEnv(sessionEnv, { dataDir: getHubDataDir(), sessionId: id,
-          model: resolveCodexLaunchModel(cv, opts.model), projectDir: spawnCwd, account: opts.companyProxyAccount, gateway: cv.CODEX_UPSTREAM === 'gateway' });
+          model: resolveCodexLaunchModel(cv, opts.model, apiSourceId), projectDir: spawnCwd, account: opts.companyProxyAccount, gateway: cv.CODEX_UPSTREAM === 'gateway', gatewayId: apiSourceId, effort: opts.effort });
         codexSessionsRoot = path.join(sessionEnv.CODEX_HOME, 'sessions');
       } else if (isCodexApiBackend(cv)) {
         // config.toml 里的默认模型也写这次选的那个（一个接口多个模型，R45-3 审查 P2-1）。
@@ -2867,8 +2970,8 @@ class SessionManager extends EventEmitter {
         codexSubscriptionProfile:opts.codexContextProfile || globalAccount.id});
       const resumeId = opts.codexForkSid || (opts.useResume && opts.codexSid);
       const historyHome = resumeId ? opts.codexHistoryStorageHome || path.dirname(opts.codexSessionsRoot) : undefined;
-      const sqliteHome = resumeId ? accounts.historySqliteHomeSync(historyHome,
-        opts.codexHistorySqliteHome || opts.nativeRuntime?.sqliteHome,sessionEnv) : undefined;
+      const sqliteHome = opts.channelSqliteHome || (resumeId ? accounts.historySqliteHomeSync(historyHome,
+        opts.codexHistorySqliteHome || opts.nativeRuntime?.sqliteHome,sessionEnv) : undefined);
       codexAccountRuntime = require('./codex-account-runtime').prepareRuntime({dataDir:getHubDataDir(),
         sessionId:id,profile:globalAccount,contextProfile,runtimeHome:opts.codexRuntimeHome,historyHome,sqliteHome});
       const accountEnv = require('../main/codex-account-namespace').cleanCodexAccountEnv(sessionEnv);
@@ -3052,6 +3155,13 @@ class SessionManager extends EventEmitter {
       : isPiCli
       ? new (require('./pi-cli-session').PiCliSession)(require('./pi-cli-profile').buildPiCliOptions(kind,
         {...opts,id,cwd:spawnCwd},getConfig(),getHubDataDir(),sessionEnv))
+      : structuredDshCard
+      ? require('./channel/registry').structuredFactory(kind)({ scope: dshScopeLaunch.dshScope, dataDir: getHubDataDir(), terminalLog: dshTerminalLog || undefined,
+        buildOptions: extra => require('./dsh-cli-profile').buildDshCliOptions(kind, { ...opts, id, cwd: spawnCwd, ...extra }, getConfig(), getHubDataDir(), sessionEnv) })
+      : structuredDsh
+      ? new (require('./dsh-cli-session').DshCliSession)({ ...require('./dsh-cli-profile').buildDshCliOptions(kind,
+        { ...opts, id, cwd: spawnCwd, dshCardScope: dshScopeLaunch.dshScope }, getConfig(), getHubDataDir(), sessionEnv),
+        ...require('./channel/adapters/dsh').terminalSessionOptions(), ...(opts.channelDsh || {}) })
       : isDshCard
       ? createDshCardDriver({ id, kind, opts, cwd: spawnCwd, env: sessionEnv, scope: dshCardScope })
       : isDshCli
@@ -3074,7 +3184,10 @@ class SessionManager extends EventEmitter {
             return accounts.resolveAccount(accounts.currentConfig());
           }} : {}),
         hubDataDir:getHubDataDir(),hubPid:process.pid,hubVersion:require('../package.json').version,
-        lazyStart:opts.lazyStart === true, resumeId:opts.useResume ? opts.codexSid : null, forkId:opts.codexForkSid})
+        lazyStart:opts.lazyStart === true, resumeId:opts.useResume ? opts.codexSid : null, forkId:opts.codexForkSid,
+        // 自有接口 / 网关 / 公司模型：上游可能映射思考档，实际生效值照实显示，不因不一致锁死发送。
+        ...(getLaunchValues().COMPANY_CLI ? { effortAdvisory: true } : {}),
+        ...(structuredCodex ? { transport: 'ws' } : {})})
       : isNativeClaude ? createNativeClaudeDriver(id, kind, structuredClaude ? { ...opts, channelStructured: true,
         routeInfo: () => this.sessions.get(id)?.info || null,
         ...(opts.channelRuntime === 'structured' ? { nativeRuntime: this._channelRestoredRuntime(id, opts.nativeRuntime) } : {}) } : opts, spawnCwd, sessionEnv, isDeepSeekLegacy)
@@ -3209,6 +3322,7 @@ class SessionManager extends EventEmitter {
       ...(isCodeAgentServe && remoteCodeAgent ? { codeagentRemote: remoteCodeAgent } : {}),
       ...(codeagentServeFallbackReason ? { codeagentServeFallbackReason } : {}),
       ...(isCardSession ? { cardRunMode: 'card', cardTerminal: opts.cardTerminal === true, ...(dshCardScope ? { cardScope: dshCardScope } : {}) } : {}),
+      ...(structuredDsh ? { dshScope: dshScopeLaunch.dshScope, ...(dshTerminalLog ? { dshTerminalLog } : {}) } : {}),
       ...(isAcp ? {runtimeBackend:'acp',nativeRuntime:ptyProcess.runtime,acpSid:opts.acpSid || opts.resumeCCSessionId || null,
         cliRuntime:isProviderCli?{...ptyProcess.runtime,source:'provider-cli',observedAt:Date.now()}:null,
         acpProfileId:ptyProcess.options.profileId,acpCapabilities:{},acpConfigOptions:[]} : {}),
@@ -3256,6 +3370,8 @@ class SessionManager extends EventEmitter {
       ...((() => {
         const cv = getLaunchValues();
         if (!cv.COMPANY_CLI) return {};
+        // 点名了 API 源的会话：线路、源 id 原样记下（恢复、侧栏标签、会话内切模型都按这个源）。
+        if (apiSource) return require('./api-source-route').sessionFields(apiSource);
         const route = isClaude ? cv.CLAUDE_BACKEND : isCodex ? cv.CODEX_BACKEND : isDshCli ? (['proxy', 'api'].includes(getConfig().dshBackend) ? getConfig().dshBackend : null) : null;
         const upstream = route === 'proxy' ? (isClaude ? cv.CLAUDE_UPSTREAM : isCodex ? cv.CODEX_UPSTREAM : getConfig().dshUpstream) : '';
         return ['proxy', 'api', 'local'].includes(route) ? { companyRoute: route, ...(upstream === 'gateway' ? { companyUpstream: 'gateway' } : {}),
@@ -3308,6 +3424,11 @@ class SessionManager extends EventEmitter {
       // 启动中心选的权限模式（core/permission-modes.js）：落盘后恢复、重启、分支、原地重拉都沿用，不悄悄变回完全放开。
       ...(opts.autonomous !== true && require('./permission-modes').normalize(kind, opts.permissionMode)
         ? { permissionMode: opts.permissionMode } : {}),
+      // 只读来访会话：启动时不带 permissionMode，命令行强制 plan（buildCodeAgentPtyLaunch）；记成 plan，权限选择框照实显示「只讨论不改」。
+      ...(require('./teammates/visitor-guard').visitorReadonly(opts) ? { permissionMode: require('./teammates/visitor-guard').READONLY_PERMISSION } : {}),
+      // 旧版 CLI 不认 --permission-mode、参数被去掉：会话按 CLI 自己的配置跑，所选的档没生效。记下来，输入框换档时据此报失败，不报假成功。
+      ...((codeagentLaunch?.permissionModeDropped || claudePtyLaunch?.permissionModeDropped)
+        ? { permissionModeDropped: codeagentLaunch?.permissionModeDropped || claudePtyLaunch?.permissionModeDropped } : {}),
       // 结构化 Claude：终端里选的、启动中心不开放的档（auto / dontAsk / manual）也落盘，下次恢复照用。
       ...(opts.autonomous !== true && String(kind).replace(/-resume$/, '') === 'claude' && claudeSessionPermission(opts)
         ? { permissionMode: opts.permissionMode } : {}),
@@ -3580,6 +3701,11 @@ class SessionManager extends EventEmitter {
         // 远程会话报回的是服务器上的目录：不写进本机 cwd（恢复时会被当成失效目录回落并误报），远端目录在 codeagentRemote.dir 里。
         if (bound.cwd && !info.codeagentRemote) info.cwd = bound.cwd;
         if (Object.hasOwn(bound, 'path')) info.transcriptPath = bound.path;
+        // 结构化 DSH 的终端侧：记下这次终端的事件日志，交回卡片时读回终端里聊过的轮次（HOST_CONTRACT 第 4 条）。
+        if (structuredDsh && !structuredDshCard && typeof bound.path === 'string' && bound.path) info.dshTerminalLog = bound.path;
+        if (channelPlan.primary === 'structured' && this._channelController?.has(id)) {
+          try { this._channelController.onIdChange(id, this._channelKey(id, kind, info)); } catch (error) { console.warn('[channel] id change failed:', id, error.message); }
+        }
         // Hermes 报的是 custom:<模型>，Hub 显示和恢复都用「线路名/模型」（审查 P1-2）。
         const boundModel = (ptyProcess.options?.kind === 'hermes' && ptyProcess.options.hubModel) || bound.model;
         if (boundModel) info.currentModel = {id:boundModel,displayName:boundModel};
@@ -3638,8 +3764,10 @@ class SessionManager extends EventEmitter {
         }
         publish();
       });
+      if (channelPlan.primary === 'structured') this._registerChannel(id, kind, info, ptyProcess, channelPlan, { opts, cwd: spawnCwd, env: sessionEnv });
       // Deferral lets the normal session-created IPC finish before native updates.
-      if (ptyProcess.sharedRuntime || ptyProcess.runtime.connection !== 'unstarted') queueMicrotask(() => ptyProcess.start().catch(error => {
+      const adapterStarts = structuredDsh && Boolean(opts.channelRuntime);
+      if (!adapterStarts && (ptyProcess.sharedRuntime || ptyProcess.runtime.connection !== 'unstarted')) queueMicrotask(() => ptyProcess.start().catch(error => {
         console.warn('[codex-native] start failed:',id,error.message);
       }));
       return this._toPublic(info);
@@ -3879,7 +4007,12 @@ class SessionManager extends EventEmitter {
         + buildCodexContextWindowArg(effectiveContextMax);
       const codexInstructionFile = opts.codexInstructionFile || null;
       let cmd;
-      if (opts.codexForkSid) {
+      if (opts.channelPtyCommand?.trim() || Array.isArray(opts.channelPtyArgs)) {
+        cmd = ' '+(opts.channelPtyCommand?.trim() || 'codex '+opts.channelPtyArgs
+          .map(value=>"'"+String(value).replace(/'/g,"''")+"'").join(' '));
+        // 没有显式审批 / 沙箱参数时沿用这次选的权限模式（默认完全放开，同普通终端会话）。
+        if (!/--(?:dangerously-bypass-approvals-and-sandbox|ask-for-approval|sandbox)|(?:^|\s)-[as](?:\s|$)/.test(cmd)) cmd += codexBypassFlag;
+      } else if (opts.codexForkSid) {
         cmd = ` codex fork ${opts.codexForkSid}${codexBypassFlag}${codexModelArg}${codexReasoningArg}`;
       } else if (opts.useResume && opts.codexSid) {
         // Level 1: precise resume by sid
@@ -3903,7 +4036,7 @@ class SessionManager extends EventEmitter {
       }
       if (followsGlobalAccount) cmd += ' --no-daemon';
       if (codexAccountRuntime) cmd += ` -c "cli_auth_credentials_store='file'" -c "forced_login_method='chatgpt'"`;
-      if (codexPtySqliteHome) cmd += ` -c "sqlite_home='${codexPtySqliteHome}'"`;
+      if (codexPtySqliteHome && !/sqlite_home=/.test(cmd)) cmd += ` -c "sqlite_home='${codexPtySqliteHome}'"`;
       if (codexInstructionFile) {
         cmd += ` -c "model_instructions_file=${codexInstructionFile.replace(/\\/g, '\\\\')}"`;
       }
@@ -4039,6 +4172,8 @@ class SessionManager extends EventEmitter {
       return false;
     }
     if (entry.channelSwitch && !entry.closeRequestedAt) { this._detachForChannel(sessionId, entry, exitInfo); return false; }
+    // DSH 适配器在交接 / 强制出口 / 重连中自己 closeStrict()+kill() 结构化句柄（不经 stopSessionForChannel）：同样只是移交，不是用户关会话。
+    if (this._channelHandoffExit?.(sessionId, entry, ptyProcess)) { this._detachForChannel(sessionId, entry, exitInfo); return false; }
     if (entry.attachedPty) this._endAttachedPty(sessionId, entry); // 主进程已退，挂接终端失去服务端
     entry.confirmedExit = exitInfo || {};
     if (this.openLeases?.has(sessionId) && !entry.openReleaseReady) {
@@ -5459,8 +5594,10 @@ ${treeKill}
       const effort = require('./cli-capabilities').claudeEffort(requestedEffort);
       const effortFlag = process.env.CLAUDE_HUB_NO_EFFORT_MAX === '1' || !effort ? '' : ` --effort ${effort}`;
       let fastFlag = '';
+      const relaunchSource = require('./api-source-route').sessionSource(kind, s.info || {}, !!getConfigValues().COMPANY_CLI);
       const relaunchValues = () => (require('./assistant-gateway-route').allowedSession(kind, s.info || {})
-        ? require('./assistant-gateway-route').launchValues(apiLaunch?.values || getConfigValues(), s.info?.featureAgentChoice) : apiLaunch?.values || getConfigValues());
+        ? require('./assistant-gateway-route').launchValues(apiLaunch?.values || getConfigValues(), s.info?.featureAgentChoice)
+        : relaunchSource ? require('./api-source-route').launchValues(getConfigValues(), kind) : apiLaunch?.values || getConfigValues());
       const cv = relaunchValues();
       if (shouldUseClaudeFastSettings(cv, { fastMode: s.info && s.info.fastMode, autonomous })) {
         const fastSettingsPath = resolveAsarUnpacked('claude-subscription-fast-settings.json');
@@ -5482,7 +5619,7 @@ ${treeKill}
       // Some PTY implementations do not retain options.env. Rebuild the Hub
       // connection instead of emitting an empty token/endpoint on relaunch.
       if (require('./claude-connection-settings').connectionEnv(cv, relaunchEnv, modelId)) {
-        applyClaudeSessionEnv(relaunchEnv, cv, { sessionId, model: modelId, companyProxyAccount: s.info?.companyProxyAccount });
+        applyClaudeSessionEnv(relaunchEnv, cv, { sessionId, model: modelId, companyProxyAccount: s.info?.companyProxyAccount, companyGatewayId: relaunchSource?.gatewayId || '' });
       }
       const connection = require('./claude-connection-settings').connectionSettings({
         values: cv, env: relaunchEnv, model: modelId, cwd: s.info?.cwd,
@@ -5669,7 +5806,9 @@ ${treeKill}
       // 公司版线路：DSH、原生 Codex 建会话和后续更新都只发这份公开形态，漏掉它分支的标题栏和卡片就不写公司模型。
       ...(info.companyRoute ? { companyRoute: info.companyRoute } : {}),
       ...(info.companyUpstream ? { companyUpstream: info.companyUpstream } : {}),
+      ...(info.companyGatewayId ? { companyGatewayId: info.companyGatewayId } : {}),
       ...require('./cli-api-profiles').metadata(info),
+      ...require('./dsh-scope').sanitizeDshStructuredFields(info),
       // 公司模型会话固定用的号（启动中心选的；没有就是反代自动分配）：恢复、分支沿用，卡片和标题栏一开始就显示它。
       ...(info.companyProxyAccount ? { companyProxyAccount: info.companyProxyAccount, companyProxyLabel: info.companyProxyLabel || '' } : {}),
       ...(info.transcriptPath !== undefined ? { transcriptPath: info.transcriptPath } : {}),
@@ -6092,8 +6231,10 @@ module.exports = {
   dismissCodexRateLimitDialog,
   clearSessionManagerConfigCache,
   _private: {
+    applyCompanyOwnApiEnv,
     claudePtyExecutable,
     buildNativeCodexOptions,
+    pinLocalRoute,
     sharedCodexRuntimeEnabled,
     ensureCodexCwdTrusted,
     clearProxyEnv,
@@ -6107,6 +6248,7 @@ module.exports = {
     claudePermissionModeArg,
     buildCodexReasoningConfigArg,
     buildClaudePtyLaunch,
+    canDirectLaunchStructured,
     createNativeClaudeDriver,
     buildCodeAgentPtyLaunch,
     syncResumeTranscript,
