@@ -81,8 +81,8 @@ async function main() {
     await click('[data-ppt-tab="materials"]');
     await wait('!document.querySelector("[data-ppt-materials-panel]").hidden && !!document.querySelector(".pptm-guide")', 'empty guide');
     assert.equal(await c.eval('document.querySelector("[data-ppt-search-panel]").hidden'), true, '素材 Tab 不显示找页面板');
-    assert.match(await c.eval('document.querySelector(".pptm-guide").textContent'), /一键下载团队素材包/);
-    assert.match(await c.eval('document.querySelector(".pptm-guide").textContent'), /已有素材包文件/);
+    assert.match(await c.eval('document.querySelector(".pptm-guide").textContent'), /导入素材/);
+    assert.match(await c.eval('document.querySelector(".pptm-guide").textContent'), /下载团队基础素材包/);
     await shot('01-empty');
     result.checks.push('空素材库：素材 Tab 就地显示引导卡，一键下载团队素材包 + 直接打开素材包文件');
 
@@ -107,7 +107,7 @@ async function main() {
     for (const name of fs.readdirSync(staging)) fs.renameSync(path.join(staging, name), path.join(materialsDir, name));
     await wait('document.querySelectorAll(".pptm-card").length===3', 'doctor materials auto appear', 15000);
     await wait('[...document.querySelectorAll(".pptm-card .pptm-thumb")].every(t=>t.querySelector("svg path,svg polygon,svg rect+*"))', 'svg previews', 20000);
-    assert.equal(await c.eval('document.querySelectorAll(".pptm-cat").length'), 4, '全部 + 3 个分类');
+    assert.equal(await c.eval('document.querySelectorAll(".pptm-cat").length'), 5, '全部 + 已收藏 + 3 个分类');
     assert.match(await c.eval('document.querySelector("[data-pptm-detail]").textContent'), /PPT Doctor 素材库/);
     await shot('02-doctor-library');
     result.checks.push('Doctor 素材库：导入后无需手动刷新，3 个素材按分类出现，读 material.pptx 画出形状预览');
@@ -125,7 +125,7 @@ async function main() {
     await oneScreen('翻到第二页');
     result.checks.push(`素材包：读到 ${added.added} 个；每页 ${m1.cards} 张按高度算、可翻页，1440×900 下页面无纵向滚动`);
     await click('.pptm-cat[data-cat="箭头与流程"]');
-    const cat = await c.eval('document.querySelector(".pptm-cat.on span").textContent');
+    const cat = await c.eval('document.querySelector(".pptm-cat.on .pptm-cat-label").textContent');
     await wait(`[...document.querySelectorAll(".pptm-card")].length>0`, 'category filter');
     await click('.pptm-card:nth-child(2)');
     await wait(`document.querySelector("[data-pptm-detail] .pptw-tag").textContent===${j(cat)}`, 'detail category');

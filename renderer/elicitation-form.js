@@ -37,7 +37,7 @@ function buildElicitationFields({ form, node, schema = {}, order = null, disable
 function readElicitationAnswer(fields, schema) {
   const content = {};
   for (const { name, spec, input, choices } of fields) {
-    if (spec.type === 'boolean') content[name] = !!input.checked;
+    if (spec.type === 'boolean' && !choices) content[name] = !!input.checked;
     else if (choices && spec.type === 'array') content[name] = [...(input.selectedOptions || [])].map(o => JSON.parse(o.value));
     else if (input.value !== '' && input.value != null) content[name] = choices ? JSON.parse(input.value)
       : ['integer', 'number'].includes(spec.type) ? Number(input.value) : input.value;

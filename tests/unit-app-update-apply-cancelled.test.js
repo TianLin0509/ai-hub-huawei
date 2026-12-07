@@ -178,13 +178,14 @@ test('失败补提醒只给没升成的那个版本：之后别的小版本不�
   const a = bootRenderer({ phase: 'idle', lastResult: failedResult });
   await tick();
   a.send(minorAvailable('5.6.47'));
-  assert.equal(a.prompts(), 1, '失败过的 5.6.47：后台查到时补提醒一次');
-  a.close(); a.send(minorAvailable('5.6.47'));
-  assert.equal(a.prompts(), 1, '同版本再次后台检查不重复弹');
+  // 2026-12-07：查到新版本一律不自动打开更新窗，失败过的版本也只补挂红点（启动时已有一条可关的结果提示）。
+  assert.equal(a.prompts(), 0, '失败过的 5.6.47：后台查到时不自动弹窗');
+  a.send(minorAvailable('5.6.47'));
+  assert.equal(a.prompts(), 0, '同版本再次后台检查不弹');
   a.send(minorAvailable('5.6.48'));
-  assert.equal(a.prompts(), 1, '从没试过的 5.6.48：照普通小版本，不主动弹');
+  assert.equal(a.prompts(), 0, '从没试过的 5.6.48：照普通小版本，不主动弹');
   a.send(minorAvailable('5.6.49'));
-  assert.equal(a.prompts(), 1, '5.6.49 同样不弹');
+  assert.equal(a.prompts(), 0, '5.6.49 同样不弹');
 
   // 同一版本又失败一次（重开 Hub 带着同样的失败结果）：已经补过，不再补。
   const b = bootRenderer({ phase: 'idle', lastResult: failedResult }, a.storage);
@@ -196,7 +197,7 @@ test('失败补提醒只给没升成的那个版本：之后别的小版本不�
   const c = bootRenderer({ phase: 'idle', lastResult: { ...failedResult, version: '5.6.48' } }, a.storage);
   await tick();
   c.send(minorAvailable('5.6.48'));
-  assert.equal(c.prompts(), 1, '新的失败版本 5.6.48 补提醒一次');
+  assert.equal(c.prompts(), 0, '新的失败版本 5.6.48 也不自动弹窗（只挂红点）');
 
   // 后台静默替换失败不补提醒。
   const d = bootRenderer({ phase: 'idle', lastResult: { ...failedResult, version: '5.6.50', quiet: true } });

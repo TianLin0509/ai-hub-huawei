@@ -38,7 +38,7 @@ async function typeAndEnter(sid, text) {
 }
 const composerState = sid => `(()=>{const bar=[...document.querySelectorAll('.floating-input-bar')].find(b=>b.dataset.sessionId===${j(sid)}&&b.offsetParent!==null);
   const box=bar&&bar.querySelector('.floating-input-box');const strip=bar&&bar.querySelector('.composer-resend-strip');
-  const ov=document.getElementById('msg-overlay');const ws=document.querySelector('.wake-status-strip');
+  const ov=document.getElementById('msg-overlay');const ws=document.querySelector('.composer[data-wake] .composer-status');
   return {box:box?box.innerText.trim():null,strip:strip&&strip.offsetParent!==null?strip.innerText.trim().slice(0,200):null,
     queuedChips:document.querySelectorAll('.wake-queued-chip').length,draft:floatingInputDrafts.get(${j(sid)})||null,
     wakeStrip:ws&&ws.offsetParent!==null?ws.textContent.slice(0,120):null,status:sessions.get(${j(sid)})?.status,
@@ -81,7 +81,7 @@ async function main() {
     await until(`(document.getElementById('msg-overlay')?.textContent||'').includes('夹具已收到：种子 seed')`, 'seed answer', 60000, 200);
     await sleep(1500);
     const toDormant = async () => {
-      const tl = []; const w0 = Date.now(); const watch = setInterval(() => { c.eval(`[activeSessionId===${j(A)},sessions.get(${j(A)})?.status,document.querySelectorAll('.floating-input-bar').length,[...document.querySelectorAll('.floating-input-bar')].filter(b=>b.dataset.sessionId===${j(A)}).length,!!document.querySelector('.wake-status-strip')].join(',')`).then(v => { if (tl[tl.length - 1]?.v !== v) tl.push({ t: Date.now() - w0, v }); }).catch(() => {}); }, 100);
+      const tl = []; const w0 = Date.now(); const watch = setInterval(() => { c.eval(`[activeSessionId===${j(A)},sessions.get(${j(A)})?.status,document.querySelectorAll('.floating-input-bar').length,[...document.querySelectorAll('.floating-input-bar')].filter(b=>b.dataset.sessionId===${j(A)}).length,!!document.querySelector('.composer[data-wake] .composer-status')].join(',')`).then(v => { if (tl[tl.length - 1]?.v !== v) tl.push({ t: Date.now() - w0, v }); }).catch(() => {}); }, 100);
       R.timelines = R.timelines || []; R.timelines.push(tl);
       try {
       if (other?.id) await c.eval(`(selectSession(${j(other.id)}),true)`);
@@ -109,23 +109,23 @@ async function main() {
       await typeAndEnter(A, t2);
       await sleep(300);
       const during = await c.eval(composerState(A));
-      await until(`document.querySelectorAll('.wake-queued-chip').length===0&&sessions.get(${j(A)})?.status==='dormant'&&!!document.querySelector('.wake-status-retry')`, 'wake failed', 30000, 50);
+      await until(`document.querySelectorAll('.wake-queued-chip').length===0&&sessions.get(${j(A)})?.status==='dormant'&&!!document.querySelector('.composer-status-action[data-action-kind="wake-retry"]')`, 'wake failed', 30000, 50);
       await sleep(600);
       const after = await c.eval(composerState(A));
       const failMs = Date.now() - t0;
       // 失败后走秒停下：1 秒内状态行文字不该再变（失败行不带秒数在跳）。
-      const w1 = await c.eval(`document.querySelector('.wake-status-strip')?.textContent||''`); await sleep(1100);
-      const w2 = await c.eval(`document.querySelector('.wake-status-strip')?.textContent||''`);
+      const w1 = await c.eval(`document.querySelector('.composer[data-wake] .composer-status')?.textContent||''`); await sleep(1100);
+      const w2 = await c.eval(`document.querySelector('.composer[data-wake] .composer-status')?.textContent||''`);
       const texts = [after.box || '', after.draft || '', ...(after.pending || [])].join('\n');
       // 点「重试」，恢复正常唤醒，看能醒。
       await c.eval(`(window.__resumeMode='',true)`);
       const r0 = Date.now();
-      const hit = await c.eval(`(()=>{const e=document.querySelector('.wake-status-retry');const r=e.getBoundingClientRect();const x=r.x+Math.min(80,r.width/2),y=r.y+r.height/2;const h=document.elementFromPoint(x,y);return {rect:[r.x,r.y,r.width,r.height],hit:h?(h.className||h.tagName)+'':null,same:h===e,disabled:e.disabled};})()`);
-      const retried = await click('.wake-status-retry');
-      await sleep(300); const afterClick = await c.eval(`document.querySelector('.wake-status-retry')?.textContent||null`);
-      const retryLine = []; const watch = setInterval(() => { c.eval(`[sessions.get(${j(A)})?.status,document.querySelector('.wake-status-strip')?.textContent||'']`).then(v => { const last = retryLine[retryLine.length - 1]; if (!last || last.v.join('|') !== v.join('|')) retryLine.push({ t: Date.now() - r0, v }); }).catch(() => {}); }, 250);
+      const hit = await c.eval(`(()=>{const e=document.querySelector('.composer-status-action[data-action-kind="wake-retry"]');const r=e.getBoundingClientRect();const x=r.x+Math.min(80,r.width/2),y=r.y+r.height/2;const h=document.elementFromPoint(x,y);return {rect:[r.x,r.y,r.width,r.height],hit:h?(h.className||h.tagName)+'':null,same:h===e,disabled:e.disabled};})()`);
+      const retried = await click('.composer-status-action[data-action-kind="wake-retry"]');
+      await sleep(300); const afterClick = await c.eval(`document.querySelector('.composer-status-action[data-action-kind="wake-retry"]')?.textContent||null`);
+      const retryLine = []; const watch = setInterval(() => { c.eval(`[sessions.get(${j(A)})?.status,document.querySelector('.composer[data-wake] .composer-status')?.textContent||'']`).then(v => { const last = retryLine[retryLine.length - 1]; if (!last || last.v.join('|') !== v.join('|')) retryLine.push({ t: Date.now() - r0, v }); }).catch(() => {}); }, 250);
       let retryOk = false, retryMs = null;
-      try { await until(`sessions.get(${j(A)})?.status!=='dormant'&&!document.querySelector('.wake-status-retry')`, 'retry wake', 60000, 50); retryOk = true; retryMs = Date.now() - r0; } catch (e) { R.errors.push({ s: 1, error: e.message }); }
+      try { await until(`sessions.get(${j(A)})?.status!=='dormant'&&!document.querySelector('.composer-status-action[data-action-kind="wake-retry"]')`, 'retry wake', 60000, 50); retryOk = true; retryMs = Date.now() - r0; } catch (e) { R.errors.push({ s: 1, error: e.message }); }
       clearInterval(watch);
       R.s1 = { t1, t2, during, after, failMs, wakeStripStable: w1 === w2, wakeStripText: w2.slice(0, 120),
         keptFirst: texts.includes(t1), keptSecond: texts.includes(t2), fakeGotFirst: fakeGot(t1), fakeGotSecond: fakeGot(t2),

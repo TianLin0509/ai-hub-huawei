@@ -2,7 +2,9 @@
 // 唤醒即可读、可打字（休眠变多后体验的关键）。
 // 原来点开休眠会话后整屏换成转圈占位，历史和输入框都要等进程起来、session-created 到了才出现。
 // 现在点开就画历史卡片和输入框；这期间发的话先挂在卡片上「排队中 · 唤醒后自动发送」，唤醒完成后走原来的发送路径
-// （发送仍走 session:send-prompt 的提交闭环，由主进程等 CLI 就绪再提交）。输入框上方一条状态行写当前在做哪一步和已用秒数。
+// （发送仍走 session:send-prompt 的提交闭环，由主进程等 CLI 就绪再提交）。输入框下方的状态行写当前在做哪一步和已用秒数。
+// 2026-12-07：原来在输入框上方另浮一条唤醒条，和状态行说同一件事；现在只写进状态行（lineFor），
+// 失败的「重试」也是状态行的按钮，不再另画浮条。
 //
 // 本模块只管：唤醒进行中的登记、等待唤醒完成的 Promise、状态行的绘制。不发 IPC、不碰会话 Map 以外的状态。
 
@@ -37,6 +39,7 @@ function createWakeSurface({
   getSession,
   getActiveSessionId,
   onRetry = null,
+  onChange = null,
   now = () => Date.now(),
   setTimer = setTimeout,
   clearTimer = clearTimeout,
@@ -60,7 +63,7 @@ function createWakeSurface({
   function begin(sessionId, step = 'checking') {
     let w = waking.get(sessionId);
     if (!w) { w = { startedAt: now(), step, error: null, waiters: new Set() }; waking.set(sessionId, w); }
-    else { w.step = step; w.error = null; }
+    else { w.step = step; w.error = null; w.retrying = false; }
     ensureTick();
     paint();
     return w;
@@ -109,7 +112,9 @@ function createWakeSurface({
     for (const done of [...w.waiters]) done('failed');
     waking.delete(sessionId);
     stopTickIfIdle();
-    removeStrip(sessionId);
+    // 去重记录跟着清掉：1 秒内「开始 → 清除 → 再开始」时文字和上次一样，不清就会晚一拍才出「正在唤醒」。
+    lastShown = null;
+    notify();
   }
 
   function isWaking(sessionId) {
@@ -139,76 +144,69 @@ function createWakeSurface({
     });
   }
 
-  function removeStrip(sessionId) {
-    for (const el of document.querySelectorAll('.wake-status-strip')) {
-      if (!sessionId || el.dataset.sessionId === sessionId) el.remove();
-    }
+  // 状态变了：请输入框重画状态行（renderer 的 scheduleFloatingBarState，按帧合并）。
+  function notify() { if (typeof onChange === 'function') { try { onChange(); } catch {} } }
+  // 每 250 ms 走一拍，但状态行只在整秒文字变了才需要重画（2026-12-07 复审）：文字没变就不通知。
+  let lastShown = null;
+  function notifyIfChanged() {
+    const shown = JSON.stringify([...waking.keys()].map(sid => [sid, lineFor(sid)]));
+    if (shown === lastShown) return;
+    lastShown = shown;
+    notify();
   }
 
   function paint() {
-    const active = getActiveSessionId();
     // 结构化 Claude 的「连接中」一连上就收起。
     for (const [sid, w] of waking) {
       // 失败项：会话已关、或已经醒了（别处唤醒成功）就收掉，不留在登记表里。
       if (w.step === 'failed') {
         const s = getSession(sid);
-        if (!s || s.status !== 'dormant') { waking.delete(sid); removeStrip(sid); }
+        if (!s || s.status !== 'dormant') waking.delete(sid);
         continue;
       }
       if (w.step !== 'connecting') continue;
       const s = getSession(sid);
       if (!s || s.status === 'dormant' || s.nativeRuntime?.connection === 'connected'
         || ['disconnected', 'failed', 'exited', 'closed'].includes(String(s.nativeRuntime?.connection || ''))) {
-        waking.delete(sid); removeStrip(sid);
+        waking.delete(sid);
       }
     }
     stopTickIfIdle();
-    for (const el of document.querySelectorAll('.wake-status-strip')) if (el.dataset.sessionId !== active) el.remove();
-    const w = active ? waking.get(active) : null;
-    if (!w) return;
-    const bar = [...document.querySelectorAll('.floating-input-bar')].find(b => b.dataset.sessionId === active);
-    if (!bar) return;
-    // 挂在输入栏里、绝对定位浮在它上方：不改变输入栏高度，卡片区底边（--fi-bar-h）不跟着跳。
-    let el = bar.querySelector(':scope > .wake-status-strip');
-    if (!el) {
-      el = document.createElement('div');
-      el.className = 'wake-status-strip';
-      el.setAttribute('role', 'status');
-      el.setAttribute('aria-live', 'polite');
-      el.dataset.sessionId = active;
-      const dot = document.createElement('span'); dot.className = 'wake-status-dot';
-      const text = document.createElement('span'); text.className = 'wake-status-text';
-      el.append(dot, text);
-      bar.prepend(el);
-    }
-    el.dataset.step = w.step;
-    el.classList.toggle('failed', w.step === 'failed');
-    const text = el.querySelector('.wake-status-text');
-    const session = getSession(active);
-    const elapsed = now() - w.startedAt;
-    let line;
-    if (w.step === 'failed') {
-      line = `唤醒没有成功：${w.error || '原因未知'}。排队的话已放回输入框，可以重试。`;
-    } else {
-      line = `正在唤醒 · ${stepText(w.step, session)}`;
-      if (elapsed >= 1000) line += ` · 已用 ${formatElapsed(elapsed)}`;
-      line += ' · 现在发的话会排队，唤醒后自动发送';
-    }
-    if (text.textContent !== line) text.textContent = line;
-    let retry = el.querySelector('.wake-status-retry');
-    if (w.step === 'failed' && typeof onRetry === 'function') {
-      if (!retry) {
-        retry = document.createElement('button');
-        retry.type = 'button';
-        retry.className = 'wake-status-retry';
-        retry.textContent = '重试';
-        retry.addEventListener('click', () => { retry.disabled = true; retry.textContent = '重试中…'; onRetry(active); });
-        el.appendChild(retry);
-      }
-    } else if (retry) retry.remove();
+    notifyIfChanged();
   }
 
-  return { begin, setStep, settle, fail, clear, isWaking, waitAwake, paint, stateOf: sid => waking.get(sid) || null };
+  /**
+   * 状态行这一句：{ text, failed, retrying, canRetry }；不在唤醒中返回 null（状态行照常显示原内容）。
+   */
+  function lineFor(sessionId) {
+    const w = sessionId ? waking.get(sessionId) : null;
+    if (!w) return null;
+    if (w.step === 'failed') {
+      return { text: `唤醒没有成功：${w.error || '原因未知'}。排队的话已放回输入框`, failed: true,
+        retrying: !!w.retrying, canRetry: typeof onRetry === 'function' };
+    }
+    const elapsed = now() - w.startedAt;
+    let text = `正在唤醒 · ${stepText(w.step, getSession(sessionId))}`;
+    if (elapsed >= 1000) text += ` · 已用 ${formatElapsed(elapsed)}`;
+    text += ' · 现在发的话会排队，唤醒后自动发送';
+    return { text, failed: false, retrying: false, canRetry: false };
+  }
+
+  // 状态行「重试」：点下去立刻变「重试中…」；重试回调提前返回（没真正发起）时恢复可点。
+  function retry(sessionId) {
+    const w = waking.get(sessionId);
+    if (!w || w.step !== 'failed' || w.retrying || typeof onRetry !== 'function') return;
+    w.retrying = true;
+    notify();
+    let res;
+    try { res = onRetry(sessionId); } catch {}
+    Promise.resolve(res).catch(() => {}).finally(() => {
+      const cur = waking.get(sessionId);
+      if (cur === w && w.step === 'failed') { w.retrying = false; notify(); }
+    });
+  }
+
+  return { begin, setStep, settle, fail, clear, isWaking, waitAwake, paint, lineFor, retry, stateOf: sid => waking.get(sid) || null };
 }
 
 module.exports = { createWakeSurface, stepText, formatElapsed, engineName, WAIT_FALLBACK_MS };

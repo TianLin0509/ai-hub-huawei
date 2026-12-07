@@ -52,6 +52,7 @@
   <link rel="stylesheet" href="styles/sidebar-archive.css">
   <link rel="stylesheet" href="styles/welink-blackboard-page.css">
   <link rel="stylesheet" href="styles/company-ppt-page.css">
+  <link rel="stylesheet" href="styles/company-ppt-studio.css">
   <link rel="stylesheet" href="styles/codeagent-accounts-page.css">
   <link rel="stylesheet" href="styles/account-token.css">
   <link rel="stylesheet" href="styles/avatar-page.css">
@@ -121,6 +122,7 @@
   <link rel="stylesheet" href="styles/ask-aside.css">
   <link rel="stylesheet" href="styles/session-titlebar.css">
   <link rel="stylesheet" href="styles/turn-error-help.css">
+  <link rel="stylesheet" href="styles/card-disclosure.css">
   <link rel="stylesheet" href="styles/hub-error-card.css">
   <link rel="stylesheet" href="styles/home-recent.css">
   <link rel="stylesheet" href="styles/controls.css" id="controls-layer">
@@ -133,6 +135,8 @@
   <link rel="stylesheet" href="styles/card-width.css">
   <!-- 2026-12-07 待发送消息改成贴着输入框的一行细条，不再是审批用的大浮卡（one-screen.css 须保持最后） -->
   <link rel="stylesheet" href="styles/acp-queue-strip.css">
+  <!-- 输入框上方提示带：一行细条与紧凑决策卡（2026-12-07） -->
+  <link rel="stylesheet" href="styles/native-strip.css">
   <link rel="stylesheet" href="styles/one-screen.css">
   <!-- 英文界面专用排版（2026-11-20，shell 组）：只在 html[lang="en"] 下生效，中文界面不受影响。 -->
   <style id="i18n-en-shell">
@@ -497,6 +501,7 @@
         <span class="cms-count" id="card-multi-select-count">已选 0 条</span>
         <button type="button" class="cms-btn" id="card-multi-select-all">全选</button>
         <button type="button" class="cms-btn cms-primary" id="card-multi-select-copy" disabled>一键复制</button>
+        <button type="button" class="cms-btn" id="card-multi-select-web" title="拼装问答纯文字并做基础密钥/工号替换后复制（代码和姓名不会脱敏，粘贴前请自行检查）" disabled>去网页深聊 ↗</button>
         <button type="button" class="cms-btn cms-exit" id="card-multi-select-exit" title="退出多选（Esc）">退出多选</button>
       </div>
       <!-- 视图切换按钮 T6 已上移到 #app-toolbar（见文件顶部）。 -->

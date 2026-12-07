@@ -7,6 +7,8 @@
   const { loadHistory, entriesSince } = require('../core/app-update/release-history');
   const SEEN_KEY = 'hub:whatsNew:lastSeenVersion';
   const NOTICE_MS = 30000;
+  // 右下角升级提示只出一次（2026-12-07）：自动收起或点 × 都记下这一版，下次启动不再弹；标题栏「本版新功能」小标签照常留着。
+  const NOTICE_SHOWN_KEY = 'hub:whatsNew:noticeShownVersion';
   const INITIAL_VISIBLE = 5;
   const current = String(distribution.editionVersion || '');
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -56,6 +58,7 @@
   }
 
   function hideNotice() { clearTimeout(noticeTimer); notice?.remove(); notice = null; watchNoticeSpace(false); }
+  function retireNotice() { try { localStorage.setItem(NOTICE_SHOWN_KEY, current); } catch {} hideNotice(); }
 
   // 右下角提示避开右侧号池额度栏（2026-12-06）：原先固定离窗口右边 24px，正好压住额度栏底部的「打开账号页」。
   // 额度栏显示时贴在它左边 12px；栏收起、展开或窗口变化时跟着挪。
@@ -142,7 +145,7 @@
 
   function openDialog() {
     injectStyle();
-    hideNotice(); // 打开更新日志时右下角那条就收起，不叠在遮罩后面
+    retireNotice(); // 打开更新日志时右下角那条就收起，不叠在遮罩后面
     keepUnread = false;
     const isNew = new Set(unread.map(e => e.version));
     if (!dialog) {
@@ -175,26 +178,29 @@
     if (!dialog.open) dialog.showModal();
   }
 
-  // 右下角的提示：不抢焦点、不挡操作，30 秒后自己收起（主页那条还在），鼠标放上去时不收。
+  // 右下角的提示：不抢焦点、不挡操作，30 秒后自己收起（鼠标放上去时不收），右上角有 ×。
+  // 2026-12-07：收起或 × 都算这一版看过，同一版本不再弹；活动广告不放这里（更新日志顶上仍有）。
   function showNotice() {
     if (notice || !unread.length) return;
+    try { if (localStorage.getItem(NOTICE_SHOWN_KEY) === current) return; } catch {}
     injectStyle();
     const notes = unread.flatMap(e => e.notes);
     notice = document.createElement('aside');
     notice.className = 'wn-notice';
     notice.setAttribute('role', 'status');
-    notice.innerHTML = `<strong>已更新到 v${esc(current)}</strong>${unread.length >= 3 ? `<p>${esc(featureGuide())}</p>` : ''}<ul>${notes.slice(0, 3).map(n => `<li>${esc(n)}</li>`).join('')}</ul>`
-      + (window.__issueReward && !window.__issueReward.dismissed() ? `<p class="wn-reward">${esc(window.__issueReward.noticeLine)}</p>` : '')
+    notice.innerHTML = '<button type="button" class="wn-notice-x" data-wn="close" title="关闭" aria-label="关闭">×</button>'
+      + `<strong>已更新到 v${esc(current)}</strong>${unread.length >= 3 ? `<p>${esc(featureGuide())}</p>` : ''}<ul>${notes.slice(0, 3).map(n => `<li>${esc(n)}</li>`).join('')}</ul>`
       + `<div class="wn-notice-foot">${notes.length > 3 ? `<span>还有 ${notes.length - 3} 条</span>` : '<span></span>'}`
-      + '<button type="button" data-wn="later">知道了</button><button type="button" class="primary" data-wn="open">新功能怎么用</button></div>';
+      + '<button type="button" class="primary" data-wn="open">新功能怎么用</button></div>';
     notice.addEventListener('click', event => {
       const action = event.target.closest('[data-wn]')?.dataset.wn;
       if (action === 'open') openDialog();
-      else if (action === 'later') clearUnread();
+      else if (action === 'close') retireNotice();
     });
-    noticeTimer = setTimeout(hideNotice, NOTICE_MS);
+    notice.addEventListener('keydown', event => { if (event.key === 'Escape') { event.stopPropagation(); retireNotice(); } });
+    noticeTimer = setTimeout(retireNotice, NOTICE_MS);
     notice.addEventListener('mouseenter', () => clearTimeout(noticeTimer));
-    notice.addEventListener('mouseleave', () => { noticeTimer = setTimeout(hideNotice, NOTICE_MS); });
+    notice.addEventListener('mouseleave', () => { noticeTimer = setTimeout(retireNotice, NOTICE_MS); });
     document.body.appendChild(notice);
     placeNotice(); watchNoticeSpace(true);
   }

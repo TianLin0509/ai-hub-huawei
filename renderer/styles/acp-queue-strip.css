@@ -1,25 +1,7 @@
 /* 待发送细条（2026-12-07）。
-   排队的消息不用拍板，不再画成审批用的大浮卡：只有待发送时，外层浮层不画卡片，每条一行贴在输入框上沿；
-   和审批、提问这类要拍板的卡片同时出现时，细条留在卡片里。结构见 renderer/codex-native-controls.js renderQueued。 */
+   排队的消息不用拍板，不再画成审批用的大浮卡：每条一行贴在输入框上沿。结构见 renderer/codex-native-controls.js renderQueued。 */
 
-/* ① 只有待发送：不画卡片（无边框阴影），底色和输入区一致，挡住后面的终端画面；
-   左右内边距沿用输入区自己的，细条和输入框内框对齐。 */
-:root .floating-input-bar > .codex-native-controls.is-queue-only {
-  left: 0; right: 0; bottom: 100%;
-  display: flex; flex-direction: column; gap: 4px;
-  max-height: min(40vh, 300px); overflow-x: hidden; overflow-y: auto;
-  padding-top: 4px; padding-bottom: 4px; padding-left: inherit; padding-right: inherit;
-  background: inherit; border: 0; border-radius: 0; box-shadow: none;
-}
-/* 群聊成员分栏里浮层本来就在文档流里：去掉卡片外观，也清掉从浮层继承的上移偏移；窄栏不放暂停原因（原因在状态的悬停提示里）。 */
-:root .gms-member-view > .codex-native-controls.is-queue-only {
-  bottom: auto; left: auto; right: auto;
-  display: flex; flex-direction: column; gap: 4px;
-  padding: 4px 0; background: transparent; border: 0; border-radius: 0; box-shadow: none;
-}
-:root .gms-member-view .acp-queued-reason { display: none; }
-:root .floating-input-bar > .codex-native-controls.is-queue-only[hidden],
-:root .gms-member-view > .codex-native-controls.is-queue-only[hidden] { display: none; }
+/* 外框（不画卡片、与输入区同底色）对所有提示通用，见 native-strip.css。 */
 
 /* ② 每条一行：状态 · 谁发的 + 第一句话 · 操作 */
 :root .codex-native-controls .acp-queued-prompt {
@@ -30,8 +12,6 @@
   box-shadow: 0 1px 2px rgba(var(--rgb-shadow, 20, 20, 20), .06);
   font: 12px/1.5 var(--font-sans);
 }
-/* 和要拍板的卡片同框时：细条排在卡片最上面，和下面的内容隔开一点，去掉阴影。 */
-:root .codex-native-controls:not(.is-queue-only) .acp-queued-prompt { margin: 0 0 8px; box-shadow: none; }
 :root .codex-native-controls .acp-queued-prompt.is-busy { opacity: .7; }
 
 /* 状态：待发送 = 品牌色小圆点轻轻呼吸；已暂停 = 琥珀色双竖线。 */

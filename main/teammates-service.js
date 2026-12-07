@@ -7,7 +7,7 @@ const { createVisitorRunner } = require('./teammates-visitor');
 const FOLDER_NAME = '团队';
 
 function createTeammatesMain({ dataDir, crew, isEnabled = () => true, appVersion = '', profile = () => ({}), getConfig = () => ({}),
-  sendToRenderer = () => {}, sidebarFolderStore = null, hubCli = () => null, sessionDeps = {}, logger = console } = {}) {
+  sendToRenderer = () => {}, sidebarFolderStore = null, hubCli = () => null, sessionDeps = {}, onNotice = () => {}, pickDir = null, logger = console } = {}) {
   let folderId = '';
   async function ensureFolder() {
     if (!sidebarFolderStore) return '';
@@ -42,7 +42,7 @@ function createTeammatesMain({ dataDir, crew, isEnabled = () => true, appVersion
     return { kind, cwd: s.cwd || info.cwd || '', title: s.title || '', opts };
   }
   const svc = createTeammatesService({
-    dataDir, appVersion, logger, isEnabled, profile,
+    dataDir, appVersion, logger, isEnabled, profile, onNotice,
     bridge: () => (crew() && crew().mateBridge) || null,
     emit: (type, data) => { try { sendToRenderer('teammates:' + type, data); } catch { /* 窗口没开 */ } },
     runVisitor: req => visitor.run(req),
@@ -64,6 +64,15 @@ function createTeammatesMain({ dataDir, crew, isEnabled = () => true, appVersion
         } catch (e) { return { ok: false, error: e.message }; }
       });
     }
+    ipcMain.handle('teammates:pick-dir', async () => {
+      if (!isEnabled()) return { ok: false, state: 'disabled', error: '已开启纯离线模式' };
+      try {
+        if (typeof pickDir === 'function') return await pickDir();
+        const { dialog } = require('electron');
+        const r = await dialog.showOpenDialog({ properties: ['openDirectory'], title: '选择分身工作目录' });
+        return r.canceled || !r.filePaths[0] ? { ok: false, canceled: true } : { ok: true, path: r.filePaths[0] };
+      } catch (e) { return { ok: false, error: e.message }; }
+    });
   }
   return { ...svc, registerIpc, ensureFolder, FOLDER_NAME, dataRoot: path.join(dataDir, 'teammates') };
 }

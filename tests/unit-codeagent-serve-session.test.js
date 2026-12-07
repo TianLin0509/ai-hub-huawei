@@ -3,6 +3,8 @@
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
+// 2026-12-07：结果不明改成一行细条，按钮在细条的操作区里，界面断言按深度找节点。
+const deep = el => [el, ...((el && el.children) || []).flatMap(deep)];
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
@@ -647,7 +649,7 @@ test('未知轮次提供可点击的后台查看入口，默认用户不出现�
     invoke: () => { throw new Error('不能重发'); }, openBackstage: async () => { opens++; } });
   const session = { runtimeBackend: 'acp', codeagentRunMode: 'serve', nativeRuntime: { connection: 'connected', state: 'running', submission: { status: 'unknown', error: 'fixture' } } };
   controls.update(session);
-  const button = controls.element.children[0].children.find(e => e.tag === 'button');
+  const button = deep(controls.element.children[0]).find(e => e.tag === 'button');
   assert.equal(button.textContent, '在后台终端查看');
   await button.handlers.click();
   assert.equal(opens, 1);
@@ -908,12 +910,12 @@ test('S-09：结果不明且已重新连上：出现「已核对，继续」，�
     invoke: async (channel, payload) => { calls.push([channel, payload]); return { ok: true }; }, openBackstage: async () => {} });
   const runtime = { connection: 'connected', state: 'idle', epoch: 3, submission: { id: 'sub-1', status: 'unknown', error: 'serve 退出，结果不明' } };
   controls.update({ runtimeBackend: 'acp', codeagentRunMode: 'serve', nativeRuntime: runtime });
-  const review = controls.element.children[0].children.find(e => e.tag === 'button' && e.textContent === '已核对，继续');
+  const review = deep(controls.element.children[0]).find(e => e.tag === 'button' && e.textContent === '已核对，继续');
   assert.ok(review, '出现「已核对，继续」');
   await review.handlers.click();
   assert.deepEqual(calls, [['codex:native-action', { sessionId: 'fixture', action: 'review-submission', submissionId: 'sub-1', epoch: 3 }]]);
   controls.update({ runtimeBackend: 'acp', codeagentRunMode: 'serve', nativeRuntime: { ...runtime, state: 'running', epoch: 4 } });
-  assert.ok(!controls.element.children[0].children.some(e => e.textContent === '已核对，继续'), '执行中不出现');
+  assert.ok(!deep(controls.element.children[0]).some(e => e.textContent === '已核对，继续'), '执行中不出现');
 });
 
 // ── CodeAgent-Lite 体验补齐（2026-12-04）：结果不明误报、沉默提示、排队继续、关闭先中断、工具展示、子任务。用上面的 serve 替身。
@@ -1286,13 +1288,13 @@ test('S29 界面：旧消息结果不明、新一轮在跑：标记与「已核�
     submission: { id: 'sub-2', status: 'accepted', priorUnknown: { id: 'sub-1', status: 'unknown', error: 'serve 退出，结果不明' } } };
   controls.update({ runtimeBackend: 'acp', codeagentRunMode: 'serve', nativeRuntime: runtime });
   const row = controls.element.children[0];
-  assert.ok(row.children.some(e => e.textContent === 'serve 退出，结果不明'), '旧消息的结果不明说明还在');
-  const review = row.children.find(e => e.tag === 'button' && e.textContent === '已核对，继续');
+  assert.ok(deep(row).some(e => e.textContent === 'serve 退出，结果不明'), '旧消息的结果不明说明还在');
+  const review = deep(row).find(e => e.tag === 'button' && e.textContent === '已核对，继续');
   assert.ok(review, '新一轮执行中也能核对旧消息');
   await review.handlers.click();
   assert.deepEqual(calls, [['codex:native-action', { sessionId: 'fixture', action: 'review-submission', submissionId: 'sub-1', epoch: 3 }]]);
   controls.update({ runtimeBackend: 'acp', codeagentRunMode: 'serve', nativeRuntime: { ...runtime, submission: { id: 'sub-2', status: 'accepted' } } });
-  assert.ok(!controls.element.children.some(r => (r.children || []).some(e => e.textContent === '已核对，继续')), '核对后收起');
+  assert.ok(!controls.element.children.some(r => deep(r).some(e => e.textContent === '已核对，继续')), '核对后收起');
 });
 
 // ── S29 返工（审查 P1-1）：priorUnknown 改成列表；守卫比对列表里所有 ID；核对按 ID 只移除那一条。
@@ -1349,12 +1351,12 @@ test('S29 返工 界面：两条结果不明各有一个标记与「已核对」
   const runtime = { connection: 'connected', state: 'running', epoch: 3,
     submission: { id: 'sub-3', status: 'accepted', priorUnknown: [{ id: 'sub-1', status: 'unknown', error: '第一条结果不明' }, { id: 'sub-2', status: 'unknown', error: '第二条结果不明' }] } };
   controls.update({ runtimeBackend: 'acp', codeagentRunMode: 'serve', nativeRuntime: runtime });
-  const rows = controls.element.children.filter(r => (r.children || []).some(e => e.textContent === '已核对，继续'));
+  const rows = controls.element.children.filter(r => deep(r).some(e => e.textContent === '已核对，继续'));
   assert.equal(rows.length, 2, '每条结果不明各一行');
-  for (const row of rows) await row.children.find(e => e.textContent === '已核对，继续').handlers.click();
+  for (const row of rows) await deep(row).find(e => e.tag === 'button' && e.textContent === '已核对，继续').handlers.click();
   assert.deepEqual(calls.map(c => c[1].submissionId), ['sub-1', 'sub-2']);
   controls.update({ runtimeBackend: 'acp', codeagentRunMode: 'serve', nativeRuntime: { ...runtime, submission: { id: 'sub-3', status: 'accepted', priorUnknown: { id: 'sub-1', status: 'unknown', error: '旧版单条' } } } });
-  assert.ok(controls.element.children.some(r => (r.children || []).some(e => e.textContent === '旧版单条')), '旧版存的单个对象照样显示');
+  assert.ok(controls.element.children.some(r => deep(r).some(e => e.textContent === '旧版单条')), '旧版存的单个对象照样显示');
 });
 
 test('S29 r3 P1-2：两条结果不明时核对第一条不放行暂停队列，最后一条核对完才发出；界面「继续发送（N 条）」只在剩一条时出现', async t => {
@@ -1393,14 +1395,14 @@ test('S29 r3 P1-2：两条结果不明时核对第一条不放行暂停队列，
     remove() { this.parent.children.splice(this.parent.children.indexOf(this), 1); }
   }
   const controls = createCodexNativeControls({ sessionId: 'fixture', document: { createElement: tag => new Element(tag) }, invoke: async () => ({ ok: true }), openBackstage: async () => {} });
-  const texts = () => controls.element.children.flatMap(r => (r.children || []).filter(e => e.tag === 'button').map(e => e.textContent));
+  const texts = () => controls.element.children.flatMap(r => deep(r).filter(e => e.tag === 'button').map(e => e.textContent));
   const held = [{ status: 'held', text: 'x' }];
   const two = { connection: 'connected', state: 'idle', epoch: 1, queued: held,
     submission: { id: 'b', status: 'unknown', error: '二', priorUnknown: [{ id: 'a', status: 'unknown', error: '一' }] } };
   controls.update({ runtimeBackend: 'acp', codeagentRunMode: 'serve', nativeRuntime: two });
-  assert.ok(!texts().some(t => /继续发送/.test(t)), '两条都没核对：不出「继续发送（N 条）」');
+  assert.ok(!texts().some(t => /继续（\d+ 条）/.test(t)), '两条都没核对：不出「继续（N 条）」');
   controls.update({ runtimeBackend: 'acp', codeagentRunMode: 'serve', nativeRuntime: { ...two, submission: { id: 'b', status: 'unknown', error: '二' } } });
-  assert.ok(texts().includes('已核对，继续发送（1 条）'), '只剩一条时才出');
+  assert.ok(texts().includes('已核对，继续（1 条）'), '只剩一条时才出');
 });
 
 // ── S14 撤回（2026-12-04 审查）：CodeAgent 的 /clear、/new 换会话后后台终端、子任务与 Hub 归属锁跟不上，本批不放行，照旧拦下并说明原因。

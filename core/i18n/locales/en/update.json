@@ -1024,5 +1024,17 @@
   "连上公司网络后，这里会列出可回退的版本和它们的更新说明": "Once you are on the corporate network, versions you can roll back to and their release notes appear here",
   "暂时没有可回退的版本；内源上有新的旧版本包时会出现在左边": "No versions to roll back to yet; they appear on the left once older packages are available on the internal source",
   "读到版本列表后，这里显示所选版本的更新说明": "Release notes for the selected version appear here once the version list loads",
-  "若你已在公司内网且浏览器能打开内源，也可手动下载。": "If you are already on the corporate network and can open the internal source in your browser, you can also download manually."
+  "若你已在公司内网且浏览器能打开内源，也可手动下载。": "If you are already on the corporate network and can open the internal source in your browser, you can also download manually.",
+  "关闭重启进度": "Close restart progress",
+  "重启恢复有 {0} 项需要你看一眼": "{0} item(s) from the restart need your attention",
+  "重启没有完成：": "Restart did not finish: ",
+  "正在保存工作现场，新版启动后自动继续": "Saving your workspace; it continues automatically after the new version starts",
+  "· 已续作 {0}": "· {0} continued",
+  "正在恢复 {0} 个会话 · 已恢复 {1}": "Restoring {0} sessions · {1} restored",
+  "恢复完成 · {0} 项需要你看一眼": "Restore finished · {0} item(s) need your attention",
+  "· {0} 项已续作": "· {0} continued",
+  "已恢复 {0} 个会话": "Restored {0} sessions",
+  "待核对": "Needs checking",
+  "已恢复 {0} 个会话 · {1} 项已续作": "Restored {0} sessions · {1} continued",
+  "正在恢复 {0} 个会话 · 已恢复 {1} · 已续作 {2}": "Restoring {0} sessions · {1} restored · {2} continued"
 }

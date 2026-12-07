@@ -20,7 +20,7 @@ function contrast() {
   const luminance = a => a.map(v => v / 255).map(v => v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4)
     .reduce((v, c, i) => v + c * [.2126, .7152, .0722][i], 0);
   const rows = [];
-  for (const el of document.querySelectorAll('#hub-sticky-notices *, #r33-card *, .hub-dialog *')) {
+  for (const el of document.querySelectorAll('#hub-sticky-notices *, #r33-card *, .hub-dialog *, .hub-notice *')) {
     if (![...el.childNodes].some(n => n.nodeType === 3 && n.textContent.trim())) continue;
     const chain = []; let hidden = false;
     for (let p = el; p; p = p.parentElement) {
@@ -78,26 +78,37 @@ async function main() {
       await c.eval(`(()=>{const old=ipcRenderer.invoke.bind(ipcRenderer);window.__r33Restarts=0;ipcRenderer.invoke=(channel,...args)=>channel==='company-proxy:restart'?(window.__r33Restarts++,Promise.resolve({ok:true})):old(channel,...args);document.querySelector('#hub-sticky-notices [data-hub-err-act="known:proxy-restart"]').click();})()`);
       await sleep(150);
       assert.equal(await c.eval('window.__r33Restarts'), 1, 'restart button invokes existing IPC');
+      // 2026-12-07 起 showHubAlert 是右下角小提示（不再是模态框）：已知问题的一键修复是主按钮，
+      // 原因与建议在「查看技术详情」折叠里，问问 Agent / 一键反馈是安静的小按钮，点击走 hub-error-card 同一条委托。
       await c.eval(`void require('../renderer/ui-feedback').showHubAlert(${JSON.stringify(message)},{area:'company-proxy'})`, { awaitPromise: false });
       await sleep(300);
-      assert.equal(await c.eval('!!document.querySelector(".hub-dialog [data-hub-err-act=\\"known:proxy-restart\\"]")'), true);
+      assert.equal(await c.eval('!!document.querySelector(".hub-dialog[open]")'), false, 'no modal dialog');
+      assert.equal(await c.eval('!!document.querySelector(".hub-notice [data-hub-err-act=\\"known:proxy-restart\\"]")'), true, 'one-click fix in corner notice');
+      assert.equal(await c.eval('document.activeElement === document.body || !document.activeElement?.closest?.(".hub-notice")'), true, 'notice does not take focus');
+      await c.eval('(()=>{const d=document.querySelector(".hub-notice .hub-notice-details");if(d)d.open=true;return true})()');
+      await sleep(150);
+      assert.equal(await c.eval('!!document.querySelector(".hub-notice .hub-notice-hint")'), true, 'cause / known fix inside details');
       const dialogRows = await c.eval(`(${contrast.toString()})()`);
-      const dialogShot = path.join(out, `${theme}-dialog-${width}.png`);
+      const dialogShot = path.join(out, `${theme}-notice-fix-${width}.png`);
       fs.writeFileSync(dialogShot, Buffer.from((await c.send('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
-      report.shots.push({ theme, width, surface: 'dialog', screenshot: dialogShot, rows: dialogRows });
-      assert.deepEqual(dialogRows.filter(r => r.ratio < 4.5), [], 'dialog contrast >=4.5: ' + theme);
-      await c.eval('document.querySelector(".hub-dialog .hub-dialog-actions button").click()');
+      report.shots.push({ theme, width, surface: 'notice-fix', screenshot: dialogShot, rows: dialogRows });
+      assert.deepEqual(dialogRows.filter(r => r.ratio < 4.5), [], 'notice contrast >=4.5: ' + theme);
+      const before = await c.eval('window.__r33Restarts');
+      await c.eval('document.querySelector(".hub-notice [data-hub-err-act=\\"known:proxy-restart\\"]").click()');
+      await sleep(150);
+      assert.equal(await c.eval('window.__r33Restarts'), before + 1, 'notice fix button invokes existing IPC');
+      await c.eval('document.querySelectorAll(".hub-notice .hub-notice-close").forEach(b=>b.click())');
       await c.eval(`void require('../renderer/ui-feedback').showHubAlert(${JSON.stringify(retriedMessage)},{area:'company-proxy'})`, { awaitPromise: false });
       await sleep(300);
-      assert.equal(await c.eval('!!document.querySelector(".hub-dialog [data-hub-err-act=\\"known:proxy-restart\\"]")'), false);
-      assert.equal(await c.eval('!!document.querySelector(".hub-dialog [data-hub-err-assist=\\"feedback\\"]")'), true);
-      assert.equal(await c.eval('getComputedStyle(document.querySelector(".hub-dialog .hub-err-assist")).opacity'), '1', 'feedback is visible without requiring a hover');
+      assert.equal(await c.eval('!!document.querySelector(".hub-notice [data-hub-err-act=\\"known:proxy-restart\\"]")'), false);
+      assert.equal(await c.eval('!!document.querySelector(".hub-notice [data-hub-err-assist=\\"feedback\\"]")'), true);
+      assert.equal(await c.eval('getComputedStyle(document.querySelector(".hub-notice [data-hub-err-assist=\\"feedback\\"]")).opacity'), '1', 'feedback is visible without requiring a hover');
       const retriedRows = await c.eval(`(${contrast.toString()})()`);
       const retriedShot = path.join(out, `${theme}-retried-feedback-${width}.png`);
       fs.writeFileSync(retriedShot, Buffer.from((await c.send('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
       report.shots.push({ theme, width, surface: 'retried-feedback', screenshot: retriedShot, rows: retriedRows });
       assert.deepEqual(retriedRows.filter(r => r.ratio < 4.5), [], 'retried feedback contrast >=4.5: ' + theme);
-      await c.eval('document.querySelector(".hub-dialog .hub-dialog-actions button").click()');
+      await c.eval('document.querySelectorAll(".hub-notice .hub-notice-close").forEach(b=>b.click())');
     }
     report.ok = true;
   } finally {

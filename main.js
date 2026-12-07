@@ -3935,6 +3935,7 @@ try {
     getIdleMs: () => currentTierPolicy().webIdleMs || 0,
     getBackgroundProbeMs: () => currentTierPolicy().webBackgroundProbeMs || 0,
     WebContentsView: electron.WebContentsView, BrowserWindow, session: electron.session, shell, Menu, clipboard, app,
+    createDock: require('./main/web-dock').createWebDock,
     getProxy: () => require('./core/hub-browser-routing').policy(getHubConfig().proxy),
     onChanged: state => sendToRenderer('web-sessions:changed', state),
   });
@@ -6122,6 +6123,24 @@ require('./main/ipc/boot-splash-handlers').registerBootSplashIpc(ipcMain, { data
             dataDir: getHubDataDir(), crew: () => crew, isEnabled: () => optionalFeatures.get('community'),
             appVersion: app.getVersion(), profile: () => crew.profile(), getConfig: getHubConfig, sendToRenderer, sidebarFolderStore,
             hubCli: () => global.__hubCli || null,
+            onNotice: notice => {
+              if (!notice || typeof notice !== 'object') return;
+              // 来访提问保持静默（只出角标与主页「团队」目录，不弹窗、不抢焦点）；新增队友与直接提问收到回复经提醒总线投递。
+              if (notice.kind === 'incoming-ask') return;
+              const title = notice.kind === 'mate-added' ? '新增队友'
+                : notice.kind === 'direct-reply' ? `队友「${notice.nick || '队友'}」回复了你`
+                : '团队动态';
+              const text = notice.kind === 'mate-added' ? `${notice.nick || '新队友'} 已成为你的队友`
+                : notice.kind === 'direct-reply' ? (notice.preview || '已收到回复，点击查看')
+                : String(notice.text || '');
+              const sessionId = notice.mateId ? 'teammates:' + notice.mateId : 'teammates';
+              const id = `teammates:${notice.kind || 'notice'}:${notice.mateId || ''}:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`;
+              const payload = { id, kind: 'crew', notify: true, cta: '查看', sessionId, title, text };
+              try { require('./core/company-assistant/notice-bus').noticeBus().publish(payload); } catch { /* 通知总线未就绪 */ }
+              if (!require('./core/company-assistant/gate').companyAssistantEnabled() && !skipDesktopCardInForeground(payload)) {
+                try { void desktopNotificationController?.show({ sessionId, title, body: text, kind: 'assistant', noticeKind: 'crew' }); } catch { /* 小卡没准备好 */ }
+              }
+            },
             sessionDeps: {
               createSession: (kind, opts) => sessionOperations.createSession({ kind, opts }),
               // 来访提问：发送层在真正写入回车前调 shouldSubmit（会话没被撤销且分身指纹未变），不满足就不提交。

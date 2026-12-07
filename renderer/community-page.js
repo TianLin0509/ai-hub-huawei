@@ -206,7 +206,7 @@ const SUBS = [{ id: 'square', name: '广场' }, { id: 'board', name: '排行榜'
 const goTeammates = window => { try { window.__communityHide?.(); window.__teammatesShow?.(); } catch { /* 团队页没启动 */ } };
 
 function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels = () => {} }) {
-  let page = null, data = null, board = 'level', summary = null, square = null, crew = null, myPet = null, localNick = '', crewUnreadCount = 0;
+  let page = null, data = null, board = 'level', summary = null, square = null, myPet = null, localNick = '', crewUnreadCount = 0;
   let savedSub = (() => { try { return window.localStorage.getItem('community.sub') || ''; } catch { return ''; } })();
   let sub = SUBS.some(x => x.id === savedSub) ? savedSub : 'board';
   const invoke = async (channel, payload) => ipcRenderer.invoke('community:' + channel, payload);
@@ -257,8 +257,8 @@ function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels =
     if (page) return;
     page = document.createElement('section'); page.className = 'community-page'; page.id = 'community-page'; page.hidden = true; page.setAttribute('aria-label', '社区');
     page.innerHTML = `<div class="cmy-shell"><div class="cmy-subbar"><h1>AI HUB 社区<span class="cmy-beta">Beta</span></h1>
-        <div class="cmy-subtabs" role="tablist">${SUBS.map(x => `<button type="button" role="tab" data-cmy-sub="${x.id}">${esc(x.name)}${x.id === 'crew' ? '<i class="dot" data-slot="crew-dot" hidden></i>' : ''}</button>`).join('')}</div>
-        <span class="sp"></span><button type="button" class="cc-btn ghost" data-cmy="refresh">刷新</button><span class="lan">🔒 <span>团队之间只在公司内网直连，内容加密</span></span></div>
+        <div class="cmy-subtabs" role="tablist">${SUBS.map(x => `<button type="button" role="tab" data-cmy-sub="${x.id}">${esc(x.name)}</button>`).join('')}</div>
+        <span class="sp"></span><button type="button" class="cc-btn ghost" data-cmy="refresh">刷新</button></div>
       <div class="cmy-sub" data-sub="board"><div class="cmy-page"></div></div></div>`;
     document.body.append(page);
     const shell = page.querySelector('.cmy-shell');
@@ -266,23 +266,15 @@ function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels =
     const toast = text => { if (!text) return; toastEl.textContent = text; toastEl.classList.add('show'); clearTimeout(toastEl.t); toastEl.t = setTimeout(() => toastEl.classList.remove('show'), 2600); };
     page._toast = toast;
     try {
-      const { createCrew } = require('./community-crew');
       const { createSquare } = require('./community-square');
-      crew = createCrew({ host: shell, ipcRenderer, toast, onSnapshot: () => { if (sub === 'square' && square) square.refresh(); }, onUnread: paintUnread });
-      const getCrew = () => {
-        const s = crew.snapshot();
-        const m = s && s.crews[0] ? s.crews[0].members.find(x => x.me) : null;
-        // 广场是匿名的：团队里用的是真名（2026-11-30），这里不传，广场只用排行榜昵称或本地设置昵称。
-        void m;
-        return { me: s ? s.me : null, nick: localNick, pet: (myPet && myPet.role) || (m && m.pet) || '' };
-      };
+      const getCrew = () => ({ me: null, nick: localNick, pet: (myPet && myPet.role) || '' });
       square = createSquare({
         host: shell,
         ipcRenderer,
         toast,
         getBoard: () => data,
         getCrew,
-        getCrewSnapshot: () => crew?.snapshot?.() || null,
+        getCrewSnapshot: () => null,
         goCrew: () => goTeammates(window),
         goAppPage: name => {
           close();
@@ -290,8 +282,7 @@ function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels =
           document.getElementById(btnId)?.click();
         },
       });
-      shell.querySelector('[data-sub="crew"]')?.before(shell.querySelector('[data-sub="square"]'));
-    } catch (e) { console.warn('[community] 广场/团队加载失败：', e && e.message); }
+    } catch (e) { console.warn('[community] 广场加载失败：', e && e.message); }
     paintUnread(crewUnreadCount);
     page.addEventListener('click', event => {
       const st = event.target.closest('[data-cmy-sub]');
@@ -313,14 +304,12 @@ function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels =
     page.querySelectorAll('[data-cmy-sub]').forEach(b => { b.classList.toggle('on', b.dataset.cmySub === sub); b.setAttribute('aria-selected', String(b.dataset.cmySub === sub)); });
     page.querySelectorAll('.cmy-sub').forEach(el => el.classList.toggle('on', el.dataset.sub === sub));
     if (sub === 'square') square?.show(); else square?.hide();
-    if (sub === 'crew') void crew?.show(mode); else crew?.hide();
   }
   const setLine = text => { const el = page && page.querySelector('[data-slot="line"]'); if (el) el.textContent = text || ''; };
   async function action(name, button) {
     if (name === 'refresh') {
       button.disabled = true;
       try {
-        if (sub === 'crew' && crew && crew.pollNow) await crew.pollNow();
         if (sub === 'square' && square && square.refreshCatalog) await square.refreshCatalog(true);
         await load({ force: true });
         page?._toast?.('已刷新');
@@ -428,7 +417,6 @@ function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels =
     setSub(sub);
     const mySub = subSeq;
     const stale = () => myOpen !== openSeq || !page || page.hidden;
-    if (crew) void crew.load();
     try { const r = await ipcRenderer.invoke('hub-pet:get-settings'); myPet = (r && r.settings) || {}; } catch { myPet = myPet || {}; }
     try { const s = await invoke('get-settings'); if (s && s.nick) localNick = s.nick; } catch { /* 旧版无此字段 */ }
     if (stale()) return;
@@ -440,7 +428,7 @@ function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels =
   function close() {
     if (!page || page.hidden) return;
     page.hidden = true; document.body.classList.remove('community-page-open');
-    square?.hide(); crew?.hide();
+    square?.hide();
     document.getElementById('btn-community')?.classList.remove('active');
     window.removeEventListener('resize', onResize);
   }
@@ -478,23 +466,12 @@ function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels =
     const same = data && data.state === s.state && Number(data.at || 0) === Number(s.at || 0) && Number(data.online || 0) === Number(s.online || 0);
     if (!same) void load({ cachedOnly: true });
   });
-  // 后台团队更新时也同步刷新左栏红点。
-  ipcRenderer.on?.('community-crew:update', () => { if (!page || page.hidden) void syncCrewUnread(); });
-  async function syncCrewUnread() {
-    try {
-      const r = await ipcRenderer.invoke('community-crew:snapshot');
-      if (!r || r.ok === false || !Array.isArray(r.crews)) return;
-      const { crewUnread } = require('./community-crew');
-      paintUnread(r.crews.reduce((n, c) => n + crewUnread(c), 0));
-    } catch { /* 公开版或团队未启用 */ }
-  }
-  // 点团队来信的桌面小卡或桌宠气泡：打开社区并直达对应团队与来信（支持 community-crew:<crewId>:<tab>:<itemId>）。
+  // 旧团队来信桌面通知仍兼容直达新版「团队」页。
   ipcRenderer.on?.('desktop-notification:open-session', (_e, p) => {
     const sid = p && typeof p.sessionId === 'string' ? p.sessionId : '';
     if (sid === 'community-crew' || sid.startsWith('community-crew:')) goTeammates(window);
   });
   void Promise.resolve().then(() => invoke('get-board', { cachedOnly: true })).then(r => { if (r && r.state) paintSummary({ state: r.state, online: r.online, at: r.at, stale: r.stale }); }).catch(() => {});
-  void syncCrewUnread();
   return { open, close, isOpen: () => !!page && !page.hidden, _summary: () => summary };
 }
 

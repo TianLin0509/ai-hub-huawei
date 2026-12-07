@@ -606,5 +606,6 @@ test('AI 找页没走核验报告：只把回答点名且本次读过原文的�
   lib.taskResults.set('t2', []);
   assert.deepEqual(lib.takeTaskResult('t2', answer), []);
   const src = fs.readFileSync(path.join(__dirname, '../renderer/company-ppt-page.js'), 'utf8');
-  assert.match(src, /AI 点名 · 已读原文，未核验/);
+  assert.match(src, /c\.unverified[\s\S]*建议打开原稿核对关键数字/);
+  assert.match(src, /已读原文，建议对照原稿核对/);
 });

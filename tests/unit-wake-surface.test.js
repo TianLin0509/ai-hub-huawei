@@ -40,14 +40,15 @@ function env({ session = { kind: 'claude', status: 'dormant' } } = {}) {
   });
   return { ws, document, sessions, timers, advance: ms => { t += ms; } };
 }
-const strip = d => d.querySelectorAll('.wake-status-strip')[0] || null;
+// 2026-12-07：唤醒进度只写进输入框状态行（wakeSurface.lineFor），不再另画浮条；没有唤醒中的会话时返回 null。
+const line = ws => ws.lineFor('s');
 
 test('状态行写当前步骤，过 1 秒后带已用秒数', () => {
-  const { ws, document, advance } = env();
+  const { ws, advance } = env();
   ws.begin('s', 'starting');
-  assert.match(strip(document).textContent, /正在唤醒 · 启动 Claude 进程 · 现在发的话会排队/);
+  assert.match(line(ws).text, /正在唤醒 · 启动 Claude 进程 · 现在发的话会排队/);
   advance(3200); ws.paint();
-  assert.match(strip(document).textContent, /已用 3 秒/);
+  assert.match(line(ws).text, /已用 3 秒/);
 });
 
 test('等唤醒：session-created 到了就放行，状态行收起', async () => {
@@ -57,7 +58,7 @@ test('等唤醒：session-created 到了就放行，状态行收起', async () =
   sessions.set('s', { kind: 'claude', status: 'idle' });
   ws.settle('s', 'ok');
   assert.equal(await p, 'ok');
-  assert.equal(strip(document), null);
+  assert.equal(line(ws), null);
 });
 
 test('结构化 Claude：进程起来后显示「连接」，连上才收起；连接中不再挡发送', async () => {
@@ -65,11 +66,11 @@ test('结构化 Claude：进程起来后显示「连接」，连上才收起；�
   ws.begin('s', 'starting');
   sessions.set('s', { kind: 'claude', status: 'idle', runtimeBackend: 'claude-stream-json', nativeRuntime: { connection: 'connecting' } });
   ws.settle('s', 'ok');
-  assert.match(strip(document).textContent, /连接 Claude/);
+  assert.match(line(ws).text, /连接 Claude/);
   assert.equal(await ws.waitAwake('s'), 'ok', '连接中的话交给主进程待发箱排队');
   sessions.get('s').nativeRuntime.connection = 'connected';
   ws.paint();
-  assert.equal(strip(document), null);
+  assert.equal(line(ws), null);
 });
 
 test('唤醒失败：等待方拿到 failed，状态行写原因并给「重试」', async () => {
@@ -78,9 +79,12 @@ test('唤醒失败：等待方拿到 failed，状态行写原因并给「重试�
   const p = ws.waitAwake('s');
   ws.fail('s', new Error('会话正由另一个 Hub 使用'));
   assert.equal(await p, 'failed');
-  assert.match(strip(document).textContent, /唤醒没有成功：会话正由另一个 Hub 使用/);
-  strip(document).querySelector('.wake-status-retry').click();
+  assert.match(line(ws).text, /唤醒没有成功：会话正由另一个 Hub 使用/);
+  assert.equal(line(ws).failed, true);
+  assert.equal(line(ws).canRetry, true, '状态行给「重试」');
+  ws.retry('s');
   assert.equal(ws.retried, 's');
+  assert.equal(line(ws).retrying, true, '点下去立刻变「重试中…」');
 });
 
 test('兜底超时有进展就续等，没进展才判 timeout', async () => {
@@ -103,12 +107,12 @@ test('Antigravity 等原生连接也显示「连接」直到连上；懒启动�
   a.ws.begin('s', 'starting');
   a.sessions.set('s', { kind: 'gemini', status: 'idle', runtimeBackend: 'agy-acp', nativeRuntime: { connection: 'connecting' } });
   a.ws.settle('s', 'ok');
-  assert.match(strip(a.document).textContent, /连接 Antigravity/);
+  assert.match(a.ws.lineFor('s').text, /连接 Antigravity/);
   const b = env();
   b.ws.begin('s', 'starting');
   b.sessions.set('s', { kind: 'gemini', status: 'idle', runtimeBackend: 'agy-acp', nativeRuntime: { connection: 'unstarted' } });
   b.ws.settle('s', 'ok');
-  assert.equal(strip(b.document), null);
+  assert.equal(b.ws.lineFor('s'), null);
 });
 
 test('CodeAgent 会话的状态行写「启动 CodeAgent 进程」', () => {
@@ -149,7 +153,8 @@ test('唤醒失败：停掉走秒定时器；失败项在会话已醒或已关�
   const document = fakeDocument();
   const sessions = new Map([['s', { kind: 'codeagent', status: 'dormant' }]]);
   let ticking = 0, cleared = 0, tickFn = null;
-  const ws = createWakeSurface({ document, getSession: id => sessions.get(id), getActiveSessionId: () => 's', now: () => 1000,
+  let repaints = 0, clock = 1000;
+  const ws = createWakeSurface({ document, getSession: id => sessions.get(id), getActiveSessionId: () => 's', now: () => clock, onChange: () => { repaints += 1; },
     setTimer: () => ({}), clearTimer: () => {}, setTick: fn => { ticking += 1; tickFn = fn; return ticking; }, clearTick: () => { cleared += 1; } });
   ws.begin('s', 'starting');
   assert.equal(ticking, 1, '进行中才走秒');
@@ -163,14 +168,15 @@ test('唤醒失败：停掉走秒定时器；失败项在会话已醒或已关�
   sessions.delete('s'); ws.paint();
   assert.equal(ws.stateOf('s'), null, '会话已关：失败项收掉');
   ws.begin('t', 'starting');
-  let queries = 0; const qsa = document.querySelectorAll.bind(document);
-  document.querySelectorAll = sel => { queries += 1; return qsa(sel); };
+  repaints = 0;
   document.hidden = true;
   tickFn();
-  assert.equal(queries, 0, '窗口看不见：这一拍不画');
+  assert.equal(repaints, 0, '窗口看不见：这一拍不画');
   document.hidden = false;
+  // 2026-12-07 复审：走秒只在整秒文字变了才通知重画，这里让时间走过一秒。
+  clock += 2000;
   tickFn();
-  assert.ok(queries > 0, '回来后照常走秒');
+  assert.ok(repaints > 0, '回来后照常走秒');
 });
 
 test('重试时会话已不在休眠：收掉失败状态行（按钮不卡在「重试中…」）', () => {

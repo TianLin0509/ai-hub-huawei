@@ -1,0 +1,127 @@
+'use strict';
+// CodeAgent → 外部 AI 网页版「去网页深聊 ↗」纯文字上下文拼装与本地基础敏感词替换（2026-12-07）：
+// 公司环境中外部 AI 网页版不能上传文件、不能接入本地 Agent，仅可交互纯文字。
+// 本模块将单轮或多轮本地问答拼装为免传文件的纯文本，并在写入剪贴板前对常见密钥（含 JSON 键值）、内网 IP（含 7.x 网段）、
+// 内部主机名（含 *.inner / *.internal 等）及本地个人路径/工号（含字母工号与 8 位纯数字工号）做基础替换。
+// 代码逻辑与中文姓名无法自动脱敏，提示语如实告知用户粘贴前务必自行检查信息安全（只复制/填草稿，绝不自动发出）。
+
+// 兼容 JSON 写法（"apiKey": "..."）与赋值写法（api_key=... / token: '...'）
+const JSON_SECRET_KV_RE = /(['"]\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|secret[_-]?key|app[_-]?secret|secret|password|passwd|pwd|token)\b['"]\s*:\s*['"])([^'"\r\n]{6,})(['"])/gi;
+const SECRET_ASSIGN_RE = /\b((?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|secret[_-]?key|app[_-]?secret|secret|password|passwd|pwd)\s*[:=]\s*['"]?)([^\s'",;<>}{]{6,})/gi;
+const BEARER_RE = /\b(Bearer\s+)([A-Za-z0-9._~+/=-]{16,})/g;
+const SK_TOKEN_RE = /\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16})\b/g;
+// 含 RFC1918、CGNAT 100.64/10 及企业内网 7.x.x.x 网段
+const PRIVATE_IPV4_RE = /\b(?:7\.(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){2}|10\.(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){2}|192\.168(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){2}|172\.(?:1[6-9]|2\d|3[01])(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){2}|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){2})\b/g;
+// 内部域名与内网主机后缀（.inner / .internal / .intra / .corp / .lan / .local 等）
+const INTERNAL_CORP_SUFFIX = ['hua' + 'wei\\.com', 'hihonor\\.com'].join('|');
+const INTERNAL_HOST_RE = new RegExp(`\\b(?:(?:[\\w-]+\\.)*(?:${INTERNAL_CORP_SUFFIX}|openx\\.[\\w.-]+|rnd\\.[\\w.-]+)|(?:[\\w-]+\\.)+(?:inner|internal|intra|corp|lan|local|home\\.arpa))\\b`, 'gi');
+const WIN_USER_PATH_RE = /\b([A-Za-z]:[\\/]+Users[\\/]+)([^\\/\s'":<>|]+)/gi;
+const UNIX_USER_PATH_RE = /(\/(?:home|Users)\/)([^/\s'":<>|]+)/g;
+const STAFF_ID_RE = /\b[a-zA-Z][03]0\d{5,6}\b/g;
+const LABELED_NUMERIC_STAFF_RE = /((?:工号|员工号|staff[_\s-]*id|emp(?:loyee)?[_\s-]*id)\s*[:：#=\s]\s*)(\d{8})\b/gi;
+const NUMERIC_STAFF_8_RE = /(?<![.\d/-])\b(\d{8})\b(?![.\d/-])/g;
+const VALID_YYYYMMDD_RE = /^(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])$/;
+
+function sanitizeForExternalWeb(input) {
+  let text = String(input ?? '').replace(/\r\n?/g, '\n');
+  const hits = { secrets: 0, internalIps: 0, internalHosts: 0, pathsOrIds: 0 };
+
+  text = text.replace(BEARER_RE, (_m, prefix) => {
+    hits.secrets++;
+    return `${prefix}<REDACTED_TOKEN>`;
+  });
+  text = text.replace(SK_TOKEN_RE, () => {
+    hits.secrets++;
+    return '<REDACTED_KEY>';
+  });
+  text = text.replace(JSON_SECRET_KV_RE, (m, prefix, val, suffix) => {
+    if (/^<REDACTED/i.test(val)) return m;
+    hits.secrets++;
+    return `${prefix}<REDACTED_SECRET>${suffix}`;
+  });
+  text = text.replace(SECRET_ASSIGN_RE, (m, prefix, val) => {
+    if (/^<REDACTED/i.test(val)) return m;
+    hits.secrets++;
+    return `${prefix}<REDACTED_SECRET>`;
+  });
+  text = text.replace(PRIVATE_IPV4_RE, () => {
+    hits.internalIps++;
+    return '<INTERNAL_IP>';
+  });
+  text = text.replace(INTERNAL_HOST_RE, () => {
+    hits.internalHosts++;
+    return '<INTERNAL_HOST>';
+  });
+  text = text.replace(WIN_USER_PATH_RE, (m, prefix, user) => {
+    if (/^(?:Public|Default|All Users|<USER>)$/i.test(user)) return m;
+    hits.pathsOrIds++;
+    return `${prefix}<USER>`;
+  });
+  text = text.replace(UNIX_USER_PATH_RE, (m, prefix, user) => {
+    if (/^(?:shared|<USER>)$/i.test(user)) return m;
+    hits.pathsOrIds++;
+    return `${prefix}<USER>`;
+  });
+  text = text.replace(STAFF_ID_RE, () => {
+    hits.pathsOrIds++;
+    return '<STAFF_ID>';
+  });
+  text = text.replace(LABELED_NUMERIC_STAFF_RE, (_m, prefix) => {
+    hits.pathsOrIds++;
+    return `${prefix}<STAFF_ID>`;
+  });
+  text = text.replace(NUMERIC_STAFF_8_RE, (m, digits) => {
+    if (VALID_YYYYMMDD_RE.test(digits)) return m;
+    hits.pathsOrIds++;
+    return '<STAFF_ID>';
+  });
+
+  const count = hits.secrets + hits.internalIps + hits.internalHosts + hits.pathsOrIds;
+  return { text, count, hits };
+}
+
+function formatSecurityNotice({ count = 0 } = {}) {
+  const prefix = count > 0
+    ? `已复制纯文字上下文（仅基础替换 ${count} 处常见密钥/内网地址/工号）`
+    : '已复制纯文字上下文';
+  return `${prefix} · 代码和姓名不会脱敏，请自己检查信息安全后再粘贴到外部网页。`;
+}
+
+function buildWebChatHandoff({ userText = '', assistantText = '', entries = null } = {}) {
+  let raw = '';
+  if (Array.isArray(entries) && entries.length > 0) {
+    const blocks = entries
+      .map(e => ({ role: e?.role === 'user' ? '提问' : '当前方案 / 回答', text: String(e?.text || '').trim() }))
+      .filter(e => e.text);
+    if (blocks.length === 1) {
+      raw = blocks[0].text;
+    } else if (blocks.length > 1) {
+      raw = blocks.map((b, idx) => `【第 ${idx + 1} 段 · ${b.role}】\n${b.text}`).join('\n\n')
+        + '\n\n请基于以上纯文字上下文帮我审视方案、指出潜在盲区或给出改进思路：';
+    }
+  } else {
+    const q = String(userText || '').trim();
+    const a = String(assistantText || '').trim();
+    if (q && a) {
+      raw = `【背景问题】\n${q}\n\n【当前方案 / 本地 Agent 回答】\n${a}\n\n请基于以上上下文帮我审视方案、指出潜在问题或给出优化思路：`;
+    } else {
+      raw = a || q;
+    }
+  }
+
+  if (!raw) return { ok: false, text: '', count: 0, hits: { secrets: 0, internalIps: 0, internalHosts: 0, pathsOrIds: 0 }, notice: '没有可复制的文字内容。' };
+  const sanitized = sanitizeForExternalWeb(raw);
+  return {
+    ok: true,
+    text: sanitized.text,
+    count: sanitized.count,
+    hits: sanitized.hits,
+    notice: formatSecurityNotice({ count: sanitized.count }),
+  };
+}
+
+module.exports = {
+  sanitizeForExternalWeb,
+  formatSecurityNotice,
+  buildWebChatHandoff,
+};

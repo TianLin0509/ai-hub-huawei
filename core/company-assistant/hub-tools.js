@@ -121,16 +121,33 @@ class HubTools {
     if (name === 'pet_remind') return this.a.petReminders.execute(args);
     if (name === 'ppt_find') return this.a.ppt.find(args);
     if (name === 'ppt_read') return this.a.ppt.read(args);
-    if (name === 'ppt_library') return this.a.ppt.execute(args.op || 'status', args);
+    if (name === 'ppt_library') {
+      const op = args.op || 'status';
+      const res = await this.a.ppt.execute(op, args);
+      if (op === 'search') {
+        const queries = [String(args.query || '').trim()].filter(Boolean);
+        const total = Array.isArray(res?.candidates) ? res.candidates.length : 0;
+        this.a.ppt.traceEvent?.({ kind: 'find', queries, total, top: (res?.candidates || []).slice(0, 6).map(c => ({ id: c.id, name: c.ref?.name || c.name || '', page: c.ref?.page ?? c.page })) });
+      }
+      return res;
+    }
     if (name === 'ppt_lookup_frame') return this.a.ppt.lookupFrame(args);
     if (name === 'ppt_materials') {
       const r = this.a.ppt.materials.list({ query: args.query, category: args.category, offset: args.offset, limit: Math.min(50, Number(args.limit) || 20) });
+      this.a.ppt.traceEvent?.({ kind: 'make_materials', query: String(args.query || args.category || '').slice(0, 40), total: r.total });
       return { total: r.total, offset: r.offset, categories: r.categories, items: r.items.map(({ id, name, category, source, pptx, page }) => ({ id, name, category, source, pptx, page })),
         note: r.library.total ? '素材文件是 pptx，第 page 页上就是这个形状；推荐时请用户到 PPT 页「素材」Tab 一键插入。' : '素材库是空的：请用户到 PPT 页「素材」Tab 点「一键下载团队素材包」（约 1 MB，不需要安装 PPT Doctor），下载后再查。',
         ...(r.library.errors.length ? { errors: r.library.errors } : {}) };
     }
-    if (name === 'ppt_make') return this.a.ppt.make.submit(args, ctx);
-    if (name === 'ppt_make_skeleton') return this.a.ppt.make.skeletonGuide(args.id);
+    if (name === 'ppt_make') {
+      const r = this.a.ppt.make.submit(args, ctx);
+      this.a.ppt.traceEvent?.({ kind: 'make_submit', jobId: args.jobId, skeletonId: args.skeletonId || '', warnings: r?.warnings?.length || 0 });
+      return r;
+    }
+    if (name === 'ppt_make_skeleton') {
+      this.a.ppt.traceEvent?.({ kind: 'make_skeleton', id: String(args.id || '') });
+      return this.a.ppt.make.skeletonGuide(args.id);
+    }
     if (name === 'ppt_imgtext') {
       // 模型只能以 agent 身份提交，必须带本轮 round；source 由这里定，不接受参数里的 source。
       if (args.op === 'build') return this.a.ppt.imgtext.build({ jobId: args.jobId, ops: args.ops, vision: args.vision, round: args.round, source: 'agent' });

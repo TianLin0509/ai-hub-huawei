@@ -103,8 +103,10 @@ async function main() {
     await wait('document.querySelector("[data-ppt-ai]")?.dataset.state==="done"', 'AI done');
     assert.equal(await c.eval('document.querySelectorAll("[data-ppt-ai] .pptw-result.is-ai").length'), 1);
     assert.match(await c.eval('document.querySelector("[data-ppt-detail]").textContent'), /为什么推荐[\s\S]*复数信道相位/);
-    assert.equal(await c.eval('document.querySelector("[data-ppt-report]").hidden'), true, '报告默认收起，由 AI 面板按钮打开');
-    await shot('ai-done'); await click('[data-ppt="open-report"]');
+    assert.equal(await c.eval('document.querySelector("[data-ppt-report]").hidden'), false, '报告栏默认展示并处于折叠状态');
+    assert.equal(await c.eval('document.querySelector("[data-ppt-report]").open'), false, '报告栏默认折叠，不挤压推荐页');
+    assert.equal(await c.eval('document.querySelector("[data-ppt=open-report]")'), null, '已去除 AI 面板重复报告按钮');
+    await shot('ai-done'); await click('[data-ppt-report] summary');
     assert.equal(await c.eval('document.querySelectorAll(".pptw-report-body table").length'), 1); await shot('report-expanded');
     await c.eval('window.__pptRestoreInvoke();delete window.__pptRestoreInvoke');
     result.checks.push('AI 找页：运行中显示真实轨迹的说法、初筛数、已读页与预览；完成后 AI 推荐卡、推荐理由、报告按钮展开表格（回包与轨迹为夹具）');

@@ -450,13 +450,15 @@
 
 .codeagent-stop-toast, .codeagent-stop-toast * { -webkit-app-region: no-drag; }
 .codeagent-stop-toast { position:fixed; right:24px; bottom:28px; z-index:100000; display:flex; align-items:center; gap:12px; max-width:calc(100vw - 48px); padding:10px 15px; border-radius:10px; color:var(--fg-default); background:var(--surface-raised); box-shadow:0 8px 28px #0005; font-size:13px; }
-/* 发送失败的「重发」条（renderer/composer-resend-strip.js）：挂在输入栏正上方，不自己消失。 */
-.composer-resend-strip { position: absolute; left: 12px; right: 12px; bottom: calc(100% + 6px); z-index: 99; display: flex; align-items: center; gap: 10px; padding: 8px 10px 8px 12px; border: 1px solid var(--border-mid, rgba(24,36,49,.16)); border-left: 3px solid var(--hw-red, #cf0a2c); border-radius: 10px; background: var(--surface-raised, #fff); box-shadow: var(--shadow-lg, 0 6px 20px rgba(0,0,0,.12)); color: var(--fg-default, inherit); font-size: 12.5px; line-height: 1.5; }
+/* 发送失败的「重发」条（renderer/composer-resend-strip.js）：挂在输入栏正上方，不自己消失。
+   2026-12-07：和待发送细条（acp-queue-strip.css）同一套外观——一行、浅底细边、状态用小圆点表示，不用整圈红边和大阴影。 */
+.composer-resend-strip { position: absolute; left: 12px; right: 12px; bottom: calc(100% + 4px); z-index: 99; display: flex; align-items: center; gap: 10px; box-sizing: border-box; min-height: 34px; padding: 4px 6px 4px 12px; border: 1px solid var(--border-subtle, #e5e9ee); border-radius: var(--radius-md, 8px); background: var(--surface-card, #fff); box-shadow: 0 1px 2px rgba(var(--rgb-shadow, 20, 20, 20), .06); color: var(--fg-default, #303b4b); font: 12px/1.5 var(--font-sans, 'Microsoft YaHei', sans-serif); }
 .composer-resend-strip[hidden] { display: none; }
-.composer-resend-strip[data-kind="uncertain"] { border-left-color: var(--hw-amber, #e8780c); }
-.composer-resend-msg { flex: 1; min-width: 0; }
-.composer-resend-btn { flex: none; padding: 3px 12px; border: 0; border-radius: 6px; background: var(--hw-brand, #0a59f7); color: var(--hw-text-on, #fff); font-size: 12.5px; cursor: pointer; }
-.composer-resend-btn:hover { filter: brightness(1.08); }
+.composer-resend-strip::before { content: ''; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--status-danger, #cf0a2c); }
+.composer-resend-strip[data-kind="uncertain"]::before { background: var(--status-warning, #e8780c); }
+.composer-resend-msg { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.composer-resend-btn { flex: none; padding: 2px 10px; border: 1px solid var(--border-mid, rgba(24,36,49,.16)); border-radius: 6px; background: transparent; color: var(--brand-text, #3065bd); font: inherit; cursor: pointer; }
+.composer-resend-btn:hover { background: var(--surface-hover, rgba(0,0,0,.06)); }
 .composer-resend-close { flex: none; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--fg-muted, #5e6d7e); font-size: 15px; line-height: 22px; cursor: pointer; }
 .composer-resend-close:hover { background: var(--surface-hover, rgba(0,0,0,.06)); }
 
@@ -604,26 +606,13 @@
   cursor: pointer;
 }
 
-/* 唤醒即可读、可打字：唤醒期间输入栏上方一条状态行，写当前步骤与已用秒数；失败时给「重试」。 */
-.floating-input-bar > .wake-status-strip {
-  position: absolute; left: 12px; right: 12px; bottom: calc(100% + 6px); z-index: 61;
-  display: flex; align-items: center; gap: 8px; padding: 6px 10px;
-  border: 1px solid var(--border-subtle, var(--border)); border-radius: 6px;
-  background: var(--surface-raised, var(--bg-secondary)); color: var(--text-secondary, inherit);
-  font-size: 12.5px; line-height: 18px; pointer-events: auto;
-}
-.wake-status-strip .wake-status-dot {
-  width: 10px; height: 10px; flex: none; border-radius: 50%;
-  border: 2px solid var(--brand-tint); border-top-color: var(--brand);
-  animation: wake-status-spin .9s linear infinite;
-}
-.wake-status-strip .wake-status-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.wake-status-strip.failed { color: var(--accent-red); }
-.wake-status-strip.failed .wake-status-dot { animation: none; border-color: var(--accent-red); }
-.wake-status-strip .wake-status-retry { flex: none; padding: 2px 10px; border: 1px solid var(--brand); border-radius: 4px; background: var(--surface-raised, var(--bg-secondary)); color: var(--brand-text); cursor: pointer; font-size: 12.5px; }
-@keyframes wake-status-spin { to { transform: rotate(360deg); } }
-/* 唤醒失败时两条提示同时在：重发条（原文）叠到状态行上面，不盖住状态行的「重试」。状态行单行不换行，高 32px。 */
-.floating-input-bar:has(> .wake-status-strip) > .composer-resend-strip { bottom: calc(100% + 44px); }
+/* 唤醒即可读、可打字：唤醒进度写在状态行（2026-12-07 起不再另浮唤醒条；/compact 压缩中同样只写状态行）。
+   进行中圆点用品牌色，失败时整行转红，「重试」就是状态行右侧的按钮。 */
+.composer[data-wake='busy'] .composer-status-dot { background: var(--brand); box-shadow: 0 0 0 3px var(--brand-tint); }
+.composer[data-wake='failed'] .composer-status { color: var(--status-danger); }
+.composer[data-wake='failed'] .composer-status-dot { background: var(--status-danger); box-shadow: none; }
+.composer[data-wake='failed'] .composer-status-action { color: var(--brand-text); font-weight: 600; }
+.composer[data-wake] .composer-status-action:disabled { opacity: .6; cursor: default; }
 
 /* 会话说明 ⓘ（2026-12-04 提示降级）：只是告知的会话提示收在状态行这个小图标里；新说明到达时高亮一次，展开列表浮在输入栏上方，不改输入栏高度。 */
 .composer:has(> .composer-info-notes-detail) { position: relative; }

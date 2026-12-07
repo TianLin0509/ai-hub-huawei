@@ -48,7 +48,30 @@ class PptLibrary {
   }
   status() {
     const roots = this.config().roots || [];
-    const folders = [...new Set([...roots, ...[...(this.documents?.values() || [])].map(d => path.dirname(d.path))])].sort();
+    const SKIP_SUB = new Set(['node_modules', '.git', 'plugins', 'cache', '__pycache__', '.venv', 'venv', 'dist', 'build', 'appdata']);
+    const folderSet = new Set(roots.map(r => path.resolve(r)));
+    const normRoots = roots.map(r => ({ raw: path.resolve(r), low: path.resolve(r).toLowerCase() }))
+      .sort((a, b) => b.low.length - a.low.length);
+    for (const d of (this.documents?.values() || [])) {
+      const dir = path.dirname(path.resolve(d.path));
+      const low = dir.toLowerCase();
+      const hit = normRoots.find(r => low === r.low || low.startsWith(r.low.endsWith(path.sep) ? r.low : r.low + path.sep));
+      if (hit) {
+        const rel = path.relative(hit.raw, dir);
+        if (!rel || rel === '.') continue;
+        const firstSeg = rel.split(/[\\/]/).filter(Boolean)[0] || '';
+        if (!firstSeg || firstSeg.startsWith('.') || SKIP_SUB.has(firstSeg.toLowerCase())) continue;
+        folderSet.add(path.join(hit.raw, firstSeg));
+      } else {
+        // 无匹配根时（如来自 PPT Doctor 外部索引），最多保留盘符下前 2 层目录，防止深层插件缓存目录撑爆下拉框
+        const parsed = path.parse(dir);
+        const segs = dir.slice(parsed.root.length).split(/[\\/]/).filter(Boolean);
+        if (segs.some(s => s.startsWith('.') || SKIP_SUB.has(s.toLowerCase()))) continue;
+        folderSet.add(segs.length > 2 ? path.join(parsed.root, segs[0], segs[1]) : dir);
+      }
+      if (folderSet.size >= 30) break;
+    }
+    const folders = [...folderSet].sort((a, b) => a.localeCompare(b, 'zh-CN'));
     const work = require('./ppt-work-dir').resolveWorkDir(this.a);
     return { ...this.current, workDir: work, workDirError: this.a.pptWorkDirError || '', db: this.db(), roots, folders, sources: this.current.sources || this.sources(), indexing: this.indexState };
   }

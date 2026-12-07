@@ -8,10 +8,10 @@ const comparable = text => normalize(text).replace(/\s+/g, ' ').trim();
 const pageHash = text => crypto.createHash('sha256').update(String(text ?? ''), 'utf8').digest('hex').slice(0, 16);
 const stableHash = value => crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 12);
 
-// 引文必须是该页文字的连续片段（至少 4 个字），与 report 的 validate_quote 同一口径。
-function quoteInPage(quote, text) {
+// 引文必须是原文的连续片段（默认至少 4 个字，文稿级短词补判可传 minLen=2），与 report 的 validate_quote 同一口径。
+function quoteInPage(quote, text, minLen = 4) {
   const q = comparable(quote);
-  return q.length >= 4 && comparable(text).includes(q);
+  return q.length >= minLen && comparable(text).includes(q);
 }
 
 // r28d：数值、单位、比较方向、前提的解析与比较已移到 ppt-claim.js（从原文摘录解析，不再核对模型转述）。

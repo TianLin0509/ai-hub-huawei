@@ -50,7 +50,12 @@
    "renderer/ui-labels.js",
    "renderer/overview-strip.js",
    "renderer/brief-bar.js",
-   "renderer/w3-login-pill.js"
+   "renderer/w3-login-pill.js",
+   "renderer/ui-feedback.js",
+   "renderer/paste-text-encoding.js",
+   "renderer/terminal-input-controller.js",
+   "renderer/channel-status.js",
+   "renderer/channel-ui.js"
   ],
   "launch": [
    "core/feature-readiness.js",
@@ -85,7 +90,8 @@
    "renderer/session-welcome.js",
    "renderer/theme-controller.js",
    "renderer/launch-center-lead-picker.js",
-   "renderer/codeagent-remote-panel.js"
+   "renderer/codeagent-remote-panel.js",
+   "renderer/codeagent-setup.js"
   ],
   "update": [
    "core/completion-notifier.js",
@@ -116,6 +122,7 @@
    "renderer/card-history-views.js",
    "renderer/claude-native-controls.js",
    "renderer/codex-native-controls.js",
+   "renderer/native-strip.js",
    "renderer/queued-prompt-summary.js",
    "renderer/composer-account-auto.js",
    "renderer/composer-claude-account.js",

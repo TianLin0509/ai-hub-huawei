@@ -89,7 +89,7 @@
 :root[data-sidebar-v3] #session-list .sidebar-v3-empty { padding: 14px 8px; font-size: 12px; line-height: 1.8; color: var(--hw-text-3); }
 
 /* ---------- 网页会话分组（原「网页」页签的列表） ---------- */
-:root[data-sidebar-v3] #session-sidebar .sidebar-web-group { flex: none; max-height: 34%; display: flex; flex-direction: column; min-height: 0; padding: 4px 0 2px; box-shadow: inset 0 1px 0 var(--hw-line); }
+:root[data-sidebar-v3] #session-sidebar .sidebar-web-group { flex: none; max-height: 46%; display: flex; flex-direction: column; min-height: 0; padding: 4px 0 2px; box-shadow: inset 0 1px 0 var(--hw-line); }
 :root[data-sidebar-v3] #session-sidebar .sidebar-web-group[hidden] { display: none; }
 :root[data-sidebar-v3] #session-sidebar .sidebar-web-head { display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 6px; border: 0; border-radius: 6px; background: transparent; color: var(--hw-text-2); font: 400 12px/28px var(--hw-font); cursor: pointer; }
 :root[data-sidebar-v3] #session-sidebar .sidebar-web-head svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.8; }
@@ -136,7 +136,7 @@
 /* 目录超过 6 个会话时的「展开更多」 */
 :root[data-sidebar-v3] #session-list .sidebar-folder-more { display: block; width: 100%; height: 26px; padding: 0 6px 0 28px; border: 0; border-radius: 6px; background: transparent; color: var(--hw-text-3); font: 400 12px/26px var(--hw-font); text-align: left; cursor: pointer; }
 :root[data-sidebar-v3] #session-list .sidebar-folder-more:hover { background: var(--hw-surface-3); color: var(--hw-brand); }
-:root[data-sidebar-v3] body #session-sidebar .sidebar-web-group #web-session-list { padding-left: 14px; }
+:root[data-sidebar-v3] body #session-sidebar .sidebar-web-group #web-session-list { padding-left: 6px; padding-right: 4px; }
 /* 选择器带 body #session-sidebar：要压过 hw-mid.css 的通用选中/悬停行样式。悬停浅灰底；当前会话浅强调底 + 左侧 3px 强调竖条（覆盖原版的浮起、阴影与光晕） */
 :root[data-sidebar-v3] body #session-sidebar #session-list .session-item.slim { border: 0; box-shadow: none; transform: none; position: relative; transition: none; }
 :root[data-sidebar-v3] body #session-sidebar #session-list .session-item.slim:hover { background: var(--hw-surface-3); box-shadow: none; transform: none; }

@@ -569,7 +569,8 @@ function registerSessionIpc(ipcMain, deps) {
     sessionManager.resizeSession(sessionId, cols, rows);
   });
 
-  ipcMain.on('focus-session', (_e, { sessionId }) => {
+  ipcMain.on('focus-session', (_e, { sessionId } = {}) => {
+    if (typeof sessionId === 'string' && (sessionId.startsWith('web:') || sessionId.startsWith('wrt:'))) return;
     sessionManager.setFocusedSession(sessionId);
     sessionManager.markRead(sessionId);
   });

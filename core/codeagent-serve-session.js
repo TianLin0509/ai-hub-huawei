@@ -33,7 +33,8 @@ const RECOVER_WINDOW_MS = 5 * 60_000;
 const RECOVER_MAX = 3;
 // 事件流断开后自动接上时给用户看的一行（2026-11-27 改：旧文案「已重新订阅事件流，等待服务端终态确认」被当成出错、没答上）。
 // Shown after the event stream reconnects by itself; cleared again once the turn ends.
-const RECONNECTED_NOTICE = '和 CodeAgent 的连接断了一下，已自动接上；这一轮还在后台进行，答完会自动显示在这里。';
+// 文案与「告知 / 报错」判别统一在 core/native-action-notice.js（2026-12-07：告知类不再显示成「出错了」）。
+const { RECONNECTED_NOTICE, thinkingRejectedNotice, remoteReconnectingNotice } = require('./native-action-notice');
 
 class CodeAgentServeSession extends AcpSession {
   // serve 每轮报缓存与思考 token（卡片统计行用）；其他 ACP 会话（DSH 等）的用量照旧只记输入输出。
@@ -54,7 +55,7 @@ class CodeAgentServeSession extends AcpSession {
       this.onRemoteReconnecting = ({ attempt, max, delayMs } = {}) => {
         if (this.closed) return;
         clearReconnectNotice();
-        this.remoteReconnectNotice = `远程连接断开，正在重连（第 ${attempt}/${max} 次，${Math.round((delayMs || 0) / 1000)} 秒后拨号）…`;
+        this.remoteReconnectNotice = remoteReconnectingNotice({ attempt, max, delayMs });
         this.emit('action-error', this.remoteReconnectNotice);
       };
       this.onRemoteReconnected = () => { clearReconnectNotice(); this.remoteServeReplaced = true; if (!this.closed) this.client?.fail?.(new Error('远程连接已自动重连，原 serve 已退出')); };
@@ -82,7 +83,7 @@ class CodeAgentServeSession extends AcpSession {
         permissionMode: options.permissionMode, title: options.title, systemPrompt: options.systemPrompt || '', liteParity: this.liteParity });
       this.applyEffort(client);
       // 模型不支持思考、serve 拒收思考参数时已去掉重发：告诉用户一声（本轮结束自动收起）。
-      client.on('thinking-rejected', ({ model } = {}) => { if (this.client === client) this.notice(`当前模型 ${model || ''} 不接受思考强度设置，这条已按不带思考重新发出。`); });
+      client.on('thinking-rejected', ({ model } = {}) => { if (this.client === client) this.notice(thinkingRejectedNotice(model)); });
       client.on('activity', ({ visible, step } = {}) => {
         if (this.client !== client) return;
         const now = Date.now();

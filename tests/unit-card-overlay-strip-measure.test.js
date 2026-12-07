@@ -8,10 +8,12 @@ const fs = require('node:fs');
 const path = require('node:path');
 const src = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'renderer.js'), 'utf8');
 
-test('量输入栏高度时跳过浮层提示条', () => {
-  assert.ok(src.includes("const FLOATING_BAR_OVERLAY_STRIPS = ['wake-status-strip'];"));
+test('唤醒浮条已并入状态行：量输入栏高度不再有要跳过的浮层', () => {
+  // 2026-12-07：唤醒进度写进输入框状态行（renderer/wake-surface.js lineFor），唤醒条 DOM 不再存在。
+  assert.ok(!src.includes('FLOATING_BAR_OVERLAY_STRIPS'));
+  assert.ok(!src.includes('wake-status-strip'));
   const fn = src.slice(src.indexOf('function measureFloatingBarVisualHeight'), src.indexOf('function measureFloatingBarVisualHeight') + 900);
-  assert.ok(fn.includes('FLOATING_BAR_OVERLAY_STRIPS.some(cls => child.classList?.contains(cls))) continue;'));
+  assert.ok(fn.includes("if (getComputedStyle(child).display === 'none') continue;"));
 });
 
 test('输入栏子元素增删时重量卡片层底边，断开时一并断开', () => {

@@ -86,7 +86,8 @@ async function main(argv, { env = process.env, out = s => process.stdout.write(s
   const result = req.team ? await post(req.team, env)
     : await post({ action: req.action, args: req.args }, env, { path: '/api/hub', timeoutMs: req.timeoutMs || 30000 });
   // 回执字数核对：Hub 实际收到的字数（receivedChars）和这里的原文对不上就红字提示（被截断等）。
-  const warning = cmdGuard.annotateReceipt(result, req.team ? req.team.args?.message : req.args?.message);
+  const sentBody = req.team ? req.team.args?.message : (req.args?.message ?? req.args?.text);
+  const warning = cmdGuard.annotateReceipt(result, sentBody);
   out(JSON.stringify(result, null, 2) + '\n');
   if (warning) err(cmdGuard.red(warning) + '\n');
 }

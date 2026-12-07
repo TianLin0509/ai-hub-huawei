@@ -5,8 +5,8 @@
 // - 不改卡片本身：卡片仍是容器的直接子节点，只在组首卡里插一条组摘要、给组员加隐藏标记，
 //   这样按编号查卡、原位更新、问题目录、跟随滚动、远处卡片跳过布局（card-content-skip）都不受影响。每次重算前先清掉旧标记，可重复执行。
 // - 组的展开状态按「会话 + 组首卡编号」记在内存里，整张重画后照旧；重算前后按视口里第一张可见卡片校正滚动，位置不跳。
-// 种类只认本仓库 team-notice-identity 已有的 notice / kickoff；新增种类时在 LABELS 里补名字。
-const LABELS = { notice: '团队消息', kickoff: '组队消息' };
+// 种类：team-notice-identity 的 notice / kickoff，以及会话互发 peer、hub 回报 hub（queued-prompt-summary peerCardFold，2026-12-07）；新增种类时在 LABELS 里补名字。
+const LABELS = { notice: '团队消息', kickoff: '组队消息', peer: '会话消息', hub: 'Hub 回报' };
 const MIXED_LABEL = '团队消息';
 const expanded = new Map();
 function disclosureChoice(details) { try { return require('./message-disclosure-state').choice(details); } catch { return undefined; } }

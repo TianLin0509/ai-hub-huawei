@@ -122,13 +122,13 @@ test('界面：文字与按钮按情况组合', () => {
   const idle = hintModel({ tight: true, usage: 0.91, freeBytes: 2.9 * GB, idleCount: 4, idleBytes: 6.1 * GB, busyCount: 2, lowOverheadOn: false });
   assert.equal(idle.head, '内存 91%，剩 2.9 GB');
   assert.equal(idle.detail, '4 个会话闲着，约占 6.1 GB');
-  assert.deepEqual(idle.actions.map(a => a.id), ['suspend', 'lowOverhead', 'snooze']);
+  assert.deepEqual(idle.actions.map(a => a.id), ['suspend', 'lowOverhead', 'mute']);
   const busyOnly = hintModel({ tight: true, usage: 0.95, freeBytes: 1.6 * GB, idleCount: 0, busyCount: 3, liveCount: 3, lowOverheadOn: true });
   const recent = hintModel({ tight: true, usage: 0.9, freeBytes: 3 * GB, idleCount: 0, busyCount: 1, liveCount: 3, lowOverheadOn: true });
   assert.match(recent.detail, /3 个会话刚用过，闲置满 10 分钟后可一键休眠/);
   assert.match(hintModel({ tight: true, usage: 0.9, idleCount: 0, busyCount: 0, liveCount: 0 }).detail, /主要是其他程序/);
   assert.match(busyOnly.detail, /3 个会话正在运行，Hub 不会动它们/);
-  assert.deepEqual(busyOnly.actions.map(a => a.id), ['snooze']);
+  assert.deepEqual(busyOnly.actions.map(a => a.id), ['mute']);
   const launch = hintModel({ tight: true, usage: 0.9, freeBytes: 3 * GB, idleCount: 0, busyCount: 1, liveCount: 1, lowOverheadOn: false }, { place: 'launch', liteAvailable: true });
   assert.deepEqual(launch.actions.map(a => a.id), ['lite', 'lowOverhead']);
   assert.equal(launch.actions[0].primary, true);

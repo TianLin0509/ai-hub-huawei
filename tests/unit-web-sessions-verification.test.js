@@ -50,13 +50,15 @@ test('AI webpage disables the automation flag only in its sandboxed view', t => 
   assert.equal(prefs.webSecurity, true); assert.equal(prefs.sandbox, true); assert.equal(prefs.nodeIntegration, false);
 });
 
-test('site identity partition persists across sleep and separates accounts', t => {
+test('shared single-account partition persists across sleep and shares login across sites', t => {
   const h = setup(t), original = h.views[0].options.webPreferences.session;
-  assert.ok(h.partitions.has('persist:aiweb-chatgpt-main'));
+  assert.ok(h.partitions.has('persist:aiweb-shared'));
   h.web.suspend(h.item.id); h.web.show({ id: h.item.id });
   assert.equal(h.views[1].options.webPreferences.session, original);
+  const gemini = h.web.create({ site: 'gemini' }); h.web.show({ id: gemini.id });
+  assert.equal(h.views[2].options.webPreferences.session, original, 'ChatGPT and Gemini share login partition');
   const alt = h.web.create({ site: 'chatgpt', identity: 'alt' }); h.web.show({ id: alt.id });
-  assert.notEqual(h.views[2].options.webPreferences.session, original);
+  assert.notEqual(h.views[3].options.webPreferences.session, original);
 });
 
 test('verification iframe can request storage without granting unrelated permissions', t => {
@@ -110,7 +112,7 @@ test('probe distinguishes challenge UI from ordinary chat text and hidden widget
 
 test('Chrome UA keeps the runtime Chrome version, and Google sign-in keeps the native profile', t => {
   const h = setup(t);
-  assert.equal(h.partitions.get('persist:aiweb-chatgpt-main').ua, undefined);
+  assert.equal(h.partitions.get('persist:aiweb-shared').ua, undefined);
   const ua = browserUserAgent('Mozilla/5.0 AppleWebKit/537.36 ai-hub-community/5.6.77 Chrome/144.0.7559.20 Electron/41.2.0 Safari/537.36');
   assert.match(ua, /Chrome\/144\.0\.7559\.20/); assert.doesNotMatch(ua, /Electron|ai-hub-community/);
 });

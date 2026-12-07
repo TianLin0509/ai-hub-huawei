@@ -69,6 +69,7 @@ function createCardMultiSelectController(options = {}) {
   let countEl = null;
   let selectAllBtn = null;
   let copyBtn = null;
+  let webBtn = null;
   let exitBtn = null;
   let cardObserver = null;
   let resetTimer = null;
@@ -142,6 +143,7 @@ function createCardMultiSelectController(options = {}) {
     if (bar) bar.hidden = !active;
     if (countEl) countEl.textContent = `已选 ${presentSelected} 条`;
     if (copyBtn) copyBtn.disabled = presentSelected === 0;
+    if (webBtn) webBtn.disabled = presentSelected === 0;
     if (selectAllBtn) {
       const allChecked = totalCards > 0 && presentSelected >= totalCards;
       selectAllBtn.textContent = allChecked ? '取消全选' : '全选';
@@ -320,6 +322,18 @@ function createCardMultiSelectController(options = {}) {
     exit();
   }
 
+  async function webHandoffSelected() {
+    if (typeof options.onWebHandoff !== 'function') return copySelected();
+    const entries = collectSelectedEntries();
+    if (!entries.length) {
+      showFeedback('未选中内容', 'copy-empty');
+      return { ok: false };
+    }
+    const res = await options.onWebHandoff(entries);
+    if (res && res.ok !== false) exit();
+    return res;
+  }
+
   function onSelectAllClick() {
     if (selectAllBtn && selectAllBtn.dataset.mode === 'clear') clearSelection();
     else selectAll();
@@ -335,11 +349,13 @@ function createCardMultiSelectController(options = {}) {
     countEl = options.elements?.count || doc.getElementById('card-multi-select-count');
     selectAllBtn = options.elements?.all || doc.getElementById('card-multi-select-all');
     copyBtn = options.elements?.copy || doc.getElementById('card-multi-select-copy');
+    webBtn = options.elements?.web || (options.elements ? null : doc.getElementById('card-multi-select-web'));
     exitBtn = options.elements?.exit || doc.getElementById('card-multi-select-exit');
     if (!bar || !countEl || !selectAllBtn || !copyBtn || !exitBtn) return false;
     copyBtn.dataset.defaultLabel = copyBtn.textContent || '一键复制';
     selectAllBtn.addEventListener('click', onSelectAllClick);
     copyBtn.addEventListener('click', copySelected);
+    if (webBtn) webBtn.addEventListener('click', webHandoffSelected);
     exitBtn.addEventListener('click', onExitClick);
     const root = overlay();
     if (root) root.addEventListener('click', onOverlayClickCapture, true);
@@ -359,6 +375,7 @@ function createCardMultiSelectController(options = {}) {
     if (resetTimer) clearTimeout(resetTimer);
     if (selectAllBtn) selectAllBtn.removeEventListener('click', onSelectAllClick);
     if (copyBtn) copyBtn.removeEventListener('click', copySelected);
+    if (webBtn) webBtn.removeEventListener('click', webHandoffSelected);
     if (exitBtn) exitBtn.removeEventListener('click', onExitClick);
     const root = overlay();
     if (root) root.removeEventListener('click', onOverlayClickCapture, true);

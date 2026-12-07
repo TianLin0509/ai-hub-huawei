@@ -63,21 +63,7 @@
   width: max-content; max-width: 100%; box-sizing: border-box; margin: 0; padding: 1px 6px;
   background: var(--bg-primary, #fff); border-radius: 10px;
 }
-/* CodeAgent-Lite 只有工具授权时，原生操作区也收成同样的一行小字（renderer/codex-native-controls.js renderQuietPermission）。 */
-:root body .codex-native-controls.native-controls-quiet {
-  bottom: calc(100% + 4px); right: auto; width: max-content; max-width: 100%; box-sizing: border-box;
-  padding: 1px 6px; font-size: 12px; line-height: 20px; color: var(--text-secondary, #8a919e);
-  background: var(--bg-primary, #fff); border: 0; border-radius: 10px; box-shadow: none;
-}
-.native-quiet-request { display: flex; align-items: center; gap: 4px; min-width: 0; }
-:root body .native-quiet-request + .native-quiet-request { border-top: 0; margin-top: 2px; padding-top: 0; }
-.native-quiet-request .native-quiet-question { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-right: 2px; }
-:root body .codex-native-controls.native-controls-quiet button {
-  flex: none; margin: 0; padding: 0 7px; height: 20px; min-height: 0; line-height: 18px; font-size: 12px;
-  color: inherit; background: transparent; border: 1px solid var(--border-color, #d5d9e0); border-radius: 10px;
-}
-:root body .codex-native-controls.native-controls-quiet button[data-kind='allow_once'] { color: var(--accent, #3478f6); border-color: currentColor; }
-.native-quiet-request .codex-native-error:empty { display: none; }
+/* CodeAgent-Lite 工具授权的一行小字：外观已并入 styles/native-strip.css 的一行细条（2026-12-07）。 */
 .pty-choice-inline .pty-choice-question { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pty-choice-inline .pty-choice-options { display: inline-flex; flex: none; gap: 4px; }
 .pty-choice-inline .pty-choice-options[hidden] { display: none; }
@@ -138,6 +124,7 @@
 #hub-restart-panel ul { padding-left: 18px; }
 #hub-restart-panel li { margin: 8px 0; overflow-wrap: anywhere; }
 #hub-restart-panel button { margin-left: 8px; padding: 4px 10px; cursor: pointer; }
+#hub-restart-panel .hub-restart-x { position: absolute; top: 6px; right: 6px; margin: 0; padding: 0 6px; border: 0; background: transparent; color: inherit; font-size: 16px; line-height: 1.2; }
 
 /* 窗口最小化、收进托盘时暂停所有动画（body 类名由 renderer/real-visibility.js 按主进程推来的真实可见性切换）。 */
 body.hub-window-hidden *,

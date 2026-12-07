@@ -44,6 +44,7 @@ function readZipDirectory(file) {
       }
     }
     if (cdSize > 64 * 1024 * 1024) throw new Error('pptx 目录过大');
+    if (cdOffset < 0 || cdSize < 0 || cdOffset + cdSize > size) throw new Error('pptx 中央目录范围越界');
     const cd = Buffer.alloc(cdSize);
     fs.readSync(fd, cd, 0, cdSize, cdOffset);
     const entries = new Map();
@@ -76,10 +77,13 @@ function readEntry(zip, name, limit = MAX_PART_BYTES) {
   if (entry.raw > limit || entry.comp > limit) return null;
   const fd = fs.openSync(zip.file, 'r');
   try {
+    const fileSize = fs.fstatSync(fd).size;
+    if (entry.offset < 0 || entry.offset + 30 > fileSize) return null;
     const head = Buffer.alloc(30);
     fs.readSync(fd, head, 0, 30, entry.offset);
     if (head.readUInt32LE(0) !== 0x04034b50) return null;
     const start = entry.offset + 30 + head.readUInt16LE(26) + head.readUInt16LE(28);
+    if (entry.comp < 0 || entry.comp > limit || start + entry.comp > fileSize) return null;
     const data = Buffer.alloc(entry.comp);
     fs.readSync(fd, data, 0, entry.comp, start);
     if (entry.method === 0) return data;
@@ -422,7 +426,13 @@ class SceneBuilder {
             fs.mkdirSync(dir, { recursive: true });
             const shrunk = ext !== '.svg' && typeof this.opts.shrinkImage === 'function' ? this.opts.shrinkImage(buf) : null;
             const target = path.join(dir, key + (shrunk ? shrunk.ext : ext));
-            fs.writeFileSync(target, shrunk ? shrunk.data : buf);
+            const tmp = `${target}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+            try {
+              fs.writeFileSync(tmp, shrunk ? shrunk.data : buf);
+              fs.renameSync(tmp, target);
+            } finally {
+              try { fs.unlinkSync(tmp); } catch { /* 已改名或不存在 */ }
+            }
             out = target;
           }
         }
@@ -611,10 +621,57 @@ function buildSlideScene(file, page, opts = {}) {
     ...(builder.notes.size ? { notes: [...builder.notes] } : {}) };
 }
 
-// 带缓存的入口：内存 LRU + 磁盘 JSON（按 路径|修改时间|大小|页 作键，文稿改了自动失效）。
-function createSlidePreviewer({ cacheDir, shrinkImage = null, limit = 200 } = {}) {
+// 带缓存的入口：内存 LRU + 磁盘 JSON（按 路径|修改时间|大小|页 作键，文稿改了自动失效；超上限自动淘汰旧文件与孤儿 media）。
+function prunePreviewDiskCache(cacheDir, { maxFiles = 400, maxBytes = 200 * 1024 * 1024 } = {}) {
+  if (!cacheDir || !fs.existsSync(cacheDir)) return;
+  try {
+    const entries = fs.readdirSync(cacheDir, { withFileTypes: true })
+      .filter(e => e.isFile() && e.name.endsWith('.json'))
+      .map(e => {
+        const full = path.join(cacheDir, e.name);
+        try { const st = fs.statSync(full); return { full, mtimeMs: st.mtimeMs, size: st.size }; }
+        catch { return null; }
+      }).filter(Boolean).sort((a, b) => a.mtimeMs - b.mtimeMs);
+    const mediaDir = path.join(cacheDir, 'media');
+    let mediaBytes = 0;
+    const mediaFiles = fs.existsSync(mediaDir)
+      ? fs.readdirSync(mediaDir, { withFileTypes: true }).filter(e => e.isFile()).map(e => {
+        const full = path.join(mediaDir, e.name);
+        try { const st = fs.statSync(full); mediaBytes += st.size; return { name: e.name.toLowerCase(), full, size: st.size }; }
+        catch { return null; }
+      }).filter(Boolean)
+      : [];
+    let totalBytes = entries.reduce((s, e) => s + e.size, 0) + mediaBytes;
+    if (entries.length <= maxFiles && totalBytes <= maxBytes) return;
+    let kept = entries;
+    while (kept.length > maxFiles || (kept.length > 0 && totalBytes > maxBytes)) {
+      const victim = kept.shift();
+      totalBytes -= victim.size;
+      try { fs.unlinkSync(victim.full); } catch { /* 忽略占用 */ }
+    }
+    if (mediaFiles.length) {
+      const liveMedia = new Set();
+      for (const item of kept) {
+        try {
+          const v = JSON.parse(fs.readFileSync(item.full, 'utf8'));
+          for (const f of [v.bg?.image, ...(v.items || []).map(i => i.src)]) {
+            if (f) liveMedia.add(path.basename(f).toLowerCase());
+          }
+        } catch { /* 忽略损坏缓存 */ }
+      }
+      for (const m of mediaFiles) {
+        if (!liveMedia.has(m.name)) {
+          try { fs.unlinkSync(m.full); } catch { /* 忽略占用 */ }
+        }
+      }
+    }
+  } catch { /* 磁盘缓存清理失败不影响预览 */ }
+}
+
+function createSlidePreviewer({ cacheDir, shrinkImage = null, limit = 200, maxDiskFiles = 400, maxDiskBytes = 200 * 1024 * 1024 } = {}) {
   const memory = new Map();
   const inflight = new Map();
+  let writesSincePrune = 0;
   function keyOf(file, page) {
     const st = fs.statSync(file);
     return crypto.createHash('sha1').update(`${path.resolve(file).toLowerCase()}|${st.mtimeMs}|${st.size}|${page}|v2`).digest('hex').slice(0, 24);
@@ -636,7 +693,18 @@ function createSlidePreviewer({ cacheDir, shrinkImage = null, limit = 200 } = {}
       if (!value) {
         await new Promise(resolve => setImmediate(resolve));
         value = buildSlideScene(file, page, { mediaDir: cacheDir ? path.join(cacheDir, 'media') : '', shrinkImage });
-        if (diskFile) { try { fs.mkdirSync(cacheDir, { recursive: true }); fs.writeFileSync(diskFile, JSON.stringify(value)); } catch { /* 缓存写不进去也照常显示 */ } }
+        if (diskFile) {
+          try {
+            fs.mkdirSync(cacheDir, { recursive: true });
+            const tmp = `${diskFile}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+            fs.writeFileSync(tmp, JSON.stringify(value));
+            fs.renameSync(tmp, diskFile);
+            if (++writesSincePrune >= Math.min(20, Math.max(1, Math.floor(maxDiskFiles / 2)))) {
+              writesSincePrune = 0;
+              prunePreviewDiskCache(cacheDir, { maxFiles: maxDiskFiles, maxBytes: maxDiskBytes });
+            }
+          } catch { /* 缓存写不进去也照常显示 */ }
+        }
       }
       memory.set(key, value);
       while (memory.size > limit) memory.delete(memory.keys().next().value);
@@ -645,7 +713,7 @@ function createSlidePreviewer({ cacheDir, shrinkImage = null, limit = 200 } = {}
     inflight.set(key, job);
     try { return await job; } finally { inflight.delete(key); }
   }
-  return { scene };
+  return { scene, pruneDiskCache: () => prunePreviewDiskCache(cacheDir, { maxFiles: maxDiskFiles, maxBytes: maxDiskBytes }) };
 }
 
 // Electron 主进程里用 nativeImage 把大图缩到长边 960 像素再存（JPEG），预览不需要原图分辨率。
@@ -668,4 +736,4 @@ function electronShrinker() {
   };
 }
 
-module.exports = { buildSlideScene, createSlidePreviewer, electronShrinker, openZip, readEntry, parseXml };
+module.exports = { buildSlideScene, createSlidePreviewer, prunePreviewDiskCache, electronShrinker, openZip, readEntry, parseXml };

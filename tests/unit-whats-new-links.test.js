@@ -59,7 +59,7 @@ test('更新日志弹窗：两个按钮、可用性过滤、离开不算看完�
   assert.match(src, /runFeature\(item/);
   assert.match(src, /availability\(document, window, found\)/, '不可用的入口不给「去看看」');
   assert.match(src, /if \(!keepUnread\) clearUnread\(\)/, '从「去看看 / 怎么用」离开不算看完');
-  assert.match(src, /hideNotice\(\); \/\/ 打开更新日志时/, '打开更新日志时收起右下角提示');
+  assert.match(src, /retireNotice\(\); \/\/ 打开更新日志时/, '打开更新日志时收起右下角提示');
   assert.equal((src.match(/新功能怎么用/g) || []).length, 2, 'banner and corner notice');
   assert.doesNotMatch(src, /showModal\(\)[\s\S]*showModal\(\)/, '没有新增弹窗');
 });

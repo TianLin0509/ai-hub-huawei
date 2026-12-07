@@ -5,6 +5,9 @@
   const { ipcRenderer } = require('electron');
   const FINAL = new Set(['ok', 'warn', 'bad', 'off', 'hold']);
   const AUTO_ENTER_MS = 1500;
+  // 主进程每项都有超时（最长一条链约 2.5 分钟）；万一 3 分钟还没收到「查完」，界面自己收尾，不让计时一直涨（2026-12-07）。
+  const STALL_MS = 180000;
+  const RECHECK = { label: '重新检查', act: 'recheck' };
   const REMIND_SEEN_KEY = 'hub.firstRun.remindSeen';
   const fixingRows = new Set(); // 正在处理的行：行状态刷新会重建按钮，处理期间新按钮也保持「处理中…」
   let root = null, strip = null, rows = new Map(), startedAt = 0, ticker = null, enterTimer = null, recheckOnFocus = false, finished = false;
@@ -14,8 +17,36 @@
     if (document.getElementById('first-run-style')) return;
     document.head.append(Object.assign(document.createElement('link'), { id: 'first-run-style', rel: 'stylesheet', href: 'styles/first-run-prep.css' }));
   }
-  const close = () => { clearTimeout(enterTimer); clearInterval(ticker); root?.remove(); root = null; };
-  const rerun = () => { finished = false; clearTimeout(enterTimer); startedAt = Date.now(); void ipcRenderer.invoke('first-run:start', { mode: 'full' }); };
+  // 全屏准备页挡住了整个窗口，背后没有在用的输入：焦点在哪里按 ESC 都等于「先进入 Hub」（第 2 轮复审：焦点在 body 时也要能关）。
+  const onDocKey = event => {
+    if (event.key !== 'Escape' || event.isComposing || !root) return;
+    // 准备页里点开了别的对话框（如更新窗）：ESC 只交给那个对话框，不连带关准备页。
+    if (document.querySelector?.('dialog[open]')) return;
+    event.stopPropagation(); close();
+  };
+  const close = () => { clearTimeout(enterTimer); clearInterval(ticker); ticker = null; document.removeEventListener?.('keydown', onDocKey, true); root?.remove(); root = null; };
+  const startTicker = () => { clearInterval(ticker); ticker = setInterval(paintSummary, 1000); };
+  const rerun = () => { finished = false; clearTimeout(enterTimer); startedAt = Date.now(); if (root) startTicker(); void ipcRenderer.invoke('first-run:start', { mode: 'full' }); };
+  // 说明里的完整路径不直接摊在页面上（2026-12-07）：换成文件名，原文放进旁边 ⓘ 的悬停提示。
+  // 中间的目录名可以带空格（C:\Program Files\…），最后一段不带，免得把路径后面的说明也吞进去。
+  const PATH_RE = /(?:[A-Za-z]:[\\/]|\\\\)(?:[^\s，。；、,;）)」』"\\/]+(?: [^\s，。；、,;）)」』"\\/]+)*[\\/])*[^\s，。；、,;）)」』"\\/]*/g;
+  function setDetail(cell, text) {
+    if (!cell) return;
+    const value = String(text || '');
+    let hasPath = false;
+    const shown = value.replace(PATH_RE, raw => {
+      hasPath = true;
+      const name = raw.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || raw;
+      return /\.[A-Za-z0-9]{1,5}$/.test(name) ? name : '';
+    }).replace(/\s*·\s*$/, '').replace(/^\s*·\s*/, '').trim();
+    cell.textContent = hasPath && !shown ? '已找到' : shown;
+    if (hasPath) {
+      const info = el('span', 'fr-i', 'ⓘ');
+      info.title = value; info.setAttribute('data-i18n-skip', ''); info.setAttribute('aria-label', value);
+      cell.append(' ', info);
+    }
+  }
+  const detailCell = row => root?.querySelector(`[data-fr="${row.id}"] .fr-d`);
 
   async function doFix(fix, row) {
     if (fix.act === 'recheck') return rerun();
@@ -23,7 +54,7 @@
       // 手动选 CodeAgent 只经定位中心记账（harness:pick-path / set-path），没通过试跑就在这一行说原因、不保存。
       const r = await require('./first-run-codeagent-pick').pickCodeAgent(ipcRenderer, fix);
       if (r.canceled) return;
-      if (!r.ok) { const cell = root?.querySelector(`[data-fr="${row.id}"] .fr-d`); if (cell) cell.textContent = r.error; return; }
+      if (!r.ok) { setDetail(detailCell(row), r.error); return; }
       return rerun();
     }
     if (fix.act === 'open-update') { window.__appUpdate?.open?.(); return; }
@@ -43,18 +74,18 @@
         : ipcRenderer.invoke('env-check:fix', { id: row.id, act: fix.act, url: fix.url }));
     } finally { setTimeout(() => { unmount(); host?.remove(); }, 6500); }
     if (fix.act === 'proxy-restart') return rerun();
-    if (result && result.ok === false) { const cell = root?.querySelector(`[data-fr="${row.id}"] .fr-d`); if (cell) cell.textContent = result.error || '没能完成'; return; }
+    if (result && result.ok === false) { setDetail(detailCell(row), `${result.error || '没能完成'}，可点「重新检查」或「跳过」`); return; }
     if (fix.act === 'git-install' || dsh) return rerun();
     // 成功也要在这一行说一句做了什么（如「已找到 welink-cli」「已打开下载页」），不然看起来像没点上。
-    if (result?.message) { const cell = root?.querySelector(`[data-fr="${row.id}"] .fr-d`); if (cell) cell.textContent = result.message; }
+    if (result?.message) setDetail(detailCell(row), result.message);
     recheckOnFocus = true; // 去外面安装、下载的，回到 Hub 时自动重查
   }
   function paintRow(row) {
     const line = root?.querySelector(`[data-fr="${row.id}"]`);
     if (!line) return;
     line.querySelector('.fr-dot').className = `fr-dot ${row.status}`;
-    line.querySelector('.fr-d').textContent = row.detail || '';
-    line.querySelectorAll('.fr-fix').forEach(b => b.remove());
+    setDetail(line.querySelector('.fr-d'), row.detail || '');
+    line.querySelectorAll('.fr-fix, .fr-skip').forEach(b => b.remove());
     if (row.status === 'bad' || row.status === 'warn') (row.fixes || []).slice(0, 2).forEach((fix, i) => {
       const b = el('button', 'fr-fix' + (i ? ' alt' : ''), fix.label); b.type = 'button';
       if (fixingRows.has(row.id)) { b.disabled = true; b.textContent = '处理中…'; }
@@ -63,7 +94,7 @@
         fixingRows.add(row.id);
         b.disabled = true; b.textContent = '处理中…';
         try { await doFix(fix, row); }
-        catch (error) { const d = root?.querySelector(`[data-fr="${row.id}"] .fr-d`); if (d) d.textContent = `没能完成：${error.message}，可重试`; }
+        catch (error) { setDetail(detailCell(row), `没能完成：${error.message}，可重试或跳过`); }
         finally {
           fixingRows.delete(row.id);
           root?.querySelectorAll(`[data-fr="${row.id}"] .fr-fix`).forEach((x, k) => { x.disabled = false; x.textContent = (row.fixes || [])[k]?.label || x.textContent; });
@@ -71,16 +102,52 @@
         }
       }; line.append(b);
     });
+    // 每个要处理的项都能「跳过」：这次先不管，算作已处理，总结论里不再算它（下次启动或功能体检里还能再查）。
+    if (row.status === 'bad' || row.status === 'warn') {
+      const skip = el('button', 'fr-skip', '跳过'); skip.type = 'button';
+      skip.title = '这次先不处理；以后可在设置里的功能体检重新检查';
+      skip.onclick = () => {
+        if (fixingRows.has(row.id)) return;
+        const next = { ...row, status: 'off', detail: '已跳过，以后可在设置里的功能体检重新检查', fixes: [], skipped: true };
+        rows.set(row.id, next); paintRow(next); paintSummary();
+      };
+      line.append(skip);
+    }
+  }
+  // 兜底：太久没收到「查完」，把还在等、还在查的项标成没查完，给出「重新检查」，计时停下。
+  function settleStalled() {
+    for (const row of [...rows.values()]) {
+      if (FINAL.has(row.status)) continue;
+      const next = { id: row.id, status: 'warn', detail: '这一项 3 分钟内没查完；可以先进入 Hub，用到前点「重新检查」', fixes: [RECHECK] };
+      rows.set(row.id, next); paintRow(next);
+    }
+    finished = true; clearInterval(ticker); ticker = null;
   }
   function counts() {
     const list = [...rows.values()], done = list.filter(r => FINAL.has(r.status)).length;
-    return { total: list.length, done, bad: list.filter(r => r.status === 'bad').length, hold: list.filter(r => r.status === 'hold').length, warn: list.filter(r => r.status === 'warn').length };
+    // ok 才算「完成」；点了「跳过」的单独计，不适用（off）的不算完成也不算问题（第 2 轮复审）。
+    return { total: list.length, done, bad: list.filter(r => r.status === 'bad').length, hold: list.filter(r => r.status === 'hold').length, warn: list.filter(r => r.status === 'warn').length,
+      ok: list.filter(r => r.status === 'ok').length, skipped: list.filter(r => r.skipped).length };
   }
   function paintSummary() {
     if (!root) return;
+    if (!finished && startedAt && Date.now() - startedAt > STALL_MS) settleStalled();
     const c = counts(), seconds = Math.round((Date.now() - startedAt) / 1000);
     root.querySelector('.fr-bar i').style.width = c.total ? `${c.done * 100 / c.total}%` : '0';
-    root.querySelector('.fr-sum').textContent = c.bad || c.hold ? `已用 ${seconds} 秒 · ${c.bad} 项需要处理${c.hold ? `，${c.hold} 项在等它们` : ''}${c.warn ? `，${c.warn} 项提醒` : ''}` : finished ? c.warn ? `准备已完成，还有 ${c.warn} 项提醒；可先进入 Hub，用到时再处理。` : '全部就绪' : `已完成 ${c.done} / ${c.total}`;
+    // 查的过程中显示进度和用时；查完就给结论，计时停下（2026-12-07：原先有红项时「已用 N 秒」一直涨，像卡死）。
+    const sum = root.querySelector('.fr-sum');
+    // 每种组合写成一整句（英文界面按整句匹配词典，拼接的后缀和空占位都翻不出来，第 3 轮复核）。
+    const need = c.bad + c.hold;
+    const doneLine = () => c.warn && c.skipped ? `查完了：${c.ok} 项完成、${need} 项需要处理、${c.warn} 项提醒、跳过 ${c.skipped} 项`
+      : c.warn ? `查完了：${c.ok} 项完成、${need} 项需要处理、${c.warn} 项提醒`
+      : c.skipped ? `查完了：${c.ok} 项完成、${need} 项需要处理、跳过 ${c.skipped} 项`
+      : `查完了：${c.ok} 项完成、${need} 项需要处理`;
+    sum.textContent = !finished
+      ? (c.bad ? `已完成 ${c.done} / ${c.total} · 已用 ${seconds} 秒，已发现 ${c.bad} 项需要处理` : `已完成 ${c.done} / ${c.total} · 已用 ${seconds} 秒`)
+      : need ? doneLine()
+      : c.warn ? (c.skipped ? `准备已完成，还有 ${c.warn} 项提醒、跳过 ${c.skipped} 项；可先进入 Hub，用到时再处理。` : `准备已完成，还有 ${c.warn} 项提醒；可先进入 Hub，用到时再处理。`)
+      : c.skipped ? `准备已完成，跳过了 ${c.skipped} 项；用到这些功能前可在设置里的功能体检重新检查。` : '全部就绪';
+    sum.title = finished && c.hold ? `其中 ${c.hold} 项要等前面的处理好后自动再查` : '';
     const go = root.querySelector('.fr-go');
     if (finished && !c.bad && !c.hold) { go.textContent = '进入 Hub'; go.classList.add('pri'); }
     else go.textContent = c.bad || c.hold ? '先进入 Hub，这些以后再处理' : '先进入 Hub，其余在后台继续';
@@ -91,8 +158,10 @@
       root = el('div', 'fr-mask'); root.id = 'first-run-prep';
       root.innerHTML = '<div class="fr-card" role="dialog" aria-label="首次启动准备"><h3>正在为第一次使用做准备</h3><div class="fr-hint">正在检查工具、登录和模型连接。完成后即可开始，暂时用不到的功能可以以后再准备。</div><div class="fr-bar"><i></i></div><div class="fr-list"></div><div class="fr-foot"><span class="fr-sum"></span><button type="button" class="fr-go">先进入 Hub，其余在后台继续</button></div></div>';
       root.querySelector('.fr-go').onclick = close;
+      // 焦点在准备页里时按 ESC 等于「先进入 Hub」。
+      document.addEventListener?.('keydown', onDocKey, true);
       document.body.append(root);
-      clearInterval(ticker); ticker = setInterval(paintSummary, 1000);
+      if (!finished) startTicker();
     }
     const list = root.querySelector('.fr-list'); list.textContent = ''; rows = new Map();
     root.querySelector('h3').textContent = '正在为第一次使用做准备';
@@ -149,7 +218,7 @@
     if (event.type === 'start' && root) drawFull(event.groups);
     if (event.type === 'row') { rows.set(event.row.id, event.row); paintRow(event.row); paintSummary(); }
     if (event.type === 'done') {
-      finished = true; paintSummary();
+      finished = true; clearInterval(ticker); ticker = null; paintSummary();
       clearTimeout(enterTimer);
       const c = counts();
       if (root && !event.problems.length && !event.held.length && !c.warn) enterTimer = setTimeout(close, AUTO_ENTER_MS);

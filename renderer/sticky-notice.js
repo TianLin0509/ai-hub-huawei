@@ -293,6 +293,9 @@ function showUnavailableModelNotice(document, payload, onSelect, onCancel) {
   const root = stack(document);
   const key = payload.requestId || (payload.sessionId ? `model:${payload.sessionId}:${text}` : text);
   for (const item of root.children) if ((item.dataset.noticeKey || item.dataset.text) === key) return item;
+  // 没有可换的模型（2026-12-07）：没什么可选，不出大卡（原先只剩一个「知道了」）；改成右上角一行可 × 的提示，
+  // 写清原因和下一步，旁边一个「去账号页」。新建会话的确认这时直接按取消回给主进程，不让它一直等。
+  if (!models.length) return showNoAlternativeNotice(document, { payload, key, creating, original, reason, onCancel });
   ensureModelNoticeStyle(document);
 
   const title = creating ? '新建会话需要换个模型' : '需要换个模型才能继续';
@@ -306,7 +309,11 @@ function showUnavailableModelNotice(document, payload, onSelect, onCancel) {
   const titles = el(document, 'div', 'hmn-titles');
   titles.appendChild(el(document, 'div', 'hmn-title', title));
   if (context) { const sub = el(document, 'div', 'hmn-context', context); sub.title = context; titles.appendChild(sub); }
-  head.append(el(document, 'span', 'hmn-icon', '!'), titles);
+  const closeX = el(document, 'button', 'hmn-close', '×');
+  closeX.type = 'button';
+  closeX.title = creating ? '关闭（不创建会话）' : '关闭（会话继续暂停）';
+  closeX.setAttribute('aria-label', closeX.title);
+  head.append(el(document, 'span', 'hmn-icon', '!'), titles, closeX);
   body.appendChild(head);
 
   if (original) {
@@ -340,14 +347,18 @@ function showUnavailableModelNotice(document, payload, onSelect, onCancel) {
   body.appendChild(errorLine);
 
   const actions = el(document, 'div', 'hmn-actions');
-  const cancel = el(document, 'button', 'hmn-btn', models.length ? (creating ? '取消，不创建' : '保持暂停') : '知道了');
+  const cancel = el(document, 'button', 'hmn-btn', creating ? '取消，不创建' : '保持暂停');
   cancel.type = 'button';
   cancel.title = creating ? '取消这次创建，不启动会话' : '关闭这张卡片，会话继续暂停';
-  cancel.addEventListener('click', () => {
+  // ×、ESC（焦点在卡片里）和「保持暂停 / 取消」是同一个动作；切换进行中不响应。
+  const dismiss = () => {
     if (cancel.disabled) return;
     item.remove();
     if (onCancel) Promise.resolve(onCancel()).catch(error => console.warn('[model-confirmation] 取消失败：', error.message));
-  });
+  };
+  cancel.addEventListener('click', dismiss);
+  closeX.addEventListener('click', dismiss);
+  item.addEventListener('keydown', event => { if (event.key === 'Escape') { event.stopPropagation?.(); dismiss(); } });
   actions.appendChild(cancel);
   parts.cancel = cancel;
   if (models.length) {
@@ -371,7 +382,30 @@ function showUnavailableModelNotice(document, payload, onSelect, onCancel) {
   }
   item.append(body, actions);
   item.modelParts = parts;
+  parts.close = closeX;
   root.appendChild(item);
+  return item;
+}
+
+function showNoAlternativeNotice(document, { payload, key, creating, original, reason, onCancel }) {
+  const line = `暂无可用替代模型：${original ? `原模型 ${original} 用不了` : '当前模型用不了'}，${creating ? '会话没有创建' : '这条消息没有发出'}`;
+  const detail = [reason ? `原因：${reason}` : '', `下一步：到「账号」页确认登录，再点模型重新获取清单；恢复后重新${creating ? '新建会话' : '发送'}。`].filter(Boolean).join('\n');
+  const item = showStickyNotice(document, `${line}\n${detail}`, 'warning', { key, autoCloseMs: 0,
+    ...(!creating && payload.sessionId ? { sessionId: payload.sessionId, needsAction: true } : {}) });
+  if (!item) return null;
+  item.classList?.add('hub-model-notice-line');
+  item.modelParts = {};
+  const host = item.querySelector?.('.hub-sticky-notice-text') || item.children?.[0];
+  if (host && document.getElementById) {
+    const go = appendActionButton(document, host, '去账号页', async () => {
+      const rail = document.getElementById('btn-rail-accounts');
+      if (!rail) throw new Error('这个版本没有账号页');
+      rail.click();
+    });
+    Object.assign(go.style, { flex: 'none', border: '1px solid var(--hw-line, #d5dae0)', borderRadius: '6px', background: 'transparent',
+      color: 'var(--hw-brand, #0A59F7)', fontSize: '12px', padding: '1px 8px' });
+  }
+  if (creating && onCancel) Promise.resolve(onCancel()).catch(error => console.warn('[model-confirmation] 取消失败：', error.message));
   return item;
 }
 

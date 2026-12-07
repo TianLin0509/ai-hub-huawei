@@ -271,12 +271,10 @@ function createSquare({
       <img src="${esc(petSrc(p.pet, 'happy').src)}" alt="">
       <div class="grow">
         <div class="sq-pet-pop-nm"><b data-i18n-skip>${esc(p.nick)}</b>${p.me ? ' <span class="cc-pill done">我</span>' : (p.lv ? ` <span class="cc-pill in">Lv.${num(p.lv)}</span>` : '')}</div>
-        <div class="cc-note" data-i18n-skip>${f.length ? esc(f.join(' · ')) : (p.me ? '在线状态与团队签名已迁至「我的团队」左栏' : '公开名片 · 广场不暴露工作与私密信息')}</div>
+        <div class="cc-note" data-i18n-skip>${f.length ? esc(f.join(' · ')) : '公开名片 · 广场不暴露工作与私密信息'}</div>
       </div>
       <div class="sq-pet-pop-acts">
-        ${p.me
-          ? '<button type="button" class="cc-btn cc-xs" data-sq="gocrew">去团队改签名</button>'
-          : '<button type="button" class="cc-btn pri cc-xs" data-sq="coffee">☕ 递杯咖啡</button><button type="button" class="cc-btn cc-xs" data-sq="gocrew">🏠 去团队聊聊</button>'}
+        ${p.me ? '' : '<button type="button" class="cc-btn pri cc-xs" data-sq="coffee">☕ 递杯咖啡</button>'}
         <button type="button" class="cc-btn ghost cc-xs" data-sq="closepop" aria-label="关闭">×</button>
       </div>
     </div>`;

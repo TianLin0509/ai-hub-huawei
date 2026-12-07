@@ -66,10 +66,18 @@ globalThis.YuanzhuoAdapters = {
     user:['li[data-message-role="user"]','[data-message-author-role="user"]','[data-chatgpt-search-unit-key$=":user"]'],
     userBody:'[data-user-message-copy],.whitespace-pre-wrap',
     userKeyAttribute:['id','data-chatgpt-search-message-ids'],
-    send:['button[aria-label="Send message"]','button[aria-label="Send prompt"]','[data-testid="send-button"]','button[aria-label="Send"]','button[aria-label*="发送"]'],
+    // 2026-11-26 (live, zh UI): one composer button carries data-composer-submit and switches its aria-label between
+    // 发送消息 and 停止生成, keeping the send wording in data-send-label; buttons no longer have data-testid. It is the
+    // Send button only while aria-label equals data-send-label, in any UI language (content.js submitToggle).
+    submitToggle:{selector:'button[data-composer-submit][data-send-label]',sendLabel:'data-send-label'},
+    send:['button[data-composer-submit][data-send-label]','button[aria-label="Send message"]','button[aria-label="Send prompt"]','[data-testid="send-button"]','button[aria-label="Send"]','button[aria-label*="发送"]'],
     stop:['button[aria-label="Stop streaming"]','button[aria-label*="Stop generating" i]','[data-testid="stop-button"]','button[aria-label*="Stop" i]:not([aria-label*="dictation" i])','button[aria-label*="停止"]'],
-    complete:['[data-message-complete]','[data-assistant-message-actions]','[data-testid="copy-turn-action-button"]','.turn-action-controls button[aria-label="Regenerate response"]'],
-    exclude:'[data-message-attribution],[data-message-content-controls],[data-assistant-placeholder-slot],[data-markdown-copy="exclude"]',
+    // 2026-11-26: the reply action bar ([data-assistant-message-actions]) is mounted ~1 s after sending, while the answer
+    // is still streaming; that build marks a started answer data-assistant-content-started and adds data-message-complete
+    // only at the end (its body carries data-assistant-markdown-root). The bar still counts on older builds without
+    // those markers (earlier answers, re-reads).
+    complete:['[data-message-complete]','li[data-message-role="assistant"]:not([data-assistant-content-started]):not(:has([data-assistant-markdown-root])) [data-assistant-message-actions]','[data-message-role="assistant"]:not(li) [data-assistant-message-actions]','[data-testid="copy-turn-action-button"]','.turn-action-controls button[aria-label="Regenerate response"]'],
+    exclude:'[data-message-attribution],[data-message-content-controls],[data-assistant-placeholder-slot],[data-markdown-copy="exclude"],[data-message-intervention],[data-message-actions],[data-conversation-ads-supplement],[data-conversation-inline-beacon-slot]',
     // Writing blocks (email / document drafts) carry ChatGPT's own copy of their body; an email subject sits in its own box.
     // 2026-10 renderer: bold and italic are spans marked by attributes, not <strong>/<em>.
     bold:'[data-d-default-strong]',italic:'[data-d-font-style="italic"]',

@@ -40,9 +40,6 @@
 .hub-err-assist-host { display: inline-flex; }
 
 /* 嵌在现有提示里的位置 */
-.hub-dialog .hub-err-assist-host { position: absolute; top: 14px; right: 14px; }
-.hub-dialog[data-hub-err-hover] { position: relative; }
-.hub-dialog-feedback-required .hub-err-assist { opacity: 1; }
 .turn-error-help { position: relative; }
 .turn-error-help .teh-row { padding-right: 168px; }
 .turn-error-help > .hub-err-assist-host { position: absolute; top: 8px; right: 8px; }

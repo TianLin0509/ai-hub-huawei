@@ -3,6 +3,9 @@
 const { BACKEND } = require('../core/codex-native-runtime.js');
 const { isNativeNoticeDismissed, dismissNativeNotice } = require('./native-notice-dismissal');
 const { queuedPromptSummary, splitPeerMessage } = require('./queued-prompt-summary');
+const { createNativeStrip, toggleClass, bindEscapeClose, createFoldButton, createFoldedStrip } = require('./native-strip');
+const { noticeKind } = require('../core/native-action-notice');
+const NEVER_KEY = 'hub.nativeNotice.never';
 
 // Each form is bound to one server request and transport epoch. A state repaint
 // never replaces typed answers, and a second click cannot reply twice.
@@ -11,9 +14,21 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
   element.className = 'codex-native-controls';
   element.hidden = true;
   element.setAttribute('aria-label', '原生会话操作');
+  bindEscapeClose(element);
   let signature = '';
   const forms = new Map();
   const queueForms = new Map();
+  // 用户收起的决策卡（ESC 或「收起」）：按请求记，卡片节点仍留在 forms 里，展开后原样回来。
+  const folded = new Set();
+  const foldedStrips = new Map();
+  // ×：只在本窗口里收起这一条（不改实际状态、不重发）；「不再提示」记在本机，同一句以后不再出现。
+  const closedKeys = new Set();
+  const readNever = () => { try { return new Set(JSON.parse(globalThis.localStorage?.getItem(NEVER_KEY) || '[]')); } catch { return new Set(); } };
+  const addNever = key => { const set = readNever(); set.add(key); try { globalThis.localStorage?.setItem(NEVER_KEY, JSON.stringify([...set].slice(-200))); } catch {} };
+  const isClosed = key => closedKeys.has(key) || readNever().has(key);
+  let lastSession = null;
+  const repaint = () => { signature = ''; if (lastSession) update(lastSession); };
+  const strip = options => createNativeStrip({ document: doc, ...options });
   // CodeAgent-Lite 的计时文字（「已 N 秒」）：有计时行时每秒只改这几个文字节点，不重画整块。
   let liteTicker = null;
   const liteClocks = () => (element.querySelectorAll ? [...element.querySelectorAll('[data-lite-since]')] : []);
@@ -40,14 +55,22 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
     if (className) el.className = className;
     return el;
   };
+  const closeControls = key => {
+    const row = node('span', null, 'native-notice-close');
+    const x = node('button', '×', 'native-notice-x'); x.type = 'button'; x.title = '关闭'; x.setAttribute('aria-label', '关闭');
+    x.addEventListener('click', () => { closedKeys.add(key); repaint(); });
+    row.append(x);
+    return row;
+  };
   // 2026-11-20：授权请求先说人话（命令、文件、权限），原始数据折叠备查。
   const humanRows = value => require('../core/human-readable').humanFields(value, { max: 6 }).map(([label, text]) => {
     const line = node('p'), val = node('b', text); val.dataset.i18nSkip = ''; // 字段值是请求原文，英文模式不翻
     line.append(node('span', label + '：', 'codex-native-field'), val); return line;
   });
-  const rawFold = (title, value) => { const fold = node('details'); fold.append(node('summary', title), node('pre', JSON.stringify(value, null, 2))); return fold; };
+  const rawFold = (title, value) => { const fold = node('details', null, 'native-raw'); fold.append(node('summary', title), node('pre', JSON.stringify(value, null, 2))); return fold; };
   const action = async (payload, form, error) => {
-    const buttons = [...form.querySelectorAll('button,select')];
+    // 「收起」只是看的动作：提交中、等确认时也能收起。
+    const buttons = [...form.querySelectorAll('button,select')].filter(b => !/\bnative-(?:card|strip)-fold\b/.test(String(b.className || '')));
     buttons.forEach(b => { b.disabled = true; });
     error.textContent = '';
     try {
@@ -67,24 +90,29 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
     && request.method === 'session/request_permission'
     && !request.params?.toolCall?._meta?.qwenInteractionKind && (request.params?.options || []).length > 0;
   function renderQuietPermission(request, epoch) {
-    const form = node('form', null, 'codex-native-request native-quiet-request');
+    // 2026-12-07：外观对齐一行细条（同高度、同字号、主按钮分档），行为不变。
+    const form = node('form', null, 'native-strip is-warn native-quiet-request');
     form.dataset.requestId = String(request.id);
     form.dataset.epoch = String(epoch);
     const p = request.params || {};
     const title = String(p.toolCall?.title || '工具');
     const [tool, ...rest] = title.split(' · ');
-    const text = node('span', rest.length ? `允许 ${tool}：${rest.join(' · ')}？` : `允许 ${tool}？`, 'native-quiet-question');
+    const tag = node('span', null, 'native-strip-tag'); tag.append(node('span', '要你确认'));
+    const main = node('span', null, 'native-strip-main');
+    const text = node('span', rest.length ? `允许 ${tool}：${rest.join(' · ')}？` : `允许 ${tool}？`, 'native-strip-text native-quiet-question');
     text.title = p.toolCall?.rawInput ? JSON.stringify(p.toolCall.rawInput, null, 2) : title;
-    const error = node('span', '', 'codex-native-error');
+    main.append(text);
+    const acts = node('span', null, 'native-strip-actions');
+    const error = node('span', '', 'native-strip-error codex-native-error');
     error.setAttribute('role', 'status');
-    form.append(text);
     for (const option of p.options) {
-      const b = node('button', option.kind === 'allow_once' ? '允许' : option.name || option.optionId, 'native-quiet-option');
+      const tone = option.kind === 'allow_once' ? ' is-primary' : /^reject/.test(String(option.kind || '')) ? ' is-quiet' : '';
+      const b = node('button', option.kind === 'allow_once' ? '允许' : option.name || option.optionId, 'native-strip-btn native-quiet-option' + tone);
       b.type = 'button'; b.dataset.kind = option.kind || '';
       b.addEventListener('click', () => action({ action:'reply', requestId:request.id, epoch, result:{outcome:{outcome:'selected',optionId:option.optionId}} }, form, error));
-      form.append(b);
+      acts.append(b);
     }
-    form.append(error);
+    form.append(tag, main, acts, error);
     return form;
   }
   function renderRequest(request, epoch, session) {
@@ -97,19 +125,22 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
     error.setAttribute('role', 'status');
     const controls = node('div', null, 'codex-native-actions');
     const reply = result => action({ action:'reply', requestId:request.id, epoch, result }, form, error);
-    const button = (label, run) => {
-      const b = node('button', label);
+    // 决策卡按钮分三档：主按钮（允许、提交）醒目，其余普通，取消 / 跳过只是一行字。
+    const button = (label, run, tone = '') => {
+      const b = node('button', label, tone ? 'is-' + tone : null);
       b.type = 'button';
       b.addEventListener('click', run);
       controls.append(b);
     };
     if (request.method === 'session/request_permission' && p.toolCall?._meta?.qwenInteractionKind==='user_question') {
-      form.append(node('strong',p.toolCall._meta.questionTitle || '千问需要你的回答'));
+      let asker = '';
+      try { asker = require('../core/ai-kinds').getKindLabel(String(session?.kind || '').replace(/-resume$/, '')); } catch {}
+      form.append(node('strong',p.toolCall._meta.questionTitle || (asker || 'AI') + ' 需要你的回答'));
       const fields=[];
       for(const [index,q] of (p.toolCall._meta.qwenQuestions || []).entries()) {
         const label=node('label',q.question || q.header);const input=node('textarea');
         input.required=true;input.setAttribute('aria-label',q.question || q.header);label.append(input);form.append(label);
-        for(const option of q.options || []) {const choose=node('button',option.label);choose.type='button';choose.title=option.description || '';
+        for(const option of q.options || []) {const choose=node('button',option.label,'native-choice');choose.type='button';choose.title=option.description || '';
           choose.addEventListener('click',()=>{input.value=q.multiSelect && input.value ? input.value+', '+option.label:option.label;input.focus();});form.append(choose);}
         fields.push([String(index),input]);
       }
@@ -117,13 +148,17 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
         const option=p.options.find(o=>o.kind==='allow_once');if(!option){error.textContent='原生提问缺少提交选项';return;}
         reply({outcome:{outcome:'selected',optionId:option.optionId},answers:Object.fromEntries(fields.map(([key,input])=>[key,input.value]))});
       });
-      const submit=node('button','提交回答');submit.type='submit';controls.append(submit);button('取消',()=>reply({outcome:{outcome:'cancelled'}}));
+      const submit=node('button','提交回答','is-primary');submit.type='submit';controls.append(submit);button('取消',()=>reply({outcome:{outcome:'cancelled'}}),'quiet');
     } else if (request.method === 'session/request_permission') {
-      form.append(node('strong','原生 Harness 请求授权'),node('p',p.toolCall?.title || p.reason || ''));
+      // 授权卡标题写 AI 的名字（2026-12-07），不再写「原生 Harness」。
+      let who = '';
+      try { who = require('../core/ai-kinds').getKindLabel(String(session?.kind || '').replace(/-resume$/, '')); } catch {}
+      form.append(node('strong',(who || 'AI') + ' 请求授权'),node('p',p.toolCall?.title || p.reason || ''));
       if (p.toolCall?.rawInput) form.append(...humanRows(p.toolCall.rawInput), rawFold('查看原始请求', p.toolCall.rawInput));
+      const primaryId = ((p.options || []).find(o => /^allow/.test(String(o.kind || ''))) || (p.options || [])[0])?.optionId;
       for (const option of p.options || []) button(option.name || option.optionId,
-        () => reply({outcome:{outcome:'selected',optionId:option.optionId}}));
-      button('取消', () => reply({outcome:{outcome:'cancelled'}}));
+        () => reply({outcome:{outcome:'selected',optionId:option.optionId}}), option.optionId === primaryId ? 'primary' : '');
+      button('取消', () => reply({outcome:{outcome:'cancelled'}}), 'quiet');
     } else if (request.method === 'elicitation/create') {
       form.append(node('strong','需要你的回答'),node('p',p.message || ''));
       const schema = p.requestedSchema || {};
@@ -160,8 +195,8 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
           reply(result);
         }catch(err){error.textContent=err.message;}
       });
-      const submit=node('button','提交回答'); submit.type='submit';controls.append(submit);
-      button('跳过',()=>reply({action:'decline'}));button('取消',()=>reply({action:'cancel'}));
+      const submit=node('button','提交回答','is-primary'); submit.type='submit';controls.append(submit);
+      button('跳过',()=>reply({action:'decline'}),'quiet');button('取消',()=>reply({action:'cancel'}),'quiet');
     } else if (request.method === 'item/tool/requestUserInput') {
       form.append(node('strong', p.isBlocking === false ? 'Codex 有一个问题，可在执行期间回答' : 'Codex 需要你的回答'));
       const fields = [];
@@ -176,7 +211,7 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
         label.append(input);
         form.append(label);
         for (const option of q.options || []) {
-          const choose = node('button', option.label);
+          const choose = node('button', option.label, 'native-choice');
           choose.type = 'button';
           choose.title = option.description || '';
           choose.addEventListener('click', () => { input.value = option.label; input.focus(); });
@@ -189,36 +224,45 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
         if (!form.reportValidity()) return;
         reply({ answers:Object.fromEntries(fields.map(([id,input])=>[id,{answers:[input.value]}])) });
       });
-      const send = node('button','提交回答');
+      const send = node('button','提交回答','is-primary');
       send.type = 'submit';
       controls.append(send);
     } else if (request.method === 'mcpServer/elicitation/request') {
-      form.append(node('strong', 'MCP 需要确认'), node('p', p.message || ''));
+      form.append(node('strong', (p.serverName ? '「' + p.serverName + '」' : 'MCP 服务') + '需要你确认'), node('p', p.message || ''));
       if (p.url && /^https?:\/\//i.test(p.url)) {
         button('打开验证页面', () => openExternal && openExternal(p.url));
       }
-      let input;
-      if (p.requestedSchema) {
-        const details = node('details');
-        details.append(node('summary','查看所需字段'),node('pre',JSON.stringify(p.requestedSchema,null,2)));
-        input = node('textarea');
+      const schema = p.requestedSchema;
+      let read = () => null;
+      if (require('../core/acp-elicitation').isFormSchema(schema)) {
+        // 2026-12-07：和其他提问同一套表单（renderer/elicitation-form.js），逐项填写，不再要人手写 JSON。
+        const shared = require('./elicitation-form');
+        const fields = shared.buildElicitationFields({ form, node, schema });
+        read = () => shared.readElicitationAnswer(fields, schema).content;
+      } else if (schema) {
+        const details = node('details', null, 'native-raw');
+        details.append(node('summary','查看所需字段'),node('pre',JSON.stringify(schema,null,2)));
+        const input = node('textarea');
         input.setAttribute('aria-label','MCP 回答 JSON');
         input.placeholder = '按所需字段填写 JSON 对象';
         input.rows = 4;
         form.append(details,input);
+        read = () => {
+          const content = JSON.parse(input.value);
+          if (!content || Array.isArray(content) || typeof content !== 'object') throw new Error('请填写 JSON 对象');
+          return content;
+        };
       }
-      button('确认', () => {
-        let content = null;
-        try {
-          if (input) {
-            content = JSON.parse(input.value);
-            if (!content || Array.isArray(content) || typeof content !== 'object') throw new Error('请填写 JSON 对象');
-          }
-          reply({action:'accept',content});
-        } catch(err) { error.textContent = err.message; }
+      // 外层是 <form>：单个输入框里按回车会隐式提交，必须拦下（否则整页刷新）；「确认」就是提交按钮，先过浏览器校验。
+      form.addEventListener('submit', event => {
+        event.preventDefault();
+        if (typeof form.reportValidity === 'function' && !form.reportValidity()) return;
+        try { reply({action:'accept',content:read()}); }
+        catch(err) { error.textContent = err.message; }
       });
+      const confirmMcp = node('button', '确认', 'is-primary'); confirmMcp.type = 'submit'; controls.append(confirmMcp);
       button('拒绝', () => reply({action:'decline',content:null}));
-      button('取消', () => reply({action:'cancel',content:null}));
+      button('取消', () => reply({action:'cancel',content:null}), 'quiet');
     } else {
       form.append(node('strong', 'Codex 请求授权'));
       form.append(node('p', p.reason || '请查看具体操作后决定'));
@@ -233,23 +277,21 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
         form.append(...humanRows(p.permissions || {}));
         form.append(node('p', '授权仅用于当前轮次。'));
       }
-      const details = node('details');
+      const details = node('details', null, 'native-raw');
       details.append(node('summary','查看完整请求'),node('pre',JSON.stringify(p,null,2)));
       form.append(details);
-      button('允许本次', () => reply({decision:'accept'}));
+      button('允许本次', () => reply({decision:'accept'}), 'primary');
       button('拒绝', () => reply({decision:'decline'}));
     }
     form.append(controls,error);
+    // 授权、提问、填表卡都能「收起」（没有「取消」的卡也一样）；ESC 同效，不替用户作答。
+    const formKey = JSON.stringify([epoch,request.id]);
+    form.append(createFoldButton(doc, () => { folded.add(formKey); repaint(); }));
     return form;
   }
   // 待发送消息（2026-12-07）：排队的话不用拍板，不再画成审批用的大浮卡。
   // 每条一行贴在输入框上沿：状态 + 谁发的 + 第一句话；点这一行看全文；× 撤回（Lite 下自己打的话回到输入框）或移除；
   // 只有「已暂停」（重启恢复、上一条出错）才出现「确认发送」。写给 AI 的会话互发说明不显示。
-  const toggleClass = (el, name, on) => {
-    const names = String(el.className || '').split(/\s+/).filter(n => n && n !== name);
-    if (on) names.push(name);
-    el.className = names.join(' ');
-  };
   function renderQueued(entry, runtime, { queueOrder, order }) {
     const held=entry.status==='held';
     const info=queuedPromptSummary(entry.preview || '');
@@ -323,6 +365,7 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
       element.hidden = true;
       return;
     }
+    lastSession = session;
     const runtime = session.nativeRuntime;
     const cancelling = runtime?.cancellation?.status === 'pending';
     const requests = runtime && runtime.connection === 'connected' && !cancelling ? runtime.requests || [] : [];
@@ -335,6 +378,8 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
       choices,
       session.acpConfigOptions,
       session.nativeActionError,
+      // 同一句报错换了一次提交（新回合、重连 epoch++）时重新判断要不要显示（native-notice-dismissal 按这三样记）。
+      session.nativeActionError ? isNativeNoticeDismissed(session, session.nativeActionError) : false,
       runtime?.configurationError,
       runtime?.submission?.status,
       (Array.isArray(runtime?.submission?.priorUnknown) ? runtime.submission.priorUnknown : [runtime?.submission?.priorUnknown]).map(item => item?.id),
@@ -353,7 +398,7 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
     // Reuse the actual form nodes. Resolving another request must preserve
     // focus, secret answers, draft text and a reply already in flight.
     const keep = new Set(requests.map(r => JSON.stringify([runtime.epoch,r.id])));
-    for (const key of forms.keys()) if (!keep.has(key)) forms.delete(key);
+    for (const key of [...forms.keys()]) if (!keep.has(key)) { forms.delete(key); folded.delete(key); foldedStrips.delete(key); }
     const children = [];
     // 结果不明的消息：之后已有新消息发出的旧消息记在 priorUnknown（列表，旧版是单个对象），加上当前提交本身不明的那条。
     // 每条各给一个标记和「已核对」按钮，按 ID 只收起自己那条。
@@ -362,24 +407,29 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
     if (session.codeagentRunMode === 'serve' && openBackstage) unknownList.forEach((unknownSubmission, unknownIndex) => {
       const prior = unknownSubmission !== runtime.submission;
       const lastUnknown = unknownIndex === unknownList.length - 1;
-      const row = node('div', null, 'codex-native-request');
-      const error = node('div', '', 'codex-native-error');
-      const view = node('button', '在后台终端查看'); view.type = 'button';
-      view.addEventListener('click', async () => {
-        try { await openBackstage(); } catch (err) { error.textContent = err.message; }
-      });
-      row.append(node('p', unknownSubmission.error), view);
+      const foldKey = 'unknown:' + sessionId + ':' + unknownSubmission.id;
+      // 「已核对，继续」是放行暂停队列的唯一入口：不给 ×，只能「收起」成一行，随时「展开」（第 2 轮复审）。
+      if (closedKeys.has(foldKey)) {
+        children.push(createNativeStrip({ document: doc, kind: 'unknown-folded', legacy: 'lite-unknown', tone: 'warn', tag: '结果不明',
+          text: String(unknownSubmission.error || '这一轮结果不明'),
+          actions: [{ label: '展开', primary: true, className: 'native-strip-expand', title: '展开核对，再接着发', onClick: () => { closedKeys.delete(foldKey); repaint(); } }] }).element);
+        return;
+      }
+      // 2026-12-07：一行细条「结果不明 · 错误第一句」+ 在后台终端查看 + 已核对，继续；按钮的出现条件与动作不变（不替用户重发）。
+      const actions = [{ label: '在后台终端查看', onClick: async () => { try { await openBackstage(); } catch (err) { bar.error.textContent = err.message; } } }];
       // 连接已恢复（例如后台服务退出后重新接上）：核对过后台终端里的结果，就能接着发下一句；不替用户重发上一轮。
       // 旧消息（prior）的「已核对」只收起它自己的标记，新一轮执行中也可以点。
       if (runtime.connection === 'connected' && (prior || !['running', 'waiting'].includes(runtime.state))) {
         // 一键「继续发送」：被暂停的排队消息随「已核对」一起按原顺序发出（主进程 continueQueue 开关）。
         const heldCount = lastUnknown && unknownList.length === 1 && liteOn(session, 'continueQueue') ? (runtime.queued || []).filter(entry => entry.status === 'held').length : 0;
-        const review = node('button', heldCount ? `已核对，继续发送（${heldCount} 条）` : '已核对，继续'); review.type = 'button'; review.setAttribute('data-e2e-review-unknown', '1');
-        review.addEventListener('click', () => action({ action: 'review-submission', submissionId: unknownSubmission.id, epoch: runtime.epoch }, row, error));
-        row.append(review);
+        actions.push({ label: heldCount ? `已核对，继续（${heldCount} 条）` : '已核对，继续', primary: true, data: { e2eReviewUnknown: '1' },
+          title: heldCount ? `已核对，被暂停的 ${heldCount} 条消息按原顺序发出` : '已核对过后台里的结果，接着发下一句；不会重发上一轮',
+          onClick: () => action({ action: 'review-submission', submissionId: unknownSubmission.id, epoch: runtime.epoch }, bar.element, bar.error) });
       }
-      row.append(error);
-      children.push(row);
+      const bar = strip({ kind: 'unknown-result', legacy: 'lite-unknown', tone: 'warn', tag: '结果不明', text: String(unknownSubmission.error || '这一轮结果不明'),
+        actions: [...actions, { label: '收起', quiet: true, className: 'native-strip-fold', title: '先收起成一行，稍后再核对（不改实际状态，不会重发）',
+          onClick: () => { closedKeys.add(foldKey); repaint(); } }] });
+      children.push(bar.element);
     });
     const queued=runtime?.queued || [];
     const queueKeys=new Set();
@@ -394,97 +444,112 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
       children.push(queueForms.get(key));
     }
     for(const key of queueForms.keys())if(!queueKeys.has(key))queueForms.delete(key);
-    if (runtime?.collaborationMode === 'plan') {
-      const modeBox = node('div', null, 'codex-native-mode');
-      modeBox.append(node('span', '计划模式 · 讨论与只读调查；后续消息沿用此模式。'));
-      const error = node('div', '', 'codex-native-error');
-      const reset = node('button', '切回默认模式'); reset.type = 'button';
-      reset.disabled = runtime.connection !== 'connected' || !['idle', 'completed', 'failed', 'interrupted'].includes(runtime.state);
-      reset.addEventListener('click', () => action({action:'collaboration-mode',mode:'default',epoch:runtime.epoch}, modeBox, error));
-      modeBox.append(reset, error); children.push(modeBox);
+    // 2026-12-07：不需要拍板的提示（计划模式、可能卡住、子任务、报错）都是一行细条（renderer/native-strip.js），
+    // 和待发送细条同一套外观；「正在停止」「尚未开始」、配置报错与「正在工作 · 最近一步」进输入框状态行
+    // （renderer/channel-status.js nativeStatusNotice / liteStepNotice），这里不再重复。
+    // 退出计划模式就清掉 × 的记录：下次再进计划模式，细条和「切回默认模式」照常出现（第 2 轮复审）。
+    if (runtime?.connection === 'connected' && runtime?.collaborationMode !== 'plan') closedKeys.delete('plan-mode:' + sessionId);
+    if (runtime?.collaborationMode === 'plan' && !isClosed('plan-mode:' + sessionId)) {
+      const bar = strip({ kind: 'plan-mode', legacy: 'codex-native-mode', tone: 'info', tag: '计划模式',
+        text: '只讨论和只读调查，后续消息都沿用这个模式',
+        actions: [{ label: '切回默认模式',
+          disabled: runtime.connection !== 'connected' || !['idle', 'completed', 'failed', 'interrupted'].includes(runtime.state),
+          onClick: () => action({action:'collaboration-mode',mode:'default',epoch:runtime.epoch}, bar.element, bar.error) }],
+        onClose: () => { closedKeys.add('plan-mode:' + sessionId); repaint(); } });
+      children.push(bar.element);
     }
-    if (cancelling && session.codeagentRunMode === 'serve') {
-      const row = node('p', null, 'acp-cancelling');
-      row.append(node('span', '正在停止…'), node('span', ' · '), liteClock(runtime.cancellation.requestedAt));
-      children.push(row);
-    } else if (cancelling) children.push(node('p','正在停止，等待原生 Harness 确认','acp-cancelling'));
-    // 卡片绝不整轮沉默（CodeAgent-Lite silenceHint）：主进程只在跨门槛时给状态，计时在这里每秒走。
+    // 卡片绝不整轮沉默（CodeAgent-Lite silenceHint）：只有「可能卡住」留在这里，计时每秒走；「正在工作」进状态行。
     const watch = session.codeagentRunMode === 'serve' && !cancelling && runtime?.liteWatch;
-    if (watch) {
-      const row = node('div', null, 'codex-native-request lite-watch lite-watch-' + watch.phase);
-      row.setAttribute('role', 'status');
-      const step = node('span', null, 'lite-watch-step');
-      if (watch.step) { const value = node('b', watch.step); value.dataset.i18nSkip = ''; step.append(node('span', ' · '), node('span', '最近一步：'), value); }
-      if (watch.phase === 'stuck') {
-        const head = node('p');
-        head.append(node('strong', '可能卡住'), node('span', ' · '), liteClock(watch.since, '{0} 秒没有任何动静'), step);
-        const error = node('div', '', 'codex-native-error');
-        const view = node('button', '看后台'); view.type = 'button';
-        view.addEventListener('click', async () => { try { await openBackstage?.(); } catch (err) { error.textContent = err.message; } });
-        const stop = node('button', '停止'); stop.type = 'button';
-        stop.addEventListener('click', () => { stop.textContent = '正在停止…'; action({ action: 'interrupt' }, row, error); });
-        row.append(head, view, stop, error);
-      } else {
-        const head = node('p');
-        head.append(node('strong', '正在工作'), step, node('span', ' · '), liteClock(watch.since));
-        row.append(head);
-      }
-      children.push(row);
+    const stuckKey = watch ? 'stuck:' + sessionId + ':' + (runtime.turnId || '') + ':' + watch.since : '';
+    if (watch && watch.phase === 'stuck' && !isClosed(stuckKey)) {
+      const bar = strip({ kind: 'lite-stuck', legacy: 'lite-watch lite-watch-stuck', tone: 'warn', tag: '可能卡住',
+        actions: [
+          { label: '看后台', onClick: async () => { try { await openBackstage?.(); } catch (err) { bar.error.textContent = err.message; } } },
+          { label: '停止', onClick: (event, stop) => { stop.textContent = '正在停止…'; action({ action: 'interrupt' }, bar.element, bar.error); } },
+        ],
+        closeTitle: '收起这条（不会停止任务）', onClose: () => { closedKeys.add(stuckKey); repaint(); } });
+      bar.element.setAttribute('role', 'status');
+      bar.textEl.textContent = '';
+      bar.textEl.append(liteClock(watch.since, '{0} 秒没有任何动静'));
+      if (watch.step) { const value = node('span', watch.step); value.dataset.i18nSkip = ''; bar.textEl.append(node('span', ' · 最近一步：'), value); }
+      children.push(bar.element);
     }
-    // 子任务（子 Agent）进度归到这张卡：几个在跑、各自最近一步；正文不进主对话。
+    // 子任务（子 Agent）：一行「子任务 · N 个进行中 · 最近一步」，点开看清单；全部结束且这一轮收尾后自动收起，不挂到下一轮。
     const subtasks = session.codeagentRunMode === 'serve' ? runtime?.liteSubtasks : null;
-    if (subtasks?.items?.length) {
-      const box = node('div', null, 'codex-native-request lite-subtasks');
-      box.append(node('strong', subtasks.running ? `${subtasks.running} 个子任务进行中` : '子任务已结束'));
-      for (const item of subtasks.items) {
-        const line = node('p', null, 'lite-subtask' + (item.done ? ' lite-subtask-done' : ''));
-        const text = node('span', `${item.done ? (item.error ? '✗' : '✓') : '▶'} ${item.title}${item.step ? ' · ' + item.step : ''}${item.error ? ' · ' + item.error : ''}`);
-        text.dataset.i18nSkip = '';
-        line.append(text); box.append(line);
-      }
-      children.push(box);
+    const turnBusy = ['running', 'waiting'].includes(runtime?.state);
+    const subKey = 'subtasks:' + sessionId + ':' + (runtime?.turnId || '');
+    if (subtasks?.items?.length && (subtasks.running || turnBusy) && !isClosed(subKey)) {
+      const latest = [...subtasks.items].reverse().find(item => !item.done && item.step) || [...subtasks.items].reverse().find(item => item.step);
+      const list = subtasks.items.map(item => `${item.done ? (item.error ? '✗' : '✓') : '▶'} ${item.title}${item.step ? ' · ' + item.step : ''}${item.error ? ' · ' + item.error : ''}`).join('\n');
+      const bar = strip({ kind: 'lite-subtasks', legacy: 'lite-subtasks', tone: subtasks.running ? 'busy' : 'info', tag: '子任务',
+        text: (subtasks.running ? `${subtasks.running} 个进行中` : '已全部结束') + (latest ? ` · ${latest.title}：${latest.step}` : ''),
+        detail: list, onClose: () => { closedKeys.add(subKey); repaint(); } });
+      // 清单是子任务原文，英文模式不翻。
+      bar.element.querySelector?.('.native-strip-full pre')?.setAttribute('data-i18n-skip', '');
+      // 只有一个子任务、一行写得下时也允许点开看清单。
+      children.push(bar.element);
     }
-    if (runtime?.connection === 'unstarted') children.push(node('p','尚未开始，收到消息后启动。'));
-    if (runtime?.emptyRecovery) {
+    if (runtime?.emptyRecovery && !isClosed('empty:' + sessionId + ':' + runtime.epoch)) {
       const box=node('div',null,'codex-native-request'), error=node('div','','codex-native-error');
-      box.append(node('p','旧线程没有可恢复记录，且旧版本没有提交凭证。仅在确认这个席位从未执行任务时，才建立新线程；不会自动重发任务。'));
+      box.append(closeControls('empty:' + sessionId + ':' + runtime.epoch), node('strong','旧线程没法恢复'));
+      box.append(node('p','这个会话原来的线程找不到可恢复的记录，也没法判断上次的任务做没做过。只有确定这个会话从没让 AI 干过活，才新开一个线程；不会自动重发任务。'));
       const confirm=node('input');confirm.type='checkbox';
-      const label=node('label','我确认这个席位从未执行过任务','codex-native-confirm');label.prepend(confirm);box.append(label);
-      const restart=node('button','为原席位建立新线程');restart.type='button';restart.disabled=true;
+      const label=node('label','我确定这个会话没让 AI 干过活','codex-native-confirm');label.prepend(confirm);box.append(label);
+      const restart=node('button','新开线程','is-primary');restart.type='button';restart.disabled=true;
       confirm.addEventListener('change',()=>{restart.disabled=!confirm.checked;});
       restart.addEventListener('click',()=>action({action:'restart-empty',...runtime.emptyRecovery,confirmed:true},box,error));
       box.append(restart,error);children.push(box);
     }
-    if(runtime?.configurationError)children.push(node('p',runtime.configurationError,'codex-native-error'));
-    if (session.nativeActionError && !isNativeNoticeDismissed(session, session.nativeActionError) && !((runtime?.state === 'unknown' || runtime?.connection === 'disconnected')
-        && [runtime?.reason,runtime?.submission?.error].includes(session.nativeActionError))) {
-      const row = node('div', null, 'native-dismissible-notice');
-      const dismiss = node('button', '忽略本次', 'native-notice-dismiss'); dismiss.type = 'button';
-      dismiss.title = '隐藏本次提示，保留实际状态；不会重发消息';
-      dismiss.addEventListener('click', () => {
-        dismissNativeNotice(session, session.nativeActionError);
-        signature = ''; update(session);
-      });
-      row.append(node('p', session.nativeActionError, 'codex-native-error'), dismiss);
-      children.push(row);
+    const message = session.nativeActionError;
+    if (message && !isNativeNoticeDismissed(session, message) && !readNever().has('err-text:' + message) && !((runtime?.state === 'unknown' || runtime?.connection === 'disconnected')
+        && [runtime?.reason,runtime?.submission?.error].includes(message))) {
+      // 告知（自动接上、思考强度已改发）用「提示」，额度说明用「额度」，真失败才是红色「出错了」（core/native-action-notice.js）。
+      // 一行；点开看全文；× 隐藏这一次（不改实际状态、不重发），「不再提示」以后同一句不再出现。
+      const kind = noticeKind(message);
+      const bar = strip({ kind: 'action-' + kind, legacy: 'native-dismissible-notice', tone: kind === 'error' ? 'error' : kind === 'billing' ? 'warn' : 'info',
+        tag: kind === 'error' ? '出错了' : kind === 'billing' ? '额度' : '提示', text: message,
+        actions: [{ label: '不再提示', quiet: true, className: 'native-notice-never', title: '以后同一句不再提示', onClick: () => {
+          addNever('err-text:' + message); dismissNativeNotice(session, message); repaint();
+        } }],
+        closeTitle: '隐藏这次提示（保留实际状态，不会重发消息）',
+        // × 只隐藏这一次（native-notice-dismissal 按 epoch、turnId、clientSubmissionId 记）：下一次同文案出错照样显示。
+        onClose: () => { dismissNativeNotice(session, message); repaint(); } });
+      bar.close.className += ' native-notice-dismiss';
+      children.push(bar.element);
     }
-    if (choices.length) {
-      children.push(node('strong','选择要恢复的 Codex 会话'));
+    const threadsKey = 'threads:' + sessionId + ':' + JSON.stringify(choices.map(thread => thread.id));
+    // 选线程只在启动时推一次，关掉就找不回：只给「收起」，收起后留一行「展开」（2026-12-07 复审）。
+    if (choices.length && closedKeys.has(threadsKey)) {
+      children.push(createFoldedStrip(doc, null, () => { closedKeys.delete(threadsKey); repaint(); },
+        { kind: 'threads-folded', text: `选择要恢复的 Codex 会话（${choices.length} 个）` }));
+    } else if (choices.length) {
+      // 选线程要你拍板：一张紧凑卡片，一行一个线程（名字 + 目录）。
+      const box = node('div', null, 'codex-native-request codex-native-threads');
+      const fold = node('span', null, 'native-notice-close');
+      const foldButton = node('button', '收起', 'native-card-fold'); foldButton.type = 'button'; foldButton.title = '先收起，之后可以点「展开」再选';
+      foldButton.addEventListener('click', () => { closedKeys.add(threadsKey); repaint(); });
+      fold.append(foldButton);
+      box.append(fold, node('strong','选择要恢复的 Codex 会话'));
       const list = node('div',null,'codex-native-thread-list');
       const error = node('div','','codex-native-error');
       for (const thread of choices) {
-        const b = node('button',(thread.name || thread.preview || thread.id) + ' · ' + (thread.cwd || ''));
+        const b = node('button', null, 'codex-native-thread');
+        b.append(node('span', thread.name || thread.preview || thread.id, 'codex-native-thread-name'), node('span', thread.cwd || '', 'codex-native-thread-cwd'));
+        b.title = (thread.name || thread.preview || thread.id) + (thread.cwd ? ' · ' + thread.cwd : '');
         b.type = 'button';
         b.dataset.threadId = thread.id;
         b.addEventListener('click',()=>action({action:'choose-thread',threadId:thread.id},list,error));
         list.append(b);
       }
-      children.push(list,error);
+      box.append(list,error);
+      children.push(box);
     }
     for (const request of requests) {
       const key = JSON.stringify([runtime.epoch,request.id]);
       if (!forms.has(key)) forms.set(key,renderRequest(request,runtime.epoch,session));
-      children.push(forms.get(key));
+      if (!folded.has(key)) { children.push(forms.get(key)); continue; }
+      if (!foldedStrips.has(key)) foldedStrips.set(key, createFoldedStrip(doc, forms.get(key), () => { folded.delete(key); foldedStrips.delete(key); repaint(); }));
+      children.push(foldedStrips.get(key));
     }
     const focused = doc.activeElement;
     // insertBefore keeps existing nodes attached, unlike replaceChildren.
@@ -497,8 +562,6 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
     if (liteClocks().length) { tickLiteClocks(); if (!liteTicker) liteTicker = setInterval(tickLiteClocks, 1000); }
     else if (liteTicker) { clearInterval(liteTicker); liteTicker = null; }
     element.classList?.toggle('native-controls-quiet', element.childElementCount > 0 && [...element.children].every(child => child.classList?.contains('native-quiet-request')));
-    // 只有待发送消息时外框不画卡片（每条细条自带底色和细边框）。
-    toggleClass(element, 'is-queue-only', children.length > 0 && children.every(child => String(child.className || '').split(/\s+/).includes('acp-queued-prompt')));
   }
   function dispose() { clearInterval(liteTicker); liteTicker = null; }
   return { element, update, dispose };

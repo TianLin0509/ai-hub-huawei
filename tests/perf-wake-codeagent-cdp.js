@@ -35,7 +35,7 @@ window.__wkStart=(sid,marker)=>{const R=W.r={sid,t0:Date.now(),marker,strip:[]};
     if(!R.input&&activeSessionId===sid&&bar&&bar.offsetParent!==null&&box&&box.offsetParent!==null&&!box.disabled)R.input=now;
     if(!R.focus&&box&&document.activeElement===box)R.focus=now;
     if(!R.created&&s&&s.status!=='dormant')R.created=now;
-    const st=document.querySelector('.wake-status-strip');if(st){const tx=st.textContent;if(!R.strip.length||R.strip[R.strip.length-1].text!==tx)R.strip.push({t:now-R.t0,text:tx.slice(0,120)});}
+    const st=document.querySelector('.composer[data-wake] .composer-status');if(st){const tx=st.textContent;if(!R.strip.length||R.strip[R.strip.length-1].text!==tx)R.strip.push({t:now-R.t0,text:tx.slice(0,120)});}
     if(R.tag&&ov&&!R.answer&&ov.textContent.includes('夹具已收到：'+R.tag))R.answer=now;
     if(now-R.t0>90000||R.answer){R.done=true;return;}
     requestAnimationFrame(tick);};requestAnimationFrame(tick);return R.t0;};

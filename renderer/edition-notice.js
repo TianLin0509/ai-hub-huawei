@@ -118,12 +118,23 @@
     document.addEventListener('keydown', onKey, true);
   }
 
-  window.__editionNotice = { show, showSealedDone };
+  function showNotice(sealed = false) {
+    return require('./ui-feedback').showHubNotice({
+      key: 'edition-switch', dismissKey: 'edition-switch', timeoutMs: 30000,
+      title: sealed ? '可以启用扩展功能' : '可以升级到完整版',
+      text: '这台电脑以前开通过扩展功能，输入一次口令即可继续使用。',
+      actions: [
+        { label: '输入口令', primary: true, onClick: () => show(!!sealed) },
+        { label: '以后再说', onClick: () => { try { localStorage.setItem(SNOOZE_KEY, String(Date.now() + SNOOZE_MS)); } catch {} } },
+      ],
+    });
+  }
+
+  window.__editionNotice = { show, showSealedDone, showNotice };
   ipcRenderer.invoke('edition:state').then(s => { if (s && s.enabled && !s.switched) watchSettings(); }).catch(() => {});
   setTimeout(async () => {
     const s = await ipcRenderer.invoke('edition:state').catch(() => null);
     if (!s || !s.enabled || !s.unlocked || s.switched || snoozed()) return;
-    if (document.querySelector('dialog[open]')) { setTimeout(() => { if (!document.querySelector('dialog[open]')) show(!!s.sealed); }, 30000); return; }
-    show(!!s.sealed);
+    showNotice(!!s.sealed);
   }, DELAY_MS);
 })();

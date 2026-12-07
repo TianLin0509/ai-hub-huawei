@@ -852,8 +852,8 @@ function createHubPetController({
     if (!canNotify() || !petTakes(payload)) return false;
     const sessionId = String(payload.sessionId || '').slice(0, 160);
     // 公司助理的提醒本来就经提醒总线交给了桌宠（onNotice），这里只拦掉重复的那张通知卡。
-    // 团队来信（community-crew）同样已经经提醒总线交给桌宠，不再重复说一遍（2026-11-30 RSI）。
-    if (payload.kind === 'assistant' && (sessionId === 'company-assistant' || sessionId === 'community-crew' || sessionId.startsWith('community-crew:'))) return true;
+    // 团队来信（community-crew / teammates）同样已经经提醒总线交给桌宠，不再重复说一遍（2026-11-30 RSI）。
+    if (payload.kind === 'assistant' && (sessionId === 'company-assistant' || sessionId === 'community-crew' || sessionId.startsWith('community-crew:') || sessionId === 'teammates' || sessionId.startsWith('teammates:'))) return true;
     const kind = NOTIFY_KIND[payload.kind] || (sessionId.startsWith('web:') ? 'web' : 'session');
     const at = Number(payload.completedAt) || now();
     onNotice({
@@ -1301,8 +1301,8 @@ function createHubPetController({
       try { sendToRenderer?.('hub-pet:open-page', { page: String(page).slice(0, 40), ...(noticeId ? { noticeId: String(noticeId).slice(0, 160) } : {}) }); } catch (_) {}
       return;
     }
-    // 团队来信：去社区「我的团队」，不去助理页（2026-11-30 RSI）。
-    if (sessionId === 'community-crew' || (typeof sessionId === 'string' && sessionId.startsWith('community-crew:'))) {
+    // 团队来信：去「团队」页，不去助理页（2026-11-30 RSI）。
+    if (sessionId === 'community-crew' || sessionId === 'teammates' || (typeof sessionId === 'string' && (sessionId.startsWith('community-crew:') || sessionId.startsWith('teammates:')))) {
       try { focusPrimaryWindow?.(); } catch (_) {}
       try { sendToRenderer?.('desktop-notification:open-session', { sessionId: String(sessionId).slice(0, 160) }); } catch (_) {}
       return;

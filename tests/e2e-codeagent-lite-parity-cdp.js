@@ -3,9 +3,9 @@
 // CodeAgent 用替身：serve 走 tests/fixtures/codeagent-serve-fake 的脚本会话（SERVE_FAKE_SESSION=1），其他命令走号池替身。
 // 用户路径：启动中心用默认卡片模式创建 CodeAgent 会话，在输入框键入并回车：
 //   1) 「改文件」：卡片出现 Edit 的 diff / 改动文件标签与待办进度
-//   2) 「沉默」：15 秒「正在工作 · 最近一步」，90 秒「可能卡住」+「看后台」「停止」；输入框按 Esc 停止本轮
+//   2) 「沉默」：15 秒后输入框状态行出现「最近一步」（2026-12-07 起不再在输入框上方另起一行），90 秒「可能卡住」细条 +「看后台」「停止」；输入框按 Esc 停止本轮
 //   3) 忙时再发一句：「排队中 · 第 1 条」，点行尾 ×（撤回）原文回到输入框
-//   4) 「子任务」：「1 个子任务进行中」
+//   4) 「子任务」：一行「子任务 · 1 个进行中」
 // 用法：node tests/e2e-codeagent-lite-parity-cdp.js（截图与报告写到 HUB_E2E_ARTIFACT_DIR 或 artifacts/codeagent-lite-parity）
 // 环境：LITE_E2E_RUNS=2 每项跑几次（默认 1）；LITE_E2E_PHASES=edit,silent,queue,subtask 只跑其中几项。
 const fs = require('fs');
@@ -229,12 +229,12 @@ async function main() {
             await cdp.eval(`(()=>{const b=${visibleInput};b.textContent='';b.dispatchEvent(new Event('input',{bubbles:true}));return true;})()`);
           }
           if (PHASES.includes('silent')) {
-            const working = await until(`(()=>{const c=${CONTROLS};return c&&/正在工作/.test(c.innerText)?c.innerText.replace(/\\s+/g,' ').trim():null;})()`, 'working', 40000).catch(() => null);
+            const working = await until(`(()=>{const d=[...document.querySelectorAll('.composer-status-detail')].find(x=>x.getBoundingClientRect().width>0);return d&&/最近一步|秒没有新内容/.test(d.textContent)?d.textContent.trim():null;})()`, 'working', 40000).catch(() => null);
             const workingAt = Math.round((Date.now() - t0) / 1000);
             const fileW = await shot(`2a-沉默-正在工作-第${run}次-1440x900`);
             const stuck = await until(`(()=>{const c=${CONTROLS};return c&&/可能卡住/.test(c.innerText)?c.innerText.replace(/\\s+/g,' ').trim():null;})()`, 'stuck', 120000).catch(() => null);
             const stuckAt = Math.round((Date.now() - t0) / 1000);
-            const buttons = await cdp.eval(`(()=>{const c=${CONTROLS};return c?[...c.querySelectorAll('.lite-watch button')].map(b=>b.textContent.trim()):[];})()`);
+            const buttons = await cdp.eval(`(()=>{const c=${CONTROLS};return c?[...c.querySelectorAll('.lite-watch-stuck button')].map(b=>b.textContent.trim()):[];})()`);
             const fileS = await shot(`2b-沉默-可能卡住-第${run}次-1440x900`);
             // Esc：先点进输入框，再按 Esc
             await click(INPUT);
@@ -258,7 +258,7 @@ async function main() {
       if (PHASES.includes('subtask')) {
         try {
           await sendText(`请派子任务 第${run}次`);
-          const seen = await until(`(()=>{const c=${CONTROLS};return c&&/1 个子任务进行中/.test(c.innerText)?c.innerText.replace(/\\s+/g,' ').trim():null;})()`, 'subtask', 15000).catch(() => null);
+          const seen = await until(`(()=>{const c=${CONTROLS};return c&&/子任务\\s*1 个进行中/.test(c.innerText)?c.innerText.replace(/\\s+/g,' ').trim():null;})()`, 'subtask', 15000).catch(() => null);
           const file = await shot(`4-子任务进行中-第${run}次-1440x900`);
           const ended = await until(`document.body.innerText.includes('子任务查完了')`, 'subtask reply', 40000).catch(() => false);
           const leaked = await cdp.eval(`document.body.innerText.includes('子任务的正文')`);

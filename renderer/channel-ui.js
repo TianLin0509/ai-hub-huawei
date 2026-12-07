@@ -289,6 +289,10 @@ function createChannelUi({ document: doc, ipcRenderer, getSession = () => null, 
     }
   }
 
+  // 「没确认收到」卡的 ×：只在本窗口隐藏这一张（不改判定、不重发、不算「不发」），2026-12-07 复审。
+  const hiddenCards = new Set();
+  const hiddenKey = (sessionId, card) => `${sessionId}|${card.key}`;
+  const visibleDecisions = sessionId => deriveChannelDecisions(store.get(sessionId)).filter(card => !hiddenCards.has(hiddenKey(sessionId, card)));
   function buildCard(sessionId, card) {
     const el = doc.createElement('div');
     el.className = `channel-decision${card.done ? ' done' : ''}`;
@@ -296,12 +300,41 @@ function createChannelUi({ document: doc, ipcRenderer, getSession = () => null, 
     el.dataset.key = card.key;
     el.setAttribute('role', 'group');
     el.setAttribute('aria-label', card.title);
+    if (card.kind === 'uncertain-send' && !card.done) {
+      const close = doc.createElement('button');
+      close.type = 'button';
+      close.className = 'channel-decision-x';
+      close.textContent = '×';
+      close.title = '先隐藏这张卡（不会重发，也不算「不发」）';
+      close.setAttribute('aria-label', close.title);
+      close.addEventListener('click', event => {
+        if (event && event.stopPropagation) event.stopPropagation();
+        hiddenCards.add(hiddenKey(sessionId, card));
+        paintDecisions(sessionId);
+      });
+      el.append(close);
+      // 焦点在卡片里时 ESC 等同 ×（只隐藏，不替你选「重发」或「不发」）。
+      el.addEventListener('keydown', event => {
+        if (event.key !== 'Escape' || event.isComposing) return;
+        if (event.preventDefault) event.preventDefault();
+        if (event.stopPropagation) event.stopPropagation();
+        close.click();
+      });
+    }
     const title = doc.createElement('div');
     title.className = 'channel-decision-title';
     title.textContent = card.title;
     const desc = doc.createElement('div');
     desc.className = 'channel-decision-desc';
     desc.textContent = card.desc;
+    if (card.quote) {
+      // 用户原话：英文界面不翻译（data-i18n-skip），只翻前面那句固定说明。
+      const quote = doc.createElement('span');
+      quote.className = 'channel-decision-quote';
+      quote.setAttribute('data-i18n-skip', '');
+      quote.textContent = card.quote;
+      desc.append(quote);
+    }
     el.append(title, desc);
     if (card.done) {
       const done = doc.createElement('div');
@@ -317,6 +350,7 @@ function createChannelUi({ document: doc, ipcRenderer, getSession = () => null, 
         btn.className = action.primary ? 'primary' : '';
         btn.dataset.action = action.id;
         btn.textContent = action.label;
+        if (action.title) btn.title = action.title;
         btn.addEventListener('click', event => {
           if (event && event.stopPropagation) event.stopPropagation();
           void onDecision(sessionId, card, action.id, btn);
@@ -350,7 +384,7 @@ function createChannelUi({ document: doc, ipcRenderer, getSession = () => null, 
     for (const stale of Array.from(overlay.querySelectorAll(`:scope > .${STACK_CLASS}`))) {
       if (stale.dataset.sessionId !== String(sessionId)) stale.remove();
     }
-    const cards = sessionId ? deriveChannelDecisions(store.get(sessionId)) : [];
+    const cards = sessionId ? visibleDecisions(sessionId) : [];
     let stack = overlay.querySelector(`:scope > .${STACK_CLASS}`);
     if (!cards.length) { if (stack) stack.remove(); return null; }
     if (!stack) {
@@ -358,7 +392,7 @@ function createChannelUi({ document: doc, ipcRenderer, getSession = () => null, 
       stack.className = STACK_CLASS;
       stack.dataset.sessionId = String(sessionId);
     }
-    const signature = JSON.stringify(cards.map(card => [card.key, card.done, card.desc]));
+    const signature = JSON.stringify(cards.map(card => [card.key, card.done, card.desc, card.quote]));
     if (stack.dataset.signature !== signature) {
       stack.dataset.signature = signature;
       stack.replaceChildren(...cards.map(card => buildCard(sessionId, card)));
@@ -376,7 +410,7 @@ function createChannelUi({ document: doc, ipcRenderer, getSession = () => null, 
     observer = new globalThis.MutationObserver(() => {
       if (positioning) return;
       const sessionId = getActiveSessionId();
-      if (!sessionId || !deriveChannelDecisions(store.get(sessionId)).length) return;
+      if (!sessionId || !visibleDecisions(sessionId).length) return;
       const stack = overlay.querySelector(`:scope > .${STACK_CLASS}`);
       const indicator = overlay.querySelector(':scope > .streaming-indicator');
       const inPlace = stack && (indicator ? stack.nextElementSibling === indicator : overlay.lastElementChild === stack);

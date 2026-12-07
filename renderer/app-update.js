@@ -473,7 +473,8 @@
     writeKey(PROMPTED_KEY, version);
     // 用户自己从设置里点开、正看着弹窗时查到的新版本，算已看过，不再挂红点。
     if (dialog) { writeKey(SEEN_KEY, version); renderUnread(); return; }
-    openDialog();
+    // 2026-12-07：查到新版本不再自动打开更新窗（会抢焦点、挡住正在做的事）。只靠设置按钮红点和左上角「有新版本 vX」标签提示，
+    // 用户点了才打开。
   }
   function renderUnread() {
     const version = noticeVersion();

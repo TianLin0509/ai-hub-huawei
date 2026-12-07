@@ -54,6 +54,15 @@ function createPptHandlers(service) {
     'ppt-imgtext-update-component': request => service.ppt.imgtext.updateComponent(request?.jobId),
     'ppt-imgtext-workdir': request => service.ppt.imgtext.openWorkdir(request?.jobId),
     'ppt-imgtext-open': request => service.ppt.imgtext.open(request?.jobId),
+    'ppt-imgtext-show-file': request => service.ppt.imgtext.showFile(request?.jobId),
+    'ppt-stop-blocking-task': async request => {
+      const targetId = String(request?.chatId || '').trim();
+      if (!targetId) throw new Error('请指定要停止的前序任务');
+      const item = service.chat().find(c => c.id === targetId && c.entry === 'ppt');
+      if (!item) throw new Error('找不到该 PPT 队列任务');
+      await service.stopChat(targetId);
+      return { ok: true };
+    },
     'ppt-pick-doctor': async () => {
       const { dialog } = require('electron');
       const r = await dialog.showOpenDialog({ title: '选择 PPT Doctor 程序', properties: ['openFile'], filters: [{ name: 'PPT Doctor', extensions: ['exe'] }] });
@@ -76,17 +85,95 @@ function createPptHandlers(service) {
     'ppt-material-insert': request => service.ppt.materials.transfer(request?.id, 'insert'),
     'ppt-material-copy': request => service.ppt.materials.transfer(request?.id, 'copy'),
     'ppt-material-pick-pack': async request => {
-      // 拖进素材 Tab 的文件直接给路径；点按钮时弹选择框。
-      if (request?.file) return service.ppt.materials.addPack(String(request.file));
-      const { dialog } = require('electron');
-      const r = await dialog.showOpenDialog({ title: '选择团队素材包（.pptx）', properties: ['openFile'], filters: [{ name: '团队素材包', extensions: ['pptx'] }] });
-      if (r.canceled || !r.filePaths[0]) return { ok: true, canceled: true };
-      return service.ppt.materials.addPack(r.filePaths[0]);
+      // 拖进素材 Tab 的文件直接给路径；点按钮时弹选择框。保留 error.code 与 filePath，方便普通 .pptx 自动转入智能拆图扫描。
+      let target = request?.file ? String(request.file) : '';
+      if (!target) {
+        const { dialog } = require('electron');
+        const r = await dialog.showOpenDialog({ title: '选择团队素材包（.pptx）', properties: ['openFile'], filters: [{ name: '团队素材包', extensions: ['pptx'] }] });
+        if (r.canceled || !r.filePaths[0]) return { ok: true, canceled: true };
+        target = r.filePaths[0];
+      }
+      try { return service.ppt.materials.addPack(target); }
+      catch (error) {
+        return {
+          ok: false,
+          code: error.code || 'MATERIAL_PACK_FAILED',
+          ...(error.filePath ? { filePath: error.filePath } : {}),
+          error: error.message,
+        };
+      }
     },
+    'ppt-material-packs': () => service.ppt.materials.packsInfo(),
+    'ppt-material-remove-pack': request => service.ppt.materials.removePack(request?.files || request?.file),
+    'ppt-material-favorite': request => service.ppt.materials.toggleFavorite(request?.id),
+    'ppt-material-delete': request => service.ppt.materials.deleteItem(request?.id),
+    'ppt-material-rename': request => service.ppt.materials.renameItem(request?.id, request?.name),
+    'ppt-material-category-order': request => service.ppt.materials.setCategoryOrder(request?.order),
+    'ppt-material-scan-pptx': async request => {
+      let filePath = String(request?.filePath || '');
+      if (!filePath) {
+        const { dialog } = require('electron');
+        const r = await dialog.showOpenDialog({ title: '选择任意 PPT 智能识别拆素材（.pptx）', properties: ['openFile'], filters: [{ name: 'PowerPoint 演示文稿', extensions: ['pptx'] }] });
+        if (r.canceled || !r.filePaths[0]) return { ok: true, canceled: true };
+        filePath = r.filePaths[0];
+      }
+      return service.ppt.materials.scanFromPptx(filePath);
+    },
+    'ppt-material-import-extracted': request => service.ppt.materials.importFromPptx({
+      filePath: request?.filePath,
+      selections: request?.selections,
+      packName: request?.packName,
+    }),
+    'ppt-material-import-images': async request => {
+      let files = Array.isArray(request?.files) ? request.files.filter(Boolean) : [];
+      if (!files.length) {
+        const { dialog } = require('electron');
+        const r = await dialog.showOpenDialog({
+          title: '选择本机图片加入素材库（可多选）',
+          properties: ['openFile', 'multiSelections'],
+          filters: [{ name: '图片素材', extensions: ['png', 'jpg', 'jpeg', 'gif', 'bmp', 'webp'] }],
+        });
+        if (r.canceled || !r.filePaths.length) return { ok: true, canceled: true };
+        files = r.filePaths;
+      }
+      return service.ppt.materials.importImages({ files, packName: request?.packName, category: request?.category });
+    },
+    'ppt-material-scan-folder': async request => {
+      let dirPath = String(request?.dirPath || '');
+      if (!dirPath) {
+        const { dialog } = require('electron');
+        const r = await dialog.showOpenDialog({ title: '选择包含图片或 PPT 的文件夹批量扫描素材', properties: ['openDirectory'] });
+        if (r.canceled || !r.filePaths[0]) return { ok: true, canceled: true };
+        dirPath = r.filePaths[0];
+      }
+      return service.ppt.materials.scanFromFolder(dirPath);
+    },
+    'ppt-material-import-folder': request => service.ppt.materials.importFromFolder({
+      dirPath: request?.dirPath,
+      selections: request?.selections,
+      packName: request?.packName,
+    }),
     'ppt-team-pack-install': () => service.ppt.materials.installTeamPack(),
     'ppt-team-pack-check': () => service.ppt.materials.checkTeamPack(),
     // 做页 Tab（2026-11-11）：选骨架 → 助理写页面说明 → 引擎生成；样例不经模型。打开、插入只在用户点击时执行。
     'ppt-make-skeletons': () => ({ ok: true, skeletons: service.ppt.make.listSkeletons() }),
+    'ppt-make-pick-pptx-pages': async request => {
+      let filePath = String(request?.filePath || '');
+      if (!filePath) {
+        const { dialog } = require('electron');
+        const r = await dialog.showOpenDialog({ title: '选择参考 PPT 提取框架（.pptx）', properties: ['openFile'], filters: [{ name: 'PowerPoint 演示文稿', extensions: ['pptx'] }] });
+        if (r.canceled || !r.filePaths[0]) return { ok: true, canceled: true };
+        filePath = r.filePaths[0];
+      }
+      return service.ppt.make.inspectPptxPages(filePath);
+    },
+    'ppt-make-extract-skeleton': request => service.ppt.make.startExtractSkeleton({
+      filePath: request?.filePath,
+      page: request?.page,
+      name: request?.name,
+      category: request?.category,
+    }),
+    'ppt-make-delete-skeleton': request => service.ppt.make.deleteCustomSkeleton(request?.id),
     'ppt-make-pack': () => service.ppt.make.templatePack(),
     'ppt-make-example': request => service.ppt.make.example(request?.skeletonId),
     'ppt-make-render': request => service.ppt.make.renderSpec(request),
@@ -95,14 +182,46 @@ function createPptHandlers(service) {
     'ppt-make-auto': request => service.ppt.make.startAuto(request),
     'ppt-make-status': request => ({ ok: true, job: service.ppt.make.status(request?.jobId) }),
     'ppt-make-stop': request => service.ppt.make.stop(request?.jobId),
-    'ppt-make-rerender': request => service.ppt.make.rerender(request?.jobId, request?.spec),
-    'ppt-make-preview': request => service.ppt.make.preview(request?.jobId),
+    'ppt-make-rerender': request => service.ppt.make.rerender(request?.jobId, request?.spec, { keepExample: request?.keepExample === true }),
+    'ppt-make-preview': request => service.ppt.make.preview(request?.jobId, request?.page),
     'ppt-make-open': request => service.ppt.make.open(request?.jobId),
-    'ppt-make-insert': request => service.ppt.make.insert(request?.jobId),
+    'ppt-make-insert': request => service.ppt.make.insert(request?.jobId, request?.page),
     'ppt-make-folder': request => service.ppt.make.showFolder(request?.jobId),
-    // 库地图 Tab（r28g，2026-11-17）：后台增量分类、树形目录、改名与拖动、抽查 50 页。全部只读索引，结果只存本机。
+    'ppt-make-history': () => service.ppt.make.history(),
+    'ppt-make-load': request => service.ppt.make.loadHistory(request?.jobId),
+    'ppt-make-revise': request => service.ppt.make.revise(request),
+    'ppt-make-dismiss-error': request => service.ppt.make.dismissFailure(request?.jobId),
+    'ppt-make-cancel': request => service.ppt.make.stop(request?.jobId),
+    'ppt-make-skills': () => service.ppt.make.listSkills(),
+    'ppt-make-skills-list': () => service.ppt.make.listSkills(),
+    'ppt-make-skills-save': request => service.ppt.make.saveSkill(request),
+    'ppt-make-skills-activate': request => service.ppt.make.activateSkill(request?.id),
+    'ppt-make-skills-pin': request => service.ppt.make.togglePinSkill(request?.id, request?.pinned !== false),
+    'ppt-make-skills-delete': request => service.ppt.make.deleteSkill(request?.id),
+    'ppt-make-skills-import': async request => {
+      let sourcePath = String(request?.sourcePath || request?.filePath || '').trim();
+      if (!sourcePath) {
+        const { dialog } = require('electron');
+        const r = await dialog.showOpenDialog({
+          title: '选择要导入的 SKILL.md 文件',
+          properties: ['openFile'],
+          filters: [{ name: 'SKILL.md', extensions: ['md'] }],
+        });
+        if (r.canceled || !r.filePaths[0]) return { ok: true, canceled: true };
+        sourcePath = r.filePaths[0];
+      }
+      return service.ppt.make.importSkill({ sourcePath, name: request?.name, activate: request?.activate !== false });
+    },
+    'ppt-make-attach-image': async request => {
+      if (request?.dataUrl || request?.base64 || request?.filePath) return service.ppt.make.attachImage(request);
+      const { dialog } = require('electron');
+      const r = await dialog.showOpenDialog({ title: '选择要嵌入 PPT 的本机图片', properties: ['openFile'], filters: [{ name: '图片', extensions: ['png', 'jpg', 'jpeg', 'webp', 'bmp'] }] });
+      if (r.canceled || !r.filePaths[0]) return { ok: true, canceled: true };
+      return service.ppt.make.attachImage({ filePath: r.filePaths[0] });
+    },
+    // 库地图 Tab（r28g，2026-11-17；v3.1 新增 mode='deck' 极速文稿级整理）：全部只读索引，结果只存本机。
     'ppt-map-state': () => service.ppt.map.state(),
-    'ppt-map-start': request => service.ppt.map.start({ force: request?.force === true }),
+    'ppt-map-start': request => service.ppt.map.start({ force: request?.force === true, mode: request?.mode === 'deck' ? 'deck' : 'page', restart: request?.restart === true }),
     'ppt-map-cancel': () => service.ppt.map.cancel(),
     'ppt-map-tree': request => service.ppt.map.tree({ group: request?.group === 'pageType' ? 'pageType' : 'topic' }),
     'ppt-map-pages': request => service.ppt.map.pages({ node: String(request?.node || ''), offset: request?.offset, limit: request?.limit, deckType: String(request?.deckType || '') }),
@@ -115,6 +234,8 @@ function createPptHandlers(service) {
     'ppt-map-review-start': request => service.ppt.map.startReview({ n: request?.n }),
     'ppt-map-review': () => service.ppt.map.reviewState(),
     'ppt-map-verdict': request => service.ppt.map.verdict({ id: String(request?.id || ''), pageType: request?.pageType, topics: request?.topics }),
+    'ppt-map-taxonomy-get': () => service.ppt.map.taxonomyGet(),
+    'ppt-map-taxonomy-save': request => service.ppt.map.taxonomySave(request),
     'ppt-open-doctor': async () => {
       const exe = await service.ppt.doctor.discover();
       require('node:child_process').spawn(exe, [], { detached: true, stdio: 'ignore', windowsHide: false }).unref();

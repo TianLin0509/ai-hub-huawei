@@ -49,12 +49,19 @@ function createResendStrip(doc, host, { resend, inputHas = () => false, store = 
     msg.textContent = entry.uncertain
       ? `这条消息可能没送到：${why}。${where}，请先到终端看一眼是否已收到${more}`
       : `消息没发出去：${why}。${where}${more}`;
+    msg.title = msg.textContent; // 一行放不下时省略，悬停看全文
     retry.textContent = entry.uncertain ? '确认没收到，重发' : '重发';
     strip.dataset.kind = entry.uncertain ? 'uncertain' : 'not-sent';
     strip.hidden = false;
   };
   const removeFirst = () => { entries.shift(); save(); render(); };
   close.addEventListener('click', removeFirst);
+  // 焦点在条内时 ESC 等同 ×（只收起这一条，不重发）。
+  strip.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || event.isComposing || strip.hidden) return;
+    event.preventDefault(); event.stopPropagation();
+    removeFirst();
+  });
   retry.addEventListener('click', () => {
     const entry = entries[0];
     if (!entry) return;

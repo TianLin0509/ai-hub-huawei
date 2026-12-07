@@ -229,9 +229,14 @@ class CompanyAssistant {
     this.metering = new (require('./metering').TaskMetering)(this.dir, deps, this.now);
     this.workspace = require('../work-file-root').directory('assistant-workspace', path.join(this.dir, 'workspace'));
     this.bus = deps.bus || noticeBus();
-    // 三条互不阻塞的队列（5.5.11）：问答、简报、PPT 页各排各的，简报和 PPT 检索不再挡住提问。
+    // 四条互不阻塞的队列（v3.2 拆分 pptImgtext）：问答、简报、PPT 找页/做页、图片转可编辑各排各的，长耗时看图修正不再挡住做页和找页。
     this.lateAnswers = new Map();
-    this.lanes = { chat: { name: 'chat', queue: [], job: null, pumping: false }, brief: { name: 'brief', queue: [], job: null, pumping: false }, ppt: { name: 'ppt', queue: [], job: null, pumping: false } };
+    this.lanes = {
+      chat: { name: 'chat', queue: [], job: null, pumping: false },
+      brief: { name: 'brief', queue: [], job: null, pumping: false },
+      ppt: { name: 'ppt', queue: [], job: null, pumping: false },
+      pptImgtext: { name: 'pptImgtext', queue: [], job: null, pumping: false },
+    };
     // 助理会话池：会话编号 → 用途（desk/phone/brief/ppt）。工具调用按它核对身份、决定能用哪些工具。
     this.pool = new Map();
     this.warm = {};
@@ -383,10 +388,38 @@ class CompanyAssistant {
         if (!Array.isArray(patch.ppt.roots) || patch.ppt.roots.length > 3 || patch.ppt.roots.some(p => typeof p !== 'string' || !path.isAbsolute(p))) throw new Error('PPT 索引请选择最多 3 个绝对路径的文件夹');
         next.ppt.roots = [...new Set(patch.ppt.roots.map(p => path.resolve(p)))];
       }
-      // 素材 Tab 里打开过的团队素材包（最多 5 个绝对路径）。
+      // 素材 Tab 里打开过或自拆的素材包（最多 20 个绝对路径）。
       if ('materialPacks' in patch.ppt) {
         if (!Array.isArray(patch.ppt.materialPacks) || patch.ppt.materialPacks.some(p => typeof p !== 'string' || !path.isAbsolute(p))) throw new Error('素材包请用绝对路径');
-        next.ppt.materialPacks = [...new Set(patch.ppt.materialPacks.map(p => path.resolve(p)))].slice(0, 5);
+        next.ppt.materialPacks = [...new Set(patch.ppt.materialPacks.map(p => path.resolve(p)))].slice(0, 20);
+      }
+      // 素材 Tab 收藏置顶列表（最多 500 个素材编号，单项截断 128 字符）。
+      if ('materialFavorites' in patch.ppt) {
+        if (!Array.isArray(patch.ppt.materialFavorites) || patch.ppt.materialFavorites.some(id => typeof id !== 'string')) throw new Error('收藏素材列表格式不正确');
+        next.ppt.materialFavorites = [...new Set(patch.ppt.materialFavorites.map(id => id.trim().slice(0, 128)).filter(Boolean))].slice(0, 500);
+      }
+      // 素材 Tab 单条删除列表（最多 2000 条导入素材编号）。
+      if ('materialDeleted' in patch.ppt) {
+        if (!Array.isArray(patch.ppt.materialDeleted) || patch.ppt.materialDeleted.some(id => typeof id !== 'string')) throw new Error('已删除素材列表格式不正确');
+        next.ppt.materialDeleted = [...new Set(patch.ppt.materialDeleted.map(id => id.trim().slice(0, 128)).filter(Boolean))].slice(-2000);
+      }
+      // 素材 Tab 重命名映射（素材编号 → 自定义显示名称，最多 2000 条）。
+      if ('materialRenames' in patch.ppt) {
+        const raw = patch.ppt.materialRenames;
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('素材重命名记录格式不正确');
+        const cleaned = {};
+        for (const [k, v] of Object.entries(raw)) {
+          const id = String(k || '').trim().slice(0, 128);
+          const name = String(v ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 60);
+          if (id && name) cleaned[id] = name;
+          if (Object.keys(cleaned).length >= 2000) break;
+        }
+        next.ppt.materialRenames = cleaned;
+      }
+      // 素材 Tab 分类拖拽排序列表（最多 200 个分类名）。
+      if ('materialCategoryOrder' in patch.ppt) {
+        if (!Array.isArray(patch.ppt.materialCategoryOrder) || patch.ppt.materialCategoryOrder.some(n => typeof n !== 'string')) throw new Error('素材分类排序格式不正确');
+        next.ppt.materialCategoryOrder = [...new Set(patch.ppt.materialCategoryOrder.map(n => n.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 80)).filter(Boolean))].slice(0, 200);
       }
     }
     if (patch.rooms && typeof patch.rooms === 'object') {
@@ -870,7 +903,7 @@ class CompanyAssistant {
     if (!this.lanesIdle()) this.startPptCollector();
   }
   // 关助理时要停的作业：WeLink 简报、回复复核、电脑和手机上的提问。PPT 页的请求、团队分析不停。
-  pausable(job) { return !!job && !job.teamOwner && job.entry !== 'ppt' && (job.lane || this.laneOf(job)) !== 'ppt'; }
+  pausable(job) { return !!job && !job.teamOwner && job.entry !== 'ppt' && !['ppt', 'pptImgtext'].includes(job.lane || this.laneOf(job)); }
   lanesIdle() { return Object.values(this.lanes).every(lane => !lane.job && !lane.queue.length); }
   stopPausableJobs() {
     // 接口方式的简报和待回复复核不在队列里（发布前审查 4）：标成已停并取消在途请求，回来按「已停」收尾。
@@ -897,7 +930,7 @@ class CompanyAssistant {
     const late = [...this.lateAnswers.values()].map(item => item.sessionId);
     this.lateAnswers.clear();
     for (const [toolset, id] of Object.entries(this.warm)) { if (toolset === 'ppt' || owned.has(id)) continue; delete this.warm[toolset]; this.retire(id); }
-    for (const [lane, id] of Object.entries(this.lastSessions)) { if (lane === 'ppt' || owned.has(id)) continue; delete this.lastSessions[lane]; this.retire(id); }
+    for (const [lane, id] of Object.entries(this.lastSessions)) { if (['ppt', 'pptImgtext'].includes(lane) || owned.has(id)) continue; delete this.lastSessions[lane]; this.retire(id); }
     for (const id of late) if (!owned.has(id) && !Object.values(this.lastSessions).includes(id)) this.retire(id);
     if (!Object.keys(this.warm).length) { clearInterval(this.warmSweepTimer); this.warmSweepTimer = null; }
   }
@@ -2054,7 +2087,7 @@ class CompanyAssistant {
     this.dropLateAnswer(id);
     return this.ask(item.q, { via: item.via, entry: item.entry, teamOwner: item.teamOwner, taskTitle: item.taskTitle, featureAgent: item.featureAgent });
   }
-  laneOf(job) { return job.type === 'brief' || job.type === 'reply-review' ? 'brief' : job.entry === 'ppt' ? 'ppt' : 'chat'; }
+  laneOf(job) { return job.type === 'brief' || job.type === 'reply-review' ? 'brief' : job.entry === 'ppt' ? (job.featureAgent === 'pptImgtext' ? 'pptImgtext' : 'ppt') : 'chat'; }
   toolsetOf(job) { return job.type === 'brief' || job.type === 'reply-review' ? 'brief' : job.entry === 'ppt' ? 'ppt' : job.via === 'phone' ? 'phone' : 'desk'; }
   enqueue(job) { const lane = this.laneOf(job); this.lanes[lane].queue.push({ ...job, id: randomUUID(), lane }); void this.pump(lane); }
   sessionBusy(id) {
@@ -2168,6 +2201,13 @@ class CompanyAssistant {
     try {
       const picked = require('../feature-agent-choice').session(this.deps.dataDir, featureAgent, 'codeagent',
         { id, cwd: this.workspaceFor(toolset), title: TITLES[toolset] || TITLES.desk, purpose: PURPOSE, autonomous: true, noInheritCursor: true, ...(effort ? { effort } : {}) });
+      if (/^gemini(?:-resume)?$/.test(picked.kind || '')) {
+        const sessionCwd = path.join(this.workspaceFor(toolset), 'agy-sessions', id);
+        fs.mkdirSync(sessionCwd, { recursive: true });
+        picked.opts = { ...picked.opts, cwd: sessionCwd };
+        const entry = this.pool.get(id);
+        if (entry) entry.cwd = sessionCwd;
+      }
       created = await this.deps.createSession(picked.kind, picked.opts);
     }
     catch (error) { this.pool.delete(id); throw error; }
@@ -2182,7 +2222,8 @@ class CompanyAssistant {
       // 初始化或其他工作仍在运行的预热会话留给清扫器，不能为取下一问把它关掉。
       if (this.sessionBusy(warm) || Object.values(this.lanes).some(lane => lane.job?.sessionId === warm)) return this.openPooled(toolset, featureAgent);
       delete this.warm[toolset];
-      if (this.pool.get(warm)?.toolsVersion === TOOLS_VERSION && !this.warmUnavailable(warm) && this.toolsetFor(warm) === toolset && (!featureAgent || this.pool.get(warm)?.featureAgent === featureAgent) && !this.staleModel(warm)
+      const expectedFeature = featureAgent || (toolset === 'ppt' ? 'ppt' : 'assistant');
+      if (this.pool.get(warm)?.toolsVersion === TOOLS_VERSION && !this.warmUnavailable(warm) && this.toolsetFor(warm) === toolset && this.pool.get(warm)?.featureAgent === expectedFeature && !this.staleModel(warm)
         && (toolset !== 'ppt' || this.pool.get(warm)?.cwd === this.pptWorkspace)) return warm;
       this.retire(warm);
     }
@@ -2304,7 +2345,11 @@ class CompanyAssistant {
   }
   retire(id) {
     if (!id) return;
+    const meta = this.pool.get(id);
     this.pool.delete(id);
+    if (meta?.cwd && /[\\/]agy-sessions[\\/]/.test(meta.cwd)) {
+      try { fs.rmSync(path.join(meta.cwd, '.agents'), { recursive: true, force: true }); } catch { /* 清理临时插件失败不影响退出 */ }
+    }
     if (!this.deps.closeSession || !this.deps.getSession(id)) return;
     Promise.resolve().then(() => this.deps.closeSession(id)).catch(error => console.warn('[company-assistant] close session', error.message));
   }
@@ -2455,7 +2500,18 @@ class CompanyAssistant {
       const history = this.recentHistory(job);
       if (history) parts.push(history);
     }
-    return [this.instructions(toolset), '---', ...parts, '---', job.prompt].join('\n\n');
+    let body = job.prompt;
+    // PPT 找页（2026-12-04 黄区实测根治）：短词（如「上行确定性」）裸夹在两条 --- 和数百字规则后，
+    // 弱模型会误判成「只有角色说明、没给查找用途」而原地反问。为找页任务加上明确结构化指令，禁止反问。
+    if (toolset === 'ppt' && !job.featureAgent && !/^(?:这是「(?:做页|整套|同风格)|请完成这张PPT图片|【本轮 PPT 找页任务)/.test(String(body || '').trim())) {
+      const cleanQ = String(body || '').trim();
+      body = [
+        '【本轮 PPT 找页任务 · 请立即开始检索】',
+        `用户要找的内容：${cleanQ}`,
+        '执行要求：上面就是用户本轮要找的主题或关键词（哪怕只有一个简短词组，也直接视为完整检索需求，严禁回复「没收到要找什么」或反问用途）。请立刻拆成 3–8 组短查询调用 ppt_find 并行检索，再用 ppt_read 读前列页核对原文，最后调用 ppt_library(op="report") 汇总推荐。',
+      ].join('\n');
+    }
+    return [this.instructions(toolset), '---', ...parts, '---', body].join('\n\n');
   }
   // 回答里引用的出处编号 → 页面上灰色小标签的文字。
   sourceLabels(text) {
@@ -2534,7 +2590,7 @@ class CompanyAssistant {
       job.toolset = toolset;
       job.sentAt = null; // CLI 尚在启动/提交，90 秒送达检查此时不能回收会话。
       if (!job.teamOwner) {
-        if (toolset === 'ppt') this.ppt.beginTask?.(job.id, job.chatId);
+        if (laneName === 'ppt') this.ppt.beginTask?.(job.id, job.chatId);
         this.query.beginTask(job.id, id);
         if (laneName === 'chat') this.saveState({ sessionId: id, toolsVersion: TOOLS_VERSION });
       }
@@ -2674,14 +2730,14 @@ class CompanyAssistant {
       this.settleToolActions(job.chatId, false);
     }
   }
-  // 这一问还没提交的做页版本（同一问里自动选骨架会一次要多版）。
+  // 这一问还没提交的做页版本（同一问里自动选骨架会一次要多版；含 AI 提取框架）。
   pptMakeMissing(job) {
     const jobs = [...(this.ppt?.make?.jobs?.values?.() || [])];
-    return jobs.filter(j => j.kind === 'make' && (j.turnChatId || j.chatId) === job.chatId && !j.submits && ['waiting_agent', 'revising'].includes(j.state));
+    return jobs.filter(j => ['make', 'extract_skeleton'].includes(j.kind) && (j.turnChatId || j.chatId) === job.chatId && !j.submits && ['waiting_agent', 'revising'].includes(j.state));
   }
   // 做页的收尾说明：模型没写说明时补一句；还有版本没交时写明哪几版（那几版页面上会显示没提交）。
   pptMakeNote(job, text) {
-    const all = [...(this.ppt?.make?.jobs?.values?.() || [])].filter(j => j.kind === 'make' && (j.turnChatId || j.chatId) === job.chatId);
+    const all = [...(this.ppt?.make?.jobs?.values?.() || [])].filter(j => ['make', 'extract_skeleton'].includes(j.kind) && (j.turnChatId || j.chatId) === job.chatId);
     if (!all.length) return text || '页面已生成，请直接看页面。';
     const missing = this.pptMakeMissing(job), made = all.filter(j => j.submits);
     const lines = [text || `已生成 ${made.map(j => j.variant || '这一版').join('、')}，模型没有另写说明，请直接看页面。`];
@@ -2859,7 +2915,7 @@ class CompanyAssistant {
       }
       this.failJob(job, error.message); return;
     }
-    const limit = laneName === 'ppt' ? PPT_TIMEOUT_MS : JOB_TIMEOUT_MS;
+    const limit = (laneName === 'ppt' || laneName === 'pptImgtext') ? PPT_TIMEOUT_MS : JOB_TIMEOUT_MS;
     const latest = this.lastFinal(job.sessionId);
     const fresh = latest && latest.id !== job.baseline && String(latest.text || '').trim() ? latest : null;
     // 带本问回执标记的回答：答完了，会话状态还没报空闲也直接收（省掉收工后的轮询等待）。
@@ -2910,7 +2966,7 @@ class CompanyAssistant {
     const final = { text: finalText };
     lane.job = null;
     if (!job.teamOwner) this.memory.touch(final.text);
-    const isPpt = job.toolset === 'ppt';
+    const isPpt = laneName === 'ppt';
     const pptReport = isPpt ? this.ppt.takeTaskReport?.(job.id) || '' : '';
     let text = pptReport || final.text;
     // PPT 页的回答：模型没走 report 时，Hub 按索引里的文稿与页数核对回答里写的出处（v3.1.2）；核对不了就什么都不加。
@@ -2988,7 +3044,7 @@ class CompanyAssistant {
       this.lateAnswers.set(job.chatId, { sessionId: job.sessionId, baseline: job.baseline || null, token: job.token, until: this.now() + LATE_ANSWER_MS, digest: job.digest || null });
     }
     this.metering.finish(job, stopped ? 'stopped' : 'failure');
-    if (job.toolset === 'ppt' || job.entry === 'ppt') { this.ppt.takeTaskReport?.(job.id); this.ppt.takeTaskResult?.(job.id); }
+    if ((job.lane || this.laneOf(job)) === 'ppt') { this.ppt.takeTaskReport?.(job.id); this.ppt.takeTaskResult?.(job.id); }
     this.query.finishAnswer(job.id, '', job.sessionId);
     const lane = this.lanes[job.lane || this.laneOf(job)];
     if (lane && lane.job === job) lane.job = null;
@@ -3282,7 +3338,7 @@ class CompanyAssistant {
       counts: snap ? { meetings: (snap.meetings || []).length, calendar: (snap.calendar || []).length, messages: Object.values(snap.messages || {}).reduce((n, l) => n + l.length, 0), mails: (snap.mails || []).length } : null,
       refreshedAt: snap?.at || null, refreshing: !!this.refreshing, updating: snap?.updating || [], errors: snap?.errors || [], conversations, scope, nameResolution: snap?.nameResolution || null, meetingCoverage: snap?.meetingCoverage || null, calendarCoverage: snap?.calendarCoverage || null, mailCoverage: snap?.mailCoverage || null,
       brief: this.briefView(day), nextBriefAt: next, replyReview: this.replyReviewStatus(), chat: this.chat().filter(c => { if (c.entry === 'ppt') return false; try { this.verifyTeamOwner(c); return true; } catch { return false; } }).slice(-60), job: this.job ? { type: this.job.type, sentAt: this.job.sentAt || null } : null,
-      briefJob: this.lanes.brief.job ? { sentAt: this.lanes.brief.job.sentAt || null } : null, pptQueued: this.lanes.ppt.queue.length + (this.lanes.ppt.job ? 1 : 0),
+      briefJob: this.lanes.brief.job ? { sentAt: this.lanes.brief.job.sentAt || null } : null, pptQueued: this.lanes.ppt.queue.length + (this.lanes.ppt.job ? 1 : 0) + this.lanes.pptImgtext.queue.length + (this.lanes.pptImgtext.job ? 1 : 0),
       archive: (() => { try { return this.archive.status(); } catch { return null; } })(),
       queued: this.queue.length, session: sid ? { id: sid, open: !!this.deps.getSession(sid), busy: this.sessionBusy(sid) } : null, tools: this.toolsStatus(),
       notices: [...this.petReminders.notices(), ...st.notices.map(notice => visibleDigest(notice, this.doneSet()))].sort((a, b) => b.at - a.at).slice(0, 10), commitments: st.commitments, phone: this.phone.status(), ppt: this.ppt.status(),

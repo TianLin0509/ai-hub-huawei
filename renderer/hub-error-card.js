@@ -84,6 +84,31 @@ function knownHtml(ctx = {}, { withAction = true } = {}) {
   return `<div class="hub-err-known" data-known-issue="${esc(known.id)}"><span class="hub-err-known-tag">已知解法</span><span class="hub-err-known-text">${esc(known.fix)}</span>${button ? `<span class="hub-err-known-actions">${button}</span>` : ''}</div>`;
 }
 
+// 右下角小提示用（ui-feedback.showHubAlert）：同一套已知问题、人话原因与求助按钮，只给数据，由提示卡自己画成一行小按钮。
+// known.actions 的 act 以 known: 开头，点击由 install() 的全局委托处理；assists 的 assist 同 data-hub-err-assist。
+function noticeAssist(ctx = {}, env) {
+  const known = matchKnownIssue(ctx);
+  const actions = known && known.action ? [{ act: known.action.act, label: known.action.label, primary: true },
+    ...(known.more || []).map(a => ({ act: a.act, label: a.label }))] : [];
+  // hints：[{ label, text }]，标签和正文分开放，英文界面可以各自翻译（原始报错另放，不翻）。
+  const hints = [];
+  if (known) hints.push({ label: '已知解法', text: known.fix });
+  else {
+    const human = ctx.details ? humanizeError(ctx.details) : null;
+    if (human) {
+      hints.push({ label: '可能的原因', text: human.cause });
+      if (human.steps[0]) hints.push({ label: '可以先试试', text: human.steps[0] });
+    }
+  }
+  const ask = askState(env);
+  const assists = [];
+  if (askHubAvailable(env)) assists.push({ assist: 'ask-hub', label: '问问 Hub', title: ASK_HUB_TITLE });
+  assists.push({ assist: 'ask', label: '问问 Agent', title: ask.ok ? '开一个 Agent 会话，把这个报错发给它帮你排查' : (ask.reason || '没有可用的 Agent'), disabled: !ask.ok });
+  if (feedbackAvailable(env)) assists.push({ assist: 'feedback', label: '一键反馈', title: '把这个报错连同日志发给维护人' });
+  return { knownId: known ? known.id : '', actions, hints, assists,
+    attrs: { hubErrArea: ctx.area || '', hubErrTitle: clip(ctx.title, 200), hubErrSymptom: clip(ctx.symptom, 600), hubErrDetails: clip(ctx.details, MAX_DETAILS) } };
+}
+
 // showDetails=false：原始报错只交给求助按钮带走，卡片上不再重复显示（例如原因一句就是原文时）。
 function html({ area = '', title = '', cause = '', steps, actions, details = '', severity = 'error', symptom = '', showDetails = true } = {}, env) {
   const known = matchKnownIssue({ area, title, cause, details });
@@ -666,4 +691,4 @@ function install({ document: doc, window: win, ipcRenderer, sessionKind = null }
   return assist;
 }
 
-module.exports = { html, assistHtml, knownHtml, createHubAssist, askHubQuestion, buildPrompt, troubleshootManualPath, CONCLUSION_FORMAT, showErrorToast, install, areaLabel, AREA_LABELS, runKnownAction };
+module.exports = { html, assistHtml, knownHtml, noticeAssist, createHubAssist, askHubQuestion, buildPrompt, troubleshootManualPath, CONCLUSION_FORMAT, showErrorToast, install, areaLabel, AREA_LABELS, runKnownAction };

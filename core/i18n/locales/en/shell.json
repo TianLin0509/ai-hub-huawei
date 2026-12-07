@@ -604,5 +604,7 @@
   "正在生成库地图，完成后可点左侧节点查看。进度见上方状态栏。": "Building library map. Once ready, pick a node on the left to inspect its slides. See progress above.",
   "库地图已生成，但没有可显示的节点。": "Library map is built, but there are no nodes to display.",
   "库地图生成已取消，点上方「更新库地图」可继续。": "Library map build was canceled. Click Update map above to continue.",
-  "还没生成库地图，点上方「更新库地图」开始。": "Library map has not been built yet. Click Update map above to start."
+  "还没生成库地图，点上方「更新库地图」开始。": "Library map has not been built yet. Click Update map above to start.",
+  "去网页深聊 ↗": "Continue in Web AI ↗",
+  "拼装问答纯文字并做基础密钥/工号替换后复制（代码和姓名不会脱敏，粘贴前请自行检查）": "Assemble plain-text Q&A with basic secret/ID masking and copy (code and names are NOT redacted; please check before pasting)"
 }

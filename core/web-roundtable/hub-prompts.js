@@ -57,7 +57,7 @@ function originalQuestion(table) {
 }
 
 // 返回 [{ member, prompt }]。member 是网页会话 id；label(member) 给出「DeepSeek」或「DeepSeek（副）」这样的称呼。
-function composePrompts(kind, text, table, { captain, depth = '简要结论', style = 'debate', label = m => m } = {}) {
+function composePrompts(kind, text, table, { captain, depth = '简要结论', style = 'debate', label = m => m, customTemplate = '' } = {}) {
   if (!KIND_NAMES[kind]) throw new Error('不支持的圆桌操作。');
   text = String(text || '');
   const latest = table.rounds.at(-1), answers = latestAnswers(table);
@@ -74,10 +74,12 @@ function composePrompts(kind, text, table, { captain, depth = '简要结论', st
     if (PEER_KINDS.has(kind)) {
       const key = kind === 'inspire' ? 'inspire' : style === 'collab' ? 'discuss.collab' : 'discuss.debate';
       const peers = answers.filter(a => a.member !== member);
-      prompt = fill(TEMPLATES[key], { 轮次引导: roundHint(table, kind, style), 队友回答: peers.map(a => `【${label(a.member)} 的回答】:\n${a.text}`).join('\n\n') }) + supplement;
+      const tpl = customTemplate || TEMPLATES[key];
+      prompt = fill(tpl, { 轮次引导: roundHint(table, kind, style), 队友回答: peers.map(a => `【${label(a.member)} 的回答】:\n${a.text}`).join('\n\n') }) + supplement;
     }
     if (kind === 'summary') {
-      prompt = fill(TEMPLATES.summary, { 总结要求: SUMMARY_DEPTH[depth] || SUMMARY_DEPTH['简要结论'], 问题: question || latest.prompt, 各家回答: answers.map(a => `--- ${label(a.member)} ---\n${a.text}`).join('\n\n') }) + supplement;
+      const tpl = customTemplate || TEMPLATES.summary;
+      prompt = fill(tpl, { 总结要求: SUMMARY_DEPTH[depth] || SUMMARY_DEPTH['简要结论'], 问题: question || latest.prompt, 各家回答: answers.map(a => `--- ${label(a.member)} ---\n${a.text}`).join('\n\n') }) + supplement;
     }
     prompt = forNewcomer(table, member, prompt);
     if (prompt.length > MAX_PROMPT) throw new Error(`完整上下文超过 ${MAX_PROMPT.toLocaleString()} 字符，尚未发送。请缩短材料或另开圆桌；不会自动截断。`);

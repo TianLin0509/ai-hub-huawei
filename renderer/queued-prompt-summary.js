@@ -35,4 +35,24 @@ function queuedPromptSummary(text) {
   return { kind: 'own', from: '', summary: oneLine(value) };
 }
 
-module.exports = { queuedPromptSummary, splitPeerMessage };
+// 对话卡片里的会话互发与 hub 回报（2026-12-07）：卡片只露「来自 X：第一句」，写给 AI 的回复说明不进正文，原文收进二级折叠。
+// hub 回报的开头见 core/hub-cli/service.js：「【hub 回报】你盯着的会话「标题」（短编号）回复了…：」和「…的消息没有送达：原因。需要的话重新 hub session send。」
+const HUB_REPORT = /^【hub 回报】/;
+const REPLY_HEAD = /^你盯着的会话「([^\n]*)」（[0-9a-zA-Z-]{1,12}）回复了[^\n]*：\s*/;
+const firstSentence = body => oneLine(String(body || '').split('\n').find(line => line.trim()) || '');
+
+// 返回 { kind: 'peer'|'hub', from, summary, body }；不是这两类返回 null（用户自己打的话照原样显示）。
+function peerCardFold(text) {
+  const peer = splitPeerMessage(text);
+  if (peer) return { kind: 'peer', from: peer.from || '另一个会话', summary: firstSentence(peer.body), body: peer.body };
+  const value = String(text || '').trimStart();
+  if (!HUB_REPORT.test(value)) return null;
+  const rest = value.replace(HUB_REPORT, '');
+  const reply = rest.match(REPLY_HEAD);
+  if (reply) { const body = rest.slice(reply[0].length); return { kind: 'hub', from: reply[1].trim() || 'Hub', summary: firstSentence(body), body }; }
+  // 没送达等 Hub 通知：去掉短编号和末尾教 AI 重发的那句。
+  const body = rest.replace(/（[0-9a-zA-Z-]{1,12}）/g, '').replace(/需要的话重新 hub session send。?\s*$/, '').trim();
+  return { kind: 'hub', from: 'Hub', summary: firstSentence(body), body };
+}
+
+module.exports = { queuedPromptSummary, splitPeerMessage, peerCardFold };

@@ -85,7 +85,10 @@ function scanSource(source, file = '') {
       || (file === 'core/aliyun-console.js' && m[1] === 'spawn' && /windowsHide\s*:\s*!visible\s*\|\|\s*this\.parkVisible\(\)/.test(rawCall))
       // w3 login center: Edge (a GUI program) is visible only for the user-clicked sign-in window; headless runs stay hidden.
       || (file === 'main/edge-headless.js' && m[1] === 'spawnFn' && /windowsHide\s*:\s*headless\s*,/.test(rawCall))
-      || (file === 'main/w3-edge-pipe.js' && m[1] === 'spawnFn' && /windowsHide\s*:\s*!visible\s*,/.test(rawCall));
+      || (file === 'main/w3-edge-pipe.js' && m[1] === 'spawnFn' && /windowsHide\s*:\s*!visible\s*,/.test(rawCall))
+      // AI web dock & Google sign-in helper: user-requested browser GUI window is visible only for foreground dock/sign-in; background/headless runs pass windowsHide: true.
+      || (file === 'main/web-dock.js' && m[1] === 'spawnImpl' && /windowsHide\s*:\s*!!background\b/.test(rawCall))
+      || (file === 'main/web-google-login.js' && m[1] === 'spawnImpl' && /windowsHide\s*:\s*headless\(\)/.test(rawCall));
     if (!gui && (!option || !/\bwindowsHide\s*:\s*true\b/.test(option))) {
       issues.push({ file, line: source.slice(0, m.index).split('\n').length, call: m[1] });
     }

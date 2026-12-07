@@ -28,3 +28,7 @@
 .fr-sl { display: flex; align-items: center; gap: 8px; padding: 2px 0; color: var(--hw-text-2); }
 .fr-sl .fr-dot { width: 11px; height: 11px; }
 .fr-link { border: 0; background: none; color: var(--hw-brand); font: inherit; cursor: pointer; padding: 2px 12px 2px 0; }
+/* 2026-12-07：每个要处理的项都有「跳过」；路径原文收进 ⓘ 悬停。 */
+.fr-skip { border: 0; background: none; color: var(--hw-text-3, #8a96a3); font: inherit; font-size: 12px; cursor: pointer; padding: 1px 4px; white-space: nowrap; }
+.fr-skip:hover { color: var(--hw-text-1, #182431); text-decoration: underline; }
+.fr-i { color: var(--hw-text-3, #8a96a3); cursor: help; font-size: 12px; }

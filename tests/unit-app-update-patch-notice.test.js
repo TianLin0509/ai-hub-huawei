@@ -67,7 +67,7 @@ test('O①：同一版本再次没升成——弹窗只补一次，但每次都�
   const a = boot({ ...base, phase: 'idle', lastResult: failed }, storage);
   await tick();
   a.send(minor('available', { state: { quietEnabled: true } }));
-  assert.equal(a.prompts(), 1, '第一次失败：补弹一次');
+  assert.equal(a.prompts(), 0, '2026-12-07：失败也不自动弹窗，只挂红点');
   assert.equal(a.dot(), true);
   storage.set('hub:appUpdate:seenVersion', '5.6.64');   // 用户点开过、红点消了
   const b = boot({ ...base, phase: 'idle', lastResult: failed }, storage);
@@ -116,15 +116,15 @@ test('12-05：关 Hub 时后台顺手替换没成（quiet 失败）——不弹�
 
 const notable = (version, phase = 'available', extra = {}) => ({ ...base, phase, latest: { version, notify: true, notes: [], installer: { file: 'x.exe' }, sourceName: '源A' }, plan: { kind: 'incremental' }, ...extra });
 
-test('12-05：次版本升了——自动弹一次、挂点；关掉后同一主.次（5.7.0→5.7.1）不再自动弹；已就绪出侧栏一行', async () => {
+test('12-07：次版本升了——不自动弹窗、只挂点；已就绪出侧栏一行', async () => {
   const storage = new Map();
   const d = boot({ ...base, phase: 'idle' }, storage);
   await tick();
   d.send(notable('5.7.0'));
-  assert.equal(d.prompts(), 1);
+  assert.equal(d.prompts(), 0, '查到新版本不自动打开更新窗');
   assert.equal(d.dot(), true);
   d.send(notable('5.7.1'));
-  assert.equal(d.prompts(), 1, '同一主.次只弹一次');
+  assert.equal(d.prompts(), 0);
   const again = boot({ ...base, phase: 'idle' }, storage);
   await tick();
   again.send(notable('5.7.2'));
@@ -132,7 +132,8 @@ test('12-05：次版本升了——自动弹一次、挂点；关掉后同一主
   again.send(notable('5.7.2', 'ready'));
   assert.ok(again.readyLine(), '大版本已就绪照常出侧栏一行');
   again.send(notable('6.0.0'));
-  assert.equal(again.prompts(), 1, '主版本升了：新的一次提醒');
+  assert.equal(again.prompts(), 0, '主版本升了也只挂点');
+  assert.equal(again.dot(), true);
 });
 
 test('12-05 r2：紧急更新按完整版本号去重——看过 5.7.0 后来了紧急的 5.7.1 照常提醒；不紧急的 5.7.1 不再弹', async () => {
@@ -145,7 +146,7 @@ test('12-05 r2：紧急更新按完整版本号去重——看过 5.7.0 后来�
   const urgent = boot({ ...base, phase: 'idle' }, new Map(storage));
   await tick();
   urgent.send({ ...notable('5.7.1'), latest: { ...notable('5.7.1').latest, urgent: true } });
-  assert.equal(urgent.prompts(), 1, '紧急更新照常弹');
+  assert.equal(urgent.prompts(), 0, '紧急更新也不自动弹窗，靠红点');
   assert.equal(urgent.dot(), true);
 });
 
@@ -181,7 +182,7 @@ test('12-05 r3：看过 5.7.0 后手动升级 5.7.1 没成——红点重新亮�
   await tick();
   d.send({ ...notable('5.7.1'), current: '5.6.216' });
   assert.equal(d.dot(), true);
-  assert.equal(d.prompts(), 1);
+  assert.equal(d.prompts(), 0);
 });
 
 test('12-05 r3：从设置菜单点开看末位版本——只算看过，不把左上角、底栏、侧栏点亮', async () => {

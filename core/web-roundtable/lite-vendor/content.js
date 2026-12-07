@@ -7,6 +7,8 @@
   let ownDraft=null,filling=false;
   document.addEventListener('input',event=>{if(event.isTrusted&&!filling)ownDraft=null;},true);
   const diagnostics={observers:0,timers:0,reads:0,lastError:'',activeRequest:null};
+  const STRUCTURE_HINT='已发出提问，但 90 秒仍未读到回答。若原网页已显示回答，可能是网页结构已变化（网站改版）：可点“重新提取”或打开原网页核对；圆桌仍在继续等待。';
+  const STRUCTURE_CHANGED='当前网页结构可能已变化（网站改版），圆桌找不到提问或回答区域。请打开原网页查看回答，可点“重新提取”或手动复制；若反复出现请反馈。不会自动重发。';
   const cleanUrl=()=>location.origin+location.pathname;
   const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
   const visible=el=>!!el&&el.getClientRects().length>0&&getComputedStyle(el).visibility!=='hidden';
@@ -43,7 +45,11 @@
     return null;
   }
   // The send button next to this composer; elsewhere only one that is not inside a message (an edit box's Send).
-  function sendButton(input,config){const root=composerRoot(input,config),near=root&&find(config.send,root);if(near)return near;for(const selector of config.send){const found=[...document.querySelectorAll(selector)].find(el=>visible(el)&&!inMessage(el,config));if(found)return found;}return null;}
+  // A single composer button that toggles Send/Stop (ChatGPT 2026-11) is in its stop state whenever its label differs
+  // from the send wording it keeps in an attribute; this holds in every UI language.
+  const toggleStopped=(el,config)=>!!config.submitToggle&&el.matches(config.submitToggle.selector)&&el.getAttribute('aria-label')!==el.getAttribute(config.submitToggle.sendLabel);
+  const stopControl=config=>find(config.stop)||(config.submitToggle?[...document.querySelectorAll(config.submitToggle.selector)].find(el=>visible(el)&&toggleStopped(el,config)):null)||null;
+  function sendButton(input,config){const root=composerRoot(input,config),near=root&&find(config.send,root);if(near&&!toggleStopped(near,config))return near;for(const selector of config.send){const found=[...document.querySelectorAll(selector)].find(el=>visible(el)&&!inMessage(el,config)&&!toggleStopped(el,config));if(found)return found;}return null;}
   function answers(config){for(const selector of config.answer){const found=[...document.querySelectorAll(selector)].filter(el=>visible(el)&&normalized(el.textContent));if(found.length)return found;}return [];}
   function users(config){for(const selector of config.user){const found=[...document.querySelectorAll(selector)].filter(visible);if(found.length)return found;}return [];}
   const bodyNodes=(element,config)=>!element?[]:config.body&&!element.matches('[data-role="assistant"]')?[...element.querySelectorAll(config.body)]:[element];
@@ -94,7 +100,8 @@
     const text=[...node.childNodes].map(md).join('');
     if(/^H[1-6]$/.test(tag))return '\n\n'+'#'.repeat(Number(tag[1]))+' '+text.trim()+'\n\n';
     if(tag==='CODE')return '`'+text+'`';
-    if(tag==='STRONG'||tag==='B'||config.bold&&node.matches(config.bold))return '**'+text+'**';
+    // ChatGPT nests its attribute-marked bold inside <strong> (and the reverse); one pair of ** is enough.
+    if(tag==='STRONG'||tag==='B'||config.bold&&node.matches(config.bold))return /^\*\*(?:(?!\*\*)[\s\S])+\*\*$/.test(text.trim())?text:'**'+text+'**';
     if(tag==='EM'||tag==='I'||config.italic&&node.matches(config.italic))return '*'+text+'*';
     if(tag==='LI')return '\n'+(node.parentElement?.tagName==='OL'?[...node.parentElement.children].indexOf(node)+1+'. ':'- ')+text.trim()+'\n';
     if(tag==='BLOCKQUOTE')return '\n\n'+text.trim().split('\n').map(line=>'> '+line).join('\n')+'\n\n';
@@ -131,11 +138,13 @@
       if(owns&&job.navigationOpen&&Date.now()-job.startedAt<60000&&job.config.conversation.test(location.pathname)){job.expectedUrl=cleanUrl();}
       else if(hadAnchor||job.boundConversation){emit(job,'attention',job.lastText,'网页已切换到其他对话，已停止读取，防止混入别的回答。');retire(job);return;}
     }
-    const busy=!!find(job.config.stop)||!!(job.config.busy&&find(job.config.busy));job.sawBusy ||= busy;
+    const busy=!!stopControl(job.config)||!!(job.config.busy&&find(job.config.busy));job.sawBusy ||= busy;
     if(busy&&job.lastElement&&job.lastText&&Date.now()-job.changedAt>105000){emit(job,'attention',answerMarkdown(job.lastElement,job.config),'网页仍显示正在生成，但回答已超过 105 秒没有变化。请核对原网页，写完后点“确认已完成”；不会自动重发。',{format:'markdown'});retire(job);return;}
     if(Date.now()-job.startedAt>10*60*1000){emit(job,'attention',job.lastText,'等待超过 10 分钟，已停止自动读取。可打开网页查看，再重新提取。');retire(job);return;}
     if(!owns&&!job.acknowledged){const notice=limitNotice(job.config);if(notice){emit(job,'attention',job.lastText,'已点击发送，但网页提示额度已用完（'+notice+'），提问未被接受；不会自动重发。');retire(job);return;}}
-    if(!owns){if(Date.now()-job.startedAt>45000){emit(job,'attention',job.lastText,'无法确认网页中本轮提问的位置，请打开原网页核对；不会自动重发。');retire(job);}return;}
+    // No question and no answer region at all means the site's page structure no longer matches this adapter (a redesign),
+    // which needs a different action from the user than a question that is merely hard to locate.
+    if(!owns){if(Date.now()-job.startedAt>45000){emit(job,'attention',job.lastText,!userNodes.length&&!answers(job.config).length?STRUCTURE_CHANGED:'无法确认网页中本轮提问的位置，请打开原网页核对；不会自动重发。');retire(job);}return;}
     const currentInput=find(job.config.input);
     if(!job.acknowledged&&job.dispatched&&currentInput&&!normalized(value(currentInput))&&(busy||users(job.config).length>job.baseline.userCount)){job.acknowledged=true;emit(job,'sent');}
     // Virtualized nodes can disappear between reads. Keep the partial text, but
@@ -144,7 +153,10 @@
     if(job.lastElement&&job.lastText&&!busy&&Date.now()-job.changedAt>45000&&!completionMarker(job.config,job.lastElement)&&!job.sawBusy){emit(job,'attention',answerMarkdown(job.lastElement,job.config),'已读到回答，但网页没有可靠的结束信号。请核对全文后确认完成，或重新提取。',{format:'markdown'});retire(job);return;}
     if(!job.dirty&&!force){if(job.lastElement&&job.lastText&&!busy&&Date.now()-job.changedAt>=2200&&(job.sawBusy||completionMarker(job.config,job.lastElement)))finish(job);return;}
     job.dirty=false;diagnostics.reads++;
-    const nodes=answers(job.config),candidate=nodes.at(-1);if(!candidate)return;
+    const nodes=answers(job.config),candidate=nodes.at(-1);
+    // The question went out and the site is no longer generating, yet no answer region was ever found.
+    // Absence alone does not prove a redesign (queues, long thinking, throttled tabs): say so once and keep waiting.
+    if(!candidate){if(job.acknowledged&&!busy&&!job.lastText&&!job.structureHinted&&Date.now()-job.startedAt>90000){job.structureHinted=true;emit(job,'sent','',STRUCTURE_HINT);}return;}
     // A virtual list may remount older answers and change counts/hashes. Only
     // an answer after this request's user message can belong to this request.
     if(!followsUser(candidate,userNodes.at(-1)))return;
@@ -152,7 +164,8 @@
     const isNew=nodes.length>job.baseline.count||currentHash!==job.baseline.lastHash;
     if(!isNew)return;
     if(job.config.unsupported&&find(job.config.unsupported,candidate)){emit(job,'attention',answerMarkdown(candidate,job.config)||job.lastText,'网页生成了文档卡片，文档内容尚未提取完整。请打开原网页查看，或在新一轮要求 AI 直接在聊天正文输出。',{format:'markdown'});retire(job);return;}
-    if(!normalized(raw))return;
+    // The answer region is there but the adapter's body selector finds nothing in it: a redesign, not a slow answer.
+    if(!normalized(raw)){if(!job.lastText&&!busy&&!job.structureHinted&&job.config.body&&!bodyNodes(candidate,job.config).length&&Date.now()-job.startedAt>90000){job.structureHinted=true;emit(job,'sent','',STRUCTURE_HINT);}return;}
     job.lastElement=candidate;
     if(currentHash!==job.lastHash){job.lastHash=currentHash;job.lastText=raw.trim();job.changedAt=Date.now();job.acknowledged=true;emit(job,'streaming');}
     if(!busy&&Date.now()-job.changedAt>=2200&&(job.sawBusy||completionMarker(job.config,candidate)))finish(job);
@@ -227,13 +240,14 @@
     // must count those earlier questions, or this round's question cannot be told apart from them afterwards.
     // Placeholder addresses of a chat not yet saved (豆包 /chat/local_…, ChatGPT /c/local-chatgpt:…) have no history.
     if(config.conversation.test(location.pathname)&&!/\/(chat\/local[_-]|c\/local-chatgpt)/.test(decodeURIComponent(location.pathname)))for(let i=0;i<33&&!users(config).length;i++)await sleep(300);
-    for(let i=0;i<50&&(find(config.stop)||(config.busy&&find(config.busy)));i++)await sleep(300);
+    for(let i=0;i<50&&(stopControl(config)||(config.busy&&find(config.busy)));i++)await sleep(300);
     if(config.blocked&&find(config.blocked))throw new Error('网页要求人机验证，请先在原网页完成验证。');
     if(loginRequired(config))throw new Error('该网页尚未登录。请在原网页登录后再发送；未发送本轮提问。');
     assertNoAttachments(config);assertNoLimit(config);
     // A page opened a moment ago may still be building its composer; waiting here is safe, nothing has been sent.
     let input=composerInput(config);for(let i=0;i<27&&!input;i++){await sleep(300);if(loginRequired(config))throw new Error('该网页尚未登录。请在原网页登录后再发送；未发送本轮提问。');input=composerInput(config);}
-    if(!input)throw new Error('未找到可用输入框。请先打开网页完成登录或验证。');
+    // A visible editor that none of the adapter's input selectors recognise points to a site redesign, not to login.
+    if(!input)throw new Error([...document.querySelectorAll('textarea,[contenteditable="true"]')].some(visible)?'网页上有输入框，但圆桌认不出它：当前网页结构可能已变化（网站改版）。未发送本轮提问，请反馈。':'未找到可用输入框。请先打开网页完成登录或验证。');
     let leftover=normalized(value(input));const reuse=!!leftover&&!!message.prompt&&sameText(leftover,message.prompt);
     // An earlier round's own question that never went out (failed or skipped member) may still sit in the box.
     // It is ours, not the user's draft, so clear it rather than block every later round on this site.
@@ -241,7 +255,7 @@
     // The user saw this exact text in the side panel and chose to clear it: remove only that text.
     if(leftover&&!reuse&&message.clearDraft&&sameText(leftover,message.clearDraft)){clearInput(input);leftover=normalized(value(input));if(leftover)throw Object.assign(new Error('网页输入框未能清空，请在原网页删掉后重试。'),{notSent:true});}
     if(leftover&&!reuse)throw Object.assign(new Error('该网页有尚未发送的内容。请先处理原网页草稿，再重试。'),{code:'PAGE_DRAFT',question:leftover});
-    if(find(config.stop)||(config.busy&&find(config.busy)))throw new Error('该网页仍在生成其他回答，请等待结束。');
+    if(stopControl(config)||(config.busy&&find(config.busy)))throw new Error('该网页仍在生成其他回答，请等待结束。');
     // The mode caption is informational; a site change there must never block sending.
     let mode='';try{mode=readMode(config);}catch(error){console.info('[AI圆桌lite] 模式读取失败',error.message);}
     return {baseline:snapshot(config),url:cleanUrl(),reuse,mode};
@@ -290,13 +304,13 @@
     const userNodes=users(config),latestUser=userNodes.at(-1);
     if(message.force){
       // The user saw this question and chose it (AI-Arena's manual extraction). Anchor on it, keep watching until it finishes.
-      if(!latestUser)throw new Error('网页里还没有提问，无法读取回答。');
+      if(!latestUser)throw new Error(answers(config).length?STRUCTURE_CHANGED:'网页里还没有提问，无法读取回答。');
       job.anchor={userCount:userNodes.length,textHash:hash(userText(latestUser,config)),key:userKey(latestUser,config),messageId:config.userIdAttribute?latestUser.querySelector('['+config.userIdAttribute+']')?.getAttribute(config.userIdAttribute):null};
       job.baseline=job.baseline||{count:0,lastHash:'',userCount:0,userKey:null,url:cleanUrl()};job.forced=true;
     }else if(!ownsUser(job,userNodes))throw Object.assign(new Error('网页最新提问不属于本轮（与本轮原文对不上），无法自动确认这是本轮的回答。'),{code:'NOT_OWNED',question:userText(latestUser,config).slice(0,120)});
     jobs.set(job.requestId,job);watch(job);inspect(job,true);return {status:job.status};
   }
-  function stop(message){const job=jobs.get(message.requestId);if(job&&!job.cancelled){const button=message.stopGeneration?find(job.config.stop):null;job.status='stopped';retire(job);if(available(button)){button.click();return {stopped:true,pageStopped:true};}}else if(!job){retire({requestId:message.requestId,status:'stopped',sequence:0});}return {stopped:true,pageStopped:false};}
+  function stop(message){const job=jobs.get(message.requestId);if(job&&!job.cancelled){const button=message.stopGeneration?stopControl(job.config):null;job.status='stopped';retire(job);if(available(button)){button.click();return {stopped:true,pageStopped:true};}}else if(!job){retire({requestId:message.requestId,status:'stopped',sequence:0});}return {stopped:true,pageStopped:false};}
   chrome.runtime.onMessage.addListener((message,sender,respond)=>{
     if(sender.id!==chrome.runtime.id||!message.type?.startsWith('YZ_'))return false;
     (async()=>{switch(message.type){case 'YZ_PING':return {ready:true,diagnostics};case 'YZ_PREPARE':return prepare(message);case 'YZ_PROBE':return probe(message);case 'YZ_SEND':return send(message);case 'YZ_REREAD':return reread(message);case 'YZ_STOP':return stop(message);case 'YZ_LATEST_QUESTION':{const config=globalThis.YuanzhuoAdapters[message.provider];if(!config)throw new Error('不支持该网页。');const last=users(config).at(-1);return {question:last?userText(last,config):'',url:cleanUrl()};}case 'YZ_STATUS':{const job=jobs.get(message.requestId);return {known:!!job,status:job?.status,active:!!job&&!job.cancelled,sequence:job?.sequence||0};}default:throw new Error('未知网页操作。');}})().then(result=>respond({ok:true,...result}),error=>respond({ok:false,error:error.message,code:error.code,question:error.question,

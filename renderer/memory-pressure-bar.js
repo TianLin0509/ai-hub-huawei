@@ -2,11 +2,16 @@
 // 内存紧张就地提示（R59 方案 A，2026-11-27）界面侧：
 //   - 会话栏顶部一条：整机内存紧张时出现，说清「几个会话闲着、约占多少」或「都在跑、Hub 不动它们」；
 //   - 启动中心「新建会话」页顶部同一条：新建那一刻正紧张时，多给一个「改用 Lite 开新会话」；
-//   - 按钮：一键休眠闲着的（走「释放内存」面板同一道闸门，点会话即可接着用）、打开低开销模式、稍后再说。
+//   - 按钮：一键休眠闲着的（走「释放内存」面板同一道闸门，点会话即可接着用）、打开低开销模式。
+//   - 2026-12-07：会话栏那条改成一行细条（34px、浅底细边、小字），说明放悬停提示；× 本次启动内不再出，
+//     「不再提示」持久记下（底栏内存百分比和「释放内存」面板照常可用）。
 // 状态由主进程推（memory-pressure:changed），打开启动中心时主动问一次（memory-pressure:state）。
 
 const GB = 1024 ** 3;
-const SNOOZE_MS = 30 * 60 * 1000;
+const MUTE_KEY = 'hub:memoryPressureBar:muted';
+const CLOSING_MS = 8000;
+// 会话栏细条里按钮用短名，完整说法放悬停提示。
+const SHORT_LABEL = { suspend: '休眠闲置', lowOverhead: '低开销模式' };
 const RESULT_MS = 8000;
 
 // 截断取整：和左下角「内存 X%」、任务管理器一致（core/physical-memory.js）。
@@ -35,7 +40,7 @@ function hintModel(state, { place = 'sidebar', liteAvailable = false } = {}) {
   if (state.idleCount > 0) actions.push({ id: 'suspend', label: '一键休眠闲着的', primary: true });
   if (place === 'launch' && liteAvailable) actions.push({ id: 'lite', label: '本次使用卡片模式', primary: !actions.length });
   if (!state.lowOverheadOn) actions.push({ id: 'lowOverhead', label: '打开低开销模式', primary: !actions.length });
-  if (place === 'sidebar') actions.push({ id: 'snooze', label: '稍后', quiet: true });
+  if (place === 'sidebar') actions.push({ id: 'mute', label: '不再提示', quiet: true });
   return { head, detail, actions };
 }
 
@@ -61,7 +66,7 @@ function preflightModel(advice) {
 }
 
 const STYLE = `
-.mp-bar { display: flex; flex-direction: column; gap: 6px; margin: 6px 8px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border-subtle); border-left: 3px solid var(--brand); background: var(--surface-raised); font-size: 12.5px; line-height: 1.45; font-family: "Microsoft YaHei", sans-serif; color: var(--fg-default); }
+.mp-bar { display: flex; flex-direction: column; gap: 6px; margin: 6px 8px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border-subtle); background: var(--surface-raised); font-size: 12.5px; line-height: 1.45; font-family: "Microsoft YaHei", sans-serif; color: var(--fg-default); }
 .mp-bar[hidden] { display: none; }
 .mp-bar .mp-head { font-weight: 600; }
 .mp-bar .mp-detail { color: var(--fg-muted); }
@@ -72,11 +77,21 @@ const STYLE = `
 .mp-bar button:disabled { opacity: .6; cursor: default; }
 .mp-bar.mp-launch { margin: 0 0 10px; flex-direction: row; align-items: center; flex-wrap: wrap; column-gap: 10px; }
 .mp-bar.mp-launch .mp-actions { margin-left: auto; }
-:root[data-hw-shell] .mp-bar { background: var(--hw-surface); border-color: var(--hw-line); border-left-color: var(--hw-brand); color: var(--hw-text-1); }
+.mp-bar.mp-strip { flex-direction: row; align-items: center; gap: 6px; box-sizing: border-box; min-height: 34px; margin: 4px 8px; padding: 3px 4px 3px 10px; border-radius: var(--radius-md, 8px); font-size: 12px; line-height: 1.4; white-space: nowrap; }
+.mp-bar.mp-strip::before { content: ''; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--status-warning, #e8780c); }
+.mp-bar.mp-strip .mp-head { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
+.mp-bar.mp-strip .mp-actions { flex: none; flex-wrap: nowrap; gap: 2px; }
+.mp-bar.mp-strip button { padding: 1px 8px; font-size: 12px; }
+.mp-bar.mp-strip button.mp-primary { background: transparent; color: var(--brand); }
+.mp-bar.mp-strip button.mp-x { width: 22px; height: 22px; padding: 0; border: 0; color: var(--fg-muted); font-size: 15px; line-height: 22px; }
+.mp-bar.mp-strip button.mp-x:hover, .mp-bar.mp-strip button.mp-quiet:hover { background: var(--surface-hover, rgba(0,0,0,.06)); }
+:root[data-hw-shell] .mp-bar { background: var(--hw-surface); border-color: var(--hw-line); color: var(--hw-text-1); }
 :root[data-hw-shell] .mp-bar .mp-detail, :root[data-hw-shell] .mp-bar button.mp-quiet { color: var(--hw-text-2); }
 :root[data-hw-shell] .mp-bar button { border-color: var(--hw-brand); color: var(--hw-brand); }
 :root[data-hw-shell] .mp-bar button.mp-primary { background: var(--hw-brand); color: var(--hw-text-on); }
-:root[data-hw-shell] .mp-bar button.mp-quiet { border-color: transparent; }`;
+:root[data-hw-shell] .mp-bar.mp-strip button.mp-primary { background: transparent; color: var(--hw-brand); }
+:root[data-hw-shell] .mp-bar button.mp-quiet, :root[data-hw-shell] .mp-bar.mp-strip button.mp-x { border-color: transparent; }
+:root[data-hw-shell] .mp-bar.mp-strip button.mp-x { color: var(--hw-text-2); }`;
 
 function mountMemoryPressureBar({ document: doc, window: win, ipcRenderer, escapeHtml = s => String(s), lowOverhead = null, now = Date.now } = {}) {
   if (!doc || !ipcRenderer) return null;
@@ -87,7 +102,9 @@ function mountMemoryPressureBar({ document: doc, window: win, ipcRenderer, escap
     doc.head.appendChild(style);
   }
   let state = null;
-  let snoozedUntil = 0;
+  let closedThisRun = false; // × 过：本次启动内会话栏不再出
+  let closingTimer = null;   // × 之后留 8 秒一行「本次不再显示 · 以后都不提示」，给持久关闭的机会
+  const muted = () => { try { return win?.localStorage?.getItem(MUTE_KEY) === '1'; } catch { return false; } };
   let pending = null;   // 新建前预估：等用户选择时的 { resolve }
   let busy = false;
   const results = { sidebar: '', launch: '' };
@@ -103,7 +120,7 @@ function mountMemoryPressureBar({ document: doc, window: win, ipcRenderer, escap
     if (!anchor) return null;
     el = doc.createElement('div');
     el.id = id;
-    el.className = 'mp-bar' + (place === 'launch' ? ' mp-launch' : '');
+    el.className = 'mp-bar' + (place === 'launch' ? ' mp-launch' : ' mp-strip');
     el.setAttribute('role', 'status');
     el.hidden = true;
     if (place === 'launch') anchor.insertBefore(el, anchor.firstChild);
@@ -111,6 +128,12 @@ function mountMemoryPressureBar({ document: doc, window: win, ipcRenderer, escap
     el.addEventListener('click', event => {
       const btn = event.target.closest('[data-mp-action]');
       if (btn && !btn.disabled) void act(btn.dataset.mpAction, place);
+    });
+    // 会话栏细条：焦点在条内时 ESC 等同 ×（本次启动内不再出）。启动中心那条是新建前的选择，不在这里接 ESC。
+    if (place === 'sidebar') el.addEventListener('keydown', event => {
+      if (event.key !== 'Escape' || event.isComposing || el.hidden) return;
+      event.preventDefault(); event.stopPropagation();
+      void act(closingTimer ? 'close-now' : 'close', place);  // 已在「本次不再显示」那一行时直接收起
     });
     return el;
   }
@@ -124,10 +147,29 @@ function mountMemoryPressureBar({ document: doc, window: win, ipcRenderer, escap
     const el = host(place);
     if (!el) return;
     const model = hintModel(state, { place, liteAvailable: place === 'launch' && liteAvailable() });
-    const hideSidebar = place === 'sidebar' && now() < snoozedUntil;
+    const hideSidebar = place === 'sidebar' && ((closedThisRun && !closingTimer) || muted());
     if ((!model || hideSidebar) && !results[place]) { el.hidden = true; el.innerHTML = ''; return; }
+    const closeX = place === 'sidebar' ? '<button type="button" class="mp-x" data-mp-action="close" title="关闭（本次启动不再显示）" aria-label="关闭">×</button>' : '';
+    if (place === 'sidebar' && closingTimer && !muted()) {
+      el.innerHTML = '<span class="mp-head">本次启动不再显示</span><span class="mp-actions"><button type="button" class="mp-quiet" data-mp-action="mute">以后都不提示</button>'
+        + '<button type="button" class="mp-x" data-mp-action="close-now" title="关闭" aria-label="关闭">×</button></span>';
+      el.title = '';
+      el.hidden = false;
+      return;
+    }
     if (results[place]) {
       el.innerHTML = `<span class="mp-head">${escapeHtml(results[place])}</span>`;
+      if (closeX) el.insertAdjacentHTML('beforeend', `<span class="mp-actions">${closeX}</span>`);
+      el.title = place === 'sidebar' ? results[place] : '';
+      el.hidden = false;
+      return;
+    }
+    if (place === 'sidebar') {
+      // 一行细条：标题 + 一个主按钮（短名）+ ×；说明放悬停提示里，「以后都不提示」在点 × 后给出。
+      const main = model.actions.find(a => a.primary && !a.quiet);
+      const btns = main ? `<button type="button" data-mp-action="${main.id}" class="mp-primary" title="${escapeHtml(main.label)}"${busy ? ' disabled' : ''}>${escapeHtml(SHORT_LABEL[main.id] || main.label)}</button>` : '';
+      el.innerHTML = `<span class="mp-head">${escapeHtml(model.head)}</span><span class="mp-actions">${btns}${closeX}</span>`;
+      el.title = model.head + '：' + model.detail;
       el.hidden = false;
       return;
     }
@@ -154,7 +196,14 @@ function mountMemoryPressureBar({ document: doc, window: win, ipcRenderer, escap
   }
 
   async function act(action, place) {
-    if (action === 'snooze') { snoozedUntil = now() + SNOOZE_MS; paintAll(); return; }
+    const endClosing = () => { clearTimeout(closingTimer); closingTimer = null; paintAll(); };
+    if (action === 'close') {
+      closedThisRun = true; results.sidebar = '';
+      clearTimeout(closingTimer); closingTimer = setTimeout(endClosing, CLOSING_MS);
+      paintAll(); return;
+    }
+    if (action === 'close-now') { endClosing(); return; }
+    if (action === 'mute') { try { win?.localStorage?.setItem(MUTE_KEY, '1'); } catch { /* 存不了就只关本次 */ } closedThisRun = true; endClosing(); return; }
     if (action === 'lite') {
       win?.WorkspaceController?.useCodeagentCardOnce?.();
       win?.setTimeout?.(paintAll, 0);
@@ -265,4 +314,4 @@ function mountMemoryPressureBar({ document: doc, window: win, ipcRenderer, escap
 }
 
 module.exports = {
-  preflightModel, mountMemoryPressureBar, hintModel, resultText, SNOOZE_MS };
+  preflightModel, mountMemoryPressureBar, hintModel, resultText, MUTE_KEY };

@@ -724,10 +724,11 @@ function buildCodeAgentPtyLaunch(id, kind, opts, cwd, env, config, auth = null, 
     throw Object.assign(new Error('当前 CodeAgent 未保留截断分支的恢复参数，未启动会话'), { code: 'CODEAGENT_PREFIX_RESUME_UNSUPPORTED' });
   }
   const bridge = codeAgentReadOnly(opts);
+  const visitorRo = require('./teammates/visitor-guard').visitorReadonly(opts);
   // 公司助理例外（2026-10-18）：它的额外配置里只有 Hub 给它的会话工具（core/company-assistant/hub-tools.js），要带上。
   const extraOnly = bridge && opts.purpose === 'company-assistant';
-  const mcp = buildClaudeMeetingMcpArgs({ cwd, hubDataDir, mcpConfigFile: bridge && !extraOnly ? undefined : opts.mcpConfigFile,
-    mcpProfile: bridge ? 'none' : (opts.mcpProfile || 'full') });
+  const mcp = buildClaudeMeetingMcpArgs({ cwd, hubDataDir, mcpConfigFile: (bridge || visitorRo) && !extraOnly ? undefined : opts.mcpConfigFile,
+    mcpProfile: (bridge || visitorRo) ? 'none' : (opts.mcpProfile || 'full') });
   const args = ['--disable-update', '--skip-safe-check'];
   if (bridge) args.push('--setting-sources', 'user');
   const pinOptions = { dataDir: hubDataDir, configDir: config.configDir, command: config.command, pool };
@@ -780,7 +781,6 @@ function buildCodeAgentPtyLaunch(id, kind, opts, cwd, env, config, auth = null, 
   }
   if (EFFORTS.includes(opts.effort)) args.push('--effort', opts.effort);
   // 队友来访会话只读档（规格修订 5）：第二层用 CLI 自带的计划模式（不能写文件、不能执行命令），不读分身或主页的权限档。
-  const visitorRo = require('./teammates/visitor-guard').visitorReadonly(opts);
   const permissionMode = visitorRo ? require('./teammates/visitor-guard').READONLY_PERMISSION
     : require('./permission-modes').normalize('codeagent', opts.permissionMode) || 'bypassPermissions';
   args.push('--permission-mode', permissionMode);
@@ -794,7 +794,7 @@ function buildCodeAgentPtyLaunch(id, kind, opts, cwd, env, config, auth = null, 
   const mcpPaths = singleCodeAgentMcpConfig(id, [...(mcp.configPaths || []), ...(memberMcp && memberMcp.file ? [memberMcp.file] : [])], hubDataDir);
   if (mcpPaths.length) args.push('--mcp-config', ...mcpPaths);
   if (mcp.profile !== 'full') args.push('--strict-mcp-config');
-  syncCodeAgentProjectMcp(cwd, opts.purpose === 'company-assistant' ? mcpPaths[0] : bridge && !extraOnly ? null : opts.mcpConfigFile, hubDataDir);
+  syncCodeAgentProjectMcp(cwd, opts.purpose === 'company-assistant' ? mcpPaths[0] : (bridge || visitorRo) && !extraOnly ? null : opts.mcpConfigFile, hubDataDir);
   const launchAddDirs = opts.purpose === 'teammate-visitor' ? claudeNativeAddDirs(opts.addDirs, { hubDirs: false })
     : claudeNativeAddDirs(bridgeSettings ? [...claudeNativeAddDirs(opts.addDirs, { hubDirs: opts.purpose !== 'teammate-visitor' }), ...(bridgeSettings.codeRoots || [])] : opts.addDirs);
   for (const dir of launchAddDirs) args.push('--add-dir', dir);

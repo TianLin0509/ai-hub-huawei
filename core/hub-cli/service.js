@@ -377,9 +377,11 @@ function createHubCliService({ dataDir, deps = {}, getConfig = () => ({}), now =
       case 'mates': caller(sid); return mates().directory();
       case 'mate-ask': case 'mate-tell': {
         const me = caller(sid);
-        const text = String(args.text || '').trim();
+        const rawText = String(args.text || '');
+        const text = rawText.trim();
         if (!text || text.length > TEXT_MAX) throw Error(`内容为空或超过 ${TEXT_MAX} 字`);
-        return once(args.operationKey, () => mates().send({ fromSessionId: sid, fromTitle: me.title, to: args.to, avatar: args.avatar || '', text, type: action === 'mate-tell' ? 'tell' : 'ask' }), sid, action);
+        const r = await once(args.operationKey, () => mates().send({ fromSessionId: sid, fromTitle: me.title, to: args.to, avatar: args.avatar || '', text, type: action === 'mate-tell' ? 'tell' : 'ask' }), sid, action);
+        return r && typeof r === 'object' ? { ...r, receivedChars: rawText.length } : r;
       }
       case 'mate-status': caller(sid); return mates().status({ fromSessionId: sid, mid: args.mid || '' });
       default: throw Error('未知动作；可用：sessions / accounts / models / session-new / session-send / session-read / mates / mate-ask / mate-tell / mate-status');

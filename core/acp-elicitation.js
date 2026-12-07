@@ -45,4 +45,32 @@ function validateElicitation(result, schema) {
   }
   return { action:'accept', content };
 }
-module.exports = { validateElicitation };
+// 逐项表单（renderer/elicitation-form.js）只画得出、也只校验得了这些字段：字符串 / 数字 / 布尔（可带候选），
+// 以及候选项固定的多选数组。嵌套对象、没有候选的数组等返回 false，界面退回 JSON 文本框（2026-12-07 复审）。
+// 与 renderer/elicitation-form.js 的 buildElicitationFields 严格对齐（2026-12-07 第 2 轮复审）：
+// 表单只认单选的 oneOf / enum、多选的 items.anyOf / items.enum，而且每个选项都要带 const；
+// spec.anyOf、items.oneOf、可空联合（type 是数组）、空选项、不带 const 的分支一律画不出或校验不过，退回 JSON 文本框。
+const SCALAR = ['string', 'integer', 'number', 'boolean'];
+const constList = list => Array.isArray(list) && list.length > 0 && list.every(item => item && typeof item === 'object' && Object.hasOwn(item, 'const'));
+const enumList = list => Array.isArray(list) && list.length > 0;
+function supportedField(spec) {
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return false;
+  if (spec.anyOf !== undefined) return false;
+  if (spec.type === 'array') {
+    if (spec.oneOf !== undefined || spec.enum !== undefined) return false;
+    const items = spec.items || {};
+    if (items.oneOf !== undefined) return false;
+    if (items.anyOf !== undefined) return constList(items.anyOf);
+    return enumList(items.enum);
+  }
+  if (spec.type !== undefined && !SCALAR.includes(spec.type)) return false;
+  if (spec.oneOf !== undefined) return constList(spec.oneOf);
+  if (spec.enum !== undefined) return enumList(spec.enum);
+  return SCALAR.includes(spec.type);
+}
+function isFormSchema(schema) {
+  if (!schema || schema.type !== 'object') return false;
+  const fields = Object.values(schema.properties || {});
+  return fields.length > 0 && fields.every(supportedField);
+}
+module.exports = { validateElicitation, isFormSchema };

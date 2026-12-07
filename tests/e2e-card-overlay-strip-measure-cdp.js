@@ -34,16 +34,16 @@ const BAR = `document.querySelector('#terminal-panel > .floating-input-bar')`;
     await c.eval(`selectSession(${j(created.id)})`); await _waitMs(2500);
     await c.eval(`applyViewMode('card')`); await _waitMs(1500);
     const base = await c.eval(FI), m0 = await c.eval(`measureFloatingBarVisualHeight(${BAR})`);
-    // 1 唤醒状态行（真实类名与样式）挂在输入栏里
-    await c.eval(`(()=>{const el=document.createElement('div');el.className='wake-status-strip';el.id='t-wake';el.innerHTML='<span class="wake-status-dot"></span><span class="wake-status-text">正在唤醒 · 启动 CodeAgent · 已用 3 秒</span>';${BAR}.prepend(el);return 1;})()`);
+    // 1 唤醒进度写在输入框状态行（2026-12-07 起不再另浮唤醒条）：唤醒中卡片层底边不动
+    await c.eval(`(()=>{wakeSurface.begin(${j(created.id)},'starting');return 1;})()`);
     await _waitMs(600);
     const m1 = await c.eval(`measureFloatingBarVisualHeight(${BAR})`), fiWake = await c.eval(FI);
-    check('wake-strip-not-counted', m1 === m0 && fiWake === base, { m0, m1, base, fiWake });
+    check('wake-line-not-counted', m1 === m0 && fiWake === base && !(await c.eval(`!!document.querySelector('.wake-status-strip')`)), { m0, m1, base, fiWake });
     await shot('waking');
-    // 2 唤醒完成：状态行收掉，--fi-bar-h 回到原值
-    await c.eval(`document.getElementById('t-wake').remove()`); await _waitMs(600);
+    // 2 唤醒完成：状态行恢复原内容，--fi-bar-h 仍是原值
+    await c.eval(`(()=>{wakeSurface.clear(${j(created.id)});return 1;})()`); await _waitMs(600);
     const fiDone = await c.eval(FI);
-    check('wake-strip-removed-restores', fiDone === base, { base, fiDone });
+    check('wake-line-cleared-restores', fiDone === base, { base, fiDone });
     await shot('woken');
     // 3 重发条照旧计入：显示时变高，收起后恢复
     await c.eval(`${BAR}._resendStrip.show({text:'测试原文',reason:'测试原因'})`); await _waitMs(600);

@@ -46,7 +46,10 @@ function fakeDom() {
     matches(selectors) {
       return selectors.split(',').some(selector => {
         const parts = selector.trim().split(/\s*>\s*/);
-        const simple = parts.pop();
+        let simple = parts.pop();
+        // 只认一种伪类 `x:not(.cls)`（决策卡的「收起」不在跳过名单里，2026-12-07）；其余伪类按不匹配算。
+        const not = simple && simple.match(/^(.*):not\(\.([\w-]+)\)$/);
+        if (not) { if ((this.attrs.class || '').split(' ').includes(not[2])) return false; simple = not[1]; }
         if (!simple || simple.includes(':')) return false;
         let matches;
         if (simple.startsWith('.')) matches = (this.attrs.class || '').split(' ').includes(simple.slice(1));
@@ -100,7 +103,8 @@ function fakeDom() {
   };
 }
 
-const translations = { '启动中心': 'Launch Center', '准备恢复': 'Preparing to restore' };
+const translations = { '启动中心': 'Launch Center', '准备恢复': 'Preparing to restore', '收起': 'Collapse',
+  '先收起成一行，稍后再处理（不替你作答，已填的内容保留）': 'Fold into one line for now (nothing is answered for you; what you typed is kept)' };
 const i18n = { translate: value => translations[value] || value };
 
 test('会议室地域：英文翻译可见文字及 placeholder/title/aria-label，切回中文还原', () => {
@@ -186,8 +190,13 @@ test('DOM：只排除原生问题、选项、会话标题，操作按钮与输�
   const actions = form.append(dom.el('div', { class: 'codex-native-actions' }));
   const actionText = actions.append(dom.el('button')).append(dom.text('启动中心'));
   const composer = dom.document.body.append(dom.el('textarea', { placeholder: '启动中心' }));
+  // 决策卡右上角的「收起」是界面按钮，不是 AI 给的候选：英文下文字和悬停提示都翻（2026-12-07 第 3 轮复核）。
+  const fold = form.append(dom.el('button', { class: 'native-card-fold', title: '先收起成一行，稍后再处理（不替你作答，已填的内容保留）' }));
+  const foldText = fold.append(dom.text('收起'));
   const translator = createDomTranslator({ document: dom.document, i18n });
   translator.start();
+  assert.equal(foldText.nodeValue, 'Collapse');
+  assert.doesNotMatch(fold.getAttribute('title'), /[㐀-鿿]/);
   for (const text of protectedText) assert.equal(text.nodeValue, '启动中心');
   assert.equal(option.getAttribute('title'), '启动中心');
   assert.equal(input.getAttribute('aria-label'), '启动中心');

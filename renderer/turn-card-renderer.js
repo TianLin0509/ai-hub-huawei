@@ -662,11 +662,15 @@ function renderTurnSpeed(turn) {
 // === Spec 1 v0.9.0 · turn 卡片渲染 ===
 function renderCardActions(turn, context = {}) {
   const user = turn.role === 'user', activity = turn.phase === 'activity';
+  const webHandoff = options.enableWebHandoff && !user && !activity
+    ? '<button type="button" class="ta-btn ta-web-handoff" data-action="to-web-chat" title="拼装问答纯文字并做基础密钥/工号替换后复制（代码和姓名不会脱敏，粘贴前请自行检查）">去网页深聊 ↗</button>'
+    : '';
   const copy = activity ? '' : '<button class="ta-btn" data-action="copy" title="复制" aria-label="复制这条消息">复制</button>'
     // 2026-11-28：复制旁的下拉给「复制为图片」，把整张卡片按界面样式复制成图片。
     + '<details class="card-actions-menu card-copy-menu"><summary class="card-actions-more card-copy-caret" title="更多复制方式" aria-label="更多复制方式">▾</summary>'
     + '<div class="card-actions-popover card-copy-popover"><button class="ta-btn" data-action="copy-image" title="把这张卡片按界面样式复制成图片">复制为图片</button></div></details>'
-    + '<button class="ta-btn ta-quote" data-action="quote" title="引用到输入框：发送时带上来源，让 AI 知道你说的是哪一段" aria-label="引用这条消息">引用</button>';
+    + '<button class="ta-btn ta-quote" data-action="quote" title="引用到输入框：发送时带上来源，让 AI 知道你说的是哪一段" aria-label="引用这条消息">引用</button>'
+    + webHandoff;
   const multi = '<button class="ta-btn ta-multi" data-action="multi-select">多选</button>';
   let fork = '';
   if (context.mainCard && !options.root) {
@@ -747,9 +751,16 @@ function renderTurnCardContent(turn, context = {}) {
   // inherited = 从父会话补进来的「分支前」对话（见 core/branch-transcript-inheritance.js）。
   const teamFold = isUser ? require('./team-notice-identity').teamNoticeSummary(turn.text) : null;
   const teamSender = isUser ? require('./team-notice-identity').teamNoticeSender(turn.text) : null;
+  // 别的会话经 hub 发来的消息、hub 回报（2026-12-07）：和团队消息一样折成一行「来自 X：第一句」，写给 AI 的回复说明只留在二级折叠的原文里。
+  const peerFold = isUser && !teamFold ? require('./queued-prompt-summary').peerCardFold(turn.text) : null;
+  const noticeFold = teamFold || (peerFold ? { kind: peerFold.kind, summary: `来自 ${peerFold.from}：${peerFold.summary || '（空消息）'}` } : null);
+  // 摘要行里发送方和首句是用户原话：包进 data-i18n-skip，英文模式只翻「来自」这一格（2026-12-07 复审）。
+  const noticeLineHtml = peerFold
+    ? `${escapeHtml('来自')} <span data-i18n-skip>${escapeHtml(peerFold.from)}</span>：${peerFold.summary ? `<span data-i18n-skip>${escapeHtml(peerFold.summary)}</span>` : escapeHtml('（空消息）')}`
+    : escapeHtml(noticeFold?.summary || '');
   const noUpdate = !isUser && require('../core/team-silent-reply').isNoUpdateReply(turn.text);
-  const cls = (isUser ? 'turn-card user' : 'turn-card assistant') + (turn.inherited ? ' inherited' : '') + (teamFold ? ' team-notice' : '') + (noUpdate ? ' no-update' : '');
-  const who = teamSender ? teamSender.label : teamFold?.kind === 'kickoff' ? '负责人' : isUser ? '用户' : (turn.model || (turn.source==='antigravity-cli' ? 'Antigravity' : turn.source==='acp' ? require('../core/ai-kinds').getKindLabel(turn.kind) : turn.kind) || 'Claude');
+  const cls = (isUser ? 'turn-card user' : 'turn-card assistant') + (turn.inherited ? ' inherited' : '') + (noticeFold ? ' team-notice' : '') + (noUpdate ? ' no-update' : '');
+  const who = peerFold ? peerFold.from : teamSender ? teamSender.label : teamFold?.kind === 'kickoff' ? '负责人' : isUser ? '用户' : (turn.model || (turn.source==='antigravity-cli' ? 'Antigravity' : turn.source==='acp' ? require('../core/ai-kinds').getKindLabel(turn.kind) : turn.kind) || 'Claude');
   const ts = turn.ts ? formatAbsoluteTime(turn.ts) : '';
   // 回答旁的 Agent 标识（2026-11-19 J 席）：名字写的是模型，这里补「哪个程序在答」；名字里已经写了就不重复。
   const agentLabel = !isUser && !turn.assistantIdentity ? require('../core/ai-kinds').getAgentLabel(turn.agentKind || turn.kind) : '';
@@ -759,8 +770,8 @@ function renderTurnCardContent(turn, context = {}) {
   // 头像分支
   let avatarHtml;
   if (isUser) {
-    const src = (teamSender && !teamSender.onlyHub) || teamFold?.kind === 'kickoff' ? chatAvatarSrc('codeagent') : USER_AVATAR_SRC;
-    avatarHtml = teamFold
+    const src = (teamSender && !teamSender.onlyHub) || teamFold?.kind === 'kickoff' || peerFold?.kind === 'peer' ? chatAvatarSrc('codeagent') : USER_AVATAR_SRC;
+    avatarHtml = noticeFold
       ? `<span class="turn-avatar av-logo av-team-sender" title="${escapeHtml(who)}"><img src="${src}" alt="${escapeHtml(who)}"></span>`
       : `<span class="turn-avatar av-logo av-user"><img src="${USER_AVATAR_SRC}" alt="用户 · AI Hub"></span>`;
   } else {
@@ -801,8 +812,11 @@ function renderTurnCardContent(turn, context = {}) {
       {collapseLong:turn.source==='antigravity-cli',escapeHtml,renderMarkdown:renderMarkdownPreservingLocalPaths}))
       || require('./conversation-message-view').renderMessageBody(turn.assistantContext?.userText ?? turn.text,
       {isUser,collapseLong:turn.source==='antigravity-cli',escapeHtml,renderMarkdown:renderMarkdownPreservingLocalPaths}));
-  const foldedBody = teamFold
-    ? `<details class="team-notice-fold"><summary class="team-notice-line" title="点击展开完整消息">${escapeHtml(teamFold.summary)}</summary><div class="team-notice-full">${body}</div></details>`
+  const peerBody = peerFold ? require('./conversation-message-view').renderMessageBody(peerFold.body,
+      {isUser,collapseLong:false,escapeHtml,renderMarkdown:renderMarkdownPreservingLocalPaths})
+      + `<details class="peer-notice-raw" data-copy-exclude><summary>原文</summary><pre data-i18n-skip>${escapeHtml(turn.text)}</pre></details>` : '';
+  const foldedBody = noticeFold
+    ? `<details class="team-notice-fold"><summary class="team-notice-line" title="点击展开完整消息">${noticeLineHtml}</summary><div class="team-notice-full">${peerFold ? peerBody : body}</div></details>`
     : body;
   const attachments = isUser ? renderImageAttachments(turn.attachments, { escapeHtml, cwd: turn.attachmentCwd }) : '';
   const assistantContext = isUser && turn.assistantContext
@@ -829,12 +843,8 @@ function renderTurnCardContent(turn, context = {}) {
   let thinkingHtml = '';
   if (!isUser && typeof turn.thinking === 'string' && turn.thinking.length > 0) {
     const thinkingBody = renderMarkdownPreservingLocalPaths(turn.thinking);
-    // Long thinking (>5KB): summary shows first-200-char preview (HTML-escaped, newlines→space)
-    let summaryLabel = '💭 思考过程';
-    if (turn.thinking.length > 5120) {
-      const previewRaw = turn.thinking.slice(0, 200).replace(/\s+/g, ' ').trim();
-      summaryLabel = `💭 思考过程 (前 200 字符: <span class="turn-thinking-preview">${escapeHtml(previewRaw)}</span>…)`; // 预览是思考原文，英文模式不翻
-    }
+    // 2026-12-07：标题只写「思考过程」加灰字字数，不再把前 200 字符原文塞进标题。
+    const summaryLabel = `思考过程<span class="turn-thinking-count">${escapeHtml(turn.thinking.length.toLocaleString('zh-CN'))} 字</span>`;
     thinkingHtml = `<details class="turn-thinking">
         <summary class="turn-thinking-summary">${summaryLabel}</summary>
         <div class="turn-thinking-body">${thinkingBody}</div>
@@ -861,11 +871,11 @@ function renderTurnCardContent(turn, context = {}) {
   // 结束后的统计行（renderer/turn-live-status.js renderFootMeta）：卡片头画了「工具 N 条」明细时，底部给可点的「▸ 工具 N 条」，点了展开那份明细。
   const footHtml = live ? liveView.renderFootMeta(live, escapeHtml, { toolCount: processHtml && toolHtml ? processCount : 0, failures: processFailures, time: ts }) : '';
 
-  return `<div class="${cls}"${isSimple ? ' data-chat-style="message"' : ''}${isUser && turn.promptReceipt ? ` data-submission-id="${escapeHtml(turn.clientSubmissionId)}" data-receipt-authoritative="${turn.receiptAuthoritative === true}" data-delivery-status="${escapeHtml(turn.deliveryStatus || '')}"` : ''} data-turn-id="${escapeHtml(turn.id || '')}" data-response-id="${escapeHtml(turn.logicalTurnId || '')}" data-response-agent="${escapeHtml(turn.kind || '')}" data-phase="${escapeHtml(turn.phase || 'message')}"${teamFold ? ` data-notice-kind="${escapeHtml(teamFold.kind)}" data-notice-from="${escapeHtml(who)}" data-notice-line="${escapeHtml(teamFold.summary)}"` : ''} data-presentation-source="${escapeHtml(presentation.source || 'deterministic')}"${turn.inherited ? ' data-inherited="1"' : ''}>
+  return `<div class="${cls}"${isSimple ? ' data-chat-style="message"' : ''}${isUser && turn.promptReceipt ? ` data-submission-id="${escapeHtml(turn.clientSubmissionId)}" data-receipt-authoritative="${turn.receiptAuthoritative === true}" data-delivery-status="${escapeHtml(turn.deliveryStatus || '')}"` : ''} data-turn-id="${escapeHtml(turn.id || '')}" data-response-id="${escapeHtml(turn.logicalTurnId || '')}" data-response-agent="${escapeHtml(turn.kind || '')}" data-phase="${escapeHtml(turn.phase || 'message')}"${noticeFold ? ` data-notice-kind="${escapeHtml(noticeFold.kind)}" data-notice-from="${escapeHtml(who)}" data-notice-line="${escapeHtml(noticeFold.summary)}"` : ''} data-presentation-source="${escapeHtml(presentation.source || 'deterministic')}"${turn.inherited ? ' data-inherited="1"' : ''}>
     ${avatarHtml}
     <div class="turn-content">
       <div class="turn-head">
-        <span class="turn-who">${escapeHtml(who)}</span>${agentBadge}
+        <span class="turn-who">${escapeHtml(peerFold ? (peerFold.kind === 'hub' ? 'Hub 回报' : '会话消息') : who)}</span>${agentBadge}
         ${!isUser && turn.phase ? `<span class="conversation-phase">${turn.phase === 'final_answer' ? '结果' : turn.phase === 'commentary' ? '进展' : turn.phase === 'activity' ? '活动记录' : '消息'}</span>` : ''}
         ${!isUser && !isSimple ? require('./conversation-header-activity').renderHeaderActivity('', '', true) : ''}
         ${turn.inherited ? '<span class="turn-branch-chip" title="分支前的对话，继承自父会话">分支前</span>' : ''}${nativeChip}${isUser && turn.steer ? '<span class="turn-branch-chip turn-steer-chip" title="这条消息是在执行中插话，DSH 在当前步骤结束后收到">插话</span>' : ''}${isUser && turn.phoneOrigin ? '<span class="turn-branch-chip turn-phone-chip" title="这句话是从手机 App 发给会话的">手机</span>' : ''}

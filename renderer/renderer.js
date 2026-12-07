@@ -335,7 +335,11 @@ const wakeSurface = require('./wake-surface').createWakeSurface({
   getSession: id => sessions.get(id),
   getActiveSessionId: () => activeSessionId,
   onRetry: id => { if (sessions.get(id)?.status === 'dormant') void wakeDormantChecked(id); else wakeSurface.clear(id); },
+  // 唤醒进度写在输入框状态行（paintComposer 读 wakeSurface.lineFor），状态一变就重画（按帧合并）。
+  onChange: () => scheduleFloatingBarState(),
 });
+// /compact 进行中的会话（sessionId → 开始时间）：进度只写在状态行「正在压缩上下文 · 已用 N 秒」，不另弹浮层。
+const compactingSessions = new Map();
 const CODEX_BOTTOM_LOCK_EPSILON = 24;
 const CODEX_SCROLL_INTENT_MS = 1500;
 const CODEX_PROGRAMMATIC_SCROLL_SUPPRESS_MS = 120;
@@ -1035,6 +1039,7 @@ function preserveAndClearTerminalPanel() {
   terminalPanelEl.style.setProperty('--fi-bar-h', '0px');
   terminalPanelEl.style.setProperty('--term-header-h', '0px');
   preserved.forEach(el => terminalPanelEl.appendChild(el));
+  syncHubInputLift();
 }
 const btnNew = document.getElementById('btn-new');
 const menuEl = document.getElementById('new-session-menu');
@@ -2736,6 +2741,7 @@ function paintAppToolbarForSession(sessionId, session, cached) {
   }
   paintCrumbModelRoute(session);
   paintCrumbBridge(sessionId);
+  paintCrumbTeammateVisitor(session);
 
   // 「问一下」「后台」「文件夹」挪到输入框下方工具行（dockSessionControls）。动作区留给其他模块按需挂按钮。
   const headerActions = toolbarActionsEl;
@@ -2890,6 +2896,52 @@ document.addEventListener('bridge-threads-updated', () => {
   if (id && toolbarCrumbEl.dataset.signature.startsWith('session:')) paintCrumbBridge(id);
 });
 
+function paintCrumbTeammateVisitor(session) {
+  if (!toolbarCrumbEl || !session) return;
+  let chip = toolbarCrumbEl.querySelector('.crumb-visitor');
+  let stop = toolbarCrumbEl.querySelector('.crumb-visitor-stop');
+  if (session.purpose !== 'teammate-visitor') { chip?.remove(); stop?.remove(); return; }
+  const isFull = session.visitorAccess === 'full';
+  if (!chip) {
+    chip = document.createElement('span');
+    chip.className = 'crumb-visitor';
+    toolbarCrumbEl.appendChild(chip);
+  }
+  chip.classList.toggle('full', isFull);
+  chip.textContent = isFull ? '队友来访 · 全开' : '队友来访 · 只读';
+  chip.title = isFull
+    ? '这是队友来访会话（全开权限：可读写文件与执行命令），不能使用 hub 命令'
+    : '这是队友来访会话（只读权限：仅可读分身目录内文件），不能使用 hub 命令';
+  if (session.status !== 'dormant' && session.status !== 'exited') {
+    if (!stop) {
+      stop = document.createElement('button');
+      stop.type = 'button';
+      stop.className = 'crumb-visitor-stop';
+      stop.textContent = '停止来访';
+      stop.title = '立即停止这个来访会话并撤销本轮答复';
+      stop.addEventListener('click', async e => {
+        e.stopPropagation();
+        const targetId = stop.dataset.sessionId;
+        if (!targetId) return;
+        stop.disabled = true;
+        try {
+          const r = await ipcRenderer.invoke('teammates:stop-visitor', { sessionId: targetId });
+          if (r && r.ok === false) showToast('停止来访失败：' + (r.error || '原因未知'), 'error');
+          else showToast('已停止队友来访会话', 'info');
+        } catch (err) {
+          showToast('停止来访失败：' + (err && err.message ? err.message : '原因未知'), 'error');
+        } finally {
+          stop.disabled = false;
+        }
+      });
+      toolbarCrumbEl.appendChild(stop);
+    }
+    stop.dataset.sessionId = session.id;
+  } else {
+    stop?.remove();
+  }
+}
+
 function currentAppToolbarView() {
   for (const [id, label] of [['web-session-panel', 'AI 网页'], ['web-roundtable-panel', '网页圆桌'], ['team-page', '团队'], ['avatar-page', '分身'], ['weclaw-page', '员工助手'], ['skill-plaza-page', '技能广场'], ['welink-blackboard-page', 'WeLink'], ['cloud-page', '云端'], ['assistant-page', '助理'], ['wireless-page', '无线'], ['account-page', '账号'], ['hub-workspace', '资源与回顾'], ['memo-panel', '速记']]) {
     if (panelIsVisible(document.getElementById(id))) return label;
@@ -2907,7 +2959,8 @@ function refreshAppToolbar() {
   sessionSplit?.sync();
   const viewLabel = currentAppToolbarView();
   if (viewLabel) { paintAppToolbarForView(viewLabel); return; }
-  const focusedId = sessionSplit?.focusedId() || activeSessionId;
+  const rawFocusedId = sessionSplit?.focusedId() || activeSessionId;
+  const focusedId = (typeof rawFocusedId === 'string' && (rawFocusedId.startsWith('web:') || rawFocusedId.startsWith('wrt:'))) ? activeSessionId : rawFocusedId;
   const session = focusedId ? sessions.get(focusedId) : null;
   const cached = focusedId ? terminalCache.get(focusedId) : null;
   // 会话还没建好终端时不硬画一个半成品头部，按主页处理，等 showTerminal 补上。
@@ -3534,6 +3587,7 @@ const turnCardRenderer = createTurnCardRenderer({
   updateStreamingIndicator: (sessionId) => _updateStreamingIndicator(sessionId),
   renderMathInElement: window.renderMathInElement,
   notify: (message, level) => showPreviewNotice(message, level),
+  enableWebHandoff: true,
 });
 // 卡片报错提示的「重启会话并重发」先给看要重发的正文（renderer/turn-error-help.js），和「重新生成…」同一个确认框。
 window.__hubConfirmCardResend = options => turnCardRenderer.confirmCardResend(options);
@@ -3560,6 +3614,7 @@ const cardMultiSelectController = createCardMultiSelectController({
   getActiveSessionId: () => activeSessionId,
   getTurnById: (turnId) => window._sessionTurns && window._sessionTurns.get(turnId),
   extractVisibleCardText: copyableCardText,
+  onWebHandoff: entries => executeWebChatHandoff({ entries }),
 });
 // init 失败（index.html 漂移、操作条节点没了）必须出声：否则圆圈画得出来、
 // 点了没反应，用户只会觉得"卡了"。
@@ -4710,6 +4765,36 @@ document.addEventListener('click', async (e) => {
     return;
   }
 
+  if (action === 'to-web-chat') {
+    if (btn.disabled) return;
+    const orig = btn.textContent;
+    btn.disabled = true;
+    try {
+      const assistantText = (typeof turn.text === 'string' && turn.text.trim())
+        ? turn.text
+        : copyableCardText(card.querySelector('.turn-body'));
+      let userText = turn.assistantContext?.userText || '';
+      if (!userText && turn.role !== 'user') {
+        const owner = getCardSessionId(card);
+        const cards = [...card.closest('.msg-overlay').querySelectorAll('.turn-card')]
+          .filter(item => getCardSessionId(item) === owner);
+        const myIdx = cards.indexOf(card);
+        for (let i = myIdx - 1; i >= 0; i--) {
+          if (cards[i].classList.contains('user')) {
+            const uTurn = getTurnFromCard(cards[i]);
+            userText = (uTurn && (uTurn.assistantContext?.userText ?? uTurn.text)) || copyableCardText(cards[i].querySelector('.turn-body'));
+            break;
+          }
+        }
+      }
+      const res = await executeWebChatHandoff({ userText, assistantText });
+      btn.textContent = res.ok ? '✓ 已复制' : '复制失败';
+    } finally {
+      setTimeout(() => { btn.textContent = orig; btn.disabled = false; }, 1600);
+    }
+    return;
+  }
+
   if (action === 'copy') {
     // 复制用户实际看到的回答正文，不复制 markdown 围栏、toolCalls 原始块，
     // 也不把 hover 出来的 Copy/Bash/展开按钮混进剪贴板。
@@ -5518,16 +5603,19 @@ document.addEventListener('click', (e) => {
 
 // 卡片层要按 header / 输入栏的**实测**高度让位，不能写死常量。
 // 详见 styles/card-view.css 里 .msg-overlay 的注释。
-const FLOATING_BAR_OVERLAY_STRIPS = ['wake-status-strip'];
+// 输入栏自己的子元素，加上挂在内容栈里、绝对定位浮在输入栏上方的提示带（Claude 操作区、终端「等你操作」）：
+// 都算进输入栏占位，对话区和右侧问题目录才会让开，不被提示带盖住最后几行（2026-12-07）。
+function floatingBarChromeParts(bar) {
+  return [...bar.children, ...bar.querySelectorAll(':scope > .fi-content-stack > .codex-native-controls')];
+}
+
 function measureFloatingBarVisualHeight(bar) {
   if (!bar) return 0;
   const barRect = bar.getBoundingClientRect();
   let top = barRect.top;
   let bottom = barRect.bottom;
-  for (const child of bar.children) {
-    // 唤醒状态行设计成浮在卡片底部留白里、不让卡片层让位（renderer/wake-surface.js）：算进来的话它收起时不会触发重量，
-    // 卡片层底边停在高处，露出后面终端的黑底（2026-12-04 黑条）。重发条照旧计入，收起时靠下面的子元素增删补量。
-    if (FLOATING_BAR_OVERLAY_STRIPS.some(cls => child.classList?.contains(cls))) continue;
+  for (const child of floatingBarChromeParts(bar)) {
+    // 唤醒进度已写进输入框状态行（2026-12-07 起不再另浮唤醒条），这里不再有要跳过的浮层；重发条照旧计入。
     if (getComputedStyle(child).display === 'none') continue;
     const rect = child.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) continue;
@@ -5710,6 +5798,38 @@ function reportFloatingSendFailure(sessionId, inputBox, text, reason, submission
   inputBox?.closest?.('.floating-input-bar')?._resendStrip?.show({ text, reason, uncertain: true, submissionId });
 }
 
+// 右下角小提示 / 重启细条抬到输入栏上方（ui-polish.css 的 --hub-input-lift，2026-12-07 复审）：
+// - 只看当前屏上看得见的输入栏；没有（会话关了、只读会话、输入栏拆掉）就落回页脚上方的默认位置，不停在旧值；
+// - 输入栏折叠时高度是 0，按仍看得见的部分（提示带、展开按钮）算；
+// - 抬高有上限：至少给提示留 200px，不顶出窗口上沿。
+const HUB_LIFT_DEFAULT = 'calc(var(--hub-footer-height, 36px) + 10px)';
+function syncHubInputLift() {
+  if (typeof document === 'undefined' || typeof window === 'undefined') return;
+  const root = document.documentElement;
+  const shown = el => { if (!el || !el.getClientRects?.().length) return false; const st = getComputedStyle(el); return st.display !== 'none' && st.visibility !== 'hidden'; };
+  // 提示固定在窗口右下角：分屏时只看横向落在右下角区域（右边缘在最右 440px 内）的输入栏，取它们最高的顶边（第 2 轮复审）。
+  const bars = [...document.querySelectorAll('.floating-input-bar.visible')].filter(b => {
+    if (!shown(b)) return false;
+    const r = b.getBoundingClientRect();
+    return r.width > 0 && r.right >= window.innerWidth - 440;
+  });
+  let top = Infinity;
+  for (const bar of bars) {
+    const rect = bar.getBoundingClientRect();
+    if (rect.height > 0) top = Math.min(top, rect.top);
+    for (const part of floatingBarChromeParts(bar)) {
+      if (!shown(part)) continue;
+      const r = part.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) top = Math.min(top, r.top);
+    }
+  }
+  // 拿不到数值（没有看得见的输入栏）才回默认；提示带顶到窗口上沿（top <= 0）时夹到上限，不归零。
+  if (!Number.isFinite(top)) { root.style.setProperty('--hub-input-lift', HUB_LIFT_DEFAULT); return; }
+  const cap = Math.max(60, window.innerHeight - 200);
+  root.style.setProperty('--hub-input-lift', `${Math.min(cap, Math.ceil(window.innerHeight - Math.max(0, top) + 10))}px`);
+}
+window.__syncHubInputLift = syncHubInputLift;
+
 function lockFloatingInputBarGeometry(bar) {
   if (!bar) return 0;
   const height = Math.ceil(bar.getBoundingClientRect().height || bar.offsetHeight || 0);
@@ -5729,6 +5849,8 @@ function observeTerminalPanelChrome(panel, bar) {
     // 输入栏 display:none（只读会话）时自然是 0，overlay 就能铺到底。
     panel.style.setProperty('--term-header-h', `${header ? header.offsetHeight : 0}px`);
     panel.style.setProperty('--fi-bar-h', `${measureFloatingBarVisualHeight(bar)}px`);
+    // 右下角小提示 / 重启细条抬到输入栏上方用（ui-polish.css 的 --hub-input-lift）：按输入栏顶边实测，不写死高度。
+    syncHubInputLift();
   };
   apply();
   if (typeof ResizeObserver !== 'function') return { disconnect() {} };
@@ -5737,7 +5859,7 @@ function observeTerminalPanelChrome(panel, bar) {
   let childObserver = null;
   if (bar) {
     observer.observe(bar);
-    for (const child of bar.children) observer.observe(child);
+    for (const child of floatingBarChromeParts(bar)) observer.observe(child);
     // 后来挂上、收掉的子元素不会触发 ResizeObserver：子元素增删时补量一次
     if (typeof MutationObserver === 'function') {
       // 后挂上的子元素（原生控件面板、命令反馈等）也纳入尺寸观察，它们长高变矮同样重量
@@ -6391,6 +6513,8 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
     event.stopPropagation();
     const kind = statusAction.dataset.actionKind || '';
     if (kind === 'scroll-latest') { if (pane.history) pane.history(); else scrollToLatestTurn(terminal); return; }
+    // 唤醒失败的「重试」：点下去状态行立刻变「重试中…」（wakeSurface.retry 负责置灰与恢复）。
+    if (kind === 'wake-retry') { wakeSurface.retry(sessionId); return; }
     if (kind === 'reconnect') { void reconnectSession(sessionId); return; }
     if (kind === 'channel-open-backstage') {
       if (activeSessionId === sessionId && currentView !== 'pty') { applyViewMode('pty'); noteBackstageOpen(sessionId); }
@@ -6839,7 +6963,15 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
     // 非结构化会话 channel.channel 为空，文字、动作、配色与原来完全一样。
     const channel = channelUi.statusFor(session, { now, runtime });
     const inBackstage = pane.isCard ? !pane.isCard() : (sessionId === activeSessionId && currentView === 'pty');
-    const statusLine = require('./channel-status').composeStatusText(channel, status.text, { inBackstage });
+    // 唤醒进行中 / 唤醒失败、/compact 压缩中：状态行就写这一句（2026-12-07 起不再另浮唤醒条和压缩浮层）。
+    const wakeLine = wakeSurface.lineFor(session.id);
+    const compactSince = compactingSessions.get(session.id);
+    const compactLine = !wakeLine && compactSince && now - compactSince < 600000
+      ? `正在压缩上下文 · 已用 ${Math.max(0, Math.round((now - compactSince) / 1000))} 秒` : '';
+    const statusLine = wakeLine ? wakeLine.text : compactLine
+      || require('./channel-status').composeStatusText(channel, status.text, { inBackstage });
+    const wakeState = wakeLine ? (wakeLine.failed ? 'failed' : 'busy') : compactLine ? 'busy' : '';
+    if ((composer.dataset.wake || '') !== wakeState) { if (wakeState) composer.dataset.wake = wakeState; else delete composer.dataset.wake; }
     if (statusText.textContent !== statusLine) statusText.textContent = statusLine;
     if ((composer.dataset.channel || '') !== (channel.channel || '')) composer.dataset.channel = channel.channel || '';
     if ((composer.dataset.channelTone || '') !== (channel.tone || '')) composer.dataset.channelTone = channel.tone || '';
@@ -6855,7 +6987,10 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
       delete inputBox.dataset.channelBasePlaceholder;
     }
     const channelAction = require('./channel-status').channelStatusAction(channel, { inBackstage });
-    const statusActionModel = channelAction && (channel.deferred || !status.action) ? channelAction : status.action;
+    let statusActionModel = channelAction && (channel.deferred || !status.action) ? channelAction : status.action;
+    // 唤醒中 / 唤醒失败：状态行只给「重试」（失败时），其他动作等唤醒完再出现。
+    if (wakeLine) statusActionModel = wakeLine.failed && wakeLine.canRetry
+      ? { kind: 'wake-retry', label: wakeLine.retrying ? '重试中…' : '重试', disabled: wakeLine.retrying } : null;
     const localHealth = ['codex-app-server','claude-stream-json'].includes(session.runtimeBackend)
       && ['starting','running'].includes(session.nativeRuntime?.state)
       ? require('./hub-feedback-health').healthText(now) : '';
@@ -6870,18 +7005,26 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
     const jobsText = runningJobs.length
       ? `后台 ${runningJobs.length} 个：${runningJobs.map(job => job.label || job.kind || '任务').join('、')}`
       : '';
+    // 原生面板里不需要用户决定的状态句（正在停止、尚未开始、配置报错……）与 CodeAgent-Lite 的「最近一步」放这里（2026-12-07），短句显示、完整内容进悬停。
+    const nativeNotice = require('./channel-status').nativeStatusNotice(session, { now });
+    const nativeNoticeText = nativeNotice ? require('./channel-status').shortReason(nativeNotice.text) : '';
+    const liteStepText = require('./channel-status').liteStepNotice(session, { now });
     const backgroundBusy = require('./session-background-tasks').isBackgroundPurpose(session.purpose) && isSessionCardWorking(session);
     const editable = backgroundBusy ? 'false' : 'true';
     if (inputBox.contentEditable !== editable) inputBox.contentEditable = editable;
     // 终端按键刚被拦下：原因作为灰字放在状态行最前，恢复可输入或一阵子没再被拦后自动消失。
     const inputDroppedNote = session.channelPrimary === 'structured'
       ? inputDroppedNotes.textFor(session.id, { writable: channelTerminalWritable(session.id), at: now, visible: sessionShownNow(session.id) }) : '';
-    const detailText = [inputDroppedNote, backgroundBusy ? require('./session-background-tasks').BUSY_NOTICE : '', localHealth, status.detail, jobsText, hookWarning || writingWarning || userContextWarning ? '部分功能降级 ⓘ' : '', require('../core/notice-gate').switchStatusVisible(session.claudeSwitchStatus) ? session.claudeSwitchStatus.message : ''].filter(Boolean).join(' · ');
-    const detail = detailText ? `· ${detailText}` : '';
+    const detailText = [inputDroppedNote, nativeNoticeText, liteStepText, backgroundBusy ? require('./session-background-tasks').BUSY_NOTICE : '', localHealth, status.detail, jobsText, hookWarning || writingWarning || userContextWarning ? '部分功能降级 ⓘ' : '', require('../core/notice-gate').switchStatusVisible(session.claudeSwitchStatus) ? session.claudeSwitchStatus.message : ''].filter(Boolean).join(' · ');
+    const detail = detailText && !wakeLine ? `· ${detailText}` : '';
     if (statusDetail.textContent !== detail) statusDetail.textContent = detail;
+    const detailTitle = nativeNotice && nativeNoticeText !== nativeNotice.text ? nativeNotice.text : '';
+    if ((statusDetail.title || '') !== detailTitle) statusDetail.title = detailTitle;
     statusDetail.hidden = !detail;
     if (statusActionModel) {
       statusAction.hidden = false;
+      if (statusActionModel.kind === 'wake-retry') statusAction.disabled = !!statusActionModel.disabled;
+      else if (statusAction.dataset.actionKind === 'wake-retry') statusAction.disabled = false;
       if (statusAction.textContent !== statusActionModel.label) statusAction.textContent = statusActionModel.label;
       statusAction.dataset.actionKind = statusActionModel.kind;
       statusAction.dataset.to = statusActionModel.to || '';
@@ -7159,15 +7302,25 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
     bar._resendStrip?.forgetText(text);
     // 命令执行中每秒刷新已用时间（/compact 可能要几十秒），结果回来或换了下一条命令就停；最多 10 分钟。
     let commandTicker = null;
-    const stopCommandTicker = () => { if (commandTicker != null && typeof clearInterval === 'function') clearInterval(commandTicker); commandTicker = null; };
+    let stopCommandTicker = () => { if (commandTicker != null && typeof clearInterval === 'function') clearInterval(commandTicker); commandTicker = null; };
     if (nativeCommand) {
       const tickStartedAt = Date.now();
       const compacting = text.trim().split(/\s/)[0] === '/compact';
-      commandFeedback.show(text.trim(), compacting ? '正在压缩上下文…' : '正在执行…');
+      // /compact：进度只写在状态行（「正在压缩上下文 · 已用 N 秒」），不再另弹浮层；结果和失败原因照旧在浮层给出。
+      if (compacting) {
+        compactingSessions.set(sessionId, tickStartedAt);
+        const ownStop = stopCommandTicker;
+        stopCommandTicker = () => {
+          ownStop();
+          if (compactingSessions.get(sessionId) === tickStartedAt) { compactingSessions.delete(sessionId); scheduleFloatingBarState(); }
+        };
+        scheduleFloatingBarState();
+      } else commandFeedback.show(text.trim(), '正在执行…');
       if (typeof setInterval === 'function') commandTicker = setInterval(() => {
         const secs = Math.round((Date.now() - tickStartedAt) / 1000);
         if (feedbackSequence !== commandFeedbackSequence || secs > 600) { stopCommandTicker(); return; }
-        commandFeedback.show(text.trim(), compacting ? `正在压缩上下文… 已用 ${secs} 秒` : `正在执行… 已用 ${secs} 秒`);
+        if (compacting) scheduleFloatingBarState();
+        else commandFeedback.show(text.trim(), `正在执行… 已用 ${secs} 秒`);
       }, 1000);
     }
 
@@ -7690,6 +7843,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
       // 输入栏拆掉后变量必须归零，否则卡片层会一直给一条不存在的栏留空白。
       if (panel && bar.parentNode === panel) panel.style.setProperty('--fi-bar-h', '0px');
       if (bar.parentNode) bar.parentNode.removeChild(bar);
+      syncHubInputLift();
     },
   };
 }
@@ -7773,6 +7927,8 @@ function scheduleFloatingBarState() {
 
 function updateFloatingBarState() {
   window.codeagentQuotaBar?.render();
+  // 切会话（含只读会话、关掉最后一个会话）后重算右下角提示的避让高度。
+  syncHubInputLift();
   sessionSplit?.sync();
   if (!activeSessionId) {
     syncTerminalRuntimeStatusTicker(null);
@@ -11551,27 +11707,6 @@ async function openSessionById(sessionId) {
   await selectSession(sessionId, { forceScrollBottom: true, splitBypass: true });
 }
 window.__hubOpenSession = openSessionById;
-// 网页圆桌「发到会话」（2026-10-28）：把网页 AI 的回答放进某个会话的输入框（不自动发送），打开那个会话让用户改完再发。
-// 走和亲手打字同一条草稿保存路径，切走再回来草稿还在。
-async function appendToSessionDraft(sessionId, text) {
-  await openSessionById(sessionId);
-  const selector = `.floating-input-bar[data-session-id="${CSS.escape(sessionId)}"] .floating-input-box`;
-  let box = null;
-  for (let i = 0; i < 30 && !(box = document.querySelector(selector)); i++) await new Promise(r => setTimeout(r, 100));
-  if (!box) throw new Error('这个会话没有输入框（只读或群聊成员），请换一个会话');
-  const current = readContenteditablePlainText(box);
-  const combined = current.trim() ? current.replace(/\s+$/, '') + '\n\n' + text : text;
-  replaceContenteditableText(box, combined);
-  saveFloatingInputDraft(sessionId, box);
-  box.focus();
-  placeCaretAtContenteditableEnd(box);
-}
-function sessionsForDraft() {
-  return [...sessions.values()]
-    .filter(s => s && s.id && !s.readOnly && !s.hiddenFromSidebar && !/powershell|terminal/i.test(String(s.kind || '')))
-    .map(s => ({ id: s.id, title: s.title || s.name || s.id, kind: String(s.kind || ''), at: Number(s.lastActivityAt || s.lastOutputAt || s.updatedAt || s.createdAt || 0), active: s.id === activeSessionId }))
-    .sort((a, b) => (b.active - a.active) || (b.at - a.at)).slice(0, 30);
-}
 window.__hubToast = message => showToast(message);
 // 失败类提示（批 D）：走报错条（停留更久、写明原因），不弹模态框。
 window.__hubErrorToast = message => showToast(message, 'error');
@@ -11679,33 +11814,77 @@ if (require('../core/distribution').target === 'company') {
     window.__welinkBlackboardOpen = () => welinkBlackboardPage.open();
   } catch (error) { console.warn('[welink-blackboard] 公共黑板页未启动：', error.message); }
 }
-// AI 网页会话（2026-10-25）：启动中心「AI 网页」、侧栏「网页」分组、主区内嵌官网。打开前先回到主页收起其他视图。
+// AI 网页会话与圆桌群聊（2026-10-25 起，2026-12-07 接入左侧栏圆桌父子树、双栏分屏与去网页深聊）。
+let hubWebSessionsUi = null;
+let hubWebRoundtableUi = null;
+async function executeWebChatHandoff({ userText = '', assistantText = '', entries = null } = {}) {
+  const handoff = require('../core/web-chat-handoff').buildWebChatHandoff({ userText, assistantText, entries });
+  if (!handoff.ok) {
+    showPreviewNotice(handoff.notice, 'error');
+    return handoff;
+  }
+  const copied = await clipboardController.copyText(handoff.text, { source: 'web-handoff', silent: true });
+  if (!copied || copied.ok === false) {
+    showPreviewNotice('复制失败，请重试。', 'error');
+    return { ok: false };
+  }
+  // 文字提示信息安全（非模态轻提示，不弹锁屏框、不抢焦点）
+  showToast(handoff.notice);
+  // 若已开二分屏且右屏为圆桌（草稿为空）则预填草稿；若尚未分屏但用户已打开过网页/圆桌，则顺手在右分屏露出最近网页方便直接 Ctrl+V
+  try {
+    const sec = sessionSplit?.secondary?.();
+    if (sec && typeof sec.fillDraft === 'function') {
+      sec.fillDraft(handoff.text);
+    } else if (sec && String(sec.sessionId || '').startsWith('web:')) {
+      sec.focus?.();
+    } else if (sessionSplit && sessionSplit.layout() === 'single') {
+      const rtTables = hubWebRoundtableUi?.state?.()?.tables || [];
+      const webItems = (hubWebSessionsUi?.state?.()?.items || []).filter(i => i.customTitle !== '命令行代问');
+      const preferred = webItems[0] ? ('web:' + webItems[0].id) : (rtTables[0] ? ('wrt:' + rtTables[0].id) : '');
+      if (preferred) {
+        await sessionSplit.setLayout('two');
+        await sessionSplit.route(preferred, 'right');
+      }
+    }
+  } catch (err) { console.warn('[web-handoff] 分屏联动跳过：', err?.message); }
+  return handoff;
+}
 try {
-  // 网页圆桌（2026-10-28）：用已登录的 AI 网页同题提问、互评、队长汇总；从侧栏「网页」分组或网页顶栏的圆桌按钮进入。
-  let webRoundtableUi = null;
-  const webSessionsUi = require('./web-sessions-ui').createWebSessionsUi({
+  hubWebSessionsUi = require('./web-sessions-ui').createWebSessionsUi({
     document, window, ipcRenderer,
     beforeShow: () => { escapeToHome(); setShellNavActive(null); },
     openLaunchCenter: intent => launchCenter.open(intent),
     closeLaunchCenter: () => launchCenter.close(),
     showToast: message => showToast(message),
-    openRoundtable: options => webRoundtableUi?.open(options),
+    openRoundtable: options => hubWebRoundtableUi?.open(options),
+    getRoundtableUi: () => hubWebRoundtableUi,
+    routeSplitSelection: splitId => {
+      if (sessionSplit?.routesSelection()) {
+        void sessionSplit.route(splitId);
+        return true;
+      }
+      return false;
+    },
+    onSessionClosed: splitId => sessionSplit?.closed?.(splitId),
   });
   try {
-    webRoundtableUi = require('./web-roundtable-ui').createWebRoundtableUi({
+    hubWebRoundtableUi = require('./web-roundtable-ui').createWebRoundtableUi({
       document, window, ipcRenderer,
       beforeShow: () => { escapeToHome(); setShellNavActive(null); },
-      afterShow: () => refreshAppToolbar(),
-      afterLeave: () => { setShellNavActive('home'); refreshAppToolbar(); },
-      openWebSession: id => void webSessionsUi.open(id),
+      afterShow: () => { hubWebSessionsUi?.refreshList?.(); refreshAppToolbar(); },
+      afterLeave: () => { hubWebSessionsUi?.refreshList?.(); setShellNavActive('home'); refreshAppToolbar(); },
+      openWebSession: id => void hubWebSessionsUi.open(id),
       showToast: message => showToast(message),
       copyText: text => clipboardController.copyText(text),
-      listSessions: () => sessionsForDraft(),
-      sendToSession: (id, text) => appendToSessionDraft(id, text),
+      onSessionClosed: splitId => sessionSplit?.closed?.(splitId),
     });
-    window.__webRoundtableHide = () => webRoundtableUi.close();
+    hubWebRoundtableUi.subscribe(() => {
+      hubWebSessionsUi?.refreshList?.();
+      sessionSplit?.sync?.();
+    });
+    window.__webRoundtableHide = () => hubWebRoundtableUi.close();
   } catch (error) { console.warn('[web-roundtable] 网页圆桌未启动：', error.message); }
-  window.__webSessionHide = () => webSessionsUi.hidePanel();
+  window.__webSessionHide = () => hubWebSessionsUi.hidePanel();
   window.__webSessionAfterShow = () => refreshAppToolbar();
   window.__webSessionAfterLeave = () => { setShellNavActive('home'); refreshAppToolbar(); };
 } catch (error) { console.warn('[web-sessions] AI 网页未启动：', error.message); }
@@ -12496,6 +12675,7 @@ ipcRenderer.on('session-updated', (_e, { session }) => {
   if (claudeAccountChanged) schedulePersist();
 
   if (session.mcpProfile) local.mcpProfile = session.mcpProfile;
+  if (session.visitorAccess) local.visitorAccess = session.visitorAccess;
   if (Object.hasOwn(session, 'welinkLinked')) local.welinkLinked = session.welinkLinked === true;
   if (session.permissionMode) local.permissionMode = session.permissionMode;
   if (typeof session.fastMode === 'boolean') local.fastMode = session.fastMode;
@@ -12738,6 +12918,7 @@ function persistWorkscene(flush = false, forceFull = false) {
         kimiSid: s.kimiSid || null,
         kimiSessionDir: s.kimiSessionDir || null,
         purpose: s.purpose || null,
+        ...(s.visitorAccess ? { visitorAccess: s.visitorAccess } : {}),
         ...(s.hubTeamMember ? { hubTeamMember: true } : {}),
         researchSessionId: s.researchSessionId || null,
         hiddenFromSidebar: !!s.hiddenFromSidebar,
@@ -12810,6 +12991,8 @@ ipcRenderer.on('hub:flush-workscene', (_event, { requestId } = {}) => {
 // 等任务答完再退出 / 重启的等待条（Issue #181）
 try { require('./quit-guard-banner').createQuitGuardBanner({ document, ipcRenderer }); } catch (error) { console.warn('[quit-guard] 等待条没建起来：', error && error.message); }
 const restartController = require('./hub-restart-controller').createHubRestartController({document,ipcRenderer,
+  // 恢复后要核对的会话：「打开」直接切过去（与侧栏点开同一入口）。
+  openSession:id => openSessionById(id),
   flush:async () => {
     // 单个会话草稿存不下不拖垮重启：各自 flush，失败的记一笔，其余照常。
     const results = await Promise.allSettled([...nativeDraftControllers.values()].map(controller=>controller.flush()));
@@ -12971,7 +13154,9 @@ async function resumeDormantSession(hubId, opts = {}) {
   }
   dormantResumeWatch.finish(hubId);
   if (resumed && resumed.cwdFellBackFrom) {
-    require('./ui-feedback').showHubAlert(`原工作目录已不存在：\n${resumed.cwdFellBackFrom}\n\n会话已回落到：\n${resumed.cwd}\n\n请先重定位或归档 workspace；不要在聚合根继续写文件。`);
+    // 2026-12-07：右下角小提示，正文一句人话；完整路径收进「查看技术详情」，不在正文里露长路径。
+    require('./ui-feedback').showHubAlert('原工作目录已不存在，会话已在备用目录打开。请先重新指定工作目录或归档，再继续写文件。', {
+      title: '工作目录已变更', detail: ['原目录：' + resumed.cwdFellBackFrom, '现目录：' + resumed.cwd].join('\n'), assist: false, sticky: true });
   }
   // v0.13 · P0 #2: 不再反向清零 dormant 累积的 unread。睡前积压的对话用户还
   // 没看 → 应保留到真正进入终端；普通会话由 session-created 展示终端时清零，
@@ -13019,6 +13204,7 @@ function createSecondarySessionView(sessionId, panel, options = {}) {
       readToolResult: reference => ipcRenderer.invoke(reference.source === 'claude-stream-json' ? 'claude-native:tool-result' : reference.source === 'claude-transcript-file' ? 'claude-transcript:tool-result' : reference.source === 'codex-app-server' ? 'codex-native:tool-result' : 'acp:tool-result', reference),
       renderMathInElement: window.renderMathInElement,
       notify: (message, level) => showPreviewNotice(message, level),
+      enableWebHandoff: true,
     },
     services: {
       ipc: ipcRenderer,
@@ -13102,17 +13288,44 @@ function createSecondarySessionView(sessionId, panel, options = {}) {
   });
 }
 
+const isWebSplitTarget = id => typeof id === 'string' && (id.startsWith('web:') || id.startsWith('wrt:'));
+function listWebSplitEntries() {
+  const out = [];
+  for (const t of (hubWebRoundtableUi?.state?.()?.tables || [])) {
+    out.push({ id: 'wrt:' + t.id, title: '◎ 圆桌 · ' + (t.title || '新的圆桌'), kind: 'web-roundtable', status: t.busy ? 'running' : 'idle' });
+  }
+  for (const w of (hubWebSessionsUi?.state?.()?.items || [])) {
+    if (w.customTitle === '命令行代问') continue;
+    const suffix = w.displayTitle !== w.siteName ? ` (${w.siteName})` : '';
+    out.push({ id: 'web:' + w.id, title: `🌐 ${w.displayTitle}${suffix}`, kind: 'web-session', status: w.status === 'running' ? 'running' : 'idle' });
+  }
+  return out;
+}
+function findWebSplitEntry(id) {
+  if (!isWebSplitTarget(id)) return null;
+  return listWebSplitEntries().find(x => x.id === id) || null;
+}
+
 sessionSplit = require('./session-split').createSessionSplit({
   document, window, primary: terminalPanelEl, buttons: document.getElementById('session-layout-buttons'),
   services: {
     primaryId: () => activeSessionId,
-    sessions: () => [...sessions.values()], session: id => sessions.get(id),
+    sessions: () => [...sessions.values(), ...listWebSplitEntries()],
+    session: id => isWebSplitTarget(id) ? findWebSplitEntry(id) : sessions.get(id),
     otherView: () => currentAppToolbarView(),
-    selectPrimary: (id, opts) => selectSession(id, opts),
+    selectPrimary: (id, opts) => {
+      if (typeof id === 'string' && id.startsWith('web:')) return hubWebSessionsUi?.open(id.slice(4), { bypassSplit: true });
+      if (typeof id === 'string' && id.startsWith('wrt:')) return hubWebRoundtableUi?.open({ tableId: id.slice(4) });
+      return selectSession(id, opts);
+    },
     focusPrimary: () => terminalPanelEl.querySelector('.floating-input-box')?.focus(),
-    openStatus: id => ipcRenderer.invoke('session:open-status', id),
-    ensureOpen: id => resumeDormantSession(id),
-    createView: createSecondarySessionView,
+    openStatus: id => isWebSplitTarget(id) ? Promise.resolve({ available: true }) : ipcRenderer.invoke('session:open-status', id),
+    ensureOpen: id => isWebSplitTarget(id) ? Promise.resolve() : resumeDormantSession(id),
+    createView: (id, host) => {
+      if (typeof id === 'string' && id.startsWith('web:')) return hubWebSessionsUi.createSplitView(id.slice(4), host);
+      if (typeof id === 'string' && id.startsWith('wrt:')) return hubWebRoundtableUi.createSplitView(id.slice(4), host);
+      return createSecondarySessionView(id, host);
+    },
     prepareBackstage: () => applyViewMode('card'),
     onBackstageExit: () => applyViewMode(currentView, { remember: false, skipPreviousCardCapture: true }),
     createBackstage(id, host) {
@@ -13315,6 +13528,7 @@ sessionImmersive = require('./session-immersive').createSessionImmersiveControll
         kimiSid: meta.kimiSid || null,
         kimiSessionDir: meta.kimiSessionDir || null,
         purpose: meta.purpose || null,
+        ...(meta.visitorAccess ? { visitorAccess: meta.visitorAccess } : {}),
         researchSessionId: meta.researchSessionId || null,
         hiddenFromSidebar: !!meta.hiddenFromSidebar,
         completionNotificationEnabled: meta.completionNotificationEnabled === true,

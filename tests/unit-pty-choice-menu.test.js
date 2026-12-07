@@ -255,8 +255,11 @@ test('CodeAgent-Lite 的工具授权：一行小字 + 小按钮，点「允许�
   const form = controls.element.children[0];
   assert.ok(form.classes.has('native-quiet-request'));
   assert.ok(controls.element.classes.has('native-controls-quiet'), '只有授权时整块收成一行');
-  assert.equal(form.children[0].textContent, '允许 bash：dir？');
-  const buttons = form.children.filter(c => c.tag === 'button');
+  // 2026-12-07：外观对齐一行细条（标签「要你确认」+ 一句话 + 小按钮），行为不变。
+  assert.ok(form.classes.has('native-strip'));
+  const deep = el => [el, ...(el.children || []).flatMap(deep)];
+  assert.ok(deep(form).some(c => c.textContent === '允许 bash：dir？'));
+  const buttons = deep(form).filter(c => c.tag === 'button');
   assert.deepEqual(buttons.map(b => b.textContent), ['允许', '本会话都允许', '拒绝']);
   await buttons[0].handlers.click();
   assert.deepEqual(calls[0], ['codex:native-action', { sessionId: 's1', action: 'reply', requestId: 'permission:p1', epoch: 3, result: { outcome: { outcome: 'selected', optionId: 'once' } } }]);

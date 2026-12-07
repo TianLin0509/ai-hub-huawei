@@ -71,8 +71,11 @@ async function main() {
     }
     await sleep(8000); // 过 5 秒闲置门槛（E2E 缩短）
     // 真实产品每分钟推一次；这里每秒主动问一次，等两个非当前会话的输出停稳、过闲置门槛。
-    const sidebarText = await wait(`(async()=>{await window.__hubMemoryPressureBar.refresh();const e=document.getElementById('mp-bar-sidebar');return e&&!e.hidden&&/个会话闲着/.test(e.innerText)?e.innerText:''})()`, 'sidebar bar', 90000);
-    check('会话栏顶部出现内存紧张提示（闲着的会话与按钮）', /内存 91%/.test(sidebarText) && /一键休眠闲着的/.test(sidebarText) && /打开低开销模式/.test(sidebarText), sidebarText.replace(/\s+/g, ' '));
+    // 2026-12-07 起会话栏是一行细条：条上只有「内存 X%，剩 Y GB」和一个主按钮（有闲着的会话时是「休眠闲置」），
+    // 「几个会话闲着、约占多少」放在整条的悬停提示（title）里；低开销模式在闲置为 0 时才是主按钮，启动中心那条照常有。
+    const sidebarBar = await wait(`(async()=>{await window.__hubMemoryPressureBar.refresh();const e=document.getElementById('mp-bar-sidebar');return e&&!e.hidden&&/个会话闲着/.test(e.title)?{text:e.innerText,title:e.title,suspend:!!e.querySelector('[data-mp-action="suspend"]'),close:!!e.querySelector('[data-mp-action="close"]'),h:Math.round(e.getBoundingClientRect().height)}:null})()`, 'sidebar bar', 90000);
+    const sidebarText = sidebarBar.text;
+    check('会话栏顶部出现内存紧张细条（悬停可看闲着的会话，主按钮「休眠闲置」，有 ×）', /内存 91%/.test(sidebarText) && /休眠闲置/.test(sidebarText) && sidebarBar.suspend && sidebarBar.close && sidebarBar.h <= 36, { text: sidebarText.replace(/\s+/g, ' '), title: sidebarBar.title, h: sidebarBar.h });
     await snap('20261127-r59-hint-1-sidebar');
     // 启动中心
     await c.eval(`ipcRenderer.invoke('session:set-codeagent-run-mode', { mode: 'pty' })`);

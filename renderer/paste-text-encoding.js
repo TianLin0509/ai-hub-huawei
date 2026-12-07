@@ -37,47 +37,23 @@ function inspectPasteText(text) {
   return restored === original ? null : {original,restored};
 }
 
-const pending = new WeakMap();
-function choosePasteText(text,{document:doc}) {
-  const candidate = inspectPasteText(text);
-  if (!candidate) return Promise.resolve(text);
-  // One decision at a time. Repeated Ctrl+V while a decision is pending must
-  // not append duplicates after a single click.
-  if (pending.has(doc)) return Promise.resolve(null);
-  let resolve;
-  const promise = new Promise(done => { resolve = done; });
-  pending.set(doc,promise);
-  const trigger = doc.activeElement;
-  const dialog = doc.createElement('dialog');
-  dialog.className = 'hub-dialog paste-encoding-dialog';
-  dialog.setAttribute('aria-label','粘贴文本恢复');
-  const title = doc.createElement('h2'); title.textContent = '这段文字可能有编码乱码';
-  const hint = doc.createElement('p'); hint.textContent = '预览恢复后的中文，选择要粘贴的版本。';
-  const preview = doc.createElement('pre'); preview.className = 'paste-encoding-preview';
-  preview.textContent = candidate.restored.slice(0,1600) + (candidate.restored.length > 1600 ? '\n…' : '');
-  const original = doc.createElement('details');
-  const summary = doc.createElement('summary'); summary.textContent = '查看原文';
-  const raw = doc.createElement('pre'); raw.textContent = candidate.original.slice(0,1600);
-  original.append(summary,raw);
-  const actions = doc.createElement('footer'); actions.className = 'hub-dialog-actions';
-  let finished = false;
-  const finish = value => {
-    if (finished) return; finished = true;
-    if (dialog.open) dialog.close(); dialog.remove(); pending.delete(doc);
-    if (trigger?.isConnected) trigger.focus({preventScroll:true});
-    resolve(value);
-  };
-  for (const [key,label,value] of [['cancel','取消',null],['original','保留原文',candidate.original],['restore','恢复中文并粘贴',candidate.restored]]) {
-    const button = doc.createElement('button'); button.type = 'button';
-    button.className = 'hub-button' + (key === 'restore' ? ' hub-button-primary' : '');
-    button.dataset.pasteChoice = key; button.textContent = label; button.autofocus = key === 'cancel';
-    button.addEventListener('click',()=>finish(value)); actions.append(button);
-  }
-  dialog.append(title,hint,preview,original,actions);
-  dialog.addEventListener('cancel',event=>{event.preventDefault();finish(null);});
-  dialog.addEventListener('close',()=>finish(null));
-  doc.body.append(dialog);
-  try { dialog.showModal(); } catch (_) { finish(null); }
-  return promise;
+// 2026-12-07：粘贴不再被模态框拦住。照原样粘贴，再在右下角给一张提示卡，
+// 由调用方决定能否「恢复中文并替换输入框内容」（只在能准确定位时提供）或「复制恢复后的中文」。
+// 「不再检测」持久记在 localStorage（ui-feedback 的 dismissKey）。
+const PASTE_NOTICE_KEY = 'paste-encoding';
+function pasteDetectionEnabled(storage) {
+  try { return !require('./ui-feedback').noticeMuted(PASTE_NOTICE_KEY, storage); } catch (_) { return true; }
 }
-module.exports = {inspectPasteText,choosePasteText};
+function offerPasteRecovery(candidate, { document: doc, replace = null, copy = null, storage } = {}) {
+  if (!candidate) return null;
+  const actions = [];
+  if (typeof replace === 'function') actions.push({ label: '恢复中文并替换输入框内容', primary: true, onClick: replace });
+  if (typeof copy === 'function') actions.push({ label: '复制恢复后的中文', primary: !actions.length, onClick: copy });
+  const preview = candidate.restored.slice(0, 300) + (candidate.restored.length > 300 ? '…' : '');
+  return require('./ui-feedback').showHubNotice({
+    document: doc, storage, key: PASTE_NOTICE_KEY, title: '这段文字可能有编码乱码', timeoutMs: 30000,
+    text: '已按原样粘贴。恢复后的中文预览：\n' + preview,
+    actions, dismissKey: PASTE_NOTICE_KEY, dismissLabel: '不再检测',
+  });
+}
+module.exports = {inspectPasteText,offerPasteRecovery,pasteDetectionEnabled,PASTE_NOTICE_KEY};

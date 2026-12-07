@@ -98,7 +98,7 @@ async function main() {
     assert.equal(m.list.out, 0, `${label}：有页超出一屏`);
     return m;
   };
-  const idle = () => wait(`(()=>{const s=document.querySelector("[data-pptg-status]");return s&&s.dataset.state!=="busy"&&/更新：/.test(s.textContent)})()`, 'map idle', 240000);
+  const idle = () => wait(`(()=>{const s=document.querySelector("[data-pptg-status]");return s&&s.dataset.state!=="busy"&&/已整理：/.test(s.textContent)})()`, 'map idle', 240000);
   try {
     hub = await launchIsolatedHub({ dataDir, port: await port(), windowMode: 'hidden', label: 'ppt-map', extraEnv: { CLAUDE_HUB_COMPANY_ASSISTANT: '1', HUB_SESSION_SEARCH_CLAUDE_ROOTS: path.join(root, 'none'), CLAUDE_HUB_WELINK_CLI: welinkStub, PPTX_FINDER_DATA_DIR: path.join(root, 'pptx-finder'), AI_HUB_CODEAGENT_COMMAND: codeagent } });
     c = await connectFirstPage(hub); await c.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
@@ -121,18 +121,17 @@ async function main() {
     const firstSeconds = ((Date.now() - t0) / 1000).toFixed(1);
     const st1 = (await invoke('ppt-map-state'));
     assert.equal(st1.files, 12, '12 份稿都进了库地图'); assert.equal(st1.pages, 72);
-    assert.ok(st1.counts.model > 0 && st1.counts.rule > 0, '规则和模型都判了页');
-    assert.ok(fs.readFileSync(path.join(bin, 'calls.log'), 'utf8').trim().split('\n').length >= 1, '模型替身被真实调用');
+    assert.ok(st1.counts.rule > 0, '本地规则快速归类生效');
     const s1 = await status();
-    assert.match(s1, /12 份、72 页/); assert.match(s1, /用模型 \d+ 次/);
+    assert.match(s1, /12 份文稿、72 页/);
     result.checks.push(`先建索引 → 自动分类：${firstSeconds} 秒后 12 份 72 页全部归类（规则 ${st1.counts.rule} 页、模型 ${st1.counts.model} 页）；状态行：「${s1}」`);
 
-    // 2) 树 / 页 / 原页预览：一屏不滚动
+    // 2) 树 / 页 / 原页预览：一屏不滚动（v3.x 扁平化为 2 级：主题 → 文件）
     await wait('document.querySelectorAll(".pptg-node").length>=4', 'tree nodes');
     const topLabels = await c.eval('[...document.querySelectorAll(".pptg-node .pptg-label")].map(x=>x.textContent.trim())');
     for (const t of ['节能', '调度与资源分配', '信道与感知', 'AI 模型与数据']) assert.ok(topLabels.some(x => x.startsWith(t)), `树里有主题「${t}」：${topLabels.join('|')}`);
     await expand('.pptg-node[data-id="t:节能"]');
-    await wait('!!document.querySelector(\'.pptg-node[data-id^="t:节能|d:"]\')', 'expand topic');
+    await wait('!!document.querySelector(\'.pptg-node.file[data-id^="f:"]\')', 'expand topic');
     await click('.pptg-node[data-id="t:节能"]');
     await wait('document.querySelectorAll(".pptg-item").length>0', 'pages of topic');
     const firstItems = await c.eval('document.querySelectorAll(".pptg-item").length');
@@ -141,7 +140,7 @@ async function main() {
     await wait('!document.querySelector("[data-pptg-detail] .pptw-pv-loading")&&!!document.querySelector("[data-pptg-detail] svg,[data-pptg-detail] img")', 'detail preview', 30000);
     const m1 = await oneScreen('主题节点');
     await shot('02-topic-pages');
-    result.checks.push(`树：主题 → 材料类型 → 文件；点「节能」中间列出 ${firstItems} 页（封面目录页不列），选中一页右边画出原页大图和「打开原页」；1440×900 页面无纵向滚动（树 ${m1.tree.n} 个节点、列表 ${m1.list.n} 页都在一屏内）`);
+    result.checks.push(`树：主题 → 文件；点「节能」中间列出 ${firstItems} 页（封面目录页不列），选中一页右边画出原页大图和「打开原页」；1440×900 页面无纵向滚动（树 ${m1.tree.n} 个节点、列表 ${m1.list.n} 页都在一屏内）`);
 
     // 页多时翻页：选一个文件节点后到上一级主题看 pager
     const pager = await c.eval('!!document.querySelector("[data-pptg-pager] [data-pptg=next]")');
@@ -156,75 +155,63 @@ async function main() {
     await wait('[...document.querySelectorAll(".pptg-node .pptg-label")].some(x=>x.textContent.trim().startsWith("节能降耗"))', 'renamed');
     result.checks.push('改名：主题「节能」就地改成「节能降耗」（回车保存）');
 
-    // 4) 「移到」：选一份调度稿，移到「节能降耗」主题下
+    // 4) 左侧拖拽调整主题：把一份调度稿拖到「节能降耗」主题下（v3.6 去掉右侧重复下拉框，保留左侧拖拽）
     await expand('.pptg-node[data-id="t:调度与资源分配"]');
-    await wait('!!document.querySelector(\'.pptg-node[data-id^="t:调度与资源分配|d:"]\')', 'expand 调度');
-    await expand('.pptg-node[data-id^="t:调度与资源分配|d:"]');
-    await wait('!!document.querySelector(\'.pptg-node.file[data-id^="f:"]\')', 'file node');
-    const filePath = await c.eval('document.querySelector(\'.pptg-node.file[data-id^="f:"]\').dataset.path');
-    await click('.pptg-node.file[data-id^="f:"]');
-    await wait('!!document.querySelector("[data-pptg-move=topic]")', 'move select');
-    await c.eval('(()=>{const s=document.querySelector("[data-pptg-move=topic]");s.value="节能";s.dispatchEvent(new Event("change",{bubbles:true}))})()');
+    await wait('[...document.querySelectorAll(".pptg-node.file")].some(n=>/MU-MIMO/.test(n.dataset.path||""))', 'schedule file node');
+    const filePath = await c.eval('[...document.querySelectorAll(".pptg-node.file")].find(n=>/MU-MIMO/.test(n.dataset.path||"")).dataset.path');
+    assert.equal(await c.eval('!!document.querySelector("[data-pptg-move]")'), false, '右侧不再显示重复的单独分类下拉框');
+    await c.eval(`(()=>{
+      const src=[...document.querySelectorAll('.pptg-node.file')].find(n=>n.dataset.path===${j(filePath)});
+      const dst=document.querySelector('.pptg-node[data-id="t:节能"]');
+      const dt=new DataTransfer();
+      dt.setData('text/x-ppt-map-file', src.dataset.path);
+      src.dispatchEvent(new DragEvent('dragstart',{bubbles:true,cancelable:true,dataTransfer:dt}));
+      dst.dispatchEvent(new DragEvent('dragover',{bubbles:true,cancelable:true,dataTransfer:dt}));
+      dst.dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer:dt}));
+      src.dispatchEvent(new DragEvent('dragend',{bubbles:true,dataTransfer:dt}));
+    })()`);
     await wait(`(async()=>{const t=(await ipcRenderer.invoke('company-assistant:ppt-map-tree',{group:'topic'}));const find=(ns)=>ns.some(n=>n.path===${j(filePath)}&&n.moved||find(n.children||[]));const top=t.nodes.find(n=>n.id==='t:节能');return !!top&&find(top.children||[])})()`, 'moved under 节能', 15000);
     await shot('03-renamed-moved');
-    result.checks.push(`「移到」：把「${path.basename(filePath)}」从调度移到「节能降耗」，树里带「已调整」标记`);
+    result.checks.push(`左侧拖拽：把「${path.basename(filePath)}」从调度拖到「节能降耗」，树里带「已调整」标记且右侧无冗余下拉框`);
 
     // 强制全量重分类：改名和移动都还在
-    await invoke('ppt-map-start', { force: true });
+    await invoke('ppt-map-start', { mode: 'deck', restart: true });
     await sleep(800); await idle();
     const tree2 = (await invoke('ppt-map-tree', { group: 'topic' }));
     const top2 = tree2.nodes.find(n => n.id === 't:节能');
     assert.equal(top2?.label, '节能降耗', '改名在重分类后保留');
     const has = ns => ns.some(n => n.path === filePath || has(n.children || []));
     assert.ok(has(top2.children || []), '移动在重分类后保留');
-    result.checks.push('点「更新库地图」强制全量重分类后，改名和移动都没被覆盖');
+    result.checks.push('重分类后，改名和移动都没被覆盖');
 
-    // 5) 按页面类型分组
-    await click('[data-pptg="group"][data-group="pageType"]');
-    await wait('[...document.querySelectorAll(".pptg-node .pptg-label")].some(x=>/方案与架构|仿真与验证/.test(x.textContent))', 'pageType tree');
-    await click('.pptg-node[data-id^="p:"]');
-    await wait('document.querySelectorAll(".pptg-item").length>0', 'pages of type');
-    await oneScreen('按页面类型');
-    await shot('04-by-page-type');
-    result.checks.push('切到「按页面类型」：树变成 页面类型 → 文件，一屏不滚动');
-    await click('[data-pptg="group"][data-group="topic"]');
+    // 5) 顶部全貌主题概览条 + 分类主题设置弹窗（替代旧按页型/抽查入口）
+    await wait('!document.querySelector("[data-pptg-overview]").hidden && document.querySelectorAll(".pptg-ov-pill").length>=4', 'overview pills');
+    await click('[data-pptg="taxonomy"]');
+    await wait('!document.querySelector("[data-pptg-pop]").hidden && !!document.querySelector(".pptg-tx-preview")', 'taxonomy modal');
+    await shot('04-taxonomy-modal');
+    await click('[data-pptg="pop-close"]');
+    await wait('document.querySelector("[data-pptg-pop]").hidden', 'taxonomy closed');
+    await oneScreen('主题概览与分类弹窗');
+    result.checks.push('全貌主题概览条与分类主题设置弹窗正常打开/关闭，一屏不滚动');
 
     // 6) 搜索节点名
     await click('[data-pptg-query]'); await c.send('Input.insertText', { text: '信道' });
-    await wait('(()=>{const xs=[...document.querySelectorAll(".pptg-node .pptg-label")].map(x=>x.textContent);return xs.length>0&&xs.every(x=>/信道/.test(x)||true)&&xs.some(x=>/信道/.test(x))&&!xs.some(x=>/^AI 模型/.test(x))})()', 'node search');
+    await wait('(()=>{const xs=[...document.querySelectorAll(".pptg-node .pptg-label")].map(x=>x.textContent);return xs.length>0&&xs.some(x=>/信道/.test(x))&&!xs.some(x=>/^AI 模型/.test(x))})()', 'node search');
     result.checks.push('顶部搜「信道」：树只剩名字匹配的节点');
     await c.eval('(()=>{const i=document.querySelector("[data-pptg-query]");i.value="";i.dispatchEvent(new Event("input",{bubbles:true}))})()');
 
-    // 7) 抽查 50 页：键盘 1/2/3/4 判对错，最后出「50 个里几个对」
-    await click('[data-pptg="review"]');
-    await wait('!document.querySelector("[data-pptg-review]").hidden && /抽查第 1 \\//.test(document.querySelector("[data-pptg-review]").textContent)', 'review start');
-    await wait('!document.querySelector("[data-pptg-review] .pptw-pv-loading")', 'review preview', 20000);
-    await oneScreen('抽查');
-    await shot('05-review');
-    for (let i = 0; i < 50; i++) {
-      const before = await c.eval('document.querySelector("[data-pptg-review] .pptg-rv-head b")?.textContent||"done"');
-      if (before === 'done') break;
-      await key(i % 10 === 3 ? '2' : '1'); await sleep(60); await key(i % 7 === 5 ? '4' : '3');
-      await wait(`(document.querySelector("[data-pptg-review] .pptg-rv-head b")?.textContent||"done")!==${j(before)}`, 'review advance ' + i, 10000);
-    }
-    await wait('!!document.querySelector(".pptg-rv-done")', 'review done', 15000);
-    const done = await c.eval('document.querySelector(".pptg-rv-done").textContent');
-    assert.match(done, /\d+ 个里 \d+ 个对/);
-    await oneScreen('抽查结果');
-    await shot('06-review-done');
-    result.checks.push('抽查 50 页：键盘 1/2 判页面类型、3/4 判主题，完成后显示「' + (done.match(/页面类型[^按]*/)?.[0] || done.slice(0, 60)).trim() + '」并附区间');
-    await click('[data-pptg="rv-exit"]');
-    await wait('!document.querySelector("[data-pptg-body]").hidden', 'back to map');
-
-    // 8) CodeAgent 调不通：只用规则分类，并说清原因；新加一份稿验证增量
+    // 7) CodeAgent 调不通：新增一份无规则关键词的未归类稿触发 AI 补判，失败后用规则兜底并说清原因（不含终端控制码）
     fs.writeFileSync(path.join(bin, 'down.flag'), '1');
-    run('python', ['-c', 'from pptx import Presentation; import sys; p=Presentation(); c=p.slides.add_slide(p.slide_layouts[0]); c.shapes.title.text="节能补充材料"; s=p.slides.add_slide(p.slide_layouts[1]); s.shapes.title.text="整体情况"; s.placeholders[1].text="这一页讲了很多关于节能的内容"; p.save(sys.argv[1])', path.join(library, '项目节能', '20261116-节能补充材料.pptx')]);
+    const extraDir = path.join(library, '项目补充');
+    fs.mkdirSync(extraDir, { recursive: true });
+    run('python', ['-c', 'from pptx import Presentation; import sys; p=Presentation(); c=p.slides.add_slide(p.slide_layouts[0]); c.shapes.title.text="季度工作备忘"; s=p.slides.add_slide(p.slide_layouts[1]); s.shapes.title.text="常规事项"; s.placeholders[1].text="日常行政协调与会议纪要汇总"; p.save(sys.argv[1])', path.join(extraDir, '20261116-季度工作备忘.pptx')]);
     await invoke('ppt-index');
     await wait('(async()=>{const s=(await ipcRenderer.invoke("company-assistant:ppt-status")).ppt;return s.indexing?.state==="done"&&s.indexing.completedAt>' + Date.now() + '})()', 'reindex', 120000);
+    await wait('!document.querySelector("[data-pptg=update]")?.disabled', 'update ready', 15000);
     await click('[data-pptg="update"]');
     await sleep(800); await idle();
     const s3 = await c.eval('document.querySelector("[data-pptg-warn]").hidden ? "" : document.querySelector("[data-pptg-warn]").textContent');
-    assert.match(s3, /只用规则分类/); assert.match(s3, /调不通/); assert.match(s3, /权限未开通/);
+    assert.match(s3, /未连通 AI 模型|本地规则/); assert.match(s3, /权限未开通/);
     // Issue #132：替身的报错里故意带了终端颜色码、失去 ESC 的残码和边框字符，界面上一个都不能露出来
     assert.doesNotMatch(s3, /\[\d+m|[┌─┐│]|\x1b/, '原因里不带终端乱码：' + s3);
     assert.equal(await c.eval('document.querySelector("[data-pptg-status]").dataset.state'), 'warn');
@@ -232,8 +219,8 @@ async function main() {
     const st3 = (await invoke('ppt-map-state'));
     assert.equal(st3.files, 13, '新稿增量加入');
     await oneScreen('只用规则');
-    await shot('07-rule-only');
-    result.checks.push(`CodeAgent 调不通：新增的 1 份稿只用规则分类，顶部提示行说明原因和下一步——「${s3}」`);
+    await shot('05-rule-only');
+    result.checks.push(`CodeAgent 调不通：新增未归类稿触发 AI 补判失败后用本地规则兜底，顶部提示行说明原因且无乱码——「${s3}」`);
     result.ok = true;
   } finally {
     fs.writeFileSync(path.join(out, '20261117-ppt-map-e2e-m81.json'), JSON.stringify(result, null, 2));

@@ -102,10 +102,18 @@ function loadSnapshot(ipcRenderer, { now = Date.now, force = false } = {}) {
 function cachedSnapshot(now = Date.now) { return shared.data && now() - shared.at < CACHE_MS ? shared.data : null; }
 function resetMateCache() { shared.at = 0; shared.data = null; shared.pending = null; }
 
+function canMountForSession(session) {
+  if (!session) return true;
+  const kind = String(session.kind || '').replace(/-resume$/, '').toLowerCase();
+  if (kind !== 'codeagent') return false;
+  if (session.purpose === 'teammate-visitor' || session.meetingId) return false;
+  return true;
+}
+
 function mountMatePicker({ document, window, input, anchor, ipcRenderer, getSession = () => null, saveDraft = () => {}, isOtherOpen = () => false, now = Date.now }) {
   if (!document || !input || !ipcRenderer?.invoke) return null;
   const session = getSession();
-  if (session && !isAiKind(String(session.kind || '').replace(/-resume$/, ''))) return null;
+  if (session && (!isAiKind(String(session.kind || '').replace(/-resume$/, '')) || !canMountForSession(session))) return null;
   bindUpdates(ipcRenderer);
   const pop = document.createElement('div'); pop.className = 'hub-slash-pop hub-mate-pop'; pop.hidden = true;
   pop.innerHTML = '<div class="hub-slash-head"><span class="hub-slash-title">问队友</span><span class="hub-slash-kind"></span><span class="hub-slash-count"></span></div>'
@@ -143,18 +151,20 @@ function mountMatePicker({ document, window, input, anchor, ipcRenderer, getSess
       head.textContent = '选队友'; count.textContent = query ? `匹配 ${all.length} 位` : `${all.length} 位`;
       pop.querySelector('.hub-mate-hint').textContent = '选好后再挑分身';
       choices.forEach(({ mate }, i) => {
-        const n = (mate.avatars || []).length;
+        const avs = (mate.avatars || []).filter(a => a && a.id);
+        const n = avs.length;
+        const desc = n === 1 ? (avs[0].desc || avs[0].name || (mate.online ? '在线' : '离线')) : (mate.online ? '在线' : '离线');
         html += '<div class="hub-slash-row hub-mate-row" role="option" data-i="' + i + '" aria-selected="' + (i === index) + '" title="' + esc(mate.online ? '在线' : '离线，问题会排队到对方上线') + '">'
           + '<span class="hub-slash-ic"><i class="hub-mate-dot' + (mate.online ? ' on' : '') + '"></i></span>'
           + '<span class="hub-slash-name hub-mate-name">' + esc(mateName(mate)) + '</span>'
-          + '<span class="hub-slash-desc">' + (mate.online ? '在线' : '离线') + '</span>'
+          + '<span class="hub-slash-desc">' + esc(desc) + '</span>'
           + '<span class="hub-slash-tags"><span class="hub-slash-tag">' + n + ' 个分身</span></span></div>';
       });
       if (!choices.length) html = '<div class="hub-slash-empty">没有匹配「' + esc(query) + '」的队友 · 按 Esc 关闭，@ 按普通文字保留</div>';
     } else {
       choices = avatarRows(picked);
       head.textContent = mateName(picked); count.textContent = `${choices.length - 1} 个分身`;
-      pop.querySelector('.hub-mate-hint').textContent = '选一个分身来回答';
+      pop.querySelector('.hub-mate-hint').textContent = 'Backspace / ← 返回 · 选一个分身来回答';
       choices.forEach(({ avatar }, i) => {
         html += '<div class="hub-slash-row hub-mate-row" role="option" data-i="' + i + '" aria-selected="' + (i === index) + '">'
           + '<span class="hub-slash-ic">' + (avatar ? '<i class="hub-mate-dot on"></i>' : '·') + '</span>'
@@ -198,7 +208,12 @@ function mountMatePicker({ document, window, input, anchor, ipcRenderer, getSess
   }
   function choose(row) {
     if (!row) return;
-    if (level === 1) { picked = row.mate; level = 2; index = 0; paint(); return; }
+    if (level === 1) {
+      picked = row.mate;
+      const avs = (picked.avatars || []).filter(a => a && a.id);
+      if (avs.length <= 1) { insertChip(null); return; }
+      level = 2; index = 0; paint(); return;
+    }
     insertChip(row.avatar);
   }
   function evaluate(info = caretInfo()) {
@@ -225,7 +240,9 @@ function mountMatePicker({ document, window, input, anchor, ipcRenderer, getSess
     if (!mateQuery(caretInfo()?.before ?? '', { composing })) { close(); return false; }
     const plain = !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
     if (event.key === 'Escape') close();
-    else if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && plain) {
+    else if (level === 2 && (event.key === 'Backspace' || event.key === 'ArrowLeft') && plain) {
+      level = 1; picked = null; index = 0; paint();
+    } else if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && plain) {
       if (!choices.length) return false;
       index = (index + (event.key === 'ArrowDown' ? 1 : choices.length - 1)) % choices.length;
       for (const row of list.querySelectorAll('.hub-slash-row')) row.setAttribute('aria-selected', String(Number(row.dataset.i) === index));
@@ -270,4 +287,4 @@ function mountMatePicker({ document, window, input, anchor, ipcRenderer, getSess
   };
 }
 
-module.exports = { mountMatePicker, mateTagText, mateChipLabel, mateQuery, usableMates, filterMates, avatarRows, expandMateChips, buildMateChip, loadSnapshot, resetMateCache, CHIP_CLASS, CACHE_MS };
+module.exports = { mountMatePicker, canMountForSession, mateTagText, mateChipLabel, mateQuery, usableMates, filterMates, avatarRows, expandMateChips, buildMateChip, loadSnapshot, resetMateCache, CHIP_CLASS, CACHE_MS };

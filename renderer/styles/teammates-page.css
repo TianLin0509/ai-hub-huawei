@@ -147,3 +147,21 @@
 
 /* 来访权限全开的后果提示（规格修订 5） */
 .tmx-warn { margin: 4px 0; padding: 4px 8px; border-radius: 6px; font-size: 12px; color: var(--hw-red); background: var(--hw-red-soft); border: 1px solid var(--hw-red); }
+.tmx-ctitle-main { min-width: 0; flex: 1; }
+.tmx-cact { display: flex; gap: 6px; flex: none; margin-left: auto; }
+.tmx-srow-wrap { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.tmx-srow-wrap .tmx-srow { flex: 1; min-width: 0; }
+.tmx-srow.static { cursor: default; }
+.tmx-srow.static:hover { background: transparent; }
+.tmx-sact { display: flex; gap: 4px; flex: none; }
+.tmx-in-err { margin: 2px 0 6px 10px; padding: 4px 8px; border-radius: 6px; font-size: 12px; color: var(--hw-red); background: var(--hw-red-soft); word-break: break-word; }
+.tmx-side-a { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.tmx-side-a .tmx-btn.d { margin-top: 0; }
+.tmx-inv { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--t2); }
+.tmx-inv li { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+/* 主页工具栏：队友来访会话身份标识与停止键 */
+.crumb-visitor { display: inline-flex; align-items: center; gap: 4px; margin-left: 6px; padding: 1px 8px; border-radius: 999px; font-size: 11.5px; line-height: 18px; white-space: nowrap; background: var(--hw-green-soft); color: color-mix(in srgb, var(--hw-green) 70%, var(--hw-text-1)); }
+.crumb-visitor.full { background: var(--hw-red-soft); color: color-mix(in srgb, var(--hw-red) 80%, var(--hw-text-1)); }
+.crumb-visitor-stop { margin-left: 4px; padding: 0 7px; border: 1px solid color-mix(in srgb, var(--hw-red) 35%, var(--hw-surface)); border-radius: 6px; background: var(--hw-surface); color: var(--hw-red); font: inherit; font-size: 11.5px; line-height: 18px; cursor: pointer; white-space: nowrap; }
+.crumb-visitor-stop:hover { background: var(--hw-red-soft); }
+.crumb-visitor-stop:disabled { opacity: .5; cursor: default; }

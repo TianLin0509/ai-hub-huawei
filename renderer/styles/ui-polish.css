@@ -142,3 +142,73 @@
 :root:is([data-theme='dark'],[data-theme='frost']) .context-menu-item.danger:not(:disabled):not(.disabled):is(:hover,:focus-visible) {
   background: rgba(var(--rgb-danger, 248, 81, 73), 0.2);
 }
+
+/* 2026-12-07 非模态角落提示（showHubNotice / showHubAlert）：不遮罩、不抢焦点，始终可关闭。 */
+.hub-notice-stack { position:fixed; right:18px; bottom:calc(var(--hub-footer-height, 36px) + 10px); z-index:100001; display:flex; flex-direction:column; gap:8px; align-items:flex-end; pointer-events:none; }
+.hub-notice { position:relative; pointer-events:auto; width:min(360px,calc(100vw - 36px)); max-height:40vh; overflow:auto; padding:10px 34px 10px 12px; border:1px solid var(--border-subtle); border-radius:var(--radius-md,9px); background:var(--surface-overlay); color:var(--fg-strong); box-shadow:var(--shadow-sm); font:12px/1.65 var(--font-sans,"Microsoft YaHei",sans-serif); }
+.hub-notice-error .hub-notice-title::before { content:''; display:inline-block; width:7px; height:7px; margin-right:6px; border-radius:50%; background:var(--status-danger,#e5484d); vertical-align:1px; }
+.hub-notice-title { display:block; font-size:13px; font-weight:600; margin-bottom:2px; }
+.hub-notice-text { margin:0; white-space:pre-wrap; overflow-wrap:anywhere; color:var(--fg-default); }
+/* 「查看技术详情」：小字链接 + 细箭头（不用浏览器自带的黑三角）；展开是浅底等宽小字，可滚动。 */
+.hub-notice-details { margin-top:6px; color:var(--fg-muted); }
+.hub-notice-details > summary {
+  display:inline-flex; align-items:center; gap:5px; list-style:none; cursor:pointer; user-select:none;
+  color:var(--fg-muted,#637084); font-size:11.5px; line-height:1.6;
+}
+.hub-notice-details > summary::-webkit-details-marker { display:none; }
+.hub-notice-details > summary::before {
+  content:''; flex:none; width:4px; height:4px; margin:0 2px 0 1px;
+  border-right:1.5px solid currentColor; border-bottom:1.5px solid currentColor; transform:rotate(-45deg); transition:transform .15s ease;
+}
+.hub-notice-details[open] > summary::before { transform:rotate(45deg); margin-bottom:2px; }
+.hub-notice-details > summary:hover { color:var(--fg-strong,#222a36); text-decoration:underline; }
+.hub-notice-hint { margin:4px 0 0; color:var(--fg-default,#303b4b); font-size:12px; line-height:1.6; overflow-wrap:anywhere; }
+.hub-notice-hint-label { margin-right:6px; color:var(--fg-muted,#637084); }
+.hub-notice-assist { min-height:24px; padding:2px 8px; font-size:12px; color:var(--fg-muted,#637084); }
+.hub-notice-details pre {
+  max-height:160px; overflow:auto; margin:4px 0 0; padding:6px 8px; border-radius:6px;
+  background:var(--surface-sunken,#f1f4f7); color:var(--fg-default,#303b4b);
+  white-space:pre-wrap; overflow-wrap:anywhere; font:11px/1.55 var(--font-mono,Consolas,monospace);
+}
+.hub-notice-actions { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
+.hub-notice-actions .hub-button { min-height:26px; padding:3px 10px; }
+.hub-notice-close { position:absolute; top:6px; right:6px; width:22px; height:22px; border:0; border-radius:6px; background:transparent; color:var(--fg-muted); font-size:16px; line-height:1; cursor:pointer; }
+.hub-notice-close:hover { background:var(--surface-hover); }
+
+/* 重启并续作的进度（2026-12-07）：右下角一行细条——圆点 · 一句话 · ×；只有失败 / 待核对的会话逐条列在下面。
+   外观同输入框上方的一行细条：34px 高、卡片底、1px 细边、中圆角、12px 字、只有极淡的阴影。 */
+#hub-restart-panel.hub-restart-strip {
+  position:fixed; z-index:10000; left:auto; right:18px; bottom:calc(var(--hub-footer-height, 36px) + 10px); box-sizing:border-box;
+  width:auto; min-width:260px; max-width:min(420px,calc(100vw - 36px)); max-height:40vh; overflow:auto;
+  padding:0 4px 0 12px; border:1px solid var(--border-subtle,#e5e9ee); border-radius:var(--radius-md,8px);
+  background:var(--surface-card,#fff); color:var(--fg-default,#303b4b);
+  box-shadow:0 1px 2px rgba(var(--rgb-shadow,20,20,20),.06); font:12px/1.5 var(--font-sans,"Microsoft YaHei",sans-serif);
+}
+#hub-restart-panel.hub-restart-strip[hidden] { display:none; }
+/* 右下角小提示和重启细条不压住输入框右下角的发送按钮：有输入栏时整体抬到输入栏上方。 */
+body:has(.floating-input-bar.visible) :is(.hub-notice-stack, #hub-restart-panel.hub-restart-strip) { bottom:var(--hub-input-lift, 176px); }
+/* 抬高后不顶出窗口上沿：可用高度扣掉抬高量和顶栏，超出的在里面滚动（2026-12-07 复审）。 */
+:is(.hub-notice-stack, #hub-restart-panel.hub-restart-strip) { max-height:calc(100vh - var(--hub-input-lift, 46px) - 64px); overflow-y:auto; }
+#hub-restart-panel .hub-restart-row { display:flex; align-items:center; gap:8px; min-height:32px; }
+#hub-restart-panel .hub-restart-dot { flex:none; width:6px; height:6px; border-radius:50%; background:var(--brand-text,#3065bd); }
+#hub-restart-panel[data-tone='busy'] .hub-restart-dot { animation:hub-restart-busy 1.6s ease-in-out infinite; }
+#hub-restart-panel[data-tone='warn'] .hub-restart-dot { background:var(--status-warning,#8a5a00); }
+#hub-restart-panel[data-tone='ok'] .hub-restart-dot { background:var(--status-success,#2f8a4c); }
+@keyframes hub-restart-busy { 0%,100% { opacity:1; } 50% { opacity:.35; } }
+@media (prefers-reduced-motion:reduce) { #hub-restart-panel .hub-restart-dot { animation:none; } }
+#hub-restart-panel .hub-restart-text { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+#hub-restart-panel.hub-restart-strip .hub-restart-x {
+  position:static; flex:none; width:24px; height:24px; margin:0; padding:0; border:0; border-radius:6px;
+  background:transparent; color:var(--fg-faint,#8a8a8a); font:16px/24px var(--font-sans,sans-serif); cursor:pointer;
+}
+#hub-restart-panel.hub-restart-strip .hub-restart-x:hover { background:var(--surface-hover,#edf1f6); color:var(--fg-strong,#222a36); }
+#hub-restart-panel .hub-restart-failures { margin:0 4px 6px 14px; padding:4px 0 0; list-style:none; border-top:1px solid var(--border-subtle,#e5e9ee); }
+#hub-restart-panel .hub-restart-failures[hidden] { display:none; }
+#hub-restart-panel .hub-restart-failures li { display:flex; align-items:center; gap:8px; margin:0; padding:2px 0; min-height:26px; }
+#hub-restart-panel .hub-restart-fail-text { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--fg-default,#303b4b); }
+#hub-restart-panel.hub-restart-strip .hub-restart-failures button {
+  flex:none; height:22px; margin:0; padding:0 8px; border:1px solid var(--border-mid,#d5dbe3); border-radius:6px;
+  background:var(--surface-card,#fff); color:var(--fg-default,#303b4b); font:500 12px/20px var(--font-sans,sans-serif); cursor:pointer;
+}
+#hub-restart-panel.hub-restart-strip .hub-restart-failures button:hover { background:var(--surface-hover,#edf1f6); }
+#hub-restart-panel.hub-restart-strip .hub-restart-failures button:disabled { opacity:.55; cursor:default; }

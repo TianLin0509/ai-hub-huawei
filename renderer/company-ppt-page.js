@@ -3,7 +3,7 @@
 const backstage = require('./backstage-jump');
 function createCompanyPptPage({ document, window, ipcRenderer, openSession, hasSession = () => true, closeOtherPanels = () => {}, showMessage }) {
   const { pathToFileURL } = require('node:url');
-  let page, status, timer, conversionId, chatId, md, searching = false, converting = false, candidates = [], selectedId = '', searched = false;
+  let page, status, timer, conversionId, lastConversionJob = null, chatId, md, searching = false, converting = false, candidates = [], selectedId = '', searched = false;
   // AI 找页（2026-11-08 用户：Hub 的 PPT 主打 Agent 搜索）：ai = 本轮 AI 检索状态；aiItems = AI 推荐；keywordState = 关键词即时检索状态。
   let materials = null, make = null, libraryMap = null;
   let ai = null, aiItems = [], keywordState = '', keywordError = '', lastQuery = '', userPicked = false, aiSignature = '', missingPolls = 0;
@@ -51,10 +51,10 @@ function createCompanyPptPage({ document, window, ipcRenderer, openSession, hasS
       <p data-ppt-notice class="pptw-notice" role="status" aria-live="polite"></p><div data-ppt-dlp class="pptw-dlp"></div>
       <section class="pptw-workspace" data-ppt-search-panel><div class="pptw-main">
         <div class="pptw-hero"><span class="pptw-hero-kicker"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5l2.2 6.3 6.3 2.2-6.3 2.2L12 19.5l-2.2-6.3L3.5 11l6.3-2.2z"/></svg>AI 找页</span><h2>说清这页要讲什么，AI 帮你翻遍素材库</h2><p>AI 会换几种说法检索、逐页读原文核对，再告诉你推荐哪几页、为什么；关键词命中同时即时显示</p></div>
-        <form data-ppt-form class="pptw-search"><label for="company-ppt-query" class="pptw-sr">描述要找的页面</label><div class="pptw-bar"><svg class="pptw-bar-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg><input id="company-ppt-query" data-ppt-query autocomplete="off" placeholder="描述这页要讲什么，例如：证明 MU 配对增益的外场对比页"><label class="pptw-folder-label" for="company-ppt-folder"><span class="pptw-sr">素材范围</span><select id="company-ppt-folder" data-ppt-folder><option value="">全部素材文件夹</option></select></label><button type="submit" data-ppt-search class="pptw-btn pri pptw-ai-go" title="AI 检索 + 关键词即时命中（回车）"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5l2.2 6.3 6.3 2.2-6.3 2.2L12 19.5l-2.2-6.3L3.5 11l6.3-2.2z"/></svg>AI 找页</button></div>
-          <div class="pptw-modes"><button type="button" data-ppt="keyword" title="只按文字匹配，几秒出结果，不调用 AI">只搜关键词</button><button type="button" data-ppt="lookup">用图片找</button><button type="button" data-ppt="convert-mode">图片转可编辑</button></div>
+        <form data-ppt-form class="pptw-search"><label for="company-ppt-query" class="pptw-sr">描述要找的页面</label><div class="pptw-bar"><svg class="pptw-bar-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg><input id="company-ppt-query" data-ppt-query autocomplete="off" placeholder="描述这页要讲什么，例如：证明 MU 配对增益的外场对比页"><label class="pptw-folder-label" for="company-ppt-folder"><span class="pptw-sr">素材范围</span><select id="company-ppt-folder" data-ppt-folder><option value="">全部素材文件夹</option></select></label><button type="submit" data-ppt-search class="pptw-btn pri pptw-ai-go" title="AI 检索 + 关键词即时命中（回车）"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5l2.2 6.3 6.3 2.2-6.3 2.2L12 19.5l-2.2-6.3L3.5 11l6.3-2.2z"/></svg>AI 找页</button><button type="button" data-ppt="keyword" class="pptw-btn sec pptw-kw-go" title="按关键词即时匹配，不经过 AI">关键词秒搜</button></div>
+          <div class="pptw-modes"><button type="button" data-ppt="lookup">用图片找原页</button><button type="button" data-ppt="convert-mode">图片转可编辑</button></div>
           <div class="pptw-examples" aria-label="试试这样问"><small>试试这样问</small><button type="button" data-ppt="example" data-q="讲清 SRS 信道估计原理的那一页">讲清 SRS 信道估计原理的那一页</button><button type="button" data-ppt="example" data-q="有外场数据证明调度增益的对比页">有外场数据证明调度增益的对比页</button><button type="button" data-ppt="example" data-q="技术路线逐年演进的路标图">技术路线逐年演进的路标图</button></div></form>
-        <details data-ppt-report class="pptw-report" hidden><summary>查看核验报告与引用</summary><div class="pptw-report-body"></div></details>
+        <details data-ppt-report class="pptw-report" hidden><summary>查看 AI 核验报告与引用</summary><div class="pptw-report-body"></div></details>
         <div class="pptw-results" data-ppt-results><p class="pptw-empty">描述要找的页面，AI 会读页核对后推荐。</p></div>
       </div><aside class="pptw-detail" data-ppt-detail aria-label="选中页详情"><p class="pptw-empty">选中一页，查看出处与可用操作。</p></aside></section>
       <section class="pptw-convert" data-ppt-convert-panel data-step="1" hidden><div class="pptw-conv-card">
@@ -71,7 +71,32 @@ function createCompanyPptPage({ document, window, ipcRenderer, openSession, hasS
     page.querySelector('.pptw-settings')?.addEventListener('toggle', event => { if (event.currentTarget.open) void sourceView.fill(event.currentTarget, { ipcRenderer }); });
     materials = require('./company-ppt-materials').createPptMaterials({ root: page.querySelector('[data-ppt-materials-panel]'), ipcRenderer, notice, doctorState: () => status?.state || '' });
     make = require('./company-ppt-make').createPptMake({ root: page.querySelector('[data-ppt-make-panel]'), ipcRenderer, notice, hasSession, openSession: openSession ? id => { close(); return openSession(id); } : null });
-    libraryMap = require('./company-ppt-map').createPptMap({ root: page.querySelector('[data-ppt-map-panel]'), ipcRenderer, notice, openPage: id => call('ppt-open', { id }), doctorState: () => status?.state || '' });
+    libraryMap = require('./company-ppt-map').createPptMap({
+      root: page.querySelector('[data-ppt-map-panel]'),
+      ipcRenderer,
+      notice,
+      openPage: id => call('ppt-open', { id }),
+      copyPage: id => call('ppt-copy', { id }),
+      onSearchInScope: ({ folder: f, query } = {}) => {
+        tab('find');
+        const sel = page.querySelector('[data-ppt-folder]');
+        if (sel && f) {
+          if (![...sel.options].some(o => o.value === f)) { const o = document.createElement('option'); o.value = f; o.textContent = f.split(/[\\/]/).pop() || f; sel.append(o); }
+          sel.value = f;
+        }
+        const q = page.querySelector('[data-ppt-query]');
+        if (q) { if (query) q.value = query; q.focus(); }
+      },
+      onSendToMake: payload => {
+        if (make?.isBusy?.()) {
+          notice('AI 做页正在进行中，请等当前页面完成、失败或停止后再「以此页去做页」。');
+          return;
+        }
+        tab('make', { skipMakeShow: true });
+        if (typeof make?.openWithBrief === 'function') void make.openWithBrief(payload);
+      },
+      doctorState: () => status?.state || '',
+    });
     page.querySelector('.pptw-tabs').addEventListener('click', e => { const t = e.target.closest('[data-ppt-tab]'); if (t) tab(t.dataset.pptTab); });
     page.querySelector('[data-ppt-form]').addEventListener('submit', e => { e.preventDefault(); void search(true); }); // 回车与「AI 找页」：AI 检索 + 关键词即时命中
     page.querySelector('[data-ppt-folder]').addEventListener('change', () => { drawResults(); if (page.querySelector('[data-ppt-query]').value.trim()) void search(false); });
@@ -120,7 +145,15 @@ function createCompanyPptPage({ document, window, ipcRenderer, openSession, hasS
     page.querySelector('[data-ppt="index"]').disabled = busy || !p.roots?.length;
     page.querySelector('[data-ppt="folders"]').disabled = busy;
     const select = page.querySelector('[data-ppt-folder]'), previous = select.value, folders = [...new Set([...(p.folders || p.roots || []), ...(previous ? [previous] : [])])];
-    const optionsHtml = '<option value="">全部素材文件夹</option>' + folders.map(folder => `<option value="${esc(folder)}">${esc(folder)}</option>`).join('');
+    const shortFolderLabel = f => {
+      const s = String(f || '').trim();
+      if (s.length <= 34) return s;
+      const parts = s.split(/[\\/]/).filter(Boolean);
+      if (parts.length <= 2) return s.slice(0, 16) + '…' + s.slice(-15);
+      const compact = `${parts[0]}\\…\\${parts[parts.length - 1]}`;
+      return compact.length <= 36 ? compact : (parts[0] + '\\…\\' + parts[parts.length - 1].slice(-22));
+    };
+    const optionsHtml = '<option value="">全部素材文件夹</option>' + folders.map(folder => `<option value="${esc(folder)}" title="${esc(folder)}">${esc(shortFolderLabel(folder))}</option>`).join('');
     if (select.dataset.options !== optionsHtml) { select.innerHTML = optionsHtml; select.dataset.options = optionsHtml; select.value = previous; } // 轮询时列表没变就不重建，展开的下拉框不会被收起
     if (!p.error) statusEl.title = statusEl.textContent.trim();
     if (!page.hidden && page.dataset.tab === 'map' && wasUpgrade !== upgrade) void libraryMap.show();
@@ -133,8 +166,8 @@ function createCompanyPptPage({ document, window, ipcRenderer, openSession, hasS
     return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
   }
   // 一类信息一个 Tab（2026-11-10）：找页（含图片转可编辑）/ 库地图（2026-11-17 r28g）/ 素材 / 做页（2026-11-11）。
-  const SUBS = { map: '整个素材库按主题、材料类型分好类，点开就是原页', materials: '团队素材：按分类挑形状，一键插入到当前 PPT', make: '选骨架、写一句话，生成一页可编辑的汇报页' };
-  function tab(name) {
+  const SUBS = { map: '整个素材库按主题分好类，几秒看清全貌，点开就是原页', materials: '团队素材与自拆图形：收藏置顶，一键插入到当前 PPT', make: '选框架、写一句话或带入参考页，生成一页可编辑的汇报页' };
+  function tab(name, { skipMakeShow = false } = {}) {
     const materialsTab = name === 'materials', makeTab = name === 'make', mapTab = name === 'map';
     page.dataset.tab = materialsTab ? 'materials' : makeTab ? 'make' : mapTab ? 'map' : 'find';
     for (const b of page.querySelectorAll('[data-ppt-tab]')) { const on = b.dataset.pptTab === page.dataset.tab; b.classList.toggle('on', on); b.setAttribute('aria-selected', String(on)); }
@@ -144,7 +177,7 @@ function createCompanyPptPage({ document, window, ipcRenderer, openSession, hasS
     page.querySelector('[data-ppt-make-panel]').hidden = !makeTab;
     notice('');
     if (materialsTab) void materials.show(); else materials.hide();
-    if (makeTab) void make.show(); else make.hide();
+    if (makeTab) { if (!skipMakeShow) void make.show(); } else make.hide();
     if (mapTab) void libraryMap.show(); else libraryMap.hide();
     if (materialsTab || makeTab || mapTab) { page.querySelector('[data-ppt-search-panel]').hidden = true; page.querySelector('[data-ppt-convert-panel]').hidden = true; }
     else mode(page.dataset.view === 'convert');
@@ -153,7 +186,7 @@ function createCompanyPptPage({ document, window, ipcRenderer, openSession, hasS
     const away = ['materials', 'make', 'map'].includes(page.dataset.tab); // 在素材 / 做页 Tab 时后台检索结果回来也不把找页面板翻出来
     page.querySelector('[data-ppt-convert-panel]').hidden = away || !convert; page.querySelector('[data-ppt-search-panel]').hidden = away || convert; page.querySelector('[data-ppt-form]').hidden = convert;
     view(convert);
-    const report = page.querySelector('[data-ppt-report]'); report.hidden = convert || !report.querySelector('.pptw-report-body').textContent.trim() || !report.open;
+    const report = page.querySelector('[data-ppt-report]'); report.hidden = convert || !report.querySelector('.pptw-report-body').textContent.trim();
   }
   // 样式用：还没出过结果时是居中检索首屏，出过一次结果（含零命中、AI 在找）后是左结果右详情。
   function view(convert) { page.dataset.view = convert ? 'convert' : searched ? 'results' : 'home'; }
@@ -185,7 +218,7 @@ function createCompanyPptPage({ document, window, ipcRenderer, openSession, hasS
     while (previewRunning < 2 && previewQueue.length) {
       const id = previewQueue.shift(); previewRunning++;
       Promise.resolve().then(() => ipcRenderer.invoke('company-assistant:ppt-preview', { id })).then(r => {
-        if (r?.ok && r.scene) previews.set(id, { state: 'ok', svg: require('./ppt-slide-svg').sceneSvg(r.scene) });
+        if (r?.ok && r.scene) previews.set(id, { state: 'ok', svg: require('./ppt-slide-svg').sceneSvg(r.scene), scene: r.scene });
         else previews.set(id, { state: 'error', short: r?.code === 'UNSUPPORTED_FORMAT' ? '旧版 .ppt，只显示文字' : r?.code === 'UNKNOWN_PAGE' ? '请重新检索' : '暂时画不出版式' });
       }).catch(() => previews.set(id, { state: 'error', short: '暂时画不出版式' })).finally(() => {
         previewRunning--; paintPreview(id); pumpPreviews();
@@ -244,20 +277,26 @@ function createCompanyPptPage({ document, window, ipcRenderer, openSession, hasS
       ['核验并推荐', report ? `核对 ${report.checked} 页引用 · 推荐 ${report.recommended} 页` : '只推荐读过且原文对得上的页'],
     ];
     const elapsed = seconds((ai.endedAt || Date.now()) - ai.startedAt);
+    const noSearch = ai.state === 'done' && !finds.length && !reads.length && !report && !picks.length;
     const mark = '<span class="pptw-ai-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 2.5l2.2 6.3 6.3 2.2-6.3 2.2L12 19.5l-2.2-6.3L3.5 11l6.3-2.2z"/></svg></span>';
     const head = running
       ? `<header class="pptw-ai-head">${mark}<div><h3>AI 正在帮你找<span class="pptw-dots" aria-hidden="true"><i></i><i></i><i></i></span></h3><small>「${esc(ai.query)}」 · 已用 <b data-ppt-elapsed>${elapsed}</b>，公司模型要逐页读原文核对，通常 5–15 分钟；下面的关键词命中可以先看</small></div></header>`
       : ai.state === 'error'
         ? `<header class="pptw-ai-head">${mark}<div><h3>AI 这次没找完</h3><small>${esc(ai.error || '助理检索未完成')}${backstage.backstageLinkHtml({ sessionId: ai.chat?.sessionId || '', from: 'ppt' })}</small></div><button type="button" class="pptw-btn sec sm" data-ppt="ai-retry">再让 AI 找一次</button></header>`
-        : `<header class="pptw-ai-head">${mark}<div><h3>AI 推荐 ${picks.length} 页<span class="pptw-ai-ok">${picks.length && picks.every(c => c.unverified) ? '读过原文，助理没走核验报告，请对照原文确认' : '已逐页读原文核对'}</span></h3><small>「${esc(ai.query)}」 · 用时 ${elapsed}${queries.length ? ` · 试了 ${queries.length} 种说法、读了 ${readPages.length} 页` : ''}</small></div>${ai.report ? '<button type="button" class="pptw-btn ghost sm" data-ppt="open-report">核验报告与原文引用</button>' : ''}</header>`;
-    const flow = `<ol class="pptw-ai-steps">${steps.map(([t, d], k) => `<li class="${k < stage || ai.state === 'done' ? 'done' : k === stage && running ? 'now' : ''}"><b>${t}</b><small>${esc(d)}</small></li>`).join('')}</ol>`;
+        : noSearch
+          ? `<header class="pptw-ai-head">${mark}<div><h3>本轮未完成检索<span class="pptw-ai-warn">助理未调用检索工具</span></h3><small>「${esc(ai.query)}」 · 用时 ${elapsed} · 可直接重试或先看下方关键词命中</small></div><div class="pptw-ai-head-acts"><button type="button" class="pptw-btn pri sm" data-ppt="ai-retry">再让 AI 找一次</button></div></header>`
+          : `<header class="pptw-ai-head">${mark}<div><h3>AI 推荐 ${picks.length} 页<span class="pptw-ai-ok">${picks.length && picks.every(c => c.unverified) ? '已读原文，建议对照原稿核对' : '已逐页读原文核对'}</span></h3><small>「${esc(ai.query)}」 · 用时 ${elapsed}${queries.length ? ` · 试了 ${queries.length} 种说法、读了 ${readPages.length} 页` : ''}</small></div></header>`;
+    const flow = `<ol class="pptw-ai-steps">${steps.map(([t, d], k) => `<li class="${(!noSearch && (k < stage || ai.state === 'done')) ? 'done' : k === stage && running ? 'now' : ''}"><b>${t}</b><small>${esc(d)}</small></li>`).join('')}</ol>`;
     const chips = queries.length ? `<div class="pptw-ai-queries" aria-label="AI 用过的检索说法"><small>AI 换的说法</small>${queries.slice(0, 12).map(q => `<span>${esc(q)}</span>`).join('')}</div>` : '';
     const peek = running && readPages.length ? `<div class="pptw-ai-peek"><small>AI 刚读过的页</small><div>${readPages.slice(-6).map(p => `<span class="pptw-preview" data-ppt-thumb="${esc(p.id)}" title="${esc(p.name)} · 第 ${esc(p.page)} 页">${previewHtml(p, '')}</span>`).join('')}</div></div>` : '';
     // 降级提示（AG 审查）：已改用 X，原因 Y，旁边「改回」；下一次先用接口 + 工具。
     const runtimeNote = ai.chat?.runtimeNotice ? `<p class="pptw-ai-runtime"><small>${esc(ai.chat.runtimeNotice)}</small> <button type="button" class="pptw-btn ghost sm" data-ppt="revert-runtime">改回接口 + 工具</button></p>` : '';
     const sessionLink = ai.chat?.sessionId ? `<div class="pptw-ai-session">${backstage.backstageButtonHtml({ sessionId: ai.chat.sessionId, from: 'ppt' })}<button type="button" class="pptw-btn sec sm" data-ppt="ai-session">查看会话</button></div>` : '';
     if (ai.state === 'done') {
-      const grid = picks.length ? `<div class="pptw-grid">${picks.map(c => card(c, true)).join('')}</div>` : '<p class="pptw-empty">读过的页里没有原文对得上的，原因见核验报告；可以换个说法再找，或先看下面的关键词命中。</p>';
+      const emptyMsg = noSearch
+        ? '助理这一轮没有实际去翻素材库（有时把简短关键词误认成了提问）。点右上角「再让 AI 找一次」，或直接看下方关键词命中。'
+        : '读过的页里没有原文对得上的，原因见核验报告；可以换个说法再找，或先看下面的关键词命中。';
+      const grid = picks.length ? `<div class="pptw-grid">${picks.map(c => card(c, true)).join('')}</div>` : `<p class="pptw-empty">${emptyMsg}</p>`;
       return head + runtimeNote + sessionLink + grid + `<details class="pptw-ai-how"><summary>AI 是怎么找的</summary>${flow}${chips}</details>`;
     }
     return head + runtimeNote + sessionLink + (ai.state === 'error' ? flow : `<div class="pptw-ai-live${running ? ' pptw-thinking' : ''}">${flow}${chips}${peek}</div>`);
@@ -267,7 +306,7 @@ function createCompanyPptPage({ document, window, ipcRenderer, openSession, hasS
     if (!c) { panel.innerHTML = `<p class="pptw-empty">${ai?.state === 'running' ? 'AI 找到后会在这里显示推荐理由；也可以先点左边的关键词命中。' : '选中一页，查看出处与可用操作。'}</p>`; return; }
     const ref = c.ref || c, pageNo = ref.page ?? c.page, dir = require('node:path').dirname(ref.path || c.path || ''), image = fileUrl(thumbOf(c));
     const isAi = aiItems.some(a => a.id === c.id), kw = candidates.find(k => k.id === c.id) || c;
-    panel.innerHTML = `<div class="pptw-preview" data-ppt-thumb="${esc(c.id)}">${previewHtml(c, `选中的第${pageNo}页`)}</div><div class="pptw-dt-body"><div class="pptw-tags"><span class="pptw-tag">第 ${esc(pageNo)} 页</span>${isAi ? (c.unverified ? '<span class="pptw-tag ai">AI 点名 · 已读原文，未核验</span>' : '<span class="pptw-tag ai">AI 推荐 · 已读原文</span>') : '<span class="pptw-tag">关键词命中</span>'}</div><h2>${esc(ref.name || c.name)}</h2>${isAi && c.reason ? `<div class="pptw-why"><b>为什么推荐</b><p>${esc(c.reason)}</p></div>` : ''}${kw.snippet ? `<div class="pptw-why plain"><b>命中原文</b><p>${marked(kw.snippet, kw)}</p></div>` : ''}<dl><dt>文件</dt><dd>${esc(ref.name || c.name)}</dd><dt>目录</dt><dd>${esc(dir)}</dd></dl>${image ? '' : '<p class="pptw-hint">预览按原稿版式绘制（不是截图），图表与特殊字体可能有出入，以打开原稿为准。</p>'}</div><div class="pptw-detail-actions"><button type="button" class="pptw-btn pri" data-ppt="open" data-id="${esc(c.id)}">打开到第 ${esc(pageNo)} 页</button><div class="pptw-row"><button type="button" class="pptw-btn sec" data-ppt="show-folder" data-id="${esc(c.id)}">所在文件夹</button><button type="button" class="pptw-btn sec" data-ppt="convert-page" data-id="${esc(c.id)}" ${image ? '' : 'disabled title="需要 PPT Doctor 里的页面截图；可打开原稿截图后用「图片转可编辑」"'}>这页图片转可编辑</button></div><button type="button" class="pptw-btn sec" data-ppt="copy" hidden data-id="${esc(c.id)}">复制到当前 PPT</button></div>`;
+    panel.innerHTML = `<div class="pptw-preview" data-ppt-thumb="${esc(c.id)}">${previewHtml(c, `选中的第${pageNo}页`)}</div><div class="pptw-dt-body"><div class="pptw-tags"><span class="pptw-tag">第 ${esc(pageNo)} 页</span>${isAi ? `<span class="pptw-tag ai"${c.unverified ? ' title="助理已读取原页内容，建议打开原稿核对关键数字"' : ''}>AI 推荐</span>` : '<span class="pptw-tag">关键词命中</span>'}</div><h2>${esc(ref.name || c.name)}</h2>${isAi && c.reason ? `<div class="pptw-why"><b>为什么推荐</b><p>${esc(c.reason)}</p></div>` : ''}${kw.snippet ? `<div class="pptw-why plain"><b>命中原文</b><p>${marked(kw.snippet, kw)}</p></div>` : ''}<dl><dt>文件</dt><dd>${esc(ref.name || c.name)}</dd><dt>目录</dt><dd>${esc(dir)}</dd></dl>${image ? '' : '<p class="pptw-hint">预览按原稿版式绘制（不是截图），图表与特殊字体可能有出入，以打开原稿为准。</p>'}</div><div class="pptw-detail-actions"><button type="button" class="pptw-btn pri" data-ppt="open" data-id="${esc(c.id)}">打开到第 ${esc(pageNo)} 页</button><div class="pptw-row"><button type="button" class="pptw-btn sec" data-ppt="copy" data-id="${esc(c.id)}">复制到当前 PPT</button><button type="button" class="pptw-btn sec" data-ppt="to-make" data-id="${esc(c.id)}">以此页去做页</button></div><button type="button" class="pptw-btn ghost" data-ppt="show-folder" data-id="${esc(c.id)}">所在文件夹</button></div>`;
   }
   async function keywordSearch(query) {
     keywordState = 'loading'; keywordError = ''; candidates = []; drawResults();
@@ -305,6 +344,7 @@ function createCompanyPptPage({ document, window, ipcRenderer, openSession, hasS
   const TERMINAL = ['done', 'error', 'needs_component'];
   function step(n, failed = false) { const panel = page.querySelector('[data-ppt-convert-panel]'); panel.dataset.step = String(n); panel.toggleAttribute('data-failed', failed); }
   function renderConversion(job) {
+    lastConversionJob = job;
     page.querySelector('[data-ppt-conversion]').dataset.jobId = job.id;
     conversionId = job.id; const r = job.result, preview = fileUrl(r?.preview || job.seed?.preview), reviews = r?.reviewItems || job.seed?.reviewItems || [];
     const running = !TERMINAL.includes(job.state), phase = PHASE_OF[job.state] ?? 0;
@@ -319,10 +359,12 @@ function createCompanyPptPage({ document, window, ipcRenderer, openSession, hasS
     const waiting = job.state === 'waiting_agent';
     const waitedSec = waiting && job.askedAt ? Math.max(0, Math.round((Date.now() - job.askedAt) / 1000)) : 0;
     const waitNote = waiting && job.askedAt ? `<span data-ppt-agent-waited>已等 ${waitedSec >= 60 ? Math.floor(waitedSec / 60) + ' 分 ' : ''}${waitedSec % 60} 秒</span>` : '';
-    const waitActions = waiting ? '<button type="button" class="pptw-btn pri" data-ppt="conversion-fallback">不等了，先用 OCR 初稿装配</button><button type="button" class="pptw-btn sec" data-ppt="conversion-stop">停止 CodeAgent</button>' : '';
+    const waitActions = waiting ? '<button type="button" class="pptw-btn pri" data-ppt="conversion-fallback">不等了，导出纯文字识别版 PPT</button><button type="button" class="pptw-btn sec" data-ppt="conversion-stop">停止 CodeAgent</button>' : '';
+    const backstageBtn = job.sessionId ? backstage.backstageButtonHtml({ sessionId: job.sessionId, from: 'ppt-imgtext', label: '查看后台会话' }) : '';
+    const doneActions = r ? '<button type="button" class="pptw-btn pri" data-ppt="conversion-open">打开 PPT</button><button type="button" class="pptw-btn sec" data-ppt="conversion-show-file">打开所在文件夹</button>' : '';
     const componentNote = component ? `${sourceView.slotHtml('ppt-ocr', 'span')}<span>只更新 PPT Doctor 的识别组件，不改动 Doctor 本体和素材库；更新完自动继续这张图${job.resume === 'build' ? '（沿用 CodeAgent 已提交的修正）' : ''}。</span>${updating ? require('./download-progress-view').html({ ...(job.download || {}), phase: job.download?.phase || 'connecting', message: job.download?.phase === 'downloading' ? '' : job.step, startedAt: job.updateStartedAt || 0 }, { title: '更新识别组件' }) : ''}` : '';
     // 主区：画面 + 当前状态 + 可用操作。AI 处理中画面底部才有流光（只用于 AI 思考中）。
-    page.querySelector('[data-ppt-conversion]').innerHTML = `<div class="pptw-conv-main" data-conversion-state="${esc(job.state)}"><div class="pptw-conv-stage${running && !updating ? ' pptw-thinking' : ''}">${preview ? `<img class="pptw-conversion-preview" src="${esc(preview)}" alt="图片转字近似预览">` : '<span class="pptw-empty">识别完成后在这里显示预览</span>'}</div><div class="pptw-conv-status"><b class="${job.state === 'error' ? 'is-error' : ''}">${esc(job.error || job.step || job.state)}</b>${waitNote}${r ? `<span>已生成可编辑PPT · ${esc(r.mode === 'image_fallback' ? 'OCR与图像算法处理，尚未经Agent看图核对' : 'Agent已提交差异')} · 预览为近似效果，需在PowerPoint中复核。</span>${r.pixel_gate?.passed === false ? '<span class="is-warn">质量检查尚未通过，请核对右侧复核项。</span>' : ''}` : ''}${componentNote}</div><div class="pptw-conv-actions">${r ? '<button type="button" class="pptw-btn pri" data-ppt="conversion-open">打开 PPT</button>' : ''}${waitActions}${componentActions}${doctorUpgrade}${recovery}${job.state === 'error' && job.seed && !job.needsDoctorUpgrade ?`<button type="button" class="pptw-btn ${job.needsOutputCheck ? 'sec' : 'pri'}" data-ppt="conversion-retry">${retryLabel}</button><button type="button" class="pptw-btn sec" data-ppt="conversion-fallback">${job.needsOutputCheck ? '已检查产物，用 OCR 初稿装配' : '先用 OCR 初稿装配'}</button>` : ''}</div></div>`;
+    page.querySelector('[data-ppt-conversion]').innerHTML = `<div class="pptw-conv-main" data-conversion-state="${esc(job.state)}"><div class="pptw-conv-stage${running && !updating ? ' pptw-thinking' : ''}">${preview ? `<img class="pptw-conversion-preview" src="${esc(preview)}" alt="图片转字近似预览">` : '<span class="pptw-empty">识别完成后在这里显示预览</span>'}</div><div class="pptw-conv-status"><b class="${job.state === 'error' ? 'is-error' : ''}">${esc(job.error || job.step || job.state)}</b>${waitNote}${r ? `<span>已生成可编辑PPT · ${esc(r.mode === 'image_fallback' ? '纯文字识别版（尚未经 AI 看图核对）' : 'AI 已看图核对修正')} · 预览为近似效果，需在PowerPoint中复核。</span>${r.pixel_gate?.passed === false ? '<span class="is-warn">质量检查尚未通过，请核对右侧复核项。</span>' : ''}` : ''}${componentNote}</div><div class="pptw-conv-actions">${doneActions}${waitActions}${backstageBtn}${componentActions}${doctorUpgrade}${recovery}${job.state === 'error' && job.seed && !job.needsDoctorUpgrade ?`<button type="button" class="pptw-btn ${job.needsOutputCheck ? 'sec' : 'pri'}" data-ppt="conversion-retry">${retryLabel}</button><button type="button" class="pptw-btn sec" data-ppt="conversion-fallback">${job.needsOutputCheck ? '已检查产物，导出纯文字识别版 PPT' : '导出纯文字识别版 PPT'}</button>` : ''}</div></div>`;
     void sourceView.fill(page.querySelector('[data-ppt-conversion]'), { ipcRenderer });
     // 右栏：有复核项时列复核项，否则按真实状态画处理进展（不编造时间和百分比）。
     const items = reviews.map(item => esc(typeof item === 'string' ? item : item.message || item.reason || '请对照原图检查本页文字和位置'));
@@ -340,7 +382,7 @@ function createCompanyPptPage({ document, window, ipcRenderer, openSession, hasS
   }
   async function startConversion(channel, args) {
     if (converting || conversionId) throw new Error('当前图片仍在处理，请等本轮完成');
-    converting = true; mode(true); step(2); page.querySelector('[data-ppt-conversion]').textContent = '正在生成 OCR 初稿，通常数十秒…';
+    converting = true; mode(true); step(2); page.querySelector('[data-ppt-conversion]').textContent = '正在识别图片文字和布局，通常数十秒…';
     try { const job = await call(channel, args); renderConversion(job); if (TERMINAL.includes(job.state)) conversionId = null; poll(); }
     catch (error) { page.querySelector('[data-ppt-conversion]').textContent = error.message; throw error; }
     finally { converting = false; }
@@ -356,7 +398,7 @@ function createCompanyPptPage({ document, window, ipcRenderer, openSession, hasS
           if (r.chat?.state === 'done') {
             aiItems = (r.chat.pptResults || []).map(x => ({ ...x, ref: { name: x.name, path: x.path, page: x.page } })); if (!userPicked) selectedId = aiItems[0]?.id || selectedId;
             if (ai) { ai.state = 'done'; ai.endedAt = Date.now(); ai.report = !!r.chat.a; }
-            showReport(r.chat.a, false); page.querySelector('[data-ppt-report]').hidden = true;
+            if (r.chat.a) showReport(r.chat.a, false);
             chatId = null;
           } else if (r.chat?.state === 'error') { if (ai) { ai.state = 'error'; ai.error = r.chat.error || '助理检索未完成，请重试'; ai.endedAt = Date.now(); } chatId = null; }
           else if (!r.chat && ++missingPolls >= 4) { if (ai) { ai.state = 'error'; ai.error = '找不到这次 AI 检索的记录（可能已被清理），请再找一次'; ai.endedAt = Date.now(); } chatId = null; }
@@ -404,6 +446,35 @@ function createCompanyPptPage({ document, window, ipcRenderer, openSession, hasS
       try { const r = await call('ppt-copy', { id: button.dataset.id }); notice(`已复制到「${r.target}」第${r.page}页，请在目标 PPT 中检查并保存。`); }
       finally { button.disabled = false; } return;
     }
+    if (name === 'to-make') {
+      if (make?.isBusy?.()) {
+        notice('AI 做页正在进行中，请等当前页面完成、失败或停止后再「以此页去做页」。');
+        return;
+      }
+      const c = allItems().find(x => x.id === button.dataset.id);
+      if (!c) return;
+      const ref = c.ref || c, pageNo = ref.page ?? c.page, title = ref.name || c.name || '';
+      button.disabled = true;
+      try {
+        let brief = String(c.snippet || '');
+        try { const d = await call('ppt-page-detail', { id: c.id }); if (d?.page?.text) brief = String(d.page.text); } catch { /* 使用现有摘要 */ }
+        if (!brief && c.reason) brief = String(c.reason);
+        tab('make', { skipMakeShow: true });
+        if (typeof make?.openWithBrief === 'function') {
+          await make.openWithBrief({
+            brief: brief.slice(0, 1200),
+            title,
+            sourceLabel: `找页：${title} 第 ${pageNo} 页`,
+            refId: c.id,
+            thumbnail: thumbOf(c) || '',
+            previewChannel: 'ppt-preview',
+            svg: previews.get(c.id)?.svg || '',
+            scene: previews.get(c.id)?.scene || null,
+          });
+        }
+      } finally { button.disabled = false; }
+      return;
+    }
     if (name === 'open') {
       button.disabled = true; notice('正在打开原稿并定位页码，首次启动 PowerPoint 可能需要约一分钟。');
       try { const r = await call('ppt-open', { id: button.dataset.id }); notice(r.pageFocused === false ? `已打开文件，请手动查看第${r.page}页；当前环境未能自动跳页。` : `已打开到第${r.page}页。`); }
@@ -411,7 +482,23 @@ function createCompanyPptPage({ document, window, ipcRenderer, openSession, hasS
       return;
     }
     if (name === 'image') { const r = await call('ppt-pick-image'); if (!r.canceled) await convert(r.imagePath); return; }
-    if (name === 'conversion-open') return call('ppt-imgtext-open', { jobId: lastConversionId() });
+    if (name === 'conversion-open') {
+      button.disabled = true;
+      try {
+        const r = await call('ppt-imgtext-open', { jobId: lastConversionId() });
+        const fname = r?.path ? String(r.path).split(/[\\/]/).pop() : '可编辑 PPT';
+        notice(`已请求系统打开「${fname}」；若 PowerPoint 以管理员权限运行导致窗口未弹出，请点右侧「打开所在文件夹」直接双击打开。`);
+      } finally { button.disabled = false; }
+      return;
+    }
+    if (name === 'conversion-show-file') {
+      button.disabled = true;
+      try {
+        await call('ppt-imgtext-show-file', { jobId: lastConversionId() });
+        notice('已在文件资源管理器中定位可编辑 PPT，双击即可打开。');
+      } finally { button.disabled = false; }
+      return;
+    }
     if (name === 'conversion-workdir') return call('ppt-imgtext-workdir', { jobId: lastConversionId() });
     if (name === 'doctor-install') {
       button.disabled = true; notice('正在下载并安装 PPT Doctor，可能需要几分钟，不会动原来的安装。');
@@ -462,6 +549,13 @@ function createCompanyPptPage({ document, window, ipcRenderer, openSession, hasS
     closedText: '这次做页的会话已经关闭；重新生成会开新的会话。',
     reopen: async () => { await open(); tab('make'); },
     diagnose: sessionId => make?.diagnose?.(sessionId) || {},
+  });
+  backstage.registerBackstageSource('ppt-imgtext', {
+    label: 'PPT 图片转可编辑',
+    emptyText: '这次图片转可编辑还没有后台会话：进入 AI 看图修正后才会起会话。',
+    closedText: '这次图片转可编辑的会话已经关闭；重新发起修正会开新的会话。',
+    reopen: async () => { await open(); tab('find'); mode(true); },
+    diagnose: sessionId => (lastConversionJob?.state === 'error' && lastConversionJob.sessionId === sessionId ? { error: lastConversionJob.error || '图片转可编辑未完成', area: 'codeagent' } : {}),
   });
   function lastConversionId() { return page.querySelector('[data-ppt-conversion]').dataset.jobId; }
   async function open() {

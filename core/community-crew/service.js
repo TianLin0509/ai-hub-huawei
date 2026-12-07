@@ -3474,11 +3474,27 @@ function createCrewService({ dataDir, isEnabled = () => true, profile = () => ({
       return pollOnce({ manual: true }).then(() => ({ ok: true }));
     },
   };
-  // 队友层用到的旧团队信息（只读）：本机地址、端口、旧团队名册与钥匙（旧成员迁移握手用）。
+  // 队友层用到的旧团队信息与传输辅助：本机地址/多网卡切换/放行防火墙、端口、旧团队名册与钥匙。
   const mateBridge = {
     ready: (force = false) => ((force || shouldListen()) ? ensureHttpListening() : Promise.resolve(httpServer ? httpServer.status() : { listening: false, port: 0 })),
     listening: () => !!(httpServer && httpServer.status().listening),
     meId, myIp, myPort, useHttp, activeHttpReqs,
+    ipCandidates: () => ipCandidates(),
+    ipOverride: () => String(load().me.ipOverride || ''),
+    setIp: ip => {
+      const v = String(ip || '').trim();
+      if (v && !ipOk(v)) throw new Error('IP 格式不对');
+      if (useHttp && v && !intranet.acceptableIPv4(v)) throw new Error('只能选择公司内网 IP');
+      load().me.ipOverride = v;
+      save();
+      return { ok: true, ip: myIp(), ipOverride: v };
+    },
+    openFirewall: () => {
+      if (!useHttp) return Promise.resolve({ ok: false, error: '当前版本不支持放行防火墙端口' });
+      if (!portFirewall) return Promise.resolve({ ok: false, error: '这个版本不支持' });
+      if (!firewallRun) firewallRun = Promise.resolve().then(() => ensureHttpListening()).then(st => portFirewall(st.port)).finally(() => { firewallRun = null; });
+      return firewallRun;
+    },
     crews: () => load().crews.filter(c => c && validId(c.id) && !c.left).map(c => ({
       id: c.id, name: c.name, key: c.key,
       members: (c.members || []).filter(m => m && validId(m.id) && !m.left).map(m => ({ id: m.id, nick: m.nick || '', ip: m.ip || '', port: peerPort(m), caps: Array.isArray(m.caps) ? m.caps.slice() : null, ver: m.ver || '', joinedAt: Number(m.joinedAt) || 0 })),

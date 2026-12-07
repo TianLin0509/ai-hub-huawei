@@ -1,5 +1,5 @@
 'use strict';
-const {inspectPasteText,choosePasteText} = require('./paste-text-encoding');
+const {inspectPasteText,offerPasteRecovery,pasteDetectionEnabled} = require('./paste-text-encoding');
 
 const IMAGE_PATH_RE = /[A-Za-z]:[\\/](?:[^\\/:*?"<>|\r\n\s]+[\\/])*[^\\/:*?"<>|\r\n\s]+\.(?:png|jpe?g|gif|webp|bmp)(?![A-Za-z0-9])/gi;
 
@@ -114,8 +114,10 @@ function createTerminalInputController({ document, window, ipcRenderer, clipboar
 
     const text = clipboard.readText();
     if (text) {
-      const safeText = inspectPasteText(text) ? await choosePasteText(text,{document,window}) : text;
-      paste(safeText);
+      // 照原样粘贴；疑似乱码只在角落提示，终端里没法安全回改，只给「复制恢复后的中文」。
+      paste(text);
+      const candidate = pasteDetectionEnabled() ? inspectPasteText(text) : null;
+      if (candidate) offerPasteRecovery(candidate, { document, copy: () => clipboard.writeText(candidate.restored) });
     }
   }
   
@@ -204,23 +206,37 @@ function createTerminalInputController({ document, window, ipcRenderer, clipboar
       if (isBlankPasteText(plainText) && hasClipboardImage(e)) plainText = '';
       if (plainText) {
         e.preventDefault();
-        if (inspectPasteText(plainText)) {
-          const selection = window?.getSelection?.();
-          const range = selection?.rangeCount && inputEl.contains(selection.anchorNode) ? selection.getRangeAt(0).cloneRange() : null;
-          plainText = await choosePasteText(plainText,{document,window});
-          if (!plainText || !inputEl.isConnected || inputEl.getAttribute('contenteditable') === 'false') return;
-          inputEl.focus({preventScroll:true});
-          if (range && inputEl.contains(range.startContainer) && inputEl.contains(range.endContainer)) {
-            selection.removeAllRanges(); selection.addRange(range);
-          } else if (range) return; // The draft changed while the decision was open.
-        }
+        // 2026-12-07：疑似乱码不再拦截，照原样粘贴后在角落提示。只有粘贴前输入框是空的、
+        // 粘贴后也没再改动时，才提供「恢复中文并替换输入框内容」（能准确定位，不误伤草稿）。
+        const candidate = pasteDetectionEnabled() ? inspectPasteText(plainText) : null;
+        const wasEmpty = !!candidate && !String(inputEl.textContent || '').trim() && !inputEl.querySelector?.('*:not(br)');
         const chips = collapseLongText ? require('./composer-paste-chips.js') : null;
-        if (chips && chips.shouldCollapsePaste(plainText)) {
-          chips.insertPasteChip(inputEl, plainText.replace(/\r\n?/g, '\n'), { document, window });
-          inputEl.dispatchEvent(new EventCtor('input', { bubbles: true }));
-          return;
+        const insertPlain = text => {
+          if (chips && chips.shouldCollapsePaste(text)) {
+            chips.insertPasteChip(inputEl, text.replace(/\r\n?/g, '\n'), { document, window });
+            inputEl.dispatchEvent(new EventCtor('input', { bubbles: true }));
+            return;
+          }
+          insertContenteditableText(inputEl, text);
+        };
+        insertPlain(plainText);
+        if (candidate) {
+          const afterPaste = inputEl.innerHTML;
+          const replace = wasEmpty ? () => {
+            // 输入框已离开视图（切了会话 / 群聊面板隐藏）或已改动时不动它，改为复制，避免清空看不见的草稿。
+            const visible = inputEl.isConnected && inputEl.getClientRects?.().length > 0;
+            if (!visible || inputEl.getAttribute('contenteditable') === 'false' || inputEl.innerHTML !== afterPaste) {
+              clipboard.writeText(candidate.restored);
+              require('./ui-feedback').showHubNotice({ document, key: 'paste-encoding-replace', timeoutMs: 8000,
+                text: '输入框已经改动或不在当前页面，没有替换；恢复后的中文已复制到剪贴板。' });
+              return;
+            }
+            inputEl.replaceChildren();
+            inputEl.focus({ preventScroll: true });
+            insertPlain(candidate.restored);
+          } : null;
+          offerPasteRecovery(candidate, { document, replace, copy: () => clipboard.writeText(candidate.restored) });
         }
-        insertContenteditableText(inputEl, plainText);
         return;
       }
 

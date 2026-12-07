@@ -33,14 +33,16 @@ function make(extra = {}) {
 }
 const lite = runtime => ({ runtimeBackend: 'acp', codeagentRunMode: 'serve', nativeRuntime: { connection: 'connected', state: 'running', epoch: 1, requests: [], ...runtime } });
 
-test('Lite 界面：15 秒无可见内容显示「正在工作 · 最近一步 · 已 N 秒」', t => {
+// 2026-12-07：「正在工作 · 最近一步」不再在输入框上方另起一行（和状态行、卡片实况条重复），改进输入框状态行。
+test('Lite 界面：15 秒无可见内容时，「最近一步」进状态行，输入框上方不再另起一行', t => {
   const { controls } = make();
   t.after(() => controls.update({ runtimeBackend: 'acp', nativeRuntime: {} }));
-  controls.update(lite({ liteWatch: { phase: 'working', since: Date.now() - 20_000, step: 'Bash · npm test', turnId: 't' } }));
-  const row = text(controls.element);
-  assert.match(row, /正在工作/);
-  assert.match(row, /最近一步：Bash · npm test/);
-  assert.match(row, /已 2\d 秒/);
+  const session = lite({ liteWatch: { phase: 'working', since: Date.now() - 20_000, step: 'Bash · npm test', turnId: 't' } });
+  controls.update(session);
+  assert.equal(controls.element.hidden, true, '浮层不出现');
+  assert.doesNotMatch(text(controls.element), /正在工作/);
+  assert.match(require('../renderer/channel-status').liteStepNotice(session), /^最近一步：Bash · npm test（2\d 秒前）$/);
+  assert.equal(require('../renderer/channel-status').liteStepNotice({ ...session, nativeRuntime: { ...session.nativeRuntime, liteWatch: { phase: 'stuck', since: 0 } } }), '', '可能卡住时不在状态行重复');
 });
 
 test('Lite 界面：90 秒无事件提示「可能卡住」，给「看后台」「停止」，点停止立刻显示正在停止', async t => {
@@ -49,7 +51,7 @@ test('Lite 界面：90 秒无事件提示「可能卡住」，给「看后台」
   controls.update(lite({ liteWatch: { phase: 'stuck', since: Date.now() - 95_000, step: '', turnId: 't' } }));
   assert.match(text(controls.element), /可能卡住.*9\d 秒没有任何动静/);
   const buttons = controls.element.querySelectorAll('button');
-  assert.deepEqual(buttons.map(b => b.textContent), ['看后台', '停止']);
+  assert.deepEqual(buttons.map(b => b.textContent), ['看后台', '停止', '×'], '一行细条：看后台、停止、×');
   await buttons[0].handlers.click();
   buttons[1].handlers.click();
   assert.equal(buttons[1].textContent, '正在停止…', '点下去立刻有变化');
@@ -62,7 +64,7 @@ test('Lite 界面：子任务归到卡片——几个在跑、各自最近一步
   t.after(() => controls.update({ runtimeBackend: 'acp', nativeRuntime: {} }));
   controls.update(lite({ liteSubtasks: { running: 1, items: [{ id: 'a', title: '查资料', step: 'Grep · TODO', done: false }, { id: 'b', title: '跑测试', step: '', done: true }] } }));
   const all = text(controls.element);
-  assert.match(all, /1 个子任务进行中/);
+  assert.match(all, /子任务.*1 个进行中 · 查资料：Grep · TODO/, '一行：几个在跑 + 最近一步');
   assert.match(all, /▶ 查资料 · Grep · TODO/);
   assert.match(all, /✓ 跑测试/);
 });
@@ -87,16 +89,19 @@ test('Lite 界面：结果不明时「已核对」一键继续发送被暂停的
   t.after(() => controls.update({ runtimeBackend: 'acp', nativeRuntime: {} }));
   const runtime = { state: 'unknown', submission: { id: 'x', status: 'unknown', error: '结果不明' }, queued: [{ id: 'q1', preview: 'a', status: 'held', reason: '暂停' }] };
   controls.update(lite(runtime));
-  assert.ok(controls.element.querySelectorAll('button').some(b => b.textContent === '已核对，继续发送（1 条）'));
+  assert.ok(controls.element.querySelectorAll('button').some(b => b.textContent === '已核对，继续（1 条）'));
   controls.update(lite({ ...runtime, liteParity: { continueQueue: false } }));
   assert.ok(controls.element.querySelectorAll('button').some(b => b.textContent === '已核对，继续'));
 });
 
-test('Lite 界面：停止确认期间显示「正在停止… · 已 N 秒」', t => {
+// 2026-12-07：「正在停止」不需要用户决定，进输入框状态行（renderer/channel-status.js nativeStatusNotice），浮层不再重复。
+test('Lite 界面：停止确认期间状态行显示「正在停止… · 已 N 秒」，浮层不出现', t => {
   const { controls } = make();
   t.after(() => controls.update({ runtimeBackend: 'acp', nativeRuntime: {} }));
-  controls.update(lite({ cancellation: { status: 'pending', requestedAt: Date.now() - 3000 } }));
-  assert.match(text(controls.element), /正在停止… · 已 3 秒/);
+  const session = lite({ cancellation: { status: 'pending', requestedAt: Date.now() - 3000 } });
+  controls.update(session);
+  assert.equal(controls.element.hidden, true);
+  assert.equal(require('../renderer/channel-status').nativeStatusNotice(session).text, '正在停止… · 已 3 秒');
 });
 
 test('非 Lite 的 ACP 会话：待发送细条只移除不撤回，不出现 Lite 提示', t => {
@@ -131,7 +136,7 @@ test('Lite 返工 r1：关会话 dispose 停掉计时，节点离开文档也自
   const realClear = global.clearInterval;
   global.clearInterval = id => { if (id) cleared++; return realClear(id); };
   try {
-    controls.update(lite({ liteWatch: { phase: 'working', since: Date.now(), step: '', turnId: 't' } }));
+    controls.update(lite({ liteWatch: { phase: 'stuck', since: Date.now(), step: '', turnId: 't' } }));
     controls.dispose();
     assert.equal(cleared, 1, 'dispose 清掉计时器');
   } finally { global.clearInterval = realClear; }
@@ -160,7 +165,8 @@ test('待发送细条：别的会话发来的只显示发送方和第一句；�
   assert.match(all, /前端修复/);
   assert.match(all, /修好了，请复核。/);
   assert.doesNotMatch(all, /这条消息由另一个 Hub 会话|hub session send/);
-  assert.match(controls.element.className, /\bis-queue-only\b/);
+  // 2026-12-07：外框（不画卡片、与输入区同底色）对所有提示通用（styles/native-strip.css），不再切 is-queue-only。
+  assert.doesNotMatch(controls.element.className, /\bis-queue-only\b/);
   const x = controls.element.querySelectorAll('button').find(b => b.dataset.queueAction === 'remove');
   assert.equal(x.title, '移除，这条不再发送', '别的会话发来的不放进输入框');
 });

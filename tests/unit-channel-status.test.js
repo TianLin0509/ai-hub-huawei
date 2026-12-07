@@ -235,8 +235,9 @@ test('可能没送到的话：每条一张卡，重发 / 不发，处理后留�
   let cards = deriveChannelDecisions(store.get('s'));
   assert.equal(cards.length, 2);
   assert.equal(cards[0].title, '结果不明：这句话可能没送到');
-  assert.match(cards[0].desc, /^「帮我 跑一下测试」/);
-  assert.match(cards[1].desc, /…」/);
+  assert.match(cards[0].desc, /^你发的这句话/);
+  assert.equal(cards[0].quote, '「帮我 跑一下测试」', '用户原话单独放在 quote（界面上不翻译）');
+  assert.match(cards[1].quote, /…」$/, '长原话截到 40 字');
   assert.deepEqual(cards[0].actions.map(a => a.label), ['重发', '不发']);
   store.markSendHandled('s', 'o1', 'drop');
   store.apply({ sessionId: 's', channel: 'structured', fence: 2, uncertainSends: [{ id: 'o1', text: 'a' }, { id: 'o2', text: 'b' }] });

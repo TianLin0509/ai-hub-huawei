@@ -16,7 +16,7 @@ const SKIP_SELECTOR = [
   '.rt-file-link', '.turn-delivery-check > span:not(.turn-delivery-icon)',
   '.conversation-long-message', '.preview-markdown', '.markdown-body',
   // 原生提问的 label/直属按钮是 AI 提供的正文与选项；操作按钮在 .codex-native-actions 内，仍翻译。
-  '.codex-native-request > label', '.codex-native-request > button',
+  '.codex-native-request > label', '.codex-native-request > button:not(.native-card-fold)',
   '.sl-title', '.terminal-title', '#mr-title', '#session-title',
 ].join(',');
 const CJK = /[㐀-鿿豈-﫿]/;

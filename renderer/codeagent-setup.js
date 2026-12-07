@@ -31,9 +31,21 @@ function createCodeAgentSetup({ document, ipcRenderer }) {
     const picker = require('./tool-version-picker');
     const hint = picker.hintHtml(lastScan) || picker.switchHtml(lastScan);
     const status = target.querySelector('[role="status"]');
-    status.textContent = `已自动找到 CodeAgent${version ? ' v' + version : ''}，可以关闭说明，到账号页登录或直接新建会话。`;
+    status.textContent = version ? `已自动找到 CodeAgent v${version}，可以关闭说明，到账号页登录或直接新建会话。` : '已自动找到 CodeAgent，可以关闭说明，到账号页登录或直接新建会话。';
     target.querySelector('[data-setup-hint]')?.remove();
     if (hint) { picker.createToolVersionPicker({ document, ipcRenderer }); status.insertAdjacentHTML('afterend', `<div data-setup-hint>${hint}</div>`); }
+  }
+  // 已找到 CodeAgent 时，「一键安装」实际做的是覆盖安装（相当于强制升级），按钮文字和说明照实写（2026-12-07）。
+  const installIdleLabel = () => current?.installed ? '重新安装 / 升级' : '一键安装';
+  function paintInstallButton(target) {
+    const btn = target?.querySelector('[data-setup="install"]');
+    if (!btn || btn.disabled) return;
+    btn.textContent = installIdleLabel();
+    let note = target.querySelector('[data-setup-install-note]');
+    if (current?.installed) {
+      if (!note) { note = document.createElement('p'); note.className = 'company-api-message'; note.dataset.setupInstallNote = ''; target.querySelector('footer')?.before(note); }
+      note.textContent = '本机已有 CodeAgent，不用再装。点「重新安装 / 升级」会用官方安装包覆盖安装一遍，需要几分钟。';
+    } else note?.remove();
   }
   function showGuide() {
     if (dialog?.isConnected) { if (!dialog.open) dialog.showModal(); return; }
@@ -48,6 +60,7 @@ function createCodeAgentSetup({ document, ipcRenderer }) {
     const opened = dialog;
     void refresh({ scan: true }).then(() => {
       if (!opened?.isConnected) return;
+      paintInstallButton(opened);
       if (current?.installed) foundText(opened);
       else if (!opened.dataset.installTouched) opened.querySelector('[role="status"]').textContent = '常见位置都没找到 CodeAgent。点「一键安装」，或按上面的步骤安装，装好后点「重新检测」。';
     }, error => { if (opened?.isConnected) opened.querySelector('[role="status"]').textContent = '自动查找没完成：' + error.message; });
@@ -76,7 +89,7 @@ function createCodeAgentSetup({ document, ipcRenderer }) {
       const installBtn = target.querySelector('[data-setup="install"]');
       // 装好后按钮停在「已安装」：再点会变成又跑一遍升级（几分钟），看起来像卡住。
       if (state.phase === 'done') { installBtn.textContent = '已安装'; installBtn.disabled = true; }
-      else { installBtn.textContent = active ? '安装中…' : state.phase === 'error' ? '重试' : '一键安装'; installBtn.disabled = active; }
+      else { installBtn.textContent = active ? '安装中…' : state.phase === 'error' ? '重试' : installIdleLabel(); installBtn.disabled = active; }
     };
     const unsubscribe = installClient.subscribe(state => {
       say(state);
@@ -101,6 +114,7 @@ function createCodeAgentSetup({ document, ipcRenderer }) {
           // 只有试跑结论是「能用」才算选成功（v1.2 定位中心也只在能用时保存）；其他一律只报原因，不提示「可以新建会话」（2026-11-21 审查第 1 条）。
           if (!view.pickSucceeded(picked.value)) { target.querySelector('[role="status"]').textContent = m.text; return; }
           lastScan = null; await refresh({ scan: true });
+          paintInstallButton(target);
           if (target.isConnected) target.querySelector('[role="status"]').textContent = m.text + '。可以关闭说明，到账号页登录或直接新建会话。';
           return;
         }
@@ -108,13 +122,13 @@ function createCodeAgentSetup({ document, ipcRenderer }) {
         if (!r || r.canceled || !target?.isConnected) return;
         if (r.ok === false) throw new Error(r.error || '没能使用这个程序');
         lastScan = r; await refresh();
-        if (target.isConnected) foundText(target);
+        if (target.isConnected) { paintInstallButton(target); foundText(target); }
       } catch (error) { if (target?.isConnected) target.querySelector('[role="status"]').textContent = '手动选择没成功：' + error.message; }
     };
     dialog.querySelector('[data-setup="refresh"]').onclick = async event => {
       const target = dialog; event.currentTarget.disabled = true;
       target.querySelector('[role="status"]').textContent = '正在重新查找…';
-      try { await refresh({ scan: true }); if (target?.isConnected) { if (current?.installed) foundText(target); else target.querySelector('[role="status"]').textContent = '还是没找到 CodeAgent。请确认安装已完成；装在不常见的目录时，点「手动选择…」。'; } }
+      try { await refresh({ scan: true }); if (target?.isConnected) { paintInstallButton(target); if (current?.installed) foundText(target); else target.querySelector('[role="status"]').textContent = '还是没找到 CodeAgent。请确认安装已完成；装在不常见的目录时，点「手动选择…」。'; } }
       catch (error) { if (target?.isConnected) target.querySelector('[role="status"]').textContent = '检测失败：' + error.message; }
       finally { target?.querySelector('[data-setup="refresh"]')?.removeAttribute('disabled'); }
     };

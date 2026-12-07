@@ -428,6 +428,35 @@ function channelSecondaryAction(ch) {
   return null;
 }
 
+// 原生面板里不需要用户决定的状态句，放输入框状态行（2026-12-07 从输入框上方的浮层挪过来）：
+// 正在停止、停止结果未确认、正在更新设置、尚未开始、配置报错。返回 { text, tone } 或 null。
+function nativeStatusNotice(session, { now = Date.now() } = {}) {
+  const backend = session && session.runtimeBackend;
+  if (!['claude-stream-json', 'codex-app-server', 'acp', 'agy-acp'].includes(backend)) return null;
+  const r = session.nativeRuntime || {};
+  if (r.cancellation && r.cancellation.status === 'unknown') return { text: '停止结果未确认，请核对上次任务；不会自动重发', tone: 'warn' };
+  if (r.cancellation && r.cancellation.status === 'pending') {
+    const since = Number(r.cancellation.requestedAt) || 0;
+    const seconds = since ? Math.max(0, Math.round((now - since) / 1000)) : 0;
+    return { text: since ? `正在停止… · 已 ${seconds} 秒` : '正在停止，等待确认', tone: '' };
+  }
+  if (backend === 'claude-stream-json' && r.configurationChange) return { text: '正在更新设置，等待 Claude 确认', tone: '' };
+  if (r.configurationError) return { text: String(r.configurationError), tone: 'warn' };
+  if (r.connection === 'unstarted') return { text: '尚未开始，收到消息后启动', tone: '' };
+  return null;
+}
+
+// CodeAgent-Lite 每轮静默 15 秒后的「最近一步」：不再在输入框上方另起一行，并进状态行（2026-12-07）。
+// 「可能卡住」仍在输入框上方给「看后台」「停止」。
+function liteStepNotice(session, { now = Date.now() } = {}) {
+  if (session?.codeagentRunMode !== 'serve') return '';
+  const r = session.nativeRuntime || {};
+  const watch = r.liteWatch;
+  if (!watch || watch.phase === 'stuck' || r.cancellation?.status === 'pending') return '';
+  const seconds = Math.max(0, Math.round((now - (Number(watch.since) || now)) / 1000));
+  return watch.step ? `最近一步：${watch.step}（${seconds} 秒前）` : `${seconds} 秒没有新内容`;
+}
+
 // 对话流里需要用户决定的卡片（第 3 层）。done 非空时卡片变灰并留一行已处理记录。
 function deriveChannelDecisions(state) {
   const cards = [];
@@ -457,12 +486,13 @@ function deriveChannelDecisions(state) {
       sendId: item.id,
       // 设计 v2.1 R4-6：只有证明未送达才自动补发；15 秒没起回合只标「可能未送达，可重发」，不自动重发。
       title: item.why === 'not-started' ? '可能未送达，可重发' : '结果不明：这句话可能没送到',
-      desc: item.why === 'not-started'
-        ? `「${text.length > 60 ? text.slice(0, 59) + '…' : text}」发出后 15 秒没开始处理，留在待发箱，没有自动重发。`
-        : `「${text.length > 60 ? text.slice(0, 59) + '…' : text}」交接时没能确认它进了会话记录，为避免重复执行没有自动重发。`,
+      // 2026-12-07：说明压成一句人话（原文只留前 40 字）；两个按钮各会怎样放在按钮的悬停提示里。判定与重发规则不变。
+      // 用户原话单独放在 quote 里（界面上标 data-i18n-skip，英文界面不翻原话）；desc 是不含原话的固定句子。
+      desc: item.why === 'not-started' ? '你发的这句话 15 秒没开始处理，没有自动重发：' : '你发的这句话没确认送到，为避免重复执行没有自动重发：',
+      quote: `「${text.length > 40 ? text.slice(0, 39) + '…' : text}」`,
       actions: [
-        { id: 'resend', label: '重发', primary: true },
-        { id: 'drop', label: '不发' },
+        { id: 'resend', label: '重发', primary: true, title: '再发一次这句话' },
+        { id: 'drop', label: '不发', title: '不再发送这句话' },
       ],
       done: handled[item.id] ? (handled[item.id] === 'resend' ? '已重发' : '已决定不发') : '',
     });
@@ -609,6 +639,8 @@ module.exports = {
   composeStatusText,
   channelStatusAction,
   channelSecondaryAction,
+  nativeStatusNotice,
+  liteStepNotice,
   channelOf,
   lastOutputAt,
 };

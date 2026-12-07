@@ -108,7 +108,9 @@ test('B41 设置页的地址变化只留一行小字，不再是醒目横条；�
 test('B35/B36/B40 红字改用统一状态色；重发成功只收掉这张卡片的红字', () => {
   assert.match(read('renderer/styles.css'), /\.native-card-send-error \{ color: var\(--status-danger\);/);
   assert.match(read('renderer/conversation-stream.css'), /\.card-detail-error \{[^}]*color: var\(--status-danger\);/);
-  assert.match(read('renderer/claude-native-controls.js'), /error\.style\.color = 'var\(--status-danger\)'/);
+  // 2026-12-07：Claude 操作区报错改成一行细条，红色在「出错了」标签上（styles/native-strip.css），仍用统一状态色。
+  assert.match(read('renderer/claude-native-controls.js'), /errorRow\.className = 'native-strip is-error/);
+  assert.match(read('renderer/styles/native-strip.css'), /\.native-strip\.is-error \.native-strip-tag \{ color: var\(--status-danger/);
   const renderer = read('renderer/renderer.js');
   assert.match(renderer, /重发成功[^\n]*\r?\n\s*error\.remove\(\);\r?\n\s*\}\)/);
 });

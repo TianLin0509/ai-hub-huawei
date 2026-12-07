@@ -23,7 +23,7 @@ function pickAvatar(avatars, question) {
     const g = grams(`${a.name || ''} ${a.desc || ''}`);
     let score = 0;
     for (const x of g) if (q.has(x)) score += x.length >= 3 ? 2 : 1;
-    if (score > bestScore) { best = a; bestScore = score; }
+    if (score > bestScore || (score === bestScore && score > 0 && a.isDefault && (!best || !best.isDefault))) { best = a; bestScore = score; }
   }
   return best || list.find(a => a.isDefault) || list[0];
 }

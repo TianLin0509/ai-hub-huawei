@@ -1,9 +1,8 @@
 'use strict';
-// 网页 AI 自动提问与读回答 + Hub 网页圆桌（2026-10-28 用户）。
-// 填字、发送、读回答用 AI 圆桌 lite 的网页脚本（core/web-roundtable/lite-vendor，原样拷贝）：它在 lite 里经过 6 家网站的
-// 真实账号实测，自带「提问归属核对、不重复发送、草稿不覆盖、结束信号」等保护。这里在 Electron 隔离世界（网站自己的脚本
-// 看不到）里给它一个 chrome.runtime 垫片，让它像在 Chrome 插件里一样运行；网页用的是「AI 网页」里已经登录的那份。
-// 2026-10-28 用户拍板：网页版不接 Claude；队长默认 DeepSeek；lite 继续独立维护，Hub 的新功能只做在 Hub。
+// 网页 AI 自动提问与读回答 + Hub 圆桌群聊（2026-10-28 起，2026-12-07 升级圆桌群聊父子网页架构）。
+// 填字、发送、读回答复用 AI 圆桌 lite v0.9.1 的网页脚本（core/web-roundtable/lite-vendor）：
+// 支持内嵌页（Electron WebContentsView 隔离世界）与真浏览器停靠页（按需本地 CDP 隔离世界）。
+// 每场圆桌群聊拥有下属成员 AI 网页会话（一一对应），侧栏以「圆桌父节点 → 成员 AI 网页子节点」树形呈现。
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -11,17 +10,18 @@ const { composePrompts, KIND_NAMES, STYLE_NAMES } = require('../core/web-roundta
 
 const VENDOR = path.join(__dirname, '..', 'core', 'web-roundtable', 'lite-vendor');
 const WORLD_ID = 1207;
-// lite 已适配、Hub「AI 网页」也有的网站。智谱清言、MiniMax 在 lite 里还没有适配，先不进圆桌。
 const SUPPORTED = Object.freeze(['deepseek', 'chatgpt', 'gemini', 'kimi', 'qwen', 'doubao']);
 const ACTIVE = new Set(['queued', 'preparing', 'sending', 'sent', 'streaming', 'unconfirmed']);
-const LABELS = Object.freeze({ queued: '排队中', preparing: '检查网页', sending: '正在发送', sent: '等待回答', streaming: '正在回答', unconfirmed: '发送待确认', done: '已完成', attention: '需要确认', error: '没有发出', stopped: '已停止', skipped: '已跳过' });
+const LABELS = Object.freeze({
+  queued: '排队中', preparing: '检查网页', sending: '正在发送', sent: '等待回答',
+  streaming: '正在回答', unconfirmed: '发送待确认', done: '已完成', attention: '需要确认',
+  error: '没有发出', stopped: '已停止', skipped: '已跳过',
+});
 const MAX_TABLES = 60;
 const MAX_MEMBERS = 6;
 const POLL_MS = 1000;
 const CALL_TIMEOUT_MS = 90000;
 
-// lite 的 content.js 只用到 chrome.runtime 的三样：id、sendMessage（网页→后台的进度事件）、onMessage（后台→网页的操作）。
-// 进度事件先存在网页里，主进程每秒取一次；操作直接调用监听函数并等它回复。
 const SHIM = `(()=>{if(globalThis.__hubLiteShim)return;
  const listeners=[],events=[];
  const runtime={id:'hub-web-roundtable',sendMessage(m){events.push(m);if(events.length>400)events.splice(0,events.length-400);return Promise.resolve({ok:true});},onMessage:{addListener(fn){listeners.push(fn);}}};
@@ -39,8 +39,13 @@ function script() {
 }
 
 const run = (wc, code) => wc.executeJavaScriptInIsolatedWorld(WORLD_ID, [{ code }], true);
-const within = (promise, ms, label) => Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error(label)), ms))]);
-// 网页刷新或跳转后隔离世界会清空，每次操作前确认脚本还在。
+const within = (promise, ms, label) => {
+  let timer = null;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(label)), ms); timer.unref?.(); }),
+  ]).finally(() => clearTimeout(timer));
+};
 async function ensureScript(wc) {
   const ready = await run(wc, 'typeof __hubLiteShim==="object"&&!!globalThis.__yuanzhuoLite').catch(() => false);
   if (!ready) await run(wc, script());
@@ -61,13 +66,32 @@ function createWebRoundtable({ dataDir, web, onChanged = () => {}, now = Date.no
   try {
     const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
     if (Array.isArray(saved?.tables)) tables = saved.tables.filter(t => t && typeof t.id === 'string' && Array.isArray(t.members) && Array.isArray(t.rounds));
-    // 上次 Hub 退出时还在进行的成员：网页可能已经发出，不能自动重发，标成需要确认。
     for (const t of tables) for (const r of t.rounds) for (const j of r.jobs) if (ACTIVE.has(j.status)) {
       j.status = j.phase === 'attempted' ? 'attention' : 'error';
-      j.error = j.phase === 'attempted' ? 'Hub 重启前这位成员已经发出提问，回答没读完。可点「重新读取」接着读，不会重发。' : 'Hub 重启前还没发出，可点「重发」。';
+      j.error = j.phase === 'attempted' ? 'Hub 重启前这位成员已经发出提问，回答没读完。可点「重新提取」接着读，不会重发。' : 'Hub 重启前还没发出，可点「重新发送」。';
     }
   } catch (e) { if (e.code !== 'ENOENT') logger.warn('[web-roundtable] 记录无法读取，按空列表启动：', e.message); }
-  const watching = new Map(); // requestId → { table, round, job }
+  // 启动时只对圆桌自己新建的专属成员（ownedMembers）恢复 roundtableId 标记，绝不给用户原有网页打标，避免删圆桌误关原有网页
+  try {
+    const existingItems = web.state().items || [];
+    const claimedOwned = new Set();
+    for (const t of tables) {
+      const ownedList = Array.isArray(t.ownedMembers) ? t.ownedMembers : [];
+      const ownedSet = new Set(ownedList);
+      for (const id of t.members) {
+        const item = existingItems.find(i => i.id === id);
+        if (!item) continue;
+        if (ownedSet.has(id) && !claimedOwned.has(id)) {
+          claimedOwned.add(id);
+          if (!item.roundtableId) web.setRoundtable?.(id, t.id);
+        } else if (!ownedSet.has(id) && item.roundtableId === t.id) {
+          web.setRoundtable?.(id, '');
+        }
+      }
+    }
+  } catch {}
+
+  const watching = new Map();
   let timer = null, saveTimer = null, emitTimer = null, disposed = false;
 
   function save() {
@@ -83,75 +107,199 @@ function createWebRoundtable({ dataDir, web, onChanged = () => {}, now = Date.no
 
   function memberInfo(id) {
     const item = web.state().items.find(i => i.id === id);
-    if (!item) return { id, exists: false, name: '已关闭的网页', site: '', logo: '', identityLabel: '', title: '' };
-    return { id, exists: true, name: item.siteName + (item.identity === 'alt' ? '（副）' : ''), site: item.site, logo: item.logo, identityLabel: item.identityLabel, title: item.displayTitle, status: item.status };
+    if (!item) return { id, exists: false, name: '已关闭的网页', site: '', logo: '', title: '', status: 'closed' };
+    return {
+      id, exists: true, name: item.siteName, site: item.site, logo: item.logo,
+      title: item.displayTitle, status: item.status, unread: !!item.unread,
+      engine: item.engine || 'embed', error: item.error || '',
+    };
   }
   const label = id => memberInfo(id).name;
   function publicTable(t) {
-    return { ...t, memberInfo: t.members.map(memberInfo), busy: t.rounds.some(r => r.jobs.some(j => ACTIVE.has(j.status))),
-      rounds: t.rounds.map(r => ({ ...r, kindName: KIND_NAMES[r.kind] + (r.kind === 'discuss' ? ' · ' + STYLE_NAMES[r.style || 'debate'] : ''),
-        jobs: r.jobs.map(j => ({ id: j.id, member: j.member, status: j.status, statusText: LABELS[j.status] || j.status, text: j.text || '', error: j.error || '', prompt: j.prompt, mode: j.mode || '', url: j.url || '', updatedAt: j.updatedAt })) })) };
+    return {
+      ...t,
+      memberInfo: t.members.map(memberInfo),
+      busy: t.rounds.some(r => r.jobs.some(j => ACTIVE.has(j.status))),
+      rounds: t.rounds.map(r => ({
+        ...r,
+        kindName: KIND_NAMES[r.kind] + (r.kind === 'discuss' ? ' · ' + STYLE_NAMES[r.style || 'debate'] : ''),
+        jobs: r.jobs.map(j => ({
+          id: j.id, member: j.member, status: j.status, statusText: LABELS[j.status] || j.status,
+          text: j.text || '', error: j.error || '', prompt: j.prompt, mode: j.mode || '',
+          url: j.url || '', updatedAt: j.updatedAt,
+        })),
+      })),
+    };
   }
   function candidates() {
-    return web.state().items.filter(i => SUPPORTED.includes(i.site)).map(i => ({ id: i.id, site: i.site, siteName: i.siteName, logo: i.logo, identity: i.identity, identityLabel: i.identityLabel, title: i.displayTitle, status: i.status }));
+    return web.state().items.filter(i => SUPPORTED.includes(i.site)).map(i => ({
+      id: i.id, site: i.site, siteName: i.siteName, logo: i.logo,
+      roundtableId: i.roundtableId || '', title: i.displayTitle, status: i.status,
+    }));
   }
   function state() {
     return { ok: true, tables: tables.map(publicTable), candidates: candidates(), supported: SUPPORTED, kinds: KIND_NAMES, styles: STYLE_NAMES };
   }
-  const findTable = id => { const t = tables.find(x => x.id === id); if (!t) throw new Error('这个圆桌已不存在'); return t; };
+  const findTable = id => { const t = tables.find(x => x.id === id); if (!t) throw new Error('这个圆桌群聊已不存在'); return t; };
 
-  function create({ members, captain, title } = {}) {
-    const ids = Array.isArray(members) ? [...new Set(members.map(String))] : [];
-    if (ids.length < 2 || ids.length > MAX_MEMBERS) throw new Error(`请选 2–${MAX_MEMBERS} 个网页 AI 当成员。`);
-    const items = web.state().items;
-    for (const id of ids) {
-      const item = items.find(i => i.id === id);
-      if (!item) throw new Error('有成员对应的网页会话已关闭，请重新选择。');
-      if (!SUPPORTED.includes(item.site)) throw new Error(`${item.siteName} 暂不支持自动提问。`);
+  // 支持两种创建方式：
+  // 1) sites: ['deepseek', 'chatgpt', 'kimi'] —— 一步创建圆桌群聊并自动建好它下属的各家 AI 网页成员；
+  // 2) members: ['web-xxx', 'web-yyy'] —— 绑定已有网页会话（兼容旧接口与测试）。
+  function create({ members, sites, captain, captainSite, title } = {}) {
+    const tableId = 'wrt-' + crypto.randomUUID().slice(0, 12);
+    let ids = [];
+    const createdWebIds = [];
+    if (Array.isArray(sites) && sites.length) {
+      const uniqueSites = [...new Set(sites.map(s => String(s || '').trim()).filter(Boolean))];
+      if (uniqueSites.length < 2 || uniqueSites.length > MAX_MEMBERS) throw new Error(`请选 2–${MAX_MEMBERS} 家网页 AI 组成圆桌群聊。`);
+      for (const s of uniqueSites) {
+        if (!SUPPORTED.includes(s)) throw new Error(`暂不支持 ${s} 参与圆桌自动讨论。`);
+      }
+      for (const s of uniqueSites) {
+        const created = web.create({ site: s, identity: 'main', roundtableId: tableId });
+        createdWebIds.push(created.id);
+        ids.push(created.id);
+      }
+    } else {
+      ids = Array.isArray(members) ? [...new Set(members.map(String))] : [];
+      if (ids.length < 2 || ids.length > MAX_MEMBERS) throw new Error(`请选 2–${MAX_MEMBERS} 个网页 AI 当成员。`);
+      const items = web.state().items;
+      for (const id of ids) {
+        const item = items.find(i => i.id === id);
+        if (!item) throw new Error('有成员对应的网页会话已关闭，请重新选择。');
+        if (!SUPPORTED.includes(item.site)) throw new Error(`${item.siteName} 暂不支持自动提问。`);
+      }
     }
-    // 队长默认 DeepSeek（用户 2026-10-28），没有 DeepSeek 成员就用第一位。
-    const lead = ids.includes(captain) ? captain : ids.find(id => items.find(i => i.id === id)?.site === 'deepseek') || ids[0];
+    const items = web.state().items;
+    let lead = ids.includes(captain) ? captain : '';
+    if (!lead && captainSite) lead = ids.find(id => items.find(i => i.id === id)?.site === captainSite) || '';
+    if (!lead) lead = ids.find(id => items.find(i => i.id === id)?.site === 'deepseek') || ids[0];
     const t = now();
-    const table = { id: 'wrt-' + crypto.randomUUID().slice(0, 12), title: String(title || '').trim().slice(0, 80), members: ids, captain: lead, createdAt: t, updatedAt: t, rounds: [] };
+    const table = {
+      id: tableId,
+      title: String(title || '').trim().slice(0, 80),
+      members: ids,
+      ownedMembers: createdWebIds,
+      captain: lead,
+      createdAt: t,
+      updatedAt: t,
+      rounds: [],
+    };
     tables.unshift(table);
     if (tables.length > MAX_TABLES) tables = tables.filter((x, i) => i < MAX_TABLES || x.rounds.some(r => r.jobs.some(j => ACTIVE.has(j.status))));
     changed();
     return { ...state(), tableId: table.id };
   }
-  function update({ tableId, members, captain, title } = {}) {
+
+  function update({ tableId, members, sites, captain, captainSite, title } = {}) {
     const table = findTable(tableId);
-    if (members !== undefined) {
+    if (Array.isArray(sites) && sites.length) {
+      const uniqueSites = [...new Set(sites.map(s => String(s || '').trim()).filter(Boolean))];
+      if (uniqueSites.length < 2 || uniqueSites.length > MAX_MEMBERS) throw new Error(`请保留 2–${MAX_MEMBERS} 位成员。`);
+      for (const s of uniqueSites) if (!SUPPORTED.includes(s)) throw new Error(`暂不支持 ${s} 参与圆桌自动讨论。`);
+      const items = web.state().items;
+      const nextIds = [];
+      table.ownedMembers = Array.isArray(table.ownedMembers) ? table.ownedMembers : [];
+      for (const s of uniqueSites) {
+        const existingId = table.members.find(id => items.find(i => i.id === id)?.site === s);
+        if (existingId) {
+          nextIds.push(existingId);
+        } else {
+          const created = web.create({ site: s, identity: 'main', roundtableId: table.id });
+          table.ownedMembers.push(created.id);
+          nextIds.push(created.id);
+        }
+      }
+      for (const oldId of table.members) {
+        if (!nextIds.includes(oldId)) {
+          if (table.ownedMembers.includes(oldId)) {
+            try { web.close(oldId); } catch {}
+            table.ownedMembers = table.ownedMembers.filter(x => x !== oldId);
+          } else {
+            const item = items.find(i => i.id === oldId);
+            if (item?.roundtableId === table.id) web.setRoundtable?.(oldId, '');
+          }
+        }
+      }
+      table.members = nextIds;
+      const refreshed = web.state().items;
+      if (captainSite) {
+        const hit = nextIds.find(id => refreshed.find(i => i.id === id)?.site === captainSite);
+        if (hit) table.captain = hit;
+      }
+      if (!nextIds.includes(table.captain)) {
+        table.captain = nextIds.find(id => refreshed.find(i => i.id === id)?.site === 'deepseek') || nextIds[0];
+      }
+    } else if (members !== undefined) {
       const ids = [...new Set((members || []).map(String))];
       if (ids.length < 2 || ids.length > MAX_MEMBERS) throw new Error(`请保留 2–${MAX_MEMBERS} 位成员。`);
       const items = web.state().items;
       if (ids.some(id => !items.find(i => i.id === id && SUPPORTED.includes(i.site)))) throw new Error('有成员对应的网页会话不可用，请重新选择。');
+      const owned = new Set(Array.isArray(table.ownedMembers) ? table.ownedMembers : []);
+      for (const oldId of table.members) {
+        if (!ids.includes(oldId) && !owned.has(oldId)) {
+          const item = items.find(i => i.id === oldId);
+          if (item?.roundtableId === table.id) web.setRoundtable?.(oldId, '');
+        }
+      }
       table.members = ids;
       if (!ids.includes(table.captain)) table.captain = ids.find(id => items.find(i => i.id === id)?.site === 'deepseek') || ids[0];
     }
-    if (captain !== undefined) { if (!table.members.includes(captain)) throw new Error('队长必须是圆桌成员。'); table.captain = captain; }
+    if (captain !== undefined) {
+      if (!table.members.includes(captain)) throw new Error('队长必须是圆桌成员。');
+      table.captain = captain;
+    }
     if (title !== undefined) table.title = String(title || '').trim().slice(0, 80);
     table.updatedAt = now();
     changed();
     return state();
   }
-  function remove({ tableId } = {}) {
+
+  function remove({ tableId, closeMembers = true } = {}) {
     const table = findTable(tableId);
     for (const r of table.rounds) for (const j of r.jobs) if (ACTIVE.has(j.status)) void stopJob(j, false);
+    const items = web.state().items;
+    const owned = new Set(Array.isArray(table.ownedMembers) ? table.ownedMembers : []);
+    for (const id of table.members) {
+      const item = items.find(i => i.id === id);
+      if (!item) continue;
+      if (closeMembers && owned.has(id)) {
+        try { web.close(id); } catch {}
+      } else if (item.roundtableId === table.id) {
+        web.setRoundtable?.(id, '');
+      }
+    }
     tables = tables.filter(t => t !== table);
     changed();
     return state();
   }
 
-  function ask({ tableId, kind = 'ask', text = '', style = 'debate', depth = '简要结论', fresh = false } = {}) {
+  function ask({ tableId, kind = 'ask', text = '', style = 'debate', depth = '简要结论', fresh = false, customTemplate = '' } = {}) {
     const table = findTable(tableId);
     if (table.rounds.some(r => r.jobs.some(j => ACTIVE.has(j.status)))) throw new Error('上一轮还有成员在回答，等它们答完或停止后再发。');
     const missing = table.members.filter(id => !web.state().items.some(i => i.id === id));
-    if (missing.length) throw new Error('有成员对应的网页会话已关闭，请在「成员」里换掉它。');
-    const prompts = composePrompts(kind, text, table, { captain: table.captain, depth, style: style === 'collab' ? 'collab' : 'debate', label });
+    if (missing.length) throw new Error('有成员对应的下属网页已关闭，请点「编辑成员」补齐或更换。');
+    const prompts = composePrompts(kind, text, table, {
+      captain: table.captain,
+      depth,
+      style: style === 'collab' ? 'collab' : 'debate',
+      label,
+      customTemplate: String(customTemplate || '').trim(),
+    });
     const t = now();
-    const round = { id: 'r-' + crypto.randomUUID().slice(0, 8), kind, style: kind === 'discuss' ? (style === 'collab' ? 'collab' : 'debate') : undefined, prompt: kind === 'ask' ? text : text.trim(), depth: kind === 'summary' ? depth : undefined,
-      fresh: kind === 'ask' && !!fresh, createdAt: t,
-      jobs: prompts.map(p => ({ id: crypto.randomUUID(), requestId: crypto.randomUUID(), member: p.member, prompt: p.prompt, status: 'queued', phase: 'not_sent', text: '', error: '', baseline: null, anchor: null, url: '', mode: '', updatedAt: t })) };
+    const round = {
+      id: 'r-' + crypto.randomUUID().slice(0, 8),
+      kind,
+      style: kind === 'discuss' ? (style === 'collab' ? 'collab' : 'debate') : undefined,
+      prompt: kind === 'ask' ? text : text.trim(),
+      depth: kind === 'summary' ? depth : undefined,
+      fresh: kind === 'ask' && !!fresh,
+      createdAt: t,
+      jobs: prompts.map(p => ({
+        id: crypto.randomUUID(), requestId: crypto.randomUUID(), member: p.member, prompt: p.prompt,
+        status: 'queued', phase: 'not_sent', text: '', error: '', baseline: null, anchor: null, url: '', mode: '', updatedAt: t,
+      })),
+    };
     if (!table.title && kind === 'ask') table.title = text.replace(/\s+/g, ' ').trim().slice(0, 40);
     table.rounds.push(round);
     table.updatedAt = t;
@@ -160,25 +308,41 @@ function createWebRoundtable({ dataDir, web, onChanged = () => {}, now = Date.no
     return { ...state(), tableId: table.id, roundId: round.id };
   }
 
+  function previewPrompts({ tableId, kind = 'ask', text = '', style = 'debate', depth = '简要结论', customTemplate = '' } = {}) {
+    const table = findTable(tableId);
+    const prompts = composePrompts(kind, text, table, {
+      captain: table.captain,
+      depth,
+      style: style === 'collab' ? 'collab' : 'debate',
+      label,
+      customTemplate: String(customTemplate || '').trim(),
+    });
+    return { ok: true, prompts: prompts.map(p => ({ member: p.member, name: label(p.member), prompt: p.prompt })) };
+  }
+
   function set(job, patch) { Object.assign(job, patch, { updatedAt: now() }); changed(); }
   async function dispatch(table, round, job) {
     const item = web.state().items.find(i => i.id === job.member);
-    if (!item) { set(job, { status: 'error', error: '这位成员的网页会话已关闭。' }); return; }
+    if (!item) { set(job, { status: 'error', error: '这位成员的下属网页已关闭。' }); return; }
     web.setAutomation?.(job.member, true);
+    let acquiredWc = null;
     try {
       set(job, { status: 'preparing' });
       const { wc } = await web.pageFor(job.member, { fresh: round.fresh, url: round.url || '' });
-      if (job.status !== 'preparing') return;
-      // lite 的保护：上几轮自己发过、可能残留在输入框里没发出的问题，允许清掉；用户自己打的草稿永不覆盖。
+      acquiredWc = wc;
+      if (job.status !== 'preparing') { wc.release?.(); web.setAutomation?.(job.member, false); return; }
       const stale = table.rounds.slice(-6).flatMap(r => r.jobs).filter(j => j.member === job.member && j.id !== job.id && j.prompt).map(j => j.prompt);
       const prep = await pageCall(wc, { type: 'YZ_PREPARE', provider: item.site, prompt: job.prompt, stale });
-      if (job.status !== 'preparing') return;
+      if (job.status !== 'preparing') { wc.release?.(); web.setAutomation?.(job.member, false); return; }
       set(job, { baseline: prep.baseline, url: prep.url, mode: prep.mode || '', status: 'sending', phase: 'attempted' });
       watching.set(job.requestId, { table, round, job, wc, provider: item.site });
       ensureTimer();
       await pageCall(wc, { type: 'YZ_SEND', provider: item.site, requestId: job.requestId, prompt: job.prompt, baseline: job.baseline });
       if (job.status === 'sending') set(job, { status: 'unconfirmed' });
     } catch (e) {
+      const w = watching.get(job.requestId);
+      w?.wc?.release?.();
+      if (!w || w.wc !== acquiredWc) acquiredWc?.release?.();
       watching.delete(job.requestId);
       if (e.notSent === true) job.phase = 'not_sent';
       set(job, { status: job.phase === 'attempted' ? 'attention' : 'error', error: e.message });
@@ -186,7 +350,6 @@ function createWebRoundtable({ dataDir, web, onChanged = () => {}, now = Date.no
     }
   }
 
-  // 读回答：lite 脚本在网页里自己盯着页面，把「已发出 / 正在回答 / 完成 / 需要确认」作为事件交回来。
   async function poll() {
     const byPage = new Map();
     for (const w of watching.values()) {
@@ -195,12 +358,16 @@ function createWebRoundtable({ dataDir, web, onChanged = () => {}, now = Date.no
     }
     for (const [wc, list] of byPage) {
       if (wc.isDestroyed()) {
-        for (const w of list) { watching.delete(w.job.requestId); set(w.job, { status: 'attention', error: '网页已关闭或休眠，回答没读完。重新打开网页后点「重新读取」。' }); web.setAutomation?.(w.job.member, false); }
+        wc.release?.();
+        for (const w of list) {
+          watching.delete(w.job.requestId);
+          set(w.job, { status: 'attention', error: '网页已关闭或休眠，回答没读完。重新打开网页后点「重新提取」。' });
+          web.setAutomation?.(w.job.member, false);
+        }
         continue;
       }
       const events = await drain(wc);
       if (events === null) {
-        // 网页刷新或跳转把脚本清掉了：重新装上，按本轮的发送记录接着读（不会重发）。
         for (const w of list) if (!w.rereading) void reread(w);
         continue;
       }
@@ -216,8 +383,14 @@ function createWebRoundtable({ dataDir, web, onChanged = () => {}, now = Date.no
         if (typeof event.text === 'string' && (event.text || event.status === 'done')) patch.text = event.text;
         patch.error = event.error || '';
         set(job, patch);
-        if (event.status === 'done') { try { const u = w.wc.getURL(); if (u && new URL(u).origin === new URL(job.url || u).origin) job.url = u; } catch {} }
-        if (!ACTIVE.has(event.status)) { watching.delete(job.requestId); web.setAutomation?.(job.member, false); }
+        if (event.status === 'done') {
+          try { const u = w.wc.getURL(); if (u && new URL(u).origin === new URL(job.url || u).origin) job.url = u; } catch {}
+        }
+        if (!ACTIVE.has(event.status)) {
+          w.wc?.release?.();
+          watching.delete(job.requestId);
+          web.setAutomation?.(job.member, false);
+        }
       }
     }
     if (!watching.size) { clearInterval(timer); timer = null; }
@@ -227,6 +400,7 @@ function createWebRoundtable({ dataDir, web, onChanged = () => {}, now = Date.no
     try {
       await pageCall(w.wc, { type: 'YZ_REREAD', provider: w.provider, requestId: w.job.requestId, prompt: w.job.prompt, baseline: w.job.baseline, anchor: w.job.anchor, url: w.job.url, force });
     } catch (e) {
+      w.wc?.release?.();
       watching.delete(w.job.requestId);
       set(w.job, { status: 'attention', error: e.message });
       web.setAutomation?.(w.job.member, false);
@@ -242,28 +416,33 @@ function createWebRoundtable({ dataDir, web, onChanged = () => {}, now = Date.no
     for (const round of table.rounds) { const job = round.jobs.find(j => j.id === jobId); if (job) return { table, round, job }; }
     throw new Error('这位成员的回答记录已不存在');
   }
-  // 「重新读取」：网页已经发出、但回答没读到（超时、网页刷新、需要确认）。force=用户确认网页上最新的提问就是这一轮。
   async function rereadJob({ tableId, jobId, force = false } = {}) {
     const { table, round, job } = locate(tableId, jobId);
     if (ACTIVE.has(job.status)) throw new Error('这位成员还在进行中');
     const item = web.state().items.find(i => i.id === job.member);
-    if (!item) throw new Error('这位成员的网页会话已关闭');
-    if (!job.baseline && !force) throw new Error('这一轮没有发出记录。要读取网页上最新的回答，请点「按网页最新回答读取」。');
+    if (!item) throw new Error('这位成员的下属网页已关闭');
+    if (!job.baseline && !force) throw new Error('这一轮没有发出记录。要读取网页上最新的回答，请点「读最新回答」。');
     const { wc } = await web.pageFor(job.member, {});
-    job.requestId = crypto.randomUUID(); job.sequence = 0;
-    set(job, { status: 'sent', error: '' });
-    const w = { table, round, job, wc, provider: item.site };
-    watching.set(job.requestId, w);
-    web.setAutomation?.(job.member, true);
-    ensureTimer();
-    await reread(w, { force });
-    return state();
+    let registered = false;
+    try {
+      job.requestId = crypto.randomUUID(); job.sequence = 0;
+      set(job, { status: 'sent', error: '' });
+      const w = { table, round, job, wc, provider: item.site };
+      watching.set(job.requestId, w);
+      registered = true;
+      web.setAutomation?.(job.member, true);
+      ensureTimer();
+      await reread(w, { force });
+      return state();
+    } catch (e) {
+      if (!registered) wc?.release?.();
+      throw e;
+    }
   }
-  // 「重发」：只给确定没发出去的成员（phase=not_sent）；已经点过发送的不重发，防止网页上出现两条同样的提问。
   function resendJob({ tableId, jobId } = {}) {
     const { table, round, job } = locate(tableId, jobId);
     if (ACTIVE.has(job.status)) throw new Error('这位成员还在进行中');
-    if (job.phase !== 'not_sent') throw new Error('这位成员的提问可能已经发出，为免重复不自动重发。请打开原网页核对，或点「重新读取」。');
+    if (job.phase !== 'not_sent') throw new Error('这位成员的提问可能已经发出，为免重复不自动重发。请打开原网页核对，或点「重新提取」。');
     job.requestId = crypto.randomUUID(); job.sequence = 0;
     set(job, { status: 'queued', error: '', text: '' });
     void dispatch(table, round, job);
@@ -275,6 +454,7 @@ function createWebRoundtable({ dataDir, web, onChanged = () => {}, now = Date.no
     set(job, { status: 'stopped', error: job.error || '' });
     web.setAutomation?.(job.member, false);
     if (w && !w.wc.isDestroyed()) await pageCall(w.wc, { type: 'YZ_STOP', requestId: job.requestId, stopGeneration }).catch(() => {});
+    w?.wc?.release?.();
   }
   async function stop({ tableId, jobId } = {}) {
     const table = findTable(tableId);
@@ -288,24 +468,22 @@ function createWebRoundtable({ dataDir, web, onChanged = () => {}, now = Date.no
     set(job, { status: 'skipped' });
     return state();
   }
-  // 用户核对过网页后，确认这份（可能没有结束信号的）回答就是完整的。
   function accept({ tableId, jobId } = {}) {
     const { job } = locate(tableId, jobId);
     if (!job.text) throw new Error('还没有读到回答内容，不能确认完成。');
     set(job, { status: 'done', error: '' });
     return state();
   }
-  // ── 命令行 AI 代问（网页圆桌 MCP 经本机接口调用，2026-10-28 用户：MCP 改用 AI 网页的登录）──
-  // 每家网站用一个专门的网页会话「命令行代问」，侧栏里看得到它问了什么、答了什么；不占用用户正在看的网页。
+
   const asks = new Map();
   const AGENT_TITLE = '命令行代问';
   const memberBusy = id => [...watching.values()].some(w => w.job.member === id) || [...asks.values()].some(a => a.job.member === id && ACTIVE.has(a.job.status))
     || tables.some(t => t.rounds.some(r => r.jobs.some(j => j.member === id && ACTIVE.has(j.status))));
   function agentSession(provider) {
     const st = web.state();
-    const mine = st.items.filter(i => i.site === provider && i.identity === 'main' && i.customTitle === AGENT_TITLE && i.id !== st.shownId && !memberBusy(i.id));
+    const mine = st.items.filter(i => i.site === provider && i.customTitle === AGENT_TITLE && i.id !== st.shownId && !memberBusy(i.id));
     if (mine.length) return mine[0].id;
-    const created = web.create({ site: provider, identity: 'main' });
+    const created = web.create({ site: provider, identity: 'main', engine: 'embed' });
     web.rename(created.id, AGENT_TITLE);
     return created.id;
   }
@@ -315,7 +493,6 @@ function createWebRoundtable({ dataDir, web, onChanged = () => {}, now = Date.no
     const items = web.state().items;
     let id = member && items.some(i => i.id === member && i.site === provider) ? member : '';
     if (id && memberBusy(id)) throw new Error('这个网页对话还在回答上一个问题，等它答完再追问。');
-    // 追问要回到原来的对话：原会话已关闭时，用代问会话打开原对话地址。
     if (!id) id = agentSession(provider);
     const t = now();
     const job = { id: crypto.randomUUID(), requestId: crypto.randomUUID(), member: id, prompt, status: 'queued', phase: 'not_sent', text: '', error: '', baseline: null, anchor: null, url: '', mode: '', updatedAt: t };
@@ -341,17 +518,31 @@ function createWebRoundtable({ dataDir, web, onChanged = () => {}, now = Date.no
     const item = web.state().items.find(i => i.id === j.member);
     if (!item) throw new Error('代问的网页会话已关闭');
     const { wc } = await web.pageFor(j.member, {});
-    j.requestId = crypto.randomUUID(); j.sequence = 0;
-    set(j, { status: 'sent', error: '' });
-    const w = { table: task.table, round: task.round, job: j, wc, provider: item.site };
-    watching.set(j.requestId, w);
-    web.setAutomation?.(j.member, true);
-    ensureTimer();
-    await reread(w, { force });
-    return askStatus({ id });
+    let registered = false;
+    try {
+      j.requestId = crypto.randomUUID(); j.sequence = 0;
+      set(j, { status: 'sent', error: '' });
+      const w = { table: task.table, round: task.round, job: j, wc, provider: item.site };
+      watching.set(j.requestId, w);
+      registered = true;
+      web.setAutomation?.(j.member, true);
+      ensureTimer();
+      await reread(w, { force });
+      return askStatus({ id });
+    } catch (e) {
+      if (!registered) wc?.release?.();
+      throw e;
+    }
   }
-  function dispose() { disposed = true; clearInterval(timer); timer = null; clearTimeout(saveTimer); const tmp = file + '.tmp'; try { fs.writeFileSync(tmp, JSON.stringify({ version: 1, tables }, null, 2), 'utf8'); fs.renameSync(tmp, file); } catch {} }
-  return { state, list: state, create, update, remove, ask, rereadJob, resendJob, stop, skip, accept, dispose, askOne, askStatus, askCollect };
+  function dispose() {
+    disposed = true;
+    clearInterval(timer); timer = null;
+    clearTimeout(saveTimer);
+    for (const w of watching.values()) w.wc?.release?.();
+    const tmp = file + '.tmp';
+    try { fs.writeFileSync(tmp, JSON.stringify({ version: 1, tables }, null, 2), 'utf8'); fs.renameSync(tmp, file); } catch {}
+  }
+  return { state, list: state, create, update, remove, ask, previewPrompts, rereadJob, resendJob, stop, skip, accept, dispose, askOne, askStatus, askCollect };
 }
 
 function registerWebRoundtableIpc(ipcMain, { roundtable, getWindow }) {
@@ -362,6 +553,7 @@ function registerWebRoundtableIpc(ipcMain, { roundtable, getWindow }) {
     'web-roundtable:update': r => roundtable.update(r),
     'web-roundtable:remove': r => roundtable.remove(r),
     'web-roundtable:ask': r => roundtable.ask(r),
+    'web-roundtable:preview': r => roundtable.previewPrompts(r),
     'web-roundtable:reread': r => roundtable.rereadJob(r),
     'web-roundtable:resend': r => roundtable.resendJob(r),
     'web-roundtable:stop': r => roundtable.stop(r),

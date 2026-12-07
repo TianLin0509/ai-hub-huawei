@@ -59,24 +59,26 @@ function installSidebarV3({ document: doc = globalThis.document, window: win = d
   headerEl?.after(seg);
   seg.after(panel);
 
-  // 网页会话：原列表搬进一个可折叠分组，放在会话列表下面
+  // 网页会话与圆桌群聊：树形展示在会话栏（圆桌父节点 + 下属 AI 网页成员子节点 + 独立网页），沿用用户折叠偏好
   const webList = doc.getElementById('web-session-list');
   const list = doc.getElementById('session-list');
   let webGroup = null;
   if (webList && list) {
     webGroup = doc.createElement('section');
     webGroup.className = 'sidebar-web-group'; webGroup.id = 'sidebar-web-group'; webGroup.hidden = true;
-    webGroup.innerHTML = `<button type="button" class="sidebar-web-head" aria-expanded="true">${ICON.chev}<span>网页会话</span><span class="sidebar-web-n"></span></button>`;
+    webGroup.innerHTML = `<button type="button" class="sidebar-web-head" aria-expanded="true">${ICON.chev}<span>AI 网页与圆桌</span><span class="sidebar-web-n"></span></button>`;
     list.after(webGroup);
     webGroup.append(webList);
-    // 默认折叠（2026-11-29）：网页会话用得少，收在最下面；用户展开过就记住
     let collapsed = true;
     try { collapsed = storage?.getItem(WEB_COLLAPSED_KEY) !== 'false'; } catch {}
     const head = webGroup.querySelector('.sidebar-web-head');
     const applyCollapsed = () => { webGroup.classList.toggle('collapsed', collapsed); head.setAttribute('aria-expanded', String(!collapsed)); };
     head.addEventListener('click', () => { collapsed = !collapsed; try { storage?.setItem(WEB_COLLAPSED_KEY, String(collapsed)); } catch {} applyCollapsed(); });
     const syncWeb = () => {
-      const n = webList.querySelectorAll('.ws-item').length;
+      const tables = webList.querySelectorAll('.wrt-sidebar-group').length;
+      const standalone = webList.querySelectorAll('.ws-standalone-item').length;
+      const legacy = !tables && !standalone ? webList.querySelectorAll('.ws-item').length : 0;
+      const n = tables + standalone + legacy;
       webGroup.hidden = n === 0;
       const el = webGroup.querySelector('.sidebar-web-n');
       if (el.textContent !== String(n)) el.textContent = String(n);

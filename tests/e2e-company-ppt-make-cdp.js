@@ -32,6 +32,12 @@ async function main() {
   let hub, c;
   const wait = async (expr, label, timeout = 30000) => { const end = Date.now() + timeout; while (Date.now() < end) { if (await c.eval(expr)) return; await sleep(200); } throw new Error('timeout: ' + label); };
   const click = async selector => { const r = await c.eval(`(()=>{const e=document.querySelector(${j(selector)});if(!e)throw new Error('missing selector '+${j(selector)});const b=e.getBoundingClientRect();return{x:b.x+b.width/2,y:b.y+b.height/2}})()`); await c.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...r, button: 'left', clickCount: 1 }); await c.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...r, button: 'left', clickCount: 1 }); };
+  const clickMore = async action => {
+    const isOpen = await c.eval('!!document.querySelector("[data-pptk-more]")?.open');
+    if (!isOpen) await click('[data-pptk-more] > summary');
+    await wait(`!!document.querySelector('[data-pptk-more][open] [data-pptk="${action}"]')`, 'more menu ' + action);
+    await click(`[data-pptk-more] [data-pptk="${action}"]`);
+  };
   const text = selector => c.eval(`document.querySelector(${j(selector)})?.textContent||''`);
   const shot = async name => { const image = await c.send('Page.captureScreenshot', { format: 'png' }); const target = path.join(out, `20261111-ppt-make-${name}-claude.png`); fs.writeFileSync(target, Buffer.from(image.data, 'base64')); result.shots.push(target); };
   // 一屏：页面和三栏都不出现纵向滚动，栏内内容没有被裁掉，底部按钮在可视范围内。
@@ -55,7 +61,7 @@ async function main() {
     assert.equal(await c.eval('document.querySelector("[data-ppt-search-panel]").hidden && document.querySelector("[data-ppt-materials-panel]").hidden'), true, '做页 Tab 不显示找页和素材面板');
     const count = await c.eval('document.querySelectorAll(".pptk-sk").length');
     assert.ok(count >= 5, '骨架列表');
-    assert.match(await text('[data-pptk-cap]'), /骨架样例/);
+    assert.match(await text('[data-pptk-cap]'), /框架示意/);
     assert.ok(await c.eval('document.querySelectorAll(".pptk-slide svg *").length') > 30, '预览里画出了形状');
     const ratio = await c.eval('(()=>{const b=document.querySelector(".pptk-slide").getBoundingClientRect();return b.width/b.height})()');
     assert.ok(Math.abs(ratio - 16 / 9) < 0.02, '预览是 16:9');
@@ -88,8 +94,8 @@ async function main() {
 
     // 1c) 下载整套模板：不经模型、不依赖素材包，生成全部骨架的多页 pptx 并用 PowerPoint 打开（打开回包为夹具）
     await c.eval(`(()=>{const invoke=ipcRenderer.invoke.bind(ipcRenderer);window.__packRestore=()=>{ipcRenderer.invoke=invoke};window.__packOpen=[];ipcRenderer.invoke=(ch,a)=>{if(ch==='company-assistant:ppt-make-open'){window.__packOpen.push(a.jobId);return Promise.resolve({ok:true})}return invoke(ch,a)}})()`);
-    await click('[data-pptk="pack"]');
-    await wait('/已生成 \\d+ 页的整套模板/.test(document.querySelector("[data-ppt-notice]").textContent)', 'pack notice', 60000);
+    await clickMore('pack');
+    await wait('/已生成 \\d+ 页模板包/.test(document.querySelector("[data-ppt-notice]").textContent)', 'pack notice', 60000);
     const packNote = await text('[data-ppt-notice]'), packFile = packNote.split('：').pop();
     assert.ok(packNote.includes(`已生成 ${all.length} 页`) && packFile.endsWith(`通用汇报页模板包-${all.length}页.pptx`) && fs.existsSync(packFile), packNote);
     assert.equal((await c.eval('window.__packOpen')).length, 1, '生成后用 PowerPoint 打开');
@@ -102,9 +108,9 @@ async function main() {
 
     // 2) 切换骨架 →「先看骨架样子」
     const firstSvg = await c.eval('document.querySelector(".pptk-slide").innerHTML.length');
-    await click('.pptk-sk:nth-child(4)');
+    await click('.pptk-sk-row:nth-child(4) .pptk-sk');
     const picked = await text('.pptk-sk.on b');
-    assert.match(await text('[data-pptk-chain]'), /^论证链：/);
+    assert.match(await text('[data-pptk-chain]'), /^结构说明：/);
     // 只点骨架、不点「先看骨架样子」：预览自己换成新骨架的样例（反馈 15916092）。
     await wait(`document.querySelector("[data-pptk-cap] span")?.textContent===${j(picked)} && !document.querySelector(".pptk-busy")`, 'switched example');
     assert.notEqual(await c.eval('document.querySelector(".pptk-slide").innerHTML.length'), firstSvg, '换了骨架，预览跟着换');
@@ -130,7 +136,7 @@ async function main() {
     assert.equal(await c.eval('!!document.querySelector(".pptk-busy [data-pptk=stop]") && !document.querySelector(".pptk-busy [data-pptk=watch]")'), true, '等待框里有停止按钮');
     result.checks.push('生成中写明卡在哪一步（夹具：排队中），与已用时间同屏显示，旁边有「停止」');
     await wait('/已用 [1-9]\\d* 秒/.test(document.querySelector("[data-pptk-clock]")?.textContent||"")', 'elapsed clock', 8000);
-    assert.deepEqual(await c.eval('window.__mk.calls[0]'), ['ppt-make-start', { skeletonId: await c.eval('document.querySelector(".pptk-sk.on").dataset.id'), brief: '两项改进叠加后，指标提升，数据待补' }]);
+    assert.deepEqual(await c.eval('window.__mk.calls[0]'), ['ppt-make-start', { skeletonId: await c.eval('document.querySelector(".pptk-sk.on").dataset.id'), brief: '两项改进叠加后，指标提升，数据待补', skillId: 'default' }]);
     await oneScreen('生成中');
     await shot('03-generating');
     await c.eval('window.__mk.phase="submit"');
@@ -138,8 +144,8 @@ async function main() {
     const warns = await c.eval('[...document.querySelectorAll(".pptk-warn li")].map(e=>e.textContent)');
     assert.ok(warns.some(w => /句号/.test(w)) && warns.some(w => /素材库里没有/.test(w)), '自查提醒：' + warns.join(' | '));
     const slots = await c.eval('[...document.querySelectorAll(".pptk-slots li")].map(e=>e.textContent)');
-    assert.ok(slots.includes('指标对比曲线') && slots.includes('测试过程截图'), '待贴图位：' + slots.join(' | '));
-    assert.match(await text('[data-pptk-cap]'), /生成结果/);
+    assert.ok(slots.some(s => s.includes('指标对比曲线')) && slots.some(s => s.includes('测试过程截图')), '待贴图位：' + slots.join(' | '));
+    assert.match(await text('[data-pptk-cap]'), /生成成品/);
     assert.match(await c.eval('document.querySelector(".pptk-slide").innerHTML'), /示例页/);
     await oneScreen('模型提交后');
     await shot('04-result-warnings');
@@ -151,14 +157,14 @@ async function main() {
     await click('[data-pptk="folder"]'); await wait('window.__mk.calls.length===4', 'folder call');
     assert.deepEqual(await c.eval('window.__mk.calls.slice(1)'), [['ppt-make-open', seed.job.id], ['ppt-make-insert', seed.job.id], ['ppt-make-folder', seed.job.id]]);
     // 手改页面说明：打开编辑框，里面是当前这页的 JSON
-    await click('[data-pptk="edit"]');
+    await clickMore('edit');
     assert.equal(JSON.parse(await c.eval('document.querySelector("[data-pptk-spec]").value')).title, MODEL_SPEC.title);
     await oneScreen('手改页面说明');
     await click('[data-pptk="edit-cancel"]');
     result.checks.push('用 PowerPoint 打开 / 插入到当前文稿 / 打开所在文件夹：按当前这一页调用，结果写在提示里；「改页面说明后重新生成」打开当前页的 JSON');
 
     // 5) 粘贴页面说明：写错了就地说第几行；别的 AI 带代码块围栏的回答也能直接生成
-    await click('[data-pptk="paste"]');
+    await clickMore('paste');
     await wait('!!document.querySelector("[data-pptk-spec]")', 'paste box');
     await c.send('Input.insertText', { text: '{\n  "title": "少了逗号"\n  "col": []\n}' });
     await click('[data-pptk="paste-go"]');
@@ -177,7 +183,7 @@ async function main() {
     // 6) 复制写法说明：点击时才写剪贴板（这里换成记录，不动系统剪贴板）
     const stubbed = await c.eval('(()=>{const cb=require("electron").clipboard;window.__copied=null;try{cb.writeText=t=>{window.__copied=t}}catch{}return cb.writeText.toString().includes("__copied")})()');
     if (stubbed) {
-      await click('[data-pptk="guide"]');
+      await clickMore('guide');
       await wait('typeof window.__copied==="string"', 'guide copied');
       const copied = await c.eval('window.__copied');
       assert.ok(copied.includes(picked) && copied.includes('只输出一个 JSON 对象') && copied.includes('"title"'));
@@ -194,7 +200,7 @@ async function main() {
     await click('[data-pptk="start"]');
     await wait('!!document.querySelector(".pptk-fail")', 'failure card');
     assert.match(await text('.pptk-fail'), /CodeAgent 还没登录（故障夹具）/); assert.match(await text('.pptk-fail'), /下一步：/);
-    assert.equal(await c.eval('document.querySelectorAll(".pptk-fail [data-pptk]").length'), 2);
+    assert.ok(await c.eval('document.querySelectorAll(".pptk-fail [data-pptk]").length >= 2 && !!document.querySelector(".pptk-fail [data-pptk=start]") && !!document.querySelector(".pptk-fail [data-pptk=example]")'));
     await oneScreen('失败提示');
     await shot('06-failure');
     await click('.pptk-fail [data-pptk="example"]');
@@ -224,17 +230,17 @@ async function main() {
     await c.eval('(()=>{const t=document.querySelector("[data-pptk-brief]");t.value="三项措施叠加后指标提升，数据待补";})()');
     await click('[data-pptk="auto"]');
     await wait('document.querySelectorAll(".pptk-vars .pptk-var").length===3 && !!document.querySelector(".pptk-busy")', 'auto group waiting');
-    assert.deepEqual(await c.eval('window.__auto.calls'), [{ brief: '三项措施叠加后指标提升，数据待补' }]);
+    assert.deepEqual(await c.eval('window.__auto.calls'), [{ brief: '三项措施叠加后指标提升，数据待补', skillId: 'default' }]);
     await oneScreen('三版等待中');
     await shot('07-auto-waiting');
     await c.eval('window.__auto.ready=1');
     await wait('!!document.querySelector(".pptk-slide svg") && !document.querySelector(".pptk-busy")', 'first variant ready');
-    assert.match(await text('.pptk-var.on'), /^方案 A$/);
+    assert.match(await text('.pptk-var.on'), /^方案 A(?:\s*✓)?$/);
     assert.equal(await c.eval('[...document.querySelectorAll(".pptk-var")].filter(e=>e.textContent.includes("…")).length'), 2, '另外两版还在写');
     await c.eval('window.__auto.ready=3');
     await wait('[...document.querySelectorAll(".pptk-var")].every(e=>!e.textContent.includes("…"))', 'all variants ready');
     await click('.pptk-var:nth-child(2)');
-    await wait('document.querySelector(".pptk-var.on")?.textContent==="方案 B" && !!document.querySelector(".pptk-slide svg") && !document.querySelector(".pptk-busy")', 'switch to variant B');
+    await wait('/^方案 B(?:\\s*✓)?$/.test(document.querySelector(".pptk-var.on")?.textContent||"") && !!document.querySelector(".pptk-slide svg") && !document.querySelector(".pptk-busy")', 'switch to variant B');
     assert.ok((await text('[data-pptk-cap]')).includes(seeds[1].skeleton), '切到方案 B 后显示它用的骨架');
     await oneScreen('三版切换');
     await shot('08-auto-variants');

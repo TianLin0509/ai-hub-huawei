@@ -21,7 +21,7 @@ test('group summary states the count, how many senders and the latest one-line c
 test('grouper is wired into mount, live patch, full load and concise toggle; folded cards carry kind, sender and line', () => {
   const read = file => fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
   const renderer = read('renderer/turn-card-renderer.js');
-  assert.match(renderer, /data-notice-kind="\$\{escapeHtml\(teamFold\.kind\)\}" data-notice-from="\$\{escapeHtml\(who\)\}" data-notice-line=/);
+  assert.match(renderer, /data-notice-kind="\$\{escapeHtml\(noticeFold\.kind\)\}" data-notice-from="\$\{escapeHtml\(who\)\}" data-notice-line=/);
   assert.match(renderer, /noticeGroups\.schedule\(container\);/, '新挂卡片重算');
   assert.match(renderer, /restore\(existing\);\s*\/\/[^\n]*\n\s*noticeGroups\.schedule\(existing\.parentElement\);/, '所有原位重绘路径（含 rerenderTurn）都重算');
   // 分组不能放进公开版裁剪段：公开版也带这个功能。

@@ -127,10 +127,34 @@ async function teamPackFromOpenx(fetch, manifest, opts = {}) {
   return null;
 }
 const MAX_ITEMS = 2000;
-const MAX_PACKS = 5;
+const MAX_PACKS = 20;
 const CACHE_MS = 5000;
 const hashId = text => crypto.createHash('sha1').update(text).digest('hex').slice(0, 16);
 const clean = (value, max) => String(value ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max);
+
+// 把磁盘素材包文件名整理成可读名称：去掉 .pptx、时间戳后缀与旧版 base36 随机后缀（如 -mxclmw8n），绝不误伤普通英文文件名。
+function friendlyPackName(filePath, { isExtracted = false } = {}) {
+  const rawBase = path.basename(String(filePath || ''), path.extname(String(filePath || '')));
+  let importedAt = 0;
+  let name = rawBase;
+  const stampM = name.match(/^(.*)-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(?:-\d+)?$/);
+  if (stampM && stampM[1].trim()) {
+    name = stampM[1].trim();
+    const dt = new Date(Number(stampM[2]), Number(stampM[3]) - 1, Number(stampM[4]), Number(stampM[5]), Number(stampM[6]));
+    if (!Number.isNaN(dt.getTime())) importedAt = dt.getTime();
+  } else {
+    const legacyRe = isExtracted
+      ? /^(.*)-[a-z0-9]{7,9}$/i
+      : /^(.*)-(?=[a-z0-9]*[a-z])(?=[a-z0-9]*\d)[k-z][a-z0-9]{7}$/i;
+    const legacyM = name.match(legacyRe);
+    if (legacyM && legacyM[1].trim()) name = legacyM[1].trim();
+  }
+  name = name.replace(/^图片素材-(\d+)张$/, '图片素材（$1张）');
+  if (!importedAt && filePath) {
+    try { importedAt = Math.round(fs.statSync(filePath).mtimeMs) || 0; } catch { /* 文件可能已被移除 */ }
+  }
+  return { displayName: name || rawBase || '素材包', importedAt, isExtracted: Boolean(isExtracted) };
+}
 
 function doctorDataDir(env = process.env) {
   if (env.PPTX_FINDER_DATA_DIR) return env.PPTX_FINDER_DATA_DIR;
@@ -157,9 +181,10 @@ function readDoctorLibrary(dir) {
   return items;
 }
 
-// 素材包：按备注里的标记逐页取名称和分类；没标记的页不算素材。
-function readPack(file) {
+// 素材包：按备注里的标记逐页取名称、分类与去重指纹；没标记的页不算素材。
+function readPack(file, { withFingerprint = false } = {}) {
   const { openZip, readEntry, parseXml } = require('./ppt-slide-preview');
+  const extract = withFingerprint ? require('./ppt-material-extract') : null;
   const zip = openZip(file);
   const text = name => { const buf = readEntry(zip, name); return buf ? buf.toString('utf8') : ''; };
   const rels = part => {
@@ -195,8 +220,12 @@ function readPack(file) {
     const rest = body.slice(at + MARKER.length), open = rest.indexOf('{'), close = rest.lastIndexOf('}');
     let meta;
     try { meta = JSON.parse(rest.slice(open, close + 1)); } catch { return; }
+    let fp = clean(meta.fp, 32);
+    if (!fp && extract) {
+      try { fp = extract.computeSlideFingerprint(zip, slide); } catch { fp = ''; }
+    }
     items.push({ id: `p:${fileKey}:${index + 1}`, name: clean(meta.name, 120) || '未命名素材', category: clean(meta.category, 80) || '未分类',
-      created: 0, source: 'pack', pptx: path.resolve(file), page: index + 1 });
+      created: 0, source: 'pack', pptx: path.resolve(file), page: index + 1, ...(fp ? { fp } : {}) });
   });
   return items;
 }
@@ -285,37 +314,181 @@ class PptMaterials {
   // Hub 自己下载的团队素材包排在用户手动打开的素材包前面。
   openedPacks() { return (this.config().materialPacks || []).filter(p => typeof p === 'string' && path.isAbsolute(p)).slice(0, MAX_PACKS); }
   packs() { return fs.existsSync(this.teamPackFile()) ? [this.teamPackFile(), ...this.openedPacks()] : this.openedPacks(); }
+  deletedSet() {
+    const raw = this.config().materialDeleted;
+    return new Set(Array.isArray(raw) ? raw.filter(x => typeof x === 'string' && x.trim()) : []);
+  }
+  renameMap() {
+    const raw = this.config().materialRenames;
+    return raw && typeof raw === 'object' && !Array.isArray(raw) ? { ...raw } : {};
+  }
+  categoryOrder() {
+    const raw = this.config().materialCategoryOrder;
+    return Array.isArray(raw) ? raw.filter(x => typeof x === 'string' && x.trim()) : [];
+  }
+  isTeamPackFile(file) {
+    if (!file) return false;
+    const team = this.teamPackFile();
+    return Boolean(team && path.resolve(file).toLowerCase() === path.resolve(team).toLowerCase());
+  }
+  isExtractedPackFile(file) {
+    if (!file) return false;
+    try {
+      const exDir = path.resolve(this.extractDir()).toLowerCase();
+      return path.resolve(file).toLowerCase().startsWith(exDir + path.sep);
+    } catch { return false; }
+  }
+  sourceLabelForPack(file) {
+    if (this.isTeamPackFile(file)) return '团队基础素材包';
+    const isExtracted = this.isExtractedPackFile(file);
+    const { displayName } = friendlyPackName(file, { isExtracted });
+    return `${isExtracted ? '自导入' : '素材包'} · ${displayName}`;
+  }
   load({ force = false } = {}) {
     if (!force && this.cache && Date.now() - this.cache.at < CACHE_MS) return this.cache;
     const errors = [];
+    const deleted = this.deletedSet();
+    const renames = this.renameMap();
     let doctor = [];
-    try { doctor = readDoctorLibrary(this.dir()); } catch (error) { errors.push(`PPT Doctor 素材库读不出来：${error.message}`); }
-    const seen = new Set(doctor.map(i => i.category + '\0' + i.name));
+    try { doctor = readDoctorLibrary(this.dir()).map(it => ({ ...it, removable: false, sourceLabel: 'PPT Doctor 素材库' })); } catch (error) { errors.push(`PPT Doctor 素材库读不出来：${error.message}`); }
+    const seenCatName = new Set(doctor.map(i => i.category + '\0' + i.name));
+    const seenFp = new Set();
     const packs = [];
-    for (const file of this.packs()) {
+    const packStatsByFile = new Map();
+
+    // 1. 先加载团队基础素材包（只读，不可单条删除；与 Doctor 按分类+名称去重）
+    const teamFile = fs.existsSync(this.teamPackFile()) ? this.teamPackFile() : '';
+    if (teamFile) {
       try {
-        if (!fs.existsSync(file)) { errors.push(`素材包不在了：${path.basename(file)}`); continue; }
-        const items = readPack(file);
-        packs.push({ file, count: items.length });
-        // 同一个素材包已导入 Doctor 时，以 Doctor 那份为准（Doctor 导入会重新编号，只能按分类 + 名称认）。
-        for (const it of items) if (!seen.has(it.category + '\0' + it.name)) doctor.push(it);
-      } catch (error) { errors.push(`素材包读不出来（${path.basename(file)}）：${error.message}`); }
+        const rawItems = readPack(teamFile);
+        const visible = rawItems.filter(it => !deleted.has(it.id));
+        const kept = [];
+        for (const it of visible) {
+          const catName = it.category + '\0' + it.name;
+          if (seenCatName.has(catName)) continue;
+          seenCatName.add(catName);
+          if (it.fp) seenFp.add(it.fp);
+          kept.push({ ...it, removable: false, sourceLabel: '团队基础素材包' });
+        }
+        packs.push({ file: teamFile, count: kept.length });
+        doctor.push(...kept);
+      } catch (error) { errors.push(`素材包读不出来（${path.basename(teamFile)}）：${error.message}`); }
     }
-    const items = doctor.slice(0, MAX_ITEMS);
+
+    // 2. 用户导入素材包：按「先导入优先」做内容指纹去重（保住最早导入素材的收藏/改名 ID），展示仍保持最新导入在前。
+    const userPacks = this.openedPacks();
+    const keptByIndex = new Array(userPacks.length).fill(null);
+    const statsByIndex = new Array(userPacks.length).fill(null);
+    const packErrorsByIndex = new Array(userPacks.length).fill('');
+    for (let i = userPacks.length - 1; i >= 0; i--) {
+      const file = userPacks[i];
+      const key = path.resolve(file).toLowerCase();
+      if (!fs.existsSync(file)) {
+        const { displayName } = friendlyPackName(file, { isExtracted: this.isExtractedPackFile(file) });
+        packErrorsByIndex[i] = `素材包不在了：${displayName}`;
+        statsByIndex[i] = { file, exists: false, count: 0, total: 0, duplicateCount: 0, error: '' };
+        packStatsByFile.set(key, statsByIndex[i]);
+        continue;
+      }
+      try {
+        const rawItems = readPack(file, { withFingerprint: true });
+        const visible = rawItems.filter(it => !deleted.has(it.id));
+        const kept = [];
+        const packFps = new Set();
+        const packCatNames = new Set();
+        const srcLabel = this.sourceLabelForPack(file);
+        for (const it of visible) {
+          const catName = it.category + '\0' + it.name;
+          if (seenCatName.has(catName)) continue;
+          // 跨来源按内容指纹去重；同一个素材包里的多页变体彼此保留，不互相误杀。
+          if (it.fp && seenFp.has(it.fp)) continue;
+          if (it.fp) packFps.add(it.fp);
+          else packCatNames.add(catName);
+          kept.push({ ...it, removable: true, sourceLabel: srcLabel });
+        }
+        for (const fp of packFps) seenFp.add(fp);
+        for (const cn of packCatNames) seenCatName.add(cn);
+        keptByIndex[i] = kept;
+        statsByIndex[i] = { file, exists: true, count: kept.length, total: visible.length, duplicateCount: visible.length - kept.length, error: '' };
+        packStatsByFile.set(key, statsByIndex[i]);
+      } catch (error) {
+        const { displayName } = friendlyPackName(file, { isExtracted: this.isExtractedPackFile(file) });
+        packErrorsByIndex[i] = `素材包读不出来（${displayName}）：${error.message}`;
+        statsByIndex[i] = { file, exists: true, count: 0, total: 0, duplicateCount: 0, error: error.message };
+        packStatsByFile.set(key, statsByIndex[i]);
+      }
+    }
+    for (let i = 0; i < userPacks.length; i++) {
+      if (packErrorsByIndex[i]) errors.push(packErrorsByIndex[i]);
+      if (statsByIndex[i]?.exists && !statsByIndex[i].error) packs.push({ file: userPacks[i], count: statsByIndex[i].count });
+      if (keptByIndex[i]?.length) doctor.push(...keptByIndex[i]);
+    }
+
+    const items = doctor.slice(0, MAX_ITEMS).map(it => {
+      const customName = clean(renames[it.id], 80);
+      return customName && customName !== it.name ? { ...it, name: customName } : it;
+    });
     const counts = new Map();
     for (const it of items) counts.set(it.category, (counts.get(it.category) || 0) + 1);
-    this.cache = { at: Date.now(), items, byId: new Map(items.map(i => [i.id, i])), categories: [...counts].map(([name, count]) => ({ name, count })),
-      dir: this.dir(), packs, errors, doctorCount: items.filter(i => i.source === 'doctor').length };
+    const order = this.categoryOrder();
+    const rank = new Map(order.map((name, idx) => [name, idx]));
+    const categories = [...counts].map(([name, count]) => ({ name, count }))
+      .sort((a, b) => {
+        const ra = rank.has(a.name) ? rank.get(a.name) : Number.MAX_SAFE_INTEGER;
+        const rb = rank.has(b.name) ? rank.get(b.name) : Number.MAX_SAFE_INTEGER;
+        return ra - rb;
+      });
+    this.cache = { at: Date.now(), items, byId: new Map(items.map(i => [i.id, i])), categories,
+      dir: this.dir(), packs, packStatsByFile, errors, doctorCount: items.filter(i => i.source === 'doctor').length };
     return this.cache;
   }
-  // 界面和 AI 共用：按分类和名称筛。query 按空格拆词，每个词都要出现在名称或分类里。
+  existingFingerprints() {
+    const data = this.load({ force: true });
+    const fps = new Set();
+    for (const it of data.items) {
+      if (it.fp) fps.add(it.fp);
+    }
+    return fps;
+  }
+  favoriteSet() {
+    const raw = this.config().materialFavorites;
+    return new Set(Array.isArray(raw) ? raw.filter(x => typeof x === 'string' && x.trim()) : []);
+  }
+  toggleFavorite(id) {
+    const key = String(id || '').trim();
+    if (!key) throw new Error('素材编号不能为空');
+    const set = this.favoriteSet();
+    const live = this.load().byId;
+    let favorite;
+    let next;
+    if (set.has(key)) {
+      set.delete(key);
+      favorite = false;
+      next = [...set].filter(x => live.has(x));
+    } else {
+      this.get(key);
+      favorite = true;
+      const existing = [...set].filter(x => x !== key && live.has(x));
+      if (existing.length >= 500) throw new Error('收藏数量已达 500 个上限，请先取消不常用的收藏后再添加');
+      next = [key, ...existing];
+    }
+    this.lib.a.setSettings({ ppt: { materialFavorites: next } });
+    return { ok: true, id: key, favorite, favoriteCount: next.length, favorites: next };
+  }
+  // 界面和 AI 共用：按分类和名称筛。query 按空格拆词，每个词都要出现在名称或分类里；已收藏素材自动置顶。
   list({ query = '', category = '', offset = 0, limit = 60, force = false } = {}) {
     const data = this.load({ force });
+    const favs = this.favoriteSet();
     const words = String(query || '').toLowerCase().split(/\s+/).filter(Boolean).slice(0, 8);
-    const hits = data.items.filter(i => (!category || i.category === category) && words.every(w => (i.name + ' ' + i.category).toLowerCase().includes(w)));
+    const onlyFav = category === '__favorites__';
+    const hits = data.items.filter(i => (onlyFav ? favs.has(i.id) : (!category || i.category === category)) && words.every(w => (i.name + ' ' + i.category).toLowerCase().includes(w)));
+    // 收藏置顶（保持各自相对顺序；无收藏时顺序 100% 不变）
+    const ordered = favs.size ? [...hits.filter(i => favs.has(i.id)), ...hits.filter(i => !favs.has(i.id))] : hits;
     const start = Math.max(0, Number(offset) || 0), size = Math.max(1, Math.min(MAX_ITEMS, Number(limit) || 60));
-    return { ok: true, total: hits.length, offset: start, items: hits.slice(start, start + size).map(({ pptx, preview, ...rest }) => ({ ...rest, pptx, ...(preview ? { preview } : {}) })),
-      categories: data.categories, library: { dir: data.dir, doctorCount: data.doctorCount, packs: data.packs, errors: data.errors, total: data.items.length, teamPack: this.teamPack() } };
+    const favoriteCount = favs.size ? data.items.reduce((n, i) => n + (favs.has(i.id) ? 1 : 0), 0) : 0;
+    return { ok: true, total: ordered.length, offset: start, favoriteCount,
+      items: ordered.slice(start, start + size).map(({ pptx, preview, ...rest }) => ({ ...rest, pptx, ...(preview ? { preview } : {}), ...(favs.has(rest.id) ? { favorite: true } : {}) })),
+      categories: data.categories, library: { dir: data.dir, doctorCount: data.doctorCount, packs: data.packs, errors: data.errors, total: data.items.length, favoriteCount, teamPack: this.teamPack() } };
   }
   get(id) {
     const item = this.load().byId.get(String(id || '')) || this.load({ force: true }).byId.get(String(id || ''));
@@ -329,48 +502,322 @@ class PptMaterials {
     return { ok: true, id: item.id, scene, ...(item.preview ? { image: item.preview } : {}) };
   }
   addPack(file) {
-    const resolved = path.resolve(String(file || ''));
-    if (!/\.pptx$/i.test(resolved) || !fs.existsSync(resolved)) throw new Error('请选择团队素材包（.pptx）');
-    const items = readPack(resolved);
-    if (!items.length) throw new Error('这个文件里没有素材标记，不是团队素材包；可在 PPT Doctor 素材库里导出或下载素材包');
-    const packs = [resolved, ...this.openedPacks().filter(p => path.resolve(p).toLowerCase() !== resolved.toLowerCase())].slice(0, MAX_PACKS);
+    const raw = String(file || '').trim();
+    if (!raw || /^(\\\\|\/\/)/.test(raw)) {
+      throw new Error('暂不支持直接从网络共享路径（UNC）导入素材包，请先复制到本机目录');
+    }
+    const resolved = path.resolve(raw);
+    if (!/\.pptx$/i.test(resolved) || !fs.existsSync(resolved)) throw new Error('请选择有效的团队素材包或 .pptx 文件');
+    let lstat;
+    try { lstat = fs.lstatSync(resolved); } catch { throw new Error('无法读取这份素材包文件'); }
+    if (lstat.isSymbolicLink() || !lstat.isFile()) {
+      throw new Error('请选择有效的本机 .pptx 文件（暂不支持符号链接或文件夹）');
+    }
+    const real = fs.realpathSync(resolved);
+    if (/^(\\\\|\/\/)/.test(real)) {
+      throw new Error('暂不支持直接从网络共享路径（UNC）导入素材包，请先复制到本机目录');
+    }
+    const items = readPack(real, { withFingerprint: true });
+    if (!items.length) {
+      throw Object.assign(
+        new Error('这份文件不是团队素材包，可通过智能识别拆出其中的图形、卡片与组合图示。'),
+        { code: 'NOT_MATERIAL_PACK', filePath: real }
+      );
+    }
+    const resolvedLower = real.toLowerCase();
+    const existingPacks = this.openedPacks();
+    if (existingPacks.some(p => path.resolve(p).toLowerCase() === resolvedLower)) {
+      return { ok: true, added: 0, skipped: items.length, alreadyImported: true, file: real };
+    }
+    const current = this.load({ force: true });
+    const existingFps = new Set(current.items.map(i => i.fp).filter(Boolean));
+    // 与 load() 保持一致：有内容指纹的条目按指纹去重，允许不同内容但同名的图片/图示共存；仅无指纹条目退回按分类+名称去重
+    const existingNoFpCatNames = new Set(current.items.filter(i => !i.fp).map(i => i.category + '\0' + i.name));
+    let newCount = 0, skipped = 0;
+    for (const it of items) {
+      const catName = it.category + '\0' + it.name;
+      const isDup = existingNoFpCatNames.has(catName) || Boolean(it.fp && existingFps.has(it.fp));
+      if (isDup) skipped++;
+      else newCount++;
+    }
+    if (newCount === 0 && skipped > 0) {
+      return { ok: true, added: 0, skipped, file: '' };
+    }
+    const packs = [real, ...existingPacks.filter(p => path.resolve(p).toLowerCase() !== resolvedLower)].slice(0, MAX_PACKS);
     this.lib.a.setSettings({ ppt: { materialPacks: packs } });
     this.cache = null;
-    return { ok: true, added: items.length, file: resolved };
+    return { ok: true, added: items.length, newAdded: newCount, skipped, file: real };
+  }
+  extractDir() {
+    if (typeof this.deps.extractDir === 'function') return this.deps.extractDir();
+    try { return path.join(require('./ppt-work-dir').workDir(this.lib.a, { writable: true }), 'ppt-extracted-materials'); }
+    catch { return path.join(this.lib.a.dir, 'ppt-extracted-materials'); }
+  }
+  scanFromPptx(file) {
+    const { scanPptxMaterials } = require('./ppt-material-extract');
+    return scanPptxMaterials(file, { existingFingerprints: this.existingFingerprints() });
+  }
+  importFromPptx({ filePath, selections, packName = '' } = {}) {
+    const { buildMaterialPackFromPptx } = require('./ppt-material-extract');
+    const built = buildMaterialPackFromPptx({ filePath, selections, outDir: this.extractDir(), packName, existingFingerprints: this.existingFingerprints() });
+    if (!built.added) return { ok: true, added: 0, skipped: built.skipped || 0, file: '', packName: packName || path.basename(filePath, path.extname(filePath)) };
+    const res = this.addPack(built.packFile);
+    if (!res.file) { try { fs.unlinkSync(built.packFile); } catch { /* 清理孤儿包 */ } }
+    return { ok: true, added: res.added, skipped: (built.skipped || 0) + (res.skipped || 0), file: res.file || '', packName: packName || path.basename(filePath, path.extname(filePath)) };
+  }
+  importImages({ files, packName = '', category = '本机图片素材' } = {}) {
+    const { buildMaterialPackFromImages } = require('./ppt-material-extract');
+    const built = buildMaterialPackFromImages({ files, outDir: this.extractDir(), packName, category, existingFingerprints: this.existingFingerprints() });
+    if (!built.added) return { ok: true, added: 0, skipped: built.skipped || 0, file: '' };
+    const res = this.addPack(built.packFile);
+    if (!res.file) { try { fs.unlinkSync(built.packFile); } catch { /* 清理孤儿包 */ } }
+    return { ok: true, added: res.added, skipped: (built.skipped || 0) + (res.skipped || 0), file: res.file || '' };
+  }
+  scanFromFolder(dirPath) {
+    const { scanFolderMaterials } = require('./ppt-material-extract');
+    return scanFolderMaterials(dirPath, { existingFingerprints: this.existingFingerprints() });
+  }
+  importFromFolder({ dirPath, selections, packName = '' } = {}) {
+    const { buildMaterialPackFromFolder } = require('./ppt-material-extract');
+    const built = buildMaterialPackFromFolder({ dirPath, selections, outDir: this.extractDir(), packName, existingFingerprints: this.existingFingerprints() });
+    if (!built.added) return { ok: true, added: 0, skipped: built.skipped || 0, file: '' };
+    const res = this.addPack(built.packFile);
+    if (!res.file) { try { fs.unlinkSync(built.packFile); } catch { /* 清理孤儿包 */ } }
+    return { ok: true, added: res.added, skipped: (built.skipped || 0) + (res.skipped || 0), file: res.file || '' };
+  }
+  packsInfo() {
+    const loaded = this.load({ force: true });
+    const team = this.teamPack();
+    const docDir = this.dir();
+    let doctorCount = 0;
+    try { doctorCount = readDoctorLibrary(docDir).length; } catch { doctorCount = 0; }
+    const packs = this.openedPacks().map(file => {
+      const isExtracted = this.isExtractedPackFile(file);
+      const { displayName, importedAt } = friendlyPackName(file, { isExtracted });
+      const stat = loaded.packStatsByFile?.get(path.resolve(file).toLowerCase());
+      const exists = stat ? stat.exists : fs.existsSync(file);
+      let count = stat ? stat.count : 0;
+      let total = stat ? stat.total : count;
+      let duplicateCount = stat ? stat.duplicateCount : 0;
+      let error = stat ? stat.error : '';
+      if (!stat && exists) {
+        try { count = readPack(file).length; total = count; } catch (e) { error = e.message; }
+      }
+      return { path: file, name: path.basename(file), displayName, importedAt, isExtracted, exists, count, total, duplicateCount, error };
+    });
+    // 相同来源（同名）合并成一行展示：取最新导入时间、合计有效素材总数，避免同一份 PPT 多次导入拆成多行。
+    const groupMap = new Map();
+    for (const p of packs) {
+      const gkey = `${p.isExtracted ? 'ext' : 'pkg'}:${String(p.displayName || p.name).trim().toLowerCase()}`;
+      let g = groupMap.get(gkey);
+      if (!g) {
+        g = {
+          displayName: p.displayName,
+          importedAt: p.importedAt || 0,
+          isExtracted: p.isExtracted,
+          exists: p.exists,
+          count: p.count,
+          total: p.total,
+          duplicateCount: p.duplicateCount,
+          error: p.error || '',
+          paths: [p.path],
+          path: p.path,
+        };
+        groupMap.set(gkey, g);
+      } else {
+        g.importedAt = Math.max(g.importedAt || 0, p.importedAt || 0);
+        g.count += p.count || 0;
+        g.total += p.total || 0;
+        g.duplicateCount += p.duplicateCount || 0;
+        g.exists = g.exists || p.exists;
+        if (g.count > 0) g.error = '';
+        else if (!g.error && p.error) g.error = p.error;
+        g.paths.push(p.path);
+      }
+    }
+    const sources = [...groupMap.values()];
+    return { ok: true, teamPack: team, doctor: { dir: docDir, available: fs.existsSync(docDir), count: doctorCount }, packs, sources };
+  }
+  removePack(fileOrFiles) {
+    const rawList = Array.isArray(fileOrFiles) ? fileOrFiles : [fileOrFiles];
+    const targets = new Set(rawList.filter(f => typeof f === 'string' && f.trim()).map(f => path.resolve(f).toLowerCase()));
+    if (!targets.size) return { ok: true, packs: this.packsInfo().packs, sources: this.packsInfo().sources };
+    const next = this.openedPacks().filter(p => !targets.has(path.resolve(p).toLowerCase()));
+    const prefixes = [...targets].map(t => `p:${hashId(t)}:`);
+    const matchesAny = id => prefixes.some(pre => id.startsWith(pre));
+    const favs = [...this.favoriteSet()];
+    const cleanedFavs = favs.filter(id => !matchesAny(id));
+    const deleted = this.deletedSet();
+    const cleanedDeleted = [...deleted].filter(id => !matchesAny(id));
+    const renames = this.renameMap();
+    let renamesChanged = false;
+    for (const k of Object.keys(renames)) {
+      if (matchesAny(k)) { delete renames[k]; renamesChanged = true; }
+    }
+    const patch = {
+      materialPacks: next,
+      ...(cleanedFavs.length !== favs.length ? { materialFavorites: cleanedFavs } : {}),
+      ...(cleanedDeleted.length !== deleted.size ? { materialDeleted: cleanedDeleted } : {}),
+      ...(renamesChanged ? { materialRenames: renames } : {}),
+    };
+    this.lib.a.setSettings({ ppt: patch });
+    this.cache = null;
+    const info = this.packsInfo();
+    return { ok: true, packs: info.packs, sources: info.sources };
+  }
+  deleteItem(id) {
+    const key = String(id || '').trim();
+    if (!key) throw new Error('素材编号不能为空');
+    const item = this.get(key);
+    if (!item.removable) throw new Error('内置团队素材包与 PPT Doctor 只读素材不支持单个删除，仅支持删除自己导入的素材');
+    const deleted = this.deletedSet();
+    deleted.add(key);
+    const favSet = this.favoriteSet();
+    favSet.delete(key);
+    const renames = this.renameMap();
+    delete renames[key];
+
+    // 若旧版重复导入包里藏着同一条素材（内容指纹完全一致），同步隐藏该副本，防止删完立刻从旧重复包复活；绝不动其他素材。
+    const affectedPacks = new Set([path.resolve(item.pptx).toLowerCase()]);
+    if (item.fp) {
+      for (const packFile of this.openedPacks()) {
+        const pLower = path.resolve(packFile).toLowerCase();
+        if (pLower === path.resolve(item.pptx).toLowerCase() || !fs.existsSync(packFile)) continue;
+        try {
+          for (const other of readPack(packFile, { withFingerprint: true })) {
+            if (other.fp === item.fp && !deleted.has(other.id)) {
+              deleted.add(other.id);
+              favSet.delete(other.id);
+              delete renames[other.id];
+              affectedPacks.add(pLower);
+            }
+          }
+        } catch { /* 忽略不可读包 */ }
+      }
+    }
+
+    // 仅当某个用户导入包里的全部素材均已删空时，才自动取消该空包引用并清理其残留已删标记
+    let packs = this.openedPacks();
+    let packRemoved = false;
+    for (const pLower of affectedPacks) {
+      const actualPath = packs.find(p => path.resolve(p).toLowerCase() === pLower);
+      if (!actualPath) continue;
+      const prefix = `p:${hashId(pLower)}:`;
+      try {
+        const remain = readPack(actualPath).filter(x => !deleted.has(x.id));
+        if (!remain.length) {
+          packs = packs.filter(p => path.resolve(p).toLowerCase() !== pLower);
+          for (const d of [...deleted]) if (d.startsWith(prefix)) deleted.delete(d);
+          packRemoved = true;
+        }
+      } catch { /* 读取失败时保留已删记录 */ }
+    }
+
+    const patch = {
+      materialDeleted: [...deleted].slice(-2000),
+      materialFavorites: [...favSet],
+      materialRenames: renames,
+      ...(packRemoved ? { materialPacks: packs } : {}),
+    };
+    this.lib.a.setSettings({ ppt: patch });
+    this.cache = null;
+    return { ok: true, id: key, deleted: true, packRemoved };
+  }
+  renameItem(id, name) {
+    const key = String(id || '').trim();
+    if (!key) throw new Error('素材编号不能为空');
+    const cleanName = clean(name, 60);
+    if (!cleanName) throw new Error('请输入有效的素材名称');
+    this.get(key);
+    const renames = this.renameMap();
+    renames[key] = cleanName;
+    const entries = Object.entries(renames).slice(-2000);
+    this.lib.a.setSettings({ ppt: { materialRenames: Object.fromEntries(entries) } });
+    this.cache = null;
+    return { ok: true, id: key, name: cleanName };
+  }
+  setCategoryOrder(order) {
+    if (!Array.isArray(order)) throw new Error('分类排序参数无效');
+    const seen = new Set(), next = [];
+    for (const raw of order) {
+      const name = clean(raw, 80);
+      if (!name || seen.has(name)) continue;
+      seen.add(name);
+      next.push(name);
+      if (next.length >= 200) break;
+    }
+    this.lib.a.setSettings({ ppt: { materialCategoryOrder: next } });
+    this.cache = null;
+    return { ok: true, order: next };
   }
   // 用户点「插入到当前 PPT」/「复制形状」时才执行；都会写剪贴板（PowerPoint 跨文稿搬形状只能经剪贴板）。
   async transfer(id, mode) {
     if (this.busy) throw new Error('上一个素材还在处理，请稍等');
     const item = this.get(id);
+    // 若为本机拆出/图片导入生成的素材包，先自检并自动清理历史空 OLE 框、补齐标准 Office 部件与真实图片后缀，避免 PowerPoint 报 0x80070570
+    try {
+      const exDir = path.resolve(this.extractDir()).toLowerCase();
+      const itemPath = path.resolve(item.pptx).toLowerCase();
+      if (itemPath.startsWith(exDir + path.sep)) {
+        require('./ppt-material-extract').repairMaterialPackIfNeeded(item.pptx);
+      }
+    } catch { /* 被占用时继续尝试交由 PowerPoint 打开 */ }
+    const runTransfer = this.deps.pptMaterialTransfer || transferMaterial;
+    const isUserPrecondition = err => /先打开|管理员权限|受保护的视图|只读文稿|新建至少一页|素材是空的|弹窗|后台存在无窗口/.test(String(err?.message || ''));
     this.busy = true;
-    try { return await (this.deps.pptMaterialTransfer || transferMaterial)(item.pptx, item.page, mode); }
-    finally { this.busy = false; }
+    try {
+      try {
+        return await runTransfer(item.pptx, item.page, mode);
+      } catch (firstErr) {
+        // 仅在非用户前置条件失败且源包为 .pptx 时触发单页隔离兜底（默认成功路径完全不动，不连累正常用户）
+        if (isUserPrecondition(firstErr) || !/\.pptx$/i.test(item.pptx || '')) throw firstErr;
+        let singleTmp = '';
+        try {
+          const tmpDir = path.join(this.extractDir(), '.single-tmp');
+          singleTmp = require('./ppt-material-extract').extractSingleSlideTempPack(item.pptx, item.page, tmpDir);
+          return await runTransfer(singleTmp, 1, mode);
+        } catch {
+          throw firstErr;
+        } finally {
+          if (singleTmp) { try { fs.rmSync(singleTmp, { force: true }); } catch { /* 下次再清 */ } }
+        }
+      }
+    } finally {
+      this.busy = false;
+    }
   }
 }
 
-// PowerShell + PowerPoint COM。insert：贴到当前打开、可编辑的 PPT 的当前页；copy：只放进剪贴板。
+// PowerShell + PowerPoint/WPS COM。insert：贴到当前打开、可编辑的 PPT 的当前页；copy：只放进剪贴板。
 // 只关闭本次以只读、无窗口方式打开的素材文稿；用户的文稿和 PowerPoint 本身都不关。
-// copy 也要求 PowerPoint 已经开着：剪贴板里的形状由 PowerPoint 按需提供，后台临时启动的实例实测会卡住或退出后丢失剪贴板。
-function transferMaterial(file, page, mode) {
-  if (process.platform !== 'win32') return Promise.reject(new Error('素材插入需要 Windows 上的 PowerPoint'));
+// copy 也要求 PowerPoint/WPS 已经开着：剪贴板里的形状由演示程序按需提供，后台临时启动的实例实测会卡住或退出后丢失剪贴板。
+function buildTransferMaterialScript(mode) {
+  const { buildAttachActivePptLines } = require('./ppt-open');
   const insert = mode === 'insert';
-  const script = [
+  return [
     '$ErrorActionPreference="Stop"',
     '[Console]::OutputEncoding=New-Object System.Text.UTF8Encoding($false)',
     '$file=[Environment]::GetEnvironmentVariable("HUB_PPT_MATERIAL_FILE")',
     '$page=[int][Environment]::GetEnvironmentVariable("HUB_PPT_MATERIAL_PAGE")',
     '$src=$null',
     'try {',
-    insert
-      ? 'try {$app=[Runtime.InteropServices.Marshal]::GetActiveObject("PowerPoint.Application")} catch {throw "先打开要放素材的 PPT"}'
-      : 'try {$app=[Runtime.InteropServices.Marshal]::GetActiveObject("PowerPoint.Application")} catch {throw "先打开 PowerPoint 再复制（剪贴板里的形状要由 PowerPoint 提供）"}',
+    ...buildAttachActivePptLines({
+      needAppMessage: insert ? '先打开要放素材的 PPT' : '先打开 PowerPoint 或 WPS 演示再复制（剪贴板里的形状要由 PPT 软件提供）',
+      needDocMessage: '先打开要放素材的 PPT',
+      requireEditableDoc: insert,
+    }),
     ...(insert ? [
-      'try {$target=$app.ActivePresentation} catch {throw "先打开要放素材的 PPT"}',
-      'if ($null -eq $target) {throw "先打开要放素材的 PPT"}',
-      'if ($target.ReadOnly) {throw "当前 PPT 是只读的，请打开可编辑的文稿"}',
       '$slide=$null',
-      'try {$slide=$app.ActiveWindow.View.Slide} catch {try {$slide=$app.ActiveWindow.Selection.SlideRange.Item(1)} catch {}}',
-      'if ($null -eq $slide) {throw "请先在目标 PPT 里点一下要放素材的那一页"}',
+      '$activeMatches=$false',
+      'try { $activeMatches=($null -ne $app.ActiveWindow -and $app.ActiveWindow.Presentation.FullName -eq $target.FullName) } catch {}',
+      'if ($activeMatches) {',
+      '  try { $cand=$app.ActiveWindow.View.Slide; if ($null -ne $cand -and $cand.Parent.FullName -eq $target.FullName) { $slide=$cand } } catch {}',
+      '  if ($null -eq $slide) { try { $cand=$app.ActiveWindow.Selection.SlideRange.Item(1); if ($null -ne $cand -and $cand.Parent.FullName -eq $target.FullName) { $slide=$cand } } catch {} }',
+      '}',
+      'if ($null -eq $slide) { try { $cand=$target.Windows.Item(1).View.Slide; if ($null -ne $cand) { $slide=$cand } } catch {} }',
+      'if ($null -eq $slide) { try { $cand=$target.Windows.Item(1).Selection.SlideRange.Item(1); if ($null -ne $cand) { $slide=$cand } } catch {} }',
+      'if ($null -eq $slide) { try { if ($target.Slides.Count -gt 0) { $slide=$target.Slides.Item($target.Slides.Count) } } catch {} }',
+      'if ($null -eq $slide) { throw "请先在目标 PPT 里新建至少一页并点选那一页后再试" }',
     ] : []),
     // 用户自己开着这份素材文稿时直接用它，且不关（避免关掉用户的窗口和未保存修改）。
     '$own=$null; foreach ($p in $app.Presentations) { if ($p.FullName -eq $file) { $own=$p; break } }',
@@ -380,35 +827,41 @@ function transferMaterial(file, page, mode) {
     'if ($shapes.Count -lt 1) {throw "这个素材是空的"}',
     '$shapes.Range().Copy()',
     '$count=$shapes.Count',
-    'if ($null -ne $src) { $src.Close(); $src=$null }',
     ...(insert ? [
       '$pasted=$slide.Shapes.Paste()',
       'try {$pasted.Select()} catch {}',
+      'if ($null -ne $src) { $src.Close(); $src=$null }',
       '@{ok=$true;mode="insert";target=$target.Name;page=$slide.SlideIndex;count=$pasted.Count}|ConvertTo-Json -Compress',
     ] : [
+      'if ($null -ne $src) { $src.Close(); $src=$null }',
       '@{ok=$true;mode="copy";count=$count}|ConvertTo-Json -Compress',
     ]),
     '} catch { if ($null -ne $src) { try {$src.Close()} catch {} }; @{ok=$false;error=$_.Exception.Message}|ConvertTo-Json -Compress; exit 1 }',
   ].join('\n');
+}
+
+function transferMaterial(file, page, mode) {
+  if (process.platform !== 'win32') return Promise.reject(new Error('素材插入需要 Windows 上的 PowerPoint 或 WPS 演示'));
+  const script = buildTransferMaterialScript(mode);
   return new Promise((resolve, reject) => {
     let settled = false, stdout = '';
     const finish = (error, value) => { if (settled) return; settled = true; clearTimeout(timer); error ? reject(error) : resolve(value); };
     const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-WindowStyle', 'Hidden', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
       { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, HUB_PPT_MATERIAL_FILE: file, HUB_PPT_MATERIAL_PAGE: String(page) } });
-    const timer = setTimeout(() => { child.kill(); finish(new Error('PowerPoint 一分钟没有响应，请看一眼目标 PPT 后再试')); }, 60000);
+    const timer = setTimeout(() => { child.kill(); finish(new Error('PPT 软件一分钟没有响应，请看一眼目标 PPT 后再试')); }, 60000);
     child.stdout.setEncoding('utf8');
-    child.stdout.on('data', data => { stdout += data; if (stdout.length > 65536) { child.kill(); finish(new Error('PowerPoint 返回内容异常，请重试')); } });
+    child.stdout.on('data', data => { stdout += data; if (stdout.length > 65536) { child.kill(); finish(new Error('PPT 软件返回内容异常，请重试')); } });
     child.stderr.resume();
-    child.on('error', error => finish(new Error('PowerPoint 联动没能启动：' + error.message)));
+    child.on('error', error => finish(new Error('PPT 联动没能启动：' + error.message)));
     child.on('close', code => {
       if (settled) return;
       try {
-        const result = JSON.parse(stdout.trim().split(/\r?\n/).pop());
-        if (code !== 0 || result.ok !== true) throw new Error(result.error || 'PowerPoint 没有完成这一步');
+        const result = require('./ppt-open').parseLastJsonLine(stdout);
+        if (code !== 0 || result.ok !== true) throw new Error(result.error || 'PPT 软件没有完成这一步');
         finish(null, result);
-      } catch (error) { finish(new Error(error instanceof SyntaxError ? 'PowerPoint 没有返回结果，请看一眼目标 PPT 后再试' : error.message)); }
+      } catch (error) { finish(new Error(error instanceof SyntaxError ? 'PPT 软件没有返回结果，请看一眼目标 PPT 后再试' : error.message)); }
     });
   });
 }
 
-module.exports = { PptMaterials, bundledTeamManifest, validTeamManifest, teamPackFromOpenx, teamPackArchive, packSources, readDoctorLibrary, readPack, doctorDataDir, transferMaterial, teamPackManifest, MARKER, TEAM_PACK_FILE, TEAM_PACK_SOURCES };
+module.exports = { PptMaterials, friendlyPackName, bundledTeamManifest, validTeamManifest, teamPackFromOpenx, teamPackArchive, packSources, readDoctorLibrary, readPack, doctorDataDir, transferMaterial, buildTransferMaterialScript, teamPackManifest, MARKER, TEAM_PACK_FILE, TEAM_PACK_SOURCES };
