@@ -11,6 +11,9 @@ const SWITCH_TIMEOUT_MS = 90000;
 // 进行中的切换按会话记在模块里：终端会话按新档重启时输入栏会重建，新挂的选择框也要接着显示「切换中…」，
 // 不在后端还在等 CLI 就绪时提前显示新档（审查 r4 P2-1）。
 const inflight = new Map();
+// 已挂上的选择框：切换结束时同一会话的所有选择框一起重画（按新档重启后输入栏重建、分屏右屏挂回时，新挂的那个也要退出「切换中…」）。
+const mounted = new Set();
+function repaintSession(id) { for (const entry of mounted) { if (entry.sid() === id) entry.update(); } }
 
 function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
 
@@ -102,6 +105,7 @@ function mountPermissionChip({ composer, tuningControls, before, getSession, ses
       clearTimer(timer);
       inflight.delete(key);
       update();
+      repaintSession(key);
     }
   }
 
@@ -166,13 +170,15 @@ function mountPermissionChip({ composer, tuningControls, before, getSession, ses
   const key = e => { if (!menu.hidden && e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); chip.focus(); } };
   doc.addEventListener('pointerdown', outside, true);
   composer.addEventListener('keydown', key);
+  const entry = { sid, update };
+  mounted.add(entry);
   update();
   return {
     element: chip,
     update,
     apply,
     createWith,
-    dispose() { doc.removeEventListener('pointerdown', outside, true); composer.removeEventListener('keydown', key); },
+    dispose() { mounted.delete(entry); doc.removeEventListener('pointerdown', outside, true); composer.removeEventListener('keydown', key); },
   };
 }
 

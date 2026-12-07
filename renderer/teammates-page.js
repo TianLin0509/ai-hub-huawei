@@ -430,8 +430,9 @@ function createTeammatesPage({ document, window, ipcRenderer, closeOtherPanels =
         const cur = { ...modal, avatar: { ...modal.avatar, ...req }, busy: true, error: '' };
         modal = cur; render({ capture: false });
         try {
-          await call('avatar-save', req);
+          const r = await call('avatar-save', req);
           if (modal === cur) modal = null;
+          if (r && r.stopPending) showMessage('已保存；旧来访会话还在停止，它的答复不会再发给队友');
         } catch (err) {
           if (modal === cur) modal = { ...cur, busy: false, error: err.message };
           else showMessage(err.message || '保存分身失败');

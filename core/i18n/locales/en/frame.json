@@ -1,4 +1,7 @@
 {
+  "正在重启这个会话…": "Restarting this session…",
+  "正在按新权限重启这个会话…": "Restarting this session with the new permission…",
+  "会话起来后自动回到右屏，聊天记录接着用。": "It returns to the right pane once ready, with the chat history kept.",
   "卡片模式会话这一轮还在执行，不会被休眠": "The Card mode session is still working on this turn and won't be suspended",
   "卡片模式会话共用后台进程，单独休眠腾不出内存": "Card mode sessions share a background process. Suspending a single session does not free memory.",
   "准备中…": "Preparing…",

@@ -45,7 +45,17 @@ function avatarFp(a, dirOf = () => '') {
   if (!a) return '';
   // 真实路径原样参与（不转小写）：大小写敏感的目录下，两个只差大小写的目录不能算同一个。
   const dir = String(a.cwd || dirOf(a.id) || '').replace(/[\\/]+$/, '');
-  return require('node:crypto').createHash('sha256').update([a.access || '', dir, a.kind || 'codeagent'].join('|')).digest('hex').slice(0, 16);
+  const parts = [a.access || '', dir, a.kind || 'codeagent'];
+  const sig = launchSig(a);
+  if (sig) parts.push(sig);
+  return require('node:crypto').createHash('sha256').update(parts.join('|')).digest('hex').slice(0, 16);
+}
+// 全开档的启动参数（模型、权限模式、账号、MCP 等，起会话时原样带上）也算进指纹：改了任何一项都不复用旧会话。
+// 只读档运行时不读这些参数，不算进去；没有参数时指纹与旧算法相同，升级不打断这类分身的现有会话。
+function launchSig(a) {
+  if (!a || a.access !== 'full' || !a.opts || typeof a.opts !== 'object') return '';
+  const keys = Object.keys(a.opts).filter(k => a.opts[k] !== undefined && a.opts[k] !== null && a.opts[k] !== '').sort();
+  return keys.length ? JSON.stringify(keys.map(k => [k, a.opts[k]])) : '';
 }
 // 全局同时最多 3 个来访会话在作答，超出排队（规格修订 5）。
 const MAX_VISITORS = 3;
@@ -90,6 +100,9 @@ function createTeammatesService({
   closeSession = null,
   // 撤销即硬停：按该会话自己的进程号立即结束进程树（同步发起，不等退出）：id => void
   stopSessionNow = null,
+  // 该会话的进程是否还在（会话管理器里还有它）：id => boolean；改分身 / 删分身 / 移除队友返回前据此等旧进程退出。
+  sessionAlive = null,
+  stopWaitMs = 4000,
   sessionTitle = () => '',
   // 会话回合状态：(sessionId) => { active, lastFinalId }；用于「队友回复触发的那一回合里不许再发问」。
   turnState = () => null,
@@ -137,6 +150,14 @@ function createTeammatesService({
     state.reception.perMate = isObj(state.reception.perMate) ? state.reception.perMate : {};
     state.records = Array.isArray(state.records) ? state.records : [];
     state.outbox = Array.isArray(state.outbox) ? state.outbox : [];
+    // 指纹加入全开档启动参数（fpVer 2）之前入队的回复：生成时配置与现配置在旧算法下一致的，换成新算法的指纹，升级本身不作废它们。只做一次。
+    if (state.fpVer !== 2) {
+      for (const it of state.outbox) {
+        const av = it && it.body && it.body.type === 'mate-reply' && it.avatarFp ? state.avatars.find(a => a && a.id === it.body.avatarId) : null;
+        if (av && it.avatarFp === avatarFp({ ...av, opts: {} }, avatarDir) && it.avatarFp !== avatarFp(av, avatarDir)) { it.avatarFp = avatarFp(av, avatarDir); state._dirty = true; }
+      }
+      state.fpVer = 2;
+    }
     state.threads = isObj(state.threads) ? state.threads : {};
     state.seen = isObj(state.seen) ? state.seen : {};
     state.counts = isObj(state.counts) ? state.counts : {};
@@ -627,7 +648,7 @@ function createTeammatesService({
       // 回送前同样检查：这份答复出自已撤销的会话、或分身指纹已不是起会话时那个，就丢弃答复，告诉对方重新提问。
       const outSid = (out && out.sessionId) || rec.sessionId;
       if ((outSid && load().revoked[outSid]) || avatarFp(load().avatars.find(a => a.id === avatar.id), avatarDir) !== fp) {
-        const why = (outSid && load().revoked[outSid] && load().revoked[outSid].why) || '对方改了分身配置（权限、目录或种类），旧会话的答复已丢弃，请重新提问';
+        const why = (outSid && load().revoked[outSid] && load().revoked[outSid].why) || '对方改了分身配置（权限、目录、种类或启动参数），旧会话的答复已丢弃，请重新提问';
         throw Object.assign(new Error(why), { code: 'REPLY_REVOKED' });
       }
       if (out && out.sessionId) { load().threads[key] = out.sessionId; rec.sessionId = out.sessionId; }
@@ -724,7 +745,7 @@ function createTeammatesService({
     const revWhy = item.fromSid && s.revoked[item.fromSid] && s.revoked[item.fromSid].why;
     const reason = !av
       ? '对方删除了这个分身，旧会话的答复已作废，请重新提问'
-      : (revWhy && !revWhy.includes('改了分身配置') ? revWhy : '对方改了分身配置（权限、目录或种类），旧会话的答复已作废，请重新提问');
+      : (revWhy && !revWhy.includes('改了分身配置') ? revWhy : '对方改了分身配置（权限、目录、种类或启动参数），旧会话的答复已作废，请重新提问');
     s.outbox.push({ oid: mc.newMid(), mid: mc.newMid(), to: item.to, body: { type: 'mate-status', ref: item.body.ref, state: 'failed', reason, mid: '' }, at: now(), exp: now() + MSG_TTL_MS, tries: 0, nextAt: 0, recordMid: '' });
     s.outbox[s.outbox.length - 1].body.mid = s.outbox[s.outbox.length - 1].mid;
     const r = s.records.find(x => x.dir === 'in' && x.mid === item.body.ref);
@@ -953,7 +974,7 @@ function createTeammatesService({
     // 指纹变了（权限档、目录、种类任一项）：在回「保存成功」之前，同步把这个分身名下所有旧来访会话记入「已撤销」，
     // 并清掉与队友的绑定，和新配置一起落盘；停进程随后异步做。写入提问、回送答复前都查这个集合，不依赖停机时序。
     const sids = new Set();
-    const why = downgraded ? '对方把分身从全开改成了只读，全开会话里这一轮已停止，请重新提问' : '对方改了分身配置（权限、目录或种类），旧会话里这一轮已停止，请重新提问';
+    const why = downgraded ? '对方把分身从全开改成了只读，全开会话里这一轮已停止，请重新提问' : '对方改了分身配置（权限、目录、种类或启动参数），旧会话里这一轮已停止，请重新提问';
     if (cur && prevFp !== avatarFp(cur, avatarDir)) {
       for (const key of Object.keys(s.threads)) if (key.endsWith(':' + cur.id)) { if (s.threads[key]) sids.add(s.threads[key]); delete s.threads[key]; delete s.threadAccess[key]; delete s.threadFp[key]; }
       for (const r of s.records) if (r.dir === 'in' && r.avatarId === cur.id && r.state === 'answering' && r.sessionId) sids.add(r.sessionId);
@@ -971,11 +992,29 @@ function createTeammatesService({
       stoppedForDowngrade.set(sid, why);
       // 撤销即硬停：回成功之前按该会话自己的进程号结束进程树（只停这个会话，不按名字）；排队里的待发项因撤销标记在写入前被拦下。
       try { stopSessionNow?.(sid); } catch (e) { logger.warn?.('[teammates] 立即停旧来访会话出错：' + (e && e.message)); }
+      noteStopped(sid);
       if (closeSession) void confirmStopped(sid);
     }
     if (sids.size) armTick();
     changed();
     return { ok: true, avatar: { ...(cur || d) } };
+  }
+  // 撤销后、返回「已保存」之前，等这些旧来访会话的进程真正退出（上限 stopWaitMs）：硬停只是发起结束进程树，
+  // 不等的话正在执行的那一步还可能跑完。到上限仍没退出就照常返回并带上 stopPending，后台的确认停止照旧兜底提示。
+  let stopBatch = null;
+  function noteStopped(sid) { if (stopBatch) stopBatch.push(sid); }
+  // 没有要停的会话时照旧同步返回（不改变调用方拿到的结果形态）；有才返回 Promise 等它们退出。
+  function withStopWait(fn) {
+    stopBatch = [];
+    let r, sids;
+    try { r = fn(); } finally { sids = stopBatch; stopBatch = null; }
+    if (!sids.length || !sessionAlive) return r;
+    const alive = () => sids.filter(sid => { try { return !!sessionAlive(sid); } catch { return false; } });
+    return (async () => {
+      for (let waited = 0; waited < stopWaitMs && alive().length; waited += 100) await new Promise(res => timers.setTimeout(res, 100));
+      const left = alive().length;
+      return left ? { ...r, stopPending: left } : r;
+    })();
   }
   // 确认旧来访会话已经停下：最多试 3 次；仍停不掉就在团队页标出「旧会话未能停止」。
   async function confirmStopped(sid) {
@@ -1019,6 +1058,7 @@ function createTeammatesService({
     for (const sid of sids) {
       stoppedForDowngrade.set(sid, why);
       try { stopSessionNow?.(sid); } catch (e) { logger.warn?.('[teammates] 删分身停旧来访会话出错：' + (e && e.message)); }
+      noteStopped(sid);
       if (closeSession) void confirmStopped(sid);
     }
     if (sids.size || s.outbox.length) armTick();
@@ -1152,6 +1192,7 @@ function createTeammatesService({
     for (const sid of sids) {
       stoppedForDowngrade.set(sid, why);
       try { stopSessionNow?.(sid); } catch (e) { logger.warn?.('[teammates] 移除队友停来访会话出错：' + (e && e.message)); }
+      noteStopped(sid);
       if (closeSession) void confirmStopped(sid);
     }
     changed();
@@ -1443,10 +1484,10 @@ function createTeammatesService({
     'invite-create': () => inviteCreate(),
     'invite-revoke': req => inviteRevoke(req),
     join: req => join(req),
-    remove: req => remove(req),
+    remove: req => withStopWait(() => remove(req)),
     alias: req => alias(req),
-    'avatar-save': req => avatarSave(req),
-    'avatar-delete': req => avatarDelete(req),
+    'avatar-save': req => withStopWait(() => avatarSave(req)),
+    'avatar-delete': req => withStopWait(() => avatarDelete(req)),
     'avatar-from-session': req => avatarFromSession(req),
     'reception-save': req => receptionSave(req),
     'mark-read': req => markRead(req),

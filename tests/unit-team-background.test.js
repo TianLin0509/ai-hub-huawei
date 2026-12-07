@@ -43,3 +43,13 @@ test('explicit pending resume and currently selected session still activate',asy
 test('session manager includes the background creation hint in live metadata',()=>{
   assert.match(fs.readFileSync(path.join(__dirname,'../core/session-manager.js'),'utf8'),/opts\.openInBackground \? \{ openInBackground: true \}/);
 });
+
+test('结构化会话（卡片模式、Codex 原生、ACP）建好时回的对外视图同样带「在后台打开」标记，界面不抢选中（用户反馈）', () => {
+  const { SessionManager } = require('../core/session-manager');
+  const view = info => SessionManager.prototype._toPublic.call({}, info);
+  for (const kind of ['codeagent', 'codex', 'qwen']) {
+    const base = { id: 'bg-' + kind, kind, title: 'x', cwd: '.', codeagentRunMode: 'serve' };
+    assert.equal(view({ ...base, openInBackground: true }).openInBackground, true, kind);
+    assert.equal(view(base).openInBackground, undefined, kind);
+  }
+});

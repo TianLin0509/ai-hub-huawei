@@ -468,3 +468,132 @@ test('准备阶段失败后端口已关：圆桌 YZ_PREPARE 报错或 pageFor �
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+test('去网页深聊：纯 8 位数字（日期、金额、编号）保持原样，只把字母前缀或标明账号的串当工号', () => {
+  const letterId = 'x' + '00' + '765432';
+  const longLetterId = 'k' + '87654321';
+  const text = [
+    '排期定在 20261207，上线窗口 20260230 前后；',        // 日期（含非法日期也不动）
+    '本季度预算 12500000 元，单价 99999999.50 元；',      // 金额
+    '工单号 #45678912、订单编号 31415926、批次 88886666；', // 编号
+    `提单人 ${letterId}，备份账号 ${longLetterId}，`,       // 字母前缀工号
+    '工号：00' + '112233，账号 3' + '0998877，user_id=4' + '4556677；', // 上下文标明的纯数字账号
+    '版本 v20261207 不是工号。',
+  ].join('\n');
+  const { text: out, hits } = sanitizeForExternalWeb(text);
+  for (const keep of ['20261207', '20260230', '12500000', '99999999.50', '#45678912', '31415926', '88886666', 'v20261207']) {
+    assert.ok(out.includes(keep), `${keep} 应保持原样`);
+  }
+  for (const gone of [letterId, longLetterId, '00112233', '30998877', '44556677']) {
+    assert.ok(!out.includes(gone), `${gone} 应被替换`);
+  }
+  assert.match(out, /工号：<STAFF_ID>/);
+  assert.match(out, /账号 <STAFF_ID>/);
+  assert.match(out, /user_id=<STAFF_ID>/);
+  assert.equal(hits.pathsOrIds, 5);
+});
+
+// 审查对照表（2026-12-07 m70）：每一行一条用例。id 用拼接写，源码里不出现成形的工号串。
+const ID8 = '00' + '512345';
+const REDACT_ROWS = [
+  ['姓名 + 空格 + 8 位工号', `请找 张三 ${ID8} 确认`],
+  ['姓名紧跟 8 位工号', `张三${ID8}`],
+  ['工号是', `工号是${ID8}`],
+  ['工号为', `工号为 ${ID8}`],
+  ['工号(…)', `工号(${ID8})`],
+  ['工号（…）全角括号', `工号（${ID8}）`],
+  ['ID: …', `ID: ${ID8}`],
+  ['id=…', `id=${ID8}`],
+  ['工号：…', `工号：${ID8}`],
+  ['W3账号 …', `W3账号 ${ID8}`],
+  ['user_id=…', `user_id=${ID8}`],
+  ['字母工号 l', `l${ID8}`],
+  ['字母工号 L', `L${ID8}`],
+  ['姓名 + 字母工号', `张三l${ID8}`],
+  ['括号里的字母工号', `(l${ID8})`],
+  ['@字母工号', `@l${ID8}`],
+  ['字母工号@邮箱', `l${ID8}@example.com`],
+  ['v + 00 开头工号', `v${ID8}`],
+  ['外包账号 lwx', 'lwx' + '1234567'],
+  ['外包账号 wx', 'wx' + '1234567'],
+  ['外包账号 swx', 'swx' + '123456'],
+  ['文件名里的工号 _log', `l${ID8}_log`],
+  ['以 00 开头的裸 8 位数字', `单子转给 ${ID8} 处理`],
+];
+for (const [name, input] of REDACT_ROWS) {
+  test(`去网页深聊对照表·替换：${name}`, () => {
+    const { text, hits } = sanitizeForExternalWeb(input);
+    assert.ok(!/512345|1234567|123456/.test(text), `${input} → ${text}`);
+    assert.match(text, /<STAFF_ID>/);
+    assert.ok(hits.pathsOrIds >= 1);
+  });
+}
+const KEEP_ROWS = [
+  ['v 开头的版本号', 'v' + '12345678'],
+  ['日期', '20261207'],
+  ['日期（带上下文）', '排期定在 20261207'],
+  ['金额', '金额 12345678'],
+  ['金额（带单位）', '预算 12500000 元'],
+  ['编号', '订单编号 31415926'],
+  ['人名后跟日期', '张三 20261207 交材料'],
+];
+for (const [name, input] of KEEP_ROWS) {
+  test(`去网页深聊对照表·不动：${name}`, () => {
+    const { text, hits } = sanitizeForExternalWeb(input);
+    assert.equal(text, input);
+    assert.equal(hits.pathsOrIds, 0);
+  });
+}
+
+// 复核对照（2026-12-08 m70 复核回执）：姓名带停用字、姓名与号码间有标点、前面有「为」，都要替换；
+// 无线讨论里的小区号、计数、提交号片段不能被改成工号。id 用拼接写。
+const ID30 = '300' + '12345';
+const REVIEW_REDACT = [
+  ['姓名本身带停用字（金晶）', `金晶 ${ID30}`, ID30],
+  ['三字姓名带停用字（李明月）', `李明月 ${ID30}`, ID30],
+  ['姓名、号码', `王五、${ID30}`, ID30],
+  ['姓名：号码', `王五：${ID30}`, ID30],
+  ['姓名:号码', `王五:${ID30}`, ID30],
+  ['姓名（号码）', `王五（${ID30}）`, ID30],
+  ['姓名(号码)', `王五(${ID30})`, ID30],
+  ['负责人为某某 号码', `负责人为李四 ${ID30}`, ID30],
+  ['姓名 + 外包账号', '张三 wx' + '1234567', '1234567'],
+  ['ID是', `ID是${'00' + '512345'}`, '512345'],
+  ['00 开头独立出现', `转给 ${'00' + '512345'}。`, '512345'],
+];
+for (const [name, input, secret] of REVIEW_REDACT) {
+  test(`去网页深聊复核·替换：${name}`, () => {
+    const { text } = sanitizeForExternalWeb(input);
+    assert.ok(!text.includes(secret), `${input} → ${text}`);
+    assert.match(text, /<STAFF_ID>/);
+  });
+}
+test('去网页深聊复核：替换时保留姓名和分隔符', () => {
+  assert.equal(sanitizeForExternalWeb(`王五（${ID30}）`).text, '王五（<STAFF_ID>）');
+  assert.equal(sanitizeForExternalWeb(`负责人为李四 ${ID30}`).text, '负责人为李四 <STAFF_ID>');
+  assert.equal(sanitizeForExternalWeb(`金晶 ${ID30}`).text, '金晶 <STAFF_ID>');
+});
+const REVIEW_KEEP = [
+  ['日期紧跟', '日期20261207'],
+  ['截至日期', '截至 20260101'],
+  ['金额', '金额 12345678'],
+  ['共计', '共计 12345678'],
+  ['合计', '合计 12345678'],
+  ['订单号', `订单号 ${ID30}`],
+  ['预算', '预算 30000000'],
+  ['小数', 'size 1.00123456'],
+  ['小区号', '小区 12345678'],
+  ['拉取计数', '拉取 12345678'],
+  ['发货计数', '发货 12345678'],
+  ['包含…条', '包含 12345678 条'],
+  ['后跟计量字', '一共 12345678 条记录'],
+  ['提交号片段', '提交 9f00123456ab 已合入'],
+  ['提交号片段（大写）', 'SHA 9F00123456AB'],
+];
+for (const [name, input] of REVIEW_KEEP) {
+  test(`去网页深聊复核·不动：${name}`, () => {
+    const { text, hits } = sanitizeForExternalWeb(input);
+    assert.equal(text, input);
+    assert.equal(hits.pathsOrIds, 0);
+  });
+}

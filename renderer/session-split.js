@@ -17,6 +17,8 @@ function createSessionSplit({ document: doc, window: win, primary, buttons, serv
   workspace.append(left, divider, right); left.append(primary); right.append(rightPanel);
   let enabled = false, focused = 'left', view = null, opening = null, intent = 0, ratio = 50;
   let previousPrimary = null;
+  // 右屏会话按新权限重启（会话先休眠、再按新档拉起）期间：右屏不当成「会话关了」清掉，显示正在重启，起来后挂回。
+  let holding = null;
   let backstage = null;
   function leaveBackstage() {
     if (!backstage) return;
@@ -59,7 +61,7 @@ function createSessionSplit({ document: doc, window: win, primary, buttons, serv
     p.append(title, detail); rightPanel.append(p);
   }
   function clearRight() {
-    intent++; opening = null;
+    intent++; opening = null; holding = null;
     view?.dispose(); view = null; empty();
   }
   function setRatio(value) {
@@ -96,7 +98,7 @@ function createSessionSplit({ document: doc, window: win, primary, buttons, serv
       // Only displayed fields invalidate options: running/idle/completed do
       // not change this menu's text and must not rebuild every option.
       const signature = JSON.stringify(rows.map(v => [v.id, label(v)]));
-      for (const [select, selected] of [[leftSelect, active], [rightSelect, opening || view?.sessionId]]) {
+      for (const [select, selected] of [[leftSelect, active], [rightSelect, opening || holding || view?.sessionId]]) {
         if (select.dataset.signature !== signature) {
           select.dataset.signature = signature; select.replaceChildren();
           const emptyOption = doc.createElement('option'); emptyOption.value = ''; emptyOption.textContent = '选择会话…'; select.append(emptyOption);
@@ -146,8 +148,11 @@ function createSessionSplit({ document: doc, window: win, primary, buttons, serv
       if (enabled && view?.sessionId === id) { focus('right'); view.focus(); return; }
       focus('left'); await s.selectPrimary(id, { ...opts, splitBypass: true }); sync(); return;
     }
-    if (id === s.primaryId()) { focus('left'); s.focusPrimary(); sync(); return; }
-    if (view?.sessionId === id) { intent++; opening = null; focus('right'); view.focus(); sync(); return; }
+    if (holding && holding !== id) holding = null;
+    // quiet：重启后挂回（release）不抢焦点，焦点原本在右屏才给右屏。
+    const takeFocus = () => !opts.quiet || focused === 'right';
+    if (id === s.primaryId()) { if (takeFocus()) { focus('left'); s.focusPrimary(); } sync(); return; }
+    if (view?.sessionId === id) { intent++; opening = null; if (holding === id) holding = null; if (takeFocus()) { focus('right'); view.focus(); } sync(); return; }
     const token = ++intent; opening = id; sync();
     try {
       const status = await s.openStatus(id);
@@ -159,9 +164,12 @@ function createSessionSplit({ document: doc, window: win, primary, buttons, serv
       const session = s.session(id);
       if (!session || session.status === 'dormant') throw new Error('会话未能恢复，请重试');
       // Native aliases must not mount a second editor under another Hub card.
-      if (id === s.primaryId() || s.sameIdentity(session, s.session(s.primaryId()))) { focus('left'); s.focusPrimary(); return; }
+      if (id === s.primaryId() || s.sameIdentity(session, s.session(s.primaryId()))) { if (takeFocus()) { focus('left'); s.focusPrimary(); } return; }
       view?.dispose(); view = null; rightPanel.replaceChildren();
-      view = s.createView(id, rightPanel); focus('right'); view.focus();
+      // 重启期间用户自己把这个会话挂回了右屏：已经挂上，不再等 release。
+      if (holding === id) holding = null;
+      view = s.createView(id, rightPanel);
+      if (takeFocus()) { focus('right'); view.focus(); }
     } catch (error) {
       if (token === intent) { if (!view) empty(error.message); s.alert(error.message); }
     } finally { if (token === intent) { opening = null; sync(); } }
@@ -204,8 +212,31 @@ function createSessionSplit({ document: doc, window: win, primary, buttons, serv
     isSecondaryFocused,
     isPrimaryFocused: () => !!backstage || !enabled || focused === 'left' || !!s.otherView() || primary.classList.contains('home-active'),
     isVisible: id => enabled && view?.sessionId === id && !right.hidden,
-    handlesCreated: id => pending.delete(id) || opening === id,
+    handlesCreated: id => pending.delete(id) || opening === id || holding === id,
+    // 右屏这个会话要原地重启（换权限档、报错卡「重启会话」）：先收起右屏的视图并写明正在重启，休眠事件不清右屏。
+    hold(id, message = '正在按新设置重启这个会话…') {
+      if (!enabled || backstage || view?.sessionId !== id) return false;
+      intent++; opening = null;
+      view.dispose(); view = null; holding = id;
+      rightPanel.replaceChildren();
+      const p = doc.createElement('div'); p.className = 'split-empty split-holding';
+      const title = doc.createElement('strong'); title.textContent = message;
+      const detail = doc.createElement('p'); detail.textContent = '会话起来后自动回到右屏，聊天记录接着用。';
+      p.append(title, detail); rightPanel.append(p);
+      sync();
+      return true;
+    },
+    // 重启结束（成功或失败）：右屏仍在等这个会话就挂回；用户这期间换了右屏或关了分屏就不动。
+    async release(id) {
+      if (holding !== id) return;
+      holding = null;
+      // 右屏已经挂着这个会话（重启期间用户自己点开了）：不清空、不重挂。
+      if (view?.sessionId === id) return;
+      rightPanel.replaceChildren(); empty();
+      if (enabled && !backstage) await route(id, 'right', { quiet: true });
+    },
     closed(id) {
+      if (holding === id) return;
       if (backstage?.sessionId === id) leaveBackstage();
       if (view?.sessionId === id) { clearRight(); focus('left'); sync(); }
       else if (enabled && id === s.primaryId() && view) {

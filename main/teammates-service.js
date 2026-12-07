@@ -50,6 +50,8 @@ function createTeammatesMain({ dataDir, crew, isEnabled = () => true, appVersion
     defaultLaunch, sessionLaunch,
     closeSession: id => (sessionDeps.closeSession ? sessionDeps.closeSession(id) : Promise.reject(new Error('停不了会话'))),
     stopSessionNow: id => sessionDeps.stopSessionNow?.(id),
+    // 进程还在＝会话管理器里还有这个活会话（结束进程树后 onExit 才把它删掉）。
+    sessionAlive: id => !!sessionDeps.getSession?.(id),
     turnState: id => ({ active: !!sessionDeps.isAgentTurnActive?.(id), lastFinalId: sessionDeps.lastFinal?.(id)?.id || null }),
     sessionTitle: id => { const s = sessionDeps.getSession?.(id) || sessionDeps.getSessionMetadata?.(id); return (s && (s.title || s.name)) || ''; },
   });

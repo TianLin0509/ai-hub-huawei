@@ -269,7 +269,8 @@
   max-width: min(560px, calc(100vw - 24px));
   max-height: min(620px, calc(100vh - 24px));
   overflow-y: auto;
-  background: var(--session-waiting);
+  /* 浮层必须不透明（#576）：冷杉的 --session-waiting 是 12% 透明的蓝，后面的输入框、卡片文字透上来压住选项。 */
+  background: var(--surface-overlay);
   border: 1px solid var(--border-mid);
   border-radius: var(--radius-sm);
   box-shadow: var(--shadow-md);
@@ -285,7 +286,9 @@
   cursor: pointer;
   color: var(--fg-strong);
 }
-.model-picker-item:hover { background: var(--session-waiting); }
+.model-picker-item:hover { background: var(--surface-hover); }
+/* 按钮形的选项（「去 设置 → 自有 API 添加模型」等）不带系统按钮的灰底和边框，和其他选项一个样子；:where 不抬优先级，各菜单自己的样式照旧生效。 */
+:where(button.model-picker-item) { width: 100%; box-sizing: border-box; border: 0; background: transparent; font: inherit; text-align: left; }
 .model-picker-item.current { background: rgba(var(--rgb-brand-soft), 0.12); }
 .model-picker-item.disabled { opacity: 0.55; cursor: default; }
 .model-picker-item.disabled:hover { background: transparent; }

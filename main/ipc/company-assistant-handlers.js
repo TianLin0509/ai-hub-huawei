@@ -72,6 +72,15 @@ function registerCompanyAssistantIpc(ipcMain, service) {
       await require('electron').shell.openExternal(url);
       return { ok: true };
     },
+    // 私聊助理断开时一键重连（#537）：助理没开时说清楚要先开哪个开关。
+    'bot-reconnect': () => {
+      const p = service.phone.settings();
+      if (!service.bot?.hasCred()) throw new Error('还没绑定 WeLink 私聊助理，先点「绑定到 WeLink」');
+      if (!service.phone.viaBot(p) || !p.enabled) throw new Error('私聊助理没开启，先点「改用私聊助理」');
+      if (!service.started || service.paused) throw new Error('助理还没开启，先打开助理再重连');
+      service.bot.reconnectByUser();
+      return { ok: true };
+    },
     'bot-forget': async () => { service.bot.forget(); await service.setPhone({ enabled: false, transport: 'group' }); return { ok: true }; },
     'phone-settings': request => service.setPhone(request || {}),
     'phone-test': async () => ({ ok: await service.phone.send('测试消息：Hub 能往这个群发消息。在这里直接跟我说话就行。', 'test') }),

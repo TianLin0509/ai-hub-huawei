@@ -862,7 +862,7 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     if (!st.enabled) return '<span class="ca-chip">没开启</span>';
     // 私聊助理离线超过 2 分钟、配过专用群：临时改用专用群收（core/company-assistant/phone.js channel）。
     if (p.channel === 'group-fallback') return `<span class="ca-chip warn">私聊助理离线</span><span class="ca-note">已临时改用专用群，每 60 秒查一次；私聊助理恢复后自动切回${bot.lastError ? `（${esc(bot.lastError)}）` : ''}</span>`;
-    if (bot.phase !== 'ready') return bot.lastError ? `<span class="ca-chip warn">出错</span><span class="ca-note">${esc(bot.lastError)}</span>` : '<span class="ca-chip run">正在连接 WeLink…</span>';
+    if (bot.phase !== 'ready') return bot.lastError ? `<span class="ca-chip warn">出错</span><span class="ca-note">${esc(bot.lastError)}</span><button type="button" class="ca-btn small" data-x="bot-reconnect">立即重连</button>` : '<span class="ca-chip run">正在连接 WeLink…</span>';
     if (p.lastError) return `<span class="ca-chip warn">出错</span><span class="ca-note">${esc(p.lastError)}</span>`;
     return `<span class="ca-chip ok">已接通</span><span class="ca-note">${bot.talked ? `手机 WeLink 私聊「${esc(bot.name || '助手')}」就是和助理说话${p.pending ? ` · 正在答 ${p.pending} 条` : ''}` : `去 WeLink 找到「${esc(bot.name || '助手')}」，私聊它一句就接通，之后的提醒也发到那里`}</span>`;
   }
@@ -955,6 +955,14 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
       const slot = tabBody.querySelector('[data-slot="phone-check"]');
       try { const r = await call('phone-check-group', { groupId: g.groupId }); slot.innerHTML = `<span class="ca-chip${r.ok ? ' ok' : ' warn'}">${r.ok ? '成员没问题' : '有其他人'}</span><span class="ca-note">${esc(r.note)}</span>`; }
       catch (error) { slot.innerHTML = `<span class="ca-note bad">没查到：${esc(error.message)}</span>`; } finally { e.target.disabled = false; }
+    };
+    // 接通状态行里的「立即重连」（#537）：点下立刻变「正在重连…」，结果由每几秒的状态刷新换成「已接通」或新的出错原因。
+    tabBody.querySelector('[data-slot="phone-live"]').onclick = async e => {
+      const btn = e.target.closest('[data-x="bot-reconnect"]');
+      if (!btn) return;
+      btn.disabled = true; btn.textContent = '正在重连…';
+      try { await call('bot-reconnect'); showMessage?.('正在重连 WeLink 私聊助理…'); }
+      catch (error) { btn.disabled = false; btn.textContent = '重试'; showMessage?.('没重连上：' + error.message); }
     };
     tabBody.querySelector('[data-slot="phone-bot"]').onclick = async e => {
       const btn = e.target.closest('[data-x]'), x = btn?.dataset.x;

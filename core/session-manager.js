@@ -5884,6 +5884,9 @@ ${treeKill}
       userContextWarning: info.userContextWarning || null,
       ...(info.researchSessionId ? { researchSessionId: info.researchSessionId } : {}),
       ...(info.hiddenFromSidebar ? { hiddenFromSidebar: true } : {}),
+      // 后台建的会话不抢侧栏选中（用户反馈）：卡片模式、Codex 原生、ACP 这类结构化会话建好时回的是这份对外视图，
+      // 漏了这个标记，界面就把选中切到新会话上；终端会话回的是原始信息，一直带着。
+      ...(info.openInBackground ? { openInBackground: true } : {}),
       completionNotificationEnabled: info.completionNotificationEnabled === true,
       ...(info.channelPrimary === 'structured' ? { channelPrimary: 'structured', channel: info.channel || 'structured', channelFence: info.channelFence || null,
         channelManual: info.channelManual === true, channelEpoch: Number.isSafeInteger(info.channelEpoch) ? info.channelEpoch : 0,

@@ -48,7 +48,7 @@ if (configDir && !isProbe) {
   }
 }
 if (log) fs.appendFileSync(log, JSON.stringify({ at: Date.now(), cwd, args, configDir: configDir || null,
-  hubSession: process.env.CLAUDE_HUB_SESSION_ID || null, sessionId, resumed: !!resumeId, probe: isProbe }) + '\n');
+  hubSession: process.env.CLAUDE_HUB_SESSION_ID || null, sessionId, resumed: !!resumeId, probe: isProbe, pid: process.pid }) + '\n');
 
 function fireHook(event, name, extra = {}) {
   let settings = null;

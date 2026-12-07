@@ -6005,6 +6005,7 @@ const _restartKeepOpen = new Set();
 async function restartSessionInPlace(sessionId) {
   const keepOpen = activeSessionId === sessionId && !activeMeetingId;
   if (keepOpen) _restartKeepOpen.add(sessionId);
+  const held = !keepOpen && !!sessionSplit?.hold(sessionId, '正在重启这个会话…');
   let result;
   try {
     result = await ipcRenderer.invoke('restart-session', sessionId);
@@ -6014,6 +6015,7 @@ async function restartSessionInPlace(sessionId) {
     throw error;
   } finally {
     _restartKeepOpen.delete(sessionId);
+    if (held) await sessionSplit.release(sessionId);
   }
   if (result && result.ok === false) restartInPlaceFailed(sessionId, result.message || '会话重启失败');
   return result;
@@ -6035,10 +6037,14 @@ async function newSessionWithPermission(sessionId, mode) {
 async function switchSessionPermission(sessionId, request) {
   const keepOpen = activeSessionId === sessionId && !activeMeetingId;
   if (keepOpen) _restartKeepOpen.add(sessionId);
+  // 分屏右屏的会话：按新档重启时右屏原地保持（显示正在重启，起来后挂回），不当成会话关了清空右屏。
+  const current = sessions.get(sessionId);
+  const restarts = !!current && require('../core/session-permission-switch').routeFor(current).route === 'restart';
+  const held = !keepOpen && restarts && !!sessionSplit?.hold(sessionId, '正在按新权限重启这个会话…');
   let result;
   try { result = await ipcRenderer.invoke('session:set-permission-mode', request); }
   catch (error) { result = { ok: false, message: error?.message || String(error) }; }
-  finally { _restartKeepOpen.delete(sessionId); }
+  finally { _restartKeepOpen.delete(sessionId); if (held) await sessionSplit.release(sessionId); }
   if (result && result.ok === false) restartInPlaceFailed(sessionId, result.message || '权限没有切换');
   window.__hubLastPermissionSwitch = { sessionId, at: Date.now(), ...result };
   return result;

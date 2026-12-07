@@ -281,10 +281,22 @@ class WelinkBot {
     if (!this.ws && !this.retry && !this.manual) { this.reconnectNow('watchdog-lost'); return 'lost'; }
     return null;
   }
+  // 用户在助理页点「立即重连」：清掉上次的错误与「凭据坏了」标记，没在跑就启动，在跑就立刻重连。
+  reconnectByUser() {
+    if (!this.hasCred()) return false;
+    this.credBroken = false; this.save({ lastError: '' });
+    if (this.stopped) this.start(); else this.reconnectNow('user');
+    this.a.changed();
+    return true;
+  }
   forget() { this.close(); try { fs.unlinkSync(this.credFile()); } catch { /* 没有 */ } this.a.write('welink-bot.json', {}); this.reg = null; this.a.changed(); }
+  // 系统加密此刻能不能用。Windows 上 Electron 的 safeStorage 要等 app ready 之后才可用，而 Hub 启动时助理服务在 ready 之前就 start（#537）。
+  cryptoReady() { try { return !!this.safe(); } catch { return false; } }
   connect() {
+    // 加密还没就绪是暂时的（Hub 刚启动）：不当成凭据坏了，按退避稍后再连；以前这里直接判「凭据读不出来」且看门狗不再重试，每次重启都断（#537）。
+    if (this.hasCred() && !this.cryptoReady()) { this.log('crypto-not-ready'); this.later(); return; }
     const c = this.cred();
-    if (!c) { this.credBroken = true; this.save({ lastError: '助手凭据读不出来，请重新创建助手' }); this.log('cred-unreadable'); return; }
+    if (!c) { this.credBroken = true; this.save({ lastError: '助手凭据读不出来，先点「立即重连」，仍不行再点「解除绑定并重新绑定」' }); this.log('cred-unreadable'); return; }
     this.credBroken = false;
     let ws;
     try {
