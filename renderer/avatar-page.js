@@ -261,7 +261,9 @@ ${data?.reason || ''}`);
     page.innerHTML = '<div class="avx-root"></div>'; root = page.firstChild; document.body.append(page);
     page.addEventListener('click', event => { const b = event.target.closest('[data-av]'); if (b && !b.disabled) void act(b, event).catch(e => { error = e.message; render(); }); });
     page.addEventListener('input', onInput);
-    page.addEventListener('compositionend', event => { if (event.target?.dataset?.pickQ) onPickQuery(event.target); });
+    page.addEventListener('compositionend', event => {
+      if (event.target?.dataset?.pickQ) onPickQuery(event.target);
+    });
     // 「自己问一句」回车直接试答（输入法选词时的回车不算）。
     page.addEventListener('keydown', event => { const t = event.target; if (event.key === 'Enter' && !event.isComposing && t?.dataset && 'tryAsk' in t.dataset) { event.preventDefault(); void tryAct('try-ask', t).catch(e => { error = e.message; render(); }); } });
     // 「原始报错」展开后，后台刷新重画时保持展开。
@@ -332,8 +334,10 @@ ${data?.reason || ''}`);
     const loading = !data?.available;
     const slot = (show, html) => show ? html : loading ? html.replace('<button ', '<button disabled aria-hidden="true" tabindex="-1" data-slot-hold="1" ') : '';
     const pause = loading || hasAvatars;
+    let gdHeadBtn = '';
     return `<div class="avx-hact">
       <button class="avx-btn${selfView ? ' p' : ''}" data-av="self-open" title="把你本人的说话和习性蒸馏成本机画像，可应用到助理、分身、桌宠、社区、PPT">蒸馏自己</button>
+      ${gdHeadBtn}
       <button class="avx-btn" data-av="feedback">反馈意见</button>
       ${slot(ready, '<button class="avx-btn p" data-av="new">新建分身</button>')}
       ${pause ? `<span class="avx-hsep${hasAvatars ? '' : ' hold'}" aria-hidden="true"></span>` : ''}
@@ -424,8 +428,10 @@ ${data?.reason || ''}`);
   const tplCard = ([k, n, d, m]) => `<button class="avx-tpl" data-av="tpl" data-t="${k}"><b>${n}</b><span>${d}</span><small>${m}</small></button>`;
   function list() {
     const total = data.items.length + extList().length;
-    return `<aside class="avx-list" aria-label="分身列表"><button class="avx-row ${!selfView && sel === 'all' ? 'on' : ''}" data-av="sel" data-id="all"><div class="n"><span>全部待确认</span>${total ? `<b>${total}</b>` : ''}</div><small>所有分身交给你的事</small></button><button class="avx-row ${selfView ? 'on' : ''}" data-av="self-open"><div class="n"><span>我的画像</span></div><small>蒸馏自己：说话、习性、应用到</small></button><hr>
-      <div class="avx-rows" data-sc="av">${data.avatars.map(a => `<button class="avx-row ${!selfView && sel === a.id ? 'on' : ''}" data-av="sel" data-id="${esc(a.id)}"><div class="n"><i class="avx-dot ${dotOf(a)}" title="${esc(a.state.text)}"></i><span>${esc(a.name)}</span>${a.pending ? `<b>${a.pending}</b>` : ''}</div><small>${esc(scopeText(a))}</small><small>${esc(modeText(a))} · 今日处理 ${a.stats.model} 条</small></button>`).join('')}</div>
+    let gdListBtn = '';
+    let anyDistillView = selfView;
+    return `<aside class="avx-list" aria-label="分身列表"><button class="avx-row ${!anyDistillView && sel === 'all' ? 'on' : ''}" data-av="sel" data-id="all"><div class="n"><span>全部待确认</span>${total ? `<b>${total}</b>` : ''}</div><small>所有分身交给你的事</small></button><button class="avx-row ${selfView ? 'on' : ''}" data-av="self-open"><div class="n"><span>我的画像</span></div><small>蒸馏自己：说话、习性、应用到</small></button>${gdListBtn}<hr>
+      <div class="avx-rows" data-sc="av">${data.avatars.map(a => `<button class="avx-row ${!anyDistillView && sel === a.id ? 'on' : ''}" data-av="sel" data-id="${esc(a.id)}"><div class="n"><i class="avx-dot ${dotOf(a)}" title="${esc(a.state.text)}"></i><span>${esc(a.name)}</span>${a.pending ? `<b>${a.pending}</b>` : ''}</div><small>${esc(scopeText(a))}</small><small>${esc(modeText(a))} · 今日处理 ${a.stats.model} 条</small></button>`).join('')}</div>
       <p class="avx-foot">每个分身是一个独立会话，在会话栏「助理」页签里也能看到。</p></aside>`;
   }
   const dotOf = a => ({ on: 'g', waiting: 'w', error: 'r', paused: 'r' }[a.state.code] || '');
@@ -1038,12 +1044,20 @@ ${data?.reason || ''}`);
     const op = b.dataset.av, a = b.dataset.a, i = b.dataset.i, payload = { avatarId: a, itemId: i };
     if (op === 'provider-settings') { close(); window.dispatchEvent(new CustomEvent('hub-pet:open-assistant', { detail: { settingsTab: 'model' } })); return; }
     if (op === 'repair-provider') { await repairProvider(b.dataset.account, b); return; }
-    if (op === 'self-open') { selfView = true; wiz = null; render(); void portrait.load(); return; }
+    if (op === 'self-open') {
+      selfView = true; wiz = null; render(); void portrait.load(); return;
+    }
     if (op === 'self-back') { selfView = false; render(); return; }
     if (op.startsWith('sd-')) { await portrait.act(op, b.dataset); return; }
-    if (op === 'sel') { selfView = false; sel = b.dataset.id; tab = 'inbox'; logPage = 0; logPick = -1; scopePage = 0; render(); return; }
-    if (op === 'tab') { selfView = false; tab = b.dataset.k; logPage = 0; logPick = -1; scopePage = 0; autoPage = 0; if (['scope', 'ctx', 'auto'].includes(tab)) void loadTargets(); if (tab === 'try' && cur()) void loadTryout(sel); if (tab === 'learn' && cur()) void loadLearned(sel, true); render(); return; }
-    if (op === 'try-go') { selfView = false; sel = b.dataset.id; tab = 'try'; logPage = 0; logPick = -1; scopePage = 0; void loadTryout(sel); render(); return; }
+    if (op === 'sel') {
+      selfView = false; sel = b.dataset.id; tab = 'inbox'; logPage = 0; logPick = -1; scopePage = 0; render(); return;
+    }
+    if (op === 'tab') {
+      selfView = false; tab = b.dataset.k; logPage = 0; logPick = -1; scopePage = 0; autoPage = 0; if (['scope', 'ctx', 'auto'].includes(tab)) void loadTargets(); if (tab === 'try' && cur()) void loadTryout(sel); if (tab === 'learn' && cur()) void loadLearned(sel, true); render(); return;
+    }
+    if (op === 'try-go') {
+      selfView = false; sel = b.dataset.id; tab = 'try'; logPage = 0; logPick = -1; scopePage = 0; void loadTryout(sel); render(); return;
+    }
     if (op.startsWith('try-')) { await tryAct(op, b); return; }
     if (op === 'item') { itemSel[b.dataset.k] = b.dataset.id; render(); return; }
     if (op.startsWith('fix-') || op.startsWith('retarget-') || op === 'not-me' || op.startsWith('learn-')) { await fixAct(op, b); return; }
@@ -1284,7 +1298,10 @@ ${data?.reason || ''}`);
   ipcRenderer.on?.('company-assistant:changed', onAssistantChanged);
   // 同页「⚙ Agent」或设置里改了功能 Agent（含分身用部门 key、手填模型）：后端卡跟着刷新（审查 P2）。
   ipcRenderer.on?.('feature-agents:changed', onChanged);
-  return { open, close, isOpen, destroy() { close(); portrait.destroy(); window.removeEventListener('resize', place); ipcRenderer.removeListener?.('avatar:changed', onChanged); ipcRenderer.removeListener?.('company-assistant:changed', onAssistantChanged); ipcRenderer.removeListener?.('feature-agents:changed', onChanged); page?.remove(); page = null; } };
+  return { open, close, isOpen, destroy() {
+    close(); portrait.destroy();
+    window.removeEventListener('resize', place); ipcRenderer.removeListener?.('avatar:changed', onChanged); ipcRenderer.removeListener?.('company-assistant:changed', onAssistantChanged); ipcRenderer.removeListener?.('feature-agents:changed', onChanged); page?.remove(); page = null;
+  } };
 }
 
 // 点回 CodeAgent 账号卡时「功能使用的 Agent → 分身」要存成什么（R49-2 窄复审 P2-1）：网关行此刻选中（手动选的或自动默认）
