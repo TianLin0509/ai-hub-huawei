@@ -1,0 +1,106 @@
+/* 待发送细条（2026-12-07）。
+   排队的消息不用拍板，不再画成审批用的大浮卡：只有待发送时，外层浮层不画卡片，每条一行贴在输入框上沿；
+   和审批、提问这类要拍板的卡片同时出现时，细条留在卡片里。结构见 renderer/codex-native-controls.js renderQueued。 */
+
+/* ① 只有待发送：不画卡片（无边框阴影），底色和输入区一致，挡住后面的终端画面；
+   左右内边距沿用输入区自己的，细条和输入框内框对齐。 */
+:root .floating-input-bar > .codex-native-controls.is-queue-only {
+  left: 0; right: 0; bottom: 100%;
+  display: flex; flex-direction: column; gap: 4px;
+  max-height: min(40vh, 300px); overflow-x: hidden; overflow-y: auto;
+  padding-top: 4px; padding-bottom: 4px; padding-left: inherit; padding-right: inherit;
+  background: inherit; border: 0; border-radius: 0; box-shadow: none;
+}
+/* 群聊成员分栏里浮层本来就在文档流里：去掉卡片外观，也清掉从浮层继承的上移偏移；窄栏不放暂停原因（原因在状态的悬停提示里）。 */
+:root .gms-member-view > .codex-native-controls.is-queue-only {
+  bottom: auto; left: auto; right: auto;
+  display: flex; flex-direction: column; gap: 4px;
+  padding: 4px 0; background: transparent; border: 0; border-radius: 0; box-shadow: none;
+}
+:root .gms-member-view .acp-queued-reason { display: none; }
+:root .floating-input-bar > .codex-native-controls.is-queue-only[hidden],
+:root .gms-member-view > .codex-native-controls.is-queue-only[hidden] { display: none; }
+
+/* ② 每条一行：状态 · 谁发的 + 第一句话 · 操作 */
+:root .codex-native-controls .acp-queued-prompt {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; column-gap: 10px;
+  flex: none; box-sizing: border-box; min-height: 34px; padding: 4px 6px 4px 12px;
+  background: var(--surface-card, #fff); color: var(--fg-default, #303b4b);
+  border: 1px solid var(--border-subtle, #e5e9ee); border-radius: var(--radius-md, 8px);
+  box-shadow: 0 1px 2px rgba(var(--rgb-shadow, 20, 20, 20), .06);
+  font: 12px/1.5 var(--font-sans);
+}
+/* 和要拍板的卡片同框时：细条排在卡片最上面，和下面的内容隔开一点，去掉阴影。 */
+:root .codex-native-controls:not(.is-queue-only) .acp-queued-prompt { margin: 0 0 8px; box-shadow: none; }
+:root .codex-native-controls .acp-queued-prompt.is-busy { opacity: .7; }
+
+/* 状态：待发送 = 品牌色小圆点轻轻呼吸；已暂停 = 琥珀色双竖线。 */
+:root .codex-native-controls .acp-queued-tag {
+  display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
+  color: var(--brand-text, #3065bd); font-weight: 500;
+}
+:root .codex-native-controls .acp-queued-tag::before {
+  content: ''; flex: none; width: 6px; height: 6px; border-radius: 50%; background: currentColor;
+  animation: acp-queued-wait 1.6s ease-in-out infinite;
+}
+:root .codex-native-controls .acp-queued-prompt.is-held .acp-queued-tag { color: var(--status-warning, #8a5a00); }
+:root .codex-native-controls .acp-queued-prompt.is-held .acp-queued-tag::before {
+  width: 2px; height: 8px; border-radius: 0; background: transparent;
+  border-left: 2px solid currentColor; border-right: 2px solid currentColor; animation: none;
+}
+@keyframes acp-queued-wait { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { :root .codex-native-controls .acp-queued-tag::before { animation: none; } }
+
+/* 正文：谁发的（加粗）+ 第一句话，一行放不下就省略；整行可点开看全文。 */
+:root .codex-native-controls .acp-queued-prompt .acp-queued-main {
+  display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; min-height: 0;
+  margin: 0; padding: 2px 0; border: 0; border-radius: 0; background: transparent;
+  color: inherit; font: inherit; text-align: left; cursor: pointer;
+}
+:root .codex-native-controls .acp-queued-prompt .acp-queued-main:hover { background: transparent; }
+:root .codex-native-controls .acp-queued-prompt .acp-queued-main:hover .acp-queued-preview { color: var(--fg-strong, #222a36); }
+:root .codex-native-controls .acp-queued-from {
+  flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--fg-strong, #222a36); font-weight: 600;
+}
+:root .codex-native-controls .acp-queued-preview {
+  display: block; flex: 0 1 auto; min-width: 0; margin: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-default, #303b4b);
+}
+:root .codex-native-controls .acp-queued-chevron {
+  flex: none; width: 5px; height: 5px; margin: 0 4px 3px 2px;
+  border-right: 1.5px solid var(--fg-faint, #8a8a8a); border-bottom: 1.5px solid var(--fg-faint, #8a8a8a);
+  transform: rotate(45deg); transition: transform .15s ease;
+}
+:root .codex-native-controls .acp-queued-prompt.is-open .acp-queued-chevron { transform: rotate(-135deg); margin-bottom: -3px; }
+
+/* 右侧：暂停原因（灰字）、确认发送、×。 */
+:root .codex-native-controls .acp-queued-actions { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
+:root .codex-native-controls .acp-queued-reason {
+  max-width: 260px; margin-right: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-muted, #637084);
+}
+:root .codex-native-controls .acp-queued-prompt .acp-queued-resume {
+  height: 24px; min-height: 0; margin: 0; padding: 0 10px; border-radius: 6px;
+  border: 1px solid var(--cta-border, var(--brand, #3065bd)); background: var(--cta-bg, var(--brand, #3065bd)); color: var(--cta-fg, #fff);
+  font: 500 12px/22px var(--font-sans); cursor: pointer;
+}
+:root .codex-native-controls .acp-queued-prompt .acp-queued-resume:hover { background: var(--cta-bg-hover, var(--brand-hover, #25549f)); }
+:root .codex-native-controls .acp-queued-prompt .acp-queued-x {
+  width: 24px; height: 24px; min-height: 0; margin: 0; padding: 0; border: 0; border-radius: 6px;
+  background: transparent; color: var(--fg-faint, #8a8a8a); font: 16px/24px var(--font-sans); cursor: pointer;
+}
+:root .codex-native-controls .acp-queued-prompt .acp-queued-x:hover { background: var(--surface-hover, #edf1f6); color: var(--fg-strong, #222a36); }
+:root .codex-native-controls .acp-queued-prompt .acp-queued-actions button:disabled { opacity: .5; cursor: default; }
+
+/* 点开后的全文：在这一行下面展开，长了内部滚动。 */
+:root .codex-native-controls .acp-queued-full {
+  grid-column: 1 / -1; max-height: 180px; overflow: auto; margin: 4px 0;
+  padding: 8px 10px; border-radius: 6px; background: var(--surface-sunken, #f1f4f7); color: var(--fg-default, #303b4b);
+}
+:root .codex-native-controls .acp-queued-full[hidden] { display: none; }
+:root .codex-native-controls .acp-queued-full pre {
+  max-height: none; margin: 0; overflow: visible; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.65 var(--font-sans);
+}
+:root .codex-native-controls .acp-queued-note { margin: 0 0 4px; color: var(--fg-faint, #8a8a8a); font-size: 11px; }
+:root .codex-native-controls .acp-queued-error { grid-column: 1 / -1; margin: 2px 0; color: var(--status-danger, #b3261e); font-size: 12px; }
+:root .codex-native-controls .acp-queued-error:empty { display: none; }

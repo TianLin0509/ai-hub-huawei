@@ -2,11 +2,15 @@
 const { randomUUID, createHash } = require('node:crypto');
 const fingerprint = (text, attachments) => createHash('sha256').update(JSON.stringify([text,attachments || []])).digest('hex');
 
+function visibleQueuedText(text) {
+  try { return require('./synthetic-user-filter').splitHubEnvelopes(text).text; } catch { return String(text || ''); }
+}
 // These are unsent user intents, never a replay of an uncertain native RPC.
 class AcpPromptQueue {
   constructor(session) { this.session=session;this.records=[];this.launching=null; }
   restore(records = []) { this.records=records.map(r=>({...r,status:'held',reason:'会话已恢复，请确认后发送'}));this.publish(); }
-  snapshot() { return this.records.map(({id,text,status,reason})=>({id,preview:text.slice(0,320),length:text.length,status,reason})); }
+  // 预览只给界面看：剥掉 Hub 自己附带的规则 / 记忆索引块（core/hub-memory-service.js），只留用户原话（与点停止退回输入框同一口径）。
+  snapshot() { return this.records.map(({id,text,status,reason})=>({id,preview:visibleQueuedText(text).slice(0,1200),length:text.length,status,reason})); }
   publish() {
     const s=this.session;
     s.runtime={...s.runtime,queued:this.snapshot(),revision:s.runtime.revision+1};

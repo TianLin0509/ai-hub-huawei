@@ -2,6 +2,7 @@
 
 const { BACKEND } = require('../core/codex-native-runtime.js');
 const { isNativeNoticeDismissed, dismissNativeNotice } = require('./native-notice-dismissal');
+const { queuedPromptSummary, splitPeerMessage } = require('./queued-prompt-summary');
 
 // Each form is bound to one server request and transport epoch. A state repaint
 // never replaces typed answers, and a second click cannot reply twice.
@@ -241,6 +242,82 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
     form.append(controls,error);
     return form;
   }
+  // 待发送消息（2026-12-07）：排队的话不用拍板，不再画成审批用的大浮卡。
+  // 每条一行贴在输入框上沿：状态 + 谁发的 + 第一句话；点这一行看全文；× 撤回（Lite 下自己打的话回到输入框）或移除；
+  // 只有「已暂停」（重启恢复、上一条出错）才出现「确认发送」。写给 AI 的会话互发说明不显示。
+  const toggleClass = (el, name, on) => {
+    const names = String(el.className || '').split(/\s+/).filter(n => n && n !== name);
+    if (on) names.push(name);
+    el.className = names.join(' ');
+  };
+  function renderQueued(entry, runtime, { queueOrder, order }) {
+    const held=entry.status==='held';
+    const info=queuedPromptSummary(entry.preview || '');
+    // 撤回放回输入框只给 Lite 会话里自己打的话（其他会话照旧移除）。
+    const withdraw=queueOrder && info.kind==='own' && typeof restoreDraft==='function';
+    const row=node('div',null,'acp-queued-prompt'+(held?' is-held':''));
+    row.dataset.submissionId=entry.id;row.dataset.kind=info.kind;
+    const stateText=held?'已暂停':queueOrder?`排队中 · 第 ${order} 条`:'待发送';
+    const tag=node('span',null,'acp-queued-tag'),tagText=node('span',stateText);tag.append(tagText);
+    tag.title=held?`已暂停：${entry.reason || '等你确认后发送'}`:'AI 正在回答上一条，这一轮结束后自动发出';
+    const main=node('button',null,'acp-queued-main');main.type='button';main.title='点开看全文';main.setAttribute('aria-expanded','false');
+    // 发送方和正文是用户原话，英文模式不翻；为空时的占位是界面文字，照常翻。
+    const from=node('span',info.from || (info.kind==='peer' ? '未命名会话' : ''),'acp-queued-from');
+    if(info.from)from.dataset.i18nSkip='';
+    if(info.from || info.kind==='peer')main.append(from);
+    const preview=node('span',info.summary || '（空消息）','acp-queued-preview');
+    if(info.summary)preview.dataset.i18nSkip='';
+    main.append(preview,node('span',null,'acp-queued-chevron'));
+    const actions=node('span',null,'acp-queued-actions');
+    if(held && entry.reason && entry.reason!==entry.preview)actions.append(node('span',`原因：${entry.reason}`,'acp-queued-reason'));
+    const full=node('div',null,'acp-queued-full');full.hidden=true;
+    const error=node('div','','codex-native-error acp-queued-error');
+    let loaded=false;
+    main.addEventListener('click',async()=>{
+      const open=full.hidden;
+      full.hidden=!open;toggleClass(row,'is-open',open);main.setAttribute('aria-expanded',String(open));
+      error.textContent='';
+      if(!open || loaded)return;
+      loaded=true;full.textContent='正在读取全文…';
+      try{
+        const text=String((await invoke('acp:queue',{sessionId,id:entry.id,epoch:runtime.epoch,action:'read'}))?.text ?? '');
+        const peer=splitPeerMessage(text);
+        full.textContent='';
+        if(peer)full.append(node('p','已省略开头写给 AI 的回复说明','acp-queued-note'));
+        const body=node('pre',peer?peer.body:text);body.dataset.i18nSkip='';full.append(body);
+      }catch(err){loaded=false;full.textContent='';full.hidden=true;toggleClass(row,'is-open',false);main.setAttribute('aria-expanded','false');error.textContent=`读取全文失败：${err.message}`;}
+    });
+    // 绝不「没有响应」：点下去这一行立刻写明在做什么，失败恢复原样并给出原因。
+    const run=async (busyText,work,button)=>{
+      const buttons=[...row.querySelectorAll('button')].filter(b=>b!==main),wasDisabled=buttons.map(b=>b.disabled),label=button?.textContent;
+      buttons.forEach(b=>{b.disabled=true;});error.textContent='';toggleClass(row,'is-busy',true);tagText.textContent=busyText;
+      if(button)button.textContent=busyText;
+      try{await work();}
+      catch(err){error.textContent=err.message;toggleClass(row,'is-busy',false);tagText.textContent=stateText;if(button)button.textContent=label;buttons.forEach((b,i)=>{b.disabled=wasDisabled[i];});}
+    };
+    const queueAction=action=>invoke('acp:queue',{sessionId,id:entry.id,epoch:runtime.epoch,action});
+    if(held) {
+      const resume=node('button','确认发送','acp-queued-resume');resume.type='button';resume.dataset.queueAction='resume';
+      resume.disabled=runtime.connection!=='connected' || runtime.submission?.status==='unknown';
+      resume.addEventListener('click',()=>run('发送中…',()=>queueAction('resume'),resume));
+      actions.append(resume);
+    }
+    const remove=node('button','×','acp-queued-x');remove.type='button';remove.dataset.queueAction='remove';
+    remove.title=withdraw?'撤回到输入框（不发送）':'移除，这条不再发送';remove.setAttribute('aria-label',remove.title);
+    remove.addEventListener('click',()=>run(withdraw?'正在撤回…':'移除中…',async()=>{
+      if(!withdraw)return queueAction('remove');
+      // 先取全文再移出队列，成功后放回输入框；任何一步失败都不丢原文。
+      const result=await invoke('acp:queue',{sessionId,id:entry.id,epoch:runtime.epoch,action:'read',withAttachments:true});
+      await queueAction('remove');
+      // 文字里没带上的图片路径补在后面（加引号，发送时按图片附件识别），图片随原文一起回到输入框。
+      const body=String(result?.text || entry.preview || '');
+      const extra=(result?.attachmentPaths || []).filter(file=>!body.includes(file)).map(file=>`"${file}"`);
+      restoreDraft([body,...extra].filter(Boolean).join('\n'));
+    }));
+    actions.append(remove);
+    row.append(tag,main,actions,full,error);
+    return row;
+  }
   function update(session) {
     if (!session || ![BACKEND,'acp'].includes(session.runtimeBackend)) {
       element.hidden = true;
@@ -313,45 +390,7 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
       const order=entry.status==='queued' ? ++queueIndex : 0;
       const key=JSON.stringify([runtime.epoch,entry.id,entry.status,entry.reason,runtime.connection,runtime.submission?.status,queueOrder?order:0]);
       queueKeys.add(key);
-      if(!queueForms.has(key)) {
-        const box=node('div',null,'codex-native-request acp-queued-prompt');box.dataset.submissionId=entry.id;
-        const error=node('div','','codex-native-error');
-        const title=entry.status==='held'?'消息已保留，尚未发送':queueOrder?`排队中 · 第 ${order} 条`:'已排队 · 当前轮结束后发送';
-        const preview=node('p',queueOrder && entry.status==='queued' ? entry.preview : entry.reason || entry.preview,'acp-queued-preview');
-        if(queueOrder && entry.status==='queued')preview.dataset.i18nSkip='';
-        box.append(node('strong',title),preview);
-        const details=node('details'),summary=node('summary','查看待发送全文'),full=node('pre');details.append(summary,full);box.append(details);
-        details.addEventListener('toggle',async()=>{
-          if(!details.open || full.textContent)return;
-          try{const result=await invoke('acp:queue',{sessionId,id:entry.id,epoch:runtime.epoch,action:'read'});full.textContent=result.text;}
-          catch(err){error.textContent=err.message;}
-        });
-        const run=async action=>{
-          const buttons=[...box.querySelectorAll('button')];buttons.forEach(b=>b.disabled=true);
-          try{await invoke('acp:queue',{sessionId,id:entry.id,epoch:runtime.epoch,action});}
-          catch(err){error.textContent=err.message;buttons.forEach(b=>b.disabled=false);}
-        };
-        if(entry.status==='held') {
-          const resume=node('button','确认发送');resume.type='button';resume.dataset.queueAction='resume';
-          resume.disabled=runtime.connection!=='connected' || runtime.submission?.status==='unknown';
-          resume.addEventListener('click',()=>run('resume'));box.append(resume);
-        }
-        const remove=node('button',queueOrder && restoreDraft?'撤回':'移除');remove.type='button';remove.dataset.queueAction='remove';
-        remove.addEventListener('click',async()=>{
-          if(!(queueOrder && restoreDraft))return run('remove');
-          // 先取全文再移出队列，成功后放回输入框；任何一步失败都不丢原文，按钮恢复可点。
-          const buttons=[...box.querySelectorAll('button')];buttons.forEach(b=>{b.disabled=true;});remove.textContent='正在撤回…';
-          try{
-            const full=await invoke('acp:queue',{sessionId,id:entry.id,epoch:runtime.epoch,action:'read'});
-            await invoke('acp:queue',{sessionId,id:entry.id,epoch:runtime.epoch,action:'remove'});
-            // 文字里没带上的图片路径补在后面（加引号，发送时按图片附件识别），图片随原文一起回到输入框。
-            const body=full?.text || entry.preview || '';
-            const extra=(full?.attachmentPaths || []).filter(file=>!body.includes(file)).map(file=>`"${file}"`);
-            restoreDraft(extra.length ? body + '\n' + extra.join('\n') : body);
-          }catch(err){error.textContent=err.message;buttons.forEach(b=>{b.disabled=false;});remove.textContent='撤回';}
-        });
-        box.append(remove,error);queueForms.set(key,box);
-      }
+      if(!queueForms.has(key))queueForms.set(key,renderQueued(entry,runtime,{queueOrder,order}));
       children.push(queueForms.get(key));
     }
     for(const key of queueForms.keys())if(!queueKeys.has(key))queueForms.delete(key);
@@ -458,6 +497,8 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
     if (liteClocks().length) { tickLiteClocks(); if (!liteTicker) liteTicker = setInterval(tickLiteClocks, 1000); }
     else if (liteTicker) { clearInterval(liteTicker); liteTicker = null; }
     element.classList?.toggle('native-controls-quiet', element.childElementCount > 0 && [...element.children].every(child => child.classList?.contains('native-quiet-request')));
+    // 只有待发送消息时外框不画卡片（每条细条自带底色和细边框）。
+    toggleClass(element, 'is-queue-only', children.length > 0 && children.every(child => String(child.className || '').split(/\s+/).includes('acp-queued-prompt')));
   }
   function dispose() { clearInterval(liteTicker); liteTicker = null; }
   return { element, update, dispose };

@@ -1168,7 +1168,7 @@ test('Lite 返工 P2：撤回读取排队消息时附件一并交回（本地图
   require('../main/ipc/acp-handlers').registerAcpIpc({ handle: (name, fn) => { handlers[name] = fn; } }, { sessionManager: { getNativeSession: () => ({
     runtime: { epoch: 1 }, promptQueue: { records: [{ id: 'q1', text: '看图', attachments: [{ type: 'localImage', path: 'C:/a.png' },
       { type: 'image', url: 'data:image/png;base64,' + Buffer.from('png').toString('base64') }] }] } }) } });
-  const result = handlers['acp:queue']({}, { sessionId: 's', id: 'q1', action: 'read', epoch: 1 });
+  const result = handlers['acp:queue']({}, { sessionId: 's', id: 'q1', action: 'read', epoch: 1, withAttachments: true });
   assert.equal(result.text, '看图');
   assert.equal(result.attachmentPaths[0], 'C:/a.png');
   assert.ok(fs.existsSync(result.attachmentPaths[1]));

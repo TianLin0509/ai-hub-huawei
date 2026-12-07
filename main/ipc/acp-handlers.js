@@ -10,7 +10,7 @@ function publicSettings(config) {
     apiKeySet: !!value.apiKey, providers: value.providers || {} };
 }
 function registerAcpIpc(ipcMain, {sessionManager} = {}) {
-  ipcMain.handle('acp:queue', (_event, {sessionId,id,action,epoch} = {}) => {
+  ipcMain.handle('acp:queue', (_event, {sessionId,id,action,epoch,withAttachments} = {}) => {
     const session=sessionManager?.getNativeSession(sessionId);
     if(session?.isCliProvider)throw new Error('请在 CLI 中管理待发送消息');
     if(!session?.promptQueue)throw new Error('ACP 会话不可用');
@@ -18,22 +18,26 @@ function registerAcpIpc(ipcMain, {sessionManager} = {}) {
     if(action==='read') {
       const record=session.promptQueue.records.find(r=>r.id===id);
       if(!record)throw new Error('消息已发送或移除');
-      // 附件一并交回（撤回到输入框时放回）：本地图片给路径；内嵌图片落成临时文件再给路径，和粘贴图片同一种形式。
+      // 只交回用户原话：剥掉 Hub 自己附带的规则 / 记忆索引块（与点停止退回输入框同一口径）。
+      let text=record.text;
+      try { text=require('../../core/synthetic-user-filter').splitHubEnvelopes(record.text).text; } catch {}
+      // 撤回到输入框时才交回附件（看全文不落盘）：本地图片给路径；内嵌图片落成临时文件再给路径，和粘贴图片同一种形式。
       const attachmentPaths=[];
-      (record.attachments || []).forEach((attachment,index)=>{
+      if(withAttachments) (record.attachments || []).forEach((attachment,index)=>{
         if(attachment?.type==='localImage' && typeof attachment.path==='string')attachmentPaths.push(attachment.path);
-        else if(attachment?.type==='image' && /^data:image\/(png|jpeg|webp|gif);base64,/.test(attachment.url || '')) {
+        else if(attachment?.type==='image' && /^data:image\/(png|jpeg|webp|gif);base64,./.test(attachment.url || '')) {
           try {
-            const fs=require('node:fs'),path=require('node:path'),os=require('node:os');
             const [header,data]=attachment.url.split(',');
             const ext=header.slice(11,header.indexOf(';')).replace('jpeg','jpg');
-            const dir=path.join(os.tmpdir(),'hub-queue-restore');fs.mkdirSync(dir,{recursive:true});
-            const file=path.join(dir,`${String(id).replace(/[^A-Za-z0-9_-]/g,'').slice(0,40)}-${index}.${ext}`);
+            const dir=path.join(require('node:os').tmpdir(),'hub-queue-restore');fs.mkdirSync(dir,{recursive:true});
+            // 文件名取提交编号的摘要：不同消息不会撞名，同一条重复撤回只覆盖自己。
+            const name=require('node:crypto').createHash('sha1').update(String(id)).digest('hex').slice(0,16);
+            const file=path.join(dir,`${name}-${index}.${ext}`);
             fs.writeFileSync(file,Buffer.from(data,'base64'));attachmentPaths.push(file);
           } catch { /* 落不成文件就只还文字 */ }
         }
       });
-      return {ok:true,text:record.text,attachmentPaths};
+      return {ok:true,text,attachmentPaths};
     }
     return session.promptQueue.action(id,action,epoch);
   });

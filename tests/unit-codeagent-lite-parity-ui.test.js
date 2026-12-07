@@ -75,7 +75,8 @@ test('Lite 界面：排队消息写明第几条，「撤回」把全文放回输
   const all = text(controls.element);
   assert.match(all, /排队中 · 第 1 条.*第一句/);
   assert.match(all, /排队中 · 第 2 条.*第二句/);
-  const withdraw = controls.element.querySelectorAll('button').find(b => b.textContent === '撤回');
+  const withdraw = controls.element.querySelectorAll('button').find(b => b.dataset.queueAction === 'remove');
+  assert.equal(withdraw.title, '撤回到输入框（不发送）');
   await withdraw.handlers.click();
   assert.deepEqual(calls, [['acp:queue', 'read'], ['acp:queue', 'remove']]);
   assert.deepEqual(restored, ['排队原文全文']);
@@ -98,15 +99,15 @@ test('Lite 界面：停止确认期间显示「正在停止… · 已 N 秒」',
   assert.match(text(controls.element), /正在停止… · 已 3 秒/);
 });
 
-test('非 Lite 的 ACP 会话：排队文字、按钮照旧，不出现 Lite 提示', t => {
+test('非 Lite 的 ACP 会话：待发送细条只移除不撤回，不出现 Lite 提示', t => {
   const { controls } = make({ restoreDraft: () => {} });
   t.after(() => controls.update({ runtimeBackend: 'acp', nativeRuntime: {} }));
   controls.update({ runtimeBackend: 'acp', kind: 'qwen', nativeRuntime: { connection: 'connected', state: 'running', epoch: 1, requests: [],
     queued: [{ id: 'q1', preview: '第一句', status: 'queued' }], liteWatch: { phase: 'stuck', since: 0 } } });
   const all = text(controls.element);
-  assert.match(all, /已排队 · 当前轮结束后发送/);
+  assert.match(all, /待发送/);
   assert.doesNotMatch(all, /可能卡住|排队中 · 第/);
-  assert.ok(controls.element.querySelectorAll('button').some(b => b.textContent === '移除'));
+  assert.ok(controls.element.querySelectorAll('button').some(b => b.dataset.queueAction === 'remove' && b.title === '移除，这条不再发送'));
 });
 
 test('Lite 卡片：主进程报了开关的 Lite 会话，卡片实况给出改动文件 +x −y 与待办进度；退路关掉或旧状态没有开关时不给', () => {
@@ -142,6 +143,131 @@ test('Lite 返工 P2：撤回时图片附件路径随原文回到输入框', asy
     invoke: async (channel, payload) => payload.action === 'read' ? { text: '看这张图', attachmentPaths: ['C:/img/a.png'] } : { ok: true } });
   t.after(() => controls.dispose());
   controls.update(lite({ queued: [{ id: 'q1', preview: '看这张图', status: 'queued' }] }));
-  await controls.element.querySelectorAll('button').find(b => b.textContent === '撤回').handlers.click();
+  await controls.element.querySelectorAll('button').find(b => b.dataset.queueAction === 'remove').handlers.click();
   assert.deepEqual(restored, ['看这张图\n"C:/img/a.png"']);
+});
+
+// ── 2026-12-07 待发送细条：一行一条、不露写给 AI 的说明、点开看全文、×/确认发送即时反馈 ──
+const PEER_QUEUED = '【来自会话 前端修复（ab12cd34）】这条消息由另一个 Hub 会话经 hub 命令发来，不是用户本人。回复对方用 hub session send --to ab12cd34 --message "…"（找不到 hub 命令时用 "$CLAUDE_HUB_CLI"）。\n\n修好了，请复核。\n第二行细节';
+const find = (el, pick) => pick(el) ? el : el.children.map(c => find(c, pick)).find(Boolean);
+const byClass = name => el => String(el.className || '').split(/\s+/).includes(name);
+
+test('待发送细条：别的会话发来的只显示发送方和第一句；只有待发送时外框不画卡片', t => {
+  const { controls } = make({ restoreDraft: () => {} });
+  t.after(() => controls.update({ runtimeBackend: 'acp', nativeRuntime: {} }));
+  controls.update(lite({ queued: [{ id: 'p1', preview: PEER_QUEUED, status: 'queued' }] }));
+  const all = text(controls.element);
+  assert.match(all, /前端修复/);
+  assert.match(all, /修好了，请复核。/);
+  assert.doesNotMatch(all, /这条消息由另一个 Hub 会话|hub session send/);
+  assert.match(controls.element.className, /\bis-queue-only\b/);
+  const x = controls.element.querySelectorAll('button').find(b => b.dataset.queueAction === 'remove');
+  assert.equal(x.title, '移除，这条不再发送', '别的会话发来的不放进输入框');
+});
+
+test('待发送细条：点开懒加载全文并剥掉回复说明；× 点下立刻写「移除中…」，失败恢复并给原因', async t => {
+  const calls = [];
+  let fail = false;
+  const controls = createCodexNativeControls({ sessionId: 's1', document: doc,
+    invoke: async (channel, payload) => { calls.push(payload.action); if (payload.action === 'read') return { text: PEER_QUEUED }; if (fail) throw new Error('连接已断开'); return { ok: true }; } });
+  t.after(() => controls.dispose());
+  controls.update(lite({ queued: [{ id: 'p1', preview: PEER_QUEUED, status: 'queued' }] }));
+  const full = find(controls.element, byClass('acp-queued-full'));
+  assert.equal(full.hidden, true);
+  await find(controls.element, byClass('acp-queued-main')).handlers.click();
+  assert.equal(full.hidden, false);
+  assert.match(text(full), /第二行细节/);
+  assert.match(text(full), /已省略开头写给 AI 的回复说明/);
+  assert.doesNotMatch(text(full), /hub session send/);
+  fail = true;
+  const x = controls.element.querySelectorAll('button').find(b => b.dataset.queueAction === 'remove');
+  const pending = x.handlers.click();
+  assert.equal(text(find(controls.element, byClass('acp-queued-tag'))), '移除中…');
+  assert.equal(x.disabled, true);
+  await pending;
+  assert.ok(!x.disabled, '失败后可以再点');
+  assert.match(text(controls.element), /连接已断开/);
+  assert.match(text(find(controls.element, byClass('acp-queued-tag'))), /排队中 · 第 1 条/);
+});
+
+test('待发送细条：已暂停显示原因与「确认发送」；结果不明时「确认发送」保持禁用', t => {
+  const { controls } = make();
+  t.after(() => controls.update({ runtimeBackend: 'acp', nativeRuntime: {} }));
+  controls.update(lite({ state: 'idle', queued: [{ id: 'q1', preview: '帮我补单测', status: 'held', reason: '会话已恢复，请确认后发送' }] }));
+  const all = text(controls.element);
+  assert.match(all, /已暂停/);
+  assert.match(all, /帮我补单测/);
+  assert.match(all, /原因：会话已恢复，请确认后发送/);
+  const resume = controls.element.querySelectorAll('button').find(b => b.dataset.queueAction === 'resume');
+  assert.equal(resume.disabled, false);
+  controls.update(lite({ state: 'unknown', submission: { id: 'x', status: 'unknown', error: '结果不明' }, queued: [{ id: 'q1', preview: '帮我补单测', status: 'held', reason: '暂停' }] }));
+  assert.equal(controls.element.querySelectorAll('button').find(b => b.dataset.queueAction === 'resume').disabled, true);
+});
+
+test('待发送细条（复审）：团队消息、组队开工不是用户原话，Lite 下 × 只移除、不放回输入框', t => {
+  const { controls } = make({ restoreDraft: () => {} });
+  t.after(() => controls.update({ runtimeBackend: 'acp', nativeRuntime: {} }));
+  controls.update(lite({ queued: [{ id: 't1', preview: '【团队消息 · 1 条】\n- [m1 前端] #12 13:00\n修好了，请复核', status: 'queued' },
+    { id: 'k1', preview: '【组队开工 · 来自负责人】任务一', status: 'queued' }, { id: 'o1', preview: '【来自会话 前端（ab12cd34）】帮我看看这个前缀', status: 'queued' }] }));
+  const xs = controls.element.querySelectorAll('button').filter(b => b.dataset.queueAction === 'remove');
+  assert.deepEqual(xs.map(b => b.title), ['移除，这条不再发送', '移除，这条不再发送', '撤回到输入框（不发送）']);
+  assert.match(text(controls.element), /m1 前端/);
+});
+
+test('待发送细条（复审）：点开全文失败就收起，再点清掉旧报错；撤回才要附件、纯图片不留前导空行', async t => {
+  let fail = true;
+  const payloads = [];
+  const restored = [];
+  const controls = createCodexNativeControls({ sessionId: 's1', document: doc, restoreDraft: v => restored.push(v),
+    invoke: async (channel, payload) => { payloads.push(payload); if (payload.action === 'read' && fail) throw new Error('连接已断开'); return payload.action === 'read' ? { text: '', attachmentPaths: ['C:/img/a.png'] } : { ok: true }; } });
+  t.after(() => controls.dispose());
+  controls.update(lite({ queued: [{ id: 'q1', preview: '', status: 'queued' }] }));
+  const main = find(controls.element, byClass('acp-queued-main')), full = find(controls.element, byClass('acp-queued-full'));
+  await main.handlers.click();
+  assert.equal(full.hidden, true);
+  assert.match(text(controls.element), /读取全文失败：连接已断开/);
+  fail = false;
+  await main.handlers.click();
+  assert.equal(full.hidden, false);
+  assert.doesNotMatch(text(controls.element), /读取全文失败/);
+  payloads.length = 0;
+  await controls.element.querySelectorAll('button').find(b => b.dataset.queueAction === 'remove').handlers.click();
+  assert.equal(payloads[0].withAttachments, true);
+  assert.deepEqual(restored, ['"C:/img/a.png"']);
+});
+
+// ── 2026-12-07 复审：待发送原文只给用户原话（剥规则块），只有撤回才交回附件 ──
+test('待发送细条：读取原文剥掉 Hub 附带的规则块；看全文不落盘，撤回才交回附件；同名短编号不撞文件', () => {
+  const fs = require('node:fs');
+  const handlers = {};
+  const records = [
+    { id: 'same-prefix-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1', text: '<ai-hub-rules ref="r1">\n以下是 AI Hub 默认带上的规则（通用规则 v1）\n规则正文\n</ai-hub-rules>\n\n帮我改图表',
+      attachments: [{ type: 'localImage', path: 'C:/a.png' }, { type: 'image', url: 'data:image/png;base64,' + Buffer.from('png1').toString('base64') }, { type: 'image', url: 'data:image/png;base64,' }] },
+    { id: 'same-prefix-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-2', text: '第二条', attachments: [{ type: 'image', url: 'data:image/png;base64,' + Buffer.from('png2').toString('base64') }] },
+  ];
+  require('../main/ipc/acp-handlers').registerAcpIpc({ handle: (name, fn) => { handlers[name] = fn; } },
+    { sessionManager: { getNativeSession: () => ({ runtime: { epoch: 1 }, promptQueue: { records } }) } });
+  const view = handlers['acp:queue']({}, { sessionId: 's', id: records[0].id, action: 'read', epoch: 1 });
+  assert.equal(view.text, '帮我改图表', '规则块不进全文、不回输入框');
+  assert.deepEqual(view.attachmentPaths, [], '看全文不落盘');
+  const one = handlers['acp:queue']({}, { sessionId: 's', id: records[0].id, action: 'read', epoch: 1, withAttachments: true });
+  const two = handlers['acp:queue']({}, { sessionId: 's', id: records[1].id, action: 'read', epoch: 1, withAttachments: true });
+  try {
+    assert.equal(one.attachmentPaths.length, 2, '空的内嵌图片不写 0 字节文件');
+    assert.equal(one.attachmentPaths[0], 'C:/a.png');
+    assert.notEqual(one.attachmentPaths[1], two.attachmentPaths[0], '前 40 位相同的编号不撞名');
+    assert.equal(fs.readFileSync(one.attachmentPaths[1], 'utf8'), 'png1');
+    assert.equal(fs.readFileSync(two.attachmentPaths[0], 'utf8'), 'png2');
+  } finally { for (const f of [one.attachmentPaths[1], two.attachmentPaths[0]]) if (f) fs.rmSync(f, { force: true }); }
+});
+
+test('待发送细条：队列预览剥掉 Hub 附带的规则块，长首行不被截成空摘要', () => {
+  const { AcpPromptQueue } = require('../core/acp-prompt-queue');
+  const q = new AcpPromptQueue({ runtime: { revision: 0 }, emit() {}, persist() {} });
+  q.records = [{ id: 'a', status: 'queued', text: '<ai-hub-rules ref="r1">\n' + '规则'.repeat(400) + '\n</ai-hub-rules>\n\n帮我改图表' },
+    { id: 'b', status: 'queued', text: '【来自会话 甲（ab12cd34）】这条消息由另一个 Hub 会话经 hub 命令发来，不是用户本人。' + '说明'.repeat(200) + '\n\n正文第一句' }];
+  const [a, b] = q.snapshot();
+  assert.equal(a.preview, '帮我改图表');
+  assert.match(b.preview, /正文第一句/);
+  assert.equal(require('../renderer/queued-prompt-summary').queuedPromptSummary(b.preview).summary, '正文第一句');
 });

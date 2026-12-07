@@ -116,6 +116,7 @@
    "renderer/card-history-views.js",
    "renderer/claude-native-controls.js",
    "renderer/codex-native-controls.js",
+   "renderer/queued-prompt-summary.js",
    "renderer/composer-account-auto.js",
    "renderer/composer-claude-account.js",
    "renderer/composer-codeagent-input.js",

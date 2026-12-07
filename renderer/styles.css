@@ -97,7 +97,6 @@
 .pty-choice-inline .pty-choice-option[data-selected='1'] { background: var(--bg-hover, #eef1f5); }
 .pty-choice-inline .pty-choice-keys { flex: none; opacity: .7; }
 .pty-choice-inline[data-mode='note'] .pty-choice-keys { display: none; }
-.acp-queued-preview { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; margin: 6px 0; }
 .codex-native-request + .codex-native-request { border-top: 1px solid #7777; margin-top: 14px; padding-top: 14px; }
 .codex-native-controls label { display: block; margin: 10px 0 6px; }
 .codex-native-controls textarea, .codex-native-controls input {

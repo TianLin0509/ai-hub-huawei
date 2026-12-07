@@ -4,7 +4,7 @@
 // 用户路径：启动中心用默认卡片模式创建 CodeAgent 会话，在输入框键入并回车：
 //   1) 「改文件」：卡片出现 Edit 的 diff / 改动文件标签与待办进度
 //   2) 「沉默」：15 秒「正在工作 · 最近一步」，90 秒「可能卡住」+「看后台」「停止」；输入框按 Esc 停止本轮
-//   3) 忙时再发一句：「排队中 · 第 1 条」，点「撤回」原文回到输入框
+//   3) 忙时再发一句：「排队中 · 第 1 条」，点行尾 ×（撤回）原文回到输入框
 //   4) 「子任务」：「1 个子任务进行中」
 // 用法：node tests/e2e-codeagent-lite-parity-cdp.js（截图与报告写到 HUB_E2E_ARTIFACT_DIR 或 artifacts/codeagent-lite-parity）
 // 环境：LITE_E2E_RUNS=2 每项跑几次（默认 1）；LITE_E2E_PHASES=edit,silent,queue,subtask 只跑其中几项。
@@ -218,7 +218,8 @@ async function main() {
             const fileQ = await shot(`3-排队中第1条-第${run}次-1440x900`);
             let restored = null, fileR = null;
             if (seen) {
-              await clickButtonText('.codex-native-controls', '撤回');
+              // 2026-12-07 待发送细条：撤回在行尾的 ×（title「撤回到输入框（不发送）」）。
+              await click('.codex-native-controls .acp-queued-prompt [data-queue-action="remove"]');
               restored = await until(`(()=>{const b=${visibleInput};return b&&b.innerText.includes(${JSON.stringify(queuedText)})?b.innerText.trim():null;})()`, 'restored', 15000).catch(() => null);
               fileR = await shot(`3-撤回后原文回到输入框-第${run}次-1440x900`);
             }
