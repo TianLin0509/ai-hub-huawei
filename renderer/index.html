@@ -1049,6 +1049,34 @@
             </div>
             <p class="config-reading-note" id="cfg-boot-splash-status" role="status" hidden></p>
           </div>
+          <div class="config-section-label" id="cfg-appearance-title">
+            <span>界面</span>
+            <span>拖动或选择后立即生效</span>
+          </div>
+          <div id="cfg-appearance-section">
+            <div class="config-reading-grid">
+              <div class="config-field">
+                <label for="cfg-ui-zoom">界面大小 <button type="button" class="cfg-appearance-reset" data-appearance-reset="zoomPercent" title="恢复 100%">恢复默认</button><output id="cfg-ui-zoom-value">100%</output></label>
+                <input type="range" id="cfg-ui-zoom" min="90" max="150" step="5" value="100">
+              </div>
+              <div class="config-field">
+                <label for="cfg-ui-font-family">界面字体 <button type="button" class="cfg-appearance-reset" data-appearance-reset="uiFont" title="恢复系统默认字体">恢复默认</button></label>
+                <select id="cfg-ui-font-family">
+                  <option value="system">系统默认</option>
+                  <option value="yahei">微软雅黑</option>
+                  <option value="dengxian">等线</option>
+                  <option value="sourcehan">思源黑体</option>
+                </select>
+              </div>
+            </div>
+            <div class="config-reading-grid">
+              <div class="config-field">
+                <label for="cfg-session-title-font">会话栏标题字号 <button type="button" class="cfg-appearance-reset" data-appearance-reset="sessionTitleFontSize" title="恢复主题默认字号">恢复默认</button><output id="cfg-session-title-font-value">12px</output></label>
+                <input type="range" id="cfg-session-title-font" min="11" max="15" step="1" value="12">
+              </div>
+              <p class="config-reading-note" id="cfg-appearance-note" role="status" hidden></p>
+            </div>
+          </div>
           <div class="config-section-label config-reading-title">
             <span>普通会话卡片</span>
             <span>调整后立即预览</span>
@@ -1061,7 +1089,7 @@
             <div class="config-field">
               <label for="cfg-card-font-family">字体风格</label>
               <select id="cfg-card-font-family">
-                <option value="system">系统清晰（推荐）</option>
+                <option value="system">跟随界面字体（推荐）</option>
                 <option value="yahei">微软雅黑</option>
                 <option value="serif">中文衬线</option>
                 <option value="mono">等宽技术</option>

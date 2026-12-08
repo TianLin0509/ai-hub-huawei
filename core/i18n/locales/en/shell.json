@@ -611,5 +611,17 @@
   "默认关：会话停在审批、选择这类要你点一下的地方时，响一声短促的提示音，挂在后台也能听到；你正看着这个会话时不响。切换立即生效。": "Off by default. When a session stops for an approval or a choice that needs your click, a short sound plays, even while Hub is in the background. It stays silent when you are already viewing that session. Takes effect immediately.",
   "试听": "Preview",
   "已播放": "Played",
-  "播放失败": "Playback failed"
+  "播放失败": "Playback failed",
+  "界面": "Interface",
+  "拖动或选择后立即生效": "Takes effect as you drag or pick",
+  "界面大小": "Interface size",
+  "界面字体": "Interface font",
+  "系统默认": "System default",
+  "等线": "DengXian",
+  "思源黑体": "Source Han Sans",
+  "会话栏标题字号": "Session list title size",
+  "跟随界面字体（推荐）": "Follow interface font (recommended)",
+  "恢复 100%": "Reset to 100%",
+  "恢复系统默认字体": "Reset to the system default font",
+  "恢复主题默认字号": "Reset to the theme's default size"
 }

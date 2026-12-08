@@ -16,6 +16,9 @@
 #config-modal .config-modal-content:has(#config-main-view:not(.hidden)) { height: min(700px, 90vh); }
 /* 2026-11-23：加了「资源与后台」后 8 个页签在 560px 宽里放不下（原来「服务器监控」就已被截掉一半）：主视图放宽，页签收紧。 */
 #config-modal .config-modal-content:has(#config-main-view:not(.hidden)) { max-width: 760px; }
+/* 2026-12-08：加了「字体与大小」后 9 个页签，再放宽到 820px；窗口更窄时页签换行，不再截掉最后一个。 */
+#config-modal .config-modal-content:has(#config-main-view:not(.hidden)) { max-width: 820px; }
+#config-modal .cfg-tabs { flex-wrap: wrap; row-gap: 2px; border-radius: 16px; }
 #config-modal .cfg-tabs .cfg-tab { padding: 0 12px; }
 #config-modal .config-modal-content:has(#config-main-view:not(.hidden)) .config-modal-body { display: flex; flex-direction: column; }
 #config-modal .config-modal-content:has(#config-main-view:not(.hidden)) #config-main-view { flex: 1 1 auto; min-height: 0; overflow: auto; }

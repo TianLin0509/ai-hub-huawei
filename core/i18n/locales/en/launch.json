@@ -848,5 +848,15 @@
   "经本机反代转给「{0}」，用这个源保存的 Key，不走 CodeAgent 账号。": "Sent to \"{0}\" through the local proxy with the key saved for this source, not a CodeAgent account.",
   "卡片模式：逐字流式显示回答，点「后台」可开真实终端接着聊。之后新建的 {0} 单独会话都用它。": "Card mode: answers stream word by word; press Background to continue in a real terminal. New standalone {0} sessions will use it.",
   "终端模式（PTY）：一直开着真实终端。之后新建的 {0} 会话都用它。": "Terminal mode (PTY): keeps a real terminal open. New {0} sessions will use it.",
-  "保存运行方式失败：{0}": "Could not save the run mode: {0}"
+  "保存运行方式失败：{0}": "Could not save the run mode: {0}",
+  "字体与大小": "Fonts & size",
+  "界面大小": "Interface size",
+  "会话标题字号": "Session title size",
+  "输入框与标题字号": "Input box & title font size",
+  "系统默认": "System default",
+  "等线": "DengXian",
+  "思源黑体": "Source Han Sans",
+  "（本机未安装）": " (not installed)",
+  "当前是手机显示模式，界面大小和标题字号按手机模式单独记住。": "Phone display mode is on; interface size and title size are remembered separately for phone mode.",
+  "置灰的字体本机没有安装，装好后重开设置即可选择。": "Greyed-out fonts are not installed on this computer; install them and reopen Settings to pick them."
 }

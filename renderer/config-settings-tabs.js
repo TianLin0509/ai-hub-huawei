@@ -7,6 +7,8 @@
 (function settingsTabsModule() {
 const TABS = [
   { id: 'general', label: '常用' },
+  // 2026-12-08：界面大小、界面字体、会话栏标题字号和卡片正文字号集中一页（renderer/appearance-settings.js）。
+  { id: 'appearance', label: '字体与大小' },
   { id: 'agents', label: '功能使用的 Agent' },
   { id: 'display', label: '外观与输入' },
   { id: 'pet', label: '桌宠与回执' },
@@ -26,7 +28,8 @@ const RULES = [
   ['notify', '.config-notification-title, #config-notification-card, #cfg-fail-notice-field, #cfg-approval-chime-field'],
   ['server', '.config-operations-title, .config-operations-card'],
   ['advanced', '#cfg-team-auto-approve-field, #cfg-work-file-root-field, #cfg-community-offline-field, #cfg-structured-primary-field'],
-  ['display', '#cfg-boot-splash-field, .config-reading-title, #cfg-card-font-size, #cfg-session-details-usage-field, #cfg-composer-enter-field, #cfg-workspace-root-field, #cfg-codeagent-quota-placement-field'],
+  ['appearance', '#cfg-appearance-title, #cfg-appearance-section, .config-reading-title, #cfg-card-font-size'],
+  ['display', '#cfg-boot-splash-field, #cfg-session-details-usage-field, #cfg-composer-enter-field, #cfg-workspace-root-field, #cfg-codeagent-quota-placement-field'],
   ['general', '.company-api-settings-entry, .config-language-field, #cfg-model-unavailable-policy, #cfg-proxy, #btn-config-accounts, .config-hint'],
 ];
 

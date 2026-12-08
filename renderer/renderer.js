@@ -1127,19 +1127,24 @@ document.documentElement.style.setProperty('--main-zoom', (currentFontSize / 16)
 // Scales the entire renderer: sidebar, buttons, xterm cells, modals. Used
 // mainly to bump everything up for dense displays vs. shrink for
 // desktop. Distinct from setFontSize, which only touches the xterm font.
-// Level is an integer; each step is ~20% per Electron's zoom curve. 0 = 100%.
-const ZOOM_KEY = 'claude-hub-zoom-level';
-const ZOOM_MIN = -3;
-const ZOOM_MAX = 5;
-let currentZoom = parseInt(localStorage.getItem(ZOOM_KEY), 10);
-if (isNaN(currentZoom)) currentZoom = 0;
+// 2026-12-08：按百分比缩放（90%–125%，每档 5%，renderer/display-presets.js），取代按 Electron 缩放级别
+// 每档约 1.2 倍的旧做法；旧键 claude-hub-zoom-level 里的级别首次启动时换算成最接近的百分比。
+const ZOOM_PERCENT_KEY = 'claude-hub-zoom-percent';
+const ZOOM_LEGACY_KEY = 'claude-hub-zoom-level';
+const { normalizeZoomPercent, zoomLevelToPercent, ZOOM_PERCENT_STEP } = require('./display-presets');
+let currentZoom = (() => {
+  const saved = localStorage.getItem(ZOOM_PERCENT_KEY);
+  if (saved !== null && Number.isFinite(Number(saved))) return normalizeZoomPercent(saved);
+  const legacy = parseInt(localStorage.getItem(ZOOM_LEGACY_KEY), 10);
+  return isNaN(legacy) ? 100 : zoomLevelToPercent(legacy);
+})();
 
-function applyZoom(level) {
-  level = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, level));
-  currentZoom = level;
-  webFrame.setZoomLevel(level);
-  if (!displayPresets || displayPresets.mode === 'desktop') localStorage.setItem(ZOOM_KEY, String(level));
-  displayPresets?.record('zoomLevel',level);
+function applyZoom(percent) {
+  percent = normalizeZoomPercent(percent);
+  currentZoom = percent;
+  webFrame.setZoomFactor(percent / 100);
+  if (!displayPresets || displayPresets.mode === 'desktop') localStorage.setItem(ZOOM_PERCENT_KEY, String(percent));
+  displayPresets?.record('zoomPercent',percent);
   // Re-fit the active xterm so terminal cols/rows match the new render size.
   const active = activeSessionId && terminalCache.get(activeSessionId);
   if (active && active.opened) {
@@ -1151,13 +1156,15 @@ function applyZoom(level) {
 applyZoom(currentZoom);
 
 displayPresets = require('./display-presets').createDisplayPresets({
-  document,storage:localStorage,fontSize:currentFontSize,zoomLevel:currentZoom,
+  document,storage:localStorage,fontSize:currentFontSize,zoomPercent:currentZoom,
   applyFont:setFontSize,applyTerminalFont:setTerminalFontSize,applyZoom,
   onLayoutChange:()=>{
     for (const [sid,c] of terminalCache) if (c.opened) scheduleFitAndResizeTerminal(sid,c,{force:true});
   },
 });
 displayPresets.init();
+// 设置 →「字体与大小」（2026-12-08）：界面大小 / 标题字号与上面的显示参数同一份数据；界面字体启动时就套上。
+window.__hubAppearance = require('./appearance-settings').mountAppearanceSettings({ document, storage: localStorage, displayPresets, tr: require('../core/i18n').t });
 // 卡片宽度（2026-12-04）：「⋯ 更多操作」里 标准 / 宽 / 铺满，记在本机；标准档布局不变。
 require('./card-width').createCardWidthControl({ document, storage: localStorage });
 
@@ -2384,7 +2391,7 @@ window.__liteToTerminal = {
 };
 require('./toolbar-more').initToolbarMore({
   document,
-  zoom: delta => applyZoom(delta === 0 ? 0 : currentZoom + delta),
+  zoom: delta => applyZoom(delta === 0 ? 100 : currentZoom + delta * ZOOM_PERCENT_STEP),
   exportConversation: {
     available: () => !currentAppToolbarView() && !!activeSessionId && sessions.has(activeSessionId),
     run: () => exportSessionMarkdown(activeSessionId),

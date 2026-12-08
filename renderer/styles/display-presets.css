@@ -32,6 +32,8 @@
 :root[data-display-mode='phone'] body #session-list { padding:4px; }
 :root[data-display-mode='phone'] body #session-list .session-item.slim { padding:8px 6px; }
 :root[data-display-mode] body #session-list :is(.sl-title,.session-name) { font-size:calc(var(--display-ui-font,13px) - 1px); }
+/* 会话栏标题字号单独设置后（设置 → 字体与大小，2026-12-08）：两个 id 的选择器压过各主题与公司外壳的标题字号；没设置时不生效，保持主题原样。 */
+:root[data-session-title-font] body #session-sidebar #session-list :is(.sl-title,.session-name) { font-size:var(--display-session-title-font); }
 :root[data-display-mode='phone'] .session-range-tabs { padding:4px 8px 6px; }
 :root[data-display-mode='phone'] .session-range-tabs button { padding:5px 7px; }
 :root[data-display-mode='phone'] body .msg-overlay { padding:12px 14px; }
@@ -87,3 +89,8 @@
 .paste-encoding-dialog .paste-encoding-preview { padding:12px; background:var(--surface-sunken); border-radius:8px; }
 .paste-encoding-dialog details { color:var(--fg-muted); font-size:12px; }
 .paste-encoding-dialog .hub-dialog-actions { flex-wrap:wrap; }
+/* 设置 → 字体与大小：每项标签旁的「恢复默认」（2026-12-08） */
+.cfg-appearance-reset { margin-left:6px; padding:0 2px; border:0; background:transparent; color:var(--fg-muted); font:inherit; font-size:11px; cursor:pointer; text-decoration:underline; text-underline-offset:2px; }
+.cfg-appearance-reset:hover, .cfg-appearance-reset:focus-visible { color:var(--brand-text); }
+#cfg-appearance-section .config-reading-grid select { width:100%; }
+#cfg-appearance-section #cfg-appearance-note { align-self:center; margin:0; }

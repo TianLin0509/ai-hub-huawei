@@ -39,10 +39,9 @@
     "sources": []
   },
   "releaseNotes": [
-    "【界面】悬停提示不再残留，超长提示限高可滚动；【会议室】数据目录异常时能自愈",
-    "【功能与体验】问题修复与稳定性优化"
+    "【设置】新增「字体与大小」页签：界面大小 90%–150%、界面字体、会话栏标题字号可调"
   ],
-  "version": "5.6.270",
+  "version": "5.6.271",
   "upstreamVersion": "1.6.738",
   "upstreamCommit": "1762c396eee7fbfddee828a786db8ed2fba76004",
   "upstreamDirty": false

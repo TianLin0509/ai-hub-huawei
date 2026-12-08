@@ -6,7 +6,8 @@ const {
 } = require('../core/card-display-config.js');
 
 const CARD_FONT_STACKS = Object.freeze({
-  system: '"Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif',
+  // 默认项跟随设置里的「界面字体」（--hub-ui-font，renderer/appearance-settings.js）；界面字体是系统默认时没有这个变量，用原来的字体栈。
+  system: 'var(--hub-ui-font, "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif)',
   yahei: '"Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif',
   serif: '"Noto Serif SC", "Source Han Serif SC", "Songti SC", SimSun, serif',
   mono: '"Cascadia Mono", "Cascadia Code", Consolas, "Microsoft YaHei UI", monospace',

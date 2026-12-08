@@ -33,6 +33,8 @@ test('设置弹窗：直接子元素按类归到页签，小节标题跟下一�
     { cls: ['config-section-label', 'config-notification-title'] },
     { id: 'config-notification-card' },
     { id: 'cfg-boot-splash-field' },
+    { cls: ['config-section-label'], id: 'cfg-appearance-title' },
+    { id: 'cfg-appearance-section' },
     { cls: ['config-section-label', 'config-reading-title'] },
     { cls: ['config-reading-grid'], kids: [{ id: 'cfg-card-font-size' }] },
     { cls: ['config-reading-note'] },
@@ -45,7 +47,8 @@ test('设置弹窗：直接子元素按类归到页签，小节标题跟下一�
   ].map(fakeEl);
   assert.deepEqual(classifyChildren(kids), [
     'general', 'shared', 'shared', 'general', 'general', 'pet', 'general', 'server', 'server', 'pet',
-    'notify', 'notify', 'display', 'display', 'display', 'display', 'display', 'display', 'advanced', 'advanced', 'general', 'general',
+    // 2026-12-08：界面大小 / 字体 / 标题字号和卡片正文字号归「字体与大小」，说明跟上一项。
+    'notify', 'notify', 'display', 'appearance', 'appearance', 'appearance', 'appearance', 'appearance', 'display', 'display', 'advanced', 'advanced', 'general', 'general',
   ]);
 });
 

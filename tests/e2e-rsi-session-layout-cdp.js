@@ -65,13 +65,13 @@ async function main() {
           assert.ok(nav.hit, 'right side of the navigation button remains clickable');
         }
       }
-      await c.eval(`(() => {const input=document.querySelector('[data-display-field="zoomLevel"]');input.value=2;input.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+      await c.eval(`(() => {const input=document.querySelector('[data-display-field="zoomPercent"]');input.value=125;input.dispatchEvent(new Event('input',{bubbles:true}));})()`);
       await sleep(500);
       const scaled = await c.eval(`(() => {const s=document.getElementById('session-sidebar').getBoundingClientRect();return {width:innerWidth,left:s.left,right:s.right,zoom:require('electron').webFrame.getZoomFactor()};})()`);
-      assert.ok(scaled.zoom > 1.4, 'overall UI zoom is applied');
+      assert.ok(scaled.zoom > 1.2, 'overall UI zoom is applied');
       assert.ok(scaled.left >= 0 && scaled.right <= scaled.width, 'sidebar fits after overall zoom');
       report.push({theme,scaled});
-      await c.eval(`(() => {const input=document.querySelector('[data-display-field="zoomLevel"]');input.value=0;input.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+      await c.eval(`(() => {const input=document.querySelector('[data-display-field="zoomPercent"]');input.value=100;input.dispatchEvent(new Event('input',{bubbles:true}));})()`);
       const fonts = await c.eval(`(() => {
         const fixture=document.createElement('div');
         fixture.id='layout-code-fixture';fixture.style.cssText='position:fixed;right:40px;top:120px;width:450px;z-index:10000;background:var(--bg-primary);padding:20px';
