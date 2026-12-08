@@ -35,6 +35,8 @@ const { sessionDisplayTitle } = require('../core/session-title-guards.js');
 const {createSessionProjectionCache,createSidebarClassifier,compareSidebarPlacement,sortBySidebarPlacement,sidebarItemClassification,isPinnedToBottom,sidebarItemHasUnread,isSidebarMemberWorking,partitionSidebarSessions,_meetingRuntimeAggregate,buildSidebarView}=require('../core/session-sidebar-state');
 const {sidebarRelativeTime}=require('./sidebar-relative-time');
 const sidebarRadar=require('./sidebar-radar-bar');
+const sidebarTimeSlot=require('./sidebar-time-slot');
+const { meetingMemberTag } = require('../core/meeting-member-titles');
 const {createSessionViewPublisher}=require('../core/hub-assistant/session-state');
 const {reconcileSidebarDom}=require('./sidebar-dom-reconciler');
 const {
@@ -227,6 +229,10 @@ function createSessionListRenderer(options = {}) {
   let featurePageIndex = 0; // 会话栏「助理」页签功能会话的当前页（只在本次运行里记）
   try { groupedOpen = storage.getItem(GROUPED_KEY) === 'true'; } catch {}
   const setGroupedOpen = value => { groupedOpen = !!value; savePreference(GROUPED_KEY, String(groupedOpen)); };
+  // 会话按「目录」还是按「时间」排（2026-12-08）：二选一，记在本机；时间模式按「1 小时内 / 今天 / 3 天内 / 更早」分段。
+  const GROUP_MODE_KEY = 'hubSidebarGroupMode';
+  let groupMode = 'folder';
+  try { if (storage.getItem(GROUP_MODE_KEY) === 'time') groupMode = 'time'; } catch {}
   function savePreference(key, value) {
     try { storage.setItem(key, value); }
     catch (error) { console.warn('[sidebar] preference could not be saved:', error.message); }
@@ -465,13 +471,8 @@ function _persistExpandedMeetings() {
     storage.setItem('hubExpandedMeetings', JSON.stringify([..._expandedMeetings]));
   } catch {}
 }
+// 2026-12-08 起群聊与负责人组队同一种折叠：行首折叠键，默认折叠，展开状态记在本机。
 function toggleMeetingExpand(meetingId) {
-  if (detailsEnabled && getMeetings()[meetingId]?.groupChat) {
-    if (collapsedDetailsMeetings.has(meetingId)) collapsedDetailsMeetings.delete(meetingId);
-    else collapsedDetailsMeetings.add(meetingId);
-    renderSessionList();
-    return;
-  }
   if (_expandedMeetings.has(meetingId)) _expandedMeetings.delete(meetingId);
   else _expandedMeetings.add(meetingId);
   _persistExpandedMeetings();
@@ -1160,6 +1161,11 @@ sessionListEl.addEventListener('keydown', event => {
     renderSessionList();
     return done;
   }
+  // 在跑计时每秒走字：只改计时文字节点，不重画整栏。
+  const clockWindow = doc.defaultView;
+  if (clockWindow && typeof clockWindow.setInterval === 'function') {
+    clockWindow.setInterval(() => sidebarTimeSlot.tickSidebarClocks(sessionListEl, Date.now()), 1000);
+  }
   function renderSessionList() {
     // One clock and one classification per item for the whole render: the
     // assistant snapshot and the sidebar sections used to classify all
@@ -1228,7 +1234,7 @@ sessionListEl.addEventListener('keydown', event => {
       for (const id of ids) if (sessionMap.has(id)) sources.add(sessionMap.get(id));
     }
     const context = JSON.stringify([getActiveSessionId(), getActiveMeetingId(), detailsEnabled, detailsUsage, modelFilter,
-      [...collapsedSections], [...collapsedDetailsMeetings], [..._expandedMeetings], assistantOn, backgroundOpen, sidebarFolders?.signature(), [...expandedFolders], featurePageIndex, groupedOpen, radarFilter, radarHits ? radarHits.map(x => x.id) : null]);
+      [...collapsedSections], [...collapsedDetailsMeetings], [..._expandedMeetings], assistantOn, backgroundOpen, sidebarFolders?.signature(), [...expandedFolders], featurePageIndex, groupMode, groupMode === 'time' ? new Date(renderNow).toDateString() : '', groupedOpen, radarFilter, radarHits ? radarHits.map(x => x.id) : null]);
     const rows = [...sources].map(item => {
       const at = latestActivityTime(item);
       const external = JSON.stringify([formatTime?.(at), sidebarRelativeTime(at),
@@ -1236,6 +1242,7 @@ sessionListEl.addEventListener('keydown', event => {
         item._isMeeting ? null : bridgeBadge(item.id),
         !item._isMeeting && typeof window !== 'undefined' ? window.__progressBadgeFor?.(item.id) : null,
         item.currentModel ? modelShort(item.currentModel) : null, unreadMemberIds.has(item.id),
+        item._isMeeting ? null : Number(item.runtimeTruth?.startedAt || item.runStartedAt) || 0,
         item._isMeeting ? null : require('./company-route-view').routeInfo(item)?.title || null,
         item._isMeeting ? null : sessionDisplayTitle(item, KIND_LABELS, getMeetings()[item.meetingId]),
         item._isMeeting || typeof window === 'undefined' ? null : window.__teamUi?.signature(item.id, sessionMap, getMeetings()) || null,
@@ -1244,7 +1251,7 @@ sessionListEl.addEventListener('keydown', event => {
     });
     presentation = { sections, context, rows };
     presentationUnchanged = previous && previous.sections === sections && previous.context === context && rows.length === previous.rows.length
-        && rows.every((row, i) => row === previous.rows[i]) && previous.html === sessionListEl.innerHTML
+        && rows.every((row, i) => row === previous.rows[i]) && previous.html === sidebarTimeSlot.stripSidebarClocks(sessionListEl.innerHTML)
         // A 版的归档入口画在列表外；还没画上（侧栏外框装得比第一次渲染晚）就走完整渲染。
         && (!layoutV3 || !!options.getArchiveHost?.()?.firstChild);
   } catch { /* Custom metadata/badges keep the full renderer path. */ }
@@ -1307,7 +1314,7 @@ sessionListEl.addEventListener('keydown', event => {
       const isDormant = s.status === 'dormant';
       const unreadMembers = getMeetingUnreadMemberIds(meeting, sessionMap);
       const hasUnread = classify(s).unread;
-      const runtime = _meetingRuntimeAggregate(meeting, sessionMap);
+      const runtime = _meetingRuntimeAggregate(meeting, sessionMap, renderNow);
       const dotCls = sections.states.get(s.id) || 'idle';
       const group = doc.createElement('div');
       // All rooms keep the same parent row and visible, indented member rows.
@@ -1327,7 +1334,7 @@ sessionListEl.addEventListener('keydown', event => {
         + (hasUnread ? ' need-unread' : '');
       div.dataset.meetingId = s.id;
       div.dataset.sidebarRenderKey = 'meeting:' + s.id;
-      if (sidebarFolders) div.setAttribute('draggable', 'true');
+      if (sidebarFolders && !(layoutV3 && groupMode === 'time')) div.setAttribute('draggable', 'true');
       div.dataset.state = dotCls;
       div.tabIndex = 0;
       const warning = memberIds.map(id => {
@@ -1348,23 +1355,36 @@ sessionListEl.addEventListener('keydown', event => {
           (memberRoute && ['proxy', 'api'].includes(memberRoute.route) ? (memberCorner && (memberCorner.no || memberCorner.tip) ? memberCorner : null)
             : subscriptionAccount(member) || (memberLetter ? { no: memberLetter.letter, tip: memberLetter.title } : null)), companyRouteLogo(memberRoute));
       }).join('');
+      // 与负责人组队同款折叠键（2026-12-08）：默认折叠，点开才列成员；点折叠键不打开群聊。
+      const expanded = _expandedMeetings.has(s.id);
+      const toggleTip = expanded ? `折叠 ${memberIds.length} 个成员（不影响后台工作）` : `展开 ${memberIds.length} 个成员（不影响后台工作）`;
+      const toggle = memberIds.length ? `<button type="button" class="team-collapse-toggle" data-action="toggle-expand" data-sidebar-control="meeting:${escapeHtml(s.id)}" aria-expanded="${expanded}" aria-label="${toggleTip}" title="${toggleTip}">${expanded ? '▾' : '▸'}</button>` : '';
+      // 时间槽：任一成员出错标红「!」、等你写「等你」、在跑写蓝点 + 最早开工成员的计时；其余照旧相对时间。
+      const runSince = runtime.running ? Math.min(Infinity, ...runtime.truths.filter(t => isSidebarMemberWorking(t.session, renderNow))
+        .map(t => Number(t.truth.startedAt || t.session.runStartedAt) || Infinity)) : 0;
+      const slotBase = runtime.failed ? warning || '有成员运行异常' : runtime.waiting ? '有成员在等你' : '群聊运行中';
+      const slot = sidebarTimeSlot.slotHtml({ escapeHtml, now: renderNow,
+        state: runtime.failed ? 'error' : runtime.waiting ? 'wait' : runtime.running ? 'run' : '',
+        tip: hasUnread ? `${slotBase} · ${Math.max(1, unreadMembers.size)} 位成员有新回复` : slotBase, since: Number.isFinite(runSince) ? runSince : 0 });
       div.innerHTML = '<div class="sl-line1">'
         + '<span class="sl-group-logos" data-state="' + dotCls + '" aria-label="群聊 · ' + STATUS_LABELS[dotCls] + '">'
         + (logos || `<svg class="sl-kind sl-group-icon" data-state="${dotCls}" role="img" aria-label="群聊" viewBox="0 0 24 24"><path d="M9 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM3 20v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2M16 5a3 3 0 0 1 0 6m1 3a4 4 0 0 1 4 4v2"/></svg>`) + '</span>'
-        + '<span class="sl-title" title="' + escapeHtml(s.title) + '">' + _warningHtml(warning) + escapeHtml(s.title)
+        + '<span class="sl-title" title="' + escapeHtml(s.title) + '">' + toggle + _warningHtml(warning) + escapeHtml(s.title)
         + (meeting.orchestration?.enabled === true ? '<span class="sl-orch-tag" title="负责人模式：用户只和负责人对话">负责人</span>' : '') + '</span>'
-        + timeHtml(s, hasUnread ? Math.max(1, unreadMembers.size) : 0) + '</div>';
+        + (slot || timeHtml(s, hasUnread ? Math.max(1, unreadMembers.size) : 0)) + '</div>';
       div.addEventListener('contextmenu', event => {
         event.preventDefault();
         openContextMenu(s.id, event.clientX, event.clientY);
       });
       group.appendChild(div);
+      const activeMember = memberIds.includes(getActiveSessionId()) ? getActiveSessionId() : null;
+      if (!expanded && !activeMember) return;
       const children = doc.createElement('div');
       children.className = 'sidebar-group-children';
       children.dataset.sidebarRenderKey = 'members:' + s.id;
       children.dataset.sidebarRenderTree = 'true';
       group.appendChild(children);
-      for (const id of memberIds) {
+      for (const id of expanded ? memberIds : [activeMember]) {
         const member = sessionMap.get(id);
         if (member && (modelFilter === 'all' || familyOfKind(member.kind) === modelFilter)) appendItem(member, true, children);
       }
@@ -1374,13 +1394,13 @@ sessionListEl.addEventListener('keydown', event => {
     // Compact rows: stateful provider logo, title, and abbreviated activity time.
     // Runtime/context/unread details remain available through accessible labels.
     const isActive = s.id === getActiveSessionId();
-    const runtimeTruth = getSessionRuntimeTruth(s, { now: Date.now() });
+    const runtimeTruth = getSessionRuntimeTruth(s, { now: renderNow });
     const div = doc.createElement('div');
     div.tabIndex = 0;
     div.dataset.sessionId = s.id;
     div.dataset.sidebarRenderKey='session:'+s.id;
     // 顶层的会话、群聊、团队可以整行拖到目录上；成员跟着所属群聊或团队走，不单独拖。
-    if (sidebarFolders && !child) div.setAttribute('draggable', 'true');
+    if (sidebarFolders && !child && !(layoutV3 && groupMode === 'time')) div.setAttribute('draggable', 'true');
     div.dataset.runtimeState = runtimeTruth.state;
     div.dataset.runtimeSource = runtimeTruth.source || '';
     div.dataset.runtimeConfidence = runtimeTruth.confidence || '';
@@ -1396,7 +1416,7 @@ sessionListEl.addEventListener('keydown', event => {
     // 已确认异常和待核对断连优先，不能被未读或选中状态掩盖。
     const dotCls = issue ? 'error' : s._resumePending ? 'start' : (child
       ? partitionSidebarSessions([s], { sessionMap, activeSessionId: getActiveSessionId(), groupMemberIds: new Set([s.id]) }).states.get(s.id)
-      : sections.states.get(s.id)) || 'idle';
+      : sections.states.get(s.id) || classify(s).state) || 'idle';
     const showRunning = dotCls === 'run' || dotCls === 'start';
     div.className = 'session-item slim' + (isActive ? ' selected' : '')
       + (showWaiting ? ' need-wait' : '') + (showUnread ? ' need-unread' : '') + dormantCls
@@ -1413,6 +1433,12 @@ sessionListEl.addEventListener('keydown', event => {
       ? `${s.suspendReason === 'idle-timeout' ? '自动休眠' : '休眠中'}${showUnread ? `，有 ${unreadCount} 条未读` : ''}，点击唤醒`
       : '';
     const displayTitle = sessionDisplayTitle(s, KIND_LABELS, getMeetings()[s.meetingId]);
+    // 群聊成员（2026-12-08）：不写「成员 1 · 群聊」，只写与组队成员同款的「m1」标签；改过名的在标签后写名字，
+    // 不在群聊下面（如状态筛选平铺）时写群聊名，免得认不出是哪个群的。完整名仍在悬停里。
+    const memberMeeting = s.meetingId ? getMeetings()[s.meetingId] : null;
+    const memberTag = memberMeeting ? meetingMemberTag(s, memberMeeting) : null;
+    const rowTitle = memberTag ? (s.userRenamed ? displayTitle : child ? '' : String(memberMeeting.title || '')) : displayTitle;
+    const memberTagHtml = memberTag ? '<span class="team-member-tag" data-meeting-member="' + escapeHtml(memberTag) + '">' + escapeHtml(memberTag) + '</span>' : '';
     const account = accountBadge(s);
     // 公司版：模型走哪条线路、用的哪个号（renderer/company-route-view.js），例如「GLM · 号 2」。
     const route = require('./company-route-view').routeInfo(s);
@@ -1440,6 +1466,10 @@ sessionListEl.addEventListener('keydown', event => {
     // 放在标题格里不占列，悬停看代称（个人账号 / 号池 · 号 N）。拿不到字母时不显示。
     // 2026-11-08 用户：字母挪到 logo 右下角（和订阅号 1/2、号池号 N 同一个位置），标题格只放会话名。
     const bridge = bridgeBadge(s.id);
+    const timeSlot = sidebarTimeSlot.slotHtml({ escapeHtml, now: renderNow,
+      state: issue ? 'error' : showWaiting ? 'wait' : showRunning && !isResumePending ? 'run' : '',
+      tip: issue ? [issue.label, issue.message].filter(Boolean).join('：') : showWaiting ? (channelNote?.tone === 'wait' ? channelNote.message : s.waitingText) || '等你回应' : runtimeTruthSummary(runtimeTruth),
+      since: Number(runtimeTruth.startedAt || s.runStartedAt) || 0 });
     // 进展卡状态点 / 待拍板标签（2026-10-27，renderer/progress-view.js）：没有进展卡的会话不显示。悬停标题能看到白话现状。
     const progress = typeof window !== 'undefined' && typeof window.__progressBadgeFor === 'function' ? window.__progressBadgeFor(s.id) : null;
     // 一键续跑（2-2）：活着却停在一轮中间的会话标「疑似停住」，点开在跑一览里点「续跑」才发（Hub 退出时断了的那类已有「上轮未完成」，不重复标）。
@@ -1449,19 +1479,15 @@ sessionListEl.addEventListener('keydown', event => {
     const bridgeHtml = bridge && bridge.role === 'restart' ? `<span class="bt-badge" data-state="${escapeHtml(bridge.state)}" data-role="${escapeHtml(bridge.role || '')}" title="${escapeHtml(bridge.sub)}">${escapeHtml(bridge.chip)}</span>` : '';
     div.innerHTML = _sessionKindHtml(s.kind, modelTxt, isDormant && !isResumePending && !issue ? 'dorm' : dotCls, (issue?.label === UNFINISHED_LABEL ? `${issue.label}：${issue.message}` : dormantStateTip || runtimeTruthSummary(runtimeTruth)), require('../core/codeagent-models').iconModelId(s), '', logoAccount, logoOverride)
       // 悬停标题显示全名（2026-10-24 用户：会话栏宽度有限，长名字被省略号截断）。
-      + '<span class="sl-title" title="' + escapeHtml(displayTitle + (route ? '\n' + route.text : '') + (progress ? '\n' + progress.tip : '')) + '">' + _warningHtml(anyWarning) + (progress ? progress.html : '') + bridgeHtml + stallHtml + welinkHtml + escapeHtml(displayTitle) + '</span>'
-      + timeHtml(s, showUnread ? Math.max(1, unreadCount) : 0);
+      + '<span class="sl-title" title="' + escapeHtml(displayTitle + (route ? '\n' + route.text : '') + (progress ? '\n' + progress.tip : '')) + '">' + memberTagHtml + _warningHtml(anyWarning) + (progress ? progress.html : '') + bridgeHtml + stallHtml + welinkHtml + escapeHtml(rowTitle) + '</span>'
+      + (timeSlot || timeHtml(s, showUnread ? Math.max(1, unreadCount) : 0));
     const teamTag = typeof window !== 'undefined' ? window.__teamUi?.rowTagHtml(s.id, sessionMap, getMeetings()) : '';
     if (teamTag) {
       const titleEl = div.querySelector?.('.sl-title');
       if (titleEl) titleEl.insertAdjacentHTML('afterbegin', teamTag); // 放标题前：长标题被省略号截断时标签仍看得见
     }
     if (child) div.className += ' child';
-    // A 版：运行中的行右侧写这一轮跑了多久（如 42m，用运行色区分；2026-11-29 去掉「运行」二字，把宽度让给会话名），其余照旧是最近活动时间。
-    if (layoutV3 && showRunning && !child && !s._isMeeting) {
-      const t = div.querySelector?.('.sl-time'), start = Number(runtimeTruth.startedAt || s.runStartedAt) || 0;
-      if (t && start) { const rel = sidebarRelativeTime(start); t.textContent = rel; t.title = '这一轮已运行 ' + rel; }
-    }
+    // A 版运行中的计时（原「42m」）2026-12-08 起由右侧时间槽统一画（renderer/sidebar-time-slot.js）。
     if (layoutV3 && s.pinned && !child) {
       div.className += ' is-pinned';
       div.innerHTML = div.innerHTML.replace(/(<span class="sl-title"[^>]*>)/, '$1<span class="sl-pin" title="已置顶" aria-label="已置顶"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2.5h4M7 2.5v4L4.5 9h7L9 6.5v-4M8 9v4.5"/></svg></span>');
@@ -1546,6 +1572,32 @@ sessionListEl.addEventListener('keydown', event => {
     if (!open) return;
     const body = doc.createElement('div'); body.className = 'sidebar-folder-body'; body.dataset.sidebarRenderKey = 'folder-body:' + key; body.dataset.sidebarRenderTree = 'true'; wrapper.appendChild(body);
     appendFolderRows(key, items, body);
+  }
+  // 群聊和负责人按全组最近一次活动排（成员刚回话，整组就排到前面）。
+  function groupActivityTime(item) {
+    const ids = item._isMeeting ? item._meeting?.subSessions || []
+      : typeof window !== 'undefined' ? window.__teamUi?.membersOf(item.id, sessionMap, getMeetings()) || [] : [];
+    let at = latestActivityTime(item);
+    for (const id of ids) { const member = sessionMap.get(id); if (member) at = Math.max(at, latestActivityTime(member)); }
+    return at;
+  }
+  function appendTimeBuckets(items) {
+    const midnight = new Date(renderNow); midnight.setHours(0, 0, 0, 0);
+    const bucketOf = at => renderNow - at < 3600000 ? '1 小时内' : at >= midnight.getTime() ? '今天' : renderNow - at < 3 * 86400000 ? '3 天内' : '更早';
+    const timeline = items.map(item => ({ item, at: groupActivityTime(item) })).sort((x, y) => y.at - x.at);
+    let last = null;
+    for (const { item, at } of timeline) {
+      const bucket = bucketOf(at);
+      if (bucket !== last) {
+        const h = doc.createElement('div');
+        h.className = 'session-time-group-header sidebar-time-bucket';
+        h.dataset.sidebarRenderKey = 'time-group:' + bucket;
+        h.textContent = bucket;
+        renderTarget.appendChild(h);
+        last = bucket;
+      }
+      appendItem(item);
+    }
   }
   function appendFeatureSection() {
     const bg = doc.createElement('div'); bg.className = 'sidebar-bg-section';
@@ -1652,20 +1704,29 @@ sessionListEl.addEventListener('keydown', event => {
       const NEW_FOLDER_LABEL = '新建目录', NEW_FOLDER_TIP = '新建目录；也可以把会话拖到这里，建好后直接放进去';
       const FOLDER_SLEEP = '休眠', FOLDER_SLEEP_TIP = '把这个目录里当前没在跑的会话休眠以释放内存（记录仍留在列表里）';
       const controls = doc.createElement('div'); controls.className = 'sidebar-folder-tools'; controls.dataset.sidebarRenderKey = 'folder-tools';
-      controls.innerHTML = '<span>目录</span><span class="sidebar-folder-tools-r">'
+      const byTime = groupMode === 'time';
+      const modeBtn = (mode, label, tip) => '<button type="button" data-sidebar-group-mode="' + mode + '" data-sidebar-control="group-mode:' + mode + '" aria-pressed="' + (groupMode === mode) + '" title="' + tip + '">' + label + '</button>';
+      controls.innerHTML = '<span class="sidebar-group-mode" role="group" aria-label="会话排列方式">'
+        + modeBtn('folder', '目录', '按目录分组排列会话') + modeBtn('time', '时间', '按最近活动时间排列：1 小时内 / 今天 / 3 天内 / 更早') + '</span>'
+        + '<span class="sidebar-folder-tools-r">'
         + '<button type="button" class="sidebar-icon-btn" data-sidebar-control="details" aria-pressed="' + detailsEnabled + '" aria-label="' + DETAILS_LABEL + '" title="' + DETAILS_TIP + '"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4h10M3 8h10M3 12h6"/></svg></button>'
-        + '<button type="button" class="sidebar-icon-btn" data-folder-create aria-label="' + NEW_FOLDER_LABEL + '" title="' + NEW_FOLDER_TIP + '"' + (sidebarFolders.error() ? ' disabled' : '') + '><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.5h4l1.2 1.3H14V12.5H2zM8 7.5v3M6.5 9h3"/></svg></button></span>';
+        + (byTime ? '' : '<button type="button" class="sidebar-icon-btn" data-folder-create aria-label="' + NEW_FOLDER_LABEL + '" title="' + NEW_FOLDER_TIP + '"' + (sidebarFolders.error() ? ' disabled' : '') + '><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.5h4l1.2 1.3H14V12.5H2zM8 7.5v3M6.5 9h3"/></svg></button>') + '</span>';
       controls.addEventListener('click', event => {
-        if (event.target?.closest?.('[data-folder-create]') && !sidebarFolders.error()) void sidebarFolders.showCreate();
+        const mode = event.target?.closest?.('[data-sidebar-group-mode]')?.dataset.sidebarGroupMode;
+        if (mode) {
+          event.preventDefault(); event.stopPropagation();
+          if (mode !== groupMode) { groupMode = mode; savePreference(GROUP_MODE_KEY, mode); renderSessionList(); }
+        } else if (event.target?.closest?.('[data-folder-create]') && !sidebarFolders.error()) void sidebarFolders.showCreate();
         else if (event.target?.closest?.('[data-sidebar-control="details"]')) detailsButton?.click();
       });
       renderTarget.appendChild(controls);
-      if (sidebarFolders.error()) {
+      if (byTime) appendTimeBuckets(rest);
+      else if (sidebarFolders.error()) {
         const warning = doc.createElement('div'); warning.className = 'sidebar-folder-error'; warning.dataset.sidebarRenderKey = 'folder-error';
         warning.innerHTML = '<span role="alert">' + escapeHtml(sidebarFolders.error()) + '</span><button type="button">重新读取</button>';
         warning.addEventListener('click', event => { if (event.target?.closest?.('button')) void sidebarFolders.refresh(); }); renderTarget.appendChild(warning);
       }
-      for (const folder of sidebarFolders.folders()) {
+      if (!byTime) for (const folder of sidebarFolders.folders()) {
         const key = folder.id || 'unclassified', collapsed = sidebarFolders.isCollapsed(folder.id);
         const items = rest.filter(item => sidebarFolders.folderOf(item) === folder.id);
         // 未分类空着就不占一行；自己建的目录空着也留着，好往里拖会话。
@@ -1853,7 +1914,7 @@ sessionListEl.addEventListener('keydown', event => {
   if (afterRender) afterRender();
   if (detailsEnabled && options.requestSessionUsage) options.requestSessionUsage([...detailSessionIds]);
 
-  previousPresentation = presentation ? { ...presentation, html: sessionListEl.innerHTML, detailSessionIds: [...detailSessionIds] } : null;
+  previousPresentation = presentation ? { ...presentation, html: sidebarTimeSlot.stripSidebarClocks(sessionListEl.innerHTML), detailSessionIds: [...detailSessionIds] } : null;
 
   sessionListEl.scrollTop = savedScrollTop;
   // Whole-list updates must preserve a stationary pointer's expanded group.

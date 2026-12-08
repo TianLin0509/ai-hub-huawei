@@ -6207,6 +6207,12 @@ require('./main/ipc/boot-splash-handlers').registerBootSplashIpc(ipcMain, { data
               resumeSession: async id => { const meta = require('./core/session-store').loadSessionFile(id, { strict: true }); return meta ? resumeSession({ ...meta, hubId: id }) : null; },
               isAgentTurnActive: id => sessionManager.isAgentTurnActive(id),
               lastFinal,
+              // 作答过程：与卡片同一套记录解析，只取最近几轮。
+              readTurns: id => {
+                const s = sessionManager.getSession(id);
+                if (!s) return { turns: [] };
+                return require('./main/ipc/transcript-handlers').parseSessionTranscript({ hubSessionId: id, ccSessionId: s.ccSessionId || null, transcriptPath: s.transcriptPath || null, kind: s.kind || null, opts: { limit: 8, fromTail: true } }, transcriptIpcDeps);
+              },
               closeSession: id => require('./core/company-ai-tasks').closeOwnedSession(sessionManager, id),
               // 撤销即硬停：同步发起结束该会话自己的进程树（session-manager closeSession → _terminateWithTreeSweep，按 PID）。
               stopSessionNow: id => sessionManager.closeSession(id, { reason: 'teammate-revoked' }),

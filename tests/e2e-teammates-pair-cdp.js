@@ -52,6 +52,8 @@ async function launch(side) {
     AI_HUB_CODEAGENT_POOL_SCAN_ROOT: path.join(side.base, 'empty-scan'), CLAUDE_CONFIG_DIR: path.join(side.base, 'claude'), CODEX_HOME: path.join(side.base, 'codex'),
     GIT_CONFIG_GLOBAL: path.join(side.base, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1',
     AI_HUB_CREW_PORT: String(side.crewPort), AI_HUB_CREW_HTTP_HOST: '127.0.0.1', AI_HUB_CREW_NO_MODEL: '1',
+    // 每次作答先「思考 + 读文件」再回答，用来看团队作答过程的转发（2026-12-08）。
+    CODEAGENT_POOL_FAKE_STEPS_MS: '6000', CODEAGENT_POOL_FAKE_STEPS_MATCH: 'e2e-团队页',
   } });
   side.cdp = await connectFirstPage(side.hub, t => /index\.html/.test(t.url));
   await wait(() => side.cdp.eval('typeof selectSession === "function"'), 'renderer ready ' + side.name);
@@ -242,14 +244,26 @@ async function run() {
     await click(A, '#teammates-page [data-act="send"]', '发送');
     const pendingSeen = await wait(() => A.cdp.eval(`(() => { const u = [...document.querySelectorAll('#teammates-page .tmx-turn-u .tmx-bubble')].some(b => b.textContent.includes('e2e-团队页-第一问')); return u ? (document.querySelector('#teammates-page .tmx-wait')?.textContent || 'answered') : null; })()`), 'question bubble', 10000);
     ok('点发送立刻出现我的问题气泡和等待状态（' + pendingSeen.trim().slice(0, 40) + '）', true);
-    await wait(() => A.cdp.eval(`(() => { const a = [...document.querySelectorAll('#teammates-page .tmx-turn-a .tmx-answer')]; return a.length >= 1 && !document.querySelector('#teammates-page .tmx-wait'); })()`), 'first answer card', 180000);
+    // 作答途中：等待卡片下出现「后台」，步骤里有对方分身在读的文件（默认「过程」档只给文件名）
+    const live = await wait(() => A.cdp.eval(`(() => { const bs = document.querySelector('#teammates-page .tmx-wait ~ .tmx-bs'); if (!bs) return null; const t = [...bs.querySelectorAll('.tmx-starget')].map(x => x.textContent); return t.includes('notes.md') ? { summary: bs.querySelector('summary').textContent.trim(), steps: bs.querySelectorAll('.tmx-step').length, think: !!bs.querySelector('.tmx-step.think') } : null; })()`), 'live backstage', 60000);
+    ok('作答途中看得到对方分身的过程：' + live.summary + '（思考 + 读文件 notes.md，不带完整路径）', live.steps >= 2 && live.think && /后台/.test(live.summary));
+    await click(A, '#teammates-page .tmx-wait ~ .tmx-bs > summary', '展开后台');
+    await sleep(300);
+    await shot(A, '20261208-团队过程-作答中后台-甲-1440.png', 1440);
+    const fullPath = await A.cdp.eval(`document.querySelector('#teammates-page .tmx-steps')?.textContent.includes('teammate-avatars') || false`);
+    ok('「过程」档不带对方电脑上的完整路径', !fullPath);
+    await wait(() => A.cdp.eval(`(() => { const a = [...document.querySelectorAll('#teammates-page .tmx-turn-a .tmx-answer:not(.live)')]; return a.length >= 1 && !document.querySelector('#teammates-page .tmx-wait'); })()`), 'first answer card', 180000);
     const visit1 = await wait(() => B.launches().find(v => !launchesBefore2.has(v.hubSession) && B.received(v.hubSession, 'e2e-团队页-第一问')), 'B visitor for conv 1', 60000);
     ok('乙为这个新对话新开了一个来访会话', !!visit1);
+    const archived = await wait(() => A.cdp.eval(`(() => { const s = [...document.querySelectorAll('#teammates-page .tmx-turn-a .tmx-bs > summary')].map(x => x.textContent); return s.find(x => /作答过程/.test(x)) || null; })()`), 'archived process', 30000);
+    ok('答完后回复卡片上留着可展开的「' + archived.trim() + '」', /作答过程 · \d+ 步/.test(archived));
+    const doneMarks = await A.cdp.eval(`(() => { const bs = [...document.querySelectorAll('#teammates-page .tmx-turn-a .tmx-bs')].find(b => /作答过程/.test(b.querySelector('summary').textContent)); return bs ? { ok: bs.querySelectorAll('.tmx-smark.ok').length, spin: bs.querySelectorAll('.tmx-spin').length } : null; })()`);
+    ok('存档里读文件那一步显示已完成 ✓、没有还在转圈的（' + JSON.stringify(doneMarks) + '）', doneMarks && doneMarks.ok >= 1 && doneMarks.spin === 0);
     await shot(A, '20261208-团队v3-对话-甲-1440.png', 1440);
     await typeText(A, '#teammates-page [data-slot="ask"]', 'e2e-团队页-追问');
     await A.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
     await A.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
-    await wait(() => A.cdp.eval(`document.querySelectorAll('#teammates-page .tmx-turn-a .tmx-answer').length >= 2 && !document.querySelector('#teammates-page .tmx-wait')`), 'second answer', 180000);
+    await wait(() => A.cdp.eval(`document.querySelectorAll('#teammates-page .tmx-turn-a .tmx-answer:not(.live)').length >= 2 && !document.querySelector('#teammates-page .tmx-wait')`), 'second answer', 180000);
     ok('同一对话里按 Enter 追问：乙接着同一个来访会话作答', B.received(visit1.hubSession, 'e2e-团队页-追问'));
     const statusLine = await A.cdp.eval(`document.querySelector('#teammates-page .tmx-cst')?.textContent || ''`);
     ok('输入框状态行写明对方记得本对话前面的内容（' + statusLine.trim() + '）', /记得本对话/.test(statusLine));
@@ -261,7 +275,7 @@ async function run() {
     await click(A, '#teammates-page .tmx-chead [data-new]', '标题栏新对话');
     await typeText(A, '#teammates-page [data-slot="ask"]', 'e2e-团队页-第二个对话');
     await click(A, '#teammates-page [data-act="send"]', '发送');
-    await wait(() => A.cdp.eval(`[...document.querySelectorAll('#teammates-page .tmx-turn-a .tmx-answer')].length >= 1 && !document.querySelector('#teammates-page .tmx-wait') && [...document.querySelectorAll('#teammates-page .tmx-bubble')].some(b => b.textContent.includes('第二个对话'))`), 'conv 2 answer', 180000);
+    await wait(() => A.cdp.eval(`[...document.querySelectorAll('#teammates-page .tmx-turn-a .tmx-answer:not(.live)')].length >= 1 && !document.querySelector('#teammates-page .tmx-wait') && [...document.querySelectorAll('#teammates-page .tmx-bubble')].some(b => b.textContent.includes('第二个对话'))`), 'conv 2 answer', 180000);
     const visit2 = await wait(() => B.launches().find(v => B.received(v.hubSession, 'e2e-团队页-第二个对话')), 'B visitor for conv 2', 60000);
     ok('第二个对话：乙另起了一个干净的来访会话', visit2.hubSession !== visit1.hubSession && !B.received(visit2.hubSession, 'e2e-团队页-第一问'));
     const convCount = await A.cdp.eval(`document.querySelectorAll('#teammates-page .tmx-row[data-conv]').length`);

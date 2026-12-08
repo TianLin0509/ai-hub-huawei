@@ -55,6 +55,12 @@ function configLine(a) {
   return bits.join(' · ');
 }
 const PENDING = new Set(['queued', 'delivered', 'answering', 'reply-pending', 'accepted']);
+// 作答过程可见档位（与 core/teammates/progress.js 一致）
+const VIS = [['result', '仅结果'], ['progress', '进度'], ['process', '过程'], ['full', '完整后台']];
+const VIS_LABEL = Object.fromEntries(VIS);
+const VIS_NOTE = { result: '队友只看到最终回复', progress: '队友看到步骤名（思考中、读文件、执行命令…）和已写字数，不带路径与正文',
+  process: '队友看到每一步的对象（文件名、命令截短）、思考摘要和边写边出的正文', full: '队友看到每一步的完整输入与结果（含文件内容、命令输出）和完整思考，只给完全信任的人' };
+const visChip = v => `<span class="tmx-chip${v === 'full' ? ' r' : ''}" title="${esc(VIS_NOTE[v || 'process'])}">可见：${esc(VIS_LABEL[v || 'process'])}</span>`;
 // 还在等结果：告知（无需回复）送达就算结束，只有还没送达时才算在等。
 const waiting = t => PENDING.has(t.state) && !(t.dir === 'out' && t.type === 'tell' && t.state !== 'queued');
 const FOLDER_ROWS = 8; // 每个队友目录默认显示最近几个对话，多的点「更多」
@@ -66,6 +72,7 @@ function createTeammatesPage({ document, window, ipcRenderer, closeOtherPanels =
   let view = { kind: 'none' };
   let turns = [], turnsKey = '', sending = false, menuOpen = false, tickTimer = null;
   const drafts = new Map(); // 每个视图各自的输入草稿，切来切去不丢
+  const openBs = new Set(); // 展开着的「后台 / 作答过程」
   const ui = (() => { try { return JSON.parse(window.localStorage?.getItem(LS_KEY) || '{}') || {}; } catch { return {}; } })();
   ui.closed = ui.closed || {}; ui.more = ui.more || {};
   const saveUi = () => { try { window.localStorage?.setItem(LS_KEY, JSON.stringify(ui)); } catch { /* 存不了就算了 */ } };
@@ -79,7 +86,7 @@ function createTeammatesPage({ document, window, ipcRenderer, closeOtherPanels =
   let md = null;
   const markdown = text => {
     try {
-      if (!md) { const { marked } = require('marked'), purify = require('dompurify'), { tidyMarkdown, restoreBold } = require('../core/hub-assistant/markdown-tidy'); md = t => purify.sanitize(restoreBold(marked.parse(tidyMarkdown(t), { breaks: true, gfm: true })), { ALLOW_DATA_ATTR: false, FORBID_TAGS: ['img', 'video', 'audio', 'iframe', 'form', 'input', 'button'] }); }
+      if (!md) { const { marked } = require('marked'), purify = require('dompurify'), { tidyMarkdown, restoreBold } = require('../core/hub-assistant/markdown-tidy'); md = t => purify.sanitize(restoreBold(marked.parse(tidyMarkdown(t), { breaks: true, gfm: true })), { ALLOW_DATA_ATTR: false, FORBID_TAGS: ['img', 'video', 'audio', 'iframe', 'form', 'input', 'button', 'style', 'svg', 'math'], FORBID_ATTR: ['style'] }); }
       return md(text);
     } catch { return `<p>${esc(text).replace(/\n/g, '<br>')}</p>`; }
   };
@@ -162,6 +169,7 @@ function createTeammatesPage({ document, window, ipcRenderer, closeOtherPanels =
     root = page.querySelector('.tmx-root');
     root.addEventListener('click', onClick);
     root.addEventListener('change', onChange);
+    root.addEventListener('toggle', e => { const d = e.target; if (d && d.dataset && d.dataset.bs) { if (d.open) openBs.add(d.dataset.bs); else openBs.delete(d.dataset.bs); } }, true);
     root.addEventListener('input', e => {
       if (e.target.dataset.slot === 'ask') { drafts.set(viewKey(), e.target.value); paintSend(); }
       if (e.target.closest('.tmx-modal') && modal && modal.kind === 'avatar' && /^av-(kind|model|perm)$/.test(e.target.dataset.slot || '')) modal.useDefault = false;
@@ -278,6 +286,33 @@ function createTeammatesPage({ document, window, ipcRenderer, closeOtherPanels =
     if (t.state === 'reply-pending') return '回复已收到，正在写入发问会话';
     return `对方分身正在作答 · 已等 ${secs(since) || '0 秒'}（通常 20 秒到 1 分钟）`;
   }
+  // 作答过程的一步：思考 / 工具（动作 + 对象 + 状态）；完整后台档可再展开看输入与结果。
+  function stepHtml(st, i, key) {
+    if (st.k === 'think') return `<li class="tmx-step think"><span class="tmx-sic">思</span><span class="tmx-sact">思考</span>${st.text ? `<span class="tmx-stxt">${esc(st.text)}</span>` : ''}</li>`;
+    const mark = st.err ? '<span class="tmx-smark bad">✗</span>' : st.done ? '<span class="tmx-smark ok">✓</span>' : '<span class="tmx-spin s"></span>';
+    const head = `<span class="tmx-sic">工</span><span class="tmx-sact">${esc(st.act || '调用工具')}</span>${st.target ? `<code class="tmx-starget" title="${esc(st.target)}">${esc(st.target)}</code>` : ''}${mark}`;
+    if (!st.input && !st.result) return `<li class="tmx-step">${head}</li>`;
+    const k = `${key}:${i}`;
+    return `<li class="tmx-step"><details data-bs="${esc(k)}"${openBs.has(k) ? ' open' : ''}><summary>${head}</summary>
+      ${st.input ? `<div class="tmx-slabel">输入${st.name ? ` · ${esc(st.name)}` : ''}</div><pre class="tmx-spre">${esc(st.input)}</pre>` : ''}
+      ${st.result ? `<div class="tmx-slabel">结果</div><pre class="tmx-spre">${esc(st.result)}</pre>` : ''}</details></li>`;
+  }
+  function backstageHtml(pr, key, title) {
+    const steps = (pr && pr.steps) || [];
+    if (!steps.length) return '';
+    return `<details class="tmx-bs" data-bs="${esc(key)}"${openBs.has(key) ? ' open' : ''}><summary>${esc(title)} · ${steps.length} 步 <span class="tmx-bslv">${esc(VIS_LABEL[pr.level] || '')}</span></summary>
+      <ol class="tmx-steps" data-steps="${esc(key)}">${steps.map((st, i) => stepHtml(st, i, key)).join('')}</ol></details>`;
+  }
+  // 等待中的那一行：有过程就说正在做哪一步，没有就说等了多久。
+  function liveLine(t, m) {
+    const pr = t.progress;
+    const since = secs(Math.max(0, Date.now() - t.at)) || '0 秒';
+    if (!pr) return waitText(t, m);
+    const last = pr.steps[pr.steps.length - 1];
+    const doing = last && last.k === 'tool' && !last.done ? `正在${last.act}${last.target ? ' ' + last.target : ''}`
+      : pr.textLen ? `正在写回答（已写 ${pr.textLen} 字）` : last && last.k === 'think' ? '正在思考' : '对方分身正在作答';
+    return `${doing} · 已等 ${since}`;
+  }
   function turnHtml(t, m, c) {
     const avName = t.avatarName || c.avatarName || '分身';
     if (t.dir === 'in') {
@@ -298,9 +333,11 @@ function createTeammatesPage({ document, window, ipcRenderer, closeOtherPanels =
     let a = '';
     if (t.type === 'tell' && t.state === 'delivered') return q + `<div class="tmx-told">${stateChip(t)}</div>`;
     if (t.a) a = `<div class="tmx-turn-a"><span class="tmx-av">${initial(m.name)}</span><div class="tmx-tc"><div class="tmx-th"><b>${esc(m.name)} · ${esc(avName)}</b><span>${esc(when(t.aAt))}</span>${t.state === 'failed' ? stateChip(t) : t.state === 'reply-pending' ? '<span class="tmx-chip b">回复正在写入发问会话</span>' : `<span class="tmx-chip g">✓ 已回复${t.took ? ' · ' + secs(t.took) : ''}</span>`}${t.state === 'unknown' ? '<span class="tmx-chip w" title="Hub 重启时未能确认是否已写入发问会话">未确认写入</span>' : ''}</div>
-        <div class="tmx-answer">${markdown(t.a)}</div></div></div>`;
+        ${backstageHtml(t.process, 'bs:' + t.mid, '作答过程')}<div class="tmx-answer">${markdown(t.a)}</div></div></div>`;
     else if (waiting(t)) a = `<div class="tmx-turn-a"><span class="tmx-av">${initial(m.name)}</span><div class="tmx-tc"><div class="tmx-th"><b>${esc(m.name)} · ${esc(avName)}</b>${stateChip(t)}</div>
-        <div class="tmx-wait"><span class="tmx-spin"></span><span data-wait="${esc(t.mid)}">${esc(waitText(t, m))}</span>${turnActions(t)}</div></div></div>`;
+        <div class="tmx-wait"><span class="tmx-spin"></span><span data-wait="${esc(t.mid)}">${esc(liveLine(t, m))}</span>${turnActions(t)}</div>
+        ${t.progress ? backstageHtml(t.progress, 'bs:' + t.mid, '后台') : ''}
+        ${t.progress && t.progress.text ? `<div class="tmx-answer live">${markdown(t.progress.text)}<span class="tmx-caret"></span></div>` : ''}</div></div>`;
     else a = `<div class="tmx-turn-a"><span class="tmx-av">${initial(m.name)}</span><div class="tmx-tc"><div class="tmx-th"><b>${esc(m.name)}</b>${stateChip(t)}</div>
         <div class="tmx-fail">${esc(t.reason || (OUT_STATE[t.state] || [t.state])[0])}${turnActions(t) ? `<span class="tmx-facts">${turnActions(t)}</span>` : ''}</div></div></div>`;
     return q + a;
@@ -322,7 +359,7 @@ function createTeammatesPage({ document, window, ipcRenderer, closeOtherPanels =
       const avs = m.avatars || [];
       const pick = view.avatarId ?? (avs[0]?.id || '');
       const cards = avs.map(a => `<button type="button" class="tmx-avcard${pick === a.id ? ' on' : ''}" data-pick="${esc(a.id)}"><b>${esc(a.name)}${a.isDefault ? '<span class="tmx-chip">默认</span>' : ''}${a.access === 'full' ? '<span class="tmx-chip r">全开</span>' : '<span class="tmx-chip g">只读</span>'}</b>
-          <small>${esc(a.desc || '（没写说明）')}</small><span class="tmx-cfg">${esc(configLine({ kind: a.kind, access: a.access, opts: { model: a.model } }))}</span></button>`).join('');
+          <small>${esc(a.desc || '（没写说明）')}</small><span class="tmx-cfg">${esc(configLine({ kind: a.kind, access: a.access, opts: { model: a.model } }))}</span>${a.visibility ? `<span class="tmx-cfg">作答过程：${esc(VIS_LABEL[a.visibility])}</span>` : ''}</button>`).join('');
       const why = !canAsk(m) ? (m.rejectedMe ? '对方已不再把你当队友，暂时不能提问。' : '对方版本过旧，请对方先「检查更新」。') : '';
       return `<div class="tmx-welcome"><span class="tmx-av xl">${initial(m.name)}<i class="tmx-dot ${m.online ? 'g' : ''}"></i></span><h3>问${esc(m.name)}</h3>
         <p>${why || '选一个分身。新对话在对方电脑上新开一个干净的会话，之后的追问都接着这个会话聊。'}</p>
@@ -378,7 +415,7 @@ function createTeammatesPage({ document, window, ipcRenderer, closeOtherPanels =
     const me = data?.me || {}, r = data?.reception || {};
     const list = me.avatars || [];
     const FULL_WARN = '全开：队友的提问能在你电脑上读写文件、执行命令（含身份密钥、其他会话记录），只给完全信任的人用';
-    const cards = list.map(a => `<div class="tmx-avcard static"><b>${esc(a.name)}${a.isDefault ? '<span class="tmx-chip">默认</span>' : ''}${a.reception === 'paused' ? '<span class="tmx-chip w">已暂停接待</span>' : ''}${a.access === 'full' ? '<span class="tmx-chip r">全开</span>' : '<span class="tmx-chip g">只读</span>'}</b>
+    const cards = list.map(a => `<div class="tmx-avcard static"><b>${esc(a.name)}${a.isDefault ? '<span class="tmx-chip">默认</span>' : ''}${a.reception === 'paused' ? '<span class="tmx-chip w">已暂停接待</span>' : ''}${a.access === 'full' ? '<span class="tmx-chip r">全开</span>' : '<span class="tmx-chip g">只读</span>'}${visChip(a.visibility)}</b>
         <small>${esc(a.desc || '（没写说明）')}</small>${a.access === 'full' ? `<p class="tmx-warn">${esc(FULL_WARN)}</p>` : ''}<span class="tmx-cfg">${esc(configLine(a))}</span><span class="tmx-cfg tmx-path" title="${esc(a.cwd)}">目录：${esc(a.cwd || '')}</span>
         <span class="tmx-cardops"><button type="button" class="tmx-btn s" data-act="av-edit" data-id="${esc(a.id)}">编辑</button>${list.length > 1 ? `<button type="button" class="tmx-btn s d" data-act="av-del" data-id="${esc(a.id)}">删除</button>` : ''}</span></div>`);
     cards.push('<button type="button" class="tmx-avcard add" data-act="av-new"><b>＋ 新建分身</b><small>也可以在主页会话上右键「设为团队分身」</small></button>');
@@ -421,7 +458,7 @@ function createTeammatesPage({ document, window, ipcRenderer, closeOtherPanels =
     const r = data?.reception || {};
     const via = m.via === 'migrated' ? '旧团队自动升级' : '邀请码';
     const avs = (m.avatars || []).map(a => `<div class="tmx-iav${a.id === curAv && c?.dir !== 'in' ? ' on' : ''}"><b>${esc(a.name)}${a.isDefault ? '<span class="tmx-chip">默认</span>' : ''}${a.access === 'full' ? '<span class="tmx-chip r">全开</span>' : '<span class="tmx-chip g">只读</span>'}</b>
-        <small>${esc(a.desc || '（没写说明）')}</small><small class="tmx-cfg">${esc(configLine({ kind: a.kind, access: a.access, opts: { model: a.model } }))}</small></div>`).join('');
+        <small>${esc(a.desc || '（没写说明）')}</small><small class="tmx-cfg">${esc(configLine({ kind: a.kind, access: a.access, opts: { model: a.model } }))}${a.visibility ? ` · 作答过程：${esc(VIS_LABEL[a.visibility])}` : ''}</small></div>`).join('');
     return head('成员信息') + `<div class="tmx-ib">
       <div class="tmx-who"><span class="tmx-av big">${initial(m.name)}<i class="tmx-dot ${m.online ? 'g' : ''}"></i></span><div><b>${esc(m.name)}</b><small>${m.rejectedMe ? '对方已不认你' : m.online ? '在线' : '不在线'}${m.lastOkAt ? ' · 上次在线 ' + esc(when(m.lastOkAt)) : ''}</small>${m.nick && m.alias ? `<small>本名 ${esc(m.nick)}</small>` : ''}</div></div>
       <div class="tmx-isec">他的分身${c && c.dir !== 'in' ? '（本对话用的已标出）' : ''}</div>${avs || '<p class="tmx-note">还没读到对方的分身，对方上线后自动出现。</p>'}
@@ -460,8 +497,10 @@ function createTeammatesPage({ document, window, ipcRenderer, closeOtherPanels =
           <label class="tmx-field col"><span>AI 种类</span><select data-slot="av-kind" ${isFull ? '' : 'disabled'}>${[['codeagent', 'CodeAgent'], ['claude', 'Claude Code'], ['codex', 'Codex']].map(([v, l]) => `<option value="${v}" ${kindVal === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
           <label class="tmx-field col"><span>模型${isFull ? '（留空用该 AI 的默认模型）' : '（只读档固定用默认模型）'}</span><input type="text" data-slot="av-model" value="${esc(isFull ? (a.opts?.model || '') : '')}" placeholder="${isFull ? '默认' : '只读档使用默认模型'}" ${isFull ? '' : 'disabled'}></label>
           <label class="tmx-field col"><span>来访权限</span><select data-slot="av-access">${[['readonly', '只读（只能读分身目录内的文件，仅 CodeAgent）'], ['full', '全开（能读写文件、执行命令）']].map(([v, l]) => `<option value="${v}" ${(a.access || 'readonly') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+          <label class="tmx-field col"><span>队友能看到的作答过程</span><select data-slot="av-vis">${VIS.map(([v, l]) => `<option value="${v}" ${(a.visibility || 'process') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
           <label class="tmx-field col"><span>接待方式</span><select data-slot="av-recv"><option value="auto" ${a.reception !== 'paused' ? 'selected' : ''}>自动接待</option><option value="paused" ${a.reception === 'paused' ? 'selected' : ''}>暂停接待</option></select></label>
         </div>
+        <p class="tmx-note">作答过程 · ${esc(VIS_LABEL[a.visibility || 'process'])}：${esc(VIS_NOTE[a.visibility || 'process'])}。</p>
         <p class="tmx-note">${a.id ? `当前配置：${esc(configLine(a))}。` : '新建时默认只读档 CodeAgent。'}${isFull ? '<button type="button" class="tmx-link" data-act="av-default">改用主页默认配置</button>' : ''}</p>
         ${isFull ? `<p class="tmx-warn">${esc(FULL_WARN)}。</p>` : '<p class="tmx-note">只读：来访会话只能读这个分身工作目录里的文件，不能写文件、不能执行命令，读不到身份密钥、Hub 数据和其他会话记录；只支持 CodeAgent。注意：CodeAgent 启动时会自动读入所用账号自己的说明与记忆文件，这部分守卫拦不到。工作目录不能是盘符根、用户主目录，也不能放在或包含 Hub 数据、~/.ssh 等受保护目录。</p>'}
         ${modal.error ? `<p class="tmx-err">${esc(modal.error)}</p>` : ''}
@@ -481,7 +520,7 @@ function createTeammatesPage({ document, window, ipcRenderer, closeOtherPanels =
     const val = slot => { const el = root.querySelector(`[data-slot="${slot}"]`); return el && !el.disabled ? el.value : undefined; };
     if (modal.kind === 'avatar') {
       const a = { ...(modal.avatar || {}) }, o = { ...(a.opts || {}) };
-      for (const [slot, key] of [['av-name', 'name'], ['av-desc', 'desc'], ['av-cwd', 'cwd'], ['av-kind', 'kind'], ['av-recv', 'reception'], ['av-access', 'access']]) { const v = val(slot); if (v !== undefined) a[key] = v; }
+      for (const [slot, key] of [['av-name', 'name'], ['av-desc', 'desc'], ['av-cwd', 'cwd'], ['av-kind', 'kind'], ['av-recv', 'reception'], ['av-access', 'access'], ['av-vis', 'visibility']]) { const v = val(slot); if (v !== undefined) a[key] = v; }
       const m = val('av-model'); if (m !== undefined) o.model = m;
       modal.avatar = { ...a, opts: o };
     } else if (modal.kind === 'join') { const v = val('join'); if (v !== undefined) modal.text = v; }
@@ -520,7 +559,13 @@ function createTeammatesPage({ document, window, ipcRenderer, closeOtherPanels =
     const switched = stream.dataset.view !== key;
     // 内容没变就不重画：保住滚动位置和正在选中的文字。
     const html = streamHtml();
-    if (switched || html !== stream.__html) { stream.innerHTML = html; stream.__html = html; }
+    // 只差「已等 N 秒」的不算变化（秒数由每秒走表更新）；重画时保住步骤列表的滚动位置，原来在底部的跟到最新一步。
+    const cmp = html.replace(/(data-wait="[^"]*">[^<]*?)已[等用] [^<·（]*/g, '$1');
+    if (switched || cmp !== stream.__html) {
+      const keep = new Map([...stream.querySelectorAll('[data-steps]')].map(el => [el.dataset.steps, { top: el.scrollTop, bottom: el.scrollHeight - el.scrollTop - el.clientHeight < 8 }]));
+      stream.innerHTML = html; stream.__html = cmp;
+      for (const el of stream.querySelectorAll('[data-steps]')) { const k = keep.get(el.dataset.steps); if (!k || k.bottom) el.scrollTop = el.scrollHeight; else el.scrollTop = k.top; }
+    }
     stream.dataset.view = key;
     if (switched || atBottom) stream.scrollTop = stream.scrollHeight;
     // 输入框只在换视图（或状态行变了）时重画，免得后台刷新打断打字。
@@ -560,7 +605,7 @@ function createTeammatesPage({ document, window, ipcRenderer, closeOtherPanels =
     if (need && !tickTimer) tickTimer = setInterval(() => {
       if (!isOpen()) return;
       const m = mateOf(view.mateId);
-      for (const t of turns) { const el = m && waiting(t) && root.querySelector(`[data-wait="${t.mid}"]`); if (el) el.textContent = waitText(t, m); }
+      for (const t of turns) { const el = m && waiting(t) && root.querySelector(`[data-wait="${t.mid}"]`); if (el) el.textContent = t.dir === 'out' ? liveLine(t, m) : waitText(t, m); }
     }, 1000);
     if (!need && tickTimer) { clearInterval(tickTimer); tickTimer = null; }
   }
@@ -706,7 +751,7 @@ function createTeammatesPage({ document, window, ipcRenderer, closeOtherPanels =
         const access = val('av-access') || 'readonly';
         const isFull = access === 'full';
         const req = { id: modal.avatar?.id || '', name: val('av-name'), desc: val('av-desc'), cwd: val('av-cwd'),
-          kind: isFull ? (val('av-kind') || 'codeagent') : 'codeagent', opts: { model: isFull ? val('av-model').trim() : '' }, reception: val('av-recv') || 'auto', access,
+          kind: isFull ? (val('av-kind') || 'codeagent') : 'codeagent', opts: { model: isFull ? val('av-model').trim() : '' }, reception: val('av-recv') || 'auto', access, visibility: val('av-vis') || 'process',
           ...(isFull && modal.useDefault ? { useDefault: true } : {}) };
         if (isFull && modal.useDefault) { delete req.kind; delete req.opts; }
         const cur = { ...modal, avatar: { ...modal.avatar, ...req }, busy: true, error: '' };
@@ -746,7 +791,7 @@ function createTeammatesPage({ document, window, ipcRenderer, closeOtherPanels =
     return undefined;
   }
   async function onChange(e) {
-    if (e.target && e.target.dataset && e.target.dataset.slot === 'av-access' && modal && modal.kind === 'avatar') { captureDraft(); renderModal(); return; }
+    if (e.target && e.target.dataset && ['av-access', 'av-vis'].includes(e.target.dataset.slot) && modal && modal.kind === 'avatar') { captureDraft(); renderModal(); return; }
     const f = e.target.dataset.field;
     if (!f) return;
     lastInfo = '';

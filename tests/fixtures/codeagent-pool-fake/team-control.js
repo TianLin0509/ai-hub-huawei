@@ -147,6 +147,23 @@ module.exports = ({ sessionId, transcript, cwd, fireHook, prompt, menu }) => {
       writeAnswer(uuid, followTeamGuide(text));
       fireHook('Stop', 'stop'); prompt(); return;
     }
+    // CODEAGENT_POOL_FAKE_STEPS_MS：先写一段「思考 + 读文件」，过一半时间写工具结果，到点再回答（测团队作答过程的转发）。
+    const stepsMs = Number(process.env.CODEAGENT_POOL_FAKE_STEPS_MS) || 0;
+    // CODEAGENT_POOL_FAKE_STEPS_MATCH：只对内容含这段字的提问走慢步骤，其余照常立即回答。
+    const stepsMatch = process.env.CODEAGENT_POOL_FAKE_STEPS_MATCH || '';
+    if (stepsMs > 0 && !stopFixture && (!stepsMatch || text.includes(stepsMatch))) {
+      const toolId = 'toolu_' + randomUUID().replace(/-/g, '').slice(0, 20), aid = randomUUID();
+      fs.appendFileSync(transcript, JSON.stringify({ type: 'assistant', sessionId, cwd, uuid: aid, parentUuid: uuid, timestamp: new Date().toISOString(),
+        message: { role: 'assistant', model: 'fixture-no-model', content: [{ type: 'thinking', thinking: '先看看分身目录里的说明文件' },
+          { type: 'tool_use', id: toolId, name: 'Read', input: { file_path: path.join(cwd, 'notes.md') } }], stop_reason: 'tool_use' } }) + '\n');
+      setTimeout(() => {
+        const rid = randomUUID();
+        fs.appendFileSync(transcript, JSON.stringify({ type: 'user', sessionId, cwd, uuid: rid, parentUuid: aid, timestamp: new Date().toISOString(),
+          message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: toolId, content: '夹具说明：端口 18768' }] } }) + '\n');
+        setTimeout(() => { writeAnswer(rid, '夹具已收到消息。'); fireHook('Stop', 'stop'); prompt(); }, stepsMs / 2);
+      }, stepsMs / 2);
+      return;
+    }
     writeAnswer(uuid, stopFixture && text.includes('STOP_FIXTURE_NEXT') ? 'STOP_FIXTURE_CURRENT_ANSWER' : '夹具已收到消息。');
     fireHook('Stop', 'stop');
     prompt();

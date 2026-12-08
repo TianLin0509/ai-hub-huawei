@@ -11,6 +11,17 @@ const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 const CARD_API = /queryCardRecord/;
 const HOLIDAY_API = /queryHolidayCalendarDetails/;
 const KEEP_API = /attendanceCompanion|attendanceDocument/;
+const extras = require('../core/company-attendance/extras');
+// 读到打卡记录后，再点一次日历的「上个月」：页面会自己请求上个月的单据与月度统计（月初补交的请假、公干才能算进上个月）。
+const CLICK_PREV_MONTH = `(() => { const b = [...document.querySelectorAll('button.prev-btn')].find((x) => x.offsetParent && !x.disabled); if (!b) return false; b.click(); return true; })()`;
+// 要等的「上个月」：点之前已见到的最晚月份（单据或统计）的前一个月；一个都没见到时按本机当月算。
+function prevMonthOf(extra, now = new Date()) {
+  const seen = [...extra.forms.map((f) => String(f.range?.[0] || '').slice(0, 7)), ...extra.stats.map((x) => x.month)].filter((m) => /^\d{4}-\d{2}$/.test(m)).sort();
+  const base = seen.length ? seen[seen.length - 1] : `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  const [y, m] = base.split('-').map(Number);
+  const d = new Date(y, m - 2, 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
 
 // findEdge / markOwner 统一放在 edge-headless.js（2026-11-19 生命周期层），这里转出给老调用方。
 // 复制本机 Edge 的登录状态到临时资料（考勤、帖子共用）。2026-12-06 修：以前写死只拷 Default、一个都没拷到就直接报错放弃，
@@ -54,6 +65,9 @@ const CLICK_CARD = `(() => { const els = [...document.querySelectorAll('a,button
 async function captureWithEdge({ url, timeoutMs = 90000, loginGraceMs = LOGIN_GRACE_MS, pollMs = 2000, errorPageMs = ERROR_PAGE_MS, logger = console, env = process.env, signal = null,
   launch = launchHeadlessEdge, connect = connectCdp, fetchJson = getJson, find = findEdge, edgeWaitMs } = {}) {
   const result = { ok: false, via: 'edge', records: null, holidays: null, needsLogin: false, error: '', unavailable: false };
+  // 班次、请假公干单据、月度统计（core/company-attendance/extras.js）：页面自己加载的，顺带接住；没有也不影响打卡记录。
+  const extra = { shift: null, forms: [], stats: [] };
+  const posts = new Map();
   if (!find(env)) { result.error = '本机没有找到 Edge'; result.unavailable = true; return result; }
   let edge = null, cdp = null, navigated = false;
   try {
@@ -70,17 +84,23 @@ async function captureWithEdge({ url, timeoutMs = 90000, loginGraceMs = LOGIN_GR
     const watch = new Map();
     let send = null;
     cdp = await connect(page.webSocketDebuggerUrl, { onEvent: async (m) => {
-      if (m.method === 'Network.responseReceived') {
+      if (m.method === 'Network.requestWillBeSent') {
+        const r = m.params.request || {};
+        if (KEEP_API.test(String(r.url || '')) && r.postData) posts.set(m.params.requestId, String(r.postData).slice(0, 2000));
+      } else if (m.method === 'Network.responseReceived') {
         const u = String(m.params.response?.url || '');
-        if (KEEP_API.test(u) && /json/i.test(m.params.response?.mimeType || '')) watch.set(m.params.requestId, u);
+        const code = Number(m.params.response?.status || 200);
+        if (KEEP_API.test(u) && /json/i.test(m.params.response?.mimeType || '') && code >= 200 && code < 300) watch.set(m.params.requestId, u);
       } else if (m.method === 'Network.loadingFinished' && watch.has(m.params.requestId)) {
         const u = watch.get(m.params.requestId); watch.delete(m.params.requestId);
+        const post = posts.get(m.params.requestId); posts.delete(m.params.requestId);
         const b = await send('Network.getResponseBody', { requestId: m.params.requestId });
         try {
           const text = b.result.base64Encoded ? Buffer.from(b.result.body, 'base64').toString('utf8') : b.result.body;
           const json = JSON.parse(text);
           if (CARD_API.test(u)) result.records = Array.isArray(json) ? json : (Array.isArray(json?.data) ? json.data : null);
           if (HOLIDAY_API.test(u)) result.holidays = Array.isArray(json) ? json : (Array.isArray(json?.data) ? json.data : null);
+          try { extras.collect(extra, u, json, post); } catch { /* 补充数据认不出不影响打卡记录 */ }
         } catch { /* 不是 JSON */ }
       }
     } });
@@ -118,8 +138,18 @@ async function captureWithEdge({ url, timeoutMs = 90000, loginGraceMs = LOGIN_GR
       if (!clicked && st.hasCardTab) {
         clicked = !!(await send('Runtime.evaluate', { expression: CLICK_CARD, returnByValue: true }))?.result?.result?.value;
       }
-      if (result.records) { await delay(800); break; }
+      if (result.records) {
+        // 当月单据通常在打卡记录之前就到了；再点一次「上个月」，最多再等 6 秒接上个月的单据和统计（取不到就算了）。
+        const target = prevMonthOf(extra);
+        let prev = false;
+        try { prev = (await send('Runtime.evaluate', { expression: CLICK_PREV_MONTH, returnByValue: true }))?.result?.result?.value === true; } catch { /* 没有日历按钮 */ }
+        const arrived = () => extra.forms.some((f) => String(f.range?.[0] || '').startsWith(target)) && extra.stats.some((x) => x.month === target);
+        const until = Math.min(deadline, Date.now() + (prev ? 6000 : 0));
+        while (prev && Date.now() < until && !arrived() && !signal?.aborted && !cdp.closed && !edge.closed) await delay(250);
+        break;
+      }
     }
+    if (extra.shift || extra.forms.length || extra.stats.length) result.extras = extra;
     if (result.records) { result.ok = true; result.error = ''; }
     else if (result.error) { /* 已写明原因 */ }
     else if (!result.needsLogin && loginSince) { result.needsLogin = true; result.error = `需要登录（停在 ${st.host || '登录页'}）`; }

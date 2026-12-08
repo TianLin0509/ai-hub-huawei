@@ -293,7 +293,9 @@ test('考勤页每天卡片和时间轴都显示带符号的净加班，不再�
 test('#184 考勤设置：标准工时制与弹性工作制分组分隔，「核心时段」改叫「弹性制必在时段」并带说明，界面不再出现旧名', () => {
   const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '../renderer/company-attendance-page.js'), 'utf8');
   assert.doesNotMatch(src, /核心时段/);
-  assert.match(src, /<h3 class="att-group">标准工时制<\/h3>/);
+  // 12-08 起最上面多了「计算口径」一组（按公司班次 / 自己设定），标准工时制随之加分隔线。
+  assert.match(src, /<h3 class="att-group">计算口径<\/h3>/);
+  assert.match(src, /<h3 class="att-group att-group-sep">标准工时制<\/h3>/);
   assert.match(src, /<h3 class="att-group att-group-sep">弹性工作制（可选/);
   assert.match(src, /弹性制必在时段\$\{[^}]*iconHintHtml\('弹性制必在时段/, '名字旁带 ⓘ 说明');
   assert.ok(src.includes('只在勾选弹性工作制后使用') && src.includes('不参与加班计算、不另扣时间'), '说明写清用途');

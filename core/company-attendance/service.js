@@ -19,6 +19,7 @@ const LOG_KEEP = 30;
 const CARD_API = /queryCardRecord/;
 const HOLIDAY_API = /queryHolidayCalendarDetails/;
 const { transientEdgeError } = require('../company-xgate');
+const extras = require('./extras');
 // Edge 错误页文字里的 DNS_PROBE_*（如 DNS_PROBE_FINISHED_NXDOMAIN）也是解析不到（复审 P1）。
 const DNS_FAIL = /ERR_NAME_NOT_RESOLVED|ERR_NAME_RESOLUTION_FAILED|DNS_PROBE_[A-Z_]+/;
 // 连接层失败（浏览器原始报错，如 ERR_CONNECTION_CLOSED (-100) loading '…'）：翻成人话并给下一步，原始代码留在括号里方便排查（11-21 深查 #11）。
@@ -158,6 +159,15 @@ function scrubError(text) {
     .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '***@***');
 }
 
+// 计算口径：用户以前自己改过核心工作时间或开过弹性制的，保持手动（不擅自换掉他选的）；其余默认自动按公司班次。
+// 只点过「保存」、时间没改的（存下的就是默认值）不算改过。
+function shiftModeOf(s = {}) {
+  if (s.shiftMode === 'auto' || s.shiftMode === 'manual') return s.shiftMode;
+  const wt = s.workTime ? calc.normalizeWorkTime(s.workTime).workTime : null;
+  const custom = !!wt && Object.keys(calc.DEFAULT_WORK_TIME).some((k) => wt[k] !== calc.DEFAULT_WORK_TIME[k]);
+  return custom || (s.flex && s.flex.on) ? 'manual' : 'auto';
+}
+
 function holidaysFrom(list) {
   const out = {};
   for (const h of Array.isArray(list) ? list : []) {
@@ -186,6 +196,7 @@ class CompanyAttendance {
     const fromEmail = companyDomain.companyDomainOf((() => { try { return this.deps.accountEmail?.() || ''; } catch { return ''; } })());
     const known = own || fromEmail ? null : companyDomain.knownDomain(this.deps.dataDir);
     return { domain: own || fromEmail || known.domain, domainFrom: own ? 'settings' : fromEmail ? 'assistant-email' : known.from, autoDaily: s.autoDaily !== false, workTime: calc.normalizeWorkTime(s.workTime).workTime, flex: calc.normalizeFlex(s.flex).flex,
+      shiftMode: shiftModeOf(s),
       page: normalizePage(s.page), lastPage: PAGES[s.lastPage] ? s.lastPage : '' };
   }
   // 设置里没有时自动找（内置默认、WeLink 账号），找到就记下，用户不用手填。
@@ -202,6 +213,7 @@ class CompanyAttendance {
     if (patch.domain !== undefined) s.domain = String(patch.domain).includes('@') ? domainFromEmail(patch.domain) : normalizeDomain(patch.domain);
     if (patch.autoDaily !== undefined) s.autoDaily = !!patch.autoDaily;
     if (patch.page !== undefined) s.page = normalizePage(patch.page);
+    if (patch.shiftMode !== undefined) s.shiftMode = patch.shiftMode === 'manual' ? 'manual' : 'auto';
     if (patch.workTime !== undefined) {
       if (patch.workTime === null) delete s.workTime;
       else {
@@ -259,7 +271,7 @@ class CompanyAttendance {
       const holidays = {};
       for (const k of Object.keys(status.holidays || {})) holidays[k] = true;
       const r = status.rules || calc.rulesFromWorkTime({});
-      const opts = { holidays, rules: calc.calcRules(r) };
+      const opts = { holidays, rules: calc.calcRules(r), forms: status.forms || {} };
       const today = status.today, days = calc.buildDays(status.records || [], opts);
       const m = calc.monthReport(days, today.slice(0, 7), today, opts);
       if (!(m.willExceed || m.over) || m.workdays < 2 || !calc.isWorkKind(calc.dayKind(today, opts))) return null;
@@ -297,9 +309,10 @@ class CompanyAttendance {
     const fromCap = (cap, via) => {
       const card = (cap.json || []).find((r) => CARD_API.test(String(r.url)) && (Array.isArray(r.json) || Array.isArray(r.json?.data)));
       const hol = (cap.json || []).find((r) => HOLIDAY_API.test(String(r.url)));
-      if (card) return { ok: true, via, records: pick(card), holidays: pick(hol) };
+      const more = () => { const acc = { shift: null, forms: [], stats: [] }; for (const r of cap.json || []) { try { extras.collect(acc, r.url, r.json, r.post); } catch { /* 认不出就跳过 */ } } return acc.shift || acc.forms.length || acc.stats.length ? acc : null; };
+      if (card) return { ok: true, via, records: pick(card), holidays: pick(hol), extras: more() };
       const guessed = od && !cap.needsLogin ? guessRecords(cap.json) : null;
-      if (guessed) return { ok: true, via, records: guessed, holidays: pick(hol) };
+      if (guessed) return { ok: true, via, records: guessed, holidays: pick(hol), extras: more() };
       const seen = od && !cap.needsLogin ? apiPaths(cap.json) : [];
       tries.push({ via, needsLogin: !!cap.needsLogin, error: cap.needsLogin ? `需要登录${hostOf(cap.finalUrl)}` : '没截到打卡记录' + (seen.length ? `（页面接口：${seen.join('、')}）` : '') });
       return null;
@@ -330,6 +343,20 @@ class CompanyAttendance {
     const ran = tries.filter((t) => !t.unavailable);
     return { ok: false, needsLogin: ran.length > 0 && ran.every((t) => t.needsLogin), edgeUnavailable: !!edge?.unavailable, edgeTransient: !!edge?.transient, hubAtLogin,
       error: tries.map((t) => (t.via === 'hub' ? 'Hub 窗口：' : 'Edge：') + t.error).join('；') || '没有可用的取数方式' };
+  }
+  // 班次、请假公干单据、公司月度统计（extras.js）：各存一个文件；读不到的保留上次的，不清空。
+  saveExtras(x, at) {
+    if (!x) return;
+    try {
+      if (x.shift) this.write('shift', { ...x.shift, fetchedAt: at });
+      if (x.forms && x.forms.length) this.write('forms', extras.mergeForms(this.read('forms', {}), x.forms));
+      if (x.stats && x.stats.length) this.write('company-stats', extras.mergeStats(this.read('company-stats', {}), x.stats));
+    } catch { /* 补充数据写失败不影响打卡记录 */ }
+  }
+  // 当前计算口径：自动（默认）且读到过班次 → 按公司班次；否则用设置里的核心工作时间 / 弹性制。
+  rules(settings = this.settings(), shift = this.read('shift', null)) {
+    if (settings.shiftMode === 'auto' && shift) { const r = calc.rulesFromShift(shift); if (r) return r; }
+    return calc.rulesFromWorkTime(settings.workTime, settings.flex);
   }
   // Hub 隐藏窗口以前登上过考勤（读成功过，或在 Hub 登录窗口里登过）：Edge 停在登录页时仍值得再试它（审查 P1-2，不丢旧登录）。
   // 老版本没记 hubOkAt：看读取记录里有没有晚于上次失效的 Hub 窗口成功。
@@ -376,6 +403,7 @@ class CompanyAttendance {
           this.write('records', merged.list);
           const hol = holidaysFrom(r.holidays);
           if (Object.keys(hol).length) this.write('holidays', { ...this.read('holidays', {}), ...hol });
+          this.saveExtras(r.extras, at);
           entry = { at, reason, ok: true, via: r.via, page, got: r.records.length, added: merged.added, updated: merged.updated };
           const saved = this.read('settings', {});
           if (saved.lastPage !== page) this.write('settings', { ...saved, lastPage: page });
@@ -468,10 +496,12 @@ class CompanyAttendance {
     const st = this.read('state', {});
     const records = this.read('records', []);
     const settings = this.settings();
+    const shift = this.read('shift', null);
     const lastSuccess = st.lastSuccessAt ? Date.parse(st.lastSuccessAt) : 0;
     const staleDays = lastSuccess ? Math.floor((this.now().getTime() - lastSuccess) / 86400000) : null;
     return {
-      ok: true, today: this.todayKey(), syncing: !!this.syncing, settings, rules: calc.rulesFromWorkTime(settings.workTime, settings.flex),
+      ok: true, today: this.todayKey(), syncing: !!this.syncing, settings, rules: this.rules(settings, shift),
+      shift, forms: this.read('forms', {}), companyStats: this.read('company-stats', {}),
       url: attendanceUrl(settings.domain, process.env, pagesToTry(settings)[0]), pages: Object.entries(PAGES).map(([id, p]) => ({ id, label: p.label })), records, holidays: this.read('holidays', {}),
       lastResult: st.lastResult || null, lastSuccessAt: st.lastSuccessAt || null, lastAttemptAt: st.lastAttemptAt || null,
       weclawSummary: this.read('weclaw-summary', null),
@@ -482,4 +512,4 @@ class CompanyAttendance {
   changed() { try { this.deps.onChanged?.(); } catch { /* 界面没开 */ } }
 }
 
-module.exports = { CompanyAttendance, attendanceUrl, holidaysFrom, guessRecords, pagesToTry, apiPaths, scrubError, netFailMessage };
+module.exports = { CompanyAttendance, attendanceUrl, holidaysFrom, guessRecords, pagesToTry, apiPaths, scrubError, netFailMessage, shiftModeOf };

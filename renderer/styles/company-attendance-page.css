@@ -104,6 +104,7 @@
 .att-sp{flex:1}
 .company-attendance-page .att-field{display:flex;flex-direction:column;align-items:stretch;gap:6px;margin-bottom:12px;font-size:var(--hw-fs-13);color:var(--hw-text-2)}
 .att-field input{height:34px;border:0;border-radius:var(--hw-r-sm);background:var(--hw-surface-3);padding:0 12px;font:inherit;color:var(--hw-text-1);max-width:420px}
+.att-field input[type=radio]{height:auto;padding:0;background:none}
 .att-time-row{display:flex;gap:6px;align-items:center;flex-wrap:wrap;color:var(--hw-text-2);margin-top:4px}
 .att-field .att-time-row input{width:112px;padding:0 8px}
 .att-input{height:34px;width:300px;border:0;border-radius:var(--hw-r-sm);background:var(--hw-surface-3);padding:0 12px;font:inherit;color:var(--hw-text-1)}
@@ -147,6 +148,8 @@
 .att-tl .std{position:absolute;top:6px;bottom:4px;background:var(--hw-brand-soft);border-radius:4px;opacity:.7}
 .att-tl .br{position:absolute;top:23px;height:3px;border-radius:2px;background:var(--hw-brand)}
 .att-tl .br.ot{background:var(--hw-amber)}
+.att-tl .br.fm{top:21px;height:7px;background:transparent;border:1px dashed var(--hw-brand);border-radius:2px;opacity:.8}
+.att-hero-sub.att-sys{margin-top:4px}
 .att-tl .pt{position:absolute;top:15px;transform:translateX(-50%)}
 .att-tl .tx{position:absolute;top:-2px;font-size:var(--hw-fs-12);color:var(--hw-text-2);transform:translateX(-50%);white-space:nowrap}
 .att-tl .hh{font-family:var(--hw-font-num);font-size:var(--hw-fs-14);font-weight:600;text-align:right}
@@ -170,3 +173,6 @@
 /* 考勤设置分组（#184）：标准工时制与弹性工作制分开，免得「核心工作时间」和「弹性制必在时段」被当成一回事 */
 .att-settings .att-group{margin:4px 0 8px;font-size:var(--hw-fs-13);font-weight:600;color:var(--hw-text-1)}
 .att-settings .att-group-sep{margin-top:14px;padding-top:12px;border-top:1px solid var(--hw-line)}
+.att-settings .att-manual>summary{cursor:pointer;margin-top:10px;padding-top:10px;border-top:1px solid var(--hw-line);font-size:var(--hw-fs-13);color:var(--hw-text-2)}
+.att-settings .att-manual[open]>summary{margin-bottom:4px}
+.att-settings .att-manual{margin-bottom:8px}

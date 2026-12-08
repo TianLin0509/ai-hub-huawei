@@ -11,7 +11,7 @@ function viewModel(status, now = new Date()) {
   const holidays = {};
   for (const k of Object.keys(status?.holidays || {})) holidays[k] = true;
   const r = status?.rules || A.rulesFromWorkTime({});
-  const opts = { holidays, rules: A.calcRules(r) };
+  const opts = { holidays, rules: A.calcRules(r), forms: status?.forms || {} };
   const today = status?.today || A.dateKey(now);
   // 月报、年报自己会排除今天；把今天也交给月报，弹性制才能按今天的上班卡推算几点走。
   const all = A.buildDays(status?.records || [], opts);
@@ -70,6 +70,20 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
   const call = async (channel, payload) => { const r = await ipcRenderer.invoke('company-attendance:' + channel, payload); if (r && r.ok === false) throw new Error(r.error || '操作未完成'); return r; };
   const badge = t => `<i class="att-bd${t === '手' ? ' m' : ''}">${esc(t || '·')}</i>`;
 
+  // 班次一句话：「弹性班次 FLXG · 每天 8 小时 · 休息 12:30–14:00、17:30–18:00 · 必在 09:00–17:30」
+  function shiftLine(sh) {
+    if (!sh) return '';
+    const rests = (sh.rests || []).map(([a, b]) => `${a}–${b}`).join('、');
+    return [`${esc(sh.type || '班次')}${sh.code ? ' ' + esc(sh.code) : ''}`, `每天 ${esc(sh.duration)} 小时`, rests ? `休息 ${esc(rests)}` : '', sh.coreStart && sh.coreEnd ? `必在 ${esc(sh.coreStart)}–${esc(sh.coreEnd)}` : ''].filter(Boolean).join(' · ');
+  }
+  // 公司考勤系统自己的月度数（页面加载时一并读到），放在本月大数字下面对账。
+  function companyStatsLine() {
+    const st = status?.companyStats?.[vm.ym];
+    if (!st) return '';
+    const n = v => (v == null ? '—' : String(Math.round(v * 100) / 100));
+    return `<div class="att-hero-sub att-sys">公司考勤系统本月：请假 ${n(st.leaveDays)} 天 · 公干 ${n(st.businessTripDays)} 天 · 已批加班 ${n(st.overtimeHours)} 小时 · 欠工时 <b class="${st.oweHours > 0 ? 'red' : ''}">${n(st.oweHours)}</b> 小时</div>`;
+  }
+
   function nav() {
     let btn = document.getElementById('btn-company-attendance');
     if (btn) return btn;
@@ -104,6 +118,8 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
       const b = event.target.closest('[data-att]');
       if (b) { event.preventDefault(); void action(b.dataset.att, b).catch(e => showMessage?.(e.message)); }
     });
+    // 选「按自己设定的时间算」时，把折叠的时间设置展开，免得选了却看不到要填的地方。
+    page.addEventListener('change', e => { if (e.target?.dataset?.f === 'modeManual' && e.target.checked) { const d = page.querySelector('[data-att-manual]'); if (d) d.open = true; } });
     page.addEventListener('keydown', e => { if (e.key === 'Escape' && drawer.open) { drawer.open = false; renderDrawer(); } });
   }
   function place() {
@@ -183,6 +199,15 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
   }
   function rulesHtml() {
     const w = vm.work, t = w.workTime;
+    if (w.company) {
+      const rests = (w.restBreaks || []).map(([a, b]) => `${A.fmtClock(a)}–${A.fmtClock(b)}`).join('、');
+      return `<details class="att-rules"><summary>加班怎么算（按公司班次，和公司考勤系统同一算法）</summary><ul>
+      <li>班次自动读取：${shiftLine(status.shift)}。在「设置」里可以改成自己设定的时间。</li>
+      <li>工作日：首次到末次打卡的时长，扣掉班次休息段 ${rests || '—'}，再减每天 ${w.flexSettings.dailyHours} 小时，多出是加班、不足为负。</li>
+      <li>请假、公干按单据计入：按时段请的，那段算在岗；整天的单据当天按满 ${w.flexSettings.dailyHours} 小时算。只有一次打卡又没有单据的日子标「缺卡」，不计不扣。</li>
+      <li>周末、节假日在岗都算加班，同样扣班次休息段；月末周六是正常上班日。一天从 05:00 算起。统计只到昨天。</li>
+      <li>大数字下面一行是公司考勤系统本月给出的请假、公干、已批加班和欠工时，可以拿来对账。</li></ul></details>`;
+    }
     if (w.flex) {
       const f = w.flexSettings;
       return `<details class="att-rules"><summary>加班怎么算（弹性工作制）</summary><ul>
@@ -212,7 +237,7 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
     const m = vm.month;
     const hero = `<section class="att-card att-hero"><div class="att-hero-num"><div class="l">${Number(vm.ym.slice(5))} 月净加班 · 统计至昨日</div>
         <div class="v">${h1(m.net)}<small>小时</small></div><div class="n">相当于${moreLess(m.equivalentDays)} <b>${Math.abs(m.equivalentDays).toFixed(1)}</b> 天班（每天 8 小时）</div></div>
-        <div class="att-hero-cap">${capBar()}<div class="att-hero-sub">${vm.work.flex ? `弹性制 · 多出 ${h1(m.gross)} − 不足 ${h1(m.owe)}（${m.workdays} 个工作日，每天规定 ${vm.work.flexSettings.dailyHours} 小时）${m.coreMiss ? ` · ${m.coreMiss} 天没覆盖弹性制必在时段` : ''}${m.singlePunchDays ? ` · ${m.singlePunchDays} 天缺卡未计` : ''}` : `加班 ${h1(m.gross)} − 扣除 ${h1(m.owe)}（${m.workdays} 个工作日 × ${h1(vm.work.owePerWorkday)}）`} · 本月 ${m.monthWorkdays} 个工作日</div></div></section>`;
+        <div class="att-hero-cap">${capBar()}<div class="att-hero-sub">${vm.work.company ? `按公司班次${vm.work.shiftCode ? ' ' + esc(vm.work.shiftCode) : ''} · 多出 ${h1(m.gross)} − 不足 ${h1(m.owe)}（${m.workdays} 个工作日，每天 ${vm.work.flexSettings.dailyHours} 小时）${m.formDays ? ` · ${m.formDays} 天请假/公干已计入` : ''}${m.singlePunchDays ? ` · ${m.singlePunchDays} 天缺卡未计` : ''}` : vm.work.flex ? `弹性制 · 多出 ${h1(m.gross)} − 不足 ${h1(m.owe)}（${m.workdays} 个工作日，每天规定 ${vm.work.flexSettings.dailyHours} 小时）${m.coreMiss ? ` · ${m.coreMiss} 天没覆盖弹性制必在时段` : ''}${m.singlePunchDays ? ` · ${m.singlePunchDays} 天缺卡未计` : ''}` : `加班 ${h1(m.gross)} − 扣除 ${h1(m.owe)}（${m.workdays} 个工作日 × ${h1(vm.work.owePerWorkday)}）`} · 本月 ${m.monthWorkdays} 个工作日</div>${companyStatsLine()}</div></section>`;
     const k = `<div class="att-kpis">${
       kpi('工作日平均离开', m.avgLeave != null ? A.fmtClock(m.avgLeave) : '—', '', m.avgLeave != null ? vm.work.flex ? `平均 ${A.fmtClock(m.avgArrive)} 到 · ${m.workdays} 天里 ${m.late22} 天过了 22 点` : `比 ${vm.work.workTime.eveningFrom} 晚 ${hm(Math.max(0, m.avgLeave - vm.work.pmStart))} · ${m.workdays} 天里 ${m.late22} 天过了 22 点` : '本月还没有工作日记录')}${
       kpi('折算日均工时', h1(m.convertedDaily), '小时', `规定 8 小时 + 日均净加班 ${h1(m.avgNetPerWorkday)}`)}${
@@ -249,14 +274,18 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
         tr += `<span class="pt" style="left:${X(s.a)}">${badge(s.ta)}</span><span class="pt" style="left:${X(s.b)}">${badge(s.tb)}</span>`;
         tr += s.b - s.a < 90 ? `<span class="tx" style="left:${X((s.a + s.b) / 2)}">${clk(s.a)}–${clk(s.b)}</span>` : `<span class="tx" style="left:${X(s.a)}">${clk(s.a)}</span><span class="tx" style="left:${X(s.b)}">${clk(s.b)}</span>`;
       }
-      const tags = [KIND[x.kind] ? `<span class="att-tag ${A.isWorkKind(x.kind) ? 'mute' : 'blue'}">${KIND[x.kind]}</span>` : '', x.leave >= 1320 ? '<span class="att-tag amber">22 点后离开</span>' : '', x.nightReturn ? '<span class="att-tag amber">凌晨回来过</span>' : '', x.manual ? '<span class="att-tag mute">有手动卡</span>' : '', x.flex && x.singlePunch ? '<span class="att-tag amber">缺卡 · 未计</span>' : '', x.coreLate ? '<span class="att-tag amber">弹性制必在时段开始后才到</span>' : '', x.coreEarly ? '<span class="att-tag amber">弹性制必在时段结束前离开</span>' : ''].join('');
+      // 只有按时长算（公司班次 / 弹性制）的工作日，单据才计工时，才画虚线块（审查建议 5）。
+      for (const g of R.flex && A.isWorkKind(x.kind) ? A.formsOfDay(vm.opts.forms, x.date, R.formWindow).segs : []) {
+        tr += `<div class="br fm" style="left:${X(g[0])};width:${W(g[1] - g[0])}" title="请假 / 公干单据"></div>`;
+      }
+      const tags = [KIND[x.kind] ? `<span class="att-tag ${A.isWorkKind(x.kind) ? 'mute' : 'blue'}">${KIND[x.kind]}</span>` : '', x.leave >= 1320 ? '<span class="att-tag amber">22 点后离开</span>' : '', x.nightReturn ? '<span class="att-tag amber">凌晨回来过</span>' : '', x.manual ? '<span class="att-tag mute">有手动卡</span>' : '', ...(x.forms || []).map(l => `<span class="att-tag blue">${esc(l)}</span>`), x.flex && x.singlePunch ? '<span class="att-tag amber">缺卡 · 未计</span>' : '', x.coreLate ? `<span class="att-tag amber">${x.company ? '班次' : '弹性制'}必在时段开始后才到</span>` : '', x.coreEarly ? `<span class="att-tag amber">${x.company ? '班次' : '弹性制'}必在时段结束前离开</span>` : ''].join('');
       h += `<div class="dd${x.date === drawer.focus ? ' hl' : ''}">${md(x.date)}<small>周${x.weekdayName}</small></div>${tr}</div><div class="hh">${x.flex && x.singlePunch ? '缺卡' : signedNet(x)}</div><div class="tg">${tags}</div>`;
     }
     return h + '</div>';
   }
   function ledgerHtml(list, sum) {
     if (vm.work.flex) {
-      const frow = x => `<tr class="${x.date === drawer.focus ? 'hl' : ''}${A.isWorkKind(x.kind) ? '' : ' rest'}"><td>${md(x.date)}</td><td>周${x.weekdayName}</td><td>${clk(x.arrive)} ${badge(x.arriveTag)}</td><td>${clk(x.leave)} ${badge(x.leaveTag)}</td><td class="r">${hm(x.span)}</td><td class="r">${x.flex ? (x.singlePunch ? '缺卡' : hm(x.worked)) : '—'}</td><td class="r">${x.flex && x.required ? hm(x.required) : '—'}</td><td class="r">${x.otRest ? hm(x.otRest) : '—'}</td><td class="r"><b>${x.net < 0 ? '' : '+'}${hm(x.net)}</b></td></tr>`;
+      const frow = x => `<tr class="${x.date === drawer.focus ? 'hl' : ''}${A.isWorkKind(x.kind) ? '' : ' rest'}"><td>${md(x.date)}</td><td>周${x.weekdayName}</td><td>${clk(x.arrive)} ${badge(x.arriveTag)}</td><td>${clk(x.leave)} ${badge(x.leaveTag)}</td><td class="r">${hm(x.span)}</td><td class="r">${x.flex ? (x.singlePunch ? '缺卡' : hm(x.worked) + (x.forms ? '<sup class="att-next">单</sup>' : '')) : '—'}</td><td class="r">${x.flex && x.required ? hm(x.required) : '—'}</td><td class="r">${x.otRest ? hm(x.otRest) : '—'}</td><td class="r"><b>${x.net < 0 ? '' : '+'}${hm(x.net)}</b></td></tr>`;
       return `<table class="att-ledger"><thead><tr><th>日期</th><th>星期</th><th>首次</th><th>末次</th><th class="r">在岗</th><th class="r">计工时</th><th class="r">规定</th><th class="r">周末/假日</th><th class="r">净加班</th></tr></thead><tbody>
       <tr class="sum"><td colspan="4">合计 · 工作日 ${sum.workdays} 天 · 周末/假日 ${sum.restDays} 天</td><td class="r">${h1(sum.span)}</td><td class="r">${h1(sum.worked)}</td><td class="r">—</td><td class="r">${h1(sum.rest)}</td><td class="r">${h1(sum.net)}h</td></tr>
       ${list.map(frow).join('')}</tbody></table>`;
@@ -283,7 +312,7 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
         <span class="att-seg"><button type="button" data-att="view" data-v="time" class="${drawer.view === 'time' ? 'on' : ''}">时间轴</button><button type="button" data-att="view" data-v="ledger" class="${drawer.view === 'ledger' ? 'on' : ''}">账本</button></span>
         <span class="att-dsum">净加班 <b>${h1(sum.net)}</b> 小时</span>
         <button type="button" class="att-x" data-att="close" aria-label="关闭">×</button></div>
-      <div class="att-dnote">${vm.work.flex ? '浅蓝块 = 弹性制必在时段 · 蓝线 = 工作日在岗（按时长算）· 橙线 = 周末/假日' : '浅蓝块 = 额定上班 · 橙线 = 算加班'} · 智 / 手 = 智能 / 手动打卡</div>
+      <div class="att-dnote">${vm.work.company ? '浅蓝块 = 班次必在时段 · 蓝线 = 工作日在岗（按时长算）· 虚线块 = 请假/公干单据 · 橙线 = 周末/假日' : vm.work.flex ? '浅蓝块 = 弹性制必在时段 · 蓝线 = 工作日在岗（按时长算）· 橙线 = 周末/假日' : '浅蓝块 = 额定上班 · 橙线 = 算加班'} · 智 / 手 = 智能 / 手动打卡</div>
       <div class="att-dbody">${list.length ? (drawer.view === 'time' ? timelineHtml(list) : ledgerHtml(list, sum)) : '<div class="att-empty"><p>这个月没有记录</p></div>'}</div></aside>`;
     // 只滚抽屉自己的列表：scrollIntoView 会连带滚动整页外框，把页头推出视口。
     const body = el.querySelector('.att-dbody'), hl = drawer.focus && el.querySelector('.hl');
@@ -304,7 +333,12 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
     const fx = s.flex || A.DEFAULT_FLEX;
     el.innerHTML = `<div class="att-card att-settings"><h2>考勤设置</h2>
       <label class="att-field"><span>公司域名（考勤地址用它拼出）</span><input data-f="domain" value="${esc(s.domain || '')}" placeholder="自动找到；也可填公司邮箱或域名"></label>
-      <h3 class="att-group">标准工时制</h3>
+      ${status.shift ? `<h3 class="att-group">计算口径</h3>
+      <div class="att-field"><label class="att-check"><input type="radio" name="att-mode" data-f="modeAuto" ${s.shiftMode !== 'manual' ? 'checked' : ''}> 按公司班次自动算（推荐，和公司考勤系统同一算法）</label>
+        <div class="att-hint">已读到：${shiftLine(status.shift)}</div>
+        <label class="att-check"><input type="radio" name="att-mode" data-f="modeManual" ${s.shiftMode === 'manual' ? 'checked' : ''}> 按自己设定的时间算</label></div>
+      <details class="att-manual" data-att-manual ${s.shiftMode === 'manual' ? 'open' : ''}><summary>自己设定的时间（选「按自己设定的时间算」时用）</summary>` : `<div class="att-hint">还没读到你的公司班次：读到后自动按公司班次算（和公司考勤系统同一算法），在那之前按下面的时间算。</div><div>`}
+      <h3 class="att-group att-group-sep">标准工时制</h3>
       <div class="att-field"><span>核心工作时间（加班按它算）</span>
         <div class="att-time-row">上午 <input type="time" data-w="amStart" value="${esc(wt.amStart)}"> – <input type="time" data-w="amEnd" value="${esc(wt.amEnd)}">
         下午 <input type="time" data-w="pmStart" value="${esc(wt.pmStart)}"> – <input type="time" data-w="pmEnd" value="${esc(wt.pmEnd)}"></div>
@@ -315,6 +349,7 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
         每天规定 <input type="number" class="att-num" data-x="dailyHours" min="1" max="16" step="0.5" value="${esc(fx.dailyHours)}"> 小时
         <label class="att-check inline"><input type="checkbox" data-x="dinnerBreak" ${fx.dinnerBreak ? 'checked' : ''}> 晚饭段（下午下班到晚上加班起算）不计工时</label></div>
         <div class="att-hint">午休按上面的「上午下班–下午上班」扣除；没覆盖弹性制必在时段的日子只标出来，不另扣。</div></div>
+      ${status.shift ? '</details>' : '</div>'}
       <label class="att-check"><input type="checkbox" data-f="autoDaily" ${s.autoDaily !== false ? 'checked' : ''}> 每天自动读取一次（当天读到就不再访问）</label>
       <label class="att-field"><span>考勤页</span>${pageSelect(s.page, 'page')}</label>
       <p class="att-note">读取地址：${esc(status.url || '正在自动查找公司域名…')}${s.domainFrom && s.domainFrom !== 'settings' ? '（域名是自动找到的）' : ''}</p>
@@ -365,7 +400,7 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
       const flex = { on: x('on').checked, coreStart: x('coreStart').value, coreEnd: x('coreEnd').value, dailyHours: Number(x('dailyHours').value), dinnerBreak: x('dinnerBreak').checked };
       const fcheck = A.normalizeFlex(flex);
       if (flex.on && !fcheck.ok) { showMessage?.('弹性工作制设置不对：' + fcheck.error); return; }   // 没开弹性制不校验它（复审补点）
-      await call('set-settings', { domain: v('domain').value, autoDaily: v('autoDaily').checked, page: v('page').value, workTime, flex });
+      await call('set-settings', { domain: v('domain').value, autoDaily: v('autoDaily').checked, page: v('page').value, workTime, flex, ...(v('modeManual') ? { shiftMode: v('modeManual').checked ? 'manual' : 'auto' } : {}) });
       panelOpen = false; await load(); showMessage?.('考勤设置已保存'); return;
     }
     if (name === 'open-weclaw') { try { await require('./weclaw-hint').openWeclaw(); showMessage?.('已打开员工助手；登录后再点「现在读取」'); } catch (e) { showMessage?.(e.message); } return; }

@@ -1,5 +1,14 @@
 'use strict';
 
+// 会话栏里群聊成员的短编号（2026-12-08）：「m1」「m2」，与组队成员同款标签；编号与自动名「成员 N」同源。
+function meetingMemberTag(session, meeting) {
+  if (!session || !meeting || session.meetingId !== meeting.id) return null;
+  const index = (meeting.subSessions || []).indexOf(session.id || session.hubId);
+  if (index < 0) return null;
+  const stable = /^m([1-9]\d*)$/.exec(String(meeting.slotSpecs?.[index]?.memberId || ''));
+  return `m${stable ? stable[1] : index + 1}`;
+}
+
 function meetingMemberTitlePatch(session, meeting) {
   if (!session || !meeting || session.userRenamed || session.meetingId !== meeting.id) return null;
   const topic = String(meeting.title || '').trim();
@@ -59,4 +68,4 @@ function createMeetingMemberTitleSync({ getMeeting, readSession, writeSession, p
   return { rememberMeeting, syncMeeting, onEvent };
 }
 
-module.exports = { meetingMemberTitlePatch, createMeetingMemberTitleSync };
+module.exports = { meetingMemberTag, meetingMemberTitlePatch, createMeetingMemberTitleSync };

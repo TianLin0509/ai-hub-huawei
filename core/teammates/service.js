@@ -25,14 +25,14 @@ const RECORD_TTL_MS = 30 * 24 * 3600 * 1000;
 const TEXT_MAX = 20000;
 const DEFAULT_DAILY = 20;
 const VISITOR_PURPOSE = 'teammate-visitor';
-const CAPS = ['mate1', 'thread1'];
+const CAPS = ['mate1', 'thread1', 'progress1'];
 // 团队页多对话（2026-12-08）：发问方给每个对话一个编号，接待方按「队友:分身#对话」分别复用来访会话；不带编号的（旧版、主页会话里 @ 的）照旧按「队友:分身」。
 const THREAD_RE = /^[0-9a-f]{12,32}$/;
 const threadKey = (mateId, avatarId, thread = '') => `${mateId}:${avatarId}${thread ? '#' + thread : ''}`;
 const keyMate = key => String(key).split(':')[0];
 const keyAvatar = key => String(key).slice(String(key).indexOf(':') + 1).split('#')[0];
 const LOOP_LOCK_MAX_MS = 2 * 3600 * 1000;
-const TYPES = new Set(['mate-hello', 'mate-ask', 'mate-tell', 'mate-status', 'mate-reply']);
+const TYPES = new Set(['mate-hello', 'mate-ask', 'mate-tell', 'mate-status', 'mate-reply', 'mate-progress']);
 const RANK = { queued: 0, delivered: 1, answering: 2, 'reply-pending': 3, replied: 4 };
 const TERMINAL = new Set(['replied', 'old', 'limit', 'dnd', 'expired', 'failed', 'not-mate', 'no-avatar', 'disabled', 'unknown']);
 // 重启时已提交但没拿到确认的回送：不扫描、不重写、不再重试，记为这个终态，原回复在团队页看（负责人 #546）。
@@ -43,6 +43,7 @@ const VISITOR_ACCESS = new Set(['readonly', 'full']);
 const READONLY_KINDS = new Set(require('./visitor-guard').READONLY_KINDS); // 只读守卫（hook + 计划模式两层）目前只有 CodeAgent 能挂全
 const vguard = require('./visitor-guard');
 const { askMarker, MARKER_PREFIX } = require('./answer-after');
+const prog = require('./progress');
 // 分身配置指纹（权限档 + 真实目录 + 种类）：来访会话启动时记下，复用与写入提问前都和分身当前指纹比对，不一致就不用旧会话。
 // 真实路径原样精确比较（只去末尾分隔符，不转小写）：大小写敏感的目录下，只差大小写的是两个不同目录。
 function samePath(a, b) { return path.resolve(String(a)).replace(/[\\/]+$/, '') === path.resolve(String(b)).replace(/[\\/]+$/, ''); }
@@ -468,7 +469,7 @@ function createTeammatesService({
     else {
       resp = await processEnvelope(m, env, ip);
       // 可重试的回应（本机正在退出）不记入去重表：对方稍后重发时要重新处理。
-      if (env.type !== 'mate-hello' && !(resp && resp.retry === true) && !s.seen[env.mid]) { s.seen[env.mid] = { at: now(), from, resp }; save(); }
+      if (env.type !== 'mate-hello' && env.type !== 'mate-progress' && !(resp && resp.retry === true) && !s.seen[env.mid]) { s.seen[env.mid] = { at: now(), from, resp }; save(); }
     }
     return { status: 200, body: mc.seal(key, resp, `${myId}|${from}|${MSG_PATH}#resp`) };
   }
@@ -478,7 +479,7 @@ function createTeammatesService({
       // 分身卡片要显示所用配置：只带种类与模型名，不带目录与其他启动参数；只读档运行时不读模型参数，也不向外广播。
       avatars: load().avatars.filter(a => a.reception !== 'paused').map(a => {
         const access = a.access === 'full' ? 'full' : 'readonly';
-        return { id: a.id, name: clip(a.name, 30), desc: clip(a.desc, 120), isDefault: !!a.isDefault, kind: a.kind || 'codeagent', model: access === 'full' ? ((a.opts && a.opts.model) || '') : '', access };
+        return { id: a.id, name: clip(a.name, 30), desc: clip(a.desc, 120), isDefault: !!a.isDefault, kind: a.kind || 'codeagent', model: access === 'full' ? ((a.opts && a.opts.model) || '') : '', access, visibility: prog.normLevel(a.visibility) };
       }) };
   }
   // 心跳只在资料真变化（昵称、版本、地址、分身、在线与否）时才算「有变化」，否则不写盘、不推界面刷新。
@@ -496,7 +497,8 @@ function createTeammatesService({
       .map(a => {
         const access = a.access === 'full' ? 'full' : 'readonly';
         return { id: String(a.id), name: clip(oneLine(a.name, 30), 30), desc: clip(oneLine(a.desc, 120), 120), isDefault: !!a.isDefault,
-          kind: clip(String(a.kind || ''), 20), model: access === 'full' ? clip(oneLine(a.model, 60), 60) : '', access };
+          kind: clip(String(a.kind || ''), 20), model: access === 'full' ? clip(oneLine(a.model, 60), 60) : '', access,
+          ...(prog.LEVELS.includes(a.visibility) ? { visibility: a.visibility } : {}) };
       });
     onlineAt.set(m.id, now()); m.unsupported = false; m.rejectedMe = false; delete m.lastOkAt;
     return mateSig(m) !== before;
@@ -507,6 +509,7 @@ function createTeammatesService({
       case 'mate-ask': case 'mate-tell': return acceptIncoming(m, env);
       case 'mate-status': return applyStatus(m, env);
       case 'mate-reply': return applyReply(m, env);
+      case 'mate-progress': return applyProgress(m, env);
       default: return { ok: false, state: 'unknown' };
     }
   }
@@ -639,6 +642,7 @@ function createTeammatesService({
         isDone: () => recDone(rec),
         sessionId: rec.sessionId || s.threads[key] || '', title: `${displayName(m)} → ${avatar.name}`,
         prompt: visitorPrompt(m, avatar, rec.text, wantReply, rec), wantReply, resume,
+        onProgress: wantReply ? progressSender(m, rec, avatar, fp) : null,
         onSession: sid => {
           if (!sid) return;
           const st = load();
@@ -692,6 +696,77 @@ function createTeammatesService({
       if (e && e.whenStopped) await e.whenStopped.catch(() => {}); // CLI 还没停下：名额等它停了再交出
     }
   }
+  // ---------- 作答过程（2026-12-08） ----------
+  // 接待方：按分身的可见档位裁剪后直接推给提问方（不进发件箱、不落盘，发不出去就丢，下一次会带上最新全貌）。
+  // 最多每 1.5 秒一条、没变化不发、同时只有一条在路上；答完那次（final）等它发完再回送答复，保证最后几步先到。
+  function progressSender(m, rec, avatar, fp) {
+    if (prog.normLevel(avatar.visibility) === 'result' || !(m.caps || []).includes('progress1')) return null;
+    const needle = askMarker(rec.mid);
+    let seq = 0, last = '', lastAt = 0, inFlight = null, dead = false, fails = 0, nextAt = 0;
+    // 每次发之前都按最新状态判断：队友还在且仍支持、分身还在且配置没换、会话没被撤销、这一问没结束；档位按分身当前设置。
+    const levelNow = () => {
+      const mate = mateOf(m.id);
+      if (dead || !mate || !(mate.caps || []).includes('progress1')) return '';
+      const cur = load().avatars.find(a => a.id === avatar.id);
+      if (!cur || (fp && avatarFp(cur, avatarDir) !== fp)) return '';
+      if (rec.sessionId && load().revoked[rec.sessionId]) return '';
+      if (recDone(rec)) return '';
+      const lv = prog.normLevel(cur.visibility);
+      return lv === 'result' ? '' : lv;
+    };
+    const ready = () => !!levelNow() && !inFlight && now() >= nextAt && now() - lastAt >= 1500;
+    const push = async (turns, { final = false } = {}) => {
+      if (!levelNow()) return;
+      if (!final && !ready()) return;
+      // 答完那次最多等 3 秒（含前一条还在路上的）；等完仍没回来就不再发，放行回复，不拖住作答名额。
+      const deadline = now() + 3000;
+      const within = async pr => { let t; try { await Promise.race([pr, new Promise(r => { t = timers.setTimeout(r, Math.max(0, deadline - now())); })]); } finally { timers.clearTimeout(t); } };
+      if (inFlight) { if (!final) return; await within(inFlight); if (inFlight) return; }
+      const level = levelNow(); // 等待期间可能被降档、撤销或熔断：按最新状态再判一次
+      if (!level) return;
+      const shaped = prog.shape(prog.extract(turns, needle), level);
+      if (!shaped || (!shaped.steps.length && !shaped.text && !shaped.textLen)) return;
+      const sig = JSON.stringify(shaped);
+      if (sig === last) return;
+      seq = Math.max(seq + 1, now()); // 单调递增，接待方重启续答后也比之前的大
+      lastAt = now();
+      const mate = mateOf(m.id);
+      if (!mate) return;
+      const send = postEnvelope(mate, { type: 'mate-progress', mid: mc.newMid(), ref: rec.mid, seq, ...shaped })
+        .then(r => {
+          const st = r && r.status;
+          if (st === 200) { last = sig; fails = 0; nextAt = 0; return; }
+          // 对方不认这类消息（旧版、已不认你）：这一问不再推，免得刷对方的拒绝记录和限流。
+          if (st === 403 || st === 404 || st === 413) { dead = true; return; }
+          fails += 1; nextAt = now() + [5000, 15000, 30000][Math.min(fails, 3) - 1];
+        })
+        .catch(() => { fails += 1; nextAt = now() + [5000, 15000, 30000][Math.min(fails, 3) - 1]; })
+        .finally(() => { if (inFlight === send) inFlight = null; });
+      inFlight = send;
+      if (final) await within(send);
+    };
+    push.ready = ready;
+    return push;
+  }
+  // 提问方：只存内存（答完存档进记录）；同一问按序号只认更新的；界面刷新限流。
+  const progressMap = new Map();
+  let progressEmitAt = 0, progressEmitTimer = null;
+  function emitProgress() {
+    const wait = Math.max(0, 500 - (now() - progressEmitAt));
+    if (progressEmitTimer) return;
+    progressEmitTimer = timers.setTimeout(() => { progressEmitTimer = null; progressEmitAt = now(); try { emit('update', {}); } catch { /* 窗口没开 */ } }, wait);
+  }
+  function applyProgress(m, env) {
+    const rec = outRec(m.id, env.ref);
+    if (!rec || rec.type !== 'ask' || rec.replyText || TERMINAL.has(rec.state)) return { ok: true };
+    const p = prog.sanitize(env);
+    if (!p) return { ok: true };
+    const prev = progressMap.get(rec.mid);
+    if (prev && prev.seq >= p.seq) return { ok: true };
+    progressMap.set(rec.mid, { ...p, at: now() });
+    emitProgress();
+    return { ok: true };
+  }
   function sendStatus(m, rec, st, reason = '') {
     enqueue(m, { type: 'mate-status', ref: rec.mid, state: st, ...(reason ? { reason: clip(reason, 200) } : {}) });
   }
@@ -709,12 +784,14 @@ function createTeammatesService({
     if (!rec) return { ok: true };
     const st = env.state === 'answering' ? 'answering' : env.state === 'failed' ? 'failed' : '';
     if (st && advance(rec, st)) { if (st === 'failed') rec.reason = clip(oneLine(env.reason, 200), 200) || '对方作答出错'; changed(); }
+    if (TERMINAL.has(rec.state)) progressMap.delete(rec.mid);
     return { ok: true };
   }
   function applyReply(m, env) {
     const rec = outRec(m.id, env.ref);
     if (!rec || rec.type !== 'ask' || rec.replyText) return { ok: true };
     rec.replyText = clip(String(env.text || ''), TEXT_MAX); rec.repliedAt = now();
+    { const p = progressMap.get(rec.mid); if (p) { const c = prog.compact(p); if (c) rec.process = c; progressMap.delete(rec.mid); } }
     rec.avatarName = clip(oneLine(env.avatarName, 30), 30) || rec.avatarName;
     rec.avatarId = /^[0-9a-z-]{4,40}$/.test(String(env.avatarId || '')) ? env.avatarId : rec.avatarId;
     if (TERMINAL.has(rec.state) && rec.state !== 'failed') { changed(); return { ok: true }; }
@@ -846,6 +923,7 @@ function createTeammatesService({
     for (const [k, v] of Object.entries(s.seen)) if (!v || t - v.at > SEEN_TTL_MS) delete s.seen[k];
     s.records = s.records.filter(r => !TERMINAL.has(r.state) && r.state !== 'done' ? true : t - (r.doneAt || r.repliedAt || r.updatedAt || r.at) < RECORD_TTL_MS).slice(-2000);
     pruneConvRead(s);
+    for (const mid of [...progressMap.keys()]) { const r = s.records.find(x => x.mid === mid && x.dir === 'out'); if (!r || r.replyText || TERMINAL.has(r.state)) progressMap.delete(mid); }
     for (const key of Object.keys(s.threadConv)) if (!s.mates.some(m => m.id === keyMate(key)) || !s.avatars.some(a => a.id === keyAvatar(key))) delete s.threadConv[key];
     s.invites = s.invites.filter(v => v.exp > t - 24 * 3600 * 1000).slice(-40);
   }
@@ -963,6 +1041,10 @@ function createTeammatesService({
     if (isObj(req.opts)) d.opts = { ...(d.opts || {}), ...sanitizeOpts(req.opts) };
     for (const k of ['model', 'permissionMode']) if (isObj(req.opts) && req.opts[k] === '') delete d.opts[k];
     if (req.reception !== undefined) d.reception = req.reception === 'paused' ? 'paused' : 'auto';
+    if (req.visibility !== undefined) {
+      if (!prog.LEVELS.includes(req.visibility)) throw new Error('作答过程可见度只能是：仅结果、进度、过程、完整后台');
+      d.visibility = req.visibility;
+    }
     if (req.access !== undefined && !VISITOR_ACCESS.has(req.access)) throw new Error('权限只能是只读或全开');
     if (req.access !== undefined) d.access = req.access;
     if (!VISITOR_ACCESS.has(d.access)) d.access = DEFAULT_VISITOR_ACCESS;
@@ -1461,7 +1543,7 @@ function createTeammatesService({
       if (r.dir === 'in' && r.sessionId) c.sessionId = r.sessionId;
       if (busyRec(r)) c.busy = true;
       // 变化戳：任何一轮的状态、原因、回复变了都会变，界面据此决定要不要重拉逐轮内容。
-      c.rev = djb(c.rev, `${r.mid}|${r.state}|${r.reason || ''}|${r.replyText ? r.replyText.length : 0}|${r.updatedAt || 0}|${r.sessionId || ''}`);
+      c.rev = djb(c.rev, `${r.mid}|${r.state}|${r.reason || ''}|${r.replyText ? r.replyText.length : 0}|${r.updatedAt || 0}|${r.sessionId || ''}|${(progressMap.get(r.mid) || {}).seq || 0}`);
       const t = Math.max(r.at || 0, r.repliedAt || 0, r.doneAt || 0);
       if (t >= c.at) c.at = t;
       if (r.at >= (c._latestAt || 0)) { c._latestAt = r.at; c.latestMid = r.mid; c.state = r.state; c.reason = r.reason || ''; }
@@ -1476,7 +1558,8 @@ function createTeammatesService({
     const list = load().records.filter(r => r.mateId === mid && convIdOf(r) === id).sort((a, b) => a.at - b.at).slice(-60);
     return { ok: true, turns: list.map(r => ({ mid: r.mid, dir: r.dir, type: r.type, q: r.text || '', at: r.at, a: r.replyText || '', aAt: r.repliedAt || r.doneAt || 0,
       took: r.replyText ? Math.max(0, (r.dir === 'in' ? (r.doneAt || 0) - (r.startedAt || r.at) : (r.repliedAt || 0) - r.at)) : 0,
-      state: r.state, reason: r.reason || '', avatarId: r.avatarId || '', avatarName: r.avatarName || '', sessionId: r.dir === 'in' ? r.sessionId || '' : '' })) };
+      state: r.state, reason: r.reason || '', avatarId: r.avatarId || '', avatarName: r.avatarName || '', sessionId: r.dir === 'in' ? r.sessionId || '' : '',
+      ...(r.dir === 'out' && !r.replyText && !TERMINAL.has(r.state) && progressMap.get(r.mid) ? { progress: progressMap.get(r.mid) } : {}), ...(r.process ? { process: r.process } : {}) })) };
   }
   function snapshot() {
     const s = load(), id = me();
@@ -1549,6 +1632,7 @@ function createTeammatesService({
     for (const r of load().records) if (r.dir === 'in' && again.includes(r.mid) && !recDone(r)) schedule(r);
   }
   function stop() {
+    if (progressEmitTimer) { timers.clearTimeout(progressEmitTimer); progressEmitTimer = null; }
     stopping = true;
     started = false;
     disarmTick();

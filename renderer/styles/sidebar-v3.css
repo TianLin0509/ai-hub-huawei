@@ -65,7 +65,7 @@
 /* 会话前用 AI logo（2026-11-29 改回原版图标，状态沿用 logo 自带的运行 / 等待 / 未读样式） */
 :root[data-sidebar-v3] #session-list .session-item.slim.running .sl-time { color: var(--sv3-run); }
 :root[data-sidebar-v3] #session-list .session-item.slim.need-unread .sl-title { font-weight: 600; }
-:root[data-sidebar-v3] #session-list .session-item.slim.need-unread .sl-time { color: var(--sv3-unread); font-weight: 400; text-decoration: none; background: none; }
+:root[data-sidebar-v3] #session-list .session-item.slim.need-unread .sl-time:not(.sl-state) { color: var(--sv3-unread); font-weight: 400; text-decoration: none; background: none; }
 :root[data-sidebar-v3] #session-list .session-item.slim .sl-pin { display: inline-flex; vertical-align: -2px; margin-right: 6px; color: var(--hw-text-3); }
 :root[data-sidebar-v3] #session-list .session-item.slim .sl-pin svg { width: 14px; height: 14px; display: block; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
 :root[data-sidebar-v3] #session-list .session-item.slim.is-pinned > .sl-kind { display: none !important; }
@@ -163,3 +163,19 @@
 :root[data-sidebar-v3] .sidebar-feature-pager button { width: 26px; height: 22px; border: 0; border-radius: 6px; background: transparent; color: var(--hw-text-2); font-size: 15px; line-height: 1; cursor: pointer; }
 :root[data-sidebar-v3] .sidebar-feature-pager button:hover:not(:disabled) { background: var(--hw-surface-3); }
 :root[data-sidebar-v3] .sidebar-feature-pager button:disabled { opacity: .35; cursor: default; }
+
+/* ---------- 目录 / 时间 二选一（2026-12-08） ---------- */
+:root[data-sidebar-v3] #session-list .sidebar-group-mode { display: inline-flex; padding: 2px; gap: 2px; border-radius: 7px; background: var(--hw-surface-3); }
+:root[data-sidebar-v3] #session-list .sidebar-group-mode button { height: 20px; padding: 0 8px; border: 0; border-radius: 5px; background: transparent; color: var(--hw-text-3); font: 400 12px/20px var(--hw-font); cursor: pointer; }
+:root[data-sidebar-v3] #session-list .sidebar-group-mode button:hover { color: var(--hw-text-1); }
+:root[data-sidebar-v3] #session-list .sidebar-group-mode button[aria-pressed="true"] { background: var(--hw-surface); color: var(--hw-text-1); font-weight: 600; box-shadow: var(--hw-e1); }
+:root[data-sidebar-v3] #session-list .sidebar-time-bucket { padding: 10px 8px 2px; font-size: 12px; color: var(--hw-text-3); }
+
+/* ---------- 右侧时间槽状态感知（2026-12-08，renderer/sidebar-time-slot.js）：在跑蓝点 + 计时、等你、出错「!」 ---------- */
+#session-list .sl-time.sl-state { display: inline-flex; align-items: center; justify-content: flex-end; gap: 4px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+#session-list .sl-time.sl-state[data-slot="run"] { color: var(--sv3-run, var(--hw-brand)) !important; }
+#session-list .sl-time.sl-state .sl-state-dot { width: 7px; height: 7px; flex: none; border-radius: 50%; background: currentColor; animation: sl-state-breathe 1.6s ease-in-out infinite; }
+#session-list .sl-time.sl-state[data-slot="wait"] { color: var(--sv3-wait, var(--hw-amber)) !important; font-weight: 600; }
+#session-list .sl-time.sl-state[data-slot="err"] { justify-content: center; width: 16px; height: 16px; margin-left: auto; border-radius: 50%; background: var(--hw-red); color: var(--hw-text-on, var(--hw-on-tint)) !important; font-weight: 700; font-size: 11px; line-height: 16px; }
+@keyframes sl-state-breathe { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { #session-list .sl-time.sl-state .sl-state-dot { animation: none; } }

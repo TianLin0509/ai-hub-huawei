@@ -58,7 +58,7 @@
 #session-list .sidebar-folder-tools button.drop-target { background: var(--brand-tint); color: var(--brand-text); box-shadow: inset 0 0 0 1px var(--brand); }
 /* 拖动中只用描边提示哪里能放：不能改变任何元素的位置，被拖的行一挪位浏览器就会取消这次拖拽。 */
 #session-list.folder-dragging .sidebar-folder { border-radius: 6px; outline: 1px dashed var(--border-subtle); outline-offset: -1px; }
-#session-list.folder-dragging .sidebar-folder-tools button { outline: 1px dashed var(--border-subtle); outline-offset: -1px; }
+#session-list.folder-dragging .sidebar-folder-tools button[data-folder-create] { outline: 1px dashed var(--border-subtle); outline-offset: -1px; }
 #session-list .sidebar-folder-toggle:focus-visible,
 #session-list .sidebar-folder-action:focus-visible,
 #session-list .sidebar-folder-tools button:focus-visible { outline: 1px solid var(--brand); outline-offset: 1px; }

@@ -19,6 +19,8 @@ function fpOf(s) { return String((s && ((s.info && s.info.visitorFp) || s.visito
 function createVisitorRunner({ createSession, sendPrompt, getSession, getSessionMetadata = () => null, resumeSession, isAgentTurnActive, lastFinal, closeSession = null, onCreated = () => {},
   // 重启续答认领：(sessionId, needle) => { state: answered|pending|ambiguous|missing|unreadable, text }（core/teammates/answer-after.js）
   answerAfter = null,
+  // 作答过程（2026-12-08）：读来访会话最近几轮的结构化记录（与卡片同一套解析），交给 onProgress 推给提问方。
+  readTurns = null,
   pollMs = POLL_MS, turnTimeoutMs = TURN_TIMEOUT_MS, sleep = ms => new Promise(r => setTimeout(r, ms)), now = Date.now } = {}) {
   async function ensureSession({ sessionId, avatar, title, isRevoked = () => false }) {
     // 复用前核对：会话落盘的权限档必须与分身当前权限档一致，不一致（含取不到）就新起（审核第九轮③）。
@@ -41,7 +43,7 @@ function createVisitorRunner({ createSession, sendPrompt, getSession, getSession
     return created.id;
   }
 
-  async function run({ sessionId, avatar, title, prompt, onSession, onSent, resume = null, currentFp = null, isRevoked = () => false, isDone = () => false }) {
+  async function run({ sessionId, avatar, title, prompt, onSession, onSent, onProgress = null, resume = null, currentFp = null, isRevoked = () => false, isDone = () => false }) {
     // 重启续答：提问已写进这个会话时——停机前已答完就直接取那条回复；会话还开着就只等新回复，不重复发；
     // 会话是随 Hub 重启被关掉、那一轮被打断的，恢复后重发一次（回合没答完就不存在重复作答）。
     const alive = !!(resume && sessionId && getSession(sessionId));
@@ -59,7 +61,7 @@ function createVisitorRunner({ createSession, sendPrompt, getSession, getSession
     }
     const sid = await ensureSession({ sessionId, avatar, title, isRevoked });
     if (onSession) onSession(sid);
-    if (resume && sid === sessionId && sessionId && alive) return waitReply(sid, resume.baseline || null);
+    if (resume && sid === sessionId && sessionId && alive) return waitReply(sid, resume.baseline || null, onProgress);
     // 本机用户正好在这个来访会话里打字或上一轮还没完：等它空闲再送，不打断。
     const busyEnd = now() + BUSY_WAIT_MS;
     while (isAgentTurnActive(sid) && now() < busyEnd) await sleep(pollMs);
@@ -75,16 +77,22 @@ function createVisitorRunner({ createSession, sendPrompt, getSession, getSession
       throw new Error((receipt && (receipt.message || receipt.error)) || '提问没有送进来访会话');
     }
     if (onSent) onSent(baseline);
-    return waitReply(sid, baseline);
+    return waitReply(sid, baseline, onProgress);
   }
-  async function waitReply(sid, baseline) {
+  // 读一次过程交给回调；读不了或回调出错都不影响作答。
+  async function pushProgress(sid, onProgress, final = false) {
+    if (!onProgress || !readTurns) return;
+    if (!final && typeof onProgress.ready === 'function' && !onProgress.ready()) return; // 发不了（限流、退避、在路上）就不解析
+    try { const r = await readTurns(sid); await onProgress((r && r.turns) || [], { final }); } catch { /* 过程只是附带信息 */ }
+  }
+  async function waitReply(sid, baseline, onProgress = null) {
     const end = now() + turnTimeoutMs;
     while (now() < end) {
       await sleep(pollMs);
       if (!getSession(sid)) throw new Error('来访会话被关闭，这一轮没答完');
-      if (isAgentTurnActive(sid)) continue;
+      if (isAgentTurnActive(sid)) { await pushProgress(sid, onProgress); continue; }
       const last = lastFinal(sid);
-      if (last && last.id && last.id !== baseline) return { sessionId: sid, text: String(last.text || '') };
+      if (last && last.id && last.id !== baseline) { await pushProgress(sid, onProgress, true); return { sessionId: sid, text: String(last.text || '') }; }
     }
     // 超时：先停掉这个来访会话的 CLI，确认停了再交出并发名额（审核第九轮 G）；停不掉就把「等它停下」交给调用方。
     const err = new Error('来访会话 2 小时没答完，已停止');

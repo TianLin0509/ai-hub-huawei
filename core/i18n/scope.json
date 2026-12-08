@@ -6,6 +6,7 @@
   ],
   "frame": [
    "renderer/community-page.js",
+   "renderer/sidebar-time-slot.js",
    "renderer/community-square.js",
    "renderer/community-crew.js",
    "renderer/community-scene.js",

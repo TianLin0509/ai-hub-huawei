@@ -82,13 +82,42 @@ function rulesFromWorkTime(w, flexIn) {
   if (!f.on) return base;
   const breaks = [[t.amEnd, t.pmStart]];
   if (f.dinnerBreak && t.eveningFrom > t.pmEnd) breaks.push([t.pmEnd, t.eveningFrom]);
-  return { ...base, flex: true, flexSettings: f, coreStart: toMinutes(f.coreStart), coreEnd: toMinutes(f.coreEnd), dailyRequired: Math.round(f.dailyHours * 60), breaks: breaks.filter(([a, b]) => b > a) };
+  return { ...base, flex: true, flexSettings: f, coreStart: toMinutes(f.coreStart), coreEnd: toMinutes(f.coreEnd), dailyRequired: Math.round(f.dailyHours * 60), breaks: breaks.filter(([a, b]) => b > a), formWindow: [t.amStart, t.pmEnd] };
+}
+/* 按公司班次算（2026-12-08，对齐公司考勤系统的官方算法）：考勤页自己会加载本人班次（core/company-attendance/extras.js 解析），
+ * 官方口径是「首末打卡之间的时长，扣掉班次规定的休息段」，工作日与班次标准工时（多为 8 小时）比，多出的是加班、不足的是欠工时；
+ * 请假、公干按单据时段计入工时，整天的单据当天按满标准工时算。周末、节假日在岗整段算加班，同样扣班次休息段。
+ * 例：班次休息 12:30–14:00、17:30–18:00，打卡 08:00–21:48 → 计工时 13h48 − 1h30 − 0h30 = 11h48，比 8 小时多 3h48。
+ * 和弹性制共用一套逐日算法（按时长算），只是参数全部来自班次，不用用户填。 */
+function rulesFromShift(shift) {
+  if (!shift || !shift.start || !shift.end || !Number.isFinite(Number(shift.duration))) return null;
+  const start = toMinutes(shift.start), end = toMinutes(shift.end);
+  if (start == null || end == null || end <= start || Number(shift.duration) < 1 || Number(shift.duration) > 16) return null;
+  // 结构化字段与班次名里的休息段若有重叠，先合并，免得重复扣（审查建议 1）。
+  const rests = unionSegs((shift.rests || []).map(([a, b]) => [toMinutes(a), toMinutes(b)]).filter(([a, b]) => a != null && b != null && b > a));
+  const lunch = rests[0] || null, dinner = rests[1] || null;
+  const coreStart = toMinutes(shift.coreStart) ?? start, coreEnd = toMinutes(shift.coreEnd) ?? end;
+  const required = Math.round(Number(shift.duration) * 60);
+  // 界面沿用「核心工作时间」五个字段的显示：上午上班–午休开始、午休结束–下班，晚上加班起算 = 晚饭段结束（没有晚饭段就是下班后 30 分钟）。
+  const workTime = {
+    amStart: clockText(start), amEnd: clockText(lunch ? lunch[0] : Math.min(end, start + 240)), pmStart: clockText(lunch ? lunch[1] : Math.min(end, start + 240)),
+    pmEnd: clockText(end), eveningFrom: clockText(dinner ? dinner[1] : Math.min(1439, end + 30)),
+  };
+  const dinnerBreak = !!dinner;
+  return {
+    amEnd: start, pmStart: dinner ? dinner[1] : Math.min(1439, end + 30), owePerWorkday: 0, ratedMinutes: required, restBreaks: rests, workTime,
+    flex: true, company: true, shiftCode: shift.code || '', shiftType: shift.type || '', flexible: !!shift.flexible,
+    flexSettings: { on: true, coreStart: clockText(coreStart), coreEnd: clockText(coreEnd), dailyHours: required / 60, dinnerBreak },
+    coreStart, coreEnd, dailyRequired: required, breaks: rests, formWindow: [start, end],
+  };
 }
 // 计算用的口径子集（界面和后台红线提醒共用，免得两处各拼一份漏掉弹性字段）。
 function calcRules(r = {}) {
   const out = { amEnd: r.amEnd, pmStart: r.pmStart, owePerWorkday: r.owePerWorkday };
   if (Array.isArray(r.restBreaks)) out.restBreaks = r.restBreaks;
   if (r.flex) Object.assign(out, { flex: true, coreStart: r.coreStart, coreEnd: r.coreEnd, dailyRequired: r.dailyRequired, breaks: r.breaks || [] });
+  if (r.company) out.company = true;
+  if (Array.isArray(r.formWindow)) out.formWindow = r.formWindow;
   return out;
 }
 // 某段在岗时间里扣掉休息段后实际计工时的分钟数。
@@ -207,6 +236,34 @@ function mergeRecords(existing, incoming, fetchedAt) {
 }
 
 function overlap(a, b, c, d) { return Math.max(0, Math.min(b, d) - Math.max(a, c)); }
+// 若干段 [a,b] 合并成互不重叠的段（打卡在岗段 + 请假、公干的时段）。
+function unionSegs(list) {
+  const xs = list.filter(([a, b]) => b > a).sort((p, q) => p[0] - q[0]);
+  const out = [];
+  for (const [a, b] of xs) { const l = out[out.length - 1]; if (l && a <= l[1]) l[1] = Math.max(l[1], b); else out.push([a, b]); }
+  return out;
+}
+/* 某天的请假、公干单据 → { segs: [[分钟,分钟]…], allDay, labels }；opts.forms 为 { 'YYYY-MM-DD': [{ label, from, to, allDay }] }。 */
+// window：[上班, 下班]（分钟）。按时段的单据裁到这个窗口里再算：跨天单据的开头那天「到 24 点」、最后一天「从 0 点」，
+// 以及请在班次外的时段，都不会把夜里算成工时（审查必改 2）。不给窗口时按 05:00–24:00。
+function formsOfDay(forms, k, window = null) {
+  const list = forms && Array.isArray(forms[k]) ? forms[k] : [];
+  const segs = [], labels = [];
+  const [lo, hi] = Array.isArray(window) && window[1] > window[0] ? window : [300, 1440];
+  let allDay = false;
+  for (const f of list) {
+    if (!f) continue;
+    const label = String(f.label || '单据') + (f.allDay ? ' · 整天' : '');
+    if (!labels.includes(label)) labels.push(label);
+    if (f.allDay) { allDay = true; continue; }
+    const a = toMinutes(f.from), b0 = toMinutes(f.to);
+    const b = b0 === 23 * 60 + 59 ? 1440 : b0;
+    if (a == null || b == null) continue;
+    const ca = Math.max(a, lo), cb = Math.min(b, hi);
+    if (cb > ca) segs.push([ca, cb]);
+  }
+  return { segs, allDay, labels };
+}
 
 /* 逐日计算：05:00 切日后，每天若干段在岗时段，再按口径算加班 */
 function buildDays(records, opts = {}) {
@@ -227,6 +284,7 @@ function buildDays(records, opts = {}) {
   for (const x of by.values()) {
     x.segs.sort((p, q) => p.a - q.a);
     const kind = dayKind(x.date, opts);
+    const fm = formsOfDay(opts.forms, x.date, rules.formWindow);
     const first = x.segs[0];
     const last = x.segs[x.segs.length - 1];
     const singlePunch = x.segs.length === 1 && first.a === first.b;
@@ -235,20 +293,32 @@ function buildDays(records, opts = {}) {
     for (const s of x.segs) {
       span += s.b - s.a;
       if (!isWorkKind(kind)) otRest += countedMinutes(s.a, s.b, rules.restBreaks);
-      else if (flexDay) worked += countedMinutes(s.a, s.b, rules.breaks);
+      else if (flexDay) { if (!fm.segs.length) worked += countedMinutes(s.a, s.b, rules.breaks); }
       else {
         otAm += overlap(s.a, s.b, rules.dayStart, rules.amEnd);
         otPm += overlap(s.a, s.b, rules.pmStart, rules.dayStart + 1440);
       }
     }
+    // 有按时段的请假、公干单据：和打卡在岗段合并后再扣休息段（官方「按打卡、公干、请假自动统计」）。
+    if (flexDay && fm.segs.length) {
+      const merged = unionSegs([...x.segs.filter((s) => s.b > s.a).map((s) => [s.a, s.b]), ...fm.segs]);
+      for (const [a, b] of merged) worked += countedMinutes(a, b, rules.breaks);
+    }
+    const formFull = flexDay && fm.allDay;
+    if (formFull) worked = Math.max(worked, rules.dailyRequired);
+    // 只打了一次卡时，按时段的单据要自己就够满规定工时才算补齐；否则仍按「缺卡」不计不扣（审查必改 3：以前反而倒扣到 8 小时）。
+    const formCovered = flexDay && fm.segs.length > 0 && (!singlePunch || worked >= rules.dailyRequired);
     const d = parseDate(x.date);
     let ot, owe, extra = {};
     if (flexDay) {
-      // 只有一次打卡时算不出在岗时长：不计加班也不扣，单独标「缺卡」，免得一天扣满 8 小时。
-      const diff = singlePunch ? 0 : worked - rules.dailyRequired;
+      // 只有一次打卡时算不出在岗时长：不计加班也不扣，单独标「缺卡」，免得一天扣满 8 小时（有整天或按时段的单据时照常算）。
+      const missing = singlePunch && !formFull && !formCovered;
+      const diff = missing ? 0 : worked - rules.dailyRequired;
       ot = Math.max(0, diff); owe = Math.max(0, -diff);
-      extra = { worked, required: singlePunch ? 0 : rules.dailyRequired, flex: true,
-        coreLate: !singlePunch && first.a > rules.coreStart, coreEarly: !singlePunch && last.b < rules.coreEnd };
+      // 必在时段：单据覆盖到的部分不算没到（例：09:00–09:29 请了假，09:29 才打上班卡不算晚到）。
+      const presentFrom = Math.min(first.a, ...fm.segs.map((g) => g[0])), presentTo = Math.max(last.b, ...fm.segs.map((g) => g[1]));
+      extra = { worked: missing ? 0 : worked, required: missing ? 0 : rules.dailyRequired, flex: true, company: !!rules.company,
+        coreLate: !missing && !formFull && presentFrom > rules.coreStart, coreEarly: !missing && !formFull && presentTo < rules.coreEnd };
     } else {
       ot = otAm + otPm + otRest;
       owe = isWorkKind(kind) ? rules.owePerWorkday : 0;
@@ -257,7 +327,8 @@ function buildDays(records, opts = {}) {
       date: x.date, weekday: d.getDay(), weekdayName: WEEK[d.getDay()], kind, segs: x.segs,
       arrive: first.a, leave: last.b, arriveTag: first.ta, leaveTag: last.tb,
       span, otAm, otPm, otRest, ot, owe, net: ot - owe,
-      singlePunch,
+      singlePunch: flexDay ? (singlePunch && !formFull && !formCovered) : singlePunch,
+      forms: fm.labels.length ? fm.labels : undefined, formFull: formFull || undefined,
       nightReturn: x.segs.some((s) => s.moved),
       manual: x.segs.some((s) => s.ta === '手' || s.tb === '手'),
       ...extra,
@@ -295,8 +366,9 @@ function completedDays(days, todayKey) {
 }
 
 function summarize(days) {
-  const r = { days: days.length, workdays: 0, restDays: 0, span: 0, am: 0, pm: 0, rest: 0, gross: 0, owe: 0, net: 0, late22: 0, leaveSum: 0, arriveSum: 0, worked: 0, coreMiss: 0, singlePunchDays: 0 };
+  const r = { days: days.length, workdays: 0, restDays: 0, span: 0, am: 0, pm: 0, rest: 0, gross: 0, owe: 0, net: 0, late22: 0, leaveSum: 0, arriveSum: 0, worked: 0, coreMiss: 0, singlePunchDays: 0, formDays: 0 };
   for (const x of days) {
+    if (x.forms && isWorkKind(x.kind)) r.formDays += 1;
     r.span += x.span; r.am += x.otAm; r.pm += x.otPm; r.rest += x.otRest; r.gross += x.ot; r.owe += x.owe;
     if (isWorkKind(x.kind)) {
       r.workdays += 1; r.leaveSum += x.leave; r.arriveSum += x.arrive;
@@ -380,7 +452,7 @@ function fmtClock(min) {
 }
 
 module.exports = {
-  DEFAULT_RULES, DEFAULT_WORK_TIME, DEFAULT_FLEX, normalizeWorkTime, normalizeFlex, rulesFromWorkTime, calcRules, countedMinutes, leaveAfterCounted, WEEK, toMinutes, parseDate, dateKey, shiftDay, lastSaturday, dayKind, isWorkKind, CN_MAKEUP_WORKDAYS,
+  DEFAULT_RULES, DEFAULT_WORK_TIME, DEFAULT_FLEX, normalizeWorkTime, normalizeFlex, rulesFromWorkTime, rulesFromShift, calcRules, unionSegs, formsOfDay, countedMinutes, leaveAfterCounted, WEEK, toMinutes, parseDate, dateKey, shiftDay, lastSaturday, dayKind, isWorkKind, CN_MAKEUP_WORKDAYS,
   normalizeRecord, mergeRecords, buildDays, monthWorkdays, remainingWorkdays, completedDays, summarize,
   monthReport, yearReport, fmtHours, fmtHm, fmtClock,
 };
