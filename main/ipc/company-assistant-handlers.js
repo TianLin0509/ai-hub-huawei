@@ -117,6 +117,13 @@ function registerCompanyAssistantIpc(ipcMain, service) {
       if (r.canceled || !r.filePaths[0]) return { ok: true, canceled: true };
       return { ok: true, rooms: service.rooms.useExecutable(r.filePaths[0]) };
     },
+    // 2026-12-08：会议室数据目录被搬走后，「选择新位置」指到它现在所在的文件夹。
+    'room-pick-home': async () => {
+      const { dialog } = require('electron');
+      const r = await dialog.showOpenDialog({ title: '选择会议室数据所在的文件夹（里面有 config.json、booking_history.json）', properties: ['openDirectory'] });
+      if (r.canceled || !r.filePaths[0]) return { ok: true, canceled: true };
+      return { ok: true, rooms: await service.rooms.useHome(r.filePaths[0]) };
+    },
     'ppt-pick-index': async () => {
       const { dialog } = require('electron');
       const r = await dialog.showOpenDialog({ title: '选择 PPT Doctor 文字索引', properties: ['openFile'], filters: [{ name: 'SQLite 索引', extensions: ['db', 'sqlite', 'sqlite3'] }] });

@@ -88,5 +88,21 @@
   "旧秘书终结者正在运行（进程 {0}），请先在它的托盘退出，再点「我已退出，重新检测」；找不到托盘图标可以点「帮我结束它」。当前未启动第二份抢订": "The old MishuTerminator is running (process {0}). Quit it from its tray icon, then click “I have quit it, check again”; if you cannot find the tray icon, click “End it for me”. No second booker has been started",
   "进程 {0} 没能结束（可能是以管理员身份运行的），请在任务管理器里结束后点「我已退出，重新检测」": "Process {0} could not be ended (it may be running as administrator). End it in Task Manager, then click “I have quit it, check again”",
   "旧进程不属于 Hub 管理的会议室组件，请从原程序退出后重试": "The old process is not a meeting room component managed by Hub; quit it from the original program and try again",
-  "会议室组件进程 {0} 没有结束，请在任务管理器里结束后重新接通": "Meeting room component process {0} did not exit; end it in Task Manager, then reconnect"
+  "会议室组件进程 {0} 没有结束，请在任务管理器里结束后重新接通": "Meeting room component process {0} did not exit; end it in Task Manager, then reconnect",
+  "会议室组件连续 3 次没能启动成功，已暂停自动启动；点「重新接通」再试一次": "The meeting room component failed to start 3 times in a row, so automatic start is paused. Click Reconnect to try again.",
+  "会议室数据目录不见了：{0}（可能被移动或删除）。点「选择新位置」指向它现在所在的文件夹；没有旧数据也可以选一个空文件夹": "The meeting room data folder is missing: {0} (it may have been moved or deleted). Click Choose new location and point to where it is now; if you have no old data, an empty folder also works.",
+  "请选择一个文件夹": "Please choose a folder.",
+  "这个文件夹里没有会议室的配置和历史（config.json、booking_history.json）；请选原来会议室数据所在的文件夹，或一个空文件夹": "This folder has no meeting room settings or history (config.json, booking_history.json). Choose the folder that holds the original meeting room data, or an empty folder.",
+  "正在放号抢订前后 3 分钟内，换位置会打断这一轮抢订；过几分钟再换": "It is within 3 minutes of the booking opening time; changing the location now would interrupt this round. Try again in a few minutes.",
+  "连着旧位置的会议室组件（进程 {0}）没能结束，位置没有更换；请在任务管理器里结束它后再试": "The meeting room component using the old location (process {0}) could not be stopped, so the location was not changed. End it in Task Manager and try again.",
+  "更换位置…": "Change location…",
+  "选择新位置": "Choose new location",
+  "请选择会议室数据所在的文件夹…": "Choose the folder that holds the meeting room data…",
+  "没有更换位置": "Location not changed",
+  "已改用新位置并接通，规则、历史和登录资料都在": "Switched to the new location and connected; rules, history and sign-in data are all kept.",
+  "配置、历史和登录资料保留在本机。组件随 Hub 更新。数据目录搬到别处后，点「更换位置…」指到新位置即可。": "Settings, history and sign-in data stay on this computer. The component updates with Hub. If you move the data folder, click Change location… and point to the new place.",
+  "选择会议室数据所在的文件夹（里面有 config.json、booking_history.json）": "Choose the meeting room data folder (it contains config.json and booking_history.json)",
+  "会议室组件正在接通，稍等几秒再换位置": "The meeting room component is connecting; wait a few seconds before changing the location.",
+  "会议室组件正在登录或执行操作，等它做完再换位置": "The meeting room component is signing in or running an operation; wait until it finishes before changing the location.",
+  "还有 {0} 个会后动作（提醒或自动释放）等着执行，换位置会让它们落空；先在会议室页处理掉再换": "{0} post-meeting actions (reminders or auto-release) are still waiting; changing the location would drop them. Handle them on the meeting room page first."
 }

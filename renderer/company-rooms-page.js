@@ -232,7 +232,7 @@ function createCompanyRoomsPage({ document, window, ipcRenderer, closeOtherPanel
     return `<nav class="cr-seg cr-settings-tabs" aria-label="会议室设置分类">${[['booking', '抢订节奏'], ['computer', '电脑'], ['page', '页面适配'], ['data', '本机数据']].map(([id, label]) => `<button type="button" data-cr-settings-tab="${id}" aria-pressed="${settingsTab === id}">${label}</button>`).join('')}</nav><section data-cr-settings-panel="booking">${head('抢订节奏')}<div class="cr-sets">${setRow('开放时间', escape('预订系统每天放号的时刻 · ' + sourceLabel()), input('抢订设置.开放时间', '开放时间', 'time', 'step="1"'))}${setRow('提前天数', escape('抢几天后的会议室 · ' + sourceLabel()), `<input class="cr-input" data-cr-sched-field="advanceDays" type="number" min="1" max="${maxDays()}" step="1" value="${escape(schedDraft.advanceDays)}" aria-label="提前天数">`)}${setRow('提前填表 · 秒', '开放前把表单填好，只差提交', input('抢订设置.提前填表秒数', '提前填表秒数', 'number', 'min="5" max="600"'))}${setRow('整点连点', '开放那一刻连续提交：次数 / 间隔毫秒', `${input('抢订设置.最大重试次数', '整点连点次数', 'number', 'min="1" max="30"')}${input('抢订设置.重试间隔毫秒', '连点间隔毫秒', 'number', 'min="50" max="3000" step="50"')}`)}${setRow('登录预检 · 提前分钟', '发现登录过期会提醒你', input('抢订设置.登录预检提前分钟', '登录预检提前分钟', 'number', 'min="0" max="180"'))}${setRow('按 WeLink 服务器时间对齐整点', '本机时间不准也不影响', toggle('抢订设置.校准服务器时间', '按 WeLink 服务器时间对齐整点'))}</div></section>
       <section data-cr-settings-panel="computer">${head('电脑')}<div class="cr-sets">${setRow('守护期间阻止电脑自动睡眠', '合上笔记本仍可能睡眠', toggle('系统.守护时阻止睡眠', '守护期间阻止电脑自动睡眠'))}</div><p class="cr-hint">启动与更新由 AI Hub 统一管理，会议室组件不另设开机启动和自动更新。</p></section>
       <section data-cr-settings-panel="page">${head('页面适配')}<p class="cr-hint cr-hint-top">页面改版时再调整；先用总览里的「测试填表」核对。</p><div class="cr-sets">${setRow('预订页地址', '', input('高级.网址', '预订页地址', 'url'), true)}${setRow('浏览器', '', choice('高级.浏览器', '浏览器', ['自动', 'Edge', 'Chrome', '内置Chromium']))}${setRow('welink-cli 路径', '留空自动查找', input('高级.welink-cli路径', 'welink-cli 路径'), true)}${setRow('自动标定时间网格', '关闭后使用下面的手动标定', toggle('高级.自动标定网格', '自动标定时间网格'))}${setRow('手动标定', '起点 X / 格子宽度 / 首格时间', `${input('高级.网格起点X', '手动标定起点 X', 'number', 'min="0" max="3000"')}${input('高级.格子宽度', '格子宽度', 'number', 'min="10" max="100"')}${input('高级.网格起始时间', '首格时间', 'time')}`, true)}</div></section>
-      <section data-cr-settings-panel="data">${head('本机数据')}<div class="cr-sets">${setRow('数据目录', `<span class="cr-path">${escape(state.home || '')}</span>`, button('folder-data', icon('folder', 14) + '打开数据目录', 'sec', 'cr-btn-sm'))}</div><p class="cr-hint">配置、历史和登录资料保留在本机。组件随 Hub 更新。</p></section>`;
+      <section data-cr-settings-panel="data">${head('本机数据')}<div class="cr-sets">${setRow('数据目录', `<span class="cr-path">${escape(state.home || '')}</span>`, button('folder-data', icon('folder', 14) + '打开数据目录', 'sec', 'cr-btn-sm') + button('pick-home', '更换位置…', 'ghost', 'cr-btn-sm'))}</div><p class="cr-hint">配置、历史和登录资料保留在本机。组件随 Hub 更新。数据目录搬到别处后，点「更换位置…」指到新位置即可。</p></section>`;
   }
   function updateSettingsTab() {
     host.querySelectorAll('[data-cr-settings-panel]').forEach(panel => { panel.hidden = panel.dataset.crSettingsPanel !== settingsTab; });
@@ -369,7 +369,7 @@ function createCompanyRoomsPage({ document, window, ipcRenderer, closeOtherPanel
       // 2026-11-27 R51：被别的秘书终结者进程拦下时，就地给「重新检测」和「帮我结束它」。
       const blocked = (state.external || []).length ? button('recheck', '我已退出，重新检测', 'sec', 'cr-btn-sm') + button('stop-external', '帮我结束它', 'ghost', 'cr-btn-sm') : '';
       if (w3Line && !state.error) connection.innerHTML = `<span>${escape(w3Line.text)}</span>${w3Line.btn}`;
-      else connection.innerHTML = `<span>${escape(message)}${loginOpen ? `<span data-cr-slot="login-waited">${loginWaited(state.loginSince)}</span>` : ''}${progress}</span>${blocked ? blocked : loginIssue ? button('login', '重试登录', 'sec', 'cr-btn-sm') : loginOpen ? '' : state.loginNeeded ? button('login', '打开登录', 'sec', 'cr-btn-sm') : available ? button('connect', '重新接通', 'sec', 'cr-btn-sm') : button('install', d.error ? '重新下载会议室组件' : '下载会议室组件', 'sec', 'cr-btn-sm')}`;
+      else connection.innerHTML = `<span>${escape(message)}${loginOpen ? `<span data-cr-slot="login-waited">${loginWaited(state.loginSince)}</span>` : ''}${progress}</span>${state.homeMissing ? button('pick-home', '选择新位置', 'sec', 'cr-btn-sm') : blocked ? blocked : loginIssue ? button('login', '重试登录', 'sec', 'cr-btn-sm') : loginOpen ? '' : state.loginNeeded ? button('login', '打开登录', 'sec', 'cr-btn-sm') : available ? button('connect', '重新接通', 'sec', 'cr-btn-sm') : button('install', d.error ? '重新下载会议室组件' : '下载会议室组件', 'sec', 'cr-btn-sm')}`;
       // r58：会议室组件还要下载时，旁边显示公司内源状态。
       if (!d.installed) { connection.insertAdjacentHTML('beforeend', require('./download-source-view').slotHtml('room-runtime', 'span')); void require('./download-source-view').fill(connection, { ipcRenderer }); }
     }
@@ -534,13 +534,14 @@ function createCompanyRoomsPage({ document, window, ipcRenderer, closeOtherPanel
       if (!ok) return;
     }
     let result = null;
-    busy = true; slot('message').textContent = op === 'install' ? '正在下载组件…可以切页，下载会继续。' : op === 'connect' ? '正在接通，首次可能需要约 2 分钟…' : op === 'recheck' ? '正在重新检测…' : op === 'stop-external' ? '正在结束旧程序并重新接通…' : op === 'login-w3' ? '正在打开 w3 登录…' : '正在处理…'; updateControls();
+    busy = true; slot('message').textContent = op === 'install' ? '正在下载组件…可以切页，下载会继续。' : op === 'connect' ? '正在接通，首次可能需要约 2 分钟…' : op === 'recheck' ? '正在重新检测…' : op === 'stop-external' ? '正在结束旧程序并重新接通…' : op === 'pick-home' ? '请选择会议室数据所在的文件夹…' : op === 'login-w3' ? '正在打开 w3 登录…' : '正在处理…'; updateControls();
     try {
       if (op === 'refresh') await refresh();
       else if (op === 'connect' || op === 'install') { await call(op === 'connect' ? 'room-reconnect' : 'room-install'); }
       else if (op === 'recheck') await call('room-recheck');
       else if (op === 'login-w3') result = await call('room-w3-login', { retry: true });
       else if (op === 'stop-external') await call('room-stop-external');
+      else if (op === 'pick-home') { result = await call('room-pick-home'); if (result?.canceled) { slot('message').textContent = '没有更换位置'; return; } }
       else {
         if (['start', 'test', 'once'].includes(op)) {
           try { validate(true); }
@@ -551,7 +552,7 @@ function createCompanyRoomsPage({ document, window, ipcRenderer, closeOtherPanel
       }
       slot('message').textContent = op === 'login-w3' ? (result?.rooms?.w3RetryArmed ? '已打开 w3 登录小窗（右上角）；登上后自动再订一次' : '已打开 w3 登录小窗（右上角）；登上后下次预订会用这份登录')
         : op === 'login' && result?.pausedForLogin ? '已先暂停守护并打开登录浏览器（Edge 窗口），登好后守护自动恢复；没看到窗口就点任务栏里的 Edge'
-        : op === 'login' ? '已打开登录浏览器（Edge 窗口），用工号密码或扫码登录即可；没看到窗口就点任务栏里的 Edge' : ({ save: '设置已保存', pause: '已请求停止，待浏览器退出后即可修改', start: '已启动守护', once: '已启动本次抢订，请在流程和记录中查看结果', test: '正在测试填表，不会提交预订', login: '请在打开的浏览器中完成登录', 'read-rooms': '正在读取会议室，通常约 20 秒', 'test-message': '正在发送测试消息，请查看下方发送结果', recheck: '已重新检测并接通', 'stop-external': '旧程序已结束，已重新接通' })[op] || '操作已完成';
+        : op === 'login' ? '已打开登录浏览器（Edge 窗口），用工号密码或扫码登录即可；没看到窗口就点任务栏里的 Edge' : ({ save: '设置已保存', pause: '已请求停止，待浏览器退出后即可修改', start: '已启动守护', once: '已启动本次抢订，请在流程和记录中查看结果', test: '正在测试填表，不会提交预订', login: '请在打开的浏览器中完成登录', 'read-rooms': '正在读取会议室，通常约 20 秒', 'test-message': '正在发送测试消息，请查看下方发送结果', recheck: '已重新检测并接通', 'stop-external': '旧程序已结束，已重新接通', 'pick-home': '已改用新位置并接通，规则、历史和登录资料都在' })[op] || '操作已完成';
     } catch (error) { slot('message').textContent = '操作未完成：' + error.message; if (error.focusPlan) host.dataset.focusPlan = '1'; }
     finally { busy = false; await refresh(); updateControls(); if (host.dataset.focusPlan) { delete host.dataset.focusPlan; host.querySelector('[data-cr-new-room]')?.focus(); } }
   }

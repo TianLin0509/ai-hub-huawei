@@ -187,10 +187,11 @@ async function foreignInstances(exe, { listProcesses } = {}) {
   if (!listProcesses && (process.platform !== 'win32' || process.env.MSZ_HUB_TEST_INSTANCE)) return [];
   const script = '[Console]::OutputEncoding=[Text.Encoding]::UTF8; $sid=[Diagnostics.Process]::GetCurrentProcess().SessionId; @((Get-CimInstance Win32_Process -Filter "Name LIKE \'MishuTerminator%\' OR Name = \'秘书终结者.exe\'") | Where-Object { $_.SessionId -eq $sid } | Select-Object ProcessId,ParentProcessId,ExecutablePath,CommandLine) | ConvertTo-Json -Compress';
   const result = listProcesses ? await listProcesses() : JSON.parse((await exec('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script])).trim() || '[]');
-  return (Array.isArray(result) ? result : [result]).filter(p => p && !samePath(p.ExecutablePath, exe))
+  // 同一个 exe 的也返回（same: true），由调用方判断它是不是在线的那份；版本探测进程不算。
+  return (Array.isArray(result) ? result : [result]).filter(Boolean)
     .filter(p => !/--version-json/.test(String(p.CommandLine || '')))
     .map(p => ({ ...p, pid: Number(p.ProcessId), parent: Number(p.ParentProcessId) || 0, path: p.ExecutablePath || '',
-      managed: /--hub-control/.test(String(p.CommandLine || '')) }));
+      managed: /--hub-control/.test(String(p.CommandLine || '')), same: samePath(p.ExecutablePath, exe) }));
 }
 // 按进程号结束（连同子进程）；调用方先按上面的名单核对过，这里不按名字杀。
 async function stopProcesses(pids) {
@@ -222,7 +223,7 @@ async function discover(a, options) {
   } catch { return ''; }
 }
 async function install(a, options) { return (await prepareRuntime(a, options)).exe; }
-async function stage(a, exe, home, { probe: allowProbe = false, probeOptions, baseline, bundle = BUNDLE } = {}) {
+async function stage(a, exe, home, { probe: allowProbe = false, probeOptions, baseline, bundle = BUNDLE, retry = false } = {}) {
   const m = manifest(path.join(bundle, 'control.json')), source = path.join(bundle, m.code.file);
   if (!verified(source, m.code)) throw new Error('秘书控制组件校验不通过');
   const updates = path.join(home, 'updates'), currentFile = path.join(updates, 'current.json');
@@ -232,8 +233,16 @@ async function stage(a, exe, home, { probe: allowProbe = false, probeOptions, ba
     if (baseline) throw new Error('会议室数据目录已有较新组件，已保留原版本；请升级 Hub 后继续');
     return { newer: true };
   }
-  if (current?.version === m.version && current.sha256 === m.code.sha256 && (current.bad || Number(current.boots) >= 3))
+  const same = current?.version === m.version && current.sha256 === m.code.sha256;
+  if (same && current.bad)
     throw new Error('此控制组件启动失败后已回退，未再次启用；请保留秘书现有版本，待修复组件后再接通');
+  // 只是启动计数到了 3、还没真的回退（2026-12-08）：多半是旧组件还占着位置，新起的那份秒退没来得及报到。
+  // 后台自动启动不再硬起；用户亲手点「重新接通」时清零计数再试一次（真起不来，秘书启动器照样会退回内置版本）。
+  if (same && Number(current.boots) >= 3) {
+    if (!retry) throw new Error('会议室组件连续 3 次没能启动成功，已暂停自动启动；点「重新接通」再试一次');
+    current = { ...current, boots: 0 };
+    fs.writeFileSync(currentFile + '.hub.tmp', JSON.stringify(current), 'utf8'); fs.renameSync(currentFile + '.hub.tmp', currentFile);
+  }
   if (current?.version === m.version && current.sha256 === m.code.sha256 && !current.bad && verified(path.join(updates, m.code.file), m.code)) return { ready: true };
   // The version probe runs only when the user clicks connect; background starts reuse
   // the recorded result while the exe file is unchanged.

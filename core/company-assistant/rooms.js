@@ -9,6 +9,7 @@ const S = require('./room-schedule');
 const { RoomOfflineRetry } = require('./room-offline-retry');
 const { RoomW3Retry, helperRules } = require('./room-w3-retry');
 
+const STALE_HELPER_MS = 3 * 60000; // 同一个 exe 的自家组件状态超过 3 分钟没更新才算失联
 const SOON_MS = 10 * 60000;   // 订到的会开始前 10 分钟，桌宠提醒一次
 const SEEN_KEEP = 200;
 // Hub 盯登录结果的上限，必须大于组件登录的最长时长（资料夹锁 2 分钟 + 等登录 10 分钟），否则会提前判结束、提前恢复守护。
@@ -156,7 +157,7 @@ class RoomBooking {
       connected: !!live, running: !!(live && helper.running), mode: live ? helper.mode : null,
       loginNeeded: !!helper?.loginNeeded, loginBusy: !!(live && helper.loginBusy), loginIssue: this.loginIssue || null, loginWatching: !!this.loginWatch, loginSince: this.loginWatch?.since || null,
       rules: helper?.rules || null, phases: live ? helper.phases : {}, nextOpen: helper?.nextOpen,
-      error: this.preparationError || this.error, external: this.blockedExternal ? (this.external || []) : [], home: this.home(), enabled: !!this.settings().enabled,
+      error: this.preparationError || this.error, external: this.blockedExternal ? (this.external || []) : [], home: this.home(), homeMissing: !!this.homeMissing(), enabled: !!this.settings().enabled,
       ...this.scheduleState(helper), w3: this.w3View(helper), events: (this.a.state().roomEvents || []).map(e => ({ ...e, record: this.offlineRetry.decorate(e.record), slot: slotText(e.record) })) };
   }
   // 会议室名称与近期日程地点用来推断园区；日程快照每 10 分钟最多读一次。
@@ -323,6 +324,53 @@ class RoomBooking {
     this.wakeTimer();
     this.error = ''; return this.status();
   }
+  // 原来的数据目录（含配置、历史、登录资料）现在在哪：设置过却不在了，多半是被整体搬走（2026-12-08）。
+  homeMissing() {
+    const saved = this.deps.roomHome ? '' : this.settings().home;
+    try { return saved && !fs.existsSync(saved) ? saved : ''; } catch { return ''; }
+  }
+  // 「更换位置」（2026-12-08）：数据目录被搬到别处后，Hub 改用新位置，规则、历史和登录资料跟着走。
+  // 先结束连着旧目录的 Hub 组件（只结束带 --hub-control 的，单独运行的旧秘书终结者仍按原来的拦截流程处理），再接通新目录。
+  async useHome(dir) {
+    const target = path.resolve(String(dir || ''));
+    let st = null;
+    try { st = fs.statSync(target); } catch { st = null; }
+    if (!st?.isDirectory()) throw new Error('请选择一个文件夹');
+    const has = f => fs.existsSync(path.join(target, f));
+    if (!has('config.json') && !has('booking_history.json') && fs.readdirSync(target).length)
+      throw new Error('这个文件夹里没有会议室的配置和历史（config.json、booking_history.json）；请选原来会议室数据所在的文件夹，或一个空文件夹');
+    if (this.starting) throw new Error('会议室组件正在接通，稍等几秒再换位置');
+    const now = this.a.now(), next = S.nextOpenAt(now, this.schedule().openTime).getTime();
+    if (next - now < 3 * 60000 || now - (next - 86400000) < 3 * 60000)
+      throw new Error('正在放号抢订前后 3 分钟内，换位置会打断这一轮抢订；过几分钟再换');
+    // 在线组件正忙或还有会后动作：换位置会打断或让它们落空（独立审查 P1）。
+    if (this.status().connected) {
+      let live = null;
+      try { live = this.helper(); } catch { live = null; }
+      if (live?.loginBusy || live?.controlBusy) throw new Error('会议室组件正在登录或执行操作，等它做完再换位置');
+      if (Array.isArray(live?.pending) && live.pending.length) throw new Error(`还有 ${live.pending.length} 个会后动作（提醒或自动释放）等着执行，换位置会让它们落空；先在会议室页处理掉再换`);
+    }
+    if (!this.homeMissing() && component.samePath(this.home(), target)) return this.ensure({ user: true });
+    if (!this.deps.roomCommand) {
+      const runtime = await component.prepareRuntime(this.a, { bundle: this.deps.roomBundle, downloader: this.runtimeDownloader() });
+      let helper = null;
+      try { helper = this.helper(); } catch { helper = null; }
+      const pids = (await this.externalInstances(runtime.exe)).filter(p => p.managed).map(p => p.pid);
+      if (this.status().connected && helper?.pid) { await component.stopManagedHelper(helper, this.settings().exePath || runtime.exe); pids.push(Number(helper.pid)); }
+      else if (pids.length) await (this.deps.roomStopProcesses || component.stopProcesses)(pids);
+      for (let i = 0; i < 25 && pids.some(pid => processAlive(pid)); i++) await new Promise(r => setTimeout(r, 200));
+      const left = pids.filter(pid => processAlive(pid));
+      if (left.length) throw new Error(`连着旧位置的会议室组件（进程 ${left.join('、')}）没能结束，位置没有更换；请在任务管理器里结束它后再试`);
+    }
+    this.child = null; this.historyCache = null;
+    this.blockedExternal = false; this.external = []; this.preparationError = ''; this.error = '';
+    this.a.setSettings({ rooms: { home: target } });
+    // 新位置里已有的历史当作「已经知道」，不把老记录当成新订到的再提醒一遍。
+    const history = readJson(path.join(target, 'booking_history.json'), []);
+    this.a.saveState({ roomSeen: (Array.isArray(history) ? history : []).map(r => createHash('sha256').update(JSON.stringify(r)).digest('hex')) });
+    this.a.changed();
+    return this.ensure({ user: true });
+  }
   baselineHistory() {
     if (this.a.state().roomSeen !== undefined || !this.home()) return;
     const history = readJson(this.file('booking_history.json'), []);
@@ -345,7 +393,16 @@ class RoomBooking {
       // 只认命令行带 --hub-control 的：进程号被单独运行的旧版复用时不会被当成自己的。
       for (const p of list) if (p.managed && (p.pid === pid || p.parent === pid || (self && p.pid === self.parent))) { own.add(p.pid); if (p.path) ownPaths.push(p.path); }
     }
-    return list.filter(p => !own.has(p.pid) && !ownPaths.some(o => component.samePath(o, p.path)))
+    // 与本次组件同一个 exe、带 --hub-control、却不是上面那份在线组件的（2026-12-08）：Hub 早先拉起的组件
+    // 已经和本数据目录失联（数据目录被搬走、换过位置）。以前按路径相同直接放过，Hub 又起一份新的，
+    // 新的被单实例挡下秒退，连续 3 次后被误判成「组件启动失败已回退」。现在当成旧组件拦下，走「帮我结束它」。
+    // 健康组件每 10 秒写一次状态，忙（登录、读会议室、抢订）、Hub 刚重启、电脑刚唤醒时也可能晚几十秒：
+    // 状态文件超过 3 分钟没更新（或根本没有）才算失联，免得把正在干活的组件当旧的结束掉（独立审查 P1）。
+    // 本次刚拉起、还在等它上线的那份（this.child）及其子进程不算。
+    const age = helper?.at ? this.a.now() - Number(helper.at) : Infinity, silent = !fresh && age > STALE_HELPER_MS;
+    const child = Number(this.child?.pid) || 0;
+    return list.filter(p => !own.has(p.pid) && (!child || (p.pid !== child && p.parent !== child))
+        && (p.same ? p.managed && silent : !ownPaths.some(o => component.samePath(o, p.path))))
       .map(p => ({ pid: p.pid, path: p.path, managed: p.managed }));
   }
   externalMessage(list) {
@@ -394,10 +451,13 @@ class RoomBooking {
         if (this.blockedExternal) throw new Error(this.externalMessage(foreign));
       }
       if (this.status().connected) { this.baselineHistory(); this.error = ''; this.preparationError = ''; return { ...this.status(), preparing: false }; }
+      // 设置过的数据目录不见了：不悄悄新建一个空目录从头来（规则、历史、登录全丢），就地请用户指到新位置。
+      const missing = this.homeMissing();
+      if (missing) throw new Error(`会议室数据目录不见了：${missing}（可能被移动或删除）。点「选择新位置」指向它现在所在的文件夹；没有旧数据也可以选一个空文件夹`);
       component.initializeHome(this.home());
       try { this.w3?.writeFlag?.(); } catch { /* 写不了就按组件自己的登录 */ }
       if (runtime) {
-        await component.stage(this.a, runtime.exe, this.home(), { baseline: runtime.baseline, bundle: this.deps.roomBundle });
+        await component.stage(this.a, runtime.exe, this.home(), { baseline: runtime.baseline, bundle: this.deps.roomBundle, retry: user });
         this.a.setSettings({ rooms: { exePath: runtime.exe, home: this.home(), enabled: !!this.settings().enabled } });
       }
       this.baselineHistory();
@@ -519,6 +579,9 @@ class RoomBooking {
     }
     const id = randomUUID(), req = this.file('hub-control', 'requests', id + '.json'), reply = this.file('hub-control', 'replies', id + '.json');
     fs.mkdirSync(path.dirname(req), { recursive: true });
+    // 回执目录也由 Hub 补建（2026-12-08）：组件只在启动那一刻建一次，数据目录被搬走又被 Hub 重建后，
+    // 还在跑的组件每秒报「找不到 replies」、永远回不了话，页面一直显示未连接。
+    fs.mkdirSync(path.dirname(reply), { recursive: true });
     const commandArgs = op === 'once' ? { ...args, w3Manual: user && !internal } : args;
     const tmp = req + '.tmp'; fs.writeFileSync(tmp, JSON.stringify({ id, op, args: commandArgs, at: this.a.now() }), 'utf8'); fs.renameSync(tmp, req);
     const end = Date.now() + 25000;
