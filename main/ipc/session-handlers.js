@@ -2387,6 +2387,9 @@ function registerSessionIpc(ipcMain, deps) {
     if (overrides) return { ok: false, error: 'restart-overrides-unsupported', message: '该会话没有可恢复的原生历史，不能按新模型重启' };
     // PowerShell has no provider-native thread.  Restarting it intentionally
     // creates a fresh shell while retaining the Hub card's UX metadata.
+    // 先按要沿用的线路核一次能否启动（如点名的 API 源已被删除）：不行就保留旧卡片、说清原因，不先关掉再建失败让卡片消失。
+    try { require('../../core/company-api-config').assertLaunchConfigured(old.kind, require('../../core/hub-config').getConfig(), { ...old, ...require('../../core/api-source-route').carryFields(old) }); }
+    catch (error) { return { ok: false, error: error.code || 'launch-not-configured', message: `会话没有重启，原会话保留：${error.message}` }; }
     sessionManager.closeSession(sessionId);
     // 登记打开时遇到「进程身份核对中」会等后台查完再试（retryWhenOwnershipBusy，审查 P1-4）。
     const createFresh = () => require('../../core/session-open-ownership').retryWhenOwnershipBusy(() => sessionManager.createSession(old.kind, {
@@ -2412,6 +2415,10 @@ function registerSessionIpc(ipcMain, deps) {
       ...(old.fastMode === false ? { fastMode: false } : {}),
       ...(old.codexSpeedTier ? { codexSpeedTier: old.codexSpeedTier } : {}),
       ...(typeof old.contextMax === 'number' ? { contextMax: old.contextMax } : {}),
+      // 后台自动会话没人守在终端前：重启后仍按自动档（权限旁路等）启动，和休眠恢复一致。
+      ...(old.autonomous === true ? { autonomous: true } : {}),
+      // 点名的 API 源、本机配置线路、命名 API 账号等：重启后仍走原来的源（和休眠恢复同口径，core/api-source-route.js carryFields）。
+      ...require('../../core/api-source-route').carryFields(old),
       completionNotificationEnabled: old.completionNotificationEnabled === true,
     }));
     const announce = fresh => {

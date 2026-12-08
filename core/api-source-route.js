@@ -34,4 +34,20 @@ function sessionFields(source) {
   return source ? { companyRoute: 'proxy', companyUpstream: 'gateway', companyGatewayId: source.gatewayId } : {};
 }
 
-module.exports = { gatewayIdOf, sessionSource, launchValues, dshConfig, sessionFields };
+// 重启时「关掉再新建」要沿用的线路字段（main/ipc/session-handlers.js createFresh）：和休眠恢复
+// （main/ipc/resume-session-handlers.js）同一口径——点名的 API 源、没有源 id 的老网关会话（= 默认源）、
+// 本机配置线路、命名 API 账号、公司模型固定号、DeepSeek 接入方式，都原样带回，不随当时的全局接入方式漂走。
+function carryFields(session = {}) {
+  if (!session) return {};
+  const routeKind = KINDS.has(baseKind(session.kind));
+  return {
+    ...(session.companyRoute === 'proxy' && session.companyUpstream === 'gateway' && routeKind
+      ? { companyRoute: 'proxy', companyUpstream: 'gateway', companyGatewayId: gatewayIdOf(session.companyGatewayId) || 'default' } : {}),
+    ...(session.companyRoute === 'local' ? { companyRoute: 'local' } : {}),
+    ...require('./cli-api-profiles').metadata(session),
+    ...(session.companyProxyAccount && routeKind ? { companyProxyAccount: session.companyProxyAccount } : {}),
+    ...(session.deepseekRoute ? { deepseekRoute: session.deepseekRoute } : {}),
+  };
+}
+
+module.exports = { gatewayIdOf, sessionSource, launchValues, dshConfig, sessionFields, carryFields };
