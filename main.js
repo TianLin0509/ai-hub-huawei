@@ -6071,9 +6071,46 @@ require('./main/ipc/boot-splash-handlers').registerBootSplashIpc(ipcMain, { data
           isEnabled: () => optionalFeatures.get('community'),
           setEnabledFlag: on => applyOptionalFeature('community', on).then(() => broadcastOptionalFeatures()),
           getHost: () => communityHostRef, onHostPaused: paused => communityBoardAbort(!!paused), sendToRenderer,
+          // 2026-12-08 活人广场实时状态（开会 / 专注 / 做PPT / 写材料 / 查资料 / 讨论 / 敲代码 / 工作中 / 打盹 / 小憩，仅固定枚举，零私密内容）与桌宠收礼提醒。
+          getLiveStatus: () => {
+            try {
+              if (companyAssistantService?.meetings?.live?.size > 0) return 'meeting';
+              const petSt = hubPetController?.getSettings?.();
+              if (petSt && Number(petSt.focusUntil) > Date.now()) return 'focus';
+              if (companyAssistantService?.isBusy?.()) return 'research';
+              let detected = '';
+              if (sessionManager && sessionManager.sessions) {
+                for (const [, s] of sessionManager.sessions) {
+                  if (!s || s.exited) continue;
+                  let liteBusy = false;
+                  try { liteBusy = typeof s.pty?.turnInFlight === 'function' && s.pty.turnInFlight() === true; } catch { liteBusy = false; }
+                  if (!s.agentTurnActive && !liteBusy) continue;
+                  const info = s.info || s;
+                  const scene = String(info.sceneId || info.scene || '').toLowerCase();
+                  if (info.meetingId || scene.includes('roundtable') || scene.includes('team')) { detected = 'discuss'; break; }
+                  if (scene.includes('ppt') || scene.includes('slide')) { detected = 'ppt'; break; }
+                  if (scene.includes('writ') || scene.includes('report') || scene.includes('doc')) { detected = 'writing'; break; }
+                  if (scene.includes('research') || scene.includes('study')) { detected = 'research'; break; }
+                  const cwd = String(info.cwd || '');
+                  if (cwd && fs.existsSync(path.join(cwd, '.git'))) { detected = 'coding'; break; }
+                  detected = 'working';
+                }
+              }
+              if (detected) return detected;
+              let idleSec = 0;
+              try { idleSec = powerMonitor.getSystemIdleTime(); } catch { idleSec = 0; }
+              if (idleSec >= 600) return 'sleep';
+              return 'idle';
+            } catch { return ''; }
+          },
+          onGreetNotice: notice => { try { require('./core/company-assistant/notice-bus').noticeBus().publish(notice); } catch { /* 通知总线未就绪 */ } },
+          liveStatusPollMs: isIsolatedHub() ? 0 : 30 * 1000,
           // AI_HUB_COMMUNITY_PULSE_MS 只供隔离 E2E 缩短首次与之后的间隔；正式实例忽略。
-          clientOptions: isIsolatedHub() && Number(process.env.AI_HUB_COMMUNITY_PULSE_MS) > 0
-            ? { firstDelayMs: Number(process.env.AI_HUB_COMMUNITY_PULSE_MS), periodMs: Number(process.env.AI_HUB_COMMUNITY_PULSE_MS) } : {} });
+          clientOptions: {
+            ...(isIsolatedHub() && Number(process.env.AI_HUB_COMMUNITY_PULSE_MS) > 0
+              ? { firstDelayMs: Number(process.env.AI_HUB_COMMUNITY_PULSE_MS), periodMs: Number(process.env.AI_HUB_COMMUNITY_PULSE_MS) } : {}),
+            ...(isIsolatedHub() ? {} : { inboxPollMs: 3 * 60 * 1000 }),
+          } });
         communityServiceRef.registerIpc(ipcMain);
         app.whenReady().then(() => communityServiceRef.start()).catch(() => {});
         app.on('will-quit', () => communityServiceRef?.stop());

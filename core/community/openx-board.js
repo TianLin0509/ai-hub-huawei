@@ -22,6 +22,12 @@ const PAGES_MAX_BYTES = 512 * 1024;
 const RANK_TOKEN_PREFIX = 'hub-board-rank-v2:';
 const RANK_TOKEN_BYTES = 6;
 const RANK_SALT_RE = /^[0-9a-f]{16}$/;
+const PEER_TOKEN_PREFIX = 'hub-peer-token-v1:';
+const PEER_TOKEN_RE = /^[0-9a-f]{16}$/;
+const LIVE_STATUS_SET = new Set(['working', 'coding', 'meeting', 'ppt', 'writing', 'research', 'discuss', 'focus', 'idle', 'sleep']);
+const GREET_KIND_SET = new Set(['wave', 'coffee', 'night']);
+const MAX_ACTIVE_PEERS = 36;
+const MAX_BOARD_GREETS = 120;
 const HASH_IID_RE = /^[0-9a-f]{16}$/i;
 const BASE64URL_RE = /^[A-Za-z0-9_-]*$/;
 const MAX_RANK_TOKENS_PER_BOARD = 10000;
@@ -44,6 +50,79 @@ function rankTokenFromHash(h, boardKey, salt) {
 function rankTokenOf(iid, boardKey, salt) {
   if (typeof iid !== 'string' || !iid) return null;
   return rankTokenFromHash(hashIid(iid), boardKey, salt);
+}
+function peerTokenFromHash(h, salt) {
+  if (typeof h !== 'string' || !HASH_IID_RE.test(h) || typeof salt !== 'string' || !RANK_SALT_RE.test(salt)) return '';
+  return crypto.createHash('sha256').update(`${PEER_TOKEN_PREFIX}${salt}:${h.toLowerCase()}`).digest('hex').slice(0, 16);
+}
+function peerTokenOf(iid, salt) {
+  if (typeof iid !== 'string' || !iid) return '';
+  return peerTokenFromHash(hashIid(iid), salt);
+}
+function cleanActivePeers(list) {
+  if (!Array.isArray(list)) return [];
+  return list.slice(0, MAX_ACTIVE_PEERS).map(p => {
+    if (!p || typeof p !== 'object') return null;
+    const nick = typeof p.nick === 'string' ? p.nick : '';
+    if (!nick) return null;
+    const st = typeof p.st === 'string' && LIVE_STATUS_SET.has(p.st) ? p.st : '';
+    const toToken = typeof p.toToken === 'string' && PEER_TOKEN_RE.test(p.toToken.toLowerCase()) ? p.toToken.toLowerCase() : '';
+    return {
+      nick,
+      pet: typeof p.pet === 'string' ? p.pet : '',
+      lv: Number.isFinite(Number(p.lv)) ? Math.max(1, Math.floor(Number(p.lv))) : 1,
+      on: p.on === true,
+      ...(st ? { st } : {}),
+      wxp: Number.isFinite(Number(p.wxp)) ? Math.max(0, Math.floor(Number(p.wxp))) : 0,
+      streak: Number.isFinite(Number(p.streak)) ? Math.max(0, Math.floor(Number(p.streak))) : 0,
+      ach: Number.isFinite(Number(p.ach)) ? Math.max(0, Math.floor(Number(p.ach))) : 0,
+      ...(toToken ? { toToken } : {}),
+      me: false,
+    };
+  }).filter(Boolean);
+}
+function cleanBoardGreets(list) {
+  if (!Array.isArray(list)) return [];
+  return list.slice(0, MAX_BOARD_GREETS).map(g => {
+    if (!g || typeof g !== 'object') return null;
+    const id = typeof g.id === 'string' && /^[0-9a-f]{6,16}$/i.test(g.id) ? g.id.toLowerCase() : '';
+    const to = typeof g.to === 'string' && PEER_TOKEN_RE.test(g.to.toLowerCase()) ? g.to.toLowerCase() : '';
+    const k = typeof g.k === 'string' && GREET_KIND_SET.has(g.k) ? g.k : '';
+    if (!id || !to || !k) return null;
+    const ft = typeof g.ft === 'string' && PEER_TOKEN_RE.test(g.ft.toLowerCase()) ? g.ft.toLowerCase() : '';
+    return {
+      id,
+      to,
+      k,
+      fn: typeof g.fn === 'string' ? g.fn.slice(0, 12) : '',
+      fp: typeof g.fp === 'string' ? g.fp.slice(0, 24) : 'cat',
+      flv: Number.isFinite(Number(g.flv)) ? Math.max(1, Math.floor(Number(g.flv))) : 1,
+      ...(ft ? { ft } : {}),
+      at: Number.isFinite(Number(g.at)) ? Math.floor(Number(g.at)) : 0,
+    };
+  }).filter(Boolean);
+}
+function lookupGreetsFromBoard(board, iid) {
+  if (!board || typeof board !== 'object' || !iid) return [];
+  const salt = typeof board.peerSalt === 'string' ? board.peerSalt.toLowerCase() : '';
+  if (!RANK_SALT_RE.test(salt) || !Array.isArray(board.greets) || !board.greets.length) return [];
+  const myTok = peerTokenOf(iid, salt);
+  if (!myTok) return [];
+  const out = [];
+  for (const g of board.greets) {
+    if (!g || g.to !== myTok) continue;
+    out.push({
+      id: g.id,
+      kind: g.k,
+      fromNick: g.fn || '',
+      fromPet: g.fp || 'cat',
+      fromLv: Number(g.flv) || 1,
+      fromToken: g.ft || '',
+      at: Number(g.at) || 0,
+    });
+    if (out.length >= 20) break;
+  }
+  return out;
 }
 function cleanRankTokens(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
@@ -138,6 +217,12 @@ function sanitizeBoardSnapshot(board) {
     : [];
   const num = (v, d = 0) => (Number.isFinite(Number(v)) ? Number(v) : d);
   const rankTokens = cleanRankTokens(board.rankTokens);
+  const peerSalt = typeof board.peerSalt === 'string' && RANK_SALT_RE.test(board.peerSalt.toLowerCase()) ? board.peerSalt.toLowerCase() : '';
+  const activePeers = cleanActivePeers(board.activePeers);
+  const greets = cleanBoardGreets(board.greets);
+  const statusCounts = board.statusCounts && typeof board.statusCounts === 'object'
+    ? Object.fromEntries([...LIVE_STATUS_SET].map(k => [k, Math.max(0, Math.floor(num(board.statusCounts[k])))]))
+    : null;
   return {
     v: 1,
     at: num(board.at),
@@ -155,6 +240,10 @@ function sanitizeBoardSnapshot(board) {
       today: Math.max(0, Math.floor(num(board.zones[z] && board.zones[z].today))),
     }])) } : {}),
     boards,
+    ...(peerSalt ? { peerSalt } : {}),
+    ...(activePeers.length ? { activePeers } : {}),
+    ...(statusCounts ? { statusCounts } : {}),
+    ...(greets.length ? { greets } : {}),
     ...(rankTokens ? { rankTokens } : {}),
     minK: num(board.minK, 5) || 5,
     // 2026-11-29：收件机「暂停收集」时经黑板下发远程刹车（只在为 true 时写入，旧客户端忽略）。
@@ -173,19 +262,27 @@ function boardSignature(board) {
 function serializeBoard(board, maxBytes = MAX_BOARD_DESC_BYTES) {
   const base = sanitizeBoardSnapshot(board);
   if (!base) return '';
-  // 先尝试携带完整前 20 榜与全员匿名名次令牌；超限时先剥离 rankTokens，绝不为它裁剪前 20 榜单。
-  if (base.rankTokens) {
-    const fullText = `${BOARD_HEAD}\n${BOARD_MARK}\n${JSON.stringify(base)}`;
-    if (Buffer.byteLength(fullText, 'utf8') <= maxBytes) return fullText;
-  }
+  const fit = obj => {
+    const text = `${BOARD_HEAD}\n${BOARD_MARK}\n${JSON.stringify(obj)}`;
+    return Buffer.byteLength(text, 'utf8') <= maxBytes ? text : '';
+  };
+  // 先尝试携带完整前 20 榜、活人列表、问候和全员匿名名次令牌；超限时按优先级依次剥离，绝不为可选字段裁剪前 20 榜单。
+  const fullText = fit(base);
+  if (fullText) return fullText;
   const { rankTokens: _rt, ...withoutRanks } = base;
+  const noRanksText = fit(withoutRanks);
+  if (noRanksText) return noRanksText;
+  const { greets: _gr, ...withoutGreets } = withoutRanks;
+  const noGreetsText = fit(withoutGreets);
+  if (noGreetsText) return noGreetsText;
+  const { activePeers: _ap, peerSalt: _ps, statusCounts: _sc, ...coreOnly } = withoutGreets;
   for (const limit of [20, 15, 10, 5, 0]) {
     const trimmed = {
-      ...withoutRanks,
-      boards: Object.fromEntries(BOARD_KEYS.map(k => [k, withoutRanks.boards[k].slice(0, limit)])),
+      ...coreOnly,
+      boards: Object.fromEntries(BOARD_KEYS.map(k => [k, coreOnly.boards[k].slice(0, limit)])),
     };
-    const text = `${BOARD_HEAD}\n${BOARD_MARK}\n${JSON.stringify(trimmed)}`;
-    if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text;
+    const text = fit(trimmed);
+    if (text) return text;
   }
   return '';
 }
@@ -202,12 +299,18 @@ function serializeBoardJson(board, maxBytes = PAGES_MAX_BYTES) {
 // 复审 Codex P2-1：若黑板快照与本机已跨自然周，清空本周榜（wxp/wtok）旧名次与本周分值，不拿上周名次配本周新数。
 function hydrateBoardMe(board, payload, { now = Date.now } = {}) {
   if (!board || typeof board !== 'object') return board;
-  const { rankTokens: _rt, rankIndex: _legacyRi, ...clean } = board;
+  const { rankTokens: _rt, rankIndex: _legacyRi, greets: _rawGreets, ...clean } = board;
   if (!clean.boards || typeof clean.boards !== 'object') return clean;
+  const myIid = payload && typeof payload.iid === 'string' ? payload.iid : '';
+  const myPeerTok = myIid && typeof board.peerSalt === 'string' ? peerTokenOf(myIid, board.peerSalt) : '';
+  const inbox = myIid ? lookupGreetsFromBoard(board, myIid) : [];
+  const activePeers = Array.isArray(clean.activePeers)
+    ? clean.activePeers.map(p => ({ ...p, me: !!(myPeerTok && p && p.toToken === myPeerTok) }))
+    : clean.activePeers;
   const hasAnyBoard = BOARD_KEYS.some(k => Array.isArray(clean.boards[k]) && clean.boards[k].length > 0);
-  const ranks = hasAnyBoard && payload && typeof payload.iid === 'string' ? lookupRanksFromBoard(board, payload.iid, { now }) : null;
+  const ranks = hasAnyBoard && myIid ? lookupRanksFromBoard(board, myIid, { now }) : null;
   if (!ranks) {
-    return { ...clean, me: clean.me || null };
+    return { ...clean, ...(activePeers ? { activePeers } : {}), ...(inbox.length ? { inbox } : {}), me: clean.me || null };
   }
   const sameWeek = isSameBoardWeek(board.at, now());
   const boards = {};
@@ -233,8 +336,10 @@ function hydrateBoardMe(board, payload, { now = Date.now } = {}) {
   };
   return {
     ...clean,
+    ...(activePeers ? { activePeers } : {}),
+    ...(inbox.length ? { inbox } : {}),
     boards,
-    me: { nick, pet, lv, ranks, values },
+    me: { nick, pet, lv, ...(payload.st ? { st: payload.st } : {}), ranks, values },
   };
 }
 
@@ -352,9 +457,14 @@ module.exports = {
   cleanBoardReleaseId,
   rankTokenFromHash,
   rankTokenOf,
+  peerTokenFromHash,
+  peerTokenOf,
   cleanRankTokens,
+  cleanActivePeers,
+  cleanBoardGreets,
   findRankInBoardTokens,
   lookupRanksFromBoard,
+  lookupGreetsFromBoard,
   hydrateBoardMe,
   sanitizeBoardSnapshot,
   boardSignature,

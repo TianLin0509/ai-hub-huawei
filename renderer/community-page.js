@@ -303,7 +303,7 @@ function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels =
     if (!page) return;
     page.querySelectorAll('[data-cmy-sub]').forEach(b => { b.classList.toggle('on', b.dataset.cmySub === sub); b.setAttribute('aria-selected', String(b.dataset.cmySub === sub)); });
     page.querySelectorAll('.cmy-sub').forEach(el => el.classList.toggle('on', el.dataset.sub === sub));
-    if (sub === 'square') square?.show(); else square?.hide();
+    if (sub === 'square') square?.show(mode && typeof mode === 'object' ? mode : {}); else square?.hide();
   }
   const setLine = text => { const el = page && page.querySelector('[data-slot="line"]'); if (el) el.textContent = text || ''; };
   async function action(name, button) {
@@ -396,7 +396,7 @@ function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels =
   const onResize = () => place();
   // 打开序号与子页切换序号：打开过程中有 await，期间用户关掉社区、再开一次或自己切了子页，后面的步骤就不再执行（2026-12-04）。
   let openSeq = 0, subSeq = 0;
-  async function open(crewTarget = null) {
+  async function open(crewTarget = null, opts = null) {
     const myOpen = ++openSeq;
     build(); closeOtherPanels();
     for (const name of ['__teamHide', '__avatarHide', '__teammatesHide', '__weclawHide', '__skillPlazaHide', '__cloudHide', '__webSessionHide', '__webRoundtableHide', '__welinkBlackboardHide', '__profileHide', '__companyRoomsHide', '__companyMeetingHide', '__assistantHide', '__wirelessHide', '__companyAssistantHide', '__companyForumHide', '__companyPptHide', '__companyAttendanceHide', '__companyW3Hide', '__rulesHide', '__writingHide', '__xresearchHide', '__studyHide', '__ranHide']) window[name]?.();
@@ -413,8 +413,9 @@ function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels =
     }
     // 先把子页画出来，再在后台读团队数据（2026-12-04）：原来先 await 桌宠设置和团队数据再显示，主进程一忙整页就空白。
     if (crewTarget) { goTeammates(window); return; }
+    if (opts && opts.forceSub && SUBS.some(x => x.id === opts.forceSub)) sub = opts.forceSub;
     if (sub === 'crew') sub = 'board';
-    setSub(sub);
+    setSub(sub, opts && opts.openInbox ? { openInbox: true } : undefined);
     const mySub = subSeq;
     const stale = () => myOpen !== openSeq || !page || page.hidden;
     try { const r = await ipcRenderer.invoke('hub-pet:get-settings'); myPet = (r && r.settings) || {}; } catch { myPet = myPet || {}; }
@@ -466,6 +467,8 @@ function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels =
     const same = data && data.state === s.state && Number(data.at || 0) === Number(s.at || 0) && Number(data.online || 0) === Number(s.online || 0);
     if (!same) void load({ cachedOnly: true });
   });
+  window.__communityOpenSquare = () => { void open(null, { forceSub: 'square', openInbox: true }); };
+  ipcRenderer.on?.('community:greets', (_e, p) => { square?.applyGreets?.(p); });
   // 旧团队来信桌面通知仍兼容直达新版「团队」页。
   ipcRenderer.on?.('desktop-notification:open-session', (_e, p) => {
     const sid = p && typeof p.sessionId === 'string' ? p.sessionId : '';

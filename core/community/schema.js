@@ -7,11 +7,18 @@ const NICK_MAX = 12;
 const EDITIONS = ['public', 'member'];
 // 所在网络区域（2026-11-29）：只是黄区 / 绿区 / 蓝区三个固定词之一，识别不出就不带（汇总时算「其他」）。
 const ZONES = Object.freeze(['yellow', 'green', 'blue']);
+// 实时工作状态（2026-12-08 活人广场）：固定场景枚举，不含任何会议标题、项目名或对话内容；用户可在广场一键隐藏或手动切换。
+const LIVE_STATUSES = Object.freeze(['working', 'coding', 'meeting', 'ppt', 'writing', 'research', 'discuss', 'focus', 'idle', 'sleep']);
+// 轻问候手势（2026-12-08）：只收固定枚举，结构上绝不携带自由文本。
+const GREET_KINDS = Object.freeze(['wave', 'coffee', 'night']);
+const PEER_TOKEN_RE = /^[0-9a-f]{16}$/;
+const MAX_PENDING_GREETS = 5;
 const LIMITS = Object.freeze({ lv: [1, MAX_LEVEL], ach: [0, 500], wxp: [0, 1e6], wtok: [0, 1e10], streak: [0, 3660], days7: [0, 7], act: [0, 1] });
 const ID_RE = /^[0-9a-f]{32}$/;
 const PET_RE = /^[a-z][a-z0-9-]{0,23}$/;
 const VER_RE = /^\d{1,4}(\.\d{1,5}){0,3}([-+][0-9A-Za-z.-]{1,16})?$/;
 const MAX_BODY_BYTES = 2048;
+const MAX_SMALL_BODY_BYTES = 512;
 // 「后台」自检的失败原因计数（2026-11-26 经确认开启上报）：{ d: 当天日期, c: { '入口:原因': 次数 } }。
 // 只有入口名和原因类别这两个固定词，加次数；不带会话编号、报错原文、用户信息。最多 24 项、每项 ≤1000。
 const DG_KEY_RE = /^[a-z][a-z-]{0,15}:[a-z][a-z-]{0,19}$/;
@@ -55,6 +62,23 @@ function cleanDiag(value) {
   return n ? { d, c } : null;
 }
 
+function cleanGreets(value) {
+  if (!Array.isArray(value) || !value.length) return null;
+  const out = [];
+  const seen = new Set();
+  for (const item of value) {
+    if (out.length >= MAX_PENDING_GREETS) break;
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const to = str(item.to).toLowerCase();
+    const k = str(item.k);
+    if (!PEER_TOKEN_RE.test(to) || !GREET_KINDS.includes(k)) continue;
+    if (seen.has(to)) continue;
+    seen.add(to);
+    out.push({ to, k });
+  }
+  return out.length ? out : null;
+}
+
 // 接收端用：不合格返回 null（编号不对就整条丢弃），其余字段钳制到合理范围。
 function sanitizePulse(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
@@ -68,11 +92,38 @@ function sanitizePulse(body) {
     pet: PET_RE.test(str(body.pet)) ? str(body.pet) : '',
   };
   if (ZONES.includes(str(body.zone))) out.zone = str(body.zone);
+  const st = str(body.st);
+  if (LIVE_STATUSES.includes(st)) out.st = st;
   for (const [k, range] of Object.entries(LIMITS)) out[k] = clampInt(body[k], range);
   out.wtok = Math.round(out.wtok / 1000) * 1000;
   const dg = cleanDiag(body.dg);
   if (dg) out.dg = dg;
+  const gr = cleanGreets(body.gr);
+  if (gr) out.gr = gr;
   return out;
 }
 
-module.exports = { MAX_LEVEL, NICK_MAX, LIMITS, EDITIONS, ZONES, MAX_BODY_BYTES, ID_RE, PET_RE, VER_RE, DG_MAX_KEYS, cleanNick, cleanDiag, sanitizePulse, clampInt };
+function sanitizeStatusUpdate(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
+  const iid = str(body.iid).toLowerCase();
+  const st = str(body.st);
+  if (!ID_RE.test(iid)) return null;
+  // 空串表示用户关闭「展示实时状态」（清空收件机上已存状态）
+  if (st !== '' && !LIVE_STATUSES.includes(st)) return null;
+  return { v: 1, iid, st };
+}
+
+function sanitizeGreetRequest(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
+  const fromIid = str(body.fromIid).toLowerCase();
+  const toToken = str(body.toToken).toLowerCase();
+  const kind = str(body.kind);
+  if (!ID_RE.test(fromIid) || !PEER_TOKEN_RE.test(toToken) || !GREET_KINDS.includes(kind)) return null;
+  return { v: 1, fromIid, toToken, kind };
+}
+
+module.exports = {
+  MAX_LEVEL, NICK_MAX, LIMITS, EDITIONS, ZONES, LIVE_STATUSES, GREET_KINDS,
+  MAX_BODY_BYTES, MAX_SMALL_BODY_BYTES, MAX_PENDING_GREETS, ID_RE, PET_RE, VER_RE, PEER_TOKEN_RE, DG_MAX_KEYS,
+  cleanNick, cleanDiag, cleanGreets, sanitizePulse, sanitizeStatusUpdate, sanitizeGreetRequest, clampInt,
+};

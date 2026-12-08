@@ -305,7 +305,7 @@ class HubChrome {
     routing.assertCurrent(this.root,plan,held);
     this.writeMarker(identityId);
     return new Promise((resolve, reject) => {
-      const child = this.spawn(this.executable(), this.launchArgs(identityId, options), { env: require('./browser-invoker-env').invokerEnv(this.env), detached: true, stdio: 'ignore', windowsHide: !options?.visible });
+      const child = this.spawn(this.executable(), this.launchArgs(identityId, options), { env: this.env, detached: true, stdio: 'ignore', windowsHide: !options?.visible });
       child.once('error', reject);
       child.once('spawn', () => { this.lastLaunchPid = child.pid; child.unref();
         try { if(!held)routing.record(this.root,plan,child.pid);resolve(); }catch(e){reject(e);}

@@ -55,7 +55,8 @@ function nickOf(state, iid, petName) {
 // state：Profile.state；dayTokens：{ 'YYYY-MM-DD': 当天 Token 合计 }；lastActiveAt：最近一次亲自发消息或开会话的时间戳。
 // diag：「后台」自检的当天失败原因计数 { d, c }（main/community-service.js 记），没有就不带。
 // zone：本机所在网络区域（yellow / green / blue，识别不出传空），见 main/community-service.js。
-function buildPayload({ iid, edition, version, state, petRole, dayTokens, lastActiveAt = 0, now = new Date(), diag = null, zone = '' }) {
+// status：实时工作状态（coding / meeting / focus / idle / sleep，隐藏时传空）；greets：跨区待同步轻问候列表。
+function buildPayload({ iid, edition, version, state, petRole, dayTokens, lastActiveAt = 0, now = new Date(), diag = null, zone = '', status = '', greets = null }) {
   const s = state || {}, days = s.days || {}, pet = petOf(petRole);
   const raw = {
     v: 1, iid, ed: edition === 'public' ? 'public' : 'member', ver: String(version || ''),
@@ -66,6 +67,8 @@ function buildPayload({ iid, edition, version, state, petRole, dayTokens, lastAc
     days7: activeDays7(days, now),
     ...(diag && diag.d === dayKey(now) ? { dg: diag } : {}),
     ...(zone ? { zone } : {}),
+    ...(status ? { st: status } : {}),
+    ...(Array.isArray(greets) && greets.length ? { gr: greets } : {}),
   };
   // 发出去之前也过一遍白名单与钳制：发送端和接收端看到的是同一份。
   return sanitizePulse(raw);

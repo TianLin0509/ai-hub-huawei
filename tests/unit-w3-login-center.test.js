@@ -309,15 +309,6 @@ test('免密请求被浏览器拦下：判未登录但免密「未确认」而�
   await h.center.stop(); h.cleanup();
 });
 
-test('Edge 被设成「以管理员身份运行」仍起不来：给能区分的人话原因和取消办法，不笼统说「Edge 没能启动」', async () => {
-  const h = harness({ launchFail: 1, failCode: 'W3_EDGE_ELEVATED' });
-  const s = await h.center.check({ reason: 'user' });
-  assert.deepStrictEqual([s.state, s.reason], ['error', 'edge-elevated']);
-  assert.match(reasonText('edge-elevated'), /以管理员身份运行.*兼容性/);
-  assert.match(fs.readFileSync(path.join(h.dataDir, 'logs', 'w3-login.log'), 'utf8'), /check failed W3_EDGE_ELEVATED/);
-  await h.center.stop(); h.cleanup();
-});
-
 test('自己的 Edge 关掉本机网络访问限制（与受管电脑的 Edge 策略一致），免密请求才能到 xGate', async () => {
   const h = harness({ script: [PORTAL_PAGE] });
   await h.center.check({ reason: 'user' });

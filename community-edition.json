@@ -39,11 +39,11 @@
     "sources": []
   },
   "releaseNotes": [
-    "【浏览器】浏览器被设为以管理员身份运行时，Hub 也能正常打开",
+    "【浏览器】撤回 273 中导致浏览器调试通道失败的改动",
     "【功能与体验】新增功能与体验优化",
-    "【功能与体验】问题修复与稳定性优化"
+    "【社区统计】新增功能与体验优化"
   ],
-  "version": "5.6.273",
+  "version": "5.6.274",
   "upstreamVersion": "1.6.738",
   "upstreamCommit": "1762c396eee7fbfddee828a786db8ed2fba76004",
   "upstreamDirty": false

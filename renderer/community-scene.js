@@ -15,19 +15,70 @@ function petSrc(pet, pose = 'idle') {
   const id = roleId(pet);
   return POSED.has(id) ? { src: `assets/hub-pet/${id}/${pose}.webp`, thumb: false } : { src: `assets/hub-pet/thumbs/${id}.webp`, thumb: true };
 }
-const poseOf = status => (status === 'away' || status === 'off' ? 'sleep' : status === 'busy' ? 'typing' : 'idle');
+const ACTIVE_WORK_STATES = new Set(['working', 'coding', 'ppt', 'writing', 'research', 'discuss']);
+const poseOf = (status, liveStatus = '') => {
+  if (status === 'away' || status === 'off') return 'sleep';
+  if (ACTIVE_WORK_STATES.has(liveStatus) || status === 'busy') return 'typing';
+  if (liveStatus === 'sleep') return 'sleep';
+  return 'idle';
+};
 const CUE = { typing: '⌨', sleep: '💤' };
+const LIVE_BADGE = {
+  working: '⚡',
+  coding: '💻',
+  meeting: '🎧',
+  ppt: '📊',
+  writing: '📝',
+  research: '🔎',
+  discuss: '💬',
+  focus: '🎯',
+  sleep: '💤',
+};
+let profileRules = null;
+function evolutionForLevel(lv) {
+  if (!profileRules) {
+    try { profileRules = require('../core/profile/rules'); } catch { profileRules = { evolutionOf: () => ({ n: 1, head: '', wings: '' }) }; }
+  }
+  const n = Number(lv) || 0;
+  return n >= 10 && typeof profileRules.evolutionOf === 'function' ? profileRules.evolutionOf(n) : { n: 1, head: '', wings: '' };
+}
 
 function createScene(el, { depth = [40, 92], minS = 0.8, maxS = 1.1, onPick = () => {} } = {}) {
   const pets = new Map();
   function setPose(o, pose) {
     o.pose = pose;
     const s = petSrc(o.pet, pose);
-    const img = o.el.querySelector('.fig img');
-    if (img.getAttribute('src') !== s.src) img.src = s.src;
+    const img = o.el.querySelector('.fig img.pet-body');
+    if (img && img.getAttribute('src') !== s.src) img.src = s.src;
     o.el.classList.toggle('thumb', s.thumb);
     const cue = o.el.querySelector('.cue');
-    cue.textContent = s.thumb ? (CUE[pose] || '') : '';
+    const liveBadge = o.data && o.data.liveStatus && o.data.status !== 'off' ? (LIVE_BADGE[o.data.liveStatus] || '') : '';
+    if (cue) cue.textContent = liveBadge || (s.thumb ? (CUE[pose] || '') : '');
+    o.el.classList.toggle('has-live-badge', !!liveBadge);
+    o.el.dataset.live = (o.data && o.data.liveStatus) || '';
+  }
+  function setEvolution(o, lv) {
+    const ev = evolutionForLevel(lv);
+    const headEl = o.el.querySelector('.fig img.ev-head');
+    const wingsEl = o.el.querySelector('.fig img.ev-wings');
+    if (headEl) {
+      if (ev.head) {
+        const src = `assets/hub-pet/evolve/${ev.head}.webp`;
+        if (headEl.getAttribute('src') !== src) headEl.src = src;
+        headEl.hidden = false;
+      } else {
+        headEl.hidden = true;
+      }
+    }
+    if (wingsEl) {
+      if (ev.wings) {
+        const src = `assets/hub-pet/evolve/${ev.wings}.webp`;
+        if (wingsEl.getAttribute('src') !== src) wingsEl.src = src;
+        wingsEl.hidden = false;
+      } else {
+        wingsEl.hidden = true;
+      }
+    }
   }
   function place(o, x, y, instant) {
     if (instant) o.el.style.transition = 'none';
@@ -43,11 +94,13 @@ function createScene(el, { depth = [40, 92], minS = 0.8, maxS = 1.1, onPick = ()
     const pe = document.createElement('div');
     pe.className = 'cc-pet';
     pe.innerHTML = `<div class="wrap"><div class="cc-bub"></div><div class="ring"></div><div class="shadow"></div>
-      <div class="fig"><div class="cc-carry"></div><img alt="" draggable="false"><span class="cue"></span></div>
+      <div class="fig"><div class="cc-carry"></div><img class="ev-wings" alt="" draggable="false" hidden><img class="pet-body" alt="" draggable="false"><img class="ev-head" alt="" draggable="false" hidden><span class="cue"></span></div>
       <div class="nm"><i class="cc-dot"></i><span class="pn" data-i18n-skip></span><small data-i18n-skip></small></div><div class="st" data-i18n-skip></div></div>`;
     const o = { id: p.id, el: pe, x: p.x, y: p.y, pet: p.pet, busy: false };
     pe.addEventListener('click', e => { e.stopPropagation(); onPick(o); });
-    pe.querySelector('.fig img').addEventListener('error', function onErr() { this.removeEventListener('error', onErr); this.src = 'assets/hub-pet/thumbs/01-cat.webp'; });
+    pe.querySelector('.fig img.pet-body').addEventListener('error', function onErr() { this.removeEventListener('error', onErr); this.src = 'assets/hub-pet/thumbs/01-cat.webp'; });
+    pe.querySelector('.fig img.ev-head').addEventListener('error', function onErr() { this.hidden = true; });
+    pe.querySelector('.fig img.ev-wings').addEventListener('error', function onErr() { this.hidden = true; });
     pe.dataset.id = p.id;
     pets.set(p.id, o);
     el.append(pe);
@@ -59,11 +112,13 @@ function createScene(el, { depth = [40, 92], minS = 0.8, maxS = 1.1, onPick = ()
     Object.assign(o, { data: p, pet: p.pet || o.pet });
     o.el.classList.toggle('me', !!p.me);
     o.el.classList.toggle('off', p.status === 'off');
-    o.el.querySelector('.cc-dot').className = 'cc-dot ' + (p.status || 'on');
+    const dotCls = ACTIVE_WORK_STATES.has(p.liveStatus) ? 'coding' : p.liveStatus === 'meeting' ? 'meeting' : p.liveStatus === 'focus' ? 'focus' : (p.status || 'on');
+    o.el.querySelector('.cc-dot').className = 'cc-dot ' + dotCls;
     o.el.querySelector('.pn').textContent = p.name || '';
     o.el.querySelector('small').textContent = p.tag || '';
     o.el.querySelector('.st').textContent = p.line || '';
-    if (!o.busy) setPose(o, poseOf(p.status));
+    setEvolution(o, p.lv);
+    if (!o.busy) setPose(o, poseOf(p.status, p.liveStatus));
   }
   function sync(list) {
     const keep = new Set();
@@ -122,9 +177,9 @@ function createScene(el, { depth = [40, 92], minS = 0.8, maxS = 1.1, onPick = ()
       lines.forEach((t, i) => setTimeout(() => say(i % 2 ? b : a, t.text || t, i === lines.length - 1 ? 4200 : gap + 100, t.cls || ''), i * gap));
       if (deliver) setTimeout(() => { carry(a, ''); fly(a, b, glyph); setTimeout(() => sparks(b.x, b.y), 850); }, 900);
       setTimeout(() => {
-        setPose(b, poseOf(b.data && b.data.status));
+        setPose(b, poseOf(b.data && b.data.status, b.data && b.data.liveStatus));
         carry(a, '');
-        walkTo(a, home[0], home[1], () => { a.el.classList.remove('flip'); a.busy = false; setPose(a, poseOf(a.data && a.data.status)); if (onDone) onDone(); });
+        walkTo(a, home[0], home[1], () => { a.el.classList.remove('flip'); a.busy = false; setPose(a, poseOf(a.data && a.data.status, a.data && a.data.liveStatus)); if (onDone) onDone(); });
       }, Math.max(lines.length * gap + 1200, deliver ? 2600 : 0));
     });
     return true;

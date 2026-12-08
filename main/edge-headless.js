@@ -173,7 +173,7 @@ async function launchHeadlessEdge({ purpose, owner = '', tag = 'hub-edge', env =
     const startedAt = Date.now();
     const modeArgs = headless ? ['--headless=new'] : (windowSize ? [`--window-size=${windowSize}`] : []);
     proc = spawnFn(edge, [...modeArgs, '--remote-debugging-port=0', `--user-data-dir=${tmp}`, '--no-first-run', '--no-default-browser-check',
-      '--disable-extensions', '--disable-background-mode', ...extraArgs, appUrl ? `--app=${appUrl}` : 'about:blank'], { windowsHide: headless, stdio: 'ignore', env: require('../core/browser-invoker-env').invokerEnv() });
+      '--disable-extensions', '--disable-background-mode', ...extraArgs, appUrl ? `--app=${appUrl}` : 'about:blank'], { windowsHide: headless, stdio: 'ignore' });
     proc.on('error', e => { proc.spawnError = e; });
     const launcherRegId = proc.pid ? lifecycle.register({ pid: proc.pid, kind: 'edge', purpose, owner, userDataDir: regDir, maxLifeMs, startedAt }) : '';
     regId = launcherRegId;
@@ -183,9 +183,7 @@ async function launchHeadlessEdge({ purpose, owner = '', tag = 'hub-edge', env =
     const port = await readPort(tmp, proc, startWaitMs, launcher, async () => { const l = await findByDir(tmp); return l === null ? true : l.length > 0; });
     if (!launcher.exitedAt && proc.exitCode !== null) { launcher.exitedAt = Date.now(); launcher.code = proc.exitCode; }
     if (!port) {
-      if (proc.spawnError) throw new Error(require('../core/browser-invoker-env').isElevationError(proc.spawnError)
-        ? '无头 Edge 启动失败：Edge 被设成了「以管理员身份运行」，HUB-H 打不开它（Edge 图标右键 → 属性 → 兼容性，取消「以管理员身份运行此程序」）'
-        : `无头 Edge 启动失败（${proc.spawnError.code || proc.spawnError.message}）`);
+      if (proc.spawnError) throw new Error(`无头 Edge 启动失败（${proc.spawnError.code || proc.spawnError.message}）`);
       throw new Error(launcher.exitedAt ? `无头 Edge 没有启动（启动进程 ${((launcher.exitedAt - startedAt) / 1000).toFixed(1)} 秒后退出，退出码 ${launcher.code}${launcher.nobody ? '，没有进程接手' : ''}）` : '无头 Edge 没有启动');
     }
     // 认准真正跑浏览器的进程：启动进程已退出或很快会退出时，名额、超时强收、Hub 退出收尾都要落在它身上，否则就是一个没人管的 Edge。

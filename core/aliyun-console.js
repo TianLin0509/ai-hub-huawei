@@ -123,7 +123,7 @@ class AliyunConsole {
     if (this.profileHeld()) throw Error('阿里云控制台专用浏览器正在退出或被占用，请几秒后重试');
     fs.mkdirSync(this.profile, { recursive: true });
     const pid = await new Promise((resolve, reject) => {
-      const child = this.spawn(this.executable(), this.launchArgs(url, { visible }), { env: require('./browser-invoker-env').invokerEnv(this.env), detached: true, stdio: 'ignore', windowsHide: !visible || this.parkVisible() });
+      const child = this.spawn(this.executable(), this.launchArgs(url, { visible }), { env: this.env, detached: true, stdio: 'ignore', windowsHide: !visible || this.parkVisible() });
       child.once('error', reject);
       child.once('spawn', () => { child.unref(); resolve(child.pid); });
     });

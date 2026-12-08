@@ -10,10 +10,15 @@ const { hydrateBoardMe, lookupRanksFromBoard } = require('./openx-board');
 
 const PULSE_PATH = '/community/v1/pulse';
 const BOARD_PATH = '/community/v1/board';
+const STATUS_PATH = '/community/v1/status';
+const GREET_PATH = '/community/v1/greet';
+const INBOX_PATH = '/community/v1/inbox';
 const REQUEST_TIMEOUT_MS = 3000;
 const FIRST_MIN_MS = 2 * 60 * 1000;
 const FIRST_SPAN_MS = 4 * 60 * 1000;
 const PERIOD_MS = 60 * 60 * 1000;
+const STATUS_DEBOUNCE_MS = 2 * 60 * 1000;
+const INBOX_POLL_MS = 3 * 60 * 1000;
 const JITTER_MS = 5 * 60 * 1000;
 const BOARD_TTL_MS = 10 * 60 * 1000;
 // 磁盘上的旧榜单超过 2 小时就标 stale（在线数可能已经不准）。
@@ -54,8 +59,18 @@ function createCommunityClient({
   // 可选（2026-12-01）：绿区云文档心跳上行器（core/community/clouddocs-uplink.js）。下发了 pulseCloudDoc 时优先使用。
   cloudDocUplink = null,
   isolatedSkipMs = ISOLATED_SKIP_MS,
+  // 2026-12-08 活人广场：收到新轻问候时通知主进程（交给桌宠与广场角标）；状态推送节流与收件轮询间隔。
+  onGreets = () => {},
+  statusDebounceMs = STATUS_DEBOUNCE_MS,
+  inboxPollMs = 0,
 } = {}) {
-  let timer = null, running = false, paused = false, inFlight = null;
+  let timer = null, statusTimer = null, inboxTimer = null, running = false, paused = false, inFlight = null;
+  let lastStatusSent = null, lastStatusAt = 0, queuedStatus = null;
+  let inboxCache = [];
+  const emittedGreetIds = new Set();
+  let pendingGreets = [];
+  let inboxUnsupported = false;
+  let statusUnsupported = false;
   // 关开关、收到刹车时 +1：在途的心跳醒来发现代数变了就不再发（审查 P2：地址解析期间关开关仍会发一次）。
   let epoch = 0;
   // 2026-12-02（复审 Codex P1-3）：每次直连收件机成功 +1，并中止所有在途黑板请求与跨区上行，彻底防止晚到黑板覆盖新直连状态。
@@ -141,9 +156,9 @@ function createCommunityClient({
       const text = String(await res.text());
       if (text.length > MAX_REPLY_BYTES) return { ok: false, error: '回复过大' };
       let json = null; try { json = JSON.parse(text); } catch { /* 不是 JSON */ }
-      if (res.status === 404) return { ok: false, error: '收件机版本还不支持社区统计' };
-      if (!res.ok || !json || typeof json !== 'object') return { ok: false, error: `收件机返回 ${res.status}` };
-      return { ok: true, json };
+      if (res.status === 404) return { ok: false, status: 404, error: '收件机版本还不支持该社区接口' };
+      if (!res.ok || !json || typeof json !== 'object') return { ok: false, status: res.status, json, error: (json && json.error) || `收件机返回 ${res.status}` };
+      return { ok: true, status: res.status, json };
     } catch (e) {
       // 对方回了拒绝/重置（ECONNREFUSED/ECONNRESET）＝网络是通的、只是收件机没开，不算隔离（审查 P3）。
       const code = (e && e.cause && e.cause.code) || '';
@@ -163,10 +178,32 @@ function createCommunityClient({
     return allNet && urls.length > 0 ? { ...r, isolated: true } : r;
   }
 
+  function acceptInbox(list) {
+    if (!Array.isArray(list)) return;
+    inboxCache = list;
+    const fresh = [];
+    for (const item of list) {
+      if (!item || !item.id || emittedGreetIds.has(item.id)) continue;
+      emittedGreetIds.add(item.id);
+      if (emittedGreetIds.size > 400) emittedGreetIds.delete(emittedGreetIds.values().next().value);
+      fresh.push(item);
+    }
+    if (fresh.length) {
+      try { onGreets(fresh, list); } catch { /* 回调出错不影响主链 */ }
+    }
+  }
+
   function remember(board, { at = now(), readOnly = false } = {}) {
     if (board && typeof board === 'object' && board.boards) {
       cached = { at: Number(at) > 0 ? Number(at) : now(), board, ...(readOnly ? { readOnly: true } : {}) };
       diskLoaded = true; saveDisk();
+      if (readOnly) {
+        const p = safePayload();
+        const hydrated = hydrateBoardMe(board, p, { now });
+        if (Array.isArray(hydrated && hydrated.inbox)) acceptInbox(hydrated.inbox);
+      } else if (Array.isArray(board.inbox)) {
+        acceptInbox(board.inbox);
+      }
     }
   }
   async function tryBlackboard(my, boardReleaseId, opts = {}, myDirect = directSeq) {
@@ -189,20 +226,23 @@ function createCommunityClient({
   // 若云文档从未成功且连续失败 >=3 次或本机无 Edge，自动回退兼容群机器人；节流与退避在上行器内。不抛错。
   async function uplink(my, payload, { pulseCloudDoc = null, pulseWebhooks = [] } = {}, myDirect = directSeq) {
     if (!stillWanted(my) || myDirect !== directSeq) return null;
+    const withPendingGreets = p => (pendingGreets.length ? { ...p, gr: pendingGreets.slice(0, 5) } : p);
+    const clearSentGreets = res => { if (res && res.sent && pendingGreets.length) pendingGreets = []; return res; };
     if (cloudDocUplink && pulseCloudDoc) {
       let res = null;
-      try { res = await cloudDocUplink.maybeSend(payload, pulseCloudDoc); } catch (e) { res = { sent: false, reason: (e && e.message) || 'error' }; }
+      try { res = await cloudDocUplink.maybeSend(withPendingGreets(payload), pulseCloudDoc); } catch (e) { res = { sent: false, reason: (e && e.message) || 'error' }; }
+      if (res && res.sent) return clearSentGreets(res);
       const st = typeof cloudDocUplink.status === 'function' ? cloudDocUplink.status() : null;
       const cdSent = typeof cloudDocUplink.hasSent === 'function' && cloudDocUplink.hasSent();
       const canFallback = !cdSent && webhookUplink && pulseWebhooks.length > 0 && stillWanted(my) && myDirect === directSeq
         && st && (st.fails >= 3 || st.reason === 'no-edge');
       if (canFallback) {
-        try { return await webhookUplink.maybeSend(payload, pulseWebhooks); } catch (e) { return { sent: false, reason: (e && e.message) || 'error' }; }
+        try { return clearSentGreets(await webhookUplink.maybeSend(withPendingGreets(payload), pulseWebhooks)); } catch (e) { return { sent: false, reason: (e && e.message) || 'error' }; }
       }
       return res;
     }
     if (webhookUplink && pulseWebhooks.length) {
-      try { return await webhookUplink.maybeSend(payload, pulseWebhooks); } catch (e) { return { sent: false, reason: (e && e.message) || 'error' }; }
+      try { return clearSentGreets(await webhookUplink.maybeSend(withPendingGreets(payload), pulseWebhooks)); } catch (e) { return { sent: false, reason: (e && e.message) || 'error' }; }
     }
     return null;
   }
@@ -229,6 +269,7 @@ function createCommunityClient({
       host.ingest(payload);
       const b = host.board();
       cached = { at: now(), board: b }; diskLoaded = true;
+      if (Array.isArray(b && b.inbox)) acceptInbox(b.inbox);
       setLast('ok');
       return { sent: true, state: 'ok', local: true };
     }
@@ -292,14 +333,28 @@ function createCommunityClient({
     timer?.unref?.();
   }
 
+  function scheduleInbox() {
+    if (!running || paused || !(inboxPollMs > 0)) return;
+    if (inboxTimer) timers.clearTimeout(inboxTimer);
+    inboxTimer = timers.setTimeout(async () => {
+      inboxTimer = null;
+      try { await pollInbox(); } catch { /* 静默重试 */ }
+      if (running && !paused) scheduleInbox();
+    }, inboxPollMs);
+    inboxTimer?.unref?.();
+  }
+
   function start() {
     if (running || paused) return;
     running = true;
     schedule(firstDelayMs > 0 ? firstDelayMs : FIRST_MIN_MS + random() * FIRST_SPAN_MS);
+    if (inboxPollMs > 0) scheduleInbox();
   }
   function stop() {
     running = false; epoch++;
     if (timer) { timers.clearTimeout(timer); timer = null; }
+    if (statusTimer) { timers.clearTimeout(statusTimer); statusTimer = null; }
+    if (inboxTimer) { timers.clearTimeout(inboxTimer); inboxTimer = null; }
     for (const ctl of controllers) ctl.abort();
     try { cloudDocUplink?.abort(); } catch { /* 上行器没准备好 */ }
     try { webhookUplink?.abort(); } catch { /* 上行器没准备好 */ }
@@ -340,7 +395,11 @@ function createCommunityClient({
   async function getBoard({ force = false, cachedOnly = false, iid = '' } = {}) {
     if (!isEnabled()) return empty('disabled');
     if (paused) return empty('paused');
-    if (host && host.isHost()) return { ...host.board(), isHost: true };
+    if (host && host.isHost()) {
+      const b = host.board();
+      if (Array.isArray(b && b.inbox)) acceptInbox(b.inbox);
+      return { ...b, isHost: true };
+    }
     loadDisk();
     if (cachedOnly) return cached ? fromCache() : empty('offline');
     if (!force && cached && now() - cached.at < BOARD_TTL_MS) return fromCache();
@@ -425,7 +484,123 @@ function createCommunityClient({
     }
   }
 
-  return { start, stop, pulse, getBoard, getOnline, setEnabled, nudgeUplink, status: () => ({ ...last, paused, running }), _inFlight: () => inFlight };
+  // 2026-12-08 实时状态推送（黄区直连，带 2 分钟防抖；绿区留待下一次跨区心跳带上；纯离线零触网）。
+  async function flushStatus(st) {
+    const my = epoch;
+    if (!stillWanted(my) || statusUnsupported) return { ok: false, skipped: true };
+    const p = safePayload();
+    if (!p || !p.iid) return { ok: false, skipped: true };
+    lastStatusSent = st;
+    lastStatusAt = now();
+    if (host && host.isHost()) {
+      if (typeof host.updateStatus === 'function') host.updateStatus({ iid: p.iid, st });
+      return { ok: true, local: true };
+    }
+    if (isolatedAt) return { ok: true, deferred: 'isolated' };
+    const { urls } = await addressInfo();
+    if (!stillWanted(my) || !urls.length) return { ok: false, skipped: true };
+    const r = await requestAny(urls, STATUS_PATH, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ v: 1, iid: p.iid, st }) }, my);
+    if (!stillWanted(my)) return { ok: false, skipped: true };
+    if (r.ok && r.json.pause === true) { brake(); return { ok: false, paused: true }; }
+    if (!r.ok && r.status === 404) { statusUnsupported = true; return { ok: false, unsupported: true }; }
+    return { ok: !!r.ok };
+  }
+  function sendStatus(st, { immediate = false } = {}) {
+    const next = typeof st === 'string' ? st : '';
+    if (!isEnabled() || paused) return;
+    if (!immediate && next === lastStatusSent) return;
+    queuedStatus = next;
+    const wait = immediate ? 0 : Math.max(0, lastStatusAt + statusDebounceMs - now());
+    if (statusTimer) { timers.clearTimeout(statusTimer); statusTimer = null; }
+    if (wait === 0) {
+      const target = queuedStatus; queuedStatus = null;
+      void flushStatus(target).catch(() => {});
+    } else {
+      statusTimer = timers.setTimeout(() => {
+        statusTimer = null;
+        if (queuedStatus === null) return;
+        const target = queuedStatus; queuedStatus = null;
+        void flushStatus(target).catch(() => {});
+      }, wait);
+      statusTimer?.unref?.();
+    }
+  }
+
+  // 2026-12-08 发送真实轻问候（黄区即时直发；绿区排队随云文档/中继上行；老收件机诚实提示不支持）。
+  async function sendGreet({ toToken, kind } = {}) {
+    if (!isEnabled()) return { ok: false, error: '已关闭社区功能' };
+    if (paused) return { ok: false, error: '社区收集暂停中' };
+    const p = safePayload();
+    if (!p || !p.iid) return { ok: false, error: '社区身份尚未就绪' };
+    if (host && host.isHost()) {
+      if (typeof host.recordGreet !== 'function') return { ok: false, unsupported: true, error: '收件机暂不支持问候' };
+      const r = host.recordGreet({ fromIid: p.iid, toToken, kind });
+      return r && r.ok ? { ...r, mode: 'local' } : (r || { ok: false, error: '发送未成功' });
+    }
+    const my = epoch;
+    const { urls, openxReachable, pulseCloudDoc, pulseWebhooks } = await addressInfo();
+    if (!stillWanted(my)) return { ok: false, error: '已取消' };
+    if (urls.length && !isolatedAt) {
+      const r = await requestAny(urls, GREET_PATH, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ v: 1, fromIid: p.iid, toToken, kind }),
+      }, my);
+      if (r.ok && r.json.pause === true) { brake(); return { ok: false, error: '社区收集暂停中' }; }
+      if (r.ok) { markDirectOk(); return { ...r.json, ok: true, mode: 'direct' }; }
+      if (r.status === 404) return { ok: false, unsupported: true, error: '收件机版本尚未升级，升级后即可真实送达对方桌宠' };
+      if (!r.isolated) return { ok: false, ...(r.json && typeof r.json === 'object' ? r.json : {}), error: (r.json && r.json.error) || r.error || '发送未成功' };
+      isolatedAt = now();
+    }
+    // 绿区（隔离）：随跨区心跳上行，如实告知约 1 小时送达。
+    if (openxReachable && (pulseCloudDoc || (pulseWebhooks && pulseWebhooks.length))) {
+      const tok = String(toToken || '').toLowerCase();
+      if (pendingGreets.some(x => x.to === tok)) {
+        return { ok: false, code: 'already-greeted', error: '已经排在跨区问候队列里啦，稍等同步送达' };
+      }
+      pendingGreets = [...pendingGreets.slice(-(5 - 1)), { to: tok, k: kind }];
+      if (cloudDocUplink && pulseCloudDoc) {
+        void cloudDocUplink.maybeSend({ ...p, gr: pendingGreets.slice(0, 5) }, pulseCloudDoc, { urgent: true })
+          .then(res => { if (res && res.sent) pendingGreets = []; })
+          .catch(() => {});
+      }
+      return { ok: true, queued: true, mode: 'uplink', note: '已加入跨区同步，约 1 小时内送达对方桌宠' };
+    }
+    return { ok: false, error: '当前网络连不上社区服务，暂无法送达' };
+  }
+
+  async function pollInbox() {
+    const my = epoch;
+    if (!stillWanted(my) || inboxUnsupported) return { ok: false, inbox: inboxCache };
+    const p = safePayload();
+    if (!p || !p.iid) return { ok: false, inbox: inboxCache };
+    if (host && host.isHost()) {
+      if (typeof host.inboxFor === 'function') acceptInbox(host.inboxFor(p.iid));
+      return { ok: true, inbox: inboxCache };
+    }
+    if (isolatedAt) return { ok: false, inbox: inboxCache };
+    const { urls } = await addressInfo();
+    if (!stillWanted(my) || !urls.length) return { ok: false, inbox: inboxCache };
+    const r = await requestAny(urls, `${INBOX_PATH}?iid=${encodeURIComponent(p.iid)}`, { method: 'GET' }, my);
+    if (!stillWanted(my)) return { ok: false, inbox: inboxCache };
+    if (r.ok && r.json.pause === true) { brake(); return { ok: false, inbox: inboxCache }; }
+    if (!r.ok) {
+      if (r.status === 404) inboxUnsupported = true;
+      return { ok: false, inbox: inboxCache };
+    }
+    if (Array.isArray(r.json.inbox)) acceptInbox(r.json.inbox);
+    return { ok: true, inbox: inboxCache };
+  }
+
+  return {
+    start, stop, pulse, getBoard, getOnline, setEnabled, nudgeUplink,
+    sendStatus, sendGreet, pollInbox, getInbox: () => inboxCache.slice(),
+    status: () => ({ ...last, paused, running }), _inFlight: () => inFlight,
+  };
 }
 
-module.exports = { createCommunityClient, PULSE_PATH, BOARD_PATH, REQUEST_TIMEOUT_MS, PERIOD_MS, JITTER_MS, FIRST_MIN_MS, FIRST_SPAN_MS, BOARD_TTL_MS, STALE_MS, ISOLATED_SKIP_MS, STATE_TEXT };
+module.exports = {
+  createCommunityClient, PULSE_PATH, BOARD_PATH, STATUS_PATH, GREET_PATH, INBOX_PATH,
+  REQUEST_TIMEOUT_MS, PERIOD_MS, JITTER_MS, FIRST_MIN_MS, FIRST_SPAN_MS, BOARD_TTL_MS, STALE_MS,
+  ISOLATED_SKIP_MS, STATUS_DEBOUNCE_MS, INBOX_POLL_MS, STATE_TEXT,
+};

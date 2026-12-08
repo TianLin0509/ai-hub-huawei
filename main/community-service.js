@@ -4,12 +4,99 @@
 // 收件机本机（维护人电脑）由 main.js 的成员版段落传入 host：心跳写本地、榜单读本地，并多给 30 天趋势与收件状态。
 // 每次心跳有结果、开关变化、收件机收到新心跳（最多每分钟一次）后，向界面推 community:summary { state, online, at }。
 const path = require('node:path');
+const fs = require('node:fs');
 const { ensureInstallId } = require('../core/community/install-id');
 const { buildPayload } = require('../core/community/payload');
 const { createCommunityClient } = require('../core/community/client');
-const { cleanNick } = require('../core/community/schema');
+const { cleanNick, LIVE_STATUSES, GREET_KINDS } = require('../core/community/schema');
 
 const HOST_SUMMARY_GAP_MS = 60 * 1000;
+const SEEN_GREETS_MAX = 200;
+const MANUAL_STATUS_TTL_MS = 2 * 60 * 60 * 1000;
+
+function createLivePrefsStore(file, now = Date.now) {
+  let state = null;
+  const defaults = () => ({ shareStatus: true, receiveGreets: true, manualStatus: '', manualStatusUntil: 0, seenGreetIds: [] });
+  function load() {
+    if (state) return state;
+    try {
+      const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const ms = raw && typeof raw.manualStatus === 'string' && LIVE_STATUSES.includes(raw.manualStatus) ? raw.manualStatus : '';
+      const until = Number(raw && raw.manualStatusUntil) || 0;
+      state = {
+        shareStatus: raw && typeof raw.shareStatus === 'boolean' ? raw.shareStatus : true,
+        receiveGreets: raw && typeof raw.receiveGreets === 'boolean' ? raw.receiveGreets : true,
+        manualStatus: ms && until > now() ? ms : '',
+        manualStatusUntil: ms && until > now() ? until : 0,
+        seenGreetIds: Array.isArray(raw && raw.seenGreetIds) ? raw.seenGreetIds.filter(x => typeof x === 'string').slice(-SEEN_GREETS_MAX) : [],
+      };
+    } catch { state = defaults(); }
+    return state;
+  }
+  function save() {
+    try {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, JSON.stringify(load()));
+    } catch { /* 存不下只影响本机偏好 */ }
+  }
+  function activeManual() {
+    const s = load();
+    if (s.manualStatus && s.manualStatusUntil > now()) return s.manualStatus;
+    if (s.manualStatus) { s.manualStatus = ''; s.manualStatusUntil = 0; save(); }
+    return '';
+  }
+  return {
+    get: () => {
+      const s = load();
+      const manual = activeManual();
+      return { shareStatus: s.shareStatus, receiveGreets: s.receiveGreets, manualStatus: manual };
+    },
+    set(patch = {}) {
+      const s = load();
+      if (typeof patch.shareStatus === 'boolean') s.shareStatus = patch.shareStatus;
+      if (typeof patch.receiveGreets === 'boolean') s.receiveGreets = patch.receiveGreets;
+      if (typeof patch.manualStatus === 'string') {
+        const next = patch.manualStatus.trim();
+        if (!next) {
+          s.manualStatus = '';
+          s.manualStatusUntil = 0;
+        } else if (LIVE_STATUSES.includes(next)) {
+          s.manualStatus = next;
+          s.manualStatusUntil = now() + MANUAL_STATUS_TTL_MS;
+        }
+      }
+      save();
+      return { shareStatus: s.shareStatus, receiveGreets: s.receiveGreets, manualStatus: activeManual() };
+    },
+    isSeen: id => load().seenGreetIds.includes(String(id || '')),
+    markSeen(ids = []) {
+      const s = load();
+      let changed = false;
+      for (const raw of ids) {
+        const id = String(raw || '');
+        if (!id || s.seenGreetIds.includes(id)) continue;
+        s.seenGreetIds.push(id);
+        changed = true;
+      }
+      if (changed) {
+        if (s.seenGreetIds.length > SEEN_GREETS_MAX) s.seenGreetIds = s.seenGreetIds.slice(-SEEN_GREETS_MAX);
+        save();
+      }
+      return changed;
+    },
+  };
+}
+
+function formatGreetNotice(g) {
+  const nick = String((g && g.fromNick) || '一位同事').slice(0, 12);
+  if (g && g.kind === 'coffee') {
+    return { title: `☕ ${nick} 给你递了杯咖啡`, text: '干活辛苦啦！点一下去广场回个礼' };
+  }
+  if (g && g.kind === 'night') {
+    return { title: `🌙 ${nick} 说夜深辛苦啦`, text: '今晚还有同行陪着你，早点休息' };
+  }
+  return { title: `👋 ${nick} 向你打了个招呼`, text: '正在广场一起干活，点一下去回挥个手' };
+}
 
 // 「后台」自检的失败原因计数（renderer/backstage-jump.js 每做一次自检报一次）：只记当天「入口:原因 → 次数」，
 // 存在 community/diag-counts.json，跨天清零；随下一次心跳带上（关了社区就不发）。
@@ -41,10 +128,27 @@ function createDiagCounter(file, now) {
 
 function createCommunityService({ dataDir, edition, version, profileController, receiverAddress, isEnabled, setEnabledFlag, getHost = () => null,
   onHostPaused = () => {},
+  getLiveStatus = null,
+  onGreetNotice = null,
+  liveStatusPollMs = 0,
   fetchImpl, logger = console, now = Date.now, sendToRenderer = () => {}, timers = { setTimeout, clearTimeout }, clientOptions = {} } = {}) {
   let iid = '';
   const diag = createDiagCounter(path.join(dataDir, 'community', 'diag-counts.json'), now);
+  const livePrefs = createLivePrefsStore(path.join(dataDir, 'community', 'live-prefs.json'), now);
   const installId = () => iid || (iid = ensureInstallId(dataDir));
+  const autoLiveStatus = () => {
+    if (typeof getLiveStatus !== 'function') return '';
+    try {
+      const s = String(getLiveStatus() || '');
+      return LIVE_STATUSES.includes(s) ? s : '';
+    } catch { return ''; }
+  };
+  const currentLiveStatus = () => {
+    const lp = livePrefs.get();
+    if (!lp.shareStatus) return '';
+    if (lp.manualStatus) return lp.manualStatus;
+    return autoLiveStatus();
+  };
   // 所在区域（2026-11-29）：先用「自有 API → 公司模型」里手动选的区域，再用 CodeAgent 自己缓存的区域（.cac.json），都没有就不带。
   // 只是 yellow / green / blue 三个词之一，不带任何别的身份信息。
   const { ZONES } = require('../core/community/schema');
@@ -63,15 +167,42 @@ function createCommunityService({ dataDir, edition, version, profileController, 
     const c = pc();
     if (!c) return null;
     return buildPayload({ iid: installId(), edition, version, state: c.profile.state, petRole: c.petRole(), dayTokens: c.dayTokens(),
-      lastActiveAt: c.lastUsedAt(), now: new Date(now()), diag: diag.current(), zone: zoneNow() });
+      lastActiveAt: c.lastUsedAt(), now: new Date(now()), diag: diag.current(), zone: zoneNow(), status: currentLiveStatus() });
   };
   // 收件机本机：暂停收集时自己的心跳也不记，但不把自己刹住（本机照样能看榜）。
   const host = {
     isHost: () => { const h = getHost(); return !!(h && h.isHost()); },
     ingest: p => { const h = getHost(); if (h.store.readSettings().paused) return { counted: false }; return h.store.ingest(p); },
     board: () => getHost().store.board(installId(), { includeDaily: true }),
+    updateStatus: req => { const h = getHost(); if (!h || h.store.readSettings().paused || typeof h.store.updateStatus !== 'function') return { ok: false }; return h.store.updateStatus(req); },
+    recordGreet: req => { const h = getHost(); if (!h || h.store.readSettings().paused || typeof h.store.recordGreet !== 'function') return { ok: false, error: '社区收集暂停中' }; return h.store.recordGreet(req); },
+    inboxFor: id => { const h = getHost(); if (!h || typeof h.store.inboxFor !== 'function') return []; return h.store.inboxFor(id); },
   };
   const emit = summary => { try { sendToRenderer('community:summary', summary); } catch { /* 窗口没开 */ } };
+  const notifiedGreetIds = new Set();
+  const handleIncomingGreets = (fresh, all) => {
+    const unseen = (Array.isArray(all) ? all : []).filter(g => g && g.id && !livePrefs.isSeen(g.id));
+    try { sendToRenderer('community:greets', { inbox: Array.isArray(all) ? all : [], unseenCount: unseen.length }); } catch { /* 窗口没开 */ }
+    if (!livePrefs.get().receiveGreets || typeof onGreetNotice !== 'function') return;
+    for (const g of fresh || []) {
+      if (!g || !g.id || livePrefs.isSeen(g.id) || notifiedGreetIds.has(g.id)) continue;
+      notifiedGreetIds.add(g.id);
+      if (notifiedGreetIds.size > 300) notifiedGreetIds.delete(notifiedGreetIds.values().next().value);
+      const msg = formatGreetNotice(g);
+      try {
+        onGreetNotice({
+          id: `community-greet:${g.id}`,
+          kind: 'community-greet',
+          title: msg.title,
+          text: msg.text,
+          page: 'community-square',
+          noticeId: g.id,
+          at: Number(g.at) || now(),
+          cta: '去广场回礼',
+        });
+      } catch { /* 桌宠未开不影响 */ }
+    }
+  };
   const readViaLogin = require('./openx-login-board').createOpenxBoardReader({ logger });
   const defaultBlackboard = typeof fetchImpl === 'function'
     ? ({ boardReleaseId, signal, acquire, interactive } = {}) => require('../core/community/openx-board').readBlackboard({ releaseId: boardReleaseId, fetchImpl, readViaLogin, signal, acquire, interactive })
@@ -97,6 +228,7 @@ function createCommunityService({ dataDir, edition, version, profileController, 
     readBlackboard: clientOptions.readBlackboard !== undefined ? clientOptions.readBlackboard : defaultBlackboard,
     webhookUplink: clientOptions.webhookUplink !== undefined ? clientOptions.webhookUplink : webhookUplink,
     cloudDocUplink: clientOptions.cloudDocUplink !== undefined ? clientOptions.cloudDocUplink : cloudDocUplink,
+    onGreets: handleIncomingGreets,
     cacheFile: path.join(dataDir, 'community', 'board-cache.json'), onSummary: emit, ...clientOptions });
 
   // 收件机收到别人的心跳：在线数可能变了，最多每分钟推一次（1000 台每小时各一次也只是每分钟一条）。
@@ -117,8 +249,10 @@ function createCommunityService({ dataDir, edition, version, profileController, 
   function settings() {
     const h = getHost(), isHost = !!(h && h.isHost());
     const auto = (() => { try { return payload()?.nick || ''; } catch { return ''; } })();
+    const lp = livePrefs.get();
     return { ok: true, enabled: !!isEnabled(), available: !!edition, isHost, hostPaused: isHost ? h.store.readSettings().paused : false,
-      nickname: cleanNick(pc()?.profile.state.nickname || ''), autoNick: auto, nick: auto };
+      nickname: cleanNick(pc()?.profile.state.nickname || ''), autoNick: auto, nick: auto,
+      shareStatus: lp.shareStatus, receiveGreets: lp.receiveGreets, myStatus: currentLiveStatus() };
   }
   const outside = () => ({ ok: true, state: 'outside', note: '仅在公司内网可用', isHost: false, boards: { level: [], wxp: [], wtok: [], streak: [], ach: [] },
     versions: [], me: null, minK: 5, online: 0, activeNow: 0, today: 0, week: 0, total: 0, todayDelta: 0, weekDelta: 0, at: 0 });
@@ -155,14 +289,68 @@ function createCommunityService({ dataDir, edition, version, profileController, 
       try { onHostPaused(!!s.paused); } catch { /* 黑板发布出错不阻断暂停 / 恢复 */ }
       return { ...settings(), paused: s.paused };
     },
+    // 2026-12-08 活人广场：发送真实轻问候（👋 打招呼 / ☕ 递咖啡 / 🌙 加班辛苦啦）。
+    'send-greet': async (req = {}) => {
+      if (!edition) return { ok: false, error: '仅在公司内网可用' };
+      const kind = String(req.kind || '');
+      if (!GREET_KINDS.includes(kind)) return { ok: false, error: '问候类型不支持' };
+      return client.sendGreet({ toToken: String(req.toToken || ''), kind });
+    },
+    'get-greets': async (req = {}) => {
+      if (!edition || !isEnabled()) return { ok: true, inbox: [], unseenCount: 0, prefs: livePrefs.get(), myStatus: currentLiveStatus(), autoStatus: autoLiveStatus() };
+      if (req.refresh === true && typeof client.pollInbox === 'function') await client.pollInbox();
+      const inbox = typeof client.getInbox === 'function' ? client.getInbox() : [];
+      const unseenCount = inbox.filter(g => g && g.id && !livePrefs.isSeen(g.id)).length;
+      return { ok: true, inbox, unseenCount, prefs: livePrefs.get(), myStatus: currentLiveStatus(), autoStatus: autoLiveStatus() };
+    },
+    'mark-greets-seen': (req = {}) => {
+      const inbox = typeof client.getInbox === 'function' ? client.getInbox() : [];
+      const ids = Array.isArray(req.ids) && req.ids.length ? req.ids : inbox.map(g => g && g.id).filter(Boolean);
+      livePrefs.markSeen(ids);
+      const unseenCount = inbox.filter(g => g && g.id && !livePrefs.isSeen(g.id)).length;
+      try { sendToRenderer('community:greets', { inbox, unseenCount }); } catch { /* 窗口没开 */ }
+      return { ok: true, unseenCount };
+    },
+    'set-live-prefs': (req = {}) => {
+      const next = livePrefs.set(req || {});
+      if (edition && isEnabled() && typeof client.sendStatus === 'function') {
+        client.sendStatus(currentLiveStatus(), { immediate: true });
+      }
+      return { ok: true, ...next, myStatus: currentLiveStatus(), autoStatus: autoLiveStatus() };
+    },
   };
+  let statusWatchTimer = null;
+  function scheduleStatusWatch() {
+    if (!(liveStatusPollMs > 0) || !edition || !isEnabled()) return;
+    if (statusWatchTimer) timers.clearTimeout(statusWatchTimer);
+    statusWatchTimer = timers.setTimeout(() => {
+      statusWatchTimer = null;
+      if (!isEnabled()) return;
+      try { client.sendStatus(currentLiveStatus()); } catch { /* 静默 */ }
+      scheduleStatusWatch();
+    }, liveStatusPollMs);
+    statusWatchTimer?.unref?.();
+  }
   function registerIpc(ipcMain) {
     for (const [name, fn] of Object.entries(handlers)) {
       ipcMain.handle('community:' + name, async (_e, req = {}) => { try { return await fn(req || {}); } catch (e) { return { ok: false, error: e.message }; } });
     }
   }
-  function start() { if (edition && isEnabled()) client.start(); }
-  return { start, stop: () => { client.stop(); if (hostTimer) { timers.clearTimeout(hostTimer); hostTimer = null; } }, registerIpc, handlers, client, payload, installId, settings, notifyHost, webhookUplink, cloudDocUplink, cloudDocsTransport };
+  function start() {
+    if (edition && isEnabled()) {
+      client.start();
+      if (liveStatusPollMs > 0) scheduleStatusWatch();
+    }
+  }
+  return {
+    start,
+    stop: () => {
+      client.stop();
+      if (hostTimer) { timers.clearTimeout(hostTimer); hostTimer = null; }
+      if (statusWatchTimer) { timers.clearTimeout(statusWatchTimer); statusWatchTimer = null; }
+    },
+    registerIpc, handlers, client, payload, installId, settings, notifyHost, webhookUplink, cloudDocUplink, cloudDocsTransport,
+  };
 }
 
-module.exports = { createCommunityService };
+module.exports = { createCommunityService, formatGreetNotice };
