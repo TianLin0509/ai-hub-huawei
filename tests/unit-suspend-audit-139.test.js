@@ -166,3 +166,43 @@ test('#139 审查 P1：serve 客户端收到本会话事件刷新最后活动时
   c.handleEvent({ type: 'session.status', properties: { sessionID: 'ses_1', status: { type: 'idle' } } });
   assert.equal(c.busyWithoutPrompt, false);
 });
+
+test('#139 遗留 P2-2：后台终端一直开不起来（start 不返回）→ 到总时限复位「后台忙」并报人话错误，迟到的终端不再代输入', async () => {
+  const { CodeAgentServeSession } = require('../core/codeagent-serve-session');
+  const session = Object.create(CodeAgentServeSession.prototype);
+  EventEmitter.call(session);
+  let releaseAttach;
+  const writes = [];
+  let detached = 0;
+  Object.assign(session, {
+    options: { terminalCommandMaxMs: 50 },
+    closed: false, active: false, terminalCommandBusy: false, terminal: null,
+    client: { closed: false, busyWithoutPrompt: false, lastEventAt: Date.now() },
+    host: { running: true },
+    attachTerminal: () => new Promise(resolve => { releaseAttach = resolve; }),
+    detachTerminal: () => { detached++; },
+  });
+  const started = Date.now();
+  await assert.rejects(session.runInTerminal({ name: 'init', raw: '/init', reason: '终端专有' }), error => {
+    assert.equal(error.code, 'terminal-timeout');
+    assert.equal(error.notSent, true);
+    assert.match(error.message, /没打开.*\/init 没有执行/);
+    return true;
+  });
+  assert.ok(Date.now() - started < 2000);
+  assert.equal(session.terminalCommandBusy, false);
+  assert.equal(CodeAgentServeSession.prototype.backgroundBusy.call(session), false);
+  // 迟到的终端打开了：不往里写命令，新开的终端交给「没人看就收起」。
+  session.terminal = { write: data => writes.push(data) };
+  releaseAttach({ ok: true, reused: true });
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.deepEqual(writes, []);
+  // 复位后下一条命令能正常进来（不再报「上一条终端命令还在代输入」）。
+  session.options.terminalCommandMaxMs = 5000;
+  session.attachTerminal = async () => ({ ok: true, reused: true });
+  const result = await session.runInTerminal({ name: 'init', raw: '/init', reason: '终端专有' });
+  assert.equal(result.ok, true);
+  assert.equal(writes[0], '\x15');
+  assert.equal(writes[1], '/init');
+  assert.equal(detached, 0);
+});

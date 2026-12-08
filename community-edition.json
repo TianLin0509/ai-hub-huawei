@@ -39,9 +39,10 @@
     "sources": []
   },
   "releaseNotes": [
-    "【稳定性】多成员协作时后台占用更低"
+    "【稳定性】后台终端异常时会话不再一直显示忙碌；【通知】等待确认提示音不漏响",
+    "【功能与体验】问题修复与稳定性优化"
   ],
-  "version": "5.6.265",
+  "version": "5.6.266",
   "upstreamVersion": "1.6.738",
   "upstreamCommit": "1762c396eee7fbfddee828a786db8ed2fba76004",
   "upstreamDirty": false

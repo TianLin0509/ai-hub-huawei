@@ -9,6 +9,8 @@ const liteCommands = require('./codeagent-lite-commands');
 const TERMINAL_READY_QUIET_MS = 1500;
 const TERMINAL_READY_MAX_MS = 20_000;
 const TERMINAL_ENTER_DELAY_MS = 150;
+// 斜杠命令代输入到后台终端的总时限：含等 serve 连上、开终端、等界面画完（#139 遗留 P2-2）。
+const TERMINAL_COMMAND_MAX_MS = 2 * 60 * 1000;
 const UNDO_CONFIRM_MS = 60_000;
 const SERVE_IDLE_WAIT_MS = 10 * 60_000;
 
@@ -838,10 +840,24 @@ class CodeAgentServeSession extends AcpSession {
     // 同一时间只代输入一条：等终端就绪的几秒里再来一条，两条会交错写进终端（审查 r2-3）。
     if (this.terminalCommandBusy) throw Object.assign(new Error(`上一条终端命令还在代输入，等它进了终端再执行 /${route.name}`), { notSent: true, code: 'lite-busy' });
     this.terminalCommandBusy = true;
-    try { return await this._runInTerminal(route); }
-    finally { this.terminalCommandBusy = false; }
+    // 总超时（#139 遗留 P2-2）：开终端要先等 serve 连上，start 一直不返回时这条命令就永远挂着、「后台忙」标记一直为真，
+    // 这个会话再也不会被自动回收。到点复位标记并报一句人话；迟到的那次开终端不再代输入。
+    const ctx = { cancelled: false };
+    const maxMs = Number(this.options?.terminalCommandMaxMs) || TERMINAL_COMMAND_MAX_MS;
+    let timer;
+    const timeout = new Promise((_resolve, reject) => {
+      timer = setTimeout(() => {
+        ctx.cancelled = true;
+        reject(Object.assign(new Error(`后台终端 ${maxMs >= 60_000 ? `${Math.round(maxMs / 60_000)} 分钟` : `${Math.max(1, Math.round(maxMs / 1000))} 秒`}内没打开（CodeAgent 可能没连上），/${route.name} 没有执行；稍后再试，或重开这个会话`), { notSent: true, code: 'terminal-timeout' }));
+      }, maxMs);
+      timer.unref?.();
+    });
+    const run = this._runInTerminal(route, ctx);
+    run.catch(() => { /* 超时后迟到的失败不再上报 */ });
+    try { return await Promise.race([run, timeout]); }
+    finally { clearTimeout(timer); this.terminalCommandBusy = false; }
   }
-  async _runInTerminal(route) {
+  async _runInTerminal(route, ctx = { cancelled: false }) {
     const busy = () => this.active ? `这一轮还没结束，等它答完再执行 /${route.name}`
       : this.client?.busyWithoutPrompt ? `CodeAgent 正在执行别的操作（可能是后台终端里的命令），等它结束再执行 /${route.name}` : '';
     if (busy()) throw Object.assign(new Error(busy()), { notSent: true, code: 'lite-busy' });
@@ -856,6 +872,8 @@ class CodeAgentServeSession extends AcpSession {
         while (Date.now() < until && !(sawData && Date.now() - lastData >= TERMINAL_READY_QUIET_MS)) await new Promise(resolve => setTimeout(resolve, 200));
       }
     } finally { this.off('data', onData); }
+    // 已经按超时报过错：不再代输入，这次新开的终端照常进入「没人看就收起」。
+    if (ctx.cancelled) { if (!opened?.reused) this.detachTerminal(); return { ok: false, cancelled: true }; }
     if (!this.terminal) throw new Error('后台终端没能打开，命令没有执行');
     // 等终端就绪的这几秒里卡片可能已经发出新一轮：再核一次，不和它并发（审查 P1-5）。
     if (busy()) { if (!opened?.reused) this.detachTerminal(); throw Object.assign(new Error(busy()), { notSent: true, code: 'lite-busy' }); }
