@@ -26,6 +26,10 @@ const PHONE_NOTE_FULL = '（这句是我在手机 WeLink 上发的，你的回�
 const NON_TEXT_HINT = '现在只看得懂文字消息，图片和文件请在电脑上处理。';
 // 手机上的斜杠命令（借鉴 CodeAgent /welink）：没识别的斜杠开头的话照常当问题交给助理。
 const COMMANDS_HELP = ['可用命令：', '/new 开始新话题（不再带前面的对话）', '/model 看助理用的模型，/model 2 改用第 2 个', '/dir 看工作目录', '/session 列出 Hub 里的会话，/session 2 接着做XX 把话交给第 2 个会话', '/ok、/no 确认或拒绝助理要执行的动作', '/help 看这份说明'].join('\n');
+// 群聊受控指令边界：严禁暴露主人本机会话清单、工作目录、模型切换或替主人拍板。
+const GROUP_COMMANDS_HELP = ['群聊可用命令：', '/new（或 /clear）重置本群对话上下文（仅管理员，不影响私聊）', '/help 查看群聊可用命令'].join('\n');
+const GROUP_PRIVATE_CMD_DENIED = '该指令仅支持在私聊中使用。';
+const GROUP_PRIVATE_COMMANDS = new Set(['session', 'sessions', 'ok', 'no', 'model', 'dir']);
 const WELCOME = '手机对话已接通。在这个群里直接跟我说话就行，例如「现在有哪些会话在跑？」「让某某会话接着做，做完告诉我」。会话做完或卡住时我也会在这里提醒你。';
 
 function normalizeExtraIds(value) {
@@ -116,18 +120,18 @@ class PhoneChannel {
     if (ready && (this.state().botQueue || []).length) this.flushBotQueue();
     return fallback ? 'group-fallback' : 'bot';
   }
-  // 私聊助理离线时没发出去的私聊消息（私聊里问的回答、没有群可回落时的提醒）：排队等它恢复再发。
+  // 私聊助理离线时没发出去的消息：排队等它恢复再发。
   // 丢弃策略：最多留 20 条、超过 2 小时的不再发（过时的回答和提醒发出去反而误导），丢掉的在往来里记一行。
-  queueBot(body, kind, entry) {
+  queueBot(body, kind, entry, opts = null) {
     const now = this.now();
-    this.update(cur => ({ botQueue: [...(cur.botQueue || []), { body, kind, entry: entry || null, at: now }].slice(-BOT_QUEUE_MAX) }));
+    this.update(cur => ({ botQueue: [...(cur.botQueue || []), { body, kind, entry: entry || null, ...(opts && Object.keys(opts).length ? { opts } : {}), at: now }].slice(-BOT_QUEUE_MAX) }));
   }
   flushBotQueue() {
     const now = this.now(), all = this.state().botQueue || [];
     this.save({ botQueue: [] });
     const fresh = all.filter(x => now - x.at <= BOT_QUEUE_TTL_MS);
     if (all.length > fresh.length) this.note('out', `私聊助理离线期间有 ${all.length - fresh.length} 条超过 2 小时，没再发`, 'stale');
-    for (const x of fresh) void this.sendBot(x.body, x.kind, x.entry);
+    for (const x of fresh) void this.sendBot(x.body, x.kind, x.entry, x.opts || {});
   }
   state() { return { cursor: '', cursorGroup: '', me: '', meAt: 0, sent: [], seen: [], inbound: [], log: [], watches: {}, stuck: {}, pending: {}, lastPollAt: null, lastOkAt: null, lastError: '', groupCheck: null, ...this.a.read('phone.json', {}) }; }
   save(patch) { const s = { ...this.state(), ...patch }; this.a.write('phone.json', s); return s; }
@@ -239,9 +243,12 @@ class PhoneChannel {
     } finally { this.polling = false; }
   }
 
-  // 专属助手收到私聊（网关推来的，不用轮询）。只认本人：用 WeLink 登录账号确认（与群方式同一套）；
-  //   读不到登录账号或账号对不上时一律不执行，只记一行（2026-11-27 审查：不再认「第一个说话的人」，也不沿用旧主人）。
-  async receive({ text, sender, entry, messageId, nonText = false }) {
+  // 专属助手收到消息（网关推来的，不用轮询）：
+  //   - kind === 'group'（已过 WelinkBot 群白名单与 @机器人 门禁）：走独立 receiveGroup，绝不写 st.last、不走私聊工具与私密指令；
+  //   - kind !== 'group'（1v1 私聊）：只认本人 WeLink 登录账号，保持原逻辑 100% 不变。
+  async receive(msg = {}) {
+    if (msg && msg.kind === 'group') return this.receiveGroup(msg);
+    const { text, sender, entry, messageId, nonText = false } = msg;
     if (!this.active() || !this.viaBot()) return;
     const p = this.settings(), body = String(text || '').trim();
     if (!body && !nonText) return;
@@ -257,7 +264,7 @@ class PhoneChannel {
     const owner = login || '';
     if (login && bs.owner !== login) bot.save({ owner: login });
     if (!owner || !isOwnAccount(sender, owner, this.ownIds(owner))) { this.note('in', `${short(body, 40)}（${sender || '未知账号'} 发的，${owner ? '你的账号是 ' + owner : '还确认不了你的账号：在助理页登录 WeLink 后自动恢复'}）如果这是你本人，可在下面添加该账号。`, 'other'); return; }
-    if (entry) bot.save({ last: entry });
+    if (entry && msg.kind !== 'group' && !String(entry).startsWith('group:')) bot.save({ last: entry });
     const now = this.now(), st = this.state();
     const inbound = st.inbound.filter(t => now - t < 60000);
     if (inbound.length >= RATE_PER_MIN) { this.note('in', body, 'throttled'); void this.sendBot(`一分钟内超过 ${RATE_PER_MIN} 条，先歇一下，这条没处理。`, 'info', entry); return; }
@@ -269,6 +276,103 @@ class PhoneChannel {
     const item = this.a.ask(body, { via: 'phone' });
     // 记下这一问从哪个对话来：回答回到原对话，不跟着「最近私聊」跑。
     this.update(cur => ({ pending: { ...cur.pending, [item.id]: { at: now, acked: false, ...(route ? { entry: route } : {}) } } }));
+  }
+
+  // 受控群聊入站处理：
+  //   1. 已通过 WelinkBot.GroupGate 校验（群白名单 + @机器人 + 管理员/白名单成员），不再用「仅限本人」拦死白名单群友；
+  //   2. 严禁修改 bot.state().last（私人主动提醒永远只走 1v1 私聊）；
+  //   3. 严禁执行暴露本机会话、工作目录、模型或拍板确认的私密指令；
+  //   4. 提问路由到按 groupId 隔离的独立零工具队列（绝不创建持久 CLI 会话、绝不用 autonomous/bypassPermissions，零私人记忆与摘要），答完仅带 quoteMessageId 回发原群。
+  async receiveGroup(msg) {
+    if (!this.active() || !this.viaBot()) return;
+    const body = String(msg.text || '').trim();
+    if (!body && !msg.nonText) return;
+    const bot = this.a.bot;
+    if (!bot) return;
+    const r0 = msg.entry && bot.state().routes[msg.entry];
+    const groupId = String(msg.groupId || r0?.groupId || '').trim();
+    const route = msg.route && msg.route.tsid
+      ? { tsid: msg.route.tsid, wsid: msg.route.wsid || '', kind: 'group', groupId }
+      : (r0 ? { tsid: r0.tsid, wsid: r0.wsid || '', kind: 'group', groupId } : null);
+    const target = route || msg.entry;
+    if (!target || !groupId) return;
+    const dedupId = msg.messageId || msg.businessMessageId;
+    if (dedupId) {
+      const seen = this.state().botSeen || [];
+      if (seen.includes(dedupId)) return;
+      this.save({ botSeen: [...seen, dedupId].slice(-200) });
+    }
+    const now = this.now(), st = this.state();
+    const gMap = { ...(st.groupInbound || {}) };
+    const gInbound = (gMap[groupId] || []).filter(t => now - t < 60000);
+    if (gInbound.length >= RATE_PER_MIN) {
+      this.note('in', `[群:${groupId}] ${body}`, 'throttled');
+      void this.sendBot(`一分钟内超过 ${RATE_PER_MIN} 条，先歇一下，这条没处理。`, 'info', target, { isSystem: true });
+      return;
+    }
+    gInbound.push(now);
+    gMap[groupId] = gInbound;
+    const gKeys = Object.keys(gMap);
+    if (gKeys.length > 60) delete gMap[gKeys[0]];
+    this.save({ groupInbound: gMap, lastPollAt: now, lastOkAt: now, lastError: '' });
+
+    const quoteId = msg.businessMessageId || '';
+    if (!body) {
+      this.note('in', `[群:${groupId}] （不是文字）`, 'unsupported');
+      void this.sendBot(NON_TEXT_HINT, 'info', target, quoteId ? { quoteMessageId: quoteId } : {});
+      return;
+    }
+    this.note('in', `[群:${groupId}] ${body}`);
+    if (this.groupCommand(body, { groupId, role: msg.role || '', target, now })) return;
+    if (typeof this.a.askGroup !== 'function') return;
+    const item = this.a.askGroup(body, {
+      groupId,
+      sender: msg.sender || '',
+      role: msg.role || '',
+      contextPrefix: msg.contextPrefix || '',
+      quoteCard: msg.quoteCard || null,
+      reportMode: msg.reportMode || 'final',
+    });
+    this.update(cur => ({
+      pending: {
+        ...cur.pending,
+        [item.id]: {
+          at: now,
+          acked: false,
+          entry: target,
+          botGroup: true,
+          groupId,
+          quoteMessageId: quoteId,
+          reportMode: msg.reportMode || 'final',
+        },
+      },
+    }));
+  }
+
+  groupCommand(text, { groupId, role, target, now }) {
+    const m = /^\/([a-zA-Z][a-zA-Z0-9_-]{0,31})(?:\s+([\s\S]*))?$/.exec(String(text || '').trim());
+    if (!m) return false;
+    const name = m[1].toLowerCase();
+    if (GROUP_PRIVATE_COMMANDS.has(name)) {
+      void this.sendBot(GROUP_PRIVATE_CMD_DENIED, 'info', target, { isCommand: true });
+      return true;
+    }
+    if (name === 'help') {
+      void this.sendBot(GROUP_COMMANDS_HELP, 'info', target, { isCommand: true });
+      return true;
+    }
+    if (name === 'new' || name === 'clear') {
+      if (role !== 'admin') {
+        void this.sendBot('群内斜杠命令仅限助手管理员使用。', 'info', target, { isCommand: true });
+        return true;
+      }
+      // 仅更新本群独立上下文重置时刻，严禁改动私聊的 resetAt。
+      this.update(cur => ({ groupResetAt: { ...(cur.groupResetAt || {}), [groupId]: now } }));
+      try { void this.a.resetGroupSession?.(groupId); } catch { /* 清理旧会话失败不阻断回复 */ }
+      void this.sendBot('好，本群接下来是新话题，不再带前面的群对话。', 'info', target, { isCommand: true });
+      return true;
+    }
+    return false;
   }
 
   // ---- 斜杠命令 ----
@@ -375,17 +479,22 @@ class PhoneChannel {
     }).catch(() => false);
     return this.outbox;
   }
-  // 专属助手：私聊里的消息天然分得清谁发的，不用加「【助理】」前缀。助手只能回到用户私聊过的对话，没说过话之前发不出去。
-  sendBot(text, kind, entry = null) {
+  // 专属助手：私聊里的消息天然分得清谁发的，不用加「【助理】」前缀。助手只能回到对应对话，没说过话之前发不出去。
+  sendBot(text, kind, entry = null, opts = {}) {
     const parts = chunks(plain(text));
+    const sendOpts = opts && typeof opts === 'object' ? opts : {};
     this.outbox = this.outbox.then(() => {
       for (let i = 0; i < parts.length; i += 1) {
         const body = (parts.length > 1 ? `（${i + 1}/${parts.length}）` : '') + parts[i];
-        if (!this.a.bot?.reply(entry, body)) {
+        const partOpts = i === 0 ? sendOpts : { ...sendOpts, quoteMessageId: '' };
+        if (!this.a.bot?.reply(entry, body, partOpts)) {
           const bs = this.a.bot?.status() || {};
           // 私聊助理没连上：这条和后面几段排队，等恢复再发（不丢、不串到群里）。
           if (bs.phase !== 'ready' && (entry || bs.talked)) {
-            for (let j = i; j < parts.length; j += 1) this.queueBot((parts.length > 1 ? `（${j + 1}/${parts.length}）` : '') + parts[j], kind, entry);
+            for (let j = i; j < parts.length; j += 1) {
+              const qOpts = j === i ? partOpts : { ...sendOpts, quoteMessageId: '' };
+              this.queueBot((parts.length > 1 ? `（${j + 1}/${parts.length}）` : '') + parts[j], kind, entry, qOpts);
+            }
             this.note('out', body, 'queued');
             return false;
           }
@@ -399,7 +508,7 @@ class PhoneChannel {
     }).catch(() => false);
     return this.outbox;
   }
-  // 手机问的那句答完（或没答上）：把回答发回群里。
+  // 手机问的那句答完（或没答上）：把回答发回原对话。
   // silent：关助理时停下的这一问只撤掉待回、不往手机发（R66）。
   settle(item, { silent = false } = {}) {
     const p = item && this.state().pending[item.id];
@@ -408,6 +517,16 @@ class PhoneChannel {
     if (silent) return;
     const text = item.state === 'done' ? item.phoneText || item.a : '这句没答上：' + short(item.error || '原因不明', 120) + '。可以再说一次。';
     const kind = item.state === 'done' ? 'answer' : 'error';
+    // 受控群聊问的只回原群（带 quoteMessageId），绝不回落到私聊或专用群。
+    if (p.botGroup) {
+      if (this.viaBot() && p.entry) {
+        const replyOpts = p.quoteMessageId ? { quoteMessageId: p.quoteMessageId } : {};
+        void this.sendBot(text, kind, p.entry, replyOpts);
+      } else {
+        this.note('out', text, 'failed');
+      }
+      return;
+    }
     // 私聊里问的只回私聊：答完前改回了专用群，这条不往群里发（群里的人看不到上下文，也可能不止本人），只记一行。
     if (p.entry) { if (this.viaBot()) void this.sendBot(text, kind, p.entry); else this.note('out', text, 'failed'); return; }
     // 回落期间在群里问的：回答回到群里（私聊助理这时多半还没恢复）。
@@ -425,17 +544,23 @@ class PhoneChannel {
     this.watching = true;
     try {
       const p = { ...this.settings(), ...(phone ? {} : { pushWatched: true, pushStuck: false }) }, now = this.now();
-      let ack = 0; const ackGroups = new Set();
+      let ack = 0; const ackGroups = new Set(); const ackBotGroups = new Map();
       this.update(cur => {
         const pending = { ...cur.pending };
         for (const [id, x] of Object.entries(pending)) {
           if (now - x.at > 30 * 60000) delete pending[id];
-          else if (!x.acked && now - x.at > ACK_MS) { pending[id] = { ...x, acked: true }; if (x.group) ackGroups.add(x.group); else ack += 1; }
+          else if (!x.acked && now - x.at > ACK_MS) {
+            pending[id] = { ...x, acked: true };
+            if (x.botGroup && x.entry) ackBotGroups.set(x.groupId || String(x.entry.tsid || x.entry), x.entry);
+            else if (x.group) ackGroups.add(x.group);
+            else ack += 1;
+          }
         }
         return { pending };
       });
       if (ack) void this.send('收到，正在处理…', 'ack');
       for (const g of ackGroups) void this.send('收到，正在处理…', 'ack', g);
+      for (const entry of ackBotGroups.values()) void this.sendBot('收到，正在处理…', 'ack', entry, { isSystem: true });
       const tools = this.a.tools, st = this.state();
       const watches = { ...st.watches }, stuck = { ...st.stuck }, dropped = new Set();
       if (tools) {
@@ -516,4 +641,4 @@ class PhoneChannel {
   }
 }
 
-module.exports = { POLL_MS, PhoneChannel, DEFAULT_PHONE, PREFIX, PHONE_NOTE, PHONE_NOTE_FULL, NON_TEXT_HINT, WELCOME, plain, chunks, normalizeExtraIds, validateExtraIds, isOwnAccount };
+module.exports = { POLL_MS, PhoneChannel, DEFAULT_PHONE, PREFIX, PHONE_NOTE, PHONE_NOTE_FULL, NON_TEXT_HINT, GROUP_COMMANDS_HELP, GROUP_PRIVATE_CMD_DENIED, GROUP_PRIVATE_COMMANDS, WELCOME, plain, chunks, normalizeExtraIds, validateExtraIds, isOwnAccount };

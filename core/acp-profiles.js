@@ -159,6 +159,17 @@ function buildAcpOptions(kind, opts, config, dataDir, baseEnv = process.env) {
       } else throw new Error('MCP 传输类型无效：'+s.name);
     }
   }
+  // Hub 内置的额外 MCP（session-manager 按提供者标 acp 的条目注入，如 w3 只读取数）：助理会话不加，同名不覆盖已有配置，只收 stdio。
+  // 标记记在名单里而不写进条目：mcpServers 会原样发给 ACP 的 session/new，多出的字段可能被严格的外壳拒收。
+  const optionalMcp=new Set();
+  if(Array.isArray(opts.extraAcpMcpServers) && !opts.assistantMcpServers) {
+    const have=new Set(mcpServers.map(s=>s.name));
+    for(const s of opts.extraAcpMcpServers) {
+      if(!s || typeof s.name!=='string' || !s.name || have.has(s.name) || typeof s.command!=='string' || !s.command
+        || !Array.isArray(s.args) || !s.args.every(a=>typeof a==='string') || !Array.isArray(s.env) || !s.env.every(i=>i && typeof i.name==='string' && typeof i.value==='string')) continue;
+      have.add(s.name); optionalMcp.add(s.name); mcpServers=[...mcpServers,{ name:s.name, command:s.command, args:s.args, env:s.env }];
+    }
+  }
   const baseURL = companyRoute ? companyRoute.baseURL : deepseekRoute ? fallback.DEEPSEEK_API_BASE : profile.baseURL || PLAN_BASE_URL;
   // A shared subscription credential must never be routed to an unrelated host.
   if (!companyRoute && !deepseekRoute && baseURL.replace(/\/$/, '') !== PLAN_BASE_URL) throw new Error('套餐 profile 只允许已核对的阿里云 Token Plan 端点');
@@ -262,7 +273,7 @@ function buildAcpOptions(kind, opts, config, dataDir, baseEnv = process.env) {
         { id: 'approval', config: { policy: 'ask' } });
       if (mcpServers.length) routePatches.push({ insert: mcpServers.map((s, i) => ({
         id: 'hub-mcp-' + i, name: '@deepseek-ai/dsh-mcp-client', config: {
-          serverName: s.name, failOnStartupError: true,
+          serverName: s.name, failOnStartupError: !optionalMcp.has(s.name), // Hub 自带的辅助 MCP 起不来不挡 DSH 启动；用户自己配的照旧
           ...(!s.type || s.type === 'stdio' ? { transport: 'stdio', command: s.command, args: s.args,
             env: Object.fromEntries((s.env || []).map(e => [e.name, e.value])), cwd: opts.cwd }
             : { transport: 'streamable-http', url: s.url, headers: Object.fromEntries((s.headers || []).map(e => [e.name, e.value])) }),

@@ -252,6 +252,17 @@ class CompanyAssistant {
     this.bot = new (require('./welink-bot').WelinkBot)(this, deps);
     this.phone = new PhoneChannel(this, deps);
     this.bot.onChat = msg => this.phone.receive(msg);
+    // WeLink 受控群聊独立零工具问答队列与内存纯文本多轮历史（不进 lanes.chat、绝不建持久会话 / autonomous）。
+    this.groupQueue = [];
+    this.groupRunning = false;
+    this.groupJob = null;
+    this.groupAbort = null;
+    this.groupHistories = new Map();
+    this.groupEpochs = new Map();
+    this.groupRunner = require('./welink-group-runner').createWelinkGroupRunner({
+      dataDir: this.deps.dataDir,
+      ...(deps.welinkGroup || {}),
+    });
     // 用户扫码确认绑定后直接开启手机对话（走私聊助理），用户不用再去点开关。
     // 只传要改的几项（setSettings 会并入现有设置）：以前把整份 phone 设置展开传进去，换号后新号扫码绑私聊助理时，前一个人的额外账号会被当成「提交的」而过户（审查 r3 P2）。
     this.bot.onConfirmed = () => this.setSettings({ phone: { enabled: true, transport: 'bot', since: this.now() } });
@@ -375,6 +386,14 @@ class CompanyAssistant {
       // 接通方式：选了私聊助理才记 'bot'；改回专用群就删掉这个字段，设置内容和从没用过私聊助理时一模一样。
       if (q.transport === 'bot') { np.transport = 'bot'; if (Number.isFinite(q.since)) np.since = q.since; }
       else if (q.transport === 'group') delete np.transport;
+      // 群聊受控接入配置：经 normalizeGroupAccess 清洗；未启用且无白名单/管理员配置时不写多余空字段，保持老用户 settings.json 干净。
+      if ('groupAccess' in q) {
+        const GA = require('./welink-bot-group');
+        const norm = q.groupAccess && typeof q.groupAccess === 'object' ? GA.normalizeGroupAccess(q.groupAccess) : null;
+        const hasCustom = !!(norm && (norm.enabled || norm.enabledGroups.length || norm.admins.length || norm.allowList.length || Object.keys(norm.groupOverrides || {}).length));
+        if (hasCustom) np.groupAccess = norm;
+        else delete np.groupAccess;
+      }
       // 刚接通（或换了群）：只认这之后发的消息，不把群里以前的话当成指令。
       if (np.enabled && np.groupId && (!cur.enabled || np.groupId !== cur.groupId)) np.since = this.now();
       next.phone = np;
@@ -430,6 +449,9 @@ class CompanyAssistant {
       if ('schedule' in patch.rooms) next.rooms.schedule = patch.rooms.schedule ? { ...patch.rooms.schedule } : undefined;
     }
     this.write('settings.json', next);
+    if (patch.phone && typeof patch.phone === 'object' && 'groupAccess' in patch.phone) {
+      this.bot?.syncGroupAccess?.(next.phone?.groupAccess || null);
+    }
     // 改了忽略名单（Issue #2）：给助理会话读的今天数据立刻按新名单重写，不等下一轮取数。
     if ('ignoreConversations' in patch || 'ignoreKeywords' in patch) {
       this.visibleSnapshot = null;
@@ -834,6 +856,7 @@ class CompanyAssistant {
     this.prepareWorkspace();
     this.startTools();
     this.phone.start();
+    this.bot?.syncGroupAccess?.(this.settings().phone?.groupAccess || null);
     if (this.bot && this.phone.viaBot() && this.phone.settings().enabled) this.bot.start();
     this.rooms.start();
     if (!this.deps.noTimer) void this.ppt.refresh().catch(e => console.warn('[company-assistant] ppt', e.message));
@@ -923,6 +946,18 @@ class CompanyAssistant {
       if (job.sessionId && this.sessionBusy(job.sessionId)) Promise.resolve().then(() => this.deps.interruptSession?.(job.sessionId)).catch(() => {});
       this.failJob(job, PAUSED_TEXT, { stopped: true });
     }
+    this.stopGroupJobs(PAUSED_TEXT, { stopped: true });
+  }
+  stopGroupJobs(message = PAUSED_TEXT, { stopped = true } = {}) {
+    const queued = this.groupQueue.splice(0);
+    for (const job of queued) {
+      job.stopped = stopped;
+      this.patchChat(job.chatId, { state: 'error', error: friendlyChatError(message), ...(stopped ? { stopped: true } : {}) });
+    }
+    if (this.groupJob) {
+      this.groupJob.stopped = stopped;
+      try { this.groupAbort?.abort(); } catch { /* 已结束 */ }
+    }
   }
   // 预开的会话、答完留着看过程的会话、在等迟到回答的会话都关掉（「打开助理会话」之后按原生身份恢复，不丢记录）；PPT 页的和还在用的不动。
   retirePausedSessions() {
@@ -941,7 +976,7 @@ class CompanyAssistant {
     this.rooms.start();
     this.startTimers();
   }
-  close() { this.closed = true; this.archive.stop(); this.digest.close(); this.petReminders.close(); this.stopPptCollector(); this.stopTimers(); this.meetings.close(); this.loginStop?.abort(); this.auth.close(); this.phone.close(); this.bot?.close(); this.ppt.close?.();
+  close() { this.closed = true; this.stopGroupJobs('Hub 正在关闭，请重新打开后重试', { stopped: true }); this.archive.stop(); this.digest.close(); this.petReminders.close(); this.stopPptCollector(); this.stopTimers(); this.meetings.close(); this.loginStop?.abort(); this.auth.close(); this.phone.close(); this.bot?.close(); this.ppt.close?.();
     this.rooms.close();
     clearInterval(this.warmSweepTimer); this.warmSweepTimer = null;
     for (const id of Object.values(this.warm)) this.retire(id);
@@ -2073,6 +2108,105 @@ class CompanyAssistant {
     this.changed();
     return item;
   }
+  // WeLink 受控群聊独立零工具入口（与主人私聊、lanes.chat 彻底隔离）：
+  //   绝不创建持久 CLI 会话、绝不使用 autonomous / bypassPermissions；
+  //   走独立轻量串行队列 + welink-group-runner（优先 HTTP 零工具纯接口，不可用时回落一次性零工具只读 -p 进程），
+  //   内存按 groupId 维护最近 6 轮纯文本历史（上限 60 群），不注入主人私人记忆、摘要、目录或会话清单。
+  askGroup(text, { groupId = '', sender = '', role = '', contextPrefix = '', quoteCard = null } = {}) {
+    if (this.closed) throw new Error('Hub 正在关闭，请重新打开后重试');
+    const q = String(text || '').trim();
+    const gid = require('./welink-bot-group').normalizeGroupId(groupId);
+    if (!q) throw new Error('问题是空的');
+    if (!gid) throw new Error('缺少群号');
+    const item = { id: randomUUID(), q, state: 'queued', askedAt: this.now(), via: 'phone-group', groupId: gid };
+    this.saveChat([...this.chat(), item]);
+    this.groupQueue.push({
+      id: randomUUID(),
+      chatId: item.id,
+      groupId: gid,
+      question: q,
+      sender: String(sender || ''),
+      role: String(role || ''),
+      contextPrefix: String(contextPrefix || ''),
+      quoteCard: quoteCard || null,
+      stopped: false,
+    });
+    this.changed();
+    queueMicrotask(() => { void this.pumpGroupQueue(); });
+    return item;
+  }
+  async pumpGroupQueue() {
+    if (this.closed || this.groupRunning || !this.groupQueue.length) return;
+    this.groupRunning = true;
+    const { appendGroupHistory } = require('./welink-group-runner');
+    try {
+      while (!this.closed && this.groupQueue.length) {
+        const job = this.groupQueue.shift();
+        if (!job) continue;
+        if (this.paused || job.stopped) {
+          this.patchChat(job.chatId, { state: 'error', error: friendlyChatError(PAUSED_TEXT), stopped: true });
+          this.changed();
+          continue;
+        }
+        this.groupJob = job;
+        const ctrl = new AbortController();
+        this.groupAbort = ctrl;
+        const epoch = this.groupEpochs.get(job.groupId) || 0;
+        this.patchChat(job.chatId, { state: 'running', startedAt: this.now() });
+        this.changed();
+        try {
+          const history = [...(this.groupHistories.get(job.groupId) || [])];
+          const res = await this.groupRunner.answer({
+            groupId: job.groupId,
+            question: job.question,
+            contextPrefix: job.contextPrefix,
+            quoteCard: job.quoteCard,
+            history,
+            runtime: () => this.featureRuntime(),
+            signal: ctrl.signal,
+          });
+          if (this.closed || job.stopped || ctrl.signal.aborted) {
+            this.patchChat(job.chatId, { state: 'error', error: friendlyChatError(PAUSED_TEXT), stopped: true });
+          } else if (res && res.ok && String(res.text || '').trim()) {
+            const answerText = String(res.text).trim();
+            if ((this.groupEpochs.get(job.groupId) || 0) === epoch) {
+              appendGroupHistory(this.groupHistories, job.groupId, { q: job.question, a: answerText });
+            }
+            this.patchChat(job.chatId, { state: 'done', a: answerText, agentText: answerText, answeredAt: this.now() });
+          } else {
+            const msg = (res && res.error) || '群聊助手未能生成有效回复';
+            this.patchChat(job.chatId, { state: 'error', error: friendlyChatError(msg) });
+          }
+        } catch (error) {
+          const stopped = !!(job.stopped || ctrl.signal.aborted || error?.aborted);
+          const msg = stopped ? PAUSED_TEXT : (error?.message || '群聊助手作答失败');
+          this.patchChat(job.chatId, { state: 'error', error: friendlyChatError(msg), ...(stopped ? { stopped: true } : {}) });
+        } finally {
+          if (this.groupAbort === ctrl) this.groupAbort = null;
+          if (this.groupJob === job) this.groupJob = null;
+          this.changed();
+        }
+      }
+    } finally {
+      this.groupRunning = false;
+    }
+  }
+  async resetGroupSession(groupId) {
+    const gid = require('./welink-bot-group').normalizeGroupId(groupId);
+    if (!gid) return false;
+    this.groupEpochs.set(gid, (this.groupEpochs.get(gid) || 0) + 1);
+    const existed = this.groupHistories.delete(gid);
+    // 若历史版本曾留存 groupSessionIds 状态条目，顺手清除记录（绝不创建或恢复群会话）。
+    const key = createHash('sha256').update('welink-group:' + gid).digest('hex');
+    const map = this.state().groupSessionIds;
+    if (map && Object.prototype.hasOwnProperty.call(map, key)) {
+      const next = { ...map };
+      delete next[key];
+      this.saveState({ groupSessionIds: next });
+      return true;
+    }
+    return existed;
+  }
   async revokeTeamAccess() {
     const pending = this.queue.filter(job => job.teamOwner);
     this.queue = this.queue.filter(job => !job.teamOwner);
@@ -2401,11 +2535,11 @@ class CompanyAssistant {
   // 最近两轮问答（像 OpenClaw 的「闲置就开新对话 + 裁掉旧工具结果」，但由 Hub 来做）：只带问题、回答前 400 字和查询范围一行；
   // 上一问答完超过 30 分钟、或过了凌晨 4 点，就不带。
   recentHistory(job) {
-    if (job.type !== 'chat' || job.teamOwner) return '';
+    if (job.type !== 'chat' || job.teamOwner || job.groupId) return '';
     const now = this.now(), four = D.zonedAt(D.dayKey(now), '04:00:00'), boundary = now >= four ? four : four - 86400000;
     // 手机上发过 /new：那之前的问答不再带（phone.js command）。
     const resetAt = job.via === 'phone' ? Number(this.phone?.state?.().resetAt) || 0 : 0;
-    let done = this.chat().filter(c => c.id !== job.chatId && c.state === 'done' && c.entry !== 'ppt' && (c.via || '') === (job.via || '') && Number(c.answeredAt) >= boundary && Number(c.askedAt) > resetAt);
+    let done = this.chat().filter(c => c.id !== job.chatId && !c.groupId && c.via !== 'phone-group' && c.state === 'done' && c.entry !== 'ppt' && (c.via || '') === (job.via || '') && Number(c.answeredAt) >= boundary && Number(c.askedAt) > resetAt);
     // 同一个问题答了两份（失败后迟到补回 + 重问）：只带较新的那份，不占两个槽位（审查 P2-5）。
     const latestByQ = new Map();
     for (const c of done) { const k = String(c.q || '').trim(); const seen = latestByQ.get(k); if (!seen || Number(c.answeredAt) >= Number(seen.answeredAt)) latestByQ.set(k, c); }
@@ -2563,7 +2697,7 @@ class CompanyAssistant {
       if (!job.teamOwner) await this.ensureToolsReady();
       // 「接口 + 工具」（2026-12-05）：助理、PPT 找页、做页先走 Hub 自写的工具循环，不开 CodeAgent 会话；
       // 失败且没做过动作时按兜底链落回下面原来的会话路径（卡片或终端，由「功能使用的 Agent」决定）。
-      if (TL.featureOf(job) && !job.noToolLoop && (await this.tryToolLoop(job, lane, laneName, TL.featureOf(job))) === 'done') return;
+      if (TL.featureOf(job) && (await this.tryToolLoop(job, lane, laneName, TL.featureOf(job))) === 'done') return;
       const toolset = job.teamOwner ? null : this.toolsetOf(job);
       const id = job.teamOwner ? await this.ensureTeamSession(job.teamOwner) : await this.takeSession(toolset, job.featureAgent);
       if (this.closed) throw new Error('Hub 正在关闭，请重新打开后重试');
@@ -3062,7 +3196,7 @@ class CompanyAssistant {
     this.saveChat(this.chat().map(c => c.id === id ? { ...c, ...patch } : c));
     if (patch.state === 'done' || patch.state === 'error') {
       const item = this.chat().find(c => c.id === id);
-      if (item?.via === 'phone') this.phone.settle(item, { silent: !!(item.stopped && this.paused) }); // 关助理停下的不往手机推（R66）
+      if (item?.via === 'phone' || item?.via === 'phone-group') this.phone.settle(item, { silent: !!(item.stopped && (this.paused || this.closed)) }); // 关助理或关闭 Hub 停下的不往手机推（R66）
       // 在桌宠上问的（2026-11-09）：答完由桌宠举卡片说，点开到助理页看全文。用户自己问的，不占提醒的每小时名额。
       if (item?.via === 'pet' && !item.stopped) {
         const q = String(item.q || '').replace(/\s+/g, ' ').slice(0, 24);
@@ -3337,7 +3471,7 @@ class CompanyAssistant {
       answerRoute: this.answerRoute(), interfaceRoute: this.interfaceRoute(), cliFound: !!this.cli(), cliPath: this.cli() || '', cliVersion: this.cliVersion(), cliChoice: this.cliChoice(), cliSearch: this.cliSearch || { state: 'idle' }, cliInstall: this.cliInstaller.snapshot(), cliInstallAvailable: this.cliInstaller.available(), auth, login: auth.login || snap?.login || null, loginFlow: this.loginFlow, calendarNeedsSetup: !!snap?.calendarNeedsSetup, mailSetup: snap?.mailSetup || null,
       counts: snap ? { meetings: (snap.meetings || []).length, calendar: (snap.calendar || []).length, messages: Object.values(snap.messages || {}).reduce((n, l) => n + l.length, 0), mails: (snap.mails || []).length } : null,
       refreshedAt: snap?.at || null, refreshing: !!this.refreshing, updating: snap?.updating || [], errors: snap?.errors || [], conversations, scope, nameResolution: snap?.nameResolution || null, meetingCoverage: snap?.meetingCoverage || null, calendarCoverage: snap?.calendarCoverage || null, mailCoverage: snap?.mailCoverage || null,
-      brief: this.briefView(day), nextBriefAt: next, replyReview: this.replyReviewStatus(), chat: this.chat().filter(c => { if (c.entry === 'ppt') return false; try { this.verifyTeamOwner(c); return true; } catch { return false; } }).slice(-60), job: this.job ? { type: this.job.type, sentAt: this.job.sentAt || null } : null,
+      brief: this.briefView(day), nextBriefAt: next, replyReview: this.replyReviewStatus(), chat: this.chat().filter(c => { if (c.entry === 'ppt' || c.via === 'phone-group') return false; try { this.verifyTeamOwner(c); return true; } catch { return false; } }).slice(-60), job: this.job ? { type: this.job.type, sentAt: this.job.sentAt || null } : null,
       briefJob: this.lanes.brief.job ? { sentAt: this.lanes.brief.job.sentAt || null } : null, pptQueued: this.lanes.ppt.queue.length + (this.lanes.ppt.job ? 1 : 0) + this.lanes.pptImgtext.queue.length + (this.lanes.pptImgtext.job ? 1 : 0),
       archive: (() => { try { return this.archive.status(); } catch { return null; } })(),
       queued: this.queue.length, session: sid ? { id: sid, open: !!this.deps.getSession(sid), busy: this.sessionBusy(sid) } : null, tools: this.toolsStatus(),

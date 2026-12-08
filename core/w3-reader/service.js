@@ -1,0 +1,271 @@
+'use strict';
+// w3 只读取数（2026-12-08）：给 Claude / CodeAgent / Codex 会话挂一个只读 MCP「w3_reader」，
+// Agent 给一个公司内网网页地址，Hub 借本机已有的 w3 登录读回标题和正文文本。
+// 取数顺序（都不需要用户另装、另配任何东西）：
+//   1. 员工助手本机服务（core/weclaw-fetch.js）：装了且在线时 2–4 秒、不起浏览器；接口地址（JSON）跳过这一步；
+//   2. w3 登录中心（main/w3-login-center.js 的 withPage）：临时上下文里打开页面，Hub 用固定脚本只取标题与正文，用完即销毁；
+//   3. 都不行：一句人话原因 + 下一步（多半是「点右上角 w3 胶囊登录」或「开 xGate 免密」）。
+// 底线（与登录中心原则一致）：
+//   - Agent 只能给地址；执行什么脚本由 Hub 固定，Cookie、令牌、页面脚本能力都不经 Agent 的手；
+//   - 只读公司域名下的站点（core/w3-reader/policy.js），不读 IP、本机和公网；
+//   - 不挂给带特殊用途的会话：对外联动（内容会转出本机）、群聊成员、分身、自动任务、访客、远端 CodeAgent 等
+//     （opts.purpose / meetingId / autonomous / visitorAccess / codeagentRemote）；前序提供者用 {} 表示「这个会话不挂任何 MCP」的也照办；
+//     本机组队侧栏成员（hubTeamMember）可以挂：本机自用的组队调研常要读 w3 / 内源文档，没有对外出口；
+const fs = require('node:fs');
+const { randomBytes, timingSafeEqual } = require('node:crypto');
+const path = require('node:path');
+const policy = require('./policy');
+
+const FEATURE = 'w3-reader';
+const NEED_LOGIN = 'w3 还没登录或登录已过期：请用户在 HUB-H 右上角的 w3 胶囊点「登录 w3」（开通 xGate 免密后会自动登录），登好后再读';
+const leftCompany = () => ({ ok: false, code: 'left-company', message: '页面跳到了公司站点之外，按规则不读取它的内容' });
+const RATE_MAX = 30;
+const RATE_WINDOW_MS = 10 * 60 * 1000;
+const CENTER_TIMEOUT_MS = 60 * 1000;
+const CENTER_LOGIN_GRACE_MS = 30 * 1000;
+const WECLAW_TIMEOUT_MS = 15 * 1000;
+// 一次调用从排队起最多 85 秒（MCP 进程等 100 秒）：排队超过 25 秒直接回「忙」，免得 Agent 超时重试、在队尾堆出没人要的读取。
+const TOTAL_MS = 85 * 1000;
+const QUEUE_MAX_MS = 25 * 1000;
+const MIN_CENTER_MS = 15 * 1000;
+const MAP_MAX = 500;   // 通行证与限流记录的上限：超了淘汰最老的，常驻不膨胀
+
+// 在页面里执行的固定脚本：等正文稳定（单页应用晚渲染）最多约 6 秒，返回标题、最终地址与正文文本。
+const EXTRACT_SCRIPT = `(async () => {
+  const grab = () => (document.body ? document.body.innerText || '' : '');
+  let text = grab(), last = -1;
+  for (let i = 0; i < 12 && (text.length < 200 || text.length !== last); i += 1) {
+    last = text.length;
+    await new Promise(r => setTimeout(r, 500));
+    text = grab();
+  }
+  const links = [...document.querySelectorAll('a[href]')].slice(0, 400).map(a => ({ text: String(a.innerText || a.title || '').trim().slice(0, 120), href: a.href }));
+  return { title: String(document.title || '').slice(0, 300), href: location.href, text: text.slice(0, 400000), links };
+})()`;
+
+const escapeRe = s => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// 「到了目标站点」：https、443、公司域名下、不是单点登录站点的任一主机（目标页可能跳到同公司的另一个子站）。
+// insecureTest 只给本机假门户测试（http + 任意端口），生产实例不传。
+function readyPattern(domain, { insecureTest = false } = {}) {
+  const scheme = insecureTest ? 'https?' : 'https', port = insecureTest ? '(?::\\d+)?' : '(?::443)?';
+  return new RegExp(`^${scheme}://(?!(?:login|sso|uniportal)\\.)(?:[a-z0-9-]+\\.)*${escapeRe(String(domain).toLowerCase())}${port}(?:/|$)`, 'i');
+}
+
+function eligibleSession({ kind, opts = {} } = {}, kinds = require('../ai-kinds')) {
+  if (!opts || opts.purpose || opts.meetingId || opts.autonomous || opts.visitorAccess || opts.codeagentRemote) return false;
+  const base = String(kind || '').replace(/-resume$/, '');
+  if (base === 'claude') return true;
+  if (base === 'deepseek-legacy') return true;
+  try { if (require('../acp-profiles').isAcpKind(base)) return true; } catch { /* 没有 ACP 外壳 */ }
+  try { if (require('../deepseek-claude-profile').isDeepSeekClaudeKind(base)) return true; } catch { /* 没有这一外壳 */ }
+  return !!(kinds.isCodeAgentKind?.(base) || kinds.isCodexCliKind?.(base));
+}
+
+class W3Reader {
+  constructor({ dataDir, center = () => null, weclaw = null, domain = () => '', runInEdge = null, now = () => Date.now(), logger = console,
+    nodeExecutable = process.execPath, rateMax = RATE_MAX, rateWindowMs = RATE_WINDOW_MS, centerTimeoutMs = CENTER_TIMEOUT_MS,
+    totalMs = TOTAL_MS, queueMaxMs = QUEUE_MAX_MS, allowInsecureTestOrigin = false } = {}) {
+    this.dataDir = dataDir;
+    this.center = typeof center === 'function' ? center : () => center;
+    this.weclaw = weclaw;
+    this.domain = domain;
+    this.runInEdge = runInEdge;
+    this.now = now;
+    this.logger = logger;
+    this.nodeExecutable = nodeExecutable;
+    this.rateMax = rateMax;
+    this.rateWindowMs = rateWindowMs;
+    this.centerTimeoutMs = centerTimeoutMs;
+    this.totalMs = totalMs;
+    this.queueMaxMs = queueMaxMs;
+    this.insecureTest = allowInsecureTestOrigin === true;   // 只给本机假门户测试
+    this.passes = new Map();     // 会话通行证 → 会话编号（每个会话一张，只发给挂了本 MCP 的会话）
+    this.calls = new Map();      // 会话编号 → 最近调用时间
+    this.queue = Promise.resolve();
+    this.bridge = null;
+    this.endpointFile = dataDir ? path.join(dataDir, 'w3-reader', 'endpoint.json') : '';
+    this.mcpFile = '';           // 落到真实磁盘的 mcp.js（包内 app.asar 路径外部 Node 读不到）
+    this.stats = { ok: 0, failed: 0, weclaw: 0, center: 0, lastAt: 0 };
+  }
+
+  log(line) { try { this.logger?.log?.(`[w3-reader] ${line}`); } catch { /* 日志失败不影响取数 */ } }
+
+  // ---- 本机接口：MCP 进程凭本会话的通行证回调（身份由通行证决定，不信请求头） ----
+  async start() {
+    if (this.bridge) return this;
+    const { AssistantBridge } = require('../hub-assistant/bridge');
+    const bridge = new AssistantBridge(request => this.invoke(request), { resolveIdentity: auth => this.identityOf(auth) });
+    try { await bridge.start(); } catch (error) { try { bridge.close(); } catch { /* 没起来 */ } throw error; }
+    try {
+      const dir = path.dirname(this.endpointFile);
+      fs.mkdirSync(dir, { recursive: true });
+      atomicWrite(this.endpointFile, JSON.stringify({ url: bridge.url }));
+      // 外部 Node（如 DSH 的 MCP 客户端）会先检查 args[0] 存在：包内 app.asar 里的路径它看不到，所以落一份到数据目录。
+      const mcp = path.join(dir, 'mcp.js');
+      atomicWrite(mcp, fs.readFileSync(path.join(__dirname, 'mcp.js')));
+      this.mcpFile = mcp;
+    } catch (error) { try { bridge.close(); } catch { /* 已关 */ } throw error; }
+    this.bridge = bridge;
+    return this;
+  }
+  close() { try { this.bridge?.close(); } catch { /* 已关 */ } this.bridge = null; try { fs.rmSync(this.endpointFile, { force: true }); } catch { /* 留着也无害：口令随进程失效 */ } }
+
+  // 通行证 → 会话编号：格式合格后逐个恒定时间比对（最多 MAP_MAX 张）。
+  identityOf(auth) {
+    const m = /^Bearer ([a-f0-9]{48})$/.exec(String(auth || ''));
+    if (!m) return null;
+    const given = Buffer.from(m[1]);
+    let owner = null;
+    for (const [pass, sid] of this.passes) if (timingSafeEqual(Buffer.from(pass), given)) owner = sid;
+    return owner;
+  }
+
+  passFor(sessionId) {
+    const id = String(sessionId || '');
+    for (const [pass, owner] of this.passes) if (owner === id) return pass;
+    const pass = randomBytes(24).toString('hex');
+    this.passes.set(pass, id);
+    trimMap(this.passes);
+    return pass;
+  }
+
+  // 会话关闭或作废时收回通行证与限流记录（MCP 进程再来就 403）。
+  revokeSession(sessionId) {
+    const id = String(sessionId || '');
+    for (const [pass, owner] of [...this.passes]) if (owner === id) this.passes.delete(pass);
+    this.calls.delete(id);
+  }
+
+  mcpEntry(sessionId) {
+    const script = this.mcpFile && fs.existsSync(this.mcpFile) ? this.mcpFile : path.join(__dirname, 'mcp.js');
+    return { name: 'w3_reader', acp: true, command: this.nodeExecutable, args: [script],
+      env: { ELECTRON_RUN_AS_NODE: '1', HUB_W3_READER_ENDPOINT: this.endpointFile, HUB_W3_READER_PASS: this.passFor(sessionId) } };
+  }
+
+  // session-manager 的额外 MCP 提供者：在已有计划上追加本条，不替换别人的。
+  sessionPlan(request, earlierPlan = null) {
+    if (!this.bridge || !eligibleSession(request)) return earlierPlan;
+    // 前序提供者回 {}（没有 mcp 也没有 env）＝「这个会话不挂任何 MCP」（如公司 AI 任务、公司助理认领的托管会话），照办。
+    if (earlierPlan && typeof earlierPlan === 'object' && !earlierPlan.mcp && !earlierPlan.env) return earlierPlan;
+    const id = request?.opts?.id || request?.id;
+    if (!id) return earlierPlan;
+    const earlier = earlierPlan?.mcp ? (Array.isArray(earlierPlan.mcp) ? earlierPlan.mcp : [earlierPlan.mcp]) : [];
+    if (earlier.some(e => e?.name === 'w3_reader')) return earlierPlan;
+    return { ...(earlierPlan || {}), mcp: [...earlier, this.mcpEntry(id)] };
+  }
+
+  async invoke(request = {}) {
+    const name = String(request.name || '');
+    const args = request.arguments || {};
+    if (name !== 'w3_read_page') throw new Error('未知工具');
+    return this.read({ url: args.url, maxChars: args.max_chars, offset: args.offset, callerSessionId: request.callerSessionId });
+  }
+
+  rateOk(sessionId) {
+    const key = String(sessionId || '-');
+    const t = this.now();
+    const list = (this.calls.get(key) || []).filter(x => t - x < this.rateWindowMs);
+    if (list.length >= this.rateMax) { this.calls.set(key, list); return false; }
+    list.push(t);
+    this.calls.delete(key);
+    this.calls.set(key, list);
+    trimMap(this.calls);
+    return true;
+  }
+
+  // 读一个页面：{ ok, via, title, url, text, totalChars, truncated, tookMs } 或 { ok:false, code, message, needsLogin? }。不抛错。
+  read({ url, maxChars, offset = 0, callerSessionId = '' } = {}) {
+    const started = this.now();
+    const checked = policy.checkUrl(url, safe(() => this.domain()) || '');
+    if (!checked.ok) return Promise.resolve({ ok: false, code: checked.reason, message: checked.message });
+    if (!this.rateOk(callerSessionId)) return Promise.resolve({ ok: false, code: 'rate-limited', message: `本会话 10 分钟内已读 ${this.rateMax} 次，请稍后再读，或换更具体的页面地址` });
+    const deadline = started + this.totalMs;
+    const run = () => (this.now() - started > this.queueMaxMs
+      ? { ok: false, code: 'busy', message: '别的会话正在读页面，排队超过 25 秒：请稍后再试', tookMs: this.now() - started }
+      : this.readNow(checked.url, { maxChars, offset }, started, deadline));
+    const p = this.queue.then(run, run);
+    this.queue = p.then(() => {}, () => {});
+    return p;
+  }
+
+  async readNow(url, page, started, deadline = started + this.totalMs) {
+    const opt = typeof page === 'object' && page ? page : { maxChars: page };
+    let r;
+    try { r = await this.viaWeclaw(url, opt, deadline) || await this.viaCenter(url, opt, deadline); }
+    catch (error) { r = { ok: false, code: 'error', message: '读取出错：' + String(error?.message || error).slice(0, 120) }; }
+    r.tookMs = this.now() - started;
+    this.stats[r.ok ? 'ok' : 'failed'] += 1;
+    if (r.ok) this.stats[r.via] = (this.stats[r.via] || 0) + 1;
+    this.stats.lastAt = this.now();
+    this.log(`${r.ok ? 'ok' : 'fail'} via=${r.via || '-'} code=${r.code || ''} ms=${r.tookMs}`);
+    return r;
+  }
+
+  async viaWeclaw(url, opt, deadline = this.now() + this.totalMs) {
+    const w = this.weclaw;
+    if (!w || policy.looksLikeApi(url)) return null;
+    let usable = false;
+    try { usable = await w.usable(FEATURE); } catch { usable = false; }
+    if (!usable) return null;
+    const weclawMs = Math.min(WECLAW_TIMEOUT_MS, deadline - this.now() - MIN_CENTER_MS);
+    if (weclawMs < 3000) return null;
+    const got = await w.fetchPage(url, { format: 'html', timeoutMs: weclawMs });
+    const domain = safe(() => this.domain()) || '';
+    const finalUrl = String(got?.finalUrl || '') || url;
+    // 跳出公司：直接拒，不记成败、不再让登录中心去同一个外站跑一趟。
+    if (got?.ok && got.finalUrl && !policy.onCompanyHost(got.finalUrl, domain, { insecureTest: this.insecureTest })) return leftCompany();
+    const text = got?.ok ? policy.htmlToText(got.content) : '';
+    if (!got?.ok || !text.trim()) { w.fail(FEATURE, got?.message || got?.code || '没有内容'); return null; }
+    // 停在登录站、鉴权回调或带票据的页面：记一次失败，交给登录中心（它会按登录状态给出下一步）。
+    if (policy.onAuthPage(finalUrl) || policy.looksLikeLoginText(text, finalUrl)) { w.fail(FEATURE, '停在登录页'); return null; }
+    w.succeed(FEATURE);
+    const { linksFromHtml } = require('../weclaw-fetch');
+    const links = linksFromHtml(got.content).map(l => { try { return { text: l.text, href: new URL(l.href, finalUrl).toString() }; } catch { return null; } }).filter(Boolean);
+    return pageResult('weclaw', { title: got.title, finalUrl, text, links }, domain, opt, this.insecureTest);
+  }
+
+  async viaCenter(url, opt, deadline = this.now() + this.totalMs) {
+    const center = safe(() => this.center());
+    if (!center || typeof center.withPage !== 'function' || typeof this.runInEdge !== 'function') {
+      return { ok: false, code: 'unavailable', message: '这台电脑上没有可用的 w3 登录通道（w3 登录中心未启用，员工助手也不在线）' };
+    }
+    const domain = safe(() => this.domain()) || '';
+    const timeoutMs = Math.min(this.centerTimeoutMs, deadline - this.now() - 5000);
+    if (timeoutMs < MIN_CENTER_MS) return { ok: false, code: 'busy', message: '这次读取等得太久，已放弃：请稍后再试' };
+    const signal = AbortSignal.timeout(Math.max(1000, deadline - this.now()));
+    const r = await center.withPage({ feature: FEATURE, signal }, page => this.runInEdge({
+      url, readyUrl: readyPattern(domain, { insecureTest: this.insecureTest }), script: EXTRACT_SCRIPT, page, signal: page.signal,
+      timeoutMs, loginGraceMs: Math.min(CENTER_LOGIN_GRACE_MS, Math.max(5000, timeoutMs - 10000)), tag: 'hub-w3-reader', stopOnEvalFailure: false,
+      accept: v => !!v && typeof v.text === 'string',
+    }));
+    if (r?.ok && r.value) return pageResult('center', { title: r.value.title, finalUrl: r.value.href || url, text: r.value.text, links: r.value.links }, domain, opt, this.insecureTest);
+    if (r?.needsLogin) {
+      return { ok: false, code: 'need-login', needsLogin: true, message: NEED_LOGIN };
+    }
+    if (r?.busy) return { ok: false, code: 'busy', message: r.error || '正在登录 w3，请完成登录后重试' };
+    if (r?.aborted) return { ok: false, code: 'timeout', message: '读取超时或被取消，请稍后重试' };
+    return { ok: false, code: r?.unavailable ? 'unavailable' : 'failed', message: String(r?.error || '页面没有读出来').slice(0, 200) };
+  }
+
+  status() { return { listening: !!this.bridge?.url, ...this.stats }; }
+}
+
+// 成功结果：正文按 offset / max_chars 分页，附同公司正文链接摘要；最终落脚页出了公司或是登录、鉴权页的不回正文。
+function pageResult(via, { title, finalUrl, text, links }, domain, opt, insecureTest = false) {
+  if (!policy.onCompanyHost(finalUrl, domain, { insecureTest })) return leftCompany();
+  if (policy.onAuthPage(finalUrl)) return { ok: false, code: 'need-login', needsLogin: true, message: NEED_LOGIN };
+  return { ok: true, via, title: title || '', url: policy.withoutHash(finalUrl), ...policy.tidyText(text, opt.maxChars, opt.offset), links: policy.companyLinks(links, domain) };
+}
+
+function trimMap(map) { while (map.size > MAP_MAX) map.delete(map.keys().next().value); }
+
+// 原子写：随机后缀的临时文件 + 改名（多个实例或重启时不互相拼坏）。
+function atomicWrite(file, data) {
+  const tmp = `${file}.${process.pid}-${randomBytes(4).toString('hex')}.tmp`;
+  fs.writeFileSync(tmp, data, { mode: 0o600 });
+  try { fs.renameSync(tmp, file); } catch (error) { try { fs.rmSync(tmp, { force: true }); } catch { /* 留下的临时文件无害 */ } throw error; }
+}
+
+function safe(fn) { try { return fn(); } catch { return null; } }
+
+module.exports = { W3Reader, EXTRACT_SCRIPT, readyPattern, eligibleSession, FEATURE };

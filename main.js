@@ -4182,6 +4182,22 @@ try {
     w3LoginCenter.start();
   }
 } catch (error) { console.error('[w3-login] 登录中心未启动：', error.message); }
+// w3 只读取数（2026-12-08）：给普通 Claude / CodeAgent / Codex 会话挂只读 MCP w3_reader，Agent 给公司内网地址，
+// Hub 先走员工助手、再借 w3 登录中心读回标题和正文（core/w3-reader/service.js）；不挂给联动、群聊、分身等特殊会话。
+let w3Reader = null;
+try {
+  if (require('./core/w3-reader/gate').w3ReaderEnabled()) {
+    w3Reader = new (require('./core/w3-reader/service').W3Reader)({
+      dataDir: getHubDataDir(), center: () => w3LoginCenter, weclaw: companyWeclawFetch(),
+      domain: () => require('./core/company-domain').knownDomain(getHubDataDir()).domain,
+      runInEdge: opts => require('./main/company-edge-capture').runInEdge(opts),
+    });
+    const earlierW3ReaderPlan = sessionManager.extraMcpProvider;
+    sessionManager.setExtraMcpProvider(request => w3Reader.sessionPlan(request, earlierW3ReaderPlan ? earlierW3ReaderPlan(request) : null));
+    w3Reader.start().catch(error => console.warn('[w3-reader] 本机接口未启动：', error.message));
+    app.on('will-quit', () => w3Reader?.close());
+  }
+} catch (error) { console.error('[w3-reader] 未启动：', error.message); }
 // 公司版「门户待办」（2026-11-12）：每天 3 次在后台用无头 Edge 读公司门户首页上自己的待办、申请和公司文件，
 // 新待办和久拖的事交给提醒总线（桌宠或通知卡），助理经 portal_todo 工具查本机快照。默认关闭（可选功能 w3），关着时不访问门户。
 let companyW3Service = null, companyW3Browser = null;

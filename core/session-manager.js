@@ -2121,6 +2121,13 @@ class SessionManager extends EventEmitter {
     const entries = (Array.isArray(plan?.mcp) ? plan.mcp : [plan?.mcp]).filter(entry => entry?.name);
     if (!entries.length) return opts;
     const base = String(kind || '').replace(/-resume$/, '');
+    // ACP 外壳（DSH 等，2026-12-08 w3 只读取数）：只接受提供者明确标了 acp 的条目，放进 ACP 的 session/new mcpServers；
+    if (require('./acp-profiles').isAcpKind(base)) {
+      const servers = entries.filter(entry => entry.acp === true).map(entry => ({ name: entry.name, command: entry.command, args: entry.args || [],
+        env: Object.entries(entry.env || {}).map(([name, value]) => ({ name, value: String(value) })) }));
+      if (!servers.length) return opts;
+      return { ...opts, extraAcpMcpServers: [...(opts.extraAcpMcpServers || []).filter(s => !servers.some(x => x.name === s.name)), ...servers] };
+    }
     if (isCodexCliKind(base)) {
       return { ...opts, codexPinnedMcpEntries: [...(opts.codexPinnedMcpEntries || []).filter(e => e && !entries.some(entry => entry.name === e.name)), ...entries] };
     }
