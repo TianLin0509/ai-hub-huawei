@@ -39,10 +39,10 @@
     "sources": []
   },
   "releaseNotes": [
-    "【稳定性】后台终端异常时会话不再一直显示忙碌；【通知】等待确认提示音不漏响",
+    "【稳定性】一键反馈与用户调研提交区细节优化",
     "【功能与体验】问题修复与稳定性优化"
   ],
-  "version": "5.6.266",
+  "version": "5.6.267",
   "upstreamVersion": "1.6.738",
   "upstreamCommit": "1762c396eee7fbfddee828a786db8ed2fba76004",
   "upstreamDirty": false

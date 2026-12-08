@@ -105,6 +105,7 @@
    "renderer/env-check.js",
    "renderer/hub-error-card.js",
    "renderer/hub-feedback.js",
+   "renderer/hub-follow-box.js",
    "renderer/issue-reward.js",
    "renderer/feature-survey.js",
    "core/survey-answer-rules.js",

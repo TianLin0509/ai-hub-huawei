@@ -265,7 +265,7 @@ function createPptMap({ root, ipcRenderer, notice, openPage, copyPage = null, on
       onSendToMake ? `<button type="button" class="pptw-btn sec" data-pptg="to-make" data-id="${esc(p.id)}">以此页去做页</button>` : '',
     ].filter(Boolean);
     const extra = midBtns.length > 1 ? `<div class="pptw-row">${midBtns.join('')}</div>` : midBtns.join('');
-    panel.innerHTML = `<div class="pptm-big pptg-big" data-pptg-thumb="${esc(p.id)}">${thumbHtml(p)}</div><div class="pptw-dt-body"><div class="pptw-tags"><span class="pptw-tag">第 ${esc(p.page)} 页</span>${p.topicLabels.map(t => `<span class="pptw-tag">${esc(t)}</span>`).join('')}</div><h2 title="${esc(p.name)}">${esc(p.name)}</h2></div><div class="pptw-detail-actions"><button type="button" class="pptw-btn pri" data-pptg="open" data-id="${esc(p.id)}">打开原页</button>${extra}<button type="button" class="pptw-btn sec" data-pptg="folder" data-id="${esc(p.id)}">所在文件夹</button></div>`;
+    panel.innerHTML = `<div class="pptm-big pptg-big" data-pptg-thumb="${esc(p.id)}">${thumbHtml(p)}</div><div class="pptw-dt-body"><div class="pptw-tags"><span class="pptw-tag">第 ${esc(p.page)} 页</span>${p.topicLabels.map(t => `<span class="pptw-tag">${esc(t)}</span>`).join('')}</div><h2 title="${esc(p.name)}">${esc(p.name)}</h2></div><div class="pptw-detail-actions"><button type="button" class="pptw-btn pri" data-pptg="open" data-id="${esc(p.id)}">打开原页</button>${extra}<button type="button" class="pptw-btn ghost" data-pptg="folder" data-id="${esc(p.id)}">所在文件夹</button></div>`;
   }
 
   // 分类主题设置：支持内置预设预览 + 自定义主题（可增删主题与关键词，「无线通信」可一键填入作示例）

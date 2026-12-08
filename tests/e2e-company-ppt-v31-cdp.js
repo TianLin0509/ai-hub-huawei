@@ -400,6 +400,8 @@ async function main() {
     await shot('06b-map-custom-taxonomy-1440-light');
     await click('[data-pptg="pop-close"]');
     await assertNoHorizontalOverflow('库地图 1440 light');
+    const mapPin1440 = await c.eval('(()=>{const d=document.querySelector("[data-pptg-detail]")?.getBoundingClientRect(),a=document.querySelector("[data-pptg-detail] .pptw-detail-actions")?.getBoundingClientRect();return d&&a?{gap:Math.abs(d.bottom-a.bottom),dh:d.height,ab:a.bottom,db:d.bottom}:null})()');
+    assert.ok(mapPin1440 && mapPin1440.gap <= 2, `库地图右栏按钮应贴底（与找页/素材一致），实际：${JSON.stringify(mapPin1440)}`);
     await shot('06-map-1440-light');
     result.checks.push('库地图 Tab：已支持自定义主题与一键填入无线通信示例；已移除文件夹内 AI 找页按钮');
 
@@ -422,7 +424,10 @@ async function main() {
     const matCut = await c.eval('(()=>{const g=document.querySelector("[data-pptm-grid]"),gb=g.getBoundingClientRect();return[...g.querySelectorAll(".pptm-card")].filter(c=>c.getBoundingClientRect().bottom>gb.bottom+1).length})()');
     assert.equal(matCut, 0, '1280×720 下素材网格卡片不得被底部裁半行');
     await shot('12-materials-1280x720-light');
-    await click('[data-ppt-tab="map"]'); await sleep(300); await assertNoHorizontalOverflow('库地图 1280x720 light'); await shot('13-map-1280x720-light');
+    await click('[data-ppt-tab="map"]'); await sleep(300); await assertNoHorizontalOverflow('库地图 1280x720 light');
+    const mapPin720 = await c.eval('(()=>{const d=document.querySelector("[data-pptg-detail]")?.getBoundingClientRect(),f=document.querySelector("[data-pptg-detail] [data-pptg=folder]")?.getBoundingClientRect();return d&&f?{ok:f.bottom<=d.bottom+1&&f.bottom<=720,fb:f.bottom,db:d.bottom}:null})()');
+    assert.ok(mapPin720 && mapPin720.ok, `1280×720 下库地图底栏按钮应完整可见不被裁切，实际：${JSON.stringify(mapPin720)}`);
+    await shot('13-map-1280x720-light');
     await click('[data-ppt-tab="find"]'); await sleep(300); await assertNoHorizontalOverflow('找页 1280x720 light'); await shot('14-find-1280x720-light');
     result.checks.push('双分辨率明暗视觉巡检：1440×900 浅/深与 1280×720 浅下 4 个 Tab 均无横向溢出、主按钮不被裁切');
     result.ok = true;

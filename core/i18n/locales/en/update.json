@@ -1037,5 +1037,7 @@
   "已恢复 {0} 个会话": "Restored {0} sessions",
   "待核对": "Needs checking",
   "已恢复 {0} 个会话 · {1} 项已续作": "Restored {0} sessions · {1} continued",
-  "正在恢复 {0} 个会话 · 已恢复 {1} · 已续作 {2}": "Restoring {0} sessions · {1} restored · {2} continued"
+  "正在恢复 {0} 个会话 · 已恢复 {1} · 已续作 {2}": "Restoring {0} sessions · {1} restored · {2} continued",
+  "同时关注 AI HUB 项目": "Also follow the AI HUB project",
+  "提交成功后，用你的内源账号关注 AI HUB 项目，方便收到版本与活动动态；可随时在项目页取消": "After submitting, follow the AI HUB project with your InnerSource account to get release and event updates. You can unfollow anytime on the project page."
 }

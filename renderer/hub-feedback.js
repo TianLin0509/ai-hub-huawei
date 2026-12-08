@@ -6,6 +6,7 @@
   if (!distribution.updateConfig) return;
   const { ipcRenderer, shell } = require('electron');
   const issueCore = require('../core/hub-feedback-issue');
+  const FOLLOW = { boxHtml: () => '', mount() {}, refresh() {}, hide() {}, afterSubmit() {} };
 
   let dialog = null, sending = false, contactEdited = false, via = '', lastText = '';
   let wl = null;
@@ -74,6 +75,8 @@
   .hub-feedback-dialog .hf-preview-title { font-weight: 600; margin-bottom: 4px; }
   .hub-feedback-dialog .hf-preview-body { margin: 0; white-space: pre-wrap; word-break: break-word; font-family: inherit; font-size: 12px; line-height: 1.5; color: var(--fg-muted); }
   .hub-feedback-dialog .hf-trouble-warn { margin-top: 8px; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--border-subtle); background: var(--surface-sunken); color: var(--fg-default); font-size: 12px; line-height: 1.5; }
+  .hub-feedback-dialog .hf-follow-row { margin-top: 8px; }
+  .hub-feedback-dialog .hf-follow-row:has(> [hidden]), .hub-feedback-dialog .hf-follow-row:empty { display: none; }
   .hub-feedback-dialog .hf-foot-left { display: flex; gap: 8px; align-items: center; margin-right: auto; }
   .hub-feedback-dialog .hf-mode-switch { font-size: 12px; }
   .hub-feedback-dialog .hf-msg-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; align-items: center; }`;
@@ -118,6 +121,7 @@
           <input class="hf-contact" data-hf="contact" maxlength="160" placeholder="工号或姓名，方便回访">
         </div>
         <label class="hf-group" data-hf="group-row" hidden><input type="checkbox" data-hf="group"><span><b>建议进群交流</b>：发完后帮我一键加入 AI HUB-H 用户群，维护人和其他用户都在群里，问题回得更快</span></label>
+        <div class="hf-follow-row">${FOLLOW.boxHtml()}</div>
         <div data-hf="items-wrap">
           <div class="au-section" data-hf="items-title">会一起附带一份精简说明（已自动隐去密钥、口令、邮箱和用户目录）</div>
           <ul class="hf-items" data-hf="items"><li>正在整理…</li></ul>
@@ -137,6 +141,7 @@
         <button type="button" class="au-btn primary" data-hf="send" hidden>发送</button>
       </div>`;
     document.body.appendChild(dialog);
+    FOLLOW.mount(dialog);
     const q = name => dialog.querySelector(`[data-hf="${name}"]`);
     const close = () => { if (!sending) dialog.close(); };
     q('close').addEventListener('click', close);
@@ -332,6 +337,7 @@
       uncertainLocked = false;
       submitState.resetAll();
       for (const n of ['send', 'wl-send', 'wl-copy', 'issue-submit', 'mode-switch']) dialog.querySelector(`[data-hf="${n}"]`).hidden = true;
+      FOLLOW.hide(dialog);
       dialog.querySelector('[data-hf="send"]').disabled = false;
       dialog.querySelector('[data-hf="send"]').textContent = '发送';
       dialog.querySelector('[data-hf="wl-send"]').textContent = '一键发到 WeLink';
@@ -417,6 +423,7 @@
     q('issue-submit').hidden = false;
     q('mode-switch').hidden = !(wl && wl.enabled);
     q('mode-switch').textContent = '仅发维护人（WeLink）';
+    if (!sending) void FOLLOW.refresh(dialog);
     updateTroubleshootNotice();
     paintOutbox(outbox);
     if (!sending) message('', '');
@@ -426,6 +433,7 @@
   function applyWelinkMode({ issueUnavailable = false } = {}) {
     mode = 'welink';
     const q = name => dialog.querySelector(`[data-hf="${name}"]`);
+    FOLLOW.hide(dialog);
     q('to').textContent = `直接发到维护人的 WeLink（账号 ${wl.to}）`;
     q('desc-title').textContent = '遇到了什么问题';
     q('desc').placeholder = '例如：CodeAgent 会话卡片一直不显示回答，后台终端里是有的';
@@ -474,6 +482,7 @@
   function applyLegacyMode() {
     mode = 'legacy';
     const q = name => dialog.querySelector(`[data-hf="${name}"]`);
+    FOLLOW.hide(dialog);
     q('desc-title').textContent = '遇到了什么问题';
     q('issue-bar').hidden = true;
     q('issue-title-wrap').hidden = true;
@@ -607,6 +616,7 @@
       dialog.querySelector('[data-hf="issue-title"]').value = '';
       markSubmitted();
       joinAfterSend(input.wantGroup);
+      void FOLLOW.afterSubmit(dialog, 'feedback'); // 提交成功后才关注；失败只记主进程日志，不打扰
       return;
     }
 

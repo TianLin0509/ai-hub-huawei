@@ -202,9 +202,10 @@
   background: var(--hw-surface); box-shadow: var(--hw-e2);
 }
 .company-ppt-page .pptg-menu-pop > button { width: 100%; justify-content: flex-start; }
-/* 右栏详情：内容变多后整栏可滚，按钮不被裁切 */
-.company-ppt-page .pptg-detail { overflow-y: auto; }
-.company-ppt-page .pptg-detail > .pptw-dt-body { flex: none; overflow: visible; }
+/* 右栏详情：与「找页 / 素材」保持一致——中间元信息区自适应滚动，操作按钮固定贴底 */
+.company-ppt-page .pptg-detail { overflow: hidden; }
+.company-ppt-page .pptg-detail > .pptw-dt-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+.company-ppt-page .pptg-detail > .pptw-detail-actions { flex: none; margin-top: auto; }
 .company-ppt-page .pptg-src.user { color: var(--hw-brand); }
 .company-ppt-page .pptw-tag.on { background: var(--hw-brand-soft); color: var(--hw-brand); }
 /* 单页改标 */

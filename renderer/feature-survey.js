@@ -10,6 +10,7 @@
 (() => {
   const RULES = require('../core/survey-answer-rules.js');
   const VOICE = require('../core/user-voice.js');
+  const FOLLOW = { boxHtml: () => '', mount() {}, refresh() {}, hide() {}, afterSubmit() {} };
   const QUESTIONS = RULES.QUESTIONS;
   const KEY = 'hub:userSurvey5:v2:dismissed';
   const DAYS_KEY = 'hub:userSurvey5:v2:shownDays';
@@ -215,11 +216,13 @@
       </div>
       <div class="au-foot">
         <div class="fs-foot-left"><button type="button" class="au-btn" data-fs="mine">我的反馈</button>
-          ${CONFIG.voiceEnabled === true ? `<label class="fs-voice"><input type="checkbox" data-fs="voice"> ${esc(VOICE.OPT_LABEL)}</label>` : ''}</div>
+          ${CONFIG.voiceEnabled === true ? `<label class="fs-voice"><input type="checkbox" data-fs="voice"> ${esc(VOICE.OPT_LABEL)}</label>` : ''}
+          ${FOLLOW.boxHtml()}</div>
         <button type="button" class="au-btn" data-fs="cancel">关闭</button>
         <button type="button" class="au-btn primary" data-fs="submit">提交</button>
       </div>`;
     document.body.appendChild(dialog);
+    FOLLOW.mount(dialog);
     const voiceBox = q('voice');
     if (voiceBox) try { voiceBox.checked = localStorage.getItem(VOICE_KEY) !== '1'; } catch { voiceBox.checked = true; }
     if (voiceBox) voiceBox.addEventListener('change', () => { try { localStorage.setItem(VOICE_KEY, voiceBox.checked ? '0' : '1'); } catch { /* 存不下就只管本次 */ } });
@@ -422,6 +425,9 @@
       sending = false;
       paint(); // 异常退出时按钮也回到可点状态，不留置灰
     }
+    // 本轮至少有一题成功提交为内源 Issue 才关注（改发维护人、失败、待核实都不算）；不等结果、不弹窗
+    const doneNow = loadDone();
+    if (list.some(n => doneNow[n] && doneNow[n].iid && !status[n])) void FOLLOW.afterSubmit(dialog, 'survey');
     finish(list, st.issuesUrl || '');
   }
 
@@ -489,6 +495,7 @@
     }
     paint();
     if (!sending) restoreEntry();
+    if (!sending) void FOLLOW.refresh(dialog); // 已关注 / 非公司版不显示「同时关注 AI HUB」
     if (!dialog.open) dialog.showModal();
     const done = loadDone();
     (QUESTIONS.map(x => box(x.n)).find((el, i) => !done[QUESTIONS[i].n]) || q('cancel'))?.focus();

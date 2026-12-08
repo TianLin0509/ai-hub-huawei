@@ -20,7 +20,9 @@ function slice(startMarker, endMarker) {
 function run(r) {
   const fields = { desc: { value: '会话卡片不显示回答' }, 'issue-title': { value: '卡片空白' } };
   const ctx = {
-    r, input: { wantGroup: false }, lastText: '', lastIssueSnapshot: null, messages: [], locks: [],
+    r, input: { wantGroup: false }, lastText: '', lastIssueSnapshot: null, messages: [], locks: [], follows: [],
+    // 生产代码里 FOLLOW 在 hub-feedback.js 顶部 require；这里只切了提交分支，补一个桩并记录调用（12-08「同时关注 AI HUB」）
+    FOLLOW: { afterSubmit: (_d, via) => { ctx.follows.push(via); } },
     dialog: { querySelector: sel => fields[(/data-hf="([^"]+)"/.exec(sel) || [])[1]] || null },
     esc: s => String(s), safeExternalUrl: () => true,
     message(kind, html) { ctx.messages.push({ kind, html }); },
@@ -37,6 +39,7 @@ test('#521 内源失败自动改发 WeLink：标题和正文保留在框里，�
   assert.equal(fields.desc.value, '会话卡片不显示回答');
   assert.equal(fields['issue-title'].value, '卡片空白');
   assert.deepEqual(ctx.locks, [['issue-submit', '已改发 WeLink']]);
+  assert.deepEqual(ctx.follows, [], '改发 WeLink 不算提交成功，不关注');
   assert.match(ctx.messages[0].html, /标题和正文已保留/);
   assert.match(ctx.messages[0].html, /data-hf-issue-snapshot/, '仍给「去网页补提」');
 });
@@ -46,6 +49,7 @@ test('#521 真正提交到内源 Issue 成功才清空', () => {
   assert.equal(fields.desc.value, '');
   assert.equal(fields['issue-title'].value, '');
   assert.equal(ctx.locks.length, 1);
+  assert.deepEqual(ctx.follows, ['feedback'], '真正提交到内源 Issue 成功后才关注');
 });
 
 test('#521「再提一条」负责清空标题与正文', () => {
