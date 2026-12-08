@@ -184,15 +184,69 @@ async function main() {
     assert.ok(has(top2.children || []), '移动在重分类后保留');
     result.checks.push('重分类后，改名和移动都没被覆盖');
 
-    // 5) 顶部全貌主题概览条 + 分类主题设置弹窗（替代旧按页型/抽查入口）
+    // 4b) 展开分类超过单页容量时：第 2 页顶部自动置顶父分类行，且可直接点「收起」缩回（不必翻回第 1 页）
+    await expand('.pptg-node[data-id="t:节能"]');
+    await expand('.pptg-node[data-id="t:调度与资源分配"]');
+    await expand('.pptg-node[data-id="t:信道与感知"]');
+    await expand('.pptg-node[data-id="t:AI 模型与数据"]');
+    await c.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 640, deviceScaleFactor: 1, mobile: false });
+    await sleep(300);
+    await wait('!!document.querySelector("[data-pptg=tree-next]:not([disabled])")', 'tree has page 2');
+    await click('[data-pptg="tree-next"]');
+    await sleep(150);
+    // 如果刚好整页落在主题首行（非子文件续页），回第 1 页收起最后一个展开主题，使第 2 页首行必然落入跨页展开主题内
+    if (!await c.eval('!!document.querySelector(".pptg-node.is-pinned")')) {
+      await click('[data-pptg="tree-prev"]');
+      await sleep(120);
+      await c.eval('(()=>{const xs=[...document.querySelectorAll(".pptg-node[aria-expanded=true] [data-pptg=toggle]")]; xs[xs.length-1]?.click();})()');
+      await sleep(120);
+      await click('[data-pptg="tree-next"]');
+      await sleep(150);
+    }
+    const pinnedInfo = await c.eval(`(()=>{
+      const nodes=[...document.querySelectorAll('[data-pptg-tree] .pptg-node')];
+      const first=nodes[0], second=nodes[1];
+      return {
+        count: nodes.length,
+        pinned: first?.classList.contains('is-pinned') && first?.dataset.pinned === '1',
+        id: first?.dataset.id || '',
+        label: first?.querySelector('.pptg-name')?.textContent?.trim() || '',
+        hasCollapseBtn: !!first?.querySelector('.pptg-pin-collapse'),
+        secondIsFile: !!second?.classList.contains('file'),
+      };
+    })()`);
+    assert.equal(pinnedInfo.pinned, true, '跨页展开时第 2 页首行必须置顶所属分类行：' + JSON.stringify(pinnedInfo));
+    assert.equal(pinnedInfo.hasCollapseBtn, true, '置顶分类行必须提供就地「收起」按钮');
+    assert.equal(pinnedInfo.secondIsFile, true, '置顶分类行紧接该分类的跨页子文稿');
+    await oneScreen('跨页置顶第2页');
+    await shot('04b-pinned-tree-page2');
+    // 直接在第 2 页点置顶行的「收起」按钮：立即收起并自动定位回该主题，无需手动翻回第 1 页
+    await click('.pptg-node.is-pinned .pptg-pin-collapse');
+    await wait(`(()=>{const el=document.querySelector('.pptg-node[data-id=${j(pinnedInfo.id)}]');return !!el && !el.classList.contains('is-pinned') && el.getAttribute('aria-expanded')==='false'})()`, 'collapsed from page 2');
+    await oneScreen('跨页就地收起后');
+    result.checks.push(`跨页置顶收起：第 2 页顶部自动置顶「${pinnedInfo.label}」及「收起」按钮（一屏无溢出），直接点「收起」即折叠并回到该主题`);
+    await c.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    await sleep(300);
+
+    // 5) 顶部全貌主题概览条 + 分类主题设置弹窗 + 保存新分类后给出「快速更新」与「全部交 AI 重判」双入口
     await wait('!document.querySelector("[data-pptg-overview]").hidden && document.querySelectorAll(".pptg-ov-pill").length>=4', 'overview pills');
     await click('[data-pptg="taxonomy"]');
     await wait('!document.querySelector("[data-pptg-pop]").hidden && !!document.querySelector(".pptg-tx-preview")', 'taxonomy modal');
     await shot('04-taxonomy-modal');
+    // 切到自定义主题新增 L2G 并保存 → 校验双入口重分类确认弹窗
+    await click('[data-pptg="tx-customize"]');
+    await wait('!!document.querySelector("[data-pptg=tx-row-add]")', 'custom taxonomy editor');
+    await click('[data-pptg="tx-row-add"]');
+    await c.eval(`(()=>{const ls=[...document.querySelectorAll('[data-pptg-tx-label]')];const ks=[...document.querySelectorAll('[data-pptg-tx-kw]')];ls[ls.length-1].value='L2G';ks[ks.length-1].value='L2G, L2S';})()`);
+    await click('[data-pptg="tx-save-custom"]');
+    await wait('!!document.querySelector("[data-pptg=tx-rebuild]") && !!document.querySelector("[data-pptg=tx-rebuild-ai]")', 'tx-done rebuild modal');
+    await shot('04c-taxonomy-rebuild-modal');
     await click('[data-pptg="pop-close"]');
-    await wait('document.querySelector("[data-pptg-pop]").hidden', 'taxonomy closed');
+    await wait('document.querySelector("[data-pptg-pop]").hidden', 'tx-done closed');
+    // 恢复回默认无线预设，保持后续回归测试基线一致
+    await invoke('ppt-map-taxonomy-save', { presetId: 'wireless' });
     await oneScreen('主题概览与分类弹窗');
-    result.checks.push('全貌主题概览条与分类主题设置弹窗正常打开/关闭，一屏不滚动');
+    result.checks.push('全貌主题概览条与分类主题设置弹窗正常打开/关闭，新增主题保存后弹出「按新分类快速更新」与「全部交 AI 按新主题重判」双入口，一屏不滚动');
 
     // 6) 搜索节点名
     await click('[data-pptg-query]'); await c.send('Input.insertText', { text: '信道' });

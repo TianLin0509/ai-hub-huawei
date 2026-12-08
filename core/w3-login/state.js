@@ -21,6 +21,7 @@ const REASONS = {
   'close-incomplete': '操作未完成：Edge 仍在占用登录资料，请稍后重试',
   'profile-reset': '登录资料损坏，已重置，需要重新登录一次',
   'edge-failed': 'Edge 没能启动，稍后会再试',
+  'edge-elevated': 'Edge 被设成了「以管理员身份运行」，HUB-H 打不开它：Edge 图标右键 → 属性 → 兼容性，取消「以管理员身份运行此程序」后点重试',
   'low-memory': '电脑可用内存不足，暂时打不开登录用的浏览器。关掉占内存的程序后点重试。',
   'signed-out': '已退出 w3 登录，自动登录已暂停',
   'pipe-retry': 'Edge 的安全通道暂未连上，请稍后重试',

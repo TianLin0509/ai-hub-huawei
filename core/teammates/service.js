@@ -25,7 +25,12 @@ const RECORD_TTL_MS = 30 * 24 * 3600 * 1000;
 const TEXT_MAX = 20000;
 const DEFAULT_DAILY = 20;
 const VISITOR_PURPOSE = 'teammate-visitor';
-const CAPS = ['mate1'];
+const CAPS = ['mate1', 'thread1'];
+// 团队页多对话（2026-12-08）：发问方给每个对话一个编号，接待方按「队友:分身#对话」分别复用来访会话；不带编号的（旧版、主页会话里 @ 的）照旧按「队友:分身」。
+const THREAD_RE = /^[0-9a-f]{12,32}$/;
+const threadKey = (mateId, avatarId, thread = '') => `${mateId}:${avatarId}${thread ? '#' + thread : ''}`;
+const keyMate = key => String(key).split(':')[0];
+const keyAvatar = key => String(key).slice(String(key).indexOf(':') + 1).split('#')[0];
 const LOOP_LOCK_MAX_MS = 2 * 3600 * 1000;
 const TYPES = new Set(['mate-hello', 'mate-ask', 'mate-tell', 'mate-status', 'mate-reply']);
 const RANK = { queued: 0, delivered: 1, answering: 2, 'reply-pending': 3, replied: 4 };
@@ -162,6 +167,8 @@ function createTeammatesService({
     state.seen = isObj(state.seen) ? state.seen : {};
     state.counts = isObj(state.counts) ? state.counts : {};
     state.lastRead = isObj(state.lastRead) ? state.lastRead : {};
+    state.convRead = isObj(state.convRead) ? state.convRead : {};
+    state.threadConv = isObj(state.threadConv) ? state.threadConv : {};
     state.notices = Array.isArray(state.notices) ? state.notices : [];
     state.backlog = Array.isArray(state.backlog) ? state.backlog : [];
     state.loopLocks = isObj(state.loopLocks) ? state.loopLocks : {};
@@ -475,7 +482,7 @@ function createTeammatesService({
       }) };
   }
   // 心跳只在资料真变化（昵称、版本、地址、分身、在线与否）时才算「有变化」，否则不写盘、不推界面刷新。
-  const mateSig = m => JSON.stringify([m.nick, m.ver, m.ip, m.port, m.avatars, !!m.unsupported, !!m.rejectedMe, online(m)]);
+  const mateSig = m => JSON.stringify([m.nick, m.ver, m.ip, m.port, m.avatars, m.caps, !!m.unsupported, !!m.rejectedMe, online(m)]);
   function applyHello(m, p) {
     if (!isObj(p)) return false;
     const before = mateSig(m);
@@ -536,7 +543,10 @@ function createTeammatesService({
     const day = dayKey(now());
     s.counts = { [day]: { ...(s.counts[day] || {}), [m.id]: dailyCount(m.id) + 1 } };
     const rec = { mid: env.mid, dir: 'in', type: wantReply ? 'ask' : 'tell', mateId: m.id, avatarId: avatar.id, avatarName: avatar.name,
-      text, at: now(), state: 'accepted', fromTitle: clip(oneLine(env.fromTitle, 60), 60), fromSession: /^[\w-]{1,16}$/.test(String(env.fromSession || '')) ? String(env.fromSession) : '', sentAt: Number(env.at) || now() };
+      text, at: now(), state: 'accepted', fromTitle: clip(oneLine(env.fromTitle, 60), 60), fromSession: /^[\w-]{1,16}$/.test(String(env.fromSession || '')) ? String(env.fromSession) : '', thread: THREAD_RE.test(String(env.thread || '')) ? String(env.thread) : '', sentAt: Number(env.at) || now() };
+    // 所属对话在接下时就定好（同一复用键共用一个编号，重置话题后换新编号），起会话前后都不变。
+    const tkey = threadKey(m.id, avatar.id, rec.thread);
+    rec.inConv = s.threadConv[tkey] || (s.threadConv[tkey] = require('node:crypto').randomBytes(8).toString('hex'));
     s.records.push(rec);
     const resp = { ok: true, state: 'accepted', avatarId: avatar.id, avatarName: avatar.name };
     s.seen[env.mid] = { at: now(), from: m.id, resp }; // 与接收记录同一次落盘
@@ -576,7 +586,7 @@ function createTeammatesService({
     if (next) next(); else visitorsRunning = Math.max(0, visitorsRunning - 1);
   }
   function schedule(rec) {
-    const key = `${rec.mateId}:${rec.avatarId}`;
+    const key = threadKey(rec.mateId, rec.avatarId, rec.thread);
     const prev = chains.get(key) || Promise.resolve();
     const next = prev.catch(() => {}).then(async () => { await acquireVisitor(); try { return await runIncoming(rec); } finally { releaseVisitor(); } });
     chains.set(key, next);
@@ -590,7 +600,7 @@ function createTeammatesService({
     const wantReply = rec.type === 'ask';
     if (recDone(rec)) return; // 已到终态或已有答复：不再执行
     if (!m || !avatar) { rec.state = 'failed'; rec.reason = !m ? '已不是队友' : '分身已删除'; changed(); if (m) sendStatus(m, rec, 'failed', rec.reason); return; }
-    const key = `${m.id}:${avatar.id}`;
+    const key = threadKey(m.id, avatar.id, rec.thread);
     // 权限档（规格修订 5）：缺失或无效、只读档挂不上守卫的种类，一律拒绝起会话并给发问方明确状态，绝不回落到全开。
     const access = avatar.access;
     const refuse = why => { rec.state = 'failed'; rec.reason = why; rec.doneAt = now(); changed(); sendStatus(m, rec, 'failed', why); };
@@ -835,6 +845,8 @@ function createTeammatesService({
     const s = load(), t = now();
     for (const [k, v] of Object.entries(s.seen)) if (!v || t - v.at > SEEN_TTL_MS) delete s.seen[k];
     s.records = s.records.filter(r => !TERMINAL.has(r.state) && r.state !== 'done' ? true : t - (r.doneAt || r.repliedAt || r.updatedAt || r.at) < RECORD_TTL_MS).slice(-2000);
+    pruneConvRead(s);
+    for (const key of Object.keys(s.threadConv)) if (!s.mates.some(m => m.id === keyMate(key)) || !s.avatars.some(a => a.id === keyAvatar(key))) delete s.threadConv[key];
     s.invites = s.invites.filter(v => v.exp > t - 24 * 3600 * 1000).slice(-40);
   }
   function armTick() { if (!tickTimer && started) { tickTimer = timers.setInterval(() => { void tick(); }, TICK_MS); tickTimer?.unref?.(); } }
@@ -965,7 +977,7 @@ function createTeammatesService({
     d.cwd = dir.real;
     // 全部通过：先落盘，落盘成功才算生效；落盘失败就退回旧配置并报「保存失败」，不出现内存已改而磁盘是旧值。
     const before = cur ? { ...cur, opts: { ...(cur.opts || {}) } } : null;
-    const bindings = JSON.stringify({ threads: s.threads, threadAccess: s.threadAccess, threadFp: s.threadFp, revoked: s.revoked });
+    const bindings = JSON.stringify({ threads: s.threads, threadAccess: s.threadAccess, threadFp: s.threadFp, threadConv: s.threadConv, revoked: s.revoked });
     const outboxBefore = s.outbox.slice();
     const recBefore = s.records.map(r => [r, { state: r.state, reason: r.reason, replyText: r.replyText, doneAt: r.doneAt }]);
     const prevFp = cur ? avatarFp(cur, avatarDir) : '';
@@ -976,7 +988,8 @@ function createTeammatesService({
     const sids = new Set();
     const why = downgraded ? '对方把分身从全开改成了只读，全开会话里这一轮已停止，请重新提问' : '对方改了分身配置（权限、目录、种类或启动参数），旧会话里这一轮已停止，请重新提问';
     if (cur && prevFp !== avatarFp(cur, avatarDir)) {
-      for (const key of Object.keys(s.threads)) if (key.endsWith(':' + cur.id)) { if (s.threads[key]) sids.add(s.threads[key]); delete s.threads[key]; delete s.threadAccess[key]; delete s.threadFp[key]; }
+      for (const key of Object.keys(s.threads)) if (keyAvatar(key) === cur.id) { if (s.threads[key]) sids.add(s.threads[key]); delete s.threads[key]; delete s.threadAccess[key]; delete s.threadFp[key]; }
+      for (const key of Object.keys(s.threadConv)) if (keyAvatar(key) === cur.id) delete s.threadConv[key];
       for (const r of s.records) if (r.dir === 'in' && r.avatarId === cur.id && r.state === 'answering' && r.sessionId) sids.add(r.sessionId);
       for (const sid of sids) s.revoked[sid] = { at: now(), avatarId: cur.id, why };
       for (const item of s.outbox.slice()) revokeOutboxItem(item);
@@ -1037,7 +1050,7 @@ function createTeammatesService({
     if (!a) throw new Error('没有这个分身');
     if (s.avatars.length <= 1) throw new Error('至少保留一个分身，队友才能来问');
     const avatarsBefore = s.avatars.map(x => ({ ...x, opts: { ...(x.opts || {}) } }));
-    const bindings = JSON.stringify({ threads: s.threads, threadAccess: s.threadAccess, threadFp: s.threadFp, revoked: s.revoked });
+    const bindings = JSON.stringify({ threads: s.threads, threadAccess: s.threadAccess, threadFp: s.threadFp, threadConv: s.threadConv, revoked: s.revoked });
     const outboxBefore = s.outbox.slice();
     const recBefore = s.records.map(r => [r, { state: r.state, reason: r.reason, replyText: r.replyText, doneAt: r.doneAt }]);
     s.avatars = s.avatars.filter(x => x.id !== id);
@@ -1045,7 +1058,8 @@ function createTeammatesService({
     // 删分身与改分身同口径：同步撤销名下全部来访会话、清绑定、作废待发回复、落盘后再硬停进程树。
     const sids = new Set();
     const why = '对方删除了这个分身，旧会话里这一轮已停止，请重新提问';
-    for (const key of Object.keys(s.threads)) if (key.endsWith(':' + a.id)) { if (s.threads[key]) sids.add(s.threads[key]); delete s.threads[key]; delete s.threadAccess[key]; delete s.threadFp[key]; }
+    for (const key of Object.keys(s.threads)) if (keyAvatar(key) === a.id) { if (s.threads[key]) sids.add(s.threads[key]); delete s.threads[key]; delete s.threadAccess[key]; delete s.threadFp[key]; }
+    for (const key of Object.keys(s.threadConv)) if (keyAvatar(key) === a.id) delete s.threadConv[key];
     for (const r of s.records) if (r.dir === 'in' && r.avatarId === a.id && (r.state === 'answering' || r.state === 'accepted') && r.sessionId) sids.add(r.sessionId);
     for (const sid of sids) s.revoked[sid] = { at: now(), avatarId: a.id, why };
     for (const item of s.outbox.slice()) revokeOutboxItem(item);
@@ -1106,7 +1120,7 @@ function createTeammatesService({
       text: rec.text,
     };
   }
-  async function send({ fromSessionId = '', fromTitle = '', to, avatar = '', text, type = 'ask' } = {}) {
+  async function send({ fromSessionId = '', fromTitle = '', to, avatar = '', text, type = 'ask', conv = '' } = {}) {
     const body = clip(String(text || ''), TEXT_MAX + 1).trim();
     if (!body) return { ok: false, error: 'empty', message: '内容为空' };
     if (body.length > TEXT_MAX) return { ok: false, error: 'too-long', message: '超过 ' + TEXT_MAX + ' 字' };
@@ -1118,6 +1132,7 @@ function createTeammatesService({
     const m = r.mate;
     const mid = mc.newMid();
     const rec = { mid, dir: 'out', type: type === 'tell' ? 'tell' : 'ask', mateId: m.id, mateName: displayName(m), avatarId: '', avatarName: '', text: body, fromSessionId: String(fromSessionId || ''), fromTitle: clip(oneLine(fromTitle, 60), 60), at: now(), state: 'queued', reason: '' };
+    if (THREAD_RE.test(String(conv || ''))) rec.conv = String(conv);
     const s = load();
     const finish = (st, reason) => { rec.state = st; rec.reason = reason; rec.reportedState = st; rec.doneAt = now(); s.records.push(rec); changed(); return receiptOf(rec, m); };
     if (m.legacy) {
@@ -1132,7 +1147,7 @@ function createTeammatesService({
     }
     if (m.unsupported) return finish('old', '对方版本过旧，不支持');
     s.records.push(rec);
-    enqueue(m, { type: rec.type === 'ask' ? 'mate-ask' : 'mate-tell', mid, text: body, avatarId: rec.avatarId, fromTitle: rec.fromTitle, fromSession: rec.fromSessionId.slice(0, 8) }, { recordMid: mid });
+    enqueue(m, { type: rec.type === 'ask' ? 'mate-ask' : 'mate-tell', mid, text: body, avatarId: rec.avatarId, fromTitle: rec.fromTitle, fromSession: rec.fromSessionId.slice(0, 8), ...(rec.conv ? { thread: rec.conv } : {}) }, { recordMid: mid });
     changed();
     // 等第一次投递（最多 6 秒），回执给真实状态；没送到就是「已排队」。
     const until = now() + 6500;
@@ -1166,7 +1181,7 @@ function createTeammatesService({
     if (!m && !legacy) throw new Error('没有这位队友');
     const matesBefore = s.mates.slice();
     const removedBefore = { ...s.removed };
-    const bindings = JSON.stringify({ threads: s.threads, threadAccess: s.threadAccess, threadFp: s.threadFp, revoked: s.revoked });
+    const bindings = JSON.stringify({ threads: s.threads, threadAccess: s.threadAccess, threadFp: s.threadFp, threadConv: s.threadConv, revoked: s.revoked });
     const outboxBefore = s.outbox.slice();
     const recBefore = s.records.map(r => [r, { state: r.state, reason: r.reason, updatedAt: r.updatedAt, doneAt: r.doneAt }]);
     s.mates = s.mates.filter(x => x.id !== id);
@@ -1175,7 +1190,9 @@ function createTeammatesService({
     s.outbox = s.outbox.filter(x => x.to !== id);
     const sids = new Set();
     const why = '你已移除此队友，来访会话已停止';
-    for (const key of Object.keys(s.threads)) if (key.startsWith(id + ':')) { if (s.threads[key]) sids.add(s.threads[key]); delete s.threads[key]; delete s.threadAccess[key]; delete s.threadFp[key]; }
+    for (const key of Object.keys(s.threads)) if (keyMate(key) === id) { if (s.threads[key]) sids.add(s.threads[key]); delete s.threads[key]; delete s.threadAccess[key]; delete s.threadFp[key]; }
+    for (const key of Object.keys(s.threadConv)) if (keyMate(key) === id) delete s.threadConv[key];
+    for (const k of Object.keys(s.convRead)) if (k.startsWith(id + '|')) delete s.convRead[k];
     for (const r of s.records) {
       if (r.mateId !== id) continue;
       if (r.dir === 'in' && (r.state === 'answering' || r.state === 'accepted') && r.sessionId) sids.add(r.sessionId);
@@ -1207,11 +1224,11 @@ function createTeammatesService({
     const boundKeys = Object.keys(s.threads).filter(k => s.threads[k] === sid);
     const inRecs = s.records.filter(r => r.dir === 'in' && r.sessionId === sid);
     if (!boundKeys.length && !inRecs.length) throw new Error('没有找到对应的来访会话');
-    const bindings = JSON.stringify({ threads: s.threads, threadAccess: s.threadAccess, threadFp: s.threadFp, revoked: s.revoked });
+    const bindings = JSON.stringify({ threads: s.threads, threadAccess: s.threadAccess, threadFp: s.threadFp, threadConv: s.threadConv, revoked: s.revoked });
     const outboxBefore = s.outbox.slice();
     const recBefore = s.records.map(r => [r, { state: r.state, reason: r.reason, replyText: r.replyText, doneAt: r.doneAt }]);
     const why = '对方手动停止了这次来访作答';
-    for (const key of boundKeys) { delete s.threads[key]; delete s.threadAccess[key]; delete s.threadFp[key]; }
+    for (const key of boundKeys) { delete s.threads[key]; delete s.threadAccess[key]; delete s.threadFp[key]; delete s.threadConv[key]; }
     s.revoked[sid] = { at: now(), why };
     for (const item of s.outbox.slice()) revokeOutboxItem(item);
     const notifyList = [];
@@ -1249,11 +1266,12 @@ function createTeammatesService({
     if (busy) throw new Error('该分身正在作答，请先点「停止」再重置话题');
     let cleared = 0;
     for (const key of Object.keys(s.threads)) {
-      const match = aid ? key === `${id}:${aid}` : key.startsWith(`${id}:`);
+      const match = keyMate(key) === id && (!aid || keyAvatar(key) === aid);
       if (!match) continue;
       delete s.threads[key]; delete s.threadAccess[key]; delete s.threadFp[key];
       cleared += 1;
     }
+    for (const key of Object.keys(s.threadConv)) if (keyMate(key) === id && (!aid || keyAvatar(key) === aid)) delete s.threadConv[key];
     changed();
     return { ok: true, cleared };
   }
@@ -1281,13 +1299,16 @@ function createTeammatesService({
     if (!m) throw new Error('这位队友已不在列表里');
     if (m.unsupported) throw new Error('对方版本过旧，不支持');
     if (m.rejectedMe) throw new Error('对方已不再把你当队友');
-    const r = await send({ fromSessionId: rec.fromSessionId || '', fromTitle: rec.fromTitle || '团队页', to: m.id, avatar: rec.avatarId || '', text: rec.text, type: rec.type });
+    const r = await send({ fromSessionId: rec.fromSessionId || '', fromTitle: rec.fromTitle || '团队页', to: m.id, avatar: rec.avatarId || '', text: rec.text, type: rec.type, conv: rec.conv || '' });
     return r && r.ok === false ? { ...r, error: r.message || r.error || '重试失败' } : r;
   }
   // 在「团队」页直接向队友提问（不另开主页会话，回复直接在团队页展开查看）。
-  async function directAsk({ mateId, avatarId = '', text, type = 'ask' } = {}) {
-    const r = await send({ fromSessionId: '', fromTitle: '团队页', to: mateId, avatar: avatarId, text, type });
-    return r && r.ok === false ? { ...r, error: r.message || r.error || '发送失败' } : r;
+  // conv：对话编号。不带就新开一个对话（对方在新的来访会话里作答）；带上已有编号就是在该对话里追问（对方接着同一个会话）。
+  async function directAsk({ mateId, avatarId = '', text, type = 'ask', conv = '' } = {}) {
+    // conv = 'none'：接着升级前的老对话追问（老对话没有编号，对方按「队友:分身」复用同一个会话）。
+    const id = conv === 'none' ? '' : THREAD_RE.test(String(conv || '')) ? String(conv) : require('node:crypto').randomBytes(8).toString('hex');
+    const r = await send({ fromSessionId: '', fromTitle: '团队页', to: mateId, avatar: avatarId, text, type, conv: id });
+    return r && r.ok === false ? { ...r, conv: id, error: r.message || r.error || '发送失败' } : { ...r, conv: id };
   }
   async function openFirewall() {
     const b = bridge();
@@ -1330,9 +1351,17 @@ function createTeammatesService({
     changed();
     return { ok: true, reception: { ...r } };
   }
-  function markRead({ mateId } = {}) {
-    load().lastRead[String(mateId || '')] = now();
-    load().notices = load().notices.filter(n => n.mateId !== mateId);
+  // 带 conv：只把这一个对话记为已读（团队页点开对话时）；不带：整位队友已读并收起提示条（旧行为）。
+  function markRead({ mateId, conv = '' } = {}) {
+    const s = load(), mid = String(mateId || '');
+    if (conv) {
+      s.convRead[`${mid}|${String(conv)}`] = now();
+    } else {
+      s.lastRead[mid] = now();
+      s.notices = s.notices.filter(n => n.mateId !== mateId);
+      for (const k of Object.keys(s.convRead)) if (k.startsWith(mid + '|')) delete s.convRead[k];
+    }
+    pruneConvRead(s);
     changed();
     return { ok: true };
   }
@@ -1351,8 +1380,7 @@ function createTeammatesService({
     return [...out.values()];
   }
   function unreadOf(mateId) {
-    const since = Number(load().lastRead[mateId] || 0);
-    return load().records.filter(r => r.mateId === mateId && ((r.dir === 'in' && r.at > since) || (r.dir === 'out' && r.state === 'replied' && (r.repliedAt || 0) > since))).length;
+    return convsOf(mateId).filter(c => c.unread).length;
   }
   function todayWith(mateId) {
     const start = new Date(now()); start.setHours(0, 0, 0, 0);
@@ -1360,11 +1388,11 @@ function createTeammatesService({
   }
   function mateView(m) {
     const s = load();
-    const boundAvatarIds = Object.keys(s.threads).filter(k => k.startsWith(m.id + ':')).map(k => k.slice(m.id.length + 1));
+    const boundAvatarIds = [...new Set(Object.keys(s.threads).filter(k => keyMate(k) === m.id).map(keyAvatar))];
     return { id: m.id, nick: m.nick || '', alias: m.alias || '', name: displayName(m), online: online(m), ver: m.ver || '', via: m.via || '',
       supported: !m.unsupported, rejectedMe: !!m.rejectedMe, addedAt: m.addedAt || 0, avatars: (m.avatars || []).slice(), unread: unreadOf(m.id),
       today: todayWith(m.id), limit: limitFor(m.id), perMateLimit: s.reception.perMate[m.id] ?? null, lastOkAt: onlineAt.get(m.id) || 0,
-      hasThread: boundAvatarIds.length > 0, boundAvatarIds };
+      hasThread: boundAvatarIds.length > 0, boundAvatarIds, multiThread: (m.caps || []).includes('thread1') };
   }
   function threadsOf(mateId) {
     const s = load();
@@ -1394,6 +1422,62 @@ function createTeammatesService({
     }
     return [...rows.values()].sort((a, b) => b.at - a.at);
   }
+  // ---------- 对话（团队页 2026-12-08：按「会话」展示往来） ----------
+  // 一个对话 = 对方电脑上的一个来访会话：
+  //   out：团队页直接发问，按对话编号归组；编号出现之前的老记录按分身归组（那时对方本来就按分身复用同一个会话）。
+  //   at ：在主页会话里 @ 队友，按发问会话归组（回复已送回那个会话）。
+  //   in ：队友来问我，按我这边的来访会话归组；没起成会话的单列一行。
+  function convIdOf(r) {
+    if (r.dir === 'in') return r.inConv ? 'in-' + r.inConv : r.sessionId ? 'in-s-' + r.sessionId : 'in-err-' + r.mid;
+    if (r.fromSessionId) return 'at-' + r.fromSessionId;
+    return r.conv ? 'c-' + r.conv : 'old';
+  }
+  // 已读标记只留还存在的对话（记录淘汰、队友移除后自动清掉）。
+  function pruneConvRead(s) {
+    const live = new Set(s.records.filter(r => s.mates.some(m => m.id === r.mateId)).map(r => `${r.mateId}|${convIdOf(r)}`));
+    for (const k of Object.keys(s.convRead)) if (!live.has(k)) delete s.convRead[k];
+  }
+  const BUSY = new Set(['queued', 'delivered', 'answering', 'reply-pending', 'accepted']);
+  // 还在等结果：告知（无需回复）送达就算结束。
+  const busyRec = r => BUSY.has(r.state) && !(r.dir === 'out' && r.type === 'tell' && r.state !== 'queued');
+  const djb = (h, str) => { for (let i = 0; i < str.length; i++) h = ((h << 5) - h + str.charCodeAt(i)) | 0; return h; };
+  function convsOf(mateId) {
+    const s = load();
+    const since = Number(s.lastRead[mateId] || 0);
+    const map = new Map();
+    for (const r of s.records) {
+      if (r.mateId !== mateId) continue;
+      const id = convIdOf(r);
+      let c = map.get(id);
+      if (!c) {
+        const dir = r.dir === 'in' ? 'in' : r.fromSessionId ? 'at' : 'out';
+        c = { id, dir, conv: r.conv || '', avatarId: '', avatarName: '', title: oneLine(r.text, 40), firstAt: r.at, at: r.at, count: 0, unread: 0,
+          sessionId: dir === 'at' ? r.fromSessionId : '', fromTitle: r.fromTitle || '', state: '', reason: '', busy: false, latestMid: '', rev: 0 };
+        if (dir === 'at') c.title = sessionTitle(r.fromSessionId) || r.fromTitle || c.title;
+        map.set(id, c);
+      }
+      c.count += 1;
+      if (r.avatarId) { c.avatarId = r.avatarId; c.avatarName = r.avatarName || c.avatarName; }
+      if (r.dir === 'in' && r.sessionId) c.sessionId = r.sessionId;
+      if (busyRec(r)) c.busy = true;
+      // 变化戳：任何一轮的状态、原因、回复变了都会变，界面据此决定要不要重拉逐轮内容。
+      c.rev = djb(c.rev, `${r.mid}|${r.state}|${r.reason || ''}|${r.replyText ? r.replyText.length : 0}|${r.updatedAt || 0}|${r.sessionId || ''}`);
+      const t = Math.max(r.at || 0, r.repliedAt || 0, r.doneAt || 0);
+      if (t >= c.at) c.at = t;
+      if (r.at >= (c._latestAt || 0)) { c._latestAt = r.at; c.latestMid = r.mid; c.state = r.state; c.reason = r.reason || ''; }
+      const read = Math.max(since, Number(s.convRead[`${mateId}|${id}`] || 0));
+      if ((r.dir === 'in' && r.at > read) || (r.dir === 'out' && r.replyText && (r.repliedAt || 0) > read)) c.unread += 1;
+    }
+    return [...map.values()].map(c => { delete c._latestAt; return c; }).sort((a, b) => b.at - a.at);
+  }
+  // 一个对话的逐轮内容（问、答、状态、用时）；最多给最近 60 轮。
+  function convTurns({ mateId, conv } = {}) {
+    const mid = String(mateId || ''), id = String(conv || '');
+    const list = load().records.filter(r => r.mateId === mid && convIdOf(r) === id).sort((a, b) => a.at - b.at).slice(-60);
+    return { ok: true, turns: list.map(r => ({ mid: r.mid, dir: r.dir, type: r.type, q: r.text || '', at: r.at, a: r.replyText || '', aAt: r.repliedAt || r.doneAt || 0,
+      took: r.replyText ? Math.max(0, (r.dir === 'in' ? (r.doneAt || 0) - (r.startedAt || r.at) : (r.repliedAt || 0) - r.at)) : 0,
+      state: r.state, reason: r.reason || '', avatarId: r.avatarId || '', avatarName: r.avatarName || '', sessionId: r.dir === 'in' ? r.sessionId || '' : '' })) };
+  }
   function snapshot() {
     const s = load(), id = me();
     ensureDefaultAvatar();
@@ -1411,6 +1495,7 @@ function createTeammatesService({
       invites: s.invites.filter(v => !v.used && v.exp > now()).map(v => ({ inviteId: v.inviteId, exp: v.exp, at: v.at })),
       reception: { ...s.reception, perMate: { ...s.reception.perMate } },
       threads: Object.fromEntries([id.id, ...s.mates.map(m => m.id), ...legacyRows().map(l => l.id)].map(mid => [mid, mid === id.id ? [] : threadsOf(mid)])),
+      convs: Object.fromEntries(s.mates.map(m => [m.id, convsOf(m.id)])),
       notices: s.notices.slice(),
       rejects: recentRejects(20),
       unread: mates.reduce((n, m) => n + m.unread, 0),
@@ -1497,6 +1582,7 @@ function createTeammatesService({
     'cancel-ask': req => cancelAsk(req),
     'retry-ask': req => retryAsk(req),
     'direct-ask': req => directAsk(req),
+    'conv-turns': req => convTurns(req),
     'open-firewall': () => openFirewall(),
     'set-ip': req => setIp(req),
     'poll-now': async () => { await Promise.all([helloAll(), tick()]); return snapshot(); },

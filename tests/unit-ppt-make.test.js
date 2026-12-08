@@ -264,7 +264,8 @@ test('粘贴页面说明直接生成（不经助理）；结构不对时说人�
   assert.equal(f.asks.length, 0, '不给助理会话发提问');
   assert.equal((await handlers['ppt-make-render']({ spec: page({ type: 'gap' }) })).job.skeleton, '粘贴的页面说明');
   const before = f.make.jobs.size;
-  assert.throws(() => f.make.renderSpec({ spec: page({ type: 'bars', series: [{ label: '甲' }, null] }) }), /页面说明的结构不对.*对照骨架示意内容/);
+  // 生成器已能容忍单项缺失（如图表某一项为空）；版面骨架本身不对（col 不是数组）仍应说人话拒绝。
+  assert.throws(() => f.make.renderSpec({ spec: { title: '测试页：一行写完的结论', col: '不是数组' } }), /页面说明的结构不对.*对照骨架示意内容/);
   assert.throws(() => f.make.renderSpec({ spec: '文字' }), /JSON 对象/);
   assert.equal(f.make.jobs.size, before, '没生成出来的不留任务');
   const guide = (await handlers['ppt-make-guide']({ skeletonId: sk.id })).text;

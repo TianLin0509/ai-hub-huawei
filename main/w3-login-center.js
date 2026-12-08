@@ -508,6 +508,7 @@ function createW3LoginCenter({
     return xgate;
   }
   function errorReason(e) {
+    if (e?.code === 'W3_EDGE_ELEVATED') return 'edge-elevated';
     if (e?.code === 'W3_PIPE_UNSUPPORTED') return 'pipe-unsupported';
     if (e?.code === 'W3_PIPE_RETRY') return 'pipe-retry';
     if (e?.code === 'W3_CLOSE_INCOMPLETE') return 'close-incomplete';

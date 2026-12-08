@@ -39,10 +39,11 @@
     "sources": []
   },
   "releaseNotes": [
-    "【会话】重启会话时保留原来的 API 源；源不可用时保留原会话并说明原因",
-    "【终端与会话】问题修复与稳定性优化"
+    "【浏览器】浏览器被设为以管理员身份运行时，Hub 也能正常打开",
+    "【功能与体验】新增功能与体验优化",
+    "【功能与体验】问题修复与稳定性优化"
   ],
-  "version": "5.6.272",
+  "version": "5.6.273",
   "upstreamVersion": "1.6.738",
   "upstreamCommit": "1762c396eee7fbfddee828a786db8ed2fba76004",
   "upstreamDirty": false

@@ -167,10 +167,10 @@ class PptMap {
   }
 
   // ---- 增量分类（mode='deck'：5 秒规则出全库全貌 + 仅对未归类文稿按文件级轻量 AI 补判；mode='page'：兼容原逐页分类）
-  start({ force = false, mode = 'page', restart = false } = {}) {
+  start({ force = false, mode = 'page', restart = false, aiAll = false } = {}) {
     if (this.running) {
       if (restart && this.abort) {
-        this.pendingRestart = { force: !!force, mode: mode === 'deck' ? 'deck' : 'page' };
+        this.pendingRestart = { force: !!force, mode: mode === 'deck' ? 'deck' : 'page', aiAll: !!aiAll };
         this.abort.abort();
         this.job = { ...this.job, state: 'canceling', phase: '正在按新分类预设重新启动…' };
         this.changed();
@@ -193,10 +193,10 @@ class PptMap {
     if (!this.lib.sources().length) throw new Error('还没有 PPT 文字索引：先在这里点「先建索引」，建好后库地图会自动更新');
     if (this.map.canceledAt) { delete this.map.canceledAt; this.save(); }
     this.abort = new AbortController();
-    this.job = { state: 'running', mode: runMode, phase: '读取素材目录', startedAt: this.now(), filesTotal: 0, filesTodo: 0, filesDone: 0, pagesDone: 0, modelCalls: 0, modelPages: 0, modelFailedBatches: 0, modelError: '', unclassifiedTotal: 0, unclassifiedDone: 0, ruleOnly: false, reason: '', errors: [] };
+    this.job = { state: 'running', mode: runMode, aiAll: !!aiAll, phase: '读取素材目录', startedAt: this.now(), filesTotal: 0, filesTodo: 0, filesDone: 0, pagesDone: 0, modelCalls: 0, modelPages: 0, modelFailedBatches: 0, modelError: '', unclassifiedTotal: 0, unclassifiedDone: 0, ruleOnly: false, reason: '', errors: [] };
     this.changed();
     const runner = runMode === 'deck'
-      ? this.runDeckFast({ force, signal: this.abort.signal })
+      ? this.runDeckFast({ force, aiAll: !!aiAll, signal: this.abort.signal })
       : this.run({ force, signal: this.abort.signal });
     this.running = runner
       .then(() => { this.job = { ...this.job, state: this.abort.signal.aborted ? 'canceled' : 'done', phase: '', finishedAt: this.now(), elapsedMs: this.now() - this.job.startedAt }; })
@@ -342,8 +342,8 @@ class PptMap {
     this.save();
   }
 
-  // ---- v3.1 快整理模式：5 秒本地规则全库出全貌 + 仅对未归类文稿按文稿粒度打包 1–2 次 AI 补判
-  async runDeckFast({ force, signal }) {
+  // ---- v3.1 快整理模式：5 秒本地规则全库出全貌 + 仅对未归类文稿按文稿粒度打包 1–2 次 AI 补判（aiAll=true 时可按新主题对全库未锁定文稿 AI 重判）
+  async runDeckFast({ force, aiAll = false, signal }) {
     const { items, errors } = await this.catalog(signal);
     if (signal.aborted) return;
     if (!items.length && errors.length) throw new Error('读不到素材目录：' + errors.join('；'));
@@ -396,14 +396,15 @@ class PptMap {
       if (!group.length) continue;
       const all = group.flatMap(g => g.pages);
       const ruled = await M.buildMap({ pages: all, taxonomy, store: new M.LabelStore(null), runModel: null, ruleOnly: true, signal });
-      // 叠上已缓存的文稿级 AI 主题（如有）
-      for (const d of ruled.decks) {
-        if (d.primaryTopic) continue;
-        const it = group.find(g => g.item.path === d.path)?.item;
-        const cached = it ? this.store.getDeckTopic(compiled.version, M.fileKey(it), d.name) : null;
-        if (cached?.topic && compiled.topicLabels.has(cached.topic)) {
-          d.primaryTopic = cached.topic;
-          if (!d.topics.includes(cached.topic)) d.topics.push(cached.topic);
+      // 叠上已缓存的文稿级 AI 主题（如有；aiAll 重判时留到阶段 2 由 AI 统一刷新）
+      if (!aiAll) {
+        for (const d of ruled.decks) {
+          const it = group.find(g => g.item.path === d.path)?.item;
+          const cached = it ? this.store.getDeckTopic(compiled.version, M.fileKey(it), d.name) : null;
+          if (cached?.topic && compiled.topicLabels.has(cached.topic) && (!d.primaryTopic || cached.aiAll)) {
+            d.primaryTopic = cached.topic;
+            if (!d.topics.includes(cached.topic)) d.topics.push(cached.topic);
+          }
         }
       }
       this.merge(group, ruled, { preview: false });
@@ -427,23 +428,25 @@ class PptMap {
     }
     if (signal.aborted) return;
 
-    // 阶段 2：仅挑出规则仍归为「未归类」且用户没手动挪过的文稿，按 20 份/批打包送 AI（通常 1–2 次调用，30–60 秒）
+    // 阶段 2：默认仅挑出规则仍归为「未归类」且用户没手动挪过的文稿；aiAll=true 时把全部未手动锁定的文稿交 AI 按新主题重判
     const itemByPath = new Map(items.map(it => [it.path, it]));
     const unclassified = [];
     for (const f of Object.values(this.map.files || {})) {
-      if (f.primaryTopic && compiled.topicLabels.has(f.primaryTopic)) continue;
+      if (!aiAll && f.primaryTopic && compiled.topicLabels.has(f.primaryTopic)) continue;
       const movedTopic = this.edits.moves?.[f.path]?.topic;
       if (movedTopic !== undefined && (movedTopic === '' || compiled.topicLabels.has(movedTopic))) continue;
       const it = itemByPath.get(f.path);
       if (!it || (!completedItems.has(f.path) && !unchangedPaths.has(f.path))) continue;
-      const cached = this.store.getDeckTopic(compiled.version, M.fileKey(it), f.name);
-      if (cached && (cached.exhausted || cached.quote !== undefined || (cached.topic && compiled.topicLabels.has(cached.topic)))) {
-        if (cached.topic && compiled.topicLabels.has(cached.topic)) {
-          f.primaryTopic = cached.topic;
-          if (!(f.topics || []).includes(cached.topic)) f.topics = [...(f.topics || []), cached.topic];
+      if (!aiAll) {
+        const cached = this.store.getDeckTopic(compiled.version, M.fileKey(it), f.name);
+        if (cached && (cached.exhausted || cached.quote !== undefined || (cached.topic && compiled.topicLabels.has(cached.topic)))) {
+          if (cached.topic && compiled.topicLabels.has(cached.topic)) {
+            f.primaryTopic = cached.topic;
+            if (!(f.topics || []).includes(cached.topic)) f.topics = [...(f.topics || []), cached.topic];
+          }
+          delete f.preview;
+          continue;
         }
-        delete f.preview;
-        continue;
       }
       f.preview = true;
       const titles = [...new Set((f.pages || []).map(p => String(p.title || '').trim()).filter(t => t.length >= 2))];
@@ -466,7 +469,8 @@ class PptMap {
 
     if (unclassified.length) {
       this.job.unclassifiedTotal = unclassified.length;
-      this.job.phase = `检查 AI 通道，准备补判 ${unclassified.length} 份未归类文稿`;
+      const aiVerb = aiAll ? '按新主题重判' : '补判未归类';
+      this.job.phase = `检查 AI 通道，准备${aiVerb} ${unclassified.length} 份文稿`;
       this.changed();
       let probe;
       try { probe = await this.channel().probe({ signal }); } catch (error) { probe = { available: false, reason: 'CodeAgent 检查失败：' + cleanReason(error.message) }; }
@@ -480,7 +484,7 @@ class PptMap {
       if (!ruleOnly) {
         for (let i = 0; i < unclassified.length && !signal.aborted; i += DECK_BATCH_SIZE) {
           while (meetingLive() && !signal.aborted) {
-            this.job.phase = `会议进行中，库地图先让路（等待会后用 AI 补判 ${unclassified.length - i} 份未归类文稿）`;
+            this.job.phase = `会议进行中，库地图先让路（等待会后用 AI ${aiVerb} ${unclassified.length - i} 份文稿）`;
             this.changed();
             await new Promise(r => setTimeout(r, this.deps.yieldPollMs || YIELD_POLL_MS));
           }
@@ -488,11 +492,11 @@ class PptMap {
           const batch = unclassified.slice(i, i + DECK_BATCH_SIZE);
           const batchNo = Math.floor(i / DECK_BATCH_SIZE) + 1;
           const totalBatches = Math.ceil(unclassified.length / DECK_BATCH_SIZE);
-          this.job.phase = `AI 补判未归类文稿（第 ${batchNo}/${totalBatches} 批，共 ${unclassified.length} 份）`;
+          this.job.phase = `AI ${aiVerb}文稿（第 ${batchNo}/${totalBatches} 批，共 ${unclassified.length} 份）`;
           this.changed();
           let reply = '', attempts = 0;
           try {
-            reply = await this.channel().run(M.buildDeckTopicPrompt(batch, compiled), { batch, signal, onAttempt: () => { attempts++; } });
+            reply = await this.channel().run(M.buildDeckTopicPrompt(batch, compiled, { aiAll }), { batch, signal, onAttempt: () => { attempts++; } });
             this.job.modelCalls += attempts || 1;
             this.job.modelPages += batch.length;
           } catch (error) {
@@ -516,13 +520,15 @@ class PptMap {
             if (!d) continue;
             if (v.by === 'model') {
               accepted += 1;
-              this.store.setDeckTopic(compiled.version, M.fileKey(d.item), d.name, { topic: v.topic, quote: v.quote || '', at: this.now() });
+              this.store.setDeckTopic(compiled.version, M.fileKey(d.item), d.name, { topic: v.topic, quote: v.quote || '', ...(aiAll ? { aiAll: true } : {}), at: this.now() });
               if (this.map.files[d.path]) {
                 delete this.map.files[d.path].preview;
                 if (v.topic) {
                   this.map.files[d.path].primaryTopic = v.topic;
                   const tsList = this.map.files[d.path].topics || [];
                   if (!tsList.includes(v.topic)) this.map.files[d.path].topics = [...tsList, v.topic];
+                } else if (aiAll) {
+                  this.map.files[d.path].primaryTopic = '';
                 }
               }
             } else {

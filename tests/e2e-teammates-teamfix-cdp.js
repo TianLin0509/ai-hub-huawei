@@ -84,7 +84,7 @@ async function shot(side, file) {
 }
 async function openTeamPage(side) {
   await wait(async () => {
-    const open = await side.cdp.eval(`(() => { const p = document.getElementById('teammates-page'); return !!p && !p.hidden && !!document.querySelector('#teammates-page .tmx-card'); })()`);
+    const open = await side.cdp.eval(`(() => { const p = document.getElementById('teammates-page'); return !!p && !p.hidden && !!document.querySelector('#teammates-page .tmx-avcard'); })()`);
     if (open) return true;
     await click(side, '#btn-teammates', '团队入口'); await sleep(1200); return false;
   }, 'team page ' + side.name);
@@ -145,7 +145,7 @@ async function run() {
     ok('乙的全开来访会话正在作答（假 CLI 进程 ' + holdPid + ' 挂着不答完）', !!holdPid && pidAlive(holdPid));
     await openTeamPage(B);
     const selfB = (await B.invoke('teammates:snapshot')).me.id;
-    await click(B, `.tmx-person[data-person="${selfB}"]`, '我的分身');
+    await click(B, `[data-act="me"][data-person="${selfB}"]`, '我的分身');
     await click(B, `[data-act="av-edit"][data-id="${av.id}"]`, '编辑分身');
     await wait(() => B.cdp.eval(`!!document.querySelector('[data-slot="av-access"]')`), 'avatar modal');
     await B.cdp.eval(`(() => { const s = document.querySelector('[data-slot="av-access"]'); s.value = 'readonly'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);

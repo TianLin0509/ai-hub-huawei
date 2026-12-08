@@ -82,6 +82,7 @@
  "登录资料正被占用，稍后会再试": "Sign-in profile is in use, will retry later",
  "登录资料损坏，已重置，需要重新登录一次": "Sign-in profile was damaged and has been reset; please sign in once more",
  "Edge 没能启动，稍后会再试": "Edge failed to start, will retry later",
+ "Edge 被设成了「以管理员身份运行」，HUB-H 打不开它：Edge 图标右键 → 属性 → 兼容性，取消「以管理员身份运行此程序」后点重试": "Edge is set to \"Run as administrator\", so HUB-H cannot open it: right-click the Edge icon → Properties → Compatibility, clear \"Run this program as an administrator\", then retry",
  "已退出 w3 登录，自动登录已暂停": "Signed out of w3, auto sign-in paused",
  "w3 已失效": "w3 expired",
  "w3 已登录，门户、会议室、考勤、内源都能用了": "Signed in to w3; the portal, meeting rooms, attendance and source hub are ready",

@@ -1628,3 +1628,150 @@ test('26) QA 热修回归：P0/P1 防复发（路径穿越/XML净化/重复rId1/
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('27) 库地图分类精度与新增主题全量 AI 重判：收紧泛词「数据」+ 文件名权重优先 + aiAll 全库重判且保护手动移动', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ppt-map-reclass-'));
+  try {
+    const M = require('../core/company-assistant/ppt-map');
+    const { PptMap } = require('../core/company-assistant/ppt-map-job');
+
+    // 1) 默认「AI 模型与数据」规则不再把仅出现「测试数据 / 外场数据对比」的普通汇报误吸进去
+    const defaultCompiled = M.compile(M.DEFAULT_TAXONOMY);
+    const plainPages = [
+      { page: 1, text: '20261208-L2S汇报PPT\n季度进展' },
+      { page: 2, text: '测试数据汇总与外场数据对比\n本页统计测试数据、性能数据评估及对比结果' },
+      { page: 3, text: '外场数据结论\n测试数据达标，后续按计划推进' },
+    ].map(p => M.classifyByRules(p, defaultCompiled));
+    const plainDataDeck = M.classifyDeck('20261208-L2S汇报PPT.pptx', plainPages, defaultCompiled);
+    assert.equal(plainDataDeck.primaryTopic, '', '普通测试数据汇报不应被默认 AI 模型与数据规则误吞');
+
+    // 2) 文件名权重（+8）优先于正文偶发词：新增主题 L2G（含关键词 L2S）时，L2S汇报PPT 即使正文多次提 AI 也应归入 L2G
+    const taxWithAlias = M.compile({
+      topics: [
+        ...M.DEFAULT_TAXONOMY.topics,
+        { label: 'L2G', patterns: ['L2G|L2S'] },
+      ],
+    });
+    const aliasPages = [
+      { page: 1, text: 'L2S 汇报\n专题进展' },
+      { page: 2, text: 'AI 辅助分析背景\nAI 概览与模型对比分析说明' },
+      { page: 3, text: 'AI 指标对比\nAI 指标评测结果汇总与结论' },
+      { page: 4, text: 'AI 推理时延\nAI 推理耗时测试结果对比说明' },
+    ].map(p => M.classifyByRules(p, taxWithAlias));
+    const aliasDeck = M.classifyDeck('20261208-L2S汇报PPT.pptx', aliasPages, taxWithAlias);
+    assert.equal(aliasDeck.primaryTopic, 'L2G', '文件名明确命中新主题时应优先归入该主题');
+
+    // 3) buildDeckTopicPrompt 携带主题关键词，并支持 aiAll 重判指令
+    const promptText = M.buildDeckTopicPrompt(
+      [{ id: 'd:1', name: '20261208-L2S汇报PPT.pptx', pageCount: 3, titles: ['L2S 架构进展'] }],
+      taxWithAlias,
+      { aiAll: true },
+    );
+    assert.match(promptText, /L2G（关键词：L2S）/, 'AI 提示词应附带每个主题的关键词辅助识别缩写');
+    assert.match(promptText, /按下面最新主题列表，给每一份 PPT 文稿重新选 1 个最贴切的「主题」/, 'aiAll 模式提示词应明确要求按最新主题全量重判');
+
+    // 4) 端到端模拟：用户新增 L2G（没填 L2S 关键词），原本规则判进「AI 模型与数据」的 L2S汇报PPT 经 aiAll 全量重判后迁移到 L2G；
+    //    同时用户手动移动过的文稿受保护不被覆盖；后续普通增量更新不回滚 AI 重判结果
+    const dbFile = path.join(dir, 'index.db');
+    fs.writeFileSync(dbFile, 'v1');
+    const deckL2s = path.join(dir, '20261208-L2S汇报PPT.pptx');
+    const deckManual = path.join(dir, '20261208-模型训练说明.pptx');
+    const pagesByPath = {
+      [deckL2s]: [
+        { id: 's1:1:1', ref: { path: deckL2s, page: 1, name: path.basename(deckL2s) }, text: 'L2S 汇报PPT\n季度进展与方案' },
+        { id: 's1:1:2', ref: { path: deckL2s, page: 2, name: path.basename(deckL2s) }, text: 'L2S AI 大模型特征与训练数据\n使用 AI 大模型与数据集完成预测分析' },
+        { id: 's1:1:3', ref: { path: deckL2s, page: 3, name: path.basename(deckL2s) }, text: 'AI 模型推理与样本训练对比\n大模型样本标注与训练数据评估结果' },
+      ],
+      [deckManual]: [
+        { id: 's1:2:1', ref: { path: deckManual, page: 1, name: path.basename(deckManual) }, text: '模型训练说明\n综述' },
+        { id: 's1:2:2', ref: { path: deckManual, page: 2, name: path.basename(deckManual) }, text: 'AI 大模型训练数据管线\n数据标注与训练样本构建流程' },
+        { id: 's1:2:3', ref: { path: deckManual, page: 3, name: path.basename(deckManual) }, text: 'AI 模型评估指标\n大模型数据集推理效果对比分析' },
+      ],
+    };
+    const aiPrompts = [];
+    const fakeChannel = {
+      probe: async () => ({ available: true, model: 'stub-ai', reason: '' }),
+      run: async (prompt, { batch }) => {
+        aiPrompts.push({ prompt, names: batch.map(b => b.name) });
+        const rows = batch.map(d => {
+          if (/L2S/.test(d.name)) return { id: d.id, topic: 'L2G', quote: 'L2S' };
+          return { id: d.id, topic: 'AI 模型与数据', quote: '模型' };
+        });
+        return JSON.stringify(rows);
+      },
+    };
+    const mapLib = {
+      a: { dir, now: () => Date.now(), changed() {} },
+      config: () => ({}),
+      status: () => ({ roots: [dir], indexing: { state: 'idle' } }),
+      sources: () => [{ id: 's1', db: dbFile, label: '主索引' }],
+      execute: async (cmd, args) => {
+        if (cmd === 'catalog') {
+          return {
+            items: [
+              { file_id: 1, path: deckL2s, name: path.basename(deckL2s), page_count: 3, indexed_at: 1000 },
+              { file_id: 2, path: deckManual, name: path.basename(deckManual), page_count: 3, indexed_at: 1000 },
+            ],
+            has_more: false,
+          };
+        }
+        if (cmd === 'read') {
+          const allPages = Object.values(pagesByPath).flat();
+          const want = new Set(args?.ids || []);
+          return { pages: allPages.filter(p => want.has(p.id)), missing: [] };
+        }
+        return {};
+      },
+    };
+    const waitIdle = async m => {
+      for (let i = 0; i < 80 && ['running', 'canceling'].includes(m.state().job.state); i++) {
+        await new Promise(r => setTimeout(r, 20));
+      }
+    };
+
+    const map = new PptMap(mapLib, { pptMapChannel: fakeChannel });
+    map.start({ mode: 'deck' });
+    await waitIdle(map);
+    assert.equal(map.placeOf(map.map.files[deckL2s]).topic, 'AI 模型与数据', '初次按默认规则两份稿均归入 AI 模型与数据');
+    // 手动把 deckManual 挪到「节能」
+    map.move({ path: deckManual, topic: '节能' });
+
+    // 用户新增自定义分类 L2G（故意只写关键词 L2G，没写 L2S）
+    const curTopics = map.taxonomyGet().taxonomy.topics;
+    map.taxonomySave({
+      presetId: 'custom',
+      topics: [...curTopics, { label: 'L2G', keywords: ['L2G'] }],
+    });
+
+    // 普通快速更新（aiAll=false）：因规则已把 L2S 判给 AI 模型与数据，AI 不会介入，L2S 仍留在 AI 模型与数据
+    aiPrompts.length = 0;
+    map.start({ mode: 'deck', restart: true });
+    await waitIdle(map);
+    assert.equal(aiPrompts.length, 0, '普通快速模式仅补判未归类文稿，不调用 AI 改判已有规则归类的文稿');
+    assert.equal(map.placeOf(map.map.files[deckL2s]).topic, 'AI 模型与数据');
+
+    // 点击「全部交 AI 按新主题重判」（aiAll=true, force=true）：L2S 被 AI 重判到 L2G，手动挪到「节能」的稿保持不动
+    aiPrompts.length = 0;
+    map.start({ mode: 'deck', restart: true, force: true, aiAll: true });
+    await waitIdle(map);
+    assert.equal(aiPrompts.length, 1, 'aiAll 模式应把未手动锁定的文稿送交 AI 重判');
+    assert.deepEqual(aiPrompts[0].names, ['20261208-L2S汇报PPT.pptx'], '手动移动过的文稿不送交 AI 重判，保留用户归属');
+    assert.equal(map.placeOf(map.map.files[deckL2s]).topic, 'L2G', 'AI 重判后 L2S汇报PPT 应迁入 L2G');
+    assert.equal(map.placeOf(map.map.files[deckManual]).topic, '节能', '用户手动移动过的文稿必须保持在节能');
+
+    // 后续再触发一次普通增量更新（即使重读规则），已缓存的 aiAll 结果不得被旧规则回滚
+    map.store.data.files = {};
+    map.start({ mode: 'deck' });
+    await waitIdle(map);
+    assert.equal(map.placeOf(map.map.files[deckL2s]).topic, 'L2G', '后续普通更新应保留 aiAll 缓存的 AI 分类结果');
+
+    // 5) IPC 透传 aiAll 参数
+    const calls = [];
+    const ipc = createPptHandlers({ ppt: { map: { start: opts => { calls.push(opts); return { ok: true }; } } } });
+    await ipc['ppt-map-start']({ mode: 'deck', restart: true, force: true, aiAll: true });
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].aiAll, true, 'ppt-map-start IPC 必须透传 aiAll=true');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -83,12 +83,12 @@ function createPptMap({ root, ipcRenderer, notice, openPage, copyPage = null, on
       return `${j.state === 'canceling' ? '正在停下' : '正在按主题整理全貌'}${files ? ' · ' + files : ''} · 用时 ${dur(j.elapsedMs)}${eta}`;
     }
     if (j.state === 'canceled') {
-      if (j.mode === 'deck' && j.unclassifiedTotal) return `已取消：规则全貌已保存，AI 已补判 ${j.unclassifiedDone}/${j.unclassifiedTotal} 份未归类文稿，再点「更新全貌」可继续`;
+      if (j.mode === 'deck' && j.unclassifiedTotal) return `已取消：规则全貌已保存，AI 已${j.aiAll ? '重判' : '补判'} ${j.unclassifiedDone}/${j.unclassifiedTotal} 份${j.aiAll ? '' : '未归类'}文稿，再点「更新全貌」可继续`;
       return `已取消：已整理 ${j.filesDone}/${j.filesTodo} 份并保存，再点「更新全貌」可继续`;
     }
     if (j.state === 'error') return `这次没整理完：${tidy(j.error)}`;
     if (!s.built) return s.needsIndex ? '' : '还没生成全貌目录';
-    const aiNote = j.unclassifiedDone ? `，AI 补判 ${j.unclassifiedDone} 份` : '';
+    const aiNote = j.unclassifiedDone ? `，AI ${j.aiAll ? '重判' : '补判'} ${j.unclassifiedDone} 份` : '';
     const last = j.state === 'done' && (j.filesTodo || j.unclassifiedDone) ? ` · 本次用时 ${dur(j.elapsedMs)}（规则秒出${aiNote}）` : '';
     return `${when(s.updatedAt)} 已整理：${s.files} 份文稿、${s.pages} 页${last}`;
   }
@@ -168,33 +168,57 @@ function createPptMap({ root, ipcRenderer, notice, openPage, copyPage = null, on
   }
   function rows() {
     const out = []; openMap = new Map();
-    const walk = (nodes, depth) => {
+    const walk = (nodes, depth, parent = null) => {
       for (const n of nodes) {
         const open = Boolean(n.children?.length) && (expanded.has(n.id) || Boolean(n.open)) && !collapsed.has(n.id);
         openMap.set(n.id, open);
-        out.push({ n, depth, open });
-        if (open) walk(n.children, depth + 1);
+        const row = { n, depth, open, parent };
+        out.push(row);
+        if (open) walk(n.children, depth + 1, row);
       }
     };
-    walk(filtered(tree?.flatNodes || []), 0);
+    walk(filtered(tree?.flatNodes || []), 0, null);
     return out;
   }
   function treeSize() { const h = $('[data-pptg-tree]').clientHeight; return Math.max(5, Math.floor((h || 600) / ROW)); }
+  // 展开分类跨页时，第 2 页及后续页首自动置顶该所属分类行（占 1 行容量，不撑破一屏），可直接点 ▾ 或「收起」缩回，不必翻回第 1 页
+  function buildTreePages(all, size) {
+    const cap = Math.max(2, size);
+    const pageList = [];
+    let i = 0;
+    while (i < all.length) {
+      const page = [];
+      if (all[i].depth > 0 && all[i].parent) {
+        page.push({ ...all[i].parent, pinned: true });
+      }
+      while (i < all.length && page.length < cap) {
+        page.push(all[i++]);
+      }
+      pageList.push(page);
+    }
+    return pageList.length ? pageList : [[]];
+  }
+  function treePageForNode(nodeId, all = rows(), size = treeSize()) {
+    const pageList = buildTreePages(all, size);
+    const idx = pageList.findIndex(pg => pg.some(r => r.n.id === nodeId && !r.pinned));
+    return idx >= 0 ? idx : 0;
+  }
   function drawTree() {
     drawOverview(tree?.flatNodes || []);
-    const all = rows(), size = treeSize(), pages = Math.max(1, Math.ceil(all.length / size));
+    const all = rows(), size = treeSize(), pageList = buildTreePages(all, size), pages = pageList.length;
     if (treePage >= pages) treePage = pages - 1;
-    const slice = all.slice(treePage * size, treePage * size + size);
+    if (treePage < 0) treePage = 0;
+    const slice = pageList[treePage] || [];
     const pencil = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg>';
-    $('[data-pptg-tree]').innerHTML = slice.length ? slice.map(({ n, depth, open }) => {
+    $('[data-pptg-tree]').innerHTML = slice.length ? slice.map(({ n, depth, open, pinned }) => {
       const hasKids = !!n.children?.length;
       const count = n.kind === 'file' ? `${n.pages} 页` : `${n.children.length} 份`;
       const dim = n.kind === 'topic' ? 'topic' : '';
-      if (renaming === n.id) return `<div class="pptg-node renaming" style="--d:${depth}"><input class="pptg-rename" data-pptg-rename data-dim="${dim}" data-key="${esc(n.key)}" value="${esc(n.label)}" maxlength="30" aria-label="新名字（回车保存，Esc 取消）"></div>`;
-      return `<div class="pptg-node${n.id === selected ? ' on' : ''}${n.kind === 'file' ? ' file' : ''}" role="treeitem" aria-selected="${n.id === selected}"${hasKids ? ` aria-expanded="${open}"` : ''} style="--d:${depth}" data-pptg="node" data-id="${esc(n.id)}"${n.kind === 'file' ? ` draggable="true" data-path="${esc(n.path)}"` : ''}${n.kind === 'topic' ? ` data-drop="topic" data-topic="${esc(n.key)}" data-key="${esc(n.key)}"` : ''} title="${esc(n.label)}">`
+      if (!pinned && renaming === n.id) return `<div class="pptg-node renaming" style="--d:${depth}"><input class="pptg-rename" data-pptg-rename data-dim="${dim}" data-key="${esc(n.key)}" value="${esc(n.label)}" maxlength="30" aria-label="新名字（回车保存，Esc 取消）"></div>`;
+      return `<div class="pptg-node${n.id === selected ? ' on' : ''}${n.kind === 'file' ? ' file' : ''}${pinned ? ' is-pinned' : ''}" role="treeitem" aria-selected="${n.id === selected}"${hasKids ? ` aria-expanded="${open}"` : ''}${pinned ? ' data-pinned="1"' : ''} style="--d:${depth}" data-pptg="node" data-id="${esc(n.id)}"${n.kind === 'file' ? ` draggable="true" data-path="${esc(n.path)}"` : ''}${n.kind === 'topic' ? ` data-drop="topic" data-topic="${esc(n.key)}" data-key="${esc(n.key)}"` : ''} title="${esc(n.label)}${pinned ? '（跨页置顶，点此可收起）' : ''}">`
         + `<span class="pptg-caret${hasKids ? '' : ' none'}" data-pptg="toggle" data-id="${esc(n.id)}" aria-hidden="true">${hasKids ? (open ? '▾' : '▸') : ''}</span>`
         + `<span class="pptg-label">${n.kind === 'file' ? '<i class="pptg-file-ico" aria-hidden="true"></i>' : ''}<span class="pptg-name">${esc(n.label)}</span></span>`
-        + (dim ? `<button type="button" class="pptg-edit" data-pptg="rename" data-id="${esc(n.id)}" title="修改主题名称" aria-label="给「${esc(n.label)}」改名">${pencil}</button>` : '')
+        + (pinned ? `<button type="button" class="pptg-pin-collapse" data-pptg="toggle" data-id="${esc(n.id)}" title="收起「${esc(n.label)}」" aria-label="收起「${esc(n.label)}」">收起</button>` : (dim ? `<button type="button" class="pptg-edit" data-pptg="rename" data-id="${esc(n.id)}" title="修改主题名称" aria-label="给「${esc(n.label)}」改名">${pencil}</button>` : ''))
         + `<i class="pptg-count">${count}</i></div>`;
     }).join('') : `<p class="pptw-empty">${query ? '没有匹配的主题或文稿，换个词试试。' : state?.built ? '库里还没有文稿。' : '正在整理全貌…'}</p>`;
     $('[data-pptg-tree-pager]').innerHTML = pages > 1 ? `<button type="button" class="pptw-btn ghost sm" data-pptg="tree-prev"${treePage ? '' : ' disabled'} aria-label="目录上一页">‹</button><span>${treePage + 1} / ${pages}</span><button type="button" class="pptw-btn ghost sm" data-pptg="tree-next"${treePage < pages - 1 ? '' : ' disabled'} aria-label="目录下一页">›</button>` : '';
@@ -289,7 +313,7 @@ function createPptMap({ root, ipcRenderer, notice, openPage, copyPage = null, on
     box.hidden = !pop;
     if (!pop) { box.innerHTML = ''; return; }
     if (pop === 'tx-done') {
-      box.innerHTML = `<div class="pptg-pop-card"><header><b>已保存主题分类设置</b><button type="button" class="pptk-x" data-pptg="pop-close" aria-label="关闭">×</button></header><p class="pptw-hint">要现在按新分类重新整理一遍吗？你手动改过名的主题、手动归类过的文件都会保留，不会被覆盖。</p><div class="pptw-guide-actions"><button type="button" class="pptw-btn pri" data-pptg="tx-rebuild">立即按新分类更新</button><button type="button" class="pptw-btn sec" data-pptg="pop-close">稍后再说</button></div></div>`;
+      box.innerHTML = `<div class="pptg-pop-card"><header><b>已保存主题分类设置</b><button type="button" class="pptk-x" data-pptg="pop-close" aria-label="关闭">×</button></header><p class="pptw-hint">要现在按新分类重新整理一遍吗？你手动改过名的主题、手动归类过的文件都会保留，不会被覆盖。<br>· <b>按新分类快速更新</b>：几秒按关键词重算全库，仅未归类文稿交 AI；<br>· <b>全部交 AI 按新主题重判</b>：把所有未手动锁定的文稿交 AI 按新主题重新识别（适合新增了含缩写或别名未填全的分类）。</p><div class="pptw-guide-actions"><button type="button" class="pptw-btn pri" data-pptg="tx-rebuild">按新分类快速更新</button><button type="button" class="pptw-btn sec" data-pptg="tx-rebuild-ai">全部交 AI 按新主题重判</button><button type="button" class="pptw-btn ghost" data-pptg="pop-close">稍后再说</button></div></div>`;
       return;
     }
     const presets = taxonomy?.presets || [];
@@ -373,7 +397,7 @@ function createPptMap({ root, ipcRenderer, notice, openPage, copyPage = null, on
     await call('ppt-map-move', { path: file, ...patch });
     await loadTree();
     const nodeId = 'f:' + file; selected = nodeId; for (const p of parentsOf(nodeId) || []) { expanded.add(p.id); collapsed.delete(p.id); }
-    treePage = Math.max(0, Math.floor(rows().findIndex(r => r.n.id === nodeId) / treeSize())); drawTree(); await loadPages();
+    treePage = treePageForNode(nodeId); drawTree(); await loadPages();
     notice('已调整这份文稿的主题归属。');
   }
   root.addEventListener('click', e => {
@@ -397,11 +421,20 @@ function createPptMap({ root, ipcRenderer, notice, openPage, copyPage = null, on
     finally { await loadTree(); }
   }
   async function act(name, b, e) {
-    if (name === 'toggle') { e?.stopPropagation(); const id = b.dataset.id; if (openMap.get(id)) { collapsed.add(id); expanded.delete(id); } else { collapsed.delete(id); expanded.add(id); } drawTree(); return; }
+    if (name === 'toggle') {
+      e?.stopPropagation();
+      const id = b.dataset.id;
+      const wasOpen = openMap.get(id);
+      if (wasOpen) { collapsed.add(id); expanded.delete(id); treePage = treePageForNode(id); }
+      else { collapsed.delete(id); expanded.add(id); }
+      drawTree();
+      return;
+    }
     if (name === 'node') {
       if (e?.target.closest('[data-pptg="toggle"]')) return act('toggle', e.target.closest('[data-pptg="toggle"]'), e);
       selected = b.dataset.id; listPage = 0; pickedPage = '';
       if (findNode(selected)?.children?.length) { expanded.add(selected); collapsed.delete(selected); }
+      if (b.classList.contains('pptg-ov-pill')) treePage = treePageForNode(selected);
       drawTree(); return loadPages();
     }
     if (name === 'rename') { e?.stopPropagation(); renaming = b.dataset.id; drawTree(); return; }
@@ -536,6 +569,7 @@ function createPptMap({ root, ipcRenderer, notice, openPage, copyPage = null, on
       return;
     }
     if (name === 'tx-rebuild') { pop = ''; drawPop(); await call('ppt-map-start', { mode: 'deck', restart: true }); await loadState(); notice('已开始按新分类快速整理全貌目录。'); schedule(); return; }
+    if (name === 'tx-rebuild-ai') { pop = ''; drawPop(); await call('ppt-map-start', { mode: 'deck', restart: true, force: true, aiAll: true }); await loadState(); notice('已开始全库交 AI 按新主题重新分类（手动拖拽调整过的文稿会保留）。'); schedule(); return; }
   }
   root.addEventListener('dragstart', e => { const f = e.target.closest?.('[data-path]'); if (!f) return; e.dataTransfer.setData('text/x-ppt-map-file', f.dataset.path); e.dataTransfer.effectAllowed = 'move'; root.dataset.dragging = '1'; });
   root.addEventListener('dragend', () => { delete root.dataset.dragging; for (const el of root.querySelectorAll('.drop-over')) el.classList.remove('drop-over'); });

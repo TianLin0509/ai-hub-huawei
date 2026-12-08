@@ -221,7 +221,7 @@ function createPptHandlers(service) {
     },
     // 库地图 Tab（r28g，2026-11-17；v3.1 新增 mode='deck' 极速文稿级整理）：全部只读索引，结果只存本机。
     'ppt-map-state': () => service.ppt.map.state(),
-    'ppt-map-start': request => service.ppt.map.start({ force: request?.force === true, mode: request?.mode === 'deck' ? 'deck' : 'page', restart: request?.restart === true }),
+    'ppt-map-start': request => service.ppt.map.start({ force: request?.force === true, mode: request?.mode === 'deck' ? 'deck' : 'page', restart: request?.restart === true, aiAll: request?.aiAll === true }),
     'ppt-map-cancel': () => service.ppt.map.cancel(),
     'ppt-map-tree': request => service.ppt.map.tree({ group: request?.group === 'pageType' ? 'pageType' : 'topic' }),
     'ppt-map-pages': request => service.ppt.map.pages({ node: String(request?.node || ''), offset: request?.offset, limit: request?.limit, deckType: String(request?.deckType || '') }),

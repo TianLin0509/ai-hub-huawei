@@ -78,7 +78,8 @@ async function launchPipeEdge({ userDataDir, visible = false, windowSize = '520,
     const mode = visible ? [`--window-size=${windowSize}`, '--app=about:blank'] : ['--headless=new', 'about:blank'];
     const args = ['--remote-debugging-pipe', `--user-data-dir=${userDataDir}`, '--no-first-run', '--no-default-browser-check',
       '--disable-extensions', '--disable-background-mode', ...extraArgs, ...mode];
-    proc = spawnFn(edge, args, { windowsHide: !visible, stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
+    // 带 RunAsInvoker：Edge 被设成「以管理员身份运行」也按普通权限起来（core/browser-invoker-env.js）。
+    proc = spawnFn(edge, args, { windowsHide: !visible, stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'], env: require('../core/browser-invoker-env').invokerEnv() });
     proc.on('error', e => { proc.spawnError = e; });
     if (proc.pid) regId = life.register({ pid: proc.pid, kind: 'edge', purpose, owner, userDataDir: '', maxLifeMs });
     // 启动进程自己退出就立刻注销它那一条：之后这个进程号被复用也不会按它去结束（与 edge-headless 同做法，复审 agy V2-P0-1）。
@@ -97,7 +98,12 @@ async function launchPipeEdge({ userDataDir, visible = false, windowSize = '520,
     }
     checkAbort();
     if (!ver?.result) {
-      if (proc.spawnError) throw new Error(`Edge 启动失败（${proc.spawnError.code || proc.spawnError.message}）`);
+      if (proc.spawnError) {
+        // 错误码进日志（login failed / check failed 后面那一段），一键反馈能分清是哪种起不来。
+        const se = proc.spawnError;
+        const code = require('../core/browser-invoker-env').isElevationError(se) ? 'W3_EDGE_ELEVATED' : `W3_EDGE_SPAWN_${String(se.code || se.errno || 'ERR').replace(/[^\w-]/g, '')}`;
+        throw Object.assign(new Error(`Edge 启动失败（${se.code || se.message}）`), { code });
+      }
       throw Object.assign(new Error(conn.closed ? 'Edge 管道调试通道在启动时断开' : 'Edge 没有启动'), { code: conn.closed ? 'W3_PIPE_UNSUPPORTED' : 'W3_EDGE_START_TIMEOUT' });
     }
     const info = await conn.send('SystemInfo.getProcessInfo', {}, 5000);

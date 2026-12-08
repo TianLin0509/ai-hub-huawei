@@ -449,7 +449,7 @@ function createWebDock({ dataDir, getWindow, logger = console, env = process.env
     const port = await freePort();
     const args = ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
       '--user-data-dir=' + profile, '--remote-debugging-port=' + port, '--remote-debugging-address=127.0.0.1', 'about:blank'];
-    const child = spawnImpl(b.exe, args, { detached: false, stdio: 'ignore', windowsHide: true });
+    const child = spawnImpl(b.exe, args, { detached: false, stdio: 'ignore', windowsHide: true, env: require('../core/browser-invoker-env').invokerEnv(env) });
     let cdp = null, imported = 0;
     try {
       let wsUrl = '';
@@ -541,7 +541,7 @@ function createWebDock({ dataDir, getWindow, logger = console, env = process.env
       const before = await send('windows', { exe: b.exe });
       const exclude = (before.windows || []).map(w => w.hwnd);
       const known = browserPids.get(profile) || 0;
-      const child = spawnImpl(b.exe, args, { detached: true, stdio: 'ignore', windowsHide: !!background });
+      const child = spawnImpl(b.exe, args, { detached: true, stdio: 'ignore', windowsHide: !!background, env: require('../core/browser-invoker-env').invokerEnv(env) });
       child.once?.('error', e => log('browser-spawn-error', { error: e.message }));
       const spawnedAt = now();
       let exitCode = null, launcherFailed = null;

@@ -59,7 +59,7 @@ class AccountBrowser {
   const lease=path.join(path.dirname(this.root),'web-roundtable','browser-'+provider+'.lock','owner.json');
   try{const owner=JSON.parse(fs.readFileSync(lease,'utf8'));if(require('./web-roundtable/store').alive(owner.pid))throw Error('此账号正在执行网页 MCP 任务。请等待任务结束或取消后，再打开可见网页；登录资料会保留。');}catch(error){if(error.code!=='ENOENT')throw error;}
   try{const existing=await this.command(provider,'({ready:true})',{activate:true});if(existing?.ready)return {message:'已显示此账号的原网页；登录状态以检查结果为准',reused:true};}catch{}
-  const dir=this.profile(provider);fs.mkdirSync(dir,{recursive:true});await new Promise((resolve,reject)=>{const child=spawn(this.executable(),['--user-data-dir='+dir,'--remote-debugging-port=0','--no-first-run','--no-default-browser-check','--new-window',SITES[provider]],{env:this.env,windowsHide:false,detached:true,stdio:'ignore'});child.once('error',reject);child.once('spawn',()=>{child.unref();resolve();});});return {message:'已打开此账号的专用浏览器；登录资料会保留，状态以检查结果为准。'};
+  const dir=this.profile(provider);fs.mkdirSync(dir,{recursive:true});await new Promise((resolve,reject)=>{const child=spawn(this.executable(),['--user-data-dir='+dir,'--remote-debugging-port=0','--no-first-run','--no-default-browser-check','--new-window',SITES[provider]],{env:require('./browser-invoker-env').invokerEnv(this.env),windowsHide:false,detached:true,stdio:'ignore'});child.once('error',reject);child.once('spawn',()=>{child.unref();resolve();});});return {message:'已打开此账号的专用浏览器；登录资料会保留，状态以检查结果为准。'};
  }
  async check(provider){
   if(provider==='gemini')return this.checkManual(provider);
@@ -88,7 +88,7 @@ class AccountBrowser {
    const owners=await this.profileOwners(provider);
    if(owners.some(p=>p.automated))return {stage:'manual',message:'请先关闭此网站的旧专用浏览器窗口，再点“打开网页”，以普通 Chrome 完成 Google 登录；原登录资料会保留。'};
    const dir=this.profile(provider);fs.mkdirSync(dir,{recursive:true});
-   await new Promise((resolve,reject)=>{const child=this.spawn(this.executable(),['--user-data-dir='+dir,'--no-first-run','--no-default-browser-check','--new-window',SITES[provider]],{env:this.env,windowsHide:false,detached:true,stdio:'ignore'});child.once('error',reject);child.once('spawn',()=>{child.unref();resolve();});});
+   await new Promise((resolve,reject)=>{const child=this.spawn(this.executable(),['--user-data-dir='+dir,'--no-first-run','--no-default-browser-check','--new-window',SITES[provider]],{env:require('./browser-invoker-env').invokerEnv(this.env),windowsHide:false,detached:true,stdio:'ignore'});child.once('error',reject);child.once('spawn',()=>{child.unref();resolve();});});
    return {stage:'manual',message:'已打开普通 Chrome 登录窗口。请在官网完成 Google 验证，然后关闭此网站的全部专用窗口，返回 Hub 点“检查登录”；登录资料会保留。'};
   }finally{release();}
  }

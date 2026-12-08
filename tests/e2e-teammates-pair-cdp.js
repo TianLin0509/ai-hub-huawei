@@ -88,7 +88,8 @@ async function shot(side, file, width) {
   await sleep(600);
   const r = await side.cdp.send('Page.captureScreenshot', { format: 'png' });
   fs.writeFileSync(path.join(ART, file), Buffer.from(r.data, 'base64'));
-  const overflow = await side.cdp.eval(`(() => { const el = document.querySelector('#teammates-page .tmx-main'); if (!el) return null; return [...el.children].map(c => c.scrollHeight - c.clientHeight > 2); })()`);
+  // 整页一屏：三块面板本身不出纵向溢出（对话流、左栏目录、右栏内容在各自面板里滚动）。
+  const overflow = await side.cdp.eval(`(() => { const el = document.querySelector('#teammates-page .tmx-root'); if (!el) return null; return [el.scrollHeight - el.clientHeight > 2, ...[...el.querySelectorAll(':scope > .tmx-nav, :scope > .tmx-chat, :scope > .tmx-info')].map(c => c.scrollHeight - c.clientHeight > 2)]; })()`);
   return overflow;
 }
 
@@ -110,14 +111,15 @@ async function run() {
       await wait(() => s.cdp.eval(`(() => { const b = document.getElementById('btn-teammates'); return !!b && !b.hidden && getComputedStyle(b).display !== 'none'; })()`), 'team tab button ' + s.name);
       // 首次启动时别的引导页可能随后打开把团队页顶掉（团队页会自动让开）：页面不在就再点一次入口。
       await wait(async () => {
-        const st = await s.cdp.eval(`(() => { const p = document.getElementById('teammates-page'); const card = document.querySelector('#teammates-page .tmx-card b'); return { open: !!p && !p.hidden, card: !!card && card.textContent.includes('默认分身'), cls: document.body.className }; })()`);
+        const st = await s.cdp.eval(`(() => { const p = document.getElementById('teammates-page'); const card = document.querySelector('#teammates-page .tmx-avcard.static b'); return { open: !!p && !p.hidden, card: !!card && card.textContent.includes('默认分身'), cls: document.body.className }; })()`);
         if (st.open && st.card) return true;
         if (!st.open) { s.lastBodyClass = st.cls; await click(s, '#btn-teammates', '团队入口'); await sleep(1500); }
         return false;
       }, 'default avatar ' + s.name);
     }
-    const meName = await A.cdp.eval(`document.querySelector('.tmx-person.on b')?.textContent || ''`);
-    ok('全新数据目录打开团队页：左栏第一个是自己，自动有「默认分身」（' + meName + '）', /队友甲/.test(meName));
+    const meName = await A.cdp.eval(`document.querySelector('#teammates-page .tmx-info .tmx-who b')?.textContent || ''`);
+    ok('全新数据目录打开团队页：没有队友时落在「我的分身与接待」，右栏是自己，自动有「默认分身」（' + meName + '）', /队友甲/.test(meName));
+    await shot(A, '20261208-团队v3-我的分身-无队友-1440.png', 1440);
     const avDir = await A.cdp.eval(`require('electron').ipcRenderer.invoke('teammates:snapshot').then(r => r.me.avatars[0].cwd)`);
     ok('默认分身工作目录是 Hub 专门建的空目录，放在 Hub 数据目录之外（' + avDir + '）', fs.realpathSync.native(avDir).toLowerCase().startsWith(fs.realpathSync.native(A.DATA).toLowerCase() + '-teammate-avatars') && fs.readdirSync(avDir).length === 0 && !avDir.toLowerCase().startsWith(A.DATA.toLowerCase() + path.sep));
     const folders = () => { try { return JSON.parse(fs.readFileSync(path.join(B.DATA, 'sidebar-folders.json'), 'utf8')); } catch { return { folders: [], assignments: {} }; } };
@@ -143,8 +145,8 @@ async function run() {
     await click(B, '[data-act="join"]', '加入');
     await typeText(B, '[data-slot="join"]', line);
     await click(B, '[data-act="join-go"]', '加入确认');
-    await wait(() => B.cdp.eval(`[...document.querySelectorAll('.tmx-person b')].some(b => b.textContent.includes('队友甲'))`), 'B sees A');
-    await wait(() => A.cdp.eval(`[...document.querySelectorAll('.tmx-person b')].some(b => b.textContent.includes('队友乙'))`), 'A sees B', 15000);
+    await wait(() => B.cdp.eval(`[...document.querySelectorAll('.tmx-fname')].some(b => b.textContent.includes('队友甲'))`), 'B sees A');
+    await wait(() => A.cdp.eval(`[...document.querySelectorAll('.tmx-fname')].some(b => b.textContent.includes('队友乙'))`), 'A sees B', 15000);
     ok('乙粘贴加入后两边立刻看到对方', true);
     ok('甲这边有一次「新队友」提示', await A.cdp.eval(`document.querySelector('.tmx-bn.b')?.textContent.includes('队友乙') || false`));
     const reuse = await B.invoke('teammates:join', { text: line });
@@ -226,38 +228,70 @@ async function run() {
     await wait(() => A.received(visitorA.hubSession, 'e2e-反向告知'), 'A got tell', 120000);
     await wait(() => B.received(sessB.id, '【队友回复】'), 'B got reply', 120000);
     ok('双方各一问一告知：两边主页会话都有完整记录（来访会话含来源与原文，发问会话收到回复）', A.received(visitorA.hubSession, '来源：队友「队友乙」的会话「乙的发问会话」'));
-    // 4) 团队页：会话行状态，点一行跳主页
+    // 4) 团队页 v3：左栏按队友分目录列对话；点开是卡片式对话，底部输入框直接追问
     for (const s2 of [A, B]) if (await s2.cdp.eval(`(document.getElementById('teammates-page') || { hidden: true }).hidden`)) await click(s2, '#btn-teammates', '回到团队页');
-    await click(A, '.tmx-person:not(.on)', '点开队友乙');
-    const rows = await wait(() => A.cdp.eval(`(() => { const r = [...document.querySelectorAll('.tmx-srow')].map(x => x.querySelector('.tmx-dir').textContent + ':' + x.querySelector('.tmx-chip').textContent); return r.length >= 2 && r.some(x => /^我问:(已送达|已回复)/.test(x)) && r.some(x => /^来问:(已读到|已回复)/.test(x)) ? r : null; })()`), 'rows settle', 60000);
-    ok('甲的团队页里与乙有关的会话两行（我问 / 来问），各显示最近一次往来的状态：' + rows.join('，'), rows.some(r => /^我问:(已送达|已回复)/.test(r)) && rows.some(r => /^来问:(已读到|已回复)/.test(r)));
-    const overflowA = await shot(A, '20261206-团队tab-甲-队友乙-1440.png', 1440);
-    await shot(A, '20261206-团队tab-甲-队友乙-1280.png', 1280);
-    ok('1440 宽三栏无纵向溢出', Array.isArray(overflowA) && overflowA.every(v => !v));
-    const aIdOnB = (await B.invoke('teammates:snapshot')).mates[0].id;
-    await click(B, `.tmx-person[data-person="${aIdOnB}"]`, '点开队友甲');
-    await wait(() => B.cdp.eval(`!!document.querySelector('.tmx-srow')`), 'B row', 30000);
-    await shot(B, '20261206-团队tab-乙-队友甲-1440.png', 1440);
-    await shot(B, '20261206-团队tab-乙-队友甲-1280.png', 1280);
-    const bSelf = (await B.invoke('teammates:snapshot')).me.id;
-    await click(B, `.tmx-person[data-person="${bSelf}"]`, '点自己');
-    await shot(B, '20261206-团队tab-乙-我的分身-1440.png', 1440);
+    const rowsA = await wait(() => A.cdp.eval(`(() => { const r = [...document.querySelectorAll('#teammates-page .tmx-row[data-conv]')].map(x => (x.querySelector('.tmx-tag')?.textContent || '') + ':' + x.querySelector('.tmx-rt').textContent); return r.some(x => x.startsWith('@:')) && r.some(x => x.startsWith('来问:')) ? r : null; })()`), 'A folder rows', 60000);
+    ok('甲左栏「队友乙」目录下：主页会话里 @ 的对话标「@」、乙来问的对话标「来问」（' + rowsA.join('，') + '）', true);
+    // 4a) 在团队页直接开新对话：选分身卡片 → 输入框发问 → 回复以卡片显示
+    const bOnA = (await A.invoke('teammates:snapshot')).mates[0].id;
+    await click(A, `.tmx-row.add[data-new="${bOnA}"]`, '新对话');
+    await wait(() => A.cdp.eval(`!!document.querySelector('#teammates-page .tmx-avcard.on') && !!document.querySelector('#teammates-page [data-slot="ask"]')`), 'new conv view');
+    await shot(A, '20261208-团队v3-新对话-甲-1440.png', 1440);
+    const launchesBefore2 = new Set(B.launches().map(v => v.hubSession));
+    await typeText(A, '#teammates-page [data-slot="ask"]', 'e2e-团队页-第一问');
+    await click(A, '#teammates-page [data-act="send"]', '发送');
+    const pendingSeen = await wait(() => A.cdp.eval(`(() => { const u = [...document.querySelectorAll('#teammates-page .tmx-turn-u .tmx-bubble')].some(b => b.textContent.includes('e2e-团队页-第一问')); return u ? (document.querySelector('#teammates-page .tmx-wait')?.textContent || 'answered') : null; })()`), 'question bubble', 10000);
+    ok('点发送立刻出现我的问题气泡和等待状态（' + pendingSeen.trim().slice(0, 40) + '）', true);
+    await wait(() => A.cdp.eval(`(() => { const a = [...document.querySelectorAll('#teammates-page .tmx-turn-a .tmx-answer')]; return a.length >= 1 && !document.querySelector('#teammates-page .tmx-wait'); })()`), 'first answer card', 180000);
+    const visit1 = await wait(() => B.launches().find(v => !launchesBefore2.has(v.hubSession) && B.received(v.hubSession, 'e2e-团队页-第一问')), 'B visitor for conv 1', 60000);
+    ok('乙为这个新对话新开了一个来访会话', !!visit1);
+    await shot(A, '20261208-团队v3-对话-甲-1440.png', 1440);
+    await typeText(A, '#teammates-page [data-slot="ask"]', 'e2e-团队页-追问');
+    await A.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+    await A.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+    await wait(() => A.cdp.eval(`document.querySelectorAll('#teammates-page .tmx-turn-a .tmx-answer').length >= 2 && !document.querySelector('#teammates-page .tmx-wait')`), 'second answer', 180000);
+    ok('同一对话里按 Enter 追问：乙接着同一个来访会话作答', B.received(visit1.hubSession, 'e2e-团队页-追问'));
+    const statusLine = await A.cdp.eval(`document.querySelector('#teammates-page .tmx-cst')?.textContent || ''`);
+    ok('输入框状态行写明对方记得本对话前面的内容（' + statusLine.trim() + '）', /记得本对话/.test(statusLine));
+    const overflowA = await shot(A, '20261208-团队v3-对话两轮-甲-1440.png', 1440);
+    await shot(A, '20261208-团队v3-对话两轮-甲-1280.png', 1280);
     await A.cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
-    await click(A, '.tmx-srow', '会话行');
+    ok('1440 宽三块面板与整页都没有纵向溢出（' + JSON.stringify(overflowA) + '）', Array.isArray(overflowA) && overflowA.every(v => !v));
+    // 再开一个新对话：乙另起一个来访会话
+    await click(A, '#teammates-page .tmx-chead [data-new]', '标题栏新对话');
+    await typeText(A, '#teammates-page [data-slot="ask"]', 'e2e-团队页-第二个对话');
+    await click(A, '#teammates-page [data-act="send"]', '发送');
+    await wait(() => A.cdp.eval(`[...document.querySelectorAll('#teammates-page .tmx-turn-a .tmx-answer')].length >= 1 && !document.querySelector('#teammates-page .tmx-wait') && [...document.querySelectorAll('#teammates-page .tmx-bubble')].some(b => b.textContent.includes('第二个对话'))`), 'conv 2 answer', 180000);
+    const visit2 = await wait(() => B.launches().find(v => B.received(v.hubSession, 'e2e-团队页-第二个对话')), 'B visitor for conv 2', 60000);
+    ok('第二个对话：乙另起了一个干净的来访会话', visit2.hubSession !== visit1.hubSession && !B.received(visit2.hubSession, 'e2e-团队页-第一问'));
+    const convCount = await A.cdp.eval(`document.querySelectorAll('#teammates-page .tmx-row[data-conv]').length`);
+    ok('甲左栏乙目录下现在有 4 个对话（@、来问、两个团队页对话）：' + convCount, convCount === 4);
+    // 来问的对话：只读查看，底部是重置话题，没有输入框
+    await click(A, '#teammates-page .tmx-row[data-conv^="in-"]', '来问对话');
+    await wait(() => A.cdp.eval(`!!document.querySelector('#teammates-page .tmx-rbar [data-act="reset-thread"]') && !document.querySelector('#teammates-page [data-slot="ask"]')`), 'in conv view');
+    ok('乙来问甲的对话：显示乙的提问和甲分身的自动作答，底部没有输入框而是「重置话题」', await A.cdp.eval(`[...document.querySelectorAll('#teammates-page .tmx-bubble.in')].some(b => b.textContent.includes('e2e-反问-甲你好'))`));
+    await shot(A, '20261208-团队v3-来问-甲-1440.png', 1440);
+    // 乙这边：甲目录下有来问的对话；「我的分身与接待」
+    await wait(() => B.cdp.eval(`document.querySelectorAll('#teammates-page .tmx-row[data-conv^="in-"]').length >= 2`), 'B in rows', 30000);
+    await click(B, '#teammates-page .tmx-row[data-conv^="in-"]', '乙看来问');
+    await shot(B, '20261208-团队v3-乙-来问-1440.png', 1440);
+    await click(B, '#teammates-page [data-act="me"]', '我的分身与接待');
+    await shot(B, '20261208-团队v3-乙-我的分身-1440.png', 1440);
+    // 主页 @ 发出的对话：点「回到原会话」跳到主页那个会话
+    await click(A, '#teammates-page .tmx-row[data-conv^="at-"]', '@ 对话');
+    await click(A, '#teammates-page .tmx-chead [data-open-session]', '回到原会话');
     await wait(() => A.cdp.eval(`document.getElementById('teammates-page').hidden && !!document.querySelector('.session-item.selected')`), 'jump to home', 15000);
-    ok('点会话行跳到主页并打开那个会话', true);
-    await shot(A, '20261206-主页-甲-收到队友回复-1440.png', 1440);
-    await click(B, '#btn-home', '主页');
-    await shot(B, '20261206-主页-乙-团队目录-1440.png', 1440);
+    ok('主页 @ 发出的对话点「回到原会话」跳到主页并打开那个会话', true);
+    await shot(A, '20261208-主页-甲-收到队友回复-1440.png', 1440);
     // 4b) 暗色主题与宽栏截图
     for (const st of [A]) {
       if (await st.cdp.eval("document.getElementById('teammates-page').hidden")) await click(st, '#btn-teammates', '回到团队页');
       const origTheme = await st.cdp.eval("document.documentElement.getAttribute('data-theme') || ''");
       await st.cdp.eval("document.documentElement.setAttribute('data-theme', 'dark')");
-      await shot(st, '20261206-团队tab-甲-暗色-1440.png', 1440);
+      await shot(st, '20261208-团队v3-甲-暗色-1440.png', 1440);
       await st.cdp.eval('document.documentElement.setAttribute("data-theme", ' + JSON.stringify(origTheme) + ')');
       const pinned = await st.cdp.eval("!!document.getElementById('rail-pin')");
-      if (pinned) { await click(st, '#rail-pin', '收起左栏'); await sleep(800); await shot(st, '20261206-团队tab-甲-收起左栏-1440.png', 1440); await click(st, '#rail-pin', '还原'); await sleep(1200); }
+      if (pinned) { await click(st, '#rail-pin', '收起左栏'); await sleep(800); await shot(st, '20261208-团队v3-甲-收起左栏-1440.png', 1440); await click(st, '#rail-pin', '还原'); await sleep(1200); }
       const geo = await st.cdp.eval("(() => { const app = document.querySelector('.app-container'); const r = document.getElementById('scene-rail').getBoundingClientRect(); const p = document.getElementById('teammates-page').getBoundingClientRect(); const pinned = !app || app.classList.contains('rail-pinned'); return { pinned, railRight: Math.round(r.right), pageLeft: Math.round(p.left) }; })()");
       ok('左栏收起 / 固定切换后，团队页贴在可见左栏右侧、不被压住（' + JSON.stringify(geo) + '）', geo.pageLeft + 1 >= (geo.pinned ? geo.railRight : 0) && geo.pageLeft <= (geo.pinned ? geo.railRight + 2 : 20));
     }
