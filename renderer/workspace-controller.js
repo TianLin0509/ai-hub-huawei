@@ -350,11 +350,13 @@
   let structuredLaunchReady = {};
   let structuredSaving = false;
   // 按当前选中的模型卡实时判断（不等点「创建」后才写盘），运行方式下拉直接读写 structuredSwitches[家]。
-  const STRUCTURED_KIND_FAMILY = Object.freeze({ claude: 'claude', 'deepseek-acp': 'dsh', codex: 'codex' });
+  // 后面几家是 ACP 卡片一族（core/acp-cli-families.js）：不分线路，卡片 / 终端两种运行方式都能用，新接一家在两处各加一项。
+  const ACP_CLI_RUN_KINDS = new Set(['opencode']);
+  const STRUCTURED_KIND_FAMILY = Object.freeze({ claude: 'claude', 'deepseek-acp': 'dsh', codex: 'codex', opencode: 'opencode' });
   // DSH 没配接口（本机配置）时没有可用线路，不显示运行方式。
-  const structuredRunEligible = (kind = selectedKind) => !!STRUCTURED_KIND_FAMILY[kind] && companyApiKind(kind)
+  const structuredRunEligible = (kind = selectedKind) => !!STRUCTURED_KIND_FAMILY[kind] && (ACP_CLI_RUN_KINDS.has(kind) || companyApiKind(kind)
     && (companyPick[kind] ? (kind === 'deepseek-acp' ? ['company', 'gateway', 'own', 'api'] : ['company', 'gateway', 'own', 'api', 'local']).includes(companyPick[kind].source)
-      : (kind === 'deepseek-acp' ? ['proxy', 'api'] : ['proxy', 'api', 'local']).includes(companyApiBackend[kind] || 'local'));
+      : (kind === 'deepseek-acp' ? ['proxy', 'api'] : ['proxy', 'api', 'local']).includes(companyApiBackend[kind] || 'local')));
   const cardRunEligible = (kind = selectedKind) => !structuredRunEligible(kind) && ['claude', 'deepseek-acp'].includes(kind) && companyApiKind(kind)
     && (companyPick[kind] ? ['company', 'gateway'].includes(companyPick[kind].source) : companyApiBackend[kind] === 'proxy');
   // CodeAgent 只有本次明确选了具体模型才打开原生 /model 菜单；
@@ -1510,7 +1512,7 @@
     if (structuredRunEligible() && !teamMember) {
       const family = STRUCTURED_KIND_FAMILY[selectedKind];
       const card = structuredSwitches[family] === true;
-      const name = { claude: 'Claude Code', dsh: 'DSH', codex: 'Codex' }[family];
+      const name = { claude: 'Claude Code', dsh: 'DSH', codex: 'Codex', opencode: 'opencode' }[family];
       if (note && note.dataset.structuredRun) delete note.dataset.structuredRun;
       if (note) note.removeAttribute('title');
       field.hidden = false;

@@ -19,7 +19,8 @@ function clearTerminalSendNotice(info) {
 }
 
 // （发送路由、状态行、换号、问一下、键盘），交接后元数据对了它们就都对。
-const STRUCTURED_BACKEND = Object.freeze({ claude: 'claude-stream-json', codeagent: 'acp', dsh: 'acp', codex: 'codex-app-server' });
+const STRUCTURED_BACKEND = Object.freeze({ claude: 'claude-stream-json', codeagent: 'acp', dsh: 'acp', codex: 'codex-app-server',
+  ...Object.fromEntries(require('./acp-cli-families').kinds().map(k => [k, 'acp'])) });
 function followChannelMeta(info, channel) {
   if (channel === 'pty' || channel === 'pty-attached') {
     if (info.agentRuntime === 'pty' && !info.runtimeBackend) return false;

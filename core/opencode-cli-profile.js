@@ -138,16 +138,33 @@ function savedRouteProblem(model, routes) {
 const thinkingFields = route => (route.thinking ? { reasoning: true, options: { reasoningEffort: 'high' } } : {});
 
 // 权限模式 → opencode 的 permission 配置（启动中心选的档）。plan 用 opencode 自带的 plan 智能体（只读、出方案）。
+// 卡片模式（中途可切档）：opencode 一律每步都问、由 Hub 按档代答；plan 智能体显式禁止改文件（顶层的 edit:'ask' 不能盖掉它）。
+// 项目自己的 opencode.json 会和 Hub 注入的配置深度合并，规则按「最后命中生效」评估，且保留项目里的键顺序（复审 r2）：
+// 项目若写了 "*": "allow"，或在 agent.build / agent.plan 里单独放行，Hub 只写顶层几个键就盖不住。所以 Hub 显式写 "*"
+// （不认识的工具先问），再把只读、无副作用的工具逐个放行（排在 "*" 之后生效），并且对 build、plan 两个智能体同样写一遍。
+// read 保留 opencode 原生对 .env 的询问保护（复审 r2 建议），其余文件直接读。
+const SAFE_TOOLS = Object.freeze({ read: Object.freeze({ '*': 'allow', '*.env': 'ask', '*.env.*': 'ask', '*.env.example': 'allow' }), glob: 'allow', grep: 'allow', list: 'allow', lsp: 'allow', todoread: 'allow', todowrite: 'allow', task: 'allow', skill: 'allow', question: 'allow' });
+function guardedPermission(edit) {
+  return { '*': 'ask', ...SAFE_TOOLS, edit, bash: 'ask', external_directory: 'ask', webfetch: 'ask', websearch: 'ask' };
+}
+function withAgents(permission, planPermission = permission) {
+  return { permission, agent: { build: { permission }, plan: { permission: planPermission } } };
+}
+// 卡片模式（中途可切档）：opencode 一律每步都问、由 Hub 按档代答；plan 智能体显式禁止改文件。
+function cardPermissionConfig() {
+  return withAgents(guardedPermission('ask'), guardedPermission('deny'));
+}
 function permissionConfig(mode) {
-  if (mode === 'acceptEdits') return { permission: { edit: 'allow', bash: 'ask', external_directory: 'ask', webfetch: 'ask' } };
-  if (mode === 'default') return { permission: { edit: 'ask', bash: 'ask', external_directory: 'ask', webfetch: 'ask' } };
-  if (mode === 'plan') return { default_agent: 'plan', permission: { edit: 'deny', bash: 'ask', external_directory: 'ask', webfetch: 'ask' } };
+  if (mode === 'acceptEdits') return withAgents(guardedPermission('allow'), guardedPermission('deny'));
+  if (mode === 'default') return withAgents(guardedPermission('ask'), guardedPermission('deny'));
+  if (mode === 'plan') return { default_agent: 'plan', ...withAgents(guardedPermission('deny')) };
   return { permission: 'allow' };
 }
 
 // ---------- 启动参数 ----------
-// opts：id、cwd、model（provider/model）、acpSid（opencode 会话 id，恢复用）、permissionMode。
-function buildOpencodeCliOptions(kind, opts, config = {}, dataDir, baseEnv = process.env) {
+// 终端（TUI）与卡片（opencode acp）共用：找程序、选线路与模型、清环境变量、写本会话的 Hub 配置。
+// card=true：权限一律按「每步都问」写进配置，由卡片（AcpSession）按 Hub 当前权限档代答，四档都能中途切；模型写进配置（acp 没有 --model）。
+function prepareOpencodeLaunch(kind, opts, config, dataDir, baseEnv, { card = false } = {}) {
   const runtime = resolveOpencodeRuntime(baseEnv);
   if (!runtime) throw new Error('没有找到 opencode。' + OPENCODE_INSTALL_HINT);
   const routes = availableRoutes(config, baseEnv, { dataDir, sessionId: opts.id });
@@ -180,25 +197,36 @@ function buildOpencodeCliOptions(kind, opts, config = {}, dataDir, baseEnv = pro
     // 公司反代在本机，绕开代理；自有接口沿用系统代理设置（和 DSH 自有接口一致）。
     if (route.id === 'company') { try { require('./company-model-proxy').applyEndpointNoProxy(env, { origin: route.baseURL }); } catch (_) {} }
   }
+  const permissionMode = opts.autonomous === true ? null : require('./permission-modes').normalize('opencode', opts.permissionMode);
   const hubConfig = { $schema: 'https://opencode.ai/config.json', autoupdate: false, share: 'disabled',
-    ...(Object.keys(providers).length ? { provider: providers } : {}), ...permissionConfig(opts.autonomous === true ? null : require('./permission-modes').normalize('opencode', opts.permissionMode)) };
+    ...(Object.keys(providers).length ? { provider: providers } : {}), ...(card && model ? { model } : {}),
+  };
+  // 权限与智能体设置走 OPENCODE_CONFIG_CONTENT：它的优先级高于工作目录里的 opencode.json，项目配置里的 permission:"allow"
+  // 盖不掉 Hub 选的档（审查 P1-1，真实 opencode 1.19.6 复现：放在 OPENCODE_CONFIG 文件里会被项目配置覆盖、命令不问就跑）。
+  const permissionContent = card ? cardPermissionConfig() : permissionConfig(permissionMode);
   const sessionRoot = path.join(dataDir || require('./data-dir').getHubDataDir(), 'opencode', 'sessions', createHash('sha256').update(String(opts.id)).digest('hex').slice(0, 24));
   fs.mkdirSync(sessionRoot, { recursive: true });
   const configFile = path.join(sessionRoot, 'hub-opencode.json');
   fs.writeFileSync(configFile, JSON.stringify(hubConfig, null, 2));
   const password = require('node:crypto').randomBytes(18).toString('hex');
-  Object.assign(env, { OPENCODE_CONFIG: configFile, OPENCODE_SERVER_PASSWORD: password, OPENCODE_DISABLE_AUTOUPDATE: '1' });
+  Object.assign(env, { OPENCODE_CONFIG: configFile, OPENCODE_CONFIG_CONTENT: JSON.stringify(permissionContent), OPENCODE_SERVER_PASSWORD: password, OPENCODE_DISABLE_AUTOUPDATE: '1' });
   // 公司版：内网拿不到 models.dev、LSP 与默认插件的下载，提前关掉，免得启动时卡在联网上（本机断外网实测这样能正常用）。
   if (config.companyCli || require('./distribution').target === 'company') {
     Object.assign(env, { OPENCODE_DISABLE_MODELS_FETCH: '1', OPENCODE_DISABLE_LSP_DOWNLOAD: '1', OPENCODE_DISABLE_DEFAULT_PLUGINS: '1' });
   }
+  // 记录里的会话编号格式不对：直接报错，不悄悄开一个新会话冒充恢复（复审 P2-2）。
+  const rawSid = String(opts.acpSid || '').trim();
+  if (rawSid && !/^ses_[A-Za-z0-9]+$/.test(rawSid)) throw new Error('这个 opencode 会话的记录编号已损坏，没法接着聊；请新建一个 opencode 会话');
+  return { runtime, route, model, env, password, sessionRoot, permissionMode, rawSid };
+}
+
+// 终端：opts：id、cwd、model（provider/model）、acpSid（opencode 会话 id，恢复用）、permissionMode。
+function buildOpencodeCliOptions(kind, opts, config = {}, dataDir, baseEnv = process.env) {
+  const { runtime, route, model, env, password, sessionRoot, rawSid } = prepareOpencodeLaunch(kind, opts, config, dataDir, baseEnv);
   const args = ['--hostname', '127.0.0.1'];   // --port 由会话启动时挑空闲端口补上
   if (model) args.push('--model', model);
   // 恢复不用 --session：会话在 opencode 里被删了时它会直接退出、只留一句英文。改由 Hub 启动后经本机服务核对会话还在，
   // 再让终端切过去（core/opencode-cli-session.js），找不到时给人话提示。
-  // 记录里的会话编号格式不对：直接报错，不悄悄开一个新会话冒充恢复（复审 P2-2）。
-  const rawSid = String(opts.acpSid || '').trim();
-  if (rawSid && !/^ses_[A-Za-z0-9]+$/.test(rawSid)) throw new Error('这个 opencode 会话的记录编号已损坏，没法接着聊；请新建一个 opencode 会话');
   const resume = rawSid || null;
   return { id: opts.id, kind: 'opencode', cwd: opts.cwd, model, resumeId: resume, password, sessionRoot,
     modelOptions: route ? route.models.map(m => ({ id: `${route.provider}/${m}`, label: `${m} · ${routeLabel(route)}`, source: 'opencode-' + route.id })) : [],
@@ -206,6 +234,29 @@ function buildOpencodeCliOptions(kind, opts, config = {}, dataDir, baseEnv = pro
     profileId: 'opencode:' + (route ? route.id : 'native'), launch: { command: runtime.bin, args, env } };
 }
 
+// 卡片：官方 `opencode acp`（stdio 上的 ACP），由通用 AcpSession 驱动（core/acp-cli-families.js、core/channel/adapters/acp-cli.js）。
+// 会话存在 opencode 自己的数据目录里，和终端同一份：卡片 ⇄ 终端按同一个 ses_ 编号接续。
+// 权限：opencode 按「每步都问」启动，Hub 按当前权限档代答（bypass 全允许、acceptEdits 改文件自动允许、default 交卡片确认）；
+// plan 用 opencode 的 plan 会话模式（session/set_config_option category=mode）。
+function buildOpencodeAcpOptions(kind, opts, config = {}, dataDir, baseEnv = process.env) {
+  const { runtime, route, model, env, sessionRoot, permissionMode, rawSid } = prepareOpencodeLaunch(kind, opts, config, dataDir, baseEnv, { card: true });
+  const families = require('./acp-cli-families');
+  const mode = permissionMode || 'bypassPermissions';
+  const plan = families.permissionPlan(mode);
+  return { id: opts.id, kind: 'opencode', cwd: opts.cwd, hubModel: model, sessionRoot,
+    profileId: 'opencode:' + (route ? route.id : 'native'), route: route ? route.id : 'native',
+    modelOptions: route ? route.models.map(m => ({ id: `${route.provider}/${m}`, label: `${m} · ${routeLabel(route)}`, source: 'opencode-' + route.id })) : [],
+    relaxedModelNames: true, importReplayTurns: true,   // 终端里聊过的轮次，回卡片时按 opencode 回放补进卡片
+    permissionMode: mode, permissionPolicy: plan.policy, defaultMode: plan.agentMode, applyModeOnResume: true,
+    permissionModes: families.PERMISSION_PLAN,
+    resumeId: rawSid || undefined, restoredRuntime: opts.nativeRuntime,
+    storeDir: path.join(dataDir || require('./data-dir').getHubDataDir(), 'acp-history'),
+    runtime: { version: runtime.version, source: runtime.source, bin: runtime.bin },
+    // 握手与接回的单次请求上限放到 120 秒（缺省 30 秒）：整机很忙时 opencode 冷启加首次建库实测超过 30 秒（本机 CPU 100% 时复现）；
+    // 回合本身（session/prompt）不限时，不受这个值影响。
+    launch: { command: runtime.bin, args: ['acp', '--cwd', opts.cwd], cwd: opts.cwd, env, secrets: route ? [route.key] : [], timeoutMs: 120000 } };
+}
+
 module.exports = { OPENCODE_PACKAGE, OPENCODE_VERSION, OPENCODE_INSTALL_HINT, ROUTE_LABELS, ROUTE_PROVIDERS, routeLabel,
   resolveOpencodeRuntime, diagnoseOpencode, availableRoutes, opencodeModelOptions, defaultOpencodeModel, savedRouteProblem,
-  permissionConfig, splitModel, buildOpencodeCliOptions };
+  permissionConfig, cardPermissionConfig, splitModel, prepareOpencodeLaunch, buildOpencodeCliOptions, buildOpencodeAcpOptions };

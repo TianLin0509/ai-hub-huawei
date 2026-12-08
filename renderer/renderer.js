@@ -7144,7 +7144,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
     // authoritative evidence of work in flight) must not gate cancelling it.
     const quotaCancel = status.stopIntent === 'quota-cancel' && status.canStop;
     const codeagentStop = require('./composer-codeagent-input').codeAgentCanStop(session, getSessionRuntimeTruth(session).state);
-    const canStop = isCodeAgentKind(session?.kind) && session.codeagentRunMode !== 'serve' ? codeagentStop : quotaCancel || (status.canStop && composerStopAllowed(session, status.runtime));
+    const canStop = isCodeAgentKind(session?.kind) && session.codeagentRunMode !== 'serve' ? codeagentStop : quotaCancel || (status.canStop && (status.startCancel === true || composerStopAllowed(session, status.runtime)));
     stopBtn.classList.toggle('codeagent-stop', isCodeAgentKind(session?.kind));
     // 下面几处每秒随时钟重画：值变了才写，免得每秒触发工具条让位的重测和重排（比较记下的中文原文，英文界面 textContent 已被翻译）。
     if (isCodeAgentKind(session?.kind) && !stopBtn.dataset.stopping && stopBtn.dataset.rawLabel !== '停止') { stopBtn.dataset.rawLabel = '停止'; stopBtn.textContent = '停止'; }

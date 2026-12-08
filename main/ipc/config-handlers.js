@@ -38,7 +38,7 @@ function structuredPrimaryForm(config) {
 // 新建会话的准入（路由、冷却等）通过。开关关着的家不加载适配器（全关零影响）。
 function structuredLaunchReady(registry, switches, config) {
   const ready = {};
-  for (const [family, kind] of [['claude', 'claude'], ['codeagent', 'codeagent'], ['dsh', 'deepseek-acp'], ['codex', 'codex']]) {
+  for (const [family, kind] of Object.entries(registry.FAMILY_KIND)) {
     let ok = false;
     if (switches[family] === true && registry.STRUCTURED_AVAILABLE[family] === true) {
       try {

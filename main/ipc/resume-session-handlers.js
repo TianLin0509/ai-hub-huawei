@@ -134,7 +134,9 @@ function createResumeSessionHandler(deps) {
       lastRunStartedAt: null, lastCompletedAt: null };
     else if (runtimeOptions.channelSwap === true && typeof launchOverrides?.channelResumeId === 'string' && launchOverrides.channelResumeId) {
       const base = String(meta.kind || '').replace(/-resume$/, '');
-      const key = base === 'claude' ? 'ccSessionId' : base === 'codex' ? 'codexSid' : base === 'deepseek-acp' ? 'acpSid' : null;
+      // ACP 卡片一族（opencode 等，core/acp-cli-families.js）的会话 id 也记在 acpSid（审查 P2-2）。
+      const key = base === 'claude' ? 'ccSessionId' : base === 'codex' ? 'codexSid'
+        : base === 'deepseek-acp' || require('../../core/acp-cli-families').isAcpCliKind(base) ? 'acpSid' : null;
       if (key) meta[key] = launchOverrides.channelResumeId;
     }
     // 网关标记不从磁盘或渲染层继承，只按磁盘记录重新推出（和登录检查用的是同一份记录规则）。

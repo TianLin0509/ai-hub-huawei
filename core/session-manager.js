@@ -2448,7 +2448,9 @@ class SessionManager extends EventEmitter {
     const isOpencodeCli = kind.replace(/-resume$/, '') === 'opencode';
     // Hermes（2026-11-28）：官方 ACP 服务 + 卡片会话（core/hermes-cli-profile.js）。
     const isHermes = kind.replace(/-resume$/, '') === 'hermes';
-    const isProviderCli = (isDshCli && !isDshCard && !structuredDshCard) || isPiCli || isOpencodeCli || (['qwen','glm'].includes(kind.replace(/-resume$/, '')) && require('./agent-runtime-mode').agentRuntimeMode() !== 'native');
+    // ACP 卡片一族（core/acp-cli-families.js：opencode 等）的卡片侧：CLI 的 `acp` 子命令 + 通用 AcpSession；终端侧仍是各家终端会话类。
+    const structuredAcpCli = require('./acp-cli-families').isAcpCliKind(kind) && channelPlan.runtime === 'structured';
+    const isProviderCli = (isDshCli && !isDshCard && !structuredDshCard) || isPiCli || (isOpencodeCli && !structuredAcpCli) || (['qwen','glm'].includes(kind.replace(/-resume$/, '')) && require('./agent-runtime-mode').agentRuntimeMode() !== 'native');
     const isClaude = kind === 'claude' || kind === 'claude-resume';
     const isGemini = kind === 'gemini' || kind === 'gemini-resume';
     const isDeepSeek = kind === 'deepseek' || kind === 'deepseek-resume';
@@ -3265,6 +3267,9 @@ class SessionManager extends EventEmitter {
       ? createCodeAgentServeDriver({ id, opts, cwd: spawnCwd, env: sessionEnv, config: codeagentConfig, launch: codeagentLaunch, ptyModule: pty, dataDir: getHubDataDir(),
         permissionGate: opts.codeagentMemberCard === true ? this._memberCardGate(id, { ...opts, cwd: spawnCwd }) : null,
         beforeSend: opts.codeagentMemberCard === true ? () => this._memberCardSelfcheckSettled(id) : null })
+      : structuredAcpCli
+      ? new (require('./acp-session').AcpSession)(require('./acp-cli-families').buildCardOptions(kind,
+        {...opts,id,cwd:spawnCwd},getConfig(),getHubDataDir(),sessionEnv))
       : isOpencodeCli
       ? new (require('./opencode-cli-session').OpencodeCliSession)(require('./opencode-cli-profile').buildOpencodeCliOptions(kind,
         {...opts,id,cwd:spawnCwd},getConfig(),getHubDataDir(),sessionEnv))
@@ -3409,7 +3414,8 @@ class SessionManager extends EventEmitter {
       const mid = ptyProcess.options.model || '';
       currentModel = { id: mid, displayName: mid || 'pi 默认模型' };
     } else if (isOpencodeCli) {
-      const mid = ptyProcess.options.model || '';
+      // 卡片侧（opencode acp）模型写在配置里，显示用 hubModel。
+      const mid = ptyProcess.options.model || ptyProcess.options.hubModel || '';
       currentModel = { id: mid, displayName: mid || 'opencode 默认模型' };
     } else if (isHermes) {
       const mid = ptyProcess.options.hubModel || '';

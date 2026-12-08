@@ -68,7 +68,8 @@ test('config defaults: Claude / DSH / Codex structured on, CodeAgent off, explic
     assert.equal(config.claudeQuotaAutoResume, true);
     fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ runtime: { structuredPrimaryByKind: { claude: false, codeagent: false, dsh: false, codex: false } } }));
     hubConfig.clearConfigCache();
-    assert.ok(Object.values(hubConfig.getConfig().structuredPrimaryByKind || {}).every(v => v === false), '显式关掉的四家都关');
+    const saved = hubConfig.getConfig().structuredPrimaryByKind || {};
+    assert.ok(['claude', 'codeagent', 'dsh', 'codex'].every(k => saved[k] === false), '显式关掉的四家都关');
   } finally {
     if (prev === undefined) delete process.env.CLAUDE_HUB_DATA_DIR; else process.env.CLAUDE_HUB_DATA_DIR = prev;
     hubConfig.clearConfigCache();

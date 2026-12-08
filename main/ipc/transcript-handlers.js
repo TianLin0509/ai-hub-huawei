@@ -178,6 +178,13 @@ async function parseProviderTranscript(args = {}, deps) {
       } catch (error) {
         // A failed connection must not hide saved Codex history. Only read the
         // bound, identity-checked file; this is not a reconnect or turn replay.
+        // ACP 卡片没连上（启动取消、超时、断开）：照样显示 Hub 已存的卡片历史（新会话就是空的），原因由输入框状态行说，
+        // 不在卡片区报「加载历史失败：ACP 连接已关闭」。
+        if (session?.runtimeBackend === 'acp' && typeof nativeCodex.readTranscript === 'function') {
+          let turns = [];
+          try { turns = nativeCodex.readTranscript({ limit: 50, fromTail: true, ...opts, toolPreviews: true }) || []; } catch (_) { turns = []; }
+          return { turns, transcriptPath: null, source: 'acp', error: null, connectionError: error.message };
+        }
         const sid=session?.codexSid || nativeCodex.runtime?.threadId;
         const saved=session?.transcriptPath || nativeCodex.options?.resumePath;
         if (session?.runtimeBackend !== 'codex-app-server' || !sid || !saved
@@ -357,6 +364,12 @@ async function parseProviderTranscript(args = {}, deps) {
       const dshTurns = require('../../core/dsh-cli-session').readDshCliTranscript(transcriptPath, parseOpts);
       return { turns: isDshBranchView(record, parseOpts) ? await withInheritedBranchTurns(args, deps, session, dshTurns, parseOpts, transcriptPath) : dshTurns,
         transcriptPath, source: 'provider-cli', error: null };
+    }
+    // ACP 卡片一族（opencode 等，core/acp-cli-families.js）最后停在卡片侧：读 Hub 的 ACP 历史库（和 Hermes 同一处）；读不到再按终端快照读。
+    if (record && record.channelPrimary === 'structured' && record.channel !== 'pty' && require('../../core/acp-cli-families').isAcpCliKind(record.kind || inKind)) {
+      const turns = require('../../core/acp-session').readStoredAcpTranscript({ id: hubSessionId, kind: String(record.kind || inKind).replace(/-resume$/, ''), cwd: record.cwd,
+        profileId: record.acpProfileId, storeDir: require('node:path').join(deps.dataDir || require('../../core/data-dir').getHubDataDir(), 'acp-history') }, parseOpts);
+      if (turns && turns.length) return { turns, transcriptPath: null, source: 'acp', error: null };
     }
     // opencode（2026-11-26）：休眠会话读 Hub 每轮结束另存的快照。
     if (String(record?.kind || inKind).replace(/-resume$/, '') === 'opencode' && transcriptPath && /transcript-ses_[A-Za-z0-9]+.json$/i.test(transcriptPath)) {

@@ -62,12 +62,59 @@ function acpTurnUsage(options, threadId, nativeResult, startedAt, completedAt, {
     hubGeneration: { outputTokens, activeMs, calls, method: 'api-duration' } } : {};
 }
 
+// CLI 回放的 session/update 序列 → 轮次（按 user 消息分轮；同一 messageId 的分片拼起来，工具按 toolCallId 合并）。
+// 没带 messageId 的 CLI（ACP 规范里可省）：紧挨着的同类分片算同一段，中间隔了别的更新才另起（审查 P2-3）。
+function acpReplayTurns(log) {
+  const turns = [];
+  let cur = null;
+  let prevKind = null;
+  let segment = 0;
+  const text = update => (update.content?.type === 'text' ? update.content.text || '' : '');
+  for (const update of log || []) {
+    const kind = update?.sessionUpdate;
+    const continuing = prevKind === kind;
+    if (!continuing) segment++;
+    prevKind = kind;
+    if (kind === 'user_message_chunk') {
+      const mid = update.messageId || null;
+      if (!cur || (mid ? cur.messageId !== mid : !continuing)) {
+        cur = { messageId: mid, text: '', items: [{ key: 'user', type: 'userMessage', content: [{ type: 'text', text: '' }] }], index: new Map() };
+        turns.push(cur);
+      }
+      cur.text += text(update);
+      cur.items[0].content[0].text = cur.text;
+      continue;
+    }
+    if (!cur) continue;
+    if (kind === 'agent_message_chunk' || kind === 'agent_thought_chunk') {
+      const thought = kind === 'agent_thought_chunk';
+      const key = (thought ? 'thought:' : 'message:') + (update.messageId || 'seg' + segment);
+      let item = cur.index.get(key);
+      if (!item) { item = { key, type: thought ? 'reasoning' : 'agentMessage', text: '' }; cur.index.set(key, item); cur.items.push(item); }
+      item.text += text(update);
+      if (thought) item.summary = [item.text];
+    } else if ((kind === 'tool_call' || kind === 'tool_call_update') && update.toolCallId) {
+      const key = 'tool:' + update.toolCallId;
+      const prior = cur.index.get(key);
+      const { sessionUpdate, ...rest } = update;
+      const status = update.status === 'in_progress' || update.status === 'pending' ? 'inProgress' : update.status || prior?.status;
+      const item = { ...(prior || {}), ...rest, key, type: 'acpTool', status, result: update.content || prior?.result, isError: update.status === 'failed' };
+      if (prior) cur.items[cur.items.indexOf(prior)] = item; else cur.items.push(item);
+      cur.index.set(key, item);
+    }
+  }
+  // 回放是已结束的历史：还挂着「进行中」的工具按已结束显示（结果以 CLI 记录为准）。
+  for (const turn of turns) for (const item of turn.items) if (item.type === 'acpTool' && item.status === 'inProgress') item.status = 'completed';
+  return turns.map(({ messageId, text: t, items }) => ({ messageId, text: t, items }));
+}
+
 class AcpSession extends EventEmitter {
   constructor(options) {
     super();
     this.options = options;
     this.label = require('./native-ui-labels').nativeUiLabel({runtimeBackend:BACKEND,kind:options.kind});
-    this.runtime = { ...createNativeRuntime(), epoch: (options.restoredRuntime?.epoch || 0) + 1, reason: '正在连接原生 Harness' };
+    // connectingSince：开始连接的时刻，输入框状态行据此显示「正在启动 … 已用 N 秒」（绝不「没有响应」）。
+    this.runtime = { ...createNativeRuntime(), epoch: (options.restoredRuntime?.epoch || 0) + 1, reason: '正在连接原生 Harness', connectingSince: Date.now() };
     this.threadId = null;
     this.items = new Map();
     this.history = new Map((options.forkHistory || []).map(turn=>[turn.id,structuredClone(turn)]));
@@ -205,6 +252,11 @@ class AcpSession extends EventEmitter {
       this.restoring = false;
       for(const message of this.prebound || [])this.notification(message);
       this.prebound=[];
+      if (resumeId && this.options.importReplayTurns) {
+        try { this.importReplayTurns(this.replayLog || []); }
+        catch (error) { this.replayImport = { state: 'failed', added: 0 }; this.backstage.note(this.label, '补回终端里的轮次失败：' + error.message); }
+      }
+      this.replayLog = null;
       this.configOptions = result.configOptions || [];
       this.models = result.models || null;
       this.modes = result.modes || null;
@@ -228,13 +280,17 @@ class AcpSession extends EventEmitter {
         if (effort) await this.configure({ effort }, true);
       }
       if(resumeId)for(const saved of this.saved?.configOptions || []) {
-        if(!(saved.category==='thought_level' || (saved.category==='mode' && this.options.permissionPolicy!=='bypass')))continue;
+        // applyModeOnResume：模式按 Hub 记录的权限档设（下面一步），不先恢复上次进程里的旧模式（审查 P2-4）。
+        if(!(saved.category==='thought_level' || (saved.category==='mode' && this.options.permissionPolicy!=='bypass' && !this.options.applyModeOnResume)))continue;
         // 换线路后（如 Token Plan → DeepSeek API）原档位可能不再提供：跳过并记一笔，不让旧档位卡住整个会话。
         const offered=this.configOptions.find(o=>o.id===saved.id)?.options?.flatMap(o=>o.options || [o]).some(o=>o.value===saved.currentValue);
         if(saved.category==='thought_level' && !offered){this.backstage.note(this.label,'未恢复思考强度 '+saved.currentValue+'：当前线路不提供');continue;}
         await this.configure({configId:saved.id,value:saved.currentValue},true);
       }
-      if ((!resumeId || this.options.permissionPolicy==='bypass') && this.options.defaultMode) {
+      // applyModeOnResume：权限档由 Hub 会话记录决定（ACP 卡片一族可中途切档），恢复时也按记录设一次，不沿用上次进程里的模式。
+      // 中途可切档的卡片：启动时按记录的档设会话模式，和会话中切档走同一个方法（configOptions 或旧式 session/set_mode，都没有就报错）。
+      if (this.options.permissionModes && this.options.defaultMode) await this.applyAgentMode(this.options.defaultMode, true);
+      else if ((!resumeId || this.options.permissionPolicy==='bypass' || this.options.applyModeOnResume) && this.options.defaultMode) {
         const mode=this.configOptions.find(o=>o.category==='mode');
         if(!mode && this.options.permissionPolicy==='bypass')throw new Error('原生 Harness 未提供可确认的完全权限模式');
         if(mode)await this.configure({configId:mode.id,value:this.options.defaultMode},true);
@@ -260,9 +316,28 @@ class AcpSession extends EventEmitter {
       this.client?.close();
       // Intentional cleanup emits its own generic disconnect; retain the
       // actual startup failure after closing the child process.
-      this.apply({ type: 'disconnect', reason: error.message });
+      this.apply({ type: 'disconnect', reason: this.startFailureReason(error) });
+      this.startCancelRequested = false;
       throw error;
     }
+  }
+  // 启动没成功的人话原因（输入框状态行旁边就是「核对连接」按钮，点了重新启动）：用户取消、握手超时单独说清，其余保留原文。
+  startFailureReason(error) {
+    const name = this.label || 'AI';
+    if (this.startCancelRequested) return `已取消启动 ${name}；点「重新启动」可再试`;
+    const timeout = /^ACP 请求超时：(initialize|session\/(?:new|load|resume))/.exec(String(error?.message || ''));
+    if (timeout) {
+      const sec = Math.round((Number(this.options.launch?.timeoutMs) || 30000) / 1000);
+      return `${name} 启动超时：${sec} 秒没有响应（电脑很忙或程序卡住了）；点「重新启动」再试`;
+    }
+    return String(error?.message || error || name + ' 没能启动');
+  }
+  // 启动中取消（输入框停止按钮）：结束这次启动的子进程，状态落到「已取消启动」，不留一直「正在启动」。
+  cancelStart() {
+    if (this.active || this.runtime.connection !== 'connecting' || !this.bootstrapping) return false;
+    this.startCancelRequested = true;
+    this.client?.close();
+    return true;
   }
   acknowledge() {
     const active = this.active;
@@ -294,6 +369,8 @@ class AcpSession extends EventEmitter {
     }
     if (message.method !== 'session/update' || message.params?.sessionId !== this.threadId) return;
     const update = message.params.update;
+    // 接回时 CLI 回放的历史（session/load）：开了 importReplayTurns 的先记下，接回后把卡片里没有的尾部轮次补进卡片历史。
+    if (update && this.restoring && this.options.importReplayTurns) { (this.replayLog ||= []).push(update); return; }
     if (!update || this.restoring) return; // Replay must not create a second live turn.
     if (update.sessionUpdate === 'config_option_update') {
       this.configOptions = update.configOptions || [];
@@ -345,7 +422,7 @@ class AcpSession extends EventEmitter {
     if (changedItem) this.changed(changedItem);
   }
   async request(message) {
-    const p = message.params || {};
+    let p = message.params || {};
     if (p.sessionId !== this.threadId || !this.active || this.restoring) {
       return this.client.respond(message.id, null, { code: -32602, message: 'No active session turn' });
     }
@@ -355,10 +432,27 @@ class AcpSession extends EventEmitter {
     if (this.active.cancelling) return this.client.respond(message.id, this.cancelResponse(message));
     this.acknowledge();
     // Explicit user-selected full access. Real questions still need user input.
-    if(this.options.permissionPolicy==='bypass' && message.method==='session/request_permission'
+    // 会话中可切权限档的卡片（ACP 卡片一族，options.permissionModes）：不提供也不代选「始终允许」——它会被 CLI 记在进程里，
+    // 之后收紧到「每步确认 / 只读规划」也照样放行（审查 P1-1，真实 opencode 复现）。只读规划下改文件类请求由 Hub 直接拒绝兜底。
+    const switchable = !!this.options.permissionModes && message.method==='session/request_permission' && !p.toolCall?._meta?.qwenQuestions;
+    // 有「允许一次」才去掉「始终允许」（只给了始终允许的 CLI 仍要能批准；那时用过就记下，收紧档位时重启进程清掉它的记忆）。
+    if (switchable && Array.isArray(p.options) && p.options.some(o=>o.kind==='allow_once')) p = { ...p, options: p.options.filter(o=>o.kind!=='allow_always') };
+    if (switchable && this.options.permissionPolicy==='plan' && p.toolCall?.kind==='edit') {
+      const reject=(p.options || []).find(o=>o.kind==='reject_once') || (p.options || []).find(o=>/^reject/.test(String(o.kind || '')));
+      const active=this.active,client=this.client,epoch=this.runtime.epoch;
+      const outcome=reject ? {outcome:{outcome:'selected',optionId:reject.optionId}} : {outcome:{outcome:'cancelled'}};
+      return client.respond(message.id,outcome,null,response =>
+        this.active!==active || active.cancelling || this.client!==client || this.runtime.epoch!==epoch || this.closed
+          ? this.cancelResponse(message) : response);
+    }
+    // 「自动允许改文件」（ACP 卡片一族，core/acp-cli-families.js）：改文件类工具自动允许，其余仍交给卡片确认。
+    const autoAllow = this.options.permissionPolicy==='bypass'
+      || (this.options.permissionPolicy==='acceptEdits' && p.toolCall?.kind==='edit');
+    if(autoAllow && message.method==='session/request_permission'
         && !p.toolCall?._meta?.qwenQuestions) {
       const allow=(p.options || []).find(o=>o.kind==='allow_once') || (p.options || []).find(o=>o.kind==='allow_always');
       if(!allow)throw new Error('原生权限请求没有允许选项，无法按完全权限执行');
+      if (switchable && allow.kind==='allow_always') this.alwaysGranted = true;
       const active=this.active,client=this.client,epoch=this.runtime.epoch;
       return client.respond(message.id,{outcome:{outcome:'selected',optionId:allow.optionId}},null,response =>
         this.active!==active || active.cancelling || this.client!==client || this.runtime.epoch!==epoch || this.closed
@@ -622,6 +716,8 @@ class AcpSession extends EventEmitter {
       if (!answers || questions.some((q,index)=>typeof answers[String(index)]!=='string' || !answers[String(index)].trim())) throw new Error('请填写每个问题的回答');
       if (Object.keys(answers).some(key=>!/^\d+$/.test(key) || Number(key)>=questions.length)) throw new Error('未知提问字段');
     }
+    if (this.options.permissionModes && outcome.outcome === 'selected'
+        && request.params.options?.find(option => option.optionId === outcome.optionId)?.kind === 'allow_always') this.alwaysGranted = true;
     await respond({ outcome, ...(answers ? {answers} : {}) });
     this.apply({ type: 'resolved', threadId: this.threadId, requestId });
     return { ok: true };
@@ -630,6 +726,7 @@ class AcpSession extends EventEmitter {
     return request.method === 'elicitation/create' ? { action:'cancel' } : { outcome:{ outcome:'cancelled' } };
   }
   async interrupt() {
+    if (this.cancelStart()) return { ok: true, cancelledStart: true };
     if (!this.active || this.runtime.connection !== 'connected') throw new Error('没有可确认的 ACP 活跃轮次');
     const active = this.active, client = this.client;
     if (active.cancelling) return { ok:true, pending:true };
@@ -656,10 +753,86 @@ class AcpSession extends EventEmitter {
     } catch (error) { client.fail(error); throw error; }
     return { ok: true, pending: true };
   }
+  // 同一会话在别处（如 CLI 自己的终端）聊过的轮次：接回时按 CLI 回放的历史补进卡片（ACP 卡片一族，options.importReplayTurns）。
+  // 只补卡片最后一轮之后的部分（终端轮次总在卡片最后一轮之后），不往中间插：历史库按首次写入定顺序，中间插会乱序。
+  // 卡片历史为空（会话从终端开始）时全部补入；卡片有历史却在回放里对不上，不补（宁缺勿错）。返回补入的轮数。
+  importReplayTurns(log) {
+    // 结果记在 replayImport：ok 补上了（或无需补）；skipped 对不上没补；failed 出错。交接适配器据此决定待发箱能不能自动核对。
+    this.replayImport = { state: 'ok', added: 0 };
+    const replay = acpReplayTurns(log);
+    if (!replay.length) return 0;
+    const norm = value => String(value || '').replace(/\s+/g, ' ').trim();
+    const textOf = turn => norm((turn.items || []).filter(i => i.type === 'userMessage').flatMap(i => i.content || []).filter(c => c.type === 'text').map(c => c.text || '').join(' '));
+    const hub = [...this.history.values()];
+    let from = 0;
+    if (hub.length) {
+      // 卡片轮次按先后在回放里逐个往前找（找最早的同文那一轮），同一句短话（如「继续」）出现多次也不会对到终端里那一轮上；
+      // 回放里找不到的卡片轮（没送到 CLI、带附件改写过）跳过。卡片最后 3 轮里至少有一轮对上才认，否则不补（宁缺勿错）。
+      let at = 0, lastMatched = -1, lastHubMatched = -1;
+      hub.forEach((turn, index) => {
+        const text = textOf(turn);
+        if (!text) return;
+        for (let k = at; k < replay.length; k++) if (norm(replay[k].text) === text) { lastMatched = k; lastHubMatched = index; at = k + 1; break; }
+      });
+      if (lastMatched < 0 || lastHubMatched < hub.length - 3) { this.replayImport = { state: 'skipped', added: 0 }; return 0; }
+      from = lastMatched + 1;
+    }
+    let added = 0;
+    const model = this.options.hubModel || this.currentModel || this.options.model || null;
+    for (const r of replay.slice(from)) {
+      const id = 'replay-' + (r.messageId || randomUUID());
+      if (this.history.has(id)) continue;
+      // 显示用的时间取补入时刻（回放不带时间）；待发箱核对不认补入的轮次（importedFrom），不会把旧话当成交接后新发的。
+      const at = Date.now();
+      const items = r.items.map(item => ({ ...item, id: id + ':' + item.key, key: undefined, hubStartedAt: at }));
+      this.history.set(id, { id, status: 'completed', model, hubStartedAt: at, hubCompletedAt: at, importedFrom: 'replay', items });
+      added++;
+    }
+    if (added) { this.trimHistory(); this.persist(); }
+    this.replayImport = { state: 'ok', added };
+    return added;
+  }
+  // 会话中切权限档（ACP 卡片一族，core/session-permission-switch.js live-acp）：options.permissionModes 给出每一档的
+  // { policy, agentMode }。policy 是 Hub 代答权限请求的方式（只改本进程，立即生效）；agentMode 是 CLI 自己的会话模式，
+  // 经 session/set_config_option（category=mode）或旧式 session/set_mode 设，CLI 确认后才算切成。回合进行中不切。
+  // 设 CLI 的会话模式：优先 configOptions(category=mode)，回落旧式 session/set_mode；两样都没有就报错，不静默停在可写模式。
+  async applyAgentMode(modeId, starting = false) {
+    const option = this.configOptions.find(o => o.category === 'mode');
+    if (option) {
+      if (option.currentValue !== modeId) await this.configure({ configId: option.id, value: modeId }, starting);
+      return;
+    }
+    if (this.modes?.availableModes?.some(m => m.id === modeId)) {
+      if (this.modes.currentModeId !== modeId) {
+        await this.client.request('session/set_mode', { sessionId: this.threadId, modeId });
+        this.modes = { ...this.modes, currentModeId: modeId };
+      }
+      return;
+    }
+    throw new Error('原生 Harness 未提供会话模式：' + modeId);
+  }
+  async setPermissionMode(mode) {
+    const plan = this.options.permissionModes?.[mode];
+    if (!plan) throw new Error('这个工具在卡片里没有这一档权限');
+    await this.start();
+    if (this.active) throw new Error('AI 正在回答，等这一轮结束再切权限');
+    // 用过「始终允许」后收紧到每步确认 / 只读规划：CLI 进程里记着那条放行规则，重启进程（按原会话接回）清掉它再设模式。
+    if (this.alwaysGranted && ['ask', 'plan'].includes(plan.policy)) {
+      this.options.permissionPolicy = plan.policy;
+      this.options.defaultMode = plan.agentMode || this.options.defaultMode;
+      this.alwaysGranted = false;
+      await this.reconnect();
+    } else if (plan.agentMode) await this.applyAgentMode(plan.agentMode);
+    this.options.permissionPolicy = plan.policy;
+    this.options.defaultMode = plan.agentMode || this.options.defaultMode;
+    this.options.permissionMode = mode;
+    this.persist();
+    return { permissionMode: mode, policy: plan.policy, agentMode: plan.agentMode || null };
+  }
   async configure({ model, effort, configId, value:configValue }, starting = false) {
     if (!starting) await this.start();
     // Hermes 的模型编号是「custom:<模型>」，公司网关的模型名可能带 /：只对它放宽，仍不收 ..。
-    const modelOk = this.options.kind === 'hermes' ? /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$/.test(model) && !model.includes('..') : /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(model);
+    const modelOk = (this.options.kind === 'hermes' || this.options.relaxedModelNames === true) ? /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$/.test(model) && !String(model).includes('..') : /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(model);
     if(model && !modelOk)throw new Error('套餐 profile 不允许切到其他供应商命名空间');
     if (this.active) throw new Error('请等待当前轮次结束后修改模型');
     if(this.configuring)throw new Error('正在确认上一项配置');
@@ -765,9 +938,13 @@ class AcpSession extends EventEmitter {
     this.promptQueue.hold('连接已恢复，请确认后发送');
     this.persist();
     this.client?.close();
-    this.runtime = { ...createNativeRuntime(this.runtime.epoch + 1), submission: this.runtime.submission };
+    this.runtime = { ...createNativeRuntime(this.runtime.epoch + 1), submission: this.runtime.submission, connectingSince: Date.now() };
+    this.emit('state', this.runtime);
     this.active = null;
-    this.options.resumeId = this.threadId;
+    this.startCancelRequested = false;
+    // 启动中取消或超时后重新启动：这时还没接上会话（threadId 为空），沿用原来要接回的会话 id，
+    // 不能用空值覆盖——否则会静默新建一个空会话，丢掉原会话（审查 P1-2）。
+    if (this.threadId) this.options.resumeId = this.threadId;
     this.ready = null;
     return this.start();
   }
@@ -823,4 +1000,4 @@ function readStoredAcpTranscript({ id, kind, cwd, profileId, storeDir, throwOnEr
     return reader.readTranscript(options);
   } finally { try { reader._historyStore?.close(); } catch (_) {} try { reader.backstage?.close?.(); } catch (_) {} }
 }
-module.exports = { AcpSession, BACKEND, acpTurnUsage, readStoredAcpTranscript, unknownSubmissionIds };
+module.exports = { acpReplayTurns, AcpSession, BACKEND, acpTurnUsage, readStoredAcpTranscript, unknownSubmissionIds };

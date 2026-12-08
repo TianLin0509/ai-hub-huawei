@@ -2209,6 +2209,8 @@ function registerSessionIpc(ipcMain, deps) {
       isMember: s => require('../../core/workspace-guard').isMember(s, sessionId),
       nativeClaude: session.runtimeBackend === 'claude-stream-json' ? !!sessionManager.getNativeClaude?.(sessionId) : undefined,
       serve: session.codeagentRunMode === 'serve' || session.acpProfileId === 'codeagent-serve' ? !!sessionManager.getNativeSession?.(sessionId)?.setPermissionMode : undefined,
+      acpCard: session.runtimeBackend === 'acp' && !session.cliRuntime && require('../../core/acp-cli-families').isAcpCliKind(session.kind)
+        ? typeof sessionManager.getNativeSession?.(sessionId)?.options?.permissionModes === 'object' : undefined,
     });
     if (!plan.ok || plan.unchanged) return plan;
     // 终端会话的「正在回答」：主进程里会话信息的 status 不跟回合走（绿区 r3 与隔离实测：回答中仍是空闲，会被按新档重启打断这一轮），
@@ -2231,6 +2233,12 @@ function registerSessionIpc(ipcMain, deps) {
         saved(applied);
         if (applied !== plan.mode) return { ok: false, error: 'engine-mismatch', message: `引擎回报的权限档是「${applied}」，没切到所选的档`, mode: applied };
         return { ok: true, mode: applied, route: plan.route, appliesOn: 'now' };
+      }
+      // ACP 卡片一族：CLI 确认会话模式后才算切成，当场生效。
+      if (plan.route === 'live-acp') {
+        const result = await sessionManager.getNativeSession(sessionId).setPermissionMode(plan.mode);
+        saved(result.permissionMode);
+        return { ok: true, mode: result.permissionMode, route: plan.route, appliesOn: 'now' };
       }
       if (plan.route === 'live-serve') {
         const result = await sessionManager.getNativeSession(sessionId).setPermissionMode(plan.mode);

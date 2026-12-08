@@ -1,6 +1,6 @@
 {
  "$comment": "设置页搜索与 Ctrl+K 命令面板用的功能/设置索引，由 tools/help-manual/build-help-manual.js 从界面代码生成，不要手改。",
- "version": "5.6.254",
+ "version": "5.6.275",
  "items": [
   {
    "id": "f001",
@@ -886,6 +886,22 @@
   },
   {
    "id": "f059",
+   "kind": "config",
+   "name": "opencode",
+   "where": "设置 → ⚙️ 设置 → 实验：结构化主通道",
+   "desc": "",
+   "steps": [
+    {
+     "click": "#options-settings",
+     "unless": "#config-modal:not(.hidden) #config-main-view:not(.hidden)"
+    },
+    {
+     "highlight": "#cfg-structured-primary-opencode"
+    }
+   ]
+  },
+  {
+   "id": "f060",
    "kind": "config-section",
    "name": "负责人组队",
    "where": "设置 → ⚙️ 设置",
@@ -904,7 +920,7 @@
    ]
   },
   {
-   "id": "f060",
+   "id": "f061",
    "kind": "config",
    "name": "负责人组队自动批准",
    "where": "设置 → ⚙️ 设置 → 负责人组队",
@@ -920,7 +936,7 @@
    ]
   },
   {
-   "id": "f061",
+   "id": "f062",
    "kind": "config-section",
    "name": "隐私",
    "where": "设置 → ⚙️ 设置",
@@ -939,7 +955,7 @@
    ]
   },
   {
-   "id": "f062",
+   "id": "f063",
    "kind": "config",
    "name": "纯离线模式：不向社区同步状态",
    "where": "设置 → ⚙️ 设置 → 隐私",
@@ -955,7 +971,7 @@
    ]
   },
   {
-   "id": "f063",
+   "id": "f064",
    "kind": "optional",
    "name": "助理",
    "where": "设置 → 🧩 可选功能",
@@ -973,7 +989,7 @@
    ]
   },
   {
-   "id": "f064",
+   "id": "f065",
    "kind": "optional",
    "name": "帖子",
    "where": "设置 → 🧩 可选功能",
@@ -991,7 +1007,7 @@
    ]
   },
   {
-   "id": "f065",
+   "id": "f066",
    "kind": "optional",
    "name": "考勤",
    "where": "设置 → 🧩 可选功能",
@@ -1009,7 +1025,7 @@
    ]
   },
   {
-   "id": "f066",
+   "id": "f067",
    "kind": "optional",
    "name": "门户待办",
    "where": "设置 → 🧩 可选功能",
@@ -1027,7 +1043,7 @@
    ]
   },
   {
-   "id": "f067",
+   "id": "f068",
    "kind": "optional",
    "name": "会议室",
    "where": "设置 → 🧩 可选功能",
@@ -1045,7 +1061,7 @@
    ]
   },
   {
-   "id": "f068",
+   "id": "f069",
    "kind": "optional",
    "name": "关窗口时最小化到托盘",
    "where": "设置 → 🧩 可选功能",
@@ -1063,7 +1079,7 @@
    ]
   },
   {
-   "id": "f069",
+   "id": "f070",
    "kind": "optional",
    "name": "再打开 Hub 时提示切过去",
    "where": "设置 → 🧩 可选功能",
@@ -1081,7 +1097,7 @@
    ]
   },
   {
-   "id": "f070",
+   "id": "f071",
    "kind": "optional",
    "name": "桌宠",
    "where": "设置 → 🧩 可选功能",
@@ -1099,7 +1115,7 @@
    ]
   },
   {
-   "id": "f071",
+   "id": "f072",
    "kind": "optional",
    "name": "底栏网速与显卡读数",
    "where": "设置 → 🧩 可选功能",
@@ -1117,7 +1133,7 @@
    ]
   },
   {
-   "id": "f072",
+   "id": "f073",
    "kind": "optional",
    "name": "后台会话搜索索引",
    "where": "设置 → 🧩 可选功能",
@@ -1135,7 +1151,7 @@
    ]
   },
   {
-   "id": "f073",
+   "id": "f074",
    "kind": "optional",
    "name": "CodeAgent 多账号额度自动刷新",
    "where": "设置 → 🧩 可选功能",
@@ -1153,7 +1169,7 @@
    ]
   },
   {
-   "id": "f074",
+   "id": "f075",
    "kind": "config-section",
    "name": "低开销模式 / 资源与后台",
    "where": "设置 → ⚙️ 设置 → 资源与后台",
@@ -1169,7 +1185,7 @@
    ]
   },
   {
-   "id": "f075",
+   "id": "f076",
    "kind": "page-setting",
    "name": "公司域名",
    "where": "考勤 → 设置",
@@ -1200,7 +1216,7 @@
    ]
   },
   {
-   "id": "f076",
+   "id": "f077",
    "kind": "page-setting",
    "name": "核心工作时间",
    "where": "考勤 → 设置",
@@ -1231,7 +1247,7 @@
    ]
   },
   {
-   "id": "f077",
+   "id": "f078",
    "kind": "page-setting",
    "name": "考勤页",
    "where": "考勤 → 设置",
@@ -1262,7 +1278,7 @@
    ]
   },
   {
-   "id": "f078",
+   "id": "f079",
    "kind": "page-setting",
    "name": "每天自动读取一次",
    "where": "考勤 → 设置",

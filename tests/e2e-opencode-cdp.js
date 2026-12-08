@@ -159,6 +159,11 @@ async function freshUser() {
 async function conversation() {
   const mock = await startMockModel();
   writeOpencodeOwnConfig(mock.address().port);
+  // 2026-12-08 起 opencode 新建默认走卡片（tests/e2e-opencode-card-cdp.js 覆盖）；本脚本测终端方式：设置里关掉 opencode 的卡片开关。
+  const configFile = path.join(data, 'config.json');
+  let hubConfig = {}; try { hubConfig = JSON.parse(fs.readFileSync(configFile, 'utf8')); } catch {}
+  hubConfig.runtime = { ...(hubConfig.runtime || {}), structuredPrimaryByKind: { ...(hubConfig.runtime?.structuredPrimaryByKind || {}), opencode: false, defaultsRev: 2 } };
+  fs.writeFileSync(configFile, JSON.stringify(hubConfig, null, 2));
   report.checks.push('对话段用本机模拟模型（写在 opencode 自己的配置里），不是真实大模型');
   let s = await open('oc-chat-1');
   let id;

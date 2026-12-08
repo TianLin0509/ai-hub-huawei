@@ -12,7 +12,8 @@ const okPid = pid => Number.isSafeInteger(pid) && pid > 0 && pid !== process.pid
 const BIRTH_SLACK_MS = 500;
 // 已接好主进程接线的家族：只有它们能「新建」进结构化（手改配置打开别家开关也不进未接线路径）。
 // 按记录恢复的结构化会话不受此限。CodeAgent 接线完成时由它的任务加入。
-const WIRED_FAMILIES = new Set(['claude', 'dsh', 'codex']);
+// ACP 卡片一族（core/acp-cli-families.js）按表加入：建会话分支和通用适配器已接好。
+const WIRED_FAMILIES = new Set(['claude', 'dsh', 'codex', ...require('./acp-cli-families').kinds()]);
 const getConfigSafe = () => { try { return require('./hub-config').getConfig() || {}; } catch { return {}; } };
 
 /** 对外视图：写入方在终端时呈现为终端会话（内部 info 不改，见 session-channel-host followChannelMeta 的说明）。 */
@@ -221,6 +222,9 @@ const methods = {
     }
     // 写入方的出生时间取到后补登持有身份（写锁里记真实出生时间，不用登记时刻冒充）。
     this._channelTrackHolder(id, ptyProcess);
+    // 登记时子进程可能还没起（ACP 卡片在 start 里才拉起 CLI，opencode 终端要先挑端口再起 PTY；重连会换新 PID）：
+    // 两侧都在 bound / state 时补登，PID 一出现就核实出生时间，不让它一直停在 unverifiedPids（审查 P1-3）。
+    if (typeof ptyProcess?.on === 'function') for (const event of ['bound', 'state']) ptyProcess.on(event, () => this._channelTrackHolder(id, ptyProcess));
     if (plan.runtime === 'structured' && typeof ptyProcess?.on === 'function') {
       const note = () => { if (this.sessions.get(id)?.pty === ptyProcess) this._channelController?.noteOutput(id); };
       for (const event of ['item', 'items', 'data', 'usage']) ptyProcess.on(event, note);
@@ -375,8 +379,9 @@ const methods = {
       const seen = snaps.find(x => x && x.pid === pid)?.snap?.find?.(row => row.pid === pid)?.birth;
       return birth && (!seen || Number(seen) === birth) ? birth : null;
     };
-    const results = exitedCleanly ? killablePids.map(pid => ({ pid, ok: true }))
-      : await Promise.all(killablePids.map(async pid => {
+    // 句柄发了 exit 也逐个核对 PID 确实不在了（AcpSession.kill 同步发 exit，子进程可能还在退出中）：
+    void exitedCleanly;
+    const results = await Promise.all(killablePids.map(async pid => {
         if (!tree.alive(pid)) return { pid, ok: true };
         const rootBirth = birthOf(pid);
         // 没有出生时间证明身份：不按 PID 结束，只等句柄结束的结果。

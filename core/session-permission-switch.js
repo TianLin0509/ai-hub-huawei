@@ -3,6 +3,7 @@
 // 原则：哪个后端能真切就真切；切不了的灰掉并写一句人话原因；绝不「显示切了、实际没切」。
 //   live-claude  Claude 结构化 / 卡片（stream-json）：引擎的 set_permission_mode 控制帧，引擎回执后才算切成，当场生效；
 //   live-serve   CodeAgent 卡片（serve）：权限档随每条消息的 permission_mode 发给 serve，下一条消息起生效；
+//   live-acp     ACP 卡片一族（opencode 等，core/acp-cli-families.js）的卡片：Hub 改代答方式 + CLI 确认会话模式，当场生效；
 //   restart      终端（PTY）会话：CLI 只认启动参数，按新档「休眠 → 按原会话恢复」冷重启（几秒，聊天记录接着用）；
 //   unsupported  其余（Codex 原生、DSH / Hermes 卡片等）：说明原因，请新建会话。
 // 受守卫约束的会话（组队成员、群聊成员、队友来访、PPT 页、助理等专用会话、自动运行、旁观）一律不提供切换：
@@ -45,7 +46,7 @@ function currentMode(session) {
 const CODEAGENT_TERMINAL_REASON = 'CodeAgent 终端会话续接后仍按开会话时的权限执行，要换权限请新建会话（卡片方式可以当场切换）。';
 
 // 这个会话走哪条切换路径。nativeClaude / serve：主进程传「引擎连接在不在」，界面不传（按会话字段推断）。
-function routeFor(session, { nativeClaude, serve } = {}) {
+function routeFor(session, { nativeClaude, serve, acpCard } = {}) {
   const kind = baseKind(session);
   if (!modes.supportsSwitch(kind)) return { route: 'unsupported', reason: '这个工具没有可切换的权限档。' };
   if (session.runtimeBackend === 'claude-stream-json') {
@@ -60,6 +61,13 @@ function routeFor(session, { nativeClaude, serve } = {}) {
   // CodeAgent 终端：CLI 续接旧会话时沿用开会话时的权限（底栏显示新档、实际仍按旧档执行，绿区 r4 实测 b3），
   // 按新档重启续接不能真正生效：不提供中途换档，改为「用新权限新建会话」（同一工作目录、同一账号）。
   if (kind === 'codeagent' && !session.runtimeBackend) return { route: 'new-session', reason: CODEAGENT_TERMINAL_REASON };
+  // ACP 卡片一族（opencode 等）：卡片侧当场切；终端侧（有 cliRuntime 的 provider CLI 终端）按新档冷重启，CLI 按新档的配置启动。
+  if (session.runtimeBackend === 'acp' && require('./acp-cli-families').isAcpCliKind(kind)) {
+    if (session.cliRuntime) return { route: 'restart' };
+    if (acpCard === false) return { route: 'unsupported', reason: '卡片连接还没就绪，稍后再试。' };
+    if (session.nativeRuntime?.connection === 'connecting') return { route: 'unsupported', reason: '卡片还在启动，连上后再切权限。' };
+    return { route: 'live-acp' };
+  }
   if (session.runtimeBackend === 'codex-app-server') return { route: 'unsupported', reason: 'Codex 原生会话的审批与沙箱在建会话时定死，中途换不了；请新建一个会话。' };
   if (session.runtimeBackend) return { route: 'unsupported', reason: '卡片方式的这个工具中途换不了权限档；请新建一个会话，或改用终端方式。' };
   return { route: 'restart' };
@@ -77,7 +85,7 @@ function menuFor(session, { isMember = null } = {}) {
     return { id, label: modes.MODES[id].label + (id === 'bypassPermissions' ? '（bypass）' : ''),
       desc: ok ? modes.describe(kind, id) : modes.unsupportedReason(kind, id), supported: ok, current: id === current };
   });
-  const note = route.route === 'live-claude' ? '选了当场生效（AI 正在回答时要等这轮结束再切）。'
+  const note = route.route === 'live-claude' || route.route === 'live-acp' ? '选了当场生效（AI 正在回答时要等这轮结束再切）。'
     : route.route === 'live-serve' ? '选了从下一条消息起生效。'
       : route.route === 'restart' ? '终端里的 AI 只认启动参数：选了会按新档重启这个会话，几秒钟，聊天记录接着用。'
         : route.route === 'new-session' ? route.reason + '点下面的档位，可用新权限新建一个会话（同一工作目录、同一账号，原会话保留）。'
@@ -102,13 +110,13 @@ function turnBusy(session, { turnActive = false } = {}) {
 }
 
 // 主进程核对：白名单 + 守卫 + 路径。返回 { ok, mode, route } 或 { ok:false, message }。
-function checkRequest(session, mode, { isMember = null, nativeClaude, serve } = {}) {
+function checkRequest(session, mode, { isMember = null, nativeClaude, serve, acpCard } = {}) {
   const guard = guardReason(session, { isMember });
   if (guard) return { ok: false, error: 'guarded', message: guard };
   const kind = baseKind(session);
   const value = modes.normalize(kind, mode);
   if (!value) return { ok: false, error: 'unsupported-mode', message: modes.unsupportedReason(kind, mode) || '这个工具没有这一档。' };
-  const route = routeFor(session, { nativeClaude, serve });
+  const route = routeFor(session, { nativeClaude, serve, acpCard });
   if (route.route === 'unsupported' || route.route === 'new-session') return { ok: false, error: 'unsupported', message: route.reason };
   if (value === currentMode(session)) return { ok: true, unchanged: true, mode: value, route: route.route };
   return { ok: true, mode: value, route: route.route };

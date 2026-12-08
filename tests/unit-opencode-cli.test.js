@@ -55,12 +55,14 @@ test('启动参数：本机服务只听 127.0.0.1、带随机密码、Hub 线路
   const parsed = JSON.parse(config);
   assert.equal(parsed.provider['hub-deepseek'].options.apiKey, '{env:AI_HUB_OPENCODE_DEEPSEEK_KEY}');
   assert.equal(parsed.provider['hub-deepseek'].npm, '@ai-sdk/openai-compatible');
-  assert.equal(parsed.permission.bash, 'ask');
+  // 权限走 OPENCODE_CONFIG_CONTENT（优先级高于工作目录里的 opencode.json，2026-12-08 审查 P1-1）
+  assert.equal(parsed.permission, undefined);
+  assert.equal(JSON.parse(options.launch.env.OPENCODE_CONFIG_CONTENT).permission.bash, 'ask');
   assert.equal(parsed.autoupdate, false);
   assert.equal(options.launch.env.AI_HUB_OPENCODE_DEEPSEEK_KEY, 'sk-secret-123');
   // 后台会话（autonomous）始终完全放开，免得停在确认框上
   const bg = profile.buildOpencodeCliOptions('opencode', { id: 'hub-2', cwd: dir, permissionMode: 'default', autonomous: true }, {}, dir, env);
-  assert.equal(JSON.parse(fs.readFileSync(bg.launch.env.OPENCODE_CONFIG, 'utf8')).permission, 'allow');
+  assert.equal(JSON.parse(bg.launch.env.OPENCODE_CONFIG_CONTENT).permission, 'allow');
 });
 
 test('恢复：只接受 opencode 的会话 id；线路缺钥匙时说清缺什么、不悄悄换线路', () => {

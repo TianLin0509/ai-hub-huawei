@@ -341,6 +341,20 @@ function buildComposerStatusModel(session, options = {}) {
     throw new Error('buildComposerStatusModel requires the derived runtime status');
   }
   const truth = getSessionRuntimeTruth(session, { now });
+  // ACP 卡片正在启动（还没连上、没有回合）：说清在做什么、已用多久，停止按钮可取消这次启动（AcpSession.cancelStart）。
+  // 以前这段时间显示成红色「状态待核对」，用户以为坏了（绝不「没有响应」铁律）。
+  const acpStarting = session?.runtimeBackend === 'acp' && session.nativeRuntime?.connection === 'connecting'
+    && !session.nativeRuntime.turnId && !(session.nativeRuntime.requests || []).length;
+  if (acpStarting) {
+    const since = Number(session.nativeRuntime.connectingSince) || 0;
+    const waited = since > 0 && now >= since ? now - since : 0;
+    const provider = runtime.provider || 'AI';
+    return { state: COMPOSER_STATUS_WORKING,
+      text: `正在启动 ${provider}…${waited >= 1000 ? ' 已用 ' + formatRuntimeSeconds(waited) : ''}`,
+      detail: waited >= 15000 ? '电脑很忙或第一次启动时会慢一些；点停止可取消' : '',
+      // startCancel：启动阶段运行态的可信度还低，输入框凭这个标记照样亮出停止按钮（取消这次启动）。
+      quickReplies: [], action: null, canStop: true, startCancel: true, runtime };
+  }
   if(session?.runtimeBackend==='codex-app-server' && session.nativeRuntime?.connection==='disconnected'
       && session.nativeRuntime.observation?.state==='reconnecting') {
     const prolonged=now-session.nativeRuntime.observation.since>=30000;
@@ -474,10 +488,14 @@ function buildComposerStatusModel(session, options = {}) {
       state, text: truth.connection === 'disconnected' ? '连接已断开' : '等待连接响应',
       detail:'',quickReplies:[],canStop:false,runtime,action:null,
     };
+    // ACP 卡片这次启动没成功（取消或超时，从没接上会话）：直说「没有启动」，按钮就是重新启动。
+    const acpNeverStarted = session?.runtimeBackend === 'acp' && !session.nativeRuntime?.threadId
+      && /^(?:已取消启动|.+ 启动超时：)/.test(String(session.nativeRuntime?.reason || ''));
     if (native && runtime.state !== RUNTIME_DORMANT) return {
-      state, text: truth.state === 'unknown' ? `${provider} 状态待核对` : `${provider} 连接已断开`,
+      state, text: acpNeverStarted ? `${provider} 没有启动` : truth.state === 'unknown' ? `${provider} 状态待核对` : `${provider} 连接已断开`,
       detail: truth.evidence || '', quickReplies: [], canStop: false, runtime,
-      action: ['codex-app-server','acp','claude-stream-json'].includes(session.runtimeBackend) ? { kind:'reconnect', label:'核对连接' } : null,
+      action: acpNeverStarted ? { kind:'reconnect', label:'重新启动' }
+        : ['codex-app-server','acp','claude-stream-json'].includes(session.runtimeBackend) ? { kind:'reconnect', label:'核对连接' } : null,
     };
     const issue = session && session.connectionIssue;
     const lost = session && session._processLost;

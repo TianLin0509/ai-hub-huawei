@@ -5,7 +5,7 @@
 //
 // ── 适配器接口（core/channel/adapters/<file>.js 导出；缺的方法由 noop 补齐）完整语义见 artifacts 里的适配器合同 ──
 //   声明（只读属性）
-//     kind                         'claude'|'codeagent'|'dsh'
+//     kind                         'claude'|'codeagent'|'dsh'|'codex'|<ACP 卡片一族，见 core/acp-cli-families.js>
 //     hotAttach: boolean           true：去终端时不停结构化，挂一个 TUI 客户端上去（CodeAgent）；false：冷接（停来源再起目标）
 //     sharedHost: boolean          true：结构化进程由多个会话共享（CodeAgent serve、DSH ACP 宿主）。控制器据此：
 //                                  不按进程树结束宿主；冷接 / 强制出口 / 重连后只有适配器回报 sourceConfirmedStopped 才自动补发
@@ -58,21 +58,28 @@
 const path = require('path');
 const { EXCLUDED_PURPOSES } = require('../codeagent-run-mode');
 
-const FAMILIES = Object.freeze(['claude', 'codeagent', 'dsh', 'codex']);
-const KIND_TO_FAMILY = Object.freeze({ claude: 'claude', codeagent: 'codeagent', 'deepseek-acp': 'dsh', codex: 'codex' });
+// 「官方 ACP + 真实终端」一族（opencode 等，core/acp-cli-families.js）：按表追加，族名 = kind = 开关键，共用通用冷交接适配器 acp-cli。
+const ACP_CLI = require('../acp-cli-families');
+const ACP_CLI_KINDS = ACP_CLI.kinds();
+const fromAcpCli = pick => Object.fromEntries(ACP_CLI_KINDS.map(k => [k, pick(ACP_CLI.FAMILIES[k], k)]));
+const FAMILIES = Object.freeze(['claude', 'codeagent', 'dsh', 'codex', ...ACP_CLI_KINDS]);
+const KIND_TO_FAMILY = Object.freeze({ claude: 'claude', codeagent: 'codeagent', 'deepseek-acp': 'dsh', codex: 'codex', ...fromAcpCli((_, k) => k) });
 function channelFamily(kind) {
   const k = String(kind || '').replace(/-resume$/, '');
   return Object.prototype.hasOwnProperty.call(KIND_TO_FAMILY, k) ? KIND_TO_FAMILY[k] : null;
 }
 // 适配器文件名（core/channel/adapters/<file>.js）
-const ADAPTER_FILE = Object.freeze({ claude: 'claude', codeagent: 'codeagent', dsh: 'dsh', codex: 'codex' });
-// 设置里按家的开关键：config.json runtime.structuredPrimaryByKind.{claude,codeagent,dsh,codex}
-const SWITCH_KEY = Object.freeze({ claude: 'claude', codeagent: 'codeagent', dsh: 'dsh', codex: 'codex' });
+const ADAPTER_FILE = Object.freeze({ claude: 'claude', codeagent: 'codeagent', dsh: 'dsh', codex: 'codex', ...fromAcpCli(() => 'acp-cli') });
+// 设置里按家的开关键：config.json runtime.structuredPrimaryByKind.{claude,codeagent,dsh,codex,<ACP 卡片一族>}
+const SWITCH_KEY = Object.freeze({ claude: 'claude', codeagent: 'codeagent', dsh: 'dsh', codex: 'codex', ...fromAcpCli((_, k) => k) });
 // 各家默认值，全 Hub 只此一处：用户没有显式存过开关时按它走（存过 true / false 的以用户为准）。
 // codeagent 由 codeagent-run-mode 默认走常驻 serve，这里保持 false，免得两套机制打架。
-const STRUCTURED_DEFAULTS = Object.freeze({ claude: true, codeagent: false, dsh: true, codex: true });
+const STRUCTURED_DEFAULTS = Object.freeze({ claude: true, codeagent: false, dsh: true, codex: true, ...fromAcpCli(f => f.structuredDefault === true) });
 // 设置页里哪几家可以勾（false = 置灰「验收中」）。适配器接入并通过实机验收后在这里放开（P4 / P6 / P7）。
-const STRUCTURED_AVAILABLE = Object.freeze({ claude: true, codeagent: false, dsh: true, codex: true });
+const STRUCTURED_AVAILABLE = Object.freeze({ claude: true, codeagent: false, dsh: true, codex: true, ...fromAcpCli(f => f.available === true) });
+// 设置页与启动中心用：族 → 代表 kind、显示名。
+const FAMILY_KIND = Object.freeze({ claude: 'claude', codeagent: 'codeagent', dsh: 'deepseek-acp', codex: 'codex', ...fromAcpCli((_, k) => k) });
+const FAMILY_LABEL = Object.freeze({ claude: 'Claude Code', codeagent: 'CodeAgent', dsh: 'DSH', codex: 'Codex', ...fromAcpCli(f => f.label) });
 
 function structuredSwitchKey(kind) { return SWITCH_KEY[channelFamily(kind)] || null; }
 
@@ -130,6 +137,7 @@ function noopAdapter(family) {
       if (family === 'codeagent') return info.acpSid || info.ccSessionId || null;
       if (family === 'dsh') return info.acpSid || null;
       if (family === 'codex') return info.codexSid || null;
+      if (ACP_CLI_KINDS.includes(family)) return info.acpSid || null;
       return null;
     },
     structuredPids(ctx) { const p = Number(ctx?.handle?.pid); return p > 0 ? [p] : []; },
@@ -174,7 +182,9 @@ function adapterFor(kind) {
   if (adapterOverrides.has(family)) return adapterOverrides.get(family);
   if (adapterCache.has(family)) return adapterCache.get(family);
   const base = noopAdapter(family);
-  const impl = loadAdapterFile(family);
+  const file = loadAdapterFile(family);
+  // 通用适配器（acp-cli）按族参数化：导出 forFamily(family) 的先取这一族的实例。
+  const impl = typeof file?.forFamily === 'function' ? file.forFamily(family) : file;
   const adapter = impl ? Object.assign(Object.create(base), impl, { noop: false }) : base;
   adapterCache.set(family, adapter);
   return adapter;
@@ -247,4 +257,4 @@ function resetRegistry() { adapterOverrides.clear(); factoryOverrides.clear(); a
 
 module.exports = { FAMILIES, adapterFor, structuredFactory, supportsStructured, structuredEligibility, channelFamily, noopAdapter,
   STRUCTURED_DEFAULTS, STRUCTURED_AVAILABLE, STRUCTURED_DEFAULTS_REV, savedStructuredSwitches, isLegacyFrozenSwitches, structuredSwitchKey, structuredEnabledFor, normalizeStructuredSwitches, structuredRouteAllowed,
-  registerAdapter, registerStructuredFactory, resetRegistry, ADAPTER_FILE };
+  registerAdapter, registerStructuredFactory, resetRegistry, ADAPTER_FILE, FAMILY_KIND, FAMILY_LABEL, ACP_CLI_KINDS };

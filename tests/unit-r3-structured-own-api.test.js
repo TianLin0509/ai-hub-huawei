@@ -33,7 +33,7 @@ test('① 三家在公司版的反代 / 自有接口 / 本机配置 / 命名 API
 
 test('① 用户手动关掉某家：显式 false 生效，其余家仍按默认值', () => {
   const switches = registry.normalizeStructuredSwitches({ dsh: false });
-  assert.deepEqual(switches, { claude: true, codeagent: false, dsh: false, codex: true });
+  assert.deepEqual(switches, { claude: true, codeagent: false, dsh: false, codex: true, opencode: true });
   assert.equal(registry.structuredEligibility('deepseek-acp', {}, { switches, config: COMPANY('api') }).reason, 'switch-off');
   assert.ok(registry.structuredEligibility('codex', {}, { switches, config: COMPANY('api') }).ok);
   assert.equal(registry.STRUCTURED_AVAILABLE.dsh, true);
@@ -129,7 +129,7 @@ test('② stopSessionForChannel：适配器已结束的托管句柄直接移交�
 
 test('② 宿主接线：DSH / Codex 已接线；ACP 分支提前返回前登记通道；交接启动不自动 start；终端日志写回', () => {
   const wiring = read('core/session-channel-wiring.js');
-  assert.match(wiring, /WIRED_FAMILIES = new Set\(\['claude', 'dsh', 'codex'\]\)/);
+  assert.match(wiring, /WIRED_FAMILIES = new Set\(\['claude', 'dsh', 'codex', \.\.\.require\('\.\/acp-cli-families'\)\.kinds\(\)\]\)/);
   assert.match(wiring, /acpSid: info\.acpSid \|\| undefined/);
   const sm = read('core/session-manager.js');
   const register = sm.indexOf("ACP / Codex 分支在这里提前返回，登记必须在返回之前");
@@ -166,15 +166,15 @@ test('③ 落盘与恢复：dshScope / dshTerminalLog / 命名 API 账号写进�
   assert.match(resume, /cli-api-profiles'\)\.metadata\(meta\)/);
   assert.match(resume, /dsh-scope'\)\.dshLaunchOpts\(meta/);
   assert.match(resume, /channelDsh: meta\.channelDsh/);
-  assert.match(resume, /deepseek-acp' \? 'acpSid'/);
+  assert.match(resume, /deepseek-acp' \|\| require\('\.\.\/\.\.\/core\/acp-cli-families'\)\.isAcpCliKind\(base\) \? 'acpSid'/);
 });
 
 test('③ 启动中心与设置页：三家运行方式下拉按所选模型卡实时放行，读写结构化开关；设置页有 Codex 勾选', () => {
   const wc = read('renderer/workspace-controller.js');
   assert.match(wc, /\['company', 'gateway', 'own', 'api', 'local'\]\)\.includes\(companyPick\[kind\]\.source\)/);
   assert.match(wc, /ipcRenderer\.invoke\('session:set-structured-primary', \{ family, enabled \}\)/);
-  assert.match(wc, /STRUCTURED_KIND_FAMILY = Object\.freeze\(\{ claude: 'claude', 'deepseek-acp': 'dsh', codex: 'codex' \}\)/);
+  assert.match(wc, /STRUCTURED_KIND_FAMILY = Object\.freeze\(\{ claude: 'claude', 'deepseek-acp': 'dsh', codex: 'codex', opencode: 'opencode' \}\)/);
   const html = read('renderer/index.html');
   assert.match(html, /id="cfg-structured-primary-codex"/);
-  assert.deepEqual(require('../renderer/config-structured-primary').KINDS, ['claude', 'codeagent', 'dsh', 'codex']);
+  assert.deepEqual(require('../renderer/config-structured-primary').KINDS, ['claude', 'codeagent', 'dsh', 'codex', 'opencode']);
 });
