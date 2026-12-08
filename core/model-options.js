@@ -103,10 +103,13 @@ function setRuntimeModelOptions(kind, options, { keepEmpty = false } = {}) {
   if (!base) return [];
   const normalized = [];
   const seen = new Set();
+  // Issue #117：按「模型名＋供应商」去重，和会话内切换菜单（core/codeagent-models.js modelOptions）同一口径；
+  // 只按模型名去重时，CodeAgent settings.json 里自配的同名线路会被账号自带的那条吞掉，新建会话选不到。
   for (const raw of Array.isArray(options) ? options : []) {
     const option = normalizeRuntimeModelOption(raw);
-    if (!option || seen.has(option.id.toLowerCase())) continue;
-    seen.add(option.id.toLowerCase());
+    const key = option ? `${option.id.toLowerCase()}\u0000${String(option.provider || '').toLowerCase()}` : '';
+    if (!option || seen.has(key)) continue;
+    seen.add(key);
     normalized.push(option);
   }
   if (normalized.length || keepEmpty) RUNTIME_MODEL_OPTIONS_BY_KIND.set(base, normalized);

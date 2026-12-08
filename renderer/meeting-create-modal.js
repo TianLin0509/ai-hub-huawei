@@ -222,6 +222,8 @@ function _modelOptions(opts, selected, kind = '', selectedGatewayId = '') {
       ? '<option value="" data-model-placeholder="1" selected>沿用 CLI 当前模型</option>'
       : '<option value="" data-model-placeholder="1" disabled selected>正在读取模型…</option>';
   }
+  // #117 后启动中心清单会带同名不同供应商的两条线路；这里选项值只有模型名、建群也不带线路，同名非网关项只留第一条（与以前一样），免得两项选了落到同一条。
+  opts = opts.filter((option, index) => option.route === 'gateway' || opts.findIndex(other => other.route !== 'gateway' && other.id === option.id) === index);
   const chosen = opts.some(option => option.id === selected) ? selected : opts[0]?.id;
   // 多个 API 源（R2）：同名模型可能出现在不同源，选项上记着源 id（默认源也记），选中项按「模型名 + 源」对上，读成员设置时按实际选中的那一项取。
   const sameSource = option => !selectedGatewayId || (option.gatewayId || '') === selectedGatewayId;

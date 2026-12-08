@@ -1669,7 +1669,9 @@
     const listed = codeagentDefault ? options.filter(option => option.provider || option.id.toLowerCase() !== codeagentDefault.toLowerCase()) : options;
     const choiceValue = option => selectedKind === 'codeagent' ? modelChoice.choiceValue(option) : option.id;
     // 用不了的模型排在最后单列一组（launch-select-popover.js 按 data-section 画小标题、data-unavailable 画灰），选了只说明原因。
-    const greyed = selectedKind === 'codeagent' ? codeagentUnavailableOptions.filter(option => !listed.some(item => item.id.toLowerCase() === option.id.toLowerCase())) : [];
+    // #117：同名不同供应商是两条线路，按「模型名＋供应商」比对（与会话内菜单同一口径）；可选清单里已有同一条线路才不重复置灰。
+    const sameRoute = (a, b) => a.id.toLowerCase() === b.id.toLowerCase() && String(a.provider || '').toLowerCase() === String(b.provider || '').toLowerCase();
+    const greyed = selectedKind === 'codeagent' ? codeagentUnavailableOptions.filter(option => !listed.some(item => sameRoute(item, option))) : [];
     const greyedHtml = greyed.map((option, index) => `<option value="${escapeHtml(UNAVAILABLE_PREFIX + option.id)}" data-unavailable="1"${index === 0 ? ' data-section="暂不可用 · 选了看原因"' : ''} title="${escapeHtml(option.unavailableReason || '这个号暂时用不了它')}">${escapeHtml(option.label)}</option>`).join('');
     const wanted = nativeCodeagentOption + listed.map(option => `${choiceValue(option)}\u0000${option.label}${selectedKind === 'codeagent' ? option.description || '' : ''}${usageAttrs(option.id)}`).join('|') + greyedHtml;
     if (modelSelect.dataset.builtFor !== wanted) {

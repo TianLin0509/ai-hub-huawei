@@ -403,7 +403,7 @@ class RoomBooking {
       this.baselineHistory();
       const child = (this.deps.roomSpawn || spawn)(command[0], [...command.slice(1), '--hub-control'], {
         cwd: path.dirname(command[0]), windowsHide: true,
-        env: { ...process.env, ...(this.deps.roomEnv || {}), MSZ_HOME: this.home(), MSZ_NO_TRAY: '1', QT_QPA_PLATFORM: 'offscreen' }, stdio: 'ignore',
+        env: component.runtimeEnv(this.a, process.env, { ...(this.deps.roomEnv || {}), MSZ_HOME: this.home(), MSZ_NO_TRAY: '1', QT_QPA_PLATFORM: 'offscreen' }), stdio: 'ignore',
       });
       this.child = child;
       let failed = null, exited = false;

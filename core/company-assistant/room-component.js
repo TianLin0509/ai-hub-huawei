@@ -74,6 +74,21 @@ async function stopManagedHelper(helper, exe, { query = queryProcess, kill = kil
   const left = pids.filter(alive);
   if (left.length) throw new Error(`会议室组件进程 ${left.join('、')} 没有结束，请在任务管理器里结束后重新接通`);
 }
+// Issue #650（2026-12-08）：会议室组件是 PyInstaller 单文件程序，启动时先在 TEMP 下建 _MEIxxxx 解压目录；
+// 用户 TEMP 指向不存在、没写权限或写满的目录时，引导程序直接弹「Could not create temporary directory!」。
+// 照 PPT Doctor 的先例（ppt-doctor.js runtimeEnv），子进程的 TEMP/TMP 一律指向 Hub 自家数据目录下的 room-temp，
+// 目录先建好并试写一次；建不了就在这里给出人话原因和下一步，不让组件去弹英文报错框。
+function runtimeEnv(a, base = process.env, extra = {}) {
+  const temp = path.join(a.dir, 'room-temp');
+  try {
+    fs.mkdirSync(temp, { recursive: true });
+    const probe = path.join(temp, `.write-test-${process.pid}`);
+    fs.writeFileSync(probe, ''); fs.rmSync(probe, { force: true });
+  } catch (error) {
+    throw new Error(`会议室组件的临时目录 ${temp} 建不了或写不进（${error.code || error.message}）；请确认这个盘还有空间、文件夹没被设为只读，处理后再点一次「接通」`);
+  }
+  return { ...base, ...extra, TEMP: temp, TMP: temp, TMPDIR: temp };
+}
 // Ask the secretary shell for its version against a throwaway MSZ_HOME so the
 // user's data and boot-retry counter stay untouched; the temp dir is always removed.
 async function probe(a, exe, { spawnFn = spawn, timeoutMs = PROBE_TIMEOUT_MS, kill = killTree } = {}) {
@@ -82,7 +97,7 @@ async function probe(a, exe, { spawnFn = spawn, timeoutMs = PROBE_TIMEOUT_MS, ki
   try {
     await new Promise((resolve, reject) => {
       let settled = false;
-      const child = spawnFn(exe, ['--version-json', output], { windowsHide: true, stdio: 'ignore', env: { ...process.env, MSZ_HOME: dir } });
+      const child = spawnFn(exe, ['--version-json', output], { windowsHide: true, stdio: 'ignore', env: runtimeEnv(a, process.env, { MSZ_HOME: dir }) });
       const fail = async error => { if (settled) return; settled = true; clearTimeout(timer); await kill(child); reject(error); };
       const timer = setTimeout(() => { void fail(new Error(`秘书程序 ${Math.round(timeoutMs / 1000)} 秒内没有回报版本，已结束这次检测；请稍后再点「接通秘书」`)); }, timeoutMs);
       child.on('error', error => { void fail(error); });
@@ -243,5 +258,5 @@ async function stage(a, exe, home, { probe: allowProbe = false, probeOptions, ba
   fs.writeFileSync(currentFile + '.hub.tmp', JSON.stringify(next), 'utf8'); fs.renameSync(currentFile + '.hub.tmp', currentFile);
   return { installed: true, version: m.version };
 }
-module.exports = { manifest, verified, discover, install, stage, probe, killTree, stopManagedHelper, PROBE_TIMEOUT_MS, NEED_CONNECT,
+module.exports = { runtimeEnv, manifest, verified, discover, install, stage, probe, killTree, stopManagedHelper, PROBE_TIMEOUT_MS, NEED_CONNECT,
   bundledRuntime, runtimeSourcePaths, runtimeInfo, runtimeCachePath, prepareRuntime, foreignInstances, stopProcesses, samePath, initializeHome, RUNTIME_MISSING };

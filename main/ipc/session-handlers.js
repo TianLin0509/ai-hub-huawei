@@ -992,7 +992,8 @@ function registerSessionIpc(ipcMain, deps) {
         const defaults = [...new Set(usable.map(a => sameCase(a.models, pool.plannedModel(a.dir, { idle: !a.activeSessions }))))];
         const options = [];
         for (const account of usable) for (const option of asOptions(account.id, account.dir)) {
-          const at = options.findIndex(item => item.id.toLowerCase() === option.id.toLowerCase());
+          // #117：同名不同供应商是两条线路，按「模型名＋供应商」合并，自配线路不被别的号的同名模型吞掉。
+          const at = options.findIndex(item => item.id.toLowerCase() === option.id.toLowerCase() && String(item.provider || '').toLowerCase() === String(option.provider || '').toLowerCase());
           // 同名模型：只要有一个号能用就算能用（自动挑号会挑能用的号），可用项替换先到的置灰项（Codex 审查 P2-3）。
           if (at < 0) options.push(option);
           else if (options[at].unavailable && !option.unavailable) options[at] = option;

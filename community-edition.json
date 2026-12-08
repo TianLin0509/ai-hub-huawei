@@ -39,10 +39,9 @@
     "sources": []
   },
   "releaseNotes": [
-    "【稳定性】一键反馈与用户调研提交区细节优化",
-    "【功能与体验】问题修复与稳定性优化"
+    "【会议室】接通时不再因系统临时目录异常报错；【新建会话】同名自配模型可在新建时选择"
   ],
-  "version": "5.6.267",
+  "version": "5.6.268",
   "upstreamVersion": "1.6.738",
   "upstreamCommit": "1762c396eee7fbfddee828a786db8ed2fba76004",
   "upstreamDirty": false
