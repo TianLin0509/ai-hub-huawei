@@ -304,6 +304,7 @@
                     </div>
                     <div class="session-tuning-note" id="new-session-pi-note" role="status" hidden><span id="new-session-pi-note-text"></span> <button type="button" class="tuning-default-btn" id="new-session-pi-install" hidden>一键安装 pi</button></div>
                     <div class="session-tuning-note" id="new-session-hermes-note" role="status" hidden><span id="new-session-hermes-note-text"></span> <button type="button" class="tuning-default-btn" id="new-session-hermes-install" hidden>一键安装 Hermes</button></div>
+                    <div class="session-tuning-note" id="new-session-kimi-note" role="status" hidden><span id="new-session-kimi-note-text"></span> <button type="button" class="tuning-default-btn" id="new-session-kimi-install" hidden>一键安装 Kimi Code</button></div>
                     <div class="session-tuning-note" id="new-session-opencode-note" role="status" hidden><span id="new-session-opencode-note-text"></span> <button type="button" class="tuning-default-btn" id="new-session-opencode-install" hidden>一键安装 opencode</button></div>
                     <section class="session-config-section" id="new-session-config-section" aria-labelledby="new-session-tuning-label">
                     <div class="session-config-heading"><div><strong id="new-session-tuning-label">启动配置</strong><span id="new-session-default-status" role="status">新建会话将沿用这组配置</span></div><button type="button" id="new-session-model-default" class="tuning-default-btn" hidden></button></div>
@@ -1151,8 +1152,9 @@
               <label for="cfg-structured-primary-dsh"><input type="checkbox" id="cfg-structured-primary-dsh" data-structured-kind="dsh">DSH<span class="config-structured-note"></span></label>
               <label for="cfg-structured-primary-codex"><input type="checkbox" id="cfg-structured-primary-codex" data-structured-kind="codex">Codex<span class="config-structured-note"></span></label>
               <label for="cfg-structured-primary-opencode"><input type="checkbox" id="cfg-structured-primary-opencode" data-structured-kind="opencode">opencode<span class="config-structured-note"></span></label>
+              <label for="cfg-structured-primary-kimi"><input type="checkbox" id="cfg-structured-primary-kimi" data-structured-kind="kimi">Kimi Code<span class="config-structured-note"></span></label>
             </span>
-            <small class="config-structured-hint">Claude Code、DSH、Codex、opencode 默认开（卡片里逐字流式，点「后台」可开真实终端）；只影响之后新建的会话；出问题自动回终端；CodeAgent 在真实终端里发的话按终端自身的权限档（完全放开）；DSH 结构化会话降版到旧版 HUB-H 后可能无法续接。</small>
+            <small class="config-structured-hint">Claude Code、DSH、Codex、opencode、Kimi Code 默认开（卡片里逐字流式，点「后台」可开真实终端）；只影响之后新建的会话；出问题自动回终端；CodeAgent 在真实终端里发的话按终端自身的权限档（完全放开）；DSH 结构化会话降版到旧版 HUB-H 后可能无法续接。</small>
           </div>
           <div class="config-section-label">
             <span>负责人组队</span>

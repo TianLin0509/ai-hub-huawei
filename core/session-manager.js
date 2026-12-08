@@ -286,6 +286,8 @@ function quotePowerShellLiteral(value) {
 }
 
 function resolveKimiExecutable(env = process.env) {
+  // 显式指定、官方安装、PATH、Hub 一键安装的组件（core/kimi-acp-profile.js，卡片和终端同一份）。
+  try { const runtime = require('./kimi-acp-profile').resolveKimiRuntime(env); if (runtime?.bin) return runtime.bin; } catch (_) {}
   const configured = env.KIMI_CODE_BIN || env.KIMI_BIN;
   const candidates = [
     configured,
@@ -2428,7 +2430,8 @@ class SessionManager extends EventEmitter {
     else if (remoteCodeAgent) opts = { ...opts, codeagentRemote: remoteCodeAgent, codeagentRunMode: 'serve', model: undefined, fixedModel: undefined,
       codeagentModelPick: false, codeagentModelProvider: undefined, codeagentRouteModel: undefined, codeagentAccountModel: undefined };
     const isCodeAgentServe = require('./codeagent-run-mode').usesServeRuntime(kind, opts) && (!kind.endsWith('-resume') || !!opts.resumeCCSessionId || !!remoteCodeAgent);
-    const isAcp = isAcpKind(kind) || isCodeAgentServe;
+    const structuredKimi = isKimiCliKind(kind) && channelPlan.runtime === 'structured';
+    const isAcp = isAcpKind(kind) || isCodeAgentServe || structuredKimi;
     const isDshCli = kind.replace(/-resume$/, '') === 'deepseek-acp';
     // Claude Code、DSH 卡片试点（core/card-run-mode.js）：cardTerminal 表示这次接力到真实终端，走下面现有的 PTY 启动。
     const cardRunMode = require('./card-run-mode');
@@ -2461,6 +2464,7 @@ class SessionManager extends EventEmitter {
     // 2026-10-11 起新建的 DeepSeek 会话：PTY 里的 Claude Code，接入方式 Token Plan / 官方 API。
     const isDeepSeekClaude = deepseekClaude.isDeepSeekClaudeKind(kind);
     let deepseekClaudeLaunch = null;
+    let kimiLaunch = null;
     const isCodex = kind === 'codex' || kind === 'codex-resume';
     // 公司 Code Agent：Claude 形态的 CLI，只有 PTY 运行方式（没有原生后端）。
     const isCodeAgent = isCodeAgentKind(kind);
@@ -2812,6 +2816,14 @@ class SessionManager extends EventEmitter {
       // Kimi Code 会员登录与会话目录由官方 CLI 管理；国内端点默认直连，
       // 避免继承 Hub 的 Gemini/Codex 海外代理后让长流式请求被中途切断。
       clearProxyEnv(sessionEnv);
+      // 选了 Hub 线路（公司模型、自有接口等）：会话专属 KIMI_CODE_HOME + 钥匙变量；卡片和终端用同一份（core/kimi-acp-profile.js）。
+      // 卡片方式（structuredKimi）的启动参数由卡片自己算（buildKimiAcpOptions），这里不再先按终端写一遍配置（审查 P3-1）。
+      if (!structuredKimi) {
+        kimiLaunch = require('./kimi-acp-profile').terminalLaunch({ ...opts, id }, getConfig(), getHubDataDir(), sessionEnv);
+        // 终端也清掉会带偏模型、放宽权限的 KIMI_* 变量并关自动更新（和卡片同一份规则，审查 P1-4）。
+        require('./kimi-acp-profile').scrubKimiEnv(sessionEnv, kimiLaunch.hubRoute);
+        Object.assign(sessionEnv, kimiLaunch.env);
+      }
     }
 
     // Merge extra env vars (used by TeamSessionManager for MCP config etc.)
@@ -3392,6 +3404,11 @@ class SessionManager extends EventEmitter {
           ? legacyDeepSeekClaudeDisplayName(mid)
           : deepseekDisplayName(mid),
       };
+    } else if (structuredKimi) {
+      const mid = ptyProcess.options.hubModel || '';
+      currentModel = { id: mid, displayName: mid === 'kimi-code/k3' ? 'Kimi K3' : mid || 'Kimi 默认模型' };
+    } else if (isKimi && kimiLaunch?.hubRoute) {
+      currentModel = { id: kimiLaunch.model, displayName: kimiLaunch.model };
     } else if (isKimi) {
       const mid = opts.model || DEFAULT_MODEL_BY_KIND.kimi;
       currentModel = { id: mid, displayName: mid === 'kimi-code/k3' || mid === 'k3' ? 'Kimi K3' : mid };
@@ -3607,6 +3624,8 @@ class SessionManager extends EventEmitter {
         antigravityProfileLabel:antigravityProfile.label, antigravityProfileHome:antigravityProfile.home} : {}),
       ...(opts.kimiSid ? { kimiSid: opts.kimiSid } : {}),
       ...(opts.kimiSessionDir ? { kimiSessionDir: opts.kimiSessionDir } : {}),
+      ...(kimiLaunch?.env?.KIMI_CODE_HOME ? { kimiHome: kimiLaunch.env.KIMI_CODE_HOME }
+        : structuredKimi && ptyProcess?.options?.home ? { kimiHome: ptyProcess.options.home } : {}),
       ...(isCodexRuntime && (kind.endsWith('-resume') || opts.codexResumePicker || (opts.useResume && !opts.codexSid)) ? { codexAllowMtimeFallback: true } : {}),
       ...(opts.userRenamed ? { userRenamed: true } : {}),
       ...(opts.autoTitleGenerated ? { autoTitleGenerated: true } : {}),
@@ -3831,6 +3850,13 @@ class SessionManager extends EventEmitter {
       ptyProcess.on('bound', bound => {
         if (isAcp) {
           info.acpSid = bound.threadId;
+          // Kimi Code 卡片和终端是同一个原生会话：两个字段一起写；会话目录记下来，交接到终端时记录监视直接绑定。
+          if (structuredKimi && bound.threadId) {
+            if (info.kimiSid !== bound.threadId) info.kimiSessionDir = null;
+            info.kimiSid = bound.threadId;
+            const dir = require('./kimi-acp-profile').sessionDirFor(ptyProcess.options?.launch?.env?.KIMI_CODE_HOME, bound.threadId);
+            if (dir) info.kimiSessionDir = dir;
+          }
           if (isCodeAgentServe) { info.ccSessionId = bound.threadId; info.codeagentIdentityPending = false; }
           if (bound.capabilities) info.acpCapabilities = bound.capabilities;
           if (bound.configOptions) {
@@ -4253,7 +4279,10 @@ class SessionManager extends EventEmitter {
       // 首次 OAuth 前，官方 CLI 尚未把 managed K3 alias 写入 config.toml；此时强传
       // `--model kimi-code/k3` 会在 TUI 出现前直接退出，用户反而无法输入 /login。
       // 未配置时先启动原生登录 TUI；OAuth 完成后官方刷新会写入该 alias，后续启动再显式锁 K3。
-      let cmd = `${kimiCommandPrefix(sessionEnv)} --yolo${kimiModelArg(model, sessionEnv)}`;
+      // 权限档按启动中心选的来（kimi 0.x / 2.x 参数含义不同，由 core/kimi-acp-profile.js 按版本选）；Hub 线路用线路里的模型。
+      const permFlag = kimiLaunch ? kimiLaunch.permissionFlag : '--yolo';
+      const launchModel = kimiLaunch?.hubRoute ? kimiLaunch.model : model;
+      let cmd = `${kimiCommandPrefix(sessionEnv)}${permFlag ? ' ' + permFlag : ''}${kimiModelArg(launchModel, sessionEnv)}`;
       if (opts.useResume && opts.kimiSid) {
         cmd += ` --session ${quotePowerShellLiteral(opts.kimiSid)}`;
       } else if (kind === 'kimi-resume' || opts.kimiResumePicker) {
@@ -5907,7 +5936,14 @@ ${treeKill}
       const mcpFlag = mcpPlan && mcpPlan.args ? mcpPlan.args : '';
       cmd = ` claude --model ${normalizeLegacyDeepSeekClaudeModel(modelId)} --permission-mode bypassPermissions${mcpFlag}${isolation}\r\n`;
     } else if (isKimiCliKind(kind)) {
-      cmd = `${kimiCommandPrefix(process.env)} --yolo${kimiModelArg(modelId || DEFAULT_MODEL_BY_KIND.kimi, process.env)}\r\n`;
+      // 和新建、恢复同一套：按会话记录的权限档和模型线路、会话自己的环境（Hub 线路的 KIMI_CODE_HOME），接回原会话（审查 P2-5）。
+      const env = s.pty?.options?.env || process.env;
+      let launch;
+      try { launch = require('./kimi-acp-profile').terminalLaunch({ id: sessionId, model: modelId, permissionMode: s.info?.permissionMode, autonomous }, getConfig(), getHubDataDir(), env); }
+      catch (error) { this.emit('session-notice', { sessionId, level: 'warning', message: 'Kimi Code 没能重新启动：' + error.message }); return false; }
+      const model = launch.hubRoute ? launch.model : (modelId || DEFAULT_MODEL_BY_KIND.kimi);
+      const sid = s.info?.kimiSid ? ` --session ${quotePowerShellLiteral(s.info.kimiSid)}` : '';
+      cmd = `${kimiCommandPrefix(env)}${launch.permissionFlag ? ' ' + launch.permissionFlag : ''}${kimiModelArg(model, env)}${sid}\r\n`;
     } else {
       return false;
     }
@@ -5972,7 +6008,7 @@ ${treeKill}
       ...(info.memberMcpScope === 'full' ? { memberMcpScope: 'full' } : {}), ...(Array.isArray(info.memberMcpRoots) && info.memberMcpRoots.length ? { memberMcpRoots: info.memberMcpRoots.slice(0, 8).map(String) } : {}),
       ...(info.codeagentRemote ? { codeagentRemote: info.codeagentRemote } : {}),
       ...(require('./card-run-mode').supportsCardKind(info.kind) ? { cardRunMode: info.cardRunMode === 'card' ? 'card' : 'pty', cardTerminal: info.cardTerminal === true } : {}),
-      ...(isAcpKind(info.kind) || info.codeagentRunMode === 'serve' ? {acpSid:info.acpSid,acpProfileId:info.acpProfileId,
+      ...(isAcpKind(info.kind) || info.codeagentRunMode === 'serve' || (isKimiCliKind(info.kind) && info.channelPrimary === 'structured') ? {acpSid:info.acpSid,acpProfileId:info.acpProfileId,
         acpCapabilities:info.acpCapabilities,acpConfigOptions:info.acpConfigOptions} : {}),
       ...(info.runtimeBackend ? {runtimeBackend:info.runtimeBackend,nativeRuntime:info.nativeRuntime,
         nativeConfig:info.nativeConfig,
@@ -6044,6 +6080,7 @@ ${treeKill}
       ...(info.antigravityProfileHome !== undefined ? {antigravityProfileHome:info.antigravityProfileHome} : {}),
       ...(info.kimiSid !== undefined ? { kimiSid: info.kimiSid } : {}),
       ...(info.kimiSessionDir !== undefined ? { kimiSessionDir: info.kimiSessionDir } : {}),
+      ...(info.kimiHome ? { kimiHome: info.kimiHome } : {}),
       ...(info.currentModel ? { model: info.currentModel.id } : {}),
       ...(info.currentModel ? { currentModel: info.currentModel } : {}),
       ...(info.codeagentActualModel ? { codeagentActualModel: info.codeagentActualModel } : {}),

@@ -7,27 +7,27 @@ const path = require('node:path');
 const registry = require('../core/channel/registry');
 const { EXCLUDED_PURPOSES } = require('../core/codeagent-run-mode');
 
-const ON = { claude: true, codeagent: true, dsh: true, codex: true };
+const ON = { claude: true, codeagent: true, dsh: true, codex: true, kimi: true };
 const PROXY = { companyCli: true, claudeBackend: 'proxy', dshBackend: 'proxy', codexBackend: 'proxy' };
 const env = (extra = {}) => ({ switches: ON, config: PROXY, cooldown: () => ({ cooling: false }), ...extra });
 
 test('家族表：claude / codeagent / dsh（deepseek-acp）/ codex，不含 Antigravity', () => {
-  assert.deepEqual(registry.FAMILIES, ['claude', 'codeagent', 'dsh', 'codex', 'opencode']);  // 末尾是 ACP 卡片一族（core/acp-cli-families.js）
+  assert.deepEqual(registry.FAMILIES, ['claude', 'codeagent', 'dsh', 'codex', 'opencode', 'kimi']);  // 末尾是 ACP 卡片一族（core/acp-cli-families.js）
   assert.equal(registry.channelFamily('claude-resume'), 'claude');
   assert.equal(registry.channelFamily('codeagent'), 'codeagent');
   assert.equal(registry.channelFamily('deepseek-acp'), 'dsh');
   assert.equal(registry.channelFamily('codex-resume'), 'codex');
   for (const k of ['gemini', 'deepseek-claude', 'powershell', '', null]) assert.equal(registry.channelFamily(k), null, String(k));
-  assert.deepEqual(registry.ADAPTER_FILE, { claude: 'claude', codeagent: 'codeagent', dsh: 'dsh', codex: 'codex', opencode: 'acp-cli' });
+  assert.deepEqual(registry.ADAPTER_FILE, { claude: 'claude', codeagent: 'codeagent', dsh: 'dsh', codex: 'codex', opencode: 'acp-cli', kimi: 'acp-cli' });
 });
 
 test('开关：Claude / DSH / Codex 默认开、CodeAgent 默认关；显式布尔为准（手动关掉的 false 生效），非布尔按默认值', () => {
-  const DEF = { claude: true, codeagent: false, dsh: true, codex: true, opencode: true };
+  const DEF = { claude: true, codeagent: false, dsh: true, codex: true, opencode: true, kimi: true };
   assert.deepEqual(registry.STRUCTURED_DEFAULTS, DEF);
   assert.deepEqual(registry.normalizeStructuredSwitches(undefined), DEF);
   assert.deepEqual(registry.normalizeStructuredSwitches({}), DEF);
-  assert.deepEqual(registry.normalizeStructuredSwitches({ claude: 'true', codeagent: 1, dsh: false, codex: false }), { claude: true, codeagent: false, dsh: false, codex: false, opencode: true });
-  assert.deepEqual(registry.normalizeStructuredSwitches({ claude: false, codeagent: true }), { claude: false, codeagent: true, dsh: true, codex: true, opencode: true });
+  assert.deepEqual(registry.normalizeStructuredSwitches({ claude: 'true', codeagent: 1, dsh: false, codex: false }), { claude: true, codeagent: false, dsh: false, codex: false, opencode: true, kimi: true });
+  assert.deepEqual(registry.normalizeStructuredSwitches({ claude: false, codeagent: true }), { claude: false, codeagent: true, dsh: true, codex: true, opencode: true, kimi: true });
   assert.deepEqual(registry.normalizeStructuredSwitches(true), DEF, '旧全局布尔不搬，按默认值');
   assert.equal(registry.structuredEnabledFor('claude', true), true, '不搬旧全局布尔：按默认值');
   assert.equal(registry.structuredEnabledFor('claude', { claude: 'yes' }), true, '非布尔按默认值');

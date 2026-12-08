@@ -144,7 +144,7 @@ test('设置开关读取：get-hub-config / -raw 都带四家开关（归一化�
   const registry = require('../core/channel/registry.js');
   for (const fn of [toEditableConfig, toMaskedConfig]) {
     const out = fn({ structuredPrimaryByKind: { claude: true, codeagent: 'true' } });
-    assert.deepEqual(out.structuredPrimaryByKind, { claude: true, codeagent: false, dsh: true, codex: true, opencode: true });
+    assert.deepEqual(out.structuredPrimaryByKind, { claude: true, codeagent: false, dsh: true, codex: true, opencode: true, kimi: true });
     assert.deepEqual(out.structuredPrimaryAvailable, { ...registry.STRUCTURED_AVAILABLE });
   }
 });
@@ -152,8 +152,8 @@ test('设置开关读取：get-hub-config / -raw 都带四家开关（归一化�
 test('页面骨架：设置字段在「高级」页签、说明进 ⓘ；「⋯」两个条目与样式表都已挂上', () => {
   const html = read('renderer/index.html');
   assert.match(html, /id="cfg-structured-primary-field"/);
-  for (const kind of ['claude', 'codeagent', 'dsh', 'codex', 'opencode']) assert.match(html, new RegExp(`id="cfg-structured-primary-${kind}"`));
-  assert.match(html, /Claude Code、DSH、Codex、opencode 默认开（卡片里逐字流式，点「后台」可开真实终端）；只影响之后新建的会话；出问题自动回终端；CodeAgent 在真实终端里发的话按终端自身的权限档（完全放开）；DSH 结构化会话降版到旧版 HUB-H 后可能无法续接/);
+  for (const kind of ['claude', 'codeagent', 'dsh', 'codex', 'opencode', 'kimi']) assert.match(html, new RegExp(`id="cfg-structured-primary-${kind}"`));
+  assert.match(html, /Claude Code、DSH、Codex、opencode、Kimi Code 默认开（卡片里逐字流式，点「后台」可开真实终端）；只影响之后新建的会话；出问题自动回终端；CodeAgent 在真实终端里发的话按终端自身的权限档（完全放开）；DSH 结构化会话降版到旧版 HUB-H 后可能无法续接/);
   assert.match(html, /data-backstage-action="force-pty" hidden/);
   assert.match(html, /data-backstage-action="terminal-alt" hidden/);
   assert.match(html, /href="styles\/channel-status\.css"/);

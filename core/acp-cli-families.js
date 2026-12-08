@@ -11,9 +11,24 @@
 //   structuredDefault    新建会话默认走卡片（用户在设置里显式存过的以用户为准）
 //   available            设置页能否勾选
 //   unsupportedInCard    卡片里做不了、要到终端里做的斜杠命令
+//   adapter              （可选）自带的交接适配器文件（core/channel/adapters/<adapter>.js）；缺省用通用的 acp-cli
+// 通用适配器的可选扩展点（终端侧不是 provider CLI 会话类、而是 CLI 自己的 TUI 时用，如 Kimi Code）：
+//   nativeId(info)       会话的原生编号（缺省 info.acpSid）
+//   terminalReady(text)  终端就绪的屏幕判定（给了就按屏幕判，不调终端句柄的 start()）
+//   prelude(screenText)  终端启动时遮挡的处理（返回 {keys, maxRetries, delayMs}，交给控制器按键）
+//   screenLines          读屏行数
+//   interruptBeforeStop  去终端前先停下卡片里在跑的一轮、等它收尾再结束卡片进程（让 CLI 把这一轮写进会话记录）
 const FAMILIES = Object.freeze({
   opencode: Object.freeze({ kind: 'opencode', label: 'opencode', profile: './opencode-cli-profile', acpBuild: 'buildOpencodeAcpOptions',
     structuredDefault: true, available: true, unsupportedInCard: /^\/(?:login|logout|connect|share|unshare|editor|exit|quit|themes?)\b/i }),
+  // Kimi Code（2026-12-08）：终端侧是 kimi 自己的 TUI（kimi --session <id>，会话编号同时记在 kimiSid），按屏幕判就绪、
+  // 处理「信任这个目录」提示、切走前先停下在跑的一轮（判定与按键在 core/kimi-acp-profile.js）。
+  kimi: Object.freeze({ kind: 'kimi', label: 'Kimi Code', profile: './kimi-acp-profile', acpBuild: 'buildKimiAcpOptions',
+    structuredDefault: true, available: true, unsupportedInCard: /^\/(?:login|logout)\b/i,
+    nativeId: info => info?.kimiSid || info?.acpSid || null,
+    terminalReady: text => require('./kimi-acp-profile').terminalReady(text),
+    prelude: text => require('./kimi-acp-profile').terminalPrelude(text),
+    screenLines: 40, interruptBeforeStop: true }),
 });
 
 const baseKind = kind => String(kind || '').replace(/-resume$/, '');

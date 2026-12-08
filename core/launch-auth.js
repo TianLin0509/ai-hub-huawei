@@ -41,6 +41,12 @@ class LaunchAuth {
         ...(cleanPurpose ? {transcriptPath:undefined,resumeTranscriptPath:undefined} : {}),
         ...(opts.launchProfile ? {antigravityProfile:opts.launchProfile} : {})},config).id);
     }
+    // Kimi Code 选了 Hub 模型线路（公司模型、自有接口等，core/kimi-acp-profile.js）：不用 Kimi 登录。
+    if (base === 'kimi') {
+      const model = String(opts.model || '').trim();
+      const kimi = require('./kimi-acp-profile');
+      if (model ? kimi.isHubModel(model) : !!kimi.defaultKimiModel(config)) return null;
+    }
     return ({kimi:'kimi'})[base] || null;
   }
   // The account a connection id points at right now: id, home directory and credential.

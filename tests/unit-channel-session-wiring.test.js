@@ -137,7 +137,7 @@ test('W6 切通道时的旧字段同步：到终端清空原生后端，到结�
     { channelRuntime: 'structured', model: 'opus', effort: 'high', channelManual: false, agentRuntime: null }, '冷接带上最新模型与思考档');
   assert.deepEqual(channelLaunchOverrides('structured', { manual: true }).channelManual, false, '只有到终端才可能算用户接管');
   assert.deepEqual(channelLaunchOverrides('pty', { newThread: true }),
-    { channelRuntime: 'pty', codexSid: null, geminiChatId: null, acpSid: null, channelFreshThread: true, channelNewThread: true, channelManual: false, runtimeBackend: null, nativeRuntime: null, nativeConfig: null }, '没有原生历史时新开线程');
+    { channelRuntime: 'pty', codexSid: null, geminiChatId: null, acpSid: null, kimiSid: null, kimiSessionDir: null, channelFreshThread: true, channelNewThread: true, channelManual: false, runtimeBackend: null, nativeRuntime: null, nativeConfig: null }, '没有原生历史时新开线程');
   const id = '22222222-2222-4222-8222-222222222222';
   assert.deepEqual(channelLaunchOverrides('pty', { channelHandoffId: id, sameIdFallback: false }),
     { channelRuntime: 'pty', channelManual: false, sameIdFallback: false, channelHandoffId: id, runtimeBackend: null, nativeRuntime: null, nativeConfig: null });

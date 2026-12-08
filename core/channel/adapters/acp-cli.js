@@ -31,7 +31,9 @@ function terminalOf(ctx) {
   return null;
 }
 const pidOf = handle => { const p = Number(handle?.pid); return p > 0 ? [p] : []; };
-const nativeId = info => info?.acpSid || null;
+// 停下在跑的一轮最多等 4 秒：外层交接给 stopStructured 的总上限是 15 秒，要留够时间给后面的 stopCurrent（审查 P2-4）。
+const INTERRUPT_SETTLE_MS = 4_000;
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 function mismatch(family, side) {
   return Object.assign(new Error(`${family.label} ${side}接回的不是原会话`), { code: 'ACP_CLI_SESSION_MISMATCH' });
@@ -65,14 +67,46 @@ function forFamily(familyName) {
   const family = FAMILIES.familyOf(familyName);
   if (!family) throw new Error('不是 ACP 卡片一族：' + familyName);
   const handlesOf = ctx => [terminalOf(ctx), cardOf(ctx)].filter(Boolean);
+  // 原生编号：族可自定（Kimi 同时记在 kimiSid），缺省 acpSid。
+  const nativeId = info => (typeof family.nativeId === 'function' ? family.nativeId(info) : info?.acpSid) || null;
+  const hooks = {};
+  // 终端是 CLI 自己的 TUI（没有 start()）：按屏幕判就绪，遮挡交给控制器按键。
+  if (typeof family.terminalReady === 'function') hooks.terminalReady = family.terminalReady;
+  if (typeof family.prelude === 'function') hooks.prelude = text => family.prelude(text);
+  if (Number.isSafeInteger(family.screenLines)) hooks.screenLines = family.screenLines;
+  // 去终端前先停下卡片里在跑的一轮、等它收尾，再按缺省结束卡片进程。
+  if (family.interruptBeforeStop === true) hooks.stopStructured = async (ctx, { settleMs = INTERRUPT_SETTLE_MS } = {}) => {
+    const card = cardOf(ctx);
+    if (!card) return { sourceConfirmedStopped: true, noHandle: true };
+    if (card.active) {
+      try { await card.interrupt(); } catch (_) {}
+      const deadline = Date.now() + settleMs;
+      while (card.active && Date.now() < deadline) await sleep(100);
+    }
+    if (typeof ctx?.stopCurrent === 'function') await ctx.stopCurrent({ timeoutMs: 8000 });
+    else { try { card.kill(); } catch (_) {} }
+    return { sourceConfirmedStopped: true };
+  };
   return {
     kind: family.kind, hotAttach: false, sharedHost: false, terminalWritesWhenAttached: false, serverSerialized: false,
     ptyReadyTimeoutMs: PTY_READY_TIMEOUT_MS, structuredReadyTimeoutMs: STRUCTURED_READY_TIMEOUT_MS,
+    ...(hooks.prelude ? { prelude: hooks.prelude } : {}),
+    ...(hooks.screenLines ? { screenLines: hooks.screenLines } : {}),
+    ...(hooks.stopStructured ? { stopStructured: hooks.stopStructured } : {}),
     nativeId,
     structuredPids(ctx) { return pidOf(cardOf(ctx)); },
     ptyPids(ctx) { return pidOf(terminalOf(ctx)); },
     // 起停沿用缺省（宿主 relaunchStructured / startPty / stopCurrent）：进程独占，按进程树结束即可。
     async ready(ctx, channel) {
+      if (channel !== 'structured' && hooks.terminalReady) {
+        if (typeof ctx?.waitPtyReady === 'function') return ctx.waitPtyReady({ timeoutMs: PTY_READY_TIMEOUT_MS, isReady: hooks.terminalReady, prelude: null, ...(hooks.screenLines ? { screenLines: hooks.screenLines } : {}) });
+        const deadline = Date.now() + PTY_READY_TIMEOUT_MS;
+        while (Date.now() < deadline) {
+          if (hooks.terminalReady(typeof ctx?.screenText === 'function' ? ctx.screenText(hooks.screenLines ? { lastLines: hooks.screenLines } : undefined) : '')) return;
+          await sleep(100);
+        }
+        throw new Error(`${family.label} 终端还没就绪`);
+      }
       const handle = channel === 'structured' ? cardOf(ctx) : terminalOf(ctx);
       if (!handle) throw new Error(channel === 'structured' ? `${family.label} 卡片还没建立` : `${family.label} 终端还没打开`);
       await handle.start();

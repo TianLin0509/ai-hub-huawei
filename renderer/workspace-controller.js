@@ -196,6 +196,9 @@
   // Hermes（2026-11-28）：hermes:status 的结果；hermesInstalling 时按钮显示进度。
   let hermesStatus = null;
   let hermesInstalling = false;
+  // Kimi Code（2026-12-08）：kimi:status 的结果（装没装、哪些 Hub 模型线路）；kimiInstalling 时按钮显示进度。
+  let kimiStatus = null;
+  let kimiInstalling = false;
   let piInstalling = false;
   let deepseekRouteTouched = false;
   function panelKind(kind) {
@@ -351,8 +354,8 @@
   let structuredSaving = false;
   // 按当前选中的模型卡实时判断（不等点「创建」后才写盘），运行方式下拉直接读写 structuredSwitches[家]。
   // 后面几家是 ACP 卡片一族（core/acp-cli-families.js）：不分线路，卡片 / 终端两种运行方式都能用，新接一家在两处各加一项。
-  const ACP_CLI_RUN_KINDS = new Set(['opencode']);
-  const STRUCTURED_KIND_FAMILY = Object.freeze({ claude: 'claude', 'deepseek-acp': 'dsh', codex: 'codex', opencode: 'opencode' });
+  const ACP_CLI_RUN_KINDS = new Set(['opencode', 'kimi']);
+  const STRUCTURED_KIND_FAMILY = Object.freeze({ claude: 'claude', 'deepseek-acp': 'dsh', codex: 'codex', opencode: 'opencode', kimi: 'kimi' });
   // DSH 没配接口（本机配置）时没有可用线路，不显示运行方式。
   const structuredRunEligible = (kind = selectedKind) => !!STRUCTURED_KIND_FAMILY[kind] && (ACP_CLI_RUN_KINDS.has(kind) || companyApiKind(kind)
     && (companyPick[kind] ? (kind === 'deepseek-acp' ? ['company', 'gateway', 'own', 'api'] : ['company', 'gateway', 'own', 'api', 'local']).includes(companyPick[kind].source)
@@ -1512,7 +1515,7 @@
     if (structuredRunEligible() && !teamMember) {
       const family = STRUCTURED_KIND_FAMILY[selectedKind];
       const card = structuredSwitches[family] === true;
-      const name = { claude: 'Claude Code', dsh: 'DSH', codex: 'Codex', opencode: 'opencode' }[family];
+      const name = { claude: 'Claude Code', dsh: 'DSH', codex: 'Codex', opencode: 'opencode', kimi: 'Kimi Code' }[family];
       if (note && note.dataset.structuredRun) delete note.dataset.structuredRun;
       if (note) note.removeAttribute('title');
       field.hidden = false;
@@ -1965,6 +1968,46 @@
       install.textContent = hermesInstalling ? '安装中…' : '一键安装 Hermes';
     }
   }
+  // Kimi Code：没装就地给「一键安装 Kimi Code」；装好了说明卡片 / 终端和模型线路。
+  function paintKimiNote() {
+    const note = document.getElementById('new-session-kimi-note');
+    if (!note) return;
+    note.hidden = selectedKind !== 'kimi';
+    if (note.hidden) return;
+    const text = document.getElementById('new-session-kimi-note-text');
+    const install = document.getElementById('new-session-kimi-install');
+    const diagnosis = kimiStatus?.diagnosis;
+    // 0.x 旧版：终端照常能用，卡片的 Hub 模型线路要 2.x——显示升级提示和一键安装。
+    const ready = diagnosis?.state === 'ready' && !diagnosis.outdated;
+    note.dataset.state = !kimiStatus || ready ? 'info' : 'error';
+    const routes = (kimiStatus?.routes || []).map(route => route.label).join('、');
+    const [headline, detail] = !kimiStatus ? ['正在检查 Kimi Code…', '']
+      : kimiInstalling ? ['正在安装 Kimi Code…', '从公司内源下载（约 55 MB），装进 Hub 自己的目录。']
+      : diagnosis?.state === 'none' ? ['这台电脑还没有 Kimi Code，点右边「一键安装 Kimi Code」。', '从公司内源下载（约 55 MB），装进 Hub 自己的目录；用官方脚本装过的会自动识别。']
+      : !ready ? [diagnosis.message, '']
+      : [`Kimi Code ${diagnosis.version || ''} 已就绪（${diagnosis.source === 'hub' ? 'Hub 安装' : '本机已装'}）。`,
+        '对话默认在卡片里进行，点「后台」可切到真实终端接着聊。' + (routes ? `可选 Hub 模型线路：${routes}；选 Kimi 自己的模型要先在终端里 kimi login。` : '用 Kimi 自己的模型要先在终端里 kimi login。')];
+    fieldHint.setLabelText(text, headline);
+    fieldHint.setIconHint(text, detail);
+    if (install) {
+      install.hidden = !kimiStatus || ready;
+      install.disabled = kimiInstalling;
+      install.textContent = kimiInstalling ? '安装中…' : '一键安装 Kimi Code';
+    }
+  }
+  async function installKimiFromLaunch() {
+    if (kimiInstalling) return;
+    kimiInstalling = true; paintKimiNote();
+    const button = document.getElementById('new-session-kimi-install');
+    let host = document.querySelector('[data-kimi-dlp]');
+    if (!host && button) { button.insertAdjacentHTML('afterend', '<div data-kimi-dlp></div>'); host = document.querySelector('[data-kimi-dlp]'); }
+    const unmount = require('./download-progress-view').mount(host, 'cli:kimi', { title: '安装 Kimi Code', ipcRenderer });
+    try {
+      const result = await ipcRenderer.invoke('cli-tools:install', { id: 'kimi' });
+      if (!result?.ok) setError('安装 Kimi Code 没有成功：' + (result?.error || '未知原因'));
+    } catch (error) { setError('安装 Kimi Code 没有成功：' + error.message); }
+    finally { kimiInstalling = false; setTimeout(unmount, 7000); await loadModelCatalog('kimi'); paint(); }
+  }
   async function installHermesFromLaunch() {
     if (hermesInstalling) return;
     hermesInstalling = true; paintHermesNote();
@@ -2068,6 +2111,7 @@
     paintPiNote();
     paintOpencodeNote();
     paintHermesNote();
+    paintKimiNote();
     paintLaunchLayout();
     const existingRow = document.getElementById('new-session-existing-path');
     menuEl.querySelectorAll('[data-project-path]').forEach(button => {
@@ -2525,6 +2569,12 @@
         return chatgptCatalog;
       });
     }
+    // Kimi Code：Kimi 自己的模型 + Hub 模型线路（公司版公司线路排最前）；装没装也在这里拿。
+    if (base === 'kimi') return ipcRenderer.invoke('kimi:status').then(status => {
+      if (Array.isArray(status?.models) && status.models.length) setRuntimeModelOptions('kimi', status.models.filter(m => m.id));
+      kimiStatus = status || null;
+      return status;
+    }).catch(error => { console.warn('[kimi-status]', error.message); kimiStatus = null; return null; });
     if (base === 'hermes') return ipcRenderer.invoke('hermes:status').then(status => {
       setRuntimeModelOptions('hermes', (status?.models || []).filter(m => m.id));
       hermesStatus = status || null;
@@ -2571,7 +2621,7 @@
   }
 
   function loadPrimaryModelCatalogs(options = {}) {
-    if (companyApi.isCompany()) return Promise.all(['claude', 'codex', 'deepseek-acp', 'codeagent', 'pi', 'opencode', 'hermes'].map(kind => loadModelCatalog(kind)));
+    if (companyApi.isCompany()) return Promise.all(['claude', 'codex', 'deepseek-acp', 'codeagent', 'pi', 'opencode', 'hermes', 'kimi'].map(kind => loadModelCatalog(kind)));
     return Promise.all([
       loadClaudeModelCatalog(options),
       loadCodexTuningCatalog(options),
@@ -2580,6 +2630,7 @@
       loadModelCatalog('pi'),
       loadModelCatalog('opencode'),
       loadModelCatalog('hermes'),
+      loadModelCatalog('kimi'),
     ]);
   }
 
@@ -2905,6 +2956,7 @@
     document.getElementById('new-session-pi-install')?.addEventListener('click', () => { void installPiFromLaunch(); });
     document.getElementById('new-session-opencode-install')?.addEventListener('click', () => { void installOpencodeFromLaunch(); });
     document.getElementById('new-session-hermes-install')?.addEventListener('click', () => { void installHermesFromLaunch(); });
+    document.getElementById('new-session-kimi-install')?.addEventListener('click', () => { void installKimiFromLaunch(); });
     document.getElementById('new-session-deepseek-route')?.addEventListener('change', event => {
       setError('');
       void saveDeepseekRoute(event.target.value).then(paint);

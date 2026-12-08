@@ -16,12 +16,12 @@ function writeConfig(obj) { fs.writeFileSync(path.join(dataDir, 'config.json'), 
 
 test('开关：Claude / DSH / Codex 默认开、CodeAgent 默认关；显式布尔为准；不读旧全局布尔与环境变量', () => {
   writeConfig({});
-  assert.deepEqual(hubConfig.getConfig().structuredPrimaryByKind, { claude: true, codeagent: false, dsh: true, codex: true, opencode: true });
+  assert.deepEqual(hubConfig.getConfig().structuredPrimaryByKind, { claude: true, codeagent: false, dsh: true, codex: true, opencode: true, kimi: true });
   writeConfig({ runtime: { structuredPrimary: true, structuredPrimaryByKind: { claude: false, codeagent: 1, dsh: true } } });
   const prev = process.env.HUB_STRUCTURED_PRIMARY; process.env.HUB_STRUCTURED_PRIMARY = '1';
   try {
     hubConfig.clearConfigCache();
-    assert.deepEqual(hubConfig.getConfig().structuredPrimaryByKind, { claude: false, codeagent: false, dsh: true, codex: true, opencode: true });
+    assert.deepEqual(hubConfig.getConfig().structuredPrimaryByKind, { claude: false, codeagent: false, dsh: true, codex: true, opencode: true, kimi: true });
     assert.equal(hubConfig.structuredPrimaryFor(hubConfig.getConfig(), 'claude'), false);
     assert.equal(hubConfig.structuredPrimaryFor(hubConfig.getConfig(), 'deepseek-acp'), true);
   } finally { if (prev === undefined) delete process.env.HUB_STRUCTURED_PRIMARY; else process.env.HUB_STRUCTURED_PRIMARY = prev; }
@@ -53,7 +53,7 @@ test('设置 IPC session:set-structured-primary：写盘并回读归一化后的
   assert.equal(typeof fn, 'function');
   const r = await fn({}, { family: 'claude', enabled: false });
   assert.equal(r.ok, true, JSON.stringify(r));
-  assert.deepEqual(r.structuredPrimaryByKind, { claude: false, codeagent: false, dsh: true, codex: true, opencode: true }, '手动关掉的 false 持久化生效');
+  assert.deepEqual(r.structuredPrimaryByKind, { claude: false, codeagent: false, dsh: true, codex: true, opencode: true, kimi: true }, '手动关掉的 false 持久化生效');
   const raw = JSON.parse(fs.readFileSync(path.join(dataDir, 'config.json'), 'utf8'));
   assert.equal(raw.runtime.cardRunModes.claude, 'card', '其他 runtime 字段保留');
   const bad = await fn({}, { family: 'gemini', enabled: true });

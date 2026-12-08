@@ -66,7 +66,7 @@ test('config defaults: Claude / DSH / Codex structured on, CodeAgent off, explic
     for (const kind of ['claude', 'deepseek-acp', 'codex']) assert.equal(hubConfig.structuredPrimaryFor(config, kind), true, kind);
     assert.equal(hubConfig.structuredPrimaryFor(config, 'codeagent'), false);
     assert.equal(config.claudeQuotaAutoResume, true);
-    fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ runtime: { structuredPrimaryByKind: { claude: false, codeagent: false, dsh: false, codex: false } } }));
+    fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ runtime: { structuredPrimaryByKind: { claude: false, codeagent: false, dsh: false, codex: false, kimi: false } } }));
     hubConfig.clearConfigCache();
     const saved = hubConfig.getConfig().structuredPrimaryByKind || {};
     assert.ok(['claude', 'codeagent', 'dsh', 'codex'].every(k => saved[k] === false), '显式关掉的四家都关');
@@ -79,7 +79,7 @@ test('config defaults: Claude / DSH / Codex structured on, CodeAgent off, explic
 
 test('channel plan is {primary:null, runtime:null} for every kind and loads no adapter', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hubh-switch-off-plan-'));
-  fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ runtime: { structuredPrimaryByKind: { claude: false, codeagent: false, dsh: false, codex: false } } }));
+  fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ runtime: { structuredPrimaryByKind: { claude: false, codeagent: false, dsh: false, codex: false, kimi: false } } }));
   const prev = process.env.CLAUDE_HUB_DATA_DIR;
   process.env.CLAUDE_HUB_DATA_DIR = dir;
   const hubConfig = require('../core/hub-config');

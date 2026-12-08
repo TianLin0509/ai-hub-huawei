@@ -2438,6 +2438,7 @@ function registerSessionForTap(session) {
       geminiProjectHash: session.geminiProjectHash || undefined,
       antigravityEventsFile: /^gemini(?:-resume)?$/.test(session.kind) ? require('./core/antigravity-config').eventsFile(getHubDataDir(),session.id) : undefined,
       sessionDir: session.kimiSessionDir || undefined,
+      kimiHome: session.kimiHome || undefined,
       registeredAt: session.createdAt || Date.now(),
       allowMtimeFallback: !!session.codexAllowMtimeFallback,
       requirePromptMatch: !!session.meetingId,

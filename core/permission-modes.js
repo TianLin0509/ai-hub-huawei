@@ -39,6 +39,8 @@ const SUPPORTED = Object.freeze({
   opencode: Object.freeze(['bypassPermissions', 'acceptEdits', 'default', 'plan']),
   // Hermes（2026-11-28 读 hermes-agent 0.19 acp_adapter）：会话模式 default / accept_edits / dont_ask，危险命令逐次确认，见 core/hermes-cli-profile.js permissionFor。
   hermes: Object.freeze(['bypassPermissions', 'acceptEdits', 'default']),
+  // Kimi Code（2026-12-08 读 kimi 2.9.1 / 0.27.0 的 --help 与 ACP 模式）：默认（逐次确认）/ 计划 / 常规自动 / 无人值守四档，见 core/kimi-acp-profile.js。
+  kimi: Object.freeze(['bypassPermissions', 'acceptEdits', 'default', 'plan']),
 });
 const SWITCHABLE_KINDS = Object.freeze(Object.keys(SUPPORTED));
 
@@ -69,6 +71,7 @@ const LIVE_SWITCH = Object.freeze({
   claude: '已开的会话不受影响：要当场换档，点进终端按 Shift+Tab 轮换（不用重启）；Hub 恢复或重启这个会话时回到启动时选的档。',
   codeagent: '已开的会话不受影响：要当场换档，点进终端按 Shift+Tab 轮换（不用重启）；Hub 恢复或重启这个会话时回到启动时选的档。',
   codex: '已开的会话不受影响：要当场换档，在终端输入 /permissions 选择（不用重启）；Hub 恢复或重启这个会话时回到启动时选的档。',
+  kimi: '卡片方式的会话可以在输入框下方的「权限」里当场换档；终端会话换档会按新档重启（几秒，聊天记录接着用）。',
   'deepseek-acp': '已开的会话不受影响：以保守档启动的终端会话可点进终端按 Shift+Tab 在「每步确认 / 自动改文件 / 只讨论不改」间轮换（不用重启）；完全放开启动的会话和卡片方式要新建会话才能换档。注意：只约束 DSH 默认的标准预设；在终端用 /preset 换成别的预设（如梁神模式）后工具不受这里约束。',
 });
 
@@ -91,6 +94,7 @@ function normalize(kind, mode) {
 
 // 同一档在不同工具上的说明不同时，这里覆盖（Codex 的每步确认靠只读沙箱实现）。
 const DESC_BY_KIND = Object.freeze({
+  kimi: Object.freeze({ acceptEdits: '改文件直接做；运行命令前先问你（真实终端里由 Kimi 判断：常规命令直接跑，敏感操作才问）。' }),
   codex: Object.freeze({ default: '要改文件、运行命令时先问你（只读沙箱 + 按需批准）；批准的那一步按本机权限执行。' }),
   'deepseek-acp': Object.freeze({
     acceptEdits: '工作目录内改文件、跑命令直接做（命令在沙箱里跑）；要动工作目录以外时先问你。DSH 要给工作目录和临时目录加权限标记：若报「grant failed」（部分 D 盘目录不允许），请改用「每步确认」。',

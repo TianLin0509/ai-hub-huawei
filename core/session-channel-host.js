@@ -49,7 +49,7 @@ function channelLaunchOverrides(channel, options = {}) {
   const sqliteHome=options.sqliteHome || env?.CODEX_SQLITE_HOME;
   return {
     channelRuntime: channel,
-    ...(newThread === true ? { codexSid: null, geminiChatId: null, acpSid: null, channelFreshThread: true } : {}),
+    ...(newThread === true ? { codexSid: null, geminiChatId: null, acpSid: null, kimiSid: null, kimiSessionDir: null, channelFreshThread: true } : {}),
     ...(typeof model === 'string' && model ? { model } : {}),
     ...(typeof effort === 'string' && effort ? { effort } : {}),
     ...(newThread === true || resumeId === null ? { channelNewThread: true } : {}),
@@ -139,11 +139,11 @@ function createChannelHost(manager) {
         // 修订 4 第 9 条签名 waitPtyReady(handle, {prelude, maxRetries, retryDelayMs})；也接受只传选项对象。
         async waitPtyReady(handleOrOpts = {}, maybeOpts = undefined) {
           const opts = maybeOpts || (handleOrOpts && typeof handleOrOpts.write !== 'function' ? handleOrOpts : {});
-          const { timeoutMs = 30000, prelude = null, isReady = null, intervalMs = 300, maxRetries = 10, retryDelayMs = 500 } = opts;
+          const { timeoutMs = 30000, prelude = null, isReady = null, intervalMs = 300, maxRetries = 10, retryDelayMs = 500, screenLines = 0 } = opts;
           const deadline = Date.now() + timeoutMs;
           let presses = 0;
           while (Date.now() < deadline) {
-            const text = ctx.screenText();
+            const text = ctx.screenText(screenLines ? { lastLines: screenLines } : undefined);
             const action = typeof prelude === 'function' ? prelude(text) : null;
             // 控制器在 ready 期间已有持续监视（ctx.preludeManaged）：这里只判就绪，不另按键，免得两边都按 R。
             const budget = action?.keys && !ctx.preludeManaged

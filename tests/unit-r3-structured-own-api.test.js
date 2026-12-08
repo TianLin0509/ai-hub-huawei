@@ -33,7 +33,7 @@ test('① 三家在公司版的反代 / 自有接口 / 本机配置 / 命名 API
 
 test('① 用户手动关掉某家：显式 false 生效，其余家仍按默认值', () => {
   const switches = registry.normalizeStructuredSwitches({ dsh: false });
-  assert.deepEqual(switches, { claude: true, codeagent: false, dsh: false, codex: true, opencode: true });
+  assert.deepEqual(switches, { claude: true, codeagent: false, dsh: false, codex: true, opencode: true, kimi: true });
   assert.equal(registry.structuredEligibility('deepseek-acp', {}, { switches, config: COMPANY('api') }).reason, 'switch-off');
   assert.ok(registry.structuredEligibility('codex', {}, { switches, config: COMPANY('api') }).ok);
   assert.equal(registry.STRUCTURED_AVAILABLE.dsh, true);
@@ -173,8 +173,8 @@ test('③ 启动中心与设置页：三家运行方式下拉按所选模型卡�
   const wc = read('renderer/workspace-controller.js');
   assert.match(wc, /\['company', 'gateway', 'own', 'api', 'local'\]\)\.includes\(companyPick\[kind\]\.source\)/);
   assert.match(wc, /ipcRenderer\.invoke\('session:set-structured-primary', \{ family, enabled \}\)/);
-  assert.match(wc, /STRUCTURED_KIND_FAMILY = Object\.freeze\(\{ claude: 'claude', 'deepseek-acp': 'dsh', codex: 'codex', opencode: 'opencode' \}\)/);
+  assert.match(wc, /STRUCTURED_KIND_FAMILY = Object\.freeze\(\{ claude: 'claude', 'deepseek-acp': 'dsh', codex: 'codex', opencode: 'opencode', kimi: 'kimi' \}\)/);
   const html = read('renderer/index.html');
   assert.match(html, /id="cfg-structured-primary-codex"/);
-  assert.deepEqual(require('../renderer/config-structured-primary').KINDS, ['claude', 'codeagent', 'dsh', 'codex', 'opencode']);
+  assert.deepEqual(require('../renderer/config-structured-primary').KINDS, ['claude', 'codeagent', 'dsh', 'codex', 'opencode', 'kimi']);
 });

@@ -142,6 +142,7 @@
   "约 10 秒（第一次约 20 秒）；卡片照常可用，不打断这一轮": "About 10 seconds (about 20 the first time); cards stay usable and this turn is not interrupted",
   "约 6 秒；回合进行中会等本轮结束": "About 6 seconds; waits for the current turn to end",
   "约 12 秒；回合进行中会等本轮结束": "About 12 seconds; waits for the current turn to end",
+  "约 8 秒；回合进行中会先停下这一轮再打开": "About 8 seconds; a running turn is stopped first, then the terminal opens",
   "交接卡住时用：不排队，直接用同一个会话在真实终端里打开": "Use when a handoff is stuck: skips the queue and opens the same session in the real terminal",
   "不收起了，继续留在真实终端": "Keep the real terminal open",
   "已登记：这一轮答完会收起真实终端": "Noted: the real terminal closes after this turn",

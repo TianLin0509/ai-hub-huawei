@@ -129,7 +129,7 @@ function createResumeSessionHandler(deps) {
     // 适配器明确说「没有原生历史、新开线程」（channelNewThread）时清掉旧的原生 id，免得把一次新开变成恢复或选择历史。
     const freshChannel = runtimeOptions.channelSwap === true && launchOverrides?.channelNewThread === true;
     if (freshChannel) meta = { ...meta, kind: String(meta.kind || 'claude').replace(/-resume$/, ''),
-      codexSid: null, ccSessionId: null, acpSid: null,
+      codexSid: null, ccSessionId: null, acpSid: null, kimiSid: null, kimiSessionDir: null,
       transcriptPath: null, codexTranscriptPath: null, nativeRuntime: null,
       lastRunStartedAt: null, lastCompletedAt: null };
     else if (runtimeOptions.channelSwap === true && typeof launchOverrides?.channelResumeId === 'string' && launchOverrides.channelResumeId) {
@@ -138,6 +138,11 @@ function createResumeSessionHandler(deps) {
       const key = base === 'claude' ? 'ccSessionId' : base === 'codex' ? 'codexSid'
         : base === 'deepseek-acp' || require('../../core/acp-cli-families').isAcpCliKind(base) ? 'acpSid' : null;
       if (key) meta[key] = launchOverrides.channelResumeId;
+      // Kimi Code：终端（kimiSid）和卡片（acpSid，上面已写）是同一个原生会话，终端那份也跟着写；换了会话就丢掉旧的会话目录。
+      if (base === 'kimi') {
+        if (meta.kimiSid !== launchOverrides.channelResumeId) meta.kimiSessionDir = null;
+        meta.kimiSid = launchOverrides.channelResumeId;
+      }
     }
     // 网关标记不从磁盘或渲染层继承，只按磁盘记录重新推出（和登录检查用的是同一份记录规则）。
     delete meta.apiGatewayRoute;
@@ -483,7 +488,7 @@ function createResumeSessionHandler(deps) {
       ...(isKimi ? {
         kimiSid: meta.kimiSid || null,
         kimiSessionDir: meta.kimiSessionDir || null,
-        kimiResumePicker: !meta.kimiSid && !freshUnboundAgentLeague,
+        kimiResumePicker: !meta.kimiSid && !freshUnboundAgentLeague && !(meta.channelPrimary === 'structured'),
       } : {}),
       userRenamed: !!meta.userRenamed,
       autoTitleGenerated: !meta.branchAutoTitlePending

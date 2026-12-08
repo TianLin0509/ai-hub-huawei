@@ -194,6 +194,8 @@ class KimiTap extends EventEmitter {
       cwd: normalizePathForCompare(ctx.cwd || os.homedir()),
       registeredAt: Number(ctx.registeredAt) || Date.now(),
       kimiSid: ctx.kimiSid || null,
+      // Hub 模型线路的会话有自己的 KIMI_CODE_HOME（core/kimi-acp-profile.js）：按它的索引找会话，不看默认目录。
+      homeDir: ctx.kimiHome && path.resolve(ctx.kimiHome) !== path.resolve(this.homeDir) ? path.resolve(ctx.kimiHome) : null,
       allowExistingSession: !!ctx.allowExistingSession,
       knownSids: new Set(),
       initialized: false,
@@ -216,7 +218,7 @@ class KimiTap extends EventEmitter {
   }
 
   async _initializePending(pending) {
-    const entries = await this._readIndex();
+    const entries = pending.homeDir ? await this._readIndexAt(pending.homeDir) : await this._readIndex();
     if (this._pending.get(pending.hubSessionId) !== pending) return;
     pending.knownSids = new Set(entries.map(entry => entry.sessionId).filter(Boolean));
     pending.initialized = true;
@@ -356,10 +358,30 @@ class KimiTap extends EventEmitter {
     return Array.from(bySid.values());
   }
 
+  // 会话自己的家目录的索引（只给 Hub 线路的会话用；按大小与修改时间缓存，和默认索引同一做法）。
+  async _readIndexAt(home) {
+    const indexPath = path.join(home, 'session_index.jsonl');
+    let sig;
+    try { const st = await fs.promises.stat(indexPath); sig = `${st.size}:${st.mtimeMs}`; } catch { return []; }
+    const cache = (this._homeIndexCache ||= new Map()).get(home);
+    if (cache && cache.sig === sig) return cache.entries.map(e => ({ ...e }));
+    let text;
+    try { text = await fs.promises.readFile(indexPath, 'utf8'); } catch { return []; }
+    const bySid = new Map();
+    for (const record of parseJsonl(text)) {
+      if (!record || typeof record.sessionId !== 'string' || typeof record.sessionDir !== 'string') continue;
+      bySid.set(record.sessionId, { ...record, sessionDir: path.isAbsolute(record.sessionDir) ? record.sessionDir : path.resolve(home, record.sessionDir) });
+    }
+    const entries = Array.from(bySid.values());
+    this._homeIndexCache.set(home, { sig, entries });
+    return entries.map(e => ({ ...e }));
+  }
+
   async _scanIndex(entries) {
     for (const pending of Array.from(this._pending.values())) {
       if (!pending.initialized) continue;
-      let candidates = entries.filter((entry) => {
+      const pool = pending.homeDir ? await this._readIndexAt(pending.homeDir) : entries;
+      let candidates = pool.filter((entry) => {
         if (!entry.sessionId || this._claimedSids.has(entry.sessionId)) return false;
         if (pending.kimiSid) return entry.sessionId === pending.kimiSid;
         return normalizePathForCompare(entry.workDir) === pending.cwd;

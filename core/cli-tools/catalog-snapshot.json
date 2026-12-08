@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "publishedAt": "2026-11-28T04:20:15.845Z",
+  "publishedAt": "2026-12-08T16:56:43.473Z",
   "components": [
     {
       "id": "claude",
@@ -230,7 +230,35 @@
           "python/Lib/site-packages/acp_adapter/__main__.py"
         ]
       }
+    },
+    {
+      "id": "kimi",
+      "name": "Kimi Code",
+      "version": "2.9.1",
+      "kind": "tgz",
+      "license": "MIT（Kimi Code CLI）",
+      "preferOfficial": false,
+      "files": [
+        {
+          "name": "kimi-code-2.9.1-win32-x64.tgz",
+          "bytes": 56810504,
+          "sha256": "8aa0fb039bb665ae7650eef3bd2b9f2d4e967e6fae786bf22a92c9298350098d",
+          "url": "kimi/2.9.1/kimi-code-2.9.1-win32-x64.tgz",
+          "official": [
+            "https://code.kimi.com/kimi-code/binaries/2.9.1/kimi-code-win32-x64.tar.gz"
+          ]
+        }
+      ],
+      "install": {
+        "bin": "kimi.exe",
+        "requires": [
+          "git"
+        ],
+        "versionArgs": [
+          "--version"
+        ]
+      }
     }
   ],
-  "signature": "b99f7c870faaaec0461c3588f933ce618671198ca16a350620079488535eadb4ea6a670a3c62a8e06a38611eb4b528a5eaaba680b389a060a531641a1a689107"
+  "signature": "e2029a37296dd8b4d37966730905797324c5b101621ae19a044de8a5c033a7e0f1d76fc9898e0299d9704183912259280d75394c12a0b05c22bb400c6506ae03"
 }

@@ -437,7 +437,11 @@ class AcpSession extends EventEmitter {
     const switchable = !!this.options.permissionModes && message.method==='session/request_permission' && !p.toolCall?._meta?.qwenQuestions;
     // 有「允许一次」才去掉「始终允许」（只给了始终允许的 CLI 仍要能批准；那时用过就记下，收紧档位时重启进程清掉它的记忆）。
     if (switchable && Array.isArray(p.options) && p.options.some(o=>o.kind==='allow_once')) p = { ...p, options: p.options.filter(o=>o.kind!=='allow_always') };
-    if (switchable && this.options.permissionPolicy==='plan' && p.toolCall?.kind==='edit') {
+    // 权限请求里没带工具类别的 CLI（Kimi Code：kind 只在先到的 tool_call 更新里）：按同一 toolCallId 的工具卡取类别。
+    const toolKind = p.toolCall?.kind || (p.toolCall?.toolCallId && this.items.get(this.active.turnId + ':tool:' + p.toolCall.toolCallId)?.kind) || null;
+    // 只读规划兜底拒绝的工具类别：缺省只拒改文件；Kimi 的 plan 模式不拦命令，它的卡片把执行、删除、移动也一并拒掉（options.planRejectKinds）。
+    const planReject = Array.isArray(this.options.planRejectKinds) ? this.options.planRejectKinds : ['edit'];
+    if (switchable && this.options.permissionPolicy==='plan' && planReject.includes(toolKind)) {
       const reject=(p.options || []).find(o=>o.kind==='reject_once') || (p.options || []).find(o=>/^reject/.test(String(o.kind || '')));
       const active=this.active,client=this.client,epoch=this.runtime.epoch;
       const outcome=reject ? {outcome:{outcome:'selected',optionId:reject.optionId}} : {outcome:{outcome:'cancelled'}};
@@ -446,8 +450,10 @@ class AcpSession extends EventEmitter {
           ? this.cancelResponse(message) : response);
     }
     // 「自动允许改文件」（ACP 卡片一族，core/acp-cli-families.js）：改文件类工具自动允许，其余仍交给卡片确认。
+    // 自动改文件只认工作目录里的文件：请求或工具卡带的路径有一条落在工作目录外就交卡片确认；CLI 不报路径时，
+    // 声明了 acceptEditsNeedsPaths 的（Kimi：写、改文件都接受工作目录外的绝对路径）也交卡片确认（审查 P1-3）。
     const autoAllow = this.options.permissionPolicy==='bypass'
-      || (this.options.permissionPolicy==='acceptEdits' && p.toolCall?.kind==='edit');
+      || (this.options.permissionPolicy==='acceptEdits' && toolKind==='edit' && this.editInsideCwd(p.toolCall));
     if(autoAllow && message.method==='session/request_permission'
         && !p.toolCall?._meta?.qwenQuestions) {
       const allow=(p.options || []).find(o=>o.kind==='allow_once') || (p.options || []).find(o=>o.kind==='allow_always');
@@ -811,13 +817,31 @@ class AcpSession extends EventEmitter {
     }
     throw new Error('原生 Harness 未提供会话模式：' + modeId);
   }
+  // 自动改文件档的路径检查：路径都在工作目录里（按已存在的上级目录取真实路径，防链接逃逸）才算。
+  editInsideCwd(toolCall) {
+    const tool = toolCall?.toolCallId && this.active ? this.items.get(this.active.turnId + ':tool:' + toolCall.toolCallId) : null;
+    const locations = [...(toolCall?.locations || []), ...(tool?.locations || [])].map(l => l?.path).filter(p => typeof p === 'string' && p);
+    if (!locations.length) return !this.options.acceptEditsNeedsPaths;
+    if (!this.options.cwd) return false;
+    const real = target => {
+      let dir = path.resolve(this.options.cwd, target), rest = [];
+      for (;;) {
+        try { return path.join(fs.realpathSync.native(dir), ...rest.reverse()); }
+        catch { const up = path.dirname(dir); if (up === dir) return path.join(dir, ...rest.reverse()); rest.push(path.basename(dir)); dir = up; }
+      }
+    };
+    const root = real(this.options.cwd);
+    return locations.every(target => { const rel = path.relative(root, real(target)); return rel === '' || (!!rel && rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel)); });
+  }
   async setPermissionMode(mode) {
     const plan = this.options.permissionModes?.[mode];
     if (!plan) throw new Error('这个工具在卡片里没有这一档权限');
     await this.start();
     if (this.active) throw new Error('AI 正在回答，等这一轮结束再切权限');
     // 用过「始终允许」后收紧到每步确认 / 只读规划：CLI 进程里记着那条放行规则，重启进程（按原会话接回）清掉它再设模式。
-    if (this.alwaysGranted && ['ask', 'plan'].includes(plan.policy)) {
+    // 族自带的换档准备（Kimi：按新档重写会话专属配置里的权限规则，规则变了要重启进程才生效）。
+    const restart = typeof this.options.prepareMode === 'function' && this.options.prepareMode(mode) === 'restart';
+    if ((this.alwaysGranted && ['ask', 'plan'].includes(plan.policy)) || restart) {
       this.options.permissionPolicy = plan.policy;
       this.options.defaultMode = plan.agentMode || this.options.defaultMode;
       this.alwaysGranted = false;

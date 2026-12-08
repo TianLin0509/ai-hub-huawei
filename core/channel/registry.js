@@ -69,7 +69,7 @@ function channelFamily(kind) {
   return Object.prototype.hasOwnProperty.call(KIND_TO_FAMILY, k) ? KIND_TO_FAMILY[k] : null;
 }
 // 适配器文件名（core/channel/adapters/<file>.js）
-const ADAPTER_FILE = Object.freeze({ claude: 'claude', codeagent: 'codeagent', dsh: 'dsh', codex: 'codex', ...fromAcpCli(() => 'acp-cli') });
+const ADAPTER_FILE = Object.freeze({ claude: 'claude', codeagent: 'codeagent', dsh: 'dsh', codex: 'codex', ...fromAcpCli(f => f.adapter || 'acp-cli') });
 // 设置里按家的开关键：config.json runtime.structuredPrimaryByKind.{claude,codeagent,dsh,codex,<ACP 卡片一族>}
 const SWITCH_KEY = Object.freeze({ claude: 'claude', codeagent: 'codeagent', dsh: 'dsh', codex: 'codex', ...fromAcpCli((_, k) => k) });
 // 各家默认值，全 Hub 只此一处：用户没有显式存过开关时按它走（存过 true / false 的以用户为准）。
@@ -137,7 +137,7 @@ function noopAdapter(family) {
       if (family === 'codeagent') return info.acpSid || info.ccSessionId || null;
       if (family === 'dsh') return info.acpSid || null;
       if (family === 'codex') return info.codexSid || null;
-      if (ACP_CLI_KINDS.includes(family)) return info.acpSid || null;
+      if (ACP_CLI_KINDS.includes(family)) return info.acpSid || info.kimiSid || null;
       return null;
     },
     structuredPids(ctx) { const p = Number(ctx?.handle?.pid); return p > 0 ? [p] : []; },
@@ -219,7 +219,7 @@ function structuredEligibility(kind, opts = {}, env = {}) {
   const o = opts && typeof opts === 'object' ? opts : {};
   // 只管新建：恢复已有会话按记录里的 channelPrimary 走，不经准入。
   // 分叉（forkCCSessionId）也是接着已有会话往下走，同样不算新建。
-  if (String(kind).endsWith('-resume') || o.resumeCCSessionId || o.forkCCSessionId || o.acpSid) return { ok: false, reason: 'not-new' };
+  if (String(kind).endsWith('-resume') || o.resumeCCSessionId || o.forkCCSessionId || o.acpSid || o.kimiSid) return { ok: false, reason: 'not-new' };
   // 组队、群聊、恢复选择器、继续上次：一律 PTY（这些会话要各自一个进程、各带一份身份）。
   if (COLLAB_KEYS.some(k => !!o[k])) return { ok: false, reason: 'collab' };
   // 排除清单引用 codeagent-run-mode（含公开树剪裁段），不复制。

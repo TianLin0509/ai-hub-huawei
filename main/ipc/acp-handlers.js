@@ -65,6 +65,17 @@ function registerAcpIpc(ipcMain, {sessionManager} = {}) {
       defaultModel: hm.defaultHermesModel(config, process.env, { dataDir }),
       routes: hm.availableRoutes(config, process.env, { dataDir }).map(route => ({ id: route.id, label: hm.routeLabel(route) })) };
   });
+  // Kimi Code（2026-12-08）：装没装、Kimi 自己的模型 + Hub 模型线路（公司版公司线路排最前）。钥匙不出主进程。
+  ipcMain.handle('kimi:status', () => {
+    const km = require('../../core/kimi-acp-profile');
+    const config = getConfig(), dataDir = require('../../core/data-dir').getHubDataDir();
+    const native = require('../../core/model-options').MODEL_OPTIONS_BY_KIND?.kimi || [];
+    const hub = km.kimiRouteModelOptions(config, process.env, { dataDir });
+    return { diagnosis: km.diagnoseKimi(process.env), // 公司版有 Hub 线路时只列 Hub 线路（公司内网用不了 Kimi 自己的登录），默认就是公司线路；个人版 Kimi 自己的模型在前。
+    models: config.companyCli ? (hub.length ? hub : native) : [...native, ...hub],
+      defaultModel: km.defaultKimiModel(config, process.env, { dataDir }),
+      routes: km.availableRoutes(config, process.env, { dataDir }).map(route => ({ id: route.id, label: km.routeLabel(route) })) };
+  });
   ipcMain.handle('opencode:status', () => {
     const oc = require('../../core/opencode-cli-profile');
     const config = getConfig(), dataDir = require('../../core/data-dir').getHubDataDir();
