@@ -35,6 +35,12 @@ const FAMILIES = Object.freeze({
     structuredDefault: true, available: true,
     unsupportedInCard: /^\/(?:login|logout|tree|fork|clone|resume|new|settings|hotkeys|share|export|copy|scoped-models|theme|reload|trust|quit|exit|changelog|session|name|mcp)\b/i,
     interruptBeforeStop: true }),
+  // Qwen Code（2026-12-08）：终端侧是 qwen 自己的 TUI（qwen --resume <id>，编号就是 acpSid），按屏幕判就绪、工作目录在信任清单里记成不信任（不弹信任提示、不用代按键）、切走前先停下在跑的一轮
+  // （判定在 core/qwen-acp-profile.js）。只走 Hub 模型线路（qwen 自己的登录已被官方移除）。
+  qwen: Object.freeze({ kind: 'qwen', label: 'Qwen Code', profile: './qwen-acp-profile', acpBuild: 'buildQwenAcpOptions',
+    structuredDefault: true, available: true, unsupportedInCard: /^\/(?:auth|login|logout|quit|exit|editor|theme|vim|terminal-setup)\b/i,
+    terminalReady: text => require('./qwen-acp-profile').terminalReady(text),
+    screenLines: 40, interruptBeforeStop: true }),
 });
 
 const baseKind = kind => String(kind || '').replace(/-resume$/, '');

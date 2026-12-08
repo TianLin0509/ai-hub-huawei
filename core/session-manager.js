@@ -2438,7 +2438,14 @@ class SessionManager extends EventEmitter {
       codeagentModelPick: false, codeagentModelProvider: undefined, codeagentRouteModel: undefined, codeagentAccountModel: undefined };
     const isCodeAgentServe = require('./codeagent-run-mode').usesServeRuntime(kind, opts) && (!kind.endsWith('-resume') || !!opts.resumeCCSessionId || !!remoteCodeAgent);
     const structuredKimi = isKimiCliKind(kind) && channelPlan.runtime === 'structured';
-    const isAcp = isAcpKind(kind) || isCodeAgentServe || structuredKimi;
+    // 和卡片（qwen --acp，下面的 ACP 卡片一族 structuredAcpCli）同一会话目录、同一会话编号；不走旧的 Token Plan 终端会话类。
+    // 卡片开关关着、启动中心选了终端方式（channelPlan 为空）的新 Qwen 会话也走这里（审查 P1-4）；旧版千问会话（acpProfileId 不是 qwen: 开头）
+    // 和组队、群聊会话仍走原来的千问终端会话类。
+    const legacyQwen = kind.replace(/-resume$/, '') === 'qwen' && ((opts.acpSid && !String(opts.qwenProfileId || opts.acpProfileId || '').startsWith('qwen:'))
+      || ['teamId', 'teamRole', 'meetingId', 'hubTeamMember', 'purpose'].some(k => !!opts[k]));
+    const qwenTerminal = kind.replace(/-resume$/, '') === 'qwen' && !legacyQwen && channelPlan.runtime !== 'structured';
+    let qwenLaunch = null;
+    const isAcp = (isAcpKind(kind) && !qwenTerminal) || isCodeAgentServe || structuredKimi;
     const isDshCli = kind.replace(/-resume$/, '') === 'deepseek-acp';
     // Claude Code、DSH 卡片试点（core/card-run-mode.js）：cardTerminal 表示这次接力到真实终端，走下面现有的 PTY 启动。
     const cardRunMode = require('./card-run-mode');
@@ -2460,7 +2467,7 @@ class SessionManager extends EventEmitter {
     const isHermes = kind.replace(/-resume$/, '') === 'hermes';
     // ACP 卡片一族（core/acp-cli-families.js：opencode 等）的卡片侧：CLI 的 `acp` 子命令 + 通用 AcpSession；终端侧仍是各家终端会话类。
     const structuredAcpCli = require('./acp-cli-families').isAcpCliKind(kind) && channelPlan.runtime === 'structured';
-    const isProviderCli = (isDshCli && !isDshCard && !structuredDshCard) || (isPiCli && !structuredAcpCli) || (isOpencodeCli && !structuredAcpCli) || (['qwen','glm'].includes(kind.replace(/-resume$/, '')) && require('./agent-runtime-mode').agentRuntimeMode() !== 'native');
+    const isProviderCli = (isDshCli && !isDshCard && !structuredDshCard) || (isPiCli && !structuredAcpCli) || (isOpencodeCli && !structuredAcpCli) || (['qwen','glm'].includes(kind.replace(/-resume$/, '')) && !structuredAcpCli && !qwenTerminal && require('./agent-runtime-mode').agentRuntimeMode() !== 'native');
     const isClaude = kind === 'claude' || kind === 'claude-resume';
     const isGemini = kind === 'gemini' || kind === 'gemini-resume';
     const isDeepSeek = kind === 'deepseek' || kind === 'deepseek-resume';
@@ -2481,7 +2488,8 @@ class SessionManager extends EventEmitter {
     const nativeAgentRuntime = channelPlan.primary ? (structuredClaude || structuredCodex)
       : require('./agent-runtime-mode').usesNativeAgentRuntime(kind) || (isClaude && usesCardDriver);
     const isNativeCodex = isCodex && nativeAgentRuntime;
-    const isPtyAgent = isProviderCli || (isCodeAgent && !isCodeAgentServe) || isDeepSeekClaude || ((isClaude || isCodex) && !nativeAgentRuntime) || (isDeepSeek && !isDeepSeekLegacy);
+    // Qwen 终端也记成 PTY 里的 Agent（agentRuntime='pty'）：休眠、按新档重启、交接都按 acpSid 认原生会话（core/session-capabilities.js）。
+    const isPtyAgent = isProviderCli || qwenTerminal || (isCodeAgent && !isCodeAgentServe) || isDeepSeekClaude || ((isClaude || isCodex) && !nativeAgentRuntime) || (isDeepSeek && !isDeepSeekLegacy);
     const webRoute = isCodex && !getLaunchValues().COMPANY_CLI && require('./chatgpt-web-models').chatgptWebRoute(opts.model);
     const followsGlobalAccount = isCodex && !webRoute && !getLaunchValues().COMPANY_CLI && !isCodexApiBackend(getLaunchValues());
     let globalAccount = null;
@@ -2518,7 +2526,7 @@ class SessionManager extends EventEmitter {
     }
     const isCodexRuntime = isCodex || (isDeepSeek && !isDeepSeekLegacy);
     const isKimi = isKimiCliKind(kind);
-    const isAgent = isClaude || isGemini || isCodexRuntime || isDeepSeekLegacy || isDeepSeekClaude || isKimi || isAcp || isCodeAgent;
+    const isAgent = isClaude || isGemini || isCodexRuntime || isDeepSeekLegacy || isDeepSeekClaude || isKimi || isAcp || isCodeAgent || qwenTerminal;
     const title = require('./session-default-title').defaultSessionTitle(this, kind, opts, isAgent || !!webRoute);
 
     const sessionEnv = { ...process.env };
@@ -2966,6 +2974,12 @@ class SessionManager extends EventEmitter {
     }
 
     if (isCodex && cwdFellBack) throw new Error('Codex 工作目录不存在，未启动：' + cwdFellBack);
+    if (qwenTerminal) {
+      // 线路、钥匙、会话目录、信任清单都按这次的档写好；会话环境整份换成清理过的（会改模型、地址、权限的 QWEN_* / OPENAI_* 等不带进去）。
+      qwenLaunch = require('./qwen-acp-profile').terminalLaunch({ ...opts, id, cwd: spawnCwd }, getConfig(), getHubDataDir(), sessionEnv);
+      for (const key of Object.keys(sessionEnv)) delete sessionEnv[key];
+      Object.assign(sessionEnv, qwenLaunch.env);
+    }
 
     // Claude 与旧 DeepSeek-Claude 的入口从这里把 cwd 的
     // memory 桶链到规范记忆库，否则每个 _scratch\inbox-* 都是零记忆开局。
@@ -3416,6 +3430,11 @@ class SessionManager extends EventEmitter {
       currentModel = { id: mid, displayName: mid === 'kimi-code/k3' ? 'Kimi K3' : mid || 'Kimi 默认模型' };
     } else if (isKimi && kimiLaunch?.hubRoute) {
       currentModel = { id: kimiLaunch.model, displayName: kimiLaunch.model };
+    } else if (structuredAcpCli && kind.replace(/-resume$/, '') === 'qwen') {
+      const mid = ptyProcess.options.hubModel || '';
+      currentModel = { id: mid, displayName: require('./opencode-cli-profile').splitModel(mid).id || mid };
+    } else if (qwenTerminal) {
+      currentModel = { id: qwenLaunch.model, displayName: qwenLaunch.modelId };
     } else if (isKimi) {
       const mid = opts.model || DEFAULT_MODEL_BY_KIND.kimi;
       currentModel = { id: mid, displayName: mid === 'kimi-code/k3' || mid === 'k3' ? 'Kimi K3' : mid };
@@ -3486,6 +3505,8 @@ class SessionManager extends EventEmitter {
       ...(codeagentServeFallbackReason ? { codeagentServeFallbackReason } : {}),
       ...(isCardSession ? { cardRunMode: 'card', cardTerminal: opts.cardTerminal === true, ...(dshCardScope ? { cardScope: dshCardScope } : {}) } : {}),
       ...(structuredDsh ? { dshScope: dshScopeLaunch.dshScope, ...(dshTerminalLog ? { dshTerminalLog } : {}) } : {}),
+      // Qwen 终端：编号在启动前就定好（新开用 --session-id，接回用 --resume），卡片接回时按它 session/load。
+      ...(qwenTerminal ? { acpSid: qwenLaunch.sid, acpProfileId: qwenLaunch.profileId, ...(qwenLaunch.notice ? { nativeActionError: qwenLaunch.notice } : {}) } : {}),
       ...(isAcp ? {runtimeBackend:'acp',nativeRuntime:ptyProcess.runtime,acpSid:opts.acpSid || opts.resumeCCSessionId || null,
         cliRuntime:isProviderCli?{...ptyProcess.runtime,source:'provider-cli',observedAt:Date.now()}:null,
         acpProfileId:ptyProcess.options.profileId,acpCapabilities:{},acpConfigOptions:[]} : {}),
@@ -4279,6 +4300,20 @@ class SessionManager extends EventEmitter {
           key: '\x1b[C',   // Right
         });
       }
+    }
+
+    if (qwenTerminal) {
+      // PowerShell 就绪后敲 qwen 的启动命令（和 Kimi 终端同一做法）；目录信任提示由交接控制器按适配器的 prelude 处理。
+      const cmd = require('./qwen-acp-profile').terminalCommand(qwenLaunch) + '\r\n';
+      let sent = false;
+      let debounceTimer = null;
+      const send = () => { if (sent) return; sent = true; watcher.dispose(); if (debounceTimer) clearTimeout(debounceTimer); const s = this.sessions.get(id); if (s) s.pty.write(cmd); };
+      const watcher = ptyProcess.onData(() => {
+        if (sent) return;
+        if (debounceTimer) clearTimeout(debounceTimer);
+        debounceTimer = setTimeout(send, 200);
+      });
+      pendingTimers.push(setTimeout(send, 3000));
     }
 
     if (isKimi) {
@@ -5942,6 +5977,20 @@ ${treeKill}
       }) : null;
       const mcpFlag = mcpPlan && mcpPlan.args ? mcpPlan.args : '';
       cmd = ` claude --model ${normalizeLegacyDeepSeekClaudeModel(modelId)} --permission-mode bypassPermissions${mcpFlag}${isolation}\r\n`;
+    } else if (baseKind === 'qwen' && String(s.info?.acpProfileId || '').startsWith('qwen:') && !s.info.runtimeBackend) {
+      // Qwen Code 终端：按会话记录的档、线路与编号原地重拉 qwen --resume（同一会话目录，环境沿用这个终端）。
+      const qwenProfile = require('./qwen-acp-profile');
+      const oldEnv = s.pty?.options?.env || process.env;
+      let launch;
+      try { launch = qwenProfile.terminalLaunch({ id: sessionId, cwd: s.info.cwd, model: s.info.fixedModel || modelId, permissionMode: s.info.permissionMode, autonomous, acpSid: s.info.acpSid }, getConfig(), getHubDataDir(), oldEnv); }
+      catch (error) { this.emit('session-notice', { sessionId, level: 'warning', message: 'Qwen Code 没能重新启动：' + error.message }); return false; }
+      // 原地重拉沿用这个终端的环境变量：线路地址或钥匙变了（换了线路、换了 Key）就不在这里拉，提示休眠后恢复（按新环境起，审查 P2-5）。
+      if (['AI_HUB_QWEN_API_KEY', 'OPENAI_BASE_URL', 'QWEN_HOME'].some(k => launch.env[k] !== oldEnv[k])) {
+        this.emit('session-notice', { sessionId, level: 'warning', message: 'Qwen Code 的模型线路或钥匙变了，请先休眠这个会话再恢复（按新线路启动）' });
+        return false;
+      }
+      if (!s.info.acpSid) s.info.acpSid = launch.sid;
+      cmd = require('./qwen-acp-profile').terminalCommand(launch) + '\r\n';
     } else if (isKimiCliKind(kind)) {
       // 和新建、恢复同一套：按会话记录的权限档和模型线路、会话自己的环境（Hub 线路的 KIMI_CODE_HOME），接回原会话（审查 P2-5）。
       const env = s.pty?.options?.env || process.env;

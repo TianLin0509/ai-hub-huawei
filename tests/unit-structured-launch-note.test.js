@@ -8,7 +8,7 @@ const registry = require('../core/channel/registry');
 
 test('主进程给出每家的启动结论：开关开但还没放开（验收中）的家不显示结构化', () => {
   const form = structuredPrimaryForm({ structuredPrimaryByKind: { claude: true, codeagent: true, dsh: false, codex: false } });
-  assert.deepEqual(Object.keys(form.structuredLaunchReady).sort(), ['claude', 'codeagent', 'codex', 'dsh', 'kimi', 'opencode', 'pi']);
+  assert.deepEqual(Object.keys(form.structuredLaunchReady).sort(), ['claude', 'codeagent', 'codex', 'dsh', 'kimi', 'opencode', 'pi', 'qwen']);
   for (const family of ['claude', 'codeagent', 'dsh', 'codex']) {
     if (registry.STRUCTURED_AVAILABLE[family] !== true) assert.equal(form.structuredLaunchReady[family], false, family);
   }

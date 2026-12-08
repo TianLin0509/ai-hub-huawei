@@ -199,6 +199,9 @@
   // Kimi Code（2026-12-08）：kimi:status 的结果（装没装、哪些 Hub 模型线路）；kimiInstalling 时按钮显示进度。
   let kimiStatus = null;
   let kimiInstalling = false;
+  // Qwen Code（2026-12-08）：qwen:status 的结果（装没装、哪些 Hub 模型线路）；qwenInstalling 时按钮显示进度。
+  let qwenStatus = null;
+  let qwenInstalling = false;
   let piInstalling = false;
   let deepseekRouteTouched = false;
   function panelKind(kind) {
@@ -354,8 +357,8 @@
   let structuredSaving = false;
   // 按当前选中的模型卡实时判断（不等点「创建」后才写盘），运行方式下拉直接读写 structuredSwitches[家]。
   // 后面几家是 ACP 卡片一族（core/acp-cli-families.js）：不分线路，卡片 / 终端两种运行方式都能用，新接一家在两处各加一项。
-  const ACP_CLI_RUN_KINDS = new Set(['opencode', 'kimi', 'pi']);
-  const STRUCTURED_KIND_FAMILY = Object.freeze({ claude: 'claude', 'deepseek-acp': 'dsh', codex: 'codex', opencode: 'opencode', kimi: 'kimi', pi: 'pi' });
+  const ACP_CLI_RUN_KINDS = new Set(['opencode', 'kimi', 'pi', 'qwen']);
+  const STRUCTURED_KIND_FAMILY = Object.freeze({ claude: 'claude', 'deepseek-acp': 'dsh', codex: 'codex', opencode: 'opencode', kimi: 'kimi', pi: 'pi', qwen: 'qwen' });
   // DSH 没配接口（本机配置）时没有可用线路，不显示运行方式。
   const structuredRunEligible = (kind = selectedKind) => !!STRUCTURED_KIND_FAMILY[kind] && (ACP_CLI_RUN_KINDS.has(kind) || companyApiKind(kind)
     && (companyPick[kind] ? (kind === 'deepseek-acp' ? ['company', 'gateway', 'own', 'api'] : ['company', 'gateway', 'own', 'api', 'local']).includes(companyPick[kind].source)
@@ -1519,7 +1522,7 @@
     if (structuredRunEligible() && !teamMember) {
       const family = STRUCTURED_KIND_FAMILY[selectedKind];
       const card = structuredSwitches[family] === true;
-      const name = { claude: 'Claude Code', dsh: 'DSH', codex: 'Codex', opencode: 'opencode', kimi: 'Kimi Code', pi: 'pi' }[family];
+      const name = { claude: 'Claude Code', dsh: 'DSH', codex: 'Codex', opencode: 'opencode', kimi: 'Kimi Code', pi: 'pi', qwen: 'Qwen Code' }[family];
       if (note && note.dataset.structuredRun) delete note.dataset.structuredRun;
       if (note) note.removeAttribute('title');
       field.hidden = false;
@@ -1999,6 +2002,46 @@
       install.textContent = kimiInstalling ? '安装中…' : '一键安装 Kimi Code';
     }
   }
+  // Qwen Code：没装就地给「一键安装 Qwen Code」；装好了说明卡片 / 终端和模型线路（只走 Hub 线路）。
+  function paintQwenNote() {
+    const note = document.getElementById('new-session-qwen-note');
+    if (!note) return;
+    note.hidden = selectedKind !== 'qwen';
+    if (note.hidden) return;
+    const text = document.getElementById('new-session-qwen-note-text');
+    const install = document.getElementById('new-session-qwen-install');
+    const diagnosis = qwenStatus?.diagnosis;
+    const ready = diagnosis?.state === 'ready';
+    const routes = (qwenStatus?.routes || []).map(route => route.label).join('、');
+    note.dataset.state = !qwenStatus || (ready && routes) ? 'info' : 'error';
+    const [headline, detail] = !qwenStatus ? ['正在检查 Qwen Code…', '']
+      : qwenInstalling ? ['正在安装 Qwen Code…', '从公司内源下载（约 55 MB），装进 Hub 自己的目录；没有 Node.js 22 时顺带装好。']
+      : diagnosis?.state === 'none' ? ['这台电脑还没有 Qwen Code，点右边「一键安装 Qwen Code」。', '从公司内源下载（约 55 MB），装进 Hub 自己的目录；用 npm 全局装过的会自动识别。']
+      : !ready ? [diagnosis?.message || 'Qwen Code 还不能用', '']
+      : !routes ? ['Qwen Code 已装好，但 Hub 里还没有可用的模型线路。', '请在设置里接好公司模型、自有接口、DeepSeek API 或 Token Plan 其中一条后再新建。']
+      : [`Qwen Code ${diagnosis.version || ''} 已就绪（${diagnosis.source === 'hub' ? 'Hub 安装' : '本机已装'}）。`,
+        structuredSwitches.qwen === false ? `运行方式选了终端：对话在真实终端里进行。模型线路：${routes}。` : `对话默认在卡片里进行，点「后台」可切到真实终端接着聊。模型线路：${routes}。`];
+    fieldHint.setLabelText(text, headline);
+    fieldHint.setIconHint(text, detail);
+    if (install) {
+      install.hidden = !qwenStatus || ready;
+      install.disabled = qwenInstalling;
+      install.textContent = qwenInstalling ? '安装中…' : '一键安装 Qwen Code';
+    }
+  }
+  async function installQwenFromLaunch() {
+    if (qwenInstalling) return;
+    qwenInstalling = true; paintQwenNote();
+    const button = document.getElementById('new-session-qwen-install');
+    let host = document.querySelector('[data-qwen-dlp]');
+    if (!host && button) { button.insertAdjacentHTML('afterend', '<div data-qwen-dlp></div>'); host = document.querySelector('[data-qwen-dlp]'); }
+    const unmount = require('./download-progress-view').mount(host, 'cli:qwen', { title: '安装 Qwen Code', ipcRenderer });
+    try {
+      const result = await ipcRenderer.invoke('cli-tools:install', { id: 'qwen' });
+      if (!result?.ok) setError('安装 Qwen Code 没有成功：' + (result?.error || '未知原因'));
+    } catch (error) { setError('安装 Qwen Code 没有成功：' + error.message); }
+    finally { qwenInstalling = false; setTimeout(unmount, 7000); await loadModelCatalog('qwen'); paint(); }
+  }
   async function installKimiFromLaunch() {
     if (kimiInstalling) return;
     kimiInstalling = true; paintKimiNote();
@@ -2116,6 +2159,7 @@
     paintOpencodeNote();
     paintHermesNote();
     paintKimiNote();
+    paintQwenNote();
     paintLaunchLayout();
     const existingRow = document.getElementById('new-session-existing-path');
     menuEl.querySelectorAll('[data-project-path]').forEach(button => {
@@ -2573,6 +2617,12 @@
         return chatgptCatalog;
       });
     }
+    // Qwen Code：Hub 模型线路（公司版公司线路排最前）；装没装也在这里拿。没有线路时保留原来的模型清单，由提示说明缺什么。
+    if (base === 'qwen') return ipcRenderer.invoke('qwen:status').then(status => {
+      if (Array.isArray(status?.models) && status.models.length) setRuntimeModelOptions('qwen', status.models.filter(m => m.id));
+      qwenStatus = status || null;
+      return status;
+    }).catch(error => { console.warn('[qwen-status]', error.message); qwenStatus = null; return null; });
     // Kimi Code：Kimi 自己的模型 + Hub 模型线路（公司版公司线路排最前）；装没装也在这里拿。
     if (base === 'kimi') return ipcRenderer.invoke('kimi:status').then(status => {
       if (Array.isArray(status?.models) && status.models.length) setRuntimeModelOptions('kimi', status.models.filter(m => m.id));
@@ -2625,7 +2675,7 @@
   }
 
   function loadPrimaryModelCatalogs(options = {}) {
-    if (companyApi.isCompany()) return Promise.all(['claude', 'codex', 'deepseek-acp', 'codeagent', 'pi', 'opencode', 'hermes', 'kimi'].map(kind => loadModelCatalog(kind)));
+    if (companyApi.isCompany()) return Promise.all(['claude', 'codex', 'deepseek-acp', 'codeagent', 'pi', 'opencode', 'hermes', 'kimi', 'qwen'].map(kind => loadModelCatalog(kind)));
     return Promise.all([
       loadClaudeModelCatalog(options),
       loadCodexTuningCatalog(options),
@@ -2635,6 +2685,7 @@
       loadModelCatalog('opencode'),
       loadModelCatalog('hermes'),
       loadModelCatalog('kimi'),
+      loadModelCatalog('qwen'),
     ]);
   }
 
@@ -2961,6 +3012,7 @@
     document.getElementById('new-session-opencode-install')?.addEventListener('click', () => { void installOpencodeFromLaunch(); });
     document.getElementById('new-session-hermes-install')?.addEventListener('click', () => { void installHermesFromLaunch(); });
     document.getElementById('new-session-kimi-install')?.addEventListener('click', () => { void installKimiFromLaunch(); });
+    document.getElementById('new-session-qwen-install')?.addEventListener('click', () => { void installQwenFromLaunch(); });
     document.getElementById('new-session-deepseek-route')?.addEventListener('change', event => {
       setError('');
       void saveDeepseekRoute(event.target.value).then(paint);

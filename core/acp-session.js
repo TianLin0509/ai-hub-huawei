@@ -236,7 +236,9 @@ class AcpSession extends EventEmitter {
       }
       if (this.options.authMethod) await client.request('authenticate', { methodId: this.options.authMethod,
         ...(this.options.authMeta ? {_meta:this.options.authMeta} : {}) });
-      const resumeId = this.options.resumeId || this.saved?.sessionId;
+      // freshStart：零轮收紧后的重启，存盘里那个还没落盘的会话编号不用（新开，绑定后存盘随之更新）。
+      const resumeId = this.options.resumeId || (this.freshStart ? null : this.saved?.sessionId);
+      this.freshStart = false;
       if (this.options.resumeId && this.saved?.sessionId && this.options.resumeId !== this.saved.sessionId) throw new Error('ACP 原生会话与显示历史身份不匹配');
       const method = resumeId ? this.capabilities.loadSession ? 'session/load'
         : this.capabilities.sessionCapabilities?.resume ? 'session/resume' : null : 'session/new';
@@ -441,7 +443,10 @@ class AcpSession extends EventEmitter {
     const toolKind = p.toolCall?.kind || (p.toolCall?.toolCallId && this.items.get(this.active.turnId + ':tool:' + p.toolCall.toolCallId)?.kind) || null;
     // 只读规划兜底拒绝的工具类别：缺省只拒改文件；Kimi 的 plan 模式不拦命令，它的卡片把执行、删除、移动也一并拒掉（options.planRejectKinds）。
     const planReject = Array.isArray(this.options.planRejectKinds) ? this.options.planRejectKinds : ['edit'];
-    if (switchable && this.options.permissionPolicy==='plan' && planReject.includes(toolKind)) {
+    // 声明了只读白名单（options.planAllowKinds，Qwen：read / search / think）的：白名单外一律拒，含切模式、联网、other 与没带类别的（审查 P1-3）。
+    const planAllow = Array.isArray(this.options.planAllowKinds) ? this.options.planAllowKinds : null;
+    const planBlocked = planAllow ? !planAllow.includes(toolKind) : planReject.includes(toolKind);
+    if (switchable && this.options.permissionPolicy==='plan' && planBlocked) {
       const reject=(p.options || []).find(o=>o.kind==='reject_once') || (p.options || []).find(o=>/^reject/.test(String(o.kind || '')));
       const active=this.active,client=this.client,epoch=this.runtime.epoch;
       const outcome=reject ? {outcome:{outcome:'selected',optionId:reject.optionId}} : {outcome:{outcome:'cancelled'}};
@@ -851,12 +856,21 @@ class AcpSession extends EventEmitter {
     if (this.active) throw new Error('AI 正在回答，等这一轮结束再切权限');
     // 用过「始终允许」后收紧到每步确认 / 只读规划：CLI 进程里记着那条放行规则，重启进程（按原会话接回）清掉它再设模式。
     // 族自带的换档准备（Kimi：按新档重写会话专属配置里的权限规则，规则变了要重启进程才生效）。
+    const previous = { mode: this.options.permissionMode, policy: this.options.permissionPolicy, agentMode: this.options.defaultMode };
     const restart = typeof this.options.prepareMode === 'function' && this.options.prepareMode(mode) === 'restart';
     if ((this.alwaysGranted && ['ask', 'plan'].includes(plan.policy)) || restart) {
       this.options.permissionPolicy = plan.policy;
       this.options.defaultMode = plan.agentMode || this.options.defaultMode;
       this.alwaysGranted = false;
-      await this.reconnect();
+      // 还没聊过一轮：CLI 可能还没把会话落盘（Qwen 0.29.6 首条消息前 session/load 报 Resource not found），新开一个会话（审查 P1-1）。
+      if (this.history.size === 0 && this.options.freshRestartWhenEmpty === true) this.freshRestart = true;
+      try { await this.reconnect(); }
+      catch (error) {
+        // 没切成：档位回到原来的（族的配置也按原档重写），不显示成已切换。
+        this.options.permissionPolicy = previous.policy; this.options.defaultMode = previous.agentMode;
+        try { if (typeof this.options.prepareMode === 'function' && previous.mode) this.options.prepareMode(previous.mode); } catch (_) {}
+        throw error;
+      }
     } else if (plan.agentMode) await this.applyAgentMode(plan.agentMode);
     this.options.permissionPolicy = plan.policy;
     this.options.defaultMode = plan.agentMode || this.options.defaultMode;
@@ -971,6 +985,9 @@ class AcpSession extends EventEmitter {
   async reconnect() {
     if (this.active && this.runtime.connection === 'connected') throw new Error('当前 ACP 仍在执行，不重复启动');
     this.promptQueue.hold('连接已恢复，请确认后发送');
+    // 零轮收紧（setPermissionMode 标的 freshRestart）：原会话还没落盘，记录里也不留它的编号，重启后新开（存盘前清，start 会按存盘接回）。
+    const fresh = this.freshRestart === true;
+    if (fresh) { this.freshRestart = false; this.freshStart = true; this.threadId = null; this.options.resumeId = undefined; }
     this.persist();
     this.client?.close();
     this.runtime = { ...createNativeRuntime(this.runtime.epoch + 1), submission: this.runtime.submission, connectingSince: Date.now() };
@@ -979,7 +996,7 @@ class AcpSession extends EventEmitter {
     this.startCancelRequested = false;
     // 启动中取消或超时后重新启动：这时还没接上会话（threadId 为空），沿用原来要接回的会话 id，
     // 不能用空值覆盖——否则会静默新建一个空会话，丢掉原会话（审查 P1-2）。
-    if (this.threadId) this.options.resumeId = this.threadId;
+    if (!fresh && this.threadId) this.options.resumeId = this.threadId;
     this.ready = null;
     return this.start();
   }

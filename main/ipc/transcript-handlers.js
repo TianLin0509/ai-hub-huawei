@@ -365,6 +365,14 @@ async function parseProviderTranscript(args = {}, deps) {
       return { turns: isDshBranchView(record, parseOpts) ? await withInheritedBranchTurns(args, deps, session, dshTurns, parseOpts, transcriptPath) : dshTurns,
         transcriptPath, source: 'provider-cli', error: null };
     }
+    // Qwen Code 停在真实终端（2026-12-08）：读 qwen 自己的会话记录（会话目录里按编号找）；还没写出记录时显示空白、不报错。
+    if (record && ((record.channelPrimary === 'structured' && record.channel === 'pty') || (!record.channelPrimary && String(record.acpProfileId || '').startsWith('qwen:') && record.acpSid))
+      && String(record.kind || inKind).replace(/-resume$/, '') === 'qwen') {
+      const qwen = require('../../core/qwen-acp-profile');
+      const file = qwen.chatFile(deps.dataDir || require('../../core/data-dir').getHubDataDir(), hubSessionId, record.acpSid);
+      if (!file) return { turns: [], transcriptPath: null, source: 'provider-cli', error: null };
+      return { turns: qwen.readChatTranscript(file, record.acpSid, parseOpts), transcriptPath: file, source: 'provider-cli', error: null };
+    }
     // ACP 卡片一族（opencode 等，core/acp-cli-families.js）最后停在卡片侧：读 Hub 的 ACP 历史库（和 Hermes 同一处）；读不到再按终端快照读。
     if (record && record.channelPrimary === 'structured' && record.channel !== 'pty' && require('../../core/acp-cli-families').isAcpCliKind(record.kind || inKind)) {
       const turns = require('../../core/acp-session').readStoredAcpTranscript({ id: hubSessionId, kind: String(record.kind || inKind).replace(/-resume$/, ''), cwd: record.cwd,

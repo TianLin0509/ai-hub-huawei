@@ -76,6 +76,14 @@ function registerAcpIpc(ipcMain, {sessionManager} = {}) {
       defaultModel: km.defaultKimiModel(config, process.env, { dataDir }),
       routes: km.availableRoutes(config, process.env, { dataDir }).map(route => ({ id: route.id, label: km.routeLabel(route) })) };
   });
+  // Qwen Code（2026-12-08）：装没装、Hub 模型线路（只走 Hub 线路，qwen 自己的登录已被官方移除）。钥匙不出主进程。
+  ipcMain.handle('qwen:status', () => {
+    const qm = require('../../core/qwen-acp-profile');
+    const config = getConfig(), dataDir = require('../../core/data-dir').getHubDataDir();
+    return { diagnosis: qm.diagnoseQwen(process.env), models: qm.qwenModelOptions(config, process.env, { dataDir }),
+      defaultModel: qm.defaultQwenModel(config, process.env, { dataDir }),
+      routes: qm.availableRoutes(config, process.env, { dataDir }).map(route => ({ id: route.id, label: qm.routeLabel(route) })) };
+  });
   ipcMain.handle('opencode:status', () => {
     const oc = require('../../core/opencode-cli-profile');
     const config = getConfig(), dataDir = require('../../core/data-dir').getHubDataDir();

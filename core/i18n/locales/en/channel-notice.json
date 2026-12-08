@@ -152,5 +152,6 @@
   "取消「本轮结束后打开真实终端」": "Cancel \"open real terminal after this turn\"",
   "已登记：这一轮答完会自动打开真实终端": "Noted: the real terminal opens automatically after this turn",
   "可能的原因": "Possible cause",
-  "可以先试试": "Try first"
+  "可以先试试": "Try first",
+  "约 6 秒；回合进行中会先停下这一轮再打开": "About 6 seconds; a running turn is stopped first, then the terminal opens"
 }

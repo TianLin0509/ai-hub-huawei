@@ -78,6 +78,11 @@ function clearOwnRouteProxy(env, baseURL) {
   require('./company-model-proxy').applyEndpointNoProxy(env, { origin });
 }
 
+// 旧版千问会话的 approval-mode：完全放开 yolo、自动改文件 auto-edit、每步确认 default、只讨论不改 plan。
+function legacyQwenApproval(opts = {}) {
+  if (opts.autonomous === true) return 'yolo';
+  return { bypassPermissions: 'yolo', acceptEdits: 'auto-edit', default: 'default', plan: 'plan' }[opts.permissionMode] || 'yolo';
+}
 function buildAcpOptions(kind, opts, config, dataDir, baseEnv = process.env) {
   kind = kind.replace(/-resume$/, '');
   // 点名了某个 API 源的 DSH 会话（R2，core/api-source-route.js）：只对这一个会话改成「经本机反代 → 该源」。
@@ -121,6 +126,8 @@ function buildAcpOptions(kind, opts, config, dataDir, baseEnv = process.env) {
   }
   const catalog = require('./acp-model-catalog');
   let model = companyRoute ? companyRoute.model : opts.model || entry.model;
+  // 千问老路收到的是新 Qwen Code 的 Hub 线路模型名（hub-xxx/模型）：老路认不了，用套餐配置的模型（审查 P1-4）。
+  if (kind === 'qwen' && /^hub-[a-z]+\//.test(String(model || ''))) model = entry.model;
   // 备用期间按原档位换成 DeepSeek（flash 对 flash，其余对 pro）；回到套餐时按原档位换回
   // （Flash 回到套餐上的 V4.1 Flash），该外壳的套餐目录里没有对应模型时才用配置模型。
   if (deepseekRoute) model = fallback.fallbackModel(model);
@@ -200,7 +207,8 @@ function buildAcpOptions(kind, opts, config, dataDir, baseEnv = process.env) {
   let authMethod;
   let authMeta;
   if (kind === 'qwen') {
-    args.push('--acp', '--model', model, '--approval-mode', 'yolo');
+    // 旧版千问老路（审查 P1-4）：权限档按启动中心选的给（没选的后台会话仍完全放开），不再一律 yolo。
+    args.push('--acp', '--model', model, '--approval-mode', legacyQwenApproval(opts));
     Object.assign(env, { OPENAI_API_KEY: key, OPENAI_BASE_URL: baseURL, OPENAI_MODEL: model,
       QWEN_CODE_DISABLE_AUTO_UPDATE: '1', NO_COLOR: '1' });
     authMethod = 'openai';
@@ -333,8 +341,8 @@ function buildAcpOptions(kind, opts, config, dataDir, baseEnv = process.env) {
     userContextWarning: userContext?.warning || null,
     tokenPlanWait: route.waitForReset ? { missingKey: route.missingKey } : null, model, effort,mcpServers,
     // DSH 非完全放开档：越界申请要用户点「允许一次 / 拒绝」，不能由 Hub 自动批准。
-    permissionPolicy: dshPermOut ? dshPermOut.policy : 'bypass',
-    defaultMode: dshPermOut ? dshPermOut.sandbox : {qwen:'yolo',glm:'yolo'}[kind],
+    permissionPolicy: dshPermOut ? dshPermOut.policy : kind === 'qwen' && legacyQwenApproval(opts) !== 'yolo' ? 'ask' : 'bypass',
+    defaultMode: dshPermOut ? dshPermOut.sandbox : kind === 'qwen' ? legacyQwenApproval(opts) : {glm:'yolo'}[kind], approvalMode: kind === 'qwen' ? legacyQwenApproval(opts) : undefined,
     resumeId: opts.acpFork?.sessionId || opts.acpSid, forkCli:opts.acpFork?.forkCli===true, restoredRuntime: opts.nativeRuntime, forkHistory: opts.acpFork?.history,
     storeDir: path.join(dataDir, 'acp-history'), home, authMethod, authMeta,
     launch: { command: nodePath, args, cwd: opts.cwd, env, secrets: [key] } };

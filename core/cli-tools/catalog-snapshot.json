@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "publishedAt": "2026-12-08T16:56:43.473Z",
+  "publishedAt": "2026-12-08T20:37:34.348Z",
   "components": [
     {
       "id": "claude",
@@ -258,7 +258,35 @@
           "--version"
         ]
       }
+    },
+    {
+      "id": "qwen",
+      "name": "Qwen Code（千问）",
+      "version": "0.29.6",
+      "kind": "tgz",
+      "license": "Apache-2.0（@qwen-code/qwen-code；依赖各自许可）",
+      "preferOfficial": false,
+      "files": [
+        {
+          "name": "qwen-runtime-0.29.6.tgz",
+          "bytes": 55808767,
+          "sha256": "dcd039461dd32f1d98e4edd8f0d2d3515cfd0205f72abcb80208c389ffa77d8e",
+          "url": "qwen/0.29.6/qwen-runtime-0.29.6.tgz"
+        }
+      ],
+      "install": {
+        "requires": [
+          "node"
+        ],
+        "minNode": 22,
+        "versionArgs": [
+          "--version"
+        ],
+        "check": [
+          "node_modules/@qwen-code/qwen-code/cli.js"
+        ]
+      }
     }
   ],
-  "signature": "e2029a37296dd8b4d37966730905797324c5b101621ae19a044de8a5c033a7e0f1d76fc9898e0299d9704183912259280d75394c12a0b05c22bb400c6506ae03"
+  "signature": "c0c1085089f419118af9d004b4a030db6d5a47898c111c4e1cb91fd48e3431d89d2106e7a75ef28e16c9ce106b36483bc5d7074f942e08036ba76eb377799a0d"
 }

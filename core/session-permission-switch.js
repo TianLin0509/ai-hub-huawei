@@ -62,6 +62,8 @@ function routeFor(session, { nativeClaude, serve, acpCard } = {}) {
   // 按新档重启续接不能真正生效：不提供中途换档，改为「用新权限新建会话」（同一工作目录、同一账号）。
   if (kind === 'codeagent' && !session.runtimeBackend) return { route: 'new-session', reason: CODEAGENT_TERMINAL_REASON };
   // ACP 卡片一族（opencode 等）：卡片侧当场切；终端侧（有 cliRuntime 的 provider CLI 终端）按新档冷重启，CLI 按新档的配置启动。
+  // 旧版千问（Token Plan 老路的终端会话类 / 原生卡片）没有按档启动参数：不开放换档（审查 P1-4）。新 Qwen 会话的编号前缀是 qwen:。
+  if (kind === 'qwen' && !String(session.acpProfileId || '').startsWith('qwen:')) return { route: 'unsupported', reason: '这是旧版千问会话，中途换不了权限档；请新建一个 Qwen Code 会话。' };
   if (session.runtimeBackend === 'acp' && require('./acp-cli-families').isAcpCliKind(kind)) {
     if (session.cliRuntime) return { route: 'restart' };
     if (acpCard === false) return { route: 'unsupported', reason: '卡片连接还没就绪，稍后再试。' };

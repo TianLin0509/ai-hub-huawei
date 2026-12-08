@@ -58,7 +58,8 @@ class QwenCliSession extends EventEmitter {
       event=>this.observeTelemetry(event),error=>this.fail(error));
     await this.telemetryTail.start();
     if(this.closed)throw new Error('千问 CLI 已关闭');
-    const args=[this.options.launch.args[0],'--auth-type','openai','--approval-mode','yolo',
+    // 权限档按启动参数（core/acp-profiles.js legacyQwenApproval），不再硬编码 yolo（审查 P1-4）。
+    const args=[this.options.launch.args[0],'--auth-type','openai','--approval-mode',this.options.approvalMode||'yolo',
       '--model',this.options.model,'--json-file',this.outputFile,'--input-file',this.inputFile];
     if(this.options.resumeId)args.push('--resume',this.options.resumeId);
     if(this.options.forkCli)args.push('--fork-session');

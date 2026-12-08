@@ -43,6 +43,8 @@ const SUPPORTED = Object.freeze({
   kimi: Object.freeze(['bypassPermissions', 'acceptEdits', 'default', 'plan']),
   // pi（2026-12-08）：pi 本身没有权限确认，由 Hub 的权限关卡（core/pi-hub-gate.mjs，pi 的 tool_call 钩子）按档放行、询问或拒绝。
   pi: Object.freeze(['bypassPermissions', 'acceptEdits', 'default', 'plan']),
+  // Qwen Code（2026-12-08 读 qwen 0.29.6 的 --help 与 ACP 模式）：approval-mode 的 yolo / auto-edit / default / plan 四档，见 core/qwen-acp-profile.js。
+  qwen: Object.freeze(['bypassPermissions', 'acceptEdits', 'default', 'plan']),
 });
 const SWITCHABLE_KINDS = Object.freeze(Object.keys(SUPPORTED));
 
@@ -70,6 +72,7 @@ const LIVE_SWITCH = Object.freeze({
   codex: '已开的会话不受影响：要当场换档，在终端输入 /permissions 选择（不用重启）；Hub 恢复或重启这个会话时回到启动时选的档。',
   kimi: '卡片方式的会话可以在输入框下方的「权限」里当场换档；终端会话换档会按新档重启（几秒，聊天记录接着用）。',
   pi: '卡片方式的会话可以在输入框下方的「权限」里当场换档；终端会话换档会按新档重启（几秒，聊天记录接着用）。',
+  qwen: '卡片方式的会话可以在输入框下方的「权限」里当场换档（收紧时按原会话重启几秒，聊天记录接着用）；终端里按 Shift+Tab 轮换，Hub 恢复或重启这个会话时回到选的档。',
   'deepseek-acp': '已开的会话不受影响：以保守档启动的终端会话可点进终端按 Shift+Tab 在「每步确认 / 自动改文件 / 只讨论不改」间轮换（不用重启）；完全放开启动的会话和卡片方式要新建会话才能换档。注意：只约束 DSH 默认的标准预设；在终端用 /preset 换成别的预设（如梁神模式）后工具不受这里约束。',
 });
 

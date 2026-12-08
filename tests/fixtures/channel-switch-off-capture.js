@@ -13,7 +13,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hubh-switch-off-'));
 const dataDir = path.join(tmp, 'data'), home = path.join(tmp, 'home'), cwd = path.join(tmp, 'work');
 for (const dir of [dataDir, home, cwd]) fs.mkdirSync(dir, { recursive: true });
 // 开关全关：Claude / DSH / Codex 的结构化默认开（R3），本回归套显式关掉四家，校验「全关 = 接线前」。
-fs.writeFileSync(path.join(dataDir, 'config.json'), JSON.stringify({ runtime: { structuredPrimaryByKind: { claude: false, codeagent: false, dsh: false, codex: false, kimi: false } } }));
+fs.writeFileSync(path.join(dataDir, 'config.json'), JSON.stringify({ runtime: { structuredPrimaryByKind: { claude: false, codeagent: false, dsh: false, codex: false, kimi: false, qwen: false } } }));
 // 隔离：去掉从外层 Hub / CLI 继承的会话变量（账号目录、令牌等），快照只反映 Hub 自己设置的值。
 for (const key of Object.keys(process.env)) {
   if (/^(CLAUDE|CODEX|CODEAGENT|AI_HUB|HUB_|ANTHROPIC|OPENAI|DEEPSEEK|GEMINI|KIMI|QWEN)/i.test(key)) delete process.env[key];

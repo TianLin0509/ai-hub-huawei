@@ -446,6 +446,8 @@ function createResumeSessionHandler(deps) {
         ...(/^pi(?:-resume)?$/.test(String(meta.kind || '')) && meta.transcriptPath ? { piSessionFile: meta.transcriptPath } : {}),
         // pi 凭据来源（r39 二次返工）：首次是 pi:native 的会话恢复时仍用 pi 自己的配置，不当成 Hub 线路缺钥匙。
         ...(/^pi(?:-resume)?$/.test(String(meta.kind || '')) && meta.acpProfileId ? { piProfileId: meta.acpProfileId } : {}),
+        // 千问：新 Qwen Code（编号 qwen: 开头）和旧版千问会话按记录分路（core/session-manager.js legacyQwen）。
+        ...(/^qwen(?:-resume)?$/.test(String(meta.kind || '')) && meta.acpProfileId ? { qwenProfileId: meta.acpProfileId } : {}),
       ...(meta.nativeRuntime ? {nativeRuntime:meta.nativeRuntime} : {}),
       ...((lazyCodex || unstartedCodex || lazyClaude) ? {lazyStart:true} : {}),
       ...(meta.codexApprovalPolicy ? {approvalPolicy:meta.codexApprovalPolicy} : {}),
