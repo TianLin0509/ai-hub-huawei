@@ -71,7 +71,8 @@ function reduce(s, a) {
       if (a.outcome === 'ok') { next.state = 'ok'; next.lastConfirmedAt = a.at || Date.now(); next.reason = ''; }
       else if (a.outcome === 'need-login') { next.state = 'need-login'; if (!next.reason) next.reason = s.lastConfirmedAt ? 'expired' : 'not-logged-in'; }
       else { next.state = 'error'; if (!next.reason) next.reason = 'edge-failed'; }
-      if (XGATE.includes(a.xgate)) { next.xgate = a.xgate; if (a.xgate !== 'unknown' || s.xgate === 'unknown') next.xgateAt = a.at || Date.now(); }
+      // 出错时沿用的旧结论不算新证据，不刷新时间（3 小时复查按它算，2026-12-08）。
+      if (XGATE.includes(a.xgate)) { next.xgate = a.xgate; if (a.outcome !== 'error' && (a.xgate !== 'unknown' || s.xgate === 'unknown')) next.xgateAt = a.at || Date.now(); }
       return next;
     }
     case 'logout':
@@ -91,7 +92,10 @@ function xgateVerdict(obs = {}, prev = 'unknown') {
   const port = obs.xgatePort;
   if (obs.outcome === 'error') return prev;
   if (obs.outcome === 'ok' && obs.xgateOk && !obs.manualInput) return 'on';
-  if (obs.outcome === 'need-login') return port === 'absent' ? 'no-xgate' : port === 'running' ? 'off' : 'unknown';
+  // 登录页发了免密请求却被浏览器拦下（没到 xGate）：说明不了免密开没开，判「未确认」，不提示用户去开已经开着的免密（2026-12-08）。
+  if (obs.outcome === 'need-login' && port === 'absent') return 'no-xgate';
+  if (obs.outcome === 'need-login' && obs.xgateBlocked) return 'unknown';
+  if (obs.outcome === 'need-login') return port === 'running' ? 'off' : 'unknown';
   return 'unknown';
 }
 

@@ -32,6 +32,8 @@ const LOG_FILE = 'w3-login.log';
 const XGATE_PATTERNS = ['*://localhost:18080/*', '*://127.0.0.1:18080/*', '*://[::1]:18080/*'];
 // xGate 免密成功的证据：页面向本机 18080 发的请求拿到 2xx 应答（只看地址与状态码，不读内容）。
 const XGATE_URL = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\]):18080\//i;
+// 免密请求在途最多算「尝试中」这么久（见 monitorPortal）。
+const XGATE_PENDING_MS = 20000;
 const INPUT_WORLD = 'hubW3LoginObservation';
 const INPUT_BINDING = 'hubW3UserInteraction';
 const WATCH_INPUT_JS = `(() => {
@@ -53,6 +55,10 @@ const ACCOUNT_JS = `fetch(${JSON.stringify(ACCOUNT_PATH)}, { headers: { 'X-Reque
 const JWT_RE = /eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{6,}/;
 
 function hostOf(u) { try { return new URL(u).host.toLowerCase(); } catch { return ''; } }
+// 一次确认的判定证据（只有类别、域名与计数）：最后停在哪个站、见没见过密码框、免密请求发了几次、成没成、失败类别码。
+function evidenceOf(o) {
+  return `host=${o.lastHost || '-'} pwbox=${o.sawPwd ? 1 : 0} xreq=${o.attempts}${o.xgateOk ? ' xok=1' : ''}${o.failures.length ? ` xfail=${o.failures.join(',')}` : ''}`;
+}
 function originOf(u) { try { return new URL(u).origin; } catch { return ''; } }
 const abortError = () => Object.assign(new Error('已取消'), { code: 'ABORT_ERR' });
 async function untilAbort(signal, run) {
@@ -203,7 +209,10 @@ function createW3LoginCenter({
       log(`edge open ${visible ? 'visible' : 'headless'}`);
       try {
         browser = await startBrowser({ purpose: visible ? 'w3 登录窗口' : 'w3 登录确认', env, logger, userDataDir: files.profile,
-          visible: visible && !loginHeadless, windowSize: '520,760', extraArgs: ['--restore-last-session'], startWaitMs: 45000,
+          // 关掉「本机网络访问」限制（2026-12-08）：登录页向本机 18080 要免密票据，新版 Edge 在登录站地址被当成公网时拦下
+          // （原因码 LocalNetworkAccessPermissionDenied，无头无人点允许；调试协议预先授权也放不开）。受管电脑的 Edge 策略
+          // LocalNetworkAccessRestrictionsEnabled=0 做的是同一件事，这里让自己这份 Edge 与之一致，不依赖策略是否下发到位。
+          visible: visible && !loginHeadless, windowSize: '520,760', extraArgs: ['--restore-last-session', '--disable-features=LocalNetworkAccessChecks'], startWaitMs: 45000,
           maxLifeMs: visible ? LOGIN_MAX_MS + 120000 : 15 * 60000, slotWaitMs: visible ? undefined : waitMs, signal });
       } catch (e) {
         // 一般启动失败只报错、下次再试，不重建资料（负责人决定 ②）。
@@ -271,14 +280,29 @@ function createW3LoginCenter({
       try { host = new URL(p.documentURL).hostname; } catch { /* no login document */ }
       if (['Fetch', 'XHR'].includes(p.type) && p.request?.method !== 'OPTIONS' && XGATE_URL.test(p.request?.url || '') && obs.loginHosts.includes(host)) {
         obs.requests.set(key, false);
+        obs.pendingSince.set(key, now());
+        obs.attempts += 1;
       }
     } else if (m.method === 'Network.responseReceived' && obs.requests.has(key)) {
       const r = p.response;
       obs.requests.set(key, !!r && XGATE_URL.test(r.url) && r.status >= 200 && r.status < 300 && !r.fromDiskCache && !r.fromServiceWorker);
+      if (r && !(r.status >= 200 && r.status < 300)) noteXgateFailure(obs, `http-${Number(r.status) || 0}`);
     } else if (m.method === 'Network.loadingFinished' || m.method === 'Network.loadingFailed') {
       if (m.method === 'Network.loadingFinished' && obs.requests.get(key)) obs.xgateOk = true;
+      // 请求没到 xGate 就被浏览器拦下（本机网络访问、跨域、混合内容等）：记原因码，免密结论改判「未确认」而不是「没打开」。
+      if (m.method === 'Network.loadingFailed' && obs.requests.has(key)) {
+        const why = p.corsErrorStatus?.corsError || p.blockedReason || '';
+        if (why) obs.browserBlocked = true;
+        noteXgateFailure(obs, why || p.errorText || 'failed');
+      }
       obs.requests.delete(key);
+      obs.pendingSince.delete(key);
     }
+  }
+  // 免密请求失败原因只留短类别码（不含地址与内容），最多 3 种，写进确认日志供一键反馈定位。
+  function noteXgateFailure(obs, why) {
+    const code = String(why).replace(/[^\w:.-]/g, '').slice(0, 48);
+    if (code && !obs.failures.includes(code) && obs.failures.length < 3) obs.failures.push(code);
   }
   async function setupSession(conn, sid, waiting, observeInput, temporary) {
     try {
@@ -404,7 +428,8 @@ function createW3LoginCenter({
   async function visitPortal(ctx, { budgetMs, signal, anyTab, automaticUntil = Infinity }) {
     const url = portalUrl();
     if (!url) return { outcome: 'error', reason: 'network' };
-    const observation = { loginHosts: C.scopeForPortal(url)?.loginHosts || [], requests: new Map(), xgateOk: false, manualInput: false };
+    const observation = { loginHosts: C.scopeForPortal(url)?.loginHosts || [], requests: new Map(), xgateOk: false, manualInput: false,
+      attempts: 0, failures: [], browserBlocked: false, lastHost: '', sawPwd: false, pendingSince: new Map() };
     ctx.observation = observation;
     try { return await monitorPortal(ctx, { url, budgetMs, signal, anyTab, observation, automaticUntil }); }
     finally { ctx.observation = null; }
@@ -417,7 +442,8 @@ function createW3LoginCenter({
     const judges = new Map();
     const mergedSeen = () => {
       const all = [...judges.values()].map(j => j.seen);
-      return { viaLoginHost: all.some(x => x.viaLoginHost), manualInput: observation.manualInput, xgateOk: observation.xgateOk };
+      return { viaLoginHost: all.some(x => x.viaLoginHost), manualInput: observation.manualInput, xgateOk: observation.xgateOk,
+        xgateBlocked: observation.browserBlocked && !observation.xgateOk, evidence: evidenceOf(observation) };
     };
     const sid = await primarySession(ctx, send);
     const observed = await untilAbort(signal, () => ctx.sessions.get(sid)?.ready);
@@ -444,6 +470,12 @@ function createW3LoginCenter({
         if (anyTab && !await untilAbort(signal, () => ctx.sessions.get(s)?.ready)) observation.manualInput = true; // observation unavailable
         const smp = await sample(send, s, portalOrigin);
         if (smp.closed || (anyTab && !smp.host && !smp.netError)) continue; // 空白页不参与判定
+        if (smp.host) observation.lastHost = smp.host;
+        if (smp.pwd) observation.sawPwd = true;
+        // 后台确认：登录页向 xGate 要票据的请求发出不到 20 秒还没回来，算免密尝试中，不开始「密码框持续即未登录」的计时
+        // （页面提示文字换了说法也不误判）。请求挂死最多多等 20 秒，20+15 秒仍在 45 秒预算内落「未登录」。
+        // 登录小窗不套用：那里密码框是给用户输的，要照常弹出窗口。
+        if (!anyTab && smp.pwd && !smp.xgateTrying && [...observation.pendingSince].some(([k, t]) => k.startsWith(`${s}:`) && now() - t < XGATE_PENDING_MS)) smp.xgateTrying = true;
         if (anyTab && smp.netError) showNetworkProblem();
         if (anyTab && !smp.netError && (smp.pwd && !smp.xgateTrying || W.LOGIN_HOST.test(smp.host) && !smp.xgateTrying && smp.textLen > 50)) {
           needsWindow = true;
@@ -471,7 +503,9 @@ function createW3LoginCenter({
   async function judgeXgate(result) {
     let port = 'unknown';
     try { port = await probe(); } catch { port = 'unknown'; }
-    return W.xgateVerdict({ outcome: result.outcome, manualInput: result.manualInput, xgateOk: result.xgateOk, xgatePort: port }, status.xgate);
+    const xgate = W.xgateVerdict({ outcome: result.outcome, manualInput: result.manualInput, xgateOk: result.xgateOk, xgateBlocked: result.xgateBlocked, xgatePort: port }, status.xgate);
+    log(`verdict outcome=${result.outcome} reason=${result.reason || '-'} xgate=${xgate} port=${port} ${result.evidence || ''}`.trim());
+    return xgate;
   }
   function errorReason(e) {
     if (e?.code === 'W3_PIPE_UNSUPPORTED') return 'pipe-unsupported';
@@ -574,7 +608,7 @@ function createW3LoginCenter({
         if (ac.signal.aborted) throw Object.assign(new Error('已取消'), { code: 'ABORT_ERR' });
         setStatus({ ...status, reason: '' });
         const r = await visitPortal(ctx, { budgetMs: loginMaxMs, signal: ac.signal, anyTab: true, automaticUntil });
-        const xgate = r.outcome === 'ok' ? await judgeXgate(r) : status.xgate;
+        const xgate = r.outcome === 'ok' ? await judgeXgate(r) : undefined; // 没登上：不改免密结论，也不刷新它的时间
         const closed = await closeEdge();
         if (stopping || status.paused) return publicStatus();
         if (!closed) {
@@ -675,16 +709,20 @@ function createW3LoginCenter({
   }
 
   // 静默确认：首查启动后 25 秒，之后每 60 分钟；任一功能刚确认成功则顺延；
-  // 已判未登录且免密是「没开 / 没有 xGate」时只探 18080，探到由不通变通才做一次真检查（Antigravity §12 补充）。
+  // 已判未登录且「没有 xGate」时只探 18080，探到由不通变通才做一次真检查（Antigravity §12 补充）。
+  // 「没打开免密」不走这条捷径（2026-12-08）：那时 18080 本来就通，用户之后在 xGate 里打开免密，端口不会由不通变通，
+  // 只探端口就永远不再真查，胶囊一直停在未登录；所以距上次得出这个结论满 3 小时就真查一次（不每小时起 Edge）。
   let lastPort = '';
+  const OFF_RECHECK_MS = 3 * 3600000;
   function silentTick(retry = false) {
     if (status.paused || !enabled() || settings.silentCheck === false) return;
     try { if (roomQuiet?.()) { log('silent check skipped (room booking window)'); return; } } catch { /* 判断不了就照常 */ }
     if (!retry && status.state === 'ok' && now() - status.lastConfirmedAt < SILENT_EVERY_MS - 60000) return;
-    if (!retry && status.state === 'need-login' && (status.xgate === 'off' || status.xgate === 'no-xgate')) {
+    if (!retry && status.state === 'need-login' && status.xgate === 'no-xgate') {
       Promise.resolve(probe()).then(port => { const was = lastPort; lastPort = port; if (was === 'absent' && port === 'running') check({ reason: 'silent' }).catch(() => {}); }).catch(() => {});
       return;
     }
+    if (!retry && status.state === 'need-login' && status.xgate === 'off' && now() - (status.xgateAt || 0) < OFF_RECHECK_MS - 5 * 60000) return;
     check({ reason: 'silent' }).catch(() => {});
   }
   function scheduleSilent() {

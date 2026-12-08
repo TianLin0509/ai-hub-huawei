@@ -12,6 +12,20 @@ const SHOW_DELAY = 350;
 const HIDE_DELAY = 220;
 const WARM_DELAY = 60;
 const KV = /^([^：:\n]{1,8})[：:]\s*(.+)$/;
+// 2026-12-08：锚点在卡片显示期间被重绘或移除时收不到 mouseout，卡片会一直留着（权限确认条确认后整行消失最常见）。
+// 卡片显示期间每 400ms 看一眼锚点，已脱离页面或不可见就立刻收起；收起即停表。
+const ANCHOR_CHECK_MS = 400;
+const TIP_MAX = 200;
+
+// title 里不塞整段命令或 JSON：最多 8 行、约 200 字，多出的用「…」收尾（完整内容在卡片或详情里看）。
+function clipTip(text, max = TIP_MAX) {
+  let s = String(text == null ? '' : text).replace(/\r\n?/g, '\n').trim();
+  const lines = s.split('\n');
+  let cut = lines.length > 8;
+  if (cut) s = lines.slice(0, 8).join('\n');
+  if (s.length > max) { s = s.slice(0, max); cut = true; }
+  return cut ? s.replace(/\s+$/, '') + '…' : s;
+}
 
 // 纯函数，单测直接测：把多行提示拆成 标题 / 两列 / 普通行。
 function parseTip(text) {
@@ -49,6 +63,19 @@ function placement(rect, card, view, prefer = '') {
     x = side === 'right' ? rect.right + gap : rect.left - gap - card.width;
     y = rect.top + Math.min(rect.height, 40) / 2 - 18;
   }
+  // 四边都放不下（超高卡片）：留在锚点上下空间较大的那一侧，并把卡片高度限到那一侧的空间里滚动，
+  // 不再夹到屏幕最顶端、离锚点老远（右上角「残影」的样子）。
+  if (!Object.values(fits).some(Boolean)) {
+    const below = view.height - rect.bottom - gap - 8;
+    const above = rect.top - gap - 8;
+    const down = below >= above;
+    const maxHeight = Math.max(40, Math.floor(down ? below : above));
+    const h = Math.min(card.height, maxHeight);
+    x = Math.max(8, Math.min(rect.left + rect.width / 2 - card.width / 2, view.width - card.width - 8));
+    y = Math.max(8, down ? rect.bottom + gap : rect.top - gap - h);
+    const caret = Math.max(14, Math.min(rect.left + rect.width / 2 - x, card.width - 14));
+    return { side: down ? 'bottom' : 'top', x: Math.round(x), y: Math.round(y), caret: Math.round(caret), maxHeight };
+  }
   x = Math.max(8, Math.min(x, view.width - card.width - 8));
   y = Math.max(8, Math.min(y, view.height - card.height - 8));
   // 箭头指向元素中心，夹在卡片边内。
@@ -58,7 +85,7 @@ function placement(rect, card, view, prefer = '') {
   return { side, x: Math.round(x), y: Math.round(y), caret: Math.round(caret) };
 }
 
-function installHubTooltip(doc = globalThis.document, { win = globalThis.window, setTimeoutFn = setTimeout, clearTimeoutFn = clearTimeout } = {}) {
+function installHubTooltip(doc = globalThis.document, { win = globalThis.window, setTimeoutFn = setTimeout, clearTimeoutFn = clearTimeout, setIntervalFn = setInterval, clearIntervalFn = clearInterval } = {}) {
   if (!doc?.body || doc.__hubTooltip) return doc?.__hubTooltip || null;
   const card = doc.createElement('div');
   card.className = 'hub-tip';
@@ -66,14 +93,24 @@ function installHubTooltip(doc = globalThis.document, { win = globalThis.window,
   card.hidden = true;
   doc.body.appendChild(card);
   const rich = [];
-  let anchor = null, showTimer = null, hideTimer = null;
+  let anchor = null, showTimer = null, hideTimer = null, watchTimer = null;
+  const stopWatch = () => { if (watchTimer) { clearIntervalFn(watchTimer); watchTimer = null; } };
+  // 锚点还在页面上且看得见（display:none 或所在子树被收起时 getClientRects 为空）。
+  const anchorAlive = el => !!el && el.isConnected && (typeof el.getClientRects !== 'function' || el.getClientRects().length > 0);
+  const startWatch = () => {
+    if (watchTimer) return;
+    watchTimer = setIntervalFn(() => {
+      if (card.hidden || !anchor) { stopWatch(); return; }
+      if (!anchorAlive(anchor)) hideNow();
+    }, ANCHOR_CHECK_MS);
+  };
 
   const restore = el => {
     if (el && el.hasAttribute('data-hub-tip') && !el.hasAttribute('title')) el.setAttribute('title', el.getAttribute('data-hub-tip'));
     if (el) el.removeAttribute('data-hub-tip');
   };
   function hideNow() {
-    clearTimeoutFn(showTimer); clearTimeoutFn(hideTimer);
+    clearTimeoutFn(showTimer); clearTimeoutFn(hideTimer); stopWatch();
     if (anchor) { anchor.removeAttribute('aria-describedby'); restore(anchor); }
     anchor = null;
     card.hidden = true;
@@ -123,8 +160,10 @@ function installHubTooltip(doc = globalThis.document, { win = globalThis.window,
     // 先回到左上角再量尺寸：上一次贴着右边缘时，残留的 left 会把卡片挤窄、量出来的宽度偏小，文字被迫多折行。
     card.style.left = '0px';
     card.style.top = '0px';
+    card.style.maxHeight = '';
     const box = card.getBoundingClientRect();
     const pos = placement(el.getBoundingClientRect(), { width: box.width, height: box.height }, view, el.dataset?.tipSide || '');
+    if (pos.maxHeight) card.style.maxHeight = pos.maxHeight + 'px';
     card.dataset.side = pos.side;
     card.style.left = pos.x + 'px';
     card.style.top = pos.y + 'px';
@@ -132,6 +171,7 @@ function installHubTooltip(doc = globalThis.document, { win = globalThis.window,
     el.setAttribute('aria-describedby', 'hub-tip');
     card.id = 'hub-tip';
     win?.requestAnimationFrame ? win.requestAnimationFrame(() => card.classList.add('is-on')) : card.classList.add('is-on');
+    startWatch();
     return true;
   }
 
@@ -203,4 +243,4 @@ function installHubTooltip(doc = globalThis.document, { win = globalThis.window,
   return api;
 }
 
-module.exports = { installHubTooltip, parseTip, placement, SHOW_DELAY, HIDE_DELAY };
+module.exports = { installHubTooltip, parseTip, placement, clipTip, SHOW_DELAY, HIDE_DELAY, ANCHOR_CHECK_MS };

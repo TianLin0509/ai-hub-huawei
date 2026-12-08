@@ -5,6 +5,7 @@ const { isNativeNoticeDismissed, dismissNativeNotice } = require('./native-notic
 const { queuedPromptSummary, splitPeerMessage } = require('./queued-prompt-summary');
 const { createNativeStrip, toggleClass, bindEscapeClose, createFoldButton, createFoldedStrip } = require('./native-strip');
 const { noticeKind } = require('../core/native-action-notice');
+const { clipTip } = require('./hub-tooltip.js');
 const NEVER_KEY = 'hub.nativeNotice.never';
 
 // Each form is bound to one server request and transport epoch. A state repaint
@@ -110,7 +111,10 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
     const tag = node('span', null, 'native-strip-tag'); tag.append(node('span', '要你确认'));
     const main = node('span', null, 'native-strip-main');
     const text = node('span', rest.length ? `允许 ${tool}：${rest.join(' · ')}？` : `允许 ${tool}？`, 'native-strip-text native-quiet-question');
-    text.title = p.toolCall?.rawInput ? JSON.stringify(p.toolCall.rawInput, null, 2) : title;
+    // 悬停提示只放命令首行或截断的参数（约 200 字），不塞整段 JSON / heredoc。
+    const raw = p.toolCall?.rawInput;
+    const cmd = raw && (Array.isArray(raw.command) ? raw.command.join(' ') : raw.command);
+    text.title = clipTip(typeof cmd === 'string' && cmd.trim() ? cmd.trim().split(/\r?\n/)[0] : raw ? JSON.stringify(raw) : title);
     main.append(text);
     const acts = node('span', null, 'native-strip-actions');
     const error = node('span', '', 'native-strip-error codex-native-error');

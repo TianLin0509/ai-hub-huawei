@@ -8,6 +8,7 @@
 // 输入框状态行也可以用 composerLiveStatus() 取同一份「阶段 + 当前动作 + 计时 + 上下文」。
 const path = require('path');
 const { normalizeToolActivity } = require('../core/turn-presentation.js');
+const { clipTip } = require('./hub-tooltip.js');
 
 const LIVE_STATES = new Set(['starting', 'running', 'waiting']);
 const isStructured = session => !!session && session.channelPrimary === 'structured';
@@ -294,6 +295,11 @@ function composerLiveStatus(session, { activeTool = null, turn = null, now = Dat
 }
 
 // ── 渲染（HTML 字符串，和卡片渲染器同一风格） ──
+// 权限卡参数的悬停提示：命令就放命令（截断到约 200 字），其他工具放紧凑 JSON 截断；不塞整段多行 JSON。
+function permTip(request) {
+  const input = request.raw?.input || {};
+  return clipTip(typeof input.command === 'string' && input.command.trim() ? input.command : JSON.stringify(input));
+}
 function permText(request) {
   const input = request.raw?.input || {};
   const tool = request.params?.toolName || request.raw?.tool_name || '工具';
@@ -361,7 +367,7 @@ function renderPermBoxes(model, esc, options = {}) {
     const suggestions = Array.isArray(request.params?.suggestions) && request.params.suggestions.length;
     const desc = request.raw?.input?.description ? `<div class="turn-perm-desc">${esc(request.raw.input.description)}</div>` : '';
     return `<div class="turn-perm" role="group" aria-label="Claude 请求权限" ${attrs}>
-      <div class="turn-perm-line">Claude ${esc(verb)} <code title="${esc(JSON.stringify(request.raw?.input || {}, null, 2))}">${esc(what || '（无参数）')}</code></div>${desc}${permDetail(request, esc)}
+      <div class="turn-perm-line">Claude ${esc(verb)} <code title="${esc(permTip(request))}">${esc(what || '（无参数）')}</code></div>${desc}${permDetail(request, esc)}
       <div class="turn-perm-acts"><button type="button" class="turn-perm-btn primary" data-action="perm-allow"${disabled}>允许</button>${suggestions ? `<button type="button" class="turn-perm-btn" data-action="perm-allow-session"${disabled} title="按 Claude 建议的规则，本会话内同类操作不再询问">本会话都允许</button>` : ''}<button type="button" class="turn-perm-btn" data-action="perm-deny"${disabled}>拒绝</button><input type="text" class="turn-perm-note" placeholder="拒绝理由（可选，发给 Claude）" aria-label="拒绝理由" value="${note}"${disabled}>${error}</div>
     </div>`;
   }).join('');

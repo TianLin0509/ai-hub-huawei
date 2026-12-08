@@ -58,6 +58,17 @@ function harness({ script = [], xgate = 'running', launchFail = 0, failCode = ''
             emit({ method: 'Network.responseReceived', sessionId: sid, params: { requestId, response: { url, status: s.xgateResult } } });
             emit({ method: 'Network.loadingFinished', sessionId: sid, params: { requestId } });
           }
+          // 免密请求被浏览器拦下（没到 xGate）/ 发出后迟迟不回 / 迟到的应答（2026-12-08）。
+          const xg = { url: 'http://127.0.0.1:18080/ticket', documentURL: 'https://login.example/sso' };
+          if (s.xgateBlocked) {
+            emit({ method: 'Network.requestWillBeSent', sessionId: sid, params: { requestId: 'blk', type: 'Fetch', request: { url: xg.url, method: 'GET' }, documentURL: xg.documentURL } });
+            emit({ method: 'Network.loadingFailed', sessionId: sid, params: { requestId: 'blk', errorText: 'net::ERR_FAILED', corsErrorStatus: { corsError: s.xgateBlocked } } });
+          }
+          if (s.xgatePending) emit({ method: 'Network.requestWillBeSent', sessionId: sid, params: { requestId: 'slow', type: 'XHR', request: { url: xg.url, method: 'GET' }, documentURL: xg.documentURL } });
+          if (s.xgateLate) {
+            emit({ method: 'Network.responseReceived', sessionId: sid, params: { requestId: 'slow', response: { url: xg.url, status: s.xgateLate } } });
+            emit({ method: 'Network.loadingFinished', sessionId: sid, params: { requestId: 'slow' } });
+          }
           return { result: { result: { value: JSON.stringify({ pwd: !!s.pwd, xgateTrying: !!s.xgateTrying, textLen: s.textLen || 0, href: s.href }) } } };
         }
         return { result: {} };
@@ -286,6 +297,72 @@ test('没开免密：可交互密码框持续 → 未登录；18080 通判「没
   const k = harness({ script: [attempting, attempting, PORTAL_PAGE], centerOpts: { now: () => clock } });
   assert.strictEqual((await k.center.check({ reason: 'user' })).state, 'ok', '免密跳转慢也不误判未登录');
   await k.center.stop(); k.cleanup();
+});
+
+test('免密请求被浏览器拦下：判未登录但免密「未确认」而不是「没打开」；确认日志记下原因码与停在哪个站', async () => {
+  const h = harness({ script: [{ ...LOGIN_PAGE, xgateBlocked: 'LocalNetworkAccessPermissionDenied' }, LOGIN_PAGE], xgate: 'running' });
+  const s = await h.center.check({ reason: 'user' });
+  assert.deepStrictEqual([s.state, s.xgate], ['need-login', 'unknown']);
+  const log = fs.readFileSync(path.join(h.dataDir, 'logs', 'w3-login.log'), 'utf8');
+  assert.match(log, /verdict outcome=need-login .*xgate=unknown port=running host=login\.example pwbox=1 xreq=1 xfail=LocalNetworkAccessPermissionDenied/);
+  assert.ok(!/18080|ticket/.test(log), '日志不记免密请求地址');
+  await h.center.stop(); h.cleanup();
+});
+
+test('自己的 Edge 关掉本机网络访问限制（与受管电脑的 Edge 策略一致），免密请求才能到 xGate', async () => {
+  const h = harness({ script: [PORTAL_PAGE] });
+  await h.center.check({ reason: 'user' });
+  assert.ok(h.rec.launches[0].extraArgs.includes('--disable-features=LocalNetworkAccessChecks'));
+  await h.center.stop(); h.cleanup();
+});
+
+test('免密请求发出后还没回来：密码框不开始计时，应答迟到也能登上并判免密已开启', async () => {
+  let clock = Date.now();
+  const tick = s => ({ ...s, onSample: () => { clock += 50; } }); // 不修时第 3 次采样（+100ms）就满 pwdMs=60 判未登录
+  const h = harness({ script: [tick({ ...LOGIN_PAGE, xgatePending: true }), tick(LOGIN_PAGE), tick(LOGIN_PAGE), tick({ ...LOGIN_PAGE, xgateLate: 200 }), PORTAL_PAGE],
+    centerOpts: { now: () => clock } });
+  const s = await h.center.check({ reason: 'user' });
+  assert.deepStrictEqual([s.state, s.xgate], ['ok', 'on']);
+  await h.center.stop(); h.cleanup();
+});
+
+test('免密请求挂死：后台确认最多多等 20 秒，仍在 45 秒预算内落「未登录」，不卡在「待确认」', async () => {
+  let clock = Date.now();
+  const step = s => ({ ...s, onSample: () => { clock += 3000; } });
+  const h = harness({ script: [step({ ...LOGIN_PAGE, xgatePending: true }), step(LOGIN_PAGE)], xgate: 'running',
+    centerOpts: { now: () => clock, judgeOpts: { pwdMs: 15000, okMs: 3000, strayMs: 15000, budgetMs: 45000 } } });
+  const s = await h.center.check({ reason: 'user' });
+  assert.deepStrictEqual([s.state, s.xgate], ['need-login', 'off']);
+  await h.center.stop(); h.cleanup();
+});
+
+test('免密结论：xGate 没在跑优先判「没有 xGate」；出错沿用旧结论时不刷新结论时间', () => {
+  const W = require('../core/w3-login/state');
+  assert.strictEqual(W.xgateVerdict({ outcome: 'need-login', xgateBlocked: true, xgatePort: 'absent' }), 'no-xgate');
+  assert.strictEqual(W.xgateVerdict({ outcome: 'need-login', xgateBlocked: true, xgatePort: 'running' }), 'unknown');
+  const base = { ...W.initialStatus({}), state: 'need-login', xgate: 'off', xgateAt: 1000 };
+  assert.strictEqual(W.reduce(base, { type: 'result', outcome: 'error', reason: 'edge-failed', xgate: 'off', at: 9000 }).xgateAt, 1000);
+  assert.strictEqual(W.reduce(base, { type: 'result', outcome: 'need-login', xgate: 'off', at: 9000 }).xgateAt, 9000);
+});
+
+test('判过「没打开免密」后，后台不只探端口：满 3 小时再真查一次，用户后来打开免密能自动恢复', async () => {
+  let clock = Date.now();
+  const cbs = [];
+  // 只截获静默确认的长定时（首查 25 秒、每 60 分钟）；空闲关闭等短延时照常走真计时器。
+  const timers = { setTimeout: (f, ms) => ms >= 25000 ? (cbs.push(f), { unref() {} }) : setTimeout(f, ms), clearTimeout: t => clearTimeout(t),
+    setInterval: (f, ms) => (cbs.push(f), { unref() {} }), clearInterval() {} };
+  const h = harness({ script: [{ ...LOGIN_PAGE, onSample: () => { clock += 80; } }], xgate: 'running', centerOpts: { now: () => clock, timers } });
+  assert.strictEqual((await h.center.check({ reason: 'user' })).xgate, 'off');
+  const launches = () => h.rec.navigations.length; // 每次真查都会打开一次门户（Edge 可能还开着复用）
+  const before = launches();
+  h.center.start();
+  const tickAll = async () => { for (const f of cbs.splice(0)) f(); await delay(400); };
+  clock += 3600000; await tickAll();
+  assert.strictEqual(launches(), before, '1 小时内不重复真查');
+  h.center.start();
+  clock += 2 * 3600000 + 1000; await tickAll();
+  assert.ok(launches() > before, '满 3 小时真查一次');
+  await h.center.stop(); h.cleanup();
 });
 
 test('静默确认不转圈：检查期间状态不变、只带 bgChecking；结果出来再更新', async () => {

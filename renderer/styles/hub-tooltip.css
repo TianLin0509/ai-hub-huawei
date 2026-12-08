@@ -7,6 +7,8 @@
   box-shadow: var(--hw-e2);
   font-family: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", sans-serif; font-size: 12px; line-height: 1.5;
   white-space: pre-wrap; overflow-wrap: anywhere; pointer-events: auto;
+  /* 超长内容在卡片里滚动，不再顶满整屏（2026-12-08）。 */
+  max-height: min(60vh, 420px); overflow-y: auto; overscroll-behavior: contain;
   opacity: 0; transform: translateY(2px); transition: opacity .12s ease, transform .12s ease;
 }
 .hub-tip.is-on { opacity: 1; transform: none; }
