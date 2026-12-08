@@ -728,6 +728,42 @@ function registerConfigIpc(ipcMain, deps) {
       if (!hit) return { ok: false, code: 'not_found', error: '这个检测结果已过期，请重新打开后再点，或手动粘贴 key。', ...gatewayPayload() };
       return saveGateway({ useFor: request.useFor, baseURL: hit.baseURL }, hit.key);
     });
+    // 一键领取免费 key（2026-12-08）：无头 Edge 借 W3 登录态在网关上建 free 分组令牌（main/ascend-free-key.js），进度逐步推给界面。
+    // 默认源还没有 key（含改过地址但没存 key）：一律写进默认源、地址回到公司默认网关，并按 useFor 切线路（与「用这个 key」、添加第一个源一致）；
+    // 默认源已经存了别的 key：另存成「免费模型」源，原 key 和地址不动。
+    // 整个过程（无头 Edge 领取 + 验证 + 写盘）同一时间只跑一趟：首页卡片和启动中心同时点，共用同一个结果，不会并发写 gateway.json。
+    let claimInflight = null;
+    const claimFree = async (request) => {
+      const free = require('../ascend-free-key');
+      const progress = p => sendToRenderer('api-gateway:claim-progress', p);
+      const claimed = await free.claimFreeKey({ onStage: progress });
+      if (!claimed.ok) return { ok: false, code: claimed.code, error: claimed.message, tookMs: claimed.tookMs, ...gatewayPayload() };
+      progress({ stage: 'saving', text: '已领到 key，正在验证并保存…', elapsedMs: claimed.tookMs });
+      const extra = { claimed: true, checkin: claimed.checkin || null, tookMs: claimed.tookMs };
+      try {
+        const baseURL = gateway.DEFAULT_BASE_URL;
+        const before = gateway.read(gatewayDir());
+        if (!before.keySet) {
+          const r = await saveGateway({ useFor: request.useFor, baseURL }, claimed.key);
+          return { ...r, ...extra, target: 'default' };
+        }
+        const sameHost = (() => { try { return new URL(before.baseURL).host === new URL(baseURL).host; } catch { return false; } })();
+        if (sameHost && gateway.decryptKey(gatewayDir(), safe()) === claimed.key) return { ok: true, ...extra, target: 'default', already: true, ...gatewayPayload() };
+        migrateSources();
+        const existing = sourcesView().find(s => s && s.id !== apiSources.DEFAULT_ID && s.label === free.FREE_SOURCE_LABEL);
+        const r = existing
+          ? await gateway.save(sourceScope(existing.id), { baseURL, apiKey: claimed.key, label: free.FREE_SOURCE_LABEL }, { safeStorage: safe() })
+          : await apiSources.add(gatewayDir(), { label: free.FREE_SOURCE_LABEL, baseURL, apiKey: claimed.key }, { safeStorage: safe() });
+        if (!r.ok) return { ok: false, code: r.code, error: r.message, ...extra, ...gatewayPayload() };
+        await sourcesChanged();
+        return { ok: true, ...extra, target: 'source', sourceId: existing ? existing.id : r.id, ...gatewayPayload() };
+      } catch (error) { return { ok: false, error: error.message, ...extra, ...gatewayPayload() }; }
+    };
+    ipcMain.handle('api-gateway:claim-free', (_event, request = {}) => {
+      if (claimInflight) return claimInflight;
+      claimInflight = claimFree(request || {}).finally(() => { claimInflight = null; });
+      return claimInflight;
+    });
     ipcMain.handle('api-gateway:set-model', async (_event, request = {}) => {
       try {
         gateway.setModel(gatewayDir(), String(request.model || ''));

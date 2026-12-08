@@ -248,15 +248,21 @@ function registerAppUtilityIpc(ipcMain, deps) {
   ipcMain.handle('message-image:capture', async (event, rect) => {
     try {
       const r = rect || {};
-      if (r.first) imageIsCurrent = writeClipboardText.beginExternalWrite();
+      // clipboard:false（如考勤分享卡「保存 PNG」）：只截图、不进剪贴板顺序，既不占用也不校验 imageIsCurrent。
+      const forClipboard = r.clipboard !== false;
+      if (forClipboard && r.first) imageIsCurrent = writeClipboardText.beginExternalWrite();
       if (![r.x, r.y, r.width, r.height].every(Number.isFinite) || r.width <= 0 || r.height <= 0) throw new Error('截图区域无效');
       const x = Math.max(0, Math.floor(r.x)), y = Math.max(0, Math.floor(r.y));
       const box = { x, y, width: Math.ceil(r.x + r.width) - x, height: Math.ceil(r.y + r.height) - y };
       const image = await event.sender.capturePage(box);
       if (!image || image.isEmpty()) throw new Error('窗口当前不可见，未能截到画面');
-      if (imageIsCurrent && !imageIsCurrent()) return { ok: false, reason: 'superseded', error: '期间有新的复制操作，已保留新内容' };
+      if (forClipboard && imageIsCurrent && !imageIsCurrent()) { imageIsCurrent = null; return { ok: false, reason: 'superseded', error: '期间有新的复制操作，已保留新内容' }; }
       return { ok: true, png: image.toPNG() };
-    } catch (error) { return { ok: false, error: error.message }; }
+    } catch (error) {
+      // 截图失败这次复制就结束了，不再走 write 清零；这里清掉，免得残留的顺序号让之后的截图一直被判「让位」。
+      if ((rect || {}).clipboard !== false) imageIsCurrent = null;
+      return { ok: false, error: error.message };
+    }
   });
   ipcMain.handle('message-image:write', async (_event, png) => {
     const isCurrent = imageIsCurrent || writeClipboardText.beginExternalWrite();

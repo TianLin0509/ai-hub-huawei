@@ -9,6 +9,7 @@ const openxSource = require('../core/app-update/openx-source');
 const capture = require('./company-edge-capture');
 const { findEdge } = require('./edge-headless');
 const tokenCache = require('./openx-token-cache');
+const { createCodehubSilentAuth } = require('../core/codehub-silent-auth');
 
 const COOLDOWN_MS = 5 * 60 * 1000;
 // 第一趟（复制 Edge 登录态）页面阶段最多等这么久（评审 Claude P2-1）：登不上就尽快转空白配置，手动检查不至于转近 2 分钟。
@@ -54,9 +55,26 @@ function setW3Center(c) {
   tokenCache.setPauseCheck(() => !!pausedResult(w3CenterRef));
 }
 
-function createOpenxCredential({ env = process.env, logger = console, runInEdge = capture.runInEdge, findEdgeFn = findEdge,
-  pageUrl = () => openxSource.downloadPageUrl(), enabled = () => defaultEnabled(env), now = Date.now, budgetMs = openxSource.LOGIN_BUDGET_MS,
-  w3Center = () => w3CenterRef } = {}) {
+function createOpenxCredential(opts = {}) {
+  const hasCustomRunInEdge = Object.prototype.hasOwnProperty.call(opts, 'runInEdge') && opts.runInEdge !== undefined;
+  const {
+    env = process.env,
+    logger = console,
+    runInEdge = capture.runInEdge,
+    findEdgeFn = findEdge,
+    pageUrl = () => openxSource.downloadPageUrl(),
+    enabled = () => defaultEnabled(env),
+    now = Date.now,
+    budgetMs = openxSource.LOGIN_BUDGET_MS,
+    w3Center = () => w3CenterRef,
+    silentAuth: silentAuthOpt = undefined,
+    fetchImpl = null,
+  } = opts;
+  const silentAuth = silentAuthOpt !== undefined
+    ? (silentAuthOpt || null)
+    : ((!hasCustomRunInEdge || String(env.AI_HUB_CODEHUB_SILENT_AUTH || '').trim() === '1') && String(env.AI_HUB_CODEHUB_SILENT_AUTH || '').trim() !== '0'
+      ? createCodehubSilentAuth({ env, fetchImpl, now, logger })
+      : null);
   let inflight = null, cooldownUntil = 0;
   let last = { ok: false, reason: '', permanent: false, at: 0, via: '', tookMs: 0, reasons: [] };
   const listeners = new Set();
@@ -68,12 +86,34 @@ function createOpenxCredential({ env = process.env, logger = console, runInEdge 
   async function acquire(reason) {
     const startedAt = now();
     const done = (ok, extra) => { last = { ok, at: now(), tookMs: now() - startedAt, reasonFor: String(reason || '').slice(0, 20), ...extra }; };
-    if (!findEdgeFn(env)) { done(false, { reason: '本机没有找到 Edge 浏览器', permanent: true }); cooldownUntil = now() + COOLDOWN_MS; return null; }
     const url = String(pageUrl() || '');
     let host = '';
-    try { host = new URL(url).host; } catch (_) {}
+    let origin = '';
+    try { const parsed = new URL(url); host = parsed.host; origin = parsed.origin; } catch (_) {}
     if (!host) { done(false, { reason: '没有内源页面地址', permanent: true }); return null; }
     const budget = Math.max(1000, Number(env.AI_HUB_OPENX_LOGIN_MS) || budgetMs);
+
+    // 2026-12-08：若本机 CodeAgent 30 分钟内 SSO Cookie 仍有效，先免无头 Edge 毫秒级换取 24h OpenX JWT；过期时 0 ms 跳过。
+    if (silentAuth && origin && !paused()) {
+      try {
+        const fastTok = await silentAuth.tryExchangeOpenxJwt({
+          openxOrigin: origin,
+          ...(fetchImpl ? { fetchImpl } : {}),
+          signal: AbortSignal.timeout(Math.min(5000, budget)),
+        });
+        const signOut = paused();
+        if (signOut) { done(false, { reason: signOut.error }); return null; }
+        if (fastTok && !tokenCache.isRejected(fastTok) && tokenCache.remember(fastTok, now())) {
+          done(true, { reason: '', via: 'codeagent-sso' });
+          cooldownUntil = 0;
+          logger.info?.(`[openx-credential] 已免浏览器换取内源登录口令（${now() - startedAt} ms，用途 ${reason || '-'}）`);
+          for (const fn of listeners) { try { fn(); } catch (_) {} }
+          return fastTok;
+        }
+      } catch { /* 免浏览器换票失败时无缝继续走 Edge */ }
+    }
+
+    if (!findEdgeFn(env)) { done(false, { reason: '本机没有找到 Edge 浏览器', permanent: true }); cooldownUntil = now() + COOLDOWN_MS; return null; }
     const reasons = [];
     const center = (() => { try { const c = w3Center(); return c && c.enabled() ? c : null; } catch { return null; } })();
     // 有登录中心：先在它的临时页面里取（等同于原来的「空白配置」，但带着 w3 单点登录），再兜底复制登录态；没有就照旧两趟。

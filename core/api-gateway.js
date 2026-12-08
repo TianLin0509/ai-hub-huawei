@@ -90,10 +90,12 @@ function readRaw(dataDir) {
     return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
   } catch { return {}; }
 }
+let writeSeq = 0;
 function writeRaw(dataDir, value) {
   if (sourceIdOf(dataDir) !== DEFAULT_ID) { sourcesStore().writeRawOf(rootOf(dataDir), sourceIdOf(dataDir), value); return; }
   fs.mkdirSync(dir(dataDir), { recursive: true });
-  const target = file(dataDir), tmp = `${target}.${process.pid}.tmp`;
+  // 临时文件名带计数和随机后缀：同一进程里两次写盘并发时各写各的，不会互相 rename 掉对方的临时文件（ENOENT）。
+  const target = file(dataDir), tmp = `${target}.${process.pid}.${Date.now().toString(36)}-${(writeSeq += 1)}-${Math.random().toString(36).slice(2, 6)}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
   fs.renameSync(tmp, target);
   // 默认源同步一份到 sources.json（已有这份文件时），两处口径一致。

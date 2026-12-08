@@ -3882,7 +3882,8 @@ try {
       // 团队来信（kind=crew）点开去社区「我的团队」，其余去助理页（2026-11-30 RSI）。
       // Hub 在前台：助理页已有轻提示和未读点，不再弹桌面小卡（紧急的照弹）。
       if (skipDesktopCardInForeground(notice)) return;
-      try { void desktopNotificationController?.show({ sessionId: notice.kind === 'crew' ? (notice.sessionId || 'community-crew') : 'company-assistant', title: notice.title, body: notice.text, kind: 'assistant', noticeKind: notice.kind,
+      // 考勤提醒（page='attendance'）点开直接去考勤页，不进助理页（2026-12-08 考勤打磨 r1）；其他 kind 不变。
+      try { void desktopNotificationController?.show({ sessionId: notice.page === 'attendance' ? 'page:attendance' : notice.kind === 'crew' ? (notice.sessionId || 'community-crew') : 'company-assistant', title: notice.title, body: notice.text, kind: 'assistant', noticeKind: notice.kind,
         ...(notice.kind === 'digest' ? { noticeId: notice.id } : {}) }); } catch (error) { console.warn('[company-assistant] notification', error.message); }
     });
     // WeLink 命令行续期时先请员工助手代办免密登录（auth-keeper.renewViaWeclaw）；没装员工助手不发请求。
@@ -4054,6 +4055,10 @@ try {
     companyForumService = new CompanyForum({
       dataDir: getHubDataDir(),
       w3Paused: () => w3LoginCenter?.isPaused(),
+      // 就地登录 + 登上后自动继续（2026-12-08）：w3 登录中心在用且没登录时，帖子的登录按钮改走 w3 登录小窗。
+      // 退出 w3 登录（暂停）时也走这里，由 loginAndContinue 直接说明「已退出」，不误报成 xGate 没开（审查 m6 P1-3）。
+      w3NeedLogin: () => { try { const c = w3LoginCenter; return !!(c && (c.isPaused() || (c.enabled() && c.status().state !== 'ok'))); } catch { return false; } },
+      w3LoginThen: (feature, fn) => w3LoginCenter.loginAndContinue(feature, fn),
       noTimer: process.env.CLAUDE_HUB_FORUM_TIMER === '0',
       browser: companyForumBrowser,
       edgeBrowser: companyForumEdge,
@@ -4153,6 +4158,14 @@ try {
       } catch { /* 下一轮定时会再补 */ }
     });
     w3LoginCenter.on('logout', () => communityServiceRef?.cloudDocsTransport?.clearCache());
+    // 帖子（2026-12-08）：上次有站点因没登录没读到时，w3 登好后自动重读这些站；挂在登录中心旁边，不随门户开关失效（审查 m6 P1-2）。
+    w3LoginCenter.on('login-ok', () => {
+      try {
+        if (!optionalFeatures.get('forum') || !companyForumService) return;
+        const sites = (companyForumService.latest()?.sites || []).filter(x => x.needsLogin && companyForumService.logins?.[x.id] !== 'waiting').map(x => x.id);
+        if (sites.length) void companyForumService.sync({ sites, reason: 'w3-login-ok' }).catch(() => {});
+      } catch { /* 下一轮定时会再读 */ }
+    });
     w3LoginCenter.registerIpc(ipcMain);
     if (companyAssistantService?.rooms) {
       const center = w3LoginCenter, rooms = companyAssistantService.rooms;

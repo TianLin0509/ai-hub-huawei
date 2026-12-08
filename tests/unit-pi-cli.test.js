@@ -60,7 +60,11 @@ test('启动参数：-e 加载观察扩展，Hub 线路给 --provider/--model，
   assert.equal(args[0], path.join(prefix, 'node_modules', '@earendil-works', 'pi-coding-agent', 'dist', 'bundle', 'cli.js'));
   assert.equal(args[1], '-e');
   assert.match(args[2], /pi-cli-observer\.mjs$/);
-  assert.deepEqual(args.slice(3), ['--provider', 'deepseek', '--model', 'deepseek-flash', '--thinking', 'low', '--session', sessionFile]);
+  // 2026-12-08：Hub 权限关卡紧跟观察扩展加载（-e 先于用户级、项目级扩展），终端按会话的档把关。
+  assert.equal(args[3], '-e');
+  assert.match(args[4], /pi-hub-gate\.mjs$/);
+  assert.equal(out.launch.env.AI_HUB_PI_PERMISSION, 'bypassPermissions', '没选过档的老会话按完全放开（和以前的 pi 一样）');
+  assert.deepEqual(args.slice(5), ['--provider', 'deepseek', '--model', 'deepseek-flash', '--thinking', 'low', '--session', sessionFile]);
   assert.equal(out.model, 'deepseek/deepseek-flash');
   assert.equal(out.route, 'deepseek');
   assert.equal(out.launch.env.DEEPSEEK_API_KEY, 'sk-config');
@@ -71,13 +75,13 @@ test('启动参数：-e 加载观察扩展，Hub 线路给 --provider/--model，
   assert.equal(providers['hub-tokenplan'].apiKey, '$AI_HUB_PI_TOKEN_PLAN_KEY');
   // 选了套餐模型
   const plan = pi.buildPiCliOptions('pi', { id: 'hub-2', cwd: 'D:\\work', model: 'hub-tokenplan/qwen3.8-max' }, { deepseekApiKey: 'sk', acp: { apiKey: 'k' } }, tmp(), env);
-  assert.deepEqual(plan.launch.args.slice(3), ['--provider', 'hub-tokenplan', '--model', 'qwen3.8-max']);
+  assert.deepEqual(plan.launch.args.slice(5), ['--provider', 'hub-tokenplan', '--model', 'qwen3.8-max']);
   // 存的线路这次没钥匙：不换线路、不换模型，报清缺什么（详细回归见下面 r39 返工的用例）
   assert.throws(() => pi.buildPiCliOptions('pi', { id: 'hub-3', cwd: 'D:\\work', model: 'hub-tokenplan/qwen3.8-max' }, { deepseekApiKey: 'sk' }, tmp(), env),
     e => e.code === 'PI_ROUTE_KEY_MISSING');
   // 没有任何钥匙：不指定模型，交给 pi 自己
   const native = pi.buildPiCliOptions('pi', { id: 'hub-4', cwd: 'D:\\work' }, {}, tmp(), env);
-  assert.deepEqual(native.launch.args.slice(3), []);
+  assert.deepEqual(native.launch.args.slice(5), []);
   assert.equal(native.route, 'native');
 });
 
@@ -278,10 +282,10 @@ test('返工 P1：存的是 Token Plan 模型、套餐 Key 不在，有 DeepSeek
   // 补上 Key 后：按原来选的模型和线路启动
   const fixed = pi.buildPiCliOptions('pi', { id: 'r', cwd: 'D:\\w', model: 'hub-tokenplan/qwen3.8-max', acpSid: 'sid-9', piSessionFile: sessionFile },
     { deepseekApiKey: 'sk', acp: { apiKey: 'plan' } }, tmp(), env);
-  assert.deepEqual(fixed.launch.args.slice(3), ['--provider', 'hub-tokenplan', '--model', 'qwen3.8-max', '--session', sessionFile]);
+  assert.deepEqual(fixed.launch.args.slice(5), ['--provider', 'hub-tokenplan', '--model', 'qwen3.8-max', '--session', sessionFile]);
   // pi 自己的模型（不是 Hub 线路）原样交给 pi
   const own = pi.buildPiCliOptions('pi', { id: 'o', cwd: 'D:\\w', model: 'anthropic/claude-x' }, {}, tmp(), env);
-  assert.deepEqual(own.launch.args.slice(3), ['--model', 'anthropic/claude-x']);
+  assert.deepEqual(own.launch.args.slice(5), ['--model', 'anthropic/claude-x']);
   // 界面用的检查：缺 Key 时给出线路和要补的字段
   assert.equal(pi.piRouteCheck('hub-tokenplan/qwen3.8-max', { deepseekApiKey: 'sk' }, env).keyField, 'tokenplan');
   assert.equal(pi.piRouteCheck('hub-tokenplan/qwen3.8-max', { acp: { apiKey: 'plan' } }, env).ok, true);
@@ -300,7 +304,7 @@ test('二次返工 P2：pi 自己配的 DeepSeek 首次走 native，恢复沿用
   const resumed = pi.buildPiCliOptions('pi-resume', { id: 'n', cwd: 'D:\w', model: 'deepseek/own-model', acpSid: 'sid-n', piSessionFile: sessionFile, piProfileId: first.profileId }, {}, tmp(), env);
   assert.equal(resumed.route, 'native');
   assert.equal(resumed.profileId, 'pi:native');
-  assert.deepEqual(resumed.launch.args.slice(3), ['--model', 'deepseek/own-model', '--session', sessionFile]);
+  assert.deepEqual(resumed.launch.args.slice(5), ['--model', 'deepseek/own-model', '--session', sessionFile]);
   // 之后 Hub 里又填了 DeepSeek Key：native 会话仍用 pi 自己的配置，不被改成 Hub 线路
   const later = pi.buildPiCliOptions('pi-resume', { id: 'n', cwd: 'D:\w', model: 'deepseek/own-model', piProfileId: 'pi:native' }, { deepseekApiKey: 'sk-hub' }, tmp(), env);
   assert.equal(later.route, 'native');
@@ -467,11 +471,17 @@ test('返工 P3：pi 模型菜单不再统一写「阿里云套餐模型」；�
 test('返工：pi 报过的会话文件不在（一句没聊过）就开新的，不拿会话 id 去续（否则 pi 找不到直接退出）；没报过路径的老记录仍按 id 续', () => {
   const pi = require('../core/pi-cli-profile');
   const env = baseEnv({ NPM_CONFIG_PREFIX: fakeRuntime() });
+  // 2026-12-08 起：只知道会话 id 时用 --session-id（有就打开、没有就按这个 id 新建），不会因为没写过文件而退出，
+  // 卡片里建的会话切到终端也还是同一个 id（核身份照旧按这个 id）。
   const missing = pi.buildPiCliOptions('pi', { id: 'a', cwd: 'D:\w', acpSid: 'sid-1', piSessionFile: path.join(tmp(), 'never-written.jsonl') }, {}, tmp(), env);
   assert.ok(!missing.launch.args.includes('--session'));
-  assert.equal(missing.resumeId, null, '开新的就不按旧 id 核身份');
+  assert.deepEqual(missing.launch.args.slice(-2), ['--session-id', 'sid-1']);
+  assert.equal(missing.resumeId, 'sid-1');
   const legacy = pi.buildPiCliOptions('pi', { id: 'b', cwd: 'D:\w', acpSid: 'sid-1' }, {}, tmp(), env);
-  assert.deepEqual(legacy.launch.args.slice(-2), ['--session', 'sid-1']);
+  assert.deepEqual(legacy.launch.args.slice(-2), ['--session-id', 'sid-1']);
+  // 不合 pi 规则的 id（如带空格）不拼进命令行，按新会话开。
+  const odd = pi.buildPiCliOptions('pi', { id: 'c', cwd: 'D:\w', acpSid: 'bad id' }, {}, tmp(), env);
+  assert.ok(!odd.launch.args.includes('--session-id') && odd.resumeId === null);
 });
 
 // 2026-11-20 同事反馈「pi 报错」：部门 API key（网关）用户的 pi 会话以前不看网关设置，一律走 CodeAgent 那条公司上游。
@@ -546,7 +556,7 @@ test('公司线路换了上游（CodeAgent ↔ API 网关）后恢复旧会话�
   const env = baseEnv({ NPM_CONFIG_PREFIX: fakeRuntime() });
   const config = { companyCli: true, dshBackend: 'proxy', dshUpstream: 'gateway' };
   const old = pi.buildPiCliOptions('pi-resume', { id: 'r1', cwd: 'D:\w', model: 'company-proxy/' + proxy.MODEL_IDS[0], piProfileId: 'pi:company' }, config, dir, env);
-  assert.deepEqual(old.launch.args.slice(3, 7), ['--provider', 'company-proxy', '--model', 'deepseek-v4.1-flash']);
+  assert.deepEqual(old.launch.args.slice(5, 9), ['--provider', 'company-proxy', '--model', 'deepseek-v4.1-flash']);
   const kept = pi.buildPiCliOptions('pi-resume', { id: 'r2', cwd: 'D:\w', model: 'company-proxy/qwen-aw-35b', piProfileId: 'pi:company' }, config, dir, env);
-  assert.deepEqual(kept.launch.args.slice(3, 7), ['--provider', 'company-proxy', '--model', 'qwen-aw-35b'], '在网关模型表里的照旧');
+  assert.deepEqual(kept.launch.args.slice(5, 9), ['--provider', 'company-proxy', '--model', 'qwen-aw-35b'], '在网关模型表里的照旧');
 });

@@ -15,6 +15,7 @@ const openxSource = require('../core/app-update/openx-source');
 const capture = require('./company-edge-capture');
 const { findEdge } = require('./edge-headless');
 const { looksLikeWebPage } = require('../core/app-update/downloader');
+const { createCodehubSilentAuth } = require('../core/codehub-silent-auth');
 
 const PROBE_TIMEOUT_MS = 3000;
 const PROBE_OK_CACHE_MS = 60 * 1000;
@@ -303,25 +304,54 @@ function buildCreateIssueScript({
   })()`;
 }
 
-function createOpenxIssueSubmitter({
-  env = process.env,
-  versions = process.versions,
-  logger = console,
-  config = openxConfig.codehubIssue,
-  // 2026-12-06：默认经 w3 登录中心（「空白配置」那一趟在它的临时页面里跑）；关着时与原来一样。
-  runInEdge = require('./w3-login-route').centerRunInEdge('issue'),
-  findEdgeFn = findEdge,
-  fetchImpl = defaultFetch(),
-  now = Date.now,
-  copyPageMs = COPY_PAGE_MS,
-  blankPageMs = BLANK_PAGE_MS,
-  totalBudgetMs = TOTAL_BUDGET_MS,
-} = {}) {
+function createOpenxIssueSubmitter(opts = {}) {
+  const hasCustomRunInEdge = Object.prototype.hasOwnProperty.call(opts, 'runInEdge') && opts.runInEdge !== undefined;
+  const hasCustomFetch = Object.prototype.hasOwnProperty.call(opts, 'fetchImpl') && opts.fetchImpl !== undefined;
+  const {
+    env = process.env,
+    versions = process.versions,
+    logger = console,
+    config = openxConfig.codehubIssue,
+    // 2026-12-06：默认经 w3 登录中心（「空白配置」那一趟在它的临时页面里跑）；关着时与原来一样。
+    runInEdge = require('./w3-login-route').centerRunInEdge('issue'),
+    findEdgeFn = findEdge,
+    fetchImpl = defaultFetch(),
+    now = Date.now,
+    copyPageMs = COPY_PAGE_MS,
+    blankPageMs = BLANK_PAGE_MS,
+    totalBudgetMs = TOTAL_BUDGET_MS,
+    silentAuth: silentAuthOpt = undefined,
+  } = opts;
+  // 2026-12-08：免无头浏览器直连优先（CodeAgent xAuthToken / 环境变量 / 已登录 codehub-cli），无可用静默凭据时无缝回退无头 Edge。
+  // 单测注入自定义 runInEdge 且未显式传入 silentAuth 时默认不扫描宿主机真实凭据，避免干扰 Edge 回归测试。
+  const silentAuth = silentAuthOpt !== undefined
+    ? (silentAuthOpt || null)
+    : ((!hasCustomRunInEdge || String(env.AI_HUB_CODEHUB_SILENT_AUTH || '').trim() === '1') && String(env.AI_HUB_CODEHUB_SILENT_AUTH || '').trim() !== '0'
+      ? createCodehubSilentAuth({ env, fetchImpl: hasCustomFetch ? fetchImpl : null, now, logger })
+      : null);
   let probeCache = null; // { at, ok, reason }
   let edgeCache = null; // { at, ok }
   // w3 登录中心开着时先走它（不碰用户自己的 Edge 资料），复制登录态作兜底。
   let preferredCopyLoginState = !require('./w3-login-route').centerEnabled();
   const recentSubmits = new Map(); // fingerprint -> { at, promise, result }
+
+  function w3Paused() {
+    try {
+      const route = require('./w3-login-route');
+      return route.pausedResult(route.getCenter());
+    } catch {
+      return null;
+    }
+  }
+
+  function silentCandidate() {
+    if (!silentAuth || !config || !config.origin || w3Paused()) return { available: false, source: '', cached: false };
+    try {
+      return silentAuth.probeCandidate({ origin: config.origin }) || { available: false, source: '', cached: false };
+    } catch {
+      return { available: false, source: '', cached: false };
+    }
+  }
 
   function pruneRecent() {
     const t = now();
@@ -392,17 +422,21 @@ function createOpenxIssueSubmitter({
 
   async function state({ force = false } = {}) {
     if (!enabled()) {
-      return { ok: true, enabled: false, reachable: false, hasEdge: false, canDirectSubmit: false, reason: '当前运行环境未启用内源反馈', newIssueUrl: config?.newIssueUrl || '', issuesUrl: config?.issuesUrl || '' };
+      return { ok: true, enabled: false, reachable: false, hasEdge: false, silentAuthReady: false, silentAuthSource: '', canDirectSubmit: false, reason: '当前运行环境未启用内源反馈', newIssueUrl: config?.newIssueUrl || '', issuesUrl: config?.issuesUrl || '' };
     }
     const edgeOk = hasEdge();
+    const silent = silentCandidate();
     const probe = await probeReachable({ force });
-    const reason = !probe.ok ? probe.reason : (!edgeOk ? '本机未找到 Edge 浏览器，无法免弹窗直提内源 Issue' : '');
+    const canSubmit = !!(probe.ok && (silent.available || edgeOk));
+    const reason = !probe.ok ? probe.reason : (!canSubmit ? '本机未找到 Edge 浏览器，且暂无免浏览器凭据，无法免弹窗直提内源 Issue' : '');
     return {
       ok: true,
       enabled: true,
       reachable: !!probe.ok,
       hasEdge: edgeOk,
-      canDirectSubmit: !!(probe.ok && edgeOk),
+      silentAuthReady: !!silent.available,
+      silentAuthSource: silent.source || '',
+      canDirectSubmit: canSubmit,
       reason,
       projectId: config.projectId,
       repoUrl: config.repoUrl,
@@ -422,11 +456,11 @@ function createOpenxIssueSubmitter({
     if (!enabled()) {
       return { ok: false, code: 'disabled', reason: '当前环境未启用内源 Issue 提交', fallbackNewIssueUrl, tookMs: 0 };
     }
-    if (!hasEdge()) {
-      return { ok: false, code: 'no-edge', reason: '本机没有找到 Edge 浏览器', fallbackNewIssueUrl, tookMs: now() - started };
-    }
     const mock = mockBaseUrl(env);
     if (mock) {
+      if (!hasEdge()) {
+        return { ok: false, code: 'no-edge', reason: '本机没有找到 Edge 浏览器', fallbackNewIssueUrl, tookMs: now() - started };
+      }
       try {
         emitProgress('writing');
         const res = await fetchImpl(`${mock}/issues`, {
@@ -460,8 +494,71 @@ function createOpenxIssueSubmitter({
       return { ok: false, code: 'bad-config', reason: '缺少内源仓库地址配置', fallbackNewIssueUrl, tookMs: now() - started };
     }
 
-    const readyUrl = new RegExp('^https://' + escapeRe(host) + '/', 'i');
     const reasons = [];
+    // 仅在无可用静默凭据或明确零 POST 鉴权失败（fallbackToEdge=true）时无缝回退原有无头 Edge 路径。
+    const paused = w3Paused();
+    const canTrySilent = !!(silentAuth && !paused && (typeof silentAuth.probeCandidate !== 'function' || silentCandidate().available));
+    if (canTrySilent) {
+      let direct;
+      try {
+        direct = await silentAuth.createIssue({
+          origin: config.origin,
+          projectId: config.projectId,
+          title,
+          description,
+          labels,
+          signal: AbortSignal.timeout(Math.min(25000, totalBudgetMs)),
+          onProgress: emitProgress,
+        });
+      } catch (error) {
+        // 未捕获异常发生在直连调用内部：保守按 uncertain 处理，不贸然重发。
+        const tookMs = now() - started;
+        return {
+          ok: false,
+          code: 'uncertain',
+          uncertain: true,
+          writePhaseTracked: true,
+          writePhaseEntered: true,
+          reason: `直连提单发生异常（${String((error && error.message) || error).slice(0, 60)}），无法确认是否已创建`,
+          fallbackNewIssueUrl,
+          tookMs,
+        };
+      }
+      if (direct && direct.ok && direct.iid) {
+        const tookMs = now() - started;
+        const webUrl = direct.webUrl || `${config.issuesUrl}/${direct.iid}`;
+        logger.info?.(`[openx-issue] 已免浏览器直连提交内源 Issue #${direct.iid}（${direct.via || 'direct'}，${tookMs} ms）`);
+        return { ok: true, iid: direct.iid, webUrl, via: direct.via || 'direct', source: direct.source || '', tookMs, readPhaseRetries: 0 };
+      }
+      if (direct && (direct.uncertain || !direct.fallbackToEdge)) {
+        const tookMs = now() - started;
+        logger.warn?.(`[openx-issue] 免浏览器直连提交未成功（${direct.code || 'api-error'}，uncertain=${!!direct.uncertain}，${tookMs} ms）：${direct.reason || ''}`);
+        return {
+          ok: false,
+          code: direct.code || 'api-error',
+          uncertain: !!direct.uncertain,
+          needsLogin: !!direct.needsLogin,
+          writePhaseTracked: !!direct.writePhaseTracked,
+          writePhaseEntered: !!direct.writePhaseEntered,
+          status: direct.status || 0,
+          reason: direct.reason || '内源接口提交失败',
+          fallbackNewIssueUrl,
+          tookMs,
+          readPhaseRetries: 0,
+        };
+      }
+      if (direct && direct.reason) {
+        reasons.push(`免浏览器直连：${direct.reason}`);
+        logger.info?.(`[openx-issue] 免浏览器直连未就绪（${direct.code || 'fallback'}），回退无头 Edge：${direct.reason}`);
+      }
+    }
+
+    if (!hasEdge()) {
+      const reason = reasons.length ? `${reasons.join('；')}；且本机没有找到 Edge 浏览器` : '本机没有找到 Edge 浏览器';
+      return { ok: false, code: 'no-edge', reason, fallbackNewIssueUrl, tookMs: now() - started };
+    }
+
+    const readyUrl = new RegExp('^https://' + escapeRe(host) + '/', 'i');
     let lastCode = 'needs-login';
     let totalReadPhaseRetries = 0;
     const passOrder = preferredCopyLoginState && !require('./w3-login-route').centerEnabled() ? [true, false] : [false, true];
@@ -640,13 +737,42 @@ function createOpenxIssueSubmitter({
     return p;
   }
 
+  // 免无头浏览器只读查询「我的反馈」Issue 进展与最新维护者回复（绝不拉起 Edge）。
+  async function queryIssuesProgress({ iids = [], includeLatestNote = true, signal = null } = {}) {
+    if (!enabled() || !silentAuth || w3Paused()) {
+      return { ok: false, noAuth: true, items: {}, tookMs: 0 };
+    }
+    return silentAuth.queryIssuesProgress({
+      origin: config.origin,
+      projectId: config.projectId,
+      iids,
+      includeLatestNote,
+      signal,
+    });
+  }
+
+  async function listMyIssues({ state: issueState = 'all', limit = 20, signal = null } = {}) {
+    if (!enabled() || !silentAuth || w3Paused()) {
+      return { ok: false, noAuth: true, items: [], tookMs: 0 };
+    }
+    return silentAuth.listMyIssues({
+      origin: config.origin,
+      projectId: config.projectId,
+      state: issueState,
+      limit,
+      signal,
+    });
+  }
+
   return {
     state,
     probeReachable,
     submit,
+    queryIssuesProgress,
+    listMyIssues,
     getConfig: () => config,
     buildNewIssueUrl: () => buildNewIssueUrl(config),
-    _resetCache: () => { probeCache = null; edgeCache = null; preferredCopyLoginState = true; recentSubmits.clear(); },
+    _resetCache: () => { probeCache = null; edgeCache = null; preferredCopyLoginState = true; recentSubmits.clear(); silentAuth?.resetAll?.(); },
   };
 }
 

@@ -2453,7 +2453,7 @@ class SessionManager extends EventEmitter {
     const isHermes = kind.replace(/-resume$/, '') === 'hermes';
     // ACP 卡片一族（core/acp-cli-families.js：opencode 等）的卡片侧：CLI 的 `acp` 子命令 + 通用 AcpSession；终端侧仍是各家终端会话类。
     const structuredAcpCli = require('./acp-cli-families').isAcpCliKind(kind) && channelPlan.runtime === 'structured';
-    const isProviderCli = (isDshCli && !isDshCard && !structuredDshCard) || isPiCli || (isOpencodeCli && !structuredAcpCli) || (['qwen','glm'].includes(kind.replace(/-resume$/, '')) && require('./agent-runtime-mode').agentRuntimeMode() !== 'native');
+    const isProviderCli = (isDshCli && !isDshCard && !structuredDshCard) || (isPiCli && !structuredAcpCli) || (isOpencodeCli && !structuredAcpCli) || (['qwen','glm'].includes(kind.replace(/-resume$/, '')) && require('./agent-runtime-mode').agentRuntimeMode() !== 'native');
     const isClaude = kind === 'claude' || kind === 'claude-resume';
     const isGemini = kind === 'gemini' || kind === 'gemini-resume';
     const isDeepSeek = kind === 'deepseek' || kind === 'deepseek-resume';
@@ -3427,8 +3427,8 @@ class SessionManager extends EventEmitter {
         ? { id: '', displayName: expected ? require('./codeagent-models').modelLabel(expected) : require('./codeagent-models').PLACEHOLDER_LABEL }
         : { id: mid, displayName: require('./codeagent-models').modelLabel(mid) };
     } else if (isPiCli) {
-      // 线路/模型（如 deepseek/deepseek-flash）；没有 Hub 线路时由 pi 自己定，等观察扩展报回再补上。
-      const mid = ptyProcess.options.model || '';
+      // 线路/模型（如 deepseek/deepseek-flash）；没有 Hub 线路时由 pi 自己定，等观察扩展报回再补上。卡片侧（桥 + pi --mode rpc）用 hubModel。
+      const mid = ptyProcess.options.model || ptyProcess.options.hubModel || '';
       currentModel = { id: mid, displayName: mid || 'pi 默认模型' };
     } else if (isOpencodeCli) {
       // 卡片侧（opencode acp）模型写在配置里，显示用 hubModel。

@@ -32,7 +32,7 @@ function readFile(dataDir) {
   } catch { return null; }
 }
 function writeFile(dataDir, value) {
-  const target = file(dataDir), tmp = `${target}.${process.pid}.${Date.now()}.tmp`;
+  const target = file(dataDir), tmp = `${target}.${process.pid}.${Date.now()}-${Math.random().toString(36).slice(2, 8)}.tmp`; // 同毫秒并发写也不撞名
   fs.mkdirSync(path.dirname(target), { recursive: true });
   try { fs.writeFileSync(tmp, JSON.stringify({ schema: 1, sources: value.sources }, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 }); fs.renameSync(tmp, target); }
   catch (error) { try { fs.rmSync(tmp, { force: true }); } catch { /* 临时文件清不掉不影响 */ } throw error; }

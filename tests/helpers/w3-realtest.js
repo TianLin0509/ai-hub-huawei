@@ -83,9 +83,10 @@ function startFakeW3({ xgatePort = 18080, log = () => {} } = {}) {
 // ---------------------------------------------------------------- 进程与窗口普查（只读）
 const PS_CENSUS = String.raw`
 $ErrorActionPreference='SilentlyContinue'
-if (-not ('W3RtWin' -as [type])) { Add-Type @"
+if (-not ('W3RtWin3' -as [type])) { Add-Type @"
 using System;using System.Runtime.InteropServices;using System.Collections.Generic;
-public class W3RtWin{ public delegate bool CB(IntPtr h,IntPtr l);
+public class W3RtWin3{
+[DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr h,System.Text.StringBuilder s,int n); public delegate bool CB(IntPtr h,IntPtr l);
 [StructLayout(LayoutKind.Sequential)] public struct Rect { public int L,T,R,B; }
 [DllImport("user32.dll")] public static extern bool EnumWindows(CB cb,IntPtr l);
 [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
@@ -94,14 +95,14 @@ public class W3RtWin{ public delegate bool CB(IntPtr h,IntPtr l);
 [DllImport("user32.dll")] public static extern int GetSystemMetrics(int n);
 [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h,int a,out int v,int size);
 [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h,out uint p);
-public static List<uint> Visible(){
-  var r=new List<uint>();
+public static List<string> Visible(){
+  var r=new List<string>();
   int left=GetSystemMetrics(76), top=GetSystemMetrics(77), right=left+GetSystemMetrics(78), bottom=top+GetSystemMetrics(79);
   EnumWindows((h,l)=>{
     int cloaked; Rect box;
     if(IsWindowVisible(h) && !IsIconic(h) && (DwmGetWindowAttribute(h,14,out cloaked,4)!=0 || cloaked==0)
       && GetWindowRect(h,out box) && box.R>box.L && box.B>box.T && box.L<right && box.R>left && box.T<bottom && box.B>top){
-      uint p;GetWindowThreadProcessId(h,out p);r.Add(p);
+      uint p;GetWindowThreadProcessId(h,out p);var sb=new System.Text.StringBuilder(64);GetClassName(h,sb,64);r.Add(p+"|"+sb.ToString()+"|"+(box.R-box.L)+"|"+(box.B-box.T));
     }
     return true;
   },IntPtr.Zero);
@@ -115,7 +116,7 @@ $edges = @($e | ForEach-Object {
   $cmd = ([string]$_.CommandLine).Replace('\','/').ToLowerInvariant()
   @{ p=$_.ProcessId; own=([bool]$m -and $cmd.Contains($m)); root=($cmd -notmatch '--type='); user=($cmd -notmatch '--user-data-dir=' -or $cmd -match 'microsoft/edge/user data') }
 })
-$vis = [W3RtWin]::Visible()
+$vis = [W3RtWin3]::Visible()
 @{ procs = @($all | ForEach-Object { @{ p=$_.ProcessId; pp=$_.ParentProcessId; n=$_.Name; ws=$_.WorkingSetSize } }); edges=$edges; vis = @($vis) } | ConvertTo-Json -Compress -Depth 4
 `;
 function runPs(script, timeoutMs = 60000, extraEnv = {}) {
@@ -130,7 +131,11 @@ const norm = s => String(s || '').toLowerCase().replace(/\\/g, '/');
 async function census({ marker = '', hubPid = 0 } = {}) {
   const raw = JSON.parse(await runPs(PS_CENSUS, 60000, { W3_RT_PROFILE_MARKER: norm(marker) }) || '{}');
   const procs = (raw.procs || []).map(x => ({ pid: x.p, ppid: x.pp, name: String(x.n || '').toLowerCase(), ws: Number(x.ws) || 0 }));
-  const vis = new Set((raw.vis || []).map(Number));
+  // 窗口行：pid|类名|宽|高（不取标题）；小于 50x50 的算幽灵窗口（不是用户能看到的弹窗）
+  const rows = (raw.vis || []).map(x => { const [pid, cls, w, hgt] = String(x).split('|'); return { pid: Number(pid), cls, w: Number(w), h: Number(hgt) }; });
+  // 输入法（QQ 拼音、搜狗、微软 IME 等）会把状态小窗挂到获得焦点的进程上，不是浏览器弹窗，不计入
+  const IME = /IME|TSF|Pinyin|SogouPY|SoPY|MSCTF|Baidu.*IM/i;
+  const vis = new Set(rows.filter(r => r.w >= 50 && r.h >= 50 && !IME.test(r.cls)).map(r => r.pid));
   const edges = raw.edges || [];
   const ours = edges.filter(p => p.own);
   // 用户自己的 Edge：没有 --user-data-dir，或 user-data-dir 是系统默认的 Edge 资料目录；别的测试/工具起的临时 Edge 不算
@@ -144,6 +149,7 @@ async function census({ marker = '', hubPid = 0 } = {}) {
   const ourRoot = ours.filter(p => p.root);
   return {
     ourEdge: ours.length, ourEdgeRootPids: ourRoot.map(p => p.p), ourEdgeVisibleWindows: ours.filter(p => vis.has(p.p)).length,
+    ourEdgeWindows: rows.filter(r => ours.some(p => p.p === r.pid)).slice(0, 4).map(r => `${r.cls}:${r.w}x${r.h}`),
     userEdge: userEdges.length, userEdgePids: userEdges.map(p => p.p), userEdgeVisibleWindows: userEdges.filter(p => vis.has(p.p)).length,
     hubMemMB: Math.round(hubMem / 1048576), hubProcs,
   };

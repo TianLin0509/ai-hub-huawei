@@ -34,6 +34,9 @@ const XGATE_PATTERNS = ['*://localhost:18080/*', '*://127.0.0.1:18080/*', '*://[
 const XGATE_URL = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\]):18080\//i;
 // 免密请求在途最多算「尝试中」这么久（见 monitorPortal）。
 const XGATE_PENDING_MS = 20000;
+// 浏览器自己拦下免密请求的原因码（CDP corsError / blockedReason）：本机网络访问、私有网络访问、混合内容。
+// 新版 Chromium 把部分码改名为 InsecureLocalNetwork / InvalidLocalNetworkAccess（复审 P1），两套名字都认；csp 是页面自身策略拦下、请求没发出。
+const XGATE_BLOCK_CODE = /^(?:LocalNetworkAccess|PrivateNetworkAccess|Insecure(?:Local|Private)Network|Invalid(?:Local|Private)NetworkAccess|UnexpectedPrivateNetworkAccess|mixed-?content$|csp$)/i;
 const INPUT_WORLD = 'hubW3LoginObservation';
 const INPUT_BINDING = 'hubW3UserInteraction';
 const WATCH_INPUT_JS = `(() => {
@@ -43,6 +46,21 @@ const WATCH_INPUT_JS = `(() => {
     seen = true;
     globalThis.${INPUT_BINDING}('');
   }, { capture: true, passive: true });
+})()`;
+// 登录小窗顶部一条 xGate 免密推广（2026-12-08 定）：只在免密还没确认开启时显示；纯展示、不挡点击（pointer-events:none），
+// 只放在最上层页面，不读也不改页面内容。和输入观察同在隔离环境里，页面脚本碰不到它的代码。
+const PROMO_TEXT = '开启 xGate 免密：以后不用再输密码，Hub 自动保持登录'; // 一行放得下（520 宽小窗），开启步骤在 Hub 右上角 w3 面板
+const PROMO_JS = `(() => {
+  if (window.top !== window) return;
+  const show = () => {
+    if (!document.documentElement || document.getElementById('hub-w3-xgate-tip')) return;
+    const d = document.createElement('div');
+    d.id = 'hub-w3-xgate-tip';
+    d.textContent = ${JSON.stringify(PROMO_TEXT)};
+    d.setAttribute('style', 'all:initial;position:fixed;left:0;right:0;top:0;z-index:2147483647;pointer-events:none;padding:5px 10px;background:rgba(255,244,214,.96);color:#5a3d00;font:12px/1.5 "Microsoft YaHei",sans-serif;text-align:center;border-bottom:1px solid #f0d58a;');
+    document.documentElement.appendChild(d);
+  };
+  if (document.readyState === 'loading') addEventListener('DOMContentLoaded', show, { once: true }); else show();
 })()`;
 const ACCOUNT_PATH = '/next/service/rest/my/w3account/v1/account/zh?profile=1&version=1&usergroup=1';
 // 页面状态采样：只读「有没有可交互密码框、是否在 xGate 免密尝试态、正文长度、当前地址」，不读页面内容，也不读密码框的值（复审 agy V2-P1-3）。
@@ -146,11 +164,18 @@ function createW3LoginCenter({
   if (testHooks && (blockXgate || loginHeadless || env.AI_HUB_W3_TEST_XGATE)) log('TEST HOOKS ACTIVE');
   else if (env.AI_HUB_W3_TEST_BLOCK_XGATE || env.AI_HUB_W3_TEST_LOGIN_HEADLESS || env.AI_HUB_W3_TEST_XGATE) log('test hooks refused (not an isolated test instance)');
 
+  // 登录方式统计（只存本机，core/w3-login/method-stats.js）：xGate 自动登上 / 用户手动输入，其余不记。
+  let lastMethod = ''; // 最近一次登上的方式（xgate / manual / ''），胶囊成功卡片据此决定要不要推免密（审查 m6 P0-2）
+  function countMethod(r) {
+    if (r?.outcome !== 'ok') return;
+    try { const M = require('../core/w3-login/method-stats'); lastMethod = M.kindOf(r); if (lastMethod) M.bump(dataDir, lastMethod, { now: now() }); } catch { /* 统计失败不影响登录 */ }
+  }
+  let compatWhere = ''; // Edge 兼容性设置在哪：hkcu / hklm（只在 reason=edge-compat 时有意义）
   function publicStatus() {
     let pending = null;
     try { pending = openxPending(); } catch { pending = null; }
     const p = pending && typeof pending === 'object' ? pending : { count: pending };
-    return { ...status, enabled: enabled(), silentCheck: settings.silentCheck !== false, testHooks: !!(testHooks && (blockXgate || loginHeadless)),
+    return { ...status, lastMethod, compatWhere: status.reason === 'edge-compat' ? compatWhere : '', enabled: enabled(), silentCheck: settings.silentCheck !== false, testHooks: !!(testHooks && (blockXgate || loginHeadless)),
       openxPending: Number.isFinite(p.count) ? p.count : null, openxReconciling: !!p.reconciling, tone: W.pillTone(status, now()) };
   }
   function setStatus(next) {
@@ -212,7 +237,7 @@ function createW3LoginCenter({
           // 关掉「本机网络访问」限制（2026-12-08）：登录页向本机 18080 要免密票据，新版 Edge 在登录站地址被当成公网时拦下
           // （原因码 LocalNetworkAccessPermissionDenied，无头无人点允许；调试协议预先授权也放不开）。受管电脑的 Edge 策略
           // LocalNetworkAccessRestrictionsEnabled=0 做的是同一件事，这里让自己这份 Edge 与之一致，不依赖策略是否下发到位。
-          visible: visible && !loginHeadless, windowSize: '520,760', extraArgs: ['--restore-last-session', '--disable-features=LocalNetworkAccessChecks'], startWaitMs: 45000,
+          visible: visible && !loginHeadless, appWindow: appWindow(), windowSize: '520,760', extraArgs: ['--restore-last-session', '--disable-features=LocalNetworkAccessChecks'], startWaitMs: 45000,
           maxLifeMs: visible ? LOGIN_MAX_MS + 120000 : 15 * 60000, slotWaitMs: visible ? undefined : waitMs, signal });
       } catch (e) {
         // 一般启动失败只报错、下次再试，不重建资料（负责人决定 ②）。
@@ -275,28 +300,37 @@ function createW3LoginCenter({
     if (m.method === 'Runtime.bindingCalled' && p.name === INPUT_BINDING) { obs.manualInput = true; return; }
     const key = `${m.sessionId}:${p.requestId}`;
     if (m.method === 'Network.requestWillBeSent') {
+      // 同一 requestId 复用或重定向：先清掉上一段的状态；从 xGate 发出的重定向说明 xGate 已经应答过（复审 P1）。
+      const redirectedFromXgate = !!p.redirectResponse && XGATE_URL.test(p.redirectResponse.url || '') && obs.requests.has(key);
       obs.requests.delete(key);
+      obs.pendingSince.delete(key);
+      obs.responded.delete(key);
       let host = '';
       try { host = new URL(p.documentURL).hostname; } catch { /* no login document */ }
       if (['Fetch', 'XHR'].includes(p.type) && p.request?.method !== 'OPTIONS' && XGATE_URL.test(p.request?.url || '') && obs.loginHosts.includes(host)) {
         obs.requests.set(key, false);
         obs.pendingSince.set(key, now());
+        if (redirectedFromXgate) obs.responded.add(key);
         obs.attempts += 1;
       }
     } else if (m.method === 'Network.responseReceived' && obs.requests.has(key)) {
       const r = p.response;
       obs.requests.set(key, !!r && XGATE_URL.test(r.url) && r.status >= 200 && r.status < 300 && !r.fromDiskCache && !r.fromServiceWorker);
       if (r && !(r.status >= 200 && r.status < 300)) noteXgateFailure(obs, `http-${Number(r.status) || 0}`);
+      if (r) obs.responded.add(key);
     } else if (m.method === 'Network.loadingFinished' || m.method === 'Network.loadingFailed') {
       if (m.method === 'Network.loadingFinished' && obs.requests.get(key)) obs.xgateOk = true;
-      // 请求没到 xGate 就被浏览器拦下（本机网络访问、跨域、混合内容等）：记原因码，免密结论改判「未确认」而不是「没打开」。
+      // 请求没到 xGate 就被浏览器拦下（本机网络访问、私有网络访问、混合内容等）：记原因码，免密结论改判「未确认」而不是「没打开」。
+      // 只认这几类拦截原因码，且这条请求没收到过应答（2026-12-08 复审 P1）：xGate 已经应答、只是应答缺跨域头这类
+      // 普通跨域错误，说明请求到过 xGate，照旧按「没打开免密」处理，真没开免密的人才看得到 4 步指引。
       if (m.method === 'Network.loadingFailed' && obs.requests.has(key)) {
         const why = p.corsErrorStatus?.corsError || p.blockedReason || '';
-        if (why) obs.browserBlocked = true;
+        if (why && !obs.responded.has(key) && XGATE_BLOCK_CODE.test(why)) obs.browserBlocked = true;
         noteXgateFailure(obs, why || p.errorText || 'failed');
       }
       obs.requests.delete(key);
       obs.pendingSince.delete(key);
+      obs.responded.delete(key);
     }
   }
   // 免密请求失败原因只留短类别码（不含地址与内容），最多 3 种，写进确认日志供一键反馈定位。
@@ -314,6 +348,8 @@ function createW3LoginCenter({
       if (!observeInput) return true;
       const binding = await conn.send('Runtime.addBinding', { name: INPUT_BINDING, executionContextName: INPUT_WORLD }, 3000, sid);
       const script = await conn.send('Page.addScriptToEvaluateOnNewDocument', { source: WATCH_INPUT_JS, worldName: INPUT_WORLD }, 3000, sid);
+      // 推广条失败不影响登录与输入观察。
+      if (status.xgate !== 'on') await conn.send('Page.addScriptToEvaluateOnNewDocument', { source: PROMO_JS, worldName: INPUT_WORLD }, 3000, sid).catch(() => null);
       return !!(binding?.result && script?.result);
     } catch { return false; }
     finally { if (waiting) await conn.send('Runtime.runIfWaitingForDebugger', {}, 3000, sid); }
@@ -429,7 +465,7 @@ function createW3LoginCenter({
     const url = portalUrl();
     if (!url) return { outcome: 'error', reason: 'network' };
     const observation = { loginHosts: C.scopeForPortal(url)?.loginHosts || [], requests: new Map(), xgateOk: false, manualInput: false,
-      attempts: 0, failures: [], browserBlocked: false, lastHost: '', sawPwd: false, pendingSince: new Map() };
+      attempts: 0, failures: [], browserBlocked: false, lastHost: '', sawPwd: false, pendingSince: new Map(), responded: new Set() };
     ctx.observation = observation;
     try { return await monitorPortal(ctx, { url, budgetMs, signal, anyTab, observation, automaticUntil }); }
     finally { ctx.observation = null; }
@@ -508,6 +544,7 @@ function createW3LoginCenter({
     return xgate;
   }
   function errorReason(e) {
+    if (e?.code === 'W3_EDGE_COMPAT') { compatWhere = e.compatWhere || ''; return 'edge-compat'; }
     if (e?.code === 'W3_PIPE_UNSUPPORTED') return 'pipe-unsupported';
     if (e?.code === 'W3_PIPE_RETRY') return 'pipe-retry';
     if (e?.code === 'W3_CLOSE_INCOMPLETE') return 'close-incomplete';
@@ -563,6 +600,7 @@ function createW3LoginCenter({
         if (r.outcome === 'error' && r.reason === 'edge-failed') await closeEdge();
         // 关闭旧 Edge 期间可能已经点了登录，此时确认结果已失效。
         if (ac.signal.aborted) { settleAborted(); return publicStatus(); }
+        countMethod(r);
         apply({ type: 'result', outcome: r.outcome, reason: r.outcome === 'ok' ? '' : r.reason, xgate });
       } catch (e) {
         if (ac.signal.aborted || e.code === 'ABORT_ERR') { settleAborted(); return publicStatus(); }
@@ -616,6 +654,7 @@ function createW3LoginCenter({
           return publicStatus();
         }
         if (ac.signal.aborted && r.outcome === 'ok') throw abortError();
+        countMethod(r);
         apply({ type: 'result', outcome: r.outcome, reason: r.outcome === 'ok' ? '' : (r.reason || 'cancelled'), xgate });
       } catch (e) {
         if (e.code === 'CHILD_LOW_MEMORY') {
@@ -642,6 +681,38 @@ function createW3LoginCenter({
     loginJob = { promise, abort: () => ac.abort('cancel') };
     return publicStatus();
   }
+  // 就地登录 + 登上后自动继续（2026-12-08 定，各功能共用）：功能发现没登录时调用。已登录直接跑 fn；
+  // 否则拉起登录小窗（已在登录就等同一次），登上后把 fn 跑一次；登录失败、取消、退出或超时就放弃，不重试。
+  // 返回 { ok:true, value } 或 { ok:false, error, needsLogin?, paused? }。
+  function loginAndContinue(feature, fn, { timeoutMs = LOGIN_MAX_MS + 5 * 60000 } = {}) {
+    const runFn = () => Promise.resolve().then(fn).then(value => ({ ok: true, value }), e => ({ ok: false, error: String(e?.message || e) }));
+    if (status.paused) return Promise.resolve({ ok: false, paused: true, error: '已退出 w3 登录：在右上角 w3 里重新登录后再试' });
+    if (!enabled()) return Promise.resolve({ ok: false, error: 'w3 登录中心没有启用' });
+    // 只看状态：login() 在 login-ok 回调同步触发时 loginJob 还没清（审查 m6 P1-1）。
+    if (status.state === 'ok') return runFn();
+    return new Promise(resolve => {
+      let timer = null, settled = false, running = false;
+      const done = r => {
+        if (settled) return;
+        settled = true;
+        detach();
+        log(`continue ${feature} ${r.ok ? 'ran' : 'dropped'}`);
+        resolve(r);
+      };
+      const detach = () => { bus.off('login-ok', onOk); bus.off('login-failed', onFail); bus.off('logout', onLogout); if (timer) { timers.clearTimeout(timer); timer = null; } };
+      // 登上后先摘监听、停计时再跑功能：功能慢也不会误报超时，再来一次 login-ok 也不会跑第二遍（审查 m6 P1-1）。
+      const onOk = () => { if (settled || running) return; running = true; detach(); runFn().then(done); };
+      const onFail = s => running || done({ ok: false, needsLogin: true, error: W.reasonText(s?.reason, s) || 'w3 这次没有登录上' });
+      const onLogout = () => running || done({ ok: false, paused: true, error: '已退出 w3 登录' });
+      bus.on('login-ok', onOk); bus.on('login-failed', onFail); bus.on('logout', onLogout);
+      timer = timers.setTimeout(() => running || done({ ok: false, needsLogin: true, error: '等 w3 登录超时' }), timeoutMs);
+      timer?.unref?.();
+      log(`continue ${feature} armed`);
+      login();
+      // 登录没能开始（正在退出等）：立即放弃，不干等到超时。
+      if (!settled && !loginJob && status.state !== 'ok') onFail(publicStatus());
+    });
+  }
   function cancel() {
     if (loginJob) loginJob.abort();
     return publicStatus();
@@ -649,6 +720,22 @@ function createW3LoginCenter({
 
   // 退出：暂停自动登录 → 通知会议室组件停用共享资料并等它确认 → 关 Edge → 删资料目录（先改名再删）。
   // 不调用服务端注销，不影响用户自己的浏览器。
+  // 一键清掉当前用户下 Edge 的兼容性设置（如「以管理员身份运行」，只影响 Edge），成功就接着登录；设置在整台电脑时返回 needsAdmin。
+  function fixCompat() {
+    let edge = '';
+    try { edge = require('./edge-headless').findEdge(env); } catch { edge = ''; }
+    const r = require('../core/browser-elevation').clearCompat(edge);
+    log(`fix compat ok=${r.ok ? 1 : 0} changed=${r.changed ? 1 : 0}${r.needsAdmin ? ' needsAdmin=1' : ''}`);
+    // 注册表里已没有 Edge 的兼容设置：
+    //   - 之前检测到过（compatWhere 有值）= 用户已在 Edge 属性里手动取消，照常登录（复核 m5 P1）；
+    //   - 从没检测到（启动报需要提权另有原因，如安全软件或文件权限）：清不了，说清原因，不空跑登录；面板的「重试」改为重新登录。
+    if (r.ok && !r.changed && !compatWhere) {
+      return { ok: false, changed: false, noSetting: true, error: '没找到 Edge 的兼容性设置，可能是安全软件或文件权限拦着 Edge 启动；请重启电脑后点重试，仍不行点一键反馈', status: publicStatus() };
+    }
+    if (r.ok) { compatWhere = ''; login(); } else if (r.needsAdmin) compatWhere = 'hklm';
+    return { ...r, status: publicStatus() };
+  }
+
   function logout() {
     if (logoutJob) return logoutJob;
     if (stopping) return Promise.resolve({ ...publicStatus(), removed: false });
@@ -689,6 +776,10 @@ function createW3LoginCenter({
     return P.sweepBroken(dataDir);
   }
 
+  // 登录小窗是否用应用窗口（--app，无地址栏）。普通窗口里 Edge 一定会提示「保存密码」，--app 窗口不一定；
+  // 默认保持 --app，实测 --app 不弹保存密码时把 appWindow 关掉即可（2026-12-08 定：密码完全交给 Edge，Hub 不读写）。
+  function appWindow() { return env.AI_HUB_W3_APP_WINDOW === '0' ? false : env.AI_HUB_W3_APP_WINDOW === '1' ? true : settings.appWindow !== false; }
+  function setAppWindow(on) { settings = { ...settings, appWindow: !!on }; saveSettings(); log(`app window ${on ? 'on' : 'off'}`); return publicStatus(); }
   function saveSettings() { try { P.writeJsonAtomic(path.join(files.root, 'settings.json'), settings); } catch { /* 下次再存 */ } }
   function setSilent(on) {
     settings = { ...settings, silentCheck: !!on };
@@ -903,12 +994,14 @@ function createW3LoginCenter({
     ipcMain.handle('w3-login:login', () => login());
     ipcMain.handle('w3-login:cancel', () => cancel());
     ipcMain.handle('w3-login:logout', () => logout());
+    ipcMain.handle('w3-login:fix-edge-compat', () => fixCompat());
     ipcMain.handle('w3-login:set-silent', (_e, req) => setSilent(!!req?.on));
     ipcMain.handle('w3-login:set-enabled', (_e, req) => setEnabled(!!req?.on));
+    ipcMain.handle('w3-login:set-app-window', (_e, req) => setAppWindow(!!req?.on));
   }
 
   return {
-    status: publicStatus, check, login, cancel, logout, setSilent, setEnabled, reportNeedLogin, withPage, setRoomBridge, start, stop, registerIpc,
+    status: publicStatus, check, login, loginAndContinue, cancel, logout, setSilent, setEnabled, setAppWindow, reportNeedLogin, withPage, xgatePort: () => Promise.resolve(probe()).catch(() => 'unknown'), setRoomBridge, start, stop, registerIpc,
     enabled, isPaused: () => status.paused, signOutSignal: () => signOut.signal, paths: files, testBlockXgate: () => blockXgate, on: (ev, fn) => bus.on(ev, fn), off: (ev, fn) => bus.off(ev, fn),
     closeIdle: () => loginJob ? Promise.resolve(false) : exclusive(() => closeEdge()), releaseIdle,
     _loginPromise: () => loginJob?.promise || null,
@@ -916,4 +1009,4 @@ function createW3LoginCenter({
   };
 }
 
-module.exports = { createW3LoginCenter, LOGIN_MAX_MS, SILENT_EVERY_MS, FIRST_CHECK_MS, SAMPLE_JS, ACCOUNT_PATH };
+module.exports = { createW3LoginCenter, LOGIN_MAX_MS, SILENT_EVERY_MS, FIRST_CHECK_MS, SAMPLE_JS, PROMO_JS, ACCOUNT_PATH };

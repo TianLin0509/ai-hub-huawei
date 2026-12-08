@@ -217,7 +217,7 @@ class CompanyForum {
   sync({ sites = null, reason = 'manual' } = {}) {
     if (this.syncing) {
       // 多个登录回执只合并到下一次同步，不为每个回执另排一个任务。
-      if (reason === 'login') for (const id of sites || []) this.pendingLoginSites.add(id);
+      if (reason === 'login' || reason === 'w3-login-ok') for (const id of sites || []) this.pendingLoginSites.add(id); // w3 登上后的重读也排进下一轮（审查 m6 P1-2）
       return this.syncing;
     }
     this.syncError = '';
@@ -532,7 +532,16 @@ class CompanyForum {
       return this.latest()?.sites?.find(x => x.id === site.id);
     };
     void (async () => {
-      let e = await readOnce();
+      let e;
+      // w3 登录中心在用且没登录：Edge 取数会被它直接挡回「要登录」，重读没用；就地弹 w3 登录小窗，登上后自动重读（2026-12-08）。
+      if (this.deps.w3NeedLogin?.() && this.deps.w3LoginThen) {
+        this.loginWindow = { ...(this.loginWindow || {}), [site.id]: true };
+        this.changed();
+        const reread = () => { this.loginWindow[site.id] = false; this.changed(); return readOnce(); };
+        const r = await this.deps.w3LoginThen('forum', reread).finally(() => { this.loginWindow[site.id] = false; });
+        if (!r.ok) { this.logins[site.id] = 'closed'; this.loginErrors[site.id] = r.error || 'w3 没有登录上'; return; }
+        e = r.value;
+      } else e = await readOnce();
       // Edge 这次没起来：偶发（排队、内存、取消）先再试一次；仍起不来就退回原来的 Hub 登录窗口（复审 P2）。
       if (e?.edgeUnavailable && require('../company-xgate').transientEdgeError(e.edgeError)) e = await readOnce();
       if (e?.edgeUnavailable && (e.needsLogin || e.openFailed) && this.deps.browser?.login) {

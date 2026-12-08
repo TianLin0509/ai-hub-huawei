@@ -238,6 +238,9 @@ function slimFeedback({ info = {}, description = '', contact = '', logsDir, data
   // 公司网页登录体检（R60）：记录不是报错行，下面的关键错误筛不到，单独摘一行。
   let webLogin = '';
   try { webLogin = require('./company-forum/cookie-health').feedbackSummary({ dataDir, now, fsModule }); } catch { webLogin = ''; }
+  // w3 登录方式（只存本机的两类次数，core/w3-login/method-stats.js）。
+  let w3Method = '';
+  try { w3Method = require('./w3-login/method-stats').feedbackSummary({ dataDir, now, fsModule }); } catch { w3Method = ''; }
   const state = [
     where ? `- 出问题时在：${where}` : '',
     info.runtime ? `- 运行快照：${String(info.runtime).slice(0, 400)}` : '',
@@ -245,6 +248,7 @@ function slimFeedback({ info = {}, description = '', contact = '', logsDir, data
     life ? `- ${life}` : '',
     upd ? `- 上次一键更新：${upd}` : '',
     webLogin ? `- 网页登录体检：${webLogin.slice(0, 400)}` : '',
+    w3Method ? `- w3 登录方式：${w3Method}` : '',
   ].filter(Boolean);
   if (info.mcpDiagnostics) items.push({ name: '本会话 MCP 诊断', detail: String(info.mcpDiagnostics) });
   if (state.length) items.push({ name: '当时的状态', detail: '页面/会话类型、运行快照、最近启动与更新结果' });

@@ -160,6 +160,34 @@ test('考勤设置：弹性工作制默认关，可开启、部分更新、关�
   assert.equal(svc.settings().flex.on, false);
 });
 
+test('终审必改 5：设置保存入参归一——null 不报错、部分时间与已存合并、未开弹性制只记关、undefined 不覆盖', () => {
+  const dir = require('fs').mkdtempSync(require('path').join(require('os').tmpdir(), 'att-set-'));
+  const svc = new (require('../core/company-attendance/service').CompanyAttendance)({ dataDir: dir, noTimer: true });
+  assert.doesNotThrow(() => svc.setSettings(null));
+  assert.doesNotThrow(() => svc.setSettings('x'));
+  svc.setSettings({ workTime: { amStart: '08:30', amEnd: '12:00', pmStart: '13:00', pmEnd: '17:00' } });
+  svc.setSettings({ workTime: { pmEnd: '17:30' } });
+  const wt = svc.settings().workTime;
+  assert.deepEqual([wt.amStart, wt.amEnd, wt.pmStart, wt.pmEnd], ['08:30', '12:00', '13:00', '17:30'], '只给 pmEnd 时其他时间保留');
+  // 弹性制先开着、存好参数；关掉时表单里的无效值（每天规定被清空 = 0）不影响保存，也不冲掉已存参数
+  svc.setSettings({ flex: { on: true, coreStart: '09:30', coreEnd: '15:30', dailyHours: 7.5 } });
+  assert.doesNotThrow(() => svc.setSettings({ flex: { on: false, dailyHours: 0, coreStart: '' }, reminders: { care: false } }));
+  const f = svc.settings().flex;
+  assert.equal(f.on, false);
+  assert.equal(f.coreStart, '09:30');
+  assert.equal(f.dailyHours, 7.5);
+  assert.equal(svc.settings().reminders.care, false);
+  // undefined 的键不覆盖
+  svc.setSettings({ autoDaily: false });
+  svc.setSettings({ autoDaily: undefined, reminders: { care: undefined, full: false }, flex: { on: undefined } });
+  assert.equal(svc.settings().autoDaily, false);
+  assert.equal(svc.settings().reminders.care, false);
+  assert.equal(svc.settings().reminders.full, false);
+  assert.equal(svc.settings().flex.on, false);
+  // 开着弹性制时仍然校验
+  assert.throws(() => svc.setSettings({ flex: { on: true, dailyHours: 0 } }), /弹性工作制设置不对/);
+});
+
 test('OD 考勤页：正式员工页读不到时自动换 OD 页，按内容认出记录并记住', async () => {
   const urls = [];
   const { svc } = make({ hub: async (req) => {

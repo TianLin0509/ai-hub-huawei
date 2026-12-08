@@ -82,6 +82,12 @@
  "登录资料正被占用，稍后会再试": "Sign-in profile is in use, will retry later",
  "登录资料损坏，已重置，需要重新登录一次": "Sign-in profile was damaged and has been reset; please sign in once more",
  "Edge 没能启动，稍后会再试": "Edge failed to start, will retry later",
+ "Edge 被设了兼容性选项（例如「以管理员身份运行」），HUB-H 打不开它。点「一键取消」清掉 Edge 的兼容性设置（只影响 Edge），然后自动重新登录": "Edge has compatibility options set (e.g. \"Run as administrator\"), so HUB-H cannot open it. Click \"Turn off\" to clear Edge's compatibility settings (Edge only); sign-in then retries automatically",
+ "这是整台电脑的设置，需要管理员：Edge 图标右键 → 属性 → 兼容性 → 更改所有用户的设置，取消其中的勾选（如「以管理员身份运行此程序」）后点重试": "This is set for all users and needs an administrator: right-click the Edge icon → Properties → Compatibility → Change settings for all users, clear the checkboxes (e.g. \"Run this program as an administrator\"), then retry",
+ "一键取消": "Turn off",
+ "没能清除：{0}": "Could not clear: {0}",
+ "原因未知": "unknown reason",
+ "处理中": "Working",
  "已退出 w3 登录，自动登录已暂停": "Signed out of w3, auto sign-in paused",
  "w3 已失效": "w3 expired",
  "w3 已登录，门户、会议室、考勤、内源都能用了": "Signed in to w3; the portal, meeting rooms, attendance and source hub are ready",
@@ -96,5 +102,7 @@
  "重试退出": "Retry sign-out",
  "这台电脑的 Edge 用不了登录中心的安全通道，各功能已改用原来的登录方式": "Edge on this PC can't use the sign-in center's secure channel; features use their original sign-in",
  "Edge 的安全通道暂未连上，请稍后重试": "Could not connect to Edge's secure channel. Try again shortly.",
- "正在登录 w3，请完成登录后重试": "w3 sign-in is in progress. Finish signing in and try again."
+ "正在登录 w3，请完成登录后重试": "w3 sign-in is in progress. Finish signing in and try again.",
+ "开启 xGate 免密：以后不用再输密码，Hub 自动保持登录": "Turn on xGate password-free sign-in: no more passwords, Hub keeps you signed in",
+ "如何开启": "How to turn it on"
 }

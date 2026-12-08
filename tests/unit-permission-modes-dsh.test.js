@@ -12,11 +12,12 @@ function memoryStorage(seed = {}) {
   return { data, getItem: k => (data.has(k) ? data.get(k) : null), setItem: (k, v) => data.set(k, String(v)), removeItem: k => data.delete(k) };
 }
 
-test('档位表：DSH 3 档（完全放开/自动改文件/每步确认），pi 只有完全放开；不支持的档都有原因', () => {
+test('档位表：DSH 3 档（完全放开/自动改文件/每步确认），pi 四档（Hub 权限关卡）；不支持的档都有原因', () => {
   assert.deepEqual(modes.modesFor('deepseek-acp'), ['bypassPermissions', 'acceptEdits', 'default']);
   assert.deepEqual(modes.modesFor('deepseek-acp-resume'), modes.modesFor('deepseek-acp'));
   assert.equal(modes.supportsSwitch('deepseek-acp'), true);
-  assert.equal(modes.supportsSwitch('pi'), false);
+  assert.equal(modes.supportsSwitch('pi'), true);
+  assert.deepEqual(modes.modesFor('pi'), ['bypassPermissions', 'acceptEdits', 'default', 'plan']);
   for (const kind of ['claude', 'codex', 'codeagent', 'deepseek-acp', 'pi']) {
     const options = modes.optionsFor(kind);
     assert.deepEqual(options.map(o => o.id), ['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions'], kind + ' 五档全列、保守在前');
@@ -26,14 +27,14 @@ test('档位表：DSH 3 档（完全放开/自动改文件/每步确认），pi 
     }
   }
   assert.match(modes.unsupportedReason('deepseek-acp', 'plan'), /\/plan|Shift\+Tab/);
-  assert.match(modes.unsupportedReason('pi', 'default'), /没有权限确认机制/);
+  assert.match(modes.unsupportedReason('pi', 'auto'), /公司安全分类器/);
   assert.match(modes.unsupportedReason('claude', 'auto'), /计费/);
   assert.equal(modes.unsupportedReason('codeagent', 'auto'), '');
 });
 
-test('新用户默认最保守：支持「每步确认」的工具默认它，只能完全放开的工具（pi）照旧；主进程缺省仍是完全放开', () => {
+test('新用户默认最保守：支持「每步确认」的工具默认它（pi 也是）；主进程缺省仍是完全放开', () => {
   for (const kind of ['claude', 'codex', 'codeagent', 'deepseek-acp']) assert.equal(modes.launchDefault(kind), 'default', kind);
-  assert.equal(modes.launchDefault('pi'), 'bypassPermissions');
+  assert.equal(modes.launchDefault('pi'), 'default');
   assert.equal(modes.DEFAULT_MODE, 'bypassPermissions', '后台会话（组队、群聊、助理）靠它免确认，不能动');
   assert.match(modes.optionsFor('claude').find(o => o.id === 'default').label, /每步确认（默认）/);
   assert.match(modes.optionsFor('claude', { userDefault: 'plan' }).find(o => o.id === 'plan').label, /（默认）/);
@@ -117,7 +118,7 @@ test('默认档存储：新用户默认每步确认；设为默认 / 恢复默�
   const storage = memoryStorage();
   assert.equal(last.recall(storage, 'claude'), 'default', '全新用户默认每步确认');
   assert.equal(last.recall(storage, 'deepseek-acp'), 'default');
-  assert.equal(last.recall(storage, 'pi'), 'bypassPermissions');
+  assert.equal(last.recall(storage, 'pi'), 'default');
   assert.equal(storage.getItem(last.MIGRATION_KEY), 'fresh');
   assert.equal(last.bypassAcknowledged(storage), false);
   assert.equal(last.setDefault(storage, 'claude', 'plan'), 'plan');

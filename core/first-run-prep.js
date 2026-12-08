@@ -18,10 +18,12 @@ const CHANGED_ROWS = new Set(['codeagent', 'login', 'models', 'proxy', 'sign', '
 const RECHECK = Object.freeze({ label: '重新检查', act: 'recheck' });
 // 用到才需要的工具：没装不算问题，准备页不标红、不催装（安装入口在环境体检页）。
 const OPTIONAL_ROWS = new Set(['claude', 'codex', 'dsh', 'welink', 'ppt-doctor']);
+// 只是推广提醒的行：标黄给人看，但不算「准备未完成」，不触发首页提醒。
+const NUDGE_ROWS = new Set(['w3']);
 
 function layout({ isCompany }) {
   const company = isCompany ? [
-    ['账号与区域', [['login', 'CodeAgent 登录'], ['zone', '所在区域'], ['pool', '可选账号（不添加也能用个人账号）']]],
+    ['账号与区域', [['login', 'CodeAgent 登录'], ['w3', 'w3 免密登录（xGate）'], ['zone', '所在区域'], ['pool', '可选账号（不添加也能用个人账号）']]],
     ['模型', [['models', '可用模型清单'], ['proxy', '公司模型通道'], ['sign', '公司模型连接凭证'], ['hello', '验证模型能否回答']]],
   ] : [];
   return [
@@ -49,7 +51,8 @@ const sameFingerprint = (a, b) => !!a && !!b && String(a.path).toLowerCase() ===
 
 function pendingCount(state) {
   if (!state || !state.at) return null;
-  if (state.rows && typeof state.rows === 'object') return new Set([...Object.entries(state.rows).filter(([, r]) => ['bad', 'warn', 'hold'].includes(r?.status)).map(([id]) => id), ...(state.problems || [])]).size;
+  // w3 免密是推广提醒，不算没准备好（审查 m6 P1-4）。
+  if (state.rows && typeof state.rows === 'object') return new Set([...Object.entries(state.rows).filter(([id, r]) => ['bad', 'warn', 'hold'].includes(r?.status) && !NUDGE_ROWS.has(id)).map(([id]) => id), ...(state.problems || [])]).size;
   return Array.isArray(state.problems) ? new Set(state.problems).size : null;
 }
 
@@ -117,6 +120,17 @@ function mergeEnvCheck(state, items, { now = Date.now() } = {}) {
   if (!touched.size) return null;
   const problems = [...new Set([...(state.problems || []).filter(id => !touched.has(id)), ...[...touched].filter(id => rows[id].status === ST.bad)])];
   return { ...state, rows, problems, envMergedAt: now };
+}
+
+// w3 免密一行：r = { xgate: 登录中心的免密结论, port: 'running' | 'absent' | 'unknown' }；登录中心没启用时 r 为空。
+function w3Row(r) {
+  if (!r) return { status: ST.off, detail: '这台电脑没启用 w3 登录中心' };
+  if (r.xgate === 'on') return { status: ST.ok, detail: '已开启，Hub 自动保持 w3 登录' };
+  // 先看实时端口（审查 m6 P1-4）：不通就是 xGate 没在运行；通了再看上次结论；探不出来又没有结论就不下判断。
+  if (r.port === 'running' && r.xgate !== 'off') return { status: ST.ok, detail: `xGate 在运行；第一次登录 w3 时自动识别免密。还没开免密的话：打开右下角托盘的 xGate → 安全服务 → W3 免密登录 → 点「环境验证」输一次 w3 密码` };
+  if (r.port === 'unknown' && r.xgate !== 'off') return { status: ST.off, detail: '没能确认 xGate 状态，第一次登录 w3 时自动识别' };
+  const why = r.port === 'absent' ? '没检测到 xGate 在运行' : 'xGate 在运行，但没打开 W3 免密登录';
+  return { status: ST.warn, detail: `开启 xGate 免密：以后不用再输密码，Hub 自动保持登录。${why}：打开右下角托盘的 xGate → 安全服务 → W3 免密登录 → 点「环境验证」输一次 w3 密码`, fixes: [RECHECK] };
 }
 
 // deps 见 main/ipc/first-run-handlers.js；全部可替换，单测不启动任何真实程序。
@@ -207,7 +221,12 @@ function createPrep({ isCompany, deps, emit = () => {} }) {
       }),
     ]);
 
-    await Promise.all([env, account, proxy, network].map(p => Promise.resolve(p).catch(() => {})));
+    // w3 免密（2026-12-08 定：首次准备页推同事开 xGate 免密）：只看登录中心已有结论和本机 xGate 端口，不起浏览器。
+    const w3 = !isCompany || !ids.has('w3') ? Promise.resolve() : step('w3', 5000, async () => {
+      const r = await (deps.w3Xgate ? deps.w3Xgate() : null);
+      return w3Row(r);
+    });
+    await Promise.all([env, account, proxy, network, w3].map(p => Promise.resolve(p).catch(() => {})));
     const list = Object.values(rows);
     const problems = list.filter(r => r.status === ST.bad).map(r => r.id);
     const summary = { problems, held: list.filter(r => r.status === ST.hold).map(r => r.id) };
@@ -221,4 +240,4 @@ function createPrep({ isCompany, deps, emit = () => {} }) {
   return { run };
 }
 
-module.exports = { SCHEMA, STATE_FILE, ST, layout, readState, writeState, envRow, mergeEnvCheck, fingerprint, sameFingerprint, pendingCount, decide, askOnce, helloAny, createPrep };
+module.exports = { SCHEMA, STATE_FILE, ST, w3Row, layout, readState, writeState, envRow, mergeEnvCheck, fingerprint, sameFingerprint, pendingCount, decide, askOnce, helloAny, createPrep };

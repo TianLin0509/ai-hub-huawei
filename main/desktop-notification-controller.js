@@ -221,6 +221,9 @@ function createDesktopNotificationController({
     if (!sessionId) return;
     dismiss();
     try { focusPrimaryWindow?.(); } catch (_) {}
+    // 指向某一页的通知（如考勤提醒 page:attendance）：按左栏按钮打开那一页，和桌宠卡片同一条路（hub-pet:open-page）。
+    const page = /^page:([a-z-]{1,40})$/.exec(sessionId);
+    if (page) { try { sendToRenderer?.('hub-pet:open-page', { page: page[1] }); } catch (_) {} return; }
     try { sendToRenderer?.('desktop-notification:open-session', { sessionId,
       ...(sessionId === 'company-assistant' && cleanInline(payload.noticeId, 160) ? { noticeId: cleanInline(payload.noticeId, 160) } : {}) }); } catch (_) {}
   };

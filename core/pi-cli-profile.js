@@ -189,9 +189,19 @@ function splitModel(value) {
 }
 
 // ---------- 启动参数 ----------
+// 权限档（2026-12-08）：pi 本身没有权限确认，Hub 用 -e 加载自己的权限关卡（core/pi-hub-gate.mjs），按 AI_HUB_PI_PERMISSION 放行、询问或拒绝。
+// 终端：四档按启动参数定（换档按新档冷重启）；卡片：关卡一律交给 Hub（card），Hub 按会话的档代答，所以卡片里能当场换档。
+// 没选过档的老会话、自动运行（组队、群聊等）按完全放开，和以前的 pi 一样。
+function piPermissionMode(opts = {}) {
+  return (opts.autonomous === true ? null : require('./permission-modes').normalize('pi', opts.permissionMode)) || 'bypassPermissions';
+}
+const SID = /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/;
+const sessionIdOf = value => value && SID.test(String(value)) ? String(value) : null;
+
+// 终端与卡片共用：找 pi 与 Node、定线路与模型、组环境变量与 pi 参数（不含会话参数）。
 // opts：id、cwd、model（线路/模型）、effort、acpSid（pi 会话 id）、piSessionFile（恢复用的会话文件）、
-//       piProfileId（恢复时传会话首次的 pi:native / pi:deepseek…，区分凭据来自 pi 自己还是 Hub 线路）。
-function buildPiCliOptions(kind, opts, config = {}, dataDir, baseEnv = process.env) {
+//       piProfileId（恢复时传会话首次的 pi:native / pi:deepseek…，区分凭据来自 pi 自己还是 Hub 线路）、permissionMode、autonomous。
+function preparePiLaunch(kind, opts, config = {}, dataDir, baseEnv = process.env, { card = false } = {}) {
   const runtime = resolvePiRuntime(baseEnv);
   if (!runtime || runtime.legacy) throw new Error((runtime?.legacy ? `找到的是已弃用的旧包 ${LEGACY_PACKAGE}。` : '没有找到 pi。') + PI_INSTALL_HINT);
   const node = nodeFor(baseEnv);
@@ -213,29 +223,67 @@ function buildPiCliOptions(kind, opts, config = {}, dataDir, baseEnv = process.e
   if (route?.id === 'company' && id && !route.models.includes(id)) { id = route.defaultModel; model = `${provider}/${id}`; }
   const env = { ...baseEnv };
   for (const name of Object.keys(env)) {
-    if (/^(CLAUDE_HUB_(TOKEN|PORT|SESSION)|AI_TEAM_HUB_CALLBACK|CODEX_THREAD|CODEX_SESSION)/.test(name)
-      || ['ELECTRON_RUN_AS_NODE', 'NODE_OPTIONS', 'CLAUDECODE', 'CLAUDE_CONFIG_DIR', 'AI_HUB_TOKEN_PLAN_KEY'].includes(name)) delete env[name];
+    // AI_HUB_PI_ 开头的变量只由 Hub 写：用户环境里的同名变量（权限档、关卡记号、启动参数）一律先清掉，不能绕过 Hub 的权限档。
+    if (/^(CLAUDE_HUB_(TOKEN|PORT|SESSION)|AI_TEAM_HUB_CALLBACK|CODEX_THREAD|CODEX_SESSION|AI_HUB_PI_)/i.test(name)
+      || ['ELECTRON_RUN_AS_NODE', 'NODE_OPTIONS', 'CLAUDECODE', 'CLAUDE_CONFIG_DIR', 'AI_HUB_TOKEN_PLAN_KEY'].includes(name.toUpperCase())) delete env[name];
   }
   const providers = {};
   for (const r of routes) {
     env[r.keyEnv] = r.key;
     if (r.providerConfig) providers[r.provider] = r.providerConfig;
   }
-  Object.assign(env, { AI_HUB_PI_PROVIDERS: JSON.stringify(providers), PI_SKIP_VERSION_CHECK: '1', PI_TELEMETRY: '0' });
-  const observer = require('./acp-profiles').dshRuntimeFile('pi-cli-observer.mjs', __dirname);
-  const args = [runtime.entryPath, '-e', observer];
+  const permissionMode = piPermissionMode(opts);
+  Object.assign(env, { AI_HUB_PI_PROVIDERS: JSON.stringify(providers), PI_SKIP_VERSION_CHECK: '1', PI_TELEMETRY: '0',
+    AI_HUB_PI_PERMISSION: card ? 'card' : permissionMode });
+  const runtimeFile = name => require('./acp-profiles').dshRuntimeFile(name, __dirname);
+  // 关卡和观察扩展用 -e 加载，排在用户级、项目级扩展之前（2026-12-08 真实 pi 1.5.2 实测）：放行后冻结参数，后加载的扩展改不了已批准的调用。
+  const piArgs = [runtime.entryPath, '-e', runtimeFile('pi-cli-observer.mjs'), '-e', runtimeFile('pi-hub-gate.mjs')];
   // Hub 线路明确给 --provider；用户 pi 自己的模型（如 anthropic/claude-…）原样交给 --model，由 pi 解析。
-  if (provider && route) args.push('--provider', provider, '--model', id);
-  else if (model) args.push('--model', model);
-  if (opts.effort && /^(off|minimal|low|medium|high|xhigh)$/.test(opts.effort)) args.push('--thinking', opts.effort);
+  if (provider && route) piArgs.push('--provider', provider, '--model', id);
+  else if (model) piArgs.push('--model', model);
+  if (opts.effort && /^(off|minimal|low|medium|high|xhigh)$/.test(opts.effort)) piArgs.push('--thinking', opts.effort);
+  return { runtime, node, route, model, env, piArgs, permissionMode, secrets: routes.map(r => r.key).filter(Boolean) };
+}
+
+// 终端：真实 pi TUI + 观察扩展 + 权限关卡（按会话的档；换档按新档冷重启）。
+function buildPiCliOptions(kind, opts, config = {}, dataDir, baseEnv = process.env) {
+  const { runtime, node, route, model, env, piArgs, permissionMode } = preparePiLaunch(kind, opts, config, dataDir, baseEnv);
+  const args = [...piArgs];
   // 会话文件是 pi 自己报的路径；pi 在第一条消息后才写这个文件。报过路径但文件不在＝一句没聊过（或被删），
-  // 这时再拿会话 id 去续，pi 找不到会直接退出（r39 返工 E2E 实测：退出码 1），所以开一个新的。没报过路径的老记录仍按 id 续。
-  const resume = opts.piSessionFile ? (fs.existsSync(opts.piSessionFile) ? opts.piSessionFile : null) : opts.acpSid || null;
-  if (resume) args.push('--session', resume);
-  return { id: opts.id, kind: 'pi', cwd: opts.cwd, model, effort: opts.effort || null, resumeId: resume ? opts.acpSid || null : null,
+  // 这时再拿 --session 去续，pi 找不到会直接退出（r39 返工 E2E 实测：退出码 1）。
+  // 只知道会话 id（卡片里建的会话、或还没聊过）：用 --session-id——有就打开、没有就按这个 id 新建，终端和卡片始终是同一个 id。
+  const file = opts.piSessionFile && fs.existsSync(opts.piSessionFile) ? opts.piSessionFile : null;
+  const sid = sessionIdOf(opts.acpSid);
+  if (file) args.push('--session', file);
+  else if (sid) args.push('--session-id', sid);
+  return { id: opts.id, kind: 'pi', cwd: opts.cwd, model, effort: opts.effort || null, resumeId: file || sid ? opts.acpSid || null : null,
     route: route ? route.id : 'native', runtime: { version: runtime.version, source: runtime.source, entryPath: runtime.entryPath },
-    profileId: 'pi:' + (route ? route.id : 'native'), launch: { command: node, args, env } };
+    permissionMode, profileId: 'pi:' + (route ? route.id : 'native'), launch: { command: node, args, env } };
+}
+
+// 关卡在卡片里一律交给 Hub，由 AcpSession 按会话的档代答（四档都能当场切）；只讨论不改时改文件、运行命令由 Hub 兜底拒绝。
+function buildPiAcpOptions(kind, opts, config = {}, dataDir, baseEnv = process.env) {
+  const { runtime, node, route, model, env, piArgs, permissionMode, secrets } = preparePiLaunch(kind, opts, config, dataDir, baseEnv, { card: true });
+  const families = require('./acp-cli-families');
+  const plan = families.permissionPlan(permissionMode);
+  const sid = sessionIdOf(opts.acpSid);
+  // 关卡的记号：桥只把带这个记号的对话框当权限请求（别的扩展弹的对话框不会被当成 Hub 的确认）。
+  const gateToken = require('node:crypto').randomBytes(16).toString('hex');
+  const bridge = require('./acp-profiles').dshRuntimeFile('pi-acp-bridge.mjs', __dirname);
+  return { id: opts.id, kind: 'pi', cwd: opts.cwd, hubModel: model,
+    profileId: 'pi:' + (route ? route.id : 'native'), route: route ? route.id : 'native',
+    modelOptions: piModelOptions(config, baseEnv, { dataDir, sessionId: opts.id }).filter(o => o.id),
+    relaxedModelNames: true, importReplayTurns: true,   // 终端里聊过的轮次，回卡片时按 pi 回放补进卡片
+    permissionMode, permissionPolicy: plan.policy, defaultMode: plan.agentMode, applyModeOnResume: true,
+    permissionModes: families.PERMISSION_PLAN, acceptEditsNeedsPaths: true, planRejectKinds: ['edit', 'execute'],
+    resumeId: sid || undefined, restoredRuntime: opts.nativeRuntime,
+    storeDir: path.join(dataDir || require('./data-dir').getHubDataDir(), 'acp-history'),
+    runtime: { version: runtime.version, source: runtime.source, entryPath: runtime.entryPath },
+    // 握手与接回的单次请求上限 120 秒（和 opencode、Kimi 一致）；回合本身不限时。
+    launch: { command: node, args: [bridge], cwd: opts.cwd, secrets, timeoutMs: 120000,
+      env: { ...env, AI_HUB_PI_GATE_TOKEN: gateToken, AI_HUB_PI_RPC: JSON.stringify({ command: node, args: piArgs }) } } };
 }
 
 module.exports = { PI_PACKAGE, PI_ENTRY, PI_VERSION, PI_MIN_NODE, LEGACY_PACKAGE, PI_INSTALL_HINT, ROUTE_LABELS, routeLabel,
-  resolvePiRuntime, diagnosePi, nodeFor, savedRouteProblem, savedRouteSource, piRouteCheck, availableRoutes, piModelOptions, defaultPiModel, splitModel, buildPiCliOptions, userRoots };
+  resolvePiRuntime, diagnosePi, nodeFor, savedRouteProblem, savedRouteSource, piRouteCheck, availableRoutes, piModelOptions, defaultPiModel, splitModel,
+  piPermissionMode, preparePiLaunch, buildPiCliOptions, buildPiAcpOptions, userRoots };

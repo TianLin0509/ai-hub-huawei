@@ -547,7 +547,7 @@
   "会打断正在进行的这一轮": "Interrupts the turn in progress",
   "实验：结构化主通道": "Experimental: structured main channel",
   "保存后对之后新建的会话生效": "Applies to sessions created after saving",
-  "Claude Code、DSH、Codex、opencode、Kimi Code 默认开（卡片里逐字流式，点「后台」可开真实终端）；只影响之后新建的会话；出问题自动回终端；CodeAgent 在真实终端里发的话按终端自身的权限档（完全放开）；DSH 结构化会话降版到旧版 HUB-H 后可能无法续接。": "Claude Code, DSH, Codex, opencode and Kimi Code are on by default (word-by-word streaming in cards; press Background to open a real terminal); only affects sessions created afterwards; falls back to the terminal on problems; messages sent from CodeAgent's real terminal follow the terminal's own permission level (fully open); DSH structured sessions may not resume after downgrading to an older HUB-H.",
+  "Claude Code、DSH、Codex、opencode、Kimi Code、pi 默认开（卡片里逐字流式，点「后台」可开真实终端）；只影响之后新建的会话；出问题自动回终端；CodeAgent 在真实终端里发的话按终端自身的权限档（完全放开）；DSH 结构化会话降版到旧版 HUB-H 后可能无法续接。": "Claude Code, DSH, Codex, opencode, Kimi Code and pi are on by default (word-by-word streaming in cards; press Background to open a real terminal); only affects sessions created afterwards; falls back to the terminal on problems; messages sent from CodeAgent's real terminal follow the terminal's own permission level (fully open); DSH structured sessions may not resume after downgrading to an older HUB-H.",
   "显示执行失败提示": "Show run-failure notice",
   "默认开：上一轮没跑完（如 CLI 已退出）时，输入框上方显示一行细提示，带「重连」和「详情」。关掉后不再显示，失败仍记在侧栏状态和诊断日志里。切换立即生效。": "On by default: when the last turn did not finish (e.g. the CLI exited), a one-line notice with \"Reconnect\" and \"Details\" appears above the input box. When off, it is not shown; failures are still recorded in the sidebar status and the diagnostics log. Takes effect immediately.",
   "专用": "Dedicated",
@@ -652,5 +652,10 @@
   "安装 Kimi Code 没有成功：{0}": "Kimi Code installation failed: {0}",
   "安装 Kimi Code 没有成功：未知原因": "Kimi Code installation failed: unknown reason",
   "这个 Kimi Code 会话用的是「{0}」线路的 {1}，但 Hub 里没有{2}。补上后再打开这个会话即可；Hub 没有改用别的线路或模型。": "This Kimi Code session uses {1} on the \"{0}\" route, but Hub has no {2}. Add it and reopen this session; Hub did not switch to another route or model.",
-  "Kimi Code 配置里有放行规则（{0}），卡片的权限档管不住它，这次没有切换，仍保持「完全放开」。请删掉 {1} 里的 {2} 后再切。": "Your Kimi Code config has allow rules ({0}) that the card's permission level cannot override, so the level was not switched and stays at \"Full access\". Remove {2} from {1}, then switch again."
+  "Kimi Code 配置里有放行规则（{0}），卡片的权限档管不住它，这次没有切换，仍保持「完全放开」。请删掉 {1} 里的 {2} 后再切。": "Your Kimi Code config has allow rules ({0}) that the card's permission level cannot override, so the level was not switched and stays at \"Full access\". Remove {2} from {1}, then switch again.",
+  "工作目录里的文件直接读写；运行命令、动工作目录以外的文件前先问你（由 Hub 的权限关卡把关，pi 本身不问）。": "Reads and writes files in the working folder directly; asks before running commands or touching files outside the working folder (enforced by the Hub permission gate; pi itself never asks).",
+  "工作目录里看代码不问；改文件、运行命令、动工作目录以外的文件前先问你（由 Hub 的权限关卡把关）。": "Reads code in the working folder without asking; asks before editing files, running commands or touching files outside the working folder (enforced by the Hub permission gate).",
+  "只读代码、出方案：改文件、运行命令一律被 Hub 拦下（pi 没有计划模式，由 Hub 的权限关卡兜底）。": "Read code and plan only: edits and commands are blocked by Hub (pi has no plan mode; the Hub permission gate enforces it).",
+  "自动判断是 CodeAgent 的公司安全分类器，pi 没有。": "Auto mode is CodeAgent's company safety classifier; pi does not have it.",
+  "Hub 的「问一下」与分支按钮暂不支持 pi，终端里 /fork 可用。pi 本身不问权限，由 Hub 的权限关卡按所选档把关（卡片和终端都管）。": "Hub's \"Ask\" and branch buttons are not supported for pi yet; use /fork in the terminal. pi never asks for permission itself; the Hub permission gate enforces the selected level (in both card and terminal)."
 }

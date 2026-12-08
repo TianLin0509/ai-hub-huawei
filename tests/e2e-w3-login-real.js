@@ -184,7 +184,7 @@ const CASE_FN = {
     c.ev.final = await h.waitStatus(s => ['ok', 'need-login', 'error'].includes(s.state), 90000, '重启后确认');
     c.ev.checkMs = Date.now() - t;
     if (fake) { const h1 = fake.hits(); c.ev.loginPageHits = h1.login - hits0.login; fake.setMode('xgate'); }
-    c.ev.ourVisible = (await h.census()).ourEdgeVisibleWindows;
+    const cs = await h.census(); c.ev.ourVisible = cs.ourEdgeVisibleWindows; c.ev.ourWindows = cs.ourEdgeWindows; // 窗口类名与尺寸，分清真弹窗与输入法/幽灵小窗
     return isOk(c.ev.final) && c.ev.ourVisible === 0 && (!fake || c.ev.loginPageHits === 0);
   },
   // C3 后台静默确认关掉后不再自动检查；打开面板时检查一次

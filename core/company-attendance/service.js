@@ -20,6 +20,7 @@ const CARD_API = /queryCardRecord/;
 const HOLIDAY_API = /queryHolidayCalendarDetails/;
 const { transientEdgeError } = require('../company-xgate');
 const extras = require('./extras');
+const reminders = require('./reminders');
 // Edge 错误页文字里的 DNS_PROBE_*（如 DNS_PROBE_FINISHED_NXDOMAIN）也是解析不到（复审 P1）。
 const DNS_FAIL = /ERR_NAME_NOT_RESOLVED|ERR_NAME_RESOLUTION_FAILED|DNS_PROBE_[A-Z_]+/;
 // 连接层失败（浏览器原始报错，如 ERR_CONNECTION_CLOSED (-100) loading '…'）：翻成人话并给下一步，原始代码留在括号里方便排查（11-21 深查 #11）。
@@ -196,7 +197,7 @@ class CompanyAttendance {
     const fromEmail = companyDomain.companyDomainOf((() => { try { return this.deps.accountEmail?.() || ''; } catch { return ''; } })());
     const known = own || fromEmail ? null : companyDomain.knownDomain(this.deps.dataDir);
     return { domain: own || fromEmail || known.domain, domainFrom: own ? 'settings' : fromEmail ? 'assistant-email' : known.from, autoDaily: s.autoDaily !== false, workTime: calc.normalizeWorkTime(s.workTime).workTime, flex: calc.normalizeFlex(s.flex).flex,
-      shiftMode: shiftModeOf(s),
+      shiftMode: shiftModeOf(s), reminders: reminders.normalizeReminders(s.reminders),
       page: normalizePage(s.page), lastPage: PAGES[s.lastPage] ? s.lastPage : '' };
   }
   // 设置里没有时自动找（内置默认、WeLink 账号），找到就记下，用户不用手填。
@@ -207,7 +208,10 @@ class CompanyAttendance {
     if (r.domain) this.changed();
     return r.domain;
   }
-  setSettings(patch = {}) {
+  setSettings(input = {}) {
+    // 入参归一（终审必改 5）：null、非对象当空补丁；值为 undefined 的键当没给，不覆盖已存的值。
+    const clean = o => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined));
+    const patch = input && typeof input === 'object' ? clean(input) : {};
     const s = this.read('settings', {});
     // 填公司邮箱或域名都行。
     if (patch.domain !== undefined) s.domain = String(patch.domain).includes('@') ? domainFromEmail(patch.domain) : normalizeDomain(patch.domain);
@@ -217,17 +221,27 @@ class CompanyAttendance {
     if (patch.workTime !== undefined) {
       if (patch.workTime === null) delete s.workTime;
       else {
-        const n = calc.normalizeWorkTime(patch.workTime);
+        // 只给了部分时间：先和已存的（没有就默认）合并再校验，没给的字段不被重置成默认值。
+        const n = calc.normalizeWorkTime({ ...calc.DEFAULT_WORK_TIME, ...(s.workTime || {}), ...(typeof patch.workTime === 'object' ? clean(patch.workTime) : {}) });
         if (!n.ok) throw new Error('核心工作时间不对：' + n.error);
         s.workTime = n.workTime;
       }
     }
+    // 日常提醒开关（满工时、缺卡、周末上班、节假日、晚走关怀），只认这 5 个布尔值，没给的保持原样。
+    if (patch.reminders && typeof patch.reminders === 'object') s.reminders = reminders.normalizeReminders({ ...reminders.normalizeReminders(s.reminders), ...clean(patch.reminders) });
     if (patch.flex !== undefined) {
       if (patch.flex === null) delete s.flex;
-      else {
-        const n = calc.normalizeFlex({ ...calc.normalizeFlex(s.flex).flex, ...patch.flex });
-        if (!n.ok) throw new Error('弹性工作制设置不对：' + n.error);
-        s.flex = n.flex;
+      else if (typeof patch.flex === 'object') {
+        const f = clean(patch.flex);
+        const merged = { ...calc.normalizeFlex(s.flex).flex, ...f };
+        if (merged.on === false) {
+          // 没开弹性制：只记「关」，已存的其他弹性制参数原样保留，不校验这次表单里的其他项。
+          s.flex = { ...(s.flex || calc.DEFAULT_FLEX), on: false };
+        } else {
+          const n = calc.normalizeFlex(merged);
+          if (!n.ok) throw new Error('弹性工作制设置不对：' + n.error);
+          s.flex = n.flex;
+        }
       }
     }
     this.write('settings', s);
@@ -259,7 +273,41 @@ class CompanyAttendance {
     if (!allowNight && now.getHours() < 6) return false;
     return !st.lastAttemptAt || now.getTime() - Date.parse(st.lastAttemptAt) >= RETRY_MS;
   }
-  async tick() { if (this.shouldRun()) await this.sync({ reason: 'daily' }); this.redLine(); }
+  // 补读上班卡（2026-12-08，满工时提醒要用）：今天已经读成功、但那次读得早，还没有今天的上班卡时，
+  // 工作日 10:00 后再读一次；不论成败，每天最多补这一次。
+  arrivalRetryDue() {
+    const st = this.read('state', {});
+    const today = this.todayKey();
+    if (!this.settings().autoDaily || st.lastSuccessDay !== today || st.arrivalRetryDay === today) return false;
+    if (this.now().getHours() < 10) return false;
+    const holidays = {};
+    for (const k of Object.keys(this.read('holidays', {}) || {})) holidays[k] = true;
+    if (!calc.isWorkKind(calc.dayKind(today, { holidays }))) return false;
+    return !this.read('records', []).some((r) => r && r.date === today);
+  }
+  async tick() {
+    if (this.shouldRun()) await this.sync({ reason: 'daily' });
+    // 已有读取在跑（手动刷新、打开页面触发的）时不补读、也不先记标记：等它跑完，下一次 tick 再看拿没拿到上班卡（终审必改 3）。
+    else if (!this.syncing && this.arrivalRetryDue()) {
+      this.write('state', { ...this.read('state', {}), arrivalRetryDay: this.todayKey() });
+      await this.sync({ reason: 'arrival' });
+    }
+    this.redLine(); this.dailyReminders();
+  }
+
+  // 日常提醒（reminders.js）：满工时、缺卡、周末上班、节假日倒计时、晚走关怀；每天最多 2 条，红线提醒另算。只用本机记录。
+  dailyReminders() {
+    const publish = this.deps.publish;
+    if (typeof publish !== 'function') return [];
+    try {
+      const status = this.status();
+      const st = this.read('state', {});
+      const r = reminders.dueNotices(st.remindersTold || null, this.now(), { records: status.records, rules: status.rules, holidays: status.holidays, forms: status.forms, reminders: status.settings.reminders });
+      if (r.notices.length || JSON.stringify(r.state) !== JSON.stringify(st.remindersTold || null)) this.write('state', { ...this.read('state', {}), remindersTold: r.state });
+      for (const n of r.notices) publish(n);
+      return r.notices;
+    } catch { return []; }
+  }
 
   // 加班红线提醒（2026-11-09，交给桌宠说）：按本月节奏会超 80 小时时，每天说两次——
   // 取到当天数据后说一次「今天约几点前走」，快到那个时刻（前 20 分钟内）再提醒一次。数据只用本机记录，不额外访问考勤系统。
@@ -369,10 +417,13 @@ class CompanyAttendance {
   sync({ reason = 'manual' } = {}) {
     if (this.syncing) return this.syncing;
     this.syncing = (async () => {
+      // state.json 里还有别人写的字段（提醒防重复、红线、补读标记）：同步要 8–55 秒，期间 tick 可能写过它们。
+      // 所以开头读到的 st 只用来判断，结尾重读一次、只合并同步自己负责的字段（终审必改 3）。
       const st = this.read('state', {});
       const at = this.now().toISOString();
+      const own = { lastAttemptAt: at }, drop = [];
       st.lastAttemptAt = at;
-      this.write('state', st);
+      this.write('state', { ...this.read('state', {}), lastAttemptAt: at });
       this.changed();
       const domain = await this.ensureDomain().catch(() => '');
       let entry;
@@ -407,9 +458,9 @@ class CompanyAttendance {
           entry = { at, reason, ok: true, via: r.via, page, got: r.records.length, added: merged.added, updated: merged.updated };
           const saved = this.read('settings', {});
           if (saved.lastPage !== page) this.write('settings', { ...saved, lastPage: page });
-          st.lastSuccessAt = at;
-          st.lastSuccessDay = this.todayKey();
-          if (r.via === 'hub') st.hubOkAt = at;
+          own.lastSuccessAt = at;
+          own.lastSuccessDay = this.todayKey();
+          if (r.via === 'hub') own.hubOkAt = at;
         } else entry = { at, reason, ok: false, needsLogin: !!r.needsLogin, triedPages: !!r.triedPages, ...(r.edgeUnavailable ? { edgeUnavailable: true } : {}), ...(r.edgeTransient ? { edgeTransient: true } : {}), ...(r.dnsFail ? { dnsFail: true } : {}), ...(r.netFail ? { netFail: true } : {}), error: scrubError(r.error) || '失败' };
         // 员工助手（在线才试）顺带读考勤首页上的「待处理考勤异常」和月结截止提示；打卡明细它取不到（接口请求加密，见 weclawSummary）。
         // 不等它：同步照原样先结束、先存状态，摘要读到后单独补写。
@@ -422,13 +473,14 @@ class CompanyAttendance {
         // 打卡记录卡在登录上：装了员工助手的人提示可以打开它（没装的不提）。
         if (!entry.ok && entry.needsLogin && this.weclawInstalled()) entry.weclawHint = 'open';
         // Hub 窗口里那份旧登录这次也停在登录页：已经失效，之后 Edge 停在登录页时不再陪着白等它。
-        if (!entry.ok && hubAtLogin) { delete st.hubOkAt; delete st.hubLoginAt; st.hubExpiredAt = at; }
+        if (!entry.ok && hubAtLogin) { drop.push('hubOkAt', 'hubLoginAt'); own.hubExpiredAt = at; }
         // 停在登录页：体检本机 xGate，提醒是没运行还是没打开 w3 免密登录（core/company-xgate.js）。
         if (!entry.ok && entry.needsLogin) { try { entry.loginHint = await (this.deps.diagnoseLogin || require('../company-xgate').diagnoseLogin)(); } catch { /* 体检失败不影响 */ } }
       }
-      st.log = [entry, ...(st.log || [])].slice(0, LOG_KEEP);
-      st.lastResult = entry;
-      this.write('state', st);
+      const cur = this.read('state', {});
+      for (const k of drop) delete cur[k];
+      Object.assign(cur, own, { log: [entry, ...(cur.log || [])].slice(0, LOG_KEEP), lastResult: entry });
+      this.write('state', cur);
       return entry;
     })().finally(() => { this.syncing = null; this.changed(); });
     return this.syncing;

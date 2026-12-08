@@ -103,3 +103,32 @@ test('单点登录后续主页面跳转失败也应结束等待；子资源和�
   assert.equal(result?.ok, false);
   assert.match(result.error, /ERR_NAME_NOT_RESOLVED/);
 });
+
+// 2026-12-08 就地登录 + 登上后自动继续：w3 登录中心在用且没登录时，Edge 取数会被直接挡回，按钮改为弹 w3 登录小窗，登上后自动重读。
+test('w3 登录中心没登录：点登录走 w3 登录小窗，登上后自动重读这个站；登不上给出原因', async t => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'forum-login-test-'));
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  let need = true, asked = [], loginOk = true;
+  const forum = new CompanyForum({ dataDir, browser: null, edgeBrowser: { capture: async a => page(a, need) }, accountEmail: () => 'user@corp.example', noTimer: true, noCollect: true,
+    diagnoseLogin: async () => '',
+    w3NeedLogin: () => need,
+    w3LoginThen: async (feature, fn) => {
+      asked.push(feature);
+      assert.equal(forum.status().sites.find(s => s.id === 'jx').loginWindow, true, '等待时按钮显示「登录窗口已打开」');
+      if (!loginOk) return { ok: false, needsLogin: true, error: 'w3 这次没有登录上' };
+      need = false;
+      return { ok: true, value: await fn() };
+    } });
+  await forum.login('jx');
+  await settle(forum, 'jx');
+  let site = forum.status().sites.find(s => s.id === 'jx');
+  assert.deepEqual(asked, ['forum']);
+  assert.equal(site.login, 'ok');
+  assert.equal(site.loginWindow, false);
+  need = true; loginOk = false;
+  await forum.login('jx');
+  await settle(forum, 'jx');
+  site = forum.status().sites.find(s => s.id === 'jx');
+  assert.equal(site.login, 'closed');
+  assert.equal(site.loginError, 'w3 这次没有登录上');
+});

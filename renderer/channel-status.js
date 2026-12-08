@@ -10,7 +10,7 @@ const isStructuredSession = session => !!session && session.channelPrimary === '
 function channelFamilyOf(session) {
   const kind = String(session?.kind || '').replace(/-resume$/, '');
   // ACP 卡片一族（core/acp-cli-families.js）族名就是 kind。
-  return { claude: 'claude', codeagent: 'codeagent', 'deepseek-acp': 'dsh', opencode: 'opencode', kimi: 'kimi' }[kind] || null;
+  return { claude: 'claude', codeagent: 'codeagent', 'deepseek-acp': 'dsh', opencode: 'opencode', kimi: 'kimi', pi: 'pi' }[kind] || null;
 }
 const PENDING_HINT = '终端这一轮在跑：这里发的话排到这一轮结束后发送';
 const FALLBACK_PREFIX = /^已转到终端继续\s*·\s*(?:原因[：:]\s*)?/;
@@ -202,7 +202,7 @@ function toolRunning(session, state) {
 // 真机实测的打开真实终端用时：Claude 冷接约 8 秒、交回约 1 秒；CodeAgent 挂接 TUI 约 10 秒（设计 v2.1 R1，首次约 20 秒）；
 // DSH 冷接约 6 秒（R2，宿主冷启时更久）。
 // opencode（ACP 卡片一族）两头都是冷启（停旧进程再起新进程）：本机真机实测打开终端约 12 秒、收回卡片约 9 秒。
-const HANDOFF_ETA_SEC = Object.freeze({ claude: { pty: 8, structured: 1 }, codeagent: { pty: 10, structured: 1 }, dsh: { pty: 6, structured: 1 }, opencode: { pty: 12, structured: 9 }, kimi: { pty: 8, structured: 5 } });
+const HANDOFF_ETA_SEC = Object.freeze({ claude: { pty: 8, structured: 1 }, codeagent: { pty: 10, structured: 1 }, dsh: { pty: 6, structured: 1 }, opencode: { pty: 12, structured: 9 }, kimi: { pty: 8, structured: 5 }, pi: { pty: 6, structured: 5 } });
 function measuredHandoffEta(session, state) {
   const family = channelFamilyOf(session);
   // 交接中事件里的 channel 是来源：从结构化出发就是去终端。
@@ -584,6 +584,7 @@ const OPEN_DESC = Object.freeze({
   dsh: '约 6 秒；回合进行中会等本轮结束',
   opencode: '约 12 秒；回合进行中会等本轮结束',
   kimi: '约 8 秒；回合进行中会先停下这一轮再打开',
+  pi: '约 6 秒；回合进行中会先停下这一轮再打开',
 });
 function realTerminalMenuItems(ch) {
   if (!ch || !ch.channel) return [];

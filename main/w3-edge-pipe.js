@@ -49,7 +49,7 @@ function pipeConnection(proc, { sendMs = 15000, onEvent = null } = {}) {
   return { send, on: fn => listeners.add(fn), off: fn => listeners.delete(fn), get closed() { return closed; }, close() { /* 管道随进程结束 */ } };
 }
 
-async function launchPipeEdge({ userDataDir, visible = false, windowSize = '520,760', purpose = 'w3 登录', owner = '', env = process.env, logger = console,
+async function launchPipeEdge({ userDataDir, visible = false, appWindow = true, windowSize = '520,760', purpose = 'w3 登录', owner = '', env = process.env, logger = console,
   startWaitMs = 45000, maxLifeMs = 15 * 60000, gracefulMs = 8000, extraArgs = [], signal = null, slotWaitMs,
   lifecycle = null, spawnFn = spawn, edgePath = '', holds = null, findByDir = null, killTree = null, isAlive = null } = {}) {
   const eh = require('./edge-headless');
@@ -75,10 +75,17 @@ async function launchPipeEdge({ userDataDir, visible = false, windowSize = '520,
   try {
     checkAbort();
     fs.mkdirSync(userDataDir, { recursive: true });
-    const mode = visible ? [`--window-size=${windowSize}`, '--app=about:blank'] : ['--headless=new', 'about:blank'];
+    // Edge 带兼容性设置（如「以管理员身份运行」）：管道必断或起不来，先说清原因（登录面板给「一键取消」），不去硬起（core/browser-elevation.js）。
+    { const c = require('../core/browser-elevation').compatOf(edge, { fresh: true }); if (c.where) throw Object.assign(new Error(`Edge 带兼容性设置（${c.layers.join(' ')}）`), { code: 'W3_EDGE_COMPAT', compatWhere: c.where }); }
+    const mode = visible ? [`--window-size=${windowSize}`, appWindow ? '--app=about:blank' : 'about:blank'] : ['--headless=new', 'about:blank'];
     const args = ['--remote-debugging-pipe', `--user-data-dir=${userDataDir}`, '--no-first-run', '--no-default-browser-check',
       '--disable-extensions', '--disable-background-mode', ...extraArgs, ...mode];
-    proc = spawnFn(edge, args, { windowsHide: !visible, stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
+    try {
+      proc = spawnFn(edge, args, { windowsHide: !visible, stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
+    } catch (se) { // 同步报错（如 EFTYPE）与异步报错同一套日志码
+      const code = require('../core/browser-elevation').isElevationError(se) ? 'W3_EDGE_COMPAT' : `W3_EDGE_SPAWN_${String(se.code || se.errno || 'ERR').replace(/[^\w-]/g, '')}`;
+      throw Object.assign(new Error(`Edge 启动失败（${se.code || se.message}）`), { code });
+    }
     proc.on('error', e => { proc.spawnError = e; });
     if (proc.pid) regId = life.register({ pid: proc.pid, kind: 'edge', purpose, owner, userDataDir: '', maxLifeMs });
     // 启动进程自己退出就立刻注销它那一条：之后这个进程号被复用也不会按它去结束（与 edge-headless 同做法，复审 agy V2-P0-1）。
@@ -97,7 +104,12 @@ async function launchPipeEdge({ userDataDir, visible = false, windowSize = '520,
     }
     checkAbort();
     if (!ver?.result) {
-      if (proc.spawnError) throw new Error(`Edge 启动失败（${proc.spawnError.code || proc.spawnError.message}）`);
+      if (proc.spawnError) {
+        // 错误码进 w3-login.log（login failed / check failed 后那一段），一键反馈能分清是哪种起不来。
+        const se = proc.spawnError;
+        const code = require('../core/browser-elevation').isElevationError(se) ? 'W3_EDGE_COMPAT' : `W3_EDGE_SPAWN_${String(se.code || se.errno || 'ERR').replace(/[^\w-]/g, '')}`;
+        throw Object.assign(new Error(`Edge 启动失败（${se.code || se.message}）`), { code });
+      }
       throw Object.assign(new Error(conn.closed ? 'Edge 管道调试通道在启动时断开' : 'Edge 没有启动'), { code: conn.closed ? 'W3_PIPE_UNSUPPORTED' : 'W3_EDGE_START_TIMEOUT' });
     }
     const info = await conn.send('SystemInfo.getProcessInfo', {}, 5000);

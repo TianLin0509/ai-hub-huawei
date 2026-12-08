@@ -7,9 +7,12 @@
   if (distribution.target !== 'company') return;
   const { ipcRenderer } = require('electron');
   const KINDS = ['claude', 'codex', 'deepseek-acp'];
+  const claimUi = require('./api-gateway-claim');
   const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   // draft：用户在表单里填了还没保存成功的地址和 key，重画（报错、验证中）时原样保留，不让他重填（E2E 实测发现）。
-  let state = { gateway: null, codeagent: null, claude: null, codex: null, dsh: null, expanded: false, editAddr: false, busy: false, error: null, justSaved: false, draft: { baseURL: null, apiKey: '' }, found: [] };
+  let state = { gateway: null, codeagent: null, claude: null, codex: null, dsh: null, expanded: false, editAddr: false, busy: false, error: null, justSaved: false, draft: { baseURL: null, apiKey: '' }, found: [], claim: { busy: false, progress: null, error: null }, claimNote: '', claimView: null };
+  // 正在保存 key 或正在领取免费 key 时，所有会写配置的按钮一起锁住（视觉上禁用，不静默吞点击）。
+  const locked = () => state.busy || state.claim.busy;
   let box = null;
 
   function mount() {
@@ -42,14 +45,18 @@
       return bind();
     }
     if (!recommended() && !state.expanded && !state.justSaved) {
-      box.innerHTML = '<p class="api-gw-line">有部门的 API key？<button type="button" class="api-gw-link" data-gw="expand">用 API key 开始</button></p>';
+      box.innerHTML = '<p class="api-gw-line">有部门的 API key？<button type="button" class="api-gw-link" data-gw="expand">用 API key 开始</button>'
+        + (claimUi.claimAvailable() ? '　没有 key？<button type="button" class="api-gw-link" data-gw="claim">用 W3 一键领免费 key</button>' : '') + '</p>';
       return bind();
     }
     if (state.justSaved) {
       const needCli = state.claude === false ? '<p class="api-gw-note">还差一步：Claude Code 显示「未安装」，点它旁边的「安装」即可（也可以先用 Codex）。</p>' : '';
       box.innerHTML = '<div class="api-gw-card"><h3>已连通，选一个默认模型</h3>'
-        + `<p class="api-gw-ok">API 网关已连通 · 找到 ${g.models.length} 个模型${g.unlimited ? ' · 额度不限' : ''} · key 已用 Windows 账户加密保存</p>`
-        + modelsHtml() + needCli
+        + (state.claimView?.target === 'source'
+          ? `<p class="api-gw-ok">已领到免费 key · 另存为「${esc(state.claimView.label)}」· ${state.claimView.models.length} 个模型 · key 已用 Windows 账户加密保存</p>`
+          : `<p class="api-gw-ok">API 网关已连通 · 找到 ${g.models.length} 个模型${g.unlimited ? ' · 额度不限' : ''} · key 已用 Windows 账户加密保存</p>`)
+        + (state.claimNote ? `<p class="api-gw-note">${esc(state.claimNote)}</p>` : '')
+        + (state.claimView?.target === 'source' ? '' : modelsHtml()) + needCli
         + '<div class="api-gw-actions"><button type="button" class="primary" data-gw="start">开始第一个会话</button><button type="button" data-gw="done">完成</button></div>'
         + '<p class="api-gw-msg" role="status" aria-live="polite"></p></div>';
       return bind();
@@ -59,16 +66,48 @@
     box.innerHTML = `<div class="api-gw-card${recommended() ? ' rec' : ''}"><h3>用 API key 开始${recommended() ? ` <span class="api-gw-tag">${tag}</span>` : ''}</h3>`
       + '<p class="api-gw-note">适合部门发了 API key、没有 CodeAgent 账号的同事。Claude Code、Codex、DSH 会话都会走这个 key。也可以在「新建会话」的模型卡里点「用部门 API key」。</p>'
       + (g.keySet ? '' : state.found.slice(0, 3).map(f => `<div class="api-gw-hit"><span>检测到你在「${esc(f.source)}」里用过 API 网关 key <code>${esc(f.masked)}</code></span>`
-        + `<button type="button" class="primary" data-gw="adopt" data-id="${esc(f.id)}"${state.busy ? ' disabled' : ''}>用这个 key</button></div>`).join(''))
+        + `<button type="button" class="primary" data-gw="adopt" data-id="${esc(f.id)}"${locked() ? ' disabled' : ''}>用这个 key</button></div>`).join(''))
+      + (g.keySet ? '' : claimHtml())
       + `<label>网关地址 ${state.editAddr ? '' : '<span class="api-gw-tag gray">已预填</span> <button type="button" class="api-gw-link" data-gw="addr">改地址</button>'}`
       + `<input name="baseURL" value="${esc(state.draft.baseURL ?? g.baseURL)}" ${state.editAddr ? '' : 'readonly'} spellcheck="false" autocomplete="off"></label>`
       + `<label>API key <span class="api-gw-note-inline">只存在本机，用 Windows 账户加密</span>`
       + `<input name="apiKey" type="password" value="${esc(state.draft.apiKey)}" placeholder="${g.keySet ? '已保存；留空保留原 key' : '粘贴 sk- 开头的 key'}" spellcheck="false" autocomplete="off"${err?.code === 'bad_key' ? ' aria-invalid="true"' : ''}></label>`
       + (state.busy ? '<p class="api-gw-msg busy" role="status">正在验证：向网关请求模型列表…（通常 1 秒内）</p>' : '')
       + (err ? `<div class="api-gw-err" role="alert"><span>${esc(err.message)}</span><button type="button" data-gw="save">${err.code === 'unreachable' ? '重试' : '重新验证'}</button>${err.code === 'unreachable' && !state.editAddr ? '<button type="button" data-gw="addr">改地址</button>' : ''}</div>` : '')
-      + `<div class="api-gw-actions"><button type="button" class="primary" data-gw="save"${state.busy ? ' disabled' : ''}>保存并继续</button>`
+      + `<div class="api-gw-actions"><button type="button" class="primary" data-gw="save"${locked() ? ' disabled' : ''}>保存并继续</button>`
       + (g.keySet || !recommended() ? '<button type="button" data-gw="collapse">收起</button>' : '') + '<span class="api-gw-note-inline">点一下就会验证，不用去设置页</span></div></div>';
     bind();
+  }
+  // 「一键领取免费 key」：没有 key 的同事用 W3 登录态自动领网关 free 分组的 key（main/ascend-free-key.js）。
+  function claimHtml() {
+    if (!claimUi.claimAvailable()) return '';
+    const c = state.claim;
+    // 进度行和空闲态同一结构（行内 span），高度不跳、没有段落上边距。
+    if (c.busy) return `<div class="api-gw-hit"><span class="api-gw-msg busy" role="status" aria-live="polite" data-gw-claim-line>${esc(claimUi.busyLine(c.progress))}</span></div>`;
+    const err = c.error ? `<div class="api-gw-err" role="alert"><span>${esc(c.error.message)}</span><button type="button" data-gw="claim">重试</button><button type="button" data-gw="site">打开网站</button></div>` : '';
+    if (err) return err; // 失败时只留原因和「重试」「打开网站」，不再重复一个大按钮
+    return '<div class="api-gw-hit"><span>没有 key？用 W3 账号一键领取网关的免费模型（DeepSeek、GLM、Qwen），不用填任何东西</span>'
+      + `<button type="button" class="primary" data-gw="claim"${locked() ? ' disabled' : ''}>一键领取免费 key</button></div>`;
+  }
+  async function claim() {
+    if (locked()) return;
+    state.expanded = true; state.justSaved = false; state.error = null; state.claimNote = ''; state.claimView = null;
+    state.claim = { busy: true, progress: null, error: null };
+    render();
+    const useFor = state.gateway?.keySet ? [] : KINDS;
+    const result = await claimUi.runClaim({ ipcRenderer, useFor, onTick: p => {
+      state.claim.progress = p;
+      const line = box?.querySelector('[data-gw-claim-line]');
+      if (line) line.textContent = claimUi.busyLine(p);
+    } });
+    if (result?.gateway) state.gateway = result.gateway;
+    if (result?.ok) {
+      state.claim = { busy: false, progress: null, error: null };
+      state.claimNote = claimUi.successNote(result);
+      state.claimView = claimUi.savedView(result);
+      state.justSaved = true; state.expanded = false;
+    } else state.claim = { busy: false, progress: null, error: { code: result?.code || 'failed', message: result?.error || '没领到 key，请重试。' } };
+    render();
   }
   function bind() {
     box.querySelectorAll('[data-gw]').forEach(button => { button.onclick = () => void act(button.dataset.gw, button.dataset.id); });
@@ -79,8 +118,10 @@
   }
   async function act(what, id) {
     if (what === 'expand') { state.expanded = true; state.justSaved = false; return render(); }
-    if (what === 'collapse' || what === 'done') { state.expanded = false; state.justSaved = false; state.error = null; return render(); }
+    if (what === 'collapse' || what === 'done') { state.expanded = false; state.justSaved = false; state.error = null; state.claimView = null; state.claimNote = ''; return render(); }
     if (what === 'addr') { state.editAddr = true; return render(); }
+    if (what === 'claim') return claim();
+    if (what === 'site') return claimUi.openSite();
     // 「开始第一个会话」直接开 Claude Code（走刚保存的部门 key）：不落回上次的 CodeAgent（R45：装了 CodeAgent 但没模型权限的同事点了就失败）。
     if (what === 'start') {
       state.justSaved = false; state.expanded = false; render();
@@ -90,7 +131,7 @@
       else document.getElementById('btn-new')?.click();
       return;
     }
-    if (!['save', 'adopt'].includes(what) || state.busy) return;
+    if (!['save', 'adopt'].includes(what) || locked()) return;
     const baseURL = box.querySelector('input[name="baseURL"]')?.value || state.gateway.baseURL;
     const apiKey = box.querySelector('input[name="apiKey"]')?.value || '';
     if (what === 'save' && !apiKey && !state.gateway.keySet) { state.error = { code: 'no_key', message: '请先粘贴 API key。' }; return render(); }
@@ -103,7 +144,7 @@
         : await ipcRenderer.invoke('api-gateway:save', { baseURL, apiKey, useFor });
       if (result?.gateway) state.gateway = result.gateway;
       if (!result?.ok) { state.error = { code: result?.code || 'error', message: result?.error || '保存没成功，请重试。' }; return; }
-      state.justSaved = true; state.expanded = false; state.editAddr = false; state.draft = { baseURL: null, apiKey: '' };
+      state.justSaved = true; state.expanded = false; state.editAddr = false; state.draft = { baseURL: null, apiKey: '' }; state.claimView = null; state.claimNote = '';
     } catch (error) { state.error = { code: 'error', message: '保存没成功：' + error.message }; }
     finally { state.busy = false; render(); }
   }
@@ -140,7 +181,7 @@
     const wait = () => { if (mount()) { void refresh(); return; } if (++tries < 40) setTimeout(wait, 250); };
     wait();
     document.addEventListener('click', event => { if (event.target?.id === 'community-refresh') setTimeout(() => void refresh(), 300); });
-    ipcRenderer.on('company-api:changed', () => { if (!state.busy) void refresh(); });
+    ipcRenderer.on('company-api:changed', () => { if (!locked()) void refresh(); });
     window.__apiGatewayStart = () => { state.expanded = true; render(); box?.scrollIntoView({ block: 'center' }); box?.querySelector('input[name="apiKey"]')?.focus(); };
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init, { once: true }); else init();

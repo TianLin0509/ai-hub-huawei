@@ -26,6 +26,11 @@ function registerFirstRunIpc(ipcMain, { dataDir, isCompany, send, envCheck, tool
   const deps = {
     discover: async () => { require('../../core/codeagent-config').clearCommandCache(); if (toolDiscovery?.()) await toolDiscovery().list('codeagent', { force: true }); },
     codeagentFile: () => cliFile(),
+    w3Xgate: async () => {
+      const center = require('../w3-login-route').getCenter();
+      if (!center?.xgatePort) return null;
+      return { xgate: center.status().xgate, port: await center.xgatePort() };
+    },
     fingerprint: () => prep.fingerprint(cliFile()),
     readState: () => prep.readState(dataDir()),
     saveState: state => prep.writeState(dataDir(), state),

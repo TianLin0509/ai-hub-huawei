@@ -12,13 +12,13 @@ const PORTAL = 'https://portal.example/';
 const delay = ms => new Promise(r => setTimeout(r, ms));
 
 // 页面剧本：按调用次数返回采样；超出后停在最后一个。账号接口按剧本项的 account 字段回答。
-function harness({ script = [], xgate = 'running', launchFail = 0, failCode = '', env = {}, testHooks = false, cookies = [], navError = '', noInitialTarget = false, attachRace = false, beforeSend, beforeClose, centerOpts = {} } = {}) {
+function harness({ script = [], xgate = 'running', launchFail = 0, failCode = '', failExtra = {}, env = {}, testHooks = false, cookies = [], navError = '', noInitialTarget = false, attachRace = false, beforeSend, beforeClose, centerOpts = {} } = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'w3center-'));
   const rec = { launches: [], sent: [], sendTo: [], navigations: [], browsers: [], contexts: [], disposed: [], setCookies: [] };
   let failLeft = launchFail, step = 0, last = null, ctxN = 0, tgtN = 1;
   const launchBrowser = async opts => {
     rec.launches.push(opts);
-    if (failLeft > 0) { failLeft -= 1; throw Object.assign(new Error('Edge 启动失败（EFAKE）'), failCode ? { code: failCode } : {}); }
+    if (failLeft > 0) { failLeft -= 1; throw Object.assign(new Error('Edge 启动失败（EFAKE）'), failCode ? { code: failCode } : {}, failExtra); }
     const listeners = new Set();
     const emit = m => { for (const f of listeners) f(m); };
     const conn = {
@@ -60,9 +60,16 @@ function harness({ script = [], xgate = 'running', launchFail = 0, failCode = ''
           }
           // 免密请求被浏览器拦下（没到 xGate）/ 发出后迟迟不回 / 迟到的应答（2026-12-08）。
           const xg = { url: 'http://127.0.0.1:18080/ticket', documentURL: 'https://login.example/sso' };
-          if (s.xgateBlocked) {
-            emit({ method: 'Network.requestWillBeSent', sessionId: sid, params: { requestId: 'blk', type: 'Fetch', request: { url: xg.url, method: 'GET' }, documentURL: xg.documentURL } });
-            emit({ method: 'Network.loadingFailed', sessionId: sid, params: { requestId: 'blk', errorText: 'net::ERR_FAILED', corsErrorStatus: { corsError: s.xgateBlocked } } });
+          if (s.xgateBlocked || s.xgateBlockedReason) {
+            const rid = s.xgateRid || 'blk';
+            emit({ method: 'Network.requestWillBeSent', sessionId: sid, params: { requestId: rid, type: 'Fetch', request: { url: xg.url, method: 'GET' }, documentURL: xg.documentURL } });
+            if (s.xgateRespondFirst) emit({ method: 'Network.responseReceived', sessionId: sid, params: { requestId: rid, response: { url: xg.url, status: 200 } } });
+            emit({ method: 'Network.loadingFailed', sessionId: sid, params: { requestId: rid, errorText: 'net::ERR_FAILED',
+              ...(s.xgateBlocked ? { corsErrorStatus: { corsError: s.xgateBlocked } } : { blockedReason: s.xgateBlockedReason }) } });
+          }
+          if (s.xgateHalf) { // 发出并收到应答、但没结束（随后同一编号又发出新请求）
+            emit({ method: 'Network.requestWillBeSent', sessionId: sid, params: { requestId: s.xgateHalf, type: 'Fetch', request: { url: xg.url, method: 'GET' }, documentURL: xg.documentURL } });
+            emit({ method: 'Network.responseReceived', sessionId: sid, params: { requestId: s.xgateHalf, response: { url: xg.url, status: 200 } } });
           }
           if (s.xgatePending) emit({ method: 'Network.requestWillBeSent', sessionId: sid, params: { requestId: 'slow', type: 'XHR', request: { url: xg.url, method: 'GET' }, documentURL: xg.documentURL } });
           if (s.xgateLate) {
@@ -309,6 +316,30 @@ test('免密请求被浏览器拦下：判未登录但免密「未确认」而�
   await h.center.stop(); h.cleanup();
 });
 
+test('免密请求只是缺跨域头（已到过 xGate）：照旧判「没打开免密」，真没开的人能看到 4 步指引', async () => {
+  for (const code of ['MissingAllowOriginHeader', 'PreflightMissingAllowOriginHeader']) {
+    const h = harness({ script: [{ ...LOGIN_PAGE, xgateBlocked: code }, LOGIN_PAGE], xgate: 'running' });
+    const s = await h.center.check({ reason: 'user' });
+    assert.deepStrictEqual([s.state, s.xgate], ['need-login', 'off'], code);
+    await h.center.stop(); h.cleanup();
+  }
+  const k = harness({ script: [{ ...LOGIN_PAGE, xgateBlocked: 'PrivateNetworkAccessPermissionDenied' }, LOGIN_PAGE], xgate: 'running' });
+  assert.strictEqual((await k.center.check({ reason: 'user' })).xgate, 'unknown', '私有网络访问拦截仍判未确认');
+  await k.center.stop(); k.cleanup();
+});
+
+test('浏览器拦截原因码：新旧两套名字、blockedReason 都判未确认；已收到应答的不算拦截；同一 requestId 复用不串状态', async () => {
+  const verdict = async script => { const h = harness({ script, xgate: 'running' }); const s = await h.center.check({ reason: 'user' }); await h.center.stop(); h.cleanup(); return s.xgate; };
+  for (const code of ['InsecureLocalNetwork', 'InvalidLocalNetworkAccess', 'LocalNetworkAccessPermissionDenied', 'InsecurePrivateNetwork']) {
+    assert.strictEqual(await verdict([{ ...LOGIN_PAGE, xgateBlocked: code }, LOGIN_PAGE]), 'unknown', code);
+  }
+  for (const reason of ['mixed-content', 'csp']) assert.strictEqual(await verdict([{ ...LOGIN_PAGE, xgateBlockedReason: reason }, LOGIN_PAGE]), 'unknown', reason);
+  assert.strictEqual(await verdict([{ ...LOGIN_PAGE, xgateBlockedReason: 'inspector' }, LOGIN_PAGE]), 'off', '与拦截无关的 blockedReason 不算');
+  assert.strictEqual(await verdict([{ ...LOGIN_PAGE, xgateBlocked: 'PrivateNetworkAccessPermissionDenied', xgateRespondFirst: true }, LOGIN_PAGE]), 'off', '收到过应答说明到过 xGate');
+  // 同一 requestId：第一段收到应答还没结束，第二段复用同一编号被拦——不能沿用上一段的「已应答」
+  assert.strictEqual(await verdict([{ ...LOGIN_PAGE, xgateHalf: 'r1' }, { ...LOGIN_PAGE, xgateBlocked: 'InsecureLocalNetwork', xgateRid: 'r1' }, LOGIN_PAGE]), 'unknown');
+});
+
 test('自己的 Edge 关掉本机网络访问限制（与受管电脑的 Edge 策略一致），免密请求才能到 xGate', async () => {
   const h = harness({ script: [PORTAL_PAGE] });
   await h.center.check({ reason: 'user' });
@@ -363,6 +394,50 @@ test('判过「没打开免密」后，后台不只探端口：满 3 小时再�
   clock += 2 * 3600000 + 1000; await tickAll();
   assert.ok(launches() > before, '满 3 小时真查一次');
   await h.center.stop(); h.cleanup();
+});
+
+test('Edge 带兼容性设置（如以管理员身份运行）：原因是 edge-compat（面板给一键取消），日志记 W3_EDGE_COMPAT', async () => {
+  const h = harness({ launchFail: 1, failCode: 'W3_EDGE_COMPAT' });
+  const s = await h.center.check({ reason: 'user' });
+  assert.deepStrictEqual([s.state, s.reason], ['error', 'edge-compat']);
+  assert.match(reasonText('edge-compat'), /以管理员身份运行.*一键取消/);
+  assert.match(fs.readFileSync(path.join(h.dataDir, 'logs', 'w3-login.log'), 'utf8'), /check failed W3_EDGE_COMPAT/);
+  await h.center.stop(); h.cleanup();
+});
+
+test('一键取消：注册表里没有可清的设置（提权失败另有原因）时说清原因，不空跑一次登录（实测 m5 P2-3）', async () => {
+  const E = require('../core/browser-elevation');
+  E._setReg({ query: () => '', del: () => assert.fail('不应删任何值') });
+  const h = harness({ script: [PORTAL_PAGE] });
+  const handlers = {};
+  h.center.registerIpc({ handle: (ch, fn) => { handlers[ch] = fn; } });
+  const before = h.rec.launches.length;
+  const r = await handlers['w3-login:fix-edge-compat']();
+  assert.equal(r.ok, false);
+  assert.match(r.error, /没找到 Edge 的兼容性设置|本机没有找到 Edge/);
+  await delay(50);
+  assert.equal(h.rec.launches.length, before, '不应再起 Edge 登录');
+  E._setReg({ query: () => '', del: () => {} });
+  await h.center.stop(); h.cleanup();
+});
+
+test('一键取消：之前检测到过设置、用户已在 Edge 属性里手动取消，点一键取消照常登录，不卡在「没找到设置」（复核 m5 P1）', async () => {
+  const E = require('../core/browser-elevation');
+  const h = harness({ launchFail: 1, failCode: 'W3_EDGE_COMPAT', failExtra: { compatWhere: 'hkcu' }, script: [PORTAL_PAGE] });
+  const handlers = {};
+  h.center.registerIpc({ handle: (ch, fn) => { handlers[ch] = fn; } });
+  await h.center.check({ reason: 'user' });
+  assert.deepEqual([h.center.status().reason, h.center.status().compatWhere], ['edge-compat', 'hkcu']);
+  E._setReg({ query: () => '', del: () => assert.fail('不应删任何值') }); // 用户已手动取消：注册表空
+  const before = h.rec.launches.length;
+  const r = await handlers['w3-login:fix-edge-compat']();
+  assert.equal(r.noSetting, undefined, '不报「没找到设置」');
+  assert.equal(r.ok, true);
+  await delay(100);
+  assert.ok(h.rec.launches.length > before, '照常起 Edge 登录');
+  await h.center.stop();
+  E._setReg({ query: () => '', del: () => {} });
+  h.cleanup();
 });
 
 test('静默确认不转圈：检查期间状态不变、只带 bgChecking；结果出来再更新', async () => {
@@ -982,4 +1057,108 @@ test('考勤专用通道经 pageAsEdge 在临时页面里跑：截到打卡接�
   assert.strictEqual(r.ok, true);
   assert.deepStrictEqual(r.records, [{ t: 1 }]);
   assert.strictEqual(listeners.size, 0, '用完摘掉事件监听');
+});
+
+// ---- 体验改进（2026-12-08）：xGate 推广条、登录方式统计、--app 开关、就地登录后自动继续 ----
+const promoScripts = h => h.rec.sendTo.filter(x => x.method === 'Page.addScriptToEvaluateOnNewDocument' && /hub-w3-xgate-tip/.test(x.params.source || ''));
+const methodStats = h => { try { return JSON.parse(fs.readFileSync(path.join(h.dataDir, 'w3-login', 'login-methods.json'), 'utf8')); } catch { return null; } };
+
+test('登录小窗：免密没确认时注入推广条（隔离环境、只显示不挡点击）；xGate 登上后计入 xgate、下次登录不再显示', async () => {
+  const h = harness({ script: [{ ...XGATE_PAGE, xgateResult: 200 }, PORTAL_PAGE], centerOpts: { loginAutomaticMs: 400 } });
+  try {
+    h.center.login();
+    await h.center._loginPromise();
+    assert.deepStrictEqual([h.center.status().state, h.center.status().xgate], ['ok', 'on']);
+    const first = promoScripts(h);
+    assert.strictEqual(first.length, 1);
+    assert.strictEqual(first[0].params.worldName, 'hubW3LoginObservation');
+    assert.match(first[0].params.source, /pointer-events:none/);
+    assert.match(first[0].params.source, /开启 xGate 免密：以后不用再输密码，Hub 自动保持登录/);
+    assert.deepStrictEqual(Object.values(methodStats(h).days), [{ xgate: 1 }]);
+    assert.strictEqual(h.center.status().lastMethod, 'xgate');
+    h.center.login();
+    await h.center._loginPromise();
+    assert.strictEqual(promoScripts(h).length, 1, '免密已开启：第二次登录不再注入');
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('登录方式统计：用户在小窗里输入过记为 manual；登录态本来就在（没输入、没走 xGate）不记', async () => {
+  const h = harness({ script: [{ ...LOGIN_PAGE, input: true }, PORTAL_PAGE], centerOpts: { loginAutomaticMs: 400 } });
+  try {
+    h.center.login();
+    await h.center._loginPromise();
+    assert.strictEqual(h.center.status().state, 'ok');
+    assert.deepStrictEqual(Object.values(methodStats(h).days), [{ manual: 1 }]);
+    assert.strictEqual(h.center.status().lastMethod, 'manual', '胶囊成功卡片据此推免密（审查 m6 P0-2）');
+    await h.center.check({ reason: 'user' }); // 停在门户：登录态还在
+    assert.deepStrictEqual(Object.values(methodStats(h).days), [{ manual: 1 }]);
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('--app 开关：默认应用窗口；setAppWindow(false) 后下次登录用普通窗口；环境变量优先', async () => {
+  const h = harness({ script: [PORTAL_PAGE] });
+  try {
+    h.center.login(); await h.center._loginPromise();
+    assert.strictEqual(h.rec.launches[0].appWindow, true);
+    h.center.setAppWindow(false);
+    h.center.login(); await h.center._loginPromise();
+    assert.strictEqual(h.rec.launches.at(-1).appWindow, false);
+    assert.strictEqual(JSON.parse(fs.readFileSync(path.join(h.dataDir, 'w3-login', 'settings.json'), 'utf8')).appWindow, false);
+  } finally { await h.center.stop(); h.cleanup(); }
+  const k = harness({ script: [PORTAL_PAGE], env: { AI_HUB_W3_APP_WINDOW: '0' } });
+  try {
+    k.center.login(); await k.center._loginPromise();
+    assert.strictEqual(k.rec.launches[0].appWindow, false);
+  } finally { await k.center.stop(); k.cleanup(); }
+});
+
+test('就地登录后自动继续：没登录时拉起登录小窗，登上后把功能跑一次；已登录直接跑、不起 Edge', async () => {
+  const h = harness({ script: [PORTAL_PAGE] });
+  try {
+    let runs = 0;
+    const r = await h.center.loginAndContinue('forum', () => { runs += 1; return 'reread'; });
+    assert.deepStrictEqual(r, { ok: true, value: 'reread' });
+    assert.strictEqual(runs, 1);
+    assert.strictEqual(h.rec.launches.length, 1);
+    assert.strictEqual(h.rec.launches[0].visible, true);
+    const again = await h.center.loginAndContinue('forum', () => { runs += 1; return 'direct'; });
+    assert.deepStrictEqual(again, { ok: true, value: 'direct' });
+    assert.strictEqual(h.rec.launches.length, 1, '已登录不再起 Edge');
+    assert.match(fs.readFileSync(path.join(h.dataDir, 'logs', 'w3-login.log'), 'utf8'), /continue forum armed[\s\S]*continue forum ran/);
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('就地登录后自动继续：登录失败就放弃、不跑功能；退出 w3 登录时直接说明', async () => {
+  const h = harness({ launchFail: 1 });
+  try {
+    let runs = 0;
+    const r = await h.center.loginAndContinue('forum', () => { runs += 1; });
+    assert.strictEqual(r.ok, false);
+    assert.strictEqual(r.needsLogin, true);
+    assert.ok(r.error);
+    assert.strictEqual(runs, 0);
+    await h.center.logout();
+    const p = await h.center.loginAndContinue('forum', () => { runs += 1; });
+    assert.deepStrictEqual([p.ok, p.paused, runs], [false, true, 0]);
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('就地登录后自动继续：功能跑得比剩余超时还久也不误报；再来一次 login-ok 不跑第二遍；在 login-ok 回调里调用直接跑（审查 m6 P1-1）', async () => {
+  const h = harness({ script: [PORTAL_PAGE] });
+  try {
+    let runs = 0;
+    const r = await h.center.loginAndContinue('forum', async () => { runs += 1; await delay(250); return 'slow'; }, { timeoutMs: 200 });
+    assert.deepStrictEqual(r, { ok: true, value: 'slow' });
+    assert.strictEqual(runs, 1);
+    let inner = null;
+    const k = harness({ script: [PORTAL_PAGE] });
+    try {
+      k.center.on('login-ok', () => { inner = k.center.loginAndContinue('portal', () => 'direct', { timeoutMs: 60000 }); });
+      k.center.login();
+      await k.center._loginPromise();
+      assert.ok(inner, 'login-ok 回调里发起了');
+      const v = await Promise.race([inner, delay(1000).then(() => 'hung')]);
+      assert.deepStrictEqual(v, { ok: true, value: 'direct' });
+    } finally { await k.center.stop(); k.cleanup(); }
+  } finally { await h.center.stop(); h.cleanup(); }
 });

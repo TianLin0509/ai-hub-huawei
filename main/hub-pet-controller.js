@@ -853,7 +853,8 @@ function createHubPetController({
     const sessionId = String(payload.sessionId || '').slice(0, 160);
     // 公司助理的提醒本来就经提醒总线交给了桌宠（onNotice），这里只拦掉重复的那张通知卡。
     // 团队来信（community-crew / teammates）同样已经经提醒总线交给桌宠，不再重复说一遍（2026-11-30 RSI）。
-    if (payload.kind === 'assistant' && (sessionId === 'company-assistant' || sessionId === 'community-crew' || sessionId.startsWith('community-crew:') || sessionId === 'teammates' || sessionId.startsWith('teammates:'))) return true;
+    // 指向某一页的提醒（考勤 page:attendance，2026-12-08）也已经经提醒总线交给桌宠。
+    if (payload.kind === 'assistant' && (sessionId === 'company-assistant' || sessionId.startsWith('page:') || sessionId === 'community-crew' || sessionId.startsWith('community-crew:') || sessionId === 'teammates' || sessionId.startsWith('teammates:'))) return true;
     const kind = NOTIFY_KIND[payload.kind] || (sessionId.startsWith('web:') ? 'web' : 'session');
     const at = Number(payload.completedAt) || now();
     onNotice({

@@ -183,7 +183,9 @@ async function launchHeadlessEdge({ purpose, owner = '', tag = 'hub-edge', env =
     const port = await readPort(tmp, proc, startWaitMs, launcher, async () => { const l = await findByDir(tmp); return l === null ? true : l.length > 0; });
     if (!launcher.exitedAt && proc.exitCode !== null) { launcher.exitedAt = Date.now(); launcher.code = proc.exitCode; }
     if (!port) {
-      if (proc.spawnError) throw new Error(`无头 Edge 启动失败（${proc.spawnError.code || proc.spawnError.message}）`);
+      if (proc.spawnError) throw new Error(require('../core/browser-elevation').isElevationError(proc.spawnError)
+        ? '无头 Edge 启动失败：Edge 被设了兼容性选项（例如「以管理员身份运行」），HUB-H 打不开它（右上角 w3 登录面板里可一键取消）'
+        : `无头 Edge 启动失败（${proc.spawnError.code || proc.spawnError.message}）`);
       throw new Error(launcher.exitedAt ? `无头 Edge 没有启动（启动进程 ${((launcher.exitedAt - startedAt) / 1000).toFixed(1)} 秒后退出，退出码 ${launcher.code}${launcher.nobody ? '，没有进程接手' : ''}）` : '无头 Edge 没有启动');
     }
     // 认准真正跑浏览器的进程：启动进程已退出或很快会退出时，名额、超时强收、Hub 退出收尾都要落在它身上，否则就是一个没人管的 Edge。

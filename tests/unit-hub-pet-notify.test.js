@@ -552,3 +552,19 @@ test('闲聊：活泼档早上问好、午饭和深夜各说一句，每天各�
 
 // 进化形态的回归测试跟着本文件一起跑：npm test 的文件清单已贴近 Windows 命令行 8191 字符上限，不能再加文件名。
 require('./unit-hub-pet-evolve.test.js');
+
+test('考勤提醒（page:attendance）在交给桌宠模式下只说一次：右下角卡的分流不再补一张假的「会话」卡，也不亮会话灯', t => {
+  const r = rig(t);
+  r.c.setSettings({ enabled: true, notifyMode: 'pet' });
+  r.bus.publish({ id: 'attendance-full:2026-11-09', kind: 'attendance', notify: true, page: 'attendance', cta: '打开考勤', title: '今天已满 8 小时，可以下班了', text: '09:00 到岗' });
+  // main.js 同一条提醒也交给右下角通知卡：sessionId='page:attendance'，kind='assistant'
+  assert.equal(r.c.routeDesktopNotice({ sessionId: 'page:attendance', kind: 'assistant', noticeKind: 'attendance', title: '今天已满 8 小时，可以下班了', body: '09:00 到岗' }), true);
+  const snap = r.state();
+  assert.equal(snap.bubble.kind, 'attendance');
+  assert.equal(snap.dots, 0, '没有第二条（伪造的会话通知）挤进小圆点');
+  assert.ok(!(snap.lamps || []).some(l => l.id === 'page:attendance'), '不污染会话灯');
+  assert.ok(!r.c._speech.peekDots().some(x => x.sessionId === 'page:attendance'));
+  r.click('bubble');
+  assert.deepEqual(r.toHub.find(x => x.channel === 'hub-pet:open-page').payload, { page: 'attendance' });
+  assert.ok(!r.toHub.some(x => x.channel === 'desktop-notification:open-session'));
+});

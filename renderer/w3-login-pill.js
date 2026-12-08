@@ -12,7 +12,7 @@
   const W = require('../core/w3-login/state');
   const t = (s, ...a) => i18n.t(s, ...a);
 
-  let status = null, pill = null, panel = null, stepsOpen = null, ticker = null, confirmLogout = 0;
+  let status = null, pill = null, panel = null, stepsOpen = null, ticker = null, confirmLogout = 0, compatFix = null;
   const busy = {}; // 本地按钮忙碌：{ key: startedAt }
   const side = { welink: null, codeagent: null, welinkOn: false };
 
@@ -24,6 +24,7 @@
 
   async function refresh() {
     try { status = await ipcRenderer.invoke('w3-login:status'); } catch { status = null; }
+    if (status?.reason !== 'edge-compat') compatFix = null; // 离开这个状态就清掉上次一键取消的结果
     render();
   }
   async function refreshSide() {
@@ -90,9 +91,18 @@
     card = document.createElement('div');
     card.className = `w3-card ${ok ? 'ok' : 'fail'}`;
     card.setAttribute('role', 'status');
+    // Edge 兼容设置：卡片按钮与文案一致——当前用户的设置给「一键取消」，整台电脑的设置给手动步骤 +「重试」（实测 m4 P2-1）。
+    const compat = !ok && s.reason === 'edge-compat';
+    const compatAdmin = compat && s.compatWhere === 'hklm';
+    const failText = compatAdmin ? t('这是整台电脑的设置，需要管理员：Edge 图标右键 → 属性 → 兼容性 → 更改所有用户的设置，取消其中的勾选（如「以管理员身份运行此程序」）后点重试') : (reason || t('这次没有登录上'));
+    const failBtn = compat && !compatAdmin
+      ? `<button type="button" class="w3-btn pri" data-w3c="fix">${esc(t('一键取消'))}</button>`
+      : `<button type="button" class="w3-btn pri" data-w3c="retry">${esc(t('重试'))}</button>`;
+    // 这次是手动输密码登上的、免密没确认开启：附一行推广 +「如何开启」（2026-12-08 定，推同事开 xGate 免密；审查 m6 P0-2）。
+    const promo = ok && s.lastMethod === 'manual' && s.xgate !== 'on';
     card.innerHTML = ok
-      ? `<span class="w3-card-text">${esc(t('w3 已登录，门户、会议室、考勤、内源都能用了'))}</span><button type="button" class="w3-x" data-w3c="close" aria-label="${esc(t('关闭'))}">×</button>`
-      : `<span class="w3-card-text">${esc(reason || t('这次没有登录上'))}</span><button type="button" class="w3-btn pri" data-w3c="retry">${esc(t('重试'))}</button><button type="button" class="w3-x" data-w3c="close" aria-label="${esc(t('关闭'))}">×</button>`;
+      ? `<span class="w3-card-text">${esc(t('w3 已登录，门户、会议室、考勤、内源都能用了'))}${promo ? `<b class="w3-promo">${esc(t('开启 xGate 免密：以后不用再输密码，Hub 自动保持登录'))}</b>` : ''}</span>${promo ? `<button type="button" class="w3-btn pri" data-w3c="howto">${esc(t('如何开启'))}</button>` : ''}<button type="button" class="w3-x" data-w3c="close" aria-label="${esc(t('关闭'))}">×</button>`
+      : `<span class="w3-card-text">${esc(failText)}</span>${failBtn}<button type="button" class="w3-x" data-w3c="close" aria-label="${esc(t('关闭'))}">×</button>`;
     const r = pill.getBoundingClientRect();
     card.style.top = `${Math.round(r.bottom + 8)}px`;
     card.style.right = `${Math.max(12, Math.round(window.innerWidth - r.right))}px`;
@@ -100,6 +110,24 @@
       ev.stopPropagation();
       const b = ev.target.closest('[data-w3c]');
       if (!b) return;
+      if (b.dataset.w3c === 'fix') {
+        const clickedCard = ev.currentTarget;
+        b.disabled = true;
+        b.textContent = t('处理中') + '…';
+        ipcRenderer.invoke('w3-login:fix-edge-compat').catch(e => ({ ok: false, error: e?.message })).then(r => {
+          compatFix = r && typeof r === 'object' ? r : { ok: false };
+          if (r?.status) status = r.status; // 主进程回报的最新状态（含 compatWhere），面板随后打开时一致（实测 m5 P2-2）
+          if (card !== clickedCard) return;
+          if (compatFix.ok) { closeCard(); return; } // 已清除，登录中心接着登录，胶囊会显示进度
+          const text = clickedCard.querySelector('.w3-card-text');
+          if (compatFix.needsAdmin) { text.textContent = t('这是整台电脑的设置，需要管理员：Edge 图标右键 → 属性 → 兼容性 → 更改所有用户的设置，取消其中的勾选（如「以管理员身份运行此程序」）后点重试'); b.dataset.w3c = 'retry'; b.textContent = t('重试'); b.disabled = false; return; }
+          text.textContent = t('没能清除：{0}', compatFix.error || t('原因未知'));
+          if (compatFix.noSetting) b.dataset.w3c = 'retry'; // 没有可清的设置：「重试」= 重新登录（复核 m5 P1）
+          b.textContent = t('重试'); b.disabled = false; // 否则再点仍是「一键取消」
+        });
+        return;
+      }
+      if (b.dataset.w3c === 'howto') { closeCard(); stepsOpen = true; openPanel(); return; }
       if (b.dataset.w3c === 'retry') {
         const clickedCard = ev.currentTarget;
         const checking = s.retryAction === 'check';
@@ -111,7 +139,7 @@
       else closeCard();
     });
     document.body.appendChild(card);
-    if (ok) cardTimer = setTimeout(closeCard, 3000);
+    if (ok) cardTimer = setTimeout(closeCard, promo ? 12000 : 3000);
   }
 
   // ---------- 面板 ----------
@@ -138,6 +166,17 @@
     if (s.state === 'ok') return row('w3', 'w3', t('w3 单点登录'), t('可能快失效'), 'warn', t('上次确认 {0}，已过 {1} 小时', hhmm(s.lastConfirmedAt), Math.floor((Date.now() - s.lastConfirmedAt) / 3600000)), '', btn('check', t('重新确认'), 'pri', t('确认中')));
     const reason = W.reasonText(s.reason, s, t);
     if (s.state === 'error') {
+      // Edge 带兼容性设置（如以管理员身份运行）：给「一键取消」（清掉当前用户下 Edge 的兼容性设置）；整台电脑的设置要管理员，改说手动步骤。
+      if (s.reason === 'edge-compat') {
+        // 设置在整台电脑（主进程带 compatWhere=hklm，或一键取消回报 needsAdmin）：只给手动步骤 +「重试」；
+        // 一键取消失败：说清原因，按钮变「重试」再清一次；其余：「一键取消」。
+        // 以主进程这次检测到的位置为准；主进程没给时才看上次一键取消的回报。
+        const needsAdmin = s.compatWhere ? s.compatWhere === 'hklm' : !!compatFix?.needsAdmin;
+        if (needsAdmin) return row('w3', 'w3', t('w3 单点登录'), t('待确认'), 'warn', t('这是整台电脑的设置，需要管理员：Edge 图标右键 → 属性 → 兼容性 → 更改所有用户的设置，取消其中的勾选（如「以管理员身份运行此程序」）后点重试'), '', btn('login', t('重试'), 'pri', t('打开中')));
+        if (compatFix && !compatFix.ok && !compatFix.needsAdmin) return row('w3', 'w3', t('w3 单点登录'), t('待确认'), 'warn', t('没能清除：{0}', compatFix.error || t('原因未知')), '',
+          compatFix.noSetting ? btn('login', t('重试'), 'pri', t('打开中')) : btn('fix-edge-compat', t('重试'), 'pri', t('处理中')));
+        return row('w3', 'w3', t('w3 单点登录'), t('待确认'), 'warn', reason, '', btn('fix-edge-compat', t('一键取消'), 'pri', t('处理中')));
+      }
       const retry = s.reason === 'low-memory'
         ? (s.retryAction === 'login' ? btn('login', t('重试'), 'pri', t('打开中')) : btn('check', t('重试'), 'pri', t('确认中')))
         : btn('check', t('重试'), 'ghost', t('确认中')) + btn('login', t('登录 w3'), 'pri', t('打开中'));
@@ -189,7 +228,8 @@
         : x === 'no-xgate' ? t('免密：没检测到 xGate 在运行')
           : t('免密：未确认（下次登录失效时自动识别）');
     if (x === 'on') return `<div class="w3-xgate ok">✓ ${esc(line)}</div>`;
-    const open = stepsOpen === null ? (x === 'off' || x === 'no-xgate') : stepsOpen;
+    // 确认没开免密，或这次是手动输密码登上的（免密结论常停在「未确认」）：步骤默认展开（实测 m4 P2-1）。
+    const open = stepsOpen === null ? (x === 'off' || x === 'no-xgate' || status.lastMethod === 'manual') : stepsOpen;
     return `<div class="w3-xgate"><div class="w3-xgate-line">${esc(line)}</div>
       <button type="button" class="w3-howto" data-w3="steps" aria-expanded="${open}">${open ? '▾' : '▸'} ${esc(t('如何开启 xGate 免密（4 步）'))}</button>
       ${open ? `<ol class="w3-steps">
@@ -207,7 +247,7 @@
     const logoutBtn = !canLogout ? '' : busy.logout ? btn('logout', '', 'danger', t('退出中'))
       : `<button type="button" class="w3-btn danger" data-w3="logout" title="${esc(t('只退出 HUB-H 里的登录并暂停自动登录，不影响你的浏览器'))}">${esc(confirmLogout > Date.now() ? t('再点一次确认退出') : status.logoutIncomplete ? t('重试退出') : t('退出 w3 登录'))}</button>`;
     const focusKey = document.activeElement && panel.contains(document.activeElement) ? document.activeElement.dataset.w3 : '';
-    panel.innerHTML = `<div class="w3-head"><div class="w3-grow"><h2>${esc(t('登录状态'))}</h2><p>${esc(t('w3 登录一次，门户、会议室、考勤、内源共用；WeLink、CodeAgent 是独立账号'))}</p></div><button type="button" class="w3-x" data-w3="close" aria-label="${esc(t('关闭'))}">×</button></div>
+    panel.innerHTML = `<div class="w3-head"><div class="w3-grow"><h2>${esc(t('登录状态'))}</h2><p>${esc(t('w3 登录一次，门户、会议室、考勤、内源共用；WeLink、CodeAgent 是独立账号'))}</p>${status.xgate !== 'on' ? `<b class="w3-promo">${esc(t('开启 xGate 免密：以后不用再输密码，Hub 自动保持登录'))}</b>` : ''}</div><button type="button" class="w3-x" data-w3="close" aria-label="${esc(t('关闭'))}">×</button></div>
       ${rowW3()}${rowOpenx()}${rowWelink()}${rowCodeagent()}
       <div class="w3-bottom">
         <div class="w3-toggle"><div class="w3-grow">${esc(t('后台每小时静默确认一次登录'))}<small>${esc(t('失效了只把右上角变灰，不弹窗打扰'))}</small></div><button type="button" class="w3-switch" role="switch" aria-checked="${status.silentCheck ? 'true' : 'false'}" data-w3="silent" aria-label="${esc(t('后台静默确认'))}"></button></div>
@@ -251,6 +291,12 @@
     if (a === 'close') return closePanel();
     if (a === 'steps') { stepsOpen = b.getAttribute('aria-expanded') !== 'true'; return renderPanel(); }
     if (a === 'login') return run('login', () => ipcRenderer.invoke('w3-login:login'));
+    if (a === 'fix-edge-compat') return run('fix-edge-compat', async () => {
+      let r = null;
+      try { r = await ipcRenderer.invoke('w3-login:fix-edge-compat'); } catch (e) { r = { ok: false, error: e?.message }; }
+      compatFix = r && typeof r === 'object' ? r : { ok: false };
+      if (r?.status) status = r.status;
+    });
     if (a === 'cancel') return run('cancel', () => ipcRenderer.invoke('w3-login:cancel'));
     if (a === 'check') return run('check', () => ipcRenderer.invoke('w3-login:check', { reason: 'user' }));
     if (a === 'silent') return run('silent', () => ipcRenderer.invoke('w3-login:set-silent', { on: !status.silentCheck }));
@@ -272,7 +318,11 @@
 
   ipcRenderer.on('w3-login:state', (_e, next) => {
     const prev = status;
-    status = next; render();
+    status = next;
+    // 离开这个状态、或重新检测进入这个状态（新的一次启动），都清掉上次一键取消的结果
+    // 后台静默检查不经过 checking，只看 bgChecking 由真变假（新一轮检测结束）也清（实测 m5 P2-1）
+    if (next?.reason !== 'edge-compat' || prev?.reason !== 'edge-compat' || (prev?.bgChecking && !next?.bgChecking)) compatFix = null;
+    render();
     if (!(prev && prev.state === 'ok') && next && next.state === 'ok') flash(1);
     // 登录的终态：成功给一张 3 秒自动消失的小卡；失败、超时、取消给一张可关闭的小卡（原因 + 重试）。面板开着时由面板显示，不再弹卡。
     if (next && !panel && (prev?.state === 'logging-in' && next.state !== 'logging-in'

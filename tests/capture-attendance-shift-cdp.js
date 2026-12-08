@@ -86,7 +86,7 @@ async function run() {
     const ym = days[0].slice(0, 7);
     fs.writeFileSync(path.join(data, 'company-attendance', 'company-stats.json'), JSON.stringify({ [ym]: { month: ym, leaveDays: 0.06, overtimeHours: 0, businessTripDays: 1, remoteWorkDays: 0, forgotClockCardTimes: 0, oweHours: 0 } }));
     await clickSel('#btn-home'); await sleep(400); await clickSel('#btn-company-attendance');
-    await wait(`/公司考勤系统本月/.test(document.querySelector('#company-attendance-page .att-hero')?.innerText||'')`, 'company stats line', 15000);
+    await wait(`/公司考勤系统本月/.test(document.querySelector('#company-attendance-page .att-hero')?.textContent||'')`, 'company stats line', 15000);
     evidence.hero = await text('#company-attendance-page .att-hero');
     await shot('01-首屏-按公司班次');
     // 抽屉：时间轴（单据虚线块 + 标签）与账本

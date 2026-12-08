@@ -858,5 +858,13 @@
   "思源黑体": "Source Han Sans",
   "（本机未安装）": " (not installed)",
   "当前是手机显示模式，界面大小和标题字号按手机模式单独记住。": "Phone display mode is on; interface size and title size are remembered separately for phone mode.",
-  "置灰的字体本机没有安装，装好后重开设置即可选择。": "Greyed-out fonts are not installed on this computer; install them and reopen Settings to pick them."
+  "置灰的字体本机没有安装，装好后重开设置即可选择。": "Greyed-out fonts are not installed on this computer; install them and reopen Settings to pick them.",
+  "w3 免密登录（xGate）": "w3 password-free sign-in (xGate)",
+  "这台电脑没启用 w3 登录中心": "The w3 sign-in center isn't enabled on this computer",
+  "已开启，Hub 自动保持 w3 登录": "On. Hub keeps you signed in to w3",
+  "xGate 在运行，但没打开 W3 免密登录": "xGate is running, but W3 password-free sign-in is off",
+  "没检测到 xGate 在运行": "xGate isn't running",
+  "开启 xGate 免密：以后不用再输密码，Hub 自动保持登录。{0}：打开右下角托盘的 xGate → 安全服务 → W3 免密登录 → 点「环境验证」输一次 w3 密码": "Turn on xGate password-free sign-in: no more passwords, Hub keeps you signed in. {0}: open xGate in the system tray → Security services → W3 password-free sign-in → click \"Environment check\" and enter your w3 password once",
+  "xGate 在运行；第一次登录 w3 时自动识别免密。还没开免密的话：打开右下角托盘的 xGate → 安全服务 → W3 免密登录 → 点「环境验证」输一次 w3 密码": "xGate is running. Password-free sign-in is detected the first time you sign in to w3. If it isn't on yet: open xGate in the system tray → Security services → W3 password-free sign-in → click \"Environment check\" and enter your w3 password once",
+  "没能确认 xGate 状态，第一次登录 w3 时自动识别": "Couldn't check xGate. It's detected the first time you sign in to w3"
 }

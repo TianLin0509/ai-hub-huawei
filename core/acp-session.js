@@ -823,15 +823,26 @@ class AcpSession extends EventEmitter {
     const locations = [...(toolCall?.locations || []), ...(tool?.locations || [])].map(l => l?.path).filter(p => typeof p === 'string' && p);
     if (!locations.length) return !this.options.acceptEditsNeedsPaths;
     if (!this.options.cwd) return false;
+    // 取不到真实路径的一段：若它本身存在（悬空的符号链接 / junction，指向的目标还不存在），不往上回退猜，判为不在目录内交卡片确认。
     const real = target => {
       let dir = path.resolve(this.options.cwd, target), rest = [];
       for (;;) {
         try { return path.join(fs.realpathSync.native(dir), ...rest.reverse()); }
-        catch { const up = path.dirname(dir); if (up === dir) return path.join(dir, ...rest.reverse()); rest.push(path.basename(dir)); dir = up; }
+        catch {
+          try { fs.lstatSync(dir); return null; } catch {}
+          const up = path.dirname(dir); if (up === dir) return path.join(dir, ...rest.reverse()); rest.push(path.basename(dir)); dir = up;
+        }
       }
     };
     const root = real(this.options.cwd);
-    return locations.every(target => { const rel = path.relative(root, real(target)); return rel === '' || (!!rel && rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel)); });
+    if (!root) return false;
+    return locations.every(target => {
+      if (/^~(?:[\\/]|$)/.test(target)) return false; // ~ 由 CLI 自己展开到家目录，Hub 不按工作目录相对路径猜
+      const resolved = real(target);
+      if (!resolved) return false;
+      const rel = path.relative(root, resolved);
+      return rel === '' || (!!rel && rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel));
+    });
   }
   async setPermissionMode(mode) {
     const plan = this.options.permissionModes?.[mode];

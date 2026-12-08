@@ -42,10 +42,10 @@ test('P0-2 / P0-3 Claude 结构化：按会话线路（claudeConnectionValues）
 
 test('P1-1 旧版整表冻结的 {claude:false, codeagent:false, dsh:false} 按新默认值；写过 defaultsRev 后显式 false 永久保持', () => {
   const frozen = { claude: false, codeagent: false, dsh: false };
-  assert.deepEqual(registry.normalizeStructuredSwitches(frozen), { claude: true, codeagent: false, dsh: true, codex: true, opencode: true, kimi: true });
+  assert.deepEqual(registry.normalizeStructuredSwitches(frozen), { claude: true, codeagent: false, dsh: true, codex: true, opencode: true, kimi: true, pi: true });
   assert.equal(registry.structuredEnabledFor('claude', frozen), true);
   const kept = { claude: false, codeagent: false, dsh: false, defaultsRev: 2 };
-  assert.deepEqual(registry.normalizeStructuredSwitches(kept), { claude: false, codeagent: false, dsh: false, codex: true, opencode: true, kimi: true });
+  assert.deepEqual(registry.normalizeStructuredSwitches(kept), { claude: false, codeagent: false, dsh: false, codex: true, opencode: true, kimi: true, pi: true });
   assert.equal(registry.normalizeStructuredSwitches({ claude: false, codeagent: true, dsh: false }).claude, false, 'CodeAgent 开过说明是用户动过');
   const hubConfig = require('../core/hub-config');
   const next = hubConfig.withStructuredPrimaryInJson({ runtime: { structuredPrimaryByKind: frozen } }, 'codex', false);

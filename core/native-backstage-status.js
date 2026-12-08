@@ -2,7 +2,9 @@
 
 // Presentation only: elapsed time never changes execution/connection truth.
 function backstageStatus(session, now = Date.now()) {
-  const r = session?.nativeRuntime || {};
+  // 真实终端开着时（provider CLI 终端：pi、opencode、DSH 等）卡片侧的 nativeRuntime 已收起，用终端会话自己的运行状态 cliRuntime，
+  // 不再在终端顶部误报「状态待核对」（2026-12-08 pi 卡片化界面端到端发现）。
+  const r = session?.nativeRuntime || session?.cliRuntime || {};
   const provider = require('./native-ui-labels').nativeUiLabel(session);
   const submission = r.submission || {};
   const delivery = submission.status || submission.sendStatus;

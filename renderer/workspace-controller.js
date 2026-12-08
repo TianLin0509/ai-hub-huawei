@@ -354,8 +354,8 @@
   let structuredSaving = false;
   // 按当前选中的模型卡实时判断（不等点「创建」后才写盘），运行方式下拉直接读写 structuredSwitches[家]。
   // 后面几家是 ACP 卡片一族（core/acp-cli-families.js）：不分线路，卡片 / 终端两种运行方式都能用，新接一家在两处各加一项。
-  const ACP_CLI_RUN_KINDS = new Set(['opencode', 'kimi']);
-  const STRUCTURED_KIND_FAMILY = Object.freeze({ claude: 'claude', 'deepseek-acp': 'dsh', codex: 'codex', opencode: 'opencode', kimi: 'kimi' });
+  const ACP_CLI_RUN_KINDS = new Set(['opencode', 'kimi', 'pi']);
+  const STRUCTURED_KIND_FAMILY = Object.freeze({ claude: 'claude', 'deepseek-acp': 'dsh', codex: 'codex', opencode: 'opencode', kimi: 'kimi', pi: 'pi' });
   // DSH 没配接口（本机配置）时没有可用线路，不显示运行方式。
   const structuredRunEligible = (kind = selectedKind) => !!STRUCTURED_KIND_FAMILY[kind] && (ACP_CLI_RUN_KINDS.has(kind) || companyApiKind(kind)
     && (companyPick[kind] ? (kind === 'deepseek-acp' ? ['company', 'gateway', 'own', 'api'] : ['company', 'gateway', 'own', 'api', 'local']).includes(companyPick[kind].source)
@@ -1371,10 +1371,14 @@
   const modelCardsExpanded = Object.create(null);
   function gatewaySetup() {
     if (!gatewayInline) gatewayInline = require('./api-gateway-inline').createGatewayInline({ document, ipcRenderer, escapeHtml,
-      onSaved: gateway => {
-        for (const kind of ['claude', 'codex', 'deepseek-acp']) companyPick[kind] = { source: 'gateway', model: gateway?.model || '' };
+      // meta（一键领取免费 key 时有）：target 'source' 表示免费 key 另存成了独立 API 源，选中它自己的模型卡，不改默认源的选择。
+      onSaved: (gateway, meta = null) => {
+        const pick = meta?.target === 'source'
+          ? { source: 'gateway', gatewayId: meta.sourceId, model: meta.model || meta.models?.[0] || '' }
+          : { source: 'gateway', model: gateway?.model || '' };
+        for (const kind of ['claude', 'codex', 'deepseek-acp']) companyPick[kind] = { ...pick };
         void loadHubDefaultModels({ refreshAccount: true }).then(() => loadPrimaryModelCatalogs()).then(() => {
-          if (companyApiKind(selectedKind)) { companyPick[selectedKind] = { source: 'gateway', model: gateway?.model || '' }; selectedModel = companyPickModel(selectedKind); }
+          if (companyApiKind(selectedKind)) { companyPick[selectedKind] = { ...pick }; selectedModel = companyPickModel(selectedKind); }
           paint();
         }).catch(error => setError(error.message));
       } });
@@ -1515,7 +1519,7 @@
     if (structuredRunEligible() && !teamMember) {
       const family = STRUCTURED_KIND_FAMILY[selectedKind];
       const card = structuredSwitches[family] === true;
-      const name = { claude: 'Claude Code', dsh: 'DSH', codex: 'Codex', opencode: 'opencode', kimi: 'Kimi Code' }[family];
+      const name = { claude: 'Claude Code', dsh: 'DSH', codex: 'Codex', opencode: 'opencode', kimi: 'Kimi Code', pi: 'pi' }[family];
       if (note && note.dataset.structuredRun) delete note.dataset.structuredRun;
       if (note) note.removeAttribute('title');
       field.hidden = false;
@@ -1899,7 +1903,7 @@
         ? `模型线路：${routes}。`
         : '没有找到 Hub 可用的模型钥匙：pi 会用它自己的配置或登录；还没配过就在 pi 终端里 /login，或在设置里填 DeepSeek Key。')
         // 两种情况都说明降级功能（r39 审查：以前只有走 Hub 线路时才说）。
-        + 'Hub 的「问一下」与分支按钮暂不支持 pi，终端里 /fork 可用。'];
+        + 'Hub 的「问一下」与分支按钮暂不支持 pi，终端里 /fork 可用。pi 本身不问权限，由 Hub 的权限关卡按所选档把关（卡片和终端都管）。'];
     fieldHint.setLabelText(text, headline);
     fieldHint.setIconHint(text, detail);
     if (install) {

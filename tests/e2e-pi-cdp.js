@@ -52,6 +52,8 @@ const report = { checks: [], shots: [] };
 const base = fs.mkdtempSync(path.join(process.env.HUB_E2E_TMP || os.tmpdir(), 'pi-e2e-'));
 const home = path.join(base, 'home'), data = path.join(base, 'data'), project = path.join(base, 'project');
 for (const dir of [home, data, project, out, path.join(home, 'AppData', 'Roaming'), path.join(home, 'AppData', 'Local')]) fs.mkdirSync(dir, { recursive: true });
+// 2026-12-08 起 pi 新建默认走卡片（tests/e2e-pi-card-cdp.js 覆盖）；本脚本测终端方式：设置里关掉 pi 的卡片开关。
+fs.writeFileSync(path.join(data, 'config.json'), JSON.stringify({ runtime: { structuredPrimaryByKind: { pi: false, defaultsRev: 2 } } }, null, 2));
 // 隔离 Hub 不许经环境变量带 DeepSeek Key（launcher 的安全约束）：真实对话段按用户在设置里填 Key 的路径，写进隔离数据目录的 config.json。
 function setDeepseekKey() {
   const file = path.join(data, 'config.json');

@@ -26,7 +26,8 @@ test('mode table: Claude 4 档、CodeAgent 5 档含 auto、Codex 2 档、DSH 3 �
   assert.equal(modes.normalize('codex-resume', 'default'), 'default');
   assert.equal(modes.normalize('codex', 'plan'), null);
   assert.match(modes.describe('codex', 'default'), /只读沙箱/);
-  for (const kind of ['deepseek', 'pi', 'powershell']) {
+  // pi 2026-12-08 起有四档（Hub 权限关卡 core/pi-hub-gate.mjs），见 unit-pi-acp.test.js。
+  for (const kind of ['deepseek', 'powershell']) {
     assert.deepEqual(modes.modesFor(kind), ['bypassPermissions'], kind);
     assert.equal(modes.supportsSwitch(kind), false, kind);
     assert.equal(modes.normalize(kind, 'default'), null, kind);

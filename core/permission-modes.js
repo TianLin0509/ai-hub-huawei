@@ -41,6 +41,8 @@ const SUPPORTED = Object.freeze({
   hermes: Object.freeze(['bypassPermissions', 'acceptEdits', 'default']),
   // Kimi Code（2026-12-08 读 kimi 2.9.1 / 0.27.0 的 --help 与 ACP 模式）：默认（逐次确认）/ 计划 / 常规自动 / 无人值守四档，见 core/kimi-acp-profile.js。
   kimi: Object.freeze(['bypassPermissions', 'acceptEdits', 'default', 'plan']),
+  // pi（2026-12-08）：pi 本身没有权限确认，由 Hub 的权限关卡（core/pi-hub-gate.mjs，pi 的 tool_call 钩子）按档放行、询问或拒绝。
+  pi: Object.freeze(['bypassPermissions', 'acceptEdits', 'default', 'plan']),
 });
 const SWITCHABLE_KINDS = Object.freeze(Object.keys(SUPPORTED));
 
@@ -57,12 +59,7 @@ const REASONS = Object.freeze({
     plan: 'DSH 的计划模式启动时进不去：会话里输入 /plan 或按 Shift+Tab 切到「只讨论不改」。',
     auto: 'DSH 的自动审查还只是实验功能，终端版没有；自动判断是 CodeAgent 的公司安全分类器。',
   }),
-  pi: Object.freeze({
-    acceptEdits: 'pi 本身没有权限确认机制，所有操作都直接执行。',
-    default: 'pi 本身没有权限确认机制，所有操作都直接执行。',
-    plan: 'pi 没有计划模式。',
-    auto: '自动判断是 CodeAgent 的公司安全分类器，pi 没有。',
-  }),
+  pi: Object.freeze({ auto: '自动判断是 CodeAgent 的公司安全分类器，pi 没有。' }),
 });
 const GENERIC_AUTO = '自动判断是 CodeAgent 的公司安全分类器，这个工具没有。';
 
@@ -72,6 +69,7 @@ const LIVE_SWITCH = Object.freeze({
   codeagent: '已开的会话不受影响：要当场换档，点进终端按 Shift+Tab 轮换（不用重启）；Hub 恢复或重启这个会话时回到启动时选的档。',
   codex: '已开的会话不受影响：要当场换档，在终端输入 /permissions 选择（不用重启）；Hub 恢复或重启这个会话时回到启动时选的档。',
   kimi: '卡片方式的会话可以在输入框下方的「权限」里当场换档；终端会话换档会按新档重启（几秒，聊天记录接着用）。',
+  pi: '卡片方式的会话可以在输入框下方的「权限」里当场换档；终端会话换档会按新档重启（几秒，聊天记录接着用）。',
   'deepseek-acp': '已开的会话不受影响：以保守档启动的终端会话可点进终端按 Shift+Tab 在「每步确认 / 自动改文件 / 只讨论不改」间轮换（不用重启）；完全放开启动的会话和卡片方式要新建会话才能换档。注意：只约束 DSH 默认的标准预设；在终端用 /preset 换成别的预设（如梁神模式）后工具不受这里约束。',
 });
 
@@ -94,6 +92,11 @@ function normalize(kind, mode) {
 
 // 同一档在不同工具上的说明不同时，这里覆盖（Codex 的每步确认靠只读沙箱实现）。
 const DESC_BY_KIND = Object.freeze({
+  pi: Object.freeze({
+    acceptEdits: '工作目录里的文件直接读写；运行命令、动工作目录以外的文件前先问你（由 Hub 的权限关卡把关，pi 本身不问）。',
+    default: '工作目录里看代码不问；改文件、运行命令、动工作目录以外的文件前先问你（由 Hub 的权限关卡把关）。',
+    plan: '只读代码、出方案：改文件、运行命令一律被 Hub 拦下（pi 没有计划模式，由 Hub 的权限关卡兜底）。',
+  }),
   kimi: Object.freeze({ acceptEdits: '改文件直接做；运行命令前先问你（真实终端里由 Kimi 判断：常规命令直接跑，敏感操作才问）。' }),
   codex: Object.freeze({ default: '要改文件、运行命令时先问你（只读沙箱 + 按需批准）；批准的那一步按本机权限执行。' }),
   'deepseek-acp': Object.freeze({

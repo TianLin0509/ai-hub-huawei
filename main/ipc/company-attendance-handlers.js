@@ -10,6 +10,14 @@ function registerCompanyAttendanceIpc(ipcMain, getService) {
     'ensure-today': () => { const s = svc(); if (s.shouldRun({ allowNight: true })) void s.sync({ reason: 'open' }).catch(() => {}); else if (!s.settings().domain) void s.ensureDomain().then(d => { if (d && s.shouldRun({ allowNight: true })) return s.sync({ reason: 'open' }); }).catch(() => {}); return s.status(); },
     login: () => svc().login(),
     'set-settings': (request) => ({ ok: true, settings: svc().setSettings(request || {}) }),
+    // 导出 CSV 的目录（终审建议 5）：系统「下载」文件夹，用户改过下载位置也跟着走；隔离测试由环境变量指定。
+    'export-dir': () => {
+      const env = process.env;
+      if (env.CLAUDE_HUB_E2E_WINDOW_MODE && env.AI_HUB_ATTENDANCE_EXPORT_DIR) return { ok: true, dir: env.AI_HUB_ATTENDANCE_EXPORT_DIR };
+      const { app } = require('electron');
+      for (const name of ['downloads', 'documents', 'home']) { try { const dir = app.getPath(name); if (dir) return { ok: true, dir }; } catch { /* 换下一个 */ } }
+      return { ok: true, dir: require('node:os').homedir() };
+    },
   };
   for (const [name, handler] of Object.entries(handlers)) {
     ipcMain.handle('company-attendance:' + name, async (_event, request = {}) => {

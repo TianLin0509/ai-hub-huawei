@@ -29,6 +29,12 @@ const FAMILIES = Object.freeze({
     terminalReady: text => require('./kimi-acp-profile').terminalReady(text),
     prelude: text => require('./kimi-acp-profile').terminalPrelude(text),
     screenLines: 40, interruptBeforeStop: true }),
+  // （core/pi-cli-session.js，pi --session-id 同一个编号）。pi 本身没有权限确认，两侧都由 Hub 的权限关卡（core/pi-hub-gate.mjs）按档把关。
+  // 只在 pi 交互界面里才有的命令（登录、会话树、设置等）卡片里做不了，到终端里做。
+  pi: Object.freeze({ kind: 'pi', label: 'pi', profile: './pi-cli-profile', acpBuild: 'buildPiAcpOptions',
+    structuredDefault: true, available: true,
+    unsupportedInCard: /^\/(?:login|logout|tree|fork|clone|resume|new|settings|hotkeys|share|export|copy|scoped-models|theme|reload|trust|quit|exit|changelog|session|name|mcp)\b/i,
+    interruptBeforeStop: true }),
 });
 
 const baseKind = kind => String(kind || '').replace(/-resume$/, '');

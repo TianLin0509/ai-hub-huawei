@@ -370,3 +370,19 @@ test('自动改文件档：工作目录外的路径、没报路径的 Kimi 请�
     assert.equal(replies.at(-1).result.outcome.optionId, 'no', '只读规划：命令直接拒绝');
   } finally { fs.rmSync(work, { recursive: true, force: true }); }
 });
+
+test('自动改文件档：悬空 junction / 符号链接与 ~ 开头的路径不算工作目录内（审查 Qwen P1-5，通用件）', () => {
+  const { AcpSession } = require('../core/acp-session');
+  const work = tmp(), outside = tmp();
+  try {
+    const s = new AcpSession({ id: 'h6', kind: 'kimi', cwd: work, launch: {}, permissionPolicy: 'acceptEdits' });
+    const call = p => s.editInsideCwd({ locations: [{ path: p }] });
+    assert.equal(call(path.join(work, 'sub', 'ok.txt')), true, '目录内还不存在的文件照常放行');
+    assert.equal(call('~/outside.txt'), false);
+    assert.equal(call('~\\outside.txt'), false);
+    const link = path.join(work, 'junc-dangling');
+    let made = false;
+    try { fs.symlinkSync(path.join(outside, 'not-yet'), link, 'junction'); made = true; } catch {}
+    if (made) assert.equal(call(path.join(link, 'x.txt')), false, '悬空 junction 下的写入交卡片确认');
+  } finally { fs.rmSync(work, { recursive: true, force: true }); fs.rmSync(outside, { recursive: true, force: true }); }
+});
