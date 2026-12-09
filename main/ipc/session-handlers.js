@@ -958,6 +958,58 @@ function registerSessionIpc(ipcMain, deps) {
     };
   });
 
+  // 会话内跨线路切模型（2026-12-09，Issue #826 / 反馈雷达 #2；口径见 core/session-route-switch.js）：
+  // 菜单先问这个会话能换到哪条线路、列哪些模型；选了就按新线路重启本会话、接着原对话，重启后核对线路与模型都对上才报成功。
+  function crossRouteTargetOf(session) {
+    const dataDir = require('../../core/data-dir').getHubDataDir();
+    const proxy = require('../../core/company-model-proxy');
+    let companyCli = false;
+    // 公司模型要本机真装了 CodeAgent（只用免费 API 的新人看不到「换到公司模型」）；网关要默认源有 key 且没被停用（审查 fe217b24 P1-1）。
+    try { companyCli = !!require('../../core/hub-config').getConfig().companyCli && !!require('../../core/codeagent-config').isCodeAgentInstalled(); } catch { companyCli = false; }
+    let gatewayConfigured = false;
+    try { gatewayConfigured = require('../../core/api-sources').enabledSources(dataDir).some(source => source.id === 'default'); } catch { gatewayConfigured = false; }
+    return require('../../core/session-route-switch').crossRouteTarget(session, {
+      restartable: !session.runtimeBackend || session.runtimeBackend === 'pty' || (session.runtimeBackend === 'claude-stream-json' && !!sessionManager.isChannelManaged?.(session.id)),
+      companyCli, gatewayConfigured, companyModels: (() => { try { return proxy.MODEL_IDS; } catch { return []; } })(),
+      gatewayModels: id => { try { return proxy.gatewayShownIds(dataDir, id); } catch { return []; } },
+    });
+  }
+  ipcMain.handle('session:cross-route-models', (_event, payload = {}) => {
+    const session = sessionManager.getSession(String(payload.sessionId || ''));
+    if (!session) return { ok: false, target: null };
+    try { return { ok: true, target: crossRouteTargetOf(session) }; } catch (error) { return { ok: false, target: null, message: error.message }; }
+  });
+  const routeSwitching = new Set();
+  ipcMain.handle('session:switch-route', async (_event, payload = {}) => {
+    const sessionId = String(payload.sessionId || '');
+    const modelId = typeof payload.modelId === 'string' ? payload.modelId.trim() : '';
+    const session = sessionManager.getSession(sessionId);
+    if (!session) return { ok: false, error: 'session-not-found', message: '会话不存在或已经休眠，唤醒后再切' };
+    const target = crossRouteTargetOf(session);
+    if (!target || !target.models.includes(modelId)) return { ok: false, error: 'invalid-target', message: '这个会话不能换到所选的线路或模型，请新建会话' };
+    if (routeSwitching.has(sessionId)) return { ok: false, error: 'busy', message: '上一次切换还没结束，请稍候' };
+    const busyNow = s => !!s && (require('../../core/session-permission-switch').turnBusy(s, { turnActive: sessionManager.isAgentTurnActive?.(sessionId) === true })
+      || require('../../core/session-runtime-truth').sessionRuntimeIsActive(s) || s.status === 'running');
+    if (busyNow(session)) return { ok: false, error: 'busy', message: 'AI 正在回答，等这一轮结束再换线路' };
+    routeSwitching.add(sessionId);
+    try {
+      const rs = require('../../core/session-route-switch');
+      const guard = ({ allowSuspended = false } = {}) => allowSuspended || !busyNow(sessionManager.getSession(sessionId));
+      const fresh = await restartSession(sessionId, rs.overridesFor(target, modelId), { reason: 'route-switch', guard });
+      if (fresh?.notSwitched) return { ok: false, error: 'busy', message: '准备期间 AI 开始回答了，这次没换线路；等这一轮结束再换' };
+      if (!fresh || fresh.ok === false) return { ok: false, error: fresh?.error || 'restart-failed', message: fresh?.message || '会话重启失败，线路没有换' };
+      const current = sessionManager.getSession(sessionId);
+      if (!rs.verify(current, target, modelId)) {
+        return { ok: false, error: 'restart-mismatch', message: `会话已重启，但没换到「${target.label} · ${modelId}」（现在是 ${current?.companyUpstream === 'gateway' ? 'API 网关' : '公司模型'} · ${current?.currentModel?.id || '未知'}），请新建会话` };
+      }
+      // 换回公司模型后会话信息里没有 companyUpstream / companyGatewayId 这两个键，界面按「合并」更新会留着旧的 gateway：显式写成空串。
+      sendToRenderer('session-updated', { session: { ...current, companyUpstream: current.companyUpstream || '', companyGatewayId: current.companyGatewayId || '' } });
+      return { ok: true, target: target.target, model: current.currentModel };
+    } catch (error) {
+      return { ok: false, error: 'restart-failed', message: `换线路失败：${error?.message || error}` };
+    } finally { routeSwitching.delete(sessionId); }
+  });
+
   // Sidebar placement lives in renderer state for dormant cards, but a live
   // SessionManager must learn it immediately too. Restart and the bulk-idle
   // guard read this authority before the debounced state.json write completes.

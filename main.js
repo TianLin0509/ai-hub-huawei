@@ -3045,8 +3045,10 @@ async function ensureSessionLaunchAuth(kind, opts = {}) {
       const shared = await lanPoolService.snapshot({ force: true });
       if (!shared?.ready) throw new Error(lanPoolService.error || '共享主机模型服务尚未就绪');
     } else {
+      const readyFrom = Date.now();
       const status = await companyProxyService.ensureReady();
-      if (status.state === 'failed' || status.state === 'not-ready') throw new Error(status.message || '公司模型反代还没准备好');
+      const notReady = require('./main/company-proxy-service').readyFailureMessage(status, Date.now() - readyFrom);
+      if (notReady) throw new Error(notReady);
     }
   } else if (featureGateway && featureSource !== 'gateway') {
     // 自有接口 / 自有 API 账号：直连，不用拉起反代。
@@ -3059,8 +3061,10 @@ async function ensureSessionLaunchAuth(kind, opts = {}) {
       const shared = await lanPoolService.snapshot({ force: true });
       if (!shared?.ready) throw new Error(lanPoolService.error || '共享主机模型服务尚未就绪');
     } else {
+      const readyFrom = Date.now();
       const status = await companyProxyService.ensureReady();
-      if (status.state === 'failed' || status.state === 'not-ready') throw new Error(status.message || '公司模型反代还没准备好');
+      const notReady = require('./main/company-proxy-service').readyFailureMessage(status, Date.now() - readyFrom);
+      if (notReady) throw new Error(notReady);
     }
   }
   // Both checks are read-only; run them side by side. A login problem is

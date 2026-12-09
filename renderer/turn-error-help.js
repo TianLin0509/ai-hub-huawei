@@ -20,6 +20,15 @@ const KINDS = [
   { kind: 'too-large', test: /(?:status|HTTP|Error:?)\s*413(?!\d)|payload\s*too\s*large|request[\s_]*(?:entity[\s_]*)?too[\s_]*large|请求太大/i,
     title: '上下文太长，公司模型拒收', detail: '', actions: ['compact', 'new-session'],
     labels: { compact: '压缩后继续', 'new-session': '新开会话接着聊' } },
+  // 公司模型网关自己的三种失败（Issue #197 #535 #562，2026-12-09）：原来都落到「模型服务暂时连不上」，用户不知道是排队、不在内网还是网关超时。
+  // 排队太久的原文来自 core/company-proxy/gateway-provider.mjs（「网关排队太久：「模型」每次等 N 秒还没开始回答」），换个首字快的模型最管用，所以「换个模型」在前。
+  { kind: 'gateway-busy', test: /网关排队太久/,
+    titleOf: value => { const m = /网关排队太久：「([^」\n]{1,60})」/.exec(value); return m ? `「${m[1]}」排队太久，一直没开始回答` : '模型排队太久，一直没开始回答'; },
+    title: '模型排队太久，一直没开始回答', detail: '网关上这个模型现在很忙，等了很久还没开始回答。换一个模型通常马上能答；也可以稍后重试这一条。对话不会丢。', actions: ['model', 'retry'] },
+  { kind: 'gateway-offline', test: /连不上网关：/,
+    title: '连不上公司网关，电脑可能不在内网', detail: '在家或出差时要先连上公司 VPN；连上后点「重试这一条」。网关地址不对的话到「设置 → 自有 API」改。', actions: ['retry', 'company-api'] },
+  { kind: 'gateway-timeout', test: /(?:status|HTTP|Error:?)\s*504(?!\d)|gateway\s*time-?out/i,
+    title: '模型网关超时（504），这一轮没有完成', detail: '公司模型网关这次没在规定时间内答复，通常是网关忙，重试一次一般就好；连续出现就换个模型。', actions: ['retry', 'model', 'feedback'] },
   // API 网关（2026-11-20）：本机代理已把网关报错翻成「API 网关：…」开头的人话（core/api-gateway-errors.js 的 ERROR_PREFIX），
   // 这几类要先认，否则「网关」二字会落到下面的「服务连不上 / 网络波动」，key 无效会落到「登录过期 → 账号页」。
   { kind: 'gateway-key', test: /API 网关：key 无效/,
@@ -60,10 +69,13 @@ function classifyError(text) {
   // Hub 自己接在 Codex 报错回合末尾的那段（core/codex-transcript-parser.js 的 CODEX_TURN_ERROR_PREFIX）一定是报错，
   // 公司反代的中文报错以句号结尾（「……这一轮没有完成，请重试。」），不能被下面的句号规则挡掉。
   const hubMarked = /^API Error（(?:这一轮没有完成|pi 报错)）: /.test(whole);
-  if (whole.length > 800 || (!hubMarked && /[。！？]$/.test(whole))) return null;
-  const value = whole.slice(0, 2000);
+  // Hub 标过的报错一定是报错：网关回整页 HTML（504 Gateway Timeout）时去掉标签再看，不因超长不出卡（Issue #197 #535）。
+  const compact = hubMarked ? whole.replace(/<style[\s\S]*?<\/style>|<script[\s\S]*?<\/script>/gi, ' ').replace(/<[^>]{0,400}>/g, ' ').replace(/\s+/g, ' ').trim() : whole;
+  if ((hubMarked ? whole.length > 50000 : compact.length > 800) || (!hubMarked && /[。！？]$/.test(whole))) return null;
+  const value = compact.slice(0, 2000);
   if (!isErrorLine(value)) return null;
-  return KINDS.find(rule => rule.test.test(value)) || FALLBACK;
+  const rule = KINDS.find(r => r.test.test(value)) || FALLBACK;
+  return typeof rule.titleOf === 'function' ? { ...rule, title: rule.titleOf(value) } : rule;
 }
 
 // 「问问 Hub」（2026-11-19 J 席）：常显在对症按钮后面，带上这条报错打开底栏的问问 Hub 面板；面板没装上时不出现。

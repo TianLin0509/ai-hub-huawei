@@ -17,6 +17,9 @@
 // The report carries diagnostic facts and, on failure, at most 20 redacted stderr lines.
 // The stamp, signer log and unredacted CLI output never leave this module except the stamp into its cache.
 import { baseVersion } from './version-format.mjs';
+import { createRequire } from 'node:module';
+// 命令行所在的安装目录：旧布局 bin 的上一层，新布局 versions\<版本>\bin 的上三层（Issue #850）。
+const { installRootOf } = createRequire(import.meta.url)('./codeagent-cli-path.cjs');
 import { spawn as nodeSpawn } from 'node:child_process';
 import { mkdir, writeFile, rename, rm, lstat, open } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
@@ -405,7 +408,7 @@ async function probeNativeStampOnce({ cliExe, configDir, expectedVersion, workRo
     // Keep the pair while the CLI still owns it: shutdown may remove its extracted
     // files. Some installations load the pair directly from their own bin folder.
     try {
-      await retainNativeRuntime(temp, nativeRuntimeDir, { codeagentDir: dirname(dirname(cliExe)),
+      await retainNativeRuntime(temp, nativeRuntimeDir, { codeagentDir: installRootOf(cliExe),
         loadRuntime: () => queryLoadedRuntime({ pid: cliPid, cliExe, spawnImpl }) });
       report.nativeRuntimeRetained = true;
     }

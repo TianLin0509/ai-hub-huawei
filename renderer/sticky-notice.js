@@ -9,7 +9,7 @@ const STACK_ID = 'hub-sticky-notices';
 function appendActionButton(document, host, label, run) {
   const button = document.createElement('button');
   button.type = 'button'; button.className = 'hub-sticky-notice-close'; button.textContent = label;
-  Object.assign(button.style, { marginLeft: '8px', cursor: 'pointer', font: 'inherit' });
+  Object.assign(button.style, { marginLeft: '8px', cursor: 'pointer', font: 'inherit', flex: 'none' });
   button.addEventListener('click', async () => {
     button.disabled = true;
     try { await run(); }
@@ -25,6 +25,22 @@ function appendCodeAgentLoginButton(document, host, ipcRenderer) {
     const result = await ipcRenderer.invoke('codeagent-pool:personal-login');
     if (result?.ok === false) throw new Error(result.error || '登录窗口未能打开');
   });
+}
+
+// 登录过期的会话（Issue #17）：在终端外重新登录后，正在跑的 CodeAgent 还停在登录提示、读不到新凭据，输入框回不来。
+// 提示条上第二个按钮「登录好了，重启会话」：按原对话重启这个会话（restart-session），成功后收起提示条；进行中按钮写「正在重启…」。
+// restart：界面的原地重启（renderer.js restartSessionInPlace，画面留在会话里）；没给时才直接调 restart-session。
+function appendCodeAgentRestartButton(document, host, ipcRenderer, sessionId, onDone, restart = null) {
+  let button = null;
+  button = appendActionButton(document, host, '登录好了，重启会话', async () => {
+    button.textContent = '正在重启会话…';
+    const result = typeof restart === 'function' ? await restart(sessionId) : await ipcRenderer.invoke('restart-session', sessionId);
+    // 失败原因放悬停说明，按钮上只写短句，免得挤掉提示正文（审查 P2-1）。
+    if (!result || result.ok === false) { button.title = (result && result.message) || ''; throw new Error('会话重启失败'); }
+    button.textContent = '已重启';
+    if (typeof onDone === 'function') onDone();
+  });
+  return button;
 }
 
 function stack(document) {
@@ -427,4 +443,4 @@ function registerModelCreationConfirmation(ipcRenderer, document) {
   });
 }
 
-module.exports = { appendActionButton, appendCodeAgentLoginButton, showStickyNotice, dismissStickyNotice, syncSessionScopedNotices, removeSessionNotices, showUnavailableModelNotice, registerModelCreationConfirmation, STACK_ID };
+module.exports = { appendActionButton, appendCodeAgentLoginButton, appendCodeAgentRestartButton, showStickyNotice, dismissStickyNotice, syncSessionScopedNotices, removeSessionNotices, showUnavailableModelNotice, registerModelCreationConfirmation, STACK_ID };

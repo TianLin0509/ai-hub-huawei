@@ -14,7 +14,8 @@ function cliFile(env = process.env) {
   // 启动壳（codeagent.cmd）升级时不一定变，优先比安装目录里的主程序。
   const dir = path.dirname(file);
   const root = path.basename(dir).toLowerCase() === 'bin' ? path.dirname(dir) : dir;
-  const main = path.join(root, 'bin', 'codeagentcli.exe');
+  // 新版（1.2616 起）命令行在 versions\<版本>\bin 下（Issue #850）。
+  const main = require('../../core/company-proxy/codeagent-cli-path.cjs').codeagentCliFile(root);
   return fs.existsSync(main) ? main : file;
 }
 

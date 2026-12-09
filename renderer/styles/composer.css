@@ -461,6 +461,10 @@
 .composer-resend-btn:hover { background: var(--surface-hover, rgba(0,0,0,.06)); }
 .composer-resend-close { flex: none; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--fg-muted, #5e6d7e); font-size: 15px; line-height: 22px; cursor: pointer; }
 .composer-resend-close:hover { background: var(--surface-hover, rgba(0,0,0,.06)); }
+/* 第二个出路（#171「改用 Claude Code 继续」）：DOM 里排在关闭按钮后面，显示在它前面。 */
+.composer-resend-alt { order: 1; }
+.composer-resend-alt[hidden] { display: none; }
+.composer-resend-close { order: 2; }
 
 /* 卡片引用（card-quote.js，2026-11-20）：复用粘贴块，只换外观——左边一道强调色竖线，和普通粘贴块区分开。 */
 .mr-input-box .fi-paste-chip {

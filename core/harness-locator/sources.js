@@ -148,6 +148,12 @@ function dshDesktopDirs(ctx) {
   return out;
 }
 
+// 1.2616 起按版本分目录装：命令行在 <安装目录>\versions\<版本>\bin 下，顶层 bin 只剩启动器（Issue #850）。
+function versionedBin(fsImpl, dir, source, out) {
+  const hit = require('../company-proxy/codeagent-cli-path.cjs').resolveCodeAgentCli(dir, { fsImpl });
+  if (hit.layout === 'versioned') out.push({ path: path.dirname(hit.file), source });
+}
+
 // CodeAgent 的注册表安装记录、App Paths 和常见安装目录（安装记录由调用方异步读好放进 ctx.codeagentInstalls）。
 function codeagentDirs(ctx) {
   const { env, fs: fsImpl } = ctx;
@@ -157,9 +163,13 @@ function codeagentDirs(ctx) {
     if (!dir) continue;
     const source = typeof rec === 'string' ? 'uninstall-key' : rec.source || 'uninstall-key';
     out.push({ path: dir, source }, { path: path.join(dir, 'bin'), source });
+    versionedBin(fsImpl, dir, source, out);
   }
   for (const base of [envGet(env, 'LOCALAPPDATA') && path.join(envGet(env, 'LOCALAPPDATA'), 'Programs'), envGet(env, 'LOCALAPPDATA'), envGet(env, 'ProgramFiles'), envGet(env, 'ProgramFiles(x86)')].filter(Boolean)) {
-    for (const name of subdirs(fsImpl, base)) if (/code\s*-?agent/i.test(name)) out.push({ path: path.join(base, name), source: 'known-dir' }, { path: path.join(base, name, 'bin'), source: 'known-dir' });
+    for (const name of subdirs(fsImpl, base)) if (/code\s*-?agent/i.test(name)) {
+      out.push({ path: path.join(base, name), source: 'known-dir' }, { path: path.join(base, name, 'bin'), source: 'known-dir' });
+      versionedBin(fsImpl, path.join(base, name), 'known-dir', out);
+    }
   }
   return out;
 }

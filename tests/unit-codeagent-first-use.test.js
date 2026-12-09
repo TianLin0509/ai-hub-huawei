@@ -128,8 +128,9 @@ test('常驻提示里的登录和后台按钮可操作，重复提示不重复�
   listeners.get('session-notice')(null, login);
   const stack = document.getElementById(notices.STACK_ID);
   assert.equal(stack.children.length, 1);
-  // 正文是一行（第一个子节点）+ 紧跟的「登录」按钮，重复提示不再叠按钮。
-  assert.equal(stack.children[0].children[0].children.length, 2);
+  // 正文是一行（第一个子节点）+ 紧跟的「登录」按钮 +「登录好了，重启会话」（Issue #17，会话中途过期登录完要重启才读到新凭据），重复提示不再叠按钮。
+  assert.equal(stack.children[0].children[0].children.length, 3);
+  assert.equal(stack.children[0].children[0].children[2].textContent, '登录好了，重启会话');
   await stack.children[0].children[0].children[1].listeners.click();
   assert.deepEqual(calls, ['codeagent-pool:personal-login']);
   listeners.get('session-notice')(null, { message: '请确认目录信任', sessionId: 'sid', persistent: true, action: 'open-backstage' });

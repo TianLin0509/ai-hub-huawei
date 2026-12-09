@@ -494,4 +494,21 @@ class CompanyProxyService {
   }
 }
 
-module.exports = { stripProxyEnv, CompanyProxyService, serverScript, systemCaArgs, noticeKey, noticeKindFor, NOTICE };
+// ensureReady 等完后给新建会话的报错（2026-12-09）：还在「准备中」（starting / 首次签名初始化）时说清已等多久、这次没建会话，
+// 文案以「公司模型反代还没准备好」开头，好落到 core/known-issues.js 的 company-proxy-not-ready（「等它就绪后重试」按钮）；
+// 原来直接抛初始化进度那句话，匹配不上任何已知解法，用户只看到通用卡（starting 时甚至不报、照样去建一个必然失败的会话）。
+// 真失败（账号没模型、崩溃等）照原文报；已就绪返回空串。
+function readyFailureMessage(status, waitedMs) {
+  const state = status?.state;
+  if (state === 'starting' || (state === 'not-ready' && (!status.code || status.code === 'INITIALIZING'))) {
+    const s = Math.max(1, Math.round((Number(waitedMs) || 0) / 1000));
+    const step = state === 'starting' ? '模型通道启动' : '首次签名初始化';
+    return `公司模型反代还没准备好：${step}已等了 ${s} 秒还在进行（平时 10–20 秒，CodeAgent 第一次启动或电脑很忙时会更久），这次没有建会话。点「等它就绪后重试」，好了会自动再建一次。`;
+  }
+  if (state === 'failed' || state === 'not-ready') return status.message || '公司模型反代还没准备好';
+  // 启动途中被停下（stopped）或正在排空停下（draining）：同样不放行去建一个连不上的会话（审查 1080e509 P1-1）。
+  if (state && state !== 'running') return '公司模型反代没能启动：模型通道已停下，这次没有建会话。点「重新启动模型通道」后再新建。';
+  return '';
+}
+
+module.exports = { readyFailureMessage, stripProxyEnv, CompanyProxyService, serverScript, systemCaArgs, noticeKey, noticeKindFor, NOTICE };

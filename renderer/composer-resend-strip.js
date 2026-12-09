@@ -17,7 +17,8 @@
 // store/key（可选）：按会话记住待重发的列表。切换会话、输入框重建后，新输入框照样挂出提示条。
 const { reasonText } = require('../core/message-text');
 
-function createResendStrip(doc, host, { resend, inputHas = () => false, store = null, key = '' } = {}) {
+// entry.help（可选，core/codeagent-send-stall.js）：{ text, primary, alt } —— 换一段说明、改主按钮文字，并亮出第二个按钮，点了交给 alt(text, entry)。
+function createResendStrip(doc, host, { resend, alt: onAlt = null, inputHas = () => false, store = null, key = '' } = {}) {
   const strip = doc.createElement('div');
   strip.className = 'composer-resend-strip';
   strip.hidden = true;
@@ -32,7 +33,12 @@ function createResendStrip(doc, host, { resend, inputHas = () => false, store = 
   close.className = 'composer-resend-close';
   close.textContent = '×';
   close.setAttribute('aria-label', '关闭这条提示');
-  strip.append(msg, retry, close);
+  const alt = doc.createElement('button');
+  alt.type = 'button';
+  alt.className = 'composer-resend-btn composer-resend-alt';
+  alt.hidden = true;
+  // 第二个按钮排在最后（视觉位置由样式定），已有调用方按 [msg, retry, close] 取子元素不受影响。
+  strip.append(msg, retry, close, alt);
   host.append(strip);
 
   let entries = [];
@@ -46,11 +52,15 @@ function createResendStrip(doc, host, { resend, inputHas = () => false, store = 
     const why = reasonText(entry.reason);
     const where = inputHas(entry.text) ? '原文已放回输入框' : '原文保存在这条提示里，点按钮直接发出（不动输入框里正在写的内容）';
     const more = entries.length > 1 ? `（还有 ${entries.length - 1} 条待处理）` : '';
-    msg.textContent = entry.uncertain
-      ? `这条消息可能没送到：${why}。${where}，请先到终端看一眼是否已收到${more}`
-      : `消息没发出去：${why}。${where}${more}`;
+    const help = entry.help && typeof entry.help === 'object' && entry.help.text ? entry.help : null;
+    msg.textContent = help ? `${help.text}。${where}${more}`
+      : entry.uncertain
+        ? `这条消息可能没送到：${why}。${where}，请先到终端看一眼是否已收到${more}`
+        : `消息没发出去：${why}。${where}${more}`;
     msg.title = msg.textContent; // 一行放不下时省略，悬停看全文
-    retry.textContent = entry.uncertain ? '确认没收到，重发' : '重发';
+    retry.textContent = help?.primary || (entry.uncertain ? '确认没收到，重发' : '重发');
+    alt.hidden = !(help?.alt && typeof onAlt === 'function');
+    alt.textContent = alt.hidden ? '' : help.alt;
     strip.dataset.kind = entry.uncertain ? 'uncertain' : 'not-sent';
     strip.hidden = false;
   };
@@ -71,10 +81,18 @@ function createResendStrip(doc, host, { resend, inputHas = () => false, store = 
     if (index >= 0) { entries.splice(index, 1); save(); render(); }
   });
 
+  // 第二个出路只是打开别的窗口，不代表这条已处理：条照旧挂着，原文还能在这里重发（复审 #183）。
+  alt.addEventListener('click', () => {
+    const entry = entries[0];
+    if (!entry || typeof onAlt !== 'function') return;
+    onAlt(entry.text, entry);
+  });
+
   const sameEntry = (a, b) => (a.submissionId && b.submissionId ? a.submissionId === b.submissionId : a.text === b.text);
   const api = {
-    show({ text, reason, uncertain = false, submissionId = '' } = {}) {
-      const entry = { text: String(text || ''), reason, uncertain: !!uncertain, submissionId: String(submissionId || '') };
+    show({ text, reason, uncertain = false, submissionId = '', help = null } = {}) {
+      const entry = { text: String(text || ''), reason, uncertain: !!uncertain, submissionId: String(submissionId || ''),
+        ...(help && typeof help === 'object' ? { help: { text: String(help.text || ''), primary: String(help.primary || ''), alt: String(help.alt || '') } } : {}) };
       if (!entry.text.trim()) return;
       entries = entries.filter(old => !sameEntry(old, entry));
       entries.push(entry);

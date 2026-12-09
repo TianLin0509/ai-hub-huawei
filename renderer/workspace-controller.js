@@ -13,6 +13,7 @@
   const companyProvider = Object.create(null);
   const companyPick = Object.create(null);
   let companyProxyStatus = null;
+  let proxyWaitTimer = null; // 新建会话等公司模型就绪时刷新按钮秒数，只在等的这几十秒里有
   const companyPickModel = kind => pickModelOf(kind, companyPick[kind]);
   const pickModelOf = (kind, pick) => {
     if (!pick) return '';
@@ -2342,6 +2343,7 @@
     return existingWorkspace;
   }
 
+  let handoffDraft = '';
   function closeNewSessionModal() {
     if (menuEl) menuEl.style.display = 'none';
     setError('');
@@ -2358,6 +2360,8 @@
 
   function openNewSessionModal(options = {}) {
     gatewayAutoOpened = false; gatewayInline?.close();
+    // 「改用 Claude Code 继续」带来的原文（#171）：只给这一次打开，建好会话后放进它的输入框；保留草稿重开时沿用。
+    if (!options.preserveDraft) handoffDraft = typeof options.handoffDraft === 'string' ? options.handoffDraft : '';
     for (const key of Object.keys(modelCardsExpanded)) delete modelCardsExpanded[key];
     void codeagentSetup.refresh().catch(error => setError('安装检测失败：' + error.message));
     window.__codeagentAccountsHide?.();
@@ -2829,7 +2833,19 @@
       else if (workspaceMode === 'default') workspace = await createDefaultWorkspace('未命名任务');
       if (submit) submit.textContent = '检查账号并启动…';
       // 公司模型反代还没就绪（刚启动或首次签名初始化）：主进程会等它准备好再建会话，按钮上说一声。
-      if (submit && companyApiKind(selectedKind) && companyPick[selectedKind]?.source === 'company' && companyProxyStatus?.state !== 'running') submit.textContent = '公司模型准备中（首次约 10–20 秒）…';
+      // 按钮每秒刷新「在做哪步 · 已等 N 秒」（renderer/company-proxy-wait-label.js），等满 90 秒主进程会报一张带「等它就绪后重试」的卡。
+      if (submit && companyApiKind(selectedKind) && companyPick[selectedKind]?.source === 'company' && companyProxyStatus?.state !== 'running') {
+        const { waitLabel } = require('./company-proxy-wait-label');
+        const waitFrom = Date.now();
+        const tick = () => {
+          if (!submitting) return;
+          // 就绪了：切回下一步的文字并停表，不停在最后一句「已等 N 秒」（审查 1080e509 P2-2）。
+          if (companyProxyStatus?.state === 'running') { submit.textContent = '检查账号并启动…'; clearInterval(proxyWaitTimer); proxyWaitTimer = null; return; }
+          submit.textContent = waitLabel(companyProxyStatus, Date.now() - waitFrom);
+        };
+        proxyWaitTimer = setInterval(tick, 1000);
+        tick();
+      }
       // 会话建没建成以「拿到会话」为准（session-create-outcome.js）：创建调用报错、但已收到带本次请求标识的
       // session-created 事件，也算建成；之后的附属步骤没成只给一行提示，不再报「创建失败」。
       // 点「创建会话」这一刻选的负责人（创建要等几秒，期间改下拉不影响这一次）。
@@ -2844,7 +2860,10 @@
         session = createOutcome.matchCreatedSession(createdEvents, createRequestId);
         if (!session) throw error;
         followup = { step: 'launch', error };
-      } finally { ipcRenderer.removeListener('session-created', onCreated); }
+      } finally {
+        ipcRenderer.removeListener('session-created', onCreated);
+        if (proxyWaitTimer) { clearInterval(proxyWaitTimer); proxyWaitTimer = null; }
+      }
       try {
         require('./codeagent-preference').rememberKind(selectedKind);
         require('./launch-last-workspace').remember(localStorage, { mode: workspaceMode, workspace });
@@ -2858,6 +2877,7 @@
       if (!followup && session && session.createWarning) {
         followup = { step: session.createWarning.step || 'launch', error: new Error(session.createWarning.message || String(session.createWarning)) };
       }
+      if (session?.id && handoffDraft) { try { window.__hubPrefillDraft?.(session.id, handoffDraft); } catch { /* 放不进去只是要用户自己粘贴 */ } handoffDraft = ''; }
       closeNewSessionModal();
       if (followup) {
         const outcome = createOutcome.classifyCreateOutcome({ session, followup });
@@ -2870,6 +2890,7 @@
       return null;
     } finally {
       submitting = false;
+      if (proxyWaitTimer) { clearInterval(proxyWaitTimer); proxyWaitTimer = null; }
       if (submit) submit.textContent = '创建会话';
       paint();
     }

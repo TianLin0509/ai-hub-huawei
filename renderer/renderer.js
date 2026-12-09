@@ -5807,9 +5807,35 @@ function reportFloatingSendFailure(sessionId, inputBox, text, reason, submission
     inputBox?.closest?.('.floating-input-bar')?._resendStrip?.show({ text, reason, uncertain: true, submissionId });
     return;
   }
-  showToast(`发送失败：${reason}。${restored ? '原文已放回输入框；' : ''}请先在终端核对是否已收到，再决定是否重发`, 'error', { sessionId });
-  inputBox?.closest?.('.floating-input-bar')?._resendStrip?.show({ text, reason, uncertain: true, submissionId });
+  // CodeAgent 卡片模式 30 秒没接下这条（#171）：说清原因，重发条给「重新发送」；能安全换工具时再给「改用 Claude Code 继续」。不叫人去终端看。
+  const help = require('../core/codeagent-send-stall').stallHelp(sessions.get(sessionId), reason, {
+    isMember: s => !!window.__teamUi?.memberInfo?.(s?.id),
+    guardReason: require('../core/session-permission-switch').guardReason,
+    kindAllowed: require('../core/distribution').kindAllowed });
+  showToast(help ? `${help.text}。${restored ? '原文已放回输入框。' : ''}` : `发送失败：${reason}。${restored ? '原文已放回输入框；' : ''}请先在终端核对是否已收到，再决定是否重发`, 'error', { sessionId });
+  inputBox?.closest?.('.floating-input-bar')?._resendStrip?.show({ text, reason, uncertain: true, submissionId, ...(help ? { help } : {}) });
 }
+
+// 「改用 Claude Code 继续」（#171，负责人 #183 拍板）：打开现成的新建会话窗口——预选 Claude Code、沿用工作目录，
+// 权限、接入方式、工作目录守卫都走窗口原流程；建好后原文放进新会话的输入框，由用户自己点发送。原会话和重发条都不动。
+const stallHandoffGate = require('../core/codeagent-send-stall').clickGate(1500);
+function continueInClaudeCode(sessionId, text) {
+  if (!stallHandoffGate()) return false;
+  if (!window.WorkspaceController?.openNewSessionModal) { showToast('新建会话窗口还没准备好，请稍后再点', 'error', { sessionId }); return false; }
+  window.WorkspaceController.openNewSessionModal(require('../core/codeagent-send-stall').handoffModalOptions(sessions.get(sessionId), text));
+  showToast('已打开新建会话窗口：建好 Claude Code 会话后，这条原文会放进它的输入框，由你点发送', 'info', { sessionId });
+  return true;
+}
+// 新建会话窗口建好会话后，把带过来的原文放进新会话的输入框（workspace-controller 的 handoffDraft）；输入框里已有内容就接在后面。
+window.__hubPrefillDraft = (sessionId, text) => {
+  const value = String(text || '');
+  if (!sessionId || !value.trim()) return;
+  const live = liveFloatingBar(sessionId)?.querySelector('.floating-input-box') || null;
+  const existing = live ? readContenteditablePlainText(live) : (floatingInputDrafts.get(sessionId) || '');
+  const merged = existing.trim() ? existing.replace(/\s+$/, '') + '\n' + value : value;
+  if (live) { replaceContenteditableText(live, merged); saveFloatingInputDraft(sessionId, live); }
+  else floatingInputDrafts.set(sessionId, merged);
+};
 
 // 右下角小提示 / 重启细条抬到输入栏上方（ui-polish.css 的 --hub-input-lift，2026-12-07 复审）：
 // - 只看当前屏上看得见的输入栏；没有（会话关了、只读会话、输入栏拆掉）就落回页脚上方的默认位置，不停在旧值；
@@ -6008,6 +6034,20 @@ async function reconnectSession(sessionId) {
 // 这里记下「重启期间保持打开」：休眠时仍选中它、主区显示「正在唤醒」，恢复后由 session-created 照常挂回终端和聊天框。
 // 只管用户当前正看着的会话；重启后台会话、或重启期间用户切走了，都不抢画面。
 const _restartKeepOpen = new Set();
+// 主进程那边会重启会话的操作（跨线路切模型等）：重启期间画面留在这个会话、分屏挂着，不被休眠事件踢回主页（审查 c35e1ff9 P1-2）。
+async function holdDuringRestart(sessionId, run) {
+  const keepOpen = activeSessionId === sessionId && !activeMeetingId;
+  if (keepOpen) _restartKeepOpen.add(sessionId);
+  const held = !keepOpen && !!sessionSplit?.hold(sessionId, '正在重启这个会话…');
+  let result;
+  try { result = await run(); }
+  catch (error) { result = null; restartInPlaceFailed(sessionId, error && error.message ? error.message : String(error)); throw error; }
+  finally { _restartKeepOpen.delete(sessionId); if (held) await sessionSplit.release(sessionId); }
+  // 休眠后没恢复起来：落到失败说明（再点左栏可重试），不留一直转圈的「正在唤醒」；没休眠（如「正在回答」被拦）时 restartInPlaceFailed 不动画面（审查 b1339ac5 P1-1）。
+  if (result && result.ok === false) restartInPlaceFailed(sessionId, result.message || '线路切换失败');
+  return result;
+}
+window.__hubHoldDuringRestart = holdDuringRestart;
 async function restartSessionInPlace(sessionId) {
   const keepOpen = activeSessionId === sessionId && !activeMeetingId;
   if (keepOpen) _restartKeepOpen.add(sessionId);
@@ -6406,6 +6446,8 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
         sendInput();
       } else sendInput(text);
     },
+    // CodeAgent 卡住时的第二个出路（#171）。
+    alt: text => continueInClaudeCode(sessionId, text),
   });
   // 重发条又挂出同一段原文（刚才那次没发出去）：卡片上被标「已重发」的按钮恢复可点（renderer/turn-error-help.js）。
   { const strip = bar._resendStrip, show = strip.show;
@@ -10898,7 +10940,12 @@ function handleSessionNotice(_event, payload = {}) {
       keepVisible: mustSee, needsAction: !!payload.action, anchor: noticeAnchor });
     if (notice && payload.action && !notice.dataset.action) {
       notice.dataset.action = payload.action;
-      if (payload.action === 'codeagent-login') notices.appendCodeAgentLoginButton(document, notice.children[0], ipcRenderer);
+      if (payload.action === 'codeagent-login') {
+        notices.appendCodeAgentLoginButton(document, notice.children[0], ipcRenderer);
+        // 会话中途登录过期（Issue #17）：登录完要重启这个会话，终端才读到新凭据、输入框回来。
+        if (payload.sessionId && sessions.has(payload.sessionId)) notices.appendCodeAgentRestartButton(document, notice.children[0], ipcRenderer, payload.sessionId, () => notice.remove?.(),
+          id => restartSessionInPlace(id));
+      }
       else if (payload.action === 'member-card-switch') {
         // 卡片成员改回终端被挡住：重试（再请后台停下、确认后切换）/ 强制切换（不等确认，按中断收尾这一轮后切换）。
         const run = force => async () => {

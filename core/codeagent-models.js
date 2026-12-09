@@ -355,8 +355,16 @@ function observeModel(session, value, { at = Date.now(), resolveSwitch = null, f
   // 2026-11-19 反馈（5.6.2 用户）：在后台（终端里 /model）把 maas-glm-5.2… 换成 GLM-5.3 后，回答已是 maas-glm-5-3-…，
   // 输入框下方的模型仍写旧的。原因是同一家一律当作 Auto 分流、保留原选择。具体模型（非 Auto）不会自己换代：
   // 同一家但版本号变了，就是用户换了模型——显示跟着改；能对回清单里的一项时连固定模型一起改，恢复会话也用它。
-  const versionSwitch = !expected && !sameId && sameFamily && !isAutoModel(currentId)
-    && versionsDiffer(modelVersion(currentId), modelVersion(id));
+  // 跨家族同理（Issue #678，2026-12-08「后台已改成 GLM5.3，卡片还是 DeepSeek4.1」）：Hub 没发起切换、原来又不是 Auto 分流项，
+  // 回答换成了另一家，只能是用户在后台换了模型，按同一套处理（对得回清单连固定模型一起改，对不回只改显示），不报「切换没有生效」。
+  // 只认「这个会话之前已由原模型答过、Hub 也没有待核对的切换」：首轮就偏离（没权限 / 下线被 CLI 静默退回）、
+  // 或 Hub 改设置后的切换还没核对（modelSwitchUnverified）时照旧报没生效、不改固定模型（审查 e007c714 P1-1）。
+  // 首轮偏离时卡片仍照实显示实际模型（crossFamilyShown），只是保留「没生效」提示、不改固定模型。
+  const answeredBefore = !!clean(session.codeagentActualModel) && modelFamily(clean(session.codeagentActualModel)) === modelFamily(currentId);
+  const crossFamilyShown = !expected && !sameId && !sameFamily && !!modelFamily(id) && !!currentId && !isAutoModel(currentId);
+  const crossFamilySwitch = crossFamilyShown && answeredBefore && !session.modelSwitchUnverified;
+  const versionSwitch = crossFamilySwitch || (!expected && !sameId && sameFamily && !isAutoModel(currentId)
+    && versionsDiffer(modelVersion(currentId), modelVersion(id)));
   // 同一次换代只记一次：对不回清单时固定模型不动，下一轮 currentId 仍是旧的固定模型，不拦会每轮重写会话信息、每轮记日志。
   const priorSwitch = session.codeagentBackendSwitch && typeof session.codeagentBackendSwitch === 'object' ? session.codeagentBackendSwitch : null;
   const alreadyNoted = versionSwitch && priorSwitch && clean(priorSwitch.from).toLowerCase() === currentId.toLowerCase()
@@ -380,7 +388,7 @@ function observeModel(session, value, { at = Date.now(), resolveSwitch = null, f
   } else if (alreadyNoted) {
     // 已记过的换代：什么都不改（codeagentActualModel 也没变），返回 null，不再写会话信息和日志。
   } else if (switchMismatch || !sameId && !sameFamily) {
-    if (!session.fixedModel) fields.currentModel = { id, displayName: modelLabel(id) };
+    if (!session.fixedModel || crossFamilyShown) fields.currentModel = { id, displayName: modelLabel(id) };
     const requested = switchMismatch ? expected : currentId;
     if (requested) {
       fields.codeagentRequestedModel = requested;
@@ -388,6 +396,8 @@ function observeModel(session, value, { at = Date.now(), resolveSwitch = null, f
         ...(session.fixedModel ? { fixedModel: session.fixedModel } : {}), ...(switchMismatch ? { manualSwitch: true } : {}) };
     }
   }
+  // 后台又换回了原来的固定模型：上次记下的换代作废，免得休眠恢复时还按它放弃固定模型（审查 e007c714 P2-1）。
+  if (sameId && priorSwitch && !('codeagentBackendSwitch' in fields)) fields.codeagentBackendSwitch = null;
   if (followActual) {
     // Keep an Auto/menu alias when it describes this backend. A backend-only
     // name cannot be used as a launch argument unless the account catalog maps it.

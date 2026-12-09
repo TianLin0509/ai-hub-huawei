@@ -7,6 +7,8 @@ import { createRequire } from 'node:module';
 import { isSignerVersion } from './version-format.mjs';
 
 const require = createRequire(import.meta.url);
+// 命令行和签名运行库在安装目录里的位置（新旧两种安装布局，Issue #850）。
+const cliPath = require('./codeagent-cli-path.cjs');
 const DLL = 'libsnap_engine.dll', FFI = 'koffi.node';
 const fail = code => Object.assign(new Error(code), { code });
 async function plainFile(file, maxBytes = 128 * 1024 * 1024) {
@@ -43,7 +45,7 @@ async function loadedPair(files, codeagentDir, tempDir) {
 }
 
 export async function findNativeRuntime({ codeagentDir, runtimeDir, tempDir } = {}) {
-  for (const dir of [runtimeDir, codeagentDir && join(codeagentDir, 'bin')].filter(Boolean)) {
+  for (const dir of [runtimeDir, codeagentDir && cliPath.codeagentCliBin(codeagentDir)].filter(Boolean)) {
     const hit = await pair(dir); if (hit) return hit;
   }
   if (!tempDir) return null;
@@ -122,7 +124,7 @@ export function createNativeSigner({ version, cacheDir, codeagentDir, runtimeDir
       let u; try { u = new URL(telemetryUrl); } catch { throw fail('SIGNER_CONFIGURATION_INVALID'); }
       if (u.protocol !== 'https:' || u.username || u.password || u.search || u.hash) throw fail('SIGNER_CONFIGURATION_INVALID');
     }
-    if (!await plainFile(join(codeagentDir, 'bin', 'codeagentcli.exe'), 512 * 1024 * 1024)) throw fail('SIGNER_CODEAGENT_MISSING');
+    if (!await plainFile(cliPath.codeagentCliFile(codeagentDir), 512 * 1024 * 1024)) throw fail('SIGNER_CODEAGENT_MISSING');
     const file = join(cacheDir, 'codeagent-version-stamp');
     if (!await plainFile(file, 512)) throw fail('SIGNER_STAMP_INVALID');
     const lines = (await readFile(file, 'utf8')).trimEnd().split(/\r?\n/);

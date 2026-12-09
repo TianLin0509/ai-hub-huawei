@@ -261,7 +261,7 @@ test('stderr redaction masks complete spaced profile names through raw and two J
 test('the unpacked proxy module tree imports and redacts without a parent hub-feedback.js', async t => {
   const root = temp(t), copied = path.join(root, 'core', 'company-proxy');
   fs.cpSync(path.join(__dirname, '../core/company-proxy'), copied, { recursive: true,
-    filter: file => fs.statSync(file).isDirectory() || /\.(?:mjs|json)$/.test(file) });
+    filter: file => fs.statSync(file).isDirectory() || /\.(?:mjs|cjs|json)$/.test(file) });
   assert.equal(fs.existsSync(path.join(root, 'core/hub-feedback.js')), false);
   const isolated = await import(pathToFileURL(path.join(copied, 'native-stamp.mjs')).href);
   const token = 'sk-' + 'a'.repeat(40);

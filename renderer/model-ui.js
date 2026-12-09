@@ -554,6 +554,7 @@ function createModelUiController({
       if (strategy && !opt.disabled && !(session && session._modelSwitchPending)) {
         item.addEventListener('click', (event) => {
           event.stopPropagation();
+          if (menu.dataset.crossBusy === '1') return;
           if (current) { closeModelPicker(); return; }
           void switchModel(sessionId, opt, menu, badgeEl);
         });
@@ -570,6 +571,68 @@ function createModelUiController({
     if (!text) return;
     const note = menuNote(menu, text);
     note.classList.add('model-picker-backstage-hint');
+  }
+
+  // 换到另一条线路（2026-12-09，Issue #826）：公司模型 ⇄ API 网关，主进程按新线路重启本会话、接着原对话（core/session-route-switch.js）。
+  // 点下去当场写「正在换到…」，结束时成功关菜单、失败就地写原因；不让用户对着菜单猜。
+  async function appendCrossRoute(menu, badgeEl, sessionId) {
+    if (typeof ipcRenderer.invoke !== 'function') return;
+    // 只有走公司反代的 Claude 会话能就地换线路（同 core/session-route-switch.js crossRouteTarget 的前置条件），别的会话不多问一次。
+    const s = sessions.get(sessionId);
+    if (!s || String(s.kind || '').replace(/-resume$/, '') !== 'claude' || s.companyRoute !== 'proxy') return;
+    const r = await ipcRenderer.invoke('session:cross-route-models', { sessionId }).catch(() => null);
+    const target = r && r.ok && r.target;
+    if (!target || !Array.isArray(target.models) || !target.models.length || !openModelPicker || openModelPicker.el !== menu || menu._removed) return;
+    // 顶部那句「换线路请新建会话」在能就地换线路时改成指向下面这一组，别和新入口打架。
+    menu.querySelectorAll('.model-picker-note').forEach(note => { if (/换线路请新建会话/.test(note.textContent)) note.textContent = note.textContent.replace('换线路请新建会话', `换到${target.label}见下方`); });
+    const cap = document.createElement('div');
+    cap.className = 'model-picker-cap model-picker-cross-cap';
+    cap.textContent = `换到${target.label} · 会重启本会话、接着聊（约 10 秒）`;
+    menu.appendChild(cap);
+    for (const id of target.models) {
+      const item = document.createElement('div');
+      item.className = 'model-picker-item model-picker-cross';
+      item.dataset.crossRouteModel = id;
+      item.title = `换到${target.label}的 ${id}：Hub 会重启这个会话并接着原来的对话`;
+      item.innerHTML = `<span class="model-picker-check"></span><span class="model-picker-label">${escapeHtml(id)}</span>`;
+      item.addEventListener('click', async event => {
+        event.stopPropagation();
+        if (menu.dataset.crossBusy === '1') return;
+        menu.dataset.crossBusy = '1';
+        // 换线路进行中整张菜单都不能点（包括上面同线路的模型），免得并发再切一次（审查 fe217b24 P1-2）。
+        menu.querySelectorAll('.model-picker-item').forEach(el => el.classList.add('disabled'));
+        menu.querySelector('.model-picker-note[data-cross-note]')?.remove();
+        const note = menuNote(menu, `正在换到${target.label} · ${id}：重启会话并接着原对话…`, 'pending');
+        note.dataset.crossNote = '1';
+        const started = Date.now();
+        const timer = setInterval(() => { note.textContent = `正在换到${target.label} · ${id}：重启会话并接着原对话…（已 ${Math.round((Date.now() - started) / 1000)} 秒）`; }, 1000);
+        const session = sessions.get(sessionId);
+        if (session) { session._modelSwitchPending = { id, label: id }; updateActiveModelChip(); }
+        let result;
+        const invokeSwitch = () => ipcRenderer.invoke('session:switch-route', { sessionId, modelId: id });
+        try { result = typeof globalThis.__hubHoldDuringRestart === 'function' ? await globalThis.__hubHoldDuringRestart(sessionId, invokeSwitch) : await invokeSwitch(); }
+        catch (error) { result = { ok: false, message: error && error.message ? error.message : String(error) }; }
+        finally {
+          clearInterval(timer);
+          const live = sessions.get(sessionId);
+          if (live && live._modelSwitchPending?.id === id) live._modelSwitchPending = null;
+          updateActiveModelChip();
+        }
+        if (result && result.ok) {
+          // 菜单中途被关掉时成功也说一声（审查 fe217b24 P2-2）。
+          if ((menu._removed || !menu.isConnected) && typeof globalThis.showToast === 'function') globalThis.showToast(`已换到${target.label} · ${id}`, 'success');
+          closeModelPicker(); return;
+        }
+        const reason = `没换成：${(result && result.message) || '未知原因'}`;
+        // 菜单已被关掉（点了别处）：失败原因改用提示条，不能悄悄没了。
+        if (menu._removed || !menu.isConnected) { if (typeof globalThis.showToast === 'function') globalThis.showToast(reason, 'warning'); return; }
+        delete menu.dataset.crossBusy;
+        menu.querySelectorAll('.model-picker-item').forEach(el => el.classList.remove('disabled'));
+        note.textContent = reason;
+        note.dataset.state = 'warning';
+      });
+      menu.appendChild(item);
+    }
   }
 
   async function showModelPicker(badgeEl, sessionId) {
@@ -610,6 +673,7 @@ function createModelUiController({
           text: `实时目录刷新失败，已使用本地兜底：${catalog.refreshError}`,
           state: 'warning',
         } : null);
+        await appendCrossRoute(menu, badgeEl, sessionId);
         placeMenu(menu, badgeEl);
       }
     } catch (error) {

@@ -332,10 +332,13 @@ function localModelOptions(dataDir, env = process.env) {
 // 只读文件文本，不运行任何程序。
 const CLI_EXE = 'codeagentcli.exe';
 function installDirAround(start, levels = 5) {
-  const cli = dir => { try { return fs.statSync(path.join(dir, 'bin', CLI_EXE)).isFile(); } catch { return false; } };
+  // 旧布局 bin\codeagentcli.exe、新布局 versions\<版本>\bin\codeagentcli.exe 都算（Issue #850）。
+  const cli = dir => require('./company-proxy/codeagent-cli-path.cjs').hasCodeAgentCli(dir);
   let dir = start;
   for (let i = 0; i <= levels && dir; i++) {
     if (path.basename(dir).toLowerCase() === CLI_EXE) { dir = path.dirname(dir); continue; }
+    // 走到了新布局的版本目录里：安装目录是 versions 的上一层。
+    if (path.basename(path.dirname(dir)).toLowerCase() === 'versions' && cli(path.dirname(path.dirname(dir)))) return path.dirname(path.dirname(dir));
     if (cli(dir)) return dir;
     const up = path.dirname(dir);
     if (up === dir) break;

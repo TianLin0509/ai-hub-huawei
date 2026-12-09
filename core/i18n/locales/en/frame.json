@@ -1321,5 +1321,21 @@
   "打开内源投稿页失败": "Failed to open inner-source submission page",
   "AgentCenter 套件": "AgentCenter suite",
   "⭐ 高频实用": "⭐ High-frequency",
-  "自动发现本机员工助手高频办公技能与 AgentCenter 研发套件，一键导入本机 AI 使用": "Auto-discovers local Employee Assistant office skills & AgentCenter dev suites for one-click import"
+  "自动发现本机员工助手高频办公技能与 AgentCenter 研发套件，一键导入本机 AI 使用": "Auto-discovers local Employee Assistant office skills & AgentCenter dev suites for one-click import",
+  "换到{0} · 会重启本会话、接着聊（约 10 秒）": "Switch to {0} · restarts this session and continues the chat (about 10 s)",
+  "换到{0}的 {1}：Hub 会重启这个会话并接着原来的对话": "Switch to {1} on {0}: Hub restarts this session and continues the same conversation",
+  "正在换到{0} · {1}：重启会话并接着原对话…": "Switching to {0} · {1}: restarting the session and continuing the conversation…",
+  "正在换到{0} · {1}：重启会话并接着原对话…（已 {2} 秒）": "Switching to {0} · {1}: restarting the session and continuing the conversation… ({2} s)",
+  "没换成：{0}": "Not switched: {0}",
+  "登录好了，重启会话": "Logged in — restart session",
+  "已重启": "Restarted",
+  "换线路请新建会话": "start a new session to change routes",
+  "换到{0}见下方": "to switch to {0}, see below",
+  "线路切换失败": "Couldn't switch route",
+  "已换到{0} · {1}": "Switched to {0} · {1}",
+  "新建会话窗口还没准备好，请稍后再点": "The new-session window isn't ready yet; please try again in a moment",
+  "已打开新建会话窗口：建好 Claude Code 会话后，这条原文会放进它的输入框，由你点发送": "Opened the new-session window: once the Claude Code session is created, this text will be placed in its input box for you to send",
+  "CodeAgent 30 秒没接下这条消息。常见原因：CodeAgent 还没登录，或公司网络拦住了它连账号服务": "CodeAgent didn't accept this message within 30 seconds. Common causes: CodeAgent isn't signed in yet, or the company network is blocking its account service",
+  "重新发送": "Resend",
+  "改用 Claude Code 继续": "Continue in Claude Code"
 }

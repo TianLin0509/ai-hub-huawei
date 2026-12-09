@@ -1020,6 +1020,70 @@ async function caseSwitch() {
   try { fs.copyFileSync(path.join(dataDir, 'logs', 'codeagent-usage-menu.log'), path.join(out, 'codeagent-usage-menu.log')); } catch {}
 }
 
+// P1 稳定性（2026-12-09）：CodeAgent 用户的完整路径按 N 次统计——新建会话 → 首问 → 回答（首答秒数）→ 会话内换模型 → 再问 →
+// 实际作答模型（会话记录）与卡片显示（会话信息 currentModel）一致。每次新建一个会话、用完关掉；卡在哪步写进 stuck。
+//   node tests/e2e-company-sess-stress-real.js --exe <AI Hub Community.exe> --case p1 [--n 5] [--targets GLM-5.2-WX-Auto,deepseek-v4.1-flash-1017]
+async function caseP1() {
+  await bootHub('p1');
+  const n = Number(arg('--n', '5'));
+  const targets = String(arg('--targets', 'GLM-5.2-WX-Auto,deepseek-v4.1-flash-1017')).split(',').filter(Boolean);
+  report.p1 = [];
+  let ok = 0;
+  for (let i = 0; i < n; i++) {
+    const row = { i: i + 1, stuck: '' };
+    let sid = null;
+    try {
+      const t0 = Date.now();
+      row.stuck = 'create';
+      const created = await createSession('codeagent');
+      sid = created.sid; row.createMs = created.ms; row.runMode = created.info?.runMode || created.info?.agentRuntime || '';
+      row.stuck = 'ready';
+      row.ready = await waitSessionReady(sid, created.info || {}, 240000);
+      if (!row.ready) throw Error('会话没就绪');
+      const card = async () => c.eval(`(() => { const s = sessions.get(${j(sid)}); return s ? (s.currentModel?.id || '') : ''; })()`).catch(() => '');
+      const ask = async tag => {
+        const mark = tag + i + Date.now().toString(36).slice(-3);
+        const asked = Date.now();
+        await sendText(sid, `${mark} 请只回复 好的`, { keepView: true });
+        const answered = await waitOverlay(sid, new RegExp(`${mark}[\s\S]*好的`), 180000);
+        const secs = Math.round((Date.now() - asked) / 100) / 10;
+        let actual = '';
+        for (let w = 0; w < 15 && !actual; w++) { await sleep(2000); actual = lastTranscriptModel(asked - 2000, mark); }
+        await sleep(3000); // 主进程按会话记录核对实际模型（turn-complete / stop-hook）后再读卡片
+        return { answered, secs, actual, card: await card() };
+      };
+      row.stuck = 'first-answer';
+      row.a1 = await ask('P1A');
+      row.firstAnswerS = row.a1.secs; row.firstAnswerFromCreateS = Math.round((Date.now() - t0) / 1000);
+      if (!row.a1.answered) throw Error('首问没等到回答');
+      row.stuck = 'switch';
+      const to = targets.find(m => !sameSwitchModel(row.a1.actual || row.a1.card, m)) || targets[0];
+      const sw = await c.eval(`require('electron').ipcRenderer.invoke('codeagent:switch-model', { sessionId: ${j(sid)}, modelId: ${j(to)} })`).catch(error => ({ ok: false, message: String(error.message || error) }));
+      row.switch = { to, ok: !!sw?.ok, mode: sw?.mode || '', message: String(sw?.message || '').slice(0, 160) };
+      if (!sw?.ok) throw Error('换模型接口没报成功：' + row.switch.message);
+      row.stuck = 'second-answer';
+      row.a2 = await ask('P1B');
+      if (!row.a2.answered) throw Error('换模型后没等到回答');
+      row.stuck = 'card-mismatch';
+      row.actualIsTarget = sameSwitchModel(row.a2.actual, to);
+      row.cardMatchesActual = sameSwitchModel(row.a2.actual, row.a2.card) || sameSwitchModel(row.a2.card, row.a2.actual);
+      if (!row.actualIsTarget || !row.cardMatchesActual) { await shot('p1-mismatch-' + (i + 1)); throw Error('实际模型或卡片不对'); }
+      row.stuck = ''; row.ok = true; ok += 1;
+    } catch (error) {
+      row.error = String(error.message || error).slice(0, 300);
+      if (error.ui) row.ui = error.ui;
+      await shot('p1-fail-' + (i + 1)).catch(() => {});
+    }
+    report.p1.push(row);
+    log('P1 第 ' + (i + 1) + ' 次', row);
+    if (sid) { await c.eval(`require('electron').ipcRenderer.invoke('close-session', ${j(sid)})`).catch(() => {}); await sleep(3000); }
+  }
+  const firsts = report.p1.filter(r => r.firstAnswerS).map(r => r.firstAnswerS).sort((a, b) => a - b);
+  report.p1Summary = { n, ok, firstAnswerMedianS: firsts.length ? firsts[Math.floor(firsts.length / 2)] : null,
+    stuck: report.p1.filter(r => !r.ok).map(r => ({ i: r.i, stuck: r.stuck, error: r.error })) };
+  check(`P1：新建→首问→回答→换模型→再问，实际模型对、卡片与实际一致（${n} 次里 ${ok} 次）`, ok === n, report.p1Summary);
+}
+
 // F06 主动组队：启动中心「群聊」拉 3 个默认成员（公司默认 CodeAgent）→ 一句话 → 3 个成员各自回答。
 async function caseGroup() {
   await bootHub('group');
@@ -1652,6 +1716,7 @@ async function main() {
   else if (caseName === 'firstopen') await caseFirstOpen();
   else if (caseName === 'draft') await caseDraft();
   else if (caseName === 'switch') await caseSwitch();
+  else if (caseName === 'p1') await caseP1();
   else if (caseName === 'assist') await caseAssistFirst();
   else if (caseName === 'multiline') await caseMultiline();
   else if (caseName === 'groupml') await caseGroupMultiline();

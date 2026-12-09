@@ -109,7 +109,10 @@ function codeagentIn(dir) {
     }
     return main;
   }
-  return null;
+  // 1.2616 起按版本分目录装：顶层只有启动器，命令行在 versions\<版本>\bin 下（Issue #850）。
+  const root = path.basename(dir).toLowerCase() === 'bin' ? path.dirname(dir) : dir;
+  const versioned = require('../company-proxy/codeagent-cli-path.cjs').resolveCodeAgentCli(root);
+  return versioned.layout === 'versioned' && !isIdeShell(versioned.file) ? versioned.file : null;
 }
 // 常见安装目录：%LOCALAPPDATA%\Programs、%ProgramFiles%、%ProgramFiles(x86)% 下名字里带 codeagent 的文件夹（本身和 bin 子目录）。
 function installDirs(env = process.env) {

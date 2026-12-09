@@ -51,6 +51,8 @@ import { initializeCacheOnlySigner } from './signer-init.mjs';
 import { probeNativeStamp, writeStampCache, configDirOf } from './native-stamp.mjs';
 import { createNativeSigner, findNativeRuntime } from './native-signer.mjs';
 import { isSignerVersion } from './version-format.mjs';
+// 命令行在安装目录里的位置（新旧两种安装布局），各处共用（Issue #850）。
+const cliPath = createRequire(import.meta.url)('./codeagent-cli-path.cjs');
 
 const exec = promisify(execFile);
 // The adapter's identity function name: only a clue to find the identity endpoint and its fields in the source.
@@ -346,15 +348,16 @@ export function parseCliVersion(text) {
 // 刚装好的电脑第一次启动可能很慢（杀毒扫描），等 40 秒；退出码非 0 但版本已经打印出来的，照样算读到。
 async function cliVersion(codeagentDir, run = exec) {
   try {
-    const { stdout, stderr } = await run(join(codeagentDir, 'bin', 'codeagentcli.exe'), ['--version'], { windowsHide: true, timeout: 40000, maxBuffer: 32768, encoding: 'utf8' });
+    const { stdout, stderr } = await run(cliPath.codeagentCliFile(codeagentDir), ['--version'], { windowsHide: true, timeout: 40000, maxBuffer: 32768, encoding: 'utf8' });
     return parseCliVersion(String(stdout || '') + '\n' + String(stderr || ''));
   } catch (error) { return parseCliVersion(String(error?.stdout || '') + '\n' + String(error?.stderr || '')); }
 }
 
 // CodeAgent 不一定装在默认目录（2026-11-09 同事新装 5.5.50 报「信息不全」）。Hub 建会话早就会到处找，这里按同样的范围找：
 // 默认目录 → 当前 PATH → Program Files 与 LocalAppData\Programs 下名字带 codeagent 的文件夹 → 卸载注册表 → 注册表里最新的 PATH。
-const hasCodeAgentCli = dir => existsSync(join(dir, 'bin', 'codeagentcli.exe'));
-const installRootOf = dir => { const clean = String(dir || '').trim().replace(/^"|"$/g, '').replace(/[\\/]+$/, ''); return basename(clean).toLowerCase() === 'bin' ? dirname(clean) : clean; };
+const hasCodeAgentCli = dir => cliPath.hasCodeAgentCli(dir);
+// <安装目录>\bin、新布局的 <安装目录>\versions\<版本>[\bin] 都归到 <安装目录>（注册表登记的、Hub 传来的都是这一层）。
+const installRootOf = dir => cliPath.installRootOf(dir);
 function namedInstallDirs(env) {
   const out = [];
   for (const base of [env.ProgramW6432, env.ProgramFiles, env['ProgramFiles(x86)'], env.LOCALAPPDATA && join(env.LOCALAPPDATA, 'Programs')].filter(Boolean)) {
@@ -371,7 +374,12 @@ async function registryInstallDirs() {
     return (Array.isArray(rows) ? rows : [rows]).filter(v => typeof v === 'string' && v.trim());
   } catch { return []; }
 }
-/** 返回含 bin\\codeagentcli.exe 的安装目录；都没有返回 ''。 */
+/** 新版安装布局里找不到命令行时给用户看的说明（Issue #850）。 */
+export function codeagentMissingText(codeagentDir) {
+  return cliPath.VERSIONED_MISSING_TEXT + `：${codeagentDir} 里只有 CodeAgent 启动器，versions 目录下没有 codeagentcli.exe。` +
+    '请先在命令行运行一次 codeagent，让它把新版本装完整；仍不行就重装 CodeAgent，然后到「设置 → 自有 API」点「重新启动模型通道」。';
+}
+/** 返回含 codeagentcli.exe 的安装目录（旧布局在 bin 下，新布局在 versions\\<版本>\\bin 下）；都没有返回 ''。 */
 // main 经 AI_HUB_CODEAGENT_VERSION 传来的版本，只在它说的是同一份安装（AI_HUB_CODEAGENT_INSTALL_DIR）时才算数。
 export function hubKnownVersion(env, codeagentDir) {
   const version = text(env.AI_HUB_CODEAGENT_VERSION), dir = installRootOf(env.AI_HUB_CODEAGENT_INSTALL_DIR);
@@ -565,7 +573,12 @@ export async function resolveUpstreamProfile({ dataDir, env = process.env, versi
     const found = await dirFinder({ env });
     note('codeagentDir', found ? 'search:found' : 'search:not-found');
     if (found) { if (found !== profile.codeagentDir) profile.sources.codeagentDir = 'discovered'; profile.codeagentDir = found; }
-    else profile.codeagentMissing = true;
+    else {
+      profile.codeagentMissing = true;
+      // 没有完整的安装时，找一份「新版布局只剩启动器」的，提示里说的就是它（装在非默认目录也一样，审查 P2-1）。
+      const partial = await dirFinder({ env, exists: cliPath.versionedCliMissing });
+      if (partial) profile.codeagentDir = partial;
+    }
   }
   if (profile.sources.zone && user.zoneChosenBy === 'settings') profile.sources.zone = 'settings';
   if (!profile.zone) {
@@ -665,10 +678,12 @@ export async function resolveUpstreamProfile({ dataDir, env = process.env, versi
   }
   if (missing.length) {
     const versionHint = !missing.includes('codeagentVersion') ? ''
+      : cliPath.versionedCliMissing(profile.codeagentDir) ? '\n' + codeagentMissingText(profile.codeagentDir)
       : profile.codeagentMissing ? '\n这台电脑上没找到 CodeAgent 程序（codeagentcli.exe）：查过默认目录、PATH、常见安装目录和系统安装记录。请先安装 CodeAgent，并在命令行里登录、对话一次，然后到「设置 → 自有 API」点「重新启动模型通道」。'
         : '\n找到了 CodeAgent，但它没有报出版本号。请在命令行运行 codeagent --version 确认能正常启动，然后到「设置 → 自有 API」点「重新启动模型通道」。';
     const onlyCodeAgent = missing.length === 1 && missing[0] === 'codeagentVersion';
     const head = !onlyCodeAgent ? '公司上游信息不全：' + missing.map(k => labels[k]).join('、')
+      : cliPath.versionedCliMissing(profile.codeagentDir) ? '公司模型暂时用不了：' + cliPath.VERSIONED_MISSING_TEXT
       : profile.codeagentMissing ? '公司模型暂时用不了：这台电脑上没找到 CodeAgent' : '公司模型暂时用不了：读不到 CodeAgent 版本';
     const error = new ProfileError('PROFILE_INCOMPLETE', head +
       '\n找过：' + missing.map(k => `${labels[k]}（${(tried[k] || []).join('、') || '无'}）`).join('；') + versionHint, missing);
@@ -760,6 +775,8 @@ export function stampProbeModels(profile, { dataDir = '', readConfigured = readC
  * -> { signer, adapterSha256, firstInit: { ran, ms, reason, cliRuns } }
  */
 export async function loadSigner(profile, { workDir, timeoutMs = SIGNER_INIT_TIMEOUT_MS, testOnlySpawnDelegate, stampProbe = probeNativeStamp, modelReaders } = {}) {
+  // 新版安装布局（顶层只有启动器）里找不到命令行：直接说清楚，不去启动不存在的程序（Issue #850：以前落到「Windows 没能建立安全的后台运行环境」）。
+  if (cliPath.versionedCliMissing(profile.codeagentDir)) throw new ProfileError('CODEAGENT_CLI_MISSING', '公司模型暂时用不了：' + codeagentMissingText(profile.codeagentDir));
   const native = profile.signerMode === 'native' || !profile.adapterPackage;
   if (native && !isSignerVersion(profile.codeagentVersion)) throw new ProfileError('SIGNER_VERSION', '无法核实 CodeAgent 版本，请检查安装是否完整');
   let sha = 'hub-native', signerFile = '';
@@ -798,7 +815,7 @@ export async function loadSigner(profile, { workDir, timeoutMs = SIGNER_INIT_TIM
     const probeModels = stampProbeModels(profile, { dataDir: dirname(workDir), ...(modelReaders || {}) });
     const runProbe = async left => {
       try {
-        return await stampProbe({ cliExe: join(profile.codeagentDir, 'bin', 'codeagentcli.exe'), configDir: configDirOf(profile.personalCredential),
+        return await stampProbe({ cliExe: cliPath.codeagentCliFile(profile.codeagentDir), configDir: configDirOf(profile.personalCredential),
           expectedVersion: profile.codeagentVersion, workRoot, timeoutMs: left, model: probeModels.models[0] || '',
           fallbackModel: probeModels.models[1] || '', ...(native ? { nativeRuntimeDir: runtimeDir } : {}) });
       } catch (error) {

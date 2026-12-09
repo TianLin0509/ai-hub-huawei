@@ -1410,9 +1410,11 @@ function screenHasContent(lines) {
 // 「↑↓」类操作提示：菜单或选择框还开着（旧版/汉化界面的底栏写法不一，宁可当成没关）。
 const MENU_TRACES = /Select model|Switch model|选择模型|切换模型|Navigate\s*↑\s*↓|↑\s*\/?\s*↓|Back\s+esc|⌕\s*Search/i;
 function loginRequired(lines, session) {
-  // 已完成对话的会话不再按正文里的登录词拦截；首轮只检查底部六行非空内容。
-  return !session?.lastCompletedAt && require('./codeagent-model-probe').NEEDS_LOGIN.test(
-    lines.filter(line => line.trim()).slice(-6).join('\n'));
+  // 首轮只检查底部六行非空内容。已完成过回答的会话：正文里的登录词不拦，但底部是登录提示、屏幕上又没有输入框时，
+  // 是认证中途过期、终端停在了登录提示（Issue #17）：照样拦下，不把消息当用户名写进登录提示。
+  const bottom = lines.filter(line => line.trim()).slice(-6).join('\n');
+  if (!require('./codeagent-model-probe').NEEDS_LOGIN.test(bottom)) return false;
+  return !session?.lastCompletedAt || !promptInputAvailable(lines);
 }
 function inputUsableAfterPick(lines, session) {
   const screen = Array.isArray(lines) ? lines : String(lines || '').split(/\r?\n/);

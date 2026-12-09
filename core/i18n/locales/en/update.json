@@ -1039,5 +1039,21 @@
   "已恢复 {0} 个会话 · {1} 项已续作": "Restored {0} sessions · {1} continued",
   "正在恢复 {0} 个会话 · 已恢复 {1} · 已续作 {2}": "Restoring {0} sessions · {1} restored · {2} continued",
   "同时关注 AI HUB 项目": "Also follow the AI HUB project",
-  "提交成功后，用你的内源账号关注 AI HUB 项目，方便收到版本与活动动态；可随时在项目页取消": "After submitting, follow the AI HUB project with your InnerSource account to get release and event updates. You can unfollow anytime on the project page."
+  "提交成功后，用你的内源账号关注 AI HUB 项目，方便收到版本与活动动态；可随时在项目页取消": "After submitting, follow the AI HUB project with your InnerSource account to get release and event updates. You can unfollow anytime on the project page.",
+  "没准备好：": "Not ready: ",
+  "等了 90 秒还没就绪：可以点「问问 Agent」看原因，或到「设置 → 自有 API」重新启动模型通道": "Still not ready after 90 seconds: click \"Ask Agent\" to see why, or restart the model channel in Settings → Own API",
+  "「{0}」排队太久，一直没开始回答": "\"{0}\" waited in the queue too long and never started answering",
+  "模型排队太久，一直没开始回答": "The model waited in the queue too long and never started answering",
+  "网关上这个模型现在很忙，等了很久还没开始回答。换一个模型通常马上能答；也可以稍后重试这一条。对话不会丢。": "This model is very busy on the gateway and did not start answering. Switching to another model usually answers right away; you can also retry this message later. The conversation is kept.",
+  "连不上公司网关，电脑可能不在内网": "Can't reach the company gateway; this computer may be off the intranet",
+  "在家或出差时要先连上公司 VPN；连上后点「重试这一条」。网关地址不对的话到「设置 → 自有 API」改。": "When working remotely, connect to the company VPN first, then click \"Retry this message\". If the gateway address is wrong, change it in Settings → Own API.",
+  "模型网关超时（504），这一轮没有完成": "Model gateway timed out (504); this turn did not finish",
+  "公司模型网关这次没在规定时间内答复，通常是网关忙，重试一次一般就好；连续出现就换个模型。": "The company model gateway did not reply in time, usually because it is busy. Retrying once normally works; if it keeps happening, switch models.",
+  "模型通道已停下：到「设置 → 自有 API」点「重新启动模型通道」": "The model channel has stopped: go to Settings → Own API and click \"Restart model channel\"",
+  "启动模型通道": "starting the model channel",
+  "首次签名初始化": "first-time signing setup",
+  "等模型通道就绪": "waiting for the model channel",
+  "比平时慢，最多再等约 {0} 秒": "slower than usual, up to about {0} s more",
+  "通常 10–20 秒": "usually 10–20 s",
+  "公司模型准备中：{0} · 已等 {1} 秒（{2}）": "Preparing company models: {0} · waited {1} s ({2})"
 }

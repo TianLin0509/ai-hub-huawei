@@ -628,6 +628,8 @@ async function runKnownAction(act, button, { doc, win, ipcRenderer, closeOverlay
     if (act === 'known:proxy-wait') {
       const end = Date.now() + 90000;
       while (Date.now() < end) {
+        // 卡片已不在页面上（关了启动中心、换了错误）：不再轮询，更不能在后台替用户点「创建会话」（审查 1080e509 P2-2）。
+        if (!button.isConnected) return;
         const r = await ipcRenderer.invoke('company-proxy:status').catch(() => null);
         const state = r && r.proxy && r.proxy.state;
         if (state === 'running') {
@@ -636,10 +638,14 @@ async function runKnownAction(act, button, { doc, win, ipcRenderer, closeOverlay
           return done('已就绪，可以重试了', 5000);
         }
         if (state === 'failed') return done('反代没能启动，点「问问 Agent」看原因', 6000);
+        if (state === 'stopped' || state === 'draining') return done('模型通道已停下：到「设置 → 自有 API」点「重新启动模型通道」', 10000);
+        // 初始化已经以真失败落定（账号没模型、崩溃等，code 不是 INITIALIZING）：再等也不会好，当场说原因，不空等 90 秒。
+        const code = r && r.proxy && r.proxy.code;
+        if (state === 'not-ready' && code && code !== 'INITIALIZING') return done('没准备好：' + String((r.proxy.message || code)).slice(0, 80), 10000);
         say(`等待反代就绪…（还剩 ${Math.max(0, Math.round((end - Date.now()) / 1000))} 秒）`);
         await sleep(2000);
       }
-      return done('等了 90 秒还没就绪', 6000);
+      return done('等了 90 秒还没就绪：可以点「问问 Agent」看原因，或到「设置 → 自有 API」重新启动模型通道', 10000);
     }
     if (act === 'known:update-check' || act === 'known:update-redownload') {
       say('正在检查…');

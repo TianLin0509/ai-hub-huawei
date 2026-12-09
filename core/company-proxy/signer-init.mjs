@@ -1,7 +1,9 @@
 import childProcess from 'node:child_process';
-import { syncBuiltinESMExports } from 'node:module';
+import { syncBuiltinESMExports, createRequire } from 'node:module';
 import { win32 } from 'node:path';
 import { restoreInheritedProxyEnv } from './inherited-proxy-env.mjs';
+// 命令行在安装目录里的位置（新旧两种安装布局，Issue #850）。
+const cliPath = createRequire(import.meta.url)('./codeagent-cli-path.cjs');
 
 const publicErrors = new WeakSet();
 let active = null;
@@ -54,7 +56,7 @@ function allowedRegistrySpawn(command, args, options) {
 // Variables of the proxy process that the CodeAgent CLI must not inherit.
 const CLI_ENV_DROP = ['AI_HUB_COMPANY_PROXY_KEY', 'AI_HUB_API_GATEWAY_KEY', 'ELECTRON_RUN_AS_NODE', 'NODE_OPTIONS'];
 
-// First-time initialization only: exactly one run of <codeagentDir>\bin\codeagentcli.exe with plain string
+// First-time initialization only: exactly one run of the install's codeagentcli.exe (bin\ or versions\<v>\bin\) with plain string
 // arguments. Whatever the signer passed, it runs hidden (windowsHide true), without a shell, not detached,
 // and is killed by the init timeout. Nothing else becomes allowed.
 function stampProbeSpawn(scope, command, args, options) {
@@ -170,7 +172,7 @@ export async function initializeCacheOnlySigner(options = {}) {
       'SIGNER_INIT_CONFIGURATION_INVALID');
     requireCondition(testOnlySpawnDelegate === undefined ||
       (testOnly === true && typeof testOnlySpawnDelegate === 'function'), 'SIGNER_INIT_CONFIGURATION_INVALID');
-    scope.cliCommand = win32.join(codeagentDir, 'bin', 'codeagentcli.exe').replaceAll('\\', '/').toLowerCase();
+    scope.cliCommand = win32.normalize(cliPath.codeagentCliFile(codeagentDir)).replaceAll('\\', '/').toLowerCase();
     scope.registryScript = exactRegistryQuery(codeagentDir);
     scope.delegate = testOnlySpawnDelegate ?? originalSpawn;
     childProcess.spawn = scopedSpawn; installed = true; syncBuiltinESMExports();
