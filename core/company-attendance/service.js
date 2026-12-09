@@ -21,6 +21,9 @@ const HOLIDAY_API = /queryHolidayCalendarDetails/;
 const { transientEdgeError } = require('../company-xgate');
 const extras = require('./extras');
 const reminders = require('./reminders');
+const hicampus = require('./hicampus');
+const HC_RETRY_MS = 60 * 60 * 1000;
+const HC_TODAY_RECHECK_MS = 30 * 60 * 1000;
 // Edge 错误页文字里的 DNS_PROBE_*（如 DNS_PROBE_FINISHED_NXDOMAIN）也是解析不到（复审 P1）。
 const DNS_FAIL = /ERR_NAME_NOT_RESOLVED|ERR_NAME_RESOLUTION_FAILED|DNS_PROBE_[A-Z_]+/;
 // 连接层失败（浏览器原始报错，如 ERR_CONNECTION_CLOSED (-100) loading '…'）：翻成人话并给下一步，原始代码留在括号里方便排查（11-21 深查 #11）。
@@ -197,7 +200,7 @@ class CompanyAttendance {
     const fromEmail = companyDomain.companyDomainOf((() => { try { return this.deps.accountEmail?.() || ''; } catch { return ''; } })());
     const known = own || fromEmail ? null : companyDomain.knownDomain(this.deps.dataDir);
     return { domain: own || fromEmail || known.domain, domainFrom: own ? 'settings' : fromEmail ? 'assistant-email' : known.from, autoDaily: s.autoDaily !== false, workTime: calc.normalizeWorkTime(s.workTime).workTime, flex: calc.normalizeFlex(s.flex).flex,
-      shiftMode: shiftModeOf(s), reminders: reminders.normalizeReminders(s.reminders),
+      shiftMode: shiftModeOf(s), reminders: reminders.normalizeReminders(s.reminders), hicampus: s.hicampus !== false,
       page: normalizePage(s.page), lastPage: PAGES[s.lastPage] ? s.lastPage : '' };
   }
   // 设置里没有时自动找（内置默认、WeLink 账号），找到就记下，用户不用手填。
@@ -217,6 +220,7 @@ class CompanyAttendance {
     if (patch.domain !== undefined) s.domain = String(patch.domain).includes('@') ? domainFromEmail(patch.domain) : normalizeDomain(patch.domain);
     if (patch.autoDaily !== undefined) s.autoDaily = !!patch.autoDaily;
     if (patch.page !== undefined) s.page = normalizePage(patch.page);
+    if (patch.hicampus !== undefined) s.hicampus = !!patch.hicampus;
     if (patch.shiftMode !== undefined) s.shiftMode = patch.shiftMode === 'manual' ? 'manual' : 'auto';
     if (patch.workTime !== undefined) {
       if (patch.workTime === null) delete s.workTime;
@@ -347,7 +351,7 @@ class CompanyAttendance {
   //   - Edge 停在登录页时，只有 Hub 窗口以前登上过（hubKnown）才再试它，没登过的不白等 25–55 秒（xGate 免密在 Hub 窗口里不生效）；
   //   - Edge 是断网、没连内网这类网络失败时，不再试 Hub 窗口（同一个网络，只会再白等），原样报网络原因；
   //     Hub 窗口停在登录页时不算「要登录」，同步才会接着换 OD 考勤页试，网络失败也不会被说成「要登录」。
-  async capture(url, page = 'attendance', { hubKnown = false } = {}) {
+  async capture(url, page = 'attendance', { hubKnown = false, alsoHicampus = null } = {}) {
     const paused = () => this.deps.w3Paused?.() ? { ok: false, paused: true, needsLogin: true, error: '已退出 w3 登录，自动登录已暂停' } : null;
     const signedOut = paused();
     if (signedOut) return signedOut;
@@ -368,7 +372,8 @@ class CompanyAttendance {
     const browserOpts = { url, clickText: '打卡记录', clickUnless: CARD_API, api: od ? null : /attendanceCompanion|attendanceDocument/, maxMs: 30000, loginGraceMs: 25000 };
     if (this.deps.edgeCapture && !od) {
       let r;
-      try { r = await this.deps.edgeCapture({ url }); } catch (e) { r = { ok: false, error: e.message, unavailable: true }; }
+      // alsoHicampus：HR 读成功后在同一个 Edge 里顺路查园区门禁（不另起 Edge），需要时才带。
+      try { r = await this.deps.edgeCapture(alsoHicampus ? { url, alsoHicampus } : { url }); } catch (e) { r = { ok: false, error: e.message, unavailable: true }; }
       if (r.paused || r.busy) return r;
       if (r.ok) return r;
       tries.push({ via: 'edge', needsLogin: !!r.needsLogin, unavailable: !!r.unavailable, transient: !!r.unavailable && transientEdgeError(r.error), error: r.error || (r.needsLogin ? '需要登录' : '失败') });
@@ -434,8 +439,16 @@ class CompanyAttendance {
         const fails = [];
         const hubKnown = this.hubKnown(st);
         let hubAtLogin = false;
+        // 园区门禁顺路取：HR 刚读成功时按这次读到的日期判断还缺什么，缺才让同一个 Edge 顺路去查（真机只起一次 Edge）。
+        let hcReq = null;
+        const alsoHicampus = (hr) => {
+          if (this.hcRun) return null;
+          const dates = (hr && Array.isArray(hr.records) ? hr.records : []).map((x) => calc.normalizeRecord(x)?.date).filter(Boolean);
+          hcReq = this.hicampusGate({ reason, extraDates: dates });
+          return hcReq ? { url: hcReq.url, ranges: hcReq.plan.ranges } : null;
+        };
         for (page of pagesToTry(this.settings())) {
-          try { r = await this.capture(attendanceUrl(domain, process.env, page), page, { hubKnown }); } catch (e) { r = { ok: false, error: e.message }; }
+          try { r = await this.capture(attendanceUrl(domain, process.env, page), page, { hubKnown, alsoHicampus }); } catch (e) { r = { ok: false, error: e.message }; }
           if (r.hubAtLogin) hubAtLogin = true;
           // 要登录、或连不上网（断网、没连内网）时不换页：各页是同一个登录、同一个网络，换页只会再白等（审查 P0/P1-2）。
           if (r.ok || r.needsLogin || r.busy || DNS_FAIL.test(String(r.error || '')) || NET_FAIL.test(String(r.error || ''))) break;
@@ -460,6 +473,7 @@ class CompanyAttendance {
           if (saved.lastPage !== page) this.write('settings', { ...saved, lastPage: page });
           own.lastSuccessAt = at;
           own.lastSuccessDay = this.todayKey();
+          if (hcReq && r.hicampus) { try { this.hicampusApply(hcReq.plan, r.hicampus, at, reason); } catch { /* 门禁写不进不影响 HR */ } }
           if (r.via === 'hub') own.hubOkAt = at;
         } else entry = { at, reason, ok: false, needsLogin: !!r.needsLogin, triedPages: !!r.triedPages, ...(r.edgeUnavailable ? { edgeUnavailable: true } : {}), ...(r.edgeTransient ? { edgeTransient: true } : {}), ...(r.dnsFail ? { dnsFail: true } : {}), ...(r.netFail ? { netFail: true } : {}), error: scrubError(r.error) || '失败' };
         // 员工助手（在线才试）顺带读考勤首页上的「待处理考勤异常」和月结截止提示；打卡明细它取不到（接口请求加密，见 weclawSummary）。
@@ -544,6 +558,95 @@ class CompanyAttendance {
     return { ...this.loginResult(await this.sync({ reason: 'login' })), viaWindow: true };
   }
 
+  // ---------- 园区门禁估算（2026-12-10，A 历史回填 + B 今日首卡）----------
+  // 只在三个时机按需取：HR 例行/手动读取成功后、用户打开考勤页、点「刷新」；不加任何定时轮询。
+  // 历史：只补今年本地缺的月份，拉过的旧月份不再拉；今天：HR 还没有今天的记录时取首卡，取到就缓存（手动刷新才更新末卡）。
+  hicampusOn(settings = this.settings()) {
+    return !!settings.hicampus && process.env.CLAUDE_HUB_ATTENDANCE_HICAMPUS !== '0' && typeof this.deps.edgeCapture === 'function';
+  }
+  holidayOpts() { const holidays = {}; for (const k of Object.keys(this.read('holidays', {}) || {})) holidays[k] = true; return { holidays }; }
+  hicampusPlan({ reason = 'open', extraDates = [] } = {}) {
+    const hc = this.read('hicampus', {}) || {};
+    const today = this.todayKey();
+    const hrDates = [...this.read('records', []).map((r) => r && r.date).filter(Boolean), ...extraDates];
+    const months = hicampus.monthsToFetch(hc, hrDates, today, this.holidayOpts());
+    const ranges = hicampus.rangesOf(months, today);
+    const t = hc.today && hc.today.date === today ? hc.today : null;
+    const checked = t ? Date.parse(t.checkedAt || t.at || '') || 0 : 0;
+    // 今天：HR 已有今天记录就不取；已经拿到首卡时只有手动刷新才再取（更新最新末卡）；还没刷卡的，30 分钟内不重复看。
+    const needToday = !hrDates.includes(today) && (reason === 'manual' || !t || (!t.first && this.now().getTime() - checked >= HC_TODAY_RECHECK_MS));
+    if (needToday && !ranges.some((r) => r.to >= today)) {
+      const last = ranges[ranges.length - 1];
+      if (last && calc.shiftDay(last.to, 1) === today) last.to = today; else ranges.push({ from: today, to: today });
+    }
+    return { months, ranges, needToday };
+  }
+  // 这次要不要取门禁：开关、失败冷却（手动刷新除外 1 小时内不再试）、后台例行避开 0–6 点、确实缺东西才取。返回 { plan, url } 或 null。
+  hicampusGate({ reason = 'open', extraDates = [] } = {}) {
+    const settings = this.settings();
+    if (!this.hicampusOn(settings)) return null;
+    const lr = (this.read('hicampus', {}) || {}).lastResult;
+    if (reason !== 'manual' && lr && !lr.ok && this.now().getTime() - (Date.parse(lr.at || '') || 0) < HC_RETRY_MS) return null;
+    if (reason === 'daily' && this.now().getHours() < 6) return null;
+    const plan = this.hicampusPlan({ reason, extraDates });
+    const url = hicampus.portalUrl(settings.domain);
+    if (!plan.ranges.length || !url) return null;
+    return { plan, url };
+  }
+  // 把一次门禁查询结果并进 hicampus.json（顺路取和单独取共用）。
+  hicampusApply(plan, r, at, reason) {
+    const today = this.todayKey();
+    const hc = this.read('hicampus', {}) || {};
+    let next = { ...hc };
+    if (r && r.ok) {
+      // 只记查成功的时段覆盖的月份；整月一条都没有的月份先不记，下次再确认一次（探路见过偶发回 0 条），连续两次都空才算拉过。
+      const zero = { ...(hc.zero || {}) };
+      const done = [];
+      for (const ym of plan.months) {
+        const rg = (r.ranges || []).find((x) => x.from <= `${ym}-31` && x.to >= `${ym}-01`);
+        if (!rg || !rg.ok) continue;
+        const has = Object.keys(r.days || {}).some((k) => k.startsWith(ym));
+        if (!has && (zero[ym] || 0) < 1) { zero[ym] = (zero[ym] || 0) + 1; continue; }
+        delete zero[ym];
+        done.push(ym);
+      }
+      next = hicampus.mergeFetch(hc, { dayMap: r.days || {}, months: done, todayKey: today, at, today: plan.needToday });
+      next.zero = zero;
+    }
+    next.lastResult = { at, reason, ok: !!(r && r.ok), ...(r && r.ok ? { days: Object.keys(r.days || {}).length } : { needsLogin: !!(r && r.needsLogin), error: scrubError(r && r.error) || '失败' }) };
+    this.write('hicampus', next);
+    return next.lastResult;
+  }
+  // 单独取（打开考勤页时 HR 已是新的、不跑 HR 读取，只差门禁）：自己起一次 Edge。
+  hicampusSync({ reason = 'open' } = {}) {
+    if (this.hcRun) return this.hcRun;
+    if (this.syncing) return Promise.resolve(null); // HR 读取进行中：由它顺路取，不并行再起 Edge
+    const g = this.hicampusGate({ reason });
+    if (!g) return Promise.resolve(null);
+    this.hcRun = (async () => {
+      const at = this.now().toISOString();
+      this.changed();
+      let r;
+      try { r = await this.deps.edgeCapture({ url: g.url, hicampus: { ranges: g.plan.ranges } }); } catch (e) { r = { ok: false, error: e.message }; }
+      return this.hicampusApply(g.plan, r, at, reason);
+    })().finally(() => { this.hcRun = null; this.changed(); });
+    return this.hcRun;
+  }
+  // 给界面的园区估算：只给 HR 没有的日子（HR 永远优先），今天单独给「到岗 · 预计满工时」。
+  hicampusStatus(records, rules, settings) {
+    const hc = this.read('hicampus', null);
+    const today = this.todayKey();
+    const hrDates = new Set(records.map((r) => r && r.date));
+    const days = {};
+    for (const [k, v] of Object.entries((hc && hc.days) || {})) if (!hrDates.has(k) && k < today) days[k] = { first: v.first, last: v.last };
+    return {
+      on: this.hicampusOn(settings), days, estimatedDays: Object.keys(days).length,
+      today: hicampus.todayEstimate(hc && hc.today, rules, today, hrDates.has(today)),
+      calib: hicampus.calibrate(records, (hc && hc.days) || {}),
+      lastResult: (hc && hc.lastResult) || null, running: !!this.hcRun,
+    };
+  }
+
   status() {
     const st = this.read('state', {});
     const records = this.read('records', []);
@@ -557,6 +660,7 @@ class CompanyAttendance {
       url: attendanceUrl(settings.domain, process.env, pagesToTry(settings)[0]), pages: Object.entries(PAGES).map(([id, p]) => ({ id, label: p.label })), records, holidays: this.read('holidays', {}),
       lastResult: st.lastResult || null, lastSuccessAt: st.lastSuccessAt || null, lastAttemptAt: st.lastAttemptAt || null,
       weclawSummary: this.read('weclaw-summary', null),
+      hicampus: this.hicampusStatus(records, this.rules(settings, shift), settings),
       log: (st.log || []).slice(0, 10), staleDays, gapRisk: staleDays != null && staleDays >= 6,
       firstDate: records.length ? records[0].date : null,
     };

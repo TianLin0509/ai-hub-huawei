@@ -21,12 +21,16 @@ function viewModel(status, now = new Date()) {
   const opts = { holidays, rules: A.calcRules(r), forms: status?.forms || {} };
   const today = status?.today || A.dateKey(now);
   // 月报、年报自己会排除今天；把今天也交给月报，弹性制才能按今天的上班卡推算几点走。
-  const all = A.buildDays(status?.records || [], opts);
+  // 2026-12-10 双源：hrAll 只含 HR 正式记录，本月首屏的红线、月底预计、守线倒推只用它；
+  // all 再补上园区门禁估算（只补 HR 没有的日子），给日历、年度、趣味统计和明细用。
+  const hrAll = A.buildDays(status?.records || [], opts);
+  const est = status?.hicampus?.days || {};
+  const all = Object.keys(est).length ? A.buildDays(A.withEstimates(status?.records || [], est, { before: today }), opts) : hrAll;
   const days = A.completedDays(all, today);
   const ym = today.slice(0, 7);
-  const month = A.monthReport(all, ym, today, opts);
+  const month = A.monthReport(hrAll, ym, today, opts);
   const year = A.yearReport(all, Number(today.slice(0, 4)), today, opts);
-  return { all, days, today, ym, month, year, opts, work: r };
+  return { all, hrAll, days, today, ym, month, year, opts, work: r };
 }
 
 function createCompanyAttendancePage({ document, window, ipcRenderer, closeOtherPanels = () => {}, showMessage }) {
@@ -177,6 +181,37 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
     const cur = status.lastResult?.dnsFail ? status.settings?.domain || '' : '';
     return `<div class="att-row"><span>公司域名</span><input class="att-input" data-f="quickDomain" value="${esc(cur)}" placeholder="你的公司邮箱，例如 name@corp.example"><button type="button" class="att-btn primary" data-att="quick-domain">保存并读取</button></div>`;
   }
+  // 门禁估算的说明：误差用本机 HR 与门禁都有的日子算（不够 3 天时用绿区实测数）。
+  // 到岗偏差（门禁首卡相对正式打卡）：本机对得上的日子够 3 天用本机中位数，否则用绿区实测 36.5 分钟。
+  const estMins = v => String(Math.round(Math.abs(v || 0) * 10) / 10);
+  function estBias() {
+    const v = status?.hicampus?.calib?.inMedian;
+    if (v == null) return '';
+    return `<b class="att-est-bias">${v >= 0 ? `（到岗常晚约 ${estMins(v)} 分钟）` : `（到岗常早约 ${estMins(v)} 分钟）`}</b>`;
+  }
+  function estNote() {
+    const c = status?.hicampus?.calib || {};
+    const mins = estMins;
+    const inTxt = c.inMedian == null ? '' : c.inMedian >= 0 ? `到岗时刻平均比正式打卡晚约 ${mins(c.inMedian)} 分钟` : `到岗时刻平均比正式打卡早约 ${mins(c.inMedian)} 分钟`;
+    const outTxt = c.outMedian == null ? '' : c.outMedian >= 0 ? `离开时刻平均晚约 ${mins(c.outMedian)} 分钟` : `离开时刻平均早约 ${mins(c.outMedian)} 分钟`;
+    const basis = c.probe ? `按 ${c.n} 天实测对照` : `按本机 ${c.n} 天对照`;
+    return `<span class="att-info att-est-info" tabindex="0" role="button" aria-label="门禁估算怎么来的"><i aria-hidden="true">i</i><span class="att-pop" role="tooltip"><b>门禁估算怎么来的</b><ul>
+      <li>考勤页只给最近 8 天；更早、本机又没有记录的日子，用园区门禁的进出记录估算：取当天最早、最晚一次刷卡。</li>
+      <li>和正式打卡比，${[inTxt, outTxt].filter(Boolean).join('，')}（${basis}），个别天差得更多；也不含请假、公干等单据。</li>
+      <li>只用来补齐日历、年度热力图和趣味统计；不计入 80 小时红线，也不触发任何提醒。考勤页有正式记录的日子一律以正式记录为准。</li></ul></span></span>`;
+  }
+  // 本月首屏：今天考勤页还没有记录时，用园区门禁的今日首卡推算几点满工时（考勤页出了今天的正式记录后自动换掉）。
+  function todayHtml() {
+    const t = status?.hicampus?.today;
+    if (!t || t.date !== vm.today) return '';
+    const h = t.need % 60 ? (t.need / 60).toFixed(1) : String(t.need / 60);
+    const at = t.fullAt >= 1440 ? '次日 ' + A.fmtClock(t.fullAt) : A.fmtClock(t.fullAt);
+    const v = status?.hicampus?.calib?.inMedian;
+    const bias = v == null ? '' : `<span class="bias">${v >= 0 ? `门禁首卡通常比正式到岗晚约 ${estMins(v)} 分钟` : `门禁首卡通常比正式到岗早约 ${estMins(v)} 分钟`}</span>`;
+    const last = t.last != null ? `<span>最近一次刷卡 ${clk(t.last)}</span>` : '';
+    const sub = [bias, last].filter(Boolean).join('<span class="sep">·</span>');
+    return `<div class="att-today" title="考勤页还没有今天的记录，先按园区门禁的今日首次刷卡推算；正式记录出来后自动以它为准"><div class="att-today-main"><span>今日 <b>${A.fmtClock(t.arrive)}</b> 门禁首卡</span><span class="sep">·</span><span>预计 <b>${at}</b> 满 ${h} 小时</span></div>${sub ? `<div class="att-today-sub">${sub}</div>` : ''}</div>`;
+  }
   function kpi(label, value, unit, note, cls = '') { return `<div class="att-kpi"><div class="l">${label}</div><div class="v ${cls}">${value}<small>${unit}</small></div><div class="n">${note}</div></div>`; }
   // 本月每天：固定 8 列；行高随可用高度自适应（64–110px），行数少时整体在卡内居中，不挤在上面。
   function strip(list) {
@@ -200,7 +235,7 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
       const x = i * bw + bw * 0.27, w = bw * 0.46;
       if (m.hasData) {
         const hgt = H - B - Y(m.net);
-        svg += `<g class="bar${m.over ? ' over' : ''}${m.ym === vm.ym ? ' cur' : ''}" data-att="month" data-ym="${m.ym}"><rect x="${x}" y="${Y(m.net)}" width="${w}" height="${Math.max(hgt, 1)}" rx="4"/><text x="${x + w / 2}" y="${Y(m.net) - 5}" text-anchor="middle" class="val">${h1(m.net)}</text></g>`;
+        svg += `<g class="bar${m.over ? ' over' : ''}${m.ym === vm.ym ? ' cur' : ''}${m.estDays ? ' est' : ''}" data-att="month" data-ym="${m.ym}">${m.estDays ? `<title>${m.month} 月含 ${m.estDays} 天门禁估算</title>` : ''}<rect x="${x}" y="${Y(m.net)}" width="${w}" height="${Math.max(hgt, 1)}" rx="4"/><text x="${x + w / 2}" y="${Y(m.net) - 5}" text-anchor="middle" class="val">${h1(m.net)}</text></g>`;
       }
       svg += `<text x="${x + w / 2}" y="${H - 6}" text-anchor="middle" class="lab${m.hasData ? '' : ' nodata'}">${m.month} 月</text>`;
     });
@@ -211,7 +246,7 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
     const nav = `<span class="att-month"><button type="button" data-att="year-prev" ${i <= 0 ? 'disabled' : ''} aria-label="上一年">‹</button><b>${y.year}</b><button type="button" data-att="year-next" ${i >= years.length - 1 ? 'disabled' : ''} aria-label="下一年">›</button></span>`;
     const tag = f?.tag?.title ? `<span class="att-tagpill" title="${esc(f.tag.desc || '')}">${esc(f.tag.title)}</span><div class="att-tagdesc">${esc(f.tag.desc || '')}</div>` : '';
     const card1 = `<section class="att-card att-year">
-      <div class="att-card-head"><h2>${y.year} 年<small>从 ${y.firstDate ? md(y.firstDate) : '—'} 开始记录 · 点柱子看当月明细</small></h2>${nav}<button type="button" class="att-btn att-btn-s" data-att="export" data-scope="year" data-year="${y.year}">导出全年 CSV</button></div>
+      <div class="att-card-head"><h2>${y.year} 年<small>从 ${y.firstDate ? md(y.firstDate) : '—'} 开始记录 · 点柱子看当月明细</small></h2>${y.estimatedDays ? `<span class="att-est">含 ${y.estimatedDays} 天门禁估算${estBias()}${estNote()}</span>` : ''}${nav}<button type="button" class="att-btn att-btn-s" data-att="export" data-scope="year" data-year="${y.year}">导出全年 CSV</button></div>
       <div class="att-year-top"><div class="att-year-big"><div class="l">全年净加班</div><div class="v">${h1(y.net)}<small>小时</small></div>
         <div class="n">${moreLess(y.equivalentDays)} ${Math.abs(y.equivalentDays).toFixed(1)} 天班 · 在岗 ${h1(y.span)} 小时<br>超 80 小时红线 <b class="${y.overMonths ? 'red' : ''}">${y.overMonths}</b> 个月</div>${tag}</div>
         <div class="att-year-chart">${svg}</div></div>
@@ -223,6 +258,7 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
     let cells = [];
     try { cells = F.yearHeatmap(vm.days, year, { ...vm.opts, todayKey: vm.today }) || []; } catch { cells = []; }
     const cols = C.heatWeeks(cells);
+    const estSet = new Set(vm.days.filter(x => x.estimated).map(x => x.date));
     const S = 14, G = 4, L = 22, TOP = 16, step = S + G;
     const W = L + cols.length * step - G, H = TOP + 7 * step - G;
     let svg = `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="${year} 年每天打卡热力图">`;
@@ -235,7 +271,7 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
       col.forEach((x, r) => {
         if (!x) return;
         const future = x.date >= vm.today;
-        const tip = `${md(x.date)}${x.net != null && !future ? ` · 净加班 ${x.net < 0 ? '' : '+'}${hm(x.net)}` : future ? '' : ' · 没有记录'}`;
+        const tip = `${md(x.date)}${x.net != null && !future ? ` · 净加班 ${x.net < 0 ? '' : '+'}${hm(x.net)}` : future ? '' : ' · 没有记录'}${estSet.has(x.date) ? ' · 门禁估算' : ''}`;
         svg += `<rect x="${L + i * step}" y="${TOP + r * step}" width="${S}" height="${S}" rx="3" class="hc l${future ? 'f' : Math.max(0, Math.min(4, x.level | 0))}${x.date === vm.today ? ' td' : ''}"><title>${tip}</title></rect>`;
       });
     });
@@ -265,24 +301,26 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
     const ym = calYm || vm.ym, range = C.monthRange(vm.days, vm.today);
     const weeks = C.monthGrid(ym, vm.all, vm.opts, vm.today);
     const list = vm.days.filter(x => x.date.slice(0, 7) === ym), sum = A.summarize(list);
+    const estN = list.filter(x => x.estimated).length;
     const cell = x => {
       const has = !!(x.rec && !x.future && x.inMonth);
       const tone = !x.inMonth ? 'out' : has && x.rest && x.net > 0 ? 'restot' : has ? 'c' + C.calLevel(x.net) : '';
       const cls = ['att-cell', tone, x.inMonth && x.rec && x.rec.leave >= 1320 && !x.future ? 'haslate' : '', x.rest ? 'rest' : '', x.today ? 'today' : '', x.future ? 'future' : '', has ? 'has' : 'none', x.missing ? 'miss' : ''].filter(Boolean).join(' ');
-      const mk = x.inMonth ? x.forms[0] || x.mark : '';
+      const est = has && !!x.rec.estimated;
+      const mk = x.inMonth ? x.forms[0] || x.mark || (est ? '估' : '') : '';
       const late = has && x.rec.leave >= 1320;
-      const marks = mk ? `<span class="mk"><i class="${mk === '休' ? 'h' : mk === '班' ? 'w' : 'f'}">${mk}</i></span>` : '';
+      const marks = mk ? `<span class="mk"><i class="${mk === '休' ? 'h' : mk === '班' ? 'w' : mk === '估' ? 'e' : 'f'}">${mk}</i></span>` : '';
       const head = `<span class="d"><span class="dn">${x.day}</span></span>${marks}${late ? '<i class="late" title="22 点后离开"></i>' : ''}`;
       if (!has) return `<div class="${cls}"${x.today ? ' title="今天"' : ''}>${head}</div>`;
       const r = x.rec;
-      return `<button type="button" class="${cls}" data-att="day" data-date="${x.date}" title="${md(x.date)} 周${r.weekdayName} · 点开看明细">${head}
+      return `<button type="button" class="${cls}${est ? ' est' : ''}" data-att="day" data-date="${x.date}" title="${md(x.date)} 周${r.weekdayName}${est ? ' · 门禁估算' : ''} · 点开看明细">${head}
         <span class="nv">${x.missing ? '缺卡' : signedNet(r)}</span><span class="tm">${clk(r.arrive)}–${clk(r.leave)}</span></button>`;
     };
     const legend = `<span class="att-legend">少${[0, 1, 2, 3].map(l => `<i class="c${l}"></i>`).join('')}多<i class="restot" title="周末 / 假日加班"></i>周末</span>`;
     return `<section class="att-card att-cal">
       <div class="att-cal-head"><span class="att-month"><button type="button" data-att="cal-prev" ${ym <= range.min ? 'disabled' : ''} aria-label="上个月">‹</button><b>${ym.slice(0, 4)} 年 ${Number(ym.slice(5))} 月</b><button type="button" data-att="cal-next" ${ym >= range.max ? 'disabled' : ''} aria-label="下个月">›</button></span>
         <button type="button" class="att-btn att-btn-s" data-att="cal-today" ${ym === vm.ym ? 'disabled' : ''}>今天</button>
-        <span class="att-cal-sum">${list.length ? `净加班 <b>${h1(sum.net)}</b> 小时 · 出勤 ${sum.workdays} 天${sum.restDays ? ` · 周末/假日 ${sum.restDays} 天` : ''}${sum.late22 ? ` · ${sum.late22} 天 22 点后` : ''}` : '这个月没有打卡记录'}</span>${legend}
+        <span class="att-cal-sum">${list.length ? `净加班 <b>${h1(sum.net)}</b> 小时 · 出勤 ${sum.workdays} 天${sum.restDays ? ` · 周末/假日 ${sum.restDays} 天` : ''}${sum.late22 ? ` · ${sum.late22} 天 22 点后` : ''}` : '这个月没有打卡记录'}</span>${estN ? `<span class="att-est">含 ${estN} 天门禁估算${estBias()}${estNote()}</span>` : ''}${legend}
         <button type="button" class="att-btn att-btn-s" data-att="export" data-scope="month" data-ym="${ym}" ${list.length ? '' : 'disabled'}>导出</button></div>
       <div class="att-cal-grid" style="grid-template-rows:26px repeat(${weeks.length},minmax(0,1fr))">${C.WEEK_HEAD.map((w, i) => `<div class="att-cal-wk${i >= 5 ? ' rest' : ''}">周${w}</div>`).join('')}${weeks.flat().map(cell).join('')}</div></section>`;
   }
@@ -337,7 +375,7 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
     const rows = Math.max(1, Math.ceil(m.days.length / 8));
     const hero = `<section class="att-card att-hero" >
       <div class="att-hero-top"><div class="att-hero-num"><div class="l">${Number(vm.ym.slice(5))} 月净加班 · 统计至昨日</div>
-        <div class="v">${h1(m.net)}<small>小时</small></div><div class="n">相当于${moreLess(m.equivalentDays)} <b>${Math.abs(m.equivalentDays).toFixed(1)}</b> 天班</div></div>
+        <div class="v">${h1(m.net)}<small>小时</small></div><div class="n">相当于${moreLess(m.equivalentDays)} <b>${Math.abs(m.equivalentDays).toFixed(1)}</b> 天班</div>${todayHtml()}</div>
         <div class="att-hero-cap">${capBar()}<div class="att-hero-sub">${shortLine} · ${recon}${owe ? ' · ' + owe : ''}</div></div></div>
       <div class="att-kpis">${
       kpi('平均离开', m.avgLeave != null ? A.fmtClock(m.avgLeave) : '—', '', m.avgLeave != null ? vm.work.flex ? `平均 ${A.fmtClock(m.avgArrive)} 到 · ${m.late22} 天过了 22 点` : `比 ${vm.work.workTime.eveningFrom} 晚 ${hm(Math.max(0, m.avgLeave - vm.work.pmStart))} · ${m.late22} 天过了 22 点` : '本月还没有工作日记录')}${
@@ -381,19 +419,20 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
       for (const g of R.flex && A.isWorkKind(x.kind) ? A.formsOfDay(vm.opts.forms, x.date, R.formWindow).segs : []) {
         tr += `<div class="br fm" style="left:${X(g[0])};width:${W(g[1] - g[0])}" title="请假 / 公干单据"></div>`;
       }
-      const tags = [KIND[x.kind] ? `<span class="att-tag ${A.isWorkKind(x.kind) ? 'mute' : 'blue'}">${KIND[x.kind]}</span>` : '', x.leave >= 1320 ? '<span class="att-tag amber">22 点后离开</span>' : '', x.nightReturn ? '<span class="att-tag amber">凌晨回来过</span>' : '', x.manual ? '<span class="att-tag mute">有手动卡</span>' : '', ...(x.forms || []).map(l => `<span class="att-tag blue">${esc(l)}</span>`), x.flex && x.singlePunch ? '<span class="att-tag amber">缺卡 · 未计</span>' : '', x.coreLate ? `<span class="att-tag amber">${x.company ? '班次' : '弹性制'}必在时段开始后才到</span>` : '', x.coreEarly ? `<span class="att-tag amber">${x.company ? '班次' : '弹性制'}必在时段结束前离开</span>` : ''].join('');
+      const tags = [x.estimated ? '<span class="att-tag mute" title="考勤页没有这天的记录，按园区门禁最早、最晚一次刷卡估算">门禁估算</span>' : '', KIND[x.kind] ? `<span class="att-tag ${A.isWorkKind(x.kind) ? 'mute' : 'blue'}">${KIND[x.kind]}</span>` : '', x.leave >= 1320 ? '<span class="att-tag amber">22 点后离开</span>' : '', x.nightReturn ? '<span class="att-tag amber">凌晨回来过</span>' : '', x.manual ? '<span class="att-tag mute">有手动卡</span>' : '', ...(x.forms || []).map(l => `<span class="att-tag blue">${esc(l)}</span>`), x.flex && x.singlePunch ? '<span class="att-tag amber">缺卡 · 未计</span>' : '', x.coreLate ? `<span class="att-tag amber">${x.company ? '班次' : '弹性制'}必在时段开始后才到</span>` : '', x.coreEarly ? `<span class="att-tag amber">${x.company ? '班次' : '弹性制'}必在时段结束前离开</span>` : ''].join('');
       h += `<div class="dd${x.date === drawer.focus ? ' hl' : ''}">${md(x.date)}<small>周${x.weekdayName}</small></div>${tr}</div><div class="hh">${x.flex && x.singlePunch ? '缺卡' : signedNet(x)}</div><div class="tg">${tags}</div>`;
     }
     return h + '</div>';
   }
+  const estMark = x => (x.estimated ? '<sup class="att-next" title="门禁估算">估</sup>' : '');
   function ledgerHtml(list, sum) {
     if (vm.work.flex) {
-      const frow = x => `<tr class="${x.date === drawer.focus ? 'hl' : ''}${A.isWorkKind(x.kind) ? '' : ' rest'}"><td>${md(x.date)}</td><td>周${x.weekdayName}</td><td>${clk(x.arrive)} ${badge(x.arriveTag)}</td><td>${clk(x.leave)} ${badge(x.leaveTag)}</td><td class="r">${hm(x.span)}</td><td class="r">${x.flex ? (x.singlePunch ? '缺卡' : hm(x.worked) + (x.forms ? '<sup class="att-next">单</sup>' : '')) : '—'}</td><td class="r">${x.flex && x.required ? hm(x.required) : '—'}</td><td class="r">${x.otRest ? hm(x.otRest) : '—'}</td><td class="r"><b>${x.net < 0 ? '' : '+'}${hm(x.net)}</b></td></tr>`;
+      const frow = x => `<tr class="${x.date === drawer.focus ? 'hl' : ''}${A.isWorkKind(x.kind) ? '' : ' rest'}"><td>${md(x.date)}${estMark(x)}</td><td>周${x.weekdayName}</td><td>${clk(x.arrive)} ${badge(x.arriveTag)}</td><td>${clk(x.leave)} ${badge(x.leaveTag)}</td><td class="r">${hm(x.span)}</td><td class="r">${x.flex ? (x.singlePunch ? '缺卡' : hm(x.worked) + (x.forms ? '<sup class="att-next">单</sup>' : '')) : '—'}</td><td class="r">${x.flex && x.required ? hm(x.required) : '—'}</td><td class="r">${x.otRest ? hm(x.otRest) : '—'}</td><td class="r"><b>${x.net < 0 ? '' : '+'}${hm(x.net)}</b></td></tr>`;
       return `<table class="att-ledger"><thead><tr><th>日期</th><th>星期</th><th>首次</th><th>末次</th><th class="r">在岗</th><th class="r">计工时</th><th class="r">规定</th><th class="r">周末/假日</th><th class="r">净加班</th></tr></thead><tbody>
       <tr class="sum"><td colspan="4">合计 · 工作日 ${sum.workdays} 天 · 周末/假日 ${sum.restDays} 天</td><td class="r">${h1(sum.span)}</td><td class="r">${h1(sum.worked)}</td><td class="r">—</td><td class="r">${h1(sum.rest)}</td><td class="r">${h1(sum.net)}h</td></tr>
       ${list.map(frow).join('')}</tbody></table>`;
     }
-    const row = x => `<tr class="${x.date === drawer.focus ? 'hl' : ''}${A.isWorkKind(x.kind) ? '' : ' rest'}"><td>${md(x.date)}</td><td>周${x.weekdayName}</td><td>${clk(x.arrive)} ${badge(x.arriveTag)}</td><td>${clk(x.leave)} ${badge(x.leaveTag)}</td><td class="r">${hm(x.span)}</td><td class="r">${x.otAm ? x.otAm + '′' : '—'}</td><td class="r">${x.otPm ? hm(x.otPm) : '—'}</td><td class="r">${x.otRest ? hm(x.otRest) : '—'}</td><td class="r">${x.owe ? hm(-x.owe) : '—'}</td><td class="r"><b>${x.net < 0 ? '' : '+'}${hm(x.net)}</b></td></tr>`;
+    const row = x => `<tr class="${x.date === drawer.focus ? 'hl' : ''}${A.isWorkKind(x.kind) ? '' : ' rest'}"><td>${md(x.date)}${estMark(x)}</td><td>周${x.weekdayName}</td><td>${clk(x.arrive)} ${badge(x.arriveTag)}</td><td>${clk(x.leave)} ${badge(x.leaveTag)}</td><td class="r">${hm(x.span)}</td><td class="r">${x.otAm ? x.otAm + '′' : '—'}</td><td class="r">${x.otPm ? hm(x.otPm) : '—'}</td><td class="r">${x.otRest ? hm(x.otRest) : '—'}</td><td class="r">${x.owe ? hm(-x.owe) : '—'}</td><td class="r"><b>${x.net < 0 ? '' : '+'}${hm(x.net)}</b></td></tr>`;
     return `<table class="att-ledger"><thead><tr><th>日期</th><th>星期</th><th>首次</th><th>末次</th><th class="r">在岗</th><th class="r">早上</th><th class="r">晚上</th><th class="r">周末/假日</th><th class="r">扣除</th><th class="r">净加班</th></tr></thead><tbody>
       <tr class="sum"><td colspan="4">合计 · 工作日 ${sum.workdays} 天 · 周末/假日 ${sum.restDays} 天</td><td class="r">${h1(sum.span)}</td><td class="r">${h1(sum.am)}</td><td class="r">${h1(sum.pm)}</td><td class="r">${h1(sum.rest)}</td><td class="r">−${h1(sum.owe)}</td><td class="r">${h1(sum.net)}h</td></tr>
       ${list.map(row).join('')}</tbody></table>`;
@@ -416,7 +455,7 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
         <span class="att-dsum">净加班 <b>${h1(sum.net)}</b> 小时</span>
         <span class="att-export">导出 CSV<button type="button" class="att-btn" data-att="export" data-scope="month" ${list.length ? '' : 'disabled'}>本月</button><button type="button" class="att-btn" data-att="export" data-scope="all">全部</button></span>
         <button type="button" class="att-x" data-att="close" aria-label="关闭">×</button></div>
-      ${exportResultHtml()}<div class="att-dnote">${drawer.view === 'ledger' ? '智 / 手 = 智能 / 手动打卡 · 时长按小时、分钟写 · 单 = 有请假或公干单据' : vm.work.company ? '浅蓝块 = 班次必在时段 · 蓝线 = 工作日在岗（按时长算）· 虚线块 = 请假/公干单据 · 橙线 = 周末/假日' : vm.work.flex ? '浅蓝块 = 弹性制必在时段 · 蓝线 = 工作日在岗（按时长算）· 橙线 = 周末/假日' : '浅蓝块 = 额定上班 · 橙线 = 算加班'}${drawer.view === 'ledger' ? '' : ' · 智 / 手 = 智能 / 手动打卡'}</div>
+      ${exportResultHtml()}<div class="att-dnote">${list.some(x => x.estimated) ? '估 / 门禁估算 = 考勤页没有这天，按园区门禁估算，不计入红线 · ' : ''}${drawer.view === 'ledger' ? '智 / 手 = 智能 / 手动打卡 · 时长按小时、分钟写 · 单 = 有请假或公干单据' : vm.work.company ? '浅蓝块 = 班次必在时段 · 蓝线 = 工作日在岗（按时长算）· 虚线块 = 请假/公干单据 · 橙线 = 周末/假日' : vm.work.flex ? '浅蓝块 = 弹性制必在时段 · 蓝线 = 工作日在岗（按时长算）· 橙线 = 周末/假日' : '浅蓝块 = 额定上班 · 橙线 = 算加班'}${drawer.view === 'ledger' ? '' : ' · 智 / 手 = 智能 / 手动打卡'}</div>
       <div class="att-dbody">${list.length ? (drawer.view === 'time' ? timelineHtml(list) : ledgerHtml(list, sum)) : '<div class="att-empty"><p>这个月没有记录</p></div>'}</div></aside>`;
     // 只滚抽屉自己的列表：scrollIntoView 会连带滚动整页外框，把页头推出视口。
     const body = el.querySelector('.att-dbody'), hl = drawer.focus && el.querySelector('.hl');
@@ -477,6 +516,7 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
         <div class="att-hint">午休按上面的「上午下班–下午上班」扣除；没覆盖弹性制必在时段的日子只标出来，不另扣。</div></div>
       ${status.shift ? '</details>' : '</div>'}
       <label class="att-check"><input type="checkbox" data-f="autoDaily" ${s.autoDaily !== false ? 'checked' : ''}> 每天自动读取一次（当天读到就不再访问）</label>
+      ${s.hicampus !== undefined ? `<label class="att-check"><input type="checkbox" data-f="hicampus" ${s.hicampus !== false ? 'checked' : ''}> 用园区门禁补齐 8 天前的历史和今日到岗（门禁估算，不计入红线）</label>` : ''}
       ${remindersHtml(s.reminders)}
       <label class="att-field"><span>考勤页</span>${pageSelect(s.page, 'page')}</label>
       <p class="att-note">读取地址：${esc(status.url || '正在自动查找公司域名…')}${s.domainFrom && s.domainFrom !== 'settings' ? '（域名是自动找到的）' : ''}</p>
@@ -552,7 +592,7 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
       const rem = page.querySelectorAll('[data-r]');
       const reminders = rem.length ? Object.fromEntries([...rem].map(i => [i.dataset.r, i.checked])) : undefined;
       const manual = chk('[data-f="modeManual"]');
-      await call('set-settings', { domain: val('[data-f="domain"]'), autoDaily: chk('[data-f="autoDaily"]'), page: val('[data-f="page"]'),
+      await call('set-settings', { domain: val('[data-f="domain"]'), autoDaily: chk('[data-f="autoDaily"]'), ...(page.querySelector('[data-f="hicampus"]') ? { hicampus: chk('[data-f="hicampus"]') } : {}), page: val('[data-f="page"]'),
         workTime: hasWork ? workTime : undefined, flex, reminders, shiftMode: manual === undefined ? undefined : manual ? 'manual' : 'auto' });
       panelOpen = false; await load(); showMessage?.('考勤设置已保存'); return;
     }

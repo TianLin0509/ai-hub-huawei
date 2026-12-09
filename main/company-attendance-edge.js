@@ -61,9 +61,12 @@ const CLICK_CARD = `(() => { const els = [...document.querySelectorAll('a,button
 
 /* 返回 { ok, records, holidays, needsLogin, error, via:'edge', unavailable }
    unavailable：Edge 根本没用上（没装、没资料、没起来），页面没打开过——调用方据此决定退到 Hub 窗口，且不把这次算成「停在登录页」或「页面失败」。
-   launch / connect / fetchJson 只给测试替换，正式调用用默认值。 */
+   launch / connect / fetchJson 只给测试替换，正式调用用默认值。
+   alsoHicampus(hrResult)（2026-12-10 园区门禁估算）：HR 读成功后调一次；返回 { url, ranges } 时不关 Edge、不再起第二个，
+   就在这个已经单点登录过的页面里顺路打开园区门户查门禁，结果挂在 result.hicampus（失败不影响 HR 结果）；返回空就照常关。 */
 async function captureWithEdge({ url, timeoutMs = 90000, loginGraceMs = LOGIN_GRACE_MS, pollMs = 2000, errorPageMs = ERROR_PAGE_MS, logger = console, env = process.env, signal = null,
-  launch = launchHeadlessEdge, connect = connectCdp, fetchJson = getJson, find = findEdge, edgeWaitMs } = {}) {
+  launch = launchHeadlessEdge, connect = connectCdp, fetchJson = getJson, find = findEdge, edgeWaitMs, hicampus = null, alsoHicampus = null, hicampusMs = 60000 } = {}) {
+  if (hicampus) return require('./company-attendance-hicampus').captureHicampus({ url, ranges: hicampus.ranges || [], timeoutMs, logger, env, signal, launch, connect, fetchJson, find, edgeWaitMs });
   const result = { ok: false, via: 'edge', records: null, holidays: null, needsLogin: false, error: '', unavailable: false };
   // 班次、请假公干单据、月度统计（core/company-attendance/extras.js）：页面自己加载的，顺带接住；没有也不影响打卡记录。
   const extra = { shift: null, forms: [], stats: [] };
@@ -72,7 +75,7 @@ async function captureWithEdge({ url, timeoutMs = 90000, loginGraceMs = LOGIN_GR
   let edge = null, cdp = null, navigated = false;
   try {
     // 最长运行时间 = 取数期限 + 1 分钟余量：页面卡死、调试协议没回应时由登记层按 PID 收掉整棵 Edge（2026-11-19 压测：以前会一直挂到 Hub 退出）。
-    edge = await launch({ purpose: '考勤取数', tag: 'hub-attendance', env, logger, signal, waitMs: edgeWaitMs, maxLifeMs: timeoutMs + 60000,
+    edge = await launch({ purpose: '考勤取数', tag: 'hub-attendance', env, logger, signal, waitMs: edgeWaitMs, maxLifeMs: timeoutMs + 60000 + (alsoHicampus ? hicampusMs : 0),
       prepare: tmp => { copyProfile(tmp, env); } }); // 拷不到就用空白资料，靠单点登录与免密（不再直接放弃）
     const deadline = Date.now() + timeoutMs;
     let page = null;
@@ -82,8 +85,9 @@ async function captureWithEdge({ url, timeoutMs = 90000, loginGraceMs = LOGIN_GR
     }
     if (!page) throw new Error('无头 Edge 没有启动');
     const watch = new Map();
-    let send = null;
+    let send = null, hcListen = null;
     cdp = await connect(page.webSocketDebuggerUrl, { onEvent: async (m) => {
+      if (hcListen) hcListen(m);
       if (m.method === 'Network.requestWillBeSent') {
         const r = m.params.request || {};
         if (KEEP_API.test(String(r.url || '')) && r.postData) posts.set(m.params.requestId, String(r.postData).slice(0, 2000));
@@ -154,6 +158,16 @@ async function captureWithEdge({ url, timeoutMs = 90000, loginGraceMs = LOGIN_GR
     else if (result.error) { /* 已写明原因 */ }
     else if (!result.needsLogin && loginSince) { result.needsLogin = true; result.error = `需要登录（停在 ${st.host || '登录页'}）`; }
     else if (!result.needsLogin) result.error = clicked ? '打开了打卡记录，但没收到数据' : '考勤页没有出现「打卡记录」';
+    if (result.ok && alsoHicampus && !signal?.aborted) {
+      let req = null;
+      try { req = await alsoHicampus(result); } catch { /* 算不出就不顺路取 */ }
+      if (req && req.url && Array.isArray(req.ranges) && req.ranges.length) {
+        try {
+          result.hicampus = await require('./company-attendance-hicampus').captureHicampusOnCdp({ send, listen: (f) => { hcListen = f; }, closed: () => cdp.closed || edge.closed,
+            url: req.url, ranges: req.ranges, deadline: Date.now() + hicampusMs, signal });
+        } catch (e) { result.hicampus = { ok: false, error: e.message }; }
+      }
+    }
   } catch (e) {
     result.error = e.message;
     if (!navigated) result.unavailable = true;

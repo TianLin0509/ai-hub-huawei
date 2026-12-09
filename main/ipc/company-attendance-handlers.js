@@ -7,7 +7,8 @@ function registerCompanyAttendanceIpc(ipcMain, getService) {
     status: () => svc().status(),
     sync: async () => { await svc().sync({ reason: 'manual' }); return svc().status(); },
     // 打开考勤页：今天还没成功、且允许每天自动取时，开始取一次（不等结果）。
-    'ensure-today': () => { const s = svc(); if (s.shouldRun({ allowNight: true })) void s.sync({ reason: 'open' }).catch(() => {}); else if (!s.settings().domain) void s.ensureDomain().then(d => { if (d && s.shouldRun({ allowNight: true })) return s.sync({ reason: 'open' }); }).catch(() => {}); return s.status(); },
+    // 今天 HR 已读过时，顺带看园区门禁估算要不要补（缺历史月份、今天还没首卡才真去取；见 service.hicampusSync）。
+    'ensure-today': () => { const s = svc(); if (s.shouldRun({ allowNight: true })) void s.sync({ reason: 'open' }).catch(() => {}); else if (!s.settings().domain) void s.ensureDomain().then(d => { if (d && s.shouldRun({ allowNight: true })) return s.sync({ reason: 'open' }); }).catch(() => {}); else void s.hicampusSync?.({ reason: 'open' })?.catch(() => {}); return s.status(); },
     login: () => svc().login(),
     'set-settings': (request) => ({ ok: true, settings: svc().setSettings(request || {}) }),
     // 导出 CSV 的目录（终审建议 5）：系统「下载」文件夹，用户改过下载位置也跟着走；隔离测试由环境变量指定。

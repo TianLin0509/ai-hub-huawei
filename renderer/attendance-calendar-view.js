@@ -95,7 +95,7 @@ const hours = m => (m == null ? '' : (Math.round(m / 60 * 100) / 100).toFixed(2)
 const KIND_TEXT = { workday: '工作日', lastSaturday: '月末周六', weekend: '周末', holiday: '节假日' };
 
 // 导出 CSV：日期、星期、类型、首次、末次、在岗、计工时、净加班、单据。按日期从早到晚；带 BOM，Excel 打开不乱码。
-// 时长按小时写两位小数，方便直接求和；缺卡的日子计工时、净加班留空，备注写「缺卡」。
+// 时长按小时写两位小数，方便直接求和；缺卡的日子计工时、净加班留空，备注写「缺卡」；园区门禁估算的日子备注写「门禁估算」。
 function csvFor(days) {
   const head = ['日期', '星期', '类型', '首次', '末次', '在岗(小时)', '计工时(小时)', '净加班(小时)', '单据', '备注'];
   const rows = (days || []).slice().sort((p, q) => (p.date < q.date ? -1 : 1)).map(x => {
@@ -104,7 +104,7 @@ function csvFor(days) {
       x.date, '周' + x.weekdayName, KIND_TEXT[x.kind] || x.kind,
       A.fmtClock(x.arrive) + (x.arrive >= 1440 ? ' (次日)' : ''), A.fmtClock(x.leave) + (x.leave >= 1440 ? ' (次日)' : ''),
       hours(x.span), hours(counted), x.singlePunch && x.flex ? '' : hours(x.net),
-      (x.forms || []).join('；'), x.singlePunch && x.flex ? '缺卡' : '',
+      (x.forms || []).join('；'), [x.singlePunch && x.flex ? '缺卡' : '', x.estimated ? '门禁估算' : ''].filter(Boolean).join('；'),
     ];
   });
   return '\uFEFF' + [head, ...rows].map(r => r.map(csvCell).join(',')).join('\r\n') + '\r\n';

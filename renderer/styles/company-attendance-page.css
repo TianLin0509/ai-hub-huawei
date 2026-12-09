@@ -348,3 +348,17 @@ button.att-cell:hover{box-shadow:0 0 0 1.5px var(--hw-brand)}
   .att-card-head{margin-bottom:6px}
   .att-tagpill{margin-top:6px}
 }
+
+/* 园区门禁估算（2026-12-10）：今日到岗与预计满工时、估算日的温和标注；红线相关数字不受影响。 */
+.att-today{display:inline-flex;flex-direction:column;gap:2px;margin-top:10px;padding:5px 12px;border-radius:var(--hw-r-item);background:var(--hw-brand-soft);color:var(--hw-text-1);font-size:var(--hw-fs-13)}
+.att-today b{color:var(--hw-brand);font-family:var(--hw-font-num);font-size:var(--hw-fs-16);font-weight:600}
+.att-today .sep{color:var(--hw-text-3)}
+.att-today-main,.att-today-sub{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px}
+.att-today-sub{color:var(--hw-text-3);font-size:var(--hw-fs-12)}
+.att-today-sub .bias,.att-est-bias{color:var(--hw-text-2);font-weight:600}
+.att-est{display:inline-flex;align-items:center;gap:4px;font-size:var(--hw-fs-12);color:var(--hw-text-3);white-space:nowrap}
+.att-est .att-info{margin-left:0}
+.att-est .att-pop{white-space:normal;left:-250px}
+.att-cell .mk i.e{color:var(--hw-text-3);background:var(--hw-surface-2)}
+.att-cell.est .nv,.att-cell.est .tm{opacity:.78}
+.att-year-chart .bar.est rect{fill-opacity:.55;stroke:var(--hw-brand);stroke-dasharray:3 2;stroke-width:1}

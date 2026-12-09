@@ -213,7 +213,24 @@ function normalizeRecord(r) {
     last: toMinutes(last) == null ? first : last,
     firstTag: tag(r.earlyClockTag || r.firstTag),
     lastTag: tag(r.lateClockTag || r.lastTag),
+    ...(r.source === HICAMPUS ? { source: HICAMPUS } : {}),
   };
+}
+
+/* 双源合并（2026-12-10）：HR 考勤页的正式记录永远优先；园区门禁估算（source:'hicampus'）只补 HR 没有的日子。
+ * hc：{ 'YYYY-MM-DD': { first, last } }（园区每天最早、最晚一次刷卡）。返回 HR 原样 + 补上的估算记录，按日期升序。
+ * 用途只限展示（日历、年度、趣味统计）：80 小时红线、月底预计、守线倒推与一切提醒只用 HR 记录，不调用这里。 */
+const HICAMPUS = 'hicampus';
+function withEstimates(hrRecords, hc, opts = {}) {
+  const out = (hrRecords || []).map(normalizeRecord).filter(Boolean).map(({ source, ...r }) => r);
+  const have = new Set(out.map((r) => r.date));
+  for (const [date, v] of Object.entries(hc || {})) {
+    if (have.has(date) || !parseDate(date) || !v) continue;
+    if (opts.before && date >= opts.before) continue;
+    if (toMinutes(v.first) == null && toMinutes(v.last) == null) continue;
+    out.push({ date, first: v.first || v.last, last: v.last || v.first, firstTag: '', lastTag: '', source: HICAMPUS });
+  }
+  return out.sort((a, b) => (a.date < b.date ? -1 : 1));
 }
 
 /* 合并：同一天以新抓到的为准（早上抓到的「今天」只有上班卡，第二天会被完整记录覆盖） */
@@ -278,7 +295,7 @@ function buildDays(records, opts = {}) {
     if (b < a) b += 1440;
     if (a < rules.dayStart) { k = shiftDay(k, -1); a += 1440; b += 1440; }
     if (!by.has(k)) by.set(k, { date: k, segs: [] });
-    by.get(k).segs.push({ a, b, ta: r.firstTag, tb: r.lastTag, moved: k !== r.date });
+    by.get(k).segs.push({ a, b, ta: r.firstTag, tb: r.lastTag, moved: k !== r.date, ...(r.source ? { src: r.source } : {}) });
   }
   const days = [];
   for (const x of by.values()) {
@@ -331,6 +348,7 @@ function buildDays(records, opts = {}) {
       forms: fm.labels.length ? fm.labels : undefined, formFull: formFull || undefined,
       nightReturn: x.segs.some((s) => s.moved),
       manual: x.segs.some((s) => s.ta === '手' || s.tb === '手'),
+      ...(x.segs.some((s) => s.src === HICAMPUS) ? { estimated: true } : {}),
       ...extra,
     });
   }
@@ -422,7 +440,9 @@ function yearReport(days, year, todayKey, opts = {}) {
     const md = list.filter((x) => x.date.slice(0, 7) === ym);
     if (!md.length) { months.push({ ym, month: m, hasData: false }); continue; }
     const s = summarize(md);
-    months.push({ ym, month: m, hasData: true, net: s.net, gross: s.gross, workdays: s.workdays, coveredDays: md.length, over: s.net > rules.monthCap });
+    // 有门禁估算日的月份只展示数字，不判「超红线」（红线只认 HR 正式记录）。
+    const estDays = md.filter((x) => x.estimated).length;
+    months.push({ ym, month: m, hasData: true, net: s.net, gross: s.gross, workdays: s.workdays, coveredDays: md.length, estDays, over: !estDays && s.net > rules.monthCap });
   }
   const s = summarize(list);
   const withData = months.filter((m) => m.hasData);
@@ -435,6 +455,7 @@ function yearReport(days, year, todayKey, opts = {}) {
   return {
     year: Number(year), ...s, months, monthsWithData: withData.length,
     overMonths: withData.filter((m) => m.over).length,
+    estimatedDays: list.filter((x) => x.estimated).length,
     peakMonth: peak, latestLeave: latest ? { date: latest.date, leave: latest.leave } : null,
     busiestWeekday, firstDate: list.length ? list[list.length - 1].date : null,
   };
@@ -453,6 +474,6 @@ function fmtClock(min) {
 
 module.exports = {
   DEFAULT_RULES, DEFAULT_WORK_TIME, DEFAULT_FLEX, normalizeWorkTime, normalizeFlex, rulesFromWorkTime, rulesFromShift, calcRules, unionSegs, formsOfDay, countedMinutes, leaveAfterCounted, WEEK, toMinutes, parseDate, dateKey, shiftDay, lastSaturday, dayKind, isWorkKind, CN_MAKEUP_WORKDAYS,
-  normalizeRecord, mergeRecords, buildDays, monthWorkdays, remainingWorkdays, completedDays, summarize,
+  normalizeRecord, mergeRecords, withEstimates, HICAMPUS, buildDays, monthWorkdays, remainingWorkdays, completedDays, summarize,
   monthReport, yearReport, fmtHours, fmtHm, fmtClock,
 };
