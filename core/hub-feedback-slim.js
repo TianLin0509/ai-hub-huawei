@@ -244,8 +244,12 @@ function slimFeedback({ info = {}, description = '', contact = '', logsDir, data
   // w3 登录兜底链最近一次每一步怎么了（只拼白名单枚举，core/w3-login/chain-diag.js）。
   let w3Chain = '';
   try { w3Chain = require('./w3-login/chain-diag').feedbackSummary({ dataDir, now, fsModule }); } catch { w3Chain = ''; }
+  // 最近 24 小时对话结果（只有固定词和次数，core/turn-outcome.js）。
+  let turns = '';
+  try { turns = require('./turn-outcome').feedbackSummary({ dataDir, now, fsModule }); } catch { turns = ''; }
   const state = [
     where ? `- 出问题时在：${where}` : '',
+    turns ? `- 最近 24 小时对话：${turns}` : '',
     info.runtime ? `- 运行快照：${String(info.runtime).slice(0, 400)}` : '',
     info.mcpDiagnostics ? `- MCP：${String(info.mcpDiagnostics).replace(/\s+/g, ' ').slice(0, 200)}` : '',
     life ? `- ${life}` : '',

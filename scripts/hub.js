@@ -121,8 +121,16 @@ async function main(argv, { env = process.env, out = s => process.stdout.write(s
   const req = buildRequest(argv);
   if (req.help) { out(HELP + '\n'); return; }
   if (req.team?.help) { out(teamCli.HELP + '\n'); return; }
-  const result = req.team ? await post(req.team, env)
-    : await post({ action: req.action, args: req.args }, env, { path: '/api/hub', timeoutMs: req.timeoutMs || 30000 });
+  let result;
+  try {
+    result = req.team ? await post(req.team, env)
+      : await post({ action: req.action, args: req.args }, env, { path: '/api/hub', timeoutMs: req.timeoutMs || 30000 });
+  } catch (error) {
+    // 超时提示「用同一个 --key 重试」：没写 --key 时键是随机生成的，这里把它写出来才能照做（P24）。
+    const key = req.args?.operationKey;
+    if (key && /同一个 --key/.test(String(error?.message))) error.message += `。这次的操作键：--key ${key}（原命令后面加上它再跑一次）`;
+    throw error;
+  }
   // 回执字数核对：Hub 实际收到的字数（receivedChars）和这里的原文对不上就红字提示（被截断等）。
   const sentBody = req.team ? req.team.args?.message : (req.args?.message ?? req.args?.text);
   const warning = cmdGuard.annotateReceipt(result, sentBody);

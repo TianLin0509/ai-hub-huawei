@@ -54,6 +54,11 @@ const KINDS = [
     title: '上下文超过模型上限', detail: '这个会话的内容超过了模型一次能读的上限，原样重发还会失败。压缩一下上下文、在终端按两下 Esc 回退几轮，或者开一个新会话接着做。', actions: ['compact', 'new-session'] },
   { kind: 'rate', test: /\b429\b|rate[\s_-]*limit|too\s+many\s+requests|限\s*流|频\s*率|过\s*快/i,
     title: '请求太频繁，被限流了', detail: '一般等一分钟再试就好；着急可以先换个模型。', actions: ['retry', 'model'] },
+  // 连接被拒（2026-12-09 P24 真机：自有接口被强制直连、这台电脑只能经代理上外网时 Claude Code 报这一句）：
+  // 不是服务波动，原样重试还是失败；给「重新测试连接」，测试连接会说清是地址还是网络。
+  { kind: 'refused', test: /ECONNREFUSED|connection\s*refused/i,
+    title: '连接被拒绝，连不上模型接口', detail: '这台电脑连不上模型接口：常见于接口地址不对，或这台电脑要经代理才能访问这个接口。点「重新测试连接」看具体原因；公司模型稍后重试即可。',
+    actions: ['company-api', 'retry', 'feedback'], labels: { 'company-api': '重新测试连接' } },
   { kind: 'service', test: /\b5\d\d\b|overloaded|upstream|connect(?:ion)?\s*(?:error|refused|reset)|ECONN|ETIMEDOUT|ENOTFOUND|timed?\s*out|socket|network|fetch\s+failed|网关|网络|超时/i,
     title: '模型服务暂时连不上', detail: '通常是服务或公司网络波动，稍等再试。连续出现的话，告诉维护人时带上下面的原始报错。', actions: ['retry', 'model', 'feedback'] },
 ];
@@ -329,7 +334,9 @@ async function restartResend({ card, window: win, ipcRenderer, confirm }) {
 function runAction(action, { card, document: doc, window: win, ipcRenderer, confirm }) {
   if (action === 'restart-resend') return restartResend({ card, window: win, ipcRenderer, confirm });
   if (action === 'company-api') {
-    if (typeof win?.__companyApiOpen === 'function') { win.__companyApiOpen('claude'); return true; }
+    // 按报错会话的类型打开对应工具页（审查 P2-1）；认不出的按 Claude Code。
+    const base = String(sessionOf(card, win)?.kind || '').replace(/-resume$/, '');
+    if (typeof win?.__companyApiOpen === 'function') { win.__companyApiOpen(['claude', 'codex', 'deepseek-acp'].includes(base) ? base : 'claude'); return true; }
     const message = require('../core/i18n').t('请到「设置 → 自有 API」查看本地反代状态');
     if (typeof win?.showToast === 'function') win.showToast(message, 'info');
     return false;

@@ -1055,5 +1055,8 @@
   "等模型通道就绪": "waiting for the model channel",
   "比平时慢，最多再等约 {0} 秒": "slower than usual, up to about {0} s more",
   "通常 10–20 秒": "usually 10–20 s",
-  "公司模型准备中：{0} · 已等 {1} 秒（{2}）": "Preparing company models: {0} · waited {1} s ({2})"
+  "公司模型准备中：{0} · 已等 {1} 秒（{2}）": "Preparing company models: {0} · waited {1} s ({2})",
+  "连接被拒绝，连不上模型接口": "Connection refused: can't reach the model endpoint",
+  "这台电脑连不上模型接口：常见于接口地址不对，或这台电脑要经代理才能访问这个接口。点「重新测试连接」看具体原因；公司模型稍后重试即可。": "This computer can't reach the model endpoint. Usually the endpoint address is wrong, or this computer needs a proxy to reach it. Click \"Test connection again\" to see the exact cause; for company models, just retry later.",
+  "重新测试连接": "Test connection again"
 }

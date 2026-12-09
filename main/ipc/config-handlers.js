@@ -745,7 +745,11 @@ function registerConfigIpc(ipcMain, deps) {
       // 隔离 E2E 钩子（只在隔离测试实例里由 main.js 提供，生产为 null）：假领取 + 本机假网关，验证「登录并继续领取」真写盘。
       const hook = (typeof deps.freeClaimTestHook === 'function' && deps.freeClaimTestHook()) || null;
       const claimed = hook ? await hook.claim() : await free.claimFreeKey({ onStage: progress });
-      if (!claimed.ok) return { ok: false, code: claimed.code, error: claimed.message, tookMs: claimed.tookMs, ...gatewayPayload() };
+      if (!claimed.ok) {
+        // 领取失败只记固定词和次数（D2 对话成功率，随心跳的诊断计数送出）。
+        try { deps.recordDiag?.('freekey', 'fail'); } catch { /* 计数失败不影响 */ }
+        return { ok: false, code: claimed.code, error: claimed.message, tookMs: claimed.tookMs, ...gatewayPayload() };
+      }
       progress({ stage: 'saving', text: '已领到 key，正在验证并保存…', elapsedMs: claimed.tookMs });
       const extra = { claimed: true, checkin: claimed.checkin || null, tookMs: claimed.tookMs };
       try {

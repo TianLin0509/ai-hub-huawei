@@ -106,10 +106,15 @@ function createDiagCounter(file, now) {
   const { cleanDiag } = require('../core/community/schema');
   const pad = n => String(n).padStart(2, '0');
   const today = () => { const d = new Date(now()); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
-  let data = null;
+  let data = null, hours = null;
+  // 另按小时留最近 25 小时（只在本机，给一键反馈算「最近 24 小时」；心跳只带当天的 d / c）。
+  const hourKey = () => require('../core/turn-outcome').hourKey(now());
   const load = () => {
     if (data) return data;
-    try { data = cleanDiag(JSON.parse(fs.readFileSync(file, 'utf8'))) || null; } catch { data = null; }
+    let raw = null;
+    try { raw = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { raw = null; }
+    data = (raw && cleanDiag(raw)) || null;
+    hours = raw && raw.h && typeof raw.h === 'object' && !Array.isArray(raw.h) ? raw.h : {};
     return data;
   };
   return {
@@ -118,10 +123,22 @@ function createDiagCounter(file, now) {
       if (!/^[a-z][a-z-]{0,15}:[a-z][a-z-]{0,19}$/.test(key)) return false;
       const d = today(), cur = load();
       data = cur && cur.d === d ? cur : { d, c: {} };
-      if (!(key in data.c) && Object.keys(data.c).length >= 24) return false;
-      data.c[key] = Math.min(1000, (data.c[key] || 0) + 1);
-      try { fs.mkdirSync(require('node:path').dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(data)); } catch { /* 记不下只影响统计 */ }
-      return true;
+      // 本机小时桶先记（只在本机，不受心跳 24 键限制；审查 P2-1）。
+      const hk = hourKey(), bucket = hours[hk] || (hours[hk] = {});
+      bucket[key] = Math.min(1000, (bucket[key] || 0) + 1);
+      const keep = require('../core/turn-outcome').hourKey(now() - 24 * 3600 * 1000);
+      for (const k of Object.keys(hours)) if (k < keep) delete hours[k];
+      // 心跳 24 个键：对话结果（turn: / freekey:）之外的键最多 9 个，两边互不挤占。
+      const isTurn = k => k.startsWith('turn:') || k.startsWith('freekey:');
+      const keys = Object.keys(data.c);
+      const room = !(key in data.c) && (keys.length >= 24 || (!isTurn(key) && keys.filter(k => !isTurn(k)).length >= 9)) ? false : true;
+      if (room) data.c[key] = Math.min(1000, (data.c[key] || 0) + 1);
+      // 先写临时文件再改名（审查 P2-3），中途退出不留半截 JSON。
+      try {
+        fs.mkdirSync(require('node:path').dirname(file), { recursive: true });
+        fs.writeFileSync(file + '.tmp', JSON.stringify({ ...data, h: hours })); fs.renameSync(file + '.tmp', file);
+      } catch { /* 记不下只影响统计 */ }
+      return room;
     },
     current() { const cur = load(); return cur && cur.d === today() ? cur : null; },
   };
@@ -404,7 +421,9 @@ function createCommunityService({ dataDir, edition, version, profileController, 
       if (statusWatchTimer) { timers.clearTimeout(statusWatchTimer); statusWatchTimer = null; }
     },
     registerIpc, handlers, client, payload, installId, settings, notifyHost, webhookUplink, cloudDocUplink, cloudDocsTransport, getLiveStatusInfo, setManualStatus,
+    // 主进程已有事件上 +1（对话结果计数，core/turn-outcome.js）。
+    diag,
   };
 }
 
-module.exports = { createCommunityService, formatGreetNotice };
+module.exports = { createCommunityService, formatGreetNotice, _private: { createDiagCounter } };

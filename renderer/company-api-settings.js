@@ -694,7 +694,7 @@
   }
   // 自有接口「测试连接」（2026-11-20）：请求一次模型列表，结果就地写清；模型名给下拉候选，地址缺 /v1 时自动补。
   // Claude Code 只认 Anthropic 格式：能列出模型的多半是 OpenAI 兼容接口，就地给「改用 API 网关接入」（Hub 本机转格式）。
-  const BASE_NOTE = { 'added-v1': '，地址已自动补上 /v1', 'removed-v1': '，地址已去掉末尾的 /v1（Claude Code 会自己拼 /v1/messages）' };
+  const BASE_NOTE = { 'added-v1': '，地址已自动补上 /v1', 'dedup-v1': '，地址里重复的 /v1 已去掉', 'removed-v1': '，地址已去掉末尾的 /v1（Claude Code 会自己拼 /v1/messages）' };
   function bindOwnTest(target, kind, profileId) {
     const button = target.querySelector('[data-api-action="own-test"]');
     if (!button) return;
@@ -704,18 +704,27 @@
       hint.hidden = true; hint.innerHTML = '';
       form.querySelectorAll('footer [data-own-fix]').forEach(item => item.remove());
       if (!baseURL) { status.textContent = '先填接口地址再测试（例如 http://xxx/v1）。'; form.elements.baseURL.focus(); return; }
-      button.disabled = true; status.textContent = '正在测试连接…（先读模型列表，再按会话实际走的协议发一句极短的话）';
+      // 进行中每秒刷新已用秒数（最长可到 1 分钟以上），终态时停（P24：静态文字像卡死）。
+      const started = Date.now(), runningText = () => `正在测试连接…已用 ${Math.round((Date.now() - started) / 1000)} 秒（先读模型列表，再按会话实际走的协议发一句极短的话）`;
+      button.disabled = true; status.textContent = runningText();
+      const ticker = setInterval(() => { if (!button.isConnected) { clearInterval(ticker); return; } if (button.disabled) status.textContent = runningText(); }, 1000);
       try {
         const typedModel = form.elements.model.value.trim();
         const r = await ipcRenderer.invoke('company-api:probe', { kind, baseURL, apiKey, profileId, model: typedModel, wireApi: form.elements.wireApi?.value || 'responses' });
-        if (!r?.ok) { status.textContent = '测试没通过：' + (r?.error || '未知原因'); return; }
+        clearInterval(ticker);
+        if (!r?.ok) {
+          status.textContent = '测试没通过：' + (r?.error || '未知原因');
+          if (r?.code === 'model_needed') form.elements.model.focus();
+          else if (['bad_path', 'unreachable', 'http_404'].includes(r?.code)) form.elements.baseURL.focus();
+          return;
+        }
         if (r.baseURL) form.elements.baseURL.value = r.baseURL;
         const model = form.elements.model;
         // 主进程总会给出这次测对话用的模型（留空时自动填推荐模型；旧接口的模型在新接口测不通时改选新接口的）。
         model.value = r.model || model.value;
         // 用普通下拉框列出接口上的模型（不用 datalist：Electron 里弹 datalist 候选框有崩溃风险），选了就填进模型框。
         const pick = form.querySelector('[data-own-model-pick]'), select = form.querySelector('[data-own-model-select]');
-        if (pick && select) {
+        if (pick && select && !r.noModelList) {
           select.innerHTML = r.models.map(id => `<option value="${esc(id)}"${id === model.value ? ' selected' : ''}>${esc(id)}</option>`).join('');
           select.onchange = () => { model.value = select.value; };
           pick.hidden = false;
@@ -735,8 +744,8 @@
         const chatLine = chat ? (chat.ok ? chat.message : '') : '';
         // 对话没通过：原因直接写在状态行（一处说清），下面只放按钮，省高度、一屏放下。
         status.textContent = chat && !chat.ok && !chat.skipped
-          ? `模型列表能读到（${r.models.length} 个），但对话测试没通过：${chat.message}`
-          : `连接正常：接口上有 ${r.models.length} 个模型${BASE_NOTE[r.baseChange] || ''}；模型已填「${model.value}」${r.replacedModel ? `（原来的「${r.replacedModel}」在这个接口上测不通，已改选）` : ''}，可在「接口上的模型」里换。${chatLine ? chatLine + ' ' : chat?.skipped ? chat.message + ' ' : ''}点「${editing() ? '保存修改' : '保存配置'}」生效。`
+          ? `${r.noModelList ? '这个接口不提供模型列表' : `模型列表能读到（${r.models.length} 个）`}，但对话测试没通过：${chat.message}`
+          : `连接正常：${r.noModelList ? '这个接口不提供模型列表，已按你填的模型直接发了一句话' : `接口上有 ${r.models.length} 个模型`}${BASE_NOTE[r.baseChange] || ''}；模型已填「${model.value}」${r.replacedModel ? `（原来的「${r.replacedModel}」在这个接口上测不通，已改选）` : ''}${r.noModelList ? '。' : '，可在「接口上的模型」里换。'}${chatLine ? chatLine + ' ' : chat?.skipped ? chat.message + ' ' : ''}点「${editing() ? '保存修改' : '保存配置'}」生效。`
             + (r.keyUsed === 'none' ? '（没填 Key 也连上了；如果发消息报 key 无效，请补上 Key）' : '');
         // 原因已写在状态行时，修复按钮放进底栏左侧（不另占一行，1440×900 一屏放下）。
         const toFooter = () => {
@@ -784,7 +793,7 @@
           };
         }
       } catch (error) { status.textContent = '测试没通过：' + error.message; }
-      finally { button.disabled = false; }
+      finally { clearInterval(ticker); button.disabled = false; }
     };
     const editing = () => !!target.querySelector('[data-api-action="profile-delete"]');
   }

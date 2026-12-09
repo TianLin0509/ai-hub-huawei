@@ -18,6 +18,7 @@ const DEFAULTS = Object.freeze({ maxDepth: 2, createsPerHour: 8 });
 const HOUR = 3600 * 1000;
 const QUEUE_TTL_MS = 24 * HOUR;
 const WATCH_TTL_MS = 24 * HOUR;
+const WATCH_GRACE_MS = 60 * 1000;
 const OP_TTL_MS = 24 * HOUR;
 const TICK_MS = 5000;
 const MAX_TRIES = 3;
@@ -560,15 +561,36 @@ function createHubCliService({ dataDir, deps = {}, getConfig = () => ({}), now =
     s.watches.push({ caller: callerSid, target: targetId, baseline: fresh ? null : baseline !== undefined ? baseline : deps.lastFinal?.(targetId)?.id || null, at: now() });
     save(); arm();
   }
+  // 盯的会话首次被看到离线的时刻，只在内存里（Hub 重启后重新计时）。
+  const missingSince = new Map();
   function pollWatches() {
     const s = load();
     let changed = false;
+    // 等回复也要有终态（P24）：盯的会话被关 / 被删、或 24 小时没回复，都发一条回报说清，不静默丢掉。
+    const stop = (w, title, why) => {
+      s.outbox.push({ id: crypto.randomUUID(), at: now(), tries: 0, state: 'queued', from: 'hub', to: w.caller,
+        text: `【hub 回报】你盯着的会话「${oneLine(title, 40)}」（${short8(w.target)}）${why}，已停止等它的回复。需要时用 hub session read --id ${short8(w.target)} 看进展，或重新 hub session send … --watch。` });
+      s.watches.splice(s.watches.indexOf(w), 1); changed = true;
+    };
     for (const w of [...s.watches]) {
-      if (now() - w.at > WATCH_TTL_MS) { s.watches.splice(s.watches.indexOf(w), 1); changed = true; continue; }
+      const liveRow = deps.getSession?.(w.target) || null, meta = liveRow || deps.getSessionMetadata?.(w.target) || null;
+      const title = (meta || {}).title || short8(w.target);
+      if (now() - w.at > WATCH_TTL_MS) { stop(w, title, '24 小时内没有新回复'); continue; }
       if (deps.isAgentTurnActive?.(w.target)) continue;
       const last = deps.lastFinal?.(w.target);
-      if (!last?.id || last.id === w.baseline) continue;
-      const title = (deps.getSession?.(w.target) || deps.getSessionMetadata?.(w.target) || {}).title || short8(w.target);
+      const key = w.caller + '>' + w.target;
+      if (!last?.id || last.id === w.baseline) {
+        // 本进程里连续观察到离线满 1 分钟才判定（审查 P1-1）：Hub 重启、会话原地重启 / 换线路的几秒空档不算；
+        const pending = s.outbox.some(x => x.to === w.target && (x.state === 'queued' || x.state === 'routed-team'));
+        if (liveRow || pending) { missingSince.delete(key); continue; }
+        if (!missingSince.has(key)) missingSince.set(key, now());
+        if (now() - missingSince.get(key) >= WATCH_GRACE_MS) {
+          missingSince.delete(key);
+          stop(w, title, meta ? '已关闭（没在运行）连续 1 分钟以上，没等到它的新回复' : '已经不在了（可能被删除），不会再有回复');
+        }
+        continue;
+      }
+      missingSince.delete(key);
       const text = String(last.text || '');
       s.outbox.push({ id: crypto.randomUUID(), at: now(), tries: 0, state: 'queued', from: 'hub', to: w.caller,
         text: `【hub 回报】你盯着的会话「${oneLine(title, 40)}」（${short8(w.target)}）回复了${text.length > REPLY_HEAD ? '（前 ' + REPLY_HEAD + ' 字，全文用 hub session read --id ' + short8(w.target) + '）' : ''}：\n\n${text.slice(0, REPLY_HEAD)}` });

@@ -93,11 +93,11 @@ function dshOwnModelList(config) {
   const list = Array.isArray(config.dshApiModels) ? config.dshApiModels : config.acp?.companyApi?.modelList;
   return Array.isArray(list) ? list.filter(id => typeof id === 'string' && id.trim()) : [];
 }
-// DSH 自有接口直连（2026-12-07）：接口主机加进 NO_PROXY / no_proxy，绕开外网代理直连（保留会话里的 HTTP(S)_PROXY 供 pip/npm/git 使用）。
+// DSH 自有接口（2026-12-07；12-09 P24 改）：内网 / 私网接口加进 NO_PROXY 直连；公网接口照用会话代理（只能经代理上外网的机器上直连会被拒）。
 function clearOwnRouteProxy(env, baseURL) {
   let origin = '';
   try { origin = new URL(baseURL).origin; } catch { origin = ''; }
-  require('./company-model-proxy').applyEndpointNoProxy(env, { origin });
+  require('./company-model-proxy').applyOwnEndpointNoProxy(env, { origin });
 }
 
 // 旧版千问会话的 approval-mode：完全放开 yolo、自动改文件 auto-edit、每步确认 default、只讨论不改 plan。

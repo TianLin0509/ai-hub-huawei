@@ -1148,6 +1148,7 @@ async function observeCodeAgentModel(hubSessionId, ev, transcriptPath, source = 
 // meeting's timeline (if the sub-session belongs to a meeting).
 transcriptTap.on('turn-complete', (ev) => {
   const { hubSessionId, text, completedAt } = ev || {};
+  try { turnOutcome().complete(hubSessionId, text); } catch { /* 计数失败不影响收尾 */ }
   try { assistantService?.onTurnComplete?.(hubSessionId, { ...(ev || {}), completedAt: normalizeEventTime(completedAt, Date.now()) }); } catch (error) { console.warn('[assistant] usage', error.message); }
   sessionManager.noteAgentTurnFinished(hubSessionId, ev || {});
   codexAccountSwitch.onCompleted(codexAccountTurnEvent(ev || {}));
@@ -1301,6 +1302,7 @@ require('./core/cli-exit-watch').createCliExitWatch({
       exitTail: tail,
     });
     petTurnFailed(sessionId, failedAt, 'CLI 已退出到系统终端，本轮没有完成。');
+    try { turnOutcome().error(sessionId, 'CLI 已退出到系统终端，本轮没有完成。'); } catch { /* 计数失败不影响 */ }
   },
 }).start();
 // CLI 退回终端但 PTY 还在的会话算有进程，由上面的 cli-exit-watch 提示，这里不重复判。
@@ -1365,6 +1367,8 @@ require('./core/codeagent-screen-error').createScreenErrorWatch({
       message, trustedRepoRequired: !!trustedRepoRequired, occurrenceId: `codeagent-screen-error:${sessionId}:${failedAt}`,
     });
     petTurnFailed(sessionId, failedAt, message);
+    // 屏幕报错不经 transcriptTap，单独记一次失败（审查 P1-1；5 秒内同会话只算一次）。
+    try { turnOutcome().error(sessionId, message); } catch { /* 计数失败不影响 */ }
   },
 }).start();
 transcriptTap.on('turn-pending', (ev) => { try { stopPendingSettle.onPending(ev); } catch (error) { console.warn('[stop-settle]', error.message); } });
@@ -1421,11 +1425,13 @@ transcriptTap.on('turn-error', (ev) => {
     console.warn('[codex task] turn-failed-event broadcast failed:', error && error.message);
   }
   if (petCurrent) petTurnFailed(ev.hubSessionId, failedAt, ev.message);
+  if (petCurrent) { try { turnOutcome().error(ev.hubSessionId, ev.message || ev.reason || ev.error || ''); } catch { /* 计数失败不影响 */ } }
 });
 
 transcriptTap.on('prompt-submitted', (ev) => {
   const { hubSessionId, text, submittedAt } = ev || {};
   completionNotifier.notePromptSubmitted(ev || {});
+  try { turnOutcome().submitted(hubSessionId); } catch { /* 计数失败不影响发送 */ }
   if (!hubSessionId) return;
   const session = sessionManager.getSession(hubSessionId);
   maybeAutoTitleSessionFromPrompt({ ...ev, text: require('./core/memory-index-envelope').splitMemoryIndex(text).userText });
@@ -3457,6 +3463,12 @@ console.log(`[low-overhead] 判定=${optionalFeatures.installKind()} 低开销�
 var trayController = null;
 // 社区统计（2026-11-24，main/community-service.js）：发送端与收件机本机的存储，下面建好后填进来。
 var communityServiceRef = null, communityHostRef = null, communityCrewRef = null, communityBoardAbort = () => {};
+// 对话结果计数（2026-12-09 D2，core/turn-outcome.js）：挂在已有的发出 / 收尾 / 失败事件上 +1，记进社区诊断计数（只有固定词和次数）。
+var turnOutcomeRef = null;
+function turnOutcome() {
+  return turnOutcomeRef || (turnOutcomeRef = require('./core/turn-outcome').createTurnOutcomeRecorder({
+    record: (from, word) => communityServiceRef?.diag?.record(from, word) }));
+}
 // 界面语言（2026-11-20）：默认中文，设置里选 English 才切英文；对话框/菜单/托盘/通知统一按词典翻译（main/i18n-main.js）。
 try {
   require('./main/i18n-main').installMainI18n({
@@ -5914,6 +5926,7 @@ registerConfigIpc(ipcMain, {
   getW3LoginCenter: () => w3LoginCenter,
   // 隔离 E2E 才有：AI_HUB_TEST_FREE_CLAIM_GATEWAY 指向本机假网关时，领 key 改为「w3 已登录就发假 key，否则 needs_login」；
   // 判定与 w3 测试钩子同一套（隔离临时数据目录 + 显式测试实例），生产实例恒为 null。
+  recordDiag: (from, word) => communityServiceRef?.diag?.record(from, word),
   freeClaimTestHook: () => {
     const url = process.env.AI_HUB_TEST_FREE_CLAIM_GATEWAY;
     if (!url || !/^http:\/\/127\.0\.0\.1:\d+\//.test(url) || !w3LoginCenter) return null;

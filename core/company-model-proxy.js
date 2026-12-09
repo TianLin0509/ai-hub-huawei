@@ -167,6 +167,27 @@ function applyEndpointNoProxy(env, endpoint) {
   for (const name of ['NO_PROXY', 'no_proxy']) if (!env[name].split(',').includes(host)) env[name] += ',' + host;
 }
 
+// 自有接口（2026-12-09 P24）：只有内网 / 私网 / 本机 / 单标签主机才绕开代理直连；公网接口照用会话里的代理。
+// 真机：只能经代理上外网的机器上（公司内网访问公网接口同理），把 api.deepseek.com 加进 NO_PROXY 后 Claude Code 连接被拒，去掉立刻通。
+// 公司内网域名已由 applyNoProxy 合进公司直连表，这里不用再判断。
+const PUBLIC_TLDS = new Set(['com', 'net', 'org', 'cn', 'ai', 'io', 'cloud', 'dev', 'app', 'co', 'xyz', 'top', 'tech', 'info', 'me', 'us', 'uk', 'de', 'jp', 'hk', 'tw', 'sg', 'kr', 'fr', 'eu', 'site', 'online', 'chat', 'so', 'cc', 'run', 'pro', 'biz']);
+function privateHost(host) {
+  const h = String(host || '').toLowerCase().replace(/^\[|\]$/g, '');
+  if (!h) return false;
+  if (h === 'localhost' || h === '::1' || !h.includes('.') && !h.includes(':')) return true;
+  const m = h.match(/^(\d+)\.(\d+)\.\d+\.\d+$/);
+  // 域名：常见公网顶级域算公网；其余（.local / .internal / .corp / 内部自定义后缀）按内网直连。
+  if (!m) return !PUBLIC_TLDS.has(h.split('.').pop());
+  const [a, b] = [Number(m[1]), Number(m[2])];
+  return a === 10 || a === 127 || a === 7 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31) || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254);
+}
+function applyOwnEndpointNoProxy(env, endpoint) {
+  let host = '';
+  try { host = endpoint.origin ? new URL(endpoint.origin).hostname : ''; } catch { host = ''; }
+  if (privateHost(host)) applyEndpointNoProxy(env, endpoint);
+  else applyNoProxy(env);
+}
+
 // Claude Code 认不出公司/网关模型名时按自己的默认窗口（约 200K）提前自动压缩，公司模型目录里的真实输入上限用不上
 // （WeLink 反馈：DeepSeek V4.1 输入上限 344064，Claude 会话 200K 就压缩）。按目录的输入上限告诉它（CLAUDE_CODE_MAX_CONTEXT_TOKENS，
 // Claude Code 对未知模型的提示里就是这么建议的）；取输入上限不取总窗口，理由同 dshContextOf。读不到真实值（网关目录没缓存时
@@ -442,7 +463,7 @@ module.exports = {
   ZONE_CHOICES, upstreamFile, readUpstreamConfig, setUpstreamZone, chosenZone,
   companyModels, companyModelIds, companyDefaultModel, DEFAULT_PORT, KEY_ENV, PROVIDER_ID, LABEL, GATEWAY_LABEL, GATEWAY_SUFFIX, usesGateway, gatewayModelIds, gatewayShownIds, gatewayIdOf, CODEX_WINDOWS_SANDBOX_DEFAULT, codexWindowsSandbox,
   proxyDir, endpointFile, readEndpoint, noteLiveEndpoint, ensureEndpoint, setEndpointPort, sessionTag, sessionKey, normalizePin, normalizeModel, launchModel,
-  applyNoProxy, applyEndpointNoProxy, usesProxy, applyClaudeEnv, claudeContextOf, codexCatalog, codexHome, ensureCodexHome, applyCodexEnv, dshRoute, dshContextOf, dshOwnRoute, findNodeOnPath,
+  applyNoProxy, applyEndpointNoProxy, applyOwnEndpointNoProxy, usesProxy, applyClaudeEnv, claudeContextOf, codexCatalog, codexHome, ensureCodexHome, applyCodexEnv, dshRoute, dshContextOf, dshOwnRoute, findNodeOnPath,
 };
 // 现取的清单（旧代码按常量读，名字保留）。
 Object.defineProperty(module.exports, 'MODELS', { enumerable: true, get: () => companyModels() });

@@ -1126,7 +1126,7 @@ function applyCompanyOwnApiEnv(sessionEnv, cv, chosen) {
   if (cv.CLAUDE_API_BASE_URL) {
     let origin = '';
     try { origin = new URL(cv.CLAUDE_API_BASE_URL).origin; } catch { origin = ''; }
-    require('./company-model-proxy').applyEndpointNoProxy(sessionEnv, { origin });
+    require('./company-model-proxy').applyOwnEndpointNoProxy(sessionEnv, { origin });
   }
 }
 

@@ -251,7 +251,7 @@ function routeEnv(baseEnv, launch) {
   const env = cleanEnv(baseEnv);
   Object.assign(env, launch.env);
   // 公司模型经本机反代 / 自有接口直连：接口主机绕开外网代理。
-  if (launch.route?.id === 'company' || launch.route?.own) { try { require('./company-model-proxy').applyEndpointNoProxy(env, { origin: new URL(launch.route.baseURL).origin }); } catch (_) {} }
+  if (launch.route?.id === 'company' || launch.route?.own) { try { require('./company-model-proxy')[launch.route?.own ? 'applyOwnEndpointNoProxy' : 'applyEndpointNoProxy'](env, { origin: new URL(launch.route.baseURL).origin }); } catch (_) {} }
   return env;
 }
 
