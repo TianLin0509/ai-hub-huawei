@@ -7,6 +7,23 @@ const TYPES = { skill: 'skill', skills: 'skill', plugin: 'plugin', plugins: 'plu
 const MAX_MARKET_BYTES = 8 * 1024 * 1024;
 const MAX_MARKET_ITEMS = 5000;
 const text = (value, limit = 2000) => typeof value === 'string' ? value.slice(0, limit) : '';
+function positiveNum(item, keys) {
+  for (const k of keys) {
+    const v = Number(item && item[k]);
+    if (Number.isFinite(v) && v > 0) return Math.round(v);
+  }
+  return 0;
+}
+function shortTags(item) {
+  const raw = Array.isArray(item?.tags) ? item.tags : (Array.isArray(item?.keywords) ? item.keywords : []);
+  const out = [];
+  for (const t of raw) {
+    const s = text(typeof t === 'string' ? t : t?.name, 24).trim();
+    if (s && !out.includes(s)) out.push(s);
+    if (out.length >= 6) break;
+  }
+  return out;
+}
 
 function parseMarketplace(data) {
   if (typeof data === 'string') {
@@ -30,8 +47,18 @@ function parseMarketplace(data) {
     if (!type || !validSkillId(installId) || !name) return;
     const id = type + ':' + installId;
     const author = text(item.author, 160) || text(item.author?.name, 160) || owner;
+    const downloads = positiveNum(item, ['downloads', 'downloadCount', 'download_count', 'installs', 'installCount', 'install_count', 'useCount', 'use_count', 'usageCount', 'usage_count']);
+    const likes = positiveNum(item, ['likes', 'likeCount', 'like_count', 'stars', 'starCount', 'star_count', 'favorites', 'favoriteCount', 'favorite_count', 'upvotes']);
+    const featured = !!(item.featured || item.recommended || item.hot || item.isHot || item.official);
+    const tags = shortTags(item);
+    const rawCat = text(item.category, 40).trim();
     rows.set(id, { id, installId, name, type, version: text(item.version, 80),
-      description: text(item.description) || text(item.summary), author });
+      description: text(item.description) || text(item.summary), author,
+      ...(downloads > 0 ? { downloads } : {}),
+      ...(likes > 0 ? { likes } : {}),
+      ...(featured ? { featured: true } : {}),
+      ...(tags.length ? { tags } : {}),
+      ...(rawCat ? { rawCategory: rawCat } : {}) });
   }
   if (Array.isArray(data)) data.forEach(item => add(item));
   else if (data && typeof data === 'object') {

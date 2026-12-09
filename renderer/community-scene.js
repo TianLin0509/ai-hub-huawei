@@ -346,6 +346,7 @@ function createScene(el, { depth = [36, 92], minS = 0.78, maxS = 1.08, onPick = 
     Object.assign(o, { data: p, pet: p.pet || o.pet });
     if (petChanged) { o.seqUrl = ''; o.seqFailed = false; }
     o.el.classList.toggle('me', !!p.me);
+    o.el.classList.toggle('mate', !!p.isMate);
     o.el.classList.toggle('off', p.status === 'off');
     const dotCls = ACTIVE_WORK_STATES.has(p.liveStatus) ? 'coding'
       : p.liveStatus === 'meeting' ? 'meeting'

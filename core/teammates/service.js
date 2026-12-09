@@ -473,11 +473,31 @@ function createTeammatesService({
     }
     return { status: 200, body: mc.seal(key, resp, `${myId}|${from}|${MSG_PATH}#resp`) };
   }
-  function helloPayload() {
+  function normalizeAllowedMates(raw) {
+    if (raw === null || raw === undefined || raw === 'all') return null;
+    if (!Array.isArray(raw)) return null;
+    const seen = new Set();
+    const out = [];
+    for (const id of raw) {
+      const k = String(id || '').trim();
+      if (!mc.ID_RE.test(k) || seen.has(k)) continue;
+      seen.add(k);
+      out.push(k);
+      if (out.length >= 200) break;
+    }
+    return out;
+  }
+  function canMateUseAvatar(avatar, mateId) {
+    if (!avatar) return false;
+    if (!Array.isArray(avatar.allowedMates)) return true;
+    return avatar.allowedMates.includes(String(mateId || ''));
+  }
+  function helloPayload(mateId = '') {
     const self = myEndpoint();
     return { nick: myNick(), ver: appVersion, caps: CAPS, ip: self.ip, port: self.port,
       // 分身卡片要显示所用配置：只带种类与模型名，不带目录与其他启动参数；只读档运行时不读模型参数，也不向外广播。
-      avatars: load().avatars.filter(a => a.reception !== 'paused').map(a => {
+      // 2026-12-09 项目隔离：若分身设了 allowedMates 白名单，只向获授权队友下发该分身，对其他队友完全隐身。
+      avatars: load().avatars.filter(a => a.reception !== 'paused' && (!mateId || canMateUseAvatar(a, mateId))).map(a => {
         const access = a.access === 'full' ? 'full' : 'readonly';
         return { id: a.id, name: clip(a.name, 30), desc: clip(a.desc, 120), isDefault: !!a.isDefault, kind: a.kind || 'codeagent', model: access === 'full' ? ((a.opts && a.opts.model) || '') : '', access, visibility: prog.normLevel(a.visibility) };
       }) };
@@ -505,7 +525,7 @@ function createTeammatesService({
   }
   async function processEnvelope(m, env) {
     switch (env.type) {
-      case 'mate-hello': if (applyHello(m, env)) changed(); return { ok: true, ...helloPayload() };
+      case 'mate-hello': if (applyHello(m, env)) changed(); return { ok: true, ...helloPayload(m.id) };
       case 'mate-ask': case 'mate-tell': return acceptIncoming(m, env);
       case 'mate-status': return applyStatus(m, env);
       case 'mate-reply': return applyReply(m, env);
@@ -535,11 +555,11 @@ function createTeammatesService({
     let avatar = null;
     if (env.avatarId) {
       avatar = s.avatars.find(a => a.id === env.avatarId);
-      if (!avatar) return { ok: false, state: 'no-avatar' };
+      if (!avatar || !canMateUseAvatar(avatar, m.id)) return { ok: false, state: 'no-avatar' };
       if (avatar.reception === 'paused') return { ok: false, state: 'disabled', reason: '这个分身暂停接待' };
     } else {
-      const open = s.avatars.filter(a => a.reception !== 'paused');
-      if (!open.length) return { ok: false, state: 'disabled', reason: '对方的分身都暂停接待' };
+      const open = s.avatars.filter(a => a.reception !== 'paused' && canMateUseAvatar(a, m.id));
+      if (!open.length) return { ok: false, state: 'disabled', reason: '暂时没有开放接待的分身' };
       avatar = pickAvatar(open, text);
     }
     if (!avatar) return { ok: false, state: 'no-avatar' };
@@ -934,7 +954,7 @@ function createTeammatesService({
   async function helloOne(m) {
     const before = mateSig(m);
     try {
-      const r = await postEnvelope(m, { type: 'mate-hello', mid: mc.newMid(), ...helloPayload() });
+      const r = await postEnvelope(m, { type: 'mate-hello', mid: mc.newMid(), ...helloPayload(m.id) });
       if (r.status === 200) { applyHello(m, r.resp); for (const it of load().outbox) if (it.to === m.id) it.nextAt = 0; armTick(); }
       else if (r.status === 404) m.unsupported = true;
       else if (r.status === 403) m.rejectedMe = true;
@@ -1041,6 +1061,11 @@ function createTeammatesService({
     if (isObj(req.opts)) d.opts = { ...(d.opts || {}), ...sanitizeOpts(req.opts) };
     for (const k of ['model', 'permissionMode']) if (isObj(req.opts) && req.opts[k] === '') delete d.opts[k];
     if (req.reception !== undefined) d.reception = req.reception === 'paused' ? 'paused' : 'auto';
+    if (req.allowedMates !== undefined) {
+      const norm = normalizeAllowedMates(req.allowedMates);
+      if (norm === null) delete d.allowedMates;
+      else d.allowedMates = norm;
+    }
     if (req.visibility !== undefined) {
       if (!prog.LEVELS.includes(req.visibility)) throw new Error('作答过程可见度只能是：仅结果、进度、过程、完整后台');
       d.visibility = req.visibility;
@@ -1075,6 +1100,19 @@ function createTeammatesService({
       for (const r of s.records) if (r.dir === 'in' && r.avatarId === cur.id && r.state === 'answering' && r.sessionId) sids.add(r.sessionId);
       for (const sid of sids) s.revoked[sid] = { at: now(), avatarId: cur.id, why };
       for (const item of s.outbox.slice()) revokeOutboxItem(item);
+    } else if (cur && Array.isArray(cur.allowedMates)) {
+      // 白名单收紧时，撤销不再被允许的队友在这个分身下的旧来访会话与绑定
+      const denyWhy = '对方调整了这个分身的可见队友范围，旧会话已停止';
+      for (const key of Object.keys(s.threads)) {
+        if (keyAvatar(key) === cur.id && !canMateUseAvatar(cur, keyMate(key))) {
+          if (s.threads[key]) sids.add(s.threads[key]);
+          delete s.threads[key]; delete s.threadAccess[key]; delete s.threadFp[key];
+        }
+      }
+      for (const key of Object.keys(s.threadConv)) if (keyAvatar(key) === cur.id && !canMateUseAvatar(cur, keyMate(key))) delete s.threadConv[key];
+      for (const r of s.records) if (r.dir === 'in' && r.avatarId === cur.id && !canMateUseAvatar(cur, r.mateId) && r.state === 'answering' && r.sessionId) sids.add(r.sessionId);
+      for (const sid of sids) s.revoked[sid] = { at: now(), avatarId: cur.id, why: denyWhy };
+      for (const item of s.outbox.slice()) revokeOutboxItem(item);
     }
     if (!save()) {
       if (cur) { for (const k of Object.keys(cur)) delete cur[k]; Object.assign(cur, before); } else s.avatars = s.avatars.filter(x => x !== d);
@@ -1092,6 +1130,8 @@ function createTeammatesService({
     }
     if (sids.size) armTick();
     changed();
+    // 若调整了分身开放范围或说明，主动发一次 hello 让在线队友立刻同步最新分身清单
+    if (started) void helloAll();
     return { ok: true, avatar: { ...(cur || d) } };
   }
   // 撤销后、返回「已保存」之前，等这些旧来访会话的进程真正退出（上限 stopWaitMs）：硬停只是发起结束进程树，
@@ -1263,11 +1303,13 @@ function createTeammatesService({
     if (!m && !legacy) throw new Error('没有这位队友');
     const matesBefore = s.mates.slice();
     const removedBefore = { ...s.removed };
+    const avatarsBefore = s.avatars.map(a => ({ ...a, allowedMates: Array.isArray(a.allowedMates) ? a.allowedMates.slice() : null }));
     const bindings = JSON.stringify({ threads: s.threads, threadAccess: s.threadAccess, threadFp: s.threadFp, threadConv: s.threadConv, revoked: s.revoked });
     const outboxBefore = s.outbox.slice();
     const recBefore = s.records.map(r => [r, { state: r.state, reason: r.reason, updatedAt: r.updatedAt, doneAt: r.doneAt }]);
     s.mates = s.mates.filter(x => x.id !== id);
     s.removed[id] = now();
+    for (const av of s.avatars) if (Array.isArray(av.allowedMates)) av.allowedMates = av.allowedMates.filter(x => x !== id);
     keyCache.delete(id);
     s.outbox = s.outbox.filter(x => x.to !== id);
     const sids = new Set();
@@ -1283,7 +1325,7 @@ function createTeammatesService({
     }
     for (const sid of sids) s.revoked[sid] = { at: now(), mateId: id, why };
     if (!save()) {
-      s.mates = matesBefore; s.removed = removedBefore;
+      s.mates = matesBefore; s.removed = removedBefore; s.avatars = avatarsBefore;
       Object.assign(s, JSON.parse(bindings));
       s.outbox.length = 0; s.outbox.push(...outboxBefore);
       for (const [r, v] of recBefore) Object.assign(r, v);
@@ -1391,6 +1433,79 @@ function createTeammatesService({
     const id = conv === 'none' ? '' : THREAD_RE.test(String(conv || '')) ? String(conv) : require('node:crypto').randomBytes(8).toString('hex');
     const r = await send({ fromSessionId: '', fromTitle: '团队页', to: mateId, avatar: avatarId, text, type, conv: id });
     return r && r.ok === false ? { ...r, conv: id, error: r.message || r.error || '发送失败' } : { ...r, conv: id };
+  }
+  // 本地试问分身：按真实只读/全开配置跑一轮试答，不入网、不写往来记录、不占每日次数，方便创建/改完分身后立刻验证。
+  async function avatarSelfTest({ id = '', text = '' } = {}) {
+    const body = String(text || '').trim();
+    if (!body) throw new Error('请输入要试问的问题');
+    if (body.length > TEXT_MAX) throw new Error('试问内容超过 ' + TEXT_MAX + ' 字');
+    if (typeof runVisitor !== 'function') throw new Error('当前环境不支持本地试问分身');
+    const s = load();
+    ensureDefaultAvatar();
+    const avatar = (id ? s.avatars.find(a => a.id === id) : null) || s.avatars.find(a => a.isDefault) || s.avatars[0];
+    if (!avatar) throw new Error('没有找到对应的分身');
+    const access = avatar.access;
+    if (!VISITOR_ACCESS.has(access)) throw new Error('分身的权限配置无效，请先重新保存分身');
+    if (access === 'readonly' && !READONLY_KINDS.has(String(avatar.kind || 'codeagent'))) throw new Error('只读档仅支持 CodeAgent，无法试问');
+    const dirOk = vguard.checkAvatarDir(avatar.cwd, { dataDir });
+    if (!dirOk.ok) throw new Error('分身的工作目录不可用：' + dirOk.error);
+    const fp = avatarFp(avatar, avatarDir);
+    const mid = 'selftest-' + mc.newMid();
+    const selfMate = { id: 'self', nick: '本机试问', alias: '本机试问' };
+    const t0 = now();
+    await acquireVisitor();
+    try {
+      const out = await runVisitor({
+        mid,
+        mate: { id: selfMate.id, name: '本机试问' },
+        avatar: access === 'readonly' ? { id: avatar.id, name: avatar.name, kind: avatar.kind || 'codeagent', cwd: avatar.cwd || avatarDir(avatar.id), opts: {}, access, fp } : { ...avatar, access, fp },
+        currentFp: () => avatarFp(load().avatars.find(a => a.id === avatar.id), avatarDir),
+        isRevoked: () => false,
+        isDone: () => false,
+        sessionId: '',
+        title: `试问 → ${avatar.name}`,
+        prompt: visitorPrompt(selfMate, avatar, body, true, { mid }),
+        wantReply: true,
+        resume: null,
+        onProgress: null,
+        onSession: () => {},
+        onSent: () => {},
+      });
+      const rawReply = String((out && out.text) || '').trim();
+      if (!rawReply) throw new Error('试问会话这一轮没有给出回复');
+      const answer = rawReply.length > TEXT_MAX ? rawReply.slice(0, TEXT_MAX).trimEnd() + '\n\n…（已截断）' : rawReply;
+      return { ok: true, avatarId: avatar.id, avatarName: avatar.name, answer, sessionId: (out && out.sessionId) || '', tookMs: Math.max(0, now() - t0) };
+    } finally {
+      releaseVisitor();
+    }
+  }
+  // 同时向多位队友发问（小组会诊）：并行发起各自独立对话，每条结果在对应队友对话中照常可追问。
+  async function multiAsk({ targets = [], text = '' } = {}) {
+    const body = String(text || '').trim();
+    if (!body) throw new Error('提问内容为空');
+    if (body.length > TEXT_MAX) throw new Error('提问内容超过 ' + TEXT_MAX + ' 字');
+    if (!Array.isArray(targets) || !targets.length) throw new Error('请至少选一位队友');
+    const seen = new Set();
+    const clean = [];
+    for (const t of targets) {
+      const mateId = String(t && t.mateId || '').trim();
+      if (!mateId || seen.has(mateId)) continue;
+      seen.add(mateId);
+      clean.push({ mateId, avatarId: String(t && t.avatarId || '').trim() });
+      if (clean.length >= 5) break;
+    }
+    if (!clean.length) throw new Error('请至少选一位有效队友');
+    const results = await Promise.all(clean.map(async t => {
+      const m = mateOf(t.mateId);
+      const mateName = m ? displayName(m) : t.mateId;
+      try {
+        const r = await directAsk({ mateId: t.mateId, avatarId: t.avatarId, text: body, type: 'ask' });
+        return { mateId: t.mateId, mateName, avatarId: t.avatarId, conv: r && r.conv ? 'c-' + r.conv : '', ok: !(r && r.ok === false), mid: (r && r.mid) || '', state: (r && r.state) || '', error: r && r.ok === false ? (r.error || r.message || '发送失败') : '' };
+      } catch (e) {
+        return { mateId: t.mateId, mateName, avatarId: t.avatarId, conv: '', ok: false, mid: '', state: 'failed', error: (e && e.message) || '发送失败' };
+      }
+    }));
+    return { ok: true, results };
   }
   async function openFirewall() {
     const b = bridge();
@@ -1569,10 +1684,32 @@ function createTeammatesService({
     const mates = s.mates.map(mateView);
     const ipCandidates = Array.isArray(b?.ipCandidates?.()) ? b.ipCandidates() : [];
     const ipOverride = String(b?.ipOverride?.() || '');
+    const dayStart = new Date(new Date(now()).setHours(0, 0, 0, 0)).getTime();
+    const todayIncoming = s.records
+      .filter(r => r.dir === 'in' && r.at >= dayStart)
+      .sort((a, b) => b.at - a.at)
+      .slice(0, 30)
+      .map(r => ({
+        mid: r.mid,
+        mateId: r.mateId,
+        mateName: displayName(mateOf(r.mateId)) || r.mateName || r.mateId,
+        conv: convIdOf(r),
+        avatarId: r.avatarId || '',
+        avatarName: r.avatarName || '分身',
+        type: r.type,
+        question: oneLine(r.text, 80),
+        answer: oneLine(r.replyText || '', 120),
+        state: r.state,
+        reason: r.reason || '',
+        at: r.at,
+        aAt: r.doneAt || 0,
+        took: r.replyText ? Math.max(0, (r.doneAt || 0) - (r.startedAt || r.at)) : 0,
+        sessionId: r.sessionId || '',
+      }));
     return {
       ok: true,
       available: !!b,
-      me: { id: id.id, nick: myNick(), ver: appVersion, ip: self.ip, port: self.port, ipCandidates, ipOverride, listening: !!b?.listening?.(), defaultLaunch: (() => { try { const d = defaultLaunch() || {}; return { kind: d.kind || 'codeagent', opts: sanitizeOpts(d.opts) }; } catch { return { kind: 'codeagent', opts: {} }; } })(), avatars: s.avatars.map(a => ({ ...a })), today: s.records.filter(r => r.at >= new Date(new Date(now()).setHours(0, 0, 0, 0)).getTime()).length },
+      me: { id: id.id, nick: myNick(), ver: appVersion, ip: self.ip, port: self.port, ipCandidates, ipOverride, listening: !!b?.listening?.(), defaultLaunch: (() => { try { const d = defaultLaunch() || {}; return { kind: d.kind || 'codeagent', opts: sanitizeOpts(d.opts) }; } catch { return { kind: 'codeagent', opts: {} }; } })(), avatars: s.avatars.map(a => ({ ...a, allowedMates: Array.isArray(a.allowedMates) ? a.allowedMates.slice() : null })), today: s.records.filter(r => r.at >= dayStart).length, todayIncoming },
       mates,
       legacy: legacyRows(),
       invites: s.invites.filter(v => !v.used && v.exp > now()).map(v => ({ inviteId: v.inviteId, exp: v.exp, at: v.at })),
@@ -1659,6 +1796,8 @@ function createTeammatesService({
     'avatar-save': req => withStopWait(() => avatarSave(req)),
     'avatar-delete': req => withStopWait(() => avatarDelete(req)),
     'avatar-from-session': req => avatarFromSession(req),
+    'avatar-self-test': req => avatarSelfTest(req),
+    'multi-ask': req => multiAsk(req),
     'reception-save': req => receptionSave(req),
     'mark-read': req => markRead(req),
     'stop-visitor': req => stopVisitor(req),

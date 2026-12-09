@@ -1390,9 +1390,13 @@ try { const helpAsk = require('./help-ask-ui.js').attachHelpAsk({ document, ipcR
 }
 // 底栏会话胶囊与新版提示的点击（2026-11-27 底栏 B 版）。胶囊各段随刷新就地改、网络区偶尔整段重写，所以在稳定的 #sidebar-strip 上委托：
 // 「等你 / 未读」复用侧栏「待你看」的跳转（同 Ctrl+J）；「会话 / 运行」打开「在跑一览」；新版提示打开更新窗口。
+// 底栏「☆ 关注内源」（2026-12-09，renderer/footer-openx-follow.js）：公司版没关注过的才出现，启动 8 秒后静默查一次状态。
+window.__hubFooterFollow = require('./footer-openx-follow.js').createFooterOpenxFollow({ ipcRenderer, toast: message => showToast(message), onChange: () => renderSidebarStrip() });
+setTimeout(() => { void window.__hubFooterFollow?.refresh?.(); }, 8000);
 document.getElementById('sidebar-strip')?.addEventListener('click', event => {
   // 状态点显示「需要放行」时，点它直接全局放行（不开 VPN 流量面板）。
   if (event.target.closest?.('.strip-net-status[data-net-pass]')) { void window.__hubFooterNetPass?.run?.(); return; }
+  if (event.target.closest?.('.strip-follow')) { void window.__hubFooterFollow?.click?.(); return; }
   const seg = event.target.closest?.('[data-ses]');
   if (seg) {
     const kind = seg.dataset.ses;
@@ -12022,7 +12026,7 @@ document.getElementById('btn-team')?.remove();
     showMessage: message => showToast(message),
   });
   window.__teammatesHide = () => teammatesPage.close();
-  window.__teammatesShow = () => teammatesPage.open();
+  window.__teammatesShow = mateId => teammatesPage.open(mateId ? { mateId } : undefined);
   void teammatesPage.init();
 }
 // 员工助手 Beta（2026-11-26）：一键让员工助手用上 HUB-H 的公司模型。只在公司版有服务；问到了才把入口亮出来。

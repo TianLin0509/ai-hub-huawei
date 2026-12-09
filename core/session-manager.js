@@ -248,6 +248,8 @@ function clearProxyEnv(env) {
  */
 function applyProxyEnv(env, proxy) {
   if (!String(proxy || '').trim()) return false;
+  // 用户原来写的免代理条目先记下（clearProxyEnv 会清掉），公司版合并内网直连表时保留它们。
+  const userNoProxy = [env.NO_PROXY, env.no_proxy];
   clearProxyEnv(env);
   const value = String(proxy || '').trim();
   if (!value) return false;
@@ -257,6 +259,8 @@ function applyProxyEnv(env, proxy) {
   env.https_proxy = value;
   env.NO_PROXY = 'localhost,127.0.0.1';
   env.no_proxy = 'localhost,127.0.0.1';
+  // 公司版（2026-12-09 零 407）：内网地址不走这个代理（core/company-network-env.js）；非公司版不变。
+  require('./company-network-env').applyCompanyNoProxy(env, { preserve: userNoProxy });
   return true;
 }
 

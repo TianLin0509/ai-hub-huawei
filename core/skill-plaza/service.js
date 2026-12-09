@@ -63,6 +63,7 @@ class SkillPlazaService {
     this.log = o.log || (msg => console.log('[skill-plaza] ' + msg));
     this.cache = null;
     this.localDirty = false;
+    this.lastInstallFile = '';
     this.generation = 0; // 代次号：每次导入、移除写完就加一（同 capability-service 的 catalogGeneration）
   }
 
@@ -77,7 +78,7 @@ class SkillPlazaService {
     ];
   }
   ctx(extra = {}) {
-    return { homeDir: this.homeDir, dataDir: this.dataDir, roots: this.roots || source.weclawRoots(this.homeDir), targets: this.targets(), ...extra };
+    return { homeDir: this.homeDir, dataDir: this.dataDir, roots: this.roots || source.weclawRoots(this.homeDir, this.lastInstallFile), targets: this.targets(), ...extra };
   }
 
   /** 跑一个重活：正式环境开 Worker；注入了 fs 桩或测试钩子时在本线程跑（函数传不进 Worker）。 */
@@ -141,21 +142,28 @@ class SkillPlazaService {
    */
   async weclawPresence(force = false) {
     const safe = fn => { try { return fn() || ''; } catch { return ''; } };
-    const dataRoots = this.ctx().roots.filter(r => { try { return fs.existsSync(r); } catch { return false; } });
     let install = safe(() => this.findInstall());
+    const initialRoots = this.roots || source.weclawRoots(this.homeDir, typeof install === 'string' ? install : '');
+    let dataRoots = initialRoots.filter(r => { try { return fs.existsSync(r); } catch { return false; } });
     // 技能目录已在就够扫了，不必再等一次查登记（最长 15 秒）。
     if (!install && !dataRoots.length) {
       try { install = (await this.locateInstall({ force }))?.file || ''; } catch { install = ''; }
       if (!install) install = safe(() => this.findInstall());
+      if (typeof install === 'string' && install && !this.roots) {
+        dataRoots = source.weclawRoots(this.homeDir, install).filter(r => { try { return fs.existsSync(r); } catch { return false; } });
+      }
     }
-    return { present: !!install || dataRoots.length > 0, install: !!install, dataRoots };
+    const installFile = typeof install === 'string' ? install : '';
+    if (installFile) this.lastInstallFile = installFile;
+    return { present: !!install || dataRoots.length > 0, install: !!install, installFile, dataRoots };
   }
 
   async scanWeclaw(force = false) {
     const where = await this.weclawPresence(force);
     if (!where.present) return { present: false, roots: [], items: [], ledgerDirs: [] };
     try {
-      const r = await this.run('scan', this.ctx());
+      const extra = !this.roots && where.installFile ? { roots: source.weclawRoots(this.homeDir, where.installFile) } : {};
+      const r = await this.run('scan', this.ctx(extra));
       const out = { present: true, ...r };
       if (!r.items.length && !where.dataRoots.length) out.reason = '员工助手已装好，但本机还没有它的技能目录：打开员工助手登录一次，它会把公司技能同步到本机，再点「重试」';
       return out;
@@ -203,10 +211,19 @@ class SkillPlazaService {
     if (!res?.available) return { present: false, items: [], reason: res?.reason || '这台电脑没装 CodeAgent，AgentCenter 的技能暂时用不了' };
     // CodeAgent 在、但市场清单读失败（list 把原因放在 reason 里）：按失败就地报，不当成「没有技能」
     if (!(res.rows || []).length && res.reason) return { present: true, items: [], error: res.reason };
-    const items = (res.rows || []).filter(r => r?.type === 'skill').map(r => ({
+    // 公司真机（Q-1209-02）aimarket 清单里的研发技能以 plugin 套件形式发布（如 codebase-win / developer-test-agent），
+    // 一并纳入并支持一键安装，避免真机上 AgentCenter 显示 0 条。
+    const items = (res.rows || []).filter(r => r?.type === 'skill' || r?.type === 'plugin').map(r => ({
       id: 'agentcenter:' + r.id, source: 'agentcenter', name: r.name, displayName: r.name, description: r.description || '',
-      category: rules.classifyCategory(r.name, r.description), use: r.installed ? 'installed' : 'ok', companyOnly: false, deps: [],
-      installedIn: r.installed ? ['codeagent'] : [], version: r.version || undefined, marketId: r.id }));
+      category: r.type === 'plugin' ? 'dev' : rules.classifyCategory(r.name, r.description), use: r.installed ? 'installed' : 'ok', companyOnly: false, deps: [],
+      installedIn: r.installed ? ['codeagent'] : [], version: r.version || undefined, marketId: r.id,
+      ...(r.type === 'plugin' ? { marketKind: 'plugin' } : {}),
+      ...(r.author ? { author: r.author } : {}),
+      ...(r.downloads > 0 ? { downloads: r.downloads } : {}),
+      ...(r.likes > 0 ? { likes: r.likes } : {}),
+      ...(r.featured ? { featured: true } : {}),
+      ...(Array.isArray(r.tags) && r.tags.length ? { tags: r.tags } : {}),
+      ...(r.rawCategory ? { rawCategory: r.rawCategory } : {}) }));
     return { present: true, items, reason: res.reason || '' };
   }
 

@@ -6120,6 +6120,12 @@ require('./main/ipc/boot-splash-handlers').registerBootSplashIpc(ipcMain, { data
                 + ` · ${tierSnapshotText(list)}`;
             } catch (e) { return '读取失败：' + e.message; } })() }) });
         registerHubFeedbackIpc(ipcMain, feedbackService);
+        // 「同时关注 AI HUB」（2026-12-08）：反馈 / 调研提交成功后用本人内源账号关注项目；只在公司版（走内源 Issue）开启，失败只记日志。
+        try {
+          const { createOpenxFollowService, registerOpenxFollowIpc, mockBaseUrl } = require('./main/openx-follow-service');
+          const followOn = !!feedbackEdition || !!mockBaseUrl(process.env);
+          registerOpenxFollowIpc(ipcMain, createOpenxFollowService({ logsDir: path.join(getHubDataDir(), 'logs'), enabled: () => followOn }));
+        } catch (e) { console.warn('[openx-follow] 初始化失败：', e && e.message); }
         // AI_HUB_FEEDBACK_RETRY_MS 只供隔离 E2E 缩短补发间隔；正常每 10 分钟一轮、启动 1 分钟后先试一次。
         const retryMs = Number(process.env.AI_HUB_FEEDBACK_RETRY_MS) || 0;
         feedbackService.startRetry(retryMs > 0 ? { intervalMs: retryMs, firstDelayMs: retryMs } : undefined);

@@ -2169,6 +2169,7 @@ function createHubPetController({
     if (SOUND_VOLUMES.includes(patch.soundVolume)) clean.soundVolume = patch.soundVolume;
     const t = clock();
     if (typeof patch.quietHour === 'boolean') clean.quietUntil = patch.quietHour ? t + 3600000 : 0;
+    if (typeof patch.focus === 'boolean') clean.focusUntil = patch.focus ? t + FOCUS_MS : 0;
     if (typeof patch.silentToday === 'boolean') clean.silentDate = patch.silentToday ? localDateKey(t) : '';
     if (patch.resetPosition === true) clean.position = null;
     // 起名（2026-11-17 r27g）：空串＝不起名；「忘掉我的回应」清空回应偏好和说过的句子。

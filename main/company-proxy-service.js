@@ -294,8 +294,18 @@ class CompanyProxyService {
     this.proxy().noteLiveEndpoint(this.dataDir, { port: ready.port, key: endpoint.key });
     await this.poll();
     if (!this.timer) { this.timer = setInterval(() => void this.poll(), POLL_MS); this.timer.unref?.(); }
+    // 个人令牌临期静默续期（2026-12-09，core/company-proxy/token-keeper.js）：反代在跑才需要；测试桩模式不起。
+    if (!this.mock) this.startTokenKeeper();
     return this.status();
   }
+
+  startTokenKeeper() {
+    try {
+      if (!this.tokenKeeper) this.tokenKeeper = require('../core/company-proxy/token-keeper').createTokenKeeper({ dataDir: this.dataDir, logger: this.logger });
+      this.tokenKeeper.start();
+    } catch (error) { this.logger.warn?.('[company-proxy] token keeper not started: ' + error.message); }
+  }
+  stopTokenKeeper() { try { this.tokenKeeper?.stop(); } catch { /* ignore */ } }
 
   async waitForState(child, stateFile) {
     const deadline = Date.now() + READY_TIMEOUT_MS;
@@ -460,6 +470,7 @@ class CompanyProxyService {
 
   async stop() {
     this.stopping = true;
+    this.stopTokenKeeper();
     if (this.timer) { clearInterval(this.timer); this.timer = null; }
     const child = this.child;
     if (!child) { this.setState('stopped'); return; }
@@ -477,6 +488,7 @@ class CompanyProxyService {
   // Synchronous last resort for process exit paths.
   killNow() {
     this.stopping = true;
+    this.stopTokenKeeper();
     if (this.timer) { clearInterval(this.timer); this.timer = null; }
     try { this.child?.kill(); } catch { /* gone */ }
   }

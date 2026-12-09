@@ -10,7 +10,7 @@
 (() => {
   const RULES = require('../core/survey-answer-rules.js');
   const VOICE = require('../core/user-voice.js');
-  const FOLLOW = { boxHtml: () => '', mount() {}, refresh() {}, hide() {}, afterSubmit() {} };
+  const FOLLOW = require('../renderer/hub-follow-box.js'); // 「同时关注 AI HUB」勾选框，与一键反馈共用
   const QUESTIONS = RULES.QUESTIONS;
   const KEY = 'hub:userSurvey5:v2:dismissed';
   const DAYS_KEY = 'hub:userSurvey5:v2:shownDays';

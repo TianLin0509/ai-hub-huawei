@@ -46,11 +46,12 @@
 .tmx-row{display:flex;gap:6px}
 .tmx-switch{display:flex;align-items:flex-start;gap:6px;margin:6px 0;font-size:12.5px;cursor:pointer}
 .tmx-mask{position:absolute;inset:0;z-index:5;display:flex;align-items:center;justify-content:center;background:color-mix(in srgb,var(--hw-text-1) 22%,transparent)}
-.tmx-modal{width:min(560px,92%);padding:18px 20px;border-radius:var(--hw-r-md,12px);background:var(--sf);box-shadow:var(--hw-e3)}
-.tmx-modal h3{margin:0 0 6px;font-size:15px}
+.tmx-modal{width:min(580px,92%);max-height:88vh;overflow-y:auto;scrollbar-width:thin;padding:15px 18px;border-radius:var(--hw-r-md,12px);background:var(--sf);box-shadow:var(--hw-e3)}
+.tmx-modal.wide{width:min(720px,94%)}
+.tmx-modal h3{display:flex;align-items:center;gap:8px;margin:0 0 6px;font-size:15px}
 .tmx-modal textarea{width:100%;margin-top:6px;padding:8px;border:1px solid var(--hw-line-strong,var(--ln));border-radius:7px;background:var(--sf);color:var(--hw-text-1);font:inherit;resize:none}
 .tmx-line{margin-top:10px;padding:9px 10px;border-radius:7px;background:var(--sf2);font:12.5px/1.6 Consolas,"Microsoft YaHei",monospace;user-select:all;word-break:break-all}
-.tmx-mact{display:flex;justify-content:flex-end;gap:8px;margin-top:14px}
+.tmx-mact{position:sticky;bottom:-15px;display:flex;justify-content:flex-end;gap:8px;margin-top:12px;padding:10px 0 4px;background:var(--sf)}
 
 /* 输入框「@队友」标签块与选择框（renderer/composer-mate-picker.js）。
    标签块里的文字是发给 Agent 的完整标记，font-size:0 藏起来，看到的「@名字 / 分身」来自 data-label。 */
@@ -206,7 +207,7 @@
 .tmx-avcard.on{border-color:var(--b);background:color-mix(in srgb,var(--bs) 45%,var(--sf))}
 .tmx-avcard.static{cursor:default}
 .tmx-avcard.static:hover{border-color:var(--ln)}
-.tmx-avcard b{display:flex;align-items:center;gap:6px;font-size:13.5px}
+.tmx-avcard b{display:flex;flex-wrap:wrap;align-items:center;gap:5px 6px;font-size:13.5px}
 .tmx-avcard small{color:var(--t2);font-size:12px;line-height:1.5}
 .tmx-avcard.add{align-items:center;justify-content:center;border-style:dashed;background:transparent;color:var(--b);min-height:110px}
 .tmx-avcard.add small{text-align:center}
@@ -282,3 +283,42 @@
 .tmx-spre{margin:0 0 4px 24px;padding:6px 8px;max-height:180px;overflow:auto;border-radius:6px;background:var(--sf2);font:11.5px/1.5 Consolas,"Microsoft YaHei",monospace;white-space:pre-wrap;word-break:break-all}
 .tmx-answer.live{margin-top:8px;color:var(--hw-text-1)}
 .tmx-caret{display:inline-block;width:7px;height:15px;margin-left:2px;vertical-align:-2px;background:var(--b);animation:tmx-pulse 1s infinite}
+/* 2026-12-09 职场协作三项升级：分身模板、按项目队友白名单、本地试问、今日代答复盘、小组会诊 */
+.tmx-presets{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:6px 0 10px;padding:8px 10px;border-radius:8px;background:var(--sf2)}
+.tmx-presets-lb{font-size:11.5px;color:var(--t3);margin-right:2px}
+.tmx-preset-btn{padding:3px 10px;border:1px solid var(--ln);border-radius:999px;background:var(--sf);color:var(--hw-text-1);font:inherit;font-size:12px;cursor:pointer}
+.tmx-preset-btn:hover{border-color:color-mix(in srgb,var(--b) 45%,var(--ln));background:var(--bs)}
+.tmx-preset-btn.on{border-color:var(--b);background:var(--bs);color:var(--b);font-weight:600}
+.tmx-acl-box{margin:8px 0 4px;padding:8px 10px;border:1px solid var(--ln);border-radius:8px;background:var(--sf2)}
+.tmx-acl-box .tmx-field{margin:0}
+.tmx-acl-mates{display:flex;flex-wrap:wrap;gap:6px 12px;margin-top:8px;padding-top:8px;border-top:1px solid var(--ln)}
+.tmx-acl-opt{display:inline-flex;align-items:center;gap:5px;font-size:12.5px;color:var(--hw-text-1);cursor:pointer}
+.tmx-st-wait{margin-top:10px;max-width:none}
+.tmx-st-res{margin-top:12px;padding:12px 14px;border:1px solid var(--ln);border-radius:10px;background:var(--sf2);max-height:320px;overflow-y:auto;scrollbar-width:thin}
+.tmx-recap{margin:8px 0 14px;border:1px solid var(--ln);border-radius:10px;background:var(--sf)}
+.tmx-recap>summary{display:flex;align-items:center;gap:8px;padding:10px 14px;cursor:pointer;font-size:13px;list-style-position:inside}
+.tmx-recap[open]>summary{border-bottom:1px solid var(--ln)}
+.tmx-recap-list{display:flex;flex-direction:column;gap:6px;padding:10px 12px;max-height:240px;overflow-y:auto;scrollbar-width:thin}
+.tmx-recap-row{display:flex;flex-direction:column;gap:3px;width:100%;padding:8px 10px;border:1px solid var(--ln);border-radius:8px;background:var(--sf2);color:inherit;font:inherit;text-align:left;cursor:pointer}
+.tmx-recap-row:hover{border-color:color-mix(in srgb,var(--b) 45%,var(--ln));background:color-mix(in srgb,var(--bs) 35%,var(--sf))}
+.tmx-recap-head{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--t2)}
+.tmx-recap-head b{color:var(--hw-text-1)}
+.tmx-recap-arrow{color:var(--t3)}
+.tmx-recap-time{margin-left:auto;color:var(--t3);font-size:11.5px}
+.tmx-recap-q{font-size:12.5px;color:var(--hw-text-1);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tmx-recap-a{font-size:12px;color:var(--t2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tmx-recap-empty{margin:0;padding:10px 14px 12px}
+.tmx-menu-multi{color:var(--b);font-weight:600}
+.tmx-ma-list{display:flex;flex-direction:column;gap:6px;margin:10px 0;max-height:210px;overflow-y:auto;scrollbar-width:thin}
+.tmx-ma-row{display:flex;align-items:center;gap:10px;padding:7px 10px;border:1px solid var(--ln);border-radius:8px;background:var(--sf)}
+.tmx-ma-row.on{border-color:color-mix(in srgb,var(--b) 50%,var(--ln));background:color-mix(in srgb,var(--bs) 35%,var(--sf))}
+.tmx-ma-chk{display:flex;align-items:center;gap:6px;flex:1;min-width:0;cursor:pointer;font-size:13px}
+.tmx-ma-chk small{color:var(--t3);font-size:11.5px}
+.tmx-ma-row select{max-width:190px;padding:3px 6px;border:1px solid var(--hw-line-strong,var(--ln));border-radius:6px;background:var(--sf);color:var(--hw-text-1);font:inherit;font-size:12px}
+.tmx-ma-q{margin:8px 0 10px;padding:8px 12px;border-radius:8px;background:var(--sf2);color:var(--hw-text-1);font-size:13px;white-space:pre-wrap;word-break:break-word}
+.tmx-ma-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:10px;max-height:380px;overflow-y:auto;scrollbar-width:thin}
+.tmx-ma-card{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border:1px solid var(--ln);border-radius:10px;background:var(--sf)}
+.tmx-ma-ch{display:flex;align-items:center;gap:6px;font-size:13px}
+.tmx-ma-ch .tmx-btn{margin-left:auto}
+.tmx-ma-wait{display:flex;align-items:center;gap:8px;color:var(--t2);font-size:12.5px}
+.tmx-ma-ans{font-size:13px;line-height:1.65;max-height:220px;overflow-y:auto;scrollbar-width:thin}

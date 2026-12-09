@@ -62,6 +62,15 @@
 }
 :root body #hub-system-footer #sidebar-strip .strip-update:hover { background:var(--brand-tint); }
 :root body #hub-system-footer #sidebar-strip .strip-update-dot { width:6px; height:6px; border-radius:50%; background:currentColor; }
+/* 「☆ 关注内源」：与问问 Hub 同款安静文字按钮，已关注后自动收起，不常驻 */
+:root body #hub-system-footer #sidebar-strip .strip-follow {
+  display:inline-flex; align-items:center; flex:none; height:22px; padding:0 6px; border:0; border-radius:5px;
+  background:transparent; color:var(--fg-muted); font:11px/1 var(--font-sans, inherit); cursor:pointer; white-space:nowrap;
+}
+:root body #hub-system-footer #sidebar-strip .strip-follow:hover { background:var(--surface-hover); color:var(--brand-text, var(--brand)); }
+:root body #hub-system-footer #sidebar-strip .strip-follow:disabled { cursor:default; opacity:.8; }
+:root body #hub-system-footer #sidebar-strip .strip-follow[data-follow-phase='done'] { color:var(--status-success); }
+:root body #hub-system-footer #sidebar-strip .strip-follow[data-follow-phase='login'] { color:var(--brand-text, var(--brand)); }
 :root body #hub-system-footer #sidebar-strip .strip-net-status {
   display:inline-flex; align-items:center; gap:5px; flex:none; height:22px; padding:0 4px; border:0; border-radius:5px;
   background:transparent; color:var(--fg-muted); font:11px/1 var(--font-sans, inherit); cursor:pointer; white-space:nowrap;
@@ -91,6 +100,6 @@
 :root body #hub-system-footer:not([data-density='full']) #sidebar-strip .strip-ses-seg { padding:0 7px; }
 
 /* 最小档：去环只留数字，胶囊去字，新版提示、问问 Hub、用户群收进「⋯」 */
-:root body #hub-system-footer[data-density='minimal'] #sidebar-strip :is(.strip-ring, .strip-ses-label, .strip-help-ask, .strip-user-groups, .strip-sep-tools, .strip-update) { display:none; }
+:root body #hub-system-footer[data-density='minimal'] #sidebar-strip :is(.strip-ring, .strip-ses-label, .strip-help-ask, .strip-user-groups, .strip-sep-tools, .strip-update, .strip-follow:not([data-follow-phase='busy'])) { display:none; }
 :root body #hub-system-footer[data-density='minimal'] #sidebar-strip .strip-resources { gap:8px; }
 :root body #hub-system-footer[data-density='minimal'] #sidebar-strip .strip-ses-seg { padding:0 6px; }

@@ -6,7 +6,7 @@
   if (!distribution.updateConfig) return;
   const { ipcRenderer, shell } = require('electron');
   const issueCore = require('../core/hub-feedback-issue');
-  const FOLLOW = { boxHtml: () => '', mount() {}, refresh() {}, hide() {}, afterSubmit() {} };
+  const FOLLOW = require('../renderer/hub-follow-box.js'); // 「同时关注 AI HUB」勾选框（只在内源 Issue 模式显示）
 
   let dialog = null, sending = false, contactEdited = false, via = '', lastText = '';
   let wl = null;

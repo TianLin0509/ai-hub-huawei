@@ -155,6 +155,8 @@ function applyNoProxy(env) {
     for (const host of ['127.0.0.1', 'localhost']) if (!parts.some(p => p.toLowerCase() === host)) parts.push(host);
     env[name] = parts.join(',');
   }
+  // 公司版（2026-12-09 零 407）：再合并公司内网直连表，同步写 npm_config_noproxy（core/company-network-env.js）。
+  require('./company-network-env').applyCompanyNoProxy(env);
   return env;
 }
 

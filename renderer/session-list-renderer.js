@@ -682,7 +682,10 @@ function _sessionWarningText(session) {
     const updateButton = update && update.version
       ? `<button type="button" class="strip-update" data-phase="${escapeHtml(update.phase)}" title="${escapeHtml(`新版本 v${update.version} ${updateWord}，点击查看并更新`)}" aria-label="${escapeHtml(`新版本 v${update.version} ${updateWord}`)}"><span class="strip-update-dot" aria-hidden="true"></span><span class="strip-update-text">新版 ${escapeHtml(update.version)}</span><span class="strip-update-word">${updateWord}</span></button>`
       : '';
-    const networkInner = `${updateButton}${netButton}<span class="strip-sep strip-sep-tools" aria-hidden="true"></span>${helpAskUi.helpAskButtonHtml()}${welinkUserGroups ? welinkUserGroups.userGroupsButtonHtml() : ''}`;
+    // 底栏「☆ 关注内源」（renderer/footer-openx-follow.js）：只在公司版且没关注过时出现，关注后 2.5 秒收起。
+    let followButton = '';
+    try { followButton = typeof window !== 'undefined' && window.__hubFooterFollow ? require('./footer-openx-follow.js').buttonHtml(window.__hubFooterFollow.view(), escapeHtml) : ''; } catch { followButton = ''; }
+    const networkInner = `${followButton}${updateButton}${netButton}<span class="strip-sep strip-sep-tools" aria-hidden="true"></span>${helpAskUi.helpAskButtonHtml()}${welinkUserGroups ? welinkUserGroups.userGroupsButtonHtml() : ''}`;
     const networkHtml = `<div class="strip-network">${networkInner}</div>`;
 
     const parts = { resources: resourcesHtml, sessions: sessionsHtml, network: networkInner };

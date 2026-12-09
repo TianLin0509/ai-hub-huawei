@@ -25,17 +25,33 @@ const SKIP_FILES = new Set(['_skillhub_meta.json', '.register.json', '.cloud-syn
 const TEXT_EXT = new Set(['.md', '.py', '.js', '.mjs', '.cjs', '.ps1', '.json', '.txt', '.sh', '.ts', '.yaml', '.yml', '.bat', '.cmd']);
 const ID_PREFIX = 'weclaw:';
 
-function weclawRoots(homeDir) {
+function weclawRoots(homeDir, installFile = '') {
   // 员工助手 7.11 起还按「场景」各放一份技能（.config/weclaw/scenario/<编号>/skills）；排在三个主目录之后，
   // 同名按顺序取第一个，主目录有的不会重复；主目录被清空或改版后，场景里的技能仍能看到。
   const scenarioDir = path.join(homeDir, '.config', 'weclaw', 'scenario');
   const scenarios = listDir(scenarioDir).filter(e => e.isDirectory() && !e.isSymbolicLink() && !e.name.startsWith('.'))
     .map(e => e.name).sort().slice(0, 50).map(name => path.join(scenarioDir, name, 'skills'));
+  // 公司真机核对（Q-1209-02）：员工助手 7.7.x 自带的 31 个官方办公技能（PPT/WeLink/请假/报销/内网检索等）
+  // 放在安装目录下的 opencode-config/official_configs/{skills,ohos_skills}，排在用户目录之后去重兜底。
+  const installRoots = [];
+  if (typeof installFile === 'string' && installFile.trim()) {
+    const base = path.dirname(installFile.trim());
+    for (const rel of [
+      ['resources', 'opencode-config', 'official_configs', 'skills'],
+      ['resources', 'opencode-config', 'official_configs', 'ohos_skills'],
+      ['opencode-config', 'official_configs', 'skills'],
+      ['opencode-config', 'official_configs', 'ohos_skills'],
+    ]) {
+      const dir = path.join(base, ...rel);
+      try { if (fs.existsSync(dir) && !isLink(dir)) installRoots.push(dir); } catch { /* 忽略不可读目录 */ }
+    }
+  }
   return [
     path.join(homeDir, '.config', 'weclaw', 'opencode', 'skills'),
     path.join(homeDir, '.skillhub', 'workspace', 'skills'),
     path.join(homeDir, '.config', 'weclaw', 'package', 'default', 'skills'),
     ...scenarios,
+    ...installRoots,
   ];
 }
 

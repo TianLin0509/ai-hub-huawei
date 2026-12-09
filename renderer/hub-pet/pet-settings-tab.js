@@ -123,7 +123,7 @@ function mountPetSettingsTab(container, { ipcRenderer, window, document }) {
           <label class="pet-tab-switch"><input type="checkbox" data-pet="followSessions"${s.followSessions !== false ? ' checked' : ''}><span></span></label>
         </div>
         <div class="pet-tab-half">
-          <div><b>身上显示等级</b><small>等级角标，每10级进化一次。</small></div>
+          <div><b>显示成长与伴生星灵</b><small>展示等级铭牌、星盘光环与伴生小灵；偏爱极简办公可关掉。</small></div>
           <label class="pet-tab-switch"><input type="checkbox" data-pet="showGrowth"${s.showGrowth !== false ? ' checked' : ''}><span></span></label>
         </div>
         <div class="pet-tab-half">

@@ -5,10 +5,18 @@
 // 3) 四大功能区自动落座：共享长桌区、静音会议角、咖啡吧台、庭院草坪，切状态会走到对应区域并换装；
 // 4) 沉浸大画幅 + 悬浮毛玻璃轻胶囊 + 可收起同行抽屉，去掉堆叠栏与原生粗滚动条。
 const { createScene, petSrc, esc, loadSelfPlan, registerRolePacks } = require('./community-scene');
-const { CATEGORIES } = require('../core/community-plaza/catalog');
+const {
+  SKILL_SOURCES,
+  SKILL_CATEGORIES,
+  SOURCE_BADGE,
+  CATEGORY_LABEL,
+  formatPopCount,
+  mergeCompanySkills,
+  filterCompanySkills,
+  summarizeSourceStatus,
+} = require('./community-skill-corner');
 
 const num = n => Number(n || 0).toLocaleString('en-US');
-const CAT_LABEL = Object.fromEntries(CATEGORIES.map(c => [c.id, c.label]));
 const ZONE_NAMES = { yellow: '黄区', green: '绿区', blue: '蓝区', other: '其他' };
 
 const STATUS_META = Object.freeze({
@@ -23,7 +31,7 @@ const STATUS_META = Object.freeze({
   coffee: { id: 'coffee', label: '喝咖啡续命', short: '喝咖啡', icon: '☕', tone: 'life', group: 'life', zone: 'coffee' },
   lunch: { id: 'lunch', label: '干饭中', short: '干饭', icon: '🍜', tone: 'life', group: 'life', zone: 'coffee' },
   stretch: { id: 'stretch', label: '伸个懒腰', short: '伸懒腰', icon: '🙆', tone: 'rest', group: 'life', zone: 'lawn' },
-  recharge: { id: 'recharge', label: '摸鱼充电', short: '充电中', icon: '🔋', tone: 'rest', group: 'life', zone: 'lawn' },
+  recharge: { id: 'recharge', label: '短暂休整', short: '休整中', icon: '🔋', tone: 'rest', group: 'life', zone: 'lawn' },
   offwork: { id: 'offwork', label: '准备下班', short: '准下班', icon: '🎒', tone: 'life', group: 'life', zone: 'coffee' },
   idle: { id: 'idle', label: '小憩中', short: '小憩', icon: '🌿', tone: 'idle', group: 'life', zone: 'lawn' },
   sleep: { id: 'sleep', label: '打盹中', short: '打盹', icon: '💤', tone: 'sleep', group: 'life', zone: 'lawn' },
@@ -118,7 +126,7 @@ function evolutionLabel(lv) {
     try { profileRules = require('../core/profile/rules'); } catch { profileRules = { evolutionOf: () => ({ name: '' }) }; }
   }
   const n = Number(lv) || 0;
-  if (n < 10 || typeof profileRules.evolutionOf !== 'function') return '';
+  if (n < 5 || typeof profileRules.evolutionOf !== 'function') return '';
   const ev = profileRules.evolutionOf(n);
   return ev && ev.name ? ev.name : '';
 }
@@ -430,6 +438,7 @@ function createSquare({
         <div class="sq-pet-pop" data-slot="petpop" hidden></div>
         <div class="sq-float-pop" data-slot="inboxpop" hidden></div>
         <div class="sq-float-pop sq-status-pop" data-slot="statuspop" hidden></div>
+        <div class="sq-float-pop sq-tips-pop" data-slot="tipspop" hidden></div>
         <div class="sq-float-pop sq-prefs-pop" data-slot="prefspop" hidden></div>
         <div class="sq-drawer" data-slot="drawer" hidden></div>
       </div>
@@ -451,8 +460,270 @@ function createSquare({
   let unseenCount = 0;
   let inboxOpen = false;
   let statusOpen = false;
+  let tipsOpen = false;
   let prefsOpen = false;
   let drawerOpen = false;
+  // 2026-12-09 公司内部「🧰 Skill 角」（实时对接 AgentCenter + 员工助手 + 内源精选与脱敏分享，不塞占位假模板）
+  let skillSource = 'all';
+  let skillCat = 'all';
+  let skillQuery = '';
+  let skillLoading = false;
+  let skillLoaded = false;
+  let skillBusyId = '';
+  let skillItems = [];
+  let skillTargets = [];
+  let skillSourceInfo = summarizeSourceStatus({}, 0);
+  let skillSubmitUrl = '';
+  let skillPreview = null; // { id, title, summary } 需安全改写导入的确认态
+  let skillShareOpen = false;
+  let skillCandidates = null;
+  let skillAudit = null; // { loading, error, report, sourceLabel }
+  let skillListening = false;
+  const onSkillChanged = () => { void loadCompanySkills(true); };
+  // 2026-12-09 广场同频静音专注（与桌宠 25 分钟番茄钟打通）与本机队友映射（纯本机比对，绝不上报关系链）
+  const FOCUS_MS = 25 * 60 * 1000;
+  let focusUntil = 0;
+  let focusTickTimer = null;
+  let localMates = [];
+  let localMatesAt = 0;
+  const MATES_TTL_MS = 60 * 1000;
+  function matchLocalMate(nick) {
+    const k = String(nick || '').trim().toLowerCase();
+    if (!k || !localMates.length) return null;
+    return localMates.find(m => (m.nick && m.nick.trim().toLowerCase() === k) || (m.name && m.name.trim().toLowerCase() === k)) || null;
+  }
+  async function refreshLocalMates(force = false) {
+    if (!force && localMatesAt && Date.now() - localMatesAt < MATES_TTL_MS) return;
+    if (!ipcRenderer || typeof ipcRenderer.invoke !== 'function') return;
+    localMatesAt = Date.now();
+    try {
+      const r = await ipcRenderer.invoke('teammates:snapshot');
+      if (r && r.ok !== false && Array.isArray(r.mates)) {
+        localMates = r.mates.filter(m => m && m.id && !m.rejectedMe).map(m => ({ id: m.id, nick: m.nick || '', name: m.name || m.nick || '', online: !!m.online, avatars: Array.isArray(m.avatars) ? m.avatars.length : 0 }));
+        if (visible) syncScene();
+      }
+    } catch { /* 非公司版或离线跳过 */ }
+  }
+  async function syncPetFocusState() {
+    if (!ipcRenderer || typeof ipcRenderer.invoke !== 'function') return;
+    try {
+      const r = await ipcRenderer.invoke('hub-pet:get-settings');
+      const u = Number(r && r.settings && r.settings.focusUntil) || 0;
+      if (u > Date.now()) { focusUntil = u; armFocusTick(); }
+      else if (focusUntil && focusUntil <= Date.now()) { focusUntil = 0; }
+      if (visible) paintHud();
+    } catch { /* 桌宠未就绪忽略 */ }
+  }
+  function focusMinsLeft() {
+    const left = focusUntil - Date.now();
+    return left > 0 ? Math.max(1, Math.ceil(left / 60000)) : 0;
+  }
+  function armFocusTick() {
+    if (focusTickTimer) clearInterval(focusTickTimer);
+    focusTickTimer = null;
+    if (!(focusUntil > Date.now())) return;
+    focusTickTimer = setInterval(() => {
+      if (focusUntil <= Date.now()) {
+        clearInterval(focusTickTimer);
+        focusTickTimer = null;
+        focusUntil = 0;
+        void invoke('set-live-prefs', { manualStatus: '' }).then(() => { if (visible) syncScene(true); });
+        toast?.('🎯 25 分钟静音专注完成，起身活动一下吧！');
+        const meObj = scene.get('me');
+        if (meObj) scene.say(meObj, '🎯 25 分钟专注达成！', 3600);
+        if (visible) paintHud();
+      } else if (visible) {
+        paintHud();
+      }
+    }, 15000);
+  }
+  async function toggleFocusSession() {
+    const active = focusUntil > Date.now();
+    if (active) {
+      focusUntil = 0;
+      if (focusTickTimer) { clearInterval(focusTickTimer); focusTickTimer = null; }
+      try { await ipcRenderer.invoke('hub-pet:set-settings', { focus: false }); } catch { /* 静默 */ }
+      const r = await invoke('set-live-prefs', { manualStatus: '' });
+      if (r && r.ok) {
+        prefs = { shareStatus: r.shareStatus !== false, receiveGreets: r.receiveGreets !== false, manualStatus: r.manualStatus || '' };
+        if (typeof r.myStatus === 'string') myStatus = r.myStatus;
+      }
+      syncScene(true);
+      toast?.('已结束静音专注，恢复自动状态');
+      return;
+    }
+    focusUntil = Date.now() + FOCUS_MS;
+    armFocusTick();
+    try { await ipcRenderer.invoke('hub-pet:set-settings', { focus: true }); } catch { /* 静默 */ }
+    const r = await invoke('set-live-prefs', { shareStatus: true, manualStatus: 'focus' });
+    if (r && r.ok) {
+      prefs = { shareStatus: r.shareStatus !== false, receiveGreets: r.receiveGreets !== false, manualStatus: r.manualStatus || '' };
+      if (typeof r.myStatus === 'string') myStatus = r.myStatus;
+    }
+    syncScene(true);
+    const focusCount = Math.max(1, allPeers.filter(p => p && p.liveStatus === 'focus').length);
+    toast?.(`🎯 已开启 25 分钟静音专注（桌宠同步防打扰，目前 ${focusCount} 位同行同频专注）`);
+    const meObj = scene.get('me');
+    if (meObj) scene.say(meObj, '🎯 静音专注 25 分钟', 3200);
+  }
+  async function loadCompanySkills(force = false) {
+    if (!ipcRenderer || typeof ipcRenderer.invoke !== 'function') return;
+    if (skillLoading) return;
+    if (skillLoaded && !force) return;
+    skillLoading = true;
+    if (visible && tipsOpen) paintOverlays();
+    try {
+      const [plazaRes, commRes] = await Promise.all([
+        ipcRenderer.invoke('skill-plaza:list', force ? { refresh: true } : {}).catch(err => ({ ok: false, error: err && err.message })),
+        ipcRenderer.invoke('community-plaza:catalog', force ? { refresh: true } : {}).catch(() => ({ ok: false })),
+      ]);
+      const plazaList = plazaRes && plazaRes.ok ? plazaRes.data : null;
+      const commCat = commRes && commRes.ok ? commRes : null;
+      skillItems = mergeCompanySkills({ plazaList, communityCatalog: commCat });
+      skillTargets = Array.isArray(plazaList?.targets) ? plazaList.targets : [];
+      skillSubmitUrl = String(commCat?.submitUrl || '');
+      const remoteCount = skillItems.filter(x => x.source === 'remote').length;
+      skillSourceInfo = summarizeSourceStatus(plazaList?.sources || {}, remoteCount);
+      if (plazaRes && plazaRes.ok === false && plazaRes.error) {
+        skillSourceInfo.notes.unshift({ key: 'plaza', tone: 'warn', text: plazaRes.error });
+      }
+      skillLoaded = true;
+    } finally {
+      skillLoading = false;
+      if (visible) {
+        paintHud();
+        if (tipsOpen) paintOverlays();
+      }
+    }
+  }
+  async function handleSkillAction(op, id) {
+    if (!ipcRenderer || typeof ipcRenderer.invoke !== 'function' || skillBusyId) return;
+    const item = skillItems.find(x => x.id === id);
+    if (!item) return;
+    const presentTargets = skillTargets.filter(t => t.present).map(t => t.id);
+    const defaultTargets = presentTargets.length ? presentTargets : ['codeagent'];
+    skillBusyId = id;
+    paintOverlays();
+    try {
+      if (op === 'preview') {
+        const r = await ipcRenderer.invoke('skill-plaza:preview', { id });
+        if (!r || r.ok === false) throw new Error((r && r.error) || '读取改写预览失败');
+        const changes = Array.isArray(r.data?.changes) ? r.data.changes.length : (Array.isArray(r.data?.files) ? r.data.files.length : 0);
+        skillPreview = { id, title: item.displayName, summary: changes ? `已检查 ${changes} 处路径与配置改写，确认后自动导入到本机 AI。` : '已完成安全检查，确认后自动导入到本机 AI。' };
+        paintOverlays();
+        return;
+      }
+      if (op === 'install') {
+        if (item.channel === 'community-plaza') {
+          const r = await ipcRenderer.invoke('community-plaza:install', { id, targets: defaultTargets });
+          if (!r || r.ok === false) throw new Error((r && r.error) || '安装失败');
+          toast?.(`已安装「${item.displayName}」，新开会话即可使用`);
+        } else {
+          const payload = item.source === 'agentcenter'
+            ? { id }
+            : { id, targets: defaultTargets, acknowledgeRewrite: !!(skillPreview && skillPreview.id === id) };
+          const r = await ipcRenderer.invoke('skill-plaza:import', payload);
+          if (!r || r.ok === false) throw new Error((r && r.error) || '安装失败');
+          skillPreview = null;
+          const d = r.data || {};
+          if (d.pending) toast?.(d.message || `正在后台安装「${item.displayName}」，完成后自动刷新`);
+          else if (Array.isArray(d.installed) && d.installed.length) toast?.(`已安装「${item.displayName}」，新开会话即可使用`);
+          else toast?.(d.message || (d.skipped && d.skipped[0] && d.skipped[0].reason) || '未能完成安装，请检查本机 AI 配置');
+        }
+        await loadCompanySkills(true);
+        return;
+      }
+      if (op === 'remove') {
+        const ch = item.channel === 'community-plaza' ? 'community-plaza:remove' : 'skill-plaza:remove';
+        const r = await ipcRenderer.invoke(ch, { id });
+        if (!r || r.ok === false) throw new Error((r && r.error) || '移除失败');
+        toast?.(`已移除「${item.displayName}」`);
+        await loadCompanySkills(true);
+        return;
+      }
+      if (op === 'delegate') {
+        const r = await ipcRenderer.invoke('skill-plaza:delegate', { id });
+        if (!r || r.ok === false) throw new Error((r && r.error) || '委托失败');
+        toast?.(r.data?.opened ? `已复制提示词并打开员工助手执行「${item.displayName}」` : `已复制「${item.displayName}」建议提示词，打开员工助手粘贴即可`);
+      }
+    } catch (err) {
+      toast?.((err && err.message) || '操作失败，请稍后重试');
+    } finally {
+      skillBusyId = '';
+      if (visible && tipsOpen) paintOverlays();
+    }
+  }
+  async function loadShareCandidates() {
+    if (!ipcRenderer || typeof ipcRenderer.invoke !== 'function') return;
+    try {
+      const r = await ipcRenderer.invoke('community-plaza:candidates');
+      skillCandidates = r && r.ok ? (Array.isArray(r.skills) ? r.skills : []) : [];
+    } catch { skillCandidates = []; }
+    if (visible && tipsOpen && skillShareOpen) paintOverlays();
+  }
+  async function auditLocalSkillDir(dir, label) {
+    if (!dir || !ipcRenderer || typeof ipcRenderer.invoke !== 'function') return;
+    skillAudit = { loading: true, error: '', report: null, sourceLabel: label || dir };
+    paintOverlays();
+    try {
+      const r = await ipcRenderer.invoke('community-plaza:audit-submission', { source: 'dir', kind: 'skill', dir, title: label || '' });
+      if (!r || r.ok === false) throw new Error((r && r.error) || '脱敏体检失败');
+      skillAudit = { loading: false, error: '', report: r.report || null, sourceLabel: label || dir };
+    } catch (err) {
+      skillAudit = { loading: false, error: (err && err.message) || '脱敏体检失败', report: null, sourceLabel: label || dir };
+    }
+    if (visible && tipsOpen && skillShareOpen) paintOverlays();
+  }
+  function renderSkillListHtml() {
+    if (skillLoading && !skillLoaded) return '<div class="sq-empty">正在读取 AgentCenter 与员工助手技能…</div>';
+    const visibleList = filterCompanySkills(skillItems, { source: skillSource, category: skillCat, query: skillQuery });
+    if (!visibleList.length) {
+      if (skillQuery) return '<div class="sq-empty">没有匹配的公司 Skill，换个关键词试试</div>';
+      if (skillSource === 'remote') return '<div class="sq-empty">公司内源精选目录暂无已收录条目，点右上角「＋ 分享」可把你常用的真 Skill 脱敏投稿进来</div>';
+      if (skillSource === 'installed') return '<div class="sq-empty">本机还没有已安装的技能，切到「全部推荐」挑一个一键装上吧</div>';
+      return '<div class="sq-empty">当前未扫描到可安装的公司内部 Skill，请确认已登录 CodeAgent（同步 AgentCenter）或已安装员工助手后点刷新</div>';
+    }
+    return visibleList.slice(0, 40).map(it => {
+      const busy = skillBusyId === it.id;
+      const likesTxt = formatPopCount(it.likes);
+      const dlTxt = formatPopCount(it.downloads);
+      const badge = it.marketKind === 'plugin' ? 'AgentCenter 套件' : (SOURCE_BADGE[it.source] || '公司');
+      const popHtml = [
+        it.featured ? '<span class="sq-sk-hot">🔥 精选</span>' : (it.dailyHot ? '<span class="sq-sk-hot">⭐ 高频实用</span>' : ''),
+        likesTxt ? `<span class="sq-sk-stat" title="点赞/收藏">👍 ${esc(likesTxt)}</span>` : '',
+        dlTxt ? `<span class="sq-sk-stat" title="安装/使用次数">⬇ ${esc(dlTxt)}</span>` : '',
+      ].filter(Boolean).join('');
+      let actHtml = '';
+      if (it.use === 'installed') {
+        const removable = it.source === 'weclaw' || it.source === 'remote' || it.source === 'community';
+        actHtml = `<span class="sq-mini-done">✓ 已装</span>${removable ? `<button class="sq-mini-btn ghost" data-sq-skillact="remove" data-sq-skillid="${esc(it.id)}"${busy ? ' disabled' : ''}>${busy ? '…' : '移除'}</button>` : ''}`;
+      } else if (it.use === 'ok') {
+        const lbl = it.source === 'weclaw' ? '一键导入' : '一键安装';
+        actHtml = `<button class="sq-mini-btn" data-sq-skillact="install" data-sq-skillid="${esc(it.id)}"${busy ? ' disabled' : ''}>${busy ? '安装中…' : lbl}</button>`;
+      } else if (it.use === 'fix') {
+        actHtml = `<button class="sq-mini-btn" data-sq-skillact="preview" data-sq-skillid="${esc(it.id)}"${busy ? ' disabled' : ''}>${busy ? '检查中…' : '改写导入'}</button>`;
+      } else if (it.use === 'delegate') {
+        actHtml = `<button class="sq-mini-btn ghost" data-sq-skillact="delegate" data-sq-skillid="${esc(it.id)}"${busy ? ' disabled' : ''}>交员工助手</button>`;
+      }
+      const previewBar = skillPreview && skillPreview.id === it.id
+        ? `<div class="sq-sk-preview"><span>${esc(skillPreview.summary)}</span><button class="sq-mini-btn" data-sq-skillact="install" data-sq-skillid="${esc(it.id)}"${busy ? ' disabled' : ''}>确认导入</button></div>`
+        : '';
+      return `<div class="sq-tip-card">
+          <div class="sq-tip-hd">
+            <span class="sq-tip-kind ${esc(it.source)}">${esc(badge)}</span>
+            <b data-i18n-skip>${esc(it.displayName)}</b>
+            ${popHtml}
+            ${it.author ? `<small data-i18n-skip>${esc(it.author)}</small>` : ''}
+          </div>
+          <p data-i18n-skip>${esc(it.description || '（暂无简介）')}</p>
+          ${previewBar}
+          <div class="sq-tip-ft">
+            <span class="sq-tip-cat">${esc(CATEGORY_LABEL[it.category] || '其他')}${it.version ? ` · v${esc(it.version)}` : ''}</span>
+            <span class="sq-sk-ops">${actHtml}</span>
+          </div>
+        </div>`;
+    }).join('');
+  }
   let prefs = { shareStatus: true, receiveGreets: true, manualStatus: '' };
   let myStatus = '';
   let autoStatus = '';
@@ -484,6 +755,7 @@ function createSquare({
     onPick: o => {
       inboxOpen = false;
       statusOpen = false;
+      tipsOpen = false;
       prefsOpen = false;
       selPet = o.id;
       scene.select(o.id);
@@ -496,6 +768,7 @@ function createSquare({
     selPet = null;
     inboxOpen = false;
     statusOpen = false;
+    tipsOpen = false;
     prefsOpen = false;
     drawerOpen = false;
     scene.select('');
@@ -600,9 +873,16 @@ function createSquare({
       : '点一下切换当前状态，或恢复自动识别';
 
     const actionsEl = $('actions');
+    const fMins = focusMinsLeft();
     if (actionsEl) {
       actionsEl.innerHTML = `<button class="sq-hud-btn sq-status-btn${statusOpen ? ' on' : ''}${prefs.manualStatus ? ' manual' : ''}${isAutoFollow ? ' auto-on' : ''}" data-sq-act="togglestatus" title="${esc(statusTip)}">
           ${isAutoFollow ? '<i class="sq-auto-dot" aria-hidden="true"></i>' : ''}<span>${esc(myLabel)}</span><span class="sq-caret">▾</span>
+        </button>
+        <button class="sq-hud-btn sq-focus-btn${fMins ? ' on' : ''}" data-sq-act="togglefocus" title="${fMins ? '正在静音专注（桌宠同步免打扰），点一下提前结束' : '开启 25 分钟静音专注（同步桌宠番茄钟，自动落座静音区）'}">
+          <span>${fMins ? `🎯 专注 ${fMins}m` : '🎯 专注 25m'}</span>
+        </button>
+        <button class="sq-hud-btn${tipsOpen ? ' on' : ''}" data-sq-act="toggletips" title="公司内部 Skill 角：默认连通 AgentCenter 与员工助手，一键安装高频实用技能">
+          <span>🧰 Skill 角</span>${skillLoaded && skillItems.length > 0 ? `<span class="sq-sub-num">${num(skillItems.length)}</span>` : ''}
         </button>
         <button class="sq-hud-btn" data-sq-act="shuffle" title="${batchCount > 1 ? `切换到下一批同场同行（共 ${batchCount} 批）` : '重新整理同场站位'}">↻ 换一批</button>
         <button class="sq-hud-btn${inboxOpen ? ' on' : ''}" data-sq-act="toggleinbox" title="查看今天收到的轻问候">
@@ -661,11 +941,13 @@ function createSquare({
     const tagTxt = p.me ? '我' : (stMeta ? `${stMeta.icon} ${stMeta.short}` : p.status === 'on' ? '在线' : '离线');
     const greeted = p.toToken && greetedTokens.has(p.toToken);
     const onStage = scenePeers.some(x => x.id === p.id);
+    const mate = !p.me ? matchLocalMate(p.nick) : null;
     return `<button class="sq-drow${selPet === p.id ? ' on' : ''}${p.status === 'off' ? ' off' : ''}" data-sq-peer="${esc(p.id)}">
       <img class="${s.thumb ? 'thumb' : ''}" src="${esc(s.src)}" alt="">
       <div class="sq-drow-body">
         <div class="sq-drow-top">
           <span class="sq-drow-nm" data-i18n-skip>${esc(p.nick)}</span>
+          ${mate ? '<span class="sq-drow-mate">队友</span>' : ''}
           ${onStage ? '<span class="sq-drow-in">本厅</span>' : ''}
         </div>
         <span class="sq-drow-st">${esc(tagTxt)}${greeted ? ' · 已问候' : ''}</span>
@@ -708,34 +990,37 @@ function createSquare({
       ? '💤 暂离中'
       : stMeta ? `${stMeta.icon} ${stMeta.label}` : (p.status === 'on' ? '✨ 在线活跃' : '');
     const canGreet = !p.me && !!p.toToken;
+    const mate = !p.me ? matchLocalMate(p.nick) : null;
     const alreadyGreeted = canGreet && greetedTokens.has(p.toToken);
     const busy = canGreet && greetBusyToken === p.toToken;
     const kinds = greetKindsForHour();
 
     let actionHtml = '';
     const ctxNote = !p.me ? tailoredStatusNote(p.liveStatus) : '';
+    const mateBtn = mate ? `<button class="sq-act-btn mate" data-sq-askmate="${esc(mate.id)}">🤝 去团队问 TA 的分身</button>` : '';
     if (p.me) {
       actionHtml = `<div class="sq-pop-acts">
         <button class="sq-act-btn pri" data-sq-act="togglestatus">✨ 切换我的状态与动作</button>
+        <button class="sq-act-btn" data-sq-act="togglefocus">${focusMinsLeft() ? '⏹ 结束静音专注' : '🎯 开启 25 分钟专注'}</button>
       </div>`;
     } else if (!canGreet) {
-      actionHtml = '<div class="sq-pop-hint">对方还在旧版本，待更新后即可互发轻问候。</div>';
+      actionHtml = `${mateBtn ? `<div class="sq-pop-acts">${mateBtn}</div>` : '<div class="sq-pop-hint">对方还在旧版本，待更新后即可互发轻问候。</div>'}`;
     } else if (alreadyGreeted) {
-      actionHtml = '<div class="sq-pop-hint done">✓ 今天已经给 TA 送过问候啦，明天再来~</div>';
+      actionHtml = `<div class="sq-pop-hint done">✓ 今天已经给 TA 送过问候啦，明天再来~</div>${mateBtn ? `<div class="sq-pop-acts">${mateBtn}</div>` : ''}`;
     } else {
       actionHtml = `${ctxNote ? `<div class="sq-pop-ctx">${esc(ctxNote)}</div>` : ''}
       <div class="sq-pop-acts">${kinds.map(k => {
         const g = GREET_META[k];
         const lbl = tailoredGreetLabel(k, p.liveStatus);
         return `<button class="sq-act-btn${k === 'coffee' ? ' pri' : ''}" data-sq-greet="${k}" data-sq-token="${esc(p.toToken)}" data-sq-nick="${esc(p.nick)}"${busy ? ' disabled' : ''}>${g.glyph} ${esc(lbl)}</button>`;
-      }).join('')}</div>`;
+      }).join('')}${mateBtn}</div>`;
     }
 
     pop.innerHTML = `<button class="sq-pop-x" data-sq-act="closepop" aria-label="关闭">×</button>
       <div class="sq-pop-hd">
         <img class="${s.thumb ? 'thumb' : ''}" src="${esc(s.src)}" alt="">
         <div>
-          <div class="sq-pop-nm" data-i18n-skip>${esc(p.nick)}${p.me ? ' <em>我</em>' : ''}</div>
+          <div class="sq-pop-nm" data-i18n-skip>${esc(p.nick)}${p.me ? ' <em>我</em>' : ''}${mate ? ' <em class="mate">队友</em>' : ''}</div>
           ${statusLine ? `<div class="sq-pop-st">${esc(statusLine)}</div>` : ''}
         </div>
       </div>
@@ -748,6 +1033,7 @@ function createSquare({
   function paintOverlays() {
     const inboxEl = $('inboxpop');
     const statusEl = $('statuspop');
+    const tipsEl = $('tipspop');
     const prefsEl = $('prefspop');
 
     if (inboxEl) {
@@ -794,16 +1080,76 @@ function createSquare({
         statusEl.innerHTML = `<div class="sq-fpop-hd"><span>切换我的实时状态与动作</span><button class="sq-pop-x" data-sq-act="closeoverlay" aria-label="关闭">×</button></div>
           <div class="sq-st-auto-bar">
             <div class="sq-st-auto-txt">${autoBanner}</div>
-            <div class="sq-st-privacy">仅上传状态词，绝不读取窗口标题或内容</div>
+            <div class="sq-st-privacy">仅按软件名映射固定状态词，绝不读窗口标题/内容，不记个人工时，随时可关</div>
           </div>
           <div class="sq-st-sec-title">正在干活 · 6 个招牌工作态（自动识别 + 随时切换）</div>
           <div class="sq-st-grid">${makeGrid(WORK_STATUS_CHOICES)}</div>
-          <div class="sq-st-sec-title">生活续命 · 4 个放松态（桌宠自动走去对应区域）</div>
+          <div class="sq-st-sec-title">短暂休整 · 4 个放松态（桌宠自动走去对应区域）</div>
           <div class="sq-st-grid">${makeGrid(LIFE_STATUS_CHOICES)}</div>
           <div class="sq-st-foot">
             <button class="sq-st-reset${!curManual && prefs.shareStatus ? ' on' : ''}" data-sq-setstatus="">✨ 恢复自动识别${autoMeta ? `（当前：${esc(autoMeta.short)}）` : ''}</button>
             <small>手动选择后保持 2 小时，随时可恢复</small>
           </div>`;
+      }
+    }
+
+    if (tipsEl) {
+      tipsEl.hidden = !tipsOpen;
+      if (tipsOpen) {
+        if (skillShareOpen) {
+          const cands = Array.isArray(skillCandidates) ? skillCandidates : [];
+          const candHtml = skillCandidates === null
+            ? '<div class="sq-empty">正在扫描本机已安装的 Skill 目录…</div>'
+            : cands.length
+              ? cands.slice(0, 12).map(c => `<button class="sq-sk-cand" data-sq-auditdir="${esc(c.dir)}" data-sq-auditname="${esc(c.name)}"><b data-i18n-skip>${esc(c.name)}</b><small data-i18n-skip>${esc(c.dir)}</small></button>`).join('')
+              : '<div class="sq-empty">暂未在本机扫描到现成 Skill 目录，可点下方「选择目录…」手动指定</div>';
+          let auditHtml = '';
+          if (skillAudit) {
+            if (skillAudit.loading) {
+              auditHtml = '<div class="sq-sk-audit">正在执行本地脱敏与敏感信息体检…</div>';
+            } else if (skillAudit.error) {
+              auditHtml = `<div class="sq-sk-audit warn">${esc(skillAudit.error)}</div>`;
+            } else if (skillAudit.report) {
+              const rep = skillAudit.report;
+              const blocked = Number(rep.blockedCount || (rep.blocked && rep.blocked.length) || 0);
+              const redacts = Number(rep.redactionCount || (rep.redactions && rep.redactions.length) || 0);
+              const badgeTxt = blocked ? `发现 ${blocked} 处敏感拦截项，请清理后再分享` : (redacts ? `体检通过 · 已自动脱敏 ${redacts} 处路径/标识` : '体检通过 · 未发现敏感信息');
+              auditHtml = `<div class="sq-sk-audit${blocked ? ' warn' : ' ok'}">
+                <div><strong>${esc(skillAudit.sourceLabel)}</strong> · ${esc(badgeTxt)}</div>
+                ${!blocked ? `<div class="sq-sk-audit-acts"><button class="sq-mini-btn" data-sq-act="copysubmit">📋 复制脱敏投稿稿</button>${skillSubmitUrl ? '<button class="sq-mini-btn ghost" data-sq-act="opensubmit">去内源提交</button>' : ''}</div>` : ''}
+              </div>`;
+            }
+          }
+          tipsEl.innerHTML = `<div class="sq-fpop-hd"><span>📤 分享我常用的 Skill（本地脱敏体检）</span><span class="sq-hd-acts"><button class="sq-mini-btn ghost" data-sq-act="closeshare">返回列表</button><button class="sq-pop-x" data-sq-act="closeoverlay" aria-label="关闭">×</button></span></div>
+            <div class="sq-sk-share-body">
+              <p class="sq-sk-share-tip">挑一个你本机实战顺手的 Skill 目录，自动先做本地脱敏与敏感词体检，确认干净再分享给同事。</p>
+              ${auditHtml}
+              <div class="sq-sk-cands">${candHtml}</div>
+            </div>
+            <div class="sq-tip-foot sq-sk-foot-row"><button class="sq-mini-btn ghost" data-sq-act="pickskilldir">选择其他目录…</button><span>纯本地检查，绝不自动上传任何文件</span></div>`;
+        } else {
+          const srcTabs = SKILL_SOURCES.map(s => {
+            const cnt = s.id === 'agentcenter' ? skillSourceInfo.agentcenterCount
+              : s.id === 'weclaw' ? skillSourceInfo.weclawCount
+                : s.id === 'remote' ? skillSourceInfo.remoteCount
+                  : s.id === 'installed' ? skillItems.filter(x => x.use === 'installed').length
+                    : skillItems.length;
+            return `<button class="sq-tip-tab${skillSource === s.id ? ' on' : ''}" data-sq-skillsrc="${esc(s.id)}">${esc(s.label)}${cnt > 0 ? ` <em>${num(cnt)}</em>` : ''}</button>`;
+          }).join('');
+          const catTabs = SKILL_CATEGORIES.map(c => `<button class="sq-sk-cat${skillCat === c.id ? ' on' : ''}" data-sq-skillcat="${esc(c.id)}">${esc(c.label)}</button>`).join('');
+          const noticeHtml = skillSourceInfo.notes.length
+            ? `<div class="sq-sk-notes">${skillSourceInfo.notes.slice(0, 2).map(n => `<div class="sq-sk-note ${esc(n.tone)}">${esc(n.text)}</div>`).join('')}</div>`
+            : '';
+          tipsEl.innerHTML = `<div class="sq-fpop-hd"><span>🧰 公司内部 Skill 角</span><span class="sq-hd-acts"><button class="sq-mini-btn ghost" data-sq-act="openshare">＋ 分享</button><button class="sq-mini-btn ghost" data-sq-act="refreshskills" title="重新扫描 AgentCenter 与员工助手"${skillLoading ? ' disabled' : ''}>${skillLoading ? '…' : '↻'}</button><button class="sq-pop-x" data-sq-act="closeoverlay" aria-label="关闭">×</button></span></div>
+            <div class="sq-tip-tabs">${srcTabs}</div>
+            <div class="sq-sk-tools">
+              <input class="sq-sk-search" type="search" data-sq-skillq value="${esc(skillQuery)}" placeholder="搜索公司 Skill 名称、用途或作者…">
+              <div class="sq-sk-cats">${catTabs}</div>
+            </div>
+            ${noticeHtml}
+            <div class="sq-tip-list" data-sq="skilllist">${renderSkillListHtml()}</div>
+            <div class="sq-tip-foot"><span>自动发现本机员工助手高频办公技能与 AgentCenter 研发套件，一键导入本机 AI 使用</span></div>`;
+        }
       }
     }
 
@@ -813,7 +1159,7 @@ function createSquare({
         prefsEl.innerHTML = `<div class="sq-fpop-hd"><span>广场隐私与互动设置</span><button class="sq-pop-x" data-sq-act="closeoverlay" aria-label="关闭">×</button></div>
           <label class="sq-pref-row">
             <input type="checkbox" data-sq-pref="shareStatus"${prefs.shareStatus ? ' checked' : ''}>
-            <span><strong>展示我的实时状态</strong><small>仅同步固定状态枚举，不读取窗口标题、会议名、项目名或对话内容</small></span>
+            <span><strong>展示我的实时状态</strong><small>仅按软件进程名映射固定状态枚举，不读取窗口标题、项目名或对话内容，不统计任何个人工时</small></span>
           </label>
           <label class="sq-pref-row">
             <input type="checkbox" data-sq-pref="receiveGreets"${prefs.receiveGreets ? ' checked' : ''}>
@@ -852,12 +1198,16 @@ function createSquare({
 
     scenePeers = placed.map(p => {
       const stMeta = p.liveStatus && STATUS_META[p.liveStatus] ? STATUS_META[p.liveStatus] : null;
-      const peerTag = stMeta ? `· ${stMeta.short}` : (p.status === 'off' ? '· 暂离' : (p.lv ? `Lv.${num(p.lv)}` : ''));
+      const mate = !p.me ? matchLocalMate(p.nick) : null;
+      const peerTag = mate
+        ? (stMeta ? `队友 · ${stMeta.short}` : '队友')
+        : (stMeta ? `· ${stMeta.short}` : (p.status === 'off' ? '· 暂离' : (p.lv ? `Lv.${num(p.lv)}` : '')));
       const hoverLine = p.me
         ? (stMeta ? `${stMeta.icon} ${stMeta.label}` : '')
-        : [p.lv ? `Lv.${num(p.lv)}` : '', stMeta ? stMeta.label : (p.status === 'off' ? '暂离' : '')].filter(Boolean).join(' · ');
+        : [mate ? '🤝 队友' : '', p.lv ? `Lv.${num(p.lv)}` : '', stMeta ? stMeta.label : (p.status === 'off' ? '暂离' : '')].filter(Boolean).join(' · ');
       return {
         ...p,
+        isMate: !!mate,
         name: p.nick,
         tag: p.me ? meTagFor(p.nick) : peerTag,
         line: hoverLine,
@@ -962,10 +1312,53 @@ function createSquare({
       selPet = peerBtn.dataset.sqPeer;
       inboxOpen = false;
       statusOpen = false;
+      tipsOpen = false;
       prefsOpen = false;
       scene.select(selPet);
       paintPetPop();
       paintOverlays();
+      return;
+    }
+
+    const askMateBtn = e.target.closest('[data-sq-askmate]');
+    if (askMateBtn) {
+      e.stopPropagation();
+      const mid = askMateBtn.dataset.sqAskmate || '';
+      if (mid && typeof window !== 'undefined' && typeof window.__teammatesShow === 'function') {
+        window.__teammatesShow(mid);
+      } else {
+        toast?.('请从左侧导航打开「团队」页向队友提问');
+      }
+      return;
+    }
+
+    const skSrcBtn = e.target.closest('[data-sq-skillsrc]');
+    if (skSrcBtn) {
+      e.stopPropagation();
+      skillSource = skSrcBtn.dataset.sqSkillsrc || 'all';
+      paintOverlays();
+      return;
+    }
+
+    const skCatBtn = e.target.closest('[data-sq-skillcat]');
+    if (skCatBtn) {
+      e.stopPropagation();
+      skillCat = skCatBtn.dataset.sqSkillcat || 'all';
+      paintOverlays();
+      return;
+    }
+
+    const skActBtn = e.target.closest('[data-sq-skillact]');
+    if (skActBtn) {
+      e.stopPropagation();
+      await handleSkillAction(skActBtn.dataset.sqSkillact, skActBtn.dataset.sqSkillid);
+      return;
+    }
+
+    const auditDirBtn = e.target.closest('[data-sq-auditdir]');
+    if (auditDirBtn) {
+      e.stopPropagation();
+      await auditLocalSkillDir(auditDirBtn.dataset.sqAuditdir, auditDirBtn.dataset.sqAuditname);
       return;
     }
 
@@ -1010,9 +1403,74 @@ function createSquare({
     if (act === 'closeoverlay') {
       inboxOpen = false;
       statusOpen = false;
+      tipsOpen = false;
       prefsOpen = false;
       paintHud();
       paintOverlays();
+      return;
+    }
+    if (act === 'togglefocus') {
+      inboxOpen = false;
+      statusOpen = false;
+      tipsOpen = false;
+      prefsOpen = false;
+      await toggleFocusSession();
+      paintHud();
+      paintOverlays();
+      return;
+    }
+    if (act === 'toggletips') {
+      tipsOpen = !tipsOpen;
+      skillShareOpen = false;
+      skillPreview = null;
+      inboxOpen = false;
+      statusOpen = false;
+      prefsOpen = false;
+      drawerOpen = false;
+      if (tipsOpen && !skillLoaded) void loadCompanySkills(false);
+      paintHud();
+      paintOverlays();
+      return;
+    }
+    if (act === 'refreshskills') {
+      await loadCompanySkills(true);
+      toast?.('已刷新公司内部 Skill 列表');
+      return;
+    }
+    if (act === 'openshare') {
+      skillShareOpen = true;
+      skillAudit = null;
+      paintOverlays();
+      void loadShareCandidates();
+      return;
+    }
+    if (act === 'closeshare') {
+      skillShareOpen = false;
+      paintOverlays();
+      return;
+    }
+    if (act === 'pickskilldir') {
+      try {
+        const r = await ipcRenderer.invoke('community-plaza:pick-dir');
+        if (r && r.ok && r.path) await auditLocalSkillDir(r.path, '');
+      } catch { toast?.('未能打开目录选择框'); }
+      return;
+    }
+    if (act === 'copysubmit') {
+      const txt = skillAudit?.report?.draftMarkdown || skillAudit?.report?.markdown || '';
+      if (!txt) { toast?.('没有可复制的投稿草稿'); return; }
+      try {
+        if (typeof require === 'function') require('electron').clipboard.writeText(txt);
+        else if (navigator.clipboard) void navigator.clipboard.writeText(txt);
+        toast?.('已复制脱敏投稿稿，可直接贴到内源精选提交流程');
+      } catch { toast?.('复制失败，请稍后重试'); }
+      return;
+    }
+    if (act === 'opensubmit') {
+      try {
+        const r = await ipcRenderer.invoke('community-plaza:open-submit');
+        if (!r || r.ok === false) toast?.((r && r.error) || '当前版本未配置内源投稿地址');
+      } catch { toast?.('打开内源投稿页失败'); }
       return;
     }
     if (act === 'closedrawer') {
@@ -1030,6 +1488,7 @@ function createSquare({
     if (act === 'togglestatus') {
       statusOpen = !statusOpen;
       inboxOpen = false;
+      tipsOpen = false;
       prefsOpen = false;
       drawerOpen = false;
       if (statusOpen) void loadLiveMeta(false);
@@ -1040,6 +1499,7 @@ function createSquare({
     if (act === 'toggleinbox') {
       inboxOpen = !inboxOpen;
       statusOpen = false;
+      tipsOpen = false;
       prefsOpen = false;
       drawerOpen = false;
       if (inboxOpen) {
@@ -1057,6 +1517,7 @@ function createSquare({
       drawerOpen = !drawerOpen;
       inboxOpen = false;
       statusOpen = false;
+      tipsOpen = false;
       prefsOpen = false;
       paintHud();
       paintOverlays();
@@ -1066,6 +1527,7 @@ function createSquare({
       prefsOpen = !prefsOpen;
       inboxOpen = false;
       statusOpen = false;
+      tipsOpen = false;
       drawerOpen = false;
       paintHud();
       paintOverlays();
@@ -1090,6 +1552,14 @@ function createSquare({
     }
   });
 
+  root.addEventListener('input', e => {
+    const qEl = e.target.closest('[data-sq-skillq]');
+    if (!qEl) return;
+    skillQuery = qEl.value || '';
+    const listEl = root.querySelector('[data-sq="skilllist"]');
+    if (listEl) listEl.innerHTML = renderSkillListHtml();
+  });
+
   function show(opts = {}) {
     visible = true;
     scene.setPaused(false);
@@ -1101,9 +1571,16 @@ function createSquare({
       rolesListening = true;
       ipcRenderer.on('hub-pet:roles-state', onRolesChanged);
     }
+    if (!skillListening && ipcRenderer && typeof ipcRenderer.on === 'function') {
+      skillListening = true;
+      ipcRenderer.on('skill-plaza:changed', onSkillChanged);
+    }
     syncScene();
     void refreshRolePacks(false);
     void refreshSelf(false);
+    void refreshLocalMates(false);
+    void syncPetFocusState();
+    void loadCompanySkills(false);
     void loadLiveMeta(true).then(() => {
       if (!visible) return;
       if (opts && opts.openInbox) {
@@ -1125,8 +1602,10 @@ function createSquare({
     selPet = null;
     inboxOpen = false;
     statusOpen = false;
+    tipsOpen = false;
     prefsOpen = false;
     drawerOpen = false;
+    if (focusTickTimer) { clearInterval(focusTickTimer); focusTickTimer = null; }
     scene.select('');
     paintPetPop();
     paintOverlays();
@@ -1139,6 +1618,10 @@ function createSquare({
     if (rolesListening && ipcRenderer && typeof ipcRenderer.removeListener === 'function') {
       ipcRenderer.removeListener('hub-pet:roles-state', onRolesChanged);
       rolesListening = false;
+    }
+    if (skillListening && ipcRenderer && typeof ipcRenderer.removeListener === 'function') {
+      ipcRenderer.removeListener('skill-plaza:changed', onSkillChanged);
+      skillListening = false;
     }
   }
 
