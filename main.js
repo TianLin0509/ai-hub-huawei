@@ -4246,6 +4246,16 @@ try {
     app.on('will-quit', () => oneboxMcp?.close());
   }
 } catch (error) { console.error('[onebox-mcp] 未启动：', error.message); }
+// 本地资料夹（2026-12-09）：Word/Excel/PDF/PPT/MD 毫秒级检索，给普通会话挂只读 MCP local_docs（core/local-docs/）。
+// 怠速零开销：启动只加载轻量门面（一次 fs.existsSync）；没有启用中的资料夹时不加载服务、不起本机接口、不给会话挂 MCP。
+try {
+  const localDocs = require('./core/local-docs/gate').createLocalDocsFacade({ dataDir: getHubDataDir(), onProgress: p => sendToRenderer('local-docs:progress', p) });
+  const earlierLocalDocsPlan = sessionManager.extraMcpProvider;
+  sessionManager.setExtraMcpProvider(request => localDocs.sessionPlan(request, earlierLocalDocsPlan ? earlierLocalDocsPlan(request) : null));
+  sessionManager.on('session-exited', ({ sessionId } = {}) => { if (sessionId) localDocs.revokeSession(sessionId); });
+  require('./main/ipc/local-docs-handlers').registerLocalDocsIpc(ipcMain, { facade: localDocs, dialog, shell, getWindow: () => mainWindow });
+  app.on('will-quit', () => localDocs.close());
+} catch (error) { console.error('[local-docs] 未启动：', error.message); }
 // 公司版「门户待办」（2026-11-12）：每天 3 次在后台用无头 Edge 读公司门户首页上自己的待办、申请和公司文件，
 // 新待办和久拖的事交给提醒总线（桌宠或通知卡），助理经 portal_todo 工具查本机快照。默认关闭（可选功能 w3），关着时不访问门户。
 let companyW3Service = null, companyW3Browser = null;

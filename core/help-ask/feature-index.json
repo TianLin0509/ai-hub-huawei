@@ -1252,6 +1252,21 @@
   },
   {
    "id": "f080",
+   "kind": "page",
+   "name": "本地资料夹",
+   "where": "规则 → 本地资料夹",
+   "desc": "本地知识库：把 Word、Excel、PDF、PPT、Markdown 工作资料夹加进来，AI 会话毫秒级检索并标出页码与行号（类似 Veda 的本地搜索）；未添加时 0 开销",
+   "steps": [
+    {
+     "click": "#btn-rules"
+    },
+    {
+     "click": ".rl-tab[data-view=\"docs\"]"
+    }
+   ]
+  },
+  {
+   "id": "f081",
    "kind": "page-setting",
    "name": "公司域名",
    "where": "考勤 → 设置",
@@ -1282,7 +1297,7 @@
    ]
   },
   {
-   "id": "f081",
+   "id": "f082",
    "kind": "page-setting",
    "name": "核心工作时间",
    "where": "考勤 → 设置",
@@ -1313,7 +1328,7 @@
    ]
   },
   {
-   "id": "f082",
+   "id": "f083",
    "kind": "page-setting",
    "name": "考勤页",
    "where": "考勤 → 设置",
@@ -1344,7 +1359,7 @@
    ]
   },
   {
-   "id": "f083",
+   "id": "f084",
    "kind": "page-setting",
    "name": "每天自动读取一次",
    "where": "考勤 → 设置",

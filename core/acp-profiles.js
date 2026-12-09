@@ -218,7 +218,7 @@ function buildAcpOptions(kind, opts, config, dataDir, baseEnv = process.env) {
   fs.mkdirSync(home, { recursive: true });
   const env = { ...baseEnv, HOME: home, USERPROFILE: home };
   for (const name of Object.keys(env)) {
-    if (/API_KEY|AUTH_TOKEN|CODEX_THREAD|CODEX_SESSION|CLAUDE_HUB_(TEAM_TOKEN|TOKEN|PORT|SESSION|HOOK_AUTH|TEAM_AUTH)|HUB_(?:W3_READER|ONEBOX_MCP)_|AI_TEAM_HUB_CALLBACK/.test(name)
+    if (/API_KEY|AUTH_TOKEN|CODEX_THREAD|CODEX_SESSION|CLAUDE_HUB_(TEAM_TOKEN|TOKEN|PORT|SESSION|HOOK_AUTH|TEAM_AUTH)|HUB_(?:W3_READER|ONEBOX_MCP|LOCAL_DOCS)_|AI_TEAM_HUB_CALLBACK/.test(name)
         || /^(ZCODE_|DSH_|QWEN_|CODEX_)/.test(name)
         || ['AI_HUB_TOKEN_PLAN_KEY','ELECTRON_RUN_AS_NODE','NODE_OPTIONS','CLAUDECODE','CLAUDE_CONFIG_DIR'].includes(name)) delete env[name];
   }

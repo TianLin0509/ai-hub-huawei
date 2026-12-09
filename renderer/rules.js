@@ -16,7 +16,7 @@
   const { lineDiff } = require('../core/hub-rules');
   const { mountPager, positionStore, flattenBlocks } = require('./screen-pager');
   const HUB_VERSION = (() => { try { return require('../package.json').version; } catch { return ''; } })();
-  const VIEWS = [['official', '通用规则'], ['mine', '我的规则'], ['scenes', '场景'], ['delivery', '送达情况']];
+  const VIEWS = [['official', '通用规则'], ['mine', '我的规则'], ['scenes', '场景'], ['docs', '本地资料夹'], ['delivery', '送达情况']];
   const DELIVERY = { system: ['启动时写进系统提示', 'ok'], sent: ['已送达', 'ok'], unconfirmed: ['已发出，待确认', ''], pending: ['发送中', ''], failed: ['发送失败', 'bad'] };
   const REASON = { launch: '会话启动时写入', new: '会话第一条消息', changed: '规则换版后补送', compacted: '上下文压缩后补送' };
 
@@ -166,14 +166,21 @@
     if (!root) return;
     const body = root.querySelector('#rl-body');
     paintSummary();
-    if (!S.data) { body.replaceChildren(h('div', { class: 'rl-empty', text: '正在读取规则…' })); return; }
+    if (!S.data && S.view !== 'docs') { body.replaceChildren(h('div', { class: 'rl-empty', text: '正在读取规则…' })); return; }
     pendingPagers = [];
     // 重绘前断开旧分页的尺寸监听
     livePagers.forEach(p => p.disconnect()); livePagers = [];
-    body.replaceChildren(S.view === 'mine' ? mineView() : S.view === 'scenes' ? scenesView() : S.view === 'delivery' ? deliveryView() : officialView());
+    body.replaceChildren(S.view === 'docs' ? docsView() : S.view === 'mine' ? mineView() : S.view === 'scenes' ? scenesView() : S.view === 'delivery' ? deliveryView() : officialView());
     const mounts = pendingPagers; pendingPagers = [];
     livePagers = mounts.map(m => m());
     paintBusy();
+  }
+
+  // 本地资料夹（2026-12-09）：视图在 renderer/local-docs-view.js，切到该页签时才加载
+  function docsView() {
+    const box = h('div', { class: 'ld-host' });
+    require('./local-docs-view').mount(box, { h, toast });
+    return box;
   }
 
   function paintSummary() {
