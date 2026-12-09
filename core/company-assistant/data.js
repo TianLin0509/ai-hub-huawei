@@ -210,6 +210,8 @@ function isCancelledMeeting(m) {
   if (CANCEL_FLAGS.some(k => m[k] === true || m[k] === 'true')) return true;
   return CANCEL_STATES.some(k => typeof m[k] === 'string' && /^(?:cancel(?:l?ed)?|已取消)$/i.test(m[k].trim()));
 }
+// 会前「立即入会」（2026-12-09）：原始记录里的 HiMeeting 入会链接与会议号，只留这两个小字段（见 meeting-link.js）。
+const joinInfo = raw => { try { return require('./meeting-link').extractJoinInfo(raw); } catch { return {}; } };
 // withCancelled：分页汇总要知道哪些实例被取消（撤回前页的正常版本、按实例计数），此时保留取消的行并标 cancelled。
 function meetings(raw, { withCancelled = false } = {}) {
   return listIn(raw, ['meetings', 'data']).filter(m => withCancelled || !isCancelledMeeting(m)).map(m => {
@@ -218,7 +220,7 @@ function meetings(raw, { withCancelled = false } = {}) {
     const users = Array.isArray(m.meetingUsers) ? m.meetingUsers : [];
     return { ...eventSource('meeting:' + id, m, times.timeEvidence.start), id, subject: String(first(m, ['subject', 'topic', 'title']) ?? '（无主题）'), ...times,
       location: String(first(m, ['location', 'room']) ?? ''), attendees: users.length,
-      hasFiles: Array.isArray(m.files) ? m.files.length : 0, ...(withCancelled && isCancelledMeeting(m) ? { cancelled: true } : {}) };
+      hasFiles: Array.isArray(m.files) ? m.files.length : 0, ...joinInfo(m), ...(withCancelled && isCancelledMeeting(m) ? { cancelled: true } : {}) };
   }).filter(m => m.id);
 }
 
@@ -233,7 +235,7 @@ function calendarEvents(raw) {
     const ordinal = (anonymous.get(hash) || 0) + 1; anonymous.set(hash, ordinal);
     const base = stableId != null ? 'cal:' + id : `cal:anon:${hash}:${ordinal}`;
     const times = eventTimes(e, ['start', 'startTime', 'Start', 'begin'], ['end', 'endTime', 'End']);
-    return { ...eventSource(base, e, times.timeEvidence.start), id, subject: String(first(e, ['subject', 'Subject', 'title', 'summary']) ?? '（无标题）'), ...times, location: textOf(first(e, ['location', 'Location'])) };
+    return { ...eventSource(base, e, times.timeEvidence.start), id, subject: String(first(e, ['subject', 'Subject', 'title', 'summary']) ?? '（无标题）'), ...times, location: textOf(first(e, ['location', 'Location'])), ...joinInfo(e) };
   }).filter(Boolean);
 }
 
@@ -520,7 +522,8 @@ function mergeMeetings(rows) {
     if (j < 0) { out.push(m); return; }
     used.add(j);
     const other = rows[j], welinkRow = isCal(m) ? other : m, cal = isCal(m) ? m : other;
-    out.push({ ...welinkRow, location: welinkRow.location || cal.location, merged: true, mergedLabel: 'WeLink + 日历', sources: [welinkRow.sourceId, cal.sourceId] });
+    const join = { ...(!welinkRow.joinUrl && cal.joinUrl ? { joinUrl: cal.joinUrl } : {}), ...(!welinkRow.joinUrls && cal.joinUrls ? { joinUrls: cal.joinUrls } : {}), ...(!welinkRow.meetingNo && cal.meetingNo ? { meetingNo: cal.meetingNo } : {}) };
+    out.push({ ...welinkRow, ...join, location: welinkRow.location || cal.location, merged: true, mergedLabel: 'WeLink + 日历', sources: [welinkRow.sourceId, cal.sourceId] });
   });
   return out;
 }

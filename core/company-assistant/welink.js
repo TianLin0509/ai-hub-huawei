@@ -173,7 +173,12 @@ const dropNoise = text => String(text || '').replace(TELEMETRY_NOISE, '');
 
 // 跑一条 welink-cli。.js 结尾的是测试用的假程序，用 Hub 自己的程序以 Node 方式运行。
 // onData：边跑边拿到目前为止的全部输出（扫码登录要在命令结束前把二维码显示出来）。
-function run(args, { cli, timeoutMs = 30000, allowSetup = false, sendGroup = '', sendUser = '', addMember = null, recall = null, env = process.env, spawnFn = spawn, onData = null, signal = null } = {}) {
+// 2026-12-09：后台查询在助理目录的凭据副本里跑，和用户终端的 welink-cli 互不顶号；登录/退出照旧作用在用户那份并同步副本（welink-home.js）。
+function run(args, options = {}) {
+  const list = checkArgs(args, options);
+  return options.cli ? require('./welink-home').runIsolated(list, options, spawnRun, authFailed) : spawnRun(list, options);
+}
+function spawnRun(args, { cli, timeoutMs = 30000, allowSetup = false, sendGroup = '', sendUser = '', addMember = null, recall = null, env = process.env, spawnFn = spawn, onData = null, signal = null } = {}) {
   const list = checkArgs(args, { allowSetup, sendGroup, sendUser, addMember, recall });
   if (!cli) return Promise.reject(Object.assign(new Error('没找到 welink-cli：请在当前页面点「一键安装」或「查找或一键安装」'), { code: 'WELINK_MISSING' }));
   const isScript = /\.(?:c?js)$/i.test(cli);

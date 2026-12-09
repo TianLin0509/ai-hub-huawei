@@ -15,6 +15,7 @@ const fs = require('node:fs');
 const { randomBytes, timingSafeEqual } = require('node:crypto');
 const path = require('node:path');
 const policy = require('./policy');
+const searchMod = require('./search');
 
 const FEATURE = 'w3-reader';
 const NEED_LOGIN = 'w3 还没登录或登录已过期：请用户在 HUB-H 右上角的 w3 胶囊点「登录 w3」（开通 xGate 免密后会自动登录），登好后再读';
@@ -62,12 +63,13 @@ function eligibleSession({ kind, opts = {} } = {}, kinds = require('../ai-kinds'
 }
 
 class W3Reader {
-  constructor({ dataDir, center = () => null, weclaw = null, domain = () => '', runInEdge = null, now = () => Date.now(), logger = console,
+  constructor({ dataDir, center = () => null, weclaw = null, weclawCli = null, domain = () => '', runInEdge = null, now = () => Date.now(), logger = console,
     nodeExecutable = process.execPath, rateMax = RATE_MAX, rateWindowMs = RATE_WINDOW_MS, centerTimeoutMs = CENTER_TIMEOUT_MS,
     totalMs = TOTAL_MS, queueMaxMs = QUEUE_MAX_MS, allowInsecureTestOrigin = false } = {}) {
     this.dataDir = dataDir;
     this.center = typeof center === 'function' ? center : () => center;
     this.weclaw = weclaw;
+    this.weclawCli = weclawCli;
     this.domain = domain;
     this.runInEdge = runInEdge;
     this.now = now;
@@ -157,8 +159,9 @@ class W3Reader {
   async invoke(request = {}) {
     const name = String(request.name || '');
     const args = request.arguments || {};
-    if (name !== 'w3_read_page') throw new Error('未知工具');
-    return this.read({ url: args.url, maxChars: args.max_chars, offset: args.offset, callerSessionId: request.callerSessionId });
+    if (name === 'w3_read_page') return this.read({ url: args.url, maxChars: args.max_chars, offset: args.offset, callerSessionId: request.callerSessionId });
+    if (name === 'w3_search') return this.search({ query: args.query, scope: args.scope, limit: args.limit, callerSessionId: request.callerSessionId });
+    throw new Error('未知工具');
   }
 
   rateOk(sessionId) {
@@ -245,6 +248,161 @@ class W3Reader {
     if (r?.busy) return { ok: false, code: 'busy', message: r.error || '正在登录 w3，请完成登录后重试' };
     if (r?.aborted) return { ok: false, code: 'timeout', message: '读取超时或被取消，请稍后重试' };
     return { ok: false, code: r?.unavailable ? 'unavailable' : 'failed', message: String(r?.error || '页面没有读出来').slice(0, 200) };
+  }
+
+  // 搜索公司内网：{ ok, via, scope, query, total, items:[{ title, url, snippet, source, date }], tookMs } 或 { ok:false, code, message, needsLogin? }。不抛错。
+  search({ query, scope = 'all', limit = policy.SEARCH_LIMIT_DEFAULT, callerSessionId = '' } = {}) {
+    const started = this.now();
+    const checked = policy.checkSearchParams({ query, scope, limit });
+    if (!checked.ok) return Promise.resolve({ ok: false, code: checked.reason, message: checked.message });
+    const site = String(safe(() => this.domain()) || '').trim().toLowerCase().replace(/\.$/, '');
+    if (!site || !site.includes('.')) {
+      return Promise.resolve({ ok: false, code: 'no-domain', message: '还不知道公司域名：先在 HUB-H 里打开一次门户待办或帖子页，Hub 会自动记下' });
+    }
+    if (!this.rateOk(callerSessionId)) {
+      return Promise.resolve({ ok: false, code: 'rate-limited', message: `本会话 10 分钟内已读/搜 ${this.rateMax} 次，请稍后再试` });
+    }
+    const deadline = started + this.totalMs;
+    const run = () => (this.now() - started > this.queueMaxMs
+      ? { ok: false, code: 'busy', message: '别的会话正在访问内网，排队超过 25 秒：请稍后再试', tookMs: this.now() - started }
+      : this.searchNow(checked, site, started, deadline));
+    const p = this.queue.then(run, run);
+    this.queue = p.then(() => {}, () => {});
+    return p;
+  }
+
+  async searchNow(checked, site, started, deadline = started + this.totalMs) {
+    let r;
+    try {
+      r = await this.searchViaWeclaw(checked, site, deadline) || await this.searchViaCenter(checked, site, deadline);
+    } catch (error) {
+      r = { ok: false, code: 'error', message: '搜索出错：' + String(error?.message || error).slice(0, 120) };
+    }
+    r.tookMs = this.now() - started;
+    this.stats[r.ok ? 'ok' : 'failed'] += 1;
+    if (r.ok) this.stats[r.via] = (this.stats[r.via] || 0) + 1;
+    this.stats.lastAt = this.now();
+    this.log(`search ${r.ok ? 'ok' : 'fail'} via=${r.via || '-'} scope=${checked.scope} count=${Array.isArray(r.items) ? r.items.length : 0} code=${r.code || ''} ms=${r.tookMs}`);
+    return r;
+  }
+
+  async searchViaWeclaw(checked, site, deadline = this.now() + this.totalMs) {
+    if (this.weclawCli === false) return null;
+    const leftForCli = Math.min(searchMod.WECLAW_CLI_TIMEOUT_MS, deadline - this.now() - MIN_CENTER_MS);
+    if (leftForCli < 2000) return null;
+    const opts = this.weclawCli && typeof this.weclawCli === 'object' ? this.weclawCli : {};
+    const weclawInstall = opts.weclawInstall || (() => safe(() => require('../weclaw-link').findInstall()) || '');
+    const r = await searchMod.searchViaWeclawCli({
+      query: checked.query,
+      scope: checked.scope,
+      limit: checked.limit,
+      domain: site,
+      timeoutMs: leftForCli,
+      insecureTest: this.insecureTest,
+      weclawInstall,
+      ...opts,
+    });
+    if (!r || !r.ok || !Array.isArray(r.items) || !r.items.length) return null;
+    return { ok: true, via: 'weclaw-cli', scope: checked.scope, query: checked.query, total: r.items.length, items: r.items };
+  }
+
+  async searchViaCenter(checked, site, deadline = this.now() + this.totalMs) {
+    const center = safe(() => this.center());
+    if (!center || typeof center.withPage !== 'function' || typeof this.runInEdge !== 'function') {
+      return { ok: false, code: 'unavailable', message: '这台电脑上没有可用的 w3 登录路径（w3 登录中心未启用，且未检测到员工助手 weclaw CLI）' };
+    }
+    const leftTotal = deadline - this.now() - 5000;
+    if (leftTotal < MIN_CENTER_MS) return { ok: false, code: 'busy', message: '这次搜索等得太久，已放弃：请稍后再试' };
+    const targets = searchMod.buildTargets(site);
+    const readyRe = readyPattern(site, { insecureTest: this.insecureTest });
+    const signal = AbortSignal.timeout(Math.max(1000, deadline - this.now()));
+
+    const runStep = (page, url, script, capMs) => {
+      const rem = Math.min(capMs, this.centerTimeoutMs, deadline - this.now() - 4000);
+      if (rem < 4000) return Promise.resolve({ ok: false, aborted: true, error: '时间预算不足' });
+      return this.runInEdge({
+        url, readyUrl: readyRe, script, page, signal: page.signal,
+        timeoutMs: rem, loginGraceMs: Math.min(CENTER_LOGIN_GRACE_MS, Math.max(4000, rem - 8000)),
+        tag: 'hub-w3-search', stopOnEvalFailure: false,
+        accept: v => !!v && typeof v === 'object' && (v.ok === true || !!v.error),
+      });
+    };
+
+    const r = await center.withPage({ feature: FEATURE, signal }, async page => {
+      const { query, scope, limit } = checked;
+      if (scope === 'wiki') {
+        const w = await runStep(page, targets.wikiSearchPage, searchMod.buildWikiSearchScript({ query, limit, domain: site }), this.centerTimeoutMs);
+        if (!w?.ok || !w.value?.ok) return w?.ok ? { ok: false, error: w.value?.error || 'Wiki 搜索没有返回结果' } : w;
+        const items = policy.sanitizeSearchItems(w.value.items, site, limit, { insecureTest: this.insecureTest });
+        return { ok: true, value: { items, total: Number(w.value.total) || items.length } };
+      }
+
+      if (scope === '3ms') {
+        const primary = await runStep(page, targets.w3SearchPage, searchMod.buildW3SearchScript({ query, scope: '3ms', limit, domain: site }), Math.min(this.centerTimeoutMs, 35000));
+        if (primary?.ok && primary.value?.ok) {
+          const items = policy.sanitizeSearchItems(primary.value.items, site, limit, { insecureTest: this.insecureTest });
+          if (items.length > 0 || deadline - this.now() < MIN_CENTER_MS + 4000) {
+            return { ok: true, value: { items, total: Number(primary.value.total) || items.length } };
+          }
+        } else if (primary?.needsLogin || primary?.busy || primary?.aborted) {
+          return primary;
+        }
+        const fb = await runStep(page, targets.ms3SearchPage, searchMod.build3msSearchScript({ query, limit, domain: site }), Math.min(this.centerTimeoutMs, 35000));
+        if (!fb?.ok || !fb.value?.ok) return fb?.ok ? { ok: false, error: fb.value?.error || '3MS 搜索没有返回结果' } : fb;
+        const items = policy.sanitizeSearchItems(fb.value.items, site, limit, { insecureTest: this.insecureTest });
+        return { ok: true, value: { items, total: Number(fb.value.total) || items.length } };
+      }
+
+      // scope: w3 | term | all
+      const w3Res = await runStep(page, targets.w3SearchPage, searchMod.buildW3SearchScript({ query, scope, limit, domain: site }), scope === 'all' ? Math.min(this.centerTimeoutMs, 36000) : this.centerTimeoutMs);
+      if (!w3Res?.ok || !w3Res.value?.ok) {
+        if (w3Res?.needsLogin || w3Res?.busy || w3Res?.aborted || scope !== 'all') {
+          return w3Res?.ok ? { ok: false, error: w3Res.value?.error || 'W3 搜索没有返回结果' } : w3Res;
+        }
+      }
+      const termRaw = Array.isArray(w3Res?.value?.termItems) ? w3Res.value.termItems : [];
+      const primaryRaw = Array.isArray(w3Res?.value?.items) ? w3Res.value.items : [];
+      let wikiRaw = [];
+      let wikiTotal = 0;
+      let partial = false;
+      if (scope === 'all' && deadline - this.now() >= MIN_CENTER_MS + 4000) {
+        const wikiRes = await runStep(page, targets.wikiSearchPage, searchMod.buildWikiSearchScript({ query, limit: Math.min(5, limit), domain: site }), 25000);
+        if (wikiRes?.ok && wikiRes.value?.ok) {
+          wikiRaw = Array.isArray(wikiRes.value.items) ? wikiRes.value.items : [];
+          wikiTotal = Number(wikiRes.value.total) || wikiRaw.length;
+        } else if (w3Res?.ok && w3Res.value?.ok) {
+          partial = true;
+        } else {
+          return wikiRes?.ok ? { ok: false, error: wikiRes.value?.error || '内网搜索没有返回结果' } : wikiRes;
+        }
+      } else if (!w3Res?.ok || !w3Res.value?.ok) {
+        return w3Res?.ok ? { ok: false, error: w3Res.value?.error || '内网搜索没有返回结果' } : w3Res;
+      }
+      const items = searchMod.mergeSearchResults(
+        { term: termRaw, primary: primaryRaw, wiki: wikiRaw },
+        site,
+        limit,
+        { insecureTest: this.insecureTest, termMax: scope === 'term' ? limit : 2 },
+      );
+      const total = (Number(w3Res?.value?.total) || 0) + wikiTotal;
+      return { ok: true, value: { items, total: Math.max(total, items.length), ...(partial ? { partial: true } : {}) } };
+    });
+
+    if (r?.ok && r.value) {
+      return {
+        ok: true,
+        via: 'center',
+        scope: checked.scope,
+        query: checked.query,
+        total: r.value.total ?? r.value.items.length,
+        items: r.value.items,
+        ...(r.value.partial ? { partial: true } : {}),
+      };
+    }
+    if (r?.needsLogin) return { ok: false, code: 'need-login', needsLogin: true, message: NEED_LOGIN };
+    if (r?.busy) return { ok: false, code: 'busy', message: r.error || '正在登录 w3，请完成登录后重试' };
+    if (r?.aborted) return { ok: false, code: 'timeout', message: '搜索超时或被取消，请稍后重试' };
+    return { ok: false, code: r?.unavailable ? 'unavailable' : 'failed', message: String(r?.error || '没有查到结果').slice(0, 200) };
   }
 
   status() { return { listening: !!this.bridge?.url, ...this.stats }; }

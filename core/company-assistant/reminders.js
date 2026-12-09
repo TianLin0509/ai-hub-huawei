@@ -3,6 +3,7 @@
 //   会前准备卡（开会前 N 分钟）、等你回复太久、答应的事快到期（前一天傍晚、当天上午）、会议排太满、下班前小结、关注词。
 // 每条提醒的 id 固定（同一件事只提醒一次）；每小时最多几条（默认 3），超出的下一轮再算、顺延发出。
 const D = require('./data');
+const ML = require('./meeting-link');
 
 const PRIORITY = { reminder: -1, digest: 0, 'meeting-prep': 0, overbooked: 1, 'commitment-due': 2, 'awaiting-reply': 3, keyword: 4, 'day-summary': 5, brief: 0 };
 const minutesOf = hhmm => { const [h, m] = String(hhmm || '').split(':').map(Number); return (Number(h) || 0) * 60 + (Number(m) || 0); };
@@ -36,9 +37,12 @@ function dueNotices({ snapshot, settings, now, commitments = [], sessionId = nul
     if (m.allDay || D.eventTimeUnknown(m)) continue;
     const left = m.start - now;
     if (left > 0 && left <= prepMs) {
+      // 有 HiMeeting 入会链接就附上（按公司域名校验过），卡片上出「立即入会」；会议号只显示。
+      const join = ML.joinFor(m, ML.companyDomain(settings));
       add({ id: `prep:${m.occurrenceId || m.sourceId}:${day}`, kind: 'meeting-prep', title: `${Math.max(1, Math.round(left / 60000))} 分钟后开会：${D.short(m.subject, 40)}`,
         text: [`${D.clock(m.start)}${m.end ? '–' + D.clock(m.end) : ''} ${m.subject}`, m.location ? '地点：' + m.location : '', m.attendees ? `参会 ${m.attendees} 人${m.hasFiles ? '，会议附了材料' : ''}` : '',
-          '在助理页点「下午会前准备」，助理会把相关消息、邮件和材料整理成要点。'].filter(Boolean).join('\n'), detail: { source: m.sourceId } });
+          join.meetingNo ? '会议号：' + ML.showMeetingNo(join.meetingNo) : '', join.joinUrl ? '点「立即入会」直接用 WeLink 进会。' : '',
+          '在助理页点「下午会前准备」，助理会把相关消息、邮件和材料整理成要点。'].filter(Boolean).join('\n'), detail: { source: m.sourceId, ...join } });
     }
   }
   // 2. 会议排太满（简报时间之后、最后一场会结束前）

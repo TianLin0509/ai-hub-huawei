@@ -30,6 +30,23 @@ const tools = [{
     required: ['url'],
     additionalProperties: false,
   },
+}, {
+  name: 'w3_search',
+  description: '用本机 HUB-H 已有的 w3 登录（装有员工助手 weclaw CLI 时优先走极速路径，否则自动经 w3 登录中心直查官方内网检索接口），只读搜索公司内网信息（W3 门户与流程 SOP、3MS 社区/博客/文档、Wiki 知识库、公司官方术语与代号）。'
+    + '返回结构化匹配清单（标题、公司内网地址、摘要、来源、日期）；拿到地址后可直接接着调用 w3_read_page 深读正文。'
+    + '只返回公司域名下的安全只读地址，自动过滤非公司外链、登录站、带票据/令牌参数与操作链接。'
+    + '返回 needsLogin 时，请用户在 HUB-H 右上角的 w3 胶囊点「登录 w3」（开通 xGate 免密可自动登录），不要反复重试。',
+  annotations: { readOnlyHint: true, openWorldHint: true },
+  inputSchema: {
+    type: 'object',
+    properties: {
+      query: { type: 'string', minLength: 1, maxLength: 200, description: '检索关键词（1–200 字），如流程 SOP、报错信息、内部术语/代号或文档标题' },
+      scope: { type: 'string', enum: ['all', '3ms', 'w3', 'wiki', 'term'], description: '检索范围：all（全内网聚合，默认）、3ms（3MS 社区与文档）、w3（W3 全站与流程 SOP）、wiki（Wiki 知识库）、term（公司官方术语与代号）' },
+      limit: { type: 'integer', minimum: 1, maximum: 20, description: '最多返回条数（1–20，默认 8）' },
+    },
+    required: ['query'],
+    additionalProperties: false,
+  },
 }];
 
 async function callHub(params) {
@@ -41,20 +58,40 @@ async function callHub(params) {
   return response.json();
 }
 
+function formatSearchResult(result) {
+  const items = Array.isArray(result.items) ? result.items : [];
+  const sec = Math.round((result.tookMs || 0) / 100) / 10;
+  const totalNote = result.total > items.length ? `（总命中约 ${result.total} 条）` : '';
+  const partialNote = result.partial ? '，部分子站超时已返回已命中来源' : '';
+  const head = `检索词：${result.query || ''}\n范围：${result.scope || 'all'}，返回 ${items.length} 条${totalNote}，方式：${result.via}，用时 ${sec} 秒${partialNote}`;
+  if (!items.length) return `${head}\n\n未检索到匹配结果，可尝试更换更短的关键词或切换 scope（all / 3ms / w3 / wiki / term）。`;
+  const lines = items.map((it, i) => {
+    const tag = `[${it.source || 'w3'}]`;
+    const date = it.date ? ` (${it.date})` : '';
+    const rows = [`${i + 1}. ${tag} ${it.title || '（无标题）'}${date}`];
+    if (it.url) rows.push(`   地址：${it.url}`);
+    if (it.snippet) rows.push(`   摘要：${it.snippet}`);
+    return rows.join('\n');
+  });
+  return `${head}\n\n${lines.join('\n\n')}\n\n提示：需要深读全文时，可直接把上面的公司内网地址传给 w3_read_page。`;
+}
+
 async function handle(request) {
-  if (request.method === 'initialize') return { protocolVersion: request.params?.protocolVersion || '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'w3-reader', version: '0.1.0' } };
+  if (request.method === 'initialize') return { protocolVersion: request.params?.protocolVersion || '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'w3-reader', version: '0.2.0' } };
   if (request.method === 'ping') return {};
   if (request.method === 'tools/list') return { tools };
   if (request.method === 'tools/call') {
-    if (!tools.some(t => t.name === request.params?.name)) throw new Error('未知工具');
+    const toolName = request.params?.name;
+    if (!tools.some(t => t.name === toolName)) throw new Error('未知工具');
     let data;
-    try { data = await callHub({ name: request.params.name, arguments: request.params.arguments || {} }); }
+    try { data = await callHub({ name: toolName, arguments: request.params.arguments || {} }); }
     catch (error) {
-      const why = error?.name === 'TimeoutError' ? '等 Hub 读页面超时（超过 100 秒）' : (error?.code === 'ENOENT' ? 'HUB-H 没在运行或 w3 只读取数没启动' : String(error?.message || error));
+      const why = error?.name === 'TimeoutError' ? '等 Hub 访问内网超时（超过 100 秒）' : (error?.code === 'ENOENT' ? 'HUB-H 没在运行或 w3 只读取数没启动' : String(error?.message || error));
       return { content: [{ type: 'text', text: JSON.stringify({ ok: false, code: 'hub-unreachable', message: why }) }], isError: true };
     }
     const result = data?.ok ? data.result : { ok: false, code: 'error', message: data?.error || '未知错误' };
     if (result?.ok) {
+      if (toolName === 'w3_search') return { content: [{ type: 'text', text: formatSearchResult(result) }] };
       const span = result.truncated || result.offset ? `，正文共 ${result.totalChars} 字、本次第 ${result.offset + 1}–${result.offset + result.text.length} 字${result.nextOffset ? `，下一页 offset=${result.nextOffset}` : ''}` : '';
       const head = `标题：${result.title || '（无）'}\n地址：${result.url}\n通道：${result.via}，用时 ${Math.round((result.tookMs || 0) / 100) / 10} 秒${span}\n\n`;
       const links = (result.links || []).length ? '\n\n---\n本页链接（同公司站点）：\n' + result.links.map(l => `- ${l.text} ${l.href}`).join('\n') : '';

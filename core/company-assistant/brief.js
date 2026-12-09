@@ -26,6 +26,8 @@ const BRIEF_SYSTEM = '你是公司助理，帮用户整理每天的工作简报�
 const lookback = settings => Math.max(1, Number(settings?.lookbackHours) || 36);
 const when = at => D.displayTime(at);
 const lineOf = (m, full = false) => `[${m.sourceId}] ${m.group ? '群「' + m.convName + '」' : '私聊「' + m.convName + '」'} ${personLabel(m)} ${when(m.at)}${m.atMe ? '（@我）' : m.atAll ? '（@所有人）' : ''}：${full ? (m.text || m.preview || '［消息正文为空］') : D.short(m.text || m.preview, 200)}`;
+// 「立即入会」：链接按公司域名校验过才带到今天栏（外部会议不出点不开的按钮）。
+const ML = require('./meeting-link');
 const meetingRows = (snapshot, day) => D.mergeMeetings([...D.todaysMeetings(snapshot, day), ...D.unresolvedMeetings(snapshot)]);
 function meetingText(m) {
   if (m.displayRange) return `${m.displayRange} ${m.subject}${m.location ? ' · ' + m.location : ''}`;
@@ -46,7 +48,7 @@ function fallbackBrief(snapshot, { day, now = Date.now(), settings = {}, commitm
   const meetings = meetingRows(snapshot, day).map(m => item(m.sourceId, meetingText(m), { timeStatus: m.timeStatus || (Number.isFinite(m.start) ? 'known' : 'unknown'),
     ...(Number.isFinite(m.start) ? { start: m.start, when: `${D.clock(m.start)}${Number.isFinite(m.end) && D.dayKey(m.end) === D.dayKey(m.start) ? '–' + D.clock(m.end) : ''}` } : {}), ...(Number.isFinite(m.end) ? { end: m.end } : {}),
     ...(m.allDay ? { allDay: true, ...(m.startDate ? { startDate: m.startDate } : {}) } : {}),
-    subject: m.subject, ...(m.location ? { location: m.location } : {}), ...(m.merged ? { merged: true, mergedLabel: m.mergedLabel, sources: m.sources } : {}) }));
+    subject: m.subject, ...(m.location ? { location: m.location } : {}), ...ML.joinFor(m, ML.companyDomain(settings)), ...(m.merged ? { merged: true, mergedLabel: m.mergedLabel, sources: m.sources } : {}) }));
   const awaiting = D.awaiting(snapshot, settings, { now }).map(m => {
     const hours = Number.isFinite(m.since) ? Math.max(1, Math.round((now - m.since) / 3600000)) : null;
     const elapsed = hours ? `已过 ${hours} 小时` : '时间待核对';

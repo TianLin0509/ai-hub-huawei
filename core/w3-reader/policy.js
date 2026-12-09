@@ -12,6 +12,11 @@ const net = require('node:net');
 
 const TEXT_DEFAULT = 12000;
 const TEXT_MAX = 30000;
+const SEARCH_SCOPES = Object.freeze(['all', '3ms', 'w3', 'wiki', 'term']);
+const SEARCH_QUERY_MAX = 200;
+const SEARCH_LIMIT_DEFAULT = 8;
+const SEARCH_LIMIT_MAX = 20;
+const SECRET_IN_TEXT_RE = /\b(?:Bearer\s+[A-Za-z0-9._~+/=-]{12,}|(?:access_token|id_token|refresh_token|auth_code|jsessionid|session_id|cookie|authorization|x-auth-token|private-token)\s*[:=]\s*[^\s,;'"`]{8,})/gi;
 
 const LOGIN_HOST_RE = /^(?:login|sso|uniportal)\./i;
 // 带凭据的参数键：出现在 query、hash 或路径矩阵参数（;jsessionid=）里都算。
@@ -153,5 +158,139 @@ function looksLikeLoginText(text, finalUrl = '') {
   return /(扫码登录|账号登录|帐号登录|忘记密码)/.test(head) && head.length < 1500;
 }
 
+// ---- w3_search 参数校验、结果 URL 清洗与脱敏 ----
+function checkSearchQuery(raw) {
+  if (typeof raw !== 'string') return { ok: false, reason: 'bad-query', message: '检索词 query 必须是 1–200 字的非空字符串' };
+  const cleaned = raw.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!cleaned) return { ok: false, reason: 'bad-query', message: '检索词 query 不能为空' };
+  if (cleaned.length > SEARCH_QUERY_MAX) return { ok: false, reason: 'bad-query', message: `检索词 query 最多 ${SEARCH_QUERY_MAX} 字` };
+  return { ok: true, query: cleaned };
+}
+
+function checkSearchScope(raw) {
+  if (raw === undefined || raw === null || raw === '') return { ok: true, scope: 'all' };
+  if (typeof raw !== 'string') return { ok: false, reason: 'bad-scope', message: `检索范围 scope 必须是 ${SEARCH_SCOPES.join(' / ')} 之一` };
+  const scope = raw.trim().toLowerCase();
+  if (!SEARCH_SCOPES.includes(scope)) return { ok: false, reason: 'bad-scope', message: `检索范围 scope 不支持「${raw.slice(0, 32)}」，可选：${SEARCH_SCOPES.join(' / ')}` };
+  return { ok: true, scope };
+}
+
+function clampSearchLimit(raw) {
+  if (raw === undefined || raw === null || raw === '') return SEARCH_LIMIT_DEFAULT;
+  const v = Math.round(Number(raw));
+  if (!Number.isFinite(v)) return SEARCH_LIMIT_DEFAULT;
+  return Math.min(SEARCH_LIMIT_MAX, Math.max(1, v));
+}
+
+function checkSearchParams({ query, scope, limit } = {}) {
+  const q = checkSearchQuery(query);
+  if (!q.ok) return q;
+  const s = checkSearchScope(scope);
+  if (!s.ok) return s;
+  if (limit !== undefined && limit !== null && limit !== '') {
+    const n = Number(limit);
+    if (!Number.isInteger(n) || n < 1 || n > SEARCH_LIMIT_MAX) {
+      return { ok: false, reason: 'bad-limit', message: `返回条数 limit 必须是 1–${SEARCH_LIMIT_MAX} 的整数` };
+    }
+  }
+  return { ok: true, query: q.query, scope: s.scope, limit: clampSearchLimit(limit) };
+}
+
+// 清洗搜索结果地址：内网检索接口常返回同公司 http:// 链接，仅对公司域名默认 80 端口安全升级为 https://，
+// 再一律经 checkUrl 过滤掉非公司外链、登录站、鉴权路径、带票据 / 令牌参数及操作链接。
+function cleanSearchUrl(raw, domain, { insecureTest = false } = {}) {
+  const text = String(raw || '').trim();
+  if (!text) return { ok: false, reason: 'empty' };
+  const site = lowerHost(domain);
+  if (!site || !site.includes('.')) return { ok: false, reason: 'no-domain' };
+  let parsed;
+  try { parsed = new URL(text); } catch { return { ok: false, reason: 'bad-url' }; }
+  if (!insecureTest && parsed.protocol === 'http:') {
+    const host = lowerHost(parsed.hostname);
+    const defaultPort = !parsed.port || parsed.port === '80';
+    if (!parsed.username && !parsed.password && defaultPort && host && !net.isIP(host.replace(/^\[|\]$/g, '')) && inDomain(host, site)) {
+      parsed.protocol = 'https:';
+      parsed.port = '';
+    }
+  }
+  if (insecureTest) {
+    const origin = companyOrigin(parsed, site, { insecureTest: true });
+    if (!origin.ok) return origin;
+    if (isAuthUrl(parsed)) return { ok: false, reason: 'auth-path' };
+    if (isActionUrl(parsed)) return { ok: false, reason: 'action-link' };
+    parsed.hash = '';
+    return { ok: true, url: parsed.toString(), host: origin.host };
+  }
+  return checkUrl(parsed.toString(), site);
+}
+
+// 清洗搜索标题 / 摘要：去 HTML 高亮标签、解实体、遮蔽任何类似令牌 / Cookie 的片段。
+function redactSearchText(text, maxLen = 280) {
+  const plain = htmlToText(String(text || ''))
+    .replace(SECRET_IN_TEXT_RE, '[已脱敏]')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return plain.length > maxLen ? plain.slice(0, maxLen - 1) + '…' : plain;
+}
+
+function formatSearchDate(raw) {
+  if (raw === undefined || raw === null || raw === '') return '';
+  if (typeof raw === 'number' || /^\d{10,13}$/.test(String(raw).trim())) {
+    const num = Number(raw);
+    if (!Number.isFinite(num) || num <= 0) return '';
+    const ms = num > 1e11 ? num : num * 1000;
+    const d = new Date(ms);
+    if (Number.isNaN(d.getTime()) || d.getUTCFullYear() < 2000 || d.getUTCFullYear() > 2100) return '';
+    return d.toISOString().slice(0, 10);
+  }
+  const m = /(\d{4}-\d{2}-\d{2})/.exec(String(raw));
+  return m ? m[1] : String(raw).replace(/\s+/g, ' ').trim().slice(0, 20);
+}
+
+function normalizeSearchSource(raw, url = '') {
+  const s = String(raw || '').toLowerCase();
+  if (s === 'term' || /term|glossar|terminolog/.test(s)) return 'term';
+  if (s === 'wiki' || /wiki/.test(s)) return 'wiki';
+  if (s === '3ms' || /3ms|hw3ms/.test(s)) return '3ms';
+  if (s === 'w3') return 'w3';
+  try {
+    const h = lowerHost(new URL(url).hostname);
+    if (h.startsWith('wiki.')) return 'wiki';
+    if (h.startsWith('3ms.')) return '3ms';
+  } catch { /* 保持默认 */ }
+  return 'w3';
+}
+
+// 对原始候选列表做全量安全清洗与去重：凡带不合规 URL（外链、登录站、敏感参数、操作链）的一律整条丢弃；
+// 仅术语定义本身未附链接时允许 url 为空字符串。
+function sanitizeSearchItems(rawItems, domain, limit = SEARCH_LIMIT_DEFAULT, { insecureTest = false } = {}) {
+  const max = clampSearchLimit(limit);
+  const out = [];
+  const seen = new Set();
+  for (const item of Array.isArray(rawItems) ? rawItems : []) {
+    if (!item || typeof item !== 'object') continue;
+    const rawUrl = String(item.url || '').trim();
+    let url = '';
+    if (rawUrl) {
+      const checked = cleanSearchUrl(rawUrl, domain, { insecureTest });
+      if (!checked.ok) continue;
+      url = checked.url;
+    }
+    const source = normalizeSearchSource(item.source, url);
+    if (!url && source !== 'term') continue;
+    const title = redactSearchText(item.title, 160);
+    const snippet = redactSearchText(item.snippet, 320);
+    if (!title && !snippet) continue;
+    const dedupeKey = source === 'term' ? `t:term:${title.toLowerCase()}` : (url ? `u:${url}` : `t:${source}:${title.toLowerCase()}`);
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+    out.push({ title: title || '（无标题）', url, snippet, source, date: formatSearchDate(item.date) });
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
 module.exports = { checkUrl, onCompanyHost, onAuthPage, withoutHash, companyLinks, htmlToText, looksLikeApi, clampChars, tidyText, looksLikeLoginText,
-  decodeOnce, variants, TEXT_DEFAULT, TEXT_MAX };
+  decodeOnce, variants, TEXT_DEFAULT, TEXT_MAX,
+  SEARCH_SCOPES, SEARCH_QUERY_MAX, SEARCH_LIMIT_DEFAULT, SEARCH_LIMIT_MAX,
+  checkSearchQuery, checkSearchScope, clampSearchLimit, checkSearchParams, cleanSearchUrl, redactSearchText, formatSearchDate, normalizeSearchSource, sanitizeSearchItems };

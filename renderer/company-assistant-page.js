@@ -375,6 +375,23 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     for (const s of data.brief?.sections || []) for (const i of s.items || []) { if (i.source && i.sourceLabel) map.set(i.source, i.sourceLabel); }
     return map;
   }
+  // 「立即入会」（2026-12-09）：有 HiMeeting 入会链接的会议行、会前准备卡显示；点下立即变「正在拉起 WeLink…」，主进程校验后交给 WeLink。
+  const joinState = new Map(); // 链接 → 'opening' | 'opened' | 'failed'
+  function joinHtml(url, meetingNo) {
+    if (!url) return '';
+    const st = joinState.get(url) || '';
+    const label = st === 'opening' ? '正在拉起 WeLink…' : st === 'opened' ? '已交给 WeLink 入会' : st === 'failed' ? '重试入会' : '立即入会';
+    const no = meetingNo ? String(meetingNo).replace(/^(\d{3})(\d{3})(\d+)$/, '$1 $2 $3') : '';
+    return `<span class="ca-join"><button type="button" class="ca-join-btn${st ? ' ' + st : ''}" data-ca="join:${esc(url)}" title="用 WeLink 直接进这场会"${st === 'opening' ? ' disabled' : ''}>${label}</button>${no ? `<small>会议号 ${esc(no)}</small>` : ''}</span>`;
+  }
+  async function joinMeeting(url) {
+    joinState.set(url, 'opening'); render();
+    try {
+      await call('open-meeting', { url });
+      joinState.set(url, 'opened'); showMessage?.('已交给 WeLink 入会，稍等 WeLink 窗口弹出');
+      setTimeout(() => { if (joinState.get(url) === 'opened') { joinState.delete(url); if (data) render(); } }, 5000);
+    } catch (error) { joinState.set(url, 'failed'); throw error; }
+  }
   function todayItem(i, key, day, state) {
     const tags = [state === 'next' ? '<span class="ca-ti-tag next">下一场</span>' : state === 'live' ? '<span class="ca-ti-tag next">进行中</span>' : '',
       i.merged ? `<span class="ca-ti-tag">${esc(i.mergedLabel || 'WeLink + 日历')}</span>` : '', i.guess ? '<span class="ca-ti-tag amber">推测</span>' : '', i.maybe ? '<span class="ca-ti-tag">可能要回</span>' : '', i.due ? `<span class="ca-ti-tag red">截止 ${esc(i.due)}</span>` : '',
@@ -391,6 +408,7 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     const subLine = [compact && i.location ? esc(i.location) : '', sub].filter(Boolean).join(' · ');
     return `<div class="ca-ti${state === 'past' ? ' past' : ''}" data-key="${esc(key)}">
       <button type="button" class="ca-ti-main" data-ca="source:${esc(i.source)}" data-source-day="${esc(day)}" title="查看出处">${compact ? `<b class="ca-ti-when">${esc(whenText)}</b>${esc(i.subject)}` : esc(text)}${tags ? `<span class="ca-ti-tags">${tags}</span>` : ''}${subLine ? `<small>${subLine}</small>` : ''}${i.preparation ? `<small class="ca-ti-prep">会前准备：${esc(i.preparation)}</small>` : ''}</button>
+      ${key === 'meetings' && state !== 'past' && i.joinUrl ? `<div class="ca-ti-joinrow">${joinHtml(i.joinUrl, i.meetingNo)}</div>` : ''}
       <span class="ca-ti-acts"><button type="button" data-ca="ask-about:${esc(i.source)}" title="把这件事填进输入框问助理">问助理</button>${state === 'past' ? '' : `<button type="button" data-ca="done:${esc(i.source)}" title="点了以后不再出现在今天里">处理了</button>`}</span></div>`;
   }
   // 待回复 AI 复核（2026-11-16）：工作日 9/13/19 点由助理 CodeAgent 判断「等你回复」里哪些真的要回
@@ -426,7 +444,7 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     const note = b?.note && b.by !== 'none' && !b.organizing ? `<p class="ca-today-note" data-slot="brief-note">${esc(b.note)}</p>` : '';
     // 「简报已生成」这类提醒就是本栏本身，不再重复列。
     const noticeAll = (d.notices || []).filter(n => n.kind !== 'brief'), noticeList = latestNotices(d.notices, 2);
-    const notices = noticeList.length ? `<div class="ca-tg"><span>提醒</span><small>${noticeAll.length}</small></div>${noticeList.map(n => `<div class="ca-notice" data-notice-id="${esc(n.id)}"><button type="button" class="ca-ti-main ca-notice-line"${n.detail?.source ? ` data-ca="source:${esc(n.detail.source)}"` : ''} title="${esc([n.title, n.text && n.text !== n.title ? n.text : ''].filter(Boolean).join('\n'))}"><span class="ca-ti-tag amber">${esc(NOTICE_NAMES[n.kind] || n.kind)}</span><span class="ca-notice-title">${esc(n.title)}</span><time>${n.kind === 'digest' ? '汇总于 ' : ''}${when(n.at)}</time></button>${n.kind === 'digest' ? require('./company-assistant-digest').digestList(n, esc) : ''}</div>`).join('')}` : '';
+    const notices = noticeList.length ? `<div class="ca-tg"><span>提醒</span><small>${noticeAll.length}</small></div>${noticeList.map(n => `<div class="ca-notice${n.kind === 'meeting-prep' && n.detail?.joinUrl ? ' has-join' : ''}" data-notice-id="${esc(n.id)}"><button type="button" class="ca-ti-main ca-notice-line"${n.detail?.source ? ` data-ca="source:${esc(n.detail.source)}"` : ''} title="${esc([n.title, n.text && n.text !== n.title ? n.text : ''].filter(Boolean).join('\n'))}"><span class="ca-ti-tag amber">${esc(NOTICE_NAMES[n.kind] || n.kind)}</span><span class="ca-notice-title">${esc(n.title)}</span><time>${n.kind === 'digest' ? '汇总于 ' : ''}${when(n.at)}</time></button>${n.kind === 'meeting-prep' && n.detail?.joinUrl ? joinHtml(n.detail.joinUrl, n.detail.meetingNo) : ''}${n.kind === 'digest' ? require('./company-assistant-digest').digestList(n, esc) : ''}</div>`).join('')}` : '';
     let list;
     if (!b) list = noBriefHtml({ running: briefRunning });
     else if (b.by === 'none') list = `<p class="ca-today-empty">${esc(b.note || '今天暂时没有可整理的信息。')}</p>`;
@@ -672,6 +690,7 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     if (verb === 'today-fold') { folded = !isFolded(); saveTodayFolded(window.localStorage, folded); render(); return; }
     if (verb === 'cov') { if (openCoverage.has(arg)) openCoverage.delete(arg); else openCoverage.add(arg); render(); return; }
     if (verb === 'ask-about') return askAbout(arg);
+    if (verb === 'join') return joinMeeting(arg);
     // 没装 CodeAgent：打开启动中心并选中 CodeAgent，那里就地给安装说明。
     if (verb === 'install-codeagent') { close(); window.LaunchCenter?.open?.('session', { kind: 'codeagent' }); return; }
     // 点了就有回应（2026-11-06）：先说在干什么；结束后一定给结论——没连上就说原因，以前登录没认出时什么提示都没有，看起来像没点上。

@@ -1,7 +1,18 @@
 'use strict';
 // 公司版「助理」页的主进程入口（2026-10-16）：页面只经这些 IPC 读状态、提问、改设置；
 // 扫码登录、日历初始化只在用户点按钮时调用（core/company-assistant/service.js）。
+// 公司会议域名：本机已知的公司域名，其次助理设置里的邮箱域名；都没有时 https 入会链接不放行（joinwelink:// 不受影响）。
+function meetingDomain(service) {
+  const domain = require('../../core/company-domain');
+  try { const known = service.deps?.dataDir ? domain.knownDomain(service.deps.dataDir).domain : ''; if (known) return known; } catch { /* 再看邮箱 */ }
+  try { return domain.companyDomainOf(service.settings?.()?.email || '') || ''; } catch { return ''; }
+}
+
 function registerCompanyAssistantIpc(ipcMain, service) {
+  // 后台 welink-cli 用助理目录下的凭据副本，和用户终端里的 welink-cli 互不顶号（welink-home.js）。
+  try { if (service?.dir) require('../../core/company-assistant/welink-home').configure({ dir: service.dir }); } catch (error) { console.warn('[welink-home] 未启用：', error && error.message); }
+  // 提醒卡、今天栏挑入会链接用的公司域名，和 open-meeting 校验用同一个取法。
+  require('../../core/company-assistant/meeting-link').configureDomain(() => meetingDomain(service));
   const handlers = {
     status: () => service.status(),
     refresh: async () => { const r = service.manualRefresh ? await service.manualRefresh() : (await service.refresh({ force: true, priority: 'user', trigger: 'manual' }), {});
@@ -81,6 +92,16 @@ function registerCompanyAssistantIpc(ipcMain, service) {
       if (!service.started || service.paused) throw new Error('助理还没开启，先打开助理再重连');
       service.bot.reconnectByUser();
       return { ok: true };
+    },
+    // 会前提醒、今天栏的「立即入会」（2026-12-09）：页面给的链接在这里再按白名单校验一次，只放行 joinwelink:// 和公司官方会议域名的 https。
+    'open-meeting': async request => {
+      const ML = require('../../core/company-assistant/meeting-link');
+      const v = ML.validateMeetingJoinUrl(request?.url, meetingDomain(service));
+      if (!v.ok) throw new Error('没有打开：' + v.reason);
+      // 隔离界面验收（假 HOME 下）只记录要打开的链接，不真的弹系统「选择应用」窗口。
+      if (process.env.CLAUDE_HUB_E2E_FAKE_HOME === '1' && process.env.CLAUDE_HUB_E2E_OPEN_LOG) { require('node:fs').appendFileSync(process.env.CLAUDE_HUB_E2E_OPEN_LOG, v.url + '\n'); return { ok: true, kind: v.kind }; }
+      await require('electron').shell.openExternal(v.url);
+      return { ok: true, kind: v.kind };
     },
     'bot-forget': async () => { service.bot.forget(); await service.setPhone({ enabled: false, transport: 'group' }); return { ok: true }; },
     'phone-settings': request => service.setPhone(request || {}),
