@@ -16,15 +16,22 @@ if (process.env.HUB_MAIN_CPU_PROFILE) {
   require('./core/main-cpu-profiler.js').startMainCpuProfiler({ dataDir: require('./core/data-dir.js').getHubDataDir() });
 }
 
-// 2026-05-16 maintainer：防卡死后门 — 默认开 Chromium CDP 端口（OS 自动分配）。
-//   实际分配的端口在启动后写入 <dataDir>/control/<pid>.json 的 cdpPort 字段，
-//   救援脚本 tools/hub-escape.ps1 + Playwright/DevTools 可 attach 进 Hub。
-//   设环境变量 CLAUDE_HUB_NO_CDP=1 可关闭。
+// Chromium 调试端口（CDP）：2026-12-09 起按需开启（安全评审 P0-2：本机任意进程可经它读取 Hub 全部分区的 Cookie）。
+//   默认不开；救援 / 调试时设环境变量 CLAUDE_HUB_ENABLE_CDP=1 重启 Hub，端口（OS 自动分配）写进 <dataDir>/control/<pid>.json 的 cdpPort。
+//   日常救援脚本 tools/hub-escape.ps1 走 hookPort + token，不需要这个端口。
+//   E2E（hub-launcher）命令行自带 --remote-debugging-port，照常可用、不重复追加。CLAUDE_HUB_NO_CDP=1 仍强制关。
 //   必须在 app.whenReady() 之前 appendSwitch 才生效。
-//   注：如果启动命令行已经传了 --remote-debugging-port（E2E 测试用 hub-launcher 的场景），
-//   不重复 append，避免 Chromium argv 冲突。
-const _hasCdpSwitch = process.argv.some(a => a.startsWith('--remote-debugging-port'));
-if (process.env.CLAUDE_HUB_NO_CDP !== '1' && !_hasCdpSwitch) {
+const _cdpMode = require('./core/hub-control.js').cdpMode({ commandLine: app.commandLine });
+// 不开调试端口时撤回命令行带来的开关（含大写、`/` 前缀等任何形态）：CLAUDE_HUB_NO_CDP=1 + 命令行端口时端口真的不监听（复审 P1-1，
+// 必须在 whenReady 之前；Electron 41 实测 removeSwitch 后 hasSwitch=false、端口连接拒绝）。
+if (!_cdpMode.enabled && typeof app.commandLine.removeSwitch === 'function' && app.commandLine.hasSwitch('remote-debugging-port')) {
+  app.commandLine.removeSwitch('remote-debugging-port');
+  console.log('[hub-control] remote-debugging-port switch removed (CDP off)');
+}
+// 启动时先删上次留下的 DevToolsActivePort（Chromium 开端口后会重写）：不开端口时不留陈旧端口号；
+// 开端口时避免下面读到上一次的旧端口（复审细则 ③）。userData 已由 main-bootstrap.js 设好；共享 userData 的另一个 Hub 开着端口时不删（复审 P2-1）。
+try { require('./core/hub-control.js').removeStaleDevToolsActivePort(app.getPath('userData'), undefined, { dataDir: require('./core/data-dir.js').getHubDataDir() }); } catch { /* 读不到路径就跳过 */ }
+if (_cdpMode.append) {
   app.commandLine.appendSwitch('remote-debugging-port', '0');
 }
 const { SessionManager, clearSessionManagerConfigCache } = require('./core/session-manager.js');
@@ -7041,19 +7048,14 @@ app.whenReady().then(async () => {
   try {
     const dataDir = getHubDataDir();
     let cdpPort = null;
-    if (process.env.CLAUDE_HUB_NO_CDP !== '1') {
-      // Chromium 只在 --remote-debugging-port=0（OS 自动分配）时才写 DevToolsActivePort 文件；
-      // 当 CLI 已传明确端口（E2E hub-launcher 场景）时直接从 argv 解析。
-      if (_hasCdpSwitch) {
-        const m = process.argv.find(a => a.startsWith('--remote-debugging-port='));
-        if (m) {
-          const p = parseInt(m.split('=')[1], 10);
-          if (!isNaN(p) && p > 0) cdpPort = p;
-        }
-      } else {
-        cdpPort = await hubControl.readDevToolsActivePort(app.getPath('userData'));
-        if (!cdpPort) console.warn('[hub-control] DevToolsActivePort not ready within 3s — CDP backdoor may be unreachable');
-      }
+    // 没开调试端口就不读 DevToolsActivePort（以前关着也会白等 3 秒），cdpPort 写 null。
+    // Chromium 只在 --remote-debugging-port=0（OS 自动分配）时才写 DevToolsActivePort 文件；命令行给了明确端口（E2E）时直接用。
+    if (!_cdpMode.enabled) {
+      if (hubControl.removeStaleDevToolsActivePort(app.getPath('userData'), undefined, { dataDir })) console.log('[hub-control] removed stale DevToolsActivePort (CDP off)');
+    } else if (_cdpMode.argvPort) cdpPort = _cdpMode.argvPort;
+    else {
+      cdpPort = await hubControl.readDevToolsActivePort(app.getPath('userData'));
+      if (!cdpPort) console.warn('[hub-control] DevToolsActivePort not ready within 3s — CDP may be unreachable');
     }
     const removed = hubControl.cleanStale(dataDir);
     if (removed.length) console.log(`[hub-control] cleaned stale entries for pids: ${removed.join(', ')}`);

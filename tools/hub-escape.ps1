@@ -10,6 +10,8 @@
 # 原理：读 <dataDir>/control/<pid>.json -> curl POST /api/escape-home
 #       -> Hub 内部 sendToRenderer('escape-home') -> renderer escapeToHome()
 #       关预览面板 + 清 activeSession/Meeting + 展开 sidebar。
+#       只用 hookPort + token，不需要 CDP 调试端口（2026-12-09 起 Hub 默认不开 CDP；-List 里 CdpPort 为空属正常，
+#       要用 Playwright/DevTools 接入 Hub 时设环境变量 CLAUDE_HUB_ENABLE_CDP=1 再启动 Hub）。
 #
 # Spec: docs/superpowers/specs/2026-05-16-hub-escape-backdoors-design.md
 
