@@ -329,6 +329,8 @@
     ensureDialog();
     const seq = ++openSeq;
     try { ctx = window.__hubFeedbackContext?.() || {}; } catch { ctx = {}; }
+    // 调用方指明出问题的页面（如首启遮罩 view:'onboarding'，遮罩上读不到工具栏页面）：以它为准（复审 P1-5）。
+    if (prefill && typeof prefill.view === 'string' && prefill.view.trim()) ctx = { ...ctx, view: prefill.view.trim(), kind: '' }; // 遮罩上的问题不归当前会话类型
     if (!sending) {
       manualMode = '';
       catTouched = false;

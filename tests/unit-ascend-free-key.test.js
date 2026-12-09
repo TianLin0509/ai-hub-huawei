@@ -326,3 +326,41 @@ test('IPC：没领到时原样回原因，不碰任何配置', async t => {
   assert.equal(r.ok, false); assert.equal(r.code, 'needs_login'); assert.match(r.error, /W3/);
   assert.equal(saveCalls.length, 0);
 });
+
+// ---- IPC：api-gateway:login-and-claim（新手兜底链 v2 §4）----
+test('IPC 登录并继续领取：包的是完整领取（验证、写盘），参数 forceLogin / userInitiated / onboarding / skipSilent / startStep 透传；登不上回 needs_login 并带 w3 状态', async t => {
+  const gateway = require('../core/api-gateway');
+  realStorage(t);
+  t.mock.method(free, 'claimFreeKey', async () => ({ ok: true, key: 'sk-' + KEY, checkin: { done: true }, tookMs: 5000 }));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hubh-login-claim-'));
+  const prev = process.env.CLAUDE_HUB_DATA_DIR;
+  process.env.CLAUDE_HUB_DATA_DIR = dir;
+  t.after(() => { if (prev == null) delete process.env.CLAUDE_HUB_DATA_DIR; else process.env.CLAUDE_HUB_DATA_DIR = prev; fs.rmSync(dir, { recursive: true, force: true }); });
+  const calls = [];
+  let mode = 'ok';
+  const center = {
+    enabled: () => true,
+    status: () => ({ state: 'need-login', reason: 'browser-cancelled', chain: { nextStep: 'edge', active: false } }),
+    loginAndContinue: async (feature, fn, opts) => { calls.push({ feature, opts }); return mode === 'ok' ? { ok: true, value: await fn() } : { ok: false, needsLogin: true, error: '已取消浏览器登录' }; },
+  };
+  const handlers = new Map();
+  const deps = { companyProxyService: { applyGatewayChange: async () => ({ state: 'running' }), status: () => ({ state: 'stopped' }) }, clearSessionManagerConfigCache() {}, sendToRenderer() {}, getW3LoginCenter: () => center };
+  require('../main/ipc/config-handlers').registerConfigIpc({ handle: (name, fn) => handlers.set(name, fn), on() {} }, deps);
+  const call = request => handlers.get('api-gateway:login-and-claim')({}, request);
+
+  const r = await call({ useFor: ['claude'], skipSilent: true, startStep: 'edge' });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(gateway.read(dir).keySet, true, '领到的 key 已写盘');
+  assert.deepEqual(calls[0], { feature: 'ascend-free-key', opts: { forceLogin: true, userInitiated: true, source: 'onboarding', skipSilent: true, startStep: 'edge' } });
+
+  mode = 'fail';
+  const f = await call({ useFor: ['claude'] });
+  assert.deepEqual([f.ok, f.code, f.w3.chain.nextStep], [false, 'needs_login', 'edge']);
+  assert.equal(calls[1].opts.skipSilent, true, '默认跳过免密静默步');
+
+  deps.getW3LoginCenter = () => null;
+  handlers.clear();
+  require('../main/ipc/config-handlers').registerConfigIpc({ handle: (name, fn) => handlers.set(name, fn), on() {} }, deps);
+  const u = await handlers.get('api-gateway:login-and-claim')({}, {});
+  assert.equal(u.code, 'w3_unavailable');
+});

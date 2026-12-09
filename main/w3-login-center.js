@@ -95,7 +95,7 @@ function createW3LoginCenter({
   now = Date.now, timers = { setTimeout, clearTimeout, setInterval, clearInterval },
   openxPending = () => null, pollMs = 500, judgeOpts = {}, lockOpts = {},
   loginMaxMs = LOGIN_MAX_MS, loginAutomaticMs = LOGIN_AUTOMATIC_MS,
-  openExternal = null, browserLogin = null,
+  openExternal = null, browserLogin = null, edgePrecheck = null,
 } = {}) {
   const files = P.paths(dataDir);
   const bus = new EventEmitter();
@@ -192,7 +192,7 @@ function createW3LoginCenter({
   const apply = action => {
     const at = now();
     if (action.type === 'result') lastErrorAt = action.outcome === 'error' && !['pipe-retry', 'low-memory', 'edge-busy'].includes(action.reason) ? at : -Infinity;
-    if (action.type === 'result' && action.outcome === 'ok') clearLowMemoryRetry();
+    if (action.type === 'result' && action.outcome === 'ok') { clearLowMemoryRetry(); lastEdgeBlock = null; }
     setStatus({ ...W.reduce(status, { at, ...action }), bgChecking: action.type === 'result' ? false : status.bgChecking });
   };
 
@@ -546,7 +546,22 @@ function createW3LoginCenter({
     log(`verdict outcome=${result.outcome} reason=${result.reason || '-'} xgate=${xgate}${kept ? '(kept)' : ''} port=${port} ${result.evidence || ''}`.trim());
     return { xgate, kept };
   }
+  // Edge 不可用类原因（兜底链 §3）：本次登录里撞到过就不再让用户去日常浏览器 / Edge 小窗白登一趟。
+  // 只在一次登录任务内有效（login() 开头清空）：用户清完内存、装好 Edge、手动取消兼容设置后再点，立即重新实测（复审 P0-1）；
+  // 跨次真正要挡的「管道不可用」由 pipeBroken 负责。
+  const EDGE_BLOCK = new Set(['no-edge', 'pipe-unsupported', 'low-memory', 'edge-compat']);
+  let lastEdgeBlock = null; // { reason, at, error }
+  function noteEdgeBlock(reason, error = null) { if (EDGE_BLOCK.has(reason)) lastEdgeBlock = { reason, at: now(), error }; }
+  function edgeBlocked() {
+    if (pipeBroken) return 'pipe-unsupported';
+    return lastEdgeBlock ? lastEdgeBlock.reason : '';
+  }
   function errorReason(e) {
+    const why = errorReasonOf(e);
+    noteEdgeBlock(why, e);
+    return why;
+  }
+  function errorReasonOf(e) {
     if (e?.code === 'W3_EDGE_COMPAT') { compatWhere = e.compatWhere || ''; return 'edge-compat'; }
     if (e?.code === 'W3_PIPE_UNSUPPORTED') return 'pipe-unsupported';
     if (e?.code === 'W3_PIPE_RETRY') return 'pipe-retry';
@@ -639,13 +654,16 @@ function createW3LoginCenter({
   // 带回的 Cookie 写进登录中心自己的 Edge 资料（Hub 既有加密存储），再按原逻辑确认一次。门户在 w3.<域> 上才启用；
   // 首版默认关（负责人 12-09 #77：只实测了 xGate 免密场景，「浏览器已登录」「手输密码」待真人验证）：面板开关「用日常浏览器登录」
   // 打开（settings.browserLogin === true）才走；环境变量 AI_HUB_W3_BROWSER_LOGIN=1 强制开、=0 强制关。走不通的交回 Edge 小窗。
-  function browserLoginOn() {
+  // 兜底链 v2 §2：环境变量 > 面板显式设置 > 新手来源（一道题 / 首启准备页 / 首页「先连上 AI」卡片，source==='onboarding'）默认开；
+  // 其余未设置的（老用户点右上角胶囊）默认关（#77）。
+  function browserLoginOn(source = 'pill') {
     if (env.AI_HUB_W3_BROWSER_LOGIN === '1') return true;
     if (env.AI_HUB_W3_BROWSER_LOGIN === '0') return false;
-    return settings.browserLogin === true;
+    if (typeof settings.browserLogin === 'boolean') return settings.browserLogin;
+    return source === 'onboarding';
   }
-  function browserLoginDomain() {
-    return browserLoginOn() ? browserLoginSupportedDomain() : '';
+  function browserLoginDomain(source = 'pill') {
+    return browserLoginOn(source) ? browserLoginSupportedDomain() : '';
   }
   // 这台电脑能不能用（与开关无关，决定面板上显不显示开关）：门户在 w3.<域>、主进程给了打开浏览器的能力、没被环境变量强制关。
   function browserLoginSupportedDomain() {
@@ -659,63 +677,181 @@ function createW3LoginCenter({
     log(`browser cookies set=${params.length - failed} failed=${failed}`);
     return visitPortal(ctx, { budgetMs: 30000, signal, anyTab: false });
   }
-  // 返回 true：已出结论（成功、取消、超时）；false：交回 Edge 小窗。
-  async function loginViaBrowser(domain, signal) {
+  // 返回 { done:true }：已出结论（成功、取消、超时）；{ done:false, reason }：交给链的下一步（走不通，或用户点了「改用小窗」）。
+  async function loginViaBrowser(domain, signal, advanced = () => false) {
     setStatus({ ...status, reason: 'browser-waiting' });
     const run = browserLogin || (o => require('../core/w3-login/local-callback').startLocalCallbackLogin(o));
     const b = await run({ userInitiated: true, domain, openExternal, signal, timeoutMs: loginMaxMs, log: line => log(line) });
-    if (stopping || status.paused) return true;
+    if (stopping || status.paused) return { done: true };
     if (!b.ok) {
-      if (b.fallback) { log(`browser login fallback ${b.reason}`); return false; }
+      if (advanced()) return { done: false, reason: 'advance' };
+      if (b.fallback) { log(`browser login fallback ${b.reason}`); return { done: false, reason: b.reason || 'fallback' }; }
       if (b.reason === 'cb-busy') apply({ type: 'result', outcome: 'error', reason: 'browser-busy' });
       else apply({ type: 'result', outcome: 'need-login', reason: b.reason === 'timeout' ? 'timeout' : 'browser-cancelled' });
-      return true;
+      return { done: true };
     }
     setStatus({ ...status, reason: 'browser-importing' });
-    const r = await importBrowserCookies(b.cookies, signal);
+    let r;
+    try { r = await importBrowserCookies(b.cookies, signal); }
+    catch (e) {
+      // 写登录资料途中用户点了「改用小窗」：关掉后台 Edge，切到第 ③ 步，不把整条链判成取消（复审 P1-2）。
+      if (advanced()) { await closeEdge(); return { done: false, reason: 'advance' }; }
+      throw e;
+    }
     // 写完立刻正常关掉后台 Edge：会话 Cookie 要正常关闭才落盘，也尽快把登录资料让给会议室等组件（审查 P1-3）。
     const closed = await closeEdge();
-    if (stopping || status.paused) return true;
-    if (signal.aborted) throw abortError();
-    if (!closed) { apply({ type: 'result', outcome: 'error', reason: 'close-incomplete' }); return true; }
-    if (r.outcome !== 'ok') { log(`browser cookies not accepted ${r.reason || ''}`); return false; }
+    if (stopping || status.paused) return { done: true };
+    if (signal.aborted) { if (advanced()) return { done: false, reason: 'advance' }; throw abortError(); }
+    if (!closed) { apply({ type: 'result', outcome: 'error', reason: 'close-incomplete' }); return { done: true }; }
+    if (r.outcome !== 'ok') { log(`browser cookies not accepted ${r.reason || ''}`); return { done: false, reason: 'not-accepted' }; }
     lastMethod = 'browser';
     try { require('../core/w3-login/method-stats').bump(dataDir, 'browser', { now: now() }); } catch { /* 统计失败不影响登录 */ }
     // 浏览器回传说明不了免密开没开：不传 xgate，保留原结论。
     apply({ type: 'result', outcome: 'ok', reason: '' });
-    return true;
+    return { done: true };
+  }
+  // 兜底链第 ① 步（仅一道题来源、没要求跳过、免密已确认开着且端口在）：无头 Edge 免密确认，点击路径预算 25 秒。
+  async function loginViaXgate(signal) {
+    const ctx = await openEdge({ visible: false, signal });
+    const r = await visitPortal(ctx, { budgetMs: 25000, signal, anyTab: false });
+    const closed = await closeEdge();
+    if (r.outcome !== 'ok' || !closed) return { done: false, reason: r.outcome === 'ok' ? 'close-incomplete' : (r.reason || r.outcome) };
+    const { xgate, kept: xgateKept } = await judgeXgate(r);
+    countMethod(r);
+    apply({ type: 'result', outcome: 'ok', reason: '', xgate, xgateKept });
+    return { done: true };
+  }
+  // Edge 不可用时就地出结论（v2 §3）：低内存停在「清内存后重试」；兼容层停在一键修复；没有 Edge / 管道不可用落到兜底出口。
+  // 进第 ② 步前的零成本前置检查（v2 §3）：① 被跳过、又没有近期 Edge 报错时，先看本机有没有 Edge、有没有兼容层设置，
+  // 免得用户在浏览器里登好了才发现没法写进登录资料（白登一趟）。注入了启动器（测试）时不查。
+  function precheckEdge() {
+    let why = '';
+    // 实时内存（不受注入启动器影响）：内存不够时不让用户先去浏览器登一趟、回来写资料才报低内存（复审 P1-1）。
+    let mem = null;
+    try { mem = memoryErrorForOpen(false); } catch { mem = null; }
+    if (mem) { noteEdgeBlock('low-memory', mem); log('edge precheck low-memory'); return 'low-memory'; }
+    try {
+      if (edgePrecheck) why = edgePrecheck();
+      else if (!launchBrowser) {
+        const edge = require('./edge-headless').findEdge(env);
+        if (!edge) why = 'no-edge';
+        else {
+          const c = require('../core/browser-elevation').compatOf(edge, { fresh: true });
+          if (c && c.where) { compatWhere = c.where; why = 'edge-compat'; }
+        }
+      }
+    } catch { why = ''; }
+    if (EDGE_BLOCK.has(why)) { noteEdgeBlock(why, null); log(`edge precheck ${why}`); return why; }
+    return '';
+  }
+  function finishEdgeBlocked(block) {
+    if (block === 'low-memory') { showLowMemory(lastEdgeBlock?.error || {}, 'login'); return; }
+    apply({ type: 'result', outcome: 'error', reason: block });
+  }
+  let chainCtl = null; // 进行中的链：{ stepAc, hasNext }
+  // 链内切步（v2 §1）：中止当前步，进入下一步；同一个登录任务内完成，不发 login-failed，不打断「登录并继续」的等待者。
+  function advance() {
+    if (!loginJob || !chainCtl || !chainCtl.hasNext) return publicStatus();
+    log('chain advance');
+    chainCtl.stepAc.abort('advance');
+    return publicStatus();
   }
 
-  function login() {
+  // opts：source（'pill' | 'onboarding' | 'feature'）、startStep（从哪一步起，「换一种方式」用）、skipSilent（调用方刚判过没登录，跳过第 ① 步）。
+  function login(opts = {}) {
     if (!enabled()) return publicStatus();
     if (loginJob || logoutJob) return publicStatus();
+    const source = ['onboarding', 'feature'].includes(opts?.source) ? opts.source : 'pill';
     const ac = new AbortController();
     if (signOut.signal.aborted) signOut = new AbortController();
-    const viaBrowser = browserLoginDomain();
-    setStatus({ ...W.reduce(status, { type: 'start', kind: 'login', at: now() }), reason: viaBrowser ? 'browser-waiting' : 'opening-edge', bgChecking: false });
+    const viaBrowser = browserLoginDomain(source);
+    const chainOn = settings.chain !== false && env.AI_HUB_W3_CHAIN !== '0';
+    let steps = [];
+    // 第 ① 步跳过条件（v2 §1）：调用方刚判过没登录（skipSilent）、免密确认过没开 / 没有 xGate；状态未知照样先试（全新用户就是未知）。
+    if (source === 'onboarding' && !opts?.skipSilent && !['off', 'no-xgate'].includes(status.xgate)) steps.push('xgate');
+    if (viaBrowser) steps.push('browser');
+    steps.push('edge');
+    if (opts?.startStep && steps.includes(opts.startStep)) steps = steps.slice(steps.indexOf(opts.startStep));
+    // 关了「自动往下走」时也记下完整步骤表：停下后「换一种方式登录」照样能给出下一步（复审 P1-3）。
+    const allSteps = steps.slice();
+    const nextOf = s => allSteps[allSteps.indexOf(s) + 1] || null;
+    if (!chainOn) steps = steps.slice(0, 1);
+    lastEdgeBlock = null; compatWhere = ''; // 每次登录都重新实测 Edge 能不能用（复审 P0-1；兼容层位置也一起现查）
+    const firstReason = steps[0] === 'browser' ? 'browser-waiting' : steps[0] === 'xgate' ? 'xgate-trying' : 'opening-edge';
+    // 运行中的 nextStep 只看本次要跑的步（决定能不能「改用小窗」）；停下后再按完整步骤表给「换一种方式」（复审 r3 P1）。
+    const chain = { source, steps: steps.slice(), index: 0, step: steps[0], nextStep: steps[1] || null, startedAt: now(), stepStartedAt: now(), active: true, lastStep: '', lastReason: '' };
+    setStatus({ ...W.reduce(status, { type: 'start', kind: 'login', at: now() }), reason: firstReason, bgChecking: false, chain: { ...chain } });
     try { writeRoomFlag?.(); } catch { /* 组件目录未就绪 */ }
     if (checkAbort) checkAbort.abort('login');
-    const memoryError = viaBrowser ? null : memoryErrorForOpen(true);
+    const memoryError = steps[0] === 'edge' ? memoryErrorForOpen(true) : null;
     if (memoryError) {
       showLowMemory(memoryError, 'login');
+      // 早退也照常收尾：链状态落定、诊断记一条（不然「登录并继续」会把领 key 结果记到上一条记录上，复审 P1-1）。
+      Object.assign(chain, { active: false, lastStep: 'edge', lastReason: 'low-memory', nextStep: null });
+      setStatus({ ...status, chain: { ...chain } });
+      try { require('../core/w3-login/chain-diag').record(dataDir, { at: chain.startedAt, source, steps: [{ step: 'edge', outcome: 'blocked', reason: 'low-memory', ms: 0 }], outcome: status.state, xgate: status.xgate, edgeCompat: compatWhere || 'none', freeMB: status.freeMB }, { now: now() }); } catch { /* 诊断失败不影响登录 */ }
       bus.emit('login-failed', publicStatus());
       return publicStatus();
     }
+    const stepLog = [];
     const promise = exclusive(async () => {
-      log('login start');
+      log(`login start source=${source} steps=${steps.join('>')}`);
       let automaticUntil = now() + loginAutomaticMs;
       let opening = null;
       let timer = timers.setTimeout(() => ac.abort('timeout'), loginMaxMs + 90000);
+      let stepAt = now();
+      const enterStep = (i, reason) => {
+        Object.assign(chain, { index: i, step: steps[i], nextStep: steps[i + 1] || null, stepStartedAt: now() });
+        stepAt = now();
+        setStatus({ ...status, reason, busySince: now(), chain: { ...chain } });
+        // 每一步重新给满登录时间（前一步可能已用掉几分钟，审查 P2-2）。
+        timers.clearTimeout(timer);
+        timer = timers.setTimeout(() => ac.abort('timeout'), loginMaxMs + 90000);
+      };
       try {
-        if (viaBrowser && await loginViaBrowser(viaBrowser, ac.signal)) return publicStatus();
-        if (ac.signal.aborted) throw abortError();
-        if (viaBrowser) {
-          // 交回 Edge 小窗：重新给满登录时间（浏览器那边可能已用掉几分钟，审查 P2-2）。
-          setStatus({ ...status, reason: 'opening-edge', busySince: now() });
-          automaticUntil = now() + loginAutomaticMs;
-          timers.clearTimeout(timer);
-          timer = timers.setTimeout(() => ac.abort('timeout'), loginMaxMs + 90000);
+        for (let i = 0; i < steps.length - 1 || (i === steps.length - 1 && steps[i] !== 'edge'); i += 1) {
+          const step = steps[i];
+          const block = edgeBlocked() || (step === 'browser' ? precheckEdge() : '');
+          if (block) { stepLog.push({ step, outcome: 'blocked', reason: block, ms: 0 }); chain.nextStep = null; finishEdgeBlocked(block); return publicStatus(); }
+          if (i > 0) enterStep(i, step === 'browser' ? 'browser-waiting' : 'xgate-trying');
+          if (step === 'xgate' && status.xgate !== 'on') {
+            // 免密没确认过：先 1.5 s 探一下 xGate 端口，不通就不白起一趟无头 Edge（v2 §1 跳过条件）。
+            let tid = null;
+            const port = await Promise.race([Promise.resolve().then(() => probe()).catch(() => 'unknown'), new Promise(r => { tid = timers.setTimeout(() => r('unknown'), 1500); })]);
+            timers.clearTimeout(tid);
+            if (ac.signal.aborted) throw abortError();
+            if (port === 'absent') {
+              stepLog.push({ step, outcome: 'next', reason: 'no-xgate', ms: now() - stepAt });
+              // 本次只跑这一步（关了自动往下走）：直接出结论，不越界拉起小窗（复审 P1-3）。
+              if (i === steps.length - 1) { chain.nextStep = nextOf(step); apply({ type: 'result', outcome: 'need-login', reason: 'chain-exhausted' }); return publicStatus(); }
+              continue;
+            }
+          }
+          const stepAc = new AbortController();
+          chainCtl = { stepAc, hasNext: i < steps.length - 1 };
+          const sig = AbortSignal.any([ac.signal, stepAc.signal]);
+          const res = step === 'browser' ? await loginViaBrowser(viaBrowser, sig, () => stepAc.signal.aborted && !ac.signal.aborted)
+            : await loginViaXgate(sig).catch(e => { if (ac.signal.aborted) throw e; return { done: false, reason: e?.code === 'CHILD_LOW_MEMORY' ? (noteEdgeBlock('low-memory', e), 'low-memory') : errorReason(e) }; });
+          chainCtl = null;
+          // 本步结束原因写清楚：登上 / 取消·超时 / 出错 / 走下一步（复审 P2-2）。
+          const ended = !res.done ? 'next' : status.state === 'ok' ? 'done' : status.state === 'need-login' ? 'aborted' : 'error';
+          stepLog.push({ step, outcome: ended, reason: res.reason || (ended === 'aborted' || ended === 'error' ? status.reason || '' : ''), ms: now() - stepAt });
+          if (res.done) return publicStatus();
+          if (ac.signal.aborted) throw abortError();
+          if (i === steps.length - 1) {
+            // 本步撞上「Edge 不可用」：按 §3 出就地结论（一键修复 / 清内存），不吞成「都没成功」（复审 P1-3）。
+            const hit = edgeBlocked();
+            if (hit) { chain.nextStep = null; finishEdgeBlocked(hit); return publicStatus(); }
+            chain.nextStep = chainOn ? null : nextOf(step);
+            apply({ type: 'result', outcome: 'need-login', reason: 'chain-exhausted' });
+            return publicStatus();
+          }
         }
+        if (steps[steps.length - 1] !== 'edge') return publicStatus(); // 防御：只有最后一步是小窗才往下开小窗
+        const edgeIndex = steps.length - 1;
+        const block = edgeBlocked();
+        if (block) { stepLog.push({ step: 'edge', outcome: 'blocked', reason: block, ms: 0 }); chain.nextStep = null; finishEdgeBlocked(block); return publicStatus(); }
+        if (edgeIndex > 0) { enterStep(edgeIndex, 'opening-edge'); automaticUntil = now() + loginAutomaticMs; }
         opening = timers.setTimeout(() => ac.abort('no-progress'), loginAutomaticMs);
         const ctx = await openEdge({ visible: true, signal: ac.signal });
         timers.clearTimeout(opening);
@@ -731,41 +867,57 @@ function createW3LoginCenter({
         }
         if (ac.signal.aborted && r.outcome === 'ok') throw abortError();
         countMethod(r);
+        stepLog.push({ step: 'edge', outcome: r.outcome, reason: r.reason || '', ms: now() - stepAt });
         apply({ type: 'result', outcome: r.outcome, reason: r.outcome === 'ok' ? '' : (r.reason || 'cancelled'), xgate, xgateKept });
       } catch (e) {
         if (e.code === 'CHILD_LOW_MEMORY') {
+          noteEdgeBlock('low-memory', e);
+          stepLog.push({ step: chain.step, outcome: 'blocked', reason: 'low-memory', ms: now() - stepAt });
           if (!stopping && !status.paused) showLowMemory(e, 'login');
           return publicStatus();
         }
         const closed = await closeEdge();
         if (stopping || status.paused) return publicStatus();
-        if (!closed && !pipeBroken) { apply({ type: 'result', outcome: 'error', reason: 'close-incomplete' }); return publicStatus(); }
+        // 用户点了取消：照实落「已取消」（Edge 后台还在退出时只记日志；紧接着再点登录会得到「请稍后重试」），不把取消说成出错（e2e 实测）。
+        const userCancelled = e.code === 'ABORT_ERR' && ac.signal.reason === 'cancel';
+        if (!closed && !pipeBroken && !userCancelled) { apply({ type: 'result', outcome: 'error', reason: 'close-incomplete' }); return publicStatus(); }
+        if (!closed && userCancelled) log('cancel: edge still closing');
         if (e.code === 'ABORT_ERR') {
           const why = ac.signal.reason;
           apply({ type: 'result', outcome: why === 'no-progress' ? 'error' : 'need-login',
             reason: why === 'no-progress' ? 'login-no-progress' : why === 'timeout' ? 'timeout' : 'cancelled' });
         }
-        else { log(`login failed ${e.code || ''}`); const why = errorReason(e); apply({ type: 'result', outcome: why === 'profile-reset' ? 'need-login' : 'error', reason: why }); }
+        else { log(`login failed ${e.code || ''}`); const why = errorReason(e); if (EDGE_BLOCK.has(why)) chain.nextStep = null; apply({ type: 'result', outcome: why === 'profile-reset' ? 'need-login' : 'error', reason: why }); }
+        if (!stepLog.length || stepLog[stepLog.length - 1].step !== chain.step) stepLog.push({ step: chain.step, outcome: e.code === 'ABORT_ERR' ? 'aborted' : 'error', reason: status.reason || '', ms: now() - stepAt });
       } finally {
         timers.clearTimeout(opening);
         timers.clearTimeout(timer);
+        chainCtl = null;
         loginJob = null;
+        // 链收尾：成功后没有「下一步」；取消 / 失败时保留 nextStep 给「换一种方式登录」（v2 §1）。
+        Object.assign(chain, { active: false, lastStep: chain.step, lastReason: status.reason || '',
+          nextStep: status.state === 'ok' || EDGE_BLOCK.has(status.reason) ? null : chainOn ? chain.nextStep : nextOf(chain.step) });
+        setStatus({ ...status, chain: { ...chain } });
+        try { require('../core/w3-login/chain-diag').record(dataDir, { at: chain.startedAt, source, steps: stepLog, outcome: status.state, xgate: status.xgate, edgeCompat: compatWhere || 'none', freeMB: status.freeMB }, { now: now() }); } catch { /* 诊断失败不影响登录 */ }
         if (status.state !== 'ok') bus.emit('login-failed', publicStatus());
       }
       return publicStatus();
-    });
+    }).then(() => publicStatus()); // 返回链收尾之后的最终状态（chain.active=false、nextStep 已定）
     loginJob = { promise, abort: () => ac.abort('cancel') };
     return publicStatus();
   }
   // 就地登录 + 登上后自动继续（2026-12-08 定，各功能共用）：功能发现没登录时调用。已登录直接跑 fn；
   // 否则拉起登录小窗（已在登录就等同一次），登上后把 fn 跑一次；登录失败、取消、退出或超时就放弃，不重试。
   // 返回 { ok:true, value } 或 { ok:false, error, needsLogin?, paused? }。
-  function loginAndContinue(feature, fn, { timeoutMs = LOGIN_MAX_MS + 5 * 60000 } = {}) {
+  // 兜底链 v2 §4：forceLogin 忽略旧的「已登录」真正拉起登录（防「门户 ok 但功能仍说没登录」死循环）；userInitiated 是用户点击，
+  // 已退出（暂停）也照常开跑；source / skipSilent 交给 login()。超时挂在登录任务终态（login-ok / login-failed / logout）上，
+  // 固定上限只作失联兜底：各步预算之和 + 5 分钟，不在用户还在第 ③ 步输密码时截断。
+  function loginAndContinue(feature, fn, { timeoutMs = 3 * (LOGIN_MAX_MS + 90000) + 5 * 60000, forceLogin = false, userInitiated = false, source = 'feature', skipSilent = false, startStep = '' } = {}) {
     const runFn = () => Promise.resolve().then(fn).then(value => ({ ok: true, value }), e => ({ ok: false, error: String(e?.message || e) }));
-    if (status.paused) return Promise.resolve({ ok: false, paused: true, error: '已退出 w3 登录：在右上角 w3 里重新登录后再试' });
+    if (status.paused && !userInitiated) return Promise.resolve({ ok: false, paused: true, error: '已退出 w3 登录：在右上角 w3 里重新登录后再试' });
     if (!enabled()) return Promise.resolve({ ok: false, error: 'w3 登录中心没有启用' });
     // 只看状态：login() 在 login-ok 回调同步触发时 loginJob 还没清（审查 m6 P1-1）。
-    if (status.state === 'ok') return runFn();
+    if (status.state === 'ok' && !forceLogin) return runFn();
     return new Promise(resolve => {
       let timer = null, settled = false, running = false;
       const done = r => {
@@ -784,9 +936,16 @@ function createW3LoginCenter({
       timer = timers.setTimeout(() => running || done({ ok: false, needsLogin: true, error: '等 w3 登录超时' }), timeoutMs);
       timer?.unref?.();
       log(`continue ${feature} armed`);
-      login();
-      // 登录没能开始（正在退出等）：立即放弃，不干等到超时。
-      if (!settled && !loginJob && status.state !== 'ok') onFail(publicStatus());
+      const begin = () => {
+        if (settled) return;
+        login({ source, skipSilent, startStep });
+        // 登录没能开始（正在退出等）：立即放弃，不干等到超时。
+        if (!settled && !loginJob && status.state !== 'ok') onFail(publicStatus());
+      };
+      // forceLogin 撞上一个已登上、正在收尾的旧任务（在 login-ok 回调里同步调用）：等它收完再真正拉起，
+      // 不挂在即将结束的旧任务上等到兜底超时（复审 P2-4）。
+      if (forceLogin && loginJob && status.state === 'ok') loginJob.promise.then(begin, begin);
+      else begin();
     });
   }
   function cancel() {
@@ -802,6 +961,7 @@ function createW3LoginCenter({
     try { edge = require('./edge-headless').findEdge(env); } catch { edge = ''; }
     const r = require('../core/browser-elevation').clearCompat(edge);
     log(`fix compat ok=${r.ok ? 1 : 0} changed=${r.changed ? 1 : 0}${r.needsAdmin ? ' needsAdmin=1' : ''}`);
+    if (r.ok) lastEdgeBlock = null; // 兼容层清掉了：不再按「Edge 不可用」短路兜底链
     // 注册表里已没有 Edge 的兼容设置：
     //   - 之前检测到过（compatWhere 有值）= 用户已在 Edge 属性里手动取消，照常登录（复核 m5 P1）；
     //   - 从没检测到（启动报需要提权另有原因，如安全软件或文件权限）：清不了，说清原因，不空跑登录；面板的「重试」改为重新登录。
@@ -1075,7 +1235,8 @@ function createW3LoginCenter({
   function registerIpc(ipcMain) {
     ipcMain.handle('w3-login:status', () => publicStatus());
     ipcMain.handle('w3-login:check', (_e, req) => check({ reason: req?.reason === 'panel' ? 'panel' : 'user' }));
-    ipcMain.handle('w3-login:login', () => login());
+    ipcMain.handle('w3-login:login', (_e, req) => login({ source: req?.source === 'onboarding' ? 'onboarding' : 'pill', startStep: typeof req?.startStep === 'string' ? req.startStep : '' }));
+    ipcMain.handle('w3-login:advance', () => advance());
     ipcMain.handle('w3-login:cancel', () => cancel());
     ipcMain.handle('w3-login:logout', () => logout());
     ipcMain.handle('w3-login:fix-edge-compat', () => fixCompat());
@@ -1086,7 +1247,7 @@ function createW3LoginCenter({
   }
 
   return {
-    status: publicStatus, check, login, loginAndContinue, cancel, logout, setSilent, setEnabled, setAppWindow, reportNeedLogin, withPage, setBrowserLogin, xgatePort: () => Promise.resolve(probe()).catch(() => 'unknown'), setRoomBridge, start, stop, registerIpc,
+    status: publicStatus, check, login, loginAndContinue, cancel, advance, logout, setSilent, setEnabled, setAppWindow, reportNeedLogin, withPage, setBrowserLogin, xgatePort: () => Promise.resolve(probe()).catch(() => 'unknown'), setRoomBridge, start, stop, registerIpc,
     enabled, isPaused: () => status.paused, signOutSignal: () => signOut.signal, paths: files, testBlockXgate: () => blockXgate, on: (ev, fn) => bus.on(ev, fn), off: (ev, fn) => bus.off(ev, fn),
     closeIdle: () => loginJob ? Promise.resolve(false) : exclusive(() => closeEdge()), releaseIdle,
     _loginPromise: () => loginJob?.promise || null,

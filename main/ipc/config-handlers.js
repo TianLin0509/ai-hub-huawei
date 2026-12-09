@@ -742,12 +742,14 @@ function registerConfigIpc(ipcMain, deps) {
     const claimFree = async (request) => {
       const free = require('../ascend-free-key');
       const progress = p => sendToRenderer('api-gateway:claim-progress', p);
-      const claimed = await free.claimFreeKey({ onStage: progress });
+      // 隔离 E2E 钩子（只在隔离测试实例里由 main.js 提供，生产为 null）：假领取 + 本机假网关，验证「登录并继续领取」真写盘。
+      const hook = (typeof deps.freeClaimTestHook === 'function' && deps.freeClaimTestHook()) || null;
+      const claimed = hook ? await hook.claim() : await free.claimFreeKey({ onStage: progress });
       if (!claimed.ok) return { ok: false, code: claimed.code, error: claimed.message, tookMs: claimed.tookMs, ...gatewayPayload() };
       progress({ stage: 'saving', text: '已领到 key，正在验证并保存…', elapsedMs: claimed.tookMs });
       const extra = { claimed: true, checkin: claimed.checkin || null, tookMs: claimed.tookMs };
       try {
-        const baseURL = gateway.DEFAULT_BASE_URL;
+        const baseURL = hook ? hook.baseURL : gateway.DEFAULT_BASE_URL;
         const before = gateway.read(gatewayDir());
         if (!before.keySet) {
           const r = await saveGateway({ useFor: request.useFor, baseURL }, claimed.key);
@@ -765,10 +767,30 @@ function registerConfigIpc(ipcMain, deps) {
         return { ok: true, ...extra, target: 'source', sourceId: existing ? existing.id : r.id, ...gatewayPayload() };
       } catch (error) { return { ok: false, error: error.message, ...extra, ...gatewayPayload() }; }
     };
-    ipcMain.handle('api-gateway:claim-free', (_event, request = {}) => {
+    const runClaim = (request) => {
       if (claimInflight) return claimInflight;
       claimInflight = claimFree(request || {}).finally(() => { claimInflight = null; });
       return claimInflight;
+    };
+    ipcMain.handle('api-gateway:claim-free', (_event, request = {}) => runClaim(request));
+    // 登录 w3 并继续领取（2026-12-09，新手兜底链设计稿 B v2 §4）：一道题与首页「先连上 AI」卡片共用。
+    // 包的是完整 claimFree（验证、写 gateway.json、切线路、进度、防重），不是只领 key 的 claimFreeKey；
+    // forceLogin：门户之前确认过也真正拉起登录（防「门户 ok 但领 key 仍要登录」死循环）；userInitiated：用户点击，已退出也照常开跑；
+    // source='onboarding'：第 ② 步（日常浏览器）对新手默认开；skipSilent：刚判过没登录，跳过第 ① 步免密静默。
+    ipcMain.handle('api-gateway:login-and-claim', async (_event, request = {}) => {
+      const center = deps.getW3LoginCenter?.();
+      const clickedAt = Date.now();
+      const note = code => { try { require('../../core/w3-login/chain-diag').noteClaim(featureDataDir(), code, { since: clickedAt }); } catch { /* 诊断失败不影响领取 */ } };
+      if (!center || !center.enabled?.()) return { ok: false, code: 'w3_unavailable', error: 'w3 登录中心没有启用，可以改用部门 key。', ...gatewayPayload() };
+      const r = await center.loginAndContinue('ascend-free-key', () => runClaim(request || {}),
+        { forceLogin: true, userInitiated: true, source: 'onboarding', skipSilent: request?.skipSilent !== false, startStep: typeof request?.startStep === 'string' ? request.startStep : '' });
+      if (r.ok) {
+        const v = r.value || {};
+        note(v.ok ? 'ok' : v.code === 'needs_login' ? 'needs_login' : v.code === 'timeout' ? 'timeout' : 'failed');
+        return v;
+      }
+      note(r.paused ? 'w3_paused' : 'needs_login');
+      return { ok: false, code: r.paused ? 'w3_paused' : 'needs_login', error: r.error || 'w3 这次没有登录上', w3: center.status?.() || null, ...gatewayPayload() };
     });
     ipcMain.handle('api-gateway:set-model', async (_event, request = {}) => {
       try {

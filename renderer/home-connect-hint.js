@@ -69,7 +69,18 @@ function hintHtml(hint, { busy = false, error = '', draft = '', collapsed = fals
       + '<span class="home-connect-copy"><strong class="home-connect-title">先连上 AI，很快就能开始</strong>'
       + `<span class="home-connect-text"${failedNow ? ' role="alert"' : ''}>${esc(text)}</span></span>`
       + `<button type="button" class="home-connect-claim" data-home-connect="claim"${claim.busy ? ' disabled' : ''}>${claim.busy ? (claim.stage === 'tool' ? '安装中…' : '领取中…') : failedNow ? '重试' : 'w3 一键免费领取'}</button>`;
-    if (failedNow && claim.code === 'needs_login') html += '<button type="button" class="home-connect-go" data-home-connect="w3-login">打开 w3 登录窗口</button>';
+    // 新手兜底链 v2 §4：没登录时一键「登录 w3 并继续领取」；登录进行中给「改用 HUB-H 登录小窗」（浏览器那步满 20 秒）和「取消」。
+    // 失败后按原因给按钮，与一道题同一套（renderer/onboarding.js claimFixes）：换一种方式 / 一键取消兼容设置 / 打开网站 / 一键反馈（复审 P2-3）。
+    if (failedNow && (claim.code === 'needs_login' || claim.code === 'w3_paused')) {
+      const HOME_ACT = { 'w3-claim': 'w3-login', 'w3-claim-next': 'w3-next', 'w3-fix-compat': 'w3-fix-compat', 'w3-feedback': 'w3-feedback', site: 'site' };
+      for (const f of require('./onboarding').claimFixes(claim.code, claim.w3 || null)) {
+        if (!HOME_ACT[f.act]) continue;
+        const busyNow = claim.fixing && f.act === 'w3-fix-compat';
+        html += `<button type="button" class="home-connect-go" data-home-connect="${HOME_ACT[f.act]}"${f.step ? ` data-step="${esc(f.step)}"` : ''}${busyNow ? ' disabled' : ''}>${esc(busyNow ? f.busyLabel || f.label : f.label)}</button>`;
+      }
+    }
+    if (claim.busy && claim.chainAdvance) html += `<button type="button" class="home-connect-go" data-home-connect="w3-advance"${claim.advancing ? ' disabled' : ''}>${claim.advancing ? '正在切换…' : '改用 HUB-H 登录小窗'}</button>`;
+    if (claim.busy && claim.chainCancel) html += `<button type="button" class="home-connect-go" data-home-connect="w3-cancel"${claim.cancelling ? ' disabled' : ''}>${claim.cancelling ? '正在取消…' : '取消登录'}</button>`;
     else if (failedNow && CLAIM_SITE_CODES.includes(claim.code)) html += '<button type="button" class="home-connect-go" data-home-connect="site">打开网站</button>';
     // key 已领到、只差运行组件：粘贴 key 没有意义，改成去账号页「连接与安装」。
     html += claim.keyDone
@@ -212,15 +223,42 @@ function mount({ document: doc, ipcRenderer, window: win = doc && doc.defaultVie
   // 两步都在这一行显示当前阶段和已用时间，结束后重读一次，连上了这一行自然消失。
   // 领 key 成功后主进程会广播 company-api:changed：进行中不重读（重读会把这一行换成别的样子、吞掉进度），审查 P1-2。
   // 装组件失败点「重试」只重装组件，不再领一遍 key。
-  async function claimFree() {
+  // viaLogin：先登录 w3 再领（api-gateway:login-and-claim，主进程按兜底链走完登录后自动领 key 并写盘）。
+  async function loginAndClaim(startStep = '') {
+    const { chainLine, chainFixes } = require('./onboarding');
+    const started = Date.now();
+    let last = null;
+    const paint = () => {
+      const fixes = chainFixes(last);
+      if (state.claim.advancing && !(last && last.chain && last.chain.active && last.chain.step === 'browser')) state.claim.advancing = false;
+      state.claim.line = state.claim.cancelling ? '正在取消，等登录小窗关好…' : `${chainLine(last)}（已用 ${Math.floor((Date.now() - started) / 1000)} 秒）`;
+      state.claim.chainAdvance = fixes.some(f => f.act === 'w3-advance');
+      state.claim.chainCancel = fixes.some(f => f.act === 'w3-cancel');
+      render();
+    };
+    const onState = (_e, s) => { last = s; paint(); };
+    ipcRenderer.on('w3-login:state', onState);
+    const tick = setInterval(paint, 1000);
+    // 接上已在进行的登录：先读一次当前状态（复审 P1-4）。
+    void Promise.resolve().then(() => ipcRenderer.invoke('w3-login:status')).then(s => { if (!last && s && s.chain) { last = s; paint(); } }).catch(() => {});
+    try { return await ipcRenderer.invoke('api-gateway:login-and-claim', { useFor: GATEWAY_KINDS.slice(), skipSilent: true, startStep }); }
+    catch (error) { return { ok: false, error: error && error.message ? error.message : String(error) }; }
+    finally {
+      clearInterval(tick);
+      if (typeof ipcRenderer.removeListener === 'function') ipcRenderer.removeListener('w3-login:state', onState);
+      Object.assign(state.claim, { chainAdvance: false, chainCancel: false, cancelling: false, advancing: false });
+    }
+  }
+  async function claimFree({ viaLogin = false, startStep = '' } = {}) {
     if (state.claim.busy) return;
     const claimUi = require('./api-gateway-claim');
     const toolOnly = !!state.claim.keyDone;
-    state.claim = { ...state.claim, busy: true, error: '', code: '', stage: toolOnly ? 'tool' : 'key', line: toolOnly ? '正在准备运行组件 Claude Code…' : '正在启动后台浏览器…' }; render();
+    state.claim = { ...state.claim, busy: true, error: '', code: '', stage: toolOnly ? 'tool' : 'key', line: toolOnly ? '正在准备运行组件 Claude Code…' : viaLogin ? '正在准备 w3 登录…' : '正在启动后台浏览器…' }; render();
     try {
       if (!toolOnly) {
-        const result = await claimUi.runClaim({ ipcRenderer, useFor: GATEWAY_KINDS.slice(), onTick: p => { state.claim.line = `${(p && p.text) || '正在领取…'}（已用 ${(p && p.seconds) || 0} 秒）`; render(); } });
-        if (!result || !result.ok) { state.claim.error = (result && result.error) || '这次没领到免费模型，可以重试或粘贴部门 key。'; state.claim.code = (result && result.code) || 'failed'; return; }
+        const result = viaLogin ? await loginAndClaim(startStep)
+          : await claimUi.runClaim({ ipcRenderer, useFor: GATEWAY_KINDS.slice(), onTick: p => { state.claim.line = `${(p && p.text) || '正在领取…'}（已用 ${(p && p.seconds) || 0} 秒）`; render(); } });
+        if (!result || !result.ok) { state.claim.error = (result && result.error) || '这次没领到免费模型，可以重试或粘贴部门 key。'; state.claim.code = (result && result.code) || 'failed'; state.claim.w3 = (result && result.w3) || null; return; }
         state.claim.keyDone = true;
       }
       // 办公功能（助理、会议、PPT 等）都跑在 Claude Code 上，只有 Codex 不够；精简干活首页有 Codex 就行（审查 P2-3）。
@@ -254,9 +292,7 @@ function mount({ document: doc, ipcRenderer, window: win = doc && doc.defaultVie
     }
     await refresh();
   }
-  async function openW3Login() {
-    try { await ipcRenderer.invoke('w3-login:login'); } catch (error) { state.claim.error = 'w3 登录窗口没打开：' + (error && error.message ? error.message : String(error)); render(); }
-  }
+  function openW3Login() { return claimFree({ viaLogin: true }); }
 
   function onClick(event) {
     const button = event.target && event.target.closest ? event.target.closest('[data-home-connect]') : null;
@@ -265,6 +301,28 @@ function mount({ document: doc, ipcRenderer, window: win = doc && doc.defaultVie
     if (action === 'claim') { event.preventDefault(); void claimFree(); return; }
     if (action === 'site') { event.preventDefault(); try { require('./api-gateway-claim').openSite(); } catch { /* 打不开就算了 */ } return; }
     if (action === 'w3-login') { event.preventDefault(); void openW3Login(); return; }
+    if (action === 'w3-next') { event.preventDefault(); void claimFree({ viaLogin: true, startStep: button.dataset.step || '' }); return; }
+    if (action === 'w3-advance') { event.preventDefault(); state.claim.advancing = true; render(); void ipcRenderer.invoke('w3-login:advance').catch(() => {}); return; }
+    // 点下立刻变「正在取消…」并禁用：关登录小窗要等 Edge 退出约 6 秒（复审 P2-3）。
+    if (action === 'w3-cancel') { event.preventDefault(); state.claim.cancelling = true; render(); void ipcRenderer.invoke('w3-login:cancel').catch(() => {}); return; }
+    if (action === 'w3-feedback') {
+      event.preventDefault();
+      try { void window.__hubFeedback?.open?.({ view: 'home', description: `首页领免费模型时 w3 登录没成功：${state.claim.error || ''}\n（可以在这里补一句你看到的现象）` }); } catch { /* 反馈打不开不影响首页 */ }
+      return;
+    }
+    if (action === 'w3-fix-compat') {
+      event.preventDefault();
+      state.claim.fixing = true; render();
+      void ipcRenderer.invoke('w3-login:fix-edge-compat').then(r => {
+        state.claim.fixing = false;
+        // 修好后主进程已自动拉起登录：接着等它登上并领取（同一个登录任务）。
+        if (r && r.ok && !r.noSetting) { state.claim.error = ''; return claimFree({ viaLogin: true, startStep: 'edge' }); }
+        state.claim.error = r && r.needsAdmin ? 'Edge 的兼容设置在整台电脑上，要管理员去掉：右键 Edge 图标 › 属性 › 兼容性，取消「以管理员身份运行」后点「登录 w3 并继续领取」。' : `没修好：${(r && r.error) || '未知原因'}`;
+        render();
+        return null;
+      }).catch(() => { state.claim.fixing = false; render(); });
+      return;
+    }
     if (action === 'accounts') { event.preventDefault(); void openAccounts(); return; }
     if (action === 'expand') {
       event.preventDefault();

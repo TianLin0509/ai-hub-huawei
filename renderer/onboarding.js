@@ -89,10 +89,41 @@ function toolLine(t, name = 'Claude Code') {
 }
 
 // 领免费模型失败时，除了「重试」还给什么：提示里说到的按钮都要有（main/ascend-free-key.js 的 code，审查 P2-1）。
-function claimFixes(code) {
-  if (code === 'needs_login') return [{ label: '打开 w3 登录窗口', act: 'w3-login', busyLabel: '正在打开…' }];
+function claimFixes(code, w3 = null) {
+  if (code === 'needs_login' || code === 'w3_paused') {
+    // 新手兜底链 v2 §4/§5：一键「登录 w3 并继续领取」，登上后主进程自动接着领；Edge 兼容层停驻时先给一键修复；取消过的给「换一种方式」。
+    const fixes = [];
+    if (w3 && w3.reason === 'edge-compat' && w3.compatWhere !== 'hklm') fixes.push({ label: '一键取消 Edge 兼容设置', act: 'w3-fix-compat', busyLabel: '正在修复…' });
+    const next = w3 && w3.chain && !w3.chain.active ? w3.chain.nextStep : null;
+    if (next && w3.reason !== 'edge-compat') fixes.push({ label: '换一种方式登录', act: 'w3-claim-next', step: next });
+    fixes.push({ label: '登录 w3 并继续领取', act: 'w3-claim', alt: fixes.length > 0 });
+    // ⑤ 都走不通：一键反馈 + 网页手动领 key 的替代路（v2 §1，复审 P2-4）。
+    if (w3 && (w3.reason === 'chain-exhausted' || ['no-edge', 'pipe-unsupported'].includes(w3.reason))) {
+      fixes.push({ label: '打开网站', act: 'site', alt: true });
+      fixes.push({ label: '一键反馈', act: 'w3-feedback', alt: true });
+    }
+    return fixes;
+  }
   if (['no_sso', 'create_failed', 'key_failed', 'no_edge', 'failed'].includes(code)) return [{ label: '打开网站', act: 'site' }];
   return [];
+}
+
+// 兜底链运行中那一行的文案与按钮（主进程推 w3-login:state，chain 见 main/w3-login-center.js）。
+const CHAIN_STEP_TEXT = { xgate: '正在免密登录…', browser: '请在日常浏览器里完成 w3 登录，登好会自动回来', edge: '请在弹出的 w3 登录小窗里登录', builtin: '请在 HUB-H 登录窗口里登录' };
+const ADVANCE_AFTER_MS = 20000;
+function chainLine(s) {
+  const c = s && s.chain;
+  if (!c || !c.active || !Array.isArray(c.steps) || !c.steps.length) return s && s.state === 'ok' ? '已登录 w3，正在领取免费模型…' : '正在准备 w3 登录…';
+  // 浏览器已经登好、正在写进 HUB-H 登录资料：说清楚在确认，不再叫用户去浏览器（复审 P1-2）。
+  const text = c.step === 'browser' && s.reason === 'browser-importing' ? '浏览器已登录，正在确认…' : CHAIN_STEP_TEXT[c.step] || '正在登录 w3';
+  return c.steps.length > 1 ? `第 ${Math.min(c.index + 1, c.steps.length)}/${c.steps.length} 步 · ${text}` : text;
+}
+function chainFixes(s, nowMs = Date.now()) {
+  const c = s && s.chain;
+  const fixes = [];
+  if (c && c.active && c.step === 'browser' && c.nextStep && Array.isArray(c.steps) && c.index < c.steps.length - 1 && s.reason !== 'browser-importing' && nowMs - (c.stepStartedAt || nowMs) >= ADVANCE_AFTER_MS) fixes.push({ label: '改用 HUB-H 登录小窗', act: 'w3-advance', busyLabel: '正在切换…' });
+  if (c && c.active) fixes.push({ label: '取消', act: 'w3-cancel', alt: true, busyLabel: '正在取消…' });
+  return fixes;
 }
 
 // 精简准备的结论：全部通过（ok / off）才自动进入；否则写还剩几项。
@@ -295,8 +326,7 @@ function createUi({ doc, win, ipcRenderer, isCompany, computeSteps, claim, sessi
         ctx.key = true;
         return put(id, { status: 'ok', detail: `已领到免费模型${view.models.length ? ` · ${view.models.length} 款` : ''}${view.model ? ` · 默认 ${view.model}` : ''}` });
       }
-      put(id, { status: 'bad', detail: (result && result.error) || '这次没领到免费模型。',
-        fixes: [{ label: '重试', act: 'retry' }, ...claimFixes(result && result.code), { label: '改用部门 key', act: 'accounts', alt: true }, { label: '先跳过', act: 'skip', alt: true }] });
+      claimFailed(id, result);
       return waitFor(id);
     }
     if (id === 'tool') {
@@ -369,14 +399,35 @@ function createUi({ doc, win, ipcRenderer, isCompany, computeSteps, claim, sessi
       else doc.getElementById('btn-rail-accounts')?.click();
       return;
     }
-    if (act === 'w3-login') {
-      // 打开 w3 登录窗口：登录完回来点「重试」（审查 P2-1）。
-      setRow(id, { busyAct: 'w3-login' });
+    if (act === 'w3-claim' || act === 'w3-claim-next') {
+      const fix = (row.fixes || []).find(f => f.act === act);
+      return claimViaLogin(id, act === 'w3-claim-next' && fix ? fix.step || '' : '');
+    }
+    if (act === 'w3-cancel') {
+      // 点下立刻变「正在取消…」：关登录小窗要等 Edge 退出（实测约 6 秒），期间不让按钮看起来没反应。
+      setRow(id, { cancelling: true, busyAct: 'w3-cancel' });
+      try { await ipcRenderer.invoke('w3-login:cancel'); } catch { /* 主进程会推终态 */ }
+      return;
+    }
+    if (act === 'w3-advance') {
+      // 切步要等浏览器步收尾：按钮保持「正在切换…」直到进入下一步（复审 P2-4：不被每秒刷新重置）。
+      setRow(id, { advancing: true, busyAct: 'w3-advance' });
+      try { await ipcRenderer.invoke('w3-login:advance'); } catch { /* 切不了就保持原步 */ }
+      return;
+    }
+    if (act === 'w3-feedback') {
+      const fb = win && win.__hubFeedback && win.__hubFeedback.open;
+      if (typeof fb === 'function') { try { void fb({ view: 'onboarding', description: `首次准备领免费模型时 w3 登录没成功：${row.detail || ''}\n（可以在这里补一句你看到的现象）` }); } catch { /* 反馈打不开不影响准备 */ } }
+      return;
+    }
+    if (act === 'w3-fix-compat') {
+      setRow(id, { busyAct: 'w3-fix-compat' });
       let r;
-      try { r = await ipcRenderer.invoke('w3-login:login'); } catch (error) { r = { state: 'error', reason: error.message }; }
+      try { r = await ipcRenderer.invoke('w3-login:fix-edge-compat'); } catch (error) { r = { ok: false, error: error.message }; }
       if (closed) return;
-      const failed = r && (r.ok === false || r.state === 'error');
-      setRow(id, { busyAct: '', detail: failed ? `w3 登录窗口没打开：${r.reason || r.error || '未知原因'}。可以再点一次。` : 'w3 登录窗口已打开：在里面登录后点「重试」。' });
+      // 修好后主进程已自动拉起登录：接着等它登上并领取（同一个登录任务，不重复开）。
+      if (r && r.ok && !r.noSetting) return claimViaLogin(id, 'edge');
+      setRow(id, { busyAct: '', detail: r && r.needsAdmin ? 'Edge 的兼容设置在整台电脑上，要管理员去掉：右键 Edge 图标 › 属性 › 兼容性，取消「以管理员身份运行」后点「登录 w3 并继续领取」。' : `没修好：${(r && r.error) || '未知原因'}` });
       return;
     }
     if (act === 'login') {
@@ -388,6 +439,51 @@ function createUi({ doc, win, ipcRenderer, isCompany, computeSteps, claim, sessi
       if (button && button.isConnected) button.disabled = false;
     }
   }
+  // 领免费模型失败：一句原因 + 下一步按钮（needs_login 时主按钮是「登录 w3 并继续领取」）。
+  function claimFailed(id, result) {
+    const code = result && result.code;
+    const w3Fix = code === 'needs_login' || code === 'w3_paused';
+    setRow(id, { status: 'bad', detail: (result && result.error) || '这次没领到免费模型。',
+      fixes: [...(w3Fix ? [] : [{ label: '重试', act: 'retry' }]), ...claimFixes(code, result && result.w3), { label: '改用部门 key', act: 'accounts', alt: true }, { label: '先跳过', act: 'skip', alt: true }] });
+  }
+  // 登录 w3 并继续领取（设计稿 B v2 §4/§5）：主进程按「免密 → 日常浏览器 → 登录小窗」往下走，登上后自动领 key 并写盘；
+  // 这一行订阅 w3-login:state 显示第几步，可取消、可在浏览器那步满 20 秒后改用小窗。点「先进入 Hub」后主进程照常跑完，这里不再碰 DOM。
+  async function claimViaLogin(id, startStep = '') {
+    const g = gen;
+    const live = () => g === gen && !closed;
+    let last = null;
+    const paint = () => {
+      if (!live() || rows.get(id)?.status !== 'run') return;
+      const row = rows.get(id) || {};
+      const cancelling = !!row.cancelling;
+      const advancing = !!row.advancing && !!(last && last.chain && last.chain.active && last.chain.step === 'browser');
+      setRow(id, { status: 'run', detail: cancelling ? '正在取消，等登录小窗关好…' : chainLine(last), fixes: chainFixes(last), advancing, busyAct: cancelling ? 'w3-cancel' : advancing ? 'w3-advance' : '' });
+    };
+    const onState = (_e, s) => { last = s; paint(); };
+    setRow(id, { status: 'run', detail: '正在准备 w3 登录…', fixes: [], cancelling: false, advancing: false });
+    ipcRenderer.on('w3-login:state', onState);
+    // 关了遮罩（先进入 Hub）就停掉每秒刷新，不空转到登录结束（复审 P2-4）。
+    const tick = setInterval(() => { if (!live()) { clearInterval(tick); return; } if (last && last.chain && last.chain.step === 'browser') paint(); }, 1000);
+    // 接上已在进行的登录（如「一键取消兼容设置」已先拉起登录）：先读一次当前状态，不干等下一次推送（复审 P1-4）。
+    void Promise.resolve().then(() => ipcRenderer.invoke('w3-login:status')).then(s => { if (!last && s && s.chain) { last = s; paint(); } }).catch(() => {});
+    let result;
+    try { result = await ipcRenderer.invoke('api-gateway:login-and-claim', { useFor: GATEWAY_KINDS.slice(), skipSilent: true, startStep }); }
+    catch (error) { result = { ok: false, error: error.message }; }
+    finally {
+      clearInterval(tick);
+      if (typeof ipcRenderer.removeListener === 'function') ipcRenderer.removeListener('w3-login:state', onState);
+    }
+    if (!live()) return;
+    if (result && result.ok) {
+      const view = require('./api-gateway-claim').savedView(result);
+      ctx.key = true;
+      setRow(id, { status: 'ok', detail: `已登录 w3 并领到免费模型${view.models.length ? ` · ${view.models.length} 款` : ''}${view.model ? ` · 默认 ${view.model}` : ''}`, fixes: [] });
+      settle(id, 'ok');
+      return;
+    }
+    claimFailed(id, result);
+  }
+
   // 登录完成（主进程推 codeagent-pool:changed）或回到 Hub 窗口时，重读一次账号；关了就不再读（审查 P2-4）。
   async function recheckLogin() {
     if (closed || rows.get('login')?.status !== 'act') return;
@@ -482,4 +578,4 @@ function createUi({ doc, win, ipcRenderer, isCompany, computeSteps, claim, sessi
   return { run, resume, pick, close, rows, get ctx() { return ctx; }, get plan() { return plan; } };
 }
 
-module.exports = { ROUTE_NAME, ROW_LABEL, GATEWAY_KINDS, OFFICE_FEATURES, contextOf, lineOf, toolReady, tileState, routePlan, countedOf, toolLine, claimFixes, prepSummary, begin, createUi };
+module.exports = { ROUTE_NAME, ROW_LABEL, GATEWAY_KINDS, OFFICE_FEATURES, contextOf, lineOf, toolReady, tileState, routePlan, countedOf, toolLine, claimFixes, chainLine, chainFixes, prepSummary, begin, createUi };

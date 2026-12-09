@@ -1437,3 +1437,283 @@ test('浏览器回传（审查 P2-2）：已有浏览器登录在进行中 → �
     assert.equal(h.rec.launches.length, 0);
   } finally { await h.center.stop(); h.cleanup(); }
 });
+
+// ---------- 新手兜底链（2026-12-09，设计稿 B v2）----------
+const waitFor = async (pred, ms = 2000) => { const end = Date.now() + ms; while (!pred()) { if (Date.now() > end) throw new Error('waitFor timeout'); await delay(5); } };
+const hangBrowser = o => new Promise(res => o.signal.addEventListener('abort', () => res({ ok: false, outcome: 'need-login', reason: 'cancelled' })));
+const chainDiag = require('../core/w3-login/chain-diag');
+
+test('兜底链 §2：第 ② 步开关三级优先——环境变量 > 用户显式设置 > 新手来源默认开、右上角默认关', async () => {
+  const steps = async (h, opts) => { const s = h.center.login(opts).chain.steps; await delay(40); h.center.cancel(); await h.center._loginPromise(); return s; };
+  const a = browserHarness(hangBrowser, { enable: false, script: [W3_PAGE] });
+  try {
+    assert.deepEqual(await steps(a, { source: 'pill' }), ['edge'], '右上角未设置：关（#77）');
+    assert.deepEqual(await steps(a, { source: 'onboarding', skipSilent: true }), ['browser', 'edge'], '一道题 / 首页卡片未设置：开');
+    a.center.setBrowserLogin(false);
+    assert.deepEqual(await steps(a, { source: 'onboarding', skipSilent: true }), ['edge'], '用户显式关掉：新手来源也关');
+  } finally { await a.center.stop(); a.cleanup(); }
+  const b = browserHarness(hangBrowser, { enable: false, script: [W3_PAGE], env: { AI_HUB_W3_BROWSER_LOGIN: '1' } });
+  try {
+    b.center.setBrowserLogin(false);
+    assert.deepEqual(await steps(b, { source: 'pill' }), ['browser', 'edge'], '环境变量强制开压过显式关');
+  } finally { await b.center.stop(); b.cleanup(); }
+});
+
+test('兜底链 §1：免密已开时新手来源先走第 ① 步；调用方刚判过没登录（skipSilent）跳过；chain=0 只跑首步', async () => {
+  const XG = { ...XGATE_PAGE, href: 'https://login.example.com/sso', xgateOrigin: 'https://login.example.com/sso' };
+  const h = browserHarness(hangBrowser, { enable: false, script: [XG, { ...XG, xgateResult: 200 }, W3_PAGE] });
+  try {
+    const s0 = await h.center.check({ reason: 'user' });
+    assert.equal(s0.xgate, 'on');
+    let st = h.center.login({ source: 'onboarding' });
+    assert.deepEqual([st.chain.steps, st.reason], [['xgate', 'browser', 'edge'], 'xgate-trying']);
+    await delay(40); h.center.cancel(); await h.center._loginPromise();
+    st = h.center.login({ source: 'onboarding', skipSilent: true });
+    assert.deepEqual(st.chain.steps, ['browser', 'edge']);
+    await delay(40); h.center.cancel(); await h.center._loginPromise();
+    st = h.center.login({ source: 'pill' });
+    assert.deepEqual(st.chain.steps, ['edge'], '右上角不走免密静默步');
+    await delay(40); h.center.cancel(); await h.center._loginPromise();
+  } finally { await h.center.stop(); h.cleanup(); }
+  const k = browserHarness(hangBrowser, { enable: false, script: [W3_PAGE], env: { AI_HUB_W3_CHAIN: '0' } });
+  try {
+    const st = k.center.login({ source: 'onboarding', skipSilent: true });
+    assert.deepStrictEqual([st.chain.steps, st.chain.nextStep], [['browser'], null], '只跑这一步：运行中没有下一步（不出「改用小窗」）');
+    await delay(40); k.center.cancel();
+    const r = await k.center._loginPromise();
+    assert.equal(r.chain.nextStep, 'edge', '停下后才给「换一种方式」的下一步');
+  } finally { await k.center.stop(); k.cleanup(); }
+});
+
+test('兜底链：浏览器那步「改用小窗」在同一个登录任务里切到 Edge，不发 login-failed，登录并继续照常领取一次', async () => {
+  const h = browserHarness(hangBrowser, { enable: false, script: [W3_PAGE] });
+  try {
+    let failed = 0, runs = 0;
+    h.center.on('login-failed', () => { failed += 1; });
+    const p = h.center.loginAndContinue('ascend-free-key', () => { runs += 1; return 'key'; }, { forceLogin: true, userInitiated: true, source: 'onboarding', skipSilent: true });
+    await waitFor(() => h.center.status().reason === 'browser-waiting');
+    const s1 = h.center.status();
+    assert.deepEqual([s1.chain.step, s1.chain.nextStep, s1.chain.index, s1.chain.active], ['browser', 'edge', 0, true]);
+    h.center.advance();
+    const r = await p;
+    assert.deepEqual(r, { ok: true, value: 'key' });
+    assert.deepEqual([runs, failed], [1, 0]);
+    assert.equal(h.rec.launches.filter(l => l.visible === true).length, 1, '切到登录小窗');
+    const s = h.center.status();
+    assert.deepEqual([s.state, s.chain.active, s.chain.lastStep, s.chain.nextStep], ['ok', false, 'edge', null]);
+    const last = chainDiag.read(h.dataDir).pop();
+    assert.deepEqual([last.source, last.outcome, last.steps.map(x => x.step + ':' + x.outcome + ':' + x.reason)], ['onboarding', 'ok', ['browser:next:advance', 'edge:ok:']]);
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('兜底链：取消停整条链，保留 nextStep；「换一种方式」从下一步起，不重跑已取消的浏览器步', async () => {
+  const h = browserHarness(hangBrowser, { enable: false, script: [W3_PAGE] });
+  try {
+    h.center.login({ source: 'onboarding', skipSilent: true });
+    await waitFor(() => h.center.status().reason === 'browser-waiting');
+    h.center.cancel();
+    const r = await h.center._loginPromise();
+    assert.deepEqual([r.state, r.reason, r.chain.active, r.chain.nextStep], ['need-login', 'browser-cancelled', false, 'edge']);
+    assert.equal(h.rec.launches.filter(l => l.visible === true).length, 0, '取消后不自动开小窗');
+    const st = h.center.login({ source: 'onboarding', startStep: 'edge' });
+    assert.deepEqual(st.chain.steps, ['edge']);
+    const r2 = await h.center._loginPromise();
+    assert.equal(r2.state, 'ok');
+    assert.equal(h.calls.length, 1, '浏览器步只跑过一次');
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('兜底链 §3：Edge 不可用（没装）时新手来源就地出结论，不让用户白登一趟浏览器', async () => {
+  // 每次登录现查（复审 P0-1 后不再沿用上一次的结论）：进浏览器步前的前置检查报「没有 Edge」。
+  const h = browserHarness(async () => ({ ok: true, cookies: [SSO] }), { enable: false, script: [W3_PAGE], centerOpts: { edgePrecheck: () => 'no-edge' } });
+  try {
+    h.center.login({ source: 'onboarding', skipSilent: true });
+    const r = await h.center._loginPromise();
+    assert.deepEqual([r.state, r.reason, r.chain.nextStep], ['error', 'no-edge', null]);
+    assert.equal(h.calls.length, 0, '没打开日常浏览器');
+    const last = chainDiag.read(h.dataDir).pop();
+    assert.deepEqual(last.steps, [{ step: 'browser', outcome: 'blocked', reason: 'no-edge', ms: 0 }]);
+    assert.match(chainDiag.feedbackSummary({ dataDir: h.dataDir }), /日常浏览器（Edge 不可用） no-edge/);
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('兜底链 §4：loginAndContinue forceLogin 在「已登录」时也真正拉起登录；不带时直接跑', async () => {
+  const h = harness({ script: [PORTAL_PAGE] });
+  try {
+    h.center.login();
+    await h.center._loginPromise();
+    assert.equal(h.center.status().state, 'ok');
+    const n = h.rec.launches.length;
+    assert.deepEqual(await h.center.loginAndContinue('f', () => 1), { ok: true, value: 1 });
+    assert.equal(h.rec.launches.length, n, '不带 forceLogin 不起 Edge');
+    assert.deepEqual(await h.center.loginAndContinue('f', () => 2, { forceLogin: true, userInitiated: true }), { ok: true, value: 2 });
+    assert.ok(h.rec.launches.length > n, 'forceLogin 真正拉起了登录');
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('兜底链 §1：全新用户免密状态未知也先试第 ① 步（免密登上即结束）；xGate 端口探活不通就跳过、不白起无头 Edge', async () => {
+  const XG = { ...XGATE_PAGE, href: 'https://login.example.com/sso', xgateOrigin: 'https://login.example.com/sso' };
+  const h = browserHarness(hangBrowser, { enable: false, script: [XG, { ...XG, xgateResult: 200 }, W3_PAGE] });
+  try {
+    const st = h.center.login({ source: 'onboarding' });
+    assert.deepEqual([st.xgate, st.chain.steps], ['unknown', ['xgate', 'browser', 'edge']]);
+    const r = await h.center._loginPromise();
+    assert.deepEqual([r.state, r.xgate, r.chain.lastStep], ['ok', 'on', 'xgate']);
+    assert.equal(h.calls.length, 0, '免密登上了，不再打开日常浏览器');
+    assert.ok(h.rec.launches.every(l => l.visible === false), '全程无头');
+  } finally { await h.center.stop(); h.cleanup(); }
+  const k = browserHarness(async () => ({ ok: true, cookies: [SSO] }), { enable: false, script: [W3_PAGE], centerOpts: { probeXgate: async () => 'absent' } });
+  try {
+    k.center.login({ source: 'onboarding' });
+    const r = await k.center._loginPromise();
+    assert.deepEqual([r.state, r.chain.lastStep], ['ok', 'browser']);
+    const last = chainDiag.read(k.dataDir).pop();
+    assert.deepEqual(last.steps.map(x => x.step + ':' + x.outcome + ':' + x.reason), ['xgate:next:no-xgate', 'browser:done:']);
+    assert.ok(k.rec.launches.every(l => l.visible === false), '跳过第 ① 步：只有导入 Cookie 用的后台 Edge');
+  } finally { await k.center.stop(); k.cleanup(); }
+});
+
+test('兜底链 §3：第 ① 步被跳过、没有近期 Edge 报错时，进浏览器步前先查本机 Edge——没有就直接出结论，不让用户白登', async () => {
+  const h = browserHarness(async () => ({ ok: true, cookies: [SSO] }), { enable: false, script: [W3_PAGE], centerOpts: { probeXgate: async () => 'absent', edgePrecheck: () => 'no-edge' } });
+  try {
+    h.center.login({ source: 'onboarding' });
+    const r = await h.center._loginPromise();
+    assert.deepEqual([r.state, r.reason], ['error', 'no-edge']);
+    assert.equal(h.calls.length, 0, '没打开日常浏览器');
+    assert.deepEqual(chainDiag.read(h.dataDir).pop().steps.map(x => x.step + ':' + x.outcome + ':' + x.reason), ['xgate:next:no-xgate', 'browser:blocked:no-edge']);
+  } finally { await h.center.stop(); h.cleanup(); }
+  const k = browserHarness(async () => ({ ok: true, cookies: [SSO] }), { enable: false, script: [W3_PAGE], centerOpts: { edgePrecheck: () => '' } });
+  try {
+    k.center.login({ source: 'onboarding', skipSilent: true });
+    const r = await k.center._loginPromise();
+    assert.deepEqual([r.state, r.chain.lastStep], ['ok', 'browser'], 'Edge 在：照常走浏览器');
+  } finally { await k.center.stop(); k.cleanup(); }
+});
+
+// ---------- 返工（复审 m32，2026-12-09）----------
+test('复审 P0-1：Edge 不可用只挡本次登录——清完内存、装好 Edge、取消兼容设置后立刻能重试（含老用户右上角）', async () => {
+  let low = true;
+  const h = harness({ script: [PORTAL_PAGE], centerOpts: { lifecycle: { lowMemoryError: () => low ? lowMemory() : null } } });
+  try {
+    const s1 = h.center.login({ source: 'pill' });
+    assert.equal(s1.reason, 'low-memory');
+    low = false;
+    h.center.login({ source: 'pill' });
+    const r = await h.center._loginPromise();
+    assert.equal(r.state, 'ok', '释放内存后右上角立即可登');
+  } finally { await h.center.stop(); h.cleanup(); }
+  let compat = 'edge-compat';
+  const k = browserHarness(async () => ({ ok: true, cookies: [SSO] }), { enable: false, script: [W3_PAGE], centerOpts: { edgePrecheck: () => compat } });
+  try {
+    k.center.login({ source: 'onboarding', skipSilent: true });
+    assert.equal((await k.center._loginPromise()).reason, 'edge-compat');
+    compat = '';
+    k.center.login({ source: 'onboarding', skipSilent: true });
+    const r = await k.center._loginPromise();
+    assert.deepEqual([r.state, r.chain.lastStep], ['ok', 'browser'], '手动取消兼容设置后重新实测、照常走浏览器');
+  } finally { await k.center.stop(); k.cleanup(); }
+  const n = harness({ script: [PORTAL_PAGE], launchFail: 1, failExtra: { message: '本机没有找到 Edge' } });
+  try {
+    n.center.login({ source: 'pill' });
+    assert.equal((await n.center._loginPromise()).reason, 'no-edge');
+    n.center.login({ source: 'pill' });
+    assert.equal((await n.center._loginPromise()).state, 'ok', '装好 Edge 后立即可登');
+  } finally { await n.center.stop(); n.cleanup(); }
+});
+
+test('复审 P1-1：低内存时新手链不先去浏览器白登；首步小窗低内存早退也落定链状态并写诊断、领 key 结果不改上一条记录', async () => {
+  const h = browserHarness(async () => ({ ok: true, cookies: [SSO] }), { enable: false, script: [W3_PAGE], centerOpts: { lifecycle: { lowMemoryError: () => lowMemory() }, edgePrecheck: () => '' } });
+  try {
+    h.center.login({ source: 'onboarding', skipSilent: true });
+    const r = await h.center._loginPromise();
+    assert.deepEqual([r.state, r.reason], ['error', 'low-memory']);
+    assert.equal(h.calls.length, 0, '没打开日常浏览器');
+  } finally { await h.center.stop(); h.cleanup(); }
+  const k = harness({ script: [PORTAL_PAGE], centerOpts: { lifecycle: { lowMemoryError: () => lowMemory() } } });
+  try {
+    chainDiag.record(k.dataDir, { at: 1, source: 'onboarding', outcome: 'ok', steps: [{ step: 'edge', outcome: 'ok', ms: 1 }] });
+    chainDiag.noteClaim(k.dataDir, 'ok');
+    const since = Date.now();
+    const s = k.center.login({ source: 'onboarding', skipSilent: true, startStep: 'edge' });
+    assert.deepEqual([s.reason, s.chain.active], ['low-memory', false], '链状态落定');
+    const list = chainDiag.read(k.dataDir);
+    assert.equal(list.length, 2, '早退也写一条诊断');
+    assert.deepEqual(list[1].steps, [{ step: 'edge', outcome: 'blocked', reason: 'low-memory', ms: 0 }]);
+    chainDiag.noteClaim(k.dataDir, 'needs_login', { since });
+    assert.deepEqual(chainDiag.read(k.dataDir).map(e => e.claimCode), ['ok', 'needs_login'], '领 key 结果记在这一次上');
+    assert.equal(chainDiag.noteClaim(k.dataDir, 'ok', { since: Date.now() + 60000 }), false, '本次没留记录时不改历史');
+  } finally { await k.center.stop(); k.cleanup(); }
+});
+
+test('复审 P1-2：浏览器已登好、正在写登录资料时点「改用小窗」→ 切到第 ③ 步，不判整链取消、不发 login-failed', async () => {
+  const h = browserHarness(async () => ({ ok: true, cookies: [SSO] }), { enable: false, script: [W3_PAGE] });
+  try {
+    let failed = 0, advanced = false;
+    h.center.on('login-failed', () => { failed += 1; });
+    h.center.on('state', s => { if (!advanced && s.reason === 'browser-importing') { advanced = true; h.center.advance(); } });
+    const r = await h.center.loginAndContinue('ascend-free-key', () => 'key', { forceLogin: true, userInitiated: true, source: 'onboarding', skipSilent: true });
+    assert.ok(advanced, '在写资料阶段点了改用小窗');
+    assert.deepEqual(r, { ok: true, value: 'key' });
+    assert.equal(failed, 0);
+    assert.equal(h.center.status().chain.lastStep, 'edge', '切到了第 ③ 步');
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('复审 P1-3：关了自动往下走时免密探活不通直接出结论、不越界拉起小窗；免密步撞 Edge 不可用给就地结论', async () => {
+  const h = browserHarness(hangBrowser, { enable: false, script: [W3_PAGE], env: { AI_HUB_W3_CHAIN: '0' }, centerOpts: { probeXgate: async () => 'absent' } });
+  try {
+    const s = h.center.login({ source: 'onboarding' });
+    assert.deepEqual(s.chain.steps, ['xgate']);
+    const r = await h.center._loginPromise();
+    assert.deepEqual([r.state, r.reason, r.chain.nextStep], ['need-login', 'chain-exhausted', 'browser'], '给「换一种方式」留下一步');
+    assert.equal(h.rec.launches.length, 0, '没拉起小窗');
+  } finally { await h.center.stop(); h.cleanup(); }
+  const k = browserHarness(hangBrowser, { enable: false, script: [W3_PAGE], env: { AI_HUB_W3_CHAIN: '0' }, launchFail: 1, failExtra: { message: '本机没有找到 Edge' } });
+  try {
+    k.center.login({ source: 'onboarding' });
+    const r = await k.center._loginPromise();
+    assert.deepEqual([r.state, r.reason], ['error', 'no-edge'], '不吞成「都没成功」');
+  } finally { await k.center.stop(); k.cleanup(); }
+});
+
+test('复审 P2-2：浏览器步被取消记 aborted 并带原因', async () => {
+  const h = browserHarness(hangBrowser, { enable: false, script: [W3_PAGE] });
+  try {
+    h.center.login({ source: 'onboarding', skipSilent: true });
+    await waitFor(() => h.center.status().reason === 'browser-waiting');
+    h.center.cancel();
+    await h.center._loginPromise();
+    assert.deepEqual(chainDiag.read(h.dataDir).pop().steps.map(x => x.step + ':' + x.outcome + ':' + x.reason), ['browser:aborted:browser-cancelled']);
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('复审 P2-4：在 login-ok 回调里用 forceLogin 发起「登录并继续」——等旧任务收尾后真正登录，不挂到兜底超时', async () => {
+  const h = harness({ script: [PORTAL_PAGE] });
+  try {
+    let inner = null;
+    h.center.on('login-ok', () => { if (!inner) inner = h.center.loginAndContinue('f', () => 'again', { forceLogin: true, userInitiated: true, timeoutMs: 60000 }); });
+    h.center.login();
+    await h.center._loginPromise();
+    const v = await Promise.race([inner, delay(3000).then(() => 'hung')]);
+    assert.deepStrictEqual(v, { ok: true, value: 'again' });
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('怠速开销（全队红线 12-09）：建好登录中心、读状态不起定时器、不加载兜底链模块；未调用登录不打开端口和子进程', () => {
+  const { spawnSync } = require('child_process');
+  const src = `
+    const os = require('os'), fs = require('fs'), path = require('path');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'w3idle-'));
+    let timersMade = 0;
+    const t = { setTimeout: (...a) => { timersMade += 1; return setTimeout(...a); }, clearTimeout, setInterval: (...a) => { timersMade += 1; return setInterval(...a); }, clearInterval };
+    const { createW3LoginCenter } = require('../main/w3-login-center');
+    const c = createW3LoginCenter({ dataDir: dir, timers: t, logger: { info() {}, warn() {} }, portalUrl: () => 'https://w3.example.com/', launchBrowser: async () => { throw new Error('should not launch'); } });
+    c.status();
+    const loaded = Object.keys(require.cache).filter(f => /chain-diag|local-callback|browser-elevation|edge-headless|ascend-free-key/.test(f)).map(f => path.basename(f));
+    require('../renderer/onboarding');
+    fs.rmSync(dir, { recursive: true, force: true });
+    console.log(JSON.stringify({ timersMade, loaded }));`;
+  const r = spawnSync(process.execPath, ['-e', src], { cwd: __dirname, encoding: 'utf8', windowsHide: true, timeout: 30000 });
+  const out = JSON.parse(String(r.stdout).trim().split('\n').pop());
+  assert.deepEqual(out, { timersMade: 0, loaded: [] }, r.stderr);
+});

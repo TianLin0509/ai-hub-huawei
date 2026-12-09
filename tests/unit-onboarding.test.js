@@ -161,7 +161,8 @@ test('精简准备的结论：全部通过才自动进入', () => {
   assert.match(ui.toolLine({ phase: 'downloading', received: 30 * 1048576, total: 60 * 1048576, etaSec: 9 }), /已下 30\/60 MB · 剩约 9 秒/);
   assert.equal(ui.toolLine({ phase: 'done' }), '');
   // 审查 P2-1：失败提示里说到的按钮要有。
-  assert.equal(ui.claimFixes('needs_login')[0].act, 'w3-login');
+  assert.equal(ui.claimFixes('needs_login')[0].act, 'w3-claim');
+  assert.equal(ui.claimFixes('needs_login')[0].label, '登录 w3 并继续领取');
   assert.equal(ui.claimFixes('key_failed')[0].act, 'site');
   assert.deepEqual(ui.claimFixes('unreachable'), []);
 });
@@ -265,4 +266,66 @@ test('主进程接口（真实 registerFirstRunIpc）：出题 → 记答案 →
   } finally {
     if (prevForce == null) delete process.env.AI_HUB_ONBOARDING; else process.env.AI_HUB_ONBOARDING = prevForce;
   }
+});
+
+test('新手兜底链界面（v2 §5）：第几步文案、浏览器那步满 20 秒才给「改用小窗」、取消；失败后的按钮', () => {
+  const ui = require('../renderer/onboarding');
+  const run = (step, index, nextStep, startedAgo) => ({ state: 'logging-in', chain: { active: true, steps: ['browser', 'edge'], step, index, nextStep, stepStartedAt: 100000 - startedAgo } });
+  assert.equal(ui.chainLine(run('browser', 0, 'edge', 0)), '第 1/2 步 · 请在日常浏览器里完成 w3 登录，登好会自动回来');
+  assert.equal(ui.chainLine(run('edge', 1, null, 0)), '第 2/2 步 · 请在弹出的 w3 登录小窗里登录');
+  assert.equal(ui.chainLine({ state: 'ok', chain: { active: false } }), '已登录 w3，正在领取免费模型…');
+  assert.equal(ui.chainLine(null), '正在准备 w3 登录…');
+  assert.equal(ui.chainLine({ chain: { active: true, steps: ['edge'], step: 'edge', index: 0 } }), '请在弹出的 w3 登录小窗里登录', '只有一步不写步号');
+  assert.deepEqual(ui.chainFixes(run('browser', 0, 'edge', 19000), 100000).map(f => f.act), ['w3-cancel']);
+  assert.deepEqual(ui.chainFixes(run('browser', 0, 'edge', 20000), 100000).map(f => f.act), ['w3-advance', 'w3-cancel']);
+  assert.deepEqual(ui.chainFixes(run('edge', 1, null, 60000), 100000).map(f => f.act), ['w3-cancel'], '最后一步没有「改用小窗」');
+  assert.deepEqual(ui.chainFixes({ chain: { active: false } }, 100000), []);
+  // 失败后：取消过的给「换一种方式」（带下一步）；兼容层停驻给一键修复（整机级的不给）；都失败给一键反馈。
+  const cancelled = ui.claimFixes('needs_login', { reason: 'browser-cancelled', chain: { active: false, nextStep: 'edge' } });
+  assert.deepEqual(cancelled.map(f => [f.act, f.step || '', !!f.alt]), [['w3-claim-next', 'edge', false], ['w3-claim', '', true]]);
+  assert.deepEqual(ui.claimFixes('needs_login', { reason: 'edge-compat', compatWhere: 'hkcu', chain: { active: false, nextStep: null } }).map(f => f.act), ['w3-fix-compat', 'w3-claim']);
+  assert.deepEqual(ui.claimFixes('needs_login', { reason: 'edge-compat', compatWhere: 'hklm', chain: { active: false } }).map(f => f.act), ['w3-claim']);
+  assert.deepEqual(ui.claimFixes('needs_login', { reason: 'chain-exhausted', chain: { active: false, nextStep: null } }).map(f => f.act), ['w3-claim', 'site', 'w3-feedback']);
+  assert.deepEqual(ui.claimFixes('w3_paused').map(f => f.act), ['w3-claim']);
+});
+
+test('首页「先连上 AI」卡片：没登录给「登录 w3 并继续领取」；登录进行中给「改用小窗」「取消登录」', () => {
+  const hint = require('../renderer/home-connect-hint');
+  const h = { mode: 'api-key' };
+  const failed = hint.hintHtml(h, { collapsed: true, claim: { available: true, error: 'x', code: 'needs_login' } });
+  assert.ok(failed.includes('data-home-connect="w3-login">登录 w3 并继续领取<'));
+  const busy = hint.hintHtml(h, { collapsed: true, claim: { available: true, busy: true, line: '第 1/2 步', chainAdvance: true, chainCancel: true } });
+  assert.ok(busy.includes('data-home-connect="w3-advance"') && busy.includes('data-home-connect="w3-cancel"'));
+  const plain = hint.hintHtml(h, { collapsed: true, claim: { available: true, busy: true, line: '正在领取' } });
+  assert.ok(!plain.includes('w3-advance') && !plain.includes('w3-cancel'));
+});
+
+test('复审返工：写资料阶段文案与不给切步；⑤ 给打开网站；首页卡片按原因给按钮、取消与切步点下即禁用', () => {
+  const ui = require('../renderer/onboarding');
+  const imp = { state: 'logging-in', reason: 'browser-importing', chain: { active: true, steps: ['browser', 'edge'], step: 'browser', index: 0, nextStep: 'edge', stepStartedAt: 0 } };
+  assert.equal(ui.chainLine(imp), '第 1/2 步 · 浏览器已登录，正在确认…');
+  assert.deepEqual(ui.chainFixes(imp, 60000).map(f => f.act), ['w3-cancel'], '写资料时不给「改用小窗」');
+  assert.deepEqual(ui.claimFixes('needs_login', { reason: 'chain-exhausted', chain: { active: false, nextStep: null } }).map(f => f.act), ['w3-claim', 'site', 'w3-feedback']);
+  const hint = require('../renderer/home-connect-hint');
+  const h = { mode: 'api-key' };
+  const next = hint.hintHtml(h, { collapsed: true, claim: { available: true, error: 'x', code: 'needs_login', w3: { reason: 'browser-cancelled', chain: { active: false, nextStep: 'edge' } } } });
+  assert.ok(next.includes('data-home-connect="w3-next" data-step="edge"') && next.includes('换一种方式登录'));
+  const compat = hint.hintHtml(h, { collapsed: true, claim: { available: true, error: 'x', code: 'needs_login', w3: { reason: 'edge-compat', compatWhere: 'hkcu', chain: { active: false } } } });
+  assert.ok(compat.includes('data-home-connect="w3-fix-compat"'));
+  const ex = hint.hintHtml(h, { collapsed: true, claim: { available: true, error: 'x', code: 'needs_login', w3: { reason: 'chain-exhausted', chain: { active: false } } } });
+  assert.ok(ex.includes('data-home-connect="w3-feedback"') && ex.includes('data-home-connect="site"'));
+  const busy = hint.hintHtml(h, { collapsed: true, claim: { available: true, busy: true, line: 'x', chainAdvance: true, chainCancel: true, cancelling: true, advancing: true } });
+  assert.ok(/data-home-connect="w3-cancel" disabled>正在取消…/.test(busy) && /data-home-connect="w3-advance" disabled>正在切换…/.test(busy));
+});
+
+test('复审 P1-4/P1-5：接上进行中的登录先读一次状态；首启反馈预填的页面被反馈弹窗采用', () => {
+  const ui0 = require('../renderer/onboarding');
+  const ob = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'onboarding.js'), 'utf8');
+  const home = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'home-connect-hint.js'), 'utf8');
+  for (const src of [ob, home]) assert.match(src, /ipcRenderer\.invoke\('w3-login:status'\)\)\.then\(s => \{ if \(!last && s && s\.chain\)/);
+  const fb = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'hub-feedback.js'), 'utf8');
+  assert.match(fb, /if \(prefill && typeof prefill\.view === 'string' && prefill\.view\.trim\(\)\) ctx = \{ \.\.\.ctx, view: prefill\.view\.trim\(\), kind: '' \};/);
+  const run1 = { chain: { active: true, steps: ['browser'], step: 'browser', index: 0, nextStep: null, stepStartedAt: 0 } };
+  assert.deepEqual(ui0.chainFixes(run1, 60000).map(f => f.act), ['w3-cancel'], '只有一步时不给「改用小窗」');
+  assert.deepEqual(ui0.chainFixes({ chain: { ...run1.chain, nextStep: 'edge' } }, 60000).map(f => f.act), ['w3-cancel'], '即使带了 nextStep，也只在还有下一步可跑时给');
 });

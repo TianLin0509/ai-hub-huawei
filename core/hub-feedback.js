@@ -58,10 +58,10 @@ function sceneOfKind(kind) {
   return base === 'codeagent' ? 'codeagent' : '';
 }
 // 反馈入口所在的页面（renderer currentAppToolbarView 的名字，门户另记）→ 场景。
-const VIEW_SCENES = [[/门户|company-w3/i, 'w3'], [/桌宠|hub-pet/i, 'pet'], [/分身/, 'avatar'], [/助理/, 'assistant'], [/PPT/i, 'ppt'],
+const VIEW_SCENES = [[/门户|company-w3|onboarding|首启|准备|\bw3\b/i, 'w3'], [/桌宠|hub-pet/i, 'pet'], [/分身/, 'avatar'], [/助理/, 'assistant'], [/PPT/i, 'ppt'],
   [/更新|升级/, 'update'], [/会议室/, 'meeting'], [/群聊/, 'group'], [/\bDSH\b/i, 'dsh'], [/CodeAgent/i, 'codeagent']];
 // 描述里提到的功能（含错误卡预填的「出错的功能区」）→ 场景。
-const DESC_SCENES = [[/门户|company-w3/i, 'w3'], [/桌宠/, 'pet'], [/\bDSH\b|公司模型反代/i, 'dsh'], [/\bcodex\b/i, 'codex'], [/CodeAgent/i, 'codeagent'],
+const DESC_SCENES = [[/门户|company-w3|\bw3\b|免密|xgate|登录|领(?:取)?[^。\n]{0,8}key|免费模型/i, 'w3'], [/桌宠/, 'pet'], [/\bDSH\b|公司模型反代/i, 'dsh'], [/\bcodex\b/i, 'codex'], [/CodeAgent/i, 'codeagent'],
   [/分身/, 'avatar'], [/助理/, 'assistant'], [/PPT/i, 'ppt'], [/一键更新|更新|升级|安装包/, 'update'], [/会议室|会议/, 'meeting'], [/群聊/, 'group']];
 // 发送前追加的「本机 CLI 识别诊断」固定列出 Codex / CodeAgent / DSH，排查会话头写着会话类型：都不是用户说的功能，识别前去掉（R37 审查 #1）。
 const DIAG_HEAD = '## 本机 CLI 识别诊断';

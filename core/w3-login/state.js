@@ -27,6 +27,8 @@ const REASONS = {
   'signed-out': '已退出 w3 登录，自动登录已暂停',
   'pipe-retry': 'Edge 的安全通道暂未连上，请稍后重试',
   'browser-cancelled': '已取消浏览器登录',
+  'xgate-trying': '正在免密登录',
+  'chain-exhausted': 'w3 暂时登不上：几种登录方式都没成功',
   'browser-busy': '已有一个浏览器登录在进行中，请先在浏览器里完成或取消',
   'pipe-unsupported': '这台电脑的 Edge 用不了登录中心的安全通道，各功能已改用原来的登录方式',
 };

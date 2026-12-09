@@ -5899,6 +5899,17 @@ require('./main/ipc/mailbox-handlers').registerMailboxIpc(ipcMain, {
 });
 registerConfigIpc(ipcMain, {
   lanPoolService,
+  getW3LoginCenter: () => w3LoginCenter,
+  // 隔离 E2E 才有：AI_HUB_TEST_FREE_CLAIM_GATEWAY 指向本机假网关时，领 key 改为「w3 已登录就发假 key，否则 needs_login」；
+  // 判定与 w3 测试钩子同一套（隔离临时数据目录 + 显式测试实例），生产实例恒为 null。
+  freeClaimTestHook: () => {
+    const url = process.env.AI_HUB_TEST_FREE_CLAIM_GATEWAY;
+    if (!url || !/^http:\/\/127\.0\.0\.1:\d+\//.test(url) || !w3LoginCenter) return null;
+    if (!require('./core/w3-login/test-isolation').w3TestHooksEnabled({ dataDir: getHubDataDir() })) return null;
+    return { baseURL: url, claim: async () => (w3LoginCenter.status().state === 'ok'
+      ? { ok: true, key: 'sk-' + 'e2e0fake0free0key', tookMs: 5 }
+      : { ok: false, code: 'needs_login', message: '还没登录 w3：点「登录 w3 并继续领取」', tookMs: 5 }) };
+  },
   companyProxyService,
   prepareNewClaudeAccount: payload => vpsLogin.enabled() ? vpsLogin.prepareNew(payload) : Promise.resolve({}),
   requireClaudeExit: () => vpsLogin.enabled(),
