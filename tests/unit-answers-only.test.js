@@ -170,7 +170,7 @@ test('answers-only toggle flips the root class, the pressed state, and remembers
 
 test('answers-only CSS hides process parts but never the answer bubble or permission boxes', () => {
   const css = fs.readFileSync(path.join(__dirname, '../renderer/styles/simple-chat.css'), 'utf8');
-  const rules = css.split('\n').filter(l => l.startsWith('html.hub-answers-only')).join('\n');
+  const rules = css.split('\n').filter(l => l.startsWith('html.hub-answers-only .msg-overlay')).join('\n');
   for (const part of ['.chat-progress-timeline', '.chat-process', '.turn-files', '.turn-delivery-summary', '.turn-live-steps', '.turn-foot-tools', '.team-notice'])
     assert.ok(rules.includes(part), part);
   assert.doesNotMatch(rules, /\.turn-perm[^,)]*\) \{|\.turn-perm \{/);
@@ -195,7 +195,7 @@ test('the same 📌 merge applies to CodeAgent, Claude and Codex cards', () => {
 
 test('answers-only CSS: tool-only activity cards hide only when not running and not waiting for permission (复审二轮)', () => {
   const css = fs.readFileSync(path.join(__dirname, '../renderer/styles/simple-chat.css'), 'utf8');
-  const rules = css.split(/\r?\n/).filter(l => l.startsWith('html.hub-answers-only'));
+  const rules = css.split(/\r?\n/).filter(l => l.startsWith('html.hub-answers-only .msg-overlay'));
   const activity = rules.filter(l => l.includes("data-phase='activity'"));
   assert.equal(activity.length, 1);
   assert.match(activity[0], /\.turn-card\.assistant\[data-chat-style='message'\]:not\(:has\(\.turn-live, \.turn-perm[,)]/);
@@ -206,7 +206,7 @@ test('answers-only CSS: tool-only activity cards hide only when not running and 
 
 test('answers-only CSS keeps outcome / upgrade-hint cards and leaves no dangling separator (复审 P2-1, P2-2)', () => {
   const css = fs.readFileSync(path.join(__dirname, '../renderer/styles/simple-chat.css'), 'utf8');
-  const rules = css.split(/\r?\n/).filter(l => l.startsWith('html.hub-answers-only'));
+  const rules = css.split(/\r?\n/).filter(l => l.startsWith('html.hub-answers-only .msg-overlay'));
   const activity = rules.find(l => l.includes("data-phase='activity'"));
   assert.match(activity, /:not\(:has\([^)]*\.turn-native-outcome[^)]*\.cav-inline-slot/);
   // HUB-H 实际 DOM：失败 / 中断 / 没有正文的结局写在 .turn-native-outcome，CodeAgent 升级提示槽是 .cav-inline-slot。
@@ -216,4 +216,66 @@ test('answers-only CSS keeps outcome / upgrade-hint cards and leaves no dangling
   // 底栏只有「工具 N 条」和时间时，藏掉工具后不留开头的「·」。
   assert.ok(rules.some(l => l.includes('.turn-foot-tools:first-child + .sep')));
   assert.ok(rules.some(l => l.includes('.sep:has(+ .turn-foot-tools)')));
+});
+// 2026-12-09：「只看回答」也覆盖群聊卡片。
+test('group sequence: rows the caller marks as the answer render as is-answer', () => {
+  const html = renderMessageSequence([
+    { id: 'p', phase: 'commentary', text: '早先进展' },
+    { id: 'last', phase: 'commentary', text: '最后一句回答' },
+  ], { escapeHtml: String, renderMarkdown: s => `<p>${s}</p>`, answerIds: new Set(['last']) });
+  assert.match(html, /conversation-progress-row" data-message-id="p"/);
+  assert.match(html, /is-answer" data-message-id="last"/);
+  // 思考行即使被点名也不算回答（HUB-H 思考行用 data-from-thinking 标记）。
+  const thought = renderMessageSequence([{ id: 't', phase: 'commentary', fromThinking: true, text: '思考' }],
+    { escapeHtml: String, renderMarkdown: s => s, answerIds: new Set(['t']) });
+  assert.doesNotMatch(thought, /is-answer/);
+});
+
+test('a second answers-only button (group composer) shares the same switch', () => {
+  const store = new Map();
+  const storage = { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) };
+  const made = [];
+  const rootClasses = new Set();
+  const doc = {
+    documentElement: { classList: { toggle: (c, on) => (on ? rootClasses.add(c) : rootClasses.delete(c)) } },
+    querySelectorAll: () => [], dispatchEvent() {}, defaultView: { CustomEvent: class { constructor(t, i) { this.detail = i?.detail; } } },
+    createElement: () => { const b = { attrs: {}, cls: new Set(), handlers: {}, setAttribute(k, v) { this.attrs[k] = v; },
+      addEventListener(t, f) { this.handlers[t] = f; }, classList: { toggle(c, on) { on ? b.cls.add(c) : b.cls.delete(c); } } }; made.push(b); return b; },
+  };
+  const view = createAnswersOnlyView({ document: doc, storage });
+  const groupBtn = view.makeButton('composer-chip mr-composer-answers-only');
+  assert.equal(groupBtn.className, 'composer-chip mr-composer-answers-only');
+  groupBtn.handlers.click({ preventDefault() {}, stopPropagation() {} });
+  assert.equal(rootClasses.has('hub-answers-only'), true);
+  assert.equal(view.button.attrs['aria-pressed'], 'true');
+  assert.equal(groupBtn.attrs['aria-pressed'], 'true');
+  view.button.handlers.click();
+  assert.equal(groupBtn.attrs['aria-pressed'], 'false');
+});
+
+test('group CSS hides process rows, tools, notes and pure-progress cards but never my questions or running cards', () => {
+  const css = fs.readFileSync(path.join(__dirname, '../renderer/styles/simple-chat.css'), 'utf8');
+  const rules = css.split(/\r?\n/).filter(l => l.startsWith('html.hub-answers-only .mr-gc-messages')).join('\n');
+  for (const part of ['.conversation-progress-row:not(.is-answer)', '.conversation-activity', '.conversation-header-activity', '.turn-delivery-summary', '.mr-gc-sysnote', "[data-dispatch-kind='orchestration']", "[data-dispatch-kind='orch-notice']", "[data-ao-empty='1']", ":not([data-ao-pinned='1'])"])
+    assert.ok(rules.includes(part), part);
+  assert.match(rules, /\.mr-gc-msg\.ai:not\(\.pending\)/);
+  assert.match(rules, /:not\(:has\(\.is-answer\)\)/);
+  assert.doesNotMatch(rules, /data-user-question='true'/);
+});
+
+test('group history keeps the thinking flag when it is saved (复审 P1-3)', () => {
+  const os = require('os');
+  const { GroupChatOrchestrator } = require('../core/group-chat-orchestrator')._private;
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'answers-only-thinking-'));
+  const orch = new GroupChatOrchestrator(root, 'meeting');
+  const { turnNum, runId } = orch.beginTurn('prompt');
+  const receipt = orch.recordTurnPrompt(turnNum, 'sid', 'prompt', { runId, kind: 'codex', memberId: 'm1' });
+  orch.setSendStatus(turnNum, 'sid', 'ok', { attemptId: receipt.attemptId, acknowledgementSource: 'codex-app-server', providerTurnId: 't', providerThreadId: 'thread' });
+  assert.equal(orch.recordDisplayMessages(receipt.attemptId, [
+    { id: 'th', text: 'thinking', phase: 'commentary', fromThinking: true, providerTurnId: 't', ts: 1 },
+    { id: 'sp', text: 'spoken', phase: 'commentary', providerTurnId: 't', ts: 2 },
+  ]), true);
+  const stored = orch.state.displayMessagesByAttempt[receipt.attemptId];
+  assert.equal(stored.find(m => m.id === 'th').fromThinking, true);
+  assert.equal('fromThinking' in stored.find(m => m.id === 'sp'), false);
 });

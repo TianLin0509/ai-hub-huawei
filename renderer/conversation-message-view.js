@@ -112,11 +112,12 @@ function renderSequenceActivity(messages, escapeHtml) {
     activities.reduce((n,m) => n + m.toolCalls.length, 0));
 }
 const { isPinnedAnswer } = require('../core/answer-marker');
-function renderMessageSequence(messages,{escapeHtml,renderMarkdown,plainProgress=false,activityInHeader=false,foldLong=true}) {
+// answerIds：调用方认定为回答的进展行（如群聊里没标结果的已结束回合的最后一句话），同样按 is-answer 显示。
+function renderMessageSequence(messages,{escapeHtml,renderMarkdown,plainProgress=false,activityInHeader=false,foldLong=true,answerIds=null}) {
   return messages.filter(m=>m && (m.text || m.toolCalls?.length) && !(activityInHeader && m.toolCalls?.length && !m.text))
     .map(m=>activityInHeader && m.toolCalls?.length ? {...m,toolCalls:[]} : m).map(m=>m.phase==='commentary' && !m.toolCalls?.length
     // 对用户说的 📌 开头的话是回答：不截成两行（is-answer，2026-12-09）；思考里的 📌 仍是思考。
-    ? `<section class="conversation-entry conversation-progress-row${!m.fromThinking && isPinnedAnswer(m.text) ? ' is-answer' : ''}" data-message-id="${escapeHtml(m.id || '')}" data-phase="commentary"${m.fromThinking ? ' data-from-thinking="1"' : ''}>`
+    ? `<section class="conversation-entry conversation-progress-row${!m.fromThinking && (isPinnedAnswer(m.text) || answerIds?.has(m.id)) ? ' is-answer' : ''}" data-message-id="${escapeHtml(m.id || '')}" data-phase="commentary"${m.fromThinking ? ' data-from-thinking="1"' : ''}>`
       + renderProgressRow(m, {escapeHtml,renderMarkdown,plainProgress,foldLong}) + '</section>'
     : `<section class="conversation-entry" data-message-id="${escapeHtml(m.id || '')}" data-phase="${escapeHtml(m.phase || 'message')}">`
     + `<div class="conversation-entry-head"><span class="conversation-phase">${phaseLabel(m.phase)}</span>`

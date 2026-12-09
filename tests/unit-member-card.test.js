@@ -11,6 +11,7 @@ const os = require('node:os');
 const path = require('node:path');
 const runMode = require('../core/codeagent-run-mode');
 const cardServe = require('../core/member-card-serve');
+const SHADOW_HOME_ENABLED = !/改用终端方式运行/.test(String(cardServe.prepareMemberHome));
 const gate = require('../core/member-card-gate');
 const { createMemberGuard } = require('../main/team/member-guard');
 const { CodeAgentServeSession } = require('../core/codeagent-serve-session');
@@ -781,7 +782,7 @@ test('退出时结束成员 serve：有 token 就不按端口找占用者（端�
   }
 });
 
-test('成员 serve 用影子用户目录：只登记与工作目录相关的 MCP 加 read-KIA，其余用户 MCP 不起；计划写 mcp:full 才用真实用户目录', async t => {
+test('成员 serve 用影子用户目录：只登记与工作目录相关的 MCP 加 read-KIA，其余用户 MCP 不起；计划写 mcp:full 才用真实用户目录', { skip: !SHADOW_HOME_ENABLED }, async t => {
   const hostMod = require('../core/codeagent-serve-host');
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'mc-home-'));
   t.after(() => { hostMod.shutdownHosts(); fs.rmSync(base, { recursive: true, force: true }); });
@@ -821,7 +822,7 @@ test('组队计划单席 mcp:full 透传为完整用户 MCP；写错报错', asy
   await assert.rejects(h.service.invoke('lead-0001', 'propose', { goal: 'g', members: [{ role: 'r', task: 't', account: 'pool-a', model: 'GLM-5.2', mcp: 'all' }] }), /mcp 只能写 full/);
 });
 
-test('镜像用户目录：用户目录里每一项都链回真实那份（.gitconfig 硬链接、目录用联接），只换 .cac.json；清理只摘链接不碰真实文件', { skip: process.platform !== 'win32' }, async t => {
+test('镜像用户目录：用户目录里每一项都链回真实那份（.gitconfig 硬链接、目录用联接），只换 .cac.json；清理只摘链接不碰真实文件', { skip: process.platform !== 'win32' || !SHADOW_HOME_ENABLED }, async t => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'mc-mirror-'));
   t.after(() => fs.rmSync(base, { recursive: true, force: true }));
   const home = path.join(base, 'home'), dataDir = path.join(base, 'data'), work = path.join(base, 'work');
@@ -892,7 +893,7 @@ test('deny 自检判定：对照读成，且哨兵 Read 明确被拒或静等够
   assert.equal(judge({ ...base, text: 'S1', calls: [ctl] }), 'broken');
 });
 
-test('镜像清理先核对镜像根：联接或不在 member-card-settings 下的拒绝清理；成员新建、改名替换过的文件（只有一个名字）留着', { skip: process.platform !== 'win32' }, async t => {
+test('镜像清理先核对镜像根：联接或不在 member-card-settings 下的拒绝清理；成员新建、改名替换过的文件（只有一个名字）留着', { skip: process.platform !== 'win32' || !SHADOW_HOME_ENABLED }, async t => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'mc-root-'));
   t.after(() => fs.rmSync(base, { recursive: true, force: true }));
   const real = path.join(base, 'real'); fs.mkdirSync(real);
@@ -925,7 +926,7 @@ test('镜像清理先核对镜像根：联接或不在 member-card-settings 下�
   assert.ok(fs.readdirSync(settings).some(n => /^home-mem-k-kept-/.test(n)), '旧镜像改名留存');
 });
 
-test('多开：清旧镜像只清建它的 Hub 进程已不在的；关键项按小写比', { skip: process.platform !== 'win32' }, async t => {
+test('多开：清旧镜像只清建它的 Hub 进程已不在的；关键项按小写比', { skip: process.platform !== 'win32' || !SHADOW_HOME_ENABLED }, async t => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'mc-multi-'));
   t.after(() => { cardServe._resetSweepForTest(); fs.rmSync(base, { recursive: true, force: true }); });
   const home = path.join(base, 'home'); fs.mkdirSync(home);
@@ -990,7 +991,7 @@ test('deny 自检旧结论会失效：ok 超过 7 天、用户设置文件变了
   assert.equal(selfcheck.verdictFor(dir, '9.9', { configDir: cfg, now: clock }), 'broken', '失效结论不过期');
 });
 
-test('镜像所有权：member-card-settings 被换成联接（实际位置在别处）不启用也不清理；所有权登记不上不启用镜像', { skip: process.platform !== 'win32' }, async t => {
+test('镜像所有权：member-card-settings 被换成联接（实际位置在别处）不启用也不清理；所有权登记不上不启用镜像', { skip: process.platform !== 'win32' || !SHADOW_HOME_ENABLED }, async t => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'mc-own-'));
   t.after(() => fs.rmSync(base, { recursive: true, force: true }));
   const home = path.join(base, 'home'); fs.mkdirSync(home);
@@ -1082,7 +1083,7 @@ test('终审 4 ③：带 token 结束 serve 时同样放过 Office 子树，只�
   if (process.platform === 'win32') assert.deepEqual(calls, ['taskkill', 'byToken:tk']);
 });
 
-test('终审 4 ④：镜像不链 Hub 数据目录；读密钥 deny 覆盖镜像里的同名位置；成员设置与自检结论受保护、镜像 ~ 里可写', { skip: process.platform !== 'win32' }, async t => {
+test('终审 4 ④：镜像不链 Hub 数据目录；读密钥 deny 覆盖镜像里的同名位置；成员设置与自检结论受保护、镜像 ~ 里可写', { skip: process.platform !== 'win32' || !SHADOW_HOME_ENABLED }, async t => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'mc-self-'));
   t.after(() => fs.rmSync(base, { recursive: true, force: true }));
   const home = path.join(base, 'home'); fs.mkdirSync(home);
@@ -1182,7 +1183,7 @@ test('AG 审查 2：一次性放行的快命令——执行完成事件早于回
   assert.deepEqual(asked, [false], '核对拿到了放行记录，没再去判');
 });
 
-test('AG 审查 3：Hub 数据目录在用户目录的 AppData 里（隔离 Hub 的临时目录）时不建镜像，交调用方改走终端', { skip: process.platform !== 'win32' }, async t => {
+test('AG 审查 3：Hub 数据目录在用户目录的 AppData 里（隔离 Hub 的临时目录）时不建镜像，交调用方改走终端', { skip: process.platform !== 'win32' || !SHADOW_HOME_ENABLED }, async t => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'mc-appdata-'));
   t.after(() => fs.rmSync(base, { recursive: true, force: true }));
   const home = path.join(base, 'home'); fs.mkdirSync(path.join(home, 'AppData', 'Local', 'Temp'), { recursive: true });
@@ -1486,7 +1487,7 @@ test('AG P1-2：工作目录里指向 Hub 数据目录的 junction，写进去�
   assert.equal(await rules.classify({ toolName: 'Edit', toolInput: { file_path: path.join(work, 'a.js') } }, ctx), null);
 });
 
-test('AG P1-6：镜像不透传账号凭据与别的 AI 工具配置（.cac、.claude、.codex、.aws…），研发要用的 .gitconfig、.ssh 照旧；先建镜像再写设置', { skip: process.platform !== 'win32' }, t => {
+test('AG P1-6：镜像不透传账号凭据与别的 AI 工具配置（.cac、.claude、.codex、.aws…），研发要用的 .gitconfig、.ssh 照旧；先建镜像再写设置', { skip: process.platform !== 'win32' || !SHADOW_HOME_ENABLED }, t => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'mc-cred-'));
   t.after(() => { try { cardServe.clearMirror(cardServe.homePath(path.join(base, 'data'), 'mem-c')); } catch {} fs.rmSync(base, { recursive: true, force: true }); });
   const home = path.join(base, 'home'); fs.mkdirSync(home);

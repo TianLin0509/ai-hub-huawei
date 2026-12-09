@@ -843,6 +843,55 @@ function buildCodeAgentPtyLaunch(id, kind, opts, cwd, env, config, auth = null, 
   let bridgeTrim = null;
   let bridgeSettings = null;
   let marketMcpNotice = '';
+  // 要禁用的 MCP 名字先攒齐，最后合成一个 --disabled-mcp-servers（CLI 只认一个逗号分隔的值）。
+  const disabledMcp = [];
+  const checkDisabledFlag = () => {
+    const cached = require('./codeagent-market-mcp').disableFlagSupport(config.command);
+    if (cached !== null) return cached;
+    try {
+      const opts = { encoding: 'utf8', windowsHide: true, timeout: 4000, maxBuffer: 1024 * 1024 };
+      const r = process.platform === 'win32'
+        ? require('child_process').spawnSync(require('./windows-powershell').windowsPowerShellPath(), ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', require('./codeagent-config').commandHead(config.command) + ' --help'], opts)
+        : require('child_process').spawnSync(config.command, ['--help'], opts);
+      return !r.error && r.status === 0 && /(?:^|\s)--disabled-mcp-servers(?:[\s=,]|$)/m.test(String(r.stdout || ''));
+    } catch { return false; }
+  };
+  // AI 市场下载、在 Hub 资源页关掉的 MCP：只按 Hub 自己的设置临时注入，不改 CodeAgent 配置文件。
+  // 设置读不了：照常按全部开启启动、只记日志（资源页开关行就地写原因）；旧版 CodeAgent 不认禁用参数：照常启动、不另做过滤，提示已关的仍会加载。
+  let hubOffMcp = [];
+  try {
+    const market = require('./codeagent-market-mcp'), loaded = market.loadSettings(hubDataDir);
+    const flagSupported = loaded.disabled.length ? checkDisabledFlag() : true;
+    hubOffMcp = flagSupported ? loaded.disabled : [];
+    // 设置读不了：照常按全部开启启动，只记日志，不再每次启动都推右上角常驻条（2026-12-04 提示盘点 B02）；
+    //   资源页的 MCP 开关行会就地显示「读不了」并置灰。旧版 CodeAgent 不认禁用参数（用户关掉的仍会加载）照旧提示。
+    if (loaded.error) console.warn('[codeagent] ' + loaded.error + '；这次按全部开启启动。');
+    marketMcpNotice = market.launchNotice({ hubOff: loaded.disabled, flagSupported });
+  } catch (error) { console.warn('[codeagent] AI 市场 MCP 开关设置读不了（' + error.message + '）；这次按全部开启启动。'); }
+  if (marketMcpNotice) console.warn('[codeagent] ' + marketMcpNotice);
+  // 分身会话（avatar-agent）与只读队友来访会话（visitorRo）都只读工作目录内的文件，用不到任何 MCP 插件（只读来访守卫也会 100% 拦掉 MCP）：
+  // 把本机 ~/.cac.json 与当前账号配置目录 .cac.json 里登记的插件（全局 + 这个目录的）全部禁用，免得每次拉起一串无用插件甚至留下孤儿进程。
+  if (opts.purpose === 'avatar-agent' || visitorRo) {
+    try {
+      const homeDir = env.USERPROFILE || env.HOME || '';
+      const norm = p => String(p || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+      const cacFiles = [...new Set([homeDir ? path.join(homeDir, '.cac.json') : '', config.configDir ? path.join(config.configDir, '.cac.json') : ''].filter(Boolean))];
+      const names = new Set();
+      for (const f of cacFiles) {
+        try {
+          const cac = JSON.parse(fs.readFileSync(f, 'utf8').trimStart());
+          const project = cac && cac.projects ? Object.entries(cac.projects).find(([k]) => norm(k) === norm(cwd))?.[1] : null;
+          for (const n of [...Object.keys(cac?.mcpServers || {}), ...Object.keys(project?.mcpServers || {})]) {
+            if (/^[\w.@-]{1,80}$/.test(n)) names.add(n);
+          }
+        } catch { /* 该文件不存在或读不了 */ }
+      }
+      disabledMcp.push(...names);
+    } catch { /* 读不到配置：照常启动 */ }
+  }
+  // 只收一个逗号分隔的值（help：e.g. "foo,bar"）；空格分开时第二个名字被当成提问位置参数，CodeAgent 报 too many arguments 直接退出
+  disabledMcp.push(...hubOffMcp);
+  if (disabledMcp.length && checkDisabledFlag()) require('./codeagent-market-mcp').mergeDisabledArg(args, disabledMcp);
   const mcpPaths = singleCodeAgentMcpConfig(id, [...(mcp.configPaths || []), ...(memberMcp && memberMcp.file ? [memberMcp.file] : [])], hubDataDir);
   if (mcpPaths.length) args.push('--mcp-config', ...mcpPaths);
   if (mcp.profile !== 'full') args.push('--strict-mcp-config');

@@ -132,7 +132,7 @@ test('② 宿主接线：DSH / Codex 已接线；ACP 分支提前返回前登记
   assert.match(wiring, /WIRED_FAMILIES = new Set\(\['claude', 'dsh', 'codex', \.\.\.require\('\.\/acp-cli-families'\)\.kinds\(\)\]\)/);
   assert.match(wiring, /acpSid: info\.acpSid \|\| undefined/);
   const sm = read('core/session-manager.js');
-  const register = sm.indexOf("ACP / Codex 分支在这里提前返回，登记必须在返回之前");
+  const register = sm.indexOf("if (channelPlan.primary === 'structured') this._registerChannel(id, kind, info, ptyProcess, channelPlan");
   const early = sm.indexOf('return this._toPublic(info);', register);
   assert.ok(register > 0 && early > register, '登记在 ACP 分支 return 之前');
   assert.match(sm.slice(register, early), /this\._registerChannel\(id, kind, info, ptyProcess, channelPlan/);

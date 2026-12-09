@@ -654,7 +654,9 @@ class GroupChatOrchestrator {
     const safe=messages.filter(m=>m && m.id && typeof m.text==='string'
       && (!m.providerTurnId || m.providerTurnId===attempt.providerTurnId))
       .map(m=>({id:m.id,text:m.text,phase:m.phase || 'message',ts:m.ts,
-        providerTurnId:m.providerTurnId || null,...(m.toolCalls?.length ? {toolCalls:m.toolCalls} : {})}));
+        providerTurnId:m.providerTurnId || null,...(m.toolCalls?.length ? {toolCalls:m.toolCalls} : {}),
+        // 思考标记要跟着落盘：丢了它，群聊卡片会把思考当成对用户说的话，「只看回答」下甚至当回答显示。
+        ...(m.fromThinking ? {fromThinking:true} : {})}));
     if(!safe.length)return false;
     const byAttempt=this.state.displayMessagesByAttempt || (this.state.displayMessagesByAttempt={});
     const previous=byAttempt[attemptId] || [];

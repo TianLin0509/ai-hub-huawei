@@ -4428,6 +4428,7 @@ try {
     teamOfLead: id => global.__teamService?.teamOfLead?.(id) || null,
     getCards: () => progressCards?.snapshot() || [],
     teammates: () => global.__teammates || null,
+    // 2026-12-06 对齐上游版本：建会话可选后端（与组队成员同一集合、按公司策略过滤）、自动挂到负责人名下；同队发话走组队消息；关会话与侧栏「关闭」同一动作。
     listBackends: () => require('./main/team/backends').listTeamBackends({ config: getHubConfig(), dataDir: getHubDataDir() }),
     adoptHubChild: args => global.__teamService?.adoptHubChild?.(args) || { ok: false, reason: '组队服务没有启动' },
     teamInvoke: (sid, action, args) => { if (!global.__teamService) throw Error('组队服务没有启动'); return global.__teamService.invoke(sid, action, args); },

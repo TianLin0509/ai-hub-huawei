@@ -2601,13 +2601,32 @@ if (typeof document !== 'undefined') (function () {
     //   按 status 给占位文案 + 失败原因，让用户知道发生了什么、下一步点哪里。
     //   settle 态即使被调用方标了 empty 也不显示"思考中"——已经结束的轮不存在"思考中"。
     let body;
+    // 「只看回答」用的两个标记（2026-12-09）：data-ao-pinned＝正文就是 📌 回答（单段进展卡也要留）；
+    // data-ao-empty＝已经停下、过程里一句回答都没有（只看回答时整张藏，不留空白框）。运行中的卡不标，状态要看得见。
+    let aoAttrs = '';
+    const aoRunning = isPending || ['running', 'streaming', 'thinking', 'queued', 'accepted', 'waiting',
+      'awaiting_binding', 'awaiting_final_text', 'recovering'].includes(status);
+    if (!isUser && require('../core/answer-marker').isPinnedAnswer(contentStr)) aoAttrs += ' data-ao-pinned="1"';
     if (trustedRepoRequired) {
       body = `<div class="mr-gc-md mr-gc-empty-placeholder">${escapeHtml(trustedRepo.MESSAGE)}</div>`
         + (hasContent ? `<div class="mr-gc-md">${require('./conversation-message-view').renderMessageBody(contentStr,
           { isUser: false, escapeHtml, renderMarkdown, foldLong: false })}</div>` : '');
     } else if (!isUser && Array.isArray(message.displayMessages) && message.displayMessages.length) {
+      // 已正式结束、却没有任何标成结果的说话时，最后一句对用户说的话就是回答：按回答显示，「只看回答」下也留着。
+      // 只认正常完成的正式回答卡；进展卡、补充回复运行中、中断/失败/交接的卡不认，免得把半截进展当回答。
+      // 空白行和整行给 Hub 看的暗号（压缩、续接、无新进展）不算说话，不抢走前面的真回答；句中提到的不受影响。
+      const stripHubMarks = t => String(t || '').replace(/^\s*`?\[\[hub:(?:compact(?:-continue)?|no-update)\]\]`?\s*$/gm, '').trim();
+      const said = m => m && !m.fromThinking && m.phase !== 'activity' && !!stripHubMarks(m.text);
+      const spoken = message.displayMessages.filter(said);
+      const finishedAnswer = !aoRunning && ['', 'completed', 'manual_extracted'].includes(status)
+        && message.status !== 'progress_update' && message.phase !== 'commentary';
+      const lastId = spoken.at(-1)?.id;
+      const answerIds = finishedAnswer && lastId && !spoken.some(m => m.phase !== 'commentary') ? new Set([lastId]) : null;
+      const isAnswerRow = require('../core/answer-marker').isPinnedAnswer;
+      const hasAnswer = !!answerIds || spoken.some(m => m.phase !== 'commentary' || isAnswerRow(m.text));
+      if (!hasAnswer && !aoRunning) aoAttrs += ' data-ao-empty="1"';
       body = require('./conversation-message-view').renderMessageSequence(message.displayMessages,
-        {escapeHtml,renderMarkdown,plainProgress:DevFile.enabled(meeting),activityInHeader:true,foldLong:false});
+        {escapeHtml,renderMarkdown,plainProgress:DevFile.enabled(meeting),activityInHeader:true,foldLong:false,answerIds});
     } else if (sendStuck && !hasContent) {
       body = '<div class="mr-gc-md mr-gc-empty-placeholder">Prompt 已进入 CLI 输入框，但尚未检测到 agent 开工。Hub 已自动补按 Enter；仍未恢复时可点「再次发送」。</div>';
     } else if (opts.empty && !_isSettledStatus) {
@@ -2726,7 +2745,7 @@ if (typeof document !== 'undefined') (function () {
     //   id 来自 orchestrator（u${n} / a${turnNum}-${sid}）。无 id 时 fallback 到空串
     //   不会阻断渲染。
     return `
-      <article ${!isUser ? journal.attributes(meeting,message,escapeHtml) : ''} class="mr-gc-msg ${isUser ? 'mine' : 'ai'}${slotCls}${committeeCls}${isPending ? ' pending' : ''}${sendStuck ? ' send-stuck' : ''}" data-gc-msg-id="${anchorId}" data-user-question="${isUser && !isDispatchCard(message)}" data-source-sid="${escapeHtml(message.sid || '')}" data-read-turn="${escapeHtml(message.turnNum || '')}" data-unread-answer="${!isUser && !isPending && !!message.content && ['', 'completed', 'manual_extracted'].includes(status)}" data-phase="${escapeHtml(message.phase || (message.status === 'progress_update' ? 'commentary' : 'message'))}">
+      <article ${!isUser ? journal.attributes(meeting,message,escapeHtml) : ''} class="mr-gc-msg ${isUser ? 'mine' : 'ai'}${slotCls}${committeeCls}${isPending ? ' pending' : ''}${sendStuck ? ' send-stuck' : ''}" data-gc-msg-id="${anchorId}" data-user-question="${isUser && !isDispatchCard(message)}"${aoAttrs}${isUser && isDispatchCard(message) ? ` data-dispatch-kind="${escapeHtml(message.dispatch?.kind || '')}"` : ''} data-source-sid="${escapeHtml(message.sid || '')}" data-read-turn="${escapeHtml(message.turnNum || '')}" data-unread-answer="${!isUser && !isPending && !!message.content && ['', 'completed', 'manual_extracted'].includes(status)}" data-phase="${escapeHtml(message.phase || (message.status === 'progress_update' ? 'commentary' : 'message'))}">
         ${!isUser ? _renderGroupAvatar(slot, false) : ''}
         <div class="mr-gc-msg-body">
           ${meta}
@@ -6007,6 +6026,24 @@ if (typeof document !== 'undefined') (function () {
         });
         row.appendChild(tuning);
         tuning._compactMenus = require('./group-composer-popovers').mountGroupComposerPopovers(tuning);
+        // 切换「只看回答」后卡片高度变了：重算长卡的「收起全文」，免得只剩一行结论还挂着折叠按钮。
+        if (!document.__aoJournalSync) {
+          document.__aoJournalSync = true;
+          document.addEventListener('hub:answers-only-changed', () => {
+            const panel = document.getElementById('meeting-room-panel');
+            if (panel) require('./groupchat-journal').enhance(panel);
+          });
+        }
+        // 「只看回答」（2026-12-09）：放在「工具」右边（工具条本身收在「工具」菜单里，放进去就看不见），
+        // 与单会话输入框那颗共用同一个开关；群聊卡片按 styles/simple-chat.css 的群聊规则隐藏过程。
+        try {
+          const answersOnlyBtn = require('./answers-only-view').mountAnswersOnlyView(window)?.makeButton('composer-chip mr-composer-answers-only');
+          const toolsBtn = tuning.querySelector('[data-group-menu="tools"]');
+          if (answersOnlyBtn) { if (toolsBtn?.nextSibling) tuning.insertBefore(answersOnlyBtn, toolsBtn.nextSibling); else tuning.prepend(answersOnlyBtn); }
+          // 窗口很窄时外面那颗会压到发送按钮，改由「工具」菜单里这颗提供（样式表按宽度二选一显示）。
+          const inMenu = require('./answers-only-view').mountAnswersOnlyView(window)?.makeButton('fi-bridge-reference mr-composer-answers-only-menu');
+          if (inMenu) tuning.querySelector('.fi-bridge-toolbar')?.appendChild(inMenu);
+        } catch (error) { console.warn('[answers-only] 群聊按钮未加载：', error.message); }
       }
       _updateInputTuning(meeting);
       return;

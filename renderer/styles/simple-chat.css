@@ -129,3 +129,19 @@ html.hub-answers-only .msg-overlay .turn-card.assistant[data-chat-style='message
 html.hub-answers-only .msg-overlay .turn-foot-meta :is(.sep:has(+ .turn-foot-tools), .turn-foot-tools:first-child + .sep) { display: none; }
 .composer-session-actions .composer-answers-only-btn { height: 24px; padding: 0 8px; font-size: 12px; font-weight: normal; border-radius: 6px; display: inline-flex; align-items: center; white-space: nowrap; flex: none; }
 .composer-session-actions .composer-answers-only-btn.active { background: var(--brand-tint, #e7eefb); color: var(--brand, #3065bd); border-color: var(--brand, #3065bd); }
+/* 「只看回答」覆盖群聊卡片（2026-12-09）：群聊卡片是 .mr-gc-messages 里的 .mr-gc-msg。
+   藏：没被认作回答的进展与思考行、工具与执行记录、交付清单、程序提示细线、负责人派活与 Hub 通知负责人的中转卡、
+       已停下且一句回答都没有的卡（data-ao-empty）、不带 📌 的纯进展卡。
+   留：我的提问、交付/循环/串行工作流的目标卡、成员回答（正式结果、📌 回答、正式结束回合的最后一句话、回答文件卡）、正在发言的卡。 */
+html.hub-answers-only .mr-gc-messages .mr-gc-msg :is(.conversation-progress-row:not(.is-answer), .conversation-activity, .conversation-header-activity, .turn-delivery-summary) { display: none !important; }
+html.hub-answers-only .mr-gc-messages :is(.mr-gc-sysnote, .mr-gc-msg.mine:is([data-dispatch-kind='orchestration'], [data-dispatch-kind='orch-notice'])) { display: none !important; }
+html.hub-answers-only .mr-gc-messages .mr-gc-msg.ai[data-ao-empty='1'] { display: none !important; }
+html.hub-answers-only .mr-gc-messages .mr-gc-msg.ai:not(.pending):not([data-ao-pinned='1']):is([data-phase='commentary'], [data-phase='activity']):not(:has(.is-answer)) { display: none !important; }
+/* 按下态带 !important：外壳样式（styles/hw-mid.css）用带 #meeting-room-panel 的高优先级规则把群聊小按钮统一成透明底，不加盖不住；悬停时也保持按下色。 */
+html.hub-answers-only:root :is(.mr-composer-answers-only, .mr-composer-answers-only-menu, .composer-session-actions .composer-answers-only-btn).active,
+html.hub-answers-only:root :is(.mr-composer-answers-only, .mr-composer-answers-only-menu, .composer-session-actions .composer-answers-only-btn).active:hover { background: var(--brand-tint, #e7eefb) !important; color: var(--brand, #3065bd) !important; border-color: var(--brand, #3065bd) !important; }
+/* 窄窗口：群聊输入框底栏放不下时只留一个「答」字，免得压到工作流和发送按钮。 */
+@media (max-width: 1000px) { .mr-composer-answers-only { font-size: 0 !important; min-width: 0; padding: 0 7px !important; } .mr-composer-answers-only::before { content: '答'; font-size: 12px; } }
+/* 更窄时外面那颗收起，改用「工具」菜单里的同一个开关；宽时菜单里的不显示，免得重复。 */
+.mr-composer-answers-only-menu { display: none !important; }
+@media (max-width: 820px) { .mr-composer-answers-only { display: none !important; } .mr-composer-answers-only-menu { display: inline-flex !important; } }
