@@ -56,7 +56,8 @@ function nickOf(state, iid, petName) {
 // diag：「后台」自检的当天失败原因计数 { d, c }（main/community-service.js 记），没有就不带。
 // zone：本机所在网络区域（yellow / green / blue，识别不出传空），见 main/community-service.js。
 // status：实时工作状态（coding / meeting / focus / idle / sleep，隐藏时传空）；greets：跨区待同步轻问候列表。
-function buildPayload({ iid, edition, version, state, petRole, dayTokens, lastActiveAt = 0, now = new Date(), diag = null, zone = '', status = '', greets = null }) {
+// onboarding：新人一道题的四个字段（core/onboarding.js pulseFields 的结果），没答过题时为空对象。
+function buildPayload({ iid, edition, version, state, petRole, dayTokens, lastActiveAt = 0, now = new Date(), diag = null, zone = '', status = '', greets = null, onboarding = null }) {
   const s = state || {}, days = s.days || {}, pet = petOf(petRole);
   const raw = {
     v: 1, iid, ed: edition === 'public' ? 'public' : 'member', ver: String(version || ''),
@@ -69,6 +70,7 @@ function buildPayload({ iid, edition, version, state, petRole, dayTokens, lastAc
     ...(zone ? { zone } : {}),
     ...(status ? { st: status } : {}),
     ...(Array.isArray(greets) && greets.length ? { gr: greets } : {}),
+    ...(onboarding && typeof onboarding === 'object' ? onboarding : {}),
   };
   // 发出去之前也过一遍白名单与钳制：发送端和接收端看到的是同一份。
   return sanitizePulse(raw);

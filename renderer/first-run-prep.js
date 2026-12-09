@@ -234,6 +234,9 @@
   });
 
   async function start() {
+    // 新人一道题（renderer/onboarding.js，2026-12-09）：先问用途；新装用户选了干活或办公就由精简准备接手，下面的完整准备不再跑。
+    try { const asked = await require('./onboarding').begin({ ipcRenderer, document, window }); if (asked && asked.handled) return; }
+    catch (error) { console.warn('[onboarding]', error && error.message); }
     let state;
     try { state = await ipcRenderer.invoke('first-run:state'); } catch { return; }
     if (!state || state.mode === 'none') return;

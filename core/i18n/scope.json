@@ -59,6 +59,9 @@
    "renderer/channel-ui.js"
   ],
   "launch": [
+   "renderer/onboarding.js",
+   "renderer/hub-layout.js",
+   "renderer/home-connect-hint.js",
    "renderer/member-detail-modal.js",
    "core/feature-readiness.js",
    "core/first-run-prep.js",

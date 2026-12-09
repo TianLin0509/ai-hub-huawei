@@ -176,11 +176,15 @@ function createCommunityService({ dataDir, edition, version, profileController, 
     return zoneGuess;
   };
   const pc = () => (typeof profileController === 'function' ? profileController() : profileController);
+  // 新人一道题的四个字段（2026-12-09）：读 onboarding.json 和本机功能用量，读不到就不带。
+  const onboardingNow = c => {
+    try { const o = require('../core/onboarding'); return o.pulseFields({ state: o.readState(dataDir), features: c.profile.state.features || {} }); } catch { return null; }
+  };
   const payload = () => {
     const c = pc();
     if (!c) return null;
     return buildPayload({ iid: installId(), edition, version, state: c.profile.state, petRole: c.petRole(), dayTokens: c.dayTokens(),
-      lastActiveAt: c.lastUsedAt(), now: new Date(now()), diag: diag.current(), zone: zoneNow(), status: currentLiveStatus() });
+      lastActiveAt: c.lastUsedAt(), now: new Date(now()), diag: diag.current(), zone: zoneNow(), status: currentLiveStatus(), onboarding: onboardingNow(c) });
   };
   // 收件机本机：暂停收集时自己的心跳也不记，但不把自己刹住（本机照样能看榜）。
   const host = {

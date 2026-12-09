@@ -1,0 +1,107 @@
+/* 新人一道题与首页样式（2026-12-09）：颜色、圆角、字号全部取 hw-tokens.css；题目页与首启准备页同一家族，入口卡沿用主页 home-entry。 */
+
+/* ---------- 那一道题 ---------- */
+.ob-mask { padding: 24px; }
+.ob-card { width: 960px; max-width: 100%; max-height: 100%; overflow: hidden; background: var(--hw-surface, #fff); color: var(--hw-text-1, #182431);
+  border-radius: var(--hw-r-xl, 28px); box-shadow: var(--hw-e2); padding: 28px 32px 22px; display: flex; flex-direction: column; gap: 22px; }
+.ob-hd { display: flex; align-items: center; gap: 16px; }
+.ob-pet { width: 76px; height: 76px; margin: -8px 0 -8px -6px; flex: none; }
+.ob-kicker { color: var(--hw-brand, #0A59F7); font-weight: 600; font-size: 13px; }
+.ob-hd h2 { margin: 4px 0; font-size: 26px; font-weight: 600; letter-spacing: .3px; }
+.ob-hd p { margin: 0; color: var(--hw-text-2); font-size: 13.5px; }
+.ob-tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+.ob-tile { position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: 10px; min-height: 272px; padding: 20px 18px 16px;
+  text-align: left; font: inherit; color: inherit; cursor: pointer; background: var(--hw-surface, #fff); border: 1px solid var(--hw-line, rgba(24,36,49,.08));
+  border-radius: var(--hw-r-md, 16px); box-shadow: var(--hw-e1); transition: transform .15s, box-shadow .15s, border-color .15s, opacity .2s; }
+.ob-tile:hover:not(:disabled) { transform: translateY(-2px); border-color: color-mix(in srgb, var(--hw-brand, #0A59F7) 45%, var(--hw-line, #ddd)); box-shadow: var(--hw-e2); }
+.ob-tile:focus-visible { outline: 2px solid var(--hw-brand, #0A59F7); outline-offset: 3px; }
+.ob-tile:disabled { cursor: default; }
+.ob-tile.ob-old { background: var(--hw-surface-2, #F7F8FA); }
+.ob-tile.ob-rec { border-color: color-mix(in srgb, var(--hw-brand, #0A59F7) 60%, var(--hw-line, #ddd)); }
+.ob-tile.ob-picked { border-color: var(--hw-brand, #0A59F7); box-shadow: 0 0 0 3px var(--hw-brand-soft, #E7EFFE); }
+.ob-tile.ob-dim { opacity: .42; }
+.ob-ic { display: grid; place-items: center; width: 44px; height: 44px; border-radius: var(--hw-r-item, 12px); color: var(--hw-brand, #0A59F7); background: var(--hw-brand-soft, #E7EFFE); }
+.ob-ic svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.ob-tile strong { font-size: 17px; font-weight: 600; }
+.ob-desc { color: var(--hw-text-2); font-size: 13px; line-height: 1.6; min-height: 42px; }
+.ob-ex { display: flex; flex-wrap: wrap; gap: 6px; }
+.ob-ex i { font-style: normal; font-size: 12px; color: var(--hw-text-2); background: var(--hw-surface-3, #EDEFF2); border-radius: var(--hw-r-xs, 6px); padding: 2px 8px; }
+.ob-old .ob-ex i { background: var(--hw-surface, #fff); }
+.ob-st { margin-top: auto; align-self: stretch; display: flex; align-items: center; gap: 8px; padding-top: 12px; border-top: 1px dashed var(--hw-line-strong, #B7C0CA);
+  font-size: 12.5px; line-height: 1.5; color: var(--hw-text-2); }
+.ob-st .fr-dot { width: 10px; height: 10px; }
+.ob-st .fr-dot.ob-go { background: var(--hw-brand, #0A59F7); border-color: var(--hw-brand, #0A59F7); }
+.ob-tag { position: absolute; top: 16px; right: 16px; font-style: normal; font-size: 11.5px; font-weight: 600; height: 20px; padding: 0 9px; display: flex; align-items: center;
+  border-radius: var(--hw-r-pill, 999px); color: var(--hw-text-on, #fff); background: var(--hw-brand, #0A59F7); }
+.ob-ft { display: flex; justify-content: space-between; color: var(--hw-text-3); font-size: 12.5px; }
+
+/* ---------- 精简准备（沿用 fr-card） ---------- */
+.ob-prep { width: 680px; }
+.ob-list .fr-row { min-height: 40px; }
+.ob-list .fr-n { width: 96px; }
+.ob-list .fr-d { line-height: 1.6; }
+.ob-r { flex: none; font-size: 12px; color: var(--hw-text-3); white-space: nowrap; }
+.fr-sum.ob-ok { color: var(--hw-green, #1F7A34); font-weight: 600; }
+
+/* ---------- 首页样式：左栏白名单（名单与 renderer/hub-layout.js 的 RAIL_ALLOW 一致，单测比对） ----------
+   :not([data-hub-probe])：「更多」数入口时临时打上这个标记、同步读一次各入口本来显不显示再去掉（不出帧，不会闪），
+   这样别的样式表藏起来的入口（如「进展」、当前版本关掉的「整理」）不会被列进「更多」。 */
+:root[data-hub-layout="agent"]:not([data-hub-probe]) #scene-rail .rail-navigation > :not(#btn-home, #rail-group-rules, #btn-hub-more) { display: none !important; }
+:root[data-hub-layout="office"]:not([data-hub-probe]) #scene-rail .rail-navigation > :not(#btn-home, #rail-group-rules, #btn-company-assistant, #btn-company-meeting, #btn-company-ppt, #btn-company-attendance, #btn-hub-more) { display: none !important; }
+:root[data-hub-layout="agent"]:not([data-hub-probe]) #btn-desktop-organizer, :root[data-hub-layout="office"]:not([data-hub-probe]) #btn-desktop-organizer { display: none !important; }
+#btn-hub-more { display: none; }
+:root[data-hub-layout="agent"] #btn-hub-more, :root[data-hub-layout="office"] #btn-hub-more { display: flex; position: relative; color: var(--hw-brand, #0A59F7); }
+/* 「更多」右上角的小角标：还收着几个功能（11）。 */
+.hub-more-n { position: absolute; top: 1px; right: 1px; min-width: 15px; height: 15px; padding: 0 4px; border-radius: 8px; font-size: 10px; font-weight: 600; line-height: 15px; text-align: center;
+  color: var(--hw-text-on, #fff); background: var(--hw-brand, #0A59F7); pointer-events: none; }
+.hub-more-n:empty { display: none; }
+
+/* 「更多」弹层与首页样式菜单 */
+.hub-more-pop { position: fixed; z-index: 9500; width: 236px; max-height: calc(100vh - 16px); overflow: auto; padding: 8px; background: var(--hw-surface, #fff); color: var(--hw-text-1, #182431);
+  border-radius: var(--hw-r-md, 16px); box-shadow: var(--hw-e3); }
+.hub-more-title { padding: 4px 10px 6px; font-size: 12px; color: var(--hw-text-3); }
+.hub-more-empty { padding: 6px 10px; font-size: 12.5px; color: var(--hw-text-2); }
+.hub-more-item, .hub-more-full { display: flex; align-items: center; gap: 10px; width: 100%; padding: 7px 10px; border: 0; border-radius: var(--hw-r-sm, 10px); background: none;
+  font: inherit; font-size: 13.5px; color: inherit; text-align: left; cursor: pointer; }
+.hub-more-item:hover, .hub-more-full:hover { background: var(--hw-surface-2, #F7F8FA); }
+.hub-more-item.is-current { color: var(--hw-brand, #0A59F7); font-weight: 600; }
+.hub-more-item .btn-icon { display: grid; place-items: center; width: 22px; height: 22px; flex: none; }
+.hub-more-item .btn-icon :is(img, svg) { width: 20px; height: 20px; }
+.hub-more-item .rail-beta { display: none; }
+.hub-more-full { margin-top: 6px; border-top: 1px solid var(--hw-line, rgba(24,36,49,.08)); border-radius: 0 0 var(--hw-r-sm, 10px) var(--hw-r-sm, 10px); color: var(--hw-brand, #0A59F7); }
+
+/* 工具栏右侧「切换到完整界面」：只在精简首页出现 */
+.hub-layout-switch { display: none; align-items: center; gap: 6px; height: 28px; padding: 0 13px; margin: 0 8px; border: 1px solid var(--hw-line-strong, #B7C0CA); border-radius: var(--hw-r-pill, 999px);
+  background: var(--hw-surface, #fff); color: var(--hw-text-1, #182431); font: inherit; font-size: 12.5px; white-space: nowrap; cursor: pointer; -webkit-app-region: no-drag; }
+.hub-layout-switch:hover { border-color: var(--hw-brand, #0A59F7); color: var(--hw-brand, #0A59F7); }
+.hub-layout-switch svg, .hub-home-style svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+:root[data-hub-layout="agent"] .hub-layout-switch, :root[data-hub-layout="office"] .hub-layout-switch { display: inline-flex; }
+
+/* 主页：精简干活只留「新建会话」；精简办公换成四张办公入口卡 */
+:root[data-hub-layout="agent"] #home-create-group { display: none !important; }
+:root[data-hub-layout="office"] #home-create-session, :root[data-hub-layout="office"] #home-create-group { display: none !important; }
+.hub-office-entries { display: none; }
+:root[data-hub-layout="office"] .hub-office-entries { display: grid; grid-template-columns: repeat(2, 300px); gap: 14px; }
+.hub-office-entry { width: 300px; height: 88px; }
+.hub-office-entry .home-entry-icon svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.hub-office-entry .home-entry-text strong { font-size: 20px; line-height: 26px; }
+
+/* 主页右上角「首页样式」：答过题的人才有，安静的小按钮 */
+.hub-home-style { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 11px; border: 0; border-radius: var(--hw-r-pill, 999px);
+  background: color-mix(in srgb, var(--hw-surface, #fff) 82%, transparent); color: var(--hw-text-2); font: inherit; font-size: 12px; cursor: pointer; }
+.hub-home-style:hover { color: var(--hw-brand, #0A59F7); }
+
+/* 主页「先连上 AI」卡上的「w3 一键免费领取」主按钮（三无用户才出现，renderer/home-connect-hint.js）：
+   与这张卡原来的「去连接」同尺寸；有它时「粘贴部门 key」退成文字链接。 */
+.home-connect-hint .home-connect-claim { flex: none; height: 36px; padding: 0 18px; border: 0; border-radius: 8px; background: var(--brand, var(--hw-brand, #0A59F7));
+  color: var(--brand-ink, var(--hw-text-on, #fff)); font: inherit; font-size: 14px; font-weight: 600; white-space: nowrap; cursor: pointer; }
+.home-connect-hint .home-connect-claim:hover:not(:disabled) { filter: brightness(1.06); }
+.home-connect-hint .home-connect-claim:disabled { opacity: .65; cursor: wait; }
+.home-connect-hint[data-expanded="0"] .home-connect-claim + .home-connect-go { height: auto; padding: 0 4px; background: none; color: var(--brand-text, var(--brand, #0A59F7)); font-size: 13px; font-weight: 400; }
+.home-connect-hint[data-expanded="0"] .home-connect-claim + .home-connect-go:hover { text-decoration: underline; filter: none; }
+
+/* 公司外壳（styles/hw-shell.css）用 --ico 遮罩画左栏图标，没指定的默认是对话气泡：给「更多」指定一个三块加号的图标。 */
+:root[data-hw-shell] body #app-body #scene-rail #btn-hub-more {
+  --ico: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect x='3.5' y='3.5' width='7.5' height='7.5' rx='2'/%3E%3Crect x='13' y='3.5' width='7.5' height='7.5' rx='2'/%3E%3Crect x='3.5' y='13' width='7.5' height='7.5' rx='2'/%3E%3Cpath d='M16.75 13.5v6.5M13.5 16.75H20' stroke='black' stroke-width='2.2' stroke-linecap='round'/%3E%3C/svg%3E");
+  --tint: var(--hw-brand, #0A59F7);
+}

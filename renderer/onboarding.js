@@ -1,0 +1,485 @@
+'use strict';
+// 新人一道题的界面（2026-12-09 用户定）：第一次打开先问「你最想先用它做什么」，三张卡点一下就选定。
+//   写代码、干活 / 办公：新装用户接着走「精简准备」——只查这条路要用的几项，全部通过 2 秒后自动进入；
+//   老用户 / 想看全部功能：界面和原来一样，接着走原来的首启准备（renderer/first-run-prep.js）。
+// 答案只存一次（主进程 onboarding:*，core/onboarding.js）。样式沿用首启准备页（styles/first-run-prep.css）。
+// 精简准备里每一步都复用现成接口：CodeAgent 一键登录、一键领取免费模型、Claude Code 一键安装、可选功能开关；
+// 点下去立刻有变化，进行中显示已用时间或下载进度，每一步都有终态，出错就地给「重试」，任何时候都能「先进入 Hub」。
+
+const ROUTE_NAME = Object.freeze({ agent: '写代码、干活', office: '办公' });
+const ROW_LABEL = Object.freeze({ codeagent: 'CodeAgent', login: '公司账号', key: '模型', tool: '运行组件', office: '办公功能', ppt: 'PPT 组件' });
+// 第一次配 key 时三种会话一起切到 API 网关（与主页「先连上 AI」、账号页一致）。
+const GATEWAY_KINDS = Object.freeze(['claude', 'codex', 'deepseek-acp']);
+const OFFICE_FEATURES = Object.freeze(['assistant', 'attendance']);
+const AUTO_ENTER_MS = 2000;
+
+const ICONS = Object.freeze({
+  agent: '<svg viewBox="0 0 24 24"><path d="M8 8l-5 4 5 4M16 8l5 4-5 4M14 4l-4 16"/></svg>',
+  office: '<svg viewBox="0 0 24 24"><path d="M3 8h18v12H3zM8 8V5h8v3M3 13h18"/></svg>',
+  full: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M15.5 8.5l-2 5-5 2 2-5z"/></svg>',
+});
+
+// 把现有接口的返回值折成这道题要用的几件事。setup：community:setup；pool：codeagent-pool:list；gw：api-gateway:get。
+//   own：默认网关 key 以外用户自己的来源（命名 API 源、工具自有 API；号池非个人号单算 pool），见 core/onboarding.js ownSources。
+function contextOf({ setup = null, pool = null, gw = null, isCompany = true, computeSteps = null, claim = false, sessions = 0 } = {}) {
+  const providers = Array.isArray(setup && setup.providers) ? setup.providers : [];
+  const has = id => providers.some(p => p && p.id === id && p.installed);
+  const personal = pool && pool.ok !== false ? pool.personal || null : null;
+  const gateway = gw && gw.gateway ? gw.gateway : null;
+  const model = typeof computeSteps === 'function' ? computeSteps({ providers, personal, gateway, isCompany }).steps[1] : null;
+  const own = require('../core/onboarding').ownSources({ gw, pool });
+  const cli = has('codeagent');
+  return {
+    known: !!setup, cli, login: !!personal && personal.state === 'ready', key: !!(gateway && gateway.keySet),
+    // 号池的号要靠 CodeAgent 跑，没装 CodeAgent 不算；命名源、工具自有 API 靠 Claude Code / Codex 跑，由「运行组件」一项补齐。
+    pool: cli ? own.pool : 0, own: own.sources > 0 || own.toolApi.length > 0,
+    claude: has('claude'), codex: has('codex'), ready: !!model && model.status === 'ok', via: (model && model.chosen && model.chosen.via) || '',
+    claim: !!claim, sessions: Math.max(0, Number(sessions) || 0),
+  };
+}
+
+// 走哪条线：CodeAgent 已能用（个人号登录了或号池有可用号）→ 账号线；已有 API key 或自己的 API 源 → key 线；
+// 只装了 CodeAgent 还没登录 → 账号线（可改用免费模型）；什么都没有 → key 线（领免费模型）。题目卡和精简准备都按这一处（审查 P1-1）。
+function lineOf(ctx) {
+  const c = ctx || {};
+  if (c.cli && (c.login || c.pool > 0)) return 'agent';
+  if (c.key || c.own) return 'key';
+  if (c.cli && !c.useFree) return 'agent';
+  return 'key';
+}
+// 这条路线要的运行组件：办公功能（助理、会议、PPT 等）都跑在 Claude Code 上，只有 Codex 不够（审查 P2-3）。
+const toolReady = (route, c) => !!(c && (c.claude || (route !== 'office' && c.codex)));
+
+// 三张卡底部那一行：这台电脑现在能不能直接开始。返回 [圆点状态, 文字]。
+function tileState(route, ctx) {
+  const c = ctx || {};
+  if (route === 'full') return c.sessions > 0 ? ['ok', `检测到你用过：本机有 ${c.sessions} 个会话`] : ['off', '所有入口一次摊开，适合想自己逛的人'];
+  if (!c.known) return ['run', '正在看这台电脑上有什么…'];
+  if (lineOf(c) === 'agent') {
+    if (c.login || c.pool > 0) return ['ok', route === 'agent' ? '检测到 CodeAgent，可直接开始' : '用你的 CodeAgent 账号，可直接开始'];
+    return ['warn', '检测到 CodeAgent，登录一次就能用'];
+  }
+  if (c.key || c.own) {
+    const what = c.key ? '你的 API key' : '你自己的 API 源';
+    return toolReady(route, c) ? ['ok', `检测到${what}，可直接开始`] : ['ok', `检测到${what}，进去前自动装好运行组件`];
+  }
+  if (c.claim) return ['go', route === 'agent' ? '用 w3 一键领免费模型，不用配置' : '自动领免费模型，不用配置'];
+  return ['warn', '进去后按提示连上 AI'];
+}
+
+// 精简准备要查的几项：账号线查 CodeAgent 和账号；key 线查模型（已有就直接过，没有就领免费模型）和运行组件。办公再加两项。
+function routePlan(route, ctx) {
+  const model = lineOf(ctx) === 'agent' ? ['codeagent', 'login'] : ['key', 'tool'];
+  return route === 'office' ? [...model, 'office', 'ppt'] : model;
+}
+// 进度里算几项：PPT 组件只是告诉一声「第一次做 PPT 时再准备」，不算一项（审查 P2-5）。
+const countedOf = plan => plan.filter(id => id !== 'ppt');
+
+const mb = bytes => Math.max(0, Math.round((Number(bytes) || 0) / 1048576));
+// 运行组件安装进度（cli-tools:state 推来的 tools.claude）→ 一行人话；主页「w3 一键免费领取」也用这一处（审查 P2-4）。
+function toolLine(t, name = 'Claude Code') {
+  if (!t) return '';
+  if (t.phase === 'checking') return `正在查找 ${name} 的最新版本…`;
+  if (t.phase === 'downloading') return t.total ? `正在下载 ${name}：已下 ${mb(t.received)}/${mb(t.total)} MB${t.etaSec ? ` · 剩约 ${Math.max(1, Math.round(t.etaSec))} 秒` : ''}` : `正在下载 ${name}…`;
+  if (t.phase === 'verifying') return '正在校验安装包…';
+  if (t.phase === 'installing') return `正在安装 ${name}…`;
+  if (t.phase === 'probing') return `正在确认 ${name} 能启动…`;
+  if (t.phase === 'npm-fallback') return `正在改用备用方式安装 ${name}…`;
+  return '';
+}
+
+// 领免费模型失败时，除了「重试」还给什么：提示里说到的按钮都要有（main/ascend-free-key.js 的 code，审查 P2-1）。
+function claimFixes(code) {
+  if (code === 'needs_login') return [{ label: '打开 w3 登录窗口', act: 'w3-login', busyLabel: '正在打开…' }];
+  if (['no_sso', 'create_failed', 'key_failed', 'no_edge', 'failed'].includes(code)) return [{ label: '打开网站', act: 'site' }];
+  return [];
+}
+
+// 精简准备的结论：全部通过（ok / off）才自动进入；否则写还剩几项。
+function prepSummary(rows) {
+  const list = [...rows.values()];
+  const running = list.filter(r => r.status === 'run' || r.status === 'wait').length;
+  const pending = list.filter(r => ['act', 'bad', 'warn'].includes(r.status)).length;
+  if (running) return { done: false, all: false, pending };
+  return { done: true, all: pending === 0, pending };
+}
+
+const esc = value => String(value == null ? '' : value).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+
+// 打开后由 renderer/first-run-prep.js 调用：要出题就出题，返回 { handled }——handled 为真表示精简准备已经接手，原来的首启准备不用再跑。
+// 选过干活 / 办公、精简准备没跑完就关了窗的（resume），不再出题，直接接着做这条路线的精简准备（审查 P2-2）。
+async function begin({ ipcRenderer, document: doc = typeof document !== 'undefined' ? document : null, window: win = doc && doc.defaultView,
+  distribution = require('../core/distribution'), computeSteps = require('../core/first-steps').computeSteps } = {}) {
+  if (!doc || !ipcRenderer) return { handled: false };
+  let sessionsCount = 0;
+  try { const live = await ipcRenderer.invoke('get-sessions'); sessionsCount = Array.isArray(live) ? live.length : 0; } catch { sessionsCount = 0; }
+  let ob;
+  try { ob = await ipcRenderer.invoke('onboarding:state', { sessionsCount }); } catch { return { handled: false }; }
+  const resume = ob && !ob.show && ['agent', 'office'].includes(ob.resume) ? ob.resume : '';
+  if (!ob || (!ob.show && !resume)) return { handled: false };
+  const isCompany = distribution.target === 'company';
+  let claim = false;
+  try { claim = require('./api-gateway-claim').claimAvailable(); } catch { claim = false; }
+
+  const ui = createUi({ doc, win, ipcRenderer, isCompany, computeSteps, claim, sessions: ob.sessions || 0, prepMode: ob.prepMode });
+  return resume ? ui.resume(resume) : ui.run();
+}
+
+function createUi({ doc, win, ipcRenderer, isCompany, computeSteps, claim, sessions, prepMode }) {
+  const timed = (p, ms) => Promise.race([Promise.resolve(p).catch(() => null), new Promise(resolve => setTimeout(() => resolve(null), ms))]);
+  let ctx = contextOf({ claim, sessions });
+  let root = null, finish = null, picked = null, closed = false, ticker = null, enterTimer = null, listening = false;
+  // 第几轮精简准备：「换个选择」、关闭都会换一轮；上一轮还在后台跑完的领取、安装只把结果留在主进程，不再改这一轮的界面（审查 P2-2）。
+  let gen = 0;
+  const rows = new Map();
+  const waiters = new Map();
+  let plan = [], route = '';
+
+  function injectStyle() {
+    for (const [id, href] of [['first-run-style', 'styles/first-run-prep.css'], ['onboarding-style', 'styles/onboarding.css']]) {
+      if (doc.getElementById(id)) continue;
+      const link = doc.createElement('link'); link.id = id; link.rel = 'stylesheet'; link.href = href; doc.head.append(link);
+    }
+  }
+  function ensureRoot() {
+    injectStyle();
+    if (root) return;
+    root = doc.createElement('div'); root.id = 'onboarding'; root.className = 'fr-mask ob-mask';
+    root.addEventListener('click', onClick);
+    doc.body.append(root);
+  }
+  async function detect() {
+    const [setup, pool, gw] = await Promise.all([
+      timed(ipcRenderer.invoke('community:setup'), 8000),
+      timed(ipcRenderer.invoke('codeagent-pool:list'), 8000),
+      isCompany ? timed(ipcRenderer.invoke('api-gateway:get'), 5000) : null,
+    ]);
+    ctx = { ...contextOf({ setup, pool, gw, isCompany, computeSteps, claim, sessions }), useFree: ctx.useFree };
+    return ctx;
+  }
+
+  // ---------- 那一道题 ----------
+  function tileHtml(choice, title, desc, examples) {
+    const [dot, text] = picked === choice ? ['run', '好的，正在准备…'] : tileState(choice, ctx);
+    const rec = choice === 'full' && ctx.sessions > 0;
+    const cls = ['ob-tile', choice === 'full' ? 'ob-old' : '', rec ? 'ob-rec' : '', picked === choice ? 'ob-picked' : '', picked && picked !== choice ? 'ob-dim' : ''].filter(Boolean).join(' ');
+    return `<button type="button" class="${cls}" data-ob-pick="${choice}"${picked ? ' disabled' : ''}>`
+      + (rec ? '<em class="ob-tag">推荐</em>' : '')
+      + `<span class="ob-ic" aria-hidden="true">${ICONS[choice]}</span><strong>${esc(title)}</strong><span class="ob-desc">${esc(desc)}</span>`
+      + `<span class="ob-ex">${examples.map(x => `<i>${esc(x)}</i>`).join('')}</span>`
+      // 「领免费模型」用品牌蓝点：不叠 ok 类，免得被首启准备页的绿色 .fr-dot.ok 盖掉（审查 P2-5）。
+      + `<span class="ob-st"><span class="fr-dot ${dot === 'go' ? 'ob-go' : dot}"></span><span>${esc(text)}</span></span></button>`;
+  }
+  function drawQuestion() {
+    ensureRoot();
+    root.innerHTML = '<div class="ob-card" role="dialog" aria-label="你最想先用它做什么？">'
+      + '<div class="ob-hd"><img class="ob-pet" src="assets/hub-pet/01-cat/happy.webp" alt="" aria-hidden="true">'
+      + '<div><div class="ob-kicker">欢迎使用 AI HUB-Huawei</div><h2>你最想先用它做什么？</h2>'
+      + '<p>只问这一次。按你的选择准备首页，以后升级不会再问；选错了随时一键切换。</p></div></div>'
+      + '<div class="ob-tiles">'
+      + tileHtml('agent', '让 AI 帮我写代码、干活', '首页只留一个「新建会话」：交给 AI 一件事，它在后台干', ['改代码', '查问题单', '跑脚本', '整理文件'])
+      + tileHtml('office', '让 AI 帮我办公', '首页是四个常用办公功能，不用懂 AI', ['做 PPT', '会议纪要', '助理', '考勤'])
+      + tileHtml('full', '我是老用户 / 想看全部功能', '保持原来的完整界面，什么都不变，也不弹任何引导', ['会话', '群聊', '助理', 'PPT', '全部入口'])
+      + '</div><div class="ob-ft"><span>点一下就选定</span><span>老用户选第三张，界面和原来完全一样</span></div></div>';
+  }
+
+  async function pick(choice) {
+    if (picked || !['agent', 'office', 'full'].includes(choice)) return;
+    picked = choice; drawQuestion();
+    let saved = null;
+    try { saved = await ipcRenderer.invoke('onboarding:answer', { choice }); } catch (error) { saved = { ok: false, error: error.message }; }
+    if (!saved || !saved.ok) {
+      // 记录写不进去也不挡人：这次照样按所选进入，下次打开会再问一次。
+      console.warn('[onboarding] 答案没存下：' + ((saved && saved.error) || '未知原因'));
+    }
+    if (choice === 'full') return done({ handled: false });
+    // 老用户（已经做过首启准备）：首页样式换好就直接进入；办公顺手打开助理和考勤。
+    if (prepMode !== 'full') {
+      if (choice === 'office') await enableOffice();
+      return done({ handled: false });
+    }
+    return startPrep(choice);
+  }
+
+  // ---------- 精简准备 ----------
+  function drawPrep() {
+    ensureRoot();
+    root.innerHTML = '<div class="fr-card ob-prep" role="dialog" aria-label="准备">'
+      + `<h3>正在为「${esc(ROUTE_NAME[route])}」做准备</h3>`
+      + `<div class="fr-hint">只查这条路要用的 ${countedOf(plan).length} 项，其余功能用到时再准备</div>`
+      + '<div class="fr-bar"><i></i></div><div class="fr-list ob-list">'
+      + plan.map(id => `<div class="fr-row" data-ob-row="${id}"><span class="fr-dot wait"></span><span class="fr-n">${esc(ROW_LABEL[id])}</span><span class="fr-d">等待中</span><span class="ob-r"></span></div>`).join('')
+      + '</div><div class="fr-foot"><span class="fr-sum"></span><button type="button" class="fr-go" data-ob="back">换个选择</button><button type="button" class="fr-go pri" data-ob="enter">先进入 Hub</button></div></div>';
+    for (const id of plan) if (rows.has(id)) paintRow(id);
+    paintSummary();
+  }
+  function paintRow(id) {
+    const row = rows.get(id);
+    const line = root && root.querySelector(`[data-ob-row="${id}"]`);
+    if (!row || !line) return;
+    const dot = { act: 'warn', run: 'run', wait: 'wait', ok: 'ok', off: 'off', bad: 'bad', warn: 'warn' }[row.status] || 'wait';
+    line.querySelector('.fr-dot').className = `fr-dot ${dot}`;
+    const cell = line.querySelector('.fr-d');
+    cell.textContent = row.detail || '';
+    for (const fix of row.fixes || []) {
+      const b = doc.createElement('button'); b.type = 'button'; b.className = 'fr-fix' + (fix.alt ? ' alt' : '');
+      b.textContent = row.busyAct === fix.act ? fix.busyLabel || '处理中…' : fix.label;
+      b.dataset.obFix = fix.act; b.dataset.obFor = id;
+      if (row.busyAct) b.disabled = true;
+      cell.append(' ', b);
+    }
+    const right = line.querySelector('.ob-r');
+    right.textContent = row.status === 'run' && row.start ? `已用 ${Math.floor((Date.now() - row.start) / 1000)} 秒` : '';
+  }
+  function paintSummary() {
+    if (!root) return;
+    const bar = root.querySelector('.fr-bar i');
+    const counted = countedOf(plan);
+    const total = counted.length || 1;
+    const finished = counted.filter(id => ['ok', 'off'].includes(rows.get(id)?.status)).length;
+    if (bar) bar.style.width = Math.round(finished / total * 100) + '%';
+    const sum = root.querySelector('.fr-sum');
+    const enter = root.querySelector('[data-ob="enter"]');
+    if (!sum || !enter) return;
+    const s = prepSummary(new Map(plan.map(id => [id, rows.get(id) || { status: 'wait' }])));
+    if (!s.done) { sum.className = 'fr-sum'; sum.textContent = `正在准备第 ${Math.min(finished + 1, total)}/${total} 项，准备好会自动进入`; enter.textContent = '先进入 Hub'; return; }
+    if (s.all) { sum.className = 'fr-sum ob-ok'; sum.textContent = '全部就绪，2 秒后自动进入'; enter.textContent = '立即进入'; enter.classList.add('pri'); return; }
+    sum.className = 'fr-sum'; sum.textContent = `还有 ${s.pending} 项没准备好，可以先进入，首页会提示怎么接上`; enter.textContent = '进入 Hub';
+  }
+  function setRow(id, patch) {
+    const row = { ...(rows.get(id) || { id, status: 'wait' }), ...patch, id };
+    if (patch.status === 'run' && !patch.start && rows.get(id)?.status !== 'run') row.start = Date.now();
+    if (patch.status && patch.status !== 'run') row.start = 0;
+    if (!('busyAct' in patch) && patch.status) row.busyAct = '';
+    rows.set(id, row); paintRow(id); paintSummary();
+  }
+  const settle = (id, value) => { const w = waiters.get(id); if (w) { waiters.delete(id); w(value); } };
+  const waitFor = id => new Promise(resolve => waiters.set(id, resolve));
+
+  async function enableOffice() {
+    const failed = [];
+    for (const id of OFFICE_FEATURES) {
+      try { const r = await ipcRenderer.invoke('optional-features:set', { id, on: true }); if (!r || r.ok === false) failed.push((r && r.error) || id); }
+      catch (error) { failed.push(error.message); }
+    }
+    return failed;
+  }
+
+  // 每一项：通过就返回；需要用户动手（登录、失败重试）就等他点，或点「先跳过」。
+  // g 是开始这一项时的轮次：轮次变了（换了选择、关了窗）就不再改界面，返回 'abort'。
+  async function runRow(id, g) {
+    const live = () => g === gen && !closed;
+    const put = (rowId, patch) => { if (live()) setRow(rowId, patch); };
+    if (id === 'codeagent') return put(id, { status: 'ok', detail: '已安装' });
+    if (id === 'ppt') return put(id, { status: 'off', detail: '第一次做 PPT 时再准备' });
+    if (id === 'login') {
+      if (ctx.login) return put(id, { status: 'ok', detail: '已登录，用你的 CodeAgent 账号' });
+      if (ctx.pool > 0) return put(id, { status: 'ok', detail: `号池里有 ${ctx.pool} 个能用的账号` });
+      put(id, { status: 'act', detail: '还没登录：点「一键登录」，在弹出的窗口登录完会自动打勾。',
+        fixes: [{ label: '一键登录', act: 'login', busyLabel: '正在打开登录窗口…' }, ...(ctx.claim ? [{ label: '改用免费模型', act: 'use-free', alt: true }] : []), { label: '先跳过', act: 'skip', alt: true }] });
+      return waitFor(id);
+    }
+    if (id === 'key') {
+      if (ctx.key) return put(id, { status: 'ok', detail: '已配好 API key，直接用' });
+      if (ctx.own) return put(id, { status: 'ok', detail: '已有你自己配的 API，直接用' });
+      if (!ctx.claim) {
+        put(id, { status: 'bad', detail: '还没有能用的模型：粘贴部门发的 API key 就能用。', fixes: [{ label: '去粘贴 key', act: 'accounts' }, { label: '先跳过', act: 'skip', alt: true }] });
+        return waitFor(id);
+      }
+      put(id, { status: 'run', detail: '正在借本机 w3 登录领取免费模型…' });
+      const claimUi = require('./api-gateway-claim');
+      const result = await claimUi.runClaim({ ipcRenderer, useFor: GATEWAY_KINDS.slice(), onTick: p => { if (live() && rows.get(id)?.status === 'run') setRow(id, { status: 'run', detail: p && p.text ? p.text : '正在领取…' }); } });
+      if (!live()) return 'abort';
+      if (result && result.ok) {
+        const view = claimUi.savedView(result);
+        ctx.key = true;
+        return put(id, { status: 'ok', detail: `已领到免费模型${view.models.length ? ` · ${view.models.length} 款` : ''}${view.model ? ` · 默认 ${view.model}` : ''}` });
+      }
+      put(id, { status: 'bad', detail: (result && result.error) || '这次没领到免费模型。',
+        fixes: [{ label: '重试', act: 'retry' }, ...claimFixes(result && result.code), { label: '改用部门 key', act: 'accounts', alt: true }, { label: '先跳过', act: 'skip', alt: true }] });
+      return waitFor(id);
+    }
+    if (id === 'tool') {
+      if (toolReady(route, ctx)) return put(id, { status: 'ok', detail: `已装好 ${ctx.claude ? 'Claude Code' : 'Codex'}` });
+      put(id, { status: 'run', detail: route === 'office' && ctx.codex ? '办公功能要用 Claude Code，正在准备…' : '正在准备 Claude Code（用 API key 和免费模型都靠它）…' });
+      let state = null;
+      try { state = await ipcRenderer.invoke('cli-tools:state'); } catch { state = null; }
+      if (!live()) return 'abort';
+      if (!state || !state.available) {
+        put(id, { status: 'bad', detail: '这台电脑暂时不能一键安装 Claude Code，可以在「账号 › 连接与安装」里手动装。', fixes: [{ label: '去安装', act: 'accounts' }, { label: '先跳过', act: 'skip', alt: true }] });
+        return waitFor(id);
+      }
+      const onState = (_event, s) => {
+        const text = toolLine(s && s.tools && s.tools.claude);
+        if (text && live() && rows.get(id)?.status === 'run') setRow(id, { status: 'run', detail: text });
+      };
+      ipcRenderer.on('cli-tools:state', onState);
+      let result;
+      try { result = await ipcRenderer.invoke('cli-tools:install', { id: 'claude' }); } catch (error) { result = { ok: false, error: error.message }; }
+      finally { ipcRenderer.removeListener('cli-tools:state', onState); }
+      if (!live()) return 'abort';
+      if (result && result.ok) { ctx.claude = true; return put(id, { status: 'ok', detail: '已装好 Claude Code' }); }
+      put(id, { status: 'bad', detail: `Claude Code 没装上：${(result && result.error) || '未知原因'}`, fixes: [{ label: '重试', act: 'retry' }, { label: '先跳过', act: 'skip', alt: true }] });
+      return waitFor(id);
+    }
+    if (id === 'office') {
+      put(id, { status: 'run', detail: '正在打开助理、考勤…' });
+      const failed = await enableOffice();
+      return put(id, failed.length ? { status: 'warn', detail: `有 ${failed.length} 项没打开：${failed[0]}。可以在它的页面上再点「开启」。` }
+        : { status: 'ok', detail: '助理、考勤已打开；会议、PPT 随时可用' });
+    }
+    return put(id, { status: 'off', detail: '' });
+  }
+
+  async function startPrep(choice) {
+    const g = ++gen;
+    route = choice;
+    rows.clear();
+    picked = null;
+    clearInterval(ticker); clearTimeout(enterTimer);
+    // 先画出要查的几项（还不知道本机情况时按「没有 CodeAgent」画），读到本机情况后按实际重画。
+    plan = routePlan(route, ctx); drawPrep();
+    if (!ctx.known) await detect();
+    if (g !== gen || closed) return;
+    plan = routePlan(route, ctx); drawPrep();
+    ticker = setInterval(() => { for (const id of plan) if (rows.get(id)?.status === 'run') paintRow(id); }, 1000);
+    for (let i = 0; i < plan.length; i++) {
+      const id = plan[i];
+      if (['ok', 'off'].includes(rows.get(id)?.status)) continue;
+      const outcome = await runRow(id, g);
+      if (g !== gen || closed) return;
+      if (outcome === 'switch') { plan = routePlan(route, ctx); drawPrep(); i = -1; continue; }
+      if (outcome === 'retry') { i -= 1; continue; }
+    }
+    clearInterval(ticker); ticker = null;
+    paintSummary();
+    if (prepSummary(new Map(plan.map(id => [id, rows.get(id) || { status: 'wait' }]))).all) enterTimer = setTimeout(() => close(), AUTO_ENTER_MS);
+  }
+
+  async function onFix(act, id, button) {
+    const row = rows.get(id);
+    if (!row) return;
+    if (act === 'skip') { setRow(id, { status: 'off', detail: '已跳过，以后用到时再准备', fixes: [] }); return settle(id, 'skip'); }
+    if (act === 'retry') { setRow(id, { status: 'wait', detail: '准备重试…', fixes: [] }); return settle(id, 'retry'); }
+    if (act === 'use-free') { ctx.useFree = true; setRow(id, { status: 'off', detail: '改用免费模型', fixes: [] }); return settle(id, 'switch'); }
+    if (act === 'site') { try { require('./api-gateway-claim').openSite(); } catch { /* 打不开就算了 */ } return; }
+    if (act === 'accounts') {
+      close();
+      if (win && typeof win.__hubAccountsOpenSetup === 'function') win.__hubAccountsOpenSetup();
+      else doc.getElementById('btn-rail-accounts')?.click();
+      return;
+    }
+    if (act === 'w3-login') {
+      // 打开 w3 登录窗口：登录完回来点「重试」（审查 P2-1）。
+      setRow(id, { busyAct: 'w3-login' });
+      let r;
+      try { r = await ipcRenderer.invoke('w3-login:login'); } catch (error) { r = { state: 'error', reason: error.message }; }
+      if (closed) return;
+      const failed = r && (r.ok === false || r.state === 'error');
+      setRow(id, { busyAct: '', detail: failed ? `w3 登录窗口没打开：${r.reason || r.error || '未知原因'}。可以再点一次。` : 'w3 登录窗口已打开：在里面登录后点「重试」。' });
+      return;
+    }
+    if (act === 'login') {
+      setRow(id, { busyAct: 'login' });
+      let r;
+      try { r = await ipcRenderer.invoke('codeagent-pool:personal-login'); } catch (error) { r = { ok: false, error: error.message }; }
+      if (closed) return;
+      setRow(id, { busyAct: '', detail: r && r.ok === false ? `登录窗口没打开：${r.error || '未知原因'}。可以再点一次。` : '登录窗口已打开：登录完成后这里会自动打勾；关掉了可以再点一次。' });
+      if (button && button.isConnected) button.disabled = false;
+    }
+  }
+  // 登录完成（主进程推 codeagent-pool:changed）或回到 Hub 窗口时，重读一次账号；关了就不再读（审查 P2-4）。
+  async function recheckLogin() {
+    if (closed || rows.get('login')?.status !== 'act') return;
+    const pool = await timed(ipcRenderer.invoke('codeagent-pool:list'), 8000);
+    if (closed || rows.get('login')?.status !== 'act') return;
+    if (pool && pool.ok !== false && pool.personal && pool.personal.state === 'ready') {
+      ctx.login = true;
+      setRow('login', { status: 'ok', detail: '已登录，用你的 CodeAgent 账号', fixes: [] });
+      settle('login', 'ok');
+    }
+  }
+  const onPoolChanged = () => { void recheckLogin(); };
+  const onFocus = () => { void recheckLogin(); };
+
+  function onClick(event) {
+    const target = event.target && event.target.closest ? event.target : null;
+    if (!target) return;
+    const tile = target.closest('[data-ob-pick]');
+    if (tile && !tile.disabled) { void pick(tile.dataset.obPick); return; }
+    const fix = target.closest('[data-ob-fix]');
+    if (fix && !fix.disabled) { void onFix(fix.dataset.obFix, fix.dataset.obFor, fix); return; }
+    const act = target.closest('[data-ob]');
+    if (!act) return;
+    if (act.dataset.ob === 'enter') { close(); return; }
+    if (act.dataset.ob === 'back') {
+      // 换个选择：回到题目，换一轮；已经在后台跑的领取、安装照常跑完，结果存在主进程不丢，重新选同一条路时直接接上。
+      gen += 1; route = ''; clearInterval(ticker); ticker = null; clearTimeout(enterTimer);
+      for (const id of [...waiters.keys()]) settle(id, 'abort');
+      picked = null; drawQuestion();
+    }
+  }
+  function onKey(event) {
+    if (event.key !== 'Escape' || !root || event.isComposing) return;
+    if (doc.querySelector && doc.querySelector('dialog[open]')) return;
+    // 题目页上 ESC 不做选择（选第三张卡就是原来的界面）；准备页上 ESC 等于「先进入 Hub」。
+    if (route) { event.stopPropagation(); close(); }
+  }
+
+  function listen() {
+    if (listening) return;
+    listening = true;
+    doc.addEventListener('keydown', onKey, true);
+    ipcRenderer.on('codeagent-pool:changed', onPoolChanged);
+    if (win && typeof win.addEventListener === 'function') win.addEventListener('focus', onFocus);
+  }
+  function teardown() {
+    closed = true;
+    gen += 1;
+    clearInterval(ticker); ticker = null; clearTimeout(enterTimer);
+    if (listening) {
+      listening = false;
+      doc.removeEventListener('keydown', onKey, true);
+      if (typeof ipcRenderer.removeListener === 'function') ipcRenderer.removeListener('codeagent-pool:changed', onPoolChanged);
+      if (win && typeof win.removeEventListener === 'function') win.removeEventListener('focus', onFocus);
+    }
+    root?.remove(); root = null;
+  }
+  function close() {
+    if (closed) return;
+    const doneRoute = route;
+    const saved = doneRoute ? plan.map(id => ({ id, status: ['act', 'run', 'wait'].includes(rows.get(id)?.status) ? 'warn' : (rows.get(id)?.status || 'off'), detail: rows.get(id)?.detail || '' })) : null;
+    teardown();
+    if (doneRoute) void ipcRenderer.invoke('onboarding:prep-done', { route: doneRoute, rows: saved }).catch(() => {});
+    for (const id of [...waiters.keys()]) settle(id, 'abort');
+    // 领取、安装刚做完：让主页「先连上 AI」和三步引导马上重读，不用等窗口切回前台。
+    try { ipcRenderer.emit('first-steps:changed', {}); } catch { /* 主页没挂上 */ }
+    if (finish) { const f = finish; finish = null; f({ handled: !!doneRoute }); }
+  }
+  function done(result) {
+    if (closed) return;
+    teardown();
+    if (finish) { const f = finish; finish = null; f(result); }
+  }
+
+  function run() {
+    return new Promise(resolve => {
+      finish = resolve;
+      drawQuestion();
+      listen();
+      // 读这台电脑上有什么：读到之前三张卡照常能点，卡片底部先写「正在看…」。
+      void detect().then(() => { if (root && !route && !closed) drawQuestion(); });
+    });
+  }
+  // 接着做上次没跑完的精简准备：不出题，直接进准备页（「换个选择」照样能回到题目）。
+  function resume(choice) {
+    return new Promise(resolve => {
+      finish = resolve;
+      listen();
+      void startPrep(choice);
+    });
+  }
+  return { run, resume, pick, close, rows, get ctx() { return ctx; }, get plan() { return plan; } };
+}
+
+module.exports = { ROUTE_NAME, ROW_LABEL, GATEWAY_KINDS, OFFICE_FEATURES, contextOf, lineOf, toolReady, tileState, routePlan, countedOf, toolLine, claimFixes, prepSummary, begin, createUi };

@@ -12,13 +12,23 @@ const KIND_NAMES = Object.freeze({ codeagent: 'CodeAgent', claude: 'Claude Code'
 // 输入都是现有接口的返回值；返回主页要画的东西。
 //   ready=null 表示还在检查（这时什么都不画，免得一闪而过）。
 //   poolKnown=false：号池接口读失败（personal 不是「没有」而是「不知道」）；gatewayKnown=false：网关配置读失败。
-function connectView({ providers = null, personal = null, gateway = null, found = [], isCompany = true, poolKnown = true, gatewayKnown = true, computeSteps }) {
+//   own：默认网关 key 以外用户自己的来源（core/onboarding.js ownSources：命名 API 源、工具自有 API、号池非个人号）。
+//   有自己的来源、也有能跑它的工具，就算已连上（审查 P1-1：原来只看默认网关，只配了命名源的同事也被当成没连上）。
+function connectView({ providers = null, personal = null, gateway = null, found = [], isCompany = true, poolKnown = true, gatewayKnown = true, computeSteps, own = null }) {
   const unknown = { ready: null, line: '', hint: null };
   if (!Array.isArray(providers) || typeof computeSteps !== 'function') return unknown;
   // 读不准就不下结论：装了 CodeAgent 但号池读失败、公司版读不到网关配置时，不画「还没连上 AI」，也不给没地址可存的输入框。
   const codeagentInstalled = providers.some(p => p && p.id === 'codeagent' && p.installed);
+  const apiToolInstalled = providers.some(p => p && ['claude', 'codex'].includes(p.id) && p.installed);
   const model = computeSteps({ providers, personal, gateway, isCompany }).steps[1];
   const installed = providers.filter(p => p && p.installed).map(p => KIND_NAMES[p.id] || p.name || p.id);
+  const ownApi = !!own && (own.sources > 0 || (Array.isArray(own.toolApi) && own.toolApi.length > 0));
+  const ownPool = !!own && own.pool > 0;
+  const ownLine = ownApi && apiToolInstalled ? '自己的 API 已连接' : ownPool && codeagentInstalled ? `号池 ${own.pool} 个账号可用` : '';
+  if (model.status !== 'ok' && ownLine) return { ready: true, line: [installed.length ? `${installed.join('、')} 已安装` : '', ownLine].filter(Boolean).join(' · '), hint: null };
+  if (model.status !== 'ok' && ownApi && !(gateway && gateway.keySet)) {
+    return { ready: false, line: '', hint: { mode: 'fix', text: '还没连上 AI。', detail: '已配好你自己的 API，还差一个能用它的工具：装好 Claude Code 就行。', found: [] } };
+  }
   if (model.status !== 'ok' && ((codeagentInstalled && !poolKnown) || (isCompany && !gatewayKnown))) return unknown;
   if (model.status === 'ok') {
     const via = model.chosen && model.chosen.via ? model.chosen.via : '';
@@ -45,8 +55,28 @@ function escapeText(value) {
   return String(value == null ? '' : value).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
-function hintHtml(hint, { busy = false, error = '', draft = '', collapsed = false, failed = false } = {}) {
+// claim：三无用户（没有就绪的 CodeAgent、没有网关 key、没有自有 API 源）的「w3 一键免费领取」状态（2026-12-09 新人一道题）。
+//   { available, busy, stage: 'key' | 'tool', line, error, code, keyDone }；不传时与原来完全一样。
+//   进行中或失败时一直画这一张（领到 key 后网关已配好，mode 会变成 fix，不能再按 mode 判断，审查 P1-2）。
+// 失败时除了「重试」，提示里说到的按钮都给上：打开 w3 登录窗口 / 打开网站（main/ascend-free-key.js 的 code，审查 P2-1）。
+const CLAIM_SITE_CODES = Object.freeze(['no_sso', 'create_failed', 'key_failed', 'no_edge', 'failed']);
+function hintHtml(hint, { busy = false, error = '', draft = '', collapsed = false, failed = false, claim = null } = {}) {
   const esc = escapeText;
+  if (collapsed && claim && (claim.busy || claim.error || (hint.mode === 'api-key' && claim.available))) {
+    const text = claim.busy ? (claim.line || '正在领取…') : claim.error ? claim.error : 'w3 一键免费领 4 款内网大模型，约 8 秒就能用；有部门 API key 也可以直接粘贴。';
+    const failedNow = !!claim.error && !claim.busy;
+    let html = '<span class="home-connect-dot" aria-hidden="true"></span>'
+      + '<span class="home-connect-copy"><strong class="home-connect-title">先连上 AI，很快就能开始</strong>'
+      + `<span class="home-connect-text"${failedNow ? ' role="alert"' : ''}>${esc(text)}</span></span>`
+      + `<button type="button" class="home-connect-claim" data-home-connect="claim"${claim.busy ? ' disabled' : ''}>${claim.busy ? (claim.stage === 'tool' ? '安装中…' : '领取中…') : failedNow ? '重试' : 'w3 一键免费领取'}</button>`;
+    if (failedNow && claim.code === 'needs_login') html += '<button type="button" class="home-connect-go" data-home-connect="w3-login">打开 w3 登录窗口</button>';
+    else if (failedNow && CLAIM_SITE_CODES.includes(claim.code)) html += '<button type="button" class="home-connect-go" data-home-connect="site">打开网站</button>';
+    // key 已领到、只差运行组件：粘贴 key 没有意义，改成去账号页「连接与安装」。
+    html += claim.keyDone
+      ? `<button type="button" class="home-connect-go" data-home-connect="accounts"${claim.busy ? ' disabled' : ''}>去处理 ›</button>`
+      : `<button type="button" class="home-connect-go" data-home-connect="expand"${claim.busy ? ' disabled' : ''}>粘贴部门 key ›</button>`;
+    return html;
+  }
   // 没连上 AI 时这是主页的第一件事（2026-12-06 Wave 3b）：升格为一张主引导卡（标题 + 一句说明 + 主按钮「去连接」），
   // 点「去连接」就地展开输入框；同时主页活动卡先收起（样式见 styles/issue-reward.css），连上后提示消失、活动卡自动回来。
   if (collapsed) {
@@ -80,7 +110,9 @@ function mount({ document: doc, ipcRenderer, window: win = doc && doc.defaultVie
   const notices = doc.getElementById('home-connect') || doc.getElementById('home-notices');
   const line = doc.getElementById('home-connect-line');
   if (!notices && !line) return null;
-  const state = { data: null, busy: false, error: '', failed: false, draft: '', expanded: false, view: { ready: null, line: '', hint: null } };
+  const state = { data: null, busy: false, error: '', failed: false, draft: '', expanded: false, view: { ready: null, line: '', hint: null },
+    claim: { available: false, busy: false, stage: '', line: '', error: '', code: '', keyDone: false } };
+  try { state.claim.available = isCompany && require('./api-gateway-claim').claimAvailable(); } catch { state.claim.available = false; }
   let row = null, refreshing = null, lastFocus = 0, lastHtml = '';
 
   function openAccounts() {
@@ -112,7 +144,8 @@ function mount({ document: doc, ipcRenderer, window: win = doc && doc.defaultVie
       notices.prepend(row);
     }
     row.dataset.expanded = state.expanded ? '1' : '0';
-    const html = hintHtml(view.hint, { ...state, collapsed: !state.expanded });
+    const own = state.data && state.data.own;
+    const html = hintHtml(view.hint, { ...state, collapsed: !state.expanded, claim: { ...state.claim, available: state.claim.available && !(own && own.any) } });
     if (html === lastHtml) return;
     // 正在输入 key 时不打断：保留输入框里的内容和焦点。
     const input = row.querySelector('.home-connect-key');
@@ -138,9 +171,11 @@ function mount({ document: doc, ipcRenderer, window: win = doc && doc.defaultVie
         gateway: gw && gw.gateway ? gw.gateway : null,
         gatewayKnown: !isCompany || !!(gw && gw.gateway),
         found: det && Array.isArray(det.found) ? det.found : [],
+        own: require('../core/onboarding').ownSources({ gw, pool }),
       };
       state.view = connectView({ ...state.data, isCompany, computeSteps });
       if (state.view.ready) { state.error = ''; state.draft = ''; state.failed = false; }
+      if (state.view.ready && !state.claim.busy) state.claim = { ...state.claim, error: '', code: '', keyDone: false };
     })().catch(error => { console.warn('[home-connect] refresh failed:', error && error.message); })
       .finally(() => { refreshing = null; render(); });
     return refreshing;
@@ -173,10 +208,63 @@ function mount({ document: doc, ipcRenderer, window: win = doc && doc.defaultVie
     await refresh();
   }
 
+  // 三无用户一键领免费模型（复用 renderer/api-gateway-claim.js）；领到后本机缺运行组件就接着装 Claude Code，
+  // 两步都在这一行显示当前阶段和已用时间，结束后重读一次，连上了这一行自然消失。
+  // 领 key 成功后主进程会广播 company-api:changed：进行中不重读（重读会把这一行换成别的样子、吞掉进度），审查 P1-2。
+  // 装组件失败点「重试」只重装组件，不再领一遍 key。
+  async function claimFree() {
+    if (state.claim.busy) return;
+    const claimUi = require('./api-gateway-claim');
+    const toolOnly = !!state.claim.keyDone;
+    state.claim = { ...state.claim, busy: true, error: '', code: '', stage: toolOnly ? 'tool' : 'key', line: toolOnly ? '正在准备运行组件 Claude Code…' : '正在启动后台浏览器…' }; render();
+    try {
+      if (!toolOnly) {
+        const result = await claimUi.runClaim({ ipcRenderer, useFor: GATEWAY_KINDS.slice(), onTick: p => { state.claim.line = `${(p && p.text) || '正在领取…'}（已用 ${(p && p.seconds) || 0} 秒）`; render(); } });
+        if (!result || !result.ok) { state.claim.error = (result && result.error) || '这次没领到免费模型，可以重试或粘贴部门 key。'; state.claim.code = (result && result.code) || 'failed'; return; }
+        state.claim.keyDone = true;
+      }
+      // 办公功能（助理、会议、PPT 等）都跑在 Claude Code 上，只有 Codex 不够；精简干活首页有 Codex 就行（审查 P2-3）。
+      const providers = (state.data && state.data.providers) || [];
+      const has = id => providers.some(p => p && p.id === id && p.installed);
+      const agentOnly = doc.documentElement && doc.documentElement.dataset && doc.documentElement.dataset.hubLayout === 'agent';
+      if (!has('claude') && !(agentOnly && has('codex'))) {
+        state.claim.stage = 'tool';
+        state.claim.line = '已领到免费模型，正在准备运行组件 Claude Code…'; render();
+        let tools = null;
+        try { tools = await ipcRenderer.invoke('cli-tools:state'); } catch { tools = null; }
+        if (!tools || !tools.available) { state.claim.error = '免费模型已领到，但这台电脑暂时不能一键安装运行组件 Claude Code：点「去处理」在账号页「连接与安装」里手动装。'; state.claim.code = 'no_installer'; return; }
+        const started = Date.now();
+        let phase = '正在准备运行组件 Claude Code…';
+        const tick = () => { state.claim.line = `${phase}（已用 ${Math.floor((Date.now() - started) / 1000)} 秒）`; render(); };
+        const onState = (_event, s) => { const text = require('./onboarding').toolLine(s && s.tools && s.tools.claude); if (text) { phase = text; tick(); } };
+        const timer = setInterval(tick, 1000);
+        tick();
+        ipcRenderer.on('cli-tools:state', onState);
+        let installed;
+        try { installed = await ipcRenderer.invoke('cli-tools:install', { id: 'claude' }); } catch (error) { installed = { ok: false, error: error.message }; }
+        finally { clearInterval(timer); if (typeof ipcRenderer.removeListener === 'function') ipcRenderer.removeListener('cli-tools:state', onState); }
+        if (!installed || !installed.ok) { state.claim.error = `免费模型已领到，运行组件 Claude Code 没装上：${(installed && installed.error) || '未知原因'}。点「重试」再装一次。`; state.claim.code = 'tool_failed'; return; }
+      }
+      state.claim.keyDone = false;
+    } catch (error) {
+      state.claim.error = (state.claim.keyDone ? '运行组件没装上：' : '这次没领到：') + (error && error.message ? error.message : String(error));
+      state.claim.code = 'failed';
+    } finally {
+      state.claim.busy = false; state.claim.line = ''; state.claim.stage = ''; render();
+    }
+    await refresh();
+  }
+  async function openW3Login() {
+    try { await ipcRenderer.invoke('w3-login:login'); } catch (error) { state.claim.error = 'w3 登录窗口没打开：' + (error && error.message ? error.message : String(error)); render(); }
+  }
+
   function onClick(event) {
     const button = event.target && event.target.closest ? event.target.closest('[data-home-connect]') : null;
     if (!button || button.disabled) return;
     const action = button.dataset.homeConnect;
+    if (action === 'claim') { event.preventDefault(); void claimFree(); return; }
+    if (action === 'site') { event.preventDefault(); try { require('./api-gateway-claim').openSite(); } catch { /* 打不开就算了 */ } return; }
+    if (action === 'w3-login') { event.preventDefault(); void openW3Login(); return; }
     if (action === 'accounts') { event.preventDefault(); void openAccounts(); return; }
     if (action === 'expand') {
       event.preventDefault();
@@ -204,14 +292,16 @@ function mount({ document: doc, ipcRenderer, window: win = doc && doc.defaultVie
     host.addEventListener('keydown', onKeydown);
     host.addEventListener('input', onInput);
   }
-  for (const channel of ['company-api:changed', 'codeagent-pool:changed', 'first-steps:changed']) ipcRenderer.on(channel, () => { if (!state.busy) void refresh(); });
+  // 保存 key、一键领取进行中都不重读：领取结束后自己会重读一次（审查 P1-2）。
+  const idle = () => !state.busy && !state.claim.busy;
+  for (const channel of ['company-api:changed', 'codeagent-pool:changed', 'first-steps:changed']) ipcRenderer.on(channel, () => { if (idle()) void refresh(); });
   ipcRenderer.on('first-run:event', (_event, payload) => { if (payload && payload.type === 'done') void refresh(); });
   if (win && typeof win.addEventListener === 'function') {
     // 回到 Hub 时重读一次（可能刚在外面装好或登录了 CLI）；5 秒内只读一次。
-    win.addEventListener('focus', () => { const t = Date.now(); if (t - lastFocus > 5000) { lastFocus = t; void refresh(); } });
+    win.addEventListener('focus', () => { const t = Date.now(); if (idle() && t - lastFocus > 5000) { lastFocus = t; void refresh(); } });
   }
   void refresh();
-  return { refresh, render, state };
+  return { refresh, render, state, claimFree };
 }
 
 module.exports = { GATEWAY_KINDS, connectView, hintHtml, mount };

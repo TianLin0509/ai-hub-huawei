@@ -10180,6 +10180,8 @@ homeWorkbench.render();
 // 主页背景（成对随主题、主题菜单「主页背景」面板）。
 try { require('./home-background.js').mount({ document, window }); } catch (error) { console.warn('[home-bg] mount failed:', error && error.message); }
 try { require('./home-connect-hint.js').mount({ document, ipcRenderer, window }); } catch (error) { console.warn('[home-connect] mount failed:', error && error.message); }
+// 首页样式（2026-12-09 新人一道题）：精简干活 / 精简办公 / 完整界面，见 renderer/hub-layout.js。
+try { require('./hub-layout.js').mount({ document, ipcRenderer, window }); } catch (error) { console.warn('[hub-layout] mount failed:', error && error.message); }
 // 记忆页由左侧第六个功能按钮打开，当前上下文跟随当前聚焦的 session。
 const memoryPanel = createMemoryPanel({
   document,

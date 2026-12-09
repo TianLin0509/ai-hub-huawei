@@ -118,6 +118,72 @@ function registerFirstRunIpc(ipcMain, { dataDir, isCompany, send, envCheck, tool
     return { ok: steps.writeState(dataDir(), next), state: next };
   });
 
+  // 新人一道题（core/onboarding.js，2026-12-09）：第一次打开先问用途，答案只存一次，按答案定首页样式。
+  // 隔离实例（测试）默认不出题、首页保持完整界面，设 AI_HUB_ONBOARDING=1 才出，免得改变其他界面测试。
+  const onboarding = require('../../core/onboarding');
+  const appVersion = () => { try { return String(require('../../package.json').version || ''); } catch { return ''; } };
+  const sessionFiles = () => { try { return fs.readdirSync(path.join(dataDir(), 'sessions')).filter(f => f.endsWith('.json')).length; } catch { return 0; } };
+  const installDay = () => {
+    const born = p => { try { const st = fs.statSync(p); return Math.min(st.birthtimeMs || Infinity, st.mtimeMs || Infinity); } catch { return 0; } };
+    const prepState = prep.readState(dataDir()) || {};
+    const stepsState = steps.readState(dataDir()) || {};
+    return onboarding.installDayOf([prepState.at, stepsState.startedAt, born(dataDir()), born(path.join(dataDir(), 'sessions'))]);
+  };
+  const onboardingGate = () => {
+    const isolated = require('../../core/data-dir').isIsolatedHub();
+    return { isolated, forced: process.env.AI_HUB_ONBOARDING === '1' };
+  };
+  const saveOnboarding = next => {
+    if (!onboarding.writeState(dataDir(), next)) return { ok: false, error: '记录没写进数据目录，请检查数据目录是否可写' };
+    const layout = onboarding.layoutOf(next);
+    try { send('onboarding:changed', { layout }); } catch { /* 窗口没开 */ }
+    return { ok: true, layout, state: next };
+  };
+  ipcMain.handle('onboarding:state', (_event, request = {}) => {
+    try {
+      const { isolated, forced } = onboardingGate();
+      const state = onboarding.readState(dataDir());
+      const decision = onboarding.decide({ state, isCompany: isCompany(), isolated, forced });
+      // 会话数：会话文件数与界面报来的（含休眠）取大，用来在「老用户」那张卡上写「本机有 N 个会话」。
+      const sessions = Math.max(sessionFiles(), Math.max(0, Number(request.sessionsCount) || 0));
+      const prepMode = mode();
+      const gated = !isCompany() || (isolated && !forced);
+      return { show: decision.show, reason: decision.reason, layout: isolated && !forced ? 'full' : onboarding.layoutOf(state),
+        answered: !!(state && state.answered), sessions, prepMode, resume: gated ? '' : onboarding.resumeRoute({ state, prepMode }) };
+    } catch (error) { return { show: false, reason: 'error', layout: 'full', error: error.message }; }
+  });
+  ipcMain.handle('onboarding:answer', (_event, request = {}) => {
+    try {
+      return saveOnboarding(onboarding.answer(onboarding.readState(dataDir()), { choice: String(request.choice || ''), version: appVersion(), installDay: installDay() }));
+    } catch (error) { return { ok: false, error: error.message }; }
+  });
+  ipcMain.handle('onboarding:layout', (_event, request = {}) => {
+    try {
+      return saveOnboarding(onboarding.setLayout(onboarding.readState(dataDir()), String(request.layout || ''), { version: appVersion(), installDay: installDay() }));
+    } catch (error) { return { ok: false, error: error.message }; }
+  });
+  ipcMain.handle('onboarding:beta', () => {
+    const state = onboarding.readState(dataDir());
+    const next = onboarding.markBeta(state);
+    if (!next || next === state) return { ok: true, changed: false };
+    return { ok: onboarding.writeState(dataDir(), next), changed: true };
+  });
+  // 精简准备跑完（renderer/onboarding.js）：写一份首启准备结果，下次打开不再弹完整准备页。已经有准备结果（老用户）就不覆盖。
+  // 这条路线自己的几行另存在 onboarding 里，标准的 rows / problems 留空：精简准备的行号不是首启准备的行，
+  // 放进 rows 会被算成「N 项准备未完成」、点「查看准备结果」又一组都对不上（审查 P1-4）。没准备好的项由主页「先连上 AI」接住。
+  ipcMain.handle('onboarding:prep-done', (_event, request = {}) => {
+    try {
+      if (prep.readState(dataDir())?.at) return { ok: true, kept: true };
+      const steps = {};
+      for (const r of Array.isArray(request.rows) ? request.rows.slice(0, 12) : []) {
+        if (!r || typeof r.id !== 'string' || !/^[a-z-]{2,20}$/.test(r.id)) continue;
+        steps[r.id] = { status: ['ok', 'warn', 'bad', 'off'].includes(r.status) ? r.status : 'off', detail: String(r.detail || '').slice(0, 300) };
+      }
+      const route = ['agent', 'office'].includes(request.route) ? request.route : '';
+      return { ok: prep.writeState(dataDir(), { schema: prep.SCHEMA, at: Date.now(), fingerprint: deps.fingerprint(), rows: {}, problems: [], route, onboarding: { route, steps } }) };
+    } catch (error) { return { ok: false, error: error.message }; }
+  });
+
   // 新用户三条引导提示（core/newbie-hints.js，2026-12-05）：只读本机已有数据判定新老用户，不新增上报。
   // 隔离实例（测试）默认不显示，设 AI_HUB_NEWBIE_HINTS=1 才显示，免得改变其他界面测试。
   const hints = require('../../core/newbie-hints');

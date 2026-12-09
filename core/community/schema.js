@@ -2,6 +2,8 @@
 // 社区心跳的字段白名单与清洗（2026-11-24）：发送端构建和收件机接收共用这一份，任何不在白名单里的字段一律丢弃。
 // 心跳只有这些：版本、桌宠种类、等级、成就数、本周经验、本周 Token（按千取整）、工作日连胜、近 7 天活跃天数、
 // 过去一小时是否亲自用过（0/1）、自选或自动生成的昵称。不含姓名、工号、部门、机器名、路径、对话、使用时段与分功能用量。
+// 新人一道题（2026-12-09 用户批准）另加四个：选了哪一项、安装日（只到天）、第一个成功动作在安装后多久（分档）、
+// 干活 / 办公 / 尝鲜三大类用没用过（按位，不计次数）。都是固定词或小整数，不带任何内容。
 const MAX_LEVEL = 60;
 const NICK_MAX = 12;
 const EDITIONS = ['public', 'member'];
@@ -14,6 +16,12 @@ const LIVE_STATUSES = Object.freeze([
 ]);
 // 轻问候手势（2026-12-08）：只收固定枚举，结构上绝不携带自由文本。
 const GREET_KINDS = Object.freeze(['wave', 'coffee', 'night']);
+// 新人一道题的四个字段（core/onboarding.js pulseFields）：in 选项、iday 安装日、fs 第一个成功动作分档、fam 三大类按位。
+const INTENTS = Object.freeze(['agent', 'office', 'full']);
+const FIRST_SUCCESS = Object.freeze(['d0', 'w1', 'late', 'no']);
+const DAY_RE = /^20\d{2}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
+// 格式对、而且是日历上真有的一天（2026-02-31 这种不收）。
+const realDay = value => { if (!DAY_RE.test(value)) return false; const [y, m, d] = value.split('-').map(Number); const t = new Date(Date.UTC(y, m - 1, d)); return t.getUTCMonth() === m - 1 && t.getUTCDate() === d; };
 const PEER_TOKEN_RE = /^[0-9a-f]{16}$/;
 const MAX_PENDING_GREETS = 5;
 const LIMITS = Object.freeze({ lv: [1, MAX_LEVEL], ach: [0, 500], wxp: [0, 1e6], wtok: [0, 1e10], streak: [0, 3660], days7: [0, 7], act: [0, 1] });
@@ -103,6 +111,11 @@ function sanitizePulse(body) {
   if (dg) out.dg = dg;
   const gr = cleanGreets(body.gr);
   if (gr) out.gr = gr;
+  if (INTENTS.includes(str(body.in))) out.in = str(body.in);
+  if (realDay(str(body.iday))) out.iday = str(body.iday);
+  if (FIRST_SUCCESS.includes(str(body.fs))) out.fs = str(body.fs);
+  // 只收真正的整数 0–7：空串、布尔、数字字符串一律丢掉（Number('') 是 0、Number(true) 是 1，审查 P2-6）。
+  if (typeof body.fam === 'number' && Number.isInteger(body.fam) && body.fam >= 0 && body.fam <= 7) out.fam = body.fam;
   return out;
 }
 
@@ -126,7 +139,7 @@ function sanitizeGreetRequest(body) {
 }
 
 module.exports = {
-  MAX_LEVEL, NICK_MAX, LIMITS, EDITIONS, ZONES, LIVE_STATUSES, GREET_KINDS,
+  MAX_LEVEL, NICK_MAX, LIMITS, EDITIONS, ZONES, LIVE_STATUSES, GREET_KINDS, INTENTS, FIRST_SUCCESS,
   MAX_BODY_BYTES, MAX_SMALL_BODY_BYTES, MAX_PENDING_GREETS, ID_RE, PET_RE, VER_RE, PEER_TOKEN_RE, DG_MAX_KEYS,
   cleanNick, cleanDiag, cleanGreets, sanitizePulse, sanitizeStatusUpdate, sanitizeGreetRequest, clampInt,
 };
