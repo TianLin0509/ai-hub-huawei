@@ -98,6 +98,8 @@ const secondsText = ms => { const s = Math.max(0, Math.round(ms / 1000)); return
 function createCompanyAssistantPage({ document, window, ipcRenderer, openSession, closeOtherPanels = () => {}, showMessage }) {
   const { ASSISTANT_AVATAR_SRC, USER_AVATAR_SRC } = require('./chat-avatar');
   const { connectionState, composerState } = require('./company-assistant-connection');
+  // 能不能 w3 一键领免费模型（公司版）：没 CodeAgent 时助理的主按钮给它（m34 第 3 项）。
+  const freeModelOffered = () => { try { return require('./api-gateway-claim').claimAvailable(); } catch { return false; } };
   // 助理靠本机 CodeAgent 回答：打开时测一次装没装（结果缓存），输入框状态据此如实显示。
   const codeagentPref = require('./codeagent-preference');
   const toolPicker = require('./tool-version-picker').createToolVersionPicker({ document, ipcRenderer });
@@ -118,7 +120,10 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
   const backstage = require('./backstage-jump');
   // 「没有这个能力」：本机确认没装 CodeAgent（检测过且为 false），也没接部门 API 网关。
   const noEngine = () => codeagentPref.detectedInstalled() === false && !data?.answerRoute && !data?.interfaceRoute;
-  const NEEDS_SETUP_HTML = '<span class="ca-needs-setup">需要先配置：没检测到 CodeAgent，也没接部门 API，问题没法送出去。</span><button type="button" class="ca-btn small primary" data-hub-err-act="known:codeagent-oneclick">一键安装 CodeAgent</button><button type="button" class="ca-btn small" data-hub-err-act="known:open-company-api">接部门 API</button>';
+  // 公司版能 w3 一键领免费模型：主按钮给它（m34 第 3 项），装 CodeAgent 退为第二个。
+  const needsSetupHtml = () => (freeModelOffered()
+    ? '<span class="ca-needs-setup">需要先接通模型：没检测到 CodeAgent，也没接部门 API，问题没法送出去。</span><button type="button" class="ca-btn small primary" data-hub-err-act="known:use-free-model">用免费模型（w3 一键领取）</button><button type="button" class="ca-btn small" data-hub-err-act="known:codeagent-oneclick">一键安装 CodeAgent</button>'
+    : '<span class="ca-needs-setup">需要先配置：没检测到 CodeAgent，也没接部门 API，问题没法送出去。</span><button type="button" class="ca-btn small primary" data-hub-err-act="known:codeagent-oneclick">一键安装 CodeAgent</button><button type="button" class="ca-btn small" data-hub-err-act="known:open-company-api">接部门 API</button>');
   // 「现在生成」与打开页面时的自动生成共用：生成期间「今天」栏显示等待说明，而不是「还没生成」。
   async function generateBrief() {
     if (briefRunning) return;
@@ -306,7 +311,7 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
   function onboarding() {
     if (!onboardingShown()) return '';
     const c = connectionState(data), ready = c.kind === 'online';
-    return `<article class="ca-onboarding" data-connection="${c.kind}"><h2>${esc(ready ? '正在获取今天的工作信息' : c.title)}</h2><p>${esc(c.detail)}</p><div class="ca-onboarding-steps" aria-label="接入进度"><span>${data.cliFound ? '✓' : '1'} 安装工具</span><span>${ready ? '✓' : '2'} 确认登录</span><span>${ready && data.refreshedAt ? '✓' : '3'} 获取工作信息</span></div>${c.action ? `<button type="button" class="ca-btn primary" data-ca="${c.action}">${esc(c.label)}</button>` : ''}${c.alt ? `<button type="button" class="ca-btn" data-ca="${c.alt}">${esc(c.altLabel)}</button>` : ''}${!data.cliFound ? '<button type="button" class="ca-btn" data-ca="pick-cli">手动选择…</button>' + installGuide() : ''}<p class="ca-note">${codeagentPref.detectedInstalled() === false && !data.answerRoute && !data.interfaceRoute ? '提问要先接通一条模型线路：登录 CodeAgent，或配好部门 API key（任选其一）。' : data.interfaceRoute?.source === 'gateway' && codeagentPref.detectedInstalled() === false ? '已配好部门 API key：接通前也可以直接提问，讨论已有的材料。' : '接通前也可以直接提问，讨论已有的材料。'}${codeagentPref.detectedInstalled() === false && !data.answerRoute && !data.interfaceRoute ? '<button type="button" class="ca-btn small primary" data-hub-err-act="known:codeagent-oneclick">安装并登录 CodeAgent</button><button type="button" class="ca-btn small" data-hub-err-act="known:open-company-api">配部门 API key</button>' : ''}</p>${!ready && ['missing', 'login', 'unknown'].includes(c.kind) && window.HubErrorCard ? window.HubErrorCard.assistHtml({ area: 'welink', title: c.title, symptom: c.detail, details: [c.title, c.detail, data.cliSearch?.error].filter(Boolean).join(' · ') }) : ''}</article>`;
+    return `<article class="ca-onboarding" data-connection="${c.kind}"><h2>${esc(ready ? '正在获取今天的工作信息' : c.title)}</h2><p>${esc(c.detail)}</p><div class="ca-onboarding-steps" aria-label="接入进度"><span>${data.cliFound ? '✓' : '1'} 安装工具</span><span>${ready ? '✓' : '2'} 确认登录</span><span>${ready && data.refreshedAt ? '✓' : '3'} 获取工作信息</span></div>${c.action ? `<button type="button" class="ca-btn primary" data-ca="${c.action}">${esc(c.label)}</button>` : ''}${c.alt ? `<button type="button" class="ca-btn" data-ca="${c.alt}">${esc(c.altLabel)}</button>` : ''}${!data.cliFound ? '<button type="button" class="ca-btn" data-ca="pick-cli">手动选择…</button>' + installGuide() : ''}<p class="ca-note">${codeagentPref.detectedInstalled() === false && !data.answerRoute && !data.interfaceRoute ? (freeModelOffered() ? '提问要先接通一条模型线路：一键领免费模型最快，也可以登录 CodeAgent。' : '提问要先接通一条模型线路：登录 CodeAgent，或配好部门 API key（任选其一）。') : data.interfaceRoute?.source === 'gateway' && codeagentPref.detectedInstalled() === false ? '已配好部门 API key：接通前也可以直接提问，讨论已有的材料。' : '接通前也可以直接提问，讨论已有的材料。'}${codeagentPref.detectedInstalled() === false && !data.answerRoute && !data.interfaceRoute ? (freeModelOffered() ? '<button type="button" class="ca-btn small primary" data-hub-err-act="known:use-free-model">用免费模型（w3 一键领取）</button><button type="button" class="ca-btn small" data-hub-err-act="known:codeagent-oneclick">安装并登录 CodeAgent</button>' : '<button type="button" class="ca-btn small primary" data-hub-err-act="known:codeagent-oneclick">安装并登录 CodeAgent</button><button type="button" class="ca-btn small" data-hub-err-act="known:open-company-api">配部门 API key</button>') : ''}</p>${!ready && ['missing', 'login', 'unknown'].includes(c.kind) && window.HubErrorCard ? window.HubErrorCard.assistHtml({ area: 'welink', title: c.title, symptom: c.detail, details: [c.title, c.detail, data.cliSearch?.error].filter(Boolean).join(' · ') }) : ''}</article>`;
   }
   // 扫码安全说明（2026-11-19，回应「扫码登录有信息安全顾虑」）：扫码授权的是什么、凭据存哪、怎么撤销。依据黄区真机 welink-cli 1.0.20。
   // 扫码面板和设置页各记各的展开状态：设置页默认收起，免得把下面的内容挤出一屏。
@@ -509,7 +514,7 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
         const since = from ? `<span>${phase.verb} <span data-since="${Number(from)}">${secondsText(Date.now() - from)}</span>${phase.hint && !noEngine() ? `<span class="ca-wait-hint">（${phase.hint}）</span>` : ''}</span>` : '';
         const label = guide && phase.label === '正在查…' ? esc(guide) : phase.label;
         // 审计 A3-17：等着的问题可以停下（只结束这一问，其他队列照常）。
-        answer = `${actionCard(c)}<div class="ca-think"><span class="ca-dots"><i></i><i></i><i></i></span>${label}${c.toolStep ? `<span class="ca-wait-hint">（${esc(c.toolStep)}）</span>` : ''}${c.notReadySince != null && !c.answeringAt ? (noEngine() ? NEEDS_SETUP_HTML : '<button type="button" class="ca-btn small" data-ca="open-session">打开助理会话</button>') : ''}<button type="button" class="ca-btn small ca-stop" data-ca="stop:${esc(id)}">停止这一问</button></div>`;
+        answer = `${actionCard(c)}<div class="ca-think"><span class="ca-dots"><i></i><i></i><i></i></span>${label}${c.toolStep ? `<span class="ca-wait-hint">（${esc(c.toolStep)}）</span>` : ''}${c.notReadySince != null && !c.answeringAt ? (noEngine() ? needsSetupHtml() : '<button type="button" class="ca-btn small" data-ca="open-session">打开助理会话</button>') : ''}<button type="button" class="ca-btn small ca-stop" data-ca="stop:${esc(id)}">停止这一问</button></div>`;
         meta = since;
       }
       const assistant = `<div class="ca-turn assistant${c.state === 'done' || c.state === 'error' ? '' : ' is-thinking'}"><span class="ca-turn-avatar"><img src="${ASSISTANT_AVATAR_SRC}" alt=""></span><div class="ca-turn-content">
@@ -587,9 +592,9 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
       const chip = `<button type="button" class="ca-chip-btn${c.custom ? ' custom' : ''}" data-ca="chip:${i}" title="${esc(c.text)}">${esc(c.label)}</button>`;
       return c.custom ? `<span class="ca-chip-wrap">${chip}<button type="button" class="ca-chip-del" data-ca="del-chip:${i - customChipStart}" title="删除常用：${esc(c.label)}" aria-label="删除常用：${esc(c.label)}">×</button></span>` : chip;
     }).join('') + '<button type="button" class="ca-chip-btn add" data-ca="save-chip" title="把输入框里的问题存成常用">＋ 存为常用</button>';
-    const cs = composerState(data, { codeagentInstalled: codeagentPref.detectedInstalled() });
+    const cs = composerState(data, { codeagentInstalled: codeagentPref.detectedInstalled(), freeModel: freeModelOffered() });
     const jobEl = page.querySelector('[data-slot="job"]');
-    const jobHtml = `<i class="${cs.busy ? 'run' : cs.tone}"></i><span>${esc(cs.text)}</span>${cs.action ? `<button type="button" class="ca-btn small" data-ca="${esc(cs.action)}">${esc(cs.label)}</button>` : ''}`;
+    const jobHtml = `<i class="${cs.busy ? 'run' : cs.tone}"></i><span>${esc(cs.text)}</span>${cs.action ? `<button type="button" class="ca-btn small${cs.action === 'use-free-model' ? ' primary' : ''}" ${cs.action === 'use-free-model' ? 'data-hub-err-act="known:use-free-model"' : `data-ca="${esc(cs.action)}"`}>${esc(cs.label)}</button>` : ''}`;
     if (jobEl.dataset.html !== jobHtml) { jobEl.innerHTML = jobHtml; jobEl.dataset.html = jobHtml; }
     jobEl.dataset.tone = cs.tone;
     page.querySelectorAll('[data-ca="refresh"]').forEach(b => { b.disabled = !!data.refreshing; });
@@ -1312,6 +1317,8 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
   document.addEventListener('click', e => { if (page && !page.hidden && e.target.closest('#scene-rail button:not(#btn-company-assistant)')) close(); });
   // 助理没开时不拉数据（每日提醒、桌宠待办改动也会发这个事件）。
   ipcRenderer.on('company-assistant:changed', () => { if (page && !page.hidden && (!gate || gate.isOn())) void load().catch(() => {}); });
+  // 线路变了（改用免费模型、改选助理用的 Agent、配好 key）：页面开着才重读一次，输入框状态立刻跟上；页面关着不做事。
+  for (const channel of ['feature-agents:changed', 'company-api:changed']) ipcRenderer.on(channel, () => { if (page && !page.hidden && (!gate || gate.isOn())) void load().catch(() => {}); });
   document.addEventListener('tool-version-changed', e => { if (['welink', 'ppt-doctor'].includes(e.detail?.tool) && page && !page.hidden) void load().then(() => { const panel = page.querySelector('[data-slot="panel"]'); if (e.detail.tool === 'welink' && panel?.dataset.kind === 'settings' && !panel.hidden) openSettings(); }).catch(() => {}); });
   ipcRenderer.on('company-assistant:notice', (_e, notice) => {
     if (notice?.title) showMessage?.(notice.title);

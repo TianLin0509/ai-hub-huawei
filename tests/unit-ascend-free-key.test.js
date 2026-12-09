@@ -237,6 +237,30 @@ test('claimFreeKey：先复制登录态，没登上再用全新配置；进度�
   assert.equal(limited.code, 'rate_limited'); assert.deepEqual(opts, [true]);
 });
 
+test('claimFreeKey：排队等后台浏览器名额最多 45 秒（不是默认 10 分钟），排满给「正被占用」的终态、不再跑第二趟', async () => {
+  const quiet = { info() {} };
+  const seen = [];
+  const r = await free.claimFreeKey({ logger: quiet, runInEdge: async o => {
+    seen.push({ copy: o.copyLoginState, wait: o.edgeWaitMs });
+    return { ok: false, error: '后台浏览器正被别的功能占用，排队超过 1 分钟，稍后自动重试' };
+  } });
+  assert.ok(seen[0].wait > 0 && seen[0].wait <= 45000, '排队上限 ' + seen[0].wait);
+  assert.equal(r.ok, false); assert.equal(r.code, 'busy');
+  assert.match(r.message, /重试/);
+  assert.deepEqual(seen.map(x => x.copy), [true], '占用时不再跑第二趟');
+  assert.equal(free.interpret({ ok: false, error: '电脑可用内存只剩 0.8 GB，这次先不开后台浏览器，稍后自动重试' }).code, 'low_memory');
+});
+
+test('claimFreeKey：拿到名额后内存紧张也只再等 15 秒；w3 登录中心那一趟的占用、正在登录、内存不足同样给 busy / low_memory 终态', async () => {
+  const quiet = { info() {} };
+  const seen = [];
+  await free.claimFreeKey({ logger: quiet, runInEdge: async o => { seen.push(o.edgeMemWaitMs); return { ok: false, error: '电脑可用内存不足，暂时打不开登录用的浏览器' }; } });
+  assert.ok(seen[0] > 0 && seen[0] <= 15000, '内存等待上限 ' + seen[0]);
+  assert.equal(free.interpret({ ok: false, error: '后台浏览器正被别的功能（如帖子同步）占用，这次没查成' }).code, 'busy');
+  assert.equal(free.interpret({ ok: false, busy: true, error: '正在登录 w3，请完成登录后重试' }).code, 'busy');
+  assert.equal(free.interpret({ ok: false, error: '电脑可用内存不足，暂时打不开登录用的浏览器' }).code, 'low_memory');
+});
+
 // ---- IPC：api-gateway:claim-free ----
 function registerWithTemp(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hubh-free-key-'));

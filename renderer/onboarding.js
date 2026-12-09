@@ -161,6 +161,25 @@ async function begin({ ipcRenderer, document: doc = typeof document !== 'undefin
   return resume ? ui.resume(resume) : ui.run();
 }
 
+// 精简准备结束后启动中心默认用哪种会话：key 线（领了免费模型或已有 key）且模型这一项通过 → Claude Code；其余不干预。
+const LAST_KIND_KEY = 'hub:lastSessionKind'; // 与 renderer/codeagent-preference.js 同一个键
+// 只在 Claude Code 真装好时才默认它（装失败后跳过、没下完关窗、只装了 Codex 都不算，审查 P1-1）。
+function launchKindAfterPrep(plan, rows, ctx) {
+  if (!Array.isArray(plan) || !plan.includes('key')) return '';
+  const st = id => (rows && rows.get && rows.get(id) && rows.get(id).status) || '';
+  return st('key') === 'ok' && st('tool') === 'ok' && !!(ctx && ctx.claude) ? 'claude' : '';
+}
+// 记默认类型：hub:lastSessionKind 也是启动中心权限的「老用户」信号（renderer/launch-last-permission.js），
+// 写之前先做一次权限迁移，全新用户仍按新用户（最保守的权限、要确认风险），不被误判成老用户（审查 P1-2）。已选过类型的不覆盖。
+function rememberLaunchKind(ls, kind) {
+  if (!ls || !kind || ls.getItem(LAST_KIND_KEY)) return;
+  try { require('./launch-last-permission').migrate(ls); } catch { return; }
+  ls.setItem(LAST_KIND_KEY, kind);
+}
+
+// 精简准备里可以和前面几项同时开始的项：运行组件只依赖网络，和领免费模型、登录互不等待。
+function parallelRows(plan) { return plan.includes('tool') && plan.indexOf('tool') > 0 ? ['tool'] : []; }
+
 function createUi({ doc, win, ipcRenderer, isCompany, computeSteps, claim, sessions, prepMode }) {
   const timed = (p, ms) => Promise.race([Promise.resolve(p).catch(() => null), new Promise(resolve => setTimeout(() => resolve(null), ms))]);
   let ctx = contextOf({ claim, sessions });
@@ -325,10 +344,11 @@ function createUi({ doc, win, ipcRenderer, isCompany, computeSteps, claim, sessi
       put(id, { status: 'run', detail: '正在借本机 w3 登录领取免费模型…' });
       const claimUi = require('./api-gateway-claim');
       const result = await claimUi.runClaim({ ipcRenderer, useFor: GATEWAY_KINDS.slice(), onTick: p => { if (live() && rows.get(id)?.status === 'run') setRow(id, { status: 'run', detail: p && p.text ? p.text : '正在领取…' }); } });
+      // 先记下结果再看轮次：中途点了「换个选择」时，领到的 key 也算数，重选后不再领一遍（审查 P2-1）。
+      if (result && result.ok) ctx.key = true;
       if (!live()) return 'abort';
       if (result && result.ok) {
         const view = claimUi.savedView(result);
-        ctx.key = true;
         return put(id, { status: 'ok', detail: `已领到免费模型${view.models.length ? ` · ${view.models.length} 款` : ''}${view.model ? ` · 默认 ${view.model}` : ''}` });
       }
       claimFailed(id, result);
@@ -352,8 +372,9 @@ function createUi({ doc, win, ipcRenderer, isCompany, computeSteps, claim, sessi
       let result;
       try { result = await ipcRenderer.invoke('cli-tools:install', { id: 'claude' }); } catch (error) { result = { ok: false, error: error.message }; }
       finally { ipcRenderer.removeListener('cli-tools:state', onState); }
+      if (result && result.ok) ctx.claude = true;
       if (!live()) return 'abort';
-      if (result && result.ok) { ctx.claude = true; return put(id, { status: 'ok', detail: '已装好 Claude Code' }); }
+      if (result && result.ok) { return put(id, { status: 'ok', detail: '已装好 Claude Code' }); }
       put(id, { status: 'bad', detail: `Claude Code 没装上：${(result && result.error) || '未知原因'}`, fixes: [{ label: '重试', act: 'retry' }, { label: '先跳过', act: 'skip', alt: true }] });
       return waitFor(id);
     }
@@ -378,12 +399,22 @@ function createUi({ doc, win, ipcRenderer, isCompany, computeSteps, claim, sessi
     if (g !== gen || closed) return;
     plan = routePlan(route, ctx); drawPrep();
     ticker = setInterval(() => { for (const id of plan) if (rows.get(id)?.status === 'run') paintRow(id); }, 1000);
+    // 领免费模型和装运行组件互不依赖：两项都要做时组件（约 160 MB 下载）同时开始，新人不用先等领完再等下载。
+    // 它出错时点「重试」立刻重装，不等前面那项。
+    const runOwn = async id => { let outcome; do outcome = await runRow(id, g); while (outcome === 'retry' && g === gen && !closed); return outcome; };
+    const early = new Map(parallelRows(plan).filter(id => !['ok', 'off'].includes(rows.get(id)?.status)).map(id => [id, runOwn(id)]));
     for (let i = 0; i < plan.length; i++) {
       const id = plan[i];
+      if (early.has(id)) { await early.get(id); early.delete(id); if (g !== gen || closed) return; continue; }
       if (['ok', 'off'].includes(rows.get(id)?.status)) continue;
       const outcome = await runRow(id, g);
       if (g !== gen || closed) return;
-      if (outcome === 'switch') { plan = routePlan(route, ctx); drawPrep(); i = -1; continue; }
+      if (outcome === 'switch') {
+        plan = routePlan(route, ctx); drawPrep(); i = -1;
+        // 账号线点「改用免费模型」切到 key 线：运行组件照样和领取同时开始（审查 P2-1）。
+        for (const pid of parallelRows(plan)) if (!early.has(pid) && !['ok', 'off', 'run'].includes(rows.get(pid)?.status)) early.set(pid, runOwn(pid));
+        continue;
+      }
       if (outcome === 'retry') { i -= 1; continue; }
     }
     clearInterval(ticker); ticker = null;
@@ -559,6 +590,10 @@ function createUi({ doc, win, ipcRenderer, isCompany, computeSteps, claim, sessi
     const saved = doneRoute ? plan.map(id => ({ id, status: ['act', 'run', 'wait'].includes(rows.get(id)?.status) ? 'warn' : (rows.get(id)?.status || 'off'), detail: rows.get(id)?.detail || '' })) : null;
     teardown();
     if (doneRoute) void ipcRenderer.invoke('onboarding:prep-done', { route: doneRoute, rows: saved }).catch(() => {});
+    // 走免费模型（key 线）且模型已就绪：启动中心默认 Claude Code——刚为它装好组件、线路也切到了网关。
+    // 不然装着 CodeAgent 的电脑会默认 CodeAgent（绿区 5.6.292 冒烟：CodeAgent + 网关卡，首问「请求超时」）。只在还没选过类型时记。
+    const kind = launchKindAfterPrep(plan, rows, ctx);
+    if (doneRoute && kind) { try { rememberLaunchKind(win && win.localStorage, kind); } catch { /* 记不下就按原来的默认 */ } }
     for (const id of [...waiters.keys()]) settle(id, 'abort');
     // 领取、安装刚做完：让主页「先连上 AI」和三步引导马上重读，不用等窗口切回前台。
     try { ipcRenderer.emit('first-steps:changed', {}); } catch { /* 主页没挂上 */ }
@@ -590,4 +625,4 @@ function createUi({ doc, win, ipcRenderer, isCompany, computeSteps, claim, sessi
   return { run, resume, pick, close, rows, get ctx() { return ctx; }, get plan() { return plan; } };
 }
 
-module.exports = { ROUTE_NAME, ROW_LABEL, GATEWAY_KINDS, OFFICE_FEATURES, contextOf, lineOf, toolReady, tileState, routePlan, countedOf, toolLine, claimFixes, chainLine, chainFixes, prepSummary, begin, createUi };
+module.exports = { ROUTE_NAME, ROW_LABEL, GATEWAY_KINDS, OFFICE_FEATURES, contextOf, lineOf, toolReady, tileState, routePlan, countedOf, toolLine, claimFixes, chainLine, chainFixes, prepSummary, parallelRows, launchKindAfterPrep, rememberLaunchKind, LAST_KIND_KEY, begin, createUi };

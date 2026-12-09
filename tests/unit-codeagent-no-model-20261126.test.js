@@ -17,7 +17,9 @@ test('签名探测：两个候选模型都被拒时，写出真实试过的两�
   assert.match(msg, /CodeAgent 认为没有可用的模型/);
   assert.match(msg, /先后指定了模型 Model-A、Model-B，都被拒绝/);
   assert.match(msg, /没开通内置模型权限/);
-  assert.match(msg, /找本部门负责人申请/);
+  // m34 第 3 项（2026-12-09）：不再让人去找负责人申请权限，下一步是免费模型或自有 API。
+  assert.doesNotMatch(msg, /申请/);
+  assert.match(msg, /改用免费模型/);
   assert.match(msg, /「设置 → 自有 API」接部门 API 网关/);
 });
 
@@ -31,14 +33,17 @@ test('签名探测：候选只有一个、重试用的是同一个模型时，�
   assert.match(once, /已指定模型 Model-A，仍被拒绝/);
 });
 
-test('错误卡：没有可用模型的报错认成 codeagent-no-model，主按钮打开自有 API，而不是「公司模型反代没能启动」', async () => {
+test('错误卡：没有可用模型的报错认成 codeagent-no-model，主按钮是「改用免费模型继续」（公开版是打开自有 API），而不是「公司模型反代没能启动」', async () => {
+  const company = require('../core/distribution').target === 'company';
   const { signerInitFailureMessage } = await loadProfile();
   const { matchKnownIssue } = require('../core/known-issues');
   const details = '创建失败：' + signerInitFailureMessage('SIGNER_INIT_NO_STAMP', { detail: 'CLI_MODEL_REJECTED', report: { model: 'Model-A' } });
   for (const area of ['session-create', 'company-proxy', 'hub-alert']) {
     const m = matchKnownIssue({ area, details });
     assert.equal(m?.id, 'codeagent-no-model', area);
-    assert.equal(m.action.act, 'known:open-company-api');
+    assert.equal(m.action.act, company ? 'known:use-free-model' : 'known:open-company-api');
+    assert.doesNotMatch(m.fix, /申请/);
+    assert.ok(m.more.some(a => a.act === 'known:proxy-restart'));
   }
   const { humanizeError } = require('../core/error-humanize');
   assert.equal(humanizeError(details)?.kind, 'codeagent-no-model');

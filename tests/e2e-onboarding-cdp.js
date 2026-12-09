@@ -54,19 +54,20 @@ const STUB = `(() => {
   const wait = ms => new Promise(r => setTimeout(r, ms));
   let claimed = false, installed = false;
   const calls = ipcRenderer.__onboardingCalls = { claim: 0, install: 0 };
+  const times = ipcRenderer.__onboardingTimes = {};
   const failFirstInstall = !!window.__obFailFirstInstall;
   ipcRenderer.invoke = async (channel, ...args) => {
     if (channel === 'api-gateway:claim-free') {
-      calls.claim += 1;
+      calls.claim += 1; times.claimStart = times.claimStart || Date.now();
       for (const [ms, text] of [[700, '正在打开 w3 单点登录…'], [900, '正在创建本机专用的免费令牌…'], [700, '正在签到补充额度…']]) { await wait(ms); ipcRenderer.emit('api-gateway:claim-progress', {}, { text }); }
-      claimed = true;
+      claimed = true; times.claimEnd = Date.now();
       // 真实主进程保存 key 后会广播配置变化（main/ipc/config-handlers.js），在结果返回之前。
       ipcRenderer.emit('company-api:changed', {}, {});
       return { ok: true, target: 'default', gateway: { keySet: true, models: ['deepseek-v4.1-flash', 'glm-5.3-flash', 'qwen3.8-flash-next', 'qwen4-35b-a3b'], model: 'deepseek-v4.1-flash' } };
     }
     if (channel === 'cli-tools:state') return { available: true, tools: {} };
     if (channel === 'cli-tools:install') {
-      calls.install += 1;
+      calls.install += 1; times.installStart = times.installStart || Date.now();
       const total = 62 * 1048576;
       for (let i = 1; i <= 6; i++) { await wait(450); ipcRenderer.emit('cli-tools:state', {}, { tools: { claude: { phase: 'downloading', received: total * i / 6, total, etaSec: (6 - i) * 0.45 } } }); ipcRenderer.emit('company-api:changed', {}, {}); }
       if (failFirstInstall && calls.install === 1) return { ok: false, error: '下载中断（模拟）' };
@@ -107,15 +108,15 @@ async function scenarioOffice() {
   assert.equal(await s.cdp.eval(STUB), true);
   await click(s.cdp, '[data-ob-pick="office"]');
   await s.until('!!document.querySelector("#onboarding .ob-prep")', '进入精简准备', 15000);
-  await s.until(`/单点登录|令牌/.test(document.querySelector('#onboarding')?.textContent || '')`, '领取进度', 15000);
-  assert.equal(await s.cdp.eval(scrollFree), true, '准备页一屏放下');
-  await shot(s.cdp, '02-精简准备-领取中.png', 100);
-  // 审查 P2-5：副标题的项数和底部「第几/几项」一致（PPT 组件不算）。
+  // 审查 P2-5：副标题的项数和底部「第几/几项」一致（PPT 组件不算）。领取和装组件同时进行，一进准备页就读，免得两项都已做完。
+  await s.until(`(document.querySelector('#onboarding .fr-sum')?.textContent || '').includes('/3 项')`, '底部项数', 15000);
   const counts = JSON.parse(await s.cdp.eval(`JSON.stringify([document.querySelector('#onboarding .fr-hint')?.textContent || '', document.querySelector('#onboarding .fr-sum')?.textContent || ''])`));
   console.log('项数：', counts.join(' | '));
   assert.match(counts[0], /3 项/); assert.match(counts[1], /\/3 项/);
-  await s.until(`/正在下载 Claude Code：已下 [1-9]/.test(document.querySelector('#onboarding')?.textContent || '')`, '安装进度', 20000);
-  await shot(s.cdp, '03-精简准备-下载进度.png', 100);
+  // 两行同时在走：一行领取进度、一行下载进度。
+  await s.until(`/单点登录|令牌/.test(document.querySelector('#onboarding')?.textContent || '') && /正在下载 Claude Code：已下 [1-9]/.test(document.querySelector('#onboarding')?.textContent || '')`, '领取与下载同时有进度', 15000);
+  assert.equal(await s.cdp.eval(scrollFree), true, '准备页一屏放下');
+  await shot(s.cdp, '02-精简准备-领取与下载同时进行.png', 0);
   // 全部就绪后 2 秒自动进入：机器忙时可能已经进去了，两种都算通过。
   await s.until(`!document.querySelector('#onboarding') || /全部就绪/.test(document.querySelector('#onboarding .fr-sum')?.textContent || '')`, '全部就绪', 30000);
   if (await s.cdp.eval(`!!document.querySelector('#onboarding')`)) await shot(s.cdp, '04-精简准备-全部就绪.png', 50);
@@ -239,7 +240,35 @@ async function scenarioResume() {
   fs.rmSync(dir, { recursive: true, force: true });
 }
 
+// F：三无用户选「干活」：领免费模型和装运行组件互不依赖，要同时开始，不让新人先等领完再等 160 MB 下载
+async function scenarioParallel() {
+  const { dir, data, home } = base('ob-par-');
+  const s = await open(data, home, 'ob-par');
+  await s.until('!!document.querySelector("#onboarding .ob-tile")', '出题');
+  assert.equal(await s.cdp.eval(STUB), true);
+  const t0 = Date.now();
+  await click(s.cdp, '[data-ob-pick="agent"]');
+  await s.until('!document.querySelector("#onboarding")', '准备完自动进入', 40000);
+  const times = await s.cdp.eval('JSON.stringify(require("electron").ipcRenderer.__onboardingTimes)').then(JSON.parse);
+  console.log('并行：领取', times.claimStart - t0, '→', times.claimEnd - t0, 'ms；装组件开始', times.installStart - t0, 'ms；总共', Date.now() - t0, 'ms');
+  assert.ok(times.installStart && times.claimEnd && times.installStart < times.claimEnd, '装运行组件在领完免费模型之前就开始了');
+  // 走免费模型这条线进来的新人：启动中心默认 Claude Code（免费模型靠它作答，刚装好），不落到 CodeAgent（绿区 5.6.292 冒烟：默认成 CodeAgent + 网关卡，首问超时）。
+  const lastKind = await s.cdp.eval(`localStorage.getItem('hub:lastSessionKind')`);
+  console.log('启动中心默认类型：', lastKind);
+  assert.equal(lastKind, 'claude', '领了免费模型的新人默认用 Claude Code 开会话');
+  // 审查 P1-2：记默认类型不能把全新用户误判成老用户（hub:lastSessionKind 是老用户迁移信号），权限仍按最保守的一档、不跳过风险确认。
+  const perm = JSON.parse(await s.cdp.eval(`JSON.stringify({ mig: localStorage.getItem('hub.launch.permissionDefaults.v2'), ack: localStorage.getItem('hub.launch.permissionBypassAck.v1'), modes: localStorage.getItem('hub.launch.lastPermissionMode.v1') })`));
+  console.log('权限迁移：', JSON.stringify(perm));
+  assert.equal(perm.mig, 'fresh', '仍是新用户');
+  assert.equal(perm.ack, null, '没有跳过完全放开的风险确认');
+  assert.equal(perm.modes, null, '没有被补写成完全放开');
+  await gracefulQuit(s.hub);
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
 (async () => {
+  if (process.argv.includes('--only-parallel')) return scenarioParallel();
+  await scenarioParallel();
   await scenarioResume();
   await scenarioOffice();
   await scenarioOldUser();

@@ -22,6 +22,10 @@ function crashHex(code) {
     0xC0000374: ' 堆损坏', 0xC0000135: ' 缺少运行库 DLL', 0xC0000142: ' 运行库初始化失败' }[u] || '';
   return '0x' + u.toString(16).toUpperCase() + name;
 }
+// 公司版才有免费模型（w3 一键领取，网关只在公司内网可达）；公开版的按钮仍是「打开自有 API」。
+function freeModelOffered() { try { return require('./distribution').target === 'company'; } catch { return false; } }
+const USE_FREE = Object.freeze({ label: '改用免费模型继续', act: 'known:use-free-model' });
+
 const KNOWN_ISSUES = [
   // 终端输入框里还留着没发出去的字（renderer/renderer.js、renderer/composer-codeagent-input.js「终端输入框未能清空，请到终端确认后再发送」；
   // core/group-chat-watcher.js「终端输入行已有内容或尚未确认空白，请先在终端处理」）。同事反馈不知道「终端」在哪（2026-11-19）：
@@ -105,9 +109,12 @@ const KNOWN_ISSUES = [
   { id: 'codeagent-no-model', areas: ['company-proxy', 'session-create', 'codeagent', 'model-service', 'hub-alert', 'notice'],
     test: /CodeAgent 认为没有可用的模型|CodeAgent 账号读不到任何可用模型/,
     title: 'CodeAgent 账号没有可用模型',
-    fix: '这个 CodeAgent 账号现在一个可用模型都没有，最常见的原因是还没开通内置模型权限，重新启动模型通道解决不了。先在命令行打开 CodeAgent 输 /model：能看到模型就选一个正常对话一次，再重新启动模型通道；列表是空的就找本部门负责人申请模型权限。等待期间可以点「打开自有 API」接部门 API 网关或自己的接口，让 Claude Code、Codex、DSH 先用起来。',
-    action: { label: '打开自有 API', act: 'known:open-company-api' },
-    more: [{ label: '重新启动模型通道', act: 'known:proxy-restart' }] },
+    // m34 第 3 项（2026-12-09）：公司版不再让人去申请权限，主按钮就地改用免费模型接着做（renderer/use-free-model.js）。
+    fix: () => (freeModelOffered()
+      ? '这个 CodeAgent 账号现在一个可用模型都没有（多半是没开通内置模型权限），重新启动模型通道解决不了。点「改用免费模型继续」，Hub 会接上免费模型（没领过就用 w3 一键领）并接着做，不用等。'
+      : '这个 CodeAgent 账号现在一个可用模型都没有（多半是没开通内置模型权限），重新启动模型通道解决不了。点「打开自有 API」接部门 API 网关或自己的接口，让 Claude Code、Codex、DSH 先用起来。'),
+    action: () => (freeModelOffered() ? USE_FREE : { label: '打开自有 API', act: 'known:open-company-api' }),
+    more: () => [...(freeModelOffered() ? [{ label: '打开自有 API', act: 'known:open-company-api' }] : []), { label: '重新启动模型通道', act: 'known:proxy-restart' }] },
   // 签名探测里 CodeAgent 以 Windows 崩溃码退出（如 -1073741819 = 0xC0000005 内存访问违例，Issue #28）：程序自己崩了，
   // 不是账号问题，主按钮给一键升级（重装程序文件）。旧版文案只有「退出码 -1073741819」也认。排在 codeagent-account-unusable 前。
   { id: 'codeagent-crashed', areas: ['company-proxy', 'session-create', 'codeagent', 'model-service', 'hub-alert', 'notice'],
@@ -121,13 +128,14 @@ const KNOWN_ISSUES = [
     title: 'CodeAgent 账号现在用不了',
     fix: m => `Hub 在后台试着启动 CodeAgent 取签名信息，它几秒后自己以退出码 ${m[1]} 结束了。最常见的原因是这个 CodeAgent 账号没登录、登录过期，或没有模型权限，光重新启动模型通道解决不了。先点「个人账号重新登录」用自己的 W3 账号登录，登录成功后点「重新启动模型通道」，再新建会话；还不行点「问问 Agent」让它看日志。`,
     action: { label: '个人账号重新登录', act: 'known:codeagent-personal-login' },
-    more: [{ label: '重新启动模型通道', act: 'known:proxy-restart' }] },
+    more: () => [...(freeModelOffered() ? [USE_FREE] : []), { label: '重新启动模型通道', act: 'known:proxy-restart' }] },
   { id: 'company-proxy-failed', areas: ['company-proxy', 'session-create', 'codeagent', 'model-service', 'hub-alert', 'notice'],
     // main/company-proxy-service.js「公司模型反代没能启动」「反复退出，已停止自动重启」；core/company-proxy/server.mjs「公司模型反代启动失败：」。
     test: /^(?![\s\S]*(?:后台进程还没确认结束|仍然没有送达))[\s\S]*(?:公司模型反代(?:没能启动|反复退出|启动失败)|首次签名初始化没完成|CodeAgent 未收到签名初始化所需的测试输入)/,
     title: '公司模型反代没能启动',
-    fix: '先重新启动一次反代；还不行就点「问问 Agent」让它看反代日志找原因。',
-    action: { label: '重新启动模型通道', act: 'known:proxy-restart' } },
+    fix: () => (freeModelOffered() ? '先重新启动一次反代；还不行（账号没有模型权限时常见）就点「改用免费模型继续」先用起来。' : '先重新启动一次反代；还不行就点「问问 Agent」让它看反代日志找原因。'),
+    action: { label: '重新启动模型通道', act: 'known:proxy-restart' },
+    more: () => (freeModelOffered() ? [USE_FREE] : []) },
   { id: 'update-corrupt', areas: ['app-update'],
     // core/app-update/downloader.js「文件校验不一致」「文件不完整」「文件大小不对」。
     test: /文件校验不一致|文件不完整|文件大小不对|收到的内容比应有的/,
@@ -181,7 +189,7 @@ function matchKnownIssue({ area = '', title = '', details = '', cause = '' } = {
     const pick = v => (typeof v === 'function' ? v(m, area) : v);
     const action = pick(issue.action);
     return { id: issue.id, title: pick(issue.title), fix: pick(issue.fix), action: action ? { ...action,...(issue.actionLabel && pick(issue.actionLabel) ? { label: pick(issue.actionLabel) } : {}) } : null,
-      more: (issue.more || []).map(a => ({ ...a })) };
+      more: ((typeof issue.more === 'function' ? issue.more(m, area) : issue.more) || []).map(a => ({ ...a })) };
   }
   return null;
 }

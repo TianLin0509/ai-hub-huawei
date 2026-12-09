@@ -87,7 +87,7 @@ async function getJson(url) { const r = await fetch(url, { signal: AbortSignal.t
 // 只有 accept(value) 确认已登录且剩余预算 >= minWriteWindowMs 后，才由主进程先置 writePhaseEntered=true 再下发 writeScript。
 // 从而在物理上杜绝「只读阶段中断误锁 uncertain」以及「绑定缺失/竞态导致漏判重复 POST」。
 // allowInteractive：为 true 时页面 readyState 到达 interactive 即可先做只读探测（跳过重型静态资源等待，缩短首检等待）。
-async function runInEdge({ url, readyUrl, script, writeScript = '', minWriteWindowMs = 0, accept = null, signal = null, timeoutMs = 120000, loginGraceMs = LOGIN_GRACE_MS, pollMs = 700, firstPollMs = null, tag = 'hub-edge', logger = console, env = process.env, copyLoginState = true, stopOnEvalFailure = false, allowInteractive = false, onStage = null, page = null, edgeWaitMs, extraArgs = [] } = {}) {
+async function runInEdge({ url, readyUrl, script, writeScript = '', minWriteWindowMs = 0, accept = null, signal = null, timeoutMs = 120000, loginGraceMs = LOGIN_GRACE_MS, pollMs = 700, firstPollMs = null, tag = 'hub-edge', logger = console, env = process.env, copyLoginState = true, stopOnEvalFailure = false, allowInteractive = false, onStage = null, page = null, edgeWaitMs, edgeMemWaitMs, extraArgs = [] } = {}) {
   // 传入时不起 Edge、不复制资料、不连端口，直接在这个页面里跑；其余流程、参数与返回字段完全不变。取消只断开本页，不关浏览器（由登录中心收尾）。
   const started = Date.now();
   const twoPhase = typeof writeScript === 'string' && writeScript.length > 0;
@@ -104,7 +104,7 @@ async function runInEdge({ url, readyUrl, script, writeScript = '', minWriteWind
       result.loginCopy = { profile: 'w3-login', copied: 0, cookies: false, blank: false, shared: true };
       edge = { get closed() { return !!sharedPage.closed; }, closeSync() {}, async close() {}, shared: true };
     } else {
-      edge = await launchHeadlessEdge({ startWaitMs: START_WAIT_MS, waitMs: edgeWaitMs, purpose: String(tag).startsWith('hub-w3') ? '门户待办取数' : '内网页面取数', tag, env, logger, signal, maxLifeMs: timeoutMs + 60000, extraArgs,
+      edge = await launchHeadlessEdge({ startWaitMs: START_WAIT_MS, waitMs: edgeWaitMs, memWaitMs: edgeMemWaitMs, purpose: String(tag).startsWith('hub-w3') ? '门户待办取数' : '内网页面取数', tag, env, logger, signal, maxLifeMs: timeoutMs + 60000, extraArgs,
         prepare: tmp => { result.loginCopy = copyLoginState ? copyLogin(tmp, env) : { profile: '', copied: 0, cookies: false, blank: true }; } });
       running.add(edge);
     }

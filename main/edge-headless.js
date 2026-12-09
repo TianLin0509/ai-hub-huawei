@@ -96,11 +96,12 @@ async function closeBrowserViaCdp(port) {
 //   headless:false + appUrl + windowSize：起一个可见的 Edge 小窗（只在用户点「登录 w3」时用）；
 //   gracefulMs：close() 先经调试协议让浏览器正常退出（会话 Cookie 只在正常退出时存盘），等这么久还没退再按 PID 树强杀。
 async function launchHeadlessEdge({ purpose, owner = '', tag = 'hub-edge', env = process.env, prepare = null, extraArgs = [], maxLifeMs = 10 * 60000,
-  startWaitMs = 20000, waitMs, signal = null, logger = console, userDataDir = '', headless = true, appUrl = '', windowSize = '', gracefulMs = 0, lifecycle = getChildLifecycle(), edgePath = '', spawnFn = spawn,
+  startWaitMs = 20000, waitMs, memWaitMs, signal = null, logger = console, userDataDir = '', headless = true, appUrl = '', windowSize = '', gracefulMs = 0, lifecycle = getChildLifecycle(), edgePath = '', spawnFn = spawn,
   findBrowserPid = browserPidOf, closeViaCdp = closeBrowserViaCdp, isAlive = pidAlive, findByDir = findByUserDataDir, killTree = defaultKillTree } = {}) {
   const edge = edgePath || findEdge(env);
   if (!edge) throw new Error('本机没有找到 Edge');
-  const release = await lifecycle.acquire('edge', { purpose, waitMs, signal });
+  // memWaitMs：拿到名额后内存紧张时最多等多久（不传按 child-lifecycle 默认 2 分钟）；用户点着按钮在等的调用方会传得短一些。
+  const release = await lifecycle.acquire('edge', { purpose, waitMs, ...(memWaitMs != null ? { memWaitMs } : {}), signal });
   // browserPid：真正在跑浏览器的进程（启动进程交给别的进程接着跑时与 proc.pid 不同），登记、结束、判活都认它。
   let tmp = '', proc = null, regId = '', closed = false, released = false, waitingExit = false, browserPid = 0, livePort = 0;
   const persistent = !!userDataDir;

@@ -1,4 +1,6 @@
 'use strict';
+// 功能线路版本号（core/feature-agent-choice.js bumpBackends）：读不到时按 0，缓存照旧 30 秒。
+const backendsVersion = () => { try { return require('../feature-agent-choice').backendsVersion(); } catch { return 0; } };
 // 公司版「助理」服务（2026-10-16 定稿：简报 + 对话；6 条提醒都要；只读；数据只留在这台电脑）。
 //   取数：Hub 用 welink-cli 的查询命令（白名单见 welink.js）取会议、日程、消息、邮件，存在 <数据目录>/company-assistant/。
 //     消息（2026-10-18 用户改）：默认取回看时间（36 小时）内所有私聊和群的全部消息，不限个数、不限条数，宁可多；
@@ -3410,7 +3412,9 @@ class CompanyAssistant {
   // 判断要查本机命令，30 秒缓存一次，状态轮询不反复查。
   answerRoute() {
     const now = this.now();
-    if (this.answerRouteCache && now - this.answerRouteCache.at < 30000) return this.answerRouteCache.value;
+    // 线路一变（改选功能 Agent、领到免费模型、切网关都会 bumpBackends）就不再用缓存：改用免费模型后输入框立刻翻成可问。
+    const ver = backendsVersion();
+    if (this.answerRouteCache && now - this.answerRouteCache.at < 30000 && this.answerRouteCache.ver === ver) return this.answerRouteCache.value;
     let value = null;
     try {
       // 和后台会话同一份判定（feature-agent-choice resolve）：部门 key，或 Claude Code · 公司模型 / 自有接口 / 自有 API（11-27）。
@@ -3418,7 +3422,7 @@ class CompanyAssistant {
       if (s?.kind === route.KIND) value = { kind: route.KIND, label: route.LABEL, model: s.model || require('../api-gateway').read(this.deps.dataDir).model || '', auto: !!r.auto };
       else if (s?.kind === 'claude' && s.source) value = { kind: 'claude', source: s.source, label: `Claude Code · ${require('../harness-route').LABELS[s.source] || s.source}`, model: s.model || '', auto: !!r.auto };
     } catch { value = null; }
-    this.answerRouteCache = { at: now, value };
+    this.answerRouteCache = { at: now, value, ver };
     return value;
   }
 
@@ -3426,7 +3430,8 @@ class CompanyAssistant {
   // 只认主进程注入的运行时；30 秒缓存。
   interfaceRoute() {
     const now = this.now();
-    if (this.interfaceRouteCache && now - this.interfaceRouteCache.at < 30000) return this.interfaceRouteCache.value;
+    const ver = backendsVersion();
+    if (this.interfaceRouteCache && now - this.interfaceRouteCache.at < 30000 && this.interfaceRouteCache.ver === ver) return this.interfaceRouteCache.value;
     let value = null;
     try {
       const rt = this.featureRuntime?.();
@@ -3434,7 +3439,7 @@ class CompanyAssistant {
       // 有模型来源（CodeAgent 登录或部门 API key）就能走接口作答，不看本问默认方式是不是接口（手机助理默认走会话，但接口照样可用）。
       if (plan && plan.source) value = { source: plan.source, label: plan.source === 'gateway' ? '部门 API key' : '公司模型' };
     } catch { value = null; }
-    this.interfaceRouteCache = { at: now, value };
+    this.interfaceRouteCache = { at: now, value, ver };
     return value;
   }
 

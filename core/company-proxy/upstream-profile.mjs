@@ -466,7 +466,7 @@ export function signerInitFailureMessage(code, { version, timeoutMs, detail, rep
       triedText +
       '最常见的原因是这个 CodeAgent 账号还没开通内置模型权限（在 CodeAgent 里输 /model，列表也是空的）。\n' +
       '处理办法：在命令行打开 CodeAgent 输 /model：能看到模型，就选一个正常对话一次，再到「设置 → 自有 API」点「重新启动模型通道」；' +
-      '列表是空的，就是账号没有模型权限，Hub 代办不了，请找本部门负责人申请。等待期间可以在「设置 → 自有 API」接部门 API 网关或自己的接口，让 Claude Code、Codex、DSH 先用起来。';
+      '列表是空的，就是账号没有模型权限：可以先改用免费模型，或在「设置 → 自有 API」接部门 API 网关、自己的接口，让 Claude Code、Codex、DSH 先用起来。';
   }
   if (detail === 'CLI_INPUT_MISSING') {
     const next = report?.retrySuppressed === 'cleanup-unconfirmed'

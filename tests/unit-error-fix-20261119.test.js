@@ -44,7 +44,9 @@ test('错误卡：对症按钮当主按钮，原因一句话，不再叠步骤',
 test('错误卡：已知问题优先（解法即原因，不叠笼统翻译）；调用方自己的按钮排在后面', () => {
   const html = card.html({ area: 'session-create', details: '创建失败：公司模型暂时用不了：首次签名初始化没完成（CodeAgent 命令行跑完了，但没有留下签名信息：签名日志没有生成）。\n本次探测约 10.2 秒后 CodeAgent 就退出了（退出码 1），未生成签名日志。',
     actions: [{ label: '关闭', act: 'close' }] }, ENV);
-  assert.deepEqual(buttons(html), ['known:codeagent-personal-login', 'known:proxy-restart', 'close']);
+  // 2026-12-09（m34 第 3 项）：公司版在重新登录之后多一个备选「改用免费模型继续」。
+  const company = require('../core/distribution').target === 'company';
+  assert.deepEqual(buttons(html), ['known:codeagent-personal-login', ...(company ? ['known:use-free-model'] : []), 'known:proxy-restart', 'close']);
   assert.match(html, /data-known-issue="codeagent-account-unusable"/);
   assert.doesNotMatch(html, /hub-err-cause/, '已知解法那句就是原因');
 });

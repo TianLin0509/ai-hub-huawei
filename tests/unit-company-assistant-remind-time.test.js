@@ -87,7 +87,7 @@ test('页面：没听清时间的卡片有时间框、「设提醒」「不设�
   const src = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'company-assistant-page.js'), 'utf8');
   const a = src.indexOf('  function chatList() {'), b = src.indexOf('  // 进行中的已用秒数', a);
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const ctx = { data: { chat: [] }, esc, noEngine: () => false, NEEDS_SETUP_HTML: '', backstage: require('../renderer/backstage-jump'), visibleChat: l => l, labelFor: () => () => '',
+  const ctx = { data: { chat: [] }, esc, noEngine: () => false, needsSetupHtml: () => '', backstage: require('../renderer/backstage-jump'), visibleChat: l => l, labelFor: () => () => '',
     dayOf: () => '', USER_AVATAR_SRC: '', ASSISTANT_AVATAR_SRC: '', secondsText: () => '', waitPhase: require('../renderer/wait-progress').assistantChatPhase, window: {},
     when: () => '', body: t => esc(t), tagSources: h => h, answerCoverage: c => ({ body: c.a, coverage: null }), coverageLine: () => '', openCoverage: new Set() };
   vm.createContext(ctx); vm.runInContext(src.slice(a, b), ctx);

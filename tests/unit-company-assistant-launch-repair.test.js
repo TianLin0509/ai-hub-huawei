@@ -187,7 +187,7 @@ test('Doctor 状态读取失败（#619）：状态行里就地给「重试」，
 });
 
 function chatContext(row, { noEngine = false } = {}) {
-  const context = { data: { chat: [row] }, noEngine: () => noEngine, NEEDS_SETUP_HTML: '<b data-needs-setup>需要先配置</b>', backstage: require('../renderer/backstage-jump'), visibleChat: list => list, labelFor: () => () => '', dayOf: () => '', when: () => '', esc, body: esc, tagSources: text => text,
+  const context = { data: { chat: [row] }, noEngine: () => noEngine, needsSetupHtml: () => '<b data-needs-setup>需要先配置</b>', backstage: require('../renderer/backstage-jump'), visibleChat: list => list, labelFor: () => () => '', dayOf: () => '', when: () => '', esc, body: esc, tagSources: text => text,
     USER_AVATAR_SRC: '', ASSISTANT_AVATAR_SRC: '', secondsText: () => '', waitPhase: assistantChatPhase, window: { HubErrorCard: { knownHtml: args => `<aside>${esc(args.area)}:${esc(args.details)}</aside>` } } };
   vm.createContext(context); vm.runInContext(section(assistant, '  function chatList() {', '  // 进行中的已用秒数'), context);
   return context;

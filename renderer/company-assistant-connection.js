@@ -32,7 +32,8 @@ function connectionState(data = {}) {
 // 输入框左上的一行状态（11-21 全新用户深查 #12）：按实际能不能答显示，不在什么都没接时写「已就绪」。
 // 助理靠本机 CodeAgent 作答；codeagentInstalled 为 false 时说清没装、给安装入口。WeLink 没接上时说明只能讨论已有材料，入口同连接提示。
 // 返回 { text, busy, tone, action, label }；action 为空时不放按钮。
-function composerState(data = {}, { codeagentInstalled = null } = {}) {
+// freeModel：这个版本能 w3 一键领免费模型（m34 第 3 项）——没 CodeAgent 的人直接落到免费模型，不再先让他去装 CodeAgent。
+function composerState(data = {}, { codeagentInstalled = null, freeModel = false } = {}) {
   if (data.job) {
     const text = (data.job.type === 'brief' ? '助理正在整理今天的摘要…' : '助理正在回答…') + (data.queued ? `（还有 ${data.queued} 个排队）` : '');
     return { text, busy: true, tone: '', action: '', label: '' };
@@ -40,6 +41,7 @@ function composerState(data = {}, { codeagentInstalled = null } = {}) {
   // 助理用部门 API key 作答时不靠 CodeAgent（core/assistant-gateway-route.js），没装 CodeAgent 也能问。
   // 部门 API key 或公司模型接口此刻能用（data.interfaceRoute）时，没装 CodeAgent 也能提问。
   if (codeagentInstalled === false && !data.answerRoute && !data.interfaceRoute) {
+    if (freeModel) return { text: '还不能提问：先接上免费模型（w3 一键领取，不用装 CodeAgent）', busy: false, tone: 'bad', action: 'use-free-model', label: '用免费模型' };
     return { text: '还不能提问：这台电脑没找到 CodeAgent，助理靠它回答', busy: false, tone: 'bad', action: 'install-codeagent', label: '安装 CodeAgent' };
   }
   const c = connectionState(data);

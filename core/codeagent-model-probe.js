@@ -109,7 +109,7 @@ function modelsFromPicker(picker) {
 // 用户看不懂、也不知道下一步）。serve 连上了却一个模型都没有，读屏也没读到时，多半是这个号没开通内置模型权限：
 // 照实说原因和下一步；读屏明确要求重新登录时，登录优先。其他情况沿用原来的拼接。
 const EMPTY_MODELS_HINT = 'CodeAgent 账号读不到任何可用模型（服务返回的模型清单是空的），多半是这个号还没开通内置模型权限：'
-  + '在命令行打开 CodeAgent 输 /model 确认；也是空的就找本部门负责人申请，等待期间可在「设置 → 自有 API」接部门 API 网关先用';
+  + '可以先改用免费模型，或在「设置 → 自有 API」接部门 API 网关';
 function describeModelReadFailure(serveError, menuError) {
   const serve = String(serveError || ''), menu = String(menuError || '');
   if (serve === require('./codeagent-serve').SERVE_EMPTY_MODELS && !NEEDS_LOGIN.test(menu) && !/重新登录/.test(menu)) return EMPTY_MODELS_HINT;

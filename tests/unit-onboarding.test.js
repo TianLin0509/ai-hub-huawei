@@ -343,3 +343,34 @@ test('新手链 3 分钟上限界面：倒计时「最多再等 N 秒」、浏�
   const busy = hint.hintHtml({ mode: 'api-key' }, { collapsed: true, claim: { available: true, busy: true, line: 'x', chainExtend: true, chainCancel: true } });
   assert.ok(busy.includes('data-home-connect="w3-extend">继续等<'));
 });
+
+test('精简准备结束：走免费模型（key 线）且模型就绪 → 启动中心默认 Claude Code；账号线或模型没好不干预（绿区 5.6.292 冒烟：默认成 CodeAgent，首问超时）', () => {
+  const ob = require('../renderer/onboarding');
+  const rows = o => new Map(Object.entries(o).map(([id, status]) => [id, { id, status }]));
+  assert.equal(ob.launchKindAfterPrep(['key', 'tool'], rows({ key: 'ok', tool: 'ok' }), { claude: true }), 'claude');
+  assert.equal(ob.launchKindAfterPrep(['key', 'tool', 'office', 'ppt'], rows({ key: 'ok', tool: 'ok' }), { claude: true }), 'claude');
+  assert.equal(ob.launchKindAfterPrep(['key', 'tool'], rows({ key: 'bad', tool: 'ok' }), { claude: true }), '');
+  assert.equal(ob.launchKindAfterPrep(['key', 'tool'], rows({ key: 'ok', tool: 'bad' })), '');
+  assert.equal(ob.launchKindAfterPrep(['codeagent', 'login'], rows({ codeagent: 'ok', login: 'ok' })), '');
+  assert.equal(ob.LAST_KIND_KEY, require('../renderer/codeagent-preference').LAST_KIND_KEY);
+});
+
+test('审查 P1-1/P1-2：只在 Claude Code 真装好时默认它；记默认类型前先做权限迁移，全新用户仍是 fresh、不被补成完全放开', () => {
+  const ob = require('../renderer/onboarding');
+  const rows = o => new Map(Object.entries(o).map(([id, status]) => [id, { id, status }]));
+  const plan = ['key', 'tool'];
+  assert.equal(ob.launchKindAfterPrep(plan, rows({ key: 'ok', tool: 'off' }), { claude: false }), '', '装失败后点了先跳过');
+  assert.equal(ob.launchKindAfterPrep(plan, rows({ key: 'ok', tool: 'run' }), { claude: false }), '', '没下完就关窗');
+  assert.equal(ob.launchKindAfterPrep(plan, rows({ key: 'ok', tool: 'ok' }), { claude: false, codex: true }), '', '只装了 Codex');
+  assert.equal(ob.launchKindAfterPrep(plan, rows({ key: 'ok', tool: 'ok' }), { claude: true }), 'claude');
+  const store = new Map();
+  const ls = { getItem: k => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)), removeItem: k => store.delete(k) };
+  ob.rememberLaunchKind(ls, 'claude');
+  assert.equal(ls.getItem(ob.LAST_KIND_KEY), 'claude');
+  const perm = require('../renderer/launch-last-permission');
+  assert.equal(perm.migrate(ls), 'fresh');
+  assert.equal(ls.getItem('hub.launch.permissionBypassAck.v1'), null);
+  // 已经选过类型的不覆盖
+  ob.rememberLaunchKind(ls, 'codex');
+  assert.equal(ls.getItem(ob.LAST_KIND_KEY), 'claude');
+});

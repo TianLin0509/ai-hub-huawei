@@ -151,6 +151,8 @@ const MESSAGES = Object.freeze({
   needs_login: '这台电脑的 Edge 还没登录 W3。先用 Edge 打开任意 W3 页面登录一次，再回来点「重试」。',
   no_edge: '本机没有找到 Edge 浏览器，没法自动领取。可以点「打开网站」手动领取后粘贴 key。',
   unreachable: '连不上网关（只有公司内网能访问）。请确认已连公司网络后点「重试」。',
+  busy: '后台浏览器正被别的功能（如门户待办、w3 登录）占用，这次没轮到。过半分钟点「重试」即可。',
+  low_memory: '电脑可用内存太少，这次没开后台浏览器。关掉几个不用的程序后点「重试」。',
   failed: '没领到 key。可以点「重试」，或点「打开网站」手动领取后粘贴 key。',
 });
 
@@ -167,6 +169,9 @@ function interpret(run) {
   }
   const error = String((run && run.error) || '');
   if (/没有找到 Edge|Edge 启动失败/.test(error)) return { ok: false, code: 'no_edge', message: MESSAGES.no_edge };
+  // 后台浏览器被占：本机排队超时、w3 登录中心说「正被别的功能（如…）占用」或「正在登录 w3」（busy）。
+  if ((run && run.busy) || /正被别的功能[\s\S]{0,30}占用|正在登录 w3/.test(error)) return { ok: false, code: 'busy', message: MESSAGES.busy };
+  if (/可用内存(?:只剩|不足)/.test(error)) return { ok: false, code: 'low_memory', message: MESSAGES.low_memory };
   if (run && run.needsLogin) return { ok: false, code: 'needs_login', message: MESSAGES.needs_login };
   if ((run && run.netError) || /错误页|没有打开/.test(error)) return { ok: false, code: 'unreachable', message: MESSAGES.unreachable };
   return { ok: false, code: 'failed', message: MESSAGES.failed, detail: error.slice(0, 120) };
@@ -178,6 +183,11 @@ const STAGES = Object.freeze({
   navigating: '正在打开模型网关…',
   'checking-login': '正在用 W3 登录并领取免费 key…',
 });
+
+// 后台浏览器全局只有 1 个名额（core/child-lifecycle.js），默认排队 10 分钟；新人点着按钮等不了那么久，最多等 45 秒就给终态和「重试」。
+const EDGE_WAIT_MS = 45_000;
+// 拿到名额后内存紧张时也只再等 15 秒（默认 2 分钟），两段加起来仍在一分钟内给终态。
+const EDGE_MEM_WAIT_MS = 15_000;
 
 // 同一时间只跑一趟：重复点直接等这一趟的结果。
 let inflight = null;
@@ -197,11 +207,11 @@ function claimFreeKey({ runInEdge = null, onStage = null, signal = null, env = p
       let r;
       try {
         r = await run({ url: ORIGIN + '/', readyUrl: new RegExp('^' + ORIGIN.replace(/\./g, '\\.') + '/', 'i'), script,
-          accept: v => !!(v && v.stage === 'done'), signal, timeoutMs: Math.min(left, 60_000), loginGraceMs: 25_000,
+          accept: v => !!(v && v.stage === 'done'), signal, timeoutMs: Math.min(left, 60_000), loginGraceMs: 25_000, edgeWaitMs: EDGE_WAIT_MS, edgeMemWaitMs: EDGE_MEM_WAIT_MS,
           tag: 'hub-edge-ascend-free', logger, env, copyLoginState, onStage: stage });
       } catch (error) { r = { ok: false, error: String((error && error.message) || error) }; }
       last = interpret(r);
-      if (last.ok || ['rate_limited', 'no_edge', 'unreachable', 'create_failed', 'key_failed'].includes(last.code)) break;
+      if (last.ok || ['rate_limited', 'no_edge', 'unreachable', 'create_failed', 'key_failed', 'busy', 'low_memory'].includes(last.code)) break;
       if (signal && signal.aborted) break;
     }
     const result = { ...last, tookMs: Date.now() - started };

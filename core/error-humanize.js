@@ -16,7 +16,7 @@ const RULES = [
   // 这里不认，落到兜底的「一键反馈（带日志）」，不诱导再次启动探测（Codex 复审 P2）。
   { kind: 'codeagent-no-model', test: /CodeAgent 认为没有可用的模型|CodeAgent 账号读不到任何可用模型/,
     title: 'CodeAgent 账号没有可用模型',
-    cause: '这个 CodeAgent 账号一个可用模型都没有，多半是还没开通内置模型权限。在命令行打开 CodeAgent 输 /model：列表是空的就找本部门负责人申请；等待期间可以在「自有 API」接部门 API 网关或自己的接口先用起来。',
+    cause: '这个 CodeAgent 账号一个可用模型都没有，多半是还没开通内置模型权限。可以先改用免费模型（公司版 w3 一键领取），或在「自有 API」接部门 API 网关、自己的接口用起来。',
     steps: [],
     action: { label: '打开自有 API', act: 'known:open-company-api' } },
   { kind: 'signer-init', test: /^(?![\s\S]*(?:后台进程还没确认结束|仍然没有送达))[\s\S]*(?:首次签名初始化没完成|签名初始化所需的测试输入)/,

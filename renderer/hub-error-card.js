@@ -418,6 +418,8 @@ async function waitFor(fn, ms, step = 250) {
   while (Date.now() < end) { const v = fn(); if (v) return v; await sleep(step); }
   return null;
 }
+// 「改用免费模型继续」正在跑的那一趟（同一时间只跑一趟）。
+let freeModelRun = null;
 async function runKnownAction(act, button, { doc, win, ipcRenderer, closeOverlays }) {
   const label = button.textContent;
   const say = text => { if (button.isConnected) button.textContent = text; };
@@ -515,6 +517,58 @@ async function runKnownAction(act, button, { doc, win, ipcRenderer, closeOverlay
       return done(label, 0);
     }
     if (act === 'known:open-proxy-settings') { await require('electron').shell.openExternal('ms-settings:network-proxy'); return done(label, 0); }
+    // CodeAgent 账号没有模型权限（core/known-issues.js codeagent-no-model 等，m34 第 3 项）：就地落到免费模型并接着做——
+    // 启动中心里自动用 Claude Code（免费模型）重新创建；助理问答里切线路后自动重问；别处打开启动中心并选好 Claude Code。
+    if (act === 'known:use-free-model') {
+      const free = require('./use-free-model');
+      const toast = text => { if (typeof win?.showToast === 'function') win.showToast(text, 'info'); };
+      // 同一时间只跑一趟：领取加安装要一两分钟，期间页面重画出的新按钮再点，只跟着显示进度，不再发起第二趟，也不会把问题重问两遍。
+      if (freeModelRun) {
+        say('正在接免费模型（上一次点击还在进行）…');
+        const prev = await freeModelRun;
+        return prev && prev.ok ? settled('已改用免费模型') : done(label, 0);
+      }
+      const inLaunch = !!button.closest('#new-session-error');
+      const turn = button.closest('.ca-turn') || null; // 助理问答里这一问的回答（报错条和已知解法都在里面）
+      const where = turn || button.closest('#company-assistant-page') ? 'assistant' : 'session';
+      const chatId = free.chatIdOf(turn); // 记问题 id，不记节点：页面重画后照样能找到这一问的「重问」
+      const claimUi = require('./api-gateway-claim');
+      button.parentElement?.querySelector?.('.hub-free-model-fail')?.remove();
+      let r;
+      freeModelRun = free.useFreeModel({ ipcRenderer, where, claimAvailable: claimUi.claimAvailable(), onStep: say });
+      try { r = await freeModelRun; } finally { freeModelRun = null; }
+      if (!r.ok) {
+        if (r.code === 'no-claim' && typeof win?.__companyApiOpen === 'function') { closeOverlays(); await win.__companyApiOpen('claude'); return done(label, 0); }
+        // 失败：按钮立刻恢复可点（就是「重试」），旁边留一行原因和下一步按钮，不把长句塞进按钮、也不过几秒就抹掉。
+        if (!button.isConnected) { toast(r.error); return; }
+        const line = doc.createElement('div');
+        line.className = 'hub-free-model-fail';
+        line.setAttribute('role', 'status');
+        line.innerHTML = free.failureHtml(r, esc);
+        button.insertAdjacentElement('afterend', line);
+        say('重试'); button.disabled = false; return;
+      }
+      if (where === 'assistant') {
+        if (free.retryAssistant({ doc, chatId })) return settled('已改用免费模型，正在重问…');
+        return settled('已改用免费模型，可以提问了');
+      }
+      if (!inLaunch) {
+        const next = await free.continueInLaunch({ doc, controller: win?.WorkspaceController, wait: waitFor, submitToo: false });
+        toast(next.reason);
+        return settled(next.reason);
+      }
+      // 启动中心里接着创建（用户本来就是点了「创建会话」才看到这张卡）；重开启动中心会清掉这张卡，结论用小提示给出。
+      const next = await free.continueInLaunch({ doc, controller: win?.WorkspaceController, wait: waitFor });
+      toast(next.reason);
+      return settled(next.reason);
+    }
+    if (act === 'known:open-free-site') { require('./api-gateway-claim').openSite(); return done('已打开网站', 3000); }
+    if (act === 'known:w3-login') {
+      say('正在打开…');
+      const r = await ipcRenderer.invoke('w3-login:login').catch(error => ({ state: 'error', reason: error.message }));
+      const failed = r && (r.ok === false || r.state === 'error');
+      return done(failed ? 'w3 登录窗口没打开：' + (r.reason || r.error || '未知原因') : '已打开：登录后点「重试」', 8000);
+    }
     // CodeAgent 账号没有可用模型（core/known-issues.js codeagent-no-model）：打开「自有 API」，接部门网关或自己的接口。
     if (act === 'known:open-company-api') {
       if (typeof win?.__companyApiOpen !== 'function') return done('请到「设置 → 自有 API」接部门 API 网关或自己的接口', 6000);
