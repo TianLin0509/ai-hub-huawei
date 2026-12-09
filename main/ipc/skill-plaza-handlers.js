@@ -1,6 +1,6 @@
 'use strict';
 
-// 技能广场（2026-11-27）：skill-plaza:list / preview / import / remove / delegate / open-manage。
+// 技能广场（2026-11-27）：skill-plaza:list / preview / import / remove / delegate / open-manage / cloud-overview / cloud-search / cloud-install。
 // 统一返回 {ok:true,data} 或 {ok:false,error:'一句中文'}。
 function registerSkillPlazaIpc(ipcMain, getService) {
   const handlers = {
@@ -10,6 +10,10 @@ function registerSkillPlazaIpc(ipcMain, getService) {
     remove: (service, request) => service.remove({ id: request.id }),
     delegate: (service, request) => service.delegate({ id: request.id }),
     'open-manage': service => service.openManage(),
+    // 超级广场第三层（2026-12-09）：全公司官方市场目录与官方命令行安装
+    'cloud-overview': (service, request) => service.cloudOverview({ refresh: request.refresh === true }),
+    'cloud-search': (service, request) => service.cloudSearch({ query: typeof request.query === 'string' ? request.query : '' }),
+    'cloud-install': (service, request) => service.cloudInstall({ kind: request.kind, id: request.id, setupAgc: request.setupAgc === true }),
   };
   for (const [name, handler] of Object.entries(handlers)) {
     ipcMain.handle('skill-plaza:' + name, async (_event, request) => {

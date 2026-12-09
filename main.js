@@ -6413,6 +6413,8 @@ try {
     writeClipboard: text => clipboard.writeText(text),
     openExternal: url => shell.openExternal(url),
     openManage: () => sendToRenderer('skill-plaza:open-manage', {}),
+    // 超级广场（2026-12-09）：公司版接全公司官方市场目录（借 w3 登录中心）与官方命令行安装；市场域名由公司域名动态拼
+    ...(() => { const sp = require('./core/skill-plaza/cloud-wiring'); return sp.wire({ dataDir: getHubDataDir(), homeDir: capabilityService.homeDir, center: () => w3LoginCenter }); })(),
   });
 } catch (error) { console.error('[skill-plaza] 技能广场未启动：', error.message); }
 require('./main/ipc/skill-plaza-handlers').registerSkillPlazaIpc(ipcMain, () => skillPlazaService);

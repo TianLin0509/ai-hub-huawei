@@ -1,0 +1,385 @@
+'use strict';
+// 超级技能广场 · 第三层「全公司官方市场按需下潜」（2026-12-09）：
+//   1. 目录：借 w3 登录中心的临时无头页面（main/w3-login-center.js withPage）打开官方市场，在同源页面里调只读查询接口
+//      （全站统计 / 技能查询 / MCP 查询），只取名字、发布方、真实下载量和一句说明；结果按场景缓存到数据目录，断网时回退缓存与精选。
+//   2. 安装：本机有官方命令行 agentcenter（agc）就直接后台调 `agc skill add <id> --client <client> -g -f`；
+//      没有就用 npm 从内网源装官方命令行（NODE_USE_SYSTEM_CA=1 走系统证书库，不改 npm 全局 strict-ssl），装好立即装技能。
+// 市场域名不写死：由公司域名（core/company-domain）动态拼 agent.<域名>。所有子进程 windowsHide。
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawn, execFile } = require('node:child_process');
+const scenes = require('./scenes');
+
+const DOMAIN_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+const CACHE_FILE = 'skill-plaza-cloud-cache.json';
+const STATS_TTL_MS = 6 * 3600 * 1000;
+const LIST_TTL_MS = 3600 * 1000;
+const SEARCH_TTL_MS = 10 * 60 * 1000;
+const PAGE_WAIT_MS = 20000;
+const AGC_TIMEOUT_MS = 180000;
+const NPM_TIMEOUT_MS = 300000;
+const MAX_Q = 40;
+// 搜索结果内存缓存上限：合计 ≤200 张精简卡片、≤256 KB，超了按最久未用先淘汰（LRU）
+const MEM_MAX_ITEMS = 200;
+const MEM_MAX_BYTES = 256 * 1024;
+
+// 场景 → 官方市场检索词（场景页「看更多官方精品」时用）。
+const SCENE_QUERIES = Object.freeze({ office: '办公', dev: '代码检视', knowledge: 'wiki', pro: '无线', connectors: '' });
+
+function marketOrigin(domain) {
+  const d = String(domain || '').trim().toLowerCase();
+  return DOMAIN_RE.test(d) ? `https://agent.${d}` : '';
+}
+function cleanQuery(q) { return String(q || '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, MAX_Q); }
+const oneLine = (s, n) => String(s || '').replace(/\s+/g, ' ').trim().slice(0, n);
+
+/** 官方接口的一条 → 广场卡片（只留展示要的字段，说明截到 90 字）。 */
+function toItem(raw, kind) {
+  if (!raw || typeof raw !== 'object') return null;
+  const id = String(raw.skillId || raw.mcpId || raw.extensionId || raw.cliId || raw.name || '').trim();
+  if (!scenes.validAgcId(id)) return null;
+  const downloads = Number(raw.downloadCount ?? raw.downloadNum ?? raw.installCount) || 0;
+  const cert = (Array.isArray(raw.certificationTypeList) ? raw.certificationTypeList : []).map(String);
+  const item = {
+    id: `cloud:${kind}:${id}`, source: 'cloud', kind, cloudKind: kind, cloudId: id, name: id, displayName: oneLine(raw.displayName || raw.name || id, 60),
+    description: oneLine(raw.latestDescription || raw.description, 90), use: 'ok', deps: [], installedIn: [], companyOnly: false,
+    ...(downloads > 0 ? { downloads } : {}),
+    ...(raw.publisher ? { author: oneLine(raw.publisher, 30) } : {}),
+    ...(cert.some(c => /company|公司认证/i.test(c)) ? { cert: 'company' } : {}),
+  };
+  item.scene = kind === 'mcp' || kind === 'cli' ? 'connectors' : scenes.classifyScene(item);
+  return item;
+}
+
+/**
+ * 在官方市场同源页面里执行的只读脚本（请求体全由 JSON.stringify 生成，检索词不会拼进代码）。
+ * csrf：官方前端自己请求时带的 X-CSRF-TOKEN（绿区真机 12-09 实测：不带这个头，接口回 200 但 data 为空）。
+ */
+function pageScript(plan, csrfToken = '') {
+  return `(async () => {
+    const plan = ${JSON.stringify(plan)};
+    const csrf = ${JSON.stringify(String(csrfToken || ''))} || ((() => { const raw = (document.cookie.match(/(?:^|;\\s*)(?:XSRF-TOKEN|csrf[-_]?token|X-CSRF-TOKEN)=([^;]+)/i) || [])[1] || ''; try { return raw ? decodeURIComponent(raw) : ''; } catch { return raw; } })());
+    const headers = { 'Content-Type': 'application/json', language: 'zh', ...(csrf ? { 'X-CSRF-TOKEN': csrf } : {}) };
+    const call = async r => {
+      try {
+        const res = await fetch(r.url, r.body ? { method: 'POST', credentials: 'include', redirect: 'manual', headers, body: JSON.stringify(r.body) } : { credentials: 'include', redirect: 'manual', headers });
+        if (res.type === 'opaqueredirect' || (res.status >= 300 && res.status < 400)) return { key: r.key, status: res.status || 302, login: true };
+        const ct = res.headers.get('content-type') || '';
+        if (!ct.includes('json')) return { key: r.key, status: res.status, login: true };
+        const j = await res.json();
+        const d = j && j.data;
+        if (r.kind === 'stats') return { key: r.key, status: res.status, stats: d && typeof d === 'object' ? { assetCount: d.assetCount, userCount: d.userCount, downloadCount: d.downloadCount, statDate: d.statDate } : null };
+        const list = (d && (d.data || d.list || d.records)) || [];
+        return { key: r.key, status: res.status, total: Number(d && d.total) || 0, rows: list.slice(0, r.take || 30).map(x => ({
+          skillId: x.skillId, mcpId: x.mcpId, extensionId: x.extensionId, cliId: x.cliId, name: x.name, displayName: x.displayName,
+          publisher: x.publisher, downloadCount: x.downloadCount, downloadNum: x.downloadNum,
+          certificationTypeList: x.certificationTypeList, latestDescription: String(x.latestDescription || x.description || '').slice(0, 120) })) };
+      } catch (e) { return { key: r.key, error: String(e && e.message || e).slice(0, 80) }; }
+    };
+    return JSON.stringify({ host: location.host, results: await Promise.all(plan.map(call)) });
+  })()`;
+}
+
+/** 拼一次要查的请求（全站统计 / 技能 / MCP）。 */
+function buildPlan({ stats = false, query = '', skills = 0, mcps = 0 } = {}) {
+  const q = cleanQuery(query);
+  const plan = [];
+  if (stats) plan.push({ key: 'stats', kind: 'stats', url: '/mcpService/internal/overview/operationStats/v1/query' });
+  if (skills > 0) plan.push({ key: 'skills', kind: 'skill', take: skills, url: '/mcpService/internal/skills/v1/query',
+    body: { pageNum: 1, pageSize: skills, sortField: q ? 'RELEVANCE' : 'DOWNLOAD_COUNT', sortOrder: 'DESC', ...(q ? { keyWord: q, keyword: q, searchKey: q } : {}) } });
+  // MCP 接口不认检索词（m16 实测），按下载量取前 60 再在本地按关键词筛
+  if (mcps > 0) plan.push({ key: 'mcps', kind: 'mcp', take: 60, url: '/mcpService/v1/mcps/query',
+    body: { pageNum: 1, pageSize: 60, requiresTagsAndLogics: 1, sortedBy: ['downloadNum'], isDescending: [true] } });
+  return plan;
+}
+
+class AgentCenterCloud {
+  /**
+   * @param {object} o
+   * @param {string} o.dataDir
+   * @param {() => string} o.domain 公司域名（company-domain.knownDomain）
+   * @param {() => any} [o.center] w3 登录中心
+   * @param {(origin:string, script:string, signal?:AbortSignal) => Promise<{ok:boolean,text?:string,needsLogin?:boolean,error?:string}>} [o.runInPage] 测试注入
+   * @param {() => boolean} [o.enabled]
+   */
+  constructor(o = {}) {
+    this.dataDir = o.dataDir || '';
+    this.domainFn = o.domain || (() => '');
+    this.centerFn = o.center || (() => null);
+    this.enabledFn = o.enabled || (() => true);
+    this.runInPageImpl = o.runInPage || null;
+    this.now = o.now || Date.now;
+    this.mem = new Map();
+    this.inflight = new Map();
+    this.log = o.log || (() => {});
+  }
+  origin() { return this.enabledFn() ? marketOrigin(this.domainFn()) : ''; }
+  status() {
+    if (!this.enabledFn()) return { enabled: false, reason: '这个版本没有开放官方市场' };
+    if (!this.origin()) return { enabled: false, reason: '还不知道公司域名，暂时连不上官方市场' };
+    return { enabled: true };
+  }
+
+  readCache() { try { return JSON.parse(fs.readFileSync(path.join(this.dataDir, CACHE_FILE), 'utf8')) || {}; } catch { return {}; } }
+  writeCache(patch) {
+    if (!this.dataDir) return;
+    try {
+      const next = { ...this.readCache(), ...patch };
+      fs.mkdirSync(this.dataDir, { recursive: true });
+      const file = path.join(this.dataDir, CACHE_FILE), tmp = file + '.tmp';
+      fs.writeFileSync(tmp, JSON.stringify(next));
+      fs.renameSync(tmp, file);
+    } catch { /* 缓存写不进去下次重查 */ }
+  }
+
+  async runInPage(plan, signal) {
+    const origin = this.origin();
+    if (this.runInPageImpl) return this.runInPageImpl(origin, pageScript(plan), signal);
+    const center = this.centerFn();
+    if (!center || typeof center.withPage !== 'function') return { ok: false, error: '公司 w3 登录还没准备好' };
+    const host = new URL(origin).host;
+    return center.withPage({ feature: 'skill-plaza-cloud', signal }, async page => {
+      // 等官方前端自己发一次目录请求，记下它带的 X-CSRF-TOKEN（只在内存里用这一次）
+      let csrf = '';
+      const onEvent = m => {
+        const r = m && m.method === 'Network.requestWillBeSent' && m.params && m.params.request;
+        const reqUrl = String((r && r.url) || '');
+        if (!r || !reqUrl.startsWith(origin + '/') || !/\/mcpService\//.test(reqUrl)) return;
+        for (const [k, v] of Object.entries(r.headers || {})) if (/^x-csrf-token$/i.test(k) && v) csrf = String(v);
+      };
+      page.on(onEvent);
+      try {
+        await page.send('Network.enable', {}, 5000);
+        await page.send('Page.navigate', { url: origin + '/ai/skills' }, 10000);
+        const deadline = this.now() + PAGE_WAIT_MS;
+        let landed = false;
+        while (this.now() < deadline && !page.closed) {
+          if (!landed) {
+            const ev = await page.send('Runtime.evaluate', { expression: 'location.host', returnByValue: true }, 4000);
+            landed = String(ev?.result?.result?.value || '') === host;
+          }
+          if (landed && csrf) break;
+          await new Promise(r => setTimeout(r, 400));
+        }
+        if (!landed) return { ok: false, needsLogin: true };
+      } finally { page.off(onEvent); }
+      const ev = await page.send('Runtime.evaluate', { expression: pageScript(plan, csrf), awaitPromise: true, returnByValue: true }, 20000);
+      const text = String(ev?.result?.result?.value || '');
+      let parsed = null; try { parsed = JSON.parse(text); } catch { parsed = null; }
+      if (!parsed || parsed.host !== host) return { ok: false, needsLogin: true };
+      return { ok: true, text };
+    });
+  }
+
+  /** 跑一组请求，同样的请求并发时只跑一次。返回 { ok, results:{key:..}, needsLogin, error }。 */
+  async query(plan, signal) {
+    const key = JSON.stringify(plan);
+    if (this.inflight.has(key)) return this.inflight.get(key);
+    const job = (async () => {
+      const r = await this.runInPage(plan, signal);
+      if (!r || !r.ok) return { ok: false, needsLogin: !!r?.needsLogin, error: r?.needsLogin ? '需要先登录 w3，才能连通全公司官方市场' : (r?.error || '官方市场这次没连上') };
+      let parsed; try { parsed = JSON.parse(r.text); } catch { return { ok: false, error: '官方市场返回的内容看不懂' }; }
+      const results = {};
+      for (const x of parsed.results || []) results[x.key] = x;
+      if (Object.values(results).some(x => x.login)) return { ok: false, needsLogin: true, error: '需要先登录 w3，才能连通全公司官方市场' };
+      return { ok: true, results };
+    })().finally(() => this.inflight.delete(key));
+    this.inflight.set(key, job);
+    return job;
+  }
+
+  remember(key, value) {
+    value.bytes = Buffer.byteLength(JSON.stringify(value.items || []));
+    this.mem.delete(key);
+    this.mem.set(key, value);
+    const total = () => { let n = 0, b = 0; for (const v of this.mem.values()) { n += (v.items || []).length; b += v.bytes || 0; } return { n, b }; };
+    for (let t = total(); (t.n > MEM_MAX_ITEMS || t.b > MEM_MAX_BYTES) && this.mem.size > 1; t = total()) this.mem.delete(this.mem.keys().next().value);
+  }
+  memStats() { let items = 0, bytes = 0; for (const v of this.mem.values()) { items += (v.items || []).length; bytes += v.bytes || 0; } return { entries: this.mem.size, items, bytes }; }
+
+  /** 全站统计 + 首页精品（技能前 30、MCP 前 60）。断网或没登录时回退缓存。 */
+  async overview({ refresh = false, signal } = {}) {
+    const st = this.status();
+    if (!st.enabled) return { ...st, items: [] };
+    const cache = this.readCache();
+    if (!refresh && cache.overview && this.now() - cache.overview.at < Math.min(STATS_TTL_MS, LIST_TTL_MS)) return { enabled: true, ...cache.overview, cached: true };
+    const r = await this.query(buildPlan({ stats: true, skills: 30, mcps: 60 }), signal);
+    if (!r.ok) {
+      this.log('官方市场概览失败：' + r.error);
+      if (cache.overview) return { enabled: true, ...cache.overview, stale: true, needsLogin: r.needsLogin, error: r.error };
+      return { enabled: true, items: [], stats: null, needsLogin: r.needsLogin, error: r.error };
+    }
+    const stats = normStats(r.results.stats?.stats);
+    const items = dedupeById([
+      ...(r.results.skills?.rows || []).map(x => toItem(x, 'skill')),
+      ...(r.results.mcps?.rows || []).slice(0, 30).map(x => toItem(x, 'mcp')),
+    ].filter(Boolean));
+    const overview = { at: this.now(), stats, items, skillTotal: r.results.skills?.total || 0, mcpTotal: r.results.mcps?.total || 0 };
+    this.writeCache({ overview });
+    return { enabled: true, ...overview };
+  }
+
+  /** 全库搜索：技能按相关度、MCP 前 60 本地筛。 */
+  async search({ query, signal } = {}) {
+    const st = this.status();
+    if (!st.enabled) return { ...st, items: [] };
+    const q = cleanQuery(query);
+    if (!q) return { enabled: true, items: [], total: 0 };
+    const memKey = 'q:' + q.toLowerCase();
+    const hit = this.mem.get(memKey);
+    if (hit && this.now() - hit.at < SEARCH_TTL_MS) { this.mem.delete(memKey); this.mem.set(memKey, hit); return { enabled: true, ...hit, cached: true }; }
+    const r = await this.query(buildPlan({ query: q, skills: 30, mcps: 60 }), signal);
+    if (!r.ok) {
+      // 断网回退：在缓存的首页精品里本地筛
+      const cached = (this.readCache().overview?.items || []).filter(it => `${it.name} ${it.description}`.toLowerCase().includes(q.toLowerCase()));
+      return { enabled: true, items: cached, total: cached.length, stale: true, needsLogin: r.needsLogin, error: r.error };
+    }
+    const words = q.toLowerCase().split(/\s+/);
+    const mcps = (r.results.mcps?.rows || []).map(x => toItem(x, 'mcp')).filter(Boolean)
+      .filter(it => words.every(w => `${it.name} ${it.description} ${it.author || ''}`.toLowerCase().includes(w)));
+    const skills = (r.results.skills?.rows || []).map(x => toItem(x, 'skill')).filter(Boolean);
+    const out = { at: this.now(), items: dedupeById([...skills, ...mcps]), total: (r.results.skills?.total || 0) + mcps.length };
+    this.remember(memKey, out);
+    return { enabled: true, ...out };
+  }
+}
+
+/** 官方市场里同名技能可能有多个发布方：同一个编号只留下载量最高的一份。 */
+function dedupeById(items) {
+  const best = new Map();
+  for (const it of items) if (it && (!best.has(it.id) || (it.downloads || 0) > (best.get(it.id).downloads || 0))) best.set(it.id, it);
+  return [...best.values()];
+}
+function normStats(s) {
+  if (!s || typeof s !== 'object') return null;
+  const n = v => Number(String(v ?? '').replace(/[^0-9]/g, '')) || 0;
+  const out = { assetCount: n(s.assetCount), userCount: n(s.userCount), downloadCount: n(s.downloadCount), statDate: oneLine(s.statDate, 12) };
+  return out.assetCount > 0 ? out : null;
+}
+
+// ------------------------------------------------------------------ 官方命令行 agentcenter（agc）
+function pathDirs(env = process.env) {
+  const dirs = String(env.PATH || env.Path || '').split(path.delimiter).filter(Boolean);
+  if (env.APPDATA) dirs.push(path.join(env.APPDATA, 'npm'));
+  return [...new Set(dirs)];
+}
+function findExe(names, { env = process.env, exists = fs.existsSync, platform = process.platform } = {}) {
+  const exts = platform === 'win32' ? ['.cmd', '.exe', '.bat'] : [''];
+  for (const dir of pathDirs(env)) for (const n of names) for (const ext of exts) {
+    const file = path.join(dir, n + ext);
+    try { if (exists(file)) return file; } catch { /* 跳过 */ }
+  }
+  return '';
+}
+const findAgc = opts => findExe(['agentcenter', 'agc'], opts);
+const findNpm = opts => findExe(['npm'], opts);
+
+/** Windows 上 .cmd 要经 cmd.exe 跑：参数全是白名单拼出来的，再挡一遍特殊字符。 */
+function launch(command, args, { env = process.env, spawnImpl = spawn, platform = process.platform } = {}) {
+  if (/[\r\n"`$;&|<>%!?^]/.test(command)) throw new Error('命令路径包含不允许的字符');
+  for (const a of args) if (/[\r\n"`$;&|<>%!?^\s]/.test(a)) throw new Error('命令参数包含不允许的字符');
+  const options = { env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] };
+  if (platform !== 'win32' || !/\.(cmd|bat)$/i.test(command)) return spawnImpl(command, args, options);
+  return spawnImpl('cmd.exe', ['/d', '/s', '/c', `"call "${path.normalize(command)}" ${args.join(' ')}"`], { ...options, windowsVerbatimArguments: true });
+}
+function runCmd(command, args, { timeoutMs = AGC_TIMEOUT_MS, ...opts } = {}) {
+  return new Promise((resolve) => {
+    let child, out = '', err = '', done = false;
+    const finish = r => { if (done) return; done = true; clearTimeout(timer); resolve(r); };
+    try { child = launch(command, args, opts); } catch (e) { resolve({ code: -1, out: '', err: e.message }); return; }
+    child.stdout?.setEncoding?.('utf8'); child.stderr?.setEncoding?.('utf8');
+    child.stdout?.on('data', c => { out = (out + c).slice(-64 * 1024); });
+    child.stderr?.on('data', c => { err = (err + c).slice(-64 * 1024); });
+    child.once('error', e => finish({ code: -1, out, err: e.message }));
+    child.once('close', code => finish({ code, out, err }));
+    const timer = setTimeout(() => {
+      try { if (process.platform === 'win32' && child.pid) execFile('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }, () => {}); else child.kill(); } catch { /* 已退出 */ }
+      finish({ code: -1, out, err: '超时' });
+    }, timeoutMs);
+    timer.unref?.();
+  });
+}
+const shortReason = s => String(s || '').replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').split(/\r?\n/).map(x => x.trim()).filter(Boolean).slice(-2).join('；').slice(0, 200);
+
+/** npm 从内网源装官方命令行的参数（域名动态拼，不改全局 strict-ssl）。 */
+function npmInstallArgs(domain) {
+  const d = String(domain || '').toLowerCase();
+  if (!DOMAIN_RE.test(d)) throw new Error('还不知道公司域名，没法从内网源安装官方市场组件');
+  return ['install', '@aimarket/agentcenter', '-g', `--registry=http://mirrors.tools.${d}/npm`,
+    `--@aimarket:registry=https://cmc.centralrepo.rnd.${d}/artifactory/api/npm/product_npm/`];
+}
+
+class AgcInstaller {
+  constructor(o = {}) {
+    this.homeDir = o.homeDir;
+    this.domainFn = o.domain || (() => '');
+    this.env = o.env || process.env;
+    this.run = o.run || runCmd;
+    this.find = o.findAgc || (() => findAgc({ env: this.env }));
+    this.findNpm = o.findNpm || (() => findNpm({ env: this.env }));
+    this.fs = o.fs || fs;
+    this.log = o.log || (() => {});
+  }
+  present() { return !!this.find(); }
+
+  /** 装官方命令行。返回 { ok, error }。 */
+  async setup() {
+    const npm = this.findNpm();
+    if (!npm) return { ok: false, error: '这台电脑没有 Node.js（npm），先到公司软件中心装 Node.js LTS，再点一次' };
+    let args; try { args = npmInstallArgs(this.domainFn()); } catch (e) { return { ok: false, error: e.message }; }
+    const r = await this.run(npm, args, { env: { ...this.env, NODE_USE_SYSTEM_CA: '1' }, timeoutMs: NPM_TIMEOUT_MS });
+    if (r.code !== 0) return { ok: false, error: '官方市场组件没装上：' + (shortReason(r.err || r.out) || `npm 退出码 ${r.code}`) };
+    if (!this.find()) return { ok: false, error: '官方市场组件装好了，但还没找到 agentcenter 命令，请重启 Hub 后再试' };
+    this.log('官方市场组件安装完成');
+    return { ok: true };
+  }
+
+  /**
+   * 装一个官方资产到本机已有的 AI：targets = [{id:'claude'|'codeagent'|'agents', present, dir}]。
+   * 技能装进 Claude 后再复制一份到 .agents/skills，让 Codex / DSH / pi 也能用。
+   */
+  async install({ kind, id, targets = [] }) {
+    const agc = this.find();
+    if (!agc) return { ok: false, needAgc: true, installed: [], skipped: [], error: '本机还没有官方市场组件（agentcenter）' };
+    const present = targets.filter(t => t && t.present);
+    const clients = [];
+    for (const t of present) if (scenes.AGC_CLIENTS[t.id]) clients.push({ target: t.id, client: scenes.AGC_CLIENTS[t.id] });
+    const agents = present.find(t => t.id === 'agents');
+    // 只有 Codex / DSH / pi 时也借 claudecode 落盘，再复制过去
+    if (!clients.length && agents && kind === 'skill') clients.push({ target: 'claude', client: 'claudecode', viaOnly: true });
+    if (!clients.length) return { ok: false, installed: [], skipped: [], error: kind === 'skill' ? '这台电脑上没找到 Claude、CodeAgent、Codex 任何一家' : '连接器和命令行只能装进 Claude 或 CodeAgent，这台电脑上都没找到' };
+    const installed = [], skipped = [];
+    let claudeOk = false;
+    for (const c of clients) {
+      const args = scenes.buildAgcArgs({ kind, id, client: c.client });
+      const r = await this.run(agc, args, { env: { ...this.env, NODE_USE_SYSTEM_CA: '1' }, timeoutMs: AGC_TIMEOUT_MS });
+      if (r.code === 0) {
+        if (c.target === 'claude') claudeOk = true;
+        if (!c.viaOnly) installed.push({ target: c.target });
+      }
+      else skipped.push({ target: c.target, reason: /login|登录|auth|401|403/i.test(r.err + r.out) ? '官方市场要先登录：在命令行运行 agentcenter auth login 登录一次' : (shortReason(r.err || r.out) || `退出码 ${r.code}`) });
+    }
+    if (kind === 'skill' && agents && claudeOk) {
+      const copied = this.copyToAgents(id, agents.dir);
+      if (copied === true) installed.push({ target: 'agents' });
+      else if (copied) skipped.push({ target: 'agents', reason: copied });
+    }
+    this.log(`官方市场安装 ${kind}:${id} 成功 ${installed.length} 跳过 ${skipped.length}`);
+    return { ok: installed.length > 0, installed, skipped };
+  }
+
+  copyToAgents(id, agentsDir) {
+    if (!scenes.validAgcId(id) || !this.homeDir || !agentsDir) return '没找到 Codex / DSH / pi 的技能目录';
+    const from = path.join(this.homeDir, '.claude', 'skills', id);
+    const to = path.join(agentsDir, id);
+    try {
+      if (!this.fs.existsSync(path.join(from, 'SKILL.md'))) return '官方命令行没把技能放在 Claude 的技能目录，Codex / DSH / pi 这次没装上';
+      if (this.fs.existsSync(to)) return true;
+      this.fs.mkdirSync(agentsDir, { recursive: true });
+      this.fs.cpSync(from, to, { recursive: true, dereference: false, verbatimSymlinks: true });
+      return true;
+    } catch (e) { return '复制到 Codex / DSH / pi 失败：' + shortReason(e.message); }
+  }
+}
+
+module.exports = { AgentCenterCloud, AgcInstaller, marketOrigin, buildPlan, pageScript, toItem, normStats, cleanQuery, npmInstallArgs, findExe, findAgc, launch, runCmd, SCENE_QUERIES, CACHE_FILE };

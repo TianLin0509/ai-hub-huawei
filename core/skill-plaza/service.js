@@ -11,6 +11,9 @@ const source = require('./weclaw-source');
 const installer = require('./installer');
 const plazaInstaller = require('../community-plaza/installer');
 const { OPS } = require('./ops');
+// 场景归类模块只在用户打开广场（list 等调用）时才加载
+let scenesMod = null;
+const scenes = new Proxy({}, { get: (_t, k) => (scenesMod ||= require('./scenes'))[k] });
 
 const LOCAL_AGENTS = new Set(['claude', 'codex', 'codeagent', 'deepseek', 'deepseek-acp', 'deepseek-claude', 'pi']);
 const TARGET_OF_AGENT = agent => (agent === 'claude' ? 'claude' : agent === 'codeagent' ? 'codeagent' : 'agents');
@@ -40,6 +43,8 @@ class SkillPlazaService {
    * @param {(text:string) => void} [o.writeClipboard]
    * @param {(url:string) => Promise<void>} [o.openExternal]
    * @param {() => void} [o.openManage]
+   * @param {import('./agentcenter-cloud').AgentCenterCloud} [o.cloud] 全公司官方市场目录（公司版才有）
+   * @param {import('./agentcenter-cloud').AgcInstaller} [o.agc] 官方命令行安装器
    */
   constructor(o) {
     this.dataDir = o.dataDir;
@@ -54,6 +59,9 @@ class SkillPlazaService {
     this.writeClipboard = o.writeClipboard || (() => {});
     this.openExternal = o.openExternal || (async () => { throw new Error('打不开员工助手'); });
     this.openManageImpl = o.openManage || (() => {});
+    this._cloud = o.cloud || null;
+    this._agc = o.agc || null;
+    this.cloudFactory = o.cloudFactory || null; // 怠速零开销：第一次用到才创建官方市场目录与安装器
     this.roots = o.roots || null; // 测试用
     this.fs = o.fs || null;       // 测试用：注入 fs 桩做故障注入（会改在本线程跑）
     this.testHooks = null;        // 测试用
@@ -256,17 +264,42 @@ class SkillPlazaService {
   }
   changed() { this.generation++; this.cache = null; this.lastById = null; this.localDirty = true; try { this.invalidateCatalog(); } catch { /* 清缓存失败下次照样重扫 */ } }
 
+  get cloud() { this.ensureCloud(); return this._cloud; }
+  get agc() { this.ensureCloud(); return this._agc; }
+  ensureCloud() {
+    if (!this.cloudFactory) return;
+    const f = this.cloudFactory; this.cloudFactory = null;
+    try { const made = f() || {}; this._cloud = made.cloud || null; this._agc = made.agc || null; }
+    catch (error) { this.log('官方市场模块未启动：' + error.message); }
+  }
+  /** 测试与自检用：官方市场模块是否已经被创建（没打开广场时应为 false）。 */
+  cloudLoaded() { return !this.cloudFactory && !!(this._cloud || this._agc); }
+
+  cloudStatus() {
+    if (!this.cloud) return { enabled: false, reason: '这个版本没有开放官方市场' };
+    try { return this.cloud.status(); } catch (error) { return { enabled: false, reason: error.message }; }
+  }
+
   async list({ refresh } = {}) {
     const c = await this.refresh(refresh === true);
+    const base = [...c.weclaw.items, ...c.community.items, ...c.market.items, ...c.local];
+    const cloud = this.cloudStatus();
+    // 超级广场（2026-12-09）：公司版加上官方市场精选卡（没装 CodeAgent 也有东西可装）；
+    // 精选里只能从员工助手拿的，本机没员工助手时给一张「装员工助手后可用」的卡，新人包不至于一片空白。
+    const installedNames = new Set(base.filter(i => i.use === 'installed').map(i => scenes.nameKey(i.name)));
+    const extra = cloud.enabled ? scenes.curatedCloudItems({ installedNames }) : [];
+    const placeholders = cloud.enabled ? scenes.curatedPlaceholders(base, { weclawPresent: c.weclaw.present }) : [];
+    const items = [...base, ...extra, ...placeholders].map(i => (i.scene ? i : { ...i, scene: scenes.classifyScene(i) }));
     return {
-      items: [...c.weclaw.items, ...c.community.items, ...c.market.items, ...c.local],
+      items,
       // 每一路：present 在不在、count 几个；error 这一路读失败的原因（界面就地显示并给「重试」）；reason 不在或没技能的说明。
       sources: { weclaw: { present: c.weclaw.present, roots: c.weclaw.roots, count: c.weclaw.items.length,
         ...(c.weclaw.error ? { error: c.weclaw.error } : {}), ...(c.weclaw.reason ? { reason: c.weclaw.reason } : {}) },
         local: { count: c.local.length, ...(c.localError ? { error: c.localError } : {}) },
         agentcenter: { present: c.market.present, count: c.market.items.length, ...(c.market.error ? { error: c.market.error } : {}),
           ...(c.market.present ? {} : { reason: c.market.reason }) },
-        community: { present: true, count: c.community.items.length } },
+        community: { present: true, count: c.community.items.length },
+        cloud: { ...cloud, count: extra.length, agc: !!(this.agc && safePresent(this.agc)) } },
       targets: this.targets(), scannedAt: c.at,
     };
   }
@@ -288,6 +321,11 @@ class SkillPlazaService {
   async import({ id, targets, acknowledgeRewrite } = {}) {
     if (typeof id !== 'string' || !id || id.length > 200) throw new Error('请选择一个技能');
     if (id.startsWith('local:')) throw new Error('这个技能已经装在本机，到「资源 → 工具」里管理');
+    if (id.startsWith('cloud:')) {
+      const [, kind, ...rest] = id.split(':');
+      return this.cloudInstall({ kind, id: rest.join(':') });
+    }
+    if (id.startsWith('curated:')) throw new Error('这是员工助手自带的公司官方技能：先装上员工助手并登录一次，再点刷新');
     if (id.startsWith('agentcenter:')) {
       if (!this.marketAvailable()) throw new Error('这台电脑没装 CodeAgent（或当前版本不支持 AgentCenter），装好 CodeAgent 后点刷新再试');
       const item = await this.find(id);
@@ -348,6 +386,37 @@ class SkillPlazaService {
   }
 
   openManage() { this.openManageImpl(); return { opened: true }; }
+
+  // ---- 第三层：全公司官方市场（只读目录 + 官方命令行安装） ----
+  async cloudOverview({ refresh } = {}) {
+    if (!this.cloud) return { enabled: false, reason: '这个版本没有开放官方市场', items: [] };
+    return this.cloud.overview({ refresh: refresh === true });
+  }
+  async cloudSearch({ query } = {}) {
+    if (!this.cloud) return { enabled: false, reason: '这个版本没有开放官方市场', items: [] };
+    if (typeof query !== 'string' || !query.trim()) throw new Error('先输入要搜的技能');
+    return this.cloud.search({ query });
+  }
+  /**
+   * 装一个官方市场资产：本机有官方命令行就直接装；没有时回 { needAgc:true }，界面给「一键安装官方市场组件并装入技能」，
+   * 用户点了再带 setupAgc:true 进来，先装组件再装技能。
+   */
+  async cloudInstall({ kind, id, setupAgc } = {}) {
+    if (!this.agc || !this.cloudStatus().enabled) throw new Error('这个版本没有开放官方市场');
+    if (!scenes.AGC_KINDS.has(kind) || !scenes.validAgcId(id)) throw new Error('技能编号不对，请刷新后重试');
+    if (!safePresent(this.agc)) {
+      if (setupAgc !== true) return { needAgc: true, installed: [], skipped: [], message: '第一次装官方市场的技能，要先装官方市场组件（约 1 分钟）' };
+      const s = await this.agc.setup();
+      if (!s.ok) throw new Error(s.error);
+    }
+    const r = await installer.serializeLedgerWrite(this.dataDir, () => this.agc.install({ kind, id, targets: this.targets() }));
+    this.changed();
+    try { this.onChanged({ op: 'import', id: `cloud:${kind}:${id}`, ok: !!r.ok }); } catch { /* 通知失败不影响结果 */ }
+    if (r.needAgc) return { needAgc: true, installed: [], skipped: [], message: r.error };
+    if (!r.ok && !(r.skipped || []).length) throw new Error(r.error || '没装上');
+    return { installed: r.installed || [], skipped: r.skipped || [], message: r.ok ? '' : (r.skipped[0]?.reason || '') };
+  }
 }
+function safePresent(agc) { try { return agc.present() === true; } catch { return false; } }
 
 module.exports = { SkillPlazaService, LOCAL_AGENTS };

@@ -375,7 +375,7 @@ test('IPC：统一 {ok,data}/{ok:false,error} 返回', async () => {
   registerSkillPlazaIpc({ handle: (ch, fn) => { handlers[ch] = fn; } }, () => ({
     list: async ({ refresh }) => ({ refresh }), preview: async () => { throw new Error('找不到这个技能'); },
     import: async a => a, remove: async a => a, delegate: async a => a, openManage: () => ({ opened: true }) }));
-  assert.deepEqual(Object.keys(handlers).sort(), ['skill-plaza:delegate', 'skill-plaza:import', 'skill-plaza:list', 'skill-plaza:open-manage', 'skill-plaza:preview', 'skill-plaza:remove']);
+  assert.deepEqual(Object.keys(handlers).sort(), ['skill-plaza:cloud-install', 'skill-plaza:cloud-overview', 'skill-plaza:cloud-search', 'skill-plaza:delegate', 'skill-plaza:import', 'skill-plaza:list', 'skill-plaza:open-manage', 'skill-plaza:preview', 'skill-plaza:remove']);
   assert.deepEqual(await handlers['skill-plaza:list']({}, { refresh: true }), { ok: true, data: { refresh: true } });
   assert.deepEqual(await handlers['skill-plaza:preview']({}, { id: 'x' }), { ok: false, error: '找不到这个技能' });
   assert.deepEqual((await handlers['skill-plaza:import']({}, { id: 'a', targets: ['claude'], acknowledgeRewrite: 'yes' })).data, { id: 'a', targets: ['claude'], acknowledgeRewrite: false });

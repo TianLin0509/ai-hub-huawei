@@ -6,14 +6,15 @@
 // 4) 沉浸大画幅 + 悬浮毛玻璃轻胶囊 + 可收起同行抽屉，去掉堆叠栏与原生粗滚动条。
 const { createScene, petSrc, esc, loadSelfPlan, registerRolePacks } = require('./community-scene');
 const {
-  SKILL_SOURCES,
-  SKILL_CATEGORIES,
-  SOURCE_BADGE,
-  CATEGORY_LABEL,
-  formatPopCount,
-  mergeCompanySkills,
-  filterCompanySkills,
   summarizeSourceStatus,
+  buildSuperPlaza,
+  plazaHeadline,
+  superCardAction,
+  superCardBadges,
+  SCENES: SKILL_SCENES,
+  sceneShowcase,
+  sceneCounts,
+  planNewcomerPack,
 } = require('./community-skill-corner');
 
 const num = n => Number(n || 0).toLocaleString('en-US');
@@ -464,9 +465,19 @@ function createSquare({
   let prefsOpen = false;
   let drawerOpen = false;
   // 2026-12-09 公司内部「🧰 Skill 角」（实时对接 AgentCenter + 员工助手 + 内源精选与脱敏分享，不塞占位假模板）
-  let skillSource = 'all';
-  let skillCat = 'all';
+  // 2026-12-09 超级技能与办公插件广场：按「我今天要干的活」分 6 大场景，首屏每类 12 张，按需搜全公司官方市场
+  let skillScene = 'newcomer';
+  let skillExpanded = false;
   let skillQuery = '';
+  let skillCloud = { enabled: false, loaded: false, loading: false, stats: null, items: [], needsLogin: false, stale: false, error: '' };
+  let skillCloudSearch = null; // { query, loading, items, total, error, needsLogin, stale, at }
+  let skillAgcAsk = ''; // 等用户确认「先装官方市场组件」的卡片 id
+  let skillDetailId = '';
+  let skillBusyAt = 0;
+  let skillBusyVerb = '';
+  let skillBusyTimer = null;
+  let skillPack = null; // { total, done, current }
+  let skillRaw = { plazaList: null, commCat: null };
   let skillLoading = false;
   let skillLoaded = false;
   let skillBusyId = '';
@@ -479,7 +490,7 @@ function createSquare({
   let skillCandidates = null;
   let skillAudit = null; // { loading, error, report, sourceLabel }
   let skillListening = false;
-  const onSkillChanged = () => { void loadCompanySkills(true); };
+  const onSkillChanged = () => { if (!tipsOpen) { skillLoaded = false; return; } void loadCompanySkills(true); };
   // 2026-12-09 广场同频静音专注（与桌宠 25 分钟番茄钟打通）与本机队友映射（纯本机比对，绝不上报关系链）
   const FOCUS_MS = 25 * 60 * 1000;
   let focusUntil = 0;
@@ -566,6 +577,9 @@ function createSquare({
     const meObj = scene.get('me');
     if (meObj) scene.say(meObj, '🎯 静音专注 25 分钟', 3200);
   }
+  function rebuildSkillItems() {
+    skillItems = buildSuperPlaza({ plazaList: skillRaw.plazaList, communityCatalog: skillRaw.commCat, cloudItems: skillCloud.items });
+  }
   async function loadCompanySkills(force = false) {
     if (!ipcRenderer || typeof ipcRenderer.invoke !== 'function') return;
     if (skillLoading) return;
@@ -579,11 +593,15 @@ function createSquare({
       ]);
       const plazaList = plazaRes && plazaRes.ok ? plazaRes.data : null;
       const commCat = commRes && commRes.ok ? commRes : null;
-      skillItems = mergeCompanySkills({ plazaList, communityCatalog: commCat });
+      skillRaw = { plazaList, commCat };
+      skillCloud.enabled = !!(plazaList && plazaList.sources && plazaList.sources.cloud && plazaList.sources.cloud.enabled);
+      rebuildSkillItems();
       skillTargets = Array.isArray(plazaList?.targets) ? plazaList.targets : [];
       skillSubmitUrl = String(commCat?.submitUrl || '');
       const remoteCount = skillItems.filter(x => x.source === 'remote').length;
       skillSourceInfo = summarizeSourceStatus(plazaList?.sources || {}, remoteCount);
+      // 没装 CodeAgent 不再算「问题」：官方市场精选照样能装，这条提示只在没开放官方市场时保留
+      if (skillCloud.enabled) skillSourceInfo.notes = skillSourceInfo.notes.filter(n => n.key !== 'agentcenter' || n.tone === 'warn');
       if (plazaRes && plazaRes.ok === false && plazaRes.error) {
         skillSourceInfo.notes.unshift({ key: 'plaza', tone: 'warn', text: plazaRes.error });
       }
@@ -595,61 +613,175 @@ function createSquare({
         if (tipsOpen) paintOverlays();
       }
     }
+    if (tipsOpen && skillCloud.enabled && !skillCloud.loaded) void loadCloudOverview(false);
+  }
+  // 第三层：全公司官方市场的真实统计与首页精品，后台拉、不挡首屏；断网或没登录时回退缓存与本地精选
+  async function loadCloudOverview(force = false) {
+    if (!skillCloud.enabled || skillCloud.loading || !ipcRenderer || typeof ipcRenderer.invoke !== 'function') return;
+    skillCloud.loading = true;
+    if (visible && tipsOpen && !skillShareOpen) paintOverlays();
+    try {
+      const r = await ipcRenderer.invoke('skill-plaza:cloud-overview', force ? { refresh: true } : {});
+      const d = r && r.ok ? (r.data || {}) : { error: (r && r.error) || '官方市场这次没连上' };
+      skillCloud = { ...skillCloud, loaded: true, stats: d.stats || skillCloud.stats, items: Array.isArray(d.items) ? d.items : skillCloud.items,
+        needsLogin: !!d.needsLogin, stale: !!d.stale, error: d.error || '' };
+      rebuildSkillItems();
+    } catch (err) {
+      skillCloud = { ...skillCloud, loaded: true, error: (err && err.message) || '官方市场这次没连上' };
+    } finally {
+      skillCloud.loading = false;
+      if (visible) { paintHud(); if (tipsOpen && !skillShareOpen) paintOverlays(); }
+    }
+  }
+  async function runCloudSearch() {
+    const q = skillQuery.trim();
+    if (!q || !skillCloud.enabled || !ipcRenderer || typeof ipcRenderer.invoke !== 'function') return;
+    if (skillCloudSearch && skillCloudSearch.query === q && (skillCloudSearch.loading || skillCloudSearch.items)) return;
+    skillCloudSearch = { query: q, loading: true, at: Date.now(), items: null, total: 0, error: '' };
+    armBusyTicker();
+    if (visible && tipsOpen) paintSkillPane();
+    try {
+      const r = await ipcRenderer.invoke('skill-plaza:cloud-search', { query: q });
+      if (!r || r.ok === false) throw new Error((r && r.error) || '官方市场这次没搜到');
+      const d = r.data || {};
+      if (skillCloudSearch && skillCloudSearch.query === q) {
+        skillCloudSearch = { query: q, loading: false, items: Array.isArray(d.items) ? d.items : [], total: Number(d.total) || 0,
+          error: d.error || '', needsLogin: !!d.needsLogin, stale: !!d.stale };
+      }
+    } catch (err) {
+      if (skillCloudSearch && skillCloudSearch.query === q) skillCloudSearch = { query: q, loading: false, items: [], total: 0, error: (err && err.message) || '官方市场这次没搜到' };
+    }
+    if (visible && tipsOpen) paintSkillPane();
+  }
+  // 操作进行中每秒刷新按钮上的「已用 X 秒」，不重画整个面板（搜索框不丢焦点）
+  function busyLabel() {
+    if (skillCloudSearch && skillCloudSearch.loading && !skillBusyId) return `正在搜全公司官方市场… 已用 ${Math.max(0, Math.round((Date.now() - skillCloudSearch.at) / 1000))} 秒`;
+    return `${skillBusyVerb || '处理中'}… ${Math.max(0, Math.round((Date.now() - skillBusyAt) / 1000))}s`;
+  }
+  function armBusyTicker() {
+    if (skillBusyTimer) return;
+    skillBusyTimer = setInterval(() => {
+      const searching = skillCloudSearch && skillCloudSearch.loading;
+      if (!skillBusyId && !searching) { clearInterval(skillBusyTimer); skillBusyTimer = null; return; }
+      for (const el of root.querySelectorAll('[data-sq-busytxt]')) el.textContent = busyLabel();
+    }, 1000);
+  }
+  function setBusy(id, verb) {
+    skillBusyId = id;
+    skillBusyVerb = verb || '';
+    skillBusyAt = Date.now();
+    if (id) armBusyTicker();
+  }
+  function releaseSkillPane() {
+    skillCloudSearch = null;
+    skillExpanded = false;
+    skillDetailId = '';
+    skillAgcAsk = '';
+  }
+  function paintSkillPane() {
+    const listEl = root.querySelector('[data-sq="skilllist"]');
+    if (listEl) listEl.innerHTML = renderSkillListHtml();
+    else paintOverlays();
+  }
+  const skillTitle = it => (it && (it.friendlyTitle || it.displayName || it.name)) || '技能';
+  /** 装一个：按卡片主渠道走对应安装器。返回 { ok, needAgc, text }。 */
+  async function installOne(item, { setupAgc = false } = {}) {
+    const presentTargets = skillTargets.filter(t => t.present).map(t => t.id);
+    const defaultTargets = presentTargets.length ? presentTargets : ['codeagent'];
+    if (item.source === 'cloud') {
+      const r = await ipcRenderer.invoke('skill-plaza:cloud-install', { kind: item.cloudKind || item.kind || 'skill', id: item.cloudId || item.name, setupAgc });
+      if (!r || r.ok === false) throw new Error((r && r.error) || '安装失败');
+      const d = r.data || {};
+      if (d.needAgc) return { ok: false, needAgc: true, text: d.message || '' };
+      const done = Array.isArray(d.installed) ? d.installed.length : 0;
+      const why = d.skipped && d.skipped[0] && d.skipped[0].reason;
+      return { ok: done > 0, text: done ? `已安装「${skillTitle(item)}」，新开会话即可使用${why ? `（部分跳过：${why}）` : ''}` : (d.message || why || '没装上') };
+    }
+    if (item.channel === 'community-plaza') {
+      const r = await ipcRenderer.invoke('community-plaza:install', { id: item.id, targets: defaultTargets });
+      if (!r || r.ok === false) throw new Error((r && r.error) || '安装失败');
+      return { ok: true, text: `已安装「${skillTitle(item)}」，新开会话即可使用` };
+    }
+    const payload = item.source === 'agentcenter'
+      ? { id: item.id }
+      : { id: item.id, targets: defaultTargets, acknowledgeRewrite: !!(skillPreview && skillPreview.id === item.id) };
+    const r = await ipcRenderer.invoke('skill-plaza:import', payload);
+    if (!r || r.ok === false) throw new Error((r && r.error) || '安装失败');
+    skillPreview = null;
+    const d = r.data || {};
+    if (d.pending) return { ok: true, text: d.message || `正在后台安装「${skillTitle(item)}」，完成后自动刷新` };
+    if (Array.isArray(d.installed) && d.installed.length) return { ok: true, text: `已安装「${skillTitle(item)}」，新开会话即可使用` };
+    return { ok: false, text: d.message || (d.skipped && d.skipped[0] && d.skipped[0].reason) || '未能完成安装，请检查本机 AI 配置' };
+  }
+  // 一键装齐新人必装：已装的自动跳过；官方市场组件缺了就顺手装上（用户点的就是「一键装齐」）
+  async function installNewcomerPack() {
+    if (skillBusyId || skillPack) return;
+    const plan = planNewcomerPack(skillItems);
+    if (!plan.toInstall.length) { toast?.(plan.already.length ? '新人必装已经装齐了' : '这台电脑暂时没有能一键装的新人必装技能'); return; }
+    skillPack = { total: plan.toInstall.length, done: 0, current: '' };
+    let ok = 0;
+    const failed = [];
+    setBusy('pack', '正在装新人必装');
+    paintSkillPane();
+    for (const id of plan.toInstall) {
+      const it = skillItems.find(x => x.id === id);
+      skillPack.current = skillTitle(it);
+      paintSkillPane();
+      if (it && it.use !== 'installed') {
+        try {
+          const r = await installOne(it, { setupAgc: true });
+          if (r.ok) ok += 1; else failed.push(`${skillTitle(it)}：${r.text || '没装上'}`);
+        } catch (err) { failed.push(`${skillTitle(it)}：${(err && err.message) || '没装上'}`); }
+      }
+      skillPack.done += 1;
+    }
+    skillPack = null;
+    setBusy('', '');
+    toast?.(failed.length ? `新人必装装好 ${ok} 款，${failed.length} 款没装上：${failed[0]}` : `新人必装 ${ok} 款已装齐，新开会话即可使用`);
+    await loadCompanySkills(true);
   }
   async function handleSkillAction(op, id) {
     if (!ipcRenderer || typeof ipcRenderer.invoke !== 'function' || skillBusyId) return;
-    const item = skillItems.find(x => x.id === id);
+    if (op === 'pack') { await installNewcomerPack(); return; }
+    const item = skillItems.find(x => x.id === id) || (skillCloudSearch && Array.isArray(skillCloudSearch.items) ? skillCloudSearch.items.find(x => x.id === id) : null);
     if (!item) return;
-    const presentTargets = skillTargets.filter(t => t.present).map(t => t.id);
-    const defaultTargets = presentTargets.length ? presentTargets : ['codeagent'];
-    skillBusyId = id;
-    paintOverlays();
+    if (op === 'detail') { skillDetailId = skillDetailId === id ? '' : id; paintSkillPane(); return; }
+    if (op === 'cancelagc') { skillAgcAsk = ''; paintSkillPane(); return; }
+    setBusy(id, op === 'preview' ? '检查中' : op === 'remove' ? '移除中' : op === 'setupagc' ? '安装官方组件与技能' : '安装中');
+    paintSkillPane();
     try {
       if (op === 'preview') {
         const r = await ipcRenderer.invoke('skill-plaza:preview', { id });
         if (!r || r.ok === false) throw new Error((r && r.error) || '读取改写预览失败');
         const changes = Array.isArray(r.data?.changes) ? r.data.changes.length : (Array.isArray(r.data?.files) ? r.data.files.length : 0);
-        skillPreview = { id, title: item.displayName, summary: changes ? `已检查 ${changes} 处路径与配置改写，确认后自动导入到本机 AI。` : '已完成安全检查，确认后自动导入到本机 AI。' };
-        paintOverlays();
+        skillPreview = { id, title: skillTitle(item), summary: changes ? `已检查 ${changes} 处路径与配置改写，确认后自动导入到本机 AI。` : '已完成安全检查，确认后自动导入到本机 AI。' };
         return;
       }
-      if (op === 'install') {
-        if (item.channel === 'community-plaza') {
-          const r = await ipcRenderer.invoke('community-plaza:install', { id, targets: defaultTargets });
-          if (!r || r.ok === false) throw new Error((r && r.error) || '安装失败');
-          toast?.(`已安装「${item.displayName}」，新开会话即可使用`);
-        } else {
-          const payload = item.source === 'agentcenter'
-            ? { id }
-            : { id, targets: defaultTargets, acknowledgeRewrite: !!(skillPreview && skillPreview.id === id) };
-          const r = await ipcRenderer.invoke('skill-plaza:import', payload);
-          if (!r || r.ok === false) throw new Error((r && r.error) || '安装失败');
-          skillPreview = null;
-          const d = r.data || {};
-          if (d.pending) toast?.(d.message || `正在后台安装「${item.displayName}」，完成后自动刷新`);
-          else if (Array.isArray(d.installed) && d.installed.length) toast?.(`已安装「${item.displayName}」，新开会话即可使用`);
-          else toast?.(d.message || (d.skipped && d.skipped[0] && d.skipped[0].reason) || '未能完成安装，请检查本机 AI 配置');
-        }
-        await loadCompanySkills(true);
+      if (op === 'install' || op === 'setupagc') {
+        const r = await installOne(item, { setupAgc: op === 'setupagc' });
+        if (r.needAgc) { skillAgcAsk = id; return; }
+        skillAgcAsk = '';
+        toast?.(r.text);
+        if (r.ok) await loadCompanySkills(true);
         return;
       }
       if (op === 'remove') {
         const ch = item.channel === 'community-plaza' ? 'community-plaza:remove' : 'skill-plaza:remove';
         const r = await ipcRenderer.invoke(ch, { id });
         if (!r || r.ok === false) throw new Error((r && r.error) || '移除失败');
-        toast?.(`已移除「${item.displayName}」`);
+        toast?.(`已移除「${skillTitle(item)}」`);
         await loadCompanySkills(true);
         return;
       }
       if (op === 'delegate') {
         const r = await ipcRenderer.invoke('skill-plaza:delegate', { id });
         if (!r || r.ok === false) throw new Error((r && r.error) || '委托失败');
-        toast?.(r.data?.opened ? `已复制提示词并打开员工助手执行「${item.displayName}」` : `已复制「${item.displayName}」建议提示词，打开员工助手粘贴即可`);
+        toast?.(r.data?.opened ? `已复制提示词并打开员工助手执行「${skillTitle(item)}」` : `已复制「${skillTitle(item)}」建议提示词，打开员工助手粘贴即可`);
       }
     } catch (err) {
       toast?.((err && err.message) || '操作失败，请稍后重试');
     } finally {
-      skillBusyId = '';
+      setBusy('', '');
       if (visible && tipsOpen) paintOverlays();
     }
   }
@@ -674,55 +806,87 @@ function createSquare({
     }
     if (visible && tipsOpen && skillShareOpen) paintOverlays();
   }
-  function renderSkillListHtml() {
-    if (skillLoading && !skillLoaded) return '<div class="sq-empty">正在读取 AgentCenter 与员工助手技能…</div>';
-    const visibleList = filterCompanySkills(skillItems, { source: skillSource, category: skillCat, query: skillQuery });
-    if (!visibleList.length) {
-      if (skillQuery) return '<div class="sq-empty">没有匹配的公司 Skill，换个关键词试试</div>';
-      if (skillSource === 'remote') return '<div class="sq-empty">公司内源精选目录暂无已收录条目，点右上角「＋ 分享」可把你常用的真 Skill 脱敏投稿进来</div>';
-      if (skillSource === 'installed') return '<div class="sq-empty">本机还没有已安装的技能，切到「全部推荐」挑一个一键装上吧</div>';
-      return '<div class="sq-empty">当前未扫描到可安装的公司内部 Skill，请确认已登录 CodeAgent（同步 AgentCenter）或已安装员工助手后点刷新</div>';
+  function skillCardHtml(it) {
+    const busy = skillBusyId === it.id;
+    const act = superCardAction(it);
+    const title = it.friendlyTitle || it.displayName || it.name;
+    const sub = it.name && it.name !== title ? it.name : '';
+    const line = it.plainLine || it.description || '（暂无简介）';
+    const badges = superCardBadges(it).map(b => `<span class="sq-sk-badge ${esc(b.cls)}"${b.title ? ` title="${esc(b.title)}"` : ''}>${esc(b.text)}</span>`).join('');
+    const srcs = (Array.isArray(it.mergedSources) && it.mergedSources.length ? it.mergedSources : []).join(' · ');
+    const kindTag = it.cloudKind === 'mcp' ? '连接器' : it.cloudKind === 'cli' ? '命令行' : it.cloudKind === 'extension' ? '插件' : '';
+    let btn;
+    if (act.done) {
+      btn = `<span class="sq-mini-done">✓ 已安装</span>${act.removable ? `<button class="sq-mini-btn ghost" data-sq-skillact="remove" data-sq-skillid="${esc(it.id)}"${skillBusyId ? ' disabled' : ''}>${busy ? `<span data-sq-busytxt>${esc(busyLabel())}</span>` : '移除'}</button>` : ''}`;
+    } else {
+      btn = `<button class="sq-mini-btn${act.primary ? '' : ' ghost'}" data-sq-skillact="${esc(act.op)}" data-sq-skillid="${esc(it.id)}"${skillBusyId ? ' disabled' : ''}>${busy ? `<span data-sq-busytxt>${esc(busyLabel())}</span>` : esc(act.label)}</button>`;
     }
-    return visibleList.slice(0, 40).map(it => {
-      const busy = skillBusyId === it.id;
-      const likesTxt = formatPopCount(it.likes);
-      const dlTxt = formatPopCount(it.downloads);
-      const badge = it.marketKind === 'plugin' ? 'AgentCenter 套件' : (SOURCE_BADGE[it.source] || '公司');
-      const popHtml = [
-        it.featured ? '<span class="sq-sk-hot">🔥 精选</span>' : (it.dailyHot ? '<span class="sq-sk-hot">⭐ 高频实用</span>' : ''),
-        likesTxt ? `<span class="sq-sk-stat" title="点赞/收藏">👍 ${esc(likesTxt)}</span>` : '',
-        dlTxt ? `<span class="sq-sk-stat" title="安装/使用次数">⬇ ${esc(dlTxt)}</span>` : '',
-      ].filter(Boolean).join('');
-      let actHtml = '';
-      if (it.use === 'installed') {
-        const removable = it.source === 'weclaw' || it.source === 'remote' || it.source === 'community';
-        actHtml = `<span class="sq-mini-done">✓ 已装</span>${removable ? `<button class="sq-mini-btn ghost" data-sq-skillact="remove" data-sq-skillid="${esc(it.id)}"${busy ? ' disabled' : ''}>${busy ? '…' : '移除'}</button>` : ''}`;
-      } else if (it.use === 'ok') {
-        const lbl = it.source === 'weclaw' ? '一键导入' : '一键安装';
-        actHtml = `<button class="sq-mini-btn" data-sq-skillact="install" data-sq-skillid="${esc(it.id)}"${busy ? ' disabled' : ''}>${busy ? '安装中…' : lbl}</button>`;
-      } else if (it.use === 'fix') {
-        actHtml = `<button class="sq-mini-btn" data-sq-skillact="preview" data-sq-skillid="${esc(it.id)}"${busy ? ' disabled' : ''}>${busy ? '检查中…' : '改写导入'}</button>`;
-      } else if (it.use === 'delegate') {
-        actHtml = `<button class="sq-mini-btn ghost" data-sq-skillact="delegate" data-sq-skillid="${esc(it.id)}"${busy ? ' disabled' : ''}>交员工助手</button>`;
-      }
-      const previewBar = skillPreview && skillPreview.id === it.id
-        ? `<div class="sq-sk-preview"><span>${esc(skillPreview.summary)}</span><button class="sq-mini-btn" data-sq-skillact="install" data-sq-skillid="${esc(it.id)}"${busy ? ' disabled' : ''}>确认导入</button></div>`
-        : '';
-      return `<div class="sq-tip-card">
-          <div class="sq-tip-hd">
-            <span class="sq-tip-kind ${esc(it.source)}">${esc(badge)}</span>
-            <b data-i18n-skip>${esc(it.displayName)}</b>
-            ${popHtml}
-            ${it.author ? `<small data-i18n-skip>${esc(it.author)}</small>` : ''}
-          </div>
-          <p data-i18n-skip>${esc(it.description || '（暂无简介）')}</p>
-          ${previewBar}
-          <div class="sq-tip-ft">
-            <span class="sq-tip-cat">${esc(CATEGORY_LABEL[it.category] || '其他')}${it.version ? ` · v${esc(it.version)}` : ''}</span>
-            <span class="sq-sk-ops">${actHtml}</span>
-          </div>
-        </div>`;
-    }).join('');
+    let bar = '';
+    if (skillAgcAsk === it.id) {
+      bar = `<div class="sq-sk-preview"><span>第一次装官方市场的技能，要先在后台装好官方市场组件（约 1 分钟，不弹窗）</span><span class="sq-sk-ops"><button class="sq-mini-btn" data-sq-skillact="setupagc" data-sq-skillid="${esc(it.id)}"${skillBusyId ? ' disabled' : ''}>一键安装官方市场组件并装入技能</button><button class="sq-mini-btn ghost" data-sq-skillact="cancelagc" data-sq-skillid="${esc(it.id)}">取消</button></span></div>`;
+    } else if (skillPreview && skillPreview.id === it.id) {
+      bar = `<div class="sq-sk-preview"><span>${esc(skillPreview.summary)}</span><button class="sq-mini-btn" data-sq-skillact="install" data-sq-skillid="${esc(it.id)}"${skillBusyId ? ' disabled' : ''}>确认导入</button></div>`;
+    } else if (skillDetailId === it.id) {
+      const detail = it.unavailableReason || it.description || line;
+      bar = `<div class="sq-sk-detail">${esc(detail)}${srcs ? `<br><small>来源：${esc(srcs)}</small>` : ''}</div>`;
+    }
+    return `<div class="sq-sk-card" data-sq-skcard="${esc(it.id)}">
+        <div class="sq-sk-card-main">
+          <div class="sq-sk-card-hd"><b data-i18n-skip>${esc(title)}</b>${sub ? `<small data-i18n-skip>${esc(sub)}</small>` : ''}</div>
+          <p data-i18n-skip>${esc(line)}</p>
+          <div class="sq-sk-card-ft"><span class="sq-sk-badges">${badges}</span><span class="sq-sk-src" data-i18n-skip>${esc([kindTag, srcs].filter(Boolean).join(' · '))}</span></div>
+        </div>
+        <div class="sq-sk-card-act">${btn}</div>
+        ${bar}
+      </div>`;
+  }
+  function renderSkillRailHtml() {
+    const counts = sceneCounts(skillItems);
+    const searching = !!skillQuery.trim();
+    return SKILL_SCENES.map(sc => `<button class="sq-sk-scene${!searching && skillScene === sc.id ? ' on' : ''}" data-sq-skscene="${esc(sc.id)}" title="${esc(sc.hint)}"><span class="sq-sk-scene-ic">${sc.icon}</span><span class="sq-sk-scene-lb">${esc(sc.label)}</span>${counts[sc.id] ? `<em>${num(counts[sc.id])}</em>` : ''}</button>`).join('');
+  }
+  function renderCloudSearchHtml(q, localItems) {
+    if (!skillCloud.enabled) return '';
+    const cs = skillCloudSearch && skillCloudSearch.query === q ? skillCloudSearch : null;
+    if (!cs) return `<div class="sq-sk-more"><button class="sq-mini-btn" data-sq-act="skcloudsearch">🔎 搜全公司官方市场「${esc(q)}」</button><small>回车也能搜</small></div>`;
+    if (cs.loading) return `<div class="sq-sk-cloudhd"><span data-sq-busytxt>${esc(busyLabel())}</span></div>`;
+    const have = new Set(localItems.map(it => String(it.name || '').toLowerCase()));
+    const fresh = (cs.items || []).filter(it => !have.has(String(it.name || '').toLowerCase()));
+    const head = cs.needsLogin
+      ? `<div class="sq-sk-note warn">需要先登录 w3，才能搜全公司官方市场 <button class="sq-mini-btn" data-sq-act="skw3login">登录 w3</button></div>`
+      : cs.error && !fresh.length ? `<div class="sq-sk-note warn">${esc(cs.error)} <button class="sq-mini-btn ghost" data-sq-act="skcloudretry">重试</button></div>` : '';
+    const title = fresh.length
+      ? `<div class="sq-sk-cloudhd">全公司官方市场${cs.stale ? '（离线，来自上次缓存）' : ''}：找到约 ${num(cs.total || fresh.length)} 个，按相关度列前 ${fresh.length} 个</div>`
+      : (!head ? '<div class="sq-sk-cloudhd">全公司官方市场里没有更多匹配的了，换个说法试试</div>' : '');
+    return head + title + fresh.map(skillCardHtml).join('');
+  }
+  function renderSkillListHtml() {
+    if (skillLoading && !skillLoaded) return '<div class="sq-empty">正在读取本机、员工助手与官方市场的技能…</div>';
+    const q = skillQuery.trim();
+    if (q) {
+      const local = sceneShowcase(skillItems, { query: q, expanded: true });
+      const localHtml = local.items.length
+        ? `<div class="sq-sk-cloudhd">本机与精选里匹配的 ${num(local.total)} 个</div>${local.items.slice(0, skillExpanded ? 200 : 12).map(skillCardHtml).join('')}${!skillExpanded && local.total > 12 ? `<div class="sq-sk-more"><button class="sq-mini-btn ghost" data-sq-act="skmore">展开更多（还有 ${num(local.total - 12)} 个）</button></div>` : ''}`
+        : '<div class="sq-empty">本机和精选里没有匹配的技能</div>';
+      return localHtml + renderCloudSearchHtml(q, local.items);
+    }
+    const sc = SKILL_SCENES.find(x => x.id === skillScene) || SKILL_SCENES[0];
+    const view = sceneShowcase(skillItems, { scene: sc.id, expanded: skillExpanded });
+    let packHtml = '';
+    if (sc.id === 'newcomer') {
+      const plan = planNewcomerPack(skillItems);
+      if (skillPack) packHtml = `<div class="sq-sk-pack on"><span data-sq-busytxt>${esc(busyLabel())}</span><small>正在装第 ${Math.min(skillPack.done + 1, skillPack.total)}/${skillPack.total} 款：${esc(skillPack.current)}</small></div>`;
+      else if (plan.toInstall.length) packHtml = `<div class="sq-sk-pack"><button class="sq-mini-btn" data-sq-skillact="pack" data-sq-skillid="pack"${skillBusyId ? ' disabled' : ''}>⚡ 一键装齐新人必装（${plan.toInstall.length} 款）</button><small>${plan.already.length ? `已装 ${plan.already.length} 款会自动跳过` : '装进本机已有的全部 AI，已装的自动跳过'}</small></div>`;
+      else if (plan.already.length) packHtml = `<div class="sq-sk-pack"><span class="sq-mini-done">✓ 新人必装已装齐（${plan.already.length} 款）</span></div>`;
+    }
+    const head = `<div class="sq-sk-scene-hd"><b>${sc.icon} ${esc(sc.label)}</b><span>${esc(sc.hint)}</span></div>`;
+    if (!view.items.length) {
+      const empty = sc.id === 'installed' ? '本机还没有已安装的技能，去「🌟 新人必装」挑几款一键装上吧' : '这一类暂时没有可装的技能，试试上面的搜索';
+      return head + packHtml + `<div class="sq-empty">${empty}</div>`;
+    }
+    const more = view.more > 0 ? `<button class="sq-mini-btn ghost" data-sq-act="skmore">展开更多（还有 ${num(view.more)} 个）</button>` : '';
+    const searchAll = skillCloud.enabled ? '<button class="sq-mini-btn ghost" data-sq-act="skgosearch">搜索全库</button>' : '';
+    return head + packHtml + view.items.map(skillCardHtml).join('') + (more || searchAll ? `<div class="sq-sk-more">${more}${searchAll}</div>` : '');
   }
   let prefs = { shareStatus: true, receiveGreets: true, manualStatus: '' };
   let myStatus = '';
@@ -1095,7 +1259,9 @@ function createSquare({
 
     if (tipsEl) {
       tipsEl.hidden = !tipsOpen;
-      if (tipsOpen) {
+      if (!tipsOpen) {
+        if (tipsEl.innerHTML) { tipsEl.innerHTML = ''; releaseSkillPane(); }
+      } else {
         if (skillShareOpen) {
           const cands = Array.isArray(skillCandidates) ? skillCandidates : [];
           const candHtml = skillCandidates === null
@@ -1128,27 +1294,22 @@ function createSquare({
             </div>
             <div class="sq-tip-foot sq-sk-foot-row"><button class="sq-mini-btn ghost" data-sq-act="pickskilldir">选择其他目录…</button><span>纯本地检查，绝不自动上传任何文件</span></div>`;
         } else {
-          const srcTabs = SKILL_SOURCES.map(s => {
-            const cnt = s.id === 'agentcenter' ? skillSourceInfo.agentcenterCount
-              : s.id === 'weclaw' ? skillSourceInfo.weclawCount
-                : s.id === 'remote' ? skillSourceInfo.remoteCount
-                  : s.id === 'installed' ? skillItems.filter(x => x.use === 'installed').length
-                    : skillItems.length;
-            return `<button class="sq-tip-tab${skillSource === s.id ? ' on' : ''}" data-sq-skillsrc="${esc(s.id)}">${esc(s.label)}${cnt > 0 ? ` <em>${num(cnt)}</em>` : ''}</button>`;
-          }).join('');
-          const catTabs = SKILL_CATEGORIES.map(c => `<button class="sq-sk-cat${skillCat === c.id ? ' on' : ''}" data-sq-skillcat="${esc(c.id)}">${esc(c.label)}</button>`).join('');
           const noticeHtml = skillSourceInfo.notes.length
             ? `<div class="sq-sk-notes">${skillSourceInfo.notes.slice(0, 2).map(n => `<div class="sq-sk-note ${esc(n.tone)}">${esc(n.text)}</div>`).join('')}</div>`
             : '';
-          tipsEl.innerHTML = `<div class="sq-fpop-hd"><span>🧰 公司内部 Skill 角</span><span class="sq-hd-acts"><button class="sq-mini-btn ghost" data-sq-act="openshare">＋ 分享</button><button class="sq-mini-btn ghost" data-sq-act="refreshskills" title="重新扫描 AgentCenter 与员工助手"${skillLoading ? ' disabled' : ''}>${skillLoading ? '…' : '↻'}</button><button class="sq-pop-x" data-sq-act="closeoverlay" aria-label="关闭">×</button></span></div>
-            <div class="sq-tip-tabs">${srcTabs}</div>
+          const headline = plazaHeadline({ stats: skillCloud.stats, cloudEnabled: skillCloud.enabled && (skillCloud.loading || !skillCloud.loaded || skillCloud.needsLogin), stale: skillCloud.stale, needsLogin: skillCloud.needsLogin });
+          const loginBtn = skillCloud.enabled && skillCloud.needsLogin && !skillCloud.stats ? ' <button class="sq-mini-btn ghost" data-sq-act="skw3login">登录 w3</button>' : '';
+          tipsEl.innerHTML = `<div class="sq-fpop-hd"><span>🧰 超级技能与办公插件广场</span><span class="sq-hd-acts"><button class="sq-mini-btn ghost" data-sq-act="openshare">＋ 分享</button><button class="sq-mini-btn ghost" data-sq-act="refreshskills" title="重新扫描本机、员工助手与官方市场"${skillLoading ? ' disabled' : ''}>${skillLoading ? '…' : '↻'}</button><button class="sq-pop-x" data-sq-act="closeoverlay" aria-label="关闭">×</button></span></div>
+            <div class="sq-sk-headline">${esc(headline)}${loginBtn}</div>
             <div class="sq-sk-tools">
-              <input class="sq-sk-search" type="search" data-sq-skillq value="${esc(skillQuery)}" placeholder="搜索公司 Skill 名称、用途或作者…">
-              <div class="sq-sk-cats">${catTabs}</div>
+              <input class="sq-sk-search" type="search" data-sq-skillq value="${esc(skillQuery)}" placeholder="想干什么？搜「会议纪要」「MR 检视」「差旅」…回车搜全公司">
             </div>
             ${noticeHtml}
-            <div class="sq-tip-list" data-sq="skilllist">${renderSkillListHtml()}</div>
-            <div class="sq-tip-foot"><span>自动发现本机员工助手高频办公技能与 AgentCenter 研发套件，一键导入本机 AI 使用</span></div>`;
+            <div class="sq-sk-body">
+              <nav class="sq-sk-rail" data-sq="skillrail">${renderSkillRailHtml()}</nav>
+              <div class="sq-tip-list sq-sk-pane" data-sq="skilllist">${renderSkillListHtml()}</div>
+            </div>`;
+
         }
       }
     }
@@ -1332,18 +1493,13 @@ function createSquare({
       return;
     }
 
-    const skSrcBtn = e.target.closest('[data-sq-skillsrc]');
-    if (skSrcBtn) {
+    const skSceneBtn = e.target.closest('[data-sq-skscene]');
+    if (skSceneBtn) {
       e.stopPropagation();
-      skillSource = skSrcBtn.dataset.sqSkillsrc || 'all';
-      paintOverlays();
-      return;
-    }
-
-    const skCatBtn = e.target.closest('[data-sq-skillcat]');
-    if (skCatBtn) {
-      e.stopPropagation();
-      skillCat = skCatBtn.dataset.sqSkillcat || 'all';
+      skillScene = skSceneBtn.dataset.sqSkscene || 'newcomer';
+      skillExpanded = false;
+      skillQuery = '';
+      skillDetailId = '';
       paintOverlays();
       return;
     }
@@ -1404,6 +1560,7 @@ function createSquare({
       inboxOpen = false;
       statusOpen = false;
       tipsOpen = false;
+      releaseSkillPane();
       prefsOpen = false;
       paintHud();
       paintOverlays();
@@ -1428,13 +1585,32 @@ function createSquare({
       prefsOpen = false;
       drawerOpen = false;
       if (tipsOpen && !skillLoaded) void loadCompanySkills(false);
+      else if (tipsOpen && skillCloud.enabled && !skillCloud.loaded) void loadCloudOverview(false);
+      // 收起时放掉搜索结果与展开的长列表，不在渲染层留大数组
+      if (!tipsOpen) releaseSkillPane();
       paintHud();
       paintOverlays();
       return;
     }
     if (act === 'refreshskills') {
       await loadCompanySkills(true);
-      toast?.('已刷新公司内部 Skill 列表');
+      void loadCloudOverview(true);
+      toast?.('已刷新技能广场');
+      return;
+    }
+    if (act === 'skmore') { skillExpanded = true; paintSkillPane(); return; }
+    if (act === 'skgosearch') {
+      const qEl = root.querySelector('[data-sq-skillq]');
+      if (qEl) { qEl.focus(); qEl.placeholder = '输入想干的活，回车搜全公司官方市场'; }
+      return;
+    }
+    if (act === 'skcloudsearch') { await runCloudSearch(); return; }
+    if (act === 'skcloudretry') { skillCloudSearch = null; await runCloudSearch(); return; }
+    if (act === 'skw3login') {
+      try { await ipcRenderer.invoke('w3-login:login'); } catch { /* 登录窗由登录中心负责 */ }
+      skillCloudSearch = null;
+      await loadCloudOverview(true);
+      if (skillQuery.trim()) void runCloudSearch();
       return;
     }
     if (act === 'openshare') {
@@ -1556,8 +1732,18 @@ function createSquare({
     const qEl = e.target.closest('[data-sq-skillq]');
     if (!qEl) return;
     skillQuery = qEl.value || '';
+    skillExpanded = false;
     const listEl = root.querySelector('[data-sq="skilllist"]');
     if (listEl) listEl.innerHTML = renderSkillListHtml();
+    const railEl = root.querySelector('[data-sq="skillrail"]');
+    if (railEl) railEl.innerHTML = renderSkillRailHtml();
+  });
+  root.addEventListener('keydown', e => {
+    const qEl = e.target && e.target.closest && e.target.closest('[data-sq-skillq]');
+    if (!qEl || e.key !== 'Enter') return;
+    e.preventDefault();
+    skillQuery = qEl.value || '';
+    if (skillQuery.trim()) void runCloudSearch();
   });
 
   function show(opts = {}) {
@@ -1580,7 +1766,7 @@ function createSquare({
     void refreshSelf(false);
     void refreshLocalMates(false);
     void syncPetFocusState();
-    void loadCompanySkills(false);
+    // 怠速零开销（2026-12-09）：进广场不扫技能、不连官方市场，用户点开「🧰 Skill 角」才读
     void loadLiveMeta(true).then(() => {
       if (!visible) return;
       if (opts && opts.openInbox) {
@@ -1597,6 +1783,7 @@ function createSquare({
   }
 
   function hide() {
+    releaseSkillPane();
     visible = false;
     scene.setPaused(true);
     selPet = null;

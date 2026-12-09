@@ -200,7 +200,59 @@ function summarizeSourceStatus(sources = {}, remoteCount = 0) {
   };
 }
 
+// ---------------------------------------------------------------- 超级技能与办公插件广场（2026-12-09）
+// 用户视角三层防淹没：6 大场景橱窗 → 同名多源合并成 1 张卡 → 按需搜全公司官方市场。归类、去重、截断都在 core/skill-plaza/scenes.js。
+const scenes = require('../core/skill-plaza/scenes');
+
+/** 汇总全部来源并按名字合并去重：本机已装 / 员工助手 / 社区精选 / CodeAgent 市场 / 官方市场（精选 + 云端目录）。 */
+function buildSuperPlaza({ plazaList = null, communityCatalog = null, cloudItems = [] } = {}) {
+  const base = mergeCompanySkills({ plazaList, communityCatalog });
+  const cloud = (Array.isArray(cloudItems) ? cloudItems : []).map(it => ({ ...it, channel: 'skill-plaza' }));
+  return scenes.mergeByName([...base, ...cloud]).map(it => ({ ...it, channel: it.source === 'remote' ? 'community-plaza' : (it.channel || 'skill-plaza') }));
+}
+
+/** 顶栏一句话：连通了多少官方资产（只用真实统计，没有就说本地精选）。 */
+function plazaHeadline({ stats = null, cloudEnabled = false, stale = false, needsLogin = false } = {}) {
+  const n = Number(stats && stats.assetCount) || 0;
+  if (n > 0) {
+    const big = n >= 10000 ? `${(Math.floor(n / 1000) / 10).toFixed(1).replace(/\.0$/, '')} 万+` : `${n}+`;
+    return `已连通全公司 ${big} 官方技能与办公插件 · 为你精选 6 大场景${stale ? '（离线，显示上次结果）' : ''}`;
+  }
+  if (cloudEnabled && needsLogin) return '为你精选 6 大场景 · 登录 w3 后可搜全公司官方市场';
+  if (cloudEnabled) return '为你精选 6 大场景 · 正在连通全公司官方市场…';
+  return '为你精选 6 大场景 · 本机与社区精选';
+}
+
+/** 卡片上那颗主按钮（只有一颗）。 */
+function superCardAction(it) {
+  if (!it) return { op: 'detail', label: '查看详情' };
+  if (it.use === 'installed') return { op: 'installed', label: '已安装', done: true, removable: it.source === 'weclaw' || it.source === 'remote' || it.source === 'community' };
+  if (it.use === 'ok') return { op: 'install', label: '一键安装', primary: true };
+  if (it.use === 'fix') return { op: 'preview', label: '改写导入', primary: true };
+  if (it.use === 'delegate') return { op: 'delegate', label: '交员工助手' };
+  return { op: 'detail', label: '查看详情' };
+}
+
+/** 热度与认证小标签：只用真实数字，没有就不显示数字。 */
+function superCardBadges(it) {
+  const out = [];
+  const dl = formatPopCount(it && it.downloads);
+  if (dl) out.push({ cls: 'hot', text: `🔥 ${dl} 下载`, title: it.statDate ? `官方市场 ${it.statDate} 实测` : '官方市场真实下载量' });
+  if (it && it.cert === 'company') out.push({ cls: 'cert', text: '公司认证' });
+  if (it && it.newcomer) out.push({ cls: 'pick', text: '人人必备' });
+  else if (it && it.dailyHot) out.push({ cls: 'pick', text: '高频实用' });
+  return out;
+}
+
 module.exports = {
+  buildSuperPlaza,
+  plazaHeadline,
+  superCardAction,
+  superCardBadges,
+  SCENES: scenes.SCENES,
+  sceneShowcase: scenes.sceneShowcase,
+  sceneCounts: scenes.sceneCounts,
+  planNewcomerPack: scenes.planNewcomerPack,
   SKILL_SOURCES,
   SKILL_CATEGORIES,
   SOURCE_BADGE,

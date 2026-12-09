@@ -5,10 +5,12 @@
 
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-const CATEGORIES = [['all', '全部'], ['office', '办公文档'], ['ppt', 'PPT'], ['welink', '会议与 WeLink'], ['intranet', '内网办事'], ['dev', '研发'], ['other', '其他'], ['mine', '我已装的']];
-const SOURCES = { weclaw: '员工助手', local: '本机已装', agentcenter: 'AgentCenter', community: '社区精选' };
-const SOURCE_TAG = { weclaw: '员工助手', local: '本机', agentcenter: 'AgentCenter', community: '社区精选' };
-const USE = { ok: ['g', '直接用'], fix: ['w', '需改写'], delegate: ['b', '交员工助手执行'], installed: ['n', '已装'] };
+// 2026-12-09 超级广场：分类改成用户视角 6 大场景（core/skill-plaza/scenes.js），技术来源只作右侧小灰标与高级筛选。
+const scenes = require('../core/skill-plaza/scenes');
+const CATEGORIES = [['all', '全部'], ...scenes.SCENES.map(s => [s.id === 'installed' ? 'mine' : s.id, `${s.icon} ${s.label}`])];
+const SOURCES = { weclaw: '员工助手', local: '本机已装', agentcenter: 'CodeAgent 市场', community: '社区精选', cloud: '官方市场', curated: '待装员工助手' };
+const SOURCE_TAG = { weclaw: '员工助手', local: '本机', agentcenter: 'CodeAgent 市场', community: '社区精选', cloud: '官方市场', curated: '员工助手' };
+const USE = { ok: ['g', '直接用'], fix: ['w', '需改写'], delegate: ['b', '交员工助手执行'], installed: ['n', '已装'], unavailable: ['n', '需员工助手'] };
 // 别的整页面板：body 上的类名，以及只改自己显隐的面板节点。
 const OTHER_OPEN = /-page-open$|^(rules|hub-workspace|accounts|capabilities|web-session|web-roundtable)-open$/;
 const PANEL_IDS = ['writing-panel', 'xresearch-panel', 'study-panel', 'progress-panel', 'cloud-page', 'team-page', 'avatar-page', 'weclaw-page', 'account-page', 'codeagent-accounts-page', 'rules-panel', 'wireless-panel', 'meeting-room-panel'];
@@ -34,24 +36,25 @@ function sourceNotices(sources = {}) {
 /** 卡片上那颗按钮：随档位与来源变（纯函数，单测用）。 */
 function cardAction(item) {
   if (item.use === 'installed') return (item.source === 'weclaw' || item.source === 'community') ? { op: 'remove', label: '移除' } : { op: 'manage', label: '管理' };
-  if (item.use === 'ok') return { op: 'import', label: '导入', primary: true };
+  if (item.use === 'ok') return { op: 'import', label: item.source === 'cloud' ? '一键安装' : '导入', primary: true };
   if (item.use === 'fix') return { op: 'detail', label: '预览改写' };
   if (item.use === 'delegate') return { op: 'delegate', label: '委托' };
   return { op: 'detail', label: '详情' };
 }
+const popText = n => { const v = Number(n) || 0; return v >= 10000 ? `${(v / 10000).toFixed(1).replace(/\.0$/, '')}w` : v >= 1000 ? `${(v / 1000).toFixed(1).replace(/\.0$/, '')}k` : String(v); };
 const useLabel = item => (item.use === 'installed' && (item.source === 'weclaw' || item.source === 'community') ? '已导入' : USE[item.use]?.[1] || '');
 
 /** 按分类、来源勾选、搜索词筛（纯函数，单测用）。 */
 function filterItems(items, { category = 'all', sources = null, query = '' } = {}) {
   const q = String(query || '').trim().toLowerCase();
   return (items || []).filter(it => (!sources || sources.has(it.source))
-    && (category === 'all' || (category === 'mine' ? it.use === 'installed' : it.category === category))
-    && (!q || [it.displayName, it.name, it.description].some(s => String(s || '').toLowerCase().includes(q))));
+    && (category === 'all' || (category === 'mine' ? it.use === 'installed' : category === 'newcomer' ? !!it.newcomer : (it.scene === category || it.category === category)))
+    && (!q || [it.friendlyTitle, it.displayName, it.name, it.plainLine, it.description].some(s => String(s || '').toLowerCase().includes(q))));
 }
 
 function createSkillPlazaPage({ document, window, ipcRenderer, closeOtherPanels = () => {}, showMessage = () => {} }) {
   let page = null, data = null, loading = false, loadError = '', busy = '';
-  let category = 'all', query = '', pageNo = 0, enabled = null;
+  let category = 'newcomer', query = '', pageNo = 0, enabled = null;
   let stale = false, panelWatch = null, visibleAtOpen = new Set();
   let pendingRefresh = false; // 扫描或操作进行中收到后台完成通知：记下，结束后补刷一次
   const oneLine = t => String(t).split(/\r?\n/).map(x => x.trim()).filter(Boolean).join('；');
@@ -74,6 +77,8 @@ function createSkillPlazaPage({ document, window, ipcRenderer, closeOtherPanels 
     loading = true; renderHead(); renderAll();
     try {
       data = await call('list', refresh ? { refresh: true } : {});
+      // 同名多源合并成 1 张卡（本机已装 / 员工助手 / 社区精选 / CodeAgent 市场 / 官方市场）
+      if (data && Array.isArray(data.items)) data = { ...data, items: scenes.mergeByName(data.items) };
       if (!enabled) enabled = new Set(Object.keys(SOURCES));
       loadError = '';
       if (detail && !itemById(detail.id)) detail = null;
@@ -117,8 +122,12 @@ function createSkillPlazaPage({ document, window, ipcRenderer, closeOtherPanels 
     const item = itemById(id); if (!item || busy) return;
     if (op === 'detail') { void loadPreview(id); return; }
     if (op === 'manage') { try { await call('open-manage'); } catch (e) { setNote({ ok: false, text: e.message }, fromDrawer); } return; }
-    let payload = { id };
-    if (op === 'import') {
+    let payload = { id }, callOp = op;
+    if (op === 'import' && item.source === 'cloud') {
+      // 官方市场：用户点了「一键安装」就连官方组件一起装（首次约 1 分钟，后台不弹窗）
+      callOp = 'cloud-install';
+      payload = { kind: item.cloudKind || 'skill', id: item.cloudId || item.name, setupAgc: true };
+    } else if (op === 'import') {
       const targets = fromDrawer && detail?.id === id ? [...detail.targets]
         : (data.targets || []).filter(t => t.present && (item.source !== 'agentcenter' || t.id === 'codeagent')).map(t => t.id);
       if (!targets.length) {
@@ -135,7 +144,7 @@ function createSkillPlazaPage({ document, window, ipcRenderer, closeOtherPanels 
     earlyDone.delete(opKey); // 清掉上一次同名操作残留的提前通知
     busy = opKey; renderAll();
     try {
-      const r = await call(op, payload);
+      const r = await call(callOp, payload);
       const early = earlyDone.get(opKey); earlyDone.delete(opKey);
       if (r?.pending && !early) pendingOps.set(opKey, fromDrawer);
       const settledEarly = !!(r?.pending && early);
@@ -164,7 +173,7 @@ function createSkillPlazaPage({ document, window, ipcRenderer, closeOtherPanels 
     page = document.createElement('section'); page.id = 'skill-plaza-page'; page.className = 'skill-plaza-page'; page.hidden = true; page.setAttribute('aria-label', '技能广场');
     page.innerHTML = `<div class="spz-root">
       <header class="spz-head"><h1>技能广场<span class="spz-beta">Beta</span></h1>
-        <p>员工助手、AgentCenter、本机五家 AI 的技能，一处找、一处装</p>
+        <p>按你今天要干的活分 6 大场景：员工助手、官方市场、本机各家 AI 的技能一处找、一处装</p>
         <input type="search" class="spz-search" placeholder="搜技能名、用途…" aria-label="搜索技能">
         <button type="button" class="spz-btn" data-spz="rescan">重新扫描</button></header>
       <div class="spz-tip" hidden></div>
@@ -254,7 +263,7 @@ function createSkillPlazaPage({ document, window, ipcRenderer, closeOtherPanels 
     const shown = new Set(visibleSources().filter(k => enabled.has(k)));
     const base = filterItems(data.items, { sources: shown, query });
     const cats = CATEGORIES.map(([key, name]) => {
-      const n = key === 'all' ? base.length : key === 'mine' ? base.filter(i => i.use === 'installed').length : base.filter(i => i.category === key).length;
+      const n = filterItems(base, { category: key }).length;
       return `<button type="button" class="spz-cat${category === key ? ' on' : ''}" data-spz="cat" data-cat="${key}" aria-pressed="${category === key}"><span>${esc(name)}</span><em>${n}</em></button>`;
     }).join('');
     const srcs = visibleSources().map(k => {
@@ -275,11 +284,13 @@ function createSkillPlazaPage({ document, window, ipcRenderer, closeOtherPanels 
     const a = cardAction(it);
     const mine = busy === `${a.op}:${it.id}`;
     const btn = `<button type="button" class="spz-btn${a.primary ? ' p' : ''}" data-spz="${a.op}" data-id="${esc(it.id)}"${busy && !mine ? ' disabled' : ''}${mine ? ' disabled' : ''}>${mine ? '请稍候…' : esc(a.label)}</button>`;
-    const title = it.displayName || it.name;
+    const title = it.friendlyTitle || it.displayName || it.name;
+    const hot = Number(it.downloads) > 0 ? `<span class="spz-use n" title="${esc(it.statDate ? `官方市场 ${it.statDate} 实测` : '官方市场真实下载量')}">🔥 ${esc(popText(it.downloads))} 下载</span>` : '';
+    const merged = (it.mergedSources || []).length > 1 ? it.mergedSources.join(' · ') : (SOURCE_TAG[it.source] || it.source);
     return `<div class="spz-card${detail?.id === it.id ? ' on' : ''}" role="listitem" tabindex="0" data-id="${esc(it.id)}" data-use="${esc(it.use)}" data-source="${esc(it.source)}">`
-      + `<div class="spz-ct"><span class="spz-av">${esc(Array.from(title)[0] || '?')}</span><div class="spz-cn"><b title="${esc(title)}">${esc(title)}</b>${it.displayName && it.displayName !== it.name ? `<code>${esc(it.name)}</code>` : ''}</div></div>`
-      + `<p class="spz-cd" title="${esc(it.description)}">${esc(it.description || '没有描述')}</p>`
-      + `<div class="spz-cf"><span class="spz-tag s-${esc(it.source)}">${esc(SOURCE_TAG[it.source] || it.source)}</span><span class="spz-use ${tone}">${esc(useLabel(it))}</span>${it.companyOnly ? '<span class="spz-co" title="技能里用到公司内网地址、工号或公司邮箱，离开公司网络可能用不了">仅公司</span>' : ''}<i></i>${btn}</div></div>`;
+      + `<div class="spz-ct"><span class="spz-av">${esc(Array.from(title)[0] || '?')}</span><div class="spz-cn"><b title="${esc(title)}">${esc(title)}</b>${title !== it.name ? `<code>${esc(it.name)}</code>` : ''}</div></div>`
+      + `<p class="spz-cd" title="${esc(it.plainLine || it.description)}">${esc(it.plainLine || it.description || '没有描述')}</p>`
+      + `<div class="spz-cf"><span class="spz-tag s-${esc(it.source)}" title="${esc(merged)}">${esc(merged)}</span>${hot || `<span class="spz-use ${tone}">${esc(useLabel(it))}</span>`}${it.companyOnly ? '<span class="spz-co" title="技能里用到公司内网地址、工号或公司邮箱，离开公司网络可能用不了">仅公司</span>' : ''}<i></i>${btn}</div></div>`;
   }
   function renderGrid() {
     const grid = $('.spz-grid'), pager = $('.spz-pager'), noteEl = $('.spz-note');
@@ -305,6 +316,8 @@ function createSkillPlazaPage({ document, window, ipcRenderer, closeOtherPanels 
     const btn = (op, label, cls = '', disabled = false) => `<button type="button" class="spz-btn ${cls}" data-spz="${op}" data-id="${esc(item.id)}"${busy || disabled ? ' disabled' : ''}>${mine(op) ? '请稍候…' : esc(label)}</button>`;
     if (item.use === 'installed') return (item.source === 'weclaw' || item.source === 'community') ? btn('remove', '移除', 'd') : btn('manage', '在「资源 → 工具」里管理');
     if (item.use === 'delegate') return btn('delegate', '委托给员工助手', 'p');
+    if (item.use === 'unavailable') return `<span class="spz-dd">${esc(item.unavailableReason || '这台电脑暂时装不了')}</span>`;
+    if (item.source === 'cloud') return btn('import', '一键安装（首次会先在后台装官方市场组件）', 'p');
     const none = !detail.targets.size;
     if (item.use === 'fix') return `<label class="spz-ack"><input type="checkbox" data-spz-ack${detail.ack ? ' checked' : ''}> 我知道导入后需要改写</label>${btn('import', '导入', 'p', !detail.ack || none)}`;
     return btn('import', '导入', 'p', none);
