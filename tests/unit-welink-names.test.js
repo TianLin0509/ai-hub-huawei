@@ -302,7 +302,7 @@ test('data.js / brief.js / welink-ro.js / phone.js / archive.js 统一走人名�
     assert.equal(archive.nameOf({ names: {} }, '00999999', 'm00999999'), '我');
     assert.equal(archive.nameOf({ names: {} }, 'b00200002', 'm00999999'), '李四');
 
-    // brief.js: 唯一人名不附带「（账号 ...）」，同名才附带账号
+    // brief.js: 人名后写工号（2026-12-09 起和 WeLink 一样「人名 工号」，同名也靠工号区分），不写「账号 ...」
     const md = Brief.briefInputFile({
       conversations: [{ id: 'g1', group: true, name: '项目群' }],
       messages: { g1: [
@@ -311,8 +311,8 @@ test('data.js / brief.js / welink-ro.js / phone.js / archive.js 统一走人名�
       ] },
     }, { day: '2026-12-07', now: 1_700_000_010_000 });
     assert.equal(md.includes('账号 a00100001'), false);
-    assert.ok(md.includes('张三'));
-    assert.ok(md.includes('张伟（b00200002）'));
+    assert.ok(md.includes('张三 00100001'));
+    assert.ok(md.includes('张伟 00200002'));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

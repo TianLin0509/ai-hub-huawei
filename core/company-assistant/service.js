@@ -2048,7 +2048,7 @@ class CompanyAssistant {
       const cur = index >= 0 ? rows[index] : null;
       if (cur && cur.sender !== entry.item.sender) {
         const cn = !cur.group ? Identity.formatContactName(cur.conv, { seed: cur.convName, names: cached }).text : cur.convName;
-        entry = { ...entry, item: { ...cur, convName: cn }, label: `${cur.group ? '群 ' + cn : '私聊'} · ${cur.sender}${cur.at ? ' ' + D.clock(cur.at) : ''}` + (historical ? (entry.label.endsWith('（汇总时记录）') ? '（汇总时记录）' : '（当时记录）') : '') };
+        entry = { ...entry, item: { ...cur, convName: cn }, label: `${cur.group ? '群 ' + cn : '私聊'} · ${Identity.personLabel(cur)}${cur.at ? ' ' + D.clock(cur.at) : ''}` + (historical ? (entry.label.endsWith('（汇总时记录）') ? '（汇总时记录）' : '（当时记录）') : '') };
       }
       const missing = context.filter(m => m && !m.mine && m.account && !Identity.cleanSeedName(m.senderName || m.sender, m.account)).map(m => m.account);
       if (missing.length) this.scheduleNameResolve(login.uid, missing, entry.item.group ? [entry.item.conv] : []);

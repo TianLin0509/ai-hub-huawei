@@ -305,7 +305,7 @@
   document.addEventListener('keydown', event => { if (event.key === 'Escape' && popup) { event.stopPropagation(); close(); } }, true);
   // 功能页面按需加载、重绘后重挂入口；只监听结构变化，不轮询。
   const entries = [['#help-ask-panel .ha-tools', 'help'], ['.company-ppt-page .pptw-head-right', 'ppt,pptMap,pptMake,pptImgtext'],
-    ['#company-assistant-page .ca-head-right', 'assistant'], ['.avx-head .avx-right', 'avatar'], ['.cf-head', 'forum'], ['.pg-head', 'progress'], ['.meeting-topbar .meeting-actions', 'meeting'], ['.prompt-polish-tools', 'text']];
+    ['#company-assistant-page .ca-head-right', 'assistant'], ['.avx-head .avx-right', 'avatar'], ['.cf-head', 'forum'], ['.pg-head', 'progress'], ['.meeting-topbar .meeting-actions', 'meeting'], ['.mr-input-row > .prompt-polish-tools', 'text']];
   // 入口按钮的文字和悬停提示（同一处算，一起更新）。入口写实际路线（5.6.241 用户反馈：写存下的兜底外壳会误导）。
   // 页面自己报的路线（data-route-label：问问 Hub 面板含一问一答实际用的引擎、会议页写这场会议的理解引擎）优先，
   function entryText(head, id) {

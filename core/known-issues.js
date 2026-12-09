@@ -15,6 +15,13 @@ function cliMissingId(m) {
 }
 function cliMissingName(m) { return m[1] || CLI_NAMES[cliMissingId(m)] || 'CLI'; }
 
+// Windows 崩溃退出码 → 「0xC0000005 内存访问违例」这类写法（codeagent-crashed 用）。
+function crashHex(code) {
+  const n = Number(code); const u = n < 0 ? n + 0x100000000 : n;
+  const name = { 0xC0000005: ' 内存访问违例', 0xC0000409: ' 栈缓冲区溢出', 0xC00000FD: ' 栈溢出', 0xC000001D: ' 非法指令',
+    0xC0000374: ' 堆损坏', 0xC0000135: ' 缺少运行库 DLL', 0xC0000142: ' 运行库初始化失败' }[u] || '';
+  return '0x' + u.toString(16).toUpperCase() + name;
+}
 const KNOWN_ISSUES = [
   // 终端输入框里还留着没发出去的字（renderer/renderer.js、renderer/composer-codeagent-input.js「终端输入框未能清空，请到终端确认后再发送」；
   // core/group-chat-watcher.js「终端输入行已有内容或尚未确认空白，请先在终端处理」）。同事反馈不知道「终端」在哪（2026-11-19）：
@@ -100,6 +107,14 @@ const KNOWN_ISSUES = [
     title: 'CodeAgent 账号没有可用模型',
     fix: '这个 CodeAgent 账号现在一个可用模型都没有，最常见的原因是还没开通内置模型权限，重新启动模型通道解决不了。先在命令行打开 CodeAgent 输 /model：能看到模型就选一个正常对话一次，再重新启动模型通道；列表是空的就找本部门负责人申请模型权限。等待期间可以点「打开自有 API」接部门 API 网关或自己的接口，让 Claude Code、Codex、DSH 先用起来。',
     action: { label: '打开自有 API', act: 'known:open-company-api' },
+    more: [{ label: '重新启动模型通道', act: 'known:proxy-restart' }] },
+  // 签名探测里 CodeAgent 以 Windows 崩溃码退出（如 -1073741819 = 0xC0000005 内存访问违例，Issue #28）：程序自己崩了，
+  // 不是账号问题，主按钮给一键升级（重装程序文件）。旧版文案只有「退出码 -1073741819」也认。排在 codeagent-account-unusable 前。
+  { id: 'codeagent-crashed', areas: ['company-proxy', 'session-create', 'codeagent', 'model-service', 'hub-alert', 'notice'],
+    test: /CodeAgent (?:就退出了|程序自己崩溃了)（退出码 (-(?:10[0-6]\d|107[0-3])\d{6}|-(?:[89]\d{8})|3(?:2[2-9]|3\d|4[0-8])\d{7})/,
+    title: 'CodeAgent 程序崩溃了',
+    fix: m => `Hub 在后台启动 CodeAgent 时，它自己崩溃退出了（退出码 ${m[1]}，即 ${crashHex(m[1])}）。这是程序本身出错，不是账号问题，常见原因是程序文件损坏、版本与本机不兼容、安全软件拦截或内存不足。先点「一键升级」重装最新版 CodeAgent，再点「重新启动模型通道」；仍然崩溃就在命令行运行一次 codeagent，打不开请卸载重装，还不行点「问问 Agent」看日志。`,
+    action: { label: '一键升级', act: 'known:codeagent-upgrade' },
     more: [{ label: '重新启动模型通道', act: 'known:proxy-restart' }] },
   { id: 'codeagent-account-unusable', areas: ['company-proxy', 'session-create', 'codeagent', 'model-service', 'hub-alert', 'notice'],
     test: /^(?![\s\S]*(?:后台进程还没确认结束|仍然没有送达))[\s\S]*首次签名初始化没完成[\s\S]{0,400}?CodeAgent 就退出了（退出码 ([1-9]\d*)），未生成签名日志/,

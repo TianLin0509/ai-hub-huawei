@@ -9,15 +9,25 @@ const { getLocalAsr, getSpeakerWorker } = require('../../core/local-asr/manager'
 const voiceprint = require('../../core/voiceprint');
 const { LiveVoice } = require('../../core/voice-live');
 const voiceText = require('../../core/voice-text');
-const {companyOnly} = require('../../core/company-ai-policy');
+// 每次现查发行版（行为与直接解构相同；单测可切换公司版 / 社区版验证两条路）
+const companyOnly = () => require('../../core/company-ai-policy').companyOnly();
 // 冷启动接力用的实时识别模型：3.1 流式（免费额度 100 万 token，已开「用完自动停止」）
 const REALTIME_MODEL = 'qwen-audio-3.1-asr-flash-streaming';
 
 const ENGINE_LABEL = { local: '本地 Qwen3-ASR-1.7B（未就绪时 Token Plan 接力）', tokenplan: planVoice.MODEL + '（Token Plan）', streaming: MODEL + '（按量）' };
+// 公司版两种识别方式的说明（设置弹窗「识别模型」一行）
+const COMPANY_LABEL = { wenote: '公司 WeNote 内网实时语音（免装模型 · 边说边出字）', local: '本地 Qwen3-ASR（离线显卡运行）' };
+// 内网实时语音的会话（单点 Cookie 只在内存里）：隔离测试时把远端指到本机假服务，仅 w3 测试钩子开着才认环境变量。
+function wenoteSession(dataDir, getW3Cookies) {
+  const testBase = require('../../core/w3-login/test-isolation').w3TestHooksEnabled({ dataDir }) ? process.env.AI_HUB_WENOTE_TEST_BASE || '' : '';
+  return require('../../core/voice-wenote').getSession(dataDir, { testBase, cookieProvider: getW3Cookies });
+}
 
 function registerVoiceInputIpc(ipcMain, { safeStorage, app, createStream = options => new VoiceStream(options),
   createRecorded = options => new planVoice.RecordedVoice(options), createLive = options => new LiveVoice(options),
   getLocal = getLocalAsr, getSpeaker = getSpeakerWorker, envStartDelayMs = 20000,
+  // 公司版内网实时语音：createWenote 可替换（测试）；getW3Cookies 是外部单点 Cookie 提供器（本机 SPES5 免密不通时兜底，返回 [{name,value}]）
+  createWenote = options => new (require('../../core/voice-wenote').WenoteStream)(options), getW3Cookies = null,
   // 动态背景：给定 Hub 会话 id，返回该会话最近的对话文字（只给本地模型）；main.js 注入，测试可替换
   getRecentContext = async () => '' }) {
   const dataDir = getHubDataDir();
@@ -36,9 +46,10 @@ function registerVoiceInputIpc(ipcMain, { safeStorage, app, createStream = optio
     const meteredKey = !companyOnly() && !!(c.encryptedKey || process.env.DASHSCOPE_API_KEY);
     const local = localReady ? getLocal(c) : null;
     return { region: c.region, workspace: c.workspace || '', engine, planReady: !!planKey, meteredKeySet: meteredKey,
-      localInstalled: localReady, localState: local?.state || 'off', model: companyOnly() ? '本地 Qwen3-ASR（公司版仅本地识别）' : ENGINE_LABEL[engine], companyLocalOnly:companyOnly(),
-      voiceprint: { ...voiceprint.status(dataDir), available: !!getSpeaker(c), appliesTo: engine === 'streaming' ? 'none' : 'all' },
-      keySet: engine === 'local' ? localReady : engine === 'tokenplan' ? !!planKey : meteredKey, envKey: !c.encryptedKey && !!process.env.DASHSCOPE_API_KEY,
+      localInstalled: localReady, localState: local?.state || 'off', model: companyOnly() ? COMPANY_LABEL[engine] : ENGINE_LABEL[engine],
+      company: companyOnly(), companyEngines: companyOnly() ? voiceEngine.COMPANY_ENGINES : null,
+      voiceprint: { ...voiceprint.status(dataDir), available: !!getSpeaker(c), appliesTo: ['streaming', 'wenote'].includes(engine) ? 'none' : 'all' },
+      keySet: engine === 'wenote' ? true : engine === 'local' ? localReady : engine === 'tokenplan' ? !!planKey : meteredKey, envKey: !c.encryptedKey && !!process.env.DASHSCOPE_API_KEY,
       profile: c.profiles?.[profileKey(project)] || { terms: '', context: '' }, global: c.global || { terms: '', personal: '' },
       prefs: prefsOf(c), learnedCount: (c.learned || []).length };
   }
@@ -48,8 +59,7 @@ function registerVoiceInputIpc(ipcMain, { safeStorage, app, createStream = optio
     const c = read();
     c.region = patch.region; c.workspace = String(patch.workspace || '').trim(); endpoint(c);
     if (patch.engine !== undefined) {
-      if (companyOnly() && patch.engine !== 'local') throw new Error('公司版只支持本地语音识别');
-      if (!voiceEngine.ENGINES.includes(patch.engine)) throw new Error('识别方式无效');
+      if (!(companyOnly() ? voiceEngine.COMPANY_ENGINES : voiceEngine.ENGINES).includes(patch.engine)) throw new Error('识别方式无效');
       c.engine = patch.engine;
     }
     if (patch.clearKey) delete c.encryptedKey;
@@ -90,6 +100,8 @@ function registerVoiceInputIpc(ipcMain, { safeStorage, app, createStream = optio
       if (!localReady) throw new Error('本地识别未安装（缺少运行环境或模型），请在语音设置里改用 Token Plan');
       local = getLocal(c);
       void local.prepare().catch(error => console.warn('[voice] 本地识别准备失败：', error.message)); // 与说话同时装载模型
+    } else if (engine === 'wenote') {
+      // 公司版内网实时语音：不需要 Key，登录态在 voice-wenote 里按 SPES5 免密 / 外部 Cookie 现取
     } else if (engine === 'tokenplan') {
       apiKey = planKey;
       if (!apiKey) throw new Error('未找到百炼 Token Plan 套餐 Key，请在语音设置里改用按量识别');
@@ -116,10 +128,10 @@ function registerVoiceInputIpc(ipcMain, { safeStorage, app, createStream = optio
       background = voiceText.localBackground(projectProfile, c.global, dynamic);
     }
     // 声纹过滤只作用于分段识别（本地 / Token Plan）；按量流式逐字出，无法按段剔除。
-    const vpProfile = engine === 'streaming' ? null : voiceprint.active(dataDir);
+    const vpProfile = ['streaming', 'wenote'].includes(engine) ? null : voiceprint.active(dataDir);
     const speaker = vpProfile ? getSpeaker(c) : null;
     const vp = vpProfile && speaker ? { profile: vpProfile, speaker } : null;
-    const recognizeSegment = engine === 'streaming' ? undefined
+    const recognizeSegment = ['streaming', 'wenote'].includes(engine) ? undefined
       : voiceEngine.segmentRecognizer({ engine, planKey, profile, background, local, source: 'desktop', usage, vp,
         onConfident: vectors => voiceprint.adapt(dataDir, vectors) });
     const onEvent = result => {
@@ -129,7 +141,11 @@ function registerVoiceInputIpc(ipcMain, { safeStorage, app, createStream = optio
       if (!sender.isDestroyed()) sender.send('voice:event', { ...result, ...(typeof result.text === 'string' ? { text: voiceText.cleanFillers(result.text) } : {}), id });
     };
     let stream;
-    if (engine === 'local') {
+    if (engine === 'wenote') {
+      stream = createWenote({ session: wenoteSession(dataDir, getW3Cookies), sampleRate: request.sampleRate, onEvent });
+      const started = Date.now();
+      stream.ready.then(() => usage({ source: 'desktop', via: 'wenote-ready', sec: 0, ms: Date.now() - started }), () => {});
+    } else if (engine === 'local') {
       // 冷启动期间用实时 API 逐字出字：需要按量识别的百炼 Key（没有就由 Token Plan 接力）
       let meteredKey = process.env.DASHSCOPE_API_KEY || '';
       if (c.encryptedKey) { try { meteredKey = safeStorage.decryptString(Buffer.from(c.encryptedKey, 'base64')); } catch { meteredKey = ''; } }
@@ -199,6 +215,8 @@ function registerVoiceInputIpc(ipcMain, { safeStorage, app, createStream = optio
   // before-quit can be cancelled by a window with unsaved recording content.
   // Keep its streams and workers alive until Electron really reaches quit.
   app.on('will-quit', () => { for (const senderId of streams.keys()) cancelOwner(senderId); getLocal(read())?.stop(); getSpeaker(read())?.stop(); });
+  // 内网实时语音的保活定时器：退出时停掉（已 unref，不阻塞退出；这里显式收尾）
+  app.on('will-quit', () => { try { require('../../core/voice-wenote').stopShared(); } catch { /* 未用过内网语音 */ } });
   // 运行环境常驻（不占显存）：启动后稍等再拉起，不拖慢 Hub 启动；第一次说话只需装模型约 5 秒。
   const warmEnv = setTimeout(() => {
     try {

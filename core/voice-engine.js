@@ -9,10 +9,20 @@ const { localPaths, localInstalled } = require('./local-asr/manager');
 const voiceprint = require('./voiceprint');
 
 const ENGINES = ['local', 'tokenplan', 'streaming'];
+// 公司版（2026-12-09 Top 4A）：内网实时语音（WeNote，免装模型、边说边出字）为默认；装了本地模型且显式选了本地才走本地。
+const COMPANY_ENGINES = ['wenote', 'local'];
+
+// 公司版：显式选了 local 且本地已安装 → 本地；其余一律内网实时语音（99% 的办公电脑没装 4.8GB 显卡模型，开箱就能用）。
+function resolveCompanyEngine(cfg, localReady) {
+  return cfg?.engine === 'local' && localReady ? 'local' : 'wenote';
+}
 
 // voice-input.json 的 engine 显式指定时照办；未指定时：本地已安装 → 本地；有套餐 Key → 套餐；否则按量流式。
 function resolveEngine(cfg, dataDir) {
-  if (require('./company-ai-policy').companyOnly()) return {engine:'local', planKey:'', localReady:localInstalled(localPaths(cfg))};
+  if (require('./company-ai-policy').companyOnly()) {
+    const localReady = localInstalled(localPaths(cfg));
+    return { engine: resolveCompanyEngine(cfg, localReady), planKey: '', localReady };
+  }
   const planKey = plan.tokenPlanKey(dataDir);
   const localReady = localInstalled(localPaths(cfg));
   const engine = ENGINES.includes(cfg?.engine) ? cfg.engine : (localReady ? 'local' : planKey ? 'tokenplan' : 'streaming');
@@ -112,8 +122,8 @@ async function transcribeRecording(pcm16k, { engine, planKey, profile, backgroun
 
 // 「本地 3 段 · Token Plan 1 段」这类说明，界面与手机回执共用。
 function describeVia(via = {}) {
-  const names = { local: '本地', tokenplan: 'Token Plan', streaming: '按量流式' };
+  const names = { local: '本地', tokenplan: 'Token Plan', streaming: '按量流式', wenote: '内网实时语音' };
   return Object.entries(via).filter(([, n]) => n > 0).map(([k, n]) => k === 'filtered' ? `已滤掉他人说话 ${n} 段` : `${names[k] || k} ${n} 段`).join(' · ');
 }
 
-module.exports = { ENGINES, resolveEngine, localContext, usageLogger, segmentRecognizer, transcribeRecording, describeVia };
+module.exports = { ENGINES, COMPANY_ENGINES, resolveCompanyEngine, resolveEngine, localContext, usageLogger, segmentRecognizer, transcribeRecording, describeVia };

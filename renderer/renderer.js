@@ -6932,8 +6932,14 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
   const composerScene = require('./composer-scene').mountComposerSceneChip({ composer, tuningControls, before: modelChip,
     sessionId, getSession: () => sessions.get(sessionId), ipcRenderer,
     onSwitch: (sceneId, { fresh }) => switchSessionScene(sessionId, sceneId, inputBox, { fresh }) });
-  // 会话输入框工具条右侧：收起 + 发送 / 停止。语音输入、整理 Prompt 及其 Agent 入口不挂；
+  // 会话输入框工具条右侧：麦克风 + 整理 Prompt + 收起 + 发送 / 停止。整理的 Agent 入口不挂；
   // 展开大输入框也已从 composer-size 去掉（2026-12-06 用户要求）。群聊输入框仍挂语音与整理（meeting-room.js）。
+  // 语音输入回到老位置（2026-12-09 用户要求「语音转写还是放在老位置（输入框下方）」）：只恢复麦克风这一个按钮。
+  const voiceInput = require('./voice-input').attachVoiceInput({
+    input: inputBox, rail: composerRail, getStatusHost: () => statusRow,
+    getTarget: () => ({ id: sessionId, project: sessions.get(sessionId)?.cwd || '' }),
+    isActive: () => (sessionSplit?.focusedId() || activeSessionId) === sessionId,
+  });
 
   // 拖拽落区：拖进来的文件按绝对路径写进文本框。走的是粘贴文件那条
   // 多文件换行分隔，缩放附件的标签在发送时展开成副本路径。
@@ -6978,6 +6984,18 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
   contentStack.append(nativeControls.element, ptyAttention.element, composer);
   bar.append(contentStack);
   bar.classList.add('visible');
+  // 整理 Prompt（2026-12-09 用户要求加回，12-06 曾去掉）：图标按钮排在收起、发送前，和收起按钮同尺寸；
+  // 后端接口 prompt:polish 一直在。「⚙ 选 Agent」入口不挂在会话输入框上（设置页「功能使用的 Agent」照旧可改）。
+  const promptPolish = require('./prompt-polish').attachPromptPolish({
+    input: inputBox, rail: composerRail, before: sendBtn, ipcRenderer,
+    getTarget: () => ({ id: sessionId }),
+    isActive: () => (sessionSplit?.focusedId() || activeSessionId) === sessionId && inputBox.getClientRects().length > 0,
+    writeText: text => {
+      restoreComposerText(sessionId, inputBox, text);
+      saveFloatingInputDraft(sessionId, inputBox);
+      placeCaretAtContenteditableEnd(inputBox);
+    },
+  });
   // 收起输入框（2026-12-07 用户要求恢复）：收起是全局偏好，切会话、新建会话、重启 Hub 都保持；
   // 别处往输入框里写字（引用、回复、继续）时只把这个输入框临时展开。语音、整理 Prompt、大输入框不恢复。
   const composerCollapse = require('./composer-collapse').mountComposerCollapse({ document, window, host: bar, before: sendBtn, input: inputBox,
@@ -7877,7 +7895,9 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
       bar._composerFit?.dispose();
       composerCollapse?.dispose();
       composerTools.dispose();
+      voiceInput.dispose();
       composerScene.dispose();
+      promptPolish.dispose();
       codexControls.dispose?.();
       codeagentSkills?.dispose();
       slashPicker?.dispose();

@@ -490,17 +490,33 @@ export function signerInitFailureMessage(code, { version, timeoutMs, detail, rep
     ? `本次探测约 ${(report.elapsedMs / 1000).toFixed(1)} 秒后 CodeAgent 就退出了（退出码 ${Number.isInteger(report.cliExitCode) ? report.cliExitCode : '未知'}）${report.logExists === false ? '，未生成签名日志' : ''}。\n` : '';
   // 探测里 CodeAgent 正常起来、几秒后自己以非 0 退出码结束、没写签名日志（反馈 11e4dff3 等 3 人 5 条，2026-11-19 m4 定界）：
   // 同一台电脑上 serve 的模型清单也是空的，多半是 CodeAgent 账号本身用不了，重启反代解决不了，要先把话说到账号上。
-  const accountSuspect = !!(report?.cliStarted && report.stoppedBy === 'exit' && Number.isInteger(report.cliExitCode)
+  // 退出码是 Windows 崩溃码（如 -1073741819 = 0xC0000005 内存访问违例，Issue #28）：CodeAgent 程序自己崩了，不是账号问题，
+  // 单独说清楚，下一步换成升级/重装 CodeAgent（known-issues codeagent-crashed）。
+  const crash = report?.cliStarted && report.stoppedBy === 'exit' ? windowsCrashName(report.cliExitCode) : '';
+  const accountSuspect = !crash && !!(report?.cliStarted && report.stoppedBy === 'exit' && Number.isInteger(report.cliExitCode)
     && report.cliExitCode !== 0 && report.logExists === false);
-  const accountHint = accountSuspect ? 'CodeAgent 一启动就报错退出，最常见的原因是 CodeAgent 账号本身现在用不了：没登录、登录过期，或这个号没有模型权限。\n' : '';
+  const accountHint = crash ? `CodeAgent 程序自己崩溃了（${crash}），这不是账号问题。常见原因：CodeAgent 程序文件损坏或版本与本机不兼容、安全软件拦截了它、内存不足。\n`
+    : accountSuspect ? 'CodeAgent 一启动就报错退出，最常见的原因是 CodeAgent 账号本身现在用不了：没登录、登录过期，或这个号没有模型权限。\n' : '';
   const launchHint = report?.launchFailure === 'private-desktop'
     ? 'Windows 没能建立安全的后台运行环境，已停止启动；请用一键反馈附带诊断。\n'
     : report?.retrySuppressed === 'cleanup-unconfirmed' ? '上一次后台进程还没确认结束，已停止重试；请用一键反馈附带诊断。\n' : '';
   return `公司模型暂时用不了：首次签名初始化没完成（${why}${step ? '：' + step : ''}）。\n` + earlyExit + accountHint + launchHint +
     `这一步会在后台启动 CodeAgent 命令行（不弹窗、不登录、不刷新登录），读取 CodeAgent ${version || ''} 的签名信息；首次启动没有留下日志时会换一种安全的后台方式重试一次。\n` +
-    (accountSuspect
+    (crash
+      ? '处理办法：先点「一键升级」重装最新版 CodeAgent，再点「重新启动模型通道」；仍然崩溃就在命令行里运行一次 codeagent 看能否正常打开，打不开请卸载后重装，还不行点「一键反馈」附带诊断。'
+      : accountSuspect
       ? '处理办法：先点「个人账号重新登录」用自己的 W3 账号登录，登录成功后点「重新启动模型通道」，再新建会话；还不行点「问问 Agent」看日志。'
       : '处理办法：确认 CodeAgent 已安装、已登录，在命令行里能正常对话；然后到「设置 → 自有 API」点「重新启动模型通道」再试一次。');
+}
+
+// Windows 进程崩溃码（NTSTATUS，有符号 32 位或无符号写法都认）→「退出码 X = 0x… 名称」；不是崩溃码返回空串。
+const WINDOWS_CRASH = { 0xC0000005: '内存访问违例', 0xC0000409: '栈缓冲区溢出', 0xC00000FD: '栈溢出', 0xC000001D: '非法指令',
+  0xC0000374: '堆损坏', 0xC0000135: '缺少运行库 DLL', 0xC0000142: '运行库初始化失败' };
+export function windowsCrashName(code) {
+  if (!Number.isInteger(code)) return '';
+  const u = code < 0 ? code + 0x100000000 : code;
+  if (u < 0xC0000000 || u > 0xCFFFFFFF) return '';
+  return `退出码 ${code} = 0x${u.toString(16).toUpperCase()}${WINDOWS_CRASH[u] ? ' ' + WINDOWS_CRASH[u] : ''}`;
 }
 
 /**

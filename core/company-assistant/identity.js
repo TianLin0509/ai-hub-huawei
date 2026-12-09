@@ -714,6 +714,18 @@ async function resolveNames({
   };
 }
 
+// 助理本机显示用「人名 工号」（2026-12-09 用户反馈：以前只显示「首字母+工号」的账号，希望和 WeLink 一样写全名加工号）。
+// 工号取账号里的数字（l00123456 → 00123456，前导零保留）；人名没查到时照旧显示账号。只用于本机界面与交给本机助理的数据，不写进发出去的消息。
+function personLabel(m) {
+  if (!m) return '';
+  if (m.mine) return '我';
+  const acct = cleanName(String(m.account ?? ''));
+  const name = cleanSeedName(m.senderName || m.sender || m.name || '', acct);
+  const id = digitsRaw(acct);
+  if (name && id.length >= 5) return `${name} ${id}`;
+  return name || cleanName(m.sender || '') || acct;
+}
+
 function applyNames(messages, resolution) {
   const map = resolution?.entries;
   if (!map || !Array.isArray(messages)) return messages;
@@ -766,6 +778,7 @@ module.exports = {
   seedNamesMap,
   findDuplicateNames,
   formatContactName,
+  personLabel,
   matchSearchPerson,
   saveResolvedNames,
   resolveNames,

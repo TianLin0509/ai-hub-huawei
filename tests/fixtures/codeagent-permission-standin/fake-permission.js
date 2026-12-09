@@ -24,8 +24,23 @@ function drawPrompt(note = '') {
 }
 // FAKE_MENU_STYLE=codeagent：画成公司 CodeAgent（opentui）的样子——选项不带编号，底栏「Navigate ↑ ↓ | Select enter | Back esc」。
 const opentui = process.env.FAKE_MENU_STYLE === 'codeagent';
+// FAKE_MENU_STYLE=ask3（2026-12-09 反馈 B #686）：一次问 3 个问题的决策菜单，贴着终端最底部画（真 CLI 的提问框就在底部），
+// 用来复现「最下面两个选项被输入栏挡住」。
+const ask3 = process.env.FAKE_MENU_STYLE === 'ask3';
+function drawAsk3() {
+  const rows = process.stdout.rows || 30;
+  const lines = [' ←  ☐ 范围  ☐ 方式  ☐ 节奏  ✔ Submit  →', '', ' 这次改动先覆盖哪些页面？', ''];
+  ['只改会话页（侧栏和启动中心先不动）', '会话页和群聊页一起改，设置页保持原样', '全部页面统一改版，含助理、会议和设置', '先出方案和效果图，确认后再动手'].forEach((label, i) => {
+    lines.push((i === cursor ? ' ❯ ' : '   ') + (i + 1) + '. ' + label, '      说明：选项 ' + (i + 1) + ' 的补充描述');
+  });
+  lines.push('   5. Type something.', '', ' Enter to select · Tab/Arrow keys to navigate · Esc to cancel');
+  out('\x1b[2J');
+  out(at(2, ' ● AskUserQuestion'));
+  lines.forEach((text, i) => out(at(rows - lines.length + 1 + i, text)));
+}
 function drawMenu() {
   const m = MENUS[menu];
+  if (ask3) { drawAsk3(); return; }
   out('\x1b[2J');
   if (opentui) {
     out(at(2, ' ● ' + m.tool));
@@ -58,7 +73,7 @@ process.stdin.on('data', chunk => {
   for (const key of s.match(/\x1b\[[AB]|\r|[\s\S]/g) || []) {
     if (key === '\x1b[A' || key === '\x1b[B' || key === '\r') pending.push(key); else continue;
     if (key === '\x1b[A') cursor = Math.max(0, cursor - 1);
-    else if (key === '\x1b[B') cursor = Math.min(MENUS[menu].options.length - 1, cursor + 1);
+    else if (key === '\x1b[B') cursor = Math.min((ask3 ? 5 : MENUS[menu].options.length) - 1, cursor + 1);
     else if (key === '\r') {
       const label = MENUS[menu].options[cursor];
       log({ chosen: String(cursor + 1), label, keys: pending, menu });

@@ -5605,6 +5605,11 @@ ${treeKill}
     const entry = this.sessions.get(sessionId);
     const createOpts = { ...opts, id: sessionId };
     delete createOpts._openLeaseNonce;
+    // 同一会话原地改建（成员立即重启、卡片回终端）：用户起的名字和标题版本跟着走（Issue #96 排查）。
+    // 以前调用方只带 title，改建出的会话没有 userRenamed，群聊成员名同步随即把它改回「成员 N · 群名」。
+    const prior = entry?.info || this._serveFallbackTransit?.get(sessionId)?.info;
+    if (prior?.userRenamed === true && prior.title) Object.assign(createOpts, { title: prior.title, userRenamed: true });
+    if ((Number(prior?.titleRevision) || 0) > (Number(createOpts.titleRevision) || 0)) createOpts.titleRevision = prior.titleRevision;
     // 打开登记库被另一个进程短暂占着（SQLITE_BUSY）时按通用口径退避重试，不试一次就放弃。
     const create = () => require('./session-open-ownership').retryWhenOwnershipBusy(() => this.createSession(kind, createOpts));
     if (!entry && allowMissing) return await create();

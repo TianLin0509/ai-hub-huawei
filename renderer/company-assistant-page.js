@@ -817,13 +817,12 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
       const fullWhen = at => at ? new Date(at).toLocaleString('zh-CN', { hour12: false }) : '时间未提供';
       let html;
       if (result.entry.kind === 'message') {
-        const { findDuplicateNames } = require('../core/company-assistant/identity');
-        const dups = findDuplicateNames((result.context || []).filter(m => m && !m.mine).map(m => [m.account, m.sender]));
+        // 发送人写「人名 工号」（和 WeLink 一样），悬停看原始账号；只在本机显示。
+        const { personLabel } = require('../core/company-assistant/identity');
         html = result.context.map(m => {
-          const label = m.sender || m.account;
-          const dup = !m.mine && m.account && label !== m.account && (m.nameDuplicate || dups.has(label));
+          const label = personLabel(m) || m.account || '';
           return `<article class="ca-source-message${m.sourceId === source ? ' selected' : ''}">
-          <div class="ca-source-meta"><b${dup ? ` title="${esc(m.account)}"` : ''}>${esc(label)}</b><time>${esc(fullWhen(m.at))}</time>${m.sourceId === source ? '<span class="ca-chip">这条出处</span>' : ''}</div>
+          <div class="ca-source-meta"><b${!m.mine && m.account ? ` title="${esc(m.account)}"` : ''}>${esc(label)}</b><time>${esc(fullWhen(m.at))}</time>${m.sourceId === source ? '<span class="ca-chip">这条出处</span>' : ''}</div>
           ${m.nameStatus && m.nameStatus !== 'resolved' && !m.mine ? '<p class="ca-note">姓名尚未确认，账号已保留。</p>' : ''}
           ${m.contentComplete === false ? '<p class="ca-note bad">这是旧版留下的截断内容，刷新数据后会重新补取。</p>' : ''}
           <pre class="ca-source-text">${esc(m.text || m.preview || '消息正文为空')}</pre>

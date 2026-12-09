@@ -290,19 +290,29 @@ function createModelUiController({
 
   // 挂载点从头部徽章挪到了 composer 底栏（T1），锚点在窗口底部：
   // 一律往下开会把整个菜单开到窗外。下方放不下就翻到锚点上方。
+  // 2026-12-09（反馈「模型菜单最下面两项被挡住」）：以前只在打开时量一次高度，目录读回来、用量补上后菜单变高，
+  // 底部就伸出窗口或压到输入栏上；上下都放不下时还会盖住 chip 自己。现在按内容实际高度选上 / 下中放得下的一侧，
+  // 都放不下就选空间大的一侧并把高度限制在那一侧（菜单内滚动），内容变高时自动重排（ResizeObserver）。
   function placeMenu(menu, badgeEl) {
-    const rect = badgeEl.getBoundingClientRect();
-    const viewportHeight = (menu.ownerDocument && menu.ownerDocument.defaultView
-      && menu.ownerDocument.defaultView.innerHeight) || 0;
-    const menuHeight = menu.getBoundingClientRect().height || 0;
-    const below = rect.bottom + 4;
-    const flipUp = viewportHeight > 0 && menuHeight > 0 && below + menuHeight > viewportHeight
-      && rect.top - 4 - menuHeight >= 0;
     const view = menu.ownerDocument?.defaultView;
-    const viewportWidth = view?.innerWidth || 0;
-    menu.style.top = Math.max(8, Math.min(flipUp ? rect.top - 8 - menuHeight : below,
-      viewportHeight > 0 ? viewportHeight - menuHeight - 8 : below)) + 'px';
-    menu.style.left = (viewportWidth > 0 ? Math.max(8, Math.min(rect.left, viewportWidth - menu.getBoundingClientRect().width - 8)) : rect.left) + 'px';
+    const rect = badgeEl.getBoundingClientRect();
+    const chrome = (menu.offsetHeight || 0) - (menu.clientHeight || 0);
+    const place = anchoredMenuPlacement({ anchor: rect, contentHeight: (menu.scrollHeight || menu.getBoundingClientRect().height || 0) + Math.max(0, chrome),
+      width: menu.getBoundingClientRect().width || 0, viewportWidth: view?.innerWidth || 0, viewportHeight: view?.innerHeight || 0 });
+    if (place.maxHeight) menu.style.maxHeight = place.maxHeight + 'px'; else menu.style.removeProperty?.('max-height');
+    menu.style.top = place.top + 'px';
+    menu.style.left = place.left + 'px';
+    menu._placeBadge = badgeEl;
+    if (!menu._placeObserver && typeof view?.ResizeObserver === 'function') {
+      let last = '';
+      menu._placeObserver = new view.ResizeObserver(() => {
+        // 菜单关掉后同一个元素可能再次打开（换主题、重开菜单）：断开并清掉，下次 placeMenu 重新挂。
+        if (!menu.isConnected) { menu._placeObserver?.disconnect(); menu._placeObserver = null; return; }
+        const sig = `${menu.scrollHeight}x${Math.round(menu.getBoundingClientRect().width)}`;
+        if (sig !== last && menu._placeBadge) { last = sig; placeMenu(menu, menu._placeBadge); }
+      });
+    }
+    menu._placeObserver?.observe(menu);
     menu.setAttribute?.('role', 'menu');
     for (const item of menu.querySelectorAll?.('.model-picker-item') || []) {
       item.tabIndex = item.classList.contains('disabled') || item.disabled ? -1 : 0;
@@ -1137,6 +1147,8 @@ function createModelUiController({
     if (session) delete session._codeagentModelRecovery;
     document.removeEventListener('pointerdown', openModelPicker.onDocClick, true);
     document.removeEventListener('keydown', openModelPicker.onKey, true);
+    openModelPicker.el._placeObserver?.disconnect();
+    openModelPicker.el._placeObserver = null;
     openModelPicker.el.remove();
     openModelPicker = null;
   }
@@ -1252,7 +1264,24 @@ function backstageModelHint(session) {
   return '更多模型：点顶栏「后台」，在终端里输入 /model 切换';
 }
 
+// 锚在 chip 上的下拉菜单放哪（纯函数，单测用）：先下后上，放得下就用内容高度；都放不下选空间大的一侧并限高（菜单内滚动）。
+// 菜单永远在窗口内、不盖住锚点；CSS 的上限 620px 照旧。
+const MENU_EDGE = 8, MENU_GAP_BELOW = 4, MENU_GAP_ABOVE = 8, MENU_CAP = 620;
+function anchoredMenuPlacement({ anchor, contentHeight, width = 0, viewportWidth = 0, viewportHeight = 0 }) {
+  const natural = Math.min(Math.max(0, contentHeight || 0), MENU_CAP);
+  const left = viewportWidth > 0 ? Math.max(MENU_EDGE, Math.min(anchor.left, viewportWidth - width - MENU_EDGE)) : anchor.left;
+  if (!(viewportHeight > 0)) return { top: anchor.bottom + MENU_GAP_BELOW, left, maxHeight: 0, side: 'below' };
+  const below = viewportHeight - anchor.bottom - MENU_GAP_BELOW - MENU_EDGE;
+  const above = anchor.top - MENU_GAP_ABOVE - MENU_EDGE;
+  const side = natural <= below ? 'below' : natural <= above ? 'above' : above > below ? 'above' : 'below';
+  const room = Math.max(0, Math.floor(side === 'above' ? above : below));
+  const height = Math.min(natural, room);
+  const top = side === 'above' ? anchor.top - MENU_GAP_ABOVE - height : anchor.bottom + MENU_GAP_BELOW;
+  return { top: Math.round(top), left: Math.round(left), maxHeight: natural > room ? room : 0, side };
+}
+
 module.exports = {
+  anchoredMenuPlacement,
   formatContextWindow,
   backstageModelHint,
   compatibleEffort,

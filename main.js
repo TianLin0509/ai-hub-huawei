@@ -5935,7 +5935,12 @@ require('./main/ipc/voice-input-handlers').registerVoiceInputIpc(ipcMain, {
     const found = await sessionSearchService.transcriptFor({ hubSessionId: String(hubSessionId) });
     return found?.exists ? require('./core/voice-text').recentFromTranscript(found.path) : '';
   },
+  // 公司版内网实时语音：本机 SPES5 免密不通（纯 Node 调 spes-verify 会被浏览器指纹拦成 -1）时，借 w3 登录中心的浏览器取单点 Cookie。
+  // 只回内存；w3 退出登录时清掉语音的内存会话。
+  getW3Cookies: async ({ endpoints } = {}) => (w3LoginCenter ? require('./core/voice-wenote').w3PageCookies(w3LoginCenter, endpoints) : []),
 });
+// 不论语音是经本机免密还是浏览器兜底登上的，点「退出 w3 登录」都清掉语音的内存会话与 Cookie
+w3LoginCenter?.on('logout', () => { try { require('./core/voice-wenote').forgetShared(); } catch { /* 语音模块未加载 */ } });
 require('./main/ipc/prompt-polish-handlers').registerPromptPolishIpc(ipcMain, { getConfig: getHubConfig, runCompanyAi });
 
 // --- 记忆面板 ---

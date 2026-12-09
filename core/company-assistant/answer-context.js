@@ -5,6 +5,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const D = require('./data');
+const { personLabel } = require('./identity');
 const { createPriorityMatcher } = require('./memory-priority');
 
 const SKILL_FILE = path.join(__dirname, 'assistant-skill.md');
@@ -103,7 +104,7 @@ function classify(question, { action = '', snapshot = null } = {}) {
 // ---- 材料 ----
 const fit = (lines, budget) => { const kept = []; let used = 0; for (const l of lines) { if (used + l.length + 1 > budget) continue; kept.push(l); used += l.length + 1; } return { lines: kept, omitted: lines.length - kept.length }; };
 const ago = (now, at) => { if (!Number.isFinite(at)) return '时间待核对'; const h = (now - at) / 3600000; return h < 1 ? `${Math.max(1, Math.round(h * 60))} 分钟前` : h < 48 ? `已过 ${Math.round(h)} 小时` : `${Math.round(h / 24)} 天前`; };
-const who = m => m.mine ? '我' : m.sender;
+const who = m => personLabel(m);
 const msgLine = (m, n = 200) => `[${m.sourceId}] ${D.clock(m.at)} ${who(m)}${m.atMe ? '（@我）' : m.atAll ? '（@所有人）' : ''}：${D.short(m.text || m.preview, n)}`;
 const convLabel = m => m.group ? `群「${m.convName}」` : `私聊「${m.convName}」`;
 const allMessages = snapshot => Object.values(snapshot?.messages || {}).flat();
@@ -131,7 +132,7 @@ function awaitingBlock(snapshot, { now, settings, priority }) {
   const lines = rows.map(({ m, list, i, repliedLater, tag }) => {
     const tail = list.slice(Math.max(0, i - 2), i).map(x => '    ' + msgLine(x, 90));
     const mine = list.filter(x => x.mine).length;
-    return [`- ${convLabel(m)} · ${m.sender} · ${ago(now, m.since)}${tag ? ' · ' + tag : ''}${mine ? ` · 你在这里说过 ${mine} 句` : ''}${repliedLater ? ' · 你之后在群里说过话' : ''}${priority(m) ? ' · 优先的人/群' : ''}`, ...tail, '    ' + msgLine(m, 220)].join(NL);
+    return [`- ${convLabel(m)} · ${personLabel(m)} · ${ago(now, m.since)}${tag ? ' · ' + tag : ''}${mine ? ` · 你在这里说过 ${mine} 句` : ''}${repliedLater ? ' · 你之后在群里说过话' : ''}${priority(m) ? ' · 优先的人/群' : ''}`, ...tail, '    ' + msgLine(m, 220)].join(NL);
   });
   const f = fit(lines, BUDGET.awaiting);
   const settled = rest.filter(r => r.tag === '像是已了结' || r.repliedLater).length;

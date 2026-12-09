@@ -192,11 +192,14 @@ test('级别变了才回调 onChange（输入栏高度偏好据此重算）', ()
   assert.deepEqual(calls, ['1']);
 });
 
-test('会话输入框工具条不再挂语音、整理 Prompt、Agent 入口、展开大输入框；收起按钮已恢复；顶边拖拽调高保留', () => {
+test('会话输入框工具条：语音麦克风与整理 Prompt 都在，Agent 入口、展开大输入框不挂；收起按钮已恢复；顶边拖拽调高保留', () => {
   const renderer = fs.readFileSync(path.join(ROOT, 'renderer/renderer.js'), 'utf8');
-  for (const re of [/require\('\.\/voice-input'\)/, /require\('\.\/prompt-polish'\)/]) {
-    assert.doesNotMatch(renderer, re, `renderer.js 不应再挂 ${re.source}`);
-  }
+  // 2026-12-09 用户要求语音转写放回老位置（输入框下方）：只恢复麦克风一个按钮，状态写在输入框状态行，销毁时一并卸下。
+  assert.match(renderer, /require\('\.\/voice-input'\)\.attachVoiceInput\(\{\s+input: inputBox, rail: composerRail, getStatusHost: \(\) => statusRow,/);
+  assert.match(renderer, /voiceInput\.dispose\(\);/);
+  // 整理 Prompt 2026-12-09 加回：挂在发送前，随输入栏一起销毁；「⚙ 选 Agent」入口只挂群聊输入框。
+  assert.match(renderer, /require\('\.\/prompt-polish'\)\.attachPromptPolish\(\{\s+input: inputBox, rail: composerRail, before: sendBtn, ipcRenderer,/);
+  assert.match(renderer, /promptPolish\.dispose\(\);/);
   // 收起输入框 2026-12-07 恢复：全局偏好 + 别处写字时临时展开。
   assert.match(renderer, /mountComposerCollapse\(\{ document, window, host: bar, before: sendBtn, input: inputBox,\s+storage: localStorage, persistKey: require\('\.\/composer-collapse'\)\.SESSION_COMPOSER_KEY, revealOnInput: true,/);
   assert.match(renderer, /require\('\.\/composer-size'\)\.mountComposerSize\(\{ document, window, storage: localStorage, host: bar, input: inputBox \}\)/);
@@ -215,5 +218,5 @@ test('会话输入框工具条不再挂语音、整理 Prompt、Agent 入口、�
   const meeting = fs.readFileSync(path.join(ROOT, 'renderer/meeting-room.js'), 'utf8');
   assert.match(meeting, /require\('\.\/voice-input'\)\.attachVoiceInput/);
   assert.match(meeting, /require\('\.\/prompt-polish'\)\.attachPromptPolish/);
-  assert.match(fs.readFileSync(path.join(ROOT, 'renderer/feature-agent-settings.js'), 'utf8'), /\['\.prompt-polish-tools', 'text'\]/);
+  assert.match(fs.readFileSync(path.join(ROOT, 'renderer/feature-agent-settings.js'), 'utf8'), /\['\.mr-input-row > \.prompt-polish-tools', 'text'\]/);
 });

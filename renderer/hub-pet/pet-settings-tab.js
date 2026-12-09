@@ -205,8 +205,11 @@ function mountPetSettingsTab(container, { ipcRenderer, window, document }) {
     } catch (error) { container.innerHTML = `<p class="pet-tab-note bad">读取桌宠设置失败：${esc(error.message)}</p>`; }
   }
   // anchor：触发这次保存的控件选择器，没存上时原因写在它旁边。
+  // Issue #96：保存进行中又来的修改（改完名字直接点别的开关、按钮）以前被直接丢掉；现在合并排队，这一笔存完接着存。
+  // 排队里的名字和刚存好的一样就不再写（改完名字直接点「保存」：失焦先存一次，点击那次不重复）。
+  let queuedPatch = null, queuedAnchor = '';
   async function save(patch, anchor = '') {
-    if (busy) return;
+    if (busy) { queuedPatch = { ...(queuedPatch || {}), ...(patch || {}) }; queuedAnchor = anchor || queuedAnchor; return; }
     busy = true;
     let next = null, failure = null;
     try { next = await ipcRenderer.invoke('hub-pet:set-settings', patch); if (next) data = next; }
@@ -214,6 +217,11 @@ function mountPetSettingsTab(container, { ipcRenderer, window, document }) {
     try { packs = (await ipcRenderer.invoke('hub-pet:roles')) || packs; } catch (_) { /* 形象列表下次再读 */ }
     saveError = saveFailureText(next, failure); saveAnchor = saveError ? anchor : '';
     busy = false; render();
+    if (queuedPatch) {
+      const next = queuedPatch, nextAnchor = queuedAnchor; queuedPatch = null; queuedAnchor = '';
+      if (typeof next.petName === 'string' && next.petName.trim() === String((data && data.settings && data.settings.petName) || '')) delete next.petName;
+      if (Object.keys(next).length) void save(next, nextAnchor);
+    }
   }
 
   container.addEventListener('click', event => {
@@ -314,7 +322,11 @@ function mountPetSettingsTab(container, { ipcRenderer, window, document }) {
   container.addEventListener('change', event => {
     const range = event.target.closest('input[data-pet-size]');
     if (range) { sizeWant = Number(range.value); pushSize(true); return; }
-    if (event.target.closest('input[data-pet-name]')) return;   // 名字点「保存」或回车才存
+    // 名字：点「保存」、回车，或改完离开输入框（change）都存（Issue #96：以前只认前两种，
+    // 打完字直接切走的人看着框里是新名字，其实没存，重启后回到旧名）。和已存的一样就不再写。
+    const nameInput = event.target.closest('input[data-pet-name]');
+    // 不看 nameComposing：中文输入法没按回车直接点走时，change 先于 compositionend 的延迟清理到达，那时也要存。
+    if (nameInput) { if (nameInput.value.trim() !== String((data && data.settings && data.settings.petName) || '')) saveName(); return; }
     const input = event.target.closest('input[data-pet]');
     if (input) void save({ [input.dataset.pet]: input.checked }, `input[data-pet="${input.dataset.pet}"]`);
   });

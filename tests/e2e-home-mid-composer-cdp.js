@@ -90,11 +90,13 @@ async function run() {
     await wait(`(()=>{const b=document.querySelector('#terminal-panel .floating-input-box');return b&&b.offsetParent!==null})()`, 'composer visible');
     await sleep(1500);
 
-    // 工具条右侧只留发送 / 停止：语音、整理 Prompt 及其 Agent 入口、展开大输入框都不挂（收起 12-07 恢复）。
-    const REMOVED = ['.voice-mic', '.prompt-polish-tools', '.fa-entry', '.composer-expand-editor'];
+    // 工具条右侧：麦克风 + 整理 Prompt + 收起 + 发送 / 停止；整理的 Agent 入口、展开大输入框不挂（收起 12-07 恢复，麦克风、整理 Prompt 12-09 恢复）。
+    const REMOVED = ['.fa-entry', '.composer-expand-editor'];
+    check('会话输入框下方有麦克风', await c.eval(`!!document.querySelector('#terminal-panel .floating-input-bar .voice-mic')`));
     const removedPresent = () => c.eval(`${JSON.stringify(REMOVED)}.filter(s=>document.querySelector('#terminal-panel .floating-input-bar '+s))`);
     const leftover = await removedPresent();
-    check('会话输入框不再挂语音、整理、Agent 入口、收起、展开：' + leftover.join(','), leftover.length === 0);
+    check('会话输入框不挂整理的 Agent 入口、展开：' + leftover.join(','), leftover.length === 0);
+    check('会话输入框有整理 Prompt 按钮，排在发送前', await c.eval(`(()=>{const b=document.querySelector('#terminal-panel .floating-input-bar .prompt-polish-button');const s=document.querySelector('#terminal-panel .floating-input-bar .floating-input-send');return !!(b&&b.offsetParent&&s&&(b.compareDocumentPosition(s)&Node.DOCUMENT_POSITION_FOLLOWING))})()`));
 
     // 真实鼠标拖动上边沿；输入增高时消息区让位，整页仍保持一屏。
     const inputHeight = () => c.eval(`document.querySelector('#terminal-panel .floating-input-box').getBoundingClientRect().height`);

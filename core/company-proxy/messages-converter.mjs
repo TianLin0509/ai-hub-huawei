@@ -34,8 +34,8 @@ export function convertMessagesRequest(body,{mapThinking,mapOutputConfig}={}){
  const out={model:body.model,messages,stream:!!body.stream};
  for(const k of ['max_tokens','temperature','top_p'])if(body[k]!==undefined)out[k]=body[k];
  if(body.stop_sequences!==undefined)out.stop=body.stop_sequences;
- if(body.tools)out.tools=body.tools.map(t=>{if(t.type&&t.type!=='custom')throw fail(`Unsupported tool type: ${t.type}`);return {type:'function',function:{name:t.name,...(t.description!==undefined?{description:t.description}:{}),parameters:t.input_schema}};});
- if(body.tool_choice){const c=body.tool_choice;if(c.type==='auto')out.tool_choice='auto';else if(c.type==='any')out.tool_choice='required';else if(c.type==='none')out.tool_choice='none';else if(c.type==='tool')out.tool_choice={type:'function',function:{name:c.name}};else throw fail(`Unsupported tool choice ${c.type}`);if(c.disable_parallel_tool_use!==undefined)out.parallel_tool_calls=!c.disable_parallel_tool_use;}
+ if(Array.isArray(body.tools)&&body.tools.length)out.tools=body.tools.map(t=>{if(t.type&&t.type!=='custom')throw fail(`Unsupported tool type: ${t.type}`);return {type:'function',function:{name:t.name,...(t.description!==undefined?{description:t.description}:{}),parameters:t.input_schema}};});
+ if(body.tool_choice&&out.tools){const c=body.tool_choice;if(c.type==='auto')out.tool_choice='auto';else if(c.type==='any')out.tool_choice='required';else if(c.type==='none')out.tool_choice='none';else if(c.type==='tool')out.tool_choice={type:'function',function:{name:c.name}};else throw fail(`Unsupported tool choice ${c.type}`);if(c.disable_parallel_tool_use!==undefined)out.parallel_tool_calls=!c.disable_parallel_tool_use;}
  if(body.thinking){if(!mapThinking)throw fail('Explicit thinking requires a verified upstream thinking mapping');Object.assign(out,mapThinking(body.thinking));}
  if(body.output_config){if(!mapOutputConfig)throw fail('output_config needs a verified upstream mapping');Object.assign(out,mapOutputConfig(body.output_config));}
  // cache_control is an Anthropic caching hint; only content is forwarded. No cache-hit claim is made.

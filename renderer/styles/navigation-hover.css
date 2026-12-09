@@ -6,6 +6,13 @@
   cursor:pointer; display:none;
 }
 :root body .app-container.rail-hidden #rail-edge-trigger { display:block; }
+/* 取消固定后停在左缘反复弹出 / 收起（Issue #722，2026-12-09 隔离实测：停在左缘 2.5 秒切换 3 次，整页跟着左右跳）：
+   导航弹出后这条 8px 感应条以前随即隐藏，而导航本身从 8px 处才开始，鼠标脚下变成空白 → 判定离开 → 收起 → 感应条回来 → 再弹出。
+   弹出期间感应条留着（只是把手竖线不显示），鼠标在它上面就算还在导航里。 */
+:root body .app-container.rail-preview #rail-edge-trigger { display:block; width:12px; z-index:999; }
+/* 返工（审查 P1-1/P2-2）：放在导航下面一层（导航 z-index 1000）。社区版、手机预设的导航从 0 起，和感应条重叠的部分点到的是导航本身，
+   不会被感应条劫持成「固定」；公司外壳窄栏从 8px、宽栏从 12px 起，感应条加宽到 12px，两种栏宽下鼠标脚下都没有空白缝。 */
+:root body .app-container.rail-preview #rail-edge-trigger span { opacity:0; }
 /* 收起后的找回把手（#159）：比以前醒目一点（4px × 56px、不透明度 .8），仍然不挡内容。 */
 #rail-edge-trigger span {
   display:block; width:4px; height:56px; border-radius:3px; margin:auto;

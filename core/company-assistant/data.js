@@ -490,7 +490,7 @@ function sourceIndex(snapshot) {
   const map = new Map();
   for (const m of snapshot.meetings || []) if (!isCancelledMeeting(m)) map.set(m.sourceId, { kind: 'meeting', label: `会议 · ${m.allDay ? m.displayRange : clock(m.start)} ${m.subject}`, item: m });
   for (const e of snapshot.calendar || []) if (!isCancelledCalendarEvent(e)) map.set(e.sourceId, { kind: 'calendar', label: `日程 · ${e.allDay ? e.displayRange : clock(e.start)} ${e.subject}`, item: e });
-  for (const list of Object.values(snapshot.messages || {})) for (const m of list) map.set(m.sourceId, { kind: 'message', label: `${m.group ? '群 ' + m.convName : '私聊'} · ${m.sender}${m.at ? ' ' + clock(m.at) : ''}`, item: m });
+  for (const list of Object.values(snapshot.messages || {})) for (const m of list) map.set(m.sourceId, { kind: 'message', label: `${m.group ? '群 ' + m.convName : '私聊'} · ${Identity.personLabel(m)}${m.at ? ' ' + clock(m.at) : ''}`, item: m });
   for (const m of snapshot.mails || []) map.set(m.sourceId, { kind: 'mail', label: `邮件 · ${m.from} · ${m.subject}`, item: m });
   return map;
 }

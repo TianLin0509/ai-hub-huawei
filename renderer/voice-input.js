@@ -27,7 +27,9 @@ async function showSettings(target) {
   };
   const engine = field('识别方式', 'select');
   for (const [value, label] of [['local', '本地识别 · 边说边出字，显卡运行，免费（装模型的几秒由实时 API 接力）'], ['tokenplan', '说完再识别 · Token Plan 套餐内，不另计费'], ['streaming', '边说边出字 · 百炼按量计费']]) { const option = document.createElement('option'); option.value = value; option.textContent = label; engine.append(option); }
+  let company = false; // 公司版：只留「内网实时语音 / 本地离线识别」两种，外网付费相关项全部收起
   const describe = () => {
+    if (company) { applyCompany(); return; }
     note.textContent = {
       local: '边说边出字：本机显卡识别，约每秒刷新一次，说到停顿处定稿（带热词与声纹过滤）。开始说话时装载模型（约 4 秒），这几秒由百炼实时 API 逐字接力（免费额度内，用完自动停止并改由 Token Plan 接力）。空闲 10 分钟自动释放显存。',
       tokenplan: '录音发送至阿里云百炼，从 Token Plan 套餐额度扣除。每说完一句（停顿处）就写入输入框，停止后补上最后一段，由你检查并发送。',
@@ -104,10 +106,19 @@ async function showSettings(target) {
     } catch (error) { vpState.textContent = `录入失败：${cleanError(error)}`; vpEnroll.textContent = '重新录入'; vpEnroll.disabled = false; }
     finally { vpRecording = null; vpPrompt.hidden = true; }
   };
+  // 公司版按识别方式收放：内网实时语音只留术语与使用习惯；本地离线识别再显示个人背景、声纹过滤与显卡常驻。
+  const applyCompany = () => {
+    const local = engine.value === 'local';
+    note.textContent = local ? '录音只在本机显卡识别，离线可用。模型装载期间先保存音频，准备好后补齐文字。'
+      : '录音经公司内网交给 WeNote 官方语音转写，边说边出字；免装模型，不调用外网 AI。登录沿用本机 W3（xGate 免密）。';
+    for (const el of [context, personal]) el.parentElement.hidden = !local;
+    vpBox.hidden = !local; keepWarm.parentElement.hidden = !local; timeRow.hidden = !local;
+  };
   const model = document.createElement('p'); model.className = 'voice-settings-note'; dialog.append(model);
   const status = document.createElement('p'); status.setAttribute('role', 'status'); dialog.append(status);
   const actions = document.createElement('div'); actions.className = 'voice-actions';
-  const save = button('保存'); const clear = button('清除已保存密钥'); const close = button('关闭'); actions.append(save, clear, close); dialog.append(actions);
+  const save = button('保存', 'voice-primary'); const clear = button('清除已保存密钥'); const close = button('关闭'); actions.append(save, clear, close); dialog.append(actions);
+  actions.classList.add('voice-settings-footer'); // 底部操作栏：保存为主按钮，其余次级描边
   overlay.append(dialog); document.body.append(overlay);
   let clearKey = false;
   clear.onclick = () => { clearKey = true; key.value = ''; status.textContent = '保存后清除本机密钥；环境变量提供的密钥不受影响。'; };
@@ -129,12 +140,15 @@ async function showSettings(target) {
     region.value = config.region; workspace.value = config.workspace; terms.value = config.profile.terms; context.value = config.profile.context;
     globalTerms.value = config.global?.terms || ''; personal.value = config.global?.personal || '';
     engine.value = config.engine; describe();
-    if (config.companyLocalOnly) {
-      for (const option of [...engine.options]) if (option.value !== 'local') option.remove();
-      engine.options[0].textContent = '本地识别 · 公司版仅在本机处理录音';
-      engine.disabled = true;
-      note.textContent = '录音只在本机识别。模型装载期间先保存音频，准备好后补齐文字；失败时保留已识别内容并提示检查本地环境。';
-      key.disabled = true; region.disabled = true; workspace.disabled = true;
+    if (config.company) {
+      company = true;
+      engine.replaceChildren(...[['wenote', '内网实时语音 · 推荐 · 免安装，边说边出字'], ['local', config.localInstalled ? '本地离线识别 · 显卡运行' : '本地离线识别 · 本机未安装本地模型']].map(([value, label]) => {
+        const option = document.createElement('option'); option.value = value; option.textContent = label; option.disabled = value === 'local' && !config.localInstalled; return option;
+      }));
+      engine.value = config.engine === 'local' ? 'local' : 'wenote';
+      for (const el of [key, region, workspace]) { el.disabled = true; el.parentElement.hidden = true; }
+      clear.hidden = true;
+      describe();
     }
     model.textContent = `识别模型：${config.model} · 术语所属：${target.project || '通用项目'}`;
     const plan = config.planReady ? '已找到 Token Plan 套餐 Key。' : '未找到 Token Plan 套餐 Key（在 Hub 的 Token Plan 配置里设置）。';
@@ -142,7 +156,7 @@ async function showSettings(target) {
     const localState = { off: '未启动', starting: '运行环境启动中', env: '运行环境就绪（未占显存）', loading: '模型装载中', ready: '模型已在显卡', failed: '启动失败' }[config.localState] || config.localState;
     const local = config.localInstalled ? `本地识别：${localState}。` : '本地识别未安装。';
     status.textContent = `${local}${plan}${metered}`;
-    if (config.companyLocalOnly) status.textContent = `${local}公司版不调用云端识别；本地启动失败时请检查本地环境。`;
+    if (config.company) status.textContent = config.engine === 'local' ? `${local}录音不出本机。` : '内网实时语音开箱即用；首次说话时自动用本机 W3 登录态（xGate 免密）连接。';
     showVoiceprint(config.voiceprint || { available: false });
     const prefs = config.prefs || {};
     voiceSend.checked = prefs.voiceSend !== false; autoStop.value = String(prefs.autoStopSec || 0);
@@ -191,7 +205,8 @@ function attachVoiceInput({ input, rail, getStatusHost, getTarget, isActive }) {
   const mic = button('', 'voice-mic');
   const micIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M8 22h8"/></svg>';
   mic.innerHTML = micIcon; mic.title = '点击开始语音输入'; mic.setAttribute('aria-label', '开始语音输入');
-  mic.title = '点击开始语音输入 · 右键打开语音设置';
+  const idleTitle = '点击开始语音输入 · 右键打开语音设置';
+  mic.title = idleTitle;
   rail.classList.add('voice-enabled');
   rail.insertBefore(mic, rail.querySelector('.floating-input-send, #mr-workflow-controls, #mr-workflow-btn'));
   const status = document.createElement('span'); status.className = 'voice-status'; status.setAttribute('role', 'status');
@@ -217,7 +232,7 @@ function attachVoiceInput({ input, rail, getStatusHost, getTarget, isActive }) {
   function finishUI(r) {
     r.ended = true;
     if (activeRecording === r) activeRecording = null;
-    mic.innerHTML = micIcon; mic.disabled = false; mic.setAttribute('aria-label', '开始语音输入'); mic.setAttribute('aria-pressed', 'false');
+    mic.innerHTML = micIcon; mic.disabled = false; mic.setAttribute('aria-label', '开始语音输入'); mic.setAttribute('aria-pressed', 'false'); mic.title = idleTitle;
     void releaseAudio(r).catch(error => setStatus(`麦克风关闭失败：${cleanError(error)}`));
   }
   async function cancelRecording() {
@@ -267,7 +282,7 @@ function attachVoiceInput({ input, rail, getStatusHost, getTarget, isActive }) {
       r.engine = config.engine; r.prefs = config.prefs || {};
       if (!config.keySet) {
         finishUI(r);
-        setStatus(config.companyLocalOnly ? '请先在语音设置中安装本地识别环境，公司版只支持本地识别。' : ({ local: '本地识别未安装，可在语音设置里改用 Token Plan。', tokenplan: '未找到 Token Plan 套餐 Key，可在语音设置里改用按量识别。' }[config.engine] || '请先在语音设置中填写百炼 API Key。'));
+        setStatus(config.company ? '本地识别未安装，可在语音设置里改用内网实时语音。' : ({ local: '本地识别未安装，可在语音设置里改用 Token Plan。', tokenplan: '未找到 Token Plan 套餐 Key，可在语音设置里改用按量识别。' }[config.engine] || '请先在语音设置中填写百炼 API Key。'));
         await showSettings(target); return;
       }
       r.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true }, video: false });
@@ -277,13 +292,18 @@ function attachVoiceInput({ input, rail, getStatusHost, getTarget, isActive }) {
       if (r.ended) { await releaseAudio(r); return; }
       // 先开始收音、后连接识别服务：连接期间录到的声音先存在 r.pending，连上后按顺序补发，开口的前几个字不再丢。
       r.pending = []; r.live = false;
-      const send = pcm => {
-        r.queuedBytes += pcm.byteLength;
-        // 积压上限：流式识别 2 秒（实时上传）；分段识别（本地 / Token Plan）只是交给后台，机器忙时放宽到 15 秒
-        if (r.live && r.queuedBytes > r.context.sampleRate * 2 * (r.engine === 'streaming' ? 2 : 15)) { fail(r, r.engine === 'streaming' ? '网络发送积压，请分段重试' : '电脑忙不过来，录音积压，请分段重试'); return; }
+      // replay=true：连上服务时补发连接期间攒下的声音。这部分是一次性回放、不是实时积压，不计入积压上限
+      // （否则连接超过 2 秒时，连上的一瞬间就会被判「网络发送积压」——内网语音首次登录常要 2～5 秒）。
+      const send = (pcm, replay = false) => {
+        if (!replay) {
+          r.queuedBytes += pcm.byteLength;
+          // 积压上限：流式识别 2 秒（实时上传）；分段识别（本地 / Token Plan）只是交给后台，机器忙时放宽到 15 秒
+          const realtime = r.engine === 'streaming' || r.engine === 'wenote';
+          if (r.live && r.queuedBytes > r.context.sampleRate * 2 * (realtime ? 2 : 15)) { fail(r, realtime ? '网络发送积压，请分段重试' : '电脑忙不过来，录音积压，请分段重试'); return; }
+        }
         r.queue = r.queue.then(async () => {
           if (!r.ended) await ipcRenderer.invoke('voice:audio', { id: r.id, data: new Uint8Array(pcm) });
-          r.queuedBytes -= pcm.byteLength;
+          if (!replay) r.queuedBytes -= pcm.byteLength;
         }).catch(error => fail(r, cleanError(error)));
       };
       r.source = r.context.createMediaStreamSource(r.stream);
@@ -304,8 +324,8 @@ function attachVoiceInput({ input, rail, getStatusHost, getTarget, isActive }) {
       await r.connecting;
       if (r.ended) { await ipcRenderer.invoke('voice:cancel', r.id); return; }
       r.live = true; r.readyAt = performance.now();
-      for (const pcm of r.pending.splice(0)) send(pcm);
-      mic.disabled = false; mic.textContent = '停止'; mic.setAttribute('aria-label', '停止语音输入'); mic.setAttribute('aria-pressed', 'true');
+      for (const pcm of r.pending.splice(0)) send(pcm, true);
+      mic.disabled = false; mic.textContent = '停止'; mic.title = '点击停止，完成转写'; mic.setAttribute('aria-label', '停止语音输入'); mic.setAttribute('aria-pressed', 'true');
       r.timer = setInterval(() => {
         const seconds = Math.floor((Date.now() - r.started) / 1000);
         if (!sameTarget(r)) { void cancelRecording(); return; }
@@ -313,7 +333,7 @@ function attachVoiceInput({ input, rail, getStatusHost, getTarget, isActive }) {
         // 停顿自动结束：说过话之后连续安静到设定秒数就收尾（默认关闭）
         const autoStopSec = Number(r.prefs?.autoStopSec) || 0;
         if (autoStopSec && r.firstSoundAt != null && !r.stopping && Date.now() - r.lastSound > autoStopSec * 1000) { void stop(r); return; }
-        const route = { local: '本地识别', api: '实时 API 接力（本地模型装载中）', plan: 'Token Plan 接力（本地模型装载中）' }[r.route] || '';
+        const route = { local: '本地识别', api: '实时 API 接力（本地模型装载中）', plan: 'Token Plan 接力（本地模型装载中）' }[r.route] || (r.engine === 'wenote' ? '内网实时语音' : '');
         setStatus(`录音 ${seconds}s · ${Date.now() - r.lastSound > 5000 ? '未检测到声音，请检查麦克风' : (route ? route + ' · ' : '') + '说完点击停止'} · 最长 5 分钟`);
       }, 250);
       setStatus('正在录音 · 说完点击停止');
@@ -393,7 +413,7 @@ function attachVoiceInput({ input, rail, getStatusHost, getTarget, isActive }) {
     }
     if (!result.text) { setStatus('未识别到文字，请检查麦克风后重试。'); return; }
     // 说明这次是谁识别的（本地 / Token Plan 各几段），方便核对没有走付费路线。
-    const names = { local: '本地', tokenplan: 'Token Plan', realtime: '实时 API', filtered: '已滤掉他人说话' };
+    const names = { local: '本地', tokenplan: 'Token Plan', realtime: '实时 API', filtered: '已滤掉他人说话', wenote: '内网实时语音' };
     const via = Object.entries(result.via || {}).filter(([, n]) => n > 0).map(([k, n]) => `${names[k] || k} ${n} 段`).join(' · ');
     setStatus(via ? `语音输入完成 · ${via}` : '语音输入完成', true);
   }

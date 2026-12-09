@@ -66,21 +66,36 @@
 /* CodeAgent-Lite 工具授权的一行小字：外观已并入 styles/native-strip.css 的一行细条（2026-12-07）。 */
 .pty-choice-inline .pty-choice-question { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pty-choice-inline .pty-choice-options { display: inline-flex; flex: none; gap: 4px; }
+/* 一行放不下时换成两段（Issue #686，2026-12-09；renderer/pty-attention-controls.js fitWrap 打 data-wrap）：
+   以前整行不换行，问题被挤没、超出输入框宽度的后几个选项被裁在右边看不到也点不到。
+   换段后：第一行问题（左）+ 按键提示 / 去后台 / ×（右），第二行起选项 chip 自动折行；整块仍贴在输入框上沿向上长、
+   底色同页面，不加阴影和粗边框；单个选项过长时截断，悬停看全文。一行放得下时版式不变。 */
+.terminal-panel .pty-choice-inline[data-wrap='1'] { flex-wrap: wrap; row-gap: 6px; width: 100%; padding: 4px 8px 6px; }
+.terminal-panel .pty-choice-inline[data-wrap='1'] .pty-choice-question { order: 0; flex: 1 1 0; color: var(--fg-default, #2b2f36); }
+.terminal-panel .pty-choice-inline[data-wrap='1'] .pty-choice-note { order: 1; }
+.terminal-panel .pty-choice-inline[data-wrap='1'] .pty-choice-keys { order: 2; }
+.terminal-panel .pty-choice-inline[data-wrap='1'] .pty-choice-backstage { order: 3; }
+.terminal-panel .pty-choice-inline[data-wrap='1'] .pty-choice-close { order: 4; }
+.terminal-panel .pty-choice-inline[data-wrap='1'] .pty-choice-options { order: 5; flex: 1 1 100%; flex-wrap: wrap; min-width: 0; row-gap: 6px; gap: 6px; }
+.terminal-panel .pty-choice-inline[data-wrap='1'] .pty-choice-option { max-width: 100%; height: 24px; line-height: 22px; padding: 0 10px; border-radius: 999px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 窄窗、分屏下选项很多时不盖住大半对话区：整块限高，块内滚动（对齐 native-strip 的上限）。 */
+.terminal-panel .pty-choice-inline[data-wrap='1'] { max-height: min(36vh, 220px); overflow-y: auto; }
 .pty-choice-inline .pty-choice-options[hidden] { display: none; }
 .pty-choice-inline button {
   flex: none; margin: 0; padding: 0 7px; height: 20px; min-height: 0; line-height: 18px; font-size: 12px;
   color: inherit; background: transparent; border: 1px solid transparent; border-radius: 10px; cursor: pointer; box-shadow: none;
 }
-.pty-choice-inline button:hover:not(:disabled) { border-color: var(--border-color, #c9ced6); color: var(--text-primary, #2b2f36); }
+.pty-choice-inline button:hover:not(:disabled) { border-color: var(--border-mid, var(--border-color, #c9ced6)); color: var(--fg-strong, var(--text-primary, #2b2f36)); }
 .pty-choice-inline button:disabled { opacity: .5; cursor: wait; }
-.pty-choice-inline .pty-choice-option { border-color: var(--border-color, #d5d9e0); }
+.pty-choice-inline .pty-choice-option { border-color: var(--border-mid, var(--border-color, #d5d9e0)); }
 .pty-choice-inline .pty-choice-option[data-tone='allow'] { color: var(--accent, #3478f6); border-color: currentColor; }
 .pty-choice-inline .pty-choice-note:empty { display: none; }
 .pty-choice-inline .pty-choice-note { flex: none; color: #c98a2b; }
 .pty-choice-inline .pty-choice-backstage { opacity: .75; text-decoration: underline; text-underline-offset: 2px; padding: 0 3px; }
 .pty-choice-inline .pty-choice-close { opacity: .55; padding: 0 4px; }
 /* 终端里光标停着的那一项：用键盘 ↑↓ 移动时看得见移到了哪 */
-.pty-choice-inline .pty-choice-option[data-selected='1'] { background: var(--bg-hover, #eef1f5); }
+/* 深色主题下以前是浅灰底配浅字看不清（--bg-hover 深色主题没定义，落回 #eef1f5）：改用各主题都有的品牌淡底 + 品牌字（2026-12-09）。 */
+.pty-choice-inline .pty-choice-option[data-selected='1'] { background: var(--brand-tint, var(--bg-hover, #eef1f5)); color: var(--brand-text, inherit); border-color: transparent; }
 .pty-choice-inline .pty-choice-keys { flex: none; opacity: .7; }
 .pty-choice-inline[data-mode='note'] .pty-choice-keys { display: none; }
 .codex-native-request + .codex-native-request { border-top: 1px solid #7777; margin-top: 14px; padding-top: 14px; }

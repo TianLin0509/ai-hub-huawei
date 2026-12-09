@@ -11,3 +11,10 @@
 .mr-group-composer.voice-enabled>.prompt-polish-tools{grid-column:4;grid-row:3}
 .mr-group-composer.voice-enabled:has(.prompt-polish-tools)>.mr-send-btn{grid-column:5}
 @media(max-width:1000px){.prompt-polish-status{max-width:85px}}
+/* 会话输入框（2026-12-09 加回）：和旁边的收起按钮同一套尺寸与边框，图标居中；整理中按钮变「取消」时按文字撑开。 */
+.composer-rail>.prompt-polish-tools{gap:6px}
+.composer-rail .prompt-polish-button,.composer-rail .prompt-polish-undo{height:28px;border-color:var(--border-subtle);background:var(--bg-secondary);color:var(--fg-muted)}
+.composer-rail .prompt-polish-button{width:28px;min-width:28px;padding:0}
+.composer-rail .prompt-polish-button[aria-busy="true"]{width:auto;padding:0 8px}
+.composer-rail .prompt-polish-button svg{width:16px;height:16px}
+.composer-rail .prompt-polish-button:hover,.composer-rail .prompt-polish-undo:hover{color:var(--fg-default);border-color:var(--brand);background:var(--bg-secondary)}

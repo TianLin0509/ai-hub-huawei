@@ -2,7 +2,7 @@
 .voice-button:focus-visible{outline:2px solid #55b7d7;outline-offset:2px}
 .voice-button:disabled{opacity:.5;cursor:wait}
 .voice-mic[aria-pressed=true]{color:#fff;background:#9c3333}
-.voice-status[hidden],.voice-button[hidden]{display:none!important}
+.voice-status[hidden],.voice-button[hidden],.voice-settings-dialog [hidden]{display:none!important}
 .voice-status{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;color:var(--fg-muted,#aab8cb)}
 .composer-status.voice-status-active>.composer-status-text,.composer-status.voice-status-active>.composer-status-detail{display:none}
 .composer-status.voice-status-active>.voice-status{flex:1}
@@ -27,3 +27,10 @@
 .voice-voiceprint-script{padding:8px 10px;border-radius:6px;background:var(--bg-secondary,#253143);font-size:14px!important;line-height:1.8!important}
 .voice-habit-times{display:flex;align-items:center;gap:6px;margin:4px 0 10px 24px;font-size:13px}
 .voice-settings-dialog .voice-habit-times input[type=time]{display:inline-block;width:auto;margin:0}
+
+/* 设置弹窗里的按钮：各主题下都像按钮（浅色主题的 ui-polish 会把 .voice-button 变成透明小字）。保存为主色实心，其余次级描边。 */
+:root .voice-settings-dialog .voice-actions .voice-button{min-height:32px;padding:6px 16px;border:1px solid var(--border-mid,#c9d0da);border-radius:8px;background:var(--surface-raised,#fff);color:var(--fg-strong,#1f2937);font-size:13px;line-height:1.4}
+:root .voice-settings-dialog .voice-actions .voice-button:hover:not(:disabled){border-color:var(--brand,#3478f6);color:var(--brand,#3478f6);background:var(--surface-raised,#fff)}
+:root .voice-settings-dialog .voice-actions .voice-button.voice-primary{border-color:var(--brand,#3478f6);background:var(--brand,#3478f6);color:var(--brand-ink,#fff)}
+:root .voice-settings-dialog .voice-actions .voice-button.voice-primary:hover:not(:disabled){filter:brightness(1.08);color:var(--brand-ink,#fff);background:var(--brand,#3478f6)}
+.voice-settings-dialog .voice-settings-footer{justify-content:flex-end;gap:10px;margin-top:18px;padding-top:14px;border-top:1px solid var(--border-subtle,#e5e7eb)}

@@ -88,6 +88,8 @@ export function gatewayBody(body, { noThinking = false, noTemplateKwargs = false
   out.stream_options = { include_usage: true };
   if (noThinking) out.chat_template_kwargs = { ...(object(out.chat_template_kwargs) ? out.chat_template_kwargs : {}), enable_thinking: false };
   if (noTemplateKwargs) delete out.chat_template_kwargs;
+  // 没有工具时整组工具字段都不发（2026-12-09）：vLLM / DeepSeek 等见到空 tools 或孤立的 tool_choice 回 400。
+  if (!Array.isArray(out.tools) || !out.tools.length) { delete out.tools; delete out.tool_choice; delete out.parallel_tool_calls; }
   return out;
 }
 // 后台小请求（2026-12-07）：不带工具、输出上限不超过 1024 的（起标题、判话题、摘要），或调用方标了 track=false 的，

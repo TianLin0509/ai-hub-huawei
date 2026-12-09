@@ -165,6 +165,9 @@ export function createCodexAdapter({defaultModel,resolve=null,maxTokensCap=32768
         resolveReasoning:item=>store.get(item.id)??summaryText(item),resolveToolArguments:id=>toolArgs.get(id),images:keepImages});
       // The verified Codex upstream contract requires exactly these controls.
       converted.tool_choice='auto';converted.parallel_tool_calls=true;delete converted.top_p;
+      // 空工具表不发：Codex 长对话压缩等请求 tools 为空，上游见到空数组回「`tools` must not be an empty array」。
+      // tool_choice / parallel_tool_calls 留着（公司 L1 要求固定带）；网关线路在 gatewayBody 里随无工具一起去掉。
+      if(Array.isArray(converted.tools)&&!converted.tools.length)delete converted.tools;
       for(const t of converted.tools||[])if(t.function&&t.function.strict!==false)delete t.function.strict;
       const maxTokens=capTokens(converted.max_tokens,maxTokensCap);if(maxTokens)converted.max_tokens=maxTokens;else delete converted.max_tokens;
       for(const m of converted.messages)if(m.content===null&&!m.tool_calls)m.content='';
@@ -214,6 +217,7 @@ export function createDshAdapter({defaultModel,resolve=null,maxTokensCap=32768,o
       });
       if(Array.isArray(clean.tools))clean.tools=clean.tools.filter(t=>t?.type==='function'&&object(t.function)).map(t=>({type:'function',function:{name:t.function.name,
         ...(typeof t.function.description==='string'?{description:t.function.description}:{}),parameters:object(t.function.parameters)?t.function.parameters:{type:'object',properties:{}}}}));
+      if(Array.isArray(clean.tools)&&!clean.tools.length)delete clean.tools; // 空工具表不发，上游会回 400
       onRequest({kind:'dsh',model:clean.model,thinking:thinkingOn});
       return tag(clean,'dsh');
     },

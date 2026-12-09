@@ -9,8 +9,8 @@ const REPO = path.resolve(__dirname, '..');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const freePort = () => new Promise((resolve, reject) => { const s = net.createServer(); s.on('error', reject); s.listen(0, '127.0.0.1', () => { const port = s.address().port; s.close(() => resolve(port)); }); });
 const arg = (name, fallback) => { const i = process.argv.indexOf('--' + name); return i > 0 ? process.argv[i + 1] : fallback; };
-// Controls removed from the session composer rail: voice, prompt polish (+ its agent entry), large editor (collapse restored 2026-12-07).
-const REMOVED = ['.voice-mic', '.prompt-polish-tools', '.fa-entry', '.composer-expand-editor'];
+// Controls removed from the session composer rail: the polish agent entry, large editor (collapse restored 2026-12-07; mic and prompt polish restored 2026-12-09).
+const REMOVED = ['.fa-entry', '.composer-expand-editor'];
 
 function seed(dir) {
   const { writeProbed } = require(path.join(REPO, 'core/codeagent-model-probe'));

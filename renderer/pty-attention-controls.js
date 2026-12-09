@@ -150,6 +150,7 @@ function createPtyAttentionControls({ onOpenTerminal, invoke, getSessionId, writ
       }
       options.hidden = false;
       element.hidden = false;
+      fitWrap();
       return;
     }
     if (currentKey && misses >= FALLBACK_AFTER) {
@@ -274,8 +275,28 @@ function createPtyAttentionControls({ onOpenTerminal, invoke, getSessionId, writ
     paint();
   }
 
+  // 一行放不下时（选项多或长、窗口窄、分屏）换成两段：第一行问题 + 「或按 ↑↓ 回车 / 去后台 / ×」，第二行起选项 chip 往下排
+  // （Issue #686，2026-12-09：以前整行不换行，问题被挤没、后几个选项被裁在右边）。一行放得下时版式不变。
+  let wrapObserver = null;
+  function fitWrap() {
+    delete element.dataset.wrap;
+    if (element.hidden || options.hidden || !element.isConnected || typeof question.getBoundingClientRect !== 'function') return;
+    const q = question.getBoundingClientRect(), o = options.getBoundingClientRect(), k = keysHint.getBoundingClientRect();
+    const wrapped = o.top > q.top + 2 || (k.height > 0 && k.top > q.top + 2) || element.scrollWidth > element.clientWidth + 1
+      || question.scrollWidth > question.clientWidth + 1;
+    if (wrapped) element.dataset.wrap = '1';
+    if (!wrapObserver && typeof ResizeObserver === 'function' && element.parentElement) {
+      let lastWidth = 0;
+      wrapObserver = new ResizeObserver(entries => {
+        const width = Math.round(entries[0]?.contentRect?.width || 0);
+        if (width !== lastWidth) { lastWidth = width; fitWrap(); }
+      });
+      wrapObserver.observe(element.parentElement);
+    }
+  }
   function dispose() {
     disposed = true;
+    wrapObserver?.disconnect(); wrapObserver = null;
     stop();
     clearTimeout(quietTimer);
     quietTimer = null;
