@@ -33,11 +33,12 @@ function fakeScene({ height, contentTop = 50, scrollTop = 0, scrollHeight = 1000
   await test('长消息块带悬停复制与复制为图片按钮，且不进卡片整体复制', () => {
     const long = 'x'.repeat(1300);
     const html = renderMessageBody(long, { escapeHtml: s => s, renderMarkdown: s => `<p>${s}</p>` });
-    assert.match(html, /<div class="conversation-long-actions" data-copy-exclude>/);
-    assert.match(html, /data-action="long-copy"/);
-    assert.match(html, /data-action="long-copy-image"/);
+    // 2026-12-09：长消息框的按钮换成与短回复同一个「复制 ▾」组件（renderer/reply-copy-menu.js）。
+    assert.match(html, /<div class="reply-copy" data-copy-exclude>/);
+    assert.match(html, /data-reply-copy="text"/);
+    assert.match(html, /data-reply-copy="image"/);
     const short = renderMessageBody('短消息', { escapeHtml: s => s, renderMarkdown: s => `<p>${s}</p>` });
-    assert.doesNotMatch(short, /long-copy/);
+    assert.doesNotMatch(short, /reply-copy/);
   });
 
   await test('一屏装得下：不滚动，一次截完并带四周留白', async () => {

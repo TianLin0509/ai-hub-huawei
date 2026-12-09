@@ -79,7 +79,8 @@ textarea.turn-perm-note { display: block; width: 100%; box-sizing: border-box; m
 .turn-foot-tools:focus-visible { outline: 2px solid var(--brand, #3478f6); outline-offset: 1px; border-radius: 3px; }
 
 /* 流式光标：正在逐字输出的回答末尾闪一个竖条 */
-.chat-message-bubble.is-streaming .turn-body > :last-child::after,
+.chat-message-bubble.is-streaming .turn-body > :last-child:not(.reply-copy-frame)::after,
+.chat-message-bubble.is-streaming .turn-body > .reply-copy-frame:last-child > :last-child::after,
 .chat-message-bubble.is-streaming .turn-body:not(:has(> *))::after {
   content: ''; display: inline-block; width: 7px; height: 1.05em; margin-left: 2px; vertical-align: -0.15em;
   background: var(--brand); animation: turn-caret-blink 1s steps(1) infinite;

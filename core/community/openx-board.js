@@ -24,9 +24,12 @@ const RANK_TOKEN_BYTES = 6;
 const RANK_SALT_RE = /^[0-9a-f]{16}$/;
 const PEER_TOKEN_PREFIX = 'hub-peer-token-v1:';
 const PEER_TOKEN_RE = /^[0-9a-f]{16}$/;
-const LIVE_STATUS_SET = new Set(['working', 'coding', 'meeting', 'ppt', 'writing', 'research', 'discuss', 'focus', 'idle', 'sleep']);
+const LIVE_STATUS_SET = new Set([
+  'working', 'coding', 'meeting', 'ppt', 'writing', 'research', 'discuss', 'focus',
+  'coffee', 'lunch', 'stretch', 'recharge', 'offwork', 'idle', 'sleep',
+]);
 const GREET_KIND_SET = new Set(['wave', 'coffee', 'night']);
-const MAX_ACTIVE_PEERS = 36;
+const MAX_ACTIVE_PEERS = 64;
 const MAX_BOARD_GREETS = 120;
 const HASH_IID_RE = /^[0-9a-f]{16}$/i;
 const BASE64URL_RE = /^[A-Za-z0-9_-]*$/;

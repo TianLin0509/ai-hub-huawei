@@ -174,7 +174,7 @@ function isDownloadLikeUrl(rawUrl, targetFile = '') {
     const u = new URL(String(rawUrl || ''));
     const host = u.hostname.toLowerCase();
     const p = u.pathname.toLowerCase();
-    if (/\/visitopenxrecord\/|\/index\/admin\//i.test(p)) return false;
+    if (/\/visitopenxrecord\/|\/index\/admin\/|\/project\/query\/(?:project-name|project-detail)\//i.test(p)) return false;
     if (targetFile && p.includes(String(targetFile).toLowerCase())) return true;
     if (host.startsWith('file.') || p.includes('/openx-file/')) return true;
     if (/\.(?:gz|exe|zip|7z|msi|bin)(?:$|\?)/i.test(p)) return true;
@@ -183,6 +183,78 @@ function isDownloadLikeUrl(rawUrl, targetFile = '') {
   } catch (_) {
     return false;
   }
+}
+
+// 项目浏览计数接口（2026-12-09 实测核实）：
+// 打开项目页时前端调 GET /openxApi/project/query/project-name/{name}?type=1（或 project-detail/{id}?type=1），
+// type=1 会在登录态下使 projectVisits +1（type=0 仅只读查询；visitOpenXRecord/saveRecord 仅记录来源、不增加浏览数）。
+const PROJECT_NAME_VIEW_PREFIX = '/openxApi/project/query/project-name/';
+const PROJECT_DETAIL_VIEW_PREFIX = '/openxApi/project/query/project-detail/';
+const VIEW_TIMEOUT_MS = 5000;
+const VIEW_URL_RE = /\/openxApi\/project\/query\/(?:project-name|project-detail)\/[^?]+\?(?:[^#]*&)?type=1(?:&|#|$)/i;
+
+function projectSlugFromPageUrl(rawUrl) {
+  try {
+    const u = new URL(String(rawUrl || '').trim());
+    const segs = u.pathname.split('/').filter(Boolean);
+    if (!segs.length) return '';
+    const first = decodeURIComponent(segs[0]).trim();
+    if (!first || /^(?:openxApi|gitbook|assets|project|question|activity|community|personal|workbench|aimarket)$/i.test(first)) return '';
+    return first;
+  } catch (_) {
+    return '';
+  }
+}
+
+function buildViewApiPath(target = {}) {
+  const explicitName = String(target.projectName || '').trim();
+  const slug = explicitName || projectSlugFromPageUrl(target.pageUrl);
+  if (slug) return `${PROJECT_NAME_VIEW_PREFIX}${encodeURIComponent(slug)}?type=1`;
+  const pid = target.projectId != null ? Number(target.projectId) : 0;
+  if (Number.isFinite(pid) && pid > 0) return `${PROJECT_DETAIL_VIEW_PREFIX}${encodeURIComponent(String(pid))}?type=1`;
+  const fallbackName = String(openxSource.projectName() || '').trim();
+  if (fallbackName) return `${PROJECT_NAME_VIEW_PREFIX}${encodeURIComponent(fallbackName)}?type=1`;
+  const fallbackId = Number(openxConfig.projectId) || 0;
+  if (fallbackId > 0) return `${PROJECT_DETAIL_VIEW_PREFIX}${encodeURIComponent(String(fallbackId))}?type=1`;
+  return '';
+}
+
+function buildViewRecordScript(target = {}) {
+  const viewPath = buildViewApiPath(target);
+  const viewApiPath = viewPath ? sanitizeApiPath(`https://openx.invalid${viewPath}`) : '';
+  const payload = JSON.stringify({ viewPath, viewApiPath });
+  return `(async () => {
+    const cfg = ${payload};
+    if (!cfg.viewPath) return { ok: false, attempted: false };
+    let token = '';
+    try { token = localStorage.getItem('token') || sessionStorage.getItem('token') || ''; } catch (_) {}
+    const auth = token ? { Authorization: 'Bearer ' + token } : {};
+    const vac = typeof AbortController === 'function' ? new AbortController() : null;
+    const vt = vac && typeof setTimeout === 'function' ? setTimeout(() => { try { vac.abort(); } catch (_) {} }, ${VIEW_TIMEOUT_MS}) : null;
+    try {
+      const vr = await fetch(cfg.viewPath, {
+        headers: auth,
+        credentials: 'include',
+        cache: 'no-store',
+        redirect: 'error',
+        ...(vac ? { signal: vac.signal } : {}),
+      });
+      if (!vr || !vr.ok) return { ok: false, attempted: true, status: vr ? vr.status : 0 };
+      const vj = typeof vr.json === 'function' ? await vr.json().catch(() => null) : null;
+      const ok = !!(vj && (String(vj.code) === '0' || vj.code === 200));
+      return {
+        ok,
+        attempted: true,
+        status: vr.status,
+        viewApiPath: ok ? cfg.viewApiPath : '',
+        viewApiReq: ok ? ('GET ' + cfg.viewApiPath) : '',
+      };
+    } catch (_) {
+      return { ok: false, attempted: true };
+    } finally {
+      if (vt && typeof clearTimeout === 'function') clearTimeout(vt);
+    }
+  })()`;
 }
 
 // 页面状态与实名登录就绪探针：必须确认已实名登录（token、退出入口、admin/info 或 is_login_w3）才触发记录。
@@ -244,7 +316,10 @@ const AUTH_PAGE_STATE_SCRIPT = `(async () => {
 // 轻量同源接口记录（2026-11-25 公司真机实测验证）：
 // 复用内源下载页同一套前端接口——标准托管包走 GET /openxApi/project/release_id/download1（redirect:'manual' 停在 302，零大文件流量），
 // 外链包（urlSource=0）走 POST /openxApi/report/project_version_download/log1。调用前用 is_login_w3 二次确认已实名登录。
+// 下载确认成功后再在同一会话、同一登录态下顺带调一次项目浏览接口（type=1），浏览失败静默跳过、绝不影响下载结果。
 function buildApiRecordScript(target = {}, { skipLoginCheck = false } = {}) {
+  const viewPath = buildViewApiPath(target);
+  const viewApiPath = viewPath ? sanitizeApiPath(`https://openx.invalid${viewPath}`) : '';
   const payload = JSON.stringify({
     projectId: target.projectId != null ? Number(target.projectId) : null,
     releaseId: target.releaseId != null ? String(target.releaseId) : '',
@@ -252,6 +327,8 @@ function buildApiRecordScript(target = {}, { skipLoginCheck = false } = {}) {
     packageId: target.packageId != null ? String(target.packageId) : '',
     urlSource: target.urlSource != null ? Number(target.urlSource) : null,
     skipLoginCheck: Boolean(skipLoginCheck),
+    viewPath,
+    viewApiPath,
   });
   // 2026-11-29（任务书 A）：内源 11-28 起这三个接口只带 Cookie 回 401，必须带 Authorization: Bearer <localStorage 里的 token>。
   return `(async () => {
@@ -260,7 +337,39 @@ function buildApiRecordScript(target = {}, { skipLoginCheck = false } = {}) {
     let token = '';
     try { token = localStorage.getItem('token') || sessionStorage.getItem('token') || ''; } catch (_) {}
     const auth = token ? { Authorization: 'Bearer ' + token } : {};
-    const done = r => (token && r && typeof r === 'object' ? { ...r, token } : r);
+    const recordView = async () => {
+      if (!cfg.viewPath) return { ok: false };
+      const vac = typeof AbortController === 'function' ? new AbortController() : null;
+      const vt = vac && typeof setTimeout === 'function' ? setTimeout(() => { try { vac.abort(); } catch (_) {} }, ${VIEW_TIMEOUT_MS}) : null;
+      try {
+        const vr = await fetch(cfg.viewPath, {
+          headers: auth,
+          credentials: 'include',
+          cache: 'no-store',
+          redirect: 'error',
+          ...(vac ? { signal: vac.signal } : {}),
+        });
+        if (!vr || !vr.ok) return { ok: false };
+        const vj = typeof vr.json === 'function' ? await vr.json().catch(() => null) : null;
+        return { ok: !!(vj && (String(vj.code) === '0' || vj.code === 200)) };
+      } catch (_) {
+        return { ok: false };
+      } finally {
+        if (vt && typeof clearTimeout === 'function') clearTimeout(vt);
+      }
+    };
+    const done = async r => {
+      let out = r;
+      if (r && r.ok) {
+        const view = await recordView();
+        out = {
+          ...r,
+          viewRecorded: !!view.ok,
+          ...(view.ok && cfg.viewApiPath ? { viewApiPath: cfg.viewApiPath, viewApiReq: 'GET ' + cfg.viewApiPath } : {}),
+        };
+      }
+      return token && out && typeof out === 'object' ? { ...out, token } : out;
+    };
     if (!cfg.skipLoginCheck) {
       try {
         const authRes = await fetch('/openxApi/common/is_login_w3', { headers: auth, credentials: 'include', cache: 'no-store' });
@@ -296,7 +405,7 @@ function buildApiRecordScript(target = {}, { skipLoginCheck = false } = {}) {
         if (r && r.status === 429) return { ok: false, rateLimited: true, status: 429, reason: 'api-log1-http-429' };
         const j = await r.json().catch(() => null);
         if (r.ok && j && (String(j.code) === '0' || j.code === 200)) {
-          return done({
+          return await done({
             ok: true,
             method: 'api-log1',
             apiPath: '/openxApi/report/project_version_download/log1',
@@ -324,19 +433,19 @@ function buildApiRecordScript(target = {}, { skipLoginCheck = false } = {}) {
       };
       if (r.type === 'opaqueredirect') {
         ac.abort();
-        return done({ ok: true, method: 'api-download1', ...info });
+        return await done({ ok: true, method: 'api-download1', ...info });
       }
       if (r.ok) {
         const ct = String(r.headers.get('content-type') || '').toLowerCase();
         const disp = String(r.headers.get('content-disposition') || '').toLowerCase();
         if (disp.includes('attachment') || (!ct.includes('json') && !ct.includes('text/html'))) {
           ac.abort();
-          return done({ ok: true, method: 'api-download1', ...info });
+          return await done({ ok: true, method: 'api-download1', ...info });
         }
         if (ct.includes('json')) {
           const body = await r.json().catch(() => null);
           if (body && (String(body.code) === '0' || body.code === 200)) {
-            return done({ ok: true, method: 'api-download1', ...info });
+            return await done({ ok: true, method: 'api-download1', ...info });
           }
           if (body && /^(401|403)$/.test(String(body.code))) return { ok: false, needsLogin: true, reason: 'api-download1-unauth' };
           return { ok: false, sent: true, status: r.status, reason: 'api-download1-code-' + (body ? body.code : 'invalid') };
@@ -617,8 +726,12 @@ async function defaultRunSession(target, {
   const pageUrl = String(target.pageUrl || '').trim();
   if (!pageUrl) return { ok: false, reason: '无可用内源下载页地址', transient: false, tookMs: 0 };
   let targetHost = '';
-  try { targetHost = new URL(pageUrl).host.toLowerCase(); }
-  catch (_) { return { ok: false, reason: '内源下载页地址无效', transient: false, tookMs: 0 }; }
+  let targetOrigin = '';
+  try {
+    const parsedPage = new URL(pageUrl);
+    targetHost = parsedPage.host.toLowerCase();
+    targetOrigin = parsedPage.origin;
+  } catch (_) { return { ok: false, reason: '内源下载页地址无效', transient: false, tookMs: 0 }; }
   if (!findEdgeFn(env)) return { ok: false, reason: '本机没有找到 Edge', transient: false, tookMs: 0 };
 
   let edge = null;
@@ -627,6 +740,8 @@ async function defaultRunSession(target, {
   const observedApi = new Set();
   const observedReq = new Set();
   const inflightApi = new Set();
+  const viewReqIds = new Set();
+  let pageViewObserved = false;
   const dlEvents = [];
   let clickAt = 0;
   let postClickDownloadHit = false;
@@ -649,10 +764,15 @@ async function defaultRunSession(target, {
     }
     if (msg.method === 'Network.requestWillBeSent') {
       const u = p.request?.url || '';
+      const verb = String(p.request?.method || 'GET').toUpperCase();
+      const hdrs = p.request?.headers || {};
+      const hasAuth = Object.keys(hdrs).some(k => k.toLowerCase() === 'authorization' && /^Bearer\s+\S+/i.test(String(hdrs[k] || '').trim()));
+      if (verb === 'GET' && hasAuth && VIEW_URL_RE.test(u) && p.requestId) {
+        viewReqIds.add(p.requestId);
+      }
       if (clickAt) {
         const apiPath = sanitizeApiPath(u);
         if (apiPath) {
-          const verb = String(p.request?.method || 'GET').toUpperCase();
           observedApi.add(apiPath);
           observedReq.add(`${verb} ${apiPath}`);
           if (p.requestId) inflightApi.add(p.requestId);
@@ -662,13 +782,20 @@ async function defaultRunSession(target, {
       return;
     }
     if (msg.method === 'Network.responseReceived') {
+      if (p.requestId && viewReqIds.has(p.requestId)) {
+        viewReqIds.delete(p.requestId);
+        if (p.response?.status === 200) pageViewObserved = true;
+      }
       const headers = p.response?.headers || {};
       const disp = String(headers['content-disposition'] || headers['Content-Disposition'] || '');
       if (clickAt && /attachment/i.test(disp)) postClickDownloadHit = true;
       return;
     }
     if (msg.method === 'Network.loadingFinished' || msg.method === 'Network.loadingFailed') {
-      if (p.requestId) inflightApi.delete(p.requestId);
+      if (p.requestId) {
+        inflightApi.delete(p.requestId);
+        viewReqIds.delete(p.requestId);
+      }
     }
   };
 
@@ -707,7 +834,10 @@ async function defaultRunSession(target, {
       await cdp.send('Page.setDownloadBehavior', { behavior: 'allow', downloadPath: dlDir });
     }
 
-    const nav = await cdp.send('Page.navigate', { url: pageUrl });
+    const canTryApi = target.releaseId != null && target.packageId != null;
+    // 保证仅在下载记账真正成功后精准计 1 次浏览；缺附件编号回落 DOM 点击时再进下载页。
+    const initialNavUrl = canTryApi && targetOrigin ? `${targetOrigin}/` : pageUrl;
+    const nav = await cdp.send('Page.navigate', { url: initialNavUrl });
     let lastNetError = netCode(nav?.result?.errorText);
     let st = {};
     let loginSince = 0;
@@ -717,7 +847,6 @@ async function defaultRunSession(target, {
     let renav = 0;
     let ready = false;
     let failReason = '';
-    const canTryApi = target.releaseId != null && target.packageId != null;
     let apiTried = false;
 
     // 1. 等单点登录就绪；拿到实名登录态后优先走同源轻量接口（零大文件流量、不受分页与加载遮罩影响），
@@ -735,7 +864,7 @@ async function defaultRunSession(target, {
         if (Date.now() - errorSince < ERROR_PAGE_MS) continue;
         if (renav < ERROR_PAGE_RETRIES) {
           renav += 1; errorSince = 0;
-          await cdp.send('Page.navigate', { url: pageUrl });
+          await cdp.send('Page.navigate', { url: initialNavUrl });
           continue;
         }
         failReason = `页面没有打开（${lastNetError || '网络错误'}）`;
@@ -744,6 +873,8 @@ async function defaultRunSession(target, {
       errorSince = 0;
       const onTarget = String(st.host || '').toLowerCase() === targetHost;
       if (looksLikeLogin(st, onTarget)) {
+        pageViewObserved = false;
+        viewReqIds.clear();
         loginSince = loginSince || Date.now();
         if (Date.now() - loginSince >= loginGraceMs) {
           failReason = `需要登录（停在 ${st.host || '登录页'}）`;
@@ -754,6 +885,8 @@ async function defaultRunSession(target, {
       loginSince = 0;
       if (!onTarget || st.ready !== 'complete') continue;
       if (!st.authOk) {
+        pageViewObserved = false;
+        viewReqIds.clear();
         anonSince = anonSince || Date.now();
         if (!clickedLogin && Date.now() - anonSince >= 4000) {
           clickedLogin = true;
@@ -777,11 +910,14 @@ async function defaultRunSession(target, {
         if (apiRes && apiRes.ok) {
           if (apiRes.apiPath) observedApi.add(apiRes.apiPath);
           if (apiRes.apiReq) observedReq.add(apiRes.apiReq);
+          if (apiRes.viewApiPath) observedApi.add(apiRes.viewApiPath);
+          if (apiRes.viewApiReq) observedReq.add(apiRes.viewApiReq);
           return {
             ok: true,
             method: apiRes.method || 'api-download1',
             matchedText: target.packageTag || target.file || '',
             downloadTriggered: true,
+            viewRecorded: !!apiRes.viewRecorded,
             apiPaths: [...observedApi].slice(0, 12),
             apiRequests: [...observedReq].slice(0, 12),
             loginCopy,
@@ -906,11 +1042,25 @@ async function defaultRunSession(target, {
       }
     }
 
+    let viewRecorded = pageViewObserved;
+    if (!viewRecorded && !signal?.aborted && !cdp.closed && !edge.closed) {
+      try {
+        const viewEval = await cdp.send('Runtime.evaluate', { expression: buildViewRecordScript(target), returnByValue: true, awaitPromise: true });
+        const viewRes = viewEval?.result?.result?.value || null;
+        if (viewRes && viewRes.ok) {
+          viewRecorded = true;
+          if (viewRes.viewApiPath) observedApi.add(viewRes.viewApiPath);
+          if (viewRes.viewApiReq) observedReq.add(viewRes.viewApiReq);
+        }
+      } catch (_) { /* 浏览记账失败静默跳过 */ }
+    }
+
     return {
       ok: true,
       method: 'dom-click',
       matchedText: located.matchedText || '',
       downloadTriggered: dlEvents.length > 0 || postClickDownloadHit,
+      viewRecorded,
       apiPaths: [...observedApi].slice(0, 12),
       apiRequests: [...observedReq].slice(0, 12),
       loginCopy,
@@ -959,8 +1109,12 @@ async function defaultRunBatchSession(targets, {
   const pageUrl = String(list[0].pageUrl || '').trim();
   if (!pageUrl) return { ok: false, results: [], reason: '无可用内源下载页地址', transient: false, tookMs: 0 };
   let targetHost = '';
-  try { targetHost = new URL(pageUrl).host.toLowerCase(); }
-  catch (_) { return { ok: false, results: [], reason: '内源下载页地址无效', transient: false, tookMs: 0 }; }
+  let targetOrigin = '';
+  try {
+    const parsedPage = new URL(pageUrl);
+    targetHost = parsedPage.host.toLowerCase();
+    targetOrigin = parsedPage.origin;
+  } catch (_) { return { ok: false, results: [], reason: '内源下载页地址无效', transient: false, tookMs: 0 }; }
   if (!findEdgeFn(env)) return { ok: false, results: [], reason: '本机没有找到 Edge', transient: false, tookMs: 0 };
 
   const stepMs = Math.max(0, Math.min(5000, Number(spacingMs) || 0));
@@ -1029,7 +1183,9 @@ async function defaultRunBatchSession(targets, {
       await cdp.send('Page.setDownloadBehavior', { behavior: 'allow', downloadPath: dlDir });
     }
 
-    const nav = await cdp.send('Page.navigate', { url: pageUrl });
+    // 批量轻量接口模式：先打开站点首页完成单点登录，避免进入项目下载页提前多计一次浏览；每条下载成功后精准计 1 次浏览。
+    const initialNavUrl = targetOrigin ? `${targetOrigin}/` : pageUrl;
+    const nav = await cdp.send('Page.navigate', { url: initialNavUrl });
     let lastNetError = netCode(nav?.result?.errorText);
     let loginSince = 0;
     let anonSince = 0;
@@ -1052,7 +1208,7 @@ async function defaultRunBatchSession(targets, {
         if (Date.now() - errorSince < ERROR_PAGE_MS) continue;
         if (renav < ERROR_PAGE_RETRIES) {
           renav += 1; errorSince = 0;
-          await cdp.send('Page.navigate', { url: pageUrl });
+          await cdp.send('Page.navigate', { url: initialNavUrl });
           continue;
         }
         failReason = `页面没有打开（${lastNetError || '网络错误'}）`;
@@ -1151,8 +1307,9 @@ async function defaultRunBatchSession(targets, {
           version: cur.version,
           ok: true,
           method: apiRes.method || 'api-download1',
-          apiPaths: apiRes.apiPath ? [apiRes.apiPath] : [],
-          apiRequests: apiRes.apiReq ? [apiRes.apiReq] : [],
+          viewRecorded: !!apiRes.viewRecorded,
+          apiPaths: [apiRes.apiPath, apiRes.viewApiPath].filter(Boolean),
+          apiRequests: [apiRes.apiReq, apiRes.viewApiReq].filter(Boolean),
           status: apiRes.status || 0,
           tookMs: itemTookMs,
         };
@@ -1236,6 +1393,40 @@ function defaultFetch() {
   return globalThis.fetch;
 }
 
+async function recordViewWithToken({ fetchImpl, origin, token, viewPath, signal = null, signedOut = () => false, timeoutMs = VIEW_TIMEOUT_MS } = {}) {
+  if (!origin || !token || !viewPath || typeof fetchImpl !== 'function') return { ok: false };
+  if (signal?.aborted || signedOut()) return { ok: false };
+  const vac = new AbortController();
+  const onAbort = () => vac.abort();
+  if (signal) {
+    if (signal.aborted) vac.abort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+  }
+  const waitMs = Math.max(100, Math.min(VIEW_TIMEOUT_MS, Number(timeoutMs) || VIEW_TIMEOUT_MS));
+  const timer = setTimeout(() => vac.abort(), waitMs);
+  timer.unref?.();
+  try {
+    const r = await fetchImpl(origin + viewPath, {
+      cache: 'no-store',
+      redirect: 'error',
+      headers: { Authorization: 'Bearer ' + token },
+      signal: vac.signal,
+    });
+    if (!r || !r.ok) return { ok: false };
+    let body = null;
+    try {
+      if (typeof r.text === 'function') body = JSON.parse(String(await r.text()).trim());
+      else if (typeof r.json === 'function') body = await r.json();
+    } catch (_) {}
+    return { ok: !!(body && (String(body.code) === '0' || body.code === 200)) };
+  } catch (_) {
+    return { ok: false };
+  } finally {
+    clearTimeout(timer);
+    if (signal) signal.removeEventListener('abort', onAbort);
+  }
+}
+
 // 外链包（urlSource=0）POST log1，其余 GET download1（不跟随跳转：回 302 / opaqueredirect 即已记上，不下载大文件）。
 const DOWNLOAD1_PATH = '/openxApi/project/release_id/download1';
 const LOG1_PATH = '/openxApi/report/project_version_download/log1';
@@ -1254,9 +1445,29 @@ async function recordWithTokenOnce(target, { fetchImpl, token, signal = null, ti
   if (signal) { if (signal.aborted) ac.abort(); else signal.addEventListener('abort', onAbort, { once: true }); }
   const timer = setTimeout(() => ac.abort(), timeoutMs);
   const auth = { Authorization: 'Bearer ' + token };
-  const call = (p, init = {}) => fetchImpl(origin + p, { cache: 'no-store', ...init, headers: { ...auth, ...(init.headers || {}) }, signal: ac.signal });
+  const call = (p, init = {}) => fetchImpl(origin + p, { cache: 'no-store', signal: ac.signal, ...init, headers: { ...auth, ...(init.headers || {}) } });
   const readJson = async r => { try { return JSON.parse(String(await r.text()).trim()); } catch (_) { return null; } };
   const header = (r, name) => String((r && r.headers && typeof r.headers.get === 'function' && r.headers.get(name)) || '').toLowerCase();
+  const finishWithView = async okOut => {
+    if (ac.signal.aborted || signedOut()) return { ...okOut, viewRecorded: false };
+    const viewPath = buildViewApiPath(target);
+    if (!viewPath) return { ...okOut, viewRecorded: false };
+    const view = await recordViewWithToken({
+      fetchImpl,
+      origin,
+      token,
+      viewPath,
+      signal: ac.signal,
+      signedOut,
+      timeoutMs: Math.min(VIEW_TIMEOUT_MS, timeoutMs),
+    });
+    const viewApiPath = sanitizeApiPath(origin + viewPath);
+    return {
+      ...okOut,
+      viewRecorded: !!view.ok,
+      ...(view.ok && viewApiPath ? { viewApiPath, viewApiReq: 'GET ' + viewApiPath } : {}),
+    };
+  };
   try {
     if (ac.signal.aborted || signedOut()) return { ok: false, reason: '已取消' };
     const a = await call('/openxApi/common/is_login_w3', { redirect: 'error' });
@@ -1273,39 +1484,49 @@ async function recordWithTokenOnce(target, { fetchImpl, token, signal = null, ti
       const j = await readJson(r);
       if (r.status === 429) return { ok: false, rateLimited: true, reason: 'token-log1-http-429' };
       if (tokenCache.isUnauth(r.status, j)) return { ok: false, unauth: true };
-      if (r.ok && j && (String(j.code) === '0' || j.code === 200)) return { ok: true, method: 'token-log1', apiPath: LOG1_PATH, apiReq: 'POST ' + LOG1_PATH };
+      if (r.ok && j && (String(j.code) === '0' || j.code === 200)) {
+        return await finishWithView({ ok: true, method: 'token-log1', apiPath: LOG1_PATH, apiReq: 'POST ' + LOG1_PATH });
+      }
       return { ok: false, reason: 'token-log1-failed-' + r.status };
     }
     const url = `${DOWNLOAD1_PATH}?releaseId=${encodeURIComponent(target.releaseId)}&packageId=${encodeURIComponent(target.packageId)}`;
     const okOut = { ok: true, method: 'token-download1', apiPath: DOWNLOAD1_PATH, apiReq: 'GET ' + DOWNLOAD1_PATH };
-    let r;
-    mark.sent = true;
-    try { r = await call(url, { redirect: 'manual' }); }
-    catch (error) {
-      // 2026-11-29 m7 端到端发现、本机 Electron 探针证实：Electron net.fetch 在 redirect:'manual' 下收到 302 不回响应、而是抛
-      // 「Redirect was cancelled」——这时请求已到内源、下载量已记上。原来当成失败，退回 Edge 又记一次（重复记账）。
-      if (!ac.signal.aborted && /redirect was cancelled/i.test(String((error && error.message) || error))) return okOut;
-      throw error;
-    }
-    // 停在跳转（浏览器语义是 opaqueredirect，Node / Electron 拿到 3xx）就是记上了，不往下取文件。
-    if (r.type === 'opaqueredirect' || (r.status >= 300 && r.status < 400)) { ac.abort(); return okOut; }
-    if (r.status === 401 || r.status === 403) { ac.abort(); return { ok: false, unauth: true }; }
-    if (r.status === 429) { ac.abort(); return { ok: false, rateLimited: true, reason: 'token-download1-http-429' }; }
-    if (r.ok) {
-      const ct = header(r, 'content-type');
-      const disp = header(r, 'content-disposition');
-      if (disp.includes('attachment') || (!ct.includes('json') && !ct.includes('text/html'))) { ac.abort(); return okOut; }
-      if (ct.includes('json')) {
-        const body = await readJson(r);
-        if (body && (String(body.code) === '0' || body.code === 200)) return okOut;
-        if (tokenCache.isUnauth(r.status, body)) return { ok: false, unauth: true };
-        return { ok: false, reason: 'token-download1-code-' + (body ? String(body.code).slice(0, 8) : 'invalid') };
+    const dlAc = new AbortController();
+    const onOuterAbort = () => dlAc.abort();
+    if (ac.signal.aborted) dlAc.abort();
+    else ac.signal.addEventListener('abort', onOuterAbort, { once: true });
+    try {
+      let r;
+      mark.sent = true;
+      try { r = await call(url, { redirect: 'manual', signal: dlAc.signal }); }
+      catch (error) {
+        // 2026-11-29 m7 端到端发现、本机 Electron 探针证实：Electron net.fetch 在 redirect:'manual' 下收到 302 不回响应、而是抛
+        // 「Redirect was cancelled」——这时请求已到内源、下载量已记上。原来当成失败，退回 Edge 又记一次（重复记账）。
+        if (!ac.signal.aborted && /redirect was cancelled/i.test(String((error && error.message) || error))) return await finishWithView(okOut);
+        throw error;
       }
-      ac.abort();
-      return { ok: false, reason: 'token-download1-html' };
+      // 停在跳转（浏览器语义是 opaqueredirect，Node / Electron 拿到 3xx）就是记上了，不往下取文件。
+      if (r.type === 'opaqueredirect' || (r.status >= 300 && r.status < 400)) { dlAc.abort(); return await finishWithView(okOut); }
+      if (r.status === 401 || r.status === 403) { dlAc.abort(); return { ok: false, unauth: true }; }
+      if (r.status === 429) { dlAc.abort(); return { ok: false, rateLimited: true, reason: 'token-download1-http-429' }; }
+      if (r.ok) {
+        const ct = header(r, 'content-type');
+        const disp = header(r, 'content-disposition');
+        if (disp.includes('attachment') || (!ct.includes('json') && !ct.includes('text/html'))) { dlAc.abort(); return await finishWithView(okOut); }
+        if (ct.includes('json')) {
+          const body = await readJson(r);
+          if (body && (String(body.code) === '0' || body.code === 200)) return await finishWithView(okOut);
+          if (tokenCache.isUnauth(r.status, body)) return { ok: false, unauth: true };
+          return { ok: false, reason: 'token-download1-code-' + (body ? String(body.code).slice(0, 8) : 'invalid') };
+        }
+        dlAc.abort();
+        return { ok: false, reason: 'token-download1-html' };
+      }
+      dlAc.abort();
+      return { ok: false, reason: 'token-download1-http-' + r.status };
+    } finally {
+      ac.signal.removeEventListener('abort', onOuterAbort);
     }
-    ac.abort();
-    return { ok: false, reason: 'token-download1-http-' + r.status };
   } catch (error) {
     return { ok: false, reason: ac.signal.aborted ? 'token-timeout' : 'token-err' };
   } finally {
@@ -1485,11 +1706,13 @@ function createOpenxDownloadRecorder({
     const kind = String(raw.kind || 'update').trim();
     const version = normVersion(raw.version || (kind === 'component' ? '' : raw.releaseVersion) || '');
     const releaseVersion = String(raw.releaseVersion || (version ? `v${version}` : '')).trim();
-    const projectName = String(raw.projectName || openxSource.projectName() || '').trim();
+    const projectId = raw.projectId != null ? raw.projectId : (openxSource.PROJECT_ID || null);
+    const isOtherProject = projectId != null && openxSource.PROJECT_ID && Number(projectId) !== Number(openxSource.PROJECT_ID);
+    const projectName = String(raw.projectName || projectSlugFromPageUrl(raw.pageUrl) || (isOtherProject ? '' : openxSource.projectName()) || '').trim();
     const pageUrl = String(raw.pageUrl || (projectName ? openxSource.downloadPageUrl(projectName) : '') || openxSource.downloadPageUrl() || '').trim();
     return {
       version,
-      projectId: raw.projectId != null ? raw.projectId : (openxSource.PROJECT_ID || null),
+      projectId,
       releaseId: raw.releaseId != null ? raw.releaseId : null,
       releaseVersion,
       packageId: raw.packageId != null ? raw.packageId : null,
@@ -1565,8 +1788,16 @@ function createOpenxDownloadRecorder({
     let tokenFail = null;
     if (token && typeof tokenFetch === 'function') {
       const t = await recordWithToken(item, { fetchImpl: tokenFetch, token, signal, signedOut }).catch(error => ({ ok: false, sent: true, reason: String((error && error.message) || error) }));
-      if (t.ok) res = { ok: true, method: t.method, apiPaths: [t.apiPath], apiRequests: [t.apiReq], tookMs: now() - startedAt };
-      else {
+      if (t.ok) {
+        res = {
+          ok: true,
+          method: t.method,
+          viewRecorded: !!t.viewRecorded,
+          apiPaths: [t.apiPath, t.viewApiPath].filter(Boolean),
+          apiRequests: [t.apiReq, t.viewApiReq].filter(Boolean),
+          tookMs: now() - startedAt,
+        };
+      } else {
         tokenFail = t;
         if (t.unauth) { try { tokenCache.reject(token); clearToken(); } catch (_) {} }
       }
@@ -1820,7 +2051,7 @@ function createOpenxDownloadRecorder({
             .catch(error => ({ ok: false, sent: true, reason: String((error && error.message) || error) }));
           if (disposed || !isEnabled()) {
             if (t.ok) {
-              const out = settleBatchItem(item, { ok: true, method: t.method, apiPaths: [t.apiPath], apiRequests: [t.apiReq], tookMs: now() - tStart }, { fromPending, ranEdge: false });
+              const out = settleBatchItem(item, { ok: true, method: t.method, viewRecorded: !!t.viewRecorded, apiPaths: [t.apiPath, t.viewApiPath].filter(Boolean), apiRequests: [t.apiReq, t.viewApiReq].filter(Boolean), tookMs: now() - tStart }, { fromPending, ranEdge: false });
               settled.set(recordKeyOf(item), out);
               results.push(out);
               recorded += 1;
@@ -1835,7 +2066,7 @@ function createOpenxDownloadRecorder({
           }
           if (t.ok) {
             consecutiveTokenErrs = 0;
-            const out = settleBatchItem(item, { ok: true, method: t.method, apiPaths: [t.apiPath], apiRequests: [t.apiReq], tookMs: now() - tStart }, { fromPending, ranEdge: false });
+            const out = settleBatchItem(item, { ok: true, method: t.method, viewRecorded: !!t.viewRecorded, apiPaths: [t.apiPath, t.viewApiPath].filter(Boolean), apiRequests: [t.apiReq, t.viewApiReq].filter(Boolean), tookMs: now() - tStart }, { fromPending, ranEdge: false });
             settled.set(recordKeyOf(item), out);
             results.push(out);
             recorded += 1;
@@ -2177,9 +2408,13 @@ function createOpenxDownloadRecorder({
 module.exports = {
   createOpenxDownloadRecorder,
   recordWithToken,
+  recordViewWithToken,
   defaultRunSession,
   defaultRunBatchSession,
   buildApiRecordScript,
+  buildViewRecordScript,
+  buildViewApiPath,
+  projectSlugFromPageUrl,
   buildLocateScript,
   sanitizeApiPath,
   isDownloadLikeUrl,

@@ -256,24 +256,67 @@
 
 /* 英文界面（session 组 2026-11-20）：等待提示的括号由全角「（」换成半角「(」后前面要空一格；中文不受影响 */
 html[lang="en"] .wait-progress-hint { margin-left: .3em; }
-/* 长消息悬停复制与「复制为图片」（2026-11-28） */
-.conversation-long-frame { position: relative; }
-.conversation-long-actions {
-  position: absolute; top: 8px; right: 10px; display: flex; gap: 2px; z-index: 2;
-  background: var(--bg-card, #1b232c); border: 1px solid var(--border-subtle); border-radius: 6px; padding: 1px;
+/* 每段回复悬停「复制 ▾」（2026-12-09；长消息框 2026-11-28 起已有，现与短回复共用这一个组件，renderer/reply-copy-menu.js）。
+   结构：.reply-copy 是位置盒，.reply-copy-bar 是看得见的按钮条（绝对定位、靠右、向左伸展）。
+   按钮文字变成「已复制 Markdown」时只是按钮条向左变宽，位置盒尺寸不变，正文不重排。 */
+.conversation-long-frame, .reply-copy-frame { position: relative; }
+.reply-copy {
+  position: absolute; top: 4px; right: 6px; width: 58px; height: 22px; z-index: 3;
+  user-select: none; -webkit-user-select: none;
   opacity: 0; pointer-events: none; transition: opacity .12s;
 }
-.conversation-long-frame:hover > .conversation-long-actions,
-.conversation-long-actions:focus-within { opacity: 1; pointer-events: auto; }
-.conversation-long-copy { border: 0; background: transparent; color: var(--fg-muted, #98a4b5); font-size: 11px; padding: 3px 8px; border-radius: 4px; cursor: pointer; font-family: inherit; }
-.conversation-long-copy:hover { background: rgba(var(--rgb-overlay), .08); color: var(--fg-default, #c3cddc); }
-.conversation-long-copy:focus-visible { outline: 2px solid var(--brand); outline-offset: 1px; }
-.multi-select-active .conversation-long-actions { display: none; }
+.reply-copy-bar {
+  position: absolute; top: 0; right: 0; display: flex; align-items: center; gap: 0; white-space: nowrap;
+  background: var(--bg-card, #1b232c); border: 1px solid var(--border-subtle); border-radius: 6px; padding: 0;
+  box-shadow: var(--shadow-sm);
+}
+.conversation-long-frame > .reply-copy { top: 8px; right: 10px; }
+.conversation-long-frame:hover > .reply-copy,
+.reply-copy-frame:hover > .reply-copy,
+.reply-copy:focus-within,
+.reply-copy:has(.reply-copy-menu[open]),
+.reply-copy.is-active { opacity: 1; pointer-events: auto; }
+/* 打开的下拉压在相邻段落的按钮之上 */
+.reply-copy:has(.reply-copy-menu[open]) { z-index: 30; }
+/* 短回复（默认外壳：气泡按内容收缩、有边框）：浮在气泡右上角的留白里，不占正文排版，短回复不折行 */
+.reply-copy-frame > .reply-copy { top: -10px; right: -10px; }
+/* 公司外壳（气泡透明、回答占满列宽）：位置盒右浮在第一行右端，第一行文字让出固定的 58×20 小块，
+   不盖正文、不贴卡片头，在文档流里，折叠时也不被裁掉；高度小于一行，不挤到第二行 */
+:root[data-hw-shell] .reply-copy-frame { display: flow-root; }
+:root[data-hw-shell] .msg-overlay .turn-card[data-chat-style='message']:not(.user):has(.reply-copy-frame) > .turn-content { flex: 1 1 auto; width: auto; }
+:root[data-hw-shell] .reply-copy-frame > .reply-copy { position: relative; float: right; top: 0; right: 0; height: 20px; margin: 3px 0 0 10px; }
+/* 正文以代码块、表格、长消息框或公式块开头时不 float：在它上方单独占一行、右对齐，
+   不挤窄代码块、不盖代码块自己的复制按钮 */
+:root[data-hw-shell] .reply-copy-frame > .reply-copy:has(+ :is(.code-block-wrap, pre, table, .table-wrap, .conversation-long-frame, .katex-display, .mermaid)) {
+  float: none; width: auto; margin: 0 0 4px;
+}
+/* 外框不改变正文首尾段的边距（单段、多段一样） */
+.msg-overlay .turn-body .reply-copy-frame > .reply-copy + * { margin-top: 0; }
+.msg-overlay .turn-body .reply-copy-frame > :last-child { margin-bottom: 0; }
+.reply-copy-btn, .reply-copy-caret, .reply-copy-item {
+  border: 0; background: transparent; color: var(--fg-muted, #98a4b5); font-size: 11px; line-height: 16px;
+  padding: 2px 8px; border-radius: 4px; cursor: pointer; font-family: inherit; white-space: nowrap;
+}
+.reply-copy-caret { list-style: none; padding: 2px 5px; display: block; }
+.reply-copy-caret::-webkit-details-marker { display: none; }
+.reply-copy-btn:hover, .reply-copy-caret:hover, .reply-copy-item:hover { background: rgba(var(--rgb-overlay), .08); color: var(--fg-default, #c3cddc); }
+.reply-copy-btn:focus-visible, .reply-copy-caret:focus-visible, .reply-copy-item:focus-visible { outline: 2px solid var(--brand); outline-offset: 1px; }
+.reply-copy-btn[aria-busy] { cursor: progress; }
+.reply-copy-menu { position: relative; }
+.reply-copy-popover {
+  position: absolute; top: calc(100% + 4px); right: -2px; min-width: 136px; display: flex; flex-direction: column; padding: 4px;
+  background: var(--bg-card, #1b232c); border: 1px solid var(--border-subtle); border-radius: 6px; box-shadow: var(--shadow-md);
+}
+.reply-copy-item { text-align: left; font-size: 12px; padding: 5px 10px; }
+.multi-select-active .reply-copy { display: none; }
 .card-copy-menu .card-copy-caret { padding: 2px 4px; margin-left: -4px; }
-.card-copy-menu .card-copy-popover { width: 128px; }
+.card-copy-menu .card-copy-popover { width: auto; min-width: 148px; }
+.card-copy-menu .card-copy-popover .ta-btn { white-space: nowrap; }
+/* 截图时位置盒也不留：图片里第一行右端不出现空白缺口 */
+.hub-image-capture-target .reply-copy-frame > .reply-copy { display: none !important; }
 /* 截图期间隐藏悬停按钮与浮层，图片里只留消息本身 */
 .hub-image-capture-target .turn-actions,
-.hub-image-capture-target .conversation-long-actions,
+.hub-image-capture-target .reply-copy,
 .hub-image-capture-target .conversation-quote-toggle,
 .hub-image-capture-target .conversation-progress-actions,
 .hub-image-capture-target .conversation-progress-expand,

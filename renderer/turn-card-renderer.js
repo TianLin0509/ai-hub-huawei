@@ -46,6 +46,20 @@ function createTurnCardRenderer(options = {}) {
       if (result && result.ok === false) throw new Error(result.reason || '复制失败');
     },
   } : nav.clipboard || { writeText: () => Promise.reject(new Error('剪贴板不可用')) };
+  // 「复制 ▾」用：可带 html（复制为 HTML 同时写 text/html 与 text/plain）。
+  // 独立渲染（没有 Hub 剪贴板服务）时用浏览器剪贴板；写不了 HTML 就如实回报只写了纯文本，不报「已复制 HTML」。
+  const replyCopyText = typeof options.copyText === 'function'
+    ? (text, extra) => options.copyText(text, { source: 'card-detail', silent: true, ...(extra || {}) })
+    : async (text, extra) => {
+      const ClipboardItem = win && win.ClipboardItem;
+      if (extra?.html && ClipboardItem && typeof nav.clipboard?.write === 'function') {
+        await nav.clipboard.write([new ClipboardItem({ 'text/html': new win.Blob([extra.html], { type: 'text/html' }),
+          'text/plain': new win.Blob([text], { type: 'text/plain' }) })]);
+        return { ok: true };
+      }
+      await clipboardApi.writeText(text);
+      return { ok: true, htmlDropped: !!extra?.html };
+    };
   const cssApi = options.CSS || (win && win.CSS) || {};
   const cssEscape = typeof cssApi.escape === 'function'
     ? (value) => cssApi.escape(String(value))
@@ -673,7 +687,10 @@ function renderCardActions(turn, context = {}) {
   const copy = activity ? '' : '<button class="ta-btn" data-action="copy" title="复制" aria-label="复制这条消息">复制</button>'
     // 2026-11-28：复制旁的下拉给「复制为图片」，把整张卡片按界面样式复制成图片。
     + '<details class="card-actions-menu card-copy-menu"><summary class="card-actions-more card-copy-caret" title="更多复制方式" aria-label="更多复制方式">▾</summary>'
-    + '<div class="card-actions-popover card-copy-popover"><button class="ta-btn" data-action="copy-image" title="把这张卡片按界面样式复制成图片">复制为图片</button></div></details>'
+    + '<div class="card-actions-popover card-copy-popover"><button class="ta-btn" data-action="copy-image" title="把这张卡片按界面样式复制成图片">复制为图片</button>'
+    // 2026-12-09：补「复制为 Markdown / HTML」（整张卡口径），与每段回复的「复制 ▾」同一份实现（renderer/reply-copy-menu.js）。
+    + '<button class="ta-btn" data-action="copy-markdown" title="复制这张卡片的 Markdown 原文">复制为 Markdown</button>'
+    + '<button class="ta-btn" data-action="copy-html" title="带格式复制，贴进聊天软件、邮件、Word 保留加粗、表格和列表">复制为 HTML</button></div></details>'
     + '<button class="ta-btn ta-quote" data-action="quote" title="引用到输入框：发送时带上来源，让 AI 知道你说的是哪一段" aria-label="引用这条消息">引用</button>'
     + webHandoff;
   const multi = '<button class="ta-btn ta-multi" data-action="multi-select">多选</button>';
@@ -810,13 +827,16 @@ function renderTurnCardContent(turn, context = {}) {
   // 公司助理会话（prepareTurnForRender 打的标）：正文里的出处编号 [mail:…] [msg:…] 换成灰色「出处」标签，
   // 点开交给助理页显示本机原文；别的会话一个字符都不动。
   const sourceTags = html => turn.assistantSourceMarks ? require('./assistant-source-marks').tagSourceMarks(html, escapeHtml) : html;
+  // 每段「复制 ▾」：Markdown 原文按「会话|回合」登记（流式覆盖同一条）；出处编号在卡片上是按钮、「复制」不带，Markdown 同样去掉。
+  const copyOpts = { copySlot: context.sessionId && turn.id ? `${context.sessionId}|${turn.id}` : '',
+    copyTransform: turn.assistantSourceMarks ? require('./reply-copy-menu').stripSourceMarks : null };
   const body = sourceTags(isProgress && !emptyNative ? require('./conversation-message-view').renderProgressRow(turn,
     {escapeHtml,renderMarkdown:renderMarkdownPreservingLocalPaths,foldLong:false,actions:renderCardActions(turn, context)})
     : emptyNative ? `<span class="turn-native-outcome">${escapeHtml(emptyNative)}</span>${versionSlot}`
     : (!isUser && require('./conversation-message-view').renderReplySegments(turn,
-      {collapseLong:turn.source==='antigravity-cli',escapeHtml,renderMarkdown:renderMarkdownPreservingLocalPaths}))
+      {collapseLong:turn.source==='antigravity-cli',copyMenu:true,...copyOpts,escapeHtml,renderMarkdown:renderMarkdownPreservingLocalPaths}))
       || require('./conversation-message-view').renderMessageBody(turn.assistantContext?.userText ?? turn.text,
-      {isUser,collapseLong:turn.source==='antigravity-cli',escapeHtml,renderMarkdown:renderMarkdownPreservingLocalPaths}));
+      {isUser,collapseLong:turn.source==='antigravity-cli',copyMenu:!isUser,...copyOpts,escapeHtml,renderMarkdown:renderMarkdownPreservingLocalPaths}));
   const peerBody = peerFold ? require('./conversation-message-view').renderMessageBody(peerFold.body,
       {isUser,collapseLong:false,escapeHtml,renderMarkdown:renderMarkdownPreservingLocalPaths})
       + `<details class="peer-notice-raw" data-copy-exclude><summary>原文</summary><pre data-i18n-skip>${escapeHtml(turn.text)}</pre></details>` : '';
@@ -1589,31 +1609,6 @@ function mountSessionTurnCard(sessionId, turn, opts = {}) {
 if (!options.root) win._mountSessionTurnCard = mountSessionTurnCard;
 
 
-// 长消息悬停按钮：只复制这段长消息（文字口径与卡片「复制」相同：用户看到的正文），或复制为图片。
-async function copyLongMessage(button) {
-  const frame = button.closest('.conversation-long-frame');
-  if (!frame || button.disabled) return;
-  const text = require('./visible-card-text').copyableCardText(frame.querySelector('.conversation-full-text'));
-  const original = button.textContent, originalTitle = button.title;
-  const reset = (label, title) => {
-    button.textContent = label; if (title) button.title = title;
-    setTimeout(() => { button.textContent = original; button.title = originalTitle; button.disabled = false; }, 1800);
-  };
-  button.disabled = true;
-  if (button.dataset.action === 'long-copy') {
-    try { await clipboardApi.writeText(text); reset('已复制'); }
-    catch (error) { reset('复制失败'); console.warn('[long-copy]', error); }
-    return;
-  }
-  button.textContent = '生成中…';
-  const imageCopy = require('./message-image-copy');
-  const result = await imageCopy.copyElementAsImage(frame, { doc, win, fallbackText: text,
-    copyText: value => clipboardApi.writeText(value) });
-  const shown = imageCopy.describeResult(result);
-  reset(shown.label, shown.notice || button.title);
-  if (shown.notice && typeof options.notify === 'function') options.notify(shown.notice, result.ok ? 'info' : 'error');
-}
-
 // click handler — code-copy + code-expand/collapse
 listen('click', (e) => {
   if (!options.root && e.target.closest('[data-split-secondary]')) return;
@@ -1628,12 +1623,8 @@ listen('click', (e) => {
       .catch(error=>{responseCopy.textContent='复制失败';console.warn('[conversation-response-copy]',error);});
     return;
   }
-  const longCopy = e.target.closest('[data-action="long-copy"],[data-action="long-copy-image"]');
-  if (longCopy) {
-    e.preventDefault();e.stopPropagation();
-    void copyLongMessage(longCopy);
-    return;
-  }
+  // 每段回复 / 长消息悬停的「复制 ▾」（2026-12-09）：只复制这一段。
+  if (require('./reply-copy-menu').handleClick(e, { copyText: replyCopyText, notify: options.notify, doc, win })) return;
   const messageCopy = e.target.closest('[data-action="conversation-copy"]');
   if(messageCopy) {
     e.preventDefault();e.stopPropagation();
@@ -1771,7 +1762,7 @@ listen('click', (e) => {
     renderReadOnlyCard(turn) {
       const root = doc.createElement('div');
       root.innerHTML = renderTurnCard({ ...turn, id: `search-preview-${turn.id || ''}` });
-      root.querySelectorAll('.turn-actions, [data-action]').forEach(node => {
+      root.querySelectorAll('.turn-actions, [data-action], .reply-copy').forEach(node => {
         if (node.classList.contains('conversation-image-thumb')) { node.removeAttribute('data-action'); node.disabled = true; }
         else node.remove();
       });

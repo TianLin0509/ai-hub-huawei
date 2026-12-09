@@ -9,7 +9,7 @@ const os = require('os');
 const path = require('path');
 const { collectScript, clickScript, DETAIL_SCRIPT } = require('./company-forum-browser');
 const { copyProfile, OWNER_FILE } = require('./company-attendance-edge');
-const { launchHeadlessEdge } = require('./edge-headless');
+const { launchHeadlessEdge, LOGIN_PAGE_ARGS } = require('./edge-headless');
 const { getChildLifecycle } = require('../core/child-lifecycle');
 
 const LOGIN_WORDS = /账号登录|扫码登录|密码登录|统一身份认证|统一认证|请输入(?:账号|密码|工号)|忘记密码/;
@@ -59,7 +59,8 @@ function createEdgeBrowser({ logger = console, env = process.env, idleMs = 20000
   // 起 Edge 走统一层：先拿名额（和门户待办、考勤共用，默认同时 1 个），登记 PID，最长 20 分钟后强收。
   async function start(waitMs) {
     sweepStale({ logger });
-    return launchHeadlessEdge({ purpose: '帖子取数', tag: 'hub-posts', env, logger, lifecycle, maxLifeMs, waitMs,
+    // 帖子三站都要过公司登录页拿免密票据：带上放行本机网络访问的参数（2026-12-09，280 用户报心声/稼先免密一直不成）。
+    return launchHeadlessEdge({ purpose: '帖子取数', tag: 'hub-posts', env, logger, lifecycle, maxLifeMs, waitMs, extraArgs: [...LOGIN_PAGE_ARGS],
       prepare: tmp => { copyProfile(tmp, env); } }); // 拷不到就用空白资料，靠单点登录与免密（2026-12-06 修：以前直接放弃）
   }
   // 按进程号结束整棵 Edge 进程树（只动自己启动的这一个），再删临时目录（登录状态副本），交还名额。
@@ -181,12 +182,14 @@ function createEdgeBrowser({ logger = console, env = process.env, idleMs = 20000
   function capture({ url, base = '', clickText = '', clickUnless = null, sections = [], api = null, maxMs = 25000, loginGraceMs = 0, until = null }) {
     return serial(() => withPage(api, async page => {
       const grace = Math.max(loginGraceMs, 40000);
-      await page.send('Page.navigate', { url });
+      // 打不开时 Page.navigate 带回网络错误码（如 net::ERR_PROXY_CONNECTION_FAILED），写进本机诊断，区分网络/代理与登录问题（2026-12-09）。
+      const nav = await page.send('Page.navigate', { url });
+      const navError = String(nav?.result?.errorText || '').slice(0, 60);
       await settle(page, { maxMs, until });
       let p = await page.run(collectScript(sections));
       const since = Date.now();
       while (onLogin(p, base) && Date.now() - since < grace) { await delay(2000); p = await page.run(collectScript(sections)); }
-      if (onLogin(p, base)) return { ...(p || { finalUrl: url, textLength: 0, text: '', links: [], sections: [] }), needsLogin: true, json: [], via: 'edge' };
+      if (onLogin(p, base)) return { ...(p || { finalUrl: url, textLength: 0, text: '', links: [], sections: [] }), needsLogin: true, json: [], via: 'edge', ...(navError ? { navError } : {}) };
       if (Date.now() - since > 1500) { await settle(page, { minMs: 1500, maxMs, until }); p = await page.run(collectScript(sections)) || p; }
       const haveData = clickUnless && page.out.some(r => clickUnless.test(String(r.url)));
       if (clickText && !haveData && await page.run(clickScript(clickText))) { await settle(page, { minMs: 2000, maxMs: 15000 }); p = await page.run(collectScript(sections)) || p; }

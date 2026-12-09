@@ -743,5 +743,17 @@
   "{0} 卡片接回的不是原会话": "{0} card reattached to a different session",
   "{0} 终端接回的不是原会话": "{0} terminal reattached to a different session",
   "补回终端里的轮次失败：{0}": "Could not restore the terminal turns: {0}",
-  "卡片还在启动，连上后再切权限。": "The card is still starting; switch permissions once it is connected."
+  "卡片还在启动，连上后再切权限。": "The card is still starting; switch permissions once it is connected.",
+  "复制这张卡片的 Markdown 原文": "Copy this card's original Markdown",
+  "带格式复制，贴进聊天软件、邮件、Word 保留加粗、表格和列表": "Copy with formatting; bold, tables and lists survive pasting into chat apps, email or Word",
+  "复制为 HTML": "Copy as HTML",
+  "只复制这一段回复的文字": "Copy only this part of the reply",
+  "把这一段按界面样式复制成图片": "Copy this part as an image, as shown on screen",
+  "复制这一段的 Markdown 原文": "Copy this part's original Markdown",
+  "已复制 Markdown": "Markdown copied",
+  "已复制 HTML": "HTML copied",
+  "这段没有可复制的文字": "Nothing to copy in this part",
+  "剪贴板暂时不可用": "Clipboard is temporarily unavailable",
+  "上一次复制还在进行，请稍候": "The previous copy is still in progress, please wait",
+  "这里不支持带格式复制，已改为复制纯文本。": "Formatted copy isn't supported here; copied plain text instead."
 }

@@ -469,6 +469,7 @@ function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels =
   });
   window.__communityOpenSquare = () => { void open(null, { forceSub: 'square', openInbox: true }); };
   ipcRenderer.on?.('community:greets', (_e, p) => { square?.applyGreets?.(p); });
+  ipcRenderer.on?.('community:live-status', (_e, p) => { square?.applyLiveStatus?.(p); });
   // 旧团队来信桌面通知仍兼容直达新版「团队」页。
   ipcRenderer.on?.('desktop-notification:open-session', (_e, p) => {
     const sid = p && typeof p.sessionId === 'string' ? p.sessionId : '';

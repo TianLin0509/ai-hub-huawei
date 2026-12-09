@@ -1,6 +1,6 @@
 'use strict';
 
-// 长消息悬停复制、卡片与长消息「复制为图片」：隔离实例真实点击，深浅两套主题各测一遍，图片落盘供目检。
+// 长消息悬停复制（2026-12-09 起是每段回复共用的「复制 ▾」组件）、卡片与长消息「复制为图片」：隔离实例真实点击，深浅两套主题各测一遍，图片落盘供目检。
 // 用法：node tests/e2e-message-image-copy-cdp.js [输出目录]
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -71,9 +71,9 @@ async function main() {
     await c.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 5, y: 5 });
     await sleep(300);
     // 1) 悬停出按钮
-    const before = await c.eval(`getComputedStyle(document.querySelector(${j(frame + ' > .conversation-long-actions')})).opacity`);
+    const before = await c.eval(`getComputedStyle(document.querySelector(${j(frame + ' > .reply-copy')})).opacity`);
     await point(frame, true); await sleep(250);
-    const after = await c.eval(`getComputedStyle(document.querySelector(${j(frame + ' > .conversation-long-actions')})).opacity`);
+    const after = await c.eval(`getComputedStyle(document.querySelector(${j(frame + ' > .reply-copy')})).opacity`);
     ev.hoverOpacity = [before, after];
     ev.hoverDebug = await c.eval(`(()=>{const f=document.querySelector(${j(frame)});const r=f.getBoundingClientRect();const e=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);return {hover:f.matches(':hover'),hit:e&&e.className,r:[r.x,r.y,r.width,r.height],ih:innerHeight}})()`);
     console.log(JSON.stringify(ev.hoverDebug));
@@ -81,18 +81,21 @@ async function main() {
     await shot(`20261128-${theme}-hover-long-actions.png`);
     // 2) 长消息复制：只含这一块正文
     await c.eval("require('electron').clipboard.writeText('SENTINEL')");
-    await click(frame + ' [data-action="long-copy"]'); await sleep(300);
+    await click(frame + ' [data-reply-copy="text"]'); await sleep(300);
     const text = await c.eval("require('electron').clipboard.readText()");
     ev.longCopyLength = text.length;
     assert.ok(text.startsWith('📌 长消息测试'), text.slice(0, 40));
     assert.ok(!/长消息 ·|展开全文|收起全文|复制为图片|codex|回答 1/.test(text), '混进了界面文字或别的消息');
     assert.ok(text.includes('function hello(name)') && text.includes('7 项通过'));
     // 3) 长消息复制为图片（超过一屏，要拼接）
+    await sleep(1900); // 等上一步「已复制」复原
+    await click(frame + ' .reply-copy-caret'); await sleep(150);
     const scrollerTop = await c.eval("document.getElementById('msg-overlay').scrollTop");
-    await click(frame + ' [data-action="long-copy-image"]');
-    await until(`!document.body.classList.contains('hub-image-capturing') && /已复制|失败/.test(document.querySelector(${j(frame + ' [data-action="long-copy-image"]')}).textContent)`, 30000,
-      `[document.body.className, document.querySelector(${j(frame + ' [data-action="long-copy-image"]')}).textContent, document.querySelector(${j(frame + ' [data-action="long-copy-image"]')}).title]`);
-    const label = await c.eval(`document.querySelector(${j(frame + ' [data-action="long-copy-image"]')}).textContent`);
+    await click(frame + ' [data-reply-copy="image"]');
+    const shown = frame + ' > .reply-copy .reply-copy-btn';
+    await until(`!document.body.classList.contains('hub-image-capturing') && /已复制|失败/.test(document.querySelector(${j(shown)}).textContent)`, 30000,
+      `[document.body.className, document.querySelector(${j(shown)}).textContent, document.querySelector(${j(shown)}).title]`);
+    const label = await c.eval(`document.querySelector(${j(shown)}).textContent`);
     const img = await readImage();
     const frameH = await c.eval(`document.querySelector(${j(frame)}).getBoundingClientRect().height`);
     ev.longImage = { label, size: img && img.size, frameHeight: frameH, scrollRestored: await c.eval("document.getElementById('msg-overlay').scrollTop") === scrollerTop };

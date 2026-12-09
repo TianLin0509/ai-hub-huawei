@@ -82,6 +82,7 @@
  "登录资料正被占用，稍后会再试": "Sign-in profile is in use, will retry later",
  "登录资料损坏，已重置，需要重新登录一次": "Sign-in profile was damaged and has been reset; please sign in once more",
  "Edge 没能启动，稍后会再试": "Edge failed to start, will retry later",
+ "后台浏览器正被别的功能（如帖子同步）占用，这次没查成；1 分钟后会自动再查，也可稍等片刻点「重试」": "The background browser is busy with another feature (such as post sync), so this check did not run. It will check again automatically in 1 minute, or wait a moment and click \"Retry\"",
  "Edge 被设了兼容性选项（例如「以管理员身份运行」），HUB-H 打不开它。点「一键取消」清掉 Edge 的兼容性设置（只影响 Edge），然后自动重新登录": "Edge has compatibility options set (e.g. \"Run as administrator\"), so HUB-H cannot open it. Click \"Turn off\" to clear Edge's compatibility settings (Edge only); sign-in then retries automatically",
  "这是整台电脑的设置，需要管理员：Edge 图标右键 → 属性 → 兼容性 → 更改所有用户的设置，取消其中的勾选（如「以管理员身份运行此程序」）后点重试": "This is set for all users and needs an administrator: right-click the Edge icon → Properties → Compatibility → Change settings for all users, clear the checkboxes (e.g. \"Run this program as an administrator\"), then retry",
  "一键取消": "Turn off",

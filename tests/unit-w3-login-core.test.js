@@ -52,6 +52,32 @@ test('免密判定：只有完成的 xGate 请求且无用户输入才能判开�
   assert.strictEqual(S.initialStatus(S.persistable({ xgate: 'on' })).xgate, 'on');
 });
 
+test('免密已确认 on：复用会话给不出证据时保持 on，只被反证改掉（2026-12-09）', () => {
+  const v = S.xgateVerdict, kept = S.xgateKept;
+  // 复用已有会话（没走登录页、没有 xGate 请求）：保持 on，且标记为沿用（不刷新确认时间）
+  assert.strictEqual(v({ outcome: 'ok', xgatePort: 'running' }, 'on'), 'on');
+  assert.strictEqual(kept({ outcome: 'ok', xgatePort: 'running' }, 'on'), true);
+  assert.strictEqual(v({ outcome: 'ok', xgatePort: 'unknown' }, 'on'), 'on', '端口探不出不算反证');
+  assert.strictEqual(v({ outcome: 'need-login', xgateBlocked: true, xgatePort: 'running' }, 'on'), 'on', '请求被浏览器拦下说明不了免密关了');
+  // 新证据：真看到免密完成 → on，但不是沿用
+  assert.strictEqual(kept({ outcome: 'ok', xgateOk: true, xgatePort: 'running' }, 'on'), false);
+  // 反证：停在密码页且 18080 可连 → off；18080 不在 → no-xgate（未登录）/ unknown（已登录）；要用户自己输入才登上 → unknown
+  assert.strictEqual(v({ outcome: 'need-login', xgatePort: 'running' }, 'on'), 'off');
+  assert.strictEqual(v({ outcome: 'need-login', xgatePort: 'absent' }, 'on'), 'no-xgate');
+  assert.strictEqual(v({ outcome: 'ok', xgatePort: 'absent' }, 'on'), 'unknown');
+  assert.strictEqual(v({ outcome: 'ok', manualInput: true, xgatePort: 'running' }, 'on'), 'unknown');
+  assert.strictEqual(kept({ outcome: 'need-login', xgatePort: 'running' }, 'on'), false);
+  // 没确认过 on 的不受影响
+  assert.strictEqual(v({ outcome: 'ok', xgatePort: 'running' }, 'unknown'), 'unknown');
+  assert.strictEqual(kept({ outcome: 'ok', xgatePort: 'running' }, 'unknown'), false);
+  // 状态机：沿用 on 不刷新免密确认时间，落盘仍是已确认
+  let s = S.reduce(S.initialStatus(), { type: 'result', outcome: 'ok', xgate: 'on', at: 1000 });
+  s = S.reduce(s, { type: 'result', outcome: 'ok', xgate: 'on', xgateKept: true, at: 9000 });
+  assert.deepStrictEqual([s.xgate, s.xgateAt, s.lastConfirmedAt, S.persistable(s).xgateVerified], ['on', 1000, 9000, true]);
+  s = S.reduce(s, { type: 'result', outcome: 'need-login', xgate: 'off', at: 12000 });
+  assert.deepStrictEqual([s.xgate, s.xgateAt, S.persistable(s).xgateVerified], ['off', 12000, false]);
+});
+
 test('页面判定 v2：可交互密码框持续 15 秒才未登录；xGate 尝试态不计时；账号接口才算登上', () => {
   const j = S.createPageJudge({ portalHost: 'portal.example', startedAt: 0 });
   assert.strictEqual(j.feed({ host: 'login.example', pwd: true }, 1000), null);

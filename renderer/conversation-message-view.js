@@ -40,24 +40,26 @@ function renderUserText(raw, escapeHtml) {
     : escapeHtml(index > 0 ? part.text.replace(/^\n/, '') : part.text)).join('');
   return `<div class="conversation-user-text">${html}</div>`;
 }
-function renderMessageBody(text, {isUser=false, plainProgress=false, foldLong=true, collapseLong=false, escapeHtml, renderMarkdown}) {
+// copySlot：回答卡传「会话|回合|段」，Markdown 原文按它登记（流式覆盖同一条）；copyTransform：登记前对原文的处理（如去掉出处编号）。
+function renderMessageBody(text, {isUser=false, plainProgress=false, foldLong=true, collapseLong=false, copyMenu=false, copySlot='', copyTransform=null, escapeHtml, renderMarkdown}) {
   // Hub 附带块（规则、工作区规则、记忆索引）不进卡片（2026-10-13 用户要求），在「发送内容」面板里看。
   const memory = isUser && require('../core/memory-index-envelope').splitMemoryIndex(text);
-  if (memory?.indexText) return renderMessageBody(memory.userText,{isUser,plainProgress,foldLong,collapseLong,escapeHtml,renderMarkdown});
+  if (memory?.indexText) return renderMessageBody(memory.userText,{isUser,plainProgress,foldLong,collapseLong,copyMenu,copySlot,copyTransform,escapeHtml,renderMarkdown});
   const raw=plainProgress && !isUser ? plainProgressText(text) : String(text || '');
   const body=isUser ? renderUserText(raw, escapeHtml) : renderMarkdown(raw);
-  if(!foldLong || (raw.length<1200 && raw.split('\n').length<32))return body;
+  // 2026-12-09：回复正文不论长短，悬停右上角都出「复制 ▾」（renderer/reply-copy-menu.js）；长消息框沿用同一个组件。
+  const copySource = () => (typeof copyTransform === 'function' ? copyTransform(String(text || '')) : String(text || ''));
+  if(!foldLong || (raw.length<1200 && raw.split('\n').length<32))return copyMenu && raw.trim() ? require('./reply-copy-menu').wrapBody(body, copySource(), copySlot) : body;
   // This is an explicit presentation fold of ONE source message. No invented
   // message boundaries, truncation of the source, or rewritten summary.
   // Reuse the complete, sanitized rendering: slicing Markdown can cut a fence,
   // link or emphasis delimiter. CSS clips the preview without changing source.
   // Keep block Markdown outside summary so tables/lists/code remain valid HTML.
-  return `<div class="conversation-long-frame"><details class="conversation-long-message"${collapseLong?'':' open'}><summary><span>长消息 · ${raw.length.toLocaleString('zh-CN')} 字 · </span><span class="conversation-expand-label">展开全文</span><span class="conversation-collapse-label">收起全文</span></summary>`
+  return `<div class="conversation-long-frame"${require('./reply-copy-menu').hostAttrs(copySource(), copySlot)}><details class="conversation-long-message"${collapseLong?'':' open'}><summary><span>长消息 · ${raw.length.toLocaleString('zh-CN')} 字 · </span><span class="conversation-expand-label">展开全文</span><span class="conversation-collapse-label">收起全文</span></summary>`
     + `<div class="conversation-full-text">${body}</div></details>`
     + `<div class="conversation-long-preview" data-copy-exclude>${body}</div>`
-    // 2026-11-28：悬停长消息出「复制 / 复制为图片」，只复制这一块。
-    + '<div class="conversation-long-actions" data-copy-exclude><button type="button" class="conversation-long-copy" data-action="long-copy" title="只复制这段长消息的文字">复制</button>'
-    + '<button type="button" class="conversation-long-copy" data-action="long-copy-image" title="把这段长消息按界面样式复制成图片">复制为图片</button></div></div>';
+    // 2026-11-28 起悬停长消息出复制按钮；2026-12-09 换成与短回复同一个「复制 ▾」组件，只复制这一块。
+    + require('./reply-copy-menu').menuHtml() + '</div>';
 }
 function gapLabel(ms) {
   const minutes = Math.floor(ms / 60000);
@@ -83,7 +85,7 @@ function renderReplySegments(turn, options) {
   if (!segments.length || single) return null;
   return segments.map((segment, index) => `<section class="reply-segment" data-message-id="${options.escapeHtml(segment.id || '')}">`
     + replyStamp(segment, segments[index - 1], segments.length > 1 && index === segments.length - 1, options.escapeHtml)
-    + renderMessageBody(segment.text, options) + '</section>').join('');
+    + renderMessageBody(segment.text, { ...options, copySlot: options.copySlot ? `${options.copySlot}|${segment.id || index}` : '' }) + '</section>').join('');
 }
 function phaseLabel(phase) {
   return ({commentary:'进展',final_answer:'结果',final:'结果',activity:'活动记录'})[phase] || '消息';

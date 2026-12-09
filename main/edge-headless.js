@@ -256,4 +256,9 @@ async function connectCdp(wsUrl, { openMs = 10000, sendMs = 15000, onEvent = nul
   return { ws, send, get closed() { return closed; }, close() { try { ws.close(); } catch { /* 已关 */ } } };
 }
 
-module.exports = { launchHeadlessEdge, connectCdp, findEdge, markOwner, browserPidOf, findByUserDataDir, OWNER_FILE };
+// 需要过公司统一登录页（并靠 xGate 免密）的调用方自己传进 extraArgs（2026-12-09）：登录页向本机 18080 要免密票据，
+// 新版 Edge 把登录站当公网时会拦下（LocalNetworkAccessPermissionDenied，无头时没人点允许）。登录中心 2026-12-08 起已带同一参数。
+// 不放进默认参数：其余调用方（下载、打包检查等）不走登录页，启动参数保持不变。
+const LOGIN_PAGE_ARGS = Object.freeze(['--disable-features=LocalNetworkAccessChecks']);
+
+module.exports = { LOGIN_PAGE_ARGS, launchHeadlessEdge, connectCdp, findEdge, markOwner, browserPidOf, findByUserDataDir, OWNER_FILE };

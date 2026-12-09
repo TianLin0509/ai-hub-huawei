@@ -7,8 +7,11 @@ const NICK_MAX = 12;
 const EDITIONS = ['public', 'member'];
 // 所在网络区域（2026-11-29）：只是黄区 / 绿区 / 蓝区三个固定词之一，识别不出就不带（汇总时算「其他」）。
 const ZONES = Object.freeze(['yellow', 'green', 'blue']);
-// 实时工作状态（2026-12-08 活人广场）：固定场景枚举，不含任何会议标题、项目名或对话内容；用户可在广场一键隐藏或手动切换。
-const LIVE_STATUSES = Object.freeze(['working', 'coding', 'meeting', 'ppt', 'writing', 'research', 'discuss', 'focus', 'idle', 'sleep']);
+// 实时工作状态（2026-12-08 活人广场；2026-12-09 v2 扩充生活续命态）：固定场景枚举，不含任何会议标题、项目名或对话内容；用户可在广场一键隐藏或手动切换。
+const LIVE_STATUSES = Object.freeze([
+  'working', 'coding', 'meeting', 'ppt', 'writing', 'research', 'discuss', 'focus',
+  'coffee', 'lunch', 'stretch', 'recharge', 'offwork', 'idle', 'sleep',
+]);
 // 轻问候手势（2026-12-08）：只收固定枚举，结构上绝不携带自由文本。
 const GREET_KINDS = Object.freeze(['wave', 'coffee', 'night']);
 const PEER_TOKEN_RE = /^[0-9a-f]{16}$/;

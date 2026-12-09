@@ -44,7 +44,7 @@ function prepare(el, doc) {
   for (const details of el.querySelectorAll?.('details.conversation-quote-toggle') || []) {
     if (!details.open) { details.open = true; restores.push(() => { details.open = false; }); }
   }
-  for (const menu of doc.querySelectorAll('details.card-actions-menu[open]')) {
+  for (const menu of doc.querySelectorAll('details.card-actions-menu[open], details.reply-copy-menu[open]')) {
     menu.open = false;
   }
   el.classList.add('hub-image-capture-target');

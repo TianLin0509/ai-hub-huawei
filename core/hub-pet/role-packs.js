@@ -173,8 +173,10 @@ function createRolePackStore({ assetsDir, dataDir, sources = SOURCES, fetchImpl 
         id, name: src?.name || name, bundled: src?.kind === 'bundled', installed: !!src, version: src?.version || (src?.kind === 'bundled' ? 'bundled' : null),
         bytes: src ? (src.kind === 'downloaded' ? dirBytes(src.dir) : null) : (entry ? entry.bytes : null),
         available: !!entry, update, preview, credit,
-        // preview 相对 renderer/hub-pet/ 写的；主窗口（renderer/index.html）用 previewMain。
+        // preview 相对 renderer/hub-pet/ 写的；主窗口（renderer/index.html）用 previewMain / assetBaseMain。
         previewMain: preview && preview.startsWith('../assets/') ? preview.slice(3) : preview,
+        assetBaseMain: src ? (src.assetBase.startsWith('../assets/') ? src.assetBase.slice(3) : src.assetBase) : null,
+        meta: src?.meta ? { poses: src.meta.poses || [], sequences: src.meta.sequences || [], clipped: src.meta.clipped || {} } : null,
       };
     });
   }

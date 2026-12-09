@@ -146,7 +146,7 @@ function createW3LoginCenter({
   let lowMemoryRetry = null;
   let lastPanelCheckAt = 0;
   let lastErrorAt = -Infinity;
-  let recoveryTimer = null, lastRecoveryAt = -Infinity;
+  let recoveryTimer = null, lastRecoveryAt = -Infinity, lastFeatureCheckAt = -Infinity;
   let writeRoomFlag = null, roomAck = null, roomQuiet = null;
 
   function enabled() {
@@ -190,7 +190,7 @@ function createW3LoginCenter({
   }
   const apply = action => {
     const at = now();
-    if (action.type === 'result') lastErrorAt = action.outcome === 'error' && !['pipe-retry', 'low-memory'].includes(action.reason) ? at : -Infinity;
+    if (action.type === 'result') lastErrorAt = action.outcome === 'error' && !['pipe-retry', 'low-memory', 'edge-busy'].includes(action.reason) ? at : -Infinity;
     if (action.type === 'result' && action.outcome === 'ok') clearLowMemoryRetry();
     setStatus({ ...W.reduce(status, { at, ...action }), bgChecking: action.type === 'result' ? false : status.bgChecking });
   };
@@ -539,9 +539,11 @@ function createW3LoginCenter({
   async function judgeXgate(result) {
     let port = 'unknown';
     try { port = await probe(); } catch { port = 'unknown'; }
-    const xgate = W.xgateVerdict({ outcome: result.outcome, manualInput: result.manualInput, xgateOk: result.xgateOk, xgateBlocked: result.xgateBlocked, xgatePort: port }, status.xgate);
-    log(`verdict outcome=${result.outcome} reason=${result.reason || '-'} xgate=${xgate} port=${port} ${result.evidence || ''}`.trim());
-    return xgate;
+    const obs = { outcome: result.outcome, manualInput: result.manualInput, xgateOk: result.xgateOk, xgateBlocked: result.xgateBlocked, xgatePort: port };
+    const xgate = W.xgateVerdict(obs, status.xgate);
+    const kept = W.xgateKept(obs, status.xgate);
+    log(`verdict outcome=${result.outcome} reason=${result.reason || '-'} xgate=${xgate}${kept ? '(kept)' : ''} port=${port} ${result.evidence || ''}`.trim());
+    return { xgate, kept };
   }
   function errorReason(e) {
     if (e?.code === 'W3_EDGE_COMPAT') { compatWhere = e.compatWhere || ''; return 'edge-compat'; }
@@ -549,6 +551,7 @@ function createW3LoginCenter({
     if (e?.code === 'W3_PIPE_RETRY') return 'pipe-retry';
     if (e?.code === 'W3_CLOSE_INCOMPLETE') return 'close-incomplete';
     if (e?.code === 'W3_PROFILE_BUSY') return 'busy';
+    if (e?.code === 'CHILD_QUEUE_TIMEOUT') return 'edge-busy';
     if (e?.code === 'W3_PROFILE_RESET') return 'profile-reset';
     if (/没有找到 Edge/.test(String(e?.message || ''))) return 'no-edge';
     return 'edge-failed';
@@ -557,10 +560,12 @@ function createW3LoginCenter({
   function showLowMemory(error, retryAction) {
     apply({ type: 'result', outcome: 'error', reason: 'low-memory', freeMB: error.freeMB, retryAction });
   }
-  function deferLowMemoryCheck() {
+  // force：用户点的检查、功能报未登录后的复核撞上名额排队（2026-12-09 审查 P1/P2-1）——这类复核不该因关了「后台静默确认」就丢掉，
+  // 1 分钟后补查一次（reason=retry，再撞上就按静默开关走，不无限重排）。
+  function deferLowMemoryCheck({ force = false } = {}) {
     if (status.bgChecking) setStatus({ ...status, bgChecking: false });
-    if (lowMemoryRetry || status.paused || !enabled() || settings.silentCheck === false) return;
-    lowMemoryRetry = timers.setTimeout(() => { lowMemoryRetry = null; silentTick(true); }, LOW_MEMORY_RETRY_MS);
+    if (lowMemoryRetry || status.paused || !enabled() || (!force && settings.silentCheck === false)) return;
+    lowMemoryRetry = timers.setTimeout(() => { lowMemoryRetry = null; if (!force) { silentTick(true); return; } let quietRoom = false; try { quietRoom = !!roomQuiet?.(); } catch { /* 判断不了就照常 */ } if (!quietRoom) check({ reason: 'retry' }).catch(() => {}); }, LOW_MEMORY_RETRY_MS);
     lowMemoryRetry?.unref?.();
   }
   function clearLowMemoryRetry() {
@@ -572,7 +577,7 @@ function createW3LoginCenter({
   // reason：user（用户点「检查」，胶囊转圈）、panel（打开面板自检，60 秒冷却）、silent（后台，不转圈）、feature（功能报未登录后复核，不转圈）。
   function check({ reason = 'user' } = {}) {
     if (!enabled() || logoutJob || loginJob || status.paused || status.state === 'logging-in') return Promise.resolve(publicStatus());
-    const quiet = reason === 'silent' || reason === 'feature' || reason === 'panel';
+    const quiet = reason === 'silent' || reason === 'feature' || reason === 'panel' || reason === 'retry';
     if (reason === 'panel') { if (now() - lastPanelCheckAt < PANEL_CHECK_COOLDOWN_MS) return Promise.resolve(publicStatus()); lastPanelCheckAt = now(); }
     if (!quiet && status.state !== 'checking') apply({ type: 'start', kind: 'check' });
     const memoryError = memoryErrorForOpen(false);
@@ -595,19 +600,27 @@ function createW3LoginCenter({
         const ctx = await openEdge({ visible: false, signal: ac.signal, waitMs: FEATURE_LOCK_WAIT_MS });
         const r = await visitPortal(ctx, { budgetMs: 45000, anyTab: false, signal: ac.signal });
         if (r.aborted || ac.signal.aborted) { settleAborted(); return publicStatus(); }
-        const xgate = await judgeXgate(r);
+        const { xgate, kept: xgateKept } = await judgeXgate(r);
         if (ac.signal.aborted) { settleAborted(); return publicStatus(); }
         if (r.outcome === 'error' && r.reason === 'edge-failed') await closeEdge();
         // 关闭旧 Edge 期间可能已经点了登录，此时确认结果已失效。
         if (ac.signal.aborted) { settleAborted(); return publicStatus(); }
         countMethod(r);
-        apply({ type: 'result', outcome: r.outcome, reason: r.outcome === 'ok' ? '' : r.reason, xgate });
+        apply({ type: 'result', outcome: r.outcome, reason: r.outcome === 'ok' ? '' : r.reason, xgate, xgateKept });
       } catch (e) {
         if (ac.signal.aborted || e.code === 'ABORT_ERR') { settleAborted(); return publicStatus(); }
         log(`check failed ${e.code || ''}`);
         if (e.code === 'CHILD_LOW_MEMORY') {
           if (quiet) deferLowMemoryCheck();
           else showLowMemory(e, 'check');
+          return publicStatus();
+        }
+        // 后台浏览器名额被别的功能（如帖子同步）占着、排队超时（2026-12-09，280 上一晚 8 次）：这只说明这次没查成，
+        // 不是 w3 的结论。后台确认保持上次状态、1 分钟后再试；用户点的「检查」给一句人话结论，不挡后续功能。
+        if (e.code === 'CHILD_QUEUE_TIMEOUT') {
+          if (quiet) settleAborted();
+          else apply({ type: 'result', outcome: 'error', reason: 'edge-busy' });
+          deferLowMemoryCheck({ force: reason === 'user' || reason === 'feature' });
           return publicStatus();
         }
         const why = errorReason(e);
@@ -646,7 +659,7 @@ function createW3LoginCenter({
         if (ac.signal.aborted) throw Object.assign(new Error('已取消'), { code: 'ABORT_ERR' });
         setStatus({ ...status, reason: '' });
         const r = await visitPortal(ctx, { budgetMs: loginMaxMs, signal: ac.signal, anyTab: true, automaticUntil });
-        const xgate = r.outcome === 'ok' ? await judgeXgate(r) : undefined; // 没登上：不改免密结论，也不刷新它的时间
+        const { xgate, kept: xgateKept } = r.outcome === 'ok' ? await judgeXgate(r) : {}; // 没登上：不改免密结论，也不刷新它的时间
         const closed = await closeEdge();
         if (stopping || status.paused) return publicStatus();
         if (!closed) {
@@ -655,7 +668,7 @@ function createW3LoginCenter({
         }
         if (ac.signal.aborted && r.outcome === 'ok') throw abortError();
         countMethod(r);
-        apply({ type: 'result', outcome: r.outcome, reason: r.outcome === 'ok' ? '' : (r.reason || 'cancelled'), xgate });
+        apply({ type: 'result', outcome: r.outcome, reason: r.outcome === 'ok' ? '' : (r.reason || 'cancelled'), xgate, xgateKept });
       } catch (e) {
         if (e.code === 'CHILD_LOW_MEMORY') {
           if (!stopping && !status.paused) showLowMemory(e, 'login');
@@ -952,8 +965,15 @@ function createW3LoginCenter({
       if (r?.ok && !r?.uncertain) {
         if (status.state !== 'ok' && !['logging-in', 'checking'].includes(status.state)) timers.setTimeout(() => { check({ reason: 'silent' }).catch(() => {}); }, 0);
       } else if (r?.needsLogin && !['logging-in', 'checking'].includes(status.state)) {
-        apply({ type: 'result', outcome: 'need-login' });
-        try { sendToRenderer('w3-login:attention', { feature }); } catch { /* 窗口未就绪 */ }
+        // 单个功能停在登录页不等于 w3 失效（2026-12-09，280 用户报「登录 1 分钟后变已过期」：帖子的稼先在外部合作域，
+        // 临时页只带门户主域的单点 Cookie，必然停在登录页，以前直接把登录中心打成 expired）。
+        // 与上面成功时对称：结论只认门户账号接口，这里只排一次后台复核（1 分钟内最多一次），已是未登录时走原来的恢复路径。
+        if (status.state === 'need-login') void reportNeedLogin(feature);
+        else if (now() - lastFeatureCheckAt >= PANEL_CHECK_COOLDOWN_MS) {
+          lastFeatureCheckAt = now();
+          log(`feature needs login (${String(feature).slice(0, 20)}), recheck portal`);
+          timers.setTimeout(() => { check({ reason: 'feature' }).catch(() => {}); }, 0);
+        }
       }
       log(`page run ${String(feature).slice(0, 20)} ok=${!!r?.ok} needsLogin=${!!r?.needsLogin}`);
       return r;

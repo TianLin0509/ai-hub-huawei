@@ -9,6 +9,7 @@ const { ensureInstallId } = require('../core/community/install-id');
 const { buildPayload } = require('../core/community/payload');
 const { createCommunityClient } = require('../core/community/client');
 const { cleanNick, LIVE_STATUSES, GREET_KINDS } = require('../core/community/schema');
+const { createStatusSmoother } = require('../core/community/live-status-detector');
 
 const HOST_SUMMARY_GAP_MS = 60 * 1000;
 const SEEN_GREETS_MAX = 200;
@@ -136,18 +137,29 @@ function createCommunityService({ dataDir, edition, version, profileController, 
   const diag = createDiagCounter(path.join(dataDir, 'community', 'diag-counts.json'), now);
   const livePrefs = createLivePrefsStore(path.join(dataDir, 'community', 'live-prefs.json'), now);
   const installId = () => iid || (iid = ensureInstallId(dataDir));
-  const autoLiveStatus = () => {
-    if (typeof getLiveStatus !== 'function') return '';
+  const smoother = createStatusSmoother({ confirmSamples: 2 });
+  const rawAutoLiveInfo = () => {
+    if (typeof getLiveStatus !== 'function') return { status: '', reason: '' };
     try {
-      const s = String(getLiveStatus() || '');
-      return LIVE_STATUSES.includes(s) ? s : '';
-    } catch { return ''; }
+      const raw = getLiveStatus();
+      if (raw && typeof raw === 'object') {
+        const s = String(raw.status || '');
+        return { status: LIVE_STATUSES.includes(s) ? s : '', reason: String(raw.reason || '') };
+      }
+      const s = String(raw || '');
+      return { status: LIVE_STATUSES.includes(s) ? s : '', reason: '' };
+    } catch { return { status: '', reason: '' }; }
   };
-  const currentLiveStatus = () => {
+  const autoLiveInfo = ({ smooth = false } = {}) => {
+    const raw = rawAutoLiveInfo();
+    return smooth ? smoother.push(raw) : raw;
+  };
+  const autoLiveStatus = () => autoLiveInfo().status;
+  const currentLiveStatus = ({ smooth = false } = {}) => {
     const lp = livePrefs.get();
     if (!lp.shareStatus) return '';
     if (lp.manualStatus) return lp.manualStatus;
-    return autoLiveStatus();
+    return autoLiveInfo({ smooth }).status;
   };
   // 所在区域（2026-11-29）：先用「自有 API → 公司模型」里手动选的区域，再用 CodeAgent 自己缓存的区域（.cac.json），都没有就不带。
   // 只是 yellow / green / blue 三个词之一，不带任何别的身份信息。
@@ -250,9 +262,11 @@ function createCommunityService({ dataDir, edition, version, profileController, 
     const h = getHost(), isHost = !!(h && h.isHost());
     const auto = (() => { try { return payload()?.nick || ''; } catch { return ''; } })();
     const lp = livePrefs.get();
+    const autoInfo = autoLiveInfo();
     return { ok: true, enabled: !!isEnabled(), available: !!edition, isHost, hostPaused: isHost ? h.store.readSettings().paused : false,
       nickname: cleanNick(pc()?.profile.state.nickname || ''), autoNick: auto, nick: auto,
-      shareStatus: lp.shareStatus, receiveGreets: lp.receiveGreets, myStatus: currentLiveStatus() };
+      shareStatus: lp.shareStatus, receiveGreets: lp.receiveGreets, myStatus: currentLiveStatus(),
+      autoStatus: autoInfo.status, autoReason: autoInfo.reason };
   }
   const outside = () => ({ ok: true, state: 'outside', note: '仅在公司内网可用', isHost: false, boards: { level: [], wxp: [], wtok: [], streak: [], ach: [] },
     versions: [], me: null, minK: 5, online: 0, activeNow: 0, today: 0, week: 0, total: 0, todayDelta: 0, weekDelta: 0, at: 0 });
@@ -297,11 +311,12 @@ function createCommunityService({ dataDir, edition, version, profileController, 
       return client.sendGreet({ toToken: String(req.toToken || ''), kind });
     },
     'get-greets': async (req = {}) => {
-      if (!edition || !isEnabled()) return { ok: true, inbox: [], unseenCount: 0, prefs: livePrefs.get(), myStatus: currentLiveStatus(), autoStatus: autoLiveStatus() };
+      const autoInfo = autoLiveInfo();
+      if (!edition || !isEnabled()) return { ok: true, inbox: [], unseenCount: 0, prefs: livePrefs.get(), myStatus: currentLiveStatus(), autoStatus: autoInfo.status, autoReason: autoInfo.reason };
       if (req.refresh === true && typeof client.pollInbox === 'function') await client.pollInbox();
       const inbox = typeof client.getInbox === 'function' ? client.getInbox() : [];
       const unseenCount = inbox.filter(g => g && g.id && !livePrefs.isSeen(g.id)).length;
-      return { ok: true, inbox, unseenCount, prefs: livePrefs.get(), myStatus: currentLiveStatus(), autoStatus: autoLiveStatus() };
+      return { ok: true, inbox, unseenCount, prefs: livePrefs.get(), myStatus: currentLiveStatus(), autoStatus: autoInfo.status, autoReason: autoInfo.reason };
     },
     'mark-greets-seen': (req = {}) => {
       const inbox = typeof client.getInbox === 'function' ? client.getInbox() : [];
@@ -313,20 +328,43 @@ function createCommunityService({ dataDir, edition, version, profileController, 
     },
     'set-live-prefs': (req = {}) => {
       const next = livePrefs.set(req || {});
+      const autoInfo = autoLiveInfo();
       if (edition && isEnabled() && typeof client.sendStatus === 'function') {
         client.sendStatus(currentLiveStatus(), { immediate: true });
       }
-      return { ok: true, ...next, myStatus: currentLiveStatus(), autoStatus: autoLiveStatus() };
+      return { ok: true, ...next, myStatus: currentLiveStatus(), autoStatus: autoInfo.status, autoReason: autoInfo.reason };
     },
   };
   let statusWatchTimer = null;
+  let lastPushedLiveKey = '';
+  function emitLiveStatus({ smooth = false } = {}) {
+    const lp = livePrefs.get();
+    const autoInfo = autoLiveInfo({ smooth });
+    const mySt = !lp.shareStatus ? '' : (lp.manualStatus || autoInfo.status);
+    const key = `${mySt}|${autoInfo.status}|${autoInfo.reason}|${lp.manualStatus}|${lp.shareStatus}`;
+    if (key !== lastPushedLiveKey) {
+      lastPushedLiveKey = key;
+      try {
+        sendToRenderer('community:live-status', {
+          myStatus: mySt,
+          autoStatus: autoInfo.status,
+          autoReason: autoInfo.reason,
+          prefs: lp,
+        });
+      } catch { /* 窗口没开 */ }
+    }
+    return mySt;
+  }
   function scheduleStatusWatch() {
     if (!(liveStatusPollMs > 0) || !edition || !isEnabled()) return;
     if (statusWatchTimer) timers.clearTimeout(statusWatchTimer);
     statusWatchTimer = timers.setTimeout(() => {
       statusWatchTimer = null;
       if (!isEnabled()) return;
-      try { client.sendStatus(currentLiveStatus()); } catch { /* 静默 */ }
+      try {
+        const st = emitLiveStatus({ smooth: true });
+        client.sendStatus(st);
+      } catch { /* 静默 */ }
       scheduleStatusWatch();
     }, liveStatusPollMs);
     statusWatchTimer?.unref?.();

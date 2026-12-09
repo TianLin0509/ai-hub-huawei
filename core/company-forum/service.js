@@ -365,7 +365,7 @@ class CompanyForum {
   writeDiagnostic(site, cap, entry) {
     try {
       const keys = v => v && typeof v === 'object' ? Object.keys(Array.isArray(v) ? (v[0] || {}) : v).slice(0, 30) : [];
-      this.write(`diagnostic-${site.id}.json`, { at: this.now(), finalUrl: cap.finalUrl, title: cap.title, textLength: cap.textLength, needsLogin: entry.needsLogin, ok: entry.ok,
+      this.write(`diagnostic-${site.id}.json`, { at: this.now(), finalUrl: cap.finalUrl, ...(cap.navError ? { navError: cap.navError } : {}), title: cap.title, textLength: cap.textLength, needsLogin: entry.needsLogin, ok: entry.ok,
         lists: entry.lists.map(l => ({ key: l.key, from: l.from, count: l.posts.length })),
         sections: (cap.sections || []).map(x => ({ heading: x.heading, found: !!x.found, links: (x.links || []).length, lines: (x.lines || []).slice(0, 12) })),
         links: (cap.links || []).length, sampleLinks: (cap.links || []).slice(0, 15),

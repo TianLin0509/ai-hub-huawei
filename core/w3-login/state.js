@@ -21,6 +21,7 @@ const REASONS = {
   'close-incomplete': '操作未完成：Edge 仍在占用登录资料，请稍后重试',
   'profile-reset': '登录资料损坏，已重置，需要重新登录一次',
   'edge-failed': 'Edge 没能启动，稍后会再试',
+  'edge-busy': '后台浏览器正被别的功能（如帖子同步）占用，这次没查成；1 分钟后会自动再查，也可稍等片刻点「重试」',
   'edge-compat': 'Edge 被设了兼容性选项（例如「以管理员身份运行」），HUB-H 打不开它。点「一键取消」清掉 Edge 的兼容性设置（只影响 Edge），然后自动重新登录',
   'low-memory': '电脑可用内存不足，暂时打不开登录用的浏览器。关掉占内存的程序后点重试。',
   'signed-out': '已退出 w3 登录，自动登录已暂停',
@@ -73,7 +74,8 @@ function reduce(s, a) {
       else if (a.outcome === 'need-login') { next.state = 'need-login'; if (!next.reason) next.reason = s.lastConfirmedAt ? 'expired' : 'not-logged-in'; }
       else { next.state = 'error'; if (!next.reason) next.reason = 'edge-failed'; }
       // 出错时沿用的旧结论不算新证据，不刷新时间（3 小时复查按它算，2026-12-08）。
-      if (XGATE.includes(a.xgate)) { next.xgate = a.xgate; if (a.outcome !== 'error' && (a.xgate !== 'unknown' || s.xgate === 'unknown')) next.xgateAt = a.at || Date.now(); }
+      // xgateKept：沿用已确认的「免密开着」（这次没新证据也没反证，2026-12-09），时间仍记最后一次真确认的时刻。
+      if (XGATE.includes(a.xgate)) { next.xgate = a.xgate; if (a.outcome !== 'error' && !a.xgateKept && (a.xgate !== 'unknown' || s.xgate === 'unknown')) next.xgateAt = a.at || Date.now(); }
       return next;
     }
     case 'logout':
@@ -88,16 +90,23 @@ function reduce(s, a) {
 // 免密三态判定（负责人决定 ⑤，取代设计 v2 §6）。obs：{ outcome:'ok'|'need-login'|'error', xgateOk, manualInput, xgatePort:'running'|'absent'|'unknown' }。
 //   on：本次登录/确认观察到登录站的 xGate 请求完成，期间没有用户输入。
 //   停在密码页时，按 18080 是否可连判 off / no-xgate。
-//   其余（直接复用已有会话、扫码、判断不了）一律 unknown（界面显示「未确认」），不沿用旧结论。出错时保持上次结论。
+//   其余（直接复用已有会话、扫码、判断不了）判 unknown（界面显示「未确认」）。出错时保持上次结论。
+//   例外（2026-12-09，用户在 280 上报「开着免密却显示未确认」）：上次已确认 on 时，复用会话这类「给不出证据」的结果保持 on；
+//   只有反证才改掉它：停在密码页且 18080 可连（off）、18080 不在（登录时 no-xgate，已登录时降为 unknown）、
+//   或本次登录要用户自己输入才登上（unknown）。真关掉免密的人下次会话过期时必停在密码页，会被改成 off。
 function xgateVerdict(obs = {}, prev = 'unknown') {
   const port = obs.xgatePort;
   if (obs.outcome === 'error') return prev;
   if (obs.outcome === 'ok' && obs.xgateOk && !obs.manualInput) return 'on';
-  // 登录页发了免密请求却被浏览器拦下（没到 xGate）：说明不了免密开没开，判「未确认」，不提示用户去开已经开着的免密（2026-12-08）。
   if (obs.outcome === 'need-login' && port === 'absent') return 'no-xgate';
-  if (obs.outcome === 'need-login' && obs.xgateBlocked) return 'unknown';
-  if (obs.outcome === 'need-login') return port === 'running' ? 'off' : 'unknown';
-  return 'unknown';
+  // 登录页发了免密请求却被浏览器拦下（没到 xGate）：说明不了免密开没开，判「未确认」，不提示用户去开已经开着的免密（2026-12-08）。
+  const fresh = obs.outcome === 'need-login' && !obs.xgateBlocked && port === 'running' ? 'off' : 'unknown';
+  if (fresh === 'unknown' && prev === 'on' && port !== 'absent' && !(obs.outcome === 'ok' && obs.manualInput)) return 'on';
+  return fresh;
+}
+// 这次的 on 是不是「沿用」而非新证据（沿用时不刷新免密确认时间）。
+function xgateKept(obs = {}, prev = 'unknown') {
+  return prev === 'on' && obs.outcome !== 'error' && xgateVerdict(obs, prev) === 'on' && !(obs.outcome === 'ok' && obs.xgateOk && !obs.manualInput);
 }
 
 // 页面判定器 v2（设计审 Codex ⑥、Antigravity P1-2/P1-3）：按采样逐次喂入，满足条件时给出结论。
@@ -156,4 +165,4 @@ function safeUrl(u) {
   try { const x = new URL(String(u)); return x.host + x.pathname.slice(0, 40); } catch { return ''; }
 }
 
-module.exports = { STATES, XGATE, REASONS, reasonText, initialStatus, persistable, reduce, xgateVerdict, createPageJudge, pillTone, safeUrl, LOGIN_HOST };
+module.exports = { STATES, XGATE, REASONS, reasonText, initialStatus, persistable, reduce, xgateVerdict, xgateKept, createPageJudge, pillTone, safeUrl, LOGIN_HOST };

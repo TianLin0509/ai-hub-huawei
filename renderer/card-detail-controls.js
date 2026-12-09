@@ -187,10 +187,8 @@ function createCardDetailControls({ document: doc, window: win, clipboard, resol
   }, true);
   listen(root || doc, 'click', event => {
     if (!root && event.target.closest('[data-split-secondary]')) return;
-    const currentMenu = event.target?.closest?.('.card-actions-menu');
-    doc.querySelectorAll('.card-actions-menu[open]').forEach(menu => {
-      if (menu !== currentMenu || event.target?.closest?.('.ta-btn')) menu.open = false;
-    });
+    // 卡片头菜单与每段回复的「复制 ▾」下拉：点外面收起、同一时刻只开一个（renderer/reply-copy-menu.js）。
+    require('./reply-copy-menu').closeMenusForClick(doc, event.target);
     const button = event.target?.closest?.('[data-action="tc-copy-result"],[data-action="tc-open-full-result"],[data-action="card-open-image"]');
     if (!button) return;
     event.preventDefault(); event.stopPropagation();
@@ -200,11 +198,7 @@ function createCardDetailControls({ document: doc, window: win, clipboard, resol
   });
   listen(root || doc, 'keydown', event => {
     if (event.key !== 'Escape') return;
-    doc.querySelectorAll('.card-actions-menu[open]').forEach(menu => {
-      const restoreFocus = menu.contains(doc.activeElement);
-      menu.open = false;
-      if (restoreFocus) menu.querySelector('summary')?.focus();
-    });
+    require('./reply-copy-menu').closeMenusForEscape(doc);
   });
   return { dialog, dispose() { for (const [element, type, handler, opts] of listeners) element.removeEventListener(type, handler, opts); } };
 }

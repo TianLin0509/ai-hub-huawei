@@ -12,13 +12,15 @@ const PORTAL = 'https://portal.example/';
 const delay = ms => new Promise(r => setTimeout(r, ms));
 
 // 页面剧本：按调用次数返回采样；超出后停在最后一个。账号接口按剧本项的 account 字段回答。
-function harness({ script = [], xgate = 'running', launchFail = 0, failCode = '', failExtra = {}, env = {}, testHooks = false, cookies = [], navError = '', noInitialTarget = false, attachRace = false, beforeSend, beforeClose, centerOpts = {} } = {}) {
+function harness({ script = [], xgate = 'running', launchFail = 0, failWhen = null, failCode = '', failExtra = {}, env = {}, testHooks = false, cookies = [], navError = '', noInitialTarget = false, attachRace = false, beforeSend, beforeClose, centerOpts = {} } = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'w3center-'));
   const rec = { launches: [], sent: [], sendTo: [], navigations: [], browsers: [], contexts: [], disposed: [], setCookies: [] };
   let failLeft = launchFail, step = 0, last = null, ctxN = 0, tgtN = 1;
   const launchBrowser = async opts => {
     rec.launches.push(opts);
     if (failLeft > 0) { failLeft -= 1; throw Object.assign(new Error('Edge 启动失败（EFAKE）'), failCode ? { code: failCode } : {}, failExtra); }
+    const whenCode = failWhen?.(rec.launches.length);
+    if (whenCode) throw Object.assign(new Error('Edge 启动失败（EFAKE）'), { code: whenCode });
     const listeners = new Set();
     const emit = m => { for (const f of listeners) f(m); };
     const conn = {
@@ -796,7 +798,7 @@ test('网络不通不误判未登录', async () => {
   await h.center.stop(); h.cleanup();
 });
 
-test('功能页走临时上下文：只在内存搬 Cookie，用完销毁；未登录判失效并闪胶囊', async () => {
+test('功能页走临时上下文：只在内存搬 Cookie，用完销毁；功能报未登录只排一次门户复核，不直接判失效', async () => {
   const cookies = [{ name: 'sso', value: 'v', domain: '.portal.example', path: '/', secure: true, httpOnly: true, expires: -1 }];
   const h = harness({ script: [PORTAL_PAGE], cookies });
   await h.center.check();
@@ -816,11 +818,119 @@ test('功能页走临时上下文：只在内存搬 Cookie，用完销毁；未�
   assert.strictEqual(h.center.status().lastConfirmedAt, confirmedAt, '写结果未知不算确认');
   const r2 = await h.center.withPage({ feature: 'room' }, async () => ({ ok: false, needsLogin: true }));
   assert.strictEqual(r2.needsLogin, true);
-  assert.deepStrictEqual([h.center.status().state, h.center.status().reason], ['need-login', 'expired']);
-  assert.ok(h.sent.some(x => x.ch === 'w3-login:attention' && x.data.feature === 'room'));
+  // 2026-12-09：单站停在登录页（如帖子的稼先在外部合作域）不把登录中心打成已过期；门户复核仍是已登录就保持绿。
+  assert.deepStrictEqual([h.center.status().state, h.center.status().reason], ['ok', '']);
+  assert.ok(!h.sent.some(x => x.ch === 'w3-login:attention'), '已登录时不闪胶囊');
+  await until(() => h.center.status().lastConfirmedAt > confirmedAt && !h.center.status().bgChecking);
+  assert.strictEqual(h.center.status().state, 'ok', '门户复核过一次，仍已登录');
+  // 1 分钟内再报不再复核
+  const again = h.center.status().lastConfirmedAt;
+  await h.center.withPage({ feature: 'room' }, async () => ({ ok: false, needsLogin: true }));
+  await new Promise(r => setTimeout(r, 100));
+  assert.strictEqual(h.center.status().lastConfirmedAt, again);
   await h.center.stop();
   assert.ok(!fs.existsSync(path.join(h.dataDir, 'w3-login', 'profile.lock')));
   h.cleanup();
+});
+
+async function until(fn, ms = 3000) {
+  const end = Date.now() + ms;
+  while (!fn()) { if (Date.now() > end) throw new Error('等待超时'); await new Promise(r => setTimeout(r, 10)); }
+}
+
+test('功能报未登录后门户复核确实已失效：照常判已过期（2026-12-09）', async () => {
+  const h = harness({ script: [PORTAL_PAGE, LOGIN_PAGE] });
+  try {
+    await h.center.check();
+    assert.strictEqual(h.center.status().state, 'ok');
+    await h.center.withPage({ feature: 'forum' }, async () => ({ ok: false, needsLogin: true }));
+    assert.strictEqual(h.center.status().state, 'ok', '功能结果本身不改总状态');
+    await until(() => h.center.status().state === 'need-login');
+    assert.strictEqual(h.center.status().reason, 'expired');
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('后台浏览器名额排队超时：后台确认保持上次结论，用户检查给 edge-busy、1 分钟后自动再查且不挡功能（2026-12-09）', async () => {
+  let busyLaunch = false;
+  const retries = [];
+  const timers = { clearTimeout, setInterval, clearInterval,
+    setTimeout(fn, ms) { if (ms === 60000) { retries.push(fn); return { unref() {} }; } return setTimeout(fn, ms); } };
+  const h = harness({ script: [PORTAL_PAGE], failWhen: () => (busyLaunch ? 'CHILD_QUEUE_TIMEOUT' : ''), centerOpts: { timers } });
+  try {
+    await h.center.check();
+    assert.strictEqual(h.center.status().state, 'ok');
+    await h.center.releaseIdle();
+    busyLaunch = true;
+    const s = await h.center.check({ reason: 'silent' });
+    assert.deepStrictEqual([s.state, s.reason, s.bgChecking], ['ok', '', false], '后台确认没查成：保持已登录');
+    assert.strictEqual(retries.length, 1, '后台确认排 1 分钟重试');
+    const f = await h.center.check({ reason: 'feature' });
+    assert.strictEqual(f.state, 'ok');
+    assert.strictEqual(retries.length, 1, '已排着的重试不重复排');
+    const u = await h.center.check({ reason: 'user' });
+    assert.deepStrictEqual([u.state, u.reason], ['error', 'edge-busy']);
+    assert.match(require('../core/w3-login/state').reasonText('edge-busy'), /1 分钟后会自动再查.*重试/);
+    busyLaunch = false;
+    const r = await h.center.withPage({ feature: 'x' }, async () => ({ ok: true }));
+    assert.strictEqual(r.ok, true, 'edge-busy 不在 1 分钟内挡住功能');
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('用户检查撞上名额排队：关了后台静默确认也在 1 分钟后补查一次并恢复（审查 P1）', async () => {
+  let busyLaunch = false;
+  const retries = [];
+  const timers = { clearTimeout, setInterval, clearInterval,
+    setTimeout(fn, ms) { if (ms === 60000) { retries.push(fn); return { unref() {} }; } return setTimeout(fn, ms); } };
+  const h = harness({ script: [PORTAL_PAGE], failWhen: () => (busyLaunch ? 'CHILD_QUEUE_TIMEOUT' : ''), centerOpts: { timers } });
+  try {
+    h.center.setSilent(false);
+    await h.center.check();
+    await h.center.releaseIdle();
+    busyLaunch = true;
+    const u = await h.center.check({ reason: 'user' });
+    assert.deepStrictEqual([u.state, u.reason], ['error', 'edge-busy']);
+    assert.strictEqual(retries.length, 1);
+    busyLaunch = false;
+    retries.shift()();
+    await until(() => h.center.status().state === 'ok');
+    // 补查本身再撞上排队：按静默开关（已关）不再无限重排
+    await h.center.releaseIdle();
+    busyLaunch = true;
+    await h.center.check({ reason: 'retry' });
+    assert.strictEqual(retries.length, 0);
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('功能报未登录后的复核撞上名额排队：关了静默确认仍补查，真过期最终判已过期（审查 P2-1）', async () => {
+  let busyLaunch = false;
+  const retries = [];
+  const timers = { clearTimeout, setInterval, clearInterval,
+    setTimeout(fn, ms) { if (ms === 60000) { retries.push(fn); return { unref() {} }; } return setTimeout(fn, ms); } };
+  const h = harness({ script: [PORTAL_PAGE, LOGIN_PAGE], failWhen: () => (busyLaunch ? 'CHILD_QUEUE_TIMEOUT' : ''), centerOpts: { timers } });
+  try {
+    h.center.setSilent(false);
+    await h.center.check();
+    assert.strictEqual(h.center.status().state, 'ok');
+    await h.center.withPage({ feature: 'forum' }, async () => { busyLaunch = true; return { ok: false, needsLogin: true }; });
+    await h.center.releaseIdle();
+    await until(() => retries.length === 1);
+    assert.strictEqual(h.center.status().state, 'ok', '复核没查成：先保持');
+    busyLaunch = false;
+    retries.shift()();
+    await until(() => h.center.status().state === 'need-login');
+    assert.strictEqual(h.center.status().reason, 'expired');
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('功能页开 Edge 撞上名额排队：报 edge-busy 而不是「Edge 没能启动」（审查 P2-2）', async () => {
+  const h = harness({ script: [PORTAL_PAGE], failWhen: n => (n >= 2 ? 'CHILD_QUEUE_TIMEOUT' : '') });
+  try {
+    await h.center.check();
+    await h.center.releaseIdle();
+    const r = await h.center.withPage({ feature: 'reader' }, async () => ({ ok: true }));
+    assert.strictEqual(r.launchFailed, true, '仍可走兜底');
+    assert.strictEqual(r.error, require('../core/w3-login/state').reasonText('edge-busy'));
+  } finally { await h.center.stop(); h.cleanup(); }
 });
 
 test('关闭后磁盘令牌自检：站点存储里出现令牌形态就删掉存储目录，Cookie 不动', () => {

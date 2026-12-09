@@ -6103,6 +6103,10 @@ require('./main/ipc/boot-splash-handlers').registerBootSplashIpc(ipcMain, { data
       try {
         const communityEdition = distribution.target === 'company' ? (distribution.featureEnabled('memberUpgrade') ? 'public' : 'member') : null;
         const { createCommunityService } = require('./main/community-service');
+        const { detectLiveStatus, createForegroundAppWatch } = require('./core/community/live-status-detector');
+        const fgAppWatch = (!isIsolatedHub() && communityEdition && process.platform === 'win32')
+          ? createForegroundAppWatch({ intervalSec: 6, logger: console })
+          : null;
         communityServiceRef = createCommunityService({ dataDir: getHubDataDir(), edition: communityEdition,
           version: distribution.editionVersion || app.getVersion(), profileController: () => profileController,
           receiverAddress: communityEdition ? sharedFeedbackReceiverAddress() : null,
@@ -6110,40 +6114,50 @@ require('./main/ipc/boot-splash-handlers').registerBootSplashIpc(ipcMain, { data
           isEnabled: () => optionalFeatures.get('community'),
           setEnabledFlag: on => applyOptionalFeature('community', on).then(() => broadcastOptionalFeatures()),
           getHost: () => communityHostRef, onHostPaused: paused => communityBoardAbort(!!paused), sendToRenderer,
-          // 2026-12-08 活人广场实时状态（开会 / 专注 / 做PPT / 写材料 / 查资料 / 讨论 / 敲代码 / 工作中 / 打盹 / 小憩，仅固定枚举，零私密内容）与桌宠收礼提醒。
+          // 2026-12-09 广场 v2 实时状态识别：结合会议 / 专注 / AI Hub 会话 / 前台应用进程名（绝不读窗口标题或内容），仅产出固定枚举。
           getLiveStatus: () => {
             try {
-              if (companyAssistantService?.meetings?.live?.size > 0) return 'meeting';
               const petSt = hubPetController?.getSettings?.();
-              if (petSt && Number(petSt.focusUntil) > Date.now()) return 'focus';
-              if (companyAssistantService?.isBusy?.()) return 'research';
-              let detected = '';
+              const sessions = [];
               if (sessionManager && sessionManager.sessions) {
+                const nowMs = Date.now();
                 for (const [, s] of sessionManager.sessions) {
                   if (!s || s.exited) continue;
                   let liteBusy = false;
                   try { liteBusy = typeof s.pty?.turnInFlight === 'function' && s.pty.turnInFlight() === true; } catch { liteBusy = false; }
-                  if (!s.agentTurnActive && !liteBusy) continue;
+                  const active = !!(s.agentTurnActive || liteBusy);
+                  const lastAt = Number(s.lastActivityAt || s.updatedAt || s.info?.updatedAt || 0);
+                  const recent = !active && lastAt > 0 && (nowMs - lastAt) < 3 * 60 * 1000;
+                  if (!active && !recent) continue;
                   const info = s.info || s;
-                  const scene = String(info.sceneId || info.scene || '').toLowerCase();
-                  if (info.meetingId || scene.includes('roundtable') || scene.includes('team')) { detected = 'discuss'; break; }
-                  if (scene.includes('ppt') || scene.includes('slide')) { detected = 'ppt'; break; }
-                  if (scene.includes('writ') || scene.includes('report') || scene.includes('doc')) { detected = 'writing'; break; }
-                  if (scene.includes('research') || scene.includes('study')) { detected = 'research'; break; }
                   const cwd = String(info.cwd || '');
-                  if (cwd && fs.existsSync(path.join(cwd, '.git'))) { detected = 'coding'; break; }
-                  detected = 'working';
+                  let hasGit = false;
+                  try { hasGit = !!(cwd && fs.existsSync(path.join(cwd, '.git'))); } catch { hasGit = false; }
+                  sessions.push({
+                    active,
+                    recent,
+                    sceneId: info.sceneId || info.scene || '',
+                    title: info.title || info.name || '',
+                    meetingId: info.meetingId || '',
+                    hasGit,
+                  });
                 }
               }
-              if (detected) return detected;
               let idleSec = 0;
               try { idleSec = powerMonitor.getSystemIdleTime(); } catch { idleSec = 0; }
-              if (idleSec >= 600) return 'sleep';
-              return 'idle';
+              return detectLiveStatus({
+                inMeeting: (companyAssistantService?.meetings?.live?.size || 0) > 0,
+                focusActive: !!(petSt && Number(petSt.focusUntil) > Date.now()),
+                assistantBusy: !!companyAssistantService?.isBusy?.(),
+                sessions,
+                foregroundApp: fgAppWatch ? fgAppWatch.current() : '',
+                idleSec,
+                now: Date.now(),
+              });
             } catch { return ''; }
           },
           onGreetNotice: notice => { try { require('./core/company-assistant/notice-bus').noticeBus().publish(notice); } catch { /* 通知总线未就绪 */ } },
-          liveStatusPollMs: isIsolatedHub() ? 0 : 30 * 1000,
+          liveStatusPollMs: isIsolatedHub() ? 0 : 15 * 1000,
           // AI_HUB_COMMUNITY_PULSE_MS 只供隔离 E2E 缩短首次与之后的间隔；正式实例忽略。
           clientOptions: {
             ...(isIsolatedHub() && Number(process.env.AI_HUB_COMMUNITY_PULSE_MS) > 0
@@ -6151,8 +6165,14 @@ require('./main/ipc/boot-splash-handlers').registerBootSplashIpc(ipcMain, { data
             ...(isIsolatedHub() ? {} : { inboxPollMs: 3 * 60 * 1000 }),
           } });
         communityServiceRef.registerIpc(ipcMain);
-        app.whenReady().then(() => communityServiceRef.start()).catch(() => {});
-        app.on('will-quit', () => communityServiceRef?.stop());
+        app.whenReady().then(() => {
+          communityServiceRef.start();
+          if (fgAppWatch && optionalFeatures.get('community')) fgAppWatch.start();
+        }).catch(() => {});
+        app.on('will-quit', () => {
+          fgAppWatch?.stop();
+          communityServiceRef?.stop();
+        });
       } catch (e) { console.warn('[community] 初始化失败：', e && e.message); }
       if (distribution.target === 'company') try {
         const { createCommunityCrewMain } = require('./main/community-crew-service');

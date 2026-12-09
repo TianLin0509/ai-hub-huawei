@@ -152,6 +152,7 @@
    "renderer/session-details.js",
    "renderer/session-runtime-status.js",
    "renderer/turn-card-renderer.js",
+   "renderer/reply-copy-menu.js",
    "renderer/turn-speed-display.js",
    "renderer/wait-progress.js",
    "renderer/concise-view.js",

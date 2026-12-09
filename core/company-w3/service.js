@@ -173,7 +173,8 @@ class CompanyW3 {
         }
         if (!r) {
           this.abort = new AbortController();
-          const edgeOptions = { url, readyUrl: readyUrlOf(url), script: collectScript(), accept: v => !!v?.login, signal: this.abort.signal };
+          // 门户待办要过公司登录页拿 xGate 免密票据：带上放行本机网络访问的参数（2026-12-09，与登录中心、帖子一致）。
+          const edgeOptions = { url, readyUrl: readyUrlOf(url), script: collectScript(), accept: v => !!v?.login, signal: this.abort.signal, extraArgs: ['--disable-features=LocalNetworkAccessChecks'] };
           const runEdge = async options => {
             try { return await this.deps.edgeRun({ ...edgeOptions, ...options }); }
             catch (e) { return { ok: false, error: e.message }; }

@@ -4817,44 +4817,20 @@ document.addEventListener('click', async (e) => {
     return;
   }
 
-  if (action === 'copy') {
-    // 复制用户实际看到的回答正文，不复制 markdown 围栏、toolCalls 原始块，
-    // 也不把 hover 出来的 Copy/Bash/展开按钮混进剪贴板。
-    const visibleText = copyableCardText(card.querySelector('.turn-body'));
-    if (btn.disabled) return;
-    const orig = btn.textContent;
-    btn.disabled = true;
-    btn.textContent = '复制中…';
-    try {
-      const result = await clipboardController.copyText(visibleText, { source: 'card', silent: true });
-      btn.textContent = result.ok ? '✓' : '复制失败';
-      if (!result.ok) clipboardController.showFeedback(result);
-    } catch (error) {
-      btn.textContent = '复制失败';
-      clipboardController.showFeedback({ ok: false, reason: error.message, source: 'card' });
-    } finally {
-      btn.disabled = false;
-      setTimeout(() => { btn.textContent = orig; }, 1500);
-    }
-    return;
-  }
-
-  if (action === 'copy-image') {
-    // 复制为图片（2026-11-28）：整张卡片按界面真实像素截成图；失败退回复制文字。
-    if (btn.disabled) return;
-    // 下拉菜单点完就收起，进度与结果写在卡片头看得见的「复制」按钮上。
-    const shownBtn = card.querySelector('.turn-actions .ta-btn[data-action="copy"]') || btn;
-    const orig = shownBtn.textContent;
-    btn.disabled = true;
-    shownBtn.textContent = '生成中…';
-    const imageCopy = require('./message-image-copy');
-    const result = await imageCopy.copyElementAsImage(card, { doc: document, win: window,
-      fallbackText: copyableCardText(card.querySelector('.turn-body')),
-      copyText: text => clipboardController.copyText(text, { source: 'card', silent: true }) });
-    const shown = imageCopy.describeResult(result);
-    shownBtn.textContent = shown.label;
-    if (shown.notice) showPreviewNotice(shown.notice, result.ok ? 'info' : 'error');
-    setTimeout(() => { shownBtn.textContent = orig; btn.disabled = false; }, 1500);
+  if (action === 'copy' || action === 'copy-image' || action === 'copy-markdown' || action === 'copy-html') {
+    // 卡片头「复制 ▾」：复制（用户看到的正文，不带 markdown 围栏、工具原始块和悬停按钮）、复制为图片（整张卡片按界面像素）、
+    // 复制为 Markdown（原文；用户消息剥掉 Hub 附带块，公司助理去掉出处编号）、复制为 HTML（2026-12-09）。
+    // 四项与每段回复的「复制 ▾」同一份实现和同一个按钮状态机：进度与结果写在看得见的「复制」按钮上，
+    // 结束即可再点，提示到时复原成「复制」，不会把上一轮的结果字样当成原文字。
+    btn.closest('details.card-copy-menu')?.removeAttribute('open');
+    const replyCopy = require('./reply-copy-menu');
+    const body = card.querySelector('.turn-body');
+    const format = ({ copy: 'text', 'copy-image': 'image', 'copy-markdown': 'markdown', 'copy-html': 'html' })[action];
+    await replyCopy.copyAs(format, { el: body, captureEl: card,
+      markdown: () => replyCopy.cardMarkdownSource(turn) || require('./markdown-copy').elementToMarkdown(body),
+      copyText: (text, extra) => clipboardController.copyText(text, { source: 'card', silent: true, ...(extra || {}) }),
+      shownBtn: card.querySelector('.turn-actions .ta-btn[data-action="copy"]') || btn,
+      notify: (message, level) => showPreviewNotice(message, level), doc: document, win: window });
     return;
   }
 
