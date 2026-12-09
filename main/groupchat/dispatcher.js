@@ -26,6 +26,7 @@ const {
 
 const RT_TRANSITIONAL_HARD_TIMEOUT_MS = 5 * 60 * 1000;
 const DSH_TERMINAL_SOFT_ALERT_MS = 30 * 1000;
+const PTY_INPUT_WAITING_REASON = 'terminal_input_waiting';
 const DSH_RESUME_REPLACED_TEXT = '原会话读不出来，已换新会话，之前的上下文不在了。';
 const DORMANT_NOT_WOKEN_TEXT = '这名成员在休眠、没有被唤醒，这条没有发给它；点「恢复后重发」唤醒它再发这条。';
 const PASTE_TRAPPED_TICK_MS = 3000;
@@ -83,6 +84,10 @@ function createGroupChatDispatcher(deps) {
     nativeRecoveryIdleMs = ACP_RECOVERY_LIMIT_MS,
     // 派发前唤醒休眠的目标成员（main/groupchat/tier-member-wake.js prepareTurn）；不给 = 原来的行为。
     prepareTurnTargets = null,
+    // 终端（PTY）会话「等你确认」的主进程记账（main.js hubPetPtyWait，钩子 PermissionRequest / 提问类工具开始写入）：
+    // sid → { at, text, tool } | null。群聊这一轮据此落到「等你处理」（负责人 #1106/#1124 S15）。
+    getPtyInputWaiting = null,
+    clearPtyInputWaiting = null,
   } = deps;
 
   groupChatWatcher.init({
@@ -610,6 +615,9 @@ function createGroupChatDispatcher(deps) {
     };
     let codexPromptSubmitted = false;
     let codexPromptSubmittedAt = 0;
+    // 终端承载的成员停在权限审批 / 提问上（钩子把会话标成需要你处理，waitingReason 如 claude-permission-request）：
+    // 这一轮落到可恢复的「等你在终端里处理」，不再在思考中 / 软提醒之间来回跳、挂到超时（负责人 #1106 S15）。
+    let ptyInputWaiting = false;
     try { transcriptTap.clearLastTokens(sid); }
     catch (error) { warn('[group-chat] clearLastTokens failed:', error && error.message); }
 
@@ -627,7 +635,7 @@ function createGroupChatDispatcher(deps) {
       ...((!native || native.isCliProvider) && /^deepseek-acp(?:-resume)?$/.test(String(waitKind)) ? { softAlertT1Ms: DSH_TERMINAL_SOFT_ALERT_MS } : {}),
       onSoftAlert: (level) => {
         try {
-          if (!silent) {
+          if (!silent && !ptyInputWaiting) {
             emitGroupChat('groupchat-soft-alert', {
               meetingId, turnNum, runId: opts.runId, attemptId: opts.attemptId,
               mode, sid, label, level,
@@ -651,7 +659,8 @@ function createGroupChatDispatcher(deps) {
         }
       },
       onAwaitingFinalText: ({ reason }) => {
-        if (!orch || !opts.attemptId) return;
+        // 停在权限确认 / 提问上时，转录末尾不是最终回答是正常的：保持「等你处理」，不改成「核对最终记录」（m15 P0-2）。
+        if (!orch || !opts.attemptId || ptyInputWaiting) return;
         try {
           const next = orch.updateAttempt(opts.attemptId, {
             status: ATTEMPT_AWAITING_FINAL_TEXT,
@@ -690,8 +699,31 @@ function createGroupChatDispatcher(deps) {
       streamTimer = setInterval(() => {
         if (watcher.isSettled()) { clearInterval(streamTimer); streamTimer = null; return; }
         const session = sessionManager.getSession(sid);
+        const wait = ptyInputWait(sid, promptSubmitSinceTs);
+        const needsInput = !!wait;
+        const attemptStatus = orch && opts.attemptId ? orch.getAttempt(opts.attemptId)?.status : null;
+        // 进出等待时改 attempt；等待期间若被别处改掉（如核对最终记录），补回 waiting。
+        if (needsInput !== ptyInputWaiting || (needsInput && attemptStatus && attemptStatus !== 'waiting')) {
+          ptyInputWaiting = needsInput;
+          try {
+            if (orch && opts.attemptId) {
+              const progress = orch.updateAttempt(opts.attemptId, needsInput
+                ? { status: 'waiting', reason: PTY_INPUT_WAITING_REASON, waitingText: wait.text || null }
+                : { status: ATTEMPT_RUNNING, reason: null, waitingText: null }, needsInput ? 'pty_input_waiting' : 'pty_input_resumed');
+              if (!silent) publishAttempt(meetingId, orch, progress);
+            }
+          } catch (error) { warn('[group-chat] pty input-waiting update failed:', error && error.message); }
+        }
         const kind = session?.transcriptKind || session?.kind || 'unknown';
         const result = groupChatWatcher.extractStreamingText(sid, kind);
+        if (needsInput) {
+          // 权限框前已经流出的正文保留，不清空（m15 P2）。
+          try {
+            onPartial({ sid, label, status: 'waiting', reason: PTY_INPUT_WAITING_REASON, attemptId: opts.attemptId, runId: opts.runId,
+              blocks: result.blocks, source: result.source || 'placeholder', text: result.text });
+          } catch (error) { warn('[group-chat] pty input-waiting partial failed:', error && error.message); }
+          return;
+        }
         const hasContent = result.text.length > 10 || result.blocks.length > 0;
         const buf = sessionManager.getSessionBuffer(sid) || '';
         const cleanBufLen = groupChatWatcher.cleanBufLen(buf);
@@ -1407,6 +1439,23 @@ function createGroupChatDispatcher(deps) {
     return s && typeof s.contextUsed === 'number' ? s.contextUsed : null;
   }
 
+  // 终端成员这一轮是否停在需要你处理的地方：Claude / CodeAgent 终端看主进程钩子记账（只认本轮开始之后记下的），
+  // 终端 Codex 看会话的运行真值（与 main.js 桌宠同源）。不用「答完最后一句带问号」这类推测。
+  function ptyInputWait(sid, sinceTs) {
+    try {
+      const w = typeof getPtyInputWaiting === 'function' ? getPtyInputWaiting(sid) : null;
+      if (w && Number(w.at) >= sinceTs) return { text: String(w.text || '') };
+    } catch (error) { warn('[group-chat] pty input-waiting read failed:', error && error.message); }
+    const rt = sessionManager.getSession(sid)?.runtimeTruth;
+    if (rt && rt.state === 'waiting' && /^codex-(permission-request|question)$/.test(String(rt.source || ''))
+        && Number(rt.observedAt) >= sinceTs) return { text: String(rt.evidence || '') };
+    return null;
+  }
+  function clearPtyWait(sid) {
+    try { if (typeof clearPtyInputWaiting === 'function') clearPtyInputWaiting(sid); }
+    catch (error) { warn('[group-chat] pty input-waiting clear failed:', error && error.message); }
+  }
+
   function groupMembersForMeeting(meeting, { includeDormant = false } = {}) {
     const subSids = Array.isArray(meeting && meeting.subSessions) ? meeting.subSessions : [];
     const specs = Array.isArray(meeting && meeting.slotSpecs) ? meeting.slotSpecs : [];
@@ -1669,6 +1718,8 @@ function createGroupChatDispatcher(deps) {
     //   runGroupChatTurn 也能在开等之前看到「我已经被中断了」。
     const scope = opts.attemptIds;
     if (!scope) meetingInterruptSeq.set(key, (meetingInterruptSeq.get(key) || 0) + 1);
+    // 停止本轮：终端里按 ESC 往往不发收尾钩子，等你确认的记账清掉，免得下一轮误进「等你处理」（m15 P1-2）。
+    if (!scope) for (const sid of meeting.subSessions || []) clearPtyWait(sid);
     let queueError = null;
     try {
       const orch = orchestratorFor(meetingId);
@@ -1726,6 +1777,8 @@ function createGroupChatDispatcher(deps) {
       : (scope || stopped.size > 0) ? [...stopped] : sidsStillBusy(sids);
     const signaled = [...nativeSignaled, ...signalInterruptToPty(
       signalTargets.filter(sid => !nativeHandled.has(sid) && !otherActiveSids.has(sid)), { repeat: !scope })];
+    // 按 attempt 精确停止（工作流 / 小队）：停下的成员同样清掉等你确认的记账（m15 #1131 P2-2）。
+    if (scope) for (const sid of stopped) clearPtyWait(sid);
     if (scope) return { ok: true, stopped: [...stopped], stoppedAttemptIds, signaled };
 
     // 有轮正卡在 sendToPty（watcher 还没建）时不要抢着收 idle：那一轮马上会在
@@ -2358,6 +2411,7 @@ function createGroupChatDispatcher(deps) {
             t.attempt = submitting;
             if (!silent) publishAttempt(meetingId, orch, submitting);
           }
+          clearPtyWait(t.sid);
           const sendResult = await groupChatWatcher.sendToPty(t.sid, t.prompt, t.kind, {
             clientSubmissionId: t.attemptId, workflowMessageId: workflowRun?.kind === 'orchestration' ? workflowRun.runId : undefined, metadata: { attemptId: t.attemptId, runId, meetingId, turnNum },
             ...(answerFiles && t.attemptId ? { groupAnswer: { meetingId, turnNum, runId, attemptId: t.attemptId,
@@ -3053,6 +3107,7 @@ function createGroupChatDispatcher(deps) {
   });
 
   function markProcessExitForSession(sessionId, exitInfo) {
+    clearPtyWait(sessionId);
     const watchers = matchingActiveWatchers(watcher => watcher.sid === sessionId);
     if (!watchers.length) return false;
     const adapted = exitInfo

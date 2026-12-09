@@ -36,7 +36,7 @@
 :root[data-sidebar-v3] .sidebar-seg-dot[hidden] { display: none; }
 
 /* 切到助理：会话列表、网页分组、归档收起，显示助理页；会话页时反过来 */
-:root[data-sidebar-v3] #session-sidebar[data-side-tab="assistant"] :is(#sidebar-web-group, #sidebar-archive-host) { display: none !important; }
+:root[data-sidebar-v3] #session-sidebar[data-side-tab="assistant"] :is(#sidebar-web-group, #sidebar-archive-host, .sidebar-meeting-trash) { display: none !important; }
 /* 助理页签（2026-12-06 改版）：公司助理 + 功能会话的行仍画在会话列表里，会话页藏起这一段，助理页只露这一段 */
 :root[data-sidebar-v3] #session-sidebar:not([data-side-tab="assistant"]) #session-list > .sidebar-bg-section { display: none !important; }
 :root[data-sidebar-v3] #session-sidebar[data-side-tab="assistant"] #session-list > :not(.sidebar-bg-section) { display: none !important; }

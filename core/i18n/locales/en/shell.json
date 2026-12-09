@@ -686,5 +686,7 @@
   "Qwen Code（千问）": "Qwen Code",
   "运行方式选了终端：对话在真实终端里进行。模型线路：{0}。": "Run mode is set to terminal: chats run in a real terminal. Model routes: {0}.",
   "这是旧版千问会话，中途换不了权限档；请新建一个 Qwen Code 会话。": "This is an older Qwen session and its permission level cannot be changed mid-session; please create a new Qwen Code session.",
-  "Qwen Code 的模型线路或钥匙变了，请先休眠这个会话再恢复（按新线路启动）": "Qwen Code's model route or key changed; put this session to sleep and resume it to start on the new route"
+  "Qwen Code 的模型线路或钥匙变了，请先休眠这个会话再恢复（按新线路启动）": "Qwen Code's model route or key changed; put this session to sleep and resume it to start on the new route",
+  "最近删除": "Recently deleted",
+  "最近删除的群聊：30 天内可以恢复": "Recently deleted group chats: restorable for 30 days"
 }

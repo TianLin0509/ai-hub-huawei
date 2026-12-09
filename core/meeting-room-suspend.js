@@ -18,6 +18,27 @@ const DEFAULT_REASON = 'meeting-room-complete';
 // 成员已经不在会话表里 = 它本来就睡着了，不是这次没收成。
 const SETTLED_ERRORS = new Set(['session-not-found']);
 
+// 用户点群聊 ✕ / 右键「休眠会议室」：先看全员能不能休眠（和 suspendSession 用同一套判据 _evaluateSuspendEligibility），
+// 有一位不能就返回 blocked、谁都不动——不停交付流程、不把在线成员休眠掉，群里照常收发（负责人 #1099 P0-1，消息必达）。
+function precheckMeetingSuspend(meetingId, deps = {}) {
+  const { meetingManager, sessionManager, reason = DEFAULT_REASON } = deps;
+  const meeting = meetingManager?.getMeeting?.(meetingId);
+  if (!meeting || typeof sessionManager?._evaluateSuspendEligibility !== 'function') return { ok: true, blocked: [], skipped: {} };
+  const blocked = [];
+  const skipped = {};
+  for (const sessionId of Array.isArray(meeting.subSessions) ? meeting.subSessions : []) {
+    if (!sessionId) continue;
+    let verdict;
+    try { verdict = sessionManager._evaluateSuspendEligibility(sessionId, { reason }); }
+    catch (error) { verdict = { ok: false, error: 'suspend-threw', message: error && error.message ? error.message : String(error) }; }
+    if (verdict && verdict.ok) continue;
+    const key = (verdict && verdict.error) || 'unknown';
+    skipped[key] = (skipped[key] || 0) + 1;
+    if (!SETTLED_ERRORS.has(key)) blocked.push({ sessionId, error: key, ...(verdict?.message ? { message: verdict.message } : {}) });
+  }
+  return { ok: !blocked.length, blocked, skipped };
+}
+
 function suspendMeetingRoom(meetingId, deps = {}) {
   const {
     meetingManager,
@@ -25,6 +46,7 @@ function suspendMeetingRoom(meetingId, deps = {}) {
     sendToRenderer = () => {},
     logger = console,
     reason = DEFAULT_REASON,
+    timings = null,   // 给了数组就记下每位成员 suspendSession 用了多少毫秒（只用于耗时日志，负责人 #1215）
   } = deps;
 
   if (!meetingId) return { ok: false, error: 'meeting-id-missing' };
@@ -44,11 +66,13 @@ function suspendMeetingRoom(meetingId, deps = {}) {
   for (const sessionId of Array.isArray(meeting.subSessions) ? meeting.subSessions : []) {
     if (!sessionId) continue;
     let result;
+    const startedAt = Date.now();
     try {
       result = sessionManager.suspendSession(sessionId, { reason });
     } catch (error) {
       result = { ok: false, error: 'suspend-threw', message: error && error.message ? error.message : String(error) };
     }
+    if (Array.isArray(timings)) timings.push({ sessionId, ms: Date.now() - startedAt, ok: !!(result && result.ok) });
     if (result && result.ok) {
       suspended.push(sessionId);
       continue;
@@ -80,4 +104,4 @@ function suspendMeetingRoom(meetingId, deps = {}) {
   return { ok: true, meetingId, reason, suspended, skipped, blocked, meetingDormant };
 }
 
-module.exports = { DEFAULT_REASON, suspendMeetingRoom };
+module.exports = { DEFAULT_REASON, precheckMeetingSuspend, suspendMeetingRoom };

@@ -2297,7 +2297,10 @@ class SessionManager extends EventEmitter {
   // 卡片成员 deny 自检（core/member-card-selfcheck.js）：每个 CodeAgent 版本核对一次；确认失效时把这名成员改回终端。
   // 说不准（模型出错、临时 serve 没起来等）时再核对，最多三次；仍说不准按「没通过」处理：这名成员改回终端（终端方式有 hook 守卫），结论不落盘、下次再核对。
   // 在有结论之前，写类工具的权限请求先等着（_memberCardGate）。
-  _memberCardSelfcheck(id, driver, { config, env, model, provider }) {
+  _memberCardSelfcheck(id, driver, { config, env, model, provider, meetingId = '' }) {
+    // 群聊成员不做 deny 自检、也不为它等（2026-12-09 定：群聊怎么快怎么来）：消息直接发出、权限请求不等，
+    // 只读 / 可写、工作目录限制等本地判定照旧在成员守卫里即时做完。自检只留给组队成员。
+    if (meetingId) return;
     const selfcheck = require('./member-card-selfcheck');
     const caps = require('./codeagent-capabilities');
     if (!this.memberCardSelfcheckWait) this.memberCardSelfcheckWait = new Map();
@@ -3421,7 +3424,7 @@ class SessionManager extends EventEmitter {
         setTimeout(() => { void ptyProcess.guardFallback(why, 'member-mirror'); }, 0);
       } else {
         // 自检另起自己的镜像用户目录（core/member-card-selfcheck.js），这里给真实环境，不借成员的。
-        this._memberCardSelfcheck(id, ptyProcess, { config: codeagentConfig, env: sessionEnv,
+        this._memberCardSelfcheck(id, ptyProcess, { config: codeagentConfig, env: sessionEnv, meetingId: opts.meetingId || '',
           model: codeagentLaunch?.fixedModel || codeagentLaunch?.model || opts.codeagentRouteModel || opts.model || '', provider: opts.codeagentModelProvider || '' });
       }
     }

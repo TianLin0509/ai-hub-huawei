@@ -27,10 +27,10 @@ class ServeHost extends EventEmitter {
   // key：登记名（共享 serve 按账号配置目录；卡片成员专用 serve 按会话，core/member-card-serve.js）。
   // settingsFile / keepHubIdentity：卡片成员专用 serve 的叠加设置与身份变量（core/codeagent-serve.js）。
   constructor({ command, configDir, configDirEnv, cwd, env, spawnImpl, idleCloseMs = IDLE_CLOSE_MS, readyTimeoutMs = READY_TIMEOUT_MS, jobQos = defaultJobQos,
-    key = '', settingsFile = '', keepHubIdentity = false }) {
+    key = '', settingsFile = '', settingsKey = '', keepHubIdentity = false }) {
     super();
     this.setMaxListeners(0);
-    Object.assign(this, { command, configDir, configDirEnv, cwd, env, spawnImpl, idleCloseMs, readyTimeoutMs, jobQos, settingsFile, keepHubIdentity });
+    Object.assign(this, { command, configDir, configDirEnv, cwd, env, spawnImpl, idleCloseMs, readyTimeoutMs, jobQos, settingsFile, settingsKey, keepHubIdentity });
     this.key = key || hostKey(configDir);
     this.jobKey = '';
     this.lastActivityAt = Date.now();
@@ -113,6 +113,9 @@ class ServeHost extends EventEmitter {
     this.refs = Math.max(0, this.refs - 1);
     if (this.refs || this.stopped) return;
     clearTimeout(this.idleTimer);
+    // 不留空闲期的（卡片成员专用 serve）当场收：同步标成已停、从登记里摘掉，紧接着的重启不会再借到这个旧进程
+    // （旧进程按旧的叠加设置启动，例如讨论群只读时整类禁掉的命令行与编辑；复核 d6be230b3 P0-2）。
+    if (this.idleCloseMs <= 0) { this.stop('idle-close').catch(() => {}); return; }
     this.idleTimer = setTimeout(() => { if (!this.refs) this.stop('idle-close').catch(() => {}); }, this.idleCloseMs);
     this.idleTimer.unref?.();
   }
@@ -167,6 +170,8 @@ function acquireHost(options) {
 function acquireMemberHost(sid, options) {
   const key = 'member:' + String(sid);
   let host = hosts.get(key);
+  // 叠加设置变了（讨论群里放开可写、改回只读）：旧进程是按旧设置启动的，不能复用，停掉换新的（复核 d6be230b3 P0-2）。
+  if (host && !host.stopped && options.settingsKey !== undefined && (host.settingsKey || '') !== options.settingsKey) { host.stop('settings-changed').catch(() => {}); host = null; }
   if (!host || host.stopped) { host = new ServeHost({ idleCloseMs: 0, ...options, key }); hosts.set(key, host); }
   host.retain();
   return host;

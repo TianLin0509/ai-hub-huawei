@@ -24,6 +24,7 @@ function guardReason(session, { isMember = null } = {}) {
       || (typeof isMember === 'function' && isMember(session))) {
     return '组队成员的权限由组队守卫管着，不能在这里改；要调整请找负责人。';
   }
+  if (session.meetingId && session.memberReadOnly === true) return READ_ONLY_MEMBER_REASON;
   if (session.meetingId) return '群聊成员的权限由群聊统一管理，不能在这里改。';
   if (PPT_FEATURES.has(session.featureAgent) || session.pptGuard) return 'PPT 页的会话由 PPT 守卫管着，不能在这里改。';
   if (session.purpose && GUARDED_PURPOSES.has(session.purpose)) return '这个专用会话的权限由它所属的功能决定，不能在这里改。';
@@ -34,6 +35,20 @@ function guardReason(session, { isMember = null } = {}) {
 }
 
 function baseKind(session) { return modes.baseKind(session?.kind); }
+
+// 讨论群（非开发群）的 CodeAgent 卡片成员默认只读：权限档（哪怕记的是完全放开）不起作用，显示要和实际一致（负责人 #1036）。
+const READ_ONLY_MEMBER_LABEL = '只读（讨论群）';
+const READ_ONLY_MEMBER_REASON = '这是讨论群，成员只读（安全默认，和权限档无关）。要让它改文件、跑命令：在群里打开这位成员的「详细配置 · 运行与权限」，勾选「在讨论群里允许改文件与运行命令」；它写文件被拦时，群面板顶部也会出现写着它名字的「可写」按钮。也可以改用开发群。';
+function readOnlyMember(session) { return !!session?.meetingId && session.memberReadOnly === true; }
+// 界面里的会话副本按主进程给的整份会话资料同步只读标记：主进程撤掉时（_toPublic 不带这个键）本地也撤。
+// 只带部分字段的更新（没有 kind）不动它。返回是否改了。
+function syncReadOnlyFlag(local, incoming) {
+  if (!local || !incoming || !incoming.kind) return false;
+  if (incoming.memberReadOnly === true) { if (local.memberReadOnly === true) return false; local.memberReadOnly = true; return true; }
+  if (!('memberReadOnly' in local)) return false;
+  delete local.memberReadOnly;
+  return true;
+}
 
 // 会话此刻实际生效的档：结构化 Claude 以引擎回报为准，其余以会话记录（启动档或上次切换后的档）为准；没记过 = 完全放开（主进程缺省）。
 function currentMode(session) {
@@ -80,7 +95,9 @@ function menuFor(session, { isMember = null } = {}) {
   const guard = guardReason(session, { isMember });
   const route = guard ? { route: 'guarded', reason: guard } : routeFor(session);
   const kind = baseKind(session);
-  const current = currentMode(session);
+  // 讨论群只读成员：权限档不起作用，下拉里哪一档都不勾（不再勾着「完全放开」，复核 d6be230b3 P1-2）。
+  const readOnly = readOnlyMember(session);
+  const current = readOnly ? 'readonly' : currentMode(session);
   const supported = modes.modesFor(kind);
   const options = modes.ORDER.map(id => {
     const ok = supported.includes(id);
@@ -93,7 +110,7 @@ function menuFor(session, { isMember = null } = {}) {
         : route.route === 'new-session' ? route.reason + '点下面的档位，可用新权限新建一个会话（同一工作目录、同一账号，原会话保留）。'
           : route.reason || '';
   // enabled：能在这个会话里换档；newSession：不能换档、但可以用所选档新建一个同设置的会话。
-  return { current, currentLabel: modes.MODES[current]?.label || current, route: route.route,
+  return { current, currentLabel: readOnlyMember(session) ? READ_ONLY_MEMBER_LABEL : modes.MODES[current]?.label || current, route: route.route,
     enabled: !['guarded', 'unsupported', 'new-session'].includes(route.route), newSession: route.route === 'new-session',
     reason: route.reason || '', note, options };
 }
@@ -145,4 +162,4 @@ function titleWithMode(title, mode) {
   return label ? `${base} · ${label}` : base;
 }
 
-module.exports = { CODEAGENT_TERMINAL_REASON, newSessionOpts, titleWithMode, guardReason, currentMode, routeFor, menuFor, checkRequest, turnBusy, PPT_FEATURES, GUARDED_PURPOSES };
+module.exports = { CODEAGENT_TERMINAL_REASON, READ_ONLY_MEMBER_LABEL, READ_ONLY_MEMBER_REASON, readOnlyMember, syncReadOnlyFlag, newSessionOpts, titleWithMode, guardReason, currentMode, routeFor, menuFor, checkRequest, turnBusy, PPT_FEATURES, GUARDED_PURPOSES };

@@ -55,6 +55,8 @@ if (typeof document !== 'undefined') (function () {
   const OrchUI = require('./orchestration-ui.js');
   const AnswerCardState = require('./groupchat-answer-card-state.js');
   const _gcSoftBanner = require('./groupchat-soft-banner.js').createSoftBannerStore();
+  let _gcCloseProgress = null;   // 顶栏 ✕ 点下后「正在关闭群聊…」那条横幅（只收自己这一条）
+  let _gcCloseRetry = null;   // 顶栏 ✕ 没关成时横幅里「再试一次」要重跑的动作（renderer/groupchat-close.js）
   // 小队模式（2026-11-19）：负责人派工、成员做完自动交回。状态变了就重画顶栏、进度条和群聊记录。
   const SquadUI = require('./squad-ui.js');
   const RescueUI = require('./groupchat-rescue-ui.js');
@@ -3234,6 +3236,9 @@ if (typeof document !== 'undefined') (function () {
     if (!messagesEl) return false;
     const articleEl = messagesEl.querySelector(`.mr-gc-msg[data-gc-msg-id="pending-${CSS.escape(sid)}"]`);
     if (!articleEl) return false;
+    // 新一轮的推送先到、上一轮这张卡还在进行中：原地改会把新一轮的卡留在上一轮分隔条下面，改走整面重画（m14 审查 P1-1）。
+    const nextTurn = Number(state.currentTurn) > 0 ? Number(state.currentTurn) : 0;
+    if (Number(articleEl.dataset.readTurn || 0) !== nextTurn) return false;
     // 刚进入结束态（或从结束态回到进行态）的卡片要挪位置：原地替换会让它留在最下方，改走整面重画。
     if (!GcSettleOrder.canPatchInPlace(partial, _gcPlacedSettledAt[meeting.id]?.[sid])) return false;
     if(SourceFinal.matches(state.messages,{sid,attemptId:partial.attemptId,providerTurnId:partial.providerTurnId,content:partial.text},state.attempts)) {
@@ -3269,6 +3274,7 @@ if (typeof document !== 'undefined') (function () {
     const scroll = _captureGroupChatScroll(panel, meeting);
     const replacement=document.createElement('div');
     replacement.innerHTML=newHtml;
+    require('./groupchat-journal').carryState(articleEl, replacement.firstElementChild);
     require('./conversation-message-view').patchConversationArticle(articleEl,replacement.firstElementChild);
     require('./groupchat-journal').enhance(panel, window.__hubGcLite === false ? null : articleEl);
     _enhanceGroupCardContent(articleEl);
@@ -3409,6 +3415,36 @@ if (typeof document !== 'undefined') (function () {
     entry.html = _wakeBannerHtml(entry);
     _setGcSoftBanner(meetingId, entry);
   }
+  // 讨论群只读成员被拦（负责人 #1036）：群面板横幅说清原因，给「让这位成员可写」一键出路（renderer/groupchat-readonly-notice.js）。
+  function _paintReadonlyBanner(meetingId, entry, patch) {
+    Object.assign(entry, patch);
+    const notice = require('./groupchat-readonly-notice');
+    entry.cls = notice.bannerClass(entry.phase);
+    entry.html = notice.bannerHtml(entry, escapeHtml);
+    _setGcSoftBanner(meetingId, entry);
+  }
+  function _showGcReadonlyBlocked({ meetingId, sessionId } = {}) {
+    const meeting = meetingData[meetingId];
+    if (!meeting || !sessionId) return;
+    // 正在放开并重启的横幅（不论是哪一位）、这一位待重启的横幅：不被新的拦截提示顶掉；
+    // 这一位「已放开」只护住刚生效的几秒，之后又被拦（改回只读了）就换回「成员只读」提示（负责人 #1171）。
+    if (!require('./groupchat-readonly-notice').canReplace(_gcSoftBanner.get(meetingId), sessionId)) return;
+    const slot = _groupMemberMap(meeting)[sessionId];
+    const name = slot?.displayLabel || slot?.label || '这位成员';
+    _paintReadonlyBanner(meetingId, { kind: 'readonly', sid: sessionId, name }, { phase: 'idle' });
+  }
+  async function _makeMemberWritable(meetingId, sid) {
+    const entry = _gcSoftBanner.get(meetingId);
+    if (!entry || entry.kind !== 'readonly' || entry.sid !== sid || entry.phase === 'working') return;
+    _paintReadonlyBanner(meetingId, entry, { phase: 'working' });
+    let result;
+    try { result = await ipcRenderer.invoke('meeting-member:set-writable', { meetingId, sessionId: sid, writable: true }); }
+    catch (error) { result = { ok: false, message: error && error.message || String(error) }; }
+    if (_gcSoftBanner.get(meetingId) !== entry) return;
+    _paintReadonlyBanner(meetingId, entry, require('./groupchat-readonly-notice').resultPatch(result, entry.name));
+  }
+  ipcRenderer.on('groupchat-member-readonly-blocked', (_event, payload = {}) => _showGcReadonlyBlocked(payload));
+
   function _showGcWakeResendNotice(meetingId, { sids, text, recipientSids, message, roomQueueMessageId }) {
     _paintWakeBanner(meetingId, { kind: 'notice', wakeSids: sids.slice(), text, recipientSids, roomQueueMessageId }, { phase: 'idle', message });
   }
@@ -4479,6 +4515,10 @@ if (typeof document !== 'undefined') (function () {
 
     const wakeResend = _closestInPanel(ev.target, '[data-gc-banner-wake-resend]', panel);
     if (wakeResend) { void _wakeAndResend(); return; }
+    const makeWritable = _closestInPanel(ev.target, '[data-gc-banner-readonly-writable]', panel);
+    if (makeWritable) { void _makeMemberWritable(activeMeetingId, makeWritable.getAttribute('data-gc-banner-readonly-writable')); return; }
+    const closeRetry = _closestInPanel(ev.target, '[data-gc-banner-close-retry]', panel);
+    if (closeRetry) { const retry = _gcCloseRetry; _setGcSoftBanner(activeMeetingId, null); if (retry) void retry(); return; }
 
     const bannerClose = _closestInPanel(ev.target, '[data-gc-banner-close]', panel);
     if (bannerClose) {
@@ -5201,9 +5241,19 @@ if (typeof document !== 'undefined') (function () {
     if (!_gcAttemptIdsBySid[meetingId]) _gcAttemptIdsBySid[meetingId] = {};
     if (attemptId) _gcAttemptIdsBySid[meetingId][sid] = attemptId;
     if (meetingId !== activeMeetingId) return;
-    _renderActivePanelFromCache(meeting);
-    renderToolbar(meeting);
+    // 流式期间引擎每次报状态（running / awaiting / 活动……）都来一条：只补这位成员那张卡，不整面重画（负责人 #1151）。
+    // 卡片要挪位置（进入或离开结束态）、或还没有这张卡时，补丁返回 false，由调度器退回整面重画。
+    if (meeting.groupChat && window.__hubGcLite !== false) _scheduleGcPendingPatch(meetingId, sid);
+    else _renderActivePanelFromCache(meeting);
+    // 工具栏（成员头像、本轮进度）只在各成员状态组合变了时重画，不随每条同状态推送重建头像。
+    // 流式片段只更新缓存不画工具栏，所以按「上次画工具栏时的状态组合」比，而不是按上一条推送比。
+    const toolbarSig = Object.entries(cached._partialBy || {}).map(([id, p]) => id + ':' + (p && p.status)).sort().join('|') + '#' + (cached.currentTurn || 0);
+    if (!(meeting.groupChat && window.__hubGcLite !== false) || _gcToolbarSig[meetingId] !== toolbarSig) {
+      _gcToolbarSig[meetingId] = toolbarSig;
+      renderToolbar(meeting);
+    }
   });
+  const _gcToolbarSig = {};
 
   // 群聊成员流式片段合并到下一帧再画（同一成员一帧内多个片段只画最后一个）；用户在打字时
   // 每位成员最多每 400 ms 画一次，停手 1 秒恢复。缓存照常即时更新，只推迟 DOM。
@@ -5216,6 +5266,22 @@ if (typeof document !== 'undefined') (function () {
     isTyping: () => _TypingActivity.isTyping(), refreshMs: _TypingActivity.TYPING_REFRESH_MS,
     getEpoch: () => _gcRenderEpoch, flush: (meetingId, sid, epoch) => _flushGcPendingPatch(meetingId, sid, epoch),
   });
+  // 本轮进度行（谁在思考、谁在输出）跟着单卡补丁一起更新：只换变了的节点，不整面重画（负责人 #1151）。
+  function _patchTurnLane(panel, meeting, state) {
+    const lane = panel && panel.querySelector('.mr-turn-lane');
+    if (!lane) return;
+    let html = _renderTurnProgressLane(state, meeting, _gcViewingTurnN[meeting.id]);
+    if (!html) return;
+    if (lane.classList.contains('is-compact')) html = html.replace('class="mr-turn-lane"', 'class="mr-turn-lane is-compact"');
+    const temp = document.createElement('div');
+    temp.innerHTML = html;
+    const next = temp.firstElementChild;
+    if (!next || lane.isEqualNode(next)) return;
+    const view = require('./conversation-message-view');
+    for (const attr of [...lane.attributes]) if (!next.hasAttribute(attr.name)) lane.removeAttribute(attr.name);
+    for (const attr of [...next.attributes]) if (lane.getAttribute(attr.name) !== attr.value) lane.setAttribute(attr.name, attr.value);
+    view.morphChildren(lane, next);
+  }
   function _scheduleGcPendingPatch(meetingId, sid) { _gcPatchScheduler.schedule(meetingId, sid); }
   function _flushGcPendingPatch(meetingId, sid, epoch) {
     if (meetingId !== activeMeetingId) return;
@@ -5224,7 +5290,7 @@ if (typeof document !== 'undefined') (function () {
     const cached = _gcPanelState[meetingId];
     if (!meeting || !meeting.groupChat || !cached) return;
     const panel = _ensureGcPanel();
-    if (_patchGroupChatPendingMessage(panel, meeting, sid, cached)) return;
+    if (_patchGroupChatPendingMessage(panel, meeting, sid, cached)) { _patchTurnLane(panel, meeting, cached); return; }
     // 排队期间面板已整面重画过：新面板用的就是最新缓存，不再补一次整面重画。
     if (epoch !== _gcRenderEpoch) return;
     const groupScroll = _captureGroupChatScroll(panel, meeting);
@@ -5492,6 +5558,7 @@ if (typeof document !== 'undefined') (function () {
       if(old.__gcSourceHtml===html)continue;
       const temp=document.createElement('div');
       temp.innerHTML=html;
+      require('./groupchat-journal').carryState(old,temp.firstElementChild);
       require('./conversation-message-view').patchConversationArticle(old,temp.firstElementChild);
       old.__gcSourceHtml=html;
       patched.push(old);
@@ -5544,9 +5611,10 @@ if (typeof document !== 'undefined') (function () {
     const scroll = _captureGroupChatScroll(panel, meeting);
     const temp = document.createElement('div');
     temp.innerHTML = html;
+    require('./groupchat-journal').carryState(card, temp.firstElementChild);
     require('./conversation-message-view').patchConversationArticle(card, temp.firstElementChild);
     card.__gcSourceHtml = html;
-    require('./groupchat-journal').enhance(card);
+    require('./groupchat-journal').enhance(panel, card);
     _enhanceGroupCardContent(card);
     _restoreGroupChatScroll(panel, scroll);
   });
@@ -7047,7 +7115,7 @@ if (typeof document !== 'undefined') (function () {
           ${meeting.workspace ? `<button class="btn-zoom btn-file-manager-toggle" id="mr-btn-files" title="打开当前工作目录的文件管理" aria-label="打开当前工作目录的文件管理" aria-pressed="false"><svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.8 4.4A1.4 1.4 0 0 1 3.2 3h3l1.3 1.4h5.3a1.4 1.4 0 0 1 1.4 1.4v6a1.4 1.4 0 0 1-1.4 1.4H3.2a1.4 1.4 0 0 1-1.4-1.4Z"/><path d="M5 7.2h6M5 9.5h4"/></svg></button>` : ''}
           <button class="btn-zoom" id="mr-btn-zoom-out" title="Shrink UI">A−</button>
           <button class="btn-zoom" id="mr-btn-zoom-in" title="Enlarge UI">A+</button>
-          <button class="btn-close-session" id="mr-btn-close" title="关闭会议室" aria-label="Close meeting"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none"/></svg></button>
+          <button class="btn-close-session" id="mr-btn-close" title="关闭群聊：成员休眠、收起面板，什么都不删（要删除请在左侧右键「删除群聊」）" aria-label="关闭群聊（不删除）"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none"/></svg></button>
         </div>
       </div>
     `;
@@ -7164,14 +7232,44 @@ if (typeof document !== 'undefined') (function () {
     // Arch refactor 2026-05-02: 沉浸/调试 toggle 删除，无需 binding。
     document.getElementById('mr-btn-zoom-out').addEventListener('click', () => { if (typeof applyZoom === 'function') applyZoom(currentZoom - 5); }); // 界面大小每档 5%（2026-12-08）
     document.getElementById('mr-btn-zoom-in').addEventListener('click', () => { if (typeof applyZoom === 'function') applyZoom(currentZoom + 5); });
-    document.getElementById('mr-btn-close').addEventListener('click', async () => {
-      const result = await ipcRenderer.invoke('close-meeting', meeting.id);
-      if (result !== true) {
-        // 批 D（D47）：失败改轻提示；关闭按钮仍在原处，再点一次即重试。
-        (window.__hubErrorToast || (typeof window.__hubToast === 'function' ? window.__hubToast : m0 => require('./ui-feedback').showHubAlert(m0, { document })))(result?.message || '删除会议室失败，请稍后重试。');
-        return;
-      }
-      closeMeetingPanel();
+    // 顶栏 ✕ = 关闭群聊（成员休眠、收起面板，什么都不删），和左侧右键「关闭会议室」同一个动作（suspend-meeting）。
+    // 以前这里直接调 close-meeting 永久删除群聊、不确认（负责人 #1075，反馈 #775）；删除只在右键「删除群聊…」里，先确认。
+    // 按真实结果收尾（renderer/groupchat-close.js）：全部休眠 → 清外层选中、收起面板、回主页；有成员没休眠 → 面板不关，
+    // 横幅列出哪几位、为什么，给「再试一次」（复核 0f43577fe P0-1/P0-2）。
+    require('./groupchat-close').bindCloseButton(document.getElementById('mr-btn-close'), {
+      meetingId: meeting.id, ipcRenderer,
+      nameOf: sid => (typeof sessions !== 'undefined' && sessions.get(sid)?.title) || _groupMemberMap(meetingData[meeting.id] || meeting)[sid]?.displayLabel || sid,
+      onClosed: () => { _gcCloseRetry = null; if (typeof window.__closeMeetingToHome === 'function') window.__closeMeetingToHome(meeting.id); else closeMeetingPanel(); },
+      currentButton: () => document.getElementById('mr-btn-close'),
+      // 点下 ✕ 当场写「正在关闭群聊…」（负责人 #1153 第 3 项），结束时只收自己这一条。
+      // 成员双屏时群聊面板（横幅在里面）藏着：进度和「没关成」改用角落提示，不切回总览——切回总览要整面重画群聊，
+      // 成员在答、记录长时要好几秒，画面卡住（负责人 #1203，真机 GD2 3.4 秒；原 #1099 P1-1 的做法）。
+      showProgress: text => {
+        if (memberSplit?.mode() === 'two') {
+          _gcCloseProgress = require('./ui-feedback').showHubNotice({ document, key: `gc-close-progress:${meeting.id}`, level: 'info', title: text, text: '成员依次休眠，通常几秒；什么都不删。', timeoutMs: 0 });
+          return;
+        }
+        _gcCloseProgress = { kind: 'notice', cls: 'warn', html: `
+      <div class="mr-gc-soft-alert-msg"><strong>${escapeHtml(text)}</strong><span class="mr-gc-soft-alert-hint">成员依次休眠，通常几秒；什么都不删。</span></div>` };
+        _setGcSoftBanner(meeting.id, _gcCloseProgress);
+      },
+      clearProgress: () => {
+        if (typeof _gcCloseProgress?.close === 'function') _gcCloseProgress.close();
+        else if (_gcCloseProgress && _gcSoftBanner.get(meeting.id) === _gcCloseProgress) _setGcSoftBanner(meeting.id, null);
+        _gcCloseProgress = null;
+      },
+      showProblem: (message, retry) => {
+        _gcCloseRetry = retry;
+        if (memberSplit?.mode() === 'two') {
+          require('./ui-feedback').showHubNotice({ document, key: `gc-close-problem:${meeting.id}`, level: 'warning', title: '群聊没有关闭', text: message, timeoutMs: 0,
+            actions: [{ label: '再试一次', primary: true, onClick: () => { _gcCloseRetry = null; return retry(); } }] });
+          return;
+        }
+        _setGcSoftBanner(meeting.id, { kind: 'notice', cls: 'urgent', html: `
+      <div class="mr-gc-soft-alert-msg"><strong>群聊没有关闭</strong><span class="mr-gc-soft-alert-hint">${escapeHtml(message)}</span></div>
+      <button class="mr-gc-soft-alert-action" data-gc-banner-close-retry="1">再试一次</button>
+      <button class="mr-gc-soft-alert-close" data-gc-banner-close="1" title="关闭提示">×</button>` });
+      },
     });
 
     const titleSpan = document.getElementById('mr-title');

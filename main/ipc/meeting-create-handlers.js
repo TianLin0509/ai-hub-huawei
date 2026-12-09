@@ -24,6 +24,8 @@ function sanitizeMemberDetail(kind, detail) {
   if (permission) safe.permissionMode = permission;
   if (detail.workspaceGuard === true && require('../../core/workspace-guard').supports(base)) safe.workspaceGuard = true;
   if (base === 'codeagent' && (detail.codeagentRunMode === 'serve' || detail.codeagentRunMode === 'pty')) safe.codeagentRunMode = detail.codeagentRunMode;
+  // 讨论群里单独放开写的 CodeAgent 成员（默认只读，用户点「让这位成员可写」才有；负责人 #1036）。
+  if (base === 'codeagent' && detail.memberWritable === true) safe.memberWritable = true;
   if (base === 'deepseek-acp' && (detail.cardRunMode === 'card' || detail.cardRunMode === 'pty')) safe.cardRunMode = detail.cardRunMode;
   if (base === 'codeagent' && typeof detail.codeagentAccount === 'string') {
     const match = /^pool(?::(.+))?$/.exec(detail.codeagentAccount);
@@ -163,8 +165,9 @@ function changedSpecKeys(list) {
 }
 // 重启覆盖参数 = 这次改动的模型那一组 + 详细配置（权限、目录限制清空时显式回到默认）。
 // 账号与运行方式：重启沿用原会话（换号、换运行方式要走各自的迁移流程），只对新加入的成员生效。
+// memberWritable（讨论群里可写）只经 meeting-member:set-writable 改（要同步会话只读标记和重启），改规格时沿用原值（复核 d6be230b3 P2-5）。
 const NON_RESTARTABLE_KEYS = Object.freeze(['cardRunMode', 'codeagentAccount', 'codeagentPoolPick', 'codeagentRunMode', 'companyProxyPick',
-  'cliApiProfileId', 'claudeProfile', 'claudeAccountSwitchable', 'codexProfile', 'codexAccountPinned', 'codexAutoSwitch', 'antigravityProfile']);
+  'cliApiProfileId', 'claudeProfile', 'claudeAccountSwitchable', 'codexProfile', 'codexAccountPinned', 'codexAutoSwitch', 'antigravityProfile', 'memberWritable']);
 function restartOverridesFor(slot, changed) {
   const all = restartOverridesForSlot(slot);
   const keep = new Set(changed);
@@ -365,7 +368,8 @@ function createMeetingSubAdder(deps) {
         { explicit: chosenRun === 'pty' ? 'pty' : chosenRun === 'serve' ? 'card' : '' });
       Object.assign(sessionOpts, card);
       // 卡片成员在非开发类群聊里只读（只放行只读工具与本群聊回答文件，core/member-card-gate.js meetingReadOnly）；开发类群聊照旧可写。
-      if (card.codeagentMemberCard && !(meeting.mode === 'dev' || meeting.scene === 'dev')) sessionOpts.memberReadOnly = true;
+      // 用户在讨论群里单独放开过的成员（详细配置 memberWritable）不设只读。
+      if (card.codeagentMemberCard && !(meeting.mode === 'dev' || meeting.scene === 'dev') && memberDetail?.memberWritable !== true) sessionOpts.memberReadOnly = true;
     }
     if (ensureLaunchAuth) await ensureLaunchAuth(kind,sessionOpts);
     await require('../../core/codeagent-capabilities').prepareForKind(kind);
@@ -679,6 +683,73 @@ function registerMeetingCreateIpc(ipcMain, deps) {
       const modelChanged = support.kind === 'relaunch' && changedSpecKeys(args.changed).includes('model');
       return { ok: true, ...(modelChanged ? { note: '已按新配置重启；模型这类成员要在会话里切换，重启不改模型。' } : {}) };
     } catch (error) { return { ok: false, message: error && error.message || String(error) }; }
+  });
+
+  // 讨论群里「让这位成员可写」/「改回只读」（负责人 #1036）：讨论群的 CodeAgent 卡片成员默认只读（有意的安全设计，默认不改）。
+  //   ① 记进这位成员的详细配置（slotSpecs[i].detail.memberWritable）：守卫每次判定现读，改文件这类经权限请求的操作当场按新设定判；
+  //   ② 会话记录的只读标记同步改（内存和会话文件）：命令行、编辑这类在后台里整类禁止的工具，要按新设定重启这位成员才放开，
+  //      这里直接原地重启（对话记录保留），返回 restarted；重启不了就如实返回 needsRestart，界面提示用户去重启哪一位。
+  ipcMain.handle('meeting-member:set-writable', async (_e, args = {}) => {
+    const meeting = meetingManager.getMeeting(args.meetingId);
+    if (!meeting || !meeting.groupChat) return { ok: false, message: '群聊不存在或已关闭' };
+    const subs = meeting.subSessions || [];
+    const index = args.sessionId ? subs.indexOf(args.sessionId) : Number(args.index);
+    const sid = Number.isInteger(index) && index >= 0 ? subs[index] : null;
+    if (!sid) return { ok: false, message: '找不到这位成员' };
+    const writable = args.writable !== false;
+    // 开发群全员可写：不需要放开，也不能单独设成只读（复核 d6be230b3 P2-3）。
+    if (meeting.mode === 'dev' || meeting.scene === 'dev') {
+      return writable ? { ok: true, writable: true, restarted: false, note: '这是开发群，成员本来就可写。' }
+        : { ok: false, message: '开发群的成员不能单独设为只读。' };
+    }
+    const specs = Array.isArray(meeting.slotSpecs) ? meeting.slotSpecs.slice() : [];
+    const old = specs[index] || {};
+    const live = deps.sessionManager?.getSession?.(sid) || null;
+    const store = require('../../core/session-store');
+    let saved = null;
+    try { saved = store.loadSessionFile(sid); } catch { saved = null; }
+    const record = live || saved || {};
+    const kind = String(old.kind || record.kind || '').replace(/-resume$/, '');
+    const name = record.title || old.displayName || old.title || old.memberId || `m${index + 1}`;
+    if (kind !== 'codeagent') return { ok: false, message: `只有 CodeAgent 成员在讨论群里默认只读，${name} 不需要放开。` };
+    // 终端方式建的 CodeAgent 成员（不是卡片成员、也没标只读）本来就不受讨论群只读限制：不改标记、不重启（P2-3）。
+    if (record.codeagentMemberCard !== true && record.memberReadOnly !== true && old.detail?.memberWritable !== true) {
+      return writable ? { ok: true, writable: true, restarted: false, memberName: name, note: `${name} 是终端方式的成员，本来就可写，不受讨论群只读限制。` }
+        : { ok: false, message: `${name} 是终端方式的成员，这里不能单独设为只读。` };
+    }
+    const detail = { ...(old.detail || {}) };
+    if (writable) detail.memberWritable = true; else delete detail.memberWritable;
+    while (specs.length < index) specs.push(null);
+    specs[index] = { ...old, kind: old.kind || kind, detail };
+    meetingManager.setSlotSpecs(meeting.id, specs);
+    try {
+      if (live) deps.sessionManager.updateSessionMeta?.(sid, { memberReadOnly: writable ? undefined : true });
+      if (saved) {
+        const { memberReadOnly: _drop, ...rest } = saved;
+        store.cancelDirty?.(sid);
+        store.saveSessionFile(sid, writable ? rest : { ...rest, memberReadOnly: true });
+      }
+    } catch (error) { logger.warn?.('[meeting-member] set-writable sync session meta failed:', error && error.message); }
+    // 界面里的会话副本同步（休眠成员没有活会话、不会自己发 session-updated；P0-3）。
+    if (!live && saved) { const { memberReadOnly: _old, ...rest } = saved; sendToRenderer('session-updated', { session: { ...rest, id: sid, kind: saved.kind || kind, ...(writable ? {} : { memberReadOnly: true }) } }); }
+    const fresh = meetingManager.getMeeting(meeting.id);
+    sendToRenderer('meeting-updated', { meeting: fresh });
+    const done = writable ? `已让 ${name} 可写` : `已把 ${name} 改回只读`;
+    const support = restartSupport(sid);
+    if (support.kind === 'dormant') return { ok: true, writable, restarted: false, memberName: name, note: `${done}。${name} 正在休眠，唤醒后按新设定运行。` };
+    const later = { ok: true, writable, restarted: false, needsRestart: true, memberName: name };
+    const effect = writable ? '改文件当场生效；命令行和编辑工具' : '写文件的拦截当场生效；彻底禁掉命令行和编辑工具';
+    if (typeof deps.restartSession !== 'function') return { ...later, note: `${done}，但还没重启：${effect}要重启 ${name} 后才生效。` };
+    try {
+      const result = await deps.restartSession(sid, null, { relaunch: true, reason: 'member-writable' });
+      if (result && (result.ok === false || result.error)) throw new Error(result.message || result.error || '重启失败');
+      return { ok: true, writable, restarted: true, memberName: name,
+        note: writable ? `${done}，并已重启它（对话记录保留）。请在群里让它重新做一次刚才被拦的操作。` : `${done}，并已重启它。` };
+    } catch (error) {
+      // 最常见：它这一轮还没说完，暂时重启不了（P1-1）。设定已经保存，界面给「重启生效」按钮再试，不让用户去别处找。
+      return { ...later, reason: String(error && error.message || error || ''),
+        note: `${done}，但 ${name} 暂时重启不了（${error && error.message || error}）。${effect}要等它这一轮说完、再重启一次后才生效。` };
+    }
   });
 
   // 群级「回答来源」：'file' = 卡片成员也写回答文件（老方式）；其他值 = 默认（直接取卡片回答）。字段与行为由群聊后端定义。

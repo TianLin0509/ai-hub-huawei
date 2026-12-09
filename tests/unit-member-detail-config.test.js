@@ -1087,3 +1087,109 @@ test('#684 ③ member run mode stopped (memberRunMode=pty) greys out the group D
   const running = await fieldOf({ memberRunMode: 'card', groupChatCardMembers: { dsh: true } });
   assert.notEqual(running.disabled, true);
 });
+
+// ── 负责人 #1036：讨论群里成员只读，界面却显示「完全放开 / Bypass Permissions」，被拦时用户不知道为什么、怎么办 ──
+// 用真实的会议创建分支（createMeetingSubAdder）、真实的 IPC（meeting-member:set-writable）和真实的成员守卫（createMemberGuard）。
+test('#1036 讨论群只读成员：被拦时拒绝原因写清、界面收到提示并有「让这位成员可写」按钮；点了以后守卫当场放行，重启这位成员、会话只读标记撤掉', async () => {
+  const os = require('node:os');
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ro-ux-'));
+  const hubConfig = require('../core/hub-config');
+  const realGet = hubConfig.getConfig;
+  hubConfig.getConfig = () => ({ ...realGet(), memberRunMode: 'card' });
+  try {
+    const meeting = { id: 'ro1', groupChat: true, subSessions: [], participants: [], slotSpecs: [] };
+    const created = [];
+    await withNoCapabilityProbe(() => memberAdder(meeting, created)('ro1', 'codeagent', { model: 'GLM-5.2-WX', cwd: 'D:/w' }));
+    const [, opts] = created[0];
+    const sid = meeting.subSessions[0];
+    assert.equal(opts.memberReadOnly, true, '讨论群的 CodeAgent 卡片成员默认只读（默认不改）');
+    const live = { [sid]: { id: sid, kind: 'codeagent', cwd: 'D:\\Work\\x', meetingId: 'ro1', memberReadOnly: true, codeagentRunMode: 'serve' } };
+    const manager = fakeMeetingManager(meeting);
+    const blocked = [];
+    const guard = require('../main/team/member-guard').createMemberGuard({ getTeamService: () => ({ teamOfMember: () => null }),
+      getSession: id => live[id] || null, getMeeting: id => manager.getMeeting(id), hubDataDir: dataDir, isolated: true,
+      logger: { warn() {} }, workRoots: [], onReadOnlyBlocked: info => blocked.push(info) });
+    const write = () => guard.checkCard({ sessionId: sid, meetingId: 'ro1', readOnly: true, cwd: 'D:\\Work\\x',
+      toolName: 'Write', toolInput: { file_path: 'D:\\Work\\x\\agents.md' } });
+
+    // ① 被拦：成员收到的原因说清是讨论群只读、和权限档无关、出路是什么；界面收到这一位的拦截提示。
+    const denied = await write();
+    assert.equal(denied.decision, 'deny');
+    assert.match(denied.reason, /讨论群.*只读/);
+    assert.match(denied.reason, /和你的权限档无关/);
+    assert.match(denied.reason, /详细配置 · 运行与权限.*在讨论群里允许改文件与运行命令/);
+    assert.doesNotMatch(denied.reason, /<[^>]*成员名>/, '不露占位符');
+    assert.doesNotMatch(denied.reason, /卡片上点/, '按钮在群面板顶部横幅里，不在成员卡片上（#1041）');
+    assert.deepEqual(blocked.map(b => [b.sessionId, b.meetingId]), [[sid, 'ro1']]);
+    // 界面横幅：一句人话 + 按钮（按钮带这位成员的会话号，点了走 meeting-member:set-writable）。
+    const notice = require('../renderer/groupchat-readonly-notice');
+    const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+    const banner = notice.bannerHtml({ kind: 'readonly', sid, name: 'm1', phase: 'idle' }, esc);
+    assert.match(banner, /这是讨论群，成员只读/);
+    assert.ok(banner.includes(`data-gc-banner-readonly-writable="${sid}"`) && banner.includes('让 m1 可写'), banner);
+    assert.match(notice.bannerHtml({ kind: 'readonly', sid, name: 'm1', phase: 'working' }, esc), /disabled>正在放开并重启 m1…/);
+
+    // ② 点「让这位成员可写」：记进成员详细配置、会话只读标记撤掉、原地重启这位成员。
+    const restarts = [], patches = [], sent = [];
+    const handles = registerWith({ meetingManager: manager, sendToRenderer: (...a) => sent.push(a),
+      sessionManager: { getSession: id => live[id] || null, updateSessionMeta: (id, patch) => { patches.push([id, patch]); Object.assign(live[id], patch); } },
+      restartSession: async (id, overrides, options) => { restarts.push([id, overrides, options]); return { ok: true }; } });
+    const result = await handles['meeting-member:set-writable'](null, { meetingId: 'ro1', sessionId: sid, writable: true });
+    assert.equal(result.ok, true);
+    assert.equal(result.restarted, true);
+    assert.match(result.note, /可写.*重启/);
+    assert.equal(meeting.slotSpecs[0].detail.memberWritable, true);
+    assert.deepEqual(patches, [[sid, { memberReadOnly: undefined }]]);
+    assert.deepEqual(restarts, [[sid, null, { relaunch: true, reason: 'member-writable' }]]);
+    assert.ok(sent.some(([channel]) => channel === 'meeting-updated'));
+    assert.match(notice.bannerHtml({ kind: 'readonly', sid, name: 'm1', ...notice.resultPatch(result, 'm1') }, esc), /已放开/);
+
+    // ③ 守卫当场按可写判（重启前旧的 readOnly 标记还在也放行）；同一个工作目录里改文件放行。
+    assert.equal((await write()).decision, 'allow');
+    assert.equal((await guard.checkCard({ sessionId: sid, meetingId: 'ro1', readOnly: false, cwd: 'D:\\Work\\x',
+      toolName: 'Edit', toolInput: { file_path: 'D:\\Work\\x\\a.js' } })).decision, 'allow');
+    assert.equal(blocked.length, 1, '放开后不再弹拦截提示');
+
+    // ④ 重建这位成员走同一个创建分支：放开过的不再设只读。
+    const again = [];
+    const room2 = { id: 'ro2', groupChat: true, subSessions: [], participants: [], slotSpecs: [] };
+    await withNoCapabilityProbe(() => memberAdder(room2, again)('ro2', 'codeagent', { model: 'GLM-5.2-WX', cwd: 'D:/w', detail: { memberWritable: true } }));
+    assert.equal(!!again[0][1].memberReadOnly, false);
+    assert.equal(handlers.sanitizeMemberDetail('claude', { memberWritable: true }), null, '只有 CodeAgent 讨论群成员有这个开关');
+
+    // ⑤ 改回只读：守卫当场恢复拦截。
+    const back = await handles['meeting-member:set-writable'](null, { meetingId: 'ro1', sessionId: sid, writable: false });
+    assert.equal(back.ok, true);
+    assert.equal((await write()).decision, 'deny');
+    // 开发群不需要放开。
+    const devRoom = { id: 'dv', groupChat: true, mode: 'dev', subSessions: ['d1'], slotSpecs: [{ kind: 'codeagent' }] };
+    const devHandles = registerWith({ meetingManager: fakeMeetingManager(devRoom), sendToRenderer() {}, sessionManager: { getSession: () => null } });
+    assert.match((await devHandles['meeting-member:set-writable'](null, { meetingId: 'dv', sessionId: 'd1' })).note, /开发群/);
+  } finally { hubConfig.getConfig = realGet; fs.rmSync(dataDir, { recursive: true, force: true }); }
+});
+
+test('#1036 只读成员的权限显示和实际一致：权限条写「只读（讨论群）」、详细配置的默认项也写只读，不再写「完全放开」', async () => {
+  const sw = require('../core/session-permission-switch');
+  const member = { id: 'g1', kind: 'codeagent', meetingId: 'ro1', memberReadOnly: true, codeagentRunMode: 'serve' };
+  const info = sw.menuFor(member);
+  assert.equal(info.currentLabel, '只读（讨论群）');
+  assert.match(info.reason, /讨论群.*只读.*在讨论群里允许改文件与运行命令/);
+  assert.doesNotMatch(info.reason, /<成员名>/);
+  assert.doesNotMatch(info.reason, /卡片上点/);
+  assert.notEqual(sw.menuFor({ ...member, memberReadOnly: undefined }).currentLabel, '只读（讨论群）', '放开或开发群的成员照旧显示权限档');
+  const { wc, restore } = loadController({ config: { memberRunMode: 'card', codeagentRunMode: 'pty' } });
+  try {
+    await wc.loadSessionDefaults();
+    const field = spec => wc.memberLaunchFields('codeagent', spec).fields.find(f => f.key === 'permissionMode');
+    const ro = field({ kind: 'codeagent', sessionLine: { memberReadOnly: true } });
+    assert.equal(ro.options[0].label, '只读（讨论群）');
+    assert.doesNotMatch(ro.options[0].label + ro.hint, /完全放开|Bypass/i);
+    assert.match(ro.hint, /在讨论群里允许改文件与运行命令/);
+    assert.doesNotMatch(ro.hint, /<成员名>/);
+    assert.doesNotMatch(ro.hint, /卡片上点/);
+    assert.equal(field({ kind: 'codeagent', detail: { memberWritable: true } }).options[0].label, '可写（讨论群里已单独放开）');
+  } finally { restore(); }
+  // 渲染层存会话时残留的只读标记，以主进程为准撤掉（放开后不被盖回）。
+  const src = fs.readFileSync(path.join(ROOT, 'main/ipc/persistence-handlers.js'), 'utf8');
+  assert.match(src, /else if \(authoritative\) delete session\.memberReadOnly;/);
+});

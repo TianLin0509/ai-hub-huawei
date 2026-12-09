@@ -11,6 +11,9 @@ const GLYPHS = {
 function noticeContent(message, options = {}) {
   const raw = message instanceof Error ? message.message : message && typeof message === 'object'
     ? (() => { try { return JSON.stringify(message, null, 2); } catch { return String(message); } })() : String(message ?? '');
+  // 二选一的确认框（删除等用户主动发起的操作）：正文原样显示。报错提示那套「占用 / 人话改写」只给报错用，
+  // 否则正文里碰巧有「active writer」之类的词（比如群聊名），删除警告会被整段换掉（复核 0f43577fe P1-2）。
+  if (options.confirm === true) return { title: options.title || '请确认', body: raw, detail: options.detail || '', icon: options.danger ? 'warning' : 'info' };
   const occupied = /active writer|原 Hub 仍持有|已有.*写入权/i.test(raw);
   // 2026-11-20 用户反馈：报错不给人读英文前缀和 JSON。正文换成人话，原文进「查看技术详情」。
   const human = require('../core/human-readable').humanError(message instanceof Error || typeof message !== 'object' || message === null ? raw : message);

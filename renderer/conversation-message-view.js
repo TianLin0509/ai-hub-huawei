@@ -258,12 +258,12 @@ function patchConversationArticle(existing, next) {
       const states=oldDetails.get(detail.className);
       if(states?.length)detail.open=states.shift();
     }
-    if(entry.innerHTML===old.innerHTML)entry.replaceWith(old);
   }
-  // Keep the article anchor and unchanged provider items, including disclosure.
-  for(const attr of [...existing.attributes])existing.removeAttribute(attr.name);
-  for(const attr of [...next.attributes])existing.setAttribute(attr.name,attr.value);
-  existing.replaceChildren(...next.childNodes);
+  // Keep the article anchor and every unchanged node (header, status row, buttons, earlier paragraphs):
+  // only nodes that actually differ are touched, so streaming does not rebuild the whole card each frame
+  // (负责人 #1151：流式时整卡子树每帧重建，表头 / 状态行 / 按钮行跟着闪).
+  syncAttributes(existing,next);
+  morphChildren(existing,next);
   require('./message-disclosure-state').restore(existing);
   if(savedSelection) {
     const walker=doc.createTreeWalker(existing,4),nodes=[];let node,offset=0;
@@ -273,4 +273,22 @@ function patchConversationArticle(existing, next) {
       if(r.toString()===savedSelection.text){selection.removeAllRanges();selection.addRange(r);}}
   }
 }
-module.exports={syncProgressClamp,renderMessageBody,renderMessageSequence,renderSequenceActivity,renderReplySegments,renderProgressRow,sameResponse,syncResponseNeighbors,syncResponseGroups,responseCards,phaseLabel,patchConversationArticle,progressRowId,plainProgressText};
+// 逐节点比对：相同的节点原样保留；同名元素只同步属性、继续往下比；文本节点只改字；其余才整节点替换。
+function syncAttributes(oldEl,newEl) {
+  for(const attr of [...oldEl.attributes]) if(!newEl.hasAttribute(attr.name))oldEl.removeAttribute(attr.name);
+  for(const attr of [...newEl.attributes]) if(oldEl.getAttribute(attr.name)!==attr.value)oldEl.setAttribute(attr.name,attr.value);
+  if(oldEl.tagName==='DETAILS' && oldEl.open!==newEl.open)oldEl.open=newEl.open;
+}
+function morphChildren(oldParent,newParent) {
+  const oldKids=[...oldParent.childNodes],newKids=[...newParent.childNodes];
+  for(let i=0;i<Math.max(oldKids.length,newKids.length);i++) {
+    const o=oldKids[i],n=newKids[i];
+    if(!n){o.remove();continue;}
+    if(!o){oldParent.appendChild(n);continue;}
+    if(o.isEqualNode(n))continue;
+    if(o.nodeType===3 && n.nodeType===3){o.nodeValue=n.nodeValue;continue;}
+    if(o.nodeType===1 && n.nodeType===1 && o.tagName===n.tagName){syncAttributes(o,n);morphChildren(o,n);continue;}
+    o.replaceWith(n);
+  }
+}
+module.exports={morphChildren,syncProgressClamp,renderMessageBody,renderMessageSequence,renderSequenceActivity,renderReplySegments,renderProgressRow,sameResponse,syncResponseNeighbors,syncResponseGroups,responseCards,phaseLabel,patchConversationArticle,progressRowId,plainProgressText};

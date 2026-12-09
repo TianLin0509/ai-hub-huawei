@@ -41,9 +41,9 @@
     "sources": []
   },
   "releaseNotes": [
-    "新用户登录失败时自动换一种方式重试，全程显示进度、可取消"
+    "群聊：删除前确认并可在「最近删除」恢复；等待提示更清楚；回复更快、流式输出更稳"
   ],
-  "version": "5.6.293",
+  "version": "5.6.294",
   "upstreamVersion": "1.6.738",
   "upstreamCommit": "1762c396eee7fbfddee828a786db8ed2fba76004",
   "upstreamDirty": false

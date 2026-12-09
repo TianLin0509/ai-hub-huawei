@@ -287,17 +287,114 @@ function registerMeetingIpc(ipcMain, deps) {
     };
   }));
 
-  ipcMain.handle('suspend-meeting', (_e, meetingId) => {
-    if (!isValidMeetingId(meetingId)) return { ok: false, error: 'invalid-meeting-id', message: '缺少有效会议室 ID' };
-    try{if(global.__deliveryEngine?.handles(meetingId))global.__deliveryEngine.retire(meetingId);}
-    catch(error){return {ok:false,error:'delivery-stop-failed',message:error.message};}
-    return suspendMeetingRoom(meetingId, {
-      meetingManager, sessionManager, sendToRenderer, reason: 'user-suspend-meeting',
-    });
+  // 删除前把群聊文件、成员会话文件、群聊编排状态和记录复制进回收站。群聊文件先按内存里的最新内容写一次（落盘有 5 秒防抖）。
+  function trashBeforeDelete(meetingId) {
+    const dataDir = getHubDataDir();
+    const meeting = meetingManager.getMeeting(meetingId);
+    if (!dataDir || !meeting) return null;
+    const path = require('node:path');
+    const meetingStore = require('../../core/meeting-store.js');
+    // 群聊文件按内存最新内容写一次；写不成又没有盘上那份，就不删（负责人 #1099 P1-4）。
+    try { meetingStore.saveMeetingFile(meetingId, meeting); }
+    catch (error) { if (!meetingStore.meetingFileExists?.(meetingId)) return require('../../core/meeting-trash.js').trashFailure(error, 'save'); }
+    const subIds = meeting.subSessions || [];
+    // 成员会话：防抖里没写的先写；盘上还没有、会话表里有的，按内存里的写一份。仍没有的记进清单，恢复时照实说。
+    const missing = [];
+    for (const sid of subIds) {
+      try { sessionStore.flushDirtySync?.(sid); } catch { /* 下面按内存补 */ }
+      const file = path.join(dataDir, 'sessions', `${sid}.json`);
+      if (require('node:fs').existsSync(file)) continue;
+      const live = sessionManager.getSession?.(sid);
+      if (live) { try { sessionStore.saveSessionFile(sid, { ...live, hubId: live.hubId || sid }); } catch { /* 记缺项 */ } }
+      if (!require('node:fs').existsSync(file)) missing.push(sid);
+    }
+    const members = subIds.map(sid => ({ sid, title: sessionManager.getSession?.(sid)?.title || sessionStore.loadSessionFile?.(sid)?.title || '' }));
+    const files = [path.join(dataDir, 'meetings', `${meetingId}.json`), ...subIds.map(sid => path.join(dataDir, 'sessions', `${sid}.json`)),
+      groupchat?.groupChatStatePath ? groupchat.groupChatStatePath(dataDir, meetingId) : null,
+      path.join(dataDir, 'arena-prompts', `${meetingId}-transcript.md`)].filter(Boolean);
+    try { return { ok: true, entry: require('../../core/meeting-trash.js').trashMeeting({ dataDir, meetingId, title: meeting.title, members, files, missing }) }; }
+    catch (error) { return require('../../core/meeting-trash.js').trashFailure(error); }
+  }
+
+  // 「最近删除」：列出、恢复（放回原处，重启 Hub 后出现在左侧）、彻底删除；过期（30 天）的在启动和打开列表时清掉。
+  const trash = () => require('../../core/meeting-trash.js');
+  try { if (getHubDataDir()) trash().sweepExpired(getHubDataDir()); } catch { /* 下次再清 */ }
+  ipcMain.handle('meeting-trash:list', () => {
+    try { return { ok: true, days: trash().TRASH_DAYS, items: trash().listTrash(getHubDataDir()) }; }
+    catch (error) { return { ok: false, message: error.message, items: [] }; }
+  });
+  ipcMain.handle('meeting-trash:restore', (_e, entryId) => {
+    try {
+      const result = trash().restoreTrash(getHubDataDir(), entryId);
+      if (result?.ok) for (const id of result.restoredIds || []) stateStore?.unmarkRemoved?.(id);
+      return result;
+    }
+    catch (error) { return { ok: false, message: `恢复没有完成：${error.message}` }; }
+  });
+  ipcMain.handle('meeting-trash:purge', (_e, entryId) => {
+    try { return trash().purgeTrash(getHubDataDir(), entryId); }
+    catch (error) { return { ok: false, message: `彻底删除没有完成：${error.message}` }; }
   });
 
-  ipcMain.handle('close-meeting', (_e, meetingId) => editMembers(
-    meetingManager.getMeeting(meetingId)?.subSessions || [], () => {
+  // 点 ✕ 耗时日志（负责人 #1215，真机 GD2 成员在答时点 ✕ 3.4 秒才出结论）：只记日志、不改行为。
+  // 总耗时超过 SUSPEND_SLOW_MS 时 console.warn 一行：预检、retire、各成员 suspendSession 各用多少毫秒，
+  // 以及主进程事件循环延迟（monitorEventLoopDelay，统计的是上一次点 ✕ 以来这段时间，max 大说明主进程当时被别的事占着）。
+  let loopDelay = null;
+  try { loopDelay = require('node:perf_hooks').monitorEventLoopDelay({ resolution: 20 }); loopDelay.enable(); } catch { loopDelay = null; }
+  const loopDelayNow = () => {
+    if (!loopDelay) return null;
+    const out = { maxMs: Math.round(loopDelay.max / 1e6), p99Ms: Math.round(loopDelay.percentile(99) / 1e6), meanMs: Math.round(loopDelay.mean / 1e6) };
+    loopDelay.reset();
+    return out;
+  };
+  const SUSPEND_SLOW_MS = 200;
+  const logSlowSuspend = (meetingId, t, outcome) => {
+    const total = Date.now() - t.start;
+    const loop = loopDelayNow();
+    if (total <= SUSPEND_SLOW_MS && !(loop && loop.maxMs > SUSPEND_SLOW_MS)) return;
+    const members = (t.members || []).map(m => `${m.sessionId}=${m.ms}ms${m.ok ? '' : '(没睡成)'}`).join(' ');
+    console.warn(`[suspend-meeting] 慢：${meetingId} 共 ${total}ms；预检 ${t.precheck ?? '-'}ms；retire ${t.retire ?? '-'}ms；`
+      + `成员 suspendSession ${members || '-'}；结果 ${outcome}；主进程事件循环延迟（上次以来）`
+      + (loop ? `最大 ${loop.maxMs}ms、p99 ${loop.p99Ms}ms、平均 ${loop.meanMs}ms` : '未知'));
+  };
+  ipcMain.handle('suspend-meeting', (_e, meetingId) => {
+    if (!isValidMeetingId(meetingId)) return { ok: false, error: 'invalid-meeting-id', message: '缺少有效会议室 ID' };
+    const reason = 'user-suspend-meeting';
+    const t = { start: Date.now() };
+    // 先看全员能不能休眠：有一位不能（还没开始对话、这一轮还在答等），就谁都不动，交付流程也不停（负责人 #1099 P0-1）。
+    const pre = require('../../core/meeting-room-suspend.js').precheckMeetingSuspend(meetingId, { meetingManager, sessionManager, reason });
+    t.precheck = Date.now() - t.start;
+    if (pre.blocked.length) {
+      logSlowSuspend(meetingId, t, `预检拦下 ${pre.blocked.map(b => `${b.sessionId}:${b.error}`).join(',')}`);
+      return { ok: true, meetingId, reason, suspended: [], skipped: pre.skipped, blocked: pre.blocked, meetingDormant: false, untouched: true };
+    }
+    const engine = global.__deliveryEngine?.handles(meetingId) ? global.__deliveryEngine : null;
+    let retired = null;
+    const retireAt = Date.now();
+    try { if (engine) retired = engine.retire(meetingId); }
+    catch(error){ t.retire = Date.now() - retireAt; logSlowSuspend(meetingId, t, 'retire 失败'); return {ok:false,error:'delivery-stop-failed',message:error.message};}
+    t.retire = Date.now() - retireAt;
+    t.members = [];
+    const result = suspendMeetingRoom(meetingId, { meetingManager, sessionManager, sendToRenderer, reason, timings: t.members });
+    // 检查和真休眠之间仍可能有成员没睡成（结束进程失败等）：群聊没关成，就把交付流程原样接回去，不留暂停和退役标记。
+    if (engine && !result?.meetingDormant) { try { engine.unretire(meetingId, retired); } catch (error) { console.warn('[suspend-meeting] 交付流程没能接回:', error.message); } }
+    logSlowSuspend(meetingId, t, result?.meetingDormant ? '全部休眠' : `没关成 blocked=${(result?.blocked || []).length}`);
+    return result;
+  });
+
+  // 删除群聊 = 永久删掉群聊记录、成员会话和历史：必须带用户确认（{ confirmed: true }，界面在确认框点了「永久删除」才带），
+  // 不带一律不删（负责人 #1075，反馈 #775「群聊从目录消失、找不回」：顶栏 ✕ 写着「关闭会议室」却直接删）。
+  ipcMain.handle('close-meeting', async (_e, meetingId, options = {}) => {
+    if (options?.confirmed !== true) return { ok: false, error: 'confirm-required', message: '删除群聊要先在确认框里确认，这次什么都没删。' };
+    // 成员会话的在途异步写和防抖里的新内容先落定（不阻塞主线程、不和异步写抢标题备份锁），回收站里才是最新版（负责人 #1109 P1-1）。
+    await Promise.all((meetingManager.getMeeting(meetingId)?.subSessions || []).map(sid =>
+      Promise.resolve(sessionStore.flushDirty?.(sid)).catch(error => console.warn('[close-meeting] 成员会话没能先写盘:', sid, error?.message || error))));
+    return closeMeetingConfirmed(meetingId);
+  });
+  const closeMeetingConfirmed = meetingId => editMembers(meetingManager.getMeeting(meetingId)?.subSessions || [], () => {
+    // 先收进「最近删除」（可恢复 30 天，core/meeting-trash.js）；收不进去就整件不删（负责人 #1075 方案 A）。
+    const trashed = trashBeforeDelete(meetingId);
+    if (trashed && trashed.ok === false) return trashed;
     if(global.__deliveryEngine?.handles(meetingId))global.__deliveryEngine.retire(meetingId);
     const subIds = meetingManager.closeMeeting(meetingId);
     if (!subIds) return false;
@@ -313,7 +410,7 @@ function registerMeetingIpc(ipcMain, deps) {
     deps.deleteImmersiveByMeeting?.(meetingId);
     sendToRenderer('meeting-closed', { meetingId });
     return true;
-  }));
+  });
 }
 
 module.exports = {

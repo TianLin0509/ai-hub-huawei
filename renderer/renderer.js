@@ -10834,6 +10834,13 @@ ipcRenderer.on('session-create-followup', (_event, payload = {}) => {
     } });
 });
 
+// 左侧「最近删除」：删除的群聊 30 天内可恢复（负责人 #1075）。
+document.getElementById('btn-meeting-trash')?.addEventListener('click', () => require('./meeting-trash-panel').open({ document, ipcRenderer }));
+// 启动时 state.json 读坏：主进程已改用 state.json.bak（或两份都不可用），这里常驻提示，不让用户以为会话和群聊凭空没了（负责人 #1075）。
+void ipcRenderer.invoke('state:load-recovery').then(info => {
+  const text = require('./state-recovery-notice').message(info);
+  if (text) require('./ui-feedback').showHubAlert(text, { document, sticky: true, title: '会话总表读坏了，已尽量找回' });
+}).catch(() => {});
 ipcRenderer.on('session-notice', (_event, payload) => handleSessionNotice(_event, payload));
 function handleSessionNotice(_event, payload = {}) {
   // dismissKey：后台状态已恢复（如号池内网共享自动恢复），收掉先前同 key 的提示条，再照常处理本条。
@@ -12278,6 +12285,8 @@ ipcRenderer.on('session-created', async (_e, { session }) => {
         bottomed: !!existing.bottomed && !existing.pinned, lastOutputPreview: existing.lastOutputPreview } : {}) });
   }
   const createdRuntimeSession = sessions.get(session.id);
+  // 讨论群只读标记以主进程为准：主进程撤掉后（用户放开可写、成员重建）不带这个键，合并时别留着本地的旧值（复核 d6be230b3 P0-3）。
+  if (createdRuntimeSession && require('../core/session-permission-switch').syncReadOnlyFlag(createdRuntimeSession, session)) scheduleFloatingBarState();
   if (createdRuntimeSession) {
     observeSessionRuntime(createdRuntimeSession, {
       state: RUNTIME_IDLE,
@@ -12690,6 +12699,8 @@ ipcRenderer.on('session-updated', (_e, { session }) => {
   nativeSessionBootstrap.record(session);
   if (!sessions.has(session.id)) return;
   const local = sessions.get(session.id);
+  // 讨论群只读标记双向跟主进程（整份会话资料才算数，局部更新不动；复核 d6be230b3 P0-3）。
+  if (require('../core/session-permission-switch').syncReadOnlyFlag(local, session)) scheduleFloatingBarState();
   // 结构化会话的卡片实况：运行态里影响实况的部分（阶段、批准请求、当前轮）变了就重画那张卡（其他会话不算）。
   const liveSigBefore = local.channelPrimary === 'structured' ? require('./turn-live-status').runtimeLiveSignature(local.nativeRuntime) : null;
   // 的更新会被旧门槛挡住，卡片不再实时刷新）。见 renderer/channel-session-merge.js；非结构化会话不动。
@@ -13977,6 +13988,18 @@ ipcRenderer.on('groupchat-turn-complete', (_event, payload = {}) => {
   schedulePersist();
 });
 
+// 群聊关掉 / 删掉后收界面：外层选中或群聊面板正显示着它，就清选中、收面板、回主页（renderer/groupchat-close.js leaveMeetingView，负责人 #1153 第 1 项）。
+function leaveMeetingView(meetingId) {
+  const room = typeof MeetingRoom !== 'undefined' ? MeetingRoom : null;
+  return require('./groupchat-close').leaveMeetingView(meetingId, {
+    outerActiveId: activeMeetingId, roomActiveId: room?.getActiveMeetingId?.() || null,
+    clearOuter: () => { activeMeetingId = null; }, closePanel: () => room?.closeMeetingPanel(), goHome: returnHomeAfterActiveClosed });
+}
+// 群聊顶栏 ✕ 全部成员都休眠了、右键删除群聊成功：同一套界面收尾（清外层选中、收起面板、回主页、重画侧栏）（复核 0f43577fe P0-2）。
+window.__closeMeetingToHome = meetingId => {
+  leaveMeetingView(meetingId);
+  renderSessionList();
+};
 ipcRenderer.on('meeting-closed', (_e, { meetingId }) => {
   dropPreviewContext(`meeting:${meetingId}`);
   // 删群时主进程已把成员登记为已删除并删掉记录；在线成员靠各自的 session-closed 收尾，
@@ -13995,11 +14018,7 @@ ipcRenderer.on('meeting-closed', (_e, { meetingId }) => {
   delete meetings[meetingId];
   // 原来直接引用 session-list-renderer 模块里的私有集合，这里每次都抛 ReferenceError，下面的关主区、重绘侧栏都没执行。
   sessionListRenderer.forgetMeeting(meetingId);
-  if (activeMeetingId === meetingId) {
-    activeMeetingId = null;
-    if (typeof MeetingRoom !== 'undefined') MeetingRoom.closeMeetingPanel();
-    returnHomeAfterActiveClosed();
-  }
+  leaveMeetingView(meetingId);
   renderSessionList();
 });
 

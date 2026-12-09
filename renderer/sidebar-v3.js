@@ -17,6 +17,7 @@ function readTab(storage) { try { return storage?.getItem(TAB_KEY) === 'assistan
 const ICON = {
   search: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4-4"/></svg>',
   box: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16v4H4zM5 10v9h14v-9M10 14h4"/></svg>',
+  trash: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12M10 11v5M14 11v5"/></svg>',
   right: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>',
   chev: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>',
   web: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M4 12h16M12 4c2.5 2.5 2.5 13.5 0 16M12 4c-2.5 2.5-2.5 13.5 0 16"/></svg>',
@@ -93,6 +94,15 @@ function installSidebarV3({ document: doc = globalThis.document, window: win = d
   foot.innerHTML = '<div id="sidebar-archive-host"></div>'
     + `<button type="button" class="session-archive-entry sidebar-assistant-history" data-side-action="assistant-page" title="打开助理页：问答记录、今天的简报与设置">${ICON.box}<span>助理历史</span><span class="archive-count"></span>${ICON.right}</button>`;
   (webGroup || list)?.after(foot);
+  // 「最近删除」入口（负责人 #1153 第 2 项）：原来在「详细信息」条里，A 版把那一条整条收起，入口跟着看不见了。
+  // 挪到底部固定区、紧跟在归档下面，一直看得见（同一个按钮节点，点击处理不变）。
+  const trashBtn = doc.getElementById('btn-meeting-trash');
+  if (trashBtn) {
+    trashBtn.classList.add('session-archive-entry', 'sidebar-meeting-trash');
+    trashBtn.innerHTML = `${ICON.trash}<span>最近删除</span>`;
+    const host = doc.getElementById('sidebar-archive-host');
+    if (host) host.after(trashBtn); else foot.prepend(trashBtn);
+  }
 
   let status = null, loading = null;
   function setTab(next) {

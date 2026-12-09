@@ -34,7 +34,9 @@ function branchMatcher(list) {
 const CHANNEL_STATE_DIRS = [];
 const DATA_STATE_DIRS = ['team', 'teams', 'control', 'codeagent-pool', 'codeagent-launch', 'native-agent-settings', 'api-gateway',
   ...CHANNEL_STATE_DIRS, 'company-assistant', 'company-model-proxy', 'community', 'profile', 'sessions', 'hub-cli', 'mcp-profiles',
-  'hub-rules', 'app-update', 'member-card-settings'];
+  'hub-rules', 'app-update', 'member-card-settings',
+  // 群聊记录（含成员规格里的「讨论群里可写」）：放开可写的成员不能改它给同伴提权（复核 d6be230b3 P2-1）。
+  'meetings'];
 // 只认「取值」的写法（$X、${X}、$env:X、%X%、environ/getenv/process.env、printenv X、env:X），
 // 在代码里 grep 这个名字不算读取密钥。
 const KEY = '(DEEPSEEK_API_KEY|ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|OPENAI_API_KEY|CLAUDE_API_KEY)';

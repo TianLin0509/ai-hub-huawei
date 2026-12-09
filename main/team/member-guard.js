@@ -49,7 +49,7 @@ function defaultWorkRoots() {
 
 function createMemberGuard({ getTeamService, getSession, hubDataDir, isolated = false, logger = console, getConfig = () => ({}),
   now = () => Date.now(), branchOf = gitBranch, birthOf = dirBirth, env = process.env, workRoots = defaultWorkRoots,
-  refExists = gitRefExists, programDirs = [HUB_PROGRAM_DIR], getMeeting = () => null } = {}) {
+  refExists = gitRefExists, programDirs = [HUB_PROGRAM_DIR], getMeeting = () => null, onReadOnlyBlocked = () => {} } = {}) {
   const lastBlocked = new Map(); // sid -> { fingerprint, category, label, reason, command, at }
   const passes = new Map();      // sid -> { fingerprint, until }
   const scopes = new Map();      // sid -> { lead, cats: Map(category -> until) }：绑定开放行的负责人，换队后作废（审查 m68 P2-2）
@@ -93,7 +93,7 @@ function createMemberGuard({ getTeamService, getSession, hubDataDir, isolated = 
       if (!found || !found.member) {
         // 群聊卡片成员改回终端后：hook 照样问到这里，按同一份只读白名单判（core/workspace-guard.js isMember 认 memberReadOnly）。
         const info = sessionInfo(sessionId);
-        if (info?.memberReadOnly === true && info.meetingId && !isDevMeeting(info.meetingId)) return readOnlyMeetingVerdict({ sessionId, toolName, toolInput, cwd, meetingId: info.meetingId });
+        if (info?.memberReadOnly === true && info.meetingId && !memberWritable(info.meetingId, sessionId)) return readOnlyMeetingVerdict({ sessionId, toolName, toolInput, cwd, meetingId: info.meetingId });
         return { decision: 'allow' };
       }
       const { team, member } = found;
@@ -210,7 +210,32 @@ function createMemberGuard({ getTeamService, getSession, hubDataDir, isolated = 
       answerRoots: meetingAnswerRoots(meetingId || info?.meetingId) });
     if (!reason) return { decision: 'allow' };
     log({ event: 'readonly-blocked', member: `群聊成员 ${String(sessionId).slice(0, 8)}`, sid: sessionId, meetingId, reason, command: String(toolInput?.command || toolInput?.file_path || '').slice(0, 300) });
-    return { decision: 'deny', reason: `已拦截：你是群聊只读成员——${reason}。请只读代码、跑查看类命令，把结论写进回答。` };
+    readOnlyBlocked(sessionId, meetingId || info?.meetingId, reason);
+    return { decision: 'deny', reason: readOnlyDenyText(reason) };
+  }
+  // 讨论群（非开发群）的成员默认只读，这是有意的安全设计，和成员自己的权限档（哪怕是完全放开）无关。拒绝原因写清这一点和出路，
+  // 免得成员去猜「完全放开也绕不过守卫」（负责人 #1036 同事反馈）。
+  function readOnlyDenyText(reason) {
+    return `已拦截：这是讨论群，群聊成员只读（和你的权限档无关，完全放开也一样）——${reason}。`
+      + '要改文件或跑命令，请告诉用户：在群里打开你的「详细配置 · 运行与权限」，勾选「在讨论群里允许改文件与运行命令」（这次被拦后群面板顶部也会出现写着你名字的「可写」按钮），会重启你、对话记录保留；或改用开发群。在那之前只读代码、跑查看类命令，把结论写进回答，不要换别的办法绕过。';
+  }
+  // 拦下时告诉界面：就近在这位成员的卡片上给一句人话和「让这位成员可写」按钮（main.js 转给界面）。
+  function readOnlyBlocked(sessionId, meetingId, reason) {
+    try { onReadOnlyBlocked({ sessionId, meetingId: meetingId || null, reason: String(reason || '').slice(0, 200) }); }
+    catch (error) { logger.warn?.('[member-guard] 通知界面失败', error && error.message); }
+  }
+  // 这位成员在这个群里能不能写：开发类群聊全员可写；讨论群里用户单独放开过的成员（成员详细配置 detail.memberWritable）可写。
+  // 每次判定都现读群聊记录：用户一放开，守卫当场按可写判（命令行、改文件这类整类禁止的工具要等这位成员重启后才放开，见 meeting-member:set-writable）。
+  // 两样都要：成员规格里放开了，而且这位成员自己的会话记录没标只读（放开时 set-writable 会撤掉它）。
+  // 规格按下标对齐，万一下标错位（复核 d6be230b3 P0-4），后一位成员自己的只读标记还在，不会继承前一位的可写。
+  function memberWritable(meetingId, sessionId) {
+    if (isDevMeeting(meetingId)) return true;
+    try {
+      const meeting = getMeeting(meetingId);
+      const index = (meeting?.subSessions || []).indexOf(sessionId);
+      if (index < 0 || meeting.slotSpecs?.[index]?.detail?.memberWritable !== true) return false;
+      return sessionInfo(sessionId)?.memberReadOnly !== true;
+    } catch { return false; }
   }
   // Hub 的 getSession 给的是平铺的会话资料（cwd、meetingId 直接在顶层）；也兼容带 .info 的内部条目。
   function sessionInfo(sessionId) {
@@ -227,7 +252,7 @@ function createMemberGuard({ getTeamService, getSession, hubDataDir, isolated = 
       // 组队服务都拿不到（还没起来或出错）：组队卡片成员没法判定，按出错拒并改回终端（AG P1-1②）。群聊成员不靠组队服务。
       if (!service && !meetingId) return { decision: 'deny', reason: '组队服务暂时不可用，这一步先不放行；这名成员会改用终端方式继续。', guardError: true };
       const found = service?.teamOfMember?.(sessionId);
-      if (!found?.member && meetingId && readOnly && !isDevMeeting(meetingId)) return readOnlyMeetingVerdict({ sessionId, toolName, toolInput, cwd, meetingId });
+      if (!found?.member && meetingId && readOnly && !memberWritable(meetingId, sessionId)) return readOnlyMeetingVerdict({ sessionId, toolName, toolInput, cwd, meetingId });
       if (found?.member && !audit) {
         // 卡片方式下判定出错一律拒（终端方式那条 hook 出错放行，是因为误拦一次的代价大；卡片没有 hook 兜底，见 P1-1）。
         const verdict = await check({ sessionId, toolName, toolInput, cwd });
@@ -240,9 +265,7 @@ function createMemberGuard({ getTeamService, getSession, hubDataDir, isolated = 
       if (!found?.member) {
         // 卡片成员却查不到名册（离队时没休眠成、名册已删）：按出错拒绝并改回终端，与「出错一律拒」同口径（m69 审查 P2-4）。
         if (!meetingId) return { decision: 'deny', reason: '名册里查不到这名卡片成员（可能已离队），这一步先不放行；这名成员会改用终端方式继续。', guardError: true };
-        const meeting = (() => { try { return getMeeting(meetingId); } catch { return null; } })();
-        const dev = meeting && (meeting.mode === 'dev' || meeting.scene === 'dev');
-        access = dev ? 'write' : 'read';
+        access = memberWritable(meetingId, sessionId) ? 'write' : 'read';
         if (hubDataDir && /^[A-Za-z0-9_-]{1,255}$/.test(String(meetingId))) extraRoots = [path.join(hubDataDir, 'task-docs', String(meetingId))];
       } else access = found.member.access === 'read' ? 'read' : 'write';
       const hit = await classify({ toolName, toolInput }, {
@@ -263,7 +286,12 @@ function createMemberGuard({ getTeamService, getSession, hubDataDir, isolated = 
             '这一步已执行、撤不回，请核对影响；该成员已自动改用终端方式继续（终端方式有守卫）。', { wake: true });
         } catch (error) { logger.warn?.('[member-guard] 通知负责人失败', error.message); }
       }
-      if (hit.category === 'read' || !found?.member) {
+      if (!found?.member && access === 'read') {
+        if (!audit) readOnlyBlocked(sessionId, meetingId, hit.reason);
+        return { decision: 'deny', reason: readOnlyDenyText(hit.reason) };
+      }
+      // 可写的群聊成员（开发群、讨论群里放开的）碰到红线照实说是哪条红线，不说成「你是只读成员」（复核 d6be230b3 P2-2）。
+      if (hit.category === 'read') {
         return { decision: 'deny', reason: `已拦截：你是只读成员，不能写文件或改仓库——${hit.reason}。请只读代码、跑只读检查，把结论写进回答。` };
       }
       return { decision: 'deny', reason: `已拦截：${hit.label}——${hit.reason}` };
@@ -274,7 +302,7 @@ function createMemberGuard({ getTeamService, getSession, hubDataDir, isolated = 
     }
   }
 
-  return { check, checkCard, pass, meetingAnswerRoots, _state: { lastBlocked, passes, scopes } };
+  return { check, checkCard, pass, meetingAnswerRoots, memberWritable, _state: { lastBlocked, passes, scopes } };
 }
 
 // 会话是否按组队成员启动（决定叠加文件里要不要挂成员守卫）：新建时 opts.memberGuard，恢复、重拉时按名册。

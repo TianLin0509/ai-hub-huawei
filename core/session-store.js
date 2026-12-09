@@ -280,6 +280,8 @@ async function saveSessionFileAsync(hubId, data) {
     await fs.promises.writeFile(tmp, JSON.stringify(payload));
     const result = await withTitleBackupWriteAsync(sessionFilePath(hubId), Object.hasOwn(data, 'titleRevision') ? data.titleRevision : payload.titleRevision, async () => {
       if (generation !== _flushGeneration) { superseded = true; return SUPERSEDED; }
+      // 写的途中会话被删了（删群聊等）：不再改名发布，免得把刚删掉的 sessions/<sid>.json 写回来（负责人 #1109 P1-1）。
+      if (_isRemoved(hubId) || _releasedWrites.has(hubId)) { superseded = true; return SUPERSEDED; }
       await fs.promises.rename(tmp, sessionFilePath(hubId));
       // 只用比这个写晚开始的那次落盘留下的快照（代次更大），更早的快照可能比这个写还旧。
       const final = _finalTexts.get(hubId);
@@ -475,6 +477,26 @@ function cancelDirty(hubId) {
   _dirty.delete(hubId);
 }
 
+// 删群聊收进「最近删除」前，把这一条的写入落定（负责人 #1099 P1-4、#1109 P1-1）：
+// 先等在途的异步写（它拿着标题备份锁，同步写去抢会把主线程自己锁住），再把还在防抖里的最新内容写盘。
+async function flushDirty(hubId) {
+  if (!hubId) return false;
+  while (_writeChains.has(hubId)) await _writeChains.get(hubId);
+  if (!_dirty.has(hubId) || _isRemoved(hubId) || _releasedWrites.has(hubId)) return false;
+  if (_timers.has(hubId)) { clearTimeout(_timers.get(hubId)); _timers.delete(hubId); }
+  await _enqueueWrite(hubId, _dirty.get(hubId), { strict: true });
+  return true;
+}
+// 同步兜底：有在途异步写时不抢锁（交给上面的异步版），写成了才清掉待写。没写的返回 false。
+function flushDirtySync(hubId) {
+  if (!hubId || !_dirty.has(hubId) || _isRemoved(hubId) || _releasedWrites.has(hubId) || _writeChains.has(hubId)) return false;
+  if (_timers.has(hubId)) { clearTimeout(_timers.get(hubId)); _timers.delete(hubId); }
+  const data = _dirty.get(hubId);
+  saveSessionFile(hubId, data);
+  if (_dirty.get(hubId) === data) _dirty.delete(hubId);
+  return true;
+}
+
 async function flushSessionForRelease(hubId, data) {
   _releasedWrites.add(hubId);
   cancelDirty(hubId);
@@ -491,6 +513,8 @@ module.exports = {
     _activityHighWater.delete(hubId);
   },
   flushSessionForRelease,
+  flushDirty,
+  flushDirtySync,
   saveSessionFile,
   loadSessionFile,
   listSessionFiles,

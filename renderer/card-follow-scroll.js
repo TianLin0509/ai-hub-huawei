@@ -37,7 +37,8 @@ function createCardFollowScroll({ element, window: win, document: doc, button: s
   const visible = () => element.isConnected && element.clientHeight > 0;
   function paint() {
     if (!suppliedButton && element.parentNode && button.parentNode !== element.parentNode) element.parentNode.appendChild(button);
-    button.hidden = !visible() || following || gap() <= 3;
+    const hidden = !visible() || following || gap() <= 3;
+    if (button.hidden !== hidden) button.hidden = hidden;
     if (suppliedButton) button.classList.toggle('visible', !button.hidden);
     // Browser anchoring helps preserve a reader's visible paragraph. While
     // following, the explicit bottom pin owns positioning instead.

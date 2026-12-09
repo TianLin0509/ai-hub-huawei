@@ -67,5 +67,12 @@
   "设置里把群聊成员运行方式关成了终端模式，成员一律走终端。": "Settings switched group members to terminal mode, so every member runs in a terminal.",
   "群聊 DSH 卡片开关未打开，成员走终端。": "The group DSH card switch is off, so members run in a terminal.",
   "DSH 自有接口还没填接口地址：先到「设置 → 自有 API → DSH」填写，再选卡片模式。": "The DSH own API has no endpoint yet: fill it in under \"Settings → Own API → DSH\" first, then pick card mode.",
-  "成员运行方式已在设置里关停（全部走终端），群聊 DSH 成员也走终端。": "Member run mode is stopped in Settings (all members run in a terminal), so group DSH members run in a terminal too."
+  "成员运行方式已在设置里关停（全部走终端），群聊 DSH 成员也走终端。": "Member run mode is stopped in Settings (all members run in a terminal), so group DSH members run in a terminal too.",
+  "正在放开并重启这位成员…": "Allowing edits and restarting this member…",
+  "正在改回只读并重启这位成员…": "Switching back to read-only and restarting this member…",
+  "没有设成": "Could not apply",
+  "已设好。": "Done.",
+  "等它这一轮说完，点下面的「立即重启」。": "When it finishes this turn, click \"Restart now\" below.",
+  "其他配置已保存，但讨论群权限没有设成": "Other settings saved, but the discussion-group permission was not applied",
+  "其他配置已保存。": "Other settings saved."
 }

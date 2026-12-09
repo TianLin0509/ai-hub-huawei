@@ -396,6 +396,12 @@ function registerSessionIpc(ipcMain, deps) {
     if (typeof sessionId !== 'string' || !sessionId) {
       return { ok: false, error: 'invalid-session-id', message: '缺少会话 ID' };
     }
+    // 还在群里的成员：要走群里的「移除成员」（remove-meeting-sub，有最后一位、本轮进行中的检查和下标重排），这里不直接删（复核 0f43577fe P1-3③）。
+    // 休眠的成员不在会话表里，所以按群聊名单查（负责人 #1099 P2）。
+    const inMeeting = (meetingManager?.getAllMeetings?.() || []).some(m => (m?.subSessions || []).includes(sessionId));
+    if (inMeeting) {
+      return { ok: false, error: 'meeting-member', message: '这是群聊里的成员，请在群里用「移除成员」，或删除整个群聊。' };
+    }
     try {
       const edit = () => {
         lastResizeBySid.delete(sessionId);
@@ -634,7 +640,8 @@ function registerSessionIpc(ipcMain, deps) {
     if (old.codeagentPoolAccount && !opts.codeagentPoolAccount) opts.codeagentPoolAccount = old.codeagentPoolAccount;
     if (old.title) opts.title = old.title;
     // 成员守卫与访客身份以会话记录为准（有没有启动记录都一样）：只读群聊成员改建后仍是只读，口径同 relaunchServeAsPty 与恢复。
-    if (old.memberReadOnly === true) opts.memberReadOnly = true;
+    // 两个方向都以会话记录为准：启动快照（serveLaunchOpts）里建群时的只读标记，用户在讨论群里放开后不能借重建复活（复核 d6be230b3 P0-1）。
+    if (old.memberReadOnly === true) opts.memberReadOnly = true; else delete opts.memberReadOnly;
     if (old.memberMcpScope === 'full') opts.memberMcpScope = 'full';
     if (Array.isArray(old.memberMcpRoots) && old.memberMcpRoots.length) opts.memberMcpRoots = old.memberMcpRoots.slice(0, 8).map(String);
     if (old.visitorAccess !== undefined) opts.visitorAccess = old.visitorAccess;
@@ -700,6 +707,7 @@ function registerSessionIpc(ipcMain, deps) {
       ...require('../../core/codeagent-model-choice').routeFields(old),
     };
     const opts = { ...base, codeagentRunMode: 'pty' };
+    if (old.memberReadOnly === true) opts.memberReadOnly = true; else delete opts.memberReadOnly;
     for (const key of ['codeagentLiteFeature', 'codeagentMemberCard', 'explicitCodeagentLite', 'lowOverheadServe', 'resumeCCSessionId', 'acpSid', 'nativeRuntime', '_openLeaseNonce', 'id']) delete opts[key];
     for (const key of Object.keys(opts)) if (opts[key] === undefined) delete opts[key];
     // 号池会话回到原来那个号，不重新挑号。

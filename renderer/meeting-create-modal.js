@@ -1039,6 +1039,8 @@ async function _editMemberDetail(meeting, index) {
   const line = Object.fromEntries(['companyRoute', 'companyUpstream', 'companyGatewayId', 'cliApiProfileId', ...(kind === 'codeagent' && live ? ['codeagentRunMode'] : [])]
     .filter(key => typeof lineSource[key] === 'string' && lineSource[key]).map(key => [key, lineSource[key]]));
   if (line?.companyUpstream === 'gateway' && !current.companyGatewayId) current.companyGatewayId = line.companyGatewayId || 'default';
+  // 讨论群里只读的 CodeAgent 卡片成员：权限一栏按实际显示「只读（讨论群）」，不显示成完全放开（负责人 #1036）。
+  if (kind === 'codeagent' && live?.memberReadOnly === true) line.memberReadOnly = true;
   const merged = { ...raw, ...current, kind, ...(Object.keys(detail).length ? { detail } : { detail: undefined }) };
   const spec = { ..._normalizeSlotSpec({ ...merged, followDefault: !merged.model }), ...(line && Object.keys(line).length ? { sessionLine: line } : {}) };
   const sw = meeting.serialWorkflow || null;
@@ -1050,6 +1052,10 @@ async function _editMemberDetail(meeting, index) {
     const info = await ipcRenderer.invoke('meeting-member:edit-info', { meetingId: meeting.id, index });
     if (info && info.ok) { automated = automated || info.plain === false; terminal = info.codeagentTerminal === true; }
   } catch { /* 主进程兜底 */ }
+  // 讨论群（普通群聊、非开发群）的 CodeAgent 成员：弹窗据此显示只读/可写和常驻「可写」开关（休眠成员读不到会话时也认得出，复核 d6be230b3 P1-4）。
+  // 口径与主进程一致：非开发群的 CodeAgent 卡片成员都只读（main/ipc/meeting-create-handlers.js 建群分支），含小队、工作流群（复审 a1466b25c P2-1）。
+  if (kind === 'codeagent' && !(meeting.mode === 'dev' || meeting.scene === 'dev')) spec.sessionLine = { ...(spec.sessionLine || {}), discussionGroup: true };
+  if (kind === 'codeagent' && live?.memberReadOnly === true) spec.sessionLine = { ...(spec.sessionLine || {}), memberReadOnly: true };
   return _memberDetailModal().open({ kind, spec, mode: 'edit', meetingId: meeting.id, index, lockPermission: automated || (terminal ? 'terminal' : false),
     title: `详细配置 · ${raw.displayName || raw.title || `成员 ${index + 1}`} · ${_memberLabel(kind)}` });
 }

@@ -224,9 +224,10 @@ function buildMeetingsForState(meetingList, meetingManager) {
       participants: Array.isArray(rendererMeeting.participants)
         ? rendererMeeting.participants
         : (Array.isArray(authoritative.participants) ? authoritative.participants : null),
-      slotSpecs: Array.isArray(rendererMeeting.slotSpecs)
-        ? rendererMeeting.slotSpecs
-        : (Array.isArray(authoritative.slotSpecs) ? authoritative.slotSpecs : null),
+      // 成员规格以主进程为准（改规格、放开可写、删人都在主进程改）：渲染层旧快照抢在 meeting-updated 之前存盘时不能盖回去（复核 d6be230b3 P0-3③）。
+      slotSpecs: Array.isArray(authoritative.slotSpecs)
+        ? authoritative.slotSpecs
+        : (Array.isArray(rendererMeeting.slotSpecs) ? rendererMeeting.slotSpecs : null),
       covenantText: (typeof rendererMeeting.covenantText === 'string' && rendererMeeting.covenantText)
         ? rendererMeeting.covenantText
         : (authoritative.covenantText || ''),
@@ -342,6 +343,13 @@ function handlePersistSessions(list, meetingList, deps, { deferStateSave = false
     });
   });
   mergeResumeMetaFields(list, previousSessions);
+  // 休眠的讨论群成员：只读标记以它的会话文件为准（用户放开可写时 meeting-member:set-writable 改的是会话文件），
+  // 上一次存盘、渲染层副本里留着的旧只读标记不再写回 state.json，免得唤醒时复活（复核 d6be230b3 P0-3②）。只看带着只读标记的，读盘量很小。
+  for (const session of list) {
+    if (session?.memberReadOnly !== true || !session.hubId || deps.sessionManager?.getSession?.(session.hubId)) continue;
+    try { const saved = sessionStore.loadSessionFile(session.hubId); if (saved && saved.memberReadOnly !== true) delete session.memberReadOnly; }
+    catch { /* 读不到会话文件：照旧保留只读（偏安全） */ }
+  }
   // Only ids and member lists are needed; avoid cloning every meeting (timelines,
   // workflows) on each persist round.
   require('../../core/session-meeting-membership.js').restoreMissingMeetingIds(
@@ -384,8 +392,11 @@ function handlePersistSessions(list, meetingList, deps, { deferStateSave = false
   let removedEntities = 0;
 
   const newSessionIds = new Set(list.map(session => session && session.hubId).filter(Boolean));
+  const restoredGuard = require('../../core/meeting-trash.js').isRestored;
   for (const oldId of getLastPersistedSessionIds()) {
     if (!newSessionIds.has(oldId)) {
+      // 刚从「最近删除」恢复、等重启出现的成员：界面迟到的快照里没有它，不是要删（负责人 #1099 P0-2）。
+      if (restoredGuard(oldId)) continue;
       const remove = () => {
         stateStore.markRemovedSession(oldId);
         sessionStore.deleteSessionFile(oldId);
@@ -433,7 +444,9 @@ function handlePersistSessions(list, meetingList, deps, { deferStateSave = false
     if (authoritative?.codeagentLiteFeature === true) session.codeagentLiteFeature = true;
     if (authoritative?.codeagentMemberCard === true) session.codeagentMemberCard = true;
     else if (authoritative) delete session.codeagentMemberCard; // 主进程那边已不是卡片成员（改回终端等）：渲染层残留的标记不落盘（AG P1-7）
+    // 只读标记以主进程为准，两个方向都是：讨论群里用户点「让这位成员可写」后主进程已撤掉，渲染层残留的旧标记不能落盘盖回（负责人 #1036）。
     if (authoritative?.memberReadOnly === true) session.memberReadOnly = true;
+    else if (authoritative) delete session.memberReadOnly;
     if (authoritative?.memberMcpScope === 'full') session.memberMcpScope = 'full';
     if (Array.isArray(authoritative?.memberMcpRoots) && authoritative.memberMcpRoots.length) session.memberMcpRoots = authoritative.memberMcpRoots.slice(0, 8).map(String);
     // 远程 CodeAgent（SSH 试点）的目标与目录以主进程为准：漏带时 Hub 重启后会被当成本机会话。
@@ -494,6 +507,16 @@ function handlePersistSessions(list, meetingList, deps, { deferStateSave = false
   const newMeetingIds = new Set(meetingsForState.map(meeting => meeting && meeting.id).filter(Boolean));
   for (const oldId of getLastPersistedMeetingIds()) {
     if (!newMeetingIds.has(oldId)) {
+      // 群聊只能经确认删除（close-meeting，会先从群聊管理器里删掉）。管理器里还在、只是界面快照漏了它：
+      // 不删群聊文件、不从总表去掉（沿用上次存的那份），免得界面一次漏带就把群聊静默删掉（复核 0f43577fe P1-3①）。
+      if (meetingManager?.getMeeting?.(oldId)) {
+        const kept = previousMeetingsById.get(oldId);
+        if (kept) meetingsForState.push(kept);
+        newMeetingIds.add(oldId);
+        console.warn('[persist] 界面快照里少了群聊 ' + oldId + '，但它还在，没有删除');
+        continue;
+      }
+      if (restoredGuard(oldId)) continue;   // 刚恢复、等重启出现的群聊（负责人 #1099 P0-2）
       stateStore.markRemovedMeeting(oldId);
       meetingStore.deleteMeetingFile(oldId);
       meetingStore.cancelDirty(oldId);

@@ -34,6 +34,8 @@ function markRemovedMeeting(meetingId) { if (meetingId) _removedMeetingIds.add(m
 //   把刚删的 per-session JSON 又写回来。markDirty 检查这个集合，跳过即可。
 //   注意：drain 时清空 set，所以这道防御只在 save 周期内有效；正常 save 完成后，
 //   下一轮 persist-sessions 已经 diff 出 sid → 走 removed 路径，文件再次被删。
+// 「最近删除」恢复了群聊（负责人 #1099 P0-2）：撤掉还没写进总表的删除标记。
+function unmarkRemoved(id) { _removedSessionIds.delete(id); _removedMeetingIds.delete(id); }
 function isMarkedRemovedSession(hubId) { return _removedSessionIds.has(hubId); }
 function isMarkedRemovedMeeting(meetingId) { return _removedMeetingIds.has(meetingId); }
 function _drainRemoved() {
@@ -64,33 +66,120 @@ function _readDiskStateStrict() {
   return _normalizeState(parsed);
 }
 
-function _readDiskState() {
-  try {
-    const raw = fs.readFileSync(STATE_FILE, 'utf-8');
-    const parsed = JSON.parse(raw);
-    if (parsed.version !== CURRENT_VERSION) {
-      try { fs.copyFileSync(STATE_FILE, STATE_FILE + '.old'); } catch {}
-      return defaultState();
-    }
-    return _normalizeState(parsed);
-  } catch {
+// state.json 读坏（截断、乱码、结构不对）或丢了：不再静默当成空状态（负责人 #1075）。
+//   写入前保留上一份读得通的 state.json.bak（最多每 BACKUP_MIN_INTERVAL_MS 一份，总表可能有几 MB）；
+//   读坏时把坏文件另存 state.json.corrupt-<时刻>，改读 .bak，并记下这次回退（lastLoadRecovery），启动后界面明确提示用户。
+const BACKUP_FILE = STATE_FILE + '.bak';
+const BACKUP_MIN_INTERVAL_MS = 10 * 60 * 1000;
+let _lastBackupAt = 0;
+let _diskHealthy = false;   // 最近一次读到 / 写出的 state.json 是读得通的：只有这样才拿它做 .bak
+let _loadRecovery = null;
+function _parseValid(raw) {
+  const parsed = JSON.parse(raw);
+  if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.sessions) || !Array.isArray(parsed.meetings)) throw new Error('state.json 结构无效');
+  return parsed;
+}
+// forSave：运行中保存时读到坏的 / 丢了的 state.json。坏文件照样另存，但不拿 .bak 合并——.bak 最多 10 分钟前，
+// 里面还有这之后删掉的会话和群聊（删除标记每次保存后就清了），合进来会把它们复活；以内存里这份为准写盘（负责人 #1099 P1-2）。
+function _recoverFromBackup(error, { forSave = false } = {}) {
+  const missing = error && error.code === 'ENOENT';
+  let corruptCopy = '';
+  if (!missing) {
+    corruptCopy = `${STATE_FILE}.corrupt-${Date.now()}`;
+    try { fs.copyFileSync(STATE_FILE, corruptCopy); } catch { corruptCopy = ''; }
+  }
+  if (forSave) {
+    _diskHealthy = false;
+    if (!missing) console.warn('[hub] 保存时 state.json 读不通，坏文件已另存，按内存里的状态重写：', String(error && error.message || error).slice(0, 120));
     return defaultState();
   }
+  let backup = null, backupAt = 0;
+  try {
+    backup = _parseValid(fs.readFileSync(BACKUP_FILE, 'utf8'));
+    backupAt = fs.statSync(BACKUP_FILE).mtimeMs;
+    if (backup.version !== CURRENT_VERSION) backup = null;
+  } catch { backup = null; }
+  if (missing && !backup) return defaultState();   // 全新安装：两份都没有，就是空的
+  _loadRecovery = { at: Date.now(), reason: missing ? 'state.json 不见了' : `state.json 读不通（${String(error && error.message || error).slice(0, 120)}）`,
+    restored: !!backup, backupAt, corruptCopy };
+  _diskHealthy = false;
+  console.warn('[hub] state.json 读取失败，' + (backup ? '已改用 state.json.bak' : '也没有可用的 state.json.bak') + '：', _loadRecovery.reason);
+  return backup ? _normalizeState(backup) : defaultState();
 }
 
-async function _readDiskStateAsync() {
-  try {
-    const raw = await fs.promises.readFile(STATE_FILE, 'utf8');
-    const parsed = JSON.parse(raw);
-    if (parsed.version !== CURRENT_VERSION) {
-      try { await fs.promises.copyFile(STATE_FILE, STATE_FILE + '.old'); } catch {}
-      return defaultState();
-    }
-    return _normalizeState(parsed);
-  } catch {
+function _readDiskState(opts = {}) {
+  let raw;
+  try { raw = fs.readFileSync(STATE_FILE, 'utf-8'); }
+  catch (error) { return _recoverFromBackup(error, opts); }
+  let parsed;
+  try { parsed = _parseValid(raw); }
+  catch (error) { return _recoverFromBackup(error, opts); }
+  if (parsed.version !== CURRENT_VERSION) {
+    try { fs.copyFileSync(STATE_FILE, STATE_FILE + '.old'); } catch {}
     return defaultState();
   }
+  _diskHealthy = true;
+  return _normalizeState(parsed);
 }
+
+async function _readDiskStateAsync(opts = {}) {
+  let raw;
+  try { raw = await fs.promises.readFile(STATE_FILE, 'utf8'); }
+  catch (error) { return _recoverFromBackup(error, opts); }
+  let parsed;
+  try { parsed = _parseValid(raw); }
+  catch (error) { return _recoverFromBackup(error, opts); }
+  if (parsed.version !== CURRENT_VERSION) {
+    try { await fs.promises.copyFile(STATE_FILE, STATE_FILE + '.old'); } catch {}
+    return defaultState();
+  }
+  _diskHealthy = true;
+  return _normalizeState(parsed);
+}
+
+// 覆盖 state.json 之前：上一份是读得通的，就留一份 .bak（限频）。
+// 空的 state.json（一条会话、一个群聊都没有）不覆盖有内容的 .bak（负责人 #1099 P1-3）；先写 .bak.tmp 再改名，不留半截 .bak。
+function _entryCount(raw) { try { const p = _parseValid(raw); return p.sessions.length + p.meetings.length; } catch { return -1; } }
+// diskCount：调用方刚读到的盘上那份有几条（会话 + 群聊），给了就不再读、解析 state.json（异步保存路径，负责人 #1109 P2-1）。
+// 跳过（空的不覆盖有内容的 .bak）也算一次，10 分钟内不再反复检查。
+function _keepEmptyOverBak(count) {
+  if (count !== 0) return false;
+  let old = '';
+  try { old = fs.readFileSync(BACKUP_FILE, 'utf8'); } catch { /* 没有旧 .bak */ }
+  return _entryCount(old) > 0;
+}
+function _backupBeforeWrite(diskCount) {
+  if (!_diskHealthy || Date.now() - _lastBackupAt < BACKUP_MIN_INTERVAL_MS) return;
+  const tmp = BACKUP_FILE + '.tmp';
+  try {
+    const raw = typeof diskCount === 'number' ? null : fs.readFileSync(STATE_FILE, 'utf8');
+    const count = typeof diskCount === 'number' ? diskCount : _entryCount(raw);
+    if (count < 0) return;
+    if (_keepEmptyOverBak(count)) { _lastBackupAt = Date.now(); return; }
+    if (raw === null) fs.copyFileSync(STATE_FILE, tmp); else fs.writeFileSync(tmp, raw);
+    renameSync(tmp, BACKUP_FILE);
+    _lastBackupAt = Date.now();
+  } catch (error) {
+    try { fs.rmSync(tmp, { force: true }); } catch { /* 下次再写 */ }
+    if (error.code !== 'ENOENT') console.warn('[hub] state.json.bak 没写成：', error.message);
+  }
+}
+async function _backupBeforeWriteAsync(diskCount) {
+  if (!_diskHealthy || Date.now() - _lastBackupAt < BACKUP_MIN_INTERVAL_MS) return;
+  const tmp = BACKUP_FILE + '.tmp';
+  try {
+    if (_keepEmptyOverBak(diskCount)) { _lastBackupAt = Date.now(); return; }
+    await fs.promises.copyFile(STATE_FILE, tmp);
+    await rename(tmp, BACKUP_FILE);
+    _lastBackupAt = Date.now();
+  } catch (error) {
+    try { await fs.promises.rm(tmp, { force: true }); } catch { /* 下次再写 */ }
+    if (error.code !== 'ENOENT') console.warn('[hub] state.json.bak 没写成：', error.message);
+  }
+}
+const _stateCount = s => (Array.isArray(s?.sessions) ? s.sessions.length : 0) + (Array.isArray(s?.meetings) ? s.meetings.length : 0);
+function lastLoadRecovery() { return _loadRecovery; }
+function _resetBackupForTest() { _lastBackupAt = 0; _diskHealthy = false; _loadRecovery = null; _diskCache = null; }
 
 function _normalizeState(parsed) {
   if (!Array.isArray(parsed.sessions)) parsed.sessions = [];
@@ -314,24 +403,28 @@ function _sameDiskIdentity(left, right) {
     && left.mtimeMs === right.mtimeMs && left.size === right.size && left.ino === right.ino;
 }
 
-function _writeMergedToDisk(state) {
+function _writeMergedToDisk(state, diskCount) {
   _diskCache = null;
   fs.mkdirSync(STATE_DIR, { recursive: true });
   const tmp = `${STATE_FILE}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`;
   try {
     fs.writeFileSync(tmp, _serializeState(state));
+    _backupBeforeWrite(diskCount);
     renameSync(tmp, STATE_FILE);
+    _diskHealthy = true;
   } finally {
     try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch {}
   }
 }
 
-async function _writeMergedToDiskAsync(state) {
+async function _writeMergedToDiskAsync(state, diskCount) {
   await fs.promises.mkdir(STATE_DIR, { recursive: true });
   const tmp = `${STATE_FILE}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`;
   try {
     await fs.promises.writeFile(tmp, _serializeState(state));
+    await _backupBeforeWriteAsync(diskCount);
     await rename(tmp, STATE_FILE);
+    _diskHealthy = true;
   } finally {
     try { await fs.promises.unlink(tmp); } catch {}
   }
@@ -359,10 +452,11 @@ function _saveImpl(state) {
   }
 
   try {
-    const disk = _readDiskState();
+    const disk = _readDiskState({ forSave: true });
     const removed = _drainRemoved();
+    const diskCount = _stateCount(disk);
     const merged = mergeState(disk, state, removed);
-    _writeMergedToDisk(merged);
+    _writeMergedToDisk(merged, diskCount);
   } catch (e) {
     console.warn('[hub] state save failed:', e.message);
   } finally {
@@ -384,9 +478,10 @@ async function _saveImplAsync(state, { strict = false } = {}) {
     _diskCache = null;
     const disk = cached && _sameDiskIdentity(cached.identity, await _statDiskAsync())
       ? cached.state
-      : await _readDiskStateAsync();
+      : await _readDiskStateAsync({ forSave: true });
+    const diskCount = _stateCount(disk);
     const merged = mergeState(disk, state, _drainRemoved());
-    await _writeMergedToDiskAsync(merged);
+    await _writeMergedToDiskAsync(merged, diskCount);
     // Still under the lock, so this identity is the file we just renamed in.
     const identity = await _statDiskAsync();
     if (identity) _diskCache = { identity, state: merged };
@@ -504,6 +599,9 @@ function commitTitle({ type, id, base, getBase = () => base, title, writeBackup,
 }
 
 module.exports = {
+  lastLoadRecovery,
+  _resetBackupForTest,
+  BACKUP_FILE,
   setSaveMinInterval,
   getSaveMinInterval: () => saveMinIntervalMs,
   _pendingSaveDueAt: () => (saveDebounceTimer ? saveDebounceDueAt : 0),
@@ -516,6 +614,7 @@ module.exports = {
   mergeState,
   markRemovedSession,
   markRemovedMeeting,
+  unmarkRemoved,
   isMarkedRemovedSession,
   isMarkedRemovedMeeting,
   STATE_FILE,

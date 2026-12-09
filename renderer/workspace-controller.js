@@ -3367,18 +3367,38 @@
         hint: 'Codex 群成员的权限模式在 Codex 适配阶段开放，现在按完全放开运行。' });
     } else if (permissionModes.supportsSwitch(kind)) {
       const chosen = permissionModes.normalize(kind, detail.permissionMode) || '';
+      // 讨论群的 CodeAgent 卡片成员实际只读（或已被用户单独放开可写）：默认项按实际写，不写「完全放开」（负责人 #1036）。
+      // 讨论群：会话记录标着只读；或成员休眠读不到会话时，讨论群里没放开的卡片成员就是只读（复核 d6be230b3 P1-4）。
+      const discussion = selection.sessionLine?.discussionGroup === true;
+      // 卡片回落终端的只读成员（运行方式已是终端、会话仍标只读）同样按只读显示（复审 a1466b25c P2-1）。
+      const markedReadOnly = selection.sessionLine?.memberReadOnly === true;
+      const writableNow = (codeagentCardRun || markedReadOnly) && detail.memberWritable === true;
+      const readOnlyNow = !writableNow && (markedReadOnly || (codeagentCardRun && discussion));
+      const defaultLabel = readOnlyNow ? '只读（讨论群）' : writableNow ? '可写（讨论群里已单独放开）'
+        : codeagentCardRun ? '群聊默认 · 讨论群只读，开发群可写'
+        : `群聊默认 · ${permissionModes.MODES[permissionModes.DEFAULT_MODE].label}`;
       add({ key: 'permissionMode', scope: 'detail', group: 'run', type: 'select', label: '权限模式',
-        options: [{ value: '', label: `群聊默认 · ${permissionModes.MODES[permissionModes.DEFAULT_MODE].label}` },
+        options: [{ value: '', label: defaultLabel },
           ...permissionModes.optionsFor(kind, { userDefault: permissionModes.DEFAULT_MODE }).map(option => ({ value: option.id,
             label: option.label, title: option.desc, ...(option.supported ? {} : { disabled: true }) }))],
-        value: codeagentCardRun ? '' : chosen,
+        value: codeagentCardRun || readOnlyNow ? '' : chosen,
         // CodeAgent 卡片成员（每成员一个专用 serve）由成员守卫在进程内作答，不看权限档、不弹审批；非开发群聊里只读。
-        ...(codeagentCardRun ? { disabled: true } : {}),
-        hint: codeagentCardRun
+        ...(codeagentCardRun || readOnlyNow ? { disabled: true } : {}),
+        hint: readOnlyNow
+          ? '这是讨论群，成员只读（安全默认，和权限档无关）：只能读代码、跑查看类命令。要让它改文件、跑命令，勾选下面的「在讨论群里允许改文件与运行命令」（会重启这位成员，对话记录保留）；它写文件被拦时，群面板顶部也会出现写着它名字的「可写」按钮。也可以改用开发群。'
+          : writableNow
+          ? '这位成员在讨论群里已单独放开：可以改文件、跑命令（红线操作仍由成员守卫拦截）。取消下面的勾选即改回只读。'
+          : codeagentCardRun
           ? '卡片模式的 CodeAgent 成员由成员守卫自动作答，不按权限档弹「去批准」；普通群聊里只读，不改文件、不跑命令。要按权限档确认，把运行方式改成终端模式。'
           : chosen && chosen !== permissionModes.DEFAULT_MODE
             ? permissionModes.describe(kind, chosen) + ' 需要确认时成员停在「等待输入」：卡片方式在群聊卡片上点「去批准」，终端方式要打开该成员的后台终端选择。'
             : `群聊成员默认完全放开：${permissionModes.BYPASS_RISK}` });
+    }
+    // 讨论群的 CodeAgent 卡片成员：常驻的「可写」开关（命令行、编辑工具被禁时不弹横幅，这里是固定入口；保存时走 meeting-member:set-writable，复核 d6be230b3 P1-3）。
+    if (kind === 'codeagent' && ((codeagentCardRun && selection.sessionLine?.discussionGroup === true) || selection.sessionLine?.memberReadOnly === true || detail.memberWritable === true)) {
+      add({ key: 'memberWritable', scope: 'detail', group: 'run', type: 'check', label: '讨论群权限',
+        checkLabel: '在讨论群里允许改文件与运行命令', value: detail.memberWritable === true,
+        hint: '讨论群成员默认只读（安全默认）。勾选后保存会重启这位成员（对话记录保留），之后它可以改文件、跑命令；红线操作仍由成员守卫拦截。' });
     }
     if (workspaceGuard.supports(kind)) add({ key: 'workspaceGuard', scope: 'detail', group: 'run', type: 'check', label: '工作目录',
       checkLabel: '只允许 AI 改工作目录内的文件', value: detail.workspaceGuard === true,

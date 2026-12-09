@@ -2615,6 +2615,9 @@ registerMeetingIpc(ipcMain, {
 // =====================================================================
 groupChatDispatcher = createGroupChatDispatcher({
   prepareTurnTargets: (meeting, args) => tierMemberWakeInstance().prepareTurn(meeting, args),
+  // 终端会话「等你确认」的主进程记账（钩子 PermissionRequest / 提问类工具），群聊据此把这一轮落到「等你处理」。
+  getPtyInputWaiting: sid => hubPetPtyWait.get(sid),
+  clearPtyInputWaiting: sid => hubPetPtyWait.clear(sid),
   loadSessionMeta: sid => /^[a-zA-Z0-9_-]{1,160}$/.test(sid) ? sessionStore.loadSessionFile(sid, { strict: true }) : null,
   confirmSessionModel: (...args) => sessionOperations.confirmSessionModel(...args),
   recoverLaunchAuth:(session,failure)=>launchAuth.recover(session.kind,{...session,model:session.currentModel?.id},failure),
@@ -4379,7 +4382,9 @@ if (require('./core/distribution').featureEnabled('leadTeam')) try {
   const memberGuardModule = require('./main/team/member-guard');
   global.__memberGuard = memberGuardModule.createMemberGuard({ getTeamService: () => global.__teamService,
     getSession: id => sessionManager.getSession(id), hubDataDir: getHubDataDir(), isolated: isIsolatedHub(), getConfig: getHubConfig, logger: console,
-    getMeeting: id => meetingManager.getMeeting(id) });
+    getMeeting: id => meetingManager.getMeeting(id),
+    // 讨论群只读成员被拦：界面在这位成员卡片上给人话提示和「让这位成员可写」按钮（负责人 #1036）。
+    onReadOnlyBlocked: info => sendToRenderer('groupchat-member-readonly-blocked', info) });
   global.__teamService.setMemberGuard?.(global.__memberGuard);
   // 卡片成员（组队、群聊的 CodeAgent 成员，每人一个 serve）：serve 的工具权限请求在进程内交守卫判定（core/member-card-gate.js）。
   sessionManager.memberCardChecker = request => global.__memberGuard.checkCard(request);
@@ -4597,6 +4602,8 @@ const bootState = bootOwners.editSessions([], () => stateStore.loadAndSelfHeal({
 // loadAndSelfHeal 内部已经把 cleanShutdown 翻成 false（运行中状态），
 //   bootWasCleanShutdown 是它额外暴露的"原始盘上值"，告知是否上次优雅退出。
 const bootWasClean = !!bootState.bootWasCleanShutdown;
+// state.json 读坏时改读了 state.json.bak（或两份都不可用）：界面启动后问一次，明确提示用户（负责人 #1075）。
+ipcMain.handle('state:load-recovery', () => stateStore.lastLoadRecovery?.() || null);
 let lastPersistedSessions = Array.isArray(bootState.sessions) ? bootState.sessions : [];
 // 2026-07-29 三方审查（Kimi 发现）：healPersistedCwds 自 2026-05 引入以来只被 import、
 // 从未调用——药一直在手边没吃。workspace 从 ~/Workspaces 迁到 C:\Workspace 之后，state.json

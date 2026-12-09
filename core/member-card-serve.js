@@ -249,7 +249,7 @@ function acquireMemberCardHost({ sid, config, env, dataDir, readOnly = false, cw
   const settingsFile = writeMemberSettings(dataDir, sid, { readOnly });
   const take = acquire || require('./codeagent-serve-host').acquireMemberHost;
   const host = take(sid, { command: config.command, configDir: config.configDir, configDirEnv: config.configDirEnv, cwd: config.configDir, env: serveEnv,
-    settingsFile, keepHubIdentity: true });
+    settingsFile, settingsKey: readOnly ? 'read-only' : 'write', keepHubIdentity: true });
   try { if (host && typeof host === 'object') { host.memberHomeIssue = issue; host.memberServeEnv = serveEnv; } } catch { /* 只是附带信息 */ }
   return host;
 }

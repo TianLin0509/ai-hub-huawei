@@ -156,7 +156,9 @@ test('删群（meeting-closed）：休眠 / 正在唤醒的成员一并移除，
   assert.match(home, /if \(covered\) terminalPanelEl\.style\.display = priorDisplay;/);
   assert.match(home, /if \(!covered\) \{\s*setShellNavActive\('home'\);/);
   // 删当前打开的群也走同一个回主页
-  assert.match(body, /if \(activeMeetingId === meetingId\) \{\s*activeMeetingId = null;\s*if \(typeof MeetingRoom !== 'undefined'\) MeetingRoom\.closeMeetingPanel\(\);\s*returnHomeAfterActiveClosed\(\);/);
+  // （#1153：外层选中或群聊面板正显示着它都算，统一走 leaveMeetingView → returnHomeAfterActiveClosed）
+  assert.match(body, /leaveMeetingView\(meetingId\);/);
+  assert.match(src, /function leaveMeetingView\(meetingId\) \{[\s\S]{0,500}goHome: returnHomeAfterActiveClosed/);
   // 关会话不再碰从未定义的 memberCardDefaults
   assert.doesNotMatch(src, /memberCardDefaults\.delete/);
   assert.ok(at('finishClosedSession(sid)') < at('delete meetings[meetingId]'), '先按会议室取成员再删会议室');

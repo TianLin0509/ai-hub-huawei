@@ -204,7 +204,15 @@ function createDeliveryEngine({meetingManager,sessionManager,getHubDataDir,getDi
     finally{busy.delete(id);}
   }
   function release(id){const lease=owners.get(id);if(!lease)return;ownership.release(lease);owners.delete(id);watching.delete(id);retiring.delete(id);}
-  function retire(id){if(!D.enabled(meeting(id)))return;stop(id);retiring.set(id,[...(meeting(id).subSessions || [])]);}
+  function retire(id){if(!D.enabled(meeting(id)))return null;const before=read(id);const wasRunning=before?.status==='running';if(before?.status!=='paused')stop(id);retiring.set(id,[...(meeting(id).subSessions || [])]);return {wasRunning,revision:read(id)?.controlRevision || 0};}
+  // 群聊 ✕ 没关成（负责人 #1099 P0-1）：撤掉退役标记；retire 时在跑、之后没人再动过（版本号没变）的任务，恢复成运行并接着推进。
+  function unretire(id,token){
+    retiring.delete(id);if(!D.enabled(meeting(id)))return false;own(id);
+    const r=read(id);if(!r || terminal(r)){return false;}
+    watching.add(id);
+    if(token?.wasRunning && r.status==='paused' && (r.controlRevision || 0)===token.revision){r.status='running';r.error='';save(id,r);void advance(id);return true;}
+    return false;
+  }
   function tick(id){
     for(const [mid,sids] of retiring){if(sids.every(sid=>!sessionManager?.getSession(sid) && !sessionManager?.openLeases?.has(sid)) && !busy.has(mid)){
       try{release(mid);}catch(error){logger.error('[delivery] release after writer shutdown:',error);}
@@ -216,7 +224,7 @@ function createDeliveryEngine({meetingManager,sessionManager,getHubDataDir,getDi
     // The workflow assigns each step's members; lit avatars never pick who starts.
     void recipientSids;
     if(!String(goal || '').trim())throw new Error('请输入本次任务');
-    own(id);const old=read(id);if(old && !terminal(old))throw new Error('本次任务尚未交付，请继续或结束当前任务');
+    own(id);retiring.delete(id);const old=read(id);if(old && !terminal(old))throw new Error('本次任务尚未交付，请继续或结束当前任务');
     if(old)fs.writeFileSync(path.join(base(id),old.id,'已结束运行.json'),JSON.stringify(old,null,2),'utf8');
     const cfg=meeting(id).serialWorkflow;
     const r={id:crypto.randomUUID(),goal:String(goal),workspace:meeting(id).workspace,projectLocator:cfg.projectLocator || '',kind:cfg.deliveryKind,
@@ -299,6 +307,6 @@ function createDeliveryEngine({meetingManager,sessionManager,getHubDataDir,getDi
   function startWatching(){suspended=false;if(timer)return;events=require('../../core/task-directory-events').subscribeTaskDirectory(getHubDataDir(),id=>tick(id),logger);timer=setInterval(()=>tick(),2000);timer.unref?.();}
   function freeze(){suspended=true;clearInterval(timer);timer=null;events?.dispose();events=null;}
   function dispose(){freeze();for(const g of gates.values())g.controller.abort();gates.clear();for(const id of owners.keys()){try{release(id);}catch(e){logger.error('[delivery] release owner:',e);}}owners.clear();watching.clear();retiring.clear();ownership?.close();ownership=null;}
-  return {setArmed,skip:(id,memberId,opts)=>action(id,()=>skip(id,memberId,opts)),start:(id,goal)=>action(id,()=>start(id,goal)),status,stop,cancel,retire,resume:id=>action(id,()=>resume(id)),continueWork:(id,text)=>action(id,()=>continueWork(id,text)),tick,registerIpc,startWatching,freeze,dispose,handles:id=>D.enabled(meeting(id)),isBusy:id=>{const r=read(id);return !!r && !terminal(r);}};
+  return {setArmed,skip:(id,memberId,opts)=>action(id,()=>skip(id,memberId,opts)),start:(id,goal)=>action(id,()=>start(id,goal)),status,stop,cancel,retire,unretire,resume:id=>action(id,()=>resume(id)),continueWork:(id,text)=>action(id,()=>continueWork(id,text)),tick,registerIpc,startWatching,freeze,dispose,handles:id=>D.enabled(meeting(id)),isBusy:id=>{const r=read(id);return !!r && !terminal(r);}};
 }
 module.exports={createDeliveryEngine};

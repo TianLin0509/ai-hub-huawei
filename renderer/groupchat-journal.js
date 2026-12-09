@@ -56,6 +56,31 @@ function actions({copy = '', prompt = '', attempt = '', resync = '', retry = '',
 function disclosure() { return '<button type="button" class="gc-journal-expand" data-copy-exclude data-journal-action="expand" aria-expanded="false" hidden>展开全文</button>'; }
 // scope：只处理这张卡（流式补丁只改了一张卡，其他卡的状态和高度都没变）。
 // 以前每个流式片段都把整面板所有卡片量一遍高度（群聊打字时渲染进程最热的一处）。
+const setAttr = (el, name, value) => { if (el.getAttribute(name) !== value) el.setAttribute(name, value); };
+const setData = (el, key, value) => { if (el.dataset[key] !== value) el.dataset[key] = value; };
+// 单卡补丁前把上一帧已经算好的折叠状态带到新模板上，逐节点比对时就不会先抹掉、再加回来（负责人 #1151）。
+function carryState(oldArticle, nextArticle) {
+  if (!oldArticle || !nextArticle) return;
+  // 不是同一张回答（换轮、换人）就不带旧状态（m14 审查 P1-1）。
+  if (oldArticle.dataset.journalKey !== nextArticle.dataset.journalKey) return;
+  // 「更多」菜单：用户点开后流式片段继续来，保持打开和已算好的浮层坐标，不在下一帧被关掉（m14 审查 P1-2）。
+  const oldMenu = oldArticle.querySelector('.gc-journal-menu'), nextMenu = nextArticle.querySelector('.gc-journal-menu');
+  if (oldMenu?.open && nextMenu) {
+    nextMenu.open = true;
+    const from = oldMenu.querySelector('.gc-journal-menu-body'), to = nextMenu.querySelector('.gc-journal-menu-body');
+    if (from && to && from.hasAttribute('style')) to.setAttribute('style', from.getAttribute('style'));
+  }
+  for (const key of ['journalExpanded', 'journalMinimized']) if (oldArticle.dataset[key] !== undefined) nextArticle.dataset[key] = oldArticle.dataset[key];
+  nextArticle.classList.toggle('gc-journal-long', oldArticle.classList.contains('gc-journal-long'));
+  for (const selector of ['.gc-journal-expand', '.gc-journal-minimize']) {
+    const from = oldArticle.querySelector(selector), to = nextArticle.querySelector(selector);
+    if (!from || !to) continue;
+    to.hidden = from.hidden;
+    for (const name of ['aria-expanded', 'title', 'aria-label']) { if (from.hasAttribute(name)) to.setAttribute(name, from.getAttribute(name)); else to.removeAttribute(name); }
+    if (selector === '.gc-journal-expand') to.textContent = from.textContent;
+  }
+}
+
 function enhance(panel, scope = null) {
   if (!panel) return;
   const root = scope && scope.isConnected !== false && panel.contains(scope) ? scope : panel;
@@ -70,8 +95,9 @@ function enhance(panel, scope = null) {
     const text = article.querySelector('.gc-journal-text');
     if (!text) continue;
     const p = preference(article.dataset.journalKey);
-    article.dataset.journalExpanded = String(!!p.expanded);
-    article.dataset.journalMinimized = String(!!p.minimized);
+    // 只在值真的变了才写（流式时每帧都会走到这里，重复写会触发无谓的重排和变动，负责人 #1151）。
+    setData(article, 'journalExpanded', String(!!p.expanded));
+    setData(article, 'journalMinimized', String(!!p.minimized));
     cards.push({ article, text, p });
   }
   // Apply visibility before measuring a restored card; a hidden text box is 0px.
@@ -79,9 +105,14 @@ function enhance(panel, scope = null) {
   for (const { article, text, p, long } of cards) {
     article.classList.toggle('gc-journal-long', long);
     const expand = article.querySelector('.gc-journal-expand');
-    if (expand) { expand.hidden = !long; expand.textContent = p.expanded ? '收起全文' : `长消息 · ${(text.textContent || '').length.toLocaleString('zh-CN')} 字 · 展开全文`; expand.setAttribute('aria-expanded',String(!!p.expanded)); }
+    if (expand) {
+      if (expand.hidden !== !long) expand.hidden = !long;
+      const label = p.expanded ? '收起全文' : `长消息 · ${(text.textContent || '').length.toLocaleString('zh-CN')} 字 · 展开全文`;
+      if (expand.textContent !== label) expand.textContent = label;
+      setAttr(expand, 'aria-expanded', String(!!p.expanded));
+    }
     const minimize = article.querySelector('.gc-journal-minimize');
-    if (minimize) { const label=p.minimized ? '展开回答卡片' : '折叠整张回答'; minimize.title=label; minimize.setAttribute('aria-label',label); minimize.setAttribute('aria-expanded',String(!p.minimized)); }
+    if (minimize) { const label=p.minimized ? '展开回答卡片' : '折叠整张回答'; setAttr(minimize,'title',label); setAttr(minimize,'aria-label',label); setAttr(minimize,'aria-expanded',String(!p.minimized)); }
   }
   if (!panel.__journalBound) {
     panel.__journalBound = true;
@@ -139,4 +170,4 @@ function handle(event,panel) {
   if(scroll){scroll.scrollTop=oldTop+article.getBoundingClientRect().top-before;if(article.getBoundingClientRect().bottom<scroll.getBoundingClientRect().top+50)article.scrollIntoView({block:'start'});}
   return true;
 }
-module.exports={attributes,actions,disclosure,enhance,handle};
+module.exports={ carryState,attributes,actions,disclosure,enhance,handle};

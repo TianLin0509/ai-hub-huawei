@@ -2,7 +2,7 @@
 
 // 恢复时启动覆盖不得改的身份 / 守卫字段（见下方 launchOverrides 合并处）。
 const PROTECTED_OVERRIDE_KEYS = new Set(['purpose', 'visitorAccess', 'visitorFp', 'hubTeamMember', 'memberGuard', 'teamId', 'teamRole',
-  'meetingId', 'workspaceGuard', 'autonomous', 'featureAgent', 'pptGuard', 'readOnly', 'nativeSharedControl']);
+  'meetingId', 'workspaceGuard', 'autonomous', 'featureAgent', 'pptGuard', 'readOnly', 'nativeSharedControl', 'memberReadOnly']);
 
 const { isStableSessionTitle } = require('../../core/session-title-guards.js');
 const { isKimiCliKind } = require('../../core/ai-kinds.js');

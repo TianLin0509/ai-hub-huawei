@@ -295,11 +295,12 @@ function plan({ message, opts = {}, state, failureText = '', modelRevoked = fals
     if (retryFailed) exposed.push(message.failure?.action === 'resume_then_retry' ? 'resumeAndRetry' : 'retryFailed');
     if (unknown) exposed.push('openReview');
     else if (approval) exposed.push('openApproval');
-    else if (!hasText) exposed.push('openCli');
+    // 停在终端里等你处理（权限确认 / 提问）：有前置正文也把「打开 CLI」放在外面，与原生的「等你批准」一致（m15 #1131）。
+    else if (!hasText || status === 'waiting') exposed.push('openCli');
   }
   const more = [];
   if (message.sourcePrompt) more.push('viewPrompt', 'copyPrompt');
-  if (hasSid && hasText) more.push('openCli');
+  if (hasSid && hasText && !exposed.includes('openCli')) more.push('openCli');
   if (hasSid && unknown && !retryQueued && !trustedRepoRequired && !running && message.failure?.confirmableRetry) more.push('resend');
   return { hasText, running, sendStuck, status, statusText, body, cursor: running && !sendStuck && !stopping && !startupTimedOut, failureText, partial, busy: !!busyText,
     startupText: startup && !startupTimedOut ? startup.text : '',

@@ -54,9 +54,16 @@ function createSessionContextMenuController({
     };
   const showBlockingNotice = typeof notify === 'function'
     ? notify
-    : (message) => {
-      require('./ui-feedback').showHubAlert(message, { document });
+    : (message, extra = {}) => {
+      // 永久删除类失败要用户看清：常驻到手动关（复核 0f43577fe P2-1）。原始报错（英文错误码、路径）只进「查看技术详情」（#1153 第 3 项）。
+      require('./ui-feedback').showHubAlert(message, { document, sticky: true, ...extra });
     };
+  // 删除成功：提示里带「打开最近删除」，一点就能找回（负责人 #1153 第 2 项）。
+  const showDeletedNotice = typeof notify === 'function'
+    ? notify
+    : (message) => require('./ui-feedback').showHubNotice({ document, key: 'groupchat-deleted', level: 'info', text: message, timeoutMs: 15000,
+      actions: [{ label: '打开最近删除', primary: true, onClick: () => require('./meeting-trash-panel').open({ document, ipcRenderer }) }] });
+  const deletingMeetings = new Set();   // 正在删除的群聊：确认后删除还没返回时再点一次不重复发（P2-1）
   const forkUi = require('./groupchat-fork-ui.js').createGroupChatForkUi({
     document,
     ipcRenderer,
@@ -158,7 +165,7 @@ function createSessionContextMenuController({
     }
     if (deleteBtn) {
       deleteBtn.style.display = session || meeting ? '' : 'none';
-      deleteBtn.textContent = meeting ? '删除会议室' : '删除';
+      deleteBtn.textContent = meeting ? (meeting.groupChat ? '删除群聊…' : '删除会议室…') : '删除';
     }
     if (pinBtn) {
       const target = session || meeting;
@@ -308,13 +315,22 @@ function createSessionContextMenuController({
         }
 
         if (action === 'delete' && meeting) {
-          const result = await ipcRenderer.invoke('close-meeting', sid);
-          if (result !== true) {
-            showNotice(result?.message || '删除会议室失败，请稍后重试。');
-            return;
-          }
+          // 先确认（「取消」默认聚焦）；点了马上显示进行中；取消 / 删除成功 / 删除失败都有明确结果（负责人 #1075）。
+          if (deletingMeetings.has(sid)) return;
+          deletingMeetings.add(sid);
+          const progress = window?.__hubToast || showNotice;
+          let outcome;
+          try {
+            outcome = await require('./groupchat-delete').confirmAndDelete({ meeting: { ...meeting, id: sid }, sessions, ipcRenderer,
+              confirm: confirmAction, onProgress: message => progress(message) });
+          } finally { deletingMeetings.delete(sid); }
+          if (outcome.status === 'cancelled') return;
+          if (outcome.status === 'failed') { showBlockingNotice(outcome.message, outcome.detail ? { title: outcome.title, detail: outcome.detail } : undefined); return; }
+          showDeletedNotice(outcome.message);
           delete meetings[sid];
-          if (getActiveMeetingId() === sid) {
+          // 正开着（外层选中或群聊面板正显示）就和顶栏 ✕ 关群同一套收尾：清选中、收面板、回主页（负责人 #1153 第 1 项）。
+          if (typeof window?.__closeMeetingToHome === 'function') window.__closeMeetingToHome(sid);
+          else if (getActiveMeetingId() === sid) {
             setActiveMeetingId(null);
             closeMeetingPanel();
             if (emptyStateEl) emptyStateEl.style.display = '';

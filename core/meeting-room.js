@@ -300,6 +300,14 @@ class MeetingRoomManager {
   removeSubSession(meetingId, sessionId) {
     const m = this._ensureTimeline(meetingId);
     if (!m) return null;
+    // 成员规格（slotSpecs）、自由模式参与者（participants）按 subSessions 的下标对齐：删人时一起删、一起前移。
+    // 侧栏关会话（main.js onSessionClosed）只走这里；漏了会让后一位成员顶到前一位的规格上，继承它的「讨论群里可写」（复核 d6be230b3 P0-4）。
+    // 群里「移除成员」（main/ipc/meeting-handlers.js）随后按删前快照再算一遍，结果相同，不会删两次。
+    const removedIndex = m.subSessions.indexOf(sessionId);
+    if (removedIndex >= 0) {
+      if (Array.isArray(m.slotSpecs) && removedIndex < m.slotSpecs.length) { m.slotSpecs = m.slotSpecs.slice(); m.slotSpecs.splice(removedIndex, 1); }
+      if (Array.isArray(m.participants)) m.participants = m.participants.filter(i => i !== removedIndex).map(i => (i > removedIndex ? i - 1 : i));
+    }
     m.subSessions = m.subSessions.filter(id => id !== sessionId);
     delete m._cursors[sessionId];
     if (m.focusedSub === sessionId) m.focusedSub = m.subSessions[0] || null;
