@@ -8,10 +8,23 @@
 //   - 只唤醒「档位允许成员休眠」或「本来就是被自动休眠收走」的成员：高配档、从没被自动休眠过的群聊，行为与原来逐字相同。
 
 const { parseGroupTargets } = require('../../core/group-mentions');
+const { isAcpCard } = require('../../core/groupchat-native-member');
 
 const WAKE_TIMEOUT_MS = 60 * 1000;
 // 被自动休眠收走的原因（闲置巡检、内存紧张）：高配档里群聊成员从不会因这两条被收，见到就说明是档位收的，切回高配后也要唤醒。
 const AUTO_SUSPEND_REASONS = new Set(['idle-timeout', 'memory-pressure']);
+// 因 Hub 关闭 / 重启而休眠的原因（关机收尾、进程意外退出、没记原因的旧记录）；用户手动休眠是 'user-suspend'，不在其中。
+const RESTART_SUSPEND_REASONS = new Set(['', 'shutdown-cancelled', 'process-exit']);
+// 用户在群里点名或群发时要先唤醒，否则这条话发不出去。终端成员不在此列（行为同原来）。
+// DSH / Claude 只在群聊发版开关打开时算（开关关时它们按终端恢复，同 main，core/card-run-mode.js groupChatMembersEnabled）。
+function nativeGroupMember(meta, config) {
+  if (!meta) return false;
+  const acpCard = meta.runtimeBackend === 'acp' && meta.channel !== 'pty' && !meta.cardTerminal
+    && (meta.codeagentRunMode === 'serve' || meta.cardRunMode === 'card');
+  const structured = (meta.runtimeBackend === 'claude-stream-json' || meta.channelPrimary === 'structured') && meta.channel !== 'pty';
+  if (!acpCard && !structured) return false;
+  try { return require('../../core/card-run-mode').groupChatMembersEnabled(meta.kind, config || {}); } catch { return false; }
+}
 const REASON = {
   'no-meta': '找不到它的会话记录',
   'resume-failed': '没有恢复成功',
@@ -48,6 +61,7 @@ function createTierMemberWake({
   emit = () => {},                     // (channel, payload) → 推给界面
   logger = console,
   timeoutMs = WAKE_TIMEOUT_MS,
+  getConfig = () => require('../../core/hub-config').getConfig(),
 } = {}) {
   function enabled() { try { return isEnabled() === true; } catch { return false; } }
   function metaOf(sid) { try { return loadMeta(sid) || null; } catch { return null; } }
@@ -74,13 +88,22 @@ function createTierMemberWake({
 
   // 派发器开跑前调。返回 null = 不用管（同原来）；{ abort, reason } = 目标全都发不出去，本轮直接返回这句原因；
   // 其余返回 { woke, failed, interrupted }，interrupted 表示唤醒期间用户点了停止。
-  async function prepareTurn(meeting, { targetMemberIds, recipientSids, userInput, awakeMembers = [], isInterrupted = () => false } = {}) {
+  async function prepareTurn(meeting, { targetMemberIds, recipientSids, userInput, awakeMembers = [], restartCardSids = [],
+    isInterrupted = () => false } = {}) {
     if (!meeting || !meeting.groupChat) return null;
     const dormant = dormantRoster(meeting);
     if (!dormant.length) return null;
     const tierOn = enabled();
+    let config = null;
+    const configOf = () => { if (!config) { try { config = getConfig() || {}; } catch { config = {}; } } return config; };
     // 档位没开、也没有被自动休眠收走的成员：一个都不碰（高配档默认路径）。
-    const wakeable = dormant.filter(d => tierOn || AUTO_SUSPEND_REASONS.has(String(d.meta && d.meta.suspendReason || '')));
+    // 例外：Hub 关闭时还在答的卡片成员（A 线 restartCardSids）、因 Hub 重启而休眠的原生群成员（624a4711b），被点名或群发时先唤醒；手动休眠仍按档位规则。
+    const wakeable = dormant.filter(d => {
+      const reason = String(d.meta && d.meta.suspendReason || '');
+      return tierOn || AUTO_SUSPEND_REASONS.has(reason)
+        || (restartCardSids.includes(d.sid) && RESTART_SUSPEND_REASONS.has(reason) && isAcpCard(d.meta))
+        || (RESTART_SUSPEND_REASONS.has(reason) && nativeGroupMember(d.meta, configOf()));
+    });
     if (!wakeable.length) return null;
     const targets = resolveTargetSids(meeting, { targetMemberIds, recipientSids, userInput }, [...awakeMembers, ...dormant]);
     const asleep = wakeable.filter(d => targets.includes(d.sid));
@@ -120,4 +143,4 @@ function bannerText(payload = {}) {
   return { level: 'error', text: `${list} 没唤醒，这条没有发出去；请点开成员会话手动恢复后再发` };
 }
 
-module.exports = { createTierMemberWake, bannerText, reasonText, resolveTargetSids, AUTO_SUSPEND_REASONS, WAKE_TIMEOUT_MS };
+module.exports = { createTierMemberWake, bannerText, reasonText, resolveTargetSids, nativeGroupMember, AUTO_SUSPEND_REASONS, RESTART_SUSPEND_REASONS, WAKE_TIMEOUT_MS };

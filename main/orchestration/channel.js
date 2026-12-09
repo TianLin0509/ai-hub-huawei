@@ -155,8 +155,12 @@ function createChannel({ ledgerFor, members, persist, notify, dispatch, inject =
         targetMemberIds: [target.memberId], appendUserMessage: false,
         workflowRun: { kind: 'orchestration', runId: item.id, stepIndex: 0, attempt: 1 }, fileHandoff: true, turnTimeoutMs: 0,
       });
-      if (!shouldDispatch() && (result?.cancelledBeforeDispatch || !result || ['no_sent','cancelled','skipped'].includes(result.status))) { item.state = 'queued'; return; }
-      if (!result || ['error','no_sent','no_subs'].includes(result.status) || result.results?.some(r => ['errored','absent','failed','not_sent'].includes(r.status))) throw Error(result?.reason || '消息未送达');
+      // 停在投出去之前（冻结、ledger 停了、整房停止）：dispatcher 按 interrupted / stopped_before_send、promptDelivered:false 结算，
+      // 成员没收到——不能记成已发送（复核 d2b063156 P1）。
+      const notSentStop = r => r && r.status === 'interrupted' && r.promptDelivered === false;
+      if (!shouldDispatch() && (result?.cancelledBeforeDispatch || !result || ['no_sent','cancelled','skipped'].includes(result.status)
+        || (Array.isArray(result.results) && result.results.length > 0 && result.results.every(notSentStop)))) { item.state = 'queued'; return; }
+      if (!result || ['error','no_sent','no_subs'].includes(result.status) || result.results?.some(r => ['errored','absent','failed','not_sent'].includes(r.status) || notSentStop(r))) throw Error(result?.reason || '消息未送达');
       item.state = 'sent'; item.sentAt = now();
     } catch (error) {
       item.state = 'failed'; item.error = error.message;

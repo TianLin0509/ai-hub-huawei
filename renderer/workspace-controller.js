@@ -335,6 +335,12 @@
   let codeagentRunModeExplicit = false;
   let codeagentRunModeSaving = false;
   let codeagentCardEffort = true;
+  // 群聊、组队 CodeAgent 成员运行方式开关（runtime.memberRunMode）：card 默认 / pty 全局关停。
+  let memberRunMode = 'card';
+  // 群聊成员卡片 / 结构化的发版开关（runtime.groupChatCardMembers = { dsh, claude }）；出厂默认与归一见 core/card-run-mode.js。
+  let groupChatCardMembers = require('../core/card-run-mode').normalizeGroupChatSwitches(null);
+  // 设置里哪些种类显式写过 cardRunModes（hub-config cardRunModesSet）；旧主进程没有这个字段时为 null。
+  let cardRunModesSet = null;
   // 远程 CodeAgent（SSH 试点）：用户在运行方式里亲手选「远程」才开，只管这一次面板，不存成默认运行方式。
   let codeagentRemoteOn = false;
   const remotePanel = require('./codeagent-remote-panel').createRemotePanel({ document, ipcRenderer, onChange: () => paintRunMode() });
@@ -387,6 +393,9 @@
         codeagentRunModeExplicit = config?.codeagentRunModeExplicit === true;
       }
       codeagentCardEffort = config?.codeagentCardEffort !== false;
+      memberRunMode = config?.memberRunMode === 'pty' ? 'pty' : 'card';
+      groupChatCardMembers = require('../core/card-run-mode').normalizeGroupChatSwitches(config?.groupChatCardMembers);
+      cardRunModesSet = config?.cardRunModesSet && typeof config.cardRunModesSet === 'object' ? config.cardRunModesSet : null;
       cardRunModes = config?.cardRunModes || {};
       structuredSwitches = config?.structuredPrimaryByKind && typeof config.structuredPrimaryByKind === 'object' ? config.structuredPrimaryByKind : {};
       // 主进程按「已放开 + 适配器已接入 + 新建准入」算好的每家结论；没有这个字段（旧主进程）就当都不会走结构化。
@@ -3284,6 +3293,176 @@
     }
   }
 
+  // ── 群聊成员「详细配置」（2026-12-06）────────────────────────────────────────
+  // 与启动中心同一份选项来源：模型那一组走 resolveSessionTuning；权限模式、运行方式、账号走启动中心同样的表与状态
+  // （permissionModes.optionsFor、workspaceGuard、codeagentPool、companyProxyAccountView、各家订阅账号）。
+  // 只读不写：不改启动中心的本次选择（selectedKind、permissionPick、codeagentAccount 等），也不碰启动中心的 DOM。
+  // 每个空值（''）都表示「不指定，按群聊成员原来的默认」：用户什么都不选时，成员创建参数与改版前一致。
+  // scope：'spec' = 成员规格的顶层字段（模型、思考强度…，建群时已在传）；'detail' = 新增的详细配置，存进 spec.detail。
+  const MEMBER_FIELD_GROUPS = Object.freeze([['model', '模型与思考'], ['run', '运行与权限'], ['account', '账号']]);
+  function memberSelectOptions(entries, extra = {}) {
+    return (entries || []).map(entry => Array.isArray(entry)
+      ? { value: String(entry[0]), label: String(entry[1] ?? entry[0]), ...(extra[entry[0]] || {}) }
+      : { value: String(entry.value), label: String(entry.label ?? entry.value), ...(entry.disabled ? { disabled: true } : {}), ...(entry.title ? { title: entry.title } : {}) });
+  }
+  function memberAccountLabel(p) {
+    return p.email ? `${p.email}（${p.label || p.id}）` : `${p.label || p.id} · 账号未确认`;
+  }
+  // 群聊 DSH 成员能不能走卡片的线路（与 core/card-run-mode.js routeAllowed 及群聊放行的自有接口一致）。
+  // 返回可走卡片的线路（'proxy' / 'gateway' / 'api'），不能走卡片返回 ''。
+  function groupChatDshCardRoute(spec = {}) {
+    if (!companyApiKind('deepseek-acp') || spec.sessionLine?.cliApiProfileId) return '';
+    if (/^[a-z0-9_]{1,24}$/.test(String(spec.companyGatewayId || '')) || spec.sessionLine?.companyUpstream === 'gateway') return 'gateway';
+    const line = spec.sessionLine?.companyRoute || companyApiBackend['deepseek-acp'] || 'local';
+    return line === 'proxy' || line === 'api' ? line : '';
+  }
+  function memberLaunchFields(kind, selection = {}) {
+    const spec = selection || {};
+    const detail = spec.detail && typeof spec.detail === 'object' ? spec.detail : {};
+    const tuning = resolveSessionTuning(kind, spec.followDefault ? undefined : spec.model, spec);
+    const fields = [];
+    const add = field => fields.push(field);
+    // 模型与思考
+    // 编辑已有成员（spec.sessionLine = 会话实际线路）：只列它当前线路、同一 API 源里的模型，换源要移除后重新添加。
+    let rawModels = tuning.modelOptions || [];
+    if (spec.sessionLine && typeof spec.sessionLine === 'object') rawModels = modelCards.optionsForSession(rawModels, spec.sessionLine);
+    // #117：同名不同供应商的非网关项只留第一条（与成员卡下拉同一口径）；网关项按「源 + 模型」区分，值编成网关卡编号。
+    rawModels = rawModels.filter((option, index, all) => option.route === 'gateway' || all.findIndex(other => other.route !== 'gateway' && other.id === option.id) === index);
+    const modelValue = option => (option.route === 'gateway' ? modelCards.gatewayCardId(option.gatewayId || 'default', option.id) : option.id);
+    const modelOptions = rawModels.map(option => ({ value: modelValue(option), label: option.label || option.id }));
+    const wantGateway = /^[a-z0-9_]{1,24}$/.test(String(spec.companyGatewayId || '')) ? String(spec.companyGatewayId) : '';
+    const sameModel = rawModels.filter(option => option.id === tuning.model);
+    const currentModel = (wantGateway ? sameModel.find(option => option.route === 'gateway' && (option.gatewayId || 'default') === wantGateway)
+      : sameModel.find(option => option.route !== 'gateway')) || sameModel[0] || rawModels[0];
+    add({ key: 'model', scope: 'spec', group: 'model', type: 'select', label: '模型',
+      options: modelOptions.length ? modelOptions : [{ value: '', label: '沿用 CLI 当前模型' }], value: currentModel ? modelValue(currentModel) : '' });
+    // 群聊 CodeAgent 成员的运行方式：显式选的为准，否则跟随成员开关（runtime.memberRunMode，默认卡片）；开关关成 pty 时一律终端。
+    // 编辑已有成员：以会话实际的运行方式为准（退回终端、开关翻过的都按实际）。
+    const actualRun = spec.sessionLine?.codeagentRunMode;
+    const memberRun = kind !== 'codeagent' ? '' : actualRun ? (actualRun === 'serve' ? 'serve' : 'pty')
+      : memberRunMode === 'pty' ? 'pty' : detail.codeagentRunMode === 'pty' ? 'pty' : 'serve';
+    // CodeAgent 卡片方式在设置里关了思考强度（codeagentCardEffort=false）时不给选，与启动中心一致。
+    const codeagentCardRun = memberRun === 'serve';
+    if (tuning.effortVisible && !(codeagentCardRun && !codeagentCardEffort)) add({ key: 'effort', scope: 'spec', group: 'model', type: 'select', label: '思考强度',
+      title: EFFORT_LABEL_BY_KIND[kind] || '思考强度', options: memberSelectOptions(tuning.effortOptions), value: tuning.effort });
+    if (tuning.showMcp) add({ key: 'mcpProfile', scope: 'spec', group: 'model', type: 'select', label: 'MCP 工具',
+      options: memberSelectOptions(tuning.mcpOptions), value: tuning.mcpProfile });
+    if (tuning.showFast) add({ key: 'fastMode', scope: 'spec', group: 'model', type: 'check', label: '快速模式',
+      checkLabel: '启用 Fast', value: !!tuning.fastMode, hint: '更快出字，但交互式会话可能不落记录；卡片收不到回复时可关掉。' });
+    if (tuning.showCodexTier) add({ key: 'codexSpeedTier', scope: 'spec', group: 'model', type: 'select', label: '速度通道',
+      options: memberSelectOptions(tuning.codexTierOptions), value: tuning.codexSpeedTier });
+    if (DEEPSEEK_ROUTE_KINDS.has(kind) && !companyApiKind(kind)) {
+      add({ key: 'deepseekRoute', scope: 'spec', group: 'model', type: 'select', label: 'DeepSeek 接入',
+        options: deepseekProfile.ROUTE_IDS.map(id => {
+          const st = deepseekRouteStatus(id);
+          return { value: id, label: deepseekProfile.ROUTES[id].label + (st.available ? (id === deepseekProfile.DEFAULT_ROUTE ? ' · 默认' : '') : ' · 不可用'),
+            ...(st.available ? {} : { disabled: true, title: st.reason || '' }) };
+        }), value: tuning.deepseekRoute });
+    }
+    // 运行与权限
+    // Codex 群成员（原生 Codex）的权限档本期不开放：审批界面要到 Codex 适配阶段才有，置灰并说明，不显示成已生效。
+    if (kind === 'codex') {
+      add({ key: 'permissionMode', scope: 'detail', group: 'run', type: 'select', label: '权限模式', disabled: true,
+        options: [{ value: '', label: `群聊默认 · ${permissionModes.MODES[permissionModes.DEFAULT_MODE].label}` }], value: '',
+        hint: 'Codex 群成员的权限模式在 Codex 适配阶段开放，现在按完全放开运行。' });
+    } else if (permissionModes.supportsSwitch(kind)) {
+      const chosen = permissionModes.normalize(kind, detail.permissionMode) || '';
+      add({ key: 'permissionMode', scope: 'detail', group: 'run', type: 'select', label: '权限模式',
+        options: [{ value: '', label: `群聊默认 · ${permissionModes.MODES[permissionModes.DEFAULT_MODE].label}` },
+          ...permissionModes.optionsFor(kind, { userDefault: permissionModes.DEFAULT_MODE }).map(option => ({ value: option.id,
+            label: option.label, title: option.desc, ...(option.supported ? {} : { disabled: true }) }))],
+        value: codeagentCardRun ? '' : chosen,
+        // CodeAgent 卡片成员（每成员一个专用 serve）由成员守卫在进程内作答，不看权限档、不弹审批；非开发群聊里只读。
+        ...(codeagentCardRun ? { disabled: true } : {}),
+        hint: codeagentCardRun
+          ? '卡片模式的 CodeAgent 成员由成员守卫自动作答，不按权限档弹「去批准」；普通群聊里只读，不改文件、不跑命令。要按权限档确认，把运行方式改成终端模式。'
+          : chosen && chosen !== permissionModes.DEFAULT_MODE
+            ? permissionModes.describe(kind, chosen) + ' 需要确认时成员停在「等待输入」：卡片方式在群聊卡片上点「去批准」，终端方式要打开该成员的后台终端选择。'
+            : `群聊成员默认完全放开：${permissionModes.BYPASS_RISK}` });
+    }
+    if (workspaceGuard.supports(kind)) add({ key: 'workspaceGuard', scope: 'detail', group: 'run', type: 'check', label: '工作目录',
+      checkLabel: '只允许 AI 改工作目录内的文件', value: detail.workspaceGuard === true,
+      hint: kind === 'codeagent' ? (codeagentCardRun ? '卡片模式下由成员守卫拦截工作目录外的改动。' : '终端模式下由 Hub 的工具守卫拦截工作目录外的改动。') : '' });
+    if (kind === 'codeagent') {
+      const off = memberRunMode === 'pty';
+      add({ key: 'codeagentRunMode', scope: 'detail', group: 'run', type: 'select', label: '运行方式',
+        options: [{ value: '', label: `跟随设置（当前：${off ? '终端模式（PTY）' : '卡片模式'}）` },
+          { value: 'serve', label: '卡片模式', ...(off ? { disabled: true, title: '设置里把群聊成员运行方式关成了终端模式，成员一律走终端。' } : {}) },
+          { value: 'pty', label: '终端模式（PTY）' }],
+        value: ['serve', 'pty'].includes(detail.codeagentRunMode) && !(off && detail.codeagentRunMode === 'serve') ? detail.codeagentRunMode : '',
+        ...(off ? { hint: '设置里把群聊成员运行方式关成了终端模式，成员一律走终端。' } : {}) });
+    }
+    // 群聊 DSH 留在卡片试点（方案 A）：按群聊 DSH 实际放行的线路判断（core/card-run-mode.js routeAllowed 同口径），
+    // 不看启动中心的结构化开关：公司模型 / 网关（proxy）、点名 API 源、自有接口（api）都算；命名 API 账号不算。
+    // 默认落在非默认命名源的模型：保存时会点名该源（member-detail-modal applyFieldValues），线路判断按点名后的算。
+    const impliedGateway = !wantGateway && currentModel?.route === 'gateway' && currentModel.gatewayId && currentModel.gatewayId !== 'default' ? currentModel.gatewayId : '';
+    const dshRoute = kind === 'deepseek-acp' ? groupChatDshCardRoute(impliedGateway ? { ...spec, companyGatewayId: impliedGateway } : spec) : '';
+    if (dshRoute) {
+      // 成员运行方式关停（memberRunMode=pty）优先于群聊开关（core/card-run-mode.js groupChatMembersEnabled）。
+      const stopped = memberRunMode === 'pty';
+      const on = groupChatCardMembers.dsh && !stopped;
+      // 自有接口没填接口地址：建卡片成员会直接报错（acp-profiles dshOwnRoute），不给选。
+      const noBaseUrl = dshRoute === 'api' && !String(companyProvider['deepseek-acp']?.baseURL || '').trim();
+      // 「跟随设置」的当前值与 core/card-run-mode.js groupChatCardDefault 一致：设置里显式写过就按写的，没写过跟随 DSH 结构化开关。
+      const explicit = cardRunModesSet ? cardRunModesSet[kind] === true : cardRunModes[kind] != null;
+      const followCard = explicit ? cardRunModes[kind] === 'card' : structuredSwitches.dsh !== false;
+      const current = on && !noBaseUrl && followCard ? '卡片模式' : '终端模式（PTY）';
+      add({ key: 'cardRunMode', scope: 'detail', group: 'run', type: 'select', label: '运行方式',
+        options: [{ value: '', label: `跟随设置（当前：${current}）` }, { value: 'card', label: '卡片模式' }, { value: 'pty', label: '终端模式（PTY）' }],
+        value: ['card', 'pty'].includes(detail.cardRunMode) ? detail.cardRunMode : '',
+        ...(stopped ? { disabled: true, hint: '成员运行方式已在设置里关停（全部走终端），群聊 DSH 成员也走终端。' }
+          : !on ? { disabled: true, hint: '群聊 DSH 卡片开关未打开，成员走终端。' }
+          : noBaseUrl ? { disabled: true, hint: 'DSH 自有接口还没填接口地址：先到「设置 → 自有 API → DSH」填写，再选卡片模式。' } : {}) });
+    }
+    // 账号
+    if (kind === 'codeagent' && (companyAccounts || codeagentPool.usable > 0)) {
+      const available = autoCandidateCount();
+      const accounts = codeagentPool.accounts || [];
+      add({ key: 'codeagentAccount', scope: 'detail', group: 'account', type: 'select', label: '账号',
+        options: [
+          { value: '', label: `个人账号 · ${accountOptionLabel(codeagentPool.personal || {}, { personal: true })}` },
+          { value: 'pool', label: `自动挑号（${available} 个可用号，优先没有会话的号，个人账号最后用）`, ...(available ? {} : { disabled: true }) },
+          ...accounts.map(a => ({ value: 'pool:' + a.id, label: accountOptionLabel(a), ...(accountState(a).usable ? {} : { disabled: true }) })),
+        ],
+        value: typeof detail.codeagentAccount === 'string' ? detail.codeagentAccount : '' });
+    }
+    // 只有走公司模型反代的来源才选号（部门 API 网关不选号，与启动中心 companyAccountShown 一致）。
+    // 点名了 API 源的成员（R2，含默认源）走 API key，不选号池账号；编辑已有成员按它实际线路判断。
+    const onGatewaySource = !!wantGateway || spec.sessionLine?.companyUpstream === 'gateway'
+      || (rawModels.length > 0 && currentModel?.route === 'gateway');
+    if (companyApiKind(kind) && !companyProxyStatus?.shared && companyApiBackend[kind] === 'proxy' && companyProvider[kind]?.upstream !== 'gateway' && !onGatewaySource) {
+      const savedPick = typeof detail.companyProxyPick === 'string' && detail.companyProxyPick ? detail.companyProxyPick : 'auto';
+      // 传入已选的号：号被删了也会画出「原账号不可用」占位，重开再保存不会悄悄丢掉。
+      const view = companyProxyAccountView.describe({ pool: codeagentPool, model: tuning.model, choice: savedPick, escapeHtml });
+      const options = [...view.html.matchAll(/<option value="([^"]*)"([^>]*)>([^<]*)</g)]
+        .filter(m => m[1] !== 'manage-accounts')
+        .map(m => {
+          const choice = companyProxyAccountView.choiceFromSelect(m[1].replace(/&amp;/g, '&'));
+          return { value: choice === 'auto' ? '' : choice, label: m[3].replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'"),
+            ...(/\sdisabled/.test(m[2]) ? { disabled: true } : {}) };
+        });
+      add({ key: 'companyProxyPick', scope: 'detail', group: 'account', type: 'select', label: '账号', options,
+        value: typeof detail.companyProxyPick === 'string' ? detail.companyProxyPick : '' });
+    }
+    if (companyApiKind(kind) && companyProvider[kind]?.apiProfiles?.length) {
+      add({ key: 'cliApiProfileId', scope: 'detail', group: 'account', type: 'select', label: 'API 账号',
+        options: [{ value: '', label: '按「自有 API」里保存的来源' }, ...companyProvider[kind].apiProfiles.map(p => ({ value: p.id, label: p.label || p.name || p.id }))],
+        value: typeof detail.cliApiProfileId === 'string' ? detail.cliApiProfileId : '' });
+    }
+    const subscription = (key, accounts) => add({ key, scope: 'detail', group: 'account', type: 'select', label: '用量账号',
+      options: [{ value: '', label: '默认账号（和普通群聊成员一样）' }, ...accounts.map(p => ({ value: p.id, label: memberAccountLabel(p) }))],
+      value: typeof detail[key] === 'string' && accounts.some(p => p.id === detail[key]) ? detail[key] : '' });
+    if (kind === 'claude' && !companyApiKind(kind) && claudeBackend !== 'api' && claudeAccounts.length) subscription('claudeProfile', claudeAccounts);
+    if (kind === 'codex' && !companyApiKind(kind) && codexBackend !== 'api' && codexAccounts.length) subscription('codexProfile', codexAccounts);
+    if (kind === 'gemini' && antigravityAccounts.length) subscription('antigravityProfile', antigravityAccounts);
+    return { kind, groups: MEMBER_FIELD_GROUPS.filter(([id]) => fields.some(field => field.group === id)).map(([id, label]) => ({ id, label })), fields };
+  }
+  // 打开详细配置前读一次该 AI 的模型目录与号池（与启动中心同一个读取函数）；读不到不挡打开，按已有数据画。
+  async function loadMemberLaunchState(kind) {
+    await Promise.all([loadHubDefaultModels(), Promise.resolve(loadModelCatalog(kind)).catch(() => null),
+      ipcRenderer.invoke('codeagent-pool:list').then(status => { if (status && status.ok !== false) codeagentPool = status; }).catch(() => {})]);
+  }
+
   window.WorkspaceController = {
     closeNewSessionModal,
     compactPath,
@@ -3321,6 +3500,9 @@
     // 群聊成员配置必须与新建 Session 共用动态 Codex 模型目录和默认值。
     resolveSessionTuning,
     buildSessionTuningOpts,
+    // 群聊成员「详细配置」：与启动中心同一份选项（只读，不改启动中心的本次选择）。
+    memberLaunchFields,
+    loadMemberLaunchState,
     prepareCompanyMembers,
     codexModelTuning,
     loadClaudeModelCatalog,

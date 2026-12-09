@@ -120,12 +120,12 @@ class FakeServe extends EventEmitter {
   }
 }
 
-async function setupCard(t, permissionGate) {
+async function setupCard(t, permissionGate, extra = {}) {
   const serve = new FakeServe();
   await serve.listen();
   const storeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mc-serve-'));
   const session = new CodeAgentServeSession({ id: 'hub-m1', kind: 'codeagent', cwd: storeDir, host: serve, model: 'm', provider: 'w3',
-    recoverDelayMs: 10, permissionMode: 'default', permissionGate, guardAbortWaitMs: 500, profileId: 'codeagent-serve', storeDir, launch: { env: {} }, spawnTerminal: () => { throw new Error('不该开终端'); } });
+    recoverDelayMs: 10, permissionMode: 'default', permissionGate, guardAbortWaitMs: 500, profileId: 'codeagent-serve', storeDir, launch: { env: {} }, spawnTerminal: () => { throw new Error('不该开终端'); }, ...extra });
   const notices = [];
   session.on('action-error', message => notices.push(message));
   t.after(async () => { try { session.kill(); } catch {} await serve.close(); fs.rmSync(storeDir, { recursive: true, force: true }); });
@@ -1632,4 +1632,23 @@ test('AG 复审 P1-1：卡片成员的 beforeSend 透传到 serve 会话；工�
   assert.equal(no.decision, 'deny'); assert.equal(no.guardError, true, '自检没通过：按出错拒，随后改回终端');
   const audit = await CodeAgentServeSession.prototype.judgeTool.call(bad, 'bash', { command: 'npm test' }, { audit: true });
   assert.equal(audit.decision, 'allow', '事后核对不等自检');
+});
+
+test('审查 P1-3 纯群聊卡片成员被守卫拦下：只把原因交给模型，不挂「等负责人放行」、不补发一轮', async t => {
+  const { serve, session, notices } = await setupCard(t, async () => ({ decision: 'deny', reason: '只读成员不能写工作区文件' }), { guardNoLeader: true });
+  serve.onPrompt = () => { serve.busy(); serve.send('permission.asked', { id: 'perm_ro', permission: 'edit', metadata: { filepath: 'a.js' }, tool: { callID: 'call-ro' } }); };
+  await session.send('改一下 a.js');
+  const call = await until(() => serve.calls.find(c => c.path === '/api/v1/permission/perm_ro/reply'), '回复权限');
+  assert.equal(call.body.reply, 'reject');
+  assert.match(call.body.message, /只读成员不能写工作区文件/);
+  serve.idle();
+  await wait(150);
+  assert.equal(serve.promptCount, 1, '不补发拦截原因那一轮');
+  assert.ok(!notices.some(n => /等待负责人放行/.test(n)), '群里没有负责人，不挂等待放行');
+  assert.equal(session.runtime.memberGuardWait ?? null, null);
+});
+
+test('审查 P1-3 接线：纯群聊成员（有 meetingId、不是组队成员）才带 guardNoLeader', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'core', 'session-manager.js'), 'utf8');
+  assert.match(src, /\.\.\.\(permissionGate && opts\.meetingId && !opts\.hubTeamMember \? \{ guardNoLeader: true \} : \{\}\)/);
 });

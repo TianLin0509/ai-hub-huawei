@@ -44,6 +44,7 @@ function createTurnCompletionWatcher(opts) {
     kind = null,
     nativeOnly = false,
     codeagentCard = false,
+    directAnswer = false,
     onAttemptEvent = () => {},
     onEventRejected = () => {},
     onAwaitingFinalText = () => {},
@@ -60,7 +61,7 @@ function createTurnCompletionWatcher(opts) {
   let onTurnError = null;
   let onTurnAborted = null;
   let onTurnPending = null;
-  const providerAdapter = createGroupChatProviderAdapter(kind || (attempt && attempt.kind), { nativeOnly, codeagentCard });
+  const providerAdapter = createGroupChatProviderAdapter(kind || (attempt && attempt.kind), { nativeOnly, codeagentCard, directAnswer });
 
   // patch-after-settle 状态（2026-05-03）
   let patchListener = null;
@@ -120,7 +121,7 @@ function createTurnCompletionWatcher(opts) {
           return;
         }
         if (!PATCHABLE_SIGNAL_SOURCES.has(evt.signalSource)) return;
-        if (!evt.text || evt.text === settledText) return;
+        if (!decision.text || decision.text === settledText) return;
         // 同轮权威终态可以比上一版短；只拒绝时间更旧的快照。
         if (settledAt && Number(evt.completedAt) && Number(evt.completedAt) < settledAt) return;
         try {
@@ -138,7 +139,7 @@ function createTurnCompletionWatcher(opts) {
             signalSource: evt.signalSource,
             finality: 'provider_final',
           });
-          settledText = evt.text;  // 仅成功后更新基线（spec 防 silent failure）
+          settledText = decision.text;
           settledAt = Number(evt.completedAt) || settledAt;
         } catch (e) {
           console.warn('[watcher] onTurnPatched threw:', e && e.message);
@@ -228,7 +229,7 @@ function createTurnCompletionWatcher(opts) {
             sid: hubSessionId,
             label,
             status: decision.status,
-            text: decision.text,
+            text: directAnswer && decision.status === 'errored' ? '' : decision.text,
             reason: attempt ? decision.reason : (evt.reason || evt.message || 'unknown'),
             failure: decision.failure,
             signalSource: evt.signalSource || 'provider_error',
@@ -252,6 +253,8 @@ function createTurnCompletionWatcher(opts) {
             text: decision.text,
             reason: decision.reason,
             signalSource: evt.signalSource || 'turn_aborted',
+            ...(decision.failure ? { failure: decision.failure } : {}),
+            ...(typeof decision.promptDelivered === 'boolean' ? { promptDelivered: decision.promptDelivered } : {}),
             completedAt: evt.abortedAt || Date.now(),
             providerTurnId: decision.identity && decision.identity.providerTurnId,
           });
@@ -365,12 +368,13 @@ function createTurnCompletionWatcher(opts) {
       settle({sid:hubSessionId,label,status:'handed_off',text:'',reason:'file_handoff'});
     },
 
-    supersede() {
+    supersede(details = {}) {
       settle({
         sid: hubSessionId,
         label,
         status: 'superseded',
         text: '',
+        ...details,
       });
     },
 
@@ -382,7 +386,7 @@ function createTurnCompletionWatcher(opts) {
      *   不进 patch 窗口（'interrupted' 不在 PATCHABLE_STATUSES）：本轮已被用户叫停，
      *   CLI 之后吐的收尾内容不该再回填这条记录。
      */
-    interrupt(text = '', reason = 'user_interrupt') {
+    interrupt(text = '', reason = 'user_interrupt', details = {}) {
       settle({
         sid: hubSessionId,
         label,
@@ -391,6 +395,7 @@ function createTurnCompletionWatcher(opts) {
         reason,
         signalSource: 'user_interrupt',
         completedAt: Date.now(),
+        ...details,
       });
     },
 
@@ -431,17 +436,18 @@ function createTurnCompletionWatcher(opts) {
       }
     },
 
-    markErrored(reason = 'unknown') {
-      const decision = providerAdapter.error(attempt, { hubSessionId, reason, signalSource: 'explicit_error' });
+    markErrored(reason = 'unknown', details = {}) {
+      const failure = require('./groupchat-attempt-protocol').classifyProviderFailure({ reason, force: true });
       settle({
         sid: hubSessionId,
         label,
         status: 'errored',
         text: '',
-        reason: attempt ? (decision.reason || reason) : reason,
-        failure: decision.failure || null,
+        reason: attempt ? failure.code : reason,
+        failure,
         signalSource: 'explicit_error',
         completedAt: Date.now(),
+        ...details,
       });
     },
 
@@ -467,6 +473,7 @@ function createTurnCompletionWatcher(opts) {
       return attempt ? {
         attemptId: attempt.attemptId || null,
         runId: attempt.runId || null,
+        turnNum: attempt.turnNum,
         providerTurnId: attempt.providerTurnId || null,
         sid: hubSessionId,
       } : null;

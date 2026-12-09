@@ -81,6 +81,9 @@
 .backstage-menu [data-backstage-action] small { white-space: normal; }
 /* toolbar.css 给菜单按钮写了 display:flex，会盖住 hidden：真实终端条目没给时必须真的藏起来。 */
 .backstage-menu button[data-backstage-action][hidden] { display: none; }
+/* 群聊结构化成员回答进行中：打开真实终端的条目置灰（悬停给原因）。 */
+.backstage-menu button[data-backstage-action]:disabled { opacity: .5; cursor: not-allowed; }
+.backstage-menu button[data-backstage-action]:disabled:hover { background: transparent; }
 .backstage-menu-info { margin-left: 5px; font-weight: 400; font-size: 12px; color: var(--fg-muted); cursor: help; }
 .backstage-menu-info[hidden] { display: none; }
 

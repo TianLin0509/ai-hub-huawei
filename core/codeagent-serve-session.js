@@ -2,7 +2,10 @@
 // CodeAgent ACP 试点会话（2026-11-22）：卡片走共享 serve，点「后台」才把真实终端接到同一会话。
 // 卡片、历史、权限、提问沿用 AcpSession；这里只多三件事：管理按需终端、serve 故障自动恢复、连续失败时请 Hub 改回 PTY。
 const { AcpSession, unknownSubmissionIds } = require('./acp-session');
-const { CodeAgentServeClient, canonicalDir, transcriptTurnOutcome, TOOL_WAIT_DEFAULT_MS, TOOL_WAIT_GRACE_MS, TOOL_WAIT_MAX_MS } = require('./codeagent-serve-client');
+const { CodeAgentServeClient, canonicalDir, locateCodeAgentTranscript, createTranscriptTurnReader, transcriptTurnOutcome,
+  TOOL_WAIT_DEFAULT_MS, TOOL_WAIT_GRACE_MS, TOOL_WAIT_MAX_MS } = require('./codeagent-serve-client');
+const fs = require('node:fs');
+const path = require('node:path');
 const serveFallback = require('./codeagent-serve-fallback');
 const { normalizeLiteParity } = require('./codeagent-lite-parity');
 const liteCommands = require('./codeagent-lite-commands');
@@ -28,7 +31,111 @@ const INTERRUPT_SCAN_BYTES = 512 * 1024;
 // Hub 重启后上次没结束的一轮：serve 随 Hub 一起结束，后台不会再跑它；会话记录里有终态就照记录收尾，没有就按中断收尾。
 const RESUME_INTERRUPTED = 'Hub 关闭时这一轮还没答完，后台服务已随 Hub 结束；已停在这里，可以直接继续发送。';
 const SERVE_EXIT_INTERRUPTED = 'CodeAgent 后台服务中途退出，这一轮停在这里（没有自动重发）；已重新接上，可以直接继续发送。';
+const SERVE_EXIT_NOT_DELIVERED = '消息没有送到成员（后台进程中断），可以重发';
+// 负责人 #946 底线：serve 退出后接回、或这一轮事件流断过又重订，按会话记录核对不上本轮回答时的说法（不把拿不准的正文当成本轮回答）。
+const ANSWER_UNVERIFIED = '没取到这一轮的回答（后台重启或断线后，会话记录里核对不上这一轮的回答），可以重发或提取';
+// 会话记录落盘可能比 serve 报空闲晚几百毫秒（Windows）：核对时在这段时间内反复读，读到了再定（负责人 #970）。
+const ANSWER_CHECK_WINDOW_MS = 2000;
+const ANSWER_CHECK_POLL_MS = 100;
+// 核对时从发出前记下的会话记录长度（transcriptBase）起读整段；单轮超过这么大才退回读末尾（复核 9d3f92e95 P1-3）。
+const ANSWER_CHECK_MAX_BYTES = 32 * 1024 * 1024;
 const RESUME_TAIL_BYTES = 4 * 1024 * 1024;
+const GROUP_RECOVERY_RECORD_IDLE_MS = 30_000;
+const GROUP_RECOVERY_RECORD_WATCH_RETRY_MS = 250;
+// 记录里最后一条回答后面只剩「答完」标记（待确认）：隔这么久再核对一次，记录没变才收尾（与按记录跟进的核对周期一致）。
+const GROUP_RECOVERY_TENTATIVE_MS = 5000;
+// 守卫成员事件流断开、serve 已连不上时，等宿主报「进程已退出」的上限；等不到就照守卫规则改回终端。
+const SERVE_EXIT_WAIT_MS = 5000;
+// 守卫成员断开确认交棒给重连后，新消息等重连落定的上限（起新 serve 通常十几秒内）。
+const GUARD_DISCONNECT_SEND_WAIT_MS = 60_000;
+const NO_TRANSCRIPT_EVIDENCE = { userMatched: false, outcome: null };
+
+async function readResumeTranscript(file) {
+  if (!file) return null;
+  try {
+    const handle = await fs.promises.open(file, 'r');
+    try {
+      const { size } = await handle.stat();
+      const base = Math.max(0, size - RESUME_TAIL_BYTES);
+      const data = Buffer.alloc(size - base);
+      const { bytesRead } = await handle.read(data, 0, data.length, base);
+      return { file, base, data: data.subarray(0, bytesRead) };
+    } finally { await handle.close(); }
+  } catch { return null; }
+}
+
+async function* readResumeLines(file, start) {
+  const handle = await fs.promises.open(file, 'r');
+  try {
+    const { size: end } = await handle.stat();
+    let fragments = [];
+    for (let at = start; at < end;) {
+      const chunk = Buffer.allocUnsafe(Math.min(256 * 1024, end - at));
+      const { bytesRead } = await handle.read(chunk, 0, chunk.length, at);
+      if (!bytesRead) break;
+      at += bytesRead;
+      const bytes = chunk.subarray(0, bytesRead);
+      let from = 0;
+      for (let newline; (newline = bytes.indexOf(10, from)) !== -1; from = newline + 1) {
+        const fragment = bytes.subarray(from, newline);
+        if (fragments.length) {
+          fragments.push(fragment);
+          yield Buffer.concat(fragments).toString('utf8');
+          fragments = [];
+        } else yield fragment.toString('utf8');
+      }
+      if (from < bytes.length) fragments.push(bytes.subarray(from));
+    }
+    if (fragments.length) yield Buffer.concat(fragments).toString('utf8');
+  } finally { await handle.close(); }
+}
+
+// 恢复与离线读取只要终态：记录里这一轮还在进行（running）时当作还没有结果，照原来的「等记录安静」处理。
+async function resumeTranscriptEvidence(tail, turn) {
+  const evidence = await readTranscriptEvidence(tail, turn);
+  return evidence.outcome?.status === 'running' ? { ...evidence, outcome: null } : evidence;
+}
+
+async function readTranscriptEvidence(tail, turn) {
+  if (!tail) return NO_TRANSCRIPT_EVIDENCE;
+  const user = turn.items?.find(item => item.type === 'userMessage');
+  const promptText = (user?.content || []).filter(part => part.type === 'text').map(part => part.text).join('\n');
+  const { data, base } = tail;
+  // 非群聊轮次完全照 main：整段尾部按提问正文认（promptTurnOutcome），不走群聊按身份认的读取器（审查 P0-3）。
+  if (!turn.requireTranscriptIdentity) {
+    const lines = data.toString('utf8').split(/\r?\n/);
+    if (base > 0) lines.shift();
+    const outcome = transcriptTurnOutcome(lines, { startedAt: turn.hubStartedAt || 0, promptText });
+    return { userMatched: false, outcome, nextUser: false };
+  }
+  const verifiedBase = Number.isSafeInteger(turn.transcriptBase)
+    && turn.transcriptBase >= base && turn.transcriptBase <= base + data.length;
+  const lines = data.subarray(verifiedBase ? turn.transcriptBase - base : 0).toString('utf8').split(/\r?\n/);
+  if (!verifiedBase && base) lines.shift();
+  const identity = { ...turn, startedAt: turn.hubStartedAt || 0, promptText, verifiedBase, uuidOnly: turn.requireTranscriptIdentity === true };
+  const reader = createTranscriptTurnReader(identity);
+  for (const line of lines) reader.addLine(line);
+  const evidence = reader.read();
+  if (evidence.userMatched || !base || verifiedBase || !turn.requireTranscriptIdentity || !turn.userMessageIds?.length) return evidence;
+  // A later question or a large tool record can push this exact user UUID out of the tail.
+  // Only a bound ID can authorize looking beyond the tail, never a prompt text match.
+  const start = Number.isSafeInteger(turn.transcriptBase) && turn.transcriptBase >= 0 && turn.transcriptBase < base
+    ? turn.transcriptBase : 0;
+  try {
+    const fullReader = createTranscriptTurnReader(identity);
+    for await (const line of readResumeLines(tail.file, start)) fullReader.addLine(line);
+    return fullReader.read();
+  } catch { return evidence; }
+}
+
+async function readStoredCodeAgentOutcome({ configDir, cwd, sessionId, turn }) {
+  if (!turn.requireTranscriptIdentity) return null;
+  const tail = await readResumeTranscript(locateCodeAgentTranscript(configDir, canonicalDir(cwd), sessionId));
+  const { outcome } = await resumeTranscriptEvidence(tail, turn);
+  // 离线读取只补「答完 / 报错」：中断照旧用已存的恢复结果（保留 recoveryReason），不拿记录覆盖。
+  if (!outcome || !['completed', 'failed'].includes(outcome.status)) return null;
+  return { status: outcome.status, answerText: outcome.answerText, text: outcome.blocks?.join('\n\n'), error: outcome.error };
+}
 
 const TERMINAL_KEEP_MS = 3 * 60_000;
 const SERVE_HANDOVER = 'SERVE_FALLBACK_HANDOVER';
@@ -107,13 +214,24 @@ class CodeAgentServeSession extends AcpSession {
         if (this.client !== client || !this.active || this.closed || !this.liteParity.activityTimeout) return;
         try { this.acknowledge(); } catch (error) { this.emit('action-error', error.message); }
       });
+      client.on('prompt-accepted', () => {
+        if (this.client !== client || !this.active || this.closed || !this.notePromptDelivered()) return;
+        try { this.persist(); }
+        catch (error) { this.emit('action-error', '群聊送达回执保存失败：' + error.message); }
+      });
       client.on('subtasks', list => { if (this.client === client) this.publishLite({ liteSubtasks: liteSubtasksView(list) }); });
       // 卡片成员守卫的安全网（core/member-card-gate.js）：受守卫的工具没经过权限请求就开始执行了。
       if (typeof this.options.permissionGate === 'function') {
         client.on('tool-finished', info => { if (this.client === client) void this.auditUngatedTool(info); });
       }
+      client.on('external-user-message', id => {
+        const record = this.groupRecoveryRecord;
+        if (this.client === client && record && !this.history.get(record.turnId)?.userMessageIds?.includes(id)) {
+          record.stop.abort('external-prompt');
+        }
+      });
       client.on('external-prompt', text => {
-        this._send(text, {}).catch(error => {
+        this._send(text, { externalPrompt: true }).catch(error => {
           client.cancelAdopt(text);
           this.emit('action-error', '终端里发的消息未同步到卡片：' + error.message);
         });
@@ -158,11 +276,43 @@ class CodeAgentServeSession extends AcpSession {
           this.persist();
         } catch (error) { client.fail(error); this.emit('action-error', error.message); }
         this.notice(message);
+        this.emit('group-recovery');
       });
-      client.on('disconnect', error => setTimeout(() => this.recover(client, error), 0));
-      client.on('transport-disconnect', error => {
-        this.serveTrace('stream-lost', { active: !!this.active, terminal: !!this.terminal, error: String(error?.message || error || '').slice(0, 80) });
+      client.on('trace', (event, detail) => { if (this.client === client) this.serveTrace(event, detail); });
+      client.on('transcript-binding', binding => {
+        if (this.client !== client || !this.active || this.closed) return;
+        const turn = this.history.get(this.active.turnId);
+        if (!turn?.requireTranscriptIdentity) return;
+        Object.assign(turn, binding);
+        try { this.persist(); }
+        catch (error) { this.emit('action-error', '群聊记录身份保存失败：' + error.message); }
+      });
+      const recover = error => {
+        // 用户取消了这次启动（cancelStart 关掉的就是这条连接）：不是断线，不自动重连、不按守卫断线改回终端（复核 d97355388 P1-1）。
+        if (this.client !== client || this.closed || this.fellBack || this.startCancelledClient === client) return;
+        const record = this.groupRecoveryRecord;
+        if (record) {
+          // serve 进程又退出了：记录不会再写，立刻按已读到的收尾并重连（A 线原规则）。
+          // 只是事件流断了（serve 还活着，Stop hook 可能还在写）：按记录核对只读本机文件、和连接无关，不打断它，
+          // 不当场按还没确认的初稿收尾（审查 8d107edec-3 缺陷 B）；核对落定后再重连。
+          if (client.closed && this.serveExited(error)) record.stop.abort('serve-exit');
+          if (!record.reconnectScheduled) {
+            record.reconnectScheduled = true;
+            const reconnect = () => setTimeout(() => recover(error), 0);
+            void record.done.then(reconnect, reconnect);
+          }
+          return;
+        }
+        this.groupRecoveryPending = true;
+        this.emit('group-recovery');
         setTimeout(() => this.recover(client, error), 0);
+      };
+      client.on('disconnect', recover);
+      client.on('transport-disconnect', error => {
+        // 这一轮事件流断过（重订后可能收到重推的旧消息事件）：收尾时按会话记录核对回答（负责人 #946 底线）。
+        if (this.client === client && this.active) this.active.transportCut = true;
+        this.serveTrace('stream-lost', { active: !!this.active, terminal: !!this.terminal, error: String(error?.message || error || '').slice(0, 80) });
+        recover(error);
       });
       return client;
     };
@@ -196,7 +346,10 @@ class CodeAgentServeSession extends AcpSession {
     const options = p.options || [];
     const deny = verdict.decision === 'deny';
     let reason = '';
-    if (deny) {
+    if (deny && this.options.guardNoLeader) {
+      // 纯群聊成员：群里没有负责人可放行，拒绝原因随这次作答交给模型即可（审查 P1-3）。
+      reason = String(verdict.reason || '已被成员守卫拦下。');
+    } else if (deny) {
       reason = String(verdict.reason || '已被成员守卫拦下，负责人已收到。');
       // 卡片上常驻一行「等负责人放行」（不随本轮结束收起），下一条消息发出时收起；不显示成空闲或卡住。
       if (this.guardWaitNotice) this.emit('action-error-cleared', this.guardWaitNotice);
@@ -351,12 +504,18 @@ class CodeAgentServeSession extends AcpSession {
   async guardFallback(reason, guardReason, { force = false } = {}) {
     if (this.closed || this.guardSwitching || this.guardReleased) return;
     this.guardSwitching = true;
+    // 同步告诉 Hub「正在改回终端」：这期间发来的消息（含自检失败抛 SERVE_HANDOVER 的那条）等改道落定再发，
+    // 不抢在 serve-fallback 之前判成改道失败（审查 P0-2）。落定（改道、被挡住或会话已关）时发 guard-switch-settled。
+    this.emit('guard-switch-start', { guardReason });
     try {
       console.warn('[member-card-gate] 改回终端：', String(this.id || '').slice(0, 8), guardReason, force ? '(强制)' : '', reason);
       this.fallbackReason = reason;
       // 排队待发的消息（含上一轮补发的拦截原因）先扣住：否则停下那一刻队列会自动发出下一条、新开一轮，把「停下」又顶回忙碌。
       // 扣住的消息改道时随 serve-fallback 一并交给终端会话（_snapshotPendingPrompts）。
       try { this.promptQueue?.hold?.('成员正按守卫要求从卡片改回终端，消息未发送'); } catch { /* 只是暂停发送 */ }
+      // 群聊这一轮在会话记录里已经答完（按绑定的 uuid 认）：先按记录收尾、把回答交回群聊，再停 serve、改回终端（审查 P0-1）。
+      await this.salvageGroupTurnFromTranscript();
+      if (this.closed) return;
       const stopped = await this.stopServeTurn();
       if (this.closed) return;
       if (!stopped && !force) {
@@ -369,7 +528,26 @@ class CodeAgentServeSession extends AcpSession {
       this.guardReleased = true;
       this.fellBack = true;
       this.emit('serve-fallback', { reason, phase: 'runtime', guardBypass: true, guardReason, hasThread: !!this.threadId, pendingPrompts: this._snapshotPendingPrompts() });
-    } finally { this.guardSwitching = false; }
+    } finally {
+      this.guardSwitching = false;
+      this.emit('guard-switch-settled', { fellBack: this.fellBack === true });
+    }
+  }
+  // 守卫要求改回终端前：群聊卡片这一轮若在会话记录里已答完，按记录收尾（客户端补齐正文、按「答完」结束本轮）。
+  // 没答完、认不出、或连接已关：不动，后面照原规则停下并按中断收尾。最多等 2 秒收尾落定。
+  async salvageGroupTurnFromTranscript() {
+    const active = this.active, client = this.client;
+    const turn = active && this.history.get(active.turnId);
+    if (!turn?.requireTranscriptIdentity || !client || client.closed || !client.pending) return false;
+    let file;
+    try { file = client.locateTranscript?.(); } catch { file = null; }
+    const outcome = file ? this.groupTranscriptOutcome(file, active, turn) : null;
+    if (outcome?.status !== 'completed' || this.active !== active || !client.pending) return false;
+    try { client.settleFromTranscript(client.pending, outcome); }
+    catch (error) { console.warn('[member-card-gate] 按会话记录收尾失败：', error?.message || error); return false; }
+    const end = Date.now() + 2000;
+    while (this.active === active && Date.now() < end && !this.closed) await new Promise(resolve => setTimeout(resolve, 20));
+    return this.active !== active;
   }
   // 「重试 / 强制切换」：卡片上的按钮经主进程调到这里。
   retryGuardSwitch({ force = false } = {}) {
@@ -387,7 +565,8 @@ class CodeAgentServeSession extends AcpSession {
   async stopServeTurn() {
     const client = this.client;
     if (!client || !client.sessionId) return true;
-    if (client.closed) return false;
+    // serve 进程已退出：没有谁还能接着跑这一轮，算停下（审查 P0-1：以前这里恒为「确认不了」，卡死在待切换）。
+    if (client.closed) return this.serveExited();
     const idleBefore = () => !this.active && !client.pending && !client.busyWithoutPrompt && !this.terminal
       && client.serveStatus === 'idle' && !!client.sse && client.statusFresh !== false;
     const wasIdle = idleBefore();
@@ -498,7 +677,14 @@ class CodeAgentServeSession extends AcpSession {
     }
     // 后台终端里正跑着命令（/init 等，serve 忙但不是卡片发的这一轮）：卡片这条先等它结束再发，不和终端那一轮并发分叉（审查 P1-5）。
     // 终端里用户自己发的话被卡片接管时（adopting）不等。
-    if (this.liteParity?.slashRoute && this.client?.busyWithoutPrompt && this.client.adopting?.text !== text) await this.waitServeIdle();
+    const record = this.groupRecoveryRecord;
+    if (record) {
+      record.stop.abort(options.externalPrompt ? 'external-prompt' : 'hub-prompt');
+      // A Hub send can wait for the last read before introducing a new prompt.
+      // A terminal send is already underway, so adopt its SSE traffic immediately.
+      if (!options.externalPrompt) await record.done;
+    }
+    if (this.client?.busyWithoutPrompt && !options.externalPrompt) await this.waitServeIdle();
     const result = super._send(text, options);
     // 新一轮从零计：上一轮的「最近一步」不带过来。
     this.liteActivity = { eventAt: 0, visibleAt: 0, step: '' };
@@ -519,66 +705,194 @@ class CodeAgentServeSession extends AcpSession {
   }
   // Hub 重启后恢复会话：上次没结束的一轮按 CodeAgent 会话记录收尾（答完了就补齐正文），记录里没有终态就按中断收尾；
   // 不再报「结果不明」、不卡住下一条（Lite 体验补齐 quietResume）。只看本机记录文件，不调用未经证实的服务端接口。
-  settleUnfinishedOnResume({ uncertain }) {
-    if (!this.liteParity.quietResume) return false;
+  async settleUnfinishedOnResume({ uncertain, retryTurnId, recordEvidence, allowLateRecord = this.resumeReason === 'serve-exit' }) {
+    if (!this.liteParity.quietResume && ![...this.history.values()].some(turn => turn.status === 'inProgress' && turn.requireTranscriptIdentity)) return false;
     // 只在冷启动（Hub 重启后第一次连）或 serve 进程确实退出后重连时收尾：serve 还活着、只是断线或超时落成「不明」时，
     // 用户点「重连」不能把可能仍在跑的那一轮判成已结束。
     if (this.everConnected && this.resumeReason !== 'serve-exit') return false;
     const submission = this.runtime.submission;
     const staleSubmission = submission && ['unknown', 'submitting', 'accepted'].includes(submission.status);
-    const open = [...this.history.values()].filter(turn => turn.status === 'inProgress');
+    const open = [...this.history.values()].filter(turn => turn.status === 'inProgress'
+      && (this.liteParity.quietResume || turn.requireTranscriptIdentity) && (!retryTurnId || retryTurnId === turn.id));
     if (!uncertain && !open.length && submission?.status !== 'unknown') return false;
-    let lines = null;
-    try {
-      const file = this.client?.locateTranscript?.();
-      if (file) {
-        const fs = require('node:fs');
-        const size = fs.statSync(file).size, start = Math.max(0, size - RESUME_TAIL_BYTES);
-        const fd = fs.openSync(file, 'r');
-        try { const buffer = Buffer.alloc(size - start); fs.readSync(fd, buffer, 0, buffer.length, start); lines = buffer.toString('utf8').split(/\r?\n/); }
-        finally { fs.closeSync(fd); }
-        if (start > 0) lines.shift();
-      }
-    } catch { lines = null; }
+    const client = this.client;
+    const tail = recordEvidence ? null : await readResumeTranscript(client?.locateTranscript?.());
     const now = Date.now();
     const last = open.at(-1);
     for (const turn of open) {
       const items = [...(turn.items || [])];
-      const user = items.find(item => item.type === 'userMessage');
-      const promptText = (user?.content || []).filter(part => part.type === 'text').map(part => part.text).join('\n');
-      const outcome = turn === last && lines ? transcriptTurnOutcome(lines, { startedAt: turn.hubStartedAt || 0, promptText }) : null;
-      let status = 'interrupted', error = this.resumeReason === 'serve-exit' ? SERVE_EXIT_INTERRUPTED : RESUME_INTERRUPTED;
-      if (outcome?.status === 'completed') {
+      const { outcome, userMatched, nextUser } = recordEvidence || (turn === last || turn.userMessageIds?.length
+        ? await resumeTranscriptEvidence(tail, turn) : NO_TRANSCRIPT_EVIDENCE);
+      if (this.closed || this.client !== client) return false;
+      if (this.history.get(turn.id) !== turn) continue;
+      // 记录里的终点还待确认（只剩答完标记，Stop hook 可能还没写反馈）：也交给按记录核对的那一段，等确认后再收尾（审查 P1-2）。
+      const unconfirmed = allowLateRecord && turn.requireTranscriptIdentity && (!outcome || outcome.tentative === true);
+      if (retryTurnId && unconfirmed) return false;
+      const serveInterrupted = this.resumeReason === 'serve-exit';
+      const promptDelivered = userMatched || turn.promptDelivered === true || !!turn.userMessageIds?.length
+        || (turn.id === submission?.turnId && submission.status === 'accepted')
+        || items.some(item => item.type !== 'userMessage');
+      const notDelivered = serveInterrupted && turn.requireTranscriptIdentity && !promptDelivered && !nextUser
+        && !!client?.host?.configDir && !client.host.remote;
+      let status = unconfirmed ? 'inProgress' : 'interrupted';
+      let error = unconfirmed ? undefined : notDelivered ? SERVE_EXIT_NOT_DELIVERED
+        : serveInterrupted ? SERVE_EXIT_INTERRUPTED : RESUME_INTERRUPTED;
+      if (!unconfirmed && outcome?.status === 'completed') {
         status = 'completed'; error = undefined;
-        const have = items.filter(item => item.type === 'agentMessage').map(item => item.text || '').join('\n\n');
+        const finalItems = items.slice(items.findLastIndex(item => item.type === 'acpTool') + 1)
+          .filter(item => item.type === 'agentMessage');
+        // 非群聊照 main：卡片上任何位置已有这段正文就不再补（审查 P0-3）。
+        const have = turn.requireTranscriptIdentity ? '' : items.filter(item => item.type === 'agentMessage').map(item => item.text || '').join('\n\n');
         outcome.blocks.forEach((text, index) => {
-          if (have.includes(text.trim())) return;
+          if (turn.requireTranscriptIdentity ? finalItems[index]?.text.trim() === text.trim() : have.includes(text.trim())) return;
           items.push({ id: `${turn.id}:message:resume-${outcome.id}:${index}`, type: 'agentMessage', text, hubStartedAt: now });
         });
-      } else if (outcome?.status === 'failed') { status = 'failed'; error = outcome.error; }
+      } else if (!unconfirmed && outcome?.status === 'failed') { status = 'failed'; error = outcome.error; }
       // 没结束的工具一并按中断记，卡片上不留转圈。
       const settledItems = items.map(item => item.type === 'acpTool' && item.status === 'inProgress' ? { ...item, status: 'failed', isError: true } : item);
-      this.history.set(turn.id, { ...turn, items: settledItems, status, error, hubCompletedAt: turn.hubCompletedAt || now });
+      this.history.set(turn.id, { ...turn, transcriptUnconfirmed: unconfirmed || undefined, items: settledItems, status, error,
+        hubCompletedAt: unconfirmed ? undefined : turn.hubCompletedAt || now,
+        ...(turn.requireTranscriptIdentity && status === 'interrupted' ? {
+          recoveryReason: notDelivered ? 'serve_restart_not_delivered' : serveInterrupted ? 'serve_restart_interrupted' : 'hub_restart_interrupted',
+          ...(serveInterrupted ? { promptDelivered: !!promptDelivered } : {}), answerText: '',
+        } : {}),
+        ...(!unconfirmed && typeof outcome?.answerText === 'string' ? { answerText: outcome.answerText } : {}) });
       // 历史库只在新轮次时整轮写条目，补上的正文、改了状态的工具要逐条写进去，重启后才读得回。
       const before = new Map((turn.items || []).map(item => [item.id, item]));
       try { for (const item of settledItems) if (before.get(item.id) !== item) this.historyStore()?.saveItem(turn.id, item); }
       catch (error) { this.backstage?.note?.(this.label, '收尾条目保存失败：' + error.message); }
-      this.backstage?.note?.(this.label, `恢复时收尾上次未结束的一轮：${status === 'completed' ? '按会话记录补齐' : status === 'failed' ? '会话记录里是报错' : '按中断收尾'}`);
+      if (!unconfirmed) this.backstage?.note?.(this.label, `恢复时收尾上次未结束的一轮：${status === 'completed' ? '按会话记录补齐' : status === 'failed' ? '会话记录里是报错' : '按中断收尾'}`);
     }
-    if (staleSubmission) this.apply({ type: 'submission', submission: { ...submission, status: 'reviewed', error: undefined } });
-    if (last) {
+    const ownsSubmission = turn => turn.id === submission?.turnId || (submission?.id
+      && turn.items.some(item => item.type === 'userMessage' && item.clientId === submission.id));
+    const unresolved = open.some(turn => ownsSubmission(turn) && this.history.get(turn.id)?.transcriptUnconfirmed);
+    if (unresolved) {
+      this.apply({ type: 'submission', submission: { ...submission, status: 'unknown', error: '正在核对后台记录' } });
+    } else if (staleSubmission && ((!retryTurnId && this.liteParity.quietResume) || open.some(ownsSubmission))) {
+      this.apply({ type: 'submission', submission: { ...submission, status: 'reviewed', error: undefined } });
+    }
+    if (last && (!retryTurnId || !this.runtime.turnId || this.runtime.turnId === last.id)) {
       const settled = this.history.get(last.id);
       // 当前轮次的条目以 this.items 为准（persist 会用它回写这一轮），这里对齐成收尾后的条目。
       this.items = new Map(settled.items.map(item => [item.id, item]));
-      this.apply({ type: 'snapshot', thread: { id: this.threadId, status: { type: 'idle' }, turns: [{ id: last.id, status: settled.status }] } });
+      if (!settled.transcriptUnconfirmed) {
+        this.apply({ type: 'snapshot', thread: { id: this.threadId, status: { type: 'idle' }, turns: [{ id: last.id, status: settled.status }] } });
+      }
     }
     return true;
+  }
+
+  async settleRecoveredGroupTurn(turnId, stop) {
+    const client = this.client;
+    const configDir = client?.host?.configDir;
+    const idleMs = configDir ? this.options.groupRecoveryRecordIdleMs ?? GROUP_RECOVERY_RECORD_IDLE_MS : 0;
+    const tentativeMs = this.options.groupRecoveryTentativeMs ?? GROUP_RECOVERY_TENTATIVE_MS;
+    const name = `${client?.sessionId}.jsonl`;
+    let watcher, notify, changed = false;
+    const wake = () => { changed = true; notify?.(); };
+    const watch = () => {
+      try {
+        // Watch the projects directory so creation or replacement of a session's
+        // file also wakes recovery. Ignore events from other sessions.
+        watcher = fs.watch(path.join(configDir, 'projects'), { recursive: true, persistent: false }, (event, filename) => {
+          if (!filename || path.basename(filename) === name || (event === 'rename' && !path.extname(filename))) wake();
+        });
+        watcher.on('error', () => { watcher?.close(); watcher = null; wake(); });
+      } catch { /* The projects directory may not exist yet. */ }
+    };
+    const wait = ms => {
+      if (changed) return Promise.resolve();
+      return new Promise(resolve => {
+        const timer = setTimeout(() => notify(), ms);
+        notify = () => { clearTimeout(timer); notify = null; resolve(); };
+      });
+    };
+    const stillRecovering = () => !this.closed && this.client === client && this.history.get(turnId)?.transcriptUnconfirmed;
+    if (!stillRecovering()) return;
+    let quietSince = performance.now(), previousSize = 0, lastRecord, tentativeRecord, tentativeAt = 0;
+    let evidence = NO_TRANSCRIPT_EVIDENCE;
+    this.groupRecoveryRecordTurnId = turnId;
+    this.emit('group-recovery');
+    this.on('exit', wake);
+    stop.addEventListener('abort', wake);
+    try {
+      while (stillRecovering()) {
+        changed = false;
+        if (!watcher && idleMs) watch();
+        const file = client?.locateTranscript?.();
+        const stat = file && await fs.promises.stat(file).catch(() => null);
+        if (!stillRecovering()) return;
+        const record = stat ? `${file}:${stat.ino}:${stat.size}:${stat.mtimeMs}` : '';
+        // 终端来了新提问（external-prompt）：不再读之后写下的记录（新提问那一轮的行没有边界可分），只用之前读到的。
+        if (lastRecord !== record || (stop.aborted && stop.reason !== 'external-prompt')) {
+          if (lastRecord !== undefined && stat?.size > previousSize) quietSince = performance.now();
+          lastRecord = record;
+          previousSize = stat?.size || 0;
+          const turn = this.history.get(turnId);
+          evidence = await resumeTranscriptEvidence(await readResumeTranscript(file), turn);
+          if (!stillRecovering()) return;
+        }
+        // 待确认的终点：第一次看到先记下，下一次核对记录没变才算数（Stop hook 可能还没把反馈行写进来）。
+        const held = !!evidence.outcome?.tentative;
+        if (held && tentativeRecord !== lastRecord) { tentativeRecord = lastRecord; tentativeAt = performance.now(); }
+        if (!held) tentativeRecord = undefined;
+        const ready = !!evidence.outcome && (!held || performance.now() - tentativeAt >= tentativeMs);
+        const remaining = idleMs - (performance.now() - quietSince);
+        // An event during the asynchronous read must be checked before declaring
+        // a quiet timeout. A same-size change can carry new terminal metadata.
+        if (!stop.aborted && !ready && !evidence.nextUser && changed) continue;
+        if (stop.aborted || ready || evidence.nextUser || remaining <= 0) {
+          // A terminal prompt is already running. Without its boundary in the
+          // record we cannot assign new assistant rows read after its SSE event.
+          // 新提问之前已经从记录读到本轮的终点（含待确认的）：照它收尾，不抹成中断（审查 8d107edec-3 缺陷 C）。
+          if (stop.reason === 'external-prompt' && !evidence.nextUser) {
+            const kept = ['completed', 'failed'].includes(evidence.outcome?.status) ? evidence.outcome : null;
+            evidence = { ...evidence, outcome: kept, nextUser: true };
+          }
+          await this.settleUnfinishedOnResume({ uncertain: true, retryTurnId: turnId, allowLateRecord: false, recordEvidence: evidence });
+          if (!this.closed && this.client === client) this.persist();
+          return;
+        }
+        await wait(held ? Math.max(0, Math.min(remaining, tentativeMs - (performance.now() - tentativeAt)))
+          : watcher ? remaining : Math.min(remaining, GROUP_RECOVERY_RECORD_WATCH_RETRY_MS));
+      }
+    } finally {
+      watcher?.close();
+      this.off('exit', wake);
+      stop.removeEventListener('abort', wake);
+      this.groupRecoveryRecordTurnId = null;
+      this.groupRecoveryPending = false;
+      this.emit('group-recovery');
+    }
+  }
+
+  async readOutcome(turnId, { reconcileTranscript = false } = {}) {
+    const recorded = await super.readOutcome(turnId);
+    const turn = this.history.get(turnId) || this.fullHistory().find(entry => entry.id === turnId);
+    // 刚收尾的轮次 readOutcome 先读内存里的结果（不带 recoveryReason），按历史里的轮次补上。
+    const reason = recorded?.recoveryReason ?? turn?.recoveryReason;
+    if (!reconcileTranscript || !['serve_restart_interrupted', 'serve_restart_not_delivered', 'answer_unverified'].includes(reason)) return recorded;
+    if (!turn?.requireTranscriptIdentity) return recorded;
+    // 收尾时核对不上回答的那一轮（会话记录晚落盘等）：点「提取」时按同一套口径再核对一次，核得上就按记录里的回答交出（复核 9d3f92e95 P0-2b）。
+    if (reason === 'answer_unverified') {
+      const user = turn.items?.find(item => item.type === 'userMessage');
+      const text = (user?.content || []).filter(part => part.type === 'text').map(part => part.text).join('\n');
+      const verdict = this.checkTurnTranscript(turn, { at: turn.hubStartedAt || 0, text });
+      if (!verdict.ok) return recorded;
+      this.serveTrace('verify-ok', { basis: verdict.basis, via: 'extract' });
+      return { ...recorded, status: 'completed', answerText: verdict.answerText, text: verdict.answerText, error: undefined,
+        message: undefined, errorInfo: undefined, recoveryReason: undefined, promptDelivered: true };
+    }
+    const recovered = await readStoredCodeAgentOutcome({ configDir: this.host?.configDir, cwd: this.options.cwd, sessionId: this.threadId, turn });
+    if (recovered?.status !== 'completed') return recorded;
+    return { ...recorded, ...recovered, recoveryReason: undefined, promptDelivered: true };
   }
 
   // 首次连接（或重连）失败：记进账号冷却账本，请 Hub 无感改回终端方式；错误照原样抛给直接调用方。
   async _start() {
     // 已经请 Hub 改回终端（守卫要求）：不再新建 serve 会话（终审 4：自检结论先于会话就绪到达的竞态）。
     if (this.guardReleased || this.startBlockedReason) throw serveHandoverError(this.fallbackReason || this.startBlockedReason);
+    const cancelSeq = this.startCancelSeq || 0;
     try {
       const result = await super._start();
       this.everConnected = true;
@@ -589,6 +903,9 @@ class CodeAgentServeSession extends AcpSession {
       return result;
     } catch (error) {
       if (error?.code === SERVE_HANDOVER) throw error; // 已在改道（守卫要求），不是 serve 故障，不记冷却、不重复发改道
+      // 用户在启动中点了停止（AcpSession.cancelStart，main 的「启动中可停止」）：不是 serve 故障，不记冷却、不改回终端，
+      // 卡片停在「已取消启动」，点「重新启动」再起（并入 main，负责人 #793）。
+      if ((this.startCancelSeq || 0) !== cancelSeq) throw error;
       if (!this.closed && !this.fellBack && this.host?.remote) { this.remoteLost(error?.message || String(error)); throw error; }
       if (!this.closed && !this.fellBack) {
         const reason = error?.message || String(error);
@@ -622,6 +939,9 @@ class CodeAgentServeSession extends AcpSession {
     // 远程主机正在重拨 ssh、或会话正在重新接上：等有结果再发（卡片上有「正在重连（第 N 次）」），不在旧连接上发出去丢掉。
     if (this.host?.remote) await this.waitRemoteSettled();
     if (this.remoteLostReason) throw Object.assign(new Error(`${this.remoteLostReason}。这条没有发出，点「核对连接」重新连接后再发。`), { notSent: true, remoteLost: true });
+    // 守卫成员正在确认断开是不是 serve 被杀（guardDisconnect）：等结论和随后的重连落定再判，
+    // 不在这期间把消息投给可能已失信的旧 serve，也不冲向已死的端口（复核 e21639fc3 P0）。
+    if (this.guardDisconnecting) await this.waitGuardDisconnect();
     if (this.fellBack) throw serveHandoverError(this.fallbackReason);
     if (this.guardSwitching || this.guardPendingSwitch) {
       throw Object.assign(new Error('这名成员正按守卫要求从卡片改回终端，这条没有发出；卡片上点「重试」或「强制切换」后再发。'), { notSent: true, guardBlocked: true });
@@ -643,8 +963,21 @@ class CodeAgentServeSession extends AcpSession {
     catch (error) {
       if (this.remoteLostReason && error?.notSent === true) throw Object.assign(new Error(`${this.remoteLostReason}。这条没有发出，点「核对连接」重新连接后再发。`), { notSent: true, remoteLost: true });
       if (this.fellBack && error?.notSent === true) throw serveHandoverError(this.fallbackReason, error);
+      const submission = this.runtime.submission;
+      const id = options.clientSubmissionId;
+      if (options.requireTranscriptIdentity && id && !error.notSent && submission?.id === id
+          && (this.groupRecoveryPending || submission.status === 'unknown')) {
+        const turnId = this.submissionTurnId(id);
+        if (turnId) return { ok: true, sendStatus: 'recovering', mode: 'acp', clientSubmissionId: id,
+          turnId, threadId: this.threadId };
+      }
       throw error;
     }
+  }
+  async waitGuardDisconnect(limitMs = GUARD_DISCONNECT_SEND_WAIT_MS) {
+    while (this.guardDisconnecting && !this.closed) await this.guardDisconnecting;
+    const until = Date.now() + limitMs;
+    while (!this.closed && !this.fellBack && Date.now() < until && (this.recovering || this.groupRecoveryPending)) await new Promise(resolve => setTimeout(resolve, 50));
   }
   // 远程：等主机重拨与会话重接都有结果（最长约 3 分钟，重拨用尽会进终态）。
   async waitRemoteSettled(limitMs = 180_000) {
@@ -656,11 +989,18 @@ class CodeAgentServeSession extends AcpSession {
   }
   acknowledge() {
     const unknown = this.runtime.submission?.status === 'unknown' ? this.runtime.submission : null;
+    this.notePromptDelivered();
     super.acknowledge();
     // 迟到正文只证明已经执行，不能解除缺少终态的 unknown。
     if (unknown) this.apply({ type: 'submission', submission: unknown });
   }
-  finish(active, status, error, nativeResult) {
+  notePromptDelivered() {
+    const turn = this.history.get(this.active?.turnId);
+    if (!turn?.requireTranscriptIdentity || turn.promptDelivered === true) return false;
+    turn.promptDelivered = true;
+    return true;
+  }
+  finish(active, status, error, nativeResult, answerChecked = false) {
     // 只有收到服务端终态（事件流，或 CodeAgent 会话记录里的终态）才解除 unknown；本地等待超时不会走到这里。
     if (this.runtime.submission?.status === 'unknown') {
       this.apply({ type: 'submission', submission: { ...this.runtime.submission, status: 'accepted' } });
@@ -671,6 +1011,19 @@ class CodeAgentServeSession extends AcpSession {
     if (status === 'completed' && this.transcriptSettled !== active) {
       const stopped = this.interruptedHere(active);
       if (stopped !== null) { status = 'interrupted'; error = stopped || error; }
+    }
+    // 底线（负责人 #946，真机 final6 G3）：经历过 serve 退出或事件流重订的群聊轮，按会话记录（uuid）核对本轮回答才交出去；
+    // 核对上就用记录里的回答，核不上按「没取到回答，可重发或提取」收尾，不把可能是上一轮的正文当成本轮的。
+    // 核对是异步的（记录可能晚落盘）：这一轮先不收尾，核对有了结论再按结论收尾（finishAfterAnswerCheck）。
+    if (status === 'completed' && this.transcriptSettled !== active && !answerChecked && this.needsAnswerCheck(active)) {
+      void this.finishAfterAnswerCheck(active, error, nativeResult);
+      return undefined;
+    }
+    // 防静默丢答（负责人 #1004 P0）：群聊轮按「答完」收尾、正文却是空的，先按会话记录核对一次：记录里有回答就交出记录里的；
+    // 记录里也确实没有，才按「没有输出正文」结算。
+    if (status === 'completed' && this.transcriptSettled !== active && !answerChecked && this.emptyGroupAnswer(active)) {
+      void this.finishAfterAnswerCheck(active, error, nativeResult, { emptyOnly: true });
+      return undefined;
     }
     if (status !== 'completed') this.closeDanglingTools(active);
     try { return super.finish(active, status, error, nativeResult); }
@@ -689,6 +1042,125 @@ class CodeAgentServeSession extends AcpSession {
       if (this.closed || this.guardLeaving) return;
       this.send(text, { guardFollowUp: true }).catch(error => console.warn('[member-card-gate] 补发拦截原因失败：', error?.message || error));
     }, 0);
+  }
+  // 这一轮要不要按会话记录核对回答（只看群聊轮）：换连接接回后的轮次（client.verifyAnswers）、本轮事件流断过（transportCut）。
+  // 接回时读全了旧消息清单：只核对接回后的第一轮，之后靠预填挡；清单读不全或读不到（seedFailed）：这条连接上每一轮都核对（负责人 #958）。
+  // 远程会话（SSH 试点）没有本机会话记录：清单读全了就不核对（只靠预填）；读不全或读不到时照样走核对，结果必然核不上，
+  // 按「没取到」收尾——宁可拿不到也不拿旧的（负责人 #970，取舍交 m14 判）。
+  needsAnswerCheck(active) {
+    const turn = this.history.get(active?.turnId);
+    if (!turn?.requireTranscriptIdentity) return false;
+    const client = this.client;
+    if (!client?.verifyAnswers && !active.transportCut) return false;
+    if (client?.host?.remote && !client.seedFailed && !active.transportCut) { client.verifyAnswers = false; return false; }
+    return true;
+  }
+  emptyGroupAnswer(active) {
+    if (!this.history.get(active?.turnId)?.requireTranscriptIdentity) return false;
+    return ![...this.items.values()].some(item => item.type === 'agentMessage' && !item.hubFailureNotice && String(item.text || '').trim());
+  }
+  async finishAfterAnswerCheck(active, error, nativeResult, { emptyOnly = false } = {}) {
+    const client = this.client;
+    const deadline = Date.now() + ANSWER_CHECK_WINDOW_MS;
+    let verdict = this.verifyRecoveredAnswer(active);
+    // 远程会话读不到本机会话记录，等也等不来：立即按「没取到」收尾（复核 97ada9d7a P2-1）。
+    while (!verdict.ok && verdict.reason !== 'remote-no-transcript' && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, ANSWER_CHECK_POLL_MS));
+      // 等的时候这一轮已被别的路径收尾（断线、停止、关会话）或换了连接：不再按这次核对收尾。
+      if (this.active !== active || this.closed || this.client !== client) return;
+      verdict = this.verifyRecoveredAnswer(active);
+    }
+    if (this.active !== active || this.closed || this.client !== client) return;
+    if (emptyOnly) {
+      // 只是防丢答的补查：核对上就交出记录里的回答；核不上（记录里也没有）照原样按「答完、没有正文」结算，不改判失败。
+      try {
+        if (verdict.ok) {
+          this.serveTrace('verify-ok', { basis: verdict.basis, via: 'empty-answer' });
+          this.replaceAnswerItems(active, verdict.answerText);
+          this.finish(active, 'completed', error, { ...(nativeResult || {}), answerText: verdict.answerText }, true);
+        } else {
+          this.serveTrace('empty-answer', { reason: verdict.reason });
+          this.finish(active, 'completed', error, nativeResult, true);
+        }
+      } catch (finishError) { this.emit('action-error', '这一轮收尾失败：' + (finishError?.message || finishError)); }
+      return;
+    }
+    try {
+      if (verdict.ok) {
+        // 只有核对成功、并且接回时旧消息清单读全了，才解除这条连接上的核对（复核 9d3f92e95 P1-4：失败后重发的下一轮防线不能撤）。
+        if (client && !client.seedFailed) client.verifyAnswers = false;
+        this.serveTrace('verify-ok', { basis: verdict.basis });
+        this.replaceAnswerItems(active, verdict.answerText);
+        this.finish(active, 'completed', error, { ...(nativeResult || {}), answerText: verdict.answerText }, true);
+      } else {
+        this.serveTrace('answer-unverified', { reason: verdict.reason });
+        this.replaceAnswerItems(active, '');
+        // 能「提取」：readOutcome({reconcileTranscript}) 认这个原因，再按会话记录核对一次（复核 9d3f92e95 P0-2b）。
+        const turn = this.history.get(active.turnId);
+        if (turn) Object.assign(turn, { recoveryReason: 'answer_unverified', promptDelivered: true });
+        this.finish(active, 'failed', ANSWER_UNVERIFIED, { ...(nativeResult || {}), answerText: '' }, true);
+      }
+    } catch (finishError) { this.emit('action-error', '这一轮收尾失败：' + (finishError?.message || finishError)); }
+  }
+  // 卡片上这一轮的正文换成核对过的（核不上就清掉），卡片、outcome.text、轮次事件的 text 里不再留着事件流里可能是上一轮的正文（复核 9d3f92e95 P1-5）。
+  replaceAnswerItems(active, text) {
+    const messages = [...this.items.values()].filter(item => item.type === 'agentMessage' && !item.hubFailureNotice);
+    const current = messages.map(item => item.text || '').join('\n\n').trim();
+    if (text && current.replace(/\s+/g, ' ') === text.trim().replace(/\s+/g, ' ')) return;
+    for (const item of messages) this.items.delete(item.id);
+    if (text) {
+      const id = active.turnId + ':message:verified';
+      this.items.set(id, { id, type: 'agentMessage', text, hubStartedAt: Date.now(), hubItemOrder: this.items.size });
+    }
+    // 流式时正文已逐条写进 SQLite：已入库的轮次同步换掉库里的条目，否则重开会话旧正文复活（复核 97ada9d7a P1-2）。
+    const store = this.storePath ? this.historyStore() : null;
+    if (!store?.turns?.has(active.turnId)) return;
+    try { store.replaceTurnItems(active.turnId, [...this.items.values()]); }
+    catch (error) { this.storageError = error; throw error; }
+  }
+  // 按会话记录（群聊身份 uuid）核对本轮回答：{ok:true, answerText} = 核对上；{ok:false, reason} = 核不上。
+  verifyRecoveredAnswer(active) {
+    const turn = this.history.get(active?.turnId);
+    if (!turn) return { ok: false, reason: 'no-turn' };
+    return this.checkTurnTranscript(turn, { at: active.at, text: active.text || '' });
+  }
+  // 依据（按可靠程度）：① 本轮绑定的用户消息 id 正好等于会话记录用户行的 uuid → 按 uuid 认（A 线原路）；
+  // ② 绑不上（真机 SSE 的用户消息 id 是 msg_ 编号、会话记录 uuid 是另一套，复核 9d3f92e95 P0-1）→ 只在发出前记下的
+  //    会话记录长度（transcriptBase）之后找，且那段里恰好一条真提问、正文与本轮发出的提示原文逐字一致，才认（读取器原有的 !exact 分支）。
+  // 两样都认不出 → 核不上。
+  checkTurnTranscript(turn, { at, text }) {
+    const client = this.client;
+    if (client?.host?.remote) return { ok: false, reason: 'remote-no-transcript' };
+    let file = null;
+    try { file = client?.locateTranscript?.(); } catch { file = null; }
+    if (!file) return { ok: false, reason: 'no-transcript' };
+    let lines, verifiedBase;
+    try {
+      const fs = require('node:fs');
+      const size = fs.statSync(file).size;
+      const base = Number.isSafeInteger(turn.transcriptBase) && turn.transcriptBase >= 0 && turn.transcriptBase <= size ? turn.transcriptBase : null;
+      const start = base !== null && size - base <= ANSWER_CHECK_MAX_BYTES ? base : Math.max(0, size - ANSWER_CHECK_MAX_BYTES);
+      verifiedBase = base !== null && start === base;
+      const fd = fs.openSync(file, 'r');
+      let data;
+      try { const buffer = Buffer.alloc(size - start); fs.readSync(fd, buffer, 0, buffer.length, start); data = buffer.toString('utf8'); }
+      finally { fs.closeSync(fd); }
+      lines = data.split(/\r?\n/);
+      if (start > 0 && !verifiedBase) lines.shift();
+    } catch (error) { return { ok: false, reason: 'read-failed' }; }
+    const accept = (outcome, basis) => outcome?.status === 'completed' && typeof outcome.answerText === 'string' && outcome.answerText.trim()
+      ? { ok: true, answerText: outcome.answerText, basis } : null;
+    // 本轮有编号（真机 1.2615.02.05：会话记录用户行 uuid = prompt_async 的 message_id，m4 #985 实证）就只按编号认：
+    // 认不上不再退回按原文认，否则父链剔除掉的旧续写、编号明确不同的同文旧提问会被原文那条路交出（复核 97ada9d7a P1-1）。
+    if (turn.userMessageIds?.length) {
+      const byId = transcriptTurnOutcome(lines, { startedAt: at, promptText: text, requireTranscriptIdentity: true,
+        userMessageIds: turn.userMessageIds, uuidOnly: true, verifiedBase });
+      return accept(byId, 'uuid') || { ok: false, reason: byId ? 'transcript-' + byId.status : 'transcript-unmatched' };
+    }
+    // 只有本轮完全没有编号（老 serve 既不回 message_id、也不回显用户消息）才按原文认。
+    const byText = verifiedBase ? transcriptTurnOutcome(lines, { startedAt: at, promptText: text, requireTranscriptIdentity: true,
+      userMessageIds: [], verifiedBase: true }) : null;
+    return accept(byText, 'prompt-after-base') || { ok: false, reason: byText ? 'transcript-' + byText.status : verifiedBase ? 'transcript-unmatched' : 'no-base' };
   }
   // 这一轮是不是被中途停下的：返回 null = 不是；返回文字（可能为空）= 是，文字写进这一轮的说明。
   // 证据按可靠程度：卡片自己发了停止；CodeAgent 会话记录里本轮开始后出现「[Request interrupted」且之后没有再答完；
@@ -712,6 +1184,8 @@ class CodeAgentServeSession extends AcpSession {
     let file;
     try { file = this.client?.locateTranscript?.(); } catch { file = null; }
     if (!file) return undefined;
+    const turn = this.history.get(active.turnId);
+    if (turn?.requireTranscriptIdentity) return this.groupTranscriptSaysInterrupted(file, active, turn);
     try {
       const fs = require('node:fs');
       const size = fs.statSync(file).size, start = Math.max(0, size - INTERRUPT_SCAN_BYTES);
@@ -726,6 +1200,30 @@ class CodeAgentServeSession extends AcpSession {
       if (!outcome || outcome.status === 'running') return undefined;
       return outcome.status === 'interrupted';
     } catch { return undefined; }
+  }
+  // 群聊卡片轮次按群聊身份界定（审查 P0-4）：只认绑定的用户消息 uuid、从发出前的记录末尾往后读，不按正文和时间窗口认——
+  // 否则 2 秒内重发、或群聊提示头前 200 字相同，会把上一轮的中断行算到刚答完的这一轮头上。身份还没绑定就认不出（undefined）。
+  groupTranscriptSaysInterrupted(file, active, turn) {
+    const outcome = this.groupTranscriptOutcome(file, active, turn);
+    if (!outcome || outcome.status === 'running') return undefined;
+    return outcome.status === 'interrupted';
+  }
+  groupTranscriptOutcome(file, active, turn) {
+    if (!turn.userMessageIds?.length) return null;
+    try {
+      const fs = require('node:fs');
+      const size = fs.statSync(file).size;
+      const base = Number.isSafeInteger(turn.transcriptBase) && turn.transcriptBase >= 0 && turn.transcriptBase <= size ? turn.transcriptBase : null;
+      const start = Math.max(size - INTERRUPT_SCAN_BYTES, base ?? 0);
+      const fd = fs.openSync(file, 'r');
+      let text;
+      try { const buffer = Buffer.alloc(size - start); fs.readSync(fd, buffer, 0, buffer.length, start); text = buffer.toString('utf8'); }
+      finally { fs.closeSync(fd); }
+      const lines = text.split(/\r?\n/);
+      if (start > 0 && start !== base) lines.shift();
+      return transcriptTurnOutcome(lines, { startedAt: active.at, promptText: active.text || '', requireTranscriptIdentity: true,
+        userMessageIds: turn.userMessageIds, uuidOnly: true, verifiedBase: base !== null && start === base });
+    } catch { return null; }
   }
   // 收尾时还停在「进行中」的工具（中断、断线丢了结果）：标成「已中断」，卡片上不留转圈。
   closeDanglingTools(active) {
@@ -987,17 +1485,42 @@ class CodeAgentServeSession extends AcpSession {
   }
 
   async recover(client, error) {
-    if (this.closed || this.client !== client || this.fellBack) return;
+    // 群聊「正在恢复」标记：任何不进入下面重连循环的提前返回都要清掉，免得群聊一直当它在恢复（审查 P0-1）。
+    // 正在重连（recovering）时由那一次的 finally 清。
+    const release = () => {
+      if (!this.groupRecoveryPending || this.recovering) return;
+      this.groupRecoveryPending = false;
+      this.emit('group-recovery');
+    };
+    if (this.closed || this.client !== client || this.fellBack || this.startCancelledClient === client) { release(); return; }
     // 卡片成员：这一轮进行中事件流断了，断开期间的权限请求可能没送到守卫（这一轮会挂在等确认上，或结果无从核对）。
     // 宁可不赌：改用终端方式继续（终端有 hook 守卫），并叫醒负责人；不记 serve 故障冷却。空闲时断线照常自动重连。
     // 断线不论有没有在途轮次都改回终端：断开期间接上的终端里也可能有操作，权限请求与执行结果都可能没送到守卫。
-    if (typeof this.options.permissionGate === 'function' && !this.host?.remote) {
-      void this.guardFallback('和 CodeAgent 后台的连接在这一轮进行中断了，断开期间的操作没法确认都经过了守卫，已改用终端方式继续（终端方式有守卫）', 'disconnect');
+    // 例外：serve 进程已经退出（被杀、崩溃）——旧进程不可能再执行任何工具，没有守卫盲区；照常起新 serve 接回原对话、
+    // 按会话记录（群聊按用户消息 uuid）收尾这一轮，新连接上的工具照样经过守卫（审查 P0-1）。
+    // 守卫已判这条 serve 不安全、正在或等着改回终端（ungated-tool、deny-drift 等）：serve 退出也不重连回去（复核 bc52d0786 edge_3）。
+    // 等着「重试 / 强制切换」的、原 serve 已确认退出：没有谁还能接着跑，直接完成改回终端；其余交给正在进行的改道。
+    if (typeof this.options.permissionGate === 'function' && (this.guardSwitching || this.guardReleased || this.guardPendingSwitch)) {
+      const pending = this.guardPendingSwitch;
+      if (pending && !this.guardSwitching && client.closed && this.serveExited(error)) {
+        void this.guardFallback(pending.reason, pending.guardReason).finally(release);
+      } else release();
       return;
     }
-    // 正在重订时再断线也必须记下，不能让 recovering 守卫吞掉。
-    if (this.recovering) { this.recoveryAgain = true; return; }
+    if (typeof this.options.permissionGate === 'function' && !this.host?.remote && !(client.closed && this.serveExited(error))) {
+      // 单飞（复核 e21639fc3 P1-1）：同一次断开只确认一次。交棒给「serve 已退出」的重连时不清恢复标记，由那次重连的 finally 清（P1-2）。
+      if (this.guardDisconnecting) return;
+      const run = this.guardDisconnect(client)
+        .then(handoff => { if (!handoff) release(); }, () => release())
+        .finally(() => { if (this.guardDisconnecting === run) this.guardDisconnecting = null; });
+      this.guardDisconnecting = run;
+      return;
+    }
+    // 正在重订时再断线也必须记下，不能让 recovering 守卫吞掉；那一次已走出重连循环（正在收尾）时，由它的 finally 再起一次。
+    if (this.recovering) { this.recoveryAgain = true; this.pendingRecover = { client, error }; return; }
     this.recovering = true;
+    // 重连期间一律算「正在恢复」：前面交棒过来的路径可能已经清过标记（复核 e21639fc3 P1-2）。
+    if (!this.groupRecoveryPending) { this.groupRecoveryPending = true; this.emit('group-recovery'); }
     // 断线恢复每一步留一行主日志（2026-11-28 黄区：共享 serve 被结束后没恢复，日志里只有「send threw: ACP 未连接」，无从定位）。
     const trace = step => console.warn(`[codeagent-serve] ${String(this.id || '').slice(0, 8)} recover ${step}`);
     trace(`start: ${error?.message || error} active=${!!this.active} clientClosed=${!!client.closed}`);
@@ -1012,6 +1535,7 @@ class CodeAgentServeSession extends AcpSession {
     try {
       do {
         this.recoveryAgain = false;
+        this.pendingRecover = null;
         const now = Date.now();
         this.failures = [...this.failures.filter(at => now - at < RECOVER_WINDOW_MS), now];
         if (this.failures.length > RECOVER_MAX) {
@@ -1027,26 +1551,43 @@ class CodeAgentServeSession extends AcpSession {
           // 以前执行中只提示、不重连，会话停在「执行中 + 未连接」，之后每一句都报「ACP 未连接」，点「重发」也一样
           // （2026-11-28 黄区 F05-3，3 分钟不恢复）。现在这一轮照样记结果不明（不自动重发），同时起新 serve 接上同一个对话。
           // 远程主机自动重连成功（远端换了一代 serve）：同样算「serve 已退出」，生成中也要重新接上，不能停在「结果不明」不动。
-          const serveGone = /serve 已退出/.test(String(error?.message || '')) || (!!this.host && 'running' in this.host && !this.host.running)
-            || (!!this.host?.remote && this.remoteServeReplaced === true);
+          const serveGone = this.serveExited(error);
           if (this.active && !serveGone) {
             this.notice('CodeAgent 连接已断开，当前轮次结果不明，请核对原生会话。');
             return;
           }
           const hadActive = !!this.active;
+          const oldTurnId = this.active?.turnId;
+          const recoveringGroupTurn = this.history.get(oldTurnId)?.requireTranscriptIdentity === true;
           if (hadActive) { clearTimeout(this.active.timer); clearTimeout(this.active.cancelTimer); }
           // 「已重新接上」只在真接上之后说（审查 P1-3：以前先说再连，连不上回退终端时前后矛盾）；连不上由 fallBack 说明改回终端。
           // serve 进程没了，这一轮不可能再跑：重连时按会话记录收尾（同 Hub 重启后的恢复），不再报结果不明（Lite 体验补齐 quietResume）。
           this.resumeReason = 'serve-exit';
           try {
             await this.reconnect(); trace('reconnected');
+            // serve 退出后接回的新连接：之后群聊轮按「答完」收尾前先按会话记录核对回答，核对上一轮后解除（负责人 #946 底线）。
+            if (this.client) this.client.verifyAnswers = true;
+            if (recoveringGroupTurn) {
+              const stop = new AbortController();
+              const done = Promise.resolve().then(() => this.settleRecoveredGroupTurn(oldTurnId, stop.signal));
+              this.groupRecoveryRecord = { turnId: oldTurnId, stop, done };
+              try { await done; }
+              finally { this.groupRecoveryRecord = null; }
+            }
             // 远程：重新接上就清零断线计数，下一次断线从头算（以前一次断线记两次，5 分钟内第二次断就误进终态）。
             if (this.host?.remote) { this.failures = []; this.remoteServeReplaced = false; }
           }
           catch (recoverError) { fallBack(recoverError.message); return; }
           finally { this.resumeReason = null; }
-          if (hadActive && this.liteParity.quietResume && this.runtime.submission?.status !== 'unknown') {
-            const message = lastTurnError(this) || SERVE_EXIT_INTERRUPTED;
+          if (recoveringGroupTurn && this.history.get(oldTurnId)?.status === 'completed') {
+            const outcome = await this.readOutcome(oldTurnId);
+            if (!this.closed && outcome?.clientSubmissionId) this.lifecycle('turn-complete', outcome);
+            return;
+          }
+          if (this.active && this.active.turnId !== oldTurnId) return;
+          if (hadActive && (recoveringGroupTurn || this.liteParity.quietResume) && this.runtime.submission?.status !== 'unknown') {
+            // 非群聊照 main（lastTurnError：已按记录补齐的说「已补齐」）；群聊按原轮次的错误（审查 P0-3）。
+            const message = (recoveringGroupTurn ? this.history.get(oldTurnId)?.error : lastTurnError(this)) || SERVE_EXIT_INTERRUPTED;
             this.turnNotices.add(message);
             this.emit('action-error', message);
           } else if (hadActive) {
@@ -1081,7 +1622,52 @@ class CodeAgentServeSession extends AcpSession {
           }
         } catch (recoverError) { trace(`resubscribe failed: ${recoverError?.message || recoverError}`); error = recoverError; this.recoveryAgain = true; }
       } while (this.recoveryAgain);
-    } finally { this.recovering = false; }
+    } finally {
+      this.recovering = false;
+      this.groupRecoveryPending = false;
+      this.emit('group-recovery');
+      const again = this.pendingRecover;
+      this.pendingRecover = null;
+      if (again && !this.closed && this.client === again.client) {
+        this.groupRecoveryPending = true;
+        this.emit('group-recovery');
+        setTimeout(() => this.recover(again.client, again.error), 0);
+      }
+    }
+  }
+
+  // 守卫成员的事件流断了：先确认 serve 是不是被杀了（真机按进程号杀 serve 时，事件流断开先到、宿主报退出后到，
+  // 真机 G3：以前一律当「serve 还活着」改回终端，空闲成员之后的群发卡在改道上永远送不到）。
+  // serve 已经连不上：等宿主报退出（最多 SERVE_EXIT_WAIT_MS），宿主一报退出，连接即按「serve 已退出」重连、起新 serve，
+  // 新连接上的工具照样经过守卫；serve 还在应答、或等不到宿主报退出：照守卫规则改回终端。
+  // 返回 true 表示已交棒给「serve 已退出」的重连（恢复标记由那次重连收尾）。
+  // 等待期间别的守卫路径已在改道（越过、自检失败等）：不再重复改道、不覆盖它的原因（复核 e21639fc3 P1-1）。
+  async guardDisconnect(client) {
+    const host = this.host;
+    const guardBusy = () => this.guardSwitching || this.guardReleased || this.guardPendingSwitch || this.fellBack;
+    const handedOff = () => client.closed && this.serveExited();
+    if (host?.port && !client.closed) {
+      const probe = await require('./codeagent-serve').request(host.port, host.token, require('./codeagent-serve').HEALTH_PATH, { timeoutMs: 1500 });
+      if (!probe.status) {
+        const end = Date.now() + (this.options.serveExitWaitMs ?? SERVE_EXIT_WAIT_MS);
+        while (!client.closed && !this.closed && this.client === client && !guardBusy() && Date.now() < end) await new Promise(resolve => setTimeout(resolve, 100));
+        if (client.closed || this.closed || this.client !== client) return handedOff();
+      }
+    }
+    if (handedOff()) return true;
+    if (this.closed || this.client !== client || guardBusy()) return false;
+    await this.guardFallback('和 CodeAgent 后台的连接在这一轮进行中断了，断开期间的操作没法确认都经过了守卫，已改用终端方式继续（终端方式有守卫）', 'disconnect');
+  }
+
+  // serve 进程已经没了（宿主报退出、宿主不在运行，或远端换了一代 serve），不是请求超时或事件流断开。
+  serveExited(error) {
+    return /serve 已退出/.test(String(error?.message || '')) || (!!this.host && 'running' in this.host && !this.host.running)
+      || (!!this.host?.remote && this.remoteServeReplaced === true);
+  }
+
+  async reconcile() {
+    await this.client?.reconcileNow?.();
+    return super.reconcile();
   }
 
   // serve 认的工作目录：本机会话换成真实长路径；远程会话是服务器上的路径，原样给。
@@ -1311,4 +1897,5 @@ function liteSubtasksView(list = []) {
   return { running: running.length, items: [...running, ...done].slice(0, 8).map(({ id, title, step, done: finished, error }) => ({ id, title, step, done: !!finished, ...(error ? { error } : {}) })) };
 }
 
-module.exports = { CodeAgentServeSession, BACKGROUND_BUSY_MAX_QUIET_MS, TERMINAL_KEEP_MS, SERVE_HANDOVER, RECONNECTED_NOTICE, RESUME_INTERRUPTED, SERVE_EXIT_INTERRUPTED, liteSubtasksView };
+module.exports = { CodeAgentServeSession, BACKGROUND_BUSY_MAX_QUIET_MS, TERMINAL_KEEP_MS, SERVE_HANDOVER, RECONNECTED_NOTICE, RESUME_INTERRUPTED,
+  SERVE_EXIT_INTERRUPTED, liteSubtasksView, readStoredCodeAgentOutcome };

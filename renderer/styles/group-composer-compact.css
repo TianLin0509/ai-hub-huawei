@@ -62,7 +62,7 @@
 :root body .mr-composer-head .mr-conversation-flow .mr-file-actions { flex: 0 1 auto; flex-wrap: wrap; min-width: 0; max-width: 100%; }
 :root body .mr-conversation-flow .mr-file-actions button { min-height: 32px; }
 .mr-gc-prompt-raw { box-sizing: border-box; width: 100%; min-height: 40vh; resize: vertical; padding: 12px; border: 1px solid var(--border-subtle); border-radius: 6px; background: var(--surface-card); color: var(--fg); font: 13px/1.6 Consolas, 'Microsoft YaHei', monospace; }
-:root body .gc-journal-actions > :is([data-gc-open-cli], [data-gc-copy-prompt]) { width: auto; padding-inline: 8px; white-space: nowrap; }
+:root body .gc-journal-actions > :is([data-gc-open-cli], [data-gc-open-session], [data-gc-copy-prompt]) { width: auto; padding-inline: 8px; white-space: nowrap; }
 @media (max-width: 700px) {
   :root body .mr-conversation-flow .mr-file-actions button { min-height: 44px; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 }

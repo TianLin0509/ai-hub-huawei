@@ -16,6 +16,8 @@ test('B32 只有白名单告知类横幅 8 秒自动收起，其余常驻', () =
   const src = read('renderer/meeting-room.js');
   const fn = src.slice(src.indexOf('function _showGcEscapeNotice'), src.indexOf('function _wakeBannerHtml'));
   assert.ok(fn.includes('if (opts.autoDismiss === true) setTimeout(() => { if (_gcSoftBanner.get(meetingId) === entry) _setGcSoftBanner(meetingId, null); }, 8000);'));
-  assert.equal((src.match(/\{ autoDismiss: true \}/g) || []).length, 5, '白名单 5 处：已复制、已作为新一轮重发、已重新发送、已按当前阶段重发、工作流开关');
+  // 群聊卡片 A 线加了单成员重发的结果告知（点了重发之后告诉用户结果，不需要再操作，同「已重新发送」一类）：
+  // 已在排队 ×3（三个重发入口）、已安排重新发送（原「已重新发送」改写）、原消息回答已补回（room-state 推送的唯一 notice）。
+  assert.equal((src.match(/\{ autoDismiss: true \}/g) || []).length, 9, '白名单 9 处：已复制、已作为新一轮重发、已安排重新发送、已按当前阶段重发、工作流开关、已在排队 ×3、原消息回答已补回');
   assert.ok(src.includes("'接力状态待核对；请先查看对应 CLI。', view.resume ? 'info' : 'warn')"), '待核对横幅常驻（AG P1-1）');
 });

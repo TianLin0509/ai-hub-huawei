@@ -13031,6 +13031,8 @@ function persistWorkscene(flush = false, forceFull = false) {
         purpose: s.purpose || null,
         ...(s.visitorAccess ? { visitorAccess: s.visitorAccess } : {}),
         ...(s.hubTeamMember ? { hubTeamMember: true } : {}),
+        ...(s.meetingId && s.groupChatMember === true ? { groupChatMember: true } : {}),
+        ...(s.cardRunMode === 'card' ? { cardRunMode: 'card', ...(s.cardScope ? { cardScope: s.cardScope } : {}), ...(s.cardFallback === true ? { cardFallback: true } : {}) } : {}),
         researchSessionId: s.researchSessionId || null,
         hiddenFromSidebar: !!s.hiddenFromSidebar,
         completionNotificationEnabled: s.completionNotificationEnabled === true,
@@ -13062,6 +13064,8 @@ function persistWorkscene(flush = false, forceFull = false) {
       serialWorkflow: (m.serialWorkflow && typeof m.serialWorkflow === 'object') ? m.serialWorkflow : null,
       orchestration: (m.orchestration && typeof m.orchestration === 'object') ? m.orchestration : null,
       completionNotificationEnabled: m.completionNotificationEnabled === true,
+      // 群级「回答来源」（2026-12-06）：只存 file / transcript，默认存 null；主进程以自己的值为准。
+      answerSource: m.answerSource === 'file' || m.answerSource === 'transcript' ? m.answerSource : null,
     })));
     // 显式保存后：主进程不留底稿，这边也清掉引用缓存，下一次一律整份、不会因引用相同被跳过（审查建议 2）。
     if (flush) { persistBaseSeq = 0; previousPersistedSessions = null; previousPersistedMeetings = null; return ipcRenderer.invoke('persist-sessions:flush', list, meetingList); }
@@ -13644,6 +13648,8 @@ sessionImmersive = require('./session-immersive').createSessionImmersiveControll
         kimiSessionDir: meta.kimiSessionDir || null,
         purpose: meta.purpose || null,
         ...(meta.visitorAccess ? { visitorAccess: meta.visitorAccess } : {}),
+        ...(meta.meetingId && meta.groupChatMember === true ? { groupChatMember: true } : {}),
+        ...(meta.cardRunMode === 'card' ? { cardRunMode: 'card', ...(meta.cardScope ? { cardScope: meta.cardScope } : {}), ...(meta.cardFallback === true ? { cardFallback: true } : {}) } : {}),
         researchSessionId: meta.researchSessionId || null,
         hiddenFromSidebar: !!meta.hiddenFromSidebar,
         completionNotificationEnabled: meta.completionNotificationEnabled === true,

@@ -161,7 +161,25 @@ test('回归守护：组队成员、群聊、后台助理建会话都不带 perm
   const read = file => fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
   for (const file of ['main/team/service.js', 'main/ipc/meeting-create-handlers.js', 'main/groupchat/loop-engine.js']) {
     if (!fs.existsSync(path.join(__dirname, '..', file))) continue;
-    assert.doesNotMatch(read(file), /permissionMode/, file);
+    let text = read(file).replace(/\r\n/g, '\n');
+    // 2026-12-06 群聊成员「详细配置」：只有用户在详细配置里显式选了才带 permissionMode（成员规格的 detail），
+    // 不选时建群参数不变（unit-member-detail-config.test.js 逐字段比对）。这三个函数之外仍不许出现。
+    if (file.endsWith('meeting-create-handlers.js')) {
+      for (const name of ['sanitizeMemberDetail', 'memberDetailSessionOpts', 'restartOverridesForSlot']) {
+        const start = text.indexOf(`function ${name}(`);
+        assert.ok(start >= 0, name);
+        text = text.slice(0, start) + text.slice(text.indexOf('\n}\n', start) + 3);
+      }
+    }
+    // 非普通群聊（编排、工作流、小队）的成员：把详细配置里的权限档去掉（仍是完全放开），这一行只做删除。
+    text = text.replace('if (meeting) { delete sessionOpts.permissionMode; delete sessionOpts.memberPermissionMode; }', '');
+    // 编辑已有成员：非普通群把权限档去掉、重启时写回完全放开（同样只做删除 / 回到 bypass）。
+    text = text.replace('if (!plain) delete detail.permissionMode;', '')
+      .replace("else if ('permissionMode' in overrides) overrides.permissionMode = 'bypassPermissions';", '')
+      // 已绑定会话的 CodeAgent 终端成员：权限沿用原规格里的值（只回填旧值或删除，不新增）。
+      .replace("if (oldDetail && 'permissionMode' in oldDetail) detail.permissionMode = oldDetail.permissionMode;", '')
+      .replace('else delete detail.permissionMode;', '');
+    assert.doesNotMatch(text, /permissionMode/, file);
   }
   const sm = read('core/session-manager.js');
   assert.match(sm, /return opts\.permissionMode;\s+return require\('\.\/permission-modes'\)\.normalize\('claude', opts\.permissionMode\);/, '普通会话四档归一');
@@ -169,7 +187,8 @@ test('回归守护：组队成员、群聊、后台助理建会话都不带 perm
   // Codex 审查 2026-11-20：原生 Claude 也要归一（auto 不让建会话失败，autonomous 强制旁路）；群聊成员（含分支到群聊）去掉权限模式；
   // CodeAgent 原地重拉遇到旧版也要提示。
   assert.match(sm, /\(opts\.autonomous === true \? null : claudeSessionPermission\(opts\)\) \|\| 'bypassPermissions'/);
-  assert.match(sm, /if \(opts && opts\.meetingId && opts\.permissionMode\) \{ opts = \{ \.\.\.opts \}; delete opts\.permissionMode; \}/);
+  // 2026-12-06：群聊成员默认仍去掉权限模式；只有详细配置里显式选了（memberPermissionMode）或恢复、重启已有成员（带 id）才保留。
+  assert.match(sm, /const explicit = opts\.memberPermissionMode === true \|\| !!opts\.id;[\s\S]{0,160}else \{ delete opts\.memberPermissionMode; delete opts\.permissionMode; \}/);
   assert.equal((sm.match(/codeAgentPermissionDroppedMessage\(/g) || []).length, 3, '定义 + 新建 + 重拉各一处');
   assert.match(sm, /normalize\('codeagent', opts\.permissionMode\) \|\| 'bypassPermissions'/, 'CodeAgent 缺省 bypass');
   // autonomous 不落盘 permissionMode：恢复后由 autonomous 标记重建旁路。

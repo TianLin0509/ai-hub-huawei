@@ -11,8 +11,8 @@ const { createGroupChatProviderAdapter } = require('../core/groupchat-provider-a
 
 test('卡片模式的群聊只用绑定到本轮的 ACP 终态', () => {
   const adapter = createGroupChatProviderAdapter('codeagent', { nativeOnly: true, codeagentCard: true });
-  const attempt = { sid: 'session', kind: 'codeagent', providerTurnId: 'current' };
-  const event = { hubSessionId: 'session', turnId: 'current', signalSource: 'acp', text: '成员回答' };
+  const attempt = { sid: 'session', kind: 'codeagent', providerTurnId: 'current', attemptId: 'submission' };
+  const event = { hubSessionId: 'session', turnId: 'current', signalSource: 'acp', clientSubmissionId: 'submission', text: '成员回答' };
   assert.equal(adapter.completion(attempt, event).status, 'completed');
   assert.equal(adapter.completion(attempt, { ...event, turnId: 'previous' }).reason, 'provider_turn_mismatch');
   assert.equal(adapter.completion(attempt, { ...event, signalSource: 'stop_hook' }).reason, 'native_lifecycle_required');

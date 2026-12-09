@@ -82,6 +82,48 @@ test('S51：唤醒并重发——状态写回横幅 store、防重入、只按�
   assert.doesNotMatch(body, /sendBtn\.click\(\)/);
 });
 
+test('S51：已排队消息唤醒时显示进度，重投开始即收起横幅，失败后恢复提示', async () => {
+  const src = read('renderer/meeting-room.js');
+  const i = src.indexOf('async function _wakeAndResend()');
+  const body = src.slice(i, src.indexOf('function _bindSlotCardEvents', i));
+  const { createSoftBannerStore } = require('../renderer/groupchat-soft-banner');
+  const { runInNewContext } = require('node:vm');
+  for (const result of [{ ok: true }, { ok: false, reason: '成员仍不可用' }]) {
+    const store = createSoftBannerStore();
+    const wake = Promise.withResolvers();
+    const sent = Promise.withResolvers();
+    const reply = Promise.withResolvers();
+    const entry = { wakeSids: ['a'], roomQueueMessageId: 'queued-1', phase: 'idle' };
+    store.set('m', entry);
+    const resend = runInNewContext(body + '; _wakeAndResend;', {
+      activeMeetingId: 'm',
+      meetingData: { m: { id: 'm' } },
+      document: { getElementById: () => null },
+      sessions: new Map([['a', { status: 'dormant' }]]),
+      window: { resumeDormantSession: () => wake.promise },
+      _gcSoftBanner: store,
+      _setGcSoftBanner: store.set,
+      _paintWakeBanner: (mid, previous, patch) => store.set(mid, Object.assign(previous, patch)),
+      ipcRenderer: { invoke(channel, { meetingId, messageId }) {
+        sent.resolve([channel, meetingId, messageId, store.get('m')]);
+        return reply.promise;
+      } },
+    });
+    const pending = resend();
+    assert.equal(store.get('m')?.phase, 'waking');
+    wake.resolve(true);
+    assert.deepEqual(await sent.promise, ['groupchat:retry-room-message', 'm', 'queued-1', null]);
+    assert.equal(store.get('m'), null);
+    reply.resolve(result);
+    await pending;
+    if (result.ok) assert.equal(store.get('m'), null);
+    else {
+      assert.equal(store.get('m')?.phase, 'failed');
+      assert.equal(store.get('m')?.message, result.reason);
+    }
+  }
+});
+
 test('S51：_turnTargetSids 不过滤休眠：点名收件人优先，否则按勾选成员', () => {
   const src = read('renderer/meeting-room.js');
   const i = src.indexOf('function _turnTargetSids(');

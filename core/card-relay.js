@@ -46,6 +46,8 @@ class CardRelay {
     value.wantTerminal = true;
     this.clearTimers(value);
     if (info.cardTerminal === true && !value.switching) return { ok: true, reused: true };
+    // 发版开关关着的群聊卡片成员：本来就在终端，不再重启。
+    if (info.cardGated === true) return { ok: true, reused: true };
     if (sessionBusy(session)) {
       this.waitIdle(id);
       return { ok: true, pending: true, message: '这一轮回答结束后自动接上真实终端，现在先显示实时输出。' };
@@ -65,6 +67,8 @@ class CardRelay {
     value.wantTerminal = false;
     this.clearTimers(value);
     if (session.info.cardTerminal !== true) return { ok: true };
+    // 多次断线后自动改回终端的会话（cardFallback）：不按「离开 3 分钟」切回卡片，免得切回已坏的卡片再断再回落。
+    if (session.info.cardFallback === true) return { ok: true, fallback: true };
     value.timer = setTimeout(() => this.returnToCard(id), this.keepMs);
     value.timer.unref?.();
     return { ok: true, keepMs: this.keepMs };
@@ -88,7 +92,7 @@ class CardRelay {
     value.timer = null;
     if (value.wantTerminal) return;
     const session = this.sessions.getRaw(id);
-    if (!session || session.info?.cardTerminal !== true) return;
+    if (!session || session.info?.cardTerminal !== true || session.info?.cardFallback === true) return;
     if (sessionBusy(session)) { this.waitIdle(id); return; }
     this.switchTo(id, false).catch(() => {});
   }

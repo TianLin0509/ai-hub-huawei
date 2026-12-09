@@ -6,6 +6,7 @@
 //        [--driver tests/e2e-company-sess-stress-real.js] [--driver-args "--case flow --kind codeagent"] [--repeat 5]
 //        [--timeout-min 60] [--out-dir artifacts/e2e-isolated] [--no-fetch] [--with-claude]
 //   --with-claude: copy the Claude Code the remote PC's Hub installed into the stage and hand it to the driver
+//   --with-dsh: same for the DSH component (and the Hub-managed node it runs on, when present); both can be combined
 //   node scripts/e2e-isolated-remote.js --ref <commit> --probe-route        (company proxy line / installed CLIs only)
 //
 // Transport is the local remote-run tooling, given by environment variables (nothing machine-specific is stored here):
@@ -43,6 +44,7 @@ for (const k of ['--variant', '--driver', '--driver-args', '--repeat', '--port',
 }
 if (flag('--probe-route')) pass.push('--probe-route');
 if (flag('--with-claude')) pass.push('--with-claude');
+if (flag('--with-dsh')) pass.push('--with-dsh');
 // The remote side runs a plain Node from the shipped tree; no npm install is needed (the driver borrows ws from the
 // copied program), so a lockfile change can never block a run.
 const REMOTE_NODE = arg('--remote-node', '%USERPROFILE%\\green-work\\node-v24.14.0-win-x64\\node.exe');

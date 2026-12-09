@@ -1220,5 +1220,19 @@
   "按最近活动时间排列：1 小时内 / 今天 / 3 天内 / 更早": "Sort by recent activity: last hour / today / 3 days / earlier",
   "{0} · {1} 位成员有新回复": "{0} · {1} members replied",
   "出错 · {0}": "Error · {0}",
-  "{0} · 这一轮 {1} 开始": "{0} · this turn started at {1}"
+  "{0} · 这一轮 {1} 开始": "{0} · this turn started at {1}",
+  "已停止：你停止了这一轮": "Stopped: you stopped this round",
+  "已停止：你强制结束了这一轮": "Stopped: you force-ended this round",
+  "已停止：工作流已停止": "Stopped: the workflow was stopped",
+  "已停止：小队已停止": "Stopped: the squad was stopped",
+  "已停止：没收到确认，稍后可重新发送": "Stopped: no confirmation received; you can resend shortly",
+  "停止前没有输出内容": "No output before it stopped",
+  "停止前的部分内容（未完成）": "Partial output before it stopped (unfinished)",
+  "正在唤醒成员…": "Waking members…",
+  "正在重新发送…": "Resending…",
+  "正在重试…": "Retrying…",
+  "正在提取…": "Extracting…",
+  "正在再次发送…": "Sending again…",
+  "正在跳过…": "Skipping…",
+  "这位成员的上一项操作还在进行（{0}），等它结束再点": "This member's previous action is still running ({0}); wait for it to finish"
 }

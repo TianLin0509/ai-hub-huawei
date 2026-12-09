@@ -258,15 +258,52 @@ function _normalizeSlotSpec(spec = {}) {
   return {
     kind,
     ...(kind === 'deepseek-claude' ? { deepseekRoute: _deepseekRouteFor(spec) } : {}),
+    // DSH 的接入方式：只在用户选过（规格里带着）时保留；没选时和以前一样由启动参数按配置定。
+    ...(kind === 'deepseek-acp' && sameRuntime && deepseekProfile.normalizeRoute(spec.deepseekRoute) ? { deepseekRoute: deepseekProfile.normalizeRoute(spec.deepseekRoute) } : {}),
+    // CodeAgent 的模型选择意图与供应商路由：同一种 AI、同一个模型时保留（编辑、打开详细配置不洗掉）。
+    ...(kind === 'codeagent' && sameRuntime && typeof spec.codeagentModelPick === 'boolean' ? { codeagentModelPick: spec.codeagentModelPick } : {}),
+    ...(kind === 'codeagent' && sameRuntime && spec.model && spec.model === tuning.model ? require('../core/codeagent-model-choice').routeFields(spec) : {}),
     followDefault,
     model: tuning.model,
     effort: tuning.effort,
-    mcpProfile: tuning.mcpProfile,
+    // 群聊 Claude 成员没显式选 MCP 时主进程按 full 启动（「None」只在显式选择时生效）：界面如实显示 full。
+    mcpProfile: kind === 'claude' && tuning.mcpProfile === 'none' && !(sameRuntime && spec.mcpProfileExplicit === true) ? 'full' : tuning.mcpProfile,
+    ...(sameRuntime && spec.mcpProfileExplicit === true ? { mcpProfileExplicit: true } : {}),
     fastMode: tuning.fastMode,
     codexSpeedTier: tuning.codexSpeedTier,
     contextMax: tuning.contextMax,
     ...(spec.companyGatewayId && /^[a-z0-9_]{1,24}$/.test(String(spec.companyGatewayId)) ? { companyGatewayId: String(spec.companyGatewayId) } : {}),
+    // 详细配置（member-detail-modal.js）：只在同一种 AI 上沿用；换了 AI 就清掉（选项不通用）。
+    ...(sameRuntime && spec.detail && typeof spec.detail === 'object' && Object.keys(spec.detail).length ? { detail: { ...spec.detail } } : {}),
   };
+}
+
+// 成员「详细配置」弹窗：与启动中心同一份选项，建群、加成员、改已有成员共用（renderer/member-detail-modal.js）。
+let _memberDetail = null;
+function _memberDetailModal() {
+  if (!_memberDetail) _memberDetail = require('./member-detail-modal').createMemberDetailModal({ document, ipcRenderer, controller: window.WorkspaceController,
+    host: () => (_modalEl && _modalEl.isConnected && _modalEl.style.display !== 'none' ? _modalEl : document.body) });
+  return _memberDetail;
+}
+async function _openSlotDetail(i, button) {
+  _syncGroupSlotsFromDom();
+  const spec = _groupSlots[i];
+  if (!spec) return;
+  const label = _memberLabel(spec.kind);
+  const result = await _memberDetailModal().open({
+    // 勾了「由负责人编排」：成员由自动流程驱动，权限按完全放开（与主进程同一口径），这里就锁住不给选。
+    kind: spec.kind, spec, mode: 'create', lockPermission: !!_orchestrationPayload(),
+    title: `详细配置 · 成员 ${i + 1} · ${label}`,
+    onLoading: loading => { if (button && button.isConnected) { button.disabled = loading; button.textContent = loading ? '正在读取…' : _detailButtonText(spec); } },
+  });
+  if (!result || !_groupSlots[i] || _groupSlots[i].kind !== spec.kind) { _renderSlots(); return; }
+  _membersEdited = true;
+  _groupSlots[i] = _normalizeSlotSpec(result);
+  _renderSlots();
+}
+function _detailButtonText(spec) {
+  const count = require('./member-detail-modal').detailCount(spec);
+  return count ? `详细配置 · 已改 ${count} 项` : '详细配置';
 }
 
 // 本机能不能用这种 AI：CodeAgent 看安装检测；Claude Code / Codex / DSH 看启动中心卡片上的安装结论（data-installed）。
@@ -446,6 +483,7 @@ function _slotHtml(i, spec, isGroup) {
         ${fastField}
         ${codexTierField}
       </div>
+      <div class="mcm-slot-foot"><button type="button" class="mcm-detail-btn" data-member-detail="${i}" title="与新建会话一样的完整选项：权限模式、运行方式、账号等">${_escapeHtml(_detailButtonText(def))}</button></div>
     </div>
   `;
 }
@@ -478,7 +516,13 @@ function _readSlotSpec(el, i, { strict = true } = {}) {
     ...(gatewayId ? { companyGatewayId: gatewayId } : {}),
     ...(aiSelect.value === 'deepseek-claude'
       ? { deepseekRoute: el.querySelector('.mcm-deepseek-route')?.value || _groupSlots[i]?.deepseekRoute } : {}),
+    ...(aiSelect.value === 'deepseek-acp' && _groupSlots[i]?.kind === 'deepseek-acp' && _groupSlots[i]?.deepseekRoute ? { deepseekRoute: _groupSlots[i].deepseekRoute } : {}),
+    ...(aiSelect.value === 'codeagent' && _groupSlots[i]?.kind === 'codeagent'
+      ? { ...(typeof _groupSlots[i].codeagentModelPick === 'boolean' ? { codeagentModelPick: _groupSlots[i].codeagentModelPick } : {}),
+        ...require('../core/codeagent-model-choice').routeFields(_groupSlots[i]) } : {}),
     followDefault: _groupSlots[i]?.followDefault ?? !_groupSlots[i]?.model,
+    ...(_groupSlots[i]?.detail ? { detail: _groupSlots[i].detail } : {}),
+    ...(_groupSlots[i]?.mcpProfileExplicit ? { mcpProfileExplicit: true } : {}),
   };
   const effort = el.querySelector('.mcm-effort-select');
   const mcp = el.querySelector('.mcm-mcp-select');
@@ -542,8 +586,16 @@ function _renderSlots() {
       void window.WorkspaceController.saveDeepseekRoute?.(event.target.value);
       _renderSlots();
     });
+    // 用户亲手改了 MCP：这一档算显式选择（Claude 的 None 由此才真正生效）。
+    slotEl.querySelector('.mcm-mcp-select')?.addEventListener('change', () => {
+      const i = Number(slotEl.dataset.slot);
+      if (_groupSlots[i]) _groupSlots[i].mcpProfileExplicit = true;
+    }, true);
     slotEl.querySelectorAll('.mcm-effort-select, .mcm-mcp-select, .mcm-fast-checkbox, .mcm-codex-tier-select')
       .forEach(control => control.addEventListener('change', () => _syncGroupSlotsFromDom()));
+  });
+  wrap.querySelectorAll('[data-member-detail]').forEach(btn => {
+    btn.addEventListener('click', () => { void _openSlotDetail(Number(btn.dataset.memberDetail), btn); });
   });
   wrap.querySelectorAll('[data-remove-member]').forEach(btn => {
     btn.addEventListener('click', () => {
@@ -604,6 +656,13 @@ function _ensureModal() {
             <span class="mcm-orch-note">模型由你选择；目标、分工、时间与停止条件直接在群聊中描述。成员有事可随时叫醒负责人；成员之间的交流由负责人安排。</span>
           </div>
         </div>
+        <details class="mcm-advanced" id="mcm-advanced">
+          <summary>高级</summary>
+          <label class="mcm-advanced-row"><span>回答来源</span><select id="mcm-answer-source" aria-label="回答来源">
+            <option value="">直接取卡片回答（默认）</option>
+            <option value="file">让成员写回答文件</option>
+          </select><small>卡片方式的成员默认由 Hub 从回答里直接取；出问题时可切回老办法，让成员自己把回答写进文件。</small></label>
+        </details>
         <div class="mcm-member-caption">
           <strong>成员配置</strong>
           <span>${require('../core/distribution').kindAllowed('deepseek') ? '需要第三视角时再添加 DeepSeek。' : ''}可继续加人，同一种 AI 也能多开。${PLAIN_COPY ? '每位成员可以选不同的模型。' : '每位成员可独立选择模型、思考强度、速度与 MCP。'}</span>
@@ -744,6 +803,9 @@ async function _onCreate() {
         kind: spec.kind,
         ...window.WorkspaceController.buildSessionTuningOpts(spec.kind, spec.model, spec),
         ...(spec.kind === 'deepseek-claude' ? { deepseekRoute: spec.deepseekRoute } : {}),
+        // 详细配置：没改过就不带，成员创建参数与改版前一致。
+        ...(spec.detail ? { detail: spec.detail } : {}),
+        ...(spec.mcpProfileExplicit ? { mcpProfileExplicit: true } : {}),
       };
     });
     if (!slots.length) throw new Error('请至少保留一个群聊成员');
@@ -777,6 +839,7 @@ async function _onCreate() {
       workspaceDraft: !!workspace.draft,
       serialWorkflow: null,
       ...(orchestration ? { orchestration } : {}),
+      ...(_modalEl.querySelector('#mcm-answer-source')?.value === 'file' ? { answerSource: 'file' } : {}),
       });
     } finally { stopCreateTick(); }
     if (!meeting || !meeting.id) throw new Error('create-meeting returned empty meeting');
@@ -864,6 +927,10 @@ function openMeetingCreateModal(mode = 'general', options = {}) {
 
   const titleInput = _modalEl.querySelector('#mcm-title-input');
   if (titleInput) titleInput.value = '';
+  const answerSource = _modalEl.querySelector('#mcm-answer-source');
+  if (answerSource) answerSource.value = '';
+  const advanced = _modalEl.querySelector('#mcm-advanced');
+  if (advanced) advanced.open = false;
   const addBtn = _modalEl.querySelector('#mcm-add-member');
   if (addBtn) addBtn.style.display = 'inline-flex';
   const createBtn = _modalEl.querySelector('.mcm-create');
@@ -915,6 +982,7 @@ function _restoreWorkspace(saved) {
 }
 
 function closeMeetingCreateModal() {
+  _memberDetail?.close();
   ++_membersLoad;
   ++_workspaceRestore;
   if (_modalEl) _modalEl.style.display = 'none';
@@ -925,6 +993,72 @@ function closeMeetingCreateModal() {
   _presentation = { embedded: false, onCreated: null };
 }
 
+// 已有群聊用的入口（群聊页的「+ 成员」与成员菜单调用）：和建群弹窗同一个「详细配置」。
+// addMember：先选详细配置再加人；返回 add-meeting-sub 的结果，用户取消返回 null。
+async function _addMemberWithDetail(meetingId, kind) {
+  await window.WorkspaceController.loadSessionDefaults();
+  const base = _normalizeSlotSpec({ kind });
+  const spec = await _memberDetailModal().open({ kind: base.kind, spec: base, mode: 'create', title: `新成员 · ${_memberLabel(base.kind)} · 详细配置` });
+  if (!spec) return null;
+  const opts = window.WorkspaceController.buildSessionTuningOpts(spec.kind, spec.model, spec);
+  // 点名了 API 源的成员不改全局来源设置（memberSaveRequests 按 companyGatewayId 跳过）。
+  await window.WorkspaceController.prepareCompanyMembers([{ kind: spec.kind, model: opts.model, ...(opts.companyGatewayId ? { companyGatewayId: opts.companyGatewayId } : {}) }]);
+  if (spec.kind === 'deepseek-claude' || (spec.kind === 'deepseek-acp' && spec.deepseekRoute)) opts.deepseekRoute = spec.deepseekRoute;
+  if (spec.detail) opts.detail = spec.detail;
+  if (spec.mcpProfileExplicit) opts.mcpProfileExplicit = true;
+  return ipcRenderer.invoke('add-meeting-sub', { meetingId, kind: spec.kind, opts });
+}
+// editMember：读该成员当前规格，保存后提示「重启该成员后生效」并给「立即重启」。
+async function _editMemberDetail(meeting, index) {
+  const raw = (meeting && Array.isArray(meeting.slotSpecs) ? meeting.slotSpecs[index] : null) || {};
+  const kind = String(raw.kind || '').replace(/-resume$/, '');
+  if (!kind) throw new Error('找不到这位成员的配置');
+  await window.WorkspaceController.loadSessionDefaults();
+  // 以成员会话当前值为准（模型、思考强度、MCP、速度、权限、目录限制），建群时的旧规格只作兜底；会话已休眠读不到时用规格。
+  const sid = Array.isArray(meeting.subSessions) ? meeting.subSessions[index] : null;
+  let live = null;
+  try { live = sid ? (await ipcRenderer.invoke('get-sessions') || []).find(session => session && session.id === sid) || null : null; } catch { live = null; }
+  const current = live ? {
+    ...(live.currentModel?.id || live.fixedModel || live.model ? { model: live.currentModel?.id || live.fixedModel || live.model } : {}),
+    ...(live.effort ? { effort: live.effort } : {}),
+    // 会话记录里的档就是它下次启动会用的档：如实显示（None 记成显式，界面不再改成 full）。
+    ...(live.mcpProfile ? { mcpProfile: live.mcpProfile, ...(live.mcpProfile === 'none' ? { mcpProfileExplicit: true } : {}) } : {}),
+    ...(kind === 'claude' ? { fastMode: live.fastMode !== false } : {}),
+    ...(live.codexSpeedTier ? { codexSpeedTier: live.codexSpeedTier } : {}),
+    ...(live.deepseekRoute ? { deepseekRoute: live.deepseekRoute } : {}),
+  } : {};
+  const detail = { ...(raw.detail || {}) };
+  if (live) {
+    if (live.permissionMode && live.permissionMode !== 'bypassPermissions') detail.permissionMode = live.permissionMode; else delete detail.permissionMode;
+    if (live.workspaceGuard === true) detail.workspaceGuard = true; else delete detail.workspaceGuard;
+  }
+  // 会话实际走的线路（API 源）：模型只在同一线路、同一个源里换，账号页按它判断（换源要移除后重新添加）。
+  // 成员已休眠（读不到会话）时按成员规格里记的线路（slotSpecs 存了 companyRoute / companyUpstream / companyGatewayId）。
+  // CodeAgent 带上实际运行方式（退回终端、开关翻过时与规格不同），弹窗据此判断权限档能不能选。
+  const lineSource = live || raw;
+  const line = Object.fromEntries(['companyRoute', 'companyUpstream', 'companyGatewayId', 'cliApiProfileId', ...(kind === 'codeagent' && live ? ['codeagentRunMode'] : [])]
+    .filter(key => typeof lineSource[key] === 'string' && lineSource[key]).map(key => [key, lineSource[key]]));
+  if (line?.companyUpstream === 'gateway' && !current.companyGatewayId) current.companyGatewayId = line.companyGatewayId || 'default';
+  const merged = { ...raw, ...current, kind, ...(Object.keys(detail).length ? { detail } : { detail: undefined }) };
+  const spec = { ..._normalizeSlotSpec({ ...merged, followDefault: !merged.model }), ...(line && Object.keys(line).length ? { sessionLine: line } : {}) };
+  const sw = meeting.serialWorkflow || null;
+  let automated = !!meeting.orchestration?.enabled || meeting.mode === 'dev' || meeting.scene === 'dev'
+    || !!(sw && (sw.enabled === true || sw.loop?.enabled === true || sw.fileFlowVersion === 2 || sw.deliveryVersion === 1 || sw.conversationVersion === 1));
+  // 小队模式只有主进程看得到；已绑定会话的 CodeAgent 终端成员重启换不了权限。问不到按界面能判断的走。
+  let terminal = false;
+  try {
+    const info = await ipcRenderer.invoke('meeting-member:edit-info', { meetingId: meeting.id, index });
+    if (info && info.ok) { automated = automated || info.plain === false; terminal = info.codeagentTerminal === true; }
+  } catch { /* 主进程兜底 */ }
+  return _memberDetailModal().open({ kind, spec, mode: 'edit', meetingId: meeting.id, index, lockPermission: automated || (terminal ? 'terminal' : false),
+    title: `详细配置 · ${raw.displayName || raw.title || `成员 ${index + 1}`} · ${_memberLabel(kind)}` });
+}
+// 群级「回答来源」：已有群改用。返回 meeting:set-answer-source 的结果。
+function _setAnswerSource(meetingId, value) {
+  return ipcRenderer.invoke('meeting:set-answer-source', { meetingId, answerSource: value === 'file' ? 'file' : '' });
+}
+
+window.MemberDetailModal = { addMember: _addMemberWithDetail, editMember: _editMemberDetail, setAnswerSource: _setAnswerSource };
 window.openMeetingCreateModal = openMeetingCreateModal;
 window.closeMeetingCreateModal = closeMeetingCreateModal;
 })();

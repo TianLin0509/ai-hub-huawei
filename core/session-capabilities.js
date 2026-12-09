@@ -188,7 +188,9 @@ function buildSessionResumeMeta(session, overrides = {}) {
     // 远程会话（SSH 试点）重启 / 恢复：带上远程目标，仍走远程，不落本机。
     ...(session.codeagentRemote ? { codeagentRemote: session.codeagentRemote } : {}),
     ...(session.featureAgent ? { featureAgent: session.featureAgent, featureAgentChoice: session.featureAgentChoice || '' } : {}),
-    ...(session.cardRunMode === 'card' ? { cardRunMode: 'card', cardTerminal: session.cardTerminal === true, ...(session.cardScope ? { cardScope: session.cardScope } : {}) } : {}),
+    // cardFallback：卡片多次断线后自动改回终端的会话，恢复、重启后仍留在终端（不被接力切回卡片）。
+    ...(session.cardRunMode === 'card' ? { cardRunMode: 'card', cardTerminal: session.cardTerminal === true || session.cardFallback === true,
+      ...(session.cardScope ? { cardScope: session.cardScope } : {}), ...(session.cardFallback === true ? { cardFallback: true } : {}) } : {}),
     ...(session.runtimeBackend === 'claude-stream-json' || session.channelPrimary === 'structured' ? {
       nativeConfig: session.nativeConfig || null,
     } : {}),
@@ -197,6 +199,8 @@ function buildSessionResumeMeta(session, overrides = {}) {
     ...require('./dsh-scope').sanitizeDshStructuredFields(session),
     transcriptPath: session.transcriptPath || null,
     meetingId: session.meetingId || null,
+    ...(session.meetingId && session.groupChatMember === true ? { groupChatMember: true } : {}),
+    ...(session.launchConfigPending === true ? { launchConfigPending: true } : {}),
     completionNotificationEnabled: session.completionNotificationEnabled === true,
     lastMessageTime: session.lastMessageTime,
     lastOutputPreview: session.lastOutputPreview || '',

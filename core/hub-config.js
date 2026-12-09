@@ -211,6 +211,10 @@ function getConfig() {
     // 组队与群聊 CodeAgent 成员的运行方式：card（卡片，每成员一个专用 serve，默认）/ pty（终端，全局关停）。
     memberRunMode: require('./codeagent-run-mode').normalizeMemberRunMode(rawConfig.runtime?.memberRunMode),
     cardRunModes: require('./card-run-mode').cardModesFrom(rawConfig.runtime?.cardRunModes),
+    // 哪几家在配置里显式写过卡片 / 终端偏好（群聊 DSH 成员没写过时跟随结构化开关，core/card-run-mode.js groupChatCardDefault）。
+    cardRunModesSet: require('./card-run-mode').cardModesSet(rawConfig.runtime?.cardRunModes),
+    // 群聊成员走卡片 / 结构化的发版开关（DSH、Claude 各一个；出厂默认与归一见 core/card-run-mode.js normalizeGroupChatSwitches）。
+    groupChatCardMembers: require('./card-run-mode').normalizeGroupChatSwitches(rawConfig.runtime?.groupChatCardMembers),
     // CodeAgent-Lite 体验补齐的退路开关（core/codeagent-lite-parity.js）：runtime.liteParity.<开关> = false 退回旧行为。
     liteParity: require('./codeagent-lite-parity').normalizeLiteParity(rawConfig.runtime?.liteParity),
     // 不读旧的全局 runtime.structuredPrimary 布尔，也不读环境变量（只影响之后新建的会话）。

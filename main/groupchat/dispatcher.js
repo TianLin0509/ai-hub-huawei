@@ -1,5 +1,6 @@
 'use strict';
 
+const path = require('node:path');
 const groupChatWatcher = require('../../core/group-chat-watcher.js');
 const { createTurnCompletionWatcher } = require('../../core/turn-completion-watcher.js');
 const pasteTrappedDetector = require('../../core/paste-trapped-detector.js');
@@ -9,8 +10,10 @@ const DevFile = require('../../core/dev-file-workflow');
 const OrchestrationRules = require('../../core/orchestration/rules');
 const GroupAnswers = require('../../core/group-answer-files');
 const { isNativeSession, nativeTurnHasEnded } = require('../../core/codex-native-runtime');
-const { isClaudeFamily } = require('../../core/ai-kinds.js');
+const { isClaudeFamily, isCodeAgentKind } = require('../../core/ai-kinds.js');
 const { nativeUnknownOutcome } = require('../../core/native-groupchat-outcome');
+const { createGroupChatProviderAdapter } = require('../../core/groupchat-provider-adapter');
+const { isAcpCard, isNativeClaude, isNativeMember, usesRoomQueue, activeUnknownCardTurn, ANSWER_RULE } = require('../../core/groupchat-native-member');
 const {
   ATTEMPT_AWAITING_BINDING,
   ATTEMPT_AWAITING_FINAL_TEXT,
@@ -22,6 +25,9 @@ const {
 } = require('../../core/groupchat-attempt-protocol.js');
 
 const RT_TRANSITIONAL_HARD_TIMEOUT_MS = 5 * 60 * 1000;
+const DSH_TERMINAL_SOFT_ALERT_MS = 30 * 1000;
+const DSH_RESUME_REPLACED_TEXT = '原会话读不出来，已换新会话，之前的上下文不在了。';
+const DORMANT_NOT_WOKEN_TEXT = '这名成员在休眠、没有被唤醒，这条没有发给它；点「恢复后重发」唤醒它再发这条。';
 const PASTE_TRAPPED_TICK_MS = 3000;
 const PASTE_TRAPPED_HARD_TIMEOUT_MS = 60_000;
 const PASTE_TRAPPED_CODEX_ENTER_RETRIES = 3;
@@ -37,6 +43,14 @@ const CODEX_PROMPT_SUBMIT_WAIT_EXTEND_MS = 60 * 1000;
 const HARD_TIMEOUT_ACTIVE_GRACE_MS = 150 * 1000;
 const HARD_TIMEOUT_ACTIVE_EXTEND_MS = 180 * 1000;
 const HARD_TIMEOUT_ACTIVE_MAX_EXTRA_MS = 8 * 60 * 1000;
+const ACP_STREAM_INTERVAL_MS = 120;
+// CodeAgent 卡片成员点了停止：等 serve 确认停下再结算（真机 SF1：没等确认就结算，旧轮还在续写，下一条和它并发、串轮）。
+// 等待上限 = 会话的停止确认期限（AcpSession cancelTimeoutMs，默认 15 秒）再加这点余量；到期按「没收到确认」收尾。
+const ACP_CARD_STOP_GRACE_MS = 3000;
+// 这些停止不算「用户停止了这一轮」：不给这一轮的用户发言打「已停止」标注。
+const USER_STOP_NO_MARK = new Set(['force_settle', 'hub_restart']);
+const ACP_RECOVERY_LIMIT_MS = 210_000;
+const MEMBER_RETRY_RECOVERED_TEXT = '原消息的回答已补回，已取消重发';
 // 中断键：与用户在单 session 终端里按 ESC 完全同一条路径（xterm onData → 'terminal-input'
 //   IPC → sessionManager.writeToSession）。claude / codex / gemini 三家 TUI 都用 ESC 取消
 //   当前回答；不用 Ctrl+C（codex 连按两次会直接退出 CLI，属于误伤）。
@@ -65,6 +79,8 @@ function createGroupChatDispatcher(deps) {
     transcriptTap,
     recoverLaunchAuth,
     confirmSessionModel,
+    loadSessionMeta = null,
+    nativeRecoveryIdleMs = ACP_RECOVERY_LIMIT_MS,
     // 派发前唤醒休眠的目标成员（main/groupchat/tier-member-wake.js prepareTurn）；不给 = 原来的行为。
     prepareTurnTargets = null,
   } = deps;
@@ -74,12 +90,16 @@ function createGroupChatDispatcher(deps) {
     confirmSessionModel,
     cliReadyDetector,
     transcriptTap,
+    prepareGroupAnswer,
+    onGroupMemberRetryHandoff,
     enableSendDiagnostics: process.env.HUB_GROUPCHAT_SEND_DIAGNOSTICS === '1',
   });
 
   const groupChatTurnQueue = new Map();
+  const memberDispatchTails = new Map();
+  const pendingMemberRetries = new Map();
+  const detachedRuns = new Set();
   const patchListenersBySid = new Map();
-  const activeWatchers = new Map();
   const activeWatchersByAttempt = new Map();
   const pasteTrappedMonitors = new Map();
   // 抢占式连发（2026-06-24 maintainer）：每个 meeting 的派发序号，单调递增。runGroupChatTurn
@@ -96,6 +116,46 @@ function createGroupChatDispatcher(deps) {
   //   idle（那一轮马上会自己以 interrupted 收敛），否则 UI 会先闪一下待命再跳回。
   const meetingInFlightTurns = new Map();
   const recoveryBySid = new Map();
+  const sendingAttempts = new Map();
+  transcriptTap.on?.('submission-bound', event => {
+    const sending = sendingAttempts.get(event.clientSubmissionId);
+    if (!sending || sending.sid !== event.hubSessionId || event.signalSource !== 'acp' || !event.turnId) return;
+    try { sending.orch.bindAttemptTurn(event.clientSubmissionId, event.turnId, event.threadId); }
+    catch (error) { warn('[groupchat] early ACP turn binding failed:', error.message); }
+  });
+  transcriptTap.on?.('prompt-submitted', event => {
+    const sending = sendingAttempts.get(event.clientSubmissionId);
+    if (!sending || sending.sid !== event.hubSessionId) return;
+    try { sending.orch.markNativeAnswerRuleDelivered(event.clientSubmissionId); }
+    catch (error) { warn('[groupchat] native answer rule receipt failed:', error.message); }
+  });
+  transcriptTap.on?.('turn-complete', event => {
+    if (event.signalSource !== 'acp' || !event.clientSubmissionId || !event.turnId) return;
+    const watcher = activeWatchersByAttempt.get(event.clientSubmissionId);
+    if (watcher && !watcher.isSettled()) return;
+    // Run after the watcher's result persistence if completion raced the recovery deadline.
+    queueMicrotask(() => recoverLateCardAnswer(event));
+  });
+
+  function trackWatcher(watcher, sid, { meetingId, attemptId }) {
+    const key = attemptId || Symbol(sid);
+    Object.assign(watcher, { sid, meetingId, attemptId });
+    activeWatchersByAttempt.set(key, watcher);
+    return () => {
+      if (activeWatchersByAttempt.get(key) === watcher) activeWatchersByAttempt.delete(key);
+    };
+  }
+
+  function matchingActiveWatchers(matches) {
+    return [...activeWatchersByAttempt.values()]
+      .filter(watcher => !watcher.isSettled() && matches(watcher))
+      .sort((a, b) => Number(!!b.isQueuedNative?.()) - Number(!!a.isQueuedNative?.()));
+  }
+
+  function getActiveWatchers() {
+    return new Map([...activeWatchersByAttempt.values()]
+      .filter(watcher => !watcher.isSettled()).map(watcher => [watcher.sid, watcher]));
+  }
 
   function warn(...args) {
     if (logger && typeof logger.warn === 'function') logger.warn(...args);
@@ -109,18 +169,128 @@ function createGroupChatDispatcher(deps) {
     return groupchat.getOrchestrator(getHubDataDir(), meetingId);
   }
 
-  function isCodeAgentCard(session) {
-    return session?.runtimeBackend === 'acp' && session.codeagentRunMode === 'serve';
+  function memberRetryKey(meetingId, sid, turnNum) {
+    return JSON.stringify([meetingId, sid, Number(turnNum)]);
+  }
+
+  function onGroupMemberRetryHandoff({ meetingId, turnNum, attemptId }, sid, session, native) {
+    const retry = pendingMemberRetries.get(memberRetryKey(meetingId, sid, turnNum));
+    if (retry?.attemptId !== attemptId) return;
+    if (isAcpCard(session) && native && !native.isCliProvider) retry.driver = native;
+    else retry.handedOff = true;
+  }
+
+  function getUnsentMemberRetry(meetingId, sid, turnNum) {
+    const retry = pendingMemberRetries.get(memberRetryKey(meetingId, sid, turnNum));
+    if (!retry?.originalAttemptId || retry.handedOff) return null;
+    const id = retry.attemptId;
+    if (id && (retry.driver?.active?.id === id || retry.driver?.submissionTurnId?.(id)
+        || orchestratorFor(meetingId).getAttempt(id)?.providerTurnId)) return null;
+    return retry;
+  }
+
+  function withdrawUnsentMemberRetry(meetingId, sid, turnNum, retry) {
+    if (!retry || getUnsentMemberRetry(meetingId, sid, turnNum) !== retry) return false;
+    const orch = orchestratorFor(meetingId);
+    if (retry.attemptId) {
+      retry.driver?.promptQueue?.removeUnsent(retry.attemptId);
+      if (!orch.cancelUnsentMemberRetry(retry.attemptId, retry.originalAnswer)) return false;
+    }
+    retry.recovered = true;
+    pendingMemberRetries.delete(memberRetryKey(meetingId, sid, turnNum));
+    retry.abort.abort();
+    activeWatchersByAttempt.get(retry.attemptId)?.supersede();
+    orch.setMemberRetryQueued(sid, turnNum, false);
+    return true;
+  }
+
+  function patchRecoveredCardAnswer(meeting, orch, attempt, result) {
+    const pending = orch.state.pendingPrompts?.[String(attempt.turnNum)]?.[attempt.sid];
+    const retry = pendingMemberRetries.get(memberRetryKey(meeting.id, attempt.sid, attempt.turnNum));
+    const matchingRetry = retry?.originalAttemptId === attempt.attemptId;
+    if (pending?.attemptId && pending.attemptId !== attempt.attemptId
+        && (!matchingRetry || retry.attemptId !== pending.attemptId)) return null;
+    if (matchingRetry && !withdrawUnsentMemberRetry(meeting.id, attempt.sid, attempt.turnNum, retry)) return null;
+    const patched = orch.patchTurnResult(attempt.turnNum, attempt.sid, result);
+    if (patched) emitGroupChat('groupchat:room-state', { meetingId: meeting.id, revision: orch.state.revision,
+      ...(matchingRetry ? { notice: MEMBER_RETRY_RECOVERED_TEXT } : {}) });
+    return patched;
+  }
+
+  function recoverLateCardAnswer(event) {
+    try {
+      for (const meeting of meetingManager.getAllMeetings?.() || []) {
+        if (!meeting.groupChat || !meeting.subSessions?.includes(event.hubSessionId)) continue;
+        const orch = orchestratorFor(meeting.id);
+        const attempt = orch.getAttempt(event.clientSubmissionId);
+        if (!(attempt?.failure?.code === 'submission_unknown' || attempt?.failure?.restartInterrupted)
+            || attempt.nativeOnly !== true || !attempt.turnNum) continue;
+        const retry = pendingMemberRetries.get(memberRetryKey(meeting.id, attempt.sid, attempt.turnNum));
+        const entry = retry?.originalAttemptId === attempt.attemptId ? retry.originalAnswer : orch.answerFileFor(attempt.turnNum, attempt.sid);
+        const directAnswer = entry?.writer === 'hub';
+        if (directAnswer && typeof event.answerText !== 'string') continue;
+        const adapter = createGroupChatProviderAdapter(attempt.kind, { nativeOnly: true, codeagentCard: true, directAnswer });
+        const outcome = adapter.completion({ ...attempt, providerTurnId: attempt.providerTurnId || event.turnId }, event);
+        if (!outcome.accepted) continue;
+        patchRecoveredCardAnswer(meeting, orch, attempt, {
+          status: outcome.status, text: outcome.text, attemptId: attempt.attemptId, runId: attempt.runId,
+          memberId: attempt.memberId, speaker: attempt.label, signalSource: 'acp', finality: 'provider_final',
+          providerTurnId: outcome.identity.providerTurnId, completedAt: event.completedAt,
+        });
+        break;
+      }
+    } catch (error) { warn('[groupchat] late ACP answer could not be saved:', error.message); }
+  }
+
+  function prepareGroupAnswer({ meetingId, turnNum, runId, attemptId, memberId, speaker, workflowRun }, sid, prompt, session, native) {
+    const orch = orchestratorFor(meetingId);
+    const meeting = meetingManager.getMeeting(meetingId);
+    const pending = orch.state.pendingPrompts?.[String(turnNum)]?.[sid];
+    if (!meeting || pending?.attemptId !== attemptId || orch.isRetiredRun(runId)) return null;
+    const nativeOnly = !!native && !native.isCliProvider;
+    const previous = orch.answerFileFor(turnNum, sid);
+    const direct = nativeOnly && isNativeMember(session) && meeting.answerSource !== 'file' && workflowRun?.kind !== 'delivery';
+    const dsh = /^deepseek-acp(?:-resume)?$/.test(session?.kind);
+    const ownedAnswer = isAcpCard(session) || (!!native && isNativeClaude(session))
+      || (dsh && session.cardTerminal)
+      || ((dsh || isCodeAgentKind(session?.kind)) && previous?.attemptId && previous.attemptId === attemptId);
+    const fresh = ownedAnswer && previous?.attemptId !== attemptId;
+    const entry = !previous || fresh ? GroupAnswers.entryFor({
+      dataDir: getHubDataDir(), meetingId, turnNum, memberId, speaker, workflowRun, answerId: runId,
+    }) : previous;
+    const includeRule = direct && (!orch.state.groupContextBySid?.[sid]?.nativeAnswerRule
+      || orch.state.groupContextPendingBySid?.[sid]?.rules);
+    const note = direct ? (includeRule ? ANSWER_RULE : '') : GroupAnswers.instruction(entry);
+    require('node:fs').mkdirSync(entry.dir, { recursive: true });
+    orch.registerAnswerFile(turnNum, sid, {
+      ...entry, writer: direct ? 'hub' : 'member', nativeAnswerRule: includeRule, runId,
+      attemptId: ownedAnswer ? attemptId : undefined,
+    });
+    const body = note ? `${prompt}\n\n<ai-hub-rules ref="groupchat-delivery">\n${note}\n</ai-hub-rules>` : prompt;
+    if (!orch.setAttemptPrompt(turnNum, sid, attemptId, body)) return null;
+    orch.updateAttempt(attemptId, { nativeOnly }, 'attempt_delivery_channel');
+    return { prompt: body };
   }
 
   function projectNativeOutcome(result, target) {
-    const acp = isCodeAgentCard(sessionManager.getSession(target.sid)) ? sessionManager.getNativeSession?.(target.sid) : null;
+    const acp = isAcpCard(sessionManager.getSession(target.sid)) ? sessionManager.getNativeSession?.(target.sid) : null;
     return nativeUnknownOutcome(result, { claude: sessionManager.getNativeClaude?.(target.sid),
       codex: sessionManager.getNativeCodex?.(target.sid), acp, submissionId: target.attemptId,
       providerTurnId: target.providerTurnId || target.attempt?.providerTurnId });
   }
 
   function emitGroupChat(channel, payload = {}, options = {}) {
+    if (detachedRuns.has(payload.runId)) {
+      if (channel === 'groupchat-partial-update') {
+        channel = 'groupchat:detached-partial';
+      } else if (channel === 'groupchat-send-stuck') {
+        channel = 'groupchat:detached-partial';
+        payload = { ...payload, status: 'thinking', sendStatus: 'stuck' };
+      } else if (channel === 'groupchat-turn-complete' || channel === 'groupchat-attempt-changed') {
+        channel = 'groupchat:room-state';
+        payload = { meetingId: payload.meetingId, revision: payload.revision };
+      } else return;
+    }
     const meetingId = payload.meetingId;
     let revision = Number(payload.revision) || null;
     if (!revision && meetingId) {
@@ -134,6 +304,13 @@ function createGroupChatDispatcher(deps) {
     const event = revision ? { ...payload, revision } : payload;
     sendToRenderer(channel, event);
     return event;
+  }
+
+  function markRoomQueueWaking(meetingId, messageId, waking) {
+    try {
+      const orch = orchestratorFor(meetingId);
+      if (orch.setRoomQueueWaking?.(messageId, waking)) emitGroupChat('groupchat:room-state', { meetingId, revision: orch.state.revision });
+    } catch (error) { warn('[groupchat] room queue waking state failed:', error && error.message); }
   }
 
   function publishAttempt(meetingId, orch, attempt, extra = {}) {
@@ -164,11 +341,13 @@ function createGroupChatDispatcher(deps) {
       signalSource: attempt.signalSource || null,
       reason: attempt.reason || null,
       failure: attempt.failure || null,
+      approvalPending: attempt.approvalPending === true,
       updatedAt: attempt.updatedAt || Date.now(),
       revision,
       ...extra,
     };
-    sendToRenderer('groupchat-attempt-changed', event);
+    if (attempt.detached) emitGroupChat('groupchat:room-state', { meetingId, revision });
+    else emitGroupChat('groupchat-attempt-changed', event);
     return event;
   }
 
@@ -310,8 +489,46 @@ function createGroupChatDispatcher(deps) {
     pasteTrappedMonitors.set(sid, monitor);
   }
 
+  // Claude 群成员后台在一轮中途退出（进程被杀、断线）：引擎把这条记成 unknown，群聊落成「结果待核对」后没有任何逻辑再给它下结论
+  // （群聊成员不自动核对）。这里在落成待核对之后，旧进程确实不在了才按会话记录下结论（core/claude-group-interruption.js，
+  // 两种都可一键重新发送。旧进程还活着（只是确认超时）、记录读不到：保持「待核对」不变。负责人 #739 / #761（真机 S8）。
+  // 记下派发时的会话对象：控制器连续崩溃接管到终端后 getNativeClaude 拿不到它，下结论仍要读它的会话记录。
+  const claudeNativeByAttempt = new Map();
+  async function settleClaudeUnknownAttempt(meetingId, sid, attemptId, nativeAtDispatch = null, dispatchEpoch) {
+    const saved = claudeNativeByAttempt.get(attemptId);
+    const native = nativeAtDispatch || saved?.native || sessionManager.getNativeClaude?.(sid);
+    if (!native || !meetingId || !attemptId) return null;
+    const Interruption = require('../../core/claude-group-interruption');
+    const recovered = await Interruption.settleFromRecord(native, attemptId, { dispatchEpoch: dispatchEpoch ?? saved?.epoch });
+    // 下过「进程已退出」结论：控制器换代连上后顺手解锁会话（同重发前的解锁，合并成一次），用户点重发时不用再等。
+    if (recovered.evidence && !native.closed) {
+      Interruption.unblockForSend(native).catch(error => warn('[groupchat] Claude member unblock failed:', error.message));
+    }
+    const meeting = meetingManager.getMeeting(meetingId);
+    if (!meeting) return null;
+    const orch = orchestratorFor(meetingId);
+    const attempt = orch.getAttempt(attemptId);
+    if (attempt?.failure?.code !== 'submission_unknown' || !attempt.turnNum) return null;
+    const code = recovered.evidence === 'received' ? 'claude_backend_interrupted'
+      : recovered.evidence === 'not-found' ? 'serve_restart_not_delivered' : null;
+    if (!code) {
+      if (recovered.error) warn('[groupchat] Claude member record check failed:', recovered.error);
+      return null;
+    }
+    const failure = classifyProviderFailure({ reason: code });
+    const patched = patchRecoveredCardAnswer(meeting, orch, attempt, {
+      status: 'interrupted', text: recovered.partialText || '', attemptId, runId: attempt.runId, memberId: attempt.memberId,
+      speaker: attempt.label, signalSource: 'claude-stream-json', finality: 'unknown',
+      promptDelivered: code === 'claude_backend_interrupted', failure: { ...failure, restartInterrupted: true },
+      completedAt: Date.now(),
+    });
+    if (patched) { publishAttempt(meetingId, orch, orch.getAttempt(attemptId), { recovery: true }); claudeNativeByAttempt.delete(attemptId); }
+    return patched ? code : null;
+  }
+
   function waitNativeClaude(sid, label, opts) {
     const native = sessionManager.getNativeClaude(sid);
+    const dispatchEpoch = Number(native?.runtime?.epoch);
     const watcher = require('../../core/claude-native-watcher').createClaudeNativeWatcher(native, {
       sid, label, submissionId: opts.attemptId, attemptId: opts.attemptId, runId: opts.runId, onPartial: opts.onPartial,
       onProgress: progress => {
@@ -321,49 +538,71 @@ function createGroupChatDispatcher(deps) {
         if (!opts.silent) publishAttempt(opts.meetingId, orch, attempt);
       },
     });
-    activeWatchers.set(sid, watcher);
-    activeWatchersByAttempt.set(opts.attemptId, watcher);
+    const untrack = trackWatcher(watcher, sid, opts);
+    watcher.keepOnNewMessage = opts.keepCardTurn === true;
     const startedAt = Date.now();
-    return watcher.wait().then(result => {
+    let waiting;
+    try { waiting = watcher.wait(); }
+    catch (error) { untrack(); return Promise.reject(error); }
+    return waiting.then(result => {
       result = projectNativeOutcome(result, { ...opts, sid });
       result.thinkSec = Math.round((Date.now() - startedAt) / 100) / 10;
+      let published = false;
       if (!opts.silent && opts.meetingId && opts.turnNum) {
         const orch = orchestratorFor(opts.meetingId);
         if (result.displayMessages?.length) orch.recordDisplayMessages(opts.attemptId, result.displayMessages);
         orch.patchTurnResult(opts.turnNum, sid, { ...result, memberId: opts.memberId,
-          speaker: opts.speaker || label, sourcePrompt: opts.prompt, statusReason: result.reason });
+          speaker: opts.speaker || label, sourcePrompt: opts.prompt, statusReason: result.reason,
+          beforePublish: typeof opts.onPartial === 'function' ? ({ text }) => {
+            opts.onPartial({ ...result, text, directAnswer: true });
+            published = true;
+          } : undefined });
         publishAttempt(opts.meetingId, orch, orch.getAttempt(opts.attemptId));
+        if (result.failure?.code === 'submission_unknown' && result.signalSource === 'claude-stream-json') {
+          if (native) claudeNativeByAttempt.set(opts.attemptId, { native, epoch: dispatchEpoch });
+          settleClaudeUnknownAttempt(opts.meetingId, sid, opts.attemptId, native, dispatchEpoch)
+            .catch(error => warn('[groupchat] Claude member interruption settle failed:', error.message));
+        }
       }
-      if (typeof opts.onPartial === 'function') opts.onPartial(result);
+      if (!published && typeof opts.onPartial === 'function') opts.onPartial(result);
       return result;
-    }).finally(() => {
-      if (activeWatchers.get(sid) === watcher) activeWatchers.delete(sid);
-      if (activeWatchersByAttempt.get(opts.attemptId) === watcher) activeWatchersByAttempt.delete(opts.attemptId);
-    });
+    }).finally(untrack);
   }
 
   function waitTurnComplete(sid, label, opts = {}) {
-    if (sessionManager.getNativeClaude?.(sid)) return waitNativeClaude(sid, label, opts);
+    // Another member's submission can delay waiter creation past a handoff.
+    // Keep listening to the backend that actually sent this attempt.
     const { meetingId, mode, turnNum, onPartial } = opts;
+    const orch = meetingId ? orchestratorFor(meetingId) : null;
+    const readAttempt = () => (opts.attemptId ? orch?.getAttempt(opts.attemptId) : null);
+    const attempt = readAttempt() || opts.attempt || null;
+    const boundTurnId = () => readAttempt()?.providerTurnId || attempt?.providerTurnId || opts.providerTurnId;
+    if (attempt?.nativeOnly !== false && sessionManager.getNativeClaude?.(sid)) {
+      return waitNativeClaude(sid, label, { ...opts, attempt });
+    }
     const silent = opts.silent === true;
     const disableHardTimeout = opts.disableHardTimeout === true;
     const hardTimeoutMs = Number(opts.hardTimeoutMs) > 0 ? Number(opts.hardTimeoutMs) : RT_TRANSITIONAL_HARD_TIMEOUT_MS;
     const allowActiveExtend = opts.allowActiveExtend !== false;
     const startTs = Date.now();
     const waitSession = sessionManager.getSession(sid);
-    const native = (sessionManager.getNativeSession?.(sid) || sessionManager.getNativeCodex?.(sid));
-    const codeagentCard = !!native && !native.isCliProvider && isCodeAgentCard(waitSession);
-    const nativeSource = codeagentCard ? 'acp' : 'codex-app-server';
+    const driver = sessionManager.getNativeSession?.(sid) || sessionManager.getNativeCodex?.(sid);
+    const wrongChannel = (attempt?.nativeOnly === false && !driver?.isCliProvider && waitSession?.runtimeBackend !== 'codex-app-server')
+      || (opts.wasQueued && attempt?.nativeOnly === true && driver?.isCliProvider);
+    const native = wrongChannel ? null : driver;
+    const nativeAcp = !!native && !native.isCliProvider && waitSession?.runtimeBackend === 'acp';
+    const acpCard = nativeAcp && isAcpCard(waitSession);
+    const nativeSource = nativeAcp ? 'acp' : native?.isCliProvider ? 'provider-cli' : 'codex-app-server';
     const waitKind = waitSession?.transcriptKind || opts.kind || waitSession?.kind || 'unknown';
-    const orch = meetingId ? orchestratorFor(meetingId) : null;
-    const attempt = opts.attempt || (orch && opts.attemptId ? orch.getAttempt(opts.attemptId) : null);
+    const entry = turnNum && orch?.answerFileFor(turnNum, sid);
+    const directAnswer = entry?.writer === 'hub' || (!entry && acpCard);
     const promptSubmitSinceTs = Math.max(0, Number(opts.promptSubmitSinceTs) || (startTs - 1000));
     const captureDisplayMessages = () => {
       if(silent || !orch || !opts.attemptId)return [];
       const activeSession=sessionManager.getSession(sid);
       const messages=require('../../core/conversation-capture').captureConversationMessages({
         native,kind:waitKind,sourcePath:activeSession?.transcriptPath,
-        providerTurnId:opts.providerTurnId || attempt?.providerTurnId,clientSubmissionId:opts.attemptId,
+        providerTurnId:boundTurnId(),clientSubmissionId:opts.attemptId,
         prompt:opts.prompt,since:opts.promptSubmittedAt || promptSubmitSinceTs,
       });
       orch.recordDisplayMessages(opts.attemptId,messages);
@@ -380,8 +619,12 @@ function createGroupChatDispatcher(deps) {
       label,
       kind: waitKind,
       nativeOnly: !!native,
-      codeagentCard,
+      codeagentCard: nativeAcp,
+      directAnswer,
       attempt,
+      // DSH 终端没有开工回报：贴进去 30 秒还没结束就先提示「等待中，可打开 CLI 看一眼」，不静等 90 秒（负责人 #799）。
+      // 生产里走终端的 DSH 是 DshCliSession（isCliProvider），native 不为空（负责人 #843）。
+      ...((!native || native.isCliProvider) && /^deepseek-acp(?:-resume)?$/.test(String(waitKind)) ? { softAlertT1Ms: DSH_TERMINAL_SOFT_ALERT_MS } : {}),
       onSoftAlert: (level) => {
         try {
           if (!silent) {
@@ -439,8 +682,7 @@ function createGroupChatDispatcher(deps) {
         }
       },
     });
-    activeWatchers.set(sid, watcher);
-    if (opts.attemptId) activeWatchersByAttempt.set(opts.attemptId, watcher);
+    const untrack = trackWatcher(watcher, sid, opts);
     registerPatchListener(sid, watcher);
 
     let streamTimer = null;
@@ -791,6 +1033,14 @@ function createGroupChatDispatcher(deps) {
     const cleanupWaitResources = () => {
       if (native && nativeStateListener) native.off('state',nativeStateListener);
       if (native && nativeItemsListener) native.off('items',nativeItemsListener);
+      if (native && nativeBindingListener) native.off('lifecycle', nativeBindingListener);
+      if (native && nativeConnectionListener) {
+        native.off('group-recovery', nativeConnectionListener);
+        native.off('serve-fallback', nativeFallbackListener);
+        native.off('remote-lost', nativeFallbackListener);
+      }
+      clearTimeout(nativeStreamTimer);
+      clearTimeout(nativeRecoveryTimer);
       if (hardTimeout) clearTimeout(hardTimeout);
       clearInterval(hostShellHeartbeat);
       if (codexAutoExtractTimer) clearInterval(codexAutoExtractTimer);
@@ -804,41 +1054,88 @@ function createGroupChatDispatcher(deps) {
         catch (error) { warn('[group-chat] auto-extract turn-start listener cleanup failed:', error && error.message); }
       }
       if (streamTimer) clearInterval(streamTimer);
-      if (activeWatchers.get(sid) === watcher) activeWatchers.delete(sid);
-      if (opts.attemptId && activeWatchersByAttempt.get(opts.attemptId) === watcher) {
-        activeWatchersByAttempt.delete(opts.attemptId);
-      }
+      untrack();
       const pasteMonitor = pasteTrappedMonitors.get(sid);
       if (!pasteMonitor || !opts.attemptId || pasteMonitor.attemptId === opts.attemptId) stopPasteTrappedMonitor(sid);
     };
 
     let nativeStateListener = null;
     let nativeItemsListener = null;
+    let nativeBindingListener = null;
+    let nativeConnectionListener = null, nativeFallbackListener = null;
+    let nativeStreamTimer = null, nativeRecoveryTimer = null;
     const waiting = watcher.wait();
+    if (!native && opts.wasQueued && attempt?.nativeOnly) {
+      const bound = boundTurnId();
+      watcher.markErrored(bound ? 'submission_unknown' : 'queued_not_sent',
+        bound ? { signalSource: 'acp', unconfirmed: true, providerTurnId: bound } : { promptDelivered: false });
+    }
     if (native) {
       let reading = false;
       let readAgain = false;
       let lastProgress = '';
+      let lastRecoveryReason;
+      let lastNativeActivityAt = 0;
+      const settleUnknown = (turnId = boundTurnId()) => watcher.markErrored('submission_unknown',
+        nativeAcp ? { signalSource: 'acp', unconfirmed: true, providerTurnId: turnId } : {});
+      const armNativeRecovery = delay => {
+        nativeRecoveryTimer = setTimeout(() => {
+          const ownsActive = native.active?.id === opts.attemptId;
+          const lastEventAt = ownsActive ? native.client?.pending?.lastEventAt || 0 : 0;
+          const left = nativeRecoveryIdleMs - (Date.now() - Math.max(lastEventAt, lastNativeActivityAt));
+          if (native.groupRecoveryRecordTurnId && native.groupRecoveryRecordTurnId === boundTurnId()) armNativeRecovery(nativeRecoveryIdleMs);
+          else if (acpCard && ownsActive && left > 0) armNativeRecovery(left);
+          else settleUnknown();
+        }, delay);
+        nativeRecoveryTimer.unref?.();
+      };
+      const bind = ({ clientSubmissionId, turnId, threadId }) => {
+        if (!nativeAcp || !attempt || clientSubmissionId !== opts.attemptId || !turnId
+            || (boundTurnId() && boundTurnId() !== turnId)) return;
+        if (attempt.providerTurnId && attempt.providerThreadId === threadId) return;
+        Object.assign(attempt, { providerTurnId: turnId, providerThreadId: threadId });
+        orch?.bindAttemptTurn(opts.attemptId, turnId, threadId);
+      };
+      if (nativeAcp) {
+        nativeBindingListener = event => {
+          if (event.clientSubmissionId !== opts.attemptId) return;
+          if (event.type === 'submission-bound') {
+            try { bind(event); } catch (error) { warn('[groupchat] ACP turn binding failed:', error.message); }
+            void replay();
+          } else if (['queue-held', 'queue-removed', 'queue-dispatch-failed'].includes(event.type) && !boundTurnId()) {
+            try { native.promptQueue?.removeUnsent(opts.attemptId, { heldOnly: true }); }
+            catch (error) { warn('[groupchat] ACP queue cleanup failed:', error.message); }
+            watcher.markErrored(event.type === 'queue-removed' ? 'queued_removed' : 'queued_not_sent', { promptDelivered: false });
+          }
+        };
+        native.on('lifecycle', nativeBindingListener);
+      }
+      const recoveringThisTurn = () => native.groupRecoveryRecordTurnId
+        ? native.groupRecoveryRecordTurnId === boundTurnId()
+        : native.groupRecoveryPending === true;
       const publishNativeProgress = (includeOutput = false) => {
-        if (watcher.isSettled()) return;
+        if (watcher.isSettled() || recoveringThisTurn()) return;
         const runtime = native.runtime;
-        const expectedTurnId = opts.providerTurnId || attempt?.providerTurnId;
+        const expectedTurnId = boundTurnId();
         if (!expectedTurnId || runtime.turnId !== expectedTurnId || runtime.connection !== 'connected'
             || !['running', 'waiting'].includes(runtime.state)) return;
         try {
-          const key = [runtime.epoch, expectedTurnId, runtime.state].join(':');
+          const approvalPending = acpCard && runtime.state === 'waiting'
+            && runtime.requests?.some(request => request.method === 'session/request_permission');
+          const key = [runtime.epoch, expectedTurnId, runtime.state, approvalPending].join(':');
           if (key !== lastProgress && orch && opts.attemptId) {
             const progress = orch.updateAttempt(opts.attemptId, { status: runtime.state,
               providerTurnId: expectedTurnId, signalSource: nativeSource,
-              nativeEpoch: runtime.epoch, nativeRevision: runtime.revision }, 'native_attempt_progress');
+              nativeEpoch: runtime.epoch, nativeRevision: runtime.revision, approvalPending }, 'native_attempt_progress');
             if (!silent) publishAttempt(meetingId, orch, progress);
             lastProgress = key;
           }
           if (includeOutput && typeof onPartial === 'function') {
             // This accessor reads native items only; no terminal scan or timer.
-            const output = groupChatWatcher.extractStreamingText(sid, 'codex');
-            if (output.text || output.blocks.length) onPartial({ sid, label,
+            const output = groupChatWatcher.extractStreamingText(sid, 'codex', { lastSegment: acpCard });
+            onPartial({ sid, label,
               status: runtime.state === 'waiting' ? 'waiting' : 'streaming',
+              approvalPending,
               attemptId: opts.attemptId, runId: opts.runId, providerTurnId: expectedTurnId,
               source: nativeSource, text: output.text, blocks: output.blocks,
               cleanBufLen: output.text.length });
@@ -851,24 +1148,51 @@ function createGroupChatDispatcher(deps) {
       const replay = async () => {
         publishNativeProgress();
         if (watcher.isSettled()) return;
-        if (native.runtime.connection !== 'connected') {
-          const unknown = projectNativeOutcome({ status: 'errored' }, { ...opts, sid, attempt });
-          if (unknown.failure?.code === 'submission_unknown') {
-            watcher.markErrored('submission_unknown');
+        if (nativeAcp && !boundTurnId() && native.promptQueue?.records.some(record =>
+          record.id === opts.attemptId && record.status === 'held')) {
+          try {
+            if (native.promptQueue.removeUnsent(opts.attemptId, { heldOnly: true })) {
+              watcher.markErrored('queued_not_sent', { promptDelivered: false });
+              return;
+            }
+          } catch (error) {
+            warn('[groupchat] held ACP submission could not be removed:', error.message);
+            watcher.markErrored('queued_not_sent', { promptDelivered: false });
             return;
           }
-          if (orch && opts.attemptId) {
-            const pending = orch.updateAttempt(opts.attemptId,{status:'recovering',reason:'native_connection_unknown'},'native_disconnected');
-            if (!silent) publishAttempt(meetingId,orch,pending);
-          }
-          return;
         }
         if (reading) { readAgain = true; return; }
         reading = true;
         readAgain = false;
         try {
-          const outcome = await native.readOutcome(opts.providerTurnId || attempt?.providerTurnId);
-          if (outcome) watcher.observeNativeOutcome(outcome);
+          const outcome = await native.readOutcome(boundTurnId());
+          if (outcome && watcher.observeNativeOutcome(outcome)) return;
+          if (watcher.isSettled()) return;
+          const unknown = projectNativeOutcome({ status: 'errored' }, { ...opts, sid, attempt });
+          const liveUnknown = acpCard && activeUnknownCardTurn(native, opts.attemptId);
+          if (recoveringThisTurn() || liveUnknown) {
+            if (!nativeRecoveryTimer) {
+              armNativeRecovery(nativeRecoveryIdleMs);
+              lastProgress = '';
+            }
+            const reason = native.groupRecoveryRecordTurnId && native.groupRecoveryRecordTurnId === boundTurnId()
+              ? 'native_record_checking' : 'native_connection_unknown';
+            if (reason !== lastRecoveryReason && orch && opts.attemptId) {
+              const pending = orch.updateAttempt(opts.attemptId, { status: 'recovering', reason }, 'native_disconnected');
+              if (!silent) publishAttempt(meetingId, orch, pending);
+              lastRecoveryReason = reason;
+            }
+          } else {
+            clearTimeout(nativeRecoveryTimer);
+            nativeRecoveryTimer = null;
+            lastRecoveryReason = undefined;
+            if (unknown.failure?.code === 'submission_unknown' && (native.runtime.connection !== 'connected' || acpCard)) {
+              settleUnknown();
+            } else if (native.runtime.connection !== 'connected' && orch && opts.attemptId) {
+              const pending = orch.updateAttempt(opts.attemptId, { status: 'recovering', reason: 'native_connection_unknown' }, 'native_disconnected');
+              if (!silent) publishAttempt(meetingId, orch, pending);
+            }
+          }
         } catch (error) { warn('[codex-native] group outcome read failed:',error.message); }
         finally {
           reading = false;
@@ -878,19 +1202,146 @@ function createGroupChatDispatcher(deps) {
         }
       };
       nativeStateListener = () => { void replay(); };
-      nativeItemsListener = () => publishNativeProgress(true);
+      nativeItemsListener = () => {
+        if (!acpCard) return publishNativeProgress(true);
+        if (native.active?.id === opts.attemptId) lastNativeActivityAt = Date.now();
+        if (!nativeStreamTimer) nativeStreamTimer = setTimeout(() => {
+          nativeStreamTimer = null;
+          publishNativeProgress(true);
+        }, ACP_STREAM_INTERVAL_MS);
+      };
+      nativeConnectionListener = () => { void replay(); };
+      nativeFallbackListener = () => {
+        const binding = boundTurnId() || native.submissionTurnId?.(opts.attemptId);
+        if (binding) {
+          settleUnknown(binding);
+        } else if (nativeAcp && opts.wasQueued) {
+          try { native.promptQueue?.removeUnsent(opts.attemptId); }
+          catch (error) { warn('[groupchat] fallback queue cleanup failed:', error.message); }
+          watcher.markErrored('queued_not_sent', { promptDelivered: false });
+        } else {
+          void replay();
+        }
+      };
       native.on('state',nativeStateListener);
       native.on('items',nativeItemsListener);
+      native.on('group-recovery', nativeConnectionListener);
+      native.on('serve-fallback', nativeFallbackListener);
+      native.on('remote-lost', nativeFallbackListener);
       // The engine may have completed before turn/start responded. Read its
       // exact stored outcome after subscribing; never infer from final text.
-      void replay();
+      if (nativeAcp && !boundTurnId() && typeof native.submissionTurnId === 'function') {
+        try { bind({ clientSubmissionId: opts.attemptId, turnId: native.submissionTurnId(opts.attemptId), threadId: native.threadId }); }
+        catch (error) { warn('[groupchat] ACP turn recovery failed:', error.message); }
+      }
+      if (nativeAcp && opts.wasQueued && (native.closed || native.fellBack)) {
+        nativeFallbackListener();
+      } else if (nativeAcp && opts.wasQueued && !boundTurnId() && native.promptQueue
+          && !native.promptQueue.records.some(record => record.id === opts.attemptId)) {
+        watcher.markErrored('queued_removed', { promptDelivered: false });
+      } else {
+        void replay();
+      }
       publishNativeProgress(true);
-      watcher.interrupt = () => {
-        native.interrupt().catch(error=>warn('[codex-native] group interrupt failed:',error.message));
-      };
+      if (nativeAcp) {
+        const stop = watcher.interrupt;
+        const supersede = watcher.supersede;
+        let interruptRequested = false;
+        watcher.isQueuedNative = () => !boundTurnId();
+        watcher.withdrawUnsent = () => {
+          try { return native.promptQueue?.removeUnsent(opts.attemptId); }
+          catch (error) {
+            warn('[groupchat] ACP queue withdrawal not saved:', error.message);
+            return false;
+          }
+        };
+        watcher.supersede = () => {
+          const unsent = watcher.isQueuedNative();
+          if (unsent) watcher.withdrawUnsent();
+          supersede(unsent ? { promptDelivered: false } : {});
+        };
+        watcher.interrupt = (_text, reason, { signal = true } = {}) => {
+          const turnId = boundTurnId();
+          const ownsActive = () => !!opts.attemptId && native.active?.id === opts.attemptId && native.active.turnId === turnId;
+          if (!turnId) {
+            watcher.withdrawUnsent();
+            stop('', reason, { promptDelivered: false });
+            return false;
+          }
+          // 「强制结束」：不论之前有没有点过停止，都按已流出的半截立刻同步结算（复核 f70cdd5b0 P1-1、b3e000f83 P1-2：
+          // 走异步分支时抢救那边看到 watcher 还没结算会改走 skip，半截正文就丢了）；没停过的顺手在后台发一次停止。
+          if (reason === 'force_settle' && !watcher.isSettled?.()) {
+            const partialNow = ownsActive() ? native.answerText?.() || '' : '';
+            if (!interruptRequested && signal && ownsActive()) {
+              interruptRequested = true;
+              void Promise.resolve().then(() => native.interrupt()).catch(error => warn('[groupchat] ACP interrupt failed:', error.message));
+            }
+            watcher.awaitingStopConfirm = false;
+            stop(partialNow, reason);
+            return interruptRequested;
+          }
+          if (interruptRequested) return true;
+          const partial = ownsActive() ? native.answerText?.() || '' : '';
+          const settleFromOutcome = async error => {
+            if (error) warn('[groupchat] ACP interrupt failed:', error.message);
+            let available = partial;
+            try {
+              const outcome = await native.readOutcome(turnId);
+              if (outcome?.clientSubmissionId === opts.attemptId) available = outcome.answerText ?? partial;
+              else if (ownsActive()) available = native.answerText?.() || partial;
+            } catch (readError) { warn('[groupchat] ACP interrupt outcome read failed:', readError.message); }
+            stop(available, reason);
+          };
+          interruptRequested = signal && ownsActive();
+          // 卡片成员：发出停止后先等 serve 确认停下（这一轮离开 active：确认、prompt 返回或停止期限到了断线收尾），
+          // 期间卡片显示「正在停止…」（会话的 cancellation=pending），这一轮不结算，房间里新来的消息排在后面，不和没停住的旧轮并发。
+          // 超过停止确认期限还没确认：按「没收到确认」收尾（卡片给重新发送），不一直停在「正在停止…」。
+          // 停没停下按这一轮的终态认，不按时钟猜（复核 f70cdd5b0 P0-2）：离开 active 后读 outcome，interrupted / completed 才算确认停下；
+          // 断线收尾（结果不明）、超过等待上限都按「没收到确认」。
+          const awaitCardStopped = () => new Promise(resolve => {
+            const startedAt = Date.now();
+            const limitMs = Math.max(0, Number(native.options?.cancelTimeoutMs) || 15000) + ACP_CARD_STOP_GRACE_MS;
+            const tick = () => {
+              if (watcher.isSettled?.() || native.closed || !ownsActive()) {
+                return Promise.resolve().then(() => native.readOutcome?.(turnId)).then(outcome =>
+                  resolve(['interrupted', 'completed'].includes(outcome?.status)), () => resolve(false));
+              }
+              if (Date.now() - startedAt >= limitMs) return resolve(false);
+              const timer = setTimeout(tick, 100);
+              timer.unref?.();
+            };
+            tick();
+          });
+          if (interruptRequested && acpCard && reason !== 'force_settle' && reason !== 'hub_restart') {
+            watcher.awaitingStopConfirm = true;
+            void Promise.resolve().then(() => ownsActive() ? native.interrupt() : null)
+              // 停止请求本身失败（连接正好断了，取消没发出去）：旧轮可能还在跑，不能说「你停止了这一轮」（复核 f70cdd5b0 P0-1）。
+              .then(() => awaitCardStopped(), error => { warn('[groupchat] ACP interrupt failed:', error.message); return false; })
+              .then(confirmed => {
+                watcher.awaitingStopConfirm = false;
+                if (watcher.isSettled?.()) return;
+                if (!confirmed) reason = 'stop_unconfirmed';
+                return settleFromOutcome();
+              });
+          } else if (interruptRequested) {
+            void Promise.resolve().then(() => ownsActive() ? native.interrupt() : null).then(() => settleFromOutcome(), settleFromOutcome);
+          } else void settleFromOutcome();
+          return interruptRequested;
+        };
+        watcher.interruptsNativeTurn = true;
+      } else {
+        watcher.interrupt = (_text, _reason, { signal = true } = {}) => {
+          if (signal) native.interrupt().catch(error=>warn('[codex-native] group interrupt failed:',error.message));
+          return signal;
+        };
+        watcher.interruptsNativeTurn = true;
+      }
+      watcher.keepOnNewMessage = acpCard && opts.keepCardTurn === true;
+      watcher.isRecoveringNative = () => recoveringThisTurn() || !!nativeRecoveryTimer;
     }
     return waiting.then(result => {
       result = projectNativeOutcome(result, { ...opts, sid, attempt });
+      if (directAnswer && result.status === 'errored') result.text = '';
       cleanupWaitResources();
       try { result.displayMessages=captureDisplayMessages(); }
       catch(error) { warn('[conversation] final message capture failed:',error.message); }
@@ -906,6 +1357,7 @@ function createGroupChatDispatcher(deps) {
 
       // 不再等最慢成员才持久化整轮：单个 AI 一结算就先把可用结果写进 messages。
       // 这样后续成员卡住、Hub 崩溃/重启或用户立即点“同步”时，已得到的答案都不会丢。
+      let publishedPartial = false;
       if (!silent && meetingId && turnNum) {
         try {
           if(opts.attemptId && result.userRecordId)orch.updateAttempt(opts.attemptId,{userRecordId:result.userRecordId},'attempt_user_record_bound');
@@ -920,11 +1372,16 @@ function createGroupChatDispatcher(deps) {
             statusReason: result.reason,
             attemptId: opts.attemptId,
             runId: opts.runId,
-            providerTurnId: result.providerTurnId || (attempt && attempt.providerTurnId) || null,
+            providerTurnId: result.providerTurnId || boundTurnId() || null,
             failure: result.failure || null,
             signalSource: result.signalSource,
             finality: result.finality,
             completedAt: result.completedAt,
+            promptDelivered: result.promptDelivered,
+            beforePublish: typeof onPartial === 'function' ? ({ text }) => {
+              onPartial({ ...result, text, directAnswer: true });
+              publishedPartial = true;
+            } : undefined,
           });
           const settledAttempt = opts.attemptId ? orch.getAttempt(opts.attemptId) : null;
           if (!silent && settledAttempt) publishAttempt(meetingId, orch, settledAttempt);
@@ -934,7 +1391,7 @@ function createGroupChatDispatcher(deps) {
         }
       }
 
-      if (typeof onPartial === 'function') {
+      if (!publishedPartial && typeof onPartial === 'function') {
         try { onPartial(result); } catch (e) { warn('[group-chat] onPartial error:', e.message); }
       }
       return result;
@@ -992,6 +1449,34 @@ function createGroupChatDispatcher(deps) {
         aliases: [...new Set(aliases.map(x => String(x)))],
       };
     }).filter(Boolean);
+  }
+
+  // 醒着的成员 + 休眠成员（#885 P0-1）：真实 SessionManager 的 getSession 对休眠会话返回 undefined（suspendSession 从内存删掉，
+  // 只留磁盘记录），所以休眠成员按会话记录（loadSessionMeta，与 tier-member-wake dormantRoster 同源）补进来。
+  // 正在打开 / 唤醒中的（openLeases）不算休眠；记录也没有的（已永久删除）不算目标，不给「恢复后重发」。
+  function groupRosterWithDormant(meeting) {
+    const listed = groupMembersForMeeting(meeting, { includeDormant: true });
+    const have = new Set(listed.map(m => m.sid));
+    const subs = Array.isArray(meeting && meeting.subSessions) ? meeting.subSessions : [];
+    const specs = Array.isArray(meeting && meeting.slotSpecs) ? meeting.slotSpecs : [];
+    const orch = meeting && meeting.id ? orchestratorFor(meeting.id) : null;
+    const extra = [];
+    subs.forEach((sid, idx) => {
+      if (have.has(sid) || sessionManager.openLeases?.has?.(sid)) return;
+      let meta = null;
+      try { meta = typeof loadSessionMeta === 'function' ? loadSessionMeta(sid) : null; } catch { meta = null; }
+      if (!meta) return;
+      const spec = specs[idx] || {};
+      const kind = meta.kind || spec.kind || 'ai';
+      const kindLabel = kindLabels[kind] || kind || 'AI';
+      const displayName = meta.title || meta.name || kindLabel;
+      const memberId = orch
+        ? orch.ensureMemberIdentity(sid, spec.memberId || `m${idx + 1}`, { source: spec.memberId ? 'slot_spec' : 'legacy_slot' })
+        : (spec.memberId || `m${idx + 1}`);
+      extra.push({ sid, index: idx, memberId, kind, model: spec.model || null, displayName,
+        aliases: [...new Set([memberId, displayName, kindLabel, kind].filter(Boolean).map(String))] });
+    });
+    return [...listed, ...extra].sort((a, b) => a.index - b.index);
   }
 
   async function dispatchInternalPrompt(meetingId, meeting, targetMembers, userInput, turnTimeoutMs, workflowRun = null, shouldSubmit = () => true) {
@@ -1131,19 +1616,21 @@ function createGroupChatDispatcher(deps) {
   //   meeting 当前所有还在等待回答的 AI（上一轮没答完的）立即结算为 superseded，让它们的
   //   waitTurnComplete Promise 立刻 resolve → 上一轮 runGroupChatTurn 的 Promise.allSettled
   //   立即完成 → 串行队列放行新轮，不再被卡死的 AI 无限期挂起。
-  //   只结算属于本 meeting 的 watcher（activeWatchers 以 sid 为键，跨 meeting 不共享 sid）。
-  function supersedeActiveWatchersForMeeting(meetingId, fileHandoff = false) {
+  //   逐条结算本 meeting 的派发，排队中的消息先撤下。
+  function supersedeActiveWatchersForMeeting(meetingId, fileHandoff = false, retry = null) {
     const meeting = meetingManager.getMeeting(meetingId);
     const sids = meeting && Array.isArray(meeting.subSessions) ? meeting.subSessions : [];
     let count = 0;
-    for (const sid of sids) {
-      const watcher = activeWatchers.get(sid);
-      if (watcher && !watcher.isSettled()) {
+    for (const watcher of matchingActiveWatchers(item => item.meetingId === meetingId && sids.includes(item.sid))) {
+      const { sid } = watcher;
+      const retryMatches = retry && retry.sids.has(sid) && Number(watcher?.getAttemptIdentity?.()?.turnNum) === retry.turnNum;
+      if (watcher && !watcher.isSettled() && (retry ? retryMatches : fileHandoff || !watcher.keepOnNewMessage)) {
         try {
-          if (fileHandoff && typeof watcher.handoff === 'function') {
+          if (fileHandoff && !watcher.isQueuedNative?.() && typeof watcher.handoff === 'function') {
             const orch = groupchat.getOrchestrator(getHubDataDir(), meetingId);
+            const attemptId = watcher.getAttemptIdentity?.()?.attemptId;
             const receipt = Object.values(orch.state.devChatHistory?.receipts || {}).find(r =>
-              r.sid === sid && r.attemptId === orch.state.pendingPrompts?.[String(orch.state.currentTurn)]?.[sid]?.attemptId);
+              attemptId && r.sid === sid && r.attemptId === attemptId);
             if (receipt) { receipt.handedOffAt=Date.now(); orch._saveState('dev_chat_handoff',{sid,attemptId:receipt.attemptId}); }
             watcher.handoff();
           } else watcher.supersede();
@@ -1180,14 +1667,35 @@ function createGroupChatDispatcher(deps) {
     }
     // 代际先自增：即使此刻还没有 watcher（send 与 wait 之间），正在跑的
     //   runGroupChatTurn 也能在开等之前看到「我已经被中断了」。
-    meetingInterruptSeq.set(key, (meetingInterruptSeq.get(key) || 0) + 1);
+    const scope = opts.attemptIds;
+    if (!scope) meetingInterruptSeq.set(key, (meetingInterruptSeq.get(key) || 0) + 1);
+    let queueError = null;
+    try {
+      const orch = orchestratorFor(meetingId);
+      if (!scope && opts.cancelQueued !== false && orch.finishRoomQueue('cancelled', null, '已停止本轮，这条未发出')) {
+        emitGroupChat('groupchat:room-state', { meetingId, revision: orch.state.revision });
+      }
+    } catch (error) {
+      queueError = '排队消息已停止，取消状态保存失败：' + error.message;
+      warn('[groupchat] room queue cancellation could not be persisted:', error.message);
+    }
 
     const sids = Array.isArray(meeting.subSessions) ? meeting.subSessions : [];
-    const stopped = [];
+    const stopped = new Set();
     const stoppedAttemptIds = [];
-    for (const sid of sids) {
-      const watcher = activeWatchers.get(sid);
-      if (!watcher || watcher.isSettled()) continue;
+    const nativeHandled = new Set();
+    const nativeSignaled = new Set();
+    const awaitingStopConfirm = new Set();
+    const otherActiveSids = scope ? new Set(matchingActiveWatchers(item => !scope.has(item.attemptId)).map(item => item.sid)) : new Set();
+    if (scope) {
+      for (const [id, sending] of sendingAttempts) {
+        const attempt = scope.has(id) ? null : sending.orch.getAttempt(id);
+        if (attempt && !isTerminalAttemptStatus(attempt.status)) otherActiveSids.add(sending.sid);
+      }
+    }
+    for (const watcher of matchingActiveWatchers(item => item.meetingId === meetingId && sids.includes(item.sid)
+      && (!scope || scope.has(item.attemptId)))) {
+      const { sid } = watcher;
       const session = sessionManager.getSession(sid);
       const kind = (session && session.kind) || 'unknown';
       let partialText = '';
@@ -1199,8 +1707,12 @@ function createGroupChatDispatcher(deps) {
       }
       try {
         const identity = watcher.getAttemptIdentity && watcher.getAttemptIdentity();
-        watcher.interrupt(partialText, reason);
-        stopped.push(sid);
+        if (watcher.interruptsNativeTurn) nativeHandled.add(sid);
+        const signaled = watcher.interrupt(otherActiveSids.has(sid) ? '' : partialText, reason,
+          { signal: !nativeSignaled.has(sid) && !otherActiveSids.has(sid) });
+        if (watcher.interruptsNativeTurn && signaled) nativeSignaled.add(sid);
+        if (watcher.awaitingStopConfirm) awaitingStopConfirm.add(sid);
+        stopped.add(sid);
         if (identity && identity.attemptId) stoppedAttemptIds.push(identity.attemptId);
       } catch (e) {
         warn('[groupchat] interrupt watcher threw:', e && e.message);
@@ -1211,8 +1723,10 @@ function createGroupChatDispatcher(deps) {
     // when that late event already settled its chat watcher; membership still limits the target.
     const explicit = (Array.isArray(opts.targetSids) ? opts.targetSids : []).filter(sid => sids.includes(sid));
     const signalTargets = explicit.length ? [...new Set([...stopped, ...explicit])]
-      : stopped.length > 0 ? stopped : sidsStillBusy(sids);
-    const signaled = signalInterruptToPty(signalTargets);
+      : (scope || stopped.size > 0) ? [...stopped] : sidsStillBusy(sids);
+    const signaled = [...nativeSignaled, ...signalInterruptToPty(
+      signalTargets.filter(sid => !nativeHandled.has(sid) && !otherActiveSids.has(sid)), { repeat: !scope })];
+    if (scope) return { ok: true, stopped: [...stopped], stoppedAttemptIds, signaled };
 
     // 有轮正卡在 sendToPty（watcher 还没建）时不要抢着收 idle：那一轮马上会在
     //   开等之前读到中断代际并自己以 interrupted 收敛，这里插一脚只会让 UI 闪。
@@ -1223,21 +1737,27 @@ function createGroupChatDispatcher(deps) {
       turnNum = orch.state.currentTurn || null;
       // 兜底收敛：既没有在跑 watcher、也没有在飞的派发（Hub 重启残留 / 状态悬空）时，
       //   仍把 orchestrator 的进行中轮收回 idle，绝不留"永久思考中"。
-      if (stopped.length === 0 && !pendingDispatch && orch.state.currentMode !== 'idle' && turnNum) {
+      // 这一轮确实在进行（有成员在答、或轮次还没收回待命）才算「停止了这一轮」：房间已空闲时晚点的停止、
+      // 取消还在排队 / 等唤醒的下一条（currentTurn 仍是已完成的上一轮）都不给上一轮打标（复核 55b83ad37 P1-1）。
+      const turnInProgress = !!turnNum && (stopped.size > 0 || orch.state.currentMode !== 'idle');
+      if (stopped.size === 0 && !pendingDispatch && orch.state.currentMode !== 'idle' && turnNum) {
         orch.clearTurnInProgress(turnNum, orch.state.activeRun && orch.state.activeRun.runId);
       }
+      // 用户停止（整房停止、工作流 / 小队停止）：这一轮的用户发言标「已停止」，没收到它的成员下一轮不去回应它（真机 S5）。
+      // 强制结束、Hub 重启收尾不打标（负责人 #730）；守卫改道不经过这里。
+      if (turnInProgress && !USER_STOP_NO_MARK.has(reason)) orch.markTurnUserStopped?.(turnNum);
     } catch (e) {
       warn('[groupchat] interrupt orchestrator sync threw:', e && e.message);
     }
 
-    log(`[groupchat] user interrupted meeting ${meetingId}: settled ${stopped.length} in-flight AI(s), ESC sent to ${signaled.length}, pendingDispatch=${pendingDispatch}`);
+    log(`[groupchat] user interrupted meeting ${meetingId}: settled ${stopped.size} in-flight AI(s), signaled ${signaled.length}, pendingDispatch=${pendingDispatch}`);
     try {
       const orch = orchestratorFor(meetingId);
       emitGroupChat('groupchat-turn-interrupted', {
         meetingId,
         turnNum,
         runId: orch.state.activeRun && orch.state.activeRun.runId || null,
-        stopped,
+        stopped: [...stopped],
         stoppedAttemptIds,
         signaled,
         reason,
@@ -1247,7 +1767,9 @@ function createGroupChatDispatcher(deps) {
       warn('[groupchat] interrupt sendToRenderer threw:', e && e.message);
     }
     const failedExplicit = explicit.filter(sid => !signaled.includes(sid));
-    return { ok: !failedExplicit.length, ...(failedExplicit.length ? { reason: '执行席位的中断信号未送达；自动派工已暂停' } : {}), stopped, stoppedAttemptIds, signaled, turnNum, pendingDispatch };
+    const stopError = queueError || (failedExplicit.length ? '执行席位的中断信号未送达；自动派工已暂停' : null);
+    return { ok: !stopError, ...(stopError ? { reason: stopError } : {}), stopped: [...stopped], stoppedAttemptIds, signaled, turnNum, pendingDispatch,
+      ...(awaitingStopConfirm.size ? { awaitingStopConfirm: [...awaitingStopConfirm] } : {}) };
   }
 
   // 没有 watcher 但 PTY 可能仍在跑（send 与 wait 之间被叫停）：对本 meeting 里
@@ -1262,20 +1784,23 @@ function createGroupChatDispatcher(deps) {
     return out;
   }
 
-  function signalInterruptToPty(sids) {
+  function signalInterruptToPty(sids, { repeat = true } = {}) {
     const signaled = [];
     for (const sid of sids || []) {
       try {
         const native = sessionManager.getNativeClaude?.(sid)
           || sessionManager.getNativeSession?.(sid) || sessionManager.getNativeCodex?.(sid);
         if (native) {
-          native.interrupt().catch(error => native.emit('action-error', error.message));
+          // 卡片成员还在启动、没有回合：没有可停的，这一轮由投递前的 shouldSubmit 结算成「已停止（成员还没收到这条）」。
+          // 不调 interrupt——main 的 AcpSession.interrupt 在启动中会取消启动（杀掉成员进程），整房停止不该连成员一起停掉（并入 main，负责人 #793）。
+          const starting = typeof native.cancelStart === 'function' && !native.active && native.runtime?.connection === 'connecting';
+          if (!starting) native.interrupt().catch(error => native.emit('action-error', error.message));
           signaled.push(sid);
           continue;
         }
         sessionManager.writeToSession(sid, INTERRUPT_KEY);
         signaled.push(sid);
-        for (let i = 1; i < INTERRUPT_KEY_REPEAT; i += 1) {
+        for (let i = 1; repeat && i < INTERRUPT_KEY_REPEAT; i += 1) {
           const t = setTimeout(() => {
             try { sessionManager.writeToSession(sid, INTERRUPT_KEY); }
             catch (e) { warn('[groupchat] interrupt repeat write threw:', e && e.message); }
@@ -1289,13 +1814,104 @@ function createGroupChatDispatcher(deps) {
     return signaled;
   }
 
+  function roomHasCard(meeting) {
+    return (meeting?.subSessions || []).some(sid => {
+      const session = sessionManager.getSession(sid);
+      if (session) return isNativeMember(session);
+      try { return isNativeMember(loadSessionMeta?.(sid)); }
+      catch (error) { warn('[groupchat] member channel lookup failed:', error.message); return false; }
+    });
+  }
+
+  function reserveMemberDispatch(sid) {
+    const previous = memberDispatchTails.get(sid);
+    let done;
+    const own = new Promise(resolve => { done = resolve; });
+    const tail = previous ? previous.then(() => own) : own;
+    memberDispatchTails.set(sid, tail);
+    void tail.then(() => {
+      if (memberDispatchTails.get(sid) === tail) memberDispatchTails.delete(sid);
+    });
+    return {
+      ready: previous,
+      release: done,
+    };
+  }
+
   async function dispatchGroupChatTurn(meetingId, args = {}) {
     const key = String(meetingId || '');
+    const meeting = meetingManager.getMeeting(meetingId);
+    const hasCard = meeting?.groupChat && roomHasCard(meeting);
+    const retryTurn = args.dispatchMode === 'retry' && Number(args.reuseTurnNum);
+    if (retryTurn && hasCard && args.targetMemberIds?.length === 1) {
+      const index = (meeting.subSessions || []).findIndex((_sid, i) =>
+        (meeting.slotSpecs?.[i]?.memberId || `m${i + 1}`) === args.targetMemberIds[0]);
+      const sid = meeting.subSessions?.[index];
+      if (!sid) return { status: 'error', reason: '该成员已离开群聊' };
+      const retryKey = memberRetryKey(meetingId, sid, retryTurn);
+      if (pendingMemberRetries.has(retryKey)) return { status: 'already_queued', reason: 'retry_already_queued' };
+      const orch = orchestratorFor(meetingId);
+      const original = orch.state.messages.find(m => m.role === 'assistant' && m.sid === sid
+        && m.turnNum === retryTurn && !m.supplementReply && !m.sourceMessage && m.status !== 'progress_update');
+      const retry = { originalAttemptId: original?.attemptId, originalAnswer: orch.answerFileFor(retryTurn, sid),
+        abort: new AbortController() };
+      pendingMemberRetries.set(retryKey, retry);
+      const reservation = reserveMemberDispatch(sid);
+      const stopSeq = meetingInterruptSeq.get(key) || 0;
+      const shouldDispatch = () => !retry.recovered && (meetingInterruptSeq.get(key) || 0) === stopSeq
+        && (!args.shouldDispatch || args.shouldDispatch());
+      const setRetryQueued = queued => {
+        if (pendingMemberRetries.get(retryKey) !== retry) return;
+        if (orch.setMemberRetryQueued(sid, retryTurn, queued)) {
+          emitGroupChat('groupchat:room-state', { meetingId });
+        }
+      };
+      try {
+        if (reservation.ready || memberTurnActive(sid)) setRetryQueued(true);
+        if (reservation.ready) await reservation.ready;
+        const result = retry.recovered ? null : await runGroupChatTurn(meetingId,
+          { ...args, shouldDispatch, _detachedSid: sid, _setRetryQueued: setRetryQueued, _memberRetry: retry });
+        return retry.recovered ? { status: 'recovered', reason: MEMBER_RETRY_RECOVERED_TEXT } : result;
+      } finally {
+        reservation.release();
+        if (pendingMemberRetries.get(retryKey) === retry) {
+          setRetryQueued(false);
+          pendingMemberRetries.delete(retryKey);
+        }
+      }
+    }
+    const orch = meeting?.groupChat && (hasCard || args.retryRoomMessageId || groupChatTurnQueue.has(key))
+      ? orchestratorFor(meetingId) : null;
+    const serialRoom = !!orch && !args.silent && !args.reuseTurnNum && !args.workflowRun && !args.fileHandoff
+      && args.appendUserMessage !== false
+      && (args.displayUserInput === undefined || args.displayUserInput === args.userInput)
+      && (args.retryRoomMessageId || (usesRoomQueue(meeting)
+        && (hasCard || orch.state.messages.some(message => message.roomQueueStatus === 'queued'))));
+    let queuedMessage = null;
+    if (serialRoom) {
+      queuedMessage = orch.queueRoomMessage(args);
+      if (!queuedMessage) return { status: 'error', reason: '这条消息已安排发送或已取消' };
+      if (args.retryRoomMessageId) args = {
+        userInput: queuedMessage.roomQueueInput, displayUserInput: queuedMessage.content, clientMessageId: queuedMessage.clientMessageId,
+        targetMemberIds: queuedMessage.roomQueueTargets, recipientSids: queuedMessage.roomQueueRecipients,
+      };
+      emitGroupChat('groupchat:room-state', { meetingId, revision: orch.state.revision });
+    } else if (args.retryRoomMessageId) {
+      return { status: 'error', reason: '此群聊已关闭' };
+    }
     // 真实用户发送（非 silent 内部编排）进来时，先抢占结算上一轮没答完的 AI，再排队 ——
     //   这样上一轮立刻收尾、本轮几乎零延迟开跑。dispatchSeq 供 runGroupChatTurn 判断
     //   自己完成时是否已被更新的轮抢占（决定给前端的 superseded flag）。
     let dispatchSeq = null;
-    if (!args.silent) {
+    if (retryTurn) {
+      const meeting = meetingManager.getMeeting(meetingId);
+      if (meeting) {
+        const memberIds = new Set(args.targetMemberIds || []);
+        const sids = new Set(groupMembersForMeeting(meeting, { includeDormant: true })
+          .filter(member => memberIds.has(member.memberId)).map(member => member.sid));
+        if (sids.size) supersedeActiveWatchersForMeeting(meetingId, false, { sids, turnNum: retryTurn });
+      }
+    } else if (!args.silent && !serialRoom) {
       dispatchSeq = (meetingDispatchSeq.get(key) || 0) + 1;
       meetingDispatchSeq.set(key, dispatchSeq);
       // 编排群总是按文件交接：任何一轮新派发都不把在干活的成员标成「被抢占」。
@@ -1306,12 +1922,40 @@ function createGroupChatDispatcher(deps) {
       catch (e) { warn('[groupchat] preempt supersede threw:', e && e.message); }
     }
     const previous = groupChatTurnQueue.get(key) || Promise.resolve();
-    const task = previous.catch(() => {}).then(() => runGroupChatTurn(meetingId, { ...args, _dispatchSeq: dispatchSeq }));
+    const task = previous.catch(() => {}).then(async () => {
+      if (!queuedMessage) return runGroupChatTurn(meetingId, { ...args, _dispatchSeq: dispatchSeq });
+      const stillQueued = () => queuedMessage.roomQueueStatus === 'queued'
+        && orch.roomQueueMessage(queuedMessage.id) === queuedMessage;
+      if (!stillQueued()) return { status: 'cancelled', persisted: true };
+      let result;
+      try {
+        result = await runGroupChatTurn(meetingId, { ...args, _roomQueueMessageId: queuedMessage.id });
+      } catch (error) {
+        result = { status: 'error', reason: error.message };
+      }
+      try {
+        if (stillQueued() && orch.finishRoomQueue('not_sent', queuedMessage.id, result.reason)) {
+          emitGroupChat('groupchat:room-state', { meetingId, revision: orch.state.revision });
+        }
+      } catch (error) {
+        warn('[groupchat] room queue failure status could not be persisted:', error.message);
+      }
+      return { ...result, ...(queuedMessage.roomQueueStatus === 'cancelled' ? { status: 'cancelled' } : {}),
+        persisted: true, roomQueueMessageId: queuedMessage.id };
+    });
     groupChatTurnQueue.set(key, task);
     task.finally(() => {
       if (groupChatTurnQueue.get(key) === task) groupChatTurnQueue.delete(key);
     }).catch(() => {});
     return task;
+  }
+
+  function memberTurnActive(sid) {
+    // 原生会话已关闭或连接已断时残留的 active 不算在跑（复核 f70cdd5b0 P0-3：停止超时断线后，单成员重发不再干等 30 分钟）。
+    const native = sessionManager.getNativeSession?.(sid);
+    const nativeActive = !!native?.active && !native.closed && native.runtime?.connection !== 'disconnected';
+    return !!(sessionManager.isAgentTurnActive?.(sid) || nativeActive
+      || matchingActiveWatchers(watcher => watcher.sid === sid).length);
   }
 
   async function runGroupChatTurn(meetingId, {
@@ -1329,6 +1973,10 @@ function createGroupChatDispatcher(deps) {
     workflowRun,
     clientMessageId,
     _dispatchSeq,
+    _roomQueueMessageId,
+    _detachedSid,
+    _setRetryQueued,
+    _memberRetry,
     shouldDispatch,
     onSubmission,
     // 小队模式：同一轮里每位成员各收各的任务（memberId → 文本）；没给的成员仍收 userInput。
@@ -1339,6 +1987,9 @@ function createGroupChatDispatcher(deps) {
     // 在飞派发计数（2026-07-29 maintainer）：给 interruptMeetingTurn 区分「真没人在跑」
     //   和「有轮正卡在 sendToPty」。silent 内部编排不计入（不属于用户可见轮）。
     const inFlightKey = String(meetingId || '');
+    const bindingIds = [];
+    const reservations = new Map();
+    let detachedRunId = null;
     if (!silent) meetingInFlightTurns.set(inFlightKey, (meetingInFlightTurns.get(inFlightKey) || 0) + 1);
     try {
       const meeting = meetingManager.getMeeting(meetingId);
@@ -1355,31 +2006,83 @@ function createGroupChatDispatcher(deps) {
       if (typeof prepareTurnTargets === 'function') {
         let woken = null;
         try {
-          woken = await prepareTurnTargets(meeting, { targetMemberIds, recipientSids, userInput, silent,
-            awakeMembers: groupMembersForMeeting(meeting), isInterrupted: interruptedSinceStart });
+          const awakeMembers = groupMembersForMeeting(meeting);
+          const restartCardSids = [];
+          if (!silent && awakeMembers.length < meeting.subSessions?.length && usesRoomQueue(meeting)) {
+            const latestBySid = new Map(Object.values(orchestratorFor(meetingId).state.attempts || {})
+              .filter(attempt => attempt?.sid).map(attempt => [attempt.sid, attempt]));
+            for (const [sid, attempt] of latestBySid) {
+              if (attempt.recoveryReason === 'hub_restart' && attempt.nativeOnly === true) restartCardSids.push(sid);
+            }
+          }
+          // 排队的这条已轮到自己、有成员在休眠：等的是唤醒，不是上一条（气泡写「正在唤醒成员…」，负责人 #544）。
+          const wakingQueued = !!_roomQueueMessageId && awakeMembers.length < (meeting.subSessions?.length || 0);
+          if (wakingQueued) markRoomQueueWaking(meetingId, _roomQueueMessageId, true);
+          try {
+            woken = await prepareTurnTargets(meeting, { targetMemberIds, recipientSids, userInput, silent,
+              restartCardSids, awakeMembers, isInterrupted: interruptedSinceStart });
+          } finally { if (wakingQueued) markRoomQueueWaking(meetingId, _roomQueueMessageId, false); }
         } catch (error) { warn('[groupchat] wake dormant members failed:', error && error.message); }
         if (woken && woken.abort) return { status: 'error', reason: woken.reason, wakeFailed: true, turnNum: null };
         if (woken && (woken.interrupted || interruptedSinceStart())) return { status: 'error', cancelledBeforeDispatch: true, reason: '已停止本轮', turnNum: null };
       }
       const members = groupMembersForMeeting(meeting);
-      if (members.length === 0) return { status: 'no_subs', turnNum: null };
+      if (members.length === 0) return { status: 'no_subs', reason: '当前没有在线成员，消息未发出。请唤醒成员后重发。', turnNum: null };
       if(recipientSids!==undefined)targetMemberIds=require('../../core/groupchat-recipients').memberIds(meeting,recipientSids);
       const explicitTargetIds = Array.isArray(targetMemberIds)
         ? targetMemberIds.map(x => String(x || '').toLowerCase()).filter(Boolean)
         : [];
+      // 路由按「醒着 + 休眠」的全体成员解（负责人 #879/#885）：@休眠成员不再认不出、错发给醒着的；
+      // 解出的目标再分流——醒着的派发，唤醒后仍在休眠的立刻结算「没唤醒、这条没发给它」（见下方 dormantTargets）。
+      const routeRoster = groupRosterWithDormant(meeting);
+      const awakeSids = new Set(members.map(m => m.sid));
       let routed = explicitTargetIds.length
         ? {
-            targets: members.filter(m => explicitTargetIds.includes(String(m.memberId || '').toLowerCase())),
+            targets: routeRoster.filter(m => explicitTargetIds.includes(String(m.memberId || '').toLowerCase())),
             mentions: explicitTargetIds,
           }
-        : parseGroupTargets(userInput || '', members, meeting.participants);
+        : parseGroupTargets(userInput || '', routeRoster, meeting.participants);
       // 普通群聊的头像快照是默认收件人；本条消息的有效点名优先，不改头像。
       if (recipientSids !== undefined && !silent && !workflowRun && !meeting.orchestration?.enabled
           && !meeting.serialWorkflow?.enabled && !DevFile.enabled(meeting) && !DevDiscuss.isDiscussing(meeting)) {
-        const mentioned = parseGroupTargets(userInput || '', members, meeting.participants, true);
+        const mentioned = parseGroupTargets(userInput || '', routeRoster, meeting.participants, true);
         if (mentioned.mentions.length && !mentioned.mentions.includes('all')) routed = mentioned;
       }
-      const targetMembers = routed.targets || [];
+      const targetMembers = (routed.targets || []).filter(m => awakeSids.has(m.sid));
+      const dormantTargets = (routed.targets || []).filter(m => !awakeSids.has(m.sid));
+      if (_detachedSid && !targetMembers.some(member => member.sid === _detachedSid)) {
+        return { status: 'error', reason: '找不到原成员的会话，消息未发出' };
+      }
+      if (_roomQueueMessageId) {
+        // Do not reserve an idle seat while this whole room turn waits for a
+        // different seat. An independent retry can still use that idle seat.
+        while (!interruptedSinceStart()) {
+          const occupied = targetMembers.map(member => memberDispatchTails.get(member.sid)).filter(Boolean);
+          if (!occupied.length) {
+            for (const member of targetMembers) reservations.set(member.sid, reserveMemberDispatch(member.sid));
+            break;
+          }
+          await Promise.all(occupied);
+        }
+      }
+      if (_detachedSid && memberTurnActive(_detachedSid)) {
+        _setRetryQueued?.(true);
+        const until = Date.now() + (Number(turnTimeoutMs) || 30 * 60_000);
+        while (!interruptedSinceStart() && (!shouldDispatch || shouldDispatch())
+            && memberTurnActive(_detachedSid) && Date.now() < until) {
+          await new Promise(resolve => setTimeout(resolve, 100));
+        }
+        // 等的过程中用户点了停止：按已取消结算（中断可能还没在 100 毫秒内收尾，不能报「仍在处理」，审查 P2-2）。
+        if (interruptedSinceStart() || (shouldDispatch && !shouldDispatch())) {
+          return { status: 'cancelled', reason: '已停止，本条未发出' };
+        }
+        if (memberTurnActive(_detachedSid)) {
+          return { status: 'error', reason: '该成员仍在处理上一条消息，本条重发未发出' };
+        }
+      }
+      if ((_roomQueueMessageId || _detachedSid) && (interruptedSinceStart() || (shouldDispatch && !shouldDispatch()))) {
+        return { status: 'cancelled', reason: '已停止，本条未发出' };
+      }
       if (DevFile.enabled(meeting) || require('../../core/delivery-workflow').enabled(meeting)) {
         const historyOrch=groupchat.getOrchestrator(getHubDataDir(),meetingId);
         const waiting=()=>{
@@ -1455,11 +2158,23 @@ function createGroupChatDispatcher(deps) {
         const targetSidSet = new Set(targetMembers.map(m => m.sid));
         const checkedIdx = new Set(Array.isArray(meeting.participants) ? meeting.participants : (meeting.subSessions || []).map((_s, i) => i));
         absentMembers = (meeting.subSessions || []).map((sid, idx) => ({ sid, idx }))
-          .filter(({ sid, idx }) => checkedIdx.has(idx) && !targetSidSet.has(sid))
+          .filter(({ sid, idx }) => checkedIdx.has(idx) && !targetSidSet.has(sid) && !dormantTargets.some(m => m.sid === sid))
           .map(({ sid, idx }) => {
             const s = sessionManager.getSession(sid);
             return { sid, label: (s && (s.title || s.kind)) || `AI ${idx + 1}`, status: 'absent', text: '', reason: 'session_not_ready', deliveredIdx: null, promptDelivered: false };
           });
+      }
+      // 负责人 #879（真机 S31M）：按头像 / 点名发出的一轮，目标里唤醒阶段过后仍在休眠的成员（Hub 重启后休眠的终端成员、
+      // 唤醒失败的成员）以前被静默跳过，卡片干等 300 秒没有任何提示。现在立刻结算成「没唤醒，这条没发给它」，
+      // 卡片给「恢复后重发」；醒着的成员照常派发。唤醒口径不变（main/groupchat/tier-member-wake.js）。
+      // 整组发送和点名子集同一套结算（#885 P1-2）。
+      if (!silent && !_detachedSid) {
+        for (const member of dormantTargets) {
+          if (absentMembers.some(a => a.sid === member.sid)) continue;
+          absentMembers.push({ sid: member.sid, label: member.displayName || String(member.sid).slice(0, 8), status: 'errored', text: '',
+            reason: DORMANT_NOT_WOKEN_TEXT, deliveredIdx: null, promptDelivered: false, dormantNotWoken: true,
+            failure: { ...classifyProviderFailure({ reason: 'card-fallback-member-suspended', notSent: true, force: true }), detail: DORMANT_NOT_WOKEN_TEXT } });
+        }
       }
       if (targetMembers.length === 0 && absentMembers.length === 0) {
         return { status: 'error', reason: '请先勾选至少一位 AI 成员，或用 @ 指定成员', turnNum: null };
@@ -1469,7 +2184,7 @@ function createGroupChatDispatcher(deps) {
       }
       if (!silent) maybeAutoTitleMeetingFromPrompt(meetingId, (typeof displayUserInput === 'string' ? displayUserInput : userInput) || '');
 
-      for (const member of members) {
+      for (const member of (_detachedSid ? targetMembers : members)) {
         try { transcriptTap.clearStreamingBuf(member.sid); }
         catch (error) { warn('[groupchat] clearStreamingBuf failed:', error && error.message); }
       }
@@ -1496,6 +2211,7 @@ function createGroupChatDispatcher(deps) {
             } : {}),
           }
         : null;
+      if (_memberRetry?.recovered) return;
       const begin = orch.beginTurn(displayUserInput === undefined ? userInput || '' : displayUserInput, {
         turnNum: isReusedTurn ? requestedTurnNum : undefined,
         appendUserMessage: appendUserMessage !== false,
@@ -1505,8 +2221,16 @@ function createGroupChatDispatcher(deps) {
         // 与上面的 dispatch 元数据互不相干：一个回答「这次派发是谁的第几步」，
         // 一个回答「服务端接手的是不是用户刚按下的那一条」，两者都要留在消息上。
         clientMessageId,
+        roomQueueMessageId: _roomQueueMessageId,
+        detached: !!_detachedSid,
       });
+      if (!begin) return { status: 'cancelled', reason: '已取消（未发出）' };
+      _setRetryQueued?.(false);
       const { turnNum, runId } = begin;
+      if (_detachedSid) {
+        detachedRunId = runId;
+        detachedRuns.add(runId);
+      }
       // Issue #124：发送失败、缺席在发生时就落成本轮消息，消息流里排在发生的位置；
       //   等 completeTurn 才追加会让它在轮末跳到最底下并就此固化。completeTurn 按 sid 找到这条原地更新。
       const persistImmediateOutcome = (outcome) => {
@@ -1541,6 +2265,8 @@ function createGroupChatDispatcher(deps) {
       const deliveredSeq = orch.state.messages.reduce((max, m) => Number.isInteger(m && m.seq) && m.seq > max ? m.seq : max, 0);
       // 缺席成员在游标之后落盘：与原先轮末追加时一样，不算进本轮成员「已经看到」的范围。
       for (const absent of absentMembers) persistImmediateOutcome(absent);
+      // 没唤醒的目标成员：当场推给卡片，不等其余成员答完（负责人 #879）。
+      for (const absent of absentMembers) if (absent.dormantNotWoken) emitGroupChat('groupchat-partial-update', { meetingId, turnNum, runId, mode: 'group', ...absent });
       const fileMembers = DevFile.enabled(meeting) ? groupMembersForMeeting(meeting, { includeDormant: true }) : [];
       const fileProtocolKey = DevFile.enabled(meeting) ? DevFile.protocolKey(meeting, fileMembers) : null;
       // 群成员名单按群聊成员身份算（含暂时 dormant 的），只给名字 + CLI/模型。
@@ -1589,20 +2315,7 @@ function createGroupChatDispatcher(deps) {
         };
       });
 
-      // Markdown answers: the card shows what each member writes to its file.
-      if (!silent && GroupAnswers.enabled(meeting)) {
-        for (const t of targets) {
-          try {
-            const entry = orch.answerFileFor(turnNum,t.sid) || GroupAnswers.entryFor({ dataDir: getHubDataDir(), meetingId, turnNum,
-              memberId: t.member?.memberId || t.sid, speaker: t.label, workflowRun, answerId:runId });
-            require('node:fs').mkdirSync(entry.dir, { recursive: true });
-            orch.registerAnswerFile(turnNum, t.sid, entry);
-            const note = GroupAnswers.instruction(entry);
-            if (note) t.prompt = `${t.prompt}\n\n${note}`;
-          } catch (e) { warn('[groupchat] answer file registration failed:', e && e.message); }
-        }
-      }
-
+      const answerFiles = !silent && GroupAnswers.enabled(meeting);
       for (const t of targets) {
         cancelPatchListenersForSid(t.sid);
         try {
@@ -1613,19 +2326,29 @@ function createGroupChatDispatcher(deps) {
             kind: t.kind,
             mode: 'group',
             dispatchAt: turnStartedAt,
+            detached: !!_detachedSid,
           });
           t.attemptId = receipt && receipt.attemptId;
+          if (_memberRetry) _memberRetry.attemptId = t.attemptId;
+          if (t.attemptId) {
+            sendingAttempts.set(t.attemptId, { sid: t.sid, orch });
+            bindingIds.push(t.attemptId);
+          }
           if (DevFile.enabled(meeting) || require('../../core/delivery-workflow').enabled(meeting)) require('../../core/dev-chat-history').rememberPrompt(orch,t.sid,receipt);
           t.attempt = t.attemptId ? orch.getAttempt(t.attemptId) : null;
           if (t.attempt && !silent) publishAttempt(meetingId, orch, t.attempt);
         }
-        catch (e) { warn('[groupchat] recordTurnPrompt threw:', e && e.message); }
+        catch (e) {
+          if (_roomQueueMessageId || _detachedSid) t.recordError = e;
+          warn('[groupchat] recordTurnPrompt threw:', e && e.message);
+        }
       }
 
       const sentTargets = [];
       const sendFailures = [];
       await Promise.all(targets.map(async (t) => {
         try {
+          if (t.recordError) throw t.recordError;
           const sendStartedAt = Date.now();
           if (t.attemptId) {
             const submitting = orch.updateAttempt(t.attemptId, {
@@ -1637,20 +2360,41 @@ function createGroupChatDispatcher(deps) {
           }
           const sendResult = await groupChatWatcher.sendToPty(t.sid, t.prompt, t.kind, {
             clientSubmissionId: t.attemptId, workflowMessageId: workflowRun?.kind === 'orchestration' ? workflowRun.runId : undefined, metadata: { attemptId: t.attemptId, runId, meetingId, turnNum },
+            ...(answerFiles && t.attemptId ? { groupAnswer: { meetingId, turnNum, runId, attemptId: t.attemptId,
+              memberId: t.member?.memberId || t.sid, speaker: t.label, workflowRun } } : {}),
             shouldSubmit:()=>!interruptedSinceStart() && (!shouldDispatch || shouldDispatch()) && !!meetingManager.getMeeting(meetingId)?.subSessions?.includes(t.sid),
+            submissionSignal: _memberRetry?.abort.signal,
+            // Claude 成员上一轮后台退出、正在等控制器换代重连（core/group-chat-watcher.js）：卡片写「正在恢复 Claude 后台…」。
+            onClaudeRecovering: () => { if (!t.attemptId) return; const a = orch.updateAttempt(t.attemptId, { status: 'recovering', reason: 'claude_backend_recovering' }, 'native_disconnected'); if (!silent) publishAttempt(meetingId, orch, a); },
           });
+          // DSH 终端原会话读不出来、已换新会话（core/dsh-cli-session.js replaceMissingResume，负责人 #904 F2）：在本轮写一条说明。
+          const replacedNative = sessionManager.getNativeSession?.(t.sid);
+          if (!silent && replacedNative?.resumeReplaced && !replacedNative.resumeReplaced.announced) {
+            replacedNative.resumeReplaced.announced = true;
+            try {
+              orch.appendSystemNote(turnNum, `${t.label || '成员'}：${DSH_RESUME_REPLACED_TEXT}`);
+              emitGroupChat('groupchat:room-state', { meetingId, revision: orch.state.revision });
+            } catch (error) { warn('[groupchat] resume-replaced note failed:', error && error.message); }
+          }
+          if (_memberRetry?.recovered) return;
+          t.prompt = orch.getActivePrompt(turnNum, t.sid)?.prompt || t.prompt;
           const ok = sendResult && sendResult.ok;
           const sendStatus = sendResult && sendResult.sendStatus;
+          const isAcp = isAcpCard(sessionManager.getSession(t.sid));
+          const providerTurnId = (!isAcp || sendResult?.clientSubmissionId === t.attemptId)
+            ? sendResult?.acknowledgementTurnId || sendResult?.turnId || null : null;
           if (onSubmission) onSubmission({memberId:t.member.memberId,sid:t.sid,attemptId:t.attemptId,ok:!!ok && sendStatus!=='stuck',sendStatus,reason:sendResult?.reason,at:Date.now()});
           try {
             orch.setSendStatus(turnNum, t.sid, sendStatus || (ok ? 'submitted' : 'send_failed'), {
               acknowledgementSource: sendResult && sendResult.acknowledgementSource,
-              providerTurnId: sendResult && (sendResult.acknowledgementTurnId || sendResult.turnId) || null,
+              providerTurnId,
               userMessageId: sendResult && sendResult.userMessageId,
               nativePromptFingerprint: sendResult && sendResult.promptFingerprint,
               providerThreadId: sendResult?.clientSubmissionId===t.attemptId ? sendResult.threadId : null,
               attemptId: t.attemptId,
             });
+            if (ok && sendStatus !== 'queued' && sendResult?.acknowledgementSource
+                && sendResult.clientSubmissionId === t.attemptId) orch.markNativeAnswerRuleDelivered(t.attemptId);
           } catch (e) {
             if (sessionManager.getNativeClaude?.(t.sid) || sessionManager.getNativeCodex?.(t.sid)) throw e;
             warn('[groupchat] persist send receipt failed:', e && e.message);
@@ -1667,7 +2411,7 @@ function createGroupChatDispatcher(deps) {
                 sendStatus: sendStatus || 'ok',
                 acknowledgementSource: sendResult && sendResult.acknowledgementSource || null,
                 enterAttempts: Number(sendResult && sendResult.enterAttempts) || null,
-                providerTurnId: sendResult && (sendResult.acknowledgementTurnId || sendResult.turnId) || null,
+                providerTurnId,
                 userMessageId: sendResult && sendResult.userMessageId || null,
                 ...(sendResult && sendResult.probeDiagnostics ? { probeDiagnostics: sendResult.probeDiagnostics } : {}),
               });
@@ -1683,6 +2427,7 @@ function createGroupChatDispatcher(deps) {
             });
           }
           if (ok) {
+            t.wasQueued = sendStatus === 'queued';
             if (t.fileProtocolKey) {
               orch.state.devFilePromptReceipts ||= {};
               orch.state.devFilePromptReceipts[t.sid] = { key: t.fileProtocolKey, memberId: t.member.memberId, attemptId: t.attemptId };
@@ -1696,7 +2441,7 @@ function createGroupChatDispatcher(deps) {
             t.promptSubmitSinceTs = Math.max(0, sendStartedAt - 1000);
             t.promptSubmittedAt = sendStartedAt;
             t.submissionAcknowledged = !!(sendResult && sendResult.acknowledgementSource);
-            t.providerTurnId = sendResult && (sendResult.acknowledgementTurnId || sendResult.turnId) || null;
+            t.providerTurnId = providerTurnId;
             t.attempt = t.attemptId ? orch.getAttempt(t.attemptId) : t.attempt;
             if (t.attempt && !silent) publishAttempt(meetingId, orch, t.attempt);
             sentTargets.push(t);
@@ -1704,62 +2449,81 @@ function createGroupChatDispatcher(deps) {
             // A semantic or strong-current-screen acknowledgement proves the
             // paste was submitted. Continuing to scan historical paste markers
             // after that produced false `send-stuck` banners during real work.
-            if (!silent && (!submitAcknowledged || sendStatus === 'stuck')) {
+            if (!silent && !isAcp && (!submitAcknowledged || sendStatus === 'stuck')) {
               startPasteTrappedMonitor(t.sid, t.kind, meetingId, {
                 turnNum, runId, attemptId: t.attemptId,
               });
             }
           } else {
+            const sendReason = sendResult?.reason || sendResult?.message || sendResult?.error || 'cli_not_ready';
+            // 终端成员在等 CLI 就绪时、任何成员在准备规则 / 发送前检查时被停（sendToPty 返回 stopped + notSent）：
+            // 和抛错那条路一样按「已停止（成员还没收到）」结算（复核 55b83ad37 P1-2）。
+            // 只认这一轮确实被停了（整房停止，或工作流 / 小队停止让 shouldDispatch 变假）：sendToPty 的 stopped 也会来自
+            // 等模型确认被撤、会话执行身份变了，那是「没发出」不是用户停止，要按失败结算、给重新发送（负责人 #798，unit-session-model-continue）。
+            const stoppedBeforeSend = sendResult?.notSent === true
+              && (interruptedSinceStart() || (sendResult.stopped === true && !!shouldDispatch && !shouldDispatch()));
             const failed = projectNativeOutcome({
               sid: t.sid,
               label: t.label,
-              status: 'errored',
+              status: stoppedBeforeSend ? 'interrupted' : 'errored',
               text: '',
-              reason: sendResult && sendResult.reason || 'cli_not_ready',
+              reason: stoppedBeforeSend ? 'stopped_before_send' : sendReason,
               deliveredIdx: t.deliveredIdx,
               deliveredSeq: t.deliveredSeq,
               // 明确未送达保留游标；未知提交交给核对关卡，不能自动补发。
               promptDelivered: false, unconfirmed: sendResult?.unconfirmed === true,
               runId,
               attemptId: t.attemptId,
-              failure: classifyProviderFailure({
-                reason: sendResult && sendResult.reason || 'cli_not_ready', force: true,
-              }),
+              ...(stoppedBeforeSend ? {} : { failure: classifyProviderFailure({
+                reason: sendReason, code: sendResult?.code, notSent: sendResult?.notSent === true, force: true,
+              }) }),
               sourcePrompt: t.prompt,
             }, t);
             sendFailures.push(failed);
             if (t.attemptId) orch.settleAttempt(t.attemptId, failed);
             persistImmediateOutcome(failed);
+            reservations.get(t.sid)?.release();
             if (t.attemptId && !silent) publishAttempt(meetingId, orch, orch.getAttempt(t.attemptId));
             if (!silent) emitGroupChat('groupchat-partial-update', { meetingId, turnNum, runId, attemptId: t.attemptId, mode: 'group', ...failed });
           }
         } catch (e) {
+          if (_memberRetry?.recovered) return;
+          // 用户点了停止、这一条在投出去之前被取消（真机 S5：成员冷启动时停止）：按「已停止（这条没发出）」结算，不当成出错。
+          // 成员卡片上点停止取消了这次启动（startCancelled，main 的「启动中可停止」）：同样是用户停的、成员没收到，和整房停止一套结算。
+          const stoppedBeforeSend = e?.notSent === true && (interruptedSinceStart() || e.startCancelled === true);
           try { orch.setSendStatus(turnNum, t.sid, 'send_exception', { reason: e && e.message, attemptId: t.attemptId }); }
           catch (receiptError) { warn('[groupchat] persist send exception receipt failed:', receiptError && receiptError.message); }
           const failed = projectNativeOutcome({
             sid: t.sid,
             label: t.label,
-            status: 'errored',
+            status: stoppedBeforeSend ? 'interrupted' : 'errored',
             text: '',
-            reason: e && e.message || 'send_exception',
+            reason: stoppedBeforeSend ? 'stopped_before_send' : e && e.message || 'send_exception',
             deliveredIdx: t.deliveredIdx,
             deliveredSeq: t.deliveredSeq,
             promptDelivered: false,
             runId,
             attemptId: t.attemptId,
-            failure: classifyProviderFailure({ code:e?.code, uncertain:e?.uncertain, reason: e && e.message || 'send_exception', force: true }),
+            ...(stoppedBeforeSend ? {} : { failure: { ...classifyProviderFailure({ code:e?.code, uncertain:e?.uncertain, notSent: e?.notSent === true, reason: e && e.message || 'send_exception', force: true }),
+              // 群聊 DSH 终端启动失败、进程已收掉转休眠（core/dsh-cli-session.js notStartedError）：按钮是「恢复后重发」。
+              ...(e?.memberSuspended === true ? { action: 'resume_then_retry' } : {}) } }),
             sourcePrompt: t.prompt,
           }, t);
           sendFailures.push(failed);
           if (t.attemptId) orch.settleAttempt(t.attemptId, failed);
           persistImmediateOutcome(failed);
+          reservations.get(t.sid)?.release();
           if (t.attemptId && !silent) publishAttempt(meetingId, orch, orch.getAttempt(t.attemptId));
           if (!silent) emitGroupChat('groupchat-partial-update', { meetingId, turnNum, runId, attemptId: t.attemptId, mode: 'group', ...failed });
           warn(`[groupchat] turn ${turnNum} sendToPty threw for ${t.kind}(${t.sid.slice(0,8)}):`, e && e.message);
         }
       }));
 
+      if (_memberRetry?.recovered) return;
       if (sentTargets.length === 0) {
+        // 谁都没收到、而且全是用户停在投出去之前（含在成员卡片上取消启动）：这一轮的用户发言标「已停止」，
+        // 成员下一轮不去回应它（真机 S5；复核 d97355388 P2-1）。整房停止那条路在 interruptMeetingTurn 里已标过，重复标无副作用。
+        if (sendFailures.length > 0 && sendFailures.every(f => f && f.reason === 'stopped_before_send')) orch.markTurnUserStopped?.(turnNum);
         // 2026-07-20 maintainer [修#3d 边界]：全部被勾选成员都 dormant/不可达时，仍以 absent
         //   落轮——让用户看到"缺席"占位，而不是问题发出后整轮凭空回滚消失。
         const immediateFailures = absentMembers.concat(sendFailures);
@@ -1770,6 +2534,7 @@ function createGroupChatDispatcher(deps) {
             dispatchMode: dispatchMode || 'group',
             workflowRun,
             runId,
+            detached: !!_detachedSid,
           });
           // 这一轮已被「回退上一轮」撤掉（强制结束后发送才失败回来）：不再广播完成，免得界面把它画回来。
           if (turnRecord0 && turnRecord0.discarded) return { status: 'discarded', turnNum, results: immediateFailures };
@@ -1822,6 +2587,8 @@ function createGroupChatDispatcher(deps) {
           attempt: t.attempt,
           providerTurnId: t.providerTurnId,
           submissionAcknowledged: t.submissionAcknowledged,
+          wasQueued: t.wasQueued,
+          keepCardTurn: !workflowRun && usesRoomQueue(meeting),
           memberId: t.member && t.member.memberId,
           speaker: t.label,
           disableHardTimeout: !(Number(turnTimeoutMs) > 0),
@@ -1846,16 +2613,18 @@ function createGroupChatDispatcher(deps) {
               // errored settle 也走 onPartial：带上失败原因，让气泡占位文案能解释"为什么失败"
               reason: partial.reason,
               failure: partial.failure || null,
+              approvalPending: partial.approvalPending === true,
+              directAnswer: partial.directAnswer === true,
               providerTurnId: partial.providerTurnId || t.providerTurnId || null,
             });
           },
-        })
+        }).finally(() => reservations.get(t.sid)?.release())
       ));
 
       // send 期间被中断：watcher 刚同步注册完，立刻补一次结算，否则本轮会开始
       //   等一个已经被用户叫停的回答，卡片永久停在"思考中"。
       if (!silent && interruptedSinceStart()) {
-        try { interruptMeetingTurn(meetingId, { reason: 'user_interrupt_during_send' }); }
+        try { interruptMeetingTurn(meetingId, { reason: 'user_interrupt_during_send', attemptIds: new Set(bindingIds) }); }
         catch (e) { warn('[groupchat] late interrupt settle threw:', e && e.message); }
       } else if (!silent && _dispatchSeq != null && meetingDispatchSeq.get(interruptKey) !== _dispatchSeq) {
         // send 期间被下一问抢占（2026-07-29 maintainer）：dispatchGroupChatTurn 里的抢占发生在
@@ -1866,6 +2635,7 @@ function createGroupChatDispatcher(deps) {
         catch (e) { warn('[groupchat] late preempt supersede threw:', e && e.message); }
       }
       const settled = await settledPromise;
+      if (_memberRetry?.recovered) return;
 
       const results = settled.map((s, i) => s.status === 'fulfilled' ? s.value : {
         sid: sentTargets[i].sid,
@@ -1893,12 +2663,16 @@ function createGroupChatDispatcher(deps) {
         dispatchMode: dispatchMode || 'group',
         workflowRun,
         runId,
+        detached: !!_detachedSid,
       });
       if (turnRecord && turnRecord.discarded) return { status: 'discarded', turnNum, results };
       const meta = turnRecord.meta || { dispatchMode: 'group' };
       // 被抢占判定：完成时若 meeting 的最新派发序号已超过自己 → 用户已发更新的轮，
       //   本轮是被 supersede 的旧轮。前端据此跳过「清 currentMode」避免抹掉新轮思考态。
-      const wasSuperseded = _dispatchSeq != null && meetingDispatchSeq.get(String(meetingId || '')) !== _dispatchSeq;
+      const preservedCardTurn = !workflowRun && usesRoomQueue(meeting)
+        && sentTargets.some(target => isNativeMember(sessionManager.getSession(target.sid)));
+      const wasSuperseded = !preservedCardTurn && _dispatchSeq != null
+        && meetingDispatchSeq.get(String(meetingId || '')) !== _dispatchSeq;
       // 用户中断判定：本轮任一成员被叫停即视为整轮被中断。串行工作流 / 循环引擎靠
       //   这个返回值决定「不要继续往下一步跑」——否则下一步会拿着空结果继续编排。
       const wasInterrupted = interruptedSinceStart()
@@ -1916,6 +2690,9 @@ function createGroupChatDispatcher(deps) {
       }, meeting);
       return { status: 'completed', turnNum, runId, results, meta, superseded: wasSuperseded, interrupted: wasInterrupted };
     } finally {
+      if (detachedRunId) detachedRuns.delete(detachedRunId);
+      for (const reservation of reservations.values()) reservation.release();
+      for (const id of bindingIds) sendingAttempts.delete(id);
       if (!silent) {
         const left = (meetingInFlightTurns.get(inFlightKey) || 1) - 1;
         if (left > 0) meetingInFlightTurns.set(inFlightKey, left);
@@ -1941,8 +2718,85 @@ function createGroupChatDispatcher(deps) {
       runId: attempt.runId,
       providerTurnId: attempt.providerTurnId || null,
       completedAt: attempt.completedAt || Date.now(),
-      ...(attempt.promptDelivered === false ? { promptDelivered: false } : {}),
+      finality: attempt.finality,
+      promptDelivered: attempt.promptDelivered,
     };
+  }
+
+  function markRestartCardInterrupted(meeting, orch, receipt, providerTurnId = receipt.providerTurnId) {
+    const current = orch.getAttempt(receipt.attemptId);
+    if (!current || isTerminalAttemptStatus(current.status)) return false;
+    const failure = classifyProviderFailure({ reason: 'hub_restart_interrupted' });
+    const patched = orch.patchTurnResult(receipt.turnNum, receipt.sid, {
+      status: 'interrupted', text: '', attemptId: receipt.attemptId, runId: receipt.runId, memberId: receipt.memberId,
+      speaker: receipt.label, providerTurnId, signalSource: 'acp', finality: 'unknown', promptDelivered: null,
+      failure: { ...failure, restartInterrupted: true },
+    });
+    if (patched) publishAttempt(meeting.id, orch, orch.getAttempt(receipt.attemptId), { recovery: true });
+    return !!patched;
+  }
+
+  async function recoverRestartCard(meeting, orch, receipt, liveSession) {
+    const current = orch.getAttempt(receipt.attemptId);
+    const revisiting = current?.failure?.restartInterrupted === true;
+    if (!current || (isTerminalAttemptStatus(current.status) && !revisiting)) return 'ignored';
+    const live = liveSession && liveSession.status !== 'dormant';
+    const driver = live && sessionManager.getNativeSession?.(receipt.sid);
+    let turnId, outcome, held;
+    const matches = result => result?.clientSubmissionId === receipt.attemptId
+      && (!receipt.providerTurnId || result.turnId === receipt.providerTurnId);
+    if (driver && !driver.isCliProvider) {
+      turnId = driver.submissionTurnId?.(receipt.attemptId);
+      if (turnId) outcome = await driver.readOutcome(turnId);
+      if (!outcome && (driver.groupRecoveryPending || driver.active?.id === receipt.attemptId)) return 'pending';
+      if (!turnId && !receipt.providerTurnId) {
+        held = driver.promptQueue?.removeUnsent(receipt.attemptId, { heldOnly: true });
+      }
+    }
+    if (!matches(outcome) || outcome.recoveryReason === 'hub_restart_interrupted') {
+      const meta = loadSessionMeta?.(receipt.sid) || liveSession;
+      const codeagent = isCodeAgentKind(meta?.kind || receipt.kind);
+      const profileId = codeagent ? 'codeagent-serve' : meta?.acpProfileId;
+      if (meta?.cwd && profileId) {
+        const { readStoredAcpSubmission } = require('../../core/acp-session');
+        const fromRecord = codeagent && meta.codeagentConfigDir
+          ? info => require('../../core/codeagent-serve-session').readStoredCodeAgentOutcome({ ...info,
+            configDir: meta.codeagentConfigDir, cwd: meta.cwd }) : null;
+        const archive = await readStoredAcpSubmission({ id: receipt.sid, cwd: meta.cwd,
+          kind: codeagent ? 'codeagent' : 'deepseek-acp', profileId, storeDir: path.join(getHubDataDir(), 'acp-history'),
+          sessionId: meta.acpSid || (codeagent ? meta.ccSessionId : undefined),
+          withdrawHeld: !driver && !receipt.providerTurnId }, receipt.attemptId, fromRecord);
+        if (matches(archive?.outcome)) outcome = archive.outcome;
+        held ||= archive?.held;
+      }
+    }
+    if (matches(outcome) && outcome.status === 'completed') {
+      const answer = orch.answerFileFor(receipt.turnNum, receipt.sid);
+      const text = answer?.writer === 'member' ? outcome.text : outcome.answerText;
+      if (typeof text === 'string') {
+        orch.markNativeAnswerRuleDelivered(receipt.attemptId);
+        const result = { ...outcome, text, status: 'completed', signalSource: 'acp',
+          finality: 'provider_final', promptDelivered: true, providerTurnId: outcome.turnId,
+          attemptId: receipt.attemptId, runId: receipt.runId, memberId: receipt.memberId, speaker: liveSession?.title || receipt.label };
+        const patched = revisiting ? patchRecoveredCardAnswer(meeting, orch, receipt, result)
+          : orch.patchTurnResult(receipt.turnNum, receipt.sid, result);
+        if (patched) publishAttempt(meeting.id, orch, orch.getAttempt(receipt.attemptId), { recovery: true });
+        return patched ? 'settled' : 'ignored';
+      }
+    }
+    if (held || (!revisiting && matches(outcome) && outcome.status === 'failed')) {
+      const failure = held ? classifyProviderFailure({ reason: 'restart_queued_not_sent' })
+        : classifyProviderFailure({ message: outcome.error || '原生会话记录了本轮错误', force: true });
+      const patched = orch.patchTurnResult(receipt.turnNum, receipt.sid, {
+        attemptId: receipt.attemptId, runId: receipt.runId, memberId: receipt.memberId, speaker: liveSession?.title || receipt.label,
+        providerTurnId: held ? undefined : outcome.turnId, status: 'errored', failure, text: '', signalSource: 'acp', promptDelivered: !held,
+      });
+      if (patched) publishAttempt(meeting.id, orch, orch.getAttempt(receipt.attemptId), { recovery: true });
+      return patched ? 'settled' : 'ignored';
+    }
+    if (revisiting) return 'ignored';
+    return markRestartCardInterrupted(meeting, orch, receipt, matches(outcome) ? outcome.turnId : receipt.providerTurnId)
+      ? 'settled' : 'ignored';
   }
 
   async function recoverPendingAttempts(options = {}) {
@@ -1962,6 +2816,8 @@ function createGroupChatDispatcher(deps) {
         if (!attempt || !attempt.runId || !Number(attempt.turnNum)) continue;
         if (options.sid && attempt.sid !== options.sid) continue;
         if (attempt.recoveryReason !== 'hub_restart' && attempt.runId !== restartRunId) continue;
+        if ((options.sid || attempt.failure?.code === 'submission_unknown')
+            && isTerminalAttemptStatus(attempt.status) && attempt.failure?.restartInterrupted === true) recoverable.push(attempt);
         const alreadyFinalized = (orch.state.turns || []).some(turn => turn && turn.runId === attempt.runId);
         if (!alreadyFinalized) touchedRuns.add(attempt.runId);
       }
@@ -1969,6 +2825,20 @@ function createGroupChatDispatcher(deps) {
         summary.checked += 1;
         touchedRuns.add(receipt.runId);
         const liveSession = sessionManager.getSession(receipt.sid);
+        const restartCard = receipt.recoveryReason === 'hub_restart' && receipt.nativeOnly !== false
+          && (isAcpCard(liveSession) || (receipt.nativeOnly === true
+            && (isCodeAgentKind(receipt.kind) || /^deepseek-acp(?:-resume)?$/.test(receipt.kind))));
+        if (restartCard) {
+          try {
+            const result = await recoverRestartCard(meeting, orch, receipt, liveSession);
+            if (result === 'settled') summary.recovered += 1;
+            if (result === 'pending') summary.pending += 1;
+          } catch (error) {
+            summary.errors.push({ meetingId: meeting.id, attemptId: receipt.attemptId, message: error?.message });
+            if (markRestartCardInterrupted(meeting, orch, receipt)) summary.recovered += 1;
+          }
+          continue;
+        }
         if (!liveSession) {
           const waiting = orch.updateAttempt(receipt.attemptId, {
             status: 'recovering',
@@ -1980,28 +2850,57 @@ function createGroupChatDispatcher(deps) {
         }
         try {
           const floor = Math.max(Number(receipt.startedAt) || 0, Number(receipt.acceptedAt) || 0, Number(receipt.dispatchAt) || 0);
-          if (require('../../core/codex-native-runtime').isNativeSession(liveSession)) {
-            const nativeSession = (sessionManager.getNativeSession?.(receipt.sid) || sessionManager.getNativeCodex?.(receipt.sid));
+          const nativeRuntime = require('../../core/codex-native-runtime').isNativeSession(liveSession);
+          const nativeSession = nativeRuntime && (sessionManager.getNativeSession?.(receipt.sid) || sessionManager.getNativeCodex?.(receipt.sid));
+          if (nativeRuntime && (receipt.nativeOnly !== false || nativeSession?.isCliProvider
+              || liveSession.runtimeBackend === 'codex-app-server')) {
             if (nativeSession) await nativeSession.start();
-            const outcome = nativeSession && await nativeSession.readOutcome(receipt.providerTurnId);
-            if (outcome) {
-              orch.patchTurnResult(receipt.turnNum,receipt.sid,{
-                ...outcome,status:outcome.status === 'failed' ? 'errored' : outcome.status,
+            const acp = liveSession.runtimeBackend === 'acp' && !nativeSession?.isCliProvider;
+            const card = acp && isAcpCard(liveSession);
+            const answerFile = orch.answerFileFor(receipt.turnNum, receipt.sid);
+            const turnId = acp ? nativeSession?.submissionTurnId?.(receipt.attemptId) : receipt.providerTurnId;
+            const outcome = nativeSession && await nativeSession.readOutcome(turnId);
+            if (outcome && (!acp || (outcome.clientSubmissionId === receipt.attemptId
+                && (!receipt.providerTurnId || outcome.turnId === receipt.providerTurnId)))) {
+              if (acp && outcome.status === 'completed') orch.markNativeAnswerRuleDelivered(receipt.attemptId);
+              const status = outcome.status === 'failed' ? 'errored' : outcome.status;
+              const failure = status === 'errored' ? classifyProviderFailure({ message: outcome.error, force: true }) : null;
+              const result = {
+                ...outcome, status, failure, statusReason: failure?.code,
+                ...(status === 'completed' ? { finality: 'provider_final', promptDelivered: true } : {}),
+                text: status === 'errored' && answerFile?.writer === 'hub' ? ''
+                  : card && answerFile?.writer !== 'member' ? outcome.answerText : outcome.text,
                 attemptId:receipt.attemptId,runId:receipt.runId,memberId:receipt.memberId,
                 providerTurnId:outcome.turnId,speaker:liveSession.title || 'Codex',
+                beforePublish: ({ text }) => emitGroupChat('groupchat-partial-update', { meetingId: meeting.id,
+                  sid: receipt.sid, turnNum: receipt.turnNum, runId: receipt.runId, attemptId: receipt.attemptId,
+                  status, text, directAnswer: true, providerTurnId: outcome.turnId }),
+              };
+              const patched = card && status === 'completed' && receipt.failure?.code === 'submission_unknown'
+                ? patchRecoveredCardAnswer(meeting, orch, receipt, result)
+                : orch.patchTurnResult(receipt.turnNum, receipt.sid, result);
+              if (patched) {
+                publishAttempt(meeting.id,orch,orch.getAttempt(receipt.attemptId),{recovery:true});
+                summary.recovered += 1;
+              }
+            } else if (acp && !turnId && nativeSession?.promptQueue?.removeUnsent(receipt.attemptId, { heldOnly: true })) {
+              const failure = classifyProviderFailure({ reason: 'restart_queued_not_sent', force: true });
+              orch.patchTurnResult(receipt.turnNum, receipt.sid, {
+                attemptId: receipt.attemptId, runId: receipt.runId, memberId: receipt.memberId, speaker: liveSession.title,
+                status: 'errored', failure, statusReason: failure.code, promptDelivered: false,
               });
-              publishAttempt(meeting.id,orch,orch.getAttempt(receipt.attemptId),{recovery:true});
+              publishAttempt(meeting.id, orch, orch.getAttempt(receipt.attemptId), { recovery: true });
               summary.recovered += 1;
             } else {
               const pending = orch.updateAttempt(receipt.attemptId,{
-                status:ATTEMPT_AWAITING_BINDING,reason:'native_outcome_unconfirmed',
+                status:ATTEMPT_AWAITING_BINDING,reason:'native_outcome_unconfirmed', ...(turnId ? { providerTurnId: turnId } : {}),
               },'native_recovery_pending');
               publishAttempt(meeting.id,orch,pending,{recovery:true});
               summary.pending += 1;
             }
             continue;
           }
-          if (liveSession.runtimeBackend === 'claude-stream-json') {
+          if (receipt.nativeOnly !== false && liveSession.runtimeBackend === 'claude-stream-json') {
             const nativeSession = sessionManager.getNativeClaude?.(receipt.sid);
             const record = nativeSession?.records.get(receipt.attemptId);
             const matches = record && receipt.userMessageId === record.userMessageId
@@ -2087,9 +2986,14 @@ function createGroupChatDispatcher(deps) {
         const memberBySid = Object.fromEntries(members.map(member => [member.sid, member]));
         const results = attempts.map(attempt => resultFromPersistedAttempt(orch, attempt));
         const recovered = orch.completeTurn(turnNum, userMessage && userMessage.content || '', results, memberBySid, {}, {
-          dispatchMode: 'recovery', runId,
+          dispatchMode: 'recovery', runId, detached: attempts[0].detached === true,
         });
         if (recovered && recovered.discarded) continue;
+        if (attempts[0].detached) {
+          emitGroupChat('groupchat:room-state', { meetingId: meeting.id, revision: orch.state.revision });
+          summary.finalizedRuns += 1;
+          continue;
+        }
         emitGroupChat('groupchat-turn-complete', {
           meetingId: meeting.id,
           turnNum,
@@ -2144,32 +3048,50 @@ function createGroupChatDispatcher(deps) {
     return task;
   }
 
+  sessionManager.on?.('native-groupchat-bound', sid => {
+    recoverSession(sid).catch(error => warn('[groupchat] ACP bound recovery failed:', error.message));
+  });
+
   function markProcessExitForSession(sessionId, exitInfo) {
-    const watcher = activeWatchers.get(sessionId);
-    if (!watcher) return false;
+    const watchers = matchingActiveWatchers(watcher => watcher.sid === sessionId);
+    if (!watchers.length) return false;
     const adapted = exitInfo
       ? { code: typeof exitInfo.exitCode === 'number' ? exitInfo.exitCode : null, signal: exitInfo.signal }
       : { code: null };
     log(`[group-chat] PTY exit detected for sid=${sessionId.slice(0, 8)} (code=${adapted.code} signal=${adapted.signal || 'none'}), notifying watcher`);
-    try { watcher.markProcessExit(adapted); } catch (e) {
-      warn('[group-chat] markProcessExit threw:', e.message);
+    for (const watcher of watchers) {
+      try {
+        if (watcher.isQueuedNative?.()) {
+          watcher.withdrawUnsent();
+          watcher.markErrored('queued_not_sent', { promptDelivered: false });
+        } else if (!watcher.isRecoveringNative?.()) {
+          watcher.markProcessExit(adapted);
+        }
+      } catch (e) {
+        warn('[group-chat] markProcessExit threw:', e.message);
+      }
     }
     return true;
   }
 
   return {
     dispatchGroupChatTurn,
+    roomHasCard,
+    hasPendingMemberRetry: (meetingId, sid, turnNum) => pendingMemberRetries.has(memberRetryKey(meetingId, sid, turnNum)),
+    getUnsentMemberRetry,
+    withdrawUnsentMemberRetry,
     // 定时发送（core/scheduled-prompts.js）用：这个群聊有没有正在派发、还没答完的用户轮。
     isMeetingTurnInFlight: meetingId => (meetingInFlightTurns.get(String(meetingId || '')) || 0) > 0,
     handoffMeetingTurn,
     interruptMeetingTurn,
     groupMembersForMeeting,
-    getActiveWatchers: () => activeWatchers,
+    getActiveWatchers,
     getActiveWatchersByAttempt: () => activeWatchersByAttempt,
     getGroupChatWatcher: () => groupChatWatcher,
     markProcessExitForSession,
     recoverPendingAttempts,
     recoverSession,
+    settleClaudeUnknownAttempt,
   };
 }
 

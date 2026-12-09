@@ -2563,6 +2563,8 @@ const { addMeetingSubInternal } = registerMeetingCreateIpc(ipcMain, {
   sessionManager,
   slotIds: SLOT_IDS,
   workspaceService,
+  // 群聊成员改了详细配置后「立即重启」（sessionOperations 在后面注册，调用时已就绪）。
+  restartSession: (id, overrides, options) => sessionOperations.restartSession(id, overrides, options),
 });
 
 // 群聊分支（加入已有会话 / 从会话建群 / 整群分支）。必须排在 registerMeetingCreateIpc
@@ -2603,6 +2605,7 @@ registerMeetingIpc(ipcMain, {
 // =====================================================================
 groupChatDispatcher = createGroupChatDispatcher({
   prepareTurnTargets: (meeting, args) => tierMemberWakeInstance().prepareTurn(meeting, args),
+  loadSessionMeta: sid => /^[a-zA-Z0-9_-]{1,160}$/.test(sid) ? sessionStore.loadSessionFile(sid, { strict: true }) : null,
   confirmSessionModel: (...args) => sessionOperations.confirmSessionModel(...args),
   recoverLaunchAuth:(session,failure)=>launchAuth.recover(session.kind,{...session,model:session.currentModel?.id},failure),
   cliReadyDetector,
@@ -2957,6 +2960,11 @@ registerGroupchatQueryIpc(ipcMain, {
 
 registerGroupchatRecoveryIpc(ipcMain, {
   dispatchGroupChatTurn: groupChatDispatcher.dispatchGroupChatTurn,
+  settleClaudeUnknownAttempt: groupChatDispatcher.settleClaudeUnknownAttempt,
+  roomHasCard: groupChatDispatcher.roomHasCard,
+  hasPendingMemberRetry: groupChatDispatcher.hasPendingMemberRetry,
+  getUnsentMemberRetry: groupChatDispatcher.getUnsentMemberRetry,
+  withdrawUnsentMemberRetry: groupChatDispatcher.withdrawUnsentMemberRetry,
   getHubDataDir,
   getActiveWatchers: groupChatDispatcher.getActiveWatchers,
   groupchat,
@@ -3248,6 +3256,7 @@ require('./main/ipc/channel-handlers.js').registerChannelIpc(ipcMain, {
   getController: () => (sessionManager.hasChannelController() ? sessionManager.getChannelController() : null),
   onController: cb => sessionManager.on('channel-controller-created', cb),
   sendToRenderer,
+  terminalBlock: sessionId => sessionManager.channelTerminalBlock?.(sessionId) || null,
 });
 sessionManager.on('channel-input-dropped', payload => sendToRenderer('channel-input-dropped', payload));
 

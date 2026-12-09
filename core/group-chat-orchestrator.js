@@ -25,6 +25,7 @@ const devWorkbenchFeed = require('./dev-workbench-feed');
 const transcript = require('./group-chat-transcript');
 const { remapForkedGroupState } = require('./group-chat-fork');
 const { checkCompaction } = require('./context-compaction');
+const { canRetryRoomQueueMessage } = require('./groupchat-native-member');
 
 // 「已读」游标只能由真正送进 CLI 的 prompt 推进（2026-09-26）。
 // 缺席（dormant/不可达）和发送失败的成员这一轮什么都没收到：以前 completeTurn 把它们的
@@ -32,7 +33,7 @@ const { checkCompaction } = require('./context-compaction');
 // 老成员，从此拿不到群规则和群聊记录路径。没带 promptDelivered 的老调用方保持原样。
 function wasPromptDelivered(result) {
   if (!result || !result.sid) return false;
-  if (result.promptDelivered === false) return false;
+  if (result.promptDelivered === false || (result.promptDelivered === null && result.finality === 'unknown')) return false;
   return result.status !== 'absent';
 }
 
@@ -356,8 +357,17 @@ class GroupChatOrchestrator {
         const turnNums = new Set((this.state.turns || []).map(t => t && t.n));
         let touched = this.state.schemaVersion !== Number(raw.schemaVersion)
           || !raw.lastDeliveredSeq || !raw.memberIdsBySid || !raw.attempts;
+        const queuedAtRestart = this.state.messages.filter(m => m?.roomQueueStatus === 'queued');
+        if (queuedAtRestart.length) {
+          this.state.messages = this.state.messages.filter(m => m?.roomQueueStatus !== 'queued').concat(queuedAtRestart);
+        }
         let hasInterruptedTurn = false;
         for (const m of this.state.messages) {
+          if (m?.roomQueueStatus === 'queued') {
+            m.roomQueueStatus = 'restart_unsent';
+            m.roomQueueReason = 'Hub 重启时这条还在排队，消息未发出';
+            touched = true;
+          }
           if (m && m.role === 'user' && Number(m.turnNum) > 0 && !turnNums.has(Number(m.turnNum))) {
             hasInterruptedTurn = true;
             if (!m.interruptedNote) {
@@ -557,7 +567,7 @@ class GroupChatOrchestrator {
       failure: result.failure || null,
       // 重启续作会从 attempt 还原结果再 completeTurn；没送达的标记要跟着留下来，
       // 否则续作会把发送失败者的游标推过去。
-      ...(result.promptDelivered === false ? { promptDelivered: false } : {}),
+      ...(result.promptDelivered !== undefined ? { promptDelivered: result.promptDelivered } : {}),
     }, 'attempt_settled', options);
   }
 
@@ -576,7 +586,39 @@ class GroupChatOrchestrator {
   }
 
   getState() {
-    return _clone(this.state);
+    const state = _clone(this.state);
+    if (this.queuedMemberRetries?.size) state.queuedMemberRetries = Object.fromEntries(
+      [...this.queuedMemberRetries].map(([sid, turns]) => [sid, [...turns]]));
+    return state;
+  }
+
+  setMemberRetryQueued(sid, turnNum, queued) {
+    this.queuedMemberRetries ||= new Map();
+    const turns = this.queuedMemberRetries.get(sid) || new Set();
+    if (queued) {
+      if (turns.has(turnNum)) return false;
+      turns.add(turnNum);
+      this.queuedMemberRetries.set(sid, turns);
+      return true;
+    }
+    const removed = turns.delete(turnNum);
+    if (!turns.size) this.queuedMemberRetries.delete(sid);
+    return removed;
+  }
+
+  cancelUnsentMemberRetry(attemptId, previousAnswer) {
+    const attempt = this.state.attempts?.[attemptId];
+    if (!attempt?.detached || isTerminalAttemptStatus(attempt.status) || attempt.providerTurnId) return false;
+    const { turnNum, sid, runId } = attempt;
+    const key = String(turnNum);
+    if (this.state.pendingPrompts?.[key]?.[sid]?.attemptId !== attemptId) return false;
+    if (this.answerFileFor(turnNum, sid)?.attemptId === attemptId) {
+      if (previousAnswer) this.state.answerFiles[key][sid] = previousAnswer;
+      else delete this.state.answerFiles[key][sid];
+    }
+    this._clearPendingPromptsForRun(turnNum, runId);
+    this.settleAttempt(attemptId, { status: 'superseded', reason: 'answer_recovered_before_retry', promptDelivered: false });
+    return true;
   }
 
   /**
@@ -683,23 +725,108 @@ class GroupChatOrchestrator {
     return true;
   }
 
+  roomQueueMessage(id) {
+    return this.state.messages.find(message => message.id === id && message.roomQueueStatus);
+  }
+
+  queueRoomMessage(args) {
+    const retry = args.retryRoomMessageId && this.roomQueueMessage(args.retryRoomMessageId);
+    if (args.retryRoomMessageId && !canRetryRoomQueueMessage(retry)) return null;
+    const previousPosition = retry ? this.state.messages.indexOf(retry) : -1;
+    // The cancelled dispatch can still be unwinding. Keep its receipt terminal
+    // while the explicitly retried message retains the same visible card ID.
+    const message = retry ? { ...retry } : this._appendMessage({
+      id: `q-${createRunId(this.meetingId, 0)}`, role: 'user', speaker: '你', origin: ORIGIN_USER,
+      roomQueueStatus: 'queued',
+      content: args.displayUserInput ?? args.userInput ?? '',
+      clientMessageId: args.clientMessageId,
+      roomQueueInput: args.userInput || '',
+      roomQueueTargets: Array.isArray(args.targetMemberIds) ? args.targetMemberIds.map(String) : undefined,
+      roomQueueRecipients: Array.isArray(args.recipientSids) ? args.recipientSids.map(String) : undefined,
+    });
+    if (retry) {
+      this.state.messages.splice(previousPosition, 1);
+      this.state.messages.push(message);
+    }
+    message.roomQueueStatus = 'queued';
+    delete message.roomQueueReason;
+    try { this._saveState('room_message_queued'); }
+    catch (error) {
+      this.state.messages.pop();
+      if (retry) this.state.messages.splice(previousPosition, 0, retry);
+      throw error;
+    }
+    return message;
+  }
+
+  // 用户停止了这一轮：这一轮的用户发言标 userStopped（落盘）。没收到这一轮的成员（比如还在冷启动、prompt 没投出去）
+  // 下一轮在「新增发言」里看到它时带「已停止」标注，不当成要回应的问题（真机 S5：数到 200 的长任务被停在投递之前，
+  // 下一轮的 prompt 把它当新增发言带了进去、又没说已停止，成员就去回应长任务，看起来像串轮）。
+  markTurnUserStopped(turnNum) {
+    const n = Number(turnNum);
+    if (!Number.isInteger(n) || n <= 0) return false;
+    let changed = false;
+    for (const message of this.state.messages) {
+      if (!message || message.turnNum !== n || message.userStopped || !transcript.isUserSpeech(message)) continue;
+      message.userStopped = true;
+      changed = true;
+    }
+    if (changed) this._saveState('turn_user_stopped', { turnNum: n });
+    return changed;
+  }
+
+  // 排队的这条已轮到自己、正等休眠成员唤醒（不是在等上一条）：气泡写「正在唤醒成员…」（2026-12-08 负责人 #544）。
+  // 只在内存里标，不单独落盘；转正（beginTurn）或结束排队时随消息一起消失。
+  setRoomQueueWaking(id, waking) {
+    const message = this.roomQueueMessage(id);
+    if (!message || message.roomQueueStatus !== 'queued' || !!message.roomQueueWaking === !!waking) return false;
+    if (waking) message.roomQueueWaking = true;
+    else delete message.roomQueueWaking;
+    this._bumpRevision('room_message_waking', { id, waking: !!waking });
+    return true;
+  }
+
+  finishRoomQueue(status, id = null, reason = null) {
+    const queued = this.state.messages.filter(message =>
+      message.roomQueueStatus === 'queued' && (!id || message.id === id));
+    if (!queued.length) return 0;
+    const finishing = new Set(queued);
+    this.state.messages = this.state.messages.filter(message => !finishing.has(message));
+    const position = this.state.messages.findIndex(message => message.roomQueueStatus === 'queued');
+    this.state.messages.splice(position < 0 ? this.state.messages.length : position, 0, ...queued);
+    for (const message of queued) {
+      message.roomQueueStatus = status;
+      message.roomQueueReason = reason;
+      delete message.roomQueueWaking;
+    }
+    this._saveState('room_message_queue_' + status);
+    return queued.length;
+  }
+
   beginTurn(userInput, opts = {}) {
+    const queuedMessage = opts.roomQueueMessageId && this.roomQueueMessage(opts.roomQueueMessageId);
+    if (opts.roomQueueMessageId && queuedMessage?.roomQueueStatus !== 'queued') return null;
     const requestedTurnNum = Number(opts.turnNum);
     const n = Number.isInteger(requestedTurnNum) && requestedTurnNum > 0
       ? requestedTurnNum
       : (this.state.currentTurn || 0) + 1;
     const appendUserMessage = opts.appendUserMessage !== false;
     const runId = String(opts.runId || createRunId(this.meetingId, n));
-    this.state.currentTurn = Math.max(this.state.currentTurn || 0, n);
-    this.state.currentMode = 'group';
-    this.state.activeRun = {
-      runId,
-      turnNum: n,
-      status: ATTEMPT_PREPARED,
-      startedAt: Date.now(),
-      updatedAt: Date.now(),
-      dispatchMode: opts.dispatchMode || 'group',
-    };
+    const previous = queuedMessage ? { currentTurn: this.state.currentTurn, currentMode: this.state.currentMode,
+      activeRun: this.state.activeRun, messages: this.state.messages } : null;
+    if (queuedMessage) this.state.messages = this.state.messages.filter(message => message !== queuedMessage);
+    if (!opts.detached) {
+      this.state.currentTurn = Math.max(this.state.currentTurn || 0, n);
+      this.state.currentMode = 'group';
+      this.state.activeRun = {
+        runId,
+        turnNum: n,
+        status: ATTEMPT_PREPARED,
+        startedAt: Date.now(),
+        updatedAt: Date.now(),
+        dispatchMode: opts.dispatchMode || 'group',
+      };
+    }
     let msg = this.state.messages.find(m => m.id === `u${n}` && m.role === 'user') || null;
     let didAppendUserMessage = false;
     if (appendUserMessage && !msg) {
@@ -722,9 +849,13 @@ class GroupChatOrchestrator {
       });
       didAppendUserMessage = true;
     }
-    if (!appendUserMessage && msg && msg.interruptedNote) delete msg.interruptedNote;
+    if (!opts.detached && !appendUserMessage && msg && msg.interruptedNote) delete msg.interruptedNote;
     if (msg && !msg.runId) msg.runId = runId;
-    this._saveState('run_started', { runId, turnNum: n, status: ATTEMPT_PREPARED });
+    try { this._saveState('run_started', { runId, turnNum: n, status: ATTEMPT_PREPARED }); }
+    catch (error) {
+      if (previous) Object.assign(this.state, previous);
+      throw error;
+    }
     return { turnNum: n, runId, userMessage: msg, didAppendUserMessage, revision: this.state.revision };
   }
 
@@ -986,7 +1117,7 @@ class GroupChatOrchestrator {
   }
   isRetiredRun(runId) { return !!(runId && Array.isArray(this.state.retiredRunIds) && this.state.retiredRunIds.includes(String(runId))); }
 
-  _appendMessage(msg) {
+  _appendMessage(msg, afterTurn = null) {
     const message = {
       createdAt: Date.now(),
       seq: Math.max(1, Number(this.state.nextMessageSeq) || 1),
@@ -994,7 +1125,14 @@ class GroupChatOrchestrator {
     };
     this.state.nextMessageSeq = message.seq + 1;
     message.anchor = rawMessageAnchor(this.meetingId, message.id);
-    this.state.messages.push(message);
+    const position = afterTurn === null ? -1 : this.state.messages.findLastIndex(item => item.turnNum === afterTurn);
+    if (position >= 0) this.state.messages.splice(position + 1, 0, message);
+    else if (message.roomQueueStatus === 'queued') this.state.messages.push(message);
+    else {
+      let end = this.state.messages.length;
+      while (end && this.state.messages[end - 1]?.roomQueueStatus === 'queued') end--;
+      this.state.messages.splice(end, 0, message);
+    }
     return message;
   }
 
@@ -1009,6 +1147,8 @@ class GroupChatOrchestrator {
     const memberId = this.ensureMemberIdentity(sid, details.memberId, { source: 'turn_prompt' });
     const attemptId = String(details.attemptId || createAttemptId(runId, memberId || sid));
     const createdAt = Number(details.createdAt) || Date.now();
+    const groupContext = this.state.groupContextPendingBySid?.[sid];
+    if (groupContext && !groupContext.attemptId) groupContext.attemptId = attemptId;
     for (const oldAttempt of Object.values(this.state.attempts || {})) {
       if (!oldAttempt || isTerminalAttemptStatus(oldAttempt.status)) continue;
       if (oldAttempt.sid !== sid || Number(oldAttempt.turnNum) !== Number(turnNum) || oldAttempt.runId === runId) continue;
@@ -1050,6 +1190,8 @@ class GroupChatOrchestrator {
       memberId,
       kind: details.kind || null,
       mode: details.mode || 'group',
+      ...(details.detached ? { detached: true } : {}),
+      ...(groupContext?.attemptId === attemptId ? { groupContext: _clone(groupContext) } : {}),
       status: ATTEMPT_PREPARED,
       promptHash: promptFingerprint(prompt),
       dispatchAt: Number(details.dispatchAt) || createdAt,
@@ -1060,6 +1202,39 @@ class GroupChatOrchestrator {
     };
     this._saveState('attempt_created', this.state.attempts[attemptId]);
     return _clone(this.state.pendingPrompts[key][sid]);
+  }
+
+  setAttemptPrompt(turnNum, sid, attemptId, prompt) {
+    const pending = this.state.pendingPrompts?.[String(turnNum)]?.[sid];
+    const attempt = this.state.attempts?.[attemptId];
+    if (!pending || pending.attemptId !== attemptId || !attempt || isTerminalAttemptStatus(attempt.status)) return false;
+    if (pending.prompt === prompt) return true;
+    pending.prompt = prompt;
+    attempt.promptHash = pending.promptHash = promptFingerprint(prompt);
+    if (this._activePrompts[turnNum]) this._activePrompts[turnNum][sid] = prompt;
+    this._saveState('attempt_prompt_prepared', { attemptId, turnNum, sid });
+    return true;
+  }
+
+  bindAttemptTurn(attemptId, providerTurnId, providerThreadId) {
+    const attempt = this.state.attempts?.[attemptId];
+    if (!attempt || (attempt.providerTurnId && attempt.providerTurnId !== providerTurnId)) return null;
+    const pending = this.state.pendingPrompts?.[String(attempt.turnNum)]?.[attempt.sid];
+    if (pending?.attemptId === attemptId) Object.assign(pending, { providerTurnId, providerThreadId });
+    return this.updateAttempt(attemptId, { providerTurnId, providerThreadId }, 'native_attempt_bound');
+  }
+
+  markNativeAnswerRuleDelivered(attemptId) {
+    const attempt = this.state.attempts?.[attemptId];
+    if (!attempt) return false;
+    const entry = this.answerFileFor(attempt.turnNum, attempt.sid);
+    if (entry?.writer !== 'hub' || entry.attemptId !== attemptId || !entry.nativeAnswerRule) return false;
+    const table = this.state.groupContextBySid ||= {};
+    const receipt = table[attempt.sid] ||= {};
+    if (receipt.nativeAnswerRule) return false;
+    receipt.nativeAnswerRule = true;
+    this._saveState('native_answer_rule_delivered', { attemptId, sid: attempt.sid, turnNum: attempt.turnNum });
+    return true;
   }
 
   getActivePrompt(turnNum, sid = null) {
@@ -1084,8 +1259,11 @@ class GroupChatOrchestrator {
       return;
     }
     for (const [sid, entry] of Object.entries(pending)) {
-      if (entry && entry.runId === runId) delete pending[sid];
+      if (entry?.runId !== runId) continue;
+      if (this._activePrompts[turnNum]) delete this._activePrompts[turnNum][sid];
+      delete pending[sid];
     }
+    if (this._activePrompts[turnNum] && !Object.keys(this._activePrompts[turnNum]).length) delete this._activePrompts[turnNum];
     if (Object.keys(pending).length === 0) delete this.state.pendingPrompts[key];
   }
 
@@ -1216,7 +1394,8 @@ class GroupChatOrchestrator {
       if (Number.isFinite(budget) && body.length > SINGLE_MESSAGE_INLINE_LIMIT) {
         body = `${body.slice(0, SINGLE_MESSAGE_INLINE_LIMIT)}\n…（这条太长，这里只给了开头；全文见群聊记录 #${seq}）`;
       }
-      const line = `#${seq} ${transcript.speakerOf(message)}：${body}`;
+      const stoppedNote = message.userStopped === true && transcript.isUserSpeech(message) ? '\n（用户已停止这一轮，不用回应这一条）' : '';
+      const line = `#${seq} ${transcript.speakerOf(message)}：${body}${stoppedNote}`;
       // 最新一条无论多长都要进去 —— 没有它，这一轮就完全接不上话。
       if (Number.isFinite(budget) && lines.length > 0 && used + line.length > budget) {
         omitted = i + 1;
@@ -1287,10 +1466,10 @@ class GroupChatOrchestrator {
   }
 
   /** 送达后才把 buildFirstDelta 登记的群规则 / 名单并入回执。 */
-  _commitGroupContext(sid) {
+  _commitGroupContext(sid, attempt) {
     if (!this.state.groupContextBySid || typeof this.state.groupContextBySid !== 'object') this.state.groupContextBySid = {};
     const pendingTable = this.state.groupContextPendingBySid || {};
-    const pending = pendingTable[sid] || null;
+    const pending = attempt ? attempt.groupContext : pendingTable[sid];
     const existing = this.state.groupContextBySid[sid];
     const receipt = existing && typeof existing === 'object' ? existing : {};
     if (!existing || (pending && pending.rules)) {
@@ -1303,7 +1482,7 @@ class GroupChatOrchestrator {
     }
     if (pending && Array.isArray(pending.roster)) receipt.roster = pending.roster;
     this.state.groupContextBySid[sid] = receipt;
-    if (pending) delete pendingTable[sid];
+    if (pending && (!attempt || pendingTable[sid]?.attemptId === attempt.attemptId)) delete pendingTable[sid];
   }
 
   /** 只推进真正送达者的游标；缺席、发送失败的保持原位，下一轮补上漏掉的内容。 */
@@ -1348,7 +1527,11 @@ class GroupChatOrchestrator {
     const providerTurnIdBy = isExistingTurn && turn.providerTurnIdBy && typeof turn.providerTurnIdBy === 'object' ? turn.providerTurnIdBy : {};
     const failureBy = isExistingTurn && turn.failureBy && typeof turn.failureBy === 'object' ? turn.failureBy : {};
     const runId = String(opts.runId || (this.state.activeRun && this.state.activeRun.runId) || (turn && turn.runId) || '');
-    for (const r of results) if (r && r.sid) this._fillAnswerFromChat(turnNum, r.sid, r.text, r.status);
+    results = results.filter(r => r?.sid && this._ownsAnswerAttempt(turnNum, r.sid, r.attemptId));
+    const writtenNative = new Set();
+    for (const r of results) {
+      if (this._writeSettledAnswer(turnNum, r.sid, r.text, r.status, r.attemptId)) writtenNative.add(r.sid);
+    }
     // 一位 AI 先完成、其他成员仍在跑时，patchTurnResult 会先把可用结果写进 messages。
     // 完整 turn 尚未建立时从这些持久消息恢复合并基线，避免最后一个成员结算时把
     // 先到结果（尤其手动同步救回的结果）覆盖或清空。
@@ -1394,7 +1577,7 @@ class GroupChatOrchestrator {
       const _sameAttempt = !_existingMsg || !_existingMsg.attemptId || !r.attemptId
         || String(_existingMsg.attemptId) === String(r.attemptId);
       const _hasCompletedResult = _prevStatus === 'completed'
-        && !!(by[sid] && String(by[sid]).trim().length)
+        && (!!(by[sid] && String(by[sid]).trim().length) || r.failure?.code === 'submission_unknown')
         && _sameAttempt
         && _existingMsg && _existingMsg.finality === 'provider_final';
       const _preserveExistingFinal = _hasCompletedResult && ['errored','handed_off'].includes(_rStatus);
@@ -1432,13 +1615,17 @@ class GroupChatOrchestrator {
         if (providerTurnIdBy[sid]) msg.providerTurnId = providerTurnIdBy[sid];
         if (failureBy[sid]) msg.failure = _clone(failureBy[sid]);
         else delete msg.failure;
-        if (_acceptIncomingContent && r.finality) msg.finality = r.finality;
-        if (_acceptIncomingContent && r.signalSource) msg.signalSource = r.signalSource;
+        if ((_acceptIncomingContent || writtenNative.has(sid)) && r.finality) msg.finality = r.finality;
+        if ((_acceptIncomingContent || writtenNative.has(sid)) && r.signalSource) msg.signalSource = r.signalSource;
         msg.updatedAt = Date.now();
         if (_srcPrompt) msg.sourcePrompt = _srcPrompt;
         // 迟到的无 reason errored 不抹掉已持久化的失败原因；非 errored 终态才清除。
         if (_failReason) msg.statusReason = _failReason;
         else if (byStatus[sid] !== 'errored') delete msg.statusReason;
+        // 停下的原因（用户停止、工作流停止、没收到停止确认等）单独记，卡片据此写「已停止：原因」（负责人 #544）。
+        // 迟到的无原因 interrupted 不抹掉已记的原因；换成别的结果才清。
+        if (byStatus[sid] === 'interrupted' && r.reason) msg.stopReason = String(r.reason);
+        else if (byStatus[sid] !== 'interrupted') delete msg.stopReason;
       } else {
         msg = this._appendMessage({
           id: messageId,
@@ -1457,7 +1644,8 @@ class GroupChatOrchestrator {
           ...(r.signalSource ? { signalSource: r.signalSource } : {}),
           sourcePrompt: _srcPrompt,
           ...(_failReason ? { statusReason: _failReason } : {}),
-        });
+          ...(byStatus[sid] === 'interrupted' && r.reason ? { stopReason: String(r.reason) } : {}),
+        }, turnNum);
       }
       aiMessages.push(msg);
 
@@ -1504,10 +1692,10 @@ class GroupChatOrchestrator {
       turn.attemptIdBy = attemptIdBy;
       turn.providerTurnIdBy = providerTurnIdBy;
       turn.failureBy = failureBy;
-      if (runId) turn.runId = runId;
+      if (runId && !opts.detached) turn.runId = runId;
       turn.lastUpdatedAt = Date.now();
       turn.meta = turn.meta && typeof turn.meta === 'object' ? turn.meta : {};
-      if (opts.dispatchMode) turn.meta.dispatchMode = opts.dispatchMode;
+      if (opts.dispatchMode && !opts.detached) turn.meta.dispatchMode = opts.dispatchMode;
     }
     if (opts.workflowRun && typeof opts.workflowRun === 'object' && opts.workflowRun.runId) {
       turn.meta = turn.meta && typeof turn.meta === 'object' ? turn.meta : {};
@@ -1544,7 +1732,7 @@ class GroupChatOrchestrator {
         : (results.length > 0 && results.every(result => result && ['errored', 'failed', 'absent'].includes(result.status)))
           ? ATTEMPT_FAILED
           : results.some(result => result && result.status === 'handed_off') ? 'handed_off' : ATTEMPT_COMPLETED;
-    const activeRunMatches = !this.state.activeRun || !runId || this.state.activeRun.runId === runId;
+    const activeRunMatches = !opts.detached && (!this.state.activeRun || !runId || this.state.activeRun.runId === runId);
     if (activeRunMatches) {
       this.state.currentMode = 'idle';
       if (this.state.activeRun) {
@@ -1646,12 +1834,54 @@ class GroupChatOrchestrator {
     const byTurn = this.state.answerFiles || (this.state.answerFiles = {});
     const key = String(Number(turnNum));
     const previous = byTurn[key]?.[sid];
-    (byTurn[key] || (byTurn[key] = {}))[sid] = { ...entry, ...(previous ? { hash: previous.hash, state: previous.state, outcome: previous.outcome } : {}) };
+    const sameFile = previous?.ready === entry.ready;
+    (byTurn[key] || (byTurn[key] = {}))[sid] = { ...(sameFile ? previous : {}), ...entry };
+    if (!sameFile && (previous || this.getAttempt(entry.attemptId)?.detached)) {
+      const msg = this.state.messages.find(m => m.role === 'assistant' && Number(m.turnNum) === Number(turnNum)
+        && m.sid === sid && !m.supplementReply && !isProgressUpdateMessage(m));
+      if (msg) {
+        Object.assign(msg, { content: '', status: 'thinking', attemptId: entry.attemptId, runId: entry.runId });
+        for (const field of ['answer', 'failure', 'statusReason', 'stopReason', 'providerTurnId', 'finality', 'signalSource', 'sourcePrompt']) delete msg[field];
+      }
+      const turn = this.state.turns.find(t => Number(t.n) === Number(turnNum));
+      if (turn) {
+        for (const field of ['by', 'byStatus', 'attemptIdBy', 'providerTurnIdBy', 'failureBy']) {
+          if (turn[field]) delete turn[field][sid];
+        }
+      }
+    }
     const keep = Number(turnNum) - 200;
     for (const k of Object.keys(byTurn)) if (Number(k) < keep) delete byTurn[k];
     this._saveState('answer_file_registered', { turnNum, sid });
   }
   answerFileFor(turnNum, sid) { return this.state.answerFiles?.[String(Number(turnNum))]?.[sid] || null; }
+  _ownsAnswerAttempt(turnNum, sid, attemptId) {
+    const incoming = this.state.attempts?.[attemptId];
+    if (incoming?.status === 'superseded' && incoming.reason === 'answer_recovered_before_retry') return false;
+    const entry = this.answerFileFor(turnNum, sid);
+    if (entry?.attemptId) return entry.attemptId === attemptId;
+    const currentId = this.state.pendingPrompts?.[String(turnNum)]?.[sid]?.attemptId
+      || this.state.turns.find(turn => turn.n === turnNum)?.attemptIdBy?.[sid];
+    return !this.getAttempt(currentId)?.detached || currentId === attemptId;
+  }
+  _writeSettledAnswer(turnNum, sid, text, status, attemptId, beforePublish) {
+    const entry = this.answerFileFor(turnNum, sid);
+    if (entry?.writer !== 'hub' || entry.kind !== 'plain') {
+      this._fillAnswerFromChat(turnNum, sid, text, status);
+      return false;
+    }
+    if (entry.attemptId !== attemptId || !['completed', 'manual_extracted', 'interrupted'].includes(status)) return false;
+    if (!String(text || '').trim() && status !== 'completed') return false;
+    const prior = this.state.messages.find(msg => msg.role === 'assistant' && msg.sid === sid
+      && Number(msg.turnNum) === Number(turnNum) && msg.attemptId === attemptId && !msg.supplementReply && !isProgressUpdateMessage(msg));
+    if (prior?.status === 'manual_extracted' && status !== 'manual_extracted') return false;
+    const GroupAnswers = require('./group-answer-files');
+    const got = GroupAnswers.writeNativeAnswer(entry, text);
+    beforePublish?.(got);
+    this.applyAnswerFile(turnNum, sid, got, { persist: false });
+    entry.sig = GroupAnswers.signature(entry);
+    return true;
+  }
   // 成员本轮正常答完但没写回答文件：把聊天里的最终回复落成回答文件并立即应用到卡片，
   // 免得流式时看得到的正文在结算瞬间变回「还没交」，小队与下一轮上下文也拿得到这份回答。
   _fillAnswerFromChat(turnNum, sid, text, status) {
@@ -1671,15 +1901,17 @@ class GroupChatOrchestrator {
       return false;
     }
   }
-  applyAnswerFile(turnNum, sid, { state, outcome = null, text, hash, readError = null }) {
+  applyAnswerFile(turnNum, sid, { state, outcome = null, text, hash, readError = null }, { persist = true, force = false } = {}) {
     const entry = this.answerFileFor(turnNum, sid);
-    if (!entry || (entry.hash === hash && entry.state === state && entry.outcome === outcome && (entry.readError || null) === readError)) return false;
+    if (!entry || (!force && entry.hash === hash && entry.state === state && entry.outcome === outcome
+        && (entry.readError || null) === readError)) return false;
     Object.assign(entry, { hash, state, outcome, readError, appliedAt: Date.now() });
     let msg = this.state.messages.find(m => m && Number(m.turnNum) === Number(turnNum)
       && m.role === 'assistant' && m.sid === sid && !m.supplementReply && !isProgressUpdateMessage(m));
     if (!msg) {
       msg = this._appendMessage({ id: `a${turnNum}-${entry.memberId || sid.slice(0, 8)}`, turnNum, role: 'assistant', sid,
-        memberId: entry.memberId || sid, speaker: entry.speaker || 'AI', content: '', status: 'handed_off' });
+        memberId: entry.memberId || sid, speaker: entry.speaker || 'AI', content: '', status: 'handed_off' },
+      turnNum);
     }
     if(state==='unreadable')text=String(msg.content || '');
     // A changed answer gets a new seq so peers whose cursor already passed it
@@ -1693,7 +1925,7 @@ class GroupChatOrchestrator {
     msg.updatedAt = entry.appliedAt;
     const turn = this.state.turns.find(t => t.n === Number(turnNum));
     if (turn) (turn.by || (turn.by = {}))[sid] = text;
-    this._saveState('answer_file_applied', { turnNum, sid, state, outcome });
+    if (persist) this._saveState('answer_file_applied', { turnNum, sid, state, outcome });
     return true;
   }
 
@@ -1713,8 +1945,10 @@ class GroupChatOrchestrator {
     signalSource,
     finality,
     completedAt,
+    beforePublish,
+    promptDelivered,
   } = {}) {
-    if (runId && this.isRetiredRun(runId)) return null;
+    if ((runId && this.isRetiredRun(runId)) || !this._ownsAnswerAttempt(turnNum, sid, attemptId)) return null;
     const turn = this.state.turns.find(t => t.n === turnNum);
     const userMsg = this.state.messages.find(m => m && m.role === 'user' && Number(m.turnNum) === Number(turnNum));
     // turns 只在全员结算后创建；进行中/崩溃中断轮次仍有 u{n}，允许先保存可用结果。
@@ -1729,7 +1963,7 @@ class GroupChatOrchestrator {
     const attemptIdBy = pending ? {} : (turn.attemptIdBy = turn.attemptIdBy || {});
     const providerTurnIdBy = pending ? {} : (turn.providerTurnIdBy = turn.providerTurnIdBy || {});
     const failureBy = pending ? {} : (turn.failureBy = turn.failureBy || {});
-    this._fillAnswerFromChat(turnNum, sid, text, status);
+    const wroteNative = this._writeSettledAnswer(turnNum, sid, text, status, attemptId, beforePublish);
     let msg = this.state.messages.find(m => m && Number(m.turnNum) === Number(turnNum)
       && m.role === 'assistant' && m.sid === sid && !m.supplementReply && !isProgressUpdateMessage(m));
     if (status === 'handed_off' && !String(text || '').trim()
@@ -1783,7 +2017,7 @@ class GroupChatOrchestrator {
         ...(finality ? { finality } : {}),
         ...(signalSource ? { signalSource } : {}),
         ...(sourcePrompt ? { sourcePrompt } : {}),
-      });
+      }, turnNum);
     } else {
       if (_acceptIncomingContent) msg.content = text;
       msg.status = _finalStatus;
@@ -1795,16 +2029,30 @@ class GroupChatOrchestrator {
       if (providerTurnId) msg.providerTurnId = String(providerTurnId);
       if (failure) msg.failure = _clone(failure);
       else if (_finalStatus !== 'errored') delete msg.failure;
-      if (_acceptIncomingContent && finality) msg.finality = finality;
-      if (_acceptIncomingContent && signalSource) msg.signalSource = signalSource;
+      if ((_acceptIncomingContent || wroteNative) && finality) msg.finality = finality;
+      if ((_acceptIncomingContent || wroteNative) && signalSource) msg.signalSource = signalSource;
     }
     msg.patchedAt = patchedAt;
     if (typeof thinkSec === 'number') msg.thinkSec = thinkSec;
     if (tokens && typeof tokens.total === 'number') msg.tokens = tokens.total;
     if (_finalStatus === 'errored' && (failure || statusReason)) msg.statusReason = String((failure && failure.code) || statusReason);
-    else if (_acceptIncomingContent) delete msg.statusReason;
+    else if (_finalStatus !== 'errored') delete msg.statusReason;
+    if (_finalStatus === 'interrupted' && statusReason) msg.stopReason = String(statusReason);
+    else if (_finalStatus !== 'interrupted') delete msg.stopReason;
 
     if (attemptId) {
+      const attempt = this.state.attempts?.[attemptId];
+      if (attempt && userMsg && promptDelivered === true && ['completed', 'manual_extracted'].includes(_finalStatus)) {
+        const deliveredIdx = this.state.messages.indexOf(userMsg);
+        const deliveredSeq = Number.isInteger(userMsg.seq) ? userMsg.seq : deliveredIdx + 1;
+        if (deliveredSeq > (this.state.lastDeliveredSeq[sid] ?? 0)) {
+          this.state.lastDeliveredSeq[sid] = deliveredSeq;
+          this.state.lastDeliveredIdx[sid] = deliveredIdx;
+          this._commitGroupContext(sid, attempt);
+        }
+      }
+      const verifiedUnsentAfterRestart = failure?.code === 'restart_queued_not_sent' && promptDelivered === false
+        && this.state.attempts?.[attemptId]?.failure?.restartInterrupted === true;
       this.settleAttempt(attemptId, {
         status: _finalStatus,
         text,
@@ -1814,7 +2062,8 @@ class GroupChatOrchestrator {
         signalSource,
         finality,
         completedAt,
-      }, { persist: false, allowTerminalPatch: _incomingIsManual || finality === 'provider_final' });
+        promptDelivered,
+      }, { persist: false, allowTerminalPatch: _incomingIsManual || finality === 'provider_final' || verifiedUnsentAfterRestart });
     }
 
     this._saveState('attempt_result_persisted', {

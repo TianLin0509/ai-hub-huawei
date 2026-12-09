@@ -184,20 +184,28 @@ function overlay(src, appDir) {
   step('overlaid tree', { dirs: OVERLAY, rootDiffs: report.rootDiffs, missingDeps: report.missingDeps });
 }
 
-// ---------------------------------------------------------------- Claude Code from the installed Hub components
-// An isolated Hub only trusts components under its own data dir, so the Claude Code the production Hub installed is
-// copied once per round into the stage (read-only on the source) with a one-entry installed.json.
+// ---------------------------------------------------------------- CLI components from the installed Hub (Claude Code, DSH)
+// An isolated Hub only trusts components under its own tools root, so the components the production Hub installed are
+// copied once per round into one stage tools dir (read-only on the source) with an installed.json listing just them.
+// DSH runs as `node <dir>/node_modules/@deepseek-ai/dsh/lib/bin.js`: the Hub-managed node component is copied along when
+// the production Hub has one (core/cli-tools/registry.js accepts a dsh entry only with both DSH packages present).
 let CLAUDE_TOOLS = null;
-function copyClaudeTools(stage) {
+function copyTools(stage, ids) {
   const src = path.join(os.homedir(), '.ai-hub-community', 'tools');
-  const entry = (readJson(path.join(src, 'installed.json')).tools || {}).claude;
-  if (!entry || !entry.dir || !entry.bin) throw new Error('no Claude Code in the installed Hub components');
-  const dst = path.join(stage, 'tools');
-  robocopy(path.join(src, entry.dir), path.join(dst, entry.dir));
-  if (!fs.existsSync(path.join(dst, entry.dir, entry.bin))) throw new Error('Claude Code copy incomplete');
-  fs.writeFileSync(path.join(dst, 'installed.json'), JSON.stringify({ schema: 1, tools: { claude: entry } }));
-  report.claude = { version: entry.version || null, bin: entry.bin };
-  step('copied Claude Code component', report.claude);
+  const all = readJson(path.join(src, 'installed.json')).tools || {};
+  const dst = path.join(stage, 'tools'); const picked = {};
+  const want = [...ids, ...(ids.includes('dsh') && all.node ? ['node'] : [])];
+  for (const id of want) {
+    const entry = all[id];
+    if (!entry || !entry.dir) { if (id === 'node') continue; throw new Error(`no ${id} in the installed Hub components (install it in the Hub first)`); }
+    robocopy(path.join(src, entry.dir), path.join(dst, entry.dir));
+    const probe = id === 'dsh' ? path.join(dst, entry.dir, 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js') : entry.bin ? path.join(dst, entry.dir, entry.bin) : path.join(dst, entry.dir);
+    if (!fs.existsSync(probe)) throw new Error(`${id} component copy incomplete`);
+    picked[id] = entry;
+    report[id === 'claude' ? 'claude' : id === 'dsh' ? 'dsh' : 'node'] = { version: entry.version || null, bin: entry.bin || null };
+  }
+  fs.writeFileSync(path.join(dst, 'installed.json'), JSON.stringify({ schema: 1, tools: picked }));
+  step('copied Hub components', Object.fromEntries(Object.entries(picked).map(([k, v]) => [k, v.version || null])));
   return dst;
 }
 
@@ -304,7 +312,8 @@ const dropLock = () => { try { if (readJson(LOCK).pid === process.pid) fs.rmSync
     report.stage = stage;
     const { exe, appDir } = await prepareStage(stage);
     overlay(buildTree(stage), appDir);
-    if (flag('--with-claude')) CLAUDE_TOOLS = copyClaudeTools(stage);
+    const toolIds = [...(flag('--with-claude') ? ['claude'] : []), ...(flag('--with-dsh') ? ['dsh'] : [])];
+    if (toolIds.length) CLAUDE_TOOLS = copyTools(stage, toolIds);
     for (let i = 0; i < REPEAT; i++) await runDriver(i, exe, appDir, stage);
     const n = report.runs.length;
     report.summary = { runs: n, passed: report.runs.filter(r => r.passed).length,
@@ -317,7 +326,7 @@ const dropLock = () => { try { if (readJson(LOCK).pid === process.pid) fs.rmSync
     dropLock();
     report.elapsedS = secs(); save();
     const compact = { tool: report.tool, ok: report.ok, error: report.error, variant: VARIANT, installedVersion: report.installedVersion, testedVersion: report.testedVersion,
-      rootDiffs: report.rootDiffs, missingDeps: report.missingDeps, claude: report.claude, guards: report.guards.map(g => `${g.label}:${g.check}:${g.ok}`), passed: report.summary ? `${report.summary.passed}/${report.summary.runs}` : null,
+      rootDiffs: report.rootDiffs, missingDeps: report.missingDeps, claude: report.claude, dsh: report.dsh, guards: report.guards.map(g => `${g.label}:${g.check}:${g.ok}`), passed: report.summary ? `${report.summary.passed}/${report.summary.runs}` : null,
       route: report.route, runs: report.runs.map(r => ({ i: r.i, passed: r.passed, ok: r.checks.filter(c => c.ok).length, n: r.checks.length, s: Math.round(r.ms / 1000), left: r.leftoverPids, ...(r.samples ? { samples: r.samples } : {}) })),
       cleanup: report.cleanup, out: OUT, elapsedS: report.elapsedS };
     // exit as soon as the line is written: any handle left behind (a child's pipe, a timer) must not hold the remote slot

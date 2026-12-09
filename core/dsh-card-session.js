@@ -20,8 +20,10 @@ class DshCardSession extends AcpSession {
     this.failures = [];
     // 释放走严格路径（closeStrict）。默认 false，旧卡片接力不变。
     this.managedByChannel = options.managedByChannel === true;
+    this.liveTap = this.managedByChannel || options.liveTap === true;
     this.options.clientFactory = () => {
       const client = new HostedAcpClient(this.host, { strict: this.managedByChannel });
+      if (!this.managedByChannel && this.liveTap) client.on('stream', row => this.liveStream(client, row));
       if (this.managedByChannel) {
         client.on('close-failed', event => this.emit('close-failed', event));
         client.on('stream', row => this.liveStream(client, row));
@@ -44,6 +46,8 @@ class DshCardSession extends AcpSession {
     if (frame.type === 'start') {
       // 帧文件有读取延迟：开始时间早于上一次整段落定的，属于已落定的那条，不再显示。
       if (Number(row.at) && Number(row.at) <= live.committedAt) return;
+      // 早于本轮开始的帧属于上一轮（迟到），不显示进这一轮。
+      if (Number(row.at) && Number(this.active.at) && Number(row.at) < Number(this.active.at)) return;
       live.attempts.set(key, { at: Date.now(), text: '', thinking: '' });
       return;
     }
@@ -76,8 +80,8 @@ class DshCardSession extends AcpSession {
 
   notification(message) {
     const kind = message?.method === 'session/update' && message.params?.sessionId === this.threadId ? message.params.update?.sessionUpdate : null;
-    if (this.managedByChannel && kind === 'agent_thought_chunk') this.dropLive('thought');
-    if (this.managedByChannel && kind === 'agent_message_chunk') this.dropLive('message');
+    if (this.liveTap && kind === 'agent_thought_chunk') this.dropLive('thought');
+    if (this.liveTap && kind === 'agent_message_chunk') this.dropLive('message');
     return super.notification(message);
   }
 
@@ -204,15 +208,93 @@ class DshCardSession extends AcpSession {
     });
   }
 
+  // 轮次终态事件带上本轮的提交身份（clientSubmissionId = 群聊 attemptId）：群聊只收身份对得上的完成事件，
+  // 缺了会被拒收、一直等到超时。基类已带时不改。覆盖 finish 的完成 / 失败 / 中断、后端退出、原地恢复、回落终端各条路径。
+  lifecycle(type, extra = {}) {
+    // 只有轮次生命周期事件在没带 turnId 时才按当前 runtime.turnId 补；别的事件不猜，免得补上上一轮的编号。
+    const turnId = extra.turnId ?? (TURN_EVENTS.has(type) ? this.runtime?.turnId : null);
+    if (type === 'prompt-submitted' && extra.clientSubmissionId && this.active?.turnId) {
+      (this.turnSubmissions ||= new Map()).set(this.active.turnId, extra.clientSubmissionId);
+      if (this.turnSubmissions.size > 64) this.turnSubmissions.delete(this.turnSubmissions.keys().next().value);
+    }
+    if (!extra.clientSubmissionId && turnId) {
+      const id = (this.active && this.active.turnId === turnId ? this.active.id : null) || this.turnSubmissions?.get(turnId) || null;
+      if (id) extra = { ...extra, clientSubmissionId: id };
+    }
+    return super.lifecycle(type, extra);
+  }
+
+  // 卡片已决定改回终端：新消息不再交给这个正在收尾的会话，按 CodeAgent 回落同一口径抛「交接中、没发出」，
+  // 由发送方等终端建好后重发。
+  async send(text, options = {}) {
+    if (this.fellBack) throw handoverError();
+    try { return await super.send(text, options); }
+    // 用户取消启动的那条（startCancelled）不改写成「交接中」：交接会让发送方等终端建好后重发，取消了的消息照样发出去（复核 d97355388 P1-2）。
+    catch (error) { if (this.fellBack && error?.notSent && !error.startCancelled) throw handoverError(); throw error; }
+  }
+
+  // 启动阶段（initialize、session/new 或 session/load）宿主就退出或启动失败：基类把这次启动记成失败、会话从此连不上，
+  // 旧卡片接力也不会自动恢复（连接是 Hub 自己关的）。这里按回落处理：在途轮落成终态、改回终端；
+  async _start() {
+    const cancelSeq = this.startCancelSeq || 0;
+    try { return await super._start(); }
+    catch (error) {
+      // 用户在启动中点了停止（cancelStart）：不是启动失败，不改回终端，卡片停在「已取消启动」（复核 d97355388 P1-2）。
+      const cancelled = (this.startCancelSeq || 0) !== cancelSeq;
+      if (!cancelled && !this.managedByChannel && !this.closed && !this.killing) this.fallBack('DSH 卡片启动失败：' + (error?.message || error));
+      throw error;
+    }
+  }
+
+  // 改回终端（只做一次）：先给在途轮终态，再发 card-fallback，由主进程改建终端会话。
+  fallBack(reason) {
+    // 已经在关闭或被 kill（用户关掉、休眠、重建替换）：不再发回落，免得关掉的会话又被改建出来。
+    if (this.fellBack || this.closed || this.killing) return;
+    this.fellBack = true;
+    this.abortInFlight();
+    this.emit('card-fallback', { reason });
+  }
+
+  // 进程中断时把在途的轮次落成「已中断」：历史标 interrupted、readOutcome 按 turnId 可取，并发 turn-aborted，
+  // 等这一轮的人（群聊卡片等）立刻收到终态，不必等到超时。原地恢复和回落终端两条路径都调用；只处理一次。
+  abortInFlight(message = 'DSH 进程中断，这一轮没有跑完') {
+    const interrupted = [...this.history.values()].filter(turn => turn.status === 'inProgress');
+    const abortedAt = Date.now();
+    const active = this.active;
+    // 逐字实况的临时文本不落盘（与 finish 一致）。
+    if (this.live) { for (const [id, item] of this.items) if (item.live) this.items.delete(id); this.live = null; }
+    // 第 3 级：重启遗留的轮次（内存里已没有在途提交），从落盘的用户消息上取提交号。
+    const submissionOf = turnId => (active && active.turnId === turnId ? active.id : null) || this.turnSubmissions?.get(turnId)
+      || (this.history.get(turnId)?.items || []).find(item => item?.type === 'userMessage' && item.clientId)?.clientId || null;
+    for (const turn of interrupted) {
+      const clientSubmissionId = submissionOf(turn.id);
+      this.history.set(turn.id, { ...turn, status: 'interrupted', hubCompletedAt: abortedAt, error: message });
+      this.completed.set(turn.id, { text: '', status: 'interrupted', completedAt: abortedAt, error: message, ...(clientSubmissionId ? { clientSubmissionId } : {}) });
+    }
+    const submission = this.runtime.submission;
+    if (submission?.status === 'unknown') this.runtime = { ...this.runtime, submission: { ...submission, status: 'reviewed' } };
+    if (active) {
+      clearTimeout(active.timer); clearTimeout(active.cancelTimer);
+      // 还没确认收下的提交：让发送方拿到失败（已确认的 reject 无效果）。
+      try { active.reject?.(Object.assign(new Error(message), { uncertain: true })); } catch {}
+    }
+    this.active = null;
+    try { this.persist(); } catch (error) { console.warn('[dsh-card] 中断记录保存失败：', error?.message || error); }
+    for (const turn of interrupted) {
+      const clientSubmissionId = submissionOf(turn.id);
+      try { this.lifecycle('turn-aborted', { turnId: turn.id, text: '', completedAt: abortedAt, finality: 'provider_final', message,
+        ...(clientSubmissionId ? { clientSubmissionId } : {}) }); }
+      catch (error) { console.warn('[dsh-card] 中断事件发送失败：', error?.message || error); }
+    }
+    return interrupted;
+  }
+
   async recover(client, error) {
     if (this.managedByChannel) return;
-    if (this.closed || this.killing || this.client !== client || this.recovering || this.fellBack) return;
+    if (this.closed || this.killing || this.client !== client || this.recovering || this.fellBack || this.startCancelledClient === client) return;
     this.recovering = true;
-    const fallBack = reason => {
-      if (this.fellBack) return;
-      this.fellBack = true;
-      this.emit('card-fallback', { reason });
-    };
+    // 回落终端（审查 P1②）：在途那一轮同样先落成「已中断」，再交给终端改建。
+    const fallBack = reason => this.fallBack(reason);
     const now = Date.now();
     this.failures = [...this.failures.filter(at => now - at < RECOVER_WINDOW_MS), now];
     if (this.failures.length > RECOVER_MAX) {
@@ -223,13 +305,7 @@ class DshCardSession extends AcpSession {
     await new Promise(resolve => setTimeout(resolve, RECOVER_DELAY_MS));
     if (this.closed || this.killing || this.client !== client) { this.recovering = false; return; }
     try {
-      const interrupted = [...this.history.values()].filter(turn => turn.status === 'inProgress');
-      for (const turn of interrupted) {
-        this.history.set(turn.id, { ...turn, status: 'interrupted', hubCompletedAt: Date.now(), error: 'DSH 进程中断，这一轮没有跑完' });
-      }
-      const submission = this.runtime.submission;
-      if (submission?.status === 'unknown') this.runtime = { ...this.runtime, submission: { ...submission, status: 'reviewed' } };
-      this.active = null;
+      const interrupted = this.abortInFlight();
       await this.reconnect();
       this.emit('action-error', interrupted.length
         ? 'DSH 进程刚才中断，已自动恢复。上一轮没有跑完，没有自动重发，请看结果后决定是否再发一次。'
@@ -254,6 +330,12 @@ class DshCardSession extends AcpSession {
     if (!release) { finish(); return; }
     Promise.resolve(release).catch(() => {}).finally(finish);
   }
+}
+
+const TURN_EVENTS = new Set(['turn-start', 'turn-started', 'turn-complete', 'turn-error', 'turn-aborted']);
+
+function handoverError() {
+  return Object.assign(new Error('这个会话正在改回终端方式，消息没有发出'), { code: 'SERVE_FALLBACK_HANDOVER', notSent: true });
 }
 
 module.exports = { DshCardSession };

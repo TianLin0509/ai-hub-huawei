@@ -46,6 +46,7 @@ if (typeof document !== 'undefined') (function () {
   const ADVANCED_GROUP = require('../core/distribution').featureEnabled('advancedGroupChat');
   const DevFile = require('../core/dev-file-workflow.js');
   const GroupAnswers = require('../core/group-answer-files.js');
+  const { isNativeMember, usesRoomQueue, canRetryRoomQueueMessage } = require('../core/groupchat-native-member');
   const Delivery = require('../core/delivery-workflow.js');
   const DeliveryControls = require('./delivery-workflow-controls.js');
   const Conversation = require('../core/conversation-workflow.js');
@@ -1438,7 +1439,7 @@ if (typeof document !== 'undefined') (function () {
       soft_alert: '等待中…',
       awaiting_binding: '已开工 · 等待绑定记录',
       awaiting_final_text: '待确认 · 正在核对本轮答案',
-      recovering: '正在恢复本轮',
+      recovering: partial?.reason === 'native_record_checking' ? '正在核对后台记录' : '正在恢复本轮',
       send_stuck: '⚠ 输入卡顿，请点 📤 发送',
       errored: '错误',
       submission_unknown: '待核对',
@@ -2097,9 +2098,64 @@ if (typeof document !== 'undefined') (function () {
 
   // 「停止本轮」：向本轮所有在跑成员下发中断（后端 = watcher 结算 interrupted + PTY 写 ESC），
   //   同时停掉可能在跑的串行/循环工作流。失败诚实报错，不假装已停。
+  // 停止的即时反馈（负责人 #689，真机 G10：点停止 2 秒内界面没变化，用户连点）：点下的同一拍按钮变忙、禁用，
+  // 正在回答的卡片写「正在停止…」；主进程回话后清掉，之后按成员真实状态显示（卡片成员等引擎确认时仍是「正在停止…」）。
+  // 房间 → { ipc：停止请求还在路上, until：有成员在等停止确认时最多保持到这一刻 }。
+  // 主进程回话比「成员正在停止」的状态推送早到（约 5 毫秒）：回话里带了等确认的成员，就保持「正在停止…」到这一轮真的结束，
+  // 不在空窗里弹回「进行中 ⏹ 停止」、也不让人再点出第二次停止（复核 f70cdd5b0 P1-2）。
+  function _gcStoppingMeetings() {
+    if (!globalThis.__gcStoppingMeetings) globalThis.__gcStoppingMeetings = new Map();
+    return globalThis.__gcStoppingMeetings;
+  }
+  // 清掉这个房间的停止状态（这一轮结束、抢救、本地运行态清空、到期）：不残留进下一轮把停止按钮锁住（复核 b3e000f83 P1-1）。
+  function _gcClearStopping(meetingId) {
+    const entry = _gcStoppingMeetings().get(meetingId);
+    if (!entry) return false;
+    clearTimeout(entry.timer);
+    _gcStoppingMeetings().delete(meetingId);
+    return true;
+  }
+  function _gcMeetingStopping(meeting) {
+    if (!meeting) return false;
+    const entry = _gcStoppingMeetings().get(meeting.id);
+    if (entry) {
+      const turnNow = Number(_gcPanelState[meeting.id]?.currentTurn) || null;
+      // 只在本地轮号已经越过停止的那一轮时失效；本地还没追上主进程报的轮号（还是旧的）不算换轮。
+      // turnNum 为 0 表示停的时候还没有任何一轮（全新房间唤醒期），之后开跑的第 1 轮也算越过（复核 69a36062e D1）。
+      const sameTurn = entry.turnNum == null || !turnNow || turnNow <= entry.turnNum;
+      if (entry.ipc || (sameTurn && Date.now() < entry.until && _isGroupTurnRunning(meeting))) return true;
+      _gcClearStopping(meeting.id);
+    }
+    return (meeting.subSessions || []).some(sid => sessions.get(sid)?.nativeRuntime?.cancellation?.status === 'pending');
+  }
+  function _gcPaintStopping(on) {
+    for (const el of document.querySelectorAll('[data-gc-stop-turn], [data-file-stop]')) {
+      if (on) { el.setAttribute('disabled', ''); el.setAttribute('aria-busy', 'true'); }
+      else { el.removeAttribute('disabled'); el.removeAttribute('aria-busy'); }
+      el.classList?.toggle('is-busy', !!on);
+      const label = el.querySelector?.('strong') || el;
+      if (on) { if (label.dataset && label.dataset.idleText == null) label.dataset.idleText = label.textContent; label.textContent = '正在停止…'; }
+      else if (label.dataset && label.dataset.idleText != null) { label.textContent = label.dataset.idleText; delete label.dataset.idleText; }
+    }
+    if (!on) return;
+    for (const article of document.querySelectorAll('article.mr-gc-msg[data-answer-running="true"]')) {
+      let status = article.querySelector('.mr-gc-answer-status');
+      if (!status) {
+        status = document.createElement('span');
+        status.className = 'mr-gc-answer-status';
+        article.querySelector('.mr-gc-meta')?.appendChild(status);
+      }
+      status.textContent = '正在停止…';
+    }
+  }
+
   async function _handleGcStopTurn(meeting) {
     const m = (meeting && meetingData[meeting.id]) || meeting || meetingData[activeMeetingId];
     if (!m || !m.id) return;
+    if (_gcMeetingStopping(m)) { _showGcEscapeNotice('正在停止本轮，请稍候', 'info'); return; }
+    const stopEntry = { ipc: true, until: Date.now() + 25000, turnNum: Number(_gcPanelState[m.id]?.currentTurn) || null, timer: null };
+    _gcStoppingMeetings().set(m.id, stopEntry);
+    _gcPaintStopping(true);
     try {
       const r = await ipcRenderer.invoke('groupchat:interrupt', { meetingId: m.id });
       if (!r || r.ok === false) {
@@ -2107,7 +2163,29 @@ if (typeof document !== 'undefined') (function () {
         return;
       }
       const n = Math.max(Array.isArray(r.stopped) ? r.stopped.length : 0, Array.isArray(r.signaled) ? r.signaled.length : 0);
-      const nativePending = (m.subSessions || []).some(sid => sessions.get(sid)?.nativeRuntime?.cancellation?.status === 'pending');
+      const awaiting = Array.isArray(r.awaitingStopConfirm) && r.awaitingStopConfirm.length > 0;
+      // 轮号按主进程说的认（复核 35126464c P1-2、69a36062e D1/D2）：发第 2 轮时停止按钮先亮、本地 currentTurn 还是 1，
+      // 点下去记的是旧轮号。主进程报的 turnNum 就是这次停止的精确上限：被停、还没开轮的派发不会推进 currentTurn
+      // （dispatcher 从 meetingInFlightTurns++ 到 beginTurn 之间被停都会提前退出）；没有轮号记 0。
+      // 之后本地轮号越过它（新一轮开跑）就失效，不把下一轮锁在「正在停止…」。
+      const stoppedSome = awaiting || (Array.isArray(r.stopped) && r.stopped.length > 0);
+      if ('turnNum' in r && (stoppedSome || r.pendingDispatch)) stopEntry.turnNum = Number(r.turnNum) > 0 ? Number(r.turnNum) : 0;
+      // 有成员在等停止确认，或这一轮还卡在投递前（成员冷启动，pendingDispatch）：保持「正在停止…」到这一轮真的结束。
+      // 兜底上限：等确认最多 15+3 秒，取 25 秒；冷启动真机要 44–57 秒，取 90 秒。到期自动收起、按钮和卡片重绘回真实状态
+      // （这一轮还在跑就恢复成可点的「进行中 ⏹ 停止」，可以再停一次）。
+      if (awaiting || r.pendingDispatch) {
+        stopEntry.ipc = false;
+        stopEntry.until = Date.now() + (r.pendingDispatch && !awaiting ? 90000 : 25000);
+        stopEntry.timer = setTimeout(() => {
+          if (_gcStoppingMeetings().get(m.id) !== stopEntry) return;
+          _gcClearStopping(m.id);
+          _gcPaintStopping(false);
+          try { _renderActivePanelFromCache(meetingData[m.id] || m); } catch { /* 下一次推送照常重绘 */ }
+          // 输入栏芯片和文件模式的停止按钮由 _updateInputPreflight 画，到期也要重画（复核 35126464c P2-a）。
+          try { _updateInputPreflight(meetingData[m.id] || m); } catch { /* 下一次推送照常重绘 */ }
+        }, stopEntry.until - Date.now());
+      }
+      const nativePending = awaiting || (m.subSessions || []).some(sid => sessions.get(sid)?.nativeRuntime?.cancellation?.status === 'pending');
       const loopTail = r.loopStopped ? '，工作流已一并停止' : '';
       _showGcEscapeNotice(n > 0
         ? nativePending ? `已发送停止请求：等待原生 Harness 确认${loopTail}` : `已停止本轮：${n} 位 AI 收到中断信号${loopTail}`
@@ -2116,6 +2194,10 @@ if (typeof document !== 'undefined') (function () {
           : `本轮已经没有正在回答的 AI，状态已收回待命${loopTail}`);
     } catch (e) {
       _showGcEscapeNotice('停止本轮异常：' + (e && e.message ? e.message : String(e)), 'error');
+    } finally {
+      if (_gcStoppingMeetings().get(m.id) === stopEntry && stopEntry.ipc) _gcStoppingMeetings().delete(m.id);
+      if (!_gcMeetingStopping(m)) _gcPaintStopping(false);
+      try { _renderActivePanelFromCache(m); } catch { /* 下一次推送照常重绘 */ }
     }
   }
 
@@ -2320,33 +2402,22 @@ if (typeof document !== 'undefined') (function () {
   // 2026-07-12 maintainer：watcher settle 的失败原因 → 用户能看懂的中文标签。
   //   原因来源：turn-completion-watcher 的 markErrored/markProcessExit（经
   //   orchestrator statusReason 持久化 / partial-update reason 实时透传）。
-  function _gcFailReasonLabel(reason, dev = false) {
-    const failure = reason && typeof reason === 'object' ? reason : null;
-    const r = String((failure && failure.code) || reason || '').trim();
-    if (!r) return '';
-    if (r === 'submission_unknown') return '本条是否受理或完成尚未确认；请打开会话核对原生历史，Hub 不会自动重发';
-    if (dev) {
-      const label = { quota_exceeded: '额度已用尽', rate_limited: '请求触发限流',
-        network_interrupted: '网络连接中断', provider_unavailable: '服务暂时不可用',
-        context_limit: '上下文过长', runtime_exited: 'Agent 已退出',
-        response_timeout: '等待回答超时', provider_error: 'Agent 本轮异常结束' }[r];
-      if (label) return `${label}；已有发言保留，处理后发送“继续”接续当前阶段`;
+  const _gcFailReasonLabel = AnswerCardState.failureReasonLabel;
+
+  // 成员冷启动：记下每名成员这次开始启动的时间（启动信号消失就清掉），卡片据此写「已用 N 秒」，超时落终态。
+  const _gcColdStarts = AnswerCardState.coldStartTracker();
+  let _gcColdStartTimer = null;
+  function _gcColdStart(session, sid) {
+    const startup = _gcColdStarts.state(sid, session);
+    // 启动中每 5 秒重画一次，让「已用 N 秒」和超时终态自己出现；到了超时终态就不再续期。
+    if (startup && startup.phase !== 'timeout' && !_gcColdStartTimer) {
+      _gcColdStartTimer = setTimeout(() => {
+        _gcColdStartTimer = null;
+        if (_gcColdStarts.active()) { try { _renderActivePanelFromCache(); } catch { /* 只影响计时显示 */ } }
+      }, 5000);
+      _gcColdStartTimer.unref?.();
     }
-    if (r === 'quota_exceeded') return '额度已用尽；其他成员回答已保留，额度恢复或切换账号后可只重试本家';
-    if (r === 'rate_limited') return '请求触发限流；请等待后只重试本家，Hub 不会自动重复发送';
-    if (r === 'network_interrupted') return '网络连接中断；已保留现有输出，网络恢复后可只重试本家';
-    if (r === 'provider_unavailable') return '服务暂时不可用；稍后可只重试本家';
-    if (r === 'context_limit') return '上下文过长；精简上下文后可只重试本家';
-    if (r === 'runtime_exited') return 'Agent 运行载体已退出；可重新拉起后只重试本家';
-    if (r === 'response_timeout') return '等待回答超时；请先查看运行证据，再只重试本家';
-    if (r === 'provider_error') return 'Agent 本轮异常结束；请查看运行证据后再重试';
-    if (r === 'awaiting_session_resume') return '等待该成员会话唤醒后继续收取结果';
-    if (r === 'transcript_binding_pending') return 'Agent 已开工，正在等待 transcript/rollout 绑定';
-    if (r === 'auth_required') return '检测到登录失效横幅，可能需要 /login';
-    if (/cli_self_exit/i.test(r)) return 'CLI 自行退出，PTY 回到宿主 shell';
-    if (/pty exit/i.test(r)) return 'CLI 进程退出';
-    if (/promise rejected/i.test(r)) return '内部等待异常';
-    return r.length > 60 ? r.slice(0, 60) + '…' : r;
+    return startup;
   }
 
   function _renderAnswerCard(message, meeting, memberBySid, opts = {}) {
@@ -2358,11 +2429,7 @@ if (typeof document !== 'undefined') (function () {
       if (session?.modelConfirmationRequired && session?.modelUnavailableReason) {
         return '模型无权限，点右上角“需要换个模型”选择可用模型后继续。';
       }
-      const failure = message && message.failure && typeof message.failure === 'object' ? message.failure : null;
-      if (!failure && message?.status !== 'errored') return '';
-      const label = _gcFailReasonLabel(failure || message.statusReason) || '本轮异常结束';
-      const detail = String(failure?.detail || '').replace(/\s+/g, ' ').trim().slice(0, 200);
-      return `这一轮没完成：${label}${detail ? `。报错原文：${detail}` : ''}`;
+      return AnswerCardState.answerFailureText(message);
     }
     const slot = memberBySid[message.sid];
     const session = typeof sessions !== 'undefined' && sessions.get(message.sid);
@@ -2371,38 +2438,53 @@ if (typeof document !== 'undefined') (function () {
     // Unregistered messages (history before the switch, legacy fallbacks) keep their stored text;
     // registered members only ever get content from their file.
     const answer = message.answer || null, text = String(message.content || '');
-    const failureText = text.trim() ? '' : _gcAnswerFailureText(message);
-    const p = AnswerCardState.plan({ message, opts, state: _gcPanelState[meeting?.id], failureText, modelRevoked: !!session?.modelConfirmationRequired, trustedRepoRequired });
+    const failureText = trustedRepoRequired || message.status === 'errored' || !text.trim() ? _gcAnswerFailureText(message) : '';
+    // 停止刚点下（还在等主进程回话）或成员正在等引擎确认停下：都写「正在停止…」。
+    const stopping = session?.nativeRuntime?.cancellation?.status === 'pending' || _gcMeetingStopping(meeting);
+    const busyText = _gcCardBusyMap().get(_gcCardBusyKey(meeting?.id, message.sid, message.turnNum))?.text || '';
+    const startup = _gcColdStart(session, message.sid);
+    const p = AnswerCardState.plan({ message, opts: stopping || busyText || startup ? { ...opts, ...(stopping ? { stopping } : {}), ...(busyText ? { busyText } : {}), ...(startup ? { startup } : {}) } : opts, state: _gcPanelState[meeting?.id], failureText, modelRevoked: !!session?.modelConfirmationRequired, trustedRepoRequired });
     const badge = !answer ? '' : answer.readError ? '待确认 · 读取失败' : answer.state === 'draft' ? '草稿' : answer.outcome === 'rework' ? '需返工' : answer.outcome === 'blocked' ? '阻塞' : '';
     const activity = p.running ? require('./conversation-message-view').renderSequenceActivity(message.displayMessages, escapeHtml) : '';
-    const body = (trustedRepoRequired && text.trim() ? `<div class="mr-gc-empty-placeholder">${escapeHtml(trustedRepo.MESSAGE)}</div>` : '') + (p.body === 'text'
+    const failureBanner = failureText && p.body === 'text'
+      ? `<div class="mr-gc-empty-placeholder">${escapeHtml(failureText)}</div>`
+      : p.partial ? '<div class="mr-gc-empty-placeholder">停止前的部分内容（未完成）</div>' : '';
+    const body = failureBanner + (p.body === 'text'
       ? `<div class="mr-gc-md">${require('./conversation-message-view').renderMessageBody(text, { isUser: false, escapeHtml,
         renderMarkdown: t => _renderMarkdown(t, session?.cwd || meeting.workspace || _activeMeetingCwd()), foldLong: false })}</div>`
-      : p.body === 'running' ? `<span class="mr-gc-waiting">${escapeHtml(AnswerCardState.waitingText(p.status))}</span>`
+      : p.body === 'running' ? `<span class="mr-gc-waiting">${escapeHtml(AnswerCardState.waitingText(p.status, message.statusReason))}</span>`
+      : p.body === 'starting' ? `<span class="mr-gc-waiting">${escapeHtml(p.startupText)}</span>`
       : `<div class="mr-gc-md mr-gc-empty-placeholder">${escapeHtml({
         stuck: 'Prompt 已进入 CLI 输入框，但尚未检测到 Agent 开工。Hub 已自动补按 Enter；仍未恢复时可点「再次发送」。',
-        failure: failureText,
-        waiting: '需要审批或回答问题，请打开该成员的 CLI 处理。',
+        failure: p.failureText || failureText,
+        waiting: message.approvalPending ? '等待你批准工具操作。' : '需要审批或回答问题，请打开该成员的会话处理。',
+        emptyNative: '本轮已完成，成员没有输出正文。',
+        dispatched: '已发出，等待成员开始。',
       }[p.body] || '还没交')}</div>`);
     const journal = require('./groupchat-journal');
     const sid = escapeHtml(message.sid || ''), turnAttr = escapeHtml(message.turnNum || ''), msgId = escapeHtml(message.id || '');
     const memberName = slot?.displayLabel || slot?.kind || message.speaker || '成员';
-    const resend = label => `<button type="button" class="mr-gc-retry-btn${label === '重试' ? ' is-failure' : ''}" data-gc-resend-member="${sid}" data-gc-retry-turn="${turnAttr}" title="把本轮问题重新发给这位成员；它写好回答文件后卡片自动更新">${label}</button>`;
+    const unknownAttr = message.failure?.code === 'submission_unknown' ? ' data-gc-unknown-prior' : '';
+    const resend = label => `<button type="button" class="mr-gc-retry-btn${label === '重试' ? ' is-failure' : ''}" data-gc-resend-member="${sid}" data-gc-retry-turn="${turnAttr}"${unknownAttr} title="把本轮问题重新发给这位成员，回答后卡片自动更新">${label}</button>`;
     // 「提取」：先重读回答文件，还是没有就从它本轮的会话记录里取最终回复写进回答文件
     // （2026-11-23 维护人实测：成员答完了，卡片停在「还没交」，用户没有任何办法把回答拿回来）。
     const buttons = {
       submitAgain: `<button type="button" class="mr-gc-retry-btn is-submit" data-gc-escape="resend-prompt" data-gc-sid="${sid}" data-gc-retry-turn="${turnAttr}" title="再次提交已进入 CLI 输入框的完整 prompt">再次发送</button>`,
       recollect: `<button type="button" class="mr-gc-recollect-btn" data-gc-sync-answer="${sid}" data-gc-sync-turn="${turnAttr}" title="只重新读取本轮回答文件，不重发任务">重新提取</button>`,
       extract: `<button type="button" class="mr-gc-recollect-btn" data-gc-sync-answer="${sid}" data-gc-sync-turn="${turnAttr}" data-gc-sync-fallback="transcript" title="先重读回答文件；没有文件时从该成员本轮的会话记录提取最终回复，不重发任务">提取</button>`,
-      retryFailed: resend('重试'),
+      retryFailed: resend(message.failure?.code === 'send_not_sent' ? '重新发送'
+        : message.failure?.code?.startsWith('card-fallback-') || message.failure?.code === 'serve_restart_not_delivered' ? '重发' : '重试'),
+      resumeAndRetry: `<button type="button" class="mr-gc-retry-btn is-failure" data-gc-resend-member="${sid}" data-gc-retry-turn="${turnAttr}" data-gc-restore-first>恢复后重发</button>`,
       resend: resend('重新发送'),
       openCli: `<button type="button" data-gc-open-cli="${sid}" title="${escapeHtml(`打开 ${memberName} 的 CLI`)}">打开 CLI</button>`,
+      openApproval: `<button type="button" data-gc-open-session="${sid}">去批准</button>`,
+      openReview: `<button type="button" data-gc-open-session="${sid}">核对消息</button>`,
       viewPrompt: `<button type="button" class="mr-gc-prompt-btn" data-gc-view-prompt="${msgId}" title="查看本轮发给该 AI 的 prompt">查看本轮输入</button>`,
       copyPrompt: `<button type="button" data-gc-copy-prompt="${msgId}">复制本轮 Prompt</button>`,
       modelChange: `<button type="button" class="mr-gc-retry-btn is-failure" data-gc-model-revoked="${sid}">点此换模型</button>`,
       trustedRepo: `<button type="button" class="mr-gc-retry-btn is-failure" data-gc-trusted-repo="${sid}">${trustedRepo.ACTION}</button>`,
     };
-    const html = keys => keys.map(key => buttons[key] || '').join('');
+    const html = keys => keys.map(key => buttons[key] || '').join('').replace(/<button type="button"/g, p.busy ? '<button type="button" disabled' : '<button type="button"');
     const copy = p.hasText ? '<button type="button" class="mr-gc-copy-btn" data-gc-copy-message="1" title="复制此条消息" aria-label="复制此条消息">📋</button>' : '';
     const time = _formatGroupChatTime(answer?.at || message.createdAt);
     const kindCls = slot && slot.kind ? ` ai-name-${slot.kind}` : '';
@@ -2461,6 +2543,7 @@ if (typeof document !== 'undefined') (function () {
     const isPending = !trustedRepoRequired && !!opts.pending && !_isSettledStatus;
     const cancelling = isPending && sessions.get(message.sid)?.nativeRuntime?.cancellation?.status === 'pending';
     const failureCode = String((message.failure && message.failure.code) || message.statusReason || '');
+    const restartInterrupted = AnswerCardState.isRestartInterruption(failureCode);
     const nativeSession=sessions.get(message.sid), nativeRuntime=nativeSession?.nativeRuntime;
     const nativeResultReady=nativeRuntime?.state === 'completed' && !!message.attemptId
       && (nativeSession?.runtimeBackend === 'claude-stream-json'
@@ -2468,6 +2551,7 @@ if (typeof document !== 'undefined') (function () {
         : nativeSession?.runtimeBackend === 'codex-app-server' && nativeRuntime.submission?.id === message.attemptId
           && nativeRuntime.submission?.turnId === nativeRuntime.turnId);
     const failureStatusText = failureCode === 'submission_unknown' ? (nativeResultReady ? '原生已完成 · 待同步' : '本条提交待核对')
+      : failureCode.startsWith('card-fallback-') || failureCode === 'send_not_sent' || failureCode === 'cli_choice_pending' ? '未发出'
       : failureCode === 'quota_exceeded' ? '额度中断'
       : failureCode === 'rate_limited' ? '限流中断'
         : failureCode === 'network_interrupted' ? '网络中断'
@@ -2475,21 +2559,31 @@ if (typeof document !== 'undefined') (function () {
             : failureCode === 'response_timeout' ? '待确认 · 等待超时'
               : failureCode === 'runtime_exited' ? '运行退出'
                 : '本轮失败';
-    const statusText = trustedRepoRequired ? '目录受限' : sendStuck ? '输入未提交'
+    const roomQueueStatusText = {
+      // 成员正在停下上一轮（卡片成员要等 serve 确认停下）：这条等它停稳再发（真机 SF1）。
+      queued: message.roomQueueWaking ? '正在唤醒成员…' : _gcMeetingStopping(meeting) ? '等成员停下上一轮后发送' : '排队中 · 上一条结束后发送',
+      restart_unsent: '未发出 · Hub 在排队期间重启',
+      not_sent: message.roomQueueReason ? '未发出 · ' + message.roomQueueReason : '未发出',
+      cancelled: '已取消（未发出）',
+    }[message.roomQueueStatus];
+    const queuedRetry = !isUser && AnswerCardState.isMemberRetryQueued(_gcPanelState[meeting.id], message);
+    const waitingApproval = !isUser && status === 'waiting' && message.approvalPending;
+    const statusText = roomQueueStatusText || (queuedRetry ? '等该成员空闲后重发' : waitingApproval ? '等你批准'
+      : trustedRepoRequired ? '目录受限' : sendStuck ? '输入未提交'
       : status === 'errored' ? failureStatusText
       : cancelling ? '正在停止'
       : status === 'awaiting_binding' ? '已开工 · 等绑定'
       : status === 'awaiting_final_text' ? '待确认'
-      : status === 'recovering' ? '恢复中'
+      : status === 'recovering' ? (failureCode === 'native_record_checking' ? '正在核对后台记录' : '恢复中')
       : status === 'queued' ? '排队中'
       : status === 'accepted' ? '已收到 · 等待执行'
       : status === 'waiting' ? '等待你的回复'
       : isPending ? '正在发言'
       : status === 'handed_off' ? '文件已交接'
       : status === 'superseded' ? '被新提问覆盖'
-      : status === 'interrupted' ? '已被你停止'
+      : status === 'interrupted' ? (failureCode === 'serve_restart_not_delivered' ? '未送达' : restartInterrupted ? '已中断' : '已被你停止')
       : status === 'absent' ? '已跳过'
-      : '';
+      : '');
     const contentStr = String(message.content || '');
     const hasContent = !!contentStr.trim();
     // 2026-06-21 maintainer：「同步」是 AI 卡住/没抓到回答时手动从 shell/transcript 补抓的逃生入口，
@@ -2524,12 +2618,12 @@ if (typeof document !== 'undefined') (function () {
         : status === 'awaiting_final_text'
           ? '本轮答案尚待确认，正在核对消息编号和最终记录。可点「重新提取」再次读取。'
           : status === 'recovering'
-            ? 'Hub 正在按本轮凭证恢复，不会重复发送 Prompt。'
+            ? AnswerCardState.waitingText(status, failureCode)
             : '思考中...';
       body = `<span class="mr-gc-waiting">${escapeHtml(waitingText)}</span>`;
     } else if (!isUser && !hasContent) {
       const reasonTxt = _gcFailReasonLabel(message.failure || message.statusReason, meeting.scene === 'dev');
-      const ph = failureCode === 'submission_unknown' ? reasonTxt
+      const ph = failureCode === 'submission_unknown' || restartInterrupted || failureCode.startsWith('card-fallback-') ? reasonTxt
         : status === 'errored'
         ? `本轮未收录最终回答${reasonTxt ? `（${reasonTxt}）` : ''}。请打开该成员会话核对状态和原始记录，再点「同步」；提交待核对时不要重复发送。`
         : status === 'handed_off' ? '阶段文件已交付；本阶段的后续发言会继续收录。'
@@ -2594,14 +2688,20 @@ if (typeof document !== 'undefined') (function () {
     const submitAgainAction = (!isUser && message.sid && sendStuck)
       ? `<button type="button" class="mr-gc-retry-btn is-submit" data-gc-escape="resend-prompt" data-gc-sid="${escapeHtml(message.sid)}" data-gc-retry-turn="${escapeHtml(message.turnNum || '')}" title="再次提交已进入 CLI 输入框的完整 prompt">再次发送</button>`
       : '';
+    const restoreFirst = message.failure?.action === 'resume_then_retry';
+    const retryLabel = restoreFirst ? '恢复后重发' : failureCode.startsWith('card-fallback-') || failureCode === 'serve_restart_not_delivered' ? '重发'
+      : status === 'completed' || status === 'manual_extracted' ? '重答' : '重试';
     const retryParticipantAction = trustedRepoRequired
       ? `<button type="button" class="mr-gc-retry-btn is-failure" data-gc-trusted-repo="${escapeHtml(message.sid)}">${trustedRepo.ACTION}</button>`
-      : (failureCode !== 'submission_unknown' && meeting.scene !== 'dev' && !isUser && message.sid && !message.committeeAct && !isPending && !sendStuck)
-      ? `<button type="button" class="mr-gc-retry-btn${status === 'completed' || status === 'manual_extracted' ? '' : ' is-failure'}" data-gc-retry-answer="${escapeHtml(message.sid)}" data-gc-retry-turn="${escapeHtml(message.turnNum || '')}" title="让该成员重新回答本轮问题">${status === 'completed' || status === 'manual_extracted' ? '重答' : '重试'}</button>`
+      : (!queuedRetry && !waitingApproval && failureCode !== 'submission_unknown' && meeting.scene !== 'dev' && !isUser && message.sid && !message.committeeAct && !isPending && !sendStuck)
+      ? `<button type="button" class="mr-gc-retry-btn${status === 'completed' || status === 'manual_extracted' ? '' : ' is-failure'}" data-gc-retry-answer="${escapeHtml(message.sid)}" data-gc-retry-turn="${escapeHtml(message.turnNum || '')}"${restoreFirst ? ' data-gc-restore-first' : ''} title="让该成员重新回答本轮问题">${retryLabel}</button>`
       : '';
     // 派发卡片是流程自己发的，不给「作为新一轮重发/放回输入框」——那两个按钮的语义是
     // 「把我提的问题再问一遍」，对着评审指令按下去只会凭空多出一轮。
-    const userTurnActions = (isUser && !isDispatchCard(message))
+    const resendQueuedAction = isUser && canRetryRoomQueueMessage(message)
+      ? `<button type="button" class="mr-gc-retry-btn is-failure" data-gc-retry-room-message="${anchorId}">重发</button>`
+      : '';
+    const userTurnActions = (isUser && !isDispatchCard(message) && !message.roomQueueStatus)
       ? `<button type="button" class="mr-gc-turn-action" data-gc-resend-turn="${anchorId}" title="把这条问题作为新一轮重发">重发这条消息</button><button type="button" class="mr-gc-turn-action" data-gc-edit-turn="${anchorId}" title="放回输入框编辑后再发">编辑重发</button>`
       : '';
     // 2026-06-28 maintainer [改进3]：回答字数标签（仅 AI）；[改进5]：AI 名字按 kind 上品牌色（.ai-name-<kind>）
@@ -2616,8 +2716,9 @@ if (typeof document !== 'undefined') (function () {
     const supplementReceipt = isUser && message.supplementDelivery ? `<span class="mr-supplement-receipt">${escapeHtml(require('./supplement-receipt').format(message.supplementDelivery))}</span>` : '';
     const attemptBadge = attemptLabel ? `<span class="mr-gc-to-badge is-retry">${escapeHtml(attemptLabel)}</span>` : '';
     const journal = require('./groupchat-journal');
-    const journalActions = journal.actions({copy:copyAction,prompt:isUser ? userTurnActions : promptAction,attempt:attemptAction,resync:resyncAction,retry:retryParticipantAction,submit:submitAgainAction,minimize:!isUser});
-    const meta = `<div class="mr-gc-meta"><span class="mr-gc-name${kindCls}">${escapeHtml(label)}</span>${activityHeader}${recipientBadge}${supplementReceipt}${attemptBadge}${actBadge}${time ? `<span>${escapeHtml(time)}</span>` : ''}${isUser && message.interruptedNote ? '<span class="mr-gc-interrupted-note" title="本轮进行中 Hub 重启，回答已被打断">已被重启打断</span>' : ''}${wordChip}${statusText ? `<span>${escapeHtml(statusText)}</span>` : ''}${syncAction}${journalActions}</div>`;
+    const approvalAction = waitingApproval ? `<button type="button" data-gc-open-session="${escapeHtml(message.sid)}">去批准</button>` : '';
+    const journalActions = journal.actions({copy:copyAction,prompt:isUser ? userTurnActions : promptAction,attempt:attemptAction,resync:resyncAction,retry:retryParticipantAction,submit:approvalAction || submitAgainAction,minimize:!isUser});
+    const meta = `<div class="mr-gc-meta"><span class="mr-gc-name${kindCls}">${escapeHtml(label)}</span>${activityHeader}${recipientBadge}${supplementReceipt}${attemptBadge}${actBadge}${time ? `<span>${escapeHtml(time)}</span>` : ''}${isUser && message.interruptedNote ? '<span class="mr-gc-interrupted-note" title="本轮进行中 Hub 重启，回答已被打断">已被重启打断</span>' : ''}${wordChip}${statusText ? `<span>${escapeHtml(statusText)}</span>` : ''}${resendQueuedAction}${syncAction}${journalActions}</div>`;
     // 2026-05-15 maintainer 群聊弹顶 bug 修复：article 上加 data-gc-msg-id 作 partial-update
     //   局部 patch 的稳定 anchor。pending 区调用方传入 id='pending-${sid}'；真消息
     //   id 来自 orchestrator（u${n} / a${turnNum}-${sid}）。无 id 时 fallback 到空串
@@ -2645,7 +2746,7 @@ if (typeof document !== 'undefined') (function () {
     const answerMode = GroupAnswers.enabled(meeting);
     const persistedSids = new Set((state && Array.isArray(state.messages) ? state.messages : [])
       .filter(m => m && m.role === 'assistant' && Number(m.turnNum) === currentTurn
-        && (answerMode ? !m.sourceMessage && m.status !== 'progress_update' && !m.supplementReply
+        && (answerMode ? !m.sourceMessage && !['progress_update', 'thinking'].includes(m.status) && !m.supplementReply
           : (m.status === 'completed' || m.status === 'manual_extracted' || _isGcSettledStatus(m.status))))
       .map(m => m.sid));
     const parts = [];
@@ -2689,6 +2790,8 @@ if (typeof document !== 'undefined') (function () {
         sendStatus: partial && partial.sendStatus ? partial.sendStatus : '',
         statusReason: partial && partial.reason ? partial.reason : '',
         failure: partial && partial.failure ? partial.failure : null,
+        approvalPending: partial?.approvalPending,
+        directAnswer: partial?.directAnswer,
         attemptId: partial && partial.attemptId ? partial.attemptId : null,
       }, meeting, memberBySid, { pending: status !== 'completed' && status !== 'manual_extracted' && !settledPending, empty, status, sendStatus: partial && partial.sendStatus });
       if (settledOut && placement.ended) {
@@ -2699,11 +2802,18 @@ if (typeof document !== 'undefined') (function () {
     return parts.join('');
   }
 
+  const detachedGcPartials = new Map();
+
+  function _groupChatDisplayMessage(message, state, meetingId) {
+    const stored = { ...message, displayMessages: state.displayMessagesByAttempt?.[message.attemptId] || message.displayMessages };
+    const m = AnswerCardState.detachedCardMessage(stored, state, detachedGcPartials.get(meetingId));
+    return { ...m, displayMessages: require('../core/conversation-display').groupDisplayMessages(m,
+      m.displayMessages) };
+  }
+
   function _renderGroupChatView(state, meeting, softBanner, totalSecTxt) {
     const originalMessages = Array.isArray(state.messages) ? state.messages : [];
-    const messages = originalMessages.map(m=>({...m,
-      displayMessages:require('../core/conversation-display').groupDisplayMessages(m,
-        state.displayMessagesByAttempt?.[m.attemptId] || m.displayMessages)}));
+    const messages = originalMessages.map(m => _groupChatDisplayMessage(m, state, meeting.id));
     const memberBySid = _groupMemberMap(meeting);
     const slots = _getGcSlots(meeting).filter(Boolean);
     const selected = new Set(Array.isArray(meeting.participants) ? meeting.participants : slots.map(slot => slot.slotIndex));
@@ -2787,7 +2897,8 @@ if (typeof document !== 'undefined') (function () {
         }
       }
       // [幕次折叠] 该幕被折叠时只保留分隔条、隐藏本幕气泡本体。
-      const hidden = !!(actKey && _collapsedSet.has(actKey));
+      const hidden = !!(actKey && _collapsedSet.has(actKey))
+        || (m.status === 'thinking' && !m.content && m.attemptId && state._partialBy?.[m.sid]?.attemptId === m.attemptId);
       if (m._gcPrerenderedHtml) return sep + m._gcPrerenderedHtml;
       return sep + (hidden ? '' : _renderGroupChatMessage(m, meeting, memberBySid));
     }).join('');
@@ -3008,7 +3119,7 @@ if (typeof document !== 'undefined') (function () {
       state.currentMode = optimistic.mode;
     }
     const recoverableAttempts = Object.values(state.attempts || {})
-      .filter(attempt => attempt && Number(attempt.turnNum) === Number(state.currentTurn)
+      .filter(attempt => attempt && !attempt.detached && Number(attempt.turnNum) === Number(state.currentTurn)
         && !['completed', 'failed', 'interrupted', 'superseded', 'absent'].includes(attempt.status));
     if (recoverableAttempts.length) {
       if (!state.currentMode || state.currentMode === 'idle') state.currentMode = 'recovering';
@@ -3022,6 +3133,7 @@ if (typeof document !== 'undefined') (function () {
           providerTurnId: attempt.providerTurnId || null,
           reason: attempt.reason || attempt.recoveryReason || null,
           failure: attempt.failure || null,
+          approvalPending: attempt.approvalPending === true,
         };
       }
     }
@@ -3034,6 +3146,13 @@ if (typeof document !== 'undefined') (function () {
       state._partialBy = { ...prev._partialBy, ...(state._partialBy || {}) };
     }
     _gcPanelState[meeting.id] = state;
+    const detached = detachedGcPartials.get(meeting.id);
+    for (const id of detached?.keys() || []) {
+      const attempt = state.attempts?.[id];
+      if (!AnswerCardState.activeDetachedAttempt(attempt)
+          && (attempt || Number(state.revision) >= Number(detached.get(id)?.revision))) detached.delete(id);
+    }
+    if (detached?.size === 0) detachedGcPartials.delete(meeting.id);
     return { state, ok: true };
   }
 
@@ -3143,6 +3262,9 @@ if (typeof document !== 'undefined') (function () {
       status,
       sendStatus: partial.sendStatus || '',
       statusReason: partial.reason || '',
+      failure: partial.failure,
+      approvalPending: partial.approvalPending,
+      directAnswer: partial.directAnswer,
     }, meeting, memberBySid, { pending: status !== 'completed' && status !== 'manual_extracted' && !settledPending, empty, status, sendStatus: partial.sendStatus });
     const scroll = _captureGroupChatScroll(panel, meeting);
     const replacement=document.createElement('div');
@@ -3250,7 +3372,8 @@ if (typeof document !== 'undefined') (function () {
     if (meetingId !== activeMeetingId) return true;
     return _gcSoftBanner.paint(meetingId, document.getElementById('mr-gc-soft-alert-banner'));
   }
-  // 白名单里的告知类（调用处传 autoDismiss: true：已复制、已重发、工作流已开启/关闭）只挂 8 秒自动收起；
+  // 白名单里的告知类（调用处传 autoDismiss: true：已复制、已重发、工作流已开启/关闭；
+  // 群聊单成员重发的结果告知：已在排队、已安排重新发送、原消息回答已补回）只挂 8 秒自动收起；
   // 其余一律常驻到点 ×，包括 info 级里要用户去核对的（如「接力状态待核对」）（2026-12-05 提示降级 B32）。
   function _showGcEscapeNotice(message, level = 'warn', opts = {}) {
     const meetingId = activeMeetingId;
@@ -3286,8 +3409,8 @@ if (typeof document !== 'undefined') (function () {
     entry.html = _wakeBannerHtml(entry);
     _setGcSoftBanner(meetingId, entry);
   }
-  function _showGcWakeResendNotice(meetingId, { sids, text, recipientSids, message }) {
-    _paintWakeBanner(meetingId, { kind: 'notice', wakeSids: sids.slice(), text, recipientSids }, { phase: 'idle', message });
+  function _showGcWakeResendNotice(meetingId, { sids, text, recipientSids, message, roomQueueMessageId }) {
+    _paintWakeBanner(meetingId, { kind: 'notice', wakeSids: sids.slice(), text, recipientSids, roomQueueMessageId }, { phase: 'idle', message });
   }
 
   async function _wakeAndResend() {
@@ -3297,7 +3420,9 @@ if (typeof document !== 'undefined') (function () {
     _paintWakeBanner(meetingId, entry, { phase: 'waking' });
     const failed = [];
     await Promise.all(entry.wakeSids.map(async sid => {
-      if (typeof sessions === 'undefined' || sessions.get(sid)?.status !== 'dormant') return;
+      if (typeof sessions === 'undefined') return;
+      const live = sessions.get(sid);
+      if (live ? live.status !== 'dormant' : !entry.roomQueueMessageId) return;
       try { if (typeof window.resumeDormantSession !== 'function' || !await window.resumeDormantSession(sid)) failed.push(sid); }
       catch { failed.push(sid); }
     }));
@@ -3313,6 +3438,18 @@ if (typeof document !== 'undefined') (function () {
     const sendBtn = meetingId === activeMeetingId ? document.getElementById('mr-send-btn') : null;
     // 唤醒期间这个群被删了：收起横幅，什么都不发。
     if (!meeting) { _setGcSoftBanner(meetingId, null); return; }
+    if (entry.roomQueueMessageId) {
+      _setGcSoftBanner(meetingId, null);
+      try {
+        const result = await ipcRenderer.invoke('groupchat:retry-room-message', { meetingId, messageId: entry.roomQueueMessageId });
+        if (!result?.ok) throw new Error(result?.reason || '消息没有发出');
+      } catch (error) {
+        if (meetingData[meetingId] && !_gcSoftBanner.get(meetingId)) {
+          _paintWakeBanner(meetingId, entry, { phase: 'failed', message: error.message });
+        }
+      }
+      return;
+    }
     const boxText = input ? _composerText(input).trim() : String(_inputDraftByMeeting[meetingId] || '').trim();
     // 只重发没发出去的那条原文；输入框里的字已经改过（含与原草稿合并过），就不替用户做主，只提示。
     if (boxText !== String(entry.text || '').trim()) {
@@ -3393,6 +3530,10 @@ if (typeof document !== 'undefined') (function () {
     const sid = btn.getAttribute('data-gc-sid');
     const kind = btn.getAttribute('data-gc-kind');
     if (!sid) return;
+    // 逃生栏按钮不带轮次：按当前轮记（_gcBeginCardBusy 里回落）；和卡片上的同类操作共用防重入。
+    const busyText = { extract: '正在提取…', 'resend-prompt': '正在再次发送…', resend: '正在重新发送…', skip: '正在跳过…' }[action] || '';
+    const busy = busyText ? _gcBeginCardBusy(btn, meeting, sid, parseInt(btn.getAttribute('data-gc-retry-turn') || '', 10), busyText) : null;
+    if (busyText && !busy) return;
     btn.disabled = true;
     const oldText = btn.textContent;
     btn.textContent = '...';
@@ -3453,7 +3594,9 @@ if (typeof document !== 'undefined') (function () {
         }
       } else if (action === 'resend') {
         const r = await ipcRenderer.invoke('groupchat-resend-participant', { meetingId: meeting.id, sid });
-        if (r && r.ok) {
+        if (r?.reason === 'retry_already_queued') {
+          _showGcEscapeNotice('已在排队', 'info', { autoDismiss: true });
+        } else if (r && r.ok) {
           console.log(`[rt-escape] resend ok: ${kind}`);
         } else {
           _showGcEscapeNotice(`成员重试失败：${r?.detail || r?.reason || 'unknown'}`, 'error');
@@ -3465,6 +3608,7 @@ if (typeof document !== 'undefined') (function () {
         _showGcEscapeNotice(`再次发送失败：${err && err.message ? err.message : 'unknown'}`, 'error');
       }
     } finally {
+      _gcEndCardBusy(meeting, busy);
       if (!_btnTextHandledExternally) {
         btn.disabled = false;
         btn.textContent = oldText;
@@ -3674,11 +3818,57 @@ if (typeof document !== 'undefined') (function () {
     document.addEventListener('keydown', onKey);
   }
 
+  // 卡片操作的即时反馈（负责人 #576，真机 G10：点「重新发送」2.2 秒后卡片才变）：点下的同一拍就把这张卡的状态改成
+  // 「正在…」、禁用它的操作按钮；后台推来的重绘按 _gcCardBusy 保留这个状态；结束（成功或失败）时清掉并重绘回正常状态。
+  // 按钮可能在「更多」菜单里（点完菜单就收起），所以改的是卡片本身，不只是按钮文字。
+  // 函数声明会提升：卡片渲染无论早晚调用都拿得到同一张表。
+  function _gcCardBusyMap() { return _gcCardBusyMap.map || (_gcCardBusyMap.map = new Map()); }
+  function _gcCardBusyKey(meetingId, sid, turnNum) { return `${meetingId || ''}|${sid || ''}|${Number(turnNum) || ''}`; }
+  // 开始一项卡片操作：同一群聊、同一成员、同一轮已有操作在途就拦下（卡片外的逃生栏也算），返回 null；
+  // 否则记下本次标记（token）、当拍改卡片状态并禁用这名成员这一轮的操作按钮（含卡片外的逃生栏）。
+  // 按钮没带轮次（逃生栏）时按当前轮；仍拿不到轮次就只动按钮所在的那张卡，不写表、不碰别的轮次（复核 79051cea6 P1-1/P1-2）。
+  function _gcBeginCardBusy(btn, meeting, sid, turnNum, text) {
+    const turn = Number(turnNum) > 0 ? Number(turnNum) : Number(_gcPanelState[meeting?.id]?.currentTurn) || 0;
+    const key = turn > 0 ? _gcCardBusyKey(meeting?.id, sid, turn) : null;
+    const running = key && _gcCardBusyMap().get(key);
+    if (running) {
+      _showGcEscapeNotice(`这位成员的上一项操作还在进行（${running.text}），等它结束再点`, 'info');
+      return null;
+    }
+    const token = { key, text };
+    if (key) _gcCardBusyMap().set(key, token);
+    const sidSel = CSS.escape(String(sid || ''));
+    const articles = [btn?.closest?.('article.mr-gc-msg'),
+      ...(turn > 0 ? document.querySelectorAll(`article.mr-gc-msg[data-source-sid="${sidSel}"][data-read-turn="${turn}"]`) : [])].filter(Boolean);
+    for (const article of new Set(articles)) {
+      let status = article.querySelector('.mr-gc-answer-status');
+      if (!status) {
+        status = document.createElement('span');
+        status.className = 'mr-gc-answer-status';
+        article.querySelector('.mr-gc-meta')?.appendChild(status);
+      }
+      status.textContent = text;
+      for (const actionBtn of article.querySelectorAll('[data-gc-resend-member],[data-gc-retry-answer],[data-gc-sync-answer],[data-gc-escape]')) actionBtn.disabled = true;
+    }
+    if (turn > 0) for (const escapeBtn of document.querySelectorAll(`[data-gc-escape][data-gc-sid="${sidSel}"]`)) escapeBtn.disabled = true;
+    return token;
+  }
+  // 结束一项卡片操作：只清自己这次的标记（别的操作还在途时不替它收起），按缓存先重绘、再向主进程同步。
+  function _gcEndCardBusy(meeting, token) {
+    if (!token) return;
+    if (token.key && _gcCardBusyMap().get(token.key) === token) _gcCardBusyMap().delete(token.key);
+    try { _renderActivePanelFromCache(meeting); } catch (error) { console.warn('[groupchat] repaint after card action failed:', error.message); }
+    refreshGroupChatPanel(meeting).catch(error => console.warn('[groupchat] refresh after card action failed:', error.message));
+  }
+
+
   async function _handleGcManualSync(btn, meeting) {
     if (btn.disabled) return;
     const sid = btn.getAttribute('data-gc-sync-answer');
     const turnRaw = parseInt(btn.getAttribute('data-gc-sync-turn') || '', 10);
     if (!sid) return;
+    const busy = _gcBeginCardBusy(btn, meeting, sid, turnRaw, '正在提取…');
+    if (!busy) return;
     const oldText = btn.textContent;
     btn.disabled = true;
     btn.textContent = '同步中';
@@ -3720,7 +3910,7 @@ if (typeof document !== 'undefined') (function () {
       _showGcEscapeNotice(`同步失败：${e && e.message ? e.message : String(e)}`, 'error');
       btn.textContent = '同步失败';
       setTimeout(() => { btn.textContent = oldText; btn.disabled = false; }, 1500);
-    }
+    } finally { _gcEndCardBusy(meeting, busy); }
   }
 
   function _groupMessageById(meeting, messageId) {
@@ -3728,6 +3918,24 @@ if (typeof document !== 'undefined') (function () {
     return cached && Array.isArray(cached.messages)
       ? cached.messages.find(message => message && message.id === messageId)
       : null;
+  }
+
+  async function _handleGcRetryRoomMessage(btn, meeting) {
+    if (btn.disabled) return;
+    btn.disabled = true;
+    btn.textContent = '正在排队';
+    try {
+      const result = await ipcRenderer.invoke('groupchat:retry-room-message', {
+        meetingId: meeting.id, messageId: btn.getAttribute('data-gc-retry-room-message'),
+      });
+      if (!result?.ok) throw new Error(result?.reason || '重发失败');
+      await refreshGroupChatPanel(meeting);
+    } catch (error) {
+      _showGcEscapeNotice('重发失败：' + error.message, 'error');
+    } finally {
+      btn.textContent = '重发';
+      btn.disabled = false;
+    }
   }
 
   async function _handleGcUserTurnAction(btn, meeting, editOnly) {
@@ -3757,31 +3965,56 @@ if (typeof document !== 'undefined') (function () {
     }
   }
 
+  async function _restoreBeforeGcRetry(btn, sid) {
+    if (!btn.hasAttribute('data-gc-restore-first')) return;
+    const current = sessions.get(sid);
+    if (current && !['dormant', 'closing', 'suspending', 'exited'].includes(current.status)) return;
+    btn.textContent = '正在恢复成员…';
+    const resumed = current?.status === 'dormant' && await window.resumeDormantSession?.(sid);
+    if (!resumed || ['dormant', 'closing', 'suspending', 'exited'].includes(resumed.status)) {
+      throw new Error('成员暂未恢复，请从侧栏恢复后再重发');
+    }
+    btn.textContent = '准备重发…';
+  }
+
   // Markdown-answer rooms: resend this turn to one member. Workflow rooms go
   // through the delivery engine, which re-prompts members that have not delivered.
   async function _handleGcResendMember(btn, meeting) {
     if (btn.disabled) return;
     const sid = btn.getAttribute('data-gc-resend-member');
     const turnNum = parseInt(btn.getAttribute('data-gc-retry-turn') || '', 10);
+    const busy = _gcBeginCardBusy(btn, meeting, sid, turnNum, '正在重新发送…');
+    if (!busy) return;
     btn.disabled = true;
+    const oldText = btn.textContent;
+    // 上一轮结果未定（待核对）时，主进程会先按会话记录核对（Claude 成员要等后台重新连上，可能要几秒），按钮写明在做什么。
+    btn.textContent = btn.hasAttribute('data-gc-unknown-prior') ? '上一轮结果未定，正在核对…' : '准备重发…';
     try {
       let result;
       if (Delivery.enabled(meeting) && meeting.serialWorkflow.enabled) {
         result = await ipcRenderer.invoke('delivery:continue', { meetingId: meeting.id });
         if (!result?.ok) throw new Error(result?.error || '补发失败');
       } else {
+        await _restoreBeforeGcRetry(btn, sid);
         const args = { meetingId: meeting.id, sid, turnNum: Number.isFinite(turnNum) ? turnNum : undefined };
         result = await ipcRenderer.invoke('groupchat:resend-member', args);
-        if (result?.reason === 'member_busy') {
-          if (!await require('./ui-feedback').confirmHubAction('这位成员仍在运行或等待确认，再发一次可能让它重复做。', { title: '重新发送本轮问题？', acceptLabel: '仍然重新发送' })) return;
+        if (['member_busy', 'confirm_unknown_retry'].includes(result?.reason)) {
+          const message = result.reason === 'confirm_unknown_retry'
+            ? '原消息是否执行仍待核对。确认要重新发送的话，成员可能会重复执行。'
+            : '这位成员仍在运行或等待确认，再发一次可能让它重复做。';
+          if (!await require('./ui-feedback').confirmHubAction(message, { title: '重新发送本轮问题？', acceptLabel: '仍然重新发送' })) return;
           result = await ipcRenderer.invoke('groupchat:resend-member', { ...args, force: true });
         }
         if (!result?.ok) throw new Error(result?.reason || '重新发送失败');
       }
-      _showGcEscapeNotice('已重新发送；它写好回答文件后卡片会自动更新', 'info', { autoDismiss: true });
+      if (result?.reason === 'retry_already_queued') {
+        _showGcEscapeNotice('已在排队', 'info', { autoDismiss: true });
+        return;
+      }
+      _showGcEscapeNotice('已安排重新发送，成员回答后卡片会自动更新', 'info', { autoDismiss: true });
     } catch (error) {
       _showGcEscapeNotice('重新发送失败：' + (error && error.message ? error.message : String(error)), 'error');
-    } finally { btn.disabled = false; }
+    } finally { btn.disabled = false; btn.textContent = oldText; _gcEndCardBusy(meeting, busy); }
   }
 
   async function _handleGcRetryParticipant(btn, meeting) {
@@ -3789,10 +4022,13 @@ if (typeof document !== 'undefined') (function () {
     const sid = btn.getAttribute('data-gc-retry-answer');
     const turnNum = parseInt(btn.getAttribute('data-gc-retry-turn') || '', 10);
     if (!sid) return;
+    const busy = _gcBeginCardBusy(btn, meeting, sid, turnNum, '正在重试…');
+    if (!busy) return;
     const oldText = btn.textContent;
     btn.disabled = true;
     btn.textContent = '重试中';
     try {
+      await _restoreBeforeGcRetry(btn, sid);
       const result = await ipcRenderer.invoke('groupchat-resend-participant', {
         meetingId: meeting.id,
         sid,
@@ -3802,6 +4038,11 @@ if (typeof document !== 'undefined') (function () {
         const reason = result && (result.detail || result.reason) || 'unknown';
         throw new Error(reason === 'turn_still_running' ? '请等本轮其他成员结束后再重试' : reason);
       }
+      if (result.reason === 'retry_already_queued') {
+        _showGcEscapeNotice('已在排队', 'info', { autoDismiss: true });
+        return;
+      }
+      if (result.result?.status === 'recovered') return;
       btn.textContent = '已完成';
       btn.classList.add('ok');
       await refreshGroupChatPanel(meeting);
@@ -3810,6 +4051,7 @@ if (typeof document !== 'undefined') (function () {
       btn.textContent = '重试失败';
       _showGcEscapeNotice(`成员重试失败：${error && error.message ? error.message : String(error)}`, 'error');
     } finally {
+      _gcEndCardBusy(meeting, busy);
       setTimeout(() => {
         try {
           btn.textContent = oldText;
@@ -4087,6 +4329,11 @@ if (typeof document !== 'undefined') (function () {
       return;
     }
 
+    const retryRoomMessage = _closestInPanel(ev.target, '[data-gc-retry-room-message]', panel);
+    if (retryRoomMessage) {
+      void _handleGcRetryRoomMessage(retryRoomMessage, meeting);
+      return;
+    }
     const resendTurnBtn = _closestInPanel(ev.target, '[data-gc-resend-turn]', panel);
     if (resendTurnBtn) {
       ev.preventDefault();
@@ -4556,25 +4803,30 @@ if (typeof document !== 'undefined') (function () {
       .then(imageHint => { if (imageHint && activeMeetingId === mid && _showGcEscapeNotice(imageHint, 'warn')) SquadUI.markImageWarningShown(mid); })
       .catch(error => console.warn('[squad] image hint failed:', error.message));
     const cached = _gcPanelState[mid];
-    _gcTurnStartTs[mid] = Date.now();
+    const roomBusy = usesRoomQueue(meeting) && _isGroupTurnRunning(meeting)
+      && (meeting.subSessions || []).some(sid => isNativeMember(sessions.get(sid)));
+    if (!roomBusy) _gcTurnStartTs[mid] = Date.now();
     // 抢占式连发代际：每次发送自增；clearOptimistic 只认最新代际，避免连发时「旧轮 invoke
     //   先返回」把新轮乐观思考态误清（旧 invoke resolve 时 gen 已不是最新 → 直接跳过）。
     const myGen = (_gcSendGen[mid] = (_gcSendGen[mid] || 0) + 1);
-    _gcOptimisticTurn[mid] = { mode: 'group', t: Date.now(), gen: myGen };
-    _gcActiveSids[mid] = new Set(_expectedParticipantSids(meeting));
-
-    if (cached) {
-      cached.currentMode = 'group';
-      cached._partialBy = null;
+    if (!roomBusy) {
+      _gcOptimisticTurn[mid] = { mode: 'group', t: Date.now(), gen: myGen };
+      _gcActiveSids[mid] = new Set(_expectedParticipantSids(meeting));
+      if (cached) {
+        cached.currentMode = 'group';
+        cached._partialBy = null;
+      }
     }
     refreshGroupChatPanel(meeting, { forceGroupChatBottom: true });
     renderToolbar(meeting);
 
     const clearOptimistic = () => {
       if (_gcSendGen[mid] !== myGen) return;
+      // 唤醒成员前就取消、不会有 turn-complete 的那条路：停止状态也在这里清（复核 35126464c P2-b）。
+      _gcClearStopping(mid);
       delete _gcOptimisticTurn[mid];
       const c = _gcPanelState[mid];
-      if (c) c.currentMode = null;
+      if (c && !roomBusy) c.currentMode = null;
       refreshGroupChatPanel(meeting);
       renderToolbar(meeting);
     };
@@ -4612,7 +4864,20 @@ if (typeof document !== 'undefined') (function () {
       clientMessageId: opts.pendingClientId || '',
     }).then((result) => {
       console.log('[groupchat] turn IPC resolved:', result && result.status, 'turn=', result && result.turnNum);
-      if (result && result.status === 'completed') clearOptimistic();
+      if (result?.persisted || result?.status === 'completed') {
+        clearOptimistic();
+        if (['no_subs', 'no_sent'].includes(result.status) && result.roomQueueMessageId) {
+          const targets = _turnTargetSids(meeting, opts.recipientSids);
+          if (targets.length && targets.every(sid => !sessions.has(sid) || sessions.get(sid).status === 'dormant')) {
+            _showGcWakeResendNotice(mid, { sids: targets, roomQueueMessageId: result.roomQueueMessageId,
+              message: (targets.length > 1 ? '成员都在休眠' : '成员在休眠') + '，这条没有发出去。' });
+            return;
+          }
+        }
+        if (!['completed', 'cancelled'].includes(result.status)) {
+          _showGcEscapeNotice(result.reason || '消息没有发出，请检查成员状态后重试。', 'error');
+        }
+      }
       else restoreFailedSend((result && result.reason) || `AI 群聊发送失败（${(result && result.status) || 'unknown'}）`, result && result.status);
     }).catch((e) => {
       console.error('[groupchat] turn IPC failed:', e.message);
@@ -4758,6 +5023,7 @@ if (typeof document !== 'undefined') (function () {
       _discardPendingUserMessage(meetingId, { throughTurn: turnNum });
       return;
     }
+    _gcClearStopping(meetingId);   // 这一轮结束了：停止状态不带进下一轮
     // === Phase 1: cache 清理（所有 meeting 都做）===
     delete _gcOptimisticTurn[meetingId];
     delete _gcActiveSids[meetingId];
@@ -4783,6 +5049,7 @@ if (typeof document !== 'undefined') (function () {
   //   后端已把 orchestrator 收回 idle，前端也要同步清乐观思考态，否则卡片会一直转。
   // 清掉渲染层对「本轮在跑」的本地缓存（乐观轮次、在跑成员、流式片段），下次刷新按后端状态重画。
   function _clearGcLocalRunState(meetingId) {
+    _gcClearStopping(meetingId);
     delete _gcOptimisticTurn[meetingId];
     delete _gcActiveSids[meetingId];
     delete _gcAttemptIdsBySid[meetingId];
@@ -4839,6 +5106,7 @@ if (typeof document !== 'undefined') (function () {
     if (!prev || !next) return false;
     if (prev.text !== next.text) return false;
     if (prev.status !== next.status) return false;
+    if (prev.approvalPending !== next.approvalPending || prev.directAnswer !== next.directAnswer) return false;
     if (prev.cleanBufLen !== next.cleanBufLen) return false;
     if (prev.sendStatus !== next.sendStatus) return false;
     if (prev.attemptId !== next.attemptId) return false;
@@ -4916,7 +5184,7 @@ if (typeof document !== 'undefined') (function () {
     });
     if (Number(turnNum) > Number(cached.currentTurn || 0)) cached.currentTurn = Number(turnNum);
     if (!cached._partialBy) cached._partialBy = {};
-    const previous = cached._partialBy[sid] || {};
+    const previous = cached._partialBy[sid]?.attemptId === attemptId ? cached._partialBy[sid] : {};
     // 进入结束态这一刻记下结束时刻（事件自带的服务端时刻优先），之后不再变；后台群同样记，切回来不沉底。
     const settledAt = GcSettleOrder.settledAtOnUpdate(previous, uiStatus, payload.completedAt || payload.updatedAt);
     cached._partialBy[sid] = {
@@ -4926,6 +5194,7 @@ if (typeof document !== 'undefined') (function () {
       providerTurnId: providerTurnId || previous.providerTurnId,
       reason: (failure && failure.code) || reason || previous.reason,
       failure: failure || previous.failure,
+      approvalPending: payload.approvalPending === true,
       settledAt,
     };
     if (settledAt === undefined) delete cached._partialBy[sid].settledAt;
@@ -5000,6 +5269,8 @@ if (typeof document !== 'undefined') (function () {
       // errored settle 带失败原因，占位文案用它解释"为什么失败"（2026-07-12）
       reason: reason || undefined,
       failure: failure || undefined,
+      approvalPending: payload.approvalPending === true,
+      directAnswer: payload.directAnswer === true,
       attemptId: attemptId || undefined,
       providerTurnId: providerTurnId || undefined,
     };
@@ -5241,6 +5512,45 @@ if (typeof document !== 'undefined') (function () {
     }
   });
 
+  ipcRenderer.on('groupchat:room-state', (_e, payload = {}) => {
+    if (!_acceptGcPush(payload)) return;
+    const meeting = meetingData[payload.meetingId];
+    if (meeting && payload.meetingId === activeMeetingId) {
+      if (payload.notice) _showGcEscapeNotice(payload.notice, 'info', { autoDismiss: true });
+      refreshGroupChatPanel(meeting).then(() => _updateInputPreflight(meeting))
+        .catch(error => console.warn('[groupchat] room state refresh failed:', error.message));
+    }
+  });
+
+  ipcRenderer.on('groupchat:detached-partial', (_e, payload = {}) => {
+    const { meetingId, attemptId, revision } = payload;
+    const cached = _gcPanelState[meetingId];
+    const meeting = meetingData[meetingId];
+    if (!attemptId || !meeting || !['streaming', 'waiting', 'recovering', 'thinking'].includes(payload.status)) return;
+    const attempt = cached?.attempts?.[attemptId];
+    if (attempt && !AnswerCardState.activeDetachedAttempt(attempt)) return;
+    let partials = detachedGcPartials.get(meetingId);
+    if (!partials) detachedGcPartials.set(meetingId, partials = new Map());
+    if ((partials.get(attemptId)?.revision || 0) >= revision) return;
+    partials.set(attemptId, payload.sendStatus === 'stuck' ? { ...partials.get(attemptId), ...payload } : payload);
+    if (meetingId !== activeMeetingId || !attempt) return;
+    const message = cached.messages.find(m => AnswerCardState.detachedCardAttempt(m, cached)?.attemptId === attemptId);
+    if (!message) return;
+    const panel = document.getElementById('meeting-room-panel');
+    const card = panel?.querySelector(`[data-gc-msg-id="${CSS.escape(message.id)}"]`);
+    if (!card) return;
+    const html = _renderGroupChatMessage(_groupChatDisplayMessage(message, cached, meetingId), meeting, _groupMemberMap(meeting));
+    if (card.__gcSourceHtml === html) return;
+    const scroll = _captureGroupChatScroll(panel, meeting);
+    const temp = document.createElement('div');
+    temp.innerHTML = html;
+    require('./conversation-message-view').patchConversationArticle(card, temp.firstElementChild);
+    card.__gcSourceHtml = html;
+    require('./groupchat-journal').enhance(card);
+    _enhanceGroupCardContent(card);
+    _restoreGroupChatScroll(panel, scroll);
+  });
+
   ipcRenderer.on('dev-workbench:progress', (_e, payload = {}) => {
     if (!_acceptGcPush(payload)) return;
     const meeting = meetingData[payload.meetingId];
@@ -5480,6 +5790,37 @@ if (typeof document !== 'undefined') (function () {
     } finally { button.disabled = false; }
   }
 
+  // 已建好的群切换「回答来源」（2026-12-06）：放在输入区「AI 设置」气泡底部，紧跟各成员的设置。
+  // 记录直取（transcript，诊断用）的群不在这里切换。行挂在成员列表的外面，不混进成员行（气泡按成员行数画模型芯片）。
+  function _paintAnswerSourceRow(members, meeting) {
+    const host = members && members.parentElement;
+    if (!host || !host.classList.contains('mr-composer-menu') || !window.MemberDetailModal || typeof window.MemberDetailModal.setAnswerSource !== 'function') return;
+    let row = host.querySelector(':scope > .mr-answer-source-row');
+    if (!row) {
+      row = document.createElement('label');
+      row.className = 'mr-answer-source-row';
+      row.innerHTML = '<span>回答来源</span><select data-answer-source><option value="">直接取卡片回答（默认）</option><option value="file">让成员写回答文件</option></select><small role="status"></small>';
+      host.appendChild(row);
+      row.querySelector('select').addEventListener('change', async event => {
+        const select = event.target, note = row.querySelector('small'), id = row.dataset.meetingId;
+        select.disabled = true; note.textContent = '正在切换…';
+        try {
+          const result = await window.MemberDetailModal.setAnswerSource(id, select.value);
+          if (!result || !result.ok) throw new Error(result?.message || '切换失败');
+          if (result.meeting) meetingData[id] = { ...meetingData[id], answerSource: result.meeting.answerSource };
+          note.textContent = '已切换，从下一条群聊消息起生效。';
+        } catch (error) {
+          select.value = meetingData[id]?.answerSource === 'file' ? 'file' : '';
+          note.textContent = '没切换成功：' + (error && error.message ? error.message : String(error));
+        } finally { select.disabled = false; }
+      });
+    }
+    row.dataset.meetingId = meeting.id;
+    row.hidden = meeting.answerSource === 'transcript';
+    const select = row.querySelector('select');
+    if (!select.disabled) select.value = meeting.answerSource === 'file' ? 'file' : '';
+  }
+
   function _updateInputTuning(meeting) {
     const rail = document.getElementById('mr-input-tuning');
     if (!rail || !meeting?.groupChat || meeting.id !== activeMeetingId) return;
@@ -5508,6 +5849,26 @@ if (typeof document !== 'undefined') (function () {
           event.stopPropagation(); void _openInputTuning(speedButton,slot.sid,'speed');
         });
         pair.appendChild(speedButton);
+        // 成员「详细配置」（2026-12-06）：读该成员当前规格，保存后可「立即重启」生效。
+        if (window.MemberDetailModal && typeof window.MemberDetailModal.editMember === 'function') {
+          const detailButton = document.createElement('button');
+          detailButton.type = 'button'; detailButton.className = 'composer-chip composer-member-detail';
+          detailButton.dataset.memberDetail = slot.sid;
+          detailButton.textContent = '⚙';
+          detailButton.title = `${slot.displayLabel} · 详细配置`;
+          detailButton.setAttribute('aria-label', `${slot.displayLabel} · 详细配置`);
+          detailButton.addEventListener('click', async event => {
+            event.stopPropagation();
+            const current = meetingData[activeMeetingId];
+            const index = current && Array.isArray(current.subSessions) ? current.subSessions.indexOf(slot.sid) : -1;
+            if (index < 0) return;
+            detailButton.disabled = true;
+            try { await window.MemberDetailModal.editMember(current, index); }
+            catch (error) { _showGcEscapeNotice('详细配置打开失败：' + (error && error.message ? error.message : String(error)), 'error'); }
+            finally { detailButton.disabled = false; }
+          });
+          pair.appendChild(detailButton);
+        }
         pair._contextBudget = require('./composer-context').createComposerContext(document);
         pair.appendChild(pair._contextBudget.element);
         members.appendChild(pair);
@@ -5543,6 +5904,7 @@ if (typeof document !== 'undefined') (function () {
       speedButton.title = `${slot.displayLabel} · ${speed.reason || '标准 / 快速；快速会增加用量或费用'}`;
       pair._contextBudget.update(model.context, slot.displayLabel);
     }
+    _paintAnswerSourceRow(members, meeting);
     rail._compactMenus?.refreshModels();
   }
 
@@ -5717,7 +6079,7 @@ if (typeof document !== 'undefined') (function () {
         ${!solo && ['discuss', 'kickoff'].includes(s.phase) && !s.error ? '<button type="button" data-file-kickoff title="把开题提示词追加到输入框，并选择负责开题的成员；检查后按 Enter 发送">开题</button>' : ''}
         ${canContinue ? `<button type="button" class="continue" data-file-continue title="${escapeHtml(continueTitle)}">继续<small>${escapeHtml(s.next.label)}</small></button>` : ''}
         <button type="button" data-file-docs>任务文件</button>
-        ${running || (!s.paused && s.phase !== 'discuss' && !s.done) ? '<button type="button" class="stop" data-file-stop>停止</button>' : ''}
+        ${running || (!s.paused && s.phase !== 'discuss' && !s.done) ? (_gcMeetingStopping(current) ? '<button type="button" class="stop is-busy" data-file-stop disabled aria-busy="true">正在停止…</button>' : '<button type="button" class="stop" data-file-stop>停止</button>') : ''}
       </div><small class="mr-file-recipients">${escapeHtml(names ? `发送给 ${names}` : '请点亮至少一位成员')}</small></div>`;
     row.querySelector('[data-file-prep]')?.addEventListener('click', () => {
       const box = document.getElementById('mr-input-box');
@@ -5921,8 +6283,11 @@ if (typeof document !== 'undefined') (function () {
     const cancellingMembers = (current.subSessions || []).filter(sid => sessions.get(sid)?.nativeRuntime?.cancellation?.status === 'pending');
     if (cancellingMembers.length) {
       chips.push(`<span class="mr-input-preflight-chip stop" data-gc-cancelling="1"><span>本轮</span><strong>${cancellingMembers.length} 位正在停止 · 等待确认</strong></span>`);
-    } else if (_isGroupTurnRunning(current)) {
-      chips.push(`<span class="mr-input-preflight-chip stop clickable" data-gc-stop-turn="1" title="停止本轮：向所有还在回答的 AI 下发中断（等同你在终端按 ESC）。想直接追问就继续在下面输入，不必先停。"><span>本轮</span><strong>进行中 ⏹ 停止</strong></span>`);
+    } else if (_isGroupTurnRunning(current) || _gcPanelState[current.id]?.messages?.some(message => message.roomQueueStatus === 'queued')
+        || Object.values(_gcPanelState[current.id]?.attempts || {}).some(AnswerCardState.activeDetachedAttempt)) {
+      chips.push(_gcMeetingStopping(current)
+        ? `<span class="mr-input-preflight-chip stop is-busy" data-gc-stop-turn="1" aria-busy="true" disabled title="已请成员停下，正在等确认"><span>本轮</span><strong>正在停止…</strong></span>`
+        : `<span class="mr-input-preflight-chip stop clickable" data-gc-stop-turn="1" title="停止当前回答，并取消本房间尚未发出的排队消息"><span>本轮</span><strong>进行中 ⏹ 停止</strong></span>`);
     }
     // 2026-07-20 maintainer [修#8]：循环状态 chip——运行中显示轮次·阶段，点击停止
     const loopSt = _loopStateByMeeting[current.id]
@@ -6555,6 +6920,10 @@ if (typeof document !== 'undefined') (function () {
     if (!meeting || !Array.isArray(meeting.subSessions)) return false;
     const slot = _getGcSlots(meeting).find(item => item && item.sid === sessionId);
     if (!slot) return false;
+    // 成员冷启动阶段变了（开始启动、挂上自检提示、启动完成）：重绘当前群，卡片上的启动说明随之出现或收起。
+    if (_gcColdStarts.observe(sessionId, sessions.get(sessionId))) {
+      try { _renderActivePanelFromCache(meeting); } catch (error) { console.warn('[groupchat] repaint on member start-up change failed:', error.message); }
+    }
     const avatar = document.querySelector(`.mr-free-avatar-chk[data-slot-idx="${slot.slotIndex}"]`);
     const dormant = sessions.get(sessionId)?.status === 'dormant';
     if (avatar && (avatar.classList.contains('disabled') !== dormant || avatar.querySelector('input')?.disabled !== dormant)) {
@@ -6896,6 +7265,44 @@ if (typeof document !== 'undefined') (function () {
         }
       });
       menu.appendChild(item);
+    }
+
+    // 成员「详细配置」后再加人（2026-12-06，renderer/member-detail-modal.js）：和建群弹窗同一个弹窗。
+    // 点上面的工具名仍是一键加人（原行为不变）；这一行给每种工具一个小按钮，先配好再加。
+    if (meeting.groupChat && window.MemberDetailModal && typeof window.MemberDetailModal.addMember === 'function') {
+      const row = document.createElement('div');
+      row.className = 'mr-add-sub-detail-row';
+      row.innerHTML = '<span>详细配置后添加：</span>';
+      for (const { kind, label } of kinds) {
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = 'mr-add-sub-detail';
+        chip.dataset.addDetail = kind;
+        chip.textContent = label;
+        chip.title = `先打开「详细配置」，选好后再添加 ${label}`;
+        chip.addEventListener('click', async () => {
+          menu.remove();
+          try {
+            const result = await window.MemberDetailModal.addMember(meetingId, kind);
+            if (!result) return;
+            if (!result.meeting) throw new Error('新成员会话创建失败');
+            if (result.session && typeof sessions !== 'undefined' && sessions) sessions.set(result.session.id, result.session);
+            meetingData[meetingId] = result.meeting;
+            if (activeMeetingId !== meetingId) return;
+            renderHeader(result.meeting);
+            renderTerminals(result.meeting);
+            renderToolbar(result.meeting);
+            setupInput(result.meeting);
+            await refreshGroupChatPanel(result.meeting);
+          } catch (err) {
+            console.error('[groupchat] add member with detail failed:', err);
+            _showGcEscapeNotice('添加成员失败：' + (err && err.message ? err.message : String(err)), 'error');
+          }
+        });
+        row.appendChild(chip);
+      }
+      row.style.borderTop = '1px solid var(--border, var(--border-mid))';
+      menu.appendChild(row);
     }
 
     // 从已有会话分支一个成员进来（2026-09-17）。分支而不是搬进来：MCP 是启动时注入的，
@@ -8183,6 +8590,7 @@ if (typeof module !== 'undefined' && module.exports) {
       if (!prev || !next) return false;
       if (prev.text !== next.text) return false;
       if (prev.status !== next.status) return false;
+      if (prev.approvalPending !== next.approvalPending || prev.directAnswer !== next.directAnswer) return false;
       if (prev.cleanBufLen !== next.cleanBufLen) return false;
       if (prev.sendStatus !== next.sendStatus) return false;
       if (prev.attemptId !== next.attemptId) return false;

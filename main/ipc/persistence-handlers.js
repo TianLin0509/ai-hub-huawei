@@ -25,6 +25,8 @@ const RESUME_META_FIELDS = [
   // DSH 结构化会话（core/dsh-scope.js）：家目录范围与终端事件日志。
   'dshScope',
   'dshTerminalLog',
+  'groupChatMember',
+  'cardFallback',
   ...require('../../core/channel/persist-fields').CHANNEL_FIELDS,
   'acpProfileId',
   'acpCapabilities',
@@ -235,6 +237,8 @@ function buildMeetingsForState(meetingList, meetingManager) {
         : (authoritative.serialWorkflow || null),
       // 编排身份由主进程权威维护（成员由编排员动态加入），先取主进程值。
       orchestration: authoritative.orchestration || rendererMeeting.orchestration || null,
+      // 群级「回答来源」由主进程权威维护（meeting:set-answer-source 写入）；渲染层快照不带或较旧时不能把它冲成空。
+      answerSource: 'answerSource' in authoritative ? (authoritative.answerSource ?? null) : (rendererMeeting.answerSource ?? null),
     };
   });
 }
@@ -248,6 +252,15 @@ function routeMetadata(authoritative) {
     ...(authoritative.companyUpstream === 'gateway' ? { companyUpstream: 'gateway' } : {}),
     ...(authoritative.companyGatewayId ? { companyGatewayId: authoritative.companyGatewayId } : {}),
   };
+}
+
+// 群聊成员的启动配置（权限、目录限制、思考强度、MCP、快速模式、速度档、DeepSeek 接入）：界面快照里的旧值、
+// 从上次落盘继承来的旧值都不覆盖主进程。目录限制没开时显式写 false（落盘为空），旧的 true 不会被继承回来。
+const MEMBER_LAUNCH_FIELDS = Object.freeze(['permissionMode', 'effort', 'mcpProfile', 'fastMode', 'codexSpeedTier', 'deepseekRoute']);
+function memberLaunchMetadata(authoritative) {
+  const out = { workspaceGuard: authoritative.workspaceGuard === true };
+  for (const key of MEMBER_LAUNCH_FIELDS) if (Object.prototype.hasOwnProperty.call(authoritative, key)) out[key] = authoritative[key] ?? null;
+  return out;
 }
 
 function handlePersistSessions(list, meetingList, deps, { deferStateSave = false } = {}) {
@@ -427,12 +440,32 @@ function handlePersistSessions(list, meetingList, deps, { deferStateSave = false
     if (authoritative?.codeagentRemote) session.codeagentRemote = authoritative.codeagentRemote;
     // 团队成员标记只在主进程定（招人时写入），渲染层自动保存漏带时以主进程为准。
     if (authoritative?.hubTeamMember === true) session.hubTeamMember = true;
+    // 普通群聊成员标志与 Claude / DSH 卡片运行方式、卡片家目录：只在主进程定，渲染层自动保存漏带时以主进程为准
+    // （否则第一次自动保存就把它们从会话文件里擦掉，重启后退成终端、换到空目录丢历史）。
+    if (authoritative?.meetingId && authoritative.groupChatMember === true) session.groupChatMember = true;
+    // 「启动配置待生效」标记只在主进程定：成员详细配置保存时置上，按新配置重启后清掉。
+    if (authoritative) {
+      if (authoritative.launchConfigPending === true) session.launchConfigPending = true;
+      else delete session.launchConfigPending;
+    }
+    if (authoritative?.cardRunMode === 'card' && authoritative.channelPrimary !== 'structured') {
+      session.cardRunMode = 'card';
+      if (authoritative.cardScope) session.cardScope = authoritative.cardScope;
+      if (authoritative.cardFallback === true) session.cardFallback = true;
+      else delete session.cardFallback;
+    } else if (authoritative?.cardRunMode === 'pty') {
+      // 用户把卡片会话改回了终端方式：以主进程为准，别从上次落盘的记录里继承回「卡片」。
+      session.cardRunMode = 'pty';
+      delete session.cardFallback;
+    }
     if (authoritative?.featureAgent) { session.featureAgent = authoritative.featureAgent; session.featureAgentChoice = authoritative.featureAgentChoice || ''; }
     for (const field of ['codeagentActualModel', 'codeagentRequestedModel', 'codeagentLaunchModel']) {
       if (authoritative?.[field]) session[field] = authoritative[field];
     }
     if (authoritative?.codeagentPoolAccount) { session.codeagentPoolAccount = authoritative.codeagentPoolAccount; session.codeagentPoolLabel = authoritative.codeagentPoolLabel || ''; }
     if (authoritative?.companyProxyAccount) { session.companyProxyAccount = authoritative.companyProxyAccount; session.companyProxyLabel = authoritative.companyProxyLabel || ''; }
+    // 运行中的群聊成员：启动配置以主进程为准（成员「详细配置」保存时写进内存与会话文件）。
+    if (authoritative?.meetingId) Object.assign(session, memberLaunchMetadata(authoritative));
     const previous = previousSessionsById.get(session.hubId);
     const changed = !previous
       || typeof previous.updatedAt !== 'number'

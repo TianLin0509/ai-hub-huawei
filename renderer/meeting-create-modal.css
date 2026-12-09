@@ -515,3 +515,75 @@
 #meeting-create-modal .mcm-workspace-choice:not(.selected),
 #meeting-create-modal .mcm-slot,
 #meeting-create-modal .mcm-add-member { border: 1px solid var(--hw-line); }
+
+/* 2026-12-06 group member detail config: card footer button + standalone dialog (renderer/member-detail-modal.js).
+   Same tokens as the create dialog; tabs keep each page within one screen at 1440 wide. */
+#meeting-create-modal .mcm-slot-foot { display: flex; justify-content: flex-end; margin-top: auto; }
+#meeting-create-modal .mcm-detail-btn {
+  border: 1px solid var(--hw-line, var(--border, var(--border-mid))); background: var(--hw-surface, var(--bg, var(--surface-canvas)));
+  color: var(--hw-text-2, var(--text-dim, var(--fg-muted))); border-radius: var(--hw-r-xs, var(--radius-xs)); padding: 4px 10px;
+  font-size: 12px; font-family: inherit; cursor: pointer;
+}
+#meeting-create-modal .mcm-detail-btn:hover:not(:disabled) { color: var(--hw-brand, var(--accent, var(--link))); border-color: var(--hw-brand, var(--accent, var(--link))); }
+#meeting-create-modal .mcm-detail-btn:disabled { opacity: .7; cursor: progress; }
+.mcm-advanced { margin: 0 0 12px; font-size: 12px; color: var(--hw-text-2, var(--text-dim, var(--fg-muted))); }
+.mcm-advanced > summary { cursor: pointer; width: max-content; }
+.mcm-advanced-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; margin-top: 8px; }
+.mcm-advanced-row > span { color: var(--hw-text-1, var(--text, var(--fg-strong))); }
+.mcm-advanced-row select { min-width: 220px; padding: 5px 8px; font: inherit; border-radius: var(--hw-r-xs, var(--radius-xs));
+  border: 1px solid var(--hw-line, var(--border, var(--border-mid))); background: var(--hw-surface, var(--bg, var(--surface-canvas))); color: var(--hw-text-1, var(--text, var(--fg-strong))); }
+.mcm-advanced-row small { flex-basis: 100%; color: var(--hw-text-3, var(--text-dim, var(--fg-muted))); }
+
+.mdm-overlay { position: fixed; inset: 0; z-index: 10000; display: flex; align-items: center; justify-content: center; background: rgba(var(--rgb-scrim), 0.45); }
+.mdm-overlay[hidden] { display: none; }
+.mdm-dialog {
+  width: 640px; max-width: 92vw; max-height: 86vh; display: flex; flex-direction: column;
+  background: var(--hw-surface, var(--bg-card, var(--surface-raised))); color: var(--hw-text-1, var(--text, var(--fg-strong)));
+  border: 1px solid var(--hw-line, var(--border, var(--border-mid))); border-radius: var(--hw-r-md, var(--radius-md));
+  box-shadow: var(--hw-e3, var(--shadow-lg)); font-size: 13px;
+}
+.mdm-header { display: flex; align-items: flex-start; gap: 12px; padding: 16px 20px 10px; }
+.mdm-heading { flex: 1; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.mdm-title { font-size: 15px; font-weight: 600; }
+.mdm-subtitle { font-size: 12px; color: var(--hw-text-3, var(--text-dim, var(--fg-muted))); }
+.mdm-close { background: none; border: 0; font-size: 20px; line-height: 1; cursor: pointer; color: var(--hw-text-3, var(--text-dim, var(--fg-muted))); padding: 0 4px; }
+.mdm-close:hover { color: var(--hw-text-1, var(--text, var(--fg-strong))); }
+.mdm-tabs { display: flex; gap: 4px; padding: 0 20px; border-bottom: 1px solid var(--hw-line, var(--border-soft, var(--border-subtle))); }
+.mdm-tabs[hidden] { display: none; }
+.mdm-tab { border: 0; background: none; padding: 8px 12px; font: inherit; cursor: pointer; color: var(--hw-text-2, var(--text-dim, var(--fg-muted)));
+  border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.mdm-tab.selected { color: var(--hw-brand, var(--accent, var(--link))); border-bottom-color: var(--hw-brand, var(--accent, var(--link))); font-weight: 600; }
+.mdm-body { padding: 14px 20px; overflow: auto; min-height: 180px; }
+.mdm-panel { display: flex; flex-direction: column; gap: 12px; }
+.mdm-panel[hidden] { display: none; }
+.mdm-field { display: grid; grid-template-columns: 92px minmax(0, 1fr); align-items: start; gap: 10px; }
+.mdm-label { padding-top: 6px; color: var(--hw-text-2, var(--text-dim, var(--fg-muted))); font-size: 12px; }
+.mdm-control { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.mdm-control select { width: 100%; padding: 6px 8px; font: inherit; border-radius: var(--hw-r-xs, var(--radius-xs));
+  border: 1px solid var(--hw-line, var(--border, var(--border-mid))); background: var(--hw-surface, var(--bg, var(--surface-canvas))); color: var(--hw-text-1, var(--text, var(--fg-strong))); }
+.mdm-check { display: inline-flex; align-items: center; gap: 6px; padding-top: 5px; cursor: pointer; }
+.mdm-hint { font-size: 11.5px; line-height: 1.45; color: var(--hw-text-3, var(--text-dim, var(--fg-muted))); }
+.mdm-empty { padding: 24px 0; text-align: center; color: var(--hw-text-3, var(--text-dim, var(--fg-muted))); }
+.mdm-footer { display: flex; align-items: center; gap: 8px; padding: 12px 20px 16px; border-top: 1px solid var(--hw-line, var(--border-soft, var(--border-subtle))); }
+.mdm-status { flex: 1; min-width: 0; font-size: 12px; line-height: 1.45; color: var(--hw-text-2, var(--text-dim, var(--fg-muted))); }
+.mdm-status[data-tone="error"] { color: var(--hw-red, var(--danger, var(--fg-strong))); }
+.mdm-status[data-tone="ok"] { color: var(--hw-green, var(--success, var(--fg-strong))); }
+.mdm-footer button { padding: 7px 16px; border-radius: var(--hw-r-xs, var(--radius-xs)); font: inherit; cursor: pointer; border: 1px solid var(--hw-line, var(--border, var(--border-mid))); }
+.mdm-secondary { background: var(--hw-surface-2, var(--bg-card-2, var(--surface-sunken))); color: var(--hw-text-1, var(--text, var(--fg-strong))); }
+.mdm-primary { background: var(--hw-brand, var(--accent, var(--link))); border-color: var(--hw-brand, var(--accent, var(--link))) !important; color: var(--hw-text-on, var(--fg-on-accent, var(--fg-strong))); font-weight: 500; }
+.mdm-footer button:disabled { opacity: .6; cursor: progress; }
+.mdm-dialog :is(button, select, input):focus-visible { outline: 2px solid var(--hw-brand, var(--accent, var(--link))); outline-offset: 2px; }
+/* Group room add-member menu: "add after More settings" row, and the per-member gear chip in the composer rail. */
+.mr-add-sub-detail-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; padding: 6px 10px; font-size: 12px; color: var(--hw-text-3, var(--text-dim, var(--fg-muted))); max-width: 320px; }
+.mr-add-sub-detail { border: 1px solid var(--hw-line, var(--border, var(--border-mid))); background: transparent; color: var(--hw-text-1, var(--text, var(--fg-strong)));
+  border-radius: var(--hw-r-xs, var(--radius-xs)); padding: 2px 8px; font: inherit; font-size: 12px; cursor: pointer; }
+.mr-add-sub-detail:hover { border-color: var(--hw-brand, var(--accent, var(--link))); color: var(--hw-brand, var(--accent, var(--link))); }
+.composer-member-detail { min-width: 0; padding-inline: 6px; }
+.mr-answer-source-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 8px; padding-top: 8px; font-size: 12px;
+  border-top: 1px solid var(--hw-line, var(--border-soft, var(--border-subtle))); color: var(--hw-text-2, var(--text-dim, var(--fg-muted))); }
+.mr-answer-source-row[hidden] { display: none; }
+.mr-answer-source-row select { padding: 3px 6px; font: inherit; border-radius: var(--hw-r-xs, var(--radius-xs)); border: 1px solid var(--hw-line, var(--border, var(--border-mid)));
+  background: var(--hw-surface, var(--bg, var(--surface-canvas))); color: var(--hw-text-1, var(--text, var(--fg-strong))); }
+.mr-answer-source-row small { flex-basis: 100%; color: var(--hw-text-3, var(--text-dim, var(--fg-muted))); }
+.mdm-control select:disabled, .mdm-check input:disabled { opacity: .55; cursor: not-allowed; background: var(--hw-surface-2, var(--bg-card-2, var(--surface-sunken))); }
+.mdm-check:has(input:disabled) { cursor: not-allowed; color: var(--hw-text-3, var(--text-dim, var(--fg-muted))); }

@@ -105,6 +105,12 @@ function toMaskedConfig(config) {
     codeagentRunModeExplicit: config.codeagentRunModeExplicit === true,
     codeagentCardEffort: config.liteParity?.effort !== false,
     cardRunModes: config.cardRunModes || {},
+    // 群聊、组队 CodeAgent 成员的运行方式开关（card 默认 / pty 全局关停）：成员「详细配置」据此显示「跟随设置」的当前值。
+    memberRunMode: require('../../core/codeagent-run-mode').normalizeMemberRunMode(config.memberRunMode),
+    // 群聊成员卡片 / 结构化发版开关（{ dsh, claude }，只认严格 true）：成员「详细配置」据此显示 DSH 运行方式。
+    groupChatCardMembers: require('../../core/card-run-mode').normalizeGroupChatSwitches(config.groupChatCardMembers),
+    // 哪些种类在设置里显式写过 cardRunModes（没写过的群聊 DSH 默认跟随结构化开关）。
+    ...(config.cardRunModesSet && typeof config.cardRunModesSet === 'object' ? { cardRunModesSet: config.cardRunModesSet } : {}),
     ...structuredPrimaryForm(config),
     notificationEnabled: notifications.enabled,
     notificationIncludePreview: notifications.includePreview,

@@ -66,12 +66,28 @@ test('准入：开关关 / 不支持的种类 / 恢复已有会话', () => {
   assert.equal(registry.structuredEligibility('deepseek-acp', { acpSid: 'x' }, env()).reason, 'not-new');
 });
 
-test('准入：组队、群聊、成员、恢复选择器、继续上次一律排除', () => {
-  for (const k of ['teamId', 'teamRole', 'meetingId', 'hubTeamMember', 'resumePicker', 'useContinue']) {
+test('准入：组队、成员、恢复选择器、继续上次一律排除', () => {
+  for (const k of ['teamId', 'teamRole', 'hubTeamMember', 'resumePicker', 'useContinue']) {
     for (const kind of ['claude', 'codeagent', 'deepseek-acp']) {
       assert.equal(registry.structuredEligibility(kind, { [k]: 'x' }, env()).reason, 'collab', `${kind} ${k}`);
+      assert.equal(registry.structuredEligibility(kind, { meetingId: 'm', groupChatMember: true, [k]: 'x' }, env()).reason, 'collab', `群聊 + ${kind} ${k}`);
     }
   }
+});
+
+// 2026-12-06 放开群聊：Claude 结构化进程按会话各一个、群聊成员不带组队身份，群聊派发按原生 Claude 等本轮最终回答；
+test('准入：群聊只对 Claude 放行（发版开关开时），CodeAgent / DSH 仍排除', () => {
+  const gc = { config: { ...PROXY, groupChatCardMembers: { claude: true } } };
+  assert.deepEqual(registry.structuredEligibility('claude', { meetingId: 'm', groupChatMember: true }, env(gc)), { ok: true });
+  // 发版开关关（显式写 false）：群聊 Claude 成员与改动前一样不走结构化
+  assert.equal(registry.structuredEligibility('claude', { meetingId: 'm', groupChatMember: true }, env({ config: { ...PROXY, groupChatCardMembers: { dsh: false, claude: false } } })).reason, 'collab');
+  assert.equal(registry.structuredEligibility('codeagent', { meetingId: 'm', groupChatMember: true }, env()).reason, 'collab');
+  assert.equal(registry.structuredEligibility('deepseek-acp', { meetingId: 'm', groupChatMember: true }, env()).reason, 'collab');
+  assert.deepEqual([...registry.GROUP_CHAT_FAMILIES], ['claude']);
+  // 群聊放行不越过其他闸门：开关关、线路不对、恢复已有会话照旧
+  assert.equal(registry.structuredEligibility('claude', { meetingId: 'm', groupChatMember: true }, env({ switches: { claude: false } })).reason, 'switch-off');
+  assert.equal(registry.structuredEligibility('claude', { meetingId: 'm', groupChatMember: true }, env({ config: { groupChatCardMembers: { claude: true } } })).reason, 'route');
+  assert.equal(registry.structuredEligibility('claude', { meetingId: 'm', groupChatMember: true, resumeCCSessionId: 'x' }, env(gc)).reason, 'not-new');
 });
 
 test('准入：排除清单引用 codeagent-run-mode.EXCLUDED_PURPOSES（不复制）', () => {

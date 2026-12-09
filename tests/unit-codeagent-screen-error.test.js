@@ -263,11 +263,12 @@ test('群聊实际回答卡片同时呈现原因和目录按钮，保留已有�
   const session = { id: 's1', kind: 'codeagent', codeagentTrustedRepoRequired: true, modelConfirmationRequired: true };
   const render = vm.runInNewContext(`(${source.slice(start, end)})`, {
     require: id => require('../renderer/' + id),
-    sessions: new Map([['s1', session]]), _gcPanelState: {},
+    sessions: new Map([['s1', session]]), _gcPanelState: {}, _gcCardBusyMap: () => new Map(), _gcCardBusyKey: () => '', _gcStoppingMeetings: () => new Map(), _gcMeetingStopping: () => false,
     AnswerCardState: require('../renderer/groupchat-answer-card-state'),
     escapeHtml: text => String(text ?? '').replace(/</g, '&lt;').replace(/>/g, '&gt;'),
     _renderMarkdown: text => text, _activeMeetingCwd: () => '',
     _gcFailReasonLabel: () => '', _renderGroupAvatar: () => '', _formatGroupChatTime: () => '',
+    _gcCardBusyMap: () => new Map(), _gcCardBusyKey: () => '', _gcColdStart: () => null,
     OrchUI: { defaultMinimized: () => false, roleBadge: () => '', peek: () => '' },
   });
   for (const content of ['', '已有的部分回答']) {

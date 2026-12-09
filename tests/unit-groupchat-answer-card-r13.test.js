@@ -146,9 +146,14 @@ test('CodeAgent 卡片模式手动同步按本轮原生回执结算，历史轮�
     patchTurnResult(n, member, patch) { patches.push({ n, member, patch }); return true; },
   };
   const card = { runtime: { epoch: 1 }, threadId: 'thread', receipts: new Map(),
+    submissionTurnId(submissionId) {
+      assert.equal(submissionId, 'attempt-2');
+      return 'turn-2';
+    },
     async readOutcome(turnId) {
       assert.equal(turnId, 'turn-2');
-      return { turnId, threadId: 'thread', status: 'completed', text: answer };
+      return { turnId, threadId: 'thread', clientSubmissionId: 'attempt-2', status: 'completed',
+        text: '过程说明\n\n' + answer, answerText: answer };
     },
   };
   const handlers = {};
@@ -168,11 +173,36 @@ test('CodeAgent 卡片模式手动同步按本轮原生回执结算，历史轮�
   assert.equal((await extract()).mode, 'patch_groupchat_turn');
   assert.deepEqual(settled, [answer]);
   assert.deepEqual(patches, [{ n: 2, member: sid, patch: {
-    text: answer, status: 'manual_extracted', attemptId: 'attempt-2', providerTurnId: 'turn-2', signalSource: 'manual',
+    text: answer, status: 'manual_extracted', attemptId: 'attempt-2', providerTurnId: 'turn-2', signalSource: 'manual', promptDelivered: true,
   } }]);
 });
 
 const runningState = extra => ({ currentTurn: 1, currentMode: 'parallel', turns: [], _partialBy: {}, ...extra });
+
+test('群卡用中文解释重启与未发出，未知原因不显示内部码或原文', () => {
+  const { classifyProviderFailure } = require('../core/groupchat-attempt-protocol');
+  for (const [code, label] of [
+    ['hub_restart_interrupted', 'Hub 重启打断了这一轮'],
+    ['serve_restart_interrupted', 'CodeAgent 后台服务退出'],
+    ['restart_queued_not_sent', '还在排队'],
+    ['card-fallback-member-closed', '成员已被关闭'],
+    ['card-fallback-member-suspended', '成员已休眠'],
+    ['card-fallback-failed', '改回终端没有成功'],
+  ]) {
+    const failure = classifyProviderFailure({ reason: code });
+    const text = Card.answerFailureText({ failure, status: 'errored' });
+    assert.ok(text.includes(label), text);
+    assert.ok(!text.includes(code), text);
+    assert.ok(!text.includes('报错原文'), text);
+  }
+  const unknown = { code: 'future_internal_code', summary: 'private summary', detail: 'private raw error' };
+  const generic = '本轮异常结束，请打开成员会话查看原因';
+  assert.equal(Card.failureReasonLabel(unknown), generic);
+  assert.equal(Card.failureReasonLabel(unknown.code, true), generic);
+  assert.equal(Card.answerFailureText({ failure: unknown, status: 'errored' }), `这一轮没完成：${generic}`);
+  assert.equal(Card.answerFailureText({ statusReason: unknown.code, status: 'errored' }), `这一轮没完成：${generic}`);
+  assert.match(Card.answerFailureText({ statusReason: 'hub_restart_interrupted', status: 'interrupted' }), /Hub 重启打断了这一轮/);
+});
 
 test('Top3：成员还在思考、没有正文时显示「思考中」，不显示「还没交」，也不给提取 / 重新发送', () => {
   const p = Card.plan({ message: { id: 'pending-s1', sid: 's1', turnNum: 1, status: 'thinking', content: '' }, state: runningState() });
@@ -229,6 +259,13 @@ test('Top5：已停下没交的成员在「更多」里有「重新发送」；�
   const unknown = Card.plan({ message: { id: 'a2', sid: 's2', turnNum: 1, status: 'errored', content: '', failure: { code: 'submission_unknown' } }, state: idle, failureText: 'x' });
   assert.equal(unknown.retry, '');
   assert.ok(!unknown.exposed.includes('retryFailed'), '提交待核对时不鼓励重发');
+  const uncertainAcp = Card.plan({ message: { id: 'a2', sid: 's2', turnNum: 1, status: 'errored', content: '',
+    failure: { code: 'submission_unknown', confirmableRetry: true } }, state: idle, failureText: '仍待核对' });
+  assert.equal(uncertainAcp.statusText, '结果待核对');
+  assert.ok(uncertainAcp.exposed.includes('openReview'));
+  assert.ok(!uncertainAcp.exposed.includes('retryFailed'));
+  assert.equal(uncertainAcp.retry, '');
+  assert.ok(uncertainAcp.more.includes('resend'));
 });
 
 test('Top6：卡片头不再平铺「复制本轮 Prompt」，「打开 CLI」不带长标题', () => {

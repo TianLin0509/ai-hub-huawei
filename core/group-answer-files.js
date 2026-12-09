@@ -29,7 +29,7 @@ function plainEntry(dataDir, meetingId, turnNum, memberId, answerId) {
   if(answerId && !SAFE.test(String(answerId)))throw new Error('回答文件消息身份无效');
   const dir = path.join(dataDir, 'task-docs', String(meetingId), 'answers', `turn-${Number(turnNum)}`,
     ...(answerId ? [String(answerId)] : []), String(memberId));
-  return { kind: 'plain', dir, ready: path.join(dir, '回答.md') };
+  return { kind: 'plain', dir, ready: path.join(dir, '回答.md'), ...(answerId ? { answerId } : {}) };
 }
 function deliveryEntry(dataDir, meetingId, workflowRun, memberId) {
   const D = require('./delivery-workflow');
@@ -66,7 +66,9 @@ function readText(file) {
 function read(entry) {
   for (const [key, outcome] of [['ready', 'ready'], ['rework', 'rework'], ['blocked', 'blocked']]) {
     const text = entry[key] ? readText(entry[key]) : '';
-    if (text) return { state: 'delivered', outcome, text, hash: crypto.createHash('sha256').update(text).digest('hex') };
+    if (text || (key === 'ready' && entry.writer === 'hub' && fs.existsSync(entry.ready))) {
+      return { state: 'delivered', outcome, text, hash: crypto.createHash('sha256').update(text).digest('hex') };
+    }
   }
   const draft = entry.draft ? readText(entry.draft) : '';
   return draft ? { state: 'draft', outcome: null, text: draft, hash: crypto.createHash('sha256').update(draft).digest('hex') } : null;
@@ -116,6 +118,7 @@ function reconcile(orch,{changedPaths=null}={}) {
   const turns = Object.keys(byTurn).map(Number).sort((a, b) => b - a).slice(0, RECENT_TURNS);
   for (const turnNum of turns) {
     for (const [sid, entry] of Object.entries(byTurn[turnNum] || {})) {
+      if (entry.writer === 'hub') continue;
       // File notifications check only matching plain answers. Workflow
       // metadata may affect acceptance, so delivery entries keep a full check.
       // The periodic/open-room reconciliation also always checks every entry.
@@ -156,4 +159,20 @@ function fillFromChat(entry, text) {
   delete entry.sig;
   return true;
 }
-module.exports = { enabled, legacyWorkflow, entryFor, instruction, read, reconcile, fillFromChat, signature, RECENT_TURNS };
+function writeNativeAnswer(entry, text) {
+  const body = String(text || '').trim();
+  const hash = crypto.createHash('sha256').update(body).digest('hex');
+  if (entry.hash !== hash || entry.readError || signature(entry) !== entry.sig) {
+    const temporary = entry.ready + '.' + crypto.randomUUID() + '.tmp';
+    fs.mkdirSync(entry.dir, { recursive: true });
+    try {
+      fs.writeFileSync(temporary, body, { encoding: 'utf8', flag: 'wx' });
+      require('./fs-rename-retry').renameSync(temporary, entry.ready);
+    } finally {
+      try { fs.unlinkSync(temporary); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    }
+  }
+  return { state: 'delivered', outcome: 'ready', text: body, hash };
+}
+
+module.exports = { enabled, legacyWorkflow, entryFor, instruction, read, reconcile, fillFromChat, writeNativeAnswer, signature, RECENT_TURNS };

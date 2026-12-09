@@ -385,6 +385,8 @@ function createResumeSessionHandler(deps) {
       ...(meta.workspaceLabel ? { workspaceLabel: meta.workspaceLabel } : {}),
       ...(meta.hubTeamMember ? { hubTeamMember: true } : {}),
       meetingId: meta.meetingId || null,
+      ...(meta.meetingId && meta.groupChatMember === true ? { groupChatMember: true } : {}),
+      ...(meta.launchConfigPending === true ? { launchConfigPending: true } : {}),
       completionNotificationEnabled: meta.completionNotificationEnabled === true,
       model: safeResumeModel || undefined,
       ...require('../../core/codeagent-model-choice').routeFields(meta),
@@ -418,7 +420,8 @@ function createResumeSessionHandler(deps) {
         // 组队、群聊的卡片成员：恢复时仍回卡片（codeagent-run-mode.js memberCardOpts）。
         ...(meta.codeagentMemberCard === true ? { codeagentMemberCard: true } : {}) } : {}),
       ...(meta.cardRunMode === 'card' && /^(?:claude|deepseek-acp)(?:-resume)?$/.test(meta.kind) ? { cardRunMode: 'card',
-        ...(meta.cardTerminal === true ? { cardTerminal: true } : {}), ...(meta.cardScope ? { cardScope: meta.cardScope } : {}),
+        ...(meta.cardTerminal === true || meta.cardFallback === true ? { cardTerminal: true } : {}), ...(meta.cardScope ? { cardScope: meta.cardScope } : {}),
+        ...(meta.cardFallback === true ? { cardFallback: true } : {}),
         ...(/^deepseek-acp/.test(meta.kind) && meta.transcriptPath ? { dshTerminalLog: meta.transcriptPath } : {}) } : {}),
       // 公司模型会话固定用的号：恢复后还是这个号（session-manager 不再核对，号后来不能用时由反代说明）。
       ...(meta.companyProxyAccount && /^(?:claude|codex|deepseek-acp)(?:-resume)?$/.test(meta.kind) ? { companyProxyAccount: meta.companyProxyAccount } : {}),
@@ -429,7 +432,11 @@ function createResumeSessionHandler(deps) {
       ...(meta.codeagentRouteModel && /^codeagent(?:-resume)?$/.test(meta.kind) ? { codeagentRouteModel: meta.codeagentRouteModel } : {}),
       // 上一轮回答里的实际模型：恢复后第一轮回答前就按它显示（session-manager codeAgentExpectedModel），不显示占位。
       ...(meta.codeagentActualModel && /^codeagent(?:-resume)?$/.test(meta.kind) ? { codeagentActualModel: meta.codeagentActualModel } : {}),
-      ...(meta.runtimeBackend === 'claude-stream-json' ? { ...meta.nativeConfig, nativeRuntime: meta.nativeRuntime } : {}),
+      ...(meta.runtimeBackend === 'claude-stream-json' ? { ...meta.nativeConfig, nativeRuntime: meta.nativeRuntime,
+        // 本次明确覆盖的模型、思考强度（群聊成员「详细配置」立即重启等）在旧的原生配置之后生效，不被盖回。
+        ...(launchOverrides?.model && safeResumeModel ? { model: safeResumeModel } : {}),
+        // 思考强度改回默认（覆盖值为空串）也要盖掉旧原生配置里的档。
+        ...(launchOverrides && typeof launchOverrides.effort === 'string' ? { effort: meta.effort || undefined } : {}) } : {}),
       // A fork writes its own new record; binding the old file would tie the card to the source.
       resumeTranscriptPath: (!forkClaudeConversation && resumeTranscriptPath) || undefined,
       // Code Agent 没有身份时从头开：--continue 会接上这个目录里最近的别的对话（它不认 --session-id，身份只能等 hook）。

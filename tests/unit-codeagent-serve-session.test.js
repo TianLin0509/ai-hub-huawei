@@ -1,7 +1,7 @@
 'use strict';
 // CodeAgent ACP 试点：用按公司真机 1.2615.02.03 抓取格式回放事件的假 serve，走完整卡片驱动。
 const assert = require('node:assert/strict');
-const { EventEmitter } = require('node:events');
+const { EventEmitter, once } = require('node:events');
 const fs = require('node:fs');
 // 2026-12-07：结果不明改成一行细条，按钮在细条的操作区里，界面断言按深度找节点。
 const deep = el => [el, ...((el && el.children) || []).flatMap(deep)];
@@ -68,10 +68,30 @@ class FakeServe extends EventEmitter {
       const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : undefined;
       this.calls.push({ method: req.method, path: url.pathname, body });
       const json = (status, value) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(value)); };
-      if (url.pathname === '/api/v2/event') { res.writeHead(200, { 'Content-Type': 'text/event-stream' }); res.write('data: {"type":"server.connected","properties":{}}\n\n'); this.streams.add(res); res.on('close', () => this.streams.delete(res)); return; }
+      if (url.pathname === '/api/v2/event') {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.write('data: {"type":"server.connected","properties":{}}\n\n');
+        this.streams.add(res);
+        res.on('close', () => this.streams.delete(res));
+        this.emit('sse-subscribed');
+        return;
+      }
       if (req.method === 'POST' && url.pathname === '/api/v2/session') return json(200, { id: SID, model: { providerID: 'w3', id: 'deepseek-v4.1-flash-1017' } });
       if (req.method === 'GET' && url.pathname === `/api/v2/session/${SID}`) return json(200, { id: SID, model: { providerID: 'w3', id: 'deepseek-v4.1-flash-1017' } });
-      if (url.pathname.endsWith('/prompt_async')) { this.promptCount++; json(202, {}); setImmediate(() => this.onPrompt(body)); return; }
+      // 已有消息清单（#958）：缺省不提供（等同老版本 serve / 读失败），用例按需打开。
+      if (this.messageList && req.method === 'GET' && url.pathname === `/api/v2/session/${SID}/message`) {
+        // 真机翻页形状（m4 #1003）：{ data, cursor: { previous } }，上一页用 ?before=<cursor.previous>，其他参数名回 400。
+        if (this.pagedList) {
+          this.pageRequests = [...(this.pageRequests || []), url.search];
+          if (['cursor', 'page', 'previous'].some(key => url.searchParams.has(key))) return json(400, { error: 'bad param' });
+          const before = url.searchParams.get('before');
+          const index = before ? Number(before.replace('cur-', '')) : 0;
+          const data = this.pagedList[index] || [];
+          return json(200, { data, cursor: index + 1 < this.pagedList.length ? { previous: 'cur-' + (index + 1) } : {} });
+        }
+        return json(200, this.fullPage ? Array.from({ length: 200 }, (_, i) => ({ info: { id: 'msg_page_' + i, role: 'user' }, parts: [] })) : [...this.messages.values()]);
+      }
+      if (url.pathname.endsWith('/prompt_async')) { this.promptCount++; json(202, this.promptResponse || {}); setImmediate(() => this.onPrompt(body)); return; }
       if (url.pathname.endsWith('/abort')) { json(200, {}); setImmediate(() => { this.send('session.error', { error: { name: 'MessageAbortedError', message: 'Request was aborted.' }, result: 'aborted' }); this.idle(); }); return; }
       if (/\/(permission|question)\/.+\/(reply|reject)$/.test(url.pathname)) return json(200, true);
       json(404, {});
@@ -149,7 +169,12 @@ test('新轮订阅就绪但 POST 尚未发出时，旧 busy/idle 不能结算本
 test('恢复身份不调用未经证实的 HTTP 消息接口', async t => {
   const { serve, session } = await setup(t);
   await session.client.request('session/load', { sessionId: SID });
-  assert.ok(!serve.calls.some(c => /\/(status|messages?)$/.test(c.path)));
+  assert.ok(!serve.calls.some(c => /\/status$/.test(c.path)));
+  // 负责人 #946：接回时读一次已有消息清单（Lite 撤销已在用的同一接口），只用来把旧消息记成「见过的」、挡住重推的旧回答；
+  // 不拿它认本轮身份。除这一次 GET 外不碰消息接口。
+  const messageCalls = serve.calls.filter(c => /\/messages?$/.test(c.path));
+  assert.ok(messageCalls.every(c => c.method === 'GET'), JSON.stringify(messageCalls));
+  assert.ok(messageCalls.length <= 1);
 });
 
 test('工具调用显示在卡片上，完成后带输出', async t => {
@@ -308,13 +333,14 @@ test('历史消息和旧错误不能结算恢复中的新轮次', async t => {
   serve.onPrompt = () => { serve.busy(); serve.reply('新轮前缀', 'new'); };
   await session.send('新一轮');
   const previousStream = session.client.sse;
+  const subscribed = once(serve, 'sse-subscribed', { signal: AbortSignal.timeout(10_000) });
   serve.crash();
+  await subscribed;
   // 等假 serve 那头也登记上新订阅再发事件：只看客户端换了连接，机器忙时事件会先于订阅到达而丢掉（12-07 并发压测 16 次里 3 次，改前就有）。
   await until(() => session.client.sse && session.client.sse !== previousStream && serve.streams.size, '恢复仍在执行的新一轮', 10000);
   assert.ok(session.active);
   assert.equal(lastTurn(session).status, 'inProgress');
   serve.reply('新轮前缀与结果', 'new'); serve.idle();
-  // 恢复后的事件流在机器负载高时可能晚于 3 秒到达（v5.6.82 预检 3.5 秒超时），与上一步一样给 5 秒。
   await until(() => session.runtime.state === 'completed', '本轮完成', 10000);
   assert.equal(agentText(session), '新轮前缀与结果');
 });
@@ -717,6 +743,87 @@ async function gapSetup(t, extra = {}) {
   return { ...ctx, notices, cleared, transcript: transcriptFixture(t, ctx.serve, ctx.session.options.cwd) };
 }
 
+test('单会话收到 HTTP 消息编号后断流，仍按正文从会话记录补齐回答', async t => {
+  const { serve, session, transcript } = await gapSetup(t);
+  serve.promptResponse = { messageID: 'serve-http-id' };
+  serve.onPrompt = () => { serve.busy(); serve.reply('先查资料'); };
+  const receipt = await session.send('单会话的问题');
+  await until(() => agentText(session) === '先查资料', '断线前正文已到');
+  const complete = '先查资料，单会话完整回答';
+  transcript.write([userRow('单会话的问题', { uuid: 'different-transcript-uuid' }), answerRow(complete)]);
+  serve.crash();
+  await until(() => lastTurn(session).status === 'completed', '按正文恢复单会话');
+  assert.equal((await session.readOutcome(receipt.turnId)).answerText, complete);
+  assert.equal(serve.promptCount, 1);
+});
+
+test('群聊合并 HTTP 消息编号与 SSE 记录 UUID，断流时按记录 UUID 取最终正文', async t => {
+  const { serve, session, transcript } = await gapSetup(t);
+  serve.promptResponse = { messageID: 'serve-http' };
+  serve.onPrompt = () => serve.busy();
+  await session.send('群里的同文问题', { clientSubmissionId: 'group-id', requireTranscriptIdentity: true });
+  await until(() => session.client.pending?.userMessageIds?.includes('serve-http'), 'HTTP 编号已记录');
+  serve.send('message.updated', { info: {
+    id: 'serve-sse', role: 'user', payload: { uuid: 'transcript-uuid', message: { id: 'record-message', content: '群里的同文问题' } },
+  } });
+  await until(() => lastTurn(session).userMessageIds?.includes('transcript-uuid'), 'SSE UUID 已合并');
+  serve.send('message.updated', { info: {
+    id: 'concurrent-sse', role: 'user', payload: { uuid: 'concurrent-uuid', message: { content: '群里的同文问题' } },
+  } });
+  await until(() => session.client.userMessages.has('concurrent-sse'), '后台同文提问已到达');
+  assert.deepEqual(lastTurn(session).userMessageIds, ['serve-http', 'serve-sse', 'transcript-uuid', 'record-message']);
+  transcript.write([userRow('群里的同文问题', { uuid: 'transcript-uuid' }), answerRow('记录里的正式答复'),
+    userRow('群里的同文问题', { uuid: 'concurrent-uuid' }), answerRow('另一条同文提问的答复')]);
+  serve.crash();
+  await until(() => lastTurn(session).status === 'completed', '按记录身份恢复');
+  assert.equal((await session.readOutcome(lastTurn(session).id)).answerText, '记录里的正式答复');
+});
+
+for (const [variant, bound, otherUser, expected] of [
+  ['只有正文与位置', false, false, 'interrupted'],
+  ['无编号且存在另一条同文提问', false, true, 'interrupted'],
+  ['原 UUID 后还有一条同文提问', true, true, 'completed'],
+]) {
+  test(`Hub 重启时群聊回答只按原 UUID 对账（${variant}）`, async t => {
+    const { serve, session } = await setup(t);
+    const transcript = transcriptFixture(t, serve, session.options.cwd);
+    transcript.write([userRow('原有记录'), answerRow('历史回答')]);
+    const prompt = '等待从记录恢复的提问';
+    serve.onPrompt = () => {
+      if (bound) serve.send('message.updated', { info: { id: 'original', role: 'user', payload: { message: { content: prompt } } } });
+      serve.busy();
+      serve.reply('旁白里提到答案是好');
+    };
+    await session.send(prompt, { clientSubmissionId: 'group-resume-id', requireTranscriptIdentity: true });
+    await until(() => agentText(session) === '旁白里提到答案是好', '正文已落盘');
+    if (otherUser) {
+      serve.send('message.part.updated', { part: { id: 'unconfirmed-tool', messageID: 'msg_1',
+        type: 'tool', tool: 'Bash', callID: 'unconfirmed-call', state: { status: 'running' } } });
+      await until(() => [...session.items.values()].some(item => item.type === 'acpTool' && item.status === 'inProgress'), '工具开始');
+    }
+    transcript.write([userRow(prompt, { uuid: 'original' }), answerRow('好'),
+      ...(otherUser ? [userRow(prompt, { uuid: 'other' }), answerRow('另一轮答复')] : [])]);
+    session.kill();
+    const next = reopen(session, { liteParity: { quietResume: false } });
+    try {
+      await next.start();
+      const turn = lastTurn(next);
+      assert.equal(turn.status, expected);
+      if (!bound) {
+        assert.equal(next.runtime.submission.status, 'reviewed');
+        assert.equal(turn.transcriptUnconfirmed, undefined);
+        if (otherUser) assert.equal(turn.items.find(item => item.type === 'acpTool')?.status, 'failed');
+        const outcome = await next.readOutcome(turn.id);
+        assert.equal(outcome.recoveryReason, 'hub_restart_interrupted');
+        assert.equal(outcome.answerText, '', '没有误领任一条同文答复');
+      } else {
+        assert.equal((await next.readOutcome(turn.id)).answerText, '好');
+        assert.ok(turn.items.some(item => item.type === 'agentMessage' && item.text === '好'));
+      }
+    } finally { next.kill(); }
+  });
+}
+
 test('R61：断线空档里答完、终态丢失：按会话记录补齐正文并结束这一轮，断线提示收起，不重发', async t => {
   const { serve, session, notices, cleared, transcript } = await gapSetup(t);
   serve.onPrompt = () => { serve.busy(); serve.reply('前半段'); setTimeout(() => serve.crash(), 10); };
@@ -735,6 +842,29 @@ test('R61：断线空档里答完、终态丢失：按会话记录补齐正文�
   serve.onPrompt = () => { serve.busy(); serve.reply('下一轮正常'); serve.idle(); };
   await session.send('继续');
   await until(() => agentText(session) === '下一轮正常', '下一轮照常');
+});
+
+test('群聊断流时按 serve 消息编号和文件位置补齐，原生回答不带流式旁白', async t => {
+  const { serve, session, transcript } = await gapSetup(t);
+  transcript.write([userRow('同一个问题', { uuid: 'old-user' }), answerRow('上一轮答案')]);
+  serve.onPrompt = () => {
+    serve.send('message.updated', { info: { id: 'own-user', role: 'user',
+      payload: { message: { role: 'user', content: '同一个问题' } } } });
+    serve.busy();
+    serve.reply('先查资料。');
+    setTimeout(() => serve.crash(), 10);
+  };
+  const sent = await session.send('同一个问题', { clientSubmissionId: 'group-attempt', requireTranscriptIdentity: true });
+  await until(() => session.history.get(sent.turnId)?.userMessageIds?.includes('own-user'), 'serve user ID bound');
+  transcript.write([userRow('同一个问题', { uuid: 'own-user' }), answerRow('先查资料。', 'tool_use'),
+    answerRow('这一轮最后完整答复')]);
+  await until(() => session.runtime.state === 'completed', '群聊按记录收尾');
+  const result = await session.readOutcome(sent.turnId);
+  assert.equal(result.clientSubmissionId, 'group-attempt');
+  assert.equal(result.answerText, '这一轮最后完整答复');
+  assert.match(result.text, /先查资料/);
+  assert.doesNotMatch(result.text, /上一轮答案/);
+  assert.equal(serve.promptCount, 1);
 });
 
 test('R61：已判「结果不明」之后会话记录出现终态：解除未知、按记录完成，结果不明的提示也收起', async t => {
@@ -864,6 +994,264 @@ test('S-09：执行中 serve 进程退出：本轮记结果不明、不自动重
   session.reviewUnknownSubmission(session.runtime.submission.id, session.runtime.epoch);
   await session.send('继续').catch(error => assert.fail(error.message));
   await until(() => serve.promptCount === 2, '新一句发出');
+});
+
+test('serve 退出恢复时按落盘用户编号取正确短回答，即使旁白包含它', async t => {
+  const { serve, session, transcript } = await gapSetup(t);
+  serve.onPrompt = () => {
+    serve.send('message.updated', { info: { id: 'recover-user', role: 'user',
+      payload: { message: { role: 'user', content: '测试恢复' } } } });
+    serve.busy();
+    serve.reply('好的，我先查一下。');
+  };
+  const receipt = await session.send('测试恢复', { clientSubmissionId: 'recover-attempt', requireTranscriptIdentity: true });
+  await until(() => session.history.get(receipt.turnId)?.userMessageIds?.includes('recover-user'), '用户编号已经落盘');
+  transcript.write([userRow('测试恢复', { uuid: 'recover-user' }), answerRow('好的，我先查一下。', 'tool_use'), answerRow('好的')]);
+  serve.emit('exit', new Error('CodeAgent serve 已退出'));
+  assert.equal(session.groupRecoveryPending, true);
+  await until(() => !session.groupRecoveryPending && !session.active && session.runtime.connection === 'connected', '后台恢复完成');
+  const result = await session.readOutcome(receipt.turnId);
+  assert.equal(result.clientSubmissionId, 'recover-attempt');
+  assert.equal(result.answerText, '好的');
+  assert.equal(serve.promptCount, 1);
+});
+
+test('S8 重连完成两秒后才落盘的终态，仍按 SSE 同名的 JSONL uuid 自动补答', async t => {
+  const { serve, session, transcript, notices } = await gapSetup(t, { groupRecoveryTentativeMs: 300 });
+  const id = 'msg_same_as_jsonl_uuid';
+  const prompt = '绿区重连问题';
+  serve.onPrompt = () => {
+    serve.send('message.updated', { info: { id, role: 'user', payload: { message: { content: prompt } } } });
+    serve.busy();
+    serve.reply('处理中');
+  };
+  const events = [];
+  session.on('lifecycle', event => { if (event.type === 'turn-complete') events.push(event); });
+  const receipt = await session.send(prompt, { clientSubmissionId: 'h2-submit', requireTranscriptIdentity: true });
+  await until(() => lastTurn(session).userMessageIds?.includes(id), 'SSE id 已绑定');
+  transcript.write([userRow(prompt, { uuid: id }), answerRow('处理中', 'tool_use')]);
+  const oldClient = session.client;
+  serve.emit('exit', new Error('CodeAgent serve 已退出'));
+  await until(() => session.client !== oldClient && session.groupRecoveryRecordTurnId === receipt.turnId, '恢复连接并开始核对');
+  await wait(2200);
+  assert.equal(session.history.get(receipt.turnId).status, 'inProgress');
+  assert.equal(session.groupRecoveryRecordTurnId, receipt.turnId);
+  transcript.write([answerRow('本轮最后完整回答')]);
+  await until(() => !session.groupRecoveryPending && session.history.get(receipt.turnId)?.status === 'completed', '等待补答', 2000);
+  const outcome = await session.readOutcome(receipt.turnId);
+  assert.equal(outcome.status, 'completed');
+  assert.equal(outcome.clientSubmissionId, 'h2-submit');
+  assert.equal(outcome.answerText, '本轮最后完整回答');
+  assert.equal(session.runtime.submission.status, 'reviewed');
+  assert.equal(events.length, 1);
+  assert.equal(events[0].clientSubmissionId, 'h2-submit');
+  assert.equal(events[0].answerText, outcome.answerText);
+  assert.deepEqual(notices, []);
+  assert.equal(serve.promptCount, 1);
+});
+
+test('S8 serve 确认被杀且记录没写完时，本轮中断并清除不明状态', async t => {
+  const { serve, session, transcript } = await gapSetup(t, { groupRecoveryRecordIdleMs: 0 });
+  const prompt = '后台来不及写完的问题';
+  serve.onPrompt = () => { serve.busy(); serve.reply('这只是生成到一半'); };
+  const receipt = await session.send(prompt, { clientSubmissionId: 'lost-submit', requireTranscriptIdentity: true });
+  await until(() => agentText(session) === '这只是生成到一半', '收到部分正文');
+  transcript.write([userRow(prompt), answerRow('这只是生成到一半', null)]);
+  serve.emit('exit', new Error('CodeAgent serve 已退出'));
+  await until(() => !session.groupRecoveryPending && session.runtime.connection === 'connected', '重连后收尾');
+  const outcome = await session.readOutcome(receipt.turnId);
+  assert.equal(outcome.clientSubmissionId, 'lost-submit');
+  assert.equal(outcome.status, 'interrupted');
+  assert.equal(outcome.recoveryReason, 'serve_restart_interrupted');
+  assert.equal(outcome.promptDelivered, true);
+  assert.equal(outcome.answerText, '');
+  assert.equal(session.runtime.submission.status, 'reviewed');
+  assert.equal(serve.promptCount, 1);
+});
+
+for (const bound of [false, true]) test(`恢复时再次发同文，新轮照常流式且旧轮只取原 UUID（${bound}）`, async t => {
+  const { serve, session, transcript } = await gapSetup(t, { groupRecoveryRecordIdleMs: 5000 });
+  const prompt = '继续';
+  const original = 'old-uuid', next = 'new-uuid';
+  serve.onPrompt = () => {
+    if (bound) serve.send('message.updated', { info: { id: original, role: 'user', payload: { message: { content: prompt } } } });
+    serve.busy();
+  };
+  const first = await session.send(prompt, { clientSubmissionId: 'first', requireTranscriptIdentity: true });
+  if (bound) {
+    await until(() => session.history.get(first.turnId).userMessageIds?.includes(original), '旧 UUID 已绑定');
+    transcript.write([userRow(prompt, { uuid: original })]);
+  }
+  serve.emit('exit', new Error('CodeAgent serve 已退出'));
+  await until(() => session.groupRecoveryRecordTurnId === first.turnId, '旧轮在核对');
+  if (bound) transcript.write([answerRow('旧轮自己的终态答复')]);
+  // 会话记录与事件流是同一轮的同一段回答（#946 起 serve 退出后接回的首轮按记录核对回答，夹具两边保持一致）。
+  serve.onPrompt = () => {
+    transcript.write([userRow(prompt, { uuid: next }), answerRow('新轮流式前缀与终态答复')]);
+    serve.send('message.updated', { info: { id: next, role: 'user', payload: { message: { content: prompt } } } });
+    serve.busy();
+    serve.reply('新轮流式前缀', 'next-answer');
+  };
+  const second = await session.send(prompt, { clientSubmissionId: 'second', requireTranscriptIdentity: true });
+  await until(() => agentText(session) === '新轮流式前缀', '新轮正常流式');
+  assert.equal(session.groupRecoveryPending, false);
+  assert.equal(session.groupRecoveryRecordTurnId, null);
+  serve.reply('新轮流式前缀与终态答复', 'next-answer');
+  serve.idle();
+  await until(() => session.history.get(second.turnId).status === 'completed', '新轮按 SSE 收尾');
+  const oldOutcome = await session.readOutcome(first.turnId, { reconcileTranscript: true });
+  assert.equal(oldOutcome.status, bound ? 'completed' : 'interrupted');
+  assert.equal(oldOutcome.answerText, bound ? '旧轮自己的终态答复' : '');
+  assert.equal((await session.readOutcome(second.turnId)).answerText, '新轮流式前缀与终态答复');
+});
+
+test('S8 已获 HTTP 受理回执但本机没用户行，按已送达的后台中断收尾', async t => {
+  const { serve, session } = await gapSetup(t, { groupRecoveryRecordIdleMs: 0 });
+  const sent = session.send('无本地记录只有 HTTP 回执', { clientSubmissionId: 'http-accepted', requireTranscriptIdentity: true });
+  await until(() => serve.promptCount === 1, '服务端已返回 HTTP 202');
+  await wait(80);
+  const turnId = session.active.turnId;
+  serve.emit('exit', new Error('CodeAgent serve 已退出'));
+  await sent;
+  await until(() => !session.groupRecoveryPending && session.runtime.connection === 'connected', '重连接好');
+  const outcome = await session.readOutcome(turnId);
+  assert.equal(outcome.recoveryReason, 'serve_restart_interrupted');
+  assert.equal(outcome.promptDelivered, true);
+});
+
+test('核对后台记录时 serve 再次退出，重新连接后下一条群消息正常完成', async t => {
+  const { serve, session, transcript } = await gapSetup(t, { groupRecoveryRecordIdleMs: 10_000 });
+  const prompt = '中途两次退出的原问题', uuid = 'twice-original';
+  serve.onPrompt = () => {
+    serve.send('message.updated', { info: { id: uuid, role: 'user', payload: { message: { content: prompt } } } });
+    serve.busy();
+    serve.reply('还没答完');
+  };
+  const previous = await session.send(prompt, { clientSubmissionId: 'double-exit-first', requireTranscriptIdentity: true });
+  transcript.write([userRow(prompt, { uuid }), answerRow('还没答完', null)]);
+  const originalClient = session.client;
+  serve.emit('exit', new Error('CodeAgent serve 已退出'));
+  await until(() => session.groupRecoveryRecordTurnId === previous.turnId, '第一次重连开始核对记录');
+  const secondClient = session.client;
+  assert.notEqual(secondClient, originalClient);
+  serve.emit('exit', new Error('CodeAgent serve 已退出'));
+  await until(() => session.client !== secondClient && !session.client.closed && !session.recovering
+    && !session.groupRecoveryPending && session.runtime.connection === 'connected', '二次退出后自动重新连接', 3000);
+  assert.equal(secondClient.closed, true);
+  assert.equal(session.groupRecoveryRecordTurnId, null);
+  const old = await session.readOutcome(previous.turnId);
+  assert.equal(old.status, 'interrupted');
+  assert.equal(old.promptDelivered, true);
+  assert.equal(serve.promptCount, 1, '旧提交没有重放');
+  // 真实 serve 会回显本轮用户消息、CodeAgent 会写会话记录（#946 起 serve 退出后接回的首轮按记录核对回答）。
+  serve.onPrompt = () => {
+    serve.send('message.updated', { info: { id: 'double-exit-next-uuid', role: 'user', payload: { message: { content: '新一轮' } } } });
+    transcript.write([userRow('新一轮', { uuid: 'double-exit-next-uuid' }), answerRow('第二次重连后的本轮回答')]);
+    serve.busy(); serve.reply('第二次重连后的本轮回答', 'after-second-exit'); serve.idle();
+  };
+  const next = await session.send('新一轮', { clientSubmissionId: 'double-exit-next', requireTranscriptIdentity: true });
+  await until(() => session.history.get(next.turnId)?.status === 'completed', '新一轮完成');
+  assert.equal((await session.readOutcome(next.turnId)).answerText, '第二次重连后的本轮回答');
+  assert.equal(serve.promptCount, 2);
+});
+
+test('远程 CodeAgent 无本机记录，原生用户回显或出字仍证明已送达', async t => {
+  const { serve, session } = await setup(t);
+  serve.remote = true;
+  serve.onPrompt = () => {
+    serve.send('message.updated', { info: { id: 'remote-user', role: 'user', payload: { message: { content: '远程问题' } } } });
+    serve.busy();
+    serve.reply('远程成员已出字');
+  };
+  const receipt = await session.send('远程问题', { clientSubmissionId: 'remote-accepted', requireTranscriptIdentity: true });
+  await until(() => lastTurn(session).userMessageIds?.includes('remote-user') && agentText(session) === '远程成员已出字', '原生回显和部分答复');
+  serve.emit('exit', new Error('CodeAgent serve 已退出'));
+  await until(() => !session.groupRecoveryPending && session.runtime.connection === 'connected', '远程会话已恢复');
+  const outcome = await session.readOutcome(receipt.turnId);
+  assert.equal(outcome.recoveryReason, 'serve_restart_interrupted');
+  assert.equal(outcome.promptDelivered, true);
+  assert.equal(serve.promptCount, 1);
+});
+
+test('后台终端的新用户行结束旧轮核对，手动提取也只读原 UUID 到下一条用户行', async t => {
+  const { serve, session, transcript } = await gapSetup(t, { groupRecoveryRecordIdleMs: 5000 });
+  const prompt = '同文提问', original = 'terminal-test-original';
+  serve.onPrompt = () => {
+    serve.send('message.updated', { info: { id: original, role: 'user', payload: { message: { content: prompt } } } });
+    serve.busy();
+  };
+  const receipt = await session.send(prompt, { clientSubmissionId: 'terminal-boundary', requireTranscriptIdentity: true });
+  await until(() => lastTurn(session).userMessageIds?.includes(original), '旧轮 UUID 已绑定');
+  transcript.write([userRow(prompt, { uuid: original }), answerRow('旧轮只写了一半', null)]);
+  serve.emit('exit', new Error('CodeAgent serve 已退出'));
+  await until(() => session.groupRecoveryRecordTurnId === receipt.turnId, '旧轮正在核对');
+  transcript.write([userRow(prompt, { uuid: 'same-text-next' }), answerRow('终端下一问的完整回答')]);
+  await until(() => session.groupRecoveryRecordTurnId === null, '发现新用户行后立即收尾', 2000);
+  const outcome = await session.readOutcome(receipt.turnId, { reconcileTranscript: true });
+  assert.equal(outcome.status, 'interrupted');
+  assert.equal(outcome.promptDelivered, true);
+  assert.equal(outcome.answerText, '');
+  fs.writeFileSync(transcript.file, '');
+  transcript.write([userRow(prompt, { uuid: 'same-text-next', message: { role: 'user', content: prompt, id: original } }),
+    answerRow('相同编号别名也不能覆盖原答')]);
+  assert.equal((await session.readOutcome(receipt.turnId, { reconcileTranscript: true })).status, 'interrupted');
+  fs.writeFileSync(transcript.file, '');
+  transcript.write([userRow(prompt, { uuid: original }), answerRow('迟到的旧轮正确答复'),
+    userRow(prompt, { uuid: 'same-text-next' }), answerRow('终端下一问的完整回答')]);
+  const extracted = await session.readOutcome(receipt.turnId, { reconcileTranscript: true });
+  assert.equal(extracted.status, 'completed');
+  assert.equal(extracted.answerText, '迟到的旧轮正确答复');
+});
+
+test('S8 记录有新行时重新计算静默时间，静默后没有用户行则保留未送达', async t => {
+  const { serve, session, transcript } = await gapSetup(t, { groupRecoveryRecordIdleMs: 800 });
+  const client = session.client, call = client.call.bind(client);
+  t.mock.method(client, 'call', (method, route, ...args) => route.includes('/prompt_async')
+    ? new Promise(() => {}) : call(method, route, ...args));
+  const prompt = '用户行尚未落盘的消息';
+  const sending = session.send(prompt, { clientSubmissionId: 'not-delivered', requireTranscriptIdentity: true });
+  await until(() => client.pending?.submitted, 'HTTP 请求没有收到回执');
+  serve.emit('exit', new Error('CodeAgent serve 已退出'));
+  const receipt = await sending;
+  await until(() => session.groupRecoveryRecordTurnId === receipt.turnId, '开始等待文件增长');
+  await wait(450);
+  transcript.write([{ type: 'system', text: '只有后台记录，没有用户行' }]);
+  await wait(450);
+  assert.equal(session.history.get(receipt.turnId).status, 'inProgress');
+  await until(() => !session.groupRecoveryPending, '静默期后收尾');
+  const outcome = await session.readOutcome(receipt.turnId);
+  assert.equal(outcome.status, 'interrupted');
+  assert.equal(outcome.recoveryReason, 'serve_restart_not_delivered');
+  assert.equal(outcome.promptDelivered, false);
+  assert.match(outcome.message, /消息没有送到成员/);
+  transcript.write([userRow(prompt, { uuid: 'another-submit' }), answerRow('静默窗口之后另一条同文答复')]);
+  const manuallyRecovered = await session.readOutcome(receipt.turnId, { reconcileTranscript: true });
+  assert.equal(manuallyRecovered.clientSubmissionId, 'not-delivered');
+  assert.equal(manuallyRecovered.status, 'interrupted');
+  assert.equal(manuallyRecovered.answerText, '');
+  assert.equal(serve.promptCount, 0);
+});
+
+test('S8 原用户 UUID 和终态在 4 MiB 尾窗之外，恢复仍只取原提交', async t => {
+  const { serve, session, transcript } = await gapSetup(t);
+  const id = 's8_original_uuid';
+  const prompt = '同文的群聊请求';
+  serve.onPrompt = () => {
+    serve.send('message.updated', { info: { id, role: 'user', payload: { message: { content: prompt } } } });
+    serve.busy();
+  };
+  const receipt = await session.send(prompt, { clientSubmissionId: 's8-original', requireTranscriptIdentity: true });
+  await until(() => lastTurn(session).userMessageIds?.includes(id), '确认原生 UUID');
+  transcript.write([userRow(prompt, { uuid: id }), answerRow('在尾窗前的正确回答'),
+    userRow(prompt, { uuid: 's8_other_uuid' }), answerRow('另一条同文消息的结果'),
+    { type: 'tool-output', text: 'x'.repeat(40 * 1024 * 1024) }]);
+  serve.emit('exit', new Error('CodeAgent serve 已退出'));
+  await until(() => !session.groupRecoveryPending && session.runtime.connection === 'connected', '等待重连收尾');
+  const outcome = await session.readOutcome(receipt.turnId);
+  assert.equal(outcome.status, 'completed');
+  assert.equal(outcome.clientSubmissionId, 's8-original');
+  assert.equal(outcome.answerText, '在尾窗前的正确回答');
+  assert.equal(serve.promptCount, 1);
 });
 
 // 审查 P1-3：「已重新接上」只在真接上之后才说；点了「已核对，继续」旧提示随之收起。
@@ -1999,4 +2387,676 @@ test('12-07：退路开关 tuiDisposeGuard=false：后台终端直连 serve（�
   await session.attachTerminal({});
   const args = terminals[0].options.args;
   assert.equal(args[args.indexOf('--server-url') + 1], serve.url);
+});
+
+// 12-08 负责人 #367：群聊卡片轮次（按用户消息身份认起点）接上主线的三项保护——中断行收尾、答完标记待确认、进行中报进度。
+const groupRows = (() => {
+  const at = Date.now();
+  const iso = ms => new Date(ms).toISOString();
+  const J = JSON.stringify;
+  return {
+    at,
+    ask: J({ type: 'user', uuid: 'g1', timestamp: iso(at), message: { content: '跑一下' } }),
+    use: J({ type: 'assistant', uuid: 'u1', timestamp: iso(at + 5), message: { id: 'm1', content: [{ type: 'tool_use', id: 'k1', name: 'Bash', input: {} }], stop_reason: 'tool_use' } }),
+    interrupt: J({ type: 'user', uuid: 'p1', timestamp: iso(at + 9), message: { content: '[Request interrupted by user]' } }),
+    interruptInResult: J({ type: 'user', uuid: 'r1', timestamp: iso(at + 9), message: { content: [{ type: 'tool_result', tool_use_id: 'k1', content: '[Request interrupted by user for tool use]', is_error: true }] } }),
+    draft: J({ type: 'assistant', uuid: 'd1', timestamp: iso(at + 10), message: { id: 'md', content: [{ type: 'text', text: '初稿' }], stop_reason: 'end_turn' } }),
+    summary: J({ type: 'system', subtype: 'stop_hook_summary', timestamp: iso(at + 11) }),
+    feedback: J({ type: 'user', uuid: 'f1', isMeta: true, timestamp: iso(at + 12), message: { content: 'Stop hook feedback:\n还没跑测试' } }),
+    note: J({ type: 'user', uuid: 'n1', timestamp: iso(at + 13), message: { content: '<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n</task-notification>' } }),
+    final: J({ type: 'assistant', uuid: 'd2', timestamp: iso(at + 20), message: { id: 'mf', content: [{ type: 'text', text: '测试也跑完了' }], stop_reason: 'end_turn' } }),
+    duration: J({ type: 'system', subtype: 'turn_duration', timestamp: iso(at + 21) }),
+    next: J({ type: 'user', uuid: 'g2', timestamp: iso(at + 30), message: { content: '下一个问题' } }),
+  };
+})();
+const groupOpts = { startedAt: groupRows.at, promptText: '跑一下', userMessageIds: ['g1'], requireTranscriptIdentity: true, uuidOnly: true };
+
+test('#367 群聊轮次：起点之后出现中断行（普通行或工具结果里）按 interrupted 收尾', () => {
+  const { ask, use, interrupt, interruptInResult } = groupRows;
+  assert.deepEqual(transcriptTurnOutcome([ask, use, interrupt], groupOpts), { status: 'interrupted', id: 'p1' });
+  assert.deepEqual(transcriptTurnOutcome([ask, use, interruptInResult], groupOpts), { status: 'interrupted', id: 'r1' });
+});
+
+test('#367 群聊轮次：Stop hook 拦下结束时不按初稿收尾，拿到拦下后的完整回答', () => {
+  const { ask, draft, summary, feedback, final, duration } = groupRows;
+  const early = transcriptTurnOutcome([ask, draft, summary, feedback], groupOpts);
+  assert.equal(early.status, 'running', '反馈行写进来了：还在接着答');
+  const done = transcriptTurnOutcome([ask, draft, summary, feedback, final, duration], groupOpts);
+  assert.equal(done.status, 'completed');
+  assert.equal(done.id, 'd2');
+  assert.deepEqual(done.blocks, ['测试也跑完了']);
+  assert.match(done.answerText, /测试也跑完了$/);
+});
+
+test('#367 群聊轮次：回答后面只剩答完标记或什么都没有时待确认，后面已有下一条真提问才直接收尾；工具还在跑报进行中', () => {
+  const { ask, use, draft, summary, next } = groupRows;
+  assert.equal(transcriptTurnOutcome([ask, draft, summary], groupOpts).tentative, true, '只剩答完标记');
+  assert.equal(transcriptTurnOutcome([ask, draft], groupOpts).tentative, true, '什么都没有');
+  const closed = transcriptTurnOutcome([ask, draft, summary, next], groupOpts);
+  assert.equal(closed.status, 'completed');
+  assert.equal(closed.tentative, undefined, '下一条真提问已经开始：本轮确实结束了');
+  const running = transcriptTurnOutcome([ask, use], groupOpts);
+  assert.equal(running.status, 'running');
+  assert.equal(running.tool?.name, 'Bash');
+  assert.equal(transcriptTurnOutcome([ask, use, next], groupOpts), null, '本轮没答完就来了下一条真提问：认不出，不报进行中');
+});
+
+test('#367 回归：非群聊轮次照主线按第一个答完终点认，不受群聊读取器影响', () => {
+  const { at, ask, draft, summary, note, final, duration } = groupRows;
+  const rows = [ask, draft, summary, note, final, duration];
+  assert.deepEqual(transcriptTurnOutcome(rows, { startedAt: at, promptText: '跑一下' }),
+    { status: 'completed', id: 'd1', stopReason: 'end_turn', blocks: ['初稿'] }, '主线：后台通知续跑的是下一轮');
+  assert.equal(transcriptTurnOutcome(rows, groupOpts).id, 'd1', '群聊：后台通知续跑也算下一轮（审查 P1-1，同主线口径）');
+});
+
+test('#367 群聊恢复核对：待确认的终点隔一个核对周期记录没变才收尾，期间 Stop hook 拦下就等拦下后的回答', async t => {
+  const { serve, session, transcript } = await gapSetup(t, { groupRecoveryTentativeMs: 400 });
+  const id = 'msg_tentative_group';
+  const prompt = '群聊待确认问题';
+  serve.onPrompt = () => {
+    serve.send('message.updated', { info: { id, role: 'user', payload: { message: { content: prompt } } } });
+    serve.busy();
+    serve.reply('处理中');
+  };
+  const receipt = await session.send(prompt, { clientSubmissionId: 'tentative-submit', requireTranscriptIdentity: true });
+  await until(() => lastTurn(session).userMessageIds?.includes(id), 'SSE id 已绑定');
+  transcript.write([userRow(prompt, { uuid: id }), answerRow('处理中', 'tool_use')]);
+  const oldClient = session.client;
+  serve.emit('exit', new Error('CodeAgent serve 已退出'));
+  await until(() => session.client !== oldClient && session.groupRecoveryRecordTurnId === receipt.turnId, '恢复连接并开始核对');
+  transcript.write([answerRow('初稿回答'), endMark()]);
+  await wait(150);
+  assert.equal(session.history.get(receipt.turnId).status, 'inProgress', '刚看到答完标记：先待确认');
+  transcript.write([{ type: 'user', uuid: 'fb-1', isMeta: true, message: { role: 'user', content: 'Stop hook feedback:\n再检查一遍' } },
+    answerRow('拦下后的最终回答'), endMark()]);
+  await until(() => !session.groupRecoveryPending && session.history.get(receipt.turnId)?.status === 'completed', '确认后收尾', 5000);
+  const outcome = await session.readOutcome(receipt.turnId);
+  assert.match(outcome.answerText, /拦下后的最终回答$/);
+});
+
+// ---------------------------------------------------------------- 负责人 #946 底线：serve 退出后接回的首轮，按会话记录核对回答
+async function exitAndReconnect(serve, session) {
+  const old = session.client;
+  serve.emit('exit', new Error('CodeAgent serve 已退出'));
+  await until(() => session.client !== old && !session.recovering && !session.groupRecoveryPending && session.runtime.connection === 'connected', '换新连接接回');
+}
+
+test('#946 serve 退出后接回的首轮：事件流里混进上一轮回答时，按会话记录里本轮的回答交出去', async t => {
+  const { serve, session, transcript } = await gapSetup(t);
+  await exitAndReconnect(serve, session);
+  // 预填拦不住时（比如旧消息清单没读全）事件流里混进了上一轮的回答：底线按会话记录认本轮回答。
+  session.client.messageIds.clear();
+  serve.onPrompt = () => {
+    serve.send('message.updated', { info: { id: 'g3-now', role: 'user', payload: { message: { content: '本轮的问题' } } } });
+    transcript.write([userRow('本轮的问题', { uuid: 'g3-now' }), answerRow('本轮的回答 G3-NEW')]);
+    serve.busy();
+    serve.send('message.part.updated', { part: { id: 'prt_0', messageID: 'msg_prev', type: 'text', text: '上一轮的回答 P-S3-33-20b8' } });
+    serve.reply('本轮的回答 G3-NEW', 'msg_now');
+    serve.idle();
+  };
+  const receipt = await session.send('本轮的问题', { clientSubmissionId: 'g3-a', requireTranscriptIdentity: true });
+  await until(() => session.history.get(receipt.turnId)?.status === 'completed', '本轮完成');
+  const outcome = await session.readOutcome(receipt.turnId);
+  assert.equal(outcome.answerText, '本轮的回答 G3-NEW');
+});
+
+test('#946 serve 退出后接回的首轮：会话记录里核对不上本轮回答 → 结算「没取到回答，可重发或提取」，不交出事件流里的正文', async t => {
+  const { serve, session } = await gapSetup(t);
+  await exitAndReconnect(serve, session);
+  session.client.messageIds.clear();
+  serve.onPrompt = () => {
+    serve.busy();
+    serve.send('message.part.updated', { part: { id: 'prt_0', messageID: 'msg_prev', type: 'text', text: '上一轮的回答 P-S3-33-20b8' } });
+    serve.idle();
+  };
+  const receipt = await session.send('本轮的问题', { clientSubmissionId: 'g3-b', requireTranscriptIdentity: true });
+  await until(() => !['inProgress'].includes(session.history.get(receipt.turnId)?.status), '本轮落定');
+  const outcome = await session.readOutcome(receipt.turnId);
+  assert.equal(outcome.status, 'failed');
+  assert.match(outcome.error || '', /没取到这一轮的回答/);
+  assert.equal(outcome.answerText, '');
+});
+
+test('#946 守护：没经历 serve 退出或断线的群聊轮，正常按事件流答完，不要求会话记录', async t => {
+  const { serve, session } = await gapSetup(t);
+  serve.onPrompt = () => { serve.busy(); serve.reply('正常的回答', 'msg_ok'); serve.idle(); };
+  const receipt = await session.send('正常的问题', { clientSubmissionId: 'g3-c', requireTranscriptIdentity: true });
+  await until(() => session.history.get(receipt.turnId)?.status === 'completed', '正常完成');
+  assert.equal((await session.readOutcome(receipt.turnId)).answerText, '正常的回答');
+});
+
+test('#946 守护：serve 退出后接回、旧消息清单读到了，第二轮起不再要求会话记录（第一轮已核对过）', async t => {
+  const { serve, session, transcript } = await gapSetup(t);
+  serve.messageList = true;
+  await exitAndReconnect(serve, session);
+  serve.onPrompt = () => {
+    serve.send('message.updated', { info: { id: 'first-after', role: 'user', payload: { message: { content: '接回后第一问' } } } });
+    transcript.write([userRow('接回后第一问', { uuid: 'first-after' }), answerRow('第一问的回答')]);
+    serve.busy(); serve.reply('第一问的回答', 'msg_a1'); serve.idle();
+  };
+  const a = await session.send('接回后第一问', { clientSubmissionId: 'g3-d1', requireTranscriptIdentity: true });
+  await until(() => session.history.get(a.turnId)?.status === 'completed', '第一问完成');
+  serve.onPrompt = () => { serve.busy(); serve.reply('第二问的回答', 'msg_a2'); serve.idle(); };
+  const b = await session.send('接回后第二问', { clientSubmissionId: 'g3-d2', requireTranscriptIdentity: true });
+  await until(() => session.history.get(b.turnId)?.status === 'completed', '第二问完成');
+  assert.equal((await session.readOutcome(b.turnId)).answerText, '第二问的回答');
+});
+
+test('#958 杀 serve、旧消息清单读不到：serve 重推上一轮回答后空闲 → 结算「没取到」，不是 completed，正文不带旧探针', async t => {
+  const { serve, session } = await gapSetup(t);
+  serve.onPrompt = () => { serve.busy(); serve.reply('上一轮的回答 P-S3-33-20b8', 'msg_prev'); serve.idle(); };
+  await session.send('上一轮的问题');
+  await until(() => lastTurn(session)?.status === 'completed', '上一轮答完');
+  await exitAndReconnect(serve, session);
+  assert.equal(session.client.seedFailed, true, '清单接口读不到');
+  serve.onPrompt = () => {
+    serve.busy();
+    serve.send('message.part.updated', { part: { id: 'prt_0', messageID: 'msg_prev', type: 'text', text: '上一轮的回答 P-S3-33-20b8' } });
+    serve.idle();
+  };
+  const receipt = await session.send('本轮的问题', { clientSubmissionId: 'g958-a', requireTranscriptIdentity: true });
+  await until(() => session.history.get(receipt.turnId)?.status !== 'inProgress', '本轮落定');
+  const outcome = await session.readOutcome(receipt.turnId);
+  assert.notEqual(outcome.status, 'completed');
+  assert.match(outcome.error || '', /没取到这一轮的回答/);
+  assert.doesNotMatch(String(outcome.answerText || ''), /P-S3-33-20b8/);
+});
+
+test('#958 杀 serve、旧消息清单读不到：本轮正常答完、会话记录核得上 → 仍是 completed，正文正确', async t => {
+  const { serve, session, transcript } = await gapSetup(t);
+  await exitAndReconnect(serve, session);
+  assert.equal(session.client.seedFailed, true);
+  serve.onPrompt = () => {
+    serve.send('message.updated', { info: { id: 'g958-b-uuid', role: 'user', payload: { message: { content: '本轮的问题' } } } });
+    transcript.write([userRow('本轮的问题', { uuid: 'g958-b-uuid' }), answerRow('本轮正常的回答')]);
+    serve.busy(); serve.reply('本轮正常的回答', 'msg_b'); serve.idle();
+  };
+  const receipt = await session.send('本轮的问题', { clientSubmissionId: 'g958-b', requireTranscriptIdentity: true });
+  await until(() => session.history.get(receipt.turnId)?.status === 'completed', '本轮完成');
+  assert.equal((await session.readOutcome(receipt.turnId)).answerText, '本轮正常的回答');
+});
+
+test('#958 清单读不到的连接上，第二轮 serve 又重推旧回答 → 同样结算「没取到」（每一轮都核对）', async t => {
+  const { serve, session, transcript } = await gapSetup(t);
+  await exitAndReconnect(serve, session);
+  serve.onPrompt = () => {
+    serve.send('message.updated', { info: { id: 'g958-c1', role: 'user', payload: { message: { content: '第一问' } } } });
+    transcript.write([userRow('第一问', { uuid: 'g958-c1' }), answerRow('第一问的回答')]);
+    serve.busy(); serve.reply('第一问的回答', 'msg_c1'); serve.idle();
+  };
+  const a = await session.send('第一问', { clientSubmissionId: 'g958-c-1', requireTranscriptIdentity: true });
+  await until(() => session.history.get(a.turnId)?.status === 'completed', '第一问完成');
+  session.client.messageIds.clear();   // 旧消息挡不住（清单没读到时就是这样）
+  serve.onPrompt = () => {
+    serve.busy();
+    serve.send('message.part.updated', { part: { id: 'prt_0', messageID: 'msg_c1', type: 'text', text: '第一问的回答' } });
+    serve.idle();
+  };
+  const b = await session.send('第二问', { clientSubmissionId: 'g958-c-2', requireTranscriptIdentity: true });
+  await until(() => session.history.get(b.turnId)?.status !== 'inProgress', '第二问落定');
+  const outcome = await session.readOutcome(b.turnId);
+  assert.notEqual(outcome.status, 'completed');
+  assert.equal(outcome.answerText, '');
+});
+
+test('#970 换连接接回后的群聊轮：会话记录比空闲晚 500ms 才写入 → 在核对窗口内读到，仍按 completed 交出', async t => {
+  const { serve, session, transcript } = await gapSetup(t);
+  await exitAndReconnect(serve, session);
+  serve.onPrompt = () => {
+    serve.send('message.updated', { info: { id: 'late-uuid', role: 'user', payload: { message: { content: '快问题' } } } });
+    serve.busy(); serve.reply('快回答', 'msg_late'); serve.idle();
+    setTimeout(() => transcript.write([userRow('快问题', { uuid: 'late-uuid' }), answerRow('快回答')]), 500);
+  };
+  const receipt = await session.send('快问题', { clientSubmissionId: 'late', requireTranscriptIdentity: true });
+  await until(() => session.history.get(receipt.turnId)?.status !== 'inProgress', '本轮落定', 5000);
+  const outcome = await session.readOutcome(receipt.turnId);
+  assert.equal(outcome.status, 'completed');
+  assert.equal(outcome.answerText, '快回答');
+});
+
+// ---------------------------------------------------------------- 复核 9d3f92e95（负责人 #980）：按公司真机 1.2615.02.05 的协议形状
+// 真机形状（D:\AIWork\20261203-hubh-perf-adaptive\probe-m9\session.json）：prompt_async 回 snake_case 的 message_id（msg_<48hex>）；
+// SSE 不一定回显用户消息，回显时 id 也是 msg_ 编号；assistant 的 message.updated 带 parentID = 本轮 message_id；
+// 会话记录在空闲之后 30–500ms 才落盘。会话记录用户行的 uuid 就是这个 msg_ 编号（m4 绿区实证 #985；UUIDv4 是 promptId 字段），
+// assistant 行 parentUuid = 本轮用户 uuid（复核 97ada9d7a 按实证改夹具）。legacy = 老 serve：prompt_async 不回 message_id、不回显用户消息。
+const REAL_MSG = n => 'msg_' + String(n).padStart(48, '0');
+const uuid4 = n => `d0d56195-38e4-4e68-b072-${String(n).padStart(12, '0')}`;
+let realSeq = 0;
+// 真机形状的一轮：flushMs 后才把用户行 + 回答写进会话记录；echoUser 时 SSE 回显用户消息（id = msg_ 编号）。
+function realTurn(serve, transcript, { prompt, answer, flushMs = 120, echoUser = false, stale = null, extraRows = [], legacy = false }) {
+  const seq = ++realSeq, msg = REAL_MSG(seq), row = msg;
+  serve.promptResponse = legacy ? {} : { session_id: SID, prompt_id: uuid4(9000 + seq), message_id: msg, status: 'accepted' };
+  if (legacy) echoUser = false;
+  serve.onPrompt = () => {
+    if (echoUser) serve.send('message.updated', { info: { id: msg, role: 'user', time: { created: Date.now() } } });
+    serve.busy();
+    if (stale) {
+      serve.send('message.updated', { info: { id: stale.id, role: 'assistant', parentID: stale.parent, time: { created: Date.now() - 60_000 } } });
+      serve.send('message.part.updated', { part: { id: 'prt_0', messageID: stale.id, type: 'text', text: stale.text } });
+    }
+    if (typeof answer === 'string') {
+      // 本轮自己的 assistant 消息（挂在本轮 message_id 下）；answer 为空串时只建消息、不写正文。
+      const id = 'msg_a' + realSeq;
+      serve.send('message.updated', { info: { id, role: 'assistant', parentID: msg, time: { created: Date.now() } } });
+      if (answer) serve.reply(answer, id);
+    }
+    serve.idle();
+    if (flushMs >= 0) setTimeout(() => transcript.write([userRow(prompt, { uuid: row, promptId: uuid4(9000 + seq) }), ...extraRows,
+      ...(answer ? [answerRow(answer, 'end_turn', { parentUuid: extraRows.at(-1)?.uuid || row })] : [])]), flushMs);
+  };
+  return { msg, row };
+}
+const settled = (session, turnId, ms = 6000) => until(() => session.history.get(turnId)?.status !== 'inProgress' && session.history.get(turnId), '本轮落定', ms);
+
+test('#980 P0_1A 真机形状：SSE 回显的用户消息 id 是 msg_ 编号（= 会话记录 uuid）→ 换连接后的正常首轮仍按会话记录核对上，completed', async t => {
+  const { serve, session, transcript } = await gapSetup(t);
+  await exitAndReconnect(serve, session);
+  realTurn(serve, transcript, { prompt: '真实群聊提问', answer: '真实正常回答', echoUser: true });
+  const r = await session.send('真实群聊提问', { clientSubmissionId: 'p01a', requireTranscriptIdentity: true });
+  await settled(session, r.turnId);
+  const outcome = await session.readOutcome(r.turnId);
+  assert.equal(outcome.status, 'completed', outcome.error);
+  assert.equal(outcome.answerText, '真实正常回答');
+});
+
+test('#980 P0_1B 真机形状：SSE 不回显用户消息，prompt_async 回 snake_case message_id → 读进本轮身份；正常首轮 completed', async t => {
+  const { serve, session, transcript } = await gapSetup(t);
+  await exitAndReconnect(serve, session);
+  const { msg } = realTurn(serve, transcript, { prompt: '无回显提问', answer: '正常回答B' });
+  const r = await session.send('无回显提问', { clientSubmissionId: 'p01b', requireTranscriptIdentity: true });
+  await settled(session, r.turnId);
+  assert.ok(session.history.get(r.turnId).userMessageIds?.includes(msg), 'snake_case message_id 读进了本轮身份');
+  const outcome = await session.readOutcome(r.turnId);
+  assert.equal(outcome.status, 'completed', outcome.error);
+  assert.equal(outcome.answerText, '正常回答B');
+});
+
+// #1004 起第一层改排除式：parentID 是本轮开始前见过的旧消息才算外来（认不出的一律收下，见 #1004 用例）。
+test('#980 第一层 parentID：没换连接的正常轮里 serve 推来挂在旧用户消息下的旧回答 → 不进本轮正文', async t => {
+  const { serve, session, transcript } = await gapSetup(t);
+  session.client.messageIds.add(REAL_MSG(424242));   // 上一轮的用户消息（以前轮次见过）
+  realTurn(serve, transcript, { prompt: '本轮问题', answer: '本轮的回答 G3-NEW', flushMs: -1, stale: { id: 'msg_prev_a', parent: REAL_MSG(424242), text: '上一轮回答 P-S3-33-20b8' } });
+  const r = await session.send('本轮问题', { clientSubmissionId: 'parent', requireTranscriptIdentity: true });
+  await settled(session, r.turnId);
+  const outcome = await session.readOutcome(r.turnId);
+  assert.equal(outcome.status, 'completed');
+  assert.doesNotMatch(outcome.answerText + (outcome.text || ''), /P-S3-33-20b8/);
+  assert.match(outcome.answerText, /G3-NEW/);
+});
+
+test('#980 P0_2 会话记录比空闲晚 30ms 落盘 → 正常首轮 completed；晚过核对窗口 → 「没取到」，落盘后点「提取」能按记录取回', async t => {
+  const { serve, session, transcript } = await gapSetup(t);
+  await exitAndReconnect(serve, session);
+  realTurn(serve, transcript, { prompt: '落盘延迟提问', answer: '正常本轮回答', flushMs: 30 });
+  const a = await session.send('落盘延迟提问', { clientSubmissionId: 'p02a', requireTranscriptIdentity: true });
+  await settled(session, a.turnId);
+  assert.equal((await session.readOutcome(a.turnId)).status, 'completed');
+
+  const second = await gapSetup(t);
+  await exitAndReconnect(second.serve, second.session);
+  realTurn(second.serve, second.transcript, { prompt: '很晚落盘', answer: '迟到的本轮回答', flushMs: 2600 });
+  const b = await second.session.send('很晚落盘', { clientSubmissionId: 'p02b', requireTranscriptIdentity: true });
+  await settled(second.session, b.turnId);
+  const failed = await second.session.readOutcome(b.turnId);
+  assert.equal(failed.status, 'failed');
+  assert.match(failed.error || '', /没取到这一轮的回答/);
+  await wait(900);
+  const extracted = await second.session.readOutcome(b.turnId, { reconcileTranscript: true });
+  assert.equal(extracted.status, 'completed');
+  assert.equal(extracted.answerText, '迟到的本轮回答');
+});
+
+test('#980 P1_1 单轮工具输出超过 512 KB → 从发出前的记录长度起读整段，正常首轮仍 completed', async t => {
+  const { serve, session, transcript } = await gapSetup(t);
+  await exitAndReconnect(serve, session);
+  const big = { type: 'user', uuid: uuid4(777), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu1', content: 'X'.repeat(600 * 1024) }] } };
+  realTurn(serve, transcript, { prompt: '大工具输出提问', answer: '大工具后的完整回答', extraRows: [big] });
+  const r = await session.send('大工具输出提问', { clientSubmissionId: 'p11', requireTranscriptIdentity: true });
+  await settled(session, r.turnId);
+  const outcome = await session.readOutcome(r.turnId);
+  assert.equal(outcome.status, 'completed', outcome.error);
+  assert.equal(outcome.answerText, '大工具后的完整回答');
+});
+
+test('#980 P1_2 清单读不到：首轮核对不上判「没取到」后防线不撤，重发的第二轮 serve 又重推旧回答 → 仍不交出旧回答', async t => {
+  const { serve, session, transcript } = await gapSetup(t);
+  await exitAndReconnect(serve, session);
+  realTurn(serve, transcript, { prompt: '第一问', answer: '', flushMs: -1, stale: { id: 'msg_prev_1', parent: REAL_MSG(1), text: '旧回答1' } });
+  const r1 = await session.send('第一问', { clientSubmissionId: 'p12a', requireTranscriptIdentity: true });
+  await settled(session, r1.turnId);
+  assert.equal((await session.readOutcome(r1.turnId)).status, 'failed');
+  assert.equal(session.client.verifyAnswers, true, '核对失败不撤防线');
+  session.client.messageIds.clear();
+  serve.promptResponse = {};
+  serve.onPrompt = () => { serve.busy(); serve.send('message.part.updated', { part: { id: 'prt_0', messageID: 'msg_prev_2', type: 'text', text: '上一轮回答 P-S3-33-20b8' } }); serve.idle(); };
+  const r2 = await session.send('重发第一问', { clientSubmissionId: 'p12b', requireTranscriptIdentity: true });
+  await settled(session, r2.turnId);
+  const o2 = await session.readOutcome(r2.turnId);
+  assert.notEqual(o2.status, 'completed');
+  assert.doesNotMatch(String(o2.answerText || ''), /P-S3-33-20b8/);
+});
+
+test('#980 P1_4 核对不上时卡片正文、outcome.text、轮次事件 text 里都不留事件流里的旧正文；核对上时只留记录里的回答', async t => {
+  const { serve, session, transcript } = await gapSetup(t);
+  const events = [];
+  session.on('lifecycle', event => events.push(event));
+  await exitAndReconnect(serve, session);
+  serve.promptResponse = {};
+  serve.onPrompt = () => { serve.busy(); serve.send('message.part.updated', { part: { id: 'prt_0', messageID: 'msg_prev', type: 'text', text: '上一轮回答 P-S3-33-20b8' } }); serve.idle(); };
+  const r = await session.send('测试残留', { clientSubmissionId: 'p14a', requireTranscriptIdentity: true });
+  await settled(session, r.turnId);
+  const turn = session.history.get(r.turnId), outcome = await session.readOutcome(r.turnId);
+  const leaked = [...(turn.items || []).filter(i => i.type === 'agentMessage').map(i => i.text), outcome.text, events.at(-1)?.text].join('|');
+  assert.doesNotMatch(leaked, /P-S3-33-20b8/, leaked);
+
+  const second = await gapSetup(t);
+  await exitAndReconnect(second.serve, second.session);
+  second.session.client.messageIds.clear();
+  const { msg } = realTurn(second.serve, second.transcript, { prompt: '混合流', answer: '本轮的回答 G3-NEW' });
+  second.serve.onPrompt = (orig => () => {
+    second.serve.busy();
+    second.serve.send('message.part.updated', { part: { id: 'prt_0', messageID: 'msg_prev_x', type: 'text', text: '上一轮回答 P-S3-33-20b8' } });
+    orig();
+  })(second.serve.onPrompt);
+  const m = await second.session.send('混合流', { clientSubmissionId: 'p14b', requireTranscriptIdentity: true });
+  await settled(second.session, m.turnId);
+  const t2 = second.session.history.get(m.turnId), o2 = await second.session.readOutcome(m.turnId);
+  assert.equal(o2.status, 'completed');
+  assert.equal(o2.answerText, '本轮的回答 G3-NEW');
+  assert.doesNotMatch((t2.items || []).filter(i => i.type === 'agentMessage').map(i => i.text).join('|') + (o2.text || ''), /P-S3-33-20b8/);
+  void msg;
+});
+
+test('#980 P1_6 长会话（旧消息清单满 200 条）的正常首轮：真机形状下仍按会话记录核对上，completed', async t => {
+  const { serve, session, transcript } = await gapSetup(t);
+  serve.messageList = true;
+  serve.fullPage = true;
+  await exitAndReconnect(serve, session);
+  assert.equal(session.client.seedFailed, true);
+  realTurn(serve, transcript, { prompt: '长会话提问', answer: '长会话正常回答', echoUser: true });
+  const r = await session.send('长会话提问', { clientSubmissionId: 'p16', requireTranscriptIdentity: true });
+  await settled(session, r.turnId);
+  const outcome = await session.readOutcome(r.turnId);
+  assert.equal(outcome.status, 'completed', outcome.error);
+  assert.equal(outcome.answerText, '长会话正常回答');
+});
+
+test('#980 可观测：核对上时 serve-events 记 answer-verified 并写明依据', async t => {
+  const { serve, session, transcript } = await gapSetup(t);
+  await exitAndReconnect(serve, session);
+  const traces = [];
+  const original = session.serveTrace.bind(session);
+  session.serveTrace = (event, detail) => { traces.push({ event, ...detail }); return original(event, detail); };
+  realTurn(serve, transcript, { prompt: '可观测提问', answer: '可观测回答' });
+  const r = await session.send('可观测提问', { clientSubmissionId: 'obs', requireTranscriptIdentity: true });
+  await settled(session, r.turnId);
+  assert.ok(traces.some(x => x.event === 'verify-ok' && x.basis === 'uuid'), JSON.stringify(traces));
+});
+
+test('#998 老 serve（不回 message_id、不回显用户消息）→ 本轮没有编号，才按发出前记录长度之后唯一一条同文提问认，basis=prompt-after-base', async t => {
+  const { serve, session, transcript } = await gapSetup(t);
+  await exitAndReconnect(serve, session);
+  const traces = [];
+  const original = session.serveTrace.bind(session);
+  session.serveTrace = (event, detail) => { traces.push({ event, ...detail }); return original(event, detail); };
+  realTurn(serve, transcript, { prompt: '老serve提问', answer: '老serve回答', legacy: true });
+  const r = await session.send('老serve提问', { clientSubmissionId: 'legacy', requireTranscriptIdentity: true });
+  await settled(session, r.turnId);
+  assert.deepEqual(session.history.get(r.turnId).userMessageIds || [], []);
+  const outcome = await session.readOutcome(r.turnId);
+  assert.equal(outcome.status, 'completed', outcome.error);
+  assert.equal(outcome.answerText, '老serve回答');
+  assert.ok(traces.some(x => x.event === 'verify-ok' && x.basis === 'prompt-after-base'), JSON.stringify(traces));
+});
+
+// 复核 97ada9d7a（负责人 #998）P1-1：本轮有编号时只按编号认，认不上不退回按原文认。
+test('#998 R8a 本轮用户行已落盘、其后是挂在同一父行下的上一轮续写（父链剔除）→ 不能再按原文把旧续写交出', async t => {
+  const { serve, session, transcript } = await gapSetup(t);
+  await exitAndReconnect(serve, session);
+  const msg = REAL_MSG(998001);
+  serve.promptResponse = { session_id: SID, prompt_id: uuid4(9981), message_id: msg, status: 'accepted' };
+  serve.onPrompt = () => {
+    serve.busy(); serve.idle();
+    setTimeout(() => transcript.write([userRow('R8a提问', { uuid: msg, parentUuid: 'old_a1' }),
+      answerRow('旧轮续写废答 P-S3-33-20b8', 'end_turn', { uuid: 'old_a2_sibling', parentUuid: 'old_a1' })]), 50);
+  };
+  const r = await session.send('R8a提问', { clientSubmissionId: 'r8a', requireTranscriptIdentity: true });
+  await settled(session, r.turnId);
+  const outcome = await session.readOutcome(r.turnId);
+  assert.notEqual(outcome.status, 'completed');
+  assert.doesNotMatch(String(outcome.answerText || '') + (outcome.text || ''), /P-S3-33-20b8/);
+});
+
+test('#998 R8b 本轮编号已知、记录里晚落盘的是编号明确不同的同文旧提问及其回答 → 不能按原文交出', async t => {
+  const { serve, session, transcript } = await gapSetup(t);
+  await exitAndReconnect(serve, session);
+  const own = REAL_MSG(998012), old = REAL_MSG(998011);
+  serve.promptResponse = { session_id: SID, prompt_id: uuid4(9982), message_id: own, status: 'accepted' };
+  serve.onPrompt = () => {
+    serve.busy(); serve.idle();
+    setTimeout(() => transcript.write([userRow('继续', { uuid: old }), answerRow('上一轮同文回答 P-S3-33-20b8', 'end_turn', { parentUuid: old })]), 50);
+  };
+  const r = await session.send('继续', { clientSubmissionId: 'r8b', requireTranscriptIdentity: true });
+  await settled(session, r.turnId);
+  const outcome = await session.readOutcome(r.turnId);
+  assert.notEqual(outcome.status, 'completed');
+  assert.doesNotMatch(String(outcome.answerText || '') + (outcome.text || ''), /P-S3-33-20b8/);
+});
+
+// P1-2：核对后改过的正文要同步进 SQLite，关掉后从同一份历史重开也不复活旧正文。
+test('#998 R9 核对后关掉会话、从同一份 SQLite 重开：核不上的轮不复活旧正文；核对上的轮只有记录里的回答', async t => {
+  const { serve, session } = await gapSetup(t);
+  await exitAndReconnect(serve, session);
+  serve.promptResponse = {};
+  serve.onPrompt = () => { serve.busy(); serve.send('message.part.updated', { part: { id: 'prt_0', messageID: 'msg_prev', type: 'text', text: '上一轮回答 P-S3-33-20b8' } }); serve.idle(); };
+  const r = await session.send('R9提问', { clientSubmissionId: 'r9a', requireTranscriptIdentity: true });
+  await settled(session, r.turnId);
+  assert.equal((await session.readOutcome(r.turnId)).status, 'failed');
+  session.kill();
+  const next = reopen(session);
+  try {
+    await next.start();
+    const turn = next.history.get(r.turnId), outcome = await next.readOutcome(r.turnId);
+    const leaked = [...(turn?.items || []).filter(i => i.type === 'agentMessage').map(i => i.text), outcome.text, outcome.answerText].join('|');
+    assert.doesNotMatch(leaked, /P-S3-33-20b8/, leaked);
+  } finally { next.kill(); }
+
+  const second = await gapSetup(t);
+  await exitAndReconnect(second.serve, second.session);
+  realTurn(second.serve, second.transcript, { prompt: 'R9混合流', answer: '本轮的回答 G3-NEW' });
+  second.serve.onPrompt = (orig => () => {
+    second.serve.busy();
+    second.serve.send('message.part.updated', { part: { id: 'prt_0', messageID: 'msg_prev_x', type: 'text', text: '上一轮回答 P-S3-33-20b8' } });
+    orig();
+  })(second.serve.onPrompt);
+  const m = await second.session.send('R9混合流', { clientSubmissionId: 'r9b', requireTranscriptIdentity: true });
+  await settled(second.session, m.turnId);
+  assert.equal((await second.session.readOutcome(m.turnId)).answerText, '本轮的回答 G3-NEW');
+  second.session.kill();
+  const again = reopen(second.session);
+  try {
+    await again.start();
+    const t2 = again.history.get(m.turnId), o2 = await again.readOutcome(m.turnId);
+    const texts = (t2?.items || []).filter(i => i.type === 'agentMessage').map(i => i.text).join('|');
+    assert.doesNotMatch(texts + (o2.text || ''), /P-S3-33-20b8/, texts);
+    assert.match(texts, /G3-NEW/);
+  } finally { again.kill(); }
+});
+
+// P2-1：远程会话读不到本机会话记录，清单又没读全时，不在核对窗口里白等 2 秒，立即按「没取到」收尾。
+test('#998 P2-1 远程会话、旧消息清单读不到 → 核不上立即收尾（不白等 2 秒核对窗口），仍不交出旧回答', async t => {
+  const { serve, session } = await gapSetup(t);
+  serve.remote = true;
+  await exitAndReconnect(serve, session);
+  assert.equal(session.client.seedFailed, true);
+  let idleAt = 0;
+  serve.promptResponse = {};
+  serve.onPrompt = () => { serve.busy(); serve.send('message.part.updated', { part: { id: 'prt_0', messageID: 'msg_prev', type: 'text', text: '上一轮回答 P-S3-33-20b8' } }); idleAt = Date.now(); serve.idle(); };
+  const r = await session.send('远程提问', { clientSubmissionId: 'p21', requireTranscriptIdentity: true });
+  await settled(session, r.turnId);
+  const took = Date.now() - idleAt;
+  const outcome = await session.readOutcome(r.turnId);
+  assert.equal(outcome.status, 'failed');
+  assert.doesNotMatch(String(outcome.answerText || '') + (outcome.text || ''), /P-S3-33-20b8/);
+  assert.ok(took < 1500, '收尾用了 ' + took + 'ms');
+});
+
+// 负责人 #1004 第 5 条：预读翻页按实证用 ?before=<cursor.previous>，最多 10 页。
+const pageOf = (start, n = 200) => Array.from({ length: n }, (_, i) => ({ info: { id: 'msg_old_' + (start + i), role: i % 2 ? 'assistant' : 'user' }, parts: [] }));
+test('#1004 预读翻页：满页带 cursor.previous 时用 ?before= 取上一页，读完 2 页半就不算 seedFailed，旧消息全部预填', async t => {
+  const { serve, session } = await gapSetup(t);
+  serve.messageList = true;
+  serve.pagedList = [pageOf(0), pageOf(200), pageOf(400, 50)];
+  await exitAndReconnect(serve, session);
+  assert.equal(session.client.seedFailed, false);
+  assert.ok(session.client.messageIds.has('msg_old_0') && session.client.messageIds.has('msg_old_449'));
+  assert.ok(session.client.userMessages.has('msg_old_448'));
+  assert.deepEqual(serve.pageRequests.map(q => new URLSearchParams(q).get('before')), [null, 'cur-1', 'cur-2']);
+});
+
+test('#1004 预读翻页：读满 10 页仍没读完 → seedFailed，交给第二层核对', async t => {
+  const { serve, session } = await gapSetup(t);
+  serve.messageList = true;
+  serve.pagedList = Array.from({ length: 12 }, (_, i) => pageOf(i * 200));
+  await exitAndReconnect(serve, session);
+  assert.equal(session.client.seedFailed, true);
+  assert.equal(serve.pageRequests.length, 10);
+});
+
+// ---------------------------------------------------------------- 负责人 #1004 P0（m4 #1003 G3K5 实证）：没杀 serve 的普通首轮，
+// 真机 assistant 的 parentID 不一定等于 prompt_async 的 message_id（守卫在本轮用户消息后再插一条用户消息；parentID 也可能是 UUID 形式）。
+// 按「不等于就是外来」过滤会把本轮正文整段滤空、静默按「没有输出正文」交出。
+function traceSpy(session) {
+  const traces = [];
+  const original = session.serveTrace.bind(session);
+  session.serveTrace = (event, detail) => { traces.push({ event, ...detail }); return original(event, detail); };
+  return traces;
+}
+test('#1004 守卫在本轮用户消息后插一条用户消息、assistant 挂在那一条下 → 本轮正文保留（普通首轮，不走核对）', async t => {
+  const { serve, session } = await gapSetup(t);
+  const traces = traceSpy(session);
+  const own = REAL_MSG(1004001), guard = REAL_MSG(1004002);
+  serve.promptResponse = { session_id: SID, prompt_id: uuid4(10041), message_id: own, status: 'accepted' };
+  serve.onPrompt = () => {
+    serve.send('message.updated', { info: { id: own, role: 'user', time: { created: Date.now() } } });
+    serve.busy();
+    serve.send('message.updated', { info: { id: guard, role: 'user', time: { created: Date.now() } } });
+    serve.send('message.updated', { info: { id: 'msg_a1004', role: 'assistant', parentID: guard, time: { created: Date.now() } } });
+    serve.reply('本轮完整回答 G3K5-NEW', 'msg_a1004');
+    serve.idle();
+  };
+  const r = await session.send('普通首轮', { clientSubmissionId: 'g1004a', requireTranscriptIdentity: true });
+  await settled(session, r.turnId);
+  const outcome = await session.readOutcome(r.turnId);
+  assert.equal(outcome.status, 'completed', outcome.error);
+  assert.equal(outcome.answerText, '本轮完整回答 G3K5-NEW');
+  // 诊断：每轮第一条 assistant message.updated 记 id 关系（不记正文）。
+  const first = traces.find(x => x.event === 'assistant-first');
+  assert.deepEqual(first && { own: first.own, parentID: first.parentID, id: first.id }, { own, parentID: guard, id: 'msg_a1004' });
+  assert.ok(!JSON.stringify(traces).includes('G3K5-NEW'), '诊断里不带正文');
+});
+
+test('#1004 assistant 的 parentID 是 UUID 形式、本轮 message_id 是 msg_ 编号 → 本轮正文保留', async t => {
+  const { serve, session } = await gapSetup(t);
+  const own = REAL_MSG(1004011);
+  serve.promptResponse = { session_id: SID, prompt_id: uuid4(10042), message_id: own, status: 'accepted' };
+  serve.onPrompt = () => {
+    serve.busy();
+    serve.send('message.updated', { info: { id: 'msg_a10042', role: 'assistant', parentID: uuid4(10043), time: { created: Date.now() } } });
+    serve.reply('UUID 父键下的本轮回答', 'msg_a10042');
+    serve.idle();
+  };
+  const r = await session.send('UUID父键', { clientSubmissionId: 'g1004b', requireTranscriptIdentity: true });
+  await settled(session, r.turnId);
+  const outcome = await session.readOutcome(r.turnId);
+  assert.equal(outcome.status, 'completed', outcome.error);
+  assert.equal(outcome.answerText, 'UUID 父键下的本轮回答');
+});
+
+test('#1004 排除式仍挡旧回答：assistant 的 parentID 是本轮开始前就见过的旧用户消息 → 不进本轮正文', async t => {
+  const { serve, session, transcript } = await gapSetup(t);
+  const old = REAL_MSG(1004020);
+  session.client.messageIds.add(old);   // 预读到 / 以前轮次见过的旧用户消息
+  realTurn(serve, transcript, { prompt: '排除式', answer: '排除式本轮回答', flushMs: -1, stale: { id: 'msg_prev_ex', parent: old, text: '上一轮回答 P-S3-33-20b8' } });
+  const r = await session.send('排除式', { clientSubmissionId: 'g1004c', requireTranscriptIdentity: true });
+  await settled(session, r.turnId);
+  const outcome = await session.readOutcome(r.turnId);
+  assert.equal(outcome.status, 'completed');
+  assert.doesNotMatch(outcome.answerText + (outcome.text || ''), /P-S3-33-20b8/);
+  assert.equal(outcome.answerText, '排除式本轮回答');
+});
+
+test('#1004 防静默丢答：群聊轮按「答完」收尾但事件流正文为空 → 按会话记录 uuid 核对，交出记录里的回答', async t => {
+  const { serve, session, transcript } = await gapSetup(t);
+  const traces = traceSpy(session);
+  const own = REAL_MSG(1004031);
+  serve.promptResponse = { session_id: SID, prompt_id: uuid4(10044), message_id: own, status: 'accepted' };
+  serve.onPrompt = () => {
+    serve.busy(); serve.idle();
+    setTimeout(() => transcript.write([userRow('正文丢了', { uuid: own }), answerRow('记录里的本轮回答', 'end_turn', { parentUuid: own })]), 80);
+  };
+  const r = await session.send('正文丢了', { clientSubmissionId: 'g1004d', requireTranscriptIdentity: true });
+  await settled(session, r.turnId);
+  const outcome = await session.readOutcome(r.turnId);
+  assert.equal(outcome.status, 'completed', outcome.error);
+  assert.equal(outcome.answerText, '记录里的本轮回答');
+  assert.ok(traces.some(x => x.event === 'verify-ok' && x.via === 'empty-answer' && x.basis === 'uuid'), JSON.stringify(traces));
+});
+
+test('#1004 防静默丢答：记录里这一轮也确实没有回答 → 照旧按「答完、没有正文」结算，不改判失败', async t => {
+  const { serve, session, transcript } = await gapSetup(t);
+  const own = REAL_MSG(1004041);
+  serve.promptResponse = { session_id: SID, prompt_id: uuid4(10045), message_id: own, status: 'accepted' };
+  serve.onPrompt = () => { serve.busy(); serve.idle(); transcript.write([userRow('真没正文', { uuid: own })]); };
+  const r = await session.send('真没正文', { clientSubmissionId: 'g1004e', requireTranscriptIdentity: true });
+  await settled(session, r.turnId);
+  const outcome = await session.readOutcome(r.turnId);
+  assert.equal(outcome.status, 'completed');
+  assert.equal(outcome.answerText || '', '');
+});
+
+test('#980 P1-4 清单读全了、但首轮核对失败 → 防线不撤，重发的第二轮仍要核对，重推的旧回答不交出', async t => {
+  const { serve, session, transcript } = await gapSetup(t);
+  serve.messageList = true;
+  await exitAndReconnect(serve, session);
+  assert.equal(session.client.seedFailed, false);
+  realTurn(serve, transcript, { prompt: '第一问', answer: '', flushMs: -1 });
+  const r1 = await session.send('第一问', { clientSubmissionId: 'p14x1', requireTranscriptIdentity: true });
+  await settled(session, r1.turnId);
+  assert.equal((await session.readOutcome(r1.turnId)).status, 'failed');
+  assert.equal(session.client.verifyAnswers, true, '核对失败不撤防线');
+  session.client.messageIds.clear();   // 预填挡不住的那条旧消息
+  serve.promptResponse = {};
+  serve.onPrompt = () => { serve.busy(); serve.send('message.part.updated', { part: { id: 'prt_0', messageID: 'msg_prev_9', type: 'text', text: '上一轮回答 P-S3-33-20b8' } }); serve.idle(); };
+  const r2 = await session.send('重发第一问', { clientSubmissionId: 'p14x2', requireTranscriptIdentity: true });
+  await settled(session, r2.turnId);
+  const o2 = await session.readOutcome(r2.turnId);
+  assert.notEqual(o2.status, 'completed');
+  assert.doesNotMatch(String(o2.answerText || ''), /P-S3-33-20b8/);
+});
+
+// 负责人 #986（m4 绿区实证 #985）：真机会话记录用户行的 uuid 就是 msg_48hex（= serve 的 info.id = prompt_async 的 message_id），
+// assistant 行 parentUuid = 本轮用户 uuid。读到 message_id 后按 uuid 核对就能对上，不必退到按正文认。
+test('#986 真机实证形状：会话记录用户行 uuid = prompt_async 的 message_id（msg_48hex）→ 按 uuid 核对上，记 verify-ok basis=uuid', async t => {
+  const { serve, session, transcript } = await gapSetup(t);
+  await exitAndReconnect(serve, session);
+  const traces = [];
+  const original = session.serveTrace.bind(session);
+  session.serveTrace = (event, detail) => { traces.push({ event, ...detail }); return original(event, detail); };
+  const msg = REAL_MSG(986001);
+  serve.promptResponse = { session_id: SID, prompt_id: uuid4(986), message_id: msg, status: 'accepted' };
+  serve.onPrompt = () => {
+    serve.busy();
+    serve.send('message.updated', { info: { id: 'msg_a986', role: 'assistant', parentID: msg, time: { created: Date.now() } } });
+    serve.reply('按 uuid 核对的回答', 'msg_a986');
+    serve.idle();
+    setTimeout(() => transcript.write([userRow('实证形状提问', { uuid: msg, promptId: uuid4(986) }),
+      answerRow('按 uuid 核对的回答', 'end_turn', { parentUuid: msg })]), 80);
+  };
+  const r = await session.send('实证形状提问', { clientSubmissionId: 'p986', requireTranscriptIdentity: true });
+  await settled(session, r.turnId);
+  const outcome = await session.readOutcome(r.turnId);
+  assert.equal(outcome.status, 'completed', outcome.error);
+  assert.equal(outcome.answerText, '按 uuid 核对的回答');
+  assert.ok(traces.some(x => x.event === 'verify-ok' && x.basis === 'uuid'), JSON.stringify(traces));
 });

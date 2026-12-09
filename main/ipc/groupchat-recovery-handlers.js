@@ -1,21 +1,32 @@
 'use strict';
 
 const { isCodexCliKind, isClaudeFamily } = require('../../core/ai-kinds.js');
+const GroupAnswers = require('../../core/group-answer-files');
 
 function registerGroupchatRecoveryIpc(ipcMain, deps) {
   const {
     dispatchGroupChatTurn,
+    // Claude 群成员上一轮「待核对」：重发前先按会话记录核对（main/groupchat/dispatcher.js settleClaudeUnknownAttempt，#739）。
+    settleClaudeUnknownAttempt = null,
     getHubDataDir,
     getActiveWatchers,
+    hasPendingMemberRetry = () => false,
+    getUnsentMemberRetry = () => null,
+    withdrawUnsentMemberRetry = () => false,
     groupchat,
     groupChatWatcher,
     isWorkflowRunning = () => false,
     logger = console,
     meetingManager,
+    roomHasCard = meeting => (meeting.subSessions || []).some(id =>
+      require('../../core/groupchat-native-member').isNativeMember(sessionManager.getSession(id))),
     sendToRenderer,
     sessionManager,
     transcriptTap,
   } = deps;
+  // Claude 成员（含连续崩溃后被控制器接管到终端的）：上一轮待核对时先按会话记录下结论。
+  const isClaudeMember = sid => !!sessionManager.getNativeClaude?.(sid)
+    || /^claude(?:-resume)?$/.test(String(sessionManager.getSession?.(sid)?.kind || ''));
 
   ipcMain.handle('groupchat-manual-extract', async (_e, { meetingId, sid, sincePromptTs, turnNum, answerFileFallback } = {}) => {
     if (!sid) return { ok: false, reason: 'missing_sid' };
@@ -48,19 +59,49 @@ function registerGroupchatRecoveryIpc(ipcMain, deps) {
         return { ok: false, reason: 'meeting_state_unavailable', detail: '群聊状态不可用（meeting 不存在或状态文件读取失败），无法定位轮次写回。' };
       }
     }
+    const retryTurnNum = requestedTurn || orch?.state.currentTurn;
+    const retry = orch && getUnsentMemberRetry(meetingId, sid, retryTurnNum);
+    const originalAttempt = retry && orch.getAttempt(retry.originalAttemptId);
+    const retryStillUnsent = () => originalAttempt && getUnsentMemberRetry(meetingId, sid, retryTurnNum) === retry;
+    const withdrawRetry = () => !originalAttempt || withdrawUnsentMemberRetry(meetingId, sid, retryTurnNum, retry);
+    const staleRetry = { ok: false, reason: 'native_identity_changed', detail: '重发已开始或本次派发已变化，请重新提取。' };
     // 「提取」按钮（answerFileFallback='transcript'）：回答文件仍然没有内容时，改从本轮会话记录取最终回复，
     // 写进这份回答文件——卡片正文照旧只来自回答文件。
     let answerFallbackEntry = null;
-    if(orch && require('../../core/group-answer-files').enabled(meeting)) {
+    if (orch && GroupAnswers.enabled(meeting)) {
       const n=requestedTurn || orch.state.currentTurn;
-      const entry=orch.answerFileFor?.(n,sid);
+      const entry=originalAttempt ? retry.originalAnswer : orch.answerFileFor?.(n,sid);
       if(entry) {
+        if (originalAttempt && entry.kind === 'plain' && entry.writer === 'member'
+            && answerFileFallback !== 'transcript' && orch.answerFileFor(n, sid) !== entry) {
+          let answer;
+          try { answer = GroupAnswers.read(entry); }
+          catch (error) {
+            return { ok: false, reason: 'answer_file_unreadable', detail: `原回答文件暂时读不到：${error.message}。可以再次提取。` };
+          }
+          if (!answer?.text) return { ok: false, reason: 'answer_file_missing', detail: '本轮原回答文件还没有内容。' };
+          if (!withdrawRetry() || orch.answerFileFor(n, sid) !== entry) return staleRetry;
+          // Restoring an entry can also restore its hash. The retry cleared the
+          // card, so apply the same bytes again and commit the original identity.
+          orch.applyAnswerFile(n, sid, answer, { persist: false, force: true });
+          entry.sig = GroupAnswers.signature(entry);
+          orch.patchTurnResult(n, sid, { status: 'manual_extracted', text: answer.text, attemptId: originalAttempt.attemptId,
+            runId: originalAttempt.runId, providerTurnId: originalAttempt.providerTurnId, signalSource: 'manual' });
+          sendToRenderer('groupchat:room-state', { meetingId, revision: orch.state.revision });
+          return { ok: true, text: answer.text, source: 'answer_file', mode: 'answer_file_recollect' };
+        }
         delete entry.sig;
-        require('../../core/group-answer-files').reconcile(orch);
+        GroupAnswers.reconcile(orch);
         sendToRenderer('groupchat:answer-file',{meetingId,revision:orch.state.revision});
-        if(entry.readError)return {ok:false,reason:'answer_file_unreadable',detail:`回答文件暂时读不到：${entry.readError}。已保留上次读到的原文，可再次重新提取。`};
+        if (entry.readError && !(entry.writer === 'hub' && answerFileFallback === 'transcript')) {
+          return {ok:false,reason:'answer_file_unreadable',detail:`回答文件暂时读不到：${entry.readError}。已保留上次读到的原文，可再次重新提取。`};
+        }
         const message=orch.state.messages.find(m=>m.sid===sid && Number(m.turnNum)===Number(n) && m.role==='assistant');
-        if(message?.content?.trim())return {ok:true,text:message.content,source:'answer_file',mode:'answer_file_recollect'};
+        if((entry.writer !== 'hub' || answerFileFallback !== 'transcript') && message?.content?.trim()) {
+          if (!withdrawRetry()) return staleRetry;
+          if (originalAttempt) sendToRenderer('groupchat:room-state', { meetingId, revision: orch.state.revision });
+          return {ok:true,text:message.content,source:'answer_file',mode:'answer_file_recollect'};
+        }
         if(answerFileFallback!=='transcript' || entry.kind!=='plain' || !entry.ready)return {ok:false,reason:'answer_file_missing',detail:'本轮回答文件还没有内容，未重新发送任务。'};
         answerFallbackEntry=entry;
       }
@@ -119,7 +160,7 @@ function registerGroupchatRecoveryIpc(ipcMain, deps) {
       if (!nativeClaude) return {ok:false,reason:'native_unavailable',detail:'请先打开该 Claude 成员会话，再核对本轮原生记录。'};
       const nativeTurnNum = requestedTurn || orchCurrentTurn;
       const turn = orch?.state.turns?.find(t=>t.n === nativeTurnNum);
-      const submissionId = turn?.attemptIdBy?.[sid] || orch?.state.pendingPrompts?.[nativeTurnNum]?.[sid]?.attemptId;
+      const submissionId = originalAttempt?.attemptId || turn?.attemptIdBy?.[sid] || orch?.state.pendingPrompts?.[nativeTurnNum]?.[sid]?.attemptId;
       const record = submissionId && nativeClaude.records.get(submissionId);
       if (!record) return {ok:false,reason:'native_identity_unavailable',detail:'未找到与本轮派发身份匹配的 Claude 原生提交；请打开成员会话查看历史，不会用最新回答覆盖本轮。'};
       if (record.status !== 'completed') return {ok:false,reason:'native_not_completed',detail:
@@ -131,36 +172,48 @@ function registerGroupchatRecoveryIpc(ipcMain, deps) {
       if (!nativeCodex) return {ok:false,reason:'native_unavailable',detail:'请先打开该成员会话，再核对本轮原生记录。'};
       const nativeTurnNum = requestedTurn || orchCurrentTurn;
       const identity = () => {
+        if (retryStillUnsent()) return { submissionId: originalAttempt.attemptId, turnId: originalAttempt.providerTurnId };
         const turn = orch?.state.turns?.find(t=>t.n === nativeTurnNum);
         const pending = orch?.state.pendingPrompts?.[nativeTurnNum]?.[sid];
-        return {submissionId:turn?.attemptIdBy?.[sid] || pending?.attemptId,
-          turnId:turn?.providerTurnIdBy?.[sid] || pending?.providerTurnId};
+        const submissionId = pending?.attemptId || turn?.attemptIdBy?.[sid] || answerFallbackEntry?.attemptId;
+        return { submissionId, turnId: orch?.getAttempt?.(submissionId)?.providerTurnId
+          || (pending ? pending.providerTurnId : turn?.providerTurnIdBy?.[sid]) };
       };
       const expected = identity(), epoch = nativeCodex.runtime.epoch, threadId = nativeCodex.threadId;
+      const acpCard = require('../../core/groupchat-native-member').isAcpCard(session);
       if (!expected.submissionId) return {ok:false,reason:'native_identity_unavailable',detail:'本轮缺少原生提交身份；不会用最新回答覆盖本轮。'};
       try {
         // A late ACK may only be recoverable from thread/read. Reconcile is
         // read-only and validates the original client ID and content digest.
-        if (!expected.turnId && nativeCodex.runtime.submission?.id === expected.submissionId) await nativeCodex.reconcile();
+        if (acpCard && nativeCodex.runtime.submission?.id === expected.submissionId) {
+          await nativeCodex.client?.reconcileNow?.();
+        } else if (!expected.turnId && nativeCodex.runtime.submission?.id === expected.submissionId) {
+          await nativeCodex.reconcile();
+        }
         const receipt = nativeCodex.receipts.get(expected.submissionId)?.result;
-        const providerTurnId = expected.turnId || (receipt?.clientSubmissionId === expected.submissionId && receipt?.threadId === threadId ? receipt.turnId : null);
+        const providerTurnId = acpCard ? nativeCodex.submissionTurnId?.(expected.submissionId) : expected.turnId
+          || (receipt?.clientSubmissionId === expected.submissionId && receipt?.threadId === threadId ? receipt.turnId : null);
         if (!providerTurnId) return {ok:false,reason:'native_identity_unavailable',detail:'尚未找到本轮提交对应的原生轮次，请先核对成员会话；未重新发送。'};
-        const outcome = await nativeCodex.readOutcome(providerTurnId);
+        const outcome = await nativeCodex.readOutcome(providerTurnId, { reconcileTranscript: acpCard });
         if (nativeCodex.runtime.epoch !== epoch || nativeCodex.threadId !== threadId || identity().submissionId !== expected.submissionId) {
           return {ok:false,reason:'native_identity_changed',detail:'同步期间会话或派发身份已变化，请重新核对。'};
         }
-        if (outcome?.turnId !== providerTurnId || outcome?.threadId !== threadId || outcome.status !== 'completed') {
+        if (outcome?.turnId !== providerTurnId || outcome?.threadId !== threadId || outcome.status !== 'completed'
+            || (acpCard && outcome.clientSubmissionId !== expected.submissionId)) {
           return {ok:false,reason:'native_not_completed',detail:'本次提交尚无成功完成回执，请在成员会话核对；未使用其他轮次内容。'};
         }
-        if (!outcome.text?.trim()) return {ok:false,reason:'native_empty_result',detail:'本轮已结束，但原生最终回答为空。'};
-        extracted={text:outcome.text,source:session?.runtimeBackend === 'acp' ? 'acp' : nativeCodex?.isCliProvider ? 'provider-cli' : 'codex-app-server',extractMode:'native_submission',providerTurnId};
+        const text = acpCard && answerFallbackEntry?.writer !== 'member' ? outcome.answerText : outcome.text;
+        if (!text?.trim()) return {ok:false,reason:'native_empty_result',detail:'本轮已结束，但原生最终回答为空。'};
+        extracted={text, source: session?.runtimeBackend === 'acp' ? 'acp' : nativeCodex?.isCliProvider ? 'provider-cli' : 'codex-app-server',
+          extractMode:'native_submission', providerTurnId, attemptId: expected.submissionId,
+          ...(acpCard ? { promptDelivered: true } : {}) };
       } catch (error) { return {ok:false,reason:'extract_failed',detail:error.message}; }
     } else {
       try {
         const n=requestedTurn || orchCurrentTurn;
         const turn=orch?.state.turns?.find(t=>t.n===n);
         const pending=orch?.state.pendingPrompts?.[n]?.[sid];
-        const attemptId=turn?.attemptIdBy?.[sid] || pending?.attemptId;
+        const attemptId=originalAttempt?.attemptId || turn?.attemptIdBy?.[sid] || pending?.attemptId;
         const attempt=attemptId && orch?.getAttempt?.(attemptId);
         const providerTurnId=turn?.providerTurnIdBy?.[sid] || attempt?.providerTurnId || pending?.providerTurnId;
         const userRecordId=attempt?.userRecordId || pending?.userRecordId;
@@ -208,7 +261,33 @@ function registerGroupchatRecoveryIpc(ipcMain, deps) {
       };
     }
 
+    const pendingConfirmation = isClaudeFamily(runtimeKind) && !isNativeClaude && !isNativeCodex
+      && extracted.extractMode !== 'final_answer';
+    if (!pendingConfirmation && !withdrawRetry()) return staleRetry;
+
     if (answerFallbackEntry) {
+      const answerTurnNum = requestedTurn || orchCurrentTurn;
+      if (orch.answerFileFor(answerTurnNum, sid) !== answerFallbackEntry) {
+        return { ok: false, reason: 'native_identity_changed', detail: '本轮已重新发送，请提取最新发出的那一次。' };
+      }
+      if (answerFallbackEntry.writer === 'hub') {
+        const { attemptId, runId } = answerFallbackEntry;
+        try {
+          const patched = orch.patchTurnResult(answerTurnNum, sid, {
+            text: extracted.text, status: 'manual_extracted', attemptId, runId,
+            signalSource: extracted.source, providerTurnId: extracted.providerTurnId, finality: 'provider_final',
+            promptDelivered: extracted.promptDelivered,
+          });
+          if (!patched) return { ok: false, reason: 'native_identity_changed', detail: '本次派发已被替换，请重新提取。' };
+          const watcher = getActiveWatchers().get(sid);
+          if (watcher?.getAttemptIdentity?.()?.attemptId === attemptId) watcher.manualExtract(extracted.text);
+          sendToRenderer('groupchat-turn-patched', { meetingId, sid, turnNum: answerTurnNum, attemptId, runId,
+            charCount: extracted.text.length, revision: orch.state.revision });
+          return { ok: true, text: extracted.text, source: extracted.source, mode: 'answer_file_from_native' };
+        } catch (error) {
+          return { ok: false, reason: 'answer_file_write_failed', detail: '已取得本轮回答，但写入失败：' + error.message };
+        }
+      }
       // 写回答文件（先写临时文件再改名，读的一方不会读到半截）；随后按文件核对一次并通知界面。
       try {
         const fsMod = require('node:fs'), pathMod = require('node:path');
@@ -232,8 +311,6 @@ function registerGroupchatRecoveryIpc(ipcMain, deps) {
     //   orch 存在但 currentTurn 无效（如投委会 internal 阶段 currentTurn=0）时，带 turnNum
     //   的请求不放行 watcher（internal watcher 不属于任何编号轮），走 patch 路径。
     const watcher = getActiveWatchers().get(sid);
-    const pendingConfirmation = isClaudeFamily(runtimeKind) && !isNativeClaude && !isNativeCodex
-      && extracted.extractMode !== 'final_answer';
     const freshCurrentTurn = readCurrentTurn();
     const watcherOwnsRequestedTurn = requestedTurn === null
       || (freshCurrentTurn !== null ? requestedTurn === freshCurrentTurn : !orch);
@@ -250,16 +327,17 @@ function registerGroupchatRecoveryIpc(ipcMain, deps) {
             ? turns.find(t => t && t.n === requestedTurn)
             : turns[turns.length - 1];
           if (targetTurn) {
-            const attemptId = targetTurn.attemptIdBy && targetTurn.attemptIdBy[sid];
-            const providerTurnId = targetTurn.providerTurnIdBy?.[sid] || extracted.providerTurnId;
+            const attemptId = originalAttempt?.attemptId || targetTurn.attemptIdBy?.[sid];
+            const providerTurnId = originalAttempt?.providerTurnId || targetTurn.providerTurnIdBy?.[sid] || extracted.providerTurnId;
             const patched = orch.patchTurnResult(targetTurn.n, sid, {
               text: extracted.text,
               status: pendingConfirmation ? 'awaiting_final_text' : 'manual_extracted',
               ...(pendingConfirmation ? {finality:'pending_confirmation'} : {}),
               ...(attemptId ? { attemptId } : {}),
-              ...(targetTurn.runId ? { runId: targetTurn.runId } : {}),
+              ...((originalAttempt?.runId || targetTurn.runId) ? { runId: originalAttempt?.runId || targetTurn.runId } : {}),
               ...(providerTurnId ? { providerTurnId } : {}),
               signalSource: 'manual',
+              promptDelivered: extracted.promptDelivered,
             });
             if (patched) {
               const revision = typeof orch.reserveRevision === 'function'
@@ -402,9 +480,30 @@ function registerGroupchatRecoveryIpc(ipcMain, deps) {
   });
 
   // Markdown-answer rooms (core/group-answer-files.js): resend this turn's
-  // question to one member. It reuses the same turn and answer file, returns
-  // once dispatched (the card updates when the file appears), and does not
-  // wait for other members. A member that still looks busy needs force.
+  ipcMain.handle('groupchat:retry-room-message', async (_e, { meetingId, messageId } = {}) => {
+    if (!meetingId || typeof messageId !== 'string' || !messageId) return { ok: false, reason: '找不到排队的消息' };
+    try {
+      const result = await dispatchGroupChatTurn(meetingId, { retryRoomMessageId: messageId });
+      const ok = ['completed', 'cancelled'].includes(result?.status);
+      return { ok, ...(!ok ? { reason: result?.reason || '消息没有发出，请检查成员状态后重试。' } : {}) };
+    } catch (error) {
+      return { ok: false, reason: error.message };
+    }
+  });
+
+  // Retry only the requested seat against the original question.
+  // 卡片成员已断开（典型：启动中被取消、还没点「重新启动」）：先重新连上再重发，免得「重新发送」一点就同样失败、原地打转
+  // （复核 d97355388 P1-3，「绝不没有响应」）。在途、启动中、已关闭、改回终端中、远程断开、结果待核对的都不碰，交给原有路径。
+  // 不需要重连时同步返回 null：调用方不多等一拍，连点去重（hasPendingMemberRetry）仍在同一拍里登记。
+  function reviveStoppedCard(sid) {
+    const native = sessionManager.getNativeSession?.(sid);
+    if (!native || typeof native.reconnect !== 'function' || native.runtime?.connection !== 'disconnected') return null;
+    if (native.active || native.bootstrapping || native.closed || native.fellBack || native.remoteLostReason
+        || native.runtime?.submission?.status === 'unknown') return null;
+    return Promise.resolve().then(() => native.reconnect())
+      .catch(error => logger.warn?.('[groupchat] reconnect before resend failed:', error?.message || error));
+  }
+
   ipcMain.handle('groupchat:resend-member', async (_e, { meetingId, sid, turnNum: requestedTurnNum, force = false } = {}) => {
     if (!meetingId || !sid) return { ok: false, reason: 'invalid_args' };
     const meeting = meetingManager.getMeeting(meetingId);
@@ -414,18 +513,52 @@ function registerGroupchatRecoveryIpc(ipcMain, deps) {
     if (memberIndex < 0) return { ok: false, reason: 'participant_not_in_meeting' };
     const session = sessionManager.getSession(sid);
     const state = session ? require('../../core/session-runtime-truth').getSessionRuntimeTruth(session).state : 'unknown';
-    if (!force && ['starting', 'running', 'waiting'].includes(state)) return { ok: false, reason: 'member_busy', state };
     const orch = groupchat.getOrchestrator(getHubDataDir(), meetingId);
     const parsed = Number(requestedTurnNum);
     const turnNum = Number.isInteger(parsed) && parsed > 0 ? parsed : orch.state.currentTurn;
+    if (hasPendingMemberRetry(meetingId, sid, turnNum)) return { ok: true, reason: 'retry_already_queued' };
+    const findPrior = () => orch.state.messages.find(m => m.role === 'assistant' && m.sid === sid && Number(m.turnNum) === Number(turnNum));
+    let prior = findPrior();
+    // Claude 群成员上一轮待核对（后台中途退出）：先按会话记录核对，落成「已中断 / 没送到」后直接重发，不再要用户确认。
+    if (prior?.failure?.code === 'submission_unknown' && prior.attemptId && settleClaudeUnknownAttempt && isClaudeMember(sid)) {
+      try { await settleClaudeUnknownAttempt(meetingId, sid, prior.attemptId); } catch (error) { logger.warn?.('[groupchat:resend-member] record check failed:', error.message); }
+      prior = findPrior();
+    }
+    if (prior?.failure?.code === 'submission_unknown') {
+      if (!prior.failure.confirmableRetry) return { ok: false, reason: 'submission_unknown', detail: '请先打开会话核对这条是否已发出。' };
+      if (!force) return { ok: false, reason: 'confirm_unknown_retry' };
+    }
+    const cardRoom = roomHasCard(meeting);
+    // 「恢复后重发」（这名成员上一轮没唤醒、这条没发给它）：刚恢复的终端成员还在启动（starting），不算「仍在运行」（#885 P1-2）。
+    const restoringNotSent = prior?.failure?.action === 'resume_then_retry' && state === 'starting';
+    if (!cardRoom && !force && !restoringNotSent && ['starting', 'running', 'waiting'].includes(state)) return { ok: false, reason: 'member_busy', state };
     const userMsg = (orch.state.messages || []).find(m => m && m.role === 'user' && Number(m.turnNum) === Number(turnNum));
     if (!userMsg || !String(userMsg.content || '').trim()) return { ok: false, reason: 'no_user_input' };
     const memberId = (meeting.slotSpecs?.[memberIndex]?.memberId) || `m${memberIndex + 1}`;
+    const reviving = reviveStoppedCard(sid);
+    if (reviving) await reviving;
     const task = dispatchGroupChatTurn(meetingId, {
       userInput: userMsg.content, targetMemberIds: [memberId], reuseTurnNum: turnNum,
       appendUserMessage: false, dispatchMode: 'retry', turnTimeoutMs: 30 * 60 * 1000,
     });
-    Promise.resolve(task).catch(err => logger.error('[groupchat:resend-member] dispatch failed:', err));
+    // 派发结果：在新的一次派发落盘前就返回了没发出（没有在线成员、找不到原成员会话、已停止等），如实告诉界面，
+    // 不再一律回「已安排重新发送」（m15 #907 P0-2(b)；原来的「一律 ok」是 main 的写法，等落盘的循环是 ec67fe0e4 加的）。
+    let outcome = null;
+    const settledTask = Promise.resolve(task).then(result => { outcome = result || null; return true; },
+      err => { logger.error('[groupchat:resend-member] dispatch failed:', err); outcome = { status: 'error', reason: err && err.message || '重新发送失败' }; return true; });
+    // 等新的一次派发落盘（卡片换成新 attempt）再返回，最多 3 秒：秒返会让界面收起「正在重新发送…」、按旧状态重绘，看着像没反应（#761 P1-2）。
+    const priorAttemptId = prior?.attemptId || null;
+    const replaced = () => {
+      const pending = orch.state.pendingPrompts?.[String(turnNum)]?.[sid]?.attemptId;
+      return !!pending && pending !== priorAttemptId;
+    };
+    for (let waited = 0; waited < 3000 && !replaced(); waited += 50) {
+      const settled = await Promise.race([settledTask, new Promise(resolve => setTimeout(() => resolve(false), 50))]);
+      if (settled) break;
+    }
+    if (!replaced() && outcome && (outcome.status === 'error' || outcome.status === 'no_subs' || outcome.cancelledBeforeDispatch)) {
+      return { ok: false, reason: outcome.reason || '重新发送没有发出', status: outcome.status, turnNum, memberId };
+    }
     return { ok: true, turnNum, memberId };
   });
 
@@ -436,24 +569,37 @@ function registerGroupchatRecoveryIpc(ipcMain, deps) {
     if (!meeting || !meeting.groupChat) return { ok: false, reason: 'group_chat_not_found' };
     if (meeting.scene === 'dev') return {ok:false,reason:'dev_workflow_uses_continue',detail:'开发任务请发送“继续”按当前阶段接续，不能重发历史阶段。'};
     if (isWorkflowRunning(meetingId)) return { ok: false, reason: 'workflow_running' };
+    const memberIndex = Array.isArray(meeting.subSessions) ? meeting.subSessions.indexOf(sid) : -1;
+    if (memberIndex < 0) return { ok: false, reason: 'participant_not_in_meeting' };
+    const cardRoom = roomHasCard(meeting);
     const activeWatcher = getActiveWatchers().get(sid);
-    if (activeWatcher && !activeWatcher.isSettled()) return { ok: false, reason: 'participant_still_running' };
+    if (!cardRoom && activeWatcher && !activeWatcher.isSettled()) return { ok: false, reason: 'participant_still_running' };
     const orch = groupchat.getOrchestrator(getHubDataDir(), meetingId);
-    if (orch.state.currentMode && orch.state.currentMode !== 'idle') {
+    if (!cardRoom && orch.state.currentMode && orch.state.currentMode !== 'idle') {
       return { ok: false, reason: 'turn_still_running' };
     }
     const parsedTurnNum = Number(requestedTurnNum);
     const turnNum = Number.isInteger(parsedTurnNum) && parsedTurnNum > 0
       ? parsedTurnNum
       : orch.state.currentTurn;
+    if (hasPendingMemberRetry(meetingId, sid, turnNum)) return { ok: true, reason: 'retry_already_queued' };
     const userMsg = (orch.state.messages || []).find(
       m => m && m.role === 'user' && Number(m.turnNum) === Number(turnNum)
     );
     if (!userMsg || !String(userMsg.content || '').trim()) return { ok: false, reason: 'no_user_input' };
-    const memberIndex = Array.isArray(meeting.subSessions) ? meeting.subSessions.indexOf(sid) : -1;
-    if (memberIndex < 0) return { ok: false, reason: 'participant_not_in_meeting' };
+    const findPrior = () => orch.state.messages.find(m => m.role === 'assistant' && m.sid === sid && Number(m.turnNum) === turnNum);
+    let prior = findPrior();
+    if (prior?.failure?.code === 'submission_unknown' && prior.attemptId && settleClaudeUnknownAttempt && isClaudeMember(sid)) {
+      try { await settleClaudeUnknownAttempt(meetingId, sid, prior.attemptId); } catch (error) { logger.warn?.('[groupchat-resend-participant] record check failed:', error.message); }
+      prior = findPrior();
+    }
+    if (prior?.failure?.code === 'submission_unknown') {
+      return { ok: false, reason: 'confirm_unknown_retry', detail: '请打开成员会话核对消息，再确认是否重新发送。' };
+    }
     const memberSpec = Array.isArray(meeting.slotSpecs) ? meeting.slotSpecs[memberIndex] : null;
     const memberId = (memberSpec && memberSpec.memberId) || `m${memberIndex + 1}`;
+    const reviving = reviveStoppedCard(sid);
+    if (reviving) await reviving;
     try {
       const result = await dispatchGroupChatTurn(meetingId, {
         userInput: userMsg.content,
@@ -463,6 +609,8 @@ function registerGroupchatRecoveryIpc(ipcMain, deps) {
         dispatchMode: 'retry',
         turnTimeoutMs: 10 * 60 * 1000,
       });
+      if (result?.status === 'already_queued') return { ok: true, reason: result.reason };
+      if (result?.status === 'recovered') return { ok: true, result };
       const participantResult = result && Array.isArray(result.results)
         ? result.results.find(item => item && item.sid === sid)
         : null;

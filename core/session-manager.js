@@ -11,6 +11,8 @@ const { isAcpKind, buildAcpOptions, LABELS: ACP_LABELS } = require('./acp-profil
 const { isClaudeFamily, isCodexCliKind, isKimiCliKind, isCodeAgentKind } = require('./ai-kinds.js');
 // Lite 改回终端的过渡态最长保留时间：超过就放行等待中的消息（照常报错），不无限挂着。
 const SERVE_FALLBACK_TRANSIT_MAX_MS = 3 * 60_000;
+const TRANSIT_DEFAULT_OWNER = 'default';
+const REBUILD_SUSPEND_REASONS = new Set(['restart', 'serve-fallback', 'account-switch']);
 const {
   nativeSessionIdentity,
   supportsRecoverableSession,
@@ -994,12 +996,22 @@ function createCodeAgentServeDriver({ id, opts, cwd, env, config, launch, ptyMod
     ...(permissionGate ? { permissionGate } : {}),
     // 卡片成员：deny 自检落定前不发消息、不判工具（AG 复审 P1-1：此前没透传，发消息前等自检实际没生效）。
     ...(permissionGate && typeof beforeSend === 'function' ? { beforeSend } : {}),
+    // 纯群聊成员（不是组队成员）：群里没有负责人，被守卫拦下时只把原因交给模型，不挂「等负责人放行」、不补发一轮（审查 P1-3）。
+    ...(permissionGate && opts.meetingId && !opts.hubTeamMember ? { guardNoLeader: true } : {}),
     title: opts.title || '', systemPrompt, profileId: 'codeagent-serve', effort: opts.effort || '', resumeId: opts.resumeCCSessionId || opts.acpSid || undefined,
     restoredRuntime: opts.nativeRuntime, storeDir: path.join(dataDir, 'acp-history'), logDir: path.join(dataDir, 'logs'), launch: { env: terminalEnv },
     liteParity: require('./codeagent-lite-parity').normalizeLiteParity(getConfig().liteParity),
     spawnTerminal: ({ args, cols, rows, cwd: terminalCwd }) => require('./pty-host').spawnPty(ptyModule, 'cmd.exe',
       `/d /s /c "call ${head} ${args.map(quote).join(' ')}"`, { name: 'xterm-256color', cols, rows, cwd: terminalCwd, env: terminalEnv, useConpty: true, conptyInheritCursor: false }),
   }); } catch (error) { host.release(); throw error; }
+}
+
+// 会话记录里的 Claude MCP 档位（resume / relaunch 按它重建）。
+// 2026-12-06：群聊成员（带 meetingId 的 Claude）没指定档位时实际按 full 启动（启动处 `opts.mcpProfile || 'full'`），
+// 记录也写 full，重启、恢复后不再从 full 变成 none。其他没传档位的会话保持原来的落盘行为（normalize 缺省）。
+function recordedClaudeMcpProfile(kind, opts = {}) {
+  const groupMemberDefault = !opts.mcpProfile && opts.meetingId && String(kind || '').replace(/-resume$/, '') === 'claude' ? 'full' : undefined;
+  return normalizeClaudeMcpProfile(opts.mcpProfile || groupMemberDefault);
 }
 
 function codexNativePermission(kind, opts = {}) {
@@ -1023,14 +1035,25 @@ function scheduleNativeMcpLearn(manager, id, rootPid, learn, delayMs = NATIVE_MC
 }
 
 // DSH 卡片试点：同线路、同模型的会话共用一个 ACP 进程（core/dsh-card-host.js）。
+// 群聊卡片成员（2026-12-06）：每人一个宿主进程（单独的池、单独的反代 Key）——
+// 一个成员的进程出事不连累其他成员的在途回答；反代按 Key 粘号限流，各成员分到不同的号；并带增量帧旁路，整段返回前卡片也有字。
 function createDshCardDriver({ id, kind, opts, cwd, env, scope }) {
-  const host = require('./dsh-card-host').acquireDshCardHost(scope);
+  const hosts = require('./dsh-card-host');
+  const group = !!opts.meetingId && opts.groupChatMember === true;
+  // 共享进程按「家目录作用域 + 当前权限档」分池：作用域（对话历史目录）建会话时定下、终身不变；
+  // 改了权限档再重启时，换到带新权限档启动的进程，历史目录不变（权限档是进程启动参数 DSH_PERMISSION_MODE）。完全放开的池名与以前相同。
+  // 与启动环境的口径一致：自动会话（autonomous）不按所选权限档（acp-profiles dshPermission）。
+  const permission = hosts.hostPermissionKey(opts.autonomous === true ? null : opts.permissionMode);
+  const host = group ? hosts.acquireDshCardHost(hosts.groupChatHostScope(scope) + permission, { capacity: 1, tagFor: index => `dshcard-${scope}-g${permission ? permission.slice(-1) : ''}${index}` })
+    : hosts.acquireDshCardHost(scope + permission, { tagFor: index => `dshcard-${scope}-${index}` });
   try {
-    const built = require('./dsh-cli-profile').buildDshCliOptions(kind, { ...opts, id, cwd, dshCardAcp: true, dshCardScope: scope, dshCardKeyTag: host.tag },
-      getConfig(), getHubDataDir(), env);
+    const tap = group ? path.join(getHubDataDir(), 'acp', 'card-' + scope, `stream-${host.tag.replace(/[^\w.-]/g, '_')}.jsonl`) : null;
+    const built = require('./dsh-cli-profile').buildDshCliOptions(kind, { ...opts, id, cwd, dshCardAcp: true, dshCardScope: scope, dshCardKeyTag: host.tag,
+      ...(tap ? { dshStreamTap: tap } : {}) }, getConfig(), getHubDataDir(), env);
     host.setLaunch({ ...built.launch, cwd: built.home });
     // 原生 ACP 没有「权限模式」配置项；和终端方式一样的完全权限，由 permissionPolicy=bypass 逐次确认工具请求。
-    return new (require('./dsh-card-session').DshCardSession)({ ...built, defaultMode: null, host, terminalLog: opts.dshTerminalLog || undefined });
+    return new (require('./dsh-card-session').DshCardSession)({ ...built, defaultMode: null, host, terminalLog: opts.dshTerminalLog || undefined,
+      ...(group ? { liveTap: true } : {}) });
   } catch (error) { host.release(); throw error; }
 }
 
@@ -2056,11 +2079,23 @@ class SessionManager extends EventEmitter {
     require('./feature-agent-choice').assertSessionKind(kind, opts);
     require('./company-ai-policy').assertKind(kind);
     // 群聊成员没有人盯着终端：权限模式只给用户自己开的会话，群聊（含从普通会话分支到群聊）一律走缺省旁路。
-    if (opts && opts.meetingId && opts.permissionMode) { opts = { ...opts }; delete opts.permissionMode; }
+    // 例外（2026-12-06）：成员「详细配置」里显式选了权限模式（memberPermissionMode），以及恢复、重启已有成员（带 id，
+    // 会话记录里的档只可能来自显式选择）——这两种按选的档启动。
+    if (opts && opts.meetingId && (opts.permissionMode || opts.memberPermissionMode !== undefined)) {
+      const explicit = opts.memberPermissionMode === true || !!opts.id;
+      opts = { ...opts };
+      if (explicit && opts.permissionMode) opts.memberPermissionMode = true;
+      else { delete opts.memberPermissionMode; delete opts.permissionMode; }
+    }
     // 恢复或重启带已有会话 ID，沿用原运行方式。全新会话和群聊新成员才读默认偏好。
     if (kind === 'codeagent' && !opts.id && opts.codeagentRunMode == null && (opts.meetingId || (!opts.purpose && !opts.featureAgent))
         && require('./session-history-state').isFreshLaunch(kind, opts)) {
       opts = { ...opts, codeagentRunMode: getConfig().codeagentRunMode };
+    }
+    // 群聊 DSH 新成员：和 CodeAgent 一样按启动偏好注入卡片 / 终端（core/card-run-mode.js groupChatCardDefault）。
+    if (opts.meetingId && kind === 'deepseek-acp' && require('./session-history-state').isFreshLaunch(kind, opts)) {
+      const cardDefault = require('./card-run-mode').groupChatCardDefault(kind, opts, getConfig());
+      if (cardDefault) opts = { ...opts, cardRunMode: cardDefault };
     }
     const id = opts.id || uuid();
     const swapping = !!this.sessions?.get(id)?.channelDetached;
@@ -3322,8 +3357,10 @@ class SessionManager extends EventEmitter {
       : isDshCard
       ? createDshCardDriver({ id, kind, opts, cwd: spawnCwd, env: sessionEnv, scope: dshCardScope })
       : isDshCli
-      ? new (require('./dsh-cli-session').DshCliSession)(require('./dsh-cli-profile').buildDshCliOptions(kind,
-        {...opts,id,cwd:spawnCwd,...(dshCardScope ? {dshCardScope} : {}),...(opts.hubTeamMember ? {hubTeamEnv:this._hubTeamEnv(id)} : {})},getConfig(),getHubDataDir(),sessionEnv))
+      ? new (require('./dsh-cli-session').DshCliSession)({...require('./dsh-cli-profile').buildDshCliOptions(kind,
+        {...opts,id,cwd:spawnCwd,...(dshCardScope ? {dshCardScope} : {}),...(opts.hubTeamMember ? {hubTeamEnv:this._hubTeamEnv(id)} : {})},getConfig(),getHubDataDir(),sessionEnv),
+        // 群聊成员（含 Hub 重启后恢复）：首句保护、撞写锁快败、启动失败按没发出退回（core/dsh-cli-session.js groupTerminal）。
+        ...(opts.meetingId ? {groupTerminal:true} : {})})
       : isAcp
       ? new (isProviderCli ? (kind.replace(/-resume$/, '') === 'qwen' ? require('./qwen-cli-session').QwenCliSession : require('./martty-cli-session').MarttyCliSession) : require('./acp-session').AcpSession)(buildAcpOptions(kind,
         {...opts,id,cwd:spawnCwd},getConfig(),getHubDataDir(),sessionEnv))
@@ -3503,7 +3540,11 @@ class SessionManager extends EventEmitter {
       ...(isCodeAgentServe ? { codeagentRunMode: 'serve', ...(opts.codeagentLiteFeature === true ? { codeagentLiteFeature: true } : {}), ...(opts.codeagentMemberCard === true ? { codeagentMemberCard: true } : {}) } : {}),
       ...(isCodeAgentServe && remoteCodeAgent ? { codeagentRemote: remoteCodeAgent } : {}),
       ...(codeagentServeFallbackReason ? { codeagentServeFallbackReason } : {}),
-      ...(isCardSession ? { cardRunMode: 'card', cardTerminal: opts.cardTerminal === true, ...(dshCardScope ? { cardScope: dshCardScope } : {}) } : {}),
+      ...(isCardSession ? { cardRunMode: 'card', cardTerminal: opts.cardTerminal === true, ...(dshCardScope ? { cardScope: dshCardScope } : {}),
+        // 自动回落标记：只在这次仍走终端时保留；用户手动切回卡片（这次用卡片驱动启动）即清掉。
+        ...(opts.cardFallback === true && !usesCardDriver ? { cardFallback: true } : {}),
+        // 发版开关关着的群聊卡片成员：卡片记录保留、这次按终端跑（界面按终端显示，接力不切回卡片）。
+        ...(!usesCardDriver && cardRunMode.groupChatCardGated(kind, opts, getConfig()) ? { cardGated: true } : {}) } : {}),
       ...(structuredDsh ? { dshScope: dshScopeLaunch.dshScope, ...(dshTerminalLog ? { dshTerminalLog } : {}) } : {}),
       // Qwen 终端：编号在启动前就定好（新开用 --session-id，接回用 --resume），卡片接回时按它 session/load。
       ...(qwenTerminal ? { acpSid: qwenLaunch.sid, acpProfileId: qwenLaunch.profileId, ...(qwenLaunch.notice ? { nativeActionError: qwenLaunch.notice } : {}) } : {}),
@@ -3538,6 +3579,10 @@ class SessionManager extends EventEmitter {
       ...(opts.memberReadOnly === true ? { memberReadOnly: true } : {}),
       ...(opts.memberMcpScope === 'full' ? { memberMcpScope: 'full' } : {}), ...(Array.isArray(opts.memberMcpRoots) && opts.memberMcpRoots.length ? { memberMcpRoots: opts.memberMcpRoots.slice(0, 8).map(String) } : {}),
       meetingId: opts.meetingId || null,
+      // 普通群聊成员标志（只认严格 true）：休眠恢复、重启后卡片判定与宿主分配仍按群聊成员走。
+      ...(opts.meetingId && opts.groupChatMember === true ? { groupChatMember: true } : {}),
+      // 「启动配置待生效」标记随恢复带回（休眠中保存的配置）；按当前配置重启后不再带。
+      ...(opts.launchConfigPending === true ? { launchConfigPending: true } : {}),
       // Delivery is opt-in per conversation. Never inherit the former global
       // switch into a newly-created session.
       completionNotificationEnabled: opts.completionNotificationEnabled === true,
@@ -3597,7 +3642,7 @@ class SessionManager extends EventEmitter {
       // Claude 家族的 MCP 档位默认 full（全量继承，与改动前一致），与 Codex 的
       // none 默认各走各的。落到 info 是为了 resume/fork/relaunch 能沿用。
       ...(isClaudeFamily(kind) && !isDeepSeekLegacy
-        ? { mcpProfile: normalizeClaudeMcpProfile(opts.mcpProfile) } : {}),
+        ? { mcpProfile: recordedClaudeMcpProfile(kind, opts) } : {}),
       // 迁移前的 DeepSeek 仍跑 Claude CLI。旧群聊没有 profile 字段时按历史的
       // strict/空全局 MCP 语义回落 Lean；恢复与原地 relaunch 都据此重建。
       ...(isDeepSeekLegacy
@@ -3708,6 +3753,10 @@ class SessionManager extends EventEmitter {
     this.sessions.set(id, {
       info,
       ...(isCodeAgentServe ? { serveLaunchOpts } : {}),
+      // 这次实际用的驱动：卡片 / serve（true）还是终端（false）。重建队列据此判断「已经是目标形态」，不看可能先被改过的会话标记。
+      cardDriver: !!(isCodeAgentServe || usesCardDriver),
+      // DSH 卡片：同样记下原始启动参数（权限档、模型、强度、账号、目录等），首轮就断线回落时按它原地改建终端，配置不变。
+      ...(isDshCard ? { serveLaunchOpts: (({ _openLeaseNonce, ...rest }) => rest)(opts) } : {}),
       ...(isCodeAgent ? { codeagentSettingsActive: !!codeagentLaunch?.settingsModel } : {}),
       pty: ptyProcess,
       ...(isGemini ? {antigravityEnv:{...sessionEnv}} : {}),
@@ -3766,6 +3815,7 @@ class SessionManager extends EventEmitter {
       suspendRequestedAt: 0,
       suspendReason: null,
     });
+    this.clearRebuildTombstone(id);
 
     const deliverTerminalData = (terminalData) => {
       if (!terminalData) return;
@@ -3870,6 +3920,12 @@ class SessionManager extends EventEmitter {
           });
         }
       });
+      // 群聊 DSH 终端原会话读不出来、已换新会话（core/dsh-cli-session.js replaceMissingResume）：旧会话号作废，新会话 bound 后写回。
+      ptyProcess.on('resume-replaced', () => {
+        info.acpSid = null;
+        this.emit('session-notice', { sessionId: id, message: 'DSH 原会话读不出来，已换新会话，之前的上下文不在了。', level: 'warning', persistent: true });
+        publish();
+      });
       ptyProcess.on('account-changed', account => {
         info.codexProfile=account.id;info.codexProfileLabel=account.label;info.nativeActionError=null;
         if (!info.codexSid && !info.transcriptPath) info.codexSessionsRoot=path.join(account.home,'sessions');
@@ -3908,21 +3964,29 @@ class SessionManager extends EventEmitter {
         if (bound.reasoningEffort) info.effort = bound.reasoningEffort;
         if (bound.codexSpeedTier) info.codexSpeedTier = bound.codexSpeedTier;
         publish();
+        if ((isCodeAgentServe || isDshCard) && info.meetingId) this.emit('native-groupchat-bound', id);
       });
       // 卡片成员改回终端时 serve 没确认停下：不切换，卡片上给原因与「重试 / 强制切换」（renderer/renderer.js action member-card-switch）。
       if (isCodeAgentServe) ptyProcess.on('guard-switch-blocked', (event = {}) => {
         this.emit('session-notice', { sessionId: id, level: 'error', persistent: true, noticeKind: 'blocking', action: 'member-card-switch',
           message: `需要改用终端方式继续，但 CodeAgent 后台没有确认停下这一轮，为免两边同时在跑，暂未切换：${String(event.reason || '').slice(0, 200)}` });
       });
+      if (isCodeAgentServe) this._wireGuardSwitchTransit(id, ptyProcess, info);
       if (isCodeAgentServe) ptyProcess.on('serve-fallback', (event = {}) => {
         // 先挂上过渡态（同步）：从这一刻到终端会话建好，getSession 不断档，新消息等改建完成再发（core/group-chat-watcher.js sendToPty）。
-        if (this.sessions.get(id)?.pty === ptyProcess) this._beginServeFallback(id, info);
+        // 已被替换的旧实例迟到的回落事件不算（不挂过渡态，也不转发进重建队列）。
+        if (this.sessions.get(id)?.pty !== ptyProcess) return;
+        this._beginServeFallback(id, info);
         this.emit('codeagent-serve-fallback', { sessionId: id, reason: event.reason,
           phase: event.phase || 'runtime', hasThread: !!event.hasThread, pendingPrompts: Array.isArray(event.pendingPrompts) ? event.pendingPrompts : [],
           ...(event.guardBypass === true ? { guardBypass: true, guardReason: String(event.guardReason || 'bypass') } : {}),
           configDir: codeagentConfig?.configDir || '' });
       });
-      if (isDshCard) ptyProcess.on('card-fallback', event => this.emit('card-run-fallback', { sessionId: id, reason: event.reason }));
+      if (isDshCard) ptyProcess.on('card-fallback', event => {
+        // 已被替换的旧实例迟到的回落事件不算（同 serve-fallback 的守卫）。
+        if (this.sessions.get(id)?.pty !== ptyProcess) return;
+        this.emit('card-run-fallback', { sessionId: id, reason: event.reason });
+      });
       ptyProcess.on('thread-reset', () => { info.codexSid=null; info.transcriptPath=null; publish(); });
       ptyProcess.on('choices', choices => { info.nativeThreadChoices = choices; publish(); });
       ptyProcess.on('migration-draft', text => { info.nativeMigrationDraft=text; publish(); });
@@ -4623,6 +4687,8 @@ ${treeKill}
   closeSession(sessionId, options = {}) {
     const session = this.sessions.get(sessionId);
     if (!session) return;
+    // 非重建的关闭：撤掉排着的重建类操作并留墓碑；结束进程抛错（关闭没成）时撤回。
+    const undoCancel = options && options.rebuild === true ? () => {} : this.cancelRebuilds(sessionId, 'closed');
     // An explicit close wins over an in-flight suspend request.
     session.suspendRequestedAt = 0;
     // 删除 / 重启 / 工作区迁移都走这里，CLI 自己崩掉不会。没这个标记时，
@@ -4642,7 +4708,8 @@ ${treeKill}
       return;
     }
     if (session.confirmedExit) return this._handlePtyExit(sessionId, session.pty, session.confirmedExit);
-    this._terminateWithTreeSweep(sessionId, session, { mode: 'close', arranged: !!(options && options.treeSweepArranged) });
+    try { this._terminateWithTreeSweep(sessionId, session, { mode: 'close', arranged: !!(options && options.treeSweepArranged) }); }
+    catch (error) { undoCancel(); throw error; }
     // Do NOT delete from this.sessions here — the onExit handler does it.
     // The guard in onExit (entry.pty !== ptyProcess) requires the entry to
     // still be present so it can confirm the dying pty owns the entry.
@@ -4659,8 +4726,10 @@ ${treeKill}
     if (session.confirmedExit) {
       session.suspendRequestedAt ||= Date.now();
       session.suspendReason = options.reason || 'user-close';
+      // 进程已退出、正在等落盘：同样撤掉排着的重建类操作并留墓碑（当场撤，迟到的回落也挡住）；落盘失败、关闭没成时撤回。
+      const undoCancel = REBUILD_SUSPEND_REASONS.has(options.reason) ? () => {} : this.cancelRebuilds(sessionId, options.reason && options.reason !== 'user-close' ? 'suspended' : 'closed');
       return Promise.resolve(this._handlePtyExit(sessionId,session.pty,session.confirmedExit))
-        .then(()=>({ok:true,sessionId,action:'suspended',recoverable:true}),error=>({ok:false,error:'history-save-failed',message:error.message}));
+        .then(()=>({ok:true,sessionId,action:'suspended',recoverable:true}),error=>{ undoCancel(); return {ok:false,error:'history-save-failed',message:error.message}; });
     }
     // CodeAgent 还没收到第一个 hook（没有原生身份）：没有可恢复的对话，休眠只会被
     // native-session-id-missing 拒绝，用户关不掉。直接结束 PTY。
@@ -4951,6 +5020,9 @@ ${treeKill}
 
     const { session, now, lastActivityAt } = verdict;
     this._auditSuspend('suspended', sessionId, session, options);
+    // 用户或 Hub 收会话（关闭、休眠、自动休眠等）：撤掉排着的重建类操作。重建自己发起的休眠（重启、回落、换号）不算。
+    // 结束进程抛错（休眠没成）时撤回，不留取消标记和墓碑。
+    const undoCancel = REBUILD_SUSPEND_REASONS.has(options.reason) ? () => {} : this.cancelRebuilds(sessionId, options.reason === 'user-close' ? 'closed' : 'suspended');
 
     for (const timer of session.pendingTimers || []) clearTimeout(timer);
     session.suspendRequestedAt = now;
@@ -4987,6 +5059,7 @@ ${treeKill}
       session.suspendRequestedAt = 0;
       session.suspendReason = null;
       session.info.status = 'idle';
+      undoCancel();
       if (liteMark && session.pty) session.pty.closeReason = null;   // 没休眠成：之后用户关闭照常中断（审查 P2）
       this._auditSuspend('suspend-failed', sessionId, session, options, { error: 'kill-failed' });
       return { ok: false, error: 'kill-failed', message: error && error.message ? error.message : String(error) };
@@ -5063,6 +5136,9 @@ ${treeKill}
     try { this._refreshOpenIdentity(sessionId); }
     finally { session.info = originalInfo; }
     Object.assign(originalInfo, candidateInfo);
+    // 过渡态里对外呈现的会话信息同步刷新：改建空窗里 getSession 看到的是改过的形态，不是改之前的快照。
+    const transit = this._serveFallbackTransit?.get(sessionId);
+    if (transit) Object.assign(transit.info, fields);
     this.emit('session-updated', this._toPublic(session.info));
     return { ...session.info };
   }
@@ -5400,17 +5476,29 @@ ${treeKill}
   }
 
   // ---- CodeAgent-Lite 回退过渡态（2026-11-24）：serve 起不来 → 原地改建终端会话期间不断档。
-  _beginServeFallback(sessionId, info) {
+  // 过渡态按「持有方」计数（2026-12-06）：每个重建类操作自己挂、自己结束；最后一个持有方结束时才放行等待方，
+  // 等待方拿到的是最后结束那一方的结果。不带 owner 的调用（serve 回落事件转发前同步挂上的那一份）共用一个默认持有方。
+  _beginServeFallback(sessionId, info, { owner = TRANSIT_DEFAULT_OWNER } = {}) {
     this._serveFallbackTransit ||= new Map();
-    if (this._serveFallbackTransit.has(sessionId)) return this._serveFallbackTransit.get(sessionId);
+    const existing = this._serveFallbackTransit.get(sessionId);
+    if (existing) { existing.owners.add(owner); return existing; }
     let resolve;
     const done = new Promise(r => { resolve = r; });
-    const transit = { info: { ...info, status: 'starting', serveFallbackPending: true }, done, resolve, at: Date.now() };
+    const transit = { info: { ...info, status: 'starting', serveFallbackPending: true }, done, resolve, at: Date.now(), owners: new Set([owner]), ok: true };
     // 兜底：处理方迟迟不收尾（异常路径）也不让等待的消息永远挂着。
-    transit.timer = setTimeout(() => this.endServeFallback(sessionId, false), SERVE_FALLBACK_TRANSIT_MAX_MS);
+    transit.timer = setTimeout(() => this._finishServeFallback(sessionId, false), SERVE_FALLBACK_TRANSIT_MAX_MS);
     transit.timer.unref?.();
     this._serveFallbackTransit.set(sessionId, transit);
     return transit;
+  }
+  // 没改成（被挡住待「重试 / 强制切换」、会话已关）就结束过渡态，等待的消息按未发出结算，不永远挂着。
+  _wireGuardSwitchTransit(id, driver, info) {
+    const mine = () => { const entry = this.sessions.get(id); return !entry || entry.pty === driver; };
+    // 接线前已经定了要改回终端（镜像目录没建起来：startBlockedReason 已置、改道排在下一拍）：现在就挂过渡态，
+    // 建好会话的同一拍里发来的消息也等改道落定（复核 bc52d0786 edge_1）。
+    if (driver.startBlockedReason || driver.guardSwitching) this._beginServeFallback(id, info);
+    driver.on('guard-switch-start', () => { if (mine()) this._beginServeFallback(id, info); });
+    driver.on('guard-switch-settled', ({ fellBack } = {}) => { if (!fellBack && mine()) this.endServeFallback(id, false); });
   }
   hasLiveSession(sessionId) { return !!this.sessions?.has(sessionId); }
   serveFallbackPending(sessionId) { return !!this._serveFallbackTransit?.has(sessionId); }
@@ -5420,39 +5508,130 @@ ${treeKill}
     if (!transit) return Promise.resolve(true);
     return Promise.race([transit.done, new Promise(r => { const t = setTimeout(() => r(false), timeoutMs); t.unref?.(); })]);
   }
-  endServeFallback(sessionId, ok = true) {
+  endServeFallback(sessionId, ok = true, { owner = TRANSIT_DEFAULT_OWNER } = {}) {
+    const transit = this._serveFallbackTransit?.get(sessionId);
+    if (!transit || !transit.owners.has(owner)) return;
+    transit.owners.delete(owner);
+    transit.ok = ok !== false;
+    if (!transit.owners.size) this._finishServeFallback(sessionId, transit.ok);
+  }
+  _finishServeFallback(sessionId, ok) {
     const transit = this._serveFallbackTransit?.get(sessionId);
     if (!transit) return;
     clearTimeout(transit.timer);
     this._serveFallbackTransit.delete(sessionId);
     transit.resolve(ok !== false);
   }
+  /**
+   * 每个会话一个先进先出队列（2026-12-06）：重建类操作（手动重启、点「后台」、自动回落、原地重建、休眠后恢复）一次只跑一个，
+   * 不共用结果、不按形态短路。入队时同步挂上过渡态（群聊新消息等整条队列跑完再发），操作结束自己收尾。
+   * run() 在轮到时才执行，开始时自己现读会话的实时信息。
+   * 等待方的结果：只有最后一个操作成功、且会话确实活着（没在休眠或关闭中）才算成功；其余一律失败，群消息按未发出结算、给重发。
+   * 用户关闭或休眠了这个会话（cancelRebuilds）：排着的操作轮到时什么都不做，如实返回「成员已被关闭 / 已休眠」。
+   */
+  enqueueRebuild(sessionId, run, { info = null } = {}) {
+    this._rebuildQueues ||= new Map();
+    const owner = Symbol('rebuild');
+    const transitInfo = info || this.sessions.get(sessionId)?.info || this.getSession(sessionId);
+    if (transitInfo) this._beginServeFallback(sessionId, transitInfo, { owner });
+    const queue = this._rebuildQueues.get(sessionId) || { tail: Promise.resolve(), size: 0 };
+    queue.size += 1;
+    this._rebuildQueues.set(sessionId, queue);
+    const generation = this._rebuildCancels?.get(sessionId)?.generation || 0;
+    let ok = false, reason = '';
+    const task = queue.tail.then(() => {
+      const cancelled = this._rebuildCancels?.get(sessionId);
+      // 「用户已关闭 / 已休眠」墓碑：入队后被用户关掉 / 休眠，或被关掉之后（旧驱动还没释放时）才到的回落，
+      // 只要之后没被用户重新打开（createSession 清墓碑），一律不做，不把会话又建回来。
+      if (cancelled && (cancelled.generation !== generation || !cancelled.reopened)) {
+        return { ok: false, error: cancelled.why === 'suspended' ? 'session-suspended' : 'session-closed',
+          message: cancelled.why === 'suspended' ? '成员已休眠' : '成员已被关闭' };
+      }
+      return run();
+    }).then(result => {
+      ok = !!result && result.ok !== false && this._rebuildLiveOk(sessionId);
+      if (!ok) reason = result?.message || result?.error || '会话没有正常起来';
+      return result;
+    }, error => { reason = error?.message || String(error); throw error; })
+      .finally(() => {
+        queue.size -= 1;
+        if (!queue.size && this._rebuildQueues.get(sessionId) === queue) this._rebuildQueues.delete(sessionId);
+        this._rebuildOutcomes ||= new Map();
+        this._rebuildOutcomes.set(sessionId, { ok, reason: ok ? '' : reason, at: Date.now() });
+        this.endServeFallback(sessionId, ok, { owner });
+      });
+    queue.tail = task.catch(() => null);
+    return task;
+  }
+  // 会话确实活着：在、没在休眠或关闭途中、进程没退出。
+  _rebuildLiveOk(sessionId) {
+    const entry = this.sessions.get(sessionId);
+    return !!entry && !entry.suspendRequestedAt && !entry.closeRequestedAt && !entry.confirmedExit
+      && entry.info?.status !== 'suspending' && entry.info?.status !== 'exited';
+  }
+  /** 最近一次重建类操作的结果与原因（群聊把消息结算为未发出时用来写原因）。 */
+  lastRebuildOutcome(sessionId) { const o = this._rebuildOutcomes?.get(sessionId); return o ? { ...o } : null; }
+  /** 会话重新打开（用户恢复等，createSession 调用）：清掉「用户已关闭 / 已休眠」墓碑，之后入队的操作照常做；被撤掉的那一批仍不做（按代次）。 */
+  clearRebuildTombstone(sessionId) {
+    const cancel = this._rebuildCancels?.get(sessionId);
+    // 关闭后第一次重新打开时换代：关闭期间入队的迟到操作（代次是关闭那一代）在新会话上也不做；已经重开过的不再换代。
+    if (cancel && !cancel.reopened) { cancel.reopened = true; cancel.generation += 1; }
+  }
+  /** 用户关闭 / 休眠了会话：撤掉它排着的所有重建类操作（why：closed | suspended）。 */
+  // 返回撤回函数：关闭 / 休眠最终没成时调用，恢复成撤销之前的状态（取消标记和墓碑只在真正关掉后留下）。
+  cancelRebuilds(sessionId, why = 'closed') {
+    this._rebuildCancels ||= new Map();
+    const previous = this._rebuildCancels.get(sessionId);
+    const record = { generation: (previous?.generation || 0) + 1, why, reopened: false };
+    this._rebuildCancels.set(sessionId, record);
+    return () => {
+      if (this._rebuildCancels.get(sessionId) !== record) return;
+      if (previous) this._rebuildCancels.set(sessionId, previous);
+      else this._rebuildCancels.delete(sessionId);
+    };
+  }
+  /** 这个会话有重建类操作在跑或在排队。 */
+  rebuildPending(sessionId) { return !!this._rebuildQueues?.has(sessionId); }
   // 首轮就没连上的 Lite 会话：按原启动参数、同一会话 ID 原地改建终端会话。
   // 旧对象按「休眠」收尾（界面把卡片暂时标成休眠，不当作被删除：草稿、侧栏位置都在，也不抢焦点），随后同 ID 的新会话接上。
-  async replaceServeWithPty(sessionId, kind, opts, { timeoutMs = 15000 } = {}) {
+  // allowMissing：调用方（队列里的回落）确认旧对象已经不在（前一个操作失败）时，照常按这次的启动参数建。
+  async replaceServeWithPty(sessionId, kind, opts, { timeoutMs = 15000, allowMissing = false } = {}) {
     const entry = this.sessions.get(sessionId);
-    if (!entry) throw new Error('会话不存在或已经关闭');
-    if (!this._serveFallbackTransit?.has(sessionId)) this._beginServeFallback(sessionId, entry.info);
-    if (this._serveFallbackTransit.get(sessionId)) this._serveFallbackTransit.get(sessionId).info = { ...entry.info, status: 'starting', serveFallbackPending: true };
-    for (const timer of entry.pendingTimers || []) clearTimeout(timer);
-    entry.suspendRequestedAt = Date.now();
-    entry.suspendReason = 'serve-fallback';
-    entry.info.status = 'suspending';
-    const liteMark = typeof entry.pty?.turnInFlight === 'function';
-    if (liteMark) entry.pty.closeReason = 'suspend';   // 改道不替用户中断
-    const unmark = () => { if (liteMark && entry.pty) entry.pty.closeReason = null; };   // 改道失败：之后用户关闭照常中断（审查 P2）
-    try { this._terminateWithTreeSweep(sessionId, entry, { mode: 'suspend' }); } catch (error) { unmark(); throw error; }
-    const deadline = Date.now() + timeoutMs;
-    while (this.sessions.get(sessionId) === entry) {
-      if (Date.now() > deadline) { unmark(); throw new Error('原卡片模式会话迟迟未退出'); }
-      await new Promise(r => setTimeout(r, 30));
-    }
     const createOpts = { ...opts, id: sessionId };
     delete createOpts._openLeaseNonce;
-    return await this.createSession(kind, createOpts);
+    // 打开登记库被另一个进程短暂占着（SQLITE_BUSY）时按通用口径退避重试，不试一次就放弃。
+    const create = () => require('./session-open-ownership').retryWhenOwnershipBusy(() => this.createSession(kind, createOpts));
+    if (!entry && allowMissing) return await create();
+    if (!entry) throw new Error('会话不存在或已经关闭');
+    // 没有人挂过渡态时自己挂、自己收尾（不留给 3 分钟兜底计时器）。
+    const owner = this._serveFallbackTransit?.has(sessionId) ? null : Symbol('replace');
+    if (owner) this._beginServeFallback(sessionId, entry.info, { owner });
+    const transit = this._serveFallbackTransit?.get(sessionId);
+    if (transit) transit.info = { ...entry.info, status: 'starting', serveFallbackPending: true };
+    let ok = false;
+    try {
+      for (const timer of entry.pendingTimers || []) clearTimeout(timer);
+      entry.suspendRequestedAt = Date.now();
+      entry.suspendReason = 'serve-fallback';
+      entry.info.status = 'suspending';
+      const liteMark = typeof entry.pty?.turnInFlight === 'function';
+      if (liteMark) entry.pty.closeReason = 'suspend';   // 改道不替用户中断
+      const unmark = () => { if (liteMark && entry.pty) entry.pty.closeReason = null; };   // 改道失败：之后用户关闭照常中断（审查 P2）
+      try { this._terminateWithTreeSweep(sessionId, entry, { mode: 'suspend' }); } catch (error) { unmark(); throw error; }
+      const deadline = Date.now() + timeoutMs;
+      while (this.sessions.get(sessionId) === entry) {
+        if (Date.now() > deadline) { unmark(); throw new Error('原卡片模式会话迟迟未退出'); }
+        await new Promise(r => setTimeout(r, 30));
+      }
+      const created = await create();
+      ok = !!created;
+      return created;
+    } finally {
+      if (owner) this.endServeFallback(sessionId, ok, { owner });
+    }
   }
 
-  // CodeAgent-Lite 会话建立时的原始启动参数（副本）；serve 首次就起不来时按它改建终端会话。
+  // CodeAgent-Lite / DSH 卡片会话建立时的原始启动参数（副本）；serve 首次就起不来时按它改建终端会话。
   getServeLaunchOptions(sessionId) {
     const s = this.sessions.get(sessionId);
     return s?.serveLaunchOpts ? { ...s.serveLaunchOpts } : null;
@@ -6063,7 +6242,8 @@ ${treeKill}
       ...(info.memberReadOnly === true ? { memberReadOnly: true } : {}),
       ...(info.memberMcpScope === 'full' ? { memberMcpScope: 'full' } : {}), ...(Array.isArray(info.memberMcpRoots) && info.memberMcpRoots.length ? { memberMcpRoots: info.memberMcpRoots.slice(0, 8).map(String) } : {}),
       ...(info.codeagentRemote ? { codeagentRemote: info.codeagentRemote } : {}),
-      ...(require('./card-run-mode').supportsCardKind(info.kind) ? { cardRunMode: info.cardRunMode === 'card' ? 'card' : 'pty', cardTerminal: info.cardTerminal === true } : {}),
+      ...(require('./card-run-mode').supportsCardKind(info.kind) ? { cardRunMode: info.cardRunMode === 'card' ? 'card' : 'pty', cardTerminal: info.cardTerminal === true || info.cardGated === true,
+        ...(info.cardRunMode === 'card' && info.cardScope ? { cardScope: info.cardScope } : {}), cardFallback: info.cardFallback === true } : {}),
       ...(isAcpKind(info.kind) || info.codeagentRunMode === 'serve' || (isKimiCliKind(info.kind) && info.channelPrimary === 'structured') ? {acpSid:info.acpSid,acpProfileId:info.acpProfileId,
         acpCapabilities:info.acpCapabilities,acpConfigOptions:info.acpConfigOptions} : {}),
       ...(info.runtimeBackend ? {runtimeBackend:info.runtimeBackend,nativeRuntime:info.nativeRuntime,
@@ -6079,6 +6259,9 @@ ${treeKill}
         hookIntegrationWarning:info.hookIntegrationWarning || null} : {agentRuntime:null}),
       id: info.id,
       meetingId: info.meetingId || null,
+      ...(info.meetingId && info.groupChatMember === true ? { groupChatMember: true } : {}),
+      // 用户在成员详细配置里保存过、还没重启生效的启动配置（下次「立即重启」按当前配置原地重建，之后清掉）。
+      ...(info.launchConfigPending === true ? { launchConfigPending: true } : {}),
       title: info.title,
       titleRevision: Number(info.titleRevision) || 0,
       kind: info.kind,
@@ -6529,6 +6712,7 @@ module.exports = {
   clearSessionManagerConfigCache,
   _private: {
     applyCompanyOwnApiEnv,
+    recordedClaudeMcpProfile,
     claudePtyExecutable,
     buildNativeCodexOptions,
     pinLocalRoute,

@@ -1,6 +1,7 @@
 'use strict';
 
 const crypto = require('node:crypto');
+const CARD_FALLBACK_FAILED_MESSAGE = '这个成员改回终端没有成功，消息没有发出；可从侧栏休眠后恢复再重试';
 
 const ATTEMPT_PREPARED = 'prepared';
 const ATTEMPT_SUBMITTING = 'submitting';
@@ -126,12 +127,65 @@ function classifyProviderFailure(input = {}) {
     .filter(Boolean)
     .join(' · ');
   if (!raw && !input.code && !input.uncertain) return null;
+  // CodeAgent 的报错常带前缀（「CodeAgent 拒绝了这条消息：429 …」「API Error: 503 …」）：去掉前缀再按行首规则认，
+  // 免得限流、服务不可用、鉴权都落进笼统的「本轮异常结束」（审查 P2-1）。
+  const unwrapped = raw.replace(/^(?:CodeAgent 拒绝了这条消息[:：]\s*|API Error[:：]?\s*)+/i, '');
   // A provider refusal is often delivered as a short assistant message rather
   // than an error event. Keep this detector deliberately narrow so a real
   // technical answer discussing rate limits is never reclassified as failure.
   if (input.fromAssistantText === true && rawLength > 600) return null;
 
   const definitions = [
+    {
+      code: 'card-fallback-member-closed', category: 'runtime', retryable: true, autoRetry: false,
+      action: 'resume_then_retry', summary: '成员已被关闭，消息没有发出。请恢复该成员后重发',
+      patterns: [/^card-fallback-member-closed$/i],
+    },
+    {
+      code: 'card-fallback-member-suspended', category: 'runtime', retryable: true, autoRetry: false,
+      action: 'resume_then_retry', summary: '成员已休眠，消息没有发出。请恢复该成员后重发',
+      patterns: [/^card-fallback-member-suspended$/i],
+    },
+    {
+      code: 'card-fallback-failed', category: 'runtime', retryable: true, autoRetry: false,
+      action: 'retry', summary: CARD_FALLBACK_FAILED_MESSAGE,
+      patterns: [/^card-fallback-failed$/i],
+    },
+    {
+      code: 'queued_removed', category: 'runtime', retryable: true, autoRetry: false,
+      action: 'retry', summary: '消息已移出待发送队列',
+      patterns: [/^queued_removed$/i],
+    },
+    {
+      code: 'queued_not_sent', category: 'runtime', retryable: true, autoRetry: false,
+      action: 'retry', summary: '排队中的消息没有发出去',
+      patterns: [/^queued_not_sent$/i],
+    },
+    {
+      code: 'restart_queued_not_sent', category: 'runtime', retryable: true, autoRetry: false,
+      action: 'retry', summary: 'Hub 重启时这条还在排队，没有发出去',
+      patterns: [/^restart_queued_not_sent$/i],
+    },
+    {
+      code: 'hub_restart_interrupted', category: 'runtime', retryable: true, autoRetry: false,
+      action: 'retry', summary: 'Hub 重启打断了这一轮，可以重试',
+      patterns: [/^hub_restart_interrupted$/],
+    },
+    {
+      code: 'serve_restart_interrupted', category: 'runtime', retryable: true, autoRetry: false,
+      action: 'retry', summary: 'CodeAgent 后台服务退出，打断了这一轮，可以重试',
+      patterns: [/^serve_restart_interrupted$/],
+    },
+    {
+      code: 'claude_backend_interrupted', category: 'runtime', retryable: true, autoRetry: false,
+      action: 'retry', summary: 'Claude 后台进程退出，打断了这一轮，可以重新发送',
+      patterns: [/^claude_backend_interrupted$/],
+    },
+    {
+      code: 'serve_restart_not_delivered', category: 'runtime', retryable: true, autoRetry: false,
+      action: 'retry', summary: '消息没有送到成员（后台进程中断），可以重发',
+      patterns: [/^serve_restart_not_delivered$/],
+    },
     {
       code: 'trusted_repo_required', category: 'policy', retryable: false, autoRetry: false,
       action: 'choose_trusted_repo', summary: '当前目录不在公司可信仓，CodeAgent 被风控',
@@ -186,7 +240,7 @@ function classifyProviderFailure(input = {}) {
     {
       code: 'network_interrupted', category: 'network', retryable: true, autoRetry: false,
       action: 'restore_network_then_retry', summary: '网络连接中断',
-      patterns: [/ECONN(?:RESET|REFUSED|ABORTED)/i, /ENETUNREACH/i, /ETIMEDOUT/i, /network (?:error|unreachable|disconnected)/i, /stream disconnected/i, /connection (?:reset|closed|lost|failed)/i, /网络(?:中断|断开|不可达|错误)/],
+      patterns: [/ECONN(?:RESET|REFUSED|ABORTED)/i, /E(?:NET|HOST)UNREACH/i, /ETIMEDOUT/i, /fetch failed/i, /network (?:error|unreachable|disconnected)/i, /stream disconnected/i, /connection (?:reset|closed|lost|failed)/i, /网络(?:中断|断开|不可达|错误)/],
     },
     {
       code: 'provider_unavailable', category: 'provider', retryable: true, autoRetry: false,
@@ -211,13 +265,24 @@ function classifyProviderFailure(input = {}) {
     },
   ];
 
+  // 终端在等人选择（core/group-chat-watcher.js、codeagent-model-picker.js 抛 cli-choice-pending）：这条没发出，按代码认，不按文字猜。
+  if (input.code === 'cli-choice-pending' && input.fromAssistantText !== true) {
+    return { code: 'cli_choice_pending', category: 'runtime', retryable: true, autoRetry: false,
+      action: 'open_cli_then_retry', summary: '终端里有一个选择框在等人处理，这条没有发出', detail: compactRaw(raw, 300) };
+  }
   for (const definition of definitions) {
     if (input.fromAssistantText === true && definition.assistantText !== true) continue;
     if (!(definition.code === 'submission_unknown' && (input.uncertain === true
         || /^CLAUDE_SUBMISSION_(UNKNOWN|TIMEOUT)$/.test(input.code || '')))
-        && !definition.patterns.some(pattern => pattern.test(raw))) continue;
+        && !definition.patterns.some(pattern => pattern.test(raw) || (unwrapped !== raw && pattern.test(unwrapped)))) continue;
     const { patterns: _patterns, assistantText: _assistantText, ...failure } = definition;
     return { ...failure, detail: compactRaw(raw, 300) };
+  }
+  // 发送时明确没发出去（notSent：成员没收到这条，例如停止期间被取消、成员正在停止、连接未就绪）：按「未发出」结算，
+  // 写明原因、给重新发送，不归成笼统的「本轮异常结束」（真机 SF1：「消息已取消，未发送」被记成 provider_error）。
+  if (input.notSent === true && input.fromAssistantText !== true) {
+    return { code: 'send_not_sent', category: 'runtime', retryable: true, autoRetry: false,
+      action: 'resend', summary: '这条没有发出', detail: compactRaw(raw, 300) };
   }
   if (input.force === true) {
     return {
@@ -246,6 +311,12 @@ function attemptEventMatches(attempt, event = {}, options = {}) {
 
   const expectedTurn = String(attempt.providerTurnId || '').trim();
   const actualTurn = String(event.turnId || event.providerTurnId || '').trim();
+  if (options.strictAcpTurn && event.signalSource === 'acp') {
+    if (!attempt.attemptId || event.clientSubmissionId !== attempt.attemptId) {
+      return { ok: false, reason: 'submission_mismatch' };
+    }
+    if (!expectedTurn || !actualTurn) return { ok: false, reason: 'missing_provider_turn_id' };
+  }
   if (expectedTurn && actualTurn && expectedTurn !== actualTurn) {
     return { ok: false, reason: 'provider_turn_mismatch', expectedTurn, actualTurn };
   }
@@ -277,6 +348,7 @@ function attemptEventMatches(attempt, event = {}, options = {}) {
 
 module.exports = {
   ACP_FINAL_SOURCES,
+  CARD_FALLBACK_FAILED_MESSAGE,
   ATTEMPT_HANDED_OFF,
   ATTEMPT_PREPARED,
   ATTEMPT_SUBMITTING,

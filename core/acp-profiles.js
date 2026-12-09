@@ -58,9 +58,31 @@ function pointLinkAt(target, link) {
   }
   if (real(link) !== real(target)) throw new Error('DSH CLI 运行环境链接不一致');
 }
-function writeJson(file, object) {
+// 同一 DSH 家目录可能有几个宿主同时冷启动（群聊卡片成员每人一个宿主）：内容没变就不重写；要写时先写临时文件再改名替换，
+// 别的进程不会读到被截断的半截文件。改名被占用（Windows 上对方正打开着）按退避重试约 1 秒，每次先看对方是否已写成同样内容；
+// 仍不行就保留旧文件、不截断，抛出人话原因，由建会话一方按启动失败提示（不带着写坏的配置启动）。
+const WRITE_RETRY_DELAYS_MS = [20, 40, 80, 160, 300, 400];
+function writeJson(file, object, { sleep = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms), rename = fs.renameSync } = {}) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, JSON.stringify(object, null, 2), { encoding: 'utf8', mode: 0o600 });
+  const text = JSON.stringify(object, null, 2);
+  const same = () => { try { return fs.readFileSync(file, 'utf8') === text; } catch (_) { return false; } };
+  if (same()) return;
+  const tmp = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+  try {
+    fs.writeFileSync(tmp, text, { encoding: 'utf8', mode: 0o600 });
+    for (let attempt = 0; ; attempt += 1) {
+      try { rename(tmp, file); return; }
+      catch (error) {
+        if (!['EPERM', 'EBUSY', 'EACCES'].includes(error.code)) throw error;
+        if (same()) return;
+        if (attempt >= WRITE_RETRY_DELAYS_MS.length) {
+          throw Object.assign(new Error(`DSH 配置文件 ${path.basename(file)} 正被别的程序占用，约 1 秒内没能更新，这次没有启动；请稍后重试（原文件未改动）`),
+            { code: 'PROFILE_WRITE_BUSY', cause: error });
+        }
+        sleep(WRITE_RETRY_DELAYS_MS[attempt]);
+      }
+    }
+  } finally { try { fs.unlinkSync(tmp); } catch (_) { /* 已改名或没建成 */ } }
 }
 // DSH 由系统上单独的 Node 运行，读不了 app.asar 里面的文件；这些文件打包时解压到 app.asar.unpacked（package.json 的 asarUnpack）。
 function dshRuntimeFile(name, baseDir = __dirname) {
@@ -347,4 +369,4 @@ function buildAcpOptions(kind, opts, config, dataDir, baseEnv = process.env) {
     storeDir: path.join(dataDir, 'acp-history'), home, authMethod, authMeta,
     launch: { command: nodePath, args, cwd: opts.cwd, env, secrets: [key] } };
 }
-module.exports = { dshRuntimeFile, ACP_KINDS, PROVIDER_CLI_KINDS, NATIVE_ACP_KINDS, LABELS, PLAN_BASE_URL, isAcpKind, isPiKind, buildAcpOptions, linkWithRetry, dshModelNameOk, dshOwnModelList, clearOwnRouteProxy };
+module.exports = { dshRuntimeFile, ACP_KINDS, PROVIDER_CLI_KINDS, NATIVE_ACP_KINDS, LABELS, PLAN_BASE_URL, isAcpKind, isPiKind, buildAcpOptions, linkWithRetry, dshModelNameOk, dshOwnModelList, clearOwnRouteProxy, writeJson };

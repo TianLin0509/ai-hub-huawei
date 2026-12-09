@@ -20,10 +20,23 @@ function canonicalDir(dir) {
   const resolved = path.resolve(dir);
   try { return fs.realpathSync.native(resolved); } catch { return resolved; }
 }
+function locateCodeAgentTranscript(configDir, cwd, sessionId) {
+  if (!configDir || !cwd || !/^[A-Za-z0-9_-]{8,128}$/.test(String(sessionId || ''))) return null;
+  const base = path.join(configDir, 'projects');
+  const preferred = [projectSlugOf(cwd), cwd.replace(/[^A-Za-z0-9]/g, '-')];
+  let dirs;
+  try { dirs = [...new Set([...preferred, ...fs.readdirSync(base)])]; } catch { return null; }
+  for (const dir of dirs) {
+    const file = path.join(base, dir, sessionId + '.jsonl');
+    if (fs.existsSync(file)) return file;
+  }
+  return null;
+}
 const partIndex = id => String(id || '').match(/_(\d+)$/)?.[1] ?? String(id || '');
 const PENDING_TIMEOUT_MS = 30 * 60_000;
 const RECOVERY_RESULT_MS = 30_000;
 const UNDO_PAGE = 200;
+const SEED_MAX_PAGES = 10;
 const UNKNOWN_RESULT = '连接中断，服务端结果未知，请在后台终端查看。';
 // 事件流断过之后，终态（session.idle）可能正好落在断开的空档里，重订后再也等不到（2026-11-25 / 11-27 反馈：前台一直「等待终态」，
 // 后台其实早答完了）。这时改看 CodeAgent 自己写的会话记录 <配置目录>/projects/<目录>/<会话号>.jsonl（公司真机 1.2615.02.03 实测：
@@ -92,7 +105,8 @@ const isTurnEndMark = entry => entry?.type === 'system' && (entry.subtype === 's
 const isStopHookFeedback = entry => entry?.type === 'user' && /^\s*Stop hook feedback/i.test(transcriptUserText(entry));
 // 回答之后紧跟一条新的用户行（新提问、后台任务通知；不是工具结果、Stop hook 反馈、中断标记）：这一轮到此为止，后面是下一轮
 // （2026-12-07 审查：缺「答完」标记时会越过去拿下一轮的回答收尾）。
-const isNewTurnRow = entry => entry?.type === 'user' && !entry.isMeta && !!transcriptUserText(entry) && !isStopHookFeedback(entry) && !isInterruptRow(entry);
+// 轮中自动压缩写的摘要行（isCompactSummary）是本轮的延续，不是新一轮（复核 855536537 P1-1）。
+const isNewTurnRow = entry => entry?.type === 'user' && !entry.isMeta && !entry.isCompactSummary && !!transcriptUserText(entry) && !isStopHookFeedback(entry) && !isInterruptRow(entry);
 // 接管轮的正文比对：短句（「继续」「1」）要从头对上，长句才按包含算——短词按包含会命中后台任务通知里的 XML。
 const promptMatches = (text, want) => { const have = squash(text); return want.length >= 12 ? have.includes(want) : have.startsWith(want); };
 const isApiErrorRow = (entry, text) => entry.isApiErrorMessage || (entry.message?.model === '<synthetic>' && /^\s*API Error/i.test(text));
@@ -179,7 +193,7 @@ function transcriptRunningTool(tail) {
 // 还没到终点 → { status: 'running' }：说明会话记录确实在记这一轮，卡片可以接着按它跟进。
 // 接管的那一轮，终点早于卡片接管前一刻的，是更早一轮的，不认。
 // Returns null unless this turn's start is found; 'running' while it is still in progress.
-function transcriptTurnOutcome(lines, { startedAt, promptText, adopted = false, adoptedAt = 0, forward = false }) {
+function promptTurnOutcome(lines, { startedAt, promptText, adopted = false, adoptedAt = 0, forward = false }) {
   const entries = transcriptEntries(lines);
   const start = transcriptTurnStart(entries, { startedAt, promptText, adopted, adoptedAt, forward });
   if (start < 0) return null;
@@ -224,6 +238,154 @@ function transcriptTurnOutcome(lines, { startedAt, promptText, adopted = false, 
   }
   const lastAt = tail.reduce((max, row) => Math.max(max, Date.parse(row.timestamp) || 0), 0);
   return { status: 'running', tool: transcriptRunningTool(tail), lastAt, rows: tail.length };
+}
+
+function answerFromTranscript(rows) {
+  const items = [];
+  // Stop hook 拦下结束：之前的初稿已作废，群聊只要拦下后的回答（与卡片 blocks 一致，审查 8d107edec-1）。
+  for (const row of rows.slice(rows.findLastIndex(row => isStopHookFeedback(row)) + 1)) {
+    if (row.type !== 'assistant' || row.isApiErrorMessage || row.message?.model === '<synthetic>') continue;
+    const { content, stop_reason: stopReason } = row.message || {};
+    const blocks = Array.isArray(content) ? content : [{ type: 'text', text: content }];
+    let recordedTool = false;
+    for (const block of blocks) {
+      if (block?.type === 'tool_use') {
+        items.push({ type: 'acpTool' });
+        recordedTool = true;
+      } else if (block?.type === 'text' && typeof block.text === 'string') {
+        items.push({ type: 'agentMessage', text: block.text.replace(/\r\n/g, '\n') });
+      }
+    }
+    if (stopReason === 'tool_use' && !recordedTool) items.push({ type: 'acpTool' });
+  }
+  return require('./acp-session').answerFromItems(items);
+}
+// 从会话记录尾部判断「这一轮」是否已经结束：最后一条真实提问必须是本轮发的（时间、正文都对得上），
+// 它之后的最后一条记录是带终态 stop_reason 且有正文的回答，或模型接口报错。认不出就返回 null，继续按原来的「结果未知」处理。
+// 「答完」标记（stop_hook_summary / turn_duration）也收进来，供判断待确认、Stop hook 拦下用（12-08 负责人 #367）。
+// Returns null unless the last real prompt is this turn's and is followed by a terminal answer or an API error row.
+function createTranscriptTurnReader({ startedAt, promptText, adopted = false, userMessageIds = [], requireTranscriptIdentity = false, verifiedBase = false, uuidOnly = false }) {
+  const entries = [];
+  const exact = userMessageIds.length > 0;
+  const scopedById = uuidOnly || (exact && requireTranscriptIdentity);
+  const matchesId = entry => uuidOnly ? userMessageIds.includes(entry.uuid)
+    : [entry.uuid, entry.message?.id, entry.id].some(id => userMessageIds.includes(id));
+  let inScope = !scopedById;
+  let nextUser = false, otherUser = false;
+  // 停止后 CodeAgent 那一轮没立刻停住、还在往记录里续写时，新问题的用户行会夹在中间，旧轮续写的行按位置落在新用户行之后，
+  // 被当成新问题的回答（真机 SF1 串轮）。照旧按位置读，只剔除「有确凿父链证据属于旧轮」的行：它的父行是本轮用户行之前出现的行，
+  // 或是已经剔除的行，或和本轮用户行挂在同一个父行下（和新问题并排、不是它的下文：旧轮行写在本轮起点之前、读不到时也认得出）。
+  // 父键缺失、为 null、或指向没见过的行，一律照旧放行（宁可放行、不可错杀：正向按链收录一漏就是整轮丢回答，
+  // 复核 855536537 P1-2）。轮中自动压缩的 compact_boundary 父键为 null、用 logicalParentUuid 接回（P1-1）。
+  // 认不出的（比如旧轮续写挂在本轮用户行下面）这一层挡不住，靠停止后等 serve 真停下再发下一条（dispatcher）。
+  const parentOf = row => row.parentUuid || row.parent_uuid || row.logicalParentUuid || null;
+  let before = null, oldRows = null, anchorParent = null;
+  const addLine = line => {
+    if (!line) return;
+    let early = null;
+    if (scopedById && (line.includes('"uuid"') || line.includes('"parentUuid"') || line.includes('"parent_uuid"'))) {
+      try { early = JSON.parse(line); } catch { early = null; }
+      if (early && !oldRows) { if (early.uuid) (before ||= new Set()).add(early.uuid); }
+      // 新的真人提问永远不是旧轮续写，不剔除（复核 e4467564a P2-1）；只带父键、自己没有 uuid 的续写行也要剔除（P2-2）。
+      else if (early && !matchesId(early) && !transcriptPromptText(early).trim()) {
+        const parent = parentOf(early);
+        if (parent && (before?.has(parent) || oldRows.has(parent) || parent === anchorParent)) { if (early.uuid) oldRows.add(early.uuid); return; }
+      }
+    }
+    if (!line.includes('"user"') && !line.includes('"assistant"') && !line.includes('stop_hook_summary') && !line.includes('turn_duration')) return;
+    let entry = early;
+    if (!entry) { try { entry = JSON.parse(line); } catch { return; } }
+    if (entry?.isSidechain || !(['user', 'assistant'].includes(entry?.type) || isTurnEndMark(entry))) return;
+    // 本轮之后 CodeAgent 收到后台任务通知、自己续跑的下一轮（isNewTurnRow，同主线口径）也是边界：
+    // 不把续跑那一轮的回答串进本轮，也不因续跑还没答完把本轮当成「进行中」（审查 P1-1）。
+    if (uuidOnly && entries.length && inScope && isNewTurnRow(entry) && !transcriptPromptText(entry).trim()) {
+      nextUser = true;
+      inScope = false;
+      return;
+    }
+    if (scopedById && transcriptPromptText(entry).trim()) {
+      if (uuidOnly && entries.length) {
+        nextUser = true;
+        inScope = false;
+        return;
+      }
+      if (matchesId(entry)) {
+        entries.length = 0; inScope = true;
+        if (scopedById) { oldRows = new Set(); before?.delete(entry.uuid); anchorParent = parentOf(entry); }
+      }
+      else { inScope = false; otherUser = true; }
+    }
+    if (inScope) entries.push(entry);
+  };
+  const read = () => {
+    const unmatched = { userMatched: false, outcome: null, nextUser: uuidOnly && verifiedBase && otherUser };
+    if (uuidOnly && (!exact || !entries.length)) return unmatched;
+    if (!exact && requireTranscriptIdentity && (!verifiedBase || adopted
+        || entries.filter(entry => transcriptPromptText(entry).trim()).length !== 1)) return unmatched;
+    let start = -1, end = entries.length;
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const text = transcriptPromptText(entries[i]);
+      if (!text.trim()) continue;
+      if (!exact || matchesId(entries[i])) {
+        start = i;
+        break;
+      }
+      end = i;
+    }
+    if (start < 0) return unmatched;
+    const asked = Date.parse(entries[start].timestamp);
+    if (!(asked >= startedAt - (adopted ? ADOPTED_CLOCK_SLACK_MS : PROMPT_CLOCK_SLACK_MS))) return unmatched;
+    const recordedPrompt = squash(transcriptPromptText(entries[start]));
+    if (!exact && requireTranscriptIdentity && (!recordedPrompt || recordedPrompt !== squash(promptText))) return unmatched;
+    const want = exact || requireTranscriptIdentity ? '' : squash(promptText).slice(0, 200);
+    if (want && !recordedPrompt.includes(want)) return unmatched;
+    const followedByPrompt = nextUser || end < entries.length;
+    return { userMatched: true, nextUser, outcome: transcriptAnswerOutcome(entries.slice(start + 1, end), exact, requireTranscriptIdentity, followedByPrompt) };
+  };
+  return { addLine, read };
+}
+
+// 群聊卡片这一轮绑了 CodeAgent 用户消息身份（A 线）：按身份认起点；其余照主线按提问正文认。
+function transcriptTurnOutcome(lines, options) {
+  if (!(options.requireTranscriptIdentity || options.uuidOnly || options.userMessageIds?.length)) return promptTurnOutcome(lines, options);
+  const reader = createTranscriptTurnReader(options);
+  for (const line of lines) reader.addLine(line);
+  return reader.read().outcome;
+}
+
+// 群聊卡片这一轮的终点按「下一条真提问之前的最后一条记录」认（A 线规则），再按主线口径补三样（12-08 负责人 #367）：
+//   起点之后出现中断行 → interrupted；
+//   最后一条回答后面只剩「答完」标记或什么都没有（后面没有下一条真提问）→ 带 tentative，下一次核对记录没变才收尾，
+//   这期间 Stop hook 若拦下结束、写进反馈行，最后一条就成了反馈行 → 按进行中继续等拦下后的回答；
+//   还没到终点（最后一条是工具结果、反馈行，或回答的 stop_reason 不是终态）→ running，照主线报进度。
+function transcriptAnswerOutcome(tail, exact, requireTranscriptIdentity, followedByPrompt = false) {
+  const interrupt = tail.find(entry => entry.type === 'user' && isInterruptRow(entry));
+  if (interrupt) return { status: 'interrupted', id: interrupt.uuid || '' };
+  let k = tail.length - 1;
+  while (k >= 0 && isTurnEndMark(tail[k])) k--;
+  const last = tail[k];
+  if (!last) return null;
+  const tentative = followedByPrompt ? {} : { tentative: true };
+  const running = () => followedByPrompt ? null : { status: 'running', tool: transcriptRunningTool(tail),
+    lastAt: tail.reduce((max, row) => Math.max(max, Date.parse(row.timestamp) || 0), 0), rows: tail.length };
+  if (last.type !== 'assistant') return running();
+  const message = last.message || {};
+  const lastText = parseAssistantContent(message.content).text || '';
+  if (last.isApiErrorMessage || (message.model === '<synthetic>' && /^\s*API Error/i.test(lastText))) {
+    return { status: 'failed', id: last.uuid || '', error: lastText.trim().slice(0, 300) || 'CodeAgent 模型接口报错', ...tentative };
+  }
+  if (!isClaudeTurnStopReasonTerminal(message.stop_reason)) return running();
+  if (!exact && !lastText.trim()) return null;
+  // 同一条回答可能拆成几行（每个内容块一行），按 message.id 收齐正文块。
+  const rows = message.id ? tail.filter(entry => entry.type === 'assistant' && entry.message?.id === message.id) : [last];
+  const blocks = rows.flatMap(entry => (Array.isArray(entry.message?.content) ? entry.message.content : [{ type: 'text', text: entry.message?.content }])
+    .filter(block => block?.type === 'text' && typeof block.text === 'string' && block.text.trim()).map(block => block.text.replace(/\r\n/g, '\n')));
+  // 最后一行没有正文、后面也还没写「答完」标记（也没有下一条真提问）：可能还在写，先按进行中（同主线口径，审查 P1-4）。
+  if (!blocks.length && k === tail.length - 1 && !followedByPrompt) return running();
+  const stopReason = ['end_turn', 'stop_sequence'].includes(message.stop_reason) ? 'end_turn' : message.stop_reason;
+  const outcome = { status: 'completed', id: last.uuid || message.id || '', stopReason, blocks, ...tentative };
+  if (exact || requireTranscriptIdentity) outcome.answerText = answerFromTranscript(tail);
+  return outcome;
 }
 
 // 回答用量：assistant 的 message.updated 带 tokens{input,output,reasoning,cache{read,write}}（真机 2026-12-04 探测确认）。
@@ -326,8 +488,11 @@ class CodeAgentServeClient extends EventEmitter {
 
   async start() {
     await this.host.ensure();
+    // 等宿主期间连接已被关掉（启动中取消）：不再订阅、不当启动成功（复核 d97355388 P1-1 ③）。
+    if (this.closed) throw new Error('CodeAgent serve 连接已关闭');
     this.host.on('exit', this.onHostExit);
     await this._subscribe();
+    if (this.closed) throw new Error('CodeAgent serve 连接已关闭');
     return { agentCapabilities: { loadSession: true, promptCapabilities: { image: true } } };
   }
   call(method, pathname, body, timeoutMs = 20000) {
@@ -348,7 +513,7 @@ class CodeAgentServeClient extends EventEmitter {
         res.on('error', error => resolve({ status: 0, text: error.message, json: null }));
       });
       req.on('timeout', () => req.destroy(new Error('请求超时')));
-      req.on('error', error => resolve({ status: 0, text: error.message, json: null }));
+      req.on('error', error => resolve({ status: 0, text: error.message, json: null, connectError: error.syscall === 'connect' }));
       if (data) req.write(data);
       req.end();
     });
@@ -462,19 +627,9 @@ class CodeAgentServeClient extends EventEmitter {
 
   // 这个 serve 会话的记录文件：先查本工作目录对应的子目录，找不到再扫 projects 下各子目录（公司实测探针同样这么找）。
   locateTranscript() {
-    const configDir = this.host?.configDir;
-    if (!configDir || !/^[A-Za-z0-9_-]{8,128}$/.test(String(this.sessionId || ''))) return null;
-    const name = this.sessionId + '.jsonl';
-    if (this.transcriptFile && path.basename(this.transcriptFile) === name && fs.existsSync(this.transcriptFile)) return this.transcriptFile;
-    const base = path.join(configDir, 'projects');
-    const preferred = [projectSlugOf(this.cwd), this.cwd.replace(/[^A-Za-z0-9]/g, '-')];
-    let dirs;
-    try { dirs = [...new Set([...preferred, ...fs.readdirSync(base)])]; } catch { return null; }
-    for (const dir of dirs) {
-      const file = path.join(base, dir, name);
-      if (fs.existsSync(file)) { this.transcriptFile = file; return file; }
-    }
-    return null;
+    if (this.transcriptFile && path.basename(this.transcriptFile) === this.sessionId + '.jsonl'
+        && fs.existsSync(this.transcriptFile)) return this.transcriptFile;
+    return this.transcriptFile = locateCodeAgentTranscript(this.host?.configDir, this.cwd, this.sessionId);
   }
   transcriptSize() {
     const file = this.locateTranscript();
@@ -501,7 +656,7 @@ class CodeAgentServeClient extends EventEmitter {
       // 免得把上一轮的回答串进下一轮、提前结束下一轮，或抢在事件流前面按旧草稿收尾（Antigravity 复核 P1-1，活体探针复现）。
       if (this.pending !== pending || this.closed) return false;
       const liveNow = () => !!pending.lastLiveAt && Date.now() - pending.lastLiveAt < this.liveQuietMs;
-      const stamp = `${stat.size}:${stat.mtimeMs}`;
+      const stamp = `${stat.size}:${stat.mtimeMs}:${pending.userMessageIds?.join(',') || ''}`;
       if (pending.transcriptStamp === stamp) {
         // 上次按「最后一行」认出的终点，过了一个核对周期记录都没再变：这才按它收尾。
         const held = pending.tentative;
@@ -514,7 +669,8 @@ class CodeAgentServeClient extends EventEmitter {
         this.keepAliveByTool(pending);
         return false;
       }
-      const base = Number.isFinite(pending.transcriptBase) && pending.transcriptBase <= stat.size ? pending.transcriptBase : null;
+      const base = Number.isSafeInteger(pending.transcriptBase) && pending.transcriptBase >= 0 && pending.transcriptBase <= stat.size
+        ? pending.transcriptBase : null;
       const start = Math.max(stat.size - TRANSCRIPT_TAIL_BYTES, base ?? 0), length = stat.size - start;
       const handle = await fs.promises.open(file, 'r');
       let text;
@@ -523,7 +679,9 @@ class CodeAgentServeClient extends EventEmitter {
       const lines = text.split(/\r?\n/);
       // 从行中间开始读的，第一行不完整，丢掉；从发出前的文件末尾开始读的，正好在行首。
       if (start > 0 && start !== base) lines.shift();
-      const outcome = transcriptTurnOutcome(lines, start === base ? { ...pending, forward: true } : pending);
+      const outcome = pending.requireTranscriptIdentity
+        ? transcriptTurnOutcome(lines, { ...pending, verifiedBase: base !== null && start === base, uuidOnly: true })
+        : transcriptTurnOutcome(lines, start === base ? { ...pending, forward: true } : pending);
       pending.transcriptStamp = stamp;
       pending.tentative = null;
       // 不再是「进行中」（认不出、或已到终点）：清掉记下的在跑工具，不再按它顺延计时（审查 r2）。
@@ -566,6 +724,7 @@ class CodeAgentServeClient extends EventEmitter {
     // 只给还在等的这一轮收尾（Antigravity 复核 P1-1）。
     if (this.pending !== pending || this.closed) return;
     if (outcome.status === 'completed') {
+      pending.answerText = outcome.answerText;
       const used = new Set();
       outcome.blocks.forEach((full, index) => {
         let best = null;
@@ -681,15 +840,54 @@ class CodeAgentServeClient extends EventEmitter {
   async _load(sessionId) {
     const res = await this.call('GET', `/api/v2/session/${encodeURIComponent(sessionId)}${this.query}`);
     if (res.status >= 300) throw new Error(`找不到 CodeAgent 会话：${res.status}`);
-    this.sessionId = sessionId;
+    // 等回复期间连接已被关掉（启动中取消）：不当接上（复核 adc0b1788 P1-1，S4b）。
+    if (this.closed) throw new Error('CodeAgent serve 连接已关闭');
     if (!this.model && res.json?.model?.id) { this.model = res.json.model.id; this.provider = res.json.model.providerID || this.provider; }
+    await this.seedKnownMessages(sessionId);
+    if (this.closed) throw new Error('CodeAgent serve 连接已关闭');
+    // 会话编号在预读完之后才设：预读期间推来的事件（sessionId 为空时一律不处理）不会绕过预载（复核 adc0b1788 P1-1，S1e）。
+    this.sessionId = sessionId;
+    // 换了连接接回已有会话（serve 重启、Hub 重启、卡片接力、取消启动后重新启动）：之后的群聊轮按「答完」收尾前，
+    // 先按会话记录核对回答（core/codeagent-serve-session.js verifyRecoveredAnswer，负责人 #958 第二层）。
+    this.verifyAnswers = true;
     return { sessionId, configOptions: this.extraConfigOptions || [], models: null, modes: null };
   }
-  _prompt({ sessionId, prompt }) {
+  // 接回已有会话（serve 重启、Hub 重启后的新连接）：把会话里已有的消息记成「见过的」。本轮的 knownMessages 从这里拷，
+  // 接回后 serve 再推上一轮 assistant 消息的事件时，不会被当成本轮正文（负责人 #946，真机 final6 G3 拿到上一轮回答）。
+  // 读不全（到了分页上限：接口只有 limit，没有可核实的翻页游标）或读不到（老版本 serve、超时、报错）：一律记 seedFailed，
+  // 这条连接上每个群聊轮按「答完」收尾前都按会话记录核对（core/codeagent-serve-session.js，负责人 #970：不再按创建时刻猜本轮）。
+  async seedKnownMessages(sessionId) {
+    this.seedFailed = false;
+    try {
+      // 翻页（m4 #1003 绿区实证）：满页时返回里带 cursor.previous，用 ?before=<cursor.previous> 取上一页（?cursor/?page/?previous 都回 400）；
+      // 最多读 SEED_MAX_PAGES 页。满页却没有游标、或读满页数仍没读完：照旧记 seedFailed，交给第二层核对。
+      let before = '';
+      for (let page = 0; page < SEED_MAX_PAGES; page++) {
+        const res = await this.call('GET', `/api/v2/session/${encodeURIComponent(sessionId)}/message${this.query}&limit=${UNDO_PAGE}`
+          + (before ? `&before=${encodeURIComponent(before)}` : ''), undefined, 10000);
+        const rows = Array.isArray(res.json?.data) ? res.json.data : Array.isArray(res.json) ? res.json : null;
+        if (res.status >= 300 || !rows) { this.seedFailed = true; this.emit('diagnostic', `接回会话时没读到已有消息清单（${res.status || res.text || '连接失败'}），旧消息的事件无法预先排除`); return; }
+        for (const row of rows) {
+          const info = row?.info || row;
+          if (!info?.id) continue;
+          this.messageIds.add(info.id);
+          // 旧的用户消息也记上：接回后 serve 重推它时，不当成终端里新打的一问去接管（复核 adc0b1788 P1-1，S1d）。
+          if (info.role === 'user') this.userMessages.add(info.id);
+        }
+        if (rows.length < UNDO_PAGE) return;
+        const cursor = res.json?.cursor?.previous;
+        if (typeof cursor !== 'string' || !cursor || cursor === before) break;
+        before = cursor;
+      }
+      this.seedFailed = true;
+      this.emit('diagnostic', `接回会话时已有消息超过 ${UNDO_PAGE} 条、翻页没读全，旧消息的事件无法全部预先排除`);
+    } catch (error) { this.seedFailed = true; this.emit('diagnostic', '接回会话时读已有消息清单失败：' + (error?.message || error)); }
+  }
+  _prompt({ sessionId, prompt, externalPrompt = false, requireTranscriptIdentity = false }) {
     if (this.pending) return Promise.reject(new Error('上一轮结果尚未确认，请在后台终端查看。'));
     return new Promise((resolve, reject) => {
       const pending = { resolve, reject, round: ++this.round, sawBusy: false, error: null, cancelled: false, knownMessages: new Set(this.messageIds),
-        startedAt: Date.now(), promptText: '', lastLiveAt: 0, tokens: new Map() };
+        startedAt: Date.now(), promptText: '', lastLiveAt: 0, tokens: new Map(), requireTranscriptIdentity };
       this.pending = pending;
       this.snapshotRequired = false;
       this.lastDeltaField = '';
@@ -716,7 +914,7 @@ class CodeAgentServeClient extends EventEmitter {
       const adopting = this.adopting;
       const promptText = (prompt || []).filter(part => part.type === 'text').map(part => part.text).join('\n');
       pending.promptText = promptText;
-      if (adopting && adopting.text === promptText) {
+      if (externalPrompt && adopting && adopting.text === promptText) {
         this.adopting = null;
         pending.sawBusy = true;
         pending.submitted = true;
@@ -732,6 +930,7 @@ class CodeAgentServeClient extends EventEmitter {
       }
       // 发出前记下会话记录当时的长度：之后只在新写入的部分里找本轮提问，上一轮的问答再像也认不成本轮（审查 P1-2）。
       pending.transcriptBase = this.transcriptSize();
+      if (requireTranscriptIdentity) this.emitTranscriptBinding(pending);
       const parts = (prompt || []).map((part, index) => (part.type === 'image'
         ? { type: 'file', mime: part.mimeType, filename: `image-${index}`, url: `data:${part.mimeType};base64,${part.data}` }
         : { type: 'text', text: part.text }));
@@ -758,17 +957,29 @@ class CodeAgentServeClient extends EventEmitter {
         });
       }).then(res => {
         if (!res) return;
-        if (res.status >= 200 && res.status < 300) return;
+        if (res.status >= 200 && res.status < 300) {
+          if (this.pending === pending && pending.requireTranscriptIdentity) {
+            // 公司真机 1.2615.02.05 回 snake_case 的 message_id（msg_<48hex>），旧写法只读 messageID（复核 9d3f92e95 P0-1）。
+            const id = res.json?.message_id || res.json?.messageID;
+            if (id) pending.userMessageId = id;
+            if (id) this.mergeTranscriptIds(pending, [id, ...(pending.observedUserIds?.get(id) || [])]);
+            this.emit('prompt-accepted');
+          }
+          return;
+        }
         if (this.pending !== pending) return;
         this.pending = null;
         clearTimeout(pending.timer);
         clearTimeout(pending.recoveryTimer);
         clearInterval(pending.transcriptTimer);
         const error = new Error(res.status ? `CodeAgent 拒绝了这条消息：${res.status} ${res.text.slice(0, 160)}` : `发送失败：${res.text}`);
-        if (!res.status) error.uncertain = true;
+        if (!res.status) {
+          if (res.connectError) error.notSent = true;
+          else error.uncertain = true;
+        }
         reject(error);
         // 不知道 serve 收没收到：走统一的断线恢复，恢复后也不自动重发。
-        if (!res.status) this.fail(error);
+        if (error.uncertain || res.connectError) this.fail(error);
       }).catch(error => { if (this.pending === pending) this.fail(error); });
     });
   }
@@ -906,6 +1117,20 @@ class CodeAgentServeClient extends EventEmitter {
     const messageId = p.messageID || p.part?.messageID || p.info?.id;
     if (this.pending && messageId) {
       if (this.pending.knownMessages.has(messageId)) { this.pending.staleTail = true; return; }
+      // 排除式：assistant 消息的 parentID 是本轮开始前就见过的旧消息（预读到的、以前轮次见过的），才记成外来——serve 重推的上一轮回答，
+      // 它的正文和后续事件都不进本轮。认不出的 parentID 一律收下：真机群聊轮里守卫会在本轮用户消息之后再插一条用户消息，
+      // assistant 挂在那一条下，parentID 不等于 prompt_async 的 message_id（负责人 #1004 P0：按「不等于就是外来」把本轮正文整段滤空）。
+      const own = this.pending.userMessageId;
+      const info = event.type === 'message.updated' ? p.info : null;
+      if (info?.role === 'assistant' && info.id && !this.pending.firstAssistantSeen) {
+        this.pending.firstAssistantSeen = true;
+        // 诊断（只记 id，不记正文）：下一轮真机能看清本轮 message_id、assistant parentID、assistant id 的关系（负责人 #1004）。
+        this.emit('trace', 'assistant-first', { own: own || '', parentID: info.parentID || '', id: info.id });
+      }
+      if (info?.role === 'assistant' && info.parentID && info.parentID !== own && this.pending.knownMessages.has(info.parentID)) {
+        (this.pending.foreignMessages ||= new Set()).add(messageId);
+      }
+      if (this.pending.foreignMessages?.has(messageId)) { this.pending.staleTail = true; return; }
       this.pending.staleTail = false;
     }
     // 本会话最近一次收到事件的时刻：后台忙标记的上限据此计算（#139 审查 P1：只靠空闲事件复位，断线漏掉空闲会永久为真）。
@@ -970,14 +1195,43 @@ class CodeAgentServeClient extends EventEmitter {
         this.pending.tokens.set(info.id, prior ? Object.fromEntries(Object.entries(tokens).map(([k, v]) => [k, Math.max(v, prior[k])])) : tokens);
       }
     }
-    if (info?.role !== 'user' || !info.id || this.userMessages.has(info.id)) return;
+    if (info?.role !== 'user' || !info.id) return;
+    const seen = this.userMessages.has(info.id);
     this.userMessages.add(info.id);
-    if (this.pending) return;
+    const pending = this.pending;
+    if (pending) {
+      if (pending.submitted && pending.requireTranscriptIdentity && !pending.adopted && !pending.knownMessages.has(info.id)) {
+        const ids = [info.id, info.payload?.uuid, info.payload?.message?.id].filter(Boolean);
+        pending.observedUserIds ||= new Map();
+        const observed = [...new Set([...(pending.observedUserIds.get(info.id) || []), ...ids])];
+        for (const id of observed) pending.observedUserIds.set(id, observed);
+        const content = squash(userText(info));
+        const matchesId = pending.matchedSseUserId === info.id || observed.some(id => pending.userMessageIds?.includes(id));
+        if (matchesId || (!pending.matchedSseUserId && content && content === squash(pending.promptText))) {
+          pending.matchedSseUserId ||= info.id;
+          this.mergeTranscriptIds(pending, observed);
+        }
+      }
+      return;
+    }
+    if (seen) return;
     const text = userText(info).trim();
     if (!text) return;
+    this.emit('external-user-message', info.id);
     // 事件顺序不保证：用户消息先到时记下来，等 busy 到了再接管。
     if (!this.busyWithoutPrompt) { this.unclaimedUser = text; this.unclaimedUserAt = messageCreatedAt(info); return; }
     this.adopt(text, messageCreatedAt(info));
+  }
+  mergeTranscriptIds(pending, ids) {
+    const previous = pending.userMessageIds || [];
+    const merged = [...new Set([...previous, ...ids])];
+    if (merged.length === previous.length) return;
+    pending.userMessageIds = merged;
+    this.emitTranscriptBinding(pending);
+  }
+  emitTranscriptBinding(pending) {
+    if (!pending.requireTranscriptIdentity) return;
+    this.emit('transcript-binding', { transcriptBase: pending.transcriptBase, userMessageIds: pending.userMessageIds || [] });
   }
   // 用户在后台真实终端里自己发的话：卡片接成新一轮，内容照常显示。斜杠命令是终端本地操作，不进卡片。
   adopt(text, at = 0) {
@@ -1123,7 +1377,8 @@ class CodeAgentServeClient extends EventEmitter {
     const usage = turnTokenUsage(pending.tokens);
     if (pending.cancelled) pending.resolve({ stopReason: 'cancelled', ...(usage ? { usage } : {}) });
     else if (pending.error) pending.reject(new Error(pending.error));
-    else pending.resolve({ stopReason: pending.stopReason || 'end_turn', ...(usage ? { usage } : {}) });
+    else pending.resolve({ stopReason: pending.stopReason || 'end_turn', ...(usage ? { usage } : {}),
+      ...(typeof pending.answerText === 'string' ? { answerText: pending.answerText } : {}) });
   }
   fail(error) {
     if (this.closed) return;
@@ -1142,5 +1397,5 @@ class CodeAgentServeClient extends EventEmitter {
   close() { this.fail(new Error('CodeAgent serve 连接已关闭')); }
 }
 
-module.exports = { CodeAgentServeClient, PERMISSION_OPTIONS, canonicalDir, transcriptTurnOutcome, normalizeTool, messageTokens, turnTokenUsage,
-  TOOL_WAIT_DEFAULT_MS, TOOL_WAIT_GRACE_MS, TOOL_WAIT_MAX_MS };
+module.exports = { CodeAgentServeClient, PERMISSION_OPTIONS, canonicalDir, locateCodeAgentTranscript, transcriptTurnOutcome,
+  createTranscriptTurnReader, normalizeTool, messageTokens, turnTokenUsage, TOOL_WAIT_DEFAULT_MS, TOOL_WAIT_GRACE_MS, TOOL_WAIT_MAX_MS };

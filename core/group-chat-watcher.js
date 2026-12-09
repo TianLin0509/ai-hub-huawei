@@ -16,6 +16,8 @@ const os = require('os');
 const path = require('path');
 const { detectHostShellTakeover, detectMissingCliCommand, detectCodexThreadEnded } = require('./host-shell-detector.js');
 const { isClaudeFamily, isCodexCliKind, isCodeAgentKind } = require('./ai-kinds.js');
+const { classifyProviderFailure } = require('./groupchat-attempt-protocol');
+const { isAcpCard, activeUnknownCardTurn } = require('./groupchat-native-member');
 // Antigravity (agy) owns the gemini kind; it honours bracketed paste and reports
 // work start through its PreInvocation hook, like Claude/Codex.
 const isAntigravityKind = kind => /^gemini(?:-resume)?$/.test(String(kind || ''));
@@ -276,6 +278,29 @@ function looksAlreadyRunning(probeState) {
 }
 
 // observerOnly：只认 CLI 回报的开工（提交 hook 等），画面探测照常跑（供后面判断输入框），但不拿它当送达证据。
+// CodeAgent 终端里正挂着选择框（权限确认、信任目录、版本提醒）：Hub 不替人选。
+// 真机 K1（S8IW / G3）：改回终端后 CodeAgent 弹了选择框，第一条群消息写进去后一直等开工，静默卡 300 秒。
+// 只看渲染后的屏幕（不扫只增的原始缓冲：OpenTUI 差量重绘不重发底栏，历史回答、问题回显里的同样字样会误判，复核 9437636da P1-1），
+// 而且只认「整行就是选择框底栏」、并且画在最后一个输入框之后的那一行；问题回显、流式回答、上方历史正文都不算。
+const CHOICE_FOOTER_LINE = [
+  // 信任目录框写作「Select option ↑ ↓ | Confirm Enter | No, exit Esc」（core/claude-trust-dialog.js）。
+  /^\s*(?:[│┃|]\s*)?Select(?:\s+\w+)?\s*↑\s*↓\s*\|\s*Confirm Enter\s*\|/i,
+  // OpenTUI 选择框「Navigate ↑ ↓ | Select enter | Back esc」（core/choice-menu-screen.js）。
+  /^\s*(?:[│┃|]\s*)?Navigate\s*↑\s*↓\s*\|.*\bSelect\s+enter\b/i,
+  /^\s*(?:[│┃|]\s*)?(?:Use ↑\/↓ to move|press enter to confirm|Enter to confirm\s*[·|]\s*Esc to\b)/i,
+];
+// 只认输入框本身；底部状态栏（Bypass (Cycle shift+tab) | GLM）在居中弹窗盖住输入框时仍留在最底下，不能当输入行（复核 99295072b）。
+const CODEAGENT_INPUT_ROW = /Anything I can assist you with|^\s*[│┃]\s*>\s/;
+function renderedChoiceDialog(lines) {
+  if (!Array.isArray(lines) || !lines.length) return false;
+  const footer = lines.findLastIndex(line => CHOICE_FOOTER_LINE.some(re => re.test(String(line || ''))));
+  if (footer < 0) return false;
+  // Bypass 权限警告框（❯ 1. No, exit / 2. Yes, I accept）交给 codeagent-input-guard 按会话权限档处理，不在这里拦。
+  try { if (require('./claude-trust-dialog.js').detectBypassWarningInLines(lines)) return false; } catch { /* 认不出就按普通框 */ }
+  return footer > lines.findLastIndex(line => CODEAGENT_INPUT_ROW.test(String(line || '')));
+}
+const CHOICE_PENDING_AFTER_WRITE = '终端里弹出了一个选择框在等人处理，CodeAgent 没有开始处理这条消息（未发出）；Hub 没有替你按回车选择。请点「打开 CLI」在终端里处理完，再重发这条。';
+
 async function waitForAgentWorkStart(observer, sessionManager, sid, kind, timeoutMs, probeState, livePtyObserver, { observerOnly = false } = {}) {
   const deadline = Date.now() + Math.max(0, Number(timeoutMs) || 0);
   while (Date.now() < deadline) {
@@ -283,6 +308,9 @@ async function waitForAgentWorkStart(observer, sessionManager, sid, kind, timeou
     const pty = (livePtyObserver && await livePtyObserver.probe(probeState))
       || probeStrongPtyWorkStart(sessionManager, sid, kind, probeState);
     if (pty && !observer?.clientSubmissionId && !observerOnly) return pty;
+    // 没开工（开工探测之后、屏幕也不在跑）、渲染屏上却停在选择框上：立刻收手，不干等到超时、也不补回车替人选。
+    if (probeState && isCodeAgentKind(kind) && livePtyObserver && !pty && !looksAlreadyRunning(probeState)
+        && renderedChoiceDialog(probeState.lastLiveScreen)) { probeState.choiceDialog = true; return null; }
     await new Promise(resolve => setTimeout(resolve, Math.min(100, Math.max(1, deadline - Date.now()))));
   }
   if (observer && (observer.started || observer.resolved)) return observer.acknowledgement;
@@ -538,17 +566,53 @@ const modelSubmissionResults = new WeakMap();
 //   - 正在改建时到达的消息：等终端会话建好再按正常流程发送；
 //   - 发送当口 serve 刚好起不来：这条没送进 serve（notSent），等改建完成后用原文、新提交编号重新完整发送一次。
 //     规则 / 工作区规则回执按新会话重新登记（旧回执已标为失败），不会叠两份规则；新编号避开旧会话的回执与去重记录。
-// 只重来一次；改建失败或超时就把原错误交回调用方。
+// 只重来一次；改建失败或超时明确结算未发出。
 const SERVE_HANDOVER = 'SERVE_FALLBACK_HANDOVER';
 function serveFallbackRetryOptions(options = {}, sid = '') {
   const id = options.clientSubmissionId || options.submissionReceipt?.clientSubmissionId || '';
   // 发送回执是按旧 serve 会话建的（只认原生确认）；改成终端会话后要认终端的 prompt-submitted，否则干等到超时报卡住。
   const manager = _deps?.sessionManager;
-  if (options.submissionReceipt?.nativeOnly === true && sid && !manager?.getNativeSession?.(sid)) options.submissionReceipt.nativeOnly = false;
+  if (options.submissionReceipt?.nativeOnly === true && sid) {
+    const driver = manager?.getNativeSession?.(sid);
+    if (!driver || driver.isCliProvider) options.submissionReceipt.nativeOnly = false;
+  }
   const next = { ...options, serveFallbackRetried: true, requireReady: true,
     ...(id ? { clientSubmissionId: `${String(id).slice(0, 140)}-pty` } : {}) };
   delete next.serveFallbackOuterRetry;
   return next;
+}
+
+async function submitAfterServeFallback(manager, sid, prompt, kind, options) {
+  const waitStartedAt = Date.now();
+  let failureEvent;
+  let markFailed;
+  const reportedFailure = new Promise(resolve => { markFailed = resolve; });
+  const onResult = event => {
+    if (event?.sessionId !== sid || event.ok !== false) return;
+    failureEvent = event;
+    markFailed(false);
+  };
+  manager.on?.('card-run-fallback-result', onResult);
+  let ready = false;
+  // waitServeFallback owns the deadline. The DSH result event can also settle
+  // the wait immediately, even if the transition wait has not finished.
+  try { ready = await Promise.race([manager.waitServeFallback(sid), reportedFailure]); }
+  catch { /* 改建异常也没有发出 */ }
+  finally { manager.removeListener?.('card-run-fallback-result', onResult); }
+  const session = ready && !failureEvent && manager.getSession?.(sid);
+  const driver = session && manager.getNativeSession?.(sid);
+  // Some terminal adapters still expose a send driver. Reject the old card
+  // driver even if its session metadata has already switched to terminal mode.
+  if (!session || isAcpCard(session) || driver?.fellBack || driver?.closed) {
+    const outcome = manager.lastRebuildOutcome?.(sid);
+    const outcomeReason = outcome?.ok === false && outcome.at >= waitStartedAt ? outcome.reason : '';
+    const reasonText = outcomeReason || failureEvent?.message || '';
+    const reason = /^(成员已被关闭|session-closed)$/.test(reasonText) ? 'card-fallback-member-closed'
+      : /^(成员已休眠|session-suspended)$/.test(reasonText) ? 'card-fallback-member-suspended' : 'card-fallback-failed';
+    return { ok: false, notSent: true, sendStatus: 'rejected', error: 'card-fallback-failed',
+      reason, message: classifyProviderFailure({ reason }).summary };
+  }
+  return sendToPty(sid, prompt, session.kind || kind, serveFallbackRetryOptions(options, sid));
 }
 // 控制器投递时带 CHANNEL_ROUTED 回到这里，走下面原有的闭环发送。不受管的会话（开关全关时全部会话）一步不改。
 const CHANNEL_ROUTED = Symbol.for('ai-hub.channel-routed');
@@ -571,16 +635,16 @@ function sendToPty(sid, prompt, kind, options = {}) {
       (text, opts) => sendToPty(sid, text, kind, { ...opts, [CHANNEL_ROUTED]: true }));
   }
   if (!options.serveFallbackRetried && manager?.serveFallbackPending?.(sid)) {
-    return manager.waitServeFallback(sid).then(() => sendToPty(sid, prompt, manager.getSession?.(sid)?.kind || kind, serveFallbackRetryOptions(options, sid)));
+    return submitAfterServeFallback(manager, sid, prompt, kind, options);
   }
   const task = sendToPtyOnce(sid, prompt, kind, options);
   // serveFallbackOuterRetry：外层（梦境索引等自带回执的包装）自己负责等改建后重试，这里原样抛出，免得外层回执错位。
-  if (options.serveFallbackRetried || options.serveFallbackOuterRetry || !isCodeAgentKind(kind) || typeof manager?.waitServeFallback !== 'function') return task;
-  return task.catch(async error => {
-    if (error?.code !== SERVE_HANDOVER) throw error;
-    const ok = await manager.waitServeFallback(sid);
-    if (!ok || !manager.getSession?.(sid)) throw error;
-    return sendToPty(sid, prompt, manager.getSession(sid)?.kind || kind, serveFallbackRetryOptions(options, sid));
+  const supportsCardFallback = isCodeAgentKind(kind) || /^deepseek-acp(?:-resume)?$/.test(kind);
+  if (options.serveFallbackRetried || options.serveFallbackOuterRetry || !supportsCardFallback
+      || typeof manager?.waitServeFallback !== 'function') return task;
+  return task.catch(error => {
+    if (error?.code !== SERVE_HANDOVER || error.notSent !== true) throw error;
+    return submitAfterServeFallback(manager, sid, prompt, kind, options);
   });
 }
 function sendToPtyOnce(sid, prompt, kind, options = {}) {
@@ -910,16 +974,38 @@ async function sendToPtyImpl(sid, prompt, kind, options = {}) {
     await sessionManager.tokenPlanFallback.beforeSend(sid);
   }
   const native = (sessionManager.getNativeSession?.(sid) || sessionManager.getNativeCodex?.(sid));
-  if (native) {
-    notifySubmissionHandoff(sid, kind, options);
-    return native.send(prompt, { ...options, clientSubmissionId:options.clientSubmissionId || options.submissionReceipt?.clientSubmissionId });
-  }
   const session = sessionManager.getSession?.(sid);
+  const nativeClaude = !native && session?.channel !== 'pty' && sessionManager.getNativeClaude?.(sid);
+  if (options.shouldSubmit && !options.shouldSubmit()) {
+    return { ok: false, stopped: true, notSent: true, reason: '本条已取消，消息未发出' };
+  }
+  if (options.metadata?.attemptId) _deps.onGroupMemberRetryHandoff?.(options.metadata, sid, session, native);
+  if (options.groupAnswer && _deps.prepareGroupAnswer) {
+    const prepared = _deps.prepareGroupAnswer(options.groupAnswer, sid, prompt, session, native || nativeClaude);
+    if (!prepared) return { ok: false, notSent: true, reason: '本轮已撤回，消息未发出' };
+    prompt = prepared.prompt;
+  }
+  if (native) {
+    const groupCard = !!options.metadata?.attemptId && isAcpCard(session);
+    if (groupCard) {
+      options = { ...options, requireTranscriptIdentity: true };
+    }
+    notifySubmissionHandoff(sid, kind, options);
+    const clientSubmissionId = options.clientSubmissionId || options.submissionReceipt?.clientSubmissionId;
+    try {
+      return await native.send(prompt, { ...options, clientSubmissionId });
+    } catch (error) {
+      const active = native.active;
+      const turnId = groupCard && clientSubmissionId && !error?.notSent && (activeUnknownCardTurn(native, clientSubmissionId)
+        || (native.groupRecoveryPending && active?.id === clientSubmissionId ? active.turnId : null));
+      if (!turnId) throw error;
+      return { ok: true, sendStatus: 'recovering', mode: 'acp', clientSubmissionId, turnId, threadId: native.threadId };
+    }
+  }
   // 原生 Codex 断了连接时不能退回 PTY 粘贴；PTY Codex 正常走下面的提交闭环。
   if (session && session.runtimeBackend === 'codex-app-server') {
     throw new Error('Codex 原生连接不可用，消息未发送');
   }
-  const nativeClaude = sessionManager.getNativeClaude?.(sid);
   if (nativeClaude) {
     // Slash commands are a command channel, not a prompt: the driver reports the
     // engine's own output so the composer can show the result.
@@ -932,6 +1018,12 @@ async function sendToPtyImpl(sid, prompt, kind, options = {}) {
         if (guard) throw Object.assign(new Error(guard), { notSent: true });
       }
       return nativeClaude.slash(prompt, options);
+    }
+    // core/claude-group-interruption.js），这条才能真正送达；否则 submit 直接拒（CLAUDE_SUBMISSION_UNKNOWN），重发又落回「待核对」。
+    // 旧进程还活着（只是确认超时）时不解锁，submit 照旧拒收，不会排进同一个进程执行两遍。
+    if (options.metadata?.attemptId && nativeClaude.unreconciled) {
+      const unblocked = await require('./claude-group-interruption').unblockForSend(nativeClaude, { onWaiting: options.onClaudeRecovering });
+      if (unblocked.error) throw Object.assign(new Error('Claude 后台还没恢复，消息未发出：' + unblocked.error), { notSent: true });
     }
     const { claudeNativeReceipt } = require('./claude-native-binding');
     return claudeNativeReceipt(await nativeClaude.submit(prompt, options));
@@ -1117,10 +1209,23 @@ async function sendToPtyImpl(sid, prompt, kind, options = {}) {
     if (isCodeAgentKind(kind) && !options.codeagentModelPick) {
       // 冷启动等待期间可能才出现 /model；检查必须在所有等待之后、首个
       // payload 之前。队列内只拒绝 pending，不等它，避免 /model 自锁。
-      await checkCodeAgentPromptTarget(sessionManager, sid, {
-        // 当前屏幕上有没有 CodeAgent 的选择框（升级提醒、信任确认、↑↓ 选择底栏）：有就别把正文打进去、回车替人选。
-        isChoiceDialog: text => (require('./group-chat-cli-ready-detector').BLOCKERS.codeagent || []).some(re => re.test(text)),
-      });
+      try {
+        await checkCodeAgentPromptTarget(sessionManager, sid, {
+          // 当前屏幕上有没有 CodeAgent 的选择框（升级提醒、信任确认、↑↓ 选择底栏）：有就别把正文打进去、回车替人选。
+          isChoiceDialog: text => (require('./group-chat-cli-ready-detector').BLOCKERS.codeagent || []).some(re => re.test(text)),
+        });
+      } catch (error) {
+        // 被选择框挡下时留一份屏幕（取证是哪个框）。
+        if (error?.code === 'cli-choice-pending') await logStartupBlock(sid, 'cli-choice-pending', sessionManager.getSessionBuffer(sid) || '');
+        throw error;
+      }
+      // 输入框和选择框同时在屏幕上（上面按「认不出输入框」才算有框）：渲染屏上选择框底栏画在最后一个输入框之后就是还开着。
+      const screenNow = {};
+      if (livePtyObserver) await livePtyObserver.probe(screenNow);
+      if (renderedChoiceDialog(screenNow.lastLiveScreen)) {
+        await logStartupBlock(sid, 'cli-choice-pending', sessionManager.getSessionBuffer(sid) || '');
+        throw Object.assign(new Error('CodeAgent 正在等你在终端里做选择，本条消息未发送；请点「打开 CLI」处理完后再发送。'), { notSent: true, code: 'cli-choice-pending' });
+      }
     }
     const beforeBufferLength = String(sessionManager.getSessionBuffer(sid) || '').length;
     const beforeWrite = sessionManager.getGroupChatLastActivity(sid);
@@ -1269,6 +1374,13 @@ async function sendToPtyImpl(sid, prompt, kind, options = {}) {
         : 1;
       probeState = { baselineLength: beforeBufferLength, liveCandidate: null, ringCandidate: null };
       acknowledgement = await awaitCodeAgentSubmission(waitForAgentWorkStart(turnStart, sessionManager, sid, kind, firstAckMs, probeState, livePtyObserver, { observerOnly: firstPromptUnready }), options);
+      const choicePending = async () => {
+        if (acknowledgement || !probeState.choiceDialog) return;
+        console.warn(`[group-chat] ${kind}(${sid.slice(0, 8)}) a choice dialog is waiting in the terminal and the prompt did not start; reporting not sent, no recovery Enter`);
+        await logStartupBlock(sid, 'cli-choice-after-write', sessionManager.getSessionBuffer(sid) || '');
+        throw Object.assign(new Error(CHOICE_PENDING_AFTER_WRITE), { notSent: true, code: 'cli-choice-pending', afterWrite: true });
+      };
+      await choicePending();
       let recoveryAttempts = 0;
       // PTY activity alone is not proof of submission: Codex redraws the input
       // box while a `[Pasted Content …]` block is still waiting for Enter. A
@@ -1302,6 +1414,7 @@ async function sendToPtyImpl(sid, prompt, kind, options = {}) {
           acknowledgement = turnStart.acknowledgement;
           break;
         }
+        await choicePending();
         const pasteStillPending = pasteStillInInputBox(probeState, prompt);
         if (!pasteStillPending && looksAlreadyRunning(probeState)) {
           // CodeAgent 只有认出空输入框才算「输入框是空的」；认不出时照样延长等待、不补回车，但不据此记成已提交。
@@ -1333,6 +1446,7 @@ async function sendToPtyImpl(sid, prompt, kind, options = {}) {
         sessionManager.writeToSession(sid, '\r');
         acknowledgement = await awaitCodeAgentSubmission(waitForAgentWorkStart(turnStart, sessionManager, sid, kind, recoveryAckMs, probeState, livePtyObserver, { observerOnly: firstPromptUnready }), options);
       }
+      await choicePending();
       // 「屏幕跑过 + 输入框是空的」本身就是提交成功的证据（2026-09-03）。
       //   实测现场：新建 Codex 会话的**第一轮**，rollout 还没绑定所以 task_started 迟到，
       //   而答案又短到 running footer 没撑够确认帧 —— 于是没有任何 lifecycle 确认。
@@ -1543,11 +1657,14 @@ async function sendToPtyImpl(sid, prompt, kind, options = {}) {
 //             占位，承认 streaming 阶段 PTY 内容不可信。
 //   返回 { source: 'tap'|'placeholder', blocks: Array<Block>, text: string }
 //   kind 参数保留为 API 稳定性（未使用）。
-function extractStreamingText(sid, _kind) {
+function extractStreamingText(sid, _kind, { lastSegment = false } = {}) {
   const native = (_deps.sessionManager.getNativeSession?.(sid) || _deps.sessionManager.getNativeCodex?.(sid));
   if (native) {
     const blocks = native.blocks();
-    return {source:native.isCliProvider ? 'provider-cli' : native.options?.kind && require('./acp-profiles').isAcpKind(native.options.kind) ? 'acp' : 'codex-app-server',blocks,text:blocks.map(b=>b.text).join('').slice(-500)};
+    const latest = lastSegment ? blocks.findLast(block => block.text?.trim()) : null;
+    return { source: native.isCliProvider ? 'provider-cli' : _deps.sessionManager.getSession?.(sid)?.runtimeBackend === 'acp' ? 'acp' : 'codex-app-server',
+      blocks: lastSegment ? (latest ? [latest] : []) : blocks,
+      text: lastSegment ? latest?.text || '' : blocks.map(b => b.text).join('').slice(-500) };
   }
   const { transcriptTap } = _deps;
   const nativeClaude = _deps.sessionManager?.getNativeClaude?.(sid);

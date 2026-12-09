@@ -40,6 +40,11 @@ class DshCliSession extends EventEmitter {
     this.records = []; this.contentRevision = 0; this.threadId = null;
     // 就绪后核对接回的是原会话。默认 false，旧的卡片接力与普通 DSH 终端不变。
     this.managed = options.managedByChannel === true;
+    // 群聊成员的 DSH 终端（负责人 #843，真机 S31：Hub 重启后刚拉起就贴首句被开场动画吞掉、撞写锁干等 150 秒）：
+    // 同样做首句保护（画面静止）、撞写锁快败（含接回原会话时 ready 后不 bound）；启动失败时 send() 按「没发出」退回（cli-not-ready）。
+    // 其余（启动失败不刷 action-error、接回会话核对）仍只属于结构化交接。
+    this.groupTerminal = !this.managed && options.groupTerminal === true;
+    this.launchGuarded = this.managed || this.groupTerminal;
     // Interjections are acknowledged at the composer, so their submission id is
     // claimed when the native user/message finally lands (one entry per send).
     this.pendingSteers = [];
@@ -83,32 +88,85 @@ class DshCliSession extends EventEmitter {
     const sweep = setTimeout(() => { logCompact.sweepEventLogs(path.dirname(this.log), { skip: this.log }).catch(() => {}); }, 30000);
     sweep.unref?.();
     // DSH 冷启动要装载上百个插件：11-20 隔离实测空机 26–34 秒，整机 CPU 满载时超过 60 秒，原来的 60 秒会把正常启动判成失败。
+    this.spawnTerminal();
+    return ready;
+  }
+  // 拉起一次 DSH 终端进程。原会话读不出来、换新会话时（replaceMissingResume）会再调一次；
+  // 旧进程的输出、退出和延时报错都按「是不是当前这个进程」过滤，不影响新进程。
+  spawnTerminal() {
+    const gen = this.spawnGen = (this.spawnGen || 0) + 1;
     const startMs = Number(process.env.AI_HUB_DSH_START_TIMEOUT_MS) > 0 ? Number(process.env.AI_HUB_DSH_START_TIMEOUT_MS) : 150000;
+    clearTimeout(this.startTimer);
     this.startTimer = setTimeout(() => {
       const tail = this.safeTail(300);
       console.warn(`[dsh-cli] start not confirmed in ${startMs}ms (pid ${this.pty?.pid}, ${String(this.output || '').length} bytes out); terminal tail: ${tail}`);
       this.fail(new Error(`DSH 启动 ${Math.round(startMs / 1000)} 秒还没就绪：电脑很忙时首次启动会更慢，可点「后台」看终端里停在哪一步；关掉会话重开一次，仍不行请「一键反馈」。`));
     }, startMs);
     try {
-      this.pty = require('./pty-host').spawnPty(require('node-pty'), this.options.launch.command, this.options.launch.args, {
+      const pty = this.pty = require('./pty-host').spawnPty(require('node-pty'), this.options.launch.command, this.options.launch.args, {
         cwd: this.options.cwd, env: { ...this.options.launch.env, AI_HUB_DSH_EVENT_LOG: this.log, AI_HUB_DSH_ASK_DIR: this.askDir },
         cols: this.cols || 120, rows: this.rows || 35, name: 'xterm-256color', useConpty: true, conptyInheritCursor: false });
-      require('./pty-process-owner').recordPtySpawn(this.pty);
-      this.pty.onData(data => {
+      require('./pty-process-owner').recordPtySpawn(pty);
+      pty.onData(data => {
+        if (pty !== this.pty) return;
         this.output = ((this.output || '') + data).slice(-32768); this.lastDataAt = Date.now(); this.emit('data', data);
-        if (this.managed && !this.readyDone && !this.closed && !this.launchFailed && dshLockBusyText(this.output)) { this.fail(this.launchFailure(null)); return; }
+        // 输入框一画出来就记住（负责人 #924）：bound 晚到时，等 waitForComposer 开始轮询，开场动画可能早把它挤出 32 KB 窗口了。
+        // 在拼接后的末尾 8 KB 里判，跨块到达的也认得出；waitForComposer 里的判断留作后备。
+        if (!this.readyDone && !this.composerPainted && /Say something|说点什么|❯/.test(this.output.slice(-8192).replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, ''))) this.composerPainted = true;
+        if (this.launchGuarded && !this.readyDone && !this.closed && !this.launchFailed && dshLockBusyText(this.output)) { this.fail(this.launchFailure(null)); return; }
+        // 群聊 DSH 终端接回原会话时，DSH 明说这个会话读不出来（不是写锁）：换新会话起来，这条照常送达（负责人 #904 F2）。
+        if (this.canReplaceMissingResume() && dshResumeMissingText(this.output)) { this.replaceMissingResume(); return; }
         // DSH 明确报「startup failed」后不会自己退出：一看到就立即失败，不干等启动超时（复审补点）
         if (!this.readyDone && !this.startFailedSeen && /startup failed/i.test(this.output)) {
           this.startFailedSeen = true; clearTimeout(this.startTimer);
           console.warn(`[dsh-cli] startup failed (pid ${this.pty?.pid}); terminal tail: ${this.safeTail(300)}`);
           // 等 1.5 秒把后面的「Failed plugins …」也收进来，fail() 会据此写出是哪个插件、哪条校验
-          setTimeout(() => { if (!this.readyDone) this.fail(new Error('DSH 启动失败：终端里报了 startup failed，可点「后台」看具体原因；仍不行请「一键反馈」。')); }, 1500);
+          setTimeout(() => { if (gen === this.spawnGen && !this.readyDone) this.fail(new Error('DSH 启动失败：终端里报了 startup failed，可点「后台」看具体原因；仍不行请「一键反馈」。')); }, 1500);
         }
       });
-      this.pty.onExit(info => { if (!this.readyDone) console.warn(`[dsh-cli] exited before ready: ${JSON.stringify(info)}; terminal tail: ${this.safeTail(600)}`); this.closed = true; this.exitInfo = info; this.fail(this.managed && !this.readyDone ? this.launchFailure(info) : new Error('DSH CLI 已退出')); this.dispose(); this.emit('exit', info); });
-      if (this.managed) this.startWatchdog();
+      pty.onExit(info => {
+        if (pty !== this.pty) { this.emit('replaced-exit', info); return; }
+        if (!this.readyDone) console.warn(`[dsh-cli] exited before ready: ${JSON.stringify(info)}; terminal tail: ${this.safeTail(600)}`);
+        this.closed = true; this.exitInfo = info; this.fail(this.launchGuarded && !this.readyDone ? this.launchFailure(info) : new Error('DSH CLI 已退出')); this.dispose(); this.emit('exit', info);
+      });
+      if (this.launchGuarded) this.startWatchdog();
     } catch (error) { this.fail(error); this.dispose(); }
-    return ready;
+  }
+  canReplaceMissingResume() {
+    return this.groupTerminal && !!this.options.resumeId && !this.readyDone && !this.closed && !this.launchFailed
+      && !this.resumeReplaced && !dshLockBusyText(this.output);
+  }
+  // 原会话读不出来：结束这次进程，去掉启动参数里的接回会话号，用新会话再起一次；新会话 bound 后 session-manager 写回 acpSid。
+  // 写锁（原进程还活着）绝不走这里：换新会话会分叉成两个会话。
+  replaceMissingResume() {
+    const previous = this.options.resumeId;
+    const old = this.pty;
+    console.warn(`[dsh-cli] resume ${previous} not readable; starting a fresh session (pid ${old?.pid}); terminal tail: ${this.safeTail(300)}`);
+    try {
+      const launch = this.options.launch;
+      const env = { ...launch.env }; delete env.DSH_TUI_RESUME_SESSION;
+      const at = launch.args.indexOf('--patch');
+      if (at >= 0 && launch.args[at + 1]) {
+        const file = launch.args[at + 1];
+        const patches = JSON.parse(fs.readFileSync(file, 'utf8'));
+        for (const p of Array.isArray(patches) ? patches : []) if (p && p.id === 'dsh-tui' && p.config) delete p.config.sessionId;
+        fs.writeFileSync(file, JSON.stringify(patches, null, 2));
+      }
+      this.options = { ...this.options, resumeId: null, launch: { ...launch, env } };
+    } catch (error) { this.fail(Object.assign(new Error(`DSH 原会话读不出来，换新会话也没起来：${error.message}`), { code: 'DSH_RESUME_MISSING' })); return; }
+    this.resumeReplaced = { previousSessionId: previous, at: Date.now(), announced: false };
+    this.output = ''; this.bootReady = false; this.bootReadyAt = 0; this.startFailedSeen = false; this.quietWaitSince = 0; this.lastDataAt = 0; this.composerPainted = false;
+    this.pty = null;
+    try { old?.kill(); } catch { /* 旧进程已退出 */ }
+    // 新进程用一份新的事件日志（m15 #907 P1-1）：观察插件写的 ready / bound 不带 pid，旧进程迟到写进旧日志的帧不能翻回新进程的状态。
+    try { this.tail?.close(); } catch { /* 已关 */ }
+    try { logCompact.markInactive(this.log); } catch { /* 只影响压缩 */ }
+    this.log = path.join(path.dirname(this.log), randomUUID() + '.jsonl');
+    fs.writeFileSync(this.log, ''); logCompact.markActive(this.log);
+    this.tail = new JsonlTail(this.log, row => { try { this.observe(row); } catch (error) { this.fail(error); } });
+    this.emit('resume-replaced', { previousSessionId: previous });
+    this.tail.start().then(() => { if (!this.closed && !this.readyDone) this.spawnTerminal(); },
+      error => this.fail(Object.assign(new Error(`DSH 原会话读不出来，换新会话也没起来：${error.message}`), { code: 'DSH_RESUME_MISSING' })));
   }
   // 结构化交接专用的启动看门狗：60 秒没有任何进展（终端输出或事件日志）判失败，不干等满 150 秒；
   // 事件日志报了 ready 却迟迟不 bound，多半是原会话的写入锁还被占着，按 DSH_LOCK_BUSY 快速返回。
@@ -122,9 +180,11 @@ class DshCliSession extends EventEmitter {
       const now = Date.now();
       const stage = this.threadId ? 'bound' : this.bootReady ? 'booted' : this.lastDataAt ? 'painting' : 'starting';
       this.emit('launch-progress', { elapsedMs: now - launchedAt, stage });
-      if (this.bootReady && !this.threadId && now - this.bootReadyAt > boundMs) { this.fail(this.launchFailure(null, { boundTimeout: true })); return; }
+      // ready 后迟迟不 bound 只在接回原会话（resume）时才是撞锁征兆；群聊里的全新会话不按它判。
+      if (this.bootReady && !this.threadId && (this.managed || this.options.resumeId) && now - this.bootReadyAt > boundMs) { this.fail(this.launchFailure(null, { boundTimeout: true })); return; }
       const last = Math.max(launchedAt, this.lastDataAt || 0, this.lastEventAt || 0);
-      if (now - last > stallMs) this.fail(Object.assign(new Error(`DSH 终端 ${Math.round(stallMs / 1000)} 秒没有任何进展`), { code: 'DSH_START_STALLED' }));
+      // 无进展判失败只用于结构化交接；群聊终端冷启动在整机满载时可能长时间不出字，仍按 150 秒启动时限，不误杀正常冷启动。
+      if (this.managed && now - last > stallMs) this.fail(Object.assign(new Error(`DSH 终端 ${Math.round(stallMs / 1000)} 秒没有任何进展`), { code: 'DSH_START_STALLED' }));
     }, Number(this.options.watchdogTickMs) > 0 ? Number(this.options.watchdogTickMs) : 500);
     this.watchdog.unref?.();
   }
@@ -188,9 +248,9 @@ class DshCliSession extends EventEmitter {
   }
   fail(error) {
     // 结构化交接的终端：启动失败只按第一次归类为准（撞锁之后的「startup failed」延时报错和退出不再覆盖原因）。
-    if (this.managed && this.launchFailed && !this.readyDone) return;
+    if (this.launchGuarded && this.launchFailed && !this.readyDone) return;
     // Boot failures occur before the event observer exists; retain the actionable package cause.
-    const classified = this.managed && error && error.code;
+    const classified = this.launchGuarded && error && error.code;
     if (classified && !this.readyDone) this.launchFailed = true;
     if (!classified && /(?:Cannot find|ERR_MODULE_NOT_FOUND|missing)[^\r\n]{0,180}(?:dsh-user-questions|dsh-llm-pi-ai)/i.test(this.output || '')) {
       // 讲清缺的是哪几个同代插件、从哪个目录启动的（2026-11-17）。
@@ -207,12 +267,19 @@ class DshCliSession extends EventEmitter {
         : line && !/^dsh: startup failed/i.test(line) ? line.replace(/\s*\(provider=[^)]*\)/, '') : '';
       error = new Error(`DSH 启动失败${detail ? `——${detail}` : ''}。多半是 DSH 版本和这版 Hub 不配套：请先升级 Hub 到最新版；仍不行点「一键修复 DSH」，或「一键反馈」把这句发给维护人。`);
     }
+    // 未就绪阶段的失败只认第一次（m15 #907 P0-1）：没有错误代码的（输入框没画出来、启动超时、startup failed）也一样，
+    // 之后 F1 收进程触发的「已关闭」和进程退出不再覆盖原因、不再多刷报错。
+    if (this.launchGuarded && !this.readyDone) this.launchFailed = true;
     for (const [id, waiter] of this.sideAsks) { clearTimeout(waiter.timer); waiter.reject(new Error('DSH 终端已断开：' + error.message)); this.sideAsks.delete(id); }
     clearTimeout(this.startTimer); this.readyReject?.(error);
+    // 群聊 DSH 终端还没就绪就失败（输入框没画出来、启动超时、无进展等）：把这次的 DSH 进程收干净，
+    // 不让它挂着占住会话，下次唤醒 / 重发是干净的一次启动（负责人 #904 F1，真机 S31D1）。
+    if (this.groupTerminal && !this.readyDone && !this.closed && this.pty) setImmediate(() => { this.killAndWait().catch(() => {}); });
     if (this.pending) { clearTimeout(this.pending.timer); this.pending.resolve({ ok: false, sendStatus: 'stuck', unconfirmed: true }); this.pending = null; }
     this.apply({ connection: 'disconnected', state: 'failed', reason: error.message });
     // 结构化交接拉起的终端：启动阶段的失败由控制器回滚并写状态行，Hub 自己结束终端也不算错，都不刷 action-error。
-    if (!(this.managed && (!this.readyDone || this.quietClose))) this.emit('action-error', error.message);
+    // 群聊终端（groupTerminal）由 Hub 自己收掉进程（quietClose）时同样不刷。
+    if (!((this.managed && !this.readyDone) || (this.launchGuarded && this.quietClose))) this.emit('action-error', error.message);
   }
   observe(row) {
     this.lastEventAt = Date.now();
@@ -266,7 +333,10 @@ class DshCliSession extends EventEmitter {
     const file = path.join(this.options.home, '.dsh-tui/inject/servers.json');
     for (const end = Date.now() + 55000; Date.now() < end && !this.closed;) {
       let entries = []; try { entries = JSON.parse(fs.readFileSync(file, 'utf8')); } catch {}
-      const painted = /Say something|说点什么|❯/.test((this.output || '').replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, ''));
+      // 输入框画出来一次就记住（负责人 #912，真机 S31M/S31D1）：开场鲸鱼动画每 160 ms 整块重画，等画面静止的几秒里
+      // 会把「说点什么 ❯」挤出 32 KB 的输出窗口，再按窗口判就永远判不到、干等 55 秒。换新会话重新拉起时清掉。
+      if (!this.composerPainted && /Say something|说点什么|❯/.test((this.output || '').replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, ''))) this.composerPainted = true;
+      const painted = this.composerPainted === true;
       if (this.bootReady && painted && Array.isArray(entries) && entries.some(e => e.pid === this.pid && e.sessionId === sessionId
         && path.resolve(e.cwd) === path.resolve(this.options.cwd)) && this.composerQuiet()) {
         if (sessionId !== this.threadId) return;
@@ -437,7 +507,9 @@ class DshCliSession extends EventEmitter {
     return index < 0 ? null : this.pendingSteers.splice(index, 1)[0];
   }
   async send(text, options = {}) {
-    await this.start(); text = String(text).replace(/\r\n?/g, '\n');
+    try { await this.start(); }
+    catch (error) { throw this.groupTerminal ? this.notStartedError(error) : error; }
+    text = String(text).replace(/\r\n?/g, '\n');
     if (!options.configurationCommand && !this.routeChecked) {
       this.routeChecked = true;
       const models = this.routeModels();
@@ -586,8 +658,16 @@ class DshCliSession extends EventEmitter {
   }
   // 首句保护：全新家目录第一次起终端有开场动画，三个就绪信号到齐时打进去的字仍会被吃掉（S2 3 次里 3 次）。
   // 结构化交接拉起的终端再要求画面静止 readyQuietMs（默认 1 秒）；一直不静止最多多等 readyQuietMaxMs（默认 8 秒）。
+  // 群聊 DSH 终端启动没成功（超时、撞写锁、启动前退出、startup failed）：一个字都没贴进去，按「没发出」退回，卡片给重新发送。
+  notStartedError(error) {
+    const why = error?.code === 'DSH_LOCK_BUSY' ? '上一个 DSH 进程还占着这个会话的写入锁'
+      : error?.code === 'DSH_EXITED' ? 'DSH 终端启动前就退出了' : String(error?.message || 'DSH 终端没有启动好');
+    return Object.assign(new Error(`DSH 终端没能启动好（${why}），消息未发出；可点「打开 CLI」看一眼，再重发这条。`),
+      // F1 会把这次进程收掉、成员转休眠：卡片给「恢复后重发」（先恢复成员再发），不给只会落空的「重新发送」（m15 #907 P0-2）。
+      { notSent: true, code: 'cli-not-ready', launchCode: error?.code || null, memberSuspended: true });
+  }
   composerQuiet() {
-    const quietMs = this.managed ? (Number.isFinite(this.options.readyQuietMs) ? this.options.readyQuietMs : 1000) : 0;
+    const quietMs = this.launchGuarded ? (Number.isFinite(this.options.readyQuietMs) ? this.options.readyQuietMs : 1000) : 0;
     if (!(quietMs > 0)) return true;
     const now = Date.now();
     this.quietWaitSince ||= now;
@@ -625,7 +705,16 @@ function readDshCliRecords(file) {
 // 撞写锁的屏幕字样（只在结构化交接拉起的终端上用）。黄区真机（DSH 0.2.1-rc.2 + dsh-tui 0.16.1，3 次里 3 次）：
 //   dsh-tui startup failed: dsh-tui: cannot resume session "<id>": session "<id>" is already owned by an active write handle — …
 // 随后以退出码 1 退出；事件日志只有 ready、没有 bound。其余措辞按常见写法宽松匹配，防版本改字。
-const DSH_LOCK_BUSY_RE = /already owned by an active write handle|active write handle|(?:session|会话)[^\r\n]{0,40}(?:is locked|locked by|already (?:open|in use|attached)|in use by another|被占用|已被锁定|正在被其他)|(?:another|second) (?:writer|process|instance)[^\r\n]{0,40}(?:session|lock)|write lock|写入锁|写锁/i;
+const DSH_LOCK_BUSY_RE = /already owned by an active write handle|mounted by another TUI terminal|holding the session mount ledger|active write handle|(?:session|会话)[^\r\n]{0,40}(?:is locked|locked by|already (?:open|in use|attached)|in use by another|被占用|已被锁定|正在被其他)|(?:another|second) (?:writer|process|instance)[^\r\n]{0,40}(?:session|lock)|write lock|写入锁|写锁/i;
+// 接回原会话失败、且原因是会话读不出来（不是写锁）：DSH 的报错字样。真机整句待 S31D 重跑取回后核对，这里留扩展口。
+const DSH_RESUME_MISSING_PATTERNS = [/not found/i, /does ?n[o']t exist/i, /no such/i, /unknown session/i, /no (?:stored )?(?:session )?log/i];
+function dshResumeMissingText(output) {
+  const plain = String(output || '').replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').replace(/\x1b\][^\x07]*\x07/g, '');
+  const at = plain.search(/cannot resume session/i);
+  if (at < 0 || dshLockBusyText(plain)) return '';
+  const line = plain.slice(at, at + 400);
+  return DSH_RESUME_MISSING_PATTERNS.some(re => re.test(line)) ? line.replace(/\s+/g, ' ').trim() : '';
+}
 function dshLockBusyText(output) {
   const plain = String(output || '').replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').replace(/\x1b\][^\x07]*\x07/g, '');
   const m = DSH_LOCK_BUSY_RE.exec(plain);
@@ -637,4 +726,4 @@ function pidAlive(pid) {
 function readDshCliTranscript(file, options = {}) {
   return readDshCliRecords(file).readTranscript(options);
 }
-module.exports = { DshCliSession, readDshCliTranscript, sameSubmittedText, dshLockBusyText };
+module.exports = { DshCliSession, readDshCliTranscript, sameSubmittedText, dshLockBusyText, dshResumeMissingText, DSH_RESUME_MISSING_PATTERNS };

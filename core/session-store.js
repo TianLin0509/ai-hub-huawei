@@ -178,7 +178,8 @@ function _buildSessionPayload(hubId, data, existing = loadSessionFile(hubId)) {
     ...(data.codeagentRunMode === 'serve' && data.codeagentRemote && require('./codeagent-remote-host').normalizeRemote(data.codeagentRemote).ok
       ? { codeagentRemote: require('./codeagent-remote-host').normalizeRemote(data.codeagentRemote).remote } : {}),
     // 卡片试点：Hub 重启后回到卡片方式，不记「当时开着终端」。
-    ...(data.cardRunMode === 'card' && data.channelPrimary !== 'structured' ? { cardRunMode: 'card', ...(typeof data.cardScope === 'string' && /^[a-f0-9]{24}$/.test(data.cardScope) ? { cardScope: data.cardScope } : {}) } : {}),
+    ...(data.cardRunMode === 'card' && data.channelPrimary !== 'structured' ? { cardRunMode: 'card', ...(typeof data.cardScope === 'string' && /^[a-f0-9]{24}$/.test(data.cardScope) ? { cardScope: data.cardScope } : {}),
+      ...(data.cardFallback === true ? { cardFallback: true } : {}) } : {}),
     ...(data.channelPrimary === 'structured' && typeof data.cardScope === 'string' && /^[a-f0-9]{24}$/.test(data.cardScope) ? { cardScope: data.cardScope } : {}),
     // DSH 结构化会话的家目录范围与终端事件日志（core/dsh-scope.js）：交接、休眠恢复都按它接回同一份会话记录。
     ...require('./dsh-scope').sanitizeDshStructuredFields(data),
@@ -220,6 +221,9 @@ function _buildSessionPayload(hubId, data, existing = loadSessionFile(hubId)) {
     researchSessionId: data.researchSessionId || null,
     hiddenFromSidebar: !!data.hiddenFromSidebar,
     meetingId: data.meetingId || null,
+    ...(data.meetingId && data.groupChatMember === true ? { groupChatMember: true } : {}),
+    // 成员详细配置保存过、还没重启生效的启动配置（「立即重启」按当前配置原地重建后清掉）。
+    ...(data.launchConfigPending === true ? { launchConfigPending: true } : {}),
     lastMessageTime: typeof data.lastMessageTime === 'number' ? data.lastMessageTime : null,
     lastOutputPreview: typeof data.lastOutputPreview === 'string' ? data.lastOutputPreview : '',
     unreadCount: typeof data.unreadCount === 'number' ? data.unreadCount : 0,

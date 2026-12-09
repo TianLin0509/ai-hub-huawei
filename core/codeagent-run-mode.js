@@ -84,4 +84,4 @@ function remoteRelaunchOpts(old = {}) {
   return old && old.codeagentRemote ? { codeagentRemote: old.codeagentRemote, codeagentRemoteRequired: true, codeagentRunMode: SERVE } : {};
 }
 
-module.exports = { PTY, SERVE, MEMBER_CARD, EXCLUDED_PURPOSES, normalizeRunMode, normalizeMemberRunMode, memberCardOpts, hasRunModePreference, configuredRunMode, usesServeRuntime, remoteAllowed, resolveRemote, remoteRelaunchOpts, REMOTE_INVALID_MESSAGE, withRunModeInJson };
+module.exports = { PTY, SERVE, MEMBER_CARD, EXCLUDED_PURPOSES, normalizeRunMode, normalizeMemberRunMode, memberRunModeOff, memberCardOpts, hasRunModePreference, configuredRunMode, usesServeRuntime, remoteAllowed, resolveRemote, remoteRelaunchOpts, REMOTE_INVALID_MESSAGE, withRunModeInJson };

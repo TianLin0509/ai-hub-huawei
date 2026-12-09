@@ -6,6 +6,7 @@
 //   新结构化               ：点「后台」= 纯视图读记录（不交接、不起进程）；「⋯」多「打开真实终端 / 收起真实终端」；
 
 const { backstageClickAction, realTerminalMenuItems, isStructuredSession } = require('./channel-status.js');
+const { groupTurnTerminalBlock } = require('../core/session-channel-wiring');
 
 function sessionChannelClass(session) {
   if (!session) return null;
@@ -16,7 +17,8 @@ function sessionChannelClass(session) {
 
 function legacyTerminalTargets(session, showing) {
   if (!session || !showing || isStructuredSession(session)) return { cardRelay: false, serveTerminal: false };
-  return { cardRelay: session.cardRunMode === 'card', serveTerminal: session.codeagentRunMode === 'serve' };
+  // 多次断线后自动改回终端的卡片会话（cardFallback）：按纯终端处理，不接旧试点的卡片接力。
+  return { cardRelay: session.cardRunMode === 'card' && session.cardFallback !== true, serveTerminal: session.codeagentRunMode === 'serve' };
 }
 
 // 后台按钮的文字与提示。label 为空 = 保持「后台」原文（纯 PTY 与旧试点不变）。
@@ -28,9 +30,13 @@ function backstagePlan(session, channelStatus, { inBackstage = false } = {}) {
 }
 
 // 「⋯」里的真实终端条目：只有结构化会话有。
+// 群聊成员一轮回答进行中：会打开终端的条目置灰，悬停说明「本轮回答完后可打开」（取消登记等其余条目不变）。
+const OPENS_TERMINAL = new Set(['pty', 'pty-now', 'force']);
 function terminalMenuItems(session, channelStatus) {
   if (!isStructuredSession(session)) return [];
-  return realTerminalMenuItems(channelStatus);
+  const items = realTerminalMenuItems(channelStatus);
+  const blocked = groupTurnTerminalBlock(session);
+  return blocked ? items.map(item => (OPENS_TERMINAL.has(item.to) ? { ...item, disabled: true, desc: blocked, info: blocked } : item)) : items;
 }
 
 module.exports = { sessionChannelClass, legacyTerminalTargets, backstagePlan, terminalMenuItems };

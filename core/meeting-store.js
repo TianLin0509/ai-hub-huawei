@@ -81,6 +81,8 @@ function _buildMeetingPayload(id, data) {
     // 串行工作流配置（2026-06-17 maintainer）：群聊可反复用，需重启恢复
     serialWorkflow: (data.serialWorkflow && typeof data.serialWorkflow === 'object') ? data.serialWorkflow : null,
     orchestration: (data.orchestration && typeof data.orchestration === 'object' && data.orchestration.enabled === true) ? data.orchestration : null,
+    // 群级「回答来源」（2026-12-06）：只存 file / transcript，默认（卡片直取）存 null。
+    answerSource: data.answerSource === 'file' || data.answerSource === 'transcript' ? data.answerSource : null,
     // 时间戳
     updatedAt: typeof data.updatedAt === 'number' ? data.updatedAt : now,
     savedAt: now,
@@ -165,6 +167,7 @@ function normalizeMeetingRecord(id, obj, strict = false) {
     if (!Array.isArray(obj.participants)) obj.participants = null;
     if (!obj.serialWorkflow || typeof obj.serialWorkflow !== 'object') obj.serialWorkflow = null;
     if (!obj.orchestration || typeof obj.orchestration !== 'object' || obj.orchestration.enabled !== true) obj.orchestration = null;
+    if (obj.answerSource !== 'file' && obj.answerSource !== 'transcript') obj.answerSource = null;
     if (typeof obj.updatedAt !== 'number') obj.updatedAt = obj.savedAt || 0;
     if (v === 1) {
       // v1 → 缺 title/scene/createdAt/subSessions 等。返回时显式带 schemaVersion=1

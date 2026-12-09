@@ -248,7 +248,9 @@ class Outbox {
     // 修订 3 B2 / 修订 4 第 7 条：先按原生消息 id，再按 clientSubmissionId，最后按剥掉 Hub 包装块的净文本。
     let hit = e.userMessageId ? userEntriesAfterCursor.find(u => fresh(u) && u.id && String(u.id) === e.userMessageId) : null;
     if (!hit && e.clientSubmissionId) hit = userEntriesAfterCursor.find(u => fresh(u) && u.clientSubmissionId && u.clientSubmissionId === e.clientSubmissionId);
-    if (!hit) hit = userEntriesAfterCursor.find(u => fresh(u) && textMatches(u.text, e, cleanText));
+    // 文字兜底不认「明确属于别的提交」的记录（记录带着另一个提交号）：同一句连发、重发时不互相顶替。
+    const otherSubmission = u => !!(u.clientSubmissionId && e.clientSubmissionId && u.clientSubmissionId !== e.clientSubmissionId);
+    if (!hit) hit = userEntriesAfterCursor.find(u => fresh(u) && !otherSubmission(u) && textMatches(u.text, e, cleanText));
     if (hit) { used.add(evidenceKey(hit)); return 'confirmed'; }
     return 'missing';
   }
@@ -273,4 +275,11 @@ function textMatches(recordText, e, cleanText = null) {
   });
 }
 
-module.exports = { Outbox, normalizeText, textHash, textMatches, serializablePayload, MAX_REPLAYS, CLOCK_SKEW_MS };
+/**
+ *
+ * 待发箱里的哈希按基础正文算，文字对不上不代表没送到；补发会让成员收到两遍。交给人（结果不明卡 + 群聊卡片的重试）判断。
+ * 精确身份（userMessageId / clientSubmissionId）能对上的照常确认。
+ */
+function autoReplayAllowed(e) { return e?.source !== 'group'; }
+
+module.exports = { Outbox, normalizeText, textHash, textMatches, autoReplayAllowed, serializablePayload, MAX_REPLAYS, CLOCK_SKEW_MS };

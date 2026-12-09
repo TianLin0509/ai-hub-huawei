@@ -22,6 +22,24 @@ function unknownSubmissionIds(submission) {
   return ids;
 }
 
+function answerFromItems(items) {
+  const all = [], afterTool = [];
+  let sawTool = false;
+  const ordered = [...items].sort((a, b) => (a.hubItemOrder ?? a.hubStartedAt ?? 0) - (b.hubItemOrder ?? b.hubStartedAt ?? 0));
+  for (const item of ordered) {
+    if (item.type === 'acpTool') {
+      sawTool = true;
+      afterTool.length = 0;
+    } else if (item.type === 'agentMessage' && !item.hubFailureNotice && !item.id?.endsWith(':message:hub-exit')) {
+      const text = item.text || '';
+      all.push(text);
+      if (sawTool) afterTool.push(text);
+    }
+  }
+  if (!sawTool) return all.join('\n\n').trim();
+  return afterTool.join('\n\n').trim() || all.findLast(text => text.trim())?.trim() || '';
+}
+
 // Output tokens for the turn speed. DSH and ZCode return them with the prompt
 // result. Qwen does not; its own usage log in the isolated home records each
 // call's output and API duration, which is exactly the generation time.
@@ -209,7 +227,7 @@ class AcpSession extends EventEmitter {
         if (exited) {
           this.apply({ type: 'submission', submission: { ...this.runtime.submission, status: 'unknown', error: error.message } });
           const id = exited.turnId + ':message:hub-exit';
-          const item = { id, type: 'agentMessage', text: require('./backend-exit-text').backendExitedText(this.label, error.message), hubStartedAt: Date.now() };
+          const item = { id, type: 'agentMessage', hubFailureNotice: true, text: require('./backend-exit-text').backendExitedText(this.label, error.message), hubStartedAt: Date.now() };
           this.items.set(id, item);
           exited.reject(error);
           // 这一行逐条落盘（和流式输出同一条路），重启会话或重开 Hub 后卡片上仍是这句原因。
@@ -267,7 +285,8 @@ class AcpSession extends EventEmitter {
       const uncertain = [...this.history.values()].some(turn => turn.status === 'inProgress');
       this.apply({ type: 'snapshot', thread: { id: sessionId, status: { type: 'idle' }, turns: [] } });
       // 子类可按自己的证据（如 CodeAgent 会话记录）先把上次没结束的轮次收尾；收不了才报「结果不明」。
-      const settled = !!this.settleUnfinishedOnResume?.({ uncertain });
+      const settled = this.settleUnfinishedOnResume && await this.settleUnfinishedOnResume({ uncertain });
+      if (!current()) throw new Error('ACP 初始化期间连接已变化');
       if (uncertain && !settled) {
         const submission = this.runtime.submission || {};
         this.apply({ type: 'submission', submission: { ...submission, status: 'unknown', error: '进程中断前轮次无终态，请核对原生会话' } });
@@ -338,6 +357,12 @@ class AcpSession extends EventEmitter {
   cancelStart() {
     if (this.active || this.runtime.connection !== 'connecting' || !this.bootstrapping) return false;
     this.startCancelRequested = true;
+    // 计数给等着启动的发送（send）和子类（CodeAgent serve 不把它当 serve 故障）认「是用户取消的」（并入 main，负责人 #793）。
+    this.startCancelSeq = (this.startCancelSeq || 0) + 1;
+    // 被取消的这条连接与这次启动：子类据此不把随后的断线当故障自动重连 / 改回终端（复核 d97355388 P1-1）；
+    // 之后的发送撞上这次启动的失败时报「已取消启动…点重新启动」，不露「进程已退出」（P1-3）。reconnect 时清掉。
+    this.startCancelledClient = this.client;
+    this.startCancelledReady = this.ready;
     this.client?.close();
     return true;
   }
@@ -388,7 +413,7 @@ class AcpSession extends EventEmitter {
       const thought = update.sessionUpdate === 'agent_thought_chunk';
       const key = update.messageId || (thought ? 'thought' : 'message') + ':' + this.segment;
       const id = this.active.turnId + ':' + (thought ? 'thought:' : 'message:') + key;
-      const item = this.items.get(id) || { id, type: thought ? 'reasoning' : 'agentMessage', text: '', hubStartedAt: Date.now() };
+      const item = this.items.get(id) || { id, type: thought ? 'reasoning' : 'agentMessage', text: '', hubStartedAt: Date.now(), hubItemOrder: this.items.size };
       item.text += update.content.text;
       if (thought) { item.summary = [item.text]; item.hubLastAt = Date.now(); }
       this.backstage.chunk(this.active.turnId,item,update.content.text);
@@ -398,7 +423,7 @@ class AcpSession extends EventEmitter {
     } else if (['tool_call', 'tool_call_update'].includes(update.sessionUpdate)) {
       if (!update.toolCallId) throw new Error('ACP 工具更新缺少 ID');
       const id = this.active.turnId + ':tool:' + update.toolCallId;
-      const prior = this.items.get(id) || { id, type: 'acpTool', hubStartedAt: Date.now() };
+      const prior = this.items.get(id) || { id, type: 'acpTool', hubStartedAt: Date.now(), hubItemOrder: this.items.size };
       const now = Date.now(), ended = ['completed', 'failed'].includes(update.status);
       this.items.set(id, { ...prior, ...update, id, type: 'acpTool',
         status: update.status === 'in_progress' || update.status === 'pending' ? 'inProgress' : update.status || prior.status,
@@ -480,9 +505,11 @@ class AcpSession extends EventEmitter {
     return {...options,attachments:plan.attach,imageNote:plan.note || options.imageNote || '',imagesPlanned:true};
   }
   async send(text, options = {}) {
+    const cancelSeq = this.startCancelSeq || 0;
     try {
     if(this.storageError)throw new Error('ACP 历史保存失败：'+this.storageError.message);
     await this.start();
+    if (options.shouldSubmit && !options.shouldSubmit()) throw new Error('消息已取消，未发送');
     if(typeof text!=='string' || !text.trim())throw new Error('消息不能为空');
     options=this._planAttachments(text,options);
     if(this.closed || this.runtime.connection!=='connected')throw new Error('ACP 未连接');
@@ -494,7 +521,14 @@ class AcpSession extends EventEmitter {
     // 上一条结果不明时只防它被重发（同一提交 ID 再来一律拒）；用户新打的消息照常发，旧轮可能还在跑就按排队机制排在它后面。
     if(options.clientSubmissionId && unknownSubmissionIds(this.runtime.submission).includes(options.clientSubmissionId))
       throw new Error(UNKNOWN_RESEND_REFUSED);
-    }catch(error){error.notSent=true;throw error;}
+    }catch(error){
+      // 这条在等启动时用户取消了启动（cancelStart）：另起一个错误标 startCancelled，群聊据此按「已停止（成员还没收到这条）」结算。
+      // 不在原错误上打标：启动失败的错误对象会被之后每次 start() 复用，下一条就会冒充「已停止」。
+      if ((this.startCancelSeq || 0) !== cancelSeq) throw Object.assign(new Error(error?.message || String(error)), { notSent: true, startCancelled: true, cause: error });
+      // 用户早先取消了启动、还没点「重新启动」：说清是取消了启动（runtime.reason），不报底层的「进程已退出」（复核 d97355388 P1-3）。
+      if (this.startCancelledReady && this.ready === this.startCancelledReady && this.runtime.reason)
+        throw Object.assign(new Error(this.runtime.reason), { notSent: true, startCancelledEarlier: true, cause: error });
+      error.notSent=true;throw error;}
     // Commands keep their native command semantics; they are never silently queued.
     if(text.trimStart().startsWith('/'))return this._send(text,options);
     return this.promptQueue.submit(text,options);
@@ -558,16 +592,20 @@ class AcpSession extends EventEmitter {
     const turnId = randomUUID(), at = Date.now();
     const beforeRuntime=this.runtime;
     options.beforeStart?.();
+    const externalPrompt = options.externalPrompt === true;
+    const requireTranscriptIdentity = options.requireTranscriptIdentity === true;
     this.items = new Map([[turnId + ':user', { id: turnId + ':user', type: 'userMessage', clientId: id,
+      ...(externalPrompt ? { externalPrompt } : {}),
       content: [{ type: 'text', text },...(options.attachments || [])], hubStartedAt: at, ...(options.imageNote ? { hubNotice: options.imageNote } : {}) }]]);
     this.segment = 0;
     this.history.set(turnId, { id: turnId, status: 'inProgress', model:this.currentModel, hubStartedAt: at, items: [...this.items.values()] });
+    if (requireTranscriptIdentity) this.history.get(turnId).requireTranscriptIdentity = true;
     // 新提交继承之前所有还没核对的结果不明消息，连续几条不明都各留一个核对入口。
     const priorUnknown = [...priorUnknownList(this.runtime.submission), ...(unknownPrior ? [withoutPrior(unknownPrior)] : [])];
     this.apply({ type: 'submission', submission: { id, digest, submittedAt: at, status: 'submitting', ...(priorUnknown.length ? { priorUnknown } : {}) } });
     let resolve, reject;
     const ack = new Promise((yes, no) => { resolve = yes; reject = no; });
-    const active = { id, digest, text, turnId, at, ack, resolve, reject };
+    const active = { id, digest, text, turnId, at, ack, resolve, reject, externalPrompt };
     this.active = active;
     // The RPC is in flight even before the first model delta. Keep Stop
     // available during long prefill; the separate receipt remains submitting.
@@ -579,7 +617,7 @@ class AcpSession extends EventEmitter {
       this.runtime={...beforeRuntime,revision:this.runtime.revision+1,submission:{id,digest,status:'rejected',error:error.message,...(priorUnknown.length ? { priorUnknown } : {})}};  // 落盘失败回滚时保留全部待核对的旧消息（含刚才那条结果不明的）
       this.emit('state',this.runtime);throw error;
     }
-    options.onDurable?.();
+    options.onDurable?.({ turnId, threadId: this.threadId, startedAt: at });
     this.backstage.item(turnId,this.items.get(turnId+':user'),true);
     const ackTimeoutMs = this.options.ackTimeoutMs || 60000;
     const ackExpired = () => {
@@ -594,7 +632,8 @@ class AcpSession extends EventEmitter {
       catch (storageError) { this.client.fail(storageError); this.emit('action-error', storageError.message); }
     };
     active.timer = setTimeout(ackExpired, ackTimeoutMs);
-    this.client.request('session/prompt', { sessionId: this.threadId, prompt }, 0).then(result => {
+    this.client.request('session/prompt', { sessionId: this.threadId, prompt, ...(externalPrompt ? { externalPrompt } : {}),
+      ...(requireTranscriptIdentity && this.options.kind === 'codeagent' ? { requireTranscriptIdentity } : {}) }, 0).then(result => {
       if (this.active !== active || this.closed) return;
       this.acknowledge();
       const status = result.stopReason === 'end_turn' ? 'completed' : result.stopReason === 'cancelled' ? 'interrupted' : 'failed';
@@ -621,7 +660,9 @@ class AcpSession extends EventEmitter {
     clearTimeout(active.cancelTimer);
     if (this.runtime.turnId !== active.turnId) this.apply({ type: 'started', threadId: this.threadId, turn: { id: active.turnId } });
     const completedAt = Date.now();
+    const answerText = typeof nativeResult?.answerText === 'string' ? nativeResult.answerText : this.answerText();
     const turn = { ...this.history.get(active.turnId), status, items: [...this.items.values()], hubCompletedAt: completedAt, error,
+      answerText,
       ...acpTurnUsage(this.options, this.threadId, nativeResult, active.at, completedAt, { tokenDetails: this.reportsTokenDetails === true }) };
     this.history.set(active.turnId, turn);
     try { this.persist(); }
@@ -631,27 +672,39 @@ class AcpSession extends EventEmitter {
       this.history.set(active.turnId, { ...turn, status:'inProgress', hubCompletedAt:undefined, error:undefined });
       throw storageError;
     }
-    this.completed.set(active.turnId, { text: this.finalText(), status, completedAt, error });
+    this.completed.set(active.turnId, { text: this.finalText(), answerText, status, completedAt, error, clientSubmissionId: active.id });
     this.trimHistory();
     this.backstage.completed(turn,nativeResult);
     this.apply({ type: 'completed', threadId: this.threadId, turn: { id: active.turnId, status, ...(error ? { error: { message: error } } : {}) } });
     this.lifecycle(status === 'completed' ? 'turn-complete' : status === 'interrupted' ? 'turn-aborted' : 'turn-error',
-      { text: this.finalText(), completedAt, finality: 'provider_final', message: error, durationMs: completedAt - active.at });
+      { text: this.finalText(), answerText, clientSubmissionId: active.id,
+        externalPrompt: active.externalPrompt, completedAt, finality: 'provider_final', message: error, durationMs: completedAt - active.at });
     this.active = null;
     this.changed();
     if(status!=='completed')this.promptQueue.hold('上一轮未正常完成，请确认后发送');
     else this.promptQueue.schedule();
   }
   finalText() { return this.blocks().map(block => block.text).join('\n\n'); }
+  answerText() { return answerFromItems(this.items.values()); }
+  submissionTurnId(clientSubmissionId) {
+    if (!clientSubmissionId) return null;
+    return this.fullHistory().findLast(turn => turn.items?.some(item =>
+      item.type === 'userMessage' && !item.externalPrompt && item.clientId === clientSubmissionId))?.id || null;
+  }
   async readOutcome(turnId) {
     if (!turnId) return null;
-    const turn = this.history.get(turnId);
+    const turn = this.history.get(turnId) || (this.trimmedTurns ? this.fullHistory().find(item => item.id === turnId) : null);
+    const user = turn?.items?.find(item => item.type === 'userMessage');
     const result = this.completed.get(turnId) || (turn && TERMINAL.has(turn.status) ? {
       text: (turn.items || []).filter(i=>i.type==='agentMessage').map(i=>i.text || '').join('\n\n'),
+      answerText: turn.answerText ?? answerFromItems(turn.items || []),
       status: turn.status, completedAt: turn.hubCompletedAt, error: turn.error,
+      recoveryReason: turn.recoveryReason,
+      ...(typeof turn.promptDelivered === 'boolean' ? { promptDelivered: turn.promptDelivered } : {}),
     } : null);
     if (!result) return null;
     return {hubSessionId:this.options.id,threadId:this.threadId,turnId,signalSource:BACKEND,
+      clientSubmissionId: user?.clientId, externalPrompt: user?.externalPrompt === true,
       ...result,abortedAt:result.completedAt,message:result.error,errorInfo:result.error,finality:'provider_final'};
   }
   blocks() { return [...this.items.values()].filter(item => item.type === 'agentMessage').map(item => ({
@@ -752,7 +805,7 @@ class AcpSession extends EventEmitter {
       client.fail(new Error('ACP 停止未在期限内得到确认；结果未知，请核对原生记录，不会自动重发'));
     }, timeoutMs);
     this.apply({ type:'cancelling', threadId:this.threadId, turnId:active.turnId, deadlineAt:Date.now() + timeoutMs });
-    this.promptQueue.hold('已停止，待发送消息保留供你确认');
+    this.promptQueue.hold('已停止，其他排队消息也已保留，可确认后发送');
     this.persist();
     try {
       const cancel = client.notify('session/cancel', { sessionId:this.threadId });
@@ -994,6 +1047,8 @@ class AcpSession extends EventEmitter {
     this.emit('state', this.runtime);
     this.active = null;
     this.startCancelRequested = false;
+    this.startCancelledClient = null;
+    this.startCancelledReady = null;
     // 启动中取消或超时后重新启动：这时还没接上会话（threadId 为空），沿用原来要接回的会话 id，
     // 不能用空值覆盖——否则会静默新建一个空会话，丢掉原会话（审查 P1-2）。
     if (!fresh && this.threadId) this.options.resumeId = this.threadId;
@@ -1040,7 +1095,7 @@ class AcpSession extends EventEmitter {
 // 休眠会话（进程没起）读 Hub 自己存的 ACP 历史（Hermes 用；审查 P1-1）。配置域对不上或没存过时返回 null。
 // throwOnError（引用会话用）：只有「记录不存在」返回 null，锁库、损坏、配置域对不上都抛出，调用方给人话原因；
 // 默认（卡片视图）照旧读不到就返回 null。
-function readStoredAcpTranscript({ id, kind, cwd, profileId, storeDir, throwOnError = false }, options = {}) {
+function withStoredAcpSession({ id, kind, cwd, profileId, storeDir, throwOnError = false }, read) {
   if (!id || !storeDir || !cwd) return null;
   const file = path.join(storeDir, createHash('sha256').update(id).digest('hex') + '.json');
   if (!fs.existsSync(file + '.sqlite') && !fs.existsSync(file)) return null;
@@ -1049,7 +1104,32 @@ function readStoredAcpTranscript({ id, kind, cwd, profileId, storeDir, throwOnEr
     try { reader.loadHistory(); } catch (error) { if (throwOnError) throw error; return null; }
     if (!reader.saved) return null;
     reader.threadId = reader.saved.sessionId || null;
-    return reader.readTranscript(options);
+    return read(reader);
   } finally { try { reader._historyStore?.close(); } catch (_) {} try { reader.backstage?.close?.(); } catch (_) {} }
 }
-module.exports = { acpReplayTurns, AcpSession, BACKEND, acpTurnUsage, readStoredAcpTranscript, unknownSubmissionIds };
+
+function readStoredAcpTranscript(config, options = {}) {
+  return withStoredAcpSession(config, reader => reader.readTranscript(options));
+}
+
+function readStoredAcpSubmission(config, clientSubmissionId, readUnfinished) {
+  return withStoredAcpSession(config, reader => {
+    if (config.sessionId && reader.threadId !== config.sessionId) return null;
+    const turn = reader.saved.turns.findLast(item => item.items?.some(user =>
+      user.type === 'userMessage' && !user.externalPrompt && user.clientId === clientSubmissionId));
+    if (!turn) {
+      const queued = reader.saved.pendingPrompts || [];
+      const held = config.withdrawHeld && queued.some(record => record.id === clientSubmissionId);
+      if (held) reader.historyStore().sync({ ...reader.saved, pendingPrompts: queued.filter(record => record.id !== clientSubmissionId) });
+      return { held };
+    }
+    const archived = reader.readOutcome(turn.id);
+    const recovered = !TERMINAL.has(turn.status) || ['hub_restart_interrupted', 'serve_restart_interrupted',
+      'serve_restart_not_delivered'].includes(turn.recoveryReason)
+      ? readUnfinished?.({ sessionId: reader.threadId, turn }) : null;
+    return Promise.all([archived, recovered]).then(([previous, outcome]) => ({ turnId: turn.id, outcome: outcome
+      ? { ...outcome, turnId: turn.id, clientSubmissionId, signalSource: BACKEND } : previous }));
+  });
+}
+
+module.exports = { acpReplayTurns, AcpSession, BACKEND, acpTurnUsage, answerFromItems, readStoredAcpTranscript, readStoredAcpSubmission, unknownSubmissionIds };

@@ -19,8 +19,13 @@ class AcpPromptQueue {
   save() { this.session.persist();this.publish(); }
   hold(reason) {
     if(!this.records.length)return;
+    const queued = this.records.filter(record => record.status !== 'held');
     for(const record of this.records) {record.status='held';record.reason=reason;}
     this.save();
+    for (const record of queued) this.notify('queue-held', record);
+  }
+  notify(type, record) {
+    this.session.lifecycle?.(type, { clientSubmissionId: record.id, reason: record.reason });
   }
   async submit(text, options) {
     const s=this.session,id=options.clientSubmissionId || randomUUID(),digest=fingerprint(text,options.attachments);
@@ -32,7 +37,8 @@ class AcpPromptQueue {
     if(s.active?.id===id) {if(s.active.digest!==digest)throw new Error('同一提交 ID 的正文或附件已变化');return s.active.ack;}
     if(this.records.length>=20 || this.records.reduce((n,r)=>n+r.text.length,0)+text.length>2*1024*1024)throw Object.assign(new Error('待发送消息已满，请先处理队列'),{notSent:true});
     // 图片附带计划随记录保存并透传（2026-12-04）：_send 不再重新规划，卡片下的灰字说明不丢。
-    const record={id,digest,text,attachments:options.attachments || [],...(options.imagesPlanned?{imagesPlanned:true,imageNote:options.imageNote || ''}:{}),status:'queued',createdAt:Date.now()};
+    const record={id,digest,text,attachments:options.attachments || [],...(options.imagesPlanned?{imagesPlanned:true,imageNote:options.imageNote || ''}:{}),
+      ...(options.requireTranscriptIdentity ? {requireTranscriptIdentity:true}:{}),status:'queued',createdAt:Date.now()};
     this.records.push(record);
     try {this.save();}catch(error){this.records=this.records.filter(r=>r!==record);this.publish();error.notSent=true;throw error;}
     if(!s.active && !this.launching)return this.dispatch(record);
@@ -42,23 +48,29 @@ class AcpPromptQueue {
   async dispatch(record) {
     const s=this.session;
     this.launching=record;
-    let durable=false;
+    let durable=false, dequeued=false;
     try {
       return await s._send(record.text,{clientSubmissionId:record.id,attachments:record.attachments,
         ...(record.imagesPlanned?{imagesPlanned:true,imageNote:record.imageNote || ''}:{}),
-        onDurable:()=>{durable=true;},
+        ...(record.requireTranscriptIdentity ? { requireTranscriptIdentity: true } : {}),
+        onDurable:binding=>{
+          durable=true;
+          if (binding?.turnId) s.lifecycle('submission-bound', { ...binding, clientSubmissionId: record.id });
+        },
         beforeStart:()=>{
-          if(record.status!=='queued' || s.closed)throw new Error('消息已暂停，未发送');
+          if(record.status!=='queued' || s.closed || !this.records.includes(record))throw new Error('消息已暂停，未发送');
+          dequeued=true;
           this.records=this.records.filter(r=>r!==record);this.publish();
         }});
     } catch(error) {
-      if(!durable && !this.records.includes(record))this.records.unshift(record);
+      if(!durable && dequeued && !this.records.includes(record))this.records.unshift(record);
       if(this.records.includes(record)) {
         record.status='held';record.reason=error.message;
         try{this.save();}catch(storageError){error.queueStorageError=storageError;this.publish();}
+        this.notify('queue-dispatch-failed', record);
       }
       throw error;
-    } finally {this.launching=null;this.schedule();}
+    } finally {this.launching=null;if(record.status==='held')this.publish();this.schedule();}
   }
   schedule() {
     if(this.scheduled)return;
@@ -71,6 +83,21 @@ class AcpPromptQueue {
       const record=this.records.find(r=>r.status==='queued');
       if(record)this.dispatch(record).catch(error=>s.emit('action-error','待发送消息未完成：'+error.message));
     });
+  }
+  removeUnsent(id, { heldOnly = false } = {}) {
+    const index = this.records.findIndex(record => record.id === id && (!heldOnly || record.status === 'held'));
+    if (index < 0) return false;
+    const [record] = this.records.splice(index, 1);
+    try { this.save(); }
+    catch (error) {
+      // The old disk snapshot is restored held on restart. In this process,
+      // hold it too so a failed save cannot launch a withdrawn message.
+      record.status = 'held';
+      record.reason = '撤回未能保存，消息已暂停发送';
+      this.records.splice(index, 0, record);
+      throw error;
+    }
+    return true;
   }
   action(id, action, epoch) {
     const s=this.session;
@@ -85,6 +112,7 @@ class AcpPromptQueue {
     }else throw new Error('未知队列操作');
     try {this.save();}
     catch(error){this.records=previous;this.publish();throw error;}
+    if (action === 'remove') this.notify('queue-removed', record);
     this.schedule();return {ok:true};
   }
 }

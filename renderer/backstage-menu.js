@@ -40,7 +40,10 @@ function createBackstageMenu({ document: doc, isSplit, onSingle, onSplit, onErro
       info.hidden = !item.info;
       if (info.title !== (item.info || '')) info.title = item.info || '';
     }
-    const tip = item.info ? `${item.label || ''}：${item.info}` : '';
+    // 置灰条目（群聊回答进行中）：不可点，悬停直接给原因。
+    node.disabled = item.disabled === true;
+    if (item.disabled) node.setAttribute?.('aria-disabled', 'true'); else node.removeAttribute?.('aria-disabled');
+    const tip = item.disabled ? (item.info || '') : item.info ? `${item.label || ''}：${item.info}` : '';
     if (tip) node.title = tip; else node.removeAttribute?.('title');
   }
   function close() { menu.hidden = true; trigger.setAttribute('aria-expanded', 'false'); }
@@ -96,6 +99,7 @@ function createBackstageMenu({ document: doc, isSplit, onSingle, onSplit, onErro
     finally { busy = false; trigger.disabled = false; sync(!root.hidden); trigger.focus(); }
   });
   for (const node of [forceItem, altItem]) node?.addEventListener('click', async () => {
+    if (node.disabled || node.getAttribute?.('aria-disabled') === 'true') return;
     close();
     try {
       if (typeof onTerminal === 'function' && typeof terminalItems === 'function') await onTerminal(node.dataset.to || 'pty');

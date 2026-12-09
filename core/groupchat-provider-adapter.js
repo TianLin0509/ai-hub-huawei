@@ -14,6 +14,7 @@ class GroupChatProviderAdapter {
     this.nativeOnly = options.nativeOnly === true;
     this.family = normalizeProviderFamily(kind);
     this.codeagentCard = this.nativeOnly && options.codeagentCard === true;
+    this.directAnswer = options.directAnswer === true;
     this.nativeSource = this.codeagentCard || require('./acp-profiles').isAcpKind(kind) ? 'acp' : 'codex-app-server';
     // ACP 类 kind 跑在终端里（DSH CLI、千问 CLI 等）时，回合事件来源是 provider-cli / qwen-cli，同样是权威信号。
     this.nativeSources = this.nativeSource === 'acp' && !this.codeagentCard ? ACP_FINAL_SOURCES : new Set([this.nativeSource]);
@@ -28,6 +29,7 @@ class GroupChatProviderAdapter {
       // Codex exposes a real turn id. Once an attempt has bound one, refusing
       // an unscoped completion is safer than attaching it to the wrong turn.
       requireProviderTurn: this.family === 'codex' || this.family === 'claude' || this.nativeSource === 'acp',
+      strictAcpTurn: this.codeagentCard,
       ...options,
     });
   }
@@ -39,7 +41,7 @@ class GroupChatProviderAdapter {
     if (attempt && !this.codeagentCard && !isAuthoritativeFinalSignal(this.kind, source)) {
       return { accepted: false, reason: 'non_final_signal', identity };
     }
-    const text = String(event.text || '').trim();
+    const text = this.resultText(event).trim();
     if (this.nativeSources.has(event.signalSource)) {
       return {accepted:true,status:'completed',text,identity,emptyResult:!text};
     }
@@ -80,7 +82,7 @@ class GroupChatProviderAdapter {
     return {
       accepted: true,
       status: 'errored',
-      text: String(event.text || ''),
+      text: this.resultText(event),
       reason: failure.code,
       failure,
       identity,
@@ -90,13 +92,21 @@ class GroupChatProviderAdapter {
   aborted(attempt, event = {}) {
     const identity = this.match(attempt, event, { requireProviderTurn: false });
     if (!identity.ok) return { accepted: false, reason: identity.reason, identity };
+    const recoveryReason = this.codeagentCard && event.signalSource === 'acp'
+      && ['serve_restart_interrupted', 'serve_restart_not_delivered'].includes(event.recoveryReason) ? event.recoveryReason : null;
     return {
       accepted: true,
       status: 'interrupted',
-      text: String(event.text || ''),
-      reason: 'provider_aborted',
+      text: recoveryReason ? '' : this.resultText(event),
+      reason: recoveryReason || 'provider_aborted',
+      ...(recoveryReason ? { failure: classifyProviderFailure({ reason: recoveryReason }),
+        promptDelivered: recoveryReason !== 'serve_restart_not_delivered' } : {}),
       identity,
     };
+  }
+
+  resultText(event) {
+    return String((this.directAnswer && event.signalSource === 'acp' ? event.answerText : event.text) || '');
   }
 }
 

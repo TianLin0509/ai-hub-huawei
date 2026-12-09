@@ -360,6 +360,21 @@ test('真实链路·慢败空窗：改建期间 getSession 不为空（带过渡
   assert.equal(chain.native().delivered.length, 1);
 });
 
+test('改建结果返回成功时，已回落的旧卡片驱动仍不能收到消息', async t => {
+  const chain = realChain(t);
+  const old = chain.manager.sessions.get('chain-1');
+  old.info.codeagentRunMode = 'pty';
+  old.pty.fellBack = true;
+  const send = t.mock.method(old.pty, 'send', async () => ({ ok: true }));
+  chain.manager._beginServeFallback('chain-1', old.info);
+  const waiting = chain.watcher.sendToPty('chain-1', '别发给旧通道', 'codeagent');
+  chain.manager.endServeFallback('chain-1', true);
+  const receipt = await waiting;
+  assert.equal(receipt.error, 'card-fallback-failed');
+  assert.equal(receipt.notSent, true);
+  assert.equal(send.mock.callCount(), 0);
+});
+
 test('冷却按最终生效的账号目录：号池 A 冷却只拦 A，不拦健康的 B；个人号冷却不误拦号池 B', () => {
   const manager = new SessionManager();
   let pick = 'A';

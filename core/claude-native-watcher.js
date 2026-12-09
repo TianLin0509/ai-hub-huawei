@@ -1,16 +1,27 @@
 'use strict';
 
-function createClaudeNativeWatcher(driver, { sid, label, submissionId, attemptId, runId, onPartial, onProgress }) {
+// 群聊里请 Claude 成员停下后，最多等这么久的引擎确认；还没确认就按「已停止（没收到确认，可重新发送）」收尾，
+// 不让卡片一直停在进行中（引擎自己的停止期限 60 秒到了只把会话标成待核对，不会结算这条提交）。
+const STOP_CONFIRM_MS = 30_000;
+
+function createClaudeNativeWatcher(driver, { sid, label, submissionId, attemptId, runId, onPartial, onProgress, stopConfirmMs = STOP_CONFIRM_MS }) {
   if (!submissionId) throw new Error('Native watcher requires the dispatched submission ID');
   let settled = false;
+  let stopTimer = null;
+  let stopReason = null;
+  let streamedText = '';
+  // 已经流出的正文：兜底收尾时引擎还没给最终文本（finalText 为空），用它保留「停止前的部分内容」。
+  const answerSoFar = record => streamedText
+    || driver.transcript?.().find(item => item.id === record?.userMessageId + ':assistant')?.text || '';
   let resolveWait;
   let started = false;
   let lastProgress = '';
   const promise = new Promise(resolve => { resolveWait = resolve; });
   const cleanup = () => {
+    clearTimeout(stopTimer);
     driver.off('lifecycle', onLifecycle); driver.off('state', onState); driver.off('item', onItem);
   };
-  const settle = (status, record, reason = null) => {
+  const settle = (status, record, reason = null, partialText = '') => {
     if (settled) return;
     settled = true; cleanup();
     // Group members share one failure vocabulary, so a Claude seat says
@@ -32,7 +43,7 @@ function createClaudeNativeWatcher(driver, { sid, label, submissionId, attemptId
     resolveWait({ sid, label, attemptId, runId, submissionId, status,
       ...(failure ? { failure } : {}), ...(tokens ? { tokens } : {}),
       displayMessages: require('./claude-native-transcript').claudeDisplayMessages(record),
-      text: record?.finalText || '', reason, completedAt: record?.completedAt || Date.now(),
+      text: record?.finalText || partialText || '', reason, completedAt: record?.completedAt || Date.now(),
       providerTurnId: null, userMessageId: record?.userMessageId || null,
       signalSource: 'claude-stream-json', finality: status === 'completed' ? 'provider_final' : status });
   };
@@ -40,7 +51,9 @@ function createClaudeNativeWatcher(driver, { sid, label, submissionId, attemptId
     const record = driver.records.get(submissionId);
     if (!record) throw new Error('Native submission record is missing');
     if (['completed', 'failed', 'interrupted'].includes(record.status)) {
-      settle(record.status === 'failed' ? 'errored' : record.status, record, driver.runtime.reason);
+      // 群聊停下的（引擎确认了）：原因记成群聊给的停止原因（谁停的），引擎的停止文字不覆盖它。
+      settle(record.status === 'failed' ? 'errored' : record.status, record,
+        record.status === 'interrupted' && stopReason ? stopReason : driver.runtime.reason);
     } else if (['unknown', 'content-mismatch', 'rejected'].includes(record.status)
         || driver.closed || (driver.unreconciled && record.status === 'queued')) {
       settle('errored', record, 'native_submission_requires_reconciliation');
@@ -68,6 +81,7 @@ function createClaudeNativeWatcher(driver, { sid, label, submissionId, attemptId
     const record = driver.records.get(submissionId);
     if (!record || event.userMessageId !== record.userMessageId || !onPartial) return;
     const answer = driver.transcript().find(item => item.id === record.userMessageId + ':assistant');
+    if (answer?.text) streamedText = answer.text;
     try {
       onPartial({ sid, label, attemptId, runId, submissionId, status: 'streaming',
         displayMessages: require('./claude-native-transcript').claudeDisplayMessages(record),
@@ -90,7 +104,20 @@ function createClaudeNativeWatcher(driver, { sid, label, submissionId, attemptId
     },
     isSettled: () => settled,
     supersede() { settle('superseded', driver.records.get(submissionId), 'new_dispatch'); },
-    interrupt() { /* Dispatcher sends one protocol interrupt; only its result confirms stopping. */ },
+    // Dispatcher sends one protocol interrupt; its result normally confirms stopping. Without a confirmation
+    // within stopConfirmMs the card settles as stopped-unconfirmed so it never stays in progress.
+    interrupt(_text, reason) {
+      if (settled) return undefined;
+      stopReason = reason || 'user_interrupt';
+      if (!stopTimer) {
+        stopTimer = setTimeout(() => {
+          const record = driver.records.get(submissionId);
+          if (!settled) settle('interrupted', record, 'stop_unconfirmed', answerSoFar(record));
+        }, stopConfirmMs);
+        stopTimer.unref?.();
+      }
+      return undefined;
+    },
     markProcessExit() { settle('errored', driver.records.get(submissionId), 'native_connection_lost'); },
     getAttemptIdentity: () => ({ attemptId, runId, submissionId }),
   };

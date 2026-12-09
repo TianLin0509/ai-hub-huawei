@@ -52,6 +52,9 @@ function ensureStableSlotSpecs(slotSpecs, subSessions) {
 }
 
 // 内部运行标记只在主进程里用，不随群聊对象发给界面、写进 state.json（2026-12-03）。
+// 群级「回答来源」（2026-12-06）：'file' = 卡片成员也写回答文件；'transcript' = 旧的记录直取逃生口；其他 = 默认（卡片直取）。
+function normalizeAnswerSource(value) { return value === 'file' || value === 'transcript' ? value : null; }
+
 function publicFields(m) {
   const { _timelineLoaded, _timelineLoadFailedAt, _timelineUnsavedWarned, ...rest } = m;
   return rest;
@@ -111,6 +114,7 @@ class MeetingRoomManager {
       participants: Array.isArray(opts.participants) ? opts.participants.slice() : [0, 1, 2],
       serialWorkflow: cloneSerialWorkflow(opts.serialWorkflow),
       orchestration: cloneOrchestration(opts.orchestration),
+      answerSource: normalizeAnswerSource(opts.answerSource),
     };
     // Hub Timeline phase 1 (in-memory only)
     meeting._timeline = [];
@@ -316,12 +320,13 @@ class MeetingRoomManager {
       'lastMessageTime', 'lastCompletedAt', 'status', 'lastScene', 'scene', 'covenantText',
       'userRenamed', 'autoTitlePending', 'autoTitleGenerated',
       'serialWorkflow', 'workspace', 'workspaceLabel',
-      'completionNotificationEnabled', 'orchestration', 'creationPending',
+      'completionNotificationEnabled', 'orchestration', 'creationPending', 'answerSource',
     ];
     for (const key of allowed) {
       if (key in fields) {
         m[key] = key === 'serialWorkflow' ? cloneSerialWorkflow(fields[key])
-          : key === 'orchestration' ? cloneOrchestration(fields[key]) : fields[key];
+          : key === 'orchestration' ? cloneOrchestration(fields[key])
+          : key === 'answerSource' ? normalizeAnswerSource(fields[key]) : fields[key];
       }
     }
     // Placement is a three-state choice: top / normal / bottom.  Normalize at
@@ -335,7 +340,7 @@ class MeetingRoomManager {
         || 'serialWorkflow' in fields || 'workspace' in fields || 'workspaceLabel' in fields
         || 'lastMessageTime' in fields || 'lastCompletedAt' in fields
         || 'completionNotificationEnabled' in fields || 'orchestration' in fields
-        || 'pinned' in fields || 'bottomed' in fields) {
+        || 'pinned' in fields || 'bottomed' in fields || 'answerSource' in fields) {
       meetingStore.markDirty(meetingId, m);
     }
     return {
@@ -437,6 +442,7 @@ class MeetingRoomManager {
       // 串行工作流配置（2026-06-17 maintainer）：重启恢复
       serialWorkflow: cloneSerialWorkflow(meetingData.serialWorkflow),
       orchestration: cloneOrchestration(meetingData.orchestration),
+      answerSource: normalizeAnswerSource(meetingData.answerSource),
       _timeline: [],
       _cursors: {},
       _nextIdx: 0,
@@ -470,6 +476,8 @@ class MeetingRoomManager {
       return false;
     }
     m._timelineLoaded = true;
+    // state.json 里没有回答来源（旧版本存的）时，从群聊记录文件补回。
+    if (!m.answerSource && normalizeAnswerSource(data.answerSource)) m.answerSource = normalizeAnswerSource(data.answerSource);
     // 读盘失败期间新到的消息只在内存里：读到磁盘记录后接在后面（同发言人、同正文、同时刻的视为同一条），不整份替换掉（2026-12-04 审查）。
     const pending = Array.isArray(m._timeline) ? m._timeline : [];
     const pendingCursors = (m._cursors && typeof m._cursors === 'object') ? m._cursors : {};

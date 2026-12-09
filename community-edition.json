@@ -41,10 +41,9 @@
     "sources": []
   },
   "releaseNotes": [
-    "【Qwen Code】新增 Qwen Code：终端与卡片模式，一键安装",
-    "【功能与体验】新增功能与体验优化"
+    "【群聊】Claude 成员默认走卡片，回答实时显示，异常退出可一键重发｜【群聊】点「停止」立即显示正在停止｜【群聊】成员卡片新增「详细配置」｜【群聊】重新发送/重试点下即有反馈，失败如实说明"
   ],
-  "version": "5.6.280",
+  "version": "5.6.281",
   "upstreamVersion": "1.6.738",
   "upstreamCommit": "1762c396eee7fbfddee828a786db8ed2fba76004",
   "upstreamDirty": false

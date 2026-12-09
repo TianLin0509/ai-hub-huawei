@@ -1,0 +1,12 @@
+{
+  "// note": "Group chat answer cards while a member cold-starts (renderer/groupchat-answer-card-state.js coldStart, 2026-12-08)",
+  "启动超时": "Start timed out",
+  "等待开始": "Waiting to start",
+  "已发出，等待成员开始。": "Sent. Waiting for the member to start.",
+  "（已用 {0} 秒）": " ({0}s so far)",
+  "（卡在首次安全自检）": " (stuck in the first-run safety check)",
+  "这名成员启动超过 3 分钟仍没完成{0}。可以点「打开 CLI」看看卡在哪，或点「重新发送」再试一次。": "This member has not finished starting after 3 minutes{0}. Click \"Open CLI\" to see where it is stuck, or \"Send again\" to retry.",
+  "正在启动成员：首次使用这版 CodeAgent 要先做安全自检，最长约 3 分钟，完成后就开始回答{0}。": "Starting the member: the first use of this CodeAgent version runs a safety check first (up to about 3 minutes); it answers right after{0}.",
+  "正在启动成员（首次还要做安全自检，最长约 3 分钟）{0}…": "Starting the member (the first run also does a safety check, up to about 3 minutes){0}…",
+  "正在启动成员{0}…": "Starting the member{0}…"
+}

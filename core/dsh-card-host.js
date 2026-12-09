@@ -298,6 +298,15 @@ function acquireDshCardHost(scope, { tagFor, capacity = CAPACITY, createClient, 
 }
 
 const structuredHostScope = scope => 'structured:' + scope;
+// 群聊卡片成员的宿主池：每人一个进程（capacity 1），同样带实况旁路；普通卡片会话的池不变。
+const groupChatHostScope = scope => 'groupchat:' + scope;
+// 宿主池名里的权限档后缀：完全放开（或没选）为空串，池名与以前一致；其余档各自一个池（不同档不能共用一个进程）。
+const PERMISSION_CODES = { default: 'd', acceptEdits: 'a', plan: 'p', dontAsk: 'n', auto: 'u' };
+function hostPermissionKey(permissionMode) {
+  const mode = require('./permission-modes').normalize('deepseek-acp', permissionMode);
+  if (!mode || mode === 'bypassPermissions') return '';
+  return '|perm:' + (PERMISSION_CODES[mode] || String(mode).slice(0, 12)).replace(/[^\w-]/g, '');
+}
 
 function livePids() {
   return [...pools.values()].flat().filter(host => !host.stopped).map(host => Number(host.pid)).filter(pid => pid > 0);
@@ -310,4 +319,4 @@ function shutdownDshCardHosts() {
   return hosts.length;
 }
 
-module.exports = { DshCardHost, HostedAcpClient, acquireDshCardHost, shutdownDshCardHosts, structuredHostScope, livePids, CAPACITY, IDLE_CLOSE_MS };
+module.exports = { DshCardHost, HostedAcpClient, acquireDshCardHost, shutdownDshCardHosts, structuredHostScope, groupChatHostScope, hostPermissionKey, livePids, CAPACITY, IDLE_CLOSE_MS };

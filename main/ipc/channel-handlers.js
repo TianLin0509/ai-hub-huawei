@@ -25,8 +25,14 @@ const NOT_MANAGED = '这个会话没有用结构化主通道';
 function validSessionId(id) { return typeof id === 'string' && /^[a-zA-Z0-9_-]{1,200}$/.test(id); }
 const dim = v => (Number.isInteger(v) && v > 0 && v < 1000 ? v : null);
 
-function registerChannelIpc(ipcMain, { getController, onController = null, sendToRenderer = () => {}, logger = console } = {}) {
+function registerChannelIpc(ipcMain, { getController, onController = null, sendToRenderer = () => {}, logger = console, terminalBlock = null } = {}) {
   const controller = () => (typeof getController === 'function' ? getController() : null);
+  // 群聊结构化成员回答进行中不打开真实终端（session-channel-wiring channelTerminalBlock）；没注入时不拦。
+  const blockedTerminal = sessionId => {
+    let reason = null;
+    try { reason = typeof terminalBlock === 'function' ? terminalBlock(sessionId) : null; } catch { reason = null; }
+    return reason ? { ok: false, blocked: true, error: reason, message: reason } : null;
+  };
   let subscribed = null;
   const forward = (c, event, channel) => c.on(event, payload => {
     try { sendToRenderer(channel, payload); }
@@ -54,6 +60,8 @@ function registerChannelIpc(ipcMain, { getController, onController = null, sendT
     if (!['pty', 'structured'].includes(request.to)) return { ok: false, error: '目标通道无效' };
     const c = managed(request.sessionId);
     if (!c) return { ok: false, error: NOT_MANAGED };
+    const refused = request.to === 'pty' ? blockedTerminal(request.sessionId) : null;
+    if (refused) return refused;
     try {
       return await c.takeover(request.sessionId, request.to, { reason: null,
         immediate: request.immediate === true, cold: request.cold === true, cols: dim(request.cols), rows: dim(request.rows) });
@@ -98,6 +106,8 @@ function registerChannelIpc(ipcMain, { getController, onController = null, sendT
     if (!validSessionId(request.sessionId)) return { ok: false, error: '会话 ID 无效' };
     const c = managed(request.sessionId);
     if (!c) return { ok: false, error: NOT_MANAGED };
+    const refused = blockedTerminal(request.sessionId);
+    if (refused) return refused;
     try { return await c.forceTerminal(request.sessionId, { cols: dim(request.cols), rows: dim(request.rows) }); }
     catch (error) { return { ok: false, error: error.message }; }
   });
@@ -121,6 +131,9 @@ function registerChannelIpc(ipcMain, { getController, onController = null, sendT
     if (!validSessionId(request.sessionId)) return { ok: false, error: '会话 ID 无效' };
     const c = managed(request.sessionId);
     if (!c) return { ok: false, error: NOT_MANAGED, message: NOT_MANAGED };
+    // 「打开终端并代为输入」（/login 等）同样会打开真实终端：群聊回答进行中一并拦下，原文由界面放回输入框。
+    const refused = blockedTerminal(request.sessionId);
+    if (refused) return { ...refused, typed: false, notSent: true };
     const text = typeof request.text === 'string' ? request.text : '';
     try { return await c.openTerminalAndType(request.sessionId, text, { cols: dim(request.cols), rows: dim(request.rows) }); }
     catch (error) { return { ok: false, error: error.message, message: error.message }; }

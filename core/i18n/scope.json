@@ -59,6 +59,7 @@
    "renderer/channel-ui.js"
   ],
   "launch": [
+   "renderer/member-detail-modal.js",
    "core/feature-readiness.js",
    "core/first-run-prep.js",
    "core/optional-features.js",

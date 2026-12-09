@@ -65,7 +65,9 @@ const methods = {
       if (verdict.ok) primary = 'structured';
     }
     if (!primary) return NONE;
-    if (!enabled && !opts.channelRuntime) {
+    // 群聊成员的发版开关（runtime.groupChatCardMembers，core/card-run-mode.js）关着：和结构化开关关一样，这次按终端恢复
+    const groupOff = !!opts.meetingId && !require('./card-run-mode').groupChatMembersEnabled(kind, config);
+    if ((!enabled || groupOff) && !opts.channelRuntime) {
       const plan = this._channelPlan(kind, { ...opts, channelRuntime: 'pty', channelManual: false }, freshLaunch, { webRoute });
       return { ...plan, reason: 'switch-off' };
     }
@@ -568,7 +570,30 @@ const methods = {
     if (!this.sessions?.has(sessionId) && this._channelController?.has(sessionId)) this._channelController.unregister(sessionId);
   },
   isChannelRestarting(sessionId) { try { return !!this._channelController?.isRestarting?.(sessionId); } catch { return false; } },
+
+  /**
+   * 群聊里的结构化 Claude 成员：一轮回答进行中不能打开真实终端（冷接会结束 stream-json 进程，本轮回答就收不全）。
+   * 空闲时放行；已经在终端里的不拦。返回拦下的说明（人话），放行返回 null。普通会话恒为 null。
+   */
+  channelTerminalBlock(sessionId) {
+    const entry = this.sessions?.get(sessionId);
+    // 运行态还没刷新时也拦：驱动上有在途提交（active）就算本轮在跑。
+    const busy = entry?.info?.runtimeBackend === 'claude-stream-json' && !!entry.pty?.active;
+    return groupTurnTerminalBlock(entry?.info, { busy });
+  },
 };
+
+const GROUP_TURN_TERMINAL_TEXT = '本轮回答完后可打开';
+const GROUP_TURN_ACTIVE_STATES = new Set(['starting', 'running', 'waiting']);
+// 逃生口（审查 P2-1）：一轮已经跑了这么久（等权限没人批、卡住），不再拦，用户可以打开终端自己处理。
+const GROUP_TURN_BLOCK_MAX_MS = 10 * 60 * 1000;
+function groupTurnTerminalBlock(info, { busy = false, now = Date.now() } = {}) {
+  if (!info?.meetingId || info.channelPrimary !== 'structured' || info.runtimeBackend !== 'claude-stream-json') return null;
+  if (!busy && !GROUP_TURN_ACTIVE_STATES.has(info.nativeRuntime?.state)) return null;
+  const startedAt = Number(info.nativeRuntime?.startedAt) || 0;
+  if (startedAt > 0 && now - startedAt > GROUP_TURN_BLOCK_MAX_MS) return null;
+  return GROUP_TURN_TERMINAL_TEXT;
+}
 
 function install(SessionManager) {
   for (const [name, fn] of Object.entries(methods)) {
@@ -577,4 +602,4 @@ function install(SessionManager) {
   }
 }
 
-module.exports = { install, methods, channelMetaView, NONE };
+module.exports = { install, methods, channelMetaView, NONE, groupTurnTerminalBlock, GROUP_TURN_TERMINAL_TEXT, GROUP_TURN_BLOCK_MAX_MS };

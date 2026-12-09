@@ -29,7 +29,7 @@ const callerHint = () => String(new Error().stack || '').split('\n').slice(3, 9)
 // 放行待发箱时 Hub 自己往终端写的粘贴 / 回车 / Esc 也走 writeToSession，会被「重放期间拒收原始按键」的闸门一并挡掉。
 // 放行投递包在这个上下文里，闸门只放它，用户按键照旧挡。
 const hubDeliveries = new AsyncLocalStorage();
-const { Outbox, MAX_REPLAYS } = require('./outbox');
+const { Outbox, MAX_REPLAYS, autoReplayAllowed } = require('./outbox');
 const { FallbackPolicy } = require('./fallback-policy');
 const { ChannelLease } = require('./channel-lease');
 const registry = require('./registry');
@@ -2183,7 +2183,8 @@ class ChannelController extends EventEmitter {
         const verdict = Outbox.judge(e, tail.userEntries, used, { cleanText: this.host.cleanUserText });
         if (verdict === 'confirmed') st.outbox.markConfirmed(e.id);
         // 自动补发只限「来源确认已死 + 对账完整 + 确实缺这一条」；其余交给人。
-        else if (verdict === 'missing' && sourceExited && tail.complete === true && (e.replayCount || 0) < MAX_REPLAYS) {
+        else if (verdict === 'missing' && sourceExited && tail.complete === true && (e.replayCount || 0) < MAX_REPLAYS
+            && autoReplayAllowed(e)) {
           st.outbox.markReplayDue(e.id); // 退回 pending，下面按序补发（计一次补发）
         } else {
           st.outbox.markUnsure(e.id);

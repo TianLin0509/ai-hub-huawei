@@ -46,7 +46,7 @@ function isProgressUpdateMessage(message) {
  */
 function isUserSpeech(message) {
   if (!message || message.role !== 'user') return false;
-  if (message.systemNote) return false;
+  if (message.systemNote || message.roomQueueStatus) return false;
   if (message.origin === ORIGIN_HUB || message.origin === ORIGIN_SYSTEM) return false;
   if (message.origin === ORIGIN_USER) return true;
   return !message.dispatch;
@@ -125,6 +125,8 @@ function renderTranscriptMarkdown(state, opts = {}) {
     lines.push(`### #${message.seq} ${speakerOf(message)}${meta ? ` · ${meta}` : ''}`, '');
     const body = String(message.content == null ? '' : message.content);
     lines.push(body.length ? body : '（空）', '');
+    // 用户停止的那一轮：记录文件里同样写明，超出内联预算改读 .md 时标注不丢（复核 55b83ad37 P2-2）。
+    if (message.userStopped === true && isUserSpeech(message)) lines.push('（用户已停止这一轮，不用回应这一条）', '');
   }
   if (!kept.length) lines.push('（还没有发言）', '');
   return lines.join(NEWLINE);

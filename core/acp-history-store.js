@@ -84,6 +84,15 @@ class AcpHistoryStore {
     this.items.set(key, ordinal);
   }
   saveItem(turnId, item) { this.transaction(() => this.putItem(turnId, item)); }
+  // 整轮条目换成给定的这一份（核对后改了正文的轮次）：先删库里和缓存里该轮的旧条目再写，重开会话不再复活旧正文（复核 97ada9d7a P1-2）。
+  replaceTurnItems(turnId, items) {
+    this.transaction(() => {
+      if (!this.turns.has(turnId)) throw new Error('ACP 历史缺少所属轮次');
+      this.db.prepare('DELETE FROM items WHERE turn_id=?').run(turnId);
+      for (const key of [...this.items.keys()]) if (key.startsWith(turnId + '\0')) this.items.delete(key);
+      for (const item of items) this.putItem(turnId, item);
+    });
+  }
   sync(snapshot) {
     const { turns, ...metadata } = snapshot;
     const meta = JSON.stringify(metadata);

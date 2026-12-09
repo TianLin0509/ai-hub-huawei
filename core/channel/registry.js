@@ -202,6 +202,13 @@ function structuredFactory(kind) {
 function supportsStructured(kind) { return !!channelFamily(kind); }
 
 const COLLAB_KEYS = ['teamId', 'teamRole', 'meetingId', 'hubTeamMember', 'resumePicker', 'useContinue'];
+// 群聊放行的家族（2026-12-06）：只对普通群聊成员（建群时带 groupChatMember:true）放行，圆桌、交付、赛马、小队等其他会议类型仍排除。
+// Claude 结构化进程按会话各起一个（不共用），群聊成员不带组队身份；
+// 群聊派发经 getNativeClaude 认成原生 Claude，等待路径拿到的是本轮最终回答（result 那条），不靠成员写回答文件。
+const GROUP_CHAT_FAMILIES = new Set(['claude']);
+// 发版开关（core/card-run-mode.js groupChatMembersEnabled）关着时，群聊成员与改动前一样不走结构化。
+const collabKeysFor = (family, o, config = {}) => (GROUP_CHAT_FAMILIES.has(family) && o.groupChatMember === true
+  && require('../card-run-mode').groupChatMembersEnabled(family, config) ? COLLAB_KEYS.filter(k => k !== 'meetingId') : COLLAB_KEYS);
 
 /**
  * 设计 v2 §2.2 准入：这次「新建」能否走结构化。只在新建、单独会话、该家开关开时为真；否则返回原因，调用方走原有解析。
@@ -220,8 +227,8 @@ function structuredEligibility(kind, opts = {}, env = {}) {
   // 只管新建：恢复已有会话按记录里的 channelPrimary 走，不经准入。
   // 分叉（forkCCSessionId）也是接着已有会话往下走，同样不算新建。
   if (String(kind).endsWith('-resume') || o.resumeCCSessionId || o.forkCCSessionId || o.acpSid || o.kimiSid) return { ok: false, reason: 'not-new' };
-  // 组队、群聊、恢复选择器、继续上次：一律 PTY（这些会话要各自一个进程、各带一份身份）。
-  if (COLLAB_KEYS.some(k => !!o[k])) return { ok: false, reason: 'collab' };
+  // 组队、恢复选择器、继续上次：一律 PTY（这些会话要各自一个进程、各带一份身份）；群聊只对 GROUP_CHAT_FAMILIES 放行。
+  if (collabKeysFor(family, o, env?.config || {}).some(k => !!o[k])) return { ok: false, reason: 'collab' };
   // 排除清单引用 codeagent-run-mode（含公开树剪裁段），不复制。
   if (EXCLUDED_PURPOSES.has(o.purpose)) return { ok: false, reason: 'excluded-purpose' };
   // 功能会话显式选了 CodeAgent-Lite：留给原有 Lite 放行路径，结构化不接手。
@@ -257,4 +264,4 @@ function resetRegistry() { adapterOverrides.clear(); factoryOverrides.clear(); a
 
 module.exports = { FAMILIES, adapterFor, structuredFactory, supportsStructured, structuredEligibility, channelFamily, noopAdapter,
   STRUCTURED_DEFAULTS, STRUCTURED_AVAILABLE, STRUCTURED_DEFAULTS_REV, savedStructuredSwitches, isLegacyFrozenSwitches, structuredSwitchKey, structuredEnabledFor, normalizeStructuredSwitches, structuredRouteAllowed,
-  registerAdapter, registerStructuredFactory, resetRegistry, ADAPTER_FILE, FAMILY_KIND, FAMILY_LABEL, ACP_CLI_KINDS };
+  registerAdapter, registerStructuredFactory, resetRegistry, ADAPTER_FILE, FAMILY_KIND, FAMILY_LABEL, ACP_CLI_KINDS, GROUP_CHAT_FAMILIES };

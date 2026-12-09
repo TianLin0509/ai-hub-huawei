@@ -9,6 +9,56 @@ const CLAUDE_MCP_PROFILES = new Set(['full', 'lean', 'browser', 'wireless']);
 const CODEX_MCP_PROFILES = new Set(['none', 'full', 'lean', 'browser', 'wireless']);
 const CODEX_SPEED_TIERS = new Set(['standard', 'inherit', 'fast', 'flex']);
 
+// 群聊成员「详细配置」（2026-12-06）：成员卡右下角弹窗里选的、启动中心才有的那部分选项，存在 slot.detail。
+// 只认白名单字段和合法取值，不认的一律丢掉（等于没选，成员按原来的默认启动）；没有 detail 时成员创建参数与改版前完全一致。
+// 远程（SSH）运行方式群聊不支持，这里不认。
+const MEMBER_ACCOUNT_ID = /^[A-Za-z0-9][A-Za-z0-9_.@-]{0,79}$/;
+const POOL_ACCOUNT_ID = /^[A-Za-z0-9_-]{1,64}$/;
+const COMPANY_PROXY_PICK = /^(?:[a-z0-9]{6,16}|personal)$/;
+function sanitizeMemberDetail(kind, detail) {
+  if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return null;
+  const base = String(kind || '').replace(/-resume$/, '');
+  const safe = {};
+  // Codex 群成员的权限档本期不开放（原生 Codex 群成员一律完全放开，审批界面要到 Codex 适配阶段）：不收，免得看着像已生效。
+  const permission = base === 'codex' ? null : require('../../core/permission-modes').normalize(base, detail.permissionMode);
+  if (permission) safe.permissionMode = permission;
+  if (detail.workspaceGuard === true && require('../../core/workspace-guard').supports(base)) safe.workspaceGuard = true;
+  if (base === 'codeagent' && (detail.codeagentRunMode === 'serve' || detail.codeagentRunMode === 'pty')) safe.codeagentRunMode = detail.codeagentRunMode;
+  if (base === 'deepseek-acp' && (detail.cardRunMode === 'card' || detail.cardRunMode === 'pty')) safe.cardRunMode = detail.cardRunMode;
+  if (base === 'codeagent' && typeof detail.codeagentAccount === 'string') {
+    const match = /^pool(?::(.+))?$/.exec(detail.codeagentAccount);
+    if (match && (!match[1] || POOL_ACCOUNT_ID.test(match[1]))) safe.codeagentAccount = detail.codeagentAccount;
+  }
+  if (['claude', 'codex', 'deepseek-acp'].includes(base) && typeof detail.companyProxyPick === 'string'
+      && COMPANY_PROXY_PICK.test(detail.companyProxyPick)) safe.companyProxyPick = detail.companyProxyPick;
+  if (['claude', 'codex'].includes(base) && typeof detail.cliApiProfileId === 'string'
+      && MEMBER_ACCOUNT_ID.test(detail.cliApiProfileId)) safe.cliApiProfileId = detail.cliApiProfileId;
+  const profileKey = { claude: 'claudeProfile', codex: 'codexProfile', gemini: 'antigravityProfile' }[base];
+  if (profileKey && typeof detail[profileKey] === 'string' && MEMBER_ACCOUNT_ID.test(detail[profileKey])) safe[profileKey] = detail[profileKey];
+  return Object.keys(safe).length ? safe : null;
+}
+
+// 详细配置 → 传给 createSession 的启动参数（与启动中心 tuningOpts 同样的写法）。
+function memberDetailSessionOpts(detail) {
+  if (!detail) return {};
+  const opts = {};
+  if (detail.permissionMode) { opts.permissionMode = detail.permissionMode; opts.memberPermissionMode = true; }
+  if (detail.workspaceGuard === true) opts.workspaceGuard = true;
+  if (detail.codeagentRunMode) opts.codeagentRunMode = detail.codeagentRunMode;
+  if (detail.cardRunMode) opts.cardRunMode = detail.cardRunMode;
+  if (detail.codeagentAccount) {
+    opts.codeagentAccount = 'pool';
+    const pick = detail.codeagentAccount.slice('pool:'.length);
+    if (detail.codeagentAccount.startsWith('pool:') && pick) opts.codeagentPoolPick = pick;
+  }
+  if (detail.companyProxyPick) opts.companyProxyPick = detail.companyProxyPick;
+  if (detail.cliApiProfileId) opts.cliApiProfileId = detail.cliApiProfileId;
+  if (detail.claudeProfile) { opts.claudeProfile = detail.claudeProfile; opts.claudeAccountSwitchable = true; }
+  if (detail.codexProfile) { opts.codexProfile = detail.codexProfile; opts.codexAccountPinned = true; opts.codexAutoSwitch = false; }
+  if (detail.antigravityProfile) opts.antigravityProfile = detail.antigravityProfile;
+  return opts;
+}
+
 // Renderer 传来的 slot 会进入 PTY 命令构造。这里只放行与新建 Session 相同的
 // provider-specific 字段，既不丢用户选择，也不把整份 renderer 对象盲传给 main。
 function sanitizeMeetingSlot(slot = {}, fallbackIndex = null) {
@@ -34,8 +84,11 @@ function sanitizeMeetingSlot(slot = {}, fallbackIndex = null) {
   if (kind === 'codeagent' && require('../../core/codeagent-config').EFFORTS.includes(effort)) safe.effort = effort;
 
   const mcpProfile = typeof slot.mcpProfile === 'string' ? slot.mcpProfile.trim().toLowerCase() : '';
-  if (claudeLike && (CLAUDE_MCP_PROFILES.has(mcpProfile) || (kind === 'deepseek-claude' && mcpProfile === 'none'))) {
+  // Claude 成员的「None · 不加载工具」只在用户显式选了时生效（mcpProfileExplicit）；没选时群聊成员按原来的默认 full 启动。
+  const explicitNone = kind === 'claude' && mcpProfile === 'none' && slot.mcpProfileExplicit === true;
+  if (claudeLike && (CLAUDE_MCP_PROFILES.has(mcpProfile) || (kind === 'deepseek-claude' && mcpProfile === 'none') || explicitNone)) {
     safe.mcpProfile = mcpProfile;
+    if (explicitNone) safe.mcpProfileExplicit = true;
   }
   if ((kind === 'codex' || kind === 'deepseek') && CODEX_MCP_PROFILES.has(mcpProfile)) {
     safe.mcpProfile = mcpProfile;
@@ -61,13 +114,112 @@ function sanitizeMeetingSlot(slot = {}, fallbackIndex = null) {
   if (['claude', 'codex', 'deepseek-acp'].includes(kind) && /^[a-z0-9_]{1,24}$/.test(String(slot.companyGatewayId || ''))) {
     Object.assign(safe, { companyRoute: 'proxy', companyUpstream: 'gateway', companyGatewayId: String(slot.companyGatewayId) });
   }
+  // 卡片运行方式（Claude Code / DSH，B 线）：只认 card / pty，其他值等于没选。
+  if (kind === 'deepseek-acp' && (slot.cardRunMode === 'card' || slot.cardRunMode === 'pty')) safe.cardRunMode = slot.cardRunMode;
+  const detail = sanitizeMemberDetail(kind, slot.detail);
+  if (detail) safe.detail = detail;
   return safe;
 }
 
 function sessionOptionsForMeetingSlot(slot, cwd) {
   const safe = sanitizeMeetingSlot(slot);
-  const { index: _index, kind: _kind, memberId: _memberId, ...sessionOpts } = safe;
-  return { ...sessionOpts, cwd };
+  const { index: _index, kind: _kind, memberId: _memberId, detail, ...sessionOpts } = safe;
+  // memberDetail 不进 createSession：addMeetingSubInternal 取走它记进 slotSpecs。
+  return { ...sessionOpts, ...memberDetailSessionOpts(detail), ...(detail ? { memberDetail: detail } : {}), cwd };
+}
+
+// 已有成员改了详细配置后「立即重启」用的覆盖参数：模型那一组 + 详细配置。
+// 详细配置里清空的项要显式写回默认（权限回到完全放开、关掉目录限制），否则会沿用会话记录里的旧值。
+function restartOverridesForSlot(slot) {
+  const safe = sanitizeMeetingSlot(slot);
+  const base = String(safe.kind || '').replace(/-resume$/, '');
+  const overrides = {};
+  for (const key of ['model', 'effort', 'mcpProfile', 'fastMode', 'codexSpeedTier', 'deepseekRoute', 'cardRunMode']) {
+    if (safe[key] !== undefined) overrides[key] = safe[key];
+  }
+  if (base === 'claude') overrides.fastMode = safe.fastMode !== false;
+  Object.assign(overrides, memberDetailSessionOpts(safe.detail));
+  delete overrides.memberPermissionMode;
+  if (require('../../core/permission-modes').supportsSwitch(base) && base !== 'codex' && !overrides.permissionMode) overrides.permissionMode = 'bypassPermissions';
+  if (require('../../core/workspace-guard').supports(base) && overrides.workspaceGuard !== true) overrides.workspaceGuard = false;
+  return overrides;
+}
+
+// 普通群聊（R7，2026-12-06）：B、C 线据 groupChatMember 决定 DSH 卡片、Claude 结构化能否进群。
+// meetingId 被各种会议玩法共用；负责人编排、交付 / 循环等工作流、开发群、小队模式都不算普通群聊，不带这个标志。
+// 小队模式开没开（配置在 <数据目录>/squad/<群 id>.json，main/groupchat/squad-engine.js）。
+function squadEnabledIn({ fs: fsMod = require('fs'), path: pathMod = require('path'), getHubDataDir } = {}, meetingId) {
+  try {
+    if (typeof getHubDataDir !== 'function') return false;
+    const file = pathMod.join(getHubDataDir(), 'squad', `${String(meetingId).replace(/[^A-Za-z0-9_.-]/g, '_')}.json`);
+    return JSON.parse(fsMod.readFileSync(file, 'utf8'))?.enabled === true;
+  } catch { return false; }
+}
+
+// 成员规格里「模型那一组」的字段：编辑已有成员时只写用户实际改动的这些（不拿建群时的旧值覆盖会话当前值）。
+const MEMBER_SPEC_KEYS = Object.freeze(['model', 'effort', 'mcpProfile', 'fastMode', 'codexSpeedTier', 'deepseekRoute', 'cardRunMode']);
+function changedSpecKeys(list) {
+  return Array.isArray(list) ? MEMBER_SPEC_KEYS.filter(key => list.includes(key)) : [];
+}
+// 重启覆盖参数 = 这次改动的模型那一组 + 详细配置（权限、目录限制清空时显式回到默认）。
+// 账号与运行方式：重启沿用原会话（换号、换运行方式要走各自的迁移流程），只对新加入的成员生效。
+const NON_RESTARTABLE_KEYS = Object.freeze(['cardRunMode', 'codeagentAccount', 'codeagentPoolPick', 'codeagentRunMode', 'companyProxyPick',
+  'cliApiProfileId', 'claudeProfile', 'claudeAccountSwitchable', 'codexProfile', 'codexAccountPinned', 'codexAutoSwitch', 'antigravityProfile']);
+function restartOverridesFor(slot, changed) {
+  const all = restartOverridesForSlot(slot);
+  const keep = new Set(changed);
+  // 用户把思考强度改回「默认」（规格里不再有 effort）：写空串，会话记录里的旧档不残留，恢复时按默认。
+  if (keep.has('effort') && all.effort === undefined) all.effort = '';
+  return Object.fromEntries(Object.entries(all).filter(([key]) => !NON_RESTARTABLE_KEYS.includes(key)
+    && (!MEMBER_SPEC_KEYS.includes(key) || keep.has(key))));
+}
+// 写进会话记录的部分：这次改动的、恢复时会读的字段（模型走重启覆盖参数，账号与运行方式只对新成员生效）。
+function memberMetaPatch(slot, changed) {
+  const patch = restartOverridesFor(slot, changed);
+  delete patch.model;
+  if (patch.fastMode === true) patch.fastMode = undefined;
+  return patch;
+}
+
+// 成员会话的记录：运行中读内存，已休眠读会话文件；都读不到返回 null。
+function liveSessionRecord(deps, sid) {
+  if (!sid) return null;
+  try { return deps.sessionManager?.getSession?.(sid) || require('../../core/session-store').loadSessionFile(sid) || null; } catch { return null; }
+}
+// 已绑定原生会话的 CodeAgent 终端成员（不是卡片、不是远程）：续接时沿用开会话时的权限，换权限要移除后重新添加（main 30ea3674a）。
+function codeagentTerminalBound(kind, session) {
+  if (String(kind || '').replace(/-resume$/, '') !== 'codeagent' || !session || session.runtimeBackend || session.codeagentRemote) return false;
+  if (session.codeagentRunMode === 'serve' || session.acpProfileId === 'codeagent-serve') return false;
+  return !!(session.ccSessionId || session.acpSid);
+}
+
+function isPlainGroupChat(meeting, { squadEnabled = () => false } = {}) {
+  if (!meeting || meeting.groupChat !== true) return false;
+  if (meeting.orchestration && meeting.orchestration.enabled === true) return false;
+  const sw = meeting.serialWorkflow;
+  // 与 core/squad-protocol.js 等权威判定一致：交付（deliveryVersion）、文件开发（fileFlowVersion）、按顺序发言（conversationVersion）不看 enabled。
+  if (sw && (sw.enabled === true || sw.loop?.enabled === true || sw.fileFlowVersion === 2 || sw.deliveryVersion === 1 || sw.conversationVersion === 1)) return false;
+  if (meeting.mode === 'dev' || meeting.scene === 'dev') return false;
+  return !squadEnabled(meeting.id);
+}
+
+// 账号固定字段：群里「+ 成员」一直按启动中心当前账号传过来（buildSessionTuningOpts），统一核对后照旧放行，不改原行为。
+const ADD_MEMBER_ACCOUNT_KEYS = Object.freeze({ claudeProfile: 'claude', codexProfile: 'codex', antigravityProfile: 'gemini' });
+function addMemberPassthrough(kind, opts = {}) {
+  const base = String(kind || '').replace(/-resume$/, '');
+  const keep = {};
+  for (const [key, owner] of Object.entries(ADD_MEMBER_ACCOUNT_KEYS)) {
+    if (owner === base && typeof opts[key] === 'string' && MEMBER_ACCOUNT_ID.test(opts[key])) keep[key] = opts[key];
+  }
+  if (keep.claudeProfile && opts.claudeAccountSwitchable === true) keep.claudeAccountSwitchable = true;
+  if (keep.codexProfile) {
+    if (opts.codexAccountPinned === true) keep.codexAccountPinned = true;
+    if (opts.codexAutoSwitch === false) keep.codexAutoSwitch = false;
+  }
+  if (base === 'codeagent' && opts.codeagentFollowCli === true) keep.codeagentFollowCli = true;
+  if (typeof opts.title === 'string' && opts.title.trim()) keep.title = opts.title.trim().slice(0, 120);
+  if (typeof opts.cwd === 'string' && opts.cwd) keep.cwd = opts.cwd;
+  return keep;
 }
 
 function nextMeetingMemberId(slotSpecs) {
@@ -108,6 +260,8 @@ function createMeetingSubAdder(deps) {
     requestModelConfirmation,
   } = deps;
 
+  const squadEnabled = meetingId => squadEnabledIn({ fs, path, getHubDataDir }, meetingId);
+
   function addCodexMcpEntry(sessionOpts, entry) {
     if (!entry) return;
     sessionOpts.codexMcpEntries = [...(sessionOpts.codexMcpEntries || []), entry];
@@ -116,6 +270,11 @@ function createMeetingSubAdder(deps) {
   return async function addMeetingSubInternal(meetingId, kind, opts = {}) {
     require('../../core/company-ai-policy').assertGroupKind(kind);
     const meeting = meetingManager.getMeeting(meetingId);
+    // 详细配置：建群时已由 sessionOptionsForMeetingSlot 展开成启动参数并放在 memberDetail；
+    // 群里「+ 成员」直接传来的 opts.detail 在这里同样核对、展开。
+    const { memberDetail: plannedDetail, detail: rawDetail, ...restOpts } = opts || {};
+    const memberDetail = plannedDetail ? sanitizeMemberDetail(kind, plannedDetail) : sanitizeMemberDetail(kind, rawDetail);
+    opts = plannedDetail || !memberDetail ? restOpts : { ...restOpts, ...memberDetailSessionOpts(memberDetail) };
     let sessionOpts = { ...(opts || {}), meetingId };
     if (opts && opts.model) sessionOpts.model = opts.model;
 
@@ -140,6 +299,12 @@ function createMeetingSubAdder(deps) {
       // delivering Claude-family TUI output; Codex already forces this off in
       // session-manager. Apply the same safety to every group member.
       sessionOpts.noInheritCursor = true;
+    }
+    if (isPlainGroupChat(meeting, { squadEnabled })) sessionOpts.groupChatMember = true;
+    else {
+      delete sessionOpts.groupChatMember;
+      // 编排、工作流、小队、开发群的成员由自动流程驱动，没人盯终端：详细配置里的权限档不生效，按完全放开。
+      if (meeting) { delete sessionOpts.permissionMode; delete sessionOpts.memberPermissionMode; }
     }
 
     if (!sessionOpts.cwd && meeting && meeting.workspace) {
@@ -194,7 +359,10 @@ function createMeetingSubAdder(deps) {
     if (meeting?.groupChat) {
       let config = {};
       try { config = require('../../core/hub-config').getConfig() || {}; } catch { /* 读不到按默认 */ }
-      const card = require('../../core/codeagent-run-mode').memberCardOpts(kind, config);
+      // 成员「详细配置」里显式选的运行方式（serve = 卡片、pty = 终端）按显式指定传入；没选按默认。全局关停（memberRunMode=pty）仍最优先。
+      const chosenRun = memberDetail?.codeagentRunMode;
+      const card = require('../../core/codeagent-run-mode').memberCardOpts(kind, config,
+        { explicit: chosenRun === 'pty' ? 'pty' : chosenRun === 'serve' ? 'card' : '' });
       Object.assign(sessionOpts, card);
       // 卡片成员在非开发类群聊里只读（只放行只读工具与本群聊回答文件，core/member-card-gate.js meetingReadOnly）；开发类群聊照旧可写。
       if (card.codeagentMemberCard && !(meeting.mode === 'dev' || meeting.scene === 'dev')) sessionOpts.memberReadOnly = true;
@@ -230,16 +398,13 @@ function createMeetingSubAdder(deps) {
           ? session.currentModel.id
           : session.currentModel;
         slotSpecs[addedIndex] = sanitizeMeetingSlot({
+          ...opts,
           memberId: opts.memberId || nextMeetingMemberId(slotSpecs),
           kind,
           model: session.fixedModel || currentModel || opts.model || null,
-          effort: opts.effort,
-          mcpProfile: opts.mcpProfile,
-          fastMode: opts.fastMode,
-          codexSpeedTier: opts.codexSpeedTier,
-          contextMax: opts.contextMax,
           deepseekRoute: session.deepseekRoute || opts.deepseekRoute,
           companyGatewayId: session.companyGatewayId || opts.companyGatewayId,
+          detail: memberDetail,
         });
         delete slotSpecs[addedIndex].index;
         meetingManager.setSlotSpecs(meetingId, slotSpecs);
@@ -324,6 +489,8 @@ function registerMeetingCreateIpc(ipcMain, deps) {
       ? (Array.isArray(safe.participants) ? safe.participants.slice() : [safe.slotSpecs?.[0]?.index ?? 0])
       : null;
     if (devParticipants) safe.participants = devParticipants.slice();
+    // 回答来源：只认 'file'（让成员写回答文件）；不选就不带，群聊按默认方式取回答。
+    if (safe.answerSource !== 'file') delete safe.answerSource;
     const meeting = meetingManager.createMeeting({ ...safe, creationPending: !!safe.slots?.length });
 
     if (Array.isArray(safe.slots) && safe.slots.length > 0) {
@@ -381,15 +548,165 @@ function registerMeetingCreateIpc(ipcMain, deps) {
 
   ipcMain.handle('add-meeting-sub', async (_e, args = {}) => {
     const { meetingId, kind, model } = args;
-    const opts = args.opts || {};
-    if (model && !opts.model) opts.model = model;
+    const raw = { ...(args.opts || {}) };
+    if (model && !raw.model) raw.model = model;
+    // 与建群同一个白名单（sanitizeMeetingSlot），再放行启动中心本来就会带的账号固定字段，不把渲染层对象整份传进来。
+    const { cwd: _cwd, ...launch } = sessionOptionsForMeetingSlot({ ...raw, kind }, raw.cwd);
+    const opts = { ...addMemberPassthrough(kind, raw), ...launch };
+    if (!opts.cwd) delete opts.cwd;
     return addMeetingSubInternal(meetingId, kind, opts);
+  });
+
+  // 这位成员现在能不能「带新配置原地重启」（与 session-handlers restartAuthorizedSession 的判断一致）：
+  //   overrides = 带新参数冷重启；relaunch = ACP 共享后端，按会话记录（已同步新配置）重拉，模型不在其中；
+  //   native = 原生后端（Codex app-server、Claude 结构化）原地重连不重读参数，只能等它休眠后恢复；dormant = 已休眠，恢复时即用新配置。
+  function restartSupport(sid) {
+    const sm = deps.sessionManager;
+    const session = sm?.getSession?.(sid);
+    if (!session) return { kind: 'dormant' };
+    if (sm.isChannelManaged?.(sid)) return { kind: 'overrides' };
+    // 命令行跑的 ACP 会话（DSH 终端、Qwen、GLM：isCliProvider）可以带覆盖参数重启；共享后端的卡片会话（CodeAgent / DSH 卡片）只能按记录重拉。
+    if (session.runtimeBackend === 'acp') return sm.getNativeSession?.(sid)?.isCliProvider ? { kind: 'overrides' } : { kind: 'relaunch' };
+    const nativeCodex = sm.getNativeSession?.(sid) || sm.getNativeCodex?.(sid);
+    if (session.runtimeBackend === 'codex-app-server' || session.runtimeBackend === 'claude-stream-json'
+        || (nativeCodex && !nativeCodex.isCliProvider) || sm.getNativeClaude?.(sid)) return { kind: 'native', backend: session.runtimeBackend || 'native' };
+    return { kind: 'overrides' };
+  }
+
+  // 已有群改某位成员的详细配置。只写用户这次实际改动的模型那一组字段（changed），没改的不拿建群时的旧规格覆盖；
+  // 详细配置（detail）整份按这次的选择。换 AI 种类不在这里做（那是换人）：kind 必须和原成员一致。
+  ipcMain.handle('meeting-member:update-spec', async (_e, args = {}) => {
+    const meeting = meetingManager.getMeeting(args.meetingId);
+    const index = Number(args.index);
+    if (!meeting || !meeting.groupChat) return { ok: false, message: '群聊不存在或已关闭' };
+    if (!Number.isInteger(index) || index < 0 || index >= (meeting.subSessions || []).length) return { ok: false, message: '找不到这位成员' };
+    const specs = Array.isArray(meeting.slotSpecs) ? meeting.slotSpecs.slice() : [];
+    const old = specs[index] || {};
+    const sid = meeting.subSessions[index];
+    const kind = String(old.kind || deps.sessionManager?.getSession?.(sid)?.kind || '').replace(/-resume$/, '');
+    if (!kind || (args.spec?.kind && String(args.spec.kind).replace(/-resume$/, '') !== kind)) return { ok: false, message: '成员的 AI 种类不能在这里改，请移除后重新添加' };
+    const changed = changedSpecKeys(args.changed);
+    const picked = Object.fromEntries(changed.filter(key => args.spec && key in args.spec).map(key => [key, args.spec[key]]));
+    // 改了 MCP：显式标记随之带上（Claude 的 None 只在显式时生效），否则改成 None 会被白名单当成「没选」丢掉。
+    if (changed.includes('mcpProfile')) picked.mcpProfileExplicit = args.spec?.mcpProfileExplicit === true || picked.mcpProfile === 'none';
+    const { detail: oldDetail, ...oldRest } = old;
+    const detail = { ...(args.spec?.detail && typeof args.spec.detail === 'object' ? args.spec.detail : {}) };
+    // 账号与运行方式：编辑已有成员时不改（要换请移除后重新添加），沿用原规格里的值。
+    for (const key of NON_RESTARTABLE_KEYS) {
+      if (oldDetail && key in oldDetail) detail[key] = oldDetail[key];
+      else delete detail[key];
+    }
+    // 编排、工作流、小队、开发群的成员由自动流程驱动、没人盯终端：不收权限档（与新建成员同一口径）。
+    const plain = isPlainGroupChat(meeting, { squadEnabled: id => squadEnabledIn(deps, id) });
+    if (!plain) delete detail.permissionMode;
+    // 已绑定会话的 CodeAgent 终端成员：CLI 续接旧会话沿用开会话时的权限（core/session-permission-switch.js），重启换不了，沿用原值。
+    if (codeagentTerminalBound(kind, liveSessionRecord(deps, sid))) {
+      if (oldDetail && 'permissionMode' in oldDetail) detail.permissionMode = oldDetail.permissionMode;
+      else delete detail.permissionMode;
+    }
+    const next = sanitizeMeetingSlot({ ...oldRest, ...picked, detail, kind, memberId: old.memberId || `m${index + 1}` }, index);
+    delete next.index;
+    // 显示名等非启动字段原样保留。
+    for (const key of ['displayName', 'title']) if (old[key] !== undefined) next[key] = old[key];
+    while (specs.length < index) specs.push(null);
+    specs[index] = next;
+    meetingManager.setSlotSpecs(meeting.id, specs);
+    // 会话重启、休眠恢复读的是会话自己的记录，不读 slotSpecs：把这次改动的、能在恢复时生效的字段写进会话记录。
+    // 正在运行的改内存记录（随后落盘）；已休眠的直接改会话文件，恢复时读到。
+    const metaPatch = memberMetaPatch(next, changed);
+    // 会话记录里真的写进了会影响启动的改动（强度、MCP、快速模式、速度档、DeepSeek 接入、权限、目录限制）：
+    // 标记「启动配置待生效」，「立即重启」据此按当前配置原地重建。账号、运行方式这类不随重启生效的字段先滤掉，
+    // 免得直接调 IPC 时误带。只改模型不标记：模型不写进会话记录，靠「立即重启」的覆盖参数生效（弹窗里有提示）。
+    const launchOnly = opts => JSON.stringify(Object.fromEntries(Object.entries(opts || {})
+      .filter(([key]) => !NON_RESTARTABLE_KEYS.includes(key))));
+    const specChanged = changed.some(key => key !== 'model' && !NON_RESTARTABLE_KEYS.includes(key) && key in metaPatch);
+    const detailChanged = launchOnly(memberDetailSessionOpts(sanitizeMemberDetail(kind, oldDetail)))
+      !== launchOnly(memberDetailSessionOpts(next.detail));
+    if (specChanged || detailChanged) metaPatch.launchConfigPending = true;
+    try {
+      if (sid && Object.keys(metaPatch).length) {
+        // 运行中的成员：改内存记录，同时把会话文件当场写好——重启、恢复先读会话文件（resume-session-handlers），
+        // 目录限制又不随重启覆盖参数生效（PROTECTED_OVERRIDE_KEYS），只靠内存记录异步落盘会被旧文件盖回。
+        if (deps.sessionManager?.getSession?.(sid)) {
+          deps.sessionManager.updateSessionMeta?.(sid, metaPatch);
+          // 有的会话类型改了记录主进程不转发给界面（main.js session-updated 监听），这里补发一次，界面快照随之更新。
+          const updated = deps.sessionManager.getSession(sid);
+          if (updated) sendToRenderer('session-updated', { session: updated });
+        }
+        const store = require('../../core/session-store');
+        const saved = store.loadSessionFile(sid);
+        if (saved) { store.cancelDirty?.(sid); store.saveSessionFile(sid, { ...saved, ...metaPatch }); }
+      }
+    } catch (error) { logger.warn?.('[meeting-member] sync session meta failed:', error && error.message); }
+    const fresh = meetingManager.getMeeting(meeting.id);
+    sendToRenderer('meeting-updated', { meeting: fresh });
+    return { ok: true, meeting: fresh, spec: next, changed, restart: restartSupport(sid) };
+  });
+
+  // 打开编辑弹窗前问一次：这个群是不是普通群聊（小队模式只有主进程看得到），这位成员是不是已绑定会话的 CodeAgent 终端。
+  ipcMain.handle('meeting-member:edit-info', async (_e, args = {}) => {
+    const meeting = meetingManager.getMeeting(args.meetingId);
+    const index = Number(args.index);
+    if (!meeting || !meeting.groupChat || !Number.isInteger(index)) return { ok: false };
+    const sid = (meeting.subSessions || [])[index];
+    const kind = String((meeting.slotSpecs || [])[index]?.kind || deps.sessionManager?.getSession?.(sid)?.kind || '');
+    return { ok: true, plain: isPlainGroupChat(meeting, { squadEnabled: id => squadEnabledIn(deps, id) }),
+      codeagentTerminal: codeagentTerminalBound(kind, liveSessionRecord(deps, sid)) };
+  });
+
+  // 「立即重启」：只带这次改动的字段（changed）和详细配置，休眠后按原会话恢复，对话历史保留。
+  ipcMain.handle('meeting-member:restart', async (_e, args = {}) => {
+    const meeting = meetingManager.getMeeting(args.meetingId);
+    const index = Number(args.index);
+    const sid = meeting && Number.isInteger(index) ? (meeting.subSessions || [])[index] : null;
+    if (!sid) return { ok: false, message: '找不到这位成员' };
+    if (typeof deps.restartSession !== 'function') return { ok: false, message: '重启服务尚未就绪，请稍后再试' };
+    const support = restartSupport(sid);
+    if (support.kind === 'dormant') return { ok: true, note: '这位成员已休眠，下次恢复时直接用新配置。' };
+    if (support.kind === 'native') return { ok: false, unsupported: true, message: '这位成员是原生后端会话，原地重启不会换配置；新配置已保存，等它下次休眠后恢复时生效。' };
+    const spec = (meeting.slotSpecs || [])[index];
+    const overrides = spec ? restartOverridesFor(spec, changedSpecKeys(args.changed)) : {};
+    if (isPlainGroupChat(meeting, { squadEnabled: id => squadEnabledIn(deps, id) })) overrides.groupChatMember = true;
+    else if ('permissionMode' in overrides) overrides.permissionMode = 'bypassPermissions';
+    try {
+      const result = support.kind === 'relaunch'
+        ? await deps.restartSession(sid, null, { relaunch: true, reason: 'member-detail' })
+        : await deps.restartSession(sid, Object.keys(overrides).length ? overrides : null, { relaunch: true, reason: 'member-detail' });
+      if (result && result.error === 'restart-overrides-unsupported') {
+        return { ok: false, unsupported: true, message: '这位成员的会话类型原地重启不会换配置；新配置已保存，等它下次休眠后恢复时生效。' };
+      }
+      if (result && result.ok === false) return { ok: false, message: result.message || '重启失败' };
+      const modelChanged = support.kind === 'relaunch' && changedSpecKeys(args.changed).includes('model');
+      return { ok: true, ...(modelChanged ? { note: '已按新配置重启；模型这类成员要在会话里切换，重启不改模型。' } : {}) };
+    } catch (error) { return { ok: false, message: error && error.message || String(error) }; }
+  });
+
+  // 群级「回答来源」：'file' = 卡片成员也写回答文件（老方式）；其他值 = 默认（直接取卡片回答）。字段与行为由群聊后端定义。
+  ipcMain.handle('meeting:set-answer-source', async (_e, args = {}) => {
+    const meeting = meetingManager.getMeeting(args.meetingId);
+    if (!meeting || !meeting.groupChat) return { ok: false, message: '群聊不存在或已关闭' };
+    if (meeting.answerSource === 'transcript') return { ok: false, message: '这个群用的是记录直取（诊断用），不在这里切换' };
+    const value = args.answerSource === 'file' ? 'file' : null;
+    const updated = meetingManager.updateMeeting(meeting.id, { answerSource: value });
+    const fresh = meetingManager.getMeeting(meeting.id) || updated;
+    if ((fresh?.answerSource || null) !== value) return { ok: false, message: '当前版本还不支持切换回答来源' };
+    sendToRenderer('meeting-updated', { meeting: fresh });
+    return { ok: true, meeting: fresh };
   });
 
   return { addMeetingSubInternal };
 }
 
 module.exports = {
+  isPlainGroupChat,
+  squadEnabledIn,
+  changedSpecKeys,
+  restartOverridesFor,
+  memberMetaPatch,
+  addMemberPassthrough,
+  sanitizeMemberDetail,
+  memberDetailSessionOpts,
+  restartOverridesForSlot,
   createMeetingSubAdder,
   registerMeetingCreateIpc,
   sanitizeMeetingSlot,

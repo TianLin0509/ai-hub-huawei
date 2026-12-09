@@ -396,7 +396,8 @@ test('会话层：生成中断线 → 自动重连后接回原对话、不卡在
 
 test('核对连接与断开后发送：重建会话而不复用旧连接；断开后发消息明说没发出、不改道终端；关闭时取消退避', { skip: !hasBash && '没有 Git Bash' }, async t => {
   const handlers = fs.readFileSync(path.join(__dirname, '..', 'main', 'ipc', 'session-handlers.js'), 'utf8');
-  assert.match(handlers, /const relaunchAcp = \(options\.relaunch === true \|\| !!old\.codeagentRemote\) && old\.runtimeBackend === 'acp';/);
+  // 远程会话（codeagentRemote）必须走冷重启；同一行另认「启动配置待生效」的 ACP 会话（群聊成员详细配置保存过改动），不影响远程这一半。
+  assert.match(handlers, /const relaunchAcp = \(options\.relaunch === true \|\| !!old\.codeagentRemote(?: \|\| old\.launchConfigPending === true)?\) && old\.runtimeBackend === 'acp';/);
   assert.match(handlers, /const native = options\.cardSwitch \|\| channelCold \|\| relaunchAcp \? null/);
   const fx = fakeRemote(t);
   const { CodeAgentServeSession } = require('../core/codeagent-serve-session');
