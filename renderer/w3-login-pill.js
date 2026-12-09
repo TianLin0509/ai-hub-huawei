@@ -158,7 +158,7 @@
       const detail = s.reason === 'network' ? t('门户暂时打不开，请在 Edge 窗口刷新重试')
         : s.reason === 'opening-edge' ? t('正在打开 Edge · 已用 {0} 秒', secs(s.busySince))
           : s.reason === 'xgate-trying' ? t('正在免密登录 · 已用 {0} 秒', secs(s.busySince))
-          : s.reason === 'browser-waiting' ? t('请在浏览器里完成 w3 登录，登好会自动回到 HUB-H · 已用 {0} 秒', secs(s.busySince))
+          : s.reason === 'browser-waiting' || s.reason === 'browser-still-waiting' ? t('请在浏览器里完成 w3 登录，登好会自动回到 HUB-H · 已用 {0} 秒', secs(s.busySince))
             : s.reason === 'browser-importing' ? t('浏览器已登录，正在确认 · 已用 {0} 秒', secs(s.busySince))
           : t('在弹出的 Edge 窗口里完成 · 已用 {0} 秒', secs(s.busySince));
       return row('w3', 'w3', t('w3 单点登录'), t('正在登录…'), 'run', detail, '', btn('cancel', t('取消'), 'sec', t('取消中')));

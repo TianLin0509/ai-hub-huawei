@@ -98,7 +98,7 @@ function claimFixes(code, w3 = null) {
     if (next && w3.reason !== 'edge-compat') fixes.push({ label: '换一种方式登录', act: 'w3-claim-next', step: next });
     fixes.push({ label: '登录 w3 并继续领取', act: 'w3-claim', alt: fixes.length > 0 });
     // ⑤ 都走不通：一键反馈 + 网页手动领 key 的替代路（v2 §1，复审 P2-4）。
-    if (w3 && (w3.reason === 'chain-exhausted' || ['no-edge', 'pipe-unsupported'].includes(w3.reason))) {
+    if (w3 && (['chain-exhausted', 'newbie-timeout'].includes(w3.reason) || ['no-edge', 'pipe-unsupported'].includes(w3.reason))) {
       fixes.push({ label: '打开网站', act: 'site', alt: true });
       fixes.push({ label: '一键反馈', act: 'w3-feedback', alt: true });
     }
@@ -111,16 +111,21 @@ function claimFixes(code, w3 = null) {
 // 兜底链运行中那一行的文案与按钮（主进程推 w3-login:state，chain 见 main/w3-login-center.js）。
 const CHAIN_STEP_TEXT = { xgate: '正在免密登录…', browser: '请在日常浏览器里完成 w3 登录，登好会自动回来', edge: '请在弹出的 w3 登录小窗里登录', builtin: '请在 HUB-H 登录窗口里登录' };
 const ADVANCE_AFTER_MS = 20000;
-function chainLine(s) {
+function chainLine(s, nowMs = Date.now()) {
   const c = s && s.chain;
   if (!c || !c.active || !Array.isArray(c.steps) || !c.steps.length) return s && s.state === 'ok' ? '已登录 w3，正在领取免费模型…' : '正在准备 w3 登录…';
   // 浏览器已经登好、正在写进 HUB-H 登录资料：说清楚在确认，不再叫用户去浏览器（复审 P1-2）。
-  const text = c.step === 'browser' && s.reason === 'browser-importing' ? '浏览器已登录，正在确认…' : CHAIN_STEP_TEXT[c.step] || '正在登录 w3';
-  return c.steps.length > 1 ? `第 ${Math.min(c.index + 1, c.steps.length)}/${c.steps.length} 步 · ${text}` : text;
+  const text = c.step === 'browser' && s.reason === 'browser-importing' ? '浏览器已登录，正在确认…'
+    : c.step === 'browser' && s.reason === 'browser-still-waiting' ? '还在等你在浏览器里登录，登好会自动回来' : CHAIN_STEP_TEXT[c.step] || '正在登录 w3';
+  const line = c.steps.length > 1 ? `第 ${Math.min(c.index + 1, c.steps.length)}/${c.steps.length} 步 · ${text}` : text;
+  // 新手链有总期限（3 分钟，main/w3-login-center.js）：写清最多还要等多久，不让人干等。
+  return c.deadlineAt ? `${line} · 最多再等 ${Math.max(0, Math.ceil((c.deadlineAt - nowMs) / 1000))} 秒` : line;
 }
 function chainFixes(s, nowMs = Date.now()) {
   const c = s && s.chain;
   const fixes = [];
+  // 浏览器步到了软上限、用户可能还在输密码：给「继续等」（再延 2 分钟、不再自动切小窗）。
+  if (c && c.active && c.step === 'browser' && c.deadlineAt && c.extendsLeft > 0 && s.reason === 'browser-still-waiting') fixes.push({ label: '继续等', act: 'w3-extend', busyLabel: '正在延长…' });
   if (c && c.active && c.step === 'browser' && c.nextStep && Array.isArray(c.steps) && c.index < c.steps.length - 1 && s.reason !== 'browser-importing' && nowMs - (c.stepStartedAt || nowMs) >= ADVANCE_AFTER_MS) fixes.push({ label: '改用 HUB-H 登录小窗', act: 'w3-advance', busyLabel: '正在切换…' });
   if (c && c.active) fixes.push({ label: '取消', act: 'w3-cancel', alt: true, busyLabel: '正在取消…' });
   return fixes;
@@ -409,6 +414,13 @@ function createUi({ doc, win, ipcRenderer, isCompany, computeSteps, claim, sessi
       try { await ipcRenderer.invoke('w3-login:cancel'); } catch { /* 主进程会推终态 */ }
       return;
     }
+    if (act === 'w3-extend') {
+      // 点下立刻变「正在延长…」；主进程推回新期限后倒计时跳长，按钮随次数用完收起（复审 r1 P1-1）。
+      setRow(id, { busyAct: 'w3-extend' });
+      try { await ipcRenderer.invoke('w3-login:extend'); } catch { /* 延不了就按原期限 */ }
+      if (!closed && rows.get(id)?.busyAct === 'w3-extend') setRow(id, { busyAct: '' });
+      return;
+    }
     if (act === 'w3-advance') {
       // 切步要等浏览器步收尾：按钮保持「正在切换…」直到进入下一步（复审 P2-4：不被每秒刷新重置）。
       setRow(id, { advancing: true, busyAct: 'w3-advance' });
@@ -463,7 +475,7 @@ function createUi({ doc, win, ipcRenderer, isCompany, computeSteps, claim, sessi
     setRow(id, { status: 'run', detail: '正在准备 w3 登录…', fixes: [], cancelling: false, advancing: false });
     ipcRenderer.on('w3-login:state', onState);
     // 关了遮罩（先进入 Hub）就停掉每秒刷新，不空转到登录结束（复审 P2-4）。
-    const tick = setInterval(() => { if (!live()) { clearInterval(tick); return; } if (last && last.chain && last.chain.step === 'browser') paint(); }, 1000);
+    const tick = setInterval(() => { if (!live()) { clearInterval(tick); return; } if (last && last.chain && (last.chain.step === 'browser' || last.chain.deadlineAt)) paint(); }, 1000);
     // 接上已在进行的登录（如「一键取消兼容设置」已先拉起登录）：先读一次当前状态，不干等下一次推送（复审 P1-4）。
     void Promise.resolve().then(() => ipcRenderer.invoke('w3-login:status')).then(s => { if (!last && s && s.chain) { last = s; paint(); } }).catch(() => {});
     let result;

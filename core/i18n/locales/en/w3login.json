@@ -115,5 +115,7 @@
  "Edge 的安全通道暂未连上，请稍后重试": "Could not connect to Edge's secure channel. Try again shortly.",
  "正在登录 w3，请完成登录后重试": "w3 sign-in is in progress. Finish signing in and try again.",
  "开启 xGate 免密：以后不用再输密码，Hub 自动保持登录": "Turn on xGate password-free sign-in: no more passwords, Hub keeps you signed in",
- "如何开启": "How to turn it on"
+ "如何开启": "How to turn it on",
+ "3 分钟还没登上 w3：可以换一种方式登录，或改用部门 key / 网页领取": "Not signed in to w3 after 3 minutes: try another sign-in method, or use a department key / get one on the website",
+ "还在等你在浏览器里登录": "Still waiting for you to sign in in your browser"
 }

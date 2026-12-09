@@ -162,5 +162,9 @@
   "已登录 w3 并领到免费模型{0}{1}": "Signed in to w3 and got the free models{0}{1}",
   "取消登录": "Cancel sign-in",
   "浏览器已登录，正在确认…": "Signed in in your browser, confirming…",
-  "首页领免费模型时 w3 登录没成功：{0} （可以在这里补一句你看到的现象）": "w3 sign-in failed while getting free models from the home page: {0} (add what you saw here)"
+  "首页领免费模型时 w3 登录没成功：{0} （可以在这里补一句你看到的现象）": "w3 sign-in failed while getting free models from the home page: {0} (add what you saw here)",
+  "还在等你在浏览器里登录，登好会自动回来": "Still waiting for you to sign in in your browser; you'll come back here automatically",
+  "{0} · 最多再等 {1} 秒": "{0} · up to {1} s left",
+  "正在延长…": "Extending…",
+  "继续等": "Keep waiting"
 }

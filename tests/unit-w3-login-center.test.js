@@ -1717,3 +1717,146 @@ test('怠速开销（全队红线 12-09）：建好登录中心、读状态不�
   const out = JSON.parse(String(r.stdout).trim().split('\n').pop());
   assert.deepEqual(out, { timersMade: 0, loaded: [] }, r.stderr);
 });
+
+// ---------- 新手链 3 分钟上限（2026-12-10：新人 3 分钟跑不起来就给结论）----------
+const BUDGET = (o = {}) => ({ newbieBudgetMs: 400, browserSoftMs: 40, browserAdvanceMs: 100000, extendMs: 600, ...o });
+
+test('3 分钟上限：新手链总时长到点落终态 newbie-timeout（人话原因），保留「换一种方式」；浏览器步到软上限先提示「还在等你在浏览器里登录」', async () => {
+  const h = browserHarness(hangBrowser, { enable: false, script: [W3_PAGE], centerOpts: BUDGET() });
+  try {
+    const t0 = Date.now();
+    const p = h.center.loginAndContinue('ascend-free-key', () => 'key', { forceLogin: true, userInitiated: true, source: 'onboarding', skipSilent: true });
+    await waitFor(() => h.center.status().reason === 'browser-waiting');
+    const s0 = h.center.status();
+    assert.ok(s0.chain.deadlineAt >= t0 + 400 && s0.chain.deadlineAt <= Date.now() + 400, '新手链带总期限');
+    await waitFor(() => h.center.status().reason === 'browser-still-waiting', 1000);
+    assert.match(reasonText('browser-still-waiting'), /还在等你在浏览器里登录/);
+    const r = await Promise.race([p, delay(3000).then(() => 'hung')]);
+    assert.notEqual(r, 'hung', '到总期限必须落终态');
+    assert.ok(Date.now() - t0 < 1500, '不拖到每步 5 分钟的旧上限');
+    assert.equal(r.ok, false);
+    assert.match(r.error, /3 分钟还没登上 w3/);
+    const s = h.center.status();
+    assert.deepEqual([s.state, s.reason, s.chain.active, s.chain.nextStep], ['need-login', 'newbie-timeout', false, 'edge']);
+    assert.equal(h.rec.launches.filter(l => l.visible === true).length, 0, '没自动切小窗（自动切步时间未到）');
+    const last = chainDiag.read(h.dataDir).pop();
+    assert.deepEqual(last.steps.map(x => x.step + ':' + x.outcome + ':' + x.reason), ['browser:aborted:newbie-timeout']);
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('3 分钟上限：浏览器步到自动切步时间没反应 → 同一任务内切到登录小窗，登上照常领取；诊断记 auto-advance', async () => {
+  const h = browserHarness(hangBrowser, { enable: false, script: [W3_PAGE], centerOpts: BUDGET({ newbieBudgetMs: 3000, browserSoftMs: 20, browserAdvanceMs: 80 }) });
+  try {
+    let failed = 0;
+    h.center.on('login-failed', () => { failed += 1; });
+    const r = await h.center.loginAndContinue('ascend-free-key', () => 'key', { forceLogin: true, userInitiated: true, source: 'onboarding', skipSilent: true });
+    assert.deepEqual(r, { ok: true, value: 'key' });
+    assert.equal(failed, 0);
+    assert.equal(h.rec.launches.filter(l => l.visible === true).length, 1, '自动切到登录小窗');
+    const last = chainDiag.read(h.dataDir).pop();
+    assert.deepEqual(last.steps.map(x => x.step + ':' + x.outcome + ':' + x.reason), ['browser:next:auto-advance', 'edge:ok:']);
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('3 分钟上限：点「继续等」延长期限、取消自动切步；右上角来源不设期限', async () => {
+  const h = browserHarness(hangBrowser, { enable: false, script: [W3_PAGE], centerOpts: BUDGET({ newbieBudgetMs: 300, browserSoftMs: 20, browserAdvanceMs: 150, extendMs: 700 }) });
+  try {
+    const t0 = Date.now();
+    h.center.login({ source: 'onboarding', skipSilent: true });
+    await waitFor(() => h.center.status().reason === 'browser-still-waiting', 1000);
+    const before = h.center.status().chain.deadlineAt;
+    const st = h.center.extendWait();
+    assert.ok(st.chain.deadlineAt >= before + 700, '期限延长');
+    assert.equal(st.chain.extended, true);
+    await delay(350);
+    assert.equal(h.center.status().state, 'logging-in', '原期限过了还在等');
+    assert.equal(h.rec.launches.filter(l => l.visible === true).length, 0, '点过继续等就不自动切小窗');
+    const r = await h.center._loginPromise();
+    assert.deepEqual([r.state, r.reason], ['need-login', 'newbie-timeout']);
+    assert.ok(Date.now() - t0 >= 900, '按延长后的期限结束');
+    // 右上角来源（老用户）不设总期限、不出软提示
+    h.center.login({ skipSilent: true });
+    await delay(60);
+    assert.equal(h.center.status().chain.deadlineAt || 0, 0);
+    assert.equal(h.center.extendWait().chain.deadlineAt || 0, 0, '没期限时继续等不起作用');
+    h.center.cancel();
+    await h.center._loginPromise();
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('3 分钟上限：小窗那步到总期限也落 newbie-timeout；登录并继续的失联兜底 = 期限 + 60 秒', async () => {
+  const made = [];
+  const timers = { setTimeout: (f, ms) => { made.push(ms); return setTimeout(f, ms); }, clearTimeout, setInterval, clearInterval };
+  const h = harness({ script: [LOGIN_PAGE], centerOpts: { ...BUDGET({ newbieBudgetMs: 300 }), timers } });
+  try {
+    const r = await h.center.loginAndContinue('ascend-free-key', () => 'key', { forceLogin: true, userInitiated: true, source: 'onboarding', skipSilent: true });
+    assert.equal(r.ok, false);
+    assert.match(r.error, /3 分钟还没登上 w3/);
+    assert.equal(h.center.status().reason, 'newbie-timeout');
+    assert.ok(made.includes(300 + 60000), `登录并继续兜底 = 期限 + 60 秒：${made.join(',')}`);
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+// ---------- 3 分钟上限 复审 r1（m32 P1×3 P2×3）----------
+test('复审 r1 P1-1：「继续等」有封顶（最多 2 次）；新手链内层超时（浏览器回传 / 单步）都长过封顶，点满 2 次也按期限落 newbie-timeout、不被 5 分钟掐断', async () => {
+  // 按比例缩：3 分钟=180、5 分钟=300、继续等=120；封顶 = 180 + 2×120 = 420 > 300。
+  const honor = o => new Promise(res => {
+    const t = setTimeout(() => res({ ok: false, outcome: 'need-login', reason: 'timeout' }), o.timeoutMs);
+    o.signal.addEventListener('abort', () => { clearTimeout(t); res({ ok: false, outcome: 'need-login', reason: 'cancelled' }); });
+  });
+  const h = browserHarness(honor, { enable: false, script: [W3_PAGE], centerOpts: { ...BUDGET({ newbieBudgetMs: 180, browserSoftMs: 10, browserAdvanceMs: 100000, extendMs: 120 }), loginMaxMs: 300 } });
+  try {
+    const t0 = Date.now();
+    h.center.login({ source: 'onboarding', skipSilent: true });
+    await waitFor(() => h.center.status().reason === 'browser-still-waiting', 1000);
+    assert.equal(h.center.status().chain.extendsLeft, 2);
+    h.center.extendWait();
+    const s2 = h.center.extendWait();
+    assert.equal(s2.chain.extendsLeft, 0);
+    const dl = s2.chain.deadlineAt;
+    assert.equal(h.center.extendWait().chain.deadlineAt, dl, '第 3 次不再延长');
+    assert.ok(h.calls[0].timeoutMs >= 420, `浏览器回传内层超时长过封顶：${h.calls[0].timeoutMs}`);
+    const r = await h.center._loginPromise();
+    assert.deepEqual([r.state, r.reason, r.chain.nextStep], ['need-login', 'newbie-timeout', 'edge']);
+    assert.ok(Date.now() - t0 >= 400, `按延长后的期限结束（${Date.now() - t0} ms）`);
+    const ui = require('../renderer/onboarding');
+    assert.deepEqual(ui.chainFixes({ ...s2, chain: { ...s2.chain } }, Date.now()).map(f => f.act).includes('w3-extend'), false, '封顶后收起「继续等」');
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('复审 r1 P1-2 / P2-1：小窗那步到 3 分钟时 Edge 还没退完——照样落 newbie-timeout（不吞成 close-incomplete）；诊断记 aborted:newbie-timeout', async () => {
+  let holds = false;
+  const h = harness({ script: [LOGIN_PAGE], centerOpts: { ...BUDGET({ newbieBudgetMs: 300 }), browserHolds: () => holds } });
+  try {
+    setTimeout(() => { holds = true; }, 200);
+    h.center.login({ source: 'onboarding', skipSilent: true });
+    const r = await h.center._loginPromise();
+    holds = false;
+    assert.deepEqual([r.state, r.reason], ['need-login', 'newbie-timeout']);
+    const last = chainDiag.read(h.dataDir).pop();
+    assert.deepEqual(last.steps.map(x => x.step + ':' + x.outcome + ':' + x.reason), ['edge:aborted:newbie-timeout']);
+  } finally { holds = false; await h.center.stop(); h.cleanup(); }
+});
+
+test('复审 r1 P1-3：右上角胶囊在「还在等你在浏览器里登录」时仍说去浏览器完成，不误说 Edge 窗口', () => {
+  const src = fs.readFileSync(path.join(__dirname, '../renderer/w3-login-pill.js'), 'utf8');
+  assert.match(src, /browser-still-waiting/);
+  // 点「继续等」立刻有反馈：按钮变「正在延长…」并禁用，直到主进程推回新期限。
+  const hint = require('../renderer/home-connect-hint');
+  const busy = hint.hintHtml({ mode: 'api-key' }, { collapsed: true, claim: { available: true, busy: true, line: 'x', chainExtend: true, extending: true } });
+  assert.ok(busy.includes('data-home-connect="w3-extend" disabled>正在延长…<'));
+});
+
+test('复审 r1 P2-3：新手「登录并继续」接上一个没有期限的登录任务（如一键修兼容先拉起的）——兜底按老时长，不在 4 分钟提前放弃', async () => {
+  const made = [];
+  const timers = { setTimeout: (f, ms) => { made.push(ms); return setTimeout(f, ms); }, clearTimeout, setInterval, clearInterval };
+  const h = harness({ script: [LOGIN_PAGE], centerOpts: { ...BUDGET({ newbieBudgetMs: 300 }), timers } });
+  try {
+    h.center.login();
+    made.length = 0;
+    const p = h.center.loginAndContinue('ascend-free-key', () => 'key', { userInitiated: true, source: 'onboarding', skipSilent: true });
+    assert.ok(!made.includes(300 + 60000), `不按新手期限：${made.join(',')}`);
+    h.center.cancel();
+    await p;
+  } finally { await h.center.stop(); h.cleanup(); }
+});

@@ -329,3 +329,17 @@ test('复审 P1-4/P1-5：接上进行中的登录先读一次状态；首启反�
   assert.deepEqual(ui0.chainFixes(run1, 60000).map(f => f.act), ['w3-cancel'], '只有一步时不给「改用小窗」');
   assert.deepEqual(ui0.chainFixes({ chain: { ...run1.chain, nextStep: 'edge' } }, 60000).map(f => f.act), ['w3-cancel'], '即使带了 nextStep，也只在还有下一步可跑时给');
 });
+
+test('新手链 3 分钟上限界面：倒计时「最多再等 N 秒」、浏览器步软提示给「继续等」；到点后给换一种方式 / 打开网站 / 一键反馈', () => {
+  const ui = require('../renderer/onboarding');
+  const s = { state: 'logging-in', reason: 'browser-still-waiting', chain: { active: true, steps: ['browser', 'edge'], step: 'browser', index: 0, nextStep: 'edge', stepStartedAt: 1, deadlineAt: 100000 + 95400, extendsLeft: 1 } };
+  assert.equal(ui.chainLine(s, 100000), '第 1/2 步 · 还在等你在浏览器里登录，登好会自动回来 · 最多再等 96 秒');
+  assert.deepEqual(ui.chainFixes(s, 100000).map(f => f.act), ['w3-extend', 'w3-advance', 'w3-cancel']);
+  assert.equal(ui.chainFixes(s, 100000)[0].label, '继续等');
+  assert.equal(ui.chainLine({ ...s, chain: { ...s.chain, deadlineAt: 0 } }, 100000), '第 1/2 步 · 还在等你在浏览器里登录，登好会自动回来', '没期限不写倒计时');
+  const timeout = ui.claimFixes('needs_login', { reason: 'newbie-timeout', chain: { active: false, nextStep: 'edge' } });
+  assert.deepEqual(timeout.map(f => f.act), ['w3-claim-next', 'w3-claim', 'site', 'w3-feedback']);
+  const hint = require('../renderer/home-connect-hint');
+  const busy = hint.hintHtml({ mode: 'api-key' }, { collapsed: true, claim: { available: true, busy: true, line: 'x', chainExtend: true, chainCancel: true } });
+  assert.ok(busy.includes('data-home-connect="w3-extend">继续等<'));
+});

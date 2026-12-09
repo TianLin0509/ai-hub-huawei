@@ -79,6 +79,7 @@ function hintHtml(hint, { busy = false, error = '', draft = '', collapsed = fals
         html += `<button type="button" class="home-connect-go" data-home-connect="${HOME_ACT[f.act]}"${f.step ? ` data-step="${esc(f.step)}"` : ''}${busyNow ? ' disabled' : ''}>${esc(busyNow ? f.busyLabel || f.label : f.label)}</button>`;
       }
     }
+    if (claim.busy && claim.chainExtend) html += `<button type="button" class="home-connect-go" data-home-connect="w3-extend"${claim.extending ? ' disabled' : ''}>${claim.extending ? '正在延长…' : '继续等'}</button>`;
     if (claim.busy && claim.chainAdvance) html += `<button type="button" class="home-connect-go" data-home-connect="w3-advance"${claim.advancing ? ' disabled' : ''}>${claim.advancing ? '正在切换…' : '改用 HUB-H 登录小窗'}</button>`;
     if (claim.busy && claim.chainCancel) html += `<button type="button" class="home-connect-go" data-home-connect="w3-cancel"${claim.cancelling ? ' disabled' : ''}>${claim.cancelling ? '正在取消…' : '取消登录'}</button>`;
     else if (failedNow && CLAIM_SITE_CODES.includes(claim.code)) html += '<button type="button" class="home-connect-go" data-home-connect="site">打开网站</button>';
@@ -233,6 +234,7 @@ function mount({ document: doc, ipcRenderer, window: win = doc && doc.defaultVie
       if (state.claim.advancing && !(last && last.chain && last.chain.active && last.chain.step === 'browser')) state.claim.advancing = false;
       state.claim.line = state.claim.cancelling ? '正在取消，等登录小窗关好…' : `${chainLine(last)}（已用 ${Math.floor((Date.now() - started) / 1000)} 秒）`;
       state.claim.chainAdvance = fixes.some(f => f.act === 'w3-advance');
+      state.claim.chainExtend = fixes.some(f => f.act === 'w3-extend');
       state.claim.chainCancel = fixes.some(f => f.act === 'w3-cancel');
       render();
     };
@@ -246,7 +248,7 @@ function mount({ document: doc, ipcRenderer, window: win = doc && doc.defaultVie
     finally {
       clearInterval(tick);
       if (typeof ipcRenderer.removeListener === 'function') ipcRenderer.removeListener('w3-login:state', onState);
-      Object.assign(state.claim, { chainAdvance: false, chainCancel: false, cancelling: false, advancing: false });
+      Object.assign(state.claim, { chainAdvance: false, chainExtend: false, extending: false, chainCancel: false, cancelling: false, advancing: false });
     }
   }
   async function claimFree({ viaLogin = false, startStep = '' } = {}) {
@@ -302,6 +304,11 @@ function mount({ document: doc, ipcRenderer, window: win = doc && doc.defaultVie
     if (action === 'site') { event.preventDefault(); try { require('./api-gateway-claim').openSite(); } catch { /* 打不开就算了 */ } return; }
     if (action === 'w3-login') { event.preventDefault(); void openW3Login(); return; }
     if (action === 'w3-next') { event.preventDefault(); void claimFree({ viaLogin: true, startStep: button.dataset.step || '' }); return; }
+    if (action === 'w3-extend') {
+      event.preventDefault(); state.claim.extending = true; render();
+      void ipcRenderer.invoke('w3-login:extend').catch(() => {}).then(() => { state.claim.extending = false; render(); });
+      return;
+    }
     if (action === 'w3-advance') { event.preventDefault(); state.claim.advancing = true; render(); void ipcRenderer.invoke('w3-login:advance').catch(() => {}); return; }
     // 点下立刻变「正在取消…」并禁用：关登录小窗要等 Edge 退出约 6 秒（复审 P2-3）。
     if (action === 'w3-cancel') { event.preventDefault(); state.claim.cancelling = true; render(); void ipcRenderer.invoke('w3-login:cancel').catch(() => {}); return; }

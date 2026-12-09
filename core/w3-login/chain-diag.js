@@ -15,7 +15,7 @@ const XGATE = ['on', 'off', 'no-xgate', 'unknown'];
 const COMPAT = ['none', 'hkcu', 'hklm'];
 const CLAIM = ['ok', 'needs_login', 'w3_paused', 'timeout', 'network', 'failed', 'other'];
 // 原因键：只收已知枚举（登录状态原因 + 链内与回传原因），其它一律丢（复审 P2-1：宽松正则会放过形如 key、工号的串）。
-const EXTRA_REASONS = ['advance', 'no-xgate', 'fallback', 'not-accepted', 'need-login', 'error', 'ok', 'cancel', 'no-progress', 'browser-waiting', 'browser-importing', 'opening-edge',
+const EXTRA_REASONS = ['advance', 'auto-advance', 'no-xgate', 'fallback', 'not-accepted', 'need-login', 'error', 'ok', 'cancel', 'no-progress', 'browser-waiting', 'browser-importing', 'opening-edge',
   'cb-busy', 'cb-dns', 'cb-loop', 'cb-no-cookie', 'cb-not-user', 'cb-open-failed', 'cb-port', 'cb-timeout', 'cb-cancelled'];
 let reasonSet = null;
 const knownReason = r => {
