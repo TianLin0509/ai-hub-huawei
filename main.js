@@ -3535,6 +3535,7 @@ ipcMain.handle('quit-guard:state', () => (quitWaiter ? quitWaiter.view() : null)
 const fromMainWindowFrame = event => { try { const contents = mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null; return !!contents && event?.sender === contents && !!event.senderFrame && event.senderFrame === contents.mainFrame; } catch { return false; } };
 ipcMain.handle('quit-guard:cancel', event => { if (!fromMainWindowFrame(event)) return { ok: false, error: '只有主窗口能取消' }; quitWaiter?.cancel(); return { ok: true }; });
 ipcMain.handle('quit-guard:now', event => { if (!fromMainWindowFrame(event)) return { ok: false, error: '只有主窗口能执行' }; quitWaiter?.runNow(); return { ok: true }; });
+let oneboxMcp = null;
 function optionalFeatureList() {
   const { CATALOG } = require('./core/optional-features');
   const out = [];
@@ -3543,6 +3544,7 @@ function optionalFeatureList() {
   if (companyAttendanceService) out.push({ id: 'attendance', ...CATALOG.attendance, on: optionalFeatures.get('attendance'), navHidden: optionalFeatures.navHidden('attendance') });
   if (companyW3Service) out.push({ id: 'w3', ...CATALOG.w3, on: optionalFeatures.get('w3'), navHidden: optionalFeatures.navHidden('w3') });
   if (companyAssistantService?.rooms) out.push({ id: 'rooms', ...CATALOG.rooms, on: optionalFeatures.get('rooms'), navHidden: optionalFeatures.navHidden('rooms') });
+  if (oneboxMcp) out.push({ id: 'oneboxWrite', ...CATALOG.oneboxWrite, on: optionalFeatures.get('oneboxWrite') });
   if (hubPetController && require('./core/distribution').featureEnabled('hubPet')) out.push({ id: 'pet', ...CATALOG.pet, on: !!hubPetController.getSettings().enabled });
   // 低开销模式新纳入开关的项（2026-11-23）：搜索索引所有版本都有；额度刷新只在有 CodeAgent 的版本出现。
   // 「底栏网速与显卡读数」（liveMeter）2026-11-27 下线：底栏不再显示网速和 GPU，开关没有对象了，不再列出。
@@ -3633,6 +3635,8 @@ async function applyOptionalFeature(id, on) {
       trayController.sync();
     } else if (id === 'multiOpen') {
       optionalFeatures.set('multiOpen', on);
+    } else if (id === 'oneboxWrite' && oneboxMcp) {
+      optionalFeatures.set('oneboxWrite', on);
     } else if (id === 'community' && communityServiceRef) {
       // 关掉立即停发并关闭团队直连端口；打开后首次心跳仍随机等 2–6 分钟。
       optionalFeatures.set('community', on);
@@ -4212,6 +4216,24 @@ try {
     app.on('will-quit', () => w3Reader?.close());
   }
 } catch (error) { console.error('[w3-reader] 未启动：', error.message); }
+// OneBox 在线表格与云文档 MCP（2026-12-09）：同 w3_reader 低耦合架构，给普通 Claude / CodeAgent / Codex / DSH 会话挂 onebox_doc，
+// 免浏览器、免明文密码走内存态 SPES5 / w3 登录中心读写 OneBox 在线文档（core/onebox-mcp/service.js）；不挂给特殊用途会话。
+// 首版默认仅开启只读读取，写表格工具须在「设置 → 可选功能」显式开启 oneboxWrite。
+try {
+  if (require('./core/onebox-mcp/policy').oneboxMcpEnabled()) {
+    oneboxMcp = new (require('./core/onebox-mcp/service').OneboxMcpService)({
+      dataDir: getHubDataDir(),
+      center: () => w3LoginCenter,
+      domain: () => require('./core/company-domain').knownDomain(getHubDataDir()).domain,
+      writeEnabled: () => optionalFeatures.get('oneboxWrite') === true,
+    });
+    const earlierOneboxPlan = sessionManager.extraMcpProvider;
+    sessionManager.setExtraMcpProvider(request => oneboxMcp.sessionPlan(request, earlierOneboxPlan ? earlierOneboxPlan(request) : null));
+    sessionManager.on('session-exited', ({ sessionId } = {}) => { if (sessionId) oneboxMcp?.revokeSession(sessionId); });
+    oneboxMcp.start().catch(error => console.warn('[onebox-mcp] 本机接口未启动：', error.message));
+    app.on('will-quit', () => oneboxMcp?.close());
+  }
+} catch (error) { console.error('[onebox-mcp] 未启动：', error.message); }
 // 公司版「门户待办」（2026-11-12）：每天 3 次在后台用无头 Edge 读公司门户首页上自己的待办、申请和公司文件，
 // 新待办和久拖的事交给提醒总线（桌宠或通知卡），助理经 portal_todo 工具查本机快照。默认关闭（可选功能 w3），关着时不访问门户。
 let companyW3Service = null, companyW3Browser = null;

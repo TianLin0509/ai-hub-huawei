@@ -1,6 +1,6 @@
 {
  "$comment": "设置页搜索与 Ctrl+K 命令面板用的功能/设置索引，由 tools/help-manual/build-help-manual.js 从界面代码生成，不要手改。",
- "version": "5.6.275",
+ "version": "5.6.281",
  "items": [
   {
    "id": "f001",
@@ -1218,6 +1218,24 @@
   },
   {
    "id": "f078",
+   "kind": "optional",
+   "name": "OneBox 在线表格写入",
+   "where": "设置 → 🧩 可选功能",
+   "desc": "允许 Agent 会话修改或追加 OneBox 在线表格内容（默认仅开启只读读取）",
+   "steps": [
+    {
+     "click": "#options-optional-features"
+    },
+    {
+     "highlight": {
+      "selector": ".optional-features-dialog .of-item",
+      "text": "OneBox 在线表格写入"
+     }
+    }
+   ]
+  },
+  {
+   "id": "f079",
    "kind": "config-section",
    "name": "低开销模式 / 资源与后台",
    "where": "设置 → ⚙️ 设置 → 资源与后台",
@@ -1233,7 +1251,7 @@
    ]
   },
   {
-   "id": "f079",
+   "id": "f080",
    "kind": "page-setting",
    "name": "公司域名",
    "where": "考勤 → 设置",
@@ -1264,7 +1282,7 @@
    ]
   },
   {
-   "id": "f080",
+   "id": "f081",
    "kind": "page-setting",
    "name": "核心工作时间",
    "where": "考勤 → 设置",
@@ -1295,7 +1313,7 @@
    ]
   },
   {
-   "id": "f081",
+   "id": "f082",
    "kind": "page-setting",
    "name": "考勤页",
    "where": "考勤 → 设置",
@@ -1326,7 +1344,7 @@
    ]
   },
   {
-   "id": "f082",
+   "id": "f083",
    "kind": "page-setting",
    "name": "每天自动读取一次",
    "where": "考勤 → 设置",

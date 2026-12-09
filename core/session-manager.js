@@ -2578,7 +2578,7 @@ class SessionManager extends EventEmitter {
     delete sessionEnv.CLAUDE_HUB_CLAUDE_PROFILE;
     delete sessionEnv.CLAUDE_HUB_CLAUDE_SCOPE;
     // Hub 自己的进程环境里若带着（例如从某个会话里启动了测试 Hub），不能原样传给每个新会话，否则新会话会顶着别人的身份（2026-10-20）。
-    for (const key of Object.keys(sessionEnv)) if (/^HUB_BRIDGE_/i.test(key)) delete sessionEnv[key];
+    for (const key of Object.keys(sessionEnv)) if (/^HUB_(?:BRIDGE|W3_READER|ONEBOX_MCP)_/i.test(key)) delete sessionEnv[key];
     // Hub 一键安装的 Claude Code / Codex（core/cli-tools）：本机没有用户自己的安装时，把它们的目录放到这个会话 PATH 最前面，
     // 终端里直接输入 claude / codex 就能找到；用户自己装过的照旧优先。
     try { require('./cli-tools/registry').applySessionPath(sessionEnv); }
