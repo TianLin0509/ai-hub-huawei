@@ -93,11 +93,16 @@ class CompanyForum {
   changed() { try { this.deps.onChanged?.(); } catch { /* 界面没开 */ } }
 
   // 站点域名：设置里填的优先；否则用本人公司邮箱的域名（助理页已从 WeLink 账号读到）。
+  // 合作方 / 子公司邮箱（如合作伙伴账号）换成公司主域名，与考勤、门户一致（11-24 定；12-09 帖子栏补上：
+  // 合作伙伴账号的心声 / 稼先按邮箱域拼成另一套站点，员工网里解析不到、登录中心的单点登录也带不过去）。
+  // 手填值同样过 siteDomain（审查 P1 方案 A）：旧版设置页曾把自动推出的合作方域名静默存进设置，升级后自动自愈；
+  // 填其它公司自定义域名不受影响。个人邮箱（qq / gmail 等）不当公司域名，回落到已知域名（审查 P2-1，同考勤）。
   domain() {
+    const C = require('../company-domain');
     const s = this.settings();
-    if (s.domain) return { domain: s.domain, from: 'settings' };
+    if (s.domain) return { domain: C.siteDomain(s.domain) || s.domain, from: 'settings' };
     const email = (() => { try { return this.deps.accountEmail?.() || ''; } catch { return ''; } })();
-    const d = S.domainFromEmail(email);
+    const d = C.companyDomainOf(email);
     if (d) return { domain: d, from: 'email' };
     // 考勤等功能自动找到并记下的公司域名（core/company-domain.js）。
     return require('../company-domain').knownDomain(this.deps.dataDir);
@@ -140,9 +145,10 @@ class CompanyForum {
     const s = this.settings(), now = this.now(), d = new Date(now), minute = d.getHours() * 60 + d.getMinutes();
     if (!s.enabled || !(s.workdays || []).includes(d.getDay()) || minute < minutesOf(s.syncTime) || minute >= 21 * 60) return;
     const snap = this.snapshot();
-    // 当天还没同步；或上次有站点没登录 / 没取到，30 分钟后再试（每天最多 6 次）。
+    // 当天还没同步；或上次有站点没登录 / 没取到，30 分钟后再试（每天最多 6 次）；
+    // 或站点域名变了（如升级后合作方邮箱改用公司主域名）：当天快照是按旧域名抓的，立刻按新域名重抓，不受次数限制（审查 P2-2）。
     const failed = snap && snap.sites.some(x => !x.ok) && (snap.attempts || 1) < 6 && now - (snap.at || 0) >= 30 * 60000;
-    if (!snap || failed) { await this.sync({ reason: 'timer' }).catch(() => {}); return; }
+    if (!snap || failed || this.domainMoved(snap)) { await this.sync({ reason: 'timer' }).catch(() => {}); return; }
     // 公司发文要及时：当天已同步过之后，每隔 docsEveryMin 分钟只重看发文这一站。
     const docs = snap.sites.find(x => S.siteById(x.id)?.docs);
     if (s.docsEveryMin > 0 && docs && now - (docs.at || 0) >= s.docsEveryMin * 60000) await this.sync({ sites: [docs.id], reason: 'docs' }).catch(() => {});
@@ -587,6 +593,12 @@ class CompanyForum {
   }
 
   // 摘要由谁写（界面如实显示）：先走接口时写接口名，否则写 CodeAgent；路线从运行时取，只读不发请求。
+  // 快照是按另一个站点域名抓的（快照里记了当时的域名）。
+  domainMoved(snap) {
+    const was = snap && snap.domain && snap.domain.domain;
+    const now = this.domain().domain;
+    return !!(was && now && was !== now);
+  }
   aiRoute() {
     try { return require('../feature-route-label').describe('forum', { runtime: this.deps.runtime ?? null, legacy: 'CodeAgent' }); }
     catch { return { via: 'legacy', label: 'CodeAgent' }; }
@@ -595,7 +607,7 @@ class CompanyForum {
     const s = this.settings(), snap = this.latest(), dom = this.domain();
     return { ok: true, now: this.now(), day: dayKey(this.now()), settings: s, domain: dom.domain, domainFrom: dom.from,
       sites: S.SITES.map(x => ({ id: x.id, name: x.name, short: x.short, base: this.bases()[x.id] || '', login: this.logins[x.id] || null, loginSince: this.loginSince?.[x.id] || 0, loginWindow: !!this.loginWindow?.[x.id], loginError: this.loginErrors[x.id] || '' })),
-      snapshot: snap, today: !!(snap && snap.day === dayKey(this.now())), needsRefresh: !!(snap && snap.day === dayKey(this.now()) && snap.extractionVersion !== X.EXTRACTION_VERSION), syncing: !!this.syncing, progress: this.progress, syncError: this.syncError,
+      snapshot: snap, today: !!(snap && snap.day === dayKey(this.now())), needsRefresh: !!(snap && snap.day === dayKey(this.now()) && (snap.extractionVersion !== X.EXTRACTION_VERSION || this.domainMoved(snap))), syncing: !!this.syncing, progress: this.progress, syncError: this.syncError,
       route: this.state().route || '', aiRoute: this.aiRoute(), job: this.job ? { sentAt: this.job.sentAt || null } : null, nextSyncAt: this.nextSyncAt(s), session: this.state().sessionId || null,
       weclaw: (() => { try { return this.deps.weclaw ? this.deps.weclaw.status() : null; } catch { return null; } })() };
   }

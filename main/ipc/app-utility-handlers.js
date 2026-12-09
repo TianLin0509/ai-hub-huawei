@@ -211,6 +211,65 @@ async function imageThumbnail(deps, filePath) {
   } catch (error) { return { ok: false, error: error.message }; }
 }
 
+// 底栏「分享」（2026-12-09）：读分享配置（内源 Pages 远端 → 缓存 → 默认值），并把分享内容一次写成多种格式进剪贴板。
+// 与文字复制、截图共用同一个复制顺序号：期间用户又复制了别的，就让位新内容。
+function registerHubShareIpc(ipcMain, deps, writeClipboardText) {
+  const share = require('../../core/hub-share/share-config.js');
+  const opts = deps.hubShare || {};
+  // cachedOnly：只读磁盘缓存（点击时远端慢于 1.5 秒的兜底），不联网。
+  ipcMain.handle('hub-share:get-config', async (_event, args) => {
+    try {
+      const { refresh = false, cachedOnly = false } = args && typeof args === 'object' ? args : {};
+      return { ok: true, ...(await share.loadShareConfig({ dataDir: opts.dataDir || '', fetchImpl: opts.fetchImpl || null, refresh: refresh === true, cachedOnly: cachedOnly === true })) };
+    } catch (error) { return { ok: true, config: share.defaultShareConfig(), source: 'default', fetchedAt: 0, warning: error.message }; }
+  });
+  const humanReason = reason => reason === 'superseded' ? '期间有新的复制操作，已保留新内容'
+    : /clipboard-unavailable/.test(String(reason)) ? '剪贴板暂不可用' : '剪贴板被其他程序占用，写入后读回不一致';
+  // 读回的图片与要写的是否同一张：先比 PNG 字节（同文件截图、复制为图片的做法）；剪贴板经 DIB 转换后 PNG 重编码不同时，再比尺寸和像素。
+  const sameImage = (copied, image, expectedPng) => {
+    if (!copied || copied.isEmpty()) return false;
+    if (copied.toPNG().equals(expectedPng)) return true;
+    try {
+      const a = copied.getSize(); const b = image.getSize();
+      return a.width === b.width && a.height === b.height && copied.toBitmap().equals(image.toBitmap());
+    } catch { return false; }
+  };
+  ipcMain.handle('hub-share:copy', async (_event, payload) => {
+    const data = payload && typeof payload === 'object' ? payload : {};
+    const mode = ['all', 'link', 'image'].includes(data.mode) ? data.mode : 'all';
+    try {
+      const text = String(data.text || '');
+      const html = String(data.html || '');
+      const clipboard = deps.clipboard;
+      if (!clipboard) throw new Error('剪贴板暂不可用');
+      if (mode === 'link') {
+        if (!text) throw new Error('没有可复制的链接');
+        const result = await writeClipboardText(text);
+        return result.ok ? { ok: true, mode, formats: ['text/plain'] } : { ok: false, mode, reason: result.reason, error: humanReason(result.reason) };
+      }
+      const nativeImage = deps.nativeImage || require('electron').nativeImage;
+      const image = nativeImage.createFromBuffer(Buffer.from(data.png || []));
+      if (image.isEmpty()) throw new Error('分享卡片图片生成失败');
+      if (mode === 'all' && !text) throw new Error('没有可复制的分享文字');
+      const expectedPng = image.toPNG();
+      const isCurrent = writeClipboardText.beginExternalWrite();
+      const normalize = value => String(value ?? '').replace(/\r\n?/g, '\n');
+      const written = await writeClipboardText.retry(() => {
+        if (mode === 'image') clipboard.writeImage(image);
+        else clipboard.write({ text, html, image });
+        if (!sameImage(clipboard.readImage(), image, expectedPng)) return false;
+        if (mode === 'image') return true;
+        if (normalize(clipboard.readText()) !== normalize(text)) return false;
+        return !html || clipboard.availableFormats().includes('text/html');
+      }, isCurrent);
+      if (!written.ok) return { ok: false, mode, reason: written.reason, error: humanReason(written.reason) };
+      let formats = [];
+      try { formats = clipboard.availableFormats(); } catch {}
+      return { ok: true, mode, formats };
+    } catch (error) { return { ok: false, mode, error: error.message }; }
+  });
+}
+
 function registerAppUtilityIpc(ipcMain, deps) {
   const writeClipboardText = require('../../core/verified-clipboard.js').createVerifiedClipboardWriter({ clipboard: deps.clipboard,
     onRevertRepaired: info => console.info('[clipboard] 复制后被其他程序改回旧内容，已写回', info) });
@@ -282,6 +341,7 @@ function registerAppUtilityIpc(ipcMain, deps) {
       return { ok: true, size: image.getSize() };
     } catch (error) { return { ok: false, error: error.message }; }
   });
+  registerHubShareIpc(ipcMain, deps, writeClipboardText);
   registerPreviewImmersiveIpc(ipcMain, deps);
   const cpuUtility = deps.cpuUtility !== undefined ? deps.cpuUtility
     // 只在正式运行（带 app）时起真实采样器；单测注册 IPC 不起 typeperf，免得进程挂 30 秒才退。
@@ -383,6 +443,7 @@ module.exports = {
   createSystemResourceSampler,
   scaleTopProcesses,
   registerAppUtilityIpc,
+  registerHubShareIpc,
   saveClipboardImage,
   prepareImageFile,
   imageThumbnail,

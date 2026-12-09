@@ -68,6 +68,7 @@
 .w3-xgate { margin-top: 8px; font-size: 12px; color: var(--hw-text-2, rgba(24,36,49,.74)); }
 .w3-xgate.ok { color: #3a9e42; }
 .w3-promo { display: block; margin: 2px 0 4px; font-weight: 600; color: var(--hw-amber); }
+.w3-new { display: inline-block; margin-left: 6px; padding: 0 5px; border-radius: 3px; font-size: 11px; font-weight: 600; line-height: 16px; color: var(--hw-surface); background: var(--hw-brand); vertical-align: 1px; }
 .w3-howto { border: 0; background: none; padding: 2px 0; color: #0a59f7; font-size: 12px; cursor: pointer; }
 .w3-steps { margin: 4px 0 0; padding-left: 20px; color: var(--hw-text-2, rgba(24,36,49,.74)); }
 .w3-steps li { margin: 1px 0; }

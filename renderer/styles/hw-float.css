@@ -92,8 +92,8 @@
 :root[data-hw-shell] body #hub-system-footer #sidebar-strip .strip-resource:first-child { padding-left: 6px; }
 :root[data-hw-shell] body #hub-system-footer #sidebar-strip .strip-label { font: 400 12px/16px var(--hw-font); color: var(--hw-text-3); }
 :root[data-hw-shell] body #hub-system-footer #sidebar-strip .strip-resource b { font: 600 12px/16px var(--hw-font); font-variant-numeric: tabular-nums; letter-spacing: 0; color: var(--hw-text-1); }
-/* 公司版没有「⋯」：最小档也保留新版提示、问问 Hub、用户群（只剩图标） */
-:root[data-hw-shell] body #hub-system-footer[data-density='minimal'] #sidebar-strip :is(.strip-help-ask, .strip-user-groups, .strip-update) { display: inline-flex; }
+/* 公司版没有「⋯」：最小档也保留新版提示、问问 Hub、用户群、分享（只剩图标） */
+:root[data-hw-shell] body #hub-system-footer[data-density='minimal'] #sidebar-strip :is(.strip-help-ask, .strip-user-groups, .strip-hub-share, .strip-update) { display: inline-flex; }
 :root[data-hw-shell] body #hub-system-footer #sidebar-strip .strip-resource-high b { color: var(--hw-amber, var(--status-warning)); }
 :root[data-hw-shell] body #hub-system-footer #sidebar-strip .strip-resource-critical b { color: var(--hw-red, var(--status-danger)); }
 /* 标题栏方案 B（2026-11-29 产品负责人选定，去掉右侧的连接、额度、头像）：

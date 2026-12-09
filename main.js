@@ -4160,13 +4160,18 @@ try {
     const { w3TestHooksEnabled } = require('./core/w3-login/test-isolation');
     const w3DataDir = getHubDataDir();
     const w3TestHooks = w3TestHooksEnabled({ dataDir: w3DataDir });
+    const w3PortalUrl = () => require('./core/company-w3/service').portalUrl(require('./core/company-domain').knownDomain(w3DataDir).domain, w3TestHooks ? process.env : {});
     w3LoginCenter = require('./main/w3-login-center').createW3LoginCenter({
       dataDir: w3DataDir, sendToRenderer, logger: console,
       // 测试钩子（屏蔽 xGate、无头登录窗、模拟 18080 不通）只在隔离数据目录、且显式声明测试的实例里生效；生产实例一律拒绝（设计审 Codex ⑦）。
       testHooks: w3TestHooks,
-      portalUrl: () => require('./core/company-w3/service').portalUrl(require('./core/company-domain').knownDomain(w3DataDir).domain, w3TestHooks ? process.env : {}),
+      portalUrl: () => w3PortalUrl(),
       // 面板内源行：待补记数与是否正在补记（只读记账器诊断，不改口径）。
       openxPending: () => { const d = appUpdateControllerRef?.openxRecorder?.diagnostics?.(); return d ? { count: d.pendingCount, reconciling: !!d.reconciling } : null; },
+      // 默认浏览器回传登录（2026-12-09）：只允许打开本次的本机回调地址——http、localhost.<当前门户的公司域>、1024–65535 端口、
+      // 路径 /w3-login/<32 位十六进制>、无账号/参数/片段；别的一律不开（安全审查 P1-2）。
+      openExternal: url => (require('./core/w3-login/local-callback').isCallbackUrl(url, require('./core/w3-login/local-callback').portalDomain(w3PortalUrl()))
+        ? shell.openExternal(url) : Promise.reject(new Error('not a w3 callback url'))),
     });
     w3LoginCenter.on('login-ok', () => {
       try { require('./main/openx-credential').sharedCredential().resetCooldown(); } catch { /* 无内源 */ }
@@ -4920,6 +4925,8 @@ registerAppUtilityIpc(ipcMain, {
   path,
   app,
   vpnTrafficDir: path.join(getHubDataDir(), 'traffic'),
+  // 底栏「分享」（2026-12-09）：分享配置从内源 Pages 读，缓存放数据目录。
+  hubShare: { dataDir: getHubDataDir(), fetchImpl: (...args) => require('electron').net.fetch(...args) },
 });
 
 // 全机残留回收。多个 Hub 实例共用同一个数据目录，所以任何一个实例打开这张卡片

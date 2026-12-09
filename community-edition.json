@@ -41,10 +41,10 @@
     "sources": []
   },
   "releaseNotes": [
-    "【搜索】会话里的 AI 可检索已登录的内部站点（只读）｜【会议】会前提醒新增「立即入会」一键入会；后台查询不再与桌面端互相挤下线",
+    "底栏新增一键分享；登录与帖子若干改进",
     "【功能与体验】新增功能与体验优化"
   ],
-  "version": "5.6.288",
+  "version": "5.6.289",
   "upstreamVersion": "1.6.738",
   "upstreamCommit": "1762c396eee7fbfddee828a786db8ed2fba76004",
   "upstreamDirty": false

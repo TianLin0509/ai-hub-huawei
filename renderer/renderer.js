@@ -1377,8 +1377,10 @@ try { const helpAsk = require('./help-ask-ui.js').attachHelpAsk({ document, ipcR
 {
   const userGroups = require('./welink-user-groups.js').attachWelinkUserGroups({
     document, clipboard,
-    onOpen: () => { diskReleasePanel?.close(); memoryReleasePanel?.close(); },
+    // 与底栏「分享」卡片互斥（同一位置、同一层级）
+    onOpen: () => { diskReleasePanel?.close(); memoryReleasePanel?.close(); window.__hubShare?.close?.(); },
   });
+  window.__hubUserGroupsPanel = userGroups;
   // 一键入群（r47）：给弹层里没满的群加按钮
   const joinUi = userGroups ? require('./welink-join-ui.js').attachWelinkJoin({ document, panel: userGroups.panel, ipcRenderer }) : null;
   // 设置菜单「一键入群」和反馈里的「建议进群交流」（2026-11-26）复用同一个弹层：打开并直接入群（群由收件机挑没满的），
@@ -1388,6 +1390,11 @@ try { const helpAsk = require('./help-ask-ui.js').attachHelpAsk({ document, ipcR
     window.__hubFeedback?.addGroupEntry?.();
   }
 }
+// 底栏「分享」（2026-12-09）：一键复制下载链接 + 用户群二维码，去 WeLink 粘贴。
+try {
+  window.__hubShare = require('./hub-share.js').attachHubShare({ document, ipcRenderer,
+    onOpen: () => { diskReleasePanel?.close(); memoryReleasePanel?.close(); window.__hubUserGroupsPanel?.close?.(); } });
+} catch (error) { console.warn('[hub-share] 界面初始化失败：', error.message); }
 // 底栏会话胶囊与新版提示的点击（2026-11-27 底栏 B 版）。胶囊各段随刷新就地改、网络区偶尔整段重写，所以在稳定的 #sidebar-strip 上委托：
 // 「等你 / 未读」复用侧栏「待你看」的跳转（同 Ctrl+J）；「会话 / 运行」打开「在跑一览」；新版提示打开更新窗口。
 // 底栏「☆ 关注内源」（2026-12-09，renderer/footer-openx-follow.js）：公司版没关注过的才出现，启动 8 秒后静默查一次状态。
@@ -2828,6 +2835,10 @@ function syncSessionActionModules() {
   try { window.__askAsideUi?.sync(visible); } catch (error) { console.warn('[ask-aside] sync failed:', error && error.message); }
   try { window.__troubleshootFeedbackUi?.sync(visible); } catch (error) { console.warn('[troubleshoot-feedback] sync failed:', error && error.message); }
 }
+// 2026-12-09：「文件」旁边加「只看回答」，只显示提问和回答（白色卡片），思考、进展、工具、文件改动都藏起来；再点恢复。
+let composerAnswersOnlyBtn = null;
+try { composerAnswersOnlyBtn = require('./answers-only-view').mountAnswersOnlyView(window)?.button || null; }
+catch (error) { console.warn('[answers-only] 未加载：', error.message); }
 function dockSessionControls(sessionId) {
   const bar = [...document.querySelectorAll('.floating-input-bar')].find(el => el.dataset.sessionId === sessionId && el.isConnected);
   const tuning = bar && bar.querySelector('.composer-tuning-controls');
@@ -2844,7 +2855,7 @@ function dockSessionControls(sessionId) {
   }
   if (composerSessionActions.parentNode !== tuning) tuning.append(composerSessionActions);
   // 记住元素本身：切会话时旧输入框整块被清掉，元素跟着脱离文档，再用 querySelector 就找不到了。
-  const controls = [window.__askAsideUi?.button || dockedControl('ask', '.ask-entry'), dockedControl('backstage', '#backstage-control'), composerFilesBtn].filter(Boolean);
+  const controls = [window.__askAsideUi?.button || dockedControl('ask', '.ask-entry'), dockedControl('backstage', '#backstage-control'), composerFilesBtn, composerAnswersOnlyBtn].filter(Boolean);
   controls.forEach((el, i) => { if (composerSessionActions.children[i] !== el) composerSessionActions.insertBefore(el, composerSessionActions.children[i] || null); });
   paintComposerFilesBtn(sessions.get(sessionId));
   if (composerRowObserver && composerObservedRow !== tuning) { composerRowObserver.disconnect(); composerRowObserver.observe(tuning); composerObservedRow = tuning; }

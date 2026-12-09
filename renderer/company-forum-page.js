@@ -196,7 +196,7 @@ function createCompanyForumPage({ document, window, ipcRenderer, closeOtherPanel
     const s = data.settings;
     const from = !data.domain ? '还不知道' : { settings: '设置里填的', email: '取自你的公司邮箱', 'assistant-email': '取自你的公司邮箱', welink: '取自你的公司邮箱', 'forum-settings': '设置里填的' }[data.domainFrom] || '自动找到的';
     return `<div class="cf-set"><b>帖子设置</b>
-      <label>公司站点域名 <input data-f="domain" value="${esc(s.domain || data.domain || '')}" placeholder="例如 corp.example.com"><span class="cf-note">当前：${esc(data.domain || '—')}（${from}）。三个站点是 w3.域名、xinsheng.域名 和 jx.域名。</span></label>
+      <label>公司站点域名 <input data-f="domain" value="${esc(s.domain || '')}" placeholder="${esc(data.domain ? `留空自动使用 ${data.domain}` : '例如 corp.example.com')}"><span class="cf-note">当前：${esc(data.domain || '—')}（${from}）。三个站点是 w3.域名、xinsheng.域名 和 jx.域名。</span></label>
       <label><input type="checkbox" data-f="enabled"${s.enabled ? ' checked' : ''}> 工作日自动同步，时间 <input type="time" data-f="syncTime" value="${esc(s.syncTime)}"></label>
       <label>公司发文每 <input type="number" min="0" max="240" data-f="docsEveryMin" value="${s.docsEveryMin}"> 分钟再看一次（0 为只在早上看）<input type="checkbox" data-f="docsNotify"${s.docsNotify ? ' checked' : ''}> 有新发文时提醒我</label>
       <label>每个榜取 <input type="number" min="5" max="30" data-f="perList" value="${s.perList}"> 条，AI 摘要写前 <input type="number" min="0" max="20" data-f="summarize" value="${s.summarize}"> 条</label>

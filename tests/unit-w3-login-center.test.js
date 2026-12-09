@@ -1272,3 +1272,168 @@ test('就地登录后自动继续：功能跑得比剩余超时还久也不误�
     } finally { await k.center.stop(); k.cleanup(); }
   } finally { await h.center.stop(); h.cleanup(); }
 });
+
+// ---------- 默认浏览器回传（2026-12-09，w3 登录三层改造）----------
+const W3URL = 'https://w3.example.com/';
+const W3_PAGE = { href: 'https://w3.example.com/next/index.html', textLen: 400, account: true };
+const W3_LOGIN = { href: 'https://login.example.com/login1/', pwd: true };
+const SSO = { name: 'hwsso_login', value: 'v+1/=', domain: '.example.com', path: '/', secure: false, httpOnly: true, session: true, expires: -1 };
+function browserHarness(browserLogin, opts = {}) {
+  const calls = [];
+  const h = harness({ ...opts, centerOpts: { portalUrl: () => W3URL, openExternal: async () => {}, browserLogin: async o => { calls.push(o); return browserLogin(o); }, ...(opts.centerOpts || {}) } });
+  if (opts.enable !== false) h.center.setBrowserLogin(true); // 首版默认关（#77），这组用例先打开开关
+  return { ...h, calls };
+}
+
+test('浏览器回传：日常浏览器登好 → Cookie 写进登录中心资料默认上下文、后台确认后变绿，不弹 Edge 小窗、不改免密结论', async () => {
+  const h = browserHarness(async () => ({ ok: true, outcome: 'ok', cookies: [SSO] }), { script: [W3_PAGE] });
+  try {
+    const st0 = h.center.login();
+    assert.equal(st0.state, 'logging-in');
+    const r = await h.center._loginPromise();
+    assert.deepEqual([r.state, r.reason, r.lastMethod, r.xgate], ['ok', '', 'browser', 'unknown']);
+    assert.equal(h.calls.length, 1);
+    assert.deepEqual([h.calls[0].userInitiated, h.calls[0].domain], [true, 'example.com']);
+    assert.ok(h.rec.launches.every(l => l.visible === false), '只起后台 Edge，不弹小窗');
+    assert.ok(h.rec.browsers.every(b => b.closedFlag), '写完 Cookie 立刻正常关掉后台 Edge（会话 Cookie 落盘、让出登录资料，审查 P1-3）');
+    const set = h.rec.setCookies[0];
+    assert.equal(set.browserContextId, undefined, '写进默认上下文（持久资料）');
+    assert.ok(set.cookies.some(c => c.name === 'hwsso_login' && c.domain === '.example.com' && c.value === 'v+1/='));
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('浏览器回传：等待中显示「请在浏览器里完成」；走不通（fallback）时自动改开 Edge 小窗', async () => {
+  let seen = '';
+  let h;
+  h = browserHarness(async () => { seen = h.center.status().reason; return { ok: false, outcome: 'error', reason: 'cb-dns', fallback: true }; }, { script: [W3_PAGE] });
+  try {
+    h.center.login();
+    const r = await h.center._loginPromise();
+    assert.equal(seen, 'browser-waiting');
+    assert.equal(r.state, 'ok');
+    assert.equal(h.rec.launches[0].visible, true, '交回 Edge 小窗');
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('浏览器回传：浏览器已登但门户不认带回的 Cookie → 交回 Edge 小窗', async () => {
+  // 剧本一直停在登录页：后台确认判未登录 → 交回 Edge 小窗（小窗里同样停在登录页，最终未登录）。
+  const h = browserHarness(async () => ({ ok: true, cookies: [SSO] }), { script: [W3_LOGIN], centerOpts: { loginMaxMs: 400, loginAutomaticMs: 300 } });
+  try {
+    h.center.login();
+    const r = await h.center._loginPromise();
+    assert.equal(h.rec.launches[0].visible, false);
+    assert.ok(h.rec.launches.some(l => l.visible === true), `后台确认不过后打开 Edge 小窗 ${JSON.stringify([r.state, r.reason, h.rec.launches.map(l => l.visible)])}`);
+    assert.equal(r.state, 'need-login');
+    assert.notEqual(r.lastMethod, 'browser', '没确认上不记浏览器登录');
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('浏览器回传：超时 / 取消直接出结论，不再开 Edge；关掉开关后只用 Edge 小窗', async () => {
+  const t = browserHarness(async () => ({ ok: false, reason: 'timeout', fallback: false }));
+  try {
+    t.center.login();
+    const r = await t.center._loginPromise();
+    assert.deepEqual([r.state, r.reason], ['need-login', 'timeout']);
+    assert.equal(t.rec.launches.length, 0);
+  } finally { await t.center.stop(); t.cleanup(); }
+  const c = browserHarness(o => new Promise(resolve => o.signal.addEventListener('abort', () => resolve({ ok: false, reason: 'cancelled', fallback: false }))));
+  try {
+    c.center.login();
+    await until(() => c.calls.length === 1);
+    c.center.cancel();
+    const r = await c.center._loginPromise();
+    assert.deepEqual([r.state, r.reason], ['need-login', 'browser-cancelled']);
+    assert.equal(c.rec.launches.length, 0);
+  } finally { await c.center.stop(); c.cleanup(); }
+  const off = browserHarness(async () => ({ ok: true, cookies: [SSO] }), { script: [W3_PAGE] });
+  try {
+    assert.equal(off.center.status().browserLoginAvailable, true);
+    off.center.setBrowserLogin(false);
+    assert.equal(off.center.status().browserLogin, false);
+    off.center.login();
+    await off.center._loginPromise();
+    assert.equal(off.calls.length, 0);
+    assert.equal(off.rec.launches[0].visible, true);
+  } finally { await off.center.stop(); off.cleanup(); }
+});
+
+test('浏览器回传：门户不在 w3.<域>（测试假门户等）或没有打开浏览器的能力时不启用，行为与原来一致', async () => {
+  const h = harness({ script: [PORTAL_PAGE], centerOpts: { openExternal: async () => {}, browserLogin: async () => { throw new Error('不该调用'); } } });
+  try {
+    assert.equal(h.center.status().browserLoginAvailable, false);
+    assert.equal(h.center.login().reason, 'opening-edge');
+    const r = await h.center._loginPromise();
+    assert.equal(r.state, 'ok');
+  } finally { await h.center.stop(); h.cleanup(); }
+  const n = harness({ script: [W3_PAGE], centerOpts: { portalUrl: () => W3URL, browserLogin: async () => { throw new Error('不该调用'); } } });
+  try {
+    assert.equal(n.center.status().browserLoginAvailable, false);
+    n.center.login();
+    assert.equal((await n.center._loginPromise()).state, 'ok');
+  } finally { await n.center.stop(); n.cleanup(); }
+});
+
+test('浏览器回传：首版默认关——没打开开关时点登录照旧开 Edge 小窗，面板显示开关但未勾选；环境变量可强制隐藏（#77）', async () => {
+  const h = browserHarness(async () => { throw new Error('默认关时不该调用'); }, { script: [W3_PAGE], enable: false });
+  try {
+    const st = h.center.status();
+    assert.deepEqual([st.browserLogin, st.browserLoginAvailable], [false, true]);
+    assert.equal(h.center.login().reason, 'opening-edge');
+    const r = await h.center._loginPromise();
+    assert.equal(r.state, 'ok');
+    assert.equal(h.calls.length, 0);
+    assert.equal(h.rec.launches[0].visible, true);
+    assert.equal(h.center.setBrowserLogin(true).browserLogin, true, '打开后状态如实回报');
+  } finally { await h.center.stop(); h.cleanup(); }
+  const forced = browserHarness(async () => { throw new Error('不该调用'); }, { script: [W3_PAGE], env: { AI_HUB_W3_BROWSER_LOGIN: '0' } });
+  try {
+    assert.deepEqual([forced.center.status().browserLogin, forced.center.status().browserLoginAvailable], [false, false], '强制关时如实显示为关');
+    forced.center.login();
+    await forced.center._loginPromise();
+    assert.equal(forced.calls.length, 0, '环境变量强制关优先于开关');
+  } finally { await forced.center.stop(); forced.cleanup(); }
+});
+
+test('浏览器回传（审查 P1-1/P1-3/P2-2）：点登录立刻显示「请在浏览器里完成」不闪「正在打开 Edge」；环境变量 =1 强制开；开关切换立即推送状态', async () => {
+  const h = browserHarness(async () => ({ ok: true, cookies: [SSO] }), { script: [W3_PAGE] });
+  try {
+    assert.equal(h.center.login().reason, 'browser-waiting');
+    await h.center._loginPromise();
+  } finally { await h.center.stop(); h.cleanup(); }
+  const e = browserHarness(async () => ({ ok: true, cookies: [SSO] }), { script: [W3_PAGE], enable: false, env: { AI_HUB_W3_BROWSER_LOGIN: '1' } });
+  try {
+    assert.deepEqual([e.center.status().browserLogin, e.center.status().browserLoginAvailable], [true, true]);
+    e.center.login();
+    assert.equal((await e.center._loginPromise()).lastMethod, 'browser');
+    assert.equal(e.calls.length, 1);
+  } finally { await e.center.stop(); e.cleanup(); }
+  const p = browserHarness(async () => ({ ok: true, cookies: [SSO] }), { script: [W3_PAGE], enable: false });
+  try {
+    const before = p.sent.length;
+    p.center.setBrowserLogin(true);
+    const pushed = p.sent.slice(before).filter(m => m.ch === 'w3-login:state');
+    assert.ok(pushed.length >= 1 && pushed[pushed.length - 1].data.browserLogin === true, '切换后立即推送新状态');
+  } finally { await p.center.stop(); p.cleanup(); }
+});
+
+test('浏览器回传（审查 P1-3）：Cookie 写完时用户已点取消 → 不报登录成功', async () => {
+  let h;
+  h = browserHarness(async () => ({ ok: true, cookies: [SSO] }), { script: [{ ...W3_PAGE, onSample() { h.center.cancel(); } }] });
+  try {
+    h.center.login();
+    const r = await h.center._loginPromise();
+    assert.notEqual(r.state, 'ok');
+    assert.notEqual(r.lastMethod, 'browser');
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('浏览器回传（审查 P2-2）：已有浏览器登录在进行中 → 显示「已有一个浏览器登录在进行中」，不说「窗口被关闭」', async () => {
+  const h = browserHarness(async () => ({ ok: false, reason: 'cb-busy', fallback: false }));
+  try {
+    h.center.login();
+    const r = await h.center._loginPromise();
+    assert.deepEqual([r.state, r.reason], ['error', 'browser-busy']);
+    assert.match(reasonText('browser-busy'), /浏览器登录在进行中/);
+    assert.equal(h.rec.launches.length, 0);
+  } finally { await h.center.stop(); h.cleanup(); }
+});

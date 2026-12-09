@@ -114,6 +114,14 @@
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; max-height: 2lh;
 }
 .conversation-progress-row:not(.progress-expanded) > .conversation-progress-content :is(p, ul, ol, pre, blockquote, table, h1, h2, h3, h4) { margin-top: 0; margin-bottom: 0; }
+/* 📌 开头的回答（2026-12-09）：永远完整显示，不截两行、不出展开钮；白底卡片样式。 */
+.conversation-progress-row.is-answer > .conversation-progress-content {
+  display: block; -webkit-line-clamp: unset; max-height: none; overflow: visible;
+  padding: 10px 12px; border: 1px solid var(--border-subtle, rgba(137,154,180,.35)); border-radius: 10px;
+  background: var(--surface-raised, #fff); color: var(--fg-default, inherit);
+}
+.conversation-progress-row.is-answer > .conversation-progress-content :is(p, ul, ol, pre, blockquote, table, h1, h2, h3, h4) { margin-top: revert; margin-bottom: revert; }
+.conversation-progress-row.is-answer > .conversation-progress-expand { display: none !important; }
 .conversation-progress-expand {
   position: absolute; right: 0; bottom: 4px; z-index: 2; display: none;
   padding: 1px 8px; border: 1px solid var(--border-subtle, rgba(137,154,180,.35)); border-radius: 10px;

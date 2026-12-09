@@ -126,6 +126,20 @@ function scriptedSessions() {
       later(sid, 1000, () => part(sid, { id: m + '_d', messageID: m, type: 'tool', tool: 'todowrite', callID: m + '-todo', state: { status: 'completed', output: 'ok',
         input: { todos: [{ content: '读代码', status: 'completed' }, { content: '改代码', status: 'in_progress', activeForm: '正在改代码' }] } } }));
       later(sid, 1400, () => { reply(sid, m, '已把 src/app.js 里的 a 改成 2。'); idle(sid); });
+    } else if (text.includes('只看回答验收')) {
+      // 📌 回答与「只看回答」（tests/e2e-answers-only-cdp.js）：长任务中途多段 📌 回答（多行，分属不同消息）夹着思考、普通进展、
+      // 工具和文件改动；普通进展到达后 3 秒才来下一条 📌（验运行中普通进展不跳进回答）；全部发完后保持「运行中」SERVE_FAKE_ANSWERS_HOLD_MS（默认 15 秒）供界面检查，再给最终回答。
+      const hold = Number(process.env.SERVE_FAKE_ANSWERS_HOLD_MS) || 15000;
+      const ids = [1, 2, 3, 4].map(i => m + '_' + i);
+      later(sid, 100, () => emit(sid, 'message.part.delta', { messageID: ids[0], partID: ids[0] + '_r', field: 'thinking', delta: 'Distributed pipelines running concurrently across remote and local hardware.' }));
+      later(sid, 400, () => reply(sid, ids[0], '📌 **收到，已按低 CPU 策略开跑。**\n刚出炉的抢先结果：精调版在基准集上明显下降。\n第三行细节：云端同步冲两轮，本机只跑单任务。'));
+      later(sid, 700, () => part(sid, { id: ids[1] + '_b', messageID: ids[1], type: 'tool', tool: 'bash', callID: ids[1] + '-bash', state: { status: 'completed', input: { command: 'python train.py --stage 1', description: '开跑第一阶段' }, output: 'ok' } }));
+      later(sid, 1000, () => part(sid, { id: ids[1] + '_e', messageID: ids[1], type: 'tool', tool: 'edit', callID: ids[1] + '-edit', state: { status: 'completed', input: { file_path: 'src/app.js', old_string: 'const a = 1;', new_string: 'const a = 2;' }, output: 'ok' } }));
+      later(sid, 1300, () => emit(sid, 'message.part.delta', { messageID: ids[1], partID: ids[1] + '_r', field: 'thinking', delta: 'Telemetry confirms the parameter configuration runs within hardware limits.' }));
+      later(sid, 1600, () => reply(sid, ids[1], '普通进展：正在上传数据包到云端。'));
+      later(sid, 4600, () => reply(sid, ids[2], '📌 **巡检正常**：第 100 步损失从 5.90 压到 1.75。\n本机清洗已完成 4/16 批。\n继续后台静默推进。'));
+      later(sid, 4900, () => emit(sid, 'message.part.delta', { messageID: ids[3], partID: ids[3] + '_r', field: 'thinking', delta: 'Validation loss dropping sharply to 1.49.' }));
+      later(sid, 4900 + hold, () => { reply(sid, ids[3], '📌 **全部完成**：第一轮训练结束，结果已归档。'); idle(sid); });
     } else if (text.includes('沉默')) {
       later(sid, 300, () => part(sid, { id: m + '_b', messageID: m, type: 'tool', tool: 'bash', callID: m + '-bash', state: { status: 'running', input: { command: 'npm test', description: '跑单测' } } }));
     } else if (text.includes('子任务')) {

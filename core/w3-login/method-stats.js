@@ -6,7 +6,7 @@ const path = require('node:path');
 
 const FILE = 'login-methods.json';
 const KEEP_DAYS = 30;
-const KINDS = ['xgate', 'manual'];
+const KINDS = ['xgate', 'manual', 'browser']; // browser：默认浏览器回传（2026-12-09）
 
 const pad = n => String(n).padStart(2, '0');
 const dayOf = ms => { const d = new Date(ms); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
@@ -51,9 +51,9 @@ function bump(dataDir, kind, { now = Date.now(), fsModule = fs } = {}) {
   } catch { return false; }
 }
 
-// 近 N 天两类合计。
+// 近 N 天各类合计（browser：默认浏览器回传，2026-12-09 新增）。
 function summary(dataDir, { now = Date.now(), fsModule = fs, days = KEEP_DAYS } = {}) {
-  const out = { xgate: 0, manual: 0, days: 0 };
+  const out = { xgate: 0, manual: 0, browser: 0, days: 0 };
   if (!dataDir) return out;
   const v = read(fileOf(dataDir), fsModule);
   const cutoff = dayOf(now - days * 86400000);
@@ -68,8 +68,8 @@ function summary(dataDir, { now = Date.now(), fsModule = fs, days = KEEP_DAYS } 
 // 一键反馈「当时的状态」里的一行；没有记录返回空串。
 function feedbackSummary({ dataDir = '', now = Date.now(), fsModule = fs } = {}) {
   const s = summary(dataDir, { now, fsModule });
-  if (!s.xgate && !s.manual) return '';
-  return `近 ${KEEP_DAYS} 天 xGate 自动登上 ${s.xgate} 次，手动输入 ${s.manual} 次`;
+  if (!s.xgate && !s.manual && !s.browser) return '';
+  return `近 ${KEEP_DAYS} 天 xGate 自动登上 ${s.xgate} 次，手动输入 ${s.manual} 次${s.browser ? `，日常浏览器登录 ${s.browser} 次` : ''}`;
 }
 
 module.exports = { FILE, kindOf, bump, summary, feedbackSummary };

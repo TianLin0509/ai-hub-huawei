@@ -95,6 +95,7 @@ function createW3LoginCenter({
   now = Date.now, timers = { setTimeout, clearTimeout, setInterval, clearInterval },
   openxPending = () => null, pollMs = 500, judgeOpts = {}, lockOpts = {},
   loginMaxMs = LOGIN_MAX_MS, loginAutomaticMs = LOGIN_AUTOMATIC_MS,
+  openExternal = null, browserLogin = null,
 } = {}) {
   const files = P.paths(dataDir);
   const bus = new EventEmitter();
@@ -175,7 +176,7 @@ function createW3LoginCenter({
     let pending = null;
     try { pending = openxPending(); } catch { pending = null; }
     const p = pending && typeof pending === 'object' ? pending : { count: pending };
-    return { ...status, lastMethod, compatWhere: status.reason === 'edge-compat' ? compatWhere : '', enabled: enabled(), silentCheck: settings.silentCheck !== false, testHooks: !!(testHooks && (blockXgate || loginHeadless)),
+    return { ...status, lastMethod, compatWhere: status.reason === 'edge-compat' ? compatWhere : '', enabled: enabled(), silentCheck: settings.silentCheck !== false, browserLogin: browserLoginOn(), browserLoginAvailable: !!browserLoginSupportedDomain(), testHooks: !!(testHooks && (blockXgate || loginHeadless)),
       openxPending: Number.isFinite(p.count) ? p.count : null, openxReconciling: !!p.reconciling, tone: W.pillTone(status, now()) };
   }
   function setStatus(next) {
@@ -634,15 +635,67 @@ function createW3LoginCenter({
   }
 
   // 可见小窗登录：立即返回；结果经 w3-login:state 推送。重复点返回同一个进行中的登录；在跑的确认被立即中止让路。
+  // 默认浏览器回传（2026-12-09，P0）：用户点「登录」时先用日常浏览器登（已登秒过，没登在日常浏览器里输密码/扫码），
+  // 带回的 Cookie 写进登录中心自己的 Edge 资料（Hub 既有加密存储），再按原逻辑确认一次。门户在 w3.<域> 上才启用；
+  // 首版默认关（负责人 12-09 #77：只实测了 xGate 免密场景，「浏览器已登录」「手输密码」待真人验证）：面板开关「用日常浏览器登录」
+  // 打开（settings.browserLogin === true）才走；环境变量 AI_HUB_W3_BROWSER_LOGIN=1 强制开、=0 强制关。走不通的交回 Edge 小窗。
+  function browserLoginOn() {
+    if (env.AI_HUB_W3_BROWSER_LOGIN === '1') return true;
+    if (env.AI_HUB_W3_BROWSER_LOGIN === '0') return false;
+    return settings.browserLogin === true;
+  }
+  function browserLoginDomain() {
+    return browserLoginOn() ? browserLoginSupportedDomain() : '';
+  }
+  // 这台电脑能不能用（与开关无关，决定面板上显不显示开关）：门户在 w3.<域>、主进程给了打开浏览器的能力、没被环境变量强制关。
+  function browserLoginSupportedDomain() {
+    if (env.AI_HUB_W3_BROWSER_LOGIN === '0' || typeof openExternal !== 'function') return '';
+    return require('../core/w3-login/local-callback').portalDomain(portalUrl());
+  }
+  async function importBrowserCookies(cookies, signal) {
+    const ctx = await openEdge({ visible: false, signal });
+    const { params } = C.prepareCookies(cookies, { portalUrl: portalUrl() });
+    const failed = await C.setCookies((m, p, ms) => untilAbort(signal, () => ctx.conn.send(m, p, ms)), params, undefined);
+    log(`browser cookies set=${params.length - failed} failed=${failed}`);
+    return visitPortal(ctx, { budgetMs: 30000, signal, anyTab: false });
+  }
+  // 返回 true：已出结论（成功、取消、超时）；false：交回 Edge 小窗。
+  async function loginViaBrowser(domain, signal) {
+    setStatus({ ...status, reason: 'browser-waiting' });
+    const run = browserLogin || (o => require('../core/w3-login/local-callback').startLocalCallbackLogin(o));
+    const b = await run({ userInitiated: true, domain, openExternal, signal, timeoutMs: loginMaxMs, log: line => log(line) });
+    if (stopping || status.paused) return true;
+    if (!b.ok) {
+      if (b.fallback) { log(`browser login fallback ${b.reason}`); return false; }
+      if (b.reason === 'cb-busy') apply({ type: 'result', outcome: 'error', reason: 'browser-busy' });
+      else apply({ type: 'result', outcome: 'need-login', reason: b.reason === 'timeout' ? 'timeout' : 'browser-cancelled' });
+      return true;
+    }
+    setStatus({ ...status, reason: 'browser-importing' });
+    const r = await importBrowserCookies(b.cookies, signal);
+    // 写完立刻正常关掉后台 Edge：会话 Cookie 要正常关闭才落盘，也尽快把登录资料让给会议室等组件（审查 P1-3）。
+    const closed = await closeEdge();
+    if (stopping || status.paused) return true;
+    if (signal.aborted) throw abortError();
+    if (!closed) { apply({ type: 'result', outcome: 'error', reason: 'close-incomplete' }); return true; }
+    if (r.outcome !== 'ok') { log(`browser cookies not accepted ${r.reason || ''}`); return false; }
+    lastMethod = 'browser';
+    try { require('../core/w3-login/method-stats').bump(dataDir, 'browser', { now: now() }); } catch { /* 统计失败不影响登录 */ }
+    // 浏览器回传说明不了免密开没开：不传 xgate，保留原结论。
+    apply({ type: 'result', outcome: 'ok', reason: '' });
+    return true;
+  }
+
   function login() {
     if (!enabled()) return publicStatus();
     if (loginJob || logoutJob) return publicStatus();
     const ac = new AbortController();
     if (signOut.signal.aborted) signOut = new AbortController();
-    setStatus({ ...W.reduce(status, { type: 'start', kind: 'login', at: now() }), reason: 'opening-edge', bgChecking: false });
+    const viaBrowser = browserLoginDomain();
+    setStatus({ ...W.reduce(status, { type: 'start', kind: 'login', at: now() }), reason: viaBrowser ? 'browser-waiting' : 'opening-edge', bgChecking: false });
     try { writeRoomFlag?.(); } catch { /* 组件目录未就绪 */ }
     if (checkAbort) checkAbort.abort('login');
-    const memoryError = memoryErrorForOpen(true);
+    const memoryError = viaBrowser ? null : memoryErrorForOpen(true);
     if (memoryError) {
       showLowMemory(memoryError, 'login');
       bus.emit('login-failed', publicStatus());
@@ -650,10 +703,20 @@ function createW3LoginCenter({
     }
     const promise = exclusive(async () => {
       log('login start');
-      const automaticUntil = now() + loginAutomaticMs;
-      const opening = timers.setTimeout(() => ac.abort('no-progress'), loginAutomaticMs);
-      const timer = timers.setTimeout(() => ac.abort('timeout'), loginMaxMs + 90000);
+      let automaticUntil = now() + loginAutomaticMs;
+      let opening = null;
+      let timer = timers.setTimeout(() => ac.abort('timeout'), loginMaxMs + 90000);
       try {
+        if (viaBrowser && await loginViaBrowser(viaBrowser, ac.signal)) return publicStatus();
+        if (ac.signal.aborted) throw abortError();
+        if (viaBrowser) {
+          // 交回 Edge 小窗：重新给满登录时间（浏览器那边可能已用掉几分钟，审查 P2-2）。
+          setStatus({ ...status, reason: 'opening-edge', busySince: now() });
+          automaticUntil = now() + loginAutomaticMs;
+          timers.clearTimeout(timer);
+          timer = timers.setTimeout(() => ac.abort('timeout'), loginMaxMs + 90000);
+        }
+        opening = timers.setTimeout(() => ac.abort('no-progress'), loginAutomaticMs);
         const ctx = await openEdge({ visible: true, signal: ac.signal });
         timers.clearTimeout(opening);
         if (ac.signal.aborted) throw Object.assign(new Error('已取消'), { code: 'ABORT_ERR' });
@@ -792,6 +855,7 @@ function createW3LoginCenter({
   // 登录小窗是否用应用窗口（--app，无地址栏）。普通窗口里 Edge 一定会提示「保存密码」，--app 窗口不一定；
   // 默认保持 --app，实测 --app 不弹保存密码时把 appWindow 关掉即可（2026-12-08 定：密码完全交给 Edge，Hub 不读写）。
   function appWindow() { return env.AI_HUB_W3_APP_WINDOW === '0' ? false : env.AI_HUB_W3_APP_WINDOW === '1' ? true : settings.appWindow !== false; }
+  function setBrowserLogin(on) { settings = { ...settings, browserLogin: !!on }; saveSettings(); log(`browser login ${on ? 'on' : 'off'}`); setStatus(status); return publicStatus(); }
   function setAppWindow(on) { settings = { ...settings, appWindow: !!on }; saveSettings(); log(`app window ${on ? 'on' : 'off'}`); return publicStatus(); }
   function saveSettings() { try { P.writeJsonAtomic(path.join(files.root, 'settings.json'), settings); } catch { /* 下次再存 */ } }
   function setSilent(on) {
@@ -1017,11 +1081,12 @@ function createW3LoginCenter({
     ipcMain.handle('w3-login:fix-edge-compat', () => fixCompat());
     ipcMain.handle('w3-login:set-silent', (_e, req) => setSilent(!!req?.on));
     ipcMain.handle('w3-login:set-enabled', (_e, req) => setEnabled(!!req?.on));
+    ipcMain.handle('w3-login:set-browser-login', (_e, req) => setBrowserLogin(!!req?.on));
     ipcMain.handle('w3-login:set-app-window', (_e, req) => setAppWindow(!!req?.on));
   }
 
   return {
-    status: publicStatus, check, login, loginAndContinue, cancel, logout, setSilent, setEnabled, setAppWindow, reportNeedLogin, withPage, xgatePort: () => Promise.resolve(probe()).catch(() => 'unknown'), setRoomBridge, start, stop, registerIpc,
+    status: publicStatus, check, login, loginAndContinue, cancel, logout, setSilent, setEnabled, setAppWindow, reportNeedLogin, withPage, setBrowserLogin, xgatePort: () => Promise.resolve(probe()).catch(() => 'unknown'), setRoomBridge, start, stop, registerIpc,
     enabled, isPaused: () => status.paused, signOutSignal: () => signOut.signal, paths: files, testBlockXgate: () => blockXgate, on: (ev, fn) => bus.on(ev, fn), off: (ev, fn) => bus.off(ev, fn),
     closeIdle: () => loginJob ? Promise.resolve(false) : exclusive(() => closeEdge()), releaseIdle,
     _loginPromise: () => loginJob?.promise || null,

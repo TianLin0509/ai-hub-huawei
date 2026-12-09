@@ -117,3 +117,15 @@
    深色下收成圆角图标块、略压亮度，读作「应用图标」而不是没换皮的白块。 */
 :root:is([data-theme='dark'], [data-theme='frost']) .turn-avatar.av-user img,
 :root:is([data-theme='dark'], [data-theme='frost']) .mr-gc-avatar-user img { border-radius: 7px; filter: brightness(.86); }
+
+/* 「只看回答」（2026-12-09，renderer/answers-only-view.js）：只留提问和回答的白色卡片。
+   藏：进展时间线、工具、文件改动、交付清单、实况条里的步骤与待办、底栏工具条数、组队与程序消息、只有过程没有回答的回合。
+   留：用户提问、回答气泡（含 📌 回答）、运行中的实况状态一行、等你授权或回答的框。 */
+html.hub-answers-only .msg-overlay .turn-card[data-chat-style='message'] :is(.chat-progress-timeline, .chat-process, .turn-foot-tools, .turn-files, .turn-delivery-summary, .turn-live-steps, .turn-live-todo, .tc-cluster-list, .turn-thinking, .assistant-turn-context) { display: none !important; }
+html.hub-answers-only .msg-overlay .turn-card[data-chat-style='message']:is(.team-notice, .no-update) { display: none !important; }
+/* 纯活动卡和正文为空的 Agent 卡（只做了工具、没说话）整张藏；运行中、等授权、写着失败/中断等结局或 CodeAgent 升级提示的不藏。用户卡（如只发图片）永远不藏。 */
+html.hub-answers-only .msg-overlay .turn-card.assistant[data-chat-style='message']:not(:has(.turn-live, .turn-perm, .turn-native-outcome, .cav-inline-slot)):is([data-phase='activity'], :has(.chat-message-bubble .turn-body-empty)) { display: none !important; }
+html.hub-answers-only .msg-overlay .turn-card.assistant[data-chat-style='message'] .chat-message-bubble:has(.turn-body-empty):not(:has(.turn-perm)) { display: none !important; }
+html.hub-answers-only .msg-overlay .turn-foot-meta :is(.sep:has(+ .turn-foot-tools), .turn-foot-tools:first-child + .sep) { display: none; }
+.composer-session-actions .composer-answers-only-btn { height: 24px; padding: 0 8px; font-size: 12px; font-weight: normal; border-radius: 6px; display: inline-flex; align-items: center; white-space: nowrap; flex: none; }
+.composer-session-actions .composer-answers-only-btn.active { background: var(--brand-tint, #e7eefb); color: var(--brand, #3065bd); border-color: var(--brand, #3065bd); }

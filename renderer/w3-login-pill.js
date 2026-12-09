@@ -1,6 +1,6 @@
 'use strict';
 // 右上角 w3 登录状态胶囊 + 登录面板（2026-12-06，照已认可的 mock A「状态胶囊」）。
-// 数据与动作都在主进程 main/w3-login-center.js：这里只读状态（w3-login:status）、发动作（login / cancel / check / logout / set-silent），
+// 数据与动作都在主进程 main/w3-login-center.js：这里只读状态（w3-login:status）、发动作（login / cancel / check / logout / set-silent / set-browser-login），
 // 并复用现有的 WeLink（company-assistant:*）与 CodeAgent（codeagent-pool:*）状态和一键修，不新增它们的逻辑。
 // 绝不没有响应：按钮点下立刻变「…中」并显示已用秒数；每个动作都有终态；弹层点外面、按 Esc 或 × 都能关。
 (() => {
@@ -157,6 +157,8 @@
     if (s.state === 'logging-in') {
       const detail = s.reason === 'network' ? t('门户暂时打不开，请在 Edge 窗口刷新重试')
         : s.reason === 'opening-edge' ? t('正在打开 Edge · 已用 {0} 秒', secs(s.busySince))
+          : s.reason === 'browser-waiting' ? t('请在浏览器里完成 w3 登录，登好会自动回到 HUB-H · 已用 {0} 秒', secs(s.busySince))
+            : s.reason === 'browser-importing' ? t('浏览器已登录，正在确认 · 已用 {0} 秒', secs(s.busySince))
           : t('在弹出的 Edge 窗口里完成 · 已用 {0} 秒', secs(s.busySince));
       return row('w3', 'w3', t('w3 单点登录'), t('正在登录…'), 'run', detail, '', btn('cancel', t('取消'), 'sec', t('取消中')));
     }
@@ -251,6 +253,7 @@
       ${rowW3()}${rowOpenx()}${rowWelink()}${rowCodeagent()}
       <div class="w3-bottom">
         <div class="w3-toggle"><div class="w3-grow">${esc(t('后台每小时静默确认一次登录'))}<small>${esc(t('失效了只把右上角变灰，不弹窗打扰'))}</small></div><button type="button" class="w3-switch" role="switch" aria-checked="${status.silentCheck ? 'true' : 'false'}" data-w3="silent" aria-label="${esc(t('后台静默确认'))}"></button></div>
+        ${status.browserLoginAvailable ? `<div class="w3-toggle"><div class="w3-grow">${esc(t('用日常浏览器登录'))}<b class="w3-new">${esc(t('新'))}</b><small>${esc(t('打开后点「登录 w3」时在你常用的浏览器里登，已登录秒过；关着用 HUB-H 打开的 Edge 小窗'))}</small></div><button type="button" class="w3-switch" role="switch" aria-checked="${status.browserLogin === true ? 'true' : 'false'}" data-w3="browser-login" aria-label="${esc(t('用日常浏览器登录'))}"></button></div>` : ''}
         ${xgateBlock()}
         <div class="w3-foot"><span class="w3-lock" aria-hidden="true">🔒</span><span class="w3-grow">${esc(busy.logout ? t('退出中') : status.logoutIncomplete ? t('退出没完成：登录资料正被占用（可能会议室正在预订），稍后再点一次') : t('HUB-H 不接触你的密码，登录在公司官方页面完成'))}</span>${logoutBtn}</div>
       </div>`;
@@ -300,6 +303,7 @@
     if (a === 'cancel') return run('cancel', () => ipcRenderer.invoke('w3-login:cancel'));
     if (a === 'check') return run('check', () => ipcRenderer.invoke('w3-login:check', { reason: 'user' }));
     if (a === 'silent') return run('silent', () => ipcRenderer.invoke('w3-login:set-silent', { on: !status.silentCheck }));
+    if (a === 'browser-login') return run('browser-login', () => ipcRenderer.invoke('w3-login:set-browser-login', { on: status.browserLogin !== true }));
     if (a === 'logout') {
       if (confirmLogout < Date.now()) { confirmLogout = Date.now() + 4000; renderPanel(); setTimeout(renderPanel, 4100); return; }
       confirmLogout = 0;

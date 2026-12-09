@@ -111,10 +111,12 @@ function renderSequenceActivity(messages, escapeHtml) {
     `<div data-message-id="${escapeHtml(m.id || '')}:activity">${renderActivity(m,escapeHtml)}</div>`).join(''),
     activities.reduce((n,m) => n + m.toolCalls.length, 0));
 }
+const { isPinnedAnswer } = require('../core/answer-marker');
 function renderMessageSequence(messages,{escapeHtml,renderMarkdown,plainProgress=false,activityInHeader=false,foldLong=true}) {
   return messages.filter(m=>m && (m.text || m.toolCalls?.length) && !(activityInHeader && m.toolCalls?.length && !m.text))
     .map(m=>activityInHeader && m.toolCalls?.length ? {...m,toolCalls:[]} : m).map(m=>m.phase==='commentary' && !m.toolCalls?.length
-    ? `<section class="conversation-entry conversation-progress-row" data-message-id="${escapeHtml(m.id || '')}" data-phase="commentary"${m.fromThinking ? ' data-from-thinking="1"' : ''}>`
+    // 对用户说的 📌 开头的话是回答：不截成两行（is-answer，2026-12-09）；思考里的 📌 仍是思考。
+    ? `<section class="conversation-entry conversation-progress-row${!m.fromThinking && isPinnedAnswer(m.text) ? ' is-answer' : ''}" data-message-id="${escapeHtml(m.id || '')}" data-phase="commentary"${m.fromThinking ? ' data-from-thinking="1"' : ''}>`
       + renderProgressRow(m, {escapeHtml,renderMarkdown,plainProgress,foldLong}) + '</section>'
     : `<section class="conversation-entry" data-message-id="${escapeHtml(m.id || '')}" data-phase="${escapeHtml(m.phase || 'message')}">`
     + `<div class="conversation-entry-head"><span class="conversation-phase">${phaseLabel(m.phase)}</span>`
