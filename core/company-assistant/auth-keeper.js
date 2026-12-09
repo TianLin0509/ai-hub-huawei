@@ -63,6 +63,8 @@ class AuthKeeper {
     this.a.write('auth.json', this.current); this.a.changed();
   }
   online(login, renewed = false, manual = false) {
+    // 本人在命令行窗口里登上了：不论是哪一页的刷新先发现，都收起「已在命令行窗口里启动」面板（审查 P2-3）。
+    if (this.a.loginFlow?.state === 'external') this.a.loginFlow = { ...this.a.loginFlow, state: 'ok' };
     this.set({ state: 'online', login, error: '', renewCause: null, lastCheckAt: this.a.now(), scanAttempts: 0, refreshFails: 0, notified: false, noticeId: '', lastOkAt: this.a.now(), lastOkUid: login?.uid || this.current.lastOkUid || null,
       ...(renewed ? { lastRenewAt: this.a.now(), renewedVia: 'cli' } : {}) }, { manual });
   }
@@ -96,6 +98,11 @@ class AuthKeeper {
     if (this.a.publish({ id, kind: 'welink-login', title: 'WeLink 自动续期没成功', text: this.current.renewCause?.text || '自动续期连续两次没完成；点助理左栏的 WeLink 一行扫码登录即可继续。', at: this.a.now() })) this.set({ notified: true });
   }
   close() { this.closed = true; this.controller?.abort(); }
+  // 本人点了扫码登录：结束正在跑的自动续期登录命令，让本人的扫码马上开始（续期会按「没完成」收尾，不弹提示）。
+  // yielded：这一轮核对已给本人让过路，之后本轮不再自己起 auth login（本人那次可能已失败收尾，但续期不该接着抢锁）。
+  yieldToManual() { this.yielded = true; this.controller?.abort(); }
+  // 本人正在扫码（waiting）或在命令行窗口里登录（external）：自动续期不起 auth login、不请员工助手代办（审查 P1-2）。
+  manualActive() { return !!this.yielded || ['waiting', 'external'].includes(this.a.loginFlow?.state); }
   // 员工助手代办 welink-cli 免密登录（2026-11-27，公司真机 probe 31/32）：GET 本机 3008 /v1/welinkcli/login，约 1 秒，
   // 用员工助手自己的身份跑 agent_login，不出二维码（仍要本机 WeLink 桌面端开着）。只在员工助手在线且已登录时试，30 分钟最多一次；
   // 之后用 auth status 复核，确认在线才算续上。返回 true 表示已续上。
@@ -105,8 +112,8 @@ class AuthKeeper {
     if (!wf) return false;
     try {
       if (!(await wf.usable('welink-login'))) return false;
-      if (this.closed || this.a.loginFlow?.state === 'waiting' || (this.sharedState(), this.current.state === 'signed-out')) return false;
-      const r = await wf.welinkLogin({ canProceed: () => !this.closed && this.a.loginFlow?.state !== 'waiting' && (this.sharedState(), this.current.state !== 'signed-out') });
+      if (this.closed || this.manualActive() || (this.sharedState(), this.current.state === 'signed-out')) return false;
+      const r = await wf.welinkLogin({ canProceed: () => !this.closed && !this.manualActive() && (this.sharedState(), this.current.state !== 'signed-out') });
       if (this.closed || (this.sharedState(), this.current.state === 'signed-out')) return false;
       if (!r.ok) { if (r.status !== 'throttled' && r.status !== 'cancelled') { wf.fail('welink-login', r.status); console.warn('[company-assistant] 员工助手代办 WeLink 登录没成功：' + r.status); } return false; }
       const after = await this.a.rawWelink(['auth', 'status']);
@@ -124,10 +131,12 @@ class AuthKeeper {
   }
   check({ force = false, known = null, refresh = true } = {}) {
     this.sharedState();
+    // 本人正在扫码时不核对；在命令行窗口里登录（external）时照常核对（检测得到登上），只是不自己起 auth login（见 perform）。
     if (this.closed || this.a.loginFlow?.state === 'waiting') return Promise.resolve(this.status());
     if (this.pending) return this.pending;
     if (!force && this.current.lastCheckAt && this.a.now() - this.current.lastCheckAt < CHECK_MS) return Promise.resolve(this.status());
-    this.pending = this.perform(known, refresh).finally(() => { this.pending = null; });
+    this.yielded = false;
+    this.pending = this.perform(known, refresh).finally(() => { this.pending = null; this.yielded = false; });
     return this.pending;
   }
   async perform(known, refresh) {
@@ -201,8 +210,8 @@ class AuthKeeper {
       if (this.current.scanAttempts >= SCAN_LIMIT ? since < SLOW_RETRY_MS : since < RETRY_MS) { this.notifyScan(); return this.status(); }
       // 员工助手在线时先请它代办免密登录（不出二维码）；没装、没开、没登录或没成功就照原样往下走。
       if (!early && await this.renewViaWeclaw(refresh)) return this.status();
-      // 等员工助手的这一两秒里本人可能点了退出、或 Hub 在关：照原来的规矩不再自动登录。
-      if (this.closed || this.current.state === 'signed-out') return this.status();
+      // 等员工助手的这一两秒里本人可能点了退出、点了扫码，或 Hub 在关：照原来的规矩不再自动登录。
+      if (this.closed || this.current.state === 'signed-out' || this.manualActive()) return this.status();
       // 已在提示扫码时的悄悄重试不改界面状态，「扫码登录」一行照常显示。
       this.set({ state: this.current.state === 'needs-scan' ? 'needs-scan' : 'renewing', lastAttemptAt: now, error: '' });
       this.controller = new AbortController();

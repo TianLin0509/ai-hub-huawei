@@ -53,6 +53,8 @@ const ACTIONS = {
   'find-cli': { label: '重新扫描', channel: 'find-cli' },
   'start-login': { label: '扫码登录', channel: 'start-login' },
   'restart-login': { label: '重新生成二维码', channel: 'start-login', payload: { restart: true } },
+  'clean-login': { label: '清除并重新扫码', channel: 'start-login', payload: { clean: true } },
+  'cli-login': { label: '在命令行窗口里登录', channel: 'cli-login' },
   refresh: { label: '重新检测', channel: 'refresh' },
   'clear-cooldown': { label: '不等了，立即重试', channel: 'clear-cooldown', confirm: 'cooldown' },
 };
@@ -135,9 +137,24 @@ function loginOf(snap, hideLogin) {
   else if (typeof f.qrSvg === 'string' && /^\s*<svg[\s>]/i.test(f.qrSvg)) qr = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(f.qrSvg);
   else if (typeof f.url === 'string' && SAFE_QR_DATA_URL.test(f.url.trim())) qr = f.url.trim();
   const raw = String(f.status || '');
+  // 2026-12-09（#668）：主进程给了 stage 就按阶段说清楚现在在做什么、等了多久、卡住了怎么办；旧主进程（只有 status）照旧。
+  const stage = typeof f.stage === 'string' ? f.stage : '';
+  if (stage) {
+    const cause = f.cause && typeof f.cause === 'object' ? f.cause : null;
+    return { qr, stage, status: '', startedAt: Number(f.startedAt) || 0, elapsed: f.elapsed == null ? null : Number(f.elapsed) || 0,
+      loginUrl: /^https:\/\//i.test(String(f.loginUrl || '')) ? String(f.loginUrl) : '',
+      error: String(f.error || ''), cause: cause ? { title: String(cause.title || ''), next: String(cause.next || ''), clean: cause.action === 'relogin-clean', line: String(cause.line || '') } : null,
+      message: '', redZoneNote: RED_ZONE_NOTE };
+  }
   const status = LOGIN_STATUS[raw] || (/[一-鿿]/.test(raw) ? raw : '');
   return { qr, status, message: String(f.message || (qr ? '请用手机 WeLink 扫码' : '正在生成二维码…')), redZoneNote: RED_ZONE_NOTE };
 }
+// 还没出二维码时「已等 N 秒」（页面每秒只改这一处文字）。
+function waitedSec(l, now = Date.now()) { return l && l.startedAt ? Math.max(0, Math.round((now - l.startedAt) / 1000)) : 0; }
+const LOGIN_WAIT_TEXT = {
+  queued: s => `排队中：本机另一个程序正在用 WeLink，轮到后马上要二维码 · 已等 ${s} 秒`,
+  requesting: s => `正在向 WeLink 服务器要二维码，一般几秒就出来 · 已等 ${s} 秒${s >= 20 ? '。还没出来可点「重新生成二维码」，60 秒仍没有会自动结束并说明原因' : ''}`,
+};
 
 function callersOf(snap) {
   const src = snap.callers && typeof snap.callers === 'object' ? snap.callers : {};
@@ -182,7 +199,7 @@ function viewModel(snapshot, uiState = {}) {
   const ui = uiState || {};
   const tab = TABS.some(t => t.id === ui.tab) ? ui.tab : 'overview';
   const filter = FILTERS.some(f => f.id === ui.filter) ? ui.filter : 'all';
-  const base = { tab, filter, busy: ui.busy || '', err: ui.err || null, confirmLogout: !!ui.confirmLogout, confirmCooldown: !!ui.confirmCooldown, feedback: !!ui.feedback, copied: !!ui.copied };
+  const base = { tab, filter, now: Number(ui.now) || Date.now(), busy: ui.busy || '', err: ui.err || null, confirmLogout: !!ui.confirmLogout, confirmCooldown: !!ui.confirmCooldown, feedback: !!ui.feedback, copied: !!ui.copied };
   const snap = snapshot && typeof snapshot === 'object' ? snapshot : null;
   if (!snap) {
     return { ...base, available: false, health: 'unknown', dot: '', headline: ui.loading ? '正在读取公共黑板…' : '', loadError: String(ui.loadError || (ui.loading ? '' : '暂时读不到公共黑板')) };
@@ -248,9 +265,40 @@ function headHtml(vm) {
   </header>${errLine(vm, 'head')}`;
 }
 
+// 扫码面板按阶段说话（2026-12-09，#668）：要码中 / 排队中写「已等 N 秒」，出码给图，扫完写「正在登录」，
+// 失败写原因 + 下一步 + 重试按钮（凭据损坏给「清除并重新扫码」），任何时候都能「在命令行窗口里登录」兜底。
+function loginStageHtml(vm, l) {
+  const busy = !!vm.busy, s = waitedSec(l, Number(vm.now) || Date.now());
+  const waiting = l.stage === 'queued' || l.stage === 'requesting';
+  const box = l.qr ? `<img src="${esc(l.qr)}" alt="WeLink 登录二维码" draggable="false">`
+    : waiting || l.stage === 'scanned' || l.stage === 'checking' ? '<i class="wbb-spin" aria-hidden="true"></i>'
+      : `<span class="wbb-qr-wait">${l.stage === 'failed' ? '没拿到二维码' : l.stage === 'external' ? '在命令行窗口里扫码' : '二维码显示不了'}</span>`;
+  const title = { qr: '用手机 WeLink 扫一扫', queued: '正在准备二维码', requesting: '正在准备二维码', 'no-image': l.loginUrl ? '二维码显示不了，请点「在浏览器打开」扫码' : '二维码显示不了，请点「在命令行窗口里登录」',
+    scanned: '已扫码，正在登录…', checking: '登录命令已结束，正在核对登录状态…', failed: '这次没登录上', external: '已在命令行窗口里启动 WeLink 登录' }[l.stage] || '扫码登录 WeLink';
+  const lines = [];
+  if (waiting) lines.push(`<span data-slot="login-wait">${esc(LOGIN_WAIT_TEXT[l.stage](s))}</span>`);
+  if (l.stage === 'qr') lines.push(`<span>等待扫码${l.elapsed != null ? ` · ${l.elapsed} 秒` : ''}；扫完这里会自动刷新</span>`);
+  if (l.stage === 'external') lines.push('<span>在弹出的命令行窗口里用手机 WeLink 扫码；登录成功后回到这里点「扫完了，检测一下」。</span>');
+  if (l.stage === 'failed') {
+    lines.push(`<span class="bad">${esc(l.cause ? l.cause.title : l.error || '原因没认出来')}</span>`);
+    lines.push(`<span>${esc(l.cause && l.cause.next ? l.cause.next : '点「重新生成二维码」再试一次；仍不行，点「在命令行窗口里登录」。')}</span>`);
+    if (l.cause && l.cause.line) lines.push(`<span class="wbb-soft">原文：${esc(l.cause.line)}</span>`);
+  }
+  if (l.stage !== 'failed' && l.stage !== 'external') lines.push(`<span class="wbb-soft">${esc(l.redZoneNote)}</span>`);
+  const retry = l.stage === 'failed' && l.cause && l.cause.clean ? btn('清除并重新扫码', 'act:clean-login', { cls: 's', disabled: busy })
+    : btn('重新生成二维码', 'act:restart-login', { cls: l.stage === 'failed' ? 's' : 's ghost', disabled: busy });
+  const link = l.loginUrl && l.stage !== 'scanned' && l.stage !== 'external' ? btn('在浏览器打开', 'open-login-url', { cls: 's ghost' }) : '';
+  const cli = btn('在命令行窗口里登录', 'act:cli-login', { cls: 's ghost', disabled: busy, title: '开一个命令行窗口直接运行 welink-cli auth login；Hub 里出不来二维码时用' });
+  return `<div class="wbb-login" data-login-stage="${esc(l.stage)}">
+    <div class="wbb-qr">${box}</div>
+    <div class="wbb-login-side"><b>${esc(title)}</b>${lines.join('')}
+    <div class="wbb-row">${retry}${link}${btn('扫完了，检测一下', 'act:refresh', { cls: 's ghost', disabled: busy })}${cli}${btn('收起', 'login-dismiss', { cls: 's ghost' })}</div></div></div>`;
+}
+
 function loginHtml(vm) {
   const l = vm.login;
   if (!l) return '';
+  if (l.stage) return loginStageHtml(vm, l);
   return `<div class="wbb-login">
     <div class="wbb-qr">${l.qr ? `<img src="${esc(l.qr)}" alt="WeLink 登录二维码" draggable="false">` : '<span class="wbb-qr-wait">生成中…</span>'}</div>
     <div class="wbb-login-side"><b>用手机 WeLink 扫一扫</b>${l.status ? `<span>${esc(l.status)}</span>` : ''}<span class="wbb-soft">${esc(l.redZoneNote)}</span>
@@ -363,7 +411,7 @@ function dotOf(summary) {
 const RAIL_ICON = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4.5" width="17" height="12" rx="2"/><path d="M8 20h8M12 16.5V20M7.5 9h5M7.5 12h8"/></svg>';
 
 function createWelinkBlackboardPage({ document, window, ipcRenderer, closeOtherPanels = () => {}, showMessage = () => {} }) {
-  let page = null, snap = null, receivedAt = 0, timer = null, reloadTimer = null, copiedTimer = null;
+  let page = null, snap = null, receivedAt = 0, timer = null, reloadTimer = null, copiedTimer = null, loginTimer = null;
   const ui = { tab: 'overview', filter: 'all', page: 1, confirmLogout: false, confirmCooldown: false, hideLogin: false, busy: '', err: null, loading: false, loadError: '', copied: false };
   const invoke = (channel, payload) => ipcRenderer.invoke('welink-blackboard:' + channel, payload || {});
   const isOpen = () => !!page && !page.hidden;
@@ -445,11 +493,17 @@ function createWelinkBlackboardPage({ document, window, ipcRenderer, closeOtherP
       if (!a) return;
       if (a.confirm === 'cooldown') { ui.confirmCooldown = true; ui.err = null; render(); page.querySelector('.wbb-dialog [data-wbb="cooldown-cancel"]')?.focus(); return; }
       const where = whereOf(id);
-      if (a.channel === 'start-login') { ui.hideLogin = false; if (ui.tab !== 'overview') ui.tab = 'overview'; }
-      await call(a.channel, a.payload, a.channel === 'start-login' ? 'advice' : where, name);
+      const login = a.channel === 'start-login' || a.channel === 'cli-login';
+      if (login) { ui.hideLogin = false; if (ui.tab !== 'overview') ui.tab = 'overview'; }
+      await call(a.channel, a.payload, login ? 'advice' : where, name);
       return;
     }
     if (name === 'login-dismiss') { ui.hideLogin = true; render(); return; }
+    if (name === 'open-login-url') {
+      const url = String((snap && snap.loginFlow && snap.loginFlow.loginUrl) || '');
+      if (/^https:\/\//i.test(url)) { try { await require('electron').shell.openExternal(url); } catch { fail('advice', '没能打开浏览器，请稍后再试或改用「在命令行窗口里登录」', null); } }
+      return;
+    }
     if (name === 'cooldown-cancel') { ui.confirmCooldown = false; render(); return; }
     if (name === 'cooldown-confirm') {
       ui.confirmCooldown = false;
@@ -495,7 +549,9 @@ function createWelinkBlackboardPage({ document, window, ipcRenderer, closeOtherP
   function render() {
     if (!page) return;
     const focusAct = document.activeElement && page.contains(document.activeElement) ? document.activeElement.getAttribute('data-wbb') || document.activeElement.getAttribute('data-wbb-tab') : null;
-    page.innerHTML = pageHtml(viewModel(snap, { ...ui, now: Date.now(), receivedAt, feedback: !!(window.__hubFeedback && window.__hubFeedback.open) }));
+    const vm = viewModel(snap, { ...ui, now: Date.now(), receivedAt, feedback: !!(window.__hubFeedback && window.__hubFeedback.open) });
+    page.innerHTML = pageHtml(vm);
+    loginTick(vm.login);
     if (focusAct) page.querySelector(`[data-wbb="${focusAct}"],[data-wbb-tab="${focusAct}"]`)?.focus?.();
   }
 
@@ -510,6 +566,17 @@ function createWelinkBlackboardPage({ document, window, ipcRenderer, closeOtherP
       for (const el of page.querySelectorAll('[data-slot="cd"]')) el.textContent = `剩余 ${left} 秒`;
       const lim = page.querySelector('[data-slot="limit"]'); if (lim) lim.textContent = `冷却 ${left} 秒`;
       const h = page.querySelector('[data-slot="headline"]'); if (h) h.textContent = `限流冷静中 · 剩余 ${left} 秒`;
+    }, 1000);
+  }
+
+  // 扫码面板在「排队 / 要码」时每秒刷新等待秒数（只改一处文字，不重画整页、不调主进程）；离开这两个阶段或关页就停。
+  function loginTick(l) {
+    clearInterval(loginTimer); loginTimer = null;
+    if (!l || !LOGIN_WAIT_TEXT[l.stage] || !isOpen()) return;
+    loginTimer = setInterval(() => {
+      const el = isOpen() && page.querySelector('[data-slot="login-wait"]');
+      if (!el) { clearInterval(loginTimer); loginTimer = null; return; }
+      el.textContent = LOGIN_WAIT_TEXT[l.stage](waitedSec(l));
     }, 1000);
   }
 
@@ -556,6 +623,7 @@ function createWelinkBlackboardPage({ document, window, ipcRenderer, closeOtherP
     clearInterval(timer); timer = null;
     clearTimeout(reloadTimer); reloadTimer = null;
     clearTimeout(copiedTimer); copiedTimer = null;
+    clearInterval(loginTimer); loginTimer = null;
   }
 
   nav();

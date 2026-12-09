@@ -174,7 +174,9 @@
       // peekWhy（躲边原因）同理：只在躲着时带，省略＝清空（复审 P2-3）。
       peekWhy: typeof incoming.peekWhy === 'string' ? incoming.peekWhy : '',
       // locked（锁屏、睡眠）与 away（人走开了）同理：只在为真时带，省略＝没有（2026-12-05 G13）。
-      locked: incoming.locked === true, away: incoming.away === true };
+      locked: incoming.locked === true, away: incoming.away === true,
+      // liveStatus（实时工作状态，2026-12-09）：只在有有效状态时带，省略＝清空。
+      liveStatus: incoming.liveStatus && typeof incoming.liveStatus === 'object' && incoming.liveStatus.status ? incoming.liveStatus : null };
   }
   // 多会话忙碌节奏（2026-12-05）：同时在跑的会话 ≥3 个时敲键盘快一点（每帧 110ms → 75ms）；
   // 安静档、低开销、软件渲染、减少动态效果（still / soft）时照旧 110ms。

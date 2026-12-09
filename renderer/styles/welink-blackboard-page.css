@@ -180,3 +180,5 @@
   .wbb-metrics,.wbb-callers{grid-template-columns:repeat(2,minmax(0,1fr))}
   .wbb-body{overflow:auto}
 }
+.wbb-login-side > span.bad{color:var(--wbb-err);font-weight:600}
+.wbb-login .wbb-row{flex-wrap:wrap}

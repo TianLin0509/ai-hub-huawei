@@ -325,6 +325,14 @@ class CodeAgentServeSession extends AcpSession {
     const p = message?.params || {};
     if (typeof this.options.permissionGate === 'function' && message.method === 'session/request_permission' && !p.toolCall?._meta?.qwenQuestions
       && p.sessionId === this.threadId && !this.restoring) return this.gatePermission(message);
+    // 「权限·完全放开」下 CodeAgent 仍发来的工具授权（2026-12-09，反馈 4 人：完全开放仍弹审批、搜索也要确认）：
+    // Hub 已在每条消息带 permission_mode=bypassPermissions，CodeAgent 自己还要问时，按本人选的「完全放开」代答「允许一次」，
+    // 和其他卡片一族（permissionPolicy=bypass）一致；CodeAgent 的提问（要本人回答的题）照旧交卡片。别的档位不动。
+    if (this.options.permissionMode === 'bypassPermissions' && typeof this.options.permissionGate !== 'function'
+      && message.method === 'session/request_permission' && !p.toolCall?._meta?.qwenQuestions && !this.options.permissionPolicy) {
+      this.options.permissionPolicy = 'bypass';
+      try { return super.request(message); } finally { delete this.options.permissionPolicy; }
+    }
     return super.request(message);
   }
   async gatePermission(message) {

@@ -10,22 +10,27 @@ const { createProfileController } = require('../main/profile-controller');
 const { SpeechQueue } = require('../core/hub-pet/state');
 
 test('进化规则：六个形态，逐一覆盖阈值前后和最终等级', () => {
-  assert.deepEqual(R.EVOLUTIONS.map(e => e.level), [1, 10, 20, 30, 40, 50]);
-  assert.equal(R.evolutionOf(10).name, '星冠');
-  for (const e of R.EVOLUTIONS) {
+  assert.deepEqual(R.EVOLUTIONS.map(e => e.level), [1, 5, 10, 15, 20, 30]);
+  assert.equal(R.evolutionOf(5).name, '星蛋');
+  assert.equal(R.evolutionOf(10).name, '破壳');
+  assert.equal(R.evolutionOf(30).name, '星龙');
+  for (let i = 0; i < R.EVOLUTIONS.length; i++) {
+    const e = R.EVOLUTIONS[i];
+    const next = R.EVOLUTIONS[i + 1];
     assert.equal(R.evolutionOf(e.level).n, e.n);
-    assert.equal(R.evolutionOf(e.level + (e.n === 1 ? 8 : 9)).n, e.n);
+    if (next) assert.equal(R.evolutionOf(next.level - 1).n, e.n);
     if (e.n > 1) assert.equal(R.evolutionOf(e.level - 1).n, e.n - 1);
   }
   assert.equal(R.evolutionOf(60).n, 6);
   assert.equal(R.evolutionOf(NaN).n, 1);
-  assert.equal(R.evolutionChange(11, 19), null);
-  assert.equal(R.evolutionChange(9, 40).n, 5);
+  assert.equal(R.evolutionChange(11, 14), null);
+  assert.equal(R.evolutionChange(4, 20).n, 5);
+  assert.equal(R.evolutionChange(9, 30).n, 6);
   assert.deepEqual(R.perksOf(60), ['chip', 'sparkle', 'halo']);
 });
 
 test('跨形态结算：同次成就、段位和升级只给桌宠一张进化卡，连跨多档取最终形态', () => {
-  for (const target of [10, 20, 30, 40, 50]) {
+  for (const target of [5, 10, 15, 20, 30]) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pet-evolve-'));
     const calls = [], events = [], handlers = {};
     const c = createProfileController({ dataDir: dir, ipcMain: { handle: (n, fn) => { handlers[n] = fn; } },
@@ -33,7 +38,7 @@ test('跨形态结算：同次成就、段位和升级只给桌宠一张进化�
       getPet: () => ({ celebrate: payload => calls.push(payload), setProfile() {}, getSettings: () => ({ enabled: true }) }) });
     try {
       c.profile.state.xp = R.xpForLevel(target);
-      c.profile.state.lastLevel = target === 40 ? 9 : target - 1;
+      c.profile.state.lastLevel = target === 20 ? 4 : target - 1;
       c.profile.settle();
       assert.equal(calls.length, 1);
       assert.match(calls[0].title, /^进化了！形态/);

@@ -84,6 +84,8 @@ function routeAllowed(kind, config = {}, opts = {}) {
   const base = baseKind(kind);
   // 点名了 API 源的会话（R2）同样经本机反代，可用卡片方式。
   if (require('./api-source-route').sessionSource(kind, opts, true) && (base === 'claude' || base === 'deepseek-acp')) return true;
+  // 固定在公司模型线路的会话同样经本机反代（2026-12-09 审查 P2-1）：全局改成自有接口 / 本机配置后，旧卡片会话仍按卡片走。
+  if (require('./api-source-route').companyPinned(kind, opts, true) && (base === 'claude' || base === 'deepseek-acp')) return true;
   // 群聊 DSH 成员：自有接口也可用卡片（卡片宿主按 dshOwnRoute 直连，目录按接口地址与 Key 指纹分开，core/acp-profiles.js）。
   // 新成员是否走卡片仍由群聊开关定（groupChatCardAllowed）；开关关时已有卡片记录的成员保留记录、按终端跑（groupChatCardGated）。
   // 普通（非群聊）DSH 会话不受影响。

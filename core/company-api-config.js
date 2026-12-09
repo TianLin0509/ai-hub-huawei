@@ -268,6 +268,9 @@ function assertLaunchConfigured(kind, config, opts = {}) {
     if (!ready) throw Object.assign(new Error('这个会话用的 API 源已被删除或还没保存 Key：请到「设置 → 自有 API → API 网关」重新添加或补填 Key，或换一个源新建会话。'), { code: 'API_SOURCE_KEY_MISSING', notSent: true });
     return;
   }
+  // 固定在公司模型线路的会话（core/api-source-route.js companyPinned，2026-12-09）：不看全局接入方式——
+  // 全局切到网关后删了 key、或切到没配完的自有接口，都不该把这个公司模型会话的重启 / 恢复拦死。公司上游是否就绪由启动前检查（ensureSessionLaunchAuth）负责。
+  if (require('./api-source-route').companyPinned(kind, opts || {}, true)) return;
   const gatewayReady = () => { if (!gatewayStore().configured(dataDir())) throw new Error('API 网关还没配置好：请到「设置 → 自有 API → API 网关」粘贴 key 并保存。'); };
   if (kind === 'deepseek-acp') {
     if (config.dshBackend === 'proxy') { if (config.dshUpstream === 'gateway') gatewayReady(); return; }

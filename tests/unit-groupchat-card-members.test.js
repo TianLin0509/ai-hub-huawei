@@ -1987,7 +1987,7 @@ test('#297：DSH 群聊卡片成员开关开→关→开：关时卡片记录保
   assert.equal(cardRunMode.groupChatCardDefault('deepseek-acp', { meetingId: 'm1', groupChatMember: true }, OFF), null);
   // 建会话时按 cardGated 标记；接力不把它切回卡片
   const smSrc = fs.readFileSync(path.join(__dirname, '..', 'core', 'session-manager.js'), 'utf8');
-  assert.ok(smSrc.includes("cardRunMode.groupChatCardGated(kind, opts, getConfig()) ? { cardGated: true }"));
+  assert.ok(smSrc.includes("cardRunMode.groupChatCardGated(kind, opts, dshLaunchConfig()) ? { cardGated: true }"));
 });
 
 test('#297：开关关着的群聊卡片成员点「后台」不再重启（本来就在终端）', async () => {

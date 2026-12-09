@@ -29,6 +29,22 @@ function launchValues(values = {}, kind) {
 }
 // DSH 读的是合成配置（hub-config）：同样只对这一个会话改。
 function dshConfig(config = {}) { return { ...config, dshBackend: 'proxy', dshUpstream: 'gateway' }; }
+// 建会话时走「公司模型」（经本机反代 → CodeAgent 账号，companyRoute 'proxy'、没有网关上游）的会话：
+// 交接、重启、休眠恢复都固定在这条线路上，不随之后的全局接入方式漂走（2026-12-09 反馈：配过一次网关 key，
+// 三个工具的全局接入方式被切到网关，升级重启后老会话跟着变成网关会话——会话内选不到 CodeAgent 模型、用错 key 报「key 无效」）。
+function companyPinned(kind, opts = {}, companyCli = false) {
+  if (!companyCli || !opts || !KINDS.has(baseKind(kind))) return false;
+  return opts.companyRoute === 'proxy' && !opts.companyUpstream && !gatewayIdOf(opts.companyGatewayId);
+}
+// 公司模型线路的启动参数（Claude Code / Codex）：模型名沿用会话自己的，网关模型名公司线路认不了时 launchModel 自动回到公司默认模型。
+function companyLaunchValues(values = {}, kind) {
+  const base = baseKind(kind);
+  if (base === 'claude') return { ...values, CLAUDE_BACKEND: 'proxy', CLAUDE_UPSTREAM: '' };
+  if (base === 'codex') return { ...values, CODEX_BACKEND: 'proxy', CODEX_UPSTREAM: '' };
+  return values;
+}
+// DSH 的合成配置：同样只对这一个会话改回公司模型线路。
+function companyDshConfig(config = {}) { return { ...config, dshBackend: 'proxy', dshUpstream: '' }; }
 // 写进会话记录的字段（恢复、分支、侧栏标签都靠它）。
 function sessionFields(source) {
   return source ? { companyRoute: 'proxy', companyUpstream: 'gateway', companyGatewayId: source.gatewayId } : {};
@@ -43,6 +59,8 @@ function carryFields(session = {}) {
   return {
     ...(session.companyRoute === 'proxy' && session.companyUpstream === 'gateway' && routeKind
       ? { companyRoute: 'proxy', companyUpstream: 'gateway', companyGatewayId: gatewayIdOf(session.companyGatewayId) || 'default' } : {}),
+    // 公司模型（CodeAgent 账号）会话同样固定线路。
+    ...(session.companyRoute === 'proxy' && session.companyUpstream !== 'gateway' && routeKind ? { companyRoute: 'proxy' } : {}),
     ...(session.companyRoute === 'local' ? { companyRoute: 'local' } : {}),
     ...require('./cli-api-profiles').metadata(session),
     ...(session.companyProxyAccount && routeKind ? { companyProxyAccount: session.companyProxyAccount } : {}),
@@ -50,4 +68,4 @@ function carryFields(session = {}) {
   };
 }
 
-module.exports = { gatewayIdOf, sessionSource, launchValues, dshConfig, sessionFields, carryFields };
+module.exports = { gatewayIdOf, sessionSource, launchValues, dshConfig, companyPinned, companyLaunchValues, companyDshConfig, sessionFields, carryFields };

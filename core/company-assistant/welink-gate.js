@@ -139,6 +139,9 @@ class WelinkGate {
         this.check(job);
         try { outcome = this.blackboard ? await this.blackboard.withLock(job.caller, job.args, execute, { deadline: job.options.deadline, signal: job.options.signal }) : await execute(); }
         catch (error) { this.check(job); throw error; }
+        // 排队等别的调用方登录 / 冷却时也认「取消」（2026-12-09，#668）：以前这里只认时限，扫码这类没时限的请求被取消后
+        // 仍在这里空转到对方结束（最长 6 分钟），「重新生成二维码」一直等着它收尾，界面停在「生成中…」。
+        if (outcome.deferred && job.options.signal?.aborted) throw Object.assign(new Error('操作已取消'), { code: 'ABORT_ERR' });
         if (outcome.deferred) { this.check(job); await this.sleep(Math.max(1, Math.min(1000, Math.min(outcome.until, job.options.deadline ?? Infinity) - this.now()))); }
       } while (outcome.deferred);
       const result = outcome.result;

@@ -614,6 +614,9 @@ function registerSessionIpc(ipcMain, deps) {
       // 点名了 API 源的会话（R2）：改建后仍走同一个源，口径同 resume-session-handlers 的恢复（没有源 id 的老网关会话 = 默认源）。
       ...(old.companyRoute === 'proxy' && old.companyUpstream === 'gateway' && /^(?:claude|codex|deepseek-acp)(?:-resume)?$/.test(String(old.kind || ''))
         ? { companyRoute: 'proxy', companyUpstream: 'gateway', companyGatewayId: old.companyGatewayId || 'default' } : {}),
+      // 公司模型（CodeAgent 账号）会话：改建后仍在公司模型线路上（core/api-source-route.js companyPinned）。
+      ...(old.companyRoute === 'proxy' && old.companyUpstream !== 'gateway' && /^(?:claude|codex|deepseek-acp)(?:-resume)?$/.test(String(old.kind || ''))
+        ? { companyRoute: 'proxy' } : {}),
       // 本机配置线路、命名 API 账号、Claude 账号身份、关掉的快速模式：口径同 resume-session-handlers 的恢复。
       ...(old.companyRoute === 'local' ? { companyRoute: 'local' } : {}),
       ...require('../../core/cli-api-profiles').metadata(old),

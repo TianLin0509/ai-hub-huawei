@@ -73,8 +73,8 @@ test('P1-2 Codex 模型清单：公司设置的多个模型进启动值；命名
 test('P1-3 DSH 家目录范围在选号之后算：指定不同 CodeAgent 账号的会话不串宿主', () => {
   const src = read('core/session-manager.js');
   const pin = src.indexOf("opts = { ...opts, companyProxyPick: undefined, companyProxyAccount: companyProxyPin ? companyProxyPin.id : undefined };");
-  const scope = src.indexOf('dshLaunchOpts(opts, getConfig())');
-  const card = src.indexOf("dshCardScope = opts.cardScope || cardRunMode.dshCardScope(getConfig(), opts);");
+  const scope = src.indexOf('dshLaunchOpts(opts, dshLaunchConfig())');
+  const card = src.indexOf("dshCardScope = opts.cardScope || cardRunMode.dshCardScope(dshLaunchConfig(), opts);");
   assert.ok(pin > 0 && scope > pin && card > pin, '范围计算在选号写回之后');
   const config = { dshBackend: 'proxy', dshUpstream: '', dshApiModel: 'm' };
   assert.notEqual(cardRunMode.dshCardScope(config, { companyProxyAccount: 'acc001' }), cardRunMode.dshCardScope(config, { companyProxyAccount: 'acc002' }));

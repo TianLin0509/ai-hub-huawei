@@ -13,6 +13,8 @@ const crypto = require('node:crypto');
 const welink = require('./welink');
 const D = require('./data');
 const Identity = require('./identity');
+const welinkMedia = require('./welink-media');
+const { extractAndFormatRichMedia, richMediaPlaceholder } = require('./welink-bot-group');
 const { FALLBACK_POLL_MS, OFFLINE_TEXT, RECOVERED_TEXT, quietGapMs } = require('../welink-native/fallback');
 const BOT_DOWN_MS = 2 * 60000, BOT_QUEUE_MAX = 20, BOT_QUEUE_TTL_MS = 2 * 3600000, SESSION_LIST_TTL_MS = 30 * 60000;
 
@@ -243,15 +245,32 @@ class PhoneChannel {
     } finally { this.polling = false; }
   }
 
+  // 从带附件的私聊消息中提取用户实际输入的文字（剥离富媒体占位符，保留正常换行，避免把纯发图误判为带文字提问）。
+  extractUserMediaText({ body = '', plainText, rawText = '', attachments = [] } = {}) {
+    const tidy = s => String(s || '').replace(/\r/g, '').replace(/[ \t]+\n/g, '\n').replace(/\n[ \t]+/g, '\n').replace(/\n{3,}/g, '\n\n').replace(/[ \t]{2,}/g, ' ').trim();
+    if (typeof plainText === 'string') return tidy(plainText);
+    if (typeof rawText === 'string' && rawText.includes('/:um_begin{')) {
+      return tidy(extractAndFormatRichMedia(rawText).plainText);
+    }
+    let s = String(body || '');
+    for (const att of attachments || []) {
+      if (!att || typeof att !== 'object') continue;
+      const ph = richMediaPlaceholder(att);
+      if (ph) s = s.split(ph).join(' ');
+    }
+    return tidy(s);
+  }
+
   // 专属助手收到消息（网关推来的，不用轮询）：
-  //   - kind === 'group'（已过 WelinkBot 群白名单与 @机器人 门禁）：走独立 receiveGroup，绝不写 st.last、不走私聊工具与私密指令；
-  //   - kind !== 'group'（1v1 私聊）：只认本人 WeLink 登录账号，保持原逻辑 100% 不变。
+  //   - kind === 'group'（已过 WelinkBot 群白名单与 @机器人 门禁）：走独立 receiveGroup，绝不写 st.last、不走私聊工具与私密指令、绝不下载群内任何附件；
+  //   - kind !== 'group'（1v1 私聊）：只认本人 WeLink 登录账号；确认本人后才允许安全拉取图片/附件（welink-media.js）。
   async receive(msg = {}) {
     if (msg && msg.kind === 'group') return this.receiveGroup(msg);
-    const { text, sender, entry, messageId, nonText = false } = msg;
+    const { text, plainText, rawText = '', sender, entry, messageId, nonText = false, attachments: rawAtts = [] } = msg;
     if (!this.active() || !this.viaBot()) return;
-    const p = this.settings(), body = String(text || '').trim();
-    if (!body && !nonText) return;
+    const body = String(text || '').trim();
+    const hasRawAtts = Array.isArray(rawAtts) && rawAtts.length > 0;
+    if (!body && !nonText && !hasRawAtts) return;
     const bot = this.a.bot, gen = bot.gen;
     // 路由在第一次等待之前就记下：连着两条消息时，各自的回答回到各自那一轮。
     const r0 = entry && bot.state().routes[entry], route = r0 ? { tsid: r0.tsid, wsid: r0.wsid } : null;
@@ -263,13 +282,66 @@ class PhoneChannel {
     const bs = bot.state();
     const owner = login || '';
     if (login && bs.owner !== login) bot.save({ owner: login });
-    if (!owner || !isOwnAccount(sender, owner, this.ownIds(owner))) { this.note('in', `${short(body, 40)}（${sender || '未知账号'} 发的，${owner ? '你的账号是 ' + owner : '还确认不了你的账号：在助理页登录 WeLink 后自动恢复'}）如果这是你本人，可在下面添加该账号。`, 'other'); return; }
-    if (entry && msg.kind !== 'group' && !String(entry).startsWith('group:')) bot.save({ last: entry });
+    if (!owner || !isOwnAccount(sender, owner, this.ownIds(owner))) {
+      const safePreview = body.includes('/:um_begin{') ? '（含富媒体）' : short(body || (hasRawAtts ? '（含附件）' : ''), 40);
+      this.note('in', `${safePreview}（${sender || '未知账号'} 发的，${owner ? '你的账号是 ' + owner : '还确认不了你的账号：在助理页登录 WeLink 后自动恢复'}）如果这是你本人，可在下面添加该账号。`, 'other');
+      return;
+    }
+    const isDirectEntry = msg.kind !== 'group' && r0?.kind !== 'group' && msg.route?.kind !== 'group' && !String(entry || '').startsWith('group:');
+    if (entry && isDirectEntry) bot.save({ last: entry });
     const now = this.now(), st = this.state();
     const inbound = st.inbound.filter(t => now - t < 60000);
-    if (inbound.length >= RATE_PER_MIN) { this.note('in', body, 'throttled'); void this.sendBot(`一分钟内超过 ${RATE_PER_MIN} 条，先歇一下，这条没处理。`, 'info', entry); return; }
+    if (inbound.length >= RATE_PER_MIN) { this.note('in', body.includes('/:um_begin{') ? '（含富媒体）' : (body || '（含附件）'), 'throttled'); void this.sendBot(`一分钟内超过 ${RATE_PER_MIN} 条，先歇一下，这条没处理。`, 'info', entry); return; }
     inbound.push(now);
     this.save({ inbound, lastPollAt: now, lastOkAt: now, lastError: '' });
+
+    // 仅限已确认本人的 1v1 私聊解析并安全拉取图片/附件；群路由与非本人绝不触碰下载逻辑。
+    let inboundAtts = hasRawAtts ? rawAtts : [];
+    let userText = body;
+    if (isDirectEntry) {
+      if (hasRawAtts) {
+        userText = this.extractUserMediaText({ body, plainText, rawText, attachments: rawAtts });
+      } else if (body.includes('/:um_begin{')) {
+        const parsed = extractAndFormatRichMedia(body);
+        if (parsed.attachments.length > 0) {
+          inboundAtts = parsed.attachments;
+          userText = this.extractUserMediaText({ plainText: parsed.plainText });
+        }
+      }
+      if (inboundAtts.length > 0) {
+        const media = await welinkMedia.fetchPhoneAttachments(inboundAtts, {
+          kind: 'direct',
+          isOwner: true,
+          assistantDir: this.a.dir,
+          dataDir: this.deps.dataDir || this.a.deps?.dataDir || '',
+          domain: typeof bot?.domainOf === 'function' ? bot.domainOf() : '',
+          now: this.now,
+          cliPath: typeof this.a.cli === 'function' ? this.a.cli() : '',
+          welinkGate: this.a.welinkGate || null,
+          ...(this.deps.welinkMedia || {}),
+        });
+        if (bot.gen !== gen || !this.active() || !this.viaBot()) return;
+        if (!media.items.length) {
+          const hint = welinkMedia.formatMediaFailureHint(media);
+          const replyText = userText
+            ? `附件未能获取（${hint.replace(/。$/, '')}），本次提问已暂停；请重新发送或在电脑上处理，也可以直接发文字提问。`
+            : hint;
+          this.note('in', `${userText ? short(userText, 60) + ' ' : ''}（附件未处理：${short(hint, 120)}）`, 'unsupported');
+          void this.sendBot(replyText, 'info', route || entry);
+          return;
+        }
+        const skipNote = welinkMedia.formatPartialSkipNotice(media);
+        if (skipNote) {
+          void this.sendBot(`已收到 ${media.items.length} 个附件并交给助理处理；另：${skipNote}。`, 'info', route || entry);
+        }
+        const question = userText || welinkMedia.defaultPromptForAttachments(media.items);
+        this.note('in', userText ? `${short(userText, 240)}（附 ${media.items.length} 个附件）` : `（发来 ${media.items.length} 个附件）`);
+        const item = this.a.ask(question, { via: 'phone', attachments: media.items });
+        this.update(cur => ({ pending: { ...cur.pending, [item.id]: { at: now, acked: false, ...(route ? { entry: route } : {}) } } }));
+        return;
+      }
+    }
+
     if (!body) { this.note('in', '（不是文字）', 'unsupported'); void this.sendBot(NON_TEXT_HINT, 'info', route || entry); return; }
     this.note('in', body);
     if (this.command(body, reply => this.sendBot(reply, 'info', route || entry), { route })) return;
@@ -282,7 +354,8 @@ class PhoneChannel {
   //   1. 已通过 WelinkBot.GroupGate 校验（群白名单 + @机器人 + 管理员/白名单成员），不再用「仅限本人」拦死白名单群友；
   //   2. 严禁修改 bot.state().last（私人主动提醒永远只走 1v1 私聊）；
   //   3. 严禁执行暴露本机会话、工作目录、模型或拍板确认的私密指令；
-  //   4. 提问路由到按 groupId 隔离的独立零工具队列（绝不创建持久 CLI 会话、绝不用 autonomous/bypassPermissions，零私人记忆与摘要），答完仅带 quoteMessageId 回发原群。
+  //   4. 提问路由到按 groupId 隔离的独立零工具队列（绝不创建持久 CLI 会话、绝不用 autonomous/bypassPermissions，零私人记忆与摘要），答完仅带 quoteMessageId 回发原群；
+  //   5. 严禁开放群聊附件下载：100% 保持纯文本占位零下载，绝不读取或拉取 msg.attachments。
   async receiveGroup(msg) {
     if (!this.active() || !this.viaBot()) return;
     const body = String(msg.text || '').trim();

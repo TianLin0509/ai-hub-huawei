@@ -408,6 +408,8 @@ function registerGroupChatForkIpc(ipcMain, deps) {
           ...(session.mcpProfile ? { mcpProfile: session.mcpProfile } : {}),
           ...(session.fastMode === false ? { fastMode: false } : {}),
           ...(session.codexSpeedTier ? { codexSpeedTier: session.codexSpeedTier } : {}),
+          // 线路（点名的 API 源、固定的公司模型、本机配置、公司模型固定号）随成员带进分支群，不随全局漂（2026-12-09 审查 P1-4）。
+          ...require('../../core/api-source-route').carryFields(session),
         };
         try {
           const created = await addMeetingSubInternal(forked.id, baseKind(session.kind), opts);

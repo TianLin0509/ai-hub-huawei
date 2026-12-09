@@ -58,6 +58,25 @@
     const quick = $('quick'); quick.textContent = '';
     for (const q of s.quick || []) quick.appendChild(button('item', '<span class="ico">' + svg(q.icon || 'reply') + '</span><span class="txt">' + text(q.label) + '</span>' + (q.hint ? '<span class="hint">' + text(q.hint) + '</span>' : ''), () => api.act({ type: q.type, ...(q.page ? { page: q.page } : {}) }), { role: 'menuitem' }));
     $('quick-sep').hidden = !(s.quick || []).length;
+    const liveWrap = $('live-wrap');
+    if (s.liveStatus && Array.isArray(s.liveStatus.items) && s.liveStatus.items.length) {
+      liveWrap.hidden = false;
+      const autoBtn = $('live-auto');
+      autoBtn.textContent = s.liveStatus.manual ? '恢复自动' : '自动识别';
+      autoBtn.classList.toggle('manual', !!s.liveStatus.manual);
+      autoBtn.disabled = !s.liveStatus.manual;
+      const grid = $('live-grid'); grid.textContent = '';
+      for (const item of s.liveStatus.items) {
+        const active = s.liveStatus.current === item.id;
+        const b = button(active ? 'on' : '', '<img alt="" draggable="false"><span>' + text(item.label) + '</span>',
+          () => api.act({ type: 'liveStatus', status: active && s.liveStatus.manual ? '' : item.id }),
+          { role: 'radio', 'aria-checked': String(active), title: active && s.liveStatus.manual ? '点击恢复自动识别' : '切换为「' + item.label + '」（同步广场）' });
+        b.querySelector('img').src = '../assets/community/props/' + item.img + '.webp';
+        grid.appendChild(b);
+      }
+    } else {
+      liveWrap.hidden = true;
+    }
     const actions = $('actions'); actions.textContent = '';
     for (const a of s.actions || []) actions.appendChild(button('item', '<span class="ico">' + svg(ACTION_ICON[a.action] || 'reply') + '</span><span class="txt">' + text(a.label) + '</span>', () => api.act({ type: 'action', action: a.action }), { role: 'menuitem' }));
     const modes = $('modes'); modes.textContent = '';
@@ -95,12 +114,13 @@
   $('notice-only').addEventListener('click', () => api.act({ type: 'showMode', value: !(state && state.noticeOnly) }));
   $('always-top').addEventListener('click', () => api.act({ type: 'alwaysTop', value: !(state && state.alwaysTop !== false) }));
   $('sound-touch').addEventListener('click', () => api.act({ type: 'soundTouch', value: !(state && state.soundTouch === true) }));
+  $('live-auto').addEventListener('click', () => { if (state && state.liveStatus && state.liveStatus.manual) api.act({ type: 'liveStatus', status: '' }); });
   $('open-settings').addEventListener('click', () => api.act({ type: 'settings', tab: 'pet' }));
   $('hide-pet').addEventListener('click', () => api.act({ type: 'hide' }));
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape') { api.act({ type: 'close' }); return; }
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
-    const items = [...document.querySelectorAll('.head-sound, .item, .seg button, .roles button')];
+    const items = [...document.querySelectorAll('.head-sound, .item, .live-grid button, .seg button, .roles button')];
     const i = items.indexOf(document.activeElement);
     const next = items[(i + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length];
     if (next) { next.focus(); next.scrollIntoView?.({ block: 'nearest' }); e.preventDefault(); }

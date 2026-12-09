@@ -1978,6 +1978,9 @@ function createWindow() {
         lowOverhead: () => lowOverheadController?.isEnabled() === true,
         // 蒸馏自己（2026-11-28）：勾了「应用到桌宠」才有内容；模块不在或出错时当作没应用。
         getSelfLike: () => { try { return require('./main/self-distill-service').forTargetCurrent?.('pet') ?? null; } catch { return null; } },
+        // 2026-12-09 实时工作状态联动：桌宠跟随编码/写文档/做 PPT 陪干活、开会软件自动静音、右键菜单与广场双向同步状态。
+        getLiveStatus: () => { try { return communityServiceRef?.getLiveStatusInfo?.() || null; } catch { return null; } },
+        setLiveStatus: st => { try { return communityServiceRef?.setManualStatus?.(st); } catch { return null; } },
         onPetted: () => { try { profileController?.notePet(); } catch { /* 个人页没启动 */ } },
         isAssistantBusy: () => {
           for (const s of sessionManager.sessions.values()) {
@@ -3025,7 +3028,9 @@ async function ensureSessionLaunchAuth(kind, opts = {}) {
   const apiSource = !featureGateway && require('./core/api-source-route').sessionSource(kind, opts || {}, !!getHubConfig().companyCli);
   // 功能固定线路（2026-11-27）：按选型里的来源检查——部门 key 只要反代在跑，公司模型要上游就绪，自有接口 / 账号不经反代。
   const featureSource = featureGateway ? require('./core/assistant-gateway-route').routeOf(opts.featureAgentChoice)?.source : '';
-  if (featureSource === 'company') {
+  // 固定在公司模型线路的会话（2026-12-09）：按公司模型检查（等公司上游就绪 / 共享主机），不按全局（全局可能已切到网关、自有接口或本机配置）。
+  const companyPin = !featureGateway && !apiSource && require('./core/api-source-route').companyPinned(kind, opts || {}, !!getHubConfig().companyCli);
+  if (featureSource === 'company' || companyPin) {
     if (lanPoolService.client()?.enabled) {
       const shared = await lanPoolService.snapshot({ force: true });
       if (!shared?.ready) throw new Error(lanPoolService.error || '共享主机模型服务尚未就绪');
@@ -6156,6 +6161,7 @@ require('./main/ipc/boot-splash-handlers').registerBootSplashIpc(ipcMain, { data
               });
             } catch { return ''; }
           },
+          onLiveStatusChange: () => { try { hubPetController?.refreshLiveStatus?.(); } catch { /* 桌宠未就绪 */ } },
           onGreetNotice: notice => { try { require('./core/company-assistant/notice-bus').noticeBus().publish(notice); } catch { /* 通知总线未就绪 */ } },
           liveStatusPollMs: isIsolatedHub() ? 0 : 15 * 1000,
           // AI_HUB_COMMUNITY_PULSE_MS 只供隔离 E2E 缩短首次与之后的间隔；正式实例忽略。
@@ -6167,7 +6173,7 @@ require('./main/ipc/boot-splash-handlers').registerBootSplashIpc(ipcMain, { data
         communityServiceRef.registerIpc(ipcMain);
         app.whenReady().then(() => {
           communityServiceRef.start();
-          if (fgAppWatch && optionalFeatures.get('community')) fgAppWatch.start();
+          if (fgAppWatch && (optionalFeatures.get('community') || hubPetController?.getSettings?.().enabled)) fgAppWatch.start();
         }).catch(() => {});
         app.on('will-quit', () => {
           fgAppWatch?.stop();

@@ -44,9 +44,26 @@
     <div id="lamps" class="lamps" data-hit="lamp" hidden></div>
     <!-- 会话灯悬停速览（2026-12-05）：鼠标停在灯条上冒出清单（会话名、状态、多久了），点一行直达 -->
     <div id="lamp-pop" class="lamp-pop" data-hit="lamppop" hidden></div>
-    <!-- 翅膀在身体后，头饰在身体前；两者与身体共用变换，气泡不挤走头饰。 -->
+    <!-- 实时工作状态轻泡泡（2026-12-09）：状态切换时在肩头轻浮 5 秒，悬停桌宠时按需浮现，平时保持桌面清爽 -->
+    <div id="status-cloud" class="status-cloud" hidden aria-hidden="true">
+      <div class="sc-pill">
+        <img id="status-cloud-img" class="sc-img" alt="" draggable="false">
+        <span id="status-cloud-text" class="sc-txt"></span>
+      </div>
+      <i class="sc-dot d1"></i><i class="sc-dot d2"></i>
+    </div>
+    <!-- 动态进化光环（脚底星尘 + 萤火星点 + 倾斜星轨）与肩旁伴生星灵（零贴头穿模）；保留旧 #evolve-head / #evolve-wings 占位以兼容 DOM 查询。 -->
     <div id="halo" hidden></div>
     <div id="shadow"></div>
+    <div id="evolve-aura" class="evolve-aura" hidden aria-hidden="true">
+      <i class="ea-base"></i>
+      <img id="evolve-wheel" class="ea-wheel" alt="" draggable="false" hidden>
+      <i class="ea-ring r1"></i>
+      <i class="ea-ring r2"></i>
+      <i class="ea-orb o1"></i>
+      <i class="ea-orb o2"></i>
+      <i class="ea-orb o3"></i>
+    </div>
     <div id="body" data-hit="pet">
       <img id="evolve-wings" alt="" hidden>
       <div id="layers"></div>
@@ -56,6 +73,7 @@
       <!-- 连点彩蛋（2026-12-05）：头顶三颗小星星绕一圈 -->
       <div id="dizzy" hidden><i></i><i></i><i></i></div>
       <img id="evolve-head" alt="" hidden>
+      <img id="evolve-spirit" class="evolve-spirit" alt="" draggable="false" hidden>
     </div>
     <div id="lv" class="lv" hidden></div>
     <!-- 静音挂件（2026-12-05）：安静一小时 / 今天别说话 / 安静档开着时，脚边（等级角标另一侧）挂个小月牙；点它打开右键菜单 -->

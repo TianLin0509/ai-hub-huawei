@@ -55,6 +55,11 @@ function arrivedWithWhitespaceDiff(receipt) {
 }
 // 点「扫码登录」后多久还没出二维码算「慢」：再点一次就重开一个登录命令（2026-11-19）。
 const LOGIN_QR_SLOW_MS = 20000;
+// 点了扫码、60 秒还拿不到二维码（也没出登录网页、没报原因）：结束这次登录，给出原因和「重新获取」（2026-12-09，#668 一直「生成中…」）。
+const LOGIN_QR_GIVEUP_MS = 60000;
+const noQrCause = (title, text) => ({ id: 'no-qr', title, action: 'login', cli: true,
+  next: '常见原因：这台电脑没连上公司网络或代理，或 WeLink 桌面端没开。确认后点下方按钮重新要二维码；仍不行，点「在命令行窗口里登录」，扫完回到这里点「扫完了，检测一下」。',
+  line: welink.scrubLine(String(text || '').split(/\r\n|\n|\r/).map(l => l.trim()).filter(l => l && !/^[+|]/.test(l)).pop() || '').slice(0, 200) });
 const PREWARM_START_GRACE_MS = 90000;
 const PREWARM_BUSY_MAX_MS = 10 * 60000;
 const DEFAULT_SETTINGS = Object.freeze({
@@ -697,6 +702,8 @@ class CompanyAssistant {
     }
     const accounts = this.welinkAccounts(login.uid);
     if (login.ok) {
+      // 在命令行窗口里登上的：本人点「检测」时收起登录面板。
+      if (this.loginFlow?.state === 'external') { this.loginFlow = { ...this.loginFlow, state: 'ok' }; this.changed(); }
       if (accounts?.mismatch) { this.auth.wrongAccount(login, this.now(), { manual: true }); return; }
       this.auth.manualSucceeded(login);
       return;
@@ -2088,21 +2095,28 @@ class CompanyAssistant {
     if (auth.state !== 'online' || auth.login?.ok !== true || auth.login.uid !== job.teamOwner)
       throw new Error('团队分析绑定的 WeLink 账号已退出或改变，请用当前账号重新采集分析。');
   }
-  ask(text, { via = '', entry = '', teamOwner = '', taskTitle = '', featureAgent = '' } = {}) {
+  ask(text, { via = '', entry = '', teamOwner = '', taskTitle = '', featureAgent = '', attachments = null } = {}) {
     if (this.closed) throw new Error('Hub 正在关闭，请重新打开后重试');
     const q = String(text || '').trim();
     if (!q) throw new Error('问题是空的');
     this.verifyTeamOwner({ teamOwner });
+    const WM = attachments != null ? require('./welink-media') : null;
+    const validAttachments = WM ? WM.normalizeAskAttachments(attachments, this.dir) : [];
+    const attSig = validAttachments.map(a => a.path).join('|');
     // 同一句话 3 秒内从同一入口又来一次（回车与按钮同时触发、界面重发），还在排队或在答：当成同一问，不再记第二条、不再发第二遍。
-    // 上一条已失败或已答完时照常再问（「重问」不受影响）。
+    // 附带不同本地图片/文件的连续消息（例如连发两张无配文截图）不合并。上一条已失败或已答完时照常再问（「重问」不受影响）。
     const twin = [...this.chat()].reverse().find(c => c.q === q && (c.via || '') === (via === 'phone' || via === 'pet' ? via : '') && (c.entry || '') === (entry === 'ppt' ? entry : '')
-      && (c.teamOwner || '') === (teamOwner || '') && this.now() - (c.askedAt || 0) < SAME_ASK_MS && !['error', 'done'].includes(c.state));
+      && (c.teamOwner || '') === (teamOwner || '') && (Array.isArray(c.attachments) ? c.attachments.map(a => a.path).join('|') : '') === attSig
+      && this.now() - (c.askedAt || 0) < SAME_ASK_MS && !['error', 'done'].includes(c.state));
     if (twin) return twin;
     const feature = entry === 'ppt' && ['pptMake', 'pptImgtext'].includes(featureAgent) ? { featureAgent } : {};
-    const item = { id: randomUUID(), q, state: 'queued', askedAt: this.now(), ...feature, ...(via === 'phone' || via === 'pet' ? { via } : {}), ...(entry === 'ppt' ? { entry } : {}), ...(teamOwner ? { teamOwner } : {}), ...(taskTitle ? { taskTitle } : {}) };
+    const attField = validAttachments.length ? { attachments: validAttachments } : {};
+    const item = { id: randomUUID(), q, state: 'queued', askedAt: this.now(), ...feature, ...attField, ...(via === 'phone' || via === 'pet' ? { via } : {}), ...(entry === 'ppt' ? { entry } : {}), ...(teamOwner ? { teamOwner } : {}), ...(taskTitle ? { taskTitle } : {}) };
     this.saveChat([...this.chat(), item]);
     const notes = via === 'phone' ? (this.phone?.askNote?.() || PHONE_NOTE) : '';
-    this.enqueue({ type: 'chat', chatId: item.id, ...feature, prompt: notes ? notes + '\n\n' + q : q, ...(via === 'phone' ? { via } : {}), ...(entry === 'ppt' ? { entry } : {}), ...(teamOwner ? { teamOwner } : {}) });
+    const attBlock = validAttachments.length ? WM.formatAttachmentsPromptBlock(validAttachments) : '';
+    const promptBody = attBlock ? `${q}\n\n${attBlock}` : q;
+    this.enqueue({ type: 'chat', chatId: item.id, ...feature, ...attField, prompt: notes ? notes + '\n\n' + promptBody : promptBody, ...(via === 'phone' ? { via } : {}), ...(entry === 'ppt' ? { entry } : {}), ...(teamOwner ? { teamOwner } : {}) });
     // PPT 页、团队分析不归助理开关管：助理关着（没有定时收答）时也要有收答器（R66 审查 P1-1）。
     if (entry === 'ppt' || teamOwner) this.startPptCollector();
     this.changed();
@@ -2763,6 +2777,10 @@ class CompanyAssistant {
     try { rt = FR.resolveRuntime(feature, { dataDir: this.deps.dataDir }); } catch { return 'legacy'; }
     if (!rt || rt.mode !== 'toolloop' || !this.tools) return 'legacy';
     if (TL.SESSION_FIRST.has(feature) && !rt.manual) return 'legacy';
+    if (job.attachments?.length) {
+      this.patchChat(job.chatId, { runtimeNotice: '这一问附带了图片或文件，改用支持看图的助理会话' });
+      return 'legacy';
+    }
     if ((feature === 'desk' || feature === 'phone') && TL.needsWrite(job.prompt)) {
       this.patchChat(job.chatId, { runtimeNotice: '这一问要写文件，改用 CodeAgent 会话' });
       return 'legacy';
@@ -3223,6 +3241,7 @@ class CompanyAssistant {
   }
   async logoutUnlocked() {
     if (this.manualLoginStart) await this.manualLoginStart.catch(() => {});
+    this.loginSeq = (this.loginSeq || 0) + 1;
     this.loginStop?.abort();
     if (this.loginDone) await this.loginDone.catch(() => {});
     // 先停掉正在跑的自动续期，免得它在 logout 之后又把登录续上或把状态改回去。
@@ -3260,31 +3279,69 @@ class CompanyAssistant {
     if (this.loggingOut) await this.loggingOut.catch(() => {});
     const f = this.loginFlow, stale = f && !f.qr && !f.progress?.phase && this.now() - (f.startedAt || 0) > LOGIN_QR_SLOW_MS;
     if (f && f.state === 'waiting' && f.progress?.phase !== 'failed' && !restart && !clean && !stale) return f;
-    if (this.loginDone) { this.loginStop?.abort(); await this.loginDone.catch(() => {}); }
-    // 本机凭据损坏时：先退出旧登录（清掉 credentials.json）再扫码，CLI 自己的提示就是这么要求的。
-    // 清除重扫时先等后台核对收尾、且不认清除前的「在线」结论（Codex 复审 P2）。
-    if (this.auth.pending) {
-      await this.auth.pending;
-      if (!clean && this.auth.status().state === 'online') return { state: 'ok' };
-    }
-    if (clean) await this.rawWelink(['auth', 'logout'], { allowSetup: true, timeoutMs: 30000 }).catch(() => {});
-    this.loginFlow = { state: 'waiting', startedAt: this.now(), qr: null, url: null, progress: null, text: '' };
-    this.changed();
+    // 登录世代（2026-12-09 审查 P1-3）：每次扫码、命令行窗口登录、退出登录各占一代；旧一代的回调（输出、收尾、核对）一律不再改面板。
+    const seq = this.loginSeq = (this.loginSeq || 0) + 1, mine = () => this.loginSeq === seq;
     // Hub exit aborts this signal; welink.run then ends the login process tree by PID.
-    const stop = this.loginStop = new AbortController();
+    const stop = new AbortController(), prevStop = this.loginStop;
+    this.loginStop = stop;
+    prevStop?.abort();
+    // 重开只等上一次的登录命令退出，不等它后面那轮核对取数（2026-12-09 实测：失败后点「重新生成二维码」要等整轮刷新，十几秒没反应）。
+    if (this.loginProc) await this.loginProc.catch(() => {});
+    if (!mine()) return this.loginFlow;
+    // queued：登录命令还没真正启动（等后台续期收尾、清除旧登录、等本机别的 WeLink 调用方放锁），启动时清掉——面板据此说「排队中」，点下去立刻有变化。
+    this.loginFlow = { state: 'waiting', startedAt: this.now(), queued: true, qr: null, url: null, progress: null, text: '' };
+    this.changed();
+    // 60 秒收尾从点下去就开始算（审查 P1-2）：等后台续期、清除旧登录、排队等锁都算在内。
+    const giveUp = setTimeout(() => {
+      const g = this.loginFlow;
+      if (!mine() || g?.state !== 'waiting' || g.qr || g.garbled || g.url || ['waiting', 'scanned', 'failed'].includes(g.progress?.phase)) return;
+      stop._noQr = g.queued ? '本机别的程序一直占着 WeLink，这次扫码排队超过 60 秒没能开始' : '60 秒还没拿到二维码';
+      stop.abort();
+    }, this.deps.loginQrGiveUpMs ?? LOGIN_QR_GIVEUP_MS);
+    giveUp.unref?.();
+    const aborted = new Promise(r => stop.signal.addEventListener('abort', r, { once: true }));
+    const failNoQr = () => {
+      clearTimeout(giveUp);
+      if (!mine()) return this.loginFlow;
+      if (this.loginStop === stop) this.loginStop = null;
+      if (stop._noQr) { const g = this.loginFlow || {}; this.loginFlow = { ...g, state: 'failed', queued: false, error: stop._noQr, cause: g.cause || noQrCause(stop._noQr, g.text) }; this.changed(); }
+      return this.loginFlow;
+    };
+    if (this.auth.pending) {
+      // 本人点了扫码：后台自动续期让路（2026-12-09 实测：CLI 不出码时续期要等满 90 秒，本人的扫码一直排在它后面）。
+      // 续期在启动 auth login 前也会看本人是否正在扫码（auth-keeper.manualActive），不会在让路之后再起一个。
+      this.auth.yieldToManual?.();
+      await Promise.race([this.auth.pending.catch(() => {}), aborted]);
+      if (stop.signal.aborted || !mine()) return failNoQr();
+      if (!clean && this.auth.status().state === 'online') { clearTimeout(giveUp); if (this.loginStop === stop) this.loginStop = null; this.loginFlow = { ...this.loginFlow, state: 'ok', queued: false }; this.changed(); return { state: 'ok' }; }
+    }
+    // 本机凭据损坏时：先退出旧登录（清掉 credentials.json）再扫码，CLI 自己的提示就是这么要求的。
+    if (clean) {
+      await Promise.race([this.rawWelink(['auth', 'logout'], { allowSetup: true, timeoutMs: 30000, signal: stop.signal }).catch(() => {}), aborted]);
+      if (stop.signal.aborted || !mine()) return failNoQr();
+    }
     let shown; const shownOnce = new Promise(r => { shown = r; });
-    const done = this.welink(['auth', 'login'], { allowSetup: true, timeoutMs: 5 * 60000, signal: stop.signal, onData: text => {
+    const proc = this.welink(['auth', 'login'], { allowSetup: true, timeoutMs: 5 * 60000, signal: stop.signal, beforeRun: () => {
+      if (mine() && this.loginFlow?.queued) { this.loginFlow = { ...this.loginFlow, queued: false, spawnedAt: this.now() }; this.changed(); }
+    }, onData: text => {
+      if (!mine()) return;
       this.loginFlow = this.loginFlowFrom(text);
       if (this.loginFlow.qr || this.loginFlow.garbled || this.loginFlow.progress?.phase === 'failed') shown();
       this.changed();
     } }).then(r => {
-      this.loginFlow = this.loginFlowFrom(r.stdout + r.stderr, { state: 'finished', code: r.code });
-    }).catch(error => { if (!stop._verifiedOnline) this.loginFlow = { ...this.loginFlow, state: 'failed', error: error.message }; })
-      .finally(() => { if (this.loginStop === stop) this.loginStop = null; })
+      if (mine()) this.loginFlow = this.loginFlowFrom(r.stdout + r.stderr, { state: 'finished', code: r.code });
+    }).catch(error => {
+      if (stop._verifiedOnline || !mine()) return;
+      const g = this.loginFlow || {};
+      this.loginFlow = stop._noQr ? { ...g, state: 'failed', queued: false, error: stop._noQr, cause: g.cause || noQrCause(stop._noQr, g.text) } : { ...g, state: 'failed', queued: false, error: error.message };
+    })
+      .finally(() => { clearTimeout(giveUp); if (this.loginStop === stop) this.loginStop = null; if (this.loginProc === proc) this.loginProc = null; });
+    this.loginProc = proc;
+    const done = proc
       // 登录命令一退出就单查一次登录状态，成功马上显示，取数放后台（2026-11-06）；以前要等整轮刷新跑完（一两分钟）才显示成功。
+      // 被取消、60 秒收尾或已失败的不再跑整轮核对（审查 P1-1：整轮核对会让后台续期再起一个最长 90 秒的 auth login，占着锁、卡住「在命令行窗口里登录」）。
       .then(async () => {
-        if (stop._verifiedOnline) return null;
-        if (this.loginFlow?.state !== 'finished') return this.refresh({ force: true }).catch(() => {});
+        if (stop._verifiedOnline || !mine() || this.loginFlow?.state !== 'finished') return null;
         try {
           const st = await this.rawWelink(['auth', 'status'], { timeoutMs: 15000 });
           const login = { ...welink.loginState(st.stdout + '\n' + st.stderr), checkedAt: this.now() };
@@ -3292,15 +3349,16 @@ class CompanyAssistant {
             void this.refresh({ force: true }).then(() => { const day = D.dayKey(this.now()); if (!this.brief(day) || this.brief(day).by === 'none') return this.generateBrief(); }).catch(() => {});
             return { login, quick: true };
           }
-        } catch { /* 单查失败就走原来的整轮核对 */ }
-        return this.refresh({ force: true }).catch(() => {});
+        } catch { /* 单查失败也按「没查到已登录」收尾，本人可点「扫完了，检测一下」 */ }
+        return null;
       })
       .then(snap => {
+        // 本人已经重开了新的一次（或改用命令行窗口、退出登录）：旧这次的核对结果不再改面板。
+        if (!mine()) return;
         if (snap?.quick) { this.auth.manualSucceeded(snap.login); this.loginFlow = { ...this.loginFlow, state: 'ok' }; this.changed(); return; }
-        if (snap?.login?.ok) { this.auth.manualSucceeded(snap.login); this.loginFlow = { ...this.loginFlow, state: 'ok' }; const day = D.dayKey(this.now()); if (!this.brief(day) || this.brief(day).by === 'none') void this.generateBrief().catch(() => {}); }
         // 命令结束、核对后仍没登录：转成失败并给出原因，面板才会出「重新获取二维码」，不停在「正在核对」。
         // 2026-11-19：认得出原因（桌面端没开、登录在另一台电脑、网络……）就说原因，认不出才说「没查到已登录」并附 CLI 最后一行。
-        else if (this.loginFlow?.state === 'finished') {
+        if (this.loginFlow?.state === 'finished') {
           const c = this.loginFlow.cause, last = welink.scrubLine(String(this.loginFlow.text || '').split(/\r\n|\n|\r/).map(l => l.trim()).filter(l => l && !/^[+|]/.test(l)).pop() || '');
           this.loginFlow = { ...this.loginFlow, state: 'failed', error: c ? c.title : '登录命令已结束，但没查到已登录' + (this.loginFlow.code ? `（退出码 ${this.loginFlow.code}）` : '') + (last ? '：' + last.slice(0, 160) : '') };
         }
@@ -3313,6 +3371,30 @@ class CompanyAssistant {
     let wait;
     await Promise.race([done, shownOnce, new Promise(r => { wait = setTimeout(r, 4000); })]);
     clearTimeout(wait);
+    return this.loginFlow;
+  }
+  // 在命令行窗口里登录（2026-12-09；12-03 群聊：Hub 里一直出不来二维码，本人在命令行跑 welink-cli auth login 就登上了）：
+  // 本人点了才做——结束 Hub 自己这次登录（只等进程退出）、让后台续期让路，再开一个可见的命令行窗口跑同一个 welink-cli；登完本人点「扫完了，检测一下」。
+  async openCliLogin() {
+    const cli = this.cli();
+    if (!cli) throw Object.assign(new Error('本机还没找到 welink-cli，请先在公共黑板里一键安装'), { publicMessage: '本机还没找到 welink-cli，请先在公共黑板里一键安装' });
+    if (!/\.exe$/i.test(cli) && !this.deps.openCliWindow) throw Object.assign(new Error('这台电脑上的 welink-cli 不是 exe，请在命令行里运行 welink-cli auth login'), { publicMessage: '请在命令行里运行 welink-cli auth login，扫完回到这里点「扫完了，检测一下」' });
+    this.loginSeq = (this.loginSeq || 0) + 1;
+    // 先标成 external：后台续期看到本人在命令行里登录，不再自己起 auth login 抢锁（审查 P1-2）。
+    this.loginFlow = { state: 'external', startedAt: this.now(), qr: null, url: null, progress: null, text: '' };
+    this.changed();
+    const prevStop = this.loginStop; this.loginStop = null; prevStop?.abort();
+    this.auth.yieldToManual?.();
+    if (this.loginProc) await this.loginProc.catch(() => {});
+    // 外层 PowerShell 隐藏；Start-Process 给 welink-cli 单开一个可见的 PowerShell 窗口（本人要在里面看二维码）。
+    // 路径经环境变量交给 PowerShell 的 & 调用，不拼进命令行、不经 cmd 二次展开 %…%；-NoExit 保留窗口，CLI 立刻报错时本人也看得到原因（审查 P2-2）。
+    const open = this.deps.openCliWindow || (exe => {
+      const child = require('child_process').spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command',
+        "Start-Process -FilePath powershell.exe -ArgumentList '-NoProfile','-NoExit','-Command','& $env:HUB_WELINK_EXE auth login'"],
+        { stdio: 'ignore', windowsHide: true, env: { ...process.env, HUB_WELINK_EXE: exe } });
+      child.on('error', () => {}); child.unref?.();
+    });
+    open(cli);
     return this.loginFlow;
   }
   async setupCalendar(email) {

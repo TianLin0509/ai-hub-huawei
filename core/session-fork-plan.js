@@ -135,6 +135,9 @@ function planSessionFork({ source, siblingPool = [], meeting = null, rendererTit
   // 点名了 API 源的会话：分支也走同一个源（R2）。
   if (['claude', 'codex', 'deepseek-acp'].includes(kind) && source.companyRoute === 'proxy' && source.companyUpstream === 'gateway') {
     Object.assign(opts, { companyRoute: 'proxy', companyUpstream: 'gateway', companyGatewayId: source.companyGatewayId || 'default' });
+  } else if (['claude', 'codex', 'deepseek-acp'].includes(kind) && source.companyRoute === 'proxy') {
+    // 公司模型（CodeAgent 账号）会话：分支也固定在公司模型线路（core/api-source-route.js companyPinned，2026-12-09 审查 P1-4）。
+    opts.companyRoute = 'proxy';
   }
 
   // overrides 里给 null 表示「这一项不要」——整群分支就靠它去掉分支标题那套：

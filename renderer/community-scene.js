@@ -173,10 +173,10 @@ const CUE = { typing: '⌨', sleep: '💤' };
 let profileRules = null;
 function evolutionForLevel(lv) {
   if (!profileRules) {
-    try { profileRules = require('../core/profile/rules'); } catch { profileRules = { evolutionOf: () => ({ n: 1, head: '', wings: '' }) }; }
+    try { profileRules = require('../core/profile/rules'); } catch { profileRules = { evolutionOf: () => ({ n: 1, head: '', wings: '', aura: '', spirit: '', wheel: '' }) }; }
   }
   const n = Number(lv) || 0;
-  return n >= 10 && typeof profileRules.evolutionOf === 'function' ? profileRules.evolutionOf(n) : { n: 1, head: '', wings: '' };
+  return n >= 1 && typeof profileRules.evolutionOf === 'function' ? profileRules.evolutionOf(n) : { n: 1, head: '', wings: '', aura: '', spirit: '', wheel: '' };
 }
 
 function createScene(el, { depth = [36, 92], minS = 0.78, maxS = 1.08, onPick = () => {} } = {}) {
@@ -261,24 +261,42 @@ function createScene(el, { depth = [36, 92], minS = 0.78, maxS = 1.08, onPick = 
 
   function setEvolution(o, lv) {
     const ev = evolutionForLevel(lv);
-    const headEl = o.el.querySelector('.fig img.ev-head');
-    const wingsEl = o.el.querySelector('.fig img.ev-wings');
-    if (headEl) {
-      if (ev.head) {
-        const src = `assets/hub-pet/evolve/${ev.head}.webp`;
-        if (headEl.getAttribute('src') !== src) headEl.src = src;
-        headEl.hidden = false;
+    const stage = Number(ev && ev.n) || 1;
+    o.el.dataset.evolve = String(stage);
+    const auraEl = o.el.querySelector('.fig .ev-aura');
+    const wheelEl = o.el.querySelector('.fig img.ea-wheel');
+    const spiritEl = o.el.querySelector('.fig img.ev-spirit');
+    if (auraEl) {
+      if (stage >= 2) {
+        auraEl.dataset.evolve = String(stage);
+        auraEl.hidden = false;
       } else {
-        headEl.hidden = true;
+        delete auraEl.dataset.evolve;
+        auraEl.hidden = true;
       }
     }
-    if (wingsEl) {
-      if (ev.wings) {
-        const src = `assets/hub-pet/evolve/${ev.wings}.webp`;
-        if (wingsEl.getAttribute('src') !== src) wingsEl.src = src;
-        wingsEl.hidden = false;
+    if (wheelEl) {
+      const wh = (ev && ev.wheel) || (stage === 4 || stage === 5 ? 'wheel-gold' : stage >= 6 ? 'wheel-legend' : '');
+      if (wh) {
+        const src = `assets/hub-pet/evolve/${wh}.webp`;
+        if (wheelEl.getAttribute('src') !== src) wheelEl.src = src;
+        wheelEl.classList.toggle('legend', stage >= 6);
+        wheelEl.hidden = false;
       } else {
-        wingsEl.hidden = true;
+        wheelEl.hidden = true;
+      }
+    }
+    if (spiritEl) {
+      const sp = (ev && ev.spirit) || (stage >= 2 && stage <= 6 ? `spirit-${stage}` : '');
+      if (sp) {
+        const src = `assets/hub-pet/evolve/${sp}.webp`;
+        if (spiritEl.getAttribute('src') !== src) spiritEl.src = src;
+        spiritEl.dataset.stage = String(stage);
+        spiritEl.classList.toggle('royal', stage >= 5);
+        spiritEl.hidden = false;
+      } else {
+        delete spiritEl.dataset.stage;
+        spiritEl.hidden = true;
       }
     }
   }
@@ -300,7 +318,7 @@ function createScene(el, { depth = [36, 92], minS = 0.78, maxS = 1.08, onPick = 
     const phaseMs = Math.floor(Math.random() * 2400);
     pe.style.setProperty('--pet-delay', `-${phaseMs}ms`);
     pe.innerHTML = `<div class="wrap"><div class="cc-bub"></div><div class="ring"></div><div class="shadow"></div>
-      <div class="fig"><div class="cc-carry"></div><img class="ev-wings" alt="" draggable="false" hidden><div class="pet-seq" hidden></div><img class="pet-body" alt="" draggable="false"><img class="ev-head" alt="" draggable="false" hidden><div class="pet-props"></div><span class="cue"></span></div>
+      <div class="fig"><div class="cc-carry"></div><div class="ev-aura" hidden aria-hidden="true"><i class="ea-base"></i><img class="ea-wheel" alt="" draggable="false" hidden><i class="ea-ring r1"></i><i class="ea-ring r2"></i><i class="ea-orb o1"></i><i class="ea-orb o2"></i><i class="ea-orb o3"></i></div><div class="pet-seq" hidden></div><img class="pet-body" alt="" draggable="false"><img class="ev-spirit" alt="" draggable="false" hidden><div class="pet-props"></div><span class="cue"></span></div>
       <div class="nm"><i class="cc-dot"></i><span class="pn" data-i18n-skip></span><small data-i18n-skip></small></div><div class="st" data-i18n-skip></div></div>`;
     const o = {
       id: p.id, el: pe, x: p.x, y: p.y, pet: p.pet, busy: false,
@@ -313,8 +331,8 @@ function createScene(el, { depth = [36, 92], minS = 0.78, maxS = 1.08, onPick = 
       this.src = 'assets/hub-pet/thumbs/01-cat.webp';
       pe.classList.add('thumb');
     });
-    pe.querySelector('.fig img.ev-head').addEventListener('error', function onErr() { this.hidden = true; });
-    pe.querySelector('.fig img.ev-wings').addEventListener('error', function onErr() { this.hidden = true; });
+    pe.querySelector('.fig img.ev-spirit').addEventListener('error', function onErr() { this.hidden = true; });
+    pe.querySelector('.fig img.ea-wheel').addEventListener('error', function onErr() { this.hidden = true; });
     pe.dataset.id = p.id;
     pets.set(p.id, o);
     el.append(pe);

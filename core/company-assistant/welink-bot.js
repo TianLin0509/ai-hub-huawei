@@ -88,11 +88,12 @@ function processInboundText(rawText, { isGroup = false, appName = '', parseRichM
   const qc = G.extractQuoteCard(clamped);
   const afterCard = qc.text;
   const mn = isGroup ? G.stripLeadingMention(afterCard, appName) : { text: afterCard, stripped: false, mentionedBot: false, mentions: [] };
-  const rich = parseRichMedia ? G.extractAndFormatRichMedia(mn.text) : { attachments: [], text: mn.text };
+  const rich = parseRichMedia ? G.extractAndFormatRichMedia(mn.text) : { attachments: [], text: mn.text, plainText: mn.text };
   const cmd = G.parseSlashCommand(rich.text);
   return {
     rawText: clamped,
     text: rich.text,
+    plainText: rich.plainText,
     quoteCard: qc.quoteCard,
     strippedMention: mn.stripped,
     mentionedBot: mn.mentionedBot,
@@ -848,17 +849,33 @@ class WelinkBot {
       return;
     }
 
-    // 私聊：先校验基础身份提示（已知 owner 且不匹配时跳过富媒体解析直接交上层记录，减少无谓开销），保持 100% 向后兼容。
-    const skipRich = !!(st.owner && r.sender && !G.matchAccount(r.sender, [st.owner]));
-    const rich = skipRich ? { attachments: [], text: parsed.text } : G.extractAndFormatRichMedia(parsed.text);
+    // 私聊：先校验基础身份提示（已知 owner 且不匹配时跳过富媒体与结构化附件解析，减少无谓开销），保持 100% 向后兼容。
+    const ownExtras = typeof this.a.phone?.ownIds === 'function' && st.owner ? this.a.phone.ownIds(st.owner) : [];
+    const skipRich = !!(st.owner && r.sender && !G.matchAccount(r.sender, [st.owner, ...ownExtras]));
+    const rich = skipRich ? { attachments: [], text: parsed.text, plainText: parsed.text } : G.extractAndFormatRichMedia(parsed.text);
+    const frameAttachments = skipRich ? [] : G.extractFrameAttachments(m);
+    const seenAtt = new Set(rich.attachments.map(a => a.link || a.cdnUrl || '').filter(Boolean));
+    const mergedAttachments = [
+      ...rich.attachments,
+      ...frameAttachments.filter(a => {
+        const key = a.link || a.cdnUrl || '';
+        if (!key) return true;
+        if (seenAtt.has(key)) return false;
+        seenAtt.add(key);
+        return true;
+      }),
+    ].slice(0, G.MAX_UM_BLOCKS);
     const finalText = rich.text;
+    const plainText = typeof rich.plainText === 'string' ? rich.plainText : finalText;
     const cmd = G.parseSlashCommand(finalText);
-    const nonText = !finalText.trim() && !rich.attachments.length;
+    const nonText = !finalText.trim();
     if (nonText) this.log('non-text-chat', { keys: payloadShape(m) });
+    if (mergedAttachments.length) this.log('inbound-media', { kind: 'direct', attachments: mergedAttachments.length });
     const sessionKey = entryKey.startsWith('direct:') ? entryKey : 'direct:' + entryKey;
     const contextPrefix = G.buildContextPrefix({ kind: 'direct', sender: r.sender, isCommand: cmd.isCommand });
     void Promise.resolve(this.onChat?.({
       text: finalText,
+      plainText,
       rawText: parsed.rawText,
       sender: r.sender,
       entry: entryKey,
@@ -873,7 +890,7 @@ class WelinkBot {
       command: cmd.command,
       commandArg: cmd.arg,
       reportMode: 'all',
-      attachments: rich.attachments,
+      attachments: mergedAttachments,
       quoteCard: parsed.quoteCard,
       contextPrefix,
       ...(r.allowedSlashCommands ? { allowedSlashCommands: r.allowedSlashCommands } : {}),

@@ -86,6 +86,27 @@
   --pet-dot-shadow: rgba(20, 30, 50, .16);
   --pet-quick-shadow: rgba(20, 30, 50, .18);
   --pet-quick-edge: rgba(52, 120, 246, .22);
+  --pet-aura-cyan: rgba(96, 178, 255, .42);
+  --pet-aura-cyan-soft: rgba(130, 206, 255, .18);
+  --pet-aura-gold: rgba(255, 204, 86, .52);
+  --pet-aura-gold-soft: rgba(255, 218, 128, .22);
+  --pet-aura-ring: rgba(118, 186, 255, .46);
+  --pet-aura-ring-gold: rgba(246, 188, 62, .54);
+  --pet-aura-orb: #fff8dc;
+  --pet-spirit-glow: rgba(116, 198, 255, .52);
+  --pet-spirit-royal-glow: rgba(255, 202, 74, .62);
+  --pet-cloud-bg: rgba(255, 255, 255, .95);
+  --pet-cloud-border: rgba(52, 120, 246, .22);
+  --pet-cloud-shadow: 0 6px 18px rgba(20, 30, 50, .14), 0 1px 4px rgba(20, 30, 50, .06);
+  --pet-lv2-bg: linear-gradient(135deg, #2b8be6, #49b8f5);
+  --pet-lv3-bg: linear-gradient(135deg, #5b6cf6, #8b5cf6);
+  --pet-lv4-bg: linear-gradient(135deg, #d89016, #f4c145);
+  --pet-lv5-bg: linear-gradient(135deg, #2b74f6, #805ad5 52%, #e6a925);
+  --pet-lv6-bg: linear-gradient(135deg, #202738, #3b3022 55%, #b57a14);
+  --pet-lv6-fg: #ffe99c;
+  --pet-lv6-ring: #f2be47;
+  --pet-wheel-glow: rgba(236, 178, 44, .42);
+  --pet-wheel-legend-glow: rgba(244, 188, 52, .56);
 }
 
 body.dark {
@@ -156,6 +177,23 @@ body.dark {
   --pet-prop-meter-edge: #657893;
   --pet-prop-meter-track: #364357;
   --pet-quick-edge: #627798;
+  --pet-aura-cyan: rgba(120, 202, 255, .54);
+  --pet-aura-cyan-soft: rgba(120, 202, 255, .22);
+  --pet-aura-gold: rgba(255, 212, 102, .62);
+  --pet-aura-gold-soft: rgba(255, 216, 122, .24);
+  --pet-aura-ring: rgba(146, 206, 255, .58);
+  --pet-aura-ring-gold: rgba(255, 206, 88, .66);
+  --pet-aura-orb: #fff6cf;
+  --pet-spirit-glow: rgba(132, 212, 255, .64);
+  --pet-spirit-royal-glow: rgba(255, 214, 96, .72);
+  --pet-cloud-bg: rgba(27, 36, 50, .94);
+  --pet-cloud-border: rgba(156, 193, 255, .36);
+  --pet-cloud-shadow: 0 8px 20px rgba(0, 0, 0, .42), 0 0 0 1px #49576b;
+  --pet-lv6-bg: linear-gradient(135deg, #1b2232, #433219 56%, #d69824);
+  --pet-lv6-fg: #ffefae;
+  --pet-lv6-ring: #ffd266;
+  --pet-wheel-glow: rgba(255, 206, 78, .55);
+  --pet-wheel-legend-glow: rgba(255, 214, 96, .72);
 }
 
 /* 下面几个元素自己设了 display，hidden 属性要显式压过它 */
@@ -321,10 +359,15 @@ body.dark .ask textarea::placeholder { color: var(--pet-input-placeholder); }
 .panel-item .when { margin-left: 6px; font-size: 11px; color: var(--pet-muted); }
 
 /* ---------- 等级联动（2026-11-12）：装饰只用 transform / opacity 动，不触发排版 ---------- */
-/* 等级角标：脚边右侧的小标签 */
-.lv { position: absolute; z-index: 2; bottom: 9px; left: calc((280px - var(--body)) / 2 + var(--body) * 0.66); height: 17px; padding: 0 7px; box-sizing: border-box; border-radius: 9px;
-  background: var(--pet-level-bg); color: var(--pet-action-fg); font: 700 10.5px/17px "Segoe UI", "Microsoft YaHei UI", sans-serif; letter-spacing: .2px; white-space: nowrap; pointer-events: none;
+/* 等级角标：脚边右侧的小标签，随 6 阶进化切换质感铭牌 */
+.lv { position: absolute; z-index: 2; bottom: 9px; left: calc((280px - var(--body)) / 2 + var(--body) * 0.64); height: 18px; padding: 0 7px; box-sizing: border-box; border-radius: 9px;
+  background: var(--pet-level-bg); color: var(--pet-action-fg); font: 700 10.5px/18px "Segoe UI", "Microsoft YaHei UI", sans-serif; letter-spacing: .25px; white-space: nowrap; pointer-events: none;
   box-shadow: 0 2px 6px var(--pet-level-shadow), 0 0 0 1.5px var(--pet-paper); }
+.lv[data-evolve="2"] { background: var(--pet-lv2-bg); }
+.lv[data-evolve="3"] { background: var(--pet-lv3-bg); }
+.lv[data-evolve="4"] { background: var(--pet-lv4-bg); }
+.lv[data-evolve="5"] { background: var(--pet-lv5-bg); }
+.lv[data-evolve="6"] { background: var(--pet-lv6-bg); color: var(--pet-lv6-fg); box-shadow: 0 2px 10px var(--pet-wheel-legend-glow), 0 0 0 1.5px var(--pet-lv6-ring); }
 /* 底边压进头部 18%，不漂浮；翅膀先画，身体居中，头饰最后画。 */
 #evolve-head, #evolve-wings { position: absolute; display: block; height: auto; pointer-events: none; }
 #evolve-head { z-index: 1; transform: translate(-50%, -82%); }
@@ -337,7 +380,85 @@ body.dark .ask textarea::placeholder { color: var(--pet-input-placeholder); }
 @keyframes evolution-glow { 0% { opacity: 0; } 85% { opacity: .88; } 96%, 100% { opacity: 1; } }
 #evolve-head.evolve-pop { animation: evolution-wear 420ms cubic-bezier(.2, 1.5, .4, 1) both; }
 @keyframes evolution-wear { from { transform: translate(-50%, -115%) scale(.7); } to { transform: translate(-50%, -82%) scale(1); } }
-body.peeking #sparks, body.peeking #halo, body.peeking .lv { display: none; }
+body.peeking #sparks, body.peeking #halo, body.peeking .lv, body.peeking #evolve-aura, body.peeking #evolve-spirit, body.peeking #status-cloud { display: none; }
+/* 动态进化光环与手绘星盘光轮（2026-12-09）：伴生小灵 5 阶养成 + 高对比度手绘星轮，浅深底皆清晰、全形象零穿模 */
+.evolve-aura { position: absolute; left: calc((280px - var(--body)) / 2); bottom: calc(6px - var(--feet)); width: var(--body); height: var(--body); pointer-events: none; z-index: 0; }
+.evolve-aura .ea-base { position: absolute; left: 50%; bottom: calc(var(--feet) + 1px); width: calc(var(--body) * 0.96); height: calc(var(--body) * 0.25); transform: translateX(-50%); border-radius: 50%;
+  border: 1.5px solid var(--pet-aura-ring);
+  background: radial-gradient(closest-side, var(--pet-aura-cyan) 0%, var(--pet-aura-cyan-soft) 64%, transparent 100%);
+  animation: ea-base-breathe 3.8s ease-in-out infinite; }
+.evolve-aura[data-evolve="3"] .ea-base { width: calc(var(--body) * 1.02); box-shadow: 0 0 10px var(--pet-aura-cyan-soft), inset 0 0 0 3px var(--pet-aura-cyan-soft); }
+.evolve-aura[data-evolve="4"] .ea-base,
+.evolve-aura[data-evolve="5"] .ea-base { width: calc(var(--body) * 1.04); border-color: var(--pet-aura-ring-gold);
+  background: radial-gradient(closest-side, var(--pet-aura-gold) 0%, var(--pet-aura-cyan-soft) 62%, transparent 100%); }
+.evolve-aura[data-evolve="6"] .ea-base { width: calc(var(--body) * 1.12); height: calc(var(--body) * 0.28); border-width: 2px; border-color: var(--pet-aura-ring-gold);
+  background: radial-gradient(closest-side, var(--pet-aura-gold) 0%, var(--pet-aura-gold-soft) 56%, var(--pet-aura-cyan-soft) 82%, transparent 100%);
+  box-shadow: 0 0 14px var(--pet-wheel-legend-glow); }
+/* 手绘星盘光轮（Lv.15 鎏金星盘 / Lv.20 加强星盘 / Lv.30 传奇双层辉光大星轮） */
+.evolve-aura .ea-wheel { position: absolute; left: 50%; top: 48%; width: calc(var(--body) * 1.06); height: calc(var(--body) * 1.06); object-fit: contain;
+  opacity: .9; filter: drop-shadow(0 0 6px var(--pet-wheel-glow));
+  transform: translate(-50%, -50%); animation: ea-wheel-spin 42s linear infinite; pointer-events: none; }
+.evolve-aura[data-evolve="5"] .ea-wheel { width: calc(var(--body) * 1.12); height: calc(var(--body) * 1.12); opacity: .95; }
+.evolve-aura .ea-wheel.legend { width: calc(var(--body) * 1.20); height: calc(var(--body) * 1.20); opacity: .98;
+  filter: drop-shadow(0 0 9px var(--pet-wheel-legend-glow)); animation-duration: 50s; }
+@keyframes ea-wheel-spin { from { transform: translate(-50%, -50%) rotate(0deg); } to { transform: translate(-50%, -50%) rotate(360deg); } }
+.evolve-aura .ea-ring { display: none; position: absolute; left: 50%; top: 52%; width: calc(var(--body) * 1.02); height: calc(var(--body) * 0.36); border-radius: 50%;
+  border: 1.5px solid var(--pet-aura-ring); box-shadow: 0 0 10px var(--pet-aura-cyan-soft), inset 0 0 8px var(--pet-aura-cyan-soft);
+  transform: translate(-50%, -50%) rotate(-15deg); animation: ea-ring-sway 5.6s ease-in-out infinite; }
+.evolve-aura[data-evolve="5"] .ea-ring.r1,
+.evolve-aura[data-evolve="6"] .ea-ring.r1 { display: block; border-color: var(--pet-aura-ring-gold); }
+.evolve-aura[data-evolve="6"] .ea-ring.r2 { display: block; width: calc(var(--body) * 0.94); height: calc(var(--body) * 0.32); border-color: var(--pet-aura-ring);
+  transform: translate(-50%, -50%) rotate(16deg); animation: ea-ring-sway-alt 6.4s ease-in-out infinite; }
+.evolve-aura .ea-orb { display: none; position: absolute; width: 6px; height: 6px; border-radius: 50%; background: var(--pet-aura-orb);
+  box-shadow: 0 0 6px 2px var(--pet-aura-cyan); }
+.evolve-aura[data-evolve="2"] .ea-orb.o1 { display: block; right: 10%; bottom: 30%; width: 5px; height: 5px; animation: ea-orb-drift 4.2s ease-in-out infinite; }
+.evolve-aura[data-evolve="3"] .ea-orb.o1,
+.evolve-aura[data-evolve="4"] .ea-orb.o1,
+.evolve-aura[data-evolve="5"] .ea-orb.o1,
+.evolve-aura[data-evolve="6"] .ea-orb.o1 { display: block; left: 6%; top: 54%; animation: ea-orb-drift 4.4s ease-in-out infinite; }
+.evolve-aura[data-evolve="3"] .ea-orb.o2,
+.evolve-aura[data-evolve="4"] .ea-orb.o2,
+.evolve-aura[data-evolve="5"] .ea-orb.o2,
+.evolve-aura[data-evolve="6"] .ea-orb.o2 { display: block; right: 6%; top: 32%; width: 5px; height: 5px; animation: ea-orb-drift 5.1s ease-in-out -1.8s infinite; }
+.evolve-aura[data-evolve="4"] .ea-orb,
+.evolve-aura[data-evolve="5"] .ea-orb,
+.evolve-aura[data-evolve="6"] .ea-orb { box-shadow: 0 0 7px 2px var(--pet-aura-gold); }
+.evolve-aura[data-evolve="6"] .ea-orb.o3 { display: block; right: 16%; top: 14%; width: 5.5px; height: 5.5px; animation: ea-orb-drift 4.8s ease-in-out -2.9s infinite; }
+@keyframes ea-base-breathe { 0%, 100% { opacity: .78; transform: translateX(-50%) scale(.96); } 50% { opacity: 1; transform: translateX(-50%) scale(1.04); } }
+@keyframes ea-ring-sway { 0%, 100% { opacity: .68; transform: translate(-50%, -50%) rotate(-17deg) scale(.97); } 50% { opacity: 1; transform: translate(-50%, -50%) rotate(-12deg) scale(1.03); } }
+@keyframes ea-ring-sway-alt { 0%, 100% { opacity: .58; transform: translate(-50%, -50%) rotate(18deg) scale(1.02); } 50% { opacity: .92; transform: translate(-50%, -50%) rotate(13deg) scale(.96); } }
+@keyframes ea-orb-drift { 0%, 100% { opacity: .45; transform: translate(0, 4px) scale(.8); } 50% { opacity: 1; transform: translate(3px, -7px) scale(1.15); } }
+/* 伴生小灵 5 阶生物养成位置：Lv.5 脚边星尘蛋 → Lv.10 破壳团子 → Lv.15 左肩星晶灵 → Lv.20 守护星灵 → Lv.30 迷你辉光星龙 */
+.evolve-spirit { position: absolute; left: -18%; top: 4%; width: 34%; height: auto; pointer-events: none; z-index: 3;
+  filter: drop-shadow(0 2px 6px var(--pet-spirit-glow));
+  animation: spirit-hover 3.6s ease-in-out infinite; }
+.evolve-spirit[data-stage="2"] { left: -14%; top: auto; bottom: 5%; width: 28%; transform-origin: 50% 90%;
+  animation: spirit-egg-rock 4.2s ease-in-out infinite; }
+.evolve-spirit[data-stage="3"] { left: -18%; top: auto; bottom: 5%; width: 33%; transform-origin: 50% 90%;
+  animation: spirit-hatch-hop 2.8s ease-in-out infinite; }
+.evolve-spirit[data-stage="4"] { left: -20%; top: 4%; bottom: auto; width: 35%; }
+.evolve-spirit[data-stage="5"] { left: -22%; top: -2%; bottom: auto; width: 38%;
+  filter: drop-shadow(0 2px 9px var(--pet-spirit-royal-glow)); }
+.evolve-spirit[data-stage="6"] { left: -28%; top: -8%; bottom: auto; width: 48%;
+  filter: drop-shadow(0 3px 10px var(--pet-spirit-royal-glow)); animation: spirit-dragon-glide 4s ease-in-out infinite; }
+.evolve-spirit.evolve-pop { animation: spirit-pop 520ms cubic-bezier(.2, 1.5, .4, 1) both; }
+@keyframes spirit-egg-rock { 0%, 60%, 100% { transform: rotate(0deg); } 72% { transform: rotate(-9deg); } 84% { transform: rotate(7deg); } 92% { transform: rotate(-3deg); } }
+@keyframes spirit-hatch-hop { 0%, 100% { transform: translateY(0) scale(1); } 45% { transform: translateY(-5px) scale(1.03); } 65% { transform: translateY(0) scale(.97, 1.02); } }
+@keyframes spirit-hover { 0%, 100% { transform: translateY(0) rotate(-3deg); } 50% { transform: translateY(-6px) rotate(3deg); } }
+@keyframes spirit-dragon-glide { 0%, 100% { transform: translateY(0) rotate(-2deg); } 50% { transform: translateY(-7px) rotate(2.5deg); } }
+@keyframes spirit-pop { from { opacity: 0; transform: translateY(10px) scale(.45); } to { opacity: 1; transform: translateY(0) scale(1); } }
+/* 实时工作状态轻泡泡（2026-12-09）：位于右肩上方，状态切换轻浮 5 秒或悬停按需出现 */
+.status-cloud { position: absolute; z-index: 2; pointer-events: none; opacity: 0; transform: translateY(5px) scale(.92);
+  transition: opacity 220ms ease, transform 240ms cubic-bezier(.2, 1.3, .4, 1); }
+.status-cloud.show { opacity: 1; transform: translateY(0) scale(1); }
+.status-cloud .sc-pill { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 9px 0 6px; border-radius: 14px 14px 14px 6px;
+  background: var(--pet-cloud-bg); border: 1.5px solid var(--pet-cloud-border); box-shadow: var(--pet-cloud-shadow);
+  color: var(--pet-ink); font: 600 11.5px/24px "Microsoft YaHei UI", "Microsoft YaHei", sans-serif; white-space: nowrap; }
+.status-cloud .sc-img { width: 17px; height: 17px; object-fit: contain; display: block; flex: none; }
+.status-cloud .sc-dot { position: absolute; display: block; border-radius: 50%; background: var(--pet-cloud-bg);
+  border: 1px solid var(--pet-cloud-border); box-shadow: var(--pet-small-shadow); }
+.status-cloud .sc-dot.d1 { left: 2px; bottom: -5px; width: 6px; height: 6px; }
+.status-cloud .sc-dot.d2 { left: -4px; bottom: -9px; width: 4px; height: 4px; }
 /* 星光：身边三颗小星星轮流闪 */
 #sparks { position: absolute; inset: 0; pointer-events: none; }
 #sparks i { position: absolute; width: 11px; height: 11px; background: var(--pet-star); opacity: 0;
@@ -364,9 +485,10 @@ body.peeking #sparks, body.peeking #halo, body.peeking .lv { display: none; }
 @keyframes plus-up { 0% { opacity: 0; transform: translateY(4px) scale(.7); } 25% { opacity: 1; transform: translateY(0) scale(1); } 100% { opacity: 0; transform: translateY(-22px) scale(1); } }
 @media (prefers-reduced-motion: reduce) { #fx .plus-one { display: none; } }
 @keyframes heart-up { 0% { opacity: 0; transform: translateY(6px) scale(.4); } 20% { opacity: 1; transform: translateY(0) scale(1); } 100% { opacity: 0; transform: translate(var(--dx), -46px) scale(1.15); } }
-@media (prefers-reduced-motion: reduce) { #evolve-wings, #evolve-head, #sparks i, #halo, #fx *, .ncard-art { animation: none !important; } #body.evolving .cel::after { content: none; } }
+@media (prefers-reduced-motion: reduce) { #evolve-wings, #evolve-head, #evolve-aura *, #evolve-spirit, #sparks i, #halo, #fx *, .ncard-art { animation: none !important; } #body.evolving .cel::after { content: none; } }
 /* 软件渲染（关了硬件加速）：透明窗每帧都由 CPU 合成，停掉无限循环的装饰动画（翅膀、星光、光环），一次性的动画照旧。 */
 body.soft-gpu #evolve-wings, body.soft-gpu #sparks i, body.soft-gpu #halo { animation: none !important; }
+body.soft-gpu #evolve-aura *, body.soft-gpu #evolve-spirit { animation: none !important; }
 /* 成长卡片：金色点缀，右侧一枚徽章 */
 .ncard.growth { --accent: var(--pet-card-growth); }
 .ncard.wait { --accent: var(--pet-ask-label); }

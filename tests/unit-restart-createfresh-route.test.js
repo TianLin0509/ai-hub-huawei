@@ -69,7 +69,8 @@ test('carryFields 的取舍：非 Claude/Codex/DSH 不带网关字段、非法�
   assert.deepEqual(carryFields({ kind: 'powershell', companyRoute: 'proxy', companyUpstream: 'gateway', companyGatewayId: 'x' }), {});
   assert.equal(carryFields({ kind: 'claude-resume', companyRoute: 'proxy', companyUpstream: 'gateway', companyGatewayId: 'Bad Id!' }).companyGatewayId, 'default');
   assert.deepEqual(carryFields(null), {});
-  assert.deepEqual(carryFields({ kind: 'codex', companyRoute: 'proxy' }), {}, '非网关的老反代会话不固定，跟全局');
+  // 2026-12-09 改口径：公司模型（非网关反代）会话也固定线路，不再跟全局漂到网关（反馈雷达 #2，见 unit-company-route-pin）。
+  assert.deepEqual(carryFields({ kind: 'codex', companyRoute: 'proxy' }), { companyRoute: 'proxy' }, '公司模型会话固定在公司模型线路');
 });
 
 test('点名的源已被删除：不关旧会话、不新建，返回人话原因', async t => {

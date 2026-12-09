@@ -429,6 +429,10 @@ function createResumeSessionHandler(deps) {
       // 没有源 id 的老网关会话 = 默认源，同样固定在网关线路上恢复，不随当时的全局接入方式漂走。
       ...(meta.companyRoute === 'proxy' && meta.companyUpstream === 'gateway' && /^(?:claude|codex|deepseek-acp)(?:-resume)?$/.test(meta.kind)
         ? { companyRoute: 'proxy', companyUpstream: 'gateway', companyGatewayId: meta.companyGatewayId || 'default' } : {}),
+      // 公司模型（CodeAgent 账号）会话：同样固定在公司模型线路上恢复（core/api-source-route.js companyPinned），
+      // 不因为后来配了网关 key、全局接入方式切到网关，恢复后就变成网关会话。
+      ...(meta.companyRoute === 'proxy' && meta.companyUpstream !== 'gateway' && /^(?:claude|codex|deepseek-acp)(?:-resume)?$/.test(meta.kind)
+        ? { companyRoute: 'proxy' } : {}),
       ...(meta.codeagentRouteModel && /^codeagent(?:-resume)?$/.test(meta.kind) ? { codeagentRouteModel: meta.codeagentRouteModel } : {}),
       // 上一轮回答里的实际模型：恢复后第一轮回答前就按它显示（session-manager codeAgentExpectedModel），不显示占位。
       ...(meta.codeagentActualModel && /^codeagent(?:-resume)?$/.test(meta.kind) ? { codeagentActualModel: meta.codeagentActualModel } : {}),
@@ -467,7 +471,9 @@ function createResumeSessionHandler(deps) {
       ...require('../../core/cli-api-profiles').metadata(meta),
       // DSH 结构化会话：共享宿主与交接终端用同一个家目录范围（core/dsh-scope.js）；交接时带上适配器给的会话参数。
       ...(meta.channelPrimary === 'structured' && /^deepseek-acp(?:-resume)?$/.test(String(meta.kind || ''))
-        ? require('../../core/dsh-scope').dshLaunchOpts(meta, require('../../core/hub-config').getConfig()) : {}),
+        // 固定在公司模型线路的 DSH：家目录范围按公司模型线路算（没落盘范围时不按全局错算，2026-12-09 审查 P2-1）。
+        ? require('../../core/dsh-scope').dshLaunchOpts(meta, require('../../core/api-source-route').companyPinned(meta.kind, meta, !!require('../../core/hub-config').getConfig().companyCli)
+          ? require('../../core/api-source-route').companyDshConfig(require('../../core/hub-config').getConfig()) : require('../../core/hub-config').getConfig()) : {}),
       ...(runtimeOptions.channelSwap === true && meta.channelDsh && typeof meta.channelDsh === 'object' ? { channelDsh: meta.channelDsh } : {}),
       ...(launchOverrides?.codexAccountAttempt ? {codexAccountAttempt:launchOverrides.codexAccountAttempt,
         codexAccountExpectedTranscript:launchOverrides.codexAccountExpectedTranscript,

@@ -130,6 +130,7 @@ function createDiagCounter(file, now) {
 function createCommunityService({ dataDir, edition, version, profileController, receiverAddress, isEnabled, setEnabledFlag, getHost = () => null,
   onHostPaused = () => {},
   getLiveStatus = null,
+  onLiveStatusChange = null,
   onGreetNotice = null,
   liveStatusPollMs = 0,
   fetchImpl, logger = console, now = Date.now, sendToRenderer = () => {}, timers = { setTimeout, clearTimeout }, clientOptions = {} } = {}) {
@@ -329,14 +330,25 @@ function createCommunityService({ dataDir, edition, version, profileController, 
     'set-live-prefs': (req = {}) => {
       const next = livePrefs.set(req || {});
       const autoInfo = autoLiveInfo();
+      const mySt = currentLiveStatus();
       if (edition && isEnabled() && typeof client.sendStatus === 'function') {
-        client.sendStatus(currentLiveStatus(), { immediate: true });
+        client.sendStatus(mySt, { immediate: true });
       }
-      return { ok: true, ...next, myStatus: currentLiveStatus(), autoStatus: autoInfo.status, autoReason: autoInfo.reason };
+      emitLiveStatus({ smooth: false });
+      return { ok: true, ...next, myStatus: mySt, autoStatus: autoInfo.status, autoReason: autoInfo.reason };
     },
   };
   let statusWatchTimer = null;
   let lastPushedLiveKey = '';
+  function getLiveStatusInfo() {
+    const lp = livePrefs.get();
+    const autoInfo = autoLiveInfo();
+    const mySt = !lp.shareStatus ? '' : (lp.manualStatus || autoInfo.status);
+    return { status: mySt, manual: !!lp.manualStatus, manualStatus: lp.manualStatus, autoStatus: autoInfo.status, reason: autoInfo.reason, shareStatus: lp.shareStatus };
+  }
+  function setManualStatus(status) {
+    return handlers['set-live-prefs']({ manualStatus: typeof status === 'string' ? status : '' });
+  }
   function emitLiveStatus({ smooth = false } = {}) {
     const lp = livePrefs.get();
     const autoInfo = autoLiveInfo({ smooth });
@@ -344,14 +356,14 @@ function createCommunityService({ dataDir, edition, version, profileController, 
     const key = `${mySt}|${autoInfo.status}|${autoInfo.reason}|${lp.manualStatus}|${lp.shareStatus}`;
     if (key !== lastPushedLiveKey) {
       lastPushedLiveKey = key;
-      try {
-        sendToRenderer('community:live-status', {
-          myStatus: mySt,
-          autoStatus: autoInfo.status,
-          autoReason: autoInfo.reason,
-          prefs: lp,
-        });
-      } catch { /* 窗口没开 */ }
+      const snapshot = {
+        myStatus: mySt,
+        autoStatus: autoInfo.status,
+        autoReason: autoInfo.reason,
+        prefs: lp,
+      };
+      try { sendToRenderer('community:live-status', snapshot); } catch { /* 窗口没开 */ }
+      try { onLiveStatusChange?.(snapshot); } catch { /* 桌宠未就绪 */ }
     }
     return mySt;
   }
@@ -387,7 +399,7 @@ function createCommunityService({ dataDir, edition, version, profileController, 
       if (hostTimer) { timers.clearTimeout(hostTimer); hostTimer = null; }
       if (statusWatchTimer) { timers.clearTimeout(statusWatchTimer); statusWatchTimer = null; }
     },
-    registerIpc, handlers, client, payload, installId, settings, notifyHost, webhookUplink, cloudDocUplink, cloudDocsTransport,
+    registerIpc, handlers, client, payload, installId, settings, notifyHost, webhookUplink, cloudDocUplink, cloudDocsTransport, getLiveStatusInfo, setManualStatus,
   };
 }
 

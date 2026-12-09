@@ -225,7 +225,7 @@ function parseJson(text) {
 }
 
 // 登录与日历状态：auth status 里 Token EXPIRED 或没登录 → 要扫码；日历报 Exchange 域名没找到 → 要初始化。
-const LOGIN_NEEDED = /EXPIRED|INVALID|REVOKED|credentials\s+corrupted|未登录|已失效|已过期|not\s+logged\s*in|not\s+authenticated|unauthenticated|no\s+token|\buser\s+token\s+not\s+found\b|refresh\s+token\s+invalid|run:?\s*['"`]?welink-cli\s+auth\s+login/i;
+const LOGIN_NEEDED = /EXPIRED|INVALID|REVOKED|credentials\s+corrupted|failed\s+to\s+parse\s+credentials\s+JSON|未登录|已失效|已过期|not\s+logged\s*in|not\s+authenticated|unauthenticated|no\s+token|\buser\s+token\s+not\s+found\b|refresh\s+token\s+invalid|run:?\s*['"`]?welink-cli\s+auth\s+login/i;
 // 1.0.20 自动刷新令牌时夹带的进度行（Q-1106-07 从 exe 里读到）：不是登录状态，判断前先去掉——
 // 尤其「Sign data expired …」里的 expired 会被误当成令牌过期，平白去跑一次 auth login。
 // 返工 r2：正常自动续期还会打「Token expired, refreshing...」「Token refreshed successfully」「Token refresh successful」，
@@ -408,8 +408,9 @@ function loginUrlFromOutput(text) {
 // 登录分三段——向服务器要二维码（qrcode/generate）→ 等手机扫码（qrcode/status）→ 用授权码换令牌（qrcode/login，回 sign/nonce/timestamp），
 // 期间还要经 WebSocket 向「本机 WeLink 桌面端」（127.0.0.1）取一份签名。后两段出错时 CLI 只打一行英文，以前 Hub 只说「没查到已登录」。
 // 排在前面的优先：同一次输出里既有网络错又有桌面端错时，按桌面端说。
+// 「Failed to parse credentials JSON」（2026-12-04 反馈，v5.6.135）：本机 credentials.json 是空的或被写坏，CLI 读不出来；和「凭据损坏」同一解法——清掉再扫。
 const LOGIN_CAUSES = Object.freeze([
-  { id: 'credentials', re: /credentials\s+corrupted|Credential\s+signature\s+verification\s+failed|Credential\s+decryption\s+failed/i,
+  { id: 'credentials', re: /credentials\s+corrupted|Credential\s+signature\s+verification\s+failed|Credential\s+decryption\s+failed|Failed\s+to\s+parse\s+credentials\s+JSON/i,
     title: '这台电脑上保存的 WeLink 登录信息损坏了', next: '点「清除并重新扫码」：Hub 先清掉本机旧的登录信息，再出新二维码。', action: 'relogin-clean' },
   { id: 'pc-version', re: /WeLink\s+PC\s+version\s+may\s+be\s+incompatible/i,
     title: 'WeLink 桌面端版本太旧', next: '把这台电脑上的 WeLink 桌面端升级到最新版，再点「重新获取二维码」。' },

@@ -54,14 +54,15 @@ const PET_PERKS = [
 ];
 const perksOf = level => PET_PERKS.filter(p => level >= p.level).map(p => p.id);
 
-// 形态和素材共用这一份规则，下载形象也只按透明度戴头饰，不单独存坐标。
+// 形态和素材共用这一份规则（2026-12-09）：门槛前移至 1/5/10/15/20/30（对齐前 6 档段位），
+// 采用「伴生小灵 5 阶养成进化（星尘蛋→破壳团子→蓝晶星灵→守护星灵→迷你星龙）+ 手绘星盘光轮 + 铭牌进阶」；保留 head / wings 历史字段供兼容。
 const EVOLUTIONS = Object.freeze([
-  { n: 1, level: 1, name: '初生', head: '', wings: '', width: 0 },
-  { n: 2, level: 10, name: '星冠', head: 'head-2', wings: '', width: 0.30 },
-  { n: 3, level: 20, name: '银冠', head: 'head-3', wings: '', width: 0.32 },
-  { n: 4, level: 30, name: '金冠', head: 'head-4', wings: '', width: 0.34 },
-  { n: 5, level: 40, name: '羽翼', head: 'head-5', wings: 'wings-5', width: 0.36 },
-  { n: 6, level: 50, name: '王者', head: 'head-6', wings: 'wings-6', width: 0.38 },
+  { n: 1, level: 1, name: '初生', head: '', wings: '', width: 0, aura: '', spirit: '', wheel: '' },
+  { n: 2, level: 5, name: '星蛋', head: 'head-2', wings: '', width: 0.30, aura: 'egg', spirit: 'spirit-2', wheel: '' },
+  { n: 3, level: 10, name: '破壳', head: 'head-3', wings: '', width: 0.32, aura: 'hatch', spirit: 'spirit-3', wheel: '' },
+  { n: 4, level: 15, name: '星灵', head: 'head-4', wings: '', width: 0.34, aura: 'crystal', spirit: 'spirit-4', wheel: 'wheel-gold' },
+  { n: 5, level: 20, name: '守护', head: 'head-5', wings: 'wings-5', width: 0.36, aura: 'guardian', spirit: 'spirit-5', wheel: 'wheel-gold' },
+  { n: 6, level: 30, name: '星龙', head: 'head-6', wings: 'wings-6', width: 0.38, aura: 'dragon', spirit: 'spirit-6', wheel: 'wheel-legend' },
 ].map(Object.freeze));
 const evolutionOf = level => EVOLUTIONS.reduce((hit, e) => Number(level) >= e.level ? e : hit, EVOLUTIONS[0]);
 const evolutionChange = (from, to) => evolutionOf(to).n > evolutionOf(from).n ? evolutionOf(to) : null;

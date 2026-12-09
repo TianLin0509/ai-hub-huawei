@@ -752,6 +752,14 @@
     // 静音挂件：等级角标在身体右下，挂件放在可见身体左侧的脚边（不压尾巴和身子）；贴边时收进看得见的那一段。
     // 专注胶囊（2026-12-05）比月牙宽得多，另按可见区避让灯条和等级角标（placeFocus，v4 复审 P2-1）。
     if (!focusEl.hidden) placeFocus({ side, body, visL, visR, lampBox });
+    // 实时工作状态轻泡泡：悬停在身体右肩上方；贴边时自动收进可见范围，不和顶部的气泡或快捷钮打架。
+    if (typeof statusCloudEl !== 'undefined' && statusCloudEl && !statusCloudEl.hidden) {
+      const cw = statusCloudEl.offsetWidth || 78;
+      const wantL = side + body * 0.62;
+      const cl = clampNum(wantL, visL, Math.max(visL, visR - cw));
+      statusCloudEl.style.left = cl.toFixed(1) + 'px';
+      statusCloudEl.style.bottom = (body * 0.84 - body * box.bottom + 8).toFixed(1) + 'px';
+    }
     const footEl = focusEl.hidden && !muteEl.hidden ? muteEl : null;
     if (footEl) {
       const FW = footEl === muteEl ? 16 : (footEl.offsetWidth || 56);
@@ -1150,8 +1158,55 @@
     }
   });
 
-  // ---------- 等级与进化：当前帧的透明度决定头饰与翅膀的位置 ----------
-  const lvEl = $('lv'), headEl = $('evolve-head'), wingsEl = $('evolve-wings'), sparksEl = $('sparks'), haloEl = $('halo'), fxEl = $('fx');
+  // ---------- 等级与进化：伴生小灵 5 阶养成 + 手绘星盘光轮 + 铭牌进阶（2026-12-09） ----------
+  const lvEl = $('lv'), headEl = $('evolve-head'), wingsEl = $('evolve-wings'), auraEl = $('evolve-aura'), wheelEl = $('evolve-wheel'), spiritEl = $('evolve-spirit'), sparksEl = $('sparks'), haloEl = $('halo'), fxEl = $('fx');
+  const statusCloudEl = $('status-cloud'), statusCloudImg = $('status-cloud-img'), statusCloudText = $('status-cloud-text');
+  const LIVE_STATUS_UI = {
+    coding: { img: 'coding', label: '写代码' },
+    working: { img: 'coding', label: '干活中' },
+    meeting: { img: 'meeting', label: '开会中' },
+    ppt: { img: 'ppt', label: '做 PPT' },
+    writing: { img: 'writing', label: '写文档' },
+    research: { img: 'research', label: '查资料' },
+    discuss: { img: 'writing', label: '讨论中' },
+    focus: { img: 'focus', label: '专注中' },
+    coffee: { img: 'coffee', label: '喝咖啡' },
+    lunch: { img: 'lunch', label: '干饭中' },
+    recharge: { img: 'recharge', label: '充个电' },
+    stretch: { img: 'recharge', label: '伸懒腰' },
+    sleep: { img: 'sleep', label: '小憩中' },
+    offwork: { img: 'coffee', label: '下班啦' },
+  };
+  let lastLiveKey = '', statusFlashUntil = 0, statusHideTimer = 0, hoverPet = false;
+  function statusCloudAllowed() {
+    const ls = state.liveStatus;
+    if (!ls || !LIVE_STATUS_UI[ls.status]) return false;
+    if (state.peeking || pose === 'peek' || state.meeting === true || state.mode === 'quiet') return false;
+    if (!bubbleEl.hidden || !card.el.hidden || !panelEl.hidden || !askEl.hidden || !quickEl.hidden) return false;
+    return true;
+  }
+  function syncStatusCloud({ flash = false } = {}) {
+    if (!statusCloudEl) return;
+    const ls = state.liveStatus;
+    const meta = ls && LIVE_STATUS_UI[ls.status];
+    if (flash && meta) {
+      statusFlashUntil = now() + 5200;
+      clearTimeout(statusHideTimer);
+      statusHideTimer = setTimeout(() => { statusHideTimer = 0; syncStatusCloud(); }, 5300);
+    }
+    const want = !!meta && statusCloudAllowed() && (hoverPet || now() < statusFlashUntil);
+    if (!want) {
+      statusCloudEl.classList.remove('show');
+      statusCloudEl.hidden = true;
+      return;
+    }
+    const src = '../assets/community/props/' + meta.img + '.webp';
+    if (statusCloudImg.getAttribute('src') !== src) statusCloudImg.src = src;
+    statusCloudText.textContent = meta.label;
+    statusCloudEl.hidden = false;
+    layoutOverlays();
+    requestAnimationFrame(() => { if (!statusCloudEl.hidden) statusCloudEl.classList.add('show'); });
+  }
   const reducedMotion = typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-reduced-motion: reduce)') : { matches: false };
   let headAnchor = null, evolutionRun = null, pendingEvolutionBubble = null, quietEvolutionUntil = 0;
   function cacheFrameGeometry(img, url) {
@@ -1177,26 +1232,33 @@
   function renderEvolution(t) {
     if (evolutionRun && t - evolutionRun.start >= 1200) finishEvolution(true);
     const g = state.growth, e = evolutionRun ? evolutionRun.from : g && g.evolution;
-    const frames = visual && frameGeometry.get(visual.url);
-    const geom = frames && frames[visual.spec.sheet ? Math.max(0, visual.shown) : 0];
-    const hide = !g || !e || !geom || state.peeking || pose === 'sleep' || pose === 'peek' || visual.spec.img === 'sleep' || visual.spec.sheet === 'dock-right';
-    headEl.hidden = hide || !e.head;
-    wingsEl.hidden = hide || !e.wings;
-    if (!hide) {
-      const size = Math.round(150 * (Number(state.scale) || 1));
-      headAnchor = window.HubPetEvolution.anchor(geom, headAnchor, size);
-      if (e.head) {
-        evolutionAsset(headEl, e.head);
-        headEl.style.left = (headAnchor.x * 100).toFixed(3) + '%';
-        headEl.style.top = (headAnchor.y * 100).toFixed(3) + '%';
-        headEl.style.width = (geom.width * e.width * 100).toFixed(3) + '%';
+    const stage = Number(e && e.n) || 1;
+    const hide = !g || !e || stage < 2 || state.peeking || pose === 'sleep' || pose === 'peek' || (visual && (visual.spec.img === 'sleep' || visual.spec.sheet === 'dock-right'));
+    // 旧贴头皇冠与僵硬横条翅膀不再视觉叠放，统一由动态光环 + 肩旁伴生星灵承接。
+    headEl.hidden = true;
+    wingsEl.hidden = true;
+    if (auraEl) {
+      auraEl.hidden = hide;
+      if (!hide) auraEl.dataset.evolve = String(stage);
+      else delete auraEl.dataset.evolve;
+    }
+    if (wheelEl) {
+      const wh = (e && e.wheel) || (stage === 4 || stage === 5 ? 'wheel-gold' : stage >= 6 ? 'wheel-legend' : '');
+      wheelEl.hidden = hide || !wh;
+      if (!hide && wh) {
+        evolutionAsset(wheelEl, wh);
+        wheelEl.classList.toggle('legend', stage >= 6);
       }
-      if (e.wings) {
-        evolutionAsset(wingsEl, e.wings);
-        wingsEl.classList.toggle('royal', e.n === 6);
-        wingsEl.style.left = ((geom.left + geom.right) * 50).toFixed(3) + '%';
-        wingsEl.style.top = ((geom.top + geom.height * 0.40) * 100).toFixed(3) + '%';
-        wingsEl.style.width = (geom.width * (e.n === 6 ? 1.42 : 1.18) * 100).toFixed(3) + '%';
+    }
+    if (spiritEl) {
+      const sp = (e && e.spirit) || (stage >= 2 && stage <= 6 ? 'spirit-' + stage : '');
+      spiritEl.hidden = hide || !sp;
+      if (!hide && sp) {
+        evolutionAsset(spiritEl, sp);
+        spiritEl.dataset.stage = String(stage);
+        spiritEl.classList.toggle('royal', stage >= 5);
+      } else {
+        delete spiritEl.dataset.stage;
       }
     }
     return !!evolutionRun;
@@ -1206,7 +1268,7 @@
     evolutionRun = null;
     bodyEl.classList.remove('evolving');
     if (reveal && state.growth && !reducedMotion.matches) {
-      headEl.classList.remove('evolve-pop'); void headEl.offsetWidth; headEl.classList.add('evolve-pop');
+      if (spiritEl) { spiritEl.classList.remove('evolve-pop'); void spiritEl.offsetWidth; spiritEl.classList.add('evolve-pop'); }
       celebrate(true);
     }
     if (pendingEvolutionBubble) { showBubble(pendingEvolutionBubble); pendingEvolutionBubble = null; }
@@ -1228,9 +1290,17 @@
     if (key !== growthKey) {
       growthKey = key;
       const perk = id => !!g && (g.perks || []).indexOf(id) >= 0;
-      lvEl.hidden = !perk('chip'); if (g) lvEl.textContent = 'Lv.' + g.level;
+      const evStage = Number(g && g.evolution && g.evolution.n) || 1;
+      const lvPrefix = evStage >= 6 ? '★ ' : evStage === 5 ? '❖ ' : evStage >= 2 ? '✦ ' : '';
+      lvEl.hidden = !perk('chip');
+      if (g) {
+        lvEl.textContent = lvPrefix + 'Lv.' + g.level;
+        lvEl.dataset.evolve = String(evStage);
+      } else {
+        delete lvEl.dataset.evolve;
+      }
       sparksEl.hidden = !perk('sparkle');
-      haloEl.hidden = !perk('halo');
+      haloEl.hidden = !perk('halo') || !!(g && g.evolution && g.evolution.n >= 2);
     }
     if (!g) finishEvolution(false);
     renderEvolution(now());
@@ -1409,12 +1479,14 @@
     if (!quickAllowed()) return;
     fillQuick();
     quickEl.hidden = false;
+    syncStatusCloud();
     layoutOverlays();
   }
   function hideQuick() {
     clearTimeout(quickTimer); clearTimeout(quickHideTimer); quickTimer = quickHideTimer = 0;
     quickEl.hidden = true;
     quickTip(null);
+    syncStatusCloud();
   }
   // 钮旁小标签（2026-12-05）：鼠标移到哪颗钮上，立刻在它下方（放不下就上方）写清是干什么的，不等系统提示。
   const tipEl = $('quick-tip');
@@ -1446,6 +1518,11 @@
   }
   function hoverSeen(kind) {
     lampPopHover(kind);
+    const nextHover = kind === 'pet';
+    if (nextHover !== hoverPet) {
+      hoverPet = nextHover;
+      syncStatusCloud();
+    }
     if (kind === 'pet' || kind === 'quick') {
       clearTimeout(quickHideTimer); quickHideTimer = 0;
       if (kind === 'pet' && quickEl.hidden && !quickTimer) quickTimer = setTimeout(() => { quickTimer = 0; showQuick(); }, 500);
@@ -1677,6 +1754,10 @@
     document.body.classList.toggle('locked', locked());   // pet.css：锁屏时卡片倒计时条停住，和主进程暂停倒数对齐
     updateProp();
     showGrowth(state.growth);
+    const nextLiveKey = state.liveStatus && state.liveStatus.status ? state.liveStatus.status : '';
+    const liveChanged = nextLiveKey !== lastLiveKey;
+    lastLiveKey = nextLiveKey;
+    syncStatusCloud({ flash: liveChanged && !!nextLiveKey });
     layoutOverlays();
     wake();
   });
@@ -1717,7 +1798,8 @@
   sendPrefs();
 
   window.__hubPetDebug = () => ({ card: cardId ? { id: cardId, title: card.title.textContent, kind: card.kind.textContent, cta: card.cta.textContent, count: card.count.textContent, bad: card.el.classList.contains('bad') } : null,
-    evolution: { head: !headEl.hidden, wings: !wingsEl.hidden, anchor: headAnchor, active: !!evolutionRun, geometry: visual && frameGeometry.get(visual.url)?.[visual.spec.sheet ? Math.max(0, visual.shown) : 0] },
+    evolution: { head: !headEl.hidden, wings: !wingsEl.hidden, aura: auraEl && !auraEl.hidden ? auraEl.dataset.evolve || '' : '', spirit: !!(spiritEl && !spiritEl.hidden), anchor: headAnchor, active: !!evolutionRun, geometry: visual && frameGeometry.get(visual.url)?.[visual.spec.sheet ? Math.max(0, visual.shown) : 0] },
+    statusCloud: statusCloudEl && !statusCloudEl.hidden ? statusCloudText.textContent : '',
     busy: busyEl.hidden ? '' : $('busy-text').textContent,
     prop: propsEl.hidden ? '' : propKind, propRects: propParts.map(el => { const r = el.getBoundingClientRect(); return { left: r.left, top: r.top, right: r.right, bottom: r.bottom }; }),
     lamps: lampsEl.hidden ? null : { merged: lampsEl.classList.contains('merged'), row: lampsEl.classList.contains('row'), items: [...lampsEl.querySelectorAll('[data-lamp]')].map(el => ({ id: el.dataset.lamp, st: el.classList.contains('asking') ? 'ask' : el.classList.contains('run') ? 'run' : el.classList.contains('err') ? 'err' : 'done' })), text: lampsEl.textContent },

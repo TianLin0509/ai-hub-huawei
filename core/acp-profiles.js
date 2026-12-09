@@ -110,6 +110,8 @@ function buildAcpOptions(kind, opts, config, dataDir, baseEnv = process.env) {
   // 点名了某个 API 源的 DSH 会话（R2，core/api-source-route.js）：只对这一个会话改成「经本机反代 → 该源」。
   const apiSource = kind === 'deepseek-acp' ? require('./api-source-route').sessionSource(kind, opts, !!config.companyCli) : null;
   if (apiSource) config = require('./api-source-route').dshConfig(config);
+  // 建会话时是公司模型线路的 DSH 会话：恢复、重启仍走公司模型，不随全局接入方式切到网关（core/api-source-route.js companyPinned）。
+  else if (kind === 'deepseek-acp' && require('./api-source-route').companyPinned(kind, opts, !!config.companyCli)) config = require('./api-source-route').companyDshConfig(config);
   if (!isAcpKind(kind)) throw new Error('未知 ACP Harness');
   const profile = config.acp || {};
   const entry = profile.providers?.[kind];

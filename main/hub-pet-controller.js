@@ -4,7 +4,7 @@
 // 这里负责：窗口位置（拖动、惯性、贴边、躲边、记住位置）、姿态判断、气泡排队、右键菜单、打开助理页。
 const fs = require('fs');
 const path = require('path');
-const { ASSISTANT_ACTIONS, MODES, ROLES, SpeechQueue, chatterFor, decidePose, localDateKey, speakGate, weeklyNudge } = require('../core/hub-pet/state');
+const { ASSISTANT_ACTIONS, LIVE_MENU_STATUSES, LIVE_WORK_STATUSES, MODES, ROLES, SpeechQueue, chatterFor, decidePose, localDateKey, speakGate, weeklyNudge } = require('../core/hub-pet/state');
 const { applyReply, cleanName, noteSpoken, normalizePrefs, pickLine } = require('../core/hub-pet/talk');
 const { allowedRange, clampRest, clampTo, restRange, cubicOut, dockOf, flingPlan, flyAt, isThrow, releasePlan, walkIntervals, walkPlan } = require('../core/hub-pet/motion');
 const { CLICK_MODES, DBL_MODES, NOTIFY_MODES, SHOW_MODES, SOUND_VOLUMES, SCALE_MAX, SCALE_MIN, createSettingsStore, isUrgentNotice, parseBox, parseScale } = require('../core/hub-pet/settings');
@@ -97,6 +97,8 @@ function createHubPetController({
   diskRoots = null, diskStatfs = undefined,
   // inMeeting() → 会议页正在录制：这时只亮小圆点，不举卡片（屏幕可能在共享）。
   inMeeting = () => false,
+  // 2026-12-09 实时工作状态联动：getLiveStatus() → { status, manual, reason }；setLiveStatus(status) → 同步更新广场手动状态（'' 恢复自动）。
+  getLiveStatus = () => null, setLiveStatus = null,
   // r27d：isQuotaLow() → 当前账号额度是否快用完（main.js 按账号用量读数判断，每次轮询都问，切号/重置后自动熄）。
   isQuotaLow = () => false,
   // softGpu() → 本次是否软件渲染：启动时关了硬件加速（core/gpu-mode.js 判定，main-bootstrap 记在 process 上），
@@ -427,9 +429,22 @@ function createHubPetController({
     if (typeof overrides.busy === 'boolean') return overrides.busy;
     try { return !!isAssistantBusy(); } catch (_) { return false; }
   }
+  function liveStatusNow() {
+    if (overrides.liveStatus !== undefined) {
+      const o = overrides.liveStatus;
+      return o && typeof o === 'object' && o.status ? { status: String(o.status), manual: !!o.manual, reason: String(o.reason || '') } : null;
+    }
+    try {
+      const raw = getLiveStatus?.();
+      if (!raw || typeof raw !== 'object' || !raw.status) return null;
+      return { status: String(raw.status), manual: !!raw.manual, reason: String(raw.reason || '') };
+    } catch (_) { return null; }
+  }
   function meetingNow() {
     if (typeof overrides.meeting === 'boolean') return overrides.meeting;
-    try { return inMeeting() === true; } catch (_) { return false; }
+    try { if (inMeeting() === true) return true; } catch (_) {}
+    const live = liveStatusNow();
+    return !!(live && live.status === 'meeting');
   }
   function gate(spokenAt, item) {
     // Recheck queued/current notices as well as newly arriving ones. Changing
@@ -487,7 +502,10 @@ function createHubPetController({
     if (typeof quotaLow !== 'boolean') { try { quotaLow = isQuotaLow?.() === true; } catch (_) { quotaLow = false; } }
     // 像我（蒸馏自己）：作息按主人习惯定打盹时段，闲聊混进像我句；没应用到桌宠时两项都是空，行为与以前一致。
     const me = selfLike(t);
-    const ctxBase = { now: t, fullscreen, assistantBusy: assistantBusy(), sessionsBusy: follow ? running : 0, idleSec, quotaLow, pettedAt, ...(me && me.habits ? { habits: me.habits } : {}) };
+    const live = liveStatusNow();
+    const workActive = follow && !meetingNow() && !!(live && LIVE_WORK_STATUSES.includes(live.status));
+    const liveSleep = !!(live && live.status === 'sleep' && live.manual);
+    const ctxBase = { now: t, fullscreen, assistantBusy: assistantBusy(), sessionsBusy: follow ? running : 0, ...(workActive ? { workActive: true } : {}), ...(liveSleep ? { liveSleep: true } : {}), idleSec, quotaLow, pettedAt, ...(me && me.habits ? { habits: me.habits } : {}) };
     // 先按「没在说话」定姿态（决定能不能开口：打盹时不说），再推进气泡队列，最后按是否在说话定最终姿态。
     pose = decidePose({ ...ctxBase, speaking: false });
     // 闲聊（2026-11-17 r27g）：按情境挑句子，说过的记进 hub-pet.json，短期内不重复；名字和回应偏好也从那里来。
@@ -542,6 +560,8 @@ function createHubPetController({
       ...(idleAway ? { away: true } : {}),
       // 轻音效（#162）：两个开关任一开着才带，都关（默认）时状态逐字节不变。能不能响、冷却由渲染端 pet-sound.js 判断。
       ...(s.soundTouch || s.soundAlert ? { sound: { touch: s.soundTouch === true, alert: s.soundAlert === true, volume: s.soundVolume || 'mid', ...(screenFull && !fullscreen ? { fullscreen: true } : {}) } } : {}),
+      // 实时工作状态（2026-12-09）：只在有有效状态时带，省略时与以前逐字节一致。
+      ...(live && live.status ? { liveStatus: { status: live.status, manual: live.manual } } : {}),
     };
     const key = JSON.stringify(state);
     if (key !== lastSent) { lastSent = key; send('hub-pet:state', state); }
@@ -1805,8 +1825,10 @@ function createHubPetController({
     // 今日小结（2026-12-05 G10）：随时手动看一次，不占每天自动举的那一次。
     quick.push({ type: 'recap', label: '今日小结', icon: 'recap' });
     if (pages.rooms) quick.push({ type: 'page', page: 'rooms', label: String(pages.rooms.label || '会议室'), hint: String(pages.rooms.hint || ''), icon: 'room' });
+    const live = liveStatusNow();
     return {
       role: { id: me.id, name: me.name, preview: me.preview || '' }, status, mode: s.mode, quick,
+      ...(typeof setLiveStatus === 'function' ? { liveStatus: { current: live ? live.status : '', manual: !!(live && live.manual), items: LIVE_MENU_STATUSES } } : {}),
       modes: MODES.map(id => ({ id, label: MODE_LABELS[id], hint: MODE_HINTS[id] })),
       focus: !!focusInfo(s, t), focusText: focusLabel(s, t),
       quietHour, quietUntilText: quietHour ? `${pad2(new Date(s.quietUntil).getHours())}:${pad2(new Date(s.quietUntil).getMinutes())}` : '',
@@ -1909,6 +1931,15 @@ function createHubPetController({
     else if (a.type === 'showMode') { const prev = settings.get().showMode; settings.update({ showMode: a.value ? 'notice' : 'always' }); hintNoticeMode(prev); }
     else if (a.type === 'alwaysTop') { settings.update({ alwaysTop: !!a.value }); topChanged(); }
     else if (a.type === 'soundTouch') settings.update({ soundTouch: !!a.value });
+    else if (a.type === 'liveStatus' && typeof setLiveStatus === 'function') {
+      const nextSt = typeof a.status === 'string' ? a.status.trim() : '';
+      try { setLiveStatus(nextSt); } catch (_) {}
+      pettedAt = clock();
+      if (alive() && ['coffee', 'lunch', 'offwork', 'focus'].includes(nextSt)) send('hub-pet:motion', { phase: 'poke', play: true, zone: 'belly' });
+      evaluate();
+      sendMenuState();
+      return;
+    }
     else if (a.type === 'role' && typeof a.role === 'string' && roles.installed(a.role)) settings.update({ role: a.role });
     else return;
     evaluate();
@@ -2364,8 +2395,10 @@ function createHubPetController({
 
   // 低开销模式切换后立即重发一次状态（没开桌宠或还没启动时什么都不做）。
   function refreshLowOverhead() { if (enabled() && started && alive()) evaluate(); }
+  // 广场或后台识别到实时状态变化时，立即刷新桌宠姿态、静音门禁与右键菜单。
+  function refreshLiveStatus() { if (enabled() && started && alive()) { evaluate(); sendMenuState(); } }
 
-  return { _todoCard: todoCard, _top: { apply: applyTop, tick: topTick, blocked: topBlocked, watching: () => !!topTimer, pending: () => ({ reTop: !!reTopTimer, restore: !!restoreTimer, delay: restoreDelay }), setScreenFull }, selfLikeChanged, start, stop, dispose, refreshLowOverhead, setSignal, setSettings, setProfile, celebrate, petted, roleList, notify, routeDesktopNotice, canNotify, sessionSeen, announceUpdate, isActive: () => enabled() && started && alive(), getWindow: () => win, getWindows: () => [win, menuWin, inboxCard.getWindow()].filter(Boolean), getSettings: () => settings.get(), _evaluate: evaluate, _speech: speech, _roles: roles, _reply: reply, _menuAct: menuAct, _menuState: menuState, _chatterTrack: chatterTrack,
+  return { _todoCard: todoCard, _top: { apply: applyTop, tick: topTick, blocked: topBlocked, watching: () => !!topTimer, pending: () => ({ reTop: !!reTopTimer, restore: !!restoreTimer, delay: restoreDelay }), setScreenFull }, selfLikeChanged, start, stop, dispose, refreshLowOverhead, refreshLiveStatus, setSignal, setSettings, setProfile, celebrate, petted, roleList, notify, routeDesktopNotice, canNotify, sessionSeen, announceUpdate, isActive: () => enabled() && started && alive(), getWindow: () => win, getWindows: () => [win, menuWin, inboxCard.getWindow()].filter(Boolean), getSettings: () => settings.get(), _evaluate: evaluate, _speech: speech, _roles: roles, _reply: reply, _menuAct: menuAct, _menuState: menuState, _chatterTrack: chatterTrack,
     _restoreRememberedRole: restoreRememberedRole, _autoRole: () => ({ ...autoRole }) };
 }
 

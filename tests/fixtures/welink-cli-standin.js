@@ -64,7 +64,14 @@ if (group === '--version') {
   const afterScan = words.includes('pc-missing') ? 'Obtaining sign via WebSocket...\nError: Cannot connect to WeLink PC.\nPlease ensure WeLink PC is running.\n'
     : words.includes('other-device') ? 'Response missing required fields (sign/nonce/timestamp).\n' : '';
   const qrFail = words.find(w => /^qr-fail=\d+$/.test(w));
-  if (qrFail) {
+  // 2026-12-09（#668）：silent——一个字都不输出、也不退出（模拟「点了扫码一直生成中」）；
+  // cred-json——出码后报「Failed to parse credentials JSON」（12-04 反馈 v5.6.135 原文）。
+  if (words.includes('silent')) {
+    setInterval(() => {}, 60000);
+  } else if (words.includes('cred-json')) {
+    out('Obtaining QR code...\nWaiting for scan... (elapsed 35 seconds)[ERROR] Failed to parse credentials JSON: [json.exception.parse_error.101] parse error at line 1, column 1: attempting to parse an empty input; check that your input string or stream contains the expected JSON\n');
+    process.exitCode = 1;
+  } else if (qrFail) {
     out('Obtaining QR code...\n');
     setTimeout(() => { out('QR code request failed (status 504)\n'); process.exitCode = 1; }, Number(qrFail.slice(8)));
   } else if (mode === 'legacy') {

@@ -2406,8 +2406,14 @@ class SessionManager extends EventEmitter {
     }) : null;
     // 建会话时是本机配置线路（companyRoute=local）的会话：交接、恢复时固定按本机配置，不随全局线路改动串到别的接口。
     const localPinned = !gatewayRoute && !apiLaunch && !apiSource && opts.companyRoute === 'local' ? pinLocalRoute(kind) : null;
+    // 建会话时是公司模型线路（经本机反代 → CodeAgent 账号）的会话：交接、重启、恢复固定在公司模型上，
+    // 不因为后来全局接入方式切到了网关就变成网关会话（2026-12-09「升到 280 选不到 CodeAgent 模型 / key 无效」）。
+    const companyPin = !gatewayRoute && !apiLaunch && !apiSource && require('./api-source-route').companyPinned(kind, opts, !!getConfigValues().COMPANY_CLI);
     const getLaunchValues = () => gatewayRoute ? require('./assistant-gateway-route').launchValues(getConfigValues(), opts.featureAgentChoice) : apiLaunch ? apiLaunch.values
-      : apiSource ? require('./api-source-route').launchValues(getConfigValues(), kind) : localPinned ? localPinned(getConfigValues()) : getConfigValues();
+      : apiSource ? require('./api-source-route').launchValues(getConfigValues(), kind) : localPinned ? localPinned(getConfigValues())
+      : companyPin ? require('./api-source-route').companyLaunchValues(getConfigValues(), kind) : getConfigValues();
+    // DSH 读的是合成配置：公司模型会话同样只对这一个会话改回公司模型线路。
+    const dshLaunchConfig = () => companyPin && kind.replace(/-resume$/, '') === 'deepseek-acp' ? require('./api-source-route').companyDshConfig(getConfig()) : getConfig();
     if (apiLaunch) opts = { ...opts, ...apiLaunch.meta, model: opts.model || apiLaunch.profile.model };
     // 公司版（自有 API / 反代路线）没指定思考档时默认 low（2026-12-07）：自有模型高档思考常常几十秒才出第一个字。
     // 用户在启动中心或命令里选了档位就照选的走。
@@ -2484,8 +2490,8 @@ class SessionManager extends EventEmitter {
     const isDshCli = kind.replace(/-resume$/, '') === 'deepseek-acp';
     // Claude Code、DSH 卡片试点（core/card-run-mode.js）：cardTerminal 表示这次接力到真实终端，走下面现有的 PTY 启动。
     const cardRunMode = require('./card-run-mode');
-    const isCardSession = cardRunMode.isCardSession(kind, opts, getConfig());
-    const usesCardDriver = cardRunMode.usesCardDriver(kind, opts, getConfig());
+    const isCardSession = cardRunMode.isCardSession(kind, opts, dshLaunchConfig());
+    const usesCardDriver = cardRunMode.usesCardDriver(kind, opts, dshLaunchConfig());
     const isDshCard = usesCardDriver && isDshCli;
     // DSH 家目录范围要用最终固定的号（companyProxyAccount）算：选号解析之后才赋值（见下方 companyProxyPin 之后）。
     let dshCardScope = null;
@@ -2611,20 +2617,20 @@ class SessionManager extends EventEmitter {
     if (isClaude || isCodex || isDshCli) {
       const cv = getLaunchValues();
       // API 网关会话不用 CodeAgent 账号，没有「选号」。
-      const viaGateway = !!apiSource || (isClaude ? cv.CLAUDE_UPSTREAM === 'gateway' : isCodex ? cv.CODEX_UPSTREAM === 'gateway' : isDshCli ? getConfig().dshUpstream === 'gateway' : false);
-      const viaProxy = !viaGateway && cv.COMPANY_CLI && (isClaude ? cv.CLAUDE_BACKEND === 'proxy' : isCodex ? cv.CODEX_BACKEND === 'proxy' : isDshCli ? getConfig().dshBackend === 'proxy' : false);
+      const viaGateway = !!apiSource || (isClaude ? cv.CLAUDE_UPSTREAM === 'gateway' : isCodex ? cv.CODEX_UPSTREAM === 'gateway' : isDshCli ? dshLaunchConfig().dshUpstream === 'gateway' : false);
+      const viaProxy = !viaGateway && cv.COMPANY_CLI && (isClaude ? cv.CLAUDE_BACKEND === 'proxy' : isCodex ? cv.CODEX_BACKEND === 'proxy' : isDshCli ? dshLaunchConfig().dshBackend === 'proxy' : false);
       if (viaProxy && (opts.companyProxyPick || opts.companyProxyAccount)) {
         const model = isClaude ? resolveClaudeLaunchModel(cv, opts.model) : isCodex ? resolveCodexLaunchModel(cv, opts.model)
-          : require('./company-model-proxy').launchModel(opts.model || getConfig().dshApiModel);
+          : require('./company-model-proxy').launchModel(opts.model || dshLaunchConfig().dshApiModel);
         companyProxyPin = require('./company-proxy-account').resolveCompanyProxyAccount({ dataDir: getHubDataDir(),
           pick: opts.companyProxyPick, stored: opts.companyProxyAccount, model });
       }
       opts = { ...opts, companyProxyPick: undefined, companyProxyAccount: companyProxyPin ? companyProxyPin.id : undefined };
     }
     // DSH 家目录范围：号已固定，按它算（指定不同 CodeAgent 账号的会话不串同一个共享宿主）。
-    if (isCardSession && isDshCli) dshCardScope = opts.cardScope || cardRunMode.dshCardScope(getConfig(), opts);
+    if (isCardSession && isDshCli) dshCardScope = opts.cardScope || cardRunMode.dshCardScope(dshLaunchConfig(), opts);
     if (structuredDsh) {
-      dshScopeLaunch = require('./dsh-scope').dshLaunchOpts(opts, getConfig());
+      dshScopeLaunch = require('./dsh-scope').dshLaunchOpts(opts, dshLaunchConfig());
       dshTerminalLog = opts.channelDsh?.terminalLog || dshScopeLaunch.dshTerminalLog || null;
     }
     // 自动会话按真人在启动中心选好模型那样开（2026-10-20 用户：「直接模拟真人用户从启动中心点开创建」）：开起来后在 /model 菜单里
@@ -3349,21 +3355,21 @@ class SessionManager extends EventEmitter {
         {...opts,id,cwd:spawnCwd},getConfig(),getHubDataDir(),sessionEnv))
       : structuredDshCard
       ? require('./channel/registry').structuredFactory(kind)({ scope: dshScopeLaunch.dshScope, dataDir: getHubDataDir(), terminalLog: dshTerminalLog || undefined,
-        buildOptions: extra => require('./dsh-cli-profile').buildDshCliOptions(kind, { ...opts, id, cwd: spawnCwd, ...extra }, getConfig(), getHubDataDir(), sessionEnv) })
+        buildOptions: extra => require('./dsh-cli-profile').buildDshCliOptions(kind, { ...opts, id, cwd: spawnCwd, ...extra }, dshLaunchConfig(), getHubDataDir(), sessionEnv) })
       : structuredDsh
       ? new (require('./dsh-cli-session').DshCliSession)({ ...require('./dsh-cli-profile').buildDshCliOptions(kind,
-        { ...opts, id, cwd: spawnCwd, dshCardScope: dshScopeLaunch.dshScope }, getConfig(), getHubDataDir(), sessionEnv),
+        { ...opts, id, cwd: spawnCwd, dshCardScope: dshScopeLaunch.dshScope }, dshLaunchConfig(), getHubDataDir(), sessionEnv),
         ...require('./channel/adapters/dsh').terminalSessionOptions(), ...(opts.channelDsh || {}) })
       : isDshCard
       ? createDshCardDriver({ id, kind, opts, cwd: spawnCwd, env: sessionEnv, scope: dshCardScope })
       : isDshCli
       ? new (require('./dsh-cli-session').DshCliSession)({...require('./dsh-cli-profile').buildDshCliOptions(kind,
-        {...opts,id,cwd:spawnCwd,...(dshCardScope ? {dshCardScope} : {}),...(opts.hubTeamMember ? {hubTeamEnv:this._hubTeamEnv(id)} : {})},getConfig(),getHubDataDir(),sessionEnv),
+        {...opts,id,cwd:spawnCwd,...(dshCardScope ? {dshCardScope} : {}),...(opts.hubTeamMember ? {hubTeamEnv:this._hubTeamEnv(id)} : {})},dshLaunchConfig(),getHubDataDir(),sessionEnv),
         // 群聊成员（含 Hub 重启后恢复）：首句保护、撞写锁快败、启动失败按没发出退回（core/dsh-cli-session.js groupTerminal）。
         ...(opts.meetingId ? {groupTerminal:true} : {})})
       : isAcp
       ? new (isProviderCli ? (kind.replace(/-resume$/, '') === 'qwen' ? require('./qwen-cli-session').QwenCliSession : require('./martty-cli-session').MarttyCliSession) : require('./acp-session').AcpSession)(buildAcpOptions(kind,
-        {...opts,id,cwd:spawnCwd},getConfig(),getHubDataDir(),sessionEnv))
+        {...opts,id,cwd:spawnCwd},dshLaunchConfig(),getHubDataDir(),sessionEnv))
       : isNativeCodex
       ? new CodexSessionClass({id,cwd:spawnCwd,env:sessionEnv,exclusiveSession:true,restoredRuntime:opts.nativeRuntime,
         ...(followsGlobalAccount ? {accountId:globalAccount.id,ownershipHome:opts.codexHistoryHome,
@@ -3544,7 +3550,7 @@ class SessionManager extends EventEmitter {
         // 自动回落标记：只在这次仍走终端时保留；用户手动切回卡片（这次用卡片驱动启动）即清掉。
         ...(opts.cardFallback === true && !usesCardDriver ? { cardFallback: true } : {}),
         // 发版开关关着的群聊卡片成员：卡片记录保留、这次按终端跑（界面按终端显示，接力不切回卡片）。
-        ...(!usesCardDriver && cardRunMode.groupChatCardGated(kind, opts, getConfig()) ? { cardGated: true } : {}) } : {}),
+        ...(!usesCardDriver && cardRunMode.groupChatCardGated(kind, opts, dshLaunchConfig()) ? { cardGated: true } : {}) } : {}),
       ...(structuredDsh ? { dshScope: dshScopeLaunch.dshScope, ...(dshTerminalLog ? { dshTerminalLog } : {}) } : {}),
       // Qwen 终端：编号在启动前就定好（新开用 --session-id，接回用 --resume），卡片接回时按它 session/load。
       ...(qwenTerminal ? { acpSid: qwenLaunch.sid, acpProfileId: qwenLaunch.profileId, ...(qwenLaunch.notice ? { nativeActionError: qwenLaunch.notice } : {}) } : {}),
@@ -3604,8 +3610,8 @@ class SessionManager extends EventEmitter {
         if (!cv.COMPANY_CLI) return {};
         // 点名了 API 源的会话：线路、源 id 原样记下（恢复、侧栏标签、会话内切模型都按这个源）。
         if (apiSource) return require('./api-source-route').sessionFields(apiSource);
-        const route = isClaude ? cv.CLAUDE_BACKEND : isCodex ? cv.CODEX_BACKEND : isDshCli ? (['proxy', 'api'].includes(getConfig().dshBackend) ? getConfig().dshBackend : null) : null;
-        const upstream = route === 'proxy' ? (isClaude ? cv.CLAUDE_UPSTREAM : isCodex ? cv.CODEX_UPSTREAM : getConfig().dshUpstream) : '';
+        const route = isClaude ? cv.CLAUDE_BACKEND : isCodex ? cv.CODEX_BACKEND : isDshCli ? (['proxy', 'api'].includes(dshLaunchConfig().dshBackend) ? dshLaunchConfig().dshBackend : null) : null;
+        const upstream = route === 'proxy' ? (isClaude ? cv.CLAUDE_UPSTREAM : isCodex ? cv.CODEX_UPSTREAM : dshLaunchConfig().dshUpstream) : '';
         return ['proxy', 'api', 'local'].includes(route) ? { companyRoute: route, ...(upstream === 'gateway' ? { companyUpstream: 'gateway' } : {}),
           ...(route === 'proxy' && companyProxyPin ? { companyProxyAccount: companyProxyPin.id, companyProxyLabel: companyProxyPin.label } : {}) } : {};
       })()),
@@ -5990,7 +5996,16 @@ ${treeKill}
       dismissCodexUpdatePrompt(undefined, codexConfigDir);
       dismissCodexRateLimitDialog(undefined, codexConfigDir);
       // relaunch 要沿用会话自己选过的档位；群聊成员也不例外。
-      const codexRelaunchModel = resolveCodexLaunchModel(apiLaunch?.values || getConfigValues(), modelId);
+      // 原地重拉按会话自己的线路解析模型（点名的 API 源 / 固定的公司模型 / 本机配置），不按全局（2026-12-09 审查 P1-3：
+      // 全局切到网关后，公司模型 Codex 会话的 GLM-5.2-WX 会被按网关表改写成网关默认模型发进连着公司反代的终端）。
+      const codexRoute = require('./api-source-route');
+      const codexCompany = !!getConfigValues().COMPANY_CLI;
+      const codexSource = codexRoute.sessionSource(runtimeKind, s.info || {}, codexCompany);
+      const codexLocal = !codexSource && s.info?.companyRoute === 'local' ? pinLocalRoute(runtimeKind) : null;
+      const codexValues = apiLaunch?.values || (codexSource ? codexRoute.launchValues(getConfigValues(), runtimeKind)
+        : codexRoute.companyPinned(runtimeKind, s.info || {}, codexCompany) ? codexRoute.companyLaunchValues(getConfigValues(), runtimeKind)
+        : codexLocal ? codexLocal(getConfigValues()) : getConfigValues());
+      const codexRelaunchModel = resolveCodexLaunchModel(codexValues, modelId, codexSource ? codexSource.gatewayId : '');
       const codexRelaunchPermission = (s.info && s.info.autonomous === true ? null
         : require('./permission-modes').normalize(s.info && s.info.kind, s.info && s.info.permissionMode)) || 'bypassPermissions';
       const codexReasoningArg = buildCodexReasoningConfigArg(normalizeCodexEffort(s.info && s.info.effort), codexRelaunchPermission)
@@ -6045,7 +6060,10 @@ ${treeKill}
       const relaunchSource = require('./api-source-route').sessionSource(kind, s.info || {}, !!getConfigValues().COMPANY_CLI);
       const relaunchValues = () => (require('./assistant-gateway-route').allowedSession(kind, s.info || {})
         ? require('./assistant-gateway-route').launchValues(apiLaunch?.values || getConfigValues(), s.info?.featureAgentChoice)
-        : relaunchSource ? require('./api-source-route').launchValues(getConfigValues(), kind) : apiLaunch?.values || getConfigValues());
+        : relaunchSource ? require('./api-source-route').launchValues(getConfigValues(), kind)
+        // 公司模型线路的会话原地重拉：仍按公司模型（不随全局切到网关），口径同 _createSession 的 companyPin。
+        : !apiLaunch && require('./api-source-route').companyPinned(kind, s.info || {}, !!getConfigValues().COMPANY_CLI) ? require('./api-source-route').companyLaunchValues(getConfigValues(), kind)
+        : apiLaunch?.values || getConfigValues());
       const cv = relaunchValues();
       if (shouldUseClaudeFastSettings(cv, { fastMode: s.info && s.info.fastMode, autonomous })) {
         const fastSettingsPath = resolveAsarUnpacked('claude-subscription-fast-settings.json');

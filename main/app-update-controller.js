@@ -4,6 +4,8 @@
 // 状态全部推给渲染进程（app-update:state），界面照着画。
 const fs = require('fs');
 const path = require('path');
+// 解包后删已下载的更新包（审查 P2-1）：杀毒软件正扫它时会报 EPERM；删不掉留给下次清，不能把已就绪的更新打成失败。
+function dropDownloaded(file) { try { fs.rmSync(file, { force: true, maxRetries: 4, retryDelay: 150 }); } catch (_) {} }
 const { spawn } = require('child_process');
 const { validateManifest, planUpdate, currentRuntime, compareVersions, isNotableUpdate, shouldNotifyUpdate } = require('../core/app-update/manifest');
 const { checkManifests, downloadWithFallback } = require('../core/app-update/downloader');
@@ -258,7 +260,7 @@ function createAppUpdateController({ app, config, dataDir, currentVersion, sendT
         logger.warn?.('[app-update] 手动更新包未安装：' + error.message);
         await manualWatcher.scan();
         return emit({ phase: 'idle', manualPreparing: false, manualError: error.message });
-      } finally { await fs.promises.rm(dest, { force: true }); }
+      } finally { await fs.promises.rm(dest, { force: true, maxRetries: 4, retryDelay: 150 }).catch(() => {}); }
     })().finally(() => { manualPreparing = null; });
     return manualPreparing;
   }
@@ -568,18 +570,21 @@ function createAppUpdateController({ app, config, dataDir, currentVersion, sendT
           progressUi: env.AI_HUB_UPDATE_PROGRESS_UI !== '0', productName: productName(),
           // R48：换好后等新版窗口出现最多这么久，超时在进度小窗给「手动启动」（冷启动读注册表、杀软扫新文件，留 15 秒）。隐藏窗口跑的测试 Hub 没有可见窗口，不等。
           launchWaitSeconds: env.CLAUDE_HUB_E2E_WINDOW_MODE === 'hidden' ? 0 : 15 });
-        fs.rmSync(dest, { force: true });
+        dropDownloaded(dest);
       } else {
         staged = { installer: dest };
       }
     } catch (error) {
       if (plan.variant === 'delta' && manifest.incremental) {
-        fs.rmSync(dest, { force: true });
+        dropDownloaded(dest);
         return downloadComplete('差量重建或校验失败，正在自动下载完整更新包');
       }
       // 下载到解包之间程序文件被改动过（很少见）：让用户再检查一次，下一次会自动改用完整更新包。
       if (error.code === 'stale-local') return emit({ phase: 'error', attempts: result.attempts,
         error: `本机程序文件在下载期间被改动过（${error.stale?.[0]?.path || '未知文件'}），请重新检查更新，这次会自动改用完整更新包` });
+      // 文件被占用（#687，v5.6.251 EPERM）：解包前已自动重试并换用新目录，还不行多半是杀毒软件正在扫刚写出的文件。说人话，原文放括号里备查。
+      if (['EPERM', 'EBUSY', 'EACCES'].includes(error.code)) return emit({ phase: 'error', attempts: result.attempts,
+        error: `更新包解开时文件被占用（常见是杀毒软件正在扫描刚下载的文件，或上一次升级还没收尾），已自动重试仍没成功。请等 1 分钟后点「重试」；还不行就从托盘退出 Hub、重新打开后再更新（原文：${error.code}）` });
       return emit({ phase: 'error', attempts: result.attempts, error: `更新包解开或校验失败：${error.message}` });
     }
     // 装在 Program Files 这类目录时，重启那一步 Windows 会弹一次管理员确认框：界面提前说一声（2026-10-30）。

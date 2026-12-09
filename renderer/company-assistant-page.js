@@ -322,6 +322,11 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
   function loginPanel() {
     const f = data.loginFlow;
     if (!f || f.state === 'ok') return '';
+    const cliBtn = '<button type="button" class="ca-btn" data-ca="login-cli" title="开一个命令行窗口直接运行 welink-cli auth login">在命令行窗口里登录</button>';
+    if (f.state === 'external') {
+      if (data.login?.ok) return '';
+      return `<div class="ca-login"><b>扫码登录 WeLink</b><p>已在命令行窗口里启动 WeLink 登录：在那个窗口用手机 WeLink 扫码，登录成功后点「重新检测」。</p><div class="ca-row"><button type="button" class="ca-btn" data-ca="close-panel">收起</button><button type="button" class="ca-btn primary" data-ca="refresh">重新检测</button>${cliBtn}</div>${loginSafetyNote()}</div>`;
+    }
     // 2026-10-22 v3.1.1：真机二维码是字符画，主进程转成 SVG（kind:'blocks'）按原尺寸显示，不缩放免得模块边缘发糊；
     // 登录网页（f.url）不是图片，只做下面那行「在浏览器打开」。
     const p = f.progress || {};
@@ -354,7 +359,7 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     // 失败时写明用的是哪个 welink-cli、什么版本（2026-11-12：同事 cmd 里能登录、Hub 里不行，原因是 Hub 用着另一份旧版）。
     const which = failed && data.cliPath ? `<p class="ca-note" title="${esc(data.cliPath)}">Hub 用的是 welink-cli${data.cliVersion ? ' ' + esc(data.cliVersion) : ''}：${esc(data.cliPath)}；和命令行里不是同一个时，可在设置里切换。</p>` : '';
     const help = failed && window.HubErrorCard ? window.HubErrorCard.assistHtml({ area: 'welink', title: 'WeLink 扫码登录没成功', symptom: cause ? cause.title : reason || '', details: [cause?.title, cause?.line || reason, data.cliVersion ? 'welink-cli ' + data.cliVersion : ''].filter(Boolean).join(' · ') }) : '';
-    return `<div class="ca-login" data-hub-err-hover><b>扫码登录 WeLink</b><p>${state}</p>${nextLine}${which}${qr}${tickLine}${link}${raw}<div class="ca-row"><button type="button" class="ca-btn" data-ca="close-panel">收起</button>${retry}${help}</div>${loginSafetyNote()}</div>`;
+    return `<div class="ca-login" data-hub-err-hover><b>扫码登录 WeLink</b><p>${state}</p>${nextLine}${which}${qr}${tickLine}${link}${raw}<div class="ca-row"><button type="button" class="ca-btn" data-ca="close-panel">收起</button>${retry}${failed || noQrYet ? cliBtn : ''}${help}</div>${loginSafetyNote()}</div>`;
   }
 
   // ---- 右栏「今天」（原今日简报）----
@@ -740,6 +745,12 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     if (verb === 'stop') {
       button.disabled = true; button.textContent = '正在停止…';
       try { await call('stop-chat', { id: arg }); } catch (error) { showMessage?.('没停下：' + error.message); }
+      await load(); return;
+    }
+    // 在命令行窗口里登录（2026-12-09）：Hub 里出不来二维码时的兜底，开一个可见的命令行窗口跑 welink-cli auth login。
+    if (verb === 'login-cli') {
+      button.disabled = true; button.textContent = '正在打开…';
+      try { await call('login-cli'); } catch (error) { showMessage?.('没能打开命令行窗口：' + error.message); }
       await load(); return;
     }
     if (verb === 'login' || verb === 'login-retry' || verb === 'login-clean') {

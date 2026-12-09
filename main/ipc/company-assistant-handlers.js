@@ -33,6 +33,7 @@ function registerCompanyAssistantIpc(ipcMain, service) {
     'set-model-choice': request => service.setModelChoice(request || {}),
     memory: request => service.memory.execute(request || { op: 'list' }, { fromSettings: true }),
     login: async request => ({ ok: true, flow: await service.login({ restart: !!request?.restart, clean: !!request?.clean }) }),
+    'login-cli': async () => ({ ok: true, flow: await service.openCliLogin() }),
     // 2026-11-19：设置里「退出 WeLink 登录」——清掉本机 welink-cli 凭据并停掉自动续期。
     'welink-logout': async () => ({ ok: true, ...(await service.logout()) }),
     'setup-calendar': request => service.setupCalendar(String(request?.email || '')),

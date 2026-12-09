@@ -175,10 +175,37 @@ function formatByteSize(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function mediaKindFromType(mediaType, filename = '', mimeType = '') {
+  const mt = String(mediaType || '').trim();
+  if (/^(?:img|image|pic|picture|photo)$/i.test(mt)) return 'image';
+  if (/^(?:video|shortvideo|sight)$/i.test(mt)) return 'video';
+  if (/^(?:audio|voice)$/i.test(mt)) return 'audio';
+  const mime = String(mimeType || '').split(';')[0].trim().toLowerCase();
+  if (mime.startsWith('image/')) return 'image';
+  if (mime.startsWith('video/')) return 'video';
+  if (mime.startsWith('audio/')) return 'audio';
+  const ext = String(filename || '').trim().toLowerCase();
+  if (/\.(?:png|jpe?g|webp|gif|bmp)$/i.test(ext)) return 'image';
+  if (/\.(?:mp4|mov|avi|mkv|wmv|flv|webm|m4v|3gp)$/i.test(ext)) return 'video';
+  if (/\.(?:mp3|wav|aac|m4a|ogg|amr|silk|flac|opus)$/i.test(ext)) return 'audio';
+  return 'file';
+}
+
 function parseUmInner(raw, inner) {
   const fields = String(inner || '').split('|');
-  const link = String(fields[0] || '').trim();
-  const mediaType = String(fields[1] || '').trim() || 'File';
+  let link = String(fields[0] || '').trim();
+  let mediaType = String(fields[1] || '').trim();
+  // 兼容无 | 分隔的旧式图片/表情标记：/:um_begin{https://...;w:120;h:120;}/:um_end
+  if (fields.length === 1 && link.includes(';')) {
+    const semi = link.indexOf(';');
+    const head = link.slice(0, semi).trim();
+    const tail = link.slice(semi + 1);
+    if (/^https?:\/\//i.test(head)) {
+      link = head;
+      if (!mediaType && /(?:^|;)\s*[wh]\s*:\s*\d+/i.test(tail)) mediaType = 'Img';
+    }
+  }
+  mediaType = mediaType || 'File';
   const sizeRaw = fields[2] !== undefined && String(fields[2]).trim() !== '' ? Number(fields[2]) : NaN;
   const size = Number.isFinite(sizeRaw) && sizeRaw >= 0 ? sizeRaw : undefined;
   const filename = String(fields[3] || '').trim() || undefined;
@@ -186,9 +213,11 @@ function parseUmInner(raw, inner) {
   const segments = extra.split(';').map(s => s.trim()).filter(Boolean);
   const accessCode = segments.length > 0 ? segments[segments.length - 1] : undefined;
   const meta = String(fields[6] || '');
-  const md5Match = /(?:^|;)md5:([A-Za-z0-9_-]+)/i.exec(meta);
+  const md5Match = /(?:^|;)\s*md5:([A-Za-z0-9_-]+)/i.exec(meta);
   const md5 = md5Match ? md5Match[1] : undefined;
-  const kind = /^img$/i.test(mediaType) ? 'image' : 'file';
+  const cdnMatch = /(?:^|;)\s*cdnUrl:\s*([^;]+)/i.exec(meta);
+  const cdnUrl = cdnMatch && cdnMatch[1].trim() ? cdnMatch[1].trim() : undefined;
+  const kind = mediaKindFromType(mediaType, filename);
   return {
     link,
     mediaType,
@@ -197,14 +226,16 @@ function parseUmInner(raw, inner) {
     ...(filename ? { filename } : {}),
     ...(accessCode ? { accessCode } : {}),
     ...(md5 ? { md5 } : {}),
+    ...(cdnUrl ? { cdnUrl } : {}),
     raw,
   };
 }
 
 // 安全占位提示：隐藏分享访问码与原始链接，保留类型、文件名和大小。
 function richMediaPlaceholder(info) {
-  const label = info.kind === 'image' ? '图片附件' : '文件附件';
-  const name = info.filename ? sanitizeInline(info.filename, 80) : (info.kind === 'image' ? '未命名图片' : '未命名文件');
+  const label = info.kind === 'image' ? '图片附件' : info.kind === 'video' ? '视频附件' : info.kind === 'audio' ? '语音附件' : '文件附件';
+  const fallbackName = info.kind === 'image' ? '未命名图片' : info.kind === 'video' ? '未命名视频' : info.kind === 'audio' ? '未命名语音' : '未命名文件';
+  const name = info.filename ? sanitizeInline(info.filename, 80) : fallbackName;
   const sz = formatByteSize(info.size);
   return sz ? `[${label}: ${name} (${sz})]` : `[${label}: ${name}]`;
 }
@@ -212,9 +243,10 @@ function richMediaPlaceholder(info) {
 // 线性单遍扫描 /:um_begin{...}/:um_end（O(n)，无正则回溯；单块 <= 4096 字符，单条最多 20 块）。
 function extractAndFormatRichMedia(text) {
   const s = clampInboundText(text);
-  if (!s.includes(UM_OPEN)) return { attachments: [], text: s };
+  if (!s.includes(UM_OPEN)) return { attachments: [], text: s, plainText: s };
   const attachments = [];
   const out = [];
+  const plainOut = [];
   let cursor = 0;
   let copyFrom = 0;
   while (cursor < s.length && attachments.length < MAX_UM_BLOCKS) {
@@ -243,13 +275,104 @@ function extractAndFormatRichMedia(text) {
     const blockEnd = end + UM_CLOSE.length;
     const info = parseUmInner(s.slice(pos, blockEnd), inner);
     attachments.push(info);
-    out.push(s.slice(copyFrom, pos), richMediaPlaceholder(info));
+    const before = s.slice(copyFrom, pos);
+    out.push(before, richMediaPlaceholder(info));
+    plainOut.push(before);
     copyFrom = blockEnd;
     cursor = blockEnd;
   }
-  if (!attachments.length) return { attachments: [], text: s };
-  out.push(s.slice(copyFrom));
-  return { attachments, text: out.join('') };
+  if (!attachments.length) return { attachments: [], text: s, plainText: s };
+  const tail = s.slice(copyFrom);
+  out.push(tail);
+  plainOut.push(tail);
+  return { attachments, text: out.join(''), plainText: plainOut.join('') };
+}
+
+function normalizeFrameAttachment(raw, fallbackType = '') {
+  if (!raw || typeof raw !== 'object') return null;
+  const link = String(raw.link || raw.url || raw.fileUrl || raw.imageUrl || raw.mediaUrl || raw.downloadUrl || '').trim();
+  const cdnUrl = String(raw.cdnUrl || '').trim();
+  const dataUrl = typeof raw.dataUrl === 'string' && raw.dataUrl.trim() ? raw.dataUrl.trim() : '';
+  const dataBase64 = typeof raw.dataBase64 === 'string' && raw.dataBase64.trim()
+    ? raw.dataBase64.trim()
+    : (typeof raw.base64 === 'string' && raw.base64.trim() ? raw.base64.trim()
+      : (typeof raw.data === 'string' && raw.data.trim() && !raw.data.trim().startsWith('http') ? raw.data.trim() : ''));
+  if (!link && !cdnUrl && !dataUrl && !dataBase64) return null;
+  const filename = String(raw.filename || raw.fileName || raw.name || '').trim() || undefined;
+  const mimeType = String(raw.mimeType || raw.contentType || raw.mime || '').trim() || undefined;
+  const mediaType = String(raw.mediaType || raw.msgType || raw.messageType || raw.type || fallbackType || '').trim()
+    || (raw.imageUrl ? 'Img' : 'File');
+  const kind = mediaKindFromType(mediaType, filename, mimeType);
+  const sizeNum = Number(raw.size ?? raw.fileSize);
+  const size = Number.isFinite(sizeNum) && sizeNum >= 0 ? sizeNum : undefined;
+  const accessCode = String(raw.accessCode || raw.plainAccessCode || '').trim() || undefined;
+  const md5 = String(raw.md5 || '').trim() || undefined;
+  return {
+    link,
+    mediaType,
+    kind,
+    ...(size !== undefined ? { size } : {}),
+    ...(filename ? { filename } : {}),
+    ...(mimeType ? { mimeType } : {}),
+    ...(accessCode ? { accessCode } : {}),
+    ...(md5 ? { md5 } : {}),
+    ...(cdnUrl ? { cdnUrl } : {}),
+    ...(dataUrl ? { dataUrl } : {}),
+    ...(dataBase64 ? { dataBase64 } : {}),
+    source: 'frame',
+  };
+}
+
+// 从入站网关帧的结构化附件字段提取附件元数据（仅用于私聊；严格限制条数防止超大数组攻击）。
+function extractFrameAttachments(m) {
+  if (!m || typeof m !== 'object') return [];
+  const p = m.payload && typeof m.payload === 'object' ? m.payload : {};
+  const out = [];
+  const seen = new Set();
+  const push = (item, fallbackType = '') => {
+    if (out.length >= MAX_UM_BLOCKS) return;
+    const norm = normalizeFrameAttachment(item, fallbackType);
+    if (!norm) return;
+    const key = norm.link || norm.cdnUrl || (norm.md5 ? 'md5:' + norm.md5 : '') || `inline:${out.length}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(norm);
+  };
+  for (const [list, fallbackType] of [
+    [p.attachments, ''],
+    [p.files, 'File'],
+    [p.images, 'Img'],
+    [p.mediaList, ''],
+    [m.attachments, ''],
+    [m.files, 'File'],
+    [m.images, 'Img'],
+  ]) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      if (out.length >= MAX_UM_BLOCKS) break;
+      if (typeof item === 'string' && item.trim()) push({ url: item.trim() }, fallbackType);
+      else push(item, fallbackType);
+    }
+  }
+  const singleUrl = p.imageUrl || p.fileUrl || p.mediaUrl || p.downloadUrl || m.imageUrl || m.fileUrl || m.mediaUrl || m.downloadUrl;
+  const singleDataUrl = p.dataUrl || m.dataUrl;
+  const singleBase64 = p.dataBase64 || p.base64 || m.dataBase64 || m.base64;
+  if (singleUrl || singleDataUrl || singleBase64) {
+    const inferredType = p.imageUrl || m.imageUrl ? 'Img' : (p.mediaType || p.msgType || p.messageType || m.mediaType || m.msgType || 'File');
+    push({
+      url: singleUrl || '',
+      cdnUrl: p.cdnUrl || m.cdnUrl || '',
+      filename: p.filename || p.fileName || m.filename || m.fileName || '',
+      size: p.size ?? p.fileSize ?? m.size ?? m.fileSize,
+      mimeType: p.mimeType || p.contentType || m.mimeType || m.contentType || '',
+      mediaType: inferredType,
+      accessCode: p.accessCode || p.plainAccessCode || m.accessCode || m.plainAccessCode || '',
+      md5: p.md5 || m.md5 || '',
+      dataUrl: singleDataUrl || '',
+      dataBase64: singleBase64 || '',
+    }, inferredType);
+  }
+  return out;
 }
 
 function parseAllRichMedia(text) {
@@ -552,6 +675,7 @@ module.exports = {
   hasInlineBotMention,
   stripLeadingMention,
   extractAndFormatRichMedia,
+  extractFrameAttachments,
   parseRichMedia,
   parseAllRichMedia,
   formatRichMedia,

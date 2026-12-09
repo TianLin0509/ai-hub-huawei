@@ -16,6 +16,12 @@
     </header>
     <div id="quick" class="list"></div>
     <div class="sep" id="quick-sep" hidden></div>
+    <!-- 2026-12-09 实时状态快捷切换（与社区广场双向实时同步） -->
+    <div id="live-wrap" class="live-wrap" hidden>
+      <div class="live-head"><span class="row-title">我的状态</span><button type="button" id="live-auto" class="live-auto" title="恢复由系统自动识别当前工作状态">自动识别</button></div>
+      <div id="live-grid" class="live-grid" role="radiogroup" aria-label="我的实时状态"></div>
+      <div class="sep"></div>
+    </div>
     <div class="label">让助理帮我</div>
     <div id="actions" class="list"></div>
     <div class="sep"></div>

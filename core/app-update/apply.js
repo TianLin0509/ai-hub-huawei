@@ -402,6 +402,24 @@ function stagingPaths(dataDir) {
     progressUi: path.join(root, 'upgrade-progress.ps1') };
 }
 
+// 解包目录（2026-12-09，Issue #687 v5.6.251「更新包解开或校验失败：EPERM, Permission denied: \\?\…」）：
+// 上一次留下的 new 目录里有文件正被杀毒软件扫描、或上次升级脚本还没退出时，Windows 删它报 EPERM/EBUSY。
+// 先按 Node 自带的重试删（约 2 秒）；还删不掉就换一个新的空目录解包，旧目录留到下次再清，不让更新卡在这一步。
+const STAGE_LOCKED = new Set(['EPERM', 'EBUSY', 'EACCES', 'ENOTEMPTY']);
+function freshStageDir(root, base, { rm = fs.rmSync, mkdir = fs.mkdirSync, readdir = fs.readdirSync, now = Date.now } = {}) {
+  // 以前换过的备用目录，能删就顺手删掉，删不掉不管。
+  try { for (const name of readdir(root)) if (/^new-\d+$/.test(name)) { try { rm(path.join(root, name), { recursive: true, force: true }); } catch (_) {} } } catch (_) {}
+  let dir = base;
+  try { rm(base, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }); }
+  catch (error) {
+    if (!STAGE_LOCKED.has(error.code)) throw error;
+    dir = path.join(root, `new-${now()}`);
+    try { rm(dir, { recursive: true, force: true }); } catch (_) {}
+  }
+  mkdir(dir, { recursive: true });
+  return dir;
+}
+
 // 解包并写替换计划；不动安装目录。
 // 普通权限能不能写这个目录（建一个临时文件再删）。Windows 的权限看 ACL，fs.access 判断不准，所以真写一次。
 function canWriteDir(dir) {
@@ -413,8 +431,7 @@ function canWriteDir(dir) {
 function stageIncremental({ dataDir, payloadFile, resourcesDir, version, from, exe, args = [], pid = process.pid, simulateFailure = null, relaunch = true,
   elevateMode = null, leftoverWaitSeconds = 10, expectedAsar = null, progressUi = false, productName = 'AI Hub', launchWaitSeconds = 15 }) {
   const p = stagingPaths(dataDir);
-  fs.rmSync(p.newDir, { recursive: true, force: true });
-  fs.mkdirSync(p.newDir, { recursive: true });
+  p.newDir = freshStageDir(p.root, p.newDir);
   // app.asar 放最后换：中途断掉时版本号还是旧的，下次检查发现文件对不上，会改下完整更新包补齐；反过来就再也不会更新了。
   const unpacked = unpackPayload(payloadFile, p.newDir, { resourcesDir, from, expectedAsar });
   const files = [...unpacked.filter(f => f.path !== 'app.asar'), ...unpacked.filter(f => f.path === 'app.asar')];
@@ -455,4 +472,4 @@ function takeLastResult(dataDir) {
   }
 }
 
-module.exports = { HELPER, PROGRESS_UI, stagingPaths, canWriteDir, stageIncremental, launchHelper, takeLastResult };
+module.exports = { HELPER, PROGRESS_UI, stagingPaths, canWriteDir, freshStageDir, STAGE_LOCKED, stageIncremental, launchHelper, takeLastResult };

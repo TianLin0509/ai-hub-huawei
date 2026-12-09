@@ -41,7 +41,9 @@ function fromInfo(info = {}) {
     mcpProfile: info.mcpProfile || undefined, addDirs: Array.isArray(info.addDirs) && info.addDirs.length ? info.addDirs : undefined,
     // 点名了 API 源的会话（R2）：改回终端后仍走同一个源，口径同 resume-session-handlers 的恢复（没有源 id 的老网关会话 = 默认源）。
     ...(info.companyRoute === 'proxy' && info.companyUpstream === 'gateway'
-      ? { companyRoute: 'proxy', companyUpstream: 'gateway', companyGatewayId: info.companyGatewayId || 'default' } : {}),
+      ? { companyRoute: 'proxy', companyUpstream: 'gateway', companyGatewayId: info.companyGatewayId || 'default' }
+      // 公司模型会话：回落改终端后仍在公司模型线路（2026-12-09 审查 P1-4）。
+      : info.companyRoute === 'proxy' ? { companyRoute: 'proxy' } : {}),
   };
   return opts;
 }

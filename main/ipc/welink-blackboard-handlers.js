@@ -1,11 +1,29 @@
 'use strict';
 const { sharedBlackboard, proxyHint } = require('../../core/company-assistant/welink-blackboard');
 
+// 扫码面板要的全部状态（2026-12-09，#668 v5.6.267「一直显示生成中…」）：以前只传「是不是 waiting」和二维码，
+// 二维码是图片文件、出的是登录网页、排队等锁、失败或已结束时，面板都只会写「生成中…」，失败后整块消失。
+// 现在把阶段、开始时间、原因和下一步一起交给页面；登录成功（ok）或已在线时才收起。
+const SAFE_QR = /^data:image\/(png|svg\+xml|jpeg)[;,]/i;
+function loginFlowView(flow, authState = '') {
+  const p = flow.progress || {}, failed = flow.state === 'failed' || p.phase === 'failed';
+  const qr = !failed && p.phase !== 'scanned' && typeof flow.qr?.value === 'string' && SAFE_QR.test(flow.qr.value) ? flow.qr.value : null;
+  const stage = failed ? 'failed' : flow.state === 'external' ? 'external' : p.phase === 'scanned' ? 'scanned' : flow.state === 'finished' ? 'checking'
+    : qr ? 'qr' : flow.garbled || flow.qr || (p.phase === 'waiting' && !qr) ? 'no-image' : flow.queued ? 'queued' : 'requesting';
+  const cause = failed && flow.cause ? { id: String(flow.cause.id || ''), title: String(flow.cause.title || ''), next: String(flow.cause.next || ''), action: String(flow.cause.action || 'login'), line: String(flow.cause.line || '') } : null;
+  return {
+    active: flow.state !== 'ok' && !(flow.state === 'external' && authState === 'online'),
+    qrSvg: qr, loginUrl: /^https:\/\//i.test(flow.url || '') ? flow.url : null, status: stage, stage,
+    startedAt: Number(flow.startedAt) || 0, elapsed: p.phase === 'waiting' ? Number(p.elapsed) || 0 : null,
+    error: failed ? String((cause && cause.title) || p.reason || flow.error || '') : '', cause,
+  };
+}
+
 function registerWelinkBlackboardIpc(ipcMain, { service = null, getService = () => service, enabled = true, blackboard = enabled ? (service?.blackboard || sharedBlackboard()) : null, sendToRenderer = () => {} } = {}) {
   let lastSummary = '';
   function snapshot() {
     const a = getService(), flow = a?.loginFlow, install = a?.cliInstaller?.snapshot?.();
-    return blackboard.buildSnapshot({ loginFlow: flow ? { active: flow.state === 'waiting', qrSvg: flow.qr?.value || null, url: flow.url || null, status: flow.state, message: flow.progress?.text || (flow.state === 'waiting' ? '等待完成身份确认' : '') } : null,
+    return blackboard.buildSnapshot({ loginFlow: flow ? loginFlowView(flow, blackboard.read()?.auth?.state) : null,
       installFlow: install ? { running: !['idle', 'error', 'done'].includes(install.phase), stage: install.phase, message: install.message || '', proxyHint: install.proxyHint || proxyHint(install.error || '') } : null });
   }
   const digestOf = s => JSON.stringify([{ health: s.health, badgeCount: s.badgeCount, cooldownRemainingSec: s.cooldownRemainingSec, authState: s.auth.state }, s.updatedAt || 0, s.events?.[0]?.id || '', s.loginFlow, s.installFlow]);
@@ -32,6 +50,7 @@ function registerWelinkBlackboardIpc(ipcMain, { service = null, getService = () 
     },
     'find-cli': async () => { const search = await needService().findCli({ force: true }); await needService().refreshWelinkBlackboard(); return { search }; },
     'start-login': async request => ({ flow: await needService().login({ restart: !!request?.restart, clean: !!request?.clean }) }),
+    'cli-login': async () => ({ flow: await needService().openCliLogin() }),
     logout: async request => {
       if (request?.confirmed !== true) throw new Error('请先确认退出 WeLink 登录');
       const result = await needService().logout();
@@ -72,4 +91,4 @@ function registerWelinkBlackboardIpc(ipcMain, { service = null, getService = () 
   const unsubscribe = blackboard.subscribe(changed);
   return { snapshot, changed, dispose: unsubscribe };
 }
-module.exports = { registerWelinkBlackboardIpc };
+module.exports = { registerWelinkBlackboardIpc, loginFlowView };

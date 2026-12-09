@@ -34,12 +34,49 @@
 .cc-pet .fig .pet-seq{background-repeat:no-repeat;background-size:500% 500%;pointer-events:none}
 .cc-pet .fig .pet-seq[hidden]{display:none}
 .cc-pet .fig img.pet-body.seq-hidden{display:none}
-.cc-pet .fig img.ev-wings{position:absolute;left:50%;top:22px;width:82px;height:52px;transform:translateX(-50%);object-fit:contain;pointer-events:none;z-index:1;opacity:.92}
-.cc-pet .fig img.ev-head{position:absolute;left:50%;top:-6px;width:26px;height:26px;transform:translateX(-50%);object-fit:contain;pointer-events:none;z-index:3}
+/* 2026-12-09 伴生小灵 5 阶养成进化 + 手绘星盘光轮（Lv.5 蛋 → Lv.10 破壳团子 → Lv.15 星晶灵+金盘 → Lv.20 守护灵 → Lv.30 迷你星龙+传奇大轮） */
+.cc-pet .fig .ev-aura{position:absolute;inset:0;pointer-events:none;z-index:1}
+.cc-pet .fig .ev-aura[hidden]{display:none}
+.cc-pet .fig .ev-aura .ea-base{position:absolute;left:50%;bottom:5px;width:86px;height:21px;transform:translateX(-50%);border-radius:50%;border:1.5px solid color-mix(in srgb,var(--hw-brand) 48%,transparent);background:radial-gradient(closest-side,color-mix(in srgb,var(--hw-brand) 40%,transparent) 0%,color-mix(in srgb,var(--hw-brand) 16%,transparent) 62%,transparent 100%);animation:cc-ea-breathe 3.8s ease-in-out var(--pet-delay,0ms) infinite}
+.cc-pet .fig .ev-aura[data-evolve="4"] .ea-base,.cc-pet .fig .ev-aura[data-evolve="5"] .ea-base{border-color:color-mix(in srgb,var(--hw-amber) 56%,transparent);background:radial-gradient(closest-side,color-mix(in srgb,var(--hw-amber) 46%,transparent) 0%,color-mix(in srgb,var(--hw-brand) 18%,transparent) 62%,transparent 100%)}
+.cc-pet .fig .ev-aura[data-evolve="6"] .ea-base{width:96px;height:24px;border-width:2px;border-color:color-mix(in srgb,var(--hw-amber) 72%,transparent);background:radial-gradient(closest-side,color-mix(in srgb,var(--hw-amber) 56%,transparent) 0%,color-mix(in srgb,var(--hw-brand) 22%,transparent) 68%,transparent 100%)}
+.cc-pet .fig .ev-aura img.ea-wheel{position:absolute;left:50%;top:48%;width:100px;height:100px;object-fit:contain;opacity:.92;filter:drop-shadow(0 0 5px color-mix(in srgb,var(--hw-amber) 45%,transparent));transform:translate(-50%,-50%);animation:cc-wheel-spin 42s linear infinite;pointer-events:none}
+.cc-pet .fig .ev-aura img.ea-wheel.legend{width:112px;height:112px;opacity:.96;filter:drop-shadow(0 0 7px color-mix(in srgb,var(--hw-amber) 62%,transparent));animation-duration:50s}
+@keyframes cc-wheel-spin{from{transform:translate(-50%,-50%) rotate(0deg)}to{transform:translate(-50%,-50%) rotate(360deg)}}
+.cc-pet .fig .ev-aura .ea-ring{display:none;position:absolute;left:50%;top:56%;width:92px;height:30px;border-radius:50%;border:1.5px solid color-mix(in srgb,var(--hw-brand) 48%,transparent);transform:translate(-50%,-50%) rotate(-15deg);animation:cc-ea-ring 5.4s ease-in-out var(--pet-delay,0ms) infinite}
+.cc-pet .fig .ev-aura[data-evolve="5"] .ea-ring.r1,.cc-pet .fig .ev-aura[data-evolve="6"] .ea-ring.r1{display:block;border-color:color-mix(in srgb,var(--hw-amber) 56%,transparent)}
+.cc-pet .fig .ev-aura[data-evolve="6"] .ea-ring.r2{display:block;width:82px;height:26px;border-color:color-mix(in srgb,var(--hw-brand) 48%,transparent);transform:translate(-50%,-50%) rotate(16deg);animation:cc-ea-ring-alt 6.2s ease-in-out var(--pet-delay,0ms) infinite}
+.cc-pet .fig .ev-aura .ea-orb{display:none;position:absolute;width:5px;height:5px;border-radius:50%;background:var(--hw-surface);box-shadow:0 0 5px 1.5px color-mix(in srgb,var(--hw-brand) 65%,transparent)}
+.cc-pet .fig .ev-aura[data-evolve="2"] .ea-orb.o1{display:block;right:8px;bottom:24px;width:4px;height:4px;animation:cc-ea-orb 4.2s ease-in-out var(--pet-delay,0ms) infinite}
+.cc-pet .fig .ev-aura[data-evolve="3"] .ea-orb.o1,.cc-pet .fig .ev-aura[data-evolve="4"] .ea-orb.o1,.cc-pet .fig .ev-aura[data-evolve="5"] .ea-orb.o1,.cc-pet .fig .ev-aura[data-evolve="6"] .ea-orb.o1{display:block;left:6px;top:48px;animation:cc-ea-orb 4.4s ease-in-out var(--pet-delay,0ms) infinite}
+.cc-pet .fig .ev-aura[data-evolve="3"] .ea-orb.o2,.cc-pet .fig .ev-aura[data-evolve="4"] .ea-orb.o2,.cc-pet .fig .ev-aura[data-evolve="5"] .ea-orb.o2,.cc-pet .fig .ev-aura[data-evolve="6"] .ea-orb.o2{display:block;right:6px;top:34px;width:4.5px;height:4.5px;animation:cc-ea-orb 5s ease-in-out -1.6s infinite}
+.cc-pet .fig .ev-aura[data-evolve="4"] .ea-orb,.cc-pet .fig .ev-aura[data-evolve="5"] .ea-orb,.cc-pet .fig .ev-aura[data-evolve="6"] .ea-orb{box-shadow:0 0 6px 2px color-mix(in srgb,var(--hw-amber) 72%,transparent)}
+.cc-pet .fig .ev-aura[data-evolve="6"] .ea-orb.o3{display:block;right:14px;top:14px;width:4.5px;height:4.5px;animation:cc-ea-orb 4.8s ease-in-out -2.6s infinite}
+.cc-pet .fig img.ev-spirit{position:absolute;left:-14px;top:4px;width:30px;height:30px;object-fit:contain;pointer-events:none;z-index:4;filter:drop-shadow(0 2px 5px color-mix(in srgb,var(--hw-brand) 48%,transparent));animation:cc-spirit-bob 3.6s ease-in-out var(--pet-delay,0ms) infinite}
+.cc-pet .fig img.ev-spirit[data-stage="2"]{left:-10px;top:auto;bottom:8px;width:24px;height:24px;transform-origin:50% 90%;animation:cc-egg-rock 4.2s ease-in-out var(--pet-delay,0ms) infinite}
+.cc-pet .fig img.ev-spirit[data-stage="3"]{left:-14px;top:auto;bottom:8px;width:29px;height:29px;transform-origin:50% 90%;animation:cc-hatch-hop 2.8s ease-in-out var(--pet-delay,0ms) infinite}
+.cc-pet .fig img.ev-spirit[data-stage="4"]{left:-16px;top:4px;width:31px;height:31px}
+.cc-pet .fig img.ev-spirit[data-stage="5"]{left:-18px;top:-2px;width:34px;height:34px;filter:drop-shadow(0 2px 6px color-mix(in srgb,var(--hw-amber) 58%,transparent))}
+.cc-pet .fig img.ev-spirit[data-stage="6"]{left:-24px;top:-8px;width:44px;height:44px;filter:drop-shadow(0 2px 8px color-mix(in srgb,var(--hw-amber) 68%,transparent))}
+.cc-pet.flip .fig img.ev-spirit{left:auto;right:-14px}
+.cc-pet.flip .fig img.ev-spirit[data-stage="2"]{left:auto;right:-10px}
+.cc-pet.flip .fig img.ev-spirit[data-stage="3"]{left:auto;right:-14px}
+.cc-pet.flip .fig img.ev-spirit[data-stage="4"]{left:auto;right:-16px}
+.cc-pet.flip .fig img.ev-spirit[data-stage="5"]{left:auto;right:-18px}
+.cc-pet.flip .fig img.ev-spirit[data-stage="6"]{left:auto;right:-24px}
+.cc-pet[data-evolve="4"]:not(.me) .nm{border-color:color-mix(in srgb,var(--hw-amber) 55%,var(--hw-line))}
+.cc-pet[data-evolve="5"]:not(.me) .nm{border-color:color-mix(in srgb,var(--hw-amber) 72%,var(--hw-brand))}
+.cc-pet[data-evolve="6"]:not(.me) .nm{border-color:var(--hw-amber);box-shadow:0 2px 8px color-mix(in srgb,var(--hw-amber) 32%,transparent)}
 .cc-pet .fig img[hidden]{display:none}
+@keyframes cc-ea-breathe{0%,100%{opacity:.76;transform:translateX(-50%) scale(.96)}50%{opacity:1;transform:translateX(-50%) scale(1.04)}}
+@keyframes cc-ea-ring{0%,100%{opacity:.65;transform:translate(-50%,-50%) rotate(-17deg) scale(.97)}50%{opacity:1;transform:translate(-50%,-50%) rotate(-12deg) scale(1.03)}}
+@keyframes cc-ea-ring-alt{0%,100%{opacity:.55;transform:translate(-50%,-50%) rotate(18deg) scale(1.02)}50%{opacity:.92;transform:translate(-50%,-50%) rotate(13deg) scale(.96)}}
+@keyframes cc-ea-orb{0%,100%{opacity:.45;transform:translate(0,3px) scale(.78)}50%{opacity:1;transform:translate(2px,-6px) scale(1.12)}}
+@keyframes cc-egg-rock{0%,60%,100%{transform:rotate(0deg)}72%{transform:rotate(-8deg)}84%{transform:rotate(6deg)}92%{transform:rotate(-3deg)}}
+@keyframes cc-hatch-hop{0%,100%{transform:translateY(0)}45%{transform:translateY(-4px)}}
+@keyframes cc-spirit-bob{0%,100%{transform:translateY(0) rotate(-3deg)}50%{transform:translateY(-5px) rotate(3deg)}}
 /* 全部 9 个形象缩略图均自带透明底全身立绘：直接无边框立在地面上，与完整形象画风 100% 统一 */
 .cc-pet.thumb .fig img.pet-body{width:86px;height:86px;margin:6px 5px 4px;object-fit:contain;filter:drop-shadow(0 2px 3px rgba(var(--rgb-overlay),.22))}
-.cc-pet.thumb .fig img.ev-head{top:-4px;width:24px;height:24px}
 .cc-pet.flip .fig{transform:scaleX(-1)}
 .cc-pet.walk .fig img.pet-body,.cc-pet.walk .fig .pet-seq{animation:cc-hop .42s ease-in-out infinite}
 .cc-pet.off .fig img,.cc-pet.off .fig .pet-seq{filter:grayscale(1);opacity:.55;animation:none}

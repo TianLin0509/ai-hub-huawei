@@ -214,7 +214,7 @@ test('snapshot health, lockHolder and red-zone advice derive from shared state',
 test('nine IPC channels, confirmed logout, event-driven summary dedupe and persistent policy', async t => {
   const { board } = fixture(t); let logouts = 0;
   const app = ipc(board, { service: { blackboard: board, logout: async () => { logouts++; return { ok: true }; } } });
-  assert.equal(app.handlers.size, 9); assert.equal((await app.invoke('logout', {})).ok, false); assert.equal(logouts, 0);
+  assert.equal(app.handlers.size, 10); assert.equal((await app.invoke('logout', {})).ok, false); assert.equal(logouts, 0);
   assert.equal((await app.invoke('logout', { confirmed: true })).ok, true); assert.equal(logouts, 1); assert.equal(board.read().auth.state, 'signed_out');
   const count = app.events.length;
   await app.invoke('snapshot'); await app.invoke('snapshot'); assert.equal(app.events.length, count);
@@ -420,7 +420,7 @@ test('P2-4/P2-5/P2-7: managed cli.source preserved, AUTH_FAILURE & --version sta
   const handlers = new Map();
   const reg = registerWelinkBlackboardIpc({ handle: (n, f) => handlers.set(n, f) }, { enabled: false, blackboard: fakeBoard });
   assert.equal(diskReads, 0);
-  assert.equal(handlers.size, 9);
+  assert.equal(handlers.size, 10);
   assert.equal((await handlers.get('welink-blackboard:snapshot')(null, {})).ok, false);
   reg.dispose();
   // Passing no blackboard at all with enabled=false also does not throw or read disk.

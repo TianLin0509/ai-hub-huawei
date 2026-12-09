@@ -71,7 +71,20 @@ function ownerAway(ms, habits) {
   return hours[shanghaiHour(ms)] < max * OWNER_AWAY_RATIO;
 }
 
-// ctx：{ now, fullscreen, speaking, speakingTone, speakingKind, assistantBusy, sessionsBusy, idleSec, quotaLow, pettedAt, habits }
+// 实时工作状态联动（2026-12-09）：检测到外部正在写代码 / 做 PPT / 写文档 / 查资料时，桌宠陪着敲键盘；右键菜单提供常用 8 种快捷状态。
+const LIVE_WORK_STATUSES = Object.freeze(['coding', 'working', 'ppt', 'writing', 'research', 'discuss']);
+const LIVE_MENU_STATUSES = Object.freeze([
+  { id: 'coding', label: '写代码', img: 'coding' },
+  { id: 'meeting', label: '开会中', img: 'meeting' },
+  { id: 'ppt', label: '做PPT', img: 'ppt' },
+  { id: 'writing', label: '写文档', img: 'writing' },
+  { id: 'focus', label: '专注中', img: 'focus' },
+  { id: 'coffee', label: '喝咖啡', img: 'coffee' },
+  { id: 'lunch', label: '干饭中', img: 'lunch' },
+  { id: 'sleep', label: '小憩中', img: 'sleep' },
+]);
+
+// ctx：{ now, fullscreen, speaking, speakingTone, speakingKind, assistantBusy, sessionsBusy, workActive, liveSleep, idleSec, quotaLow, pettedAt, habits }
 // sessionsBusy（2026-11-09）：有会话正在跑时桌宠陪着敲键盘，看一眼就知道活还没干完。
 function decidePose(ctx = {}) {
   const now = Number(ctx.now) || Date.now();
@@ -81,7 +94,8 @@ function decidePose(ctx = {}) {
     // 只为完成类好消息欢呼；等回复、到点提醒、新版本和闲聊都平静地说。
     return ['session', 'web', 'answer', 'growth'].includes(ctx.speakingKind) ? 'happy' : 'idle';
   }
-  if (ctx.assistantBusy || Number(ctx.sessionsBusy) > 0) return 'typing';
+  if (ctx.liveSleep) return 'sleep';
+  if (ctx.assistantBusy || Number(ctx.sessionsBusy) > 0 || ctx.workActive) return 'typing';
   const petted = Number(ctx.pettedAt) > 0 && now - Number(ctx.pettedAt) < PETTED_AWAKE_MS;
   const idle = Number(ctx.idleSec) || 0;
   if (idle >= IDLE_SLEEP_SEC || (ownerAway(now, ctx.habits) && !petted && idle >= NIGHT_IDLE_SLEEP_SEC)) return 'sleep';
@@ -507,6 +521,8 @@ function failureNotice(session, sessionId, failedAt, message, assistantPurposes 
 module.exports = {
   ASSISTANT_ACTIONS,
   IDLE_SLEEP_SEC,
+  LIVE_MENU_STATUSES,
+  LIVE_WORK_STATUSES,
   MAX_PER_HOUR,
   MODES,
   NOTIFY_SHOW_MS,

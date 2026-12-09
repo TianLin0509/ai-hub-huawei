@@ -214,7 +214,7 @@ function memberSaveRequests(slots, providers) {
   return requests;
 }
 
-function cardsFor(kind, provider, status, pick, { codeagentInstalled = null } = {}) {
+function cardsFor(kind, provider, status, pick, { codeagentInstalled = null, keepCompany = false } = {}) {
   if (!COMPANY_KINDS.has(kind) || !provider) return [];
   const gatewayCards = gatewayModels(provider).map(m => ({ id: 'gw:' + m.id, model: m.id, name: m.id, detail: '', source: 'gateway', sourceText: provider.gatewayLabel || 'API 网关',
     gatewayId: 'default', state: 'ready', statusText: m.note || '用部门 API key', tip: '经本机反代转给 API 网关，用你保存的部门 API key，不走 CodeAgent 账号。网关排队时首字可能要等 10–30 秒。',
@@ -258,7 +258,8 @@ function cardsFor(kind, provider, status, pick, { codeagentInstalled = null } = 
   }
   // 正走 API 网关的工具，网关模型卡排在最前；否则排在公司模型后面。
   // 走 API 网关的用户多半没有 CodeAgent：公司模型此刻用不了就不显示那两张卡，免得一屏「公司上游信息不全」（E2E 截图发现）。
-  if (onGateway(provider)) return [...gatewayCards, ...cards.filter(c => c.source !== 'company' || c.state === 'ready' || c.checked)];
+  // keepCompany（模型下拉清单用）：不按「此刻就绪」藏公司模型——固定在公司模型线路的老会话，反代启动中、限流冷却时也要能选（2026-12-09 审查 P1-2）。
+  if (onGateway(provider)) return [...gatewayCards, ...cards.filter(c => c.source !== 'company' || keepCompany || c.state === 'ready' || c.checked)];
   const companyCount = companyModels(provider).length;
   if (gatewayCards.length) return [...cards.slice(0, companyCount), ...gatewayCards, ...cards.slice(companyCount)];
   // 还没配 API 网关（11-19 同事反馈找不到入口）：放一张「用部门 API key」卡，点了在卡下就地配置。
@@ -276,7 +277,8 @@ function cardsFor(kind, provider, status, pick, { codeagentInstalled = null } = 
 function modelOptions(kind, provider, status, { codeagentInstalled = null } = {}) {
   const company = new Map(companyModels(provider).map(m => [m.id, m]));
   const out = [];
-  for (const c of cardsFor(kind, provider, status, null, { codeagentInstalled })) {
+  // 本机装了 CodeAgent 时公司模型一律进清单（不看反代此刻是否就绪）：全局切到网关后，固定在公司模型线路的会话仍要选得到（2026-12-09 审查 P1-2）。
+  for (const c of cardsFor(kind, provider, status, null, { codeagentInstalled, keepCompany: true })) {
     // 本机没有 CodeAgent 时公司模型用不了：没就绪的不进清单（R49 审查 P1-3；卡片上仍显示并写明原因）。
     if (c.source === 'company') { if (codeagentInstalled !== false || c.state === 'ready') out.push({ id: c.id, label: company.get(c.id)?.label || c.id, route: 'company' }); }
     else if (c.source === 'gateway') out.push({ id: c.model, label: `${c.model}（${c.sourceText || 'API 网关'}）`, route: 'gateway', gatewayId: c.gatewayId || 'default' });

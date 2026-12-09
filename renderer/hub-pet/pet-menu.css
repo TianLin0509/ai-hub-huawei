@@ -107,3 +107,18 @@ html, body { margin: 0; padding: 0; background: transparent; overflow: hidden;
 .roles .more { width: auto; padding: 0 10px; border-radius: 17px; font: inherit; font-size: 12px; color: var(--pet-accent); background: var(--pet-hover); height: 26px; }
 .roles .more:hover { box-shadow: 0 0 0 1px var(--pet-focus); }
 .roles:empty::before { content: '暂无可用形象，可在桌宠设置里下载'; font-size: 12px; color: var(--pet-muted); line-height: 26px; }
+
+/* 实时状态快捷切换（2026-12-09）：紧凑 2 列胶囊，不拉高菜单 */
+.live-wrap[hidden] { display: none; }
+.live-head { display: flex; align-items: center; justify-content: space-between; padding: 4px 10px 4px; }
+.live-head .row-title { padding: 0; }
+.live-auto { border: 0; background: none; padding: 1px 6px; border-radius: 6px; font: inherit; font-size: 11px; color: var(--pet-muted); cursor: default; }
+.live-auto.manual { color: var(--pet-accent); background: var(--pet-hover); font-weight: 600; }
+.live-auto.manual:hover { box-shadow: 0 0 0 1px var(--pet-focus); }
+.live-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; padding: 0 8px 4px; }
+.live-grid button { display: flex; align-items: center; gap: 5px; height: 26px; padding: 0 7px; border: 0; border-radius: 7px;
+  background: var(--pet-segmented); color: var(--pet-text); font: inherit; font-size: 11.5px; cursor: default; min-width: 0; }
+.live-grid button:hover { background: var(--pet-hover); color: var(--pet-ink); }
+.live-grid button.on { background: var(--pet-hover); color: var(--pet-accent); font-weight: 600; box-shadow: inset 0 0 0 1px var(--pet-accent); }
+.live-grid button img { width: 16px; height: 16px; object-fit: contain; flex: 0 0 auto; }
+.live-grid button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
