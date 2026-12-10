@@ -1,0 +1,404 @@
+'use strict';
+// 会话栏 S2「单行极简 + 悬停展开」（2026-12-09 用户选定的会话栏方案 S2）。
+//   每个会话一行 28px：[折叠键][状态图形][标题 + 标签][未读条数][后端 logo][时间槽]。
+//   状态只说一次：行首图形（图形 + 颜色双编码，色弱也分得清），右侧时间槽给「!」「等你」或本轮计时。
+//   五态（工作 / 等待 / 决策 / 卡住 / 完结）+ 空闲，另有唤醒中 / 休眠 / 状态未知；「新回复」不算状态，用加粗 + 红色条数表示。
+//   悬停 0.3 秒在这一行正下方浮出进展一句话（浮层挂在 body 上，不盖住这一行本身、不推开下面的行，列表不重排）；选中的行原地多一行进展。
+// 这里只放纯函数和交互控制器；行的拼装仍在 renderer/session-list-renderer.js（appendItem）。
+
+const PREF_KEY = 'hubSidebarS2';
+
+const STATES = {
+  work: { name: '工作', tip: '正在干活（右侧是这一轮的计时）' },
+  wait: { name: '等待', tip: '在等下级成员或外部作业，正常' },
+  decide: { name: '决策', tip: '等你拍板或回应（右侧「等你」）' },
+  stuck: { name: '卡住', tip: '卡住或出错（右侧「!」，悬停看原因）' },
+  done: { name: '完结', tip: '这件事已完成' },
+  idle: { name: '空闲', tip: '空闲' },
+  wake: { name: '唤醒中', tip: '正在唤醒原生 CLI 与历史上下文' },
+  dorm: { name: '休眠', tip: '休眠中，点开唤醒' },
+  unknown: { name: '状态未知', tip: '暂时拿不到运行状态' },
+};
+// 越小越要紧：折叠的负责人行尾、目录头用它挑「最要紧的一个」。
+const RANK = { stuck: 0, decide: 1, work: 2, wake: 3, wait: 4, unknown: 5, done: 6, idle: 7, dorm: 8 };
+const PROGRESS_ONGOING = new Set(['ok', 'risk', 'stale']);
+
+function isEnabled(storage) {
+  try { return storage?.getItem?.(PREF_KEY) !== 'off'; } catch { return true; }
+}
+
+/**
+ * 把现有的运行状态（侧栏 dotCls：run / start / wait / error / unread / dorm / idle / unknown）和进展卡状态
+ * （progress-view.js statusOf：ok / risk / stuck / done / decide / stale / unknown）合成一个 S2 状态。
+ * 顺序就是优先级：出错 > 等你 > 唤醒 > 在跑 > 休眠 > 进展卡写的卡住 / 完结 > 成员在跑（负责人等待）> 进展卡在推进（等待）> 空闲。
+ */
+function stateOf({ dot = 'idle', progress = '', dormant = false, membersBusy = false } = {}) {
+  if (dot === 'error') return 'stuck';
+  if (dot === 'wait' || progress === 'decide') return 'decide';
+  if (dot === 'start') return 'wake';
+  if (dot === 'run') return 'work';
+  if (dormant || dot === 'dorm') return 'dorm';
+  if (progress === 'stuck') return 'stuck';
+  if (dot === 'unknown') return 'unknown';
+  if (progress === 'done') return 'done';
+  if (membersBusy) return 'wait';
+  if (PROGRESS_ONGOING.has(progress)) return 'wait';
+  return 'idle';
+}
+
+function worst(states) {
+  let best = null;
+  for (const s of states || []) if (STATES[s] && (best === null || RANK[s] < RANK[best])) best = s;
+  return best || 'idle';
+}
+
+const defaultEsc = v => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+function glyphHtml(state, { tip = '', escapeHtml = defaultEsc, small = false } = {}) {
+  const def = STATES[state] || STATES.idle;
+  const key = STATES[state] ? state : 'idle';
+  const text = tip ? `${def.name} · ${String(tip).slice(0, 80)}` : def.name;
+  // 图形由 CSS 遮罩画（styles/sidebar-s2.css），这里只给一个空元素，几百行时解析与比对都便宜。
+  return `<i class="s2-st${small ? ' s2-st-sm' : ''}" data-s2="${key}" role="img" title="${escapeHtml(text)}" aria-label="${escapeHtml(def.name)}"></i>`;
+}
+
+// 未读：有条数写红色数字（只有这里用红色），没条数但有新回复给一个品牌色小点。
+function unreadHtml(count, hasNew, { escapeHtml = defaultEsc } = {}) {
+  const n = Math.max(0, Math.floor(Number(count) || 0));
+  const tip = `${n} 条未读`;
+  if (n > 0) return `<span class="s2-un" title="${escapeHtml(tip)}" aria-label="${escapeHtml(tip)}">${n > 99 ? '99+' : n}</span>`;
+  return hasNew ? '<span class="s2-nd" title="有新回复" aria-label="有新回复"></span>' : '';
+}
+
+// 负责人 / 群聊折叠后行尾的「+N 人 + 最要紧的状态」：不展开也知道子树里有没有卡住的。
+function aggHtml(count, state, { escapeHtml = defaultEsc } = {}) {
+  if (!count) return '';
+  const def = STATES[state] || STATES.idle;
+  const tip = `${count} 个成员已收起；最要紧：${def.name}`;
+  return `<span class="s2-agg" title="${escapeHtml(tip)}">+${count}${RANK[state] <= RANK.wait ? glyphHtml(state, { escapeHtml, small: true }) : ''}</span>`;
+}
+
+// 只有负责人 / 群聊有折叠键；其余行不放空槽，靠 CSS 给状态图形让出同样宽度（少一个节点，几百行时省重画）。
+function caretHtml(buttonHtml) {
+  return buttonHtml ? `<span class="s2-car">${buttonHtml}</span>` : '';
+}
+
+function stateName(state) { return (STATES[state] || STATES.idle).name; }
+
+// 选中行原地展开、悬停浮层共用的第二行：进展一句话 + 「状态 · 身份/型号」。
+function detailLineHtml(info, { escapeHtml = defaultEsc, actionsHtml = '' } = {}) {
+  if (!info) return '';
+  // 进展正文、待拍板的问题、会话名、型号是用户 / AI 的原文，标 data-i18n-skip 不让英文界面去改写；固定前缀照常翻译。
+  const line = info.line ? `${info.ghost ? '<span class="s2-ghost">［代写］</span>' : ''}${info.prefix ? `<span class="s2-muted">${escapeHtml(info.prefix)}</span>` : ''}<span data-i18n-skip>${escapeHtml(info.line)}</span>` : '<span class="s2-muted">未写进展卡</span>';
+  const ask = info.ask ? `<div class="s2-ask"><span>等你拍板：</span><span data-i18n-skip>${escapeHtml(info.ask)}</span></div>` : '';
+  // 告警是 Hub 自己生成的提示文字（如「上轮未完成：…」），照常翻译。
+  const warn = info.warn ? `<div class="s2-warn">${escapeHtml(String(info.warn).slice(0, 160))}</div>` : '';
+  // 角色（「成员 m1」「负责人 · 3 名成员」）各占一个节点才能整段命中词典；型号是原文不翻。
+  const parts = [
+    info.role ? `<span>${escapeHtml(info.role)}</span>${info.roleNote ? `<span>${escapeHtml(info.roleNote)}</span>` : ''}` : '',
+    info.model ? `<span data-i18n-skip>${escapeHtml(info.model)}</span>` : '',
+    info.when ? `<span>${escapeHtml(info.when)}</span>` : '',
+  ].filter(Boolean);
+  const meta = parts.length ? '<span class="s2-meta"><span class="s2-dot">·</span>' + parts.join('<span class="s2-dot">·</span>') + '</span>' : '';
+  return `<div class="s2-l2"><div class="s2-pg">${line}</div>${ask}${warn}<div class="s2-mt"><b class="s2-stn" data-s2="${escapeHtml(info.state || 'idle')}">${escapeHtml(stateName(info.state))}</b>${meta}${actionsHtml}</div></div>`;
+}
+
+/**
+ * 悬停浮层 + 多选 + 左右键折叠。全部挂在列表容器上（列表节点会被原地复用，事件统一委托）。
+ * getInfo(id) 取这一行的进展信息（渲染时记下的）；openMenu(id, x, y) 打开现有右键菜单。
+ * 浮层贴在这一行的正下方（下面放不下就贴在正上方），从不盖住这一行本身：折叠键、群聊成员 logo、
+ * Ctrl+点击多选、拖拽起手都还落在原来的行上（S2 审查 P0-2）。浮层出现后这一行不再弹全局悬停卡，
+ * 两张卡不叠在一起抢鼠标（P0-1）；标题全文、告警原因改由浮层给出。
+ */
+function installSidebarS2({ document: doc = globalThis.document, listEl, getInfo = () => null, openMenu = () => {},
+  onMultiChange = () => {}, onToggle = () => false, hoverDelay = 300 } = {}) {
+  if (!doc || !listEl) return null;
+  const win = doc.defaultView || globalThis;
+  const multi = new Set();
+  let peek = null, timer = null, hoverId = null, hoverRow = null, quietRow = null, hoverTop = 0;
+  const tipCard = () => doc.__hubTooltip?.element || doc.getElementById?.('hub-tip') || null;
+  const inTip = node => { const card = tipCard(); return !!(card && node && card.contains?.(node)); };
+
+  function ensurePeek() {
+    if (peek && peek.isConnected) return peek;
+    peek = doc.createElement('div');
+    peek.className = 's2-peek'; peek.id = 'sidebar-s2-peek'; peek.hidden = true;
+    peek.setAttribute('role', 'tooltip');
+    doc.body.appendChild(peek);
+    // 只有回到这一行本身（或移进悬停卡）才保留；移到别的行由列表的 mouseover 接手，移到目录头、工具行、留白都收起（复审 r2 P1-1）。
+    peek.addEventListener('mouseleave', event => { const to = event.relatedTarget; if ((hoverRow && hoverRow.contains(to)) || inTip(to)) return; hidePeek('peek-leave'); });
+    // 浮层是这一行的延伸：点它等于点这一行，Ctrl+点击等于在这一行上多选；右键同样是这一行的菜单。
+    peek.addEventListener('click', event => {
+      const id = peek.dataset.id; if (!id) return;
+      event.preventDefault(); event.stopPropagation();
+      const row = rowById(id);
+      const menuBtn = event.target?.closest?.('[data-s2-act="menu"]');
+      // 先量按钮位置再收起浮层：收起后按钮 display:none，量出来恒为 (0, 0)（P0-1）。
+      const r = menuBtn ? menuBtn.getBoundingClientRect() : null;
+      hidePeek('peek-click');
+      if (menuBtn) { openMenu(id, r.left, r.bottom + 4); return; }
+      if ((event.ctrlKey || event.metaKey) && row?.dataset?.sessionId) { toggleMulti(row); return; }
+      if (row) { row.focus?.({ preventScroll: true }); row.click(); }
+    });
+    peek.addEventListener('contextmenu', event => {
+      const id = peek.dataset.id; if (!id) return;
+      event.preventDefault(); hidePeek('peek-menu'); openMenu(id, event.clientX, event.clientY);
+    });
+    return peek;
+  }
+  const rowId = row => row?.dataset?.sessionId || row?.dataset?.meetingId || '';
+  // 「助理」页签（.sidebar-bg-section）里有同一会话的隐藏副本（0×0），只认看得见的那一行（复审 r2 P1-2）。
+  const rowById = id => [...listEl.querySelectorAll('.session-item')].find(r => rowId(r) === id && (!r.getClientRects || r.getClientRects().length > 0)) || null;
+
+  function quiet(row) {
+    if (quietRow && quietRow !== row) quietRow.removeAttribute('data-no-hub-tip');
+    quietRow = row || null;
+    if (quietRow) quietRow.setAttribute('data-no-hub-tip', '');
+  }
+  function hidePeek(reason = '') {
+    if (peek && !peek.hidden) peek.dataset.lastHide = typeof reason === 'string' ? reason : reason?.type || '';
+    if (timer) { win.clearTimeout(timer); timer = null; }
+    hoverId = null; hoverRow = null; quiet(null);
+    if (peek) { peek.hidden = true; peek.classList.remove('show'); delete peek.dataset.id; }
+  }
+  function showPeek(row) {
+    const id = rowId(row);
+    if (!id || !row.isConnected) return;
+    const info = getInfo(id);
+    if (!info) return;
+    const p = ensurePeek();
+    // 标题被省略号截断时，浮层第一行给全文。
+    const titleEl = row.querySelector('.sl-title');
+    const full = info.title && titleEl && titleEl.scrollWidth > titleEl.clientWidth + 1 ? `<div class="s2-peek-title" data-i18n-skip>${defaultEsc(info.title)}</div>` : '';
+    const urgent = info.state === 'decide' || info.state === 'stuck';
+    p.innerHTML = full + detailLineHtml(info, { actionsHtml: `<span class="s2-sp"></span><button type="button" class="s2-act${urgent ? ' primary' : ''}" data-s2-act="open">${urgent ? '去处理' : '打开'}</button><button type="button" class="s2-act" data-s2-act="menu" aria-label="更多操作（同右键菜单）">⋯</button>` });
+    p.dataset.id = id;
+    // 这一行和浮层上不再弹全局悬停卡（浮层已经给了全文和原因），已经弹出来的收掉。
+    quiet(row);
+    const tip = doc.__hubTooltip;
+    if (tip?.anchor && row.contains(tip.anchor)) tip.hide?.();
+    const r = row.getBoundingClientRect(), box = listEl.getBoundingClientRect();
+    p.style.left = r.left + 'px'; p.style.width = r.width + 'px'; p.style.top = r.bottom + 'px'; p.dataset.rowTop = String(r.top);
+    p.hidden = false;
+    // 下面放不下就贴在这一行正上方，仍不盖住这一行。
+    const h = p.offsetHeight;
+    if (r.bottom + h > box.bottom - 2 && r.top - h >= box.top + 2) { p.style.top = (r.top - h) + 'px'; p.dataset.side = 'top'; } else p.dataset.side = 'bottom';
+    p.classList.add('show');
+  }
+  listEl.addEventListener('mouseover', event => {
+    const row = event.target?.closest?.('.session-item');
+    if (!row || !listEl.contains(row)) {
+      // 移到目录头、工具行、留白：收起浮层并取消没到点的悬停计时（复审 r2 P1-1）。
+      // 但后台重绘替换节点时，浏览器会对列表容器补发一次 mouseover，指针其实还停在这一行上：
+      // 稍等一拍用 :hover 核实指针确实离开了这一行和浮层，才收起（一次性计时，不常驻）。
+      if (!hoverId && !timer) return;
+      const at = hoverId;
+      win.setTimeout(() => {
+        if (hoverId !== at) return;
+        const cur = at ? rowById(at) : null;
+        if (cur && cur.matches?.(':hover')) { hoverRow = cur; return; }
+        if (peek && !peek.hidden && peek.matches?.(':hover')) return;
+        hidePeek('over-non-row');
+      }, 60);
+      return;
+    }
+    const id = rowId(row);
+    if (!id || row.classList.contains('selected') || row.classList.contains('resident-placeholder')) { if (hoverId) hidePeek('over-selected'); return; }
+    if (id === hoverId && row === hoverRow) return;
+    hidePeek();
+    hoverId = id; hoverRow = row; hoverTop = listEl.scrollTop || 0;
+    timer = win.setTimeout(() => { timer = null; if (hoverRow === row && !row.matches?.(':active')) showPeek(row); }, hoverDelay);
+  });
+  listEl.addEventListener('mouseleave', event => {
+    const to = event.relatedTarget;
+    if ((peek && peek.contains(to)) || inTip(to)) return;
+    hidePeek('list-leave');
+  });
+  // 只有列表真的滚动了才收起：整栏重画会先拆再恢复 scrollTop（session-list-renderer.js 末尾），也会触发一次 scroll，
+  // 位置没变就不该把浮层冲掉（否则列表不在顶部时，后台每次重画都会让浮层闪掉）。
+  listEl.addEventListener('scroll', () => { if (Math.abs((listEl.scrollTop || 0) - hoverTop) >= 1) hidePeek('scroll'); }, { passive: true });
+  for (const type of ['pointerdown', 'contextmenu', 'dragstart', 'wheel']) listEl.addEventListener(type, hidePeek, { passive: true });
+  // 列表本身变了尺寸（侧栏收起 / 拖宽 / 切页签）就收起：浮层是按行的位置贴上去的。只在尺寸变化时回调，不常驻。
+  if (typeof win.ResizeObserver === 'function') {
+    let first = true;
+    new win.ResizeObserver(() => { if (first) { first = false; return; } if (peek && !peek.hidden) hidePeek('list-resize'); }).observe(listEl);
+  }
+  // 侧栏收起 / 展开（#app-container 的 sidebar-collapsed 类）时收起：收起动画期间列表尺寸未必已变。只在类名变化时回调。
+  const shell = doc.getElementById?.('app-container');
+  if (shell && typeof win.MutationObserver === 'function') {
+    new win.MutationObserver(() => { if (peek && !peek.hidden) hidePeek('sidebar-toggle'); }).observe(shell, { attributes: true, attributeFilter: ['class'] });
+  }
+  // 窗口真的变了尺寸才收起（截图、DevTools 等也会发 resize / blur，不该把浮层冲掉）。
+  let winSize = `${win.innerWidth}x${win.innerHeight}`;
+  win.addEventListener?.('resize', () => { const now = `${win.innerWidth}x${win.innerHeight}`; if (now !== winSize) { winSize = now; hidePeek(); } });
+
+  function toggleMulti(row) {
+    const id = rowId(row);
+    if (multi.has(id)) multi.delete(id); else multi.add(id);
+    row.classList.toggle('s2-multi', multi.has(id));
+    hidePeek();
+    onMultiChange([...multi]);
+  }
+  // Ctrl+点击多选：在捕获阶段截住，原来的「按下记录、松开切换」不接手。
+  const multiTarget = event => {
+    if (!(event.ctrlKey || event.metaKey) || event.button !== 0) return null;
+    const row = event.target?.closest?.('.session-item[data-session-id]');
+    return row && listEl.contains(row) ? row : null;
+  };
+  listEl.addEventListener('pointerdown', event => {
+    const row = multiTarget(event); if (!row) return;
+    event.preventDefault(); event.stopImmediatePropagation();
+    toggleMulti(row);
+  }, true);
+  for (const type of ['pointerup', 'click', 'mousedown']) listEl.addEventListener(type, event => {
+    if (multiTarget(event)) { event.preventDefault(); event.stopImmediatePropagation(); }
+  }, true);
+  // Esc 清掉多选。
+  doc.addEventListener?.('keydown', event => {
+    if (event.key === 'Escape' && multi.size) { multi.clear(); onMultiChange([]); }
+  });
+  // ←→ 收起 / 展开负责人或群聊（↑↓ Enter 原来就有）。
+  listEl.addEventListener('keydown', event => {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return;
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    const row = event.target?.closest?.('.session-item');
+    if (!row || event.target !== row) return;
+    if (onToggle(rowId(row), event.key === 'ArrowRight', row)) { event.preventDefault(); event.stopPropagation(); }
+  });
+
+  return {
+    hidePeek,
+    multi: () => [...multi],
+    isMulti: id => multi.has(id),
+    clearMulti() { if (multi.size) { multi.clear(); onMultiChange([]); } },
+    // 整栏重画后：浮层对应的行没了就收起，还在就跟着新位置。
+    afterRender() {
+      if (!peek || peek.hidden) return;
+      const row = rowById(peek.dataset.id);
+      if (!row || row.classList.contains('selected')) { hidePeek('render-gone'); return; }
+      const r = row.getBoundingClientRect();
+      if (Math.abs(r.left - parseFloat(peek.style.left)) > 1 || Math.abs(r.top - Number(peek.dataset.rowTop)) > 1) { hidePeek('render-moved'); return; }
+      // 侧栏对账（sidebar-dom-reconciler）会把行上动态加的 data-no-hub-tip 洗掉，浮层还开着就重新压住全局悬停卡。
+      hoverRow = row; quiet(row);
+    },
+  };
+}
+
+
+// ---------- 组队动作：拖到会话上挂成员、多选「新建负责人统筹所选」 ----------
+// 挂成员走启动中心选负责人同一条主进程路径（team:attach-member，main/team/service.js attachMember）：
+// 负责人只能是 CodeAgent、已是成员或本身是负责人的不能再挂——主进程会给人话原因，这里原样提示。
+const baseKind = s => String(s?.kind || '').replace(/-(?:resume|lite)$/, '');
+
+function showMiniMenu(doc, x, y, items) {
+  doc.getElementById('sidebar-s2-menu')?.remove();
+  const menu = doc.createElement('div');
+  menu.className = 's2-menu'; menu.id = 'sidebar-s2-menu'; menu.setAttribute('role', 'menu');
+  for (const it of items) {
+    if (it.group) { const g = doc.createElement('div'); g.className = 's2-menu-grp'; g.textContent = it.group; menu.appendChild(g); continue; }
+    if (it.hint) { const h = doc.createElement('div'); h.className = 's2-menu-hint'; h.textContent = it.hint; menu.appendChild(h); continue; }
+    const b = doc.createElement('button'); b.type = 'button'; b.className = 's2-menu-item' + (it.danger ? ' danger' : ''); b.setAttribute('role', 'menuitem');
+    b.textContent = it.label;
+    b.addEventListener('click', event => { event.preventDefault(); event.stopPropagation(); close(); it.onClick?.(); });
+    menu.appendChild(b);
+  }
+  doc.body.appendChild(menu);
+  const win = doc.defaultView || globalThis;
+  const w = menu.offsetWidth, h = menu.offsetHeight;
+  menu.style.left = Math.max(4, Math.min(x, (win.innerWidth || 1440) - w - 4)) + 'px';
+  menu.style.top = Math.max(4, Math.min(y, (win.innerHeight || 900) - h - 4)) + 'px';
+  const onDown = event => { if (!menu.contains(event.target)) close(); };
+  const onKey = event => { if (event.key === 'Escape') close(); };
+  function close() { menu.remove(); doc.removeEventListener('pointerdown', onDown, true); doc.removeEventListener('keydown', onKey, true); }
+  win.setTimeout(() => { doc.addEventListener('pointerdown', onDown, true); doc.addEventListener('keydown', onKey, true); }, 0);
+  menu.querySelector('button')?.focus?.({ preventScroll: true });
+  return { close, el: menu };
+}
+
+const LEGEND_HINT = '标题加粗 + 红色数字 = 有新回复和条数；缩进 = 负责人下的成员，收起后行尾「+N」带最要紧的状态；logo 右下角小字 = 账号；⚠ = 告警；悬停一行 0.3 秒看进展和告警原因，Ctrl+点击多选，拖到 CodeAgent 会话上 = 挂成员。';
+// 图例：每个图形代表什么（工具行「图例」）。点别处或 Esc 关。
+function showLegend(doc, x, y) {
+  doc.getElementById('sidebar-s2-legend')?.remove();
+  const box = doc.createElement('div');
+  box.className = 's2-menu s2-legend'; box.id = 'sidebar-s2-legend'; box.setAttribute('role', 'dialog'); box.setAttribute('aria-label', '会话栏图例');
+  const esc = defaultEsc;
+  box.innerHTML = '<div class="s2-menu-grp">状态图形（行首）</div><div class="s2-legend-g">'
+    + Object.keys(STATES).map(k => `${glyphHtml(k)}<span><b>${esc(STATES[k].name)}</b> ${esc(STATES[k].tip)}</span>`).join('')
+    + '</div><div class="s2-menu-hint">' + esc(LEGEND_HINT) + '</div>';
+  doc.body.appendChild(box);
+  const win = doc.defaultView || globalThis;
+  box.style.left = Math.max(4, Math.min(x, (win.innerWidth || 1440) - box.offsetWidth - 4)) + 'px';
+  box.style.top = Math.max(4, Math.min(y, (win.innerHeight || 900) - box.offsetHeight - 4)) + 'px';
+  const close = () => { box.remove(); doc.removeEventListener('pointerdown', onDown, true); doc.removeEventListener('keydown', onKey, true); };
+  const onDown = event => { if (!box.contains(event.target)) close(); };
+  const onKey = event => { if (event.key === 'Escape') close(); };
+  win.setTimeout(() => { doc.addEventListener('pointerdown', onDown, true); doc.addEventListener('keydown', onKey, true); }, 0);
+  return { close, el: box };
+}
+
+function createS2TeamActions({ document: doc = globalThis.document, ipcRenderer, getSessions = () => new Map(), notify = () => {},
+  confirm = async () => true, openLauncher = () => {}, getSelected = () => [], clearSelection = () => {}, teamUi = () => globalThis.window?.__teamUi } = {}) {
+  const titleOf = id => String(getSessions().get(id)?.title || '会话').slice(0, 40);
+  function canDrop(dragId, targetId) {
+    const target = getSessions().get(targetId);
+    if (!target || dragId === targetId || baseKind(target) !== 'codeagent') return false;
+    return !teamUi()?.memberInfo?.(targetId);
+  }
+  async function attachAll(leadSid, ids) {
+    const fails = [];
+    let ok = 0;
+    for (const id of ids) {
+      if (id === leadSid) continue;
+      try {
+        const result = await ipcRenderer.invoke('team:attach-member', { leadSid, sessionId: id, task: '', title: titleOf(id) });
+        if (!result?.ok) throw new Error(result?.error || '挂到负责人失败');
+        ok += 1;
+      } catch (error) { fails.push(`「${titleOf(id)}」：${error?.message || error}`); }
+    }
+    if (fails.length) notify(`挂上 ${ok} 个，${fails.length} 个没挂上——${fails.join('；')}`, 'error');
+    else if (ok) notify(`已把 ${ok} 个会话挂到「${titleOf(leadSid)}」下面`, 'info');
+    return { ok, fails };
+  }
+  async function drop(dragId, targetId) {
+    const picked = getSelected();
+    const ids = picked.length > 1 && picked.includes(dragId) ? picked.filter(id => id !== targetId) : [dragId];
+    const names = ids.length > 1 ? `${ids.length} 个会话` : `「${titleOf(ids[0])}」`;
+    // 两句分开写：弹窗按行查英文词典。
+    const ask = `把${names}挂到「${titleOf(targetId)}」下面当成员？`;
+    const yes = await confirm(ask + '\n' + '它们会收到组队说明（怎么汇报、交付），负责人也会收到一条通知。',
+      { title: '挂到负责人下面', acceptLabel: '挂过去' });
+    if (!yes) return;
+    await attachAll(targetId, ids);
+    clearSelection();
+  }
+  // 多选 → 新建一个 CodeAgent 负责人：打开启动中心（预选 CodeAgent），建好后把所选会话挂到它名下。
+  let pending = null;
+  ipcRenderer?.on?.('session-created', (_event, payload) => {
+    const session = payload?.session;
+    if (!pending || !payload?.createRequestId || !session?.id || baseKind(session) !== 'codeagent') return;
+    if (Number(session.createdAt) && Number(session.createdAt) < pending.at - 1000) return;
+    const ids = pending.ids; pending = null;
+    void attachAll(session.id, ids);
+  });
+  const win = doc?.defaultView || globalThis;
+  // 启动中心关掉 = 这次「新建负责人」结束：建成的 session-created 一定先于关闭事件到（workspace-controller 先建再关），
+  // 所以关掉时直接作废，不留窗口期——否则取消后几秒内另开的普通 CodeAgent 会话会被误挂（S2 审查 P2-5）。
+  win?.addEventListener?.('launch-center:closed', () => { pending = null; });
+  function startLeadForSelection(ids) {
+    pending = { ids: [...ids], at: Date.now() };
+    clearSelection();
+    openLauncher();
+    notify(`在启动中心建一个 CodeAgent 会话当负责人；建好后自动把所选 ${ids.length} 个会话挂到它下面`, 'info');
+  }
+  function openMultiMenu(ids, x, y, clear = clearSelection) {
+    return showMiniMenu(doc, x, y, [
+      { group: `已选 ${ids.length} 个会话` },
+      { label: `新建负责人统筹所选（${ids.length}）`, onClick: () => startLeadForSelection(ids) },
+      { label: '取消多选', onClick: () => clear() },
+      { hint: '也可以把所选拖到某个 CodeAgent 会话上，挂到它下面' },
+    ]);
+  }
+  return { canDrop, drop, attachAll, openMultiMenu, startLeadForSelection, pending: () => pending };
+}
+
+module.exports = { PREF_KEY, STATES, RANK, isEnabled, stateOf, worst, glyphHtml, unreadHtml, aggHtml, caretHtml, stateName, detailLineHtml, installSidebarS2, showMiniMenu, showLegend, createS2TeamActions };

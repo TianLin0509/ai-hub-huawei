@@ -62,7 +62,8 @@
     const html = st.cls === 'decide'
       ? `<span class="pg-row-ask" title="${esc(tip)}">待拍板</span>`
       : `<span class="pg-row-dot pg-${st.cls}" title="${esc(tip)}"></span>`;
-    return { html, tip };
+    // 会话栏 S2 要状态类别和一句话本身（行首五态图形、悬停浮层、选中行展开），一并给出。
+    return { html, tip, cls: st.cls, label: st.label, line: line.text, ghost: line.ghost, ask: pending(c) ? c.plain.decision.question : '' };
   };
 
   // ② 顶部进展条

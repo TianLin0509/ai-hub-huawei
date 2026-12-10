@@ -91,6 +91,17 @@
       const m = this.memberInfo(id);
       return m ? 'M' + m.memberId + m.status : '';
     },
+    // 会话栏 S2：折叠键放行首、标签放标题后，所以分开给。负责人不再写「负责人」字样（粗体 + 折叠键表示），待批准照旧。
+    rowTagParts(id, sessionMap, meetings) {
+      const count = this.membersOf(id, sessionMap, meetings).length;
+      const collapsed = this.isCollapsed(id);
+      const toggle = count ? `<button type="button" class="team-collapse-toggle" data-team-toggle="${esc(id)}" data-sidebar-control="team:${esc(id)}" aria-expanded="${!collapsed}" aria-label="${collapsed ? '展开' : '折叠'} ${count} 个团队成员" title="负责人：${collapsed ? '展开' : '折叠'} ${count} 个成员（不影响后台工作）">${collapsed ? '▸' : '▾'}</button>` : '';
+      const plan = pendingPlan(id);
+      if (plan) return { toggle, tags: `<button type="button" class="team-pending-badge" data-team-approve="${esc(id)}" title="负责人提交了招人计划（${plan.members.length} 人），点开批准或驳回">待批准</button>` };
+      if (count || teams.get(id)?.members.length) return { toggle, tags: '' };
+      const m = this.memberInfo(id);
+      return { toggle: '', tags: m ? `<span class="team-member-tag${m.status === 'dismissed' ? ' dismissed' : ''}" title="${esc(m.role)}${m.status === 'dismissed' ? '（已离队）' : ''}">${esc(m.memberId)}</span>${m.status === 'dismissed' ? '<span class="team-member-tag dismissed" title="已离队">已离队</span>' : ''}${m.sharedNote && m.status !== 'dismissed' ? `<span class="team-member-tag shared" title="${esc(m.sharedNote)}">共用</span>` : ''}` : '' };
+    },
     // 负责人行标题后的标签；成员行标题前的编号。返回 HTML 片段。
     rowTagHtml(id, sessionMap, meetings) {
       const count = this.membersOf(id, sessionMap, meetings).length;

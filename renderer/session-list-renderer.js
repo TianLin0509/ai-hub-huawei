@@ -225,6 +225,26 @@ function createSessionListRenderer(options = {}) {
   // 置顶排最上、网页会话在列表下方单独分组；更早的照旧进「全部目录归档」。旧偏好不读也不改。
   const layoutV3 = options.layoutV3 === true;
   if (layoutV3) { recentDays = 3; pinnedOnly = false; webOnly = false; }
+  // 会话栏 S2「单行极简 + 悬停展开」（2026-12-09 用户选定，renderer/sidebar-s2.js）：renderer.js 按本机偏好传入；
+  // 没传（旧调用方、单测）就是原来的样子。s2Info 记每行的进展一句话，悬停浮层和选中行展开用。
+  const s2 = options.sidebarS2 === true ? require('./sidebar-s2') : null;
+  const s2Info = new Map();
+  let s2Multi = [];
+  let s2Ui = null;
+  // 负责人名下的全部成员 id（S2 起成员本身也可以是负责人，最多 3 级；原版只有 1 级）。
+  // 渲染缓存、搜索目录、目录「展开更多」保活、时间排序都用它，免得第三级成员改了状态界面不刷新（S2 审查 P1-4）。
+  const TEAM_DEPTH = s2 ? 3 : 1;
+  function teamTreeIds(id, sessionMap, depth = 0, seen = new Set([id])) {
+    const teamUi = typeof window !== 'undefined' ? window.__teamUi : null;
+    if (!teamUi || depth >= TEAM_DEPTH) return [];
+    const out = [];
+    for (const mid of teamUi.membersOf(id, sessionMap, getMeetings()) || []) {
+      if (seen.has(mid)) continue;
+      seen.add(mid); out.push(mid);
+      out.push(...teamTreeIds(mid, sessionMap, depth + 1, seen));
+    }
+    return out;
+  }
   // 「专用」分组展开状态（默认折叠）：放在渲染签名里，点开 / 收起才会重画。
   const GROUPED_KEY = 'hubSidebarGroupedOpen';
   let groupedOpen = false;
@@ -407,6 +427,15 @@ function createSessionListRenderer(options = {}) {
   const selectSession = options.selectSession;
   const selectMeeting = options.selectMeeting;
   const openContextMenu = options.openContextMenu;
+  function openRowMenu(id, x, y) {
+    if (s2Ui) {
+      s2Ui.hidePeek();
+      const picked = s2Ui.multi();
+      if (picked.length > 1 && picked.includes(id) && typeof options.openMultiMenu === 'function') return options.openMultiMenu(picked, x, y, () => s2Ui.clearMulti());
+      if (picked.length && !picked.includes(id)) s2Ui.clearMulti();
+    }
+    return openContextMenu(id, x, y);
+  }
   const markMeetingRead = options.markMeetingRead;
   // 「已完成未读」组头上的一键已读。渲染层只负责按钮，真正清状态由 renderer.js 注入。
   const markAllSessionsRead = typeof options.markAllSessionsRead === 'function'
@@ -430,11 +459,19 @@ function createSessionListRenderer(options = {}) {
   }
   const radarState = (entry, classify) => {
     const state = classify(entry.s).state;
+    // S2：行首 ◆ 也画进展卡「待拍板」、☒ 也画进展卡「卡住」（sidebar-s2.js stateOf），计数和筛选按同一口径数（S2 审查 P2-1）。
+    //   优先级与 stateOf 相同：出错 > 等你 / 待拍板 > 唤醒 > 在跑 > 休眠 > 进展卡卡住。
+    if (s2 && state !== 'error' && state !== 'wait') {
+      const pg = typeof window !== 'undefined' && typeof window.__progressBadgeFor === 'function' ? window.__progressBadgeFor(entry.s.id)?.cls : '';
+      if (pg === 'decide') return 'wait';
+      if (pg === 'stuck' && !['run', 'start', 'dorm'].includes(state)) return 'error';
+    }
     return state === 'unread' && entry.member ? 'idle' : state;
   };
   function paintRadarBar(counts) {
     if (!radarBarEl) return;
-    const html = sidebarRadar.radarBarHtml(counts, radarFilter, { escapeHtml });
+    const html = sidebarRadar.radarBarHtml(counts, radarFilter, { escapeHtml,
+      glyph: s2 ? key => (key === 'unread' ? '<i class="s2-dotu" aria-hidden="true"></i>' : s2.glyphHtml({ run: 'work', wait: 'decide', error: 'stuck' }[key], { escapeHtml, small: true })) : null });
     if (radarBarEl.innerHTML !== html) radarBarEl.innerHTML = html;
     radarBarEl.hidden = false;
   }
@@ -965,7 +1002,7 @@ sessionListEl.addEventListener('keydown', event => {
     const teamUi = typeof window !== 'undefined' ? window.__teamUi : null;
     for (const parent of parents) {
       if (parent._isMeeting) continue;
-      for (const id of teamUi?.membersOf(parent.id, sessionMap, getMeetings()) || []) {
+      for (const id of teamTreeIds(parent.id, sessionMap)) {
         const member = sessionMap.get(id);
         if (!member || member.hiddenFromSidebar || seen.has(id)) continue;
         items.push(member); seen.add(id); teamParents.set(id, parent.id);
@@ -1032,7 +1069,10 @@ sessionListEl.addEventListener('keydown', event => {
   }
   function revealSearchItem(id, memberId = null) {
     const teamUi = typeof window !== 'undefined' ? window.__teamUi : null;
-    const teamLead = teamUi?.leadOf?.(memberId || id, getSessions(), getMeetings());
+    // 一路往上找到顶层负责人（S2 最多 3 级），途经的每一级负责人都要展开。
+    const leadChain = [];
+    for (let cur = memberId || id, lead; leadChain.length < 3 && (lead = teamUi?.leadOf?.(cur, getSessions(), getMeetings())) && !leadChain.includes(lead); cur = lead) leadChain.push(lead);
+    const teamLead = leadChain.length ? leadChain[leadChain.length - 1] : null;
     const item = collectSidebarItems().find(entry => entry.id === (teamLead || id));
     if (!item) return;
     if (backgroundTasks.isBackgroundPurpose(item.purpose)) {
@@ -1072,7 +1112,7 @@ sessionListEl.addEventListener('keydown', event => {
       if (modelControl) modelControl.value = modelFilter;
       savePreference('hubSidebarModelFilter', modelFilter);
     }
-    if (teamLead) teamUi.setCollapsed(teamLead, false);
+    if (teamLead) for (const lead of leadChain) teamUi.setCollapsed(lead, false);
     else if (member) {
       collapsedDetailsMeetings.delete(id);
       _expandedMeetings.add(id);
@@ -1234,12 +1274,13 @@ sessionListEl.addEventListener('keydown', event => {
   try {
     const sources = new Set([...sections.failed, ...sections.active, ...sections.today, ...background.items, ...(feature ? feature.items : []), ...(resident ? [resident] : [])]);
     for (const item of [...sources]) {
-      const ids = item._isMeeting ? item._meeting.subSessions || []
-        : typeof window !== 'undefined' ? window.__teamUi?.membersOf(item.id, sessionMap, getMeetings()) || [] : [];
+      const ids = item._isMeeting ? item._meeting.subSessions || [] : teamTreeIds(item.id, sessionMap);
       for (const id of ids) if (sessionMap.has(id)) sources.add(sessionMap.get(id));
     }
-    const context = JSON.stringify([getActiveSessionId(), getActiveMeetingId(), detailsEnabled, detailsUsage, modelFilter,
+    let context = JSON.stringify([getActiveSessionId(), getActiveMeetingId(), detailsEnabled, detailsUsage, modelFilter,
       [...collapsedSections], [...collapsedDetailsMeetings], [..._expandedMeetings], assistantOn, backgroundOpen, sidebarFolders?.signature(), [...expandedFolders], featurePageIndex, groupMode, groupMode === 'time' ? new Date(renderNow).toDateString() : '', groupedOpen, radarFilter, radarHits ? radarHits.map(x => x.id) : null]);
+    // S2 多选变了也要重画（多选的行带 s2-multi）。
+    if (s2) context += JSON.stringify(s2Multi);
     const rows = [...sources].map(item => {
       const at = latestActivityTime(item);
       const external = JSON.stringify([formatTime?.(at), sidebarRelativeTime(at),
@@ -1288,10 +1329,35 @@ sessionListEl.addEventListener('keydown', event => {
 
   // 单条渲染（会话/会议），供「置顶 recent + 时间组」复用。
   const detailSessionIds = new Set();
-  function appendItem(s, child = false, target = renderTarget, teamWrapped = false) {
+  // S2：每行的五态（renderer/sidebar-s2.js stateOf），负责人 / 群聊折起来时行尾要报子树里最要紧的那个。
+  s2Info.clear();
+  const s2LeadAgg = new Map();
+  const S2_MAX_DEPTH = 3;
+  function s2StateFor(x, child) {
+    const truth = getSessionRuntimeTruth(x, { now: renderNow });
+    const issue = sessionRuntimeIssue(x, truth);
+    const dot = issue ? 'error' : x._resumePending ? 'start' : (child
+      ? partitionSidebarSessions([x], { sessionMap, activeSessionId: getActiveSessionId(), groupMemberIds: new Set([x.id]) }).states.get(x.id)
+      : sections.states.get(x.id) || classify(x).state) || 'idle';
+    const pg = typeof window !== 'undefined' && typeof window.__progressBadgeFor === 'function' ? window.__progressBadgeFor(x.id) : null;
+    return s2.stateOf({ dot, progress: pg?.cls || '', dormant: truth.state === RUNTIME_DORMANT && !x._resumePending && !issue });
+  }
+  // 负责人子树（最多 3 级）里的会话：折叠时行尾报「+N 人 + 最要紧状态」。
+  function s2Subtree(id, _teamUi, depth = 0) {
+    return teamTreeIds(id, sessionMap, depth).map(mid => sessionMap.get(mid)).filter(Boolean);
+  }
+  function appendItem(s, child = false, target = renderTarget, teamWrapped = false, depth = 0) {
     // 负责人组队：负责人行和它招的成员放进同一个分组，成员用群聊成员同款缩进子行，点开就是普通会话。
-    const teamUi = !child && !teamWrapped && !s._isMeeting && typeof window !== 'undefined' ? window.__teamUi : null;
+    // S2 起成员本身是负责人时也照样往下挂（最多 3 级，现状 P2：第三级看不见）。
+    const nestable = !child || (!!s2 && depth < S2_MAX_DEPTH);
+    const teamUi = nestable && !teamWrapped && !s._isMeeting && typeof window !== 'undefined' ? window.__teamUi : null;
     const teamMembers = teamUi ? teamUi.membersOf(s.id, sessionMap, getMeetings()) : [];
+    if (teamMembers.length && s2) {
+      const tree = s2Subtree(s.id, teamUi, depth);
+      const states = tree.map(m => s2StateFor(m, true));
+      const direct = teamMembers.map(id => sessionMap.get(id)).filter(Boolean).map(m => s2StateFor(m, true));
+      s2LeadAgg.set(s.id, { count: tree.length, worst: s2.worst(states), busy: direct.some(st => st === 'work' || st === 'wake' || st === 'wait' || st === 'decide') });
+    }
     if (teamMembers.length) {
       const group = doc.createElement('div');
       group.className = 'sidebar-group team-group' + (teamMembers.includes(getActiveSessionId()) ? ' has-active-member' : '');
@@ -1299,7 +1365,7 @@ sessionListEl.addEventListener('keydown', event => {
       group.dataset.sidebarRenderKey = 'team:' + s.id;
       group.dataset.sidebarRenderTree = 'true';
       target.appendChild(group);
-      appendItem(s, false, group, true);
+      appendItem(s, child, group, true, depth);
       if (teamUi.isCollapsed?.(s.id)) return;
       const children = doc.createElement('div');
       children.className = 'sidebar-group-children';
@@ -1308,7 +1374,7 @@ sessionListEl.addEventListener('keydown', event => {
       group.appendChild(children);
       for (const id of teamMembers) {
         const member = sessionMap.get(id);
-        if (member && (modelFilter === 'all' || familyOfKind(member.kind) === modelFilter)) appendItem(member, true, children);
+        if (member && (modelFilter === 'all' || familyOfKind(member.kind) === modelFilter)) appendItem(member, true, children, false, depth + 1);
       }
       return;
     }
@@ -1371,6 +1437,25 @@ sessionListEl.addEventListener('keydown', event => {
       const slot = sidebarTimeSlot.slotHtml({ escapeHtml, now: renderNow,
         state: runtime.failed ? 'error' : runtime.waiting ? 'wait' : runtime.running ? 'run' : '',
         tip: hasUnread ? `${slotBase} · ${Math.max(1, unreadMembers.size)} 位成员有新回复` : slotBase, since: Number.isFinite(runSince) ? runSince : 0 });
+      if (s2) {
+        // S2 群聊行：[折叠键][状态图形][群聊名][标签][+N 最要紧][未读条数][两个成员 logo，点了跳成员][时间槽]
+        const mState = runtime.failed ? 'stuck' : runtime.waiting ? 'decide' : runtime.running ? 'work' : isDormant ? 'dorm' : 'idle';
+        const memberStates = memberIds.map(id => sessionMap.get(id)).filter(Boolean).map(m => s2StateFor(m, true));
+        div.className += ' s2-row s2-lead' + (isActive ? ' s2-open' : '') + (s2Multi.includes(s.id) ? ' s2-multi' : '');
+        div.dataset.s2State = mState;
+        const mInfo = { state: mState, title: s.title, line: '', warn: warning || '', role: `群聊 · ${memberIds.length} 名成员`, model: '' };
+        s2Info.set(s.id, mInfo);
+        div.innerHTML = '<div class="sl-line1">' + s2.caretHtml(toggle)
+          + s2.glyphHtml(mState, { tip: slotBase, escapeHtml })
+          + '<span class="sl-title"' + (isActive ? ' title="' + escapeHtml(s.title) + '"' : '') + '>' + escapeHtml(s.title) + '</span>'
+          + '<span class="s2-tags">' + _warningHtml(warning) + '<span class="s2-gtag" title="' + escapeHtml(`群聊：${memberIds.length} 个成员`) + '">' + '群聊' + '</span>'
+          + (meeting.orchestration?.enabled === true ? '<span class="sl-orch-tag" title="负责人模式：用户只和负责人对话">负责人</span>' : '') + '</span>'
+          + (!expanded && memberIds.length ? s2.aggHtml(memberIds.length, s2.worst(memberStates), { escapeHtml }) : '')
+          + s2.unreadHtml(hasUnread ? Math.max(1, unreadMembers.size) : 0, hasUnread, { escapeHtml })
+          + '<span class="sl-group-logos" data-state="' + dotCls + '" aria-label="群聊 · ' + STATUS_LABELS[dotCls] + '">' + logos + '</span>'
+          + (slot || timeHtml(s, 0)) + '</div>'
+          + (isActive ? s2.detailLineHtml(mInfo, { escapeHtml }) : '');
+      } else
       div.innerHTML = '<div class="sl-line1">'
         + '<span class="sl-group-logos" data-state="' + dotCls + '" aria-label="群聊 · ' + STATUS_LABELS[dotCls] + '">'
         + (logos || `<svg class="sl-kind sl-group-icon" data-state="${dotCls}" role="img" aria-label="群聊" viewBox="0 0 24 24"><path d="M9 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM3 20v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2M16 5a3 3 0 0 1 0 6m1 3a4 4 0 0 1 4 4v2"/></svg>`) + '</span>'
@@ -1379,7 +1464,7 @@ sessionListEl.addEventListener('keydown', event => {
         + (slot || timeHtml(s, hasUnread ? Math.max(1, unreadMembers.size) : 0)) + '</div>';
       div.addEventListener('contextmenu', event => {
         event.preventDefault();
-        openContextMenu(s.id, event.clientX, event.clientY);
+        openRowMenu(s.id, event.clientX, event.clientY);
       });
       group.appendChild(div);
       const activeMember = memberIds.includes(getActiveSessionId()) ? getActiveSessionId() : null;
@@ -1391,7 +1476,7 @@ sessionListEl.addEventListener('keydown', event => {
       group.appendChild(children);
       for (const id of expanded ? memberIds : [activeMember]) {
         const member = sessionMap.get(id);
-        if (member && (modelFilter === 'all' || familyOfKind(member.kind) === modelFilter)) appendItem(member, true, children);
+        if (member && (modelFilter === 'all' || familyOfKind(member.kind) === modelFilter)) appendItem(member, true, children, false, depth + 1);
       }
       return;
     }
@@ -1482,9 +1567,48 @@ sessionListEl.addEventListener('keydown', event => {
       ? `<span class="rs-stall-badge" title="${escapeHtml(`${s.resumeCandidate.reason || '疑似停住'}。打开「在跑一览」点「续跑」才会发「继续」`)}">疑似停住</span>` : '';
     const welinkHtml = s.welinkLinked === true && !isDormant ? '<span class="wl-linked-badge" title="已连上 WeLink 个人助手：手机可以直接找它，不会被闲置休眠">WeLink</span>' : '';
     const bridgeHtml = bridge && bridge.role === 'restart' ? `<span class="bt-badge" data-state="${escapeHtml(bridge.state)}" data-role="${escapeHtml(bridge.role || '')}" title="${escapeHtml(bridge.sub)}">${escapeHtml(bridge.chip)}</span>` : '';
-    div.innerHTML = _sessionKindHtml(s.kind, modelTxt, isDormant && !isResumePending && !issue ? 'dorm' : dotCls, (issue?.label === UNFINISHED_LABEL ? `${issue.label}：${issue.message}` : dormantStateTip || runtimeTruthSummary(runtimeTruth)), require('../core/codeagent-models').iconModelId(s), '', logoAccount, logoOverride)
+    const logoHtml = _sessionKindHtml(s.kind, modelTxt, isDormant && !isResumePending && !issue ? 'dorm' : dotCls, (issue?.label === UNFINISHED_LABEL ? `${issue.label}：${issue.message}` : dormantStateTip || runtimeTruthSummary(runtimeTruth)), require('../core/codeagent-models').iconModelId(s), '', logoAccount, logoOverride);
+    const titleTip = displayTitle + (route ? '\n' + route.text : '') + (progress ? '\n' + progress.tip : '');
+    if (s2) {
+      // S2 一行：[折叠键][状态图形][标题][m1 / 待批准 / ⚠ 等标签][+N 最要紧][置顶钉][未读条数][后端 logo + 账号角标][时间槽]。
+      // 标签放标题后面、不收缩：标题先被省略号截，标签和状态始终看得见（现状 P1）。
+      const parts = typeof window !== 'undefined' && typeof window.__teamUi?.rowTagParts === 'function'
+        ? window.__teamUi.rowTagParts(s.id, sessionMap, getMeetings()) : { toggle: '', tags: '' };
+      const agg = s2LeadAgg.get(s.id) || null;
+      const s2State = s2.stateOf({ dot: showWaiting && dotCls !== 'error' ? 'wait' : dotCls, progress: progress?.cls || '', dormant: isDormant && !isResumePending && !issue, membersBusy: !!agg?.busy });
+      const stateTip = issue ? [issue.label, issue.message].filter(Boolean).join('：')
+        : showWaiting ? ((channelNote?.tone === 'wait' ? channelNote.message : s.waitingText) || '等你回应')
+        : dormantStateTip || (progress ? progress.label : '');
+      const collapsed = !!agg && !!parts.toggle && !!window.__teamUi?.isCollapsed?.(s.id);
+      const pinHtml = layoutV3 && s.pinned && !child ? '<span class="sl-pin" title="已置顶" aria-label="已置顶"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2.5h4M7 2.5v4L4.5 9h7L9 6.5v-4M8 9v4.5"/></svg></span>' : '';
+      const tags = memberTagHtml + (parts.tags || '') + _warningHtml(anyWarning) + bridgeHtml + stallHtml + welinkHtml;
+      const line1 = s2.caretHtml(parts.toggle) + s2.glyphHtml(s2State, { tip: stateTip, escapeHtml })
+        // 选中行不弹悬停浮层（原地已展开），保留 title 看被截断的全名；其余行由浮层给全文，不挂 title 免得两张卡叠在一起。
+        + '<span class="sl-title"' + (isActive ? ' title="' + escapeHtml(displayTitle) + '"' : '') + '>' + escapeHtml(rowTitle || (memberTag ? KIND_LABELS[String(s.kind || '').replace(/-resume$/, '')] || '成员' : displayTitle)) + '</span>'
+        + (tags ? '<span class="s2-tags">' + tags + '</span>' : '')
+        + (collapsed ? s2.aggHtml(agg.count, agg.worst, { escapeHtml }) : '') + pinHtml
+        + s2.unreadHtml(showUnread ? unreadCount : 0, showUnread, { escapeHtml })
+        + logoHtml + (timeSlot || timeHtml(s, 0));
+      const teamMember = typeof window !== 'undefined' ? window.__teamUi?.memberInfo?.(s.id) : null;
+      const fallback = !progress ? (showWaiting ? (s.waitingText || '') : showUnread ? (s.replyReadyText || s.lastOutputPreview || '') : '') : '';
+      const info = { state: s2State, title: displayTitle, warn: anyWarning, line: progress?.line || fallback, prefix: fallback ? (showWaiting ? '在等：' : '最近：') : '', ghost: !!progress?.ghost, ask: progress?.ask || '',
+        role: agg ? `负责人 · ${agg.count} 名成员` : teamMember ? `成员 ${teamMember.memberId}` : memberTag ? `群聊成员 ${memberTag}` : '',
+        model: route ? route.text : modelTxt || KIND_LABELS[String(s.kind || '').replace(/-resume$/, '')] || '' };
+      if (teamMember?.status === 'dismissed' && !agg) info.roleNote = '（已离队）';
+      s2Info.set(s.id, info);
+      div.className += ' s2-row' + (agg ? ' s2-lead' : '') + (s2Multi.includes(s.id) ? ' s2-multi' : '') + (isActive ? ' s2-open' : '');
+      div.dataset.s2State = s2State;
+      if (child) div.className += ' child';
+      if (layoutV3 && s.pinned && !child) div.className += ' is-pinned';
+      if (detailsEnabled) { div.className += ' has-details'; detailSessionIds.add(s.id); }
+      div.innerHTML = (isActive || detailsEnabled ? '<div class="sl-line1">' + line1 + '</div>' : line1)
+        + (isActive ? s2.detailLineHtml(info, { escapeHtml }) : '')
+        + (detailsEnabled ? detailsHtml(s, { escapeHtml, modelShort, showUsage: detailsUsage })
+          + (bridge ? `<div class="bt-badge-sub" data-state="${escapeHtml(bridge.state)}">⇄ ${escapeHtml(bridge.sub)}${bridge.pin ? ' · ' + escapeHtml(bridge.pin) : ''}</div>` : '') : '');
+    } else {
+    div.innerHTML = logoHtml
       // 悬停标题显示全名（2026-10-24 用户：会话栏宽度有限，长名字被省略号截断）。
-      + '<span class="sl-title" title="' + escapeHtml(displayTitle + (route ? '\n' + route.text : '') + (progress ? '\n' + progress.tip : '')) + '">' + memberTagHtml + _warningHtml(anyWarning) + (progress ? progress.html : '') + bridgeHtml + stallHtml + welinkHtml + escapeHtml(rowTitle) + '</span>'
+      + '<span class="sl-title" title="' + escapeHtml(titleTip) + '">' + memberTagHtml + _warningHtml(anyWarning) + (progress ? progress.html : '') + bridgeHtml + stallHtml + welinkHtml + escapeHtml(rowTitle) + '</span>'
       + (timeSlot || timeHtml(s, showUnread ? Math.max(1, unreadCount) : 0));
     const teamTag = typeof window !== 'undefined' ? window.__teamUi?.rowTagHtml(s.id, sessionMap, getMeetings()) : '';
     if (teamTag) {
@@ -1504,7 +1628,8 @@ sessionListEl.addEventListener('keydown', event => {
         + (bridge ? `<div class="bt-badge-sub" data-state="${escapeHtml(bridge.state)}">⇄ ${escapeHtml(bridge.sub)}${bridge.pin ? ' · ' + escapeHtml(bridge.pin) : ''}</div>` : '');
       detailSessionIds.add(s.id);
     }
-    div.addEventListener('contextmenu', (e) => { e.preventDefault(); openContextMenu(s.id, e.clientX, e.clientY); });
+    }
+    div.addEventListener('contextmenu', (e) => { e.preventDefault(); openRowMenu(s.id, e.clientX, e.clientY); });
     target.appendChild(div);
   }
 
@@ -1544,7 +1669,7 @@ sessionListEl.addEventListener('keydown', event => {
     // 当前打开的会话、群聊，或当前会话所在的群聊 / 团队，排在 6 个之后也照样列出来
     const isCurrent = item => item.id === activeId || item.id === activeMeetingId
       || (item._isMeeting && (item._meeting?.subSessions || []).includes(activeId))
-      || (!item._isMeeting && !!teamUi && (teamUi.membersOf(item.id, sessionMap, getMeetings()) || []).includes(activeId));
+      || (!item._isMeeting && !!teamUi && teamTreeIds(item.id, sessionMap).includes(activeId));
     const shown = open || items.length <= FOLDER_ROWS ? items
       : items.filter((item, index) => index < FOLDER_ROWS || isCurrent(item));
     for (const item of shown) appendItem(item, false, body);
@@ -1580,8 +1705,7 @@ sessionListEl.addEventListener('keydown', event => {
   }
   // 群聊和负责人按全组最近一次活动排（成员刚回话，整组就排到前面）。
   function groupActivityTime(item) {
-    const ids = item._isMeeting ? item._meeting?.subSessions || []
-      : typeof window !== 'undefined' ? window.__teamUi?.membersOf(item.id, sessionMap, getMeetings()) || [] : [];
+    const ids = item._isMeeting ? item._meeting?.subSessions || [] : teamTreeIds(item.id, sessionMap);
     let at = latestActivityTime(item);
     for (const id of ids) { const member = sessionMap.get(id); if (member) at = Math.max(at, latestActivityTime(member)); }
     return at;
@@ -1654,14 +1778,31 @@ sessionListEl.addEventListener('keydown', event => {
       bg.appendChild(pager);
     }
   }
+  // 会话页签上的「会话 N」（现状 P12：只数顶层，写 10 实际 16）：S2 把负责人成员、群聊成员都算上，每个会话只算一次。
+  function s2CountSessions(items) {
+    const seen = new Set();
+    const teamUi = typeof window !== 'undefined' ? window.__teamUi : null;
+    const walk = (id, depth) => {
+      if (!id || seen.has(id) || !sessionMap.has(id)) return;
+      seen.add(id);
+      if (teamUi && depth < 3) for (const mid of teamUi.membersOf(id, sessionMap, getMeetings())) walk(mid, depth + 1);
+    };
+    for (const item of items) {
+      if (item._isMeeting) for (const id of item._meeting?.subSessions || []) walk(id, 1);
+      else walk(item.id, 0);
+    }
+    return seen.size;
+  }
   function appendV3Body() {
     const lanes = require('./home-workbench').buildHomeSnapshot({ sessions: sessionMap, meetings: getMeetings(), now: renderNow, lanesOnly: true }).lanes;
     const listed = [...sections.failed, ...sections.active, ...sections.today];
     // 它们照常列在下面的会话里。
     const sideIds = new Set(listed.filter(isSideSession).map(item => item.id));
-    const waitIds = new Set(lanes.waiting.map(item => item.id).filter(id => !sideIds.has(id)));
+    const laneWaitIds = new Set(lanes.waiting.map(item => item.id).filter(id => !sideIds.has(id)));
     const runningCount = lanes.running.length;
-    const waiting = listed.filter(item => waitIds.has(item.id));
+    const waiting = listed.filter(item => laneWaitIds.has(item.id));
+    // S2：「等你处理」并进顶部计数条的「等你」格（点一下只看这一类，Ctrl+J 逐个跳），会话照常留在自己的目录里。
+    const waitIds = s2 ? new Set() : laneWaitIds;
     const need = doc.createElement('div');
     need.className = 'sidebar-need' + (waiting.length ? '' : ' is-empty');
     need.dataset.sidebarRenderKey = 'need'; need.dataset.sidebarRenderTree = 'true';
@@ -1683,7 +1824,7 @@ sessionListEl.addEventListener('keydown', event => {
       event.preventDefault(); event.stopPropagation();
       doc.getElementById?.('btn-running-overview')?.click();
     });
-    renderTarget.appendChild(need);
+    if (!s2) renderTarget.appendChild(need);
     // 「助理」页签（2026-12-06 改版）：第一行公司助理，下面列各功能走卡片或终端时开的会话，行样式同普通会话、点开就是那个会话。
     // 外面包一层 .sidebar-bg-section，由 sidebar-v3.css 只在助理页签显示；助理页签没开时，后台任务照旧显示在会话页。
     const bgLabel = background.running.length ? `后台任务 · ${background.running.length} 个运行中` : '后台任务';
@@ -1693,8 +1834,20 @@ sessionListEl.addEventListener('keydown', event => {
       ? { total: feature.items.length, running: feature.running.length, inAssistant: true }
       : { total: background.items.length, running: background.running.length, inAssistant: false });
     // 等你处理的会话只在上面的块里出现一次；没在跑的置顶会话排在目录上方，带图钉。
-    const pinnedRows = sections.today.filter(item => item.pinned && !waitIds.has(item.id));
-    for (const item of pinnedRows) appendItem(item);
+    // S2：在跑、等你、出错的置顶会话也归进「置顶」组（原版只从 today 里挑，S2 审查 P2-2）。
+    const pinnedRows = (s2 ? listed : sections.today).filter(item => item.pinned && !waitIds.has(item.id));
+    // S2：置顶是列表里的第一组，画在工具行（目录 | 时间）下面；原版照旧在工具行上面。
+    let pinnedDrawn = false;
+    const drawPinned = () => {
+      if (pinnedDrawn) return; pinnedDrawn = true;
+      if (s2 && pinnedRows.length) {
+        const head = doc.createElement('div'); head.className = 's2-sec-head'; head.dataset.sidebarRenderKey = 's2-pinned-head';
+        head.innerHTML = '<span class="s2-sec-name">置顶</span><span class="s2-sec-count">' + pinnedRows.length + '</span>';
+        renderTarget.appendChild(head);
+      }
+      for (const item of pinnedRows) appendItem(item);
+    };
+    if (!(s2 && sidebarFolders)) drawPinned();
     const pinnedIds = new Set(pinnedRows.map(item => item.id));
     const pinnedAndWaiting = listed.filter(item => !waitIds.has(item.id) && !pinnedIds.has(item.id));
     // 「专用」分组（2026-12-03）：这类会话默认收进最下面一个可折叠分组，不和日常会话混在一起；置顶的照旧在上面。
@@ -1715,7 +1868,10 @@ sessionListEl.addEventListener('keydown', event => {
         + modeBtn('folder', '目录', '按目录分组排列会话') + modeBtn('time', '时间', '按最近活动时间排列：1 小时内 / 今天 / 3 天内 / 更早') + '</span>'
         + '<span class="sidebar-folder-tools-r">'
         + '<button type="button" class="sidebar-icon-btn" data-sidebar-control="details" aria-pressed="' + detailsEnabled + '" aria-label="' + DETAILS_LABEL + '" title="' + DETAILS_TIP + '"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4h10M3 8h10M3 12h6"/></svg></button>'
-        + (byTime ? '' : '<button type="button" class="sidebar-icon-btn" data-folder-create aria-label="' + NEW_FOLDER_LABEL + '" title="' + NEW_FOLDER_TIP + '"' + (sidebarFolders.error() ? ' disabled' : '') + '><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.5h4l1.2 1.3H14V12.5H2zM8 7.5v3M6.5 9h3"/></svg></button>') + '</span>';
+        + (byTime ? '' : '<button type="button" class="sidebar-icon-btn" data-folder-create aria-label="' + NEW_FOLDER_LABEL + '" title="' + NEW_FOLDER_TIP + '"' + (sidebarFolders.error() ? ' disabled' : '') + '><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.5h4l1.2 1.3H14V12.5H2zM8 7.5v3M6.5 9h3"/></svg></button>')
+        + (s2 ? '<button type="button" class="s2-link" data-s2-tool="board" data-sidebar-control="s2-board" title="' + escapeHtml(runTitle) + '">' + '一览' + (runningCount ? ' <b>' + runningCount + '</b>' : '') + '</button>'
+          + (markAllSessionsRead && visible.some(item => classify(item).unread) ? '<button type="button" class="s2-link" data-s2-tool="read" data-sidebar-control="s2-read" title="把所有新回复标为已读">全部已读</button>' : '')
+          + '<button type="button" class="s2-link s2-icon-link" data-s2-tool="legend" data-sidebar-control="s2-legend" title="每个图形、颜色代表什么" aria-label="图例">?</button>' : '') + '</span>';
       controls.addEventListener('click', event => {
         const mode = event.target?.closest?.('[data-sidebar-group-mode]')?.dataset.sidebarGroupMode;
         if (mode) {
@@ -1723,8 +1879,12 @@ sessionListEl.addEventListener('keydown', event => {
           if (mode !== groupMode) { groupMode = mode; savePreference(GROUP_MODE_KEY, mode); renderSessionList(); }
         } else if (event.target?.closest?.('[data-folder-create]') && !sidebarFolders.error()) void sidebarFolders.showCreate();
         else if (event.target?.closest?.('[data-sidebar-control="details"]')) detailsButton?.click();
+        else if (event.target?.closest?.('[data-s2-tool="board"]')) doc.getElementById?.('btn-running-overview')?.click();
+        else if (event.target?.closest?.('[data-s2-tool="read"]')) markAllSessionsRead?.();
+        else if (event.target?.closest?.('[data-s2-tool="legend"]')) { const r = event.target.closest('[data-s2-tool="legend"]').getBoundingClientRect(); s2.showLegend(doc, r.left - 160, r.bottom + 4); }
       });
       renderTarget.appendChild(controls);
+      drawPinned();
       if (byTime) appendTimeBuckets(rest);
       else if (sidebarFolders.error()) {
         const warning = doc.createElement('div'); warning.className = 'sidebar-folder-error'; warning.dataset.sidebarRenderKey = 'folder-error';
@@ -1760,6 +1920,13 @@ sessionListEl.addEventListener('keydown', event => {
           });
         });
         wrapper.appendChild(header);
+        if (s2 && items.length) {
+          const teamUi = typeof window !== 'undefined' ? window.__teamUi : null;
+          const members = items.flatMap(item => item._isMeeting ? (item._meeting?.subSessions || []).map(id => sessionMap.get(id)).filter(Boolean)
+            : [item, ...(teamUi ? s2Subtree(item.id, teamUi) : [])]);
+          const worstState = s2.worst(members.map(m => s2StateFor(m, true)));
+          if (s2.RANK[worstState] <= s2.RANK.decide) header.querySelector('.sidebar-folder-count')?.insertAdjacentHTML('afterend', s2.glyphHtml(worstState, { escapeHtml, small: true, tip: `这个目录里有${s2.stateName(worstState)}的会话` }));
+        }
         if (!collapsed && items.length) {
           const body = doc.createElement('div'); body.className = 'sidebar-folder-body'; body.dataset.sidebarRenderKey = 'folder-body:' + key; body.dataset.sidebarRenderTree = 'true'; wrapper.appendChild(body);
           appendFolderRows(key, items, body);
@@ -1771,7 +1938,7 @@ sessionListEl.addEventListener('keydown', event => {
       const empty = doc.createElement('div'); empty.className = 'sidebar-v3-empty'; empty.dataset.sidebarRenderKey = 'v3-empty';
       empty.textContent = '还没有会话。点上面的「＋ 新建会话」开始，会话会按目录归在这里。'; renderTarget.appendChild(empty);
     }
-    if (markAllSessionsRead && visible.some(item => classify(item).unread)) {
+    if (!(s2 && sidebarFolders) && markAllSessionsRead && visible.some(item => classify(item).unread)) {
       const read = doc.createElement('button'); read.type = 'button'; read.className = 'sidebar-mark-read';
       read.textContent = '全部已读'; read.addEventListener('click', markAllSessionsRead); renderTarget.appendChild(read);
       read.dataset.sidebarRenderKey = 'mark-all-read';
@@ -1796,7 +1963,7 @@ sessionListEl.addEventListener('keydown', event => {
         host.appendChild(quick);
       } else if (!sidebarArchive && quick) quick.remove();
     }
-    options.onSidebarSummary?.({ sessions: listed.length, waiting: waiting.length, running: runningCount });
+    options.onSidebarSummary?.({ sessions: s2 ? s2CountSessions(listed) : listed.length, waiting: waiting.length, running: runningCount });
   }
   if (radarHits) {
     const h = doc.createElement('div');
@@ -1915,6 +2082,7 @@ sessionListEl.addEventListener('keydown', event => {
   }
 
   renderSidebarStrip(sessionMap);
+  s2Ui?.afterRender();
 
   if (afterRender) afterRender();
   if (detailsEnabled && options.requestSessionUsage) options.requestSessionUsage([...detailSessionIds]);
@@ -1989,6 +2157,26 @@ sessionListEl.addEventListener('mousedown', (e) => {
 
   queueMicrotask(() => projectFilter.refresh());
 
+  if (s2) {
+    s2Ui = s2.installSidebarS2({ document: doc, listEl: sessionListEl,
+      getInfo: id => s2Info.get(id) || null,
+      openMenu: (id, x, y) => openRowMenu(id, x, y),
+      onMultiChange: ids => { s2Multi = ids; renderSessionList(); options.onMultiChange?.(ids); },
+      // ←→ 收起 / 展开：负责人走 team-ui 的折叠记录，群聊走「展开的群」记录。
+      onToggle: (id, expand) => {
+        const teamUi = typeof window !== 'undefined' ? window.__teamUi : null;
+        if (teamUi?.isLead?.(id) && teamUi.membersOf(id, getSessions(), getMeetings()).length) {
+          if (teamUi.isCollapsed(id) === expand) teamUi.setCollapsed(id, !expand);
+          return true;
+        }
+        if (getMeetings()[id] && (getMeetings()[id].subSessions || []).length) {
+          if (_expandedMeetings.has(id) !== expand) toggleMeetingExpand(id);
+          return true;
+        }
+        return false;
+      } });
+  }
+
   return {
     renderSessionList,
     revealSearchItem,
@@ -1999,6 +2187,9 @@ sessionListEl.addEventListener('mousedown', (e) => {
     residentAssistant: () => residentAssistant(),
     openArchiveDialog,
     getRenderStats: () => ({ ...renderStats }),
+    // S2 多选（Ctrl+点击）：拖拽挂负责人、多选菜单用。
+    selectedIds: () => (s2Ui ? s2Ui.multi() : []),
+    clearSelection: () => s2Ui?.clearMulti(),
     // 「会话详情」打开时每行显示累计用量与上下文，触发端据此判断用量变化算不算可见（renderer/surface-change-gate.js）。
     isDetailsEnabled: () => detailsEnabled,
     isDetailsUsageVisible: () => detailsUsage,

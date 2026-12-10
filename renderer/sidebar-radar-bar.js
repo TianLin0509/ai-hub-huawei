@@ -29,14 +29,15 @@ function radarCounts(items, stateOf) {
   return counts;
 }
 
-function radarBarHtml(counts, active, { escapeHtml } = {}) {
+// glyph(key)：会话栏 S2 给每格配状态图形（renderer/sidebar-s2.js），有它时排成「图形 名称 数字」。
+function radarBarHtml(counts, active, { escapeHtml, glyph = null } = {}) {
   const esc = typeof escapeHtml === 'function' ? escapeHtml : value => String(value);
   return RADAR_BUCKETS.map(b => {
     const n = Number(counts && counts[b.key]) || 0;
     const on = active === b.key;
     const tip = on ? `正在只看「${b.label}」，再点一下看全部` : `${b.tip}；点一下只看这 ${n} 个`;
     return `<button type="button" class="sidebar-radar-chip" data-radar-filter="${b.key}" data-count="${n}" aria-pressed="${on}"`
-      + ` title="${esc(tip)}"><b>${n}</b><span>${esc(b.label)}</span></button>`;
+      + ` title="${esc(tip)}">${typeof glyph === 'function' ? `${glyph(b.key) || ''}<span>${esc(b.label)}</span><b>${n}</b>` : `<b>${n}</b><span>${esc(b.label)}</span>`}</button>`;
   }).join('');
 }
 

@@ -1258,7 +1258,13 @@ const sidebarArchiveController = require('./sidebar-archive').createSidebarArchi
 });
 void sidebarArchiveController.refresh();
 window.__hubSidebarArchive = sidebarArchiveController;
+// 会话栏 S2「单行极简 + 悬停展开」（2026-12-09 用户选定）：默认开；本机偏好 hubSidebarS2=off 可回到原样。
+const sidebarS2On = require('./sidebar-s2.js').isEnabled(localStorage);
+if (sidebarS2On) document.documentElement.dataset.sidebarS2 = '1';
+let sidebarS2Team = null;
 const sessionListRenderer = createSessionListRenderer({
+  sidebarS2: sidebarS2On,
+  openMultiMenu: (ids, x, y, clear) => sidebarS2Team?.openMultiMenu(ids, x, y, clear),
   sidebarFolders: sidebarFoldersController,
   sidebarArchive: sidebarArchiveController,
   notifyInfo: message => showToast(message, 'info'),
@@ -11602,9 +11608,19 @@ function sidebarFolderEntityKey(id) {
   if (!session || require('./session-background-tasks').isBackgroundPurpose(session.purpose) || session.meetingId || Object.values(meetings).some(m => m.subSessions?.includes(id)) || window.__teamUi?.leadOf(id, sessions, meetings)) return null;
   return 'session:' + id;
 }
+if (sidebarS2On) sidebarS2Team = require('./sidebar-s2.js').createS2TeamActions({
+  document, ipcRenderer, getSessions: () => sessions,
+  notify: (message, level) => showToast(message, level || 'info'),
+  confirm: (message, options) => require('./ui-feedback').confirmHubAction(message, { document, ...options }),
+  openLauncher: () => launchCenter.open('session', { kind: 'codeagent' }),
+  getSelected: () => sessionListRenderer.selectedIds(),
+  clearSelection: () => sessionListRenderer.clearSelection(),
+});
 require('./sidebar-folder-drag').attachSidebarFolderDrag({
   listEl: sessionListEl, sidebarFolders: sidebarFoldersController, folderEntityKey: sidebarFolderEntityKey,
   notify: message => showToast(message, 'error'),
+  // S2：拖到某个 CodeAgent 会话上 = 挂到它下面当成员（先确认）。
+  sessionDrop: sidebarS2Team ? { canDrop: sidebarS2Team.canDrop, drop: sidebarS2Team.drop } : null,
 });
 // 定时发送（Issue #18 #27）：右键「定时发送…」和设置菜单「⏰ 定时发送任务」共用一个对话框。
 const scheduledPromptsUi = require('./scheduled-prompts-ui').createScheduledPromptsUi({ document, ipcRenderer,

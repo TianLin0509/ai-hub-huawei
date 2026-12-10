@@ -23,6 +23,7 @@
    "renderer/rail-groups.js",
    "renderer/renderer.js",
    "renderer/sidebar-radar-bar.js",
+   "renderer/sidebar-s2.js",
    "renderer/composer-deferred-send.js",
    "renderer/draft-status-note.js",
    "renderer/wake-surface.js",
