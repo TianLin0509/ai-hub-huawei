@@ -28,7 +28,8 @@ const when = at => D.displayTime(at);
 const lineOf = (m, full = false) => `[${m.sourceId}] ${m.group ? '群「' + m.convName + '」' : '私聊「' + m.convName + '」'} ${personLabel(m)} ${when(m.at)}${m.atMe ? '（@我）' : m.atAll ? '（@所有人）' : ''}：${full ? (m.text || m.preview || '［消息正文为空］') : D.short(m.text || m.preview, 200)}`;
 // 「立即入会」：链接按公司域名校验过才带到今天栏（外部会议不出点不开的按钮）。
 const ML = require('./meeting-link');
-const meetingRows = (snapshot, day) => D.mergeMeetings([...D.todaysMeetings(snapshot, day), ...D.unresolvedMeetings(snapshot)]);
+// D5（2026-12-10）：今天栏保留已取消的会（cancelled，界面划线）和改期标记（resched），同一场会的重复记录合成一条。
+const meetingRows = (snapshot, day) => D.mergeMeetings([...D.todaysMeetings(snapshot, day, { withCancelled: true }), ...D.unresolvedMeetings(snapshot)]);
 function meetingText(m) {
   if (m.displayRange) return `${m.displayRange} ${m.subject}${m.location ? ' · ' + m.location : ''}`;
   const start = Number.isFinite(m.start) ? D.displayTime(m.start) : '日期/时间待核对';
@@ -43,12 +44,13 @@ function budgetLines(lines, budget) {
 
 // 按规则排的清单：AI 不可用或还没整理完时先给这个。
 function fallbackBrief(snapshot, { day, now = Date.now(), settings = {}, commitments = [], done = new Set(), memory = [] } = {}) {
-  const index = D.sourceIndex(snapshot);
+  const index = D.sourceIndex(snapshot, { withCancelled: true });
   const item = (source, text, extra = {}) => ({ source, text, sourceLabel: index.get(source)?.label || '', ...extra });
   const meetings = meetingRows(snapshot, day).map(m => item(m.sourceId, meetingText(m), { timeStatus: m.timeStatus || (Number.isFinite(m.start) ? 'known' : 'unknown'),
     ...(Number.isFinite(m.start) ? { start: m.start, when: `${D.clock(m.start)}${Number.isFinite(m.end) && D.dayKey(m.end) === D.dayKey(m.start) ? '–' + D.clock(m.end) : ''}` } : {}), ...(Number.isFinite(m.end) ? { end: m.end } : {}),
     ...(m.allDay ? { allDay: true, ...(m.startDate ? { startDate: m.startDate } : {}) } : {}),
-    subject: m.subject, ...(m.location ? { location: m.location } : {}), ...ML.joinFor(m, ML.companyDomain(settings)), ...(m.merged ? { merged: true, mergedLabel: m.mergedLabel, sources: m.sources } : {}) }));
+    subject: m.subject, ...(m.location ? { location: m.location } : {}), ...ML.joinFor(m, ML.companyDomain(settings)), ...(m.merged ? { merged: true, mergedLabel: m.mergedLabel } : {}), ...(m.sources ? { sources: m.sources } : {}),
+    ...(m.cancelled ? { cancelled: true } : {}), ...(m.hasCancelledCopy ? { hasCancelledCopy: true } : {}), ...(m.resched ? { resched: m.resched, reschedFrom: m.reschedFrom } : {}) }));
   const awaiting = D.awaiting(snapshot, settings, { now }).map(m => {
     const hours = Number.isFinite(m.since) ? Math.max(1, Math.round((now - m.since) / 3600000)) : null;
     const elapsed = hours ? `已过 ${hours} 小时` : '时间待核对';
@@ -78,7 +80,7 @@ function fallbackBrief(snapshot, { day, now = Date.now(), settings = {}, commitm
 // 给 CodeAgent 的整理请求：原始数据逐条带出处编号；要求只输出 JSON。
 // mode：cli（助理会话，带查询工具与原文文件）/ interface（纯接口，无工具，预览放大）/ toolloop（Hub 工具循环，只有 3 个查询工具）。
 function briefPrompt(snapshot, { day, now = Date.now(), settings = {}, commitments = [], memory = [], mode = 'cli' } = {}) {
-  const meetings = budgetLines(meetingRows(snapshot, day).map(m => `[${m.sourceId}] 会议 ${meetingText(m)}${m.merged ? '（WeLink 与日历同一场）' : ''}${m.attendees ? ' 参会 ' + m.attendees + ' 人' : ''}${m.hasFiles ? ' 有材料' : ''}`), 1500);
+  const meetings = budgetLines(meetingRows(snapshot, day).map(m => `[${m.sourceId}] 会议 ${meetingText(m)}${m.cancelled ? '（已取消）' : ''}${m.resched ? `（由 ${m.resched} 改期到此）` : ''}${m.merged ? `（${m.mergedLabel}，同一场）` : ''}${m.attendees ? ' 参会 ' + m.attendees + ' 人' : ''}${m.hasFiles ? ' 有材料' : ''}`), 1500);
   const picked = inlineMessages(snapshot, { now, settings: { ...settings, day }, memory, budget: mode === 'interface' ? INTERFACE_INLINE_CHARS : INLINE_CHARS });
   const mails = budgetLines(prioritize(snapshot.mails || [], memory).map(m => `[${m.sourceId}] 未读邮件 ${m.from}：${m.subject}${m.important ? '（标了重要）' : ''}${m.preview ? ' —— ' + D.short(m.preview, 120) : ''}`), 1000);
   const carry = budgetLines(commitments.filter(c => !c.due || c.due >= day).map(c => `- ${c.text}（截止 ${c.due || '未定'}，出处 ${c.source}）`), 600);
@@ -139,7 +141,7 @@ function parseAgentBrief(text, snapshot, { day, now = Date.now(), done = new Set
   const fenced = String(text || '').match(/```(?:json)?\s*([\s\S]*?)```/i);
   const parsed = require('./welink').parseJson(fenced ? fenced[1] : text);
   if (!parsed || typeof parsed !== 'object') return null;
-  const index = D.sourceIndex(snapshot);
+  const index = D.sourceIndex(snapshot, { withCancelled: true });
   for (const c of commitments) if (c.source && !index.has(c.source)) index.set(c.source, { kind: 'commitment', label: c.sourceLabel || '之前记下的承诺' });
   let dropped = 0;
   const sections = {};

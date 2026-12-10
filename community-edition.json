@@ -41,9 +41,10 @@
     "sources": []
   },
   "releaseNotes": [
-    "桌宠右键菜单精简了一半，状态自动识别，常用功能一眼可见"
+    "助理栏改版：按紧迫度分组、同类合并，一屏看清今天的会、待回复和待办",
+    "【功能与体验】新增功能与体验优化"
   ],
-  "version": "5.6.307",
+  "version": "5.6.308",
   "upstreamVersion": "1.6.738",
   "upstreamCommit": "1762c396eee7fbfddee828a786db8ed2fba76004",
   "upstreamDirty": false

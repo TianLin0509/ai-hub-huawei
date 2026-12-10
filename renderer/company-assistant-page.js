@@ -222,6 +222,15 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
         }).finally(() => { b.disabled = false; if (data) render(); });
       }
     });
+    // 今天栏「待办」Tab 的就地输入：回车记下（和桌宠待办同一份数据），输入中途重画不丢字。
+    const todaySlot = page.querySelector('[data-slot="today"]');
+    todaySlot.addEventListener('input', e => { if (e.target.matches('[data-slot="todo-input"]')) todayUi.draft = e.target.value; });
+    todaySlot.addEventListener('keydown', e => {
+      if (!e.target.matches('[data-slot="todo-input"]') || e.key !== 'Enter' || e.isComposing) return;
+      e.preventDefault();
+      const btn = todaySlot.querySelector('[data-ca="todo-add"]');
+      if (btn && !btn.disabled) btn.click();
+    });
     const form = page.querySelector('[data-slot="form"]'), input = form.querySelector('textarea');
     form.addEventListener('submit', e => { e.preventDefault(); void send(input.value); });
     input.addEventListener('keydown', e => { if (require('./composer-enter-key').isSendKey(e, require('./composer-enter-key').readMode(window.localStorage)) && !e.isComposing) { e.preventDefault(); void send(input.value); } });
@@ -397,25 +406,6 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
       setTimeout(() => { if (joinState.get(url) === 'opened') { joinState.delete(url); if (data) render(); } }, 5000);
     } catch (error) { joinState.set(url, 'failed'); throw error; }
   }
-  function todayItem(i, key, day, state) {
-    const tags = [state === 'next' ? '<span class="ca-ti-tag next">下一场</span>' : state === 'live' ? '<span class="ca-ti-tag next">进行中</span>' : '',
-      i.merged ? `<span class="ca-ti-tag">${esc(i.mergedLabel || 'WeLink + 日历')}</span>` : '', i.guess ? '<span class="ca-ti-tag amber">推测</span>' : '', i.maybe ? '<span class="ca-ti-tag">可能要回</span>' : '', i.due ? `<span class="ca-ti-tag red">截止 ${esc(i.due)}</span>` : '',
-      i.settledLabel ? `<span class="ca-ti-tag">${esc(i.settledLabel)}</span>` : ''].join('');
-    // 会议行的出处标签（「会议 · 04:08 方案评审」）和正文重复，不再列。
-    const label = i.sourceLabel && i.sourceLabel !== '查看出处' && !(key === 'meetings' && /^(会议|日程) · /.test(i.sourceLabel)) ? i.sourceLabel : '';
-    // 等我回复用了 AI 的「事 → 建议」写法时，已等多久放在小字里（2026-11-07）。
-    const sub = [label ? esc(label) : '', i.waited ? esc(i.waited) : '', state === 'past' ? '已结束' : ''].filter(Boolean).join(' · ');
-    // 会议行：后端给了紧凑字段（when / subject / location）就排成「时间加粗 + 主题」一行、地点小字一行；没有就退回整段 text（去掉日期与时区）。
-    // 有绝对时间就按电脑当前时区现算时刻（Issue #29），不用生成简报时写死的文字。
-    const whenText = meetingWhen(i, day || dayOf(Date.now()));
-    const compact = key === 'meetings' && i.subject && whenText;
-    const text = key === 'meetings' ? shortMeetingText(i.text) : i.text;
-    const subLine = [compact && i.location ? esc(i.location) : '', sub].filter(Boolean).join(' · ');
-    return `<div class="ca-ti${state === 'past' ? ' past' : ''}" data-key="${esc(key)}">
-      <button type="button" class="ca-ti-main" data-ca="source:${esc(i.source)}" data-source-day="${esc(day)}" title="查看出处">${compact ? `<b class="ca-ti-when">${esc(whenText)}</b>${esc(i.subject)}` : esc(text)}${tags ? `<span class="ca-ti-tags">${tags}</span>` : ''}${subLine ? `<small>${subLine}</small>` : ''}${i.preparation ? `<small class="ca-ti-prep">会前准备：${esc(i.preparation)}</small>` : ''}</button>
-      ${key === 'meetings' && state !== 'past' && i.joinUrl ? `<div class="ca-ti-joinrow">${joinHtml(i.joinUrl, i.meetingNo)}</div>` : ''}
-      <span class="ca-ti-acts"><button type="button" data-ca="ask-about:${esc(i.source)}" title="把这件事填进输入框问助理">问助理</button>${state === 'past' ? '' : `<button type="button" data-ca="done:${esc(i.source)}" title="点了以后不再出现在今天里">处理了</button>`}</span></div>`;
-  }
   // 待回复 AI 复核（2026-11-16）：工作日 9/13/19 点由助理 CodeAgent 判断「等你回复」里哪些真的要回
   let awaitingUndo = null, awaitingUndoTimer = null;
   function reviewLine() {
@@ -426,43 +416,166 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     const err = r.error ? `（上次没成功：${esc(r.error)}）` : '';
     return `<span class="ca-review-line" title="AI 复核等你回复：判断哪些真的要回">${esc(what)}${err}</span>${r.running ? '' : '<button type="button" class="ca-link quiet" data-ca="review-now">立即复核</button>'}`;
   }
+  // ---- D5 来源折叠（2026-12-10 用户定稿）：一句小结 + 现在/今天/稍后三组卡片 + 底部 4 个 Tab ----
+  const TD = require('./company-assistant-today');
+  // tab：当前 Tab；exp/expPage：总览里展开的组和它的页码；more：来源 Tab 里展开的小节；k：放不下时逐级少露几条（fitToday 自动调，内容和窗口没变就沿用）；focus：跳转后高亮的那一条。
+  const todayUi = { tab: 'all', exp: null, expPage: 0, more: null, k: 0, sig: '', pastOpen: false, doneOpen: false, lowOpen: false, noteHidden: '', focus: null, draft: '' };
+  const OV_LIMS = [{ now: 4, today: 4, later: 3 }, { now: 4, today: 3, later: 2 }, { now: 3, today: 3, later: 2 }, { now: 3, today: 2, later: 1 }, { now: 2, today: 2, later: 1 }, { now: 2, today: 1, later: 1 }];
+  const busyBtn = new Set();   // 点了还没回来的按钮（data-ca 值）：先变「…中」，回来再按结果重画
+  function todayModel() {
+    const now = data.now || Date.now();
+    return TD.buildToday(data, now, { clock, day: data.brief?.day || data.day || dayOf(now), meetingWhen });
+  }
+  function d5Acts(r) {
+    const b = (ca, label, title, cls = '') => { const busy = busyBtn.has(ca); return `<button type="button" class="${cls}" data-ca="${esc(ca)}" title="${esc(title)}"${busy ? ' disabled' : ''}>${esc(busy ? label + '…' : label)}</button>`; };
+    if (r.src === 'reminder') {
+      const rid = r.notice?.detail?.reminderId;
+      return rid ? `<span class="ca-d5-chips">${b('rem-done:' + rid, r.notice?.chips?.[0]?.label || '完成', '标为完成', 'pri')}${b('rem-snooze:' + rid, '10 分钟后', '10 分钟后再提醒')}</span>` : '';
+    }
+    if (r.src === 'todo') return r.done ? `<span class="ca-d5-acts">${b('todo-reopen:' + r.id, '恢复', '放回待办')}</span>` : `<span class="ca-d5-acts">${b('todo-done:' + r.id, '完成', '勾掉这条待办', 'pri')}</span>`;
+    if (!r.id || r.src === 'portal') return '';
+    return `<span class="ca-d5-acts">${b('ask-about:' + r.id, '问助理', '把这件事填进输入框问助理')}${r.canDone ? b('done:' + r.id, '处理了', '点了以后不再出现在今天里') : ''}</span>`;
+  }
+  function d5Row(r, inTab) {
+    const day = data.brief?.day || data.day || dayOf(Date.now());
+    const n = r.notice;
+    // 悬停看全文：标题和次要信息在窄栏里会省略，提醒的正文（哪两场会重叠、下班小结内容）也放进悬停说明。
+    const full = [r.title, r.sub, n?.text && n.text !== r.title ? n.text : ''].filter(Boolean).join('\n');
+    const main = !inTab ? `data-ca="d5go:${esc(r.tab)}|${esc(r.id)}" title="${esc(full + '\n点一下在「' + (TD.TABS.find(t => t.key === r.tab)?.label || '') + '」里查看')}"`
+      : r.src === 'todo' ? `title="${esc(full)}"` : r.src === 'reminder' ? (n?.detail?.source ? `data-ca="source:${esc(n.detail.source)}" title="${esc(full + '\n点一下查看出处')}"` : `title="${esc(full)}"`)
+        : `data-ca="source:${esc(r.id)}" data-source-day="${esc(day)}" title="${esc(full + '\n点一下查看出处')}"`;
+    const em = r.state === 'live' || r.overdue || r.timer || (r.src === 'todo' && r.urg === 'now');
+    const prep = inTab && r.item?.preparation ? `<small class="ca-d5-prep">会前准备：${esc(r.item.preparation)}</small>` : '';
+    const join = inTab && r.src === 'meetings' && r.canDone && r.item?.joinUrl ? `<div class="ca-ti-joinrow">${joinHtml(r.item.joinUrl, r.item.meetingNo)}</div>`
+      : inTab && n?.kind === 'meeting-prep' && n.detail?.joinUrl ? `<div class="ca-ti-joinrow">${joinHtml(n.detail.joinUrl, n.detail.meetingNo)}</div>`
+        : inTab && n?.kind === 'digest' ? require('./company-assistant-digest').digestList(n, esc) : '';
+    const merged = inTab && r.item?.merged ? ` · ${esc(r.item.mergedLabel || 'WeLink + 日历')}` : '';
+    const tag = r.state === 'next' ? '<em class="ca-d5-tag">下一场</em>' : '';
+    const wrap = inTab && ['awaiting', 'groups', 'mail', 'commitments'].includes(r.src) ? ' wrap' : '';
+    return `<div class="ca-d5-row tone-${r.tone}${r.state === 'cancelled' ? ' cxl' : ''}${r.state === 'past' || r.done || r.low ? ' dim' : ''}" data-row="${esc(r.id)}">
+      <span class="ca-d5-ic" aria-hidden="true">${TD.ICON[r.src] || ''}</span>
+      <div class="ca-d5-col"><button type="button" class="ca-d5-main" ${main}><span class="ca-d5-l1"><span class="ca-d5-ti${wrap}">${esc(r.title)}</span>${tag}</span>${r.sub || merged ? `<small>${esc(r.sub)}${merged}</small>` : ''}${prep}</button>${r.src === 'reminder' ? d5Acts(r) : ''}${join}</div>
+      <span class="ca-d5-tm${em ? ' em' : ''}">${esc(r.time || '')}</span>${r.src === 'reminder' ? '' : d5Acts(r)}</div>`;
+  }
+  function d5Agg(a) {
+    return `<div class="ca-d5-row agg tone-${a.tone}"><span class="ca-d5-ic" aria-hidden="true">${TD.ICON[a.src] || ''}</span>
+      <div class="ca-d5-col"><button type="button" class="ca-d5-main" data-ca="d5tab:${esc(a.tab)}" title="${esc(a.rows.map(r => '· ' + r.title).join('\n') + '\n点一下在「' + (TD.TABS.find(t => t.key === a.tab)?.label || '') + '」里逐条看')}"><span class="ca-d5-ti">${esc(a.title)}</span><small>${esc(a.sub)}</small></button></div>
+      <span class="ca-d5-tm">${esc(a.time || '')}</span><span class="ca-d5-chev" aria-hidden="true">${TD.ICON.chev}</span></div>`;
+  }
+  const pager = (key, page, pages) => (pages > 1 ? `<span class="ca-d5-pg"><button type="button" data-ca="${key}:-1"${page ? '' : ' disabled'} aria-label="上一页">‹</button>${page + 1}/${pages}<button type="button" data-ca="${key}:1"${page < pages - 1 ? '' : ' disabled'} aria-label="下一页">›</button></span>` : '');
+  function d5Overview(m, lim) {
+    const exp = todayUi.exp && m.groups.find(g => g.key === todayUi.exp && g.items.length);
+    const html = m.groups.map(g => {
+      if (!g.items.length) return '';
+      const icon = `<span class="ca-d5-gi" aria-hidden="true">${TD.ICON[g.key === 'now' ? 'now' : g.key === 'today' ? 'meetings' : 'later']}</span>`;
+      if (exp && g.key !== exp.key) return `<button type="button" class="ca-d5-card mini g-${g.key}" data-ca="d5exp:${g.key}">${icon}<b>${g.label}</b><em>${g.items.length}</em><span>展开 ›</span></button>`;
+      const folded = TD.foldGroup(g.items, g.key);
+      const count = `<em>${g.items.length}${folded.length < g.items.length ? ` 项 · ${folded.length} 行` : ''}</em>`;
+      if (exp) {
+        // 展开的组：其他组收成一行，这一组逐页看全（每页按可用高度），不再有「还有 N 项」。
+        const size = Math.max(3, 10 - todayUi.k), pages = Math.ceil(folded.length / size), page = Math.min(todayUi.expPage, pages - 1);
+        return `<section class="ca-d5-card g-${g.key}"><h3>${icon}${g.label}${count}${pager('d5exppg', page, pages)}<button type="button" class="ca-link quiet" data-ca="d5exp:">收起</button></h3>
+          ${folded.slice(page * size, page * size + size).map(f => (f.kind === 'agg' ? d5Agg(f) : d5Row(f.row, false))).join('')}</section>`;
+      }
+      // 进行中、已逾期、到点的提醒固定露出，不收进「还有 N 条」。
+      const pinned = folded.filter(f => f.kind === 'row' && (f.row.state === 'live' || f.row.overdue || f.row.timer));
+      const n = Math.max(pinned.length, lim[g.key]);
+      const shown = [...pinned, ...folded.filter(f => !pinned.includes(f))].slice(0, n).sort((a, b) => folded.indexOf(a) - folded.indexOf(b));
+      const rest = folded.length - shown.length;
+      const unit = folded.some(f => f.kind === 'agg') ? '项' : '条';
+      return `<section class="ca-d5-card g-${g.key}"><h3>${icon}${g.label}${count}</h3>
+        ${shown.map(f => (f.kind === 'agg' ? d5Agg(f) : d5Row(f.row, false))).join('')}
+        ${rest > 0 ? `<button type="button" class="ca-d5-more" data-ca="d5exp:${g.key}">还有 ${rest} ${unit} ›</button>` : ''}</section>`;
+    }).join('');
+    const low = m.low ? `<p class="ca-d5-lowline">另有 ${m.low} 条低优先已收起<button type="button" class="ca-link quiet" data-ca="d5low">去看</button></p>` : '';
+    return html ? html + low : '';
+  }
+  function d5Sec(key, title, rows, size, extra = '') {
+    if (!rows.length) return '';
+    const all = todayUi.more === key, n = all ? rows.length : Math.max(1, size - todayUi.k);
+    const focusIn = todayUi.focus && rows.findIndex(r => r.id === todayUi.focus);
+    const shown = all || !(focusIn >= n) ? rows.slice(0, all ? rows.length : n) : rows.slice(0, n - 1).concat(rows[focusIn]);
+    return `<section class="ca-d5-card sec" data-section="${esc(key)}"><h3>${esc(title)}<em>${rows.length}</em>${extra}</h3>${shown.map(r => d5Row(r, true)).join('')}
+      ${rows.length > shown.length ? `<button type="button" class="ca-d5-more" data-ca="d5more:${esc(key)}">还有 ${rows.length - shown.length} 条 ›</button>` : all && rows.length > size ? `<button type="button" class="ca-d5-more" data-ca="d5more:">收起</button>` : ''}</section>`;
+  }
+  const d5Fold = (key, open, label, rows) => (rows.length ? `<section class="ca-d5-card sec fold"><button type="button" class="ca-d5-fold${open ? ' on' : ''}" data-ca="d5fold:${key}">${TD.ICON.chev}<span>${esc(label)} ${rows.length}</span></button>${open ? rows.map(r => d5Row(r, true)).join('') : ''}</section>` : '');
+  // 「等你回复」全部处理了之后 10 秒内的撤销条：在哪个 Tab 都看得见（栏底一行，消息 Tab 顶部再放一条）。
+  const undoLine = () => (awaitingUndo ? `<span class="ca-review-line">「等你回复」已处理 ${awaitingUndo.length} 条</span><button type="button" class="ca-link quiet" data-ca="awaiting-undo">撤销</button>` : '');
+  function d5Tab(m) {
+    const of = src => m.open.filter(r => r.src === src && !r.low);
+    const focusLow = todayUi.focus && m.open.some(r => r.low && r.id === todayUi.focus);
+    if (todayUi.tab === 'msg') {
+      return (awaitingUndo ? `<p class="ca-d5-undoline">${undoLine()}</p>` : '')
+        + d5Sec('awaiting', '等你回复', of('awaiting'), 4, of('awaiting').length ? `<button type="button" class="ca-link quiet ca-d5-hact" data-ca="awaiting-done" title="这一栏全部标为处理了；10 秒内可撤销"${busyBtn.has('awaiting-done') ? ' disabled' : ''}>${busyBtn.has('awaiting-done') ? '处理中…' : '全部处理了'}</button>` : '')
+        + d5Sec('groups', '群里和你相关', of('groups'), 3) + d5Sec('mail', '重要邮件', of('mail'), 3)
+        + d5Fold('low', todayUi.lowOpen || focusLow, '像是已说完 / 可能要回', m.open.filter(r => r.low));
+    }
+    if (todayUi.tab === 'mtg') {
+      const ms = m.rows.filter(r => r.src === 'meetings');
+      const past = ms.filter(r => r.state === 'past' || r.state === 'cancelled');
+      const focusPast = todayUi.focus && past.some(r => r.id === todayUi.focus);
+      return d5Sec('meetings', '接下来', ms.filter(r => !past.includes(r)), 6) + d5Fold('past', todayUi.pastOpen || focusPast, '已结束 / 已取消', past);
+    }
+    if (todayUi.tab === 'todo') {
+      // 输入框的字不写进 HTML（value 由 fitToday 回填）：打字不让整栏重画，定时刷新也不抢走焦点。
+      const add = data.todos ? `<div class="ca-d5-add"><span aria-hidden="true">${TD.ICON.plus}</span><input type="text" data-slot="todo-input" maxlength="80" placeholder="记一条待办，回车保存" title="可以写时间，例如「明天 9 点 交周报」" aria-label="新建待办"><button type="button" class="ca-link quiet" data-ca="todo-add"${busyBtn.has('todo-add') ? ' disabled' : ''}>${busyBtn.has('todo-add') ? '添加中…' : '添加'}</button></div>` : '';
+      return add + d5Sec('reminder', '提醒', of('reminder'), 3) + d5Sec('todo', '我的待办', of('todo'), 4) + d5Sec('commitments', '答应过的事', of('commitments'), 3) + d5Sec('portal', '门户待办', of('portal'), 2)
+        + d5Fold('done', todayUi.doneOpen, '今天已完成', m.doneTodos);
+    }
+    return '';
+  }
   function todayHtml() {
     const d = data, b = d.brief, now = d.now || Date.now();
-    const sections = (b?.sections || []).filter(s => s.items?.length);
+    // 没有简报（还没生成、WeLink 离线）时提醒和我的待办照常显示：模型不依赖简报。
+    const m = todayModel();
+    const hasBrief = !!(b && b.by !== 'none');
     if (isFolded()) {
-      const badges = sections.map(s => {
-        const states = s.key === 'meetings' ? meetingStates(s.items, now) : null;
-        const n = s.items.filter(i => states?.get(i) !== 'past').length;
-        return n ? `<span class="ca-today-badge" title="${esc(s.title)} ${n} 条">${esc(SECTION_SHORT[s.key] || s.title.slice(0, 1))} ${n}</span>` : '';
-      }).join('');
-      const count = (d.notices || []).filter(n => n.kind !== 'brief').length;
-      const notices = count ? `<span class="ca-today-badge amber" title="提醒 ${count} 条">醒 ${count}</span>` : '';
-      return `<button type="button" class="ca-fold-btn" data-ca="today-fold" title="展开今天" aria-label="展开今天" aria-expanded="false">${ICON.unfold}</button><button type="button" class="ca-today-vt" data-ca="today-fold" title="展开今天">今天</button>${notices}${badges}`;
+      const c = m.counts, nowN = m.groups[0].items.length;
+      const badge = (label, n, title, hot) => (n ? `<span class="ca-today-badge${hot ? ' hot' : ''}" title="${esc(title)} ${n} 条">${label} ${n}</span>` : '');
+      return `<button type="button" class="ca-fold-btn" data-ca="today-fold" title="展开今天" aria-label="展开今天" aria-expanded="false">${ICON.unfold}</button><button type="button" class="ca-today-vt" data-ca="today-fold" title="展开今天">今天</button>`
+        + badge('急', nowN, '现在要处理', true) + badge('会', c.mtg, '会议') + badge('消', c.msg, '消息') + badge('办', c.todo, '待办');
     }
-    const day = b?.day || d.day || dayOf(now);
-    const { up, empty } = todayStatus(d, clock);
+    const { up } = todayStatus(d, clock);
     const head = `<div class="ca-today-hd"><h2>今天 · ${dayTitle(d.day || dayOf(now))}</h2>
         <button type="button" class="ca-fold-btn" data-ca="refresh" title="刷新数据" aria-label="刷新数据"${d.refreshing ? ' disabled' : ''}>${ICON.refresh}</button>
         <button type="button" class="ca-fold-btn" data-ca="today-fold" title="收起" aria-label="收起今天" aria-expanded="true">${ICON.fold}</button></div>
       <div class="ca-today-up">${esc(up)}${b?.organizing ? ' · <span class="ca-today-ai">AI 正在挑重点</span>' : ''}</div>`;
-    // 助理批注：简报整体的说明（AI 没整理完、改用规则清单的原因等），放在标题下面。
-    const note = b?.note && b.by !== 'none' && !b.organizing ? `<p class="ca-today-note" data-slot="brief-note">${esc(b.note)}</p>` : '';
-    // 「简报已生成」这类提醒就是本栏本身，不再重复列。
-    const noticeAll = (d.notices || []).filter(n => n.kind !== 'brief'), noticeList = latestNotices(d.notices, 2);
-    const notices = noticeList.length ? `<div class="ca-tg"><span>提醒</span><small>${noticeAll.length}</small></div>${noticeList.map(n => `<div class="ca-notice${n.kind === 'meeting-prep' && n.detail?.joinUrl ? ' has-join' : ''}" data-notice-id="${esc(n.id)}"><button type="button" class="ca-ti-main ca-notice-line"${n.detail?.source ? ` data-ca="source:${esc(n.detail.source)}"` : ''} title="${esc([n.title, n.text && n.text !== n.title ? n.text : ''].filter(Boolean).join('\n'))}"><span class="ca-ti-tag amber">${esc(NOTICE_NAMES[n.kind] || n.kind)}</span><span class="ca-notice-title">${esc(n.title)}</span><time>${n.kind === 'digest' ? '汇总于 ' : ''}${when(n.at)}</time></button>${n.kind === 'meeting-prep' && n.detail?.joinUrl ? joinHtml(n.detail.joinUrl, n.detail.meetingNo) : ''}${n.kind === 'digest' ? require('./company-assistant-digest').digestList(n, esc) : ''}</div>`).join('')}` : '';
-    let list;
-    if (!b) list = noBriefHtml({ running: briefRunning });
-    else if (b.by === 'none') list = `<p class="ca-today-empty">${esc(b.note || '今天暂时没有可整理的信息。')}</p>`;
-    else if (!sections.length) list = `<p class="ca-today-empty">${esc(empty)}</p>`;
-    else list = sections.map(s => {
-      const states = s.key === 'meetings' ? meetingStates(s.items, now) : new Map();
-      const top = s.items.filter(i => i.top !== false), rest = s.items.filter(i => i.top === false);
-      const shown = top.length ? top : rest, more = top.length ? rest : [];
-      const acts = s.key === 'awaiting' ? '<button type="button" class="ca-link quiet ca-tg-act" data-ca="awaiting-done" title="这一栏全部标为处理了；可在栏底撤销">全部处理了</button>' : '';
-      return `<section class="ca-tsec" data-section="${esc(s.key)}"><div class="ca-tg"><span>${esc(s.title)}</span><small>${s.items.length}</small>${acts}</div>${shown.map(i => todayItem(i, s.key, day, states.get(i))).join('')}${more.length ? `<details class="ca-tmore"><summary>还有 ${more.length} 条</summary>${more.map(i => todayItem(i, s.key, day, states.get(i))).join('')}</details>` : ''}</section>`;
-    }).join('');
-    const regen = b && b.by !== 'none' ? `<div class="ca-today-foot"><button type="button" class="ca-link quiet" data-ca="brief-now" title="按最新数据重新整理今天">重新整理</button>${awaitingUndo ? `<span class="ca-review-line">「等你回复」已处理 ${awaitingUndo.length} 条</span><button type="button" class="ca-link quiet" data-ca="awaiting-undo">撤销</button>` : reviewLine()}</div>` : '';
-    return head + note + notices + list + regen;
+    // 一句小结只在总览顶部（来源 Tab 让出这一行给列表）。
+    const sum = hasBrief && todayUi.tab === 'all' ? `<p class="ca-d5-sum">${esc(m.summary)}</p>` : '';
+    // 简报批注（AI 没整理完、改用规则清单的原因等）：一条可关闭的提示，关了这一条就不再挂着。
+    const note = b?.note && b.by !== 'none' && !b.organizing && todayUi.noteHidden !== b.note ? `<p class="ca-today-note" data-slot="brief-note"><span>${esc(b.note)}</span><button type="button" class="ca-fold-btn" data-ca="d5note-x" title="关闭这条提示" aria-label="关闭这条提示">×</button></p>` : '';
+    const lead = !b ? noBriefHtml({ running: briefRunning }) : b.by === 'none' ? `<p class="ca-today-empty">${esc(b.note || '今天暂时没有可整理的信息。')}</p>` : '';
+    let body = todayUi.tab === 'all' ? d5Overview(m, OV_LIMS[Math.min(todayUi.k, OV_LIMS.length - 1)]) : d5Tab(m);
+    if (!body && hasBrief && todayUi.tab === 'all') body = `<p class="ca-today-empty">${esc(todayStatus(data, clock).empty || '今天没有需要你处理的事。')}</p>`;
+    const regenBusy = briefRunning ? ' disabled' : '';
+    const foot = hasBrief || awaitingUndo ? `<div class="ca-today-foot">${hasBrief ? `<button type="button" class="ca-link quiet" data-ca="brief-now" title="按最新数据重新整理今天"${regenBusy}>${briefRunning ? '正在整理…' : '重新整理'}</button>` : ''}${awaitingUndo ? undoLine() : reviewLine()}</div>` : '';
+    const showTabs = hasBrief || m.open.length || data.todos;
+    const tabs = showTabs ? `<nav class="ca-d5-tabs" role="tablist" aria-label="今天的分类">${TD.TABS.map(t => `<button type="button" role="tab" class="${todayUi.tab === t.key ? 'on' : ''}" aria-selected="${todayUi.tab === t.key}" data-ca="d5tab:${t.key}"><span class="ca-d5-ti-ic">${TD.ICON[t.key === 'all' ? 'all' : t.key === 'msg' ? 'awaiting' : t.key === 'mtg' ? 'meetings' : 'todo']}${t.key !== 'all' && m.counts[t.key] ? `<i>${m.counts[t.key]}</i>` : ''}</span>${t.label}</button>`).join('')}</nav>` : '';
+    return `${head}${sum}${note}<div class="ca-d5-body" data-tab="${todayUi.tab}">${lead}${body}</div>${foot}${tabs}`;
+  }
+  // 一屏放下：内容超出可用高度时，逐级少露几条（每组 4→3→2…），实在放不下才出滚动条。
+  // Tab、展开状态、条数、窗口高度都没变时沿用上次的档位：定时刷新拼出同样的 HTML，setHtml 直接跳过，不重写 DOM、不抢焦点。
+  function fitToday(setHtml) {
+    const slot = page.querySelector('[data-slot="today"]');
+    const active = document.activeElement, typing = active?.matches?.('[data-slot="todo-input"]') && slot.contains(active);
+    const sel = typing ? [active.selectionStart, active.selectionEnd] : null;
+    // 翻页不进签名：同一展开组各页共用同一档每页条数，翻页不跳项。
+    const sig = [todayUi.tab, todayUi.exp, todayUi.more, todayUi.pastOpen, todayUi.doneOpen, todayUi.lowOpen, window.innerHeight, isFolded(), (data.brief?.sections || []).map(s => s.items?.length).join(','), (data.notices || []).length, (data.todos?.today || []).length, !!awaitingUndo].join('|');
+    if (sig !== todayUi.sig) { todayUi.sig = sig; todayUi.k = 0; }
+    for (; todayUi.k < 6; todayUi.k++) {
+      setHtml('today', todayHtml());
+      const body = slot.querySelector('.ca-d5-body');
+      if (!body || isFolded() || body.clientHeight === 0 || body.scrollHeight <= body.clientHeight + 1) break;
+    }
+    if (todayUi.k >= 6) todayUi.k = 5;
+    const input = slot.querySelector('[data-slot="todo-input"]');
+    if (input && input.value !== todayUi.draft) input.value = todayUi.draft;
+    if (typing && input && document.activeElement !== input) { input.focus(); try { input.setSelectionRange(sel[0], sel[1]); } catch { /* 光标位置回不去不影响输入 */ } }
+    if (todayUi.focus) {
+      const row = [...slot.querySelectorAll('[data-row]')].find(e => e.dataset.row === todayUi.focus);
+      todayUi.focus = null;
+      if (row) { row.classList.add('focus'); row.scrollIntoView({ block: 'nearest' }); setTimeout(() => row.classList.remove('focus'), 2500); }
+    }
   }
   let folded = null;
   const isFolded = () => folded ?? todayFolded(window.localStorage, window.innerWidth);
@@ -581,7 +694,8 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     // 装了多个版本的 welink-cli（2026-11-07）：一行不打扰的提示，点开是版本选择器（renderer/tool-version-picker.js）。
     setHtml('tool-hint', toolPicker.hintHtml(data.cliChoice));
     applyFold();
-    setHtml('today', todayHtml());
+    // 今天栏出错不连累整页：就地说原因（左边对话、输入框照常可用）。
+    try { fitToday(setHtml); } catch (error) { console.error('[assistant-today]', error && error.stack || error); setHtml('today', `<p class="ca-today-empty">今天栏没能显示：${esc(error.message)}。</p><button type="button" class="ca-btn small" data-ca="refresh">刷新重试</button>`); }
     setHtml('onboarding', onboarding());
     // 新提问后滚到底（send 里做）；其余重绘保留滚动位置；第一次打开时停在最新一条。
     const scroll = page.querySelector('.ca-scroll'), top = scroll.scrollTop;
@@ -660,8 +774,9 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
         catch (error) { showMessage?.(error.message); }
       }
       if (isFolded()) { folded = false; saveTodayFolded(window.localStorage, false); render(); }
-      const row = [...page.querySelectorAll('.ca-notice')].find(n => n.dataset.noticeId === String(detail.noticeId));
-      if (row) { row.classList.add('focus'); row.scrollIntoView({ block: 'center' }); setTimeout(() => row.classList.remove('focus'), 3000); }
+      // D5：提醒都在「待办」Tab 的「提醒」小节里，切过去并高亮那一条（不在就停在总览）。
+      const id = String(detail.noticeId);
+      if (data?.notices?.some(n => n.id === id)) { todayUi.tab = 'todo'; todayUi.exp = null; todayUi.more = null; todayUi.focus = id; render(); }
     }
   }
 
@@ -693,6 +808,33 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
       await call('set-settings', { chips: data.settings.chips.filter(c => c !== chip) }); showMessage?.('已删除常用：' + chip.label); await load(); return;
     }
     if (verb === 'today-fold') { folded = !isFolded(); saveTodayFolded(window.localStorage, folded); render(); return; }
+    // ---- D5 今天栏：切 Tab、总览跳到具体一条、组内展开、折叠块 ----
+    if (verb === 'd5tab') { todayUi.tab = arg || 'all'; todayUi.exp = null; todayUi.more = null; render(); return; }
+    if (verb === 'd5go') { const [tab, id] = String(arg).split(/\|(.*)/s); todayUi.tab = tab || 'all'; todayUi.exp = null; todayUi.more = null; todayUi.focus = id || null; render(); return; }
+    if (verb === 'd5exp') { todayUi.exp = arg || null; todayUi.expPage = 0; render(); return; }
+    if (verb === 'd5exppg') { todayUi.expPage = Math.max(0, todayUi.expPage + Number(arg || 0)); render(); return; }
+    if (verb === 'd5low') { todayUi.tab = 'msg'; todayUi.exp = null; todayUi.more = null; todayUi.lowOpen = true; render(); return; }
+    if (verb === 'd5more') { todayUi.more = arg || null; render(); return; }
+    if (verb === 'd5fold') { const k = { past: 'pastOpen', done: 'doneOpen', low: 'lowOpen' }[arg]; if (k) todayUi[k] = !todayUi[k]; render(); return; }
+    if (verb === 'd5note-x') { todayUi.noteHidden = data.brief?.note || ''; render(); return; }
+    // 提醒的「完成 / 10 分钟后」、待办的完成与恢复、新建待办：点下先变「…中」，回来按结果重画；失败给原因（外层统一提示）。
+    if (['rem-done', 'rem-snooze', 'todo-done', 'todo-reopen', 'todo-add'].includes(verb)) {
+      const key = name;
+      if (verb === 'todo-add' && !todayUi.draft.trim()) { page.querySelector('[data-slot="todo-input"]')?.focus(); showMessage?.('先写下要做的事，再回车'); return; }
+      busyBtn.add(key); render();
+      try {
+        if (verb === 'rem-done') await call('reminder-done', { id: arg });
+        else if (verb === 'rem-snooze') { await call('reminder-snooze', { id: arg, minutes: 10 }); showMessage?.('好的，10 分钟后再提醒'); }
+        else if (verb === 'todo-done' || verb === 'todo-reopen') await call('todo-act', { type: verb === 'todo-done' ? 'done' : 'reopen', id: arg });
+        else {
+          const r = await call('todo-add', { text: todayUi.draft });
+          todayUi.draft = ''; showMessage?.(r?.warn || '已记到「我的待办」');
+        }
+      } finally { busyBtn.delete(key); }
+      await load();
+      if (verb === 'todo-add') page.querySelector('[data-slot="todo-input"]')?.focus();
+      return;
+    }
     if (verb === 'cov') { if (openCoverage.has(arg)) openCoverage.delete(arg); else openCoverage.add(arg); render(); return; }
     if (verb === 'ask-about') return askAbout(arg);
     if (verb === 'join') return joinMeeting(arg);
@@ -711,9 +853,10 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
       return;
     }
     if (verb === 'brief-now') { button.disabled = true; await generateBrief(); return; }
-    if (verb === 'done') { await call('mark-done', { source: arg }); await load(); return; }
+    if (verb === 'done') { busyBtn.add(name); render(); try { await call('mark-done', { source: arg }); } finally { busyBtn.delete(name); } await load(); showMessage?.('已标为处理了'); return; }
     if (verb === 'awaiting-done') {
-      const r = await call('mark-awaiting-done');
+      busyBtn.add('awaiting-done'); render();
+      let r; try { r = await call('mark-awaiting-done'); } finally { busyBtn.delete('awaiting-done'); }
       awaitingUndo = r?.items?.length ? r.items : null;
       clearTimeout(awaitingUndoTimer); awaitingUndoTimer = setTimeout(() => { awaitingUndo = null; render(); }, 10000);
       await load(); return;

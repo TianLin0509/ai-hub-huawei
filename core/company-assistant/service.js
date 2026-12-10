@@ -217,6 +217,17 @@ const changedConversationIds = (previousOrder, currentOrder) => conversationOrde
 // welink-cli 一键安装的进度（含安装前的全盘查找）推给界面统一进度条；界面没开时丢弃。
 function welinkProgress(state) { try { require('../app-update/progress-bus').emit('welink', { ...state }); } catch { /* 只影响进度显示 */ } }
 
+// 提醒栏只给今天的（D5，2026-12-10，按显示时区算日期，即 D.dayKey：Hub 启动时读的电脑时区，东八区就是上海）；会前准备卡在会开完（没有结束时间就按开始时间）后不再出现。
+function todayNotices(list, now) {
+  const day = D.dayKey(now);
+  return list.filter(n => {
+    if (!n || !Number.isFinite(n.at) || D.dayKey(n.at) !== day) return false;
+    if (n.kind !== 'meeting-prep') return true;
+    const over = Number.isFinite(n.detail?.end) ? n.detail.end : n.detail?.start;
+    return !Number.isFinite(over) || over > now;
+  }).sort((a, b) => b.at - a.at);
+}
+
 class CompanyAssistant {
   constructor(deps) {
     this.deps = deps;
@@ -2015,7 +2026,7 @@ class CompanyAssistant {
     let snap, entry, historical = false;
     for (const candidateDay of days) {
       const candidate = this.snapshot(candidateDay);
-      const found = candidate?.login?.uid === login.uid ? D.sourceIndex(candidate).get(source) : null;
+      const found = candidate?.login?.uid === login.uid ? D.sourceIndex(candidate, { withCancelled: true }).get(source) : null;
       if (found) { snap = candidate; entry = found; day = candidateDay; break; }
       const history = this.read(`source-history-${candidateDay}.json`, null);
       const saved = history?.owner === login.uid && Object.hasOwn(history.records || {}, source) ? history.records[source] : null;
@@ -3562,7 +3573,9 @@ class CompanyAssistant {
       briefJob: this.lanes.brief.job ? { sentAt: this.lanes.brief.job.sentAt || null } : null, pptQueued: this.lanes.ppt.queue.length + (this.lanes.ppt.job ? 1 : 0) + this.lanes.pptImgtext.queue.length + (this.lanes.pptImgtext.job ? 1 : 0),
       archive: (() => { try { return this.archive.status(); } catch { return null; } })(),
       queued: this.queue.length, session: sid ? { id: sid, open: !!this.deps.getSession(sid), busy: this.sessionBusy(sid) } : null, tools: this.toolsStatus(),
-      notices: [...this.petReminders.notices(), ...st.notices.map(notice => visibleDigest(notice, this.doneSet()))].sort((a, b) => b.at - a.at).slice(0, 10), commitments: st.commitments, phone: this.phone.status(), ppt: this.ppt.status(),
+      notices: todayNotices([...this.petReminders.notices(), ...st.notices.map(notice => visibleDigest(notice, this.doneSet()))], now).slice(0, 10),
+      // 今天栏的「我的待办」（D5，2026-12-10）：就是桌宠待办，一次 load 带上；读失败给 null，不影响整页。
+      todos: (() => { try { return this.petReminders.todos(); } catch { return null; } })(), commitments: st.commitments, phone: this.phone.status(), ppt: this.ppt.status(),
       rooms: this.rooms.status(),
     };
   }
@@ -3576,4 +3589,4 @@ class CompanyAssistant {
   }
 }
 
-module.exports = { CompanyAssistant, changedConversationIds, conversationOrderChanges, PURPOSE, TOOLS_VERSION, TOOLS_HELLO_GRACE_MS, PREWARM_TTL_MS, DEFAULT_SETTINGS, BUILTIN_CHIPS, INSTRUCTIONS, DESK_RULES, MEETING_SEARCH_RULE, PHONE_RULES, PPT_RULES, MESSAGE_REFRESH_MAX_MS, MESSAGE_ROTATION_LIMIT, MESSAGE_FULL_CHECK_MS };
+module.exports = { CompanyAssistant, todayNotices, changedConversationIds, conversationOrderChanges, PURPOSE, TOOLS_VERSION, TOOLS_HELLO_GRACE_MS, PREWARM_TTL_MS, DEFAULT_SETTINGS, BUILTIN_CHIPS, INSTRUCTIONS, DESK_RULES, MEETING_SEARCH_RULE, PHONE_RULES, PPT_RULES, MESSAGE_REFRESH_MAX_MS, MESSAGE_ROTATION_LIMIT, MESSAGE_FULL_CHECK_MS };

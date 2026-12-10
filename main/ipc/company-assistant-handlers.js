@@ -38,6 +38,31 @@ function registerCompanyAssistantIpc(ipcMain, service) {
     'daily-reminder-save': request => ({ ok: true, rule: service.petReminders.dailySave(request || {}), ...service.petReminders.dailyList() }),
     'daily-reminder-toggle': request => ({ ok: true, rule: service.petReminders.dailyToggle(String(request?.id || ''), request?.enabled !== false), ...service.petReminders.dailyList() }),
     'daily-reminder-remove': request => ({ ok: service.petReminders.dailyRemove(String(request?.id || '')) || false, error: '这条每日提醒已经不在了', ...service.petReminders.dailyList() }),
+    // 今天栏「我的待办」（D5，2026-12-10）：读写的就是桌宠待办，不另起一套；一行输入的时间识别和桌宠卡片同一个解析器。
+    // 每次改动都会经 petReminders.changed() 发一次 company-assistant:changed，开着的助理页和桌宠卡片各自重新读。
+    todos: () => ({ ok: true, ...service.petReminders.todos() }),
+    'todo-add': request => {
+      const text = String(request?.text || '').trim();
+      if (!text) return { ok: false, error: '先写一句要做的事' };
+      const r = require('../../core/hub-pet/todo-parse').parseTodo(text, service.now ? service.now() : Date.now());
+      service.petReminders.addTodo({ title: r.title, at: r.at, later: r.later });
+      return { ok: true, warn: r.warn || '', state: service.petReminders.todos() };
+    },
+    'todo-act': request => {
+      const type = String(request?.type || '');
+      if (!['done', 'reopen', 'remove'].includes(type)) return { ok: false, error: '不支持的操作', state: service.petReminders.todos() };
+      const ok = !!service.petReminders.todoAction({ op: type, id: String(request?.id || '') });
+      return { ok, ...(ok ? {} : { error: '这条待办已经变了，刷新后再试' }), state: service.petReminders.todos() };
+    },
+    'reminder-snooze': request => {
+      const minutes = Number(request?.minutes) || 10;
+      const ok = !!service.petReminders.snooze(String(request?.id || ''), minutes * 60000);
+      return { ok, ...(ok ? {} : { error: '这条提醒已经处理过了' }) };
+    },
+    'reminder-done': request => {
+      const ok = service.petReminders.acknowledge([String(request?.id || '')]).length > 0;
+      return { ok, ...(ok ? {} : { error: '这条提醒已经处理过了' }) };
+    },
     source: request => service.sourceContext(String(request?.source || ''), request?.day),
     'set-settings': request => ({ ok: true, settings: service.setSettings(request || {}) }),
     'model-settings': request => service.modelSettings(request?.account || 'personal'),

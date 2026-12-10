@@ -261,11 +261,12 @@ test('real assistant page notice entry reloads an older saved digest and expands
   const context = vm.createContext({ data, open: async () => calls.push('open'), render: () => calls.push('render'),
     call: async (channel, request) => { calls.push([channel, request.id]); return { notice: { id: request.id } }; },
     page: { querySelector: selector => selector === '.ca-notices' ? box : { value: '' }, querySelectorAll: () => data.notices.length ? [row] : [] },
-    setTimeout: fn => fn(), showMessage() {}, isFolded: () => false, gate: null,
+    setTimeout: fn => fn(), showMessage() {}, isFolded: () => false, gate: null, todayUi: {},
   });
   await vm.runInContext(`(${body})`, context)({ noticeId: 'digest:123' });
-  // 5.5.11 起提醒在「今天」栏里逐行显示，没有可展开的提醒条了：重新拉回汇总后直接定位到那一行。
-  assert.equal(box.open, false); assert.deepEqual(calls, ['open', ['digest-notice', 'digest:123'], 'render', 'scrolled']);
+  // D5（2026-12-10）起提醒在「待办」Tab 的「提醒」小节：重新拉回汇总后切到待办 Tab、记下要高亮的那一条再重画（定位与高亮在重画后做）。
+  assert.equal(box.open, false); assert.deepEqual(calls, ['open', ['digest-notice', 'digest:123'], 'render', 'render']);
+  assert.equal(context.todayUi.tab, 'todo'); assert.equal(context.todayUi.focus, 'digest:123');
   assert.match(code, /digestHours: Number\(v\('digestHours'\)\)/);
   assert.match(code, /data-f="digestHours"/);
 });

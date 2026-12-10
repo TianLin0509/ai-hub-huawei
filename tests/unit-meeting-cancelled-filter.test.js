@@ -99,18 +99,19 @@ const snapshotRows = () => ({ day: D.dayKey(START), login: { ok: true, uid: 'fix
   { sourceId: 'cal:unknown', subject: '撤销待核对', start: null, isCanceled: true },
 ], messages: {}, mails: [] });
 
-test('快照消费：出处、今日会、未知时间、合并显示与模型材料都排除取消项', () => {
+test('快照消费：出处、今日会、未知时间、模型材料排除取消项；今天栏保留取消项并标 cancelled（D5，2026-12-10）', () => {
   const snap = snapshotRows();
   assert.deepEqual([...D.sourceIndex(snap).keys()], ['meeting:keep']);
   assert.deepEqual(D.todaysMeetings(snap, snap.day).map(m => m.sourceId), ['meeting:keep']);
   assert.deepEqual(D.unresolvedMeetings(snap), []);
-  assert.deepEqual(D.mergeMeetings([...snap.meetings, ...snap.calendar]).map(m => m.sourceId), ['meeting:keep']);
+  // D5：合并显示不再删掉取消件，标 cancelled 交给界面划线；提醒与会议太满另行排除（见下一条）。
+  assert.deepEqual(D.mergeMeetings([...snap.meetings, ...snap.calendar]).map(m => [m.sourceId, !!m.cancelled]), [['meeting:keep', false], ['meeting:cancel', true], ['cal:cancel', true], ['cal:unknown', true]]);
   const display = CompanyAssistant.prototype.agentSnapshot.call({}, snap);
   assert.equal(display.meetings.length, 1);
   assert.deepEqual(display.calendar, []);
   assert.equal(snap.meetings.length, 2, '只读过滤不修改原快照');
   const brief = B.fallbackBrief(snap, { day: snap.day, now: START - 600000 });
-  assert.deepEqual(brief.sections.find(s => s.key === 'meetings').items.map(m => m.source), ['meeting:keep']);
+  assert.deepEqual(brief.sections.find(s => s.key === 'meetings').items.map(m => [m.source, !!m.cancelled]), [['meeting:keep', false], ['meeting:cancel', true], ['cal:cancel', true]]);
 });
 
 test('提醒：取消会议不触发会前通知或日程冲突，正常会议仍通知，下班总结不计取消项', () => {

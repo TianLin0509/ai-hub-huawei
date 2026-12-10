@@ -39,24 +39,28 @@ const freePort = () => new Promise(resolve => { const s = net.createServer(); s.
       for (const type of ['mousePressed', 'mouseReleased']) await c.send('Input.dispatchMouseEvent', { type, button: 'left', clickCount: 1, ...point });
     };
     await click('#btn-company-assistant');
+    // D5（2026-12-10）：会议在底部「会议」Tab 里；会前准备提醒在「待办」Tab 的「提醒」小节。
+    await until(`!!document.querySelector('.ca-d5-tabs [data-ca="d5tab:mtg"]')`, 300000);
+    // 右下角的系统提示条可能正好盖住底部 Tab，切 Tab 直接点元素（不按坐标）。
+    await c.eval(`document.querySelector('.ca-d5-tabs [data-ca="d5tab:mtg"]').click()`);
     // 取数、简报、提醒由助理定时器跑；替身每次请求间隔几秒，第一轮约 1–3 分钟。
-    await until(`!!document.querySelector('.ca-tsec[data-section="meetings"] .ca-join-btn')`, 300000);
+    await until(`!!document.querySelector('.ca-d5-card[data-section="meetings"] .ca-join-btn')`, 300000);
     result.checks.push('今天栏会议行出现「立即入会」');
-    const rowText = await c.eval(`document.querySelector('.ca-tsec[data-section="meetings"] .ca-join').textContent`);
+    const rowText = await c.eval(`document.querySelector('.ca-d5-card[data-section="meetings"] .ca-join').textContent`);
     assert.match(rowText, /立即入会/); assert.match(rowText, /会议号 987 654 321/);
-    await until(`!!document.querySelector('.ca-notice.has-join .ca-join-btn')`, 120000).then(() => result.checks.push('会前准备提醒卡出现「立即入会」')).catch(() => result.checks.push('会前准备提醒卡未在 2 分钟内出现（提醒受限流/定时影响）'));
+    await until(`!!document.querySelector('.ca-d5-card[data-section="reminder"] .ca-join-btn') || (document.querySelector('.ca-d5-tabs [data-ca="d5tab:todo"]').click(), false)`, 120000).finally(() => c.eval(`document.querySelector('.ca-d5-tabs [data-ca="d5tab:mtg"]').click()`)).then(() => result.checks.push('会前准备提醒卡出现「立即入会」')).catch(() => result.checks.push('会前准备提醒卡未在 2 分钟内出现（提醒受限流/定时影响）'));
     await shot('20261209-m25-himeeting-join-before.png');
-    await click('.ca-tsec[data-section="meetings"] .ca-join-btn');
-    const label = await c.eval(`document.querySelector('.ca-tsec[data-section="meetings"] .ca-join-btn').textContent`);
+    await click('.ca-d5-card[data-section="meetings"] .ca-join-btn');
+    const label = await c.eval(`document.querySelector('.ca-d5-card[data-section="meetings"] .ca-join-btn').textContent`);
     result.clickedLabel = label;
-    await until(`document.querySelector('.ca-tsec[data-section="meetings"] .ca-join-btn').textContent.includes('已交给 WeLink 入会')`, 5000);
+    await until(`document.querySelector('.ca-d5-card[data-section="meetings"] .ca-join-btn').textContent.includes('已交给 WeLink 入会')`, 5000);
     await shot('20261209-m25-himeeting-join-after.png');
     const opened = fs.readFileSync(openLog, 'utf8').trim().split(/\r?\n/);
     assert.deepEqual(opened, ['joinwelink://meeting?confId=987654321&pwd=1234']);
     result.checks.push('主进程校验通过、交给系统的链接：' + opened[0]);
     const iso = path.join(dataDir, 'company-assistant', 'welink-home');
     result.welinkHome = { dir: iso, exists: fs.existsSync(iso) };
-    result.noVerticalScroll1440 = await c.eval(`(()=>{const p=document.querySelector('.ca-today');return p?p.scrollHeight<=p.clientHeight+2:null})()`);
+    result.noVerticalScroll1440 = await c.eval(`(()=>{const p=document.querySelector('.ca-d5-body');return p?p.scrollHeight<=p.clientHeight+2:null})()`);
     result.passed = true;
   } catch (error) {
     result.error = error.stack; process.exitCode = 1;

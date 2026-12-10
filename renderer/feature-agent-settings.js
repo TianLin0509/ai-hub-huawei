@@ -443,8 +443,11 @@
     const box = document.querySelector('.fr-notices');
     if (!box || !box.childElementCount) return;
     const panel = document.getElementById('account-quota-panel');
-    const rect = panel && !panel.hidden && panel.getClientRects?.().length ? panel.getBoundingClientRect() : null;
-    const right = rect && rect.width > 0 && rect.left < window.innerWidth ? Math.round(window.innerWidth - rect.left + 12) : 16;
+    // 助理页右侧「今天」栏展开时（2026-12-10 D5）：提示条同样让到栏左边，不盖住栏底的 4 个 Tab。
+    const today = document.querySelector('#company-assistant-page:not([hidden]) .ca-split:not(.fold) .ca-today');
+    const rectOf = el => (el && !el.hidden && el.getClientRects?.().length ? el.getBoundingClientRect() : null);
+    const rect = [rectOf(panel), rectOf(today)].filter(r => r && r.width > 0 && r.left < window.innerWidth).sort((a, b) => a.left - b.left)[0] || null;
+    const right = rect ? Math.round(window.innerWidth - rect.left + 12) : 16;
     box.style.right = `${right}px`;
     box.style.maxWidth = `min(560px, calc(100vw - ${right + 16}px))`;
     const visibleBars = [...document.querySelectorAll('.floating-input-bar.visible')]

@@ -210,6 +210,17 @@ function isCancelledMeeting(m) {
   if (CANCEL_FLAGS.some(k => m[k] === true || m[k] === 'true')) return true;
   return CANCEL_STATES.some(k => typeof m[k] === 'string' && /^(?:cancel(?:l?ed)?|已取消)$/i.test(m[k].trim()));
 }
+// 组织者（D5 返工，2026-12-10）：只用来判断「是不是同一场会」（防误合、改期挂接），不显示。字段名没有真机样本，按常见写法兼容；
+// 对象形式（Exchange 的 { emailAddress: { name, address } }）取地址或名字。拿不到就是空，空值不参与比较。
+const ORGANIZER_KEYS = ['organizer', 'Organizer', 'organizerName', 'organizerAccount', 'creator', 'creatorName', 'creatorAccount', 'hostName', 'chairman', 'chairmanName', 'scheduser', 'scheduserName'];
+function organizerOf(raw) {
+  const v = first(raw, ORGANIZER_KEYS);
+  if (v == null) return '';
+  if (typeof v !== 'object') return String(v).trim();
+  const inner = v.emailAddress && typeof v.emailAddress === 'object' ? v.emailAddress : v;
+  return String(first(inner, ['address', 'email', 'account', 'name', 'displayName']) ?? '').trim();
+}
+const organizerField = raw => { const o = organizerOf(raw); return o ? { organizer: o } : {}; };
 // 会前「立即入会」（2026-12-09）：原始记录里的 HiMeeting 入会链接与会议号，只留这两个小字段（见 meeting-link.js）。
 const joinInfo = raw => { try { return require('./meeting-link').extractJoinInfo(raw); } catch { return {}; } };
 // withCancelled：分页汇总要知道哪些实例被取消（撤回前页的正常版本、按实例计数），此时保留取消的行并标 cancelled。
@@ -220,7 +231,7 @@ function meetings(raw, { withCancelled = false } = {}) {
     const users = Array.isArray(m.meetingUsers) ? m.meetingUsers : [];
     return { ...eventSource('meeting:' + id, m, times.timeEvidence.start), id, subject: String(first(m, ['subject', 'topic', 'title']) ?? '（无主题）'), ...times,
       location: String(first(m, ['location', 'room']) ?? ''), attendees: users.length,
-      hasFiles: Array.isArray(m.files) ? m.files.length : 0, ...joinInfo(m), ...(withCancelled && isCancelledMeeting(m) ? { cancelled: true } : {}) };
+      hasFiles: Array.isArray(m.files) ? m.files.length : 0, ...joinInfo(m), ...organizerField(m), ...(withCancelled && isCancelledMeeting(m) ? { cancelled: true } : {}) };
   }).filter(m => m.id);
 }
 
@@ -235,7 +246,7 @@ function calendarEvents(raw) {
     const ordinal = (anonymous.get(hash) || 0) + 1; anonymous.set(hash, ordinal);
     const base = stableId != null ? 'cal:' + id : `cal:anon:${hash}:${ordinal}`;
     const times = eventTimes(e, ['start', 'startTime', 'Start', 'begin'], ['end', 'endTime', 'End']);
-    return { ...eventSource(base, e, times.timeEvidence.start), id, subject: String(first(e, ['subject', 'Subject', 'title', 'summary']) ?? '（无标题）'), ...times, location: textOf(first(e, ['location', 'Location'])), ...joinInfo(e) };
+    return { ...eventSource(base, e, times.timeEvidence.start), id, subject: String(first(e, ['subject', 'Subject', 'title', 'summary']) ?? '（无标题）'), ...times, location: textOf(first(e, ['location', 'Location'])), ...joinInfo(e), ...organizerField(e) };
   }).filter(Boolean);
 }
 
@@ -488,44 +499,109 @@ function relatedGroups(snapshot, { keywords = [], since = 0 } = {}) {
 }
 
 // 出处表：sourceId → 这一条原始记录（简报核对与「看出处」都用它）。
-function sourceIndex(snapshot) {
+// withCancelled（D5，2026-12-10）：今天栏会列出带取消字段的会（划线），简报校验与「查看出处」要能找到它们；其余入口照旧不含取消件。
+function sourceIndex(snapshot, { withCancelled = false } = {}) {
   const map = new Map();
-  for (const m of snapshot.meetings || []) if (!isCancelledMeeting(m)) map.set(m.sourceId, { kind: 'meeting', label: `会议 · ${m.allDay ? m.displayRange : clock(m.start)} ${m.subject}`, item: m });
-  for (const e of snapshot.calendar || []) if (!isCancelledCalendarEvent(e)) map.set(e.sourceId, { kind: 'calendar', label: `日程 · ${e.allDay ? e.displayRange : clock(e.start)} ${e.subject}`, item: e });
+  for (const m of snapshot.meetings || []) if (withCancelled || !isCancelledMeeting(m)) map.set(m.sourceId, { kind: 'meeting', label: `会议 · ${m.allDay ? m.displayRange : clock(m.start)} ${m.subject}`, item: m });
+  for (const e of snapshot.calendar || []) if (withCancelled || !isCancelledCalendarEvent(e)) map.set(e.sourceId, { kind: 'calendar', label: `日程 · ${e.allDay ? e.displayRange : clock(e.start)} ${e.subject}`, item: e });
   for (const list of Object.values(snapshot.messages || {})) for (const m of list) map.set(m.sourceId, { kind: 'message', label: `${m.group ? '群 ' + m.convName : '私聊'} · ${Identity.personLabel(m)}${m.at ? ' ' + clock(m.at) : ''}`, item: m });
   for (const m of snapshot.mails || []) map.set(m.sourceId, { kind: 'mail', label: `邮件 · ${m.from} · ${m.subject}`, item: m });
   return map;
 }
 
 // 今天的会议记录。两源没有已核实的共享事件身份，不能凭标题/时段删除另一条。
-function todaysMeetings(snapshot, day) {
+// withCancelled（D5，2026-12-10）：今天栏要把带取消字段的会划线显示，此时保留；提醒、会议太满、下班小结仍用默认（不含取消件）。
+function todaysMeetings(snapshot, day, { withCancelled = false } = {}) {
   const range = { start: zonedAt(day), end: zonedAt(shiftDate(day, 1)) };
-  const inDay = x => Number.isFinite(x.start) ? eventInRange(x, range) : x.allDay && x.timeStatus === 'date-only' && (x.startDate === day || x.endDate && x.dateEndExclusive !== null && x.startDate <= day && (x.dateEndExclusive ? day < x.endDate : day <= x.endDate));
-  return [...(snapshot.meetings || []), ...(snapshot.calendar || [])].filter(m => !isCancelledMeeting(m) && inDay(m)).sort((a, b) => (a.start || 0) - (b.start || 0));
+  const inDay = x => Number.isFinite(x.start) ? eventInRange(x, range, { withCancelled }) : x.allDay && x.timeStatus === 'date-only' && (x.startDate === day || x.endDate && x.dateEndExclusive !== null && x.startDate <= day && (x.dateEndExclusive ? day < x.endDate : day <= x.endDate));
+  return [...(snapshot.meetings || []), ...(snapshot.calendar || [])].filter(m => (withCancelled || !isCancelledMeeting(m)) && inDay(m)).sort((a, b) => (a.start || 0) - (b.start || 0));
 }
 function unresolvedMeetings(snapshot) {
   return [...(snapshot.meetings || []), ...(snapshot.calendar || [])].filter(m => !isCancelledMeeting(m) && !Number.isFinite(m.start) && !(m.allDay && m.timeStatus === 'date-only' && m.startDate));
 }
-// 同一场会的合并显示（2026-11-05 用户定「2 合并」）：WeLink 会议与邮箱日程主题相同（忽略空白和标点）、
-// 开始与结束时间相差都不超过 1 分钟的，合成一条，标「WeLink + 日历」；两条原始记录的出处都保留在 sources 里。
+// 同一场会的合并显示（2026-11-05 用户定「2 合并」；2026-12-10 D5 加强，同日返工按「宁可不合，也不能把不同的会合成一条、把真实存在的会划掉」收紧）：
+// 开始、结束都相差不超过 1 分钟，且主题去掉转发/回复/取消/【会议通知】这类前缀和标点后相同，才可能是同一场；不分来源（同一路重复也合并）。
+// 防误合：地点、会议号（没有会议号时比入会链接）双方都有却不相同 → 不合；同一路来源的组织者双方都有却不相同 → 不合
+//   （两路的组织者写法不同，一边是账号一边是姓名，跨来源不比，免得同一场会再也合不上）。
+// 合并后保留所有出处 sources、merged:true，mergedLabel 按实际来源写；主标题取不带前缀的那条。
+// 取消：整组都是取消（取消字段，或主题以 Canceled:/已取消:/【取消】 等开头）才 cancelled:true，保留不删、界面划线（2026-11-19 定论：不能只凭标题删除）；
+//   组内还有一条没取消的（取消后同一时段重发）→ 按正常会显示，带 hasCancelledCopy:true，照常出会前卡。
+// 改期：取消组与另一时段的正常组能确认是同一场（同一条记录编号、同会议号，或同一路来源的同一组织者）才挂 resched:'HH:MM'、reschedFrom，
+//   取消组并进正常组的 sources；确认不了就两条各自显示（取消的那条划线）。
 // 只影响显示与交给模型的行，不改快照里的原始记录。
-const meetingKey = subject => String(subject || '').toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
+const MEETING_PREFIX = /^\s*(?:【\s*(?:会议通知|会议邀请|会议更新|会议变更|已取消|取消)\s*】|(?:fwd?|fw|re|转发|回复|答复|canceled|cancelled|已取消|取消)\s*[:：])\s*/i;
+const CANCEL_PREFIX = /^\s*(?:(?:fwd?|fw|re|转发|回复|答复)\s*[:：]\s*|【\s*(?:会议通知|会议邀请|会议更新|会议变更)\s*】\s*)*(?:(?:canceled|cancelled|已取消|取消)\s*[:：]|【\s*(?:已取消|取消)\s*】)/i;
+function meetingBaseSubject(subject) {
+  let s = String(subject || '');
+  for (let i = 0; i < 8; i += 1) { const next = s.replace(MEETING_PREFIX, ''); if (next === s) break; s = next; }
+  return s.trim();
+}
+const meetingKey = subject => meetingBaseSubject(subject).toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
+const cancelledByTitle = subject => CANCEL_PREFIX.test(String(subject || ''));
+const meetingCancelled = m => isCancelledMeeting(m) || cancelledByTitle(m && m.subject);
 const sameTime = (a, b) => Number.isFinite(a) && Number.isFinite(b) ? Math.abs(a - b) <= 60000 : !Number.isFinite(a) && !Number.isFinite(b);
+const isCalRow = m => String(m.sourceId || '').startsWith('cal:');
+const norm = v => String(v ?? '').toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
+const meetingNoOf = m => String(m.meetingNo ?? '').replace(/\D+/g, '');
+const joinOf = m => String(m.joinUrl || '').trim().toLowerCase();
+const differ = (a, b) => !!a && !!b && a !== b;
+// 两条记录明确不是同一场会（任一身份字段双方都有且不相等）。
+function distinctMeetings(a, b) {
+  if (differ(norm(a.location), norm(b.location))) return true;
+  const na = meetingNoOf(a), nb = meetingNoOf(b);
+  if (na && nb ? na !== nb : differ(joinOf(a), joinOf(b))) return true;
+  return isCalRow(a) === isCalRow(b) && differ(norm(a.organizer), norm(b.organizer));
+}
+// 能确认两条是同一场会（改期挂接用）：同一条记录编号（匿名日程不算）、同会议号，或同一路来源的同一组织者。
+function sameMeetingIdentity(a, b) {
+  if (a.sourceBaseId && a.sourceBaseId === b.sourceBaseId && !/^cal:anon:/.test(a.sourceBaseId)) return true;
+  // 会议号或入会链接明确不同，就不是同一场（即便同一组织者）——宁可两条各自显示。
+  const na = meetingNoOf(a), nb = meetingNoOf(b);
+  if (na && nb) return na === nb;
+  if (differ(joinOf(a), joinOf(b))) return false;
+  return isCalRow(a) === isCalRow(b) && !!norm(a.organizer) && norm(a.organizer) === norm(b.organizer);
+}
+function mergedGroup(rows) {
+  const cancelled = rows.every(meetingCancelled), someCancelled = !cancelled && rows.some(meetingCancelled);
+  if (rows.length === 1) return cancelled && rows[0].cancelled !== true ? { ...rows[0], cancelled: true } : rows[0];
+  // 主行：不带前缀的、没取消的、WeLink 的优先，其余按原顺序。
+  const rank = m => (String(m.subject || '').trim() === meetingBaseSubject(m.subject) ? 0 : 4) + (meetingCancelled(m) ? 2 : 0) + (isCalRow(m) ? 1 : 0);
+  const order = rows.map((m, i) => [m, i]).sort((x, y) => rank(x[0]) - rank(y[0]) || x[1] - y[1]).map(x => x[0]);
+  // 组内有没取消的：主行与入会信息都取没取消的那几条。
+  const live = cancelled ? order : order.filter(m => !meetingCancelled(m));
+  const lead = live[0], pick = key => (live.find(m => m[key]) || {})[key];
+  const hasCal = rows.some(isCalRow), hasWelink = rows.some(m => !isCalRow(m));
+  const mergedLabel = hasCal && hasWelink ? (rows.length === 2 ? 'WeLink + 日历' : `WeLink + 日历 · 已合并 ${rows.length} 条`) : `已合并 ${rows.length} 条`;
+  const join = Object.fromEntries(['joinUrl', 'joinUrls', 'meetingNo', 'organizer'].map(k => [k, pick(k)]).filter(([, v]) => v));
+  return { ...lead, ...join, location: pick('location') || lead.location || '', merged: true, mergedLabel, sources: [lead, ...order.filter(m => m !== lead)].map(m => m.sourceId),
+    ...(cancelled ? { cancelled: true } : {}), ...(someCancelled ? { hasCancelledCopy: true } : {}) };
+}
 function mergeMeetings(rows) {
-  rows = rows.filter(m => !isCancelledMeeting(m));
-  const out = [], used = new Set();
-  const isCal = m => String(m.sourceId || '').startsWith('cal:');
+  const groups = [], used = new Set();
   rows.forEach((m, i) => {
     if (used.has(i)) return;
-    const key = meetingKey(m.subject);
-    const j = key && Number.isFinite(m.start) ? rows.findIndex((x, k) => k > i && !used.has(k) && isCal(x) !== isCal(m) && meetingKey(x.subject) === key && sameTime(x.start, m.start) && sameTime(x.end, m.end)) : -1;
-    if (j < 0) { out.push(m); return; }
-    used.add(j);
-    const other = rows[j], welinkRow = isCal(m) ? other : m, cal = isCal(m) ? m : other;
-    const join = { ...(!welinkRow.joinUrl && cal.joinUrl ? { joinUrl: cal.joinUrl } : {}), ...(!welinkRow.joinUrls && cal.joinUrls ? { joinUrls: cal.joinUrls } : {}), ...(!welinkRow.meetingNo && cal.meetingNo ? { meetingNo: cal.meetingNo } : {}) };
-    out.push({ ...welinkRow, ...join, location: welinkRow.location || cal.location, merged: true, mergedLabel: 'WeLink + 日历', sources: [welinkRow.sourceId, cal.sourceId] });
+    used.add(i);
+    const key = meetingKey(m.subject), list = [m];
+    if (key && Number.isFinite(m.start)) rows.forEach((x, k) => {
+      if (!used.has(k) && meetingKey(x.subject) === key && sameTime(x.start, m.start) && sameTime(x.end, m.end) && !list.some(y => distinctMeetings(x, y))) { used.add(k); list.push(x); }
+    });
+    groups.push({ key, rows: list, row: mergedGroup(list) });
   });
-  return out;
+  const gone = new Set();
+  groups.forEach((c, ci) => {
+    if (!c.row.cancelled || !c.key || !Number.isFinite(c.row.start)) return;
+    let best = -1;
+    groups.forEach((g, gi) => {
+      if (gi === ci || gone.has(gi) || g.row.cancelled || g.key !== c.key || !Number.isFinite(g.row.start) || sameTime(g.row.start, c.row.start) || dayKey(g.row.start) !== dayKey(c.row.start)) return;
+      if (!c.rows.some(x => g.rows.some(y => sameMeetingIdentity(x, y)))) return;
+      if (best < 0 || Math.abs(g.row.start - c.row.start) < Math.abs(groups[best].row.start - c.row.start)) best = gi;
+    });
+    if (best < 0) return;
+    const g = groups[best], extra = c.row.sources || [c.row.sourceId];
+    g.row = { ...g.row, ...(g.row.resched ? {} : { resched: clock(c.row.start), reschedFrom: c.row.start }), sources: [...(g.row.sources || [g.row.sourceId]), ...extra] };
+    gone.add(ci);
+  });
+  return groups.filter((_, i) => !gone.has(i)).map(g => g.row);
 }
 // 日期型全天日程不伪装成瞬间；未知时间仍留在查询里并由 coverage 提示待核对。
 function eventTimeUnknown(m) {
@@ -533,8 +609,8 @@ function eventTimeUnknown(m) {
   if (m.allDay && m.timeStatus === 'date-only' && m.startDate) return !!(m.endDate && m.endDate !== m.startDate && m.dateEndExclusive === null);
   return !Number.isFinite(m.start);
 }
-function eventInRange(m, range) {
-  if (isCancelledMeeting(m)) return false;
+function eventInRange(m, range, { withCancelled = false } = {}) {
+  if (!withCancelled && isCancelledMeeting(m)) return false;
   if (Number.isFinite(m.start)) return m.start < range.end && (Number.isFinite(m.end) ? m.end > range.start : m.start >= range.start);
   if (m.allDay && m.timeStatus === 'date-only' && m.startDate) {
     const last = m.endDate && m.endDate >= m.startDate ? (m.dateEndExclusive === true ? shiftDate(m.endDate, -1) : m.endDate) : m.startDate;
@@ -580,4 +656,4 @@ function briefWithoutIgnored(brief, settings, conversations = []) {
   return { ...brief, sections: brief.sections.map(sec => Array.isArray(sec.items) ? { ...sec, items: sec.items.filter(item => !hidden(item)) } : sec) };
 }
 
-module.exports = { convRows, repliedAfter, selfIdList, isSelfAccount, markSelf, ownExtraIds, snapshotSelfIds, idCmp, sameMsgKey, DISPLAY_ZONE, IN_SHANGHAI, ZONE_WORD, zoneLabel, zonedAt, shiftDate, dayKey, clock, displayTime, dateParts, timeValue, toMs, explicitBoolean, listIn, textOf, short, namesOf, messageRecords, conversationRecords, messageId, meetings, isCancelledMeeting, calendarEvents, isCancelledCalendarEvent, conversations, messages, mails, awaiting, reviewAnchor, relatedGroups, sourceIndex, todaysMeetings, unresolvedMeetings, eventTimeUnknown, eventInRange, mergeMeetings, ignoreMatcher, withoutIgnored, briefWithoutIgnored, convOfSource };
+module.exports = { convRows, repliedAfter, selfIdList, isSelfAccount, markSelf, ownExtraIds, snapshotSelfIds, idCmp, sameMsgKey, DISPLAY_ZONE, IN_SHANGHAI, ZONE_WORD, zoneLabel, zonedAt, shiftDate, dayKey, clock, displayTime, dateParts, timeValue, toMs, explicitBoolean, listIn, textOf, short, namesOf, messageRecords, conversationRecords, messageId, meetings, isCancelledMeeting, calendarEvents, isCancelledCalendarEvent, conversations, messages, mails, awaiting, reviewAnchor, relatedGroups, sourceIndex, todaysMeetings, unresolvedMeetings, eventTimeUnknown, eventInRange, mergeMeetings, meetingKey, meetingBaseSubject, cancelledByTitle, ignoreMatcher, withoutIgnored, briefWithoutIgnored, convOfSource };

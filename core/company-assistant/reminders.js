@@ -30,7 +30,9 @@ function dueNotices({ snapshot, settings, now, commitments = [], sessionId = nul
   if (!snapshot || !isWorkday(now, settings)) return [];
   const day = D.dayKey(now), minute = nowMinutes(now), out = [];
   const add = n => out.push({ sessionId, at: now, ...n });
-  const meetings = D.todaysMeetings(snapshot, day);
+  // D5（2026-12-10）：按合并后的会议算（同一场会的重复记录不再各出一张会前卡、不再误触发「排太满」），整组取消的会不算。
+  // 合并前带上取消件：一路已取消、另一路还没同步的同一场会，合并后整组取消就不再提醒；组内还有没取消的照常提醒。
+  const meetings = D.mergeMeetings(D.todaysMeetings(snapshot, day, { withCancelled: true })).filter(m => !m.cancelled);
   // 1. 会前准备卡
   const prepMs = (Number(settings.prepMinutes) || 15) * 60000;
   for (const m of meetings) {
@@ -42,7 +44,9 @@ function dueNotices({ snapshot, settings, now, commitments = [], sessionId = nul
       add({ id: `prep:${m.occurrenceId || m.sourceId}:${day}`, kind: 'meeting-prep', title: `${Math.max(1, Math.round(left / 60000))} 分钟后开会：${D.short(m.subject, 40)}`,
         text: [`${D.clock(m.start)}${m.end ? '–' + D.clock(m.end) : ''} ${m.subject}`, m.location ? '地点：' + m.location : '', m.attendees ? `参会 ${m.attendees} 人${m.hasFiles ? '，会议附了材料' : ''}` : '',
           join.meetingNo ? '会议号：' + ML.showMeetingNo(join.meetingNo) : '', join.joinUrl ? '点「立即入会」直接用 WeLink 进会。' : '',
-          '在助理页点「下午会前准备」，助理会把相关消息、邮件和材料整理成要点。'].filter(Boolean).join('\n'), detail: { source: m.sourceId, ...join } });
+          '在助理页点「下午会前准备」，助理会把相关消息、邮件和材料整理成要点。'].filter(Boolean).join('\n'),
+        // start/end：开会的绝对时间，界面按它现算「N 分钟后」；会开完的由 status() 滤掉（title 里的分钟数只是生成那一刻的）。
+        detail: { source: m.sourceId, subject: m.subject, start: m.start, ...(Number.isFinite(m.end) ? { end: m.end } : {}), ...join } });
     }
   }
   // 2. 会议排太满（简报时间之后、最后一场会结束前）

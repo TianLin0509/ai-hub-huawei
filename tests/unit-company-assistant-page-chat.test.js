@@ -64,7 +64,8 @@ test('改版删掉的旧入口不再出现在助理页（R1–R12），批注与
   assert.match(code, /每 6 秒查一次群消息/);
   assert.match(code, /data-slot="brief-note"/, 'the brief note (助理批注) stays under the 今天 title');
   assert.match(code, /data-ca="del-chip:/);
-  assert.match(code, /data-ca="ask-about:/); assert.match(code, /data-ca="done:/);
+  // D5（2026-12-10）：今天栏条目的「问助理 / 处理了」由同一个按钮工厂拼出 data-ca。
+  assert.match(code, /'ask-about:' \+ r\.id/); assert.match(code, /'done:' \+ r\.id/);
   assert.equal((code.match(/会话工具没接上/g) || []).length, 1, 'the tools warning appears in one place only');
 });
 
