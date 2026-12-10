@@ -53,8 +53,8 @@ test('悬停提示：scheduleHide 仍先清掉挂起的 showTimer（Wave 1 复�
 test('新用户没连上 AI：收起态是一张主引导卡（标题 + 说明 + 主按钮「去连接」），活动卡同时收起', () => {
   const connect = require('../renderer/home-connect-hint.js');
   const html = connect.hintHtml({ mode: 'api-key', text: '还没连上 AI。粘贴部门发的 API key 就能用', detail: '需要部门 API key', found: [] }, { collapsed: true });
-  assert.match(html, /home-connect-title[^>]*>先连上 AI，很快就能开始</);
-  assert.match(html, /还没连上 AI/);
+  assert.match(html, /home-connect-title[^>]*>尚未连接 AI 模型</);
+  assert.match(html, /未检测到可用的模型来源/);
   assert.match(html, /data-home-connect="expand"[^>]*>去连接 ›</);
   assert.doesNotMatch(html, /home-connect-key/, '收起态不放输入框');
   const fix = connect.hintHtml({ mode: 'fix', text: '还没连上 AI。', detail: '缺少 Claude Code', found: [] }, { collapsed: true });

@@ -27,15 +27,17 @@ const write = (file, line) => { fs.mkdirSync(path.dirname(file), { recursive: tr
   const text = () => cdp.eval('document.querySelector(".caa-main").innerText');
   try {
     hub = await launchIsolatedHub({ dataDir: data, port: await port(), entryPath: path.resolve(__dirname, '..'), cwd: path.resolve(__dirname, '..'), windowMode: 'hidden', label: 'aihubh-token', extraEnv: { CLAUDE_HUB_HOME_DIR: home, AI_HUB_WORKSPACE_ROOT: root, AI_HUB_CODEAGENT_COMMAND: path.resolve(__dirname, 'fixtures/codeagent-pool-fake/codeagent.cmd'), AI_HUB_CODEAGENT_CONFIG_DIR: path.join(home, '.cac') } });
-    cdp = await connectFirstPage(hub);
+    cdp = await connectFirstPage(hub, t => /renderer[\/]index\.html/.test(t.url));
+    await until('!!window.__codeagentAccountsOpen && !!window.WorkspaceController', '渲染进程就绪');
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
     await until('document.getElementById("btn-rail-accounts")', '界面初始化');
-    await cdp.eval('document.getElementById("btn-rail-accounts").click()');
-    await until('document.querySelector("#codeagent-accounts-page:not([hidden]) .caa-view-tabs")', '账号页 tab');
-    assert.equal(await cdp.eval('document.querySelector(".caa-view-tabs [aria-selected=true]").dataset.view'), 'accounts', '默认仍是原账号页');
+    await cdp.eval('document.getElementById("btn-rail-accounts").click(); document.querySelector("[data-tk=nav][data-v=codeagent]")?.click()');
+    await until('document.querySelector("#codeagent-accounts-page:not([hidden]) .caa-view-tabs, #codeagent-accounts-page:not([hidden]) .tkp-nav")', '账号页 tab');
+    // 2026-12-09 Token 页：页签换成左侧子导航，号池在「CodeAgent」子页。
+    assert.ok(['accounts', 'codeagent'].includes(await cdp.eval('document.querySelector(".caa-view-tabs [aria-selected=true]")?.dataset.view || document.querySelector(".tkp-ni.on")?.dataset.v')), '号池页可直达');
     await until('document.querySelector(".caa-list")', '原账号列表');
     await snap('01-accounts');
-    await click('[data-ca="view"][data-view="token"]');
+    await click('[data-ca="view"][data-view="token"], [data-tk="nav"][data-v="usage"]');
     await until('document.querySelector(".atk-stats")', '首次打开自动统计完成', 60000);
     let page = await text();
     assert.match(page, /CodeAgent/); assert.match(page, /我的账号/); assert.match(page, /已移出号池的账号/); assert.match(page, /GLM-5\.2/); assert.match(page, /Claude/);
@@ -47,7 +49,7 @@ const write = (file, line) => { fs.mkdirSync(path.dirname(file), { recursive: tr
     await snap('03-token-net');
     await click('[data-ca="token-sync"]');
     await until('!document.querySelector("[data-ca=token-sync]").disabled && document.querySelector(".atk-sync span").innerText.includes("已统计")', '手动统计', 60000);
-    await click('[data-ca="view"][data-view="accounts"]');
+    await click('[data-ca="view"][data-view="accounts"], [data-tk="nav"][data-v="codeagent"]');
     await until('document.querySelector(".caa-list") && !document.querySelector(".atk-stats")', '切回账号');
     console.log('PASS');
   } finally {

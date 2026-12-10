@@ -54,7 +54,7 @@ function normalizeFailure(error, { source = 'model', now = Date.now(), providerR
     code = 'gateway_401'; headline = line || '网关凭据不可用，请在设置中重新确认'; retryable = false;
   } else if (!isGateway && (status === 401 || /未登录|登录.*过期|授权已失效|not logged in|unauthori[sz]ed|auth_required/i.test(text))) {
     code = 'agent_not_logged_in'; headline = line || 'Agent 尚未登录或授权已失效，请重新登录'; retryable = false;
-    actions = [action('open_account_page', '打开账号页', 'codeagent')];
+    actions = [action('open_account_page', '打开 Token 页', 'codeagent')];
   } else {
     code = 'model_unavailable'; headline = line || '模型暂时不可用，请检查账号与模型';
     actions = [action('open_account_card', '检查账号或模型', 'model')];

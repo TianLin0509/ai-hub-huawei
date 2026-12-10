@@ -27,7 +27,7 @@ function connectView({ providers = null, personal = null, gateway = null, found 
   const ownLine = ownApi && apiToolInstalled ? '自己的 API 已连接' : ownPool && codeagentInstalled ? `号池 ${own.pool} 个账号可用` : '';
   if (model.status !== 'ok' && ownLine) return { ready: true, line: [installed.length ? `${installed.join('、')} 已安装` : '', ownLine].filter(Boolean).join(' · '), hint: null };
   if (model.status !== 'ok' && ownApi && !(gateway && gateway.keySet)) {
-    return { ready: false, line: '', hint: { mode: 'fix', text: '还没连上 AI。', detail: '已配好你自己的 API，还差一个能用它的工具：装好 Claude Code 就行。', found: [] } };
+    return { ready: false, line: '', hint: { mode: 'fix', text: '尚未连接 AI 模型。', detail: '已配置自有 API，尚缺可调用它的工具：安装 Claude Code 后即可使用。', found: [] } };
   }
   if (model.status !== 'ok' && ((codeagentInstalled && !poolKnown) || (isCompany && !gatewayKnown))) return unknown;
   if (model.status === 'ok') {
@@ -44,7 +44,7 @@ function connectView({ providers = null, personal = null, gateway = null, found 
     line: '',
     hint: {
       mode: canPasteKey ? 'api-key' : 'fix',
-      text: canPasteKey ? '还没连上 AI。粘贴部门发的 API key 就能用' : '还没连上 AI。',
+      text: canPasteKey ? '尚未连接 AI 模型。粘贴部门 API Key 即可使用' : '尚未连接 AI 模型。',
       detail: String(model.detail || ''),
       found: canPasteKey ? (Array.isArray(found) ? found.slice(0, 1) : []) : [],
     },
@@ -63,10 +63,10 @@ const CLAIM_SITE_CODES = Object.freeze(['no_sso', 'create_failed', 'key_failed',
 function hintHtml(hint, { busy = false, error = '', draft = '', collapsed = false, failed = false, claim = null } = {}) {
   const esc = escapeText;
   if (collapsed && claim && (claim.busy || claim.error || (hint.mode === 'api-key' && claim.available))) {
-    const text = claim.busy ? (claim.line || '正在领取…') : claim.error ? claim.error : 'w3 一键免费领 4 款内网大模型，约 8 秒就能用；有部门 API key 也可以直接粘贴。';
+    const text = claim.busy ? (claim.line || '正在领取…') : claim.error ? claim.error : '可通过 W3 一键领取内网免费模型（约 8 秒）；已有部门 API Key 时可直接粘贴。';
     const failedNow = !!claim.error && !claim.busy;
     let html = '<span class="home-connect-dot" aria-hidden="true"></span>'
-      + '<span class="home-connect-copy"><strong class="home-connect-title">先连上 AI，很快就能开始</strong>'
+      + '<span class="home-connect-copy"><strong class="home-connect-title">尚未连接 AI 模型</strong>'
       + `<span class="home-connect-text"${failedNow ? ' role="alert"' : ''}>${esc(text)}</span></span>`
       + `<button type="button" class="home-connect-claim" data-home-connect="claim"${claim.busy ? ' disabled' : ''}>${claim.busy ? (claim.stage === 'tool' ? '安装中…' : '领取中…') : failedNow ? '重试' : 'w3 一键免费领取'}</button>`;
     // 新手兜底链 v2 §4：没登录时一键「登录 w3 并继续领取」；登录进行中给「改用 HUB-H 登录小窗」（浏览器那步满 20 秒）和「取消」。
@@ -83,18 +83,19 @@ function hintHtml(hint, { busy = false, error = '', draft = '', collapsed = fals
     if (claim.busy && claim.chainAdvance) html += `<button type="button" class="home-connect-go" data-home-connect="w3-advance"${claim.advancing ? ' disabled' : ''}>${claim.advancing ? '正在切换…' : '改用 HUB-H 登录小窗'}</button>`;
     if (claim.busy && claim.chainCancel) html += `<button type="button" class="home-connect-go" data-home-connect="w3-cancel"${claim.cancelling ? ' disabled' : ''}>${claim.cancelling ? '正在取消…' : '取消登录'}</button>`;
     else if (failedNow && CLAIM_SITE_CODES.includes(claim.code)) html += '<button type="button" class="home-connect-go" data-home-connect="site">打开网站</button>';
-    // key 已领到、只差运行组件：粘贴 key 没有意义，改成去账号页「连接与安装」。
+    // key 已领到、只差运行组件：粘贴 key 没有意义，改成去 Token 页「部门 API」里的「连接与安装」。
     html += claim.keyDone
-      ? `<button type="button" class="home-connect-go" data-home-connect="accounts"${claim.busy ? ' disabled' : ''}>去处理 ›</button>`
+      ? `<button type="button" class="home-connect-go" data-home-connect="setup"${claim.busy ? ' disabled' : ''}>去处理 ›</button>`
       : `<button type="button" class="home-connect-go" data-home-connect="expand"${claim.busy ? ' disabled' : ''}>粘贴部门 key ›</button>`;
     return html;
   }
   // 没连上 AI 时这是主页的第一件事（2026-12-06 Wave 3b）：升格为一张主引导卡（标题 + 一句说明 + 主按钮「去连接」），
   // 点「去连接」就地展开输入框；同时主页活动卡先收起（样式见 styles/issue-reward.css），连上后提示消失、活动卡自动回来。
   if (collapsed) {
-    const sub = hint.mode === 'api-key' ? '还没连上 AI。粘贴部门发的 API key，或在「账号」里登录，就能新建会话。' : `还没连上 AI。${hint.detail || '点「去连接」看看还差哪一步。'}`;
+    // 文案口吻（2026-12-09）：正式的「现象 + 原因 + 操作」，入口指向 Token 页。
+    const sub = hint.mode === 'api-key' ? '未检测到可用的模型来源。可粘贴部门 API Key，或在 Token 页一键配齐免费模型。' : `未检测到可用的模型来源。${hint.detail || '点击「去连接」查看待完成的步骤。'}`;
     return '<span class="home-connect-dot" aria-hidden="true"></span>'
-      + '<span class="home-connect-copy"><strong class="home-connect-title">先连上 AI，很快就能开始</strong>'
+      + '<span class="home-connect-copy"><strong class="home-connect-title">尚未连接 AI 模型</strong>'
       + `<span class="home-connect-text">${esc(sub)}</span></span>`
       + `<button type="button" class="home-connect-go" data-home-connect="expand" title="${esc(hint.detail)}">去连接 ›</button>`;
   }
@@ -127,7 +128,9 @@ function mount({ document: doc, ipcRenderer, window: win = doc && doc.defaultVie
   try { state.claim.available = isCompany && require('./api-gateway-claim').claimAvailable(); } catch { state.claim.available = false; }
   let row = null, refreshing = null, lastFocus = 0, lastHtml = '';
 
-  function openAccounts() {
+  // 主页引导统一跳 Token 页（2026-12-09）：「其他方式」「去处理」到概览（一键配齐）；只差运行组件时到「部门 API」的连接与安装。
+  function openAccounts(view = 'overview') {
+    if (win && typeof win.__hubTokenOpen === 'function') return win.__hubTokenOpen(view);
     if (win && typeof win.__hubAccountsOpenSetup === 'function') return win.__hubAccountsOpenSetup();
     const button = doc.getElementById('btn-rail-accounts');
     if (button) button.click();
@@ -139,7 +142,7 @@ function mount({ document: doc, ipcRenderer, window: win = doc && doc.defaultVie
     if (line) {
       if (view.ready && view.line) {
         line.innerHTML = `<span class="home-connect-ok">${escapeText(view.line)}</span>`
-          + '<button type="button" class="home-connect-link" data-home-connect="accounts">账号和接入都在「账号」里</button>';
+          + '<button type="button" class="home-connect-link" data-home-connect="accounts">模型来源与用量在 Token 页管理</button>';
       } else line.textContent = '';
       // 是否显示由主页决定（只给新用户）；这里只在没内容时收起。
       const home = doc.getElementById('empty-state');
@@ -203,7 +206,7 @@ function mount({ document: doc, ipcRenderer, window: win = doc && doc.defaultVie
     state.busy = true; state.error = ''; state.failed = false; render();
     try {
       const gateway = state.data && state.data.gateway;
-      if (action === 'save' && !(gateway && gateway.baseURL)) { state.error = '没读到网关地址，请到账号页「连接与安装」里填写。'; return; }
+      if (action === 'save' && !(gateway && gateway.baseURL)) { state.error = '未读取到网关地址，请在 Token 页「部门 API」中填写。'; return; }
       const useFor = gateway && gateway.keySet ? [] : GATEWAY_KINDS.slice();
       const result = action === 'adopt'
         ? await ipcRenderer.invoke('api-gateway:adopt', { id, useFor })
@@ -272,7 +275,7 @@ function mount({ document: doc, ipcRenderer, window: win = doc && doc.defaultVie
         state.claim.line = '已领到免费模型，正在准备运行组件 Claude Code…'; render();
         let tools = null;
         try { tools = await ipcRenderer.invoke('cli-tools:state'); } catch { tools = null; }
-        if (!tools || !tools.available) { state.claim.error = '免费模型已领到，但这台电脑暂时不能一键安装运行组件 Claude Code：点「去处理」在账号页「连接与安装」里手动装。'; state.claim.code = 'no_installer'; return; }
+        if (!tools || !tools.available) { state.claim.error = '免费模型已领取，但本机暂不支持一键安装运行组件 Claude Code。点击「去处理」，在 Token 页「部门 API」的连接与安装中手动安装。'; state.claim.code = 'no_installer'; return; }
         const started = Date.now();
         let phase = '正在准备运行组件 Claude Code…';
         const tick = () => { state.claim.line = `${phase}（已用 ${Math.floor((Date.now() - started) / 1000)} 秒）`; render(); };
@@ -330,7 +333,8 @@ function mount({ document: doc, ipcRenderer, window: win = doc && doc.defaultVie
       }).catch(() => { state.claim.fixing = false; render(); });
       return;
     }
-    if (action === 'accounts') { event.preventDefault(); void openAccounts(); return; }
+    if (action === 'accounts') { event.preventDefault(); void openAccounts('overview'); return; }
+    if (action === 'setup') { event.preventDefault(); void openAccounts('dept'); return; }
     if (action === 'expand') {
       event.preventDefault();
       state.expanded = true;

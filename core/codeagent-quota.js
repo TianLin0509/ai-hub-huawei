@@ -392,7 +392,7 @@ function modelConfigHint(entry) {
   if (!entry || entry.kind !== 'model-config') return '';
   const have = Array.isArray(entry.have) ? entry.have : [];
   if (entry.account === 'personal') return `；可用 set-personal-model 改成 ${have.length === 1 ? have[0] : '权限清单里的模型'}`;
-  return '；请在左栏「账号」里核对这个号的模型配置';
+  return '；请在左栏「Token」里核对这个号的模型配置';
 }
 function describeAvoid(entry, now = Date.now()) {
   if (!entry) return '';

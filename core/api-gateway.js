@@ -136,6 +136,8 @@ function read(dataDir) {
     fetchedModels: models,
     fastModel: fastModel && (known.has(fastModel) || !models.length) ? fastModel : '',
     supportsAnthropic: raw.supportsAnthropic === true,
+    // 来源标记（'ascend-free' = 一键领取的免费令牌）；没有就是用户自己的 key。
+    origin: typeof raw.origin === 'string' && /^[a-z0-9-]{1,24}$/.test(raw.origin) ? raw.origin : '',
   };
 }
 // 非默认源没有可用地址时的统一回答（绝不拿默认网关地址代替）。
@@ -320,7 +322,7 @@ async function usage({ baseURL, apiKey, fetchImpl = globalThis.fetch, timeoutMs 
 
 // 保存：先验证，通过才加密落盘（「保存并继续」一步完成）。apiKey 为空时沿用已存的 key（只改地址或默认模型）。
 // 只拉模型表和公开目录，不跑流式体检（R2：保存时自动全量体检会对几十个模型连发请求、触发限流）。
-async function save(dataDir, { baseURL, apiKey, model, label } = {}, { safeStorage, fetchImpl = globalThis.fetch, detectAnthropic = sourceIdOf(dataDir) !== DEFAULT_ID } = {}) {
+async function save(dataDir, { baseURL, apiKey, model, label, origin } = {}, { safeStorage, fetchImpl = globalThis.fetch, detectAnthropic = sourceIdOf(dataDir) !== DEFAULT_ID } = {}) {
   // 原生 Anthropic 探测只对新增的源做：默认源（部门网关）按公开目录逐模型声明，不改它的老行为。
   if (!safeStorage || !safeStorage.isEncryptionAvailable?.()) throw new Error('系统密钥加密不可用，无法保存 API key');
   // 非默认源必须给出自己的地址：空地址不能落到默认网关。
@@ -336,6 +338,8 @@ async function save(dataDir, { baseURL, apiKey, model, label } = {}, { safeStora
   const next = { ...raw, baseURL: base, ...modelFields(result.keyModels || result.models, catalog, raw, model), checkedAt: Date.now() };
   if (typeof label === 'string' && label.trim()) next.label = label.trim().slice(0, 40);
   if (apiKey) next.encryptedKey = safeStorage.encryptString(key).toString('base64');
+  // 来源标记只跟着 key 走：换了新 key 就按调用方给的重记（一键领取给 'ascend-free'；用户手贴的部门 key 不给 = 清掉），不让免费标记留在付费 key 上。
+  if (apiKey) { if (typeof origin === 'string' && /^[a-z0-9-]{1,24}$/.test(origin)) next.origin = origin; else delete next.origin; }
   // 原生 Anthropic 接口：目录里没声明时探一次（地址或 key 变了才重探）。
   if (detectAnthropic && (apiKey || raw.baseURL !== base || raw.supportsAnthropic === undefined)) {
     const declared = (catalog?.models || []).some(m => (m.endpoints || []).some(e => /^anthropic$/i.test(e)));

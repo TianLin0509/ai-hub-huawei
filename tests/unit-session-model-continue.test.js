@@ -85,7 +85,7 @@ test('自动重拉仍为空时明确未发送和下一步，保持固定模型',
   assert.equal(f.requests.length, 0);
   assert.equal(f.info.fixedModel, OLD);
   const notice = f.notices.find(item => item.name === 'session-notice');
-  assert.match(notice.payload.message, /已重新读取模型清单，仍无可用模型.*账号.*重新发送/);
+  assert.match(notice.payload.message, /已重新读取模型清单，仍无可用模型.*Token.*重新发送/);
 });
 
 test('重新拉取清单不能把刚被拒绝的唯一模型再次推荐为替代', async t => {

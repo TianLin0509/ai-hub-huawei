@@ -300,7 +300,7 @@ test('the personal limit does not apply to pool members', async t => {
 });
 
 test('an unavailable personal account gives the login reason instead of a pool error', async t => {
-  const h = personalService(t, { listAccounts: () => ({ recommendedId: '', rows: [{ id: 'personal', personal: true, usable: false, unavailableReason: '个人账号还没登录，请先在左栏「账号」登录' }] }) });
+  const h = personalService(t, { listAccounts: () => ({ recommendedId: '', rows: [{ id: 'personal', personal: true, usable: false, unavailableReason: '个人账号还没登录，请先在左栏「Token」登录' }] }) });
   await assert.rejects(h.service.invoke('lead-0001', 'propose', { goal: '单号', members: [{ ...worker(1), account: 'personal' }] }), /还没登录/);
   assert.equal(h.created.length, 0);
 });

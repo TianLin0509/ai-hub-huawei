@@ -179,7 +179,7 @@ test('问候带上用户名，读不到名字就只问候', () => {
 test('没连上 AI：平时只是一行「还没连上 AI · 去连接 ›」，展开后才有输入框', () => {
   const view = connect.connectView({ providers: [{ id: 'claude', installed: true }], gateway: { keySet: false, baseURL: 'http://gw/v1' }, isCompany: true, computeSteps });
   const collapsed = connect.hintHtml(view.hint, { collapsed: true });
-  assert.match(collapsed, /还没连上 AI/);
+  assert.match(collapsed, /尚未连接 AI 模型/);
   assert.match(collapsed, /data-home-connect="expand"[^>]*>去连接 ›/);
   assert.doesNotMatch(collapsed, /home-connect-key/);
   assert.match(connect.hintHtml(view.hint, { collapsed: false }), /home-connect-key[\s\S]*保存并继续/);
@@ -192,7 +192,8 @@ test('挪走的内容：主页大卡没有重复的「问问 Hub」，致谢进�
   assert.match(welcome, /home-setup-park/);
   assert.match(read('renderer/whats-new.js'), /感谢各位先锋测试官/);
   const accounts = read('renderer/codeagent-accounts-page.js');
-  assert.match(accounts, /tab\('setup', '连接与安装'\)/);
+  // 2026-12-09：「连接与安装」并入 Token 页「部门 API」子页。
+  assert.match(accounts, /state\.view === 'dept'\) dock\?\.attach/);
   assert.match(accounts, /__hubAccountsOpenSetup/);
 });
 

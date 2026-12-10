@@ -13,7 +13,7 @@ test('读模型清单失败且找不到 CodeAgent：原因改为「没找到 Cod
   const body = src.slice(start, src.indexOf('const tracked = Promise.resolve().then(run)', start));
   assert.match(body, /findCommand\('codeagent'/);
   assert.match(body, /if \(\/启动后退出了\|启动 CodeAgent serve 失败\|ENOENT\|不是内部或外部命令\|not recognized\/i\.test\(error\.message\)\) try \{/, '只对「程序没起来」类失败改说法');
-  assert.match(body, /failure = new Error\('这台电脑上没找到 CodeAgent，先到「账号」页的「连接与安装」安装'\)/);
+  assert.match(body, /failure = new Error\('这台电脑上没找到 CodeAgent，先到 Token 页「部门 API」安装'\)/);
   assert.match(body, /codeagentProbeFailures\.set\(id, [^\n]*failure\.message/);
   assert.match(body, /throw failure;/);
 });

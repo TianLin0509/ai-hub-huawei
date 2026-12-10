@@ -52,7 +52,7 @@ function resolveCompanyProxyAccount({ dataDir, pick, stored, model = '', shared 
   if (!account) throw new Error('选的号已不在号池里，请重新选择');
   if (account.state !== 'ready') throw new Error(`${alias} 需要号主重新登录，未启动会话`);
   if (account.sameAsPersonal || account.duplicateOf) throw new Error(`${alias} 和别的号重复，不能单独使用`);
-  if (account.avoid) throw new Error(`${alias} 已暂停使用，请在左栏「账号」恢复后再新建会话，或选「自动挑号」`);
+  if (account.avoid) throw new Error(`${alias} 已暂停使用，请在左栏「Token」恢复后再新建会话，或选「自动挑号」`);
   if (!accountHasModel(account, model)) throw new Error(`${alias} 没有 ${model} 的权限，请换一个号或换一个模型`);
   return { id, label: alias };
 }

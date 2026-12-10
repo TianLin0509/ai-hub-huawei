@@ -91,13 +91,13 @@ test('with no replacement model there is no big card: a one-line notice with rea
   assert.equal(cancelled, 1, '新建会话的确认直接按取消回给主进程');
   assert.match(notice.dataset.text, /暂无可用替代模型/);
   assert.match(notice.dataset.text, /原因：账号没有这个模型的权限/);
-  assert.match(notice.dataset.text, /下一步：到「账号」页确认登录/);
+  assert.match(notice.dataset.text, /下一步：到「Token」页确认登录/);
   assert.equal(notice.className, 'hub-sticky-notice');
   assert.deepEqual(notice.modelParts, {});
   const flat = node => [node.textContent, ...(node.children || []).map(flat)];
   const texts = flat(notice).flat(Infinity);
   assert.ok(texts.includes('×'), '能 × 关');
-  assert.ok(texts.includes('去账号页'), '下一步按钮');
+  assert.ok(texts.includes('去 Token 页'), '下一步按钮');
   assert.ok(!texts.includes('知道了'), '不再只有一个「知道了」');
 });
 

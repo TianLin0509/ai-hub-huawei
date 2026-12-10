@@ -120,7 +120,7 @@ test('下载回来的不是程序（没有 MZ 头）：拒绝安装', async () =
 test('升级被代理拦 / 没登录 / 无权限 / 用户取消管理员确认：各给一句能照做的话', async () => {
   const cases = [
     [{ code: 1, stdout: '', stderr: 'Error: connect ETIMEDOUT 10.1.1.1:443' }, /连不上 CodeAgent 的升级服务器.*公司代理/],
-    [{ code: 1, stdout: 'Request failed with status code 401', stderr: '' }, /还没登录或登录已过期.*账号/],
+    [{ code: 1, stdout: 'Request failed with status code 401', stderr: '' }, /还没登录或登录已过期.*Token/],
     [{ code: 1, stdout: '', stderr: 'Access is denied.' }, /没有权限写入安装目录/],
   ];
   for (const [result, re] of cases) {

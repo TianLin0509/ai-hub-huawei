@@ -31,12 +31,13 @@ const put = (file, text) => { fs.mkdirSync(path.dirname(file), { recursive: true
   const snap = async name => { const v = await cdp.send('Page.captureScreenshot', { format: 'png' }); const f = path.join(out, name + '.png'); fs.writeFileSync(f, Buffer.from(v.data, 'base64')); return f; };
   try {
     hub = await launchIsolatedHub({ dataDir: data, port: await port(), entryPath: path.resolve(__dirname, '..'), cwd: path.resolve(__dirname, '..'), windowMode: 'hidden', label: 'x3-token-label', extraEnv: { CLAUDE_HUB_HOME_DIR: home, AI_HUB_WORKSPACE_ROOT: root, AI_HUB_CODEAGENT_COMMAND: path.resolve(__dirname, 'fixtures/codeagent-pool-fake/codeagent.cmd'), AI_HUB_CODEAGENT_CONFIG_DIR: path.join(home, '.cac'), CODEX_HOME: path.join(home, '.codex'), CLAUDE_CONFIG_DIR: path.join(home, '.claude') } });
-    cdp = await connectFirstPage(hub);
+    cdp = await connectFirstPage(hub, t => /renderer[\/]index\.html/.test(t.url));
+    await until('!!window.__codeagentAccountsOpen && !!window.WorkspaceController', '渲染进程就绪');
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
     await until('document.getElementById("btn-rail-accounts")', '界面初始化');
     await cdp.eval('document.getElementById("btn-rail-accounts").click()');
-    await until('document.querySelector("#codeagent-accounts-page:not([hidden]) .caa-view-tabs")', '账号页 tab');
-    await click('[data-ca="view"][data-view="token"]');
+    await until('document.querySelector("#codeagent-accounts-page:not([hidden]) .caa-view-tabs, #codeagent-accounts-page:not([hidden]) .tkp-nav")', '账号页 tab');
+    await click('[data-ca="view"][data-view="token"], [data-tk="nav"][data-v="usage"]');
     await until('document.querySelector(".atk-accounts")', '首次打开自动统计完成');
     const table = await cdp.eval('document.querySelector(".atk-accounts").innerText');
     const shot = await snap('20261208-rsi-r6-x3-525-token-api-label');

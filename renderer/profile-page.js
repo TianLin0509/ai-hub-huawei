@@ -239,7 +239,8 @@ function createProfilePage({ document, window, ipcRenderer, closeOtherPanels = (
   function nav() {
     let btn = document.getElementById('btn-profile');
     if (btn) return btn;
-    const anchor = document.querySelector('#scene-rail .rail-utilities .rail-theme-wrapper') || document.getElementById('btn-theme');
+    // 公司版左下顺序：个人 → Token → 主题（Token 按钮在 edition-trim.js 里挪到主题上方）。
+    const anchor = document.querySelector('#scene-rail .rail-utilities > #btn-rail-accounts') || document.querySelector('#scene-rail .rail-utilities .rail-theme-wrapper') || document.getElementById('btn-theme');
     if (!anchor) return null;
     btn = document.createElement('button');
     btn.type = 'button'; btn.className = 'btn-profile-entry'; btn.id = 'btn-profile'; btn.setAttribute('aria-label', '个人');

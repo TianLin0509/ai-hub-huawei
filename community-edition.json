@@ -41,9 +41,10 @@
     "sources": []
   },
   "releaseNotes": [
-    "考勤补全更早的历史记录（标明为估算、不计入红线），并能根据今天的首次刷卡推算几点满工时"
+    "账号页升级为 Token 页：按工具和来源分页管理密钥与号池，一键配齐，查看用量与余额",
+    "【功能与体验】新增功能与体验优化"
   ],
-  "version": "5.6.300",
+  "version": "5.6.301",
   "upstreamVersion": "1.6.738",
   "upstreamCommit": "1762c396eee7fbfddee828a786db8ed2fba76004",
   "upstreamDirty": false

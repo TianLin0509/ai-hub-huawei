@@ -124,7 +124,7 @@ function attachHelpAsk({ document: doc, ipcRenderer, openPath = p => doc.default
     const actions = el('div', 'ha-actions');
     actions.append(
       btn('btn', '功能体检与一键安装', () => { doc.getElementById('options-env-check')?.click(); }),
-      btn('btn', '去账号页登录 CodeAgent', () => { close(); doc.getElementById('btn-rail-accounts')?.click(); }),
+      btn('btn', '去 Token 页登录 CodeAgent', () => { close(); void (doc.defaultView && doc.defaultView.__hubTokenOpen ? doc.defaultView.__hubTokenOpen('codeagent') : doc.getElementById('btn-rail-accounts')?.click()); }),
       btn('btn', '装好了，重新检测', () => void refresh()),
     );
     boxEl.append(actions);
@@ -154,7 +154,7 @@ function attachHelpAsk({ document: doc, ipcRenderer, openPath = p => doc.default
       actions.append(btn('btn', '重试', () => void submit(item.q)));
       // 登录或密钥失效：两种用户各给一个就地入口（CodeAgent 用户去账号页登录；部门 API 密钥用户去配置密钥）。
       if (item.needLogin) actions.append(
-        btn('btn', '登录 CodeAgent', () => { close(); doc.getElementById('btn-rail-accounts')?.click(); }),
+        btn('btn', '登录 CodeAgent', () => { close(); void (doc.defaultView && doc.defaultView.__hubTokenOpen ? doc.defaultView.__hubTokenOpen('codeagent') : doc.getElementById('btn-rail-accounts')?.click()); }),
         btn('btn', '配置部门 API 密钥', () => { close(); window.__companyApiOpen?.('claude', undefined, { mode: 'gateway' }); }));
       if (!item.cancelled) {
         const choose = btn('btn', '选模型', () => {});

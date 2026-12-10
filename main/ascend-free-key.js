@@ -36,8 +36,10 @@ function parentDomainOf(origin) {
 
 // 页面脚本：每轮轮询都会重跑，所以每一步都要可重入（先查后建，同名令牌只建一次）。
 // 返回 { stage: 'login' | 'login-wait' } 表示还没好（runInEdge 过一会儿再跑），{ stage: 'done', ... } 表示有结论。
-const buildClaimScript = (name, { origin = ORIGIN } = {}) => `(async () => {
-  const NAME = ${JSON.stringify(name)}, GROUP = ${JSON.stringify(TOKEN_GROUP)}, PARENT = ${JSON.stringify(parentDomainOf(origin))};
+// mode = 'claim'：找或建 GROUP 分组令牌取 key，顺手签到；mode = 'account'：不碰令牌，只（按需）签到并读余额（每日自动签到、余额刷新用）。
+const buildScript = ({ name = '', group = TOKEN_GROUP, mode = 'claim', checkin = true, origin = ORIGIN } = {}) => `(async () => {
+  const NAME = ${JSON.stringify(name)}, GROUP = ${JSON.stringify(group)}, PARENT = ${JSON.stringify(parentDomainOf(origin))};
+  const MODE = ${JSON.stringify(mode)}, CHECKIN = ${JSON.stringify(!!checkin)};
   const safeSso = raw => {
     try {
       const u = new URL(String(raw));
@@ -96,6 +98,34 @@ const buildClaimScript = (name, { origin = ORIGIN } = {}) => `(async () => {
   }
   const H = { Authorization: 'Bearer ' + auth.access_token, 'New-Api-User': String(auth.user.id) };
   const userGroup = String(auth.user.group || '');
+  // 签到：先查今天签过没有，没签才签；任何一步失败都只记在结果里，不影响领 key。
+  const doCheckin = async () => {
+    try {
+      const s = await call('GET', '/api/user/checkin', null, H);
+      if (s.status === 429) return { done: false, code: 'rate_limited' };
+      const info = s.json && s.json.data;
+      if (!info) return { done: false, code: 'failed', http: s.status };
+      if (!info.enabled) return { done: false, enabled: false };
+      if (info.stats && info.stats.checked_in_today) return { done: true, already: true };
+      const c = await call('POST', '/api/user/checkin', null, H);
+      if (c.status === 429) return { done: false, code: 'rate_limited' };
+      const ok = !!(c.json && c.json.success);
+      const quota = Number(c.json && c.json.data && (c.json.data.quota_awarded || c.json.data.quota)) || null;
+      // 网关对「今天已签过」也可能回 success:false + 提示语：按已签处理，不算失败。
+      if (!ok && /已签到|already/i.test(String((c.json && c.json.message) || ''))) return { done: true, already: true };
+      return ok ? { done: true, quota } : { done: false, code: 'failed', http: c.status, message: String((c.json && c.json.message) || '').slice(0, 80) };
+    } catch (e) { return { done: false, code: 'failed' }; }
+  };
+  if (MODE === 'account') {
+    const checkin = CHECKIN ? await doCheckin() : null;
+    if (checkin && checkin.code === 'rate_limited') return { stage: 'done', ok: false, code: 'rate_limited' };
+    const self = await call('GET', '/api/user/self', null, H);
+    if (self.status === 429) return { stage: 'done', ok: false, code: 'rate_limited' };
+    const u = self.json && self.json.data;
+    const account = u && typeof u === 'object' ? { quota: Number(u.quota) || 0, usedQuota: Number(u.used_quota) || 0, group: String(u.group || userGroup) } : null;
+    if (!account && !checkin) return { stage: 'done', ok: false, code: 'failed', why: 'self', http: self.status };
+    return { stage: 'done', ok: true, mode: 'account', account, checkin, userGroup };
+  }
   const listOf = j => { const d = j && j.data; const items = d && (d.items || d); return Array.isArray(items) ? items : []; };
   const find = async () => listOf((await call('GET', '/api/token/search?keyword=' + encodeURIComponent(NAME), null, H)).json)
     .find(t => t && /^[0-9]+$/.test(String(t.id)) && t.name === NAME && t.group === GROUP && t.status === 1) || null;
@@ -129,18 +159,11 @@ const buildClaimScript = (name, { origin = ORIGIN } = {}) => `(async () => {
     raw = revealed.raw;
   }
   if (!raw) return { stage: 'done', ok: false, code: 'key_failed', http: revealed && revealed.status, why: created ? 'new' : 'existing', message: revealed && revealed.message };
-  // 顺手签到：free 分组靠每日签到补额度；失败不影响领 key。
-  let checkin = null;
-  try {
-    const s = (await call('GET', '/api/user/checkin', null, H)).json;
-    const info = s && s.data;
-    if (info && info.enabled && !(info.stats && info.stats.checked_in_today)) {
-      const c = (await call('POST', '/api/user/checkin', null, H)).json;
-      checkin = { done: !!(c && c.success), quota: Number(c && c.data && (c.data.quota_awarded || c.data.quota)) || null };
-    } else if (info) checkin = { done: !!(info.stats && info.stats.checked_in_today), already: true };
-  } catch (e) {}
+  const checkin = CHECKIN ? await doCheckin() : null;
   return { stage: 'done', ok: true, key: raw.startsWith('sk-') ? raw : 'sk-' + raw, created, group: GROUP, userGroup, checkin };
 })()`;
+const buildClaimScript = (name, { origin = ORIGIN, group = TOKEN_GROUP } = {}) => buildScript({ name, group, mode: 'claim', origin });
+const buildAccountScript = ({ origin = ORIGIN, checkin = true } = {}) => buildScript({ mode: 'account', checkin, origin });
 
 // 页面结论 → 一句人话。code 给界面选按钮用。
 const MESSAGES = Object.freeze({
@@ -162,6 +185,7 @@ function interpret(run) {
     if (v.ok && typeof v.key === 'string' && /^sk-[A-Za-z0-9_-]{16,}$/.test(v.key)) {
       return { ok: true, key: v.key, created: !!v.created, group: v.group || TOKEN_GROUP, userGroup: v.userGroup || '', checkin: v.checkin || null };
     }
+    if (v.ok && v.mode === 'account') return { ok: true, account: v.account || null, checkin: v.checkin || null, userGroup: v.userGroup || '' };
     const code = MESSAGES[v.code] ? v.code : 'failed';
     // detail 只带诊断用的形状信息（状态码、字段名），不含 key 或令牌。
     const detail = [v.why, v.http, v.shape, v.n, v.message].filter(x => x != null && x !== '').join(' ').slice(0, 160);
@@ -189,36 +213,68 @@ const EDGE_WAIT_MS = 45_000;
 // 拿到名额后内存紧张时也只再等 15 秒（默认 2 分钟），两段加起来仍在一分钟内给终态。
 const EDGE_MEM_WAIT_MS = 15_000;
 
-// 同一时间只跑一趟：重复点直接等这一趟的结果。
-let inflight = null;
-function claimFreeKey({ runInEdge = null, onStage = null, signal = null, env = process.env, logger = console, budgetMs = BUDGET_MS, tag = null } = {}) {
-  if (inflight) return inflight;
-  if (!ORIGIN) return Promise.resolve({ ok: false, code: 'failed', message: MESSAGES.failed, tookMs: 0 });
-  const run = runInEdge || require('./w3-login-route').centerRunInEdge('ascend-free-key');
-  const script = buildClaimScript(tokenNameFor(tag || machineTag(env)));
-  inflight = (async () => {
-    const started = Date.now();
-    const stage = (key) => { if (typeof onStage === 'function') { try { onStage({ stage: key, text: STAGES[key] || '', elapsedMs: Date.now() - started }); } catch { /* 进度失败不影响领取 */ } } };
-    let last = null;
-    // 先复制本机 Edge 的登录态（最常见、最快）；没登上再用全新配置靠 W3 单点登录兜底。
-    for (const copyLoginState of [true, false]) {
-      const left = budgetMs - (Date.now() - started);
-      if (left < 5000) break;
-      let r;
-      try {
-        r = await run({ url: ORIGIN + '/', readyUrl: new RegExp('^' + ORIGIN.replace(/\./g, '\\.') + '/', 'i'), script,
-          accept: v => !!(v && v.stage === 'done'), signal, timeoutMs: Math.min(left, 60_000), loginGraceMs: 25_000, edgeWaitMs: EDGE_WAIT_MS, edgeMemWaitMs: EDGE_MEM_WAIT_MS,
-          tag: 'hub-edge-ascend-free', logger, env, copyLoginState, onStage: stage });
-      } catch (error) { r = { ok: false, error: String((error && error.message) || error) }; }
-      last = interpret(r);
-      if (last.ok || ['rate_limited', 'no_edge', 'unreachable', 'create_failed', 'key_failed', 'busy', 'low_memory'].includes(last.code)) break;
-      if (signal && signal.aborted) break;
-    }
-    const result = { ...last, tookMs: Date.now() - started };
-    logger.info?.(`[ascend-free-key] ${result.ok ? '已领到免费 key' : '没领到：' + result.code}（${result.tookMs} ms）`);
-    return result;
-  })().finally(() => { inflight = null; });
-  return inflight;
+// 无头 Edge 同一时间只开一个：领 free、领 default、签到/查余额排队依次跑；同一件事重复点直接等这一趟的结果。
+const inflight = new Map();
+let edgeQueue = Promise.resolve();
+function serial(key, task) {
+  if (inflight.has(key)) return inflight.get(key);
+  const p = edgeQueue.then(task, task).finally(() => { inflight.delete(key); });
+  edgeQueue = p.catch(() => {});
+  inflight.set(key, p);
+  return p;
 }
 
-module.exports = { claimFreeKey, interpret, buildClaimScript, parentDomainOf, machineTag, tokenNameFor, MESSAGES, STAGES, ORIGIN, TOKEN_NAME, TOKEN_GROUP, FREE_SOURCE_LABEL };
+// 两趟兜底：先复制本机 Edge 的登录态（最常见、最快，网关会话 cookie 在时不发起单点登录）；没登上再用 W3 登录中心兜底。
+// 每趟最多发起 1 次单点登录（/api/oauth/state），一次调用最多 2 次，远低于网关 5–6 次的限流线。
+async function runPasses({ script, runInEdge, onStage, signal, env, logger, budgetMs, feature }) {
+  const run = runInEdge || require('./w3-login-route').centerRunInEdge(feature);
+  const started = Date.now();
+  const stage = (key) => { if (typeof onStage === 'function') { try { onStage({ stage: key, text: STAGES[key] || '', elapsedMs: Date.now() - started }); } catch { /* 进度失败不影响领取 */ } } };
+  let last = null;
+  for (const copyLoginState of [true, false]) {
+    const left = budgetMs - (Date.now() - started);
+    if (left < 5000) break;
+    let r;
+    try {
+      r = await run({ url: ORIGIN + '/', readyUrl: new RegExp('^' + ORIGIN.replace(/\./g, '\\.') + '/', 'i'), script,
+        accept: v => !!(v && v.stage === 'done'), signal, timeoutMs: Math.min(left, 60_000), loginGraceMs: 25_000, edgeWaitMs: EDGE_WAIT_MS, edgeMemWaitMs: EDGE_MEM_WAIT_MS,
+        tag: 'hub-edge-ascend-free', logger, env, copyLoginState, onStage: stage });
+    } catch (error) { r = { ok: false, error: String((error && error.message) || error) }; }
+    last = interpret(r);
+    if (last.ok || ['rate_limited', 'no_edge', 'unreachable', 'create_failed', 'key_failed', 'busy', 'low_memory'].includes(last.code)) break;
+    if (signal && signal.aborted) break;
+  }
+  return { ...(last || { ok: false, code: 'failed', message: MESSAGES.failed }), tookMs: Date.now() - started };
+}
+
+// 领 key：group 默认 free（0.01 倍率，签到可无限用）；'default'（1 倍率，用赠送/签到额度调主力、生图、语音、向量模型）另起一把同名加后缀的令牌。
+const GROUPS = Object.freeze(['free', 'default']);
+function claimFreeKey({ runInEdge = null, onStage = null, signal = null, env = process.env, logger = console, budgetMs = BUDGET_MS, tag = null, group = TOKEN_GROUP } = {}) {
+  if (!GROUPS.includes(group)) return Promise.resolve({ ok: false, code: 'failed', message: MESSAGES.failed, tookMs: 0 });
+  if (!ORIGIN) return Promise.resolve({ ok: false, code: 'failed', message: MESSAGES.failed, tookMs: 0 });
+  const base = tokenNameFor(tag || machineTag(env));
+  const script = buildClaimScript(group === TOKEN_GROUP ? base : base + ' · ' + group, { group });
+  return serial('claim:' + group, async () => {
+    const result = await runPasses({ script, runInEdge, onStage, signal, env, logger, budgetMs, feature: 'ascend-free-key' });
+    logger.info?.(`[ascend-free-key] ${result.ok ? '已领到 ' + group + ' 分组 key' : '没领到：' + result.code}（${result.tookMs} ms）`);
+    return result;
+  });
+}
+
+// 签到 + 读余额（每日自动签到、Token 页「立即签到」「刷新余额」共用）：不建令牌、不取 key。
+// 返回 { ok, account: { quota, usedQuota, group }, checkin: { done, already, quota, code } }；额度单位见 QUOTA_PER_USD。
+function accountCheckin({ checkin = true, runInEdge = null, onStage = null, signal = null, env = process.env, logger = console, budgetMs = BUDGET_MS } = {}) {
+  if (!ORIGIN) return Promise.resolve({ ok: false, code: 'failed', message: MESSAGES.failed, tookMs: 0 });
+  return serial(checkin ? 'account:checkin' : 'account:read', async () => {
+    const result = await runPasses({ script: buildAccountScript({ checkin }), runInEdge, onStage, signal, env, logger, budgetMs, feature: 'ascend-checkin' });
+    logger.info?.(`[ascend-free-key] ${checkin ? '签到' : '读余额'}${result.ok ? '完成' : '没成：' + result.code}（${result.tookMs} ms）`);
+    // 兜底文案是领 key 用的（「没领到 key…」），签到/读余额失败时换成对应的话。
+    if (!result.ok && result.code === 'failed') return { ...result, message: checkin ? '签到没有完成，请稍后点「立即签到」重试。' : '余额没有读到，请稍后点「刷新余额」重试。' };
+    return result;
+  });
+}
+// New API 的额度单位：500000 = 1 美元（站点 /api/status 的 quota_per_unit）。
+const QUOTA_PER_USD = 500_000;
+const quotaToUsd = q => (Number.isFinite(Number(q)) ? Math.round(Number(q) / QUOTA_PER_USD * 100) / 100 : null);
+
+module.exports = { claimFreeKey, accountCheckin, quotaToUsd, QUOTA_PER_USD, GROUPS, interpret, buildClaimScript, buildAccountScript, parentDomainOf, machineTag, tokenNameFor, MESSAGES, STAGES, ORIGIN, TOKEN_NAME, TOKEN_GROUP, FREE_SOURCE_LABEL };

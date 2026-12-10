@@ -211,7 +211,7 @@ function createHubCliService({ dataDir, deps = {}, getConfig = () => ({}), now =
   function pickAccount(args) {
     const list = deps.listAccounts?.() || { rows: [] };
     const id = String(args.account || list.recommendedId || '').trim();
-    if (!id) throw Error('没有可用的 CodeAgent 账号：先在左栏「账号」登录个人账号或往号池加号');
+    if (!id) throw Error('没有可用的 CodeAgent 账号：先在左栏「Token」登录个人账号或往号池加号');
     const row = (list.rows || []).find(r => r.id === id);
     if (!row) throw Error(`账号「${id}」不在号池里；用 hub accounts 查可用账号`);
     if (!row.usable) throw Error(`账号「${id}」现在不可用：${row.unavailableReason || '状态异常'}`);

@@ -170,7 +170,7 @@ function rowHtml(row, now) {
   const alert = row.alert && !row.windowAlert ? `<span class="warn">${esc(row.alert)}</span>` : '';
   const showAt = row.at && !row.loading && !row.warning;
   const age = showAt ? readAge(row.at, now) : null;
-  return `<div class="qp-row${row.current ? ' is-current' : ''}${row.dim ? ' dim' : ''}${row.loading ? ' is-loading' : ''}" data-qp-account="${esc(row.id)}" role="button" tabindex="0" aria-label="${esc(`打开账号页并定位到「${row.name}」`)}">
+  return `<div class="qp-row${row.current ? ' is-current' : ''}${row.dim ? ' dim' : ''}${row.loading ? ' is-loading' : ''}" data-qp-account="${esc(row.id)}" role="button" tabindex="0" aria-label="${esc(`打开 Token 页并定位到「${row.name}」`)}">
     <span class="qp-av" style="--av:var(--hw-${row.tint})">${esc(row.avatar)}</span><span class="qp-name"><span class="qp-name-text">${esc(row.name)}</span>${row.personal ? '<i class="qp-tag">个人</i>' : ''}</span>
     ${capsule(row)}
     <div class="qp-sub"${row.refresh?.error ? ` title="${esc(row.refresh.error)}"` : ''}>${first}${alert}${age ? `<span class="qp-at${age.old ? ' warn' : ''}">${esc(age.text)}</span>` : ''}</div>${windowsHtml(row)}</div>`;
@@ -220,7 +220,7 @@ function renderQuotaFooter(view, { now = Date.now() } = {}) {
   const level = row.warning || row.alert || (pct !== null && pct <= 20) || wins.some(item => item.level === 'low' || item.level === 'out') ? ' low' : '';
   const others = view.rows.length - 1;
   const title = [view.rows.length > 1 ? `${view.usable}/${view.total} 个号可用` : '', ...view.rows.map(footerLine), row.warning ? row.detail : '',
-    token && !token.fresh.min ? '读数可能已过时：CodeAgent 不告诉重置时间，按整天、整点、整分钟估算' : '', token?.at ? `${readTime(token.at, now)} 读取` : '', '点击打开账号页'].filter(Boolean).join('\n');
+    token && !token.fresh.min ? '读数可能已过时：CodeAgent 不告诉重置时间，按整天、整点、整分钟估算' : '', token?.at ? `${readTime(token.at, now)} 读取` : '', '点击打开 Token 页'].filter(Boolean).join('\n');
   const move = view.visible ? `<button type="button" class="qp-foot-move" data-qp-action="to-right" title="移回右侧额度栏" aria-label="把号池额度移回右侧栏">${icon('dockRight')}</button>` : '';
   // 「移回右侧」放在最左：额度项的悬停卡从右边弹出，放右边会被它盖住。
   return `<div class="qp-foot" role="group" aria-label="CodeAgent Token 剩余">${move}<button type="button" class="qp-foot-item${level}${row.current ? ' is-current' : ''}${row.dim ? ' dim' : ''}" data-qp-account="${esc(row.id)}" title="${esc(title)}">`
@@ -238,10 +238,10 @@ function renderQuota(view, { now = Date.now(), refreshing = false, loadingCount 
     ${note ? `<div class="qp-note" role="status"><i class="d"></i><span>${esc(note)}</span></div>` : ''}
     ${view.idle ? `<div class="qp-idle${view.idle.active ? ' on' : ''}" title="${esc(`按最近读数计算 · ${readTime(view.idle.at, now) || '读取时间未知'}`)}">${icon('clock')}<span>${esc(view.idle.text)}</span></div>` : ''}
     <div class="qp-cols"><span>账号 · 当前模型</span><span>今日 Token</span></div><div class="qp-list">${view.rows.map(row => rowHtml(row, now)).join('')}</div>
-    <div class="qp-f"><button type="button" class="btn btn-ghost btn-sm" data-qp-action="accounts">${icon('key')}${view.shared ? '共享详情' : '打开账号页'}</button><small title="CodeAgent 不告诉重置时间，按整天估算">通常每日 00:00 重置</small></div>
+    <div class="qp-f"><button type="button" class="btn btn-ghost btn-sm" data-qp-action="accounts">${icon('key')}${view.shared ? '共享详情' : '打开 Token 页'}</button><small title="CodeAgent 不告诉重置时间，按整天估算">通常每日 00:00 重置</small></div>
     <div class="qp-rail"><button type="button" class="icon-btn" data-qp-action="expand" title="展开号池额度" aria-label="展开号池额度">${icon('unfold')}</button>
     <div class="qp-rail-sum"><b>${view.usable}</b>/${view.total}</div><span class="qp-rail-line"></span>${view.rows.map(row => ringHtml(row, now)).join('')}
-    <span class="sp"></span><button type="button" class="icon-btn" data-qp-action="accounts" title="打开账号页" aria-label="打开账号页">${icon('key')}</button></div>`;
+    <span class="sp"></span><button type="button" class="icon-btn" data-qp-action="accounts" title="打开 Token 页" aria-label="打开 Token 页">${icon('key')}</button></div>`;
 }
 
 module.exports = { metric, tokenMetric, tokenWindows, footerPick, wholePct, idleView, quotaView, readTime, renderQuota, renderQuotaFooter, metricTitle, quotaTitle, tipHtml };

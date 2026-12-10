@@ -627,7 +627,7 @@ function createTeamService(deps) {
         if(row&&!row.usable&&row.sameAs){
           const hint=accountList.recommendedId?`，请省略 account 用推荐的 ${accountList.recommendedId}`:'';
           if(row.paused)throw Error(`第 ${i+1} 人的号池账号不可用（暂停中：这个号在号池里被暂停或避让，暂停期间不分配给成员）${hint}`);
-          if(row.state!=='ready')throw Error(`第 ${i+1} 人的号池账号不可用（未登录：${row.state==='expired'?'这个号在号池里的登录已过期':'这个号在号池里没有可用登录'}，请先在左栏「账号」重新登录）${hint}`);
+          if(row.state!=='ready')throw Error(`第 ${i+1} 人的号池账号不可用（未登录：${row.state==='expired'?'这个号在号池里的登录已过期':'这个号在号池里没有可用登录'}，请先在左栏「Token」重新登录）${hint}`);
           const same=rows.find(a=>a.id===row.sameAs&&a.usable);
           if(same){row=same;account=same.id;}
         }

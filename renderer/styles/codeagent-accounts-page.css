@@ -1,4 +1,15 @@
 /* 定稿 C：唯一颜色、圆角、投影来自 hw-tokens；保留 caa 事件与状态选择器。 */
+/* 左下「Token」入口（2026-12-09）：按钮从导航区挪到「个人」与「主题」之间，图标在上、名称在下，与上方导航按钮同一排法。 */
+:root[data-hw-shell][data-hw-rail="narrow"] body #app-body #scene-rail .rail-utilities > #btn-rail-accounts{flex-direction:column;justify-content:flex-start;width:var(--hw-rail-control-width);height:46px;min-height:46px;padding:3px 0 0;gap:1px}
+:root[data-hw-shell][data-hw-rail="narrow"] body #app-body #scene-rail .rail-utilities > #btn-rail-accounts > .btn-label{display:block!important;order:2;width:min(42px,var(--hw-rail-control-width));margin:0;padding:0;font:400 var(--hw-fs-12)/16px var(--hw-font);color:var(--hw-text-2);text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;opacity:1;position:static;transform:none}
+:root[data-hw-shell][data-hw-rail="narrow"] body #app-body #scene-rail .rail-utilities > #btn-rail-accounts:is(.cw-current,.active) > .btn-label{color:var(--hw-brand);font-weight:600}
+/* hw-shell.css 给导航区的同名按钮设了 order:2；挪进左下工具区后要清零，否则会被排到「设置」下面。 */
+:root[data-hw-shell] body #app-body #scene-rail .rail-utilities > #btn-rail-accounts{order:0}
+/* 矮窗口（≤840px）时与其他导航按钮一起收紧到 38px（hw-shell.css 同名规则）。 */
+@media (max-height: 840px){:root[data-hw-shell][data-hw-rail="narrow"] body #app-body #scene-rail .rail-utilities > #btn-rail-accounts{height:38px;min-height:38px;padding:2px 0 0;gap:0}}
+#scene-rail #btn-rail-accounts{position:relative}
+#scene-rail #btn-rail-accounts.tkp-rail-running::after{content:'';position:absolute;top:4px;right:10px;width:8px;height:8px;border-radius:50%;background:var(--hw-brand);animation:tkp-rail-pulse 1.2s ease-in-out infinite}
+@keyframes tkp-rail-pulse{50%{opacity:.35}}
 .codeagent-accounts-page,.launch-select-popover[data-account-list="1"],.caa-account-field{font:var(--hw-fs-13)/var(--hw-lh) var(--hw-font);color:var(--hw-text-1);-webkit-font-smoothing:antialiased}
 .codeagent-accounts-page-open #session-sidebar,.codeagent-accounts-page-open #toolbar-actions,.codeagent-accounts-page-open #toolbar-crumb,.codeagent-accounts-page-open #btn-expand-sidebar{visibility:hidden}
 .codeagent-accounts-page{position:fixed;right:0;z-index:880;display:flex;overflow:hidden;background:var(--hw-bg);-webkit-app-region:no-drag}

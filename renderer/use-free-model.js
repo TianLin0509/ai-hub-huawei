@@ -59,7 +59,7 @@ async function useFreeModel({ ipcRenderer, where = 'session', claimAvailable = f
   }
   const claude = await claudeInstalled(ipcRenderer);
   if (!claude.installed) {
-    if (!claude.available) return { ok: false, code: 'install-unavailable', error: '这台电脑暂时不能一键安装 Claude Code（免费模型靠它作答），可以在「账号 › 连接与安装」里手动装。' };
+    if (!claude.available) return { ok: false, code: 'install-unavailable', error: '这台电脑暂时不能一键安装 Claude Code（免费模型靠它作答），可以在「Token › 部门 API › 连接与安装」里手动装。' };
     const installed = await installClaude(ipcRenderer, step, timers);
     if (!installed || !installed.ok) return { ok: false, code: 'install', error: 'Claude Code 没装上：' + ((installed && installed.error) || '未知原因') };
   }

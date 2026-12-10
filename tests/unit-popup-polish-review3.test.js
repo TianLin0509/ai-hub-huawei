@@ -22,7 +22,7 @@ test('英文界面：准备页、重启恢复、CodeAgent 安装、提问卡标�
       '准备已完成，还有 1 项提醒、跳过 2 项；可先进入 Hub，用到时再处理。',
       '已完成 3 / 9 · 已用 4 秒，已发现 1 项需要处理',
       '已完成 3 / 9 · 已用 4 秒',
-      '已自动找到 CodeAgent，可以关闭说明，到账号页登录或直接新建会话。',
+      '已自动找到 CodeAgent，可以关闭说明，到 Token 页登录或直接新建会话。',
       '已恢复 3 个会话 · 1 项已续作',
       '正在恢复 3 个会话 · 已恢复 1 · 已续作 1',
       'CodeAgent 需要你的回答',
@@ -37,7 +37,7 @@ test('源码按整句出文案：不再拼「、跳过 N 项」后缀，也不�
   assert.doesNotMatch(prep, /skippedText/);
   assert.match(prep, /`查完了：\$\{c\.ok\} 项完成、\$\{need\} 项需要处理、\$\{c\.warn\} 项提醒、跳过 \$\{c\.skipped\} 项`/);
   assert.match(read('renderer/hub-restart-controller.js'), /`已恢复 \$\{sessions\.length\} 个会话 · \$\{continued\} 项已续作`/);
-  assert.match(read('renderer/codeagent-setup.js'), /'已自动找到 CodeAgent，可以关闭说明，到账号页登录或直接新建会话。'/);
+  assert.match(read('renderer/codeagent-setup.js'), /'已自动找到 CodeAgent，可以关闭说明，到 Token 页登录或直接新建会话。'/);
 });
 
 test('决策卡「收起」不在 DOM 翻译的跳过名单里（AI 给的候选按钮照旧跳过）', () => {

@@ -46,7 +46,8 @@ async function run() {
   fs.writeFileSync(path.join(WORK, '.aiwork-root'), ''); seed(PERSONAL, 'personal-fixture');
   const evidence = { root: ROOT, artifacts: ART, entry: ENTRY, entryIdentity: entryIdentity(), verifyFilters: options.verifyFilters,
     scriptSha256: createHash('sha256').update(fs.readFileSync(__filename)).digest('hex'), checks: [], model: 'local protocol fixture; no remote login or inference' };
-  const ok = (label, condition = true) => { assert(condition, label); evidence.checks.push(label); console.log('PASS ' + label); };
+  // E2E_SOFT=1：失败只记 FAIL 不中断，便于改前改后逐条对照（2026-12-09 Token 页回归）。
+  const ok = (label, condition = true) => { if (!condition && process.env.E2E_SOFT === '1') { (evidence.failed ||= []).push(label); console.log('FAIL ' + label); return; } assert(condition, label); evidence.checks.push(label); console.log('PASS ' + label); };
   let hub, cdp, failure;
   const invoke = (name, payload) => cdp.eval(`require('electron').ipcRenderer.invoke(${JSON.stringify(name)},${JSON.stringify(payload)})`);
   const click = async selector => {
@@ -60,7 +61,8 @@ async function run() {
   };
   const shot = async name => { const image = await cdp.send('Page.captureScreenshot', { format: 'png' }); fs.writeFileSync(path.join(ART, name + '.png'), Buffer.from(image.data, 'base64')); };
   const text = () => cdp.eval("document.querySelector('#codeagent-accounts-page')?.textContent || ''");
-  const open = async () => { await click('#btn-rail-accounts'); await wait(() => cdp.eval("!!document.querySelector('[data-ca-account=personal]') && !document.getElementById('codeagent-accounts-page').hidden"), 'accounts open'); };
+  // Token 页（2026-12-09）：左栏进来默认是概览，号池在「CodeAgent」子页；老版本没有子导航时这一步什么也不做。
+  const open = async () => { await click('#btn-rail-accounts'); await cdp.eval("document.querySelector('[data-tk=nav][data-v=codeagent]')?.click()"); await wait(() => cdp.eval("!!document.querySelector('[data-ca-account=personal]') && !document.getElementById('codeagent-accounts-page').hidden"), 'accounts open'); };
   const refresh = async () => { await click('[data-ca=refresh]'); await wait(() => cdp.eval("!document.querySelector('[data-ca=refresh]').disabled"), 'accounts refreshed'); };
   try {
     hub = await launchIsolatedHub({ entryPath: ENTRY, cwd: ENTRY, dataDir: DATA, port: await freePort(), windowMode: 'hidden', extraEnv: {
@@ -72,6 +74,8 @@ async function run() {
     cdp = await connectFirstPage(hub, t => /renderer[\\/]index\.html/.test(t.url));
     await wait(() => cdp.eval('!!window.__codeagentAccountsOpen && !!window.WorkspaceController'), 'renderer ready');
     await cdp.eval("(()=>{window.__accountCalls=[];const ipc=require('electron').ipcRenderer;const invoke=ipc.invoke.bind(ipc);ipc.invoke=(...args)=>{if(args[0]==='create-session'||args[0].startsWith('codeagent-pool:'))window.__accountCalls.push(args);if(args[0]==='codeagent-pool:list'&&window.__accountListFailure)return Promise.resolve({ok:false,error:'fixture list unavailable'});return invoke(...args)};window.confirm=()=>true})()");
+    // Token 页号池按窗口高度分页（2026-12-09）；本用例按旧版逐行断言全部账号，E2E_POOL_PAGE_SIZE 固定每页行数让全部账号同屏。
+    if (process.env.E2E_POOL_PAGE_SIZE) await cdp.eval(`window.__tkPoolPageSize=${Number(process.env.E2E_POOL_PAGE_SIZE)}`);
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 960, deviceScaleFactor: 1, mobile: false });
     await open();
     ok('公司左栏账号可见且直接打开新页', await cdp.eval("getComputedStyle(document.getElementById('btn-rail-accounts')).display!=='none' && !document.getElementById('btn-rail-accounts').closest('.rail-group-menu') && document.getElementById('account-page').hidden"));

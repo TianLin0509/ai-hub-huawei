@@ -79,7 +79,7 @@ function renderAccounts(pool, state = {}) {
   const accounts = pool?.accounts || [], all = [personal, ...accounts];
   const showQuota = automaticQuota || all.some(hasCredit);
   const probing = state.probing?.size || state.queue?.length;
-  const head = `<header class="page-head"><div><h1 class="page-title">账号</h1><p class="page-sub">CodeAgent 号池 · 按不同账号新建会话，复用更多额度</p></div><div class="head-actions">${button('refresh', '刷新会话数', 'btn btn-ghost', state.loading ? 'disabled' : '', 'refresh')}</div></header>`;
+  const head = `<header class="page-head"><div><h1 class="page-title">CodeAgent 号池</h1><p class="page-sub">按不同账号新建会话，复用更多额度</p></div><div class="head-actions">${state.refreshedAt ? `<span class="muted num" role="status">${esc(new Date(state.refreshedAt).toLocaleTimeString('zh-CN', { hour12: false }))} 已刷新</span>` : ''}${button('refresh', '刷新会话数', 'btn btn-ghost', state.loading ? 'disabled' : '', 'refresh')}</div></header>`;
   const notice = state.message || (!pool ? '正在读取账号状态…' : pool.ok === false ? '账号状态读取失败：' + pool.error : '');
   const newLocal = local.filter(canImport);
   const importer = newLocal.length ? `<div class="notice"><span class="ico">${icon('download', 'sm')}</span><div class="grow">本机还有 ${newLocal.length} 个已登录的号没导入 <span class="muted">· ${esc(newLocal.map(a => a.name).join('、'))}</span></div>${button('drawer', '查看并导入', 'btn btn-sm btn-ghost')}</div>` : '';
@@ -92,8 +92,13 @@ function renderAccounts(pool, state = {}) {
   const visible = all.filter(a => filter === 'all' || statusOf(a).usable === (filter === 'usable'));
   const filters = [['all', '全部', all.length], ['usable', '可用', usable], ['needs', '需处理', all.length - usable]]
     .map(([value, label, count]) => button('filter', `${label} ${count}`, value === filter ? 'current' : '', `data-filter="${value}" aria-pressed="${filter === value}"`)).join('');
+  // Token 页（2026-12-09）：每页固定行数，超出时翻页，号池子页保持一屏；不传 pageSize 时与以前一样全部列出。
+  const pageSize = Number(state.pageSize) || 0, pages = pageSize ? Math.max(1, Math.ceil(visible.length / pageSize)) : 1;
+  const pageIndex = Math.min(Math.max(0, Number(state.page) || 0), pages - 1);
+  const shown = pageSize ? visible.slice(pageIndex * pageSize, (pageIndex + 1) * pageSize) : visible;
+  const pager = pages > 1 ? `<span class="pager" role="group" aria-label="翻页">${button('page', '‹', 'btn btn-ghost btn-sm', `data-page="${pageIndex - 1}" aria-label="上一页"${pageIndex ? '' : ' disabled'}`)}<span class="num">${pageIndex + 1} / ${pages}</span>${button('page', '›', 'btn btn-ghost btn-sm', `data-page="${pageIndex + 1}" aria-label="下一页"${pageIndex < pages - 1 ? '' : ' disabled'}`)}</span>` : '';
   const emptyFilter = `<div class="empty filter-empty" role="status"><h3>${filter === 'usable' ? '暂无可用的账号' : '没有需要处理的账号'}</h3><p>${filter === 'usable' ? '可以在全部账号里恢复暂停的账号或重新登录。' : '当前账号均可使用。'}</p>${button('filter', '查看全部账号', 'btn btn-secondary', 'data-filter="all"')}</div>`;
-  const html = `<main class="main"><div class="page">${head}<div class="notice warn" role="status" aria-live="polite" ${notice ? '' : 'hidden'}>${esc(notice)}</div>${pool && pool.ok !== false ? `<div class="account-top">${summary(all, state)}</div>${progress}<section class="list${showQuota ? '' : ' no-quota'}" aria-label="账号列表"><div class="list-title group"><b>全部账号</b><div class="counts" role="group" aria-label="筛选账号">${filters}</div><span class="grow"></span>${showQuota ? '<span>额度为当前模型今日 Token 剩余</span>' : ''}</div><div class="list-head"><span>账号</span><span>状态</span>${showQuota ? '<span>额度</span>' : ''}<span>模型权限</span><span class="r">会话</span><span></span></div>${visible.length ? visible.map(a => row(a, { ...state, pool, showQuota })).join('') : emptyFilter}${!accounts.length && filter === 'all' ? empty(local) : ''}</section>${foot}` : ''}</div></main>${state.drawer ? drawer(state, local) : ''}`;
+  const html = `<main class="main"><div class="page">${head}<div class="notice warn" role="status" aria-live="polite" ${notice ? '' : 'hidden'}>${esc(notice)}</div>${pool && pool.ok !== false ? `<div class="account-top">${summary(all, state)}</div>${progress}<section class="list${showQuota ? '' : ' no-quota'}" aria-label="账号列表"><div class="list-title group"><b>全部账号</b><div class="counts" role="group" aria-label="筛选账号">${filters}</div><span class="grow"></span>${showQuota ? '<span>额度为当前模型今日 Token 剩余</span>' : ''}${pager}</div><div class="list-head"><span>账号</span><span>状态</span>${showQuota ? '<span>额度</span>' : ''}<span>模型权限</span><span class="r">会话</span><span></span></div>${visible.length ? shown.map(a => row(a, { ...state, pool, showQuota })).join('') : emptyFilter}${!accounts.length && filter === 'all' ? empty(local) : ''}</section>${foot}` : ''}</div></main>${state.drawer ? drawer(state, local) : ''}`;
   // Namespace prototype classes so its controls cannot affect existing pages.
   const withInstallation = html.replace(head, head + installation);
   // Keep saved account rows and management controls visible when the CLI cannot be found.
@@ -112,7 +117,7 @@ function renderAccountOption({ type, account = {}, available = 0, blocked = '' }
   let count = `<span class="meta num">${Number(account.activeSessions) || 0} 个会话</span>`;
   if (['auto', 'manual', 'manage'].includes(type)) {
     avatar = `<span class="auto-ico">${icon(type === 'auto' ? 'sparkle' : 'users', 'sm')}</span>`;
-    title = { auto: '自动挑号', manual: '号池 · 手动选择', manage: '去「账号」页添加…' }[type];
+    title = { auto: '自动挑号', manual: '号池 · 手动选择', manage: '去 Token 页添加…' }[type];
     sub = { auto: '挑会话最少的可用号，跳过暂停或需登录的号，个人账号最后用', manual: '指定一个账号，整段会话固定使用', manage: '登录、导入或恢复使用账号' }[type];
     badge = type === 'manage' ? '' : `<span class="tag accent">可用 ${Number(available) || 0}</span>`; count = '';
   }

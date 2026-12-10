@@ -4077,6 +4077,8 @@ function companyWeclawFetch(testEnvKey) {
 // 只在公司版启用（core/company-forum/gate.js）。取数用 Hub 自己的隐藏浏览器窗口（main/company-forum-browser.js）。
 let companyForumService = null, companyForumBrowser = null, companyForumEdge = null;
 let w3LoginCenter = null, w3RoomBridge = null;
+// 模型网关每日自动签到（Token 页后端，main/ascend-daily-checkin.js）：公司版才建，W3 登录成功时顺手看一眼今天签了没。
+let ascendCheckinRef = null;
 // 论坛、考勤、门户共用的登录体检（R60，2026-11-27）：登好、要登录时各记一行 cookie 个数与剩余有效期（不记名字和值），进一键反馈。
 let companyLoginCheckInst = null;
 function companyLoginCheck() { return (companyLoginCheckInst ||= require('./core/company-forum/cookie-health').createLoginCheck({ dataDir: getHubDataDir() })); }
@@ -4207,6 +4209,8 @@ try {
       } catch { /* 下一轮定时会再补 */ }
     });
     w3LoginCenter.on('logout', () => communityServiceRef?.cloudDocsTransport?.clearCache());
+    // 只在签到调度已经建了时（本机有免费 key）才看一眼，不为此加载或新建调度。
+    w3LoginCenter.on('login-ok', () => { try { ascendCheckinRef?.nudge('w3-login-ok'); } catch { /* 下一拍再看 */ } });
     // 帖子（2026-12-08）：上次有站点因没登录没读到时，w3 登好后自动重读这些站；挂在登录中心旁边，不随门户开关失效（审查 m6 P1-2）。
     w3LoginCenter.on('login-ok', () => {
       try {
@@ -5951,6 +5955,35 @@ registerConfigIpc(ipcMain, {
   testCompletionNotification: (payload) => completionNotifier.sendTest(payload),
   listSessionsForAccounts: () => [...sessionManager.getAllSessions(), ...(Array.isArray(lastPersistedSessions) ? lastPersistedSessions : [])],
   prepareClaudeAccountDir: dir => { if (!isIsolatedHub()) alignClaudeProfileDir(dir); },
+});
+// 怠速零开销（审查 P1-1）：启动时只读两个小 JSON 判断本机有没有一键领取的免费 key；没有就不加载、不建签到调度，
+// 等领到 key、打开 Token 页或打开开关时才建（getAscendCheckin）。签到调度只挂一次性定时器，退出时 stop。
+const isCompanyBuild = (() => { try { return require('./core/distribution').target === 'company'; } catch { return false; } })();
+function getAscendCheckin() {
+  if (ascendCheckinRef || !isCompanyBuild) return ascendCheckinRef;
+  try {
+    ascendCheckinRef = require('./main/ascend-daily-checkin').createAscendCheckin({
+      dataDir: getHubDataDir(), logger: console,
+      onChange: () => { try { tokenChannelsIpc?.changed(); } catch { /* 窗口不在 */ } },
+    });
+  } catch (error) { console.warn('[token-channels] 自动签到没起来（不影响其他功能）：' + error.message); }
+  return ascendCheckinRef;
+}
+try {
+  if (isCompanyBuild && require('./core/token-free-source').hasFreeSourceOnDisk(getHubDataDir())) {
+    const daily = require('./main/ascend-daily-checkin');
+    if (daily.shouldStart(getHubDataDir())) getAscendCheckin()?.start();
+  }
+  if (isCompanyBuild) require('./core/token-free-source').setCheckinFactory(getAscendCheckin);
+} catch (error) { console.warn('[token-channels] 自动签到没起来（不影响其他功能）：' + error.message); }
+app.once('will-quit', () => { try { ascendCheckinRef?.stop(); } catch { /* 退出时停不了也无妨，定时器不拖住进程 */ } });
+const tokenChannelsIpc = require('./main/ipc/token-channels-handlers').registerTokenChannelsIpc(ipcMain, {
+  dataDir: getHubDataDir, checkin: getAscendCheckin, sendToRenderer,
+  onSourcesChanged: async () => {
+    await companyProxyService.applyGatewayChange().catch(() => {});
+    require('./core/feature-agent-choice').bumpBackends();
+    sendToRenderer('company-api:changed', {});
+  },
 });
 
 const accountCenterHome = process.env.CLAUDE_HUB_HOME_DIR || os.homedir();

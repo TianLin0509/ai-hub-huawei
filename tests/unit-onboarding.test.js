@@ -202,9 +202,9 @@ test('主页「先连上 AI」：三无用户才多一个「w3 一键免费领�
   assert.ok(!hint.hintHtml({ ...h, mode: 'fix' }, { collapsed: true, claim: { available: true } }).includes('claim'));
   // 审查 P1-2：领到 key 后 mode 变成 fix，正在装组件、装失败都还画这一张，进度和「重试」不丢；只差组件时第二个按钮去账号页。
   const installing = hint.hintHtml({ ...h, mode: 'fix' }, { collapsed: true, claim: { available: true, busy: true, stage: 'tool', keyDone: true, line: '正在下载 Claude Code：已下 30/60 MB（已用 12 秒）' } });
-  assert.ok(installing.includes('30/60 MB') && installing.includes('安装中…') && installing.includes('data-home-connect="accounts" disabled'));
+  assert.ok(installing.includes('30/60 MB') && installing.includes('安装中…') && installing.includes('data-home-connect="setup" disabled'));
   const toolFailed = hint.hintHtml({ ...h, mode: 'fix' }, { collapsed: true, claim: { available: true, error: '运行组件没装上', code: 'tool_failed', keyDone: true } });
-  assert.ok(toolFailed.includes('重试') && toolFailed.includes('运行组件没装上') && toolFailed.includes('data-home-connect="accounts"'));
+  assert.ok(toolFailed.includes('重试') && toolFailed.includes('运行组件没装上') && toolFailed.includes('data-home-connect="setup"'));
   // 审查 P2-1：按原因给「打开 w3 登录窗口」「打开网站」。
   assert.ok(hint.hintHtml(h, { collapsed: true, claim: { available: true, error: 'x', code: 'needs_login' } }).includes('data-home-connect="w3-login"'));
   assert.ok(hint.hintHtml(h, { collapsed: true, claim: { available: true, error: 'x', code: 'key_failed' } }).includes('data-home-connect="site"'));

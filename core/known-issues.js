@@ -63,7 +63,7 @@ const KNOWN_ISSUES = [
     // core/community-provider.js「未找到 ${name} CLI」，renderer/codeagent-setup.js「CodeAgent 未安装」。
     test: /未找到\s*CodeAgent\s*CLI|CodeAgent\s*未安装/i,
     title: '这台电脑上没找到 CodeAgent',
-    fix: '点「一键安装」：Hub 用官方安装包静默安装（Windows 会弹一次管理员确认）；本机没有安装包时会打开官方下载页，点下载后自动接着装。装在自定义位置的，到「账号」页「连接与安装」点 CodeAgent 旁的「安装」，在弹窗里点「手动选择…」。',
+    fix: '点「一键安装」：Hub 用官方安装包静默安装（Windows 会弹一次管理员确认）；本机没有安装包时会打开官方下载页，点下载后自动接着装。装在自定义位置的，到「Token」页「连接与安装」点 CodeAgent 旁的「安装」，在弹窗里点「手动选择…」。',
     action: { label: '一键安装', act: 'known:codeagent-oneclick' } },
   { id: 'codeagent-outdated', areas: ['codeagent'],
     // core/codeagent-version-check.js 门槛 1.2615.02.01；renderer/codeagent-version-notice.js「CodeAgent 版本较旧，卡片视图可能显示不出回答」。
@@ -84,7 +84,7 @@ const KNOWN_ISSUES = [
       if (area === 'session-create' && (id === 'claude' || id === 'codex')) return `这台电脑上还没有 ${name}，会话没有建起来。点「一键安装 ${name}」（Hub 自管的一份，约 1 分钟，不改你已有的安装），装好后再点「创建会话」。`;
       return (id === 'claude' || id === 'codex')
         ? `终端里找不到 ${name} 的程序，CLI 没启动起来，消息没有发出去。先在会话上点「重启」再试（Hub 会按检测到的完整路径启动）；还不行就点「一键安装 ${name}」（Hub 自管的一份，约 1 分钟，不改你已有的安装），装好后重启会话。`
-        : `到「账号」页的「连接与安装」装好 ${name}，回到新建会话点「重新检测」，再到「账号」页登录。`;
+        : `到 Token 页「部门 API」装好 ${name}，回到新建会话点「重新检测」，再到「Token」页登录。`;
     },
     action: m => {
       const id = cliMissingId(m);
@@ -169,14 +169,14 @@ const KNOWN_ISSUES = [
     // renderer/turn-error-help.js 真实样本「API Error token消耗过快， 已达到4亿上限」。
     test: /token\s*消耗\s*过快|已\s*达\s*到\s*4\s*亿\s*上\s*限/i,
     title: '这个 CodeAgent 账号今天的额度用完了',
-    fix: '到「账号」页换一个还有额度的号继续，或等第二天 0 点额度恢复；对话不会丢。',
-    action: { label: '打开账号页', act: 'known:open-accounts' } },
+    fix: '到「Token」页换一个还有额度的号继续，或等第二天 0 点额度恢复；对话不会丢。',
+    action: { label: '打开 Token 页', act: 'known:open-accounts' } },
   { id: 'account-unavailable', areas: ['session-create', 'codeagent'],
     // renderer/workspace-controller.js「所选账号当前不可用，请到「账号」页登录或恢复使用后再试」。
     test: /所选账号当前不可用/,
     title: '选中的账号现在用不了',
-    fix: '到「账号」页重新登录这个号，或在新建会话里换一个可用的号。',
-    action: { label: '打开账号页', act: 'known:open-accounts' } },
+    fix: '到「Token」页重新登录这个号，或在新建会话里换一个可用的号。',
+    action: { label: '打开 Token 页', act: 'known:open-accounts' } },
 ];
 
 function matchKnownIssue({ area = '', title = '', details = '', cause = '' } = {}) {

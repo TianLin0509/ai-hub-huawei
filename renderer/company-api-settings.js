@@ -268,7 +268,8 @@
       void ipcRenderer.invoke('api-sources:list').then(r => { adoptSources(r); if (dialog) render(kind); }).catch(() => { gwSrc.sources = []; });
     }
     const sources = gwSrc.sources || [];
-    if (gwSrc.id !== 'default' && !sources.some(x => x.id === gwSrc.id)) gwSrc.id = 'default';
+    // 列表还没读回来时不判定：否则「管理」指定的源会在列表到达前被冲回默认源（复审 P1-A）。
+    if (gwSrc.sources && gwSrc.id !== 'default' && !sources.some(x => x.id === gwSrc.id)) gwSrc.id = 'default';
     target.insertAdjacentHTML('beforeend', `<div class="api-src-head" data-src-head>${srcView.barHtml(sources, gwSrc.id, gwSrc.adding)}`
       + (gwSrc.adding ? '' : `<div class="api-src-tabs" role="tablist"><button type="button" role="tab" data-src-tab="connect" aria-selected="${gwSrc.tab === 'connect'}">连接设置</button><button type="button" role="tab" data-src-tab="models" aria-selected="${gwSrc.tab === 'models'}">模型勾选</button></div>`)
       + '</div>');
@@ -894,11 +895,19 @@
   async function open(kind = 'claude', profileId, options = {}) {
     if (profileId !== undefined) { viewProfile[kind] = profileId; viewMode[kind] = 'own'; }
     if (options?.mode === 'gateway' || options?.mode === 'own') viewMode[kind] = options.mode;
+    // Token 页「部门 API」：「管理」定位到那一条源，「添加 API Key」直达新增表单（审查 P1-4）。
+    if (typeof options?.sourceId === 'string' && options.sourceId) Object.assign(gwSrc, { id: options.sourceId, adding: false, tab: 'connect', page: 0, query: '', showHidden: false, detail: null, removeArmed: '' });
+    // 「添加 API Key」才进新增表单；其他入口一律复位，免得停在上次没关的新增表单（复审 P1-A）。
+    Object.assign(gwSrc, { adding: options?.adding === true, removeArmed: '' });
+    // 指定了源但本地还没有它（首次打开或刚在别处新增）：先读一次列表再画，定位到那一条。
+    const needList = typeof options?.sourceId === 'string' && options.sourceId && !(gwSrc.sources || []).some(x => x.id === options.sourceId);
     const target = makeDialog();
     target.innerHTML = heading('自有 API', '正在读取配置…');
     bindClose(target);
     try {
-      snapshot = await ipcRenderer.invoke('company-api:get');
+      const [snap, list] = await Promise.all([ipcRenderer.invoke('company-api:get'), needList ? ipcRenderer.invoke('api-sources:list').catch(() => null) : null]);
+      snapshot = snap;
+      if (list) adoptSources(list);
       if (!snapshot?.ok) throw new Error('配置无法读取');
       if (target === dialog) render(KINDS.includes(kind) ? kind : 'claude');
     } catch { if (target === dialog) { target.innerHTML = heading('无法读取 API 配置', '现有配置未改动，请稍后重试。'); bindClose(target); } }
@@ -910,12 +919,16 @@
     if (settings) {
       settings.querySelector('#cfg-proxy')?.closest('.config-field')?.setAttribute('hidden', '');
       const hint = settings.querySelector('.config-hint');
-      if (hint) hint.textContent = '管理自有 API、通知与显示。CodeAgent 号池在左侧「账号」页管理。';
+      if (hint) hint.textContent = '管理自有 API、通知与显示。CodeAgent 号池在左侧「Token」页管理。';
       const row = document.createElement('div');
       row.className = 'company-api-settings-entry';
-      row.innerHTML = '<div><strong>自有 API</strong><p>Claude Code · Codex · DSH</p></div><button type="button" id="company-api-settings-open">配置接口</button>';
+      row.innerHTML = '<div><strong>自有 API</strong><p>Claude Code · Codex · DSH · 已并入 Token 页「部门 API」</p></div><button type="button" id="company-api-settings-open">前往 Token 页</button>';
       settings.prepend(row);
-      row.querySelector('button').onclick = () => void open();
+      // 自有 API 并入 Token 页「部门 API」（2026-12-09）：设置里的入口改为跳过去；Token 页不在时仍打开原弹窗。
+      row.querySelector('button').onclick = () => {
+        if (typeof window.__hubTokenOpen === 'function') { document.getElementById('config-modal')?.classList.add('hidden'); void window.__hubTokenOpen('dept'); return; }
+        void open();
+      };
     }
     document.getElementById('account-editor')?.setAttribute('hidden', '');
     // Capture precedes the launch controller: selecting a missing CLI explains

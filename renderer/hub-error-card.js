@@ -574,7 +574,7 @@ async function runKnownAction(act, button, { doc, win, ipcRenderer, closeOverlay
       if (typeof win?.__companyApiOpen !== 'function') return done('请到「设置 → 自有 API」接部门 API 网关或自己的接口', 6000);
       closeOverlays(); await win.__companyApiOpen('claude'); return done(label, 0);
     }
-    if (act === 'known:open-accounts') { closeOverlays(); doc.getElementById('btn-rail-accounts')?.click(); return done(label, 0); }
+    if (act === 'known:open-accounts') { closeOverlays(); void (doc.defaultView && doc.defaultView.__hubTokenOpen ? doc.defaultView.__hubTokenOpen('codeagent') : doc.getElementById('btn-rail-accounts')?.click()); return done(label, 0); }
     if (act === 'known:welink-login') {
       closeOverlays();
       if (!doc.body.classList.contains('company-assistant-page-open')) doc.getElementById('btn-company-assistant')?.click();

@@ -159,7 +159,7 @@ function explainFailure(result, stage) {
     return stage === 'update' ? `升级 20 分钟还没结束，已停止等待${stuck}；也可以改用「打开官方下载页」手动安装` : `安装 20 分钟还没结束，已停止等待${stuck}`;
   }
   if (/canceled by the user|已取消|操作已被用户取消|\b1223\b/i.test(text)) return '系统授权（管理员确认）被取消了。安装 CodeAgent 需要管理员权限，请再点一次并在弹框里选「是」';
-  if (/\b(?:401|403)\b|unauthori[sz]ed|not logged|未登录|登录已过期|login/i.test(text)) return 'CodeAgent 还没登录或登录已过期，升级要先登录：到「账号」页登录后再点一键升级';
+  if (/\b(?:401|403)\b|unauthori[sz]ed|not logged|未登录|登录已过期|login/i.test(text)) return 'CodeAgent 还没登录或登录已过期，升级要先登录：到「Token」页登录后再点一键升级';
   if (/proxy|HIS Proxy|proxycontrolwarn|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|getaddrinfo|socket hang up|network|网络/i.test(text)) return '连不上 CodeAgent 的升级服务器，可能是没连公司网络或被公司代理拦了。确认在公司网络后重试，或改用「打开官方下载页」';
   if (/access is denied|拒绝访问|EPERM|EACCES|permission/i.test(text)) return '没有权限写入安装目录，安装需要管理员权限；请在弹出的系统授权框里选「是」，或联系 IT 开通';
   return stage === 'update' ? `升级没有成功（退出码 ${result.code}）` : `安装器没有成功（退出码 ${result.code}）`;

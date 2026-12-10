@@ -137,7 +137,7 @@ class LanPoolService {
       const saved = pool.read(this.dataDir).host || {};
       if (saved.addressChange?.to === wanted && saved.addressNoticeTo !== wanted) {
         pool.write(this.dataDir, { ...pool.read(this.dataDir), host: { ...saved, addressNoticeTo: wanted } });
-        this.onNotice({ text: `本机内网地址从 ${saved.addressChange.from} 变成了 ${wanted}，共享已换到新地址。请把新地址发给同事（账号页 → 内网共享可复制）。`, persistent: true, noticeKind: 'blocking',
+        this.onNotice({ text: `本机内网地址从 ${saved.addressChange.from} 变成了 ${wanted}，共享已换到新地址。请把新地址发给同事（Token 页 → CodeAgent → 号池内网共享，可复制）。`, persistent: true, noticeKind: 'blocking',
           // key（也是闸门的 reasonKey）带目标地址：30 分钟内再变到另一个地址不会被当重复吞掉；先收掉旧地址那条，只留最新的。
           noticeKey: 'lan-pool:address:' + wanted, dismissKey: 'lan-pool:address' });
       }

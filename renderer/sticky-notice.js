@@ -303,7 +303,7 @@ function showUnavailableModelNotice(document, payload, onSelect, onCancel) {
   const context = String(payload.contextLabel || '').replace(/^会话\s+/, '');
   const outcome = suggested
     ? (creating ? '确认后用新模型创建会话；取消则不创建。' : '确认后用新模型继续发送原消息；取消则会话保持暂停。')
-    : (creating ? '暂无可用替代模型，未创建会话。' : '暂无可用替代模型，本条消息未发送。') + '请到「账号」页确认登录，再点击模型重新获取清单；恢复后重新发送。';
+    : (creating ? '暂无可用替代模型，未创建会话。' : '暂无可用替代模型，本条消息未发送。') + '请到「Token」页确认登录，再点击模型重新获取清单；恢复后重新发送。';
   const text = [payload.message, original && !String(payload.message).includes(original) ? `原模型 ${original} 不可用。` : '',
     suggested ? `建议换成 ${suggested}。` : '', outcome].filter(Boolean).join('\n');
   const root = stack(document);
@@ -405,7 +405,7 @@ function showUnavailableModelNotice(document, payload, onSelect, onCancel) {
 
 function showNoAlternativeNotice(document, { payload, key, creating, original, reason, onCancel }) {
   const line = `暂无可用替代模型：${original ? `原模型 ${original} 用不了` : '当前模型用不了'}，${creating ? '会话没有创建' : '这条消息没有发出'}`;
-  const detail = [reason ? `原因：${reason}` : '', `下一步：到「账号」页确认登录，再点模型重新获取清单；恢复后重新${creating ? '新建会话' : '发送'}。`].filter(Boolean).join('\n');
+  const detail = [reason ? `原因：${reason}` : '', `下一步：到「Token」页确认登录，再点模型重新获取清单；恢复后重新${creating ? '新建会话' : '发送'}。`].filter(Boolean).join('\n');
   const item = showStickyNotice(document, `${line}\n${detail}`, 'warning', { key, autoCloseMs: 0,
     ...(!creating && payload.sessionId ? { sessionId: payload.sessionId, needsAction: true } : {}) });
   if (!item) return null;
@@ -413,9 +413,9 @@ function showNoAlternativeNotice(document, { payload, key, creating, original, r
   item.modelParts = {};
   const host = item.querySelector?.('.hub-sticky-notice-text') || item.children?.[0];
   if (host && document.getElementById) {
-    const go = appendActionButton(document, host, '去账号页', async () => {
+    const go = appendActionButton(document, host, '去 Token 页', async () => {
       const rail = document.getElementById('btn-rail-accounts');
-      if (!rail) throw new Error('这个版本没有账号页');
+      if (!rail) throw new Error('这个版本没有 Token 页');
       rail.click();
     });
     Object.assign(go.style, { flex: 'none', border: '1px solid var(--hw-line, #d5dae0)', borderRadius: '6px', background: 'transparent',

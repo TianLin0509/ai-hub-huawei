@@ -138,7 +138,7 @@ export function pinnedMessage(error, alias) {
     case 'COMPANY_PINNED_RATE_LIMITED':
       return `${alias}被限流，本会话固定用它，约 ${Number(error.retryAfterSeconds) || 60} 秒后恢复；${fresh}`;
     case 'COMPANY_PINNED_PAUSED':
-      return `${alias}已暂停（账号页里手动暂停或额度用完），本会话固定用它；请到 Hub 账号页恢复这个号，或${fresh}`;
+      return `${alias}已暂停（Token 页里手动暂停或额度用完），本会话固定用它；请到 Hub「Token」页恢复这个号，或${fresh}`;
     case 'COMPANY_PINNED_MISSING':
       return `本会话固定用的${alias}已不在号池里；请新建会话重新选择账号`;
     case 'COMPANY_PINNED_NO_MODEL':
@@ -261,7 +261,7 @@ export async function identityRegion({ identityUrl, credential }, { readToken, f
 // Plain words for "no usable login": which login and what to do. Logging in again clears it without a restart.
 export function loginNeededMessage({ personal = false, poolAccounts = 0 } = {}) {
   const what = [personal ? '你自己的 CodeAgent 登录' : '', poolAccounts ? `号池里 ${poolAccounts} 个号的登录` : ''].filter(Boolean).join('和') || '公司账号的登录';
-  const how = [personal ? '到 Hub「账号」页点击个人账号的「登录」' : '', poolAccounts ? '到 Hub 账号页把这些号重新登录' : ''].filter(Boolean).join('；') || '到 Hub「账号」页点击个人账号的「登录」';
+  const how = [personal ? '到 Hub「Token」页点击个人账号的「登录」' : '', poolAccounts ? '到 Hub「Token」页把这些号重新登录' : ''].filter(Boolean).join('；') || '到 Hub「Token」页点击个人账号的「登录」';
   return `公司模型需要重新登录：${what}过期了或读不出来（不是限流）。请${how}，登录后会自动恢复，不用重启 Hub。`;
 }
 
@@ -626,7 +626,7 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
         if (code === 'COMPANY_LOGIN_NEEDED' && error.pinned) return errorResponse(401, loginNeededMessage(error) + `（本会话固定用${accountAlias(opts.dataDir, error.account)}，不会换号）`);
         if (code === 'COMPANY_NO_ACCOUNT_AVAILABLE') return errorResponse(429, '公司模型的所有账号都在限流冷却中，请稍后再试', { 'retry-after': String(error.retryAfterSeconds || 60) });
         if (code === 'COMPANY_LOGIN_NEEDED') return errorResponse(401, loginNeededMessage(error));
-        if (code === 'COMPANY_ACCOUNTS_PAUSED') return errorResponse(503, '公司模型的号都被暂停了（账号页里手动暂停或额度用完），请到 Hub 账号页恢复一个号');
+        if (code === 'COMPANY_ACCOUNTS_PAUSED') return errorResponse(503, '公司模型的号都被暂停了（Token 页里手动暂停或额度用完），请到 Hub「Token」页恢复一个号');
         throw error;
       } finally { if (!handedOff) done(); }
     },

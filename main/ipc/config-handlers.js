@@ -710,14 +710,14 @@ function registerConfigIpc(ipcMain, deps) {
       healthRuns.set(id, run);
       return run;
     };
-    const saveGateway = async (request, apiKey) => {
+    const saveGateway = async (request, apiKey, { origin } = {}) => {
       try {
         // 地址改了却没重新粘贴 Key：已保存的 Key 只发往原地址（和其他 API 源同一条规则）。
         const before = gateway.read(gatewayDir());
         if (!apiKey && before.keySet && request.baseURL && gateway.normalizeBaseUrl(request.baseURL) !== before.baseURL) {
           return { ok: false, code: 'key_needed', error: '网关地址改了：已保存的 key 只会发往原来的地址，请重新粘贴 key 再保存。', ...gatewayPayload() };
         }
-        const result = await gateway.save(gatewayDir(), { baseURL: request.baseURL, apiKey, model: request.model }, { safeStorage: safe() });
+        const result = await gateway.save(gatewayDir(), { baseURL: request.baseURL, apiKey, model: request.model, origin }, { safeStorage: safe() });
         if (!result.ok) return { ok: false, code: result.code, error: result.message, ...gatewayPayload() };
         const kinds = Array.isArray(request.useFor) ? request.useFor.filter(k => companyApi.KINDS.includes(k)) : [];
         const switched = kinds.length ? routeKindsToGateway(kinds, result.model) : [];
@@ -739,6 +739,8 @@ function registerConfigIpc(ipcMain, deps) {
     // 默认源已经存了别的 key：另存成「免费模型」源，原 key 和地址不动。
     // 整个过程（无头 Edge 领取 + 验证 + 写盘）同一时间只跑一趟：首页卡片和启动中心同时点，共用同一个结果，不会并发写 gateway.json。
     let claimInflight = null;
+    // 一键领取的 key 落盘时带的来源标记：Token 页、启动中心、每日签到只认它判「免费来源」，不按同网关地址猜（审查 P0-1）。
+    const FREE_ORIGIN = 'ascend-free';
     const claimFree = async (request) => {
       const free = require('../ascend-free-key');
       const progress = p => sendToRenderer('api-gateway:claim-progress', p);
@@ -756,16 +758,20 @@ function registerConfigIpc(ipcMain, deps) {
         const baseURL = hook ? hook.baseURL : gateway.DEFAULT_BASE_URL;
         const before = gateway.read(gatewayDir());
         if (!before.keySet) {
-          const r = await saveGateway({ useFor: request.useFor, baseURL }, claimed.key);
+          const r = await saveGateway({ useFor: request.useFor, baseURL }, claimed.key, { origin: FREE_ORIGIN });
           return { ...r, ...extra, target: 'default' };
         }
         const sameHost = (() => { try { return new URL(before.baseURL).host === new URL(baseURL).host; } catch { return false; } })();
-        if (sameHost && gateway.decryptKey(gatewayDir(), safe()) === claimed.key) return { ok: true, ...extra, target: 'default', already: true, ...gatewayPayload() };
+        if (sameHost && gateway.decryptKey(gatewayDir(), safe()) === claimed.key) {
+          // 老数据（标记上线前领的）补上免费来源标记。
+          if (before.origin !== FREE_ORIGIN) { try { apiSources.update(gatewayDir(), apiSources.DEFAULT_ID, { origin: FREE_ORIGIN }); } catch { /* 标记失败不影响使用 */ } }
+          return { ok: true, ...extra, target: 'default', already: true, ...gatewayPayload() };
+        }
         migrateSources();
         const existing = sourcesView().find(s => s && s.id !== apiSources.DEFAULT_ID && s.label === free.FREE_SOURCE_LABEL);
         const r = existing
-          ? await gateway.save(sourceScope(existing.id), { baseURL, apiKey: claimed.key, label: free.FREE_SOURCE_LABEL }, { safeStorage: safe() })
-          : await apiSources.add(gatewayDir(), { label: free.FREE_SOURCE_LABEL, baseURL, apiKey: claimed.key }, { safeStorage: safe() });
+          ? await gateway.save(sourceScope(existing.id), { baseURL, apiKey: claimed.key, label: free.FREE_SOURCE_LABEL, origin: FREE_ORIGIN }, { safeStorage: safe() })
+          : await apiSources.add(gatewayDir(), { label: free.FREE_SOURCE_LABEL, baseURL, apiKey: claimed.key, origin: FREE_ORIGIN }, { safeStorage: safe() });
         if (!r.ok) return { ok: false, code: r.code, error: r.message, ...extra, ...gatewayPayload() };
         await sourcesChanged();
         return { ok: true, ...extra, target: 'source', sourceId: existing ? existing.id : r.id, ...gatewayPayload() };
@@ -773,7 +779,12 @@ function registerConfigIpc(ipcMain, deps) {
     };
     const runClaim = (request) => {
       if (claimInflight) return claimInflight;
-      claimInflight = claimFree(request || {}).finally(() => { claimInflight = null; });
+      claimInflight = claimFree(request || {}).then(r => {
+        // 领到 key：让每日自动签到重新判断要不要挂定时器（之前没在用网关时它什么都不挂，怠速零开销）。
+        // 顺手签到的结果直接入账（不再另起一趟浏览器去签，首日金额也记得住，审查 R2 P1-B）。
+        if (r && r.ok) { try { require('../../core/token-free-source').recordClaimCheckin(r.checkin || null); } catch { /* 没有自动签到 */ } }
+        return r;
+      }).finally(() => { claimInflight = null; });
       return claimInflight;
     };
     ipcMain.handle('api-gateway:claim-free', (_event, request = {}) => runClaim(request));

@@ -2389,13 +2389,13 @@ class SessionManager extends EventEmitter {
       if (account.state !== 'ready') throw new Error(`${who(account)} 需要号主重新登录，未启动会话`);
       if (account.sameAsPersonal) throw new Error(pool.SAME_AS_PERSONAL_NOTE);
       if (account.duplicateOf) throw new Error(`${who(account)} 和别的号重复，不能单独使用`);
-      if (account.avoid) throw new Error(`${who(account)} 已暂停使用，请在左栏「账号」恢复后再新建会话`);
+      if (account.avoid) throw new Error(`${who(account)} 已暂停使用，请在左栏「Token」恢复后再新建会话`);
     } else {
       const personalCandidate = bridge ? null : this._personalAutoCandidate(personalConfig, dataDir);
       const choice = pool.pickAutoChoice(accounts, personalCandidate, { model: opts.fixedModel || (opts.codeagentModelPick === true ? opts.model : '') })
         || (opts.fixedModel ? pool.pickAutoChoice(accounts, personalCandidate) : null);
       if (choice?.personal) return { personalFallback: true };
-      if (!choice) throw new Error(accounts.length ? '暂时没有可用的账号（已暂停、需要重新登录或没有所选模型的权限），未启动会话' : '号池里还没有账号：请到左栏「账号」添加');
+      if (!choice) throw new Error(accounts.length ? '暂时没有可用的账号（已暂停、需要重新登录或没有所选模型的权限），未启动会话' : '号池里还没有账号：请到左栏「Token」添加');
       account = choice.account;
     }
     const cwd = opts.cwd || process.env.USERPROFILE || process.env.HOME || '';

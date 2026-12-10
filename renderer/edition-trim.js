@@ -96,7 +96,16 @@
     if (button) button.style.display = 'none';
   }
   if (require('../core/distribution').target === 'company') {
+    // 公司版「Token」页（2026-12-09，原「账号」）：模型来源与用量，放在左下「个人」下方、「主题」上方。
     const button = document.getElementById('btn-rail-accounts');
-    if (button) document.querySelector('#scene-rail .rail-navigation')?.append(button);
+    const theme = document.querySelector('#scene-rail .rail-utilities .rail-theme-wrapper');
+    if (button && theme) theme.before(button);
+    else if (button) document.querySelector('#scene-rail .rail-navigation')?.append(button);
+    if (button) {
+      button.title = 'Token · 模型来源与用量';
+      button.setAttribute('aria-label', 'Token');
+      const label = button.querySelector('.btn-label');
+      if (label) label.textContent = 'Token';
+    }
   }
 })();

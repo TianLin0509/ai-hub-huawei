@@ -1755,8 +1755,8 @@ test('review 2: an expired / unreadable login is "login needed" (401, plain word
     makeProvider: (account, { onCredentialFailure }) => ({ complete: async () => { if (broken.has(account.id)) { onCredentialFailure(); throw new Error('expired'); } return sse(); } }) });
   const error = await router.complete({ model: 'GLM-5.2-WX' }, { sessionTag: 's' }).catch(e => e);
   assert.equal(error.code, 'COMPANY_LOGIN_NEEDED'); assert.equal(error.status, 401); assert.equal(error.personal, true);
-  assert.match(loginNeededMessage(error), /需要重新登录：你自己的 CodeAgent 登录过期了或读不出来（不是限流）。请到 Hub「账号」页点击个人账号的「登录」/);
-  assert.match(loginNeededMessage({ poolAccounts: 2 }), /号池里 2 个号的登录.*到 Hub 账号页把这些号重新登录/);
+  assert.match(loginNeededMessage(error), /需要重新登录：你自己的 CodeAgent 登录过期了或读不出来（不是限流）。请到 Hub「Token」页点击个人账号的「登录」/);
+  assert.match(loginNeededMessage({ poolAccounts: 2 }), /号池里 2 个号的登录.*到 Hub「Token」页把这些号重新登录/);
   // A real rate limit still reads as one, even when another account needs a login.
   const limited = createAccountRouter({ listAccounts: () => [{ id: 'pool111', kind: 'pool' }, { id: 'personal', kind: 'personal' }],
     makeProvider: (account, { onCredentialFailure }) => ({ complete: async () => {

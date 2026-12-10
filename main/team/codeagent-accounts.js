@@ -44,7 +44,7 @@ function listTeamAccounts({ dataDir, sessionManager, env = process.env }) {
     usable: personal.state === 'ready' && !personal.avoid,
     activeSessions: personal.activeSessions, models: personal.models, modelsAuthoritative: personal.modelsAuthoritative,
     defaultModel: personal.defaultModel, sharedNote: PERSONAL_SHARED_NOTE,
-    unavailableReason: personal.state !== 'ready' ? '个人账号还没登录，请先在左栏「账号」登录' : personal.avoid ? '暂停中' : '',
+    unavailableReason: personal.state !== 'ready' ? '个人账号还没登录，请先在左栏「Token」登录' : personal.avoid ? '暂停中' : '',
   });
   // 号池有可用号时照旧优先；没有才落到个人账号。
   const choice = pool.pickAutoChoice(usablePool, personal);

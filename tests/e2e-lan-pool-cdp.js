@@ -147,7 +147,7 @@ async function main() {
     // 账号页：主机看到同事和用量，同事看到共享号额度。
     await cc.eval('document.getElementById("new-session-menu").style.display="none"');
     await hc.eval('document.querySelector("#lan-pool-dialog")?.close()');
-    for (const cdp of [hc, cc]) await cdp.eval('document.getElementById("btn-rail-accounts").click()');
+    for (const cdp of [hc, cc]) await cdp.eval('document.getElementById("btn-rail-accounts").click(); document.querySelector("[data-tk=nav][data-v=codeagent]")?.click()');
     await until(hc, '(t => t.includes("测试同事甲") && t.includes("3 次"))(document.querySelector("[data-lan-account-slot] .lp-card")?.innerText || "")', 'host account card with usage');
     check('主机账号页显示内网共享和同事用量', await hc.eval('(t => t.includes("内网共享") && t.includes("正在共享") && t.includes("2 位同事"))(document.querySelector("[data-lan-account-slot]").innerText)'));
     await shot(hc, '主机账号页');

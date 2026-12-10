@@ -53,7 +53,7 @@ function describe({ pool = {}, model = '', choice = 'auto', escapeHtml }) {
   const type = choice === 'auto' ? 'auto' : choice === 'personal' ? 'personal' : 'account';
   const control = { type, account: type === 'personal' ? personal : picked || { note: '原账号不可用', state: 'login-required' }, available };
   const note = unavailable
-    ? (pickedBlocked ? `所选的号${pickedBlocked}：请换一个号，或换一个模型。` : '所选的号当前不可用，请到「账号」页登录、恢复使用，或换一个号。')
+    ? (pickedBlocked ? `所选的号${pickedBlocked}：请换一个号，或换一个模型。` : '所选的号当前不可用，请到「Token」页登录、恢复使用，或换一个号。')
     : type === 'auto' ? '自动挑号：反代按各号的会话数分配，号被限流时自动换号，其他号都不可用时才用个人账号。'
       : type === 'personal' ? '个人账号：整段会话固定用你自己登录的 CodeAgent 账号（恢复、分支也是），不换号。'
         : '指定账号：整段会话固定用这个号（恢复、分支也是）；这个号被限流时会话等它恢复，不自动换号。';

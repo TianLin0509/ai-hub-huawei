@@ -46,10 +46,10 @@ function systemCaArgs(flags = process.allowedNodeEnvironmentFlags) {
 
 const NOTICE = {
   fallback_personal: e => e.reason === 'model'
-    ? `公司模型：号池里没有对 ${e.model || '这个模型'} 有权限的号（各号能用的模型见「账号」页），这个会话已改用你的个人 CodeAgent 账号。`
+    ? `公司模型：号池里没有对 ${e.model || '这个模型'} 有权限的号（各号能用的模型见「Token」页），这个会话已改用你的个人 CodeAgent 账号。`
     : '公司模型：号池里的号暂时都用不了，这个会话已改用你的个人 CodeAgent 账号。',
   credential_failed: e => e.account === 'personal' ? '公司模型：你自己的 CodeAgent 登录读不出来（可能已过期），请打开 CodeAgent 命令行登录一下，登录后自动恢复。'
-    : `公司模型：号池账号 ${e.account} 的登录信息读不出来（可能已过期），已换号；请到「账号」页重新登录这个号。`,
+    : `公司模型：号池账号 ${e.account} 的登录信息读不出来（可能已过期），已换号；请到「Token」页重新登录这个号。`,
   rate_limited: e => `公司模型：${e.account === 'personal' ? '个人账号' : '号池账号 ' + e.account}${e.model ? ' 的 ' + e.model : ''} 被限流，冷却后再用${e.model ? '（这个号的其他模型照常可用）' : ''}，会话已自动换号。`,
 };
 

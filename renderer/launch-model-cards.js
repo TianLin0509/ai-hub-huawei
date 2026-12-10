@@ -50,10 +50,10 @@ function proxyBadge(status, model = '') {
   const poolOk = pool.filter(a => usable(a) && allowed(a));
   if (accounts.length && !accounts.some(usable)) {
     if (accounts.every(a => a.paused || a.coolingReason === 'credential')) {
-      return { state: 'needs', text: '需要在 CodeAgent 登录', tip: '公司模型的账号登录都读不出来（可能过期）。请到 Hub「账号」页点击个人账号的「登录」，号池的号也在该页重新登录；登录后自动恢复。' };
+      return { state: 'needs', text: '需要在 CodeAgent 登录', tip: '公司模型的账号登录都读不出来（可能过期）。请到 Hub「Token」页点击个人账号的「登录」，号池的号也在该页重新登录；登录后自动恢复。' };
     }
     if (accounts.some(a => a.coolingReason === 'rate_limit' || limited(a))) return { state: 'busy', text: '号都在限流冷却', tip: '号池和个人号都被限流，冷却后自动恢复。' };
-    return { state: 'needs', text: '号都已暂停', tip: '账号页里把号都暂停了，恢复一个号就能用。' };
+    return { state: 'needs', text: '号都已暂停', tip: 'Token 页里把号都暂停了，恢复一个号就能用。' };
   }
   if (poolOk.length) return { state: 'ready', text: `可用 · 号池 ${poolOk.length} 个号`, tip: '经本机反代，按会话分到号池里的号；号池用不了时退回你的个人号。' };
   if (personal && usable(personal)) return { state: 'ready', text: '可用 · 个人号', tip: pool.length ? '号池里没有能用这个模型的号，会用你的个人 CodeAgent 账号。' : '经本机反代，用你的个人 CodeAgent 账号。' };

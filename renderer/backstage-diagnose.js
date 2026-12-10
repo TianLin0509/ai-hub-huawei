@@ -151,8 +151,8 @@ function diagnoseBackstage({ sessionId = '', runtime, entry = {}, env = {}, canR
     const hit = KEYWORDS.find(([, re]) => re.test(err));
     const cause = hit ? hit[0] : 'other';
     const todo = {
-      quota: '到「账号」页换一个还有额度的号，或稍后再试；对话不会丢。',
-      'no-permission': '到「账号」页换个有权限的号，或找部门负责人开通模型权限；也可以接部门 API 先用起来。',
+      quota: '到「Token」页换一个还有额度的号，或稍后再试；对话不会丢。',
+      'no-permission': '到「Token」页换个有权限的号，或找部门负责人开通模型权限；也可以接部门 API 先用起来。',
       'auth-expired': '重新登录一次（CodeAgent 个人账号或 WeLink 扫码），再点「重试」。',
       network: '确认连着公司内网或 VPN；在「网络」里重测一次出口，通了再重试。',
       'no-engine': '装好 CodeAgent 或接上部门 API，再问一次。',
@@ -161,7 +161,7 @@ function diagnoseBackstage({ sessionId = '', runtime, entry = {}, env = {}, canR
       other: '进后台看看它停在哪一步；看不懂就点「复制诊断信息」发给维护人，或一键反馈。',
     }[cause];
     const fixes = {
-      quota: [['打开账号页', 'known:open-accounts']], 'no-permission': [['打开账号页', 'known:open-accounts'], ['接部门 API', 'known:open-company-api']],
+      quota: [['打开 Token 页', 'known:open-accounts']], 'no-permission': [['打开 Token 页', 'known:open-accounts'], ['接部门 API', 'known:open-company-api']],
       'auth-expired': [['个人账号重新登录', 'known:codeagent-personal-login']], network: [['重新启动模型通道', 'known:proxy-restart']],
       'no-engine': [['一键安装 CodeAgent', 'known:codeagent-oneclick'], ['接部门 API', 'known:open-company-api']], outdated: [['检查更新', 'known:update-check']],
     }[cause] || [];

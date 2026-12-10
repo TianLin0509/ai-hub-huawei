@@ -361,7 +361,7 @@ function createUi({ doc, win, ipcRenderer, isCompany, computeSteps, claim, sessi
       try { state = await ipcRenderer.invoke('cli-tools:state'); } catch { state = null; }
       if (!live()) return 'abort';
       if (!state || !state.available) {
-        put(id, { status: 'bad', detail: '这台电脑暂时不能一键安装 Claude Code，可以在「账号 › 连接与安装」里手动装。', fixes: [{ label: '去安装', act: 'accounts' }, { label: '先跳过', act: 'skip', alt: true }] });
+        put(id, { status: 'bad', detail: '这台电脑暂时不能一键安装 Claude Code，可以在「Token › 部门 API › 连接与安装」里手动装。', fixes: [{ label: '去安装', act: 'accounts' }, { label: '先跳过', act: 'skip', alt: true }] });
         return waitFor(id);
       }
       const onState = (_event, s) => {

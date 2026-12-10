@@ -53,7 +53,7 @@ const RULES = [
   { kind: 'auth', test: /\b401\b|unauthori[sz]ed|authentication|登录(?:已)?(?:过期|失效)|未登录/i,
     title: '登录失效了',
     cause: '这个账号的登录已经过期或被注销。',
-    steps: ['到「账号」页重新登录一次', '登录后回来再试，刚才的内容不会丢'],
+    steps: [(require('./distribution').target === 'company' ? '到「Token」页重新登录一次' : '到「账号」页重新登录一次'), '登录后回来再试，刚才的内容不会丢'],
     action: { label: '重新登录', act: 'known:open-accounts' } },
   { kind: 'forbidden', test: /\b403\b|forbidden|无权限|没有访问权限/i,
     title: '没有访问权限',

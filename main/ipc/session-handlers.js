@@ -1513,7 +1513,7 @@ function registerSessionIpc(ipcMain, deps) {
         if (/启动后退出了|启动 CodeAgent serve 失败|ENOENT|不是内部或外部命令|not recognized/i.test(error.message)) try {
           const cfg = require('../../core/codeagent-config').resolveCodeAgentConfig(process.env);
           if (!require('../../core/community-setup').findCommand('codeagent', { ...process.env, AI_HUB_CODEAGENT_COMMAND: cfg.command || process.env.AI_HUB_CODEAGENT_COMMAND })) {
-            failure = new Error('这台电脑上没找到 CodeAgent，先到「账号」页的「连接与安装」安装');
+            failure = new Error('这台电脑上没找到 CodeAgent，先到 Token 页「部门 API」安装');
           }
         } catch { /* 查不了就沿用原来的原因 */ }
         codeagentProbeFailures.set(id, require('../../core/codeagent-quota').redactSnippet(failure.message).slice(0, 200));
@@ -2290,7 +2290,7 @@ function registerSessionIpc(ipcMain, deps) {
     }
     if (!group && (error.canChooseAlternative === false || !choices.length || typeof requestModelConfirmation !== 'function')) {
       sendToRenderer('session-notice', { sessionId, persistent: true, level: 'error', message: `${error.message} 本条消息未发送。${!choices.length
-        ? `${options.modelListRetried ? '已重新读取模型清单，仍无可用模型。' : '暂无可用模型。'}请到「账号」页确认登录，再在会话下方点击模型重新获取清单；恢复后重新发送。`
+        ? `${options.modelListRetried ? '已重新读取模型清单，仍无可用模型。' : '暂无可用模型。'}请到「Token」页确认登录，再在会话下方点击模型重新获取清单；恢复后重新发送。`
         : '请先修复模型或 CLI 配置后重新发送。'}` });
       return Promise.reject(stopped(error.message));
     }

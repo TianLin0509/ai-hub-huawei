@@ -1312,7 +1312,7 @@
     const unavailableNow = codeagentSelectionUnavailable();
     const accountHintIssue = unavailableNow || (!codeagentUsesPool() && !!personalIssue);
     fieldHint.setFieldHint(note, unavailableNow
-      ? '当前账号不可用，请到「账号」页登录、恢复使用或添加账号。'
+      ? '当前账号不可用，请到「Token」页登录、恢复使用或添加账号。'
       : !codeagentUsesPool()
       ? (personalIssue ? `个人账号提示：${personalIssue}。仍可创建会话，在会话「后台」按提示处理。` : '个人账号：用你自己登录的 CodeAgent，和以前一样。')
       // 一个号固定一个模型（2026-10-20 用户）：启动中心不再有 CodeAgent 模型菜单，这里不再提它。
@@ -2825,7 +2825,7 @@
       if (selectedKind !== 'gemini') await loadModelCatalog(selectedKind);
       // 清单刚到、这次没手动改过：先按真清单把上次的选择套回来，免得用清单到之前的回落值建会话、还把它记下来。
       if (!tuningTouchedByUser && tuningMemory.has(selectedKind)) applyTuningMemory(selectedKind);
-      if (codeagentSelectionUnavailable()) throw new Error('所选账号当前不可用，请到「账号」页登录或恢复使用后再试');
+      if (codeagentSelectionUnavailable()) throw new Error('所选账号当前不可用，请到「Token」页登录或恢复使用后再试');
       if (companyAccountShown() && companyAccountState().unavailable) throw new Error(companyAccountState().note);
       paintTuning();
       if (submit) submit.textContent = '准备目录…';
