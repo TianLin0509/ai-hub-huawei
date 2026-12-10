@@ -172,6 +172,7 @@ async function main() {
       const mt = await wait(async () => (await targets(hub.cdpHttpBase)).find(t => /hub-pet\/pet-menu\.html/.test(t.url)), 'menu target', 8000);
       menu = await connectCDP(mt.webSocketDebuggerUrl);
       await wait(() => menu.eval(`!!document.getElementById('notice-only')`), 'menu item');
+      await menu.eval(`document.getElementById('talk-row').click()`);   // 2026-12-10：开关收进「说话 ›」二级菜单
       await sleep(500);
       const ms = await menu.eval(`JSON.stringify((()=>{const b=document.getElementById('notice-only');return{text:b.textContent.trim(),checked:b.getAttribute('aria-checked'),cls:b.className,visible:b.offsetParent!==null}})())`).then(JSON.parse);
       evidence.facts.menuItem = ms;

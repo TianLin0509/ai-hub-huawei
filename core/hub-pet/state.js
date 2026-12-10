@@ -83,6 +83,12 @@ const LIVE_MENU_STATUSES = Object.freeze([
   { id: 'lunch', label: '干饭中', img: 'lunch' },
   { id: 'sleep', label: '小憩中', img: 'sleep' },
 ]);
+// 2026-12-10：社区广场和自动识别还会给出菜单 8 项以外的状态（查资料、短暂休整、搬砖……），
+// 桌宠菜单「状态：X」一行要能如实显示，不退回成「自动识别」。有道具图的带图，没有的用默认小图标。
+const LIVE_STATUS_LABELS = Object.freeze({
+  working: { label: '搬砖中' }, research: { label: '查资料', img: 'research' }, discuss: { label: '讨论中' },
+  stretch: { label: '伸懒腰' }, recharge: { label: '短暂休整', img: 'recharge' }, offwork: { label: '准备下班' }, idle: { label: '空闲' },
+});
 
 // ctx：{ now, fullscreen, speaking, speakingTone, speakingKind, assistantBusy, sessionsBusy, workActive, liveSleep, idleSec, quotaLow, pettedAt, habits }
 // sessionsBusy（2026-11-09）：有会话正在跑时桌宠陪着敲键盘，看一眼就知道活还没干完。
@@ -522,6 +528,7 @@ module.exports = {
   ASSISTANT_ACTIONS,
   IDLE_SLEEP_SEC,
   LIVE_MENU_STATUSES,
+  LIVE_STATUS_LABELS,
   LIVE_WORK_STATUSES,
   MAX_PER_HOUR,
   MODES,

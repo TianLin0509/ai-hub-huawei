@@ -1,0 +1,19 @@
+{
+  "//": "桌宠右键菜单压缩（2026-12-10）新增文字。注意：桌宠的几个小窗口目前还没接运行时翻译，这里先补齐词典。",
+  "待办": "To-dos",
+  "形象": "Character",
+  "让助理帮我": "Ask the assistant to",
+  "我的状态": "My status",
+  "同步社区广场": "Synced to Square",
+  "恢复自动识别": "Back to auto-detect",
+  "正在自动识别": "Auto-detecting",
+  "状态：自动识别": "Status: auto-detect",
+  "说话：{0}": "Talk: {0}",
+  "专注中 剩 {0} 分": "Focusing, {0} min left",
+  "安静到 {0}": "Quiet until {0}",
+  "安静中": "Quiet",
+  "今天别说话": "No talking today",
+  "提醒时才出现": "Shows up only for reminders",
+  "手动选的状态，社区广场同步显示；点开可恢复自动识别": "Status set by hand and shown on Square; open to go back to auto-detect",
+  "由系统自动识别，社区广场同步显示；点开可手动指定": "Detected automatically and shown on Square; open to set it by hand"
+}

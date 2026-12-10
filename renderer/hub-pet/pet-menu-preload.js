@@ -17,4 +17,5 @@ contextBridge.exposeInMainWorld('hubPetMenu', {
   act: (payload) => ipcRenderer.send('hub-pet-menu:act', payload && typeof payload === 'object' ? payload : {}),
   onState: (fn) => on('hub-pet-menu:state', fn),
   onOpen: (fn) => on('hub-pet-menu:open', fn),
+  onHidden: (fn) => on('hub-pet-menu:hidden', fn),
 });

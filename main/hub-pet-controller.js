@@ -4,7 +4,7 @@
 // 这里负责：窗口位置（拖动、惯性、贴边、躲边、记住位置）、姿态判断、气泡排队、右键菜单、打开助理页。
 const fs = require('fs');
 const path = require('path');
-const { ASSISTANT_ACTIONS, LIVE_MENU_STATUSES, LIVE_WORK_STATUSES, MODES, ROLES, SpeechQueue, chatterFor, decidePose, localDateKey, speakGate, weeklyNudge } = require('../core/hub-pet/state');
+const { ASSISTANT_ACTIONS, LIVE_MENU_STATUSES, LIVE_STATUS_LABELS, LIVE_WORK_STATUSES, MODES, ROLES, SpeechQueue, chatterFor, decidePose, localDateKey, speakGate, weeklyNudge } = require('../core/hub-pet/state');
 const { applyReply, cleanName, noteSpoken, normalizePrefs, pickLine } = require('../core/hub-pet/talk');
 const { allowedRange, clampRest, clampTo, restRange, cubicOut, dockOf, flingPlan, flyAt, isThrow, releasePlan, walkIntervals, walkPlan } = require('../core/hub-pet/motion');
 const { CLICK_MODES, DBL_MODES, NOTIFY_MODES, SHOW_MODES, SOUND_VOLUMES, SCALE_MAX, SCALE_MIN, createSettingsStore, isUrgentNotice, parseBox, parseScale } = require('../core/hub-pet/settings');
@@ -1764,13 +1764,17 @@ function createHubPetController({
   // ---------- 右键菜单（2026-10-17：自绘浮层，替换系统原生菜单） ----------
   // 一个透明小窗，第一次右键时建好，之后只是显示/隐藏（打开快）。同样挂在隐藏宿主下，不抢 Hub 主窗口的标题。
   // 点菜单外面（失焦）、按 Esc、或点了会离开的项目就收起；切换开关、换频率、换形象后菜单留着，结果当场可见。
-  const MENU_W = 260;
+  // 2026-12-10 压缩：主卡片（CARD_W，含四周阴影边）旁边放二级菜单（FLY_W）。窗口一直按两者合起来的宽度开，
+  // 悬停弹二级菜单时不用再改窗口大小（改大小在 Windows 透明窗上会闪、有延迟）。多出来的透明处点一下就收起菜单。
+  const CARD_W = 260, FLY_W = 228;
+  const MENU_W = CARD_W + FLY_W;
   const menuHtml = path.join(path.dirname(htmlPath || ''), 'pet-menu.html');
   const menuPreload = path.join(path.dirname(preloadPath || ''), 'pet-menu-preload.js');
   let menuWin = null;
   let menuReady = false;
   let menuAnchor = null;
-  let menuSize = { width: MENU_W, height: 420 };
+  // 初始高度按压缩后菜单的常见全高（约 474–491）取 500（复审 r2 P1-3 双保险）：万一首次 show 早于渲染端报高，也只多出透明底边、不截断。
+  let menuSize = { width: MENU_W, height: 500 };
   const menuAlive = () => !!(menuWin && !menuWin.isDestroyed());
   function petBody() {
     const w = win.getBounds(), g = geom();
@@ -1803,7 +1807,8 @@ function createHubPetController({
     const dots = speech.snapshot().dots;
     const quietHour = s.quietUntil > t;
     const running = sessionsRunning();
-    const status = [fullscreen ? PEEK_MENU : running ? `${running} 个会话在跑` : (POSE_TEXT[pose] || ''), dots ? `${dots} 条没看` : '', s.mode === 'quiet' ? '只亮小圆点' : meetingNow() ? '开会中，只亮小圆点' : ''].filter(Boolean).join(' · ');
+    // 2026-12-10：「N 条没看」只留下面那行可点的「看 N 条没看的」，名字下面不再重复。
+    const status = [fullscreen ? PEEK_MENU : running ? `${running} 个会话在跑` : (POSE_TEXT[pose] || ''), s.mode === 'quiet' ? '只亮小圆点' : meetingNow() ? '开会中，只亮小圆点' : ''].filter(Boolean).join(' · ');
     // 快捷入口（2026-11-09）：问助理、翻没看的通知、会议室。
     let pages = {};
     try { pages = getPages?.() || {}; } catch (_) {}
@@ -1828,9 +1833,9 @@ function createHubPetController({
     const live = liveStatusNow();
     return {
       role: { id: me.id, name: me.name, preview: me.preview || '' }, status, mode: s.mode, quick,
-      ...(typeof setLiveStatus === 'function' ? { liveStatus: { current: live ? live.status : '', manual: !!(live && live.manual), items: LIVE_MENU_STATUSES } } : {}),
+      ...(typeof setLiveStatus === 'function' ? { liveStatus: { current: live ? live.status : '', manual: !!(live && live.manual), items: LIVE_MENU_STATUSES, ...(live && LIVE_STATUS_LABELS[live.status] ? { other: LIVE_STATUS_LABELS[live.status] } : {}) } } : {}),
       modes: MODES.map(id => ({ id, label: MODE_LABELS[id], hint: MODE_HINTS[id] })),
-      focus: !!focusInfo(s, t), focusText: focusLabel(s, t),
+      focus: !!focusInfo(s, t), focusText: focusLabel(s, t), focusLeft: (focusInfo(s, t) || {}).left || 0,
       quietHour, quietUntilText: quietHour ? `${pad2(new Date(s.quietUntil).getHours())}:${pad2(new Date(s.quietUntil).getMinutes())}` : '',
       silentToday: s.silentDate === localDateKey(t), noticeOnly: s.showMode === 'notice', alwaysTop: s.alwaysTop !== false, soundTouch: s.soundTouch === true,
       actions: ASSISTANT_ACTIONS.map(a => ({ action: a.action, label: a.label })),
@@ -1863,13 +1868,18 @@ function createHubPetController({
   function menuBounds() {
     const c = menuAnchor || cursor();
     const area = displayFor(c).workArea;
-    const w = MENU_W, h = Math.max(120, Math.min(area.height, menuSize.height));
-    const right = c.x + w > area.x + area.width;
+    const h = Math.max(120, Math.min(area.height, menuSize.height));
+    const areaRight = area.x + area.width;
+    const right = c.x + CARD_W > areaRight;
     const up = c.y + h > area.y + area.height;
     // 卡片在窗口里左留 14px、上留 10px：让卡片的角正好落在鼠标处。
-    const x = right ? c.x - w + 14 : c.x - 14;
+    const cardX = Math.max(area.x, Math.min(areaRight - CARD_W, right ? c.x - CARD_W + 14 : c.x - 14));
+    // 二级菜单优先往右开；右边放不下就开在卡片左边（屏幕边缘自动换方向）。
+    const fly = cardX + MENU_W <= areaRight || cardX - FLY_W < area.x ? 'right' : 'left';
+    const x = Math.max(area.x, Math.min(areaRight - MENU_W, fly === 'right' ? cardX : cardX - FLY_W));
     const y = up ? c.y - h + 18 : c.y - 10;
-    return { bounds: { x: Math.round(Math.max(area.x, Math.min(area.x + area.width - w, x))), y: Math.round(Math.max(area.y, Math.min(area.y + area.height - h, y))), width: w, height: Math.round(h) }, origin: { right, up } };
+    return { bounds: { x: Math.round(x), y: Math.round(Math.max(area.y, Math.min(area.y + area.height - h, y))), width: MENU_W, height: Math.round(h) },
+      origin: { right, up, fly, cardLeft: Math.round(cardX - x) } };
   }
   function popupMenu() {
     if (!alive()) return;
@@ -1896,7 +1906,8 @@ function createHubPetController({
     try { if (menuAlive() && menuWin.isVisible()) menuWin.moveTop(); } catch (_) {}
     if (started && !screenLocked) startTopWatch(); else stopTopWatch();
   }
-  function hideMenu() { if (menuAlive() && menuWin.isVisible()) { menuWin.hide(); evaluate(); } }
+  // 收起时告诉渲染端关掉二级菜单（2026-12-10 复审 P2-4），隐藏期间不再为它排版。
+  function hideMenu() { if (menuAlive() && menuWin.isVisible()) { menuWin.hide(); try { menuWin.webContents.send('hub-pet-menu:hidden'); } catch (_) {} evaluate(); } }
   // 打开桌宠头顶的输入框：窗口要拿到焦点才能打字（平时 showInactive，不抢焦点）。
   function openAsk() {
     if (!alive()) return;

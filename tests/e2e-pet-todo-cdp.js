@@ -121,13 +121,13 @@ async function main() {
     await pet.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: body.x, y: body.y, button: 'right', clickCount: 1 });
     const menu = await attach(/hub-pet\/pet-menu\.html/, 'menu');
     const labels = await wait(async () => { const l = await json(menu, `[...document.querySelectorAll('#quick .item .txt')].map(e=>e.textContent)`); return l.length ? l : null; }, 'menu items');
-    assert.deepEqual(labels.slice(0, 2), ['添加待办…', '打开待办']);
+    assert.deepEqual(labels.slice(0, 1), ['待办']);   // 2026-12-10：「添加待办」并成「待办」行右边的 +
     await sleep(250);
     await shot(menu, '02-右键菜单');
-    const addItem = await center(menu, '#quick .item');
+    const addItem = await center(menu, '#quick .pair .mini');
     await mouse(menu, addItem.x, addItem.y);
     await wait(async () => (await card.eval('document.activeElement && document.activeElement.id')) === 'input', 'card from menu');
-    step('右键菜单顶部有「添加待办…」「打开待办」，点了弹出卡片', { labels: labels.slice(0, 3) });
+    step('右键菜单顶部「待办」一行带 +，点 + 弹出卡片', { labels: labels.slice(0, 3) });
 
     // 5. 到点提醒：记「1分钟后 喝水」，等它到点，气泡上点「10 分钟后」
     await type(card, '1分钟后 喝水');

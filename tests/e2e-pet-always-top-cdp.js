@@ -82,6 +82,10 @@ async function main() {
     fs.writeFileSync(path.join(OUT, 'm3-08-右键总在最前.png'), Buffer.from(shot.data, 'base64')); ev.screenshots.push('m3-08-右键总在最前.png');
     step('右键菜单有「总在最前」（默认勾上）和「收起桌宠」；菜单开着时桌宠让位');
 
+    // 2026-12-10：「总在最前」收进「说话 ›」二级菜单，悬停那一行就弹出
+    const talkRow = await center(menu, '#talk-row');
+    await menu.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: talkRow.x, y: talkRow.y });
+    await wait(() => menu.eval(`!document.getElementById('fly-talk').hidden`), 'talk flyout');
     const toggle = await center(menu, '#always-top');
     await mouse(menu, toggle.x, toggle.y);
     await wait(async () => { const s = await dbg({ op: 'state' }); return s.top.want === false && s.top.watching === false; }, 'turned off');

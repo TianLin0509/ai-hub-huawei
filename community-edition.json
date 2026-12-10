@@ -41,9 +41,9 @@
     "sources": []
   },
   "releaseNotes": [
-    "多级负责人：负责人可以带中层和成员组成三级小队，侧栏显示每人的工作状态"
+    "桌宠右键菜单精简了一半，状态自动识别，常用功能一眼可见"
   ],
-  "version": "5.6.306",
+  "version": "5.6.307",
   "upstreamVersion": "1.6.738",
   "upstreamCommit": "1762c396eee7fbfddee828a786db8ed2fba76004",
   "upstreamDirty": false

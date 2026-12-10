@@ -74,7 +74,7 @@ html, body { margin: 0; padding: 0; background: transparent; overflow: hidden;
 .label, .row-title { font-size: 11.5px; color: var(--pet-label); padding: 6px 10px 3px; letter-spacing: .02em; }
 .sep { height: 1px; background: var(--pet-separator); margin: 5px 4px; }
 
-.item { display: flex; align-items: center; gap: 9px; width: 100%; height: 30px; padding: 0 10px; box-sizing: border-box; border: 0; background: none;
+.item { display: flex; align-items: center; gap: 9px; width: 100%; height: 28px; padding: 0 10px; box-sizing: border-box; border: 0; background: none;
   border-radius: 7px; font: inherit; color: inherit; text-align: left; cursor: default; }
 .item:hover, .item:focus-visible { background: var(--pet-hover); outline: none; }
 .item:hover .ico, .item:focus-visible .ico { color: var(--pet-accent); }
@@ -108,17 +108,31 @@ html, body { margin: 0; padding: 0; background: transparent; overflow: hidden;
 .roles .more:hover { box-shadow: 0 0 0 1px var(--pet-focus); }
 .roles:empty::before { content: '暂无可用形象，可在桌宠设置里下载'; font-size: 12px; color: var(--pet-muted); line-height: 26px; }
 
-/* 实时状态快捷切换（2026-12-09）：紧凑 2 列胶囊，不拉高菜单 */
-.live-wrap[hidden] { display: none; }
-.live-head { display: flex; align-items: center; justify-content: space-between; padding: 4px 10px 4px; }
-.live-head .row-title { padding: 0; }
-.live-auto { border: 0; background: none; padding: 1px 6px; border-radius: 6px; font: inherit; font-size: 11px; color: var(--pet-muted); cursor: default; }
-.live-auto.manual { color: var(--pet-accent); background: var(--pet-hover); font-weight: 600; }
-.live-auto.manual:hover { box-shadow: 0 0 0 1px var(--pet-focus); }
-.live-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; padding: 0 8px 4px; }
-.live-grid button { display: flex; align-items: center; gap: 5px; height: 26px; padding: 0 7px; border: 0; border-radius: 7px;
-  background: var(--pet-segmented); color: var(--pet-text); font: inherit; font-size: 11.5px; cursor: default; min-width: 0; }
-.live-grid button:hover { background: var(--pet-hover); color: var(--pet-ink); }
-.live-grid button.on { background: var(--pet-hover); color: var(--pet-accent); font-weight: 600; box-shadow: inset 0 0 0 1px var(--pet-accent); }
-.live-grid button img { width: 16px; height: 16px; object-fit: contain; flex: 0 0 auto; }
-.live-grid button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 2026-12-10 压缩：二级菜单入口行、「待办 +」并排、旁边弹出的二级菜单浮层 */
+.item[hidden] { display: none; }
+.item .hint.accent { color: var(--pet-accent); font-weight: 600; }
+.item .hint { white-space: nowrap; flex: 0 0 auto; max-width: 96px; overflow: hidden; text-overflow: ellipsis; }
+.item .arrow { width: 14px; height: 14px; flex: 0 0 auto; color: var(--pet-hint); display: inline-flex; margin-right: -4px; }
+.item .arrow svg { width: 14px; height: 14px; }
+.item.sub.open { background: var(--pet-hover); }
+.item.sub.open .ico, .item.sub.open .arrow { color: var(--pet-accent); }
+.ico img { width: 16px; height: 16px; object-fit: contain; border-radius: 50%; }
+.pair { display: flex; gap: 2px; }
+.pair .item:first-child { flex: 1 1 auto; min-width: 0; }
+.item.mini { width: 30px; flex: 0 0 30px; padding: 0; justify-content: center; }
+.item:disabled { cursor: default; }
+.item:disabled .txt { color: var(--pet-muted); }
+.item:disabled:hover { background: none; }
+.item:disabled:hover .ico { color: var(--pet-muted); }
+#live-list .item.on .txt { color: var(--pet-accent); font-weight: 600; }
+.item .ico.tick { color: var(--pet-accent); }
+.label-note { float: right; font-size: 11px; color: var(--pet-hint); letter-spacing: 0; }
+.fly { position: fixed; top: 10px; left: 0; width: 220px; box-sizing: border-box; background: var(--pet-paper); border-radius: 12px; padding: 6px;
+  box-shadow: var(--pet-shadow); max-height: calc(100vh - 28px); overflow-y: auto; overscroll-behavior: contain;
+  animation: fly-in 90ms ease-out both; }
+.fly[hidden] { display: none; }
+.fly::-webkit-scrollbar { width: 6px; }
+.fly::-webkit-scrollbar-thumb { border-radius: 3px; background: var(--pet-track); }
+.fly .label { padding-top: 4px; }
+@keyframes fly-in { from { opacity: 0; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .fly, .card.in { animation: none; } }

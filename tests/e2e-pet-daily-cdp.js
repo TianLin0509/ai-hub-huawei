@@ -90,10 +90,10 @@ async function main() {
     await pet.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: body.x, y: body.y, button: 'right', clickCount: 1 });
     const menu = await attach(/hub-pet\/pet-menu\.html/, 'menu');
     const labels = await wait(async () => { const l = await json(menu, `[...document.querySelectorAll('#quick .item .txt')].map(e=>e.textContent)`); return l.length ? l : null; }, 'menu items');
-    assert.deepEqual(labels.slice(0, 3), ['添加待办…', '打开待办', '每日提醒…']);
+    assert.deepEqual(labels.slice(0, 2), ['待办', '每日提醒…']);   // 2026-12-10：「添加待办」并成「待办」行右边的 +
     await sleep(250);
     await shot(menu, 'm3-01-桌宠右键入口');
-    const dailyItem = await center(menu, '#quick .item:nth-child(3)');
+    const dailyItem = await center(menu, '#quick > :nth-child(2)');
     await mouse(menu, dailyItem.x, dailyItem.y);
     await mainPage.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
     await wait(() => mainPage.eval(`!!document.querySelector('#company-assistant-page:not([hidden]) [data-slot="panel"][data-kind="daily"] .cad')`), 'daily panel on assistant page');
