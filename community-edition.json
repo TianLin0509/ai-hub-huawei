@@ -42,9 +42,10 @@
   },
   "releaseNotes": [
     "助理栏改版：按紧迫度分组、同类合并，一屏看清今天的会、待回复和待办",
-    "【功能与体验】新增功能与体验优化"
+    "WeLink 扫码登录：二维码边框宽度不一致时也能识别；修复 Codex 会话压缩时被模型网关拒绝（400）；Token：换用自建网关后不再残留旧分组，领取默认额度时签到也照常入账",
+    "【功能与体验】问题修复与稳定性优化"
   ],
-  "version": "5.6.308",
+  "version": "5.6.309",
   "upstreamVersion": "1.6.738",
   "upstreamCommit": "1762c396eee7fbfddee828a786db8ed2fba76004",
   "upstreamDirty": false

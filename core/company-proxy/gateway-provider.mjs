@@ -22,6 +22,7 @@ function hubModule(name) {
   }
   throw lastError;
 }
+const { withoutEmptyTools } = createRequire(import.meta.url)('./tool-fields.cjs');
 const gatewayErrors = hubModule('../api-gateway-errors.js');
 const { firstTokenTimeoutMs } = hubModule('../api-gateway-healthcheck.js');
 // 共享长连接池（2026-12-07）：Node 自带 fetch 的默认连接空闲 4 秒就断，Agent 两轮请求之间常隔十几秒，每轮都要重新握手。
@@ -88,9 +89,8 @@ export function gatewayBody(body, { noThinking = false, noTemplateKwargs = false
   out.stream_options = { include_usage: true };
   if (noThinking) out.chat_template_kwargs = { ...(object(out.chat_template_kwargs) ? out.chat_template_kwargs : {}), enable_thinking: false };
   if (noTemplateKwargs) delete out.chat_template_kwargs;
-  // 没有工具时整组工具字段都不发（2026-12-09）：vLLM / DeepSeek 等见到空 tools 或孤立的 tool_choice 回 400。
-  if (!Array.isArray(out.tools) || !out.tools.length) { delete out.tools; delete out.tool_choice; delete out.parallel_tool_calls; }
-  return out;
+  // 没有工具时整组工具字段都不发（tool-fields.cjs）：vLLM / DeepSeek 等见到空 tools 或孤立的 tool_choice 回 400。
+  return withoutEmptyTools(out);
 }
 // 后台小请求（2026-12-07）：不带工具、输出上限不超过 1024 的（起标题、判话题、摘要），或调用方标了 track=false 的，
 // 自动关思考——这类请求思考几十秒才出一个标题，用户只看到「卡住」。
@@ -226,7 +226,8 @@ export function createGatewayProvider({ baseURL, apiKey, fetchImpl = globalThis.
       const requestedModel = body.model;
       const native = body[NATIVE_MESSAGES] === true;
       const target = native ? messagesTarget : chatTarget;
-      const upstreamBody = native ? body : gatewayBody(body, { noThinking: noThinking.includes(requestedModel) || autoNoThinking(body, track), noTemplateKwargs: templateKwargsUnsupported || stripTemplateKwargs });
+      // 直通 /v1/messages 也过同一道工具字段收口（Claude Code 起标题、压缩等不带工具的请求）。
+      const upstreamBody = native ? withoutEmptyTools(body) : gatewayBody(body, { noThinking: noThinking.includes(requestedModel) || autoNoThinking(body, track), noTemplateKwargs: templateKwargsUnsupported || stripTemplateKwargs });
       const sentTemplateKwargs = !native && 'chat_template_kwargs' in upstreamBody;
       const serialized = JSON.stringify(upstreamBody);
       const started = Date.now();

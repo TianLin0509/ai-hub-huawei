@@ -155,7 +155,7 @@ test('审查 r2：接口回别名或不带模型名照常出字；多条 system 
   await bridge.ensure();
   const base = bridge.baseUrlFor(up.base);
   for (const model of ['alias', 'nomodel']) {
-    const r = await post(base + '/responses', { model, stream: true, instructions: '甲',
+    const r = await post(base + '/responses', { model, stream: true, instructions: '甲', tools: [], tool_choice: 'auto', parallel_tool_calls: true, // 同 Codex 上下文压缩请求
       input: [{ type: 'message', role: 'developer', content: [{ type: 'input_text', text: '乙' }] }, { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hi' }] }] });
     assert.equal(r.status, 200, model); assert.match(r.text, /你好/, model); assert.match(r.text, /response\.completed/, model);
   }

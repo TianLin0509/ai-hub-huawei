@@ -336,6 +336,9 @@ const QR_MIN = 21; // 最小的二维码（版本 1）是 21×21 模块
 // 最后一个完整的框（两条等长的 +---+ 之间全是等宽的 |…| 行）。二维码刷新时一次输出里会有多个框，以最后一个为准；
 // 流式输出里框只到一半时不算。行内（包括行尾）的空格原样保留：它们是白模块。
 function lastQrBox(text) {
+  // 2026-12-10（#905 #893 #810 #668）：真机 1.0.20 曾出现边框 38 个「-」、框内行宽 35 的输出，旧版要求两者相等而整框被拒；
+  // 黑板页只认解析出的图片，于是一直「生成中」（助理页有原样字符画兜底，看着正常）。现在框内行宽不必等于边框：
+  // 上下边框等宽、中间都是 |…| 行就收下，短的行右侧补白；真正的尺寸由 qrMatrixFromBlocks 按黑块外沿裁切后校验。
   let box = null, last = null;
   for (const line of String(text || '').split(/\r\n|\n|\r/)) {
     const border = /^\s*\+(-+)\+\s*$/.exec(line);
@@ -345,10 +348,12 @@ function lastQrBox(text) {
     }
     if (!box) continue;
     const row = /^\s*\|(.*)\|\s*$/.exec(line);
-    if (!row || row[1].length !== box.width) { box = null; continue; }
+    if (!row || row[1].length > box.width + 8) { box = null; continue; }
     box.rows.push(row[1]);
   }
-  return last;
+  if (!last) return null;
+  const width = Math.max(...last.rows.map(r => r.length));
+  return { width, rows: last.rows.map(r => r.padEnd(width, ' ')) };
 }
 // 字符画 → 布尔矩阵（true=黑）。只有矩阵完整、每个字符都认得时才返回，否则 null。
 // 奇数行的二维码最后一行字符只用 ▀：多出来的那半行全白，去掉它让矩阵回到正方形。
@@ -363,10 +368,17 @@ function qrMatrixFromBlocks(text) {
   }
   const matrix = [];
   top.forEach((t, i) => { matrix.push(t, bottom[i]); });
-  const width = box.width;
-  if (!bottom[bottom.length - 1].some(Boolean) && matrix.length !== width) matrix.pop();
-  if (width < QR_MIN || matrix.length < QR_MIN || matrix.some(r => r.length !== width)) return null;
-  return matrix;
+  // 按黑块外沿裁掉四周白边（二维码三个角都是黑色定位块，外沿就是码的边界），再只认合法尺寸的正方形（21、25、29…）。
+  const y0 = matrix.findIndex(r => r.some(Boolean));
+  if (y0 < 0) return null;
+  let y1 = matrix.length - 1;
+  while (y1 > y0 && !matrix[y1].some(Boolean)) y1--;
+  let x0 = Infinity, x1 = -1;
+  for (let y = y0; y <= y1; y++) matrix[y].forEach((v, x) => { if (v) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); } });
+  const crop = matrix.slice(y0, y1 + 1).map(r => r.slice(x0, x1 + 1));
+  const n = crop.length;
+  if (n < QR_MIN || (n - QR_MIN) % 4 !== 0 || crop.some(r => r.length !== n)) return null;
+  return crop;
 }
 // 布尔矩阵 → 半块字符画（与上面的解析互逆；测试和 welink-cli 替身用它按真机格式出图）。
 function qrBlocksFromMatrix(matrix) {

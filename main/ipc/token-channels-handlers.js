@@ -133,6 +133,8 @@ function registerTokenChannelsIpc(ipcMain, { dataDir = () => require('../../core
         const existing = lib.list(dir).find(s => s && s.label === DEFAULT_GROUP_LABEL);
         if (existing && existing.keySet && gw.decryptKey(gw.scope(dir, existing.id), safeStorage()) === claimed.key) {
           if (existing.origin !== ORIGIN_TAG) { try { lib.update(dir, existing.id, { origin: ORIGIN_TAG }); } catch { /* 同上 */ } }
+          // 同一把 key 早退也要把顺手签到的结果入账（审查 P2-2）。
+          try { const c = ck(); if (c) c.recordCheckin(claimed.checkin || null); } catch { /* 入账失败不影响领取 */ }
           return { ok: true, already: true, sourceId: existing.id, tookMs: claimed.tookMs, checkin: claimed.checkin || null };
         }
         const r = existing

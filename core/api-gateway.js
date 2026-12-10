@@ -340,6 +340,8 @@ async function save(dataDir, { baseURL, apiKey, model, label, origin } = {}, { s
   if (apiKey) next.encryptedKey = safeStorage.encryptString(key).toString('base64');
   // 来源标记只跟着 key 走：换了新 key 就按调用方给的重记（一键领取给 'ascend-free'；用户手贴的部门 key 不给 = 清掉），不让免费标记留在付费 key 上。
   if (apiKey) { if (typeof origin === 'string' && /^[a-z0-9-]{1,24}$/.test(origin)) next.origin = origin; else delete next.origin; }
+  // 换了 key 或地址、这次又拿不到目录（如自建网关没有目录接口）：旧分组推断不再可信，清掉，免得 'free' 残留被当成免费来源（审查 P2-1）。
+  if (!catalog && (apiKey || raw.baseURL !== base)) { next.group = ''; next.groupExact = false; }
   // 原生 Anthropic 接口：目录里没声明时探一次（地址或 key 变了才重探）。
   if (detectAnthropic && (apiKey || raw.baseURL !== base || raw.supportsAnthropic === undefined)) {
     const declared = (catalog?.models || []).some(m => (m.endpoints || []).some(e => /^anthropic$/i.test(e)));

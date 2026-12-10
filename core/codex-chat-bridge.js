@@ -180,8 +180,8 @@ async function handle(req, res, { fetchImpl = upstreamFetch } = {}) {
   // 接口不认 reasoning_effort（回 400 / 422 说未知字段）时记住这个接口，当场去掉重发一次，之后都不再发。上游自己给的思考内容照常回放。
   delete converted.thinking;
   if (noEffortRoutes.has(route.baseURL)) delete converted.reasoning_effort;
-  // 没有工具时不发工具开关（部分接口见到 tool_choice 却没有 tools 会回 400）。
-  if (!Array.isArray(converted.tools) || !converted.tools.length) { delete converted.tools; delete converted.tool_choice; delete converted.parallel_tool_calls; }
+  // 没有工具时整组工具字段都不发（部分接口见到空 tools 或孤立的 tool_choice 回 400）；与反代各出口共用 tool-fields.cjs。
+  converted = require('./company-proxy/tool-fields.cjs').withoutEmptyTools(converted);
   // Codex 的 instructions 加 developer 消息会转成多条 system：Qwen 等模板只认开头一条，合并成一条放最前。
   const upstream = { ...converted, messages: systemFirst(converted.messages), stream: true };
   let response;

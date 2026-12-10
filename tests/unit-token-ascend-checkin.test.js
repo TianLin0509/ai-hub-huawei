@@ -395,3 +395,27 @@ test('老数据迁移：默认源里分组为 free 的 key（标记上线前领�
   assert.equal(tfs.isFreeSource({ label: 'API 网关', group: 'free' }), true);
   assert.equal(tfs.isFreeSource({ label: 'API 网关', group: 'default' }), false);
 });
+
+// ---- r3 审查 P2 ----
+test('P2-1：默认位置换成没有目录接口的自建网关后，旧的 free 分组标识清掉，不再被当成免费来源', async t => {
+  const safe = realStorage(t);
+  const dir = tmpDir(t);
+  const gw = require('../core/api-gateway');
+  gw.writeRaw(dir, { ...gw.readRaw(dir), group: 'free', groupExact: true });
+  await gw.save(dir, { baseURL: 'http://own-gw.example.test/v1', apiKey: 'sk-' + 'f'.repeat(40) }, { safeStorage: safe });
+  assert.equal(gw.read(dir).group, '');
+  assert.equal(tfs.isFreeSource(require('../core/api-sources').list(dir)[0]), false);
+  assert.equal(tfs.hasFreeSourceOnDisk(dir), false);
+});
+
+test('P2-2：领 default 拿回同一把 key（早退分支）也把顺手签到入账', async t => {
+  realStorage(t);
+  const x = register(t);
+  t.mock.method(free, 'claimFreeKey', async () => ({ ok: true, key: 'sk-' + KEY, group: 'default', tookMs: 5, checkin: null }));
+  await x.call('token-channels:claim-default');
+  free.claimFreeKey.mock.mockImplementation(async () => ({ ok: true, key: 'sk-' + KEY, group: 'default', tookMs: 5, checkin: { done: true, quota: 3_000_000 } }));
+  const again = await x.call('token-channels:claim-default');
+  assert.equal(again.already, true);
+  const st = (await x.call('token-channels:status', {})).channels[0];
+  assert.equal(st.checkin.today, true); assert.equal(st.checkin.awardedUsd, 6);
+});

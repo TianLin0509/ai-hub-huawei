@@ -1,5 +1,7 @@
 import { isSignerVersion } from './version-format.mjs';
 import { randomUUID } from 'node:crypto';
+import { createRequire } from 'node:module';
+const { withoutEmptyTools } = createRequire(import.meta.url)('./tool-fields.cjs');
 
 const TOP_FIELDS = new Set(['model','messages','stream','stream_options','tools','temperature','max_tokens','stop']);
 const NATIVE_THINKING_MODELS = new Set(['GLM-5.2-WX','deepseek-v4.1-flash-1017']);
@@ -30,6 +32,8 @@ function stage(operation,signal,code,onLate) {
 
 function requestBody(body,modelMap,experimentalNativeThinking,experimentalCodexControls,thinkingModel=id=>NATIVE_THINKING_MODELS.has(id)) {
   check(object(body),'L1_REQUEST_INVALID',422);
+  // 空工具表不发（tool-fields.cjs，各上游出口共用）；Codex 合同要求固定带的 tool_choice / parallel_tool_calls 留着。
+  body=withoutEmptyTools(body,{keepControls:experimentalCodexControls});
   // 不支持思考参数的模型（能力表见 model-catalog.cjs）：去掉思考字段照常回答，不因为客户端开了思考就整条拒掉。
   if(typeof body.model==='string'&&modelMap.get(body.model)===body.model&&!thinkingModel(body.model)&&(own(body,'thinking')||own(body,'reasoning_effort'))){body={...body};delete body.thinking;delete body.reasoning_effort;}
   check(Object.keys(body).every(key=>TOP_FIELDS.has(key)||(experimentalNativeThinking&&(key==='thinking'||key==='reasoning_effort'))||(experimentalCodexControls&&(key==='tool_choice'||key==='parallel_tool_calls'))),'L1_REQUEST_FIELD_UNVERIFIED',422);

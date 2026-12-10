@@ -41,6 +41,8 @@ export async function startMockUpstream({controlFile}={}){
     if(!req.headers.hash3||!req.headers['x-auth-token']||!req.headers['kernel-version'])stats.headerFailures++;
     const token=String(req.headers['x-auth-token']||'');
     if((control(controlFile).rateLimitedTokens||[]).includes(token)){stats.rateLimited++;res.writeHead(429,{'content-type':'application/json','retry-after':'30'});res.end('{"error":{"message":"rate limited"}}');return;}
+    // 同真实上游：空工具表回 400（Codex 压缩请求曾因此失败，2026-12-10）。
+    if(Array.isArray(body.tools)&&!body.tools.length){stats.emptyTools=(stats.emptyTools||0)+1;res.writeHead(400,{'content-type':'application/json'});res.end('{"error":{"message":"`tools` must not be an empty array. Either provide at least one tool or omit the field entirely. (parameter=tools)"}}');return;}
     stats.chat++;stats.byModel[body.model]=(stats.byModel[body.model]||0)+1;stats.toolNames=[...new Set([...(stats.toolNames||[]),...(body.tools||[]).map(t=>t.function?.name).filter(Boolean)])].slice(0,200);stats.byToken[token]=(stats.byToken[token]||0)+1;
     const ctl=control(controlFile),dsNoThinking=ctl.deepseekNoThinking===true;
     const thinking=body.thinking?.type==='enabled';if(thinking)stats.thinkingRequests++;
