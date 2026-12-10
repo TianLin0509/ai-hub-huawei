@@ -3139,33 +3139,8 @@ if (typeof document !== 'undefined') (function () {
       // IPC 飞行期间 + server 还没 begin → 显示乐观态
       state.currentMode = optimistic.mode;
     }
-    const recoverableAttempts = Object.values(state.attempts || {})
-      .filter(attempt => attempt && !attempt.detached && Number(attempt.turnNum) === Number(state.currentTurn)
-        && !['completed', 'failed', 'interrupted', 'superseded', 'absent'].includes(attempt.status));
-    if (recoverableAttempts.length) {
-      if (!state.currentMode || state.currentMode === 'idle') state.currentMode = 'recovering';
-      state._partialBy = state._partialBy || {};
-      for (const attempt of recoverableAttempts) {
-        const previousAttempt = state._partialBy[attempt.sid] || {};
-        state._partialBy[attempt.sid] = {
-          ...previousAttempt,
-          status: attempt.status || 'recovering',
-          attemptId: attempt.attemptId,
-          providerTurnId: attempt.providerTurnId || null,
-          reason: attempt.reason || attempt.recoveryReason || null,
-          failure: attempt.failure || null,
-          approvalPending: attempt.approvalPending === true,
-        };
-      }
-    }
-    // partialBy 合并：本轮还在跑（server currentMode 非 idle）才保留 prev._partialBy 增量；
-    //   server 已 idle（本轮已 settle 持久化）→ 丢 prev 残留，让 lastTurn 路径接管渲染。
-    //   这条规则替代旧 `meetingId !== activeMeetingId → return` 守卫的副作用 ——
-    //   非 active 期间 partial 仍会同步进 cache，但切回时如果 server 已 idle，自然不读残留。
-    const serverIdle = !state.currentMode || state.currentMode === 'idle';
-    if (prev && prev._partialBy && !serverIdle) {
-      state._partialBy = { ...prev._partialBy, ...(state._partialBy || {}) };
-    }
+    // 补进行中条目、合并本地流式缓存（规则见 renderer/groupchat-partial-merge.js；同一次作答里快照没带正文时保留本地正文，负责人 #1285）
+    require('./groupchat-partial-merge').mergeSnapshotPartials(state, prev);
     _gcPanelState[meeting.id] = state;
     const detached = detachedGcPartials.get(meeting.id);
     for (const id of detached?.keys() || []) {
@@ -6907,6 +6882,7 @@ if (typeof document !== 'undefined') (function () {
   }
 
   function closeMeetingPanel() {
+    require('./groupchat-close').setCloseStrip(document, null, null);
     document.getElementById('mr-group-chat-panel')?._groupSelection?.hide();
     if (_gcQuoteFloatBtn) _gcQuoteFloatBtn.style.display = 'none';
     _closePromptHistoryMenu();
@@ -7110,6 +7086,9 @@ if (typeof document !== 'undefined') (function () {
   function renderHeader(meeting) {
     const el = headerEl();
     if (!el) return;
+    // 关群横幅只属于它那个群聊：换到别的群聊就收掉（#1268）
+    const closeStrip = document.getElementById('mr-gc-close-strip');
+    if (closeStrip && closeStrip.dataset.meetingId !== String(meeting.id)) closeStrip.remove();
     const showLayoutButtons = !_isPanelCapableMeeting(meeting);
     const layoutButtonsHtml = showLayoutButtons ? `
         <button class="mr-header-btn ${meeting.layout === 'focus' ? 'active' : ''}" id="mr-btn-focus">Focus</button>` : '';
@@ -7137,7 +7116,7 @@ if (typeof document !== 'undefined') (function () {
     const gcMessageScopeHtml = OrchUI.enabled(meeting)
       ? `<button type="button" class="mr-header-btn${OrchUI.onlyOrchestrator(meeting) ? ' active' : ''}" id="mr-btn-message-scope" aria-pressed="${OrchUI.onlyOrchestrator(meeting)}" title="${OrchUI.onlyOrchestrator(meeting) ? '当前只显示你和负责人的消息，点击查看全员信息' : '点击只看你和负责人的消息'}">${OrchUI.onlyOrchestrator(meeting) ? '只看负责人' : '全员信息'}</button>` : '';
 
-    el.innerHTML = `
+    const headerHtml = `
       <div class="mr-header-left">
         <span class="mr-header-title" id="mr-title">${escapeHtml(meeting.title)}</span>${OrchUI.headerTag(meeting)}
         <span class="mr-header-meta" id="mr-header-meta"></span>
@@ -7157,7 +7136,36 @@ if (typeof document !== 'undefined') (function () {
       </div>
     `;
 
-    el.querySelectorAll('[data-group-layout]').forEach(button => button.addEventListener('click', () => setGroupLayout(button.dataset.groupLayout, meetingData[meeting.id] || meeting)));
+    // 顶栏不再每次整块重写（负责人 #1286，治本方案 A）：成员在答时 meeting-updated 一秒好几次，原来每次都 innerHTML 重写，
+    // 按下和松开之间按钮被换成新节点，浏览器不派 click（真机 GD2：点 ✕ 没反应；其余顶栏按钮同样会丢），还白白重画。
+    // ① 同一个群聊、HTML 一字没变：节点和处理函数都不动，只刷新不在 HTML 里的状态；
+    // ② 变了：沿用原来的 ✕ 节点（连同它的祖先链），只换掉其余部分（renderer/header-keep.js）；对不上才整块重写。
+    // 处理函数里取群聊数据一律走 live()：节点沿用时，旧处理函数里拿到的也是最新的群聊数据。
+    const sameMeeting = el.dataset.headerMeetingId === String(meeting.id);
+    el._headerLive = meeting;
+    const live = () => (el._headerLive && el._headerLive.id === meeting.id ? el._headerLive : meetingData[meeting.id] || meeting);
+    if (sameMeeting && el._headerHtml === headerHtml) {
+      memberSplit?.refresh(meeting);
+      const sameFilesBtn = document.getElementById('mr-btn-files');
+      if (sameFilesBtn && window.FileManagerPanel) {
+        const open = window.FileManagerPanel.isOpenFor(meeting.workspace);
+        sameFilesBtn.classList.toggle('active', open);
+        sameFilesBtn.setAttribute('aria-pressed', String(open));
+      }
+      return;
+    }
+    const previousCloseBtn = el.querySelector('#mr-btn-close');
+    let keptCloseBtn = false;
+    if (sameMeeting && previousCloseBtn && previousCloseBtn.dataset.gcCloseFor === String(meeting.id)) {
+      const tpl = document.createElement('template');
+      tpl.innerHTML = headerHtml;
+      keptCloseBtn = require('./header-keep').replaceKeeping(el, tpl.content, previousCloseBtn, tpl.content.querySelector('#mr-btn-close'));
+    }
+    if (!keptCloseBtn) el.innerHTML = headerHtml;
+    el.dataset.headerMeetingId = String(meeting.id);
+    el._headerHtml = headerHtml;
+
+    el.querySelectorAll('[data-group-layout]').forEach(button => button.addEventListener('click', () => setGroupLayout(button.dataset.groupLayout, live())));
     memberSplit?.refresh(meeting);
     const focusBtn = document.getElementById('mr-btn-focus');
     const workspaceChip = document.getElementById('mr-workspace-chip');
@@ -7185,23 +7193,24 @@ if (typeof document !== 'undefined') (function () {
     const parallelBtn = document.getElementById('mr-btn-view-parallel');
     const tabBtn = document.getElementById('mr-btn-view-tab');
     if (parallelBtn) parallelBtn.addEventListener('click', () => {
-      _setCardViewMode('parallel', meeting);
-      renderHeader(meeting);
+      _setCardViewMode('parallel', live());
+      renderHeader(live());
     });
     if (tabBtn) tabBtn.addEventListener('click', () => {
-      _setCardViewMode('tab', meeting);
-      renderHeader(meeting);
+      _setCardViewMode('tab', live());
+      renderHeader(live());
     });
     // 2026-06-28 maintainer：header 群成员按钮 → toggle 右侧群成员栏（替代原 topbar 里的 data-gc-side-toggle）。
     const groupMembersBtn = document.getElementById('mr-btn-group-members');
     document.getElementById('mr-btn-message-scope')?.addEventListener('click', () => {
-      OrchUI.toggleMessageScope(meeting);
-      if (memberSplit?.mode() === 'two') setGroupLayout('overview', meeting);
+      const current = live();
+      OrchUI.toggleMessageScope(current);
+      if (memberSplit?.mode() === 'two') setGroupLayout('overview', current);
       const panel = _ensureGcPanel();
-      const scroll = _captureGroupChatScroll(panel, meeting);
-      const state = _gcPanelState[meeting.id];
-      if (state) _renderGcPanelInto(panel, meeting, state, { scroll });
-      renderHeader(meeting);
+      const scroll = _captureGroupChatScroll(panel, current);
+      const state = _gcPanelState[current.id];
+      if (state) _renderGcPanelInto(panel, current, state, { scroll });
+      renderHeader(live());
     });
     const squadBtn = document.getElementById('mr-btn-squad');
     if (squadBtn) squadBtn.addEventListener('click', () => {
@@ -7217,7 +7226,7 @@ if (typeof document !== 'undefined') (function () {
     if (meeting.groupChat && !SquadUI.view(meeting)) SquadUI.load(meeting.id).catch(error => console.warn('[squad] load failed:', error.message));
     const groupToolsBtn = document.getElementById('mr-btn-group-tools');
     if (groupToolsBtn) groupToolsBtn.addEventListener('click', () => {
-      if (memberSplit?.mode() === 'two') setGroupLayout('overview', meeting);
+      if (memberSplit?.mode() === 'two') setGroupLayout('overview', live());
       const open = !_gcToolsExpanded[meeting.id];
       _gcToolsExpanded[meeting.id] = open;
       const tools = document.getElementById('mr-gc-tools');
@@ -7247,9 +7256,9 @@ if (typeof document !== 'undefined') (function () {
       });
     });
     if (groupMembersBtn) groupMembersBtn.addEventListener('click', () => {
-      if (memberSplit?.mode() === 'two') setGroupLayout('overview', meeting);
-      _setGroupSideCollapsed(!_getGroupSideCollapsed(), meeting);
-      renderHeader(meeting);
+      if (memberSplit?.mode() === 'two') setGroupLayout('overview', live());
+      _setGroupSideCollapsed(!_getGroupSideCollapsed(), live());
+      renderHeader(live());
     });
     document.getElementById('mr-btn-add-sub').addEventListener('click', () => showAddSubMenu(meeting.id));
     const filesBtn = document.getElementById('mr-btn-files');
@@ -7273,6 +7282,9 @@ if (typeof document !== 'undefined') (function () {
     // 以前这里直接调 close-meeting 永久删除群聊、不确认（负责人 #1075，反馈 #775）；删除只在右键「删除群聊…」里，先确认。
     // 按真实结果收尾（renderer/groupchat-close.js）：全部休眠 → 清外层选中、收起面板、回主页；有成员没休眠 → 面板不关，
     // 横幅列出哪几位、为什么，给「再试一次」（复核 0f43577fe P0-1/P0-2）。
+    // ✕ 沿用了原节点（处理函数还在）就不再绑一次；新画出来的才绑。
+    if (!keptCloseBtn) {
+    require('./groupchat-close').markBound(document.getElementById('mr-btn-close'), meeting.id);
     require('./groupchat-close').bindCloseButton(document.getElementById('mr-btn-close'), {
       meetingId: meeting.id, ipcRenderer,
       nameOf: sid => (typeof sessions !== 'undefined' && sessions.get(sid)?.title) || _groupMemberMap(meetingData[meeting.id] || meeting)[sid]?.displayLabel || sid,
@@ -7281,9 +7293,11 @@ if (typeof document !== 'undefined') (function () {
       // 点下 ✕ 当场写「正在关闭群聊…」（负责人 #1153 第 3 项），结束时只收自己这一条。
       // 成员双屏时群聊面板（横幅在里面）藏着：进度和「没关成」改用角落提示，不切回总览——切回总览要整面重画群聊，
       // 成员在答、记录长时要好几秒，画面卡住（负责人 #1203，真机 GD2 3.4 秒；原 #1099 P1-1 的做法）。
+      // 成员双屏时挂在顶栏正下方的横幅上，不用右下角角落通知——角落通知会盖住发送按钮（负责人 #1268，真机 GD2T）。
       showProgress: text => {
         if (memberSplit?.mode() === 'two') {
-          _gcCloseProgress = require('./ui-feedback').showHubNotice({ document, key: `gc-close-progress:${meeting.id}`, level: 'info', title: text, text: '成员依次休眠，通常几秒；什么都不删。', timeoutMs: 0 });
+          const strip = require('./groupchat-close').setCloseStrip(document, headerEl(), { meetingId: meeting.id, cls: '', title: text, text: '成员依次休眠，通常几秒；什么都不删。', dismissible: false });
+          _gcCloseProgress = strip ? { close: () => { if (document.getElementById('mr-gc-close-strip') === strip && !strip._retry) require('./groupchat-close').setCloseStrip(document, headerEl(), null); } } : null;
           return;
         }
         _gcCloseProgress = { kind: 'notice', cls: 'warn', html: `
@@ -7298,8 +7312,8 @@ if (typeof document !== 'undefined') (function () {
       showProblem: (message, retry) => {
         _gcCloseRetry = retry;
         if (memberSplit?.mode() === 'two') {
-          require('./ui-feedback').showHubNotice({ document, key: `gc-close-problem:${meeting.id}`, level: 'warning', title: '群聊没有关闭', text: message, timeoutMs: 0,
-            actions: [{ label: '再试一次', primary: true, onClick: () => { _gcCloseRetry = null; return retry(); } }] });
+          require('./groupchat-close').setCloseStrip(document, headerEl(), { meetingId: meeting.id, cls: 'urgent', title: '群聊没有关闭', text: message,
+            retry: () => { _gcCloseRetry = null; return retry(); } });
           return;
         }
         _setGcSoftBanner(meeting.id, { kind: 'notice', cls: 'urgent', html: `
@@ -7308,6 +7322,7 @@ if (typeof document !== 'undefined') (function () {
       <button class="mr-gc-soft-alert-close" data-gc-banner-close="1" title="关闭提示">×</button>` });
       },
     });
+    }
 
     const titleSpan = document.getElementById('mr-title');
     require('./name-editor').bindInlineNameEditor({

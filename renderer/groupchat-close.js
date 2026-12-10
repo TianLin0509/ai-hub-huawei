@@ -78,10 +78,55 @@ function bindCloseButton(button, { meetingId, ipcRenderer, nameOf, onClosed, sho
       for (const b of new Set([btn, (typeof currentButton === 'function' && currentButton()) || btn])) { b.disabled = false; b.title = oldTitle; }
     }
   };
+  // 标准 click：按下后拖走取消、触屏、键盘、辅助功能都按浏览器原生规则（负责人 #1286，七审 P1）。
+  // 流式时顶栏重画不再换掉 ✕（renderHeader 沿用原节点，renderer/header-keep.js），按下和松开落在同一个节点上，click 不会丢。
   button.addEventListener('click', () => { void run(); });
   return run;
 }
 const BUTTON_BUSY_TITLE = '正在关闭群聊（成员休眠中）…';
 
 const PROGRESS_TEXT = '正在关闭群聊…';
-module.exports = { blockedText, closeGroupChat, bindCloseButton, leaveMeetingView, PROGRESS_TEXT };
+
+// 成员双屏时（群聊面板和它里面的横幅藏着）关群的进度和结论挂在顶栏正下方的一条横幅上（负责人 #1268）。
+// 原来用右下角常驻的角落通知，正好盖住输入区的发送按钮（真机 GD2T：出通知后再发一条，没进群）。
+// 顶栏是整块重画的，这条横幅挂在顶栏外面（紧跟其后），重画不影响它。entry 为空就收掉。
+// entry：{ meetingId, cls, title, text, retry }；retry 给了就带「再试一次」。返回横幅节点。
+function setCloseStrip(doc, header, entry) {
+  let strip = doc.getElementById('mr-gc-close-strip');
+  if (!entry) { strip?.remove(); return null; }
+  if (!header) return null;
+  if (!strip) {
+    strip = doc.createElement('div');
+    strip.id = 'mr-gc-close-strip';
+    strip.setAttribute('role', 'status');
+    strip.addEventListener('click', event => {
+      const t = event.target;
+      if (t.closest?.('[data-gc-close-strip-retry]')) { const retry = strip._retry; setCloseStrip(doc, header, null); if (retry) void retry(); return; }
+      if (t.closest?.('[data-gc-close-strip-dismiss]')) setCloseStrip(doc, header, null);
+    });
+  }
+  if (strip.previousElementSibling !== header) header.after(strip);
+  strip.dataset.meetingId = String(entry.meetingId || '');
+  strip.className = 'mr-gc-soft-alert-banner mr-gc-close-strip' + (entry.cls ? ' ' + entry.cls : '');
+  strip.style.display = 'flex';
+  strip._retry = typeof entry.retry === 'function' ? entry.retry : null;
+  strip.replaceChildren();
+  const msg = doc.createElement('div'); msg.className = 'mr-gc-soft-alert-msg';
+  const strong = doc.createElement('strong'); strong.textContent = entry.title || '';
+  const hint = doc.createElement('span'); hint.className = 'mr-gc-soft-alert-hint'; hint.textContent = entry.text || '';
+  msg.append(strong, hint);
+  strip.append(msg);
+  if (strip._retry) {
+    const b = doc.createElement('button'); b.type = 'button'; b.className = 'mr-gc-soft-alert-action'; b.dataset.gcCloseStripRetry = '1'; b.textContent = '再试一次';
+    strip.append(b);
+  }
+  if (entry.dismissible !== false) {
+    const x = doc.createElement('button'); x.type = 'button'; x.className = 'mr-gc-soft-alert-close'; x.dataset.gcCloseStripDismiss = '1'; x.title = '关闭提示'; x.textContent = '×';
+    strip.append(x);
+  }
+  return strip;
+}
+// 记下这个 ✕ 已为哪个群聊绑好处理函数：顶栏沿用节点时据此不重复绑定（负责人 #1286）。
+function markBound(button, meetingId) { if (button?.dataset) button.dataset.gcCloseFor = String(meetingId); }
+
+module.exports = { blockedText, closeGroupChat, bindCloseButton, leaveMeetingView, setCloseStrip, markBound, PROGRESS_TEXT };

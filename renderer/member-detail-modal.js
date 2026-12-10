@@ -15,6 +15,8 @@ const EDIT_LOCKED_KEYS = Object.freeze(['codeagentAccount', 'companyProxyPick', 
 // lockPermission：true = 自动流程群（按完全放开）；'terminal' = 已绑定会话的 CodeAgent 终端成员（续接旧会话沿用开会话时的权限）。
 function lockFields(fields, { mode = 'create', lockPermission = false } = {}) {
   return (fields || []).map(field => {
+    // 讨论群只读成员：权限一栏已按实际写「只读」并锁住，不再盖成「按完全放开运行」之类的说明（负责人 #1269）。
+    if (field.readOnlyMember) return field;
     if (mode === 'edit' && EDIT_LOCKED_KEYS.includes(field.key)) {
       return { ...field, disabled: true, hint: '要换账号或运行方式，请移除成员后重新添加。' };
     }

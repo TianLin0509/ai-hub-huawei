@@ -3398,10 +3398,12 @@
       const defaultLabel = readOnlyNow ? '只读（讨论群）' : writableNow ? '可写（讨论群里已单独放开）'
         : codeagentCardRun ? '群聊默认 · 讨论群只读，开发群可写'
         : `群聊默认 · ${permissionModes.MODES[permissionModes.DEFAULT_MODE].label}`;
+      // 只读时下拉里只有「只读（讨论群）」一项：权限档在讨论群只读成员身上不生效，不列「完全放开」等档位，免得看着像已放开（负责人 #1269）。
       add({ key: 'permissionMode', scope: 'detail', group: 'run', type: 'select', label: '权限模式',
+        ...(readOnlyNow ? { readOnlyMember: true } : {}),
         options: [{ value: '', label: defaultLabel },
-          ...permissionModes.optionsFor(kind, { userDefault: permissionModes.DEFAULT_MODE }).map(option => ({ value: option.id,
-            label: option.label, title: option.desc, ...(option.supported ? {} : { disabled: true }) }))],
+          ...(readOnlyNow ? [] : permissionModes.optionsFor(kind, { userDefault: permissionModes.DEFAULT_MODE }).map(option => ({ value: option.id,
+            label: option.label, title: option.desc, ...(option.supported ? {} : { disabled: true }) })))],
         value: codeagentCardRun || readOnlyNow ? '' : chosen,
         // CodeAgent 卡片成员（每成员一个专用 serve）由成员守卫在进程内作答，不看权限档、不弹审批；非开发群聊里只读。
         ...(codeagentCardRun || readOnlyNow ? { disabled: true } : {}),

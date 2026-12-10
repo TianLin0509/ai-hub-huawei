@@ -270,7 +270,7 @@ function stallMeter() {
   return { stop() { clearInterval(timer); const now = performance.now(); return Math.max(max, now - last); } };
 }
 
-test('#1203 成员这一轮还在答（卡片模式）时点 ✕：0.3 秒内看得见「正在关闭群聊…」、按钮变灰，主线程没有超过 200ms 的停顿；双屏不切布局，没关成用角落提示', async () => {
+test('#1203 成员这一轮还在答（卡片模式）时点 ✕：0.3 秒内看得见「正在关闭群聊…」、按钮变灰，主线程没有超过 200ms 的停顿；双屏不切布局', async () => {
   const { mm, sm, meeting, ipc } = room('GD2-在答');
   member(mm, sm, meeting.id, 'gd2-ok', { ccSessionId: 'cc-gd2-ok', title: '甲' });
   // 卡片模式成员这一轮还在执行（真实 _evaluateSuspendEligibility 认 pty.turnInFlight）
@@ -324,8 +324,9 @@ test('#1203 成员这一轮还在答（卡片模式）时点 ✕：0.3 秒内看
   const anchor = "groupchat-close').bindCloseButton(";   // 只取 meeting-room 里绑定 ✕ 的那一段
   const bind = src.slice(src.indexOf(anchor), src.indexOf(anchor) + 3000);
   assert.doesNotMatch(bind, /setGroupLayout\('overview'/);
-  assert.match(bind, /showProgress: text => \{\s*if \(memberSplit\?\.mode\(\) === 'two'\) \{[\s\S]*?showHubNotice/);
-  assert.match(bind, /showProblem: \(message, retry\) => \{[\s\S]*?if \(memberSplit\?\.mode\(\) === 'two'\) \{[\s\S]*?label: '再试一次'/);
+  // （#1268 起双屏下用顶栏下方横幅，不用角落通知）
+  assert.match(bind, /showProgress: text => \{\s*if \(memberSplit\?\.mode\(\) === 'two'\) \{[\s\S]*?setCloseStrip/);
+  assert.match(bind, /showProblem: \(message, retry\) => \{[\s\S]*?if \(memberSplit\?\.mode\(\) === 'two'\) \{[\s\S]*?setCloseStrip[\s\S]*?retry:/);
 });
 
 test('#1099 P2 delete-session 不删已休眠的群成员（不在会话表里，按群聊名单查）', async () => {
@@ -387,4 +388,141 @@ test('#1215 suspend-meeting 超过 200ms：warn 一行写明各段耗时和事�
     await quick.ipc['suspend-meeting'](null, quick.meeting.id);
     assert.equal(warns.filter(w => w.startsWith('[suspend-meeting] 慢：')).length, 0, JSON.stringify(warns));
   } finally { console.warn = origWarn; }
+});
+
+// 负责人 #1286（七审方案 A，治本）：真机 GD2 流式时顶栏每次 meeting-updated 都整块 innerHTML 重写，按下和松开之间 ✕ 被换掉，click 丢了。
+// 改为：HTML 没变不重写；变了也沿用原 ✕ 节点（连同祖先链，从不摘下），✕ 只用标准 click——拖走取消、键盘、辅助功能按原生规则。
+class KNode {
+  constructor(tag, attrs = {}, kids = []) { this.nodeType = 1; this.tagName = tag.toUpperCase(); this.parentNode = null; this.childNodes = []; this._a = new Map(Object.entries(attrs)); this.removed = 0; for (const k of kids) this.appendChild(k); }
+  get attributes() { return [...this._a].map(([name, value]) => ({ name, value })); }
+  hasAttribute(n) { return this._a.has(n); } getAttribute(n) { return this._a.has(n) ? this._a.get(n) : null; }
+  setAttribute(n, v) { this._a.set(n, String(v)); } removeAttribute(n) { this._a.delete(n); }
+  remove() { if (this.parentNode) { const s = this.parentNode.childNodes; s.splice(s.indexOf(this), 1); this.parentNode = null; this.removed++; } }
+  appendChild(n) { n.remove(); n.removed = n.removed && n.removed - 1; n.parentNode = this; this.childNodes.push(n); return n; }
+  insertBefore(n, ref) { n.remove(); n.removed = n.removed && n.removed - 1; n.parentNode = this; const i = this.childNodes.indexOf(ref); this.childNodes.splice(i < 0 ? this.childNodes.length : i, 0, n); return n; }
+  find(id) { if (this._a.get('id') === id) return this; for (const c of this.childNodes) { const h = c.find?.(id); if (h) return h; } return null; }
+  text() { return this.childNodes.map(c => c.nodeType === 3 ? c.data : `<${c.tagName.toLowerCase()}${c._a.get('id') ? '#' + c._a.get('id') : ''}${c._a.get('class') ? '.' + c._a.get('class') : ''}>` + c.text()).join(''); }
+}
+const KText = data => ({ nodeType: 3, data, parentNode: null, remove() { if (this.parentNode) { const s = this.parentNode.childNodes; s.splice(s.indexOf(this), 1); this.parentNode = null; } } });
+const header = (title, count, closeAttrs = {}) => new KNode('div', {}, [
+  new KNode('div', { class: 'mr-header-left' }, [new KNode('span', { id: 'mr-title' }, [KText(title)])]),
+  new KNode('div', { class: 'mr-header-right' }, [
+    new KNode('div', { class: 'mr-header-primary-actions' }, [new KNode('button', { id: 'mr-btn-group-members' }, [KText(`群成员 ${count}`)])]),
+    new KNode('div', { class: 'mr-header-secondary-actions' }, [new KNode('button', { id: 'mr-btn-zoom-in' }), new KNode('button', { id: 'mr-btn-close', title: '关闭群聊', ...closeAttrs })]),
+  ]),
+]);
+
+test('#1286 顶栏重画前后 ✕ 是同一个节点、从不摘下；其余部分换成新内容；对不上时退回整块重写', () => {
+  const { replaceKeeping } = require('../renderer/header-keep.js');
+  const el = header('旧标题', 2, { 'data-gc-close-for': 'm1', disabled: '' });
+  const close = el.find('mr-btn-close');
+  const right = el.childNodes[1], secondary = right.childNodes[1];
+  const oldZoom = el.find('mr-btn-zoom-in');
+  const src = header('新标题', 3);
+  assert.equal(replaceKeeping(el, src, close, src.find('mr-btn-close')), true);
+  assert.equal(el.find('mr-btn-close'), close, '重画后还是同一个 ✕ 节点');
+  assert.equal(close.removed, 0, '✕ 从没被摘下（摘下再挂回 click 也会丢）');
+  assert.equal(close.parentNode, secondary, '祖先链原地不动');
+  assert.equal(secondary.parentNode, right);
+  assert.equal(right.parentNode, el);
+  assert.equal(close.getAttribute('disabled'), '', '✕ 自己的状态（关闭中变灰）保留');
+  assert.match(el.text(), /新标题/);
+  assert.match(el.text(), /群成员 3/);
+  assert.doesNotMatch(el.text(), /旧标题|群成员 2/);
+  assert.notEqual(el.find('mr-btn-zoom-in'), oldZoom, '其余按钮换成新的（重新绑定处理函数）');
+  assert.equal(secondary.childNodes.indexOf(close), 1, '✕ 仍在原位置');
+  // 对不上（新内容里 ✕ 换了层级）：什么都不动，返回 false，调用方整块重写
+  const moved = new KNode('div', {}, [new KNode('button', { id: 'mr-btn-close' })]);
+  const before = el.text();
+  assert.equal(replaceKeeping(el, moved, close, moved.find('mr-btn-close')), false);
+  assert.equal(el.text(), before);
+});
+
+test('#1286 ✕ 只用标准 click：按下后拖走（没有 click）不关；键盘 / 辅助功能的 click 能关；连点不重复发', async () => {
+  const gc = require('../renderer/groupchat-close.js');
+  const { mm, sm, meeting, ipc } = room('标准点击');
+  member(mm, sm, meeting.id, 'std-1', { ccSessionId: 'cc-std-1' });
+  const calls = [];
+  const button = new Button();
+  const shown = [];
+  gc.bindCloseButton(button, { meetingId: meeting.id, ipcRenderer: { invoke: async (ch, ...a) => { calls.push(ch); return ipc[ch](null, ...a); } },
+    onClosed: () => shown.push('closed'), showProblem: m => shown.push(m), showProgress: t => shown.push(t), clearProgress() {} });
+  // 按下后拖走、在别处松开：浏览器不派 click
+  for (const type of ['pointerdown', 'mousedown']) { const e = new Event(type); e.button = 0; button.dispatchEvent(e); }
+  await new Promise(r => setTimeout(r, 40));
+  assert.deepEqual(calls, [], '按下本身不关（拖走能取消）');
+  // 键盘回车 / 辅助功能：只有 click
+  button.dispatchEvent(new Event('click'));
+  button.dispatchEvent(new Event('click'));
+  await new Promise(r => setTimeout(r, 60));
+  assert.deepEqual(calls, ['suspend-meeting'], 'click 能关，连点只发一次');
+  assert.deepEqual(shown, ['正在关闭群聊…', 'closed']);
+});
+
+test('#1286 renderHeader 接线：HTML 没变不重写、变了沿用 ✕、沿用时不重复绑定、处理函数取最新群聊数据', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'renderer/meeting-room.js'), 'utf8');
+  const body = src.slice(src.indexOf('  function renderHeader(meeting) {'), src.indexOf('  // --- Add Sub-Session Menu ---'));
+  assert.match(body, /if \(sameMeeting && el\._headerHtml === headerHtml\) \{[\s\S]*?return;\s*\}/, 'HTML 没变就不重写');
+  assert.match(body, /replaceKeeping\(el, tpl\.content, previousCloseBtn, tpl\.content\.querySelector\('#mr-btn-close'\)\)/);
+  assert.match(body, /if \(!keptCloseBtn\) el\.innerHTML = headerHtml;/);
+  assert.match(body, /if \(!keptCloseBtn\) \{\s*require\('\.\/groupchat-close'\)\.markBound/);
+  assert.doesNotMatch(body, /el\.innerHTML = `/, '不再直接整块写模板');
+  assert.doesNotMatch(body.slice(body.indexOf('{') + 1), /renderHeader\(meeting\)/, '处理函数里重画顶栏用 live()');
+  const close = fs.readFileSync(path.join(__dirname, '..', 'renderer/groupchat-close.js'), 'utf8');
+  assert.doesNotMatch(close, /pointerdown|pressedAt/, '撤掉按下即关和 1.5 秒去重');
+});
+
+// 负责人 #1268（真机 GD2T：双屏下「群聊没有关闭」用右下角常驻通知，盖住了发送按钮，再发一条没进群）：
+// 双屏下进度和结论挂在顶栏正下方的横幅上，不再用角落通知；「再试一次」重跑关闭，× 收掉；换群聊时收掉。
+class StripNode extends EventTarget {
+  constructor(doc, tag) { super(); this.doc = doc; this.tagName = tag.toUpperCase(); this.children = []; this.parent = null; this.dataset = {}; this.style = {}; this.attrs = {}; this.id = ''; this.className = ''; this.textContent = ''; }
+  setAttribute(k, v) { this.attrs[k] = String(v); }
+  get previousElementSibling() { const s = this.parent?.children; return s ? s[s.indexOf(this) - 1] || null : null; }
+  append(...n) { for (const c of n) { c.remove(); c.parent = this; this.children.push(c); } }
+  replaceChildren(...n) { for (const c of this.children) c.parent = null; this.children = []; this.append(...n); }
+  after(n) { n.remove(); n.parent = this.parent; this.parent.children.splice(this.parent.children.indexOf(this) + 1, 0, n); }
+  remove() { if (this.parent) { this.parent.children.splice(this.parent.children.indexOf(this), 1); this.parent = null; } }
+  closest(sel) { const key = sel.match(/data-([\w-]+)/)?.[1].replace(/-(\w)/g, (_, c) => c.toUpperCase()); for (let n = this; n; n = n.parent) if (key && n.dataset[key] != null) return n; return null; }
+  get innerText() { return [this.textContent, ...this.children.map(c => c.innerText)].join(' '); }
+}
+function stripDoc() {
+  const doc = {}; const body = new StripNode(doc, 'body');
+  const walk = (n, id) => { if (n.id === id) return n; for (const c of n.children) { const h = walk(c, id); if (h) return h; } return null; };
+  Object.assign(doc, { body, createElement: tag => new StripNode(doc, tag), getElementById: id => walk(body, id) });
+  return doc;
+}
+test('#1268 双屏下关群的进度和「群聊没有关闭」挂在顶栏下方横幅：不盖输入区，带「再试一次」，× 能收，换群聊收掉', async () => {
+  const gc = require('../renderer/groupchat-close.js');
+  assert.equal(typeof gc.setCloseStrip, 'function');
+  const doc = stripDoc();
+  const panel = doc.createElement('div'); doc.body.append(panel);
+  const header = doc.createElement('div'); header.id = 'mr-header'; panel.append(header);
+  const content = doc.createElement('div'); panel.append(content);
+  let retried = 0;
+  const strip = gc.setCloseStrip(doc, header, { meetingId: 'm1', cls: 'urgent', title: '群聊没有关闭', text: '1 位成员没能休眠', retry: async () => { retried++; } });
+  assert.equal(strip.previousElementSibling, header, '紧跟在顶栏后面（顶栏重画只换顶栏里面，不碰它）');
+  assert.equal(strip.parent, panel);
+  assert.match(strip.className, /mr-gc-soft-alert-banner .*urgent/);
+  assert.match(strip.innerText, /群聊没有关闭.*1 位成员没能休眠.*再试一次/s);
+  const retryBtn = strip.children.find(c => c.dataset.gcCloseStripRetry);
+  // 事件目标：在按钮上点
+  const ev = new Event('click'); Object.defineProperty(ev, 'target', { value: retryBtn });
+  strip.dispatchEvent(ev);
+  await new Promise(r => setTimeout(r, 10));
+  assert.equal(retried, 1, '「再试一次」重跑关闭');
+  assert.equal(doc.getElementById('mr-gc-close-strip'), null, '点了就收掉');
+  // × 收掉
+  const s2 = gc.setCloseStrip(doc, header, { meetingId: 'm1', title: '群聊没有关闭', text: 'x' });
+  const ev2 = new Event('click'); Object.defineProperty(ev2, 'target', { value: s2.children.find(c => c.dataset.gcCloseStripDismiss) });
+  s2.dispatchEvent(ev2);
+  assert.equal(doc.getElementById('mr-gc-close-strip'), null);
+
+  // 界面接线：双屏不再用右下角角落通知（会盖住发送按钮），改用这条横幅；关面板、换群聊时收掉
+  const src = fs.readFileSync(path.join(__dirname, '..', 'renderer/meeting-room.js'), 'utf8');
+  const anchor = "groupchat-close').bindCloseButton(";
+  const bind = src.slice(src.indexOf(anchor), src.indexOf(anchor) + 3500);
+  assert.doesNotMatch(bind, /showHubNotice/, '双屏下不用角落通知');
+  assert.match(bind, /showProblem: \(message, retry\) => \{[\s\S]*?memberSplit\?\.mode\(\) === 'two'[\s\S]*?setCloseStrip\(document, headerEl\(\), \{ meetingId: meeting\.id, cls: 'urgent', title: '群聊没有关闭'/);
+  assert.match(src, /function closeMeetingPanel\(\) \{\s*require\('\.\/groupchat-close'\)\.setCloseStrip\(document, null, null\);/);
+  assert.match(src, /closeStrip\.dataset\.meetingId !== String\(meeting\.id\)\) closeStrip\.remove\(\)/);
 });
